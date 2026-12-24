@@ -1003,7 +1003,7 @@ static bool wf_list_holds(const char* list, const char* name)
 }
 
 // Whether the gate runs: --only absent, `all`, or a list that holds it, and --except's list doesn't. The msan and tsan
-// gates (#5467), the csmith gate (#5524) and the gen gate (#5638) run only where the list names them: `all` is the thirteen gates every
+// gates (#5467), the csmith gate (#5524) and the gen gate (#5638) run only where the list names them: `all` is the fourteen gates every
 // pull request runs, msan and tsan are the merge queue's items, csmith, which needs Csmith, runs beside tsan, and gen needs gcc.
 static bool wf_gate_selected(const WfGateCfg* cfg, const char* name)
 {
@@ -1413,12 +1413,12 @@ static const char* const wf_build_logs[BUSTER_WF_BUILD_COUNT] = {
 #define BUSTER_WF_PROGRAM_GATES "self,tile,ctest,sqlite,lua,musl,rad,skip"
 static const char* const wf_build_users[BUSTER_WF_BUILD_COUNT] = {
     BUSTER_WF_PROGRAM_GATES,
-    BUSTER_WF_PROGRAM_GATES ",objcheck,tsan,csmith,gen",
+    BUSTER_WF_PROGRAM_GATES ",objcheck,calls,tsan,csmith,gen",
     "san",
     "self,ctest,sqlite,lua,musl,rad",
     "msan",
     "tsan",
-    "self,ctest,sqlite,lua,musl,rad,objcheck,csmith",
+    "self,ctest,sqlite,lua,musl,rad,objcheck,calls,csmith",
     "opt",
     "san",
     "opt",
@@ -1437,7 +1437,7 @@ static const char* const wf_build_users[BUSTER_WF_BUILD_COUNT] = {
     "cxx",
 };
 static const char* const wf_gate_names[] = {
-    "all", "build", "self", "tile", "ctest", "sqlite", "lua", "musl", "rad", "skip", "objcheck", "opt", "san", "cxx", "msan", "tsan", "csmith", "gen",
+    "all", "build", "self", "tile", "ctest", "sqlite", "lua", "musl", "rad", "skip", "objcheck", "opt", "san", "cxx", "calls", "msan", "tsan", "csmith", "gen",
 };
 #define BUSTER_WF_GATE_NAMES (sizeof(wf_gate_names) / sizeof(wf_gate_names[0]))
 
@@ -6546,6 +6546,7 @@ static int wf_gates_main(int argc, char** argv)
             { "opt", wf_gate_opt },
             { "san", wf_gate_san },
             { "cxx", wf_gate_cxx },
+            { "calls", wf_gate_calls },
             { "msan", wf_gate_msan },
             { "tsan", wf_gate_tsan },
             { "csmith", wf_gate_csmith },

@@ -1269,7 +1269,7 @@ static NightlyHosted nightly_hosted(const NightlyFacts* facts, const char* commi
 // workflow for the vector row, where the sanitizer rows run).
 #define BUSTER_NIGHTLY_FUZZ_VERDICT "libFuzzer (ASan + UBSan + leaks) / Vector row verdict (fuzz)"
 // The wavefront gates' verdict (9700x.yml's wavefront job, a call of drawn.yml whose items w1 and w2 share
-// tools/wavefront/wf_gates.c's thirteen gates, #5466, #5966).
+// tools/wavefront/wf_gates.c's fourteen gates, #5466, #5966).
 #define BUSTER_NIGHTLY_WAVEFRONT_VERDICT "Wavefront gates / Vector row verdict (wavefront)"
 // The performance readers' one job (9700x.yml's `performance`, #5464; the plain rows' shard 1 ran them before).
 #define BUSTER_NIGHTLY_PERFORMANCE_JOB "First-party performance readers"

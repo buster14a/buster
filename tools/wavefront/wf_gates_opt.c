@@ -2150,7 +2150,54 @@ static bool wf_gate_csmith(const WfGateCfg* cfg)
 }
 
 // ---------------------------------------------------------------------------
-// 7. Generated expressions and initializers
+// 7. Generated calls
+// ---------------------------------------------------------------------------
+
+// Every pairing of buster's drivers, clang and gcc on wf_calls' cases (#6284), after wf_calls' own checks. The cases are fixed, and what
+// isn't right has a line in tests/wavefront/calls/known.tsv. gcc is on the PATH.
+static bool wf_gate_calls(const WfGateCfg* cfg)
+{
+    static const char* const runs[][2] = {
+        { "base", "1..1500" },
+        { "v3", "1..600" },
+        { "v4", "1..600" },
+    };
+    char src[PATH_MAX], bin[PATH_MAX], known[PATH_MAX], log[PATH_MAX];
+    snprintf(src, sizeof(src), "%s/tools/wavefront/wf_calls.c", cfg->repo);
+    snprintf(bin, sizeof(bin), "%s/wf_calls", cfg->tmp_dir);
+    snprintf(known, sizeof(known), "%s/tests/wavefront/calls/known.tsv", cfg->repo);
+    snprintf(log, sizeof(log), "%s/calls.log", cfg->tmp_dir);
+    char* build[] = { (char*)cfg->clang_bin, "-O1", "-Wall", "-Wextra", "-Werror", src, "-o", bin, NULL };
+    char* self_test[] = { bin, "self-test", "--clang", (char*)cfg->clang_bin, NULL };
+    bool ok = wf_build_wait(cfg, 1u) && wf_build_wait(cfg, 6u) && wf_run_proc(build, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
+    ok = ok && wf_run_proc(self_test, cfg->tmp_dir, NULL, log, log, NULL, 0u, 300u) == 0;
+    const bool ready = ok;
+    if (!ready)
+    {
+        fprintf(stderr, "[calls] FAIL:\n");
+        wf_print_file_tail(log, 8192u);
+    }
+    for (uint32_t i = 0u; ready && i < sizeof(runs) / sizeof(runs[0]); i += 1u) // all, whatever one finds
+    {
+        char* av[] = {
+            bin, "run", "--config", (char*)runs[i][0], "--cases", (char*)runs[i][1], "--cc", (char*)cfg->wf_cc_bin, "--opt", (char*)cfg->wf_opt_cc_bin, "--clang", (char*)cfg->clang_bin, "--known", known, NULL,
+        };
+        if (wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 900u) == 0)
+        {
+            wf_print_file_lines(log, "calls", "");
+        }
+        else
+        {
+            ok = false;
+            fprintf(stderr, "[calls] FAIL: %s (a fix changes or removes its lines in tests/wavefront/calls/known.tsv)\n", runs[i][0]);
+            wf_print_file_tail(log, 16384u);
+        }
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// 8. Generated expressions and initializers
 // ---------------------------------------------------------------------------
 
 // buster-wf-cc against clang and gcc on wf_gen's cases (#5638), after wf_gen's own checks. The cases are fixed, so a run repeats, and a

@@ -313,6 +313,13 @@ compiler/thread-sanitizer
   owner    runner
   today    wf_gates tsan
 
+compiler/calls
+  proves   Calls between buster's drivers, clang and gcc pass and return every value, for generated signatures
+  owner    runner
+  needs    avx512
+  expects  Known failures are listed by issue, and the rules on which clang and gcc differ with both answers. A new one fails, and so does a listed one that passes
+  today    wf_gates calls
+
 compiler/csmith
   proves   Csmith's programs give clang's results from both drivers
   owner    runner
