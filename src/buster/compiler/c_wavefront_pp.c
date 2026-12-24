@@ -9822,6 +9822,31 @@ static void wf_pp_materialize_macro_cold(WfEngine* eng, uint32_t mid)
     }
 }
 
+// Checks a function-like #define's parameters, which the body parser reads only when the macro is used (#6340). The '('
+// is at src[p - 1]. The plain list, words that start no digit with one comma between two of them, takes one load.
+BUSTER_WF_WARM_FE
+static void wf_pp_params_check(WfEngine* eng, uint64_t p, uint64_t next)
+{
+    const __m512i v = _mm512_loadu_si512((const void*)(eng->src + p));
+    const uint64_t close = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(')'));
+    const uint64_t list = _blsmsk_u64(close) >> 1; // the bytes before the ')'
+    const uint64_t digit = (uint64_t)_mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, _mm512_set1_epi8('0')), _mm512_set1_epi8(10));
+    const uint64_t word = digit | (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('_')) |
+                          (uint64_t)_mm512_cmplt_epu8_mask(_mm512_sub_epi8(_mm512_or_si512(v, _mm512_set1_epi8(0x20)), _mm512_set1_epi8('a')), _mm512_set1_epi8(26));
+    const uint64_t comma = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(','));
+    const uint64_t blank = (uint64_t)(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(' ')) | _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\t')));
+    const uint64_t start = word & ~(word << 1) & list;
+    const uint64_t event = start | (comma & list);
+    const uint32_t count = (uint32_t)_mm_popcnt_u64(event);
+    // The words and commas in order must alternate from a word to a word: ones at the even places of an odd count.
+    const uint64_t order = _pext_u64(start, event) ^ _bzhi_u64(UINT64_C(0x5555555555555555), count);
+    const uint64_t wrong = (list & ~(word | comma | blank)) | (start & digit) | order | (uint64_t)(count != 0u && (count & 1u) == 0u);
+    if (BUSTER_UNLIKELY(close == 0u || wrong != 0u))
+    {
+        wf_pp_params_check_cold(eng, p, next);
+    }
+}
+
 BUSTER_WF_WARM_FE
 static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t name_len, uint64_t after_name, uint64_t line_end)
 {
@@ -9896,6 +9921,10 @@ static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t 
                             }
                         }
                     }
+                }
+                if (src[after_name] == '(')
+                {
+                    wf_pp_params_check(eng, after_name + 1u, line_end);
                 }
                 m.mac_kind = WF_MAC_LAZY;
                 m.tok_start = (uint32_t)after_name;
@@ -14496,7 +14525,11 @@ static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next)
         wf_fail_cold(eng, "invalid filename for #line directive"); // clang's diagnostic for an open one (#5894)
     }
     const bool stray = BUSTER_UNLIKELY(eng->saw_stray) && wf_pp_reject_stray_tokens_cold(eng, exp, ne);
-    if (!stray && ne != 0u)
+    if (!stray && ne == 0u)
+    {
+        wf_fail_cold(eng, "#line directive requires a positive integer argument");
+    }
+    else if (!stray)
     {
         WfIncFrame* const fr = &eng->inc_stack[eng->inc_depth];
         int32_t line_num = 0;
@@ -14504,6 +14537,10 @@ static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next)
         {
             fr->line_off = (uint32_t)next;
             fr->line_num = line_num;
+        }
+        else
+        {
+            wf_fail_cold(eng, "#line directive requires a simple digit sequence"); // `#1x`, `#line X` (#6340)
         }
         if (ne >= 2u && exp[1].kind == WF_TOK_STR)
         {
