@@ -392,9 +392,8 @@ struct WfOptUnitStore
     uint32_t name_max;    // the highest identifier that a stored function names. Only a change of one up to it can matter
     uint32_t name_top;    // the highest one that the last function names, until wf_opt_store_names
     uint32_t name_most;   // the highest one that any names
-    uint8_t* name_is;     // 1 for each identifier above name_floor that a stored function names, once it isn't in name_late any more
-    uint32_t* name_late;  // the ones that were noted last, BUSTER_WF_OPT_NAME_LATE at most
-    uint32_t name_late_count;
+    uint8_t* name_is;     // 1 for each identifier above name_floor that the first name_marked functions name
+    uint32_t name_marked;
     uint32_t name_floor;  // up to here, a stored function may name any
     uint32_t name_seen[2]; // how many identifiers there were in the last batch of tokens with a stored function, and in the one before
     uint32_t name_sid;    // the number of structs when the last function was stored
