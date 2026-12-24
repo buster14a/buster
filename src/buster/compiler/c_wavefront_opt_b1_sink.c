@@ -3758,7 +3758,12 @@ static uint32_t wf_sink_asm_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t body_en
     {
         wf_b1_refuse_text(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "inline assembly,", tmpl);
     }
-    return end < body_end && kinds[end] == WF_TOK_SEMI ? end + 1u : end;
+    const bool ends = end < body_end && kinds[end] == WF_TOK_SEMI;
+    if (!ends)
+    {
+        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "an asm without a ';'");
+    }
+    return ends ? end + 1u : end;
 }
 
 BUSTER_WF_OPT_B1_COLD_OZ

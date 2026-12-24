@@ -10528,6 +10528,10 @@ static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t bod
         {
             p += 1u;
         }
+        else
+        {
+            wf_fail_cold(eng, "expected ';' after an asm statement");
+        }
         result = p;
     }
     return result;
