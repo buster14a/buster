@@ -1751,6 +1751,53 @@ static bool b1_run_tls_symbols(void)
     return ok;
 }
 
+// Suite 1f: the mark for a loop with two entries goes along with the body (#6090). B2 builds other intervals for a function that
+// has one, and no program's output shows that it is missing.
+static bool b1_run_inlined_goto(void)
+{
+    static const char* const src =
+        "#define AI inline __attribute__((always_inline))\n"
+        "AI int two(int n, int late)\n"
+        "{\n"
+        "    int s = 1, k = 0;\n"
+        "    if (late) goto middle;\n"
+        "    while (k < n) { s = s * 3 + k; middle: k += 1; }\n"
+        "    return s;\n"
+        "}\n"
+        "AI int one(int n) { int s = 1; while (n > 0) { s = s * 3 + n; n -= 1; } return s; }\n"
+        "int has_two(int n) { return two(n, n & 1); }\n"
+        "int has_one(int n) { return one(n); }\n";
+    bool ok = false;
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    if (!wf_opt_mod_init(&mod, UINT64_C(8) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20))
+    {
+        fprintf(stderr, "FAIL [inlined_goto]: allocation failed\n");
+    }
+    else
+    {
+        WfB1Stats st;
+        uint32_t two = 0u;
+        uint32_t one = 0u;
+        memset(&st, 0, sizeof(st));
+        ok = b1_compile_and_build_mem("inlined_goto", src, &mod, &ssa, &st) && st.refused_fns == 0u && b1_find_func_by_name(&mod, "has_two", &two) &&
+             b1_find_func_by_name(&mod, "has_one", &one);
+        const uint32_t both = BUSTER_WF_IR_FN_LEAF | BUSTER_WF_IR_FN_HAS_IRREDUCIBLE;
+        ok = ok && (mod.funcs[two].flags & both) == both && (mod.funcs[one].flags & both) == BUSTER_WF_IR_FN_LEAF && mod.funcs[one].loop_count == 1u;
+        if (ok)
+        {
+            printf("[inlined_goto] PASS (a loop with two entries is one in the function that takes its body, too)\n");
+        }
+        else
+        {
+            fprintf(stderr, "FAIL [inlined_goto]: a body isn't inlined, or its loop with two entries isn't marked\n");
+        }
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
 // Suite 1c: static initializers that compute with label addresses (#5857). B1's label tables hold `&&label` pointers
 // alone; a difference, an offset or a cast must be refused, never read as a list of addresses.
 static bool b1_run_label_diff_refusal(void)
@@ -2411,7 +2458,7 @@ static bool b1_run_single_unit(const char* label, const char* path, char* const*
             const uint32_t tok_tot = b1_eng.opt != NULL ? b1_eng.opt->store.tok_kind_used : 0u;
             const size_t arena_sz = tok_tot > 800000u ? (UINT64_C(512) << 20) : (UINT64_C(128) << 20);
             const size_t ssa_sz = tok_tot > 800000u ? (UINT64_C(64) << 20) : (UINT64_C(32) << 20);
-            if (!wf_opt_mod_init_for_engine(&mod, &b1_eng, arena_sz) ||
+            if (!wf_opt_mod_init_for_engine(&mod, &b1_eng, arena_sz, true) ||
                 !wf_opt_ssa_init_sub_top(&ssa, &mod, ssa_sz))
             {
                 fprintf(stderr, "[%s] FAIL: WfOptModule single-slab init failed\n", label);
@@ -2712,6 +2759,10 @@ int main(int argc, char** argv)
             all_ok = false;
         }
         if (!b1_run_label_diff_refusal())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_inlined_goto())
         {
             all_ok = false;
         }

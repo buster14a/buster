@@ -79,6 +79,88 @@ struct WfB1DirectFn
 };
 _Static_assert(sizeof(WfB1DirectFn) == 64u, "WfB1DirectFn must fit in one 64-byte cache line");
 
+enum WfInlState
+{
+    WF_INL_NEW = 0,
+    WF_INL_OPEN = 1,   // it or its callees are being lowered: a call of it is recursion
+    WF_INL_CALLED = 2, // its calls stay calls
+    WF_INL_TAKEN = 3,  // its body goes into its callers
+};
+
+enum WfInlFlag
+{
+    WF_INL_ONE_BLOCK = 1u,
+    WF_INL_GOTO = 2u,      // its blocks may form a loop with two entries
+    WF_INL_OWN_DATA = 4u,  // it has a static object or its name
+    WF_INL_LAST_RET = 8u,  // it returns once, at its end
+    WF_INL_MAY = 16u,      // always_inline, and nothing in its declarations keeps its calls
+    WF_INL_NEEDED = 32u,   // always_inline, and nothing defines it but inline (C17 6.7.4p7): its calls have nothing to call
+    WF_INL_SEEN = 64u,     // its declarations have been looked at for the two above
+};
+
+// A function of the unit as a callee (c_wavefront_opt_inline.c), by its index in the capture store.
+typedef struct WfInlFn WfInlFn;
+struct WfInlFn
+{
+    uint32_t func;    // its finished rows in the module, or UINT32_MAX
+    uint32_t special; // the mask of its rows that need more than a copy, in WfInline.special
+    uint32_t lists;   // its vectors made of lanes, in WfInline.lists
+    uint32_t list_count;
+    uint8_t state;    // enum WfInlState
+    uint8_t flags;    // enum WfInlFlag
+};
+
+// A vector that B1 made of lanes, which are rows, by the rows [first, end).
+typedef struct WfInlList WfInlList;
+struct WfInlList
+{
+    uint32_t wty;
+    uint32_t lanes; // in WfInline.lanes, all that the type has
+    uint32_t first;
+    uint32_t end;
+    uint32_t ptr;    // the row with its object's address, or BUSTER_WF_IR_VAL_NONE for one in a register
+    uint32_t result; // the row that it is, if it is in a register
+};
+
+// The rows, blocks and variables that a function's calls may bring.
+typedef struct WfInlRoom WfInlRoom;
+struct WfInlRoom
+{
+    uint32_t insts;
+    uint32_t blocks;
+    uint32_t vars;
+};
+
+typedef struct WfInline WfInline;
+struct WfInline
+{
+    WfOptIrArena arena;
+    WfInlFn* fns;  // NULL where no function of the unit is always_inline
+    uint32_t last; // the function that was lowered last
+    WfInlRoom room; // for the one being lowered
+    uint64_t* special;
+    uint32_t special_used;
+    uint32_t special_cap;
+    WfInlList* lists;
+    uint32_t list_count;
+    uint32_t list_cap;
+    uint32_t* lanes;
+    uint32_t lane_count;
+    uint32_t lane_cap;
+    // For the body being taken: where each row of the callee is in the caller, then each home as the current block has it;
+    // the variables that the homes are, behind them the values of one block's writes; the homes that the current block has
+    // read; the blocks; the rows left to handle.
+    uint32_t* map;
+    uint32_t* homes;
+    uint32_t* reads;
+    uint32_t read_count;
+    uint32_t* blocks;
+    uint64_t* todo;
+    uint8_t fn_flags; // of the function being lowered
+};
+
+typedef void WfInlCheck(void* data, uint32_t fi);
+
 typedef struct WfB1ModuleCtx WfB1ModuleCtx;
 struct WfB1ModuleCtx
 {
@@ -112,6 +194,7 @@ struct WfB1ModuleCtx
     WfB1DataSymSpan* tdata_spans;
     uint32_t tdata_span_count;
     bool has_thread_locals; // some symbol is BUSTER_WF_IR_SYM_TLS
+    bool has_returns_twice; // or BUSTER_WF_IR_SYM_RETURNS_TWICE
     char refusal[80];       // a refusal's message that names something
 
     // Persistent O(1) ident_id -> 16-byte local binding array (reset in O(touched) via loc_dirty[] per function!).
@@ -136,9 +219,12 @@ struct WfB1ModuleCtx
     const char* last_refusal; // why the last function was refused, or NULL
     uint8_t last_refused;     // enum WfB1Refusal of the last function
     bool roomy;               // reserve eight times what a function's tokens say it needs
+    uint32_t insts_before;    // mod->insts_used and mod->arena.used before the last function
+    size_t arena_before;
     bool log_refusals;
     bool skip_finalize;
     WfB1Stats stats;
+    WfInline inl;
 };
 
 // ---------------------------------------------------------------------------
@@ -597,8 +683,9 @@ static inline __attribute__((always_inline)) bool wf_b1_ok(const WfB1FnCtx* fc)
 // 4. Module Importer: WfEngine Globals, Rodata, BSS, Externs & Relocs -> WfOptModule
 // ---------------------------------------------------------------------------
 
+// ALL: the module keeps the rows of all functions. Else it has room for one at a time (wf_b1_drop_rows).
 BUSTER_WF_OPT_B1_COLD_OZ
-static bool wf_opt_mod_init_for_engine(WfOptModule* mod, const WfEngine* eng, size_t arena_bytes)
+static bool wf_opt_mod_init_for_engine(WfOptModule* mod, const WfEngine* eng, size_t arena_bytes, bool all)
 {
     const uint32_t fn_cnt = eng->opt != NULL ? eng->opt->store.fn_count : 0u;
     const uint32_t tok_tot = eng->opt != NULL ? eng->opt->store.tok_kind_used : 0u;
@@ -620,7 +707,12 @@ static bool wf_opt_mod_init_for_engine(WfOptModule* mod, const WfEngine* eng, si
         const size_t huge = (size_t)(UINT64_C(2) << 20);
         const size_t half = huge >> 1;
         const bool pop_wr = !eng->lazy_static_fns;
-        const size_t est_inst = ((size_t)tok_tot * 2u / 5u) * sizeof(WfOptInst);
+        // What will be touched, as measured: the longest body has more rows for a token than the average one. In front are B1's tables
+        // for the unit, if they aren't behind the tokens, and B2's for one function.
+        const size_t longest = eng->opt != NULL ? eng->opt->store.tok_longest : 0u;
+        const size_t est_rows = all ? (size_t)tok_tot * 2u / 5u : longest * 4u / 5u;
+        const size_t est_tables = all ? (size_t)tok_tot * 5u : longest * 30u;
+        const size_t est_inst = est_rows * sizeof(WfOptInst);
         const size_t huge_inst = est_inst >= half ? ((est_inst + half) & ~(huge - 1u)) : 0u;
         if (huge_inst != 0u && mod->insts_buf != NULL &&
             huge_inst <= (size_t)mod->insts_cap * sizeof(WfOptInst))
@@ -631,7 +723,7 @@ static bool wf_opt_mod_init_for_engine(WfOptModule* mod, const WfEngine* eng, si
                 (void)madvise((void*)mod->insts_buf, huge_inst, BUSTER_WF_MADV_POPULATE_WRITE);
             }
         }
-        const size_t est_aux = ((size_t)tok_tot * 2u / 5u) * sizeof(WfOptInstAux);
+        const size_t est_aux = est_rows * sizeof(WfOptInstAux);
         const size_t huge_aux = est_aux >= half ? ((est_aux + half) & ~(huge - 1u)) : 0u;
         if (huge_aux != 0u && mod->aux_buf != NULL &&
             huge_aux <= (size_t)mod->insts_cap * sizeof(WfOptInstAux))
@@ -643,7 +735,7 @@ static bool wf_opt_mod_init_for_engine(WfOptModule* mod, const WfEngine* eng, si
             }
         }
         const bool tok_huge = eng->opt != NULL && eng->opt->store.tok_huge;
-        const size_t est_front = mod->arena.used + (size_t)tok_tot * 5u + (tok_huge ? 0u : (size_t)eng->ident_count * 26u);
+        const size_t est_front = mod->arena.used + est_tables + (tok_huge && all ? 0u : (size_t)eng->ident_count * 26u);
         const size_t huge_front = est_front >= half ? ((est_front + half) & ~(huge - 1u)) : 0u;
         if (huge_front != 0u && huge_front <= mod->arena.cap)
         {
@@ -656,6 +748,13 @@ static bool wf_opt_mod_init_for_engine(WfOptModule* mod, const WfEngine* eng, si
     }
 #endif
     return ok;
+}
+
+// Gives back the room of the function that was lowered last. Nothing reads its rows any more.
+static inline void wf_b1_drop_rows(WfB1ModuleCtx* mc)
+{
+    mc->mod->insts_used = mc->insts_before;
+    mc->mod->arena.used = mc->arena_before;
 }
 
 BUSTER_WF_OPT_B1_COLD_OZ
@@ -811,6 +910,7 @@ static void wf_b1_mod_ctx_destroy(WfB1ModuleCtx* mc)
         }
         wf_opt_ssa_bind_mod(mc->ssa, NULL);
     }
+    wf_opt_ir_arena_destroy(&mc->inl.arena);
     wf_opt_ir_arena_destroy(&mc->map_arena);
     memset(mc, 0, sizeof(*mc));
 }
@@ -897,6 +997,33 @@ static bool wf_b1_ident_is_thread_local(const WfEngine* eng, uint32_t ident_id)
     return ident_id != 0u && ident_id <= eng->ident_count && wf_bind_sym_kind(eng->binds[ident_id]) == WF_SYM_TLS;
 }
 
+// Whether calls of the identifier's function can return twice: one of its declarations says so, or it has one of the names that clang
+// takes for it.
+static bool wf_b1_ident_returns_twice(const WfEngine* eng, uint32_t ident_id)
+{
+    static const char names[7][12] = { "setjmp", "_setjmp", "sigsetjmp", "__sigsetjmp", "savectx", "vfork", "getcontext" };
+    const WfOptCtx* const opt = eng->opt;
+    const uint32_t len = eng->ident_str_len[ident_id];
+    const char* const name = (const char*)wf_ident_ptr(eng, ident_id);
+    bool result = opt != NULL && ident_id < opt->ident_meta_cap && (opt->ident_meta[ident_id].attr_flags & BUSTER_WF_OPT_ATTR_RETURNS_TWICE) != 0u;
+    for (uint32_t k = 0u; k < 7u && !result && len >= 5u && len <= 11u; k += 1u)
+    {
+        result = len == strlen(names[k]) && memcmp(name, names[k], len) == 0;
+    }
+    return result;
+}
+
+// Symbol SYM is the identifier's from here on.
+static void wf_b1_name_sym(WfB1ModuleCtx* mc, uint32_t ident_id, uint32_t sym)
+{
+    mc->ident_to_sym[ident_id] = sym + 1u;
+    if (wf_b1_ident_returns_twice(mc->eng, ident_id))
+    {
+        mc->mod->syms[sym].flags |= BUSTER_WF_IR_SYM_RETURNS_TWICE;
+        mc->has_returns_twice = true;
+    }
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_b1_get_or_add_ident_sym_slow_cold(WfB1ModuleCtx* mc, uint32_t ident_id, bool is_func, uint8_t ret_ty)
 {
@@ -916,7 +1043,7 @@ static uint32_t wf_b1_get_or_add_ident_sym_slow_cold(WfB1ModuleCtx* mc, uint32_t
             if (osym != 0u && osym < mc->objsym_cap && mc->objsym_to_sym[osym] != 0u)
             {
                 sym = mc->objsym_to_sym[osym] - 1u;
-                mc->ident_to_sym[ident_id] = sym + 1u;
+                wf_b1_name_sym(mc, ident_id, sym);
             }
             else
             {
@@ -930,7 +1057,7 @@ static uint32_t wf_b1_get_or_add_ident_sym_slow_cold(WfB1ModuleCtx* mc, uint32_t
                     {
                         wf_b1_mark_thread_local(mc, sym);
                     }
-                    mc->ident_to_sym[ident_id] = sym + 1u;
+                    wf_b1_name_sym(mc, ident_id, sym);
                 }
             }
         }
@@ -1113,7 +1240,7 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
             mc->objsym_to_sym[si] = ir_sym + 1u;
             if (names_ident)
             {
-                mc->ident_to_sym[ident_id] = ir_sym + 1u;
+                wf_b1_name_sym(mc, ident_id, ir_sym);
             }
         }
     }
@@ -2809,6 +2936,13 @@ static uint32_t wf_b1_materialize_unit_bf_cold(WfB1FnCtx* fc, WfB1Val v, uint32_
     return cur;
 }
 
+// What a copy of an object of type WTY may assume of its address. A vector's object may have no more than 16 (wf_b1_vec_ident_align).
+static inline uint16_t wf_b1_copy_align(WfB1FnCtx* fc, uint32_t wty)
+{
+    const uint32_t align = wf_b1_pow2_align(wf_type_align(fc->eng, wty));
+    return (uint16_t)(align < 16u ? align : 16u);
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_b1_materialize_bf_cold(WfB1FnCtx* fc, WfB1Val v, uint32_t wty, uint16_t mfl, uint32_t alias_id)
 {
@@ -2891,7 +3025,7 @@ static uint32_t wf_b1_materialize_rval_cold(WfB1FnCtx* fc, WfB1Val v)
         {
             const uint32_t ptr = wf_b1_addr_of(fc, v);
             const uint32_t sz = wf_type_byte_size(fc->eng, wty);
-            const uint16_t al = (uint16_t)wf_b1_pow2_align(wf_type_align(fc->eng, wty));
+            const uint16_t al = wf_b1_copy_align(fc, wty);
             out = wf_b1_emit_checked(fc, WF_IR_OP_AGG_LOAD, WF_IR_TY_AGG,
                                      (uint16_t)(mfl & BUSTER_WF_IR_F_VOLATILE),
                                      ptr, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
@@ -2920,7 +3054,7 @@ static uint32_t wf_b1_materialize_rval_cold(WfB1FnCtx* fc, WfB1Val v)
         if (ir_ty == WF_IR_TY_AGG)
         {
             const uint32_t sz = wf_type_byte_size(fc->eng, wty);
-            const uint16_t al = (uint16_t)wf_b1_pow2_align(wf_type_align(fc->eng, wty));
+            const uint16_t al = wf_b1_copy_align(fc, wty);
             out = wf_b1_emit_checked(fc, WF_IR_OP_AGG_LOAD, WF_IR_TY_AGG,
                                      (uint16_t)(mfl & BUSTER_WF_IR_F_VOLATILE),
                                      ptr, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
@@ -3414,7 +3548,7 @@ static WfB1Val wf_b1_store_agg_cold(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rhs, uin
     (void)(wf_b1_refuse_type(fc, lty) || wf_b1_refuse_type(fc, rhs.wf_ty)); // two complex types convert, and the copy wouldn't
     const uint32_t dptr = wf_b1_addr_of(fc, lhs);
     const uint32_t sz = wf_type_byte_size(fc->eng, lty);
-    const uint16_t al = (uint16_t)wf_b1_pow2_align(wf_type_align(fc->eng, lty));
+    const uint16_t al = wf_b1_copy_align(fc, lty);
     if (wf_b1_v_kind(rhs) == WF_B1_V_SSA && wf_opt_ssa_val_ty(fc->ssa, wf_b1_v_id(rhs)) == WF_IR_TY_AGG)
     {
         (void)wf_b1_emit_checked(fc, WF_IR_OP_AGG_STORE, WF_IR_TY_VOID,
@@ -4932,6 +5066,9 @@ static uint32_t wf_b1_call_abi_describe_cold(WfB1FnCtx* fc, uint8_t ret_irty, ui
     return described;
 }
 
+static uint32_t wf_inl_body(WfB1FnCtx* fc, uint32_t id, const uint32_t* args, const uint32_t* wtys, uint32_t nargs, uint8_t ret);
+static WfB1Val wf_inl_take(WfB1FnCtx* fc, uint32_t fi, const uint32_t* args, uint32_t nargs, uint32_t ret_wty, uint32_t ret_opt_ty);
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* args, uint32_t nargs)
 {
@@ -5093,7 +5230,16 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                     }
                 }
             }
-            if (BUSTER_LIKELY(wf_b1_ok(fc)))
+            const uint32_t body = wf_b1_ok(fc) && is_direct && fc->mc->inl.fns != NULL
+                                      ? wf_inl_body(fc, wf_b1_v_fn_ident(callee), dst_args, passed, nargs, wf_b1_ir_ty_from_wfty(fc->eng, ret_wty))
+                                      : UINT32_MAX;
+            if (body != UINT32_MAX)
+            {
+                uint32_t mine[BUSTER_WF_MAX_PARAMS]; // the body's own calls go where the arguments are
+                memcpy(mine, dst_args, (size_t)nargs * sizeof(uint32_t));
+                res = wf_inl_take(fc, body, mine, nargs, ret_wty, ret_opt_ty);
+            }
+            else if (BUSTER_LIKELY(wf_b1_ok(fc)))
             {
                 ssa->call_arg_count = arg_off + nargs;
                 const uint8_t ret_irty = wf_b1_ir_ty_from_wfty(fc->eng, ret_wty);

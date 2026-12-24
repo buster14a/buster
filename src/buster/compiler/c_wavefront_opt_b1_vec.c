@@ -186,12 +186,12 @@ static uint32_t wf_b1_vec_splat(WfB1FnCtx* fc, const WfB1VecTy* t, uint32_t id)
     return v;
 }
 
-// A temporary object of T's size.
+// A temporary object of T's size. Vectors are read and written 16 bytes at a time, and nothing in the program can see its address, so
+// it has no greater alignment.
 BUSTER_WF_COLD
 static uint32_t wf_b1_vec_temp(WfB1FnCtx* fc, const WfB1VecTy* t)
 {
-    const uint32_t align = wf_b1_pow2_align(wf_type_align(fc->eng, t->wty));
-    const uint32_t ptr = wf_b1_ok(fc) ? wf_opt_ssa_emit_stack(fc->ssa, t->size, (uint16_t)(align > 16u ? align : 16u)) : BUSTER_WF_IR_VAL_NONE;
+    const uint32_t ptr = wf_b1_ok(fc) ? wf_opt_ssa_emit_stack(fc->ssa, t->size, 16u) : BUSTER_WF_IR_VAL_NONE;
     if (ptr == BUSTER_WF_IR_VAL_NONE)
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "no room for a temporary vector");
@@ -885,6 +885,47 @@ static uint32_t wf_b1_vec_build(WfB1FnCtx* fc, const WfB1VecTy* t, uint32_t n, c
     return r;
 }
 
+// Makes the vector whose lanes are all at LANES, in the object at PTR when it doesn't fit a register. Returns its last piece.
+BUSTER_WF_COLD
+static uint32_t wf_b1_vec_fill(WfB1FnCtx* fc, const WfB1VecTy* t, const uint32_t* lanes, uint32_t ptr)
+{
+    WfInline* const inl = &fc->mc->inl;
+    const uint32_t total = t->size / t->lane;
+    const uint32_t n = t->size < 16u ? t->size : 16u;
+    const uint32_t first = fc->ssa->draft_count;
+    uint32_t r = BUSTER_WF_IR_VAL_NONE;
+    for (uint32_t off = 0u; off < t->size && wf_b1_ok(fc); off += n)
+    {
+        r = wf_b1_vec_build(fc, t, n, lanes + off / t->lane);
+        if (ptr != BUSTER_WF_IR_VAL_NONE)
+        {
+            wf_b1_vec_store(fc, ptr, off, n, r);
+        }
+    }
+    // A variable that another block wrote has no row yet.
+    bool rows = inl->fns != NULL && fc->ssa->draft_count > first && inl->list_count < inl->list_cap && inl->lane_count + total <= inl->lane_cap && wf_b1_ok(fc);
+    for (uint32_t k = 0u; k < total && rows; k += 1u)
+    {
+        rows = lanes[k] < first;
+    }
+    if (rows)
+    {
+        // A caller that this function goes into may have constants for the lanes, or one value for several.
+        inl->lists[inl->list_count] = (WfInlList){
+            .wty = t->wty,
+            .lanes = inl->lane_count,
+            .first = first,
+            .end = fc->ssa->draft_count,
+            .ptr = ptr,
+            .result = r,
+        };
+        memcpy(inl->lanes + inl->lane_count, lanes, (size_t)total * sizeof(uint32_t));
+        inl->list_count += 1u;
+        inl->lane_count += total;
+    }
+    return r;
+}
+
 // The vector of type WTY whose lanes, COUNT of them, are at LANES; the rest are zero.
 BUSTER_WF_COLD
 static WfB1Val wf_b1_vec_from_lanes(WfB1FnCtx* fc, const WfB1VecTy* t, uint32_t* lanes, uint32_t count)
@@ -897,17 +938,7 @@ static WfB1Val wf_b1_vec_from_lanes(WfB1FnCtx* fc, const WfB1VecTy* t, uint32_t*
         lanes[k] = zero;
     }
     const uint32_t ptr = wf_b1_vec_open(fc, t);
-    const uint32_t n = t->size < 16u ? t->size : 16u;
-    uint32_t r = BUSTER_WF_IR_VAL_NONE;
-    for (uint32_t off = 0u; off < t->size && wf_b1_ok(fc); off += n)
-    {
-        r = wf_b1_vec_build(fc, t, n, lanes + off / t->lane);
-        if (ptr != BUSTER_WF_IR_VAL_NONE)
-        {
-            wf_b1_vec_store(fc, ptr, off, n, r);
-        }
-    }
-    return wf_b1_vec_close(ptr, r, t->wty);
+    return wf_b1_vec_close(ptr, wf_b1_vec_fill(fc, t, lanes, ptr), t->wty);
 }
 
 // ---------------------------------------------------------------------------
@@ -1388,4 +1419,13 @@ static bool wf_b1_vec_ident_is_written(WfB1FnCtx* fc, uint32_t ident_id)
         found = fc->vec_written[k] == ident_id;
     }
     return found;
+}
+
+// The alignment of the object of variable IDENT_ID, whose type WTY or declaration asks for AL, more than 16. A vector's needs no more than
+// a temporary's where the program doesn't take its address: aligning it takes five instructions at run time.
+BUSTER_WF_COLD
+static uint16_t wf_b1_vec_ident_align(WfB1FnCtx* fc, uint32_t ident_id, uint32_t wty, uint16_t al)
+{
+    const bool hidden = wf_ty_is_vector(fc->eng, wty) && !wf_is_addr_taken_fast(fc->eng, ident_id) && !wf_b1_vec_ident_is_written(fc, ident_id);
+    return hidden ? 16u : al;
 }

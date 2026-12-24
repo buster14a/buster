@@ -368,6 +368,9 @@ Part of [the wavefront guide](wavefront.md).
   multi-return, variadic, hidden `sret`, indirect calls, `cmpxchg16b`, `cpuid`, `setjmp`/`longjmp`,
   borderline-mop unflushed functions, and large flushed functions; the `values` suite checks exact prologue push counts
   via `objdump -d` and tile invariance from 16 to 80, and `san` compiles `callee_save.c` under ASan+UBSan.
+- `returns_twice.c` ([#6090](https://github.com/buster14a/buster/issues/6090)): values that only the second return of `_setjmp` needs keep
+  their places in the frame while the code behind the first one fills others. Once under that name and once under one that only its
+  declaration, `returns_twice`, makes known. `returns_twice_main.c` has that function, which jumps to `_setjmp`.
 - `fold64.c` ([#5309](https://github.com/buster14a/buster/issues/5309)): 64-bit, `uint32_t`, and sub-32 `IMM op IMM`
   constant folding in `wf_expr_binop_io_cold` / `wf_fold_const_binop_cold` (leaving `.text.wf_hot_be` untouched),
   64-bit and `uint32_t` literal immediate packing (`wf_expr_rare_atom_warm`, `wf_leaf_slow`), constant index

@@ -10,8 +10,8 @@
 //   wf_opt_diff self-test [options]                          planted faults must be found, and named, in time
 //
 // Options: --wf-opt BIN and --wf-cc BIN (the drivers), --objcheck BIN (wf_objcheck, #5837), --clang BIN, --csmith BIN,
-// --csmith-include DIR, --yarpgen BIN, --known FILE, --allow-refusals, --jobs N, --dir DIR (kept; by default a directory that is removed when
-// nothing is wrong).
+// --csmith-include DIR, --yarpgen BIN, --known FILE, --allow-refusals, --inline, --jobs N, --dir DIR (kept; by default a directory that is
+// removed when nothing is wrong).
 //
 // A program's answer is its exit status and what it prints. clang gives it at -O0 and at -O2, and where the two differ, or
 // the program doesn't end in time, the program is left out and counted. buster-wf-cc and buster-wf-opt at -O1, -O2 and -O3
@@ -29,6 +29,10 @@
 // how the report's text for it begins: `wrong: it prints something else`. A failure that it doesn't list fails the run, and so
 // does a listed one that is right, that fails in another way, or whose case the run leaves out or doesn't have. So a fix
 // removes its lines, and a fault of another kind in the same program isn't taken for the known one.
+//
+// --inline makes each generated function but main `always_inline` (#6090). With YARPGen, and for Csmith's even seeds, nothing defines
+// it but inline, so its calls have to take its body. For odd seeds it's `static`: the inliner decides, and a function may be both
+// inlined and called. Bodies grow with each other, so some programs are past the inliner's limits: --allow-refusals goes with it.
 //
 // Layout: processes and files; programs (diff_compile, diff_link, diff_answers); the search (DiffTarget, diff_probe,
 // diff_bisect); one case (diff_judge); many (diff_run_cases, diff_report); the faulty compiler and the self-test; main.
@@ -79,6 +83,7 @@ struct DiffCfg
     const char* csmith_include;
     const char* yarpgen;
     bool from_yarpgen; // the seeds are YARPGen's, and not Csmith's
+    bool inline_all;   // --inline
     const char* known;
     const char* test;
     char dir[PATH_MAX - 512];
@@ -465,6 +470,43 @@ static bool diff_yarpgen(const DiffCfg* cfg, uint32_t seed, const char* path, co
     return diff_exec(argv, dir, log, NULL, 10u) == 0 && diff_write(path, unit, sizeof(unit) - 1u);
 }
 
+// Makes the functions of the generated file PATH, but main, `always_inline`, and with NEEDED ones that nothing defines but inline (C17
+// 6.7.4p7). Their declarations and definitions begin a line: with `static` in Csmith's files, where variables do too, and with
+// `void` in YARPGen's.
+static bool diff_inline_all(const DiffCfg* cfg, const char* path, bool needed)
+{
+    const char* const always = needed ? "inline __attribute__((always_inline)) " : "static __attribute__((always_inline)) ";
+    const size_t added = strlen(always);
+    size_t bytes = 0u;
+    char* const text = diff_read(path, &bytes);
+    size_t lines = 1u;
+    for (size_t i = 0u; i < bytes; i += 1u)
+    {
+        lines += text[i] == '\n' ? 1u : 0u;
+    }
+    char* const out = text != NULL ? malloc(bytes + lines * added) : NULL;
+    size_t length = 0u;
+    size_t at = 0u;
+    while (out != NULL && at < bytes)
+    {
+        const char* const line = text + at;
+        const size_t left = strcspn(line, "\n");
+        const char* const name = strstr(line, "func_");
+        const bool made = cfg->from_yarpgen ? strncmp(line, "void ", 5u) == 0 : strncmp(line, "static ", 7u) == 0 && name != NULL && name < line + left;
+        const size_t skip = made && !cfg->from_yarpgen ? 7u : 0u;
+        const size_t rest = left - skip + (at + left < bytes ? 1u : 0u);
+        memcpy(out + length, always, made ? added : 0u);
+        length += made ? added : 0u;
+        memcpy(out + length, line + skip, rest);
+        length += rest;
+        at += left + 1u;
+    }
+    const bool ok = out != NULL && diff_write(path, out, length);
+    free(out);
+    free(text);
+    return ok;
+}
+
 // The last line of LOG that says something, for a report.
 static void diff_last_line(const char* log, char* out, size_t cap)
 {
@@ -722,6 +764,12 @@ static void diff_run_case(const DiffCfg* cfg, uint32_t i, DiffCase* result)
             ok = ok && (unlink(unit) == 0 || errno == ENOENT);
         }
         ok = ok && (cfg->from_yarpgen ? diff_yarpgen : diff_csmith)(cfg, cfg->seed_first + i, unit, dir, log);
+        for (uint32_t f = cfg->from_yarpgen ? 1u : 3u; f < (cfg->from_yarpgen ? 3u : 4u) && cfg->inline_all && ok; f += 1u)
+        {
+            char file[PATH_MAX];
+            snprintf(file, sizeof(file), "%s/%s", dir, files[f]);
+            ok = diff_inline_all(cfg, file, cfg->from_yarpgen || (cfg->seed_first + i) % 2u == 0u);
+        }
     }
     if (ok)
     {
@@ -1103,7 +1151,7 @@ struct DiffCheck
     uint32_t functions; // of a generated program that is searched, or 0
     const char* unit;   // else a program that is judged
     const char* known;  // the text of --known, or NULL
-    int status;         // of a judged program: 0 or 1, and 2 or 3 the same with an object checker that rejects everything
+    int status;         // of a judged program: 0 or 1, plus 2 with an object checker that rejects everything, plus 4 with --inline
     const char* says;
 };
 
@@ -1167,6 +1215,10 @@ static const DiffCheck diff_yarpgen_checks[] = {
     { "a wrong program of YARPGen's, in driver.c", "main", "1", 0u, BUSTER_DIFF_FUNC, NULL, 1, "function 1 of 2, 'main', in 1 steps; wrong alone too" },
     { "a wrong program of YARPGen's that is known by its seed", "f0", "0", 0u, BUSTER_DIFF_FUNC,
       "7\tO1\twrong: it prints\t#1\n7\tO2\twrong: it prints\t#1\n7\tO3\twrong: it prints\t#1\n", 1, "3 known failures, 0 new, 0 listed that didn't happen" },
+    { "a right program of YARPGen's with --inline", NULL, NULL, 0u, BUSTER_DIFF_FUNC, NULL, 4, "O2: 1 right, 0 wrong, 0 refused" },
+    { "a fault in a function that has no code of its own with --inline", "f0", "0", 0u, BUSTER_DIFF_FUNC, NULL, 5, "O2 is refused: faulty-cc: " },
+    { "a wrong program of YARPGen's with --inline: main alone can't take f0's body, and has -O0's code", "main", "1", 0u, BUSTER_DIFF_FUNC, NULL, 5,
+      "function 1 of 2, 'main', in 1 steps; right when it alone is optimized" },
     { "a YARPGen that fails", NULL, NULL, 0u, NULL, NULL, 1, "1 programs, 0 compared with clang's answers, 1 left out: no program" },
     { "a YARPGen that succeeds without func.c, which an earlier run left", NULL, NULL, 0u, "", NULL, 1, "1 programs, 0 compared with clang's answers, 1 left out: no program" },
 };
@@ -1220,10 +1272,14 @@ static bool diff_check(const DiffCfg* cfg, uint32_t i)
         argv[n++] = (char*)c->fault;
         argv[n++] = (char*)c->index;
     }
-    if (c->status > 1)
+    if ((c->status & 2) != 0)
     {
         argv[n++] = "--objcheck";
         argv[n++] = "/bin/false";
+    }
+    if ((c->status & 4) != 0)
+    {
+        argv[n++] = "--inline";
     }
     if (c->known != NULL)
     {
@@ -1381,6 +1437,11 @@ static int diff_options(DiffCfg* cfg, int argc, char** argv, int at)
             cfg->allow_refusals = true;
             taken = 1;
         }
+        else if (strcmp(a, "--inline") == 0)
+        {
+            cfg->inline_all = true;
+            taken = 1;
+        }
         else if (a[0] != '-' || strcmp(a, "--") == 0)
         {
             more = false;
@@ -1486,7 +1547,7 @@ int main(int argc, char** argv)
         {
             fprintf(stderr, "usage: wf_opt_diff csmith --seeds A..B | yarpgen --seeds A..B | units FILE.c... | bisect --test COMMAND -- ARGS... | self-test, with\n"
                             "       --wf-opt BIN [--wf-cc BIN] [--objcheck BIN] [--clang BIN] [--csmith BIN] [--csmith-include DIR]\n"
-                            "       [--yarpgen BIN] [--known FILE] [--allow-refusals] [--jobs N] [--dir DIR]\n");
+                            "       [--yarpgen BIN] [--known FILE] [--allow-refusals] [--inline] [--jobs N] [--dir DIR]\n");
         }
         else if (!cfg.keep_dir && (snprintf(cfg.dir, sizeof(cfg.dir), "%s/wf_opt_diff.XXXXXX", getenv("TMPDIR") != NULL ? getenv("TMPDIR") : "/tmp") < 0 || mkdtemp(cfg.dir) == NULL))
         {

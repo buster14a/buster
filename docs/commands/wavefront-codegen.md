@@ -85,11 +85,9 @@ without the expansion. `c_wavefront_always_inline.c` has all of it.
 - **Measured:** see the [record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-5830-always-inline-2026-12-22).
 - **Above `-O0`** ([#6080](https://github.com/buster14a/buster/issues/6080)) the expansion serves the functions that take
   `-O0`'s code there. The bodies come from the optimizer's store, where all of a unit's are by the time the first function is
-  lowered, so one behind its caller is expanded too, as clang does. The optimizing path itself has no inliner yet
-  ([#6090](https://github.com/buster14a/buster/issues/6090)) and calls these functions. Where that leaves a call with nothing
-  to call, of a C17 inline definition whose body can be expanded, the calling function takes `-O0`'s code. The pass that
-  checks each function first finds these calls (`wf_ai_note_needed`), those in code that never runs included. It expands
-  nothing itself: each called body is checked once, on its own.
+  lowered, so one behind its caller is expanded too, as clang does. The optimized functions have
+  [an inliner of their own](wavefront-optimizer.md#inlined-calls-in-optimized-code-6090). The pass that checks each function first
+  expands nothing: each called body is checked once, on its own.
 - **Fixtures:** `always_inline.c`, `always_inline_needed.c` and `always_inline_c99.c` in `tests/wavefront/values` ([the code fixtures](wavefront-fixtures-code.md)).
 
 ## Instructions outside baseline x86-64 (#5981)
