@@ -305,10 +305,18 @@ struct ForeignSymver
     uint32_t name; // foreign name index + 1 of the base
     uint32_t object;
     uint32_t symbol; // the defining symbol's index in its object
+    bool strong;
+    uint32_t second; // the object of the next strong definition of the same, or 0
 };
 
+static bool foreign_link_same_version(const String8* a, const String8* b)
+{
+    return a->length == b->length && memcmp(a->pointer, b->pointer, a->length) == 0;
+}
+
 // Scans the regular objects' defined global symbols for name@VER / name@@VER definitions, in object and
-// symbol order, deduplicated by (base, version, hidden). With `records` null, only counts them.
+// symbol order, deduplicated by (base, version, hidden): the first strong one counts, or the first. One in a section that a
+// COMDAT group's other copy replaced isn't there. With `records` null, only counts them, duplicates too.
 static uint32_t foreign_link_symver_scan(const Foreign* foreign, ForeignSymver* records)
 {
     uint32_t count = 0;
@@ -328,7 +336,8 @@ static uint32_t foreign_link_symver_scan(const Foreign* foreign, ForeignSymver* 
                 continue;
             }
             const char* at = memchr(name.pointer, '@', name.length);
-            if (at == 0 || at == name.pointer || at + 1 >= name.pointer + name.length)
+            const bool discarded = object->discarded != 0 && symbol.st_shndx < object->elf.section_count && object->discarded[symbol.st_shndx] != 0;
+            if (at == 0 || at == name.pointer || at + 1 >= name.pointer + name.length || discarded)
             {
                 continue;
             }
@@ -345,24 +354,61 @@ static uint32_t foreign_link_symver_scan(const Foreign* foreign, ForeignSymver* 
             {
                 continue;
             }
-            bool duplicate = false;
-            for (uint32_t r = 0; !duplicate && r < count; r += 1)
+            const bool strong = ELF64_ST_BIND(symbol.st_info) == STB_GLOBAL;
+            uint32_t same = 0;
+            while (records != 0 && same < count && !(records[same].name == named && records[same].hidden == hidden && foreign_link_same_version(&records[same].version, &version)))
             {
-                duplicate = records != 0 && records[r].name == named && records[r].hidden == hidden &&
-                            records[r].version.length == version.length &&
-                            memcmp(records[r].version.pointer, version.pointer, version.length) == 0;
+                same += 1;
             }
-            if (!duplicate)
+            const bool duplicate = records != 0 && same < count;
+            if (duplicate && strong && records[same].strong)
             {
-                if (records != 0)
-                {
-                    records[count] = (ForeignSymver){ .base = base, .version = version, .hidden = hidden, .name = named, .object = id, .symbol = sym };
-                }
-                count += 1;
+                records[same].second = records[same].second == 0 ? id : records[same].second;
             }
+            else if (records != 0 && (!duplicate || strong))
+            {
+                records[same] = (ForeignSymver){ .base = base, .version = version, .hidden = hidden, .name = named, .object = id, .symbol = sym, .strong = strong };
+            }
+            count += duplicate ? 0 : 1;
         }
     }
     return count;
+}
+
+// Two strong definitions of one name that the resolution let pass, as each has a version (foreign_win_versioned): of the
+// same version, name@VER or name@@VER, or both the bare name's, which a name@@VER is as well as a plain definition. GNU ld,
+// lld and mold refuse them too. The failure has the name and the later object.
+static ForeignLinkResult foreign_link_version_conflicts(const Foreign* foreign, Arena* arena)
+{
+    ForeignLinkResult result = { 0 };
+    const uint32_t total = foreign_link_symver_scan(foreign, 0);
+    const uint64_t mark = arena->length;
+    ForeignSymver* records = total != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, ForeignSymver, total) : 0;
+    result.error = total != 0 && records == 0 ? FOREIGN_LINK_ERROR_MEMORY : FOREIGN_LINK_ERROR_NONE;
+    const uint32_t count = records != 0 ? foreign_link_symver_scan(foreign, records) : 0;
+    for (uint32_t r = 0; result.error == FOREIGN_LINK_ERROR_NONE && r < count; r += 1)
+    {
+        const ForeignSymver* record = &records[r];
+        const uint32_t name = record->name - 1;
+        const bool plain = foreign->names.resolution[name] == FOREIGN_RESOLUTION_STRONG && (foreign->names.flags[name] & BUSTER_FOREIGN_NAME_VERSIONED_ONLY) == 0;
+        // Of a plain definition and the default version's, the one that comes later in the link.
+        const uint32_t winner = plain ? foreign->names.winner[name].object : 0;
+        const uint32_t later = foreign->positions[winner] > foreign->positions[record->object] ? winner : record->object;
+        uint32_t object = record->second != 0 ? record->second : record->strong && !record->hidden && plain ? later : 0;
+        for (uint32_t e = 0; object == 0 && record->strong && e < r; e += 1)
+        {
+            const bool both = records[e].name == record->name && records[e].strong;
+            object = both && ((!records[e].hidden && !record->hidden) || foreign_link_same_version(&records[e].version, &record->version)) ? record->object : 0;
+        }
+        if (object != 0)
+        {
+            result.error = FOREIGN_LINK_ERROR_DUPLICATE;
+            result.name = record->name;
+            result.object = object;
+        }
+    }
+    arena_pop_to(arena, mark);
+    return result;
 }
 
 static bool foreign_link_nonalloc_needed(const ForeignObject* input, uint32_t section, const Elf64_Shdr* header, String8 name);
@@ -3545,7 +3591,8 @@ static uint32_t foreign_link_pattern_specificity(const String8* pattern)
 // Weighs the patterns of a version script's node, its globals or its locals, for `name` into `decision`, whose rank
 // `best` is: an exact name counts before a wildcard, and that before a bare `*`; among the wildcards a global one before a
 // local one. The first node with an exact name keeps it, and of equal wildcards the last node's has it, as GNU ld, lld
-// and mold do it.
+// and mold do it. Of the bare ones the last node's has it whether it is global or local, as with lld and mold (GNU ld takes
+// only one), and the global one within a node.
 static void foreign_link_script_weigh(const String8* patterns, uint32_t count, bool global, uint32_t node, const uint8_t* name, uint32_t length,
                                       ForeignScriptDecision* decision, uint32_t* best)
 {
@@ -3554,8 +3601,9 @@ static void foreign_link_script_weigh(const String8* patterns, uint32_t count, b
         if (foreign_link_pattern_match(name, length, &patterns[i]))
         {
             const uint32_t specificity = foreign_link_pattern_specificity(&patterns[i]);
-            const uint32_t rank = specificity == 2 ? 5 : 1 + 2 * specificity + (global ? 1 : 0);
-            if (rank > *best || (rank == *best && rank != 5))
+            const uint32_t rank = specificity == 2 ? 5 : specificity == 1 ? (global ? 4 : 3) : 1;
+            const bool beside = rank == 1 && !global && decision->global && decision->node == node;
+            if (rank > *best || (rank == *best && rank != 5 && !beside))
             {
                 *best = rank;
                 *decision = (ForeignScriptDecision){ .matched = true, .global = global, .node = node };
@@ -3807,6 +3855,10 @@ static void foreign_link_build_start(ForeignLinkBuild* build)
     for (uint32_t library = 0; result.error == FOREIGN_LINK_ERROR_NONE && runtime_kind_is_static(kind) && library < foreign->library_count; library += 1)
     {
         result.error = foreign->libraries[library].needed ? FOREIGN_LINK_ERROR_UNSUPPORTED : FOREIGN_LINK_ERROR_NONE;
+    }
+    if (result.error == FOREIGN_LINK_ERROR_NONE && !build->options.allow_multiple)
+    {
+        result = foreign_link_version_conflicts(foreign, arena);
     }
     // A shared library's libraries and versions are a dynamic executable's, without the interpreter.
     if (result.error == FOREIGN_LINK_ERROR_NONE && (executable || kind == RUNTIME_KIND_SHARED))

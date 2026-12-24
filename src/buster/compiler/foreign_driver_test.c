@@ -9077,6 +9077,81 @@ static void foreign_driver_test_exports(String8 bytes, const char* const* names,
 // are those that GNU ld 2.42, lld 23 and mold 3.0 all give for these scripts: an exact name counts before a wildcard and
 // that before a bare `*`, a global wildcard before a local one, of equal wildcards the last, and a name that no pattern
 // has is exported.
+// Two objects that each define `f`, by .symver at a version or plainly, in either order, on one lane and on three: refused
+// as GNU ld, lld and mold refuse them, or linked to the same exports. --allow-multiple-definition takes the refused ones too.
+static void foreign_driver_test_version_duplicates(ForeignTestTally* tally, const char* directory, Arena* arena)
+{
+    static const struct
+    {
+        const char* first;
+        const char* second;
+        // Null for a refusal. The dynamic symbols of one name are in the order of the link, in either of which they may come.
+        const char* exports[2];
+    } cases[] = {
+        { "f@V1", "f@V1", { 0 } },
+        { "f@@V1", "f@@V1", { 0 } },
+        { "f@@V1", "f@V1", { 0 } },
+        { "f@@V1", "f@@V2", { 0 } },
+        { "f@@V1", "f", { 0 } },
+        { "f@V1", "f@V2", { "f@V1 f@V2 ", "f@V2 f@V1 " } },
+        { "f@@V1", "f@V2", { "f@@V1 f@V2 ", "f@V2 f@@V1 " } },
+        { "f", "f@V1", { "f f@V1 ", "f@V1 f " } },
+        { "f@@V1", "weak f", { "f@@V1 ", "" } },
+        { "f@@V1", "weak f@@V1", { "f@@V1 ", "" } },
+        { "weak f@V1", "f@V1", { "f@V1 ", "" } },
+    };
+    ForeignTestPath script;
+    snprintf(script, sizeof(script), "%s/fdriver_duplicates.map", directory);
+    static const char nodes[] = "V1 { }; V2 { } V1;\n";
+    bool ready = foreign_test_write(script, nodes, sizeof(nodes) - 1);
+    for (uint32_t c = 0; ready && c < BUSTER_ARRAY_LENGTH(cases); c += 1)
+    {
+        ForeignTestPath objects[2];
+        for (uint32_t o = 0; o < 2; o += 1)
+        {
+            const char* definition = o == 0 ? cases[c].first : cases[c].second;
+            const bool weak = strncmp(definition, "weak ", 5) == 0;
+            const char* name = definition + (weak ? 5 : 0);
+            const bool versioned = strchr(name, '@') != 0;
+            ForeignTestPath source;
+            char text[256];
+            snprintf(source, sizeof(source), "%s/fdriver_duplicate_%u_%u.c", directory, c, o);
+            snprintf(objects[o], sizeof(objects[o]), "%s/fdriver_duplicate_%u_%u.o", directory, c, o);
+            snprintf(text, sizeof(text), "%sint %s(void) { return %u; }\n%s%s%s", weak ? "__attribute__((weak)) " : "", versioned ? "defined" : name, o + 1,
+                     versioned ? "__asm__(\".symver defined," : "", versioned ? name : "", versioned ? ",remove\");\n" : "");
+            ready = foreign_driver_test_compile_c(tally, "compile a definition at a version", source, objects[o], text, (const char*[]){ "-fPIC" }, 1) && ready;
+        }
+        static const char* const lanes[] = { "--lanes=1", "--lanes=3" };
+        for (uint32_t run = 0; ready && run < 4; run += 1)
+        {
+            // In the second order the later object comes first.
+            char* first = objects[run >> 1];
+            char* second = objects[1 - (run >> 1)];
+            char detail[256];
+            snprintf(detail, sizeof(detail), "%s and %s%s, %s", cases[c].first, cases[c].second, run >> 1 != 0 ? ", turned round" : "", lanes[run & 1]);
+            ForeignTestPath library;
+            snprintf(library, sizeof(library), "%s/libfdriver_duplicate_%u_%u.so", directory, c, run);
+            char* arguments[] = { (char*)"-shared", (char*)lanes[run & 1], (char*)"--version-script", script, first, second, (char*)"--allow-multiple-definition" };
+            if (cases[c].exports[0] == 0)
+            {
+                const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "version_duplicate", arguments, 6, arena);
+                foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "multiple definitions: f in ") && foreign_driver_test_contains(diagnostic, second),
+                                    "two definitions of one name and version are refused", detail);
+                foreign_driver_test_link_shared(tally, directory, "version_duplicate_allowed", library, arguments + 1, 6);
+            }
+            else if (foreign_driver_test_link_shared(tally, directory, "version_duplicate", library, arguments + 1, 5))
+            {
+                static const char* const names[] = { "f" };
+                char exports[256];
+                foreign_driver_test_exports(foreign_test_read(arena, library), names, BUSTER_ARRAY_LENGTH(names), exports, sizeof(exports));
+                char what[512];
+                snprintf(what, sizeof(what), "%s: %s", detail, exports);
+                foreign_test_expect(tally, exports[0] != 0 && (strcmp(exports, cases[c].exports[0]) == 0 || strcmp(exports, cases[c].exports[1]) == 0), "definitions at versions of their own link", what);
+            }
+        }
+    }
+}
+
 static void foreign_driver_test_version_scripts(ForeignTestTally* tally, const char* directory, Arena* arena)
 {
     static const char* const names[] = { "a_one", "a_two", "b_one", "b_two", "ab", "c" };
@@ -9096,6 +9171,9 @@ static void foreign_driver_test_version_scripts(ForeignTestTally* tally, const c
         { "V1 { local: ab; a_one; }; V2 { global: c; local: a_*; };", "b_one b_two c@@V2 " },
         { "V1 { global: *b*; }; V2 { global: *_one; local: b_one; ab; };", "a_one@@V2 a_two b_two@@V1 c " },
         { "V1 { global: a_*; }; V2 { global: *_two; } V1;", "a_one@@V1 a_two@@V2 b_one b_two@@V2 ab c " },
+        { "V1 { global: *; a_*; }; V2 { local: *; };", "a_one@@V1 a_two@@V1 " },
+        { "V1 { global: a_*; local: *; }; V2 { global: *; };", "a_one@@V1 a_two@@V1 b_one@@V2 b_two@@V2 ab@@V2 c@@V2 " },
+        { "{ global: *; local: *; };", "a_one a_two b_one b_two ab c " },
     };
     ForeignTestPath source;
     ForeignTestPath object;
@@ -10447,6 +10525,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_notes(&tally, directory, &files, arena);
         foreign_driver_test_regressions(&tally, directory, arena, runtime.loader_path);
         foreign_driver_test_version_scripts(&tally, directory, arena);
+        foreign_driver_test_version_duplicates(&tally, directory, arena);
         foreign_driver_test_tls_definition(&tally, directory, &files, arena, cross_check, runtime.loader_path, system);
         if (cross_check)
         {
