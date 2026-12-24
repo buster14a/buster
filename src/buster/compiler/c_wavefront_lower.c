@@ -5362,34 +5362,30 @@ static void wf_parse_struct_body_cold(
 
 // Whether a deferred struct body may be parsed with `used` bytes of stack in use (#5443). A body that needs another
 // deferred struct's size or members parses that one inside itself, and each body is a tile slice of its own, in which the
-// nesting caps of 256 parentheses and braces start again: only this bounds a chain of them. One body uses less than 2 MB
-// at those caps, so BUSTER_WF_STACK_ROOM leaves enough of the usual 8 MB. A chain that needs more raises the soft limit,
-// once, as far as the hard one allows.
+// nesting caps of 256 parentheses and braces start again: only this bounds a chain of them. Few compiles come here, so
+// the limit is looked up here, and the soft one raised as far as the hard one allows. One body uses less than 2 MB at
+// those caps: BUSTER_WF_STACK_KEPT stays free for it, or half of a stack that is too small for that. The limit is the main
+// thread's, whose stack grows up to it. Lowering runs there; on another thread, whose stack has a size of its own, the room
+// stays as it is.
 BUSTER_WF_COLD
 static bool wf_stack_room_cold(WfEngine* eng, uintptr_t used)
 {
-    if (eng->stack_room == BUSTER_WF_STACK_ROOM)
+    struct rlimit stack = { 0 };
+    if (eng->stack_room == BUSTER_WF_STACK_ROOM && syscall(SYS_gettid) == getpid() && syscall(SYS_prlimit64, 0, RLIMIT_STACK, NULL, &stack) == 0)
     {
-        struct rlimit stack = { 0 };
-        if (syscall(SYS_prlimit64, 0, RLIMIT_STACK, NULL, &stack) == 0)
+        if (stack.rlim_cur < BUSTER_WF_STACK_RAISED && stack.rlim_cur < stack.rlim_max)
         {
-            if (stack.rlim_cur < BUSTER_WF_STACK_RAISED)
+            const struct rlimit raised = {
+                .rlim_cur = stack.rlim_max < BUSTER_WF_STACK_RAISED ? stack.rlim_max : BUSTER_WF_STACK_RAISED,
+                .rlim_max = stack.rlim_max,
+            };
+            if (syscall(SYS_prlimit64, 0, RLIMIT_STACK, &raised, NULL) == 0)
             {
-                const struct rlimit raised = {
-                    .rlim_cur = stack.rlim_max < BUSTER_WF_STACK_RAISED ? stack.rlim_max : BUSTER_WF_STACK_RAISED,
-                    .rlim_max = stack.rlim_max,
-                };
-                if (syscall(SYS_prlimit64, 0, RLIMIT_STACK, &raised, NULL) == 0)
-                {
-                    stack = raised;
-                }
-            }
-            const uintptr_t limit = stack.rlim_cur < BUSTER_WF_STACK_RAISED ? (uintptr_t)stack.rlim_cur : BUSTER_WF_STACK_RAISED;
-            if (limit > 2u * BUSTER_WF_STACK_ROOM)
-            {
-                eng->stack_room = limit - BUSTER_WF_STACK_ROOM;
+                stack = raised;
             }
         }
+        const uintptr_t limit = stack.rlim_cur < BUSTER_WF_STACK_RAISED ? (uintptr_t)stack.rlim_cur : BUSTER_WF_STACK_RAISED;
+        eng->stack_room = limit > 2u * BUSTER_WF_STACK_KEPT ? limit - BUSTER_WF_STACK_KEPT : limit / 2u;
     }
     return used <= eng->stack_room;
 }

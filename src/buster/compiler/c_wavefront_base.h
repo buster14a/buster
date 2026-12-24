@@ -95,11 +95,12 @@ static inline void wf_ldouble_store_bytes(uint8_t* dst, long double value)
 #define BUSTER_WF_SRC_PAD 256u
 #ifndef BUSTER_WF_TILE_MAX
 #define BUSTER_WF_TILE_MAX 262144u
-// The stack that a compile may have in use when it parses a deferred struct body, until it has raised the soft limit to
-// BUSTER_WF_STACK_RAISED (wf_stack_room_cold, #5443).
-#define BUSTER_WF_STACK_ROOM ((uintptr_t)4u << 20)
-#define BUSTER_WF_STACK_RAISED ((uintptr_t)64u << 20)
 #endif
+// Parsing a deferred struct body (wf_stack_room_cold, #5443): the stack that may be in use before the limit is looked up,
+// the soft limit then asked for, and what is kept free for the body itself.
+#define BUSTER_WF_STACK_ROOM ((uintptr_t)512u << 10)
+#define BUSTER_WF_STACK_RAISED ((uintptr_t)64u << 20)
+#define BUSTER_WF_STACK_KEPT ((uintptr_t)4u << 20)
 #define BUSTER_WF_TILE_PAD 64u
 #ifndef BUSTER_WF_MADV_POPULATE_WRITE
 #define BUSTER_WF_MADV_POPULATE_WRITE 23

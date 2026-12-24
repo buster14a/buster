@@ -302,8 +302,8 @@ clang's object or stop the compile with a diagnostic naming them:
   and nested bodies are functions of their own, because their state in the loop spilled its registers, 25 instructions a member.
 - **A deferred body that needs another one** (`struct S2 { char a[sizeof(struct S1)]; };`) parses it inside itself, so a chain of
   them nests, and the caps on parentheses and braces start again in each. `wf_materialize_struct_cold` bounds the stack instead
-  (#5443): past 4 MB `wf_stack_room_cold` raises the soft limit to 64 MB, once, and past what the hard limit allows the compile
-  fails with `struct definitions that need each other nested too deeply`.
+  (#5443): past 512 KB `wf_stack_room_cold` looks up the stack's limit and raises the soft one to 64 MB, as far as the hard one
+  allows. With less than 4 MB of that left, or half of a limit of 8 MB or less, the compile fails with `struct definitions that need each other nested too deeply`.
 
 ## Explicit hard-limit failures
 

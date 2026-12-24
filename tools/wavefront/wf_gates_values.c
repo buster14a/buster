@@ -2828,11 +2828,17 @@ static void wf_vl_depths(WfFx* fx)
         fputs("_Static_assert(sizeof(struct S59) == 4, \"\");\n", fp);
         fclose(fp);
         wf_vl_clang(fx, "a chain of 60 structs", wf_dr_at(fx, "deep.c"), NULL, true);
-        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, "/bin/sh", "-c", "ulimit -S -s 8192 && exec \"$@\"", "sh", fx->cc, "-c", "-w", wf_dr_at(fx, "deep.c"), "-o", wf_dr_at(fx, "deep.o")),
-                   "a chain of 60 structs, where the stack can grow");
-        const int refused = BUSTER_WF_FX_RUN(NULL, wf_dr_at(fx, "deep.log"), "/bin/sh", "-c", "ulimit -s 8192 && exec \"$@\"", "sh", fx->cc, "-c", "-w", wf_dr_at(fx, "deep.c"), "-o", wf_dr_at(fx, "deep.o"));
-        const int said = BUSTER_WF_FX_RUN(NULL, fx->log, "grep", "-q", "struct definitions that need each other nested too deeply", wf_dr_at(fx, "deep.log"));
-        wf_fx_need(fx, wf_fx_exited_refusing(refused) ? said : 1, "a chain of 60 structs in 8 MB of stack is refused with its diagnostic");
+        // Each limit, in KB, soft alone and hard too.
+        static const char* const limits[3] = { "2048", "4096", "8192" };
+        for (uint32_t i = 0u; i < 3u; i += 1u)
+        {
+            snprintf(label, sizeof(label), "a chain of 60 structs, where a stack of %s KB can grow", limits[i]);
+            wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, "/bin/sh", "-c", "ulimit -S -s \"$0\" && exec \"$@\"", limits[i], fx->cc, "-c", "-w", wf_dr_at(fx, "deep.c"), "-o", wf_dr_at(fx, "deep.o")), label);
+            const int refused = BUSTER_WF_FX_RUN(NULL, wf_dr_at(fx, "deep.log"), "/bin/sh", "-c", "ulimit -s \"$0\" && exec \"$@\"", limits[i], fx->cc, "-c", "-w", wf_dr_at(fx, "deep.c"), "-o", wf_dr_at(fx, "deep.o"));
+            const int said = BUSTER_WF_FX_RUN(NULL, fx->log, "grep", "-q", "struct definitions that need each other nested too deeply", wf_dr_at(fx, "deep.log"));
+            snprintf(label, sizeof(label), "a chain of 60 structs in %s KB of stack is refused with its diagnostic", limits[i]);
+            wf_fx_need(fx, wf_fx_exited_refusing(refused) ? said : 1, label);
+        }
     }
     // A function-like macro's '#' must name a parameter (C17 6.10.3.2).
     wf_dr_write(fx, "hash.c", "#define BAD(x) x # 1\nint f(void) { return BAD(1); }\n");
