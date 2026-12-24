@@ -31540,30 +31540,30 @@ static const uint64_t wf_epilog_mops[6][8] __attribute__((aligned(64))) = {
 #undef BUSTER_WF_M_LBL
 #undef BUSTER_WF_MLO
 
-// Loads the eightbyte at offset off, 0 or 8, of the returned structure of sz bytes at base + disp into dst_reg, rax or rdx.
-// It reads the structure's bytes alone, since a page may end with them (#6257). Behind a local, below rbp, there are the saved
-// rbp and the return address, so one load of 8 bytes does there for the sizes that otherwise need two.
+// Loads the eightbyte at base + disp of a returned structure into dst_reg, rax or rdx. Of its bytes the structure has `bytes`,
+// or all 8 when that is more: each is read once and no other, since a page may end with them (#6257) and they may be volatile.
+// 1, 2, 4 and 8 are one load, which an _Atomic object needs. The parts of 3, 5, 6 and 7 meet in two registers that hold nothing
+// at a return, as after a call.
 BUSTER_WF_PRESERVE_COLD
-static void wf_emit_return_eightbyte_cold(WfEngine* eng, uint8_t dst_reg, uint8_t base, int32_t disp, uint32_t off, uint32_t sz)
+static void wf_emit_return_eightbyte_cold(WfEngine* eng, uint8_t dst_reg, uint8_t base, int32_t disp, uint32_t bytes)
 {
-    const uint32_t left = sz - off;
-    if (left == 1u || left == 2u || left == 4u)
+    const uint32_t busy = (1u << WF_REG_RAX) | (1u << WF_REG_RDX) | (1u << base);
+    const uint8_t sum = wf_bitfield_scratch_cold(busy);
+    const uint8_t next = wf_bitfield_scratch_cold(busy | (1u << sum));
+    const uint32_t count = bytes < 8u ? bytes : 8u;
+    uint32_t at = 0u;
+    while (at < count)
     {
-        wf_emit_mop_fast(eng, wf_mop_pack(wf_bitfield_load_op(left >> 1), 2u, dst_reg, base, 0u, 0u, disp + (int32_t)off));
-    }
-    else if (left >= 8u || (base == WF_REG_RBP && disp < 0))
-    {
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, dst_reg, base, 0u, 0u, disp + (int32_t)off));
-    }
-    else if (off != 0u)
-    {
-        // The 8 bytes that end with the structure, less those of its first eightbyte.
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, dst_reg, base, 0u, 0u, disp + (int32_t)left));
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHR_RI, 3u, dst_reg, 0u, 0u, 0u, (int32_t)(64u - left * 8u)));
-    }
-    else
-    {
-        wf_emit_load_parts_cold(eng, base, disp, left, dst_reg, base == WF_REG_RDX ? WF_REG_RCX : WF_REG_RDX);
+        const uint32_t part = count == 8u ? 3u : wf_bitfield_part_log2(count - at);
+        const bool last = at + (1u << part) == count;
+        const uint8_t reg = last ? dst_reg : (at == 0u ? sum : next); // dst_reg may be base, so it comes last
+        wf_emit_mop_fast(eng, wf_mop_pack(wf_bitfield_load_op(part), part == 3u ? 3u : 2u, reg, base, 0u, 0u, disp + (int32_t)at));
+        if (at != 0u)
+        {
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHL_RI, 3u, reg, 0u, 0u, 0u, (int32_t)(at * 8u)));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_OR_RR, 3u, last ? dst_reg : sum, last ? sum : next, 0u, 0u, 0));
+        }
+        at += 1u << part;
     }
 }
 
@@ -31619,6 +31619,8 @@ static void wf_emit_return_special_cold(WfEngine* eng, WfVal rv, uint32_t fty)
                 }
                 const uint32_t sz = wf_type_byte_size(eng, fty);
                 const uint32_t cls = wf_sysv_struct_class(eng, fty);
+                const uint32_t from = wf_type_byte_size(eng, wf_val_type(rv));
+                const uint32_t object = from > sz ? from : sz; // an _Atomic one fills the power of two at or above its value
                 const uint8_t sbase = wf_val_is_stack(rv) ? WF_REG_RBP : wf_val_reg(rv);
                 const int32_t sdisp = wf_val_disp(rv);
                 switch (cls)
@@ -31636,17 +31638,17 @@ static void wf_emit_return_special_cold(WfEngine* eng, WfVal rv, uint32_t fty)
                         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, eng->fn_sret_slot));
                         break;
                     case WF_SYSV_INT:
-                        wf_emit_return_eightbyte_cold(eng, WF_REG_RAX, sbase, sdisp, 0u, sz);
+                        wf_emit_return_eightbyte_cold(eng, WF_REG_RAX, sbase, sdisp, object);
                         break;
                     case WF_SYSV_INT_INT:
                         if (sbase == WF_REG_RDX)
                         {
                             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, sbase, 0u, 0u, sdisp));
-                            wf_emit_return_eightbyte_cold(eng, WF_REG_RDX, sbase, sdisp, 8u, sz);
+                            wf_emit_return_eightbyte_cold(eng, WF_REG_RDX, sbase, sdisp + 8, object - 8u);
                         }
                         else
                         {
-                            wf_emit_return_eightbyte_cold(eng, WF_REG_RDX, sbase, sdisp, 8u, sz);
+                            wf_emit_return_eightbyte_cold(eng, WF_REG_RDX, sbase, sdisp + 8, object - 8u);
                             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, sbase, 0u, 0u, sdisp));
                         }
                         break;
@@ -31664,10 +31666,10 @@ static void wf_emit_return_special_cold(WfEngine* eng, WfVal rv, uint32_t fty)
                         break;
                     case WF_SYSV_SSE_INT:
                         wf_emit_xmm_mem_cold(eng, false, true, 0u, sbase, sdisp);
-                        wf_emit_return_eightbyte_cold(eng, WF_REG_RAX, sbase, sdisp, 8u, sz);
+                        wf_emit_return_eightbyte_cold(eng, WF_REG_RAX, sbase, sdisp + 8, object - 8u);
                         break;
                     case WF_SYSV_PAD_INT:
-                        wf_emit_return_eightbyte_cold(eng, WF_REG_RAX, sbase, sdisp, 8u, sz);
+                        wf_emit_return_eightbyte_cold(eng, WF_REG_RAX, sbase, sdisp + 8, object - 8u);
                         break;
                     case WF_SYSV_PAD_SSE:
                         wf_emit_xmm_mem_cold(eng, false, sz > 12u, 0u, sbase, sdisp + 8);

@@ -115,6 +115,11 @@ typedef unsigned char RbVector4 __attribute__((vector_size(4)));
     X(RbInts, 0) X(RbShorts, 0) X(RbMixed, 0) X(RbTail, 0) X(RbUnion, 0) X(RbBits, 0) \
     X(RbVector2, 0) X(RbVector4, 0)
 
+// Those that an _Atomic object holds in one access, in 1, 2, 4 or 8 bytes.
+#define RB_ATOMIC_CASES(X) \
+    X(RbChars1, 0) X(RbChars2, 0) X(RbChars3, 0) X(RbChars4, 0) X(RbChars5, 0) X(RbChars6, 0) X(RbChars7, 0) X(RbChars8, 0) \
+    X(RbUnion, 0) X(RbBits, 0)
+
 // The value as a member that ends its structure, and one passed in memory.
 #define RB_HOLDERS(T, SKIP) \
     typedef struct T##Member T##Member; \

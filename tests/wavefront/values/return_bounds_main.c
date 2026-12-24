@@ -17,9 +17,18 @@
     T rb_either_##T(int first, const T* a, const T* b); \
     T rb_cleanup_##T(const T* p, int* left); \
     T rb_local_##T(const T* p); \
+    T rb_volatile_##T(const volatile T* p); \
+    T rb_constant_local_##T(const T* p); \
+    T rb_volatile_local_##T(const T* p); \
+    T rb_volatile_parameter_##T(volatile T value); \
     T rb_parameter_##T(T##Holder holder); \
     unsigned long rb_waiting_##T(int first, const T* a, const T* b, unsigned long x, unsigned long y);
 RB_CASES(RB_DECLARE)
+
+#define RB_DECLARE_ATOMIC(T, SKIP) \
+    T rb_atomic_##T(const _Atomic T* p); \
+    T rb_atomic_local_##T(T from);
+RB_ATOMIC_CASES(RB_DECLARE_ATOMIC)
 
 static void rb_show(const char* type, const char* how, const void* value, size_t skip, size_t size)
 {
@@ -53,8 +62,19 @@ static void rb_show(const char* type, const char* how, const void* value, size_t
         RB_SHOW(T, "the other", rb_either_##T(0, first, last), SKIP) \
         RB_SHOW(T, "cleanup", rb_cleanup_##T(last, &left), SKIP) \
         RB_SHOW(T, "local", rb_local_##T(last), SKIP) \
+        RB_SHOW(T, "volatile", rb_volatile_##T(last), SKIP) \
+        RB_SHOW(T, "constant local", rb_constant_local_##T(last), SKIP) \
+        RB_SHOW(T, "volatile local", rb_volatile_local_##T(last), SKIP) \
+        RB_SHOW(T, "volatile parameter", rb_volatile_parameter_##T(*last), SKIP) \
         RB_SHOW(T, "parameter", rb_parameter_##T(holder), SKIP) \
         printf(#T " waiting: %lx %lx, left %d\n", rb_waiting_##T(1, last, first, 40u, 2u), rb_waiting_##T(0, first, last, 7u, 90u), left); \
+    }
+
+#define RB_RUN_ATOMIC(T, SKIP) \
+    { \
+        const _Atomic T* const last = (const _Atomic T*)(end - sizeof(_Atomic T)); \
+        RB_SHOW(T, "atomic", rb_atomic_##T(last), SKIP) \
+        RB_SHOW(T, "atomic local", rb_atomic_local_##T(*(const T*)(end - sizeof(T))), SKIP) \
     }
 
 int main(void)
@@ -74,6 +94,7 @@ int main(void)
         if (mprotect(map, page, PROT_NONE) == 0 && mprotect(end, page, PROT_NONE) == 0)
         {
             RB_CASES(RB_RUN)
+            RB_ATOMIC_CASES(RB_RUN_ATOMIC)
             result = 0;
         }
     }
