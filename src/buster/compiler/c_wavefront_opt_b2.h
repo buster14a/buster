@@ -164,7 +164,7 @@ static inline bool wf_b2_ir_is_root_side_effect(uint8_t op, uint16_t flags, uint
     {
         root = true;
     }
-    else if ((op == WF_IR_OP_LOAD || op == WF_IR_OP_AGG_LOAD) && (flags & BUSTER_WF_IR_F_VOLATILE) != 0u)
+    else if ((op == WF_IR_OP_LOAD || op == WF_IR_OP_AGG_LOAD || op == WF_IR_OP_X86_NUL) && (flags & BUSTER_WF_IR_F_VOLATILE) != 0u)
     {
         root = true;
     }
@@ -184,7 +184,7 @@ static inline bool wf_b2_ir_is_mem_barrier(uint8_t op, uint16_t flags)
     {
         bar = true;
     }
-    else if ((op == WF_IR_OP_LOAD || op == WF_IR_OP_AGG_LOAD) && (flags & BUSTER_WF_IR_F_VOLATILE) != 0u)
+    else if ((op == WF_IR_OP_LOAD || op == WF_IR_OP_AGG_LOAD || op == WF_IR_OP_X86_NUL) && (flags & BUSTER_WF_IR_F_VOLATILE) != 0u)
     {
         bar = true;
     }

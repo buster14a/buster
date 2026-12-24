@@ -108,9 +108,9 @@ static bool wf_b2v_is_call(uint8_t op)
     return op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_SYSCALL;
 }
 
-static bool wf_b2v_is_volatile_load(const WfOptInst* ins)
+static bool wf_b2v_is_volatile_read(const WfOptInst* ins)
 {
-    return (ins->op == WF_IR_OP_LOAD || ins->op == WF_IR_OP_AGG_LOAD) &&
+    return (ins->op == WF_IR_OP_LOAD || ins->op == WF_IR_OP_AGG_LOAD || ins->op == WF_IR_OP_X86_NUL) &&
            (ins->flags & BUSTER_WF_IR_F_VOLATILE) != 0u;
 }
 
@@ -119,7 +119,7 @@ static bool wf_b2v_is_barrier(const WfOptInst* ins)
     const uint8_t op = ins->op;
     return op == WF_IR_OP_STORE || op == WF_IR_OP_MEMCPY || op == WF_IR_OP_MEMMOVE || op == WF_IR_OP_MEMSET ||
            op == WF_IR_OP_AGG_STORE || (op >= WF_IR_OP_ATOMIC_LOAD && op <= WF_IR_OP_FENCE) ||
-           (op >= WF_IR_OP_CALL && op <= WF_IR_OP_VA_END) || op == WF_IR_OP_X86_SYS || wf_b2v_is_volatile_load(ins);
+           (op >= WF_IR_OP_CALL && op <= WF_IR_OP_VA_END) || op == WF_IR_OP_X86_SYS || wf_b2v_is_volatile_read(ins);
 }
 
 // A row that runs whether or not its value is used.
@@ -1171,7 +1171,7 @@ static bool wf_b2v_address(const WfB2vCtx* c, const WfOptMop* m, uint32_t ptr, u
 static bool wf_b2v_absorbs_load(const WfB2vCtx* c, uint32_t b, uint32_t i, uint32_t load)
 {
     const WfOptFunc* const fn = c->fn;
-    return load < fn->inst_count && fn->insts[load].op == WF_IR_OP_LOAD && !wf_b2v_is_volatile_load(&fn->insts[load]) &&
+    return load < fn->inst_count && fn->insts[load].op == WF_IR_OP_LOAD && !wf_b2v_is_volatile_read(&fn->insts[load]) &&
            c->inst_bb[load] == b && load < i && c->use_cnt[load] == 1u && c->mem_epoch[load] == c->mem_epoch[i];
 }
 
@@ -1477,7 +1477,7 @@ static bool wf_b2v_frame_address(const WfB2vCtx* c, uint32_t ptr, int32_t* disp)
 static bool wf_b2v_absorbs_aggregate(const WfB2vCtx* c, uint32_t b, uint32_t i, uint32_t v)
 {
     const WfOptFunc* const fn = c->fn;
-    return v < fn->inst_count && fn->insts[v].op == WF_IR_OP_AGG_LOAD && !wf_b2v_is_volatile_load(&fn->insts[v]) && c->inst_bb[v] == b && v < i &&
+    return v < fn->inst_count && fn->insts[v].op == WF_IR_OP_AGG_LOAD && !wf_b2v_is_volatile_read(&fn->insts[v]) && c->inst_bb[v] == b && v < i &&
            c->use_cnt[v] == 1u && c->mem_epoch[v] == c->mem_epoch[i];
 }
 

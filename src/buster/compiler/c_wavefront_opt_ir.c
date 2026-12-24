@@ -6454,11 +6454,15 @@ struct WfOptBinFuncHdr
     uint64_t isa;
 };
 
-// All that a dump stores as it is in memory. A structure that changes here makes another format: raise the version with it.
-_Static_assert(BUSTER_WF_IR_BIN_VERSION == 3u && sizeof(WfOptBinHdr) == 48u && sizeof(WfOptBinFuncHdr) == 88u && sizeof(WfOptSymbol) == 44u &&
+// All that a dump stores as it is in memory. A structure that changes here makes another format: raise the version with it. So does an
+// operation or an x86-64 instruction whose number means another one than before; new ones at the end of their list need no new version.
+_Static_assert(BUSTER_WF_IR_BIN_VERSION == 4u && sizeof(WfOptBinHdr) == 48u && sizeof(WfOptBinFuncHdr) == 88u && sizeof(WfOptSymbol) == 44u &&
                    sizeof(WfOptGlobalReloc) == 16u && sizeof(WfOptBlock) == 48u && sizeof(WfOptInst) == 16u && sizeof(WfOptInstAux) == 16u &&
                    sizeof(WfOptSwitchCase) == 16u && sizeof(WfOptIndTarget) == 8u && sizeof(WfOptConst128) == 16u && sizeof(WfOptHomeWrite) == 8u,
                "a structure of the binary IR has another size: raise BUSTER_WF_IR_BIN_VERSION");
+_Static_assert(BUSTER_WF_IR_BIN_VERSION == 4u && WF_IR_OP_SYSCALL == 69 && WF_IR_OP_X86_NUL == 89 && WF_X86_LAST_UN == 5 && WF_X86_LAST_BIN == 6 &&
+                   WF_X86_LAST_SYS == 18 && WF_X86_FS0 == 19,
+               "a number of the binary IR means something else: raise BUSTER_WF_IR_BIN_VERSION");
 
 static uint32_t wf_opt_crc32c(const uint8_t* data, size_t len)
 {

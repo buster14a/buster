@@ -376,6 +376,9 @@ static void b2x_gen_syscalls(B2xGen* g)
             "  %21:i1 = icmp ult %20, %5\n  cond_br %21, bb1, bb2\nbb2:\n  %22:i64 = bitcast %16\n  %23:i64 = xor %22, %15\n  %24:i64 = sub %23, %1\n  ret %24\n",
             BUSTER_B2X_ARGS(""));
     b2x_def(g, B2X_ANY, "thread_pointer", "i64", "i64", "  %1:i64 = x86.nul fs0\n  %2:i64 = sub %1, %0\n  ret %2\n", BUSTER_B2X_ARGS(""));
+    // A volatile one that nobody reads is still there, and the load before it isn't put into the operation behind it.
+    b2x_def(g, B2X_MEMORY, "thread_pointer_volatile", "ptr, i64", "i64",
+            "  %2:i64 = load %0 align 1 alias 0\n  %3:i64 = x86.nul.volatile fs0\n  %4:i64 = sub %1, %2\n  ret %4\n", BUSTER_B2X_ARGS(""));
     // More live values than registers: spilled arguments, and a thread pointer in each register or in a slot.
     static const char* const crowded[2] = { "syscall", "thread_pointer" };
     for (uint32_t which = 0u; which < 2u; which += 1u)

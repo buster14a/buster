@@ -3496,7 +3496,7 @@ static bool wf_sink_syscall_cold(WfB1SinkCtx* sink, const WfAsmOp* ops, uint32_t
     return fits;
 }
 
-// `mov %%fs:0, OUT`: the thread's pointer. Without `volatile` the statement does nothing else. With it, nothing moves across.
+// `mov %%fs:0, OUT`: the thread's pointer. A `volatile` one is read even if nobody wants the value, and nothing moves across it.
 BUSTER_WF_OPT_B1_COLD_OZ
 static bool wf_sink_thread_pointer_cold(WfB1SinkCtx* sink, const WfAsmOp* ops, uint32_t n_outs, uint32_t n_ops, bool is_volatile)
 {
@@ -3507,11 +3507,8 @@ static bool wf_sink_thread_pointer_cold(WfB1SinkCtx* sink, const WfAsmOp* ops, u
     {
         const WfB1Val to = wf_sink_asm_expr_cold(sink, &ops[0]);
         fits = wf_asm_type_class(wf_ty_strip_bitfield(to.wf_ty)) == 3u;
-        if (fits && is_volatile)
-        {
-            (void)wf_b1_emit_checked(fc, WF_IR_OP_INLINE_ASM, WF_IR_TY_VOID, BUSTER_WF_IR_F_VOLATILE, none, none, none, 0u, 0u, 0u);
-        }
-        const uint32_t v = fits ? wf_b1_emit_checked(fc, WF_IR_OP_X86_NUL, WF_IR_TY_I64, 0u, none, none, none, WF_X86_FS0, 0u, 0u) : none;
+        const uint16_t flags = is_volatile ? BUSTER_WF_IR_F_VOLATILE : 0u;
+        const uint32_t v = fits ? wf_b1_emit_checked(fc, WF_IR_OP_X86_NUL, WF_IR_TY_I64, flags, none, none, none, WF_X86_FS0, 0u, 0u) : none;
         if (fits && wf_b1_ok(fc))
         {
             const uint32_t ty = wf_ty_strip_atomic(wf_ty_strip_bitfield(to.wf_ty));

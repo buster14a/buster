@@ -1423,6 +1423,96 @@ static bool wf_opt_atomic(const WfGateCfg* cfg)
     return ok;
 }
 
+// `mov %%fs:0,%0` is volatile or not (#6094). A volatile statement's instruction is there even if nobody reads its value, once for
+// each time, between the accesses and calls it stands between. An ordinary one without a reader is gone, and one with a reader is read
+// where the source has it, on either side of a call too. A thread-local object's address needs the thread's pointer as well, for its own reasons.
+static bool wf_opt_thread_pointer(const WfGateCfg* cfg)
+{
+    // What each function does, in the order of its code: F reads %fs:0, M is P's memory at %rdi, T a thread-local object's, and C a call.
+    static const struct
+    {
+        const char* name;
+        const char* want;
+        const char* body;
+    } fns[] = {
+        { "plain_unread", "MM", "void plain_unread(long* p) { p[0] = 1; TP(, t) p[2] = 2; }" },
+        { "volatile_unread", "MFM", "void volatile_unread(long* p) { p[0] = 1; TP(volatile, t) p[2] = 2; }" },
+        { "volatile_twice", "MFMFM", "void volatile_twice(long* p) { p[0] = 1; TP(volatile, t) p[2] = 2; TP(volatile, u) p[4] = 3; }" },
+        { "volatile_load", "MFM", "long volatile_load(long* p) { long a = p[0]; TP(volatile, t) p[2] = 2; return a; }" },
+        { "volatile_folded", "MF", "long volatile_folded(long* p, long b) { long a = p[0]; TP(volatile, t) return b - a; }" },
+        { "volatile_loop", "F", "void volatile_loop(long n) { for (long i = 0; i < n; i += 1) { TP(volatile, t) } }" },
+        { "plain_loop", "", "void plain_loop(long n) { for (long i = 0; i < n; i += 1) { TP(, t) } }" },
+        { "volatile_inlined", "MFM", "static inline void tp(void) { TP(volatile, t) }\nvoid volatile_inlined(long* p) { p[0] = 1; tp(); p[2] = 2; }" },
+        { "plain_call", "FCF", "long plain_call(void) { TP(, t) out(); TP(, u) return t - u; }" },
+        { "volatile_call", "CFC", "void volatile_call(void) { out(); TP(volatile, t) out(); }" },
+        { "volatile_own", "TFT", "void volatile_own(void) { own = 1; TP(volatile, t) own = 2; }" },
+        { "plain_own", "TT", "void plain_own(void) { own = 1; TP(, t) own = 2; }" },
+    };
+    char src[PATH_MAX], obj[PATH_MAX], log[PATH_MAX], out[PATH_MAX];
+    snprintf(src, sizeof(src), "%s/opt_fs0.c", cfg->tmp_dir);
+    snprintf(obj, sizeof(obj), "%s/opt_fs0.o", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/opt_fs0.log", cfg->tmp_dir);
+    snprintf(out, sizeof(out), "%s/opt_fs0.dis", cfg->tmp_dir);
+    const uint32_t count = sizeof(fns) / sizeof(fns[0]);
+    FILE* const fp = fopen(src, "w");
+    bool ok = fp != NULL && fputs("#define TP(how, to) long to; __asm__ how (\"mov %%fs:0,%0\" : \"=r\"(to));\nvoid out(void);\nextern _Thread_local volatile long own;\n", fp) >= 0;
+    for (uint32_t i = 0u; i < count && ok; i += 1u)
+    {
+        ok = fprintf(fp, "%s\n", fns[i].body) > 0;
+    }
+    ok = fp != NULL && fclose(fp) == 0 && ok;
+    static const char* const levels[] = { "-O1", "-O2", "-O3" };
+    for (uint32_t l = 0u; l < 3u && ok; l += 1u)
+    {
+        char* av[] = { (char*)cfg->wf_opt_cc_bin, (char*)levels[l], "--opt-strict", "-c", src, "-o", obj, NULL };
+        char* dis[] = { "objdump", "-dr", "--no-show-raw-insn", obj, NULL };
+        ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_run_proc(dis, cfg->tmp_dir, NULL, out, log, NULL, 0u, 30u) == 0;
+        FILE* const listing = ok ? fopen(out, "r") : NULL;
+        char line[1024], got[sizeof(fns) / sizeof(fns[0])][16] = { "" };
+        bool seen[sizeof(fns) / sizeof(fns[0])] = { false };
+        uint32_t at = count;
+        while (listing != NULL && fgets(line, sizeof(line), listing) != NULL)
+        {
+            const char* const name = line[0] != ' ' && line[0] != '\t' ? strchr(line, '<') : NULL;
+            if (name != NULL)
+            {
+                at = 0u;
+                while (at < count && (strncmp(name + 1, fns[at].name, strlen(fns[at].name)) != 0 || name[1u + strlen(fns[at].name)] != '>'))
+                {
+                    at += 1u;
+                }
+            }
+            const char* const what = strstr(line, "%fs:0x0") != NULL ? "F" : strstr(line, "%fs:") != NULL ? "T" : strstr(line, "(%rdi)") != NULL ? "M" : strstr(line, "\tcall ") != NULL ? "C" : "";
+            if (at < count)
+            {
+                const size_t length = strlen(got[at]);
+                seen[at] = true;
+                snprintf(got[at] + length, sizeof(got[at]) - length, "%s", what);
+            }
+        }
+        ok = listing != NULL && fclose(listing) == 0;
+        for (uint32_t i = 0u; i < count && listing != NULL; i += 1u)
+        {
+            if (!seen[i] || strcmp(got[i], fns[i].want) != 0)
+            {
+                fprintf(stderr, "[self] FAIL: buster-wf-opt %s on %s: its code is \"%s\" and must be \"%s\" (F reads %%fs:0, M is memory, T thread-local, C a call)\n",
+                        levels[l], fns[i].body, got[i], fns[i].want);
+                ok = false;
+            }
+        }
+    }
+    if (ok)
+    {
+        printf("  [self] %u functions that read %%fs:0 by a statement (#6094), at -O1, -O2 and -O3: a volatile one is there without a reader, and in its place PASS\n", count);
+    }
+    else
+    {
+        fprintf(stderr, "[self] FAIL: functions that read %%fs:0 by a statement (#6094)\n");
+        wf_print_file_tail(log, 2048u);
+    }
+    return ok;
+}
+
 // The scan has to see an instruction outside the baseline: a variable shift is shlx for x86-64-v3 and shl by %cl for x86-64.
 // And it has to say whose it is: the popcnt that -O0's lowering has for x86-64-v3 is known only in a function that the
 // report has.
@@ -2263,6 +2353,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool isa = wf_opt_isa_control(cfg);
     const bool unseen = wf_opt_unseen(cfg);
     const bool atomic = wf_opt_atomic(cfg);
+    const bool thread_pointer = wf_opt_thread_pointer(cfg);
     const bool abi = wf_opt_abi(cfg);
     const bool wide_abi = wf_opt_wide_abi(cfg);
     const bool wide_local = wf_opt_wide_local(cfg);
@@ -2270,7 +2361,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool sema = wf_opt_sema(cfg);
     const bool pragmas = wf_opt_pragmas(cfg);
     const bool values = wf_opt_values(cfg);
-    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && arena_reuse && isa && unseen && atomic && abi && wide_abi && wide_local && thread_local_objects && sema && pragmas && values;
+    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && arena_reuse && isa && unseen && atomic && thread_pointer && abi && wide_abi && wide_local && thread_local_objects && sema && pragmas && values;
 }
 
 // ---------------------------------------------------------------------------

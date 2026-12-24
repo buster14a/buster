@@ -23,9 +23,10 @@
 
 #define BUSTER_WF_IR_BIN_MAGIC0 UINT32_C(0x52494657) // "WFIR"
 #define BUSTER_WF_IR_BIN_MAGIC1 UINT32_C(0x314E4942) // "BIN1"
-// Version 2 has homes (#5601), version 3 each function's features (#6125). A dump holds structures as they are in memory, whose
-// sizes c_wavefront_opt_ir.c ties to this number, and wf_opt_load_bin reads no other version.
-#define BUSTER_WF_IR_BIN_VERSION 3u
+// Version 2 has homes (#5601), version 3 each function's features (#6125), version 4 system calls under call.helper's number and
+// x86.nul (#6094). A dump holds structures and the numbers of operations and instructions as they are in memory. c_wavefront_opt_ir.c
+// ties the sizes and those numbers to the version, and wf_opt_load_bin reads no other one.
+#define BUSTER_WF_IR_BIN_VERSION 4u
 
 // ---------------------------------------------------------------------------
 // 1. IR Value Types, Opcodes, Predicates & Effect Flags
@@ -250,7 +251,7 @@ enum WfOptIrOpTrait
     BUSTER_WF_IR_OP(VEC_BIN, "vec.bin", 2u, WF_IR_RT_NONVOID, BUSTER_WF_IR_OT2(WF_IR_OT_NONZERO_BYTES, WF_IR_OT_SAME_OP0), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
     BUSTER_WF_IR_OP(VEC_CMP, "vec.cmp", 3u, WF_IR_RT_MASK, BUSTER_WF_IR_OT3(WF_IR_OT_VEC, WF_IR_OT_SAME_OP0, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
     BUSTER_WF_IR_OP(VEC_TER, "vec.ter", 3u, WF_IR_RT_VEC, BUSTER_WF_IR_OT3(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT, WF_IR_OT_MASK), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
-    BUSTER_WF_IR_OP(X86_NUL, "x86.nul", 0u, WF_IR_RT_I64, BUSTER_WF_IR_OT0, WF_IR_TR_PURE)
+    BUSTER_WF_IR_OP(X86_NUL, "x86.nul", 0u, WF_IR_RT_I64, BUSTER_WF_IR_OT0, WF_IR_TR_VOLATILE | WF_IR_TR_PURE | WF_IR_TR_B2_VROOT)
 
 // Opcodes are generated from BUSTER_WF_IR_OP_LIST; the explicit values stay 0..89 (#5679).
 enum WfOptIrOp

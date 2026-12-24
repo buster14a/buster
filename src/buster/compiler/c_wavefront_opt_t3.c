@@ -1092,6 +1092,7 @@ static uint8_t wf_t3_effects(const WfOptFunc* fn, const WfT3Work* work, uint32_t
                     break;
                 case WF_IR_OP_LOAD:
                 case WF_IR_OP_AGG_LOAD:
+                case WF_IR_OP_X86_NUL:
                     verdict = (in->flags & BUSTER_WF_IR_F_VOLATILE) != 0u ? (uint8_t)WF_T3_REFUSE_EFFECT : (uint8_t)WF_T3_SCAN;
                     break;
                 case WF_IR_OP_SDIV:

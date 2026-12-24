@@ -76,10 +76,10 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
   - **A call counts only where a value is alive** (`wf_b2_soa_ra_exact_hazards`). K-RA gives a value one interval from its
     first to its last place, and a variable's has stretches in between in which nobody needs it.
   - **Back to SSA.** `wf_opt_homes_to_ssa` makes phis of homes again, which the loop passes T1 and T3 read.
-  - **Binary dumps** (`wf_opt_b1_test --dump-bin`) have the format's version in them. `wf_opt_load_bin` reads version 3, the
-    first with [each function's features](wavefront-wide.md#values-in-registers-6125), and refuses any other by its number. A
-    stored structure that changes needs the next version. A static assertion has the structures' sizes, and `wf_opt_test --ir`
-    a stored dump, which must stay the same function.
+  - **Binary dumps** (`wf_opt_b1_test --dump-bin`) have the format's version in them. `wf_opt_load_bin` reads version 4, the
+    first in which `syscall` has the number that was `call.helper`'s, and refuses any other by its number. A stored structure that
+    changes, or a number that comes to mean another operation or instruction, needs the next version. Static assertions have the
+    structures' sizes and those numbers, and `wf_opt_test --ir` a stored dump, which must keep its two functions.
 
 - <a id="b2s-checker-5834"></a>**B2's checker (`wf_opt_b2_test --verify`, `src/buster/compiler/c_wavefront_opt_b2_verify.c`, #5834):**
   ```sh
@@ -429,7 +429,9 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   keeps nothing in a register that a call may change, though the kernel changes only `rcx` and `r11`. A call can read and write any
   memory, with `"memory"` among the clobbers or not. No constraint names the last three registers, so a local is bound to each
   (`register long r10 __asm__("r10")`), and is like any other variable elsewhere. Any other assembler name of a local falls back.
-- **The thread pointer,** `mov %%fs:0,%0`, is `x86.nul fs0`, a value like any other. With `volatile`, nothing moves across it.
+- **The thread pointer,** `mov %%fs:0,%0`, is `x86.nul fs0`, a value like any other: it goes if nobody reads it, and stays in its
+  place, on its side of each call, if somebody does. A `volatile` one is `x86.nul.volatile fs0`, a root as a volatile load is, and nothing
+  moves across it. `wf_opt_thread_pointer` in `wf_gates`' `self` reads both forms in the objects.
 - B1 checks all of these two statements itself, so `-O0`'s copy doesn't read such a function again.
 - **Interpreters:** `x86.nul fs0` is the pointer of the thread that interprets. They ask the kernel for the few system calls that do
   nothing but give a result and write memory that they know of (`wf_interp_syscall`), and refuse any other by its number.
