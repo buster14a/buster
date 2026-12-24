@@ -1039,12 +1039,17 @@ static const char* foreign_corpus_base_name(const char* path)
 }
 
 // The files that one linker loaded, from its --trace: a line "path" or "archive(member)" each, with the path resolved and
-// the member's file name alone, in order.
+// the member's file name alone, in order. And of the line: the names that it wraps (--wrap), which change what an undefined
+// name refers to (foreign_corpus_reference), and whether it collects garbage (--gc-sections).
 typedef struct ForeignCorpusLoaded ForeignCorpusLoaded;
 struct ForeignCorpusLoaded
 {
     char** files;
     uint64_t count;
+    char** wraps;
+    uint32_t wrap_count;
+    bool wraps_defined;
+    bool collects;
 };
 
 static int foreign_corpus_compare_text(const void* a, const void* b)
@@ -1294,7 +1299,7 @@ static void foreign_corpus_hashes_add(ForeignCorpusHashes* hashes, uint64_t hash
 // refer to and the local ones that they define: the copies may refer to one function each in its way, by its name or by its
 // section, and only a reference by name may need a GOT slot; and a compiler gives a copy its own local parts
 // (f.isra.0, f.constprop.0) as it sees fit in that file. And the local names in mergeable sections, whose pieces garbage
-// collection may drop one by one, and those of functions' tables for unwinding (.gcc_except_table.FUNCTION), each with its
+// collection may drop one by one, where a hidden name counts as local too, and those of functions' tables for unwinding (.gcc_except_table.FUNCTION), each with its
 // function's name at the same place in `owners`, until foreign_corpus_copies keeps those whose function we don't have.
 typedef struct ForeignCorpusCopies ForeignCorpusCopies;
 struct ForeignCorpusCopies
@@ -1351,9 +1356,10 @@ static void foreign_corpus_copies_file(void* context, String8 file, const char* 
             }
         }
     }
-    for (uint64_t i = 1; members != 0 && i < object.first_global && i < object.symbol_count; i += 1)
+    for (uint64_t i = 1; members != 0 && i < object.symbol_count; i += 1)
     {
-        const uint64_t section = foreign_corpus_object_section(&object, i);
+        const bool local = i < object.first_global || ELF64_ST_VISIBILITY(object.symbols[i].st_other) == STV_HIDDEN || ELF64_ST_VISIBILITY(object.symbols[i].st_other) == STV_INTERNAL;
+        const uint64_t section = local ? foreign_corpus_object_section(&object, i) : 0;
         if (section != 0 && members[section] != 0 && object.symbols[i].st_name != 0)
         {
             foreign_corpus_hashes_add(&copies->locals, foreign_corpus_name_hash(foreign_corpus_object_name(&object, i)));
@@ -1438,6 +1444,10 @@ typedef enum ForeignCorpusReason
     FOREIGN_CORPUS_REASON_ABSOLUTE_LOCAL,
     FOREIGN_CORPUS_REASON_DEAD_TABLE,
     FOREIGN_CORPUS_REASON_NEEDED_ORDER,
+    FOREIGN_CORPUS_REASON_SCRIPTED_BOUNDS,
+    FOREIGN_CORPUS_REASON_COPY_KEPT,
+    FOREIGN_CORPUS_REASON_KEPT_LABEL,
+    FOREIGN_CORPUS_REASON_COLLECTED,
     FOREIGN_CORPUS_REASONS,
 } ForeignCorpusReason;
 
@@ -1472,6 +1482,10 @@ static const char* const foreign_corpus_reasons[FOREIGN_CORPUS_REASONS] = {
     [FOREIGN_CORPUS_REASON_ABSOLUTE_LOCAL] = "an absolute local symbol, such as an assembler's constant, is kept, which link-foreign leaves out",
     [FOREIGN_CORPUS_REASON_DEAD_TABLE] = "the table for unwinding of a function that garbage collection dropped is kept, which link-foreign drops too",
     [FOREIGN_CORPUS_REASON_NEEDED_ORDER] = "the needed libraries are in the order of their first mention, where link-foreign has one that --as-needed takes at a later mention there, as GNU ld does",
+    [FOREIGN_CORPUS_REASON_SCRIPTED_BOUNDS] = "the __start_ and __stop_ names that a version script makes local are exported, where GNU ld, mold and link-foreign write them local",
+    [FOREIGN_CORPUS_REASON_COPY_KEPT] = "garbage collection keeps what one copy of a COMDAT group refers to and another copy, which the other linker kept, doesn't",
+    [FOREIGN_CORPUS_REASON_KEPT_LABEL] = "a temporary label (.L) that an object's symbol table has is kept, where link-foreign drops them all",
+    [FOREIGN_CORPUS_REASON_COLLECTED] = "garbage collection keeps other sections, at most a symbol in 10,000: each linker keeps its own copy of a COMDAT group, and what only that one reaches",
     [FOREIGN_CORPUS_REASON_VERSION_NAME] = "each version that the output defines is an absolute symbol of its name too, as in GNU ld's",
 };
 
@@ -1574,6 +1588,18 @@ static bool foreign_corpus_defines_version(const ForeignCorpusVersions* versions
     return result;
 }
 
+// Whether an image's symbol table has a local symbol of a name.
+static bool foreign_corpus_has_local(const DynamicTestImage* image, const char* name)
+{
+    const ForeignCorpusTable table = foreign_corpus_table(image, ".symtab");
+    bool result = false;
+    for (uint64_t i = 1; !result && i < table.count; i += 1)
+    {
+        result = ELF64_ST_BIND(table.symbols[i].st_info) == STB_LOCAL && strcmp(foreign_corpus_symbol_name(image, &table, i), name) == 0;
+    }
+    return result;
+}
+
 // An image's own definition of a dynamic symbol, 0 for none, and whether another module's can replace it at run time.
 static const Elf64_Sym* foreign_corpus_definition(const DynamicTestImage* image, const char* name, bool* replaceable)
 {
@@ -1641,6 +1667,11 @@ static ForeignCorpusReason foreign_corpus_pair_reason(const ForeignCorpusContext
     {
         result = FOREIGN_CORPUS_REASON_BOUNDS;
     }
+    else if (context->lld && bound_name && ours->binding == STB_LOCAL && theirs->binding == STB_GLOBAL &&
+             foreign_corpus_alike(ours, theirs, BUSTER_FOREIGN_CORPUS_BINDING | BUSTER_FOREIGN_CORPUS_VISIBILITY))
+    {
+        result = FOREIGN_CORPUS_REASON_SCRIPTED_BOUNDS;
+    }
     else if (localized && foreign_corpus_alike(ours, theirs, BUSTER_FOREIGN_CORPUS_BINDING | (ifunc ? BUSTER_FOREIGN_CORPUS_TYPE : 0u)))
     {
         // Older mold localizes non-exported executable IFUNCs and names their stubs as functions: both changes can apply
@@ -1691,9 +1722,11 @@ static ForeignCorpusReason foreign_corpus_reason(ForeignCorpusContext* context, 
         if (result == FOREIGN_CORPUS_REASON_NONE && row->binding == STB_LOCAL && row->place == FOREIGN_CORPUS_DEFINED)
         {
             const ForeignCorpusHashes* locals = &foreign_corpus_copies(context)->locals;
+            const bool label = context->lld && !ours && strncmp(row->name, ".L", 2) == 0;
             const ForeignCorpusHashes* merged = &context->copies.merged;
             const ForeignCorpusHashes* tables = &context->copies.tables;
-            result = foreign_corpus_is_among(locals->values, locals->count, name)         ? FOREIGN_CORPUS_REASON_COPY_LOCAL :
+            result = label                                                                ? FOREIGN_CORPUS_REASON_KEPT_LABEL :
+                     foreign_corpus_is_among(locals->values, locals->count, name)         ? FOREIGN_CORPUS_REASON_COPY_LOCAL :
                      ours && foreign_corpus_is_among(merged->values, merged->count, name) ? FOREIGN_CORPUS_REASON_MERGED_LOCAL :
                      !ours && foreign_corpus_is_among(tables->values, tables->count, name) ? FOREIGN_CORPUS_REASON_DEAD_TABLE :
                                                                                               result;
@@ -1702,6 +1735,18 @@ static ForeignCorpusReason foreign_corpus_reason(ForeignCorpusContext* context, 
         {
             result = FOREIGN_CORPUS_REASON_ABSOLUTE_LOCAL;
         }
+        if (result == FOREIGN_CORPUS_REASON_NONE && !paired && row->place == FOREIGN_CORPUS_DEFINED)
+        {
+            const ForeignCorpusHashes* names = &foreign_corpus_copies(context)->names;
+            result = foreign_corpus_is_among(names->values, names->count, name) ? FOREIGN_CORPUS_REASON_COPY_KEPT :
+                     context->loaded != 0 && context->loaded->collects          ? FOREIGN_CORPUS_REASON_COLLECTED :
+                                                                                  result;
+        }
+    }
+    else if (category == FOREIGN_CORPUS_VERSIONS && !ours && context->lld && (strncmp(row->name, "__start_", 8) == 0 || strncmp(row->name, "__stop_", 7) == 0) &&
+             foreign_corpus_has_local(context->ours, row->name))
+    {
+        result = FOREIGN_CORPUS_REASON_SCRIPTED_BOUNDS;
     }
     else if (category == FOREIGN_CORPUS_DYNAMIC && (context->lld || context->mold) && strncmp(row->name, "needed ", 7) == 0)
     {
@@ -1756,6 +1801,14 @@ static void foreign_corpus_print(const ForeignCorpusRow* row, ForeignCorpusCateg
     printf("\n");
 }
 
+// How many of `count` symbols or relocations may be on one side alone where garbage collection ran. What each linker keeps
+// depends on its copies of the COMDAT groups, over any number of steps. A section that is dropped and still needed shows in
+// the contents check, so this bounds how much one keeps for nothing.
+static uint64_t foreign_corpus_collected(const ForeignCorpusContext* context, uint64_t count)
+{
+    return context->loaded != 0 && context->loaded->collects ? count / 10000 : 0;
+}
+
 // Whether two sides' rows are equal as multisets, but for the rows foreign_corpus_reason explains, which it counts; up to
 // 12 of the others are printed.
 static bool foreign_corpus_sides_match(ForeignCorpusRows* ours, ForeignCorpusRows* theirs, ForeignCorpusCategory category, ForeignCorpusContext* context, Arena* arena)
@@ -1777,7 +1830,8 @@ static bool foreign_corpus_sides_match(ForeignCorpusRows* ours, ForeignCorpusRow
             }
         }
     }
-    same = same && context->documented[FOREIGN_CORPUS_REASON_NONE] == 0;
+    const bool bounded = category != FOREIGN_CORPUS_SYMBOLS || context->documented[FOREIGN_CORPUS_REASON_COLLECTED] <= foreign_corpus_collected(context, ours->count);
+    same = same && context->documented[FOREIGN_CORPUS_REASON_NONE] == 0 && bounded;
     context->documented[FOREIGN_CORPUS_REASON_NONE] = 0;
     return same;
 }
@@ -1881,7 +1935,8 @@ static uint32_t foreign_corpus_judge(ForeignCorpusContext* context, Arena* arena
         // stub that mold writes as an IRELATIVE one. A file that one side alone loaded brings up to its own addresses.
         context->expected = their_relative + (context->documented[FOREIGN_CORPUS_REASON_SYMBOLIC_COPY] - symbolic_copies) +
                             (context->documented[FOREIGN_CORPUS_REASON_LOCAL_REFERENCE] - local_references) + (our_rows.count - before);
-        const bool within = context->relative + context->kept.addresses >= context->expected && context->relative <= context->expected + context->extra.addresses;
+        const uint64_t collected = foreign_corpus_collected(context, context->expected);
+        const bool within = context->relative + context->kept.addresses + collected >= context->expected && context->relative <= context->expected + context->extra.addresses + collected;
         result |= within || !context->lld ? 0 : BUSTER_FOREIGN_CORPUS_DIFFERS_RELATIVE;
         context->documented[FOREIGN_CORPUS_REASON_RELATIVE] += !within && !context->lld ? 1 : 0;
         arena_pop_to(arena, mark);

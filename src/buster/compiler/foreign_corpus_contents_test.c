@@ -74,6 +74,11 @@ struct ForeignCorpusOutput
     uint32_t shift;
     ForeignCorpusPlaced* placed;
     uint64_t placed_count;
+    // The names that the link wraps, and whether the linker redirects an object's references to its own definitions too, as
+    // lld does and GNU ld, mold and link-foreign don't.
+    char* const* wraps;
+    uint32_t wrap_count;
+    bool wraps_defined;
     bool ready;
 };
 
@@ -217,8 +222,31 @@ struct ForeignCorpusTarget
     ForeignCorpusField skipped;
 };
 
+// What an object's reference to `name` refers to where the link wraps names: __wrap_NAME for one that is wrapped, NAME for
+// its __real_NAME, and itself for every other.
+static const char* foreign_corpus_reference(const ForeignCorpusOutput* output, const char* name, Arena* arena)
+{
+    const char* result = name;
+    for (uint32_t w = 0; w < output->wrap_count; w += 1)
+    {
+        if (strcmp(output->wraps[w], name) == 0)
+        {
+            const uint64_t size = strlen(name) + sizeof("__wrap_");
+            char* wrapped = arena_push(arena, size, 1);
+            snprintf(wrapped, wrapped != 0 ? size : 0, "__wrap_%s", name);
+            result = wrapped != 0 ? wrapped : name;
+        }
+        else if (strncmp(name, "__real_", 7) == 0 && strcmp(output->wraps[w], name + 7) == 0)
+        {
+            result = name + 7;
+        }
+    }
+    return result;
+}
+
 // Whether a pointer that the loader or the linker writes at `place` is the target's: by the relocation there, by the
-// target's name or its address, or by the bytes. The value's place in the file goes to `file`.
+// target's name or its address, which another name for it may have too, or by the bytes. The value's place in the file goes
+// to `file`.
 static bool foreign_corpus_points(const ForeignCorpusOutput* output, uint64_t place, const ForeignCorpusTarget* target, int64_t addend, uint64_t* file)
 {
     const DynamicTestImage* image = output->image;
@@ -229,7 +257,9 @@ static bool foreign_corpus_points(const ForeignCorpusOutput* output, uint64_t pl
     if (placed != 0 && placed->symbol != 0)
     {
         *file = placed->file;
-        result = strcmp(foreign_corpus_symbol_name(image, &output->dynamic, placed->symbol), target->name) == 0 && placed->addend == (uint64_t)addend;
+        const Elf64_Sym* symbol = &output->dynamic.symbols[placed->symbol];
+        const bool alias = target->known && symbol->st_shndx != SHN_UNDEF && symbol->st_value == target->address;
+        result = (alias || strcmp(foreign_corpus_symbol_name(image, &output->dynamic, placed->symbol), target->name) == 0) && placed->addend == (uint64_t)addend;
     }
     else if (placed != 0)
     {
@@ -245,7 +275,7 @@ static bool foreign_corpus_points(const ForeignCorpusOutput* output, uint64_t pl
 }
 
 // Whether code or data that takes `address` for the target reaches it: directly, or through a PLT stub, whose jmp is
-// among its first bytes.
+// among its first bytes. mold's stubs have a number before it, whose bytes may look like a jmp too.
 static bool foreign_corpus_reaches(const ForeignCorpusOutput* output, uint64_t address, const ForeignCorpusTarget* target)
 {
     bool result = target->known && address == target->address;
@@ -254,10 +284,9 @@ static bool foreign_corpus_reaches(const ForeignCorpusOutput* output, uint64_t a
     const uint64_t left = stubs ? section->sh_addr + section->sh_size - address : 0;
     const uint64_t size = left < 16 ? left : 16;
     const uint8_t* bytes = stubs ? foreign_corpus_at(output->image, address, size) : 0;
-    bool jumps = false;
-    for (uint32_t k = 0; bytes != 0 && !jumps && k + 6 <= size; k += 1)
+    for (uint32_t k = 0; bytes != 0 && !result && k + 6 <= size; k += 1)
     {
-        jumps = bytes[k] == 0xff && bytes[k + 1] == 0x25;
+        const bool jumps = bytes[k] == 0xff && bytes[k + 1] == 0x25;
         uint64_t file = 0;
         result = jumps && foreign_corpus_points(output, address + k + 6 + (uint64_t)foreign_corpus_signed(bytes + k + 2, 4), target, 0, &file);
     }
@@ -408,7 +437,8 @@ static void foreign_corpus_check_object(const ForeignCorpusOutput* output, Strin
     {
         const ForeignCorpusSymbol* symbol = &object.symbols[i];
         const uint64_t section = foreign_corpus_object_section(&object, i);
-        const char* name = foreign_corpus_object_name(&object, i);
+        const char* own_name = foreign_corpus_object_name(&object, i);
+        const char* name = symbol->st_shndx == SHN_UNDEF || output->wraps_defined ? foreign_corpus_reference(output, own_name, arena) : own_name;
         ForeignCorpusTarget target = { .name = name, .skipped = FOREIGN_CORPUS_FIELDS };
         if (ELF64_ST_BIND(symbol->st_info) == STB_LOCAL)
         {
@@ -532,7 +562,10 @@ static ForeignCorpusCoverage foreign_corpus_contents(const DynamicTestImage* ima
 {
     const uint64_t mark = arena->length;
     ForeignCorpusCoverage result = { 0 };
-    const ForeignCorpusOutput output = foreign_corpus_output(image, arena);
+    ForeignCorpusOutput output = foreign_corpus_output(image, arena);
+    output.wraps = loaded->wraps;
+    output.wrap_count = loaded->wrap_count;
+    output.wraps_defined = loaded->wraps_defined;
     ForeignCorpusContentsPass pass = { .output = &output, .coverage = &result, .quiet = quiet, .arena = arena };
     if (output.ready)
     {
