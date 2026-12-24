@@ -174,7 +174,9 @@ before #5312's fix a round with one slot left that held only `10` of `10\⏎;` o
 `c_wavefront_pp.c` (and baked `c_wavefront_predefs_baked.h`) intentionally predefines `__GNUC__=4` and omits `__clang__`:
 
 - Defining `__clang__` causes RAD Debugger's `base_context_cracking.h` to take the Clang intrinsic path and `#include <immintrin.h>`, which selects clang-only paths the wavefront engine does not implement.
-- The x86-64 baseline target macros of [#5611](https://github.com/buster14a/buster/issues/5611) (`__SSE__`, `__SSE2__`, `__MMX__`, `__SSE_MATH__`, `__SSE2_MATH__`, `__FXSR__`, `__k8__`/`__k8`, plus the ordinary floating-point, sync/atomic, integer-width and supported common predefines) are seeded and baked, and match gcc's and clang's values. With `__SSE2__` defined, RAD selects its SSE2 vector paths through clang's intrinsic headers, whose vector expressions the engine compiles; the `rad` gate still passes 5/5 unity builds and 8/8 official tests byte-equal to clang's.
+- The x86-64 baseline target macros of [#5611](https://github.com/buster14a/buster/issues/5611) (`__SSE__`, `__SSE2__`, `__MMX__`, `__SSE_MATH__`, `__SSE2_MATH__`, `__FXSR__`, `__k8__`/`__k8`, plus the ordinary floating-point, lock-free, integer-width and supported common predefines) are seeded and baked, and match gcc's and clang's values. With `__SSE2__` defined, RAD selects its SSE2 vector paths through clang's intrinsic headers, whose vector expressions the engine compiles; the `rad` gate still passes 5/5 unity builds and 8/8 official tests byte-equal to clang's.
+- A macro may promise a feature only if the engine has it. `__FLT16_*` (no `_Float16`), `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_{1,2,4,8,16}` and `__GCC_ATOMIC_TEST_AND_SET_TRUEVAL` are undefined and `__STDC_NO_ATOMICS__` is defined (C17 6.10.8.3), since the `__sync`, `__atomic` and `__c11_atomic` builtins behind them are refused until [#5565](https://github.com/buster14a/buster/issues/5565) lowers them. `__STDC_NO_VLA__`, `__STDC_NO_COMPLEX__` and `__STDC_NO_THREADS__` stay undefined: those features work. The undefined names keep their baked identifier ids (`absent_predefs`), so `__auto_type`'s fixed id doesn't move.
+- To change the seeded list, build `buster-wf` with `-DBUSTER_WF_NO_BAKED_PREDEFS`, which seeds from the list instead of the baked tables, and run its `--dump-baked-predefs src/buster/compiler/c_wavefront_predefs_baked.h`.
 - Compiler-capability macros for unimplemented features stay undefined: `__PRAGMA_REDEFINE_EXTNAME` (the pragma remains refused), `__GCC_ASM_FLAG_OUTPUTS__` and `__GCC_HAVE_DWARF2_CFI_ASM` (inline-asm templates are a closed set), `__STDC_EMBED_*` (no `#embed`), and `__SEG_FS`/`__SEG_GS` (segment asm). The `values` suite asserts their absence through the wavefront driver, and `wf_opt_test` checks them too.
 - `__PIC__`/`__PIE__`/`__pic__`/`__pie__` are omitted: the objects are not PIC. `__SIZEOF_FLOAT128__` is `16`, as in gcc and clang, since binary128 is supported ([#5600](https://github.com/buster14a/buster/issues/5600), [the language guide](wavefront-language.md#ieee-binary128-__float128-_float128-5600)); it is seeded after every other predefine and after `__auto_type`'s fixed identifier id, so no fixed id moves. The long-double macros (`__LDBL_*`, `__DECIMAL_DIG__`, including the 80-bit x87 bounds and `LDBL_*` through `<float.h>`) are seeded and baked as [#5559](https://github.com/buster14a/buster/issues/5559) defines them; the `__LDBL_NORM_MAX__`/`__LDBL_DENORM_MIN__` values feed `LDBL_NORM_MAX`/`LDBL_TRUE_MIN`. When a floating predefine has no source spelling (the baked table or a preamble snapshot), stringizing it appends the `L` suffix for its long double type, so `STR(__LDBL_MAX__)` still spells a long double constant.
 - In the `--wf-opt` optimizing path, baseline SSE macros stay defined for every x86-64 target, while the `k8` tuning macros `__k8__`/`__k8` are undefined for `-march=x86-64-v2`, `v3`, `v4` and `znver5`, as clang's target predefines do.
@@ -182,11 +184,17 @@ before #5312's fix a round with one slot left that held only `10` of `10\⏎;` o
 ## Predefine value fixture
 
 `tests/wavefront/values/predefines.c` ([#5611](https://github.com/buster14a/buster/issues/5611)) checks the ordinary floating-point
-`DECIMAL_DIG` and `__FLT16_*` macros through `<float.h>` and direct values, the long-double `__LDBL_*`,
+`DECIMAL_DIG` macros through `<float.h>` and direct values, the long-double `__LDBL_*`,
 `__DECIMAL_DIG__`, `__SIZEOF_FLOAT128__` and `<float.h>` `LDBL_*` values, types and spellings, the x86-64 baseline
-target macros, the sync/atomic lock-free and width macros, and `__CHAR32_TYPE__`; it prints every value for comparison
+target macros, the atomic lock-free and width macros, and `__CHAR32_TYPE__`; it prints every value for comparison
 with clang's. `wf_opt_test`'s predefine matrix checks the long-double integer values and 16-byte literal sizes in
 every optimizing target profile.
+
+`wf_vl_features` in `tools/wavefront/wf_gates_values.c` pairs each feature macro with a program that uses the feature.
+For `buster-wf-cc`, and for `--wf-opt -O2` at every `-march`, a macro that promises the feature means that the program
+compiles, links and prints what clang's does, and one that doesn't means that the program is refused with a message and
+leaves no object. A change that adds a feature therefore changes its macro too. The `-march` macros of single
+instruction sets (`__AVX2__` and the rest) aren't in the table.
 
 ## A header that can't be found stops the compile (#5316)
 
