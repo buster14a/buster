@@ -149,6 +149,7 @@ struct WfB2SoaCtx
     bool has_any_call;
     bool has_bmi1;
     bool unshared_slots;
+    const WfOptSymbol* syms; // as WfOptB2Work has them
     bool has_wide; // a value has 16 bytes or more, whose calls and arithmetic K-Match's common paths don't know
     bool has_masks; // a value is a mask
     uint8_t wide_bytes; // the size of the widest value, 32 or 64, or 0 when none has more than 16 bytes
@@ -1830,6 +1831,13 @@ static inline void wf_b2_soa_fold_mw(uint8_t* restrict folded, uint64_t* restric
     *cur_mw &= (xw == w_idx ? xbm : UINT64_MAX);
 }
 
+// Whether a memory operand may name symbol SYM. Else the address goes into a register first: `lea sym(%rip)`, which the object
+// writer can turn into a load from the global offset table (wf_outside_addresses_cold, #6106).
+static inline bool wf_b2_soa_may_name(const WfB2SoaCtx* ctx, uint32_t sym)
+{
+    return ctx->syms == NULL || (ctx->syms[sym].flags & BUSTER_WF_IR_SYM_ADDRESS_FIRST) == 0u;
+}
+
 static BUSTER_B2_NOINLINE WfB2SoaAddr wf_b2_soa_match_addr_slow(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
                                                                 const uint32_t* restrict alloca_off,
                                                                 uint8_t* restrict folded, uint64_t* restrict match_bits,
@@ -1877,7 +1885,7 @@ static BUSTER_B2_NOINLINE WfB2SoaAddr wf_b2_soa_match_addr_slow(const WfOptSoAFu
                     wf_b2_soa_fold(folded, match_bits, p0);
                 }
             }
-            else if (op0 == WF_IR_OP_SYMADDR)
+            else if (op0 == WF_IR_OP_SYMADDR && wf_b2_soa_may_name(ctx, wf_ir_aux_lo(sf_imm[p0])))
             {
                 am.base_v = ni;
                 am.mem_flags = BUSTER_WF_VMOP_F_MEM_RIP;
@@ -1954,7 +1962,7 @@ static BUSTER_B2_NOINLINE WfB2SoaAddr wf_b2_soa_match_addr_slow(const WfOptSoAFu
             wf_b2_soa_fold(folded, match_bits, ptr_v);
         }
     }
-    else if (pop == WF_IR_OP_SYMADDR)
+    else if (pop == WF_IR_OP_SYMADDR && wf_b2_soa_may_name(ctx, wf_ir_aux_lo(sf_imm[ptr_v])))
     {
         am.base_v = ni;
         am.mem_flags = BUSTER_WF_VMOP_F_MEM_RIP;
@@ -7681,6 +7689,7 @@ static bool wf_b2_soa_run_func(WfOptB2Work* work, const WfOptSoAFunc* sf, uint32
     if (ok && (kernel_mask & WF_B2_K_MATCH) != 0u)
     {
         ctx.has_bmi1 = (work->isa & BUSTER_WF_B2_ISA_BMI1) != 0u;
+        ctx.syms = work->syms;
         ok = wf_b2_soa_match(work, sf, out, &ctx);
     }
     if (ok && (kernel_mask & WF_B2_K_RA) != 0u)

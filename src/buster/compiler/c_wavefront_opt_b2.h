@@ -105,6 +105,7 @@ struct WfOptB2Work
     WfOptIrArena arena;
     uint32_t isa;        // what K-Match may select beyond baseline x86-64 (BUSTER_WF_B2_ISA_*)
     bool unshared_slots; // the function calls setjmp: a second return may read a slot whose value the first path was done with
+    const WfOptSymbol* syms; // the module's, for BUSTER_WF_IR_SYM_ADDRESS_FIRST, or NULL: any symbol may be in an operand
 };
 
 static inline bool wf_b2_work_init_ex(WfOptB2Work* w, size_t arena_bytes, bool use_huge)

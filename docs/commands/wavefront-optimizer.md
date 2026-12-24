@@ -395,10 +395,10 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   makes the operand this thread's (`wf_ke_thread_locals`). One that the unit defines is `%fs:symbol@tpoff+offset`
   (local-exec). Another's distance from the thread pointer is read from the global offset table (`@gottpoff`, initial-exec)
   into the register that the operation fills, one that the function doesn't use, or one that is pushed and popped around it.
-  Nothing it adds changes a flag. The same pass gives an operand that names a function or a weak object from outside
-  (`BUSTER_WF_IR_SYM_ADDRESS_FIRST`) the symbol's address in such a register, by an `lea` that the object writer can turn
-  into a load ([addresses from outside](wavefront-codegen.md#addresses-from-outside-the-unit-6106)). A unit without any of
-  these skips the pass.
+  Nothing it adds changes a flag. A unit without thread-local objects skips the pass.
+- **Functions and weak objects from outside (#6106):** no memory operand names one (`BUSTER_WF_IR_SYM_ADDRESS_FIRST`,
+  `wf_b2_soa_may_name`). K-Match leaves the address in a register, by an `lea` that the object writer can turn into a load
+  ([addresses from outside](wavefront-codegen.md#addresses-from-outside-the-unit-6106)).
 - **Instructions that C has no operator for (#5994)** are three IR operations, `x86.un`, `x86.bin` and `x86.sys`, whose
   `enum WfOptX86` says which. The scans, counts and swaps, `bzhi` and the prefetches are one machine operation with registers
   like any other (`WF_MOP2_X86`). `cpuid`, `xgetbv` and `cmpxchg16b`, whose registers are fixed, have their operands and
