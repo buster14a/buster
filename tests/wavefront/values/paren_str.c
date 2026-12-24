@@ -7,7 +7,7 @@
 // (`("ab")[1]`, `('c')`) and pointers to a parenthesized literal keep their own meaning. The `_plain` objects hold
 // bare literals: an array of 1, 2 or 4-byte rows is not a character array, so each row takes one literal by brace
 // elision. The `_bool` and `_enum` objects are arrays whose elements aren't characters (#5977): a _Bool takes a literal's
-// address, which is true, and an enumeration is its integer type. paren_str_main.c prints each object's size and bytes.
+// address, which is true, and an enumeration is its integer type. An array of `_Atomic char` takes values, not a literal. paren_str_main.c prints each object's size and bytes.
 
 #include <stddef.h>
 
@@ -117,6 +117,8 @@ struct Flags
     _Bool f[3];
     int n;
 };
+_Atomic char ps_atomic = 'a';
+_Atomic char ps_atomics[4] = {'a', "bc"[1], 3};
 _Bool ps_bool[3] = {"ab"};
 _Bool ps_bool_unsized[] = {"ab"};
 _Bool ps_bool_paren[] = {("ab"), 0, L"c"};
@@ -129,6 +131,8 @@ enum PsEnum ps_enum_brace[4] = {U"cd"};
 
 void ps_globals(void)
 {
+    REPORT(ps_atomic);
+    REPORT(ps_atomics);
     REPORT(ps_bool);
     REPORT(ps_bool_unsized);
     REPORT(ps_bool_paren);
@@ -232,6 +236,18 @@ void ps_locals(int x)
     static char s_rows[][4] = {("s4"), ("s5"), {("s6")}};
     static struct Rec s_recs[] = {("s7"), 7, {("s8"), 8}};
     static _Thread_local char s_tls[] = ("tls");
+    _Atomic char atomic = (char)(x + 'a');
+    _Atomic signed char atomic_signed = -5;
+    _Atomic unsigned char atomic_unsigned = 250;
+    _Atomic char atomics[] = {'a', (char)(x + 'b'), "cde"[x], 0};
+    static _Atomic char s_atomics[3] = {'f', "gh"[1]};
+    const int before = atomic++;
+    const int after = atomic += 2;
+    const int loads[] = {before, after, atomic, atomic_signed, atomic_unsigned, atomics[1], atomics[2], s_atomics[x]};
+    REPORT(atomic);
+    REPORT(atomics);
+    REPORT(s_atomics);
+    REPORT(loads);
     _Bool bools[3] = {"ab"};
     _Bool bools_unsized[] = {"ab"};
     _Bool bools_rows[2][2] = {"a", "b", {("c")}};
