@@ -174,7 +174,7 @@ long sc_calls(int n)
 int sc_released(void) { return sc_far < 100000; }
 
 // Each caller's block has a ScTag, a ScUnion and a ScEnum of its own, and the file has others. A read through a tag shows which one it
-// stands for, and so do the sizes.
+// stands for, and so do the sizes, and whether an enum has a sign: only one with a negative constant has one in clang and GCC.
 struct ScTag
 {
     char c[5];
@@ -188,7 +188,7 @@ enum ScEnum
     SC_E = 11,
 };
 
-#define SC_TAGS(v) printf(" %d,%d,%d,%d", (int)((struct ScTag*)&(v))->last, (int)sizeof(struct ScTag), (int)sizeof(union ScUnion), (int)(sizeof(enum ScEnum) + SC_E))
+#define SC_TAGS(v) printf(" %d,%d,%d,%d", (int)((struct ScTag*)&(v))->last, (int)sizeof(struct ScTag), (int)sizeof(union ScUnion), ((enum ScEnum)-1 < 0) * 1000 + SC_E)
 
 inline __attribute__((always_inline)) int sc_length(const char* s)
 {
@@ -267,7 +267,7 @@ int sc_tags(int n)
         };
         enum ScEnum
         {
-            SC_E = (1L << 40) + 9,
+            SC_E = -9,
             SC_F = 7,
         };
         r += sc_length("abc");
