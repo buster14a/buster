@@ -5,7 +5,8 @@ This is a design. [#6265](https://github.com/buster14a/buster/issues/6265) track
 [the CI guide](ci.md) and [the wavefront guide](commands/wavefront.md) describe what there is today, and each step
 changes the guides about its subject.
 
-**Status.** Nothing of it is built yet. [The steps](#the-steps) come one at a time, one pull request each.
+**Status.** Of the first step, `same-code` is built ([guide](commands/same-code.md)). Nothing else is yet. [The
+steps](#the-steps) come one at a time, one pull request each, and the first in several.
 
 **What is measured and what is planned.** Counts of files are from `main` at `a4b4b48f`. Counts of copied helpers and
 all build times are from December 23, 2026, the times on a container with 4 CPUs ([Evidence](#evidence)). What a step
@@ -289,7 +290,7 @@ C++ is a set of flags of its own, with `BUSTER_WF_CXX` and `BUSTER_WF_NO_BAKED_P
 
 ### The same code
 
-`same-code` builds the shipped programs from two revisions and compares them on two levels:
+[`same-code`](commands/same-code.md) builds the shipped programs from two revisions and compares them on two levels:
 
 | Level | Means | Asked of |
 | --- | --- | --- |
