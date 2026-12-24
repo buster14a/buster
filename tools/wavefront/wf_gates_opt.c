@@ -797,11 +797,48 @@ static bool wf_opt_inline_only(const WfGateCfg* cfg)
     return ok;
 }
 
-// Prints which of the COUNT functions CALLS, each a line of WF_FX_SIZES that starts with `calls_`, has no call of the function named
-// `kept_` like it, and returns how many. CALLED are the object's calls.
-static uint32_t wf_opt_inline_uncalled(char* const* calls, uint32_t count, const WfFxLines* called)
+// The direct calls in OBJ, as objdump reads its instructions: "CALLER CALLEE" a line. A call that has a relocation names its callee there.
+static WfFxLines wf_opt_inline_calls(const char* obj)
 {
-    uint32_t missing = 0u;
+    WfFxLines calls = { 0 };
+    char cmd[PATH_MAX + 64], line[1024], caller[256] = "", callee[256];
+    snprintf(cmd, sizeof(cmd), "objdump -dr --no-show-raw-insn '%s'", obj);
+    FILE* const fp = popen(cmd, "r");
+    bool is_call = false; // the last instruction was one
+    while (fp != NULL && fgets(line, sizeof(line), fp) != NULL)
+    {
+        const char* const relocation = strstr(line, "R_X86_64_");
+        const char* const insn = strchr(line, '\t');
+        bool named = false;
+        if (relocation != NULL)
+        {
+            named = is_call && sscanf(relocation, "%*s %255[^-+\n]", callee) == 1;
+        }
+        else if (insn == NULL)
+        {
+            is_call = false;
+            (void)sscanf(line, "%*x <%255[^>]>:", caller);
+        }
+        else
+        {
+            is_call = strncmp(insn + 1, "call ", 5u) == 0;
+            named = is_call && sscanf(insn + 1, "call %*x <%255[^>]>", callee) == 1 && strchr(callee, '+') == NULL;
+        }
+        if (named)
+        {
+            wf_fx_add(&calls, "%s %s", caller, callee);
+        }
+    }
+    calls.ok = fp != NULL && pclose(fp) == 0 && calls.count != 0u;
+    return calls;
+}
+
+// Writes the names X of the COUNT functions CALLS, each a line "calls_X SIZE", that have no call of kept_X among CALLED: a space and the
+// name each, in the order of CALLS.
+static void wf_opt_inline_uncalled(char* const* calls, uint32_t count, const WfFxLines* called, char* missing, size_t cap)
+{
+    size_t used = 0u;
+    missing[0] = '\0';
     for (uint32_t i = 0u; i < count; i += 1u)
     {
         const char* const name = calls[i] + strlen("calls_");
@@ -813,13 +850,11 @@ static uint32_t wf_opt_inline_uncalled(char* const* calls, uint32_t count, const
         {
             found = strcmp(called->line[c], want) == 0;
         }
-        if (!found)
+        if (!found && used + (size_t)length + 2u <= cap)
         {
-            printf("  [self] no call: %s\n", want);
-            missing += 1u;
+            used += (size_t)snprintf(missing + used, cap - used, " %.*s", length, name);
         }
     }
-    return missing;
 }
 
 // What only the object shows of the inliner (#6090). opt_exec/inline_sizes.c has functions twice, `wrapped_` with intrinsics and
@@ -850,13 +885,13 @@ static bool wf_opt_inline_sizes(const WfGateCfg* cfg)
     {
         const bool planted = l == 3u;
         const char* const level = levels[planted ? 1u : l];
-        const uint32_t wrong = planted ? 2u : 0u;
+        const char* const wrong = planted ? " loop weak" : "";
         char* av[] = { (char*)cfg->wf_opt_cc_bin, "-std=gnu17", (char*)level, planted ? "-DPLANTED" : "-UPLANTED", "--opt-strict", "--opt-verify", "-c", src, "-o", obj, NULL };
         (void)unlink(obj);
         ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0;
         // Sorted, the ones of each kind follow each other in the same order.
         WfFxLines lines = wf_fx_view(obj, WF_FX_SIZES);
-        WfFxLines called = wf_fx_view(obj, WF_FX_CALLS);
+        WfFxLines called = wf_opt_inline_calls(obj);
         uint32_t first[KINDS] = { 0 };
         uint32_t count[KINDS] = { 0 };
         for (uint32_t i = lines.count; i > 0u; i -= 1u)
@@ -876,10 +911,11 @@ static bool wf_opt_inline_sizes(const WfGateCfg* cfg)
             fprintf(stderr, "[self] FAIL: opt_exec/inline_sizes.c %s: %u functions `calls_` need as many `kept_` with code of their own, and there are %u\n", level, count[CALLS], calls);
             ok = false;
         }
-        const uint32_t uncalled = ok ? wf_opt_inline_uncalled(lines.line + first[CALLS], calls, &called) : 0u;
-        if (ok && uncalled != wrong)
+        char uncalled[512];
+        wf_opt_inline_uncalled(lines.line + first[CALLS], ok ? calls : 0u, &called, uncalled, sizeof(uncalled));
+        if (ok && strcmp(uncalled, wrong) != 0)
         {
-            fprintf(stderr, "[self] FAIL: opt_exec/inline_sizes.c %s %s: %u functions `calls_` don't call the `kept_` one, and it should be %u\n", level, av[3], uncalled, wrong);
+            fprintf(stderr, "[self] FAIL: opt_exec/inline_sizes.c %s %s: the functions `calls_` that don't call the `kept_` one are:%s; they should be:%s\n", level, av[3], uncalled, wrong);
             ok = false;
         }
         if (ok && count[INTRINSIC] != 0u)

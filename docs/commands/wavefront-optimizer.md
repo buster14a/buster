@@ -501,8 +501,8 @@ has all of it. No other call is inlined yet. The next steps are in [#6090](https
 - **Programs, in `wf_gates`' `self` gate:** `opt_exec/inline.c` has what the caller's code must keep: arguments, structures, names, control flow, stack objects,
   constants, calls, and the functions that stay calls. It runs at each level with `--opt-strict`, against clang's output. The object of
   `opt_exec/inline_sizes.c` shows what a program's output can't: functions written with intrinsics have the same size as with the operators that they stand
-  for, no intrinsic has code of its own, and calls that must stay calls are in the code (`WF_FX_CALLS`). A build with two planted ones that
-  aren't has to fail that check.
+  for, no intrinsic has code of its own, and calls that must stay calls are among the instructions that `objdump` reads. In a build with two
+  planted ones that aren't, the check has to name exactly these.
 - **Random programs:** `wf_opt_diff csmith` and `yarpgen` with `--inline --allow-refusals` make each generated function `always_inline`. Its calls have to
   take its body, or, with Csmith's odd seeds, may do either.
 

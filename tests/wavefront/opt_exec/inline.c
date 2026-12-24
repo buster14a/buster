@@ -20,8 +20,8 @@ struct Large { long v[5]; };
 typedef struct Empty Empty;
 struct Empty {};
 
-int order;
-CALLED int step(int at, int value) { order = order * 10 + at; return value; }
+int evaluated; // depends on which steps ran and how often, but not on their order, which C leaves open
+CALLED int step(int at, int value) { evaluated += at * at * at; return value; }
 CALLED Large opaque_large(Large l, int k) { l.v[k & 3] += k; return l; }
 
 // Arguments: each is evaluated once, also where the body doesn't use it, and is the parameter's type.
@@ -34,12 +34,12 @@ AI int twice(int a) { return a + a; }
 
 int arguments(int x)
 {
-    order = 0;
+    evaluated = 0;
     int r = first(step(1, x), step(2, 9)) + twice(step(3, x)) * 3;
     r += as_char(x * 100) + (int)as_short(x * 70000) + as_bool(x & 4) * 7;
     const int kept = x;
     r += assigned(x) + (x == kept ? 1000 : 0);
-    return r + order;
+    return r + evaluated;
 }
 
 // Structures by value: the body has a copy of its own.
@@ -281,7 +281,7 @@ static AI int array_grows(int n) { int v[n + 1]; v[n] = n; v[0] += v[n] - v[0]; 
 static AI int counts(void) { static int n; n += 1; return n; }
 static AI int recursive(int n) { return n <= 0 ? 0 : n + recursive(n - 1); }
 static AI const char* its_name(void) { return __func__; }
-int stays(int x) { return counts() * 1000 + recursive(x) + (int)strlen(its_name()) + counts(); }
+int stays(int x) { const int first = counts(); const int second = counts(); return first * 1000 + recursive(x) + (int)strlen(its_name()) + second; }
 int many(int n) { int r = 0; for (int i = 0; i < n; i++) r += grows(4000) + array_grows(1000 + (i & 1)); return r / 1000; }
 
 // The rounding direction that a body asks for is its own function's affair, which a caller without it must not lose.
@@ -406,16 +406,19 @@ int atomics(int x)
     int v[3] = { x, x + 1, 7 };
     Cells a = { .l = x, .c = 250, .d = 1.5, .p = v };
     const long first = cells(&a, x);
-    return bump(x) + bump(2) + checks(x) + (int)(first * 3 + cells(&a, 9) * 5 + a.l + a.c + *a.p);
+    const long second = cells(&a, 9);
+    const int by_x = bump(x);
+    const int by_2 = bump(2);
+    return by_x + by_2 * 3 + checks(x) + (int)(first * 3 + second * 5 + a.l + a.c + *a.p);
 }
 
 int main(void)
 {
     for (int x = -2; x < 12; x++)
     {
-        order = 0;
+        evaluated = 0;
         printf("%d: %d %ld %d %u %d %u ", x, arguments(x), structures(x), hides(x), control(x), waits(x), objects(x));
-        order = 0;
+        evaluated = 0;
         printf("%u %d %d %d %d %g\n", constants(x), volatiles(x), calls(x), calls_too(x), through_pointer(step, x), mixes((float)x, x, x * ((__int128)1 << 40)));
     }
     printf("%d\n", hides(95));
