@@ -1395,6 +1395,14 @@ static const WfFxUnit wf_fx_diagnostics[] = {
     { "dup_case", "duplicate case value", "int f(int x) { switch (x) { case 1: case 1: return 1; } return 0; }" },
     { "dup_case_conv", "duplicate case value", "int f(int x) { switch (x) { case -1: case 4294967295u: return 1; } return 0; }" },
     { "dup_case_range", "duplicate case value", "int f(int x) { switch (x) { case 3 ... 5: return 2; case 4: return 3; } return 0; }" },
+    // An empty range has no value, so it duplicates nothing (#6296): not another empty one, and not a value or range inside
+    // its bounds. Nor may it hide a duplicate from the pass over rising cases.
+    { "case_empty_ok", NULL, "int f(int x) { switch (x) { case 5 ... 3: return 1; case 2 ... 1: return 2; case 2 ... 1: return 3; } return 0; }" },
+    { "case_empty_over_ok", NULL, "int f(int x) { switch (x) { case 4: return 1; case 7 ... 8: return 2; case 9 ... 3: return 3; case 1: return 4; } return 0; }" },
+    { "case_empty_unsigned_ok", NULL, "int f(unsigned x) { switch (x) { case -1 ... 0: return 1; case 0: return 2; case -1: return 3; case -2 ... 1: return 4; } return 0; }" },
+    { "case_empty_wide_ok", NULL, "int f(unsigned long x) { switch (x) { case -1 ... 0: return 1; case -1: return 2; case 0: return 3; case 0x8000000000000000UL ... 5: return 4; case 0x8000000000000000UL: return 5; } return 0; }" },
+    { "dup_case_after_empty", "duplicate case value", "int f(int x) { switch (x) { case 10 ... 20: return 1; case 30 ... 5: return 2; case 15: return 3; } return 0; }" },
+    { "dup_case_among_empty", "duplicate case value", "int f(unsigned x) { switch (x) { case 9 ... 2: return 1; case 100000: return 2; case -1 ... 0: return 3; case 100000: return 4; } return 0; }" },
     { "case_ok", NULL, "int f(char x) { switch (x) { case 1: case 257: return 1; } return 0; }" },
     { "case_wide_ok", NULL, "int f(unsigned long x) { switch (x) { case 0x8000000000000001UL: return 0; case 5: return 1; case 0xffffffffffffffffUL: return 2; case 0x7fffffffffffffffUL: return 3; case 1: return 4; case 0x8000000000000000UL: return 5; case 100000: return 6; case 3: return 7; case 0xfffffffffffffff0UL: return 8; case 2: return 9; } return -1; }" },
     { "dup_case_wide", "duplicate case value", "int f(unsigned long x) { switch (x) { case 0x8000000000000001UL: return 0; case 5: return 1; case 0xffffffffffffffffUL: return 2; case 0x7fffffffffffffffUL: return 3; case 1: return 4; case 0x8000000000000000UL: return 5; case 100000: return 6; case 3: return 7; case 0xfffffffffffffff0UL: return 8; case 2: return 9; case 0x8000000000000001UL: return 10; } return -1; }" },
