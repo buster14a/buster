@@ -2,6 +2,8 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Ordinary C integer promotion of unsigned bit-field values (#5582): widths 1, 3 and 31 promote to signed int,
 // while width 32 remains unsigned int. The signed bit-field and ordinary unsigned object are controls.
+// The last ten keep the promoted type where the value waits in the frame under pending operands, and where it is
+// the value of an assignment to the field (#6287).
 // bitfield_promote_main.c prints every expression; the values suite compares them with clang.
 
 struct BpFields
@@ -82,4 +84,22 @@ void bp_values(long* longs, double* doubles)
     longs[46] = (long)(bp_unsigned / -2);
     doubles[10] = (double)(-bp_unsigned);
     doubles[11] = (double)(bp_unsigned - 6);
+
+    int a = 1;
+    int b = 2;
+    int c = 3;
+    int d = 4;
+    int e = 5;
+    int m3 = -3;
+    struct BpFields w = bp;
+    longs[47] = e + (d + (c + (b + (a / (bp.three + (-6))))));
+    longs[48] = e + (d + (c + (b + (m3 % (bp.one + 7)))));
+    longs[49] = e + (d + (c + (b + ((bp.thirty_one - 0x40000001) / m3))));
+    longs[50] = e + (d + (c + (b + ((bp.thirty_two - 2) / m3))));
+    longs[51] = (w.three = 9) - 2;
+    longs[52] = (w.three += 8) - 3;
+    longs[53] = m3 / (w.thirty_one = 7);
+    longs[54] = m3 / (w.thirty_one += a);
+    longs[55] = m3 / (w.thirty_two = 7);
+    longs[56] = e + (d + (c + (b + (m3 / (w.three -= b)))));
 }

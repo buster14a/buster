@@ -9898,7 +9898,8 @@ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs
             {
                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, rsz, dst_reg, val_reg, 0u, 0u, 0));
             }
-            result = wf_val_pack(dst_reg, 0u, lty, 0);
+            // A bit-field's assignment has the field's value, which is promoted where it is used (#6287).
+            result = wf_val_pack(dst_reg, 0u, BUSTER_UNLIKELY(wf_ty_is_bitfield(raw_lty)) ? wf_ty_promote_bitfield(raw_lty) : lty, 0);
         }
     }
     return result;
@@ -12458,7 +12459,9 @@ static WfVal wf_spill_vtop_cold(WfEngine* eng, WfVal v)
         uint32_t sty = ty;
         if (wf_ty_is_bitfield(ty))
         {
-            sty = wf_ty_strip_bitfield(ty);
+            // The slot holds the value that is loaded here, so it has the promoted type (C17 6.3.1.1p2), not the
+            // field's declared one (#6287).
+            sty = wf_ty_promote_bitfield(ty);
         }
         else if ((ty & BUSTER_WF_TY_ARRAY) != 0u)
         {
