@@ -311,6 +311,23 @@ static void wf_tile_tok_text_cold(const WfEngine* eng, uint32_t p, uint8_t* dst,
     dst[n < cap ? n : cap] = 0u;
 }
 
+// The byte after the line splice at `at` (a backslash, any blanks and a newline), or `at` where there is none.
+BUSTER_WF_COLD
+static const uint8_t* wf_after_splice_cold(const uint8_t* at)
+{
+    const uint8_t* result = at;
+    if (*at == '\\')
+    {
+        const uint8_t* end = at + 1u;
+        while (*end == ' ' || *end == '\t' || *end == '\v' || *end == '\f' || *end == '\r')
+        {
+            end += 1u;
+        }
+        result = *end == '\n' ? end + 1u : at;
+    }
+    return result;
+}
+
 // Where the next preprocessing token at or after `at` begins: past blanks, comments and line splices.
 BUSTER_WF_COLD
 static const uint8_t* wf_skip_blank_cold(const uint8_t* at)
@@ -318,29 +335,44 @@ static const uint8_t* wf_skip_blank_cold(const uint8_t* at)
     bool blank = true;
     while (blank)
     {
-        if (*at == ' ' || (*at >= '\t' && *at <= '\r'))
+        const uint8_t* const spliced = wf_after_splice_cold(at);
+        if (spliced != at)
+        {
+            at = spliced;
+        }
+        else if (*at == ' ' || (*at >= '\t' && *at <= '\r'))
         {
             at += 1u;
-        }
-        else if (at[0] == '\\' && (at[1] == '\n' || at[1] == '\r'))
-        {
-            at += 2u;
         }
         else if (at[0] == '/' && at[1] == '/')
         {
             while (*at != 0u && *at != '\n')
             {
-                at += 1u;
+                const uint8_t* const next = wf_after_splice_cold(at);
+                at = next != at ? next : at + 1u;
             }
         }
         else if (at[0] == '/' && at[1] == '*')
         {
             at += 2u;
-            while (at[0] != 0u && !(at[0] == '*' && at[1] == '/'))
+            bool open = true;
+            while (open && *at != 0u)
             {
-                at += 1u;
+                if (*at == '*')
+                {
+                    const uint8_t* slash = at + 1u;
+                    while (wf_after_splice_cold(slash) != slash)
+                    {
+                        slash = wf_after_splice_cold(slash);
+                    }
+                    open = *slash != '/';
+                    at = open ? at + 1u : slash + 1u;
+                }
+                else
+                {
+                    at += 1u;
+                }
             }
-            at += at[0] != 0u ? 2u : 0u;
         }
         else
         {
