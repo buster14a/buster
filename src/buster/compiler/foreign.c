@@ -302,8 +302,8 @@ struct ForeignFileIdentity
 
 // When a file's bytes were last written and when anything about it last changed (st_mtim and st_ctim), in nanoseconds
 // since 1970. A rewrite in place can set the first back, as `touch -r` does, but not the second. `young` is for a file that
-// was read: it had changed in the clock's tick in which the reader looked at the clock before (foreign_tick), or later, so
-// that another change can have left the same times. Those of a young file never show that it is still what was read.
+// was read: it had changed so soon before, or since, that another change can have left the same times (foreign_file_times).
+// Those of a young file never show that it is still what was read.
 typedef struct ForeignFileTimes ForeignFileTimes;
 struct ForeignFileTimes
 {
@@ -1427,14 +1427,17 @@ static int64_t foreign_tick(void)
     return (int64_t)tick.tv_sec * 1000000000 + (int64_t)tick.tv_nsec;
 }
 
-// `tick` is foreign_tick from before the status and the read, or INT64_MAX where nothing is read.
+// `tick` is foreign_tick from before the status and the read, or INT64_MAX where nothing is read. A change in that tick or
+// later is young; so is one within two seconds of it where the file system keeps whole seconds, or FAT's two, as a time
+// without a fraction shows.
 static ForeignFileTimes foreign_file_times(const struct stat* status, int64_t tick)
 {
     const int64_t changed = (int64_t)status->st_ctim.tv_sec * 1000000000 + (int64_t)status->st_ctim.tv_nsec;
+    const int64_t step = status->st_ctim.tv_nsec == 0 ? 2000000000 : 1;
     return (ForeignFileTimes){
         .modified = (int64_t)status->st_mtim.tv_sec * 1000000000 + (int64_t)status->st_mtim.tv_nsec,
         .changed = changed,
-        .young = changed >= tick,
+        .young = changed + step > tick,
     };
 }
 

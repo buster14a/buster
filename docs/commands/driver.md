@@ -74,8 +74,9 @@ that changed, or a place that has a file now, is a full link. The environment's
 **Times that prove nothing.** Without the finer timestamps of Linux 6.13 and
 later (ext4, XFS, btrfs, tmpfs), the kernel stamps a change with its clock's
 last tick, up to 10 ms old, so a file rewritten at its size in the tick in which
-it was read keeps its times. A file read that soon after a change is `young`
-(`ForeignFileTimes`), and its times never count: an input is read and compared
+it was read keeps its times. Where a file system keeps whole seconds (ext4 with
+128-byte inodes, FAT), that takes up to two seconds. A file read that soon after
+a change is `young` (`foreign_file_times`), and its times never count: an input is read and compared
 again at the next request, the cache of files gives its bytes to no later link,
 and one of the others means a full link. A link or a patch makes the daemon
 forget the other links' outputs at the same file, since two lines may write one
@@ -94,8 +95,10 @@ of what else decides a link (`daemon_test_besides`) has a row for each of the
 above: an option that reads a file, or a new place to search, adds one. Files
 rewritten right after a link run on a ramfs as well, whose times are the clock's
 ticks, since finer ones hide a daemon that trusts a tick. The test mounts it in a
-namespace of its own and says so where it can't; hosted CI gives `--coarse`,
-which then fails.
+namespace of its own, and prints how many rewrites kept the file's identity, size
+and times; where it can't mount one or sees too few, it says that nothing was
+shown. `--coarse DIRECTORY` runs them there instead and fails for too few; hosted
+CI gives it a ramfs in its row without a sanitizer.
 
 The patches read the link's atoms by the objects' section maps. The writer may
 reorder the atoms (link order, `__start_`/`__stop_` runs); it reorders the slot

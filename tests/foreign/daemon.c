@@ -30,10 +30,12 @@
 // --incremental beside --gc-sections, one merge or neither, and -Map too, whose map must match as well. A link
 // that reserves nothing, or a daemon that relinks for each growth, writes correct outputs and fails here.
 //
-// Files are also rewritten right after each link, in the test's directory and on a ramfs that the test mounts for itself,
-// whose times are the clock's ticks. Where it can't, it says so, or fails with --coarse, which hosted CI gives.
+// Files are also rewritten right after each link, in the test's directory and on a ramfs, whose times are the clock's
+// ticks: the test mounts one for itself, or with --coarse takes DIRECTORY, which has to be on such a file system. It counts
+// the rewrites that left a file's identity, size and times as they were, the only ones that show anything. Too few fail with
+// --coarse, which hosted CI gives; without it the test says that nothing was shown, as where it can't mount one.
 //
-// daemon [--coarse] BUSTER_LD [CLANG]
+// daemon [--coarse DIRECTORY] BUSTER_LD [CLANG]
 
 #define _GNU_SOURCE
 #include <elf.h>
@@ -70,9 +72,10 @@ extern char** environ;
 #define DAEMON_TEST_START_TIMEOUT 30000000000LL
 // BUSTER_LD_MAGIC, the first word of a request and of its response.
 #define DAEMON_TEST_MAGIC 0x36444C42u
-// How many times two files take turns (daemon_test_beside_turns): on a ramfs, a daemon that trusts the times of one tick
-// gets 2 to 50 of them wrong, by the kind.
-#define DAEMON_TEST_TURNS 100
+// The turns that two files take (daemon_test_beside_turns): this many at least, and on coarse times on until as many were
+// hidden, at most the second number.
+#define DAEMON_TEST_TURNS 20
+#define DAEMON_TEST_TURNS_MOST 4000
 
 typedef struct DaemonTestProgram DaemonTestProgram;
 struct DaemonTestProgram
@@ -130,8 +133,8 @@ struct DaemonTest
     char socket_variable[DAEMON_TEST_PATH_BYTES + 32];
     char* client_environment[DAEMON_TEST_ENVIRONMENT];
     pid_t daemon;
-    // --coarse: the turns on a ramfs must run.
-    bool coarse;
+    // --coarse's directory, or null.
+    const char* coarse;
     uint32_t checks;
     uint32_t failures;
 };
@@ -1660,11 +1663,19 @@ static int daemon_test_beside_request(const DaemonTest* test, const DaemonTestBe
     return answered ? (int)response[1] : -1;
 }
 
-// Files written right after a link, and as long as before: where a file system's times are the clock's ticks, those of a
-// write in the tick in which the link read or wrote the file don't show it. What takes turns is an ordering file; an input
-// of one line; an input of two lines, whose links are both full ones, since their outputs are removed first; and the inputs
-// of two lines that write one output.
-static void daemon_test_beside_turns(DaemonTest* test, const char* where)
+// Whether a file kept its identity, size and times: no look at them shows that it was written in between.
+static bool daemon_test_hidden(const struct stat* a, const struct stat* b)
+{
+    return a->st_dev == b->st_dev && a->st_ino == b->st_ino && a->st_size == b->st_size && a->st_mtim.tv_sec == b->st_mtim.tv_sec && a->st_mtim.tv_nsec == b->st_mtim.tv_nsec &&
+           a->st_ctim.tv_sec == b->st_ctim.tv_sec && a->st_ctim.tv_nsec == b->st_ctim.tv_nsec;
+}
+
+// Files written right after a link, and as long as before: where a file system's times are the clock's ticks, a write in the
+// tick in which the link read or wrote the file is hidden. What takes turns is an ordering file; an input of one line; an
+// input of two lines, whose links are both full ones, since their outputs are removed first; and the inputs of two lines that
+// write one output, where the first line's next link must see the second's. Whether on `coarse` times each kind had
+// DAEMON_TEST_TURNS hidden writes, each of which a daemon that trusts them gets wrong.
+static bool daemon_test_beside_turns(DaemonTest* test, const char* where, bool coarse)
 {
     typedef struct DaemonTestTurn DaemonTestTurn;
     struct DaemonTestTurn
@@ -1702,56 +1713,86 @@ static void daemon_test_beside_turns(DaemonTest* test, const char* where)
         },
     };
     char fresh[2][DAEMON_TEST_PATH_BYTES + 64];
+    bool shown = true;
     snprintf(fresh[0], sizeof(fresh[0]), "%s/turn-0", test->directory);
     snprintf(fresh[1], sizeof(fresh[1]), "%s/turn-1", test->directory);
     for (uint32_t t = 0; t < sizeof(turns) / sizeof(turns[0]); t += 1)
     {
         const DaemonTestTurn* turn = &turns[t];
+        // The file that is written twice: the one that takes turns, or the lines' output.
+        const bool written = turn->files[0].path == NULL;
+        char outputs[2][DAEMON_TEST_PATH_BYTES + 64];
+        char file[DAEMON_TEST_PATH_BYTES + 64];
         char what[128];
         bool full = false;
         bool ready = true;
         snprintf(what, sizeof(what), "%s, %s", turn->what, where);
+        snprintf(file, sizeof(file), "%s/%s", test->directory, written ? turn->outputs[0] : turn->files[0].path);
         for (uint32_t i = 0; i < 2; i += 1)
         {
+            snprintf(outputs[i], sizeof(outputs[i]), "%s/%s", test->directory, turn->outputs[i]);
             ready = ready && daemon_test_make(test, &turn->files[i]) && daemon_test_beside_link(test, &turn->lines[i], false, i == 0 ? "turn-0" : "turn-1", &full) == 0;
         }
         daemon_test_expect(test, ready && !daemon_test_same_bytes(fresh[0], fresh[1]), "the turns' two fresh links differ", what);
+        uint32_t turned = 0;
+        uint32_t hidden = 0;
         uint32_t wrong = 0;
-        for (uint32_t i = 0; ready && i < DAEMON_TEST_TURNS; i += 1)
+        while (ready && (turned < DAEMON_TEST_TURNS || (coarse && hidden < DAEMON_TEST_TURNS && turned < DAEMON_TEST_TURNS_MOST)))
         {
-            char path[DAEMON_TEST_PATH_BYTES + 64];
-            snprintf(path, sizeof(path), "%s/%s", test->directory, turn->outputs[i & 1]);
-            const bool made = daemon_test_make(test, &turn->files[i & 1]);
-            if (turn->removed)
+            struct stat before = { 0 };
+            struct stat after = { 0 };
+            for (uint32_t i = 0; turn->removed && i < 2; i += 1)
             {
-                unlink(path);
+                unlink(outputs[i]);
             }
-            const bool linked = made && daemon_test_beside_request(test, &turn->lines[i & 1], turn->outputs[i & 1]) == 0;
-            wrong += linked && daemon_test_same_bytes(path, fresh[i & 1]) ? 0 : 1;
+            bool linked = daemon_test_make(test, &turn->files[0]) && daemon_test_beside_request(test, &turn->lines[0], turn->outputs[0]) == 0 && stat(file, &before) == 0;
+            linked = linked && daemon_test_make(test, &turn->files[1]) && (!written || daemon_test_beside_request(test, &turn->lines[1], turn->outputs[1]) == 0) && stat(file, &after) == 0;
+            const uint32_t last = written ? 0 : 1;
+            linked = linked && daemon_test_beside_request(test, &turn->lines[last], turn->outputs[last]) == 0;
+            wrong += linked && daemon_test_same_bytes(outputs[last], fresh[last]) ? 0 : 1;
+            hidden += linked && daemon_test_hidden(&before, &after) ? 1 : 0;
+            turned += 1;
         }
         daemon_test_expect(test, wrong == 0, "the daemon sees a file written right after its last link", what);
+        if (coarse)
+        {
+            printf("  daemon: %s: %u of %u rewrites kept the file's identity, size and times; %u wrong outputs\n", what, hidden, turned, wrong);
+        }
+        shown = shown && hidden >= DAEMON_TEST_TURNS;
     }
+    return shown;
 }
 
 // The turns on a ramfs, whose times are the clock's ticks: Linux 6.13 and later give ext4, XFS, btrfs and tmpfs finer ones,
-// which hide a daemon that trusts a tick. A child mounts it in a namespace of its own, for which it needs no privilege
-// where the system lets it. 0 for turns that pass, 1 for ones that fail, and 2 where there can be no such mount.
+// which hide a daemon that trusts a tick. It is --coarse's directory, or one that this process, a child of the test's, mounts
+// in a namespace of its own, for which it needs no privilege where the system lets it. 0 for turns that pass, 1 for ones
+// that fail, 2 where there is no such directory, and 3 where the turns pass but too few writes were hidden.
 static int daemon_test_beside_coarse(const DaemonTest* outer)
 {
     static const char* const files[] = { "beside-main.o", "beside-one.o", "beside-two.o", "beside-names.o" };
     DaemonTest test = *outer;
-    char maps[2][64];
-    snprintf(maps[0], sizeof(maps[0]), "%u %u 1", (unsigned)geteuid(), (unsigned)geteuid());
-    snprintf(maps[1], sizeof(maps[1]), "%u %u 1", (unsigned)getegid(), (unsigned)getegid());
-    const bool root = geteuid() == 0;
+    const bool given = outer->coarse != NULL;
     test.failures = 0;
     test.daemon = 0;
-    snprintf(test.directory, sizeof(test.directory), "%.*s/coarse", 100, outer->directory);
-    snprintf(test.socket, sizeof(test.socket), "%.*s/s", 110, test.directory);
-    bool mounted = unshare(CLONE_NEWNS | (root ? 0 : CLONE_NEWUSER)) == 0;
-    mounted = mounted && (root || (daemon_test_write("/proc/self/setgroups", "deny", 4) && daemon_test_write("/proc/self/uid_map", maps[0], strlen(maps[0])) &&
-                                   daemon_test_write("/proc/self/gid_map", maps[1], strlen(maps[1]))));
-    mounted = mounted && mount("none", "/", NULL, MS_REC | MS_PRIVATE, NULL) == 0 && mkdir(test.directory, 0755) == 0 && mount("ramfs", test.directory, "ramfs", 0, NULL) == 0;
+    snprintf(test.directory, sizeof(test.directory), "%.*s/%s", 80, given ? outer->coarse : outer->directory, given ? "daemon-XXXXXX" : "coarse");
+    bool mounted = false;
+    if (given)
+    {
+        mounted = mkdtemp(test.directory) != NULL;
+    }
+    else
+    {
+        char maps[2][64];
+        snprintf(maps[0], sizeof(maps[0]), "%u %u 1", (unsigned)geteuid(), (unsigned)geteuid());
+        snprintf(maps[1], sizeof(maps[1]), "%u %u 1", (unsigned)getegid(), (unsigned)getegid());
+        const bool root = geteuid() == 0;
+        mounted = unshare(CLONE_NEWNS | (root ? 0 : CLONE_NEWUSER)) == 0;
+        mounted = mounted && (root || (daemon_test_write("/proc/self/setgroups", "deny", 4) && daemon_test_write("/proc/self/uid_map", maps[0], strlen(maps[0])) &&
+                                       daemon_test_write("/proc/self/gid_map", maps[1], strlen(maps[1]))));
+        mounted = mounted && mount("none", "/", NULL, MS_REC | MS_PRIVATE, NULL) == 0 && mkdir(test.directory, 0755) == 0 && mount("ramfs", test.directory, "ramfs", 0, NULL) == 0;
+    }
+    snprintf(test.socket, sizeof(test.socket), "%.*s/s", 100, test.directory);
+    bool shown = false;
     if (mounted)
     {
         bool ready = true;
@@ -1767,14 +1808,19 @@ static int daemon_test_beside_coarse(const DaemonTest* outer)
             free(bytes);
         }
         ready = ready && daemon_test_start(&test, NULL);
-        daemon_test_expect(&test, ready, "the daemon on a ramfs starts", test.socket);
+        daemon_test_expect(&test, ready, "the daemon on coarse times starts", test.socket);
         if (ready)
         {
-            daemon_test_beside_turns(&test, "on a ramfs");
-            daemon_test_expect(&test, daemon_test_stop(&test), "the daemon on a ramfs stops with status 0", "after its links");
+            shown = daemon_test_beside_turns(&test, "on coarse times", true);
+            daemon_test_expect(&test, daemon_test_stop(&test), "the daemon on coarse times stops with status 0", "after its links");
+        }
+        char* arguments[] = { "rm", "-rf", test.directory, NULL };
+        if (given && test.failures == 0)
+        {
+            daemon_test_spawn(outer, arguments, environ, NULL);
         }
     }
-    return !mounted ? 2 : test.failures == 0 ? 0 : 1;
+    return !mounted ? 2 : test.failures != 0 ? 1 : shown ? 0 : 3;
 }
 
 // Each case: its line linked by the daemon twice, the second time by keeping the output, then, after the change of one
@@ -1842,7 +1888,7 @@ static void daemon_test_beside(DaemonTest* test)
     }
     if (ready)
     {
-        daemon_test_beside_turns(test, "in the test's directory");
+        daemon_test_beside_turns(test, "in the test's directory", false);
         fflush(stdout);
         const pid_t child = fork();
         if (child == 0)
@@ -1850,10 +1896,11 @@ static void daemon_test_beside(DaemonTest* test)
             exit(daemon_test_beside_coarse(test));
         }
         const int coarse = child > 0 ? daemon_test_wait(child) : -1;
-        daemon_test_expect(test, coarse == 0 || (coarse == 2 && !test->coarse), "the turns pass on a ramfs", coarse == 2 ? "none can be mounted here" : "see above");
-        if (coarse == 2 && !test->coarse)
+        const char* const missing = coarse == 2 ? "there is no ramfs" : coarse == 3 ? "too few rewrites were hidden" : NULL;
+        daemon_test_expect(test, coarse == 0 || (missing != NULL && test->coarse == NULL), "the turns pass on coarse times", missing != NULL ? missing : "see above");
+        if (missing != NULL && test->coarse == NULL)
         {
-            printf("  daemon: no ramfs can be mounted here, so nothing shows whether the daemon trusts the times of one tick\n");
+            printf("  daemon: %s, so nothing shows whether the daemon trusts coarse times\n", missing);
         }
     }
 }
@@ -1937,11 +1984,13 @@ int main(int argc, char** argv)
     int result = 2;
     // The linker by its absolute path: the links and runs start in the test's directory.
     char ld[PATH_MAX];
-    const bool coarse = argc > 1 && strcmp(argv[1], "--coarse") == 0;
-    argc -= coarse ? 1 : 0;
-    argv += coarse ? 1 : 0;
+    char coarse_path[PATH_MAX];
+    const bool coarse = argc > 2 && strcmp(argv[1], "--coarse") == 0;
+    const char* const coarse_directory = !coarse ? NULL : realpath(argv[2], coarse_path) != NULL ? coarse_path : argv[2];
+    argc -= coarse ? 2 : 0;
+    argv += coarse ? 2 : 0;
     DaemonTest test = {
-        .coarse = coarse,
+        .coarse = coarse_directory,
         .ld = argc > 1 && realpath(argv[1], ld) != NULL ? ld : NULL,
         .clang = argc > 2 ? argv[2] : "clang",
     };
@@ -1949,7 +1998,7 @@ int main(int argc, char** argv)
     snprintf(test.directory, sizeof(test.directory), "%s/buster-daemon-XXXXXX", temporary);
     if (argc < 2 || argc > 3)
     {
-        fprintf(stderr, "usage: daemon [--coarse] BUSTER_LD [CLANG]\n");
+        fprintf(stderr, "usage: daemon [--coarse DIRECTORY] BUSTER_LD [CLANG]\n");
     }
     else if (test.ld == NULL || access(test.ld, X_OK) != 0 || mkdtemp(test.directory) == NULL || strlen(test.directory) > 80)
     {
