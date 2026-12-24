@@ -5370,11 +5370,50 @@ static void wf_parse_struct_body_cold(
 #endif
 }
 
+// Whether a deferred struct body may be parsed with `used` bytes of stack in use (#5443). A body that needs another
+// deferred struct's size or members parses that one inside itself, and each body is a tile slice of its own, in which the
+// nesting caps of 256 parentheses and braces start again: only this bounds a chain of them. Few compiles come here, so
+// the limit is looked up here, and the soft one raised as far as the hard one allows.
+//
+// This holds for a compile on the main thread, whose stack grows up to the limit, with a limit of 8 MB or more, of which
+// little is in use when the engine is initialized. BUSTER_WF_STACK_KEPT then stays free, and one body was measured to use
+// less than 2 MB at those caps. It is no bound for less: under a smaller limit half of it stays free, which one body can
+// overflow, as nested expressions can overflow 3 MB without any deferred body. On another thread, where nothing lowers
+// today, the size of the stack isn't known: the room stays BUSTER_WF_STACK_ROOM, which takes 8 MB of stack to be safe too.
+BUSTER_WF_COLD
+static bool wf_stack_room_cold(WfEngine* eng, uintptr_t used)
+{
+    struct rlimit stack = { 0 };
+    if (eng->stack_room == BUSTER_WF_STACK_ROOM && syscall(SYS_gettid) == getpid() && syscall(SYS_prlimit64, 0, RLIMIT_STACK, NULL, &stack) == 0)
+    {
+        if (stack.rlim_cur < BUSTER_WF_STACK_RAISED && stack.rlim_cur < stack.rlim_max)
+        {
+            const struct rlimit raised = {
+                .rlim_cur = stack.rlim_max < BUSTER_WF_STACK_RAISED ? stack.rlim_max : BUSTER_WF_STACK_RAISED,
+                .rlim_max = stack.rlim_max,
+            };
+            if (syscall(SYS_prlimit64, 0, RLIMIT_STACK, &raised, NULL) == 0)
+            {
+                stack = raised;
+            }
+        }
+        const uintptr_t limit = stack.rlim_cur < BUSTER_WF_STACK_RAISED ? (uintptr_t)stack.rlim_cur : BUSTER_WF_STACK_RAISED;
+        eng->stack_room = limit > 2u * BUSTER_WF_STACK_KEPT ? limit - BUSTER_WF_STACK_KEPT : limit / 2u;
+    }
+    return used <= eng->stack_room;
+}
+
 BUSTER_WF_PRESERVE_COLD
 static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
 {
+    const uintptr_t stack_now = (uintptr_t)__builtin_frame_address(0);
     if (!(sid == 0u || sid > eng->struct_count || !eng->structs[sid].has_lazy))
     {
+        const uintptr_t stack_used = stack_now < eng->stack_base ? eng->stack_base - stack_now : 0u;
+        if (BUSTER_UNLIKELY(stack_used > eng->stack_room && !wf_stack_room_cold(eng, stack_used)))
+        {
+            wf_fail_cold(eng, "struct definitions that need each other nested too deeply");
+        }
         if (sid <= eng->pre_hwm_struct)
         {
             wf_pre_undo_struct_cold(eng, sid);
