@@ -1023,6 +1023,56 @@ static void foreign_debug_test_relink_fidelity(ForeignTestTally* tally, const ch
     arena_pop_to(arena, mark);
 }
 
+// -r and SHF_EXCLUDE sections (#5909): clang's .llvm_addrsig, whose symbol indices the merge would make wrong, is
+// dropped and the rest is written; any other such section is refused, naming it and its file.
+static void foreign_debug_test_relink_exclude(ForeignTestTally* tally, const char* directory, Arena* arena)
+{
+    const uint64_t mark = arena->length;
+    static const char* const sources[] = {
+        ".text\n.globl f\nf: ret\n.section .llvm_addrsig,\"e\",@0x6fff4c03\n.byte 1\n.section .note.GNU-stack,\"\",@progbits\n",
+        ".text\n.globl g\ng: ret\n.section .excluded,\"e\",@progbits\n.byte 1\n.section .note.GNU-stack,\"\",@progbits\n",
+    };
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(sources); i += 1)
+    {
+        const bool refused = i == 1;
+        ForeignTestPath source;
+        ForeignTestPath object;
+        ForeignTestPath output;
+        ForeignTestPath errors;
+        snprintf(source, sizeof(source), "%s/relink_exclude-%u.s", directory, i);
+        snprintf(object, sizeof(object), "%s/relink_exclude-%u.o", directory, i);
+        snprintf(output, sizeof(output), "%s/relink_exclude-%u-r.o", directory, i);
+        snprintf(errors, sizeof(errors), "%s.err", output);
+        char* assemble[] = { "gcc", "-c", source, "-o", object, 0 };
+        const bool ready = foreign_test_write(source, sources[i], strlen(sources[i])) && test_run(assemble, "/dev/null", errors) == 0;
+        foreign_test_expect(tally, ready, "assemble the SHF_EXCLUDE fixture", errors);
+        char* relink[] = { "/proc/self/exe", "link-foreign", "-r", "-o", output, object, 0 };
+        const bool linked = ready && test_run(relink, "/dev/null", errors) == 0;
+        if (refused)
+        {
+            const String8 report = foreign_test_read(arena, errors);
+            foreign_test_expect(tally, ready && !linked && report.pointer != 0 && strstr(report.pointer, ".excluded") != 0 && strstr(report.pointer, object) != 0,
+                                "-r refuses an SHF_EXCLUDE section by its name and file", errors);
+        }
+        else
+        {
+            const String8 bytes = linked ? foreign_test_read(arena, output) : (String8){ 0 };
+            ImportElf elf;
+            const bool parsed = bytes.pointer != 0 && import_elf(&elf, bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE;
+            bool have_text = false;
+            bool have_table = false;
+            for (uint32_t s = 1; parsed && s < elf.section_count; s += 1)
+            {
+                const Elf64_Shdr header = import_section_header(&elf, s);
+                have_text = have_text || (header.sh_type == SHT_PROGBITS && (header.sh_flags & SHF_EXECINSTR) != 0 && header.sh_size == 1);
+                have_table = have_table || header.sh_type == BUSTER_IMPORT_SHT_LLVM_ADDRSIG;
+            }
+            foreign_test_expect(tally, linked && parsed && have_text && !have_table, "-r drops .llvm_addrsig and writes the rest", errors);
+        }
+    }
+    arena_pop_to(arena, mark);
+}
+
 // A zstd-compressed debug section (objcopy's, where binutils has it) that a link now decompresses, and a zlib
 // stream with a byte changed in its middle that a link refuses, naming it.
 static void foreign_debug_test_refusals(ForeignTestTally* tally, const char* directory, ForeignTestSystem* system, Arena* arena)
@@ -3426,6 +3476,7 @@ static bool foreign_debug_test(const char* directory, Arena* arena, bool cross_c
         foreign_debug_test_emit_relocs(&tally, directory, system, arena);
         foreign_debug_test_relink(&tally, directory, system, arena);
         foreign_debug_test_relink_fidelity(&tally, directory, system, arena);
+        foreign_debug_test_relink_exclude(&tally, directory, arena);
         foreign_debug_test_sections(&tally, directory, system, cross_check, arena);
         foreign_debug_test_names(&tally, directory, system, cross_check, arena);
         foreign_debug_test_offsets(&tally, directory, system, cross_check, arena);

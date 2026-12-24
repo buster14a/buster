@@ -130,7 +130,9 @@ requirements. [Command index](README.md).
   and the debug sections' strings merged by default, as the other linkers do
   (#5841): `--no-merge-strings`, `--no-dedup-unwind` and
   `--no-merge-debug-strings` turn them off. `-r` does neither of the first two,
-  and refuses `--merge-strings` and `--dedup-unwind`. Section GC is off by default. Its process
+  and refuses `--merge-strings` and `--dedup-unwind`; it drops clang's
+  `.llvm_addrsig`, whose symbol indices it would make wrong, and refuses any
+  other `SHF_EXCLUDE` section by name (#5909). Section GC is off by default. Its process
   leaves its inputs' mappings and its arenas to its exit, with the exit helper
   where it started no lane, but not its output's shared mapping, which would
   hold the output open for writing (`ETXTBSY`) until the address space's

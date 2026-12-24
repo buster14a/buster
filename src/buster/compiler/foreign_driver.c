@@ -2237,6 +2237,14 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
                 (int)foreign->names.length[name], foreign->names.bytes[name], (int)path.length, path.pointer);
         reported = true;
     }
+    // -r's refusal of an SHF_EXCLUDE section (#5909), naming the input and the section.
+    else if (result.error == FOREIGN_LINK_ERROR_EXCLUDED && result.object != 0 && result.object < foreign->object_count)
+    {
+        const String8 path = foreign->inputs[foreign->objects[result.object].input].path;
+        fprintf(stderr, "link-foreign: unsupported input: section %.*s in %.*s is SHF_EXCLUDE, which -r doesn't write\n", (int)result.place_section.length,
+                result.place_section.pointer, (int)path.length, path.pointer);
+        reported = true;
+    }
     // A writable+executable input section ("awx", #5022) is refused by name: the input and its section.
     else if (result.import.error == IMPORT_ERROR_UNSUPPORTED && result.object != 0 && result.object < foreign->object_count && result.import.section != 0)
     {
@@ -2303,6 +2311,7 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
                 "a relocation against a symbol in a discarded section",
                 "an input that requires an executable stack, but -z execstack is not specified",
                 "a --defsym whose symbol has no place",
+                "an SHF_EXCLUDE section, which -r doesn't write",
             };
             // An IFUNC's refusal says why for the kind (foreign_link_refuse_ifuncs).
             const char* ifunc = runtime_kind_is_static(kind) ? "an IFUNC whose IRELATIVE relocation nothing applies: the entry isn't glibc's startup (the system's "
