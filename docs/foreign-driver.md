@@ -234,6 +234,7 @@ lld make of them, where the corpus test below compares it:
   for in `-rpath`'s directories, `LD_RUN_PATH`'s without them,
   `LD_LIBRARY_PATH`'s, the naming library's `DT_RUNPATH` or `DT_RPATH` (with
   `$ORIGIN`), `/etc/ld.so.conf`'s and GNU ld's own directories, never `-L`'s,
+  all but the environment's below `--sysroot` where they are absolute (#6365),
   and the libraries found are checked alike (#4325); a library the search
   loads names files too, and an on-line library only it names is loaded
   beside the program, so its exports answer the searched libraries'

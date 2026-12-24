@@ -1429,6 +1429,11 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         {
             driver->export_dynamic = true;
         }
+        else if (strcmp(argument, "--no-export-dynamic") == 0)
+        {
+            // Undoes -E: the last of the two counts (#6365).
+            driver->export_dynamic = false;
+        }
         else if (strcmp(argument, "-nostdlib") == 0)
         {
             // No default directories here to skip (#5034): search only the line's -L dirs, as given.
@@ -1827,10 +1832,12 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             driver->time = true;
         }
         else if (strcmp(argument, "-plugin-opt") == 0 || strcmp(argument, "--plugin-opt") == 0 ||
-                 foreign_starts_with(argument, "-plugin-opt=") || foreign_starts_with(argument, "--plugin-opt="))
+                 foreign_starts_with(argument, "-plugin-opt=") || foreign_starts_with(argument, "--plugin-opt=") ||
+                 strcmp(argument, "-mllvm") == 0 || strcmp(argument, "--mllvm") == 0 || foreign_starts_with(argument, "-mllvm=") || foreign_starts_with(argument, "--mllvm="))
         {
-            // GCC's collect2 passes the LTO wrapper's and the linker's options through it. Without an input that needs
-            // the plugin they change nothing, and an input that needs it is refused by name.
+            // GCC's collect2 passes the LTO wrapper's and the linker's options through it, and lld's -mllvm the code
+            // generator's (#6365). Without an input that needs the plugin they change nothing, and an input that needs it
+            // is refused by name.
             const char* equals = strchr(argument, '=');
             const char* value = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
             valid = value != 0 && value[0] != 0;

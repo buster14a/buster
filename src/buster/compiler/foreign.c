@@ -7472,7 +7472,10 @@ __attribute__((cold, noinline)) static uint32_t foreign_library_searched(const F
 // DT_RUNPATH, or without one the DT_RPATH, of the library that names it; in /etc/ld.so.conf's; and in its linker
 // script's own SEARCH_DIRs (below), never -L's. $ORIGIN in any of them is the naming library's directory, and $LIB is
 // lib64. A file whose soname, or whose file, is an input's is that input, which adds nothing, as GNU ld's
-// ldelf_check_needed and ldelf_stat_needed find it. All of it runs once, only where a library the program loads names
+// ldelf_check_needed and ldelf_stat_needed find it. With a --sysroot (#6365), the absolute ones of -rpath's directories,
+// of the naming library's, of ld.so.conf's and of the script's are below it, as GNU ld takes them, and so are ld.so.conf
+// and what it includes: -rpath-link's and the environment's are as written, and $ORIGIN is where the library was found.
+// All of it runs once, only where a library the program loads names
 // a file the line hasn't, and only for an executable.
 
 // GNU ld 2.42's SEARCH_DIRs for elf_x86_64 on these systems (`ld --verbose`), without a sysroot.
@@ -7534,8 +7537,9 @@ struct ForeignSearch
 // ldelf_parse_ld_so_conf reads them: a '#' to the line's end is a comment; "include PATTERN..." reads the files each
 // glob pattern matches, there and in order, one not starting with '/' beside the including file; a "hwcap" line is
 // skipped; any other line's words, split at blanks, ':' and ',', and each cut at '=', are directories. The includes
-// are read depth first from a stack of files, at most BUSTER_FOREIGN_SEARCH_CONF_DEPTH deep, without recursion.
-static void foreign_search_conf(ForeignSearch* search, const char* path, ForeignLane* lane)
+// are read depth first from a stack of files, at most BUSTER_FOREIGN_SEARCH_CONF_DEPTH deep, without recursion. An
+// absolute pattern is below `sysroot`, where GNU ld 2.42 reads the host's files for one.
+static void foreign_search_conf(ForeignSearch* search, const char* path, String8 sysroot, ForeignLane* lane)
 {
     ForeignSearchConfFile* stack = search->conf_files;
     uint32_t depth = 0;
@@ -7628,10 +7632,14 @@ static void foreign_search_conf(ForeignSearch* search, const char* path, Foreign
             if (!separator && include)
             {
                 char pattern[BUSTER_FOREIGN_SEARCH_PATH_BYTES];
-                const uint64_t prefix = bytes.pointer[word] != '/' && directory_end != 0 ? (uint64_t)(directory_end - file->path) + 1 : 0;
+                const bool absolute = bytes.pointer[word] == '/';
+                const uint64_t prefix = absolute ? sysroot.length : directory_end != 0 ? (uint64_t)(directory_end - file->path) + 1 : 0;
                 if (prefix + (after - word) < sizeof(pattern))
                 {
-                    memcpy(pattern, file->path, prefix);
+                    if (prefix != 0)
+                    {
+                        memcpy(pattern, absolute ? sysroot.pointer : file->path, prefix);
+                    }
                     memcpy(pattern + prefix, bytes.pointer + word, after - word);
                     pattern[prefix + (after - word)] = 0;
                     foreign_ask_pattern(lane, pattern);
@@ -7750,8 +7758,8 @@ static uint32_t foreign_search_try(Foreign* foreign, ForeignSearch* search, cons
 
 // Looks for DT_NEEDED name `name` in each directory of `list`, joined by ':', as GNU ld's ldelf_search_needed does: an
 // empty one is the working directory, and $ORIGIN (or ${ORIGIN}) is `origin`, the naming library's directory, and $LIB
-// lib64. The first library found (foreign_search_try), or UINT32_MAX.
-static uint32_t foreign_search_list(Foreign* foreign, ForeignSearch* search, String8 list, String8 origin, String8 name, ForeignLane* lane)
+// lib64. An absolute one is below `sysroot`. The first library found (foreign_search_try), or UINT32_MAX.
+static uint32_t foreign_search_list(Foreign* foreign, ForeignSearch* search, String8 list, String8 sysroot, String8 origin, String8 name, ForeignLane* lane)
 {
     uint32_t result = UINT32_MAX;
     uint64_t begin = 0;
@@ -7763,8 +7771,13 @@ static uint32_t foreign_search_list(Foreign* foreign, ForeignSearch* search, Str
             end += 1;
         }
         char path[BUSTER_FOREIGN_SEARCH_PATH_BYTES];
-        uint64_t length = 0;
-        bool fits = true;
+        const bool rooted = begin < end && list.pointer[begin] == '/' && sysroot.length != 0;
+        uint64_t length = rooted ? sysroot.length : 0;
+        bool fits = length < sizeof(path);
+        if (rooted && fits)
+        {
+            memcpy(path, sysroot.pointer, sysroot.length);
+        }
         for (uint64_t i = begin; fits && i < end;)
         {
             const String8 rest = { .pointer = list.pointer + i, .length = end - i };
@@ -7851,6 +7864,13 @@ __attribute__((cold, noinline)) static void foreign_search_offline(Foreign* fore
         }
         const char* run_path = foreign->command->runpath.length == 0 ? getenv("LD_RUN_PATH") : 0;
         const char* library_path = getenv("LD_LIBRARY_PATH");
+        const String8 none = { 0 };
+        // Without the slashes at its end, as what follows it begins with one.
+        String8 sysroot = foreign->command->sysroot;
+        while (sysroot.length != 0 && sysroot.pointer[sysroot.length - 1] == '/')
+        {
+            sysroot.length -= 1;
+        }
         // The names found off the line add theirs as they are found (foreign_search_try).
         for (uint32_t q = 0; q < search->count && !foreign_failed(foreign); q += 1)
         {
@@ -7868,22 +7888,24 @@ __attribute__((cold, noinline)) static void foreign_search_offline(Foreign* fore
                     break;
                 }
             }
-            uint32_t found = foreign_search_list(foreign, search, foreign->command->rpath_link, origin, name, lane);
-            found = found == UINT32_MAX ? foreign_search_list(foreign, search, foreign->command->runpath, origin, name, lane) : found;
-            found = found == UINT32_MAX && run_path != 0 ? foreign_search_list(foreign, search, foreign_string(run_path), origin, name, lane) : found;
-            found = found == UINT32_MAX && library_path != 0 ? foreign_search_list(foreign, search, foreign_string(library_path), origin, name, lane) : found;
-            found = found == UINT32_MAX ? foreign_search_list(foreign, search, by_versions->search_path, origin, name, lane) : found;
+            uint32_t found = foreign_search_list(foreign, search, foreign->command->rpath_link, none, origin, name, lane);
+            found = found == UINT32_MAX ? foreign_search_list(foreign, search, foreign->command->runpath, sysroot, origin, name, lane) : found;
+            found = found == UINT32_MAX && run_path != 0 ? foreign_search_list(foreign, search, foreign_string(run_path), none, origin, name, lane) : found;
+            found = found == UINT32_MAX && library_path != 0 ? foreign_search_list(foreign, search, foreign_string(library_path), none, origin, name, lane) : found;
+            found = found == UINT32_MAX ? foreign_search_list(foreign, search, by_versions->search_path, sysroot, origin, name, lane) : found;
             if (found == UINT32_MAX && !search->conf_read)
             {
                 // BUSTER_TEST_LD_SO_CONF is the tests' (tests/foreign/daemon.c), which can't change the system's.
                 const char* const tested = getenv("BUSTER_TEST_LD_SO_CONF");
-                foreign_search_conf(search, tested != 0 ? tested : "/etc/ld.so.conf", lane);
+                char conf[BUSTER_FOREIGN_SEARCH_PATH_BYTES];
+                const int written = snprintf(conf, sizeof(conf), "%.*s/etc/ld.so.conf", (int)sysroot.length, sysroot.length != 0 ? sysroot.pointer : "");
+                foreign_search_conf(search, tested != 0 && sysroot.length == 0 ? tested : written > 0 && (uint64_t)written < sizeof(conf) ? conf : "", sysroot, lane);
                 search->conf_read = true;
             }
-            found = found == UINT32_MAX ? foreign_search_list(foreign, search, (String8){ .pointer = search->conf, .length = search->conf_length }, origin, name, lane) : found;
+            found = found == UINT32_MAX ? foreign_search_list(foreign, search, (String8){ .pointer = search->conf, .length = search->conf_length }, sysroot, origin, name, lane) : found;
             for (uint32_t i = 0; found == UINT32_MAX && i < sizeof(foreign_search_directories) / sizeof(foreign_search_directories[0]); i += 1)
             {
-                found = foreign_search_list(foreign, search, foreign_string(foreign_search_directories[i]), origin, name, lane);
+                found = foreign_search_list(foreign, search, foreign_string(foreign_search_directories[i]), sysroot, origin, name, lane);
             }
         }
         if (search->full)

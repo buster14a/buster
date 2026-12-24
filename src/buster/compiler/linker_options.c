@@ -113,7 +113,8 @@ static const char* const linker_options_long_names[] = {
     "dynamic-linker", "dynamic-list", "eh-frame-hdr", "enable-new-dtags", "end-group", "end-lib", "entry", "export-dynamic", "export-dynamic-symbol",
     "export-dynamic-symbol-list", "fatal-warnings",
     "gc-sections", "hash-style", "help", "incremental", "lanes", "merge-debug-strings", "merge-strings",
-    "no-allow-shlib-undefined", "no-as-needed", "no-color-diagnostics", "no-dedup-unwind", "no-dynamic-linker", "no-gc-sections",
+    "no-allow-shlib-undefined", "no-as-needed", "no-call-graph-profile-sort", "no-color-diagnostics", "no-dedup-unwind", "no-dynamic-linker",
+    "no-export-dynamic", "no-gc-sections",
     "no-incremental", "no-merge-debug-strings", "no-merge-strings", "no-undefined", "no-warn-rwx-segments", "no-warn-symbol-ordering",
     "no-whole-archive", "plugin", "plugin-opt", "pop-state", "push-state", "scalar", "script", "soname",
     "start-group", "start-lib", "startup-applies-irelative", "strip-all", "strip-debug", "symbol-ordering-file", "sysroot", "threads", "time", "undefined",
@@ -383,6 +384,11 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
         {
             options->executable_stack = strcmp(value, "execstack") == 0 ? 1 : 2;
         }
+        else if (strcmp(value, "combreloc") == 0)
+        {
+            // -z combreloc (#6365), the other linkers' default: the dynamic relocations stand in one section, which
+            // they are here. -z nocombreloc asks for one per section and stays refused.
+        }
         else if (strcmp(value, "mark-plt") == 0 || strcmp(value, "nomark-plt") == 0)
         {
             // -z mark-plt/-z nomark-plt: PLT entries are emitted for the fixups the writer keeps, so there is no
@@ -432,7 +438,8 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
     else if (strncmp(argument, "--build-id=", 11) == 0)
     {
         // --build-id=STYLE (#5044): sha1/md5/uuid by name, 0xHEX the exact bytes (a ':' or '-' between digit pairs
-        // ignored, as GNU ld ignores them), none for no note (#5848). An unrecognized style (an odd or invalid 0x...
+        // ignored, as GNU ld ignores them), none for no note (#5848), and lld's fast for the writer's own hash, as bare
+        // --build-id (#6365). An unrecognized style (an odd or invalid 0x...
         // among them) warns and keeps the writer's own hash, as GNU ld warns and ignores it.
         const char* const style = argument + 11;
         options->build_id_given = strcmp(style, "none") != 0;
@@ -444,6 +451,11 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
         else if (strcmp(style, "sha1") == 0 || strcmp(style, "md5") == 0 || strcmp(style, "uuid") == 0)
         {
             options->build_id_style = strcmp(style, "sha1") == 0 ? 1 : strcmp(style, "md5") == 0 ? 2 : 3;
+            options->build_id_length = 0;
+        }
+        else if (strcmp(style, "fast") == 0)
+        {
+            options->build_id_style = 0;
             options->build_id_length = 0;
         }
         else
@@ -633,6 +645,10 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
         {
             options->resource = true;
         }
+    }
+    else if (strcmp(argument, "--no-call-graph-profile-sort") == 0 || strcmp(argument, "--call-graph-profile-sort=none") == 0 || strcmp(argument, "-EL") == 0)
+    {
+        // The code isn't ordered by clang's call-graph profile, and the output is little-endian (#6365).
     }
     else if (strcmp(argument, "--build-id") == 0 || strcmp(argument, "--no-warn-rwx-segments") == 0 ||
              strcmp(argument, "--force-group-allocation") == 0)
