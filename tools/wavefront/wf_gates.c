@@ -246,7 +246,8 @@ static WfProcLimit* wf_limit_find(pid_t pid)
     return result;
 }
 
-// A process that has not been waited for keeps its entry, however many start and end meanwhile.
+// A process that has not been waited for keeps its entry, however many start and end meanwhile: with every entry held by one,
+// the gates end here.
 static void wf_limit_note(pid_t pid, char* const* argv, uint32_t timeout_sec)
 {
     if (pid > 0)
@@ -257,7 +258,11 @@ static void wf_limit_note(pid_t pid, char* const* argv, uint32_t timeout_sec)
             WfProcLimit* const slot = &wf_proc_limits[((uint32_t)pid + i) % BUSTER_WF_LIMIT_SLOTS];
             limit = slot->pid == 0 || slot->pid == pid || slot->reaped ? slot : NULL;
         }
-        limit = limit != NULL ? limit : &wf_proc_limits[(uint32_t)pid % BUSTER_WF_LIMIT_SLOTS];
+        if (limit == NULL)
+        {
+            fprintf(stderr, "[time] FAIL: %u commands have not been waited for: no room for another's time limit\n", BUSTER_WF_LIMIT_SLOTS);
+            exit(1);
+        }
         const char* const slash = strrchr(argv[0], '/');
         limit->pid = pid;
         limit->reaped = false;
@@ -581,6 +586,8 @@ static int wf_wait_proc_end(pid_t pid, double* cpu_sec, bool* timed_out)
         {
             ended = wait4(pid, &status, 0, &usage);
         } while (ended < 0 && errno == EINTR);
+        // Another failure leaves the entry: the process may still run.
+        WfProcLimit* const limit = ended == pid || (ended < 0 && errno == ECHILD) ? wf_limit_find(pid) : NULL;
         if (ended == pid && WIFEXITED(status))
         {
             result = WEXITSTATUS(status);
@@ -596,11 +603,10 @@ static int wf_wait_proc_end(pid_t pid, double* cpu_sec, bool* timed_out)
                 (void)nanosleep(&pause, NULL);
             }
         }
-    }
-    WfProcLimit* const limit = pid > 0 ? wf_limit_find(pid) : NULL;
-    if (limit != NULL)
-    {
-        limit->reaped = true;
+        if (limit != NULL)
+        {
+            limit->reaped = true;
+        }
     }
     if (cpu_sec != NULL)
     {
@@ -3279,6 +3285,15 @@ static bool wf_gate_self_limit(const WfGateCfg* cfg)
     }
     if (a != NULL && b != NULL)
     {
+        // A third one takes the entry of the one that was waited for, past the one that still runs.
+        const pid_t third = second + (pid_t)BUSTER_WF_LIMIT_SLOTS;
+        b->reaped = true;
+        wf_limit_note(third, noted, 10u);
+        if (wf_limit_find(third) != b || wf_limit_find(first) != a || a->sec != 60u)
+        {
+            fprintf(stderr, "[self] FAIL: the entry of a process that was waited for isn't reused past one that still runs\n");
+            ok = false;
+        }
         a->reaped = true;
         b->reaped = true;
     }
