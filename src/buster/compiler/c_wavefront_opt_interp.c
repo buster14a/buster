@@ -2653,7 +2653,7 @@ static void wf_interp_x86_sys(WfInterpState* st, uint32_t word, uint64_t at)
 }
 
 // The result of vec.un or vec.bin with the low aux word WORD on 16 bytes, and in *SR its undefined bits, from A and B and theirs.
-// FROM is the size of a scalar operand. A lane is undefined if a bit it is made from is. Splats and halves aren't here.
+// FROM is the size of a scalar operand. A lane is undefined if a bit it is made from is. Splats, halves and masks aren't here.
 static __m128i wf_interp_vec(uint32_t word, uint32_t from, __m128i a, __m128i b, __m128i sa, __m128i sb, __m128i* sr)
 {
     const uint32_t what = wf_ir_vec_what(word);
@@ -2703,6 +2703,7 @@ static __m128i wf_interp_vec(uint32_t word, uint32_t from, __m128i a, __m128i b,
             case WF_VEC_SHAPE_SHIFT:
             case WF_VEC_SHAPE_SPLAT:
             case WF_VEC_SHAPE_HALF:
+            default:
                 break;
             case WF_VEC_SHAPE_SHIFT_BY:
                 count = _mm_cvtsi32_si128((int)imm);
@@ -2862,15 +2863,149 @@ static __m128i wf_interp_vec_two_nans(uint32_t what, __m128i a, __m128i b)
     return s;
 }
 
-// The result of vec.un or vec.bin with the low aux word WORD, WIDTH bytes, in OUT[0], and its undefined bits in OUT[1]. IN has the
-// first operand of FROM bytes, its undefined bits, the second operand and its. The two interpreters share it.
-static void wf_interp_vec_bytes(uint32_t word, uint32_t from, uint32_t width, uint8_t in[4][64], uint8_t out[2][64])
+// Whether the lanes at X and Y compare as WHAT, one of vec.cmp's operations, says with the immediate IMM. That stands for some of "less",
+// "equal", "greater" and "unordered". Its fifth bit only decides which NaNs raise a flag.
+static bool wf_interp_lanes_compare(uint32_t what, uint32_t imm, const uint8_t* x, const uint8_t* y)
+{
+    // By the low four bits: 1 for less, 2 for equal, 4 for greater, 8 for unordered, which integers never are.
+    static const uint8_t holds[16] = { 2u, 1u, 3u, 8u, 13u, 14u, 12u, 7u, 10u, 9u, 11u, 0u, 5u, 6u, 4u, 15u };
+    const uint32_t lane = wf_ir_vec_lanes[what];
+    uint8_t relation = 0u;
+    if (what == WF_VEC_CMPF32)
+    {
+        float a = 0.0f;
+        float b = 0.0f;
+        memcpy(&a, x, sizeof(a));
+        memcpy(&b, y, sizeof(b));
+        relation = a < b ? 1u : a > b ? 4u : a == b ? 2u : 8u;
+    }
+    else if (what == WF_VEC_CMPF64)
+    {
+        double a = 0.0;
+        double b = 0.0;
+        memcpy(&a, x, sizeof(a));
+        memcpy(&b, y, sizeof(b));
+        relation = a < b ? 1u : a > b ? 4u : a == b ? 2u : 8u;
+    }
+    else
+    {
+        // At the top of 64 bits, where a signed number has its sign in the highest bit, which the other order takes for the largest.
+        const uint64_t flip = what <= WF_VEC_CMPI64 ? UINT64_C(1) << 63 : 0u;
+        uint64_t a = 0u;
+        uint64_t b = 0u;
+        memcpy(&a, x, lane);
+        memcpy(&b, y, lane);
+        a = (a << (64u - 8u * lane)) ^ flip;
+        b = (b << (64u - 8u * lane)) ^ flip;
+        relation = a < b ? 1u : a > b ? 4u : 2u;
+    }
+    return (holds[imm & 15u] & relation) != 0u;
+}
+
+// wf_interp_vec_bytes for an operation with a mask. An undefined bit of a mask makes only its own lane or bit undefined, but for the
+// moves to an integer and the tests: there it does all of the result.
+static void wf_interp_vec_masks(uint32_t word, uint32_t from, uint32_t width, uint8_t in[6][64], uint8_t out[2][64])
+{
+    const uint32_t what = wf_ir_vec_what(word);
+    const uint32_t imm = wf_ir_vec_imm(word);
+    const uint32_t lane = wf_ir_vec_lanes[what];
+    uint64_t x[6];
+    for (uint32_t k = 0u; k < 6u; k += 1u)
+    {
+        memcpy(&x[k], in[k], sizeof(x[k]));
+    }
+    const uint64_t a = x[0];
+    const uint64_t sa = x[1];
+    const uint64_t b = x[2];
+    const uint64_t sb = x[3];
+    uint64_t r = 0u;
+    uint64_t s = 0u;
+    switch ((enum WfOptVecShape)wf_ir_vec_shapes[what])
+    {
+        case WF_VEC_SHAPE_CMP:
+            for (uint32_t i = 0u; i < from / lane; i += 1u)
+            {
+                const uint64_t holds = wf_interp_lanes_compare(what, imm, in[0] + i * lane, in[2] + i * lane) ? 1u : 0u;
+                const uint64_t lost = wf_interp_bytes_defined(in[1] + i * lane, lane) && wf_interp_bytes_defined(in[3] + i * lane, lane) ? 0u : 1u;
+                const uint64_t active = (x[4] >> i) & 1u;
+                const uint64_t unsure = (x[5] >> i) & 1u;
+                r |= (active & holds) << i;
+                s |= ((unsure & lost) | (unsure & holds) | (active & lost)) << i;
+            }
+            break;
+        case WF_VEC_SHAPE_BLEND:
+            for (uint32_t at = 0u; at < width; at += lane)
+            {
+                const uint32_t takes = ((x[4] >> (at / lane)) & 1u) != 0u ? 2u : 0u;
+                memcpy(out[0] + at, in[takes] + at, lane);
+                memcpy(out[1] + at, in[takes + 1u] + at, lane);
+                if (((x[5] >> (at / lane)) & 1u) != 0u)
+                {
+                    memset(out[1] + at, 0xFF, lane);
+                }
+            }
+            break;
+        case WF_VEC_SHAPE_KLANES:
+            for (uint32_t at = 0u; at < width; at += lane)
+            {
+                memset(out[0] + at, ((a >> (at / lane)) & 1u) != 0u ? 0xFF : 0, lane);
+                memset(out[1] + at, ((sa >> (at / lane)) & 1u) != 0u ? 0xFF : 0, lane);
+            }
+            break;
+        case WF_VEC_SHAPE_KBITS:
+            r = what == WF_VEC_KAND ? a & b : what == WF_VEC_KANDN ? ~a & b : what == WF_VEC_KOR ? a | b : a ^ b;
+            s = what == WF_VEC_KAND    ? (sa & sb) | (a & sb) | (sa & b)
+                : what == WF_VEC_KANDN ? (sa & sb) | (~a & sb) | (sa & b)
+                : what == WF_VEC_KOR   ? (sa & sb) | (~a & sb) | (sa & ~b)
+                                       : sa | sb;
+            break;
+        case WF_VEC_SHAPE_KNOT:
+            r = ~a;
+            s = sa;
+            break;
+        case WF_VEC_SHAPE_KSHIFT:
+            r = imm >= 8u * width ? 0u : what == WF_VEC_KSHL ? a << imm : a >> imm;
+            s = imm >= 8u * width ? 0u : what == WF_VEC_KSHL ? sa << imm : sa >> imm;
+            break;
+        case WF_VEC_SHAPE_KJOIN:
+            r = (a << (8u * (from & 7u))) | b;
+            s = (sa << (8u * (from & 7u))) | sb;
+            break;
+        case WF_VEC_SHAPE_KTO:
+            r = a;
+            s = sa != 0u ? UINT64_MAX : 0u;
+            break;
+        case WF_VEC_SHAPE_KTEST:
+            r = (what == WF_VEC_KANY ? (a & b) != 0u : (a & b) == b) ? 1u : 0u;
+            s = ((sa & b) | sb) != 0u ? 1u : 0u;
+            break;
+        case WF_VEC_SHAPE_KFROM:
+        case WF_VEC_SHAPE_KSIZE:
+        default:
+            r = a;
+            s = sa;
+            break;
+    }
+    if (wf_ir_vec_shapes[what] != WF_VEC_SHAPE_BLEND && wf_ir_vec_shapes[what] != WF_VEC_SHAPE_KLANES)
+    {
+        memcpy(out[0], &r, width < 8u ? width : 8u);
+        memcpy(out[1], &s, width < 8u ? width : 8u);
+    }
+}
+
+// The result of vector operation WORD, the low aux word, WIDTH bytes, in OUT[0], and its undefined bits in OUT[1]. IN has the first
+// operand of FROM bytes, its undefined bits, and then the same of the second and the third. The two interpreters share it.
+static void wf_interp_vec_bytes(uint32_t word, uint32_t from, uint32_t width, uint8_t in[6][64], uint8_t out[2][64])
 {
     const uint32_t what = wf_ir_vec_what(word);
     const uint8_t shape = what < WF_VEC_COUNT ? wf_ir_vec_shapes[what] : 0u;
     memset(out[0], 0, 64u);
     memset(out[1], 0, 64u);
-    if (shape == WF_VEC_SHAPE_SPLAT)
+    if (shape >= WF_VEC_SHAPE_CMP)
+    {
+        wf_interp_vec_masks(word, from, width, in, out);
+    }
+    else if (shape == WF_VEC_SHAPE_SPLAT)
     {
         for (uint32_t k = 0u; k < width; k += 1u)
         {
@@ -3668,16 +3803,19 @@ static void wf_interp_call(WfInterpState* stp, uint32_t esym, const WfInterpVal*
             }
             case WF_IR_OP_VEC_UN:
             case WF_IR_OP_VEC_BIN:
+            case WF_IR_OP_VEC_CMP:
+            case WF_IR_OP_VEC_TER:
             {
-                const bool two = op == WF_IR_OP_VEC_BIN;
-                const WfInterpVal* const x = &vals[inst->op0];
-                const WfInterpVal* const y = &vals[inst->op1];
-                uint8_t in[4][64] = { 0 };
+                const uint32_t operands[3] = { inst->op0, inst->op1, inst->op2 };
+                uint8_t in[6][64] = { 0 };
                 uint8_t out[2][64];
                 uint32_t n = 0u;
-                bool ok = wf_interp_val_to_bytes(&st, x, in[0], in[1], &n);
+                bool ok = wf_interp_val_to_bytes(&st, &vals[inst->op0], in[0], in[1], &n);
                 const uint32_t from = n;
-                ok = ok && (!two || wf_interp_val_to_bytes(&st, y, in[2], in[3], &n));
+                for (uint32_t k = 1u; k < wf_ir_op_operand_count_tbl[op] && ok; k += 1u)
+                {
+                    ok = wf_interp_val_to_bytes(&st, &vals[operands[k]], in[2u * k], in[2u * k + 1u], &n);
+                }
                 wf_interp_vec_bytes(wf_ir_aux_lo(aux->imm_u64), from, wf_ir_type_bytes(ty), in, out);
                 WfInterpVal made;
                 memset(&made, 0, sizeof(made));

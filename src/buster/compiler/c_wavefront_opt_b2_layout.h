@@ -66,7 +66,7 @@ static inline uint32_t wf_b2_frame_add(uint32_t off, uint32_t size, uint32_t ali
 #define BUSTER_WF_B2_GPR_CALLER_MASK UINT16_C(0x0FC7) // rax,rcx,rdx,rsi,rdi,r8,r9,r10,r11
 #define BUSTER_WF_B2_GPR_CALLEE_MASK UINT16_C(0xF008) // rbx,r12,r13,r14,r15
 #define BUSTER_WF_B2_XMM_ALLOC_MASK UINT16_C(0xFFFF)  // xmm0..xmm15 and, for wide values, xmm16..xmm31 (all caller-saved in SysV ABI)
-#define BUSTER_WF_B2_K_ALLOC_MASK UINT16_C(0x00FE)    // k1..k7 (k0 reserved)
+#define BUSTER_WF_B2_K_ALLOC_MASK UINT16_C(0x007E)    // k1..k6. k0 can't be an instruction's mask and only carries one on an edge; k7 is for gathers and scatters (#6125)
 
 enum WfOptRegClass
 {
@@ -327,8 +327,10 @@ enum WfOptMopOp
     WF_MOP2_X86 = 125,      // dst = the instruction imm32 (enum WfOptX86) of src0 and, for one of two operands, src1; no dst
                             // for a prefetch or pause
     WF_MOP2_X86_SYS = 126,  // an instruction with fixed registers, in imm32, with its operands at [src0]; clobbers what a call does
-    WF_MOP2_VEC = 127,      // dst = the vector operation imm32 (wf_ir_vec_pack) of src0 and, for vec.bin, src1; cc_scale is a
-                            // vec.un's operand's width
+    WF_MOP2_VEC = 127,      // dst = the vector operation imm32 (wf_ir_vec_pack) of src0 and, by its opcode, src1 and the third,
+                            // a mask; cc_scale is src0's width for vec.un and where there is a mask, else 0. A comparison
+                            // without its mask is one of all lanes. mask.any and mask.all have no dst: they set the flags for
+                            // the operation behind them (wf_b2_mask_cc). Without src1 their active mask has every bit of its type
 
     WF_MOP2_OP_COUNT = 128,
 };
@@ -534,6 +536,7 @@ struct WfOptB2FuncOut
     uint16_t wide_slot_first;
     uint16_t wide_slot_count; // with the emergency slots that the moves use
     uint8_t wide_bytes;       // the size of the function's widest value, 32 or 64, or 0 when it has no wide one
+    bool has_masks;           // a value is a mask, so moves, slots and constants may be a mask register's
 };
 
 typedef struct WfOptB2VerifyErr WfOptB2VerifyErr;
