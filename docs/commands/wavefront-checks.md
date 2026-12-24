@@ -131,6 +131,7 @@ clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -
 | `undefined` | Every path of clang's code ends in undefined behaviour |
 | `differs` | There are inputs that show it. The report says what differs |
 | `undecided` | With the reason, such as `long double` or too many paths |
+| `unreadable` | An object, clang's IR or its report of the frames is missing or broken. Never expected |
 
 - **One text.** clang preprocesses the file with our compilers' values for the macros that differ, and compiles the result at
   `-O0` without builtins, jump tables and fused operations. Our compilers read the same text, so an error of our preprocessor
@@ -158,14 +159,15 @@ clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -
   has a verdict of its own.
 
 **The gate.** `wf_gates --only equiv` compares both compilers with clang on the `objcheck` gate's units and SQLite's shell.
-Of 15,355 functions a compiler, 74% are proved and 9% more to 3 turns; 12% are undecided. It takes 21 s on the 9700X and
-75 s in a 4-CPU container, and runs in the merge queue and in full runs, on the item `t1`. What it may find is in
+Of 15,355 functions a compiler, 74% are proved and 9% more to 3 turns; 12% are undecided. It takes 22 s on the 9700X and
+75 s in a 4-CPU container, and runs in the merge queue and in full runs, on the item `m1`. What it may find is in
 `tests/wavefront/equiv/known.tsv`: each difference and `order` with its reason, the units that clang refuses, and how many
-functions of each group must be proved (`at least`). Anything else fails, and so does a line that no longer happens. When it
+functions of each group must be proved for every input (`at least`) and to 3 turns (`at least to 3 turns`). Anything else
+fails: a line that no longer happens, too, and an object or a report of clang's that can't be read (`unreadable`). When it
 fails:
 
 - **A new line** has the file's form. If our code is wrong, fix it or file it. If C allows it, add the line with the reason.
-  A new fixture may need some. A name that ends in `*` is every function that begins so.
+  A new fixture may need some. A name that ends in `*` and a number, `update_or_b_*12`, is that many functions that begin so.
   The failed run's directory `TMP` has what shows why (RAD's paths start in its `build/`):
 
   ```sh
@@ -180,9 +182,9 @@ fails:
 A budget of steps, not of time, ends a function (`--steps`), so every machine gives the same verdicts.
 
 **The self-test** checks every rule for values against numbers in random worlds, about a hundred pairs of functions or static
-objects of which most must be refused, clang's report of a frame, and what the tool says of each form of instruction against
-the processor. With C files, it tests all forms of their code, too. A change to a rule needs a pair that only the old or the
-new rule gets wrong.
+objects of which most must be refused, clang's report of a frame, what the tool says of each form of instruction against the
+processor, and that a run fails for each planted fault in its results and its input files. With C files, it tests all forms of
+their code, too. A change to a rule needs a pair that only the old or the new rule gets wrong.
 
 ## Generated expressions and initializers (`wf_gen`, #5638)
 

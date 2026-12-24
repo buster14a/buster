@@ -623,6 +623,7 @@ struct EqOptions
     bool all;
     bool times;
     bool own; // our compilers read the C file itself
+    const char* spoil; // of the self-test: which file of each unit is emptied before it is read
 };
 
 static const char* const eq_compilers[2] = { "cc", "opt" };
@@ -874,7 +875,8 @@ static const char* eq_load_unit(const EqOptions* opt, EqLoaded* l, uint32_t unit
     }
     l->unit = unit + 1u;
     l->compiler = c + 1u;
-    return l->clang.o.error[0] != '\0' ? l->clang.o.error : l->ours.o.error[0] != '\0' ? l->ours.o.error : l->facts.ir == NULL ? "clang's IR is missing" : l->facts.error[0] != '\0' ? l->facts.error : NULL;
+    const bool empty = l->clang.function_count != 0u && (l->facts.functions.count == 0u || l->facts.slots.count == 0u);
+    return l->clang.o.error[0] != '\0' ? l->clang.o.error : l->ours.o.error[0] != '\0' ? l->ours.o.error : l->facts.error[0] != '\0' ? l->facts.error : l->facts.ir == NULL || empty ? "clang's IR or its report of the frames is missing" : NULL;
 }
 
 // ---------------------------------------------------------------------------
@@ -1006,6 +1008,11 @@ static void eq_work_compile(void* of, uint32_t batch)
             memcpy(s->why[1], s->why[0], sizeof(s->why[0]));
         }
         eq_close_object(&ob);
+        if (w->opt->spoil != NULL)
+        {
+            eq_unit_path(w->opt, unit, w->opt->spoil, path);
+            (void)!truncate(path, 0);
+        }
     }
     eq_list_units(w->opt, first, end - first);
 }
@@ -1092,7 +1099,7 @@ static void eq_work_judge(void* of, uint32_t task)
         if (wrong != NULL)
         {
             r->used = k == 0u && t->first == 0u;
-            r->verdict = EQ_UNDECIDED;
+            r->verdict = EQ_UNREADABLE;
             snprintf(r->why, sizeof(r->why), "%s", wrong);
         }
         else
@@ -1192,14 +1199,18 @@ enum
     EQ_K_FIELDS,
 };
 
+#define BUSTER_EQ_FLOOR "at least"                  // how many functions of a group must be proved for every input
+#define BUSTER_EQ_FLOOR_TURNS "at least to 3 turns" // and how many for up to 3 turns of each loop, those among them
+
 // A line of the file of --known.
 typedef struct EqKnown EqKnown;
 struct EqKnown
 {
     const char* field[EQ_K_FIELDS];
     size_t length[EQ_K_FIELDS];
-    bool is_for[2]; // the compilers
-    bool seen[2];   // and for which of them it happened
+    bool is_for[2];    // the compilers
+    uint32_t wanted;   // of a name that ends in * and a number: how many functions begin so and end in this class
+    uint32_t times[2]; // for how many it happened with each compiler
 };
 
 static bool eq_is_field(const EqKnown* k, uint32_t field, const char* text)
@@ -1207,19 +1218,16 @@ static bool eq_is_field(const EqKnown* k, uint32_t field, const char* text)
     return eq_same_text(k->field[field], k->length[field], text, strlen(text));
 }
 
-// Whether the line is about FUNCTION. A name that ends in * is each that begins so.
+// Whether the line is about FUNCTION, or about several that begin so.
 static bool eq_is_about(const EqKnown* k, const char* function)
 {
-    const char* const name = k->field[EQ_K_FUNCTION];
-    const size_t length = k->length[EQ_K_FUNCTION];
-    const bool several = length != 0u && name[length - 1u] == '*';
-    return several ? strncmp(name, function, length - 1u) == 0 : eq_is_field(k, EQ_K_FUNCTION, function);
+    return k->wanted != 0u ? strncmp(k->field[EQ_K_FUNCTION], function, strcspn(k->field[EQ_K_FUNCTION], "*")) == 0 : eq_is_field(k, EQ_K_FUNCTION, function);
 }
 
 // Reads the known differences. Ends the program if a line isn't one.
 static uint32_t eq_read_known(const char* path, EqKnown** known)
 {
-    static const char* const classes[] = { "order", "differs", "refused", "at least" };
+    static const char* const classes[] = { "order", "differs", "refused", BUSTER_EQ_FLOOR, BUSTER_EQ_FLOOR_TURNS };
     char** lines = NULL;
     const uint32_t count = eq_read_lines(path, &lines);
     *known = (EqKnown*)calloc((size_t)count + 1u, sizeof(EqKnown));
@@ -1241,9 +1249,11 @@ static uint32_t eq_read_known(const char* path, EqKnown** known)
         }
         k->is_for[0] = both || eq_is_field(k, EQ_K_COMPILER, eq_compilers[0]);
         k->is_for[1] = both || eq_is_field(k, EQ_K_COMPILER, eq_compilers[1]);
-        if (!is_class || (!k->is_for[0] && !k->is_for[1]) || k->length[EQ_K_REASON] == 0u)
+        const char* const star = (const char*)memchr(k->field[EQ_K_FUNCTION], '*', k->length[EQ_K_FUNCTION]);
+        k->wanted = star != NULL ? (uint32_t)strtoul(star + 1, NULL, 10) : 0u;
+        if (!is_class || (!k->is_for[0] && !k->is_for[1]) || k->length[EQ_K_REASON] == 0u || (star != NULL && k->wanted == 0u))
         {
-            fprintf(stderr, "wf_equiv: %s: not UNIT, cc, opt or both, FUNCTION, order, differs, refused or at least, and a reason or number: %s\n", path, lines[i]);
+            fprintf(stderr, "wf_equiv: %s: not UNIT, cc, opt or both, FUNCTION or NAME*NUMBER, order, differs, refused, %s or %s, and a reason or number: %s\n", path, BUSTER_EQ_FLOOR, BUSTER_EQ_FLOOR_TURNS, lines[i]);
             exit(2);
         }
     }
@@ -1266,7 +1276,7 @@ static bool eq_expects(EqKnown* known, uint32_t count, const char* unit, uint32_
     {
         EqKnown* const k = &known[i];
         found = k->is_for[c] && eq_is_unit(k, unit, false) && eq_is_about(k, function) && eq_is_field(k, EQ_K_CLASS, class);
-        k->seen[c] = k->seen[c] || found;
+        k->times[c] += found ? 1u : 0u;
     }
     return found;
 }
@@ -1315,7 +1325,8 @@ static uint32_t eq_check_known(const EqOptions* opt, const EqKnown* known, uint3
     for (uint32_t i = 0u; i < known_count; i += 1u)
     {
         const EqKnown* const k = &known[i];
-        const bool floor = eq_is_field(k, EQ_K_CLASS, "at least");
+        const bool turns = eq_is_field(k, EQ_K_CLASS, BUSTER_EQ_FLOOR_TURNS);
+        const bool floor = turns || eq_is_field(k, EQ_K_CLASS, BUSTER_EQ_FLOOR);
         bool here = false; // the run has the unit
         for (uint32_t u = 0u; u < unit_count && !here; u += 1u)
         {
@@ -1328,17 +1339,17 @@ static uint32_t eq_check_known(const EqOptions* opt, const EqKnown* known, uint3
             for (uint32_t n = 0u; n < count && floor && asked; n += 1u)
             {
                 const EqResult* const r = &results[n];
-                const bool counts = r->used && r->about == EQ_ABOUT_FUNCTION && r->compiler == c && (r->verdict == EQ_PROVED || r->verdict == EQ_PROVED_TURNS);
+                const bool counts = r->used && r->about == EQ_ABOUT_FUNCTION && r->compiler == c && (r->verdict == EQ_PROVED || (turns && r->verdict == EQ_PROVED_TURNS));
                 proved += counts && eq_is_unit(k, units[r->unit].name, true) ? 1u : 0u;
             }
             if (asked && floor && proved < strtoul(k->field[EQ_K_REASON], NULL, 10))
             {
-                printf("%.*s, %s: %u functions proved, and not at least %s\n", (int)k->length[EQ_K_UNIT], k->field[EQ_K_UNIT], eq_compilers[c], proved, k->field[EQ_K_REASON]);
+                printf("%.*s, %s: %u functions proved%s, and not at least %s\n", (int)k->length[EQ_K_UNIT], k->field[EQ_K_UNIT], eq_compilers[c], proved, turns ? " to 3 turns or more" : " for every input", k->field[EQ_K_REASON]);
                 wrong += 1u;
             }
-            else if (asked && !floor && !k->seen[c])
+            else if (asked && !floor && (k->wanted != 0u ? k->times[c] != k->wanted : k->times[c] == 0u))
             {
-                printf("known, but it doesn't happen with %s: %s\n", eq_compilers[c], k->field[EQ_K_UNIT]);
+                printf("known, but it happens %u times with %s: %s\n", k->times[c], eq_compilers[c], k->field[EQ_K_UNIT]);
                 wrong += 1u;
             }
         }
@@ -1372,7 +1383,8 @@ static bool eq_report(const EqOptions* opt, const EqUnit* units, uint32_t unit_c
         const EqResult* const r = &results[i];
         if (r->used)
         {
-            const bool wrong = (r->verdict == EQ_DIFFERS || r->verdict == EQ_ORDER) && !eq_expects(known, known_count, units[r->unit].name, r->compiler, r->name, eq_verdict_names[r->verdict]);
+            const bool unproved = r->verdict == EQ_DIFFERS || r->verdict == EQ_ORDER || r->verdict == EQ_UNREADABLE;
+            const bool wrong = unproved && !eq_expects(known, known_count, units[r->unit].name, r->compiler, r->name, eq_verdict_names[r->verdict]);
             totals[r->compiler][r->verdict] += r->about == EQ_ABOUT_FUNCTION ? 1u : 0u;
             objects[r->compiler][r->verdict == EQ_DIFFERS ? 1u : 0u] += r->about == EQ_ABOUT_DATA ? 1u : 0u;
             unexpected += wrong ? 1u : 0u;

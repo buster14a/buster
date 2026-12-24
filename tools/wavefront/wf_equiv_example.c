@@ -25,6 +25,14 @@ struct EqByte
 // If the byte at ADDR is constant in both objects, it is the same in every world. In wf_equiv_run.c, or NULL.
 typedef bool EqConstantByte(const void* of, uint64_t addr, uint8_t* out);
 
+// A number that clang's code says is a multiple of ODD, which is no power of two.
+typedef struct EqExact EqExact;
+struct EqExact
+{
+    EqTerm x; // after the shift that the even part of the divisor is
+    uint64_t odd;
+};
+
 typedef struct EqWorld EqWorld;
 struct EqWorld
 {
@@ -33,6 +41,8 @@ struct EqWorld
     uint64_t* values; // of all terms
     uint64_t* chosen; // of words: the bits that were chosen for them, where KNOWN has ones. The seed gives the others
     uint64_t* known;
+    const EqExact* exact; // what else must be so
+    uint32_t exact_count;
     EqTerm* given; // the words with chosen bits
     EqByte* bytes; // the bytes that were chosen, by a hash of the address
     uint32_t* filled; // their places there
@@ -476,7 +486,8 @@ static void eq_value_terms(const Eq* q, EqWorld* w)
 
 static EqWorld eq_example; // the last one that eq_show found
 
-// Chooses bits for which F holds, which isn't FALSE.
+// Chooses bits for which F holds, which isn't FALSE: mostly those that the words have by themselves, where they will do. Zeros
+// and small numbers would hardly be left otherwise.
 static void eq_give_bits(const Eq* q, EqWorld* w, EqBit f, uint64_t* random)
 {
     while (f > 1u)
@@ -487,7 +498,9 @@ static void eq_give_bits(const Eq* q, EqWorld* w, EqBit f, uint64_t* random)
         const EqBit lo = n->lo ^ (f & 1u);
         const EqBit hi = n->hi ^ (f & 1u);
         *random = eq_mix(*random, f);
-        const bool high = lo == BUSTER_EQ_FALSE || (hi != BUSTER_EQ_FALSE && (*random >> 23 & 1u) != 0u);
+        const bool own = (w->values[q->word_terms[word]] >> bit & 1u) != 0u;
+        const bool likes = (*random >> 24 & 7u) != 0u ? own : (*random >> 23 & 1u) != 0u;
+        const bool high = lo == BUSTER_EQ_FALSE || (hi != BUSTER_EQ_FALSE && likes);
         eq_give(w, q->word_terms[word], UINT64_C(1) << bit, high ? UINT64_MAX : 0u);
         f = high ? hi : lo;
     }
@@ -526,6 +539,7 @@ static bool eq_show(Eq* q, const EqPath* path, const EqCase* c, EqBit apart, EqT
     {
         uint64_t random = eq_mix(tries + 1u, UINT64_C(0x9E3779B97F4A7C15));
         eq_clear_world(w, random, tries & 3u);
+        eq_value_terms(q, w);
         for (uint32_t i = 0u; i < c->group_count; i += 1u)
         {
             eq_give_bits(q, w, c->groups[i].bit, &random);
@@ -543,6 +557,20 @@ static bool eq_show(Eq* q, const EqPath* path, const EqCase* c, EqBit apart, EqT
         {
             shown = eq_bit_value(q, w, path->facts[i].bit) == BUSTER_EQ_TRUE;
         }
+        for (uint32_t i = 0u; i < w->exact_count && shown; i += 1u)
+        {
+            const EqExact* const e = &w->exact[i];
+            shown = eq_signed(w->values[e->x], eq_at(q, e->x)->width) % (__int128)e->odd == 0;
+        }
     }
     return shown;
+}
+
+// Looks for a world in which the facts of PATH hold and the values THEIRS and OURS differ, without going into their bits.
+static bool eq_show_values(Eq* q, const EqPath* path, EqTerm theirs, EqTerm ours)
+{
+    static EqCase c;
+    c.group_count = path->count < sizeof(c.groups) / sizeof(c.groups[0]) ? path->count : (uint32_t)(sizeof(c.groups) / sizeof(c.groups[0]));
+    memcpy(c.groups, path->facts, c.group_count * sizeof(c.groups[0]));
+    return eq_flags(q, theirs, ours) == 0u && eq_show(q, path, &c, BUSTER_EQ_TRUE, theirs, ours);
 }

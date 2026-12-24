@@ -494,7 +494,7 @@ struct EqPair
 
 static const char eq_pair_head[] = "typedef unsigned long ul; struct S { char a; long b; int c; }; struct B { char a; unsigned b : 4; char c; }; struct T { long x[3]; };\n"
                                    "extern int ext_i(int); extern void ext_v(void); extern int ext_a(void); extern void ext_c(signed char); extern void ext_p(int*); extern void ext_s(const char*);\n"
-                                   "extern int ext_n(const char*, ...); extern int ext_g; extern void ext_stop(void) __attribute__((noreturn));\n";
+                                   "extern int ext_n(const char*, ...); extern int ext_g; extern void ext_stop(void) __attribute__((noreturn)); struct E { struct T* p; long n; };\n";
 
 static const EqPair eq_pairs[] = {
     // Memory: which stores and loads may change places, and which bytes are touched.
@@ -547,6 +547,10 @@ static const EqPair eq_pairs[] = {
     { "call_either", '=', "static int ce1(int x) { return x + 1; } static int ce2(int x) { return x - 1; } int call_either(int c, int x) { return (c ? ce1 : ce2)(x); }", "int call_either(int c, int x) { return c ? x + 1 : x - 1; }" },
     { "call_either_bad", '!', "static int cb1(int x) { return x + 1; } static int cb2(int x) { return x - 1; } int call_either_bad(int c, int x) { return (c ? cb1 : cb2)(x); }", "int call_either_bad(int c, int x) { return c ? x - 1 : x + 1; }" },
     { "call_stop", '=', "int call_stop(int x) { if (x) { ext_stop(); } return 5; }", "int call_stop(int x) { if (x) { ext_stop(); } return 5; }" },
+    { "exact_product", '=', "struct E exact_product(struct T* a, struct T* b) { struct E e = { a, b - a }; return e; }", "struct E exact_product(struct T* a, struct T* b) { long n = b - a; struct E e = { a, n }; return e; }" },
+    { "inexact_bad", '!', "long inexact_bad(struct T* a, struct T* b, long c) { return b - a + c / 24; }", "long inexact_bad(struct T* a, struct T* b, long c) { return b - a + (struct T*)c - (struct T*)0; }" },
+    { "exact_mixed_bad", '?', "struct E exact_mixed_bad(struct T* a, struct T* b, long c) { struct E e = { a, b - a + c / 24 }; return e; }", "struct E exact_mixed_bad(struct T* a, struct T* b, long c) { struct E e = { a, b - a + ((struct T*)c - (struct T*)0) }; return e; }" },
+    { "divide_late_bad", '!', "int divide_late_bad(struct B* p, int a, int b, int c, int d) { return d + (c + (b + (a / (p->b - 1)))); }", "int divide_late_bad(struct B* p, int a, int b, int c, int d) { return d + (c + (b + (int)((unsigned)a / (p->b - 1u)))); }" },
     { "try_again", '=', "int try_again(int* p, int x) { int e = *p; while (!__atomic_compare_exchange_n(p, &e, e ^ x, 0, 5, 5)) { } return e; }", "int try_again(int* p, int x) { int e; do { e = *p; } while (!__sync_bool_compare_and_swap(p, e, e ^ x)); return e; }" },
     { "read_again_bad", '!', "int read_again_bad(int* p, int x) { int e = 5; return __atomic_compare_exchange_n(p, &e, x, 0, 5, 5) ? 1 : e; }", "int read_again_bad(int* p, int x) { return __sync_bool_compare_and_swap(p, 5, x) ? 1 : *p; }" },
     { "added_again_bad", '!', "int added_again_bad(int* p, int x) { return __atomic_fetch_add(p, x, 5); }", "int added_again_bad(int* p, int x) { __atomic_fetch_add(p, x, 5); return *p - x; }" },
@@ -776,12 +780,115 @@ static bool eq_test_processor(const EqOptions* opt, const EqLoaded* pairs, const
     return t.failed == 0u && t.tested > 100u;
 }
 
+// ---------------------------------------------------------------------------
+// The report and the list of known differences
+// ---------------------------------------------------------------------------
+
+// Results of five functions, and whether they are as eq_report_list expects.
+typedef struct EqReportCase EqReportCase;
+struct EqReportCase
+{
+    const char* what;
+    uint8_t verdicts[5];
+    bool expected;
+};
+
+static const char eq_report_list[] = "# a comment\n"
+                                     "g/u\tcc\ta_*2\tdiffers\ttwo functions\n"
+                                     "g/u\tboth\tb\torder\tone\n"
+                                     "g\tcc\t-\tat least\t1\n"
+                                     "g\tcc\t-\tat least to 3 turns\t2\n";
+
+static const EqReportCase eq_report_cases[] = {
+    { "just what the list has", { EQ_DIFFERS, EQ_DIFFERS, EQ_ORDER, EQ_PROVED, EQ_PROVED_TURNS }, true },
+    { "a function more that differs", { EQ_DIFFERS, EQ_DIFFERS, EQ_ORDER, EQ_PROVED, EQ_DIFFERS }, false },
+    { "one fewer of a name with *", { EQ_DIFFERS, EQ_PROVED, EQ_ORDER, EQ_PROVED, EQ_PROVED_TURNS }, false },
+    { "another class than the line's", { EQ_DIFFERS, EQ_DIFFERS, EQ_DIFFERS, EQ_PROVED, EQ_PROVED_TURNS }, false },
+    { "a line that doesn't happen", { EQ_DIFFERS, EQ_DIFFERS, EQ_PROVED, EQ_PROVED, EQ_PROVED_TURNS }, false },
+    { "a weaker proof", { EQ_DIFFERS, EQ_DIFFERS, EQ_ORDER, EQ_PROVED_TURNS, EQ_PROVED_TURNS }, false },
+    { "a lost proof to 3 turns", { EQ_DIFFERS, EQ_DIFFERS, EQ_ORDER, EQ_PROVED, EQ_UNDECIDED }, false },
+    { "an input that can't be read", { EQ_DIFFERS, EQ_DIFFERS, EQ_ORDER, EQ_PROVED, EQ_UNREADABLE }, false },
+};
+
+static bool eq_write_file(const char* path, const char* text)
+{
+    FILE* const f = fopen(path, "w");
+    const bool put = f != NULL && fputs(text, f) >= 0;
+    return f != NULL && fclose(f) == 0 && put;
+}
+
+// Runs a report in a process of its own, without its output. Returns what it returned, or false if it didn't end.
+static bool eq_is_fine(const EqOptions* opt, const EqUnit* units, const EqResult* results, uint32_t count)
+{
+    static const EqUnitState states[1];
+    int status = 1;
+    (void)fflush(stdout);
+    const pid_t pid = fork();
+    if (pid == 0)
+    {
+        const bool quiet = freopen("/dev/null", "w", stdout) != NULL;
+        const bool fine = results != NULL ? eq_report(opt, units, 1u, states, results, count) : eq_run_units(opt, units, 1u);
+        _exit(quiet && fine ? 0 : 1);
+    }
+    return pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+// Whether each fault fails the run: one in the results, or a file of a unit that can't be read.
+static bool eq_test_reports(const EqOptions* opt)
+{
+    static const char* const names[5] = { "a_1", "a_2", "b", "c", "d" };
+    static const char* const spoils[] = { NULL, "ll", "layout", "clang.o", "cc" };
+    static const char text[] = "extern void use(int*); int f(int x) { int a[4] = { x }; use(a); return a[1]; }\n";
+    const uint32_t cases = sizeof(eq_report_cases) / sizeof(eq_report_cases[0]);
+    const uint32_t files = sizeof(spoils) / sizeof(spoils[0]);
+    char list[PATH_MAX];
+    EqUnit unit = { .name = "g/u" };
+    snprintf(list, sizeof(list), "%s/known", opt->dir);
+    snprintf(unit.source, sizeof(unit.source), "%s/report.c", opt->dir);
+    bool ok = eq_write_file(list, eq_report_list) && eq_write_file(unit.source, text);
+    uint32_t caught = 0u;
+    for (uint32_t i = 0u; i < cases; i += 1u)
+    {
+        EqResult results[5];
+        memset(results, 0, sizeof(results));
+        for (uint32_t k = 0u; k < 5u; k += 1u)
+        {
+            results[k].used = true;
+            results[k].verdict = eq_report_cases[i].verdicts[k];
+            snprintf(results[k].name, sizeof(results[k].name), "%s", names[k]);
+        }
+        const EqOptions o = { .clang = opt->clang, .ours = { opt->clang, NULL }, .known = list };
+        const bool right = eq_is_fine(&o, &unit, results, 5u) == eq_report_cases[i].expected;
+        ok = ok && right;
+        caught += right && !eq_report_cases[i].expected ? 1u : 0u;
+        if (!right)
+        {
+            printf("wf_equiv: the report is wrong for %s\n", eq_report_cases[i].what);
+        }
+    }
+    for (uint32_t i = 0u; i < files; i += 1u)
+    {
+        EqOptions o = { .clang = opt->clang, .ours = { opt->clang, NULL }, .objdump = opt->objdump, .jobs = 1u, .spoil = spoils[i] };
+        snprintf(o.dir, sizeof(o.dir), "%s", opt->dir);
+        const bool right = eq_is_fine(&o, &unit, NULL, 0u) == (spoils[i] == NULL);
+        ok = ok && right;
+        caught += right && spoils[i] != NULL ? 1u : 0u;
+        if (!right)
+        {
+            printf("wf_equiv: a run %s%s\n", spoils[i] != NULL ? "passes without the file " : "fails with all its files", spoils[i] != NULL ? spoils[i] : "");
+        }
+    }
+    printf("  reports    %u of %u planted faults fail the run\n", caught, cases + files - 2u);
+    return ok;
+}
+
 static bool eq_self_test(const EqOptions* opt, const EqUnit* units, uint32_t unit_count)
 {
     static EqLoaded l;
     bool ok = eq_test_rules(opt->jobs);
     ok = eq_test_pairs(opt, &l) && ok;
     ok = eq_test_layout(&l) && ok;
+    ok = eq_test_reports(opt) && ok;
     ok = eq_test_processor(opt, &l, units, unit_count) && ok;
     printf("[SELF-TEST wf_equiv] %s\n", ok ? "PASS" : "FAIL");
     return ok;

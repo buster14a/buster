@@ -119,13 +119,6 @@ struct EqEvent
     EqTerm memory;
 };
 
-typedef struct EqExact EqExact;
-struct EqExact
-{
-    EqTerm x; // after the shift that the even part of the divisor is
-    uint64_t odd;
-};
-
 // A static local. Of a path of clang's code: what it came to, in this order. Of a pair: where ours is, which has no name.
 typedef struct EqStatic EqStatic;
 struct EqStatic
@@ -162,10 +155,11 @@ enum EqVerdict
     EQ_UNDEFINED,    // every path of clang's code ends in undefined behaviour
     EQ_DIFFERS,
     EQ_UNDECIDED,
+    EQ_UNREADABLE, // an object, or what clang says of it, can't be read: never expected
     EQ_VERDICTS,
 };
 
-static const char* const eq_verdict_names[EQ_VERDICTS] = { "proved", "proved to 3 turns", "proved to fewer turns", "wide", "order", "undefined", "differs", "undecided" };
+static const char* const eq_verdict_names[EQ_VERDICTS] = { "proved", "proved to 3 turns", "proved to fewer turns", "wide", "order", "undefined", "differs", "undecided", "unreadable" };
 
 typedef struct EqWalk EqWalk;
 struct EqWalk
@@ -1815,7 +1809,8 @@ static void eq_note_exact(EqRun* run, EqState* s, EqTerm x, uint64_t by)
     }
 }
 
-// Whether clang says that BY divides X here. In our code: whether it said so of the same division.
+// Whether clang says that BY divides X here. In our code: whether it said so of the same division. If clang's function also has
+// a division by the same number that it says nothing of, their order tells which one this is, as long as it has all of them.
 static bool eq_is_exact(EqRun* run, EqState* s, const EqInsn* in, EqTerm x, uint64_t by)
 {
     bool exact = false;
@@ -1823,18 +1818,27 @@ static bool eq_is_exact(EqRun* run, EqState* s, const EqInsn* in, EqTerm x, uint
     {
         const EqIrFunction* const fn = eq_facts_of(run, s->function);
         const EqFunction* const f = &run->object[0]->functions[s->function];
+        const EqInsn* const first = &run->object[0]->insns[f->first];
         uint32_t nth = 0u;
-        for (const EqInsn* at = &run->object[0]->insns[f->first]; at < in; at += 1)
+        uint32_t written = 0u;
+        for (uint32_t i = 0u; i < f->count; i += 1u)
         {
-            nth += at->op == EQ_X_IDIV ? 1u : 0u;
+            written += first[i].op == EQ_X_IDIV ? 1u : 0u;
+            nth += first[i].op == EQ_X_IDIV && &first[i] < in ? 1u : 0u;
         }
         const EqIrDivision* const all = (const EqIrDivision*)run->facts->divisions.data;
-        for (uint32_t i = 0u, seen = 0u; fn != NULL && i < fn->division_count; i += 1u)
+        uint32_t seen = 0u;
+        uint32_t others = 0u;
+        bool this = false;
+        for (uint32_t i = 0u; fn != NULL && i < fn->division_count; i += 1u)
         {
             const EqIrDivision* const d = &all[fn->division_first + i];
-            exact = !d->shifts && seen == nth ? d->exact : exact;
+            this = !d->shifts && seen == nth ? d->exact && d->by == by : this;
             seen += d->shifts ? 0u : 1u;
+            exact = exact || (d->exact && d->by == by);
+            others += !d->exact && (d->by == by || d->by == 0u) ? 1u : 0u;
         }
+        exact = exact && (others == 0u || (this && seen == written));
         if (exact)
         {
             eq_note_exact(run, s, x, by);
@@ -1853,11 +1857,46 @@ static bool eq_is_exact(EqRun* run, EqState* s, const EqInsn* in, EqTerm x, uint
     return exact;
 }
 
-// clang shifts where a power of two divides exactly, and the bits that fall out are then zero. Our code may multiply by the
+// The lowest COUNT bits of X are zero on S's path.
+static void eq_learn_zeros(EqRun* run, EqState* s, EqTerm x, uint32_t count)
+{
+    Eq* const q = &run->q;
+    const EqBit* const bits = eq_bits(q, eq_ext(q, x, 0u, count));
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        eq_learn(q, &s->path, eq_not(bits[i]));
+    }
+}
+
+// Notes one of clang's exact divisions that it writes as a multiplication by the inverse of ODD, after a shift if it was by an
+// even number. X is what it multiplies. Returns whether it is one.
+static bool eq_note_product(EqRun* run, EqState* s, EqTerm x, uint64_t odd)
+{
+    Eq* const q = &run->q;
+    const EqIrFunction* const fn = eq_facts_of(run, s->function);
+    const EqIrDivision* const all = (const EqIrDivision*)run->facts->divisions.data;
+    const EqTermNode shifted = *eq_at(q, x);
+    const EqTermNode part = shifted.op == EQ_SEXT ? *eq_at(q, shifted.a) : shifted;
+    bool found = false;
+    for (uint32_t i = 0u; fn != NULL && i < fn->division_count && !found; i += 1u)
+    {
+        const EqIrDivision* const d = &all[fn->division_first + i];
+        const uint32_t zeros = d->exact && d->by != 0u ? (uint32_t)__builtin_ctzll(d->by) : 0u;
+        const bool whole = shifted.op == EQ_SEXT && part.op == EQ_EXT && part.imm == zeros && part.width + zeros == 64u;
+        found = d->exact && odd != 1u && d->by >> zeros == odd && (zeros == 0u || whole);
+        if (found)
+        {
+            eq_note_exact(run, s, zeros != 0u ? part.a : x, d->by);
+            eq_learn_zeros(run, s, zeros != 0u ? part.a : x, zeros);
+        }
+    }
+    return found;
+}
+
+// clang shifts where a power of two divides exactly, and the bits that fall out are then zero. Both codes may multiply by the
 // inverse of the odd part instead of dividing by it.
 static void eq_exact_forms(EqRun* run, EqState* s, const EqInsn* in)
 {
-    Eq* const q = &run->q;
     if (s->side == 0u && in->op == EQ_X_SAR && in->width == 64u && in->count == 2u && in->v[0].kind == 'i')
     {
         const uint32_t by = (uint32_t)in->v[0].value & 63u;
@@ -1871,11 +1910,7 @@ static void eq_exact_forms(EqRun* run, EqState* s, const EqInsn* in)
         if (shifts)
         {
             const EqTerm x = eq_value(run, s, in, &in->v[1], 64u);
-            const EqBit* const bits = eq_bits(q, eq_ext(q, x, 0u, by));
-            for (uint32_t i = 0u; i < by; i += 1u)
-            {
-                eq_learn(q, &s->path, eq_not(bits[i]));
-            }
+            eq_learn_zeros(run, s, x, by);
             eq_note_exact(run, s, x, UINT64_C(1) << by);
         }
     }
@@ -1885,7 +1920,7 @@ static bool eq_is_inverse_product(EqRun* run, EqState* s, const EqInsn* in)
 {
     Eq* const q = &run->q;
     bool done = false;
-    if (s->side == 1u && in->op == EQ_X_IMUL && in->width == 64u && in->count >= 2u)
+    if (in->op == EQ_X_IMUL && in->width == 64u && in->count >= 2u)
     {
         const EqTerm a = eq_value(run, s, in, &in->v[0], 64u);
         const EqTerm b = eq_value(run, s, in, &in->v[1], 64u);
@@ -1897,7 +1932,8 @@ static bool eq_is_inverse_product(EqRun* run, EqState* s, const EqInsn* in)
         {
             inverse *= 2u - v * inverse;
         }
-        for (uint32_t i = 0u; i < s->exact_count && !done && eq_is_const(q, k) && (v & 1u) != 0u; i += 1u)
+        done = s->side == 0u && eq_is_const(q, k) && (v & 1u) != 0u && eq_note_product(run, s, x, inverse);
+        for (uint32_t i = 0u; i < s->exact_count && s->side == 1u && !done && eq_is_const(q, k) && (v & 1u) != 0u; i += 1u)
         {
             done = run->exact[i].x == x && run->exact[i].odd == inverse && inverse != 1u;
         }
@@ -2040,11 +2076,25 @@ static void eq_explain(const EqRun* run, EqTerm theirs, EqTerm ours)
     }
 }
 
+// Examples on S's path must also be ones where clang's exact divisions are exact.
+static void eq_set_exact(const EqRun* run, const EqState* s)
+{
+    eq_example.exact = run->exact;
+    eq_example.exact_count = s->exact_count;
+}
+
+// Whether APART can hold on S's path, as eq_can_hold says.
+static enum EqAnswer eq_may_hold(EqRun* run, EqState* s, EqPath* unequal, EqBit apart, EqTerm theirs, EqTerm ours)
+{
+    eq_set_exact(run, s);
+    return eq_can_hold(&run->q, &s->path, unequal, apart, theirs, ours);
+}
+
 // Both sides differ on S's path if APART holds there, which is TRUE if it is just the path that decides. Returns whether that
 // can be. A path that turns out to be impossible ends here.
 static bool eq_stands(EqRun* run, EqState* s, EqBit apart)
 {
-    const enum EqAnswer can = eq_can_hold(&run->q, &s->path, NULL, apart, 0u, 0u);
+    const enum EqAnswer can = eq_may_hold(run, s, NULL, apart, 0u, 0u);
     run->unsure = can == EQ_MAY;
     s->end = can == EQ_CAN_NOT && apart == BUSTER_EQ_TRUE ? EQ_IS_UNDEFINED : s->end;
     return can != EQ_CAN_NOT;
@@ -2093,10 +2143,18 @@ static bool eq_same_value(EqRun* run, EqState* s, EqTerm theirs, EqTerm ours, co
             }
             if (!same)
             {
-                const enum EqAnswer can = eq_can_hold(q, &s->path, &unequal, apart, theirs, ours);
+                const enum EqAnswer can = eq_may_hold(run, s, &unequal, apart, theirs, ours);
                 run->unsure = can == EQ_MAY;
                 same = can == EQ_CAN_NOT;
             }
+        }
+        // Where that wasn't decided, plain numbers may still show a difference.
+        eq_set_exact(run, s);
+        if ((q->stop != EQ_GO_ON || (!same && run->unsure)) && eq_show_values(q, &s->path, theirs, ours))
+        {
+            q->stop = EQ_GO_ON;
+            run->unsure = false;
+            same = false;
         }
         if (!same)
         {
