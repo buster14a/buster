@@ -1370,6 +1370,16 @@ static void wf_fail_no_operand_cold(WfEngine* eng, uint32_t p)
     }
 }
 
+// Whether the unit has a symbol for ID, a name with no binding: it was declared in a form that the binder does not record.
+static inline bool wf_unbound_has_sym(const WfEngine* eng, uint32_t id)
+{
+#if BUSTER_WF_OPT
+    return eng->ident_sym_idx[id] != 0u && !wf_opt_changes_later(eng, id);
+#else
+    return eng->ident_sym_idx[id] != 0u;
+#endif
+}
+
 // A member name a complete struct or union does not have (C17 6.5.2.3p1, #5564). Field keys keep 19 bits of the
 // member's identifier, so the name is given only while every identifier fits them.
 BUSTER_WF_PRESERVE_COLD
@@ -1386,6 +1396,12 @@ static void wf_fail_no_member_cold(WfEngine* eng, const WfStructInfo* si, uint32
             wf_fail_cold(eng, "no member of that name in the struct or union");
         }
     }
+#if BUSTER_WF_OPT
+    else if (eng->opt != NULL && !eng->failed && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, "a member of an incomplete struct or union");
+    }
+#endif
 }
 
 // Authoritative struct_fields list scan fallback used when eng->members is saturated or an indexed probe misses.
@@ -4105,6 +4121,12 @@ static uint32_t wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_
         const uint32_t const_ty = all_fit_int ? wf_ty_scalar(2u, false) : enum_ty;
         if (tag_id != 0u)
         {
+#if BUSTER_WF_OPT
+            if (!local && eng->tag_struct_id[tag_id] != wf_tag_pack_enum(enum_ty))
+            {
+                wf_opt_name_changes(eng, tag_id);
+            }
+#endif
             eng->tag_struct_id[tag_id] = wf_tag_pack_enum(enum_ty);
         }
         // wf_enum_provisional_bind made every constant an int already when all values fit int.
@@ -5076,6 +5098,9 @@ static uint32_t wf_open_nested_cold(
                 nsid = wf_new_struct_sid(eng);
                 wf_set_tag_struct_id(eng, tag_tok, wf_tag_pack_struct(nsid));
             }
+#if BUSTER_WF_OPT
+            wf_opt_struct_completes(eng, nsid, tag_tok);
+#endif
         }
         else
         {
@@ -5466,7 +5491,10 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
     uint32_t body_tag_scope = 0u;
     if (tid != 0u)
     {
-        const uint32_t existing = eng->tag_struct_id[tid];
+        uint32_t existing = eng->tag_struct_id[tid];
+#if BUSTER_WF_OPT
+        existing = existing == 0u && eng->tile == eng->lazy_tile && eng->local_scope_depth == 0u ? wf_opt_later_tag_cold(eng, tid) : existing;
+#endif
         const uint32_t esid = wf_tag_struct_sid_value(existing);
         const bool local = eng->local_scope_depth != 0u;
         const uint32_t scope = local ? wf_tag_scope_at(eng, tag_tok_i) : 0u;
@@ -5624,6 +5652,9 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
                                 .is_union = top_is_union,
                                 .is_packed = top_packed,
                             };
+#if BUSTER_WF_OPT
+                            wf_opt_struct_completes(eng, sid, tid);
+#endif
                             eng->structs[sid].has_lazy = true;
                             *pos_io = q;
                             result = sid;
@@ -5635,6 +5666,9 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
         }
         if (!done)
         {
+#if BUSTER_WF_OPT
+            wf_opt_struct_completes(eng, sid, tid);
+#endif
             p += 1u;
             const bool packed = top_packed || wf_body_packed_after_cold(eng, p, limit);
             wf_parse_struct_body_cold(eng, sid, &p, limit, top_is_union, packed, attr_align, 0u, body_tag_scope);
@@ -7375,7 +7409,7 @@ BUSTER_WF_PRESERVE_END_COLD
 static WfBind wf_func_name_bind_cold(WfEngine* eng, uint32_t id)
 {
     const WfBind result = wf_func_name_lookup_cold(eng, id);
-    if (result == 0u && eng->ident_sym_idx[id] == 0u)
+    if (result == 0u && !wf_unbound_has_sym(eng, id))
     {
         wf_fail_undeclared_cold(eng, id, "use of undeclared identifier");
     }
@@ -7407,7 +7441,7 @@ static WfBind wf_init_ident_bind_cold(WfEngine* eng, uint32_t id, uint32_t p)
             own = k == WF_TOK_IDENT && datas[q] == id;
             stop = k == WF_TOK_SEMI && braces <= 0;
         }
-        if (!own && eng->ident_sym_idx[id] == 0u)
+        if (!own && !wf_unbound_has_sym(eng, id))
         {
             wf_fail_undeclared_cold(eng, id, "use of undeclared identifier");
         }
@@ -9009,6 +9043,12 @@ static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end
             {
                 sz = str_sz != 0u ? str_sz : wf_type_byte_size_fast(eng, ety);
                 vla = wf_ty_is_vla(eng, ety) ? ety : 0u;
+#if BUSTER_WF_OPT
+                if (sz == 0u && eng->opt != NULL && (ety & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT)
+                {
+                    sz = wf_sizeof_struct_cold(eng, ety, sz, false);
+                }
+#endif
             }
             if (BUSTER_UNLIKELY(is_align && eng->fn_align_count != 0u))
             {
@@ -11685,7 +11725,7 @@ static WfExprOut wf_expr_call_slow_cold(
             {
                 wf_materialize_fn_proto_cold(eng, fid);
             }
-            if (BUSTER_UNLIKELY(fb0 == 0u && eng->ident_sym_idx[fid] == 0u))
+            if (BUSTER_UNLIKELY(fb0 == 0u && !wf_unbound_has_sym(eng, fid)))
             {
                 wf_fail_undeclared_cold(eng, fid, "call of undeclared function");
             }
@@ -32751,6 +32791,16 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
             {
                 eng->syms[sym_idx].name_off = eng->ident_asm_off[cur_name];
             }
+#if BUSTER_WF_OPT
+            // `extern int x[]; extern int x[3];` has the size from here on (C17 6.2.7p4, #6154). Without it a function between here and
+            // the definition would find none.
+            const WfBind known = eng->binds[cur_name];
+            const uint32_t known_ty = wf_val_type(known);
+            if (known != 0u && min_sz != 0u && (known_ty & gty & BUSTER_WF_TY_ARRAY) != 0u && wf_type_byte_size(eng, known_ty) == 0u)
+            {
+                wf_set_bind(eng, cur_name, (known & ~((uint64_t)BUSTER_WF_TY_MASK << 8)) | ((uint64_t)(gty & BUSTER_WF_TY_MASK) << 8));
+            }
+#endif
         }
         if (eng->ident_sym_idx[cur_name] != 0u)
         {
@@ -33242,7 +33292,10 @@ static void wf_bind_func_plain_slow_cold(
     }
     if (!compact)
     {
-        const uint32_t prev_sig = prev_is_fn && !wf_bind_fn_has_plain_sig(prev) ? wf_bind_fn_sig(prev) : 0u;
+        uint32_t prev_sig = prev_is_fn && !wf_bind_fn_has_plain_sig(prev) ? wf_bind_fn_sig(prev) : 0u;
+#if BUSTER_WF_OPT
+        prev_sig = wf_opt_keeps_sig(eng, name_id, prev_sig, nparams, false) ? 0u : prev_sig;
+#endif
         uint32_t sig_idx = 0u;
         uint32_t words[BUSTER_WF_MAX_PARAMS];
         wf_param_words(eng, words, param_types, param_idents, nparams < BUSTER_WF_MAX_PARAMS ? nparams : BUSTER_WF_MAX_PARAMS);
@@ -33345,10 +33398,10 @@ static bool wf_bind_func_plain_fast_cold(
                 eng->bind_dirty_count = 4097u;
             }
         }
-        eng->binds[name_id] = val;
 #if BUSTER_WF_OPT
-        wf_opt_bind_log_record(eng, name_id, val);
+        wf_opt_bind_changes(eng, name_id, val);
 #endif
+        eng->binds[name_id] = val;
         done = true;
     }
     return done;
@@ -33362,7 +33415,10 @@ static void wf_bind_func_sig_cold(
     bool needs_full = false;
     const WfBind prev = eng->binds[name_id];
     const bool prev_is_fn = (wf_bind_sym_kind(prev) == WF_SYM_FUNC);
-    const uint32_t prev_sig = prev_is_fn ? wf_bind_fn_sig(prev) : 0u;
+    uint32_t prev_sig = prev_is_fn ? wf_bind_fn_sig(prev) : 0u;
+#if BUSTER_WF_OPT
+    prev_sig = wf_opt_keeps_sig(eng, name_id, prev_sig, nparams, is_variadic) ? 0u : prev_sig;
+#endif
     const uint64_t kept_linkage = (prev_is_fn ? (prev & BUSTER_WF_FUNC_LINKAGE_MASK) : 0u) | (linkage_bits & BUSTER_WF_FUNC_LINKAGE_MASK);
     uint32_t sig_idx = 0u;
     uint32_t words[BUSTER_WF_MAX_PARAMS];
@@ -33900,6 +33956,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                     {
                         wf_set_bind(eng, name_id, wf_bind_func(base_ty, 0u, false, 0u) | kept_linkage);
                     }
+                    wf_opt_store_names(eng);
                     deferred = true;
                 }
             }
@@ -33935,6 +33992,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                         {
                             wf_set_bind(eng, name_id, prev_b | kept_linkage);
                         }
+                        wf_opt_store_names(eng);
                         deferred = true;
                     }
                 }
@@ -37298,6 +37356,12 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             }
                         }
                     }
+#if BUSTER_WF_OPT
+                    if (BUSTER_UNLIKELY(kr_definition))
+                    {
+                        wf_opt_name_changes(eng, name_id);
+                    }
+#endif
                     if (BUSTER_UNLIKELY(prev_pidx != 0u))
                     {
                         wf_set_fn_proto_idx(eng, name_id, 0u);
@@ -37348,11 +37412,15 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
 #if BUSTER_WF_OPT
                         if (wf_opt_should_capture(eng))
                         {
-                            (void)wf_opt_capture_fn_cold(eng, eng->opt->cur_decl_start, name_id, base_ty,
-                                                         defer_inline ? (fn_flags | (c99_inline_only_decl ? 0u : 1u)) : fn_flags,
-                                                         dst_pids, dst_ptys, nparams, is_variadic, eng->decl_is_weak,
-                                                         decl_flags, eng->decl_keep_fn, body_start, body_end,
-                                                         defer_inline, false, 0u, 0u, c99_inline_only_decl, kr_definition, kr_float_mask);
+                            const bool stored = wf_opt_capture_fn_cold(eng, eng->opt->cur_decl_start, name_id, base_ty,
+                                                                                   defer_inline ? (fn_flags | (c99_inline_only_decl ? 0u : 1u)) : fn_flags,
+                                                                                   dst_pids, dst_ptys, nparams, is_variadic, eng->decl_is_weak,
+                                                                                   decl_flags, eng->decl_keep_fn, body_start, body_end,
+                                                                                   defer_inline, false, 0u, 0u, c99_inline_only_decl, kr_definition, kr_float_mask);
+                            if (stored)
+                            {
+                                wf_opt_store_names(eng);
+                            }
                             if (defer_inline && BUSTER_UNLIKELY(eng->decl_keep_fn))
                             {
                                 wf_keep_fn_note(eng, name_id);

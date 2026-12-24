@@ -875,7 +875,7 @@ static WfB1Val wf_sink_eval_undeclared_ident_cold(WfB1SinkCtx* sink, uint32_t id
     }
     else if (is_call_site)
     {
-        if (eng->ident_sym_idx[id] == 0u)
+        if (!wf_unbound_has_sym(eng, id))
         {
             wf_fail_undeclared_cold(eng, id, "call of undeclared function");
         }

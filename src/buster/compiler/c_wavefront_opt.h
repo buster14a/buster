@@ -231,21 +231,29 @@ struct WfOptIdentMeta
     WfOptTypeId opt_ty;
     uint32_t attr_idx;
     uint32_t attr_flags;
-    uint32_t latest_bind_log;
+    uint32_t latest_name_log; // 1 + the last entry of WfOptUnitStore.name_log for it, or 0
 };
 
 // ---------------------------------------------------------------------------
 // Opt-1.2: WfOptUnitStore Persistent Per-Unit Capture
 // ---------------------------------------------------------------------------
-typedef struct WfOptBindLog WfOptBindLog;
-struct WfOptBindLog
+// What a name meant, or what a struct was, before a declaration at file scope changed that after some function was stored. Each function is
+// read at the end of the file, with the names of its definition (C17 6.2.1p7): wf_opt_names_at moves the tables to its place in this
+// log by exchanging them with the entries on the way.
+typedef struct WfOptNameLog WfOptNameLog;
+struct WfOptNameLog
 {
-    uint32_t ident_id;
+    uint32_t id; // the identifier, or the struct with BUSTER_WF_OPT_NAME_STRUCT
     WfOptTypeId opt_ty;
-    uint32_t attr_flags;
-    uint32_t prev_log_idx;
-    uint64_t wf_bind;
+    uint64_t bind; // from here, a struct's entry has its WfStructInfo
+    uint32_t tag;
+    uint16_t ex;
+    uint16_t proto;
+    uint64_t rest;
 };
+
+#define BUSTER_WF_OPT_NAME_STRUCT UINT32_C(0x80000000)
+#define BUSTER_WF_OPT_NAMES_END UINT32_MAX // the end of the file, for wf_opt_names_at
 
 typedef struct WfOptLineSpan WfOptLineSpan;
 struct WfOptLineSpan
@@ -287,7 +295,7 @@ struct WfOptFnDesc
     uint32_t wf_fn_flags;
     uint32_t attr_flags;
     uint32_t attr_idx;
-    uint32_t bind_log_mark;
+    uint32_t name_mark; // where the names of its definition are in WfOptUnitStore.name_log
     uint32_t fallback_ref_off;
     uint32_t fallback_ref_count;
     uint16_t flags;
@@ -306,7 +314,7 @@ struct WfOptCaptureStats
     uint32_t captured_body_toks;
     uint32_t captured_params;
     uint32_t captured_line_spans;
-    uint32_t bind_log_entries;
+    uint32_t name_log_entries;
     uint32_t type_count;
     uint32_t fn_sig_count;
     uint32_t attr_count;
@@ -319,7 +327,7 @@ struct WfOptCaptureStats
 #define BUSTER_WF_OPT_MAX_FNS 65536u
 #define BUSTER_WF_OPT_MAX_PARAMS 262144u
 #define BUSTER_WF_OPT_MAX_LINE_SPANS 262144u
-#define BUSTER_WF_OPT_MAX_BIND_LOG 524288u
+#define BUSTER_WF_OPT_MAX_NAME_LOG 524288u
 #define BUSTER_WF_OPT_MAX_FALLBACK_REFS 524288u
 #define BUSTER_WF_OPT_MAX_TYPES 131072u
 #define BUSTER_WF_OPT_MAX_FN_SIGS 32768u
@@ -365,9 +373,20 @@ struct WfOptUnitStore
     uint32_t line_span_used;
     uint32_t line_span_cap;
 
-    WfOptBindLog* bind_log;
-    uint32_t bind_log_count;
-    uint32_t bind_log_cap;
+    WfOptNameLog* name_log;
+    uint32_t name_count;
+    uint32_t name_cap;
+    uint32_t name_at;     // the entries from here on hold what comes later in the file than the tables. name_count until its end
+    uint32_t name_stored; // name_count when the last function was stored: a name is logged once between two functions
+    uint32_t name_max;    // the highest identifier that a stored function names. Only a change of one up to it can matter
+    uint32_t name_top;    // the highest one that the last function names, until wf_opt_store_names
+    uint32_t name_most;   // the highest one that any names
+    uint8_t* name_is;     // 1 for each identifier above name_floor that a stored function names, once it isn't in name_late any more
+    uint32_t* name_late;  // the ones that were noted last, BUSTER_WF_OPT_NAME_LATE at most
+    uint32_t name_late_count;
+    uint32_t name_floor;  // up to here, a stored function may name any
+    uint32_t name_seen[2]; // how many identifiers there were in the last batch of tokens with a stored function, and in the one before
+    uint32_t name_sid;    // the number of structs when the last function was stored
 
     uint32_t* fallback_refs;
     uint32_t fallback_ref_used;
