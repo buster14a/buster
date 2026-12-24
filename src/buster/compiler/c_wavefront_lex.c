@@ -4371,7 +4371,8 @@ static uint32_t wf_if_dead_query_cold(WfEngine* eng, const uint8_t* s, uint32_t 
     const uint32_t end = wf_if_ident_end(s, i, n);
     const uint32_t query = wf_if_query_cold(s + i, end - i);
     uint32_t p = wf_if_skip_ws(s, end, n);
-    bool ok = query != UINT32_MAX && !(eng->dep_track && query < 2u) && p < n && s[p] == '(';
+    bool ok = query != UINT32_MAX && !(eng->dep_track && query < 2u) && p < n && s[p] == '(' &&
+              !wf_pp_if_name_is_macro(eng, s + i, end - i);
     p = ok ? wf_if_skip_ws(s, p + 1u, n) : n;
     const uint32_t operand = p;
     if (ok && query < 2u)

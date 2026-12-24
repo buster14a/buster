@@ -16619,6 +16619,47 @@ static WfPpVal wf_ifx_parse_expr(WfIfxParse* ps, uint32_t min_prec)
     return lhs;
 }
 
+// Records that the verdict on a condition depends on what the len bytes at name are now, a macro or not: a header that is replayed or
+// captured for another unit is read again when that differs. The walk over what doesn't count (wf_if_dead_end) calls this for every
+// name whose definition it looks at, those in macros' bodies included.
+BUSTER_WF_WARM_FE
+static void wf_pp_if_note_name_cold(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t id)
+{
+    const uint32_t hash = len <= 24u ? wf_hash_24_u32(name, len) : wf_hash_long(name, len);
+    const bool macro = id != 0u && id < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
+    const uint32_t mid = macro ? eng->macro_of_ident[id] : 0u;
+    if (eng->pre_pool != NULL && (eng->inc_depth > 0u || eng->pre_capturing))
+    {
+        wf_pre_note_tested_cold(eng, name, len, hash);
+    }
+    if (eng->hdr_rec_active && mid != 0u)
+    {
+        wf_hdr_rec_use_macro_cold(eng, mid);
+    }
+    else if (eng->hdr_rec_active)
+    {
+        wf_hdr_rec_dep_cold(eng, name, len, hash, id != 0u && wf_pp_id_is_defined(eng, id) ? 2u : 0u, 0u);
+    }
+}
+
+static inline bool wf_pp_if_notes_names(const WfEngine* eng)
+{
+    return eng->hdr_rec_active || (eng->pre_pool != NULL && (eng->inc_depth > 0u || eng->pre_capturing));
+}
+
+// The ident of the len bytes at name, or 0, noted.
+BUSTER_WF_WARM_FE
+static uint32_t wf_pp_if_lookup(WfEngine* eng, const uint8_t* name, uint32_t len)
+{
+    uint32_t hash = 0u;
+    const uint32_t id = eng->has_defines ? wf_lookup_ident_bloom_hit(eng, name, len, &hash) : 0u;
+    if (BUSTER_UNLIKELY(wf_pp_if_notes_names(eng)))
+    {
+        wf_pp_if_note_name_cold(eng, name, len, id);
+    }
+    return id;
+}
+
 // Whether ident id is an operand in a #if by itself: an integer's macro, a macro of such a name, or no macro and no name that the
 // engine gives a meaning there, such as a query's.
 BUSTER_WF_WARM_FE
@@ -16631,6 +16672,10 @@ static bool wf_pp_if_id_is_operand(WfEngine* eng, uint32_t id)
         const bool macro = id < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
         const uint32_t mid = macro ? eng->macro_of_ident[id] : 0u;
         const WfMacro* const m = &eng->macros[mid];
+        if (BUSTER_UNLIKELY(wf_pp_if_notes_names(eng)))
+        {
+            wf_pp_if_note_name_cold(eng, wf_ident_ptr(eng, id), (uint32_t)eng->ident_str_len[id], id);
+        }
         if (macro && m->mac_kind == WF_MAC_LAZY && (m->flags & BUSTER_WF_MAC_HAS_INT) == 0u)
         {
             wf_pp_materialize_macro_cold(eng, mid);
@@ -16649,8 +16694,7 @@ static bool wf_pp_if_id_is_operand(WfEngine* eng, uint32_t id)
 BUSTER_WF_WARM_FE
 static bool wf_pp_if_name_is_operand(WfEngine* eng, const uint8_t* name, uint32_t len, bool argument)
 {
-    uint32_t hash = 0u;
-    const uint32_t id = eng->has_defines ? wf_lookup_ident_bloom_hit(eng, name, len, &hash) : 0u;
+    const uint32_t id = wf_pp_if_lookup(eng, name, len);
     const bool macro = id < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
 #if BUSTER_WF_CXX
     const bool word = len <= BUSTER_CXX_IF_WORD_BYTES && cxx_text_if_word(eng, name, len) != 0u;
@@ -16663,8 +16707,7 @@ static bool wf_pp_if_name_is_operand(WfEngine* eng, const uint8_t* name, uint32_
 BUSTER_WF_WARM_FE
 static bool wf_pp_if_name_is_macro(WfEngine* eng, const uint8_t* name, uint32_t len)
 {
-    uint32_t hash = 0u;
-    const uint32_t id = eng->has_defines ? wf_lookup_ident_bloom_hit(eng, name, len, &hash) : 0u;
+    const uint32_t id = wf_pp_if_lookup(eng, name, len);
     return id < BUSTER_WF_MAX_IDENTS && ((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u;
 }
 
@@ -16675,8 +16718,7 @@ static bool wf_pp_if_name_is_macro(WfEngine* eng, const uint8_t* name, uint32_t 
 BUSTER_WF_WARM_FE
 static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t args, const uint8_t* last, uint32_t last_len)
 {
-    uint32_t hash = 0u;
-    const uint32_t id = eng->has_defines ? wf_lookup_ident_bloom_hit(eng, name, len, &hash) : 0u;
+    const uint32_t id = wf_pp_if_lookup(eng, name, len);
     const bool is_mac = id != 0u && id < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
     const uint32_t mid = is_mac ? eng->macro_of_ident[id] : 0u;
     const WfMacro* const m = &eng->macros[mid];
@@ -16717,7 +16759,8 @@ static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t 
         {
             const uint32_t query = d < BUSTER_WF_MAX_IDENTS ? wf_if_query_cold(wf_ident_ptr(eng, d), (uint32_t)eng->ident_str_len[d]) : UINT32_MAX;
             ok = want_operand && args == 1u && query >= 2u && query != UINT32_MAX && eng->pp_tok_kind[i + 2u] == WF_TOK_PP_PARAM &&
-                 eng->pp_tok_kind[i + 3u] == WF_TOK_RPAREN && !wf_num_digit(last[0]) && !wf_pp_if_name_is_macro(eng, last, last_len);
+                 eng->pp_tok_kind[i + 3u] == WF_TOK_RPAREN && !wf_num_digit(last[0]) && !wf_pp_if_name_is_macro(eng, last, last_len) &&
+                 !wf_pp_if_name_is_macro(eng, wf_ident_ptr(eng, d), (uint32_t)eng->ident_str_len[d]);
             want_operand = false;
             i += 3u;
         }
