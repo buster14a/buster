@@ -1041,7 +1041,8 @@ struct WfOptAccesses
     bool ok;                                 // the object could be read to its end
 };
 
-// Reads OBJ's functions with objdump, as wf_opt_inline_calls does. A call that has a relocation names its callee there.
+// Reads OBJ's functions with objdump, as wf_opt_inline_calls does. Where a call has a relocation, that alone says what it calls:
+// the start of a function is 4 less than its symbol, since the CPU counts from the end of the field.
 static WfOptAccesses wf_opt_count_atomic(const WfGateCfg* cfg, const char* obj, const char* log)
 {
     WfOptAccesses found = { 0 };
@@ -1049,7 +1050,8 @@ static WfOptAccesses wf_opt_count_atomic(const WfGateCfg* cfg, const char* obj, 
     bool fence = false;
     bool lock = false;
     bool call = false;    // of HELPER, the function that has FN's update
-    bool is_call = false; // the last instruction was one
+    bool is_call = false; // the last instruction is a call
+    bool of_helper = false; // of HELPER, as far as is read
     snprintf(out, sizeof(out), "%s/opt_atomic.dis", cfg->tmp_dir);
     char* av[] = { "objdump", "-dr", "--no-show-raw-insn", (char*)obj, NULL };
     FILE* const fp = wf_run_proc(av, cfg->tmp_dir, NULL, out, log, NULL, 0u, 30u) == 0 ? fopen(out, "r") : NULL;
@@ -1058,6 +1060,8 @@ static WfOptAccesses wf_opt_count_atomic(const WfGateCfg* cfg, const char* obj, 
     {
         more = fgets(line, sizeof(line), fp) != NULL;
         const char* const name = more && line[0] != ' ' ? strchr(line, '<') : NULL;
+        const char* const relocation = more ? strstr(line, "R_X86_64_") : NULL;
+        call = call || (of_helper && relocation == NULL);
         if (!more || name != NULL)
         {
             // The end of the function before this line.
@@ -1082,18 +1086,22 @@ static WfOptAccesses wf_opt_count_atomic(const WfGateCfg* cfg, const char* obj, 
             lock = false;
             call = false;
             is_call = false;
+            of_helper = false;
         }
-        else if (strstr(line, "R_X86_64_") != NULL)
+        else if (relocation != NULL)
         {
-            call = call || (is_call && sscanf(strstr(line, "R_X86_64_"), "%*s %255[^-+\n]", callee) == 1 && strcmp(callee, helper) == 0);
+            const size_t length = strlen(helper);
+            const bool named = is_call && sscanf(relocation, "%*s %255s", callee) == 1;
+            of_helper = named && strncmp(callee, helper, length) == 0 && strcmp(callee + length, "-0x4") == 0;
         }
         else
         {
             const bool locked = strstr(line, "lock ") != NULL;
             lock = lock || (locked && strstr(line, "(%rsp)") == NULL);
             fence = fence || locked || strstr(line, "mfence") != NULL || (strstr(line, "xchg") != NULL && strchr(line, '(') != NULL);
-            is_call = strstr(line, "\tcall ") != NULL;
-            call = call || (is_call && sscanf(strstr(line, "\tcall "), "\tcall %*x <%255[^>]>", callee) == 1 && strcmp(callee, helper) == 0);
+            const char* const insn = strstr(line, "\tcall ");
+            is_call = insn != NULL;
+            of_helper = is_call && sscanf(insn, "\tcall %*x <%255[^>]>", callee) == 1 && strcmp(callee, helper) == 0;
         }
     }
     found.ok = fp != NULL && ferror(fp) == 0;
@@ -1130,6 +1138,23 @@ static bool wf_opt_atomic_control(const WfGateCfg* cfg)
     {
         ok = ok && found.seen[k] == 1u && found.right[k] == 0u && strcmp(found.wrong[k], names[k]) == 0;
     }
+    // Calls with relocations, which only a callee in another section has: of the right function, of another one, and into the
+    // middle of the right one. objdump shows the place behind each call instead of what it calls.
+    enum
+    {
+        CALLS = 3,
+        COPIED = 4,
+    };
+    snprintf(src, sizeof(src), "%s/opt_atomic_control.s", cfg->tmp_dir);
+    char* as[] = { (char*)cfg->clang_bin, "-c", src, "-o", obj, NULL };
+    ok = ok &&
+         wf_write_text(src, ".globl copied_update_into\n.text\ncalls_near_copied: call copied_update_near@PLT\nret\ncalls_far_copied: call copied_update_near@PLT\nret\n"
+                            "calls_into_copied: call copied_update_into+4\nret\n.section .text.other,\"ax\",@progbits\n"
+                            "copied_update_near: lock incl (%rdi)\nret\ncopied_update_into: nopl (%rax)\nnop\nlock incl (%rdi)\nret\n") &&
+         wf_run_proc(as, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0;
+    found = ok ? wf_opt_count_atomic(cfg, obj, log) : found;
+    ok = ok && found.ok && found.seen[CALLS] == 3u && found.right[CALLS] == 1u && strcmp(found.wrong[CALLS], "calls_far_copied") == 0 &&
+         found.seen[COPIED] == 2u && found.right[COPIED] == 2u;
     if (!ok)
     {
         fprintf(stderr, "[self] FAIL: the check of _Atomic accesses takes a load and a store for an update, a plain store for an atomic one, or any call for a lock\n");
