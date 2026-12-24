@@ -1806,12 +1806,12 @@ static bool wf_b2_checker_alone(const WfGateCfg* cfg)
     static const char* const checker[5] = {
         "c_wavefront_opt_b2_verify.c", "c_wavefront_opt_b2_layout.h", "c_wavefront_opt_ir.c", "c_wavefront_opt_ir.h", "c_wavefront_opt_isa.h",
     };
-    static const char* const runner[10] = {
+    static const char* const runner[11] = {
         "c_wavefront_opt_b2_interp.c", "c_wavefront_opt_b2_layout.h", "c_wavefront_opt_interp.c", "c_wavefront_opt_verify.c", "c_wavefront_opt_ir.c", "c_wavefront_opt_ir.h", "c_wavefront_opt_isa.h",
-        "c_wavefront_opt_vec.h", "c_wavefront_number.c", "c_wavefront_number.h",
+        "c_wavefront_opt_vec.h", "c_wavefront_number.c", "c_wavefront_number.h", "base.h",
     };
     static const char* const never[2] = { "c_wavefront_opt_b2_verify.c", "c_wavefront_opt_b2_interp.c" };
-    return wf_b2_includes(cfg, checker[0], checker, 5u, NULL) && wf_b2_includes(cfg, runner[0], runner, 10u, NULL) &&
+    return wf_b2_includes(cfg, checker[0], checker, 5u, NULL) && wf_b2_includes(cfg, runner[0], runner, 11u, NULL) &&
            wf_b2_includes(cfg, "c_wavefront_opt_b2_soa.c", NULL, 0u, never);
 }
 

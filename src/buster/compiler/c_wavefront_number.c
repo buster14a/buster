@@ -235,8 +235,9 @@ static WfSoft wf_soft_shift_down(WfSoft a, uint32_t count)
     return result;
 }
 
-// The sum of two finite values. The operand that is lower by two places or more loses at most the bits below 253, and then
-// the difference has its first bit within two places of the top, so the lost ones never reach a rounding's half.
+// The sum of two finite values. Bits are lost only of an operand that lies far below the other one. Then the first digit of
+// the sum or difference stays within three places of the top, and a rounding, at the 113th at most, sees of the lost ones
+// only that there were some.
 static WfSoft wf_soft_sum(WfSoft a, WfSoft b)
 {
     const bool swap = a.exponent != b.exponent ? a.exponent < b.exponent : (a.high != b.high ? a.high < b.high : a.low < b.low);
