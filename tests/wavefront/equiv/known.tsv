@@ -25,18 +25,18 @@ musl	cc	-	at least	2451
 musl	cc	-	at least to 3 turns	2696
 musl	opt	-	at least	2513
 musl	opt	-	at least to 3 turns	2719
-ctest	cc	-	at least	386
-ctest	cc	-	at least to 3 turns	391
+ctest	cc	-	at least	399
+ctest	cc	-	at least to 3 turns	404
 ctest	opt	-	at least	398
 ctest	opt	-	at least to 3 turns	405
 rad	cc	-	at least	1547
 rad	cc	-	at least to 3 turns	1870
 rad	opt	-	at least	1566
 rad	opt	-	at least to 3 turns	1878
-values	cc	-	at least	6541
-values	cc	-	at least to 3 turns	6713
-values	opt	-	at least	6497
-values	opt	-	at least to 3 turns	6675
+values	cc	-	at least	6881
+values	cc	-	at least to 3 turns	7052
+values	opt	-	at least	6821
+values	opt	-	at least to 3 turns	6999
 values_c17	cc	-	at least	5
 values_c17	cc	-	at least to 3 turns	5
 values_c17	opt	-	at least	5
