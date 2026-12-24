@@ -2633,7 +2633,7 @@ static inline uint32_t wf_const_class(uint32_t ty)
 BUSTER_WF_PRESERVE_COLD
 static int64_t wf_const_neg_i64_cold(const WfEngine* eng, uint32_t iid)
 {
-    return wf_const_norm(-(int64_t)eng->i64_pool[iid], wf_const_class(eng->i64_type[iid]));
+    return wf_const_norm((int64_t)(UINT64_C(0) - (uint64_t)eng->i64_pool[iid]), wf_const_class(eng->i64_type[iid]));
 }
 
 // The binary operator bk of wf_eval_const_expr_cold on operands of which one is not an int (#5495): converts both to
