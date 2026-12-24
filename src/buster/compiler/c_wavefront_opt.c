@@ -2371,7 +2371,7 @@ static uint32_t wf_opt_parse_atomic_wf_ty_cold(const WfEngine* eng, uint32_t sta
     {
         if (kinds[p] == WF_TOK_STAR)
         {
-            ty = wf_ty_ptr(ty, 0u);
+            ty = wf_ty_pointer_to((WfEngine*)eng, ty);
         }
         p += 1u;
     }

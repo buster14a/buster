@@ -4781,7 +4781,7 @@ static WfB1Val wf_b1_emit_unary(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val rhs)
             }
             else
             {
-                pty = wf_ty_ptr(rty, 0u);
+                pty = wf_ty_pointer_to(fc->eng, rty);
             }
             res = wf_b1_make_rval(ptr, pty, 0u);
         }

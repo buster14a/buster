@@ -7,6 +7,10 @@ int* link_3(int which)
 {
     return which ? &weak_e : &hidden_e;
 }
+long deep_3(deep* d, int i)
+{
+    return ********d[0][i];
+}
 const char* u3(own_t* a)
 {
     own_t* b = a;

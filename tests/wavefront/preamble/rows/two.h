@@ -41,6 +41,10 @@ extern shared_pair* pair_e;
 extern int (*none_e)[0];
 extern loose loose_e;
 extern row_fn* fn_e;
+// More levels than a type's word counts.
+typedef long *const ******** deep;
+extern deep deep_e;
+extern row_fn ****** deep_fn_e;
 extern int hidden_e __attribute__((weak));
 extern int weak_e __attribute__((visibility("hidden")));
 enum first first_f(enum second* a, number* b);
@@ -72,5 +76,10 @@ struct late_s
     CHECK(_Alignof(loose) == 8, \
     IF(first_f, enum first (*)(enum second*, number*), \
     CHECK(__builtin_offsetof(struct holder, wide) == 1, \
-    IF(((struct holder*)0)->f, unsigned long (*)(int, char* _Atomic*, int*), NEXT)))))))))))))))))
+    IF(deep_e, long *const ********, \
+    IF(*deep_e, long *const *******, \
+    IF(&deep_e, long *const *********, \
+    CHECK(_Generic(deep_e, long*********: 0, char *const ********: 0, default: 1), \
+    IF(***deep_fn_e, row_fn ***, \
+    IF(((struct holder*)0)->f, unsigned long (*)(int, char* _Atomic*, int*), NEXT))))))))))))))))))))))
 #endif

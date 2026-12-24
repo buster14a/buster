@@ -41,9 +41,9 @@ static inline uint32_t wf_type_row_slot(const WfTypeRow* row)
 
 static inline void wf_type_row_link(WfEngine* eng, uint32_t number)
 {
-    const uint32_t slot = wf_type_row_slot(&eng->type_slots[number].row);
-    eng->type_slots[number].next = eng->type_heads[slot];
-    eng->type_heads[slot] = (uint16_t)number;
+    const uint32_t slot = wf_type_row_slot(&eng->types->slots[number].row);
+    eng->types->slots[number].next = eng->types->heads[slot];
+    eng->types->heads[slot] = (uint16_t)number;
 }
 
 // Drops the rows above number keep, the last first, as a new unit does.
@@ -51,7 +51,7 @@ static void wf_type_rows_drop(WfEngine* eng, uint32_t keep)
 {
     for (uint32_t n = eng->type_row_count; n > keep; n -= 1u)
     {
-        eng->type_heads[wf_type_row_slot(&eng->type_slots[n].row)] = eng->type_slots[n].next;
+        eng->types->heads[wf_type_row_slot(&eng->types->slots[n].row)] = eng->types->slots[n].next;
     }
     eng->type_row_count = keep < eng->type_row_count ? keep : eng->type_row_count;
 }
@@ -73,7 +73,7 @@ static uint32_t wf_type_row_add_cold(WfEngine* eng, const WfTypeRow* row)
     if (BUSTER_LIKELY(eng->type_row_count + 1u < BUSTER_WF_MAX_TYPE_ROWS))
     {
         number = eng->type_row_count + 1u;
-        eng->type_slots[number].row = *row;
+        eng->types->slots[number].row = *row;
         eng->type_row_count = number;
         wf_type_row_link(eng, number);
     }
@@ -88,10 +88,10 @@ static uint32_t wf_type_row_add_cold(WfEngine* eng, const WfTypeRow* row)
 BUSTER_WF_PRESERVE_COLD
 static WfType wf_type_row_cold(WfEngine* eng, WfTypeRow row)
 {
-    uint32_t at = eng->type_heads[wf_type_row_slot(&row)];
-    while (at != 0u && memcmp(&eng->type_slots[at].row, &row, sizeof(row)) != 0)
+    uint32_t at = eng->types->heads[wf_type_row_slot(&row)];
+    while (at != 0u && memcmp(&eng->types->slots[at].row, &row, sizeof(row)) != 0)
     {
-        at = eng->type_slots[at].next;
+        at = eng->types->slots[at].next;
     }
     if (at == 0u)
     {
@@ -102,7 +102,7 @@ static WfType wf_type_row_cold(WfEngine* eng, WfTypeRow row)
 
 static inline const WfTypeRow* wf_type_row_of(const WfEngine* eng, uint32_t code)
 {
-    return &eng->type_slots[code & BUSTER_WF_TYPE_NUMBER_MASK].row;
+    return &eng->types->slots[code & BUSTER_WF_TYPE_NUMBER_MASK].row;
 }
 
 // The kind of a type's row, WF_ROW_NONE for a type in place.
@@ -117,26 +117,63 @@ static inline bool wf_struct_is_late(const WfEngine* eng, uint32_t sid);
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_enum_word_cold(const WfEngine* eng, uint32_t number)
 {
-    const WfEnumInfo* const info = &eng->type_slots[number].info;
+    const WfEnumInfo* const info = &eng->types->slots[number].info;
     const bool late = info->struct_id != 0u &&
                       ((eng->late_enum_clock != 0u && info->held_back >= eng->late_enum_clock) || wf_struct_is_late(eng, info->struct_id));
     return late ? 0u : info->word;
 }
 
 // The word that a type has now: that of an enum which was declared before its body is its integer type's once the body
-// has been read (#6225). The struct number that it had until then says so.
+// has been read (#6225), and what a pointer of more than seven levels points to is a pointer (#6077). The struct number
+// that stands for it says so.
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_ty_fresh_cold(const WfEngine* eng, uint32_t t)
 {
     const WfStructInfo* const si = &eng->structs[(t & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT];
-    const uint32_t word = (si->overlap_flags & BUSTER_WF_STRUCT_IS_ENUM) != 0u ? wf_enum_word_cold(eng, si->vec_elem_ty >> BUSTER_WF_TY_ID_SHIFT) : 0u;
+    const uint32_t word = (si->overlap_flags & BUSTER_WF_STRUCT_IS_ENUM) != 0u      ? wf_enum_word_cold(eng, si->vec_elem_ty >> BUSTER_WF_TY_ID_SHIFT)
+                          : (si->overlap_flags & BUSTER_WF_STRUCT_IS_POINTER) != 0u ? si->vec_elem_ty
+                                                                                    : 0u;
     return word != 0u ? (t & ~(BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_SID_MASK)) | word : t;
 }
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_fresh(const WfEngine* eng, uint32_t t)
 {
     const uint32_t kind = t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY);
-    return BUSTER_UNLIKELY(eng->late_enum_count != 0u) && kind == BUSTER_WF_TY_STRUCT ? wf_ty_fresh_cold(eng, t) : t;
+    return BUSTER_UNLIKELY(eng->stand_in_count != 0u) && kind == BUSTER_WF_TY_STRUCT ? wf_ty_fresh_cold(eng, t) : t;
+}
+
+static inline uint32_t wf_new_struct_sid(WfEngine* eng);
+
+// The word of a pointer to a type whose word has no room for one more level: to the struct number that stands for that
+// type, one number for each word. It has a pointer's size, so that such pointers step as others do.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_ty_deep_pointer_cold(WfEngine* eng, uint32_t to)
+{
+    uint32_t sid = eng->stand_in_count != 0u ? eng->struct_count : 0u;
+    while (sid != 0u && ((eng->structs[sid].overlap_flags & BUSTER_WF_STRUCT_IS_POINTER) == 0u || eng->structs[sid].vec_elem_ty != to))
+    {
+        sid -= 1u;
+    }
+    if (sid == 0u)
+    {
+        sid = wf_new_struct_sid(eng);
+        eng->structs[sid] = (WfStructInfo){
+            .size = 8u,
+            .align = 8u,
+            .vec_elem_ty = to,
+            .overlap_flags = BUSTER_WF_STRUCT_IS_POINTER,
+            .complete = true,
+        };
+        eng->stand_in_count += 1u;
+    }
+    return BUSTER_WF_TY_DEEP_POINTER | (sid << BUSTER_WF_TY_ID_SHIFT);
+}
+
+// The word of a pointer to a type with word to.
+static inline __attribute__((always_inline)) uint32_t wf_ty_pointer_to(WfEngine* eng, uint32_t to)
+{
+    const uint32_t word = wf_ty_ptr(to, 0u);
+    return BUSTER_UNLIKELY(word == BUSTER_WF_TY_DEEP_POINTER) ? wf_ty_deep_pointer_cold(eng, to) : word;
 }
 
 // What a row is made of.
@@ -149,8 +186,6 @@ static inline WfType wf_type_row_part(const WfEngine* eng, const WfTypeRow* row)
 // Enums
 // ---------------------------------------------------------------------------
 
-static inline uint32_t wf_new_struct_sid(WfEngine* eng);
-
 // A new enum, whose number is its row's; 0 with the unit failed.
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_enum_new_cold(WfEngine* eng)
@@ -160,7 +195,7 @@ static uint32_t wf_enum_new_cold(WfEngine* eng)
         .number = eng->type_row_count + 1u,
     };
     const uint32_t number = wf_type_row_add_cold(eng, &row);
-    eng->type_slots[number].info = (WfEnumInfo){ 0 };
+    eng->types->slots[number].info = (WfEnumInfo){ 0 };
     return number;
 }
 
@@ -169,14 +204,14 @@ static uint32_t wf_enum_new_cold(WfEngine* eng)
 BUSTER_WF_PRESERVE_COLD
 static WfType wf_enum_type(WfEngine* eng, uint32_t number)
 {
-    WfEnumInfo* const info = &eng->type_slots[number].info;
+    WfEnumInfo* const info = &eng->types->slots[number].info;
     if (BUSTER_UNLIKELY(info->word == 0u && info->struct_id == 0u && number != 0u))
     {
         const uint32_t sid = wf_new_struct_sid(eng);
         eng->structs[sid].overlap_flags = BUSTER_WF_STRUCT_IS_ENUM;
         eng->structs[sid].vec_elem_ty = number << BUSTER_WF_TY_ID_SHIFT;
         info->struct_id = sid;
-        eng->late_enum_count += 1u;
+        eng->stand_in_count += 1u;
     }
     const uint32_t incomplete = BUSTER_WF_TY_STRUCT | (info->struct_id << BUSTER_WF_TY_ID_SHIFT);
     const uint32_t word = info->struct_id != 0u ? wf_enum_word_cold(eng, number) : info->word;
@@ -223,7 +258,7 @@ static void wf_enum_refresh_names_cold(WfEngine* eng, uint32_t sid, uint32_t wor
 BUSTER_WF_PRESERVE_COLD
 static WfType wf_enum_complete_cold(WfEngine* eng, uint32_t number, uint32_t word)
 {
-    WfEnumInfo* const info = &eng->type_slots[number].info;
+    WfEnumInfo* const info = &eng->types->slots[number].info;
     const uint32_t sid = info->struct_id;
     if (BUSTER_UNLIKELY(number <= eng->pre_hwm_type_row))
     {
@@ -420,22 +455,12 @@ static inline __attribute__((always_inline)) uint32_t wf_type_code_pointer(WfTyp
 BUSTER_WF_PRESERVE_COLD
 static WfType wf_type_pointer_row_cold(WfEngine* eng, WfType t, uint32_t word)
 {
-    const bool to_function = wf_ty_is_fnptr(t.word);
-    WfType result = wf_type_make(word, 0u);
-    if (BUSTER_UNLIKELY(to_function ? (t.word & BUSTER_WF_TY_SIZE_MASK) == 0u : (t.word & BUSTER_WF_TY_PTR_MASK) == BUSTER_WF_TY_PTR_MASK))
-    {
-        wf_fail_cold(eng, to_function ? "more than four pointers to a function are not supported" : "more than seven pointers in one type are not supported");
-    }
-    else
-    {
-        result = wf_type_row_cold(eng, (WfTypeRow){
-                                           .word = word,
-                                           .of_word = t.word,
-                                           .of_code = t.code,
-                                           .kind = WF_ROW_POINTER,
-                                       });
-    }
-    return result;
+    return wf_type_row_cold(eng, (WfTypeRow){
+                                     .word = word,
+                                     .of_word = t.word,
+                                     .of_code = (uint16_t)t.code,
+                                     .kind = WF_ROW_POINTER,
+                                 });
 }
 
 // Whether t is no pointer, array or qualified function type and has no row: then a pointer to it is in place.
@@ -444,7 +469,7 @@ static inline __attribute__((always_inline)) bool wf_type_is_shallow(WfType t)
     return ((t.word & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) | (t.code & (BUSTER_WF_TYPE_ROW | BUSTER_WF_TYPE_LAST))) == 0u && (t.code == 0u || !wf_ty_is_fn_type(t.word));
 }
 
-// Whether a pointer to t, with this word, has a row or is refused.
+// Whether a pointer to t, with this word, has a row.
 static inline __attribute__((always_inline)) bool wf_type_pointer_is_cold(WfType t)
 {
     const bool deep = (t.code & (BUSTER_WF_TYPE_ROW | BUSTER_WF_TYPE_LAST)) != 0u || (t.word & BUSTER_WF_TY_PTR_MASK) == BUSTER_WF_TY_PTR_MASK ||
@@ -457,7 +482,7 @@ static inline __attribute__((always_inline)) bool wf_type_pointer_is_cold(WfType
 static __attribute__((noinline)) uint64_t wf_type_pointer_to_deep(WfEngine* eng, uint32_t target, uint32_t code)
 {
     const WfType t = wf_type_make(target, code);
-    const uint32_t word = wf_ty_ptr(t.word, 0u);
+    const uint32_t word = wf_ty_pointer_to(eng, t.word);
     WfType result = wf_type_make(word, wf_type_code_pointer(t.code));
     if (BUSTER_UNLIKELY(wf_type_pointer_is_cold(t)))
     {
@@ -739,9 +764,9 @@ BUSTER_WF_PRESERVE_COLD
 static WfType wf_param_word_of_row_cold(const WfEngine* eng, uint32_t word)
 {
     const uint32_t number = _pext_u32(word, ~BUSTER_WF_PARAM_WORD_KIND) & BUSTER_WF_TYPE_NUMBER_MASK;
-    const WfTypeRow* const row = &eng->type_slots[number].row;
+    const WfTypeRow* const row = &eng->types->slots[number].row;
     const uint32_t integer = wf_enum_word_cold(eng, number);
-    const uint32_t enum_word = integer != 0u ? integer : BUSTER_WF_TY_STRUCT | (eng->type_slots[number].info.struct_id << BUSTER_WF_TY_ID_SHIFT);
+    const uint32_t enum_word = integer != 0u ? integer : BUSTER_WF_TY_STRUCT | (eng->types->slots[number].info.struct_id << BUSTER_WF_TY_ID_SHIFT);
     return wf_type_make(row->kind == WF_ROW_ENUM ? enum_word : wf_ty_fresh(eng, row->word), BUSTER_WF_TYPE_ROW | number);
 }
 
@@ -798,7 +823,7 @@ static uint32_t wf_type_with_lanes_cold(WfEngine* eng, WfStructInfo want)
         const uint32_t at = i < cached ? eng->vec_type_cache[i] : behind + (i - cached);
         const WfStructInfo* const si = &eng->structs[at];
         const bool one = si->is_vector == want.is_vector && si->vec_elem_ty == want.vec_elem_ty && si->size == want.size &&
-                         si->align == want.align && si->first_field == 0u && (si->overlap_flags & BUSTER_WF_STRUCT_IS_ENUM) == 0u;
+                         si->align == want.align && si->first_field == 0u && (si->overlap_flags & (BUSTER_WF_STRUCT_IS_ENUM | BUSTER_WF_STRUCT_IS_POINTER)) == 0u;
         sid = one ? at : 0u;
     }
     if (sid == 0u && !wf_ensure_struct_cap(eng))
@@ -1364,7 +1389,7 @@ static WfType wf_type_of_word_cold(WfEngine* eng, uint32_t word)
     const bool zero = wf_type_is_array(t) && wf_type_byte_size(eng, word) == 0u;
     for (uint32_t n = 1u; zero && t.code == 0u && n <= eng->type_row_count; n += 1u)
     {
-        const WfTypeRow* const row = &eng->type_slots[n].row;
+        const WfTypeRow* const row = &eng->types->slots[n].row;
         t.code = row->kind == WF_ROW_ARRAY && wf_ty_arr_id(row->word) == wf_ty_arr_id(word) ? BUSTER_WF_TYPE_ROW | n : 0u;
     }
     return t;

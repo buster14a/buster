@@ -12,7 +12,7 @@ words to tell whether two types match.
 - **A `WfType`** is a word (24 bits), which says how a value is held, and a code (15 bits) with what the word leaves out: `const`,
   `volatile` and `restrict` at each pointer level, and `signed char` or `long long`, which share `char`'s and `long`'s word. A
   type that those bits can't say, such as an enum's, an `aligned` typedef's, an `_Atomic` pointer's, one with a qualifier behind
-  four pointers or behind a pointer to an array or function, or `[0]`'s, has a row in `type_slots`, and its code is the row's number.
+  four pointers or behind a pointer to an array or function, or `[0]`'s, has a row in `eng->types`, and its code is the row's number.
 - **Where they are:** in `ident_ty_extra` for a name, `WfStructField.bf_meta` for a member and the top of a parameter's identifier
   word (`wf_param_pack`), and in `last_type_code` for the type just parsed. `wf_ident_code` reads a name's. A new way to declare
   something has to set the code. A local's belongs to its scope: `wf_bind_push` takes it with the binding, and `WfUndo.prev_ex` puts
@@ -25,15 +25,18 @@ words to tell whether two types match.
 - **Enums before their bodies** (#6225): `enum E;` and a pointer to `enum E` are GNU C. Until the body, the word has a struct number
   marked `BUSTER_WF_STRUCT_IS_ENUM`, and everything that needs a complete type refuses it. `wf_ty_fresh` gives the integer word from
   then on. A new way to read a type out of a name, a member or a signature has to call it.
+- **Deeper pointers** (#6077): a word counts seven pointer levels, or four to a function. For one more it points to a struct
+  number marked `BUSTER_WF_STRUCT_IS_POINTER`, which stands for the pointer behind it, and `wf_ty_fresh` gives that one's word. So
+  take a pointer's word from `wf_ty_pointer_to` wherever the target can be a pointer: `wf_ty_ptr` has no number to give.
 - **A row belongs to its unit** or to the preamble that the unit shares, and 16,383 are the most. `buster-wf --test`
   (`wf_test_deep_rows`) fills the table and goes one past, which has to fail the compile. So does the function types' table
   (`wf_test_qualified_type_tables`).
 - **Another target's constants** are in `c_wavefront_target.h`. The `target` suite builds `buster-wf-cc` with Windows x64's and has
   it agree with clang on the static assertions of `diag/windows_types.c`.
-- **Not covered:** redeclarations aren't compared at all ([#5564](https://github.com/buster14a/buster/issues/5564)), and an eighth
-  pointer is refused ([#6077](https://github.com/buster14a/buster/issues/6077)).
+- **Not covered:** redeclarations aren't compared at all ([#5564](https://github.com/buster14a/buster/issues/5564)), and a qualifier
+  behind the seventeenth star in a row or a later one is refused.
 - **Fixtures:** `tests/wavefront/values/type_quals.c` names 280 types from every kind of declaration, call and expression, functions
-  included; `types.c` computes 124 values with types that have rows; both against clang, at every tile target. The preamble
+  included; `types.c` computes 154 values with types that have rows; both against clang, at every tile target. The preamble
   suite's `rows`, `bodies`, `neighbours`, `siblings` and `links` hold the tables' life, and `wf_sema` the rules.
 
 ## Complex types (#5562)

@@ -1972,6 +1972,11 @@ static const WfVlRow wf_vl_declarator[] = {
     { "int f(void) { int (*(*p)(void))[2][1][1][1][1][1][1][1][3] = 0; return p != 0; }", "more than eight array dimensions", false },
     { "int (*(*(*(*(*(*(*p)(void))(void))(void))(void))(void))(void))(void);", NULL, true },
     { "int (*(*(*(*(*(*(*(*p)(void))(void))(void))(void))(void))(void))(void))(void);", "unexpected '('", false },
+    // Up to sixteen stars in a row have qualifiers (#6077).
+    { "struct S { int (*************** const x)[2]; } s; _Static_assert(_Generic(&s.x, int (*************** const *)[2]: 1, default: 0), \"\");", NULL, true },
+    { "struct S { int (**************** const x)[2]; } s; _Static_assert(_Generic(&s.x, int (****************)[2]: 0, int (*****************)[2]: 0, default: 1), \"\");", NULL, true },
+    { "struct S { int (***************** const x)[2]; } s;", "a qualifier behind more than sixteen pointers in a row", false },
+    { "int f(x) int ***************** volatile x; { return x != 0; }", "a qualifier behind more than sixteen pointers in a row", false },
 };
 
 static const char wf_vl_char_raw[] = "int cr_raw(int i)\n{\n    int r = 0;\n    switch (i)\n    {\n    case 0: r = '\351'; break;\n    case 1: r = '\200' + 1; break;\n    case 2: r='\377'; break;\n    case 3: r = ('\351' < 0); break;\n    case 4: r = 'a\351'; break;\n    default: r = -1000; break;\n    }\n    return r;\n}\nint cr_raw_case(int v)\n{\n    int r = 0;\n    switch (v)\n    {\n    case '\351': r = 1; break;\n    case '\200': r = 2; break;\n    default: r = -1; break;\n    }\n    return r;\n}\nconst long cr_raw_long[] = { '\351', '\200', 1 };\nconst int cr_raw_int[] = { '\351', '\377' };\nconst signed char cr_raw_schar = '\351';\nunsigned cr_raw_pp(void)\n{\n    unsigned r = 0;\n#if '\351' == -23\n    r |= 1u;\n#endif\n#if '\200' < 0\n    r |= 2u;\n#endif\n    return r;\n}\n";

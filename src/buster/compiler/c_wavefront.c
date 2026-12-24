@@ -1248,11 +1248,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         // Appended after the hot tables so their addresses and cache placement are unchanged.
         eng->enum_const_pool = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_ENUM_POOL * sizeof(uint64_t), 64u);
         eng->f64_ld_hi = (uint16_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_F64_POOL * sizeof(uint16_t), 64u);
-        // Most units have few types with rows, so each of these starts on its own page and costs one when it is used.
-        eng->type_heads = (uint16_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_TYPE_HEADS * sizeof(uint16_t), 4096u);
-        eng->type_slots = (WfTypeSlot*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_TYPE_ROWS * sizeof(WfTypeSlot), 32u);
-        eng->link_log = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_LINK_LOG_CAP * sizeof(uint32_t), 4096u);
-        eng->ident_link = (uint8_t*)wf_slab_alloc(s, BUSTER_WF_MAX_IDENTS, 4096u);
+        eng->types = (WfTypeTables*)wf_slab_alloc(s, sizeof(WfTypeTables), 4096u);
         if (use_dense_huge)
         {
             eng->dense_slab.persistent_end = eng->dense_slab.used;
@@ -1283,7 +1279,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
              eng->qfn != NULL && eng->qfn_pids != NULL && eng->qfn_ptys != NULL &&
              eng->i64_pool != NULL && eng->i64_type != NULL && eng->i64_is_ll != NULL && eng->enum_const_pool != NULL &&
              eng->f64_pool != NULL && eng->f64_kind != NULL && eng->f64_ld_hi != NULL && eng->ident_ty_extra != NULL &&
-             eng->type_slots != NULL && eng->type_heads != NULL && eng->link_log != NULL && eng->ident_link != NULL &&
+             eng->types != NULL &&
              eng->macros != NULL && eng->mac_fast != NULL && eng->mac_fast_id != NULL && eng->pp_tmpl_buf != NULL && eng->macro_def_hash != NULL && eng->macro_of_ident != NULL &&
              eng->ident_mac_ver != NULL && eng->pp_plan_dep_bits != NULL && eng->pp_plan_deps != NULL && eng->macro_pdep != NULL &&
              eng->pp_tmpls != NULL && eng->pp_bc != NULL &&
@@ -2155,7 +2151,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->tag_dirty_count = 0u;
 
     wf_type_rows_drop(eng, 0u);
-    eng->late_enum_count = 0u;
+    eng->stand_in_count = 0u;
     eng->late_enum_clock = 0u;
     eng->link_log_count = 0u;
     eng->struct_field_count = 0u;
@@ -5215,8 +5211,8 @@ static uint8_t* wf_pre_table_base(WfEngine* eng, uint32_t tab)
         case WF_PT_IS_MACRO_BITS: base = (uint8_t*)eng->is_macro_bits; break;
         case WF_PT_IS_DEFINED_BITS: base = (uint8_t*)eng->is_defined_bits; break;
         case WF_PT_PLAN_DEP_BITS: base = (uint8_t*)eng->pp_plan_dep_bits; break;
-        case WF_PT_TYPE_ROWS: base = (uint8_t*)eng->type_slots; break;
-        case WF_PT_LINK_LOG: base = (uint8_t*)eng->link_log; break;
+        case WF_PT_TYPE_ROWS: base = (uint8_t*)eng->types->slots; break;
+        case WF_PT_LINK_LOG: base = (uint8_t*)eng->types->link_log; break;
         default: break;
     }
     return base;
@@ -5879,7 +5875,7 @@ static void wf_pre_pack_scalars_cold(const WfEngine* eng, WfPreScalars* out)
     out->sec_obj_count = eng->sec_obj_count;
     out->fn_align_count = eng->fn_align_count;
     out->type_row_count = eng->type_row_count;
-    out->late_enum_count = eng->late_enum_count;
+    out->stand_in_count = eng->stand_in_count;
     out->link_log_count = eng->link_log_count;
     out->cond_ran_mask = eng->cond_ran_mask;
     out->pragma_pack = eng->pragma_pack;
@@ -5961,7 +5957,7 @@ static void wf_pre_apply_scalars_cold(WfEngine* eng, const WfPreScalars* sc)
     eng->sec_obj_count = sc->sec_obj_count;
     eng->fn_align_count = sc->fn_align_count;
     eng->type_row_count = sc->type_row_count;
-    eng->late_enum_count = sc->late_enum_count;
+    eng->stand_in_count = sc->stand_in_count;
     eng->link_log_count = sc->link_log_count;
     eng->cond_ran_mask = sc->cond_ran_mask;
     eng->pragma_pack = sc->pragma_pack;
@@ -6141,9 +6137,9 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
         // Types with rows, whose hash the restore fills again, and the enums, numbered from 1 as they are.
         if (eng->type_row_count != 0u)
         {
-            ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_TYPE_ROWS, 0u, eng->type_slots, (eng->type_row_count + 1u) * (uint32_t)sizeof(WfTypeSlot));
+            ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_TYPE_ROWS, 0u, eng->types->slots, (eng->type_row_count + 1u) * (uint32_t)sizeof(WfTypeSlot));
         }
-        ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_LINK_LOG, 0u, eng->link_log, eng->link_log_count * 4u);
+        ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_LINK_LOG, 0u, eng->types->link_log, eng->link_log_count * 4u);
         ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_FN_SIGS, 0u, eng->fn_sigs, (eng->fn_sig_count + 1u) * (uint32_t)sizeof(WfFnSig));
         if (eng->fn_sig_ext_words != NULL)
         {
@@ -7343,7 +7339,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
 
     // 9. Restore preamble scalar HWMs (keeping monotonic PP/literal pools intact) and clear transient state.
     wf_type_rows_drop(eng, hwm->type_row_count);
-    eng->late_enum_count = hwm->late_enum_count;
+    eng->stand_in_count = hwm->stand_in_count;
     if (BUSTER_UNLIKELY(eng->link_log_count != hwm->link_log_count))
     {
         eng->link_log_count = hwm->link_log_count;
@@ -9093,8 +9089,8 @@ static void wf_rec_unit_finalize_cold(WfEngine* eng)
                 rec->types[rec->type_count++] = (WfRecType){
                     .unit_id = uid,
                     .number = n,
-                    .row = eng->type_slots[n].row,
-                    .enum_word = eng->type_slots[n].row.kind == WF_ROW_ENUM ? eng->type_slots[n].info.word : 0u,
+                    .row = eng->types->slots[n].row,
+                    .enum_word = eng->types->slots[n].row.kind == WF_ROW_ENUM ? eng->types->slots[n].info.word : 0u,
                 };
             }
         }

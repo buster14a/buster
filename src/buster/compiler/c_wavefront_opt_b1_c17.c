@@ -818,7 +818,7 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
                     break;
                 }
             }
-            wty = wf_ty_ptr(wty, 0u);
+            wty = wf_ty_pointer_to(fc->eng, wty);
             oty = wf_b1d_intern_opt_ptr(fc->opt, oty, pq);
         }
         if (p < limit && kinds[p] == WF_TOK_LPAREN)

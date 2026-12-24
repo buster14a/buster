@@ -160,30 +160,40 @@ static WfType wf_parse_function_type_cold(WfEngine* eng, WfType result, uint32_t
 typedef struct WfStars WfStars;
 struct WfStars
 {
+    uint64_t quals;
     uint32_t count;
-    uint32_t quals;
+    bool more; // a qualifier stands behind a star that quals has no bits for
 };
+#define BUSTER_WF_QUALIFIED_STARS 16u
 #define BUSTER_WF_STAR_QUALS (BUSTER_WF_TYPE_OWN | BUSTER_WF_TYPE_ATOMIC)
 
-// Adds a token, a `*` or a qualifier. No type has more than seven pointers, so an eighth star needs no qualifiers.
+// Adds a token, a `*` or a qualifier.
 static inline void wf_stars_add(WfStars* stars, uint8_t kind)
 {
     if (kind == WF_TOK_STAR)
     {
         stars->count += 1u;
     }
-    else if (stars->count != 0u && stars->count <= 8u)
+    else if (BUSTER_UNLIKELY(stars->count > BUSTER_WF_QUALIFIED_STARS))
     {
-        stars->quals |= _pext_u32(wf_type_qual_of(kind), BUSTER_WF_STAR_QUALS) << (4u * (stars->count - 1u));
+        stars->more = true;
+    }
+    else if (stars->count != 0u)
+    {
+        stars->quals |= (uint64_t)_pext_u32(wf_type_qual_of(kind), BUSTER_WF_STAR_QUALS) << (4u * (stars->count - 1u));
     }
 }
 
 // The type that the stars make of t.
 static WfType wf_type_behind_stars(WfEngine* eng, WfType t, WfStars stars)
 {
+    if (BUSTER_UNLIKELY(stars.more))
+    {
+        wf_fail_cold(eng, "a qualifier behind more than sixteen pointers in a row is not supported");
+    }
     for (uint32_t i = 0u; i < stars.count && !eng->failed; i += 1u)
     {
-        const uint32_t quals = i < 8u ? (stars.quals >> (4u * i)) & 15u : 0u;
+        const uint32_t quals = i < BUSTER_WF_QUALIFIED_STARS ? (uint32_t)(stars.quals >> (4u * i)) & 15u : 0u;
         t = wf_type_qualify(eng, wf_type_pointer_to(eng, t), _pdep_u32(quals, BUSTER_WF_STAR_QUALS));
     }
     return t;
@@ -3996,7 +4006,7 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
         {
             const uint32_t scope = wf_tag_scope_at(eng, tag_tok);
             const uint32_t existing = wf_tag_enum_number(eng->tag_struct_id[tag_id]);
-            const bool same = existing != 0u && eng->type_slots[existing].info.word == 0u && (!local || wf_tag_current_scope(eng, tag_id) == scope);
+            const bool same = existing != 0u && eng->types->slots[existing].info.word == 0u && (!local || wf_tag_current_scope(eng, tag_id) == scope);
             number = same ? existing : wf_enum_new_cold(eng);
             if (!same && local)
             {
@@ -6179,7 +6189,7 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
                     (kinds[p + 2u] == WF_TOK_IDENT || kinds[p + 2u] == WF_TOK_COMMA || kinds[p + 2u] == WF_TOK_RPAREN))
                 {
                     *pos_io = p + 2u;
-                    *out_type = wf_ty_ptr(pty, 0u);
+                    *out_type = wf_ty_pointer_to(eng, pty);
                     eng->last_type_code = 0u;
                     if (out_static != NULL)
                     {
@@ -6309,7 +6319,7 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
                             (kinds[p + 3u] == WF_TOK_IDENT || kinds[p + 3u] == WF_TOK_COMMA || kinds[p + 3u] == WF_TOK_RPAREN))
                         {
                             *pos_io = p + 3u;
-                            *out_type = wf_ty_ptr(uty, 0u);
+                            *out_type = wf_ty_pointer_to(eng, uty);
                             eng->last_type_code = 0u;
                             if (out_static != NULL)
                             {
@@ -6412,7 +6422,7 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
                                 if (p + 3u < limit && (kinds[p + 3u] == WF_TOK_IDENT || kinds[p + 3u] == WF_TOK_COMMA || kinds[p + 3u] == WF_TOK_RPAREN))
                                 {
                                     *pos_io = p + 3u;
-                                    *out_type = wf_ty_ptr(bty, 0u);
+                                    *out_type = wf_ty_pointer_to(eng, bty);
                                     eng->last_type_code = BUSTER_WF_TYPE_CONST << 1;
                                     if (out_static != NULL)
                                     {
@@ -6932,9 +6942,9 @@ static void wf_emit_widen32_warm(WfEngine* eng, uint32_t ty, uint8_t reg)
 }
 
 BUSTER_WF_WARM_OZ
-static uint32_t wf_ty_ptr_warm(uint32_t base)
+static uint32_t wf_ty_ptr_warm(WfEngine* eng, uint32_t base)
 {
-    return wf_ty_ptr(base, 0u);
+    return wf_ty_pointer_to(eng, base);
 }
 
 // Unified load + optional i32->i64 widen helper for .text.wf_warm_be (branchless speculative mop write when widen64, #5486 / M#17).
@@ -9213,7 +9223,7 @@ static WfVal wf_emit_unary_op(WfEngine* eng, uint8_t kind, WfVal rhs, uint8_t ds
             }
             else
             {
-                result = wf_val_pack(dst_reg, 0u, wf_ty_ptr(rty, 0u), 0);
+                result = wf_val_pack(dst_reg, 0u, wf_ty_pointer_to(eng, rty), 0);
             }
         }
     }
@@ -13855,7 +13865,7 @@ static WfVal wf_expr_rare_atom_warm(WfEngine* eng)
                         uint32_t ty = (uint32_t)tr & BUSTER_WF_TY_MASK;
                         while (q < end && kinds[q] == WF_TOK_STAR)
                         {
-                            ty = wf_ty_ptr_warm(ty);
+                            ty = wf_ty_ptr_warm(eng, ty);
                             q += 1u;
                         }
                         if (q < end && kinds[q] == WF_TOK_RPAREN && kinds[q + 1u] != WF_TOK_LBRACE)
@@ -15108,7 +15118,7 @@ static uint32_t wf_expr_lparen_type_io_cold(WfEngine* eng)
         {
             if (kinds[cp] == WF_TOK_STAR)
             {
-                fty = wf_ty_ptr_warm(fty);
+                fty = wf_ty_ptr_warm(eng, fty);
             }
             cp += 1u;
         }
@@ -22621,12 +22631,12 @@ static WfAcVal wf_ac_binop_cold(WfEngine* eng, WfAcCtx* c, uint8_t bk, WfAcVal l
 
 // `&x`: the address of an lvalue, a pointer to its type (to a function, a void pointer: GNU C steps it by bytes).
 BUSTER_WF_COLD
-static WfAcVal wf_ac_addr_of_cold(WfAcCtx* c, WfAcVal x)
+static WfAcVal wf_ac_addr_of_cold(WfEngine* eng, WfAcCtx* c, WfAcVal x)
 {
     WfAcVal r = x;
     c->saw_addr = true;
     r.kind = WF_AC_PTR;
-    r.ty = x.is_fn ? wf_ty_ptr(wf_ty_void(), 0u) : wf_ty_ptr(x.ty, 0u);
+    r.ty = x.is_fn ? wf_ty_ptr(wf_ty_void(), 0u) : wf_ty_pointer_to(eng, x.ty);
     if (x.kind != WF_AC_LV)
     {
         wf_ac_bad_cold(c, "initializer element is not a compile-time constant: '&' of a non-lvalue");
@@ -22924,7 +22934,7 @@ static void wf_ac_reduce_cold(WfEngine* eng, WfAcCtx* c, WfAcStacks* s)
         const WfAcVal x = wf_ac_pop_val_cold(c, s);
         if (op.kind == WF_AC_OP_ADDR)
         {
-            r = wf_ac_addr_of_cold(c, x);
+            r = wf_ac_addr_of_cold(eng, c, x);
         }
         else if (op.kind == WF_AC_OP_DEREF)
         {
@@ -23504,7 +23514,7 @@ static bool wf_eval_global_addr_cold(
     {
         const WfAcVal x = wf_ac_ident_cold(eng, &c, eng->tile->data[q]);
         c.p = q + 1u;
-        r = amp ? wf_ac_addr_of_cold(&c, x) : wf_ac_rvalue_cold(eng, &c, x);
+        r = amp ? wf_ac_addr_of_cold(eng, &c, x) : wf_ac_rvalue_cold(eng, &c, x);
     }
     else
     {
@@ -23863,7 +23873,7 @@ static bool wf_eval_global_scalar_cold(
                         {
                             const bool is_sub = (kinds[p++] == WF_TOK_MINUS);
                             const int64_t delta = wf_eval_const_expr_cold(eng, p, limit, &p);
-                            const int64_t scaled = delta * (int64_t)wf_type_pointee_size(eng, is_addr ? wf_ty_ptr(cur_ty, 0u) : cur_ty);
+                            const int64_t scaled = delta * (int64_t)wf_type_pointee_size(eng, is_addr ? wf_ty_pointer_to(eng, cur_ty) : cur_ty);
                             addend += is_sub ? -scaled : scaled;
                         }
                         wf_add_data_reloc_cold(eng, data_off, sym_idx, (int32_t)addend, R_X86_64_64);
@@ -37607,7 +37617,7 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                 }
                 d->emitted = true;
                 progress = true;
-                eng->late_enum_clock = BUSTER_UNLIKELY(eng->late_enum_count != 0u) ? di + 1u : 0u;
+                eng->late_enum_clock = BUSTER_UNLIKELY(eng->stand_in_count != 0u) ? di + 1u : 0u;
                 if (far_store)
                 {
                     // Its bodies come back from memory: ask for the next named one's first lines now.

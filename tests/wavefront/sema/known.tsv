@@ -126,11 +126,17 @@
 #5564	T4	type	int (*@)()	declared	accepted	*
 #5564	T4	type	int (*@)(int)	same	accepted	*
 #5564	T4	type	int (*@)(int)	declared	accepted	*
-#5564	T4	depth	int ******@	same	accepted	int *******@	const int ***@	int (***@)(void)	int (****@)(void)
-#5564	T4	depth	int *******@	same	accepted	int ******@	const int ***@	int (***@)(void)	int (****@)(void)
-#5564	T4	depth	const int ***@	same	accepted	int ******@	int *******@	int (***@)(void)	int (****@)(void)
-#5564	T4	depth	int (***@)(void)	same	accepted	int ******@	int *******@	const int ***@	int (****@)(void)
-#5564	T4	depth	int (****@)(void)	same	accepted	int ******@	int *******@	const int ***@	int (***@)(void)
+#5564	T4	depth	int ******@	same	accepted	*
+#5564	T4	depth	int *******@	same	accepted	*
+#5564	T4	depth	int ********@	same	accepted	*
+#5564	T4	depth	int *********@	same	accepted	*
+#5564	T4	depth	int ************@	same	accepted	*
+#5564	T4	depth	const int ***@	same	accepted	*
+#5564	T4	depth	const int ********@	same	accepted	*
+#5564	T4	depth	int (***@)(void)	same	accepted	*
+#5564	T4	depth	int (****@)(void)	same	accepted	*
+#5564	T4	depth	int (*****@)(void)	same	accepted	*
+#5564	T4	depth	int (******@)(void)	same	accepted	*
 #5564	T4	vector	typedef int @ __attribute__((vector_size(16)))	repeated	accepted	typedef unsigned @ __attribute__((vector_size(16)))
 #5564	T4	vector	typedef int @ __attribute__((vector_size(16), aligned(16)))	repeated	accepted	typedef unsigned @ __attribute__((vector_size(16)))
 #5564	T4	vector	typedef int @ __attribute__((vector_size(16), aligned(1)))	repeated	accepted	typedef unsigned @ __attribute__((vector_size(16)))
@@ -322,40 +328,6 @@
 #6078	T5	decl	int @[1][1][1][1][1][1][1][1][2]	refused	second-in-list	parameter	old-parameter	prototype	abstract-prototype	sizeof	alignof	typeof	compound-literal	association	va-arg
 #6078	T5	decl	int @[1][1][1][1][1][1][1][1][1][1][1][2]	4	file	static	extern	in-parentheses	declared-twice	member	second-member	typedef	block	block-static	block-extern	block-list	block-typedef	for
 #6078	T5	decl	int @[1][1][1][1][1][1][1][1][1][1][1][2]	refused	second-in-list	parameter	old-parameter	prototype	abstract-prototype	sizeof	alignof	typeof	compound-literal	association	va-arg
-#6077	T5	decl	int *******@	refused	file	static	extern	in-parentheses	second-in-list	declared-twice	member	second-member	typedef	block	block-static	block-extern	block-list	block-typedef	for	parameter	old-parameter	typeof	compound-literal	association
-#6077	T5	decl	int ********@	refused	file	static	extern	in-parentheses	second-in-list	declared-twice	member	second-member	typedef	block	block-static	block-extern	block-list	block-typedef	for	parameter	old-parameter	prototype	abstract-prototype	returned	sizeof	alignof	typeof	cast	compound-literal	va-arg	association
-#6077	T5	decl	int ************@	refused	file	static	extern	in-parentheses	second-in-list	declared-twice	member	second-member	typedef	block	block-static	block-extern	block-list	block-typedef	for	parameter	old-parameter	prototype	abstract-prototype	returned	sizeof	alignof	typeof	cast	compound-literal	va-arg	association
-#6077	T5	decl	int (****@)(void)	refused	file	static	extern	in-parentheses	second-in-list	declared-twice	member	second-member	typedef	block	block-static	block-extern	block-list	block-typedef	for	parameter	old-parameter	typeof	compound-literal	association
-#6077	T5	decl	int (*****@)(void)	refused	file	static	extern	in-parentheses	second-in-list	declared-twice	member	second-member	typedef	block	block-static	block-extern	block-list	block-typedef	for	parameter	old-parameter	prototype	abstract-prototype	returned	sizeof	alignof	typeof	cast	compound-literal	va-arg	association
-#6077	T5	decl	int (******@)(void)	refused	file	static	extern	in-parentheses	second-in-list	declared-twice	member	second-member	typedef	block	block-static	block-extern	block-list	block-typedef	for	parameter	old-parameter	prototype	abstract-prototype	returned	sizeof	alignof	typeof	cast	compound-literal	va-arg	association
-#6077	T5	depth	int ******@	generic	refused	int ********@	int *********@	int ************@	const int ********@	int (*****@)(void)	int (******@)(void)
-#6077	T5	depth	int ******@	round-trip	refused	int ********@	int *********@	int ************@	const int ********@	int (*****@)(void)	int (******@)(void)
-#6077	T5	depth	int *******@	generic	refused	int ********@	int *********@	int ************@	const int ********@	int (*****@)(void)	int (******@)(void)
-#6077	T5	depth	int *******@	round-trip	refused	int ******@	int *******@	int ********@	int *********@	int ************@	const int ********@	const int ***@	int (***@)(void)	int (****@)(void)	int (*****@)(void)	int (******@)(void)
-#6077	T5	depth	int ********@	generic	refused	int ******@	int ********@	const int ***@	int (***@)(void)	int (****@)(void)	int (*****@)(void)	int (******@)(void)	int *******@	int *********@	int ************@	const int ********@
-#6077	T5	depth	int ********@	same	refused	int ********@
-#6077	T5	depth	int ********@	round-trip	refused	int ******@	int *******@	int ********@	int *********@	int ************@	const int ********@	const int ***@	int (***@)(void)	int (****@)(void)	int (*****@)(void)	int (******@)(void)
-#6077	T5	depth	int *********@	generic	refused	int ******@	int *********@	const int ***@	int (***@)(void)	int (****@)(void)	int (*****@)(void)	int (******@)(void)	int *******@	int ********@	int ************@	const int ********@
-#6077	T5	depth	int *********@	same	refused	int *********@
-#6077	T5	depth	int *********@	round-trip	refused	int ******@	int *******@	int ********@	int *********@	int ************@	const int ********@	const int ***@	int (***@)(void)	int (****@)(void)	int (*****@)(void)	int (******@)(void)
-#6077	T5	depth	int ************@	generic	refused	int ******@	int ************@	const int ***@	int (***@)(void)	int (****@)(void)	int (*****@)(void)	int (******@)(void)	int *******@	int ********@	int *********@	const int ********@
-#6077	T5	depth	int ************@	same	refused	int ************@
-#6077	T5	depth	int ************@	round-trip	refused	int ******@	int *******@	int ********@	int *********@	int ************@	const int ********@	const int ***@	int (***@)(void)	int (****@)(void)	int (*****@)(void)	int (******@)(void)
-#6077	T5	depth	const int ***@	generic	refused	int ********@	int *********@	int ************@	const int ********@	int (*****@)(void)	int (******@)(void)
-#6077	T5	depth	const int ***@	round-trip	refused	int ********@	int *********@	int ************@	const int ********@	int (*****@)(void)	int (******@)(void)
-#6077	T5	depth	const int ********@	generic	refused	int ******@	const int ***@	const int ********@	int (***@)(void)	int (****@)(void)	int (*****@)(void)	int (******@)(void)	int *******@	int ********@	int *********@	int ************@
-#6077	T5	depth	const int ********@	same	refused	const int ********@
-#6077	T5	depth	const int ********@	round-trip	refused	int ******@	int *******@	int ********@	int *********@	int ************@	const int ********@	const int ***@	int (***@)(void)	int (****@)(void)	int (*****@)(void)	int (******@)(void)
-#6077	T5	depth	int (***@)(void)	generic	refused	int ********@	int *********@	int ************@	const int ********@	int (*****@)(void)	int (******@)(void)
-#6077	T5	depth	int (***@)(void)	round-trip	refused	int ********@	int *********@	int ************@	const int ********@	int (*****@)(void)	int (******@)(void)
-#6077	T5	depth	int (****@)(void)	generic	refused	int ********@	int *********@	int ************@	const int ********@	int (*****@)(void)	int (******@)(void)
-#6077	T5	depth	int (****@)(void)	round-trip	refused	int ******@	int *******@	int ********@	int *********@	int ************@	const int ***@	const int ********@	int (***@)(void)	int (****@)(void)	int (*****@)(void)	int (******@)(void)
-#6077	T5	depth	int (*****@)(void)	generic	refused	int ******@	int *******@	int ********@	int *********@	int ************@	const int ***@	const int ********@	int (***@)(void)	int (*****@)(void)	int (****@)(void)	int (******@)(void)
-#6077	T5	depth	int (*****@)(void)	same	refused	int (*****@)(void)
-#6077	T5	depth	int (*****@)(void)	round-trip	refused	int ******@	int *******@	int ********@	int *********@	int ************@	const int ***@	const int ********@	int (***@)(void)	int (****@)(void)	int (*****@)(void)	int (******@)(void)
-#6077	T5	depth	int (******@)(void)	generic	refused	int ******@	int *******@	int ********@	int *********@	int ************@	const int ***@	const int ********@	int (***@)(void)	int (******@)(void)	int (****@)(void)	int (*****@)(void)
-#6077	T5	depth	int (******@)(void)	same	refused	int (******@)(void)
-#6077	T5	depth	int (******@)(void)	round-trip	refused	int ******@	int *******@	int ********@	int *********@	int ************@	const int ***@	const int ********@	int (***@)(void)	int (****@)(void)	int (*****@)(void)	int (******@)(void)
 //
 // C2
 #5564	C2	init	int *@ = &(int){ 5 }	accepted	block

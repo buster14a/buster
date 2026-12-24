@@ -1040,6 +1040,16 @@ _Static_assert(sizeof(WfTypeSlot) == 32u, "two slots in a cache line");
 #define BUSTER_WF_LINK_LOG_ID_MASK 0xfffffu
 #define BUSTER_WF_LINK_LOG_CAP (2u * BUSTER_WF_MAX_IDENTS) // `weak` and a visibility, once each
 
+// The unit's types with rows and what else belongs to its declarations: one allocation, which most units use two pages of.
+typedef struct WfTypeTables WfTypeTables;
+struct WfTypeTables
+{
+    uint16_t heads[BUSTER_WF_TYPE_HEADS]; // the last row of a hash; its slot has the one before it
+    WfTypeSlot slots[BUSTER_WF_MAX_TYPE_ROWS];
+    _Alignas(4096) uint32_t link_log[BUSTER_WF_LINK_LOG_CAP];
+    _Alignas(4096) uint8_t ident_link[BUSTER_WF_MAX_IDENTS]; // of an identifier whose ident_ty_extra says so
+};
+
 // The integer types by their conversion rank (C17 6.3.1.1p1), which isn't their size.
 typedef enum WfRank
 {
@@ -1119,11 +1129,19 @@ static inline WfRank wf_type_rank(WfType t)
     return rank;
 }
 
+// What wf_ty_ptr gives when the word has no room for one more level (#6077): a pointer to struct number 0, which no type
+// has. wf_ty_pointer_to puts the number there that stands for what it points to.
+#define BUSTER_WF_TY_DEEP_POINTER (3u | BUSTER_WF_TY_UNSIGNED | (1u << BUSTER_WF_TY_PTR_SHIFT) | BUSTER_WF_TY_STRUCT)
+
 BUSTER_WF_COLD_OZ BUSTER_MAYBE_UNUSED
 static uint32_t wf_ty_ptr_slow_cold(uint32_t base)
 {
     uint32_t result;
-    if ((base & BUSTER_WF_TY_ARRAY) != 0u)
+    if ((base & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_PTR_MASK || (wf_ty_is_fnptr(base) && (base & 3u) == 0u))
+    {
+        result = BUSTER_WF_TY_DEEP_POINTER;
+    }
+    else if ((base & BUSTER_WF_TY_ARRAY) != 0u)
     {
         result = (base & ~BUSTER_WF_TY_ARRAY) | BUSTER_WF_TY_COMPLEX_ARR;
     }
@@ -1133,8 +1151,7 @@ static uint32_t wf_ty_ptr_slow_cold(uint32_t base)
         // A pointer to a pointer to an array, `T (**)[N]`: one more level, keeping the array id and marker, which
         // wf_ty_deref's depth step gives back (#5589).
         const uint32_t depth = ((base & BUSTER_WF_TY_PTR_MASK) >> BUSTER_WF_TY_PTR_SHIFT) + 1u;
-        const uint32_t capped = depth > 7u ? 7u : depth;
-        result = (base & ~BUSTER_WF_TY_PTR_MASK) | (capped << BUSTER_WF_TY_PTR_SHIFT);
+        result = (base & ~BUSTER_WF_TY_PTR_MASK) | (depth << BUSTER_WF_TY_PTR_SHIFT);
     }
     else if (wf_ty_is_fn_type(base))
     {
@@ -1144,13 +1161,11 @@ static uint32_t wf_ty_ptr_slow_cold(uint32_t base)
     {
         // Encode extra pointer indirection to a fnptr in bits [0:1] (3=direct fnptr, 2=fnptr*, 1=fnptr**, 0=fnptr***)
         // so `T* (*)(...)` (ptr_depth=2, lo=3) NEVER collides with `T (**)(...)` (ptr_depth=1, lo=2)!
-        const uint32_t lo = base & 3u;
-        result = (base & ~3u) | (lo > 0u ? (lo - 1u) : 0u);
+        result = base - 1u;
     }
     else
     {
         const uint32_t depth = ((base & BUSTER_WF_TY_PTR_MASK) >> BUSTER_WF_TY_PTR_SHIFT) + 1u;
-        const uint32_t capped = depth > 7u ? 7u : depth;
         const bool base_i128 = wf_ty_is_i128(base);
         const bool bool_pointee = wf_ty_is_bool(base) || wf_ty_is_bool_pointee(base);
         // `void`, `void *`, `void **` ... all leave UNSIGNED clear, so that `*p` is a `void *` for a `void **p`, not a `char *`.
@@ -1167,7 +1182,7 @@ static uint32_t wf_ty_ptr_slow_cold(uint32_t base)
         const uint32_t pelem_bits = (base & BUSTER_WF_TY_STRUCT) != 0u ? 0u : (plog << BUSTER_WF_TY_PELEM_SHIFT);
         const uint32_t pfloat = base_i128 ? BUSTER_WF_TY_FLOAT : ((base & BUSTER_WF_TY_STRUCT) == 0u ? (base & BUSTER_WF_TY_FLOAT) : 0u);
         const bool atomic_pointee = wf_ty_is_atomic(base) || wf_ty_is_atomic_pointee_ptr(base);
-        result = 3u | ((bool_pointee || void_pointee) ? 0u : BUSTER_WF_TY_UNSIGNED) | pfloat | (capped << BUSTER_WF_TY_PTR_SHIFT) |
+        result = 3u | ((bool_pointee || void_pointee) ? 0u : BUSTER_WF_TY_UNSIGNED) | pfloat | (depth << BUSTER_WF_TY_PTR_SHIFT) |
                  (base & BUSTER_WF_TY_STRUCT) | sid_bits | pelem_bits | punsigned |
                  (atomic_pointee ? BUSTER_WF_TY_ATOMIC : 0u);
     }
@@ -1902,6 +1917,8 @@ struct WfFnSymFixup
 // A field starts at the bit where one before it does, or earlier: the struct is a union or has an anonymous one.
 #define BUSTER_WF_STRUCT_HAS_UNION 0x80u
 #define BUSTER_WF_STRUCT_MEMBERS_INDEXED 0x04u
+// What a pointer of more levels than a type's word has room for points to: a pointer, whose word is vec_elem_ty (#6077).
+#define BUSTER_WF_STRUCT_IS_POINTER 0x10u
 #define BUSTER_WF_STRUCT_IS_ENUM 0x08u // the number that an enum has until its body (#6225); its row's stands from bit 8 of vec_elem_ty on
 
 typedef struct WfStructInfo WfStructInfo;
@@ -3523,15 +3540,11 @@ struct WfEngine
     uint32_t attr_memo_gen[2];
     WfAttrMemo attr_memos[BUSTER_WF_ATTR_MEMOS];
     WfAttrMemo tail_memos[BUSTER_WF_TAIL_MEMOS]; // the same for all the lists behind a function's parameters
-    // The unit's types that have rows, from number 1 on, found again by content: type_heads has the last row of a hash and
-    // each slot the one before it. They belong to a unit, as numbers of structs do, and so does what the declarations gave
-    // the identifiers in link_log. After the hot tables, and untouched by a unit without any.
-    WfTypeSlot* type_slots;
-    uint16_t* type_heads;
-    uint32_t* link_log;
-    uint8_t* ident_link; // of an identifier whose ident_ty_extra says so
+    // The unit's types that have rows, from number 1 on. They belong to a unit, as numbers of structs do, and so does what
+    // the declarations gave the identifiers in link_log.
+    WfTypeTables* types;
     uint32_t type_row_count;
-    uint32_t late_enum_count; // the enums that were declared before their bodies
+    uint32_t stand_in_count; // the struct numbers that stand for another type: BUSTER_WF_STRUCT_IS_ENUM, BUSTER_WF_STRUCT_IS_POINTER
     uint32_t late_enum_clock; // while the body of held-back function n is read, n + 1, if the unit has a late enum; else 0
     uint32_t link_log_count;
     WfPhraseMemo phrase_memos[BUSTER_WF_PHRASE_MEMOS]; // what the tokens before a declared name mean, in any unit
@@ -4212,7 +4225,7 @@ static inline void wf_set_ty_extra(WfEngine* eng, uint32_t id, WfTypeCode code)
 // What an identifier's declarations gave it, with an entry's bits.
 static inline uint32_t wf_ident_link(const WfEngine* eng, uint32_t id)
 {
-    return BUSTER_UNLIKELY((eng->ident_ty_extra[id] & BUSTER_WF_IDENT_LINK_BIT) != 0u) ? (uint32_t)eng->ident_link[id] << BUSTER_WF_LINK_LOG_VIS_SHIFT : 0u;
+    return BUSTER_UNLIKELY((eng->ident_ty_extra[id] & BUSTER_WF_IDENT_LINK_BIT) != 0u) ? (uint32_t)eng->types->ident_link[id] << BUSTER_WF_LINK_LOG_VIS_SHIFT : 0u;
 }
 
 // Gives the identifiers of the log's entries what these say: a preamble's, when those of a unit behind it are gone.
@@ -4221,8 +4234,8 @@ static void wf_link_log_apply_cold(WfEngine* eng)
 {
     for (uint32_t i = 0u; i < eng->link_log_count; i += 1u)
     {
-        const uint32_t entry = eng->link_log[i];
-        eng->ident_link[entry & BUSTER_WF_LINK_LOG_ID_MASK] = (uint8_t)(entry >> BUSTER_WF_LINK_LOG_VIS_SHIFT);
+        const uint32_t entry = eng->types->link_log[i];
+        eng->types->ident_link[entry & BUSTER_WF_LINK_LOG_ID_MASK] = (uint8_t)(entry >> BUSTER_WF_LINK_LOG_VIS_SHIFT);
     }
 }
 
@@ -4239,9 +4252,9 @@ static void wf_link_log_add_cold(WfEngine* eng, uint32_t id, uint32_t bits)
     const uint32_t old = wf_ident_link(eng, id);
     if (BUSTER_LIKELY(eng->link_log_count < BUSTER_WF_LINK_LOG_CAP))
     {
-        eng->link_log[eng->link_log_count] = id | old | bits;
+        eng->types->link_log[eng->link_log_count] = id | old | bits;
         eng->link_log_count += 1u;
-        eng->ident_link[id] = (uint8_t)((old | bits) >> BUSTER_WF_LINK_LOG_VIS_SHIFT);
+        eng->types->ident_link[id] = (uint8_t)((old | bits) >> BUSTER_WF_LINK_LOG_VIS_SHIFT);
     }
     else
     {
@@ -5131,7 +5144,7 @@ struct WfPreScalars
     uint32_t sec_obj_count;
     uint32_t fn_align_count;
     uint32_t type_row_count;
-    uint32_t late_enum_count;
+    uint32_t stand_in_count;
     uint32_t link_log_count;
     uint32_t cond_ran_mask;
     uint8_t pragma_pack;

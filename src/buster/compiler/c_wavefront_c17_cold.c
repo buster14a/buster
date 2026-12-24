@@ -4386,7 +4386,7 @@ static inline uint32_t wf_ty_decay_array(const WfEngine* eng, uint32_t t)
             }
             else
             {
-                result = wf_ty_ptr(et, 0u);
+                result = wf_ty_pointer_to((WfEngine*)eng, et);
             }
         }
         else

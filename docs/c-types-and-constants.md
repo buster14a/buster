@@ -191,7 +191,8 @@ has plain `char`'s. Which types share one is the target's choice. On Windows x64
 
 - enums, `aligned` variants, and atomic structs and pointers. `may_alias` variants get theirs with O1, since nothing at
   `-O0` reads one;
-- more pointers, or qualifiers on a deeper level, than fit;
+- more pointers, or qualifiers on a deeper level, than fit. The word of a pointer with too many levels points to a struct
+  number that stands for the pointer behind it;
 - qualifiers behind a pointer to an array or a function;
 - arrays of 0 elements, which GNU C has, so that they aren't arrays of unknown size;
 - and anything built from one of these, but for a function's parameters, which its signature holds.
@@ -782,11 +783,11 @@ column adds holds.
 
 | Slice | Does | Deletes | Closes | And |
 | --- | --- | --- | --- | --- |
-| **T1** | The type table and its life, the rule functions, `wf_type_complete`, 15-bit codes, the expression record | `tyex_deep`, `tyex_far`, `wf_generic_types_match_cold`, `wf_fnptr_types_compatible_cold`, the run-time `?:`'s own rule | the `_Generic` half of #6077; #6148 at `-O0`; #6153; #6156's `_Generic`; #6157; #6160; #6165; #6169; #6177; #6193; #6194; #6225 | round trips and parity pass. A build with Windows x64's constants agrees with clang for that target on units of `_Static_assert`s: `_Generic`, compatible types, `int` with `long`, `double` with `long double` |
+| **T1** | The type table and its life, the rule functions, `wf_type_complete`, 15-bit codes, the expression record | `tyex_deep`, `tyex_far`, `wf_generic_types_match_cold`, `wf_fnptr_types_compatible_cold`, the run-time `?:`'s own rule, the clamp in `wf_ty_ptr` | #6077; #6148 at `-O0`; #6153; #6156's `_Generic`; #6157; #6160; #6165; #6169; #6177; #6193; #6194; #6225 | round trips and parity pass. A build with Windows x64's constants agrees with clang for that target on units of `_Static_assert`s: `_Generic`, compatible types, `int` with `long`, `double` with `long double` |
 | **T2** | One declarator reader at `-O0`; the modes of a reading | the dimension loops, the four readers of `(*name)`, `vm_eval` | #5976, the rest of #5784, #6156's two declarators, #6223, #6227 | #5560's fixtures pass |
 | **T3** | One specifier table, from the phrase reader's | the second specifier loop | | every keyword set of up to five agrees with clang |
 | **T4** | Entities and bindings; new types instead of changed ones; the queue is lowered before a prototype changes a name | | #5564's redeclaration group, #6154, #6224 | the cost on prototypes is measured |
-| **T5** | Types past the word, 127 parameters (and so more than 64 bits in the three `kr_float_mask` fields), nested definitions | the clamp in `wf_ty_ptr` | the rest of #6077; #6078 at `-O0`; #5607's pointers, parameters and definitions | 12 levels in any mix |
+| **T5** | 127 parameters (and so more than 64 bits in the three `kr_float_mask` fields), nested definitions | | #6078 at `-O0`; #5607's pointers, parameters and definitions | 12 levels in any mix |
 | **C1** | Constant values with their designated subobject, the three facts, the arithmetic, on `WfReal` for floating values | the four copies of a cast, `wf_float_val_*`, the arithmetic of `#if` | #6216, #6226, #6266 | operator × type × type agrees with clang, and so does the record's table of forms, as a unit test with its inputs in `tests/` |
 | **C2** | Static initializers, those with a null pointer constant included; objects with a value, and completions in a block's log | `wf_ac_*`, `wf_float_init_*`, their dispatch | #5983, #6011, #5876, #6084, #6097, #6110, #6112, #6163, #6164, item 4 of #5948 | |
 | **C3** | The context table, and the proofs that typing asks for | `wf_eval_const_expr_typed_cold` | #5564's constants group; #6123 at `-O0`; #6152; #6155; #6158; #6161; #6162; #6195; #5573's arguments | `(void *)(2 - 2)` is right through the old typer |

@@ -921,7 +921,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
 #else
     const bool kept_back = true;
 #endif
-    eng->late_enum_clock = kept_back && eng->late_enum_count != 0u ? f->def + 1u : 0u;
+    eng->late_enum_clock = kept_back && eng->stand_in_count != 0u ? f->def + 1u : 0u;
     wf_ai_hide_caller(eng, f);
     for (uint32_t a = 0u; a < f->nparams; a += 1u)
     {
