@@ -798,6 +798,20 @@ jobs:
       wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}
       configurations: ${{ (github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && 'wavefront' || 'wavefront memory thread' }}
 
+  # Other hosts (docs/hosts.md, #6270, #5672): Linux x86-64 AVX2 (v3) wavefront gates on any ubuntu-26.04 runner,
+  # without drawing an AVX-512 machine. Runs wherever the hosted rows and wavefront gates run, and qualification
+  # requires it alongside them.
+  hosts:
+    name: Other hosts
+    needs: [changes, evidence, policy, prepare-hosted-tools]
+    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/hosts.yml
+    with:
+      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}
+      wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}
+
   # Produce the immutable bundle on hosted resources before the native job can request Benchpress.
   # Explicit pilots and eligible nightly dispatches use the bundle mode selected by evidence.
   prepare-zen5:
@@ -1737,6 +1751,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel"
 
+  stop-hosts:
+    name: Stop a failing merge-queue candidate (other hosts)
+    needs: [hosts]
+    if: ${{ failure() && github.event_name == 'merge_group' && github.repository_id == '1421805693' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel this candidate's run
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel"
+
   stop-analyze:
     name: Stop a failing merge-queue candidate (Clang Static Analyzer)
     needs: [analyze]
@@ -1790,7 +1820,7 @@ jobs:
     # waiting for its own rows (hotfix.yml reports the context when the label is added); its candidate runs this job in
     # full, since a merge_group event has no pull request labels.
     name: Integration qualification
-    needs: [changes, evidence, glue, analyze, performance, policy, test, wavefront, fuzz, benchmarks, auxiliary-build]
+    needs: [changes, evidence, glue, analyze, performance, policy, test, wavefront, hosts, fuzz, benchmarks, auxiliary-build]
     if: ${{ always() && needs.evidence.outputs.retired != 'true' && !(github.event_name == 'workflow_dispatch' && (inputs.purpose == 'backlog' || inputs.purpose == 'snapshot')) && !(github.event_name == 'push' && needs.evidence.outputs.hardware_reason == 'deferred') && !(github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'hotfix')) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -1838,6 +1868,7 @@ jobs:
           HARDWARE_REASON: ${{ needs.evidence.outputs.hardware_reason }}
           TEST_RESULT: ${{ needs.test.result }}
           WAVEFRONT_RESULT: ${{ needs.wavefront.result }}
+          HOSTS_RESULT: ${{ needs.hosts.result }}
           FUZZ_RESULT: ${{ needs.fuzz.result }}
           BENCHMARK_RESULT: ${{ needs.benchmarks.result }}
           COVERAGE_RESULT: ${{ steps.coverage.outcome }}
