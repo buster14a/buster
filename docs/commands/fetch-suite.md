@@ -23,10 +23,11 @@ build/fetch-suite --self-test
   range request, which starts again where a connection stops. The answer has to be
   that range of an archive of the lock file's size. `--archive FILE`
   reads a local copy instead, for a machine that has one or that Zenodo refuses.
-- **`tools/ci/linker-suite.lock`** says where each link is in the archive and has
-  a SHA-256 over its entries: type, mode, size, contents and path. A link is
+- **`tools/ci/linker-suite.lock`** says where each link is in the archive, how many
+  files and bytes it has, and has a SHA-256 over its entries: type, mode, size,
+  contents and path. A link is
   unpacked into a hidden folder beside its place, `.LINK.XXXXXX`, and renamed only
-  when that SHA-256 is right, so a folder that is there is whole. One that is there
+  when it has ended and all three are right, so a folder that is there is whole. One that is there
   already is left alone, and the command fails. Each attempt has a hidden folder of
   its own and removes no other; a killed one leaves its behind. A file's mode is the
   archive's, with reading and writing for its owner added.

@@ -18,7 +18,7 @@
 //     such a decoder beside the right one and takes the place only if the two agree over a whole window of 32 KB before
 //     the link: from there on they can't differ any more;
 //   - how many unpacked bytes lie between that place and the link's first tar header, and where the link ends;
-//   - a SHA-256 over the link's sorted entries: type, mode, size, contents' SHA-256 or a symbolic link's target, and path.
+//   - how many files and bytes it has, and a SHA-256 over its sorted entries: type, mode, size, contents' SHA-256 or a symbolic link's target, and path.
 //
 // A link is unpacked into a folder beside its place that this attempt alone has, compared with that SHA-256 and then
 // renamed, so that a stopped or a wrong one never stands as a link, and two attempts don't meet. A file's mode in the
@@ -857,12 +857,22 @@ static bool suite_fetch(const SuiteLock* lock, const SuiteLink* link, const char
             skip -= skipped;
             suite_tar_add(tar, output + skipped, made - skipped);
         }
+        // The link is whole once the header after it has come, another link's or the archive's end. Then its totals and its
+        // SHA-256 have to be the lock file's.
         char hash[65] = { 0 };
-        const bool whole = !tar->failed && suite_entries_hash(&tar->entries, hash);
-        result = whole && strcmp(hash, link->hash) == 0;
-        if (!result)
+        const SuiteEntries* entries = &tar->entries;
+        const bool unpacked = !tar->failed && suite_entries_hash(&tar->entries, hash);
+        const bool ended = unpacked && tar->ended && !tar->in_file;
+        const bool counted = ended && entries->files == link->files && entries->bytes == link->bytes;
+        result = counted && strcmp(hash, link->hash) == 0;
+        if (ended && !counted)
         {
-            suite_error("%s: %s", link->name, whole ? "its SHA-256 isn't the lock file's" : "can't be unpacked");
+            suite_error("%s: %llu files of %llu bytes, and the lock file says %llu of %llu", link->name, (unsigned long long)entries->files, (unsigned long long)entries->bytes,
+                        (unsigned long long)link->files, (unsigned long long)link->bytes);
+        }
+        else if (!result)
+        {
+            suite_error("%s: %s", link->name, ended ? "its SHA-256 isn't the lock file's" : unpacked ? "ends too early" : "can't be unpacked");
         }
         // Another attempt's link that has come meanwhile is as right as this one, and stays.
         if (result && renameat2(AT_FDCWD, partial, AT_FDCWD, place, RENAME_NOREPLACE) != 0)
@@ -1459,6 +1469,27 @@ static int suite_self_test(void)
         SuiteLink wrong = lock.links[1];
         wrong.hash[7] = wrong.hash[7] == '0' ? '1' : '0';
         suite_expect(!suite_fetch(&lock, &wrong, archive, directory), "another SHA-256 is refused");
+        wrong = lock.links[1];
+        wrong.files += 1;
+        suite_expect(!suite_fetch(&lock, &wrong, archive, directory), "another number of files is refused");
+        wrong = lock.links[1];
+        wrong.bytes -= 1;
+        suite_expect(!suite_fetch(&lock, &wrong, archive, directory), "another number of bytes is refused");
+        // The range ends in a file, and then before the archive's last block, where every file is whole.
+        wrong = lock.links[1];
+        wrong.end -= 100000;
+        suite_expect(!suite_fetch(&lock, &wrong, archive, directory), "a link that ends in a file is refused");
+        SuiteMade cut = tar;
+        cut.size -= sizeof(end);
+        snprintf(path, sizeof(path), "%s/third", directory);
+        SuiteLock cut_lock = lock;
+        struct stat cut_status = { 0 };
+        const bool made_cut = suite_remove_tree(path) && suite_write_gzip(broken, &cut) && stat(broken, &cut_status) == 0;
+        cut_lock.size = (uint64_t)cut_status.st_size;
+        SuiteLink last = lock.links[2];
+        last.end = last.end < cut_lock.size ? last.end : cut_lock.size;
+        suite_expect(made_cut && !suite_fetch(&cut_lock, &last, broken, directory) && lstat(path, &status) != 0, "an archive that ends after the last file is refused");
+        snprintf(path, sizeof(path), "%s/second", directory);
         suite_expect(suite_count_hidden(directory) == 0, "nothing half unpacked is left");
         // By HTTP, from a server on this machine.
         static const char* const ways[SUITE_SERVER_WAYS] = {
