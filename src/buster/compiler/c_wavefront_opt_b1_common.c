@@ -285,6 +285,13 @@ struct WfInline
 // Lowers function FNS[AT], whose callers are the ones before it, with wf_inl_lower.
 typedef void WfInlRead(void* data, const uint32_t* fns, uint32_t at);
 
+// What a struct's members need when one is looked up.
+enum
+{
+    WF_B1_STRUCT_OPT_TYPES = 1u, // the optimizer's types of them
+    WF_B1_STRUCT_LATE = 2u,      // to ask whether its body comes behind the function that is being read
+};
+
 typedef struct WfB1ModuleCtx WfB1ModuleCtx;
 struct WfB1ModuleCtx
 {
@@ -323,7 +330,7 @@ struct WfB1ModuleCtx
 
     // Persistent O(1) ident_id -> 16-byte local binding array (reset in O(touched) via loc_dirty[] per function!).
     WfB1LocFast* loc_fast;
-    uint8_t* struct_has_opt_meta;
+    uint8_t* struct_has_opt_meta; // WF_B1_STRUCT_OPT_TYPES and WF_B1_STRUCT_LATE for each struct of the file
     uint32_t struct_meta_cap;
 
     // Reusable per-function label/undo/dirty slab (allocated once per unit -> 0 allocs in wf_b1_fn_ctx_begin!).
@@ -1687,15 +1694,17 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
     {
         const uint32_t sm_cap = eng->struct_count + 1u;
         mc->struct_has_opt_meta = (uint8_t*)wf_opt_ir_arena_zalloc(&mc->map_arena, (size_t)sm_cap, 16u);
-        if (mc->struct_has_opt_meta != NULL)
+        ok = mc->struct_has_opt_meta != NULL;
+        if (ok)
         {
             mc->struct_meta_cap = sm_cap;
             const bool want_tbaa = eng->opt->cfg.strict_aliasing;
             for (uint32_t sid = 1u; sid <= eng->struct_count; sid += 1u)
             {
+                mc->struct_has_opt_meta[sid] = eng->opt->struct_from[sid] != 0u ? WF_B1_STRUCT_LATE : 0u;
                 if (want_tbaa)
                 {
-                    mc->struct_has_opt_meta[sid] = 1u;
+                    mc->struct_has_opt_meta[sid] |= WF_B1_STRUCT_OPT_TYPES;
                 }
                 else
                 {
@@ -1707,7 +1716,7 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
                             if (oty != 0u && oty < eng->opt->type_count &&
                                 (eng->opt->types[oty].quals & (BUSTER_WF_OPT_Q_VOLATILE | BUSTER_WF_OPT_Q_ATOMIC)) != 0u)
                             {
-                                mc->struct_has_opt_meta[sid] = 1u;
+                                mc->struct_has_opt_meta[sid] |= WF_B1_STRUCT_OPT_TYPES;
                                 break;
                             }
                         }
@@ -4928,14 +4937,15 @@ static WfB1Val wf_b1_emit_member_slow_cold(WfB1FnCtx* fc, WfB1Val base, bool is_
         const uint32_t fkey = ((sid & 0x1fffu) << 19) | (field_id & 0x7ffffu);
         const WfMemberCache* const mc1 =
             fc->eng->member_l1 + ((fkey * UINT32_C(0x9e3779b1)) >> (32u - BUSTER_WF_MEMB_L1_SHIFT));
-        const WfVal mf = BUSTER_UNLIKELY(wf_opt_struct_is_late(fc->eng, sid)) ? wf_member_of_late_cold(fc->eng, fkey)
-                         : BUSTER_LIKELY(mc1->full_key == fkey)              ? mc1->packed_val
-                                                                             : wf_b1_member_lookup_l2_warm(fc->eng, fkey);
+        const uint8_t marks = fc->mc->struct_has_opt_meta != NULL && sid < fc->mc->struct_meta_cap ? fc->mc->struct_has_opt_meta[sid] : 0u;
+        const bool late = (marks & WF_B1_STRUCT_LATE) != 0u && wf_opt_struct_is_late(fc->eng, sid);
+        const WfVal mf = BUSTER_UNLIKELY(late)                    ? wf_member_of_late_cold(fc->eng, fkey)
+                         : BUSTER_LIKELY(mc1->full_key == fkey) ? mc1->packed_val
+                                                                 : wf_b1_member_lookup_l2_warm(fc->eng, fkey);
         const uint32_t byte_off = (uint32_t)wf_val_disp(mf);
         const uint32_t fty = wf_val_type(mf);
         uint32_t f_opt_ty = 0u;
-        if (BUSTER_UNLIKELY(fc->mc->struct_has_opt_meta != NULL && sid < fc->mc->struct_meta_cap &&
-                            fc->mc->struct_has_opt_meta[sid] != 0u))
+        if ((marks & WF_B1_STRUCT_OPT_TYPES) != 0u)
         {
             f_opt_ty = wf_b1_member_field_opt_ty_cold(fc, sid, field_id);
         }
@@ -5020,7 +5030,7 @@ static WfB1Val wf_b1_emit_member(WfB1FnCtx* fc, WfB1Val base, bool is_arrow, uin
         const WfB1ModuleCtx* const mc = fc->mc;
         const bool no_opt_meta = mc->struct_has_opt_meta == NULL || sid >= mc->struct_meta_cap ||
                                  mc->struct_has_opt_meta[sid] == 0u;
-        if (BUSTER_LIKELY(mc1->full_key == fkey && no_opt_meta && !wf_opt_struct_is_late(eng, sid)))
+        if (BUSTER_LIKELY(mc1->full_key == fkey && no_opt_meta))
         {
             const WfVal mf = mc1->packed_val;
             const uint32_t byte_off = (uint32_t)wf_val_disp(mf);
