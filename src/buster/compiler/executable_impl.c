@@ -14403,9 +14403,75 @@ static bool executable_script_holds_its_name(const ExecutableScriptLayout* layou
     return result;
 }
 
-static bool executable_script_place_section(ExecutableScriptLayout* layout, uint32_t index, const LinkerScriptSection* section)
+// Whether a script's output section holds data statements alone. GNU ld gives the orphans of its name one of their own.
+static bool executable_script_data_alone(const LinkerScriptSection* section)
 {
-    bool result = !layout->failed;
+    bool data = false;
+    bool input = false;
+    for (uint32_t i = 0; i < section->content_count; i += 1)
+    {
+        data = data || section->contents[i].kind == BUSTER_LINKER_SCRIPT_CONTENT_DATA;
+        input = input || section->contents[i].kind == BUSTER_LINKER_SCRIPT_CONTENT_INPUT;
+    }
+    return data && !input;
+}
+
+// The orphans of a script's output section's own name (`.foo : { *(.bar) }` and inputs `.foo`, which no pattern of the
+// script matches) go into it, after its contents, as GNU ld and lld place them: into the first one of the name. Returns
+// `section`, or a copy with that input description, or null without memory. With --orphan-handling=error they are left
+// to be refused.
+static const LinkerScriptSection* executable_script_with_orphans(ExecutableScriptLayout* layout, uint32_t index, const LinkerScriptSection* section)
+{
+    const LinkerScriptSection* result = section;
+    const String8 name = section->name;
+    bool takes = layout->options->orphan_handling != 2 && !linker_script_name_is(name, "/DISCARD/") && !executable_script_data_alone(section) &&
+                 !linker_script_matches_name(layout->options->script, name);
+    for (uint32_t i = 0; takes && i < name.length; i += 1)
+    {
+        // A pattern of the name matches the name alone.
+        takes = name.pointer[i] != '*' && name.pointer[i] != '?' && name.pointer[i] != '[' && name.pointer[i] != '\\';
+    }
+    for (uint32_t s = 0; takes && s < index; s += 1)
+    {
+        const ExecutableScriptOutSection* before = &layout->sections[s];
+        takes = before->script == NULL || before->name.length != name.length || memcmp(before->name.pointer, name.pointer, name.length) != 0 ||
+                executable_script_data_alone(before->script);
+    }
+    if (takes)
+    {
+        LinkerScriptSection* copy = arena_push(layout->arena, sizeof(LinkerScriptSection), 8);
+        LinkerScriptContent* contents = arena_push(layout->arena, sizeof(LinkerScriptContent) * ((uint64_t)section->content_count + 1), 8);
+        LinkerScriptPattern* pattern = arena_push(layout->arena, sizeof(LinkerScriptPattern), 8);
+        result = NULL;
+        if (copy != NULL && contents != NULL && pattern != NULL)
+        {
+            if (section->content_count != 0)
+            {
+                memcpy(contents, section->contents, sizeof(LinkerScriptContent) * (uint64_t)section->content_count);
+            }
+            *pattern = (LinkerScriptPattern){ .text = name };
+            contents[section->content_count] = (LinkerScriptContent){
+                .kind = BUSTER_LINKER_SCRIPT_CONTENT_INPUT,
+                .patterns = pattern,
+                .pattern_count = 1,
+            };
+            *copy = *section;
+            copy->contents = contents;
+            copy->content_count = section->content_count + 1;
+            result = copy;
+        }
+        else
+        {
+            executable_script_fail(layout, EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
+        }
+    }
+    return result;
+}
+
+static bool executable_script_place_section(ExecutableScriptLayout* layout, uint32_t index, const LinkerScriptSection* script_section)
+{
+    const LinkerScriptSection* section = executable_script_with_orphans(layout, index, script_section);
+    bool result = section != NULL && !layout->failed;
     ExecutableScriptOutSection* out = &layout->sections[index];
     const Link* link = layout->link;
     if (linker_script_name_is(out->name, "/DISCARD/"))

@@ -9647,6 +9647,24 @@ static void foreign_driver_test_script_bounds(ForeignTestTally* tally, const cha
             .symbol = "between",
             .value = 12,
         },
+        // Orphans go into the script's section of their name, which its bounds span, at its address: 6 ints with the two of
+        // `filler` and the LONG.
+        {
+            .name = "script_bounds_joined",
+            .statements = BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_TEXT "bounds 0x500000 : { *(filler) LONG(1) } between = __stop_bounds - __start_bounds; " BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_DATA,
+            .exit_status = 45,
+            .bounded = true,
+            .symbol = "between",
+            .value = 24,
+        },
+        {
+            .name = "script_bounds_joined_address",
+            .statements = BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_TEXT "bounds 0x500000 : { *(none) } " BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_DATA,
+            .exit_status = 42,
+            .bounded = true,
+            .symbol = "__start_bounds",
+            .value = 0x500000,
+        },
         {
             .name = "script_bounds_others_alone",
             .statements = BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_TEXT "bounds : { *(filler) } other : { *(bounds) } " BUSTER_FOREIGN_DRIVER_TEST_BOUNDS_DATA,
