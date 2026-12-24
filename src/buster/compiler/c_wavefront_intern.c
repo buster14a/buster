@@ -4171,7 +4171,6 @@ static uint32_t wf_fixup_ppnum_start_cold(const WfEngine* eng, const WfTile* til
 {
     const uint8_t* const src = eng->src;
     const uint8_t* const kinds = tile->kind;
-    const uint8_t* const lens = tile->tok_len;
     const uint32_t* const datas = tile->data;
     bool moved = true;
     while (moved && first > 1u)
@@ -4190,8 +4189,7 @@ static uint32_t wf_fixup_ppnum_start_cold(const WfEngine* eng, const WfTile* til
                 {
                     const uint32_t prev = start - 1u;
                     const uint8_t pk = kinds[prev];
-                    if ((pk == WF_TOK_INT || pk == WF_TOK_IDENT || pk == WF_TOK_DOT) &&
-                        datas[prev] + (uint32_t)lens[prev] == datas[start])
+                    if ((pk == WF_TOK_INT || pk == WF_TOK_IDENT || pk == WF_TOK_DOT) && wf_tile_word_end(eng, tile, prev) == datas[start])
                     {
                         start = prev;
                     }
@@ -4227,8 +4225,7 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
     const uint32_t count = tile->count;
     const uint8_t k = kinds[i];
     bool is_fl = false;
-    if (k == WF_TOK_INT && i + 1u < count && kinds[i + 1u] == WF_TOK_DOT &&
-        datas[i] + (uint32_t)lens[i] == datas[i + 1u])
+    if (k == WF_TOK_INT && i + 1u < count && kinds[i + 1u] == WF_TOK_DOT && wf_tile_word_end(eng, tile, i) == datas[i + 1u])
     {
         is_fl = true;
     }
@@ -4254,7 +4251,7 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
         }
         const uint32_t off0 = datas[first];
         uint32_t last = i + 1u;
-        uint32_t end_pos = datas[last] + (uint32_t)lens[last];
+        uint32_t end_pos = wf_tile_word_end(eng, tile, last);
         if (k == WF_TOK_INT && last + 1u < count)
         {
             const uint8_t ck = kinds[last + 1u];
@@ -4262,8 +4259,8 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
             uint32_t joined_end = end_pos;
             if (ck == WF_TOK_INT || ck == WF_TOK_IDENT)
             {
-                joined = datas[last] + (uint32_t)lens[last] == datas[last + 1u];
-                joined_end = datas[last + 1u] + (uint32_t)lens[last + 1u];
+                joined = end_pos == datas[last + 1u];
+                joined_end = wf_tile_word_end(eng, tile, last + 1u);
             }
             else if (ck == WF_TOK_PP_NUMBER)
             {
@@ -4294,7 +4291,7 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
             if (prev_c == 'e' || prev_c == 'E' || prev_c == 'p' || prev_c == 'P')
             {
                 last += 2u;
-                end_pos = datas[last] + (uint32_t)lens[last];
+                end_pos = wf_tile_word_end(eng, tile, last);
             }
         }
         // A pp-number continues through adjacent word characters, dots, and a sign after e/E/p/P, which the lexer
@@ -4307,7 +4304,7 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
             bool take = false;
             if (nk == WF_TOK_DOT || nk == WF_TOK_INT || nk == WF_TOK_IDENT)
             {
-                elen = (uint32_t)lens[last + 1u];
+                elen = wf_tile_word_end(eng, tile, last + 1u) - datas[last + 1u];
                 take = true;
             }
             else if ((nk == WF_TOK_PLUS || nk == WF_TOK_MINUS) &&

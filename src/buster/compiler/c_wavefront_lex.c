@@ -858,9 +858,28 @@ static void wf_parse_float_spelling_cold(WfEngine* eng, const uint8_t* text, uin
     }
 }
 
+// The source offset behind tile token I, a run of word characters. Its length is a byte, and 255 stands for any length from
+// there on, as the digits of the least double's exact value have.
+static inline uint32_t wf_tile_word_end(const WfEngine* eng, const WfTile* tile, uint32_t i)
+{
+    uint32_t end = tile->data[i] + (uint32_t)tile->tok_len[i];
+    if (BUSTER_UNLIKELY(tile->tok_len[i] == 255u))
+    {
+        while (wf_ident_char_lut[eng->src[end]] != 0u)
+        {
+            end += 1u;
+        }
+    }
+    return end;
+}
+
 BUSTER_WF_PRESERVE_WARM_FE
 static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, const uint8_t* p, uint32_t len)
 {
+    while (BUSTER_UNLIKELY(len >= 255u) && wf_ident_char_lut[p[len]] != 0u)
+    {
+        len += 1u; // as wf_tile_word_end
+    }
     // The exponent of a literal merged below: it stays WF_TOK_OTHER for the compaction to drop.
     if (!BUSTER_UNLIKELY(tile->kind[idx] != WF_TOK_INT))
     {
@@ -965,7 +984,7 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
             uint32_t flen = len;
             if (split_exp)
             {
-                const uint32_t elen = tile->tok_len[idx + 2u];
+                const uint32_t elen = wf_tile_word_end(eng, tile, idx + 2u) - tile->data[idx + 2u];
                 flen = len + 1u + elen;
                 // The sign and the exponent leave the token stream: left in, they end the expression after the literal.
                 tile->kind[idx + 1u] = WF_TOK_OTHER;

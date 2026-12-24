@@ -7116,11 +7116,11 @@ static bool wf_cx_parse_imag_cold(WfEngine* eng, uint32_t id, uint32_t* out_kind
     bool ok = false;
     const uint8_t* const sp = wf_ident_ptr(eng, id);
     const uint32_t len = (uint32_t)eng->ident_str_len[id];
-    char buf[96];
+    char buf[BUSTER_WF_FLOAT_SPELLING_MAX + 1u];
     uint32_t n = 0u;
     const bool is_hex = len > 1u && sp[0] == '0' && (sp[1] == 'x' || sp[1] == 'X');
     bool is_float = false;
-    for (uint32_t i = 0u; i < len && n + 1u < sizeof(buf); i += 1u)
+    for (uint32_t i = 0u; i < len && n < BUSTER_WF_FLOAT_SPELLING_MAX; i += 1u)
     {
         const uint8_t c = sp[i];
         if (c == '.' || (is_hex ? (c == 'p' || c == 'P') : (c == 'e' || c == 'E')))
@@ -7133,7 +7133,11 @@ static bool wf_cx_parse_imag_cold(WfEngine* eng, uint32_t id, uint32_t* out_kind
         }
     }
     buf[n] = '\0';
-    if (!is_float)
+    if (len > BUSTER_WF_FLOAT_SPELLING_MAX)
+    {
+        wf_fail_cold(eng, "imaginary constant is too long");
+    }
+    else if (!is_float)
     {
         wf_fail_cold(eng, "integer imaginary constants are not supported");
     }
