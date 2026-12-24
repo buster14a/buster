@@ -41,11 +41,20 @@ Part of [the wavefront guide](wavefront.md).
   last byte, and a `long` field's static initializer writes its ninth byte. The unit uses them as globals with
   static initializers, as locals and through pointers, with compound assignments; its harness puts the pointed-to
   structs right before a `PROT_NONE` page.
-- `bitfield_bounds.c` ([#6006](https://github.com/buster14a/buster/issues/6006)): bit-fields of packed structs whose bits
-  lie in one to seven bytes, fewer than their type's unit has. The record may end with them, so the layout marks such a
-  field in its type word (`wf_ty_make_packed_bitfield`: an offset and width pair that no other field has) and both
-  compilers access its own bytes alone, 3, 5, 6 and 7 of them in two or three parts. Its harness puts the structs right
+- `record_layout.c` ([#6117](https://github.com/buster14a/buster/issues/6117),
+  [#6118](https://github.com/buster14a/buster/issues/6118), [#6119](https://github.com/buster14a/buster/issues/6119)):
+  structs and unions whose members are nested, anonymous or bit-fields, with `packed`, `aligned` and `#pragma pack`
+  ([the rules](wavefront-language.md#record-layout-6117-6118-6119)). It holds the sizes, alignments and offsets, initialized
+  objects and functions that take and return the types; clang builds the harness from the same header, so each type crosses
+  compilers. At every tile target too.
+- `bitfield_bounds.c` ([#6006](https://github.com/buster14a/buster/issues/6006)): bit-fields of packed structs and unions
+  whose bits lie in one to seven bytes, fewer than their type's unit has. The record may end with them, so the layout marks
+  such a field in its type word (`wf_ty_make_packed_bitfield`: an offset and width pair that no other field has) and both
+  compilers access its own bytes alone, 3, 5, 6 and 7 of them in two or three parts. Its harness puts the records right
   before a `PROT_NONE` page too. At every tile target.
+  A named bit-field of type `__int128` is refused, whatever its width: the type word has six bits each for a field's
+  offset and width, over `__int128`'s flag. One without a name is laid out
+  ([#6221](https://github.com/buster14a/buster/issues/6221)).
 - `array_param.c` ([#5531](https://github.com/buster14a/buster/issues/5531)): C17 §6.7.6.3 array parameter
   qualifiers inside `[]` (`[static N]`, `[const N]`, `[restrict N]`, `[volatile N]`, `[static const restrict N]`,
   `[const static N]`, other qualifier/`static` orders and a `sizeof` constant extent), multi-dimensional and
@@ -173,7 +182,7 @@ Part of [the wavefront guide](wavefront.md).
 - `init_walk.c` ([#6113](https://github.com/buster14a/buster/issues/6113),
   [#6114](https://github.com/buster14a/buster/issues/6114), [#6115](https://github.com/buster14a/buster/issues/6115),
   [#6120](https://github.com/buster14a/buster/issues/6120), [#6205](https://github.com/buster14a/buster/issues/6205)):
-  79 initializers, each for a static object and an automatic one, whose bytes must be clang's. Both walks share these rules:
+  97 initializers, each for a static object and an automatic one, whose bytes must be clang's. Both walks share these rules:
   - **Designators** are read by `wf_init_designators_cold`. In a GNU range it names the last element. The walk
     initializes that one and goes on there, and the others are copies of it, relocations included, so a value is
     evaluated once (`init_range_gnu.c`, against gcc; [#5760](https://github.com/buster14a/buster/issues/5760)).
@@ -184,9 +193,11 @@ Part of [the wavefront guide](wavefront.md).
     (`wf_init_union_switch_cold`). `init_notes` has the members that designators named, those of a range's
     copies too, for as long as the initializer is read. It holds 2^22 and fails the compile when it is full. An
     initializer inside another one takes its notes back when it ends (`wf_init_note_rewind`, `wf_driver --test`).
+  - **Linear time:** a frame knows how many relocations and notes there were when it began, so taking a value back looks
+    only at its own; `wf_driver --test` counts them for ten kinds of element (`wf_test_replaced_values`).
   - **Without braces**, a union takes one value or one member's: `wf_init_field_after_cold` steps every walk behind it,
     also when it starts with a bit-field or holds an anonymous struct.
-  - `buster-wf-opt` refuses a function where a designator changes a union's member, so it gets `-O0`'s code.
+  - `buster-wf-opt` refuses a function where a designator changes a union's member, or may, so it gets `-O0`'s code.
 - `wide.c` (#5310): constant byte offsets at and past the signed 32-bit limit, from a literal subscript
   (pointer, stack array, global array, a pointer held in a frame slot or a global), pointer `+`/`-` a
   constant, `+=`/`-=`, and a member offset after a subscript. The final displacement is computed at full

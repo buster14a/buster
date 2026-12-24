@@ -371,6 +371,137 @@ IW_CASE(78, IwTagged, { .d=4, .k=1, { 2 } })
 // A compound literal between the two, with a union of its own.
 IW_CASE(79, IwHolder, { .u={ .x=1 }, .k=sizeof(IwHolder){ .u.x=2 }, .u.p.b=2 })
 
+// Packed records (#6117, #6118, #6119): bit-fields across bytes, whose place in the record says which member follows a union.
+typedef struct __attribute__((packed))
+{
+    unsigned a : 3;
+    unsigned long b : 61;
+    union
+    {
+        unsigned c : 5;
+        unsigned d : 29;
+    };
+    struct __attribute__((packed))
+    {
+        char e;
+        int f;
+    };
+    char g;
+} IwPacked;
+typedef IwPacked IwPacked3[3];
+typedef struct
+{
+    struct __attribute__((packed))
+    {
+        char m[2];
+        int n;
+    };
+    union __attribute__((packed))
+    {
+        char x;
+        struct __attribute__((packed))
+        {
+            short y;
+            int z : 17;
+        };
+    } u;
+    short w : 9, : 0, v : 7;
+} IwPackedNest;
+typedef struct __attribute__((packed))
+{
+    char p;
+    unsigned long q : 40;
+    unsigned long r : 63;
+    short s;
+} IwPackedWide;
+IW_CASE(80, IwPacked, { .c=3, .d=9, .e=7, 8, 9 })
+IW_CASE(81, IwPacked, { .b=-1, .a=2, 3, 4, { 5, 6 }, 7 })
+IW_CASE(82, IwPacked, { .f=1, .e=2, .d=77, .c=1, .b=5, 6 })
+IW_CASE(83, IwPackedNest, { .u.y=-1, 2, 3, 4, .u.x=1 })
+IW_CASE(84, IwPackedNest, { { "q", 1 }, .u.z=9, .v=2 })
+IW_CASE(85, IwPackedWide, { .r=-1, .q=5, 6, 7, .r=1 })
+IW_CASE(86, IwPackedWide, { .q=-1, .r=0, .q=1 })
+IW_CASE(87, IwPacked3, { [0 ... 2]={ .d=9, .g=1 }, [1].c=2, [2].b=7, 1 })
+
+// Braces of an anonymous member, whose designators name the union's member for the walk around it too; ranges whose elements
+// have had other members before; and unions that a value for all of their struct replaced.
+typedef struct
+{
+    int p;
+    union
+    {
+        struct
+        {
+            int a, b;
+        };
+        struct
+        {
+            int g, h;
+        };
+    };
+    int k;
+} IwBracedLate;
+typedef struct
+{
+    union
+    {
+        struct
+        {
+            int a, b;
+        };
+        struct
+        {
+            int g, h;
+        };
+    };
+    int p, k;
+} IwBraced;
+typedef IwBraced IwBraced4[4];
+typedef struct
+{
+    struct
+    {
+        struct
+        {
+            int a;
+        } p;
+        int r;
+    };
+    int q;
+} IwNamedFirst;
+typedef struct
+{
+    union
+    {
+        long l;
+        struct
+        {
+            long x;
+            int y;
+        } j;
+    } m;
+} IwWholeMember;
+typedef union
+{
+    unsigned w[4];
+    struct
+    {
+        int e : 3;
+        unsigned f : 3;
+    };
+} IwBitsOrWords;
+typedef IwBitsOrWords IwBitsOrWords2[2];
+IW_CASE(88, IwBraced, { { .g=4, .h=5 }, .k=1, .b=2 })
+IW_CASE(89, IwBraced, { { .b=3, .g=4 }, .k=1, .b=2 })
+IW_CASE(90, IwBraced, { { 4 }, .h=2 })
+IW_CASE(91, IwBracedLate, { .h=5, .p=1, { 4 }, .b=2 })
+IW_CASE(92, IwNamedFirst, { { .p={ 1 } }, 3 })
+IW_CASE(93, IwNamedFirst, { { .r=2 }, .p.a=4, .q=5 })
+IW_CASE(94, IwNamedFirst, { { { 1 }, 2 }, 3 })
+IW_CASE(95, IwBraced4, { [0 ... 1].g=4, [1 ... 2].h=5, [1 ... 3].k=6, [0 ... 3].b=7 })
+IW_CASE(96, IwWholeMember, { .m.j.y=2, .m={ .l=-1 }, .m.j.y=1 })
+IW_CASE(97, IwBitsOrWords2, { { .w={ [3]=3 } }, [1]={ .f=5, .w[1 ... 3]=0 } })
+
 // GNU ranges (#6113): of aggregates, of members, and nested.
 IW_CASE(60, IwPairs3, { [0 ... 2]={ 1, 2 } })
 IW_CASE(61, IwPairs3, { [0 ... 2].b=5 })
@@ -462,7 +593,8 @@ static uint32_t (*const iw_cases[])(uint8_t* out) = {
     iw_case_70,
     iw_case_71,
     iw_case_72, iw_case_73, iw_case_74, iw_case_75, iw_case_76, iw_case_77, iw_case_78,
-    iw_case_79,
+    iw_case_79, iw_case_80, iw_case_81, iw_case_82, iw_case_83, iw_case_84, iw_case_85, iw_case_86, iw_case_87,
+    iw_case_88, iw_case_89, iw_case_90, iw_case_91, iw_case_92, iw_case_93, iw_case_94, iw_case_95, iw_case_96, iw_case_97,
 };
 
 uint32_t iw_count(void)
@@ -560,6 +692,103 @@ int32_t iw_mixed(int32_t n)
     int32_t (*rows)[n + 1] = v;
     return (int32_t)(self[0] + self[3]) + l[0].d * 3 + l[1].a * 5 + l[1].b * 7 + m.z + m.k + m.a * 11 + m.b * 13 +
            rows[1][2] + (int32_t)sizeof(*rows);
+}
+
+// A member given by braces starts where the union around it does, whose member must still be known; a range's elements
+// each have the member that its designator named; and addresses go away and move with the values that replace them.
+typedef struct
+{
+    union
+    {
+        struct
+        {
+            int32_t a, b;
+        };
+        struct
+        {
+            struct
+            {
+                int32_t c;
+            } q;
+            int32_t d;
+        };
+    };
+    int32_t z;
+} IwInnerUnion;
+typedef struct
+{
+    IwInnerUnion t;
+    int32_t k;
+} IwInnerUnionHolder;
+typedef struct
+{
+    int32_t* a;
+    int32_t* b;
+    int64_t c;
+} IwAddresses;
+typedef struct
+{
+    IwAddresses i, j;
+} IwAddressPair;
+static int32_t iw_x = 1;
+static int32_t iw_y = 2;
+#define IW_NESTED(v) { .d = v, .q = { v }, .a = 3 }
+#define IW_NESTED_HOLDER(v) { .t.d = v, .t.q = { v }, .t.a = 3, 4 }
+#define IW_NESTED_RANGE(v) { [0 ... 2].d = v, [1].a = 3 }
+#define IW_PAIRS { { .i = { &iw_x, &iw_y }, .j = { &iw_x }, .i = { .b = &iw_x } }, { .i = { &iw_x, &iw_y }, .i.a = &iw_y, .i.b = 0, .j.a = &iw_x, .i.a = 0 }, \
+    [0].j = { &iw_y }, [0].i.a = &iw_y }
+#define IW_PAIR_RANGES { [0 ... 3] = { .i = { &iw_x, &iw_y }, .j.b = &iw_y }, [1 ... 2].i = { &iw_y }, [1 ... 2].j.b = &iw_x, [2] = { .j.a = &iw_x } }
+#define IW_ROW { [0 ... 7] = &iw_x, [2 ... 5] = &iw_y, [3] = 0, [6 ... 7] = &iw_y, [0 ... 1] = 0 }
+static uint64_t iw_which(const int32_t* p)
+{
+    return p != NULL ? (uint64_t)*p : 0u;
+}
+
+static uint64_t iw_pairs_hash(const IwAddressPair* p, uint32_t count)
+{
+    uint64_t hash = 0u;
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        hash = hash * 81u + iw_which(p[i].i.a) * 27u + iw_which(p[i].i.b) * 9u + iw_which(p[i].j.a) * 3u + iw_which(p[i].j.b);
+    }
+    return hash;
+}
+
+static uint64_t iw_nested_hash(const IwInnerUnion* t, uint32_t count)
+{
+    uint64_t hash = 0u;
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        hash = hash * 1000u + (uint64_t)(t[i].a * 100 + t[i].b * 10 + t[i].z);
+    }
+    return hash;
+}
+
+uint32_t iw_replaced(uint64_t* out, int32_t v)
+{
+    static IwInnerUnion nested = IW_NESTED(5);
+    static IwInnerUnionHolder holder = IW_NESTED_HOLDER(5);
+    static IwInnerUnion range[3] = IW_NESTED_RANGE(5);
+    static IwAddressPair pairs[] = IW_PAIRS;
+    static IwAddressPair pair_ranges[4] = IW_PAIR_RANGES;
+    static int32_t* row[8] = IW_ROW;
+    IwInnerUnion auto_nested = IW_NESTED(v);
+    IwInnerUnionHolder auto_holder = IW_NESTED_HOLDER(v);
+    IwInnerUnion auto_range[3] = IW_NESTED_RANGE(v);
+    IwAddressPair auto_pairs[] = IW_PAIRS;
+    IwAddressPair auto_pair_ranges[4] = IW_PAIR_RANGES;
+    int32_t* auto_row[8] = IW_ROW;
+    uint64_t rows[2] = { 0u, 0u };
+    for (uint32_t i = 0u; i < 8u; i += 1u)
+    {
+        rows[0] = rows[0] * 10u + iw_which(row[i]);
+        rows[1] = rows[1] * 10u + iw_which(auto_row[i]);
+    }
+    const uint64_t values[] = { iw_nested_hash(&nested, 1u), iw_nested_hash(&auto_nested, 1u), iw_nested_hash(&holder.t, 1u),
+        iw_nested_hash(&auto_holder.t, 1u), iw_nested_hash(range, 3u), iw_nested_hash(auto_range, 3u), iw_pairs_hash(pairs, 2u),
+        iw_pairs_hash(auto_pairs, 2u), iw_pairs_hash(pair_ranges, 4u), iw_pairs_hash(auto_pair_ranges, 4u), rows[0], rows[1] };
+    memcpy(out, values, sizeof(values));
+    return sizeof(values) / sizeof(values[0]);
 }
 
 uint64_t iw_shadowed = 1;

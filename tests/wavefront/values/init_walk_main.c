@@ -11,6 +11,7 @@ uint32_t iw_sizes(uint64_t* out);
 uint32_t iw_histories(uint64_t* out);
 uint32_t iw_inner(uint64_t* out, int32_t v);
 int32_t iw_mixed(int32_t n);
+uint32_t iw_replaced(uint64_t* out, int32_t v);
 
 int main(void)
 {
@@ -44,6 +45,11 @@ int main(void)
     for (int32_t n = 2; n < 7; n += 1)
     {
         printf("mixed %d: %d\n", n, iw_mixed(n));
+    }
+    const uint32_t replaced = iw_replaced(sizes, 5);
+    for (uint32_t i = 0u; i < replaced; i += 1u)
+    {
+        printf("replaced %u: %llu\n", i, (unsigned long long)sizes[i]);
     }
     return 0;
 }

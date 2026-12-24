@@ -1,0 +1,11 @@
+// std: gnu++20
+// C++20: concepts, constraints, abbreviated templates and modules' neighbours, for the index of declarations.
+template <class T> concept C1 = sizeof(T) < 8; template <class T> concept C2 = C1<T> && requires(T a, T b) { a + b; { a < b } -> C1; typename T::x; requires C1<T>; } || false; template <class T, class U> concept C3 = C1<T>;
+template <C1 T> struct A { }; template <C3<int> T, C1... R> void f1(T, R...); template <class T> requires C1<T> struct B { void f() requires C1<T>; }; template <class T> requires C1<T> void B<T>::f() requires C1<T> { }
+template <class T> requires (sizeof(T) < 3) && C1<T> int f2(T); template <class T> requires requires(T a) { a++; } int f3(T); template <class T> requires C1<T> || (C2<T>) || C3<T, int> auto f4(T) -> A<T>; template <class T> int f5(T) requires C1<T>; template <class T> auto f6(T t) -> int requires (sizeof(T) > 1) { return 1; }
+void g1(auto); void g2(C1 auto a, int = 3) { } auto g3(const auto &a, auto &&...r) { return 1; } C1 auto g4() { return 1; } C1 auto v1 = 1; void g5(int (*)(int)); constexpr C3<int> auto v2 = 2, v3 = 3; void g7(int a = [](auto x) { return x; }(1));
+struct S { int m; int operator<=>(const S &) const; bool operator==(const S &) const; bool operator()(int); int operator[](int); }; bool S::operator==(const S &) const = default; bool S::operator()(int) { return true; } int S::operator[](int) { return 1; } auto operator<=>(int, S); int operator<=>(S, long);
+consteval int h1() { return 1; } constinit int h2 = 2; constinit thread_local int h3; explicit(sizeof(int) == 4) A(int) -> A<int>; template <class T> explicit(sizeof(T) < 3) A(T, T) -> A<T>;
+enum class E { e1, e2 }; using enum E; template <auto N> struct Z { }; Z<3 < 4> z1; Z<[] { return 1; }()> z2; template <class T> struct Y { template <class U> requires C1<U> void f(U); }; template <class T> template <class U> requires C1<U> void Y<T>::f(U) { }
+auto l1 = []<class T>(T a) { return a; }; auto l3 = []<int N, class T = A<int>>() requires C1<T> { }; int l4[] = { 1 }, l5 = l4[0] < 2; inline namespace w { namespace x::inline y { int in; } } char8_t c8; const char8_t *s8 = u8"x";
+template <class T> requires C1<T> using Alias = A<T>; template <class T> requires C1<T> constexpr int var = 1; template <class T> requires C1<T> constexpr int var<A<T>> = 2;

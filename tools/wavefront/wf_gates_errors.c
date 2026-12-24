@@ -563,6 +563,13 @@ static void wf_er_errors(WfFx* fx)
         const WfFxUnit* const unit = &wf_fx_diagnostics[i];
         wf_er_add(fx, (WfErUnit){ "required", unit->name, unit->message != NULL ? unit->message : "ok", "", NULL, unit->text, false });
     }
+    // Named __int128 bit-fields, which clang has, and their valid neighbours (#6221).
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_vl_i128_bit_field); i += 1u)
+    {
+        const WfVlRow* const row = &wf_vl_i128_bit_field[i];
+        const char* const expected = row->compiles ? "ok" : "a named bit-field of type __int128 is not supported";
+        wf_er_add(fx, (WfErUnit){ "bf_int128", wf_er_format("%u", i + 1u), expected, "", row->compiles ? NULL : "=", row->text, false });
+    }
     wf_er_add_refused(fx, "attributes", wf_fx_attribute_refused, BUSTER_WF_FX_COUNT(wf_fx_attribute_refused), &taken);
     wf_er_add_refused(fx, "pragma", wf_fx_pragma_refused, BUSTER_WF_FX_COUNT(wf_fx_pragma_refused), &taken);
     if (taken != BUSTER_WF_FX_COUNT(wf_er_optimizer_takes))

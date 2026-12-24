@@ -3874,18 +3874,18 @@ static uint32_t wf_sink_init_skip(const uint8_t* kinds, uint32_t p, uint32_t lim
     return p;
 }
 
-// Where LV fills its aggregate next, in bytes.
+// Where LV fills its aggregate next, in bytes; behind the bits before it when that is inside a byte.
 static uint32_t wf_sink_init_pos(const WfEngine* eng, const WfB1InitLevel* lv)
 {
     return lv->is_array      ? lv->next * lv->stride
-           : lv->next != 0u ? eng->struct_fields[lv->next].byte_off
+           : lv->next != 0u ? (uint32_t)((wf_field_start_bit(&eng->struct_fields[lv->next]) + 7u) / 8u)
            : lv->sid != 0u  ? eng->structs[lv->sid].size
                             : 0u;
 }
 
 // Whether naming field FI of the struct that LV fills takes a union's value from another member, all of which has to go
-// (wf_init_union_switch_cold). This path doesn't zero it, so -O0's does. The notes of a
-// brace list inside this one are gone, so after one that had some, a union without a note may have any member.
+// (wf_init_union_switch_cold). This path doesn't zero it, so -O0's does. A union without a note may have any member when
+// it is inside an aggregate that got its value whole (wf_sink_init_whole), or when an anonymous member had braces.
 BUSTER_WF_OPT_B1_COLD_OZ
 static bool wf_sink_init_union_switch(WfEngine* eng, const WfB1InitLevel* lv, uint32_t fi)
 {
@@ -3897,9 +3897,30 @@ static bool wf_sink_init_union_switch(WfEngine* eng, const WfB1InitLevel* lv, ui
     };
     uint32_t off = 0u;
     uint32_t size = 0u;
-    const bool change = lv->seen_hi != 0u && wf_init_union_switch_cold(eng, &fr, fi, eng->init_note_inner ? 0u : 1u, &off, &size);
+    const bool inside = lv->off < eng->init_whole_hi && lv->off + eng->structs[lv->sid].size > eng->init_whole_lo && lv->off >= eng->init_whole_lo;
+    const bool change = lv->seen_hi != 0u && wf_init_union_switch_cold(eng, &fr, fi, eng->init_note_inner || inside ? 0u : 1u, &off, &size);
     wf_init_note(eng, (int32_t)lv->off, lv->sid, fi);
     return change;
+}
+
+// The aggregate of size bytes at off, in lv[top], got its value whole, by braces or from an expression: what was noted
+// about the structs in it says nothing any more, and which members their unions have isn't known. The levels' own structs
+// are around it, and one may start where it does.
+BUSTER_WF_OPT_B1_COLD_OZ
+static void wf_sink_init_whole(WfEngine* eng, const WfB1InitLevel* lv, uint32_t top, uint32_t off, uint32_t size)
+{
+    for (uint32_t i = eng->init_note_from; eng->init_notes != NULL && i < eng->init_note_count; i += 1u)
+    {
+        WfInitNote* const note = &eng->init_notes->at[i];
+        bool inside = (uint32_t)note->base - off < size;
+        for (uint32_t k = 0u; k <= top && inside; k += 1u)
+        {
+            inside = (int32_t)lv[k].off != note->base || lv[k].sid != note->sid;
+        }
+        note->fi = inside ? 0u : note->fi;
+    }
+    eng->init_whole_lo = eng->init_whole_hi == 0u || off < eng->init_whole_lo ? off : eng->init_whole_lo;
+    eng->init_whole_hi = off + size > eng->init_whole_hi ? off + size : eng->init_whole_hi;
 }
 
 // The designators at *P_IO, into the levels from LV[0] on; returns the last one's level. *RANGE is how many elements the
@@ -3951,7 +3972,7 @@ static uint32_t wf_sink_init_designators(WfB1FnCtx* fc, WfB1InitLevel* lv, uint3
                 wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a designator that changes a union's member");
             }
             lv[top].next = fi;
-            lv[top].run_lo = wf_sink_init_pos(eng, &lv[top]);
+            lv[top].run_lo = fi != 0u ? eng->struct_fields[fi].byte_off : 0u;
             const uint32_t end = lv[top].run_lo + (fi != 0u ? wf_type_byte_size(eng, eng->struct_fields[fi].field_type) : 0u);
             stale = lv[top].run_lo < lv[top].seen_hi && end > lv[top].seen_lo;
             p += 2u;
@@ -4095,6 +4116,9 @@ static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, u
         eng->init_note_from = note_count;
         const bool note_inner = eng->init_note_inner;
         eng->init_note_inner = false;
+        const uint32_t whole_lo = eng->init_whole_lo;
+        const uint32_t whole_hi = eng->init_whole_hi;
+        eng->init_whole_hi = 0u;
         lv[0] = wf_sink_init_level(fc, base_wty, base_oty, 0u);
         p += 1u;
         while (p + 1u < end && wf_b1_ok(fc))
@@ -4143,6 +4167,11 @@ static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, u
                         wf_sink_zero_mem(fc, ptr, size, 1u);
                     }
                     p = wf_sink_lower_brace_init(sink, ptr, wty, oty, p, limit, depth + 1u);
+                    if (wf_sink_ty_is_aggregate(wty))
+                    {
+                        wf_sink_init_whole(eng, lv, top, off, size * range);
+                        eng->init_note_inner = eng->init_note_inner || member != 0u;
+                    }
                     for (uint32_t k = 1u; k < range && wf_b1_ok(fc); k += 1u)
                     {
                         const uint32_t to = wf_b1_emit_ptradd_const(fc, base_ptr, (int64_t)off + (int64_t)k * stride);
@@ -4207,6 +4236,10 @@ static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, u
                             {
                                 wf_sink_init_store(fc, wf_b1_emit_ptradd_const(fc, base_ptr, (int64_t)off + (int64_t)k * stride), wty, oty, v);
                             }
+                            if (same)
+                            {
+                                wf_sink_init_whole(eng, lv, top, off, wf_type_byte_size(eng, wty) * range);
+                            }
                             stored = true;
                         }
                     }
@@ -4219,7 +4252,9 @@ static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, u
             }
             p = p < end && kinds[p] == WF_TOK_COMMA ? p + 1u : p;
         }
-        eng->init_note_inner = note_inner || eng->init_note_inner || eng->init_note_count != note_count;
+        eng->init_note_inner = note_inner;
+        eng->init_whole_lo = whole_lo;
+        eng->init_whole_hi = whole_hi;
         eng->init_note_from = note_from;
         wf_init_note_rewind(eng, note_count);
     }

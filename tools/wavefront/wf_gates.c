@@ -56,6 +56,10 @@ struct WfGateCfg
     char wf_opt_enc_test_san_bin[PATH_MAX];
     char wf_objcheck_bin[PATH_MAX];
     char wf_san_bin[PATH_MAX];
+    // The C++ driver, for the cxx gate (#6135): with its own flags, and with ASan+UBSan; and its checker.
+    char wf_cxx_bin[PATH_MAX];
+    char wf_cxx_san_bin[PATH_MAX];
+    char wf_cxx_check_bin[PATH_MAX];
     // The MemorySanitizer and ThreadSanitizer drivers of the msan and tsan gates (#5467), which only --only builds.
     char wf_msan_bin[PATH_MAX];
     char wf_tsan_bin[PATH_MAX];
@@ -69,11 +73,13 @@ struct WfGateCfg
     char host_flag_text[1024];
     char* host_flags[32];
     uint32_t host_flag_count;
-    // buster-wf's and buster-wf-cc's own flags, from the tree's drivers.flags (#5964).
+    // buster-wf's, buster-wf-cc's and buster-wf-cxx's own flags, from the tree's drivers.flags (#5964).
     char wf_flag_text[8192];
     char cc_flag_text[8192];
+    char cxx_flag_text[8192];
     WfDriverFlags wf_flags;
     WfDriverFlags cc_flags;
+    WfDriverFlags cxx_flags;
     // The RAD Debugger's tree, the directory holding src/ (rad_root's raddebugger/ on the 9700X, rad_root itself for
     // tools/ci/fetch-pinned.c's checkout), and its include options: the 9700X's frozen headers under rad_root/headers, or
     // with --rad-system-headers (taken when rad_root/headers/gui is absent) this host's, as on a hosted Ubuntu runner.
@@ -728,7 +734,7 @@ static bool wf_list_holds(const char* list, const char* name)
 }
 
 // Whether the gate runs: --only absent, `all`, or a list that holds it, and --except's list doesn't. The msan and tsan
-// gates (#5467), the csmith gate (#5524) and the gen gate (#5638) run only where the list names them: `all` is the twelve gates every
+// gates (#5467), the csmith gate (#5524) and the gen gate (#5638) run only where the list names them: `all` is the thirteen gates every
 // pull request runs, msan and tsan are the merge queue's items, csmith, which needs Csmith, runs beside tsan, and gen needs gcc.
 static bool wf_gate_selected(const WfGateCfg* cfg, const char* name)
 {
@@ -1080,8 +1086,9 @@ static bool wf_host_start_emulated(const WfGateCfg* cfg, const char* name, const
 // Gate 1: Build Release buster-wf, static buster-wf-cc (no -lm), ASan+UBSan
 // ---------------------------------------------------------------------------
 // The build gate's compiles: buster-wf, buster-wf-cc's object, the ASan+UBSan driver, buster-ld, the MSan and
-// TSan drivers of the msan and tsan gates (#5467), and the optimizing driver & unit test targets (#5522 Opt-1.1).
-#define BUSTER_WF_BUILD_COUNT 20u
+// TSan drivers of the msan and tsan gates (#5467), the optimizing driver & unit test targets (#5522 Opt-1.1), and the
+// C++ driver's three programs (#6135).
+#define BUSTER_WF_BUILD_COUNT 23u
 static const char* const wf_build_names[BUSTER_WF_BUILD_COUNT] = {
     "buster-wf",
     "static buster-wf-cc (no -lm)",
@@ -1103,6 +1110,9 @@ static const char* const wf_build_names[BUSTER_WF_BUILD_COUNT] = {
     "wf_opt_corpus_test",
     "ASan+UBSan wf_opt_corpus_test_san",
     "wf_objcheck",
+    "static buster-wf-cxx (no -lm)",
+    "ASan+UBSan buster-wf-cxx-san",
+    "wf_cxx_check",
 };
 static const char* const wf_build_logs[BUSTER_WF_BUILD_COUNT] = {
     "build_wf.log",
@@ -1125,6 +1135,9 @@ static const char* const wf_build_logs[BUSTER_WF_BUILD_COUNT] = {
     "build_opt_corpus_test.log",
     "build_opt_corpus_test_san.log",
     "build_objcheck.log",
+    "build_cxx.log",
+    "build_cxx_san.log",
+    "build_cxx_check.log",
 };
 // The gates that use each build. A run compiles only what its selected gates use, and everything but the MSan and TSan
 // drivers when the build gate is selected alone (#5966).
@@ -1150,9 +1163,12 @@ static const char* const wf_build_users[BUSTER_WF_BUILD_COUNT] = {
     "opt,sqlite",
     "san",
     "objcheck,csmith",
+    "cxx",
+    "cxx",
+    "cxx",
 };
 static const char* const wf_gate_names[] = {
-    "all", "build", "self", "tile", "ctest", "sqlite", "lua", "musl", "rad", "skip", "objcheck", "opt", "san", "msan", "tsan", "csmith", "gen",
+    "all", "build", "self", "tile", "ctest", "sqlite", "lua", "musl", "rad", "skip", "objcheck", "opt", "san", "cxx", "msan", "tsan", "csmith", "gen",
 };
 #define BUSTER_WF_GATE_NAMES (sizeof(wf_gate_names) / sizeof(wf_gate_names[0]))
 
@@ -1197,15 +1213,18 @@ static const char* wf_build_output(const WfGateCfg* cfg, uint32_t i)
         cfg->wf_opt_corpus_test_bin,
         cfg->wf_opt_corpus_test_san_bin,
         cfg->wf_objcheck_bin,
+        cfg->wf_cxx_bin,
+        cfg->wf_cxx_san_bin,
+        cfg->wf_cxx_check_bin,
     };
     return outputs[i];
 }
 
-// The compiles the build gate leaves running for the gates that use them (#5466): every one but the three programs it
-// links itself (buster-wf, buster-wf-cc and buster-wf-opt). Each overlaps the gates before its first use, which waits
+// The compiles the build gate leaves running for the gates that use them (#5466): every one but the four programs it
+// links itself (buster-wf, buster-wf-cc, buster-wf-opt and buster-wf-cxx). Each overlaps the gates before its first use, which waits
 // for it; the build gate waits itself when it runs alone, and main waits for one that no gate waited for, or stops it
 // after a failure.
-static pid_t wf_build_pending[BUSTER_WF_BUILD_COUNT] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+static pid_t wf_build_pending[BUSTER_WF_BUILD_COUNT] = { [0 ... BUSTER_WF_BUILD_COUNT - 1u] = -1 };
 
 // Each compile's start (wf_now_sec's), CPU seconds, and the seconds that GATE stood still for it,
 // for the table at a run's end (#5966). GATE is NULL until a gate waited for it.
@@ -1456,6 +1475,46 @@ static bool wf_b2_checker_alone(const WfGateCfg* cfg)
            wf_b2_includes(cfg, "c_wavefront_opt_b2_soa.c", NULL, 0u, never);
 }
 
+// Links a static driver's object OBJ with LINK's arguments and checks it on both sides of the link. The driver compiles
+// before glibc has initialised (wf_cc_start.c), so its object may ask glibc only for the functions c_wavefront_sys.h
+// gates, which tools/wavefront/wf_cc_glibc.allow lists (the analyze job reads it too, #5465): a call added without a
+// gate fails here, not in someone's compile. FILE names the reports in the temporary directory.
+static bool wf_static_driver(const WfGateCfg* cfg, const char* name, const char* file, char* obj, char* const* link, const char* bin, const char* log)
+{
+    char undefined[PATH_MAX + 32];
+    char start[PATH_MAX + 32];
+    char isa[PATH_MAX + 32];
+    snprintf(undefined, sizeof(undefined), "%s/%s.undef", cfg->tmp_dir, file);
+    snprintf(start, sizeof(start), "%s/%s.start", cfg->tmp_dir, file);
+    snprintf(isa, sizeof(isa), "%s/%s.isa", cfg->tmp_dir, file);
+    char* argv_undefined[] = {
+        "/bin/sh", "-c",
+        "nm -u \"$1\" | awk 'NR == FNR { if ($0 != \"\" && $0 !~ /^#/) allowed[$0] = 1; next } !($2 in allowed) { print $2 }' "
+        "tools/wavefront/wf_cc_glibc.allow - > \"$2\"; test ! -s \"$2\"",
+        "sh", obj, undefined, NULL,
+    };
+    bool result = false;
+    if (wf_run_proc(argv_undefined, cfg->repo, NULL, log, log, NULL, 0u, 60u) != 0)
+    {
+        fprintf(stderr, "[build] FAIL: %s asks glibc for functions that c_wavefront_sys.h does not gate:\n", name);
+        wf_print_file_tail(undefined, 4096u);
+    }
+    else if (!wf_host_start_baseline(cfg, name, obj, start, log))
+    {
+        // It has said why.
+    }
+    else if (wf_run_proc(link, cfg->repo, NULL, log, log, NULL, 0u, 180u) != 0)
+    {
+        fprintf(stderr, "[build] FAIL: static %s (no -lm) link failed:\n", name);
+        wf_print_file_tail(log, 4096u);
+    }
+    else
+    {
+        result = wf_host_isa_linked(cfg, name, bin, isa, log) && wf_host_start_emulated(cfg, name, bin, start, log);
+    }
+    return result;
+}
+
 static bool wf_gate_build(const WfGateCfg* cfg)
 {
     bool result = true;
@@ -1473,13 +1532,7 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     char objcheck_c[PATH_MAX];
     char ld_c[PATH_MAX + 64];
     char cc_obj[PATH_MAX];
-    char cc_undef[PATH_MAX];
-    char cc_start[PATH_MAX];
     char opt_cc_obj[PATH_MAX];
-    char opt_cc_undef[PATH_MAX];
-    char opt_cc_start[PATH_MAX];
-    char cc_isa[PATH_MAX];
-    char opt_cc_isa[PATH_MAX];
     snprintf(src_inc, sizeof(src_inc), "-I%s/src", cfg->repo);
     snprintf(wf_inc, sizeof(wf_inc), "-I%s/tools/wavefront", cfg->repo);
     snprintf(drv_c, sizeof(drv_c), "%s/tools/wavefront/wf_driver.c", cfg->repo);
@@ -1494,13 +1547,7 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     snprintf(objcheck_c, sizeof(objcheck_c), "%s/tools/wavefront/wf_objcheck.c", cfg->repo);
     snprintf(ld_c, sizeof(ld_c), "%s/src/buster/compiler/buster_ld.c", cfg->repo);
     snprintf(cc_obj, sizeof(cc_obj), "%s/wf_cc.o", cfg->tmp_dir);
-    snprintf(cc_undef, sizeof(cc_undef), "%s/wf_cc.undef", cfg->tmp_dir);
-    snprintf(cc_start, sizeof(cc_start), "%s/wf_cc.start", cfg->tmp_dir);
-    snprintf(opt_cc_start, sizeof(opt_cc_start), "%s/wf_opt_cc.start", cfg->tmp_dir);
-    snprintf(cc_isa, sizeof(cc_isa), "%s/wf_cc.isa", cfg->tmp_dir);
-    snprintf(opt_cc_isa, sizeof(opt_cc_isa), "%s/wf_opt_cc.isa", cfg->tmp_dir);
     snprintf(opt_cc_obj, sizeof(opt_cc_obj), "%s/wf_opt_cc.o", cfg->tmp_dir);
-    snprintf(opt_cc_undef, sizeof(opt_cc_undef), "%s/wf_opt_cc.undef", cfg->tmp_dir);
 
     // The compiles are independent, so they run at once (#5466): buster-wf, buster-wf-cc's object (drivers.flags' two
     // lists as compile and link, so that the object can be looked at in between), the ASan+UBSan driver, whose
@@ -1828,6 +1875,45 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     av[19][k - 3u] = objcheck_c;
     av[19][k - 1u] = (char*)cfg->wf_objcheck_bin;
 
+    // The C++ driver's object, as buster-wf-cc's; the same driver as the ASan+UBSan one above; and its checker (#6135).
+    char cxx_c[PATH_MAX];
+    char cxx_check_c[PATH_MAX];
+    char cxx_obj[PATH_MAX];
+    snprintf(cxx_c, sizeof(cxx_c), "%.3000s/tools/wavefront/wf_cxx.c", cfg->repo);
+    snprintf(cxx_check_c, sizeof(cxx_check_c), "%.3000s/tools/wavefront/wf_cxx_check.c", cfg->repo);
+    snprintf(cxx_obj, sizeof(cxx_obj), "%.3000s/wf_cxx.o", cfg->tmp_dir);
+    k = 0u;
+    av[20][k++] = (char*)cfg->clang_bin;
+    k = wf_host_args(cfg, av[20], k);
+    k = wf_flag_args(&cfg->cxx_flags.compile, av[20], k);
+    av[20][k++] = src_inc;
+    av[20][k++] = "-c";
+    av[20][k++] = cxx_c;
+    av[20][k++] = "-o";
+    av[20][k++] = cxx_obj;
+    av[20][k] = NULL;
+    k = 0u;
+    while (av[2][k] != NULL)
+    {
+        av[21][k] = av[2][k];
+        k += 1u;
+    }
+    av[21][k] = NULL;
+    av[21][k - 4u] = cxx_c;
+    av[21][k - 2u] = (char*)cfg->wf_cxx_san_bin;
+    k = 0u;
+    av[22][k++] = (char*)cfg->clang_bin;
+    av[22][k++] = "-std=gnu17";
+    av[22][k++] = "-O2";
+    av[22][k++] = "-Wall";
+    av[22][k++] = "-Wextra";
+    av[22][k++] = "-Werror";
+    av[22][k++] = src_inc;
+    av[22][k++] = cxx_check_c;
+    av[22][k++] = "-o";
+    av[22][k++] = (char*)cfg->wf_cxx_check_bin;
+    av[22][k] = NULL;
+
     // What the selected gates use (#5966): w2's opt and san gates need none of the programs, and w1's others none of the
     // suites but wf_opt_corpus_test.
     bool alone = false;
@@ -1862,7 +1948,7 @@ static bool wf_gate_build(const WfGateCfg* cfg)
         {
             // Not built.
         }
-        else if (i > 1u && i != 6u)
+        else if (i > 1u && i != 6u && i != 20u)
         {
             // The gate that uses it waits for it.
             wf_build_pending[i] = pid[i];
@@ -1882,83 +1968,17 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     {
         result = false;
     }
-    if (result && want[1])
-    {
-        // buster-wf-cc compiles before glibc has initialised (wf_cc_start.c), so its object may ask glibc only for
-        // the functions c_wavefront_sys.h gates, which tools/wavefront/wf_cc_glibc.allow lists (the analyze job reads
-        // it too, #5465). A call added without a gate fails here, not in someone's compile.
-        char* argv_undef[] = {
-            "/bin/sh", "-c",
-            "nm -u \"$1\" | awk 'NR == FNR { if ($0 != \"\" && $0 !~ /^#/) allowed[$0] = 1; next } !($2 in allowed) { print $2 }' "
-            "tools/wavefront/wf_cc_glibc.allow - > \"$2\"; test ! -s \"$2\"",
-            "sh", cc_obj, cc_undef, NULL,
-        };
-        char* argv_link[8u + BUSTER_WF_DRIVER_FLAGS_MAX] = { (char*)cfg->clang_bin, cc_obj, "-o", (char*)cfg->wf_cc_bin };
-        k = wf_flag_args(&cfg->cc_flags.link, argv_link, 4u);
-        argv_link[k] = NULL;
-        if (wf_run_proc(argv_undef, cfg->repo, NULL, log[1], log[1], NULL, 0u, 60u) != 0)
-        {
-            fprintf(stderr, "[build] FAIL: buster-wf-cc asks glibc for functions that c_wavefront_sys.h does not gate:\n");
-            wf_print_file_tail(cc_undef, 4096u);
-            result = false;
-        }
-        else if (!wf_host_start_baseline(cfg, "buster-wf-cc", cc_obj, cc_start, log[1]))
-        {
-            result = false;
-        }
-        else if (wf_run_proc(argv_link, cfg->repo, NULL, log[1], log[1], NULL, 0u, 180u) != 0)
-        {
-            fprintf(stderr, "[build] FAIL: static buster-wf-cc (no -lm) link failed:\n");
-            wf_print_file_tail(log[1], 4096u);
-            result = false;
-        }
-        else if (!wf_host_isa_linked(cfg, "buster-wf-cc", cfg->wf_cc_bin, cc_isa, log[1]))
-        {
-            result = false;
-        }
-        else if (!wf_host_start_emulated(cfg, "buster-wf-cc", cfg->wf_cc_bin, cc_start, log[1]))
-        {
-            result = false;
-        }
-    }
-    if (result && want[6])
-    {
-        // buster-wf-opt (#5522 Opt-1.1) starts at wf_cc_start too and enforces the exact same glibc allowlist.
-        char* argv_opt_undef[] = {
-            "/bin/sh", "-c",
-            "nm -u \"$1\" | awk 'NR == FNR { if ($0 != \"\" && $0 !~ /^#/) allowed[$0] = 1; next } !($2 in allowed) { print $2 }' "
-            "tools/wavefront/wf_cc_glibc.allow - > \"$2\"; test ! -s \"$2\"",
-            "sh", opt_cc_obj, opt_cc_undef, NULL,
-        };
-        char* argv_opt_link[] = {
-            (char*)cfg->clang_bin, "-static", "-Wl,--wrap=__register_frame_info", "-Wl,--wrap=__deregister_frame_info",
-            "-Wl,-e,wf_cc_start", opt_cc_obj, "-o", (char*)cfg->wf_opt_cc_bin, NULL,
-        };
-        if (wf_run_proc(argv_opt_undef, cfg->repo, NULL, log[6], log[6], NULL, 0u, 60u) != 0)
-        {
-            fprintf(stderr, "[build] FAIL: buster-wf-opt asks glibc for functions that c_wavefront_sys.h does not gate:\n");
-            wf_print_file_tail(opt_cc_undef, 4096u);
-            result = false;
-        }
-        else if (!wf_host_start_baseline(cfg, "buster-wf-opt", opt_cc_obj, opt_cc_start, log[6]))
-        {
-            result = false;
-        }
-        else if (wf_run_proc(argv_opt_link, cfg->repo, NULL, log[6], log[6], NULL, 0u, 180u) != 0)
-        {
-            fprintf(stderr, "[build] FAIL: static buster-wf-opt (no -lm) link failed:\n");
-            wf_print_file_tail(log[6], 4096u);
-            result = false;
-        }
-        else if (!wf_host_isa_linked(cfg, "buster-wf-opt", cfg->wf_opt_cc_bin, opt_cc_isa, log[6]))
-        {
-            result = false;
-        }
-        else if (!wf_host_start_emulated(cfg, "buster-wf-opt", cfg->wf_opt_cc_bin, opt_cc_start, log[6]))
-        {
-            result = false;
-        }
-    }
+    char* cc_link[8u + BUSTER_WF_DRIVER_FLAGS_MAX] = { (char*)cfg->clang_bin, cc_obj, "-o", (char*)cfg->wf_cc_bin };
+    cc_link[wf_flag_args(&cfg->cc_flags.link, cc_link, 4u)] = NULL;
+    char* opt_link[] = {
+        (char*)cfg->clang_bin, "-static", "-Wl,--wrap=__register_frame_info", "-Wl,--wrap=__deregister_frame_info",
+        "-Wl,-e,wf_cc_start", opt_cc_obj, "-o", (char*)cfg->wf_opt_cc_bin, NULL,
+    };
+    char* cxx_link[8u + BUSTER_WF_DRIVER_FLAGS_MAX] = { (char*)cfg->clang_bin, cxx_obj, "-o", (char*)cfg->wf_cxx_bin };
+    cxx_link[wf_flag_args(&cfg->cxx_flags.link, cxx_link, 4u)] = NULL;
+    result = result && (!want[1] || wf_static_driver(cfg, "buster-wf-cc", "wf_cc", cc_obj, cc_link, cfg->wf_cc_bin, log[1]));
+    result = result && (!want[6] || wf_static_driver(cfg, "buster-wf-opt", "wf_opt_cc", opt_cc_obj, opt_link, cfg->wf_opt_cc_bin, log[6])); // #5522 Opt-1.1
+    result = result && (!want[20] || wf_static_driver(cfg, "buster-wf-cxx", "wf_cxx", cxx_obj, cxx_link, cfg->wf_cxx_bin, log[20]));
     return result;
 }
 
@@ -5292,6 +5312,7 @@ static bool wf_gate_opt_corpora(const WfGateCfg* cfg)
 }
 
 #include "wf_gates_objcheck.c"
+#include "wf_gates_cxx.c"
 
 // ---------------------------------------------------------------------------
 // Gate 11: the optimizing compiler's wf_opt_* suites (#5966), which need none of the programs the gates before it run
@@ -5819,7 +5840,9 @@ static bool wf_driver_flags(WfGateCfg* cfg)
     const bool result = wf_driver_flags_read(path, cfg->wf_flag_text, sizeof(cfg->wf_flag_text)) &&
                         wf_driver_flags_parse(cfg->wf_flag_text, "buster-wf", &cfg->wf_flags) &&
                         wf_driver_flags_read(path, cfg->cc_flag_text, sizeof(cfg->cc_flag_text)) &&
-                        wf_driver_flags_parse(cfg->cc_flag_text, "buster-wf-cc", &cfg->cc_flags);
+                        wf_driver_flags_parse(cfg->cc_flag_text, "buster-wf-cc", &cfg->cc_flags) &&
+                        wf_driver_flags_read(path, cfg->cxx_flag_text, sizeof(cfg->cxx_flag_text)) &&
+                        wf_driver_flags_parse(cfg->cxx_flag_text, "buster-wf-cxx", &cfg->cxx_flags);
     if (!result)
     {
         fprintf(stderr, "fatal: %s isn't the drivers' flag lists\n", path);
@@ -6108,6 +6131,9 @@ static int wf_gates_main(int argc, char** argv)
         snprintf(cfg.wf_opt_enc_test_san_bin, sizeof(cfg.wf_opt_enc_test_san_bin), "%s/wf_opt_enc_test_san", cfg.tmp_dir);
         snprintf(cfg.wf_objcheck_bin, sizeof(cfg.wf_objcheck_bin), "%s/wf_objcheck", cfg.tmp_dir);
         snprintf(cfg.wf_san_bin, sizeof(cfg.wf_san_bin), "%s/buster-wf-san", cfg.tmp_dir);
+        snprintf(cfg.wf_cxx_bin, sizeof(cfg.wf_cxx_bin), "%s/buster-wf-cxx", cfg.tmp_dir);
+        snprintf(cfg.wf_cxx_san_bin, sizeof(cfg.wf_cxx_san_bin), "%s/buster-wf-cxx-san", cfg.tmp_dir);
+        snprintf(cfg.wf_cxx_check_bin, sizeof(cfg.wf_cxx_check_bin), "%s/wf_cxx_check", cfg.tmp_dir);
         snprintf(cfg.wf_msan_bin, sizeof(cfg.wf_msan_bin), "%s/buster-wf-msan", cfg.tmp_dir);
         snprintf(cfg.wf_tsan_bin, sizeof(cfg.wf_tsan_bin), "%s/buster-wf-tsan", cfg.tmp_dir);
 
@@ -6130,6 +6156,7 @@ static int wf_gates_main(int argc, char** argv)
             { "objcheck", wf_gate_objcheck },
             { "opt", wf_gate_opt },
             { "san", wf_gate_san },
+            { "cxx", wf_gate_cxx },
             { "msan", wf_gate_msan },
             { "tsan", wf_gate_tsan },
             { "csmith", wf_gate_csmith },
