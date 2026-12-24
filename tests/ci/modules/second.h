@@ -1,0 +1,32 @@
+// The module `second`, with one name of each kind. `first` comes before it and may use one function alone, though it sees all.
+#pragma once
+#include "state.h"
+
+#define SECOND_MACRO 3
+#define SECOND_VALUE 4
+#define SECOND_INNER SECOND_MACRO
+#define SECOND_OUTER SECOND_INNER
+#define SECOND_ROW(value) -(value)
+
+typedef enum SecondKind
+{
+    SECOND_ONE,
+    SECOND_TWO,
+} SecondKind;
+
+typedef struct Second Second;
+struct Second
+{
+    int count;
+    int capacity;
+};
+
+static const int second_table[2] = { SECOND_ONE, SECOND_TWO };
+
+static inline int second_inline(void)
+{
+    return SECOND_VALUE;
+}
+
+static int second_function(void);
+static int second_other(void);

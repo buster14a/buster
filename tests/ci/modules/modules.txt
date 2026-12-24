@@ -1,0 +1,26 @@
+# A small program for `modules --self-test` (tools/ci/modules.c), whose cases change these files in memory, one at a time.
+program one main.c -std=c17
+program two main.c -std=c17 -DEXTRA=1
+
+switch MAIN_SWITCH
+
+area low
+module base   base.h
+module state  state.h
+module first  first.c
+module second second.h second.c
+
+area part apart low
+module hooks  hooks.h
+
+area high apart part
+module third  third.c
+module entry  main.c
+
+outside stand_in.h
+
+moves base    second.c moved_*
+owner second  State.late
+
+circle first second function second_function one two
+hook   hooks base   type     Base            one two

@@ -14,8 +14,8 @@
 // - A step has a name of its own in its job, and a form that this tool can read; it refuses any other.
 // - What stands there runs. A workflow that is only called has a caller. A file of tests/ci is reached from a workflow or a row:
 //   a command there, or in a program that is reached itself, compiles, runs or reads it (reach_literal has the functions that
-//   count), or a line of the inventory says which program does. A row runs each test command of build/compiler. A comment, a
-//   message and a name that only contains the other one are no evidence.
+//   count), or a line of the inventory says which program does, or which tool that is run by hand. A row runs each test command
+//   of build/compiler. A comment, a message and a name that only contains the other one are no evidence.
 //
 // It reads texts and traces nothing: a step whose condition never holds, or a call that is never made, looks like any other.
 //
@@ -916,7 +916,9 @@ static bool way_find(Facts* facts, const Way* way)
     {
         char path[PATH_MAX];
         snprintf(path, sizeof(path), "%s/%.*s", facts->root, (int)before.length, before.bytes);
-        Option option = { .name = name };
+        // Behind the option may stand what the tool then reads: check_runs looks at that.
+        const char* const words = memchr(name.bytes, ' ', name.length);
+        Option option = { .name = { .bytes = name.bytes, .length = words != NULL ? (size_t)(words - name.bytes) : name.length } };
         if (name.length != 0 && access(path, R_OK) == 0)
         {
             snprintf(path, sizeof(path), "%.*s", (int)before.length, before.bytes);
@@ -1097,6 +1099,22 @@ static void check_runs(Facts* facts, const Inventory* inventory, Problems* probl
     {
         reach_commands(&reach, facts->items[i].commands);
     }
+    // A tool that is run by hand, by its option, reads what stands behind that.
+    for (size_t i = 0; i < inventory->way_count; i += 1)
+    {
+        const Way* way = inventory->ways + i;
+        const size_t file = slice_find(way->text, ": --") != SIZE_MAX ? slice_find(way->text, " tests/ci/") : SIZE_MAX;
+        bool known = file == SIZE_MAX;
+        for (size_t k = 0; !known && k < reach.count; k += 1)
+        {
+            known = slice_same(slice_from(way->text, file + 1), slice_of(reach.files[k].path));
+            reach.files[k].reached = reach.files[k].reached || known;
+        }
+        if (!known)
+        {
+            problem(problems, "line %zu: '%.*s', but there is no such file", way->line, (int)way->text.length, way->text.bytes);
+        }
+    }
     for (bool more = true; more;)
     {
         more = false;
@@ -1273,18 +1291,20 @@ static void write_source(const char* root, const char* path, const char* text)
     }
 }
 
+// The self-test's inventory, with what its tool's option reads.
+#define BUSTER_INVENTORY_TEXT(four) \
+    "# A comment\n\nlinker/one\n  proves   it links\n  owner    runner\n  needs    x86-64 linux\n  expects  a program\n  goes     Mod 4\n" \
+    "  today    correctness.tests: Link one\n  today    checks.yml one: Verify the link of ${{ matrix.y }}\n\n" \
+    "compiler/two\n  proves   it compiles\n  owner    build\n  today    wf_gates self: what is in it\n\n" \
+    "compiler/three\n  proves   it refuses\n  owner    runner\n  today    wf_gates --fixture diag\n  today    9700x.yml glue fixture: three\n\n" \
+    "ci/four\n  proves   its tool runs\n  owner    ci\n  today    checks.yml own: Verify something in it\n  today    tools/ci/tool.c: " four "\n  today    tools/ci/tool.c: tests/ci/data\n  today    set-up/action.yml: Verify the tools\n\n" \
+    "- checks.yml one: Verify the host\n- 9700x.yml glue: Run them\n- 9700x.yml call\n"
 #define BUSTER_INVENTORY_STEPS "jobs:\n  a:\n    steps:\n"
 
 static bool self_test(void)
 {
     static const Source repository[] = {
-        { "tests/inventory.txt",
-          "# A comment\n\nlinker/one\n  proves   it links\n  owner    runner\n  needs    x86-64 linux\n  expects  a program\n  goes     Mod 4\n"
-          "  today    correctness.tests: Link one\n  today    checks.yml one: Verify the link of ${{ matrix.y }}\n\n"
-          "compiler/two\n  proves   it compiles\n  owner    build\n  today    wf_gates self: what is in it\n\n"
-          "compiler/three\n  proves   it refuses\n  owner    runner\n  today    wf_gates --fixture diag\n  today    9700x.yml glue fixture: three\n\n"
-          "ci/four\n  proves   its tool runs\n  owner    ci\n  today    checks.yml own: Verify something in it\n  today    tools/ci/tool.c: --four\n  today    tools/ci/tool.c: tests/ci/data\n  today    set-up/action.yml: Verify the tools\n\n"
-          "- checks.yml one: Verify the host\n- 9700x.yml glue: Run them\n- 9700x.yml call\n" },
+        { "tests/inventory.txt", BUSTER_INVENTORY_TEXT("--four tests/ci/by-hand") },
         { "tools/ci/correctness.tests", "# rows\n== Link one [2 CPUs]\n# why\n\"$C\" test-one --all\n" },
         { "tools/wavefront/wf_gates.c", "static const X gates[] = {\n    { \"self\", wf_gate_self },\n};\n" },
         { "tools/wavefront/wf_gates_fixtures.c", "static int wf_fx_main(int argc, char** argv)\n{\n    static const char* const names[] = {\n        \"diag\",\n    };\n}\n" },
@@ -1302,6 +1322,7 @@ static bool self_test(void)
         { "tests/ci/three.h", "\n" },
         { "tests/ci/helper.c", "int main(void)\n" },
         { "tests/ci/data/one", "\n" },
+        { "tests/ci/by-hand", "\n" },
     };
     // One file written over, and what the check has to say then; the first is right.
     static const struct
@@ -1367,11 +1388,15 @@ static bool self_test(void)
             "on: [push]\njobs:\n  one:\n    steps:\n      - name: Verify the host\n        run: x\n      - name: \"Verify the link of ${{ matrix.y }}\"\n        run: x\n  own:\n    steps:\n"
             "      - name: Verify something in it\n        run: x\n" },
           "'tools/ci/tool.c: tests/ci/data', but that program doesn't run" },
+        // What a tool reads that is run by hand.
+        { { "tests/inventory.txt", BUSTER_INVENTORY_TEXT("--four") }, "tests/ci/by-hand: this tool finds nothing" },
+        { { "tests/inventory.txt", BUSTER_INVENTORY_TEXT("--four tests/ci/by-foot") }, "'tools/ci/tool.c: --four tests/ci/by-foot', but there is no such file" },
+        { { "tests/inventory.txt", BUSTER_INVENTORY_TEXT("--six tests/ci/by-hand") }, "names nothing that there is: 'tools/ci/tool.c: --six tests/ci/by-hand'" },
         // Commands and options, the same way.
         { { "tools/ci/correctness.tests", "== Link one\nnothing\n" }, "test-one: no row" },
         { { "tools/ci/correctness.tests", "== Link one\n# \"$C\" test-one\necho test-one\n\"$C\" test-one-more\n\"$C\" my-test-one\n" }, "test-one: no row" },
         { { "src/buster/compiler/main.c", "if (is(\"test-one\")) // \"test-two\"\n" }, NULL },
-        { { "tools/ci/tool.c", "strcmp(a, \"--five\"); // --four\njoin(\"tests/ci/data/one\"); puts(\"--four\"); puts(\"[--four]\");\n" }, "names nothing that there is: 'tools/ci/tool.c: --four'" },
+        { { "tools/ci/tool.c", "strcmp(a, \"--five\"); // --four\njoin(\"tests/ci/data/one\"); puts(\"--four\"); puts(\"[--four]\");\n" }, "names nothing that there is: 'tools/ci/tool.c: --four tests/ci/by-hand'" },
         // The file itself.
         { { "tests/inventory.txt", "linker/one\n  proves   it links\n  owner    runner\n" }, "" },
         { { "tests/inventory.txt", "linker/one\n  proves   x\n  owner    nobody\n  today    wf_gates self\n" }, "" },

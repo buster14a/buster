@@ -261,7 +261,8 @@ reads the commands of the steps, the fixtures and the rows, and the sources of
 the programs that these run. There a command counts, an `#include`, and a path
 in a call that compiles or opens it (`reach_literal` has the functions). A
 comment, a message or a longer name doesn't. A program that puts the path
-together needs a line of its own, `PROGRAM: FILE`.
+together needs a line of its own, `PROGRAM: FILE`. So does a tool that nothing
+runs but a person, `TOOL: OPTION FILE`.
 
 **It reads texts and traces nothing.** A step whose condition never holds, or a
 call that is never made, looks to it like any other. The results of a run are
