@@ -18,6 +18,8 @@ long ts_lazy_local_shadow(void);
 long ts_lazy_file_after(void);
 long ts_before_and_after_block(void);
 long ts_forward_local(void);
+long ts_declared_again(void);
+long ts_union_declared_again(void);
 long ts_enum_tag_shadow(void);
 long ts_nested_definition(void);
 
@@ -31,6 +33,7 @@ int main(void)
     printf("lazy %ld %ld\n", ts_lazy_local_shadow(), ts_lazy_file_after());
     printf("block %ld\n", ts_before_and_after_block());
     printf("forward %ld\n", ts_forward_local());
+    printf("again %ld %ld\n", ts_declared_again(), ts_union_declared_again());
     printf("enum %ld\n", ts_enum_tag_shadow());
     printf("nested %ld\n", ts_nested_definition());
     return 0;
