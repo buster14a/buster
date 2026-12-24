@@ -22,7 +22,7 @@ static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine
     }
     result = sink->expr_next_p;
 #else
-    result = wf_eval_expr(eng, p, 0x40u).next_p;
+    result = wf_eval_expr(eng, p, BUSTER_WF_EXPR_UNUSED).next_p;
 #endif
     if (BUSTER_LIKELY(kinds[result] == WF_TOK_SEMI))
     {
@@ -406,7 +406,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                 }
                 else
                 {
-                    const WfExprOut er = wf_eval_expr(eng, p, 0x40u);
+                    const WfExprOut er = wf_eval_expr(eng, p, 0xc0u);
                     rv = er.v;
                     p = er.next_p;
                 }

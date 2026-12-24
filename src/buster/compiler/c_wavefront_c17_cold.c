@@ -5000,8 +5000,6 @@ BUSTER_WF_PRESERVE_TAIL_COLD
 static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, uint32_t ctrl_ty, WfTyEx ctrl_ex, uint32_t* out_s, uint32_t* out_e)
 {
     const uint8_t* const kinds = eng->tile->kind;
-    const uint8_t* const depth = eng->tile->paren_depth;
-    const uint8_t pd = q < end ? depth[q] : 0u;
     uint32_t match_s = 0u, match_e = 0u;
     uint32_t def_s = 0u, def_e = 0u;
     uint32_t first_s = 0u, first_e = 0u;
@@ -5009,25 +5007,10 @@ static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, ui
     {
         const uint32_t ts = q;
         const bool is_def = (kinds[q] == WF_TOK_KW_DEFAULT);
-        while (q < end && !(kinds[q] == WF_TOK_COLON && depth[q] == pd))
-        {
-            q += 1u;
-        }
-        const uint32_t te = q;
-        if (q < end)
-        {
-            q += 1u;
-        }
-        const uint32_t es = q;
-        while (q < end && !(kinds[q] == WF_TOK_COMMA && depth[q] == pd))
-        {
-            q += 1u;
-        }
-        const uint32_t ee = q;
-        if (q < end)
-        {
-            q += 1u;
-        }
+        const uint32_t te = wf_find_outside(kinds, q, end, WF_TOK_COLON);
+        const uint32_t es = te < end ? te + 1u : end;
+        const uint32_t ee = wf_find_comma(kinds, es, end);
+        q = ee < end ? ee + 1u : end;
 
         if (is_def)
         {
@@ -5127,16 +5110,8 @@ static WfVal wf_eval_generic_cold(WfEngine* eng, uint32_t p, uint32_t limit, uin
         const uint8_t pd = pdepths[p];
         const uint32_t end_p = wf_find_rparen_depth(tile->rparen_mask, pdepths, p + 1u, limit, pd);
         const uint32_t ctrl_s = p + 1u;
-        uint32_t q = ctrl_s;
-        while (q < end_p && !(kinds[q] == WF_TOK_COMMA && pdepths[q] == pd))
-        {
-            q += 1u;
-        }
-        const uint32_t ctrl_e = q;
-        if (q < end_p)
-        {
-            q += 1u;
-        }
+        const uint32_t ctrl_e = wf_find_comma(kinds, ctrl_s, end_p);
+        const uint32_t q = ctrl_e < end_p ? ctrl_e + 1u : end_p;
 
         WfTyEx ctrl_ex = 0u;
         const uint32_t ctrl_ty = wf_infer_generic_type_cold(eng, ctrl_s, ctrl_e, &ctrl_ex);
@@ -7038,13 +7013,7 @@ BUSTER_WF_PRESERVE_COLD
 static WfVal wf_eval_builtin_complex_cold(WfEngine* eng, uint32_t lparen, uint32_t rparen, uint8_t dst_reg, uint32_t outer_live)
 {
     WfVal result;
-    const WfTile* const tile = eng->tile;
-    const uint8_t pd = tile->paren_depth[lparen];
-    uint32_t comma = lparen + 1u;
-    while (comma < rparen && !(tile->kind[comma] == WF_TOK_COMMA && tile->paren_depth[comma] == pd))
-    {
-        comma += 1u;
-    }
+    const uint32_t comma = wf_find_comma(eng->tile->kind, lparen + 1u, rparen);
     if (comma >= rparen || comma == lparen + 1u || comma + 1u >= rparen)
     {
         wf_fail_cold(eng, "__builtin_complex takes two arguments");
@@ -8217,6 +8186,29 @@ static inline void wf_emit_str_lit_warm(WfEngine* eng, uint32_t tok_p, uint8_t d
 BUSTER_WF_PRESERVE_COLD_OZ
 static void wf_flush_mops_cold(WfEngine* eng);
 
+// The arguments between ASTART and the `)` of a call, one of which has brackets: a comma in them is an operator.
+BUSTER_WF_PRESERVE_COLD_OZ
+static uint32_t wf_call_scan_args_brackets_cold(WfEngine* eng, uint32_t astart, uint32_t rparen_pos, uint32_t* arg_s, uint32_t* arg_e)
+{
+    uint32_t nargs = 0u;
+    while (astart < rparen_pos && !eng->failed)
+    {
+        const uint32_t end = wf_find_comma(eng->tile->kind, astart, rparen_pos);
+        if (BUSTER_UNLIKELY(nargs >= BUSTER_WF_MAX_PARAMS))
+        {
+            wf_fail_cold(eng, "call argument count exceeds BUSTER_WF_MAX_PARAMS");
+        }
+        else
+        {
+            arg_s[nargs] = astart;
+            arg_e[nargs] = end;
+            nargs += 1u;
+            astart = end + 1u;
+        }
+    }
+    return nargs;
+}
+
 BUSTER_WF_PRESERVE_COLD_OZ
 static uint32_t wf_call_scan_args_slow_cold(
     WfEngine* eng, uint32_t astart, uint32_t rparen_pos, uint8_t arg_pd, uint8_t arg_bd,
@@ -8368,7 +8360,12 @@ static WfVal wf_emit_call_full_cold(
     if (astart < rparen_pos)
     {
         bool parsed_fast = false;
-        if (BUSTER_LIKELY((astart >> 6) == (rparen_pos >> 6)))
+        if (BUSTER_UNLIKELY(wf_has_kind(tile->kind, astart, rparen_pos, WF_TOK_LBRACKET)))
+        {
+            nargs = wf_call_scan_args_brackets_cold(eng, astart, rparen_pos, arg_s, arg_e);
+            parsed_fast = true;
+        }
+        else if (BUSTER_LIKELY((astart >> 6) == (rparen_pos >> 6)))
         {
             const uint32_t widx = astart >> 6;
             const uint64_t wmask = ((UINT64_C(1) << (rparen_pos & 63u)) - 1u) & (~UINT64_C(0) << (astart & 63u));
@@ -8892,12 +8889,10 @@ static uint32_t wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t l
 }
 
 BUSTER_WF_PRESERVE_COLD
-static WfVal wf_eval_atomic_rmw_cold(WfEngine* eng, uint8_t kw, uint32_t arg_s, uint32_t end_p, uint8_t pd, uint8_t dst_reg, uint32_t outer_live)
+static WfVal wf_eval_atomic_rmw_cold(WfEngine* eng, uint8_t kw, uint32_t arg_s, uint32_t end_p, uint8_t dst_reg, uint32_t outer_live)
 {
     WfVal result;
-    const WfTile* const tile = eng->tile;
-    const uint8_t* const kinds = tile->kind;
-    const uint8_t* const pdepths = tile->paren_depth;
+    const uint8_t* const kinds = eng->tile->kind;
     uint32_t args_s[6];
     uint32_t args_e[6];
     uint32_t nargs = 0u;
@@ -8905,10 +8900,7 @@ static WfVal wf_eval_atomic_rmw_cold(WfEngine* eng, uint8_t kw, uint32_t arg_s, 
     while (q < end_p && nargs < 6u)
     {
         args_s[nargs] = q;
-        while (q < end_p && !(kinds[q] == WF_TOK_COMMA && pdepths[q] == pd))
-        {
-            q += 1u;
-        }
+        q = wf_find_comma(kinds, q, end_p);
         args_e[nargs] = q;
         nargs += 1u;
         if (q < end_p)
