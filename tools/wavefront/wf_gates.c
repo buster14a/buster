@@ -18,7 +18,9 @@
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -270,37 +272,98 @@ static void wf_limit_report(pid_t pid, bool timed_out)
 }
 
 // The guard kills the process groups of the commands that still run once this process and its workers have ended, whatever ended
-// them: Ctrl-C reaches only their own group, and nothing can be done after a SIGKILL (#6245). It reads the groups' numbers from this
-// pipe, negative ones once they have ended, until no one can write to it. A wf_gates that this one starts has a guard of its own.
+// them: Ctrl-C reaches only their own group, and nothing can be done after a SIGKILL (#6245). A command sends it its number and a
+// pidfd of itself, and the wait for the command the number negated, before the number can be another's. A wf_gates that this one
+// starts has a guard of its own.
 static int wf_guard_fd = -1;
+static pid_t wf_guard_pid = -1;
 
-static void wf_guard_tell(pid_t group)
+// Linux 6.9's: signals the process group that a pidfd's process leads or led. The pidfd stands for that process and not for its
+// number, which may be another group's once init has reaped the leader.
+#define BUSTER_WF_PIDFD_SIGNAL_GROUP 4u
+
+typedef union WfGuardControl WfGuardControl;
+union WfGuardControl
 {
-    const int32_t message = (int32_t)group;
+    struct cmsghdr header;
+    char bytes[CMSG_SPACE(sizeof(int))];
+};
+
+// Sends NUMBER, with the descriptor FD if it is not negative. False if it can't.
+static bool wf_guard_send(int32_t number, int fd)
+{
+    struct iovec part = { .iov_base = &number, .iov_len = sizeof(number) };
+    WfGuardControl control = { 0 };
+    struct msghdr message = { .msg_iov = &part, .msg_iovlen = 1u };
+    if (fd >= 0)
+    {
+        message.msg_control = control.bytes;
+        message.msg_controllen = sizeof(control.bytes);
+        struct cmsghdr* const header = CMSG_FIRSTHDR(&message);
+        header->cmsg_level = SOL_SOCKET;
+        header->cmsg_type = SCM_RIGHTS;
+        header->cmsg_len = CMSG_LEN(sizeof(int));
+        memcpy(CMSG_DATA(header), &fd, sizeof(fd));
+    }
     ssize_t n;
     do
     {
-        n = wf_guard_fd >= 0 ? write(wf_guard_fd, &message, sizeof(message)) : 0;
+        n = sendmsg(wf_guard_fd, &message, MSG_NOSIGNAL);
     } while (n < 0 && errno == EINTR);
+    return n == (ssize_t)sizeof(number);
 }
 
-static void wf_guard_run(int fd)
+// For a command, before it runs: puts its group, which it leads, in the guard's list.
+static bool wf_guard_enter(void)
 {
-    static int32_t groups[4096];
-    uint32_t count = 0u;
-    int32_t message = 0;
-    ssize_t n;
-    while ((n = read(fd, &message, sizeof(message))) == (ssize_t)sizeof(message) || (n < 0 && errno == EINTR))
+    const int self = (int)syscall(SYS_pidfd_open, getpid(), 0u);
+    const bool ok = self >= 0 && wf_guard_send((int32_t)getpid(), self);
+    if (self >= 0)
     {
-        if (n > 0 && message > 0 && count < sizeof(groups) / sizeof(groups[0]))
+        (void)close(self);
+    }
+    return ok;
+}
+
+static void wf_guard_run(int socket)
+{
+    static struct
+    {
+        int32_t number;
+        int fd;
+    } groups[4096];
+    const uint32_t cap = sizeof(groups) / sizeof(groups[0]);
+    uint32_t count = 0u;
+    bool open = true;
+    while (open)
+    {
+        int32_t number = 0;
+        struct iovec part = { .iov_base = &number, .iov_len = sizeof(number) };
+        WfGuardControl control = { 0 };
+        struct msghdr message = { .msg_iov = &part, .msg_iovlen = 1u, .msg_control = control.bytes, .msg_controllen = sizeof(control.bytes) };
+        const ssize_t n = recvmsg(socket, &message, MSG_CMSG_CLOEXEC);
+        const struct cmsghdr* const header = n > 0 ? CMSG_FIRSTHDR(&message) : NULL;
+        open = n > 0 || (n < 0 && errno == EINTR);
+        if (header != NULL && header->cmsg_type == SCM_RIGHTS)
         {
-            groups[count] = message;
-            count += 1u;
-        }
-        for (uint32_t i = 0u; n > 0 && message < 0 && i < count; i += 1u)
-        {
-            if (groups[i] == -message)
+            int fd = -1;
+            memcpy(&fd, CMSG_DATA(header), sizeof(fd));
+            if (count < cap)
             {
+                groups[count].number = number;
+                groups[count].fd = fd;
+                count += 1u;
+            }
+            else
+            {
+                (void)close(fd);
+            }
+        }
+        for (uint32_t i = 0u; n > 0 && number < 0 && i < count; i += 1u)
+        {
+            if (groups[i].number == -number)
+            {
+                (void)close(groups[i].fd);
                 count -= 1u;
                 groups[i] = groups[count];
                 break;
@@ -309,7 +372,7 @@ static void wf_guard_run(int fd)
     }
     for (uint32_t i = 0u; i < count; i += 1u)
     {
-        (void)kill(-groups[i], SIGKILL);
+        (void)syscall(SYS_pidfd_send_signal, groups[i].fd, SIGKILL, NULL, BUSTER_WF_PIDFD_SIGNAL_GROUP);
     }
 }
 
@@ -317,7 +380,7 @@ static void wf_guard_run(int fd)
 static bool wf_guard_start(void)
 {
     int ends[2];
-    bool ok = pipe2(ends, O_CLOEXEC) == 0;
+    bool ok = socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, ends) == 0;
     if (ok)
     {
         const pid_t pid = fork();
@@ -339,6 +402,7 @@ static bool wf_guard_start(void)
         }
         (void)close(ends[0]);
         wf_guard_fd = ends[1];
+        wf_guard_pid = pid;
         ok = pid > 0;
     }
     if (!ok)
@@ -346,6 +410,17 @@ static bool wf_guard_start(void)
         fprintf(stderr, "wf_gates: can't start the process that ends its commands with it: %s\n", strerror(errno));
     }
     return ok;
+}
+
+// Ends the guard, which has nothing left to kill then, and reaps it.
+static void wf_guard_stop(void)
+{
+    int status = 0;
+    (void)close(wf_guard_fd);
+    wf_guard_fd = -1;
+    while (waitpid(wf_guard_pid, &status, 0) < 0 && errno == EINTR)
+    {
+    }
 }
 
 // fork for a worker of this process, which dies with it.
@@ -371,7 +446,10 @@ static pid_t wf_spawn_proc(
     if (pid == 0)
     {
         (void)setpgid(0, 0);
-        wf_guard_tell(getpid());
+        if (!wf_guard_enter())
+        {
+            _exit(126);
+        }
         if (timeout_sec > 0u)
         {
             alarm(timeout_sec);
@@ -443,7 +521,7 @@ static void wf_group_kill(pid_t pid)
     {
         (void)kill(-pid, SIGKILL);
     }
-    wf_guard_tell(-pid);
+    (void)wf_guard_send(-(int32_t)pid, -1);
 }
 
 // Waits for PID and returns its exit status, 128 + the signal that ended it, or -1. After a signal, nothing of its process group runs
@@ -6529,6 +6607,10 @@ int main(int argc, char** argv)
     else
     {
         result = argc > 1 && strcmp(argv[1], "--fixture") == 0 ? wf_fx_main(argc, argv) : wf_gates_main(argc, argv);
+    }
+    if (wf_guard_pid > 0)
+    {
+        wf_guard_stop();
     }
     return result;
 }
