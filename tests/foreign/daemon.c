@@ -22,6 +22,7 @@
 //
 // What one client gives must not reach another's link, nor the daemon's own state stand in for a client's (#6312): an
 // interpreter that a line named, and the client's LD_LIBRARY_PATH and LD_RUN_PATH.
+// So must a client's working directory be the one that it is in, not the one that the daemon went to by the same path before.
 //
 // The edits of a size of their own (#5843) are a C++ unit's, with exceptions, thread-local data and debug information,
 // between a C unit's: it is relinked in place of an equal-size edit, one that grew, one that shrank and one that outgrew
@@ -327,7 +328,8 @@ static bool daemon_test_link(DaemonTest* test, const DaemonTestProgram* program,
 static bool daemon_test_start(DaemonTest* test, const char* entries)
 {
     unlink(test->socket);
-    char* arguments[] = { (char*)test->ld, "--daemon", "--socket", test->socket, entries != NULL ? "--entries" : NULL, (char*)entries, NULL };
+    // By its name from the test's directory, which the daemon leaves for its clients' (#6312).
+    char* arguments[] = { (char*)test->ld, "--daemon", "--socket", strrchr(test->socket, '/') + 1, entries != NULL ? "--entries" : NULL, (char*)entries, NULL };
     char log[DAEMON_TEST_PATH_BYTES + 16];
     snprintf(log, sizeof(log), "%s/daemon.log", test->directory);
     posix_spawn_file_actions_t actions;
@@ -335,7 +337,8 @@ static bool daemon_test_start(DaemonTest* test, const char* entries)
     if (result)
     {
         result = posix_spawn_file_actions_addopen(&actions, 1, log, O_WRONLY | O_CREAT | O_APPEND, 0644) == 0 &&
-                 posix_spawn_file_actions_adddup2(&actions, 1, 2) == 0 && posix_spawn(&test->daemon, test->ld, &actions, NULL, arguments, environ) == 0;
+                 posix_spawn_file_actions_adddup2(&actions, 1, 2) == 0 && posix_spawn_file_actions_addchdir_np(&actions, test->directory) == 0 &&
+                 posix_spawn(&test->daemon, test->ld, &actions, NULL, arguments, environ) == 0;
         posix_spawn_file_actions_destroy(&actions);
     }
     struct stat st = { 0 };
@@ -356,7 +359,7 @@ static bool daemon_test_start(DaemonTest* test, const char* entries)
     return result && listening;
 }
 
-// Stops the daemon, or kills it when --stop fails: whether it exited with status 0.
+// Stops the daemon, or kills it when --stop fails: whether it exited with status 0 and removed its socket.
 static bool daemon_test_stop(DaemonTest* test)
 {
     char* arguments[] = { (char*)test->ld, "--stop", "--socket", test->socket, NULL };
@@ -367,7 +370,7 @@ static bool daemon_test_stop(DaemonTest* test)
     }
     const bool exited = test->daemon > 0 && daemon_test_wait(test->daemon) == 0;
     test->daemon = 0;
-    return stopped && exited;
+    return stopped && exited && access(test->socket, F_OK) != 0;
 }
 
 // The edited unit's edits (its EDIT). A step's edit takes the object the step before linked.
@@ -1953,6 +1956,35 @@ static bool daemon_test_client_same(const DaemonTest* test, const DaemonTestBesi
     return linked == !refused && fresh_linked == !refused && (refused || daemon_test_same_bytes(path, fresh));
 }
 
+// A build directory that is moved away and made again with another object in it, then deleted and made again: each time the
+// same line, by relative paths, must link what is there now into the directory that is there now. Last, a client in a
+// directory that is gone has no path to send, and must fail as a fresh link does, not link in the daemon's directory.
+static void daemon_test_client_directory(DaemonTest* test)
+{
+    static const DaemonTestBeside line = { .line = { "main.o", "value.o" } };
+    static const char* const objects[] = { "beside-one.o", "beside-two.o", "beside-one.o" };
+    static const char* const whats[] = { "a directory", "one made again where the last was moved away", "one made again where the last was deleted" };
+    char moved[DAEMON_TEST_PATH_BYTES + 64];
+    DaemonTest inner = *test;
+    snprintf(inner.directory, sizeof(inner.directory), "%.*s/again", 80, test->directory);
+    snprintf(moved, sizeof(moved), "%s/moved", test->directory);
+    char* const delete[] = { "rm", "-rf", inner.directory, NULL };
+    for (uint32_t i = 0; i < 3; i += 1)
+    {
+        const DaemonTestFile files[] = { { .path = "again/main.o", .copy = "beside-main.o" }, { .path = "again/value.o", .copy = objects[i] } };
+        const bool cleared = i == 0 || (i == 1 ? rename(inner.directory, moved) == 0 : daemon_test_spawn(test, delete, environ, NULL) == 0);
+        daemon_test_expect(test, cleared && daemon_test_make(test, &files[0]) && daemon_test_make(test, &files[1]) && daemon_test_client_same(&inner, &line, false),
+                           "the client's directory is the one that it is in", whats[i]);
+    }
+    char* gone[] = { "sh", "-c", "mkdir gone && cd gone && rmdir ../gone && exec \"$0\" \"$@\"", (char*)test->ld, "beside-main.o", "beside-one.o", "-o", "gone-output", NULL };
+    char output[DAEMON_TEST_PATH_BYTES + 64];
+    snprintf(output, sizeof(output), "%s/gone-output", inner.directory);
+    // The daemon's directory, the last client's, has the inputs.
+    const DaemonTestFile files[] = { { .path = "again/beside-main.o", .copy = "beside-main.o" }, { .path = "again/beside-one.o", .copy = "beside-one.o" } };
+    daemon_test_expect(test, daemon_test_make(test, &files[0]) && daemon_test_make(test, &files[1]) && daemon_test_spawn(test, gone, test->client_environment, NULL) > 0 && access(output, F_OK) != 0,
+                       "a client in a deleted directory doesn't link in the daemon's", "gone");
+}
+
 // What a client has of its own, with the units and libraries that daemon_test_beside made. The daemon is a new one, which
 // hasn't looked up the host's interpreter.
 static void daemon_test_client(DaemonTest* test)
@@ -1984,6 +2016,7 @@ static void daemon_test_client(DaemonTest* test)
         client = daemon_test_with(test, NULL);
         daemon_test_expect(test, daemon_test_client_same(&client, &user, true), "a client without the variable is another link", names[i]);
     }
+    daemon_test_client_directory(test);
 }
 
 // One version option with the object that names no external symbol or without, on the line or in a response file: through the daemon

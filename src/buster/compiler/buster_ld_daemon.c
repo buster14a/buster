@@ -211,7 +211,7 @@ static bool buster_ld_client_request(const char* socket_path, DaemonRequestKind 
         const char* const run_path = getenv("LD_RUN_PATH");
         const char* const library_path = getenv("LD_LIBRARY_PATH");
         const char* const strings[DAEMON_CLIENT_STRINGS] = {
-            [DAEMON_CLIENT_DIRECTORY] = cwd != 0 ? cwd : ".",
+            [DAEMON_CLIENT_DIRECTORY] = cwd != 0 ? cwd : "",
             [DAEMON_CLIENT_RUN_PATH] = run_path != 0 ? run_path : "",
             [DAEMON_CLIENT_LIBRARY_PATH] = library_path != 0 ? library_path : "",
         };
@@ -221,7 +221,8 @@ static bool buster_ld_client_request(const char* socket_path, DaemonRequestKind 
             total_payload += 4ull + strlen(strings[s]) + 1ull;
         }
         const uint32_t u_argc = argc > 0 ? (uint32_t)argc : 0u;
-        bool valid = u_argc <= BUSTER_LD_MAX_ARGC && total_payload <= BUSTER_LD_MAX_PAYLOAD;
+        // A client whose working directory has no path, as a deleted one, links by itself.
+        bool valid = (cwd != 0 || kind != DAEMON_REQ_LINK) && u_argc <= BUSTER_LD_MAX_ARGC && total_payload <= BUSTER_LD_MAX_PAYLOAD;
         for (uint32_t i = 0; valid && i < u_argc; i += 1)
         {
             const size_t alen = strlen(argv[i]);
@@ -1338,7 +1339,6 @@ struct DaemonState
     int listen_fd;
     int orig_stderr;
     int err_fd;
-    char current_cwd[PATH_MAX];
     char cached_interpreter_buf[PATH_MAX];
     String8 cached_interpreter;
     uint64_t lru_clock;
@@ -6745,22 +6745,12 @@ static int daemon_execute_link(DaemonState* daemon, const DaemonClient* client, 
     int exit_code = 1;
     bool prep_valid = true;
     const char* const req_cwd = client->strings[DAEMON_CLIENT_DIRECTORY].pointer;
-    // Update cwd only when changed.
-    if (strcmp(daemon->current_cwd, req_cwd) != 0)
+    // For each request, also at the path of the last one: a build directory that was deleted or moved and made again there is
+    // another directory, and the daemon would stay in the old one (#6312).
+    if (chdir(req_cwd) != 0)
     {
-        if (chdir(req_cwd) == 0)
-        {
-            const size_t len = strlen(req_cwd);
-            if (len < sizeof(daemon->current_cwd))
-            {
-                memcpy(daemon->current_cwd, req_cwd, len + 1);
-            }
-        }
-        else
-        {
-            fprintf(stderr, "link-foreign: cannot chdir to %s: %s\n", req_cwd, strerror(errno));
-            prep_valid = false;
-        }
+        fprintf(stderr, "link-foreign: cannot chdir to %s: %s\n", req_cwd, strerror(errno));
+        prep_valid = false;
     }
 
     // Build argv[0]="buster-ld" followed by normalized link args, then expand @response files safely.
@@ -7238,6 +7228,8 @@ static int buster_ld_daemon_run(const char* socket_path, uint32_t requested_lane
             const int lfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
             if (lfd >= 0)
             {
+                // Where a relative socket_path is from, since the daemon goes to its clients' directories.
+                const int start = open(".", O_PATH | O_DIRECTORY | O_CLOEXEC);
                 unlink(socket_path);
                 addr.sun_family = AF_UNIX;
                 memcpy(addr.sun_path, socket_path, plen + 1);
@@ -7253,10 +7245,6 @@ static int buster_ld_daemon_run(const char* socket_path, uint32_t requested_lane
                         .entries = calloc(entry_count != 0 ? entry_count : BUSTER_LD_LINK_LRU_CAPACITY, sizeof(DaemonLinkEntry)),
                         .entry_count = entry_count != 0 ? entry_count : BUSTER_LD_LINK_LRU_CAPACITY,
                     };
-                    if (getcwd(daemon.current_cwd, sizeof(daemon.current_cwd)) == 0)
-                    {
-                        daemon.current_cwd[0] = 0;
-                    }
                     if (daemon.entries == 0)
                     {
                         fprintf(stderr, "buster-ld: out of memory\n");
@@ -7304,7 +7292,11 @@ static int buster_ld_daemon_run(const char* socket_path, uint32_t requested_lane
                     fprintf(stderr, "buster-ld: cannot bind/listen on %s: %s\n", socket_path, strerror(errno));
                 }
                 close(lfd);
-                unlink(socket_path);
+                unlinkat(start, socket_path, 0);
+                if (start >= 0)
+                {
+                    close(start);
+                }
             }
         }
     }

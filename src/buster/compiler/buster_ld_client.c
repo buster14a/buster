@@ -185,7 +185,7 @@ static int bld_exec_sibling(char** argv, char** envp)
 static const char* bld_getcwd(char* buf, size_t size)
 {
     const char* cwd = getcwd(buf, size);
-    return cwd != 0 ? cwd : ".";
+    return cwd != 0 ? cwd : "";
 }
 
 #else // Raw Linux x86-64 syscalls (-nostdlib)
@@ -417,7 +417,7 @@ static int bld_exec_sibling(char** argv, char** envp)
 static const char* bld_getcwd(char* buf, size_t size)
 {
     const long r = bld_sys2(SYS_getcwd, (long)buf, (long)size);
-    return r > 0 ? buf : ".";
+    return r > 0 && buf[0] == '/' ? buf : "";
 }
 
 #endif
@@ -523,7 +523,8 @@ int buster_ldc_entry(int argc, char** argv, char** envp)
             }
             uint64_t payload = strings_bytes;
             uint32_t fwd_argc = 0;
-            bool ok = payload <= BUSTER_LD_MAX_PAYLOAD;
+            // A client whose working directory has no path, as a deleted one, links by itself.
+            bool ok = payload <= BUSTER_LD_MAX_PAYLOAD && (strings[0][0] != 0 || kind != 0);
             const int start_i = argc > 1 && bld_streq(argv[1], "link-foreign") ? 2 : 1;
             for (int i = start_i; ok && i < argc; i += 1)
             {
