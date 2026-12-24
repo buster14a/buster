@@ -328,10 +328,12 @@ white space (C17 5.1.1.2, 6.10p2). `T((mov r0, #1))` has none, and `int t = 2; #
 A `#if` or `#elif` that is evaluated has to be an integer constant expression (C17 6.10.1p1), an operand that doesn't count
 (`0 && ...`) included. Its macros are expanded first, so what one puts there counts too.
 
-- **`wf_try_eval_if_flat`** reads the text of a plain line. It evaluates every operand, also behind `0 &&` and `1 ||`, and refuses a
-  line that it can't read to its end. It reports nothing. A query behind those is read for its form alone
-  (`wf_if_dead_query_cold`): clang's `<stddef.h>` has `defined(__MVS__) && __has_include_next(<stddef.h>)`, and looking for that
-  header cost Lua's units 2%. A unit with a depfile looks, because the depfile lists such a header.
+- **`wf_try_eval_if_flat`** reads the text of a plain line, and refuses a line that it can't read to its end. It reports nothing.
+- **What doesn't count**, behind `0 &&` and `1 ||`, has its form checked and nothing expanded (`wf_if_dead_end`): names, decimal
+  numbers, operators and parentheses. A call has the form of an operand if its macro's body has it with each parameter an operand
+  (`wf_pp_if_call_has_form`), which covers glibc's `__GNUC_PREREQ (4, 3)`, `__glibc_has_attribute (x)` and `__GLIBC_USE (X)`.
+  A query of a header isn't looked up, unless the unit writes a depfile, which lists such a header. Anything else sends the
+  line to `wf_pp_eval_if_cold`. Evaluating these operands made c-testsuite and Lua 1 to 2% slower on the 9700X.
 - **`wf_pp_eval_if_cold`** takes the lines that the other refuses. `wf_pp_if_form_cold` checks the expanded tokens before the
   arithmetic: operands and operators in turn, closed parentheses, and a `:` for each `?` within the same ones. The comma operator is
   accepted, as gcc does.
