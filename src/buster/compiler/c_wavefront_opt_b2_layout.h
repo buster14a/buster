@@ -18,7 +18,7 @@
 
 #define BUSTER_WF_MOP_BIN_MAGIC0 UINT32_C(0x4F4D4657) // "WFMO"
 #define BUSTER_WF_MOP_BIN_MAGIC1 UINT32_C(0x31504F4D) // "MOP1"
-#define BUSTER_WF_MOP_BIN_VERSION 1u
+#define BUSTER_WF_MOP_BIN_VERSION 2u // in version 1 the operations 100 and 101 were an aggregate's load and store
 
 #define BUSTER_WF_B2_REG_NONE UINT8_C(0xFF)
 #define BUSTER_WF_B2_SLOT_NONE UINT16_C(0xFFFF)
@@ -559,6 +559,9 @@ struct WfOptB2VerifyErr
 // ---------------------------------------------------------------------------
 // 4. WFMOP1 Binary Dump Header (the allocator's output; tools/wavefront/wf_opt_finalize.c makes #5525's encoder input)
 // ---------------------------------------------------------------------------
+
+// A dump has the operations by their numbers.
+_Static_assert(BUSTER_WF_MOP_BIN_VERSION == 2u && WF_MOP2_HOME_MOV == 100 && WF_MOP2_MASK_IN == 101, "a number of a machine operation means something else: raise BUSTER_WF_MOP_BIN_VERSION");
 
 typedef struct WfOptMopBinHdr WfOptMopBinHdr;
 struct WfOptMopBinHdr

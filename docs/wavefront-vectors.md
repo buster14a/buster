@@ -187,7 +187,8 @@ has to be defined, for the verifier and both interpreters.
 ## Machine records
 
 B2 keeps its two records, `WfOptMop` and `WfOptPhysMop`, and **its numbers stay below 128.** All 128 are taken, and its
-tables have 128 entries. 101 was `AGG_STORE`, which nothing ever selected:
+tables have 128 entries. 101 was `AGG_STORE`, which K-Match no longer selects since #5829. The version of a dump of machine operations
+(`wf_opt_b2_test --dump-mop`) says which of the two it means:
 
 | B2's number | Sources, in order | The rest |
 | --- | --- | --- |

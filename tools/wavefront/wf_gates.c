@@ -2780,7 +2780,7 @@ static bool wf_b2_check_wfmop_hdr(const char* path, uint32_t want_funcs)
         hlen = fread(hdr, 1u, sizeof(hdr), fp);
         fclose(fp);
     }
-    if (hlen == sizeof(hdr) && memcmp(hdr, "WFMOMOP1", 8u) == 0 && hdr[2] == 1u && hdr[4] == want_funcs &&
+    if (hlen == sizeof(hdr) && memcmp(hdr, "WFMOMOP1", 8u) == 0 && hdr[2] == 2u && hdr[4] == want_funcs &&
         hdr[7] > 0u && hdr[8] > 0u)
     {
         ok = true;
