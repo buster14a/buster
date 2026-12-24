@@ -16,6 +16,10 @@
 // --version, on the line and in a response file, must print through a daemon's client what they print without a daemon,
 // and link or not alike (#5844).
 //
+// What else decides a link (#6107): an option's file, a library that appears earlier in a search, a thin archive's
+// member, a library off the line. Each is changed between two links of one line, and the daemon must then do as a fresh
+// link does, while it keeps the output as long as nothing that the link read or missed has changed.
+//
 // The edits of a size of their own (#5843) are a C++ unit's, with exceptions, thread-local data and debug information,
 // between a C unit's: it is relinked in place of an equal-size edit, one that grew, one that shrank and one that outgrew
 // any slack, as a PIE, a position-dependent executable and a shared library, by default, with --incremental and
@@ -26,7 +30,12 @@
 // --incremental beside --gc-sections, one merge or neither, and -Map too, whose map must match as well. A link
 // that reserves nothing, or a daemon that relinks for each growth, writes correct outputs and fails here.
 //
-// daemon BUSTER_LD [CLANG]
+// Files are also rewritten right after each link, in the test's directory and on a ramfs, whose times are the clock's
+// ticks: the test mounts one for itself, or with --coarse takes DIRECTORY, which has to be on such a file system. It counts
+// the rewrites that left a file's identity, size and times as they were, the only ones that show anything. Too few fail with
+// --coarse, which hosted CI gives; without it the test says that nothing was shown, as where it can't mount one.
+//
+// daemon [--coarse DIRECTORY] BUSTER_LD [CLANG]
 
 #define _GNU_SOURCE
 #include <elf.h>
@@ -40,9 +49,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <poll.h>
+#include <sched.h>
 #include <string.h>
+#include <sys/mount.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -57,6 +70,12 @@ extern char** environ;
 // How long the daemon may take to listen on its socket, in nanoseconds; the test checks after 0.1 ms, then after each
 // pause twice as long as the last, up to 10 ms.
 #define DAEMON_TEST_START_TIMEOUT 30000000000LL
+// BUSTER_LD_MAGIC, the first word of a request and of its response.
+#define DAEMON_TEST_MAGIC 0x36444C42u
+// The turns that two files take (daemon_test_beside_turns): this many at least, and on coarse times on until as many were
+// hidden, at most the second number.
+#define DAEMON_TEST_TURNS 20
+#define DAEMON_TEST_TURNS_MOST 4000
 
 typedef struct DaemonTestProgram DaemonTestProgram;
 struct DaemonTestProgram
@@ -114,6 +133,8 @@ struct DaemonTest
     char socket_variable[DAEMON_TEST_PATH_BYTES + 32];
     char* client_environment[DAEMON_TEST_ENVIRONMENT];
     pid_t daemon;
+    // --coarse's directory, or null.
+    const char* coarse;
     uint32_t checks;
     uint32_t failures;
 };
@@ -1433,6 +1454,457 @@ static void daemon_test_pools(DaemonTest* test)
     free(seed);
 }
 
+// What decides a link beside its inputs' bytes (#6107): an option's file, a place that a search tries before the one that
+// has the file, a thin archive's member, a library off the line. A file of a case: its text, or a copy of another file,
+// or a hard link to one.
+typedef struct DaemonTestFile DaemonTestFile;
+struct DaemonTestFile
+{
+    const char* path;
+    const char* text;
+    const char* copy;
+    const char* link;
+    // Written in place, its time of modification then set back.
+    bool restored;
+};
+
+// What the daemon must do after the change: link again, keep the output, or refuse the link, as a fresh one does.
+typedef enum DaemonTestAfter
+{
+    DAEMON_TEST_RELINKED,
+    DAEMON_TEST_KEPT,
+    DAEMON_TEST_REFUSED,
+} DaemonTestAfter;
+
+typedef struct DaemonTestBeside DaemonTestBeside;
+struct DaemonTestBeside
+{
+    const char* what;
+    DaemonTestAfter after;
+    DaemonTestFile before[2];
+    DaemonTestFile change;
+    const char* line[8];
+};
+
+// The units, one clang run's: besides `value`, whose number is the program's exit status, `first` and `second` to export
+// and to order, two notes and two sections to place, and a library's reference to another library.
+static const DaemonTestFile daemon_test_beside_units[] = {
+    { .path = "beside-main.c", .text = "int value(void);\n__attribute__((noreturn)) void _start(void)\n{\n    long status = value();\n"
+                                       "    __asm__ volatile(\"syscall\" : : \"a\"(60L), \"D\"(status));\n    __builtin_unreachable();\n}\n" },
+    { .path = "beside-one.c", .text = "int value(void) { return 1; }\n" },
+    { .path = "beside-two.c", .text = "int value(void) { return 2; }\n" },
+    { .path = "beside-names.c", .text = "int first(void) { return 1; }\nint second(void) { return 2; }\n" },
+    { .path = "beside-notes.c", .text = "#define NOTE(name) __attribute__((section(name), used, aligned(4))) static const int\n"
+                                        "NOTE(\".note.a\") a[] = { 4, 0, 1, 65 };\nNOTE(\".note.b\") b[] = { 4, 0, 1, 66 };\n" },
+    { .path = "beside-parts.c", .text = "__attribute__((section(\"part_a\"), used)) static int a = 1;\n__attribute__((section(\"part_b\"), used)) static int b = 2;\n" },
+    { .path = "beside-user.c", .text = "int deep(void);\nint value(void) { return deep(); }\n" },
+    { .path = "beside-deep.c", .text = "int deep(void) { return 3; }\n" },
+    { .path = "beside-flat.c", .text = "int flat(void) { return 3; }\n" },
+};
+
+#define DAEMON_TEST_BESIDE_UNITS (sizeof(daemon_test_beside_units) / sizeof(daemon_test_beside_units[0]))
+
+// What the cases copy, made of the units: archives, and shared libraries by the linker itself. The thin archive names its
+// member beside it, and its bytes stay when the member's do not.
+static const char* const daemon_test_beside_archives[][4] = {
+    { "rcs", "one.a", "beside-one.o" },
+    { "rcs", "two.a", "beside-two.o" },
+    { "rcsDT", "thin/libthin.a", "thin/member.o" },
+};
+static const char* const daemon_test_beside_libraries[][6] = {
+    { "beside-two.o", "-soname", "libvalue.so", "-o", "value.so" },
+    { "beside-deep.o", "-soname", "libdeep.so", "-o", "deep.so" },
+    { "beside-flat.o", "-soname", "libdeep.so", "-o", "flat.so" },
+    { "beside-user.o", "deep.so", "-o", "user.so" },
+};
+
+// ld.so.conf for these links (BUSTER_TEST_LD_SO_CONF), in the test's directory: its includes are read in this order, so
+// that the cases of a later one come first. Then the directories that the cases' files name, the first one's library
+// without the function that user.so needs.
+static const DaemonTestFile daemon_test_beside_files[] = {
+    { .path = "ld.so.conf", .text = "include conf.d/*.conf\ninclude new/*/ld.conf\ninclude old/*/ld.conf\n" },
+    { .path = "conf-1/libdeep.so", .copy = "flat.so" },
+    { .path = "conf-2/libdeep.so", .copy = "deep.so" },
+};
+
+static const DaemonTestBeside daemon_test_besides[] = {
+    { "a library in an earlier -L directory", DAEMON_TEST_RELINKED, { { .path = "library-2/libvalue.a", .copy = "one.a" } },
+      { .path = "library-1/libvalue.a", .copy = "two.a" }, { "beside-main.o", "-Llibrary-1", "-Llibrary-2", "-lvalue" } },
+    { "another file in an earlier -L directory", DAEMON_TEST_KEPT, { { .path = "other-2/libvalue.a", .copy = "one.a" } },
+      { .path = "other-1/libother.a", .copy = "two.a" }, { "beside-main.o", "-Lother-1", "-Lother-2", "-lvalue" } },
+    { "a shared library beside the archive", DAEMON_TEST_RELINKED, { { .path = "shared/libvalue.a", .copy = "one.a" } },
+      { .path = "shared/libvalue.so", .copy = "value.so" }, { "-pie", "beside-main.o", "-Lshared", "-lvalue" } },
+    { "a shared library that decides the output's kind", DAEMON_TEST_RELINKED, { { .path = "kind/libvalue.a", .copy = "one.a" } },
+      { .path = "kind/libvalue.so", .copy = "value.so" }, { "beside-main.o", "-Lkind", "-Bstatic", "-lvalue" } },
+    { "a version script", DAEMON_TEST_RELINKED, { { .path = "versions", .text = "{ global: first; local: *; };\n" } },
+      { .path = "versions", .text = "{ global: first; second; local: *; };\n" }, { "-shared", "beside-names.o", "--version-script=versions" } },
+    { "a dynamic list", DAEMON_TEST_RELINKED, { { .path = "names", .text = "{ first; };\n" } },
+      { .path = "names", .text = "{ first; second; };\n" }, { "-pie", "beside-main.o", "beside-one.o", "beside-names.o", "--dynamic-list=names" } },
+    { "a symbol ordering file", DAEMON_TEST_RELINKED, { { .path = "order", .text = "second\nfirst\n" } },
+      { .path = "order", .text = "first\nsecond\n" }, { "-shared", "beside-names.o", "--symbol-ordering-file=order" } },
+    { "a default script", DAEMON_TEST_RELINKED, { { .path = "default", .text = "SECTIONS { .note.a : { *(.note.a) } } INSERT AFTER .note.gnu.build-id;\n" } },
+      { .path = "default", .text = "SECTIONS { .note.b : { *(.note.b) } } INSERT AFTER .note.gnu.build-id;\n" },
+      { "beside-main.o", "beside-one.o", "beside-notes.o", "--build-id", "-dT", "default" } },
+    { "an INSERT script", DAEMON_TEST_RELINKED, { { .path = "insert", .text = "SECTIONS { .parts : { *(part_a) } } INSERT AFTER .data;\n" } },
+      { .path = "insert", .text = "SECTIONS { .parts : { *(part_a) *(part_b) } } INSERT AFTER .data;\n" }, { "beside-main.o", "beside-one.o", "beside-parts.o", "-T", "insert" } },
+    { "a thin archive's member", DAEMON_TEST_RELINKED, { { .path = "thin/member.o", .copy = "beside-one.o" } },
+      { .path = "thin/member.o", .copy = "beside-two.o" }, { "beside-main.o", "thin/libthin.a" } },
+    { "a thin archive's member in the working directory", DAEMON_TEST_RELINKED, { { .path = "thin/member.o", .copy = "beside-one.o" } },
+      { .path = "member.o", .copy = "beside-two.o" }, { "beside-main.o", "thin/libthin.a" } },
+    { "a script's input beside it", DAEMON_TEST_RELINKED, { { .path = "script-1/libinput.a", .text = "INPUT(input.o)\n" }, { .path = "script-2/input.o", .copy = "beside-one.o" } },
+      { .path = "script-1/input.o", .copy = "beside-two.o" }, { "beside-main.o", "script-1/libinput.a", "-Lscript-2" } },
+    { "a library off the line", DAEMON_TEST_REFUSED, { { .path = "off/libdeep.so", .copy = "deep.so" } },
+      { .path = "off/libdeep.so", .copy = "flat.so" }, { "-pie", "beside-main.o", "user.so", "-rpath-link", "off" } },
+    { "a library off the line in an earlier directory", DAEMON_TEST_REFUSED, { { .path = "off-2/libdeep.so", .copy = "deep.so" } },
+      { .path = "off-1/libdeep.so", .copy = "flat.so" }, { "-pie", "beside-main.o", "user.so", "-rpath-link", "off-1:off-2" } },
+    { "a file for ld.so.conf in a directory that a wildcard matches", DAEMON_TEST_REFUSED, { { .path = "old/2/ld.conf", .text = "conf-2\n" }, { .path = "old/1/other", .text = "\n" } },
+      { .path = "old/1/ld.conf", .text = "conf-1\n" }, { "-pie", "beside-main.o", "user.so" } },
+    { "a new directory that ld.so.conf's wildcard matches", DAEMON_TEST_REFUSED, { { .path = "new/2/ld.conf", .text = "conf-2\n" } },
+      { .path = "new/1/ld.conf", .text = "conf-1\n" }, { "-pie", "beside-main.o", "user.so" } },
+    { "a file in the directory of ld.so.conf's include", DAEMON_TEST_REFUSED, { { .path = "conf.d/2.conf", .text = "conf-2\n" } },
+      { .path = "conf.d/1.conf", .text = "conf-1\n" }, { "-pie", "beside-main.o", "user.so" } },
+    { "a file where -R named a directory", DAEMON_TEST_REFUSED, { { 0 } }, { .path = "runpath", .text = "symbols\n" }, { "-pie", "beside-main.o", "beside-one.o", "-R", "runpath" } },
+    { "an input whose old time was restored", DAEMON_TEST_RELINKED, { { .path = "restored.o", .copy = "beside-one.o" } },
+      { .path = "restored.o", .copy = "beside-two.o", .restored = true }, { "beside-main.o", "restored.o" } },
+    { "a hard link to an input", DAEMON_TEST_KEPT, { { .path = "linked.o", .copy = "beside-one.o" } }, { .path = "linked-again.o", .link = "linked.o" }, { "beside-main.o", "linked.o" } },
+};
+
+#define DAEMON_TEST_BESIDES (sizeof(daemon_test_besides) / sizeof(daemon_test_besides[0]))
+
+// Makes a case's file, and the directories it is in; no path is none.
+static bool daemon_test_make(const DaemonTest* test, const DaemonTestFile* file)
+{
+    bool result = file->path == NULL;
+    if (!result)
+    {
+        char path[DAEMON_TEST_PATH_BYTES + 64];
+        char from[DAEMON_TEST_PATH_BYTES + 64];
+        snprintf(path, sizeof(path), "%s/%s", test->directory, file->path);
+        snprintf(from, sizeof(from), "%s/%s", test->directory, file->copy != NULL ? file->copy : file->link != NULL ? file->link : "");
+        for (char* name = strchr(path + strlen(test->directory) + 1, '/'); name != NULL; name = strchr(name + 1, '/'))
+        {
+            *name = 0;
+            mkdir(path, 0755);
+            *name = '/';
+        }
+        struct stat status = { 0 };
+        const bool there = stat(path, &status) == 0;
+        if (file->link != NULL)
+        {
+            result = link(from, path) == 0;
+        }
+        else
+        {
+            uint64_t length = file->text != NULL ? strlen(file->text) : 0;
+            char* bytes = file->copy != NULL ? daemon_test_read(from, &length) : NULL;
+            result = (file->text != NULL || bytes != NULL) && daemon_test_write(path, file->text != NULL ? file->text : bytes, length);
+            free(bytes);
+        }
+        const struct timespec times[2] = { status.st_atim, status.st_mtim };
+        result = result && (!file->restored || (there && utimensat(AT_FDCWD, path, times, 0) == 0));
+    }
+    return result;
+}
+
+// Links a case's line into `output`, with --time, whose lines only a full link prints: `full` says whether it did.
+static int daemon_test_beside_link(const DaemonTest* test, const DaemonTestBeside* beside, bool daemon, const char* output, bool* full)
+{
+    char log[DAEMON_TEST_PATH_BYTES + 64];
+    char* arguments[14] = { (char*)test->ld, "--time", "-o", (char*)output };
+    for (uint32_t i = 0; i < 8; i += 1)
+    {
+        arguments[4 + i] = (char*)beside->line[i];
+    }
+    snprintf(log, sizeof(log), "%s/beside.link", test->directory);
+    const int result = daemon_test_spawn(test, arguments, daemon ? test->client_environment : environ, log);
+    uint64_t length = 0;
+    char* text = daemon_test_read(log, &length);
+    *full = text != NULL && memmem(text, length, "write", 5) != NULL;
+    free(text);
+    return result;
+}
+
+// The line's link into `output` by a request on the daemon's socket itself (buster_ld_client_request in
+// buster_ld_daemon.c): without a client's start, two links fit in one tick of the clock. The exit status, or -1.
+static int daemon_test_beside_request(const DaemonTest* test, const DaemonTestBeside* beside, const char* output)
+{
+    char wire[4096];
+    const char* words[11] = { test->directory, "-o", output };
+    uint32_t count = 3;
+    for (uint32_t i = 0; i < 8 && beside->line[i] != NULL; i += 1)
+    {
+        words[count] = beside->line[i];
+        count += 1;
+    }
+    size_t length = 4 * sizeof(uint32_t);
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        const uint32_t bytes = (uint32_t)strlen(words[i]);
+        if (length + sizeof(bytes) + bytes + 1 <= sizeof(wire))
+        {
+            memcpy(wire + length, &bytes, sizeof(bytes));
+            memcpy(wire + length + sizeof(bytes), words[i], bytes + 1);
+        }
+        length += sizeof(bytes) + bytes + 1;
+    }
+    const uint32_t header[4] = { DAEMON_TEST_MAGIC, 0, count - 1, (uint32_t)(length - sizeof(header)) };
+    memcpy(wire, header, sizeof(header));
+    struct sockaddr_un address = { .sun_family = AF_UNIX };
+    snprintf(address.sun_path, sizeof(address.sun_path), "%s", test->socket);
+    uint32_t response[3] = { 0 };
+    const int descriptor = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    const bool answered = descriptor >= 0 && length <= sizeof(wire) && connect(descriptor, (const struct sockaddr*)&address, sizeof(address)) == 0 &&
+                          send(descriptor, wire, length, MSG_NOSIGNAL) == (ssize_t)length &&
+                          recv(descriptor, response, sizeof(response), MSG_WAITALL) == (ssize_t)sizeof(response) && response[0] == DAEMON_TEST_MAGIC;
+    if (descriptor >= 0)
+    {
+        close(descriptor);
+    }
+    return answered ? (int)response[1] : -1;
+}
+
+// Whether a file kept its identity, size and times: no look at them shows that it was written in between.
+static bool daemon_test_hidden(const struct stat* a, const struct stat* b)
+{
+    return a->st_dev == b->st_dev && a->st_ino == b->st_ino && a->st_size == b->st_size && a->st_mtim.tv_sec == b->st_mtim.tv_sec && a->st_mtim.tv_nsec == b->st_mtim.tv_nsec &&
+           a->st_ctim.tv_sec == b->st_ctim.tv_sec && a->st_ctim.tv_nsec == b->st_ctim.tv_nsec;
+}
+
+// Files written right after a link, and as long as before: where a file system's times are the clock's ticks, a write in the
+// tick in which the link read or wrote the file is hidden. What takes turns is an ordering file; an input of one line; an
+// input of two lines, whose links are both full ones, since their outputs are removed first; and the inputs of two lines that
+// write one output, where the first line's next link must see the second's. Whether on `coarse` times each kind had
+// DAEMON_TEST_TURNS hidden writes, each of which a daemon that trusts them gets wrong.
+static bool daemon_test_beside_turns(DaemonTest* test, const char* where, bool coarse)
+{
+    typedef struct DaemonTestTurn DaemonTestTurn;
+    struct DaemonTestTurn
+    {
+        const char* what;
+        DaemonTestFile files[2];
+        DaemonTestBeside lines[2];
+        const char* outputs[2];
+        bool removed;
+    };
+    static const DaemonTestTurn turns[] = {
+        {
+            .what = "an ordering file",
+            .files = { { .path = "order", .text = "second\nfirst\n" }, { .path = "order", .text = "first\nsecond\n" } },
+            .lines = { { .line = { "-shared", "beside-names.o", "--symbol-ordering-file=order" } }, { .line = { "-shared", "beside-names.o", "--symbol-ordering-file=order" } } },
+            .outputs = { "turn", "turn" },
+        },
+        {
+            .what = "an input",
+            .files = { { .path = "turn.o", .copy = "beside-one.o" }, { .path = "turn.o", .copy = "beside-two.o" } },
+            .lines = { { .line = { "beside-main.o", "turn.o" } }, { .line = { "beside-main.o", "turn.o" } } },
+            .outputs = { "turn", "turn" },
+        },
+        {
+            .what = "an input of two lines",
+            .files = { { .path = "turn.o", .copy = "beside-one.o" }, { .path = "turn.o", .copy = "beside-two.o" } },
+            .lines = { { .line = { "beside-main.o", "turn.o" } }, { .line = { "beside-main.o", "turn.o" } } },
+            .outputs = { "turn-one", "turn-two" },
+            .removed = true,
+        },
+        {
+            .what = "another line's output",
+            .lines = { { .line = { "beside-main.o", "beside-one.o" } }, { .line = { "beside-main.o", "beside-two.o" } } },
+            .outputs = { "turn", "turn" },
+        },
+    };
+    char fresh[2][DAEMON_TEST_PATH_BYTES + 64];
+    bool shown = true;
+    snprintf(fresh[0], sizeof(fresh[0]), "%s/turn-0", test->directory);
+    snprintf(fresh[1], sizeof(fresh[1]), "%s/turn-1", test->directory);
+    for (uint32_t t = 0; t < sizeof(turns) / sizeof(turns[0]); t += 1)
+    {
+        const DaemonTestTurn* turn = &turns[t];
+        // The file that is written twice: the one that takes turns, or the lines' output.
+        const bool written = turn->files[0].path == NULL;
+        char outputs[2][DAEMON_TEST_PATH_BYTES + 64];
+        char file[DAEMON_TEST_PATH_BYTES + 64];
+        char what[128];
+        bool full = false;
+        bool ready = true;
+        snprintf(what, sizeof(what), "%s, %s", turn->what, where);
+        snprintf(file, sizeof(file), "%s/%s", test->directory, written ? turn->outputs[0] : turn->files[0].path);
+        for (uint32_t i = 0; i < 2; i += 1)
+        {
+            snprintf(outputs[i], sizeof(outputs[i]), "%s/%s", test->directory, turn->outputs[i]);
+            ready = ready && daemon_test_make(test, &turn->files[i]) && daemon_test_beside_link(test, &turn->lines[i], false, i == 0 ? "turn-0" : "turn-1", &full) == 0;
+        }
+        daemon_test_expect(test, ready && !daemon_test_same_bytes(fresh[0], fresh[1]), "the turns' two fresh links differ", what);
+        uint32_t turned = 0;
+        uint32_t hidden = 0;
+        uint32_t wrong = 0;
+        while (ready && (turned < DAEMON_TEST_TURNS || (coarse && hidden < DAEMON_TEST_TURNS && turned < DAEMON_TEST_TURNS_MOST)))
+        {
+            struct stat before = { 0 };
+            struct stat after = { 0 };
+            for (uint32_t i = 0; turn->removed && i < 2; i += 1)
+            {
+                unlink(outputs[i]);
+            }
+            bool linked = daemon_test_make(test, &turn->files[0]) && daemon_test_beside_request(test, &turn->lines[0], turn->outputs[0]) == 0 && stat(file, &before) == 0;
+            linked = linked && daemon_test_make(test, &turn->files[1]) && (!written || daemon_test_beside_request(test, &turn->lines[1], turn->outputs[1]) == 0) && stat(file, &after) == 0;
+            const uint32_t last = written ? 0 : 1;
+            linked = linked && daemon_test_beside_request(test, &turn->lines[last], turn->outputs[last]) == 0;
+            wrong += linked && daemon_test_same_bytes(outputs[last], fresh[last]) ? 0 : 1;
+            hidden += linked && daemon_test_hidden(&before, &after) ? 1 : 0;
+            turned += 1;
+        }
+        daemon_test_expect(test, wrong == 0, "the daemon sees a file written right after its last link", what);
+        if (coarse)
+        {
+            printf("  daemon: %s: %u of %u rewrites kept the file's identity, size and times; %u wrong outputs\n", what, hidden, turned, wrong);
+        }
+        shown = shown && hidden >= DAEMON_TEST_TURNS;
+    }
+    return shown;
+}
+
+// The turns on a ramfs, whose times are the clock's ticks: Linux 6.13 and later give ext4, XFS, btrfs and tmpfs finer ones,
+// which hide a daemon that trusts a tick. It is --coarse's directory, or one that this process, a child of the test's, mounts
+// in a namespace of its own, for which it needs no privilege where the system lets it. 0 for turns that pass, 1 for ones
+// that fail, 2 where there is no such directory, and 3 where the turns pass but too few writes were hidden.
+static int daemon_test_beside_coarse(const DaemonTest* outer)
+{
+    static const char* const files[] = { "beside-main.o", "beside-one.o", "beside-two.o", "beside-names.o" };
+    DaemonTest test = *outer;
+    const bool given = outer->coarse != NULL;
+    test.failures = 0;
+    test.daemon = 0;
+    snprintf(test.directory, sizeof(test.directory), "%.*s/%s", 80, given ? outer->coarse : outer->directory, given ? "daemon-XXXXXX" : "coarse");
+    bool mounted = false;
+    if (given)
+    {
+        mounted = mkdtemp(test.directory) != NULL;
+    }
+    else
+    {
+        char maps[2][64];
+        snprintf(maps[0], sizeof(maps[0]), "%u %u 1", (unsigned)geteuid(), (unsigned)geteuid());
+        snprintf(maps[1], sizeof(maps[1]), "%u %u 1", (unsigned)getegid(), (unsigned)getegid());
+        const bool root = geteuid() == 0;
+        mounted = unshare(CLONE_NEWNS | (root ? 0 : CLONE_NEWUSER)) == 0;
+        mounted = mounted && (root || (daemon_test_write("/proc/self/setgroups", "deny", 4) && daemon_test_write("/proc/self/uid_map", maps[0], strlen(maps[0])) &&
+                                       daemon_test_write("/proc/self/gid_map", maps[1], strlen(maps[1]))));
+        mounted = mounted && mount("none", "/", NULL, MS_REC | MS_PRIVATE, NULL) == 0 && mkdir(test.directory, 0755) == 0 && mount("ramfs", test.directory, "ramfs", 0, NULL) == 0;
+    }
+    snprintf(test.socket, sizeof(test.socket), "%.*s/s", 100, test.directory);
+    bool shown = false;
+    if (mounted)
+    {
+        bool ready = true;
+        for (uint32_t i = 0; i < sizeof(files) / sizeof(files[0]); i += 1)
+        {
+            char from[DAEMON_TEST_PATH_BYTES + 64];
+            char to[DAEMON_TEST_PATH_BYTES + 64];
+            uint64_t length = 0;
+            snprintf(from, sizeof(from), "%s/%s", outer->directory, files[i]);
+            snprintf(to, sizeof(to), "%s/%s", test.directory, files[i]);
+            char* bytes = daemon_test_read(from, &length);
+            ready = ready && bytes != NULL && daemon_test_write(to, bytes, length);
+            free(bytes);
+        }
+        ready = ready && daemon_test_start(&test, NULL);
+        daemon_test_expect(&test, ready, "the daemon on coarse times starts", test.socket);
+        if (ready)
+        {
+            shown = daemon_test_beside_turns(&test, "on coarse times", true);
+            daemon_test_expect(&test, daemon_test_stop(&test), "the daemon on coarse times stops with status 0", "after its links");
+        }
+        char* arguments[] = { "rm", "-rf", test.directory, NULL };
+        if (given && test.failures == 0)
+        {
+            daemon_test_spawn(outer, arguments, environ, NULL);
+        }
+    }
+    return !mounted ? 2 : test.failures != 0 ? 1 : shown ? 0 : 3;
+}
+
+// Each case: its line linked by the daemon twice, the second time by keeping the output, then, after the change of one
+// file, once more, which must do as a fresh link does.
+static void daemon_test_beside(DaemonTest* test)
+{
+    // Past the file system's timestamp granularity, at most a 100 Hz tick.
+    const struct timespec tick = { .tv_nsec = 20000000 };
+    char path[DAEMON_TEST_PATH_BYTES + 64];
+    char fresh[DAEMON_TEST_PATH_BYTES + 64];
+    char first[DAEMON_TEST_PATH_BYTES + 64];
+    snprintf(path, sizeof(path), "%s/beside", test->directory);
+    snprintf(fresh, sizeof(fresh), "%s/beside-fresh", test->directory);
+    snprintf(first, sizeof(first), "%s/beside-first", test->directory);
+    char* compile[DAEMON_TEST_BESIDE_UNITS + 8] = { (char*)test->clang, "-O1", "-fPIC", "-ffreestanding", "-ffunction-sections", "-c" };
+    bool ready = true;
+    for (uint32_t i = 0; i < DAEMON_TEST_BESIDE_UNITS; i += 1)
+    {
+        compile[6 + i] = (char*)daemon_test_beside_units[i].path;
+        ready = ready && daemon_test_make(test, &daemon_test_beside_units[i]);
+    }
+    const DaemonTestFile member = { .path = "thin/member.o", .copy = "beside-one.o" };
+    ready = ready && daemon_test_spawn(test, compile, environ, NULL) == 0 && daemon_test_make(test, &member);
+    for (uint32_t i = 0; ready && i < sizeof(daemon_test_beside_archives) / sizeof(daemon_test_beside_archives[0]); i += 1)
+    {
+        const char* const* archive = daemon_test_beside_archives[i];
+        char* arguments[] = { "ar", (char*)archive[0], (char*)archive[1], (char*)archive[2], NULL };
+        ready = daemon_test_spawn(test, arguments, environ, NULL) == 0;
+    }
+    for (uint32_t i = 0; ready && i < sizeof(daemon_test_beside_libraries) / sizeof(daemon_test_beside_libraries[0]); i += 1)
+    {
+        char* const* library = (char* const*)daemon_test_beside_libraries[i];
+        char* arguments[] = { (char*)test->ld, "-shared", library[0], library[1], library[2], library[3], library[4], NULL };
+        ready = daemon_test_spawn(test, arguments, environ, NULL) == 0;
+    }
+    for (uint32_t i = 0; i < sizeof(daemon_test_beside_files) / sizeof(daemon_test_beside_files[0]); i += 1)
+    {
+        ready = ready && daemon_test_make(test, &daemon_test_beside_files[i]);
+    }
+    daemon_test_expect(test, ready, "the files of the links' other cases are made", test->directory);
+    for (uint32_t i = 0; ready && i < DAEMON_TEST_BESIDES; i += 1)
+    {
+        const DaemonTestBeside* beside = &daemon_test_besides[i];
+        bool full = false;
+        bool made = daemon_test_make(test, &beside->before[0]) && daemon_test_make(test, &beside->before[1]);
+        nanosleep(&tick, NULL);
+        made = made && daemon_test_beside_link(test, beside, true, "beside", &full) == 0;
+        daemon_test_expect(test, made && full, "the line links through the daemon in full", beside->what);
+        const bool kept = daemon_test_beside_link(test, beside, true, "beside", &full) == 0 && !full;
+        daemon_test_expect(test, kept, "the daemon keeps the output while nothing changes", beside->what);
+        daemon_test_expect(test, made && rename(path, first) == 0 && daemon_test_beside_link(test, beside, true, "beside", &full) == 0 && daemon_test_same_bytes(path, first),
+                           "the daemon makes an output again that is gone", beside->what);
+        daemon_test_expect(test, daemon_test_make(test, &beside->change), "the case's change is made", beside->what);
+        const int fresh_status = daemon_test_beside_link(test, beside, false, "beside-fresh", &full);
+        const int status = daemon_test_beside_link(test, beside, true, "beside", &full);
+        const bool refused = beside->after == DAEMON_TEST_REFUSED;
+        daemon_test_expect(test, refused == (fresh_status != 0) && refused == (status != 0), refused ? "the daemon refuses the line as a fresh link does" : "the changed line links", beside->what);
+        if (!refused)
+        {
+            const bool same = beside->after == DAEMON_TEST_KEPT;
+            daemon_test_expect(test, full != same, same ? "the daemon keeps the output after a change of nothing it read" : "the daemon links in full after the change", beside->what);
+            daemon_test_expect(test, daemon_test_same_bytes(path, fresh), "the daemon's output after the change is the fresh link's bytes", beside->what);
+            daemon_test_expect(test, daemon_test_same_bytes(first, fresh) == same, same ? "the change leaves a fresh link's bytes" : "the change shows in a fresh link", beside->what);
+        }
+    }
+    if (ready)
+    {
+        daemon_test_beside_turns(test, "in the test's directory", false);
+        fflush(stdout);
+        const pid_t child = fork();
+        if (child == 0)
+        {
+            exit(daemon_test_beside_coarse(test));
+        }
+        const int coarse = child > 0 ? daemon_test_wait(child) : -1;
+        const char* const missing = coarse == 2 ? "there is no ramfs" : coarse == 3 ? "too few rewrites were hidden" : NULL;
+        daemon_test_expect(test, coarse == 0 || (missing != NULL && test->coarse == NULL), "the turns pass on coarse times", missing != NULL ? missing : "see above");
+        if (missing != NULL && test->coarse == NULL)
+        {
+            printf("  daemon: %s, so nothing shows whether the daemon trusts coarse times\n", missing);
+        }
+    }
+}
+
 // One version option with the object that names no external symbol or without, on the line or in a response file: through the daemon
 // twice, as a kept link must not swallow the version line, and without it.
 static void daemon_test_version(DaemonTest* test, const char* option, bool input, bool response)
@@ -1512,7 +1984,13 @@ int main(int argc, char** argv)
     int result = 2;
     // The linker by its absolute path: the links and runs start in the test's directory.
     char ld[PATH_MAX];
+    char coarse_path[PATH_MAX];
+    const bool coarse = argc > 2 && strcmp(argv[1], "--coarse") == 0;
+    const char* const coarse_directory = !coarse ? NULL : realpath(argv[2], coarse_path) != NULL ? coarse_path : argv[2];
+    argc -= coarse ? 2 : 0;
+    argv += coarse ? 2 : 0;
     DaemonTest test = {
+        .coarse = coarse_directory,
         .ld = argc > 1 && realpath(argv[1], ld) != NULL ? ld : NULL,
         .clang = argc > 2 ? argv[2] : "clang",
     };
@@ -1520,7 +1998,7 @@ int main(int argc, char** argv)
     snprintf(test.directory, sizeof(test.directory), "%s/buster-daemon-XXXXXX", temporary);
     if (argc < 2 || argc > 3)
     {
-        fprintf(stderr, "usage: daemon BUSTER_LD [CLANG]\n");
+        fprintf(stderr, "usage: daemon [--coarse DIRECTORY] BUSTER_LD [CLANG]\n");
     }
     else if (test.ld == NULL || access(test.ld, X_OK) != 0 || mkdtemp(test.directory) == NULL || strlen(test.directory) > 80)
     {
@@ -1580,6 +2058,17 @@ int main(int argc, char** argv)
             daemon_test_pools(&test);
         }
         daemon_test_expect(&test, !resizing || daemon_test_stop(&test), "the daemon stops with status 0", "after the edits of a size of their own");
+        char conf[DAEMON_TEST_PATH_BYTES + 64];
+        snprintf(conf, sizeof(conf), "%s/ld.so.conf", test.directory);
+        setenv("BUSTER_TEST_LD_SO_CONF", conf, 1);
+        const bool beside_started = daemon_test_start(&test, NULL);
+        daemon_test_expect(&test, beside_started, "the daemon for what else decides a link starts", test.socket);
+        if (beside_started)
+        {
+            daemon_test_beside(&test);
+        }
+        daemon_test_expect(&test, !beside_started || daemon_test_stop(&test), "the daemon for what else decides a link stops with status 0", "after its links");
+        unsetenv("BUSTER_TEST_LD_SO_CONF");
         // Two entries for three programs: each seed evicts the oldest, and each edit's link finds its entry gone or
         // reseeded; its output must still be the fresh link's.
         const bool started = daemon_test_start(&test, "2");

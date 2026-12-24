@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <poll.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -16,8 +17,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -73,12 +77,14 @@ struct WfGateCfg
     char host_flag_text[1024];
     char* host_flags[32];
     uint32_t host_flag_count;
-    // buster-wf's, buster-wf-cc's and buster-wf-cxx's own flags, from the tree's drivers.flags (#5964).
+    // buster-wf's, buster-wf-cc's, buster-wf-opt's and buster-wf-cxx's own flags, from the tree's drivers.flags (#5964, #5965).
     char wf_flag_text[8192];
     char cc_flag_text[8192];
+    char opt_flag_text[8192];
     char cxx_flag_text[8192];
     WfDriverFlags wf_flags;
     WfDriverFlags cc_flags;
+    WfDriverFlags opt_flags;
     WfDriverFlags cxx_flags;
     // The RAD Debugger's tree, the directory holding src/ (rad_root's raddebugger/ on the 9700X, rad_root itself for
     // tools/ci/fetch-pinned.c's checkout), and its include options: the 9700X's frozen headers under rad_root/headers, or
@@ -215,14 +221,281 @@ static bool wf_files_equal(const char* a, const char* b)
     return eq;
 }
 
+// The commands started last with a time limit, by their process id, so that the wait for one that ran out of time says which
+// and after how long (#6245). A later process may take a slot; the message is then without them.
+#define BUSTER_WF_LIMIT_SLOTS 1024u
+typedef struct WfProcLimit WfProcLimit;
+struct WfProcLimit
+{
+    pid_t pid;
+    uint32_t sec;
+    double start;
+    bool reaped;
+    char command[200];
+};
+static WfProcLimit wf_proc_limits[BUSTER_WF_LIMIT_SLOTS];
+
+// PID's entry, or else NULL: the first from its number's slot on, past the entries of other processes.
+static WfProcLimit* wf_limit_find(pid_t pid)
+{
+    WfProcLimit* result = NULL;
+    for (uint32_t i = 0u; i < BUSTER_WF_LIMIT_SLOTS && result == NULL; i += 1u)
+    {
+        WfProcLimit* const limit = &wf_proc_limits[((uint32_t)pid + i) % BUSTER_WF_LIMIT_SLOTS];
+        result = limit->pid == pid ? limit : NULL;
+    }
+    return result;
+}
+
+// A process that has not been waited for keeps its entry, however many start and end meanwhile: with every entry held by one,
+// the gates end here.
+static void wf_limit_note(pid_t pid, char* const* argv, uint32_t timeout_sec)
+{
+    if (pid > 0)
+    {
+        WfProcLimit* limit = NULL;
+        for (uint32_t i = 0u; i < BUSTER_WF_LIMIT_SLOTS && limit == NULL; i += 1u)
+        {
+            WfProcLimit* const slot = &wf_proc_limits[((uint32_t)pid + i) % BUSTER_WF_LIMIT_SLOTS];
+            limit = slot->pid == 0 || slot->pid == pid || slot->reaped ? slot : NULL;
+        }
+        if (limit == NULL)
+        {
+            fprintf(stderr, "[time] FAIL: %u commands have not been waited for: no room for another's time limit\n", BUSTER_WF_LIMIT_SLOTS);
+            exit(1);
+        }
+        const char* const slash = strrchr(argv[0], '/');
+        limit->pid = pid;
+        limit->reaped = false;
+        limit->sec = timeout_sec;
+        limit->start = wf_now_sec();
+        size_t n = 0u;
+        for (uint32_t i = 0u; argv[i] != NULL && n < sizeof(limit->command); i += 1u)
+        {
+            const char* const word = i == 0u && slash != NULL ? slash + 1 : argv[i];
+            n += (size_t)snprintf(limit->command + n, sizeof(limit->command) - n, "%s%s", i != 0u ? " " : "", word);
+        }
+    }
+}
+
+// Whether PID, which SIGALRM has just ended, ran out of its time: not when it had no limit or had not reached it.
+static bool wf_limit_reached(pid_t pid)
+{
+    const WfProcLimit* const limit = wf_limit_find(pid);
+    return limit != NULL && limit->sec != 0u && wf_now_sec() - limit->start >= (double)limit->sec - 0.05;
+}
+
+// Says that SIGALRM ended PID, TIMED_OUT if as its time limit: its log is often empty, and the caller's message reads as a failed
+// check.
+static void wf_limit_report(pid_t pid, bool timed_out)
+{
+    const WfProcLimit* const limit = wf_limit_find(pid);
+    if (timed_out)
+    {
+        fprintf(stderr, "[time] FAIL: ran out of time after %u s, before it could pass or fail: %s\n", limit->sec, limit->command);
+    }
+    else
+    {
+        fprintf(stderr, "[time] FAIL: ended by a SIGALRM that is not known to be its time limit's: %s\n", limit != NULL ? limit->command : "an earlier command");
+    }
+}
+
+// The guard kills the process groups of the commands that still run once this process and its workers have ended, whatever ended
+// them: Ctrl-C reaches only their own group, and nothing can be done after a SIGKILL (#6245). A command sends it its number and a
+// pidfd of itself, and the wait for the command the number negated, before the number can be another's. A wf_gates that this one
+// starts has a guard of its own.
+static int wf_guard_fd = -1;
+static pid_t wf_guard_pid = -1;
+
+// Linux 6.9's: signals the process group that a pidfd's process leads or led. The pidfd stands for that process and not for its
+// number, which may be another group's once init has reaped the leader.
+#define BUSTER_WF_PIDFD_SIGNAL_GROUP 4u
+
+typedef union WfGuardControl WfGuardControl;
+union WfGuardControl
+{
+    struct cmsghdr header;
+    char bytes[CMSG_SPACE(sizeof(int))];
+};
+
+// Sends NUMBER, with the descriptor FD if it is not negative. False if it can't.
+static bool wf_guard_send(int32_t number, int fd)
+{
+    struct iovec part = { .iov_base = &number, .iov_len = sizeof(number) };
+    WfGuardControl control = { 0 };
+    struct msghdr message = { .msg_iov = &part, .msg_iovlen = 1u };
+    if (fd >= 0)
+    {
+        message.msg_control = control.bytes;
+        message.msg_controllen = sizeof(control.bytes);
+        struct cmsghdr* const header = CMSG_FIRSTHDR(&message);
+        header->cmsg_level = SOL_SOCKET;
+        header->cmsg_type = SCM_RIGHTS;
+        header->cmsg_len = CMSG_LEN(sizeof(int));
+        memcpy(CMSG_DATA(header), &fd, sizeof(fd));
+    }
+    ssize_t n;
+    do
+    {
+        n = sendmsg(wf_guard_fd, &message, MSG_NOSIGNAL);
+    } while (n < 0 && errno == EINTR);
+    return n == (ssize_t)sizeof(number);
+}
+
+// For a command, before it runs: puts its group, which it leads, in the guard's list.
+static bool wf_guard_enter(void)
+{
+    const int self = (int)syscall(SYS_pidfd_open, getpid(), 0u);
+    const bool ok = self >= 0 && wf_guard_send((int32_t)getpid(), self);
+    if (self >= 0)
+    {
+        (void)close(self);
+    }
+    return ok;
+}
+
+static void wf_guard_run(int socket)
+{
+    static struct
+    {
+        int32_t number;
+        int fd;
+    } groups[4096];
+    const uint32_t cap = sizeof(groups) / sizeof(groups[0]);
+    uint32_t count = 0u;
+    bool open = true;
+    while (open)
+    {
+        int32_t number = 0;
+        struct iovec part = { .iov_base = &number, .iov_len = sizeof(number) };
+        WfGuardControl control = { 0 };
+        struct msghdr message = { .msg_iov = &part, .msg_iovlen = 1u, .msg_control = control.bytes, .msg_controllen = sizeof(control.bytes) };
+        const ssize_t n = recvmsg(socket, &message, MSG_CMSG_CLOEXEC);
+        const struct cmsghdr* const header = n > 0 ? CMSG_FIRSTHDR(&message) : NULL;
+        open = n > 0 || (n < 0 && errno == EINTR);
+        if (header != NULL && header->cmsg_type == SCM_RIGHTS)
+        {
+            int fd = -1;
+            memcpy(&fd, CMSG_DATA(header), sizeof(fd));
+            if (count < cap)
+            {
+                groups[count].number = number;
+                groups[count].fd = fd;
+                count += 1u;
+            }
+            else
+            {
+                (void)close(fd);
+            }
+        }
+        for (uint32_t i = 0u; n > 0 && number < 0 && i < count; i += 1u)
+        {
+            if (groups[i].number == -number)
+            {
+                (void)close(groups[i].fd);
+                count -= 1u;
+                groups[i] = groups[count];
+                break;
+            }
+        }
+    }
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        (void)syscall(SYS_pidfd_send_signal, groups[i].fd, SIGKILL, NULL, BUSTER_WF_PIDFD_SIGNAL_GROUP);
+    }
+}
+
+// Whether this kernel signals a process group through a pidfd; says so if it doesn't. Signal 0 reaches no one, and this process
+// need not lead its group.
+static bool wf_guard_supported(void)
+{
+    const int self = (int)syscall(SYS_pidfd_open, getpid(), 0u);
+    const bool ok = self >= 0 && (syscall(SYS_pidfd_send_signal, self, 0, NULL, BUSTER_WF_PIDFD_SIGNAL_GROUP) == 0 || errno == ESRCH);
+    if (!ok)
+    {
+        fprintf(stderr, "wf_gates: needs Linux 6.9 or later, whose pidfd_send_signal reaches a process group (PIDFD_SIGNAL_PROCESS_GROUP): %s\n", strerror(errno));
+    }
+    if (self >= 0)
+    {
+        (void)close(self);
+    }
+    return ok;
+}
+
+// Starts this process's guard, in a session of its own, so that what ends this process doesn't end it. False if it can't.
+static bool wf_guard_start(void)
+{
+    int ends[2];
+    bool ok = socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, ends) == 0;
+    if (ok)
+    {
+        const pid_t pid = fork();
+        if (pid == 0)
+        {
+            (void)setsid();
+            (void)signal(SIGINT, SIG_IGN);
+            (void)signal(SIGTERM, SIG_IGN);
+            (void)signal(SIGHUP, SIG_IGN);
+            (void)close(ends[1]);
+            // Whoever reads this process's output doesn't wait for the guard.
+            const int null = open("/dev/null", O_RDWR);
+            for (int fd = 0; fd < 3 && null >= 0; fd += 1)
+            {
+                (void)dup2(null, fd);
+            }
+            wf_guard_run(ends[0]);
+            _exit(0);
+        }
+        (void)close(ends[0]);
+        wf_guard_fd = ends[1];
+        wf_guard_pid = pid;
+        ok = pid > 0;
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "wf_gates: can't start the process that ends its commands with it: %s\n", strerror(errno));
+    }
+    return ok;
+}
+
+// Ends the guard, which has nothing left to kill then, and reaps it.
+static void wf_guard_stop(void)
+{
+    int status = 0;
+    (void)close(wf_guard_fd);
+    wf_guard_fd = -1;
+    while (waitpid(wf_guard_pid, &status, 0) < 0 && errno == EINTR)
+    {
+    }
+}
+
+// fork for a worker of this process, which dies with it.
+static pid_t wf_fork_worker(void)
+{
+    const pid_t self = getpid();
+    const pid_t pid = fork();
+    if (pid == 0 && (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != self))
+    {
+        _exit(126);
+    }
+    return pid;
+}
+
+// Starts ARGV in a process group of its own, which wf_wait_proc_end clears when a signal ends the command, whose alarm is not its
+// children's, and the guard when this process ends first.
 static pid_t wf_spawn_proc(
     char* const* argv, const char* cwd, const char* stdin_path,
     const char* stdout_path, const char* stderr_path,
     const char* const* env_kv, uint32_t env_cnt, uint32_t timeout_sec)
 {
-    const pid_t pid = fork();
+    const pid_t pid = wf_fork_worker();
     if (pid == 0)
     {
+        (void)setpgid(0, 0);
+        if (!wf_guard_enter())
+        {
+            _exit(126);
+        }
         if (timeout_sec > 0u)
         {
             alarm(timeout_sec);
@@ -272,54 +545,85 @@ static pid_t wf_spawn_proc(
         execvp(argv[0], argv);
         _exit(127);
     }
+    if (pid > 0)
+    {
+        // Here too, so that the group exists before anything can want to end it.
+        (void)setpgid(pid, pid);
+    }
+    wf_limit_note(pid, argv, timeout_sec);
     return pid;
 }
 
-// Waits for PID and returns its exit status, 128 + the signal that ended it, or -1. CPU_SEC, if not NULL, gets the CPU
-// time of the process and of the children it waited for.
-static int wf_wait_proc_cpu(pid_t pid, double* cpu_sec)
+// Kills what is left of PID's process group once a signal has ended PID, which is not reaped yet, so that its number is still its own.
+static void wf_group_kill(pid_t pid)
+{
+    siginfo_t info = { 0 };
+    int rc;
+    do
+    {
+        rc = waitid(P_PID, (id_t)pid, &info, WEXITED | WNOWAIT);
+    } while (rc < 0 && errno == EINTR);
+    if (rc == 0 && info.si_code != CLD_EXITED)
+    {
+        (void)kill(-pid, SIGKILL);
+    }
+    (void)wf_guard_send(-(int32_t)pid, -1);
+}
+
+// Waits for PID and returns its exit status, 128 + the signal that ended it, or -1. After a signal, nothing of its process group runs
+// on. CPU_SEC, if not NULL, gets the CPU time of the process and of the children it waited for; TIMED_OUT whether its time limit
+// ended it.
+static int wf_wait_proc_end(pid_t pid, double* cpu_sec, bool* timed_out)
 {
     struct rusage usage = { 0 };
-    int result;
-    bool done = false;
-    if (pid < 0)
-    {
-        result = -1;
-    }
-    else
+    int result = -1;
+    *timed_out = false;
+    if (pid >= 0)
     {
         int status = 0;
-        while (wait4(pid, &status, 0, &usage) < 0)
+        pid_t ended;
+        wf_group_kill(pid);
+        do
         {
-            if (errno != EINTR)
+            ended = wait4(pid, &status, 0, &usage);
+        } while (ended < 0 && errno == EINTR);
+        // Another failure leaves the entry: the process may still run.
+        WfProcLimit* const limit = ended == pid || (ended < 0 && errno == ECHILD) ? wf_limit_find(pid) : NULL;
+        if (ended == pid && WIFEXITED(status))
+        {
+            result = WEXITSTATUS(status);
+        }
+        else if (ended == pid && WIFSIGNALED(status))
+        {
+            result = 128 + WTERMSIG(status);
+            *timed_out = WTERMSIG(status) == SIGALRM && wf_limit_reached(pid);
+            // The others were killed and are init's to reap: 2 s for that at most, as an init may not.
+            const struct timespec pause = { .tv_nsec = 1000000 };
+            for (uint32_t i = 0u; i < 2000u && kill(-pid, 0) == 0; i += 1u)
             {
-                result = -1;
-                done = true;
-                break;
+                (void)nanosleep(&pause, NULL);
             }
         }
-        if (!done)
+        if (limit != NULL)
         {
-            if (WIFEXITED(status))
-            {
-                result = WEXITSTATUS(status);
-            }
-            else
-            {
-                if (WIFSIGNALED(status))
-                {
-                    result = 128 + WTERMSIG(status);
-                }
-                else
-                {
-                    result = -1;
-                }
-            }
+            limit->reaped = true;
         }
     }
     if (cpu_sec != NULL)
     {
         *cpu_sec = (double)(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) + (double)(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) * 1e-6;
+    }
+    return result;
+}
+
+// As wf_wait_proc_end, and says so when a SIGALRM ended PID.
+static int wf_wait_proc_cpu(pid_t pid, double* cpu_sec)
+{
+    bool timed_out = false;
+    const int result = wf_wait_proc_end(pid, cpu_sec, &timed_out);
+    if (result == 128 + SIGALRM)
+    {
+        wf_limit_report(pid, timed_out);
     }
     return result;
 }
@@ -734,7 +1038,7 @@ static bool wf_list_holds(const char* list, const char* name)
 }
 
 // Whether the gate runs: --only absent, `all`, or a list that holds it, and --except's list doesn't. The msan and tsan
-// gates (#5467), the csmith gate (#5524) and the gen gate (#5638) run only where the list names them: `all` is the thirteen gates every
+// gates (#5467), the csmith gate (#5524) and the gen gate (#5638) run only where the list names them: `all` is the fourteen gates every
 // pull request runs, msan and tsan are the merge queue's items, csmith, which needs Csmith, runs beside tsan, and gen needs gcc.
 static bool wf_gate_selected(const WfGateCfg* cfg, const char* name)
 {
@@ -1144,12 +1448,12 @@ static const char* const wf_build_logs[BUSTER_WF_BUILD_COUNT] = {
 #define BUSTER_WF_PROGRAM_GATES "self,tile,ctest,sqlite,lua,musl,rad,skip"
 static const char* const wf_build_users[BUSTER_WF_BUILD_COUNT] = {
     BUSTER_WF_PROGRAM_GATES,
-    BUSTER_WF_PROGRAM_GATES ",objcheck,tsan,csmith,gen",
+    BUSTER_WF_PROGRAM_GATES ",objcheck,calls,tsan,csmith,gen",
     "san",
     "self,ctest,sqlite,lua,musl,rad",
     "msan",
     "tsan",
-    "self,ctest,sqlite,lua,musl,rad,objcheck,csmith",
+    "self,ctest,sqlite,lua,musl,rad,objcheck,calls,csmith",
     "opt",
     "san",
     "opt",
@@ -1168,7 +1472,7 @@ static const char* const wf_build_users[BUSTER_WF_BUILD_COUNT] = {
     "cxx",
 };
 static const char* const wf_gate_names[] = {
-    "all", "build", "self", "tile", "ctest", "sqlite", "lua", "musl", "rad", "skip", "objcheck", "opt", "san", "cxx", "msan", "tsan", "csmith", "gen",
+    "all", "build", "self", "tile", "ctest", "sqlite", "lua", "musl", "rad", "skip", "objcheck", "opt", "san", "cxx", "calls", "msan", "tsan", "csmith", "gen",
 };
 #define BUSTER_WF_GATE_NAMES (sizeof(wf_gate_names) / sizeof(wf_gate_names[0]))
 
@@ -1461,17 +1765,19 @@ static bool wf_b2_includes(const WfGateCfg* cfg, const char* file, const char* c
 }
 
 // B2's checker (#5834) and the interpreter that runs its operations (#5833) must not share code with what they check:
-// they compile from the IR, the IR's own interpreter and the B2 formats alone, and the producer includes neither.
+// they compile from the IR, the IR's own interpreter and the B2 formats alone, and the producer includes neither. The IR's verifier,
+// which its interpreter comes with, reads in the encoder's list which target has an operation on vectors (c_wavefront_opt_vec.h).
 static bool wf_b2_checker_alone(const WfGateCfg* cfg)
 {
     static const char* const checker[5] = {
         "c_wavefront_opt_b2_verify.c", "c_wavefront_opt_b2_layout.h", "c_wavefront_opt_ir.c", "c_wavefront_opt_ir.h", "c_wavefront_opt_isa.h",
     };
-    static const char* const runner[7] = {
+    static const char* const runner[8] = {
         "c_wavefront_opt_b2_interp.c", "c_wavefront_opt_b2_layout.h", "c_wavefront_opt_interp.c", "c_wavefront_opt_verify.c", "c_wavefront_opt_ir.c", "c_wavefront_opt_ir.h", "c_wavefront_opt_isa.h",
+        "c_wavefront_opt_vec.h",
     };
     static const char* const never[2] = { "c_wavefront_opt_b2_verify.c", "c_wavefront_opt_b2_interp.c" };
-    return wf_b2_includes(cfg, checker[0], checker, 5u, NULL) && wf_b2_includes(cfg, runner[0], runner, 7u, NULL) &&
+    return wf_b2_includes(cfg, checker[0], checker, 5u, NULL) && wf_b2_includes(cfg, runner[0], runner, 8u, NULL) &&
            wf_b2_includes(cfg, "c_wavefront_opt_b2_soa.c", NULL, 0u, never);
 }
 
@@ -1645,19 +1951,11 @@ static bool wf_gate_build(const WfGateCfg* cfg)
         av[i][k++] = "-lm";
         av[i][k] = NULL;
     }
-    // Static optimizing driver object (buster-wf-opt, #5522 Opt-1.1) and its Release / ASan+UBSan unit test binaries.
-    // wf_bench_sweep.c's wfs_build times a driver with the object's flags: change them there too.
+    // Static optimizing driver object (buster-wf-opt, #5522 Opt-1.1, drivers.flags #5965) and its Release / ASan+UBSan unit test binaries.
     k = 0u;
     av[6][k++] = (char*)cfg->clang_bin;
-    av[6][k++] = "-O3";
     k = wf_host_args(cfg, av[6], k);
-    av[6][k++] = "-fno-strict-aliasing";
-    av[6][k++] = "-Wall";
-    av[6][k++] = "-Wextra";
-    av[6][k++] = "-Werror";
-    av[6][k++] = "-mllvm";
-    av[6][k++] = "-enable-ipra";
-    av[6][k++] = "-fno-pie";
+    k = wf_flag_args(&cfg->opt_flags.compile, av[6], k);
     av[6][k++] = src_inc;
     av[6][k++] = "-c";
     av[6][k++] = opt_cc_c;
@@ -1970,10 +2268,8 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     }
     char* cc_link[8u + BUSTER_WF_DRIVER_FLAGS_MAX] = { (char*)cfg->clang_bin, cc_obj, "-o", (char*)cfg->wf_cc_bin };
     cc_link[wf_flag_args(&cfg->cc_flags.link, cc_link, 4u)] = NULL;
-    char* opt_link[] = {
-        (char*)cfg->clang_bin, "-static", "-Wl,--wrap=__register_frame_info", "-Wl,--wrap=__deregister_frame_info",
-        "-Wl,-e,wf_cc_start", opt_cc_obj, "-o", (char*)cfg->wf_opt_cc_bin, NULL,
-    };
+    char* opt_link[8u + BUSTER_WF_DRIVER_FLAGS_MAX] = { (char*)cfg->clang_bin, opt_cc_obj, "-o", (char*)cfg->wf_opt_cc_bin };
+    opt_link[wf_flag_args(&cfg->opt_flags.link, opt_link, 4u)] = NULL;
     char* cxx_link[8u + BUSTER_WF_DRIVER_FLAGS_MAX] = { (char*)cfg->clang_bin, cxx_obj, "-o", (char*)cfg->wf_cxx_bin };
     cxx_link[wf_flag_args(&cfg->cxx_flags.link, cxx_link, 4u)] = NULL;
     result = result && (!want[1] || wf_static_driver(cfg, "buster-wf-cc", "wf_cc", cc_obj, cc_link, cfg->wf_cc_bin, log[1]));
@@ -2265,9 +2561,9 @@ static bool wf_gate_self_opt(const WfGateCfg* cfg)
         }
         btext[bn] = '\0';
         if (rc == 0 || wf_path_exists(builtin_obj) || strstr(btext, "__builtin_popcountg") == NULL ||
-            strstr(btext, "fallback") == NULL)
+            strstr(btext, "unknown builtin") == NULL)
         {
-            fprintf(stderr, "[self] FAIL: buster-wf-cc --wf-opt -O2 -march=znver5 must refuse unknown __builtin_* fallback (rc=%d):\n", rc);
+            fprintf(stderr, "[self] FAIL: buster-wf-cc --wf-opt -O2 -march=znver5 must refuse an unknown __builtin_* (rc=%d):\n", rc);
             wf_print_file_tail(log, 2048u);
             ok = false;
         }
@@ -2335,8 +2631,8 @@ static bool wf_gate_self_opt(const WfGateCfg* cfg)
 #include "wf_gates_fixtures.c"
 #include "wf_gates_opt.c"
 
-// Old-style definitions' promoted float parameters on the optimizing driver's paths (#5882). The value fixtures run
-// buster-wf-cc alone, so each unit here is built by buster-wf-opt --wf-opt at -O0 and at -O2 too: every pairing of its
+// Old-style definitions' promoted float parameters on the optimizing driver's paths (#5882), folded NaNs (#6266) and the values of assignments and
+// unary operators (#5853). The value fixtures run buster-wf-cc alone, so each unit here is built by buster-wf-opt --wf-opt at -O0 and at -O2 too: every pairing of its
 // objects with clang's, linked with clang's harness, must print what clang's objects print.
 static bool wf_gate_self_opt_values(const WfGateCfg* cfg)
 {
@@ -2346,15 +2642,17 @@ static bool wf_gate_self_opt_values(const WfGateCfg* cfg)
         const char* harness;
         const char* units[2];
         uint32_t unit_count;
-    } sets[3] = {
+    } sets[5] = {
         { "kr_call_main", { "kr_call", NULL }, 1u },
         { "kr_declarator_main", { "kr_declarator_callee", "kr_declarator_caller" }, 2u },
         { "unity_main", { "unity", NULL }, 1u },
+        { "nan_fold_main", { "nan_fold", NULL }, 1u },
+        { "value_type_main", { "value_type", NULL }, 1u },
     };
     char log[PATH_MAX];
     snprintf(log, sizeof(log), "%s/self_opt_values.log", cfg->tmp_dir);
     bool ok = true;
-    for (uint32_t si = 0u; si < 3u; si += 1u)
+    for (uint32_t si = 0u; si < 5u; si += 1u)
     {
         // Objects of column 0 are clang's; column 1 + level holds buster-wf-opt's.
         char src[PATH_MAX];
@@ -2915,6 +3213,143 @@ static bool wf_gate_self_tls_label_cap(const WfGateCfg* cfg)
     return ok;
 }
 
+// The process number in the file at PATH, or 0.
+static int wf_read_pid(const char* path)
+{
+    int pid = 0;
+    FILE* const fp = fopen(path, "rb");
+    if (fp != NULL)
+    {
+        char line[32] = { 0 };
+        // A whole line: its writer may not be done.
+        if (fgets(line, sizeof(line), fp) != NULL && strchr(line, '\n') != NULL)
+        {
+            pid = atoi(line);
+        }
+        fclose(fp);
+    }
+    return pid;
+}
+
+// Whether process PID is gone, or dead and not reaped by this machine's init.
+static bool wf_pid_ended(int pid)
+{
+    char path[64];
+    char state = 'X';
+    snprintf(path, sizeof(path), "/proc/%d/stat", pid);
+    FILE* const fp = fopen(path, "rb");
+    if (fp != NULL)
+    {
+        (void)fscanf(fp, "%*d %*s %c", &state);
+        fclose(fp);
+    }
+    return state == 'X' || state == 'Z';
+}
+
+// wf_gates --cancel-control DIR, which wf_gate_self_limit ends: a command whose child outlives it, and the wait for them.
+static int wf_cancel_control(const char* dir)
+{
+    // A shell starts a background job with SIGINT ignored.
+    (void)signal(SIGINT, SIG_DFL);
+    (void)signal(SIGTERM, SIG_DFL);
+    char* av[] = { "bash", "-c", "sleep 60 & echo $! > limit.pid; wait", NULL };
+    return wf_run_proc(av, dir, NULL, "/dev/null", "/dev/null", NULL, 0u, 60u);
+}
+
+// A command that reaches its time limit is known as such and leaves no child running, one that outlives it here; a SIGALRM of
+// another kind is no time limit (#6245).
+static bool wf_gate_self_limit(const WfGateCfg* cfg)
+{
+    static const struct
+    {
+        const char* script;
+        uint32_t limit;
+        bool timed_out;
+    } cases[] = {
+        { "sleep 60 & echo $! > limit.pid; wait", 1u, true },
+        { "sleep 60 & echo $! > limit.pid; kill -ALRM $$", 60u, false },
+        { "sleep 60 & echo $! > limit.pid; kill -ALRM $$", 0u, false },
+    };
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/limit.pid", cfg->tmp_dir);
+    bool ok = true;
+    // Two processes whose numbers share a slot, above any that Linux gives: each keeps its own limit.
+    char* noted[] = { "noted", NULL };
+    const pid_t first = (pid_t)(1u << 30);
+    const pid_t second = first + (pid_t)BUSTER_WF_LIMIT_SLOTS;
+    wf_limit_note(first, noted, 60u);
+    wf_limit_note(second, noted, 30u);
+    WfProcLimit* const a = wf_limit_find(first);
+    WfProcLimit* const b = wf_limit_find(second);
+    if (a == NULL || b == NULL || a->sec != 60u || b->sec != 30u)
+    {
+        fprintf(stderr, "[self] FAIL: a later process took the time limit of one that still runs\n");
+        ok = false;
+    }
+    if (a != NULL && b != NULL)
+    {
+        // A third one takes the entry of the one that was waited for, past the one that still runs.
+        const pid_t third = second + (pid_t)BUSTER_WF_LIMIT_SLOTS;
+        b->reaped = true;
+        wf_limit_note(third, noted, 10u);
+        if (wf_limit_find(third) != b || wf_limit_find(first) != a || a->sec != 60u)
+        {
+            fprintf(stderr, "[self] FAIL: the entry of a process that was waited for isn't reused past one that still runs\n");
+            ok = false;
+        }
+        a->reaped = true;
+        b->reaped = true;
+    }
+    for (uint32_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); i += 1u)
+    {
+        char* av[] = { "bash", "-c", (char*)cases[i].script, NULL };
+        (void)unlink(path);
+        bool timed_out = false;
+        const int rc = wf_wait_proc_end(wf_spawn_proc(av, cfg->tmp_dir, NULL, "/dev/null", "/dev/null", NULL, 0u, cases[i].limit), NULL, &timed_out);
+        const int child = wf_read_pid(path);
+        const bool started = child > 0;
+        const bool ended = wf_pid_ended(child);
+        if (rc != 128 + SIGALRM || timed_out != cases[i].timed_out || !started || !ended)
+        {
+            fprintf(stderr, "[self] FAIL: time limit control %u: exit %d, %s as a time limit, child %d %s\n", i, rc, timed_out ? "taken" : "not taken", child, !started ? "not started" : ended ? "ended" : "still running");
+            ok = false;
+        }
+    }
+    // A wf_gates that a signal ends while its command waits for such a child.
+    static const int signals[] = { SIGINT, SIGTERM, SIGKILL };
+    const struct timespec pause = { .tv_nsec = 10000000 };
+    for (uint32_t i = 0u; i < sizeof(signals) / sizeof(signals[0]); i += 1u)
+    {
+        char* av[] = { "/proc/self/exe", "--cancel-control", (char*)cfg->tmp_dir, NULL };
+        (void)unlink(path);
+        const pid_t pid = wf_spawn_proc(av, cfg->tmp_dir, NULL, "/dev/null", "/dev/null", NULL, 0u, 60u);
+        int child = 0;
+        for (uint32_t t = 0u; t < 1000u && child <= 0; t += 1u)
+        {
+            child = wf_read_pid(path);
+            (void)nanosleep(&pause, NULL);
+        }
+        const bool started = child > 0 && !wf_pid_ended(child);
+        if (pid > 0)
+        {
+            (void)kill(pid, signals[i]);
+        }
+        bool timed_out = false;
+        const int rc = wf_wait_proc_end(pid, NULL, &timed_out);
+        for (uint32_t t = 0u; t < 500u && !wf_pid_ended(child); t += 1u)
+        {
+            (void)nanosleep(&pause, NULL);
+        }
+        if (rc != 128 + signals[i] || !started || !wf_pid_ended(child))
+        {
+            fprintf(stderr, "[self] FAIL: a wf_gates ended by signal %d: exit %d, its command's child %d %s\n", signals[i], rc, child, !started ? "not started" : wf_pid_ended(child) ? "ended" : "still running");
+            ok = false;
+        }
+    }
+    (void)unlink(path);
+    return ok;
+}
+
 static bool wf_gate_self(const WfGateCfg* cfg)
 {
     bool ok = cfg->ld_clang || wf_build_wait(cfg, 3u);
@@ -2932,10 +3367,10 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         { "values", "self-values.log", 120u, "value fixtures (literals, conditional arms, dense data and calls, 65 tile targets) PASS against clang" },
         { "cond", "self-cond.log", 120u, "conditional fixtures (unmatched, unterminated and repeated #else per file, headers, batches) PASS against clang" },
         { "pragma", "self-pragma.log", 120u, "pragma fixtures (#pragma weak and GCC visibility against clang's symbols; redefine_extname and others refused)" },
-        { "driver", "self-driver.log", 300u, "driver files (depfiles, manifest batches, ninja, GNU Make, byte order marks, line markers, #include_next) PASS against clang" },
+        { "driver", "self-driver.log", 300u, "driver files (depfiles including in-place/link/interrupted across buster-wf-cc, buster-wf and buster-wf-opt -O2, manifest batches, ninja, GNU Make, byte order marks, line markers, #include_next, directories with a header's name) PASS against clang" },
         { "diag", "self-diag.log", 120u, "C17 diagnostic pairs c17-diag-01 (#5636: digests, checker self-test, clang 6/6 pairs at the manifest's lines; buster-wf-cc advisory) and required diagnostics (#5564: failed static assertions, undeclared names and members, misplaced break/continue/labels, duplicate cases, invalid directives, unclosed brackets, return values, refused with their message; valid controls compiled) and tokens no reader may step over (#5836) PASS" },
         { "attributes", "self-attributes.log", 120u, "attribute fixtures (#5572, #5855: weak, visibility, ifunc and object alias symbols and added sections against clang's; aligned functions (#5861) linked with GNU ld and buster-ld; ms_abi, unsupported modes and others refused) PASS" },
-        { "pptok", "self-pptok.log", 120u, "preprocessing tokens by macro place (#5895: 100 spellings in 30 places against clang's and gcc's frozen answers, known failures by issue) PASS" },
+        { "pptok", "self-pptok.log", 120u, "preprocessing tokens by macro place (#5895: 107 spellings in 30 places against clang's and gcc's frozen answers, known failures by issue) PASS" },
         { "options", "self-options.log", 300u, "driver options (rejected, ignored, include order, --wf-opt as an operand, --host-tier, --bench-front) PASS against clang" },
         { "sema", "self-sema.log", 300u, "types and constant expressions (#4961: forms by place against clang's and gcc's frozen answers, known failures by issue and slice) PASS" },
         { "errors", "self-errors.log", 120u, "errors from buster-wf-opt -O2 as from buster-wf-cc (#6089: every invalid unit of the other suites and of diag/errors.txt, 38 errors in functions that it refuses, with --opt-strict too) PASS" },
@@ -2980,6 +3415,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         }
     }
     // The include, --wf-opt dispatch and #5488 TLS+label-capacity fixtures run in this process meanwhile.
+    const bool limit_ok = wf_gate_self_limit(cfg);
     const bool include_ok = wf_gate_self_include(cfg);
     const bool opt_ok = wf_gate_self_opt(cfg);
     const bool opt_values_ok = wf_gate_self_opt_values(cfg);
@@ -3017,6 +3453,10 @@ static bool wf_gate_self(const WfGateCfg* cfg)
                 wf_print_file_lines(log[i], "self", "not qualified: ");
             }
         }
+        if (i == 0u && limit_ok)
+        {
+            printf("  [self] time limits (#6245: a command that reaches its own is named and leaves no child running; another SIGALRM is not taken for one; nor does a wf_gates that SIGINT, SIGTERM or SIGKILL ends) PASS\n");
+        }
         if (i == 4u && include_ok)
         {
             printf("  [self] include fixtures (a missing #include and #include_next fail naming the header, no object; an operand that is not a header name fails as under clang; found, computed, __has_include and skipped unchanged) PASS\n");
@@ -3034,7 +3474,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
             printf("  [self] #5488 TLS raw-reloc dedicated label budget (15,800 ternary + 2,000 TLS runtime and --replay-mops PASS; 16,500 ternary overflow diagnosed) PASS\n");
         }
     }
-    return ok && include_ok && opt_ok && opt_values_ok && opt_exec_ok && tls_lbl_ok;
+    return ok && limit_ok && include_ok && opt_ok && opt_values_ok && opt_exec_ok && tls_lbl_ok;
 }
 
 // ---------------------------------------------------------------------------
@@ -4821,6 +5261,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "decl_phrase",
                                 "def_burst",
                                 "dense",
+                                "directive_text",
                                 "double_vector_callee",
                                 "double_vector_caller",
                                 "elide",
@@ -4831,17 +5272,21 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "hide_chain",
                                 "holes",
                                 "i128_array",
+                                "init_again",
+                                "init_outer",
                                 "init_range_gnu",
                                 "init_walk",
                                 "kr_declarator_callee",
                                 "kr_declarator_caller",
                                 "lazy_member",
+                                "line_marker",
                                 "line_sat",
                                 "literals",
                                 "local_init",
                                 "long_double_conv",
                                 "macro_nest",
                                 "memb_sat",
+                                "nan_fold",
                                 "narrow_call_callee",
                                 "narrow_call_caller",
                                 "narrow_cast",
@@ -4871,6 +5316,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "uint_fold",
                                 "unity",
                                 "va_opt",
+                                "value_type",
                                 "unity_grow",
                                 "unwind",
                                 "variadic_long_double_callee",
@@ -5841,6 +6287,8 @@ static bool wf_driver_flags(WfGateCfg* cfg)
                         wf_driver_flags_parse(cfg->wf_flag_text, "buster-wf", &cfg->wf_flags) &&
                         wf_driver_flags_read(path, cfg->cc_flag_text, sizeof(cfg->cc_flag_text)) &&
                         wf_driver_flags_parse(cfg->cc_flag_text, "buster-wf-cc", &cfg->cc_flags) &&
+                        wf_driver_flags_read(path, cfg->opt_flag_text, sizeof(cfg->opt_flag_text)) &&
+                        wf_driver_flags_parse(cfg->opt_flag_text, "buster-wf-opt", &cfg->opt_flags) &&
                         wf_driver_flags_read(path, cfg->cxx_flag_text, sizeof(cfg->cxx_flag_text)) &&
                         wf_driver_flags_parse(cfg->cxx_flag_text, "buster-wf-cxx", &cfg->cxx_flags);
     if (!result)
@@ -6157,6 +6605,7 @@ static int wf_gates_main(int argc, char** argv)
             { "opt", wf_gate_opt },
             { "san", wf_gate_san },
             { "cxx", wf_gate_cxx },
+            { "calls", wf_gate_calls },
             { "msan", wf_gate_msan },
             { "tsan", wf_gate_tsan },
             { "csmith", wf_gate_csmith },
@@ -6207,7 +6656,7 @@ static int wf_gates_main(int argc, char** argv)
             else if (wf_build_pending[i] >= 0)
             {
                 // An earlier gate failed before a gate that uses this build waited for it.
-                kill(wf_build_pending[i], SIGKILL);
+                (void)kill(-wf_build_pending[i], SIGKILL);
                 (void)wf_wait_proc(wf_build_pending[i]);
                 wf_build_pending[i] = -1;
             }
@@ -6228,5 +6677,22 @@ static int wf_gates_main(int argc, char** argv)
 
 int main(int argc, char** argv)
 {
-    return argc > 1 && strcmp(argv[1], "--fixture") == 0 ? wf_fx_main(argc, argv) : wf_gates_main(argc, argv);
+    int result = 1;
+    if (!wf_guard_supported() || !wf_guard_start())
+    {
+        // It has said so.
+    }
+    else if (argc == 3 && strcmp(argv[1], "--cancel-control") == 0)
+    {
+        result = wf_cancel_control(argv[2]);
+    }
+    else
+    {
+        result = argc > 1 && strcmp(argv[1], "--fixture") == 0 ? wf_fx_main(argc, argv) : wf_gates_main(argc, argv);
+    }
+    if (wf_guard_pid > 0)
+    {
+        wf_guard_stop();
+    }
+    return result;
 }

@@ -12,7 +12,7 @@ name: Drawn AVX-512 job
 # The job is its caller's `row` input, a row of tools/ci/vector-draw.c's table, whose name is its records' and its
 # jobs': `regressions` (build.yml's, three items, each a shard of build_regression.c's checks; #4618), `fuzz`
 # (9700x.yml's two items, fl1 running the expanded linker campaigns and fw1 the Wavefront C17 fuzzer) and `wavefront`
-# (9700x.yml's wavefront gates: w1 and w2, which share tools/wavefront/wf_gates.c's thirteen gates between them, #5466,
+# (9700x.yml's wavefront gates: w1 and w2, which share tools/wavefront/wf_gates.c's fourteen gates between them, #5466,
 # #5966; and, where the caller's `configurations` adds them, m1 and
 # t1, its MemorySanitizer and ThreadSanitizer gates, #5467). Each job's steps below run on its own row alone,
 # as they ran in its own workflow before; its settings are set once the item is taken. A caller grants
@@ -511,12 +511,14 @@ jobs:
 
       # ThreadSanitizer on the two-thread pipeline (--wf-pipe, #5066): SQLite at four tile sizes, Lua's units and RAD's
       # raddbg_main.c, each object buster-wf-cc's byte for byte. The csmith gate (#5524), generated programs for fixed seeds
-      # through the plain drivers against clang, runs here because this item ends long before the queue's last one.
+      # through the plain drivers against clang, runs here because this item ends long before the queue's last one. So does
+      # the gen gate (#5638), wf_gen's fixed cases against clang and gcc: a fix of a listed failure removes its lines from
+      # tests/wavefront/gen/known.tsv in the same pull request, or the candidate fails here.
       - name: Run the wavefront gates under ThreadSanitizer on the two-thread pipeline
         if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'thread'
         run: |
           set -euo pipefail
-          "$RUNNER_TEMP/wf_gates" --only tsan,csmith --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
+          "$RUNNER_TEMP/wf_gates" --only tsan,csmith,gen --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
             --tmp /dev/shm/wf_gates 2>&1 | tee "$RUNNER_TEMP/wf_gates.log"
 
       - name: Reject every unexpected sanitizer diagnostic of the wavefront gates

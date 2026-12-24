@@ -5580,7 +5580,7 @@ static uint32_t wf_pp_lex_stray_cold(WfEngine* eng, const uint8_t* buf, uint32_t
         q += 1u;
     }
     const bool blank_splice = c == '\\' && (q >= len || buf[q] == '\n' || (buf[q] == '\r' && (q + 1u >= len || buf[q + 1u] == '\n')));
-    const bool stray = c == '@' || c == '`' || c >= 0x80u || (c == '\\' && !blank_splice);
+    const bool stray = c == '@' || c == '`' || c >= 0x80u || wf_is_control_stray(c) || (c == '\\' && !blank_splice);
     if (stray && n < out_cap)
     {
         const uint32_t off = wf_src_arena_copy_literal_cold(eng, buf + p, 1u, 0u);
@@ -5967,6 +5967,25 @@ static uint32_t wf_pp_lit_src_spell_cold(const WfEngine* eng, uint32_t off, uint
     return cp;
 }
 
+// A float constant's spelling where its source is gone (the baked predefines): nine digits and an F, with clang's shortest
+// exponent, 1.19209290e-7F.
+BUSTER_WF_COLD
+static uint32_t wf_pp_spell_float_cold(double value, uint8_t* dst, uint32_t cap)
+{
+    char text[32];
+    const int n = snprintf(text, sizeof(text), "%#.9gF", value);
+    char* const exponent = strchr(text, 'e');
+    uint32_t len = (uint32_t)n;
+    if (exponent != NULL && exponent[2] == '0')
+    {
+        memmove(exponent + 2, exponent + 3, strlen(exponent + 3) + 1u);
+        len -= 1u;
+    }
+    len = len < cap ? len : cap;
+    memcpy(dst, text, len);
+    return len;
+}
+
 // Copies token t's spelling to dst, which holds at least cap + 1 bytes. Returns its length, at most cap.
 BUSTER_WF_WARM_FE
 static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint8_t* dst, uint32_t cap)
@@ -6035,8 +6054,8 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
                     const uint32_t ty = eng->i64_type[t->data];
                     const bool uns = (ty & BUSTER_WF_TY_UNSIGNED) != 0u;
                     const bool is64 = (ty & 3u) == 3u;
-                    int w = snprintf((char*)dst, cap, is64 ? (uns ? "%lluUL" : "%lldL") : (uns ? "%lluU" : "%lld"),
-                                     (unsigned long long)v);
+                    const bool is_ll = is64 && eng->i64_is_ll[t->data] != 0u;
+                    int w = snprintf((char*)dst, cap, "%llu%s%s", (unsigned long long)v, uns ? "U" : "", is_ll ? "LL" : (is64 ? "L" : ""));
                     result = w > 0 ? ((uint32_t)w < cap ? (uint32_t)w : cap - 1u) : 0u;
                 }
                 else
@@ -6070,20 +6089,17 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
                                              (unsigned long long)qw[0], qexp != 0u ? (int)qexp - 16383 : -16382);
                             }
                         }
+                        else if (kind == WF_FLOAT_LIT_FLOAT)
+                        {
+                            float fv = 0.0f;
+                            const uint32_t fb = (uint32_t)eng->f64_pool[t->data];
+                            memcpy(&fv, &fb, 4u);
+                            w = (int)wf_pp_spell_float_cold((double)fv, dst, cap);
+                        }
                         else
                         {
                             double dv = 0.0;
-                            if (kind == WF_FLOAT_LIT_FLOAT)
-                            {
-                                float fv = 0.0f;
-                                uint32_t fb = (uint32_t)eng->f64_pool[t->data];
-                                memcpy(&fv, &fb, 4u);
-                                dv = (double)fv;
-                            }
-                            else
-                            {
-                                memcpy(&dv, &eng->f64_pool[t->data], 8u);
-                            }
+                            memcpy(&dv, &eng->f64_pool[t->data], 8u);
                             w = snprintf((char*)dst, cap, "%.17g", dv);
                         }
                         result = w > 0 ? ((uint32_t)w < cap ? (uint32_t)w : cap - 1u) : 0u;
@@ -7006,6 +7022,9 @@ static inline uint32_t wf_pp_get_quoted_file(WfEngine* eng, uint32_t depth, uint
     return fr->quoted_file_off;
 }
 
+// WfMacro.dyn_kind of __VERSION__, a string constant, which the baked tables can't hold. It agrees with __GNUC__.
+#define BUSTER_WF_DYNAMIC_VERSION 0u
+
 BUSTER_WF_WARM_FE
 static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const WfPpTok* inv)
 {
@@ -7046,6 +7065,13 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
         out.kind = WF_TOK_PRAGMA_OP;
         out.data = inv->src_off;
         out.len = 7u;
+    }
+    else if (m->dyn_kind == BUSTER_WF_DYNAMIC_VERSION)
+    {
+        static const char version[] = "\"4.2.1 Compatible Buster\"";
+        out.kind = WF_TOK_STR;
+        out.data = wf_src_arena_copy_literal_cold(eng, (const uint8_t*)version, (uint32_t)sizeof(version) - 1u, 0u);
+        out.len = (uint8_t)(sizeof(version) - 1u);
     }
     else if (m->dyn_kind == 3u)
     {
@@ -8633,10 +8659,10 @@ static void wf_pp_batch_pmac_store_cold(WfEngine* eng, const WfMacro* m, uint64_
     }
 }
 
-// A byte of a used macro's replacement list that begins no token (#5450): '@', '`', a '\' that splices nothing or a
-// non-ASCII byte stays as WF_TOK_STRAY with its byte copied to the source arena, so an argument that discards or
-// stringizes it keeps clang's behavior and one that survives reaches the diagnostic. Other bytes (control characters,
-// a '\' followed by blanks to the end of the line) are skipped as before. Appends the token to the macro body pool
+// A byte of a used macro's replacement list that begins no token (#5450): '@', '`', a '\' that splices nothing, a
+// non-ASCII byte or a control byte (#5914) stays as WF_TOK_STRAY with its byte copied to the source arena, so an argument that discards or
+// stringizes it keeps clang's behavior and one that survives reaches the diagnostic. A '\' followed by blanks to the
+// end of the line, and NUL, are skipped. Appends the token to the macro body pool
 // and advances *io_tw; true when the pool or arena is exhausted and the body parse must abort.
 BUSTER_WF_PRESERVE_COLD
 static bool wf_pp_body_stray_cold(WfEngine* eng, const uint8_t* bp, uint32_t p, uint32_t body_bytes, uint32_t* io_tw,
@@ -8649,7 +8675,7 @@ static bool wf_pp_body_stray_cold(WfEngine* eng, const uint8_t* bp, uint32_t p, 
         q += 1u;
     }
     const bool blank_splice = c == '\\' && (q >= body_bytes || bp[q] == '\n' || bp[q] == '\r');
-    const bool stray = c == '@' || c == '`' || c >= 0x80u || (c == '\\' && !blank_splice);
+    const bool stray = c == '@' || c == '`' || c >= 0x80u || wf_is_control_stray(c) || (c == '\\' && !blank_splice);
     const uint32_t tw = *io_tw;
     bool aborted = false;
     if (stray)
@@ -10639,37 +10665,27 @@ static void wf_pp_cur_dir_note_miss_cold(WfEngine* eng, int32_t slot, const char
     }
 }
 
-#if BUSTER_WF_CXX
 // A directory with a header's name is no match, and the search goes on (#6217): with Qt's directories, <QtCore> is the file
-// qt6/QtCore/QtCore, and the directory qt6/QtCore comes first. Only a name without a dot is asked for, which saves a system
-// call for each <x.h>.
+// qt6/QtCore/QtCore, and the directory qt6/QtCore comes first.
 BUSTER_WF_COLD
-static bool cxx_may_name_directory(const char* name)
-{
-    const char* const slash = strrchr(name, '/');
-    return strchr(slash != NULL ? slash : name, '.') == NULL;
-}
-
-BUSTER_WF_COLD
-static bool cxx_names_directory(const char* name, const char* path)
+static bool wf_pp_is_directory_cold(const char* path)
 {
     struct stat st;
-    return cxx_may_name_directory(name) && stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
-// The open file, or -1 for a directory, which it closes.
-BUSTER_WF_COLD
-static int cxx_not_directory(int fd, const char* name)
+// The open header with its status in `st`, or -1 for a directory, which it closes. wf_pp_push_fd_cold needs the status
+// anyway, so a header costs one fstat.
+static inline int wf_pp_header_fd(int fd, struct stat* st)
 {
-    struct stat st;
-    if (fd >= 0 && cxx_may_name_directory(name) && fstat(fd, &st) == 0 && S_ISDIR(st.st_mode))
+    int result = fd;
+    if (fd >= 0 && BUSTER_UNLIKELY(fstat(fd, st) != 0 || S_ISDIR(st->st_mode)))
     {
-        close(fd);
-        fd = -1;
+        (void)close(fd);
+        result = -1;
     }
-    return fd;
+    return result;
 }
-#endif
 
 BUSTER_WF_WARM_FE
 static bool wf_pp_resolve_include_cold(WfEngine* eng, const char* name, bool is_angled, bool is_next,
@@ -10679,7 +10695,7 @@ static bool wf_pp_resolve_include_cold(WfEngine* eng, const char* name, bool is_
     bool done = false;
     if (name[0] == '/')
     {
-        if (access(name, R_OK) == 0)
+        if (access(name, R_OK) == 0 && !wf_pp_is_directory_cold(name))
         {
             (void)wf_str_put(out_path, out_cap, 0u, name, (uint32_t)strlen(name));
             if (out_dir_idx != NULL)
@@ -10728,11 +10744,7 @@ static bool wf_pp_resolve_include_cold(WfEngine* eng, const char* name, bool is_
                 const int dfd = slash == 0u ? AT_FDCWD : wf_pp_cur_dir_get_fd_cold(eng, cd_slot, dir_ptr, dir_len, dh, false);
                 (void)wf_str_put(out_path, out_cap, wf_str_put(out_path, out_cap, 0u, cp, slash), name, (uint32_t)strlen(name));
                 const int acc = (dfd >= 0 || dfd == AT_FDCWD) ? faccessat(dfd, name, R_OK, 0) : access(out_path, R_OK);
-#if BUSTER_WF_CXX
-                if (acc == 0 && !cxx_names_directory(name, out_path))
-#else
-                if (acc == 0)
-#endif
+                if (acc == 0 && !wf_pp_is_directory_cold(out_path))
                 {
                     if (out_dir_idx != NULL)
                     {
@@ -10774,9 +10786,7 @@ static bool wf_pp_resolve_include_cold(WfEngine* eng, const char* name, bool is_
                     if (found)
                     {
                         wf_pp_join_dir_path(eng->inc_dirs[d], name, out_path, out_cap);
-#if BUSTER_WF_CXX
-                        found = !cxx_names_directory(name, out_path);
-#endif
+                        found = !wf_pp_is_directory_cold(out_path);
                     }
                     if (found)
                     {
@@ -10810,7 +10820,7 @@ static bool wf_pp_resolve_include_cold(WfEngine* eng, const char* name, bool is_
 
 BUSTER_WF_WARM_FE
 static int wf_pp_open_in_inc_dirs_cold(WfEngine* eng, const char* name, uint32_t comp_len, uint32_t start_d,
-                                       char* out_path, uint32_t out_cap, uint32_t* out_dir_idx)
+                                       char* out_path, uint32_t out_cap, uint32_t* out_dir_idx, struct stat* out_st)
 {
     int result = -1;
     wf_pp_init_sys_dirs_cold(eng);
@@ -10827,11 +10837,7 @@ static int wf_pp_open_in_inc_dirs_cold(WfEngine* eng, const char* name, uint32_t
         const int dfd = eng->inc_dir_fds[d] == -2 ? wf_pp_ensure_dir_fd_cold(eng, d) : eng->inc_dir_fds[d];
         if (dfd >= 0)
         {
-#if BUSTER_WF_CXX
-            const int fd = cxx_not_directory(openat(dfd, name, O_RDONLY), name);
-#else
-            const int fd = openat(dfd, name, O_RDONLY);
-#endif
+            const int fd = wf_pp_header_fd(openat(dfd, name, O_RDONLY), out_st);
             if (fd >= 0)
             {
                 wf_pp_join_dir_path(eng->inc_dirs[d], name, out_path, out_cap);
@@ -12592,7 +12598,8 @@ static void wf_hdr_fd_done(WfEngine* eng, int fd)
 
 BUSTER_WF_WARM_FE
 static uint64_t wf_pp_push_fd_cold(
-    WfEngine* eng, int fd, const char* full_path, uint32_t dir_idx, uint64_t resume_pos, bool allow_replay, int32_t* out_hdr_idx)
+    WfEngine* eng, int fd, const struct stat* st, const char* full_path, uint32_t dir_idx, uint64_t resume_pos, bool allow_replay,
+    int32_t* out_hdr_idx)
 {
     uint64_t result;
     bool done = false;
@@ -12605,8 +12612,7 @@ static uint64_t wf_pp_push_fd_cold(
     }
     else
     {
-        struct stat st;
-        if (fstat(fd, &st) != 0 || st.st_size < 0)
+        if (st->st_size < 0)
         {
             wf_hdr_fd_done(eng, fd);
             result = resume_pos;
@@ -12614,7 +12620,7 @@ static uint64_t wf_pp_push_fd_cold(
         else
         {
             // Look up in current-TU (dev, ino) header cache in O(1):
-            const int32_t hit = wf_hdr_ino_find(eng, (uint64_t)st.st_dev, (uint64_t)st.st_ino);
+            const int32_t hit = wf_hdr_ino_find(eng, (uint64_t)st->st_dev, (uint64_t)st->st_ino);
 
             if (hit >= 0)
             {
@@ -12626,7 +12632,7 @@ static uint64_t wf_pp_push_fd_cold(
             {
                 if (allow_replay && wf_hdr_replay_on(eng) && !eng->pp_deferred_macro)
                 {
-                    const WfHdrVariant* const rv = wf_hdr_try_match_cold(eng, (uint64_t)st.st_dev, (uint64_t)st.st_ino, dir_idx);
+                    const WfHdrVariant* const rv = wf_hdr_try_match_cold(eng, (uint64_t)st->st_dev, (uint64_t)st->st_ino, dir_idx);
                     if (rv != NULL)
                     {
                         wf_hdr_fd_done(eng, fd);
@@ -12645,7 +12651,7 @@ static uint64_t wf_pp_push_fd_cold(
                     uint32_t plen = 0u;
                     bool reused_vfs = false;
                     int16_t found_vidx = -1;
-                    const int32_t vhit = wf_vfs_ino_find(eng, (uint64_t)st.st_dev, (uint64_t)st.st_ino);
+                    const int32_t vhit = wf_vfs_ino_find(eng, (uint64_t)st->st_dev, (uint64_t)st->st_ino);
                     if (vhit >= 0)
                     {
                         const WfVfsEntry* const ve = &eng->vfs_entries[vhit];
@@ -12660,9 +12666,9 @@ static uint64_t wf_pp_push_fd_cold(
 
                     if (!reused_vfs)
                     {
-                        const uint32_t fsz = (uint32_t)st.st_size;
+                        const uint32_t fsz = (uint32_t)st->st_size;
                         bool mapped_inc = false;
-                        if (!eng->batch_mode && S_ISREG(st.st_mode) &&
+                        if (!eng->batch_mode && S_ISREG(st->st_mode) &&
                             fsz >= 65536u && fsz < (UINT32_C(64) << 20))
                         {
                             const uint32_t map_len = (fsz + 4095u) & ~4095u;
@@ -12740,8 +12746,8 @@ static uint64_t wf_pp_push_fd_cold(
                         {
                             cidx = (int32_t)eng->hdr_cache_count++;
                             eng->hdr_cache[cidx] = (WfHdrCacheEntry){
-                                .dev = (uint64_t)st.st_dev,
-                                .ino = (uint64_t)st.st_ino,
+                                .dev = (uint64_t)st->st_dev,
+                                .ino = (uint64_t)st->st_ino,
                                 .src_start = start,
                                 .src_end = start + got,
                                 .path_off = poff,
@@ -12756,7 +12762,7 @@ static uint64_t wf_pp_push_fd_cold(
                                 .dir_idx = dir_idx,
                                 .guard_id = 0u,
                             };
-                            wf_hdr_ino_put(eng, (uint32_t)cidx, (uint64_t)st.st_dev, (uint64_t)st.st_ino);
+                            wf_hdr_ino_put(eng, (uint32_t)cidx, (uint64_t)st->st_dev, (uint64_t)st->st_ino);
                             if (BUSTER_UNLIKELY(eng->dep_track))
                             {
                                 wf_dep_mark_sys_cold(eng, (uint32_t)cidx, dir_idx);
@@ -12803,14 +12809,16 @@ BUSTER_WF_WARM_FE
 static uint64_t wf_pp_push_file_by_path_cold(WfEngine* eng, const char* full_path, uint32_t dir_idx, uint64_t resume_pos)
 {
     uint64_t result;
-    const int fd = open(full_path, O_RDONLY);
+    struct stat st;
+    const int fd = wf_pp_header_fd(open(full_path, O_RDONLY), &st);
     if (fd < 0)
     {
+        wf_fail_named_cold(eng, full_path, " could not be opened");
         result = resume_pos;
     }
     else
     {
-        result = wf_pp_push_fd_cold(eng, fd, full_path, dir_idx, resume_pos, false, NULL);
+        result = wf_pp_push_fd_cold(eng, fd, &st, full_path, dir_idx, resume_pos, false, NULL);
     }
     return result;
 }
@@ -12949,7 +12957,7 @@ BUSTER_WF_WARM_FE
 static int wf_pp_open_or_vfs_cold(
     WfEngine* eng, bool is_abs, bool is_quoted_rel, uint32_t start_d, const char* cp, uint32_t slash,
     const char* dir_ptr, uint32_t dir_len, uint32_t cdh, const char* name, uint32_t nlen, uint32_t nhash,
-    char* resolved, uint32_t resolved_cap, uint32_t* out_dir_idx, uint32_t* out_canon_id, int32_t* out_vhit)
+    char* resolved, uint32_t resolved_cap, uint32_t* out_dir_idx, uint32_t* out_canon_id, int32_t* out_vhit, struct stat* out_st)
 {
     int fd = -1;
     int32_t vhit = -1;
@@ -12962,7 +12970,7 @@ static int wf_pp_open_or_vfs_cold(
     }
     if (is_abs)
     {
-        fd = open(name, O_RDONLY);
+        fd = wf_pp_header_fd(open(name, O_RDONLY), out_st);
         if (fd >= 0)
         {
             (void)wf_str_put(resolved, resolved_cap, 0u, name, nlen);
@@ -13015,9 +13023,7 @@ static int wf_pp_open_or_vfs_cold(
             {
                 wf_pp_join_slash_path(cp, slash, name, nlen, resolved, resolved_cap);
                 fd = (dfd >= 0 || dfd == AT_FDCWD) ? openat(dfd, name, O_RDONLY) : open(resolved, O_RDONLY);
-#if BUSTER_WF_CXX
-                fd = cxx_not_directory(fd, name);
-#endif
+                fd = wf_pp_header_fd(fd, out_st);
                 if (fd >= 0)
                 {
                     dir_idx = UINT32_MAX;
@@ -13050,12 +13056,12 @@ static int wf_pp_open_or_vfs_cold(
         }
         if (vhit < 0 && fd < 0)
         {
-            fd = wf_pp_open_in_inc_dirs_cold(eng, name, comp_len, 0u, resolved, resolved_cap, &dir_idx);
+            fd = wf_pp_open_in_inc_dirs_cold(eng, name, comp_len, 0u, resolved, resolved_cap, &dir_idx, out_st);
         }
     }
     else
     {
-        fd = wf_pp_open_in_inc_dirs_cold(eng, name, comp_len, start_d, resolved, resolved_cap, &dir_idx);
+        fd = wf_pp_open_in_inc_dirs_cold(eng, name, comp_len, start_d, resolved, resolved_cap, &dir_idx, out_st);
     }
     *out_dir_idx = dir_idx;
     *out_canon_id = canon_id;
@@ -13139,6 +13145,8 @@ static bool wf_pp_parse_computed_inc_cold(
     bool ok = true;
     uint8_t sbuf[1024 + 64];
     const uint32_t sl = wf_pp_copy_spliced_cold(src, p, next, sbuf, 1024u);
+    // A string's scan loads 64 bytes at a time (wf_scan_string): zeros follow the text (#6240).
+    _mm512_storeu_si512((void*)(sbuf + sl), _mm512_setzero_si512());
     WfPpTok raw[128];
     WfPpTok exp[128];
     const uint32_t nr = wf_pp_lex_buffer_cold(eng, sbuf, sl, (uint32_t)p, false, raw, 128u);
@@ -13427,6 +13435,7 @@ static uint64_t wf_pp_handle_include_impl_cold(
             uint32_t dir_idx = UINT32_MAX;
             uint32_t canon_id = 0u;
             int fd = -1;
+            struct stat fd_st;
             if (BUSTER_UNLIKELY(vhit < 0))
             {
                 if (name_ptr != name)
@@ -13436,7 +13445,7 @@ static uint64_t wf_pp_handle_include_impl_cold(
                 }
                 fd = wf_pp_open_or_vfs_cold(
                     eng, is_abs, is_quoted_rel, start_d, cp, slash, dir_ptr, dir_len, cdh, name, nlen, nhash,
-                    resolved, (uint32_t)sizeof(resolved), &dir_idx, &canon_id, &vhit);
+                    resolved, (uint32_t)sizeof(resolved), &dir_idx, &canon_id, &vhit, &fd_st);
             }
 
             if (vhit >= 0)
@@ -13602,7 +13611,7 @@ static uint64_t wf_pp_handle_include_impl_cold(
                     const uint32_t prev_cnt = eng->hdr_cache_count;
                     const uint32_t prev_depth = eng->inc_depth;
                     int32_t pushed_hdr_idx = -1;
-                    const uint64_t rpos = wf_pp_push_fd_cold(eng, fd, resolved, dir_idx, next, !is_next, &pushed_hdr_idx);
+                    const uint64_t rpos = wf_pp_push_fd_cold(eng, fd, &fd_st, resolved, dir_idx, next, !is_next, &pushed_hdr_idx);
                     if (eng->hdr_rec_active && eng->inc_depth > prev_depth && eng->cur_src_start < BUSTER_WF_VFS_ARENA_BASE)
                     {
                         wf_hdr_rec_abort_cold(eng);
@@ -14476,6 +14485,8 @@ static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next)
     }
     uint8_t sbuf[1024 + 64];
     const uint32_t sl = wf_pp_copy_spliced_cold(eng->src, q, next, sbuf, 1024u);
+    // A string's scan loads 64 bytes at a time (wf_scan_string): zeros follow the text (#6240).
+    _mm512_storeu_si512((void*)(sbuf + sl), _mm512_setzero_si512());
     WfPpTok raw[64];
     WfPpTok exp[64];
     const uint32_t nr = wf_pp_lex_buffer_cold(eng, sbuf, sl, (uint32_t)q, false, raw, 64u);
@@ -14948,6 +14959,9 @@ static inline __attribute__((always_inline)) const WfPpTok* wf_pp_eval_if_lex(Wf
     if (raw_len > 0u && wf_pp_has_backslash_avx512(sptr, (uint32_t)raw_len))
     {
         sl = wf_pp_copy_spliced_cold(eng->src, p, end, b->sbuf, b->scap);
+        // A string's scan loads 64 bytes at a time (wf_scan_string): zeros follow the text, in the 64 bytes that
+        // sbuf has past scap (#6240).
+        _mm512_storeu_si512((void*)(b->sbuf + sl), _mm512_setzero_si512());
         sptr = b->sbuf;
     }
 
@@ -25077,23 +25091,29 @@ static void wf_pp_define_cstr_line_cold(WfEngine* eng, const char* line)
 // wf_pp_pragma_ops_cold then takes `( string-literal )` after it. `defined(_Pragma)` is 1, as in clang. The baked
 // tables hold it; `--dump-baked-predefs` adds it to tables that lack it.
 BUSTER_WF_COLD
-static void wf_pp_seed_pragma_op_cold(WfEngine* eng)
+static void wf_pp_seed_dynamic_cold(WfEngine* eng, const char* name, uint8_t kind)
 {
-    const uint32_t id = wf_pp_intern_raw(eng, (const uint8_t*)"_Pragma", 7u);
+    const uint32_t id = wf_pp_intern_raw(eng, (const uint8_t*)name, (uint32_t)strlen(name));
     if (id != 0u && id < BUSTER_WF_MAX_IDENTS && eng->macro_of_ident[id] == 0u)
     {
         WfMacro m;
         memset(&m, 0, sizeof(m));
         m.ident_id = id;
         m.mac_kind = WF_MAC_DYNAMIC;
-        m.dyn_kind = 7u;
+        m.dyn_kind = kind;
         wf_pp_install_macro_struct(eng, id, &m, false);
         const uint32_t mid = eng->macro_of_ident[id];
         if (mid != 0u)
         {
-            eng->macro_def_hash[mid] = UINT64_C(0xdddd000000000007);
+            eng->macro_def_hash[mid] = UINT64_C(0xdddd000000000000) | kind;
         }
     }
+}
+
+BUSTER_WF_COLD
+static void wf_pp_seed_pragma_op_cold(WfEngine* eng)
+{
+    wf_pp_seed_dynamic_cold(eng, "_Pragma", 7u);
 }
 
 // GNU `__auto_type` (#5576): a built-in typedef name at its fixed identifier id, whose marker type the type parsers
@@ -25446,16 +25466,6 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
     static const char* const target_predefs[] = {
         "__FLT_DECIMAL_DIG__ 9",
         "__DBL_DECIMAL_DIG__ 17",
-        "__FLT16_MANT_DIG__ 11",
-        "__FLT16_DIG__ 3",
-        "__FLT16_MIN_EXP__ (-13)",
-        "__FLT16_MIN_10_EXP__ (-4)",
-        "__FLT16_MAX_EXP__ 16",
-        "__FLT16_MAX_10_EXP__ 4",
-        "__FLT16_DECIMAL_DIG__ 5",
-        "__FLT16_HAS_DENORM__ 1",
-        "__FLT16_HAS_INFINITY__ 1",
-        "__FLT16_HAS_QUIET_NAN__ 1",
         "__SSE__ 1",
         "__SSE2__ 1",
         "__MMX__ 1",
@@ -25469,14 +25479,9 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
         "__SIG_ATOMIC_MIN__ (-__SIG_ATOMIC_MAX__ - 1)",
         "__GCC_CONSTRUCTIVE_SIZE 64",
         "__GCC_DESTRUCTIVE_SIZE 64",
-        "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1 1",
-        "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_2 1",
-        "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4 1",
-        "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8 1",
         "__GCC_ATOMIC_CHAR16_T_LOCK_FREE 2",
         "__GCC_ATOMIC_CHAR32_T_LOCK_FREE 2",
         "__GCC_ATOMIC_WCHAR_T_LOCK_FREE 2",
-        "__GCC_ATOMIC_TEST_AND_SET_TRUEVAL 1",
         "__INT_LEAST8_WIDTH__ 8",
         "__INT_LEAST16_WIDTH__ 16",
         "__INT_LEAST32_WIDTH__ 32",
@@ -25488,11 +25493,50 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
     {
         wf_pp_define_cstr_line_cold(eng, target_predefs[i]);
     }
+    // Macros of features that the engine doesn't have, so they stay undefined (#5611): _Float16, and the __sync and
+    // __atomic builtins that it refuses (#5565). Their names keep identifier ids so that __auto_type's doesn't move.
+    static const char* const absent_predefs[] = {
+        "__FLT16_MANT_DIG__",
+        "__FLT16_DIG__",
+        "__FLT16_MIN_EXP__",
+        "__FLT16_MIN_10_EXP__",
+        "__FLT16_MAX_EXP__",
+        "__FLT16_MAX_10_EXP__",
+        "__FLT16_DECIMAL_DIG__",
+        "__FLT16_HAS_DENORM__",
+        "__FLT16_HAS_INFINITY__",
+        "__FLT16_HAS_QUIET_NAN__",
+        "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1",
+        "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_2",
+        "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4",
+        "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8",
+        "__GCC_ATOMIC_TEST_AND_SET_TRUEVAL",
+    };
+    for (uint32_t i = 0u; i < (uint32_t)(sizeof(absent_predefs) / sizeof(absent_predefs[0])); i += 1u)
+    {
+        (void)wf_pp_intern_raw(eng, (const uint8_t*)absent_predefs[i], (uint32_t)strlen(absent_predefs[i]));
+    }
     wf_pp_materialize_all_lazy_cold(eng);
     wf_pp_seed_auto_type_cold(eng);
     // IEEE binary128 is supported through libgcc's soft-float routines (#5600), as gcc and clang define it; defined
     // after __auto_type's fixed identifier id.
     wf_pp_define_cstr_line_cold(eng, "__SIZEOF_FLOAT128__ 16");
+    // C17 6.10.8.3: <stdatomic.h> needs the __c11_atomic builtins, which are refused until #5565 lowers them.
+    wf_pp_define_cstr_line_cold(eng, "__STDC_NO_ATOMICS__ 1");
+    // The rest of what gcc and clang both define (#5611); clang's values, since the types of <stdint.h> are clang's.
+    static const char* const common_predefs[] = {
+        "__CHAR16_TYPE__ unsigned short",
+        "__GXX_ABI_VERSION 1002",
+        "__FLT_NORM_MAX__ 3.40282347e+38F",
+        "__DBL_NORM_MAX__ 1.7976931348623157e+308",
+        "__INT_FAST16_WIDTH__ 16",
+        "__INT_FAST32_WIDTH__ 32",
+    };
+    for (uint32_t i = 0u; i < (uint32_t)(sizeof(common_predefs) / sizeof(common_predefs[0])); i += 1u)
+    {
+        wf_pp_define_cstr_line_cold(eng, common_predefs[i]);
+    }
+    wf_pp_seed_dynamic_cold(eng, "__VERSION__", BUSTER_WF_DYNAMIC_VERSION);
     wf_pp_materialize_all_lazy_cold(eng);
 #endif
 }

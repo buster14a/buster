@@ -1,6 +1,6 @@
 # Wavefront: checkers, generators and diagnostics
 
-What finds a wrong object or a missing diagnostic: `wf_objcheck`, `wf_gen`, `wf_sema`, `wf_fuzz`, the fixture suites and the
+What finds a wrong object or a missing diagnostic: `wf_objcheck`, `wf_gen`, `wf_calls`, `wf_sema`, `wf_fuzz`, the fixture suites and the
 diagnostic pairs. Part of [the wavefront guide](wavefront.md), which has the tools, the builds and the gates.
 
 ## The object checker (`wf_objcheck`, #5837)
@@ -144,11 +144,51 @@ build/wf_gen self-test
 
 `self-test` plants a wrong constant, a wrong operator, a crash, refusals, a wrong constant only in units of several cases and a wrong
 exit status in clang, and a refusal in gcc. The run must find each and fail. **The `gen` gate** (`wf_gates --only gen`) runs it and then the cases of `known.tsv`: 2,000 initializers and 6,000
-expressions. It runs only when named. **The nightly snapshot's run** names it on the 9700X, after the
-wavefront block's measurements are kept (`9700x.yml`), so a failure fails that run without losing them; pull requests and the merge
-queue don't run it. The list holds for gcc 15 and later. Earlier ones zero the rest of a union, which C leaves unspecified, so with them
-the case 1451 is taken for wrong and the gate fails. Not covered: `__int128`, `long double` and
-vectors in expressions, variable length arrays, flexible array members, and the ABI harness of #5638.
+expressions. It runs only when named. **The merge queue** names it beside
+`csmith` in the `t1` item, so a fix of a listed failure removes its lines from `known.tsv` in the same pull request, or its candidate
+fails. Pull requests don't run it: run it before queueing. **The nightly snapshot's run** names it on the 9700X, after the wavefront
+block's measurements are kept (`9700x.yml`), so a failure fails that run without losing them. The list was checked with gcc 13, 15 and 16. gcc before 15 zeroes the
+rest of a union, which C leaves unspecified, so a failure that only they show can be that. Not covered: `__int128`, `long double` and
+vectors in expressions, variable length arrays and flexible array members.
+
+## Generated calls (`wf_calls`, #6284)
+
+A caller and a callee from one compiler can share a mistake. `tools/wavefront/wf_calls.c` draws signatures, compiles a caller and a
+callee for each in two units with `buster-wf-cc`, `buster-wf-opt`, clang and gcc, and links and runs every pairing.
+
+```sh
+clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_calls.c -o build/wf_calls
+build/wf_calls run --config base --cases 1..1500 --known tests/wavefront/calls/known.tsv  # build/buster-wf-cc and build/buster-wf-opt unless --cc and --opt name others
+build/wf_calls run --config v3 --cases 601..3000                                          # new cases: every failure is shrunk
+build/wf_calls run --config aarch64 --cases 1..500                                        # clang and gcc for AArch64
+build/wf_calls replay base:0400000003000100430001000h                                     # one case, and what each pairing makes of it
+build/wf_calls self-test
+```
+
+- **Signatures** have results and up to 30 arguments of 23 scalar types (`_Bool`, `__int128`, binary128 and complex ones among them),
+  vectors of 8 to 64 bytes, and structs and unions: equal members, arrays, nested, empty, packed and overaligned ones, bit-fields. Runs
+  of `long` and `double` use the registers up. Some arguments are variable. Calls are direct, through a pointer or without a prototype, and some
+  callees pass their arguments, or their `va_list`, on to the caller's unit.
+- **Each value has bytes that name its argument,** so a report says whose a wrong one is. Padding isn't compared. The program around the
+  cases also checks narrow values extended by their reader, sizes and alignments, the addresses of parameters, the stack's alignment and
+  the caller's variables after the call. It makes each call at four stack alignments, and runs each case in a process of its own.
+- **Configurations:** `base` compares `buster-wf-cc` and `buster-wf-opt -O2`. `v3` and `v4` have `-march=x86-64-v3` and `-v4`, and
+  `buster-wf-opt` at `-O0` and `-O2`. `aarch64` has only clang and gcc until buster has that target (`--cc` and `--opt` add a driver), and needs
+  `gcc-aarch64-linux-gnu` and, elsewhere than on Arm, `qemu-user`. No gate runs it yet.
+- **Results** name what is wrong: `cc>gcc` is `buster-wf-cc`'s caller with gcc's callee, `->opt` a callee that `buster-wf-opt` refuses, and
+  `opt>~` a caller that it leaves to `-O0`'s code.
+- **[`known.tsv`](../../tests/wavefront/calls/known.tsv)** lists known failures by issue: refusals by their words and count, and wrong pairings
+  by case. Where clang and gcc differ, the case names a split, a rule that the list defines with both answers, and its line
+  has all pairings that may go wrong, since that varies with their versions. One that buster gets wrong with both needs an issue too. A new failure fails the run, and so does a listed one that passes or changes.
+- **A failure shrinks** as `wf_gen`'s do. Read the reasons below the shrunk program: a mistake in one place shifts what comes after it.
+
+`self-test` puts faulty compilers in `cc`'s place, clang with a change: a convention that caller and callee share (each pairing with
+another compiler finds it, the one with itself doesn't), narrow arguments that nobody extends, a wrong result, a crash and refusals. It also checks that a case whose
+result is left out, repeated or unexpected stops the run. **The `calls`
+gate** (`wf_gates --only calls`) runs it, then 1,500 cases of `base` and 600 each of `v3` and `v4`, on every pull request.
+
+Not covered: `_Float16`, which buster doesn't have, types whose `typedef` changes an alignment, and the hidden result's address in `rax`, which
+`opt_exec/abi.c` checks.
 
 ## Fixture suites (#5992)
 
@@ -163,9 +203,9 @@ after a failed step, so that one run reports every failure. A one-line unit is a
 
 ### Errors, names and references from both drivers (#6089)
 
-`buster-wf-opt` finds most errors in a function's body because `-O0`'s lowering reads the body first, only for its checks.
-[That reading is to go](../wavefront-one-front-end.md). Three suites in `tools/wavefront/wf_gates_errors.c` say what may not go
-with it. They take under 5 s together:
+`buster-wf-cc` and `buster-wf-opt` read a function's body with readers of their own, which share their walks and some checks
+([one front end](../wavefront-one-front-end.md)). Three suites in `tools/wavefront/wf_gates_errors.c` hold them to the same
+errors. They take about 7 s together:
 
 ```sh
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o build/wf_gates
@@ -175,10 +215,11 @@ build/wf_gates --fixture references build/buster-wf-cc clang build/buster-wf-opt
 ```
 
 - **`errors`:** both drivers refuse the same units with the same message, exit 1 and no object. The units are those that the
-  `diag`, `attributes` and `pragma` suites have `buster-wf-cc` refuse, the `values` suite's `bf_int128` rows, and
-  `tests/wavefront/diag/errors.txt`. The valid units beside them must compile.
+  `diag`, `attributes`, `pragma` and `values` suites have `buster-wf-cc` refuse, and `tests/wavefront/diag/errors.txt`. The valid
+  units beside them must compile. They reach 295 of the 810 places where `buster-wf-cc` raises an error. Of the others, most aren't
+  in bodies or are capacities.
 - **Errors beside refusals:** `diag/error-bodies.txt` has 38 bodies, one for each place in `-O0`'s lowering of a body whose
-  error `buster-wf-opt` would lose without it. Each goes into eight functions (`wf_er_functions`): alone, held back until
+  error `buster-wf-opt` lost when nothing but B1 read it. Each goes into eight functions (`wf_er_functions`): alone, held back until
   something names it, and in six that B1, K-Emit or the last step refuse. The error comes first, with `--opt-strict` too. A valid
   body in each shows that the function is still refused, for the reason that its row gives.
 - **`names`:** `names/names.txt` has units that need a name, a size or a member that only comes after the function (C17
@@ -246,8 +287,8 @@ object. These now stop the compile with exit 1, a message and no object:
   is not seen, since its body is not lowered.
 - **Undeclared names** (`wf_fail_undeclared_cold`): an identifier or a called function with no binding and no symbol
   (`use of undeclared identifier 'y'`, `call of undeclared function 'foo'`), at every lookup that already fell back to
-  `wf_func_name_bind_cold`. The GNU builtin families (`__builtin_`, `__sync_`, `__atomic_`, `__c11_`) are left to
-  their own lowering (#5565). In a static initializer the object being declared may name itself
+  `wf_func_name_bind_cold`. An undeclared name of a builtin family (`__builtin_`, `__sync_`, `__atomic_`, `__c11_`) that
+  nothing lowers fails as `unknown builtin 'NAME' is not supported` (`wf_check_unknown_builtin_cold`, #5565, #5611). In a static initializer the object being declared may name itself
   (`T nil = { &nil };`, `wf_init_ident_bind_cold` finds the name among the declaration's tokens).
 - **Members**: a member a complete struct or union does not have, in an expression, a designator or `offsetof`
   (`wf_fail_no_member_cold`, on the member table's miss paths).
@@ -266,8 +307,9 @@ object. These now stop the compile with exit 1, a message and no object:
   `wf_pp_unknown_directive_cold`, after a splice in the name is rewritten). `#warning`, `#ident`, `#sccs`, `#assert`
   and `#unassert` stay ignored; skipped groups are not looked at.
 
-The B1 IR sink re-walks bodies the `-O0` pass has already checked, with its locals bound in the sink, so none of these
-fire there (`wf_checks_on`). Two miscompiles the checks exposed are fixed: a parenthesized object declarator
+B1 raises them too while it reads a body, and what more it checks itself (`wf_b1_invalid`). Then `-O0`'s copy of the reader
+reads that function again and words the error, or finds none and makes the function's code (`wf_opt_codegen_word_error`). Two
+miscompiles the checks exposed are fixed: a parenthesized object declarator
 (`static const char *(azHelp[]) = {...}` in SQLite's `shell.c`) was skipped to its `;` and never laid out, and a member
 named like a typedef after `int`, `signed` or `unsigned` (`typedef int s; struct A { int a; int s; };`) was dropped
 from its struct (`wf_int_spec_before_cold`, asked only once a typedef name follows other specifiers). Objects are
@@ -314,7 +356,8 @@ The lowerer has many readers, and one that met a token it did not expect used to
 `int a[2] = { 1 2 };`, `int float x;` and `if (a;)` compiled, and so did valid code that a reader could not read, with a
 part missing. Counting the arms that step (the C3 census) can't finish, because each new reader can add one. Three checks
 hold whichever reader it is. Each fails the compile with a message such as `line 3: unexpected '1' after '0'`: the line
-is the unit's own, and is left out where the token comes from a header or a macro's body.
+is the unit's own, that of the wrong token, and is left out where a header, a macro or a directive comes between it and
+the punctuator before it (#6190).
 
 - **Pairs** (`c_wavefront_token_pairs.c`). `wf_structure_tile` reads every token of the unit, 64 at a time, before any
   reader does. There it refuses two neighbours that no C program holds (a constant after a constant, a `;` after a `*`,
@@ -362,7 +405,7 @@ are read only for the attributes that change the object.
 
 One rule about C's types or constants has several copies in the engine: a reader of declarators or specifiers for each kind
 of place, an evaluator for each kind of constant, a walk for each kind of initializer. A fix in one leaves the others.
-`wf_sema` therefore crosses forms with places, 22,818 cells in 21 matrices, and judges each cell for itself. A cell is a
+`wf_sema` therefore crosses forms with places, 22,828 cells in 21 matrices, and judges each cell for itself. A cell is a
 unit of its own, and its answer is the refusal, the value of its `s`, or what the program prints. A number is an `int`'s
 unless its size stands behind it, as in `5 (8 bytes)`: an object of the wrong size is wrong even if its value is right.
 

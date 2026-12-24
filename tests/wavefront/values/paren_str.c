@@ -6,7 +6,8 @@
 // written directly and by macros. The parenthesized values around them that are not the whole initializer
 // (`("ab")[1]`, `('c')`) and pointers to a parenthesized literal keep their own meaning. The `_plain` objects hold
 // bare literals: an array of 1, 2 or 4-byte rows is not a character array, so each row takes one literal by brace
-// elision. paren_str_main.c prints each object's size and bytes.
+// elision. The `_bool` and `_enum` objects are arrays whose elements aren't characters (#5977): a _Bool takes a literal's
+// address, which is true, and an enumeration is its integer type. An array of `_Atomic char` takes values, not a literal. paren_str_main.c prints each object's size and bytes.
 
 #include <stddef.h>
 
@@ -107,8 +108,41 @@ struct Rec ps_table[] = {
     {.name = ("c0"), .n = 16}, {.n = 17, .name = ("c1")}, {.name = (("c2"))}, {.name = {("c3"),}}, {NAME, 18},
 };
 
+enum PsEnum
+{
+    PS_ONE = 1
+};
+struct Flags
+{
+    _Bool f[3];
+    int n;
+};
+_Atomic char ps_atomic = 'a';
+_Atomic char ps_atomics[4] = {'a', "bc"[1], 3};
+_Bool ps_bool[3] = {"ab"};
+_Bool ps_bool_unsized[] = {"ab"};
+_Bool ps_bool_paren[] = {("ab"), 0, L"c"};
+_Bool ps_bool_rows[2][2] = {"a", "b", {"c"}};
+struct Flags ps_bool_member = {{"ab"}, 5};
+struct Flags ps_bool_elided = {"ab", 0, u"c", 6};
+_Thread_local _Bool ps_bool_tls[3] = {"ab"};
+enum PsEnum ps_enum[] = U"ab";
+enum PsEnum ps_enum_brace[4] = {U"cd"};
+
 void ps_globals(void)
 {
+    REPORT(ps_atomic);
+    REPORT(ps_atomics);
+    REPORT(ps_bool);
+    REPORT(ps_bool_unsized);
+    REPORT(ps_bool_paren);
+    REPORT(ps_bool_rows);
+    REPORT(ps_bool_member.f);
+    REPORT(ps_bool_elided.f);
+    REPORT(ps_bool_elided.n);
+    REPORT(ps_bool_tls);
+    REPORT(ps_enum);
+    REPORT(ps_enum_brace);
     REPORT(ps_a);
     REPORT(ps_b);
     REPORT(ps_c);
@@ -202,6 +236,36 @@ void ps_locals(int x)
     static char s_rows[][4] = {("s4"), ("s5"), {("s6")}};
     static struct Rec s_recs[] = {("s7"), 7, {("s8"), 8}};
     static _Thread_local char s_tls[] = ("tls");
+    _Atomic char atomic = (char)(x + 'a');
+    _Atomic signed char atomic_signed = -5;
+    _Atomic unsigned char atomic_unsigned = 250;
+    _Atomic char atomics[] = {'a', (char)(x + 'b'), "cde"[x], 0};
+    static _Atomic char s_atomics[3] = {'f', "gh"[1]};
+    const int before = atomic++;
+    const int after = atomic += 2;
+    const int loads[] = {before, after, atomic, atomic_signed, atomic_unsigned, atomics[1], atomics[2], s_atomics[x]};
+    REPORT(atomic);
+    REPORT(atomics);
+    REPORT(s_atomics);
+    REPORT(loads);
+    _Bool bools[3] = {"ab"};
+    _Bool bools_unsized[] = {"ab"};
+    _Bool bools_rows[2][2] = {"a", "b", {("c")}};
+    struct Flags flags = {"ab", x == 0, L"c", x};
+    struct Flags flags_braces = {{"ab"}, x};
+    static _Bool s_bools[] = {"ab"};
+    static struct Flags s_flags = {"ab"};
+    enum PsEnum enums[] = U"ab";
+    REPORT(bools);
+    REPORT(bools_unsized);
+    REPORT(bools_rows);
+    REPORT(flags.f);
+    REPORT(flags.n);
+    REPORT(flags_braces.f);
+    REPORT(s_bools);
+    REPORT(s_flags.f);
+    REPORT(enums);
+    ps_report("literal bool", (_Bool[]){"ab"}, sizeof(_Bool[]){"ab"});
     REPORT(a);
     REPORT(b);
     REPORT(c);

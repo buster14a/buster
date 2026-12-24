@@ -133,7 +133,7 @@ static void wf_fx_split(WfFx* fx, const char* what, WfFxWork* work, const void* 
     fflush(stdout);
     for (uint32_t w = 0u; w < workers; w += 1u)
     {
-        pids[w] = fork();
+        pids[w] = wf_fork_worker();
         if (pids[w] == 0)
         {
             WfFx own = *fx;
@@ -1322,6 +1322,41 @@ static void wf_fx_align_batch(WfFx* fx)
     }
 }
 
+// Constructors and destructors without a priority and with one at each length's ends (#6009; 65535 is the default, which has no
+// name of its own): each unit has clang's sections, and the same object
+// alone and after dense.c, whose larger object leaves its bytes in the output buffer.
+static void wf_fx_priority_batch(WfFx* fx)
+{
+    static const char* const kinds[2] = { "constructor", "destructor" };
+    static const char* const priorities[12] = { "", "(0)", "(9)", "(10)", "(99)", "(100)", "(999)", "(1000)", "(9999)", "(10000)", "(65534)", "(65535)" };
+    char before[BUSTER_WF_FX_PATH], batch[BUSTER_WF_FX_PATH];
+    snprintf(before, sizeof(before), "%s/tests/wavefront/values/dense.c", fx->repo);
+    wf_fx_out(fx, batch, "prio_batch");
+    bool ok = wf_fx_need(fx, wf_mkdir_p(batch) ? 0 : 1, "making the priority batch's directory");
+    for (uint32_t i = 0u; i < 24u && ok; i += 1u)
+    {
+        char src[BUSTER_WF_FX_PATH], clang_o[BUSTER_WF_FX_PATH], alone[BUSTER_WF_FX_PATH], after[BUSTER_WF_FX_PATH], text[128], what[64];
+        snprintf(what, sizeof(what), "%s%s", kinds[i / 12u], priorities[i % 12u]);
+        snprintf(text, sizeof(text), "__attribute__((%s)) void prio_fn(void) { }\n", what);
+        wf_fx_out(fx, src, "prio_%u.c", i);
+        wf_fx_out(fx, clang_o, "prio_%u.clang.o", i);
+        wf_fx_out(fx, alone, "prio_%u.o", i);
+        wf_fx_out(fx, after, "prio_batch/prio_%u.o", i);
+        ok = wf_fx_need(fx, wf_write_text(src, text) ? 0 : 1, what) &&
+             wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-w", "-c", src, "-o", clang_o), what) &&
+             wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", src, "-o", alone), what) &&
+             wf_fx_need(fx, BUSTER_WF_FX_RUN(batch, fx->log, fx->cc, "-w", "-c", before, src), what);
+        if (ok)
+        {
+            wf_fx_same_view(fx, what, clang_o, alone, WF_FX_SECTIONS, "added sections");
+            if (!wf_files_equal(alone, after))
+            {
+                wf_fx_fail(fx, "%s: another object after dense.c than alone", what);
+            }
+        }
+    }
+}
+
 // linkage.c's weak, visibility and ifunc symbols equal clang's, and the program linked -no-pie with linkage_main.c (which
 // overrides the weak definitions) prints clang's values; sections.c adds clang's sections (name, type and flags of each
 // .init_array/.fini_array[.N], named section and its .rela).
@@ -1351,6 +1386,7 @@ static void wf_fx_attributes(WfFx* fx)
     wf_fx_alias_batch(fx);
     wf_fx_fn_align(fx);
     wf_fx_align_batch(fx);
+    wf_fx_priority_batch(fx);
     static const char* const words[5] = { "attribute", "alias", "ifunc", "weak", "cleanup" };
     wf_fx_refused(fx, "", wf_fx_attribute_refused, BUSTER_WF_FX_COUNT(wf_fx_attribute_refused), words, 5u);
     printf("attribute fixtures: %u failures (linkage.c, sections.c, alias.c and fn_align.c against clang%s, %u refused units)\n", fx->bad,
@@ -1395,6 +1431,14 @@ static const WfFxUnit wf_fx_diagnostics[] = {
     { "dup_case", "duplicate case value", "int f(int x) { switch (x) { case 1: case 1: return 1; } return 0; }" },
     { "dup_case_conv", "duplicate case value", "int f(int x) { switch (x) { case -1: case 4294967295u: return 1; } return 0; }" },
     { "dup_case_range", "duplicate case value", "int f(int x) { switch (x) { case 3 ... 5: return 2; case 4: return 3; } return 0; }" },
+    // An empty range has no value, so it duplicates nothing (#6296): not another empty one, and not a value or range inside
+    // its bounds. Nor may it hide a duplicate from the pass over rising cases.
+    { "case_empty_ok", NULL, "int f(int x) { switch (x) { case 5 ... 3: return 1; case 2 ... 1: return 2; case 2 ... 1: return 3; } return 0; }" },
+    { "case_empty_over_ok", NULL, "int f(int x) { switch (x) { case 4: return 1; case 7 ... 8: return 2; case 9 ... 3: return 3; case 1: return 4; } return 0; }" },
+    { "case_empty_unsigned_ok", NULL, "int f(unsigned x) { switch (x) { case -1 ... 0: return 1; case 0: return 2; case -1: return 3; case -2 ... 1: return 4; } return 0; }" },
+    { "case_empty_wide_ok", NULL, "int f(unsigned long x) { switch (x) { case -1 ... 0: return 1; case -1: return 2; case 0: return 3; case 0x8000000000000000UL ... 5: return 4; case 0x8000000000000000UL: return 5; } return 0; }" },
+    { "dup_case_after_empty", "duplicate case value", "int f(int x) { switch (x) { case 10 ... 20: return 1; case 30 ... 5: return 2; case 15: return 3; } return 0; }" },
+    { "dup_case_among_empty", "duplicate case value", "int f(unsigned x) { switch (x) { case 9 ... 2: return 1; case 100000: return 2; case -1 ... 0: return 3; case 100000: return 4; } return 0; }" },
     { "case_ok", NULL, "int f(char x) { switch (x) { case 1: case 257: return 1; } return 0; }" },
     { "case_wide_ok", NULL, "int f(unsigned long x) { switch (x) { case 0x8000000000000001UL: return 0; case 5: return 1; case 0xffffffffffffffffUL: return 2; case 0x7fffffffffffffffUL: return 3; case 1: return 4; case 0x8000000000000000UL: return 5; case 100000: return 6; case 3: return 7; case 0xfffffffffffffff0UL: return 8; case 2: return 9; } return -1; }" },
     { "dup_case_wide", "duplicate case value", "int f(unsigned long x) { switch (x) { case 0x8000000000000001UL: return 0; case 5: return 1; case 0xffffffffffffffffUL: return 2; case 0x7fffffffffffffffUL: return 3; case 1: return 4; case 0x8000000000000000UL: return 5; case 100000: return 6; case 3: return 7; case 0xfffffffffffffff0UL: return 8; case 2: return 9; case 0x8000000000000001UL: return 10; } return -1; }" },
@@ -1424,6 +1468,14 @@ static const WfFxUnit wf_fx_diagnostics[] = {
     { "too_few_stack", "too few arguments to function call", "int f(int, int, int, int, int, int, int, int);\nint main(void) { return f(1, 2, 3, 4, 5, 6, 7); }" },
     { "call_count_ok", NULL, "int printf(const char *, ...);\nint f(int, int);\nint g();\nint main(void) { return printf(\"%d\", 1) + f(1, 2) + g(1, 2); }" },
     { "missing_semi", "unexpected 'return' after '1'", "int main(void) { int x = 1 return x; }" },
+    { "line_next", "line 2: unexpected '3' after 'int'", "int a;\nint 3;" },
+    { "line_no_punct", "line 4: unexpected '3' after 'int'", "\n\n\nint 3;" },
+    { "line_comments", "line 5: unexpected '0x1fUL' after 'int'", "int a;\n/* c\n */ // d\nint\n0x1fUL;" },
+    { "line_body", "line 6: unexpected '1' after '0'", "int f(void)\n{\n  int x = 0;\n  x++;\n\n  return 0 1;\n}" },
+    { "line_spliced_comment", "line 4: unexpected '3' after 'int'", "int a;\n// x \\\nint 3;\nint 3;" },
+    { "line_spliced_crlf", "line 4: unexpected '3' after 'int'", "int a;\r\n// x \\\r\nint 3;\r\nint 3;" },
+    { "line_spliced_blank", "line 4: unexpected '3' after 'int'", "int a;\n// x \\ \nint 3;\nint 3;" },
+    { "line_spliced_end", "line 4: unexpected '3' after 'int'", "int a;\n/* x *\\\n/ int\n3; /* */" },
     { "missing_semi_stmt", "expected ';' after an expression", "int g(int);\nint main(void) { int x = 0; x = g(1) g(2); return x; }" },
     { "nested_cast_ok", NULL, "void *s(void *h, const char *z) { return h ? (void *)z : 0; }\nvoid (*get(void *p, const char *z))(void) { void (*(*x)(void *, const char *))(void); x = (void (*(*)(void *, const char *))(void))s; return (*x)(p, z); }" },
     { "addr_bitfield", "the address of a bit-field cannot be taken", "struct s { int a : 3; };\nint main(void) { struct s v = { 1 }; int *p = &v.a; return p != 0; }" },

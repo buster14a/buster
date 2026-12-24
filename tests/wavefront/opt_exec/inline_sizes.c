@@ -4,8 +4,9 @@
 // - An intrinsic costs no code. Each function comes twice, `wrapped_` with the wrappers of emmintrin.h and `written_` with the vector
 //   operators and lists that they stand for. Both must have the same size; that they do the same is inline.c's affair. Lanes that are
 //   constants or one value reach the wrappers as arguments. Other always_inline functions cost no code either.
-// - No wrapper `_mm` has code of its own.
-// - A call that has to stay one: each function `calls_` must have a call of the one named `kept_`.
+// - What a call's arguments rule out isn't there: a `wrapped_` function of several blocks has the size of what is left of it.
+// - No wrapper `_mm` has code of its own, and no function `gone_`: a call through a pointer to one would need it.
+// - A call that has to stay one: each function `calls_` must have a call of the one named `kept_`, and each function `through_` its address.
 #include <immintrin.h>
 #include <setjmp.h>
 #include <stddef.h>
@@ -115,18 +116,105 @@ int written_count(const unsigned char* p, size_t n, unsigned char c)
     return r;
 }
 
+// Bodies of several blocks. A size that counts down is known on the way, so of this one, which is RAD's, two copies are left.
+typedef struct { char c[64]; } C64;
+typedef struct { char c[32]; } C32;
+typedef struct { char c[16]; } C16;
+typedef struct { char c[8]; } C8;
+static inline __attribute__((always_inline)) void move(void* a, const void* b, size_t n)
+{
+#define MOVE(word, type) word (n >= sizeof(type)) { *(type*)a = *(const type*)b; a = (char*)a + sizeof(type); b = (const char*)b + sizeof(type); n -= sizeof(type); }
+    MOVE(while, C64) MOVE(if, C32) MOVE(if, C16) MOVE(if, C8) MOVE(if, int) MOVE(if, short) MOVE(if, char)
+}
+void wrapped_move(void* a, const void* b) { move(a, b, 24); }
+void written_move(void* a, const void* b) { *(C16*)a = *(const C16*)b; *(C8*)((char*)a + 16) = *(const C8*)((const char*)b + 16); }
+// One case of a `switch`, one of several returns, a loop that never runs, and the side of `&&`, `||` and `?:` that is left.
+static inline __attribute__((always_inline)) unsigned choose(unsigned x, int k)
+{
+    switch (k)
+    {
+    case 0: return x;
+    case 1: x += 7u; break;
+    case 2: x ^= 7u; // falls through
+    default: x *= 9u;
+    }
+    return x >> 3;
+}
+unsigned wrapped_case(unsigned x) { return choose(x, 1); }
+unsigned written_case(unsigned x) { return (x + 7u) >> 3; }
+unsigned wrapped_through(unsigned x) { return choose(x, 2); }
+unsigned written_through(unsigned x) { return ((x ^ 7u) * 9u) >> 3; }
+unsigned wrapped_first_return(unsigned x) { return choose(x, 0) + 1u; }
+unsigned written_first_return(unsigned x) { return x + 1u; }
+static inline __attribute__((always_inline)) int sum(const int* p, int n, int on) { int s = 0; for (int i = 0; on && i < n; i++) { s += p[i]; } return s; }
+int wrapped_no_turn(const int* p) { return p[0] + sum(p, 0, 1); }
+int written_no_turn(const int* p) { return p[0]; }
+int wrapped_off(const int* p, int n) { return p[1] + sum(p, n, 0); }
+int written_off(const int* p, int n) { return p[1]; }
+static inline __attribute__((always_inline)) int sides(int x, int k) { return (k && x > 3) || k == 2 ? x + k : x - k; }
+int wrapped_sides(int x) { return sides(x, 0); }
+int written_sides(int x) { return x; }
+// Arguments that say nothing: the body's blocks follow each other as they would in a function of their own, and its variables have as many moves.
+#define STEPS_BACK { int r = a; while (r > b) { r -= b; if (r & 1) { b += 3; } } { const int c = r * 3; if (c > a) { r ^= c; } } return r + b; }
+static inline __attribute__((always_inline)) int steps_back(int a, int b) STEPS_BACK
+int wrapped_nothing_told(int a, int b) { return steps_back(a, b); }
+int written_nothing_told(int a, int b) STEPS_BACK
+#define LARGEST { if (a < b) { a = b; } if (a < c) { a = c; } return a; }
+static inline __attribute__((always_inline)) int largest(int a, int b, int c) LARGEST
+int wrapped_largest(int a, int b, int c) { return largest(a, b, c); }
+int written_largest(int a, int b, int c) LARGEST
+static inline __attribute__((always_inline)) int steps(int a, int b) { int r = a * 2; if (a > 3) { r += b; } if (b > a) { r ^= b; } return r; }
+int wrapped_both_ways(int a, int b) { int r = steps(a, b); int s = steps(b, a); return r + s; }
+int written_both_ways(int a, int b) { int r = a * 2; if (a > 3) { r += b; } if (b > a) { r ^= b; } int s = b * 2; if (b > 3) { s += a; } if (a > b) { s ^= a; } return r + s; }
+
+// Functions that are arguments: called directly or by a function that is one itself, chosen by a size, and defined later. The
+// condition of the choice is constant, so the other function needn't exist.
+typedef unsigned Step(unsigned);
+static inline __attribute__((always_inline)) unsigned gone_step(unsigned x) { return x * 5u; }
+static inline __attribute__((always_inline)) unsigned gone_other(unsigned x) { return x * 6u; }
+static inline __attribute__((always_inline)) unsigned gone_later(unsigned x);
+static inline __attribute__((always_inline)) unsigned apply(Step* f, unsigned x) { return f(x) + 1u; }
+typedef unsigned Apply(Step*, unsigned);
+static inline __attribute__((always_inline)) unsigned gone_apply(Step* f, unsigned x) { return f(x) + 1u; }
+static inline __attribute__((always_inline)) unsigned pass(Apply* g, Step* f, unsigned x) { return g(f, x) ^ 3u; }
+unsigned wrapped_argument(unsigned x) { return apply(gone_step, x); }
+unsigned written_argument(unsigned x) { return x * 5u + 1u; }
+unsigned wrapped_two_deep(unsigned x) { return pass(gone_apply, gone_step, x); }
+unsigned written_two_deep(unsigned x) { return (x * 5u + 1u) ^ 3u; }
+unsigned wrapped_defined_later(unsigned x) { return apply(gone_later, x); }
+unsigned written_defined_later(unsigned x) { return x * 7u + 1u; }
+unsigned chosen(unsigned x) { return apply(sizeof(x) == 4 ? gone_step : gone_other, x) + apply(sizeof(x) == 8 ? gone_step : gone_other, x); }
+static inline __attribute__((always_inline)) unsigned gone_later(unsigned x) { return x * 7u; }
+
+// A sort gets its comparison and its element's size as arguments, as RAD's does.
+static inline __attribute__((always_inline)) int gone_before(const void* a, const void* b) { return *(const long*)a < *(const long*)b; }
+static inline __attribute__((always_inline)) void gone_move(void* a, const void* b, size_t n) { move(a, b, n); }
+static inline __attribute__((always_inline)) void insertion(void* start, size_t n, size_t size, int (*before)(const void*, const void*), void (*mover)(void*, const void*, size_t), void* tmp)
+{
+    char* const first = start;
+    for (size_t i = 1; i < n; i++)
+    {
+        char* at = first + i * size;
+        if (!before(at, at - size)) { continue; }
+        mover(tmp, at, size);
+        do { mover(at, at - size, size); at -= size; } while (at != first && before(tmp, at - size));
+        mover(at, tmp, size);
+    }
+}
+void sorts(long* v, size_t n) { long tmp; insertion(v, n, sizeof(*v), gone_before, gone_move, &tmp); }
+
 // A function for a processor that has less than its caller's. The other way round clang and GCC refuse the unit.
 static __attribute__((always_inline, target("sse4.1"))) __m128i less_target(__m128i a, __m128i b) { return (__m128i)((__v4su)a * (__v4su)b); }
 __attribute__((target("avx2,bmi"))) __m128i wrapped_target(__m128i a, __m128i b) { return less_target(a, b); }
 __attribute__((target("avx2,bmi"))) __m128i written_target(__m128i a, __m128i b) { return (__m128i)((__v4su)a * (__v4su)b); }
 
 // These stay calls: with an object or a name that there is once, that call themselves, whose stack grows, that return twice, that
-// another definition may replace, with a variable number of arguments, that ask for the rounding direction, and with a loop, where
-// the file has a definition to call.
+// another definition may replace, with a variable number of arguments, and that ask for the rounding direction.
 #define KEPT static __attribute__((always_inline))
 KEPT int kept_static(void) { static int n; n += 1; return n; }
 KEPT const char* kept_name(void) { return __func__; }
 KEPT int kept_recursive(int n) { return n + kept_recursive(n - 1); }
+__attribute__((always_inline)) int kept_outside(int n) { return n < 0 ? 0 : n + kept_outside(n - 1); }
 KEPT void kept_stack(char** p, int n) { *p = __builtin_alloca((unsigned)n); }
 KEPT int kept_twice(jmp_buf b) { return _setjmp(b); }
 extern int returns(jmp_buf b) __attribute__((returns_twice));
@@ -135,9 +223,10 @@ __attribute__((always_inline, weak)) int kept_weak(int x) { return x + 1; }
 KEPT int kept_variadic(int n, ...) { return n + 1; }
 #pragma STDC FENV_ACCESS ON
 KEPT double kept_rounding(double x) { return x / 3; }
+KEPT double kept_applied(double x) { return x / 3; }
 #pragma STDC FENV_ACCESS OFF
-inline __attribute__((always_inline)) int kept_loop(int n) { int s = 0; while (n > 0) { s += n * n; n -= 1; } return s; }
-extern int kept_loop(int n);
+KEPT int kept_count(int a, int b) { return a + b; }
+KEPT int kept_type(double x) { return x > 1; }
 int calls_static(void) { return kept_static() + kept_static(); }
 int calls_name(void) { return kept_name()[0]; }
 int calls_recursive(int n) { return kept_recursive(n); }
@@ -146,11 +235,17 @@ int calls_twice(jmp_buf b) { return kept_twice(b) + 1; }
 int calls_declared_twice(jmp_buf b) { return kept_declared_twice(b) + 1; }
 int calls_variadic(int x) { return kept_variadic(x, 1, 2.0); }
 double calls_rounding(void) { return kept_rounding(1); }
+static inline __attribute__((always_inline)) double applies(double (*f)(double), double x) { return f(x); }
+double calls_applied(void) { return applies(kept_applied, 1); }
+// Through a pointer to a function of another type, which a program may have where it never gets to.
+static inline __attribute__((always_inline)) int passes(int (*f)(int), int x) { return f(x); }
+int through_count(int x) { return passes((int (*)(int))kept_count, x); }
+int through_type(int x) { return passes((int (*)(int))kept_type, x); }
 // Other units may call these two, so they have code whatever becomes of the calls here.
 #ifndef PLANTED
 int calls_weak(int x) { return kept_weak(x); }
-int calls_loop(int n) { return kept_loop(n); }
+int calls_outside(int n) { return kept_outside(n); }
 #else
 int calls_weak(int x) { return x + 1; }
-int calls_loop(int n) { int s = 0; while (n > 0) { s += n * n; n -= 1; } return s; }
+int calls_outside(int n) { return n < 0 ? 0 : n; }
 #endif

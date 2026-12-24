@@ -823,6 +823,27 @@ static bool enc_vec_takes(const WfOptPhysMop* m, uint64_t isa, WfOptEncWork* wor
     return wf_opt_enc_job(&job, work).status == WF_ENC_OK;
 }
 
+// How many instructions on 16, 32 or 64 bytes wf_vi_has, which the IR's verifier and K-Emit ask, has another answer for than TAKEN,
+// what the encoder made of them with the features ISA: whether it took any form.
+static uint32_t enc_vec_other_features(uint64_t isa, const bool (*taken)[3])
+{
+    uint32_t others = 0u;
+    for (uint32_t k = 0u; k < WF_VI_COUNT * 3u; k += 1u)
+    {
+        const uint32_t vi = k / 3u;
+        const uint32_t width = 16u << (k % 3u);
+        if (!enc_vec_on_masks(vi) && wf_vi_has(vi, width, isa) != taken[vi][k % 3u])
+        {
+            others += 1u;
+            if (others <= 12u)
+            {
+                fprintf(stderr, "features %#llx: the encoder %s '%s' on %u bytes, and wf_vi_has doesn't agree\n", (unsigned long long)isa, taken[vi][k % 3u] ? "takes" : "refuses", enc_vecs[vi].evex, width);
+            }
+        }
+    }
+    return others;
+}
+
 // Every combination of the features that some instruction needs: those before AVX512F with none of the ones after it, and the
 // two VBMI ones only with AVX512BW, which GNU as takes them to imply.
 static bool enc_vec_test_features(const EncTools* tools, WfOptEncWork* work, bool quiet)
@@ -857,10 +878,12 @@ static bool enc_vec_test_features(const EncTools* tools, WfOptEncWork* work, boo
         }
         ok = enc_vec_ask_as(tools, &s, isa, takes);
         uint32_t wrong = 0u;
+        bool any[WF_VI_COUNT][3] = { { false } }; // whether it takes some form on 16, 32 and 64 bytes
         for (uint32_t i = 0u; i < s.op_count && ok; i += 1u)
         {
             const WfOptPhysMop* const m = &s.ops[i];
             const bool ours = enc_vec_takes(m, isa, work);
+            any[wf_vi_of(m->op, m->cc_scale)][m->width / 32u] |= ours;
             const bool lax = (enc_vecs[wf_vi_of(m->op, m->cc_scale)].flags & BUSTER_WF_EV_LAX) != 0u && (isa & BUSTER_WF_ISA_AVX512F) != 0u &&
                              (isa & BUSTER_WF_ISA_AVX512VL) == 0u && m->width < 64u && !enc_vec_fits_vex(m);
             const bool same = ours == (takes[i] != 0u && !lax);
@@ -874,7 +897,7 @@ static bool enc_vec_test_features(const EncTools* tools, WfOptEncWork* work, boo
                         lax ? "the manual doesn't" : takes[i] != 0u ? "GNU as takes it" : "GNU as refuses it");
             }
         }
-        ok = ok && wrong == 0u;
+        ok = ok && wrong == 0u && enc_vec_other_features(isa, any) == 0u;
         sets += 1u;
     }
     if (ok && !quiet)

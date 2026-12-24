@@ -297,10 +297,42 @@ accommodate module detail.
   changes in a way that can move the result, or when noise hides the answer.
 - Check as much as you need to for wrong code, a failure that is hard to
   reproduce, and the sanitizer runs a change needs before it is queued.
-- Do what was asked. File other work you notice as an issue and leave it alone.
+- Do what was asked, and fix what you notice on the way as the next section says.
 - Judge other agents' reviews and warnings yourself: fix what you confirm and
   answer the rest with the reason. Issue claims, the 9700X's lock and the
   `cores` queue still bind.
+
+## Fix what you notice
+
+Fix a bug you come across. Filing an issue for it is fine; filing it and
+leaving it is not, except as below. This holds in bug hunts too.
+
+- **Simple: fix it**, whether or not it is related to your task. Simple means
+  that you know the cause, the change is small and needs no design decision, and
+  the area's existing gate plus a test case or two covers it.
+- **In line with your issue** (same code, cause or feature): fix it even when it
+  takes real work.
+- **Leave an issue unfixed only if** the bug is unrelated and not simple, needs
+  the owner's decision, or your session ends first. Say in the issue which of
+  these it is and what you know about the cause and the fix.
+- **Issues:** search the open ones first. If one covers the bug and nobody has
+  claimed it, claim it and fix it; if it is claimed, add what you know there and
+  leave the fix to its owner. Claim an issue that you file and will fix, and
+  close it with the PR. Put finds with one cause in one issue.
+- **Keep filing cheap:** spend the tokens on the fix. An issue that you will fix
+  is a few lines: a reproducer, expected and actual result, the place in the
+  code if you know it. Skip it when the fix comes right away: the PR's body
+  describes it. Don't run extra experiments only to write an issue.
+- **Where it goes:** a related fix joins your PR as its own commit with its test.
+  Unrelated fixes share one second PR, from the branch `<session branch>-fixes`;
+  the owner allows pushing that branch without asking. Finish your task first
+  unless the bug blocks it, and don't hold up a PR that is ready for a new find.
+- **Test in batches:** any fix needs the area's full gate, the suites that CI
+  runs, so let one run check many: ten fixes take one run, not ten. Run each
+  fix's own test as you write it. Then, before pushing, run the gate, the
+  sanitizers and any 9700X comparison once over all the fixes together. If that
+  fails, find the commit at fault, and take it out if you can't fix it soon.
+  Batch the fixes that you have; don't wait for more.
 
 ## Sharing the 9700X
 
@@ -441,4 +473,4 @@ index](docs/commands/README.md#detailed-sections).
 - `parallel, test-parallel` — `parallel.c` — [guide](docs/commands/parallel.md).
 - `dev.c, ab, time-runs, test-profile, paired` — [guide](docs/commands/profiling.md).
 - `buster-wf-cxx, wf_cxx_check` (C++) — `cxx_*.c`, `tools/wavefront/` — [guide](docs/commands/cxx.md).
-- `buster-wf, buster-wf-cc, wf_gates, wf_fuzz, wf_gen, wf_opt_diff, wf_pptok, wf_sema, wf_objcheck, wf_bench, wf_memtrace, wf_t3_trips` — `tools/wavefront/` — [guide](docs/commands/wavefront.md).
+- `buster-wf, buster-wf-cc, wf_gates, wf_fuzz, wf_gen, wf_calls, wf_opt_diff, wf_pptok, wf_sema, wf_objcheck, wf_bench, wf_memtrace, wf_t3_trips` — `tools/wavefront/` — [guide](docs/commands/wavefront.md).

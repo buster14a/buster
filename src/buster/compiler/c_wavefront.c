@@ -888,6 +888,8 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
     {
         memset(eng, 0, sizeof(*eng));
     }
+    eng->stack_base = (uintptr_t)__builtin_frame_address(0);
+    eng->stack_room = BUSTER_WF_STACK_ROOM;
     // Header replay is compositional by default: a recording keeps its header's includes as include points (#4961).
     eng->hdr_compose = true;
     const bool is_small = (init_flags & BUSTER_WF_INIT_SMALL_UNIT) != 0u;
@@ -1151,7 +1153,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             eng->tile->alt_data = eng->tile->buf1_data;
         }
 
-        eng->data_cap = 16u << 20;
+        eng->data_cap = BUSTER_WF_DATA_CAP;
         eng->data_sec = (uint8_t*)wf_slab_alloc(s, eng->data_cap, BUSTER_WF_HUGE_PAGE);
         eng->raw_bytes_cap = 4096u;
         eng->raw_bytes = (WfRawBytes*)wf_slab_alloc(is_unity ? s : ds, (uint64_t)eng->raw_bytes_cap * sizeof(WfRawBytes), 64u);
@@ -1534,6 +1536,11 @@ static void wf_engine_destroy(WfEngine* eng)
     {
         (void)munmap(eng->init_notes, sizeof(*eng->init_notes));
         eng->init_notes = NULL;
+    }
+    if (eng->data_reloc_index != NULL)
+    {
+        (void)munmap(eng->data_reloc_index, BUSTER_WF_DATA_RELOC_WORDS * sizeof(uint32_t));
+        eng->data_reloc_index = NULL;
     }
     if (eng->ginit != NULL)
     {
@@ -2235,6 +2242,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->raw_reloc_count = 0u;
     eng->tls_reloc_count = 0u;
     eng->data_reloc_count = 0u;
+    wf_data_reloc_index_cut(eng);
+    eng->data_reloc_looks = 0u;
     eng->data_reloc_max_off = 0u;
     eng->data_reloc_from = 0u;
     eng->init_other.reloc_count = 0u;
@@ -3409,6 +3418,35 @@ static void wf_promote_heavy_unity_cold(WfEngine* eng)
 }
 #endif
 
+// Pushes a `-include` file. As clang and gcc, a relative name is looked for in the working directory and then in the
+// include directories, not beside the unit, and a file that can't be found or opened fails the unit (#6303).
+BUSTER_WF_COLD
+static void wf_push_cli_include_cold(WfEngine* eng, const char* name)
+{
+    char resolved[1024];
+    uint32_t dir_idx = UINT32_MAX;
+    const char* path = name;
+    bool found = access(name, R_OK) == 0 && !wf_pp_is_directory_cold(name);
+    if (!found && name[0] != '/')
+    {
+        // Without a current file's path, the search starts at the include directories.
+        WfIncFrame* const cur = &eng->inc_stack[eng->inc_depth];
+        const uint32_t path_len = cur->file_path_len;
+        cur->file_path_len = 0u;
+        found = wf_pp_resolve_include_cold(eng, name, false, false, resolved, (uint32_t)sizeof(resolved), &dir_idx);
+        cur->file_path_len = path_len;
+        path = resolved;
+    }
+    if (found)
+    {
+        eng->lex_pos = wf_pp_push_file_by_path_cold(eng, path, dir_idx, eng->lex_pos);
+    }
+    else
+    {
+        wf_fail_named_cold(eng, name, " file not found");
+    }
+}
+
 BUSTER_WF_COLD
 static void wf_prepare_unit_cold(WfEngine* eng)
 {
@@ -3558,12 +3596,7 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     }
     for (int32_t ci = (int32_t)eng->cli_include_count - 1; ci >= 0; ci -= 1)
     {
-        char resolved[1024];
-        uint32_t dir_idx = 0u;
-        if (wf_pp_resolve_include_cold(eng, eng->cli_includes[ci], false, false, resolved, (uint32_t)sizeof(resolved), &dir_idx))
-        {
-            eng->lex_pos = wf_pp_push_file_by_path_cold(eng, resolved, dir_idx, eng->lex_pos);
-        }
+        wf_push_cli_include_cold(eng, eng->cli_includes[ci]);
     }
 #if BUSTER_WF_CXX
     cxx_push_command_text(eng);
@@ -7223,6 +7256,8 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->raw_reloc_count = 0u;
     eng->tls_reloc_count = 0u;
     eng->data_reloc_count = 0u;
+    wf_data_reloc_index_cut(eng);
+    eng->data_reloc_looks = 0u;
     eng->data_reloc_max_off = 0u;
     eng->data_reloc_from = 0u;
     eng->init_other.reloc_count = 0u;

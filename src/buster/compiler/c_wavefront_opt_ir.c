@@ -258,22 +258,81 @@ static const char* const wf_ir_x86_names[WF_X86_COUNT] = {
 };
 
 static const char* const wf_ir_vec_names[WF_VEC_COUNT] = {
-#define BUSTER_WF_VEC(name, text, shape, lane) [WF_VEC_##name] = text,
+#define BUSTER_WF_VEC(name, text, shape, lane, sse, wide) [WF_VEC_##name] = text,
     BUSTER_WF_VEC_LIST(BUSTER_WF_VEC)
 #undef BUSTER_WF_VEC
 };
 
 static const uint8_t wf_ir_vec_shapes[WF_VEC_COUNT] = {
-#define BUSTER_WF_VEC(name, text, shape, lane) [WF_VEC_##name] = WF_VEC_SHAPE_##shape,
+#define BUSTER_WF_VEC(name, text, shape, lane, sse, wide) [WF_VEC_##name] = WF_VEC_SHAPE_##shape,
     BUSTER_WF_VEC_LIST(BUSTER_WF_VEC)
 #undef BUSTER_WF_VEC
 };
 
 static const uint8_t wf_ir_vec_lanes[WF_VEC_COUNT] = {
-#define BUSTER_WF_VEC(name, text, shape, lane) [WF_VEC_##name] = lane,
+#define BUSTER_WF_VEC(name, text, shape, lane, sse, wide) [WF_VEC_##name] = lane,
     BUSTER_WF_VEC_LIST(BUSTER_WF_VEC)
 #undef BUSTER_WF_VEC
 };
+
+static const uint32_t wf_ir_vec_sse[WF_VEC_COUNT] = {
+#define BUSTER_WF_VEC(name, text, shape, lane, sse, wide) [WF_VEC_##name] = sse,
+    BUSTER_WF_VEC_LIST(BUSTER_WF_VEC)
+#undef BUSTER_WF_VEC
+};
+
+// Whether operation WHAT has one operand, so that it is vec.un's.
+static inline bool wf_ir_vec_is_unary(uint32_t what)
+{
+    const uint32_t unary = (1u << WF_VEC_SHAPE_FROM) | (1u << WF_VEC_SHAPE_TO) | (1u << WF_VEC_SHAPE_SHUFFLE) | (1u << WF_VEC_SHAPE_MASK) |
+                           (1u << WF_VEC_SHAPE_SHIFT_BY) | (1u << WF_VEC_SHAPE_SPLAT) | (1u << WF_VEC_SHAPE_HALF) | (1u << WF_VEC_SHAPE_KLANES) |
+                           (1u << WF_VEC_SHAPE_KNOT) | (1u << WF_VEC_SHAPE_KSHIFT) | (1u << WF_VEC_SHAPE_KFROM) | (1u << WF_VEC_SHAPE_KTO) | (1u << WF_VEC_SHAPE_KSIZE);
+    return what < WF_VEC_COUNT && ((unary >> wf_ir_vec_shapes[what]) & 1u) != 0u;
+}
+
+// The opcode that has operation WHAT, or WF_IR_OP_INVALID for a number that is none.
+static inline uint8_t wf_ir_vec_op(uint32_t what)
+{
+    const uint8_t shape = what < WF_VEC_COUNT ? wf_ir_vec_shapes[what] : 0u;
+    return what >= WF_VEC_COUNT                ? (uint8_t)WF_IR_OP_INVALID
+           : shape == WF_VEC_SHAPE_CMP         ? (uint8_t)WF_IR_OP_VEC_CMP
+           : shape == WF_VEC_SHAPE_BLEND       ? (uint8_t)WF_IR_OP_VEC_TER
+           : wf_ir_vec_is_unary(what)          ? (uint8_t)WF_IR_OP_VEC_UN
+                                               : (uint8_t)WF_IR_OP_VEC_BIN;
+}
+
+// Whether operation WHAT works on masks alone, or on one and an integer.
+static inline bool wf_ir_vec_is_mask_logic(uint32_t what)
+{
+    return what < WF_VEC_COUNT && wf_ir_vec_shapes[what] >= WF_VEC_SHAPE_KBITS;
+}
+
+// Whether operation WHAT on WIDTH bytes writes over its first operand: vec.bin's baseline instructions do.
+static inline bool wf_ir_vec_ties(uint32_t what, uint32_t width)
+{
+    return what < WF_VEC_COUNT && width == 16u && wf_ir_vec_sse[what] != 0u && !wf_ir_vec_is_unary(what);
+}
+
+// The largest immediate of operation WHAT: 0 for an instruction that has none.
+static inline uint32_t wf_ir_vec_last_imm(uint32_t what)
+{
+    const uint8_t shape = what < WF_VEC_COUNT ? wf_ir_vec_shapes[what] : 0u;
+    uint32_t last = shape == WF_VEC_SHAPE_SHIFT_BY || shape == WF_VEC_SHAPE_KSHIFT ? 255u : shape == WF_VEC_SHAPE_CMP ? 7u : 0u;
+    switch (what)
+    {
+        case WF_VEC_PSHUFD:
+        case WF_VEC_SHUFPS:
+        case WF_VEC_PALIGNR: last = 255u; break;
+        case WF_VEC_CMPPS:
+        case WF_VEC_CMPPD: last = 7u; break;
+        case WF_VEC_CMPF32:
+        case WF_VEC_CMPF64: last = 31u; break;
+        case WF_VEC_SHA1RNDS4: last = 3u; break;
+        case WF_VEC_HALF: last = 1u; break;
+        default: break;
+    }
+    return last;
+}
 
 static const uint32_t wf_ir_op_traits[WF_IR_OP_COUNT] = {
 #define BUSTER_WF_IR_OP(name, text, nops, rt, ot, traits) [WF_IR_OP_##name] = (uint32_t)(traits),
@@ -391,17 +450,28 @@ static bool wf_ir_type_is_wide_vec(uint8_t ty)
     return ty == WF_IR_TY_V256 || ty == WF_IR_TY_V512;
 }
 
-// The features without which no register keeps a value of type TY (docs/wavefront-vectors.md, "Types and features").
+static bool wf_ir_type_is_mask(uint8_t ty)
+{
+    return ty >= WF_IR_TY_K8 && ty <= WF_IR_TY_K64;
+}
+
+// The features without which no register keeps a value of type TY (docs/wavefront-vectors.md, "Types and features"). A mask asks for all that
+// x86-64-v4 has, a k8 for two lanes too, though many of its instructions need less: K-RA moves, saves and spills masks of any size.
 static uint64_t wf_ir_type_isa(uint8_t ty)
 {
     const uint64_t half = BUSTER_WF_ISA_AVX | BUSTER_WF_ISA_AVX2;
     const uint64_t whole = half | BUSTER_WF_ISA_AVX512F | BUSTER_WF_ISA_AVX512BW | BUSTER_WF_ISA_AVX512CD | BUSTER_WF_ISA_AVX512DQ | BUSTER_WF_ISA_AVX512VL;
-    return ty == WF_IR_TY_V512 ? whole : ty == WF_IR_TY_V256 ? half : 0u;
+    return ty == WF_IR_TY_V512 || wf_ir_type_is_mask(ty) ? whole : ty == WF_IR_TY_V256 ? half : 0u;
 }
 
-static bool wf_ir_type_is_mask(uint8_t ty)
+// The type of a mask with a bit for each of LANES lanes, or void for a number that no vector has.
+static uint8_t wf_ir_mask_type(uint32_t lanes)
 {
-    return ty >= WF_IR_TY_K8 && ty <= WF_IR_TY_K64;
+    return lanes == 2u || lanes == 4u || lanes == 8u ? (uint8_t)WF_IR_TY_K8
+           : lanes == 16u                            ? (uint8_t)WF_IR_TY_K16
+           : lanes == 32u                            ? (uint8_t)WF_IR_TY_K32
+           : lanes == 64u                            ? (uint8_t)WF_IR_TY_K64
+                                                     : (uint8_t)WF_IR_TY_VOID;
 }
 
 static bool wf_ir_op_is_terminator(uint8_t op)
@@ -2650,6 +2720,7 @@ static BUSTER_WF_OPT_SSA_HOT bool wf_opt_ssa_begin_func(WfOptSsaBuilder* b, uint
     b->total_direct_phis = 0u;
     b->direct_phi_bb_cnt = 0u;
     b->late_alloca_id = UINT32_MAX;
+    b->late_objects = 0u;
     b->late_frame_size = 0u;
     b->late_frame_align = 1u;
     b->direct_active = false;
@@ -3212,6 +3283,19 @@ static BUSTER_WF_OPT_SSA_COLD_OZ uint32_t wf_opt_ssa_round_up(WfOptSsaBuilder* b
     return at;
 }
 
+// Reserves as many placeholders behind the last one as late_objects says. One that stays is a constant that nothing uses.
+BUSTER_WF_COLD
+static void wf_opt_ssa_reserve_objects_cold(WfOptSsaBuilder* b)
+{
+    const uint32_t none = BUSTER_WF_IR_VAL_NONE;
+    uint32_t count = 0u;
+    while (count < b->late_objects && wf_opt_ssa_emit(b, WF_IR_OP_ICONST, WF_IR_TY_I32, 0u, none, none, none, 0u, 0u, 0u) == b->late_alloca_id + 1u + count)
+    {
+        count += 1u;
+    }
+    b->late_objects = count;
+}
+
 // Reserves one placeholder in bb0 right before bb0's branch terminator so late cur_bb > 0 static allocas never shatter bb0.
 static inline void wf_opt_ssa_ensure_late_stack(WfOptSsaBuilder* b)
 {
@@ -3219,6 +3303,10 @@ static inline void wf_opt_ssa_ensure_late_stack(WfOptSsaBuilder* b)
     {
         const uint32_t none = BUSTER_WF_IR_VAL_NONE;
         b->late_alloca_id = wf_opt_ssa_emit(b, WF_IR_OP_ICONST, WF_IR_TY_I32, 0u, none, none, none, 0u, 0u, 0u);
+        if (BUSTER_UNLIKELY(b->late_objects != 0u))
+        {
+            wf_opt_ssa_reserve_objects_cold(b);
+        }
     }
 }
 
@@ -3236,6 +3324,19 @@ static inline uint32_t wf_opt_ssa_freeze_read(WfOptSsaBuilder* b, uint32_t id)
         }
     }
     return out;
+}
+
+// The variable that ID is a read of in cur_bb, if it still has that value there, else UINT32_MAX.
+static inline uint32_t wf_opt_ssa_var_of(const WfOptSsaBuilder* b, uint32_t id)
+{
+    const uint32_t r = id & ~BUSTER_WF_IR_SSA_READ_TAG;
+    uint32_t var = UINT32_MAX;
+    if ((id & UINT32_C(0xC0000000)) == BUSTER_WF_IR_SSA_READ_TAG && r < b->ssa_read_count && b->ssa_read_bb[r] == b->cur_bb)
+    {
+        const WfOptSsaVar* const v = &b->vars[b->ssa_read_var[r]];
+        var = v->cur_bb_gen == b->cur_bb_epoch && v->cur_bb_val == id ? b->ssa_read_var[r] : var;
+    }
+    return var;
 }
 
 // Freezes a terminator condition SSA_READ_TAG if its variable was also written in cur_bb (avoids home-write clobber!).
@@ -3289,8 +3390,16 @@ static BUSTER_WF_OPT_SSA_COLD_OZ uint32_t wf_opt_ssa_emit_stack_off(WfOptSsaBuil
     {
         const uint32_t sz = size == 0u ? 1u : size;
         const uint32_t al = align <= 1u ? 1u : (align <= 2u ? 2u : (align <= 4u ? 4u : (align <= 8u ? 8u : 16u)));
-        const uint32_t aid = b->late_alloca_id;
-        if (b->late_frame_size == 0u)
+        const uint32_t aid = b->late_alloca_id + b->late_objects;
+        if (b->late_objects != 0u)
+        {
+            b->late_objects -= 1u;
+            b->draft_inst[aid].op = WF_IR_OP_ALLOCA;
+            b->draft_inst[aid].ty = WF_IR_TY_PTR;
+            b->draft_aux[aid].imm_u64 = wf_ir_aux_pack(sz, al);
+            b->draft_aux[aid].meta = wf_ir_meta_pack((uint16_t)al, 0u);
+        }
+        else if (b->late_frame_size == 0u)
         {
             b->late_frame_size = sz;
             b->late_frame_align = (uint16_t)al;

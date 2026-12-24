@@ -28,6 +28,8 @@
 // left to time); the parts of a build (wfs_tree to wfs_places), which --linker and --check-builds share; the steps and the
 // self-test.
 
+#include "wf_driver_flags.h"
+
 #define BUSTER_WFS_PADS 8u
 #define BUSTER_WFS_ARMS 4u
 #define BUSTER_WFS_CORPORA 8u
@@ -376,17 +378,38 @@ static void wfs_tree(const char* directory, const char* side, const char* revisi
                wfb_text("preparing the %s", side));
 }
 
-// The command that builds a driver of a side's tree at a pad, as DIR/SIDE/pPAD/NAME. Each side has the flags of its own
-// drivers.flags; buster-wf-opt keeps its own (#5819), here as wf_gates.c has them.
-static char* wfs_driver(const char* directory, const char* side, bool optimizing, const char* pad, const char* name)
+// How a driver of a side's tree is compiled and linked.
+typedef struct WfsFlags WfsFlags;
+struct WfsFlags
+{
+    char compile[2048];
+    char link[2048];
+};
+
+// Each side has the flags of its own drivers.flags. buster-wf-opt's came into it with #5965, so wf_driver_flags_resolve
+// knows those that it had before.
+static WfsFlags wfs_flags(const char* directory, const char* side, bool optimizing)
+{
+    const char* const driver = optimizing ? "buster-wf-opt" : "buster-wf-cc";
+    const char* const path = wfb_text("%s/src-%s/" BUSTER_WF_DRIVER_FLAGS_PATH, directory, side);
+    WfsFlags flags;
+    bool legacy = false;
+    if (!wf_driver_flags_resolve(path, driver, true, flags.compile, sizeof(flags.compile), flags.link, sizeof(flags.link), &legacy))
+    {
+        wfb_corpora_die("cannot resolve %s flags from %s", driver, path);
+    }
+    printf("%s: %s flags (%s): %s\n", side, driver, legacy ? "legacy #5964..#5965 fallback" : "drivers.flags", flags.compile);
+    return flags;
+}
+
+// The command that builds a driver of a side's tree at a pad, as DIR/SIDE/pPAD/NAME.
+static char* wfs_driver(const char* directory, const char* side, bool optimizing, const WfsFlags* flags, const char* pad, const char* name)
 {
     return wfb_text("cd '%s/src-%s' && PATH=\"$(cat ../%s.path):$PATH\" && o=../%s/p%s && mkdir -p $o && "
                     "clang $(cat ../%s.host) %s -DBUSTER_WF_HOT_PAD_BYTES=%s -Isrc -c tools/wavefront/%s -o $o/%s.o && "
                     "clang -DWF_PAD_BYTES=%s -c tools/wavefront/wf_pad.c -o $o/%s-pad.o && "
-                    "clang $o/%s-pad.o $o/%s.o -o $o/%s $(sed -n 's/^buster-wf-cc link //p' tools/wavefront/drivers.flags) && rm $o/%s.o $o/%s-pad.o",
-                    directory, side, side, side, pad, side,
-                    optimizing ? "-O3 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -fno-pie" : "$(sed -n 's/^buster-wf-cc compile //p' tools/wavefront/drivers.flags)", pad,
-                    optimizing ? "wf_opt_cc.c" : "wf_cc.c", name, pad, name, name, name, name, name, name);
+                    "clang $o/%s-pad.o $o/%s.o -o $o/%s %s && rm $o/%s.o $o/%s-pad.o",
+                    directory, side, side, side, pad, side, flags->compile, pad, optimizing ? "wf_opt_cc.c" : "wf_cc.c", name, pad, name, name, name, name, flags->link, name, name);
 }
 
 // Runs the shell's commands, as many at once as there are CPUs: whether all end well. After a failure no other one starts.
@@ -478,11 +501,12 @@ static int wfs_build(const char* directory, const char* inputs, const char* revi
                "finding the inputs");
     wfs_tree(directory, wfs_sides[0], base);
     wfs_tree(directory, wfs_sides[1], head);
+    const WfsFlags flags[2] = { wfs_flags(directory, wfs_sides[0], optimizing), wfs_flags(directory, wfs_sides[1], optimizing) };
     // Either driver has the name that --corpora looks for.
     char* commands[2u * BUSTER_WFS_PADS];
     for (uint32_t job = 0u; job < 2u * BUSTER_WFS_PADS; job += 1u)
     {
-        commands[job] = wfs_driver(directory, wfs_sides[job % 2u], optimizing, wfs_pads[job / 2u], "buster-wf-cc");
+        commands[job] = wfs_driver(directory, wfs_sides[job % 2u], optimizing, &flags[job % 2u], wfs_pads[job / 2u], "buster-wf-cc");
     }
     wfs_expect(wfs_commands(commands, 2u * BUSTER_WFS_PADS) ? 0 : 1, "building the drivers");
     // A buster-wf-opt without the function that stands for B1's code ends it too.
@@ -835,11 +859,47 @@ static int wfb_self_test_sweep(void)
     {
         fputs("wf_bench --self-test FAIL: --sweep takes another sweep's samples\n", stderr);
     }
-    ok = ok && ordered && apart;
+    // Revision-specific buster-wf-opt flags (#5965): a valid #5964..#5965 drivers.flags without buster-wf-opt uses the
+    // legacy -enable-ipra fallback; a #5965+ drivers.flags uses its own line; missing/unreadable, empty, partial,
+    // duplicate or malformed files are rejected rather than silently falling back.
+    static const struct
+    {
+        const char* name;
+        const char* text; // NULL tests an absent drivers.flags file
+        bool expect_ok;
+        bool expect_legacy;
+        const char* expect_compile;
+        const char* expect_link;
+    } flag_cases[] = {
+        { "legacy #5964..#5965", "buster-wf-cc compile -O3 -mllvm -enable-ipra -fno-pie\nbuster-wf-cc link -static -Wl,-e,wf_cc_start\n", true, true, BUSTER_WF_OPT_LEGACY_COMPILE, "-static -Wl,-e,wf_cc_start" },
+        { "new #5965+", "buster-wf-cc compile -O3 -mllvm -enable-ipra -fno-pie\nbuster-wf-cc link -static\nbuster-wf-opt compile -O3 -fno-strict-aliasing -Wall -Wextra -Werror -fno-pie\nbuster-wf-opt link -static -Wl,-e,wf_cc_start\n", true, false, "-O3 -fno-strict-aliasing -Wall -Wextra -Werror -fno-pie", "-static -Wl,-e,wf_cc_start" },
+        { "missing file", NULL, false, false, "", "" },
+        { "empty buster-wf-opt compile", "buster-wf-cc compile -O3\nbuster-wf-cc link -static\nbuster-wf-opt compile \nbuster-wf-opt link -static\n", false, false, "", "" },
+        { "partial buster-wf-opt", "buster-wf-cc compile -O3\nbuster-wf-cc link -static\nbuster-wf-opt compile -O3 -fno-pie\n", false, false, "", "" },
+        { "duplicate buster-wf-opt", "buster-wf-cc compile -O3\nbuster-wf-cc link -static\nbuster-wf-opt compile -O3\nbuster-wf-opt compile -O2\nbuster-wf-opt link -static\n", false, false, "", "" },
+        { "malformed kind", "buster-wf-cc compile -O3\nbuster-wf-cc link -static\nbuster-wf-opt badkind -O3\n", false, false, "", "" },
+    };
+    bool flags_ok = apart;
+    for (size_t i = 0u; flags_ok && i < sizeof(flag_cases) / sizeof(flag_cases[0]); i += 1u)
+    {
+        const char* const path = wfb_text("%s/flags-%zu.txt", work, i);
+        const bool staged = flag_cases[i].text == NULL || wfs_test_file(path, flag_cases[i].text);
+        char got_compile[2048];
+        char got_link[2048];
+        bool got_legacy = false;
+        const bool resolved = staged && wf_driver_flags_resolve(path, "buster-wf-opt", true, got_compile, sizeof(got_compile), got_link, sizeof(got_link), &got_legacy);
+        flags_ok = staged && resolved == flag_cases[i].expect_ok && got_legacy == flag_cases[i].expect_legacy &&
+                   (!flag_cases[i].expect_ok || (strcmp(got_compile, flag_cases[i].expect_compile) == 0 && strcmp(got_link, flag_cases[i].expect_link) == 0));
+        if (!flags_ok)
+        {
+            fprintf(stderr, "wf_bench --self-test FAIL: --sweep per-revision buster-wf-opt flags (%s)\n", flag_cases[i].name);
+        }
+    }
+    ok = ok && ordered && apart && flags_ok;
     (void)wfs_shell("rm -rf '%s'", work);
     printf("wf_bench --self-test: --sweep %s (%zu sets of samples: the arms' order cancels, and those that aren't whole or have another receipt don't count; the order of work, "
-           "with a retest cut short; two bases of one head stay apart)\n",
-           ok ? "PASS" : "FAIL", sizeof(cases) / sizeof(cases[0]));
+           "with a retest cut short; two bases of one head stay apart; %zu per-revision buster-wf-opt flag cases)\n",
+           ok ? "PASS" : "FAIL", sizeof(cases) / sizeof(cases[0]), sizeof(flag_cases) / sizeof(flag_cases[0]));
     return ok ? 0 : 1;
 }
 

@@ -110,9 +110,10 @@ void wf_real_store(WfRealFormat format, WfReal a, uint8_t* bytes);     // as an 
 
 - **Rounding** is to nearest, ties to even, once for each operation and to that operation's format. Nothing is kept more
   precisely in between, and subnormal values stay as they are.
-- **NaNs** are as clang and gcc fold them. An invalid operation gives the positive quiet NaN without a payload, where
-  today it is x86's negative one ([#6266](https://github.com/buster14a/buster/issues/6266)). A NaN operand is passed on
-  and made quiet, the first one if both are NaNs.
+- **NaNs** are as clang and gcc fold them. An invalid operation gives the positive quiet NaN without a payload, not x86's
+  negative one ([#6266](https://github.com/buster14a/buster/issues/6266), which `nan_fold.c` tests). A NaN operand is
+  passed on and made quiet, the first one if both are NaNs. In one case only clang is followed: gcc gives an invalid
+  product or quotient of operands with different signs, such as `-0.0 / 0.0`, a negative NaN.
 - **Nothing outside counts:** not the caller's floating-point environment, and not the locale.
 - **`wf_real_store`** writes the target's bytes, the lowest first: 4, 8, 10 with six zeros behind them, or 16.
 
@@ -120,8 +121,8 @@ void wf_real_store(WfRealFormat format, WfReal a, uint8_t* bytes);     // as an 
 folded at all under `FENV_ACCESS` (F.8.4) is the lowering's question.
 
 An x86-64 Linux host has all four formats, so there a function can use the type's own operation where that keeps these
-rules. The values there stay what they are, but for two faults: the NaN's sign, and `float` literals that are rounded
-twice ([#6263](https://github.com/buster14a/buster/issues/6263)). A host without a format gets the same bits from
+rules. The values there stay what they are, but for one fault: `float` literals that are rounded twice
+([#6263](https://github.com/buster14a/buster/issues/6263)). A host without a format gets the same bits from
 integer code. Whoever needs these functions first builds them, with their tests:
 
 - decimal and hexadecimal ties, signed zeros, infinities and NaNs, and both sides of the least normal and of the least
@@ -442,7 +443,7 @@ The other properties:
   `sizeof(++s.x)` are fine, though both keep the width for promotion.
 - **Round trips.** `*&e` has e's type, qualifiers and category. `&*p` has the type of p's *value*, so an own `const` or
   `_Atomic` is gone. `*fp` is the function, and `&*fp` is `fp`'s value. Tests cover each level up to one past each
-  limit, `void *` (whose `*` gives `char` today, [#6157](https://github.com/buster14a/buster/issues/6157)), arrays,
+  limit, `void *` (whose `*` still gives a `char` in the code generator, [#6157](https://github.com/buster14a/buster/issues/6157)), arrays,
   records, enums, `_Bool`, `__int128`, `long double` and atomics.
 
 ### Limits
@@ -783,7 +784,7 @@ column adds holds.
 | **C1** | Constant values with their designated subobject, the three facts, the arithmetic, on `WfReal` for floating values | the four copies of a cast, `wf_float_val_*`, the arithmetic of `#if` | #6216, #6226, #6266 | operator × type × type agrees with clang, and so does the record's table of forms, as a unit test with its inputs in `tests/` |
 | **C2** | Static initializers, those with a null pointer constant included; objects with a value, and completions in a block's log | `wf_ac_*`, `wf_float_init_*`, their dispatch | #5983, #6011, #5876, #6084, #6097, #6110, #6112, #6163, #6164, item 4 of #5948 | |
 | **C3** | The context table, and the proofs that typing asks for | `wf_eval_const_expr_typed_cold` | #5564's constants group; #6123 at `-O0`; #6152; #6155; #6158; #6161; #6162; #6195; #5573's arguments | `(void *)(2 - 2)` is right through the old typer |
-| **C4** | The typer merged into the walk | `wf_infer_expr_type_cold` | #6024; #6063 at `-O0`; #6159; #6167 | the typer's fuzz finds 0 wrong |
+| **C4** | The typer merged into the walk | `wf_infer_expr_type_cold` | #6063 at `-O0`; #6159; #6167 | the typer's fuzz finds 0 wrong |
 | **C5** | One initializer walk at `-O0`, 64 levels | the automatic and counting walks | #5607's braces at `-O0`; #6192; what is left of #6113, #6114, #6115, #6120, #5760 and #6205 | their tests and `wf_gen`'s initializers are right |
 | **O1** | buster-wf-opt's types on the shared table | `WfOptType`'s table, the capture's and B1's five dimension loops | #6078, #6148 and #6154's block half at `-O2` | the IR is unchanged or explained |
 | **O2** | buster-wf-opt's constants and initializer walk | `wf_opt_eval_const_leaf`; B1's `sizeof`, `_Alignof`, `offsetof`, `__builtin_constant_p`, selection and brace walk | #5958; #6168; #6196; the rest of #5948; #6063, #6123, #6115 and #6192 at `-O2` | B1's fixtures are right |
@@ -803,7 +804,7 @@ positions and the four steps. T1 brings `wf_type_complete` and leaves `now` at "
 `[static N]` and "was an array" stay with each parameter in `WfOptUnitStore`, and `packed` with the struct or member,
 because no type has them: a parameter `a[static 256]`, `a[256]` and `*a` have one type.
 
-**No slice:** run-time arithmetic conversions in the lowering (#5853); what #5560 refuses on purpose, such as an
+**No slice:** run-time arithmetic conversions in the lowering, which are the other design's slice 7; what #5560 refuses on purpose, such as an
 array of variable length with `cleanup`; record layout (#6117, #6118, #6119); the order in which bodies are read
 (#6172); #5564's other groups; warnings.
 

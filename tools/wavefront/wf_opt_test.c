@@ -93,7 +93,7 @@ static const WfOptType* wf_opt_test_type_of(const WfEngine* eng, const char* nam
 }
 
 // Test 1: Opt-1.2 persistent WfOptUnitStore capture across multi-tile boundaries, pragma pack,
-// deferred static inline, shadowing/redeclaration bind_log, and fallback ref tracking.
+// deferred static inline, the names of a definition, and fallback ref tracking.
 static bool test_opt1_capture_store(void)
 {
     bool ok = true;
@@ -157,17 +157,20 @@ static bool test_opt1_capture_store(void)
                 fprintf(stderr, "FAIL [capture_store]: fell_back_to_o0 flag not recorded\n");
                 ok = false;
             }
-            // Verify point-in-time bind_log lookup distinguishes pre-definition `extern int g_arr[]` vs `int g_arr[4]`.
-            WfOptBindLog b_before;
-            WfOptBindLog b_after;
-            if (!wf_opt_bind_lookup_at(&t_eng, g_arr_id, f_pack->bind_log_mark, &b_before) ||
-                !wf_opt_bind_lookup_at(&t_eng, g_arr_id, f_after->bind_log_mark, &b_after) ||
-                b_before.opt_ty == 0u || b_after.opt_ty == 0u ||
-                t_opt.types[b_before.opt_ty].aux != 0u || t_opt.types[b_after.opt_ty].aux != 4u)
+            // The names of a definition: `extern int g_arr[]` before f_packed, and `int g_arr[4]` before f_after.
+            uint32_t sizes[2] = { 0u, 0u };
+            const WfOptFnDesc* const both[2] = { f_pack, f_after };
+            for (uint32_t k = 0u; k < 2u; k += 1u)
             {
-                fprintf(stderr, "FAIL [capture_store]: bind_log point-in-time lookup failed (before_aux=%u after_aux=%u)\n",
-                        b_before.opt_ty != 0u ? t_opt.types[b_before.opt_ty].aux : 999u,
-                        b_after.opt_ty != 0u ? t_opt.types[b_after.opt_ty].aux : 999u);
+                (void)wf_opt_names_for(&t_eng, both[k]->fn_index);
+                const uint32_t ty = t_opt.ident_meta[g_arr_id].opt_ty;
+                sizes[k] = ty != 0u ? t_opt.types[ty].aux : 999u;
+                sizes[k] += wf_type_byte_size(&t_eng, wf_val_type(t_eng.binds[g_arr_id])) << 16;
+            }
+            (void)wf_opt_names_for(&t_eng, BUSTER_WF_OPT_NAMES_END);
+            if (sizes[0] != 0u || sizes[1] != (16u << 16 | 4u))
+            {
+                fprintf(stderr, "FAIL [capture_store]: g_arr's size and elements are %x before its definition and %x after\n", sizes[0], sizes[1]);
                 ok = false;
             }
             // Verify fallback ref list contains `cb_target` for `get_cb` and `dead_helper` for `f_after`.
@@ -199,9 +202,9 @@ static bool test_opt1_capture_store(void)
     }
     if (ok)
     {
-        printf("  [opt1_capture_store] PASS (fns=%u, toks=%u, bind_log=%u, fallback_refs=%u)\n",
+        printf("  [opt1_capture_store] PASS (fns=%u, toks=%u, name_log=%u, fallback_refs=%u)\n",
                t_opt.stats.captured_fns, t_opt.stats.captured_body_toks,
-               t_opt.stats.bind_log_entries, t_opt.stats.fallback_refs_total);
+               t_opt.stats.name_log_entries, t_opt.stats.fallback_refs_total);
     }
     return ok;
 }
@@ -1013,7 +1016,19 @@ static bool test_opt1_cli_predefs_and_fallback(void)
         "    0,\n"
         "#endif\n"
         "  M_ATLOCK = __GCC_ATOMIC_CHAR16_T_LOCK_FREE,\n"
-        "  M_TESTVAL = __GCC_ATOMIC_TEST_AND_SET_TRUEVAL,\n"
+        "  M_TESTVAL =\n"
+        "#ifdef __GCC_ATOMIC_TEST_AND_SET_TRUEVAL\n"
+        "    1,\n"
+        "#else\n"
+        "    0,\n"
+        "#endif\n"
+        "  M_SYNC16 =\n"
+        "#ifdef __GCC_HAVE_SYNC_COMPARE_AND_SWAP_16\n"
+        "    1,\n"
+        "#else\n"
+        "    0,\n"
+        "#endif\n"
+        "  M_NOATOMICS = __STDC_NO_ATOMICS__,\n"
         "  M_LEAST8W = __INT_LEAST8_WIDTH__,\n"
         "  M_FLT16 =\n"
         "#ifdef __FLT16_MANT_DIG__\n"
@@ -1121,7 +1136,7 @@ static bool test_opt1_cli_predefs_and_fallback(void)
             ok = false;
             continue;
         }
-        const char* const enames[52] = {
+        const char* const enames[54] = {
             "M_OPT", "M_OSZ", "M_NOINL", "M_FASTM", "M_NOERR", "M_FINITE",
             "M_SSE42", "M_AVX2", "M_AVX512F", "M_VBMI", "M_VBMI2", "M_VPCLMUL", "M_PCLMUL", "M_ZNVER5",
             "M_SSE", "M_SSE2", "M_MMX", "M_FXSR", "M_SSEM", "M_SSE2M", "M_K8", "M_K8S", "M_FDEC", "M_DDEC",
@@ -1129,18 +1144,18 @@ static bool test_opt1_cli_predefs_and_fallback(void)
             "M_LDBL_MAX_10_EXP", "M_LDBL_DEC", "M_DEC", "M_LDBL_DENORM", "M_LDBL_INF", "M_LDBL_NAN",
             "M_LDBL_MAXSZ", "M_LDBL_NORMSZ", "M_LDBL_MINSZ", "M_LDBL_EPSSZ", "M_LDBL_DENORMSZ", "M_F128SZ",
             "M_SYNC4", "M_ATLOCK", "M_TESTVAL", "M_LEAST8W", "M_FLT16",
-            "M_REDEF", "M_ASMFLAG", "M_CFIASM", "M_EMBED", "M_SEGFS", "M_SEGGS",
+            "M_REDEF", "M_ASMFLAG", "M_CFIASM", "M_EMBED", "M_SEGFS", "M_SEGGS", "M_SYNC16", "M_NOATOMICS",
         };
-        const int wants[52] = {
+        const int wants[54] = {
             tc->want_opt, tc->want_osz, tc->want_noinl, tc->want_fastm, tc->want_noerr, tc->want_finite,
             tc->want_sse42, tc->want_avx2, tc->want_512f, tc->want_vbmi, tc->want_vbmi2, tc->want_vpclmul, tc->want_pclmul, tc->want_znver5,
             1, 1, 1, 1, 1, 1, tc->arch == WF_OPT_ARCH_X86_64, tc->arch == WF_OPT_ARCH_X86_64, 9, 17,
             64, 18, -16381, -4931, 16384, 4932, 21, 21, 1, 1, 1,
             16, 16, 16, 16, 16, 16,
-            1, 2, 1, 8, 11,
-            0, 0, 0, 0, 0, 0,
+            0, 2, 0, 8, 0,
+            0, 0, 0, 0, 0, 0, 0, 1,
         };
-        for (uint32_t k = 0u; k < 52u; k += 1u)
+        for (uint32_t k = 0u; k < 54u; k += 1u)
         {
             const uint32_t eid = wf_opt_test_find_ident(&t_eng, enames[k]);
             const int got = eid != 0u ? wf_val_disp(t_eng.binds[eid]) : -1;
@@ -1231,8 +1246,8 @@ static bool test_opt1_cli_predefs_and_fallback(void)
             }
         }
     }
-    // Fallback Compatibility Contract (#5567): unknown __builtin_* names must refuse before emitting undefined calls,
-    // while supported -O0 builtins stay accepted.
+    // Unknown __builtin_* names must be refused before a call of an undefined function is made (#5567), in buster-wf-cc's words,
+    // while -O0's builtins stay accepted.
     {
         const char* const unknown_builtin_cases[2] = {
             "int f(int x) { return __builtin_constant_p(x); }\n",
@@ -1248,9 +1263,9 @@ static bool test_opt1_cli_predefs_and_fallback(void)
             const bool compiled_bad = wf_opt_test_compile_mem(unknown_builtin_cases[bi], &bcfg, 0u);
             if (compiled_bad || t_eng.fail_reason == NULL ||
                 strstr(t_eng.fail_reason, unknown_builtin_names[bi]) == NULL ||
-                strstr(t_eng.fail_reason, "fallback") == NULL)
+                strstr(t_eng.fail_reason, "unknown builtin") == NULL)
             {
-                fprintf(stderr, "FAIL [builtin_fallback %s]: compiled=%d reason='%s'\n",
+                fprintf(stderr, "FAIL [unknown_builtin %s]: compiled=%d reason='%s'\n",
                         unknown_builtin_names[bi], compiled_bad ? 1 : 0,
                         t_eng.fail_reason != NULL ? t_eng.fail_reason : "(null)");
                 ok = false;
@@ -1260,7 +1275,7 @@ static bool test_opt1_cli_predefs_and_fallback(void)
             "int f(int x) { return __builtin_clz(x) + __builtin_popcount(x) + __builtin_expect(x, 1); }\n";
         if (!wf_opt_test_compile_mem(supported_builtins, &bcfg, 0u))
         {
-            fprintf(stderr, "FAIL [builtin_fallback supported]: compile failed: %s\n",
+            fprintf(stderr, "FAIL [unknown_builtin supported]: compile failed: %s\n",
                     t_eng.fail_reason != NULL ? t_eng.fail_reason : "err");
             ok = false;
         }

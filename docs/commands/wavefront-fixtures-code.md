@@ -62,6 +62,9 @@ Part of [the wavefront guide](wavefront.md).
   `__builtin_expect` its second one, once each, `volatile` reads included. An argument proven free of side effects
   emits no code (`wf_arg_needs_eval_cold`). An object with static storage, a parameter, a dereference, a
   subscript and a member access are always evaluated, since the engine does not record whether they are `volatile`.
+  `__builtin_nondeterministic_value` takes only its argument's type and evaluates nothing
+  ([#6088](https://github.com/buster14a/buster/issues/6088)): the argument is lowered for its errors and its type, and
+  then its code is taken back, so the object doesn't refer to what only the argument names.
 - `two_phase.c`: two-phase tile lowering (`bdepth==0` `FILE_SCOPE` sweep then continuous `FUNC_BODY`
   sweep), C17 ordering flush guards (`#pragma pack`, forward struct completion, K&R prototypes, globals
   and weak functions), lazy `static inline` deferral (unused, direct, transitive, address-taken and
@@ -187,6 +190,19 @@ Part of [the wavefront guide](wavefront.md).
   of a step and the load of a bit-field write no general register but their destination, and the conversions of an
   `__int128` save what they use. `r11` is no place to wait: a left operand in it moves to its slot's register before
   the right one is evaluated (`BUSTER_WF_PUSH_MOVE_REGS`). `deep_operand.c` has more operands waiting.
+- `comma_inside.c`: commas and colons in braces and brackets end no association of a `_Generic` and no argument.
+  `wf_find_outside` skips every kind of group, and what splits by the depths of the tile, which count parentheses and
+  braces, uses it where a bracket stands between. `_Generic(x, int: (T){ 1, 2 }, default: 0)` once selected `(T){ 1`.
+- `init_again.c` ([#6323](https://github.com/buster14a/buster/issues/6323)): declarations and compound literals that a
+  `goto` runs again in their block, whose values read the object's last value. Where a value names something and a `goto`
+  behind the list goes back over it (`wf_list_again_cold`), the list makes its object in another place and copies it.
+  Otherwise the zeros of the parts without a value came first.
+- `value_type.c` ([#5853](https://github.com/buster14a/buster/issues/5853)): who uses the value of an operation gets it in
+  the operation's type, already converted. An assignment to a `char` or `short` in memory, in 28 contexts and at seven
+  places: the hot store in `wf_eval_expr` leaves the right operand as the value where the assignment ends its expression,
+  which only a statement may see ([#5741](https://github.com/buster14a/buster/issues/5741)). A statement's walk has the
+  flags `BUSTER_WF_EXPR_UNUSED` and nothing else, and every other caller's are different. `+`, `-` and `~` of a `_Bool`
+  or of a narrow atomic object are an `int` ([#5839](https://github.com/buster14a/buster/issues/5839)).
 - `compound_wide.c` ([#6060](https://github.com/buster14a/buster/issues/6060)): `a op= b` with `b` wider than `a`. The
   operation has the common type of both (C17 6.5.16.2p3), but its result's low bits are all an integer object keeps, and
   `+`, `-`, `*`, `&`, `|` and `^` take those from the operands' low bits, so they stay at the object's width. `/=` and `%=`

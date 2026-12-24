@@ -2,23 +2,28 @@
 // `wf_sema --check` takes `known.tsv,known-opt.tsv`, and a line here wins. `right` is a cell that known.tsv has as wrong and
 // that this driver gets right. The slices O1 and O2 of the plan give both drivers one set of rules, which empties this file.
 #6156	T2	decl	int (*@)[]	right	block	block-static	block-extern	block-list	for
-#6172	-	names	int f(); int g(void) { return 0 ? f(1, 2) : 7; } int f(int a) { return a; }	refused	file
 #6154	T4	visible	x[3] then x[]	right	at-file-block-first
-#6172	-	when	typedef int T, then aligned	64	after
-#6196	O2	const	1 ? 3 : x	8	static-extent	extern-extent
-#6196	O2	const	0 && x	8	static-extent	extern-extent
-#6196	O2	const	1 || x	8	static-extent	extern-extent
-#6168	O2	init	struct S @ = (struct S){ { 4, 5 }, 6 }	{ 0400000000000000 00000000 }	block
-#6168	O2	init	int @[2] = (int[]){ 7, 8 }	7 (8 bytes)	block
+#5983	C2	automatic	const int a = 5;	right	static
 #5607	C5	local	struct N17 @ = { 7 }	right	bytes
 #5607	C5	local	struct N17 @ = {{{{{{{{{{{{{{{{{ 7 }}}}}}}}}}}}}}}}}	right	bytes
 #5607	C5	local	struct N19 @ = { 7 }	right	bytes
+#5607	C5	local	struct N19 @ = {{{{{{{{{{{{{{{{{{{ 7 }}}}}}}}}}}}}}}}}}}	right	bytes
 #6148	T1	run	one ? nrow : (void *)0	right	step	row-element
 #6148	T1	run	one ? srow : (void *)0	right	step
 #6148	O1	run	one ? srow : vp	16	step
 #6169	T1	run	one ? fp : (void *)0	8	step
-#5839	-	convert	-g_##s	right	initializer	cast	argument	returned	used
-#5853	-	convert	-ga_##s	right	initializer	cast	argument	returned	used
-#5839	-	convert	~g_##s	right	initializer	cast	argument	returned	used
+#6172	-	names	int g(void) { return A; } enum { A = 3 };	right	file
+#6172	-	names	int g(void) { T a = 1; return a; } typedef int T;	right	file
+#6172	-	names	int g(void) { return f(); } int f(void);	right	file
+#6154	T4	visible	x[] then x[3]	right	both-at-file
+#6172	-	when	sizeof(*p), struct S completed	right	after	after-a-held-back-one
+#6172	-	when	p->b, struct S completed	right	after	after-a-held-back-one
+#6172	-	when	offsetof, struct S completed	right	after	after-a-held-back-one
+#6172	-	when	_Alignof, struct S completed	right	after	after-a-held-back-one
+#6154	T4	when	int a[], then a[3]	right	before
+#6172	-	when	typedef int T, then aligned	right	after-a-held-back-one
+#6172	-	when	a new enumerator	right	after	after-a-held-back-one
+#6172	-	when	a new typedef	right	after	after-a-held-back-one
+#6172	-	when	a new struct	right	after	after-a-held-back-one
 #5996	-	into	g_##s	right	builtin
 #5996	-	into	*p_##s	right	builtin

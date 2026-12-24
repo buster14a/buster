@@ -58,7 +58,14 @@ enum WfOptIrType
 // Whether an fconst of type TY has its 16 bytes in the function's constant pool, at the index in its low aux word.
 static inline bool wf_ir_fconst_is_pooled(uint8_t ty)
 {
-    return ty == WF_IR_TY_F80 || ty == WF_IR_TY_V128;
+    return ty == WF_IR_TY_F80 || ty == WF_IR_TY_V128 || ty == WF_IR_TY_V256 || ty == WF_IR_TY_V512;
+}
+
+// How many entries of its function's pool, from the low aux word on, a pooled constant of type TY with the aux IMM has. A v256's or
+// v512's are repeated until it is full: 1, 2 or 4 of them, in the high word.
+static inline uint32_t wf_ir_fconst_pieces(uint8_t ty, uint64_t imm)
+{
+    return ty == WF_IR_TY_V256 || ty == WF_IR_TY_V512 ? (uint32_t)(imm >> 32) : 1u;
 }
 
 // One definition per opcode (#5679): name, text spelling, fixed SSA operand count (op0..op2; 0 for
@@ -71,7 +78,7 @@ enum WfOptIrResultRule
     WF_IR_RT_VOID = 1,
     WF_IR_RT_NONVOID = 2,
     WF_IR_RT_INT = 3,
-    WF_IR_RT_INT_MASK = 4,
+    WF_IR_RT_MASK = 4,
     WF_IR_RT_ICONST = 5,
     WF_IR_RT_FP = 6,
     WF_IR_RT_PTR = 7,
@@ -98,6 +105,7 @@ enum WfOptIrOperandRule
     WF_IR_OT_I64 = 7,
     WF_IR_OT_I128 = 8,
     WF_IR_OT_AGG = 9,
+    WF_IR_OT_MASK = 10,
     WF_IR_OT_INT_OR_PTR = 11,
     WF_IR_OT_MASK_OR_I64 = 12,
     WF_IR_OT_STORED_VALUE = 13,
@@ -164,21 +172,21 @@ enum WfOptIrOpTrait
     BUSTER_WF_IR_OP(UNDEF, "undef", 0u, WF_IR_RT_NONVOID, BUSTER_WF_IR_OT0, WF_IR_TR_PURE | WF_IR_TR_REMAT_ALWAYS | WF_IR_TR_PLAIN_TEXT) \
     BUSTER_WF_IR_OP(PHI2, "phi2", 0u, WF_IR_RT_NONE, BUSTER_WF_IR_OT0, WF_IR_TR_PHI | WF_IR_TR_PURE | WF_IR_TR_B2_SPECIAL_USES) \
     BUSTER_WF_IR_OP(PHI, "phi", 0u, WF_IR_RT_NONE, BUSTER_WF_IR_OT0, WF_IR_TR_PHI | WF_IR_TR_PURE | WF_IR_TR_B2_SPECIAL_USES) \
-    BUSTER_WF_IR_OP(ADD, "add", 2u, WF_IR_RT_INT_MASK, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_INT_WRAP | WF_IR_TR_PURE | WF_IR_TR_COMMUTATIVE | WF_IR_TR_PLAIN_TEXT) \
-    BUSTER_WF_IR_OP(SUB, "sub", 2u, WF_IR_RT_INT_MASK, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_INT_WRAP | WF_IR_TR_PURE | WF_IR_TR_PLAIN_TEXT) \
-    BUSTER_WF_IR_OP(MUL, "mul", 2u, WF_IR_RT_INT_MASK, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_INT_WRAP | WF_IR_TR_PURE | WF_IR_TR_COMMUTATIVE | WF_IR_TR_PLAIN_TEXT) \
-    BUSTER_WF_IR_OP(SDIV, "sdiv", 2u, WF_IR_RT_INT_MASK, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_EXACT | WF_IR_TR_DIVREM | WF_IR_TR_PURE | WF_IR_TR_MAY_TRAP | WF_IR_TR_B2_ROOT | WF_IR_TR_I128_HELPER | WF_IR_TR_PLAIN_TEXT) \
-    BUSTER_WF_IR_OP(UDIV, "udiv", 2u, WF_IR_RT_INT_MASK, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_EXACT | WF_IR_TR_DIVREM | WF_IR_TR_PURE | WF_IR_TR_MAY_TRAP | WF_IR_TR_B2_ROOT | WF_IR_TR_I128_HELPER | WF_IR_TR_PLAIN_TEXT) \
-    BUSTER_WF_IR_OP(SREM, "srem", 2u, WF_IR_RT_INT_MASK, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_DIVREM | WF_IR_TR_PURE | WF_IR_TR_MAY_TRAP | WF_IR_TR_B2_ROOT | WF_IR_TR_I128_HELPER | WF_IR_TR_PLAIN_TEXT) \
-    BUSTER_WF_IR_OP(UREM, "urem", 2u, WF_IR_RT_INT_MASK, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_DIVREM | WF_IR_TR_PURE | WF_IR_TR_MAY_TRAP | WF_IR_TR_B2_ROOT | WF_IR_TR_I128_HELPER | WF_IR_TR_PLAIN_TEXT) \
-    BUSTER_WF_IR_OP(AND, "and", 2u, WF_IR_RT_INT_MASK, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE | WF_IR_TR_COMMUTATIVE | WF_IR_TR_PLAIN_TEXT) \
-    BUSTER_WF_IR_OP(OR, "or", 2u, WF_IR_RT_INT_MASK, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE | WF_IR_TR_COMMUTATIVE | WF_IR_TR_PLAIN_TEXT) \
-    BUSTER_WF_IR_OP(XOR, "xor", 2u, WF_IR_RT_INT_MASK, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE | WF_IR_TR_COMMUTATIVE | WF_IR_TR_PLAIN_TEXT) \
-    BUSTER_WF_IR_OP(SHL, "shl", 2u, WF_IR_RT_INT_MASK, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_INT_WRAP | WF_IR_TR_PURE | WF_IR_TR_PLAIN_TEXT) \
-    BUSTER_WF_IR_OP(LSHR, "lshr", 2u, WF_IR_RT_INT_MASK, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_EXACT | WF_IR_TR_PURE | WF_IR_TR_PLAIN_TEXT) \
-    BUSTER_WF_IR_OP(ASHR, "ashr", 2u, WF_IR_RT_INT_MASK, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_EXACT | WF_IR_TR_PURE | WF_IR_TR_PLAIN_TEXT) \
-    BUSTER_WF_IR_OP(NEG, "neg", 1u, WF_IR_RT_INT_MASK, BUSTER_WF_IR_OT1(WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_INT_WRAP | WF_IR_TR_PURE | WF_IR_TR_PLAIN_TEXT) \
-    BUSTER_WF_IR_OP(NOT, "not", 1u, WF_IR_RT_INT_MASK, BUSTER_WF_IR_OT1(WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE | WF_IR_TR_PLAIN_TEXT) \
+    BUSTER_WF_IR_OP(ADD, "add", 2u, WF_IR_RT_INT, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_INT_WRAP | WF_IR_TR_PURE | WF_IR_TR_COMMUTATIVE | WF_IR_TR_PLAIN_TEXT) \
+    BUSTER_WF_IR_OP(SUB, "sub", 2u, WF_IR_RT_INT, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_INT_WRAP | WF_IR_TR_PURE | WF_IR_TR_PLAIN_TEXT) \
+    BUSTER_WF_IR_OP(MUL, "mul", 2u, WF_IR_RT_INT, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_INT_WRAP | WF_IR_TR_PURE | WF_IR_TR_COMMUTATIVE | WF_IR_TR_PLAIN_TEXT) \
+    BUSTER_WF_IR_OP(SDIV, "sdiv", 2u, WF_IR_RT_INT, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_EXACT | WF_IR_TR_DIVREM | WF_IR_TR_PURE | WF_IR_TR_MAY_TRAP | WF_IR_TR_B2_ROOT | WF_IR_TR_I128_HELPER | WF_IR_TR_PLAIN_TEXT) \
+    BUSTER_WF_IR_OP(UDIV, "udiv", 2u, WF_IR_RT_INT, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_EXACT | WF_IR_TR_DIVREM | WF_IR_TR_PURE | WF_IR_TR_MAY_TRAP | WF_IR_TR_B2_ROOT | WF_IR_TR_I128_HELPER | WF_IR_TR_PLAIN_TEXT) \
+    BUSTER_WF_IR_OP(SREM, "srem", 2u, WF_IR_RT_INT, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_DIVREM | WF_IR_TR_PURE | WF_IR_TR_MAY_TRAP | WF_IR_TR_B2_ROOT | WF_IR_TR_I128_HELPER | WF_IR_TR_PLAIN_TEXT) \
+    BUSTER_WF_IR_OP(UREM, "urem", 2u, WF_IR_RT_INT, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_DIVREM | WF_IR_TR_PURE | WF_IR_TR_MAY_TRAP | WF_IR_TR_B2_ROOT | WF_IR_TR_I128_HELPER | WF_IR_TR_PLAIN_TEXT) \
+    BUSTER_WF_IR_OP(AND, "and", 2u, WF_IR_RT_INT, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE | WF_IR_TR_COMMUTATIVE | WF_IR_TR_PLAIN_TEXT) \
+    BUSTER_WF_IR_OP(OR, "or", 2u, WF_IR_RT_INT, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE | WF_IR_TR_COMMUTATIVE | WF_IR_TR_PLAIN_TEXT) \
+    BUSTER_WF_IR_OP(XOR, "xor", 2u, WF_IR_RT_INT, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE | WF_IR_TR_COMMUTATIVE | WF_IR_TR_PLAIN_TEXT) \
+    BUSTER_WF_IR_OP(SHL, "shl", 2u, WF_IR_RT_INT, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_INT_WRAP | WF_IR_TR_PURE | WF_IR_TR_PLAIN_TEXT) \
+    BUSTER_WF_IR_OP(LSHR, "lshr", 2u, WF_IR_RT_INT, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_EXACT | WF_IR_TR_PURE | WF_IR_TR_PLAIN_TEXT) \
+    BUSTER_WF_IR_OP(ASHR, "ashr", 2u, WF_IR_RT_INT, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_EXACT | WF_IR_TR_PURE | WF_IR_TR_PLAIN_TEXT) \
+    BUSTER_WF_IR_OP(NEG, "neg", 1u, WF_IR_RT_INT, BUSTER_WF_IR_OT1(WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_INT_WRAP | WF_IR_TR_PURE | WF_IR_TR_PLAIN_TEXT) \
+    BUSTER_WF_IR_OP(NOT, "not", 1u, WF_IR_RT_INT, BUSTER_WF_IR_OT1(WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE | WF_IR_TR_PLAIN_TEXT) \
     BUSTER_WF_IR_OP(I128_MAKE, "i128.make", 2u, WF_IR_RT_I128, BUSTER_WF_IR_OT2(WF_IR_OT_I64, WF_IR_OT_I64), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE | WF_IR_TR_PLAIN_TEXT) \
     BUSTER_WF_IR_OP(I128_LO, "i128.lo", 1u, WF_IR_RT_I64, BUSTER_WF_IR_OT1(WF_IR_OT_I128), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE | WF_IR_TR_PLAIN_TEXT) \
     BUSTER_WF_IR_OP(I128_HI, "i128.hi", 1u, WF_IR_RT_I64, BUSTER_WF_IR_OT1(WF_IR_OT_I128), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE | WF_IR_TR_PLAIN_TEXT) \
@@ -239,9 +247,11 @@ enum WfOptIrOpTrait
     BUSTER_WF_IR_OP(X86_BIN, "x86.bin", 2u, WF_IR_RT_INT, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
     BUSTER_WF_IR_OP(X86_SYS, "x86.sys", 1u, WF_IR_RT_VOID, BUSTER_WF_IR_OT1(WF_IR_OT_PTR), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT) \
     BUSTER_WF_IR_OP(VEC_UN, "vec.un", 1u, WF_IR_RT_NONVOID, BUSTER_WF_IR_OT1(WF_IR_OT_NONZERO_BYTES), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
-    BUSTER_WF_IR_OP(VEC_BIN, "vec.bin", 2u, WF_IR_RT_VEC, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE)
+    BUSTER_WF_IR_OP(VEC_BIN, "vec.bin", 2u, WF_IR_RT_NONVOID, BUSTER_WF_IR_OT2(WF_IR_OT_NONZERO_BYTES, WF_IR_OT_SAME_OP0), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
+    BUSTER_WF_IR_OP(VEC_CMP, "vec.cmp", 3u, WF_IR_RT_MASK, BUSTER_WF_IR_OT3(WF_IR_OT_VEC, WF_IR_OT_SAME_OP0, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
+    BUSTER_WF_IR_OP(VEC_TER, "vec.ter", 3u, WF_IR_RT_VEC, BUSTER_WF_IR_OT3(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT, WF_IR_OT_MASK), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE)
 
-// Opcodes are generated from BUSTER_WF_IR_OP_LIST; the explicit values stay 0..86 (#5679).
+// Opcodes are generated from BUSTER_WF_IR_OP_LIST; the explicit values stay 0..88 (#5679).
 enum WfOptIrOp
 {
 #define BUSTER_WF_IR_OP(name, text, nops, rt, ot, traits) WF_IR_OP_##name,
@@ -250,8 +260,8 @@ enum WfOptIrOp
     WF_IR_OP_COUNT,
 };
 _Static_assert(WF_IR_OP_INVALID == 0 && WF_IR_OP_SSA_READ == 81 && WF_IR_OP_X86_SYS == 84 && WF_IR_OP_VEC_BIN == 86 &&
-                   WF_IR_OP_COUNT == 87,
-               "the binary IR's opcode numbering is append-only; keep the 87 row values (#5679)");
+                   WF_IR_OP_VEC_TER == 88 && WF_IR_OP_COUNT == 89,
+               "the binary IR's opcode numbering is append-only; keep the 89 row values (#5679)");
 
 // The x86-64 instructions that a program asks for by a builtin or a statement, which no C operator is: the low aux word of
 // x86.un and x86.bin, on integers of 32 or 64 bits, and of x86.sys, whose second byte is vpcmpub's immediate. An instruction outside baseline x86-64 is there only when
@@ -293,91 +303,161 @@ enum WfOptX86
     WF_X86_LAST_FIXED = WF_X86_VMOVDQU8, // the ones from LAST_BIN to this have fixed registers, and their operands in memory
 };
 
-// The operations of vec.un and vec.bin on v128 (#5994): the low byte of the low aux word, whose second byte is the
-// instruction's immediate. Each is one instruction or, for the first four, a move. All are baseline x86-64 but for pshufb,
-// palignr and the sha ones, which are there only when the source names them. A row is its name, its text, its shape and the
-// bytes of a lane, which is what an undefined bit of an operand spreads to.
+// The operations of vec.un, vec.bin, vec.cmp and vec.ter (#5994, #6125): the low byte of the low aux word, whose second byte is the instruction's
+// immediate. A row is its name, its text, its shape, the bytes of a lane, which is what an undefined bit of an operand spreads to,
+// and two instructions:
+//   - For v128, a baseline one that writes over its first operand: the prefix, the byte between 0F and the opcode, and the
+//     opcode, two digits each, or 0 for none. pshufb, palignr and the sha ones aren't baseline, and are there only when the source
+//     names them. The first four are moves.
+//   - For v256 and v512, and for v128 in a row without the other, the encoder's (c_wavefront_opt_vec.h), or NONE. It writes to a
+//     register of its own. The target must have it (wf_vi_has).
+// The shapes:
 //   FROM     v128 from the integer or floating point value op0 in the low lane
 //   TO       the low lane, of the result's type
 //   SHUFFLE  op0's 32-bit lanes that the immediate names, two bits each
 //   MASK     an i32 with the highest bit of each byte
 //   BITS     bit by bit
-//   LANES    lane by lane; a comparison gives all ones or zeros. pmuludq multiplies the low halves of the 64-bit lanes
+//   LANES    lane by lane; a comparison gives all ones or zeros. pmuludq multiplies the low halves of the 64-bit lanes. Of two
+//            NaNs, a sum or product of more than 16 bytes gives either
 //   PICK     lanes of both as they are. punpckl and punpckh take the low and the high halves' in turn, op0's first; shufps two of
 //            op0's 32-bit lanes and two of op1's, which the immediate names; palignr 16 bytes of op1 and then op0, from the
 //            immediate's
 //   TABLE    op0's byte that the low four bits of op1's name, or zero for one with its highest bit
 //   WHOLE    every bit from all of both
 //   SHIFT    each lane by the count in op1's low 64 bits; one that is too large leaves zeros or, for psra, signs
+//   SHIFT_BY the same by the immediate
+//   SPLAT    op0, an integer or floating point value of a lane's size, in every lane
+//   HALF     op0's lower half, or its upper one if the immediate is 1. op0 has twice the result's bytes
+// Those with a mask, which has a bit for each lane, the lowest for the first. Its type is the smallest with as many bits, k8 for 2 and 4
+// lanes too. An active mask is one whose bits above the last lane are 0, as every comparison's are:
+//   CMP      vec.cmp: a mask with a bit for each lane where the active mask op2 has one and op0's and op1's lanes compare as the
+//            immediate says. These are the instructions' own numbers: 0 ==, 1 <, 2 <=, 4 !=, 5 >=, 6 >, and for floating point all 32
+//   BLEND    vec.ter: op1's lanes where the mask op2 has a bit, and op0's where it has none
+//   KLANES   a vector with all ones in the lanes where the mask has a bit, and zeros elsewhere
+//   KBITS    two masks bit by bit. mask.andn is op1 without op0's bits
+//   KNOT     every bit of a mask, those above the last lane too
+//   KSHIFT   a mask shifted by the immediate, over zeros
+//   KJOIN    op0 above op1, each half as large as the result
+//   KFROM    a mask from the integer of its size, and KTO the other way
+//   KSIZE    a mask of another size: zeros above a smaller one, the low bits of a larger one
+//   KTEST    an i1 from a mask op0 and an active one op1: whether op0 has one of op1's bits, or all of them
 #define BUSTER_WF_VEC_LIST(X) \
-    X(FROM_INT, "from.int", FROM, 0u) /* an i32 or i64, with zeros above it */ \
-    X(FROM_FP, "from.fp", FROM, 0u) /* an f32 or f64; what is above it is undefined */ \
-    X(TO_INT, "to.int", TO, 0u) \
-    X(TO_FP, "to.fp", TO, 0u) \
-    X(PSHUFD, "pshufd", SHUFFLE, 4u) \
-    X(PMOVMSKB, "pmovmskb", MASK, 1u) \
-    X(PAND, "pand", BITS, 1u) \
-    X(POR, "por", BITS, 1u) \
-    X(PXOR, "pxor", BITS, 1u) \
-    X(PADDB, "paddb", LANES, 1u) \
-    X(PADDW, "paddw", LANES, 2u) \
-    X(PADDD, "paddd", LANES, 4u) \
-    X(PADDQ, "paddq", LANES, 8u) \
-    X(PSUBB, "psubb", LANES, 1u) \
-    X(PSUBW, "psubw", LANES, 2u) \
-    X(PSUBD, "psubd", LANES, 4u) \
-    X(PSUBQ, "psubq", LANES, 8u) \
-    X(PMULLW, "pmullw", LANES, 2u) \
-    X(PMULUDQ, "pmuludq", LANES, 8u) \
-    X(PCMPEQB, "pcmpeqb", LANES, 1u) \
-    X(PCMPEQW, "pcmpeqw", LANES, 2u) \
-    X(PCMPEQD, "pcmpeqd", LANES, 4u) \
-    X(PCMPGTB, "pcmpgtb", LANES, 1u) /* signed, as the next two */ \
-    X(PCMPGTW, "pcmpgtw", LANES, 2u) \
-    X(PCMPGTD, "pcmpgtd", LANES, 4u) \
-    X(ADDPS, "addps", LANES, 4u) \
-    X(ADDPD, "addpd", LANES, 8u) \
-    X(SUBPS, "subps", LANES, 4u) \
-    X(SUBPD, "subpd", LANES, 8u) \
-    X(MULPS, "mulps", LANES, 4u) \
-    X(MULPD, "mulpd", LANES, 8u) \
-    X(DIVPS, "divps", LANES, 4u) \
-    X(DIVPD, "divpd", LANES, 8u) \
-    X(CMPPS, "cmpps", LANES, 4u) /* the immediate's predicate: 0 ==, 1 <, 2 <=, 4 != */ \
-    X(CMPPD, "cmppd", LANES, 8u) \
-    X(PUNPCKLDQ, "punpckldq", PICK, 4u) \
-    X(PUNPCKLQDQ, "punpcklqdq", PICK, 8u) \
-    X(PSLLW, "psllw", SHIFT, 2u) \
-    X(PSLLD, "pslld", SHIFT, 4u) \
-    X(PSLLQ, "psllq", SHIFT, 8u) \
-    X(PSRLW, "psrlw", SHIFT, 2u) \
-    X(PSRLD, "psrld", SHIFT, 4u) \
-    X(PSRLQ, "psrlq", SHIFT, 8u) \
-    X(PSRAW, "psraw", SHIFT, 2u) \
-    X(PSRAD, "psrad", SHIFT, 4u) \
-    X(PUNPCKLBW, "punpcklbw", PICK, 1u) \
-    X(PUNPCKLWD, "punpcklwd", PICK, 2u) \
-    X(PUNPCKHBW, "punpckhbw", PICK, 1u) \
-    X(PUNPCKHWD, "punpckhwd", PICK, 2u) \
-    X(PUNPCKHDQ, "punpckhdq", PICK, 4u) \
-    X(PUNPCKHQDQ, "punpckhqdq", PICK, 8u) \
-    X(SHUFPS, "shufps", PICK, 4u) \
-    X(PALIGNR, "palignr", PICK, 1u) \
-    X(PSHUFB, "pshufb", TABLE, 1u) \
-    X(SHA1NEXTE, "sha1nexte", WHOLE, 0u) \
-    X(SHA1MSG1, "sha1msg1", WHOLE, 0u) \
-    X(SHA1MSG2, "sha1msg2", WHOLE, 0u) \
-    X(SHA1RNDS4, "sha1rnds4", WHOLE, 0u) \
-    X(SHA256MSG1, "sha256msg1", WHOLE, 0u) \
-    X(SHA256MSG2, "sha256msg2", WHOLE, 0u)
+    X(FROM_INT, "from.int", FROM, 0u, 0x66006Eu, NONE) /* an i32 or i64, with zeros above it */ \
+    X(FROM_FP, "from.fp", FROM, 0u, 0x000028u, NONE) /* an f32 or f64; what is above it is undefined */ \
+    X(TO_INT, "to.int", TO, 0u, 0x66007Eu, NONE) \
+    X(TO_FP, "to.fp", TO, 0u, 0x000028u, NONE) \
+    X(PSHUFD, "pshufd", SHUFFLE, 4u, 0x660070u, NONE) \
+    X(PMOVMSKB, "pmovmskb", MASK, 1u, 0x6600D7u, NONE) \
+    X(PAND, "pand", BITS, 1u, 0x6600DBu, AND_D) \
+    X(POR, "por", BITS, 1u, 0x6600EBu, OR_D) \
+    X(PXOR, "pxor", BITS, 1u, 0x6600EFu, XOR_D) \
+    X(PADDB, "paddb", LANES, 1u, 0x6600FCu, ADD_B) \
+    X(PADDW, "paddw", LANES, 2u, 0x6600FDu, ADD_W) \
+    X(PADDD, "paddd", LANES, 4u, 0x6600FEu, ADD_D) \
+    X(PADDQ, "paddq", LANES, 8u, 0x6600D4u, ADD_Q) \
+    X(PSUBB, "psubb", LANES, 1u, 0x6600F8u, SUB_B) \
+    X(PSUBW, "psubw", LANES, 2u, 0x6600F9u, SUB_W) \
+    X(PSUBD, "psubd", LANES, 4u, 0x6600FAu, SUB_D) \
+    X(PSUBQ, "psubq", LANES, 8u, 0x6600FBu, SUB_Q) \
+    X(PMULLW, "pmullw", LANES, 2u, 0x6600D5u, MUL_W) \
+    X(PMULUDQ, "pmuludq", LANES, 8u, 0x6600F4u, NONE) \
+    X(PCMPEQB, "pcmpeqb", LANES, 1u, 0x660074u, NONE) \
+    X(PCMPEQW, "pcmpeqw", LANES, 2u, 0x660075u, NONE) \
+    X(PCMPEQD, "pcmpeqd", LANES, 4u, 0x660076u, NONE) \
+    X(PCMPGTB, "pcmpgtb", LANES, 1u, 0x660064u, NONE) /* signed, as the next two */ \
+    X(PCMPGTW, "pcmpgtw", LANES, 2u, 0x660065u, NONE) \
+    X(PCMPGTD, "pcmpgtd", LANES, 4u, 0x660066u, NONE) \
+    X(ADDPS, "addps", LANES, 4u, 0x000058u, ADD_PS) \
+    X(ADDPD, "addpd", LANES, 8u, 0x660058u, ADD_PD) \
+    X(SUBPS, "subps", LANES, 4u, 0x00005Cu, SUB_PS) \
+    X(SUBPD, "subpd", LANES, 8u, 0x66005Cu, SUB_PD) \
+    X(MULPS, "mulps", LANES, 4u, 0x000059u, MUL_PS) \
+    X(MULPD, "mulpd", LANES, 8u, 0x660059u, MUL_PD) \
+    X(DIVPS, "divps", LANES, 4u, 0x00005Eu, DIV_PS) \
+    X(DIVPD, "divpd", LANES, 8u, 0x66005Eu, DIV_PD) \
+    X(CMPPS, "cmpps", LANES, 4u, 0x0000C2u, NONE) /* the immediate's predicate: 0 ==, 1 <, 2 <=, 4 != */ \
+    X(CMPPD, "cmppd", LANES, 8u, 0x6600C2u, NONE) \
+    X(PUNPCKLDQ, "punpckldq", PICK, 4u, 0x660062u, NONE) \
+    X(PUNPCKLQDQ, "punpcklqdq", PICK, 8u, 0x66006Cu, NONE) \
+    X(PSLLW, "psllw", SHIFT, 2u, 0x6600F1u, NONE) \
+    X(PSLLD, "pslld", SHIFT, 4u, 0x6600F2u, NONE) \
+    X(PSLLQ, "psllq", SHIFT, 8u, 0x6600F3u, NONE) \
+    X(PSRLW, "psrlw", SHIFT, 2u, 0x6600D1u, NONE) \
+    X(PSRLD, "psrld", SHIFT, 4u, 0x6600D2u, NONE) \
+    X(PSRLQ, "psrlq", SHIFT, 8u, 0x6600D3u, NONE) \
+    X(PSRAW, "psraw", SHIFT, 2u, 0x6600E1u, NONE) \
+    X(PSRAD, "psrad", SHIFT, 4u, 0x6600E2u, NONE) \
+    X(PUNPCKLBW, "punpcklbw", PICK, 1u, 0x660060u, NONE) \
+    X(PUNPCKLWD, "punpcklwd", PICK, 2u, 0x660061u, NONE) \
+    X(PUNPCKHBW, "punpckhbw", PICK, 1u, 0x660068u, NONE) \
+    X(PUNPCKHWD, "punpckhwd", PICK, 2u, 0x660069u, NONE) \
+    X(PUNPCKHDQ, "punpckhdq", PICK, 4u, 0x66006Au, NONE) \
+    X(PUNPCKHQDQ, "punpckhqdq", PICK, 8u, 0x66006Du, NONE) \
+    X(SHUFPS, "shufps", PICK, 4u, 0x0000C6u, NONE) \
+    X(PALIGNR, "palignr", PICK, 1u, 0x663A0Fu, NONE) \
+    X(PSHUFB, "pshufb", TABLE, 1u, 0x663800u, NONE) \
+    X(SHA1NEXTE, "sha1nexte", WHOLE, 0u, 0x0038C8u, NONE) \
+    X(SHA1MSG1, "sha1msg1", WHOLE, 0u, 0x0038C9u, NONE) \
+    X(SHA1MSG2, "sha1msg2", WHOLE, 0u, 0x0038CAu, NONE) \
+    X(SHA1RNDS4, "sha1rnds4", WHOLE, 0u, 0x003ACCu, NONE) \
+    X(SHA256MSG1, "sha256msg1", WHOLE, 0u, 0x0038CCu, NONE) \
+    X(SHA256MSG2, "sha256msg2", WHOLE, 0u, 0x0038CDu, NONE) \
+    X(PMULLD, "pmulld", LANES, 4u, 0u, MUL_D) \
+    X(PMULLQ, "pmullq", LANES, 8u, 0u, MUL_Q) \
+    X(PSLLWI, "psllwi", SHIFT_BY, 2u, 0u, SHLI_W) \
+    X(PSLLDI, "pslldi", SHIFT_BY, 4u, 0u, SHLI_D) \
+    X(PSLLQI, "psllqi", SHIFT_BY, 8u, 0u, SHLI_Q) \
+    X(PSRLWI, "psrlwi", SHIFT_BY, 2u, 0u, SHRI_W) \
+    X(PSRLDI, "psrldi", SHIFT_BY, 4u, 0u, SHRI_D) \
+    X(PSRLQI, "psrlqi", SHIFT_BY, 8u, 0u, SHRI_Q) \
+    X(PSRAWI, "psrawi", SHIFT_BY, 2u, 0u, SARI_W) \
+    X(PSRADI, "psradi", SHIFT_BY, 4u, 0u, SARI_D) \
+    X(PSRAQI, "psraqi", SHIFT_BY, 8u, 0u, SARI_Q) \
+    X(SPLATB, "splat.b", SPLAT, 1u, 0u, REPEAT_GB) \
+    X(SPLATW, "splat.w", SPLAT, 2u, 0u, REPEAT_GW) \
+    X(SPLATD, "splat.d", SPLAT, 4u, 0u, REPEAT_GD) \
+    X(SPLATQ, "splat.q", SPLAT, 8u, 0u, REPEAT_GQ) \
+    X(SPLATSS, "splat.ss", SPLAT, 4u, 0u, REPEAT_D) \
+    X(SPLATSD, "splat.sd", SPLAT, 8u, 0u, REPEAT_Q) \
+    X(HALF, "half", HALF, 0u, 0u, GET_32) /* GET_16 for a half of 16 bytes */ \
+    X(CMPI8, "cmp.i8", CMP, 1u, 0u, CMP_SB) \
+    X(CMPI16, "cmp.i16", CMP, 2u, 0u, CMP_SW) \
+    X(CMPI32, "cmp.i32", CMP, 4u, 0u, CMP_SD) \
+    X(CMPI64, "cmp.i64", CMP, 8u, 0u, CMP_SQ) \
+    X(CMPU8, "cmp.u8", CMP, 1u, 0u, CMP_UB) \
+    X(CMPU16, "cmp.u16", CMP, 2u, 0u, CMP_UW) \
+    X(CMPU32, "cmp.u32", CMP, 4u, 0u, CMP_UD) \
+    X(CMPU64, "cmp.u64", CMP, 8u, 0u, CMP_UQ) \
+    X(CMPF32, "cmp.f32", CMP, 4u, 0u, CMP_PS) \
+    X(CMPF64, "cmp.f64", CMP, 8u, 0u, CMP_PD) \
+    X(BLENDB, "blend.b", BLEND, 1u, 0u, BLEND_B) \
+    X(BLENDW, "blend.w", BLEND, 2u, 0u, BLEND_W) \
+    X(BLENDD, "blend.d", BLEND, 4u, 0u, BLEND_D) \
+    X(BLENDQ, "blend.q", BLEND, 8u, 0u, BLEND_Q) \
+    X(LANESB, "mask.lanes.b", KLANES, 1u, 0u, FROM_K_B) \
+    X(LANESW, "mask.lanes.w", KLANES, 2u, 0u, FROM_K_W) \
+    X(LANESD, "mask.lanes.d", KLANES, 4u, 0u, FROM_K_D) \
+    X(LANESQ, "mask.lanes.q", KLANES, 8u, 0u, FROM_K_Q) \
+    X(KAND, "mask.and", KBITS, 0u, 0u, K_AND) \
+    X(KANDN, "mask.andn", KBITS, 0u, 0u, K_ANDN) \
+    X(KOR, "mask.or", KBITS, 0u, 0u, K_OR) \
+    X(KXOR, "mask.xor", KBITS, 0u, 0u, K_XOR) \
+    X(KNOT, "mask.not", KNOT, 0u, 0u, K_NOT) \
+    X(KSHL, "mask.shl", KSHIFT, 0u, 0u, K_SHL) \
+    X(KSHR, "mask.shr", KSHIFT, 0u, 0u, K_SHR) \
+    X(KJOIN, "mask.join", KJOIN, 0u, 0u, K_UNPACK) \
+    X(KFROM, "mask.from.int", KFROM, 0u, 0u, K_FROM_G) \
+    X(KTO, "mask.to.int", KTO, 0u, 0u, K_TO_G) \
+    X(KSIZE, "mask.size", KSIZE, 0u, 0u, K_MOV) \
+    X(KANY, "mask.any", KTEST, 0u, 0u, K_TEST) \
+    X(KALL, "mask.all", KTEST, 0u, 0u, K_TEST)
 
 enum WfOptVec
 {
-#define BUSTER_WF_VEC(name, text, shape, lane) WF_VEC_##name,
+#define BUSTER_WF_VEC(name, text, shape, lane, sse, wide) WF_VEC_##name,
     BUSTER_WF_VEC_LIST(BUSTER_WF_VEC)
 #undef BUSTER_WF_VEC
     WF_VEC_COUNT,
-    WF_VEC_LAST_UN = WF_VEC_PMOVMSKB,
 };
 
 enum WfOptVecShape
@@ -392,24 +472,21 @@ enum WfOptVecShape
     WF_VEC_SHAPE_MASK = 7,
     WF_VEC_SHAPE_TABLE = 8,
     WF_VEC_SHAPE_WHOLE = 9,
+    WF_VEC_SHAPE_SHIFT_BY = 10,
+    WF_VEC_SHAPE_SPLAT = 11,
+    WF_VEC_SHAPE_HALF = 12,
+    WF_VEC_SHAPE_CMP = 13,
+    WF_VEC_SHAPE_BLEND = 14,
+    WF_VEC_SHAPE_KLANES = 15,
+    WF_VEC_SHAPE_KBITS = 16,
+    WF_VEC_SHAPE_KNOT = 17,
+    WF_VEC_SHAPE_KSHIFT = 18,
+    WF_VEC_SHAPE_KJOIN = 19,
+    WF_VEC_SHAPE_KFROM = 20,
+    WF_VEC_SHAPE_KTO = 21,
+    WF_VEC_SHAPE_KSIZE = 22,
+    WF_VEC_SHAPE_KTEST = 23,
 };
-
-// The largest immediate of operation WHAT: 0 for an instruction that has none.
-static inline uint32_t wf_ir_vec_last_imm(uint32_t what)
-{
-    uint32_t last = 0u;
-    switch (what)
-    {
-        case WF_VEC_PSHUFD:
-        case WF_VEC_SHUFPS:
-        case WF_VEC_PALIGNR: last = 255u; break;
-        case WF_VEC_CMPPS:
-        case WF_VEC_CMPPD: last = 7u; break;
-        case WF_VEC_SHA1RNDS4: last = 3u; break;
-        default: break;
-    }
-    return last;
-}
 
 // The low aux word of operation WHAT, or of the instruction WHAT of x86.sys, with the immediate IMM, and its two parts.
 static inline uint32_t wf_ir_vec_pack(uint32_t what, uint32_t imm)
@@ -588,8 +665,18 @@ enum WfOptAbiClass
     WF_IR_ABI_VEC64 = 17, // one zmm register, with an AVX-512 target
     WF_IR_ABI_COUNT = 18,
 };
+// A class that takes registers also says where its argument goes on the stack once they have run out (#6284): at a multiple of 16 for
+// a structure that has that alignment, and at the next eightbyte for a packed vector. Without either it is the class's own.
+#define BUSTER_WF_IR_ABI_BASE 31u
+#define BUSTER_WF_IR_ABI_AT8 32u
+#define BUSTER_WF_IR_ABI_AT16 64u
 #define BUSTER_WF_IR_ABI_SHIFT 8u
 #define BUSTER_WF_IR_CALL_ABI_SHIFT 14u
+
+static inline uint32_t wf_ir_abi_base(uint32_t cls)
+{
+    return cls & BUSTER_WF_IR_ABI_BASE;
+}
 
 // The class of each eightbyte of a class that takes registers: 0 none, 1 a general register, 2 a vector register, and 3 the
 // whole 16, 32 or 64 bytes in one vector register.
@@ -601,13 +688,15 @@ static inline uint8_t wf_ir_abi_part(uint8_t cls, uint32_t part)
         [WF_IR_ABI_PAD_INT] = { 0u, 1u }, [WF_IR_ABI_PAD_SSE] = { 0u, 2u }, [WF_IR_ABI_VEC16] = { 3u, 0u },
         [WF_IR_ABI_VEC32] = { 3u, 0u },   [WF_IR_ABI_VEC64] = { 3u, 0u },
     };
-    return cls < WF_IR_ABI_COUNT && part < 2u ? parts[cls][part] : 0u;
+    const uint32_t base = wf_ir_abi_base(cls);
+    return base < WF_IR_ABI_COUNT && part < 2u ? parts[base][part] : 0u;
 }
 
 // The bytes that each register of an aggregate of class CLS holds.
 static inline uint8_t wf_ir_abi_part_bytes(uint8_t cls)
 {
-    return cls == WF_IR_ABI_VEC64 ? 64u : cls == WF_IR_ABI_VEC32 ? 32u : cls == WF_IR_ABI_VEC16 ? 16u : 8u;
+    const uint32_t base = wf_ir_abi_base(cls);
+    return base == WF_IR_ABI_VEC64 ? 64u : base == WF_IR_ABI_VEC32 ? 32u : base == WF_IR_ABI_VEC16 ? 16u : 8u;
 }
 
 // The bytes of the copy that an aggregate of class CLS is put together in from its registers.
@@ -623,22 +712,28 @@ static inline uint32_t wf_ir_abi_reg_bytes(uint8_t cls)
     return wf_ir_abi_part(cls, 1u) != 0u ? 16u : wf_ir_abi_part(cls, 0u) != 0u ? wf_ir_abi_part_bytes(cls) : 0u;
 }
 
-// Whether CLS is a class that an aggregate of SIZE bytes can have: one ymm or zmm register holds just its own size.
-static inline bool wf_ir_abi_can_be(uint64_t cls, uint64_t size)
-{
-    return cls != WF_IR_ABI_NONE && cls < WF_IR_ABI_COUNT && (cls != WF_IR_ABI_VEC32 || size == 32u) && (cls != WF_IR_ABI_VEC64 || size == 64u);
-}
-
 // Whether an aggregate of class CLS is returned in the object whose address the caller passes.
 static inline bool wf_ir_abi_in_memory(uint32_t cls)
 {
     return cls == WF_IR_ABI_MEMORY || (cls >= WF_IR_ABI_MEMORY16 && cls <= WF_IR_ABI_MEMORY64);
 }
 
+// Whether CLS is a class that an aggregate of SIZE bytes can have: one ymm or zmm register holds just its own size.
+static inline bool wf_ir_abi_can_be(uint64_t cls, uint64_t size)
+{
+    const uint64_t base = cls & BUSTER_WF_IR_ABI_BASE;
+    const uint64_t at = cls & ~(uint64_t)BUSTER_WF_IR_ABI_BASE;
+    const bool wide = base == WF_IR_ABI_VEC16 || base == WF_IR_ABI_VEC32 || base == WF_IR_ABI_VEC64;
+    const bool placed = at == 0u || (at == BUSTER_WF_IR_ABI_AT8 && wide) || (at == BUSTER_WF_IR_ABI_AT16 && base >= WF_IR_ABI_INT && base != WF_IR_ABI_VEC16 && !wf_ir_abi_in_memory((uint32_t)base));
+    return placed && base != WF_IR_ABI_NONE && base < WF_IR_ABI_COUNT && (base != WF_IR_ABI_VEC32 || size == 32u) && (base != WF_IR_ABI_VEC64 || size == 64u);
+}
+
 // What the offset of an argument of class CLS among those on the stack is a multiple of.
 static inline uint32_t wf_ir_abi_align(uint32_t cls)
 {
-    return cls == WF_IR_ABI_MEMORY64 || cls == WF_IR_ABI_VEC64   ? 64u
+    return (cls & BUSTER_WF_IR_ABI_AT8) != 0u                     ? 8u
+           : (cls & BUSTER_WF_IR_ABI_AT16) != 0u                    ? 16u
+           : cls == WF_IR_ABI_MEMORY64 || cls == WF_IR_ABI_VEC64   ? 64u
            : cls == WF_IR_ABI_MEMORY32 || cls == WF_IR_ABI_VEC32 ? 32u
            : cls == WF_IR_ABI_MEMORY16 || cls == WF_IR_ABI_X87 || cls == WF_IR_ABI_VEC16 ? 16u
                                                                                            : 8u;
@@ -1049,6 +1144,7 @@ struct WfOptSsaBuilder
     uint32_t direct_phi_bb_cnt;
     uint32_t direct_phi_bbs[64];
     uint32_t late_alloca_id;
+    uint32_t late_objects; // how many rows behind that one are left for objects of their own
     uint32_t late_frame_size;
     uint16_t late_frame_align;
     bool direct_active;

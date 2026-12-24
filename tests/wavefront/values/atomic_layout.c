@@ -141,6 +141,28 @@ int al_params(_Atomic long x, _Atomic(int) *p, int *_Atomic q, AlLong1 t)
     return (int)(x + *p + *q + t);
 }
 
+__attribute__((noinline)) long al_twice_long(long x)
+{
+    return x * 2;
+}
+
+__attribute__((noinline)) double al_half(double x)
+{
+    return x / 2;
+}
+
+// _Atomic(TYPE) with a type name that has parentheses, brackets or a __typeof__, in a function (#6317).
+long al_named_types(long x)
+{
+    static int rows[2][3] = { { 1, 2, 3 }, { 4, 5, 6 } };
+    _Atomic(long (*)(long)) f = al_twice_long;
+    _Atomic(double (*)(double)) g = al_half;
+    _Atomic(int (*)[3]) row = rows;
+    _Atomic(__typeof__(x)) same = x;
+    int (*const at)[3] = row;
+    return f(x) + (long)(g(3) * 10) + at[1][2] + same / 3 + (long)sizeof same;
+}
+
 unsigned al_locals(void)
 {
     _Atomic short s = 3;

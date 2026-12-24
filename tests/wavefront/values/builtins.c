@@ -92,6 +92,23 @@ int bi_floor_ceil(void)
     return (int)__builtin_floor(2.75) * 10 + (int)__builtin_ceil(2.25);
 }
 
+// Their argument converts to double (#6256): nothing else is in xmm0.
+struct bi_bits
+{
+    int a : 7;
+    int b : 9;
+};
+
+double bi_floor_of(int kind, int i, unsigned long l, float f, long double e, struct bi_bits s)
+{
+    return kind == 0 ? __builtin_floor(i) : kind == 1 ? __builtin_floor(l) : kind == 2 ? __builtin_floor(f) : kind == 3 ? __builtin_floor(e) : __builtin_floor(s.b);
+}
+
+double bi_ceil_of(int kind, int i, unsigned long l, float f, long double e, struct bi_bits s)
+{
+    return kind == 0 ? __builtin_ceil(i) : kind == 1 ? __builtin_ceil(l) : kind == 2 ? __builtin_ceil(f) : kind == 3 ? __builtin_ceil(e) : __builtin_ceil(s.b);
+}
+
 int bi_infs(void)
 {
     double a = __builtin_inf();

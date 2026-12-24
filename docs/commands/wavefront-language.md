@@ -300,6 +300,12 @@ clang's object or stop the compile with a diagnostic naming them:
   declarator declares a type and no member.
 - **Kept out of the member loop**: a plain member takes only its type's alignment (`wf_place_member`). Requests, packing, bit-fields
   and nested bodies are functions of their own, because their state in the loop spilled its registers, 25 instructions a member.
+- **A deferred body that needs another one** (`struct S2 { char a[sizeof(struct S1)]; };`) parses it inside itself, so a chain of
+  them nests, and the caps on parentheses and braces start again in each. `wf_materialize_struct_cold` bounds the stack instead
+  (#5443): past 512 KB `wf_stack_room_cold` looks up the stack's limit and raises the soft one to 64 MB, as far as the hard one
+  allows. With less than 4 MB of that left, or half of a limit of 8 MB or less, the compile fails with `struct definitions that need each other nested too deeply`.
+  **The engine needs a stack of 8 MB**, the usual limit, and lowers on the main thread. With less, the check still refuses most
+  such chains, but a unit nested near the caps can overflow the stack, with a deferred body or without one.
 
 ## Explicit hard-limit failures
 

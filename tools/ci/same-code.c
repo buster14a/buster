@@ -35,6 +35,7 @@
 // revisions (its jobs); the self-test; main. It is CI tooling outside the compile path and has no vector path.
 
 #define _GNU_SOURCE
+#include "../wavefront/wf_driver_flags.h"
 #include "../wavefront/wf_hot_functions.h"
 #include "source_scan.h"
 
@@ -1316,19 +1317,16 @@ struct Program
 {
     const char* name;
     const char* unit;
-    const char* flags; // of a driver: the shell's words for them; NULL for a program of CMake's
+    bool driver; // wavefront driver built from each revision's tools/wavefront/drivers.flags; false for a program of CMake's
     const char* hot[BUSTER_SAME_HOT];
 };
 
-#define BUSTER_SAME_DRIVER_FLAGS(NAME) "$(sed -n 's/^" NAME " compile //p' tools/wavefront/drivers.flags)"
-
 static const Program same_programs[] = {
-    { "buster-wf-cc", "tools/wavefront/wf_cc.c", BUSTER_SAME_DRIVER_FLAGS("buster-wf-cc"), { BUSTER_WF_HOT_ENGINE } },
-    // buster-wf-opt keeps its own flags (#5819), as wf_gates.c has them.
-    { "buster-wf-opt", "tools/wavefront/wf_opt_cc.c", "-O3 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -fno-pie", { BUSTER_WF_HOT_ENGINE, BUSTER_WF_HOT_OPTIMIZER } },
-    { "buster-wf-cxx", "tools/wavefront/wf_cxx.c", BUSTER_SAME_DRIVER_FLAGS("buster-wf-cxx"), { BUSTER_WF_HOT_ENGINE } },
-    { "buster-ld", "src/buster/compiler/buster_ld.c", NULL, { BUSTER_WF_HOT_LINKER } },
-    { "buster-ldc", "src/buster/compiler/buster_ld_client.c", NULL, { NULL } },
+    { "buster-wf-cc", "tools/wavefront/wf_cc.c", true, { BUSTER_WF_HOT_ENGINE } },
+    { "buster-wf-opt", "tools/wavefront/wf_opt_cc.c", true, { BUSTER_WF_HOT_ENGINE, BUSTER_WF_HOT_OPTIMIZER } },
+    { "buster-wf-cxx", "tools/wavefront/wf_cxx.c", true, { BUSTER_WF_HOT_ENGINE } },
+    { "buster-ld", "src/buster/compiler/buster_ld.c", false, { BUSTER_WF_HOT_LINKER } },
+    { "buster-ldc", "src/buster/compiler/buster_ld_client.c", false, { NULL } },
 };
 
 #define BUSTER_SAME_PROGRAMS (sizeof(same_programs) / sizeof(same_programs[0]))
@@ -1467,11 +1465,18 @@ static int same_revisions(const char* directory, const char* base, const char* h
         for (int arm = 0; arm < 2 && same_wanted(program->name, wanted, wanted_count); arm += 1)
         {
             const char* o = same_text("../%s.out/%s", arms[arm], program->name);
-            if (program->flags != NULL)
+            if (program->driver)
             {
+                char compile_flags[2048];
+                char link_flags[2048];
+                const char* const flags_path = same_text("%s/%s/" BUSTER_WF_DRIVER_FLAGS_PATH, directory, arms[arm]);
+                if (!wf_driver_flags_resolve(flags_path, program->name, true, compile_flags, sizeof(compile_flags), link_flags, sizeof(link_flags), NULL))
+                {
+                    same_die("cannot resolve %s flags from %s", program->name, flags_path);
+                }
                 commands[count] = same_text("set -e; cd '%s/%s'; clang $(cat ../%s.out/host) %s -Isrc -fno-verbose-asm -S %s -o %s.s; clang $(cat ../%s.out/host) -c %s.s -o %s.o; "
-                                            "clang %s.o -o %s $(sed -n 's/^buster-wf-cc link //p' tools/wavefront/drivers.flags)",
-                                            directory, arms[arm], arms[arm], program->flags, program->unit, o, arms[arm], o, o, o, o);
+                                            "clang %s.o -o %s %s",
+                                            directory, arms[arm], arms[arm], compile_flags, program->unit, o, arms[arm], o, o, o, o, link_flags);
                 logs[count] = same_text("%s/%s.out/%s.log", directory, arms[arm], program->name);
                 count += 1;
             }

@@ -618,19 +618,19 @@ static bool wf_test_medium_compact_growth(void)
 }
 
 // #6114: the notes of an initializer inside another one go when it ends, and the outer one's are all found again: under
-// the same hash as the inner ones, when an inner one was about the same object, and at two depths.
+// the same list as the inner ones, when an inner one was about the same object, and at two depths.
 static bool wf_test_init_notes(void)
 {
     bool ok = wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES);
     if (ok)
     {
         const uint32_t sid = 3u;
-        const uint32_t bucket = wf_init_note_hash(64, sid);
+        const uint32_t bucket = wf_init_note_list(64);
         int32_t alike[3]; // other bases in the bucket of base 64
         uint32_t found = 0u;
         for (int32_t base = 72; found < 3u; base += 8)
         {
-            if (wf_init_note_hash(base, sid) == bucket)
+            if (wf_init_note_list(base) == bucket)
             {
                 alike[found] = base;
                 found += 1u;
@@ -648,7 +648,7 @@ static bool wf_test_init_notes(void)
             eng.init_note_from = eng.init_note_count;
             wf_init_note(&eng, alike[1u + depth], sid, 20u);
             wf_init_note(&eng, 64, sid, 21u + depth);
-            ok = ok && wf_init_note_find(&eng, alike[0], sid, 0u) == 0u && wf_init_note_find(&eng, 64, sid, 0u) == eng.init_note_count;
+            ok = ok && wf_init_note_find(&eng, alike[0], sid, 0u, 0u) == 0u && wf_init_note_find(&eng, 64, sid, 0u, 0u) == eng.init_note_count;
             wf_init_note_forget_cold(&eng, NULL, 0u, 64, 8u);
         }
         for (uint32_t depth = 2u; depth > 0u; depth -= 1u)
@@ -656,10 +656,10 @@ static bool wf_test_init_notes(void)
             eng.init_note_from = from[depth - 1u];
             wf_init_note_rewind(&eng, count[depth - 1u]);
         }
-        const uint32_t last = wf_init_note_find(&eng, 64, sid, 0u);
-        ok = ok && eng.init_note_count == 3u && last == 3u && eng.init_notes->at[2].fi == 12u && wf_init_note_find(&eng, 64, sid, last) == 1u &&
-             wf_init_note_find(&eng, 64, sid, 1u) == 0u && wf_init_note_find(&eng, alike[0], sid, 0u) == 2u &&
-             wf_init_note_find(&eng, alike[1], sid, 0u) == 0u && wf_init_note_find(&eng, alike[2], sid, 0u) == 0u;
+        const uint32_t last = wf_init_note_find(&eng, 64, sid, 0u, 0u);
+        ok = ok && eng.init_note_count == 3u && last == 3u && eng.init_notes->at[2].fi == 12u && wf_init_note_find(&eng, 64, sid, 0u, last) == 1u &&
+             wf_init_note_find(&eng, 64, sid, 0u, 1u) == 0u && wf_init_note_find(&eng, alike[0], sid, 0u, 0u) == 2u &&
+             wf_init_note_find(&eng, alike[1], sid, 0u, 0u) == 0u && wf_init_note_find(&eng, alike[2], sid, 0u, 0u) == 0u;
         wf_init_note_rewind(&eng, 0u);
         ok = ok && eng.init_notes->heads[bucket] == 0u && !eng.failed;
         if (!ok)
@@ -724,24 +724,40 @@ static bool wf_test_literal_relocs(void)
 
 #if BUSTER_WF_ENABLE_TRACE
 // #6114: an initializer that replaces values looks only at the relocations and notes that the element at hand has, not at
-// the table's: 2,000 elements of each kind look at a few each.
+// the table's: 2,000 elements of each kind look at a few each. #6254: so does an array that outer designators come back to,
+// which sets every element by the first text and then every one by the second, if there is one. A unit
+// looks at some relocations before it makes an index of them.
 static bool wf_test_replaced_values(void)
 {
-    static const char* const elements[10][2] = {
-        { "struct P", "{ &x, &y, .a = &y }" },
-        { "struct P*", "&(struct P){ &x, &(int){ 1 }, .a = &y }" },
-        { "struct Q", "{ .i = { &x, &y }, .i = { &y, &x } }" },
-        { "struct Q", "{ .i = { &x }, .j = { &x }, .i = { &y } }" },
-        { "struct R", "{ { [0 ... 3] = &x } }" },
-        { "struct R", "{ { [0 ... 3] = &(int){ 1 } } }" },
-        { "struct R", "{ { [0 ... 3] = &x, [1 ... 2] = &y } }" },
-        { "struct Q", "{ .r = { [0 ... 1] = { &x, &y } } }" },
-        { "struct U", "{ .d = 1, .q = { 2 }, .a = 3 }" },
-        { "struct U", "{ .d = 1, .q = { 2 }, .q = { 3 } }" },
+    static const char* const elements[24][3] = {
+        { "struct P", "{ &x, &y, .a = &y }", NULL },
+        { "struct P*", "&(struct P){ &x, &(int){ 1 }, .a = &y }", NULL },
+        { "struct Q", "{ .i = { &x, &y }, .i = { &y, &x } }", NULL },
+        { "struct Q", "{ .i = { &x }, .j = { &x }, .i = { &y } }", NULL },
+        { "struct R", "{ { [0 ... 3] = &x } }", NULL },
+        { "struct R", "{ { [0 ... 3] = &(int){ 1 } } }", NULL },
+        { "struct R", "{ { [0 ... 3] = &x, [1 ... 2] = &y } }", NULL },
+        { "struct Q", "{ .r = { [0 ... 1] = { &x, &y } } }", NULL },
+        { "struct U", "{ .d = 1, .q = { 2 }, .a = 3 }", NULL },
+        { "struct U", "{ .d = 1, .q = { 2 }, .q = { 3 } }", NULL },
+        { "struct U", "[%1$u].d = 1, [%1$u] = { .a = 2 }", NULL },
+        { "struct U", "[%1$u].d = 1", "[%1$u] = { .a = 2 }" },
+        { "struct U", "[%1$u].d = 1", "[%2$u] = { .a = 2 }" },
+        { "struct U", "[3].d = 1, [3] = { .a = 2 }", NULL },
+        { "struct U", "[0].d = 1, [0] = { .a = 2 }", NULL },
+        { "struct P", "[%1$u].a = &x, [%1$u] = { .b = &y }", NULL },
+        { "struct P", "[%1$u].a = &x", "[%2$u] = { &y, .a = &x }" },
+        { "struct P", "[%1$u] = { &x, &y }", "[%1$u] = (struct P){ &y, .a = &x }" },
+        { "struct P", "[%1$u * 2 ... %1$u * 2 + 1].a = &x", "[%1$u * 2 ... %1$u * 2 + 1] = { .b = &y }" },
+        { "int*", "[%2$u] = &x", NULL },
+        { "int*", "[%1$u] = &x", "[%1$u] = 0" },
+        { "struct V", "[%1$u * 2 ... %1$u * 2 + 1].z = 1", "[%1$u * 2 ... %1$u * 2 + 1].u = { .a = 2 }" },
+        { "struct V", "[%1$u * 2 ... %1$u * 2 + 1].u.d = 1", "[%1$u * 2 ... %1$u * 2 + 1].u = { .a = 2 }" },
+        { "struct V", "[%1$u * 2 ... %1$u * 2 + 1].w[0 ... 1].d = 1", "[%1$u * 2 ... %1$u * 2 + 1].w[0 ... 1] = { .a = 2 }" },
     };
     const uint32_t count = 2000u;
     bool ok = true;
-    for (uint32_t c = 0u; c < 10u && ok; c += 1u)
+    for (uint32_t c = 0u; c < 24u && ok; c += 1u)
     {
         WfCensus census;
         memset(&census, 0, sizeof(census));
@@ -753,10 +769,20 @@ static bool wf_test_replaced_values(void)
             uint64_t pos = 0u;
             ok = wf_test_medium_emit(dst, cap, &pos, "int x, y;\nstruct P { int* a; int* b; };\nstruct Q { union { struct { struct P i, j; }; struct P r[2]; }; };\n"
                                                      "struct R { int* p[4]; };\nstruct U { int k; union { struct { int a, b; }; struct { struct { int c; } q; int d; }; }; };\n"
-                                                     "%s v[] = {\n", elements[c][0]);
-            for (uint32_t i = 0u; ok && i < count; i += 1u)
+                                                     "struct V { struct U u; int z; struct U w[2]; };\n%s v[] = {\n", elements[c][0]);
+            for (uint32_t i = 0u; ok && i < (elements[c][2] != NULL ? 2u : 1u) * count; i += 1u)
             {
-                ok = wf_test_medium_emit(dst, cap, &pos, "%s,\n", elements[c][1]);
+                // %1$u is the element from the first on, %2$u from the last on.
+                const char* const text = elements[c][1u + i / count];
+                const char* place = NULL;
+                char number[12];
+                for (const char* rest = text; ok && rest != NULL; rest = place != NULL ? place + 2 : NULL)
+                {
+                    place = strstr(rest, "$u");
+                    snprintf(number, sizeof(number), "%u", place != NULL && place[-1] == '2' ? count - 1u - i % count : i % count);
+                    ok = wf_test_medium_emit(dst, cap, &pos, "%.*s%s", place != NULL ? (int)(place - rest) - 2 : (int)strlen(rest), rest,
+                                             place != NULL ? number : ",\n");
+                }
             }
             ok = ok && wf_test_medium_emit(dst, cap, &pos, "};\n");
             memset(eng.src_arena + pos, 0, BUSTER_WF_SRC_PAD);
@@ -766,7 +792,7 @@ static bool wf_test_replaced_values(void)
             eng.src_arena_used = (uint32_t)(((pos + 4095u) & ~UINT64_C(4095)) + 4096u);
             eng.census = &census;
             wf_init_src_frame_0(&eng, "<replaced_values>", pos);
-            ok = ok && wf_compile_memory(&eng, false) && census.data_reloc_seen <= 32u * count;
+            ok = ok && wf_compile_memory(&eng, false) && census.data_reloc_seen <= BUSTER_WF_DATA_RELOC_LOOKS + 32u * count;
             if (!ok)
             {
                 fprintf(stderr, "FAIL: replaced values, %s: %llu looked at for %u (%s)\n", elements[c][1], (unsigned long long)census.data_reloc_seen,
@@ -775,6 +801,127 @@ static bool wf_test_replaced_values(void)
             eng.census = NULL;
             wf_engine_destroy(&eng);
         }
+    }
+    return ok;
+}
+
+// The arrays of wf_test_reloc_index's unit KIND, all of 512 pointers: in .data, but for t in .tdata in the first two kinds.
+// Between two units without t in .tdata, nothing but the start of the second takes the first one's relocations back.
+static bool wf_test_reloc_index_text(char* dst, uint64_t cap, uint64_t* pos, uint32_t kind)
+{
+    // First every element by the first text, then every one by the second; %1$u is the element, from the last on in the second.
+    static const char* const arrays[4][3] = {
+        { "int* v[] = {", "_Thread_local int* t[] = {", "int* w[] = {" },
+        { "_Thread_local int* t[] = {", "int* v[] = {", "int* w[] = {" },
+        { "int* v[] = {", "int* t[] = {", "int* w[] = {" },
+        { "int* t[] = {", "int* v[] = {", "int* w[] = {" },
+    };
+    bool ok = wf_test_medium_emit(dst, cap, pos, "int x[513], y[512];\n");
+    for (uint32_t a = 0u; a < 3u; a += 1u)
+    {
+        ok = ok && wf_test_medium_emit(dst, cap, pos, "%s\n", arrays[kind][a]);
+        for (uint32_t i = 0u; ok && i < 512u; i += 1u)
+        {
+            // Every sixth has a number first, whose bytes the second text's 0 has to replace.
+            const uint32_t e = kind % 2u == 0u ? i : i * 5u % 512u;
+            ok = wf_test_medium_emit(dst, cap, pos, (e + 1u) % 6u == 0u ? "[%u] = (int*)0x%x,\n" : "[%u] = &x[%u],\n", e, i + 1u);
+        }
+        for (uint32_t i = 512u; ok && i > 0u; i -= 1u)
+        {
+            // Every third loses its address, so that the last relocation takes that one's place.
+            ok = i % 3u == 0u ? wf_test_medium_emit(dst, cap, pos, "[%u] = 0,\n", i - 1u) :
+                                wf_test_medium_emit(dst, cap, pos, "[%u] = &y[%u],\n", i - 1u, (i + a + kind) % 512u);
+        }
+        ok = ok && wf_test_medium_emit(dst, cap, pos, "};\n");
+    }
+    return ok;
+}
+
+// #6254: a unit's addresses are the ones that C gives them, whether data_reloc_index finds the ones to replace or a look at
+// each does, also when the units before it left entries in the index, and with .data's and .tdata's relocations in turn.
+static bool wf_test_reloc_index(void)
+{
+    static const uint8_t kinds[10] = { 0u, 0u, 1u, 1u, 0u, 1u, 0u, 2u, 3u, 3u };
+    static const bool scans[10] = { true, false, false, true, false, false, true, false, false, true };
+    bool ok = wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES);
+    const bool made = ok;
+    for (uint32_t u = 0u; u < 10u && ok; u += 1u)
+    {
+        WfCensus census;
+        memset(&census, 0, sizeof(census));
+        census.data_reloc_scan = scans[u];
+        if (u != 0u)
+        {
+            wf_engine_reset_warm(&eng);
+        }
+        uint64_t pos = 0u;
+        ok = wf_test_reloc_index_text((char*)eng.src_arena, BUSTER_WF_VFS_ARENA_BASE - 8192u, &pos, kinds[u]);
+        memset(eng.src_arena + pos, 0, BUSTER_WF_SRC_PAD);
+        eng.src = eng.src_arena;
+        eng.src_len = pos;
+        eng.src_mapped_len = 0u;
+        eng.src_arena_used = (uint32_t)(((pos + 4095u) & ~UINT64_C(4095)) + 4096u);
+        eng.census = &census;
+        wf_init_src_frame_0(&eng, "<reloc_index>", pos);
+        ok = ok && wf_compile_memory(&eng, false) && (census.data_reloc_indexed != 0u) == !scans[u];
+        // Element e of array a has &y[(e + 1 + a + kind) % 512], or 0 when e + 1 is a multiple of 3, which leaves 342.
+        uint32_t wrong = 0u;
+        for (uint32_t a = 0u; a < 3u && ok; a += 1u)
+        {
+            const uint32_t t = kinds[u] % 2u == 0u ? 1u : 0u; // the place of t
+            const bool tls = a == t && kinds[u] < 2u;
+            const WfObjReloc* const relocs = tls ? eng.init_other.relocs : eng.data_relocs;
+            const uint32_t count = tls ? eng.init_other.reloc_count : eng.data_reloc_count;
+            uint32_t base = UINT32_MAX;
+            const char name = a == t ? 't' : (a == 2u ? 'w' : 'v');
+            uint32_t y = 0u;
+            for (uint32_t s = 1u; s < eng.sym_count; s += 1u)
+            {
+                const uint32_t id = eng.syms[s].name_off & ~BUSTER_WF_IDENT_SRC_BIT;
+                const bool named = (eng.syms[s].name_off & BUSTER_WF_IDENT_SRC_BIT) != 0u && id <= eng.ident_count && eng.ident_str_len[id] == 1u;
+                const char c = named ? (char)*wf_ident_ptr(&eng, id) : 0;
+                base = c == name ? eng.syms[s].value : base;
+                y = c == 'y' ? s : y;
+            }
+            uint8_t seen[512] = { 0 };
+            uint32_t found = 0u;
+            for (uint32_t r = 0u; r < count; r += 1u)
+            {
+                const uint32_t at = relocs[r].offset - base;
+                if (at < 4096u)
+                {
+                    const uint32_t e = at / 8u;
+                    const bool right = at % 8u == 0u && seen[e] == 0u && (e + 1u) % 3u != 0u && relocs[r].sym_idx == y &&
+                                       relocs[r].addend == (int32_t)(4u * ((e + 1u + a + kinds[u]) % 512u));
+                    seen[e] = 1u;
+                    found += 1u;
+                    wrong += right ? 0u : 1u;
+                }
+            }
+            wrong += found == 342u ? 0u : 1u;
+            // The elements without an address are null pointers: their bytes are 0 too.
+            for (uint32_t e = 0u; e < 512u && base != UINT32_MAX; e += 1u)
+            {
+                uint64_t bytes = 0u;
+                memcpy(&bytes, (tls ? eng.tdata : eng.data_sec) + base + 8u * e, sizeof(bytes));
+                wrong += seen[e] != 0u || bytes == 0u ? 0u : 1u;
+            }
+        }
+        ok = ok && wrong == 0u;
+        if (!ok)
+        {
+            fprintf(stderr, "FAIL: reloc index, unit %u: %u wrong, %llu searches by the index (%s)\n", u, wrong,
+                    (unsigned long long)census.data_reloc_indexed, eng.fail_reason != NULL ? eng.fail_reason : "compiled");
+        }
+        eng.census = NULL;
+    }
+    if (made)
+    {
+        wf_engine_destroy(&eng);
+    }
+    if (ok)
+    {
+        printf("wf_test_reloc_index: PASS (10 units, 6 of them by the index)\n");
     }
     return ok;
 }
@@ -2042,7 +2189,7 @@ static int wf_run_oracle_test(void)
 #if BUSTER_WF_ENABLE_TRACE
                                         if (!done)
                                         {
-                                            if (!wf_test_literal_relocs() || !wf_test_replaced_values())
+                                            if (!wf_test_literal_relocs() || !wf_test_replaced_values() || !wf_test_reloc_index())
                                             {
                                                 result = 1;
                                                 done = true;
@@ -5255,8 +5402,8 @@ int main(int argc, char** argv)
                                                                 }
                                                                 if (!wf_compile_unit_pooled(&eng, in_files[fi], false) ||
                                                                     (dump_mops_path != NULL && !wf_mop_rec_write(dump_mops_path, &eng)) ||
-                                                                    (!no_write && !wf_write_elf_file(&eng, dst_o)) ||
-                                                                    (!no_write && cli->dep_write && !wf_cli_write_depfile(cli, &eng, in_files[fi], dst_o)))
+                                                                    (!no_write && cli->dep_write && !wf_cli_write_depfile(cli, &eng, in_files[fi], dst_o)) ||
+                                                                    (!no_write && !wf_write_elf_file(&eng, dst_o)))
                                                                 {
                                                                     if (eng.elf_map != NULL)
                                                                     {

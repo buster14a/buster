@@ -300,6 +300,7 @@ static void b2x_twin_put(B2xGen* g, const WfOptModule* mod, uint32_t fi, uint32_
         g->count += 1u;
         const int named = snprintf(twin->name, sizeof(twin->name), "%s%s", g->cases[c].name, suffix);
         twin->inputs = g->cases[c].inputs;
+        twin->most = g->cases[c].most;
         twin->of = c + 1u;
         g->failed = g->failed || named < 0 || (size_t)named >= sizeof(twin->name);
         b2x_put(g, "fn @%s(", twin->name);

@@ -23,7 +23,8 @@
 // chose (b2n_swap_banks): K-Emit then has to move parameters and arguments that otherwise stay where they are.
 //
 // The vector registers are filled whole before a run. At each call to a way out and at the return, xmm0 to xmm15 must have their
-// upper halves clear if the function writes to one of them (b2n_dirties), and otherwise as they were (b2n_judge_uppers).
+// upper halves clear if the function writes to one of them (b2n_dirties), and otherwise as they were (b2n_judge_uppers). One whose
+// lower half an AVX instruction has written may be clear there too: it clears the rest of its result's register.
 //
 // Two of the globals are thread-local, and one of these is from outside (b2n_thread). The functions named clang_... are IR for the
 // interpreters and compiled by clang here, so that arguments and results of 32 and 64 bytes meet another compiler's.
@@ -101,7 +102,7 @@ __attribute__((used)) static B2nCall* b2n_current; // the call that b2n_enter is
 __attribute__((used)) static uint64_t b2n_back;    // where b2n_outside goes back to
 __attribute__((used)) static uint64_t b2n_back_wide; // and b2n_outside_wide
 __attribute__((used)) static const uint8_t b2n_upper = BUSTER_B2N_UPPER;
-__attribute__((used)) static uint8_t b2n_upper_masks[2]; // at a way out: the quarters of every one of xmm0 to xmm15 that are as they were, and clear
+__attribute__((used)) static uint8_t b2n_upper_masks[3]; // at a way out: the quarters of every one of xmm0 to xmm15 that are as they were, clear, and either
 
 // Calls TARGET on the stack RSP with the registers in CALL, and leaves there what it finds after.
 __attribute__((naked, noinline, used)) static void b2n_enter(B2nCall* call)
@@ -116,6 +117,10 @@ __attribute__((naked, noinline, used)) static void b2n_enter(B2nCall* call)
             "movq %rsp, 216(%rdi)\n"
             ".irp k,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31\n"
             "vmovdqu64 256+64*\\k(%rdi), %zmm\\k\n"
+            ".endr\n"
+            "movabsq $0xA5A5A5A5A5A5A5A5, %rcx\n" // no mask is an argument
+            ".irp k,0,1,2,3,4,5,6,7\n"
+            "kmovq %rcx, %k\\k\n"
             ".endr\n"
             "ldmxcsr 200(%rdi)\n"
             "movq 136(%rdi), %rsp\n"
@@ -175,12 +180,18 @@ __attribute__((naked, noinline, used)) static void b2n_outside(void)
             "vpbroadcastb b2n_upper(%rip), %zmm16\n"
             "kxnorw %k2, %k2, %k2\n"
             "kxnorw %k3, %k3, %k3\n"
+            "kxnorw %k6, %k6, %k6\n"
             ".irp k,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15\n"
-            "vpcmpeqq %zmm16, %zmm\\k, %k2{%k2}\n"
-            "vptestnmq %zmm\\k, %zmm\\k, %k3{%k3}\n"
+            "vpcmpeqq %zmm16, %zmm\\k, %k4\n"
+            "vptestnmq %zmm\\k, %zmm\\k, %k5\n"
+            "kandw %k4, %k2, %k2\n"
+            "kandw %k5, %k3, %k3\n"
+            "korw %k4, %k5, %k5\n"
+            "kandw %k5, %k6, %k6\n"
             ".endr\n"
             "kmovb %k2, b2n_upper_masks(%rip)\n"
             "kmovb %k3, 1+b2n_upper_masks(%rip)\n"
+            "kmovb %k6, 2+b2n_upper_masks(%rip)\n"
             "callq *%r11\n"
             "subq $64, %rsp\n"
             "movq %rax, (%rsp)\n"
@@ -437,6 +448,8 @@ struct B2nFunc
     bool is_signed;      // a result narrower than 32 bits is extended with its sign
     bool dirties;        // it writes to an upper half of xmm0 to xmm15 (b2n_dirties)
     bool may_clear;      // or something it may call does
+    bool narrows;        // it, or something it may call, has an AVX instruction that writes less, which clears the upper half
+    bool zeroes;         // it has a vzeroupper
     uint32_t wide_slots; // how many spill slots of more than 16 bytes lie at rsp, or 0 if anything else may
 };
 
@@ -482,6 +495,14 @@ enum B2nPlant
     B2N_PLANT_CLEARED,   // one before each return of a function that needs none
     B2N_PLANT_SLOT,      // a wide spill slot that is another one
     B2N_PLANT_HALF,      // 16 bytes stored to one
+    B2N_PLANT_VECTOR,    // a SUB for an ADD of vectors
+    B2N_PLANT_LOWER,     // the lower half of a vector for the upper one
+    B2N_PLANT_THIRD,     // a vector operation's result in its first operand's register
+    B2N_PLANT_CONSTANT,  // half of a wide constant
+    B2N_PLANT_MASK,      // a comparison or a blend by another mask register
+    B2N_PLANT_UNMASKED,  // or by none
+    B2N_PLANT_TEST,      // whether every set lane is active instead of every active one set
+    B2N_PLANT_ORDER,     // another order of a comparison
     B2N_PLANTS,
 };
 
@@ -555,6 +576,17 @@ static bool b2n_is_vector(const WfOptPhysMop* m, uint32_t vi)
     return m->op == wf_vi_op(vi) && (m->cc_scale & BUSTER_WF_VI_CS_LIST) == wf_vi_cs(vi);
 }
 
+// Which of vec.un's and vec.bin's operations from FIRST to LAST the encoder's instruction M is, or WF_VEC_COUNT for none.
+static uint32_t b2n_vec_of(const WfOptPhysMop* m, uint32_t first, uint32_t last)
+{
+    uint32_t what = WF_VEC_COUNT;
+    for (uint32_t k = first; k <= last; k += 1u)
+    {
+        what = wf_vi_of_vec[k] != WF_VI_NONE && b2n_is_vector(m, wf_vi_of_vec[k]) ? k : what;
+    }
+    return what;
+}
+
 // Whether only registers are put back between op AT and the function's return.
 static bool b2n_returns_soon(const WfOptEmitOut* emit, uint32_t at)
 {
@@ -607,6 +639,47 @@ static bool b2n_plant(const B2nNative* n, const WfOptB2FuncOut* b2, WfOptEmitOut
             m->width = plant == B2N_PLANT_HALF ? 16u : m->width;
             planted = m->disp < (int32_t)((uint32_t)b2->wide_slot_count * b2->wide_bytes);
         }
+        else if (plant == B2N_PLANT_VECTOR && b2n_vec_of(m, WF_VEC_PADDB, WF_VEC_PADDQ) != WF_VEC_COUNT)
+        {
+            const uint32_t vi = wf_vi_of_vec[b2n_vec_of(m, WF_VEC_PADDB, WF_VEC_PADDQ) - WF_VEC_PADDB + WF_VEC_PSUBB];
+            m->op = wf_vi_op(vi);
+            m->cc_scale = wf_vi_cs(vi);
+            planted = true;
+        }
+        else if (plant == B2N_PLANT_LOWER && (b2n_is_vector(m, WF_VI_GET_16) || b2n_is_vector(m, WF_VI_GET_32)) && m->disp == 1)
+        {
+            m->disp = 0;
+            planted = true;
+        }
+        else if (plant == B2N_PLANT_THIRD && b2n_vec_of(m, WF_VEC_PAND, WF_VEC_PSRAQI) != WF_VEC_COUNT && m->dst_reg != m->src0_reg)
+        {
+            m->dst_reg = m->src0_reg;
+            planted = true;
+        }
+        else if (plant == B2N_PLANT_CONSTANT && b2n_is_vector(m, WF_VI_LOAD_Q) && m->width > 16u && (uint32_t)m->imm32 == BUSTER_WF_EMIT_SYM_CONSTS)
+        {
+            m->width /= 2u;
+            planted = true;
+        }
+        else if ((plant == B2N_PLANT_MASK || plant == B2N_PLANT_UNMASKED) && m->op >= BUSTER_WF_VI_OP && (m->cc_scale & BUSTER_WF_VI_CS_MASK) != 0u)
+        {
+            const uint8_t mask = m->cc_scale & BUSTER_WF_VI_CS_MASK;
+            m->cc_scale = (uint8_t)((m->cc_scale & ~BUSTER_WF_VI_CS_MASK) | (plant == B2N_PLANT_MASK ? mask % 6u + 1u : 0u));
+            planted = true;
+        }
+        else if (plant == B2N_PLANT_TEST && b2n_is_vector(m, WF_VI_K_TEST) && m->src0_reg != m->src1_reg && (m[1].op == WF_MOP2_JCC || m[1].op == WF_MOP2_SETCC) &&
+                 (m[1].cc_scale & 15u) == wf_b2_mask_cc(WF_VEC_KALL))
+        {
+            const uint8_t first = m->src0_reg;
+            m->src0_reg = m->src1_reg;
+            m->src1_reg = first;
+            planted = true;
+        }
+        else if (plant == B2N_PLANT_ORDER && b2n_vec_of(m, WF_VEC_CMPI8, WF_VEC_CMPF64) != WF_VEC_COUNT)
+        {
+            m->disp ^= 1;
+            planted = true;
+        }
         else if ((plant == B2N_PLANT_BESIDE || plant == B2N_PLANT_PAGE) && b2n_store_to_global(m))
         {
             const uint64_t from = n->suite.fresh.sym_addr[m->imm32];
@@ -654,7 +727,7 @@ static bool b2n_dirties(const B2nNative* n, uint32_t fi, const WfOptB2FuncOut* b
     for (uint32_t k = 0u; k < fn->param_count; k += 1u)
     {
         const WfB2iSpot* const s = &n->suite.pair.machine.spots[fn->param_off + k];
-        dirties = dirties || (s->in_regs && (s->cls == WF_IR_ABI_VEC32 || s->cls == WF_IR_ABI_VEC64));
+        dirties = dirties || (s->in_regs && wf_ir_abi_part_bytes(s->cls) > 16u);
     }
     return dirties;
 }
@@ -684,15 +757,15 @@ static bool b2n_fills_upper_first(const B2nNative* n, uint32_t fi, const WfOptB2
     return passes || ((holds >> BUSTER_WF_B2_XMM_BASE) & 0xFFFFu) == 0u || (used >> BUSTER_WF_B2_XMM_HIGH_BASE) == 0xFFFFu;
 }
 
-// What is wrong with the upper halves of xmm0 to xmm15 at a call or a return of function F that has nothing there itself: KEPT, they
-// are as they were before the run, or CLEAR. NULL if nothing is.
-static const char* b2n_judge_uppers(const B2nFunc* f, bool may_clear, bool kept, bool clear)
+// What is wrong with the upper halves of xmm0 to xmm15 at a call or a return of function F that has nothing there itself, in a run of
+// function RUNNING: KEPT, all are as they were before the run, or CLEAR, or each is one of the two, EITHER. NULL if nothing is.
+static const char* b2n_judge_uppers(const B2nFunc* f, const B2nFunc* running, bool kept, bool clear, bool either)
 {
-    return f->dirties             ? (clear ? NULL : "without a vzeroupper in a function that writes to an upper half")
-           : kept                 ? NULL
-           : clear && !may_clear ? "with a vzeroupper that nothing needs"
-           : clear                ? NULL
-                                  : "with something in an upper half that no vzeroupper follows";
+    const bool may_clear = running->may_clear || running->narrows;
+    return f->dirties                                      ? (clear ? NULL : "without a vzeroupper in a function that writes to an upper half")
+           : f->zeroes || (clear && !may_clear)            ? "with a vzeroupper that nothing needs"
+           : kept || clear || (either && running->narrows) ? NULL
+                                                           : "with something in an upper half that no vzeroupper follows";
 }
 
 // The function whose code for TARGET has offset AT of the block.
@@ -719,7 +792,7 @@ static void b2n_note_call(void)
     B2nNative* const n = b2n_running;
     const uint32_t target = n->shared->target;
     const B2nFunc* const f = b2n_func_at(n, target, (uint32_t)(b2n_back - (uint64_t)(uintptr_t)n->block) - 1u); // in the call, which may be the last
-    const char* const wrong = b2n_judge_uppers(f, n->funcs[target][n->running].may_clear, (b2n_upper_masks[0] | 3u) == 0xFFu, (b2n_upper_masks[1] | 3u) == 0xFFu);
+    const char* const wrong = b2n_judge_uppers(f, &n->funcs[target][n->running], (b2n_upper_masks[0] | 3u) == 0xFFu, (b2n_upper_masks[1] | 3u) == 0xFFu, (b2n_upper_masks[2] | 3u) == 0xFFu);
     n->uppers_wrong = n->uppers_wrong == NULL ? wrong : n->uppers_wrong;
 }
 
@@ -830,6 +903,12 @@ static const char* b2n_compile(B2nNative* n, uint32_t target, uint32_t fi, enum 
             f->consts_at = BUSTER_B2N_CONSTS_AT + n->consts_used;
             f->is_signed = b2n_returns_signed(&s->mod.funcs[fi]);
             f->dirties = b2n_dirties(n, fi, &b2);
+            for (uint32_t k = 0u; k < emit.op_count; k += 1u)
+            {
+                const WfOptPhysMop* const m = &emit.ops[k];
+                f->zeroes = f->zeroes || b2n_is_vector(m, WF_VI_ZEROUPPER);
+                f->narrows = f->narrows || (m->op >= BUSTER_WF_VI_OP && m->dst_reg >= BUSTER_WF_B2_XMM_BASE && m->dst_reg < BUSTER_WF_B2_KMASK_BASE);
+            }
             f->wide_slots = b2.wide_slot_count;
             for (uint32_t k = 0u; k < b2.pmop_count; k += 1u)
             {
@@ -1068,6 +1147,7 @@ static bool b2n_open(B2nNative* n, const B2xSuite* made)
             for (uint32_t i = 0u; i < fn->inst_count; i += 1u)
             {
                 f->may_clear = f->may_clear || fn->insts[i].op == WF_IR_OP_CALL_IND;
+                f->narrows = f->narrows || fn->insts[i].op == WF_IR_OP_CALL_IND;
             }
         }
         for (bool changed = true; changed;)
@@ -1077,11 +1157,10 @@ static bool b2n_open(B2nNative* n, const B2xSuite* made)
             {
                 const uint32_t callee = b2n_callee(n, &n->relocs[k]);
                 B2nFunc* const f = &n->funcs[n->relocs[k].target][n->relocs[k].func];
-                if (callee != UINT32_MAX && b2n_code(n, n->relocs[k].target, callee)->may_clear && !f->may_clear)
-                {
-                    f->may_clear = true;
-                    changed = true;
-                }
+                const B2nFunc* const called = callee != UINT32_MAX ? b2n_code(n, n->relocs[k].target, callee) : f;
+                changed = changed || (called->may_clear && !f->may_clear) || (called->narrows && !f->narrows);
+                f->may_clear = f->may_clear || called->may_clear;
+                f->narrows = f->narrows || called->narrows;
             }
         }
         ok = b2n_link(n, 0u) && b2n_protect(n, false);
@@ -1232,13 +1311,17 @@ static bool b2n_right_uppers(B2nNative* n, uint32_t target, uint32_t fi, const B
         const __m512i v_old = _mm512_set1_epi8(BUSTER_B2N_UPPER);
         uint32_t kept = 0xFFu;
         uint32_t clear = 0xFFu;
+        uint32_t either = 0xFFu;
         for (uint32_t r = 0u; r < 16u; r += 1u)
         {
             const __m512i v = _mm512_loadu_si512((const void*)after->zmm[r]);
-            kept &= _mm512_cmpeq_epi64_mask(v, v_old) | 3u;
-            clear &= _mm512_testn_epi64_mask(v, v) | 3u;
+            const uint32_t same = _mm512_cmpeq_epi64_mask(v, v_old) | 3u;
+            const uint32_t zero = _mm512_testn_epi64_mask(v, v) | 3u;
+            kept &= same;
+            clear &= zero;
+            either &= same | zero;
         }
-        wrong = b2n_judge_uppers(f, f->may_clear, kept == 0xFFu, clear == 0xFFu);
+        wrong = b2n_judge_uppers(f, f, kept == 0xFFu, clear == 0xFFu, either == 0xFFu);
     }
     if (wrong != NULL)
     {
@@ -1560,6 +1643,12 @@ static bool b2n_shows(const B2nNative* n, const B2xCase* c, uint32_t fi, uint32_
         // A scalar's register is saved whole as well, and may lose what is above it.
         shows = shows && f->wide_slots > 1u && b2n_only_wide(fn);
     }
+    else if (plant >= B2N_PLANT_VECTOR)
+    {
+        // As for wf_opt_b2_exec.c's faults: elsewhere a later row can hide what a vector operation gives, or the few inputs of a twin beside
+        // wide values do.
+        shows = shows && c->inputs != B2X_RANDOM && c->inputs != B2X_LOOP && c->beside == 0u;
+    }
     return shows;
 }
 
@@ -1576,6 +1665,14 @@ static bool b2n_faults(B2nNative* n, uint32_t inputs)
         [B2N_PLANT_CLEARED] = "a needless vzeroupper",
         [B2N_PLANT_SLOT] = "a store to the next wide slot",
         [B2N_PLANT_HALF] = "16 bytes of a wide value stored",
+        [B2N_PLANT_VECTOR] = "SUB for ADD of vectors",
+        [B2N_PLANT_LOWER] = "the other half of a vector",
+        [B2N_PLANT_THIRD] = "a result over its operand",
+        [B2N_PLANT_CONSTANT] = "half of a wide constant",
+        [B2N_PLANT_MASK] = "another mask",
+        [B2N_PLANT_UNMASKED] = "no mask",
+        [B2N_PLANT_TEST] = "masks tested the wrong way round",
+        [B2N_PLANT_ORDER] = "another order of a comparison",
     };
     static const enum B2nVerdict wanted[B2N_PLANTS] = {
         [B2N_PLANT_OPERATION] = B2N_DIFFERS,
@@ -1586,6 +1683,14 @@ static bool b2n_faults(B2nNative* n, uint32_t inputs)
         [B2N_PLANT_CLEARED] = B2N_REGISTERS,
         [B2N_PLANT_SLOT] = B2N_DIFFERS,
         [B2N_PLANT_HALF] = B2N_DIFFERS,
+        [B2N_PLANT_VECTOR] = B2N_DIFFERS,
+        [B2N_PLANT_LOWER] = B2N_DIFFERS,
+        [B2N_PLANT_THIRD] = B2N_DIFFERS,
+        [B2N_PLANT_CONSTANT] = B2N_DIFFERS,
+        [B2N_PLANT_MASK] = B2N_DIFFERS,
+        [B2N_PLANT_UNMASKED] = B2N_DIFFERS,
+        [B2N_PLANT_TEST] = B2N_DIFFERS,
+        [B2N_PLANT_ORDER] = B2N_DIFFERS,
     };
     bool ok = true;
     for (uint32_t plant = B2N_PLANT_NONE + 1u; plant < B2N_PLANTS; plant += 1u)
@@ -1605,6 +1710,9 @@ static bool b2n_faults(B2nNative* n, uint32_t inputs)
             {
                 if (b2n_compile(n, 0u, fi, (enum B2nPlant)plant) == NULL && b2n_link(n, reloc_count) && b2n_protect(n, false))
                 {
+                    // What its callees do to upper halves was found with the whole module.
+                    n->funcs[0][fi].may_clear = was.may_clear;
+                    n->funcs[0][fi].narrows = was.narrows;
                     planted += 1u;
                     b2n_run(n, i, i + 1u, inputs, true);
                     if (n->shared->counts[wanted[plant]] == 1u)

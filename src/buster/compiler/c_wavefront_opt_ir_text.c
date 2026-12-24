@@ -306,12 +306,17 @@ static void wf_ir_print_inst(WfIrOutBuf* ob, const WfOptModule* mod, const WfOpt
                 wf_ir_out_str(ob, " ", 1u);
                 if (wf_ir_fconst_is_pooled(inst->ty))
                 {
-                    const uint32_t cidx = wf_ir_aux_lo(aux->imm_u64);
-                    const uint64_t lo = cidx < fn->const_pool_count ? fn->const_pool[cidx].lo : 0u;
-                    const uint64_t hi = cidx < fn->const_pool_count ? fn->const_pool[cidx].hi : 0u;
-                    wf_ir_out_hex64(ob, lo);
-                    wf_ir_out_str(ob, " ", 1u);
-                    wf_ir_out_hex64(ob, hi);
+                    const uint32_t pieces = wf_ir_fconst_pieces(inst->ty, aux->imm_u64);
+                    for (uint32_t k = 0u; k < pieces && k < 4u; k += 1u)
+                    {
+                        const uint32_t cidx = wf_ir_aux_lo(aux->imm_u64) + k;
+                        const uint64_t lo = cidx < fn->const_pool_count ? fn->const_pool[cidx].lo : 0u;
+                        const uint64_t hi = cidx < fn->const_pool_count ? fn->const_pool[cidx].hi : 0u;
+                        wf_ir_out_str(ob, " ", k != 0u ? 1u : 0u);
+                        wf_ir_out_hex64(ob, lo);
+                        wf_ir_out_str(ob, " ", 1u);
+                        wf_ir_out_hex64(ob, hi);
+                    }
                 }
                 else
                 {
@@ -499,16 +504,17 @@ static void wf_ir_print_inst(WfIrOutBuf* ob, const WfOptModule* mod, const WfOpt
                 break;
             case WF_IR_OP_VEC_UN:
             case WF_IR_OP_VEC_BIN:
+            case WF_IR_OP_VEC_CMP:
+            case WF_IR_OP_VEC_TER:
             {
                 const uint32_t what = wf_ir_vec_what(wf_ir_aux_lo(aux->imm_u64));
+                const uint32_t operands[3] = { inst->op0, inst->op1, inst->op2 };
                 wf_ir_out_str(ob, " ", 1u);
                 wf_ir_out_cstr(ob, what < WF_VEC_COUNT ? wf_ir_vec_names[what] : "badinsn");
-                wf_ir_out_str(ob, " ", 1u);
-                wf_ir_out_val(ob, inst->op0);
-                if (inst->op == WF_IR_OP_VEC_BIN)
+                for (uint32_t k = 0u; k < wf_ir_op_operand_count_tbl[inst->op]; k += 1u)
                 {
-                    wf_ir_out_cstr(ob, ", ");
-                    wf_ir_out_val(ob, inst->op1);
+                    wf_ir_out_cstr(ob, k == 0u ? " " : ", ");
+                    wf_ir_out_val(ob, operands[k]);
                 }
                 wf_ir_out_cstr(ob, " imm ");
                 wf_ir_out_u64(ob, (uint64_t)wf_ir_vec_imm(wf_ir_aux_lo(aux->imm_u64)));
@@ -1957,18 +1963,30 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                     }
                     if (wf_ir_fconst_is_pooled(inst->ty))
                     {
-                        uint64_t hi = 0u;
-                        if (!wf_ir_read_u64(lx, &hi) || tmp.const_pool_count >= tmp.const_pool_cap)
-                        {
-                            wf_ir_lex_err(lx, "expected second hex word for a constant of 16 bytes");
-                            body_ok = false;
-                            break;
-                        }
+                        // Two words, or for a vector of more than 16 bytes as many pairs as follow.
+                        const bool wide = wf_ir_type_is_wide_vec(inst->ty);
                         const uint32_t cidx = tmp.const_pool_count;
-                        tmp.const_pool_count += 1u;
-                        tmp.const_pool[cidx].lo = lo;
-                        tmp.const_pool[cidx].hi = hi;
-                        aux->imm_u64 = wf_ir_aux_pack(cidx, 0u);
+                        uint32_t pieces = 0u;
+                        bool more = true;
+                        while (more)
+                        {
+                            uint64_t hi = 0u;
+                            more = (pieces == 0u || wf_ir_read_u64(lx, &lo)) && wf_ir_read_u64(lx, &hi) && tmp.const_pool_count < tmp.const_pool_cap;
+                            if (!more)
+                            {
+                                wf_ir_lex_err(lx, "expected second hex word for a constant of 16 bytes");
+                                body_ok = false;
+                            }
+                            else
+                            {
+                                tmp.const_pool[tmp.const_pool_count] = (WfOptConst128){ .lo = lo, .hi = hi };
+                                tmp.const_pool_count += 1u;
+                                pieces += 1u;
+                                wf_ir_skip_ws(lx);
+                                more = wide && lx->pos < lx->len && lx->s[lx->pos] >= '0' && lx->s[lx->pos] <= '9';
+                            }
+                        }
+                        aux->imm_u64 = wf_ir_aux_pack(cidx, wide ? pieces : 0u);
                     }
                     else
                     {
@@ -2389,6 +2407,8 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                 }
                 case WF_IR_OP_VEC_UN:
                 case WF_IR_OP_VEC_BIN:
+                case WF_IR_OP_VEC_CMP:
+                case WF_IR_OP_VEC_TER:
                 {
                     const char* name = NULL;
                     uint32_t name_len = 0u;
@@ -2400,15 +2420,22 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                     {
                         what += 1u;
                     }
-                    inst->op0 = named ? wf_ir_parse_val_id(lx) : BUSTER_WF_IR_VAL_NONE;
-                    const bool two = inst->op == WF_IR_OP_VEC_BIN;
-                    if (!named || what == WF_VEC_COUNT || (two && !wf_ir_consume_ch(lx, ',')))
+                    uint32_t operands[3] = { BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE };
+                    bool listed = named && what < WF_VEC_COUNT;
+                    for (uint32_t k = 0u; k < wf_ir_op_operand_count_tbl[inst->op] && listed; k += 1u)
+                    {
+                        listed = k == 0u || wf_ir_consume_ch(lx, ',');
+                        operands[k] = listed ? wf_ir_parse_val_id(lx) : BUSTER_WF_IR_VAL_NONE;
+                    }
+                    if (!listed)
                     {
                         wf_ir_lex_err(lx, "expected a vector operation and its operands");
                         body_ok = false;
                         break;
                     }
-                    inst->op1 = two ? wf_ir_parse_val_id(lx) : BUSTER_WF_IR_VAL_NONE;
+                    inst->op0 = operands[0];
+                    inst->op1 = operands[1];
+                    inst->op2 = operands[2];
                     if (!wf_ir_consume_kw(lx, "imm") || !wf_ir_read_u64(lx, &imm) || imm > UINT8_MAX)
                     {
                         wf_ir_lex_err(lx, "expected a vector operation's immediate");

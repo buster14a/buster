@@ -1,0 +1,571 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// The walk over a function's body, one text for both emitters (#6089). c_wavefront_lower.c includes this file twice: with
+// BUSTER_WF_WALK_IR 0 for -O0's micro-ops (wf_lower_function_body_impl), and in the optimizing driver with 1 for its IR
+// (wf_sink_walk_body). What stands outside `#if BUSTER_WF_WALK_IR` is the same for both: which statement starts where, where it has to
+// end, and what a block's end closes.
+
+// An expression statement: the expression and its `;`.
+#if BUSTER_WF_WALK_IR
+static inline __attribute__((always_inline)) uint32_t wf_sink_stmt_expr(WfEngine* eng, WfB1SinkCtx* sink, const uint8_t* restrict kinds, uint32_t p)
+#else
+static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine* eng, const uint8_t* restrict kinds, uint32_t p)
+#endif
+{
+    uint32_t result;
+    const uint32_t before = p;
+#if BUSTER_WF_WALK_IR
+    const WfB1Val ev = wf_sink_walk_expr(eng, p, 0x40u);
+    if (BUSTER_UNLIKELY(sink->stmt_depth != 0u))
+    {
+        sink->stmt_last_val = ev;
+    }
+    result = sink->expr_next_p;
+#else
+    result = wf_eval_expr(eng, p, BUSTER_WF_EXPR_UNUSED).next_p;
+#endif
+    if (BUSTER_LIKELY(kinds[result] == WF_TOK_SEMI))
+    {
+        result += 1u;
+    }
+    else
+    {
+#if BUSTER_WF_ENABLE_TRACE
+        if (result == before)
+        {
+            wf_census_skip(eng, WF_CSKIP_STMT_EXPR_STALL, 1u);
+        }
+#endif
+        wf_fail_expected_semi_cold(eng);
+        result += result == before ? 1u : 0u;
+    }
+    return result;
+}
+
+#if BUSTER_WF_WALK_IR
+#define BUSTER_WF_WALK_STMT_EXPR() wf_sink_stmt_expr(eng, sink, kinds, p)
+// A statement that can be reached gets a block where the one before it ended in a jump.
+#define BUSTER_WF_WALK_OPEN()               \
+    do                                      \
+    {                                       \
+        if (BUSTER_UNLIKELY(*cur_term_ptr)) \
+        {                                   \
+            wf_sink_ensure_open_bb(sink);   \
+        }                                   \
+    } while (0)
+#define BUSTER_WF_WALK_FULL() wf_sink_refuse_cap(sink, "control stack capacity exceeded")
+#else
+#define BUSTER_WF_WALK_STMT_EXPR() wf_stmt_expr_warm(eng, kinds, p)
+#define BUSTER_WF_WALK_OPEN()
+#define BUSTER_WF_WALK_FULL() wf_fail_cold(eng, "control stack capacity exceeded")
+#endif
+
+#if BUSTER_WF_WALK_IR
+__attribute__((noinline, section(".text.wf_opt_b1")))
+static void wf_sink_walk_body(WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end)
+#else
+// Op-cache-locked (<= 4.2 KB) zero-canary, zero-&p-escape single-pass statement loop (#5098).
+static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+    WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end, bool check_flush, bool trace_on)
+#endif
+{
+    const uint8_t* const restrict kinds = tile->kind;
+    const uint8_t* const restrict bdepths = tile->brace_depth;
+    const uint32_t* const restrict datas = tile->data;
+#if BUSTER_WF_WALK_IR
+    WfB1SinkCtx* const sink = (WfB1SinkCtx*)eng->opt->b1_sink;
+    const uint8_t* const refused_ptr = sink->refused_ptr;
+    const bool* const cur_term_ptr = sink->cur_term_ptr;
+    const uint32_t cbase = sink->stmt_ctrl_base != 0u ? sink->stmt_ctrl_base : 1u;
+    eng->ctrl[cbase - 1u].target_bdepth = 0u;
+    eng->ctrl[cbase - 1u].kind = 0u;
+    uint32_t ctrl_st = cbase << 8;
+
+    while (p < body_end && BUSTER_LIKELY(*refused_ptr == 0u))
+#else
+    eng->ctrl[0].target_bdepth = 0u;
+    eng->ctrl[0].kind = 0u;
+    uint32_t ctrl_st = UINT32_C(1) << 8; // (ctrl_sp << 8) | top_ctrl_bd; sentinel ctrl[0] eliminates csp>0 branches!
+
+    while (p < body_end)
+#endif
+    {
+#if !BUSTER_WF_WALK_IR
+        if (check_flush && BUSTER_UNLIKELY(eng->mop_count >= (BUSTER_WF_MOP_RING_CAP - 256u)))
+        {
+            wf_flush_mops_cold(eng);
+        }
+
+#if BUSTER_WF_ENABLE_TRACE
+        // The fault that wf_test_seed_skip plants: a reader that silently stepped over one token (#5836).
+        if (trace_on && eng->census != NULL && eng->census->seed_skip != 0u)
+        {
+            eng->census->seed_skip -= 1u;
+            if (eng->census->seed_skip == 0u)
+            {
+                eng->census->seeded_kind = kinds[p];
+                p += 1u;
+            }
+        }
+        // Every statement and every `}` starts where the one before it ended. A reader that stopped short of its
+        // statement's end, or stepped past it, is refused here, whichever it was (#5836). The production build asks this
+        // only after the readers out of this loop: those in it end at a `;` that they have seen.
+        if (trace_on)
+        {
+            wf_expect(eng, wf_stmt_can_start(kinds, p), p);
+        }
+#else
+        BUSTER_UNUSED(trace_on);
+#endif
+#endif
+        const uint8_t k = kinds[p];
+
+        // #1 hottest: IDENT (label, local declaration through a typedef's name, or an expression statement)
+        if (BUSTER_LIKELY(k == WF_TOK_IDENT))
+        {
+            const uint8_t k1 = kinds[p + 1u];
+            if (BUSTER_UNLIKELY(k1 == WF_TOK_COLON))
+            {
+#if BUSTER_WF_WALK_IR
+                wf_sink_handle_label(sink, datas[p], ctrl_st);
+#else
+                const uint32_t glbl = wf_place_goto_label_cold(eng, datas[p]);
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)glbl));
+#endif
+                p += 2u;
+                continue;
+            }
+#if BUSTER_WF_WALK_IR
+            BUSTER_WF_WALK_OPEN();
+            const uint32_t id = datas[p];
+            const uint32_t local = sink->loc_fast[id].aux;
+            if (k1 == WF_TOK_ASSIGN ||
+                (k1 == WF_TOK_ARROW && kinds[p + 2u] == WF_TOK_IDENT && kinds[p + 3u] == WF_TOK_ASSIGN) ||
+                ((k1 == WF_TOK_INC || k1 == WF_TOK_DEC) && kinds[p + 2u] == WF_TOK_SEMI))
+            {
+                const uint32_t next_p = wf_sink_try_fast_assign(sink, p, body_end);
+                p = BUSTER_LIKELY(next_p != 0u) ? next_p : BUSTER_WF_WALK_STMT_EXPR();
+            }
+            else if (k1 == WF_TOK_LPAREN && (local & BUSTER_WF_B1_LOC_ANY_MASK) == 0u &&
+                     wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC)
+            {
+                const WfB1Val ev = wf_sink_eval_direct_call(sink, id, &p);
+                if (BUSTER_LIKELY(kinds[p] == WF_TOK_SEMI))
+                {
+                    if (BUSTER_UNLIKELY(sink->stmt_depth != 0u))
+                    {
+                        sink->stmt_last_val = ev;
+                    }
+                    p += 1u;
+                }
+                else if (BUSTER_LIKELY(*refused_ptr == 0u))
+                {
+                    sink->pre_vtop = ev;
+                    p = BUSTER_WF_WALK_STMT_EXPR();
+                }
+            }
+            else if ((k1 == WF_TOK_IDENT || k1 == WF_TOK_STAR || k1 == WF_TOK_KW_CONST) &&
+                     (local & BUSTER_WF_B1_LOC_ANY_MASK) == BUSTER_WF_B1_LOC_TYPEDEF)
+            {
+                p = wf_sink_local_decl(sink, p, body_end, false);
+            }
+            else
+            {
+                const bool maybe_decl = (k1 == WF_TOK_IDENT || k1 == WF_TOK_STAR ||
+                                         (wf_role_lut[k1] & BUSTER_WF_ROLE_TYPE_START) != 0u ||
+                                         k1 == WF_TOK_LPAREN) &&
+                                        (local & BUSTER_WF_B1_LOC_BIND_MASK) == 0u &&
+                                        (wf_bind_sym_kind(eng->binds[id]) == WF_SYM_TYPEDEF || id == eng->opt->id_atomic);
+                p = BUSTER_UNLIKELY(maybe_decl && wf_sink_is_decl_ident(sink, id)) ? wf_sink_local_decl(sink, p, body_end, false)
+                                                                                   : BUSTER_WF_WALK_STMT_EXPR();
+            }
+#else
+            const WfBind lb = eng->binds[datas[p]];
+            if (BUSTER_UNLIKELY(wf_bind_sym_kind(lb) == WF_SYM_TYPEDEF))
+            {
+                // `F f;` through a function typedef declares a function: the cold path binds it (#5740).
+                p = BUSTER_UNLIKELY(wf_ty_is_fn_type(wf_val_type(lb)) && k1 == WF_TOK_IDENT) ? wf_lower_local_decl_cold(eng, p)
+                                                                                    : wf_stmt_local_decl_warm(eng, p);
+            }
+            else if (k1 == WF_TOK_ASSIGN && kinds[p + 3u] == WF_TOK_SEMI &&
+                     (kinds[p + 2u] == WF_TOK_INT || kinds[p + 2u] == WF_TOK_IDENT))
+            {
+                const uint8_t k2 = kinds[p + 2u];
+                const uint32_t lv_lo = (uint32_t)lb;
+                const uint32_t lty = lv_lo >> 8;
+                const uint32_t lsz = (lty & BUSTER_WF_TY_PTR_MASK) != 0u ? 3u : (lty & 3u);
+                const uint32_t lrm = (lty & BUSTER_WF_TY_PTR_MASK) != 0u ? BUSTER_WF_TY_ARRAY : ~7u;
+                const bool l_is_reg = (lv_lo & BUSTER_WF_VAL_LVAL) == 0u;
+                if (BUSTER_LIKELY(wf_bind_is_fast(lb) && (lty & lrm) == 0u && (!l_is_reg || lsz >= 2u)))
+                {
+                    const WfVal rb = (k2 == WF_TOK_INT) ? wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, (int32_t)datas[p + 2u]) : eng->binds[datas[p + 2u]];
+                    const uint32_t rv_lo = (uint32_t)rb;
+                    const uint32_t rty = rv_lo >> 8;
+                    const uint32_t rsz = (rty & BUSTER_WF_TY_PTR_MASK) != 0u ? 3u : (rty & 3u);
+                    const uint32_t rrm = (rty & BUSTER_WF_TY_PTR_MASK) != 0u ? BUSTER_WF_TY_ARRAY : ~7u;
+                    if (BUSTER_LIKELY((k2 == WF_TOK_INT || wf_bind_is_fast(rb)) && (rty & rrm) == 0u &&
+                                         (lsz < 3u || rsz == 3u || k2 == WF_TOK_INT)))
+                    {
+                        const uint8_t dst_r = l_is_reg ? (uint8_t)(lv_lo & 15u)
+                                                       : ((rv_lo & (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM)) == 0u ? (uint8_t)(rv_lo & 15u) : WF_REG_RAX);
+                        uint32_t mc = eng->mop_count;
+                        if (l_is_reg || (rv_lo & (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM)) != 0u)
+                        {
+                            const uint32_t tcls = (rty & BUSTER_WF_TY_PTR_MASK) != 0u ? 3u : (rty & 7u);
+                            const uint32_t ld_op = (k2 == WF_TOK_INT && lsz == 3u)
+                                                       ? (WF_MOP_MOV_RI32 | (3u << 6))
+                                                       : wf_load_mop_lut[(((rv_lo >> 4) & 3u) << 3) | tcls];
+                            wf_store_mop32(eng, mc, ld_op | ((uint32_t)dst_r << 8) | ((rv_lo & 15u) << 12), (uint32_t)(rb >> 32));
+                            mc += (uint32_t)((rv_lo & 0x3fu) != (uint32_t)dst_r);
+                        }
+                        if (!l_is_reg)
+                        {
+                            const uint32_t st_op_sz = (UINT32_C(0xE4A4A6A5) >> (lsz << 3)) & 0xffu;
+                            wf_store_mop32(eng, mc++, st_op_sz | ((uint32_t)dst_r << 8) | ((lv_lo & 15u) << 12), (uint32_t)(lb >> 32));
+                        }
+                        eng->mop_count = mc;
+                        p += 4u;
+                    }
+                    else
+                    {
+                        p = wf_stmt_expr_warm(eng, kinds, p);
+                    }
+                }
+                else
+                {
+                    p = wf_stmt_expr_warm(eng, kinds, p);
+                }
+            }
+            else
+            {
+                p = wf_stmt_expr_warm(eng, kinds, p);
+            }
+#endif
+        }
+        // #2 hottest: closing brace `}` (if/else/while/{} and `} else`, loops and switch out of line)
+        else if (BUSTER_LIKELY(k == WF_TOK_RBRACE))
+        {
+            const uint8_t closed_d = (uint8_t)(bdepths[p] + 1u);
+            if (BUSTER_UNLIKELY(eng->tag_undo_count != 0u))
+            {
+                wf_tag_pop_to_brace_cold(eng, bdepths[p]);
+            }
+#if !BUSTER_WF_WALK_IR
+            if (BUSTER_UNLIKELY(eng->cleanup_count != 0u))
+            {
+                wf_cleanup_close_cold(eng, closed_d);
+            }
+#endif
+            p += 1u;
+            wf_expect(eng, (uint8_t)ctrl_st >= closed_d, p); // some block is open here
+#if BUSTER_WF_WALK_IR
+            if ((uint8_t)ctrl_st >= closed_d)
+            {
+                const uint64_t cr = wf_sink_close_brace(sink, p, body_end, ctrl_st, closed_d);
+                p = (uint32_t)cr;
+                ctrl_st = (uint32_t)(cr >> 32);
+            }
+#else
+            while ((uint8_t)ctrl_st >= closed_d)
+            {
+                uint32_t csp = ctrl_st >> 8;
+                const WfCtrlFrame* const top = &eng->ctrl[csp - 1u];
+                if (BUSTER_UNLIKELY(top->kind == 4u || top->kind >= 6u))
+                {
+                    const uint64_t cr = wf_close_brace_for_warm(eng, p, body_end, csp, closed_d);
+                    p = (uint32_t)cr;
+                    ctrl_st = (uint32_t)(cr >> 32);
+                    break;
+                }
+                const WfCtrlFrame fr = eng->ctrl[--csp];
+                if (fr.undo_mark < eng->undo_count)
+                {
+                    wf_bind_pop_to(eng, fr.undo_mark);
+                }
+                if (BUSTER_UNLIKELY(((uint32_t)(fr.kind ^ 1u) | (uint32_t)(kinds[p] ^ WF_TOK_KW_ELSE)) == 0u))
+                {
+                    const uint32_t lbl_after = eng->label_count++;
+                    uint32_t smc = eng->mop_count;
+                    wf_mop_put(eng, smc++, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_after));
+                    wf_mop_put(eng, smc++, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)fr.lbl_end));
+                    eng->mop_count = smc;
+                    p += 1u;
+                    const uint32_t is_lb = (uint32_t)(kinds[p] == WF_TOK_LBRACE);
+                    const uint32_t lm = 0u - is_lb;
+                    const uint8_t nbd = (uint8_t)((bdepths[p] & lm) | (255u & ~lm));
+                    p += is_lb;
+                    wf_ctrl_push(&eng->ctrl[csp++], 2u, nbd, 0u, lbl_after, 0u, 0u, eng->undo_count);
+                    ctrl_st = (csp << 8) | (uint32_t)nbd;
+                    break;
+                }
+                const uint32_t nbd = (uint32_t)eng->ctrl[csp - 1u].target_bdepth;
+                wf_expect_block_end(eng, &fr, &eng->ctrl[csp - 1u], closed_d, p);
+                ctrl_st = (csp << 8) | nbd;
+                uint32_t smc = eng->mop_count;
+                if (fr.kind == 3u)
+                {
+                    wf_mop_put(eng, smc++, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)fr.lbl_head));
+                }
+                if (fr.kind != 5u)
+                {
+                    wf_mop_put(eng, smc++, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)fr.lbl_end));
+                }
+                eng->mop_count = smc;
+            }
+#endif
+            continue;
+        }
+        // #3 hottest: `if` / `while` (single merged branch tested before LPAREN/RETURN; avoids 3-cycle imul!)
+        else if (BUSTER_LIKELY(((uint32_t)(k - WF_TOK_KW_IF) & ~UINT32_C(2)) == 0u))
+        {
+            _Static_assert(WF_TOK_KW_WHILE - WF_TOK_KW_IF == 2u, "IF/WHILE bit-hack requires spacing 2");
+            const bool is_while = (k == WF_TOK_KW_WHILE);
+            p += 1u;
+            if (BUSTER_LIKELY(kinds[p] == WF_TOK_LPAREN))
+            {
+                p += 1u;
+#if BUSTER_WF_WALK_IR
+                BUSTER_WF_WALK_OPEN();
+                p = wf_sink_start_if_while(sink, p, body_end, is_while, ctrl_st, &ctrl_st);
+#else
+                const uint32_t w_u = (uint32_t)is_while;
+                const uint32_t lbl0 = eng->label_count;
+                const uint32_t mc0 = eng->mop_count;
+                wf_store_mop32(eng, mc0, WF_MOP_LABEL | (BUSTER_WF_MOP_FLAG_LABEL << 20), lbl0);
+                eng->mop_count = mc0 + w_u;
+                const uint32_t lbl_end = lbl0 + w_u;
+                eng->label_count = lbl_end + 1u;
+                p = wf_emit_cond(eng, p, lbl_end);
+                if (BUSTER_LIKELY(kinds[p] == WF_TOK_RPAREN))
+                {
+                    p += 1u;
+                }
+                else
+                {
+                    wf_expect(eng, false, p);
+                }
+                const uint8_t ckind = (uint8_t)(1u + (w_u << 1));
+                uint32_t csp = ctrl_st >> 8;
+                const uint32_t is_lb = (uint32_t)(kinds[p] == WF_TOK_LBRACE);
+                const uint32_t lm = 0u - is_lb;
+                const uint8_t nbd = (uint8_t)((bdepths[p] & lm) | (255u & ~lm));
+                p += is_lb;
+                if (BUSTER_LIKELY(csp < BUSTER_WF_MAX_CONTROL))
+                {
+                    wf_ctrl_push(&eng->ctrl[csp++], ckind, nbd, lbl0, lbl_end, 0u, 0u, eng->undo_count);
+                    ctrl_st = (csp << 8) | (uint32_t)nbd;
+                }
+                else
+                {
+                    wf_fail_cold(eng, "control stack capacity exceeded");
+                }
+#endif
+            }
+            continue;
+        }
+        // #4 hottest: `(` (`((void)(0));` / `(void)x;` assert skip + parenthesized expr stmt)
+        else if (k == WF_TOK_LPAREN)
+        {
+            uint64_t sig8 = 0u;
+            memcpy(&sig8, kinds + p + 1u, 8u);
+            const uint64_t pat_vv0_9 = (uint64_t)WF_TOK_LPAREN | ((uint64_t)WF_TOK_KW_VOID << 8) |
+                                       ((uint64_t)WF_TOK_RPAREN << 16) | ((uint64_t)WF_TOK_LPAREN << 24) |
+                                       ((uint64_t)WF_TOK_INT << 32) | ((uint64_t)WF_TOK_RPAREN << 40) |
+                                       ((uint64_t)WF_TOK_RPAREN << 48) | ((uint64_t)WF_TOK_SEMI << 56);
+            if (BUSTER_LIKELY(sig8 == pat_vv0_9))
+            {
+#if BUSTER_WF_ENABLE_TRACE
+                wf_census_skip(eng, WF_CSKIP_STMT_ASSERT_VOID0, 9u);
+#endif
+                p += 9u;
+            }
+            else
+            {
+                BUSTER_WF_WALK_OPEN();
+                p = BUSTER_WF_WALK_STMT_EXPR();
+            }
+        }
+        // #5 hottest: `return`
+        else if (k == WF_TOK_KW_RETURN)
+        {
+#if BUSTER_WF_WALK_IR
+            BUSTER_WF_WALK_OPEN();
+            p = wf_sink_handle_return(sink, p, body_end);
+#else
+            p += 1u;
+            if (p < body_end && kinds[p] != WF_TOK_SEMI)
+            {
+                WfVal rv;
+                if ((kinds[p] == WF_TOK_INT || kinds[p] == WF_TOK_CHAR) && kinds[p + 1u] == WF_TOK_SEMI)
+                {
+                    rv = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), (int32_t)datas[p++]);
+                }
+                else if (kinds[p] == WF_TOK_IDENT && kinds[p + 1u] == WF_TOK_SEMI && wf_bind_is_fast(eng->binds[datas[p]]))
+                {
+                    rv = eng->binds[datas[p++]];
+                }
+                else
+                {
+                    const WfExprOut er = wf_eval_expr(eng, p, 0xc0u);
+                    rv = er.v;
+                    p = er.next_p;
+                }
+                const uint32_t fty = eng->fn_ret_type;
+                const uint32_t rty = wf_val_type(rv);
+                if (BUSTER_UNLIKELY((fty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_VOID &&
+                                    (rty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK)) != BUSTER_WF_TY_VOID))
+                {
+                    wf_fail_return_cold(eng, true);
+                }
+                const uint32_t fbad = (fty & BUSTER_WF_TY_PTR_MASK) == 0u &&
+                                      ((fty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PUNSIGNED)) != 0u ||
+                                       (fty & (BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITFIELD)) == BUSTER_WF_TY_I128);
+                const uint32_t rbad = (rty & BUSTER_WF_TY_PTR_MASK) == 0u &&
+                                      ((rty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PUNSIGNED)) != 0u ||
+                                       (rty & (BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITFIELD)) == BUSTER_WF_TY_I128);
+                if (BUSTER_UNLIKELY(fbad != 0u || rbad != 0u))
+                {
+                    wf_emit_return_special_cold(eng, rv, fty);
+                }
+                else
+                {
+                    if (((uint32_t)rv & 63u) != WF_REG_RAX)
+                    {
+                        wf_emit_load_warm(eng, rv, WF_REG_RAX);
+                    }
+                    if (BUSTER_UNLIKELY(wf_ty_size_log2(fty) != wf_ty_size_log2(rty) || wf_ty_size_log2(fty) < 2u))
+                    {
+                        wf_emit_return_convert_cold(eng, fty, rty);
+                    }
+                }
+            }
+            else if (BUSTER_UNLIKELY((eng->fn_ret_type & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK)) != BUSTER_WF_TY_VOID))
+            {
+                wf_fail_return_cold(eng, false);
+            }
+            if (BUSTER_LIKELY(kinds[p] == WF_TOK_SEMI))
+            {
+                p += 1u;
+            }
+            else
+            {
+                wf_fail_expected_semi_cold(eng);
+            }
+            const bool cleanups = eng->cleanup_count != 0u;
+            if (BUSTER_UNLIKELY(cleanups))
+            {
+                wf_cleanup_return_cold(eng);
+            }
+            if (p < body_end || eng->fn_return_jumps || cleanups)
+            {
+                if (BUSTER_UNLIKELY(eng->fn_return_jumps))
+                {
+                    wf_emit_pop_to_cold(eng, 0u);
+                }
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)eng->fn_epilogue_label));
+            }
+#endif
+        }
+        // #6: warm local declaration
+        else if ((wf_role_lut[k] & BUSTER_WF_ROLE_DECL_KW) != 0u)
+        {
+#if BUSTER_WF_WALK_IR
+            BUSTER_WF_WALK_OPEN();
+            p = wf_sink_local_decl(sink, p, body_end, false);
+#else
+            p = wf_stmt_local_decl_warm(eng, p);
+#endif
+        }
+        else if (k == WF_TOK_SEMI)
+        {
+#if BUSTER_WF_ENABLE_TRACE
+            wf_census_skip(eng, WF_CSKIP_STMT_SEMI, 1u);
+#endif
+            p += 1u;
+        }
+        else if (k == WF_TOK_LBRACE)
+        {
+            uint32_t csp = ctrl_st >> 8;
+            if (BUSTER_LIKELY(csp < BUSTER_WF_MAX_CONTROL))
+            {
+                const uint8_t nbd = bdepths[p];
+#if BUSTER_WF_WALK_IR
+                wf_sink_push_block_ctrl(sink, csp, nbd);
+                csp += 1u;
+#else
+                wf_ctrl_push(&eng->ctrl[csp++], 5u, nbd, 0u, 0u, 0u, 0u, eng->undo_count);
+#endif
+                ctrl_st = (csp << 8) | (uint32_t)nbd;
+            }
+            else
+            {
+                BUSTER_WF_WALK_FULL();
+            }
+            p += 1u;
+            continue;
+        }
+        else if ((wf_role_lut[k] & BUSTER_WF_ROLE_UNARY) != 0u)
+        {
+            BUSTER_WF_WALK_OPEN();
+            p = BUSTER_WF_WALK_STMT_EXPR();
+        }
+        else
+        {
+#if BUSTER_WF_WALK_IR
+            const uint64_t cr = wf_sink_stmt_other(sink, p, body_end, ctrl_st);
+#else
+            const uint64_t cr = wf_stmt_ctrl_warm(eng, p, ctrl_st >> 8);
+#endif
+            p = (uint32_t)cr;
+            ctrl_st = (uint32_t)(cr >> 32);
+            wf_expect(eng, wf_stmt_can_start(kinds, p), p);
+            continue;
+        }
+
+#if BUSTER_WF_WALK_IR
+        if (BUSTER_UNLIKELY((uint8_t)ctrl_st == 255u && *refused_ptr == 0u))
+        {
+            const uint64_t cr = wf_sink_close_single(sink, p, body_end, ctrl_st);
+            p = (uint32_t)cr;
+            ctrl_st = (uint32_t)(cr >> 32);
+        }
+#else
+        if (BUSTER_UNLIKELY((uint8_t)ctrl_st == 255u))
+        {
+            uint32_t csp = ctrl_st >> 8;
+            const WfCtrlFrame* const top = &eng->ctrl[csp - 1u];
+            if (BUSTER_LIKELY((top->kind == 1u || top->kind == 2u) &&
+                                 (top->kind == 2u || kinds[p] != WF_TOK_KW_ELSE) &&
+                                 top->undo_mark == eng->undo_count))
+            {
+                const uint32_t le = top->lbl_end;
+                csp -= 1u;
+                const uint32_t nbd = (uint32_t)eng->ctrl[csp - 1u].target_bdepth;
+                ctrl_st = (csp << 8) | nbd;
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)le));
+                if (BUSTER_UNLIKELY(nbd == 255u))
+                {
+                    const uint64_t cr = wf_close_single_stmt_ctrl_cold(eng, p, body_end, csp);
+                    p = (uint32_t)cr;
+                    ctrl_st = (uint32_t)(cr >> 32);
+                }
+            }
+            else
+            {
+                const uint64_t cr = wf_close_single_stmt_ctrl_cold(eng, p, body_end, csp);
+                p = (uint32_t)cr;
+                ctrl_st = (uint32_t)(cr >> 32);
+            }
+        }
+#endif
+    }
+#if !BUSTER_WF_WALK_IR
+    const uint32_t cbase = 1u;
+#endif
+    // The body's tokens are all read, the last statement ended, and every block and controlled statement was closed.
+    wf_expect(eng, p == body_end && wf_stmt_can_start(kinds, p) && (ctrl_st >> 8) == cbase, p);
+}
+
+#undef BUSTER_WF_WALK_STMT_EXPR
+#undef BUSTER_WF_WALK_OPEN
+#undef BUSTER_WF_WALK_FULL

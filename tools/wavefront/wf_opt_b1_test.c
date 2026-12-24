@@ -99,9 +99,97 @@ static void b1_t3_unit(const WfOptModule* mod, const char* unit)
 }
 
 
+// For b1_run_inlined_constants: what changes a callee's finished rows before its caller takes them.
+typedef struct B1Widen B1Widen;
+struct B1Widen
+{
+    WfB1ModuleCtx* mc;
+    uint32_t turns; // how many callees came so far
+    bool changes;   // or it leaves them as they are, for a control
+    bool changed;
+};
+static B1Widen* b1_widen; // NULL but for that test's units
+
+// Lowers a callee. When the second one's turn comes, the first has its rows: six constants of 16 bytes, K's words 10 * K + 1 and + 2. They
+// become the first pieces of constants of 64, 64, 32, 32, 64 and 16 bytes, and the words go on in the others.
+static void b1_widen_constants(void* data, const uint32_t* fns, uint32_t at_fn)
+{
+    static const uint8_t types[6] = { WF_IR_TY_V512, WF_IR_TY_V512, WF_IR_TY_V256, WF_IR_TY_V256, WF_IR_TY_V512, WF_IR_TY_V128 };
+    static const uint8_t pieces[6] = { 4u, 2u, 2u, 1u, 1u, 1u };
+    enum
+    {
+        ALL = 11,
+    };
+    B1Widen* const w = (B1Widen*)data;
+    WfInline* const inl = &w->mc->inl;
+    WfInlFn* f = NULL;
+    w->turns += 1u;
+    for (uint32_t k = 0u; k < w->mc->eng->opt->store.fn_count && w->changes && w->turns == 2u; k += 1u)
+    {
+        f = inl->fns[k].state == WF_INL_TAKEN ? &inl->fns[k] : f;
+    }
+    WfOptConst128* const pool = f != NULL ? (WfOptConst128*)wf_opt_ir_arena_alloc(&w->mc->mod->arena, ALL * sizeof(WfOptConst128), 64u) : NULL;
+    if (pool != NULL)
+    {
+        WfOptFunc* const g = &w->mc->mod->funcs[f->func];
+        const WfOptConst128* const was = g->const_pool;
+        uint32_t at = 0u;
+        for (uint32_t i = 0u; i < g->inst_count; i += 1u)
+        {
+            const uint32_t k = g->insts[i].op == WF_IR_OP_FCONST ? (uint32_t)(was[wf_ir_aux_lo(g->aux[i].imm_u64)].lo / 10u) : 6u;
+            if (k < 6u && at + pieces[k] <= ALL)
+            {
+                g->insts[i].ty = types[k];
+                g->aux[i].imm_u64 = wf_ir_aux_pack(at, types[k] == WF_IR_TY_V128 ? 0u : pieces[k]);
+                for (uint32_t p = 0u; p < pieces[k]; p += 1u)
+                {
+                    pool[at + p] = (WfOptConst128){ .lo = 10u * k + 2u * p + 1u, .hi = 10u * k + 2u * p + 2u };
+                }
+                at += pieces[k];
+            }
+        }
+        g->const_pool = pool;
+        g->const_pool_count = at;
+        f->list_count = 0u; // from which their vectors would be made again
+        w->changed = at == ALL;
+    }
+    wf_inl_lower(w->mc, fns[at_fn]);
+}
+
+// wf_b1_sink_build_unit_ex with b1_widen_constants for a check.
+static bool b1_build_widened(WfEngine* eng, WfOptModule* mod, WfOptSsaBuilder* ssa, WfB1Stats* out_stats)
+{
+    WfB1ModuleCtx mc;
+    bool ok = false;
+    if (eng->opt != NULL && wf_b1_mod_ctx_init(&mc, eng, mod, ssa))
+    {
+        mc.log_refusals = b1_log_refusals;
+        b1_widen->mc = &mc;
+        if (wf_b1_import_unit_globals(&mc) && wf_inl_begin(&mc) && mc.inl.fns != NULL)
+        {
+            for (uint32_t fi = 0u; fi < eng->opt->store.fn_count; fi += 1u)
+            {
+                if ((eng->opt->store.fns[fi].flags & BUSTER_WF_OPT_FN_DEFERRED_INLINE) == 0u)
+                {
+                    wf_b1_enqueue_fn_desc(&mc, fi);
+                }
+            }
+            while (mc.fn_work_head < mc.fn_work_tail)
+            {
+                const uint32_t fi = mc.fn_worklist[mc.fn_work_head++];
+                wf_inl_prepare(&mc, fi, b1_widen_constants, b1_widen);
+            }
+            ok = true;
+        }
+        *out_stats = mc.stats;
+        wf_b1_mod_ctx_destroy(&mc);
+    }
+    return ok;
+}
+
 static bool b1_build_unit(WfEngine* eng, WfOptModule* mod, WfOptSsaBuilder* ssa, WfB1Stats* out_stats)
 {
-    return wf_b1_sink_build_unit_ex(eng, mod, ssa, out_stats, b1_log_refusals, b1_skip_finalize);
+    return b1_widen != NULL ? b1_build_widened(eng, mod, ssa, out_stats) : wf_b1_sink_build_unit_ex(eng, mod, ssa, out_stats, b1_log_refusals, b1_skip_finalize);
 }
 
 static bool b1_read_whole_file(const char* path, char** out_buf, size_t* out_len)
@@ -828,6 +916,30 @@ static bool b1_run_op_families(bool dump_ir)
             "20 7 1 3 42 -0.5 3 hey unsized 8 bb 5 5 9 6\n",
         },
         {
+            // A comma or a semicolon in a compound literal or in a type ends neither the initializer (#6168) nor the operand of _Generic.
+            "static_compound_literals",
+            "#include <stdio.h>\n"
+            "struct S { int a[2]; int b; };\n"
+            "static int statics(void) {\n"
+            "    static struct S s = (struct S){ { 4, 5 }, 6 }, t = (struct S){ .b = 9, .a = { 7, 8 } };\n"
+            "    static int n[3] = (int[]){ 1, 2, 3 }, after = 4;\n"
+            "    static double d[2] = (double[2]){ 1.5, 2.5 };\n"
+            "    static struct { struct S s; int c; } z = { (struct S){ { 1, 2 }, 3 }, 4 };\n"
+            "    static int size = sizeof(struct { int a; char b; }), next = 5;\n"
+            "    static _Thread_local struct S u = (struct S){ { 1, 2 }, 3 };\n"
+            "    printf(\"%d %d %d %d %d %d|%d %d %d %d|%g %g|\", s.a[0], s.a[1], s.b, t.a[0], t.a[1], t.b, n[0], n[1], n[2], after, d[0], d[1]);\n"
+            "    printf(\"%d %d %d %d|%d %d|%d %d\\n\", z.s.a[0], z.s.a[1], z.s.b, z.c, size, next, u.a[1], u.b);\n"
+            "    return n[2];\n"
+            "}\n"
+            "static int chosen(int x) {\n"
+            "    return _Generic((struct S){ { x, 1 }, 2 }, default: 1, struct S: 2) * 10 + _Generic((int[]){ x, 1 }[0], long: 1, int: 2, default: 3);\n"
+            "}\n"
+            "int main(void) { printf(\"%d\\n\", chosen(1)); return statics(); }\n",
+            3,
+            "22\n"
+            "4 5 6 7 8 9|1 2 3 4|1.5 2.5|1 2 3 4|8 5|2 3\n",
+        },
+        {
             // The same for objects with thread storage duration (#5922): addresses of objects and functions, with offsets.
             "static_tls_initializers",
             "#include <stdio.h>\n"
@@ -1413,7 +1525,7 @@ static bool b1_run_refusals(void)
         "int r_vla_sizeof(int n) { int a[n]; return sizeof a; }\n"
         "int r_vla_pointer(int n, void *p) { int (*q)[n] = p; return q[1][0]; }\n"
         "int k_proto(void) { int k_near(struct K *); struct K k = { 1 }; return k_near(&k); }\n"
-        "int r_proto(void) { double later(float); return later(2); }\n"
+        "int k_proto_later(void) { double later(float); return later(2); }\n"
         "int r_union_cast(int x) { return ((union U)x).i; }\n"
         "int r_member_of_pointer(struct K *k) { return k.a; }\n"
         "int r_member_of_stored_pointer(struct P *p) { return p->k.a; }\n"
@@ -1426,11 +1538,11 @@ static bool b1_run_refusals(void)
                                            "r_atomic_bool_add", "r_atomic_bool_and", "r_atomic_bool_decrement",
                                            "r_auto_type",  "r_asm",          "r_register",   "r_vla_inner",
                                            "r_vla_extents", "r_vla_rows", "r_vla_block", "r_vla_goto", "r_vla_computed", "r_vla_clause", "r_vla_do", "r_vla_while", "r_vla_else", "r_vla_address", "r_vla_typeof", "r_vla_parameter", "r_vla_entry",
-                                           "r_vla_sizeof", "r_vla_pointer",  "r_proto",         "r_quad_and",   "r_quad_pass",
+                                           "r_vla_sizeof", "r_vla_pointer",  "r_quad_and",   "r_quad_pass",
                                            "r_vector_not", "r_vector_designated", "r_builtin",
                                            "r_union_cast", "r_member_of_pointer", "r_member_of_stored_pointer", "r_member_of_int", "r_member_through_int_pointer" };
     static const char* const built[] = { "k_near",      "k_straddles", "k_straddling_store", "k_atomic", "k_atomic_bool", "k_attribute", "k_aligned", "k_alignas",
-                                         "k_aligned_typedef", "k_empty_asm", "k_builtin", "k_vla", "k_vla_goto", "k_vla_block", "k_proto", "k_vector", "k_vector_list", "k_vector_asm", "k_vector_builtin", "k_struct_cast" };
+                                         "k_aligned_typedef", "k_empty_asm", "k_builtin", "k_vla", "k_vla_goto", "k_vla_block", "k_proto", "k_proto_later", "k_vector", "k_vector_list", "k_vector_asm", "k_vector_builtin", "k_struct_cast" };
     const uint32_t refused_count = (uint32_t)(sizeof(refused) / sizeof(refused[0]));
     const uint32_t built_count = (uint32_t)(sizeof(built) / sizeof(built[0]));
     bool ok = true;
@@ -1857,8 +1969,94 @@ static bool b1_run_function_features(void)
     return ok;
 }
 
-// Suite 1c: static initializers that compute with label addresses (#5857). B1's label tables hold `&&label` pointers
-// alone; a difference, an offset or a cast must be refused, never read as a list of addresses.
+// Suite 1h: constants of 32 and 64 bytes go along with the body that has them, all their pieces and whether these repeat (#6125). No C
+// source makes such a constant yet, so the callee's rows get them once they are finished. `main` says how many of 64 words are wrong. The
+// same unit without the change has to say 22: only the first two words of each constant are there then.
+static bool b1_run_inlined_constants(void)
+{
+    static const char* const src =
+        "#define AI inline __attribute__((always_inline))\n"
+        "typedef unsigned long long W __attribute__((vector_size(16)));\n"
+        "unsigned long long out[64] __attribute__((aligned(64)));\n"
+        "AI void put(unsigned long long* p)\n"
+        "{\n"
+        "    *(W*)(p + 0) = (W){ 1, 2 };\n"
+        "    *(W*)(p + 8) = (W){ 11, 12 };\n"
+        "    *(W*)(p + 16) = (W){ 21, 22 };\n"
+        "    *(W*)(p + 24) = (W){ 31, 32 };\n"
+        "    *(W*)(p + 32) = (W){ 41, 42 };\n"
+        "    *(W*)(p + 40) = (W){ 51, 52 };\n"
+        "}\n"
+        "AI void after(void) {}\n"
+        "int main(void)\n"
+        "{\n"
+        "    static const unsigned long long want[64] = { 1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 11, 12, 13, 14, 21, 22, 23, 24, 0, 0, 0, 0,\n"
+        "        31, 32, 31, 32, 0, 0, 0, 0, 41, 42, 41, 42, 41, 42, 41, 42, 51, 52 };\n"
+        "    int wrong = 0;\n"
+        "    put(out);\n"
+        "    after();\n"
+        "    for (int i = 0; i < 64; i += 1) wrong += out[i] != want[i];\n"
+        "    return wrong;\n"
+        "}\n";
+    static const int32_t exits[2] = { 0, 22 };
+    bool ok = false;
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena scratch;
+    if (!wf_opt_mod_init(&mod, UINT64_C(8) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20) || !wf_opt_ir_arena_init(&scratch, UINT64_C(4) << 20))
+    {
+        fprintf(stderr, "FAIL [inlined_constants]: allocation failed\n");
+    }
+    else
+    {
+        const bool runs_b2 = b1_run_b2;
+        ok = true;
+        b1_arch = WF_OPT_ARCH_V4;
+        b1_run_b2 = true;
+        for (uint32_t control = 0u; control < 2u && ok; control += 1u)
+        {
+            B1Widen w = { .changes = control == 0u };
+            WfB1Stats st;
+            uint32_t entry = 0u;
+            memset(&st, 0, sizeof(st));
+            wf_opt_mod_reset(&mod);
+            b1_widen = &w;
+            ok = b1_compile_and_build_mem("inlined_constants", src, &mod, &ssa, &st) && st.refused_fns == 0u && w.changed == w.changes && b1_find_func_by_name(&mod, "main", &entry);
+            b1_widen = NULL;
+            const WfOptVerifyResult v = ok ? wf_opt_verify_module(&scratch, &mod) : (WfOptVerifyResult){ .ok = false, .msg = "it doesn't compile" };
+            // Without a call left in it, `main` has taken both bodies.
+            if (v.ok && (mod.funcs[entry].flags & BUSTER_WF_IR_FN_LEAF) != 0u)
+            {
+                WfOptInterpResult r;
+                ok = b1_run_interp_main(&mod, "inlined_constants", &r) && r.exit_code == exits[control];
+                if (!ok)
+                {
+                    fprintf(stderr, "FAIL [inlined_constants]: %d of 64 words are wrong, and should be %d%s: %s\n", r.exit_code, exits[control], control != 0u ? " without the change" : "", r.msg);
+                }
+                wf_opt_interp_result_destroy(&r);
+            }
+            else
+            {
+                fprintf(stderr, "FAIL [inlined_constants]: %s\n", v.ok ? "a body stays a call" : v.msg);
+                ok = false;
+            }
+        }
+        b1_run_b2 = runs_b2;
+        b1_arch = WF_OPT_ARCH_X86_64;
+        if (ok)
+        {
+            printf("[inlined_constants] PASS (six constants of 16, 32 and 64 bytes with 1, 2 and 4 pieces are the callee's, in the IR and as B2's machine operations)\n");
+        }
+        wf_opt_ir_arena_destroy(&scratch);
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
+// Suite 1c: static initializers with more than label addresses (#5857, #6065). B1's label tables hold `&&label` pointers
+// alone; a difference, an offset, a cast, another value, a designator or an object without elements must be refused, never read
+// as a list of addresses.
 static bool b1_run_label_diff_refusal(void)
 {
     static const char* const src =
@@ -1866,7 +2064,11 @@ static bool b1_run_label_diff_refusal(void)
         "int d_int(int x) { static const int t[] = { &&a - &&a, &&b - &&a }; goto *(&&a + t[x]); a: x += 2; b: return x; }\n"
         "int d_cast(int x) { static const long t[] = { (long)&&a, (long)&&b }; goto *(void *)t[x]; a: x += 2; b: return x; }\n"
         "int d_off(int x) { static const void *const t[] = { &&a + 0, &&b }; goto *t[x]; a: x += 2; b: return x; }\n"
-        "int d_one(int x) { static const long t = &&b - &&a; goto *(&&a + t * x); a: x += 2; b: return x; }\n";
+        "int d_one(int x) { static const long t = &&b - &&a; goto *(&&a + t * x); a: x += 2; b: return x; }\n"
+        "int plain_end(int x) { static const void *const t[] = { &&a, &&b, }; goto *t[x]; a: x += 2; b: return x; }\n"
+        "int d_gap(int x) { static const void *const t[3] = { &&a, 0, &&b }; goto *t[x]; a: x += 2; b: return x; }\n"
+        "int d_place(int x) { static const void *const t[2] = { [1] = &&a, [0] = &&b }; goto *t[x]; a: x += 2; b: return x; }\n"
+        "int d_alone(int x) { static const void *const t = &&a; goto *t; a: x += 2; return x; }\n";
     bool ok = true;
     WfOptModule mod;
     WfOptSsaBuilder ssa;
@@ -1880,15 +2082,16 @@ static bool b1_run_label_diff_refusal(void)
         WfB1Stats st;
         memset(&st, 0, sizeof(st));
         uint32_t fi = 0u;
-        ok = b1_compile_and_build_mem("label_diff_refusal", src, &mod, &ssa, &st) && st.total_fns == 5u && st.refused_fns == 4u &&
-             st.refusal_counts[WF_B1_REFUSE_UNSUPPORTED_EXPR] == 4u && b1_find_func_by_name(&mod, "plain", &fi);
+        ok = b1_compile_and_build_mem("label_diff_refusal", src, &mod, &ssa, &st) && st.total_fns == 9u && st.refused_fns == 7u &&
+             st.refusal_counts[WF_B1_REFUSE_UNSUPPORTED_EXPR] == 7u && b1_find_func_by_name(&mod, "plain", &fi) &&
+             b1_find_func_by_name(&mod, "plain_end", &fi);
         if (ok)
         {
-            printf("[label_diff_refusal] PASS (4 of 5 fns refused as unsupported_expr, the plain label table built)\n");
+            printf("[label_diff_refusal] PASS (7 of 9 fns refused as unsupported_expr, the plain label tables built)\n");
         }
         else
         {
-            fprintf(stderr, "FAIL [label_diff_refusal]: fns=%u refused=%u unsupported_expr=%u (want 5, 4, 4 and an IR body for plain)\n",
+            fprintf(stderr, "FAIL [label_diff_refusal]: fns=%u refused=%u unsupported_expr=%u (want 9, 7, 7 and an IR body for plain and plain_end)\n",
                     st.total_fns, st.refused_fns, st.refusal_counts[WF_B1_REFUSE_UNSUPPORTED_EXPR]);
         }
         wf_opt_ssa_destroy(&ssa);
@@ -2833,6 +3036,10 @@ int main(int argc, char** argv)
             all_ok = false;
         }
         if (!b1_run_inlined_goto())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_inlined_constants())
         {
             all_ok = false;
         }

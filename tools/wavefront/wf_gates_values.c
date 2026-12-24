@@ -68,6 +68,8 @@ struct WfVlUnit
 // (#5761's merge-queue fuzz campaign).
 // line_marker.c checks GNU line markers `# N "file" [flags]` in the main file and in an included header against
 // clang (#5613).
+// directive_text.c puts strings in #line, in #include through a macro and in spliced #if and #elif lines, whose text
+// is copied to a buffer before it is lexed (#6240).
 // numeric_literals.c holds valid C17 constants beside #5719's malformed shapes and malformed pp-numbers kept only in
 // stringizing, skipped groups and unused macro bodies; its values match clang's, and the suite refuses the malformed
 // shapes with clang's ordinary numeric-literal diagnostic.
@@ -109,7 +111,8 @@ struct WfVlUnit
 // narrow_cast.c initializes static objects, enumerators and case labels through narrowing integer casts, which
 // convert their operand to the cast type before the object's, integer or floating (#5449).
 // bitfield_promote.c checks ordinary integer promotions of unsigned bit-field values: widths 1, 3 and 31 promote
-// to signed int and width 32 stays unsigned int in unary, comparison, division and long/double widenings (#5582).
+// to signed int and width 32 stays unsigned int in unary, comparison, division and long/double widenings (#5582), and in
+// the types of operands that are not evaluated, for every width class (#6302, #6024).
 // packed_bitfield.c holds char, short, int and long bit-fields of packed structs whose bits cross the end of their
 // unit: each is read and written in full, never past its last byte, which its harness puts before a PROT_NONE page
 // (#5558).
@@ -223,13 +226,14 @@ struct WfVlUnit
 // unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
 // prefetch.c checks that __builtin_prefetch evaluates its argument expressions for their side effects (#5592).
 // builtin_args.c checks that va_end evaluates its argument and __builtin_expect its second one, once each, without
-// disturbing the first one's value (#5862).
+// disturbing the first one's value (#5862), and that __builtin_nondeterministic_value evaluates none (#6088).
 // static_lit.c holds static compound literals that name more compound literals (#5443): chains three deep, a member or
 // element selected after the literal, grouped literals and members, array-member decay and pointer arithmetic with
 // casts, and the plain and literal siblings after it; checked at every tile target too.
-// init_walk.c has 97 initializers in static and automatic objects whose values replace earlier ones, change a union's
+// init_walk.c has 108 initializers in static and automatic objects whose values replace earlier ones, change a union's
 // member, go behind a union or into anonymous members, or fill GNU ranges (#6113, #6114, #6115, #6120, #6205);
 // init_range_gnu.c, against gcc, has ranges of addresses, labels and values with side effects (#5760).
+// init_outer.c has arrays of 20 or more elements that outer designators come back to in other orders (#6254).
 // open_array.c holds arrays of unknown size and flexible array members that name compound literals (#5851): each literal
 // lies outside them, also in initializers longer than a tile, whose objects are the same at every tile target.
 // open_array_types.c declares types inside an initializer that is read twice; its object must be that of the same arrays
@@ -289,7 +293,8 @@ struct WfVlUnit
 // concatenated and with every prefix, at file scope, `static`, thread-local, automatic, as rows, members and compound
 // literals, and from bare literals in rows of 1, 2 and 4 bytes under brace elision; at every tile target too. Its
 // file-scope forms are also compiled with and without the parentheses, which must give the same object, symbol sizes
-// included.
+// included. Arrays of _Bool and of an enumeration take literals their own way, and bare literals of another type are
+// refused (#5977).
 // string_value.c completes arrays of unknown size from a string literal in the later declarators of a list and through
 // typedefs (#5938), and starts character-array members, rows and elements with a subscripted literal, `"abc"[2]`, which
 // is a character and not the whole string (#5939), at file scope, `static`, thread-local and automatic; at every tile
@@ -329,6 +334,10 @@ struct WfVlUnit
 // index, pointer and element; at every tile target too.
 // assign_operand.c uses assignments, compound assignments, ++ and -- on double, float, _Bool and narrow objects as operands
 // (#5751), with every arithmetic right side and up to three operands waiting to their left; at every tile target too.
+// comma_inside.c has commas and colons in the braces and brackets of a _Generic's associations and of arguments; at every tile target too.
+// init_again.c runs initializer lists again with a goto, which read what their objects have from the last time (#6323); at every tile target too.
+// value_type.c uses the value of an assignment to a narrow object, and of unary +, - and ~ on a _Bool or an atomic object, in each
+// context that takes one (#5741, #5839, #5853); at every tile target too.
 // compound_wide.c has every compound assignment operator with a right operand wider than the object (#6060).
 // deep_operand.c has assignments, steps, shifts, divisions, subscripts, struct, vector and __int128 operands with up to 12
 // operands waiting to their left (#5852); at every tile target too.
@@ -410,7 +419,7 @@ struct WfVlUnit
 // unevaluated sizeof/_Alignof/_Generic/__typeof__ operands), _Complex or GNU __complex__/__complex with an integer
 // type, imaginary constants in #if and __real__/__imag__ of pointers or aggregates are refused with a diagnostic and
 // no object, while dormant macro bodies, skipped groups and stringized and unused macro arguments compile.
-// predefines.c (#5611) checks the ordinary floating-point DECIMAL_DIG/__FLT16_* predefines, the long-double
+// predefines.c (#5611) checks the ordinary floating-point DECIMAL_DIG predefines, the long-double
 // __LDBL_*/__DECIMAL_DIG__/__SIZEOF_FLOAT128__ and <float.h> LDBL_* values, types and spellings, the x86-64 target,
 // atomic, integer-width and common supported predefines against clang's values, and the check below keeps the
 // unsupported capability macros (redefine_extname, asm flag outputs/DWARF CFI, #embed, segment asm) absent.
@@ -462,6 +471,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "callee_save", true },
     { "case_conditional", true },
     { "case_range", false },
+    { "comma_inside", true },
     { "complex", true },
     { "const_fold", true },
     { "const_ptr", true },
@@ -484,6 +494,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "deep_operand", true },
     { "dense", true },
     { "digraph", true },
+    { "directive_text", true },
     { "edge_borrow", false },
     { "elide", true },
     { "elvis_wide", false },
@@ -514,7 +525,9 @@ static const WfVlUnit wf_vl_units[] = {
     { "if_depth", false },
     { "index_first", true },
     { "init_addr", true },
+    { "init_again", true },
     { "init_arith", true },
+    { "init_outer", true },
     { "init_string", true },
     { "init_walk", true },
     { "kr_call", true },
@@ -531,6 +544,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "long_string", false },
     { "macro_nest", true },
     { "memb_sat", false },
+    { "nan_fold", true },
     { "narrow_cast", true },
     { "nested_regs", true },
     { "numeric_literals", true },
@@ -611,6 +625,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "unity", true },
     { "unity_grow", false },
     { "va_opt", true },
+    { "value_type", true },
     { "vector_arith", true },
     { "vector_cast", true },
     { "vector_div", true },
@@ -675,7 +690,7 @@ static void wf_vl_run(WfFx* fx, const char* stage, uint32_t count, WfVlJob* job)
         fflush(stdout);
         for (uint32_t w = 0u; w < workers; w += 1u)
         {
-            pids[w] = fork();
+            pids[w] = wf_fork_worker();
             if (pids[w] == 0)
             {
                 for (uint32_t i = __atomic_fetch_add(&board->next, 1u, __ATOMIC_RELAXED); i < count; i = __atomic_fetch_add(&board->next, 1u, __ATOMIC_RELAXED))
@@ -1102,6 +1117,60 @@ static const WfVlRow wf_vl_paren_str[] = {
     { "void f(void) { static float a[3] = (\"ab\"); }", NULL, false },
     { "void f(void) { static _Thread_local char a[3] = (L\"ab\"); }", NULL, false },
     { "void f(void) { (void)(float[]){(\"ab\")}; }", NULL, false },
+    // Bare literals (#5977).
+    { "int a[4] = \"ab\";", NULL, false },
+    { "float a[3] = \"ab\";", NULL, false },
+    { "double a[] = \"ab\";", NULL, false },
+    { "double a[2] = \"ab\";", NULL, false },
+    { "_Bool a[3] = \"ab\";", NULL, false },
+    { "char a[] = L\"ab\";", NULL, false },
+    { "int a[] = u\"ab\";", NULL, false },
+    { "int a[] = U\"ab\";", NULL, false },
+    { "unsigned a[] = L\"ab\";", NULL, false },
+    { "short a[] = u\"ab\";", NULL, false },
+    { "char* a[2] = \"ab\";", NULL, false },
+    { "char a[2][4] = \"ab\";", NULL, false },
+    { "char a[][4] = \"ab\";", NULL, false },
+    { "_Atomic char a[3] = \"ab\";", NULL, false },
+    { "typedef float T[]; T a = \"ab\";", NULL, false },
+    { "struct S { int x; }; struct S a[] = \"ab\";", NULL, false },
+    { "_Thread_local float a[3] = \"ab\";", NULL, false },
+    { "int a[2][4] = {\"ab\"};", NULL, false },
+    { "int a[2][4] = {[1] = \"ab\"};", NULL, false },
+    { "char a[] = {L\"ab\"};", NULL, false },
+    { "float a[3] = {\"ab\"};", NULL, false },
+    { "struct { int s[4]; } a = {\"ab\"};", NULL, false },
+    { "struct { long s[4]; } a = {\"ab\"};", NULL, false },
+    { "struct { long s[4]; } a = {(\"ab\")};", NULL, false },
+    { "struct { float f[3]; } a = {{\"ab\"}};", NULL, false },
+    { "struct { char s[4]; } a = {.s = L\"ab\"};", NULL, false },
+    { "struct { int k; int s[]; } a = {1, \"ab\"};", NULL, false },
+    { "int* p = (int[4]){\"ab\"};", NULL, false },
+    { "int n = sizeof((char[]){L\"ab\"});", NULL, false },
+    { "void f(void) { float a[3] = \"ab\"; }", NULL, false },
+    { "void f(void) { char a[] = L\"ab\"; }", NULL, false },
+    { "void f(void) { int a[] = \"ab\"; }", NULL, false },
+    { "void f(void) { long a[2] = \"ab\"; }", NULL, false },
+    { "void f(void) { double a[] = \"ab\"; }", NULL, false },
+    { "void f(void) { _Atomic char a[4] = \"ab\"; }", NULL, false },
+    { "void f(void) { static _Atomic signed char a[] = {\"ab\"}; }", NULL, false },
+    { "void f(void) { _Bool a[3] = \"ab\"; }", NULL, false },
+    { "void f(void) { char a[][4] = \"ab\"; }", NULL, false },
+    { "void f(void) { typedef float T[]; T a = \"ab\"; }", NULL, false },
+    { "void f(void) { static int a[4] = \"ab\"; }", NULL, false },
+    { "void f(void) { static char a[] = L\"ab\"; }", NULL, false },
+    { "void f(void) { static struct { int s[4]; } a = {\"ab\"}; }", NULL, false },
+    { "void f(void) { int a[4] = {\"ab\"}; }", NULL, false },
+    { "void f(void) { float a[] = {\"ab\"}; }", NULL, false },
+    { "void f(void) { char a[4] = {(L\"ab\")}; }", NULL, false },
+    { "void f(void) { int a[2][4] = {\"ab\"}; }", NULL, false },
+    { "void f(void) { struct { int s[4]; } a = {\"ab\"}; }", NULL, false },
+    { "void f(void) { struct { int s[4]; } a = {(\"ab\")}; }", NULL, false },
+    { "void f(void) { struct { long s[4]; } a = {.s = \"ab\"}; }", NULL, false },
+    { "void f(void) { struct { char s[4]; } a = {{L\"ab\"}}; }", NULL, false },
+    { "void f(void) { (void)(float[]){\"ab\"}; }", NULL, false },
+    { "void f(void) { (void)(char[4]){L\"ab\"}; }", NULL, false },
+    { "void f(void) { for (int a[4] = \"ab\"; a[0];) a[0] = 0; }", NULL, false },
 };
 
 static const WfVlRow wf_vl_builtins[] = {
@@ -1123,6 +1192,31 @@ static const WfVlRow wf_vl_builtins[] = {
     { "int f(int x) { return __builtin_not_a_real_builtin(x); }", "'__builtin_not_a_real_builtin'", false },
     { "void f(void) { (void)__builtin_not_a_real_builtin; }", "'__builtin_not_a_real_builtin'", false },
     { "int f(void) { int (*p)(void) = __builtin_not_a_real_builtin; return p != 0; }", "'__builtin_not_a_real_builtin'", false },
+};
+
+// Names of the __sync, __atomic and __c11_atomic families that the engine doesn't lower (#5565), and made-up ones.
+static const WfVlRow wf_vl_atomic_builtins[] = {
+    { "int f(int *p) { return __sync_fetch_and_add(p, 1); }", "'__sync_fetch_and_add'", false },
+    { "int f(int *p) { return __sync_lock_test_and_set(p, 1); }", "'__sync_lock_test_and_set'", false },
+    { "void f(int *p) { __sync_lock_release(p); }", "'__sync_lock_release'", false },
+    { "int f(int *p) { return __sync_val_compare_and_swap(p, 1, 2); }", "'__sync_val_compare_and_swap'", false },
+    { "int f(int *p) { return __sync_nonsense(p); }", "'__sync_nonsense'", false },
+    { "int f(int *p) { return __atomic_nand_fetch(p, 1, 5); }", "'__atomic_nand_fetch'", false },
+    { "int f(int *p) { int y; __atomic_load(p, &y, 5); return y; }", "'__atomic_load'", false },
+    { "void f(int *p, int *q) { __atomic_store(p, q, 5); }", "'__atomic_store'", false },
+    { "void f(void) { __atomic_thread_fence(5); }", "'__atomic_thread_fence'", false },
+    { "void f(void) { __atomic_signal_fence(5); }", "'__atomic_signal_fence'", false },
+    { "void f(char *p) { __atomic_clear(p, 5); }", "'__atomic_clear'", false },
+    { "int f(void) { return __atomic_always_lock_free(4, 0); }", "'__atomic_always_lock_free'", false },
+    { "int f(_Atomic int *p) { return __c11_atomic_load(p, 5); }", "'__c11_atomic_load'", false },
+    { "void f(_Atomic int *p) { __c11_atomic_init(p, 5); }", "'__c11_atomic_init'", false },
+    { "int g; int f(void) { return sizeof(__sync_fetch_and_add(&g, 1)); }", "'__sync_fetch_and_add'", false },
+    { "int g = __atomic_always_lock_free(4, 0);", "'__atomic_always_lock_free'", false },
+    { "double g = __atomic_always_lock_free(4, 0);", "'__atomic_always_lock_free'", false },
+    { "enum { V = __atomic_always_lock_free(4, 0) };", "'__atomic_always_lock_free'", false },
+    { "#if 0\nint g = __sync_nonsense(1);\n#endif\n#define S(x) #x\nconst char *s = S(__sync_nonsense(1));", NULL, true },
+    { "int __sync_nonsense(int); int f(int x) { return __sync_nonsense(x); }", NULL, true },
+    { "int f(int *p) { __sync_synchronize(); return __atomic_fetch_add(p, 1, 5); }", NULL, true },
 };
 
 static const WfVlRow wf_vl_vector[] = {
@@ -1417,6 +1511,12 @@ static const WfVlRow wf_vl_address[] = {
     { "int* q = &arr[1] + (long)&arr[0];", NULL, false },
     { "short s = (long)arr;", NULL, false },
     { "int* r = -arr;", NULL, false },
+    { "int fn(void); int (*fp)(void) = fn; int (*q)(void) = *fp;", NULL, false },
+    { "int fn(void); int (*fp)(void) = fn; int (*q)(void) = &*fp;", NULL, false },
+    { "int fn(void); int (*fp[1])(void) = {fn}; int (*q)(void) = **fp;", NULL, false },
+    { "int fn(void); int f(void) { int (*fp)(void) = fn; static int (*q)(void) = *fp; return q(); }", NULL, false },
+    { "int fn(void); int (*q)(void) = *(int (**)(void))fn;", NULL, false },
+    { "int fn(void); int (*q)(void) = fn[0];", NULL, false },
     { "int f(void) { static long d = (char*)&arr[1] - (char*)&brr[1]; return (int)d; }", NULL, false },
     { "int x = (int)(long)&\"XY\"[1];", NULL, false },
     { "const char* p = &(\"XY\"[0] + 1);", NULL, false },
@@ -1651,6 +1751,37 @@ static const WfVlRow wf_vl_stray[] = {
     { "#define H %:\nint f(void) { return H 1; }", NULL, false },
     { "#define ID(x) x\nint x = ID(#) 1;", NULL, false },
     { "#define H #\n#if H\n#endif", NULL, false },
+    // The control bytes (#5914), each at its own offset in the lexer's 64-byte block.
+    { " int x = 1 \001;", NULL, false },
+    { "                    int x = 1 \002;", NULL, false },
+    { "                                       int x = 1 \003;", NULL, false },
+    { "                                                          int x = 1 \004;", NULL, false },
+    { "             int x = 1 \005;", NULL, false },
+    { "                                int x = 1 \006;", NULL, false },
+    { "                                                   int x = 1 \007;", NULL, false },
+    { "      int x = 1 \010;", NULL, false },
+    { "                         int x = 1 \016;", NULL, false },
+    { "                                            int x = 1 \017;", NULL, false },
+    { "                                                               int x = 1 \020;", NULL, false },
+    { "                  int x = 1 \021;", NULL, false },
+    { "                                     int x = 1 \022;", NULL, false },
+    { "                                                        int x = 1 \023;", NULL, false },
+    { "           int x = 1 \024;", NULL, false },
+    { "                              int x = 1 \025;", NULL, false },
+    { "                                                 int x = 1 \026;", NULL, false },
+    { "    int x = 1 \027;", NULL, false },
+    { "                       int x = 1 \030;", NULL, false },
+    { "                                          int x = 1 \031;", NULL, false },
+    { "                                                             int x = 1 \032;", NULL, false },
+    { "                int x = 1 \033;", NULL, false },
+    { "                                   int x = 1 \034;", NULL, false },
+    { "                                                      int x = 1 \035;", NULL, false },
+    { "         int x = 1 \036;", NULL, false },
+    { "                            int x = 1 \037;", NULL, false },
+    { "                                               int x = 1 \177;", NULL, false },
+    { "#define AT \001\nint g(void) { return 1 AT 2; }", NULL, false },
+    { "#define ID(x) x\nint f(void) { return ID(1 \177 2); }", NULL, false },
+    { "#if 1 \032\n#endif", NULL, false },
 };
 
 static const WfVlRow wf_vl_line_open[] = {
@@ -1832,13 +1963,54 @@ static const char wf_vl_char_raw[] = "int cr_raw(int i)\n{\n    int r = 0;\n    
 
 #define BUSTER_WF_VL_ROWS(table) .rows = (table), .count = BUSTER_WF_FX_COUNT(table)
 
+// Layout limits (#5311): an array dimension or an object of 2^31 bytes or more, locals that need a larger frame, and more than eight
+// dimensions in a row. The low 32 bits of 4294967300 are 4, and those of three times 1500000000 a small size.
+static const WfVlRow wf_vl_size_limits[] = {
+    { "int f(void) { char a[2147483648]; return sizeof a; }", "array dimension reaches 2^31", false },
+    { "int f(void) { char a[4294967296]; return sizeof a; }", "array dimension reaches 2^31", false },
+    { "int f(void) { char a[4294967300]; a[0] = 1; return a[0]; }", "array dimension reaches 2^31", false },
+    { "int f(void) { static char a[4294967300]; return a[0]; }", "array dimension reaches 2^31", false },
+    { "int f(void) { typedef char T[4294967300]; return sizeof(T); }", "array dimension reaches 2^31", false },
+    { "int f(void) { return sizeof(char[4294967300]); }", "array dimension reaches 2^31", false },
+    { "int f(void) { return ((char[4294967300]){ 1 })[0]; }", "array dimension reaches 2^31", false },
+    { "int f(char* p) { return (*(char (*)[4294967300])p)[0]; }", "array dimension reaches 2^31", false },
+    { "int f(void) { struct { char a[4294967300]; }* p = 0; return sizeof *p; }", "array dimension reaches 2^31", false },
+    { "int f(void) { int a[1073741825]; return sizeof a; }", "type or object size reaches 2^31 bytes", false },
+    { "int f(void) { return sizeof(char[65536][65536]); }", "type or object size reaches 2^31 bytes", false },
+    { "void g(char*); int f(void) { char a[1073741824], b[1073741824]; g(a); g(b); return a[0] + b[0]; }", "local frame reaches 2^31 bytes", false },
+    { "void g(char*); int f(void) { char a[1500000000], b[1500000000], c[1500000000]; g(a); g(b); g(c); return a[0]; }", "local frame reaches 2^31 bytes", false },
+    { "int f(void) { static char a[2147483000], b[2147483000], c[2147483000]; return a[0] + b[1] + c[2]; }", ".bss or .tbss passes 2^32 - 16 bytes", false },
+    { "void g(char*); int f(void) { char a[2147400000]; g(a); return a[0]; }", NULL, true },
+    { "int f(void) { return sizeof(char[1][1][1][1][1][1][1][1][3]); }", "more than eight array dimensions in a row", false },
+    { "int f(void) { return sizeof(char[1][1][1][1][1][1][1][3]); }", NULL, true },
+};
+
+// What clang takes in a function and the engine doesn't.
+static const WfVlRow wf_vl_in_function[] = {
+    { "int f(int i) { switch (i) { case \"abc\"[\"\\1\"[0]]: return 1; } return 0; }", "a string literal inside the subscript of a string literal", false },
+    { "int f(void) { enum { A = 0xffffffffffffffffUL, B }; return 1; }", "enumerator value is outside the 64-bit range", false },
+    { "int f(void) { enum { A = -1, B = 0xffffffffffffffffUL }; return A; }", "enumeration mixes negative and above-LONG_MAX enumerator values", false },
+    { "int f(void) { extern void t(void) __attribute__((constructor(-1))); t(); return 1; }", "a constructor or destructor attribute's priority is negative", false },
+};
+
+// GNU C's `field: value`, which clang takes in every mode.
+static const WfVlRow wf_vl_old_designator[] = {
+    { "int f(void) { struct S s = { a: 1 }; return s.a; }", NULL, false },
+    { "int f(void) { static struct S s = { a: 1 }; return s.a; }", NULL, false },
+    { "int f(void) { return ((struct S){ a: 1 }).a; }", NULL, false },
+    { "struct S s = { a: 1 };", NULL, false },
+    { "int f(void) { struct S s = { .a = 1 }; return s.a; } struct S s = { .a = 1 };", NULL, true },
+};
+
 static const WfVlGroup wf_vl_groups[] = {
-    // A string literal in parentheses that doesn't fit the array's element type: outside braces, and in braces where its
-    // address doesn't fit the element (#5892).
-    { "paren_str", BUSTER_WF_VL_ROWS(wf_vl_paren_str), .pattern = "wavefront compile failed" },
+    // A string literal, in parentheses (#5892) or bare (#5977), that doesn't fit the array's element type: outside braces,
+    // and in braces where its address doesn't fit the element.
+    { "paren_str", BUSTER_WF_VL_ROWS(wf_vl_paren_str), .pattern = "array initialized from a string literal of another element type" },
     // Unknown ordinary __builtin_* names (#5565) instead of an undefined call. Supported builtins stay accepted (builtins.c,
     // prefetch.c), and so do extra/unknown_builtin_ok.c's.
     { "unknown_builtin", BUSTER_WF_VL_ROWS(wf_vl_builtins), .clang = WF_VL_CLANG_UNASKED, .pattern = "unknown builtin" },
+    // So with the names of the atomic families; a program that declares such a function itself may call it.
+    { "unknown_atomic", BUSTER_WF_VL_ROWS(wf_vl_atomic_builtins), .clang = WF_VL_CLANG_UNASKED, .pattern = "unknown builtin" },
     // Unsupported vector element types for `/`, `%`, `/=` and `%=`, and wider-lane (`__int128`, long double, `__float128`)
     // shifts and comparisons (including comparison result type inference in `sizeof`). clang accepts the __int128 cases, long
     // double divisions and long double/__float128 comparisons; it rejects floating-point `%` and long double/__float128
@@ -1883,9 +2055,9 @@ static const WfVlGroup wf_vl_groups[] = {
     // An incomplete 0x/0b pp-number is valid only in preprocessing (#5448): stringizing keeps its spelling (str_int.c), but
     // one that survives into code or #if is refused.
     { "incomplete pp-number", BUSTER_WF_VL_ROWS(wf_vl_number), .pattern = "invalid suffix|invalid digit" },
-    // '@', '`', '\\', or a '#' or '%:' that starts no directive (#5912), in active code, a used macro's body, a macro argument
+    // '@', '`', '\\', a control byte (#5914), or a '#' or '%:' that starts no directive (#5912), in active code, a used macro's body, a macro argument
     // that survives, or a #if line (#5450). stray.c has the places where clang accepts them.
-    { "stray", BUSTER_WF_VL_ROWS(wf_vl_stray), .pattern = "stray '(.|%:)' in program" },
+    { "stray", BUSTER_WF_VL_ROWS(wf_vl_stray), .pattern = "stray ('(.|%:)'|control character) in program" },
     // A #line filename that does not close on its line (at the end of the file, before a newline, after an escaped backslash):
     // it was scanned to the source arena's capacity, and a batch or the fuzzer's reused engine then decoded it over its own
     // source (#5761's merge-queue fuzz campaign).
@@ -1930,6 +2102,10 @@ static const WfVlGroup wf_vl_groups[] = {
     { "align", BUSTER_WF_VL_ROWS(wf_vl_align), .clang = WF_VL_CLANG_ACCEPTS },
     { "declarator", BUSTER_WF_VL_ROWS(wf_vl_declarator), .clang = WF_VL_CLANG_ACCEPTS },
     { "align, invalid", BUSTER_WF_VL_ROWS(wf_vl_align_invalid) },
+    { "in a function", BUSTER_WF_VL_ROWS(wf_vl_in_function), .clang = WF_VL_CLANG_ACCEPTS },
+    { "old designator", BUSTER_WF_VL_ROWS(wf_vl_old_designator), .clang = WF_VL_CLANG_ACCEPTS,
+      .pattern = "use of GNU old-style field designator extension is not allowed in strict mode", .prefix = "struct S { int a; };\n", .standard = "-std=c17", .defines = "f:T" },
+    { "size limits", BUSTER_WF_VL_ROWS(wf_vl_size_limits), .clang = WF_VL_CLANG_ACCEPTS, .defines = "f:T" },
 #define BUSTER_WF_VL_IMPLICIT_INT(mode) { "implicit int, " mode, BUSTER_WF_VL_ROWS(wf_vl_implicit_int), .pattern = "no return type", .standard = mode }
     // Function definitions without a return type are implicit int, removed in C99: clang 23 refuses them in every language
     // mode these drivers accept, and the engine must refuse them instead of silently dropping the function (#5584). K&R
@@ -2736,6 +2912,35 @@ static void wf_vl_depths(WfFx* fx)
         fclose(fp);
         wf_vl_refuse(fx, "an #if line past the expander's tokens", wf_dr_at(fx, "deep.c"), NULL, NULL, "token capacity", NULL, 0u);
     }
+    // 60 structs, whose bodies are parsed when their sizes are needed, each inside the one before it from a dimension nested
+    // 60 deep: 23 MB of stack, three times the usual limit (#5443). With no more to be had, the engine says so.
+    fp = wf_vl_open_deep(fx);
+    if (fp != NULL)
+    {
+        fputs("struct S0 { char x[4]; };\n", fp);
+        for (uint32_t i = 1u; i < 60u; i += 1u)
+        {
+            fprintf(fp, "struct S%u { char a[", i);
+            wf_vl_repeat(fp, "sizeof(struct { char x[", 60u);
+            fprintf(fp, "sizeof(struct S%u)", i - 1u);
+            wf_vl_repeat(fp, "]; })", 60u);
+            fputs("]; };\n", fp);
+        }
+        fputs("_Static_assert(sizeof(struct S59) == 4, \"\");\n", fp);
+        fclose(fp);
+        wf_vl_clang(fx, "a chain of 60 structs", wf_dr_at(fx, "deep.c"), NULL, true);
+        // Each limit, in KB, soft alone and hard too.
+        static const char* const limits[3] = { "2048", "4096", "8192" };
+        for (uint32_t i = 0u; i < 3u; i += 1u)
+        {
+            snprintf(label, sizeof(label), "a chain of 60 structs, where a stack of %s KB can grow", limits[i]);
+            wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, "/bin/sh", "-c", "ulimit -S -s \"$0\" && exec \"$@\"", limits[i], fx->cc, "-c", "-w", wf_dr_at(fx, "deep.c"), "-o", wf_dr_at(fx, "deep.o")), label);
+            const int refused = BUSTER_WF_FX_RUN(NULL, wf_dr_at(fx, "deep.log"), "/bin/sh", "-c", "ulimit -s \"$0\" && exec \"$@\"", limits[i], fx->cc, "-c", "-w", wf_dr_at(fx, "deep.c"), "-o", wf_dr_at(fx, "deep.o"));
+            const int said = BUSTER_WF_FX_RUN(NULL, fx->log, "grep", "-q", "struct definitions that need each other nested too deeply", wf_dr_at(fx, "deep.log"));
+            snprintf(label, sizeof(label), "a chain of 60 structs in %s KB of stack is refused with its diagnostic", limits[i]);
+            wf_fx_need(fx, wf_fx_exited_refusing(refused) ? said : 1, label);
+        }
+    }
     // A function-like macro's '#' must name a parameter (C17 6.10.3.2).
     wf_dr_write(fx, "hash.c", "#define BAD(x) x # 1\nint f(void) { return BAD(1); }\n");
     wf_vl_clang(fx, "a macro's '#' without a parameter", wf_dr_at(fx, "hash.c"), NULL, false);
@@ -2890,6 +3095,69 @@ static void wf_vl_always_inline(WfFx* fx)
                        "ai_external:T ai_extern_inline:T");
 }
 
+// __VERSION__ makes its string where it expands, so a header that spells it is compiled alone and in a batch that restores the
+// header (#5611): as defined, undefined and redefined by options, and redefined by a unit before and after the header. Both
+// drivers' objects must be the cold ones, and the programs print the strings.
+// A header that emits data isn't restored, so this one's string is in an inline function.
+static void wf_vl_version(WfFx* fx)
+{
+#define BUSTER_WF_VL_VERSION_TEXT "4.2.1 Compatible Buster"
+#define BUSTER_WF_VL_VERSION_MINE "#undef __VERSION__\n#define __VERSION__ \"mine\"\n"
+    static const char header[] = "#pragma once\n#ifndef __VERSION__\n#define __VERSION__ \"absent\"\n#endif\n#define S1(x) #x\n#define S(x) S1(x)\n"
+                                 "#define JOINED \"[\" __VERSION__ \"]\"\nint puts(const char *);\nstatic inline const char *in_header(void) { return \"h:\" __VERSION__; }\n";
+    static const struct
+    {
+        const char* before;
+        const char* after;
+    } units[6] = { { "", "" }, { "", "" }, { "", "" }, { BUSTER_WF_VL_VERSION_MINE, "" }, { "", BUSTER_WF_VL_VERSION_MINE }, { "", "" } };
+    static const struct
+    {
+        const char* option;
+        const char* text;
+    } modes[3] = { { "", BUSTER_WF_VL_VERSION_TEXT }, { "-U__VERSION__", "absent" }, { "-D__VERSION__=\"option\"", "option" } };
+    static const char* const drivers[2] = { "", "--wf-opt -O2" };
+    char text[2048], expected[2048];
+    size_t n = 0u;
+    wf_fx_need(fx, wf_write_text(wf_dr_at(fx, "version.h"), header) ? 0 : 1, "version.h");
+    for (uint32_t u = 0u; u < 6u; u += 1u)
+    {
+        snprintf(text, sizeof(text), "%s#include \"version.h\"\n%svoid unit%u(void) { puts(in_header()); puts(JOINED); puts(S(__VERSION__)); }\n", units[u].before, units[u].after, u);
+        wf_fx_need(fx, wf_write_text(wf_dr_at(fx, "v%u.c", u), text) ? 0 : 1, "v.c");
+    }
+    wf_fx_need(fx, wf_write_text(wf_dr_at(fx, "vmain.c"), "void unit0(void), unit1(void), unit2(void), unit3(void), unit4(void), unit5(void);\n"
+                                                          "int main(void) { unit0(); unit1(); unit2(); unit3(); unit4(); unit5(); return 0; }\n") ? 0 : 1, "vmain.c");
+    for (uint32_t d = 0u; d < 2u; d += 1u)
+    {
+        for (uint32_t m = 0u; m < 3u; m += 1u)
+        {
+            char what[128];
+            snprintf(what, sizeof(what), "__VERSION__ [%s %s]", drivers[d], modes[m].option);
+            wf_dr_fresh(fx, "vbatch");
+            bool ok = wf_dr_need(fx, what, fx->cc, "vbatch", "%s %s -c -w --preamble-stats ../v0.c ../v1.c ../v2.c ../v3.c ../v4.c ../v5.c", drivers[d], modes[m].option);
+            if (ok && d == 0u)
+            {
+                // --wf-opt has no pool.
+                wf_dr_need_restored(fx, fx->cc, what);
+            }
+            n = 0u;
+            for (uint32_t u = 0u; u < 6u && ok; u += 1u)
+            {
+                const char* const in_header = u == 3u ? "mine" : modes[m].text;
+                const char* const in_unit = u == 3u || u == 4u ? "mine" : modes[m].text;
+                n += (size_t)snprintf(expected + n, sizeof(expected) - n, "h:%s\n[%s]\n\"%s\"\n", in_header, in_unit, in_unit);
+                ok = wf_dr_need(fx, what, fx->cc, "", "%s %s -c -w v%u.c -o vcold.o", drivers[d], modes[m].option, u);
+                wf_vl_same_object(fx, what, wf_dr_at(fx, "vcold.o"), wf_dr_at(fx, "vbatch/v%u.o", u));
+            }
+            if (ok && wf_dr_need(fx, what, fx->clang, "vbatch", "-w ../vmain.c v0.o v1.o v2.o v3.o v4.o v5.o -o program"))
+            {
+                wf_vl_prints(fx, what, wf_dr_at(fx, "vbatch/program"), expected);
+            }
+        }
+    }
+#undef BUSTER_WF_VL_VERSION_MINE
+#undef BUSTER_WF_VL_VERSION_TEXT
+}
+
 // Reading an initializer twice leaves what reading it once does, and nothing for the next unit of a batch (#5851).
 static void wf_vl_open_array(WfFx* fx)
 {
@@ -2958,9 +3226,9 @@ static void wf_vl_inline_linkage(WfFx* fx)
     static const char* const names[4] = { "inline_linkage_a", "inline_linkage_b", "inline_linkage_c", "inline_linkage_d" };
     static const char* const kinds[3] = { "cold", "clang", "opt" };
     static const char* const symbols[4] = {
-        "il_provider:T il_twice:T il_plus_seven:T il_zero:T il_plain_extern:T il_static_local:t il_unused_ext:- il_extern_here:-",
-        "il_extern_here_caller:T il_extern_here:T il_twice:U il_plus_seven:U il_zero:U il_plain_extern:U il_static_local:t il_unused_ext:-",
-        "il_caller:T il_twice:U il_plus_seven:U il_zero:U il_extern_here:U il_plain_extern:U il_static_local:t il_unused_ext:-",
+        "il_provider:T il_twice:T il_plus_seven:T il_zero:T il_plain_extern:T il_unused_ext:- il_extern_here:-",
+        "il_extern_here_caller:T il_extern_here:T il_twice:U il_plus_seven:U il_zero:U il_plain_extern:U il_unused_ext:-",
+        "il_caller:T il_twice:U il_plus_seven:U il_zero:U il_extern_here:U il_plain_extern:U il_unused_ext:-",
         "il_direct:T il_predecl:T il_direct_caller:T",
     };
     // The programs: which build each of the four units comes from.
@@ -2988,6 +3256,8 @@ static void wf_vl_inline_linkage(WfFx* fx)
         {
             ok = wf_dr_need(fx, names[i], k == 1u ? fx->clang : fx->cc, "", "%s -c -w '%s' '%s/%s.c' -o %s/%s.o", options[k], include, where, names[i], kinds[k], names[i]) && ok;
             wf_vl_need_symbols(fx, names[i], wf_dr_at(fx, "%s/%s.o", kinds[k], names[i]), symbols[i]);
+            // The optimizer takes a small static function's body (#6090). An inline definition alone stays a call of the external function.
+            wf_vl_need_symbols(fx, names[i], wf_dr_at(fx, "%s/%s.o", kinds[k], names[i]), k == 2u || i == 3u ? "il_static_local:-" : "il_static_local:t");
         }
         if (wf_dr_need(fx, "inline_linkage_only.c", k == 1u ? fx->clang : fx->cc, "", "%s -c -w '%s' '%s/extra/inline_linkage_only.c' -o only.o", options[k], include, where))
         {
@@ -3616,6 +3886,148 @@ static void wf_vl_unwinding(WfFx* fx)
     }
 }
 
+// Macros that promise a feature, or its absence, each with a program that uses the feature (#5611).
+typedef struct WfVlFeature WfVlFeature;
+struct WfVlFeature
+{
+    const char* macro;
+    const char* program;
+    // clang's own option for the program, or NULL.
+    const char* option;
+    // The macro says that the feature is missing.
+    bool absence;
+    // What the refusal says, for a feature that the engine lacks.
+    const char* refusal;
+};
+
+#define BUSTER_WF_VL_SYNC(type) "int main(void) { " type " x = 5; int r = __sync_bool_compare_and_swap(&x, 5, 7); return printf(\"%d %d\\n\", r, (int)x) < 0; }"
+#define BUSTER_WF_VL_LOCK_FREE(type) \
+    "int main(void) { " type " x = 0; " type " y = (" type ")1; " type " z = __atomic_exchange_n(&x, y, 5); return printf(\"%d %d\\n\", z == 0, __atomic_load_n(&x, 5) == y) < 0; }"
+#define BUSTER_WF_VL_FLOAT16 "int main(void) { _Float16 x = 1.5f; x = x + x; return printf(\"%g\\n\", (double)x) < 0; }"
+
+static const WfVlFeature wf_vl_features[] = {
+    { "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1", BUSTER_WF_VL_SYNC("char"), NULL, false, "'__sync_bool_compare_and_swap'" },
+    { "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_2", BUSTER_WF_VL_SYNC("short"), NULL, false, "'__sync_bool_compare_and_swap'" },
+    { "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4", BUSTER_WF_VL_SYNC("int"), NULL, false, "'__sync_bool_compare_and_swap'" },
+    { "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8", BUSTER_WF_VL_SYNC("long"), NULL, false, "'__sync_bool_compare_and_swap'" },
+    { "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16", BUSTER_WF_VL_SYNC("__int128"), "-mcx16", false, "'__sync_bool_compare_and_swap'" },
+    { "__GCC_ATOMIC_TEST_AND_SET_TRUEVAL", "int main(void) { unsigned char x = 0; int r = __atomic_test_and_set(&x, 5); return printf(\"%d %d\\n\", r, x) < 0; }", NULL, false, "'__atomic_test_and_set'" },
+    { "__GCC_ATOMIC_BOOL_LOCK_FREE", BUSTER_WF_VL_LOCK_FREE("_Bool"), NULL, false, NULL },
+    { "__GCC_ATOMIC_CHAR_LOCK_FREE", BUSTER_WF_VL_LOCK_FREE("char"), NULL, false, NULL },
+    { "__GCC_ATOMIC_CHAR16_T_LOCK_FREE", BUSTER_WF_VL_LOCK_FREE("unsigned short"), NULL, false, NULL },
+    { "__GCC_ATOMIC_CHAR32_T_LOCK_FREE", BUSTER_WF_VL_LOCK_FREE("unsigned"), NULL, false, NULL },
+    { "__GCC_ATOMIC_WCHAR_T_LOCK_FREE", BUSTER_WF_VL_LOCK_FREE("int"), NULL, false, NULL },
+    { "__GCC_ATOMIC_SHORT_LOCK_FREE", BUSTER_WF_VL_LOCK_FREE("short"), NULL, false, NULL },
+    { "__GCC_ATOMIC_INT_LOCK_FREE", BUSTER_WF_VL_LOCK_FREE("int"), NULL, false, NULL },
+    { "__GCC_ATOMIC_LONG_LOCK_FREE", BUSTER_WF_VL_LOCK_FREE("long"), NULL, false, NULL },
+    { "__GCC_ATOMIC_LLONG_LOCK_FREE", BUSTER_WF_VL_LOCK_FREE("long long"), NULL, false, NULL },
+    { "__GCC_ATOMIC_POINTER_LOCK_FREE", BUSTER_WF_VL_LOCK_FREE("char *"), NULL, false, NULL },
+    { "__FLT16_MANT_DIG__", BUSTER_WF_VL_FLOAT16, NULL, false, "undeclared identifier '_Float16'" },
+    { "__FLT16_DIG__", BUSTER_WF_VL_FLOAT16, NULL, false, "undeclared identifier '_Float16'" },
+    { "__FLT16_MIN_EXP__", BUSTER_WF_VL_FLOAT16, NULL, false, "undeclared identifier '_Float16'" },
+    { "__FLT16_MIN_10_EXP__", BUSTER_WF_VL_FLOAT16, NULL, false, "undeclared identifier '_Float16'" },
+    { "__FLT16_MAX_EXP__", BUSTER_WF_VL_FLOAT16, NULL, false, "undeclared identifier '_Float16'" },
+    { "__FLT16_MAX_10_EXP__", BUSTER_WF_VL_FLOAT16, NULL, false, "undeclared identifier '_Float16'" },
+    { "__FLT16_DECIMAL_DIG__", BUSTER_WF_VL_FLOAT16, NULL, false, "undeclared identifier '_Float16'" },
+    { "__FLT16_HAS_DENORM__", BUSTER_WF_VL_FLOAT16, NULL, false, "undeclared identifier '_Float16'" },
+    { "__FLT16_HAS_INFINITY__", BUSTER_WF_VL_FLOAT16, NULL, false, "undeclared identifier '_Float16'" },
+    { "__FLT16_HAS_QUIET_NAN__", BUSTER_WF_VL_FLOAT16, NULL, false, "undeclared identifier '_Float16'" },
+    { "__SIZEOF_INT128__", "int main(void) { __int128 x = 1; x <<= 100; return printf(\"%d\\n\", (int)(x >> 99)) < 0; }", NULL, false, NULL },
+    { "__SIZEOF_FLOAT128__", "int main(void) { __float128 x = 1.5; x = x * x; return printf(\"%g\\n\", (double)x) < 0; }", NULL, false, NULL },
+    { "__SSE2__", "#include <emmintrin.h>\nint main(void) { __m128i x = _mm_set1_epi32(3); return printf(\"%d\\n\", _mm_cvtsi128_si32(_mm_add_epi32(x, x))) < 0; }", NULL, false, NULL },
+    { "__STDC_NO_ATOMICS__", "#include <stdatomic.h>\nint main(void) { atomic_int x = 5; atomic_fetch_add(&x, 2); return printf(\"%d\\n\", atomic_load(&x)) < 0; }", NULL, true, "'__c11_atomic_fetch_add'" },
+    { "__STDC_NO_COMPLEX__", "#include <complex.h>\nint main(void) { double complex z = 1 + 2 * I; z = z * z; return printf(\"%g %g\\n\", creal(z), cimag(z)) < 0; }", NULL, true, NULL },
+    { "__STDC_NO_THREADS__", "#include <threads.h>\nstatic int get(void *p) { return *(int *)p; }\nint main(void) { thrd_t t; int a = 7, r = 0; thrd_create(&t, get, &a); thrd_join(t, &r); return printf(\"%d\\n\", r) < 0; }", NULL, true, NULL },
+    { "__STDC_NO_VLA__", "int main(int c, char **v) { int a[c + 3]; a[c] = 4; return printf(\"%d %d\\n\", (int)sizeof(a), a[c]) < 0; }", NULL, true, NULL },
+    { "__PRAGMA_REDEFINE_EXTNAME", "#pragma redefine_extname other puts\nint other(const char *);\nint main(void) { return other(\"renamed\") < 0; }", NULL, false, "#pragma redefine_extname is not supported" },
+    { "__GCC_ASM_FLAG_OUTPUTS__", "int main(int c, char **v) { int z; __asm__(\"testl %1, %1\" : \"=@ccz\"(z) : \"r\"(c)); return printf(\"%d\\n\", z) < 0; }", NULL, false, "'testl %1, %1' unsupported inline assembly" },
+    { "__GCC_HAVE_DWARF2_CFI_ASM", "int main(void) { __asm__(\".cfi_remember_state\\n.cfi_restore_state\"); return printf(\"cfi\\n\") < 0; }", NULL, false, ".cfi_restore_state' unsupported inline assembly" },
+    { "__SEG_FS", "int main(void) { return printf(\"%d\\n\", *(void *__seg_fs *)0 != 0) < 0; }", NULL, false, "expected an expression after '('" },
+    { "__SEG_GS", "static int get(int __seg_gs *p) { return *p; }\nint main(int c, char **v) { return printf(\"%d\\n\", c > 9 ? get(0) : 1) < 0; }", NULL, false, "malformed parameter declaration" },
+    { "__STDC_EMBED_FOUND__", "static const unsigned char a[] = {\n#embed \"macro.c\" limit(1)\n};\nint main(void) { return printf(\"%d\\n\", a[0]) < 0; }", NULL, false, "invalid preprocessing directive '#embed'" },
+};
+
+// Runs PROGRAM as wf_dr_run does; it must succeed and write OUTPUT anew: a file of an earlier run doesn't count.
+static bool wf_vl_produce(WfFx* fx, const char* what, const char* program, const char* arguments, const char* output)
+{
+    wf_dr_remove(fx, output);
+    bool ok = wf_dr_need(fx, what, program, "", "%s", arguments);
+    if (ok && !wf_dr_filled(fx, output))
+    {
+        wf_fx_fail(fx, "%s, %s: exit 0 without %s", wf_dr_name(program), what, output);
+        ok = false;
+    }
+    return ok;
+}
+
+// wf_vl_produce's control: a program that succeeds and writes nothing, beside the file of an earlier run.
+static void wf_vl_produce_control(WfFx* fx)
+{
+    WfFx control = *fx;
+    control.quiet = true;
+    control.bad = 0u;
+    wf_fx_need(fx, wf_write_text(wf_dr_at(fx, "stale.o"), "stale") ? 0 : 1, "stale.o");
+    if (wf_vl_produce(&control, "control", "true", "", "stale.o") || control.bad != 1u)
+    {
+        wf_fx_fail(fx, "the features' control: a success without an output is %u failures, not 1", control.bad);
+    }
+}
+
+// For each driver and target: where a macro of wf_vl_features promises the feature, its program must compile, link and print what
+// clang's does; where it doesn't, the program must be refused with the feature's message and leave no object.
+static void wf_vl_feature(WfFx* fx, uint32_t index)
+{
+    static const char* const targets[] = {
+        "",
+        "-std=c17",
+        "--wf-opt -O2",
+        "--wf-opt -O2 -march=x86-64-v2",
+        "--wf-opt -O2 -march=x86-64-v3",
+        "--wf-opt -O2 -march=x86-64-v4",
+        "--wf-opt -O2 -march=znver5",
+    };
+    const WfVlFeature* const feature = &wf_vl_features[index];
+    char text[2048], label[256], arguments[256];
+    snprintf(text, sizeof(text), "#ifdef %s\n_Static_assert(0, \"the macro is defined\");\n#endif\nint feature;\n", feature->macro);
+    wf_fx_need(fx, wf_write_text(wf_dr_at(fx, "macro.c"), text) ? 0 : 1, "macro.c");
+    snprintf(text, sizeof(text), "int printf(const char *, ...);\n%s\n", feature->program);
+    wf_fx_need(fx, wf_write_text(wf_dr_at(fx, "use.c"), text) ? 0 : 1, "use.c");
+    snprintf(arguments, sizeof(arguments), "-w %s use.c -o want -lm", feature->option != NULL ? feature->option : "");
+    if (wf_vl_produce(fx, feature->macro, fx->clang, arguments, "want"))
+    {
+        for (uint32_t t = 0u; t < BUSTER_WF_FX_COUNT(targets); t += 1u)
+        {
+            snprintf(label, sizeof(label), "%s [%s]", feature->macro, targets[t]);
+            wf_dr_remove(fx, "macro.o");
+            const int probe = wf_dr_run(fx, fx->cc, "", "%s -c -w macro.c -o macro.o", targets[t]);
+            const bool defined = wf_fx_exited_refusing(probe) && wf_file_has(fx->log, "the macro is defined");
+            if (!defined && (probe != 0 || !wf_dr_filled(fx, "macro.o")))
+            {
+                wf_fx_fail(fx, "%s: the macro's probe exits %d, or wrote no object:", label, probe);
+                wf_fx_print_file(fx->log);
+            }
+            else if (defined != feature->absence)
+            {
+                snprintf(arguments, sizeof(arguments), "%s -c -w use.c -o use.o", targets[t]);
+                if (wf_vl_produce(fx, label, fx->cc, arguments, "use.o") && wf_vl_produce(fx, label, fx->clang, "use.o -o got -lm", "got"))
+                {
+                    wf_vl_same_programs(fx, label, wf_dr_at(fx, "want"), wf_dr_at(fx, "got"), NULL, NULL);
+                }
+            }
+            else if (feature->refusal == NULL)
+            {
+                wf_fx_fail(fx, "%s: the macro says that the engine lacks a feature that it has", label);
+            }
+            else
+            {
+                wf_dr_remove(fx, "use.o");
+                wf_dr_refuse(fx, feature->refusal, fx->cc, "", "%s -c -w use.c -o use.o", targets[t]);
+                wf_dr_need_absent(fx, label, "use.o");
+            }
+        }
+    }
+}
+
 typedef void WfVlCheck(WfFx* fx);
 
 // The longest first, so that no process ends with one of them.
@@ -3642,6 +4054,7 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_differentials,
     wf_vl_static_linkage,
     wf_vl_open_array,
+    wf_vl_version,
     wf_vl_always_inline,
     wf_vl_long_double_header,
     wf_vl_hashes,
@@ -3700,9 +4113,12 @@ static void wf_vl_values(WfFx* fx)
     wf_vl_run(fx, "unit", units, wf_vl_unit);
     const uint32_t bad_units = fx->bad;
     wf_vl_run(fx, "check", BUSTER_WF_FX_COUNT(wf_vl_checks) + BUSTER_WF_FX_COUNT(wf_vl_groups) + BUSTER_WF_VL_TILES, wf_vl_rest);
+    wf_vl_produce_control(fx);
+    wf_vl_run(fx, "feature", BUSTER_WF_FX_COUNT(wf_vl_features), wf_vl_feature);
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_vl_groups); i += 1u)
     {
         rows += wf_vl_groups[i].count;
     }
-    printf("value fixtures: %u failures over %u units and %u in the other checks (%u rows of refusals, %u tile targets)\n", bad_units, units, fx->bad - bad_units, rows, BUSTER_WF_VL_TILES);
+    printf("value fixtures: %u failures over %u units and %u in the other checks (%u rows of refusals, %u tile targets, %u feature macros)\n", bad_units, units, fx->bad - bad_units, rows, BUSTER_WF_VL_TILES,
+           (uint32_t)BUSTER_WF_FX_COUNT(wf_vl_features));
 }

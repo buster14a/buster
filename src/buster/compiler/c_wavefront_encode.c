@@ -1536,14 +1536,121 @@ static inline __attribute__((always_inline)) uint32_t wf_add_sym_id(WfEngine* en
     return idx;
 }
 
-BUSTER_WF_PRESERVE_MOST
-static uint32_t wf_add_data_reloc_cold(WfEngine* eng, uint32_t data_off, uint32_t sym_idx, int32_t addend, uint32_t rtype)
+// Forgets the index of data_relocs: they or their offsets changed other than by the functions below.
+static inline void wf_data_reloc_index_drop(WfEngine* eng)
 {
-    uint32_t result;
-    bool done = false;
-    if (BUSTER_UNLIKELY(eng->data_reloc_count > 0u && data_off <= eng->data_reloc_max_off))
+    eng->data_reloc_index_lo = 0u;
+    eng->data_reloc_index_hi = 0u;
+}
+
+// Relocations at the end of data_relocs were given back: the index keeps the ones before them.
+static inline void wf_data_reloc_index_cut(WfEngine* eng)
+{
+    const uint32_t count = eng->data_reloc_count;
+    eng->data_reloc_index_hi = eng->data_reloc_index_hi < count ? eng->data_reloc_index_hi : count;
+    eng->data_reloc_index_lo = eng->data_reloc_index_lo < count ? eng->data_reloc_index_lo : count;
+}
+
+// The relocation that the index has in the 8 bytes `word`: its number from 1 on, or 0.
+static inline uint32_t wf_data_reloc_in_word(const WfEngine* eng, uint32_t word)
+{
+    const uint32_t number = word < BUSTER_WF_DATA_RELOC_WORDS ? eng->data_reloc_index[word] : 0u;
+    const bool held = number > eng->data_reloc_index_lo && number <= eng->data_reloc_index_hi;
+    return held && eng->data_relocs[number - 1u].offset / 8u == word ? number : 0u;
+}
+
+// Puts relocation `number` in the index, unless another one in it starts in the same 8 bytes.
+static bool wf_data_reloc_index_put(WfEngine* eng, uint32_t number)
+{
+    const uint32_t word = eng->data_relocs[number - 1u].offset / 8u;
+    const uint32_t other = wf_data_reloc_in_word(eng, word);
+    const bool fits = word < BUSTER_WF_DATA_RELOC_WORDS && (other == 0u || other == number);
+    if (fits)
     {
-        for (uint32_t i = eng->data_reloc_count; i > eng->data_reloc_from; i -= 1u)
+        eng->data_reloc_index[word] = number;
+    }
+#if BUSTER_WF_ENABLE_TRACE
+    if (BUSTER_UNLIKELY(eng->census != NULL))
+    {
+        eng->census->data_reloc_seen += 1u;
+    }
+#endif
+    return fits;
+}
+
+// Whether the index has all relocations from data_reloc_from on, once this has added the ones it lacks: each is added once
+// for as long as the index holds. A few are found faster by looking at them, as are all in a unit that seldom searches,
+// for which the index's first pages would cost more, and those the index can't hold, two in the same 8 bytes.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_data_reloc_index_ready_cold(WfEngine* eng)
+{
+    const uint32_t count = eng->data_reloc_count;
+    const uint32_t from = eng->data_reloc_from;
+    bool ready = eng->data_reloc_looks >= BUSTER_WF_DATA_RELOC_LOOKS && count > from && count - from > 16u;
+#if BUSTER_WF_ENABLE_TRACE
+    ready = ready && !(eng->census != NULL && eng->census->data_reloc_scan);
+#endif
+    if (ready && eng->data_reloc_index == NULL)
+    {
+        void* const m = mmap(NULL, BUSTER_WF_DATA_RELOC_WORDS * sizeof(uint32_t), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        eng->data_reloc_index = m != MAP_FAILED ? (uint32_t*)m : NULL;
+        ready = eng->data_reloc_index != NULL;
+        if (ready)
+        {
+            // Few of its pages are used, and the kernel takes longer to clear a huge one than all the searches of most units.
+            (void)madvise(m, BUSTER_WF_DATA_RELOC_WORDS * sizeof(uint32_t), MADV_NOHUGEPAGE);
+        }
+    }
+    if (ready)
+    {
+        if (eng->data_reloc_index_lo == eng->data_reloc_index_hi)
+        {
+            eng->data_reloc_index_lo = from;
+            eng->data_reloc_index_hi = from;
+        }
+        while (ready && eng->data_reloc_index_hi < count)
+        {
+            eng->data_reloc_index_hi += 1u;
+            ready = wf_data_reloc_index_put(eng, eng->data_reloc_index_hi);
+        }
+        while (ready && eng->data_reloc_index_lo > from)
+        {
+            eng->data_reloc_index_lo -= 1u;
+            ready = wf_data_reloc_index_put(eng, eng->data_reloc_index_lo + 1u);
+        }
+        if (!ready)
+        {
+            wf_data_reloc_index_drop(eng);
+        }
+    }
+#if BUSTER_WF_ENABLE_TRACE
+    if (BUSTER_UNLIKELY(eng->census != NULL))
+    {
+        eng->census->data_reloc_indexed += ready ? 1u : 0u;
+    }
+#endif
+    return ready;
+}
+
+// The relocation at data_off, from data_reloc_from on: its number from 1 on, or 0.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_data_reloc_find_cold(WfEngine* eng, uint32_t data_off)
+{
+    uint32_t number = 0u;
+    if (wf_data_reloc_index_ready_cold(eng))
+    {
+        number = wf_data_reloc_in_word(eng, data_off / 8u);
+        number = number > eng->data_reloc_from && eng->data_relocs[number - 1u].offset == data_off ? number : 0u;
+#if BUSTER_WF_ENABLE_TRACE
+        if (BUSTER_UNLIKELY(eng->census != NULL))
+        {
+            eng->census->data_reloc_seen += 1u;
+        }
+#endif
+    }
+    else
+    {
+        for (uint32_t i = eng->data_reloc_count; i > eng->data_reloc_from && number == 0u; i -= 1u)
         {
 #if BUSTER_WF_ENABLE_TRACE
             if (BUSTER_UNLIKELY(eng->census != NULL))
@@ -1551,15 +1658,28 @@ static uint32_t wf_add_data_reloc_cold(WfEngine* eng, uint32_t data_off, uint32_
                 eng->census->data_reloc_seen += 1u;
             }
 #endif
-            if (eng->data_relocs[i - 1u].offset == data_off)
-            {
-                eng->data_relocs[i - 1u].sym_idx = sym_idx;
-                eng->data_relocs[i - 1u].addend = addend;
-                eng->data_relocs[i - 1u].type = rtype;
-                result = i - 1u;
-                done = true;
-                break;
-            }
+            number = eng->data_relocs[i - 1u].offset == data_off ? i : 0u;
+            eng->data_reloc_looks += eng->data_reloc_looks < BUSTER_WF_DATA_RELOC_LOOKS ? 1u : 0u;
+        }
+    }
+    return number;
+}
+
+BUSTER_WF_PRESERVE_MOST
+static uint32_t wf_add_data_reloc_cold(WfEngine* eng, uint32_t data_off, uint32_t sym_idx, int32_t addend, uint32_t rtype)
+{
+    uint32_t result;
+    bool done = false;
+    if (BUSTER_UNLIKELY(eng->data_reloc_count > 0u && data_off <= eng->data_reloc_max_off))
+    {
+        const uint32_t number = wf_data_reloc_find_cold(eng, data_off);
+        if (number != 0u)
+        {
+            eng->data_relocs[number - 1u].sym_idx = sym_idx;
+            eng->data_relocs[number - 1u].addend = addend;
+            eng->data_relocs[number - 1u].type = rtype;
+            result = number - 1u;
+            done = true;
         }
     }
     if (!done)
@@ -1593,30 +1713,36 @@ static uint32_t wf_add_data_reloc_cold(WfEngine* eng, uint32_t data_off, uint32_
     return result;
 }
 
+// Takes out the relocation numbered `number` from 1 on; the last one takes its place.
+BUSTER_WF_PRESERVE_COLD
+static void wf_data_reloc_remove_cold(WfEngine* eng, uint32_t number)
+{
+    const uint32_t last = eng->data_reloc_count;
+    eng->data_relocs[number - 1u] = eng->data_relocs[last - 1u];
+    eng->data_reloc_count = last - 1u;
+    wf_data_reloc_index_cut(eng);
+    const bool moved = number > eng->data_reloc_index_lo && number <= eng->data_reloc_index_hi;
+    if (moved && !wf_data_reloc_index_put(eng, number))
+    {
+        wf_data_reloc_index_drop(eng);
+    }
+    const bool is_tls = eng->data_sec == eng->tdata; // the other section's table keeps its order (#5850)
+    for (uint32_t f = 0u; f < eng->label_data_fixup_count; f += 1u)
+    {
+        WfLabelDataFixup* const lf = &eng->label_data_fixups[f];
+        lf->data_reloc_idx = lf->is_tls == is_tls && lf->data_reloc_idx == last - 1u ? number - 1u : lf->data_reloc_idx;
+    }
+}
+
 BUSTER_WF_PRESERVE_MOST
 static void wf_clear_data_reloc_cold(WfEngine* eng, uint32_t data_off)
 {
     if (!BUSTER_LIKELY(eng->data_reloc_count == 0u || data_off > eng->data_reloc_max_off))
     {
-        for (uint32_t i = eng->data_reloc_count; i > eng->data_reloc_from; i -= 1u)
+        const uint32_t number = wf_data_reloc_find_cold(eng, data_off);
+        if (number != 0u)
         {
-#if BUSTER_WF_ENABLE_TRACE
-            if (BUSTER_UNLIKELY(eng->census != NULL))
-            {
-                eng->census->data_reloc_seen += 1u;
-            }
-#endif
-            if (eng->data_relocs[i - 1u].offset == data_off)
-            {
-                eng->data_relocs[i - 1u] = eng->data_relocs[--eng->data_reloc_count];
-                const bool is_tls = eng->data_sec == eng->tdata; // the other section's table keeps its order (#5850)
-                for (uint32_t f = 0u; f < eng->label_data_fixup_count; f += 1u)
-                {
-                    WfLabelDataFixup* const lf = &eng->label_data_fixups[f];
-                    lf->data_reloc_idx = lf->is_tls == is_tls && lf->data_reloc_idx == eng->data_reloc_count ? i - 1u : lf->data_reloc_idx;
-                }
-                break;
-            }
+            wf_data_reloc_remove_cold(eng, number);
         }
     }
 }
@@ -2379,6 +2505,14 @@ static uint32_t wf_extra_sec_get(WfEngine* eng, WfExtraLayout* xl, uint32_t name
     return at;
 }
 
+// The bytes of `.PRIO` in the name wf_extra_name_cold writes: a dot and the digits of prio - 1, which is at most 65534.
+static inline uint32_t wf_extra_prio_len(uint32_t prio)
+{
+    const uint32_t v = prio - 1u;
+    const uint32_t digits = 1u + (v >= 10u) + (v >= 100u) + (v >= 1000u) + (v >= 10000u);
+    return prio != BUSTER_WF_INIT_PRIO_NONE ? digits + 1u : 0u;
+}
+
 // Lays out the sections and moves the placed objects' symbols; returns false when there are none.
 BUSTER_WF_COLD
 static bool wf_extra_layout_cold(WfEngine* eng, WfExtraLayout* xl)
@@ -2474,8 +2608,7 @@ static bool wf_extra_layout_cold(WfEngine* eng, WfExtraLayout* xl)
         s->sh = shn++;
         s->sh_rel = s->nrel != 0u ? shn++ : 0u;
         max_align = s->align > max_align ? s->align : max_align;
-        const uint32_t base_len = s->kind >= BUSTER_WF_EXTRA_INIT ? 11u + (s->prio != BUSTER_WF_INIT_PRIO_NONE ? 6u : 0u)
-                                                                 : eng->ident_str_len[s->name_id];
+        const uint32_t base_len = s->kind >= BUSTER_WF_EXTRA_INIT ? 11u + wf_extra_prio_len(s->prio) : eng->ident_str_len[s->name_id];
         region = (region + s->align - 1u) & ~(s->align - 1u);
         s->off = region;
         region += s->kind == BUSTER_WF_EXTRA_NOBITS ? 0u : s->size;

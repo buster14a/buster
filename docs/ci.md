@@ -541,7 +541,7 @@ compiler; three items, `r1` to `r3`, each running its shard of
 compiler tree, and `fw1`, the Wavefront C17 fuzzer built and run with clang for
 the explicit vector target; both have planted crash-replay proofs; see
 "In-process coverage-guided fuzzing"), and `wavefront` (`9700x.yml`'s Wavefront
-gate items, #5466, #5467: `w1` and `w2`, which share `wf_gates`' thirteen gates
+gate items, #5466, #5467: `w1` and `w2`, which share `wf_gates`' fourteen gates
 (#5966), and `m1` and
 `t1`, its MemorySanitizer and ThreadSanitizer gates where the caller's
 `configurations` adds them; see "Wavefront gates on hosted runners").
@@ -2250,18 +2250,19 @@ qualification can start.
 
 ## Wavefront gates on hosted runners
 
-The wavefront compiler's thirteen gates (`tools/wavefront/wf_gates.c`, [guide](commands/wavefront.md#wf_gates)) run on
+The wavefront compiler's fourteen gates (`tools/wavefront/wf_gates.c`, [guide](commands/wavefront.md#wf_gates)) run on
 every pull request and merge-queue candidate that changes code, and on every other run whose hosted rows run (#5466):
 9700x.yml's `wavefront` job, `Wavefront gates`, beside the rows, is drawn.yml's `wavefront` row, whose items `w1`
 and `w2` draw an AVX-512 runner each as the rows' items do ([the vector row](#the-vector-row)); a pull request therefore draws three
 items, `n1`, `w1` and `w2`, 3 candidates each. Where the test job runs the sanitizer configurations (merge-queue candidates
 and the full scope), `drawn.yml`'s `configurations` input switches the `wavefront` row to `wavefront memory thread`
-(#5467): `w1` and `w2` (the thirteen gates, now with LeakSanitizer enabled in `san`), `m1` (`wf_gates --only msan`, MemorySanitizer
-with origins over `--test`, every corpus and the preamble pool's fixtures) and `t1` (`wf_gates --only tsan,csmith`:
+(#5467): `w1` and `w2` (the fourteen gates, now with LeakSanitizer enabled in `san`), `m1` (`wf_gates --only msan`, MemorySanitizer
+with origins over `--test`, every corpus and the preamble pool's fixtures) and `t1` (`wf_gates --only tsan,csmith,gen`:
 ThreadSanitizer on `--wf-pipe` across SQLite at four tile sizes, Lua's units and `raddbg_main.c`, checking every object
 against `buster-wf-cc`; and [Csmith's programs for fixed
 seeds](commands/wavefront-optimizer.md#differential-runs-wf_opt_diff-5524) through the plain drivers, here because `t1` ended 130 s
-before the queue's last job on 22 December 2026). Together with the linker pool's `n1`, `a1`, `t1`, `m1`, a merge-queue candidate runs 8 items
+before the queue's last job on 22 December 2026; and [generated expressions and
+initializers](commands/wavefront-checks.md#generated-expressions-and-initializers-wf_gen-5638) against clang and gcc, #5638). Together with the linker pool's `n1`, `a1`, `t1`, `m1`, a merge-queue candidate runs 8 items
 (24 draw-1 candidates) in two drawn rows, each with its own verdict. Each `m1` and `t1` item runs
 `tools/ci/sanitizers.c host`, `configure`, `probe` and `audit` so fatal symbolized proofs and child-report auditing
 apply as on the linker sanitizer items. The `w1` and `w2` items build `wf_gates` with the pinned Clang and share its gates:

@@ -3,7 +3,7 @@
 // gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
 // MATRIX ROW ANSWER PLACE..., or MATRIX ROW PLACE ANSWER OTHER_ROW... where rows are crossed, `*` for the other rows not
 // named. `CLANG || GCC`: they differ, and picks.tsv says which is right.
-// tables 32b251851113d2e3
+// tables 5f19102d513a7770
 decl	int @	1004	file	static	extern	in-parentheses	second-in-list	declared-twice	member	second-member	typedef	block	block-static	block-extern	block-list	block-typedef	for	parameter	old-parameter	typeof	compound-literal
 decl	int @	1	prototype	abstract-prototype	returned	cast	association	va-arg
 decl	int @	4	sizeof	alignof
@@ -1824,6 +1824,11 @@ expr	&*vp	refused	address	assigned	chosen
 expr	&*vp	8	sizeof	alignof
 expr	&*vp	99	typeof	auto
 expr	&*vp	2	null
+expr	&vp[1]	14	type	promoted
+expr	&vp[1]	refused	address	assigned	chosen
+expr	&vp[1]	8	sizeof	alignof
+expr	&vp[1]	99	typeof	auto
+expr	&vp[1]	2	null
 expr	vp + 1	14	type	promoted
 expr	vp + 1	refused	address	assigned	chosen
 expr	vp + 1	8	sizeof	alignof

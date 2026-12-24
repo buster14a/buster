@@ -155,12 +155,16 @@ static inline uint32_t wf_ai_find(const uint32_t* names, uint32_t count, uint32_
 
 // Brings def_names up to the definitions kept back so far. False when they are too many.
 BUSTER_WF_UNLIKELY_OZ
-static bool wf_ai_list_defs_cold(const WfEngine* eng, WfAlwaysInline* st)
+static bool wf_ai_list_defs_cold(WfEngine* eng, WfAlwaysInline* st)
 {
     const WfDeferredInline* const defs = (const WfDeferredInline*)eng->inl_defs;
     const uint32_t count = wf_ai_def_count(eng);
     const bool fits = count < BUSTER_WF_AI_MAX_DEFS;
     uint32_t n = st->def_count;
+#if BUSTER_WF_OPT
+    // Also of the functions behind the one that is being read.
+    const uint32_t names = wf_opt_names_in_body(eng, BUSTER_WF_OPT_NAMES_END);
+#endif
     if (fits && st->listed == 0u)
     {
         // The list is written at once, and a page that faults costs several times one mapped here.
@@ -175,6 +179,9 @@ static bool wf_ai_list_defs_cold(const WfEngine* eng, WfAlwaysInline* st)
         st->defs[n] = (uint16_t)i;
         n += (d->inl_flags & BUSTER_WF_INL_ALWAYS) != 0u ? 1u : 0u;
     }
+#if BUSTER_WF_OPT
+    (void)wf_opt_names_in_body(eng, names);
+#endif
     st->def_count = n;
     st->listed = fits ? count : st->listed;
     return fits;
@@ -517,7 +524,17 @@ static uint32_t wf_ai_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t name_id, bo
                 wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo, saved_locals);
             }
             eng->local_scope_depth = 0u;
+#if BUSTER_WF_OPT
+            const bool stored = wf_opt_should_capture(eng);
+            const uint32_t names = stored ? wf_opt_names_for(eng, st->defs[at]) : 0u;
+#endif
             result = wf_ai_read_fn(eng, st, st->defs[at]);
+#if BUSTER_WF_OPT
+            if (stored)
+            {
+                (void)wf_opt_names_for(eng, names);
+            }
+#endif
             eng->local_scope_depth = saved_scope;
             if (saved_undo != 0u || saved_tag_undo != 0u)
             {
@@ -575,7 +592,7 @@ static inline bool wf_ai_body_is_private(const WfAlwaysInline* st)
     return st->depth != 0u && (st->fns[st->active[st->depth - 1u]].flags & WF_AI_ADDRESS) == 0u;
 }
 
-// The end of the argument at s: its `,` at the depth of the call's `(` at lparen, or the call's `)` rp.
+// The end of the argument at s: its `,` at the depth of the call's `(` at lparen, or the call's `)` rp. A comma in brackets is an operator.
 static uint32_t wf_ai_argument_end(const WfTile* tile, uint32_t s, uint32_t rp, uint32_t lparen)
 {
     uint32_t e = wf_next_bit(tile->comma_mask, s, rp);
@@ -583,7 +600,7 @@ static uint32_t wf_ai_argument_end(const WfTile* tile, uint32_t s, uint32_t rp, 
     {
         e = wf_next_bit(tile->comma_mask, e + 1u, rp);
     }
-    return e;
+    return BUSTER_UNLIKELY(wf_has_kind(tile->kind, s, e, WF_TOK_LBRACKET)) ? wf_find_comma(tile->kind, s, rp) : e;
 }
 
 // Loads v into reg as a value of the scalar type ty, as the initializer of a variable of that type is.
@@ -897,6 +914,10 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     const uint8_t saved_link = eng->decl_link_attrs;
     const bool saved_packed = eng->decl_is_packed;
     const WfTyEx saved_ex = eng->last_ty_extra;
+#if BUSTER_WF_OPT
+    // Its body has the names of its own definition, before the caller's or after it.
+    const uint32_t names = wf_opt_should_capture(eng) ? wf_opt_names_in_body(eng, f->def) : 0u;
+#endif
     wf_ai_hide_caller(eng, f);
     for (uint32_t a = 0u; a < f->nparams; a += 1u)
     {
@@ -969,6 +990,12 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     {
         wf_tag_pop_to(eng, saved_tag_undo);
     }
+#if BUSTER_WF_OPT
+    if (wf_opt_should_capture(eng))
+    {
+        (void)wf_opt_names_in_body(eng, names);
+    }
+#endif
     eng->fn_at_bloom = saved_bloom;
     eng->fn_nat = saved_nat;
     eng->lazy_tile_used = saved_used;

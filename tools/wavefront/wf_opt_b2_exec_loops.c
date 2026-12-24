@@ -208,10 +208,13 @@ static void b2x_gen_loop_updates(B2xGen* g)
         }
         snprintf(row, sizeof(row), "  %%1$c:i1 = icmp ult %%63, %%41\n  %%$c:%s = select %%1$c, $a, $b\n", t->name);
         b2x_loop_updates(g, type, "select", "", row, t->b, 27u);
-        for (uint32_t what = WF_VEC_LAST_UN + 1u; what < WF_VEC_COUNT && type == B2X_LOOP_V128; what += 1u)
+        for (uint32_t what = 0u; what < WF_VEC_COUNT && type == B2X_LOOP_V128; what += 1u)
         {
-            snprintf(row, sizeof(row), "  %%$c:v128 = vec.bin %s $a, $b imm %u\n", wf_ir_vec_names[what], what == WF_VEC_PALIGNR ? 5u : 0u);
-            b2x_loop_updates(g, type, wf_ir_vec_names[what], "", row, t->b, 11u);
+            if (wf_ir_vec_ties(what, 16u))
+            {
+                snprintf(row, sizeof(row), "  %%$c:v128 = vec.bin %s $a, $b imm %u\n", wf_ir_vec_names[what], what == WF_VEC_PALIGNR ? 5u : 0u);
+                b2x_loop_updates(g, type, wf_ir_vec_names[what], "", row, t->b, 11u);
+            }
         }
     }
     // Conversions of the variable's own low bits.
@@ -834,6 +837,91 @@ static void b2x_gen_loop_starts(B2xGen* g)
     }
 }
 
+// Shapes of loops that B2's search takes apart (#6298), each with a counter of its own that lives in one home: 3 of a kind in a
+// row, or enough for more than 64 blocks, alone and inside another loop.
+static void b2x_gen_loop_rows(B2xGen* g)
+{
+    enum Kind
+    {
+        PLAIN,       // the exit is tested first
+        TWO_BACK,    // it jumps back before its exit and after it
+        FOREVER,     // only a `break` leaves it
+        TWO_ENTRIES, // a cycle that is entered in two places, which is no loop
+        KINDS,
+    };
+    static const char* const names[KINDS] = { "plain", "two_back", "forever", "two_entries" };
+    for (uint32_t n = 0u; n < 4u * KINDS; n += 1u)
+    {
+        const uint32_t kind = n / 4u;
+        const uint32_t count = n % 2u != 0u ? 24u : 3u;
+        const bool inside = n % 4u >= 2u;
+        const uint32_t end = 2u + 5u * count;
+        B2xCase* const c = &g->cases[g->count];
+        g->count += 1u;
+        snprintf(c->name, sizeof(c->name), "loop_row_%s_%u%s", names[kind], count, inside ? "_inside" : "");
+        c->inputs = B2X_LOOP;
+        b2x_put(g, "fn @%s(i64, i64, i64) -> i64 [auto] {\n  homes [i64, i64", c->name);
+        for (uint32_t k = 0u; k < count; k += 1u)
+        {
+            b2x_put(g, ", i64");
+        }
+        b2x_put(g, "]\nbb0:\n  %%0:i64 = param 0\n  %%1:i64 = param 1\n  %%2:i64 = param 2\n  %%3:i64 = iconst 0\n  %%4:i64 = iconst 1\n  %%5:i64 = iconst 3\n");
+        b2x_put(g, "  %%6:i64 = and %%2, %%5\n  %%7:i64 = iconst 2\n  home_write %%h0 = %%0\n  home_write %%h1 = %%3\n  br bb1\n");
+        // bb1 is the loop around the others, or runs once.
+        b2x_put(g, "bb1:\n  %%8:i1 = icmp ult %%h1, %s\n  cond_br %%8, bb2, bb%u\n", inside ? "%7" : "%4", end + 1u);
+        for (uint32_t k = 0u; k < count; k += 1u)
+        {
+            const uint32_t b = 2u + 5u * k; // the block in front, and four more
+            const uint32_t v = 20u + 12u * k;
+            const uint32_t i = 2u + k;
+            b2x_put(g, "bb%u:\n  %%%u:i64 = add %%h0, %%%u\n  home_write %%h0 = %%%u\n  home_write %%h%u = %%3\n", b, v, k % 2u, v, i);
+            if (kind == PLAIN || kind == TWO_BACK)
+            {
+                b2x_put(g, "  br bb%u\nbb%u:\n  %%%u:i64 = and %%h%u, %%4\n  %%%u:i1 = icmp ne %%%u, %%3\n", b + 1u, b + 1u, v + 1u, i, v + 2u, v + 1u);
+                // A plain loop has its test here, and the other one a way that jumps back without it.
+                if (kind == PLAIN)
+                {
+                    b2x_put(g, "  %%%u:i1 = icmp ult %%h%u, %%6\n  cond_br %%%u, bb%u, bb%u\n", v + 3u, i, v + 3u, b + 2u, b + 5u);
+                }
+                else
+                {
+                    b2x_put(g, "  cond_br %%%u, bb%u, bb%u\n", v + 2u, b + 2u, b + 4u);
+                }
+                b2x_put(g, "bb%u:\n  %%%u:i64 = xor %%h0, %%h%u\n  %%%u:i1 = icmp ult %%h%u, %%6\n  home_write %%h0 = %%%u\n", b + 2u, v + 4u, i, v + 5u, i, v + 4u);
+                if (kind == PLAIN)
+                {
+                    b2x_put(g, "  cond_br %%%u, bb%u, bb%u\n", v + 2u, b + 3u, b + 4u);
+                }
+                else
+                {
+                    b2x_put(g, "  cond_br %%%u, bb%u, bb%u\n", v + 5u, b + 3u, b + 5u);
+                }
+                for (uint32_t s = 0u; s < 2u; s += 1u)
+                {
+                    b2x_put(g, "bb%u:\n  %%%u:i64 = %s %%h0, %%1\n  %%%u:i64 = add %%h%u, %%4\n  home_write %%h0 = %%%u\n  home_write %%h%u = %%%u\n  br bb%u\n",
+                            b + 3u + s, v + 6u + 2u * s, s == 0u ? "add" : "mul", v + 7u + 2u * s, i, v + 6u + 2u * s, i, v + 7u + 2u * s, b + 1u);
+                }
+            }
+            else if (kind == FOREVER)
+            {
+                b2x_put(g, "  br bb%u\nbb%u:\n  %%%u:i1 = icmp uge %%h%u, %%6\n  cond_br %%%u, bb%u, bb%u\n", b + 1u, b + 1u, v + 1u, i, v + 1u, b + 2u, b + 3u);
+                b2x_put(g, "bb%u:\n  %%%u:i64 = xor %%h0, %%2\n  home_write %%h0 = %%%u\n  br bb%u\n", b + 2u, v + 2u, v + 2u, b + 5u);
+                b2x_put(g, "bb%u:\n  %%%u:i64 = add %%h0, %%1\n  home_write %%h0 = %%%u\n  br bb%u\n", b + 3u, v + 3u, v + 3u, b + 4u);
+                b2x_put(g, "bb%u:\n  %%%u:i64 = add %%h%u, %%4\n  home_write %%h%u = %%%u\n  br bb%u\n", b + 4u, v + 4u, i, i, v + 4u, b + 1u);
+            }
+            else
+            {
+                b2x_put(g, "  %%%u:i64 = and %%h0, %%4\n  %%%u:i1 = icmp ne %%%u, %%3\n  cond_br %%%u, bb%u, bb%u\n", v + 1u, v + 2u, v + 1u, v + 2u, b + 1u, b + 2u);
+                b2x_put(g, "bb%u:\n  %%%u:i64 = xor %%h0, %%1\n  home_write %%h0 = %%%u\n  br bb%u\n", b + 1u, v + 3u, v + 3u, b + 2u);
+                b2x_put(g, "bb%u:\n  %%%u:i64 = add %%h0, %%h%u\n  %%%u:i64 = add %%h%u, %%4\n  %%%u:i1 = icmp ult %%h%u, %%6\n", b + 2u, v + 4u, i, v + 5u, i, v + 6u, i);
+                b2x_put(g, "  home_write %%h0 = %%%u\n  home_write %%h%u = %%%u\n  cond_br %%%u, bb%u, bb%u\n", v + 4u, i, v + 5u, v + 6u, b + 1u, b + 3u);
+                b2x_put(g, "bb%u:\n  %%%u:i64 = not %%h0\n  home_write %%h0 = %%%u\n  br bb%u\nbb%u:\n  br bb%u\n", b + 3u, v + 7u, v + 7u, b + 4u, b + 4u, b + 5u);
+            }
+        }
+        b2x_put(g, "bb%u:\n  %%9:i64 = add %%h1, %%4\n  home_write %%h1 = %%9\n  br bb1\nbb%u:\n  %%10:i64 = not %%h0\n  ret %%10\n}\n", end, end + 1u);
+    }
+}
+
 static void b2x_gen_loops(B2xGen* g)
 {
     b2x_gen_loop_starts(g);
@@ -852,4 +940,5 @@ static void b2x_gen_loops(B2xGen* g)
     b2x_gen_old_conditions(g);
     b2x_gen_choices(g);
     b2x_gen_loop_ends(g);
+    b2x_gen_loop_rows(g);
 }

@@ -1,0 +1,166 @@
+# Wavefront: vectors of 32 and 64 bytes, and masks
+
+What `buster-wf-opt` does with them, and what other compilers do with C's. **Wide** means 32 or 64 bytes here. Part of
+[the wavefront guide](wavefront.md). [The optimizer's guide](wavefront-optimizer.md) has the rest of that driver, and [the
+design](../wavefront-vectors.md) the reasons.
+
+**No C source makes a wide value or a mask in a register yet.** The IR has them for [SPMD code](../spmd.md), and the generated functions of
+`wf_opt_b2_test --exec` test them. C's own vectors of these sizes [stay in
+memory](#vectors-wider-than-16-bytes-with-an-avx-target-5849).
+
+## Values in registers (#6125)
+
+The IR's `v256` and `v512` are loaded, stored, copied, chosen by `select`, merged by phis and homes, passed and returned.
+
+- **Features:** a function has what its target allows (`WfOptFunc.isa`), which B1 takes from `-march` and `-m`. The text form has
+  it beside the other flags, `[auto, x86-64-v3]`, or as `isa=0x...` where no level is just that. Nothing is printed for baseline
+  x86-64. The IR's verifier refuses a value, a parameter or a home of 32 bytes without AVX2, and one of 64 without the AVX-512 of
+  `x86-64-v4` (F, BW, CD, DQ, VL). It also refuses a wide argument in a call that may be variadic: an unnamed one goes in
+  memory, and the row can't say which those are.
+- **Registers:** `zmm16` to `zmm31` are numbers 48 to 63. They are for wide values alone, which take one of them first if the
+  function has that AVX-512. Everything else keeps to `zmm0` to `zmm15`.
+- **Spill slots** have two sizes: 16 bytes, from `%rbp`, and 32 or 64, that of the function's widest value. B2 gives wide slot J the
+  displacement J times that size. K-Emit finds the place (`wf_ke_wide_needs`): right above the outgoing arguments, from
+  `%rsp`, which it rounds down to a multiple of the size, or below all else, from `%rbp` and unaligned, if an `alloca` moves
+  `%rsp`.
+- **A borrowed vector register** is saved whole, in a wide slot, in a function with wide values, whatever it is borrowed for.
+- **`vzeroupper`:** a function that writes more than 16 bytes to one of `zmm0` to `zmm15` has one before each call that passes
+  nothing wide in a register, also of a library function that K-Emit calls itself, and before each return of nothing wide
+  (`wf_ke_clean_uppers`). Its parameters, the results of its calls, borrowed registers and moves on edges count. C functions that
+  pass or take a 32- or 64-byte vector in a register get theirs by this rule too.
+- **`wf_opt_b2_test --dump-enc`** refuses a function with a wide value or a mask by name.
+
+## Arithmetic (#6125)
+
+`BUSTER_WF_VEC_LIST` (`c_wavefront_opt_ir.h`) has 109 operations. 31 are for [masks](#masks-6125). The other 78 are those of `vec.un` and
+`vec.bin` on vectors, each with one instruction or two:
+
+| For | Instruction | Its result |
+| --- | --- | --- |
+| `v128`, in 60 of them | A baseline one, for [#5994's builtins](wavefront-optimizer.md#optimized-code-buster-wf-opt--o1-and-up-5829) | Overwrites its first operand |
+| `v256` and `v512`, in 38, and `v128` in the 18 without a baseline one | The encoder's, from `BUSTER_WF_VI_LIST` (`c_wavefront_opt_vec.h`) | Has a register of its own |
+
+The 38 are what works lane by lane without a mask:
+
+| Operations | Lanes |
+| --- | --- |
+| `padd`, `psub` | 8, 16, 32 and 64 bits |
+| `pmullw`, `pmulld`, `pmullq`: the product's low half | 16, 32, 64 |
+| `pand`, `por`, `pxor` | Single bits |
+| `psllwi`, `psrldi`, `psraqi` and so on: shifts by the immediate. Past the lane's end zeros are left, or signs | 16, 32, 64 |
+| `addps`, `subpd`, `mulps`, `divpd` and so on | `f32`, `f64` |
+| `splat.b` to `splat.q`, `splat.ss`, `splat.sd`: one number in every lane | 8 to 64, `f32`, `f64` |
+| `half`: the lower half of a vector of twice the size, or with the immediate 1 the upper one | |
+
+- **What a target has** stands in the encoder's list, and `wf_vi_has` reads it there. `pmullq` and `psraqi` need AVX-512, for
+  example. The IR's verifier refuses the rest: "a vector operation that the target lacks". `wf_opt_finalize.c`, which writes
+  baseline objects, refuses all without a baseline instruction. Without AVX-512, K-Emit puts an integer in a vector register
+  before it repeats it.
+- **Registers:** nothing is copied to save the first operand. If no register is free, the result takes that of an operand
+  that dies in the operation (`wf_b2_soa_dying_lane`).
+- **Of two NaNs** either may come out of a wide sum or product, since the encoder swaps the operands where that saves a byte. Both
+  interpreters leave the sign and the payload undefined then.
+- **Constants** are 1, 2 or 4 pieces of 16 bytes, repeated until the value is full: `%4:v512 = fconst 0x1 0x2`. K-Emit makes zeros,
+  and all ones with AVX-512, without memory, repeats 8 bytes if that is enough, and loads the rest whole from `.rodata`, where it lies
+  at a multiple of 16. K-RA weighs such a constant by its uses, so that a loop keeps it in a register. Every other constant
+  weighs nothing: it is the first to go, and made again at each use.
+- **Not there yet:** integer division; shifts by a count for each lane, permutes, conversions and fused multiply-add; memory operands,
+  so that each load or constant is an instruction of its own.
+
+The inliner copies wide constants with all their pieces.
+
+## Masks (#6125)
+
+A mask has a bit for each lane, the lowest for the first, and says which lanes take part. Its type is the smallest of `k8` to `k64` with as
+many bits, so `k8` for 2 and 4 lanes too. **It is a value like any other:** a constant, loaded and stored, chosen by `select`, merged by
+phis and homes, spilled, and in a slot over a call.
+
+| Operation | In the IR | Its instruction, for 32-bit lanes |
+| --- | --- | --- |
+| Compare, among the lanes of an active mask | `%4:k16 = vec.cmp cmp.i32 %1, %2, %3 imm 1` | `vpcmpd`, `vpcmpud`, `vcmpps` |
+| Blend: `%2`'s lane where the mask has a bit, `%1`'s elsewhere | `%5:v512 = vec.ter blend.d %1, %2, %4 imm 0` | `vpblendmd` |
+| Lanes of 0 and -1 | `vec.un mask.lanes.d` | `vpmovm2d` |
+| Logic | `mask.and`, `mask.or`, `mask.xor`, `mask.not`; `mask.andn`, the second without the first's bits; `mask.shl` and `mask.shr` by the immediate; `mask.join`, the first above the second | `kandw`, `kandnw`, `kshiftlw`, `kunpckbw` and so on |
+| Moves | `mask.from.int`, `mask.to.int`, `mask.size` | `kmovw` |
+| Whether one, or every one, of the active lanes is set | `%6:i1 = vec.bin mask.any %4, %3 imm 0`, `mask.all` | `ktestw` or `kortestw` |
+
+- **A comparison's immediate** is the instruction's: 0 equal, 1 less, 2 less or equal, 4 not equal, 5 greater or equal, 6 greater, 3 never
+  and 7 always. For floating-point lanes there are all 32. The bits of its result above the last lane are 0, so that it is an
+  active mask itself.
+- **Every comparison names its active mask.** "All lanes" is a constant, which takes no register: K-Match leaves it out
+  (`wf_b2_soa_is_every_lane`).
+- **A branch on `mask.any` or `mask.all`** is the test and one jump.
+- **An undefined bit** spreads to its own lane or bit. But `mask.to.int` with one gives an undefined integer, and a test is
+  undefined if a bit of the active mask is, or the bit of an active lane.
+- **Nothing else takes a mask.** The IR's verifier refuses one in a scalar operation, from `add` to `icmp`, as a parameter, an argument or a
+  result, since C passes masks as integers.
+- **A target needs all the AVX-512 of `x86-64-v4`** for any mask, also for a `k8`, whose own instructions need less. [The
+  design](../wavefront-vectors.md#types-and-features) says why. Without a part of it, vectors of 16 and 32 bytes stay as they are.
+- **Registers:** `k1` to `k6`, numbers 33 to 38, given out as the vector registers are (`wf_b2_soa_alloc_non_gpr`): a loop keeps the mask that
+  it uses, and one that it doesn't goes to a slot of 16 bytes. An operation that needs one borrows it, saved with all 8 bytes. `k7` stays
+  free for gathers and scatters, which clear their mask. `k0` can't be an instruction's mask. It carries masks from slot to slot on an edge.
+- **Constants:** K-Emit makes a mask without a bit and one with all of its type in the register. Any other one it loads.
+- **Not there yet:** loads, stores, gathers and scatters under a mask, compress and expand.
+
+## Tests of both
+
+- **`wf_opt_test --ir`** runs each operation at each width on 4,000 random and extreme inputs, undefined bits among them, and
+  compares with plain C that works lane by lane, and every order of a comparison with the processor. Text and dump must come back, and 107
+  malformed rows are refused, as is every wrong place and number of a constant's pieces.
+- **`wf_opt_b1_test`** (suite `inlined_constants`) inlines a function whose finished rows got constants of 16, 32 and 64 bytes with 1, 2
+  and 4 pieces, since no C source makes such a constant yet. `main` compares every word, in the IR and as machine operations.
+- **`wf_opt_enc_test --self-test`** asks the encoder about every instruction and width under 25 sets of features, and `wf_vi_has` must
+  agree.
+- **`wf_opt_b2_test --exec`** has `tools/wavefront/wf_opt_b2_exec_vec.c`: each operation for `x86-64-v3` and `x86-64-v4` on operands that
+  live on or die, are the same, constant, in slots or a loop's; sums of all lanes; sixteen different NaNs in pairs; 20 functions with
+  more vectors than registers; and 120 random ones. Then a twin, `X_constants`, of each of the 1,101 functions of
+  `wf_opt_b2_exec_wide.c` that load or take wide values: every third of these is a constant there, in eight forms.
+- **`tools/wavefront/wf_opt_b2_exec_mask.c`** has about 2,200 functions with masks there: each operation in the same places;
+  `if (x < y) ... else ...` under an active mask, as a vectorizer writes it; tests as a value, a branch and both; 40 vectors and 20 masks at
+  once; masks across a 64-byte builtin; and 120 random ones. 344 are twins, `X_masks`, of the wide functions that only move their values,
+  whose loops change the places of up to 40. Calls go to a function that writes `k1` to `k6` and all 32 vector registers.
+- **Planted mistakes:** another operation, another immediate, a result in its first operand's register, half of a constant, another mask, none,
+  and a test with its operands the other way round. They are planted in what the interpreter runs, in what B2's checker reads and in the
+  native code. The checker also gets half of a mask spilled and masks in `k0` and `k7`.
+- **`wf_opt_b2_test --self-test`** has what a run can't show, since the code would only be slower. Of 33 vectors that live across a
+  loop, a constant that the loop uses keeps its register, and one that is needed once behind it gives way. No operand is copied to
+  save it. K-Emit writes a constant down once, and a number goes from a general register to every lane at once. Of eight masks the one that
+  a loop uses keeps its register, "all lanes" takes none, and an edge saves none to move masks between slots.
+
+## Vectors wider than 16 bytes with an AVX target (#5849)
+
+With an AVX `-march` or `-mavx`, `buster-wf-opt` passes and returns a 32-byte vector in a `ymm` register, and with AVX-512 a
+64-byte one in a `zmm`, as the x86-64 psABI says, and so too a struct or union whose value is one such vector
+(`WF_SYSV_WIDE`, `wf_opt_wide_class_cold` in `c_wavefront_opt.c`):
+
+- **The class** comes from every eightbyte of every member. The aggregate takes the register if a vector of its whole size is
+  at its start and any other member is `float` or `double` in the first eightbyte or a vector at the start. An integer, a
+  pointer, a bit-field or a second element that reaches further puts it in memory. An empty member or an array of no elements
+  counts for nothing. A vector of `__int128` is in memory.
+- **Arguments:** the first eight, together with the other floating-point ones. What is left over goes in memory at the type's
+  alignment. A variadic function's unnamed argument is always in memory, and so `va_arg` reads it from there. A function
+  without a prototype gets its arguments in registers.
+- **A parameter's address:** a parameter that came in a register gets a slot at a multiple of 16, and one at its type's
+  alignment if the function takes its address, by `&` or as an array member's value (`wf_align_wide_params_cold`). That
+  realigns the frame as an over-aligned local does, with the same two limits.
+- **Without AVX,** or for a 64-byte vector without AVX-512, all of these stay in memory, as with gcc.
+- **Optimized code** has the value in memory, as every vector but a 16-byte one (#5994), and moves it to and from the register
+  at a call, a parameter and a `ret` (the IR's classes `WF_IR_ABI_VEC32` and `WF_IR_ABI_VEC64`). A packed
+  structure of one goes in the same register, and at the next eightbyte on the stack: its class has `BUSTER_WF_IR_ABI_AT8` too (#6099). In
+  the same way `BUSTER_WF_IR_ABI_AT16` places a structure of integers or doubles that is aligned to 16 (#6284).
+
+`buster-wf-cc` ignores `-march` and has none of this code.
+
+clang 23 and gcc 13 disagree with each other in five places. Wavefront does what the psABI says, so a call between its code
+and the other compiler's fails there, as one between clang's and gcc's does:
+
+| What | psABI and wavefront | Differs |
+| --- | --- | --- |
+| a union of a vector and an array of over 16 bytes (`int[8]`) | memory | clang: a register |
+| a struct of a vector and an empty member or an array of no elements | a register | clang: memory |
+| a variadic function's named vector | a register | clang: memory |
+| a 64-byte vector returned without AVX-512, or any wide one without AVX | memory | clang: two or more registers |
+| a variadic function's unnamed union of a vector and a shorter member | memory | gcc: a register, and its own `va_arg` crashes gcc |
+
+`opt_exec/wide_abi.c` passes 38 types between every two of clang, gcc and both of `buster-wf-opt`'s paths, and what the first
+three rows name between gcc and `buster-wf-opt` alone.

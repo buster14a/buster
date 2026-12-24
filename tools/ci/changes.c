@@ -4067,8 +4067,9 @@ static void changes_test_zen5_flags_policy(ChangesTest* test, Text settings, con
     }
 }
 
-// The wavefront drivers' flags are tools/wavefront/drivers.flags' (#5964), which wf_gates, build-benchmarks and the
-// workflow's analyze job read. The guide's two build lines repeat them for a person to copy, so each must be the lists' line.
+// The wavefront drivers' flags are tools/wavefront/drivers.flags' (#5964, #5965), which wf_gates, wf_bench --sweep,
+// same-code, build-benchmarks and the workflow's analyze job read. The guide's three build lines repeat them for a
+// person to copy, so each must be the lists' line.
 static bool changes_driver_flags_policy(Text flags, Text guide, Text workflow)
 {
     static const struct
@@ -4079,6 +4080,7 @@ static bool changes_driver_flags_policy(Text flags, Text guide, Text workflow)
     } drivers[] = {
         { "\nbuster-wf compile ", "\nbuster-wf link ", "\nclang -g \"${zen5[@]}\" %.*s -Isrc tools/wavefront/wf_driver.c -o build/buster-wf %.*s\n" },
         { "\nbuster-wf-cc compile ", "\nbuster-wf-cc link ", "\nclang \"${zen5[@]}\" %.*s -Isrc tools/wavefront/wf_cc.c -o build/buster-wf-cc %.*s\n" },
+        { "\nbuster-wf-opt compile ", "\nbuster-wf-opt link ", "\nclang \"${zen5[@]}\" %.*s -Isrc tools/wavefront/wf_opt_cc.c -o build/buster-wf-opt %.*s\n" },
     };
     const char* flags_text = text_terminated(flags);
     // The workflow reads the lists and has no option of theirs written out.
@@ -4114,10 +4116,12 @@ static void changes_test_driver_flags_policy(ChangesTest* test, Text workflow, c
     } mutants[] = {
         { 0, "\nbuster-wf compile ", "-inline-threshold=100", "-inline-threshold=50", "a buster-wf flag the guide lacks" },
         { 0, "\nbuster-wf-cc compile ", "-inline-threshold=100", "-inline-threshold=50", "a buster-wf-cc flag the guide lacks" },
+        { 0, "\nbuster-wf-opt compile ", "-fno-pie", "-mllvm -enable-ipra -fno-pie", "a buster-wf-opt flag the guide lacks" },
         { 0, "\nbuster-wf-cc link ", " -Wl,-e,wf_cc_start", "", "a link flag only the guide has" },
         { 0, NULL, "\nbuster-wf-cc link ", "\nbuster-wf-ld link ", "a driver without its link's list" },
         { 1, "\nclang -g ", " -enable-ipra", " -enable-ipra -funroll-loops", "a buster-wf flag only the guide has" },
         { 1, "\nclang \"${zen5[@]}\"", " -fno-pie", "", "a buster-wf-cc flag the guide dropped" },
+        { 1, "\nclang \"${zen5[@]}\" -O3 -fno-strict-aliasing -Wall -Wextra -Werror -fno-pie -Isrc tools/wavefront/wf_opt_cc.c", " -fno-pie", "", "a buster-wf-opt flag the guide dropped" },
         { 2, NULL, "./build.sh print-host-flags | ", "wf_compile=(-O3 -mllvm -enable-ipra); ./build.sh print-host-flags | ", "a workflow with flags of its own" },
     };
     for (uint32_t i = 0; readable && i < sizeof(mutants) / sizeof(mutants[0]); i += 1)
@@ -4349,7 +4353,7 @@ static bool changes_drawn_policy(Text drawn, Text script)
     };
     static const char* const wavefront_tsan[] = {
         "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'thread'\n",
-        "\n          \"$RUNNER_TEMP/wf_gates\" --only tsan,csmith --arch vector --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
+        "\n          \"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,gen --arch vector --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
         NULL,
     };
     static const char* const wavefront_audit[] = {
@@ -4537,8 +4541,9 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         { 0, "  BUSTER_DRAW_CONFIGURATIONS: ${{ inputs.configurations }}\n", "", "the wavefront row blind to its caller's configurations" },
         { 0, "if [ \"$BUSTER_DRAW_CONFIGURATION\" != wavefront ]; then settings+=(\"BUSTER_SANITIZER=$BUSTER_DRAW_CONFIGURATION\"); fi", "true", "a wavefront sanitizer item without its sanitizer's settings" },
         { 0, "\"$RUNNER_TEMP/wf_gates\" --only msan --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only build --arch vector", "the MemorySanitizer item running no MSan gate" },
-        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only msan,csmith --arch vector", "the ThreadSanitizer item running no TSan gate" },
-        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only tsan --arch vector", "Csmith's programs run by no item" },
+        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,gen --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only msan,csmith,gen --arch vector", "the ThreadSanitizer item running no TSan gate" },
+        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,gen --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only tsan,gen --arch vector", "Csmith's programs run by no item" },
+        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,gen --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith --arch vector", "wf_gen's programs run by no item" },
         { 0, "env.BUSTER_DRAW_CONFIGURATION == 'thread'\n", "env.BUSTER_DRAW_CONFIGURATION == 'memory'\n", "the TSan gate on the MSan item" },
         { 0, "          \"$RUNNER_TEMP/sanitizers\" audit \"$RUNNER_TEMP/sanitizer-reports\"\n\n      # A failed run keeps", "          true\n\n      # A failed run keeps", "the wavefront sanitizer items without their reports' audit" },
         { 0, "          \"$RUNNER_TEMP/sanitizers\" probe \"$RUNNER_TEMP/sanitizer-probes\"\n\n      # MemorySanitizer", "\n      # MemorySanitizer", "the wavefront sanitizer items without their detectors' proofs" },

@@ -859,6 +859,408 @@ static void wf_dr_depfile_names(WfFx* fx)
     }
 }
 
+// Spawns PROGRAM in fx->out with ARGV (containing "-MF", FIFO_PATH and a "-MT" placeholder at MT_SLOT) while holding
+// the FIFO's read end open non-blocking. Fills MT_SLOT with a target larger than the FIFO's pipe capacity beginning
+// with "wf_fifo_probe_", waits until those exact depfile bytes arrive on the read end, verifies the writer stays open
+// (no POLLHUP) and alive while blocked mid-write in wf_cli_dep_flush, then sends SIGKILL and reaps it. Returns true
+// only when mid-depfile blocking was positively observed and SIGKILL completed.
+static bool wf_dr_kill_blocked_fifo(WfFx* fx, const char* what, const char* fifo_path, const char* program, char* const* argv, uint32_t mt_slot)
+{
+    static const char prefix[] = "wf_fifo_probe_";
+    const size_t prefix_len = sizeof(prefix) - 1u;
+    bool ok = false;
+    const int rd_fd = open(fifo_path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (rd_fd < 0)
+    {
+        wf_fx_fail(fx, "%s (%s): opening FIFO reader failed", what, wf_dr_name(program));
+    }
+    else
+    {
+        (void)fcntl(rd_fd, F_SETPIPE_SZ, 4096);
+        int pipe_cap = fcntl(rd_fd, F_GETPIPE_SZ);
+        if (pipe_cap < 4096)
+        {
+            pipe_cap = 65536;
+        }
+        if (pipe_cap > 98304)
+        {
+            wf_fx_fail(fx, "%s (%s): FIFO pipe capacity %d exceeds probe target limit", what, wf_dr_name(program), pipe_cap);
+        }
+        else
+        {
+            const size_t target_len = (size_t)pipe_cap + 16384u;
+            char* const target = (char*)malloc(target_len + 1u);
+            if (target == NULL)
+            {
+                wf_fx_fail(fx, "%s (%s): out of memory allocating FIFO probe target", what, wf_dr_name(program));
+            }
+            else
+            {
+                memcpy(target, prefix, prefix_len);
+                memset(target + prefix_len, 'a', target_len - prefix_len);
+                target[target_len] = '\0';
+                char* child_argv[24];
+                uint32_t argc = 0u;
+                while (argv[argc] != NULL && argc + 1u < BUSTER_WF_FX_COUNT(child_argv))
+                {
+                    child_argv[argc] = argv[argc];
+                    argc += 1u;
+                }
+                child_argv[argc] = NULL;
+                if (mt_slot < argc)
+                {
+                    child_argv[mt_slot] = target;
+                }
+                const pid_t pid = fork();
+                if (pid < 0)
+                {
+                    wf_fx_fail(fx, "%s (%s): fork failed", what, wf_dr_name(program));
+                }
+                else if (pid == 0)
+                {
+                    if (chdir(fx->out) != 0)
+                    {
+                        _exit(126);
+                    }
+                    const int dn = open("/dev/null", O_RDWR);
+                    if (dn >= 0)
+                    {
+                        (void)dup2(dn, STDIN_FILENO);
+                        (void)dup2(dn, STDOUT_FILENO);
+                        (void)dup2(dn, STDERR_FILENO);
+                        if (dn > 2)
+                        {
+                            (void)close(dn);
+                        }
+                    }
+                    execv(program, child_argv);
+                    _exit(127);
+                }
+                else
+                {
+                    int status = 0;
+                    bool exited_early = false;
+                    bool observed_prefix = false;
+                    bool saw_hup = false;
+                    char got[16];
+                    size_t got_len = 0u;
+                    for (uint32_t step = 0u; step < 100u; step += 1u)
+                    {
+                        const pid_t w = waitpid(pid, &status, WNOHANG);
+                        if (w == pid)
+                        {
+                            exited_early = true;
+                            break;
+                        }
+                        struct pollfd pfd = { .fd = rd_fd, .events = POLLIN, .revents = 0 };
+                        const int pr = poll(&pfd, 1, 50);
+                        if (pr > 0 && (pfd.revents & POLLIN) != 0)
+                        {
+                            const ssize_t rn = read(rd_fd, got + got_len, prefix_len - got_len);
+                            if (rn > 0)
+                            {
+                                got_len += (size_t)rn;
+                                if (got_len == prefix_len)
+                                {
+                                    observed_prefix = memcmp(got, prefix, prefix_len) == 0;
+                                    break;
+                                }
+                            }
+                        }
+                        else if (pr > 0 && (pfd.revents & (POLLHUP | POLLERR | POLLNVAL)) != 0)
+                        {
+                            saw_hup = true;
+                            break;
+                        }
+                    }
+                    if (observed_prefix)
+                    {
+                        const struct timespec settle = { .tv_sec = 0, .tv_nsec = 20000000L };
+                        (void)nanosleep(&settle, NULL);
+                        struct pollfd hp = { .fd = rd_fd, .events = 0, .revents = 0 };
+                        (void)poll(&hp, 1, 0);
+                        const bool writer_open = (hp.revents & (POLLHUP | POLLERR | POLLNVAL)) == 0;
+                        const bool still_alive = waitpid(pid, &status, WNOHANG) == 0;
+                        if (writer_open && still_alive)
+                        {
+                            (void)kill(pid, SIGKILL);
+                            const pid_t w = waitpid(pid, &status, 0);
+                            if (w == pid && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL)
+                            {
+                                ok = true;
+                            }
+                            else
+                            {
+                                wf_fx_fail(fx, "%s (%s): expected SIGKILL termination, got status %d", what, wf_dr_name(program), status);
+                            }
+                        }
+                        else
+                        {
+                            if (still_alive)
+                            {
+                                (void)kill(pid, SIGKILL);
+                                (void)waitpid(pid, &status, 0);
+                            }
+                            wf_fx_fail(fx, "%s (%s): depfile writer did not stay blocked mid-write (writer_open=%d alive=%d)", what, wf_dr_name(program), (int)writer_open, (int)still_alive);
+                        }
+                    }
+                    else
+                    {
+                        if (!exited_early)
+                        {
+                            (void)kill(pid, SIGKILL);
+                            (void)waitpid(pid, &status, 0);
+                        }
+                        wf_fx_fail(fx, "%s (%s): did not observe depfile probe bytes on FIFO (exited_early=%d hup=%d got=%zu)", what, wf_dr_name(program), (int)exited_early, (int)saw_hup, got_len);
+                    }
+                }
+                free(target);
+            }
+        }
+        (void)close(rd_fd);
+    }
+    return ok;
+}
+
+// In-place depfile contract (#5826): link semantics vs clang (symlink target updated and symlink kept; hard-linked
+// inode updated with nlink preserved), size/truncation/directory-ctime/permissions, and interrupted/failing non-mapped
+// and direct-mapped compiles across buster-wf-cc, buster-wf, and sibling buster-wf-opt -O2.
+static void wf_dr_depfile_inplace(WfFx* fx)
+{
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-wf-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* drivers[3] = { fx->cc, fx->extra, NULL };
+    const char* opt_flags[3] = { "", "", "-O2 " };
+    uint32_t ndrivers = 2u;
+    const bool need_opt = strcmp(wf_dr_name(fx->cc), "buster-wf-cc") == 0;
+    if (access(opt_driver, X_OK) == 0)
+    {
+        drivers[ndrivers++] = opt_driver;
+    }
+    else if (need_opt)
+    {
+        wf_fx_fail(fx, "missing sibling buster-wf-opt (%s) for in-place depfile gate", opt_driver);
+    }
+    char pad[512];
+    memset(pad, 'X', sizeof(pad) - 1u);
+    pad[sizeof(pad) - 1u] = '\0';
+
+    // Reference symlink and hard-link behavior from clang, confined to temporary build artifacts in fx->out/inplace.
+    wf_dr_fresh(fx, "inplace");
+    wf_dr_write(fx, "inplace/link.c", "#include \"common.h\"\nint link_fn(void) { return TRANS; }\n");
+    wf_dr_write(fx, "inplace/cl_sym_target.d", pad);
+    wf_fx_need(fx, symlink("cl_sym_target.d", wf_dr_at(fx, "inplace/cl_sym.d")) == 0 ? 0 : 1, "creating clang depfile symlink");
+    wf_dr_need(fx, "clang symlink depfile", fx->clang, "", "-c -MD -Iinc -MF inplace/cl_sym.d inplace/link.c -o inplace/sym.o");
+    struct stat lst;
+    if (lstat(wf_dr_at(fx, "inplace/cl_sym.d"), &lst) != 0 || !S_ISLNK(lst.st_mode))
+    {
+        wf_fx_fail(fx, "clang did not preserve the symlinked depfile");
+    }
+    wf_dr_write(fx, "inplace/cl_hard_alias.d", pad);
+    wf_fx_need(fx, link(wf_dr_at(fx, "inplace/cl_hard_alias.d"), wf_dr_at(fx, "inplace/cl_hard.d")) == 0 ? 0 : 1, "creating clang depfile hard link");
+    struct stat cl_h0, cl_h1;
+    const bool have_cl_h0 = stat(wf_dr_at(fx, "inplace/cl_hard_alias.d"), &cl_h0) == 0;
+    wf_dr_need(fx, "clang hard-linked depfile", fx->clang, "", "-c -MD -Iinc -MF inplace/cl_hard.d inplace/link.c -o inplace/hard.o");
+    const bool have_cl_h1 = stat(wf_dr_at(fx, "inplace/cl_hard_alias.d"), &cl_h1) == 0;
+    if (!have_cl_h0 || !have_cl_h1 || cl_h0.st_ino != cl_h1.st_ino || cl_h1.st_nlink != 2u)
+    {
+        wf_fx_fail(fx, "clang did not preserve the hard-linked depfile inode");
+    }
+
+    // Large units (>= 64 KiB) trigger direct-mapped ELF output (wf_elf_map_begin_cold) on all three drivers.
+    for (uint32_t bad = 0u; bad < 2u; bad += 1u)
+    {
+        FILE* const fp = fopen(wf_dr_at(fx, "%s", bad == 0u ? "inplace/big_ok.c" : "inplace/big_bad.c"), "wb");
+        bool ok = fp != NULL;
+        if (ok)
+        {
+            fprintf(fp, "#include \"common.h\"\n");
+            for (uint32_t i = 0u; i < 2500u; i += 1u)
+            {
+                fprintf(fp, "int bf%u(int x) { return x + %u; }\n", i, i + 1u);
+            }
+            if (bad != 0u)
+            {
+                fprintf(fp, "#error stop\n");
+            }
+            ok = fclose(fp) == 0;
+        }
+        wf_fx_need(fx, ok ? 0 : 1, bad == 0u ? "writing inplace/big_ok.c" : "writing inplace/big_bad.c");
+    }
+
+    struct stat full_st;
+    const bool have_dev_full = stat("/dev/full", &full_st) == 0 && S_ISCHR(full_st.st_mode);
+
+    for (uint32_t d = 0u; d < ndrivers; d += 1u)
+    {
+        const char* const drv = drivers[d];
+        const char* const of = opt_flags[d];
+        const bool is_opt = d == 2u;
+        const char* const name = wf_dr_name(drv);
+        wf_dr_fresh(fx, "inplace/d");
+        wf_dr_need(fx, "in-place baseline", drv, "", "%s-c -MD -Iinc u1.c -o inplace/d/a.o", of);
+        wf_dr_need(fx, "in-place reference", drv, "", "%s-c -MD -Iinc -MF inplace/d/ref.d u1.c -o inplace/d/a.o", of);
+
+        // Longer-to-shorter overwrite (ftruncate), shorter-to-longer overwrite, same-size directory ctime.
+        wf_dr_write(fx, "inplace/d/a.d", pad);
+        wf_dr_need(fx, "in-place shorter overwrite", drv, "", "%s-c -MD -Iinc u1.c -o inplace/d/a.o", of);
+        wf_dr_same(fx, drv, "in-place shorter overwrite", "inplace/d/ref.d", "inplace/d/a.d");
+        wf_dr_write(fx, "inplace/d/a.d", "x\n");
+        wf_dr_need(fx, "in-place longer overwrite", drv, "", "%s-c -MD -Iinc u1.c -o inplace/d/a.o", of);
+        wf_dr_same(fx, drv, "in-place longer overwrite", "inplace/d/ref.d", "inplace/d/a.d");
+        struct stat dir_before, dir_after;
+        const bool have_before = stat(wf_dr_at(fx, "inplace/d"), &dir_before) == 0;
+        wf_dr_need(fx, "in-place same-size overwrite", drv, "", "%s-c -MD -Iinc u1.c -o inplace/d/a.o", of);
+        const bool have_after = stat(wf_dr_at(fx, "inplace/d"), &dir_after) == 0;
+        wf_dr_same(fx, drv, "in-place same-size overwrite", "inplace/d/ref.d", "inplace/d/a.d");
+        if (!have_before || !have_after || dir_before.st_ctim.tv_sec != dir_after.st_ctim.tv_sec ||
+            dir_before.st_ctim.tv_nsec != dir_after.st_ctim.tv_nsec)
+        {
+            wf_fx_fail(fx, "%s: in-place depfile overwrite changed the directory's ctime", name);
+        }
+
+        // Symlinked depfile: follows and preserves the symlink, matching clang's target bytes.
+        wf_dr_write(fx, "inplace/d/sym_target.d", pad);
+        wf_fx_need(fx, symlink("sym_target.d", wf_dr_at(fx, "inplace/d/sym.d")) == 0 ? 0 : 1, "creating depfile symlink");
+        wf_dr_need(fx, "symlinked depfile", drv, "", "%s-c -MD -Iinc -MF inplace/d/sym.d inplace/link.c -o inplace/sym.o", of);
+        if (lstat(wf_dr_at(fx, "inplace/d/sym.d"), &lst) != 0 || !S_ISLNK(lst.st_mode))
+        {
+            wf_fx_fail(fx, "%s: symlinked depfile was replaced instead of updated in place", name);
+        }
+        wf_dr_same(fx, drv, "symlinked depfile vs clang", "inplace/cl_sym_target.d", "inplace/d/sym_target.d");
+
+        // Hard-linked depfile: updates the shared inode in place (nlink == 2), matching clang's bytes.
+        wf_dr_write(fx, "inplace/d/hard_alias.d", pad);
+        wf_fx_need(fx, link(wf_dr_at(fx, "inplace/d/hard_alias.d"), wf_dr_at(fx, "inplace/d/hard.d")) == 0 ? 0 : 1, "creating depfile hard link");
+        struct stat h0, h1;
+        const bool have_h0 = stat(wf_dr_at(fx, "inplace/d/hard_alias.d"), &h0) == 0;
+        wf_dr_need(fx, "hard-linked depfile", drv, "", "%s-c -MD -Iinc -MF inplace/d/hard.d inplace/link.c -o inplace/hard.o", of);
+        const bool have_h1 = stat(wf_dr_at(fx, "inplace/d/hard_alias.d"), &h1) == 0;
+        if (!have_h0 || !have_h1 || h0.st_ino != h1.st_ino || h1.st_nlink != 2u)
+        {
+            wf_fx_fail(fx, "%s: hard-linked depfile broke its shared inode", name);
+        }
+        wf_dr_same(fx, drv, "hard-linked depfile vs clang", "inplace/cl_hard_alias.d", "inplace/d/hard_alias.d");
+
+        // Special files and permissions.
+        wf_dr_need(fx, "-MF /dev/null", drv, "", "%s-c -MD -MF /dev/null t.c -o inplace/d/null.o", of);
+        if (geteuid() != 0)
+        {
+            wf_dr_write(fx, "inplace/d/ro.o", "old\n");
+            wf_dr_write(fx, "inplace/d/ro.d", "stale\n");
+            if (chmod(wf_dr_at(fx, "inplace/d/ro.d"), 0444) == 0)
+            {
+                wf_dr_refuse(fx, "", drv, "", "%s-c -MD t.c -o inplace/d/ro.o", of);
+                wf_dr_need_absent(fx, "a read-only depfile", "inplace/d/ro.o");
+                (void)chmod(wf_dr_at(fx, "inplace/d/ro.d"), 0644);
+            }
+        }
+
+        // Non-mapped rollback: depfile written before object fails -> depfile is cleaned up; mid-write /dev/full fails -> object absent.
+        wf_dr_write(fx, "inplace/d/objfail.d", "stale\n");
+        wf_dr_refuse(fx, "", drv, "", "%s-c -MD -Iinc -MF inplace/d/objfail.d u1.c -o inplace/d/missingdir/out.o", of);
+        wf_dr_need_absent(fx, "an unwritable object after depfile write", "inplace/d/objfail.d");
+        if (have_dev_full)
+        {
+            wf_dr_write(fx, "inplace/d/full.o", "old\n");
+            wf_dr_refuse(fx, "", drv, "", "%s-c -MD -Iinc -MF /dev/full u1.c -o inplace/d/full.o", of);
+            wf_dr_need_absent(fx, "a depfile write to /dev/full", "inplace/d/full.o");
+        }
+
+        // Interrupted non-mapped compile (SIGKILL after positively observing depfile bytes blocked mid-write on a FIFO):
+        // On buster-wf-cc and buster-wf-opt, small single units are non-mapped and write the depfile before
+        // wf_write_elf_file, so SIGKILL mid-depfile leaves an existing object untouched (bytes and mtime preserved).
+        const char* const fifo = wf_dr_at(fx, "inplace/d/block.fifo");
+        const bool have_fifo = wf_fx_need(fx, mkfifo(fifo, 0600) == 0 ? 0 : 1, "creating blocking depfile FIFO");
+        if (have_fifo && (strstr(name, "buster-wf-cc") != NULL || strstr(name, "buster-wf-opt") != NULL))
+        {
+            const struct timespec old_ts[2] = { { .tv_sec = 946684800 }, { .tv_sec = 946684800 } };
+            wf_dr_write(fx, "inplace/d/killed_nm.o", "old-object\n");
+            wf_fx_need(fx, utimensat(AT_FDCWD, wf_dr_at(fx, "inplace/d/killed_nm.o"), old_ts, 0) == 0 ? 0 : 1, "setting stale object mtime");
+            char* const nm_argv[] = { (char*)drv, is_opt ? "-O2" : "-O0", "-c", "-MD", "-Iinc", "-MT", "", "-MF", "inplace/d/block.fifo", "u1.c", "-o", "inplace/d/killed_nm.o", NULL };
+            if (wf_dr_kill_blocked_fifo(fx, "SIGKILL non-mapped depfile write", fifo, drv, nm_argv, 6u))
+            {
+                struct stat kst;
+                if (stat(wf_dr_at(fx, "inplace/d/killed_nm.o"), &kst) != 0 || kst.st_mtime != 946684800 || kst.st_size != 11)
+                {
+                    wf_fx_fail(fx, "%s: SIGKILL during non-mapped depfile write modified the object", name);
+                }
+            }
+        }
+
+        // Direct-mapped build (>= 64 KiB existing object on tmpfs triggers wf_elf_map_begin_cold on all three drivers):
+        //  - compile or depfile failure aborts the mapping and removes both files;
+        //  - SIGKILL mid-depfile leaves the direct-mapped object already updated on disk as documented.
+        struct statfs shm_fs;
+        char shm_dir[] = "/dev/shm/wf_driver_dep_XXXXXX";
+        if (statfs("/dev/shm", &shm_fs) == 0 && shm_fs.f_type == TMPFS_MAGIC &&
+            wf_fx_need(fx, mkdtemp(shm_dir) != NULL ? 0 : 1, "a temporary /dev/shm directory for mapped depfile tests"))
+        {
+            char shm_obj[96];
+            char shm_dep[96];
+            snprintf(shm_obj, sizeof(shm_obj), "%s/big.o", shm_dir);
+            snprintf(shm_dep, sizeof(shm_dep), "%s/big.d", shm_dir);
+
+            // Seed >= 64 KiB object on tmpfs so subsequent overwrites take the direct-mapped path on all three drivers.
+            wf_dr_need(fx, "a mapped compile with -MD", drv, "", "%s-c -MD -Iinc inplace/big_ok.c -o %s", of, shm_obj);
+            struct stat mst;
+            if (stat(shm_obj, &mst) != 0 || mst.st_size < 65536 || stat(shm_dep, &mst) != 0 || mst.st_size <= 0)
+            {
+                wf_fx_fail(fx, "%s: mapped seed compile did not produce >= 64 KiB object and depfile", name);
+            }
+
+            // Mapped + depfile directory error: aborts mapping and removes object.
+            wf_dr_refuse(fx, "", drv, "", "%s-c -MD -Iinc -MF . inplace/big_ok.c -o %s", of, shm_obj);
+            if (stat(shm_obj, &mst) == 0)
+            {
+                wf_fx_fail(fx, "%s: mapped compile with directory -MF left object on disk", name);
+            }
+
+            // Mapped + /dev/full depfile write error: aborts mapping and removes object.
+            if (have_dev_full)
+            {
+                wf_dr_need(fx, "re-seeding mapped object", drv, "", "%s-c -Iinc inplace/big_ok.c -o %s", of, shm_obj);
+                wf_dr_refuse(fx, "", drv, "", "%s-c -MD -Iinc -MF /dev/full inplace/big_ok.c -o %s", of, shm_obj);
+                if (stat(shm_obj, &mst) == 0)
+                {
+                    wf_fx_fail(fx, "%s: mapped compile with -MF /dev/full left object on disk", name);
+                }
+            }
+
+            // Mapped + compile failure: aborts mapping and removes both stale object and stale depfile.
+            wf_dr_need(fx, "re-seeding mapped object and depfile", drv, "", "%s-c -MD -Iinc inplace/big_ok.c -o %s", of, shm_obj);
+            wf_dr_refuse(fx, "", drv, "", "%s-c -MD -Iinc inplace/big_bad.c -o %s", of, shm_obj);
+            if (stat(shm_obj, &mst) == 0 || stat(shm_dep, &mst) == 0)
+            {
+                wf_fx_fail(fx, "%s: failed mapped compile left stale object or depfile on disk", name);
+            }
+
+            // Mapped + SIGKILL mid-depfile write: object was already written through its mapping before depfile open.
+            if (have_fifo)
+            {
+                const struct timespec old_ts[2] = { { .tv_sec = 946684800 }, { .tv_sec = 946684800 } };
+                wf_dr_need(fx, "re-seeding mapped object for SIGKILL", drv, "", "%s-c -Iinc inplace/big_ok.c -o %s", of, shm_obj);
+                wf_fx_need(fx, utimensat(AT_FDCWD, shm_obj, old_ts, 0) == 0 ? 0 : 1, "setting stale mapped object mtime");
+                char* const map_argv[] = { (char*)drv, is_opt ? "-O2" : "-O0", "-c", "-MD", "-Iinc", "-MT", "", "-MF", "inplace/d/block.fifo", "inplace/big_ok.c", "-o", shm_obj, NULL };
+                if (wf_dr_kill_blocked_fifo(fx, "SIGKILL direct-mapped depfile write", fifo, drv, map_argv, 6u))
+                {
+                    if (stat(shm_obj, &mst) != 0 || mst.st_size < 65536 || mst.st_mtime < 1000000000)
+                    {
+                        wf_fx_fail(fx, "%s: direct-mapped object was not updated before depfile write on tmpfs", name);
+                    }
+                }
+            }
+            (void)unlink(shm_obj);
+            (void)unlink(shm_dep);
+            (void)rmdir(shm_dir);
+        }
+        if (have_fifo)
+        {
+            (void)unlink(fifo);
+        }
+    }
+}
+
 // Files a depfile lists that the unit never enters, and -MMD's system headers, against clang (#5301):
 //  - a header __has_include finds, even in an #if operand that is already false, and through a macro;
 //  - a user-directory header entered from a system header, which -MMD leaves out as clang does;
@@ -1139,7 +1541,7 @@ static void wf_dr_spans(WfFx* fx)
 }
 
 // ---------------------------------------------------------------------------
-// 9. driver: byte order marks, line markers and #include_next
+// 9. driver: byte order marks, line markers, #include_next and directories with a header's name
 // ---------------------------------------------------------------------------
 
 // UTF-8 byte order marks (#5608) are skipped in the main file and in included files, including mapped files over 64 KiB and
@@ -1221,6 +1623,122 @@ static void wf_dr_include_next(WfFx* fx)
             snprintf(value, sizeof(value), "%u", 42u + u);
             wf_dr_need_linked(fx, drivers[d], name, value);
         }
+    }
+}
+
+// A directory with a header's name is no match, and the search goes on (#6217): beside the including file, in the first -I
+// directory, by its absolute name and for the probes, alone and in a batch, whose later units take the header from the cache.
+static void wf_dr_directory_headers(WfFx* fx)
+{
+    static const WfDrFile files[] = {
+        { "dh2/dir.h", "#define DH_VAL 40\n" },
+        { "dh2/Core", "#define DH_CORE 2\n" },
+        { "dh/angled.c", "#include <dir.h>\n#include <Core>\nint get(void) { return DH_VAL + DH_CORE; }\n" },
+        { "dh/quoted.c", "#include \"dir.h\"\n#include \"Core\"\nint get(void) { return DH_VAL + DH_CORE + 1; }\n" },
+        { "dh/next.c", "#include <through.h>\nint get(void) { return DH_VAL + 4; }\n" },
+        { "dh0/through.h", "#include_next <dir.h>\n" },
+        { "dh/probe.c", "#if __has_include(<dir.h>)\n#define A 1\n#else\n#define A 0\n#endif\n"
+                        "#if __has_include(\"dir.h\")\n#define B 2\n#else\n#define B 0\n#endif\n"
+                        "#if __has_include(<Core>)\n#define C 4\n#else\n#define C 0\n#endif\n"
+                        "#if __has_include(DH_ABSOLUTE)\n#define D 8\n#else\n#define D 0\n#endif\n"
+                        "int get(void) { return A + B + C + D; }\n" },
+        { "dh/missing.c", "#include <dir.h>\nint get(void) { return 1; }\n" },
+        { "dh/missing_quoted.c", "#include \"Core\"\nint get(void) { return 1; }\n" },
+        { "dh/missing_absolute.c", "#include DH_ABSOLUTE\nint get(void) { return 1; }\n" },
+    };
+    static const char* const directories[] = { "dh/dir.h", "dh/Core", "dh1/dir.h", "dh1/Core" };
+    const char* const programs[3] = { fx->clang, fx->cc, fx->extra };
+    char absolute[PATH_MAX + 64];
+    char arguments[PATH_MAX + 128];
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(directories); i += 1u)
+    {
+        wf_dr_mkdir(fx, directories[i]);
+    }
+    snprintf(absolute, sizeof(absolute), "'-DDH_ABSOLUTE=\"%s\"'", wf_dr_at(fx, "dh1/dir.h"));
+    wf_dr_same_value(fx, "-Idh1 -Idh2 dh/angled.c", "42");
+    wf_dr_same_value(fx, "-Idh1 -Idh2 dh/quoted.c", "43");
+    wf_dr_same_value(fx, "-Idh0 -Idh1 -Idh2 dh/next.c", "44");
+    snprintf(arguments, sizeof(arguments), "%s -Idh1 dh/probe.c", absolute);
+    wf_dr_same_value(fx, arguments, "0");
+    snprintf(arguments, sizeof(arguments), "%s -Idh1 -Idh2 dh/probe.c", absolute);
+    wf_dr_same_value(fx, arguments, "7");
+    for (uint32_t p = 0u; p < 3u; p += 1u)
+    {
+        wf_dr_refuse(fx, "'dir.h' file not found", programs[p], "", "-c -Idh1 dh/missing.c -o run/v.o");
+        wf_dr_refuse(fx, "'Core' file not found", programs[p], "", "-c -Idh1 dh/missing_quoted.c -o run/v.o");
+        wf_dr_refuse(fx, "file not found", programs[p], "", "-c %s -Idh1 dh/missing_absolute.c -o run/v.o", absolute);
+    }
+    wf_dr_fresh(fx, "dh_out/c");
+    wf_dr_need(fx, "directories with a header's name", fx->clang, "", "-c -MD -Idh1 -Idh2 dh/angled.c -o dh_out/c/angled.o");
+    wf_dr_need(fx, "directories with a header's name", fx->clang, "", "-c -MD -Idh1 -Idh2 dh/quoted.c -o dh_out/c/quoted.o");
+    for (uint32_t d = 1u; d < 3u; d += 1u)
+    {
+        wf_dr_fresh(fx, "dh_out/b");
+        wf_dr_need(fx, "directories with a header's name in a batch", programs[d], "dh_out/b", "-c -MD -I../../dh1 -I../../dh2 ../../dh/angled.c ../../dh/quoted.c");
+        wf_dr_same_files(fx, programs[d], "directories with a header's name", "dh_out/c/angled.d", "dh_out/b", "angled.d");
+        wf_dr_same_files(fx, programs[d], "directories with a header's name", "dh_out/c/quoted.d", "dh_out/b", "quoted.d");
+        wf_dr_need_linked(fx, programs[d], "dh_out/b/angled.o", "42");
+        wf_dr_need_linked(fx, programs[d], "dh_out/b/quoted.o", "43");
+    }
+}
+
+// A `-include` file that is not found or cannot be opened fails the unit, alone, after a good one and in a batch, and one
+// that is in the working directory or an include directory is read, not one beside the unit (#6303).
+static void wf_dr_forced_includes(WfFx* fx)
+{
+    static const WfDrFile files[] = {
+        { "fi.h", "#define FI_VAL 40\n" },
+        { "fi2.h", "#define FI_MORE 2\n" },
+        { "fi_inc/fi3.h", "#define FI_DIR 1\n" },
+        { "fi/fi.h", "#define FI_VAL 9\n" },
+        { "fi/beside.h", "#define FI_VAL 9\n" },
+        { "fi/a.c", "int get(void) { return FI_VAL; }\n" },
+        { "fi/b.c", "int other(void) { return FI_VAL; }\n" },
+        { "fi/two.c", "int get(void) { return FI_VAL + FI_MORE + FI_DIR; }\n" },
+    };
+    const char* const programs[3] = { fx->clang, fx->cc, fx->extra };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+    wf_dr_same_value(fx, "-include fi.h fi/a.c", "40");
+    wf_dr_same_value(fx, "-Ifi_inc -include fi.h -include fi2.h -include fi3.h fi/two.c", "43");
+    // A socket passes access() and fails open().
+    const bool made = mknod(wf_dr_at(fx, "fi_socket"), S_IFSOCK | 0600, 0) == 0;
+    if (!made)
+    {
+        wf_fx_fail(fx, "cannot make the socket fi_socket");
+    }
+    for (uint32_t p = 0u; p < 3u; p += 1u)
+    {
+        wf_dr_refuse(fx, "'nope.h' file not found", programs[p], "", "-c -include nope.h fi/a.c -o run/v.o");
+        wf_dr_refuse(fx, "'beside.h' file not found", programs[p], "", "-c -include beside.h fi/a.c -o run/v.o");
+        wf_dr_refuse(fx, "'nope.h' file not found", programs[p], "", "-c -include fi.h -include nope.h fi/a.c -o run/v.o");
+        wf_dr_need_absent(fx, "a missing -include file", "run/v.o");
+    }
+    for (uint32_t d = 1u; d < 3u; d += 1u)
+    {
+        wf_dr_refuse(fx, "fi_socket' could not be opened", programs[d], "", "-c -include %s fi/a.c -o run/v.o", wf_dr_at(fx, "fi_socket"));
+        wf_dr_fresh(fx, "fi_out");
+        wf_dr_refuse(fx, "'nope.h' file not found", programs[d], "fi_out", "-c -include nope.h ../fi/a.c ../fi/b.c");
+        wf_dr_need_absent(fx, "a missing -include file in a batch", "fi_out/a.o");
+        wf_dr_need_absent(fx, "a missing -include file in a batch", "fi_out/b.o");
+    }
+}
+
+// A message about an unexpected token leaves the line out where a macro, a header or a directive comes before the token
+// (#6190); the lines it does name are in the errors suite.
+static void wf_dr_no_token_line(WfFx* fx)
+{
+    static const WfDrFile files[] = {
+        { "tl.h", "int h;\n\n\n" },
+        { "tl/macro.c", "#define N 3\nint a;\nint N;\n" },
+        { "tl/directive.c", "int a;\n#define Q\nint 3;\n" },
+        { "tl/header.c", "#include \"../tl.h\"\nint 3;\n" },
+    };
+    static const char* const units[] = { "tl/macro.c", "tl/directive.c", "tl/header.c" };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+    for (uint32_t u = 0u; u < BUSTER_WF_FX_COUNT(units); u += 1u)
+    {
+        wf_dr_refuse(fx, ".c): unexpected '3' after 'int'", fx->cc, "", "-c %s -o run/v.o", units[u]);
     }
 }
 
@@ -1589,6 +2107,7 @@ static void wf_dr_driver(WfFx* fx)
     {
         wf_dr_depfiles(fx);
         wf_dr_depfile_names(fx);
+        wf_dr_depfile_inplace(fx);
         wf_dr_depfile_probes(fx);
         wf_dr_ninja(fx);
         wf_dr_rewrite_time(fx);
@@ -1598,6 +2117,9 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_byte_order_marks(fx);
         wf_dr_line_markers(fx);
         wf_dr_include_next(fx);
+        wf_dr_directory_headers(fx);
+        wf_dr_forced_includes(fx);
+        wf_dr_no_token_line(fx);
         wf_dr_manifest_forms(fx);
         wf_dr_manifest_refusals(fx);
         wf_dr_manifest_failures(fx);

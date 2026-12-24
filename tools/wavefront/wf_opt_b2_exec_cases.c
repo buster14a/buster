@@ -38,6 +38,7 @@ struct B2xCase
     uint32_t of;  // the case that this is a twin of (wf_opt_b2_exec_homes.c), counted from 1
     uint32_t beside; // the case, counted from 1, that this is with values of more than 16 bytes beside its own (wf_opt_b2_exec_wide.c)
     uint8_t inputs;
+    uint8_t most; // how many inputs it gets at most, or 0 without a limit of its own
 };
 
 #define BUSTER_B2X_TEXT_CAP (UINT32_C(128) << 20)
@@ -52,8 +53,9 @@ struct B2xGen
     B2xCase* cases;
     uint32_t count;
     uint32_t temp;
-    uint32_t beside_step; // every so many functions get a twin with wide values, or none do
+    uint32_t beside_step; // every so many functions get a twin with wide values, and of those with such one with constants, or none do
     uint32_t beside_seen;
+    uint8_t most; // the next functions' B2xCase.most
     bool failed;
     uint64_t seed;
     const char* isa; // the features that the next functions are for, behind a comma, or NULL
@@ -127,6 +129,7 @@ static void b2x_def(B2xGen* g, enum B2xInputs inputs, const char* name, const ch
         memcpy(c->name, g->text + name_at, len < sizeof(c->name) ? len : 0u);
         c->name[len < sizeof(c->name) ? len : 0u] = '\0';
         c->inputs = (uint8_t)inputs;
+        c->most = g->most;
         b2x_put(g, "(");
         const size_t params_at = g->used;
         b2x_fill(g, params, args);
@@ -157,6 +160,7 @@ static void b2x_def(B2xGen* g, enum B2xInputs inputs, const char* name, const ch
 }
 
 static const char* const b2x_ints[4] = { "i8", "i16", "i32", "i64" };
+static const char* const b2x_masks[4] = { "k8", "k16", "k32", "k64" }; // of the same sizes
 static const char* const b2x_reals[2] = { "f32", "f64" };
 static const char* const b2x_icmps[WF_IR_ICMP_COUNT] = { "eq", "ne", "slt", "sle", "sgt", "sge", "ult", "ule", "ugt", "uge" };
 static const char* const b2x_fcmps[WF_IR_FCMP_COUNT] = {
@@ -1441,10 +1445,11 @@ static void b2x_gen_vectors(B2xGen* g)
     static const char* const bytes[8] = { "1", "3", "5", "7", "8", "10", "13", "15" }; // palignr's that take some of each
     static const char* const shuffles[8] = { "0", "8", "27", "57", "68", "177", "238", "245" };
     static const char* const scalars[2] = { "i32", "i64" };
-    for (uint32_t what = WF_VEC_LAST_UN + 1u; what < WF_VEC_COUNT; what += 1u)
+    // The operations that write over their first operand. The others are wf_opt_b2_exec_vec.c's.
+    for (uint32_t what = 0u; what < WF_VEC_COUNT; what += 1u)
     {
         const uint32_t last = wf_ir_vec_last_imm(what);
-        for (uint32_t p = 0u; p <= (last < 7u ? last : 7u); p += 1u)
+        for (uint32_t p = 0u; p <= (last < 7u ? last : 7u) && wf_ir_vec_ties(what, 16u); p += 1u)
         {
             const char* const* const args = BUSTER_B2X_ARGS(wf_ir_vec_names[what], what == WF_VEC_PALIGNR ? bytes[p] : last > 7u ? lanes[p] : small[p]);
             b2x_def(g, B2X_ANY, "$a_$b", "i64, i64, i64, i64", "void", BUSTER_B2X_VECTORS "  %60:v128 = vec.bin $a %50, %51 imm $b\n" BUSTER_B2X_WIDE_OUT("60"), args);
@@ -1538,7 +1543,7 @@ static void b2x_gen_random_vectors(B2xGen* g, uint32_t n)
         else
         {
             // Floating point would turn most of the bits into NaNs.
-            uint32_t what = WF_VEC_PAND + b2x_pick(g, WF_VEC_COUNT - WF_VEC_PAND);
+            uint32_t what = WF_VEC_PAND + b2x_pick(g, WF_VEC_SHA256MSG2 + 1u - WF_VEC_PAND);
             what = what >= WF_VEC_ADDPS && what <= WF_VEC_CMPPD ? WF_VEC_PSUBB : what;
             b2x_put(g, "  %%%u:v128 = vec.bin %s %%%u, %%%u imm %u\n", next, wf_ir_vec_names[what], a, b, b2x_pick(g, wf_ir_vec_last_imm(what) + 1u));
         }
@@ -1616,6 +1621,8 @@ static void b2x_gen_borrowed_edges(B2xGen* g)
 
 #include "wf_opt_b2_exec_loops.c"
 #include "wf_opt_b2_exec_wide.c"
+#include "wf_opt_b2_exec_vec.c"
+#include "wf_opt_b2_exec_mask.c"
 
 #define BUSTER_B2X_RANDOM_FUNCS 200u
 #define BUSTER_B2X_RANDOM_VECTORS 60u
@@ -1624,24 +1631,26 @@ static void b2x_generate(B2xGen* g)
 {
     static const char hex[17] = "0123456789abcdef";
     b2x_put(g, "extern fn @printf(ptr, ...) -> i32\nextern fn @strlen(ptr) -> i64\nglobal @fmt rodata align 1 size 9 = hex \"2564202567205b0a00\"\n");
-    static const char* const bufs[5] = { "buf", "mid", "wide_in", "tls_own", "tls_outside" };
-    static const uint32_t sizes[5] = { 320u, 256u, 64u * BUSTER_B2X_WIDE_SLOTS, 256u, 256u };
+    // What functions write to isn't zero either, or a store of zeros to the wrong place wouldn't show.
+    static const char* const bufs[7] = { "buf", "mid", "wide_in", "tls_own", "tls_outside", "out", "wide_out" };
+    static const uint32_t sizes[7] = { 320u, 256u, 64u * BUSTER_B2X_WIDE_SLOTS, 256u, 256u, 64u, 64u * BUSTER_B2X_WIDE_SLOTS };
     for (uint32_t b = 0u; b < BUSTER_B2X_COUNT(bufs); b += 1u)
     {
-        b2x_put(g, "global @%s data align 64 size %u%s = hex \"", bufs[b], sizes[b], b >= 3u ? " tls" : "");
+        b2x_put(g, "global @%s data align 64 size %u%s = hex \"", bufs[b], sizes[b], b == 3u || b == 4u ? " tls" : "");
         for (uint32_t i = 0u; i < sizes[b]; i += 1u)
         {
             // A double NaN at 120 and a float NaN at 136, for the comparisons with memory that ask for one.
             const bool nan = (i >= 120u && i < 128u) || (i >= 136u && i < 140u);
             const uint8_t top = i < 128u ? (uint8_t)(i == 127u ? 0x7Fu : (i == 126u ? 0xF8u : 0u)) : (uint8_t)(i == 139u ? 0x7Fu : (i == 138u ? 0xC0u : 0u));
-            const uint8_t byte = nan ? top : (uint8_t)(i * 37u + 11u + (i >> 5) * 91u + (i >> 8) * 29u + b);
+            // Vectors at any two places should carry and borrow from one lane to the next, which bytes that grow evenly don't.
+            const uint32_t mixed = (i ^ (i >> 4)) * 0x9E3779B1u;
+            const uint8_t byte = nan ? top : b == 2u ? (uint8_t)((mixed ^ (mixed >> 13)) >> 9) : (uint8_t)(i * 37u + 11u + (i >> 5) * 91u + (i >> 8) * 29u + b);
             b2x_char(g, hex[byte >> 4]);
             b2x_char(g, hex[byte & 15u]);
         }
         b2x_put(g, "\"\n");
     }
-    b2x_put(g, "global @out bss align 16 size 64\nglobal @slot bss align 8 size 8\nglobal @big bss align 16 size 640\n"
-               "global @wide_out bss align 64 size %u\n", 64u * BUSTER_B2X_WIDE_SLOTS);
+    b2x_put(g, "global @slot bss align 8 size 8\nglobal @big bss align 16 size 640\n");
     b2x_gen_arith(g);
     b2x_gen_x86(g);
     b2x_gen_compare(g);
@@ -1655,7 +1664,15 @@ static void b2x_generate(B2xGen* g)
     b2x_gen_vectors(g);
     b2x_gen_borrowed_edges(g);
     b2x_gen_loops(g);
+    const uint32_t first_wide = g->count;
+    const size_t wide_text = g->used;
     b2x_gen_wide(g);
+    const uint32_t end_wide = g->count;
+    const size_t wide_end = g->used;
+    b2x_gen_constants(g, first_wide, wide_text);
+    b2x_gen_vec(g);
+    b2x_gen_masks(g);
+    b2x_gen_mask_twins(g, first_wide, wide_text, end_wide, wide_end);
     for (uint32_t n = 0u; n < BUSTER_B2X_RANDOM_FUNCS; n += 1u)
     {
         b2x_gen_random(g, n);

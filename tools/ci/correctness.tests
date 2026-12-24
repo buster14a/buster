@@ -63,7 +63,8 @@ clang -std=c17 -O3 "${host_flags[@]}" -Isrc -Wall -Wextra -Werror -Wno-unused-fu
 # as it does, for a thread-local program, one without external symbols and one with constructors and data pointers,
 # PIE and not, plain and --incremental, and with --entries 2 evicting entries (#5397, tests/foreign/daemon.c); -v, -V and
 # --version print and link through a client as without a daemon (#5844). Edits that change a C++ unit's sizes must be
-# patched in --incremental's slack, and match a fresh link (#5843). Only an
+# patched in --incremental's slack, and match a fresh link (#5843). A changed option's file, or a library that appears earlier
+# in the search, must be linked as a fresh link does (#6107). Only an
 # installed product (BUSTER_PRODUCT) without one, packed by a revision before it, builds it here as before.
 ld="$(dirname -- "$BUSTER_COMPILER")/buster-ld"
 if [ ! -x "$ld" ] && [ -n "${BUSTER_PRODUCT:-}" ]; then
@@ -75,7 +76,16 @@ if [ ! -x "$ld" ] && [ -n "${BUSTER_PRODUCT:-}" ]; then
 fi
 test -x "$ld"
 clang -std=c17 -O2 -Wall -Wextra -Werror tests/foreign/daemon.c -o build/test-daemon
-./build/test-daemon "$ld"
+# A ramfs has the clock's ticks for times, which show a daemon that trusts them. Ubuntu's AppArmor lets the test mount none for
+# itself, so hosted runners give it one, for this command alone. An instrumented link may take longer than a tick.
+coarse=()
+if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && [ -z "$(./build.sh print-sanitizer-flags | tr -d '\0')" ]; then
+    ramfs="$(mktemp -d)"
+    sudo -n mount -t ramfs -o mode=1777 ramfs "$ramfs"
+    trap 'sudo -n umount "$ramfs" && rmdir "$ramfs"' EXIT
+    coarse=(--coarse "$ramfs")
+fi
+./build/test-daemon "${coarse[@]}" "$ld"
 == Test the profiling tools
 "$BUSTER_COMPILER" test-profile
 == Link the compiler and buster-ld with buster's own linker and run their checks [8 CPUs]

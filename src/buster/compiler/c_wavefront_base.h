@@ -96,6 +96,11 @@ static inline void wf_ldouble_store_bytes(uint8_t* dst, long double value)
 #ifndef BUSTER_WF_TILE_MAX
 #define BUSTER_WF_TILE_MAX 262144u
 #endif
+// Parsing a deferred struct body (wf_stack_room_cold, #5443): the stack that may be in use before the limit is looked up,
+// the soft limit then asked for, and what is kept free for the body itself.
+#define BUSTER_WF_STACK_ROOM ((uintptr_t)512u << 10)
+#define BUSTER_WF_STACK_RAISED ((uintptr_t)64u << 20)
+#define BUSTER_WF_STACK_KEPT ((uintptr_t)4u << 20)
 #define BUSTER_WF_TILE_PAD 64u
 #ifndef BUSTER_WF_MADV_POPULATE_WRITE
 #define BUSTER_WF_MADV_POPULATE_WRITE 23
@@ -250,6 +255,9 @@ __asm__(
 #define BUSTER_WF_MAX_SYMS 65536u
 #define BUSTER_WF_MAX_RELOCS 524288u
 #define BUSTER_WF_MAX_DATA_RELOCS 131072u
+#define BUSTER_WF_DATA_CAP (UINT32_C(16) << 20)
+#define BUSTER_WF_DATA_RELOC_WORDS (BUSTER_WF_DATA_CAP / 8u)
+#define BUSTER_WF_DATA_RELOC_LOOKS 65536u // that a unit makes before it pays for data_reloc_index: sqlite3.c makes 270,000
 #define BUSTER_WF_MAX_I64_POOL 131072u
 #define BUSTER_WF_MAX_ENUM_POOL BUSTER_WF_MAX_IDENTS
 #define BUSTER_WF_MAX_F64_POOL 32768u
@@ -486,6 +494,12 @@ static inline bool wf_tok_is_stray(uint8_t k)
     return k == WF_TOK_STRAY || k == WF_TOK_PP_STR || k == WF_TOK_PP_PASTE;
 }
 
+// A control byte that begins no C token (#5914), as to clang and gcc. NUL, tab, LF, VT, FF and CR are white space.
+static inline bool wf_is_control_stray(uint8_t c)
+{
+    return (c != 0u && c < ' ' && (c < '\t' || c > '\r')) || c == 0x7fu;
+}
+
 // The diagnostic for a stray byte that begins no C token (#5450), or for a '#' or a '%:' that starts no directive
 // (#5912). A '"' is a string literal its line leaves open (#5894).
 static inline const char* wf_stray_reason(uint8_t c)
@@ -498,6 +512,10 @@ static inline const char* wf_stray_reason(uint8_t c)
     else if (c == '`')
     {
         reason = "stray '`' in program";
+    }
+    else if (wf_is_control_stray(c))
+    {
+        reason = "stray control character in program";
     }
     else if (c == '\\')
     {
@@ -2328,9 +2346,11 @@ struct WfInitFrame
 // A designator named field fi in the struct sid that lies at base: the last one in a union says which member has the
 // union's value (wf_init_union_switch_cold). Only structs with overlapping fields are noted.
 // They are kept for as long as the initializer is read: a table of 2^22, mapped at the first note, that fails the compile
-// when it is full. The notes that hash alike are a list, the last one first.
+// when it is full. The notes about the same 64 bytes, and those a multiple of 4 MiB away, are a list, the last one first,
+// so that a new value for some bytes finds what was noted about them (#6254).
 #define BUSTER_WF_INIT_NOTES (UINT32_C(1) << 22)
-#define BUSTER_WF_INIT_NOTE_HEADS 16384u
+#define BUSTER_WF_INIT_NOTE_BLOCK 64u
+#define BUSTER_WF_INIT_NOTE_HEADS 65536u
 typedef struct WfInitNote WfInitNote;
 struct WfInitNote
 {
@@ -3189,6 +3209,8 @@ struct WfEngine
 #if BUSTER_WF_OPT
     // Opt-only context pointer (strictly absent from -O0 WfEngine -> +0 B in -O0 structs, #5522 Opt-1.3).
     WfOptCtx* opt;
+    uint8_t* b1_refused; // while B1 reads a function: whether it refused something, which ends its walks; else NULL
+    uint8_t b1_error; // whose words the error that it found has (WfB1Error)
 #endif
     // Local struct/union/enum tag bindings and their lexical scopes (at the tail so no hot field moves).
     WfTagUndo tag_undo[BUSTER_WF_MAX_TAG_UNDO];
@@ -3312,6 +3334,18 @@ struct WfEngine
     // state holds for the unit whose number it has. At the tail so no hot field moves.
     struct WfAlwaysInline* always_inline;
     uint32_t always_inline_unit;
+    // Which of data_relocs lies in each 8 bytes of data_sec, for a value that replaces an earlier one (#6254): its number
+    // from 1 on. It has those numbered above data_reloc_index_lo, up to data_reloc_index_hi, and none when they are equal;
+    // other entries are left over. In use once the unit's searches have looked at BUSTER_WF_DATA_RELOC_LOOKS relocations, which
+    // data_reloc_looks counts. At the tail so no hot field moves.
+    uint32_t* data_reloc_index;
+    uint32_t data_reloc_looks;
+    uint32_t data_reloc_index_lo;
+    uint32_t data_reloc_index_hi;
+    // Where the stack stood when the engine was initialized, on the thread that lowers, and how much of it may be in use
+    // when a deferred struct body is parsed (wf_stack_room_cold, #5443). At the tail so no hot field moves.
+    uintptr_t stack_base;
+    uintptr_t stack_room;
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
@@ -3399,8 +3433,18 @@ BUSTER_WF_PRESERVE_COLD static uint32_t wf_parse_fnptr_type_cold(
     WfEngine* eng, uint32_t ret_ty, uint32_t lp, uint32_t limit, uint32_t* out_next);
 
 #if BUSTER_WF_OPT
-static inline void wf_opt_bind_log_record(WfEngine* eng, uint32_t ident_id, WfBind wf_bind);
-static inline void wf_opt_bind_log_replace(WfEngine* eng, uint32_t ident_id, WfBind wf_bind);
+static inline void wf_opt_bind_changes(WfEngine* eng, uint32_t id, WfBind val);
+static inline void wf_opt_name_changes(WfEngine* eng, uint32_t id);
+static inline void wf_opt_proto_changes(WfEngine* eng, uint32_t id, uint16_t val);
+static inline void wf_opt_struct_completes(WfEngine* eng, uint32_t sid, uint32_t tag);
+static uint32_t wf_opt_later_tag_cold(WfEngine* eng, uint32_t id);
+static bool wf_opt_keeps_sig(const WfEngine* eng, uint32_t id, uint32_t sig, uint32_t nparams, bool is_variadic);
+static uint32_t wf_opt_names_for(WfEngine* eng, uint32_t fi);
+static uint32_t wf_opt_names_in_body(WfEngine* eng, uint32_t fi);
+static void wf_opt_own_names(WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t n);
+static inline bool wf_opt_struct_is_late(const WfEngine* eng, uint32_t sid);
+static void wf_opt_store_names(WfEngine* eng);
+static inline bool wf_opt_changes_later(const WfEngine* eng, uint32_t id);
 static inline bool wf_opt_is_atomic_tok(const WfEngine* eng, uint8_t kind, uint32_t data);
 static inline bool wf_opt_should_capture(const WfEngine* eng);
 BUSTER_WF_COLD static void wf_opt_seed_predefs_cold(WfEngine* eng);
@@ -3760,6 +3804,12 @@ static inline void wf_set_tag_struct_id(WfEngine* eng, uint32_t tid, uint32_t va
             wf_pre_undo_tag_cold(eng, tid, val);
         }
     }
+#if BUSTER_WF_OPT
+    if (tags[tid] != val)
+    {
+        wf_opt_name_changes(eng, tid);
+    }
+#endif
     tags[tid] = val;
 }
 
@@ -3789,19 +3839,19 @@ static inline void wf_set_bind(WfEngine* eng, uint32_t id, WfBind val)
             wf_pre_undo_bind_cold(eng, id, val);
         }
     }
-    binds[id] = val;
 #if BUSTER_WF_OPT
-    wf_opt_bind_log_record(eng, id, val);
+    wf_opt_bind_changes(eng, id, val);
 #endif
+    binds[id] = val;
 }
 
 // Rewrites a binding whose earlier value is already journaled by this declaration; adds no dirty/undo work.
 static inline void wf_update_bind_quiet(WfEngine* eng, uint32_t id, WfBind val)
 {
-    eng->binds[id] = val;
 #if BUSTER_WF_OPT
-    wf_opt_bind_log_replace(eng, id, val);
+    wf_opt_bind_changes(eng, id, val);
 #endif
+    eng->binds[id] = val;
 }
 
 static inline __attribute__((always_inline)) void wf_set_bind_inline(WfEngine* eng, uint32_t id, WfBind val)
@@ -3830,10 +3880,10 @@ static inline __attribute__((always_inline)) void wf_set_bind_inline(WfEngine* e
             wf_pre_undo_bind_cold(eng, id, val);
         }
     }
-    binds[id] = val;
 #if BUSTER_WF_OPT
-    wf_opt_bind_log_record(eng, id, val);
+    wf_opt_bind_changes(eng, id, val);
 #endif
+    binds[id] = val;
 }
 
 static inline void wf_set_ty_extra_full(WfEngine* eng, uint32_t id, uint16_t val)
@@ -3862,6 +3912,12 @@ static inline void wf_set_ty_extra_full(WfEngine* eng, uint32_t id, uint16_t val
             wf_pre_undo_ty_extra_cold(eng, id, val);
         }
     }
+#if BUSTER_WF_OPT
+    if (((ty_extra[id] ^ val) & BUSTER_WF_IDENT_TY_MASK) != 0u)
+    {
+        wf_opt_name_changes(eng, id);
+    }
+#endif
     ty_extra[id] = val;
 }
 
@@ -4072,6 +4128,12 @@ static inline __attribute__((always_inline)) void wf_set_fn_proto_idx(WfEngine* 
     {
         wf_pre_undo_proto_cold(eng, id, val);
     }
+#if BUSTER_WF_OPT
+    if (old != val)
+    {
+        wf_opt_proto_changes(eng, id, val);
+    }
+#endif
     eng->fn_proto_idx[id] = val;
 }
 
@@ -5285,13 +5347,39 @@ struct WfDeferredInline
     uint8_t pack; // `#pragma pack` at the definition: the body's own records are laid out under it
 };
 
+#if BUSTER_WF_OPT
+#define BUSTER_WF_B1_INVALID 255u // *b1_refused where the function has an error
+
+// Whose words an error has that B1 found, so that both drivers say the same.
+enum WfB1Error
+{
+    WF_B1_ERROR_ASKS,   // those of -O0's copy of the reader; if it finds none, the function has none
+    WF_B1_ERROR_HOLDS,  // that copy's or, where it finds none, B1's: it has no such check
+    WF_B1_ERROR_STANDS, // B1's: that copy can't come to it again, only to a later one
+};
+#endif
+
 BUSTER_WF_PRESERVE_COLD
 static void wf_fail_cold(WfEngine* eng, const char* reason)
 {
-    if (!eng->failed)
+#if BUSTER_WF_OPT
+    // -O0's copy of the reader reads a function that B1 refused, and finds its errors.
+    const bool counts = !eng->failed && (eng->b1_refused == NULL || *eng->b1_refused == 0u);
+#else
+    const bool counts = !eng->failed;
+#endif
+    if (counts)
     {
         eng->failed = true;
         eng->fail_reason = reason;
+#if BUSTER_WF_OPT
+        if (eng->b1_refused != NULL)
+        {
+            *eng->b1_refused = BUSTER_WF_B1_INVALID;
+            // Nothing parses a struct or a prototype again.
+            eng->b1_error = eng->tile == eng->lazy_tile ? WF_B1_ERROR_STANDS : WF_B1_ERROR_ASKS;
+        }
+#endif
     }
 }
 
@@ -5876,6 +5964,8 @@ struct WfCensus
     uint8_t seeded_kind;
 
     uint64_t data_reloc_seen; // the relocations looked at for an earlier one at an offset (#6179)
+    uint64_t data_reloc_indexed; // the searches that data_reloc_index answered (#6254), none with data_reloc_scan
+    bool data_reloc_scan;
     uint64_t fs_fn_decl;
     uint64_t fs_fn_def;
     uint64_t fs_fn_used;

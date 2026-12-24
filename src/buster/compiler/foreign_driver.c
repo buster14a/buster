@@ -137,6 +137,8 @@ struct ForeignDriver
     const char* map_path;
     bool print_map;
     bool cref;
+    // For buster-ld's daemon: the options' files, and what the choice of the output's kind saw in the -L directories.
+    ForeignAskedList asked;
 };
 
 typedef struct ForeignDriverWrite ForeignDriverWrite;
@@ -188,11 +190,9 @@ static bool foreign_driver_list_skip(const char* content, uint64_t length, uint6
     return result;
 }
 
-// One --dynamic-list file's names appended to the driver's: GNU ld's grammar, groups of `{ name; ... };` (a name
-// before any '{' is its syntax error, as a version node's name is). A name's `@version` suffix is dropped: the
-// export carries no version. Names the link doesn't define are ignored at conversion, as GNU ld ignores them.
-// A list file's bytes in the arena, NUL-truncated and terminated: false when it cannot be read whole.
-static bool foreign_driver_read_list_file(const char* path, Arena* arena, char** content, uint64_t* length)
+// An option's file whole in the arena, NUL-terminated: false when it cannot be read whole. Every file that an option names
+// is read here, so that buster-ld's daemon knows of each (ForeignDriver.asked, #6107).
+static bool foreign_driver_read_file(ForeignDriver* driver, const char* path, Arena* arena, char** content, uint64_t* length)
 {
     bool read = false;
     FILE* file = fopen(path, "rb");
@@ -200,24 +200,32 @@ static bool foreign_driver_read_list_file(const char* path, Arena* arena, char**
     *length = 0;
     if (file != 0)
     {
-        const long size = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
+        struct stat status;
+        const bool known = fstat(fileno(file), &status) == 0;
+        const long size = known && fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
         if (size >= 0 && fseek(file, 0, SEEK_SET) == 0)
         {
             char* bytes = BUSTER_ARENA_PUSH_ARRAY(arena, char, (uint64_t)size + 1);
-            uint64_t count = bytes != 0 && fread(bytes, 1, (size_t)size, file) == (size_t)size ? (uint64_t)size : 0;
-            read = bytes != 0 && count == (uint64_t)size;
+            read = bytes != 0 && fread(bytes, 1, (size_t)size, file) == (size_t)size;
             if (read)
             {
-                // A NUL ends the list, as GNU ld's lexer ends its input there.
-                const char* const end = memchr(bytes, 0, count);
-                count = end != 0 ? (uint64_t)(end - bytes) : count;
-                bytes[count] = 0;
+                bytes[size] = 0;
                 *content = bytes;
-                *length = count;
+                *length = (uint64_t)size;
+                foreign_ask(&driver->asked, arena, path, FOREIGN_ANSWER_READ, &status);
             }
         }
         fclose(file);
     }
+    return read;
+}
+
+// A list file's bytes, as foreign_driver_read_file gives them. A NUL ends the list, as GNU ld's lexer ends its input there.
+static bool foreign_driver_read_list_file(ForeignDriver* driver, const char* path, Arena* arena, char** content, uint64_t* length)
+{
+    const bool read = foreign_driver_read_file(driver, path, arena, content, length);
+    const char* const end = read ? memchr(*content, 0, *length) : 0;
+    *length = end != 0 ? (uint64_t)(end - *content) : *length;
     return read;
 }
 
@@ -303,6 +311,9 @@ static bool foreign_driver_add_dynamic_name(ForeignDriver* driver, String8 name,
     return result;
 }
 
+// One --dynamic-list file's names appended to the driver's: GNU ld's grammar, groups of `{ name; ... };` (a name
+// before any '{' is its syntax error, as a version node's name is). A name's `@version` suffix is dropped: the
+// export carries no version. Names the link doesn't define are ignored at conversion, as GNU ld ignores them.
 static bool foreign_driver_dynamic_list(ForeignDriver* driver, const char* path, Arena* arena)
 {
     bool result = false;
@@ -310,7 +321,7 @@ static bool foreign_driver_dynamic_list(ForeignDriver* driver, const char* path,
     bool resource = false;
     char* content = 0;
     uint64_t length = 0;
-    const bool read = foreign_driver_read_list_file(path, arena, &content, &length);
+    const bool read = foreign_driver_read_list_file(driver, path, arena, &content, &length);
     bool unsupported = false;
     if (read)
     {
@@ -573,7 +584,7 @@ static bool foreign_driver_version_script(ForeignDriver* driver, const char* pat
     bool resource = false;
     char* content = 0;
     uint64_t length = 0;
-    const bool read = foreign_driver_read_list_file(path, arena, &content, &length);
+    const bool read = foreign_driver_read_list_file(driver, path, arena, &content, &length);
     bool unsupported = false;
     if (read)
     {
@@ -937,26 +948,9 @@ static bool foreign_driver_script_inserted(const LinkerScript* script)
 static bool foreign_driver_default_script(ForeignDriver* driver, const char* path, Arena* arena)
 {
     bool result = false;
-    bool read = false;
-    FILE* file = fopen(path, "rb");
     char* content = 0;
     uint64_t length = 0;
-    if (file != 0)
-    {
-        const long size = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
-        if (size >= 0 && fseek(file, 0, SEEK_SET) == 0)
-        {
-            content = BUSTER_ARENA_PUSH_ARRAY(arena, char, (uint64_t)size + 1);
-            length = content != 0 && fread(content, 1, (size_t)size, file) == (size_t)size ? (uint64_t)size : 0;
-            read = content != 0 && length == (uint64_t)size;
-            if (content != 0)
-            {
-                content[length] = 0;
-            }
-        }
-        fclose(file);
-    }
-    if (!read)
+    if (!foreign_driver_read_file(driver, path, arena, &content, &length))
     {
         fprintf(stderr, "link-foreign: cannot read default linker script '%s'\n", path);
     }
@@ -1092,7 +1086,7 @@ static bool foreign_driver_symbol_order(ForeignDriver* driver, const char* path,
 {
     char* content = 0;
     uint64_t length = 0;
-    bool result = foreign_driver_read_list_file(path, arena, &content, &length);
+    bool result = foreign_driver_read_list_file(driver, path, arena, &content, &length);
     uint64_t lines = 1;
     for (uint64_t i = 0; result && i < length; i += 1)
     {
@@ -1135,26 +1129,9 @@ static bool foreign_driver_symbol_order(ForeignDriver* driver, const char* path,
 static bool foreign_driver_script(ForeignDriver* driver, const char* path, Arena* arena)
 {
     bool result = false;
-    bool read = false;
-    FILE* file = fopen(path, "rb");
     char* content = 0;
     uint64_t length = 0;
-    if (file != 0)
-    {
-        const long size = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
-        if (size >= 0 && fseek(file, 0, SEEK_SET) == 0)
-        {
-            content = BUSTER_ARENA_PUSH_ARRAY(arena, char, (uint64_t)size + 1);
-            length = content != 0 && fread(content, 1, (size_t)size, file) == (size_t)size ? (uint64_t)size : 0;
-            read = content != 0 && length == (uint64_t)size;
-            if (content != 0)
-            {
-                content[length] = 0;
-            }
-        }
-        fclose(file);
-    }
-    if (!read)
+    if (!foreign_driver_read_file(driver, path, arena, &content, &length))
     {
         fprintf(stderr, "link-foreign: cannot read linker script '%s'\n", path);
     }
@@ -1224,7 +1201,7 @@ static bool foreign_driver_shared_name(const char* path)
 // Whether any input names or resolves to a shared library (#5050): an explicit .so input, or a -lNAME whose
 // libNAME.so is in a -L directory the line names. The default kind follows it, as GNU ld's dynamic default does
 // for the gcc/clang -no-pie lines (which name -dynamic-linker, handled by the caller).
-static bool foreign_driver_links_shared(char* const* inputs, uint32_t count)
+static bool foreign_driver_links_shared(ForeignDriver* driver, char* const* inputs, uint32_t count, Arena* arena)
 {
     const char* directories[64];
     uint32_t directory_count = 0;
@@ -1257,20 +1234,14 @@ static bool foreign_driver_links_shared(char* const* inputs, uint32_t count)
             const bool exact = name[0] == ':';
             const char* const file_name = exact ? name + 1 : name;
             char path[1024];
-            for (uint32_t d = 0; d < directory_count && !result; d += 1)
+            const bool library = !exact || foreign_driver_shared_name(file_name);
+            for (uint32_t d = 0; library && d < directory_count && !result; d += 1)
             {
-                if (exact)
-                {
-                    snprintf(path, sizeof(path), "%s/%s", directories[d], file_name);
-                    struct stat status;
-                    result = stat(path, &status) == 0 && foreign_driver_shared_name(file_name);
-                }
-                else
-                {
-                    snprintf(path, sizeof(path), "%s/lib%s.so", directories[d], file_name);
-                    struct stat status;
-                    result = stat(path, &status) == 0;
-                }
+                struct stat status;
+                snprintf(path, sizeof(path), exact ? "%s/%s" : "%s/lib%s.so", directories[d], file_name);
+                const ForeignAnswer answer = foreign_answer(stat(path, &status) == 0 ? &status : 0);
+                foreign_ask(&driver->asked, arena, path, answer, 0);
+                result = answer != FOREIGN_ANSWER_NOTHING;
             }
         }
         else if (argument[0] != '-')
@@ -1294,6 +1265,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         .merge_strings = true,
         .dedup_unwind = true,
         .linker = { .path_capacity = (uint32_t)argc + 1 },
+        .asked = { .begun = foreign_tick() },
     };
     char** inputs = argc >= 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, char*, (uint64_t)argc + 2) : 0;
     bool valid = inputs != 0;
@@ -1347,6 +1319,13 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             if (!valid && (!driver->linker.resource || driver->linker.paths != NULL))
             {
                 linker_options_diagnose(&driver->linker, "link-foreign: ");
+            }
+            if (valid && argument[1] == 'R')
+            {
+                // A file there, GNU ld's --just-symbols, would have been refused.
+                struct stat status;
+                const char* const directory = driver->linker.paths[driver->linker.path_count - 1].pointer;
+                foreign_ask(&driver->asked, arena, directory, foreign_answer(stat(directory, &status) == 0 ? &status : 0), 0);
             }
         }
         else if (foreign_value)
@@ -1896,7 +1875,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
                    : pie && (static_link || no_interpreter) ? RUNTIME_KIND_STATIC_PIE
                    : pie                     ? RUNTIME_KIND_DYNAMIC
                    : no_pie && !static_link  ? RUNTIME_KIND_NO_PIE
-                   : !static_link && !no_interpreter && (driver->interpreter.length != 0 || foreign_driver_links_shared(inputs, count))
+                   : !static_link && !no_interpreter && (driver->interpreter.length != 0 || foreign_driver_links_shared(driver, inputs, count, arena))
                                              ? RUNTIME_KIND_NO_PIE
                                              : RUNTIME_KIND_STATIC;
     if (driver->kind == RUNTIME_KIND_DYNAMIC && driver->has_image_base)
@@ -3003,9 +2982,10 @@ static void foreign_driver_map_object(FILE* out, const Foreign* foreign, uint32_
     if (input->kind == FOREIGN_KIND_ARCHIVE && !input->lone && input->item < foreign->archive_count)
     {
         const ForeignArchive* archive = &foreign->archives[input->item];
-        if (object->member < archive->member_count)
+        // object->member counts from 1; 0 is an object that isn't a member.
+        if (object->member != 0 && object->member <= archive->member_count)
         {
-            const String8 member = archive->members[object->member].name;
+            const String8 member = archive->members[object->member - 1].name;
             fprintf(out, "(%.*s)", (int)member.length, member.pointer);
         }
     }
@@ -3080,7 +3060,8 @@ static void foreign_driver_write_map(FILE* out, const Foreign* foreign, const Fo
         }
         fprintf(out, "%-16s 0x%016llx %8llx\n", name.pointer != 0 ? name.pointer : "", (unsigned long long)section->sh_addr,
                 (unsigned long long)section->sh_size);
-        if (capture != 0 && capture->atom_addresses != 0)
+        // A section that isn't loaded has address 0 and holds no input's atom (#6017).
+        if ((section->sh_flags & SHF_ALLOC) != 0 && capture != 0 && capture->atom_addresses != 0)
         {
             for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
             {
@@ -3093,7 +3074,9 @@ static void foreign_driver_write_map(FILE* out, const Foreign* foreign, const Fo
                 }
                 const uint64_t address = capture->atom_addresses[atom] + capture->image_base;
                 const uint64_t size = capture->atom_kept_sizes != 0 ? capture->atom_kept_sizes[atom] : link->atoms.size[atom];
-                if (address < section->sh_addr || address >= section->sh_addr + section->sh_size)
+                // .tbss takes no addresses of its own, so its range is also the next sections': a TLS atom is a TLS section's alone.
+                const bool tls_differs = ((link->atoms.flags[atom] ^ section->sh_flags) & SHF_TLS) != 0;
+                if (tls_differs || address < section->sh_addr || address >= section->sh_addr + section->sh_size)
                 {
                     continue;
                 }

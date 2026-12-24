@@ -1125,7 +1125,7 @@ static bool diff_write_program(const char* path, const char* expect, uint32_t fu
         fprintf(file, "int printf(const char* format, ...);\n");
         for (uint32_t i = 0u; i + 1u < functions; i += 1u)
         {
-            fprintf(file, "int f%u(int x) { return x * 3 + %#x; }\n", i, BUSTER_DIFF_MARK + i);
+            fprintf(file, "__attribute__((noinline)) int f%u(int x) { return x * 3 + %#x; }\n", i, BUSTER_DIFF_MARK + i);
         }
         fprintf(file, "int main(int argc, char** argv)\n{\n    (void)argv;\n");
         for (uint32_t i = 0u; i + 1u < functions; i += 1u)
@@ -1155,13 +1155,15 @@ struct DiffCheck
     const char* says;
 };
 
-#define BUSTER_DIFF_PRELUDE "int printf(const char* format, ...);\nint f0(int x) { return x * 3 + 0x5a5a0000; }\n"
+// The faults are in code that a function has of its own.
+#define BUSTER_DIFF_PRELUDE "int printf(const char* format, ...);\n__attribute__((noinline)) int f0(int x) { return x * 3 + 0x5a5a0000; }\n"
 #define BUSTER_DIFF_PLAIN BUSTER_DIFF_PRELUDE "int main(void)\n{\n    printf(\"%d\\n\", f0(1));\n    return 0;\n}\n"
 
 #define BUSTER_DIFF_ENDLESS "int main(void)\n{\n    volatile int x = 1;\n    while (x)\n    {\n    }\n    return 0;\n}\n"
 // B1 lowers no inline assembly, so `g` takes -O0's code.
 #define BUSTER_DIFF_REFUSED "int g(int x) { __asm__(\"mfence\"); return x; }\nint main(void) { return g(0); }\n"
 #define BUSTER_DIFF_FUNC "#include \"init.h\"\nvoid f0(int x) { total = x * 3 + 0x5a5a0000; }\n"
+#define BUSTER_DIFF_KEPT "#include \"init.h\"\n__attribute__((noinline)) void f0(int x) { total = x * 3 + 0x5a5a0000; }\n"
 #define BUSTER_DIFF_LISTED(result) "unit.c\tO1\t" result "\t#1\nunit.c\tO2\t" result "\t#1\nunit.c\tO3\t" result "\t#1\n"
 
 static const DiffCheck diff_checks[] = {
@@ -1211,9 +1213,9 @@ static const DiffCheck diff_checks[] = {
 // fails, or "" for one that succeeds without writing func.c. Every check finds a right func.c of an earlier run in the case's directory.
 static const DiffCheck diff_yarpgen_checks[] = {
     { "a right program of YARPGen's", NULL, NULL, 0u, BUSTER_DIFF_FUNC, NULL, 0, "O2: 1 right, 0 wrong, 0 refused" },
-    { "a wrong program of YARPGen's, in func.c", "f0", "0", 0u, BUSTER_DIFF_FUNC, NULL, 1, "function 0 of 2, 'f0', in 1 steps; wrong alone too" },
-    { "a wrong program of YARPGen's, in driver.c", "main", "1", 0u, BUSTER_DIFF_FUNC, NULL, 1, "function 1 of 2, 'main', in 1 steps; wrong alone too" },
-    { "a wrong program of YARPGen's that is known by its seed", "f0", "0", 0u, BUSTER_DIFF_FUNC,
+    { "a wrong program of YARPGen's, in func.c", "f0", "0", 0u, BUSTER_DIFF_KEPT, NULL, 1, "function 0 of 2, 'f0', in 1 steps; wrong alone too" },
+    { "a wrong program of YARPGen's, in driver.c", "main", "1", 0u, BUSTER_DIFF_KEPT, NULL, 1, "function 1 of 2, 'main', in 1 steps; wrong alone too" },
+    { "a wrong program of YARPGen's that is known by its seed", "f0", "0", 0u, BUSTER_DIFF_KEPT,
       "7\tO1\twrong: it prints\t#1\n7\tO2\twrong: it prints\t#1\n7\tO3\twrong: it prints\t#1\n", 1, "3 known failures, 0 new, 0 listed that didn't happen" },
     { "a right program of YARPGen's with --inline", NULL, NULL, 0u, BUSTER_DIFF_FUNC, NULL, 4, "O2: 1 right, 0 wrong, 0 refused" },
     { "a fault in a function that has no code of its own with --inline", "f0", "0", 0u, BUSTER_DIFF_FUNC, NULL, 5, "O2 is refused: faulty-cc: " },
