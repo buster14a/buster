@@ -167,13 +167,13 @@ multiplied by 1, 2, 4 or 8, for the immediates 0 to 3. `wf_ir_vec_gather_lanes` 
   `if (x < y) ... else ...` under an active mask, as a vectorizer writes it; tests as a value, a branch and both; 40 vectors and 20 masks at
   once; masks across a 64-byte builtin; and 120 random ones. 344 are twins, `X_masks`, of the wide functions that only move their values,
   whose loops change the places of up to 40. Calls go to a function that writes `k1` to `k6` and all 32 vector registers.
-- **`tools/wavefront/wf_opt_b2_exec_mem.c`** has 1,148 functions with accesses under a mask, compress and expand: each access with 24 forms of
+- **`tools/wavefront/wf_opt_b2_exec_mem.c`** has 1,160 functions with accesses under a mask, compress and expand: each access with 24 forms of
   address, and all with operands in the same places as above. Unused lanes have indexes that lead nowhere, and 48 functions work at the first and the last
   byte of a page beside missing ones, there and at `NULL` with empty masks. Others have more of all values than registers; a scatter's rows at
-  rows 61 to 66 of a function, since the passes take 64 at a time; and accesses between a call that returns an aggregate and its store. 120
-  random ones mix them with scalar loads and stores of the same bytes.
+  rows 61 to 66 of a function, since the passes take 64 at a time, with operands that nothing else uses, in registers or in slots; and
+  accesses between a call that returns an aggregate and its store. 120 random ones mix them with scalar loads and stores of the same bytes.
 - **GNU `as`** gets the code of all functions with wide values or masks back from `objdump`, for each target with exactly its features
-  (`wf_opt_b2_native_as.c`): 220,000 different instructions. It has to refuse a `vpcompressb` among those for `x86-64-v4` and a load under a
+  (`wf_opt_b2_native_as.c`): 223,000 different instructions. It has to refuse a `vpcompressb` among those for `x86-64-v4` and a load under a
   mask among those for `x86-64-v3`.
 - **Planted mistakes:** another operation, another immediate, a result in its first operand's register, half of a constant, another mask, none,
   and a test with its operands the other way round. For accesses also no mask in `k7`, another one or that of the next scatter; a gather into

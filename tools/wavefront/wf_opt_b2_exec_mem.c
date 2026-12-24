@@ -569,10 +569,12 @@ static uint32_t b2x_mem_rows(const B2xGen* g, size_t from)
 }
 
 // A gather and a scatter of what it loads, whose vec.mask is one of rows 61 to 66: K-Match and the passes before it take 64 rows at a time.
-// The two follow each other, or are in two blocks, or an address is made between the scatter's rows, or another pair follows.
+// In the first four forms each has an index and a mask of its own, and nothing else uses these or what was loaded: the two are in one block or in
+// two, with their operands in registers or, behind calls, in slots. In the others they share theirs, which are used again, and an address is
+// made between the scatter's rows, or another pair follows.
 static void b2x_gen_mem_rows(B2xGen* g)
 {
-    static const char* const forms[4] = { "block", "blocks", "address", "pairs" };
+    static const char* const forms[6] = { "block", "blocks", "slots", "slots_blocks", "address", "pairs" };
     enum
     {
         FILL = 1000,
@@ -581,19 +583,37 @@ static void b2x_gen_mem_rows(B2xGen* g)
     {
         const uint32_t form = i % BUSTER_B2X_COUNT(forms);
         const uint32_t at = 61u + i / BUSTER_B2X_COUNT(forms);
-        const B2xAccess gather = b2x_access(WF_VEC_GATHERDD, i % 3u);
-        const B2xAccess scatter = b2x_access(WF_VEC_SCATTERDD, i % 3u);
+        const bool once = form < 4u;
+        const bool blocks = form == 1u || form == 3u;
+        const bool slots = form == 2u || form == 3u;
+        const uint32_t n = (form + at) % 3u;
+        const B2xAccess gather = b2x_access(WF_VEC_GATHERDD, n);
+        const B2xAccess scatter = b2x_access(WF_VEC_SCATTERDD, n);
         const size_t from = g->used;
         char name[48];
         g->isa = gather.isa;
         g->most = 0u;
         snprintf(name, sizeof(name), "scatter_row_%u_%s", at, forms[form]);
-        b2x_wide_open(g, B2X_FEW, name, "ptr, i64", "void");
+        b2x_wide_open(g, B2X_FEW, name, "ptr, i64, i64", "void");
         b2x_mem_mask(g, 52u, 1u, gather.lanes);
-        b2x_mem_index(g, &gather, 55u, 1u, i % 7u, 52u, false);
-        b2x_put(g, "  %%53:%s = vec.un mask.shr %%52 imm 1\n  %%56:%s = vec.un pslldi %%55 imm 1\n  %%%u:i64 = iconst 77\n", gather.mask, gather.index, (uint32_t)FILL);
-        // The gather, and where a block ends the jump, stand before the row.
-        const uint32_t rows = b2x_mem_rows(g, from) + (form == 1u ? 2u : 1u);
+        if (once)
+        {
+            // No index leads nowhere: the blend for that could go wrong unseen, since only the lanes that are there use its result.
+            b2x_mem_vector(g, gather.index, 54u, 1u, i % 7u);
+            b2x_mem_near(g, &gather, 55u, 54u, false);
+            b2x_mem_mask(g, 58u, 2u, scatter.lanes);
+            b2x_mem_vector(g, scatter.index, 56u, 2u, 7u + i % 7u);
+            b2x_mem_near(g, &scatter, 57u, 56u, false);
+            b2x_put(g, slots ? "  call @h_every(%%1)\n" : "");
+        }
+        else
+        {
+            b2x_mem_index(g, &gather, 55u, 1u, i % 7u, 52u, false);
+            b2x_put(g, "  %%53:%s = vec.un mask.shr %%52 imm 1\n  %%56:%s = vec.un pslldi %%55 imm 1\n", gather.mask, gather.index);
+        }
+        b2x_put(g, "  %%%u:i64 = iconst 77\n", (uint32_t)FILL);
+        // Before the row stand the gather, the second call and, where a block ends, the jump.
+        const uint32_t rows = b2x_mem_rows(g, from) + 1u + (slots ? 1u : 0u) + (blocks ? 1u : 0u);
         uint32_t fill = 0u;
         for (; rows + fill < at; fill += 1u)
         {
@@ -601,23 +621,27 @@ static void b2x_gen_mem_rows(B2xGen* g)
         }
         g->failed = g->failed || rows + fill != at;
         b2x_put_access(g, &gather, 60u, 0u, 55u, 0u, 52u, 2u);
-        b2x_put(g, form == 1u ? "  br bb1\nbb1:\n" : "");
-        if (form == 2u)
+        b2x_put(g, slots ? "  call @h_every(%%1)\n" : "");
+        b2x_put(g, blocks ? "  br bb1\nbb1:\n" : "");
+        if (form == 4u)
         {
             b2x_put(g, "  vec.mask %%52\n  %%91:ptr = symaddr @buf\n  %%92:i64 = iconst 160\n  %%93:ptr = ptradd %%91, %%92\n  vec.scatter %s %%93, %%55, %%60 imm 1\n", wf_ir_vec_names[scatter.what]);
         }
         else
         {
-            b2x_put_access(g, &scatter, 0u, 0u, 55u, 60u, 52u, 1u);
+            b2x_put_access(g, &scatter, 0u, 0u, once ? 57u : 55u, 60u, once ? 58u : 52u, 1u);
         }
-        if (form == 3u)
+        if (form == 5u)
         {
             // The other half of the lanes, of which some have a wild index: only those that both masks have are written.
             b2x_put(g, "  %%54:%s = vec.bin mask.and %%53, %%52 imm 0\n", gather.mask);
             b2x_put_access(g, &scatter, 0u, 0u, 55u, 55u, 54u, 0u);
         }
-        b2x_wide_store(g, 60u, 0u);
-        b2x_wide_store(g, 56u, 1u);
+        if (!once)
+        {
+            b2x_wide_store(g, 60u, 0u);
+            b2x_wide_store(g, 56u, 1u);
+        }
         b2x_wide_store(g, FILL + fill, 2u);
         b2x_put(g, "  ret\n}\n");
     }
