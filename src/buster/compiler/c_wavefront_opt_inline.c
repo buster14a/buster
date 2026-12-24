@@ -1149,7 +1149,7 @@ static uint32_t wf_inl_copy_row(WfB1FnCtx* fc, WfInlBody* b, uint32_t i, uint32_
         const uint32_t from = wf_ir_aux_lo(ax.imm_u64);
         id = in.ty == WF_IR_TY_V128 ? wf_b1_vec_const(fc, g->const_pool[from].lo, g->const_pool[from].hi)
                                     : wf_b1_emit_checked(fc, in.op, in.ty, in.flags, in.op0, in.op1, in.op2,
-                                                         wf_ir_aux_pack(wf_inl_copy_pool(fc, g, from, 1u), wf_ir_aux_hi(ax.imm_u64)), ax.alias_id, ax.meta);
+                                                         wf_ir_aux_pack(wf_inl_copy_pool(fc, g, from, wf_ir_fconst_pieces(in.ty, ax.imm_u64)), wf_ir_aux_hi(ax.imm_u64)), ax.alias_id, ax.meta);
     }
     else
     {

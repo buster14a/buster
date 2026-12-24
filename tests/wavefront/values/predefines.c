@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Ordinary, long-double and x86-64 target predefines (#5611): <float.h>'s DECIMAL_DIG and long-double constants use
 // the compiler predefines, and target/atomic/width macros match the x86-64 baseline. predefines_main.c prints every
-// value for comparison with clang -O0.
+// value for comparison with clang -O0. Macros of features that the engine lacks are wf_vl_features' (wf_gates_values.c).
 #include <float.h>
 
 _Static_assert(sizeof(__LDBL_MAX__) == sizeof(long double), "long double predefine size");
@@ -27,20 +27,12 @@ _Static_assert(sizeof(__LDBL_MAX__) == sizeof(long double), "long double predefi
     !defined(LDBL_DECIMAL_DIG) || !defined(DECIMAL_DIG)
 #error missing long-double <float.h> macros
 #endif
-#if !defined(__FLT16_MANT_DIG__) || !defined(__FLT16_DIG__) || !defined(__FLT16_MIN_EXP__) || \
-    !defined(__FLT16_MIN_10_EXP__) || !defined(__FLT16_MAX_EXP__) || !defined(__FLT16_MAX_10_EXP__) || \
-    !defined(__FLT16_DECIMAL_DIG__) || !defined(__FLT16_HAS_DENORM__) || !defined(__FLT16_HAS_INFINITY__) || \
-    !defined(__FLT16_HAS_QUIET_NAN__)
-#error missing __FLT16_* predefines
-#endif
 #if !defined(__SSE__) || !defined(__SSE2__) || !defined(__MMX__) || !defined(__SSE_MATH__) || \
     !defined(__SSE2_MATH__) || !defined(__FXSR__) || !defined(__k8__) || !defined(__k8)
 #error missing x86-64 baseline predefines
 #endif
-#if !defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1) || !defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_2) || \
-    !defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4) || !defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8) || \
-    !defined(__GCC_ATOMIC_CHAR16_T_LOCK_FREE) || !defined(__GCC_ATOMIC_CHAR32_T_LOCK_FREE) || \
-    !defined(__GCC_ATOMIC_WCHAR_T_LOCK_FREE) || !defined(__GCC_ATOMIC_TEST_AND_SET_TRUEVAL)
+#if !defined(__GCC_ATOMIC_CHAR16_T_LOCK_FREE) || !defined(__GCC_ATOMIC_CHAR32_T_LOCK_FREE) || \
+    !defined(__GCC_ATOMIC_WCHAR_T_LOCK_FREE)
 #error missing atomic predefines
 #endif
 #if !defined(__INT_LEAST8_WIDTH__) || !defined(__INT_LEAST16_WIDTH__) || !defined(__INT_LEAST32_WIDTH__) || \
@@ -50,6 +42,11 @@ _Static_assert(sizeof(__LDBL_MAX__) == sizeof(long double), "long double predefi
 #if !defined(__CHAR32_TYPE__) || !defined(__SIG_ATOMIC_MIN__) || !defined(__code_model_small__) || \
     !defined(__GCC_CONSTRUCTIVE_SIZE) || !defined(__GCC_DESTRUCTIVE_SIZE)
 #error missing target or compiler predefines
+#endif
+#if !defined(__CHAR16_TYPE__) || !defined(__VERSION__) || !defined(__GXX_ABI_VERSION) || \
+    !defined(__FLT_NORM_MAX__) || !defined(__DBL_NORM_MAX__) || !defined(__INT_FAST16_WIDTH__) || \
+    !defined(__INT_FAST32_WIDTH__)
+#error missing common predefines
 #endif
 #if __FLT_DECIMAL_DIG__ != 9 || __DBL_DECIMAL_DIG__ != 17 || __LDBL_DECIMAL_DIG__ != 21 || \
     FLT_DECIMAL_DIG != 9 || DBL_DECIMAL_DIG != 17 || LDBL_DECIMAL_DIG != 21
@@ -65,17 +62,10 @@ _Static_assert(sizeof(__LDBL_MAX__) == sizeof(long double), "long double predefi
     __SIZEOF_LONG_DOUBLE__ != 16
 #error wrong long-double predefines
 #endif
-#if __FLT16_MANT_DIG__ != 11 || __FLT16_DIG__ != 3 || __FLT16_MIN_EXP__ != -13 || __FLT16_MIN_10_EXP__ != -4 || \
-    __FLT16_MAX_EXP__ != 16 || __FLT16_MAX_10_EXP__ != 4 || __FLT16_DECIMAL_DIG__ != 5 || \
-    __FLT16_HAS_DENORM__ != 1 || __FLT16_HAS_INFINITY__ != 1 || __FLT16_HAS_QUIET_NAN__ != 1
-#error wrong __FLT16_* predefines
-#endif
 #if __SSE__ != 1 || __SSE2__ != 1 || __MMX__ != 1 || __SSE_MATH__ != 1 || __SSE2_MATH__ != 1 || __FXSR__ != 1 || \
-    __k8__ != 1 || __k8 != 1 || __GCC_HAVE_SYNC_COMPARE_AND_SWAP_1 != 1 || \
-    __GCC_HAVE_SYNC_COMPARE_AND_SWAP_2 != 1 || __GCC_HAVE_SYNC_COMPARE_AND_SWAP_4 != 1 || \
-    __GCC_HAVE_SYNC_COMPARE_AND_SWAP_8 != 1 || __GCC_ATOMIC_CHAR16_T_LOCK_FREE != 2 || \
+    __k8__ != 1 || __k8 != 1 || __GCC_ATOMIC_CHAR16_T_LOCK_FREE != 2 || \
     __GCC_ATOMIC_CHAR32_T_LOCK_FREE != 2 || __GCC_ATOMIC_WCHAR_T_LOCK_FREE != 2 || \
-    __GCC_ATOMIC_TEST_AND_SET_TRUEVAL != 1 || __INT_LEAST8_WIDTH__ != 8 || __INT_LEAST16_WIDTH__ != 16 || \
+    __INT_LEAST8_WIDTH__ != 8 || __INT_LEAST16_WIDTH__ != 16 || \
     __INT_LEAST32_WIDTH__ != 32 || __INT_LEAST64_WIDTH__ != 64 || __INT_FAST8_WIDTH__ != 8 || \
     __INT_FAST64_WIDTH__ != 64
 #error wrong x86-64 target predefines
@@ -85,16 +75,6 @@ const int pd_values[] = {
     __FLT_DECIMAL_DIG__,
     __DBL_DECIMAL_DIG__,
     __LDBL_DECIMAL_DIG__,
-    __FLT16_MANT_DIG__,
-    __FLT16_DIG__,
-    __FLT16_MIN_EXP__,
-    __FLT16_MIN_10_EXP__,
-    __FLT16_MAX_EXP__,
-    __FLT16_MAX_10_EXP__,
-    __FLT16_DECIMAL_DIG__,
-    __FLT16_HAS_DENORM__,
-    __FLT16_HAS_INFINITY__,
-    __FLT16_HAS_QUIET_NAN__,
     __SSE__,
     __SSE2__,
     __MMX__,
@@ -103,19 +83,17 @@ const int pd_values[] = {
     __FXSR__,
     __k8__,
     __k8,
-    __GCC_HAVE_SYNC_COMPARE_AND_SWAP_1,
-    __GCC_HAVE_SYNC_COMPARE_AND_SWAP_2,
-    __GCC_HAVE_SYNC_COMPARE_AND_SWAP_4,
-    __GCC_HAVE_SYNC_COMPARE_AND_SWAP_8,
     __GCC_ATOMIC_CHAR16_T_LOCK_FREE,
     __GCC_ATOMIC_CHAR32_T_LOCK_FREE,
     __GCC_ATOMIC_WCHAR_T_LOCK_FREE,
-    __GCC_ATOMIC_TEST_AND_SET_TRUEVAL,
     __INT_LEAST8_WIDTH__,
     __INT_LEAST16_WIDTH__,
     __INT_LEAST32_WIDTH__,
     __INT_LEAST64_WIDTH__,
     __INT_FAST8_WIDTH__,
+    __INT_FAST16_WIDTH__,
+    __INT_FAST32_WIDTH__,
+    __GXX_ABI_VERSION,
     __INT_FAST64_WIDTH__,
     __SIG_ATOMIC_MIN__,
     __code_model_small__,
@@ -145,7 +123,29 @@ const long double pd_ldbl_float_h_values[] = {
 const unsigned pd_ldbl_float_h_count = sizeof(pd_ldbl_float_h_values) / sizeof(pd_ldbl_float_h_values[0]);
 #define pd_str1(x) #x
 #define pd_str(x) pd_str1(x)
+// Each compiler has its own __VERSION__: a string literal that joins its neighbours.
+_Static_assert(sizeof("[" __VERSION__ "]") == sizeof(__VERSION__) + 2 && sizeof(__VERSION__) > 1, "__VERSION__");
+_Static_assert(sizeof(__CHAR16_TYPE__) == 2 && (__CHAR16_TYPE__)-1 > 0, "__CHAR16_TYPE__");
+_Static_assert(_Generic(__FLT_NORM_MAX__, float: 1, default: 0) && _Generic(__DBL_NORM_MAX__, double: 1, default: 0), "NORM_MAX types");
+_Static_assert(__FLT_NORM_MAX__ == __FLT_MAX__ && __DBL_NORM_MAX__ == __DBL_MAX__, "NORM_MAX values");
 const char* const pd_ldbl_spellings[] = {
+    pd_str(__FLT_MAX__),
+    pd_str(__FLT_NORM_MAX__),
+    pd_str(__FLT_MIN__),
+    pd_str(__FLT_EPSILON__),
+    pd_str(__FLT_DENORM_MIN__),
+    pd_str(__DBL_MAX__),
+    pd_str(__DBL_NORM_MAX__),
+    pd_str(__DBL_MIN__),
+    pd_str(__DBL_EPSILON__),
+    pd_str(__DBL_DENORM_MIN__),
+    pd_str(__CHAR16_TYPE__),
+    pd_str(__LONG_MAX__),
+    pd_str(__LONG_LONG_MAX__),
+    pd_str(__INT64_MAX__),
+    pd_str(__UINT64_MAX__),
+    pd_str(__UINT32_MAX__),
+    pd_str(__INT64_C(5)),
     pd_str(__LDBL_MAX__),
     pd_str(__LDBL_NORM_MAX__),
     pd_str(__LDBL_MIN__),

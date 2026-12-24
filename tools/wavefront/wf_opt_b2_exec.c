@@ -3,8 +3,13 @@
 // Runs B2's machine operations and the IR they were selected from side by side (#5833, #5524 Opt-3.3b).
 #pragma once
 
+#include <errno.h>
 #include <pthread.h>
+#include <sched.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
 #include <time.h>
+#include <unistd.h>
 #include <buster/compiler/c_wavefront_opt_b2_soa.c>
 #include <buster/compiler/c_wavefront_opt_b2_interp.c>
 #include <buster/compiler/c_wavefront_opt_b2_verify.c>
@@ -587,6 +592,7 @@ static void b2x_input_open(B2xInput* in, const B2xSuite* s, const B2xCase* c, ui
     }
     const bool few = c->inputs == B2X_RANDOM || c->inputs == B2X_LOOP || c->inputs == B2X_FEW;
     cap = few && cap > BUSTER_B2X_RANDOM_CAP ? BUSTER_B2X_RANDOM_CAP : cap;
+    cap = c->most != 0u && cap > c->most ? c->most : cap;
     cap = c->beside != 0u && cap > BUSTER_B2X_BESIDE_CAP ? BUSTER_B2X_BESIDE_CAP : cap;
     in->argc = fn->param_count;
     in->count = all < cap ? (uint32_t)all : cap;
@@ -711,8 +717,8 @@ static bool b2x_parse(const B2xGen* g, WfOptModule* mod, char* err, size_t err_c
            wf_opt_parse_ir(g->text, strlen(g->text), mod, err, err_cap);
 }
 
-// Generates the module, checks its IR and compiles it. Every STEP-th function has a twin with wide values, or none does. False, with a
-// message, if anything fails.
+// Generates the module, checks its IR and compiles it. Every STEP-th function has a twin with wide values, or with constants for some
+// that it has, or none does. False, with a message, if anything fails.
 static bool b2x_suite_make(B2xSuite* s, uint32_t step)
 {
     char err[256] = "out of memory";
@@ -789,6 +795,10 @@ enum B2xFault
     B2X_FAULT_HOME_MOVE, // behind a block's rows, for a home that it writes
     B2X_FAULT_WIDE_HALF, // of a move of 64 bytes, or 16 bytes of a wide register or value spilled or reloaded
     B2X_FAULT_WIDE_RELOAD, // of more than 16 bytes, dropped
+    B2X_FAULT_VECTOR, // another operation with the same operands
+    B2X_FAULT_VECTOR_IMMEDIATE,
+    B2X_FAULT_THIRD_REGISTER, // a result in its first operand's
+    B2X_FAULT_CONSTANT, // of 32 or 64 bytes, with half its pieces
     B2X_FAULT_COUNT,
 };
 
@@ -860,6 +870,69 @@ static bool b2x_holds_reload(const WfOptB2FuncOut* out, uint32_t at)
     return holds;
 }
 
+// Another operation for WHAT: a shift the other way, or without the sign, in lanes of the same size, and else the one before it of its
+// shape that has an instruction for WIDTH bytes if WHAT has. That is one for smaller lanes as a rule, which shows in the lowest too.
+static uint32_t b2x_other_vec(uint32_t what, uint32_t width)
+{
+    const bool shifts = wf_ir_vec_shapes[what] == WF_VEC_SHAPE_SHIFT_BY;
+    uint32_t other = shifts ? WF_VEC_PSLLWI + (what - WF_VEC_PSLLWI + 6u) % 9u : what;
+    bool same = shifts;
+    while (!same)
+    {
+        other = (other + WF_VEC_COUNT - 1u) % WF_VEC_COUNT;
+        same = wf_ir_vec_shapes[other] == wf_ir_vec_shapes[what] && (width > 16u ? wf_vi_of_vec[other] != WF_VI_NONE : (wf_ir_vec_sse[other] == 0u) == (wf_ir_vec_sse[what] == 0u));
+    }
+    return other;
+}
+
+// Vector operation PM, which is number AT and writes to a register of its own.
+static void b2x_fault_vector(B2xFaults* f, WfOptPhysMop* pm, uint32_t at)
+{
+    const WfOptPhysMop was = *pm;
+    const uint32_t what = wf_ir_vec_what((uint32_t)was.imm32);
+    const uint32_t imm = wf_ir_vec_imm((uint32_t)was.imm32);
+    const uint32_t other = b2x_other_vec(what, was.width);
+    const bool shifts = wf_ir_vec_shapes[what] == WF_VEC_SHAPE_SHIFT_BY;
+    const bool still = shifts && imm == 0u; // it gives its operand, as in lanes of any other size
+    const bool zeros = shifts && imm >= 8u * wf_ir_vec_lanes[what] && what < WF_VEC_PSRAWI && other < WF_VEC_PSRAWI; // whichever way
+    if (other != what && !still && !zeros)
+    {
+        pm->imm32 = (int32_t)wf_ir_vec_pack(other, imm);
+        b2x_try_fault(f, B2X_FAULT_VECTOR, "operation", at);
+    }
+    // One more or less is the same for a count past the lane's end.
+    if (wf_ir_vec_last_imm(what) != 0u && (!shifts || imm < 8u * wf_ir_vec_lanes[what]))
+    {
+        pm->imm32 = (int32_t)wf_ir_vec_pack(what, imm ^ 1u);
+        b2x_try_fault(f, B2X_FAULT_VECTOR_IMMEDIATE, "operation", at);
+    }
+    *pm = was;
+    if (was.dst_reg != was.src0_reg && wf_b2_reg_rclass(was.dst_reg) == wf_b2_reg_rclass(was.src0_reg) && !still)
+    {
+        pm->dst_reg = was.src0_reg;
+        b2x_try_fault(f, B2X_FAULT_THIRD_REGISTER, "operation", at);
+        *pm = was;
+    }
+}
+
+// Operation PM, which is number AT among WHERE's, if it is a constant of 32 or 64 bytes whose two halves have pieces of their own.
+static void b2x_fault_constant(B2xFaults* f, WfOptPhysMop* pm, const char* where, uint32_t at)
+{
+    const WfOptPhysMop was = *pm;
+    const bool constant = was.op == WF_MOP2_MOV_FCONST || (was.op == WF_MOP2_ARG_MOV && (was.flags & BUSTER_WF_PMOP_F_HAS_IMM) != 0u);
+    if (constant && was.width > 16u && was.imm32 > 1)
+    {
+        const WfOptFunc* const fn = &f->suite->mod.funcs[f->suite->mod.syms[f->c->sym].func_idx];
+        const WfOptConst128* const pieces = &fn->const_pool[was.disp];
+        pm->imm32 = was.imm32 / 2;
+        if (memcmp(pieces, pieces + pm->imm32, (size_t)pm->imm32 * sizeof(*pieces)) != 0)
+        {
+            b2x_try_fault(f, B2X_FAULT_CONSTANT, where, at);
+        }
+        *pm = was;
+    }
+}
+
 static void b2x_fault_pmop(B2xFaults* f, WfOptB2FuncOut* out, uint32_t at)
 {
     WfOptPhysMop* const pm = &out->pmops[at];
@@ -920,6 +993,11 @@ static void b2x_fault_pmop(B2xFaults* f, WfOptB2FuncOut* out, uint32_t at)
         b2x_try_fault(f, B2X_FAULT_IMMEDIATE, "operation", at);
         *pm = was;
     }
+    if (was.op == WF_MOP2_VEC && (was.width > 16u || wf_ir_vec_sse[wf_ir_vec_what((uint32_t)was.imm32)] == 0u))
+    {
+        b2x_fault_vector(f, pm, at);
+    }
+    b2x_fault_constant(f, pm, "operation", at);
 }
 
 static void b2x_fault_func(B2xFaults* f)
@@ -938,6 +1016,7 @@ static void b2x_fault_func(B2xFaults* f)
         out->edge_mops[k].op = WF_MOP2_NOP;
         b2x_try_fault(f, B2X_FAULT_EDGE_MOVE, "edge move", k);
         out->edge_mops[k] = was;
+        b2x_fault_constant(f, &out->edge_mops[k], "edge move", k);
     }
     WfOptSoAFunc* const sf = &s->code.soa.funcs[fi];
     for (uint32_t i = 0u; i < fn->inst_count; i += 1u)
@@ -1203,8 +1282,109 @@ static void b2x_control(B2xSuite* s, const B2xCase* c, B2xFaultTally* tally, uin
     }
 }
 
+// What became of the functions that a process ran.
+typedef struct B2xTotals B2xTotals;
+struct B2xTotals
+{
+    uint32_t counts[B2X_VERDICTS];
+    uint32_t wrong;
+    uint64_t runs;
+    bool done;
+};
+
+#define BUSTER_B2X_WORKERS 8u
+
+// Runs every STEP-th generated function of S from FIRST on over INPUTS inputs at most, and counts them in T. SHAPES, if not NULL, are
+// two: what the functions ran, then one's.
+static void b2x_run_share(B2xSuite* s, uint32_t inputs, uint32_t first, uint32_t step, WfB2iShapes* shapes, B2xTotals* t)
+{
+    for (uint32_t i = first; i < s->gen.count; i += step)
+    {
+        const B2xCase* const c = &s->gen.cases[i];
+        if (shapes != NULL)
+        {
+            memset(&shapes[1], 0, sizeof(shapes[1]));
+        }
+        const B2xFinding f = b2x_find(s, c, inputs, shapes != NULL ? &shapes[1] : NULL, &t->runs);
+        t->counts[f.verdict] += 1u;
+        if (f.verdict == B2X_MATCH && shapes != NULL)
+        {
+            b2x_add_shapes(shapes, &shapes[1]);
+        }
+        if (f.verdict != B2X_MATCH || !f.accepted)
+        {
+            t->wrong += 1u;
+            if (t->wrong <= 40u)
+            {
+                b2x_report(s, c, &f);
+            }
+        }
+    }
+    t->done = true;
+}
+
+// As b2x_run_share for all the functions, in a process per CPU: each function starts from the module's fresh memory, so the shares
+// don't depend on each other. For a sanitized build, whose one process took 100 s (#6245). False, with a message, if a process
+// doesn't finish or a sanitizer reports something in one.
+static bool b2x_run_shares(B2xSuite* s, uint32_t inputs, B2xTotals* t)
+{
+    cpu_set_t cpus;
+    CPU_ZERO(&cpus);
+    const uint32_t allowed = sched_getaffinity(0, sizeof(cpus), &cpus) == 0 ? (uint32_t)CPU_COUNT(&cpus) : 1u;
+    const uint32_t workers = allowed < BUSTER_B2X_WORKERS ? allowed : BUSTER_B2X_WORKERS;
+    const size_t bytes = BUSTER_B2X_WORKERS * sizeof(B2xTotals);
+    B2xTotals* const shared = (B2xTotals*)mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    bool ok = shared != MAP_FAILED;
+    if (!ok)
+    {
+        fprintf(stderr, "[exec] FAIL: no memory for the processes' counts\n");
+    }
+    else
+    {
+        pid_t pids[BUSTER_B2X_WORKERS] = { 0 };
+        (void)fflush(NULL);
+        for (uint32_t w = 1u; w < workers; w += 1u)
+        {
+            pids[w] = fork();
+            if (pids[w] == 0)
+            {
+                b2x_run_share(s, inputs, w, workers, NULL, &shared[w]);
+                // With the exit handlers: LeakSanitizer looks for this process's leaks in one.
+                exit(0);
+            }
+        }
+        b2x_run_share(s, inputs, 0u, workers, NULL, &shared[0]);
+        for (uint32_t w = 0u; w < workers; w += 1u)
+        {
+            int status = w == 0u ? 0 : -1;
+            pid_t waited = 0;
+            if (pids[w] > 0)
+            {
+                do
+                {
+                    waited = waitpid(pids[w], &status, 0);
+                } while (waited < 0 && errno == EINTR);
+            }
+            const bool ended = w == 0u || (pids[w] > 0 && waited == pids[w]);
+            if (!ended || status != 0 || !shared[w].done)
+            {
+                fprintf(stderr, "[exec] FAIL: process %u of %u, which runs every %uth function, ended with wait status 0x%x\n", w, workers, workers, (unsigned)status);
+                ok = false;
+            }
+            for (uint32_t v = 0u; v < B2X_VERDICTS; v += 1u)
+            {
+                t->counts[v] += shared[w].counts[v];
+            }
+            t->wrong += shared[w].wrong;
+            t->runs += shared[w].runs;
+        }
+        (void)munmap(shared, bytes);
+    }
+    return ok;
+}
+
 // Runs every generated function of S, which is made, as machine operations and as IR over INPUTS inputs at most, then, with FAULTS,
-// the seeded faults. COVERED, if not NULL, is a module whose shapes of operation the functions must have run.
+// the seeded faults, and without them or COVERED on every CPU. COVERED, if not NULL, is a module whose shapes of operation the functions must have run.
 static bool b2x_run_suite(B2xSuite* s, const WfOptModule* covered, uint32_t inputs, bool faults)
 {
     WfB2iShapes* const shapes = (WfB2iShapes*)calloc(2u, sizeof(WfB2iShapes)); // all functions', then one's
@@ -1221,6 +1401,10 @@ static bool b2x_run_suite(B2xSuite* s, const WfOptModule* covered, uint32_t inpu
             [B2X_FAULT_HOME_MOVE] = { .name = "dropped home move" },
             [B2X_FAULT_WIDE_HALF] = { .name = "part of a wide move" },
             [B2X_FAULT_WIDE_RELOAD] = { .name = "dropped wide reload" },
+            [B2X_FAULT_VECTOR] = { .name = "another vector operation" },
+            [B2X_FAULT_VECTOR_IMMEDIATE] = { .name = "another vector immediate" },
+            [B2X_FAULT_THIRD_REGISTER] = { .name = "result over an operand" },
+            [B2X_FAULT_CONSTANT] = { .name = "half of a wide constant" },
         },
     };
     B2xFaultTally controls[B2X_CONTROLS] = {
@@ -1229,37 +1413,22 @@ static bool b2x_run_suite(B2xSuite* s, const WfOptModule* covered, uint32_t inpu
         [B2X_CONTROL_OUTPUT] = { .name = "no operations" },
     };
     const uint64_t t0 = b2x_now_ns();
+    B2xTotals t = { 0 };
     const bool ok = shapes != NULL && b2x_suite_ready(s, BUSTER_WF_INTERP_VA_OBJ_BASE);
-    uint32_t counts[B2X_VERDICTS] = { 0u };
-    uint32_t wrong = 0u;
-    uint64_t runs = 0u;
-    for (uint32_t i = 0u; ok && i < s->gen.count; i += 1u)
+    bool finished = true;
+    if (ok && covered == NULL && !faults)
     {
-        const B2xCase* const c = &s->gen.cases[i];
-        if (covered != NULL)
-        {
-            memset(&shapes[1], 0, sizeof(shapes[1]));
-        }
-        const B2xFinding f = b2x_find(s, c, inputs, covered != NULL ? &shapes[1] : NULL, &runs);
-        counts[f.verdict] += 1u;
-        if (f.verdict == B2X_MATCH && covered != NULL)
-        {
-            b2x_add_shapes(shapes, &shapes[1]);
-        }
-        if (f.verdict != B2X_MATCH || !f.accepted)
-        {
-            wrong += 1u;
-            if (wrong <= 40u)
-            {
-                b2x_report(s, c, &f);
-            }
-        }
+        finished = b2x_run_shares(s, inputs, &t);
+    }
+    else if (ok)
+    {
+        b2x_run_share(s, inputs, 0u, 1u, covered != NULL ? shapes : NULL, &t);
     }
     const uint64_t t1 = b2x_now_ns();
     if (ok)
     {
         printf("[exec] run: %u functions over %llu inputs: %u match the IR, %u differ, %u have an operation without a meaning, %u are not compiled; %u fail or are rejected by B2's checker (%.0f ms)\n",
-               s->gen.count, (unsigned long long)runs, counts[B2X_MATCH], counts[B2X_MISMATCH], counts[B2X_REFUSED], counts[B2X_GIVEN_UP], wrong, (double)(t1 - t0) / 1e6);
+               s->gen.count, (unsigned long long)t.runs, t.counts[B2X_MATCH], t.counts[B2X_MISMATCH], t.counts[B2X_REFUSED], t.counts[B2X_GIVEN_UP], t.wrong, (double)(t1 - t0) / 1e6);
     }
     for (uint32_t i = 0u; ok && faults && i < s->gen.count; i += 1u)
     {
@@ -1294,5 +1463,5 @@ static bool b2x_run_suite(B2xSuite* s, const WfOptModule* covered, uint32_t inpu
     }
     const bool covers = !ok || covered == NULL || b2x_covers(shapes, covered);
     free(shapes);
-    return ok && wrong == 0u && seen && covers;
+    return ok && finished && t.wrong == 0u && seen && covers;
 }

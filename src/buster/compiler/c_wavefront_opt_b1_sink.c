@@ -2668,6 +2668,7 @@ static uint32_t wf_sink_eval_cond_fast(WfB1SinkCtx* sink, uint32_t* p_io, uint32
     return out;
 }
 
+// The condition of an `if` or a `while`, which starts at P, and the start of the statement that it controls.
 BUSTER_WF_OPT_B1_HOT
 static uint32_t wf_sink_start_if_while(WfB1SinkCtx* sink, uint32_t p, uint32_t body_end, bool is_while,
                                        uint32_t ctrl_st, uint32_t* out_ctrl_st)
@@ -2679,11 +2680,6 @@ static uint32_t wf_sink_start_if_while(WfB1SinkCtx* sink, uint32_t p, uint32_t b
     const uint8_t* const bdepths = eng->tile->brace_depth;
     uint32_t csp = ctrl_st >> 8;
 
-    p += 1u;
-    if (p < body_end && kinds[p] == WF_TOK_LPAREN)
-    {
-        p += 1u;
-    }
     if (BUSTER_UNLIKELY(csp >= BUSTER_WF_MAX_CONTROL))
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "control stack capacity exceeded");

@@ -5,8 +5,9 @@ This is a design. [#6265](https://github.com/buster14a/buster/issues/6265) track
 [the CI guide](ci.md) and [the wavefront guide](commands/wavefront.md) describe what there is today, and each step
 changes the guides about its subject.
 
-**Status.** Of the first step, `same-code` is built ([guide](commands/same-code.md)). Nothing else is yet. [The
-steps](#the-steps) come one at a time, one pull request each, and the first in several.
+**Status.** Of the first step, two parts are built: `same-code` ([guide](commands/same-code.md)) and the inventory's check
+([guide](commands/ci.md#the-inventory)). [The steps](#the-steps) come one at a time, one pull request each, and the first
+in several.
 
 **What is measured and what is planned.** Counts of files are from `main` at `a4b4b48f`. Counts of copied helpers and
 all build times are from December 23, 2026, the times on a container with 4 CPUs ([Evidence](#evidence)). What a step
@@ -141,9 +142,10 @@ goes, the other 33 move to the end of the linker's own, which gives the same 330
 
 ```text
 linker/corpus
-  proves  C and C++ programs that buster links run, and look, like those of lld and mold
-  owner   runner
-  today   correctness.tests: Test the foreign linker against lld and mold
+  proves   C and C++ programs that buster links run, and look, like those of lld and mold
+  owner    runner
+  needs    x86-64
+  today    correctness.tests: Test the foreign linker against lld and mold
 ```
 
 - **A name stays.** When a program or command is renamed, replaced or deleted, the entry's `today` line changes and its
@@ -157,9 +159,12 @@ linker/corpus
 | `ci` | `buster-ci`: workflow checks, qualification, coverage, the repository's rules, the hosts' lists |
 | `dev` | `buster-dev`: benchmarks, profiling, the call-graph check |
 
-- **Mod 1 completes the entries** with what each needs (CPU features, a system, a machine that runs x86-64 or AArch64
-  programs), what it expects, and its successor if it goes. An adapter, such as `build/compiler` after Mod 4, is
-  listed with its callers and the step that removes it. From then on a check without an entry or an owner fails CI.
+- **It also says** what a machine has to have besides clang (`needs`), the result where a pass isn't all there is to say
+  (`expects`), and the step that takes the entry away (`goes`). An adapter, such as `build/compiler` after Mod 4, gets an
+  entry with its callers.
+- **`tools/ci/inventory.c` holds the file to what there is,** in both directions ([guide](commands/ci.md#the-inventory)).
+  In CI an entry whose command is gone fails, and so does a test, gate or check without an entry. A workflow's step is known
+  by its job and its name, and each one that runs a command is in an entry or in a list of those that check nothing.
 
 **An entry says what it expects at each stage,** because "refused" has several meanings. Anything else fails, so there
 are no unexpected refusals and no unexpected fallbacks:

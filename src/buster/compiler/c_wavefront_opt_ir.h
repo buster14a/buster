@@ -58,7 +58,14 @@ enum WfOptIrType
 // Whether an fconst of type TY has its 16 bytes in the function's constant pool, at the index in its low aux word.
 static inline bool wf_ir_fconst_is_pooled(uint8_t ty)
 {
-    return ty == WF_IR_TY_F80 || ty == WF_IR_TY_V128;
+    return ty == WF_IR_TY_F80 || ty == WF_IR_TY_V128 || ty == WF_IR_TY_V256 || ty == WF_IR_TY_V512;
+}
+
+// How many entries of its function's pool, from the low aux word on, a pooled constant of type TY with the aux IMM has. A v256's or
+// v512's are repeated until it is full: 1, 2 or 4 of them, in the high word.
+static inline uint32_t wf_ir_fconst_pieces(uint8_t ty, uint64_t imm)
+{
+    return ty == WF_IR_TY_V256 || ty == WF_IR_TY_V512 ? (uint32_t)(imm >> 32) : 1u;
 }
 
 // One definition per opcode (#5679): name, text spelling, fixed SSA operand count (op0..op2; 0 for
@@ -293,91 +300,117 @@ enum WfOptX86
     WF_X86_LAST_FIXED = WF_X86_VMOVDQU8, // the ones from LAST_BIN to this have fixed registers, and their operands in memory
 };
 
-// The operations of vec.un and vec.bin on v128 (#5994): the low byte of the low aux word, whose second byte is the
-// instruction's immediate. Each is one instruction or, for the first four, a move. All are baseline x86-64 but for pshufb,
-// palignr and the sha ones, which are there only when the source names them. A row is its name, its text, its shape and the
-// bytes of a lane, which is what an undefined bit of an operand spreads to.
+// The operations of vec.un and vec.bin (#5994, #6125): the low byte of the low aux word, whose second byte is the instruction's
+// immediate. A row is its name, its text, its shape, the bytes of a lane, which is what an undefined bit of an operand spreads to,
+// and two instructions:
+//   - For v128, a baseline one that writes over its first operand: the prefix, the byte between 0F and the opcode, and the
+//     opcode, two digits each, or 0 for none. pshufb, palignr and the sha ones aren't baseline, and are there only when the source
+//     names them. The first four are moves.
+//   - For v256 and v512, and for v128 in a row without the other, the encoder's (c_wavefront_opt_vec.h), or NONE. It writes to a
+//     register of its own. The target must have it (wf_vi_has).
+// The shapes:
 //   FROM     v128 from the integer or floating point value op0 in the low lane
 //   TO       the low lane, of the result's type
 //   SHUFFLE  op0's 32-bit lanes that the immediate names, two bits each
 //   MASK     an i32 with the highest bit of each byte
 //   BITS     bit by bit
-//   LANES    lane by lane; a comparison gives all ones or zeros. pmuludq multiplies the low halves of the 64-bit lanes
+//   LANES    lane by lane; a comparison gives all ones or zeros. pmuludq multiplies the low halves of the 64-bit lanes. Of two
+//            NaNs, a sum or product of more than 16 bytes gives either
 //   PICK     lanes of both as they are. punpckl and punpckh take the low and the high halves' in turn, op0's first; shufps two of
 //            op0's 32-bit lanes and two of op1's, which the immediate names; palignr 16 bytes of op1 and then op0, from the
 //            immediate's
 //   TABLE    op0's byte that the low four bits of op1's name, or zero for one with its highest bit
 //   WHOLE    every bit from all of both
 //   SHIFT    each lane by the count in op1's low 64 bits; one that is too large leaves zeros or, for psra, signs
+//   SHIFT_BY the same by the immediate
+//   SPLAT    op0, an integer or floating point value of a lane's size, in every lane
+//   HALF     op0's lower half, or its upper one if the immediate is 1. op0 has twice the result's bytes
 #define BUSTER_WF_VEC_LIST(X) \
-    X(FROM_INT, "from.int", FROM, 0u) /* an i32 or i64, with zeros above it */ \
-    X(FROM_FP, "from.fp", FROM, 0u) /* an f32 or f64; what is above it is undefined */ \
-    X(TO_INT, "to.int", TO, 0u) \
-    X(TO_FP, "to.fp", TO, 0u) \
-    X(PSHUFD, "pshufd", SHUFFLE, 4u) \
-    X(PMOVMSKB, "pmovmskb", MASK, 1u) \
-    X(PAND, "pand", BITS, 1u) \
-    X(POR, "por", BITS, 1u) \
-    X(PXOR, "pxor", BITS, 1u) \
-    X(PADDB, "paddb", LANES, 1u) \
-    X(PADDW, "paddw", LANES, 2u) \
-    X(PADDD, "paddd", LANES, 4u) \
-    X(PADDQ, "paddq", LANES, 8u) \
-    X(PSUBB, "psubb", LANES, 1u) \
-    X(PSUBW, "psubw", LANES, 2u) \
-    X(PSUBD, "psubd", LANES, 4u) \
-    X(PSUBQ, "psubq", LANES, 8u) \
-    X(PMULLW, "pmullw", LANES, 2u) \
-    X(PMULUDQ, "pmuludq", LANES, 8u) \
-    X(PCMPEQB, "pcmpeqb", LANES, 1u) \
-    X(PCMPEQW, "pcmpeqw", LANES, 2u) \
-    X(PCMPEQD, "pcmpeqd", LANES, 4u) \
-    X(PCMPGTB, "pcmpgtb", LANES, 1u) /* signed, as the next two */ \
-    X(PCMPGTW, "pcmpgtw", LANES, 2u) \
-    X(PCMPGTD, "pcmpgtd", LANES, 4u) \
-    X(ADDPS, "addps", LANES, 4u) \
-    X(ADDPD, "addpd", LANES, 8u) \
-    X(SUBPS, "subps", LANES, 4u) \
-    X(SUBPD, "subpd", LANES, 8u) \
-    X(MULPS, "mulps", LANES, 4u) \
-    X(MULPD, "mulpd", LANES, 8u) \
-    X(DIVPS, "divps", LANES, 4u) \
-    X(DIVPD, "divpd", LANES, 8u) \
-    X(CMPPS, "cmpps", LANES, 4u) /* the immediate's predicate: 0 ==, 1 <, 2 <=, 4 != */ \
-    X(CMPPD, "cmppd", LANES, 8u) \
-    X(PUNPCKLDQ, "punpckldq", PICK, 4u) \
-    X(PUNPCKLQDQ, "punpcklqdq", PICK, 8u) \
-    X(PSLLW, "psllw", SHIFT, 2u) \
-    X(PSLLD, "pslld", SHIFT, 4u) \
-    X(PSLLQ, "psllq", SHIFT, 8u) \
-    X(PSRLW, "psrlw", SHIFT, 2u) \
-    X(PSRLD, "psrld", SHIFT, 4u) \
-    X(PSRLQ, "psrlq", SHIFT, 8u) \
-    X(PSRAW, "psraw", SHIFT, 2u) \
-    X(PSRAD, "psrad", SHIFT, 4u) \
-    X(PUNPCKLBW, "punpcklbw", PICK, 1u) \
-    X(PUNPCKLWD, "punpcklwd", PICK, 2u) \
-    X(PUNPCKHBW, "punpckhbw", PICK, 1u) \
-    X(PUNPCKHWD, "punpckhwd", PICK, 2u) \
-    X(PUNPCKHDQ, "punpckhdq", PICK, 4u) \
-    X(PUNPCKHQDQ, "punpckhqdq", PICK, 8u) \
-    X(SHUFPS, "shufps", PICK, 4u) \
-    X(PALIGNR, "palignr", PICK, 1u) \
-    X(PSHUFB, "pshufb", TABLE, 1u) \
-    X(SHA1NEXTE, "sha1nexte", WHOLE, 0u) \
-    X(SHA1MSG1, "sha1msg1", WHOLE, 0u) \
-    X(SHA1MSG2, "sha1msg2", WHOLE, 0u) \
-    X(SHA1RNDS4, "sha1rnds4", WHOLE, 0u) \
-    X(SHA256MSG1, "sha256msg1", WHOLE, 0u) \
-    X(SHA256MSG2, "sha256msg2", WHOLE, 0u)
+    X(FROM_INT, "from.int", FROM, 0u, 0x66006Eu, NONE) /* an i32 or i64, with zeros above it */ \
+    X(FROM_FP, "from.fp", FROM, 0u, 0x000028u, NONE) /* an f32 or f64; what is above it is undefined */ \
+    X(TO_INT, "to.int", TO, 0u, 0x66007Eu, NONE) \
+    X(TO_FP, "to.fp", TO, 0u, 0x000028u, NONE) \
+    X(PSHUFD, "pshufd", SHUFFLE, 4u, 0x660070u, NONE) \
+    X(PMOVMSKB, "pmovmskb", MASK, 1u, 0x6600D7u, NONE) \
+    X(PAND, "pand", BITS, 1u, 0x6600DBu, AND_D) \
+    X(POR, "por", BITS, 1u, 0x6600EBu, OR_D) \
+    X(PXOR, "pxor", BITS, 1u, 0x6600EFu, XOR_D) \
+    X(PADDB, "paddb", LANES, 1u, 0x6600FCu, ADD_B) \
+    X(PADDW, "paddw", LANES, 2u, 0x6600FDu, ADD_W) \
+    X(PADDD, "paddd", LANES, 4u, 0x6600FEu, ADD_D) \
+    X(PADDQ, "paddq", LANES, 8u, 0x6600D4u, ADD_Q) \
+    X(PSUBB, "psubb", LANES, 1u, 0x6600F8u, SUB_B) \
+    X(PSUBW, "psubw", LANES, 2u, 0x6600F9u, SUB_W) \
+    X(PSUBD, "psubd", LANES, 4u, 0x6600FAu, SUB_D) \
+    X(PSUBQ, "psubq", LANES, 8u, 0x6600FBu, SUB_Q) \
+    X(PMULLW, "pmullw", LANES, 2u, 0x6600D5u, MUL_W) \
+    X(PMULUDQ, "pmuludq", LANES, 8u, 0x6600F4u, NONE) \
+    X(PCMPEQB, "pcmpeqb", LANES, 1u, 0x660074u, NONE) \
+    X(PCMPEQW, "pcmpeqw", LANES, 2u, 0x660075u, NONE) \
+    X(PCMPEQD, "pcmpeqd", LANES, 4u, 0x660076u, NONE) \
+    X(PCMPGTB, "pcmpgtb", LANES, 1u, 0x660064u, NONE) /* signed, as the next two */ \
+    X(PCMPGTW, "pcmpgtw", LANES, 2u, 0x660065u, NONE) \
+    X(PCMPGTD, "pcmpgtd", LANES, 4u, 0x660066u, NONE) \
+    X(ADDPS, "addps", LANES, 4u, 0x000058u, ADD_PS) \
+    X(ADDPD, "addpd", LANES, 8u, 0x660058u, ADD_PD) \
+    X(SUBPS, "subps", LANES, 4u, 0x00005Cu, SUB_PS) \
+    X(SUBPD, "subpd", LANES, 8u, 0x66005Cu, SUB_PD) \
+    X(MULPS, "mulps", LANES, 4u, 0x000059u, MUL_PS) \
+    X(MULPD, "mulpd", LANES, 8u, 0x660059u, MUL_PD) \
+    X(DIVPS, "divps", LANES, 4u, 0x00005Eu, DIV_PS) \
+    X(DIVPD, "divpd", LANES, 8u, 0x66005Eu, DIV_PD) \
+    X(CMPPS, "cmpps", LANES, 4u, 0x0000C2u, NONE) /* the immediate's predicate: 0 ==, 1 <, 2 <=, 4 != */ \
+    X(CMPPD, "cmppd", LANES, 8u, 0x6600C2u, NONE) \
+    X(PUNPCKLDQ, "punpckldq", PICK, 4u, 0x660062u, NONE) \
+    X(PUNPCKLQDQ, "punpcklqdq", PICK, 8u, 0x66006Cu, NONE) \
+    X(PSLLW, "psllw", SHIFT, 2u, 0x6600F1u, NONE) \
+    X(PSLLD, "pslld", SHIFT, 4u, 0x6600F2u, NONE) \
+    X(PSLLQ, "psllq", SHIFT, 8u, 0x6600F3u, NONE) \
+    X(PSRLW, "psrlw", SHIFT, 2u, 0x6600D1u, NONE) \
+    X(PSRLD, "psrld", SHIFT, 4u, 0x6600D2u, NONE) \
+    X(PSRLQ, "psrlq", SHIFT, 8u, 0x6600D3u, NONE) \
+    X(PSRAW, "psraw", SHIFT, 2u, 0x6600E1u, NONE) \
+    X(PSRAD, "psrad", SHIFT, 4u, 0x6600E2u, NONE) \
+    X(PUNPCKLBW, "punpcklbw", PICK, 1u, 0x660060u, NONE) \
+    X(PUNPCKLWD, "punpcklwd", PICK, 2u, 0x660061u, NONE) \
+    X(PUNPCKHBW, "punpckhbw", PICK, 1u, 0x660068u, NONE) \
+    X(PUNPCKHWD, "punpckhwd", PICK, 2u, 0x660069u, NONE) \
+    X(PUNPCKHDQ, "punpckhdq", PICK, 4u, 0x66006Au, NONE) \
+    X(PUNPCKHQDQ, "punpckhqdq", PICK, 8u, 0x66006Du, NONE) \
+    X(SHUFPS, "shufps", PICK, 4u, 0x0000C6u, NONE) \
+    X(PALIGNR, "palignr", PICK, 1u, 0x663A0Fu, NONE) \
+    X(PSHUFB, "pshufb", TABLE, 1u, 0x663800u, NONE) \
+    X(SHA1NEXTE, "sha1nexte", WHOLE, 0u, 0x0038C8u, NONE) \
+    X(SHA1MSG1, "sha1msg1", WHOLE, 0u, 0x0038C9u, NONE) \
+    X(SHA1MSG2, "sha1msg2", WHOLE, 0u, 0x0038CAu, NONE) \
+    X(SHA1RNDS4, "sha1rnds4", WHOLE, 0u, 0x003ACCu, NONE) \
+    X(SHA256MSG1, "sha256msg1", WHOLE, 0u, 0x0038CCu, NONE) \
+    X(SHA256MSG2, "sha256msg2", WHOLE, 0u, 0x0038CDu, NONE) \
+    X(PMULLD, "pmulld", LANES, 4u, 0u, MUL_D) \
+    X(PMULLQ, "pmullq", LANES, 8u, 0u, MUL_Q) \
+    X(PSLLWI, "psllwi", SHIFT_BY, 2u, 0u, SHLI_W) \
+    X(PSLLDI, "pslldi", SHIFT_BY, 4u, 0u, SHLI_D) \
+    X(PSLLQI, "psllqi", SHIFT_BY, 8u, 0u, SHLI_Q) \
+    X(PSRLWI, "psrlwi", SHIFT_BY, 2u, 0u, SHRI_W) \
+    X(PSRLDI, "psrldi", SHIFT_BY, 4u, 0u, SHRI_D) \
+    X(PSRLQI, "psrlqi", SHIFT_BY, 8u, 0u, SHRI_Q) \
+    X(PSRAWI, "psrawi", SHIFT_BY, 2u, 0u, SARI_W) \
+    X(PSRADI, "psradi", SHIFT_BY, 4u, 0u, SARI_D) \
+    X(PSRAQI, "psraqi", SHIFT_BY, 8u, 0u, SARI_Q) \
+    X(SPLATB, "splat.b", SPLAT, 1u, 0u, REPEAT_GB) \
+    X(SPLATW, "splat.w", SPLAT, 2u, 0u, REPEAT_GW) \
+    X(SPLATD, "splat.d", SPLAT, 4u, 0u, REPEAT_GD) \
+    X(SPLATQ, "splat.q", SPLAT, 8u, 0u, REPEAT_GQ) \
+    X(SPLATSS, "splat.ss", SPLAT, 4u, 0u, REPEAT_D) \
+    X(SPLATSD, "splat.sd", SPLAT, 8u, 0u, REPEAT_Q) \
+    X(HALF, "half", HALF, 0u, 0u, GET_32) /* GET_16 for a half of 16 bytes */
 
 enum WfOptVec
 {
-#define BUSTER_WF_VEC(name, text, shape, lane) WF_VEC_##name,
+#define BUSTER_WF_VEC(name, text, shape, lane, sse, wide) WF_VEC_##name,
     BUSTER_WF_VEC_LIST(BUSTER_WF_VEC)
 #undef BUSTER_WF_VEC
     WF_VEC_COUNT,
-    WF_VEC_LAST_UN = WF_VEC_PMOVMSKB,
 };
 
 enum WfOptVecShape
@@ -392,24 +425,10 @@ enum WfOptVecShape
     WF_VEC_SHAPE_MASK = 7,
     WF_VEC_SHAPE_TABLE = 8,
     WF_VEC_SHAPE_WHOLE = 9,
+    WF_VEC_SHAPE_SHIFT_BY = 10,
+    WF_VEC_SHAPE_SPLAT = 11,
+    WF_VEC_SHAPE_HALF = 12,
 };
-
-// The largest immediate of operation WHAT: 0 for an instruction that has none.
-static inline uint32_t wf_ir_vec_last_imm(uint32_t what)
-{
-    uint32_t last = 0u;
-    switch (what)
-    {
-        case WF_VEC_PSHUFD:
-        case WF_VEC_SHUFPS:
-        case WF_VEC_PALIGNR: last = 255u; break;
-        case WF_VEC_CMPPS:
-        case WF_VEC_CMPPD: last = 7u; break;
-        case WF_VEC_SHA1RNDS4: last = 3u; break;
-        default: break;
-    }
-    return last;
-}
 
 // The low aux word of operation WHAT, or of the instruction WHAT of x86.sys, with the immediate IMM, and its two parts.
 static inline uint32_t wf_ir_vec_pack(uint32_t what, uint32_t imm)

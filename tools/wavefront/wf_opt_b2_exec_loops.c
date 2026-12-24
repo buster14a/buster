@@ -208,10 +208,13 @@ static void b2x_gen_loop_updates(B2xGen* g)
         }
         snprintf(row, sizeof(row), "  %%1$c:i1 = icmp ult %%63, %%41\n  %%$c:%s = select %%1$c, $a, $b\n", t->name);
         b2x_loop_updates(g, type, "select", "", row, t->b, 27u);
-        for (uint32_t what = WF_VEC_LAST_UN + 1u; what < WF_VEC_COUNT && type == B2X_LOOP_V128; what += 1u)
+        for (uint32_t what = 0u; what < WF_VEC_COUNT && type == B2X_LOOP_V128; what += 1u)
         {
-            snprintf(row, sizeof(row), "  %%$c:v128 = vec.bin %s $a, $b imm %u\n", wf_ir_vec_names[what], what == WF_VEC_PALIGNR ? 5u : 0u);
-            b2x_loop_updates(g, type, wf_ir_vec_names[what], "", row, t->b, 11u);
+            if (wf_ir_vec_ties(what, 16u))
+            {
+                snprintf(row, sizeof(row), "  %%$c:v128 = vec.bin %s $a, $b imm %u\n", wf_ir_vec_names[what], what == WF_VEC_PALIGNR ? 5u : 0u);
+                b2x_loop_updates(g, type, wf_ir_vec_names[what], "", row, t->b, 11u);
+            }
         }
     }
     // Conversions of the variable's own low bits.
