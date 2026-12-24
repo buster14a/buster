@@ -256,4 +256,11 @@ values/stmt_expr_goto	both	sg_assigned	differs	the order of two calls in one exp
 values/value_type	both	atomic_bool_*69	order	a _Bool holds 0 or 1, which clang's code doesn't check for an _Atomic one
 values/value_type	both	atomic_bool_updated_*26	differs	clang makes 1 of a byte that is neither 0 nor 1 before it compares, but a _Bool has no such byte
 values/vector_cast	both	symbol table	differs	clang converts constants to binary128 when it compiles, and our code when it runs
+values/volatile_unused	cc	vu_address	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
+values/volatile_unused	cc	vu_array_name	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
+values/volatile_unused	cc	vu_cast_plain_members	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
+values/volatile_unused	cc	vu_cast_pointer_away	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
+values/volatile_unused	cc	vu_cast_pointer_void	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
+values/volatile_unused	cc	vu_member_plain	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
+values/volatile_unused	cc	vu_plain	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
 values/x86_builtins	cc	xb_converted	differs	#5996: __builtin_popcountll takes a short as 32 bits
