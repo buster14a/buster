@@ -16578,19 +16578,29 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
         memset(lend, 0, sizeof(uint64_t) * 64);
         memset(seg_align, 0, sizeof(uint64_t) * 64);
     }
+    // A section without a :phdr list takes the last one before it, as GNU ld and lld place it, also where the layout drops
+    // the empty section that has the list. One before every list takes the first, and none takes a PT_INTERP (GNU ld's).
+    const LinkerScriptSection* listed = NULL;
+    for (uint32_t i = 0; listed == NULL && i < layout->section_count; i += 1)
+    {
+        const LinkerScriptSection* section = layout->sections[i].script;
+        listed = section != NULL && section->phdr_count != 0 ? section : NULL;
+    }
     for (uint32_t i = 0; result && i < layout->section_count; i += 1)
     {
         ExecutableScriptOutSection* section = &layout->sections[i];
+        const bool lists = section->script != NULL && section->script->phdr_count != 0;
+        listed = lists ? section->script : listed;
         if (!section->alloc || !executable_script_section_emitted(section))
         {
             continue;
         }
         bool has_load = false;
-        if (section->script != NULL)
+        if (listed != NULL)
         {
-            for (uint32_t p = 0; result && p < section->script->phdr_count; p += 1)
+            for (uint32_t p = 0; result && p < listed->phdr_count; p += 1)
             {
-                const String8 name = section->script->phdrs[p];
+                const String8 name = listed->phdrs[p];
                 uint32_t seg = UINT32_MAX;
                 for (uint32_t s = 0; seg == UINT32_MAX && s < layout->segment_count; s += 1)
                 {
@@ -16603,7 +16613,7 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
                     executable_script_fail(layout, EXECUTABLE_ERROR_LAYOUT, 0, 0, 0);
                     result = false;
                 }
-                else
+                else if (lists || layout->segments[seg].type != PT_INTERP)
                 {
                     if (layout->segments[seg].type == PT_LOAD)
                     {

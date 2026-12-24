@@ -9335,6 +9335,76 @@ static void foreign_driver_test_regressions_cases(ForeignTestTally* tally, const
     }
 }
 
+// A -T script's output section without a :phdr list goes where the last list before it says, as GNU ld and lld place it:
+// also where the layout drops the empty section that has the list, and in the first list's segments where none comes
+// before. By address alone, writable data after an empty .data joined the read-only text segment.
+static void foreign_driver_test_script_phdrs(ForeignTestTally* tally, const char* directory, Arena* arena)
+{
+    static const char text[] = "__attribute__((section(\"own\"))) int fdriver_phdrs_value = 7;\n"
+                               "int fdriver_phdrs_zero;\n"
+                               "void _start(void)\n{\n"
+                               "    *(volatile int*)&fdriver_phdrs_value += 30;\n"
+                               "    *(volatile int*)&fdriver_phdrs_zero += 5;\n"
+                               "    __asm__ volatile(\"syscall\" : : \"a\"(60), \"D\"(*(volatile int*)&fdriver_phdrs_value + *(volatile int*)&fdriver_phdrs_zero));\n}\n";
+    typedef struct PhdrsCase PhdrsCase;
+    struct PhdrsCase
+    {
+        const char* name;
+        const char* script;
+        // The PT_LOADs' flags, in address order.
+        uint32_t flags[2];
+        uint32_t loads;
+    };
+    static const PhdrsCase cases[] = {
+        {
+            .name = "script_phdrs_dropped",
+            .script = "PHDRS { text PT_LOAD FLAGS(5); data PT_LOAD FLAGS(6); }\n"
+                      "SECTIONS { . = 0x400000; .text : { *(.text) } :text . = 0x401000; .data : { *(.data) } :data own : { *(own) } .bss : { *(.bss) } }\n",
+            .flags = { PF_R | PF_X, PF_R | PF_W },
+            .loads = 2,
+        },
+        {
+            .name = "script_phdrs_first",
+            .script = "PHDRS { all PT_LOAD FLAGS(7); }\n"
+                      "SECTIONS { . = 0x400000; .text : { *(.text) } own : { *(own) } .bss : { *(.bss) } :all }\n",
+            .flags = { PF_R | PF_W | PF_X },
+            .loads = 1,
+        },
+    };
+    static const char* const flags[3] = { "-O1", "-ffreestanding", "-fno-pic" };
+    ForeignTestPath source;
+    ForeignTestPath object;
+    snprintf(source, sizeof(source), "%s/fdriver_script_phdrs.c", directory);
+    snprintf(object, sizeof(object), "%s/fdriver_script_phdrs.o", directory);
+    const bool ready = foreign_driver_test_compile_c(tally, "compile script headers fixture", source, object, text, flags, 3);
+    for (uint32_t c = 0; ready && c < BUSTER_ARRAY_LENGTH(cases); c += 1)
+    {
+        const PhdrsCase* test = &cases[c];
+        ForeignTestPath script;
+        snprintf(script, sizeof(script), "%s/fdriver_%s.lds", directory, test->name);
+        const bool written = foreign_test_write(script, test->script, strlen(test->script));
+        foreign_test_expect(tally, written, "write script headers script", test->name);
+        if (written)
+        {
+            char* arguments[] = { (char*)"-static", (char*)"-T", script, object };
+            const String8 bytes = foreign_driver_test_invoke(tally, directory, test->name, "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+            const ExecutableTestImage image = executable_test_image_of(bytes, ET_EXEC);
+            uint32_t loads = 0;
+            bool same = image.valid;
+            for (uint32_t p = 0; same && p < image.header->e_phnum; p += 1)
+            {
+                const Elf64_Phdr* segment = &image.program_headers[p];
+                if (segment->p_type == PT_LOAD)
+                {
+                    same = loads < test->loads && segment->p_flags == test->flags[loads];
+                    loads += 1;
+                }
+            }
+            foreign_test_expect(tally, same && loads == test->loads, "a script's sections are in the segments of the last list before them", test->name);
+        }
+    }
+}
+
 // -Map names an archive member's object by its own member (#5910): every member of a three-member archive is taken,
 // the first and the last included, and each is listed under its name at its function's address.
 static void foreign_driver_test_map_members(ForeignTestTally* tally, const char* directory, Arena* arena, char* start_object)
@@ -9476,6 +9546,7 @@ static void foreign_driver_test_regressions(ForeignTestTally* tally, const char*
         ".section .note.GNU-stack,\"\",@progbits\n";
     snprintf(start_source, sizeof(start_source), "%s/fdriver_issue_start.S", directory);
     snprintf(start_object, sizeof(start_object), "%s/fdriver_issue_start.o", directory);
+    foreign_driver_test_script_phdrs(tally, directory, arena);
     const bool start_made = foreign_driver_test_compile_c(tally, "compile issue _start fixture", start_source, start_object, start_text, 0, 0);
     if (start_made)
     {

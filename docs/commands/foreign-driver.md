@@ -120,7 +120,12 @@ requirements. [Command index](README.md).
   GNU ld's, for diagnostics. In a `-T` script, a section whose `AT`
   breaks the LMA delta of the sections before it starts its own `PT_LOAD`
   with `p_paddr` its LMA and a VMA-congruent file offset, and keeps its
-  flags (#5054). A `-T` script's link gets `.eh_frame_hdr`, as GNU ld's
+  flags (#5054).
+  With `PHDRS`, an output section without a `:phdr` list is in the segments of
+  the last list before it, or of the first one where none comes before, as GNU
+  ld and lld place it, also where the section that has the list is empty and
+  dropped.
+  A `-T` script's link gets `.eh_frame_hdr`, as GNU ld's
   `--eh-frame-hdr` builds it, wherever it has an `.eh_frame` output section
   with records (#5201): 4-aligned in the section the script names, right after
   `.eh_frame` where it names only that, or after an orphan `.eh_frame`. Without
