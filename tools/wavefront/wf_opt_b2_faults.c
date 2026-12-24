@@ -7,7 +7,7 @@
 // not by asking the checker, and it checks after each function's faults that the output is accepted again.
 // A class with more sites than its budget is sampled at an even stride over the whole module.
 //
-// The eight classes with values of more than 16 bytes have no site in a C program (#6125): wf_opt_b2_test --exec runs them, and a few
+// The classes with values of more than 16 bytes have no site in a C program (#6125): wf_opt_b2_test --exec runs them, and a few
 // faults of each other class, on its generated functions with such values (b2_run_wide_faults).
 #pragma once
 
@@ -47,6 +47,12 @@ enum B2FaultClass
     B2_FAULT_RA_WIDE_APART,
     B2_FAULT_RA_WIDE_BANK,
     B2_FAULT_RA_WIDE_CALL,
+    B2_FAULT_RA_WIDE_VECTOR,
+    B2_FAULT_RA_WIDE_THIRD,
+    B2_FAULT_RA_WIDE_CONSTANT,
+    // K-Match's output for them
+    B2_FAULT_MATCH_WIDE_VECTOR,
+    B2_FAULT_MATCH_WIDE_CONSTANT,
     // K-Match's output
     B2_FAULT_MATCH_DROP_STORE,
     B2_FAULT_MATCH_ADD_SUB,
@@ -88,7 +94,7 @@ struct B2FaultRow
 // Whether class C needs a value of more than 16 bytes.
 static bool b2_fault_is_wide(uint32_t c)
 {
-    return c >= B2_FAULT_RA_WIDE_SLOT && c <= B2_FAULT_RA_WIDE_CALL;
+    return c >= B2_FAULT_RA_WIDE_SLOT && c <= B2_FAULT_MATCH_WIDE_CONSTANT;
 }
 
 static const B2FaultRow b2_fault_rows[B2_FAULT_COUNT] = {
@@ -124,6 +130,11 @@ static const B2FaultRow b2_fault_rows[B2_FAULT_COUNT] = {
     [B2_FAULT_RA_WIDE_APART] = { "K-RA: wide spill slots half as far apart", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_RA_WIDE_BANK] = { "K-RA: a value in one of xmm16 to xmm31 that can't be there", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_RA_WIDE_CALL] = { "K-RA: a wide value from the register that it had before a call", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_WIDE_VECTOR] = { "K-RA: another operation on wide vectors", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_WIDE_THIRD] = { "K-RA: such an operation's result in its first operand's register", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_WIDE_CONSTANT] = { "K-RA: a wide constant of other pieces", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_MATCH_WIDE_VECTOR] = { "K-Match: another operation on wide vectors", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_MATCH_WIDE_CONSTANT] = { "K-Match: a wide constant of other pieces", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_DROP_STORE] = { "K-Match: dropped store", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_ADD_SUB] = { "K-Match: ADD_RR as SUB_RR", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_CONDITION] = { "K-Match: inverted condition", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
@@ -421,6 +432,12 @@ static void b2_fault_narrow(B2Faults* f, uint32_t c, uint32_t b, uint32_t k, WfO
     *pc = pc0;
 }
 
+// Whether OP with FLAGS on WIDTH bytes makes a constant of more than 16. Where that lies in the pool stands in the displacement.
+static bool b2_fault_wide_constant(uint8_t op, uint8_t flags, uint8_t width)
+{
+    return width > 16u && (op == WF_MOP2_MOV_FCONST || (op == WF_MOP2_ARG_MOV && (flags & BUSTER_WF_PMOP_F_HAS_IMM) != 0u));
+}
+
 // The faults in allocated operation K of block B, whose state before it is ST, that only a wide value makes possible.
 static void b2_fault_wide_pmop(B2Faults* f, uint32_t b, uint32_t k, const B2FaultState* st)
 {
@@ -466,6 +483,29 @@ static void b2_fault_wide_pmop(B2Faults* f, uint32_t b, uint32_t k, const B2Faul
         b2_fault_try(f, B2_FAULT_RA_WIDE_CALL, b, k, false);
         *pm = pm0;
         *pc = pc0;
+    }
+    if (pm->op == WF_MOP2_VEC && pm->width > 16u && b2_fault_take(f, B2_FAULT_RA_WIDE_VECTOR))
+    {
+        pm->imm32 ^= 1;
+        b2_fault_try(f, B2_FAULT_RA_WIDE_VECTOR, b, k, false);
+        pm->imm32 ^= 1;
+    }
+    const bool third = pm->op == WF_MOP2_VEC && pm->dst_reg != pm->src0_reg && wf_b2_reg_rclass(pm->dst_reg) == wf_b2_reg_rclass(pm->src0_reg);
+    if (third && b2_fault_take(f, B2_FAULT_RA_WIDE_THIRD))
+    {
+        const uint8_t to = pm->dst_reg;
+        pm->dst_reg = pm->src0_reg;
+        b2_fault_try(f, B2_FAULT_RA_WIDE_THIRD, b, k, false);
+        pm->dst_reg = to;
+    }
+    if (b2_fault_wide_constant(pm->op, pm->flags, pm->width) && b2_fault_take(f, B2_FAULT_RA_WIDE_CONSTANT))
+    {
+        // By turns another number of them and another first one.
+        const WfOptPhysMop pm0 = *pm;
+        pm->imm32 ^= k % 2u == 0u ? 3 : 0;
+        pm->disp ^= k % 2u == 0u ? 0 : 1;
+        b2_fault_try(f, B2_FAULT_RA_WIDE_CONSTANT, b, k, false);
+        *pm = pm0;
     }
 }
 
@@ -721,6 +761,19 @@ static void b2_fault_vmop(B2Faults* f, uint32_t b, uint32_t k)
     const uint8_t op = m0.op;
     const uint32_t ni = f->fn->inst_count;
     const uint32_t before = k > 0u ? m[-1].v_dst : ni;
+    if (op == WF_MOP2_VEC && m0.width > 16u && b2_fault_take(f, B2_FAULT_MATCH_WIDE_VECTOR))
+    {
+        m->aux ^= 1u;
+        b2_fault_try(f, B2_FAULT_MATCH_WIDE_VECTOR, b, k, false);
+        *m = m0;
+    }
+    if (op == WF_MOP2_MOV_FCONST && m0.width > 16u && b2_fault_take(f, B2_FAULT_MATCH_WIDE_CONSTANT))
+    {
+        m->aux ^= k % 2u == 0u ? 3u : 0u;
+        m->disp ^= k % 2u == 0u ? 0 : 1;
+        b2_fault_try(f, B2_FAULT_MATCH_WIDE_CONSTANT, b, k, false);
+        *m = m0;
+    }
     if (b2_fault_is_store(op) && b2_fault_take(f, B2_FAULT_MATCH_DROP_STORE))
     {
         const size_t tail = (size_t)out->bb_vmop_cnt[b] - k - 1u;

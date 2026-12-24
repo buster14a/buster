@@ -533,7 +533,7 @@ static void wf_fin_vec(WfFin* f, const WfOptPhysMop* pm)
     {
         (void)wf_fin_put(f, WF_ENC_VPMOVMSKB, 4u, dst, wf_fin_lane(s0));
     }
-    else if (what < WF_VEC_COUNT)
+    else if (what < WF_VEC_COUNT && wf_ir_vec_sse[what] != 0u)
     {
         WfCorpusEncInsn* const in = wf_fin_put(f, (uint8_t)(WF_ENC_VPAND + (what - WF_VEC_PAND)), 16u, wf_fin_lane(dst), wf_fin_lane(pm->src1_reg));
         in->vvvv = wf_fin_lane(s0);
@@ -541,7 +541,7 @@ static void wf_fin_vec(WfFin* f, const WfOptPhysMop* pm)
     }
     else
     {
-        wf_fin_fail(f, "an unknown vector operation", pm->op);
+        wf_fin_fail(f, "a vector operation without a baseline instruction", pm->op);
     }
 }
 
