@@ -13047,6 +13047,10 @@ struct ExecutableScriptValue
 {
     String8 name;
     uint64_t value;
+    // A __start_ or __stop_ name's output section, its slot plus one (executable_script_bounds); 0 for another value, and
+    // where the layout drops the empty section.
+    uint32_t bound_section;
+    bool bound;
 };
 
 typedef struct ExecutableScriptDeferred ExecutableScriptDeferred;
@@ -13056,6 +13060,8 @@ struct ExecutableScriptDeferred
     String8 name;
     bool plus;
     const LinkerScriptExpr* expr;
+    // The dot where the statement stands, which its expression reads however late it is evaluated.
+    uint64_t dot;
 };
 typedef struct ExecutableScriptLayout ExecutableScriptLayout;
 struct ExecutableScriptLayout
@@ -13188,31 +13194,33 @@ static SymbolId executable_script_find_symbol(const Link* link, String8 name)
     return result;
 }
 
-// A script assignment's recorded value for `name`, or false when none was assigned yet.
-static bool executable_script_value_get(ExecutableScriptLayout* layout, String8 name, uint64_t* value)
+// The index of `name`'s recorded value, or UINT32_MAX when it has none yet.
+static uint32_t executable_script_value_index(const ExecutableScriptLayout* layout, String8 name)
 {
-    bool result = false;
-    for (uint32_t i = layout->value_count; !result && i != 0; i -= 1)
+    uint32_t result = UINT32_MAX;
+    for (uint32_t i = 0; result == UINT32_MAX && i < layout->value_count; i += 1)
     {
-        const String8 assigned = layout->values[i - 1].name;
-        result = assigned.length == name.length && (name.length == 0 || memcmp(assigned.pointer, name.pointer, name.length) == 0);
-        if (result)
-        {
-            *value = layout->values[i - 1].value;
-        }
+        const String8 assigned = layout->values[i].name;
+        result = assigned.length == name.length && (name.length == 0 || memcmp(assigned.pointer, name.pointer, name.length) == 0) ? i : UINT32_MAX;
     }
     return result;
+}
+
+// The recorded value of `name`, a script's assignment or a section's bound, or false when it has none yet.
+static bool executable_script_value_get(const ExecutableScriptLayout* layout, String8 name, uint64_t* value)
+{
+    const uint32_t found = executable_script_value_index(layout, name);
+    if (found != UINT32_MAX)
+    {
+        *value = layout->values[found].value;
+    }
+    return found != UINT32_MAX;
 }
 
 static bool executable_script_value_set(ExecutableScriptLayout* layout, String8 name, uint64_t value)
 {
     bool result = false;
-    uint32_t found = UINT32_MAX;
-    for (uint32_t i = 0; found == UINT32_MAX && i < layout->value_count; i += 1)
-    {
-        const String8 assigned = layout->values[i].name;
-        found = assigned.length == name.length && (name.length == 0 || memcmp(assigned.pointer, name.pointer, name.length) == 0) ? i : UINT32_MAX;
-    }
+    const uint32_t found = executable_script_value_index(layout, name);
     if (found != UINT32_MAX)
     {
         layout->values[found].value = value;
@@ -13225,6 +13233,71 @@ static bool executable_script_value_set(ExecutableScriptLayout* layout, String8 
         if (result)
         {
             layout->values[layout->value_count++] = (ExecutableScriptValue){ .name = name, .value = value };
+        }
+    }
+    return result;
+}
+
+// Whether the layout is the one to define the __start_ or __stop_ name `name`, as GNU ld decides it: an object's
+// definition, a --defsym and a script's assignment come first, while a PROVIDE doesn't.
+static bool executable_script_bound_open(const ExecutableScriptLayout* layout, String8 name)
+{
+    const Link* link = layout->link;
+    const LinkerScript* script = layout->options->script;
+    bool result = !linker_script_defines(script, name);
+    const SymbolId symbol = result ? executable_script_find_symbol(link, name) : 0;
+    if (symbol != 0)
+    {
+        const uint8_t source = link->symbols.source[symbol];
+        // The conversion leaves a PROVIDE's name absolute at 0 (executable_script_provide).
+        const bool provided = source == BUSTER_LINK_SOURCE_ABSOLUTE && link->symbols.value[symbol] == 0 && linker_script_provides(script, name);
+        result = provided || (source == BUSTER_LINK_SOURCE_NONE && link->symbols.atom[symbol] == 0);
+    }
+    return result;
+}
+
+// Whether `name` is a __start_ or __stop_ name that the layout defines, but hasn't placed the section of yet: an
+// expression that reads it waits for the orphans.
+static bool executable_script_bound_awaited(const ExecutableScriptLayout* layout, String8 name)
+{
+    const bool named = name.length <= UINT32_MAX && link_bound_suffix_bytes((const uint8_t*)name.pointer, (uint32_t)name.length, NULL).length != 0;
+    return named && executable_script_value_index(layout, name) == UINT32_MAX && executable_script_bound_open(layout, name);
+}
+
+// Records __start_NAME and __stop_NAME, `start` and `stop`, for the output section NAME, as GNU ld and lld define them
+// for each one whose name is a C identifier. `slot` is the section's, or UINT32_MAX for one that the layout drops as
+// empty. Where two output sections have the name, the last one placed counts: the orphans', which holds the inputs that
+// the script's own section of that name doesn't take.
+static bool executable_script_bounds(ExecutableScriptLayout* layout, String8 name, uint32_t slot, uint64_t start, uint64_t stop)
+{
+    static const String8 prefixes[2] = { { .pointer = (char*)"__start_", .length = 8 }, { .pointer = (char*)"__stop_", .length = 7 } };
+    const uint64_t values[2] = { start, stop };
+    bool result = true;
+    if (link_c_identifier((const uint8_t*)name.pointer, name.length))
+    {
+        for (uint32_t i = 0; result && i < 2; i += 1)
+        {
+            const String8 bound = { .pointer = arena_push(layout->arena, prefixes[i].length + name.length, 1), .length = prefixes[i].length + name.length };
+            result = bound.pointer != NULL;
+            if (result)
+            {
+                memcpy(bound.pointer, prefixes[i].pointer, prefixes[i].length);
+                memcpy(bound.pointer + prefixes[i].length, name.pointer, name.length);
+                if (executable_script_bound_open(layout, bound))
+                {
+                    result = executable_script_value_set(layout, bound, values[i]);
+                    if (result)
+                    {
+                        ExecutableScriptValue* value = &layout->values[executable_script_value_index(layout, bound)];
+                        value->bound = true;
+                        value->bound_section = slot != UINT32_MAX ? slot + 1 : 0;
+                    }
+                }
+            }
+            else
+            {
+                executable_script_fail(layout, EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
+            }
         }
     }
     return result;
@@ -13321,7 +13394,14 @@ static bool executable_script_symbol_value(ExecutableScriptLayout* layout, Symbo
         }
         else if (source == BUSTER_LINK_SOURCE_NONE)
         {
+            // An undefined weak symbol is 0. A strong one got here because an input section has the name that its
+            // __start_ or __stop_ bounds; undefined, since the script discards that section or gives it another name.
             *value = 0;
+            result = (link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_WEAK || link_bound_suffix(link, named, NULL).length == 0;
+            if (!result)
+            {
+                executable_script_fail(layout, EXECUTABLE_ERROR_UNDEFINED, symbol, 0, 0);
+            }
         }
         else
         {
@@ -13735,6 +13815,10 @@ static bool executable_script_expr_pending(ExecutableScriptLayout* layout, const
             {
                 result = layout->placed[layout->link->symbols.atom[symbol]] == 0;
             }
+            else if (executable_script_bound_awaited(layout, expr->name))
+            {
+                result = true;
+            }
             else if (!executable_script_value_get(layout, expr->name, &ignored))
             {
                 // A script-assigned name (setup_size, assigned below its PROVIDE in the same SECTIONS) that
@@ -13761,13 +13845,13 @@ static bool executable_script_expr_pending(ExecutableScriptLayout* layout, const
     return result;
 }
 
-// Defers one assignment or PROVIDE (kind 1 or 3) whose expression is pending to the after-orphans list.
+// Defers one assignment, assert or PROVIDE (kind 1, 2 or 3) whose expression is pending to the after-orphans list.
 static bool executable_script_defer_late(ExecutableScriptLayout* layout, uint8_t kind, String8 name, bool plus, const LinkerScriptExpr* expr)
 {
     bool result = executable_script_reserve(layout, (void**)&layout->late, &layout->late_count, &layout->late_capacity, sizeof(ExecutableScriptDeferred));
     if (result)
     {
-        layout->late[layout->late_count++] = (ExecutableScriptDeferred){ .kind = kind, .name = name, .plus = plus, .expr = expr };
+        layout->late[layout->late_count++] = (ExecutableScriptDeferred){ .kind = kind, .name = name, .plus = plus, .expr = expr, .dot = layout->dot };
     }
     return result;
 }
@@ -13837,7 +13921,11 @@ static bool executable_script_assert(ExecutableScriptLayout* layout, const Linke
 {
     bool result = false;
     uint64_t condition = 0;
-    if (executable_script_eval(layout, expr, layout->dot, 0, &condition))
+    if (!layout->late_flushing && executable_script_expr_pending(layout, expr, 0))
+    {
+        result = executable_script_defer_late(layout, 2, (String8){ 0 }, false, expr);
+    }
+    else if (executable_script_eval(layout, expr, layout->dot, 0, &condition))
     {
         result = condition != 0;
         if (!result)
@@ -14305,6 +14393,11 @@ static bool executable_script_eh_frame_hdr_fill(ExecutableScriptLayout* layout)
     return result;
 }
 
+static bool executable_script_section_emitted(const ExecutableScriptOutSection* section)
+{
+    return !section->discarded && (section->size != 0 || section->piece_count != 0 || section->generated);
+}
+
 static bool executable_script_place_section(ExecutableScriptLayout* layout, uint32_t index, const LinkerScriptSection* section)
 {
     bool result = !layout->failed;
@@ -14538,6 +14631,10 @@ static bool executable_script_place_section(ExecutableScriptLayout* layout, uint
                 out->type = SHT_PROGBITS;
             }
         }
+        if (result && executable_script_section_emitted(out))
+        {
+            result = executable_script_bounds(layout, out->name, index, out->vma, out->vma + out->size);
+        }
         if (result && !out->alloc)
         {
             // A non-allocatable section does not move the location counter for what follows, as GNU ld leaves it.
@@ -14565,7 +14662,8 @@ static bool executable_script_expr_ready(ExecutableScriptLayout* layout, const L
         {
             const SymbolId symbol = executable_script_find_symbol(layout->link, expr->name);
             result = symbol != 0 &&
-                     (layout->link->symbols.atom[symbol] == 0 || layout->placed[layout->link->symbols.atom[symbol]] == 1);
+                     (layout->link->symbols.atom[symbol] == 0 || layout->placed[layout->link->symbols.atom[symbol]] == 1) &&
+                     !executable_script_bound_awaited(layout, expr->name);
         }
     }
     else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_UNARY)
@@ -14605,28 +14703,40 @@ static bool executable_script_expr_ready(ExecutableScriptLayout* layout, const L
     return result;
 }
 
+// Evaluates a deferred statement at the dot where it stands, as GNU ld and lld do, unless it sets the dot itself.
+static bool executable_script_run_deferred(ExecutableScriptLayout* layout, const ExecutableScriptDeferred* deferred)
+{
+    bool result = false;
+    const uint64_t dot = layout->dot;
+    const bool sets_dot = deferred->kind == 1 && linker_script_name_is(deferred->name, ".");
+    layout->dot = sets_dot ? dot : deferred->dot;
+    if (deferred->kind == 1)
+    {
+        result = executable_script_assign(layout, deferred->name, deferred->plus, deferred->expr);
+    }
+    else if (deferred->kind == 2)
+    {
+        result = executable_script_assert(layout, deferred->expr);
+    }
+    else
+    {
+        result = executable_script_provide(layout, deferred->name, deferred->expr);
+    }
+    layout->dot = sets_dot ? layout->dot : dot;
+    return result;
+}
+
 static bool executable_script_flush_deferred(ExecutableScriptLayout* layout, const ExecutableScriptDeferred* deferred, uint32_t count)
 {
     bool result = !layout->failed;
     for (uint32_t i = 0; result && i < count; i += 1)
     {
-        if (deferred[i].kind == 1)
-        {
-            result = executable_script_assign(layout, deferred[i].name, deferred[i].plus, deferred[i].expr);
-        }
-        else if (deferred[i].kind == 2)
-        {
-            result = executable_script_assert(layout, deferred[i].expr);
-        }
-        else
-        {
-            result = executable_script_provide(layout, deferred[i].name, deferred[i].expr);
-        }
+        result = executable_script_run_deferred(layout, &deferred[i]);
     }
     return result;
 }
 
-// The deferred assignments and PROVIDEs, once the orphans are placed: evaluated at the final dot.
+// The deferred assignments, asserts and PROVIDEs, once the orphans are placed.
 static bool executable_script_flush_late(ExecutableScriptLayout* layout)
 {
     bool result = !layout->failed;
@@ -14647,8 +14757,7 @@ static bool executable_script_flush_late(ExecutableScriptLayout* layout)
         {
             if (!done[i] && !executable_script_expr_pending(layout, layout->late[i].expr, 0))
             {
-                result = layout->late[i].kind == 1 ? executable_script_assign(layout, layout->late[i].name, layout->late[i].plus, layout->late[i].expr)
-                                                   : executable_script_provide(layout, layout->late[i].name, layout->late[i].expr);
+                result = executable_script_run_deferred(layout, &layout->late[i]);
                 done[i] = result;
                 progress = result;
             }
@@ -14658,8 +14767,7 @@ static bool executable_script_flush_late(ExecutableScriptLayout* layout)
     {
         if (!done[i])
         {
-            result = layout->late[i].kind == 1 ? executable_script_assign(layout, layout->late[i].name, layout->late[i].plus, layout->late[i].expr)
-                                               : executable_script_provide(layout, layout->late[i].name, layout->late[i].expr);
+            result = executable_script_run_deferred(layout, &layout->late[i]);
         }
     }
     layout->late_flushing = false;
@@ -15115,6 +15223,7 @@ static bool executable_script_walk(ExecutableScriptLayout* layout)
                         .name = stmt->name,
                         .plus = stmt->plus,
                         .expr = stmt->expr,
+                        .dot = layout->dot,
                     };
                     result = executable_script_reserve(layout, (void**)&deferred, &deferred_count, &deferred_capacity, sizeof(ExecutableScriptDeferred));
                     if (result)
@@ -15135,6 +15244,7 @@ static bool executable_script_walk(ExecutableScriptLayout* layout)
                 .name = item->name,
                 .plus = item->plus,
                 .expr = item->expr,
+                .dot = layout->dot,
             };
             result = executable_script_reserve(layout, (void**)&deferred, &deferred_count, &deferred_capacity, sizeof(ExecutableScriptDeferred));
             if (result)
@@ -15149,11 +15259,6 @@ static bool executable_script_walk(ExecutableScriptLayout* layout)
     }
     result = result && executable_script_flush_deferred(layout, deferred, deferred_count);
     return result && !layout->failed;
-}
-
-static bool executable_script_section_emitted(const ExecutableScriptOutSection* section)
-{
-    return !section->discarded && (section->size != 0 || section->piece_count != 0 || section->generated);
 }
 
 static bool executable_script_symbol_emitted(const ExecutableScriptLayout* layout, SymbolId symbol)
@@ -15280,6 +15385,7 @@ static bool executable_script_orphans(ExecutableScriptLayout* layout)
                 {
                     link->atoms.address[groups[g].atoms.atoms[a]] = aligned;
                 }
+                result = executable_script_bounds(layout, groups[g].name, UINT32_MAX, aligned, aligned);
             }
             else
             {
@@ -15365,33 +15471,7 @@ static bool executable_script_orphans(ExecutableScriptLayout* layout)
             {
                 out->type = SHT_PROGBITS;
             }
-            // Synthesized bounds for a C-identifier orphan section, as GNU ld defines them.
-            const String8 group_name = groups[g].name;
-            bool identifier = group_name.length != 0;
-            for (uint32_t c = 0; identifier && c < group_name.length; c += 1)
-            {
-                const char ch = group_name.pointer[c];
-                identifier = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' || (c != 0 && ch >= '0' && ch <= '9');
-            }
-            if (identifier)
-            {
-                char* start_text = arena_push(layout->arena, group_name.length + 8, 1);
-                char* stop_text = arena_push(layout->arena, group_name.length + 7, 1);
-                result = start_text != NULL && stop_text != NULL;
-                if (result)
-                {
-                    memcpy(start_text, "__start_", 8);
-                    memcpy(start_text + 8, group_name.pointer, group_name.length);
-                    memcpy(stop_text, "__stop_", 7);
-                    memcpy(stop_text + 7, group_name.pointer, group_name.length);
-                    result = executable_script_value_set(layout, (String8){ .pointer = start_text, .length = group_name.length + 8 }, vma) &&
-                             executable_script_value_set(layout, (String8){ .pointer = stop_text, .length = group_name.length + 7 }, layout->dot);
-                }
-                else
-                {
-                    executable_script_fail(layout, EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
-                }
-            }
+            result = executable_script_bounds(layout, groups[g].name, index, vma, layout->dot);
         }
         const String8 header_name = { .pointer = (char*)".eh_frame_hdr", .length = 13 };
         if (result && !layout->options->no_eh_frame_hdr && executable_script_name_is_eh_frame(groups[g].name) &&
@@ -16929,6 +17009,7 @@ static bool executable_script_patch_atom(ExecutableScriptLayout* layout, AtomId 
             if (!result)
             {
                 layout->result->fixup = fixup;
+                layout->result->atom = layout->result->atom != 0 ? layout->result->atom : atom;
             }
         }
         uint64_t value = symbol + addend;
@@ -17100,6 +17181,32 @@ static bool executable_script_assignment_absolute(const LinkerScript* script, St
     return result;
 }
 
+// The names' and symbols' tables are sized before they are filled (executable_script_tables): one that comes out at
+// another size is refused, not written past its end.
+static bool executable_script_table_holds(ExecutableScriptLayout* layout, bool holds)
+{
+    if (!holds)
+    {
+        executable_script_fail(layout, EXECUTABLE_ERROR_UNSUPPORTED, 0, 0, 0);
+        layout->result->cause = EXECUTABLE_CAUSE_UNSUPPORTED_SYMBOLS;
+    }
+    return holds;
+}
+
+// Appends `name` and its NUL, which the zeroed table has already, to a string table of `size` bytes at `*at`. Its
+// offset goes to `offset`.
+static bool executable_script_put_name(ExecutableScriptLayout* layout, uint8_t* table, uint64_t size, uint64_t* at, String8 name, uint32_t* offset)
+{
+    const bool result = executable_script_table_holds(layout, name.length < size - *at);
+    if (result)
+    {
+        *offset = (uint32_t)*at;
+        memcpy(table + *at, name.pointer, name.length);
+        *at += name.length + 1;
+    }
+    return result;
+}
+
 // One .symtab entry in the image's class (Elf32_Sym's fields pack differently): a 32-bit image refuses a
 // value or size that does not fit its entry.
 static bool executable_script_put_sym(ExecutableScriptLayout* layout, uint8_t* symtab, uint64_t entry, uint32_t name, uint8_t info, uint8_t other,
@@ -17231,33 +17338,30 @@ static bool executable_script_tables_data(ExecutableScriptLayout* layout, uint8_
     }
     if (result)
     {
+        const uint64_t strtab_size = layout->sections[strtab_index].size;
+        const uint64_t shstrtab_size = layout->sections[shstrtab_index].size;
+        const uint64_t entries = layout->sections[symtab_index].size / (layout->options->elf32 ? sizeof(Elf32_Sym) : sizeof(Elf64_Sym));
         uint64_t strtab_at = 1;
         uint64_t shstrtab_at = 1;
-        for (uint32_t i = 0; i < layout->section_count; i += 1)
+        for (uint32_t i = 0; result && i < layout->section_count; i += 1)
         {
             if (header_index[i] != 0)
             {
                 const String8 name = layout->sections[i].name;
-                name_offsets[i] = (uint32_t)shstrtab_at;
-                memcpy(shstrtab + shstrtab_at, name.pointer, name.length);
-                shstrtab_at += name.length + 1;
-                section_names[i] = (uint32_t)strtab_at;
-                memcpy(strtab + strtab_at, name.pointer, name.length);
-                strtab_at += name.length + 1;
+                result = executable_script_put_name(layout, shstrtab, shstrtab_size, &shstrtab_at, name, &name_offsets[i]) &&
+                         executable_script_put_name(layout, strtab, strtab_size, &strtab_at, name, &section_names[i]);
             }
         }
         for (uint32_t pass = 0; pass < 2; pass += 1)
         {
-            for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
+            for (SymbolId symbol = 1; result && symbol < link->symbols.count; symbol += 1)
             {
                 if (executable_script_symbol_emitted(layout, symbol) &&
                     (executable_symbol_is_local(link->symbols.flags[symbol]) ? 0 : 1) == pass)
                 {
                     const String8 name = { .pointer = (char*)link->names.bytes[link->symbols.name[symbol]],
                                            .length = link->names.length[link->symbols.name[symbol]] };
-                    symbol_names[symbol] = (uint32_t)strtab_at;
-                    memcpy(strtab + strtab_at, name.pointer, name.length);
-                    strtab_at += name.length + 1;
+                    result = executable_script_put_name(layout, strtab, strtab_size, &strtab_at, name, &symbol_names[symbol]);
                 }
             }
         }
@@ -17266,7 +17370,7 @@ static bool executable_script_tables_data(ExecutableScriptLayout* layout, uint8_
         {
             if (header_index[i] != 0)
             {
-                result = result &&
+                result = result && executable_script_table_holds(layout, entry < entries) &&
                          executable_script_put_sym(layout, symtab, entry, section_names[i], ELF64_ST_INFO(STB_LOCAL, STT_NOTYPE), 0,
                                                    (uint16_t)header_index[i], 0, 0, 0);
                 entry += 1;
@@ -17309,22 +17413,25 @@ static bool executable_script_tables_data(ExecutableScriptLayout* layout, uint8_
                         // differently from the conversion's (an ABSOLUTE() wrap like setup_size's ALIGN) stays
                         // absolute, as GNU ld leaves ABSOLUTE() assignments absolute.
                         const NameId named = link->symbols.name[symbol];
-                        bool force_absolute = false;
+                        bool settled = false;
                         if (named != 0)
                         {
                             const String8 text = { .pointer = (char*)link->names.bytes[named], .length = link->names.length[named] };
-                            uint64_t walked = 0;
-                            if (executable_script_value_get(layout, text, &walked))
+                            const uint32_t walked = executable_script_value_index(layout, text);
+                            const uint32_t bound_section = walked != UINT32_MAX ? layout->values[walked].bound_section : 0;
+                            if (walked != UINT32_MAX)
                             {
-                                value = walked;
+                                value = layout->values[walked].value;
                             }
-                            force_absolute = executable_script_assignment_absolute(layout->options->script, text);
+                            // A section's bound is in that section, though another one may end or start at its address.
+                            shndx = bound_section != 0 ? (uint16_t)header_index[bound_section - 1] : shndx;
+                            settled = bound_section != 0 || executable_script_assignment_absolute(layout->options->script, text);
                         }
                         // A script assignment inside a section (an `= .` the conversion left absolute) is that
                         // section's symbol in GNU ld's symtab, not an absolute one: emitted so, consumers that
                         // relocate against it (the kernel's relocs tool) read its section. GNU ld keeps the
                         // symbol's value absolute beside the section index (nm and voffset.h read it so).
-                        for (uint32_t s = 0; !force_absolute && s < layout->section_count; s += 1)
+                        for (uint32_t s = 0; !settled && s < layout->section_count; s += 1)
                         {
                             const ExecutableScriptOutSection* section = &layout->sections[s];
                             if (section->alloc && header_index[s] != 0 && value >= section->vma && value - section->vma <= section->size)
@@ -17334,14 +17441,16 @@ static bool executable_script_tables_data(ExecutableScriptLayout* layout, uint8_
                             }
                         }
                     }
-                    result = result && executable_script_put_sym(layout, symtab, entry, symbol_names[symbol],
-                                                                 (uint8_t)(link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_INFO),
-                                                                 (uint8_t)(link->symbols.flags[symbol] >> BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT), shndx, value,
-                                                                 link->symbols.size[symbol], symbol);
+                    result = executable_script_table_holds(layout, entry < entries) &&
+                             executable_script_put_sym(layout, symtab, entry, symbol_names[symbol],
+                                                       (uint8_t)(link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_INFO),
+                                                       (uint8_t)(link->symbols.flags[symbol] >> BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT), shndx, value,
+                                                       link->symbols.size[symbol], symbol);
                     entry += 1;
                 }
             }
         }
+        result = result && executable_script_table_holds(layout, strtab_at == strtab_size && shstrtab_at == shstrtab_size && entry == entries);
     }
     *symtab_out = symtab;
     *strtab_out = strtab;
@@ -17392,6 +17501,38 @@ static bool executable_script_write_fill(ExecutableScriptLayout* layout, Executa
     return result;
 }
 
+// Gives the symbols that the script assigns and the sections' bounds their values, once every section is placed. Before
+// the tables: their sizes count the symbols that are defined by then. A bound is defined as GNU ld and lld do, global
+// and protected, whatever its references' binding.
+static bool executable_script_define(ExecutableScriptLayout* layout, Link* link)
+{
+    for (uint32_t i = 0; !layout->failed && i < layout->value_count; i += 1)
+    {
+        const ExecutableScriptValue* value = &layout->values[i];
+        const SymbolId symbol = executable_script_find_symbol(link, value->name);
+        const uint8_t source = symbol != 0 ? link->symbols.source[symbol] : BUSTER_LINK_SOURCE_NONE;
+        if (symbol != 0 && (source == BUSTER_LINK_SOURCE_ABSOLUTE || source == BUSTER_LINK_SOURCE_NONE))
+        {
+            link->symbols.source[symbol] = BUSTER_LINK_SOURCE_ABSOLUTE;
+            link->symbols.value[symbol] = value->value;
+            if (value->bound)
+            {
+                uint8_t flags = link->symbols.flags[symbol];
+                if ((flags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_WEAK)
+                {
+                    flags = (uint8_t)((flags & ~BUSTER_LINK_SYMBOL_BINDING) | BUSTER_LINK_SYMBOL_GLOBAL);
+                }
+                if ((flags & BUSTER_LINK_SYMBOL_VISIBILITY) == BUSTER_LINK_SYMBOL_DEFAULT)
+                {
+                    flags |= BUSTER_LINK_SYMBOL_PROTECTED;
+                }
+                link->symbols.flags[symbol] = flags;
+            }
+        }
+    }
+    return !layout->failed;
+}
+
 // The scripted write (lane 0 alone; the other lanes return at once): layout, values filled, then headers,
 // sections in file order, tables, section headers, and the build-id patched into its note.
 static bool executable_write_scripted(Link* link, const ExecutableOptions* options, ExecutableResult* result)
@@ -17434,21 +17575,7 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
             }
         }
         ok = ok && executable_script_dedup_strings(&layout) && executable_script_walk(&layout) && executable_script_orphans(&layout) && executable_script_flush_late(&layout) && executable_script_rela_sections(&layout) &&
-             executable_script_tables(&layout) && executable_script_rela_fill(&layout) && executable_script_segments(&layout);
-        for (uint32_t i = 0; ok && i < layout.value_count; i += 1)
-        {
-            const SymbolId symbol = executable_script_find_symbol(link, layout.values[i].name);
-            if (symbol != 0 && link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE)
-            {
-                link->symbols.value[symbol] = layout.values[i].value;
-            }
-            else if (symbol != 0 && link->symbols.source[symbol] == BUSTER_LINK_SOURCE_NONE)
-            {
-                // An orphan section's synthesized bound: defined by the layout's orphan placement, filled here.
-                link->symbols.source[symbol] = BUSTER_LINK_SOURCE_ABSOLUTE;
-                link->symbols.value[symbol] = layout.values[i].value;
-            }
-        }
+             executable_script_define(&layout, link) && executable_script_tables(&layout) && executable_script_rela_fill(&layout) && executable_script_segments(&layout);
         uint64_t entry_value = 0;
         if (ok && options->entry == 0 && !(options->dynamic != NULL && options->dynamic->shared))
         {

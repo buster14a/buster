@@ -126,6 +126,13 @@ requirements. [Command index](README.md).
   `.eh_frame` where it names only that, or after an orphan `.eh_frame`. Without
   `PHDRS` the header gets its own `PT_GNU_EH_FRAME`; with `PHDRS` the script
   declares it or goes without, as GNU ld does.
+  It also gets `__start_NAME` and `__stop_NAME` for each output section whose
+  name is a C identifier, one that the script names or an orphan, as GNU ld and
+  lld define them (#6309): an object's definition, `--defsym` and the script's
+  assignment come before them, a `PROVIDE` doesn't. Where the script discards
+  the input's section or renames it, a strong reference is refused as undefined
+  and a weak one is 0. An assignment, `PROVIDE` or `ASSERT` that reads what isn't
+  placed yet waits for the orphans, and reads `.` where it stands.
   `-m elf_i386` writes ELF32 through a `-T` script's layout alone, and is refused
   without one, as the fixed layout is ELF64 (#6016).
   Literals and constants are merged ([guide](foreign-literals.md)), CIEs pooled

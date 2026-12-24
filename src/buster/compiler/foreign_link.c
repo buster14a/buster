@@ -5110,6 +5110,41 @@ static void foreign_link_build_debug(ForeignLinkBuild* build)
     scratch_end(build->scratch);
 }
 
+// A scripted layout defines a __start_ or __stop_ name only where it has an output section of the name
+// (executable_script_bounds): the script may discard the input's section or rename it. So a name that the bounds plan
+// decided (foreign_link_decide_name) is undefined until then, and one with weak references alone is weak again. The plan
+// itself went with the conversion's scratch arena: the names' resolutions, 64 at a time, and their spellings say which.
+static __attribute__((noinline)) void foreign_link_script_bounds(ForeignLink* output, const Foreign* foreign)
+{
+    const ForeignNames* names = &foreign->names;
+    LinkSymbols* symbols = &output->link.symbols;
+    for (uint64_t first = 0; first < names->count; first += 64)
+    {
+        const uint32_t count = names->count - first < 64 ? (uint32_t)(names->count - first) : 64;
+        const __mmask64 lanes = _bzhi_u64(~0ull, count);
+        const __m512i resolutions = _mm512_maskz_loadu_epi8(lanes, names->resolution + first);
+        const uint64_t weak = _mm512_mask_cmpeq_epi8_mask(lanes, resolutions, _mm512_set1_epi8(FOREIGN_RESOLUTION_WEAK_UNDEFINED));
+        const uint64_t strong = _mm512_mask_cmpeq_epi8_mask(lanes, resolutions, _mm512_set1_epi8(FOREIGN_RESOLUTION_UNDEFINED));
+        for (uint64_t undefined = weak | strong; undefined != 0; undefined &= undefined - 1)
+        {
+            const uint32_t at = (uint32_t)__builtin_ctzll(undefined);
+            const uint32_t name = (uint32_t)first + at;
+            const SymbolId symbol = output->names[name];
+            const uint8_t source = symbol != 0 ? symbols->source[symbol] : BUSTER_LINK_SOURCE_ABSOLUTE;
+            if ((source == BUSTER_LINK_SOURCE_NONE || source == BUSTER_LINK_SOURCE_LINKER) &&
+                foreign_link_bound_suffix(names->bytes[name], names->length[name], NULL).length != 0)
+            {
+                symbols->source[symbol] = BUSTER_LINK_SOURCE_NONE;
+                if ((weak >> at & 1) != 0)
+                {
+                    const uint8_t type = symbols->flags[symbol] & BUSTER_LINK_SYMBOL_TYPE;
+                    symbols->flags[symbol] = (uint8_t)(type | BUSTER_LINK_SYMBOL_WEAK | names->visibility[name] << BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT);
+                }
+            }
+        }
+    }
+}
+
 #include <buster/compiler/foreign_link_lanes.c>
 
 // One conversion. With *orphans it prunes the frames that hold an orphan too; without, it fails and sets *orphans when
@@ -5332,6 +5367,7 @@ static ForeignLinkResult foreign_link_build_once(ForeignLink* output, const Fore
     }
     if (build.result.error == FOREIGN_LINK_ERROR_NONE && output->script != NULL)
     {
+        foreign_link_script_bounds(output, foreign);
         // A scripted layout places atoms by their input section names, which the fixed layout never names.
         for (uint32_t id = 1; id < foreign->object_count; id += 1)
         {
