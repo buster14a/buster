@@ -164,6 +164,10 @@ Part of [the wavefront guide](wavefront.md).
     other function with a variably modified type takes `-O0`'s code.
   - An `always_inline` body's scopes are above `cleanup_base`, so that its blocks don't end its caller's: they ran the
     caller's cleanup functions early.
+  - The caller's tags stay too ([#6199](https://github.com/buster14a/buster/issues/6199)). A block's end drops the tags of the deeper
+    blocks, and a body's depths start at 1 again, so `wf_ai_hide_caller` puts an entry at depth 0 above the caller's, where this
+    stops. Without it a `while` in the body dropped a tag of the caller's inner block, and the caller then read another
+    `struct`'s member. The control stack is the only other state with a depth in it, and `wf_ai_statements` keeps it.
 - `edge_borrow.c` ([#6100](https://github.com/buster14a/buster/issues/6100)): loops with sixteen doubles and a vector, an
   `__int128` or a `long double` alive. Moves between spill slots on the back edge borrow a vector register, and
   `wf_b2_borrowed_width` saves all 16 bytes of it, whatever moves. It was saved at the width of the value that moves.
