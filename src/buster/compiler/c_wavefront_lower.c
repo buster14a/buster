@@ -2257,7 +2257,9 @@ BUSTER_WF_WARM_OZ static uint32_t wf_ty_deref_ext(const WfEngine* eng, uint32_t 
 #define BUSTER_WF_GENERIC_CHOSEN 2u
 BUSTER_WF_PRESERVE_TAIL_COLD static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, uint32_t ctrl_ty, WfTyEx ctrl_ex, uint32_t* out_s, uint32_t* out_e);
 static uint32_t wf_group_end(const uint8_t* kinds, uint32_t p, uint32_t end);
+static uint32_t wf_find_outside(const uint8_t* kinds, uint32_t p, uint32_t end, uint8_t k);
 static uint32_t wf_find_comma(const uint8_t* kinds, uint32_t p, uint32_t end);
+static inline bool wf_has_kind(const uint8_t* kinds, uint32_t p, uint32_t end, uint8_t k);
 BUSTER_WF_PRESERVE_TAIL_COLD static bool wf_generic_const_pick_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_s, uint32_t* out_e, uint32_t* out_next);
 static void wf_generic_convert(WfEngine* eng, uint32_t* ty_io, WfTyEx* ex_io);
 BUSTER_WF_PRESERVE_TAIL_COLD static void wf_expr_decay_value(WfEngine* eng, uint32_t* ty_io, WfTyEx* ex_io);
@@ -2429,6 +2431,18 @@ static void wf_str_adj_check_cold(WfEngine* eng, uint32_t p, uint32_t limit)
     {
         wf_fail_cold(eng, "adjacent string literals with different encoding prefixes cannot be concatenated");
     }
+}
+
+// Whether one of the tokens [p, end) is of kind k.
+static inline bool wf_has_kind(const uint8_t* kinds, uint32_t p, uint32_t end, uint8_t k)
+{
+    __mmask64 found = 0u;
+    for (uint32_t i = p; i < end && found == 0u; i += 64u)
+    {
+        const __mmask64 live = _bzhi_u64(UINT64_MAX, end - i < 64u ? end - i : 64u);
+        found = _mm512_mask_cmpeq_epi8_mask(live, _mm512_maskz_loadu_epi8(live, kinds + i), _mm512_set1_epi8((char)k));
+    }
+    return found != 0u;
 }
 
 // The end of the run of tokens of kind k that starts at token p, at most limit.
@@ -12733,12 +12747,7 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
                 }
                 else
                 {
-                    // Find first top-level comma inside (...) if present:
-                    uint32_t comma = arg_s;
-                    while (comma < end_p && !(kinds[comma] == WF_TOK_COMMA && pdepths[comma] == pd))
-                    {
-                        comma += 1u;
-                    }
+                    const uint32_t comma = wf_find_comma(kinds, arg_s, end_p);
 
                     if (kw == WF_TOK_KW_ATOMIC_LOAD_N)
                     {
@@ -12754,11 +12763,7 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
                     {
                         if (kw == WF_TOK_KW_ATOMIC_STORE_N)
                         {
-                            uint32_t comma2 = comma < end_p ? comma + 1u : end_p;
-                            while (comma2 < end_p && !(kinds[comma2] == WF_TOK_COMMA && pdepths[comma2] == pd))
-                            {
-                                comma2 += 1u;
-                            }
+                            const uint32_t comma2 = comma < end_p ? wf_find_comma(kinds, comma + 1u, end_p) : end_p;
                             const WfVal pv = wf_lower_expr_slice_ex(eng, arg_s, comma, dst_reg, outer_live);
                             const uint32_t val_ty = wf_ty_deref_ext(eng, wf_ty_strip_bitfield(wf_val_type(pv)));
                             wf_emit_load_lval(eng, pv, dst_reg);
@@ -12784,7 +12789,7 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
                         {
                             if (kw >= WF_TOK_KW_ATOMIC_EXCHANGE_N && kw <= WF_TOK_KW_ATOMIC_FETCH_XOR)
                             {
-                                result = wf_eval_atomic_rmw_cold(eng, kw, arg_s, end_p, pd, dst_reg, outer_live);
+                                result = wf_eval_atomic_rmw_cold(eng, kw, arg_s, end_p, dst_reg, outer_live);
                             }
                             else
                             {
@@ -16621,15 +16626,20 @@ static void wf_type_scope_close_cold(WfEngine* eng, WfTypeFrame* frame)
     frame->scoped = false;
 }
 
-// The first `,` in [p, end) outside parentheses, brackets and braces, or end.
-static uint32_t wf_find_comma(const uint8_t* kinds, uint32_t p, uint32_t end)
+// The first token of kind K in [p, end) outside parentheses, brackets and braces, or end.
+static uint32_t wf_find_outside(const uint8_t* kinds, uint32_t p, uint32_t end, uint8_t k)
 {
-    while (p < end && kinds[p] != WF_TOK_COMMA)
+    while (p < end && kinds[p] != k)
     {
-        const uint8_t k = kinds[p];
-        p = k == WF_TOK_LPAREN || k == WF_TOK_LBRACKET || k == WF_TOK_LBRACE ? wf_group_end(kinds, p, end) : p + 1u;
+        const uint8_t at = kinds[p];
+        p = at == WF_TOK_LPAREN || at == WF_TOK_LBRACKET || at == WF_TOK_LBRACE ? wf_group_end(kinds, p, end) : p + 1u;
     }
     return p;
+}
+
+static uint32_t wf_find_comma(const uint8_t* kinds, uint32_t p, uint32_t end)
+{
+    return wf_find_outside(kinds, p, end, WF_TOK_COMMA);
 }
 
 // Whether the string literals [p, end) are char32_t's: their code units are unsigned, wchar_t's are not.

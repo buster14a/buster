@@ -190,6 +190,9 @@ Part of [the wavefront guide](wavefront.md).
   of a step and the load of a bit-field write no general register but their destination, and the conversions of an
   `__int128` save what they use. `r11` is no place to wait: a left operand in it moves to its slot's register before
   the right one is evaluated (`BUSTER_WF_PUSH_MOVE_REGS`). `deep_operand.c` has more operands waiting.
+- `comma_inside.c`: commas and colons in braces and brackets end no association of a `_Generic` and no argument.
+  `wf_find_outside` skips every kind of group, and what splits by the depths of the tile, which count parentheses and
+  braces, uses it where a bracket stands between. `_Generic(x, int: (T){ 1, 2 }, default: 0)` once selected `(T){ 1`.
 - `value_type.c` ([#5853](https://github.com/buster14a/buster/issues/5853)): who uses the value of an operation gets it in
   the operation's type, already converted. An assignment to a `char` or `short` in memory, in 28 contexts and at seven
   places: the hot store in `wf_eval_expr` leaves the right operand as the value where the assignment ends its expression,

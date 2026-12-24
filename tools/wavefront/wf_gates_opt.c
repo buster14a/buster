@@ -271,6 +271,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "builtins", 5u, "", 0u },
     { "callee_save", 0u, "cmpxchg16b 1", 1u },
     { "case_range", 2u, "", 0u },
+    { "comma_inside", 2u, "", 0u },
     { "complex", 93u, "", 0u },
     { "deep_operand", 2u, "", 0u },
     { "dense", 1u, "", 0u },

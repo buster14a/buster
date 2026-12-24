@@ -334,6 +334,7 @@ struct WfVlUnit
 // index, pointer and element; at every tile target too.
 // assign_operand.c uses assignments, compound assignments, ++ and -- on double, float, _Bool and narrow objects as operands
 // (#5751), with every arithmetic right side and up to three operands waiting to their left; at every tile target too.
+// comma_inside.c has commas and colons in the braces and brackets of a _Generic's associations and of arguments; at every tile target too.
 // value_type.c uses the value of an assignment to a narrow object, and of unary +, - and ~ on a _Bool or an atomic object, in each
 // context that takes one (#5741, #5839, #5853); at every tile target too.
 // compound_wide.c has every compound assignment operator with a right operand wider than the object (#6060).
@@ -469,6 +470,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "callee_save", true },
     { "case_conditional", true },
     { "case_range", false },
+    { "comma_inside", true },
     { "complex", true },
     { "const_fold", true },
     { "const_ptr", true },
