@@ -1590,6 +1590,7 @@ static WfVal wf_emit_bitfield_store_imm_cold(WfEngine* eng, WfVal lhs, WfVal rhs
 BUSTER_WF_PRESERVE_COLD_OZ static WfVal wf_emit_scalar_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
 BUSTER_WF_PRESERVE_COLD_OZ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
 BUSTER_WF_PRESERVE_COLD static int32_t wf_vec_alloc_slot_cold(WfEngine* eng, uint32_t sz);
+BUSTER_WF_PRESERVE_COLD_OZ static void wf_emit_zero_slot_cold(WfEngine* eng, int32_t slot_off, uint32_t zsz, uint32_t live_mask);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_emit_vec_binop_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_emit_ldouble_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
 
@@ -7409,6 +7410,29 @@ static void wf_emit_popcount_cold(WfEngine* eng, bool is64, uint8_t reg)
     }
 }
 
+// The type of the argument [as, ae), which isn't evaluated (#6088): the program jumps over its code. It is lowered, since that is
+// what finds the errors in it, and gives a builtin's type, which wf_infer_expr_type_cold doesn't. An argument without code, as a
+// local's name, has no jump either.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_unevaluated_arg_type_cold(WfEngine* eng, uint32_t as, uint32_t ae, uint32_t outer_live)
+{
+    wf_maybe_flush_mops(eng);
+    const uint32_t mark = eng->mop_count;
+    const uint32_t flushes = eng->flush_gen;
+    const uint32_t lbl_after = eng->label_count++;
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_after));
+    const WfVal v = wf_lower_expr_slice_ex(eng, as, ae, WF_REG_RAX, outer_live);
+    if (eng->flush_gen == flushes && eng->mop_count == mark + 1u)
+    {
+        eng->mop_count = mark;
+    }
+    else
+    {
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_after));
+    }
+    return wf_ty_strip_bitfield(wf_val_type(v));
+}
+
 BUSTER_WF_PRESERVE_COLD
 static bool wf_eval_extra_builtin_cold(
     WfEngine* eng, const char* bname, uint32_t blen,
@@ -7546,19 +7570,13 @@ static bool wf_eval_extra_builtin_cold(
                     {
                         if (blen == 22u && memcmp(bname, "nondeterministic_value", 22u) == 0 && nargs >= 1u)
                         {
-                            // The argument gives its type and isn't evaluated (#6088).
-                            WfTyEx xex = 0u;
-                            const uint32_t xty = wf_ty_strip_bitfield(wf_infer_generic_type_cold(eng, arg_s[0], arg_e[0], &xex));
+                            const uint32_t xty = wf_unevaluated_arg_type_cold(eng, arg_s[0], arg_e[0], outer_live);
                             const uint32_t sz = wf_type_byte_size(eng, xty);
                             // An immediate has no more than 8 bytes: an __int128, long double or __float128 needs a slot too.
                             if (wf_ty_is_vector(eng, xty) || sz > 8u)
                             {
                                 const int32_t rslot = wf_vec_alloc_slot_cold(eng, sz);
-                                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, 2u, WF_REG_RAX, WF_REG_RAX, 0u, 0u, 0));
-                                for (uint32_t off = 0u; off < sz; off += 8u)
-                                {
-                                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, rslot + (int32_t)off));
-                                }
+                                wf_emit_zero_slot_cold(eng, rslot, sz, outer_live);
                                 *out_val = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, xty, rslot);
                             }
                             else

@@ -63,8 +63,8 @@ Part of [the wavefront guide](wavefront.md).
   emits no code (`wf_arg_needs_eval_cold`). An object with static storage, a parameter, a dereference, a
   subscript and a member access are always evaluated, since the engine does not record whether they are `volatile`.
   `__builtin_nondeterministic_value` takes only its argument's type and evaluates nothing
-  ([#6088](https://github.com/buster14a/buster/issues/6088)); like `sizeof`, it refuses an argument that calls a builtin
-  without a keyword, such as `__builtin_popcount`.
+  ([#6088](https://github.com/buster14a/buster/issues/6088)): the argument is lowered for its errors and its type, and the
+  program jumps over that code.
 - `two_phase.c`: two-phase tile lowering (`bdepth==0` `FILE_SCOPE` sweep then continuous `FUNC_BODY`
   sweep), C17 ordering flush guards (`#pragma pack`, forward struct completion, K&R prototypes, globals
   and weak functions), lazy `static inline` deferral (unused, direct, transitive, address-taken and

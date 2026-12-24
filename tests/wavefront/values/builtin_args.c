@@ -302,7 +302,9 @@ int ba_any_vector(int n)
     ba_q8 from_wide = __builtin_nondeterministic_value((w[1]++, w));
     ba_mask16 from_mask = __builtin_nondeterministic_value(mask++);
     ba_i4 half = __builtin_shufflevector(v, __builtin_nondeterministic_value((n++, v)), 0, 1, 2, 3);
-    (void)from_call, (void)from_place, (void)from_block, (void)from_wide, (void)from_mask;
+    int from_volatile = __builtin_nondeterministic_value(ba_vol_int + ba_vol_member.bits);
+    int from_choice = __builtin_nondeterministic_value(n > 3 && ba_next(n) ? n++ : --n);
+    (void)from_volatile, (void)from_choice, (void)from_call, (void)from_place, (void)from_block, (void)from_wide, (void)from_mask;
     return n + 10 * ba_calls + 100 * v[0] + 1000 * (int)w[1] + 10000 * mask + 100000 * (*p)[0] + 1000000 * half[2];
 }
 
