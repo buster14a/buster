@@ -2780,7 +2780,7 @@ static bool wf_b2_check_wfmop_hdr(const char* path, uint32_t want_funcs)
         hlen = fread(hdr, 1u, sizeof(hdr), fp);
         fclose(fp);
     }
-    if (hlen == sizeof(hdr) && memcmp(hdr, "WFMOMOP1", 8u) == 0 && hdr[2] == 1u && hdr[4] == want_funcs &&
+    if (hlen == sizeof(hdr) && memcmp(hdr, "WFMOMOP1", 8u) == 0 && hdr[2] == 2u && hdr[4] == want_funcs &&
         hdr[7] > 0u && hdr[8] > 0u)
     {
         ok = true;
@@ -5297,6 +5297,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "decl_phrase",
                                 "def_burst",
                                 "dense",
+                                "directive_name",
                                 "directive_text",
                                 "double_vector_callee",
                                 "double_vector_caller",
@@ -5725,13 +5726,13 @@ static pid_t wf_gate_opt_ctest_start(const WfGateCfg* cfg, const char* log)
 }
 
 // One corpus unit through B1 and B2: B1's IR of AV_B1's unit in WFIR, B2's verified operations and their encodings in the
-// stream beside it, B2's seeded faults, with SHAPES every shape of operation run (#5833), and the encoder against LLVM.
-static bool wf_gate_opt_unit(const WfGateCfg* cfg, const char* unit, char* const* av_b1, const char* wfir, bool shapes)
+// stream beside it, B2's seeded faults, and the encoder against LLVM. With EXEC, the generated functions run beside the rest, with their
+// output in EXEC_LOG, and must have every shape of operation that the unit has (#5833): *EXEC is their process, for the caller to wait for.
+static bool wf_gate_opt_unit(const WfGateCfg* cfg, const char* unit, char* const* av_b1, const char* wfir, pid_t* exec, const char* exec_log)
 {
-    char log[PATH_MAX], fault_log[PATH_MAX], exec_log[PATH_MAX], wfenc[PATH_MAX], gate[64];
+    char log[PATH_MAX], fault_log[PATH_MAX], wfenc[PATH_MAX], gate[64];
     snprintf(log, sizeof(log), "%s/opt_%s.log", cfg->tmp_dir, unit);
     snprintf(fault_log, sizeof(fault_log), "%s/opt_%s_faults.log", cfg->tmp_dir, unit);
-    snprintf(exec_log, sizeof(exec_log), "%s/opt_%s_exec.log", cfg->tmp_dir, unit);
     snprintf(wfenc, sizeof(wfenc), "%s/%s.wfenc", cfg->tmp_dir, unit);
     snprintf(gate, sizeof(gate), "opt_%s", unit);
     bool result = wf_run_proc(av_b1, cfg->tmp_dir, NULL, log, log, NULL, 0u, 120u) == 0;
@@ -5744,16 +5745,13 @@ static bool wf_gate_opt_unit(const WfGateCfg* cfg, const char* unit, char* const
     {
         char* av_b2[] = { (char*)cfg->wf_opt_b2_test_bin, "--dump", (char*)wfir, "--verify", "--dump-enc", wfenc, "--quiet", NULL };
         char* av_exec[] = { (char*)cfg->wf_opt_b2_test_bin, "--exec", "--dump", (char*)wfir, NULL };
-        const pid_t faults = wf_b2_faults_start(cfg, cfg->wf_opt_b2_test_bin, wfir, false, fault_log, NULL, 0u);
-        const pid_t exec = shapes ? wf_spawn_proc(av_exec, cfg->tmp_dir, NULL, exec_log, exec_log, NULL, 0u, 120u) : -1;
-        const bool verified = wf_run_proc(av_b2, cfg->tmp_dir, NULL, log, log, NULL, 0u, 120u) == 0;
-        const bool covered = !shapes || wf_wait_proc(exec) == 0;
-        result = wf_b2_faults_wait(faults, "opt", unit, fault_log) && verified && covered;
-        if (!covered)
+        if (exec != NULL)
         {
-            fprintf(stderr, "[opt] FAIL: wf_opt_b2_test --exec: a machine operation of %s that no generated function runs (#5833):\n", unit);
-            wf_print_file_tail(exec_log, 4096u);
+            *exec = wf_spawn_proc(av_exec, cfg->tmp_dir, NULL, exec_log, exec_log, NULL, 0u, 120u);
         }
+        const pid_t faults = wf_b2_faults_start(cfg, cfg->wf_opt_b2_test_bin, wfir, false, fault_log, NULL, 0u);
+        const bool verified = wf_run_proc(av_b2, cfg->tmp_dir, NULL, log, log, NULL, 0u, 120u) == 0;
+        result = wf_b2_faults_wait(faults, "opt", unit, fault_log) && verified;
         if (!verified)
         {
             fprintf(stderr, "[opt] FAIL: wf_opt_b2_test on %s's IR (#5523 B2 SoA verify, #5525 stream):\n", unit);
@@ -5764,7 +5762,7 @@ static bool wf_gate_opt_unit(const WfGateCfg* cfg, const char* unit, char* const
     return result;
 }
 
-static bool wf_gate_opt_corpora(const WfGateCfg* cfg)
+static bool wf_gate_opt_corpora(const WfGateCfg* cfg, pid_t* exec, const char* exec_log)
 {
     char sql_inc[PATH_MAX + 32], sql_c[PATH_MAX], sql_wfir[PATH_MAX], lvm_c[PATH_MAX], lvm_wfir[PATH_MAX];
     snprintf(sql_inc, sizeof(sql_inc), "-I%s/sqlite", cfg->corpus);
@@ -5784,11 +5782,11 @@ static bool wf_gate_opt_corpora(const WfGateCfg* cfg)
         "--dump-bin", lvm_wfir,
         "-w", "-std=gnu99", "-DLUA_COMPAT_5_3", "-DLUA_USE_LINUX", NULL,
     };
-    const bool result = wf_gate_opt_unit(cfg, "sqlite3", av_sql, sql_wfir, true) && wf_gate_opt_unit(cfg, "lvm", av_lvm, lvm_wfir, false) &&
+    const bool result = wf_gate_opt_unit(cfg, "sqlite3", av_sql, sql_wfir, exec, exec_log) && wf_gate_opt_unit(cfg, "lvm", av_lvm, lvm_wfir, NULL, NULL) &&
                         wf_gate_opt_rad(cfg);
     if (result)
     {
-        printf("  [opt] sqlite3.c (sqlite3VdbeExec, yy_reduce), lvm.c (luaV_execute) and raddbg_main.c: B1/B2 verified, seeded B2 faults rejected in the first two, every shape of sqlite3.c's B2 operations run (#5833), B2's streams assembled and decoded back (#5525) PASS\n");
+        printf("  [opt] sqlite3.c (sqlite3VdbeExec, yy_reduce), lvm.c (luaV_execute) and raddbg_main.c: B1/B2 verified, seeded B2 faults rejected in the first two, B2's streams assembled and decoded back (#5525) PASS\n");
     }
     return result;
 }
@@ -5808,34 +5806,33 @@ static bool wf_gate_opt(const WfGateCfg* cfg)
         const char* log;
         const char* what;
         const char* pass;
-    } suites[7] = {
+    } suites[6] = {
         { 7u, "self-opt-test.log", "wf_opt_test --opt1", "Opt-1 (#5522) unit & negative tests (capture, qualifiers, TBAA, fn-sigs, CLI/predefs, fallback contract)" },
         { 7u, "self-opt-ir-test.log", "wf_opt_test --ir", "M1a Opt-2.1/Opt-3 (#5523/#5524) IR, 2-tier SSA, verifier, complexity & interpreter tests" },
         { 11u, "self-opt-b1-test.log", "wf_opt_b1_test --op-families --run-b2 --t1-self-test", "M1b Opt-2.2 (#5523) B1 C17->SSA IR op-families (atomics, switch, by-val agg/bitfields, volatile, computed goto) + T1.1 (#4967) recognizer shapes" },
         { 15u, "self-opt-enc-wide-test.log", "wf_opt_enc_wide_test", "M1b #5525 wide-EVEX 16B-lane displacement encoder parity fixture (LLVM MC + objdump/readobj + silicon + guard pages + ISA gates)" },
         { 17u, "self-opt-corpus.log", "wf_opt_corpus_test --self-test", "encoder corpus checker (#5525 Opt-10.1): bodies that differ in encoding alone compare equal, and ones that differ in effect do not" },
         { 9u, "self-opt-enc-test.log", "wf_opt_enc_test --self-test", "encoder and branch relaxation (#5829, #6125: every op's and vector instruction's operand edges, branch chains, refusals, page ends) against LLVM MC, features against GNU as" },
-        { 13u, "self-opt-b2-exec.log", "wf_opt_b2_test --exec", "B2's machine operations and their native code against the IR (#5833, #6125: each selection pattern over boundary values, random functions, seeded faults)" },
     };
-    char wide_asm[PATH_MAX], wide_obj[PATH_MAX], ctest_log[PATH_MAX];
+    char wide_asm[PATH_MAX], wide_obj[PATH_MAX], ctest_log[PATH_MAX], exec_log[PATH_MAX];
     snprintf(wide_asm, sizeof(wide_asm), "%s/enc_wide.s", cfg->tmp_dir);
     snprintf(wide_obj, sizeof(wide_obj), "%s/enc_wide.o", cfg->tmp_dir);
     snprintf(ctest_log, sizeof(ctest_log), "%s/ctest_b1.log", cfg->tmp_dir);
+    snprintf(exec_log, sizeof(exec_log), "%s/self-opt-b2-exec.log", cfg->tmp_dir);
     char* const clang = (char*)cfg->clang_bin;
-    char* const args[7][8] = {
+    char* const args[6][8] = {
         { "--opt1", NULL },
         { "--ir", NULL },
         { "--op-families", "--run-b2", "--t1-self-test", NULL },
         { "--clang", clang, "--dump-asm", wide_asm, "--dump-obj", wide_obj, NULL },
         { "--self-test", "--clang", clang, NULL },
         { "--self-test", "--clang", clang, NULL },
-        { "--exec", NULL },
     };
     // Every suite starts as soon as its own build ends, in the order the builds are waited for.
     bool built = true;
-    char log[7][PATH_MAX];
-    pid_t pid[7];
-    for (uint32_t i = 0u; i < 7u; i += 1u)
+    char log[6][PATH_MAX];
+    pid_t pid[6];
+    for (uint32_t i = 0u; i < 6u; i += 1u)
     {
         char* av[10] = { (char*)wf_build_output(cfg, suites[i].build) };
         for (uint32_t k = 0u; args[i][k] != NULL; k += 1u)
@@ -5847,12 +5844,14 @@ static bool wf_gate_opt(const WfGateCfg* cfg)
         built = built && ready;
         pid[i] = ready ? wf_spawn_proc(av, cfg->tmp_dir, NULL, log[i], log[i], NULL, 0u, 120u) : -1;
     }
+    built = wf_build_wait(cfg, 13u) && built; // wf_opt_b2_test
     const pid_t ctest = built ? wf_gate_opt_ctest_start(cfg, ctest_log) : -1;
     const bool b2_ok = built && wf_gate_opt_b2(cfg) && wf_gate_opt_b2_faults(cfg);
     const bool t3_ok = built && wf_gate_opt_t3(cfg);
-    const bool corpora_ok = built && wf_gate_opt_corpora(cfg);
+    pid_t exec = -1;
+    const bool corpora_ok = built && wf_gate_opt_corpora(cfg, &exec, exec_log);
     bool ok = built;
-    for (uint32_t i = 0u; i < 7u; i += 1u)
+    for (uint32_t i = 0u; i < 6u; i += 1u)
     {
         const int rc = pid[i] >= 0 ? wf_wait_proc(pid[i]) : 1;
         if (rc != 0)
@@ -5875,11 +5874,23 @@ static bool wf_gate_opt(const WfGateCfg* cfg)
         else
         {
             printf("  [opt] %s PASS\n", suites[i].pass);
-            if (i == 6u)
-            {
-                wf_print_file_lines(log[i], "opt", "[exec] run:");
-            }
         }
+    }
+    if (exec < 0)
+    {
+        fprintf(stderr, "[opt] FAIL: wf_opt_b2_test --exec did not start\n");
+        ok = false;
+    }
+    else if (wf_wait_proc(exec) != 0)
+    {
+        fprintf(stderr, "[opt] FAIL: wf_opt_b2_test --exec --dump sqlite3.wfir:\n");
+        wf_print_file_tail(exec_log, 4096u);
+        ok = false;
+    }
+    else
+    {
+        printf("  [opt] B2's machine operations and their native code against the IR (#5833, #6125: each selection pattern over boundary values, every shape of sqlite3.c's operations, random functions, seeded faults) PASS\n");
+        wf_print_file_lines(exec_log, "opt", "[exec] run:");
     }
     if (built && wf_wait_proc(ctest) != 0)
     {

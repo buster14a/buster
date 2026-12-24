@@ -99,20 +99,41 @@ static void b1_t3_unit(const WfOptModule* mod, const char* unit)
 }
 
 
-// For b1_run_inlined_constants: what changes a callee's finished rows before its caller takes them.
+// For b1_run_inlined_constants and b1_run_inlined_scatter: what changes a callee's finished rows before its caller takes them.
 typedef struct B1Widen B1Widen;
 struct B1Widen
 {
     WfB1ModuleCtx* mc;
+    bool (*change)(WfOptModule* mod, WfOptFunc* g); // whether it could, or NULL to leave them as they are, for a control
     uint32_t turns; // how many callees came so far
-    bool changes;   // or it leaves them as they are, for a control
     bool changed;
 };
-static B1Widen* b1_widen; // NULL but for that test's units
+static B1Widen* b1_widen; // NULL but for those tests' units
 
-// Lowers a callee. When the second one's turn comes, the first has its rows: six constants of 16 bytes, K's words 10 * K + 1 and + 2. They
-// become the first pieces of constants of 64, 64, 32, 32, 64 and 16 bytes, and the words go on in the others.
-static void b1_widen_constants(void* data, const uint32_t* fns, uint32_t at_fn)
+// Lowers a callee. When the second one's turn comes, the first has its rows, which change.
+static void b1_widen_callee(void* data, const uint32_t* fns, uint32_t at_fn)
+{
+    B1Widen* const w = (B1Widen*)data;
+    WfInline* const inl = &w->mc->inl;
+    WfInlFn* f = NULL;
+    w->turns += 1u;
+    for (uint32_t k = 0u; k < w->mc->eng->opt->store.fn_count && w->change != NULL && w->turns == 2u; k += 1u)
+    {
+        f = inl->fns[k].state == WF_INL_TAKEN ? &inl->fns[k] : f;
+    }
+    if (f != NULL)
+    {
+        WfOptFunc* const g = &w->mc->mod->funcs[f->func];
+        w->changed = w->change(w->mc->mod, g);
+        f->list_count = 0u; // from which its vectors would be made again
+        wf_inl_note_rows(w->mc, f, g); // the inliner's notes are about the rows that G had
+    }
+    wf_inl_lower(w->mc, fns[at_fn]);
+}
+
+// Six constants of 16 bytes, K's words 10 * K + 1 and + 2, become the first pieces of constants of 64, 64, 32, 32, 64 and 16 bytes, and the
+// words go on in the others.
+static bool b1_widen_constants(WfOptModule* mod, WfOptFunc* g)
 {
     static const uint8_t types[6] = { WF_IR_TY_V512, WF_IR_TY_V512, WF_IR_TY_V256, WF_IR_TY_V256, WF_IR_TY_V512, WF_IR_TY_V128 };
     static const uint8_t pieces[6] = { 4u, 2u, 2u, 1u, 1u, 1u };
@@ -120,18 +141,10 @@ static void b1_widen_constants(void* data, const uint32_t* fns, uint32_t at_fn)
     {
         ALL = 11,
     };
-    B1Widen* const w = (B1Widen*)data;
-    WfInline* const inl = &w->mc->inl;
-    WfInlFn* f = NULL;
-    w->turns += 1u;
-    for (uint32_t k = 0u; k < w->mc->eng->opt->store.fn_count && w->changes && w->turns == 2u; k += 1u)
-    {
-        f = inl->fns[k].state == WF_INL_TAKEN ? &inl->fns[k] : f;
-    }
-    WfOptConst128* const pool = f != NULL ? (WfOptConst128*)wf_opt_ir_arena_alloc(&w->mc->mod->arena, ALL * sizeof(WfOptConst128), 64u) : NULL;
+    WfOptConst128* const pool = (WfOptConst128*)wf_opt_ir_arena_alloc(&mod->arena, ALL * sizeof(WfOptConst128), 64u);
+    bool changed = false;
     if (pool != NULL)
     {
-        WfOptFunc* const g = &w->mc->mod->funcs[f->func];
         const WfOptConst128* const was = g->const_pool;
         uint32_t at = 0u;
         for (uint32_t i = 0u; i < g->inst_count; i += 1u)
@@ -150,13 +163,68 @@ static void b1_widen_constants(void* data, const uint32_t* fns, uint32_t at_fn)
         }
         g->const_pool = pool;
         g->const_pool_count = at;
-        f->list_count = 0u; // from which their vectors would be made again
-        w->changed = at == ALL;
+        changed = at == ALL;
     }
-    wf_inl_lower(w->mc, fns[at_fn]);
+    return changed;
 }
 
-// wf_b1_sink_build_unit_ex with b1_widen_constants for a check.
+// The constant 101, 102 becomes eight indexes; the integer that comes of a byte that's extended, a mask; the load by the first parameter, a
+// gather; and the stores of that integer and by the second parameter, the two rows of a scatter of what the gather loads.
+static bool b1_widen_accesses(WfOptModule* mod, WfOptFunc* g)
+{
+    static const uint64_t indexes[8] = { 3u, 1u, 4u, 7u, 0u, 6u, 2u, 5u };
+    const uint32_t none = BUSTER_WF_IR_VAL_NONE;
+    WfOptConst128* const pool = (WfOptConst128*)wf_opt_ir_arena_alloc(&mod->arena, 4u * sizeof(WfOptConst128), 64u);
+    uint32_t index = none;
+    uint32_t mask = none;
+    uint32_t loaded = none;
+    uint32_t stores = 0u;
+    for (uint32_t i = 0u; i < g->inst_count && pool != NULL; i += 1u)
+    {
+        WfOptInst* const in = &g->insts[i];
+        WfOptInstAux* const ax = &g->aux[i];
+        const uint8_t op = in->op;
+        if (op == WF_IR_OP_FCONST && g->const_pool[wf_ir_aux_lo(ax->imm_u64)].lo == 101u)
+        {
+            for (uint32_t k = 0u; k < 4u; k += 1u)
+            {
+                pool[k] = (WfOptConst128){ .lo = indexes[2u * k], .hi = indexes[2u * k + 1u] };
+            }
+            g->const_pool = pool;
+            g->const_pool_count = 4u;
+            in->ty = WF_IR_TY_V512;
+            ax->imm_u64 = wf_ir_aux_pack(0u, 4u);
+            index = i;
+        }
+        else if (op == WF_IR_OP_SEXT)
+        {
+            *in = (WfOptInst){ .op = WF_IR_OP_VEC_UN, .ty = WF_IR_TY_K8, .op0 = in->op0, .op1 = none, .op2 = none };
+            *ax = (WfOptInstAux){ .imm_u64 = wf_ir_vec_pack(WF_VEC_KFROM, 0u) };
+            mask = i;
+        }
+        else if (op == WF_IR_OP_LOAD && in->ty == WF_IR_TY_V128)
+        {
+            *in = (WfOptInst){ .op = WF_IR_OP_VEC_GATHER, .ty = WF_IR_TY_V512, .op0 = in->op0, .op1 = index, .op2 = mask };
+            *ax = (WfOptInstAux){ .imm_u64 = wf_ir_vec_pack(WF_VEC_GATHERQQ, 3u) };
+            loaded = i;
+        }
+        else if (op == WF_IR_OP_STORE && mask != none && in->op1 == mask)
+        {
+            *in = (WfOptInst){ .op = WF_IR_OP_VEC_MASK, .ty = WF_IR_TY_VOID, .op0 = mask, .op1 = none, .op2 = none };
+            *ax = (WfOptInstAux){ .imm_u64 = 0u };
+            stores += 1u;
+        }
+        else if (op == WF_IR_OP_STORE && loaded != none && in->op1 == loaded)
+        {
+            *in = (WfOptInst){ .op = WF_IR_OP_VEC_SCATTER, .ty = WF_IR_TY_VOID, .op0 = in->op0, .op1 = index, .op2 = loaded };
+            *ax = (WfOptInstAux){ .imm_u64 = wf_ir_vec_pack(WF_VEC_SCATTERQQ, 3u) };
+            stores += 1u;
+        }
+    }
+    return index != none && mask != none && loaded != none && stores == 2u;
+}
+
+// wf_b1_sink_build_unit_ex with b1_widen_callee for a check.
 static bool b1_build_widened(WfEngine* eng, WfOptModule* mod, WfOptSsaBuilder* ssa, WfB1Stats* out_stats)
 {
     WfB1ModuleCtx mc;
@@ -177,7 +245,7 @@ static bool b1_build_widened(WfEngine* eng, WfOptModule* mod, WfOptSsaBuilder* s
             while (mc.fn_work_head < mc.fn_work_tail)
             {
                 const uint32_t fi = mc.fn_worklist[mc.fn_work_head++];
-                wf_inl_prepare(&mc, fi, b1_widen_constants, b1_widen);
+                wf_inl_prepare(&mc, fi, b1_widen_callee, b1_widen);
             }
             ok = true;
         }
@@ -1604,6 +1672,9 @@ static const char b1_qualifier_objects[] =
     "struct C { volatile struct M s; struct M* p; volatile struct M* q; int* volatile r; };\n"
     "struct O { struct M in; struct { _Atomic int n; }; _Atomic double d; };\n"
     "struct P { int m; int a[3]; };\n"
+    "const void* twice[] = { &(struct T { int w; volatile int v; }){ 1, 2 }, 0 };\n"
+    "struct R { int p; volatile int a; struct { int q; volatile int u; }; struct { int i; volatile int j; } in; union { int x; volatile short y; }; };\n"
+    "extern struct R r;\n"
     "typedef volatile int VI;\n"
     "typedef int AR[4];\n"
     "extern volatile int vi;\n"
@@ -1702,7 +1773,16 @@ static const B1QualifierCase b1_qualifier_cases[] = {
     { "builtin_release", "void @(int* p, int v) { __atomic_store_n(p, v, __ATOMIC_RELEASE); }", "atomic.store i32 release", NULL },
     { "builtin_relaxed", "int @(int* p) { return __atomic_fetch_add(p, 1, __ATOMIC_RELAXED); }", "atomic.rmw i32 relaxed", NULL },
     { "builtin_exchange", "int @(int* p) { return __atomic_exchange_n(p, 1, __ATOMIC_ACQ_REL); }", "atomic.rmw i32 acq_rel", NULL },
+    { "member_of_body_read_twice", "int @(struct T* p) { return p->v + p->w; }", "load i32 volatile, load i32", NULL },
+    { "members_again", "int @(struct R* p) { return p->a + p->p + p->a + p->p; }", "load i32 volatile, load i32, load i32 volatile, load i32", NULL },
+    { "members_of_object", "int @(void) { return r.a + r.p + r.a + r.p; }", "load i32 volatile, load i32, load i32 volatile, load i32", NULL },
     // #6229: the qualifier is lost with the optimizer's own type of the expression.
+    { "anonymous_members", "int @(struct R* p) { return p->u + p->q + p->u; }", "load i32 volatile, load i32, load i32 volatile", "load i32, load i32, load i32" },
+    { "anonymous_members_of_object", "int @(void) { return r.u + r.q + r.u; }", "load i32 volatile, load i32, load i32 volatile", "load i32, load i32, load i32" },
+    { "anonymous_union", "int @(struct R* p) { return p->y + p->x + p->y; }", "load i16 volatile, load i32, load i16 volatile", "load i16, load i32, load i16" },
+    { "nested_members", "int @(struct R* p) { return p->in.j + p->in.i + p->in.j; }", "load i32 volatile, load i32, load i32 volatile", "load i32, load i32, load i32" },
+    { "nested_members_of_object", "int @(void) { return r.in.j + r.in.i + r.in.j; }", "load i32 volatile, load i32, load i32 volatile", "load i32, load i32, load i32" },
+    { "nested_member_store", "void @(struct R* p) { p->in.j = p->in.i = p->u = p->q; }", "load i32, store i32 volatile, store i32, store i32 volatile", "load i32, store i32, store i32, store i32" },
     { "member_of_unparsed", "int @(struct N* p) { return p->v; }", "load i8 volatile", "load i8" },
     { "member_array_of_volatile", "int @(volatile struct M* p, int i) { return p->a[i]; }", "load i32 volatile", "load i32" },
     { "nested_member", "int @(struct C* p) { return p->s.m; }", "load i32 volatile", "load i32" },
@@ -1805,6 +1885,190 @@ static bool b1_run_qualifiers(void)
         }
         wf_opt_ssa_destroy(&ssa);
         wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
+// The records of b1_run_bit_fields: what is around a field `f` of WIDTH bits, behind LEAD bits of the same type. An even number of
+// those has no name, and an odd WIDTH makes `f` signed, whatever the bits before it are.
+typedef enum B1FieldShape : uint32_t
+{
+    B1_FIELD_ALONE,      // nothing: the type's whole unit is the run's
+    B1_FIELD_BEHIND,     // a char before the bits
+    B1_FIELD_BETWEEN,    // the same, and behind `f` a field that fills the unit, with which it may share a part
+    B1_FIELD_BEFORE,     // a char behind `f`
+    B1_FIELD_ZERO_WIDTH, // `char : 0;` before `f`, and a char behind it
+    B1_FIELD_SHAPES,
+} B1FieldShape;
+
+// The first bit of `f` in such a record, or UINT32_MAX when it would not be in the type's first unit with what is behind it.
+static uint32_t b1_field_bit(B1FieldShape shape, uint32_t unit, uint32_t lead, uint32_t width)
+{
+    const uint32_t bit = shape == B1_FIELD_BEHIND || shape == B1_FIELD_BETWEEN ? 8u + lead : shape == B1_FIELD_ZERO_WIDTH ? (lead + 7u) & ~7u : lead;
+    const uint32_t room = shape == B1_FIELD_BEFORE || shape == B1_FIELD_ZERO_WIDTH ? unit - 8u : unit;
+    const bool fits = bit + width <= room && (shape != B1_FIELD_ZERO_WIDTH || lead != 0u) && (shape != B1_FIELD_BETWEEN || bit + width < unit);
+    return fits ? bit : UINT32_MAX;
+}
+
+// The bytes that FN loads and stores through its first parameter. False when it touches others or a second store takes a byte again.
+static bool b1_field_bytes(const WfOptFunc* fn, uint32_t* loaded, uint32_t* stored)
+{
+    bool ok = true;
+    *loaded = 0u;
+    *stored = 0u;
+    for (uint32_t b = 0u; b < fn->block_count; b += 1u)
+    {
+        const WfOptBlock* const block = &fn->blocks[b];
+        for (uint32_t i = block->inst_off; i < block->inst_off + block->inst_count; i += 1u)
+        {
+            const WfOptInst* const ins = &fn->insts[i];
+            if (ins->op == WF_IR_OP_LOAD || ins->op == WF_IR_OP_STORE)
+            {
+                const bool stores = ins->op == WF_IR_OP_STORE;
+                uint64_t at = 0u;
+                uint32_t ptr = ins->op0;
+                while (fn->insts[ptr].op == WF_IR_OP_PTRADD && fn->insts[fn->insts[ptr].op1].op == WF_IR_OP_ICONST)
+                {
+                    at += fn->aux[fn->insts[ptr].op1].imm_u64;
+                    ptr = fn->insts[ptr].op0;
+                }
+                const uint32_t bytes = wf_ir_type_bytes(stores ? fn->insts[ins->op1].ty : ins->ty);
+                const uint32_t bits = at < 16u ? ((1u << bytes) - 1u) << at : 0u;
+                ok = ok && fn->insts[ptr].op == WF_IR_OP_PARAM && bits != 0u && (!stores || (*stored & bits) == 0u);
+                *loaded |= stores ? 0u : bits;
+                *stored |= stores ? bits : 0u;
+            }
+        }
+    }
+    return ok;
+}
+
+// Suite 1d2: which bytes an access of a bit-field takes (#6255). For every field that fits beside a member of another kind, or alone
+// in its type's unit: the layout puts it where the ABI does, its access has the field's bits and stays inside the run, and B1's
+// load and store take those bytes, each stored once. buster-wf's wf_test_bit_field_words has -O0's half.
+static bool b1_run_bit_fields(void)
+{
+    static const char* const types[3] = { "short", "int", "long" };
+    static char src[1u << 20];
+    uint32_t fields = 0u;
+    uint32_t narrow = 0u;
+    bool ok = true;
+    for (uint32_t k = 0u; k < 3u * B1_FIELD_SHAPES && ok; k += 1u)
+    {
+        const B1FieldShape shape = (B1FieldShape)(k % B1_FIELD_SHAPES);
+        const uint32_t unit = 16u << (k / B1_FIELD_SHAPES);
+        const char* const type = types[k / B1_FIELD_SHAPES];
+        size_t n = 0u;
+        uint32_t count = 0u;
+        for (uint32_t lead = 0u; lead < unit; lead += 1u)
+        {
+            for (uint32_t width = 1u; width <= unit; width += 1u)
+            {
+                if (b1_field_bit(shape, unit, lead, width) != UINT32_MAX && n < sizeof(src))
+                {
+                    char bits[64] = "";
+                    if (lead != 0u)
+                    {
+                        snprintf(bits, sizeof(bits), "unsigned %s %s : %u;", type, (lead & 1u) != 0u ? "l" : "", lead);
+                    }
+                    char behind[64] = "";
+                    if (shape == B1_FIELD_BETWEEN)
+                    {
+                        snprintf(behind, sizeof(behind), " %s t : %u;", type, unit - 8u - lead - width);
+                    }
+                    else if (shape == B1_FIELD_BEFORE || shape == B1_FIELD_ZERO_WIDTH)
+                    {
+                        snprintf(behind, sizeof(behind), " char e;");
+                    }
+                    n += (size_t)snprintf(src + n, sizeof(src) - n,
+                                          "struct R%u { %s%s%s %s %s f : %u;%s };\n%s g%u(struct R%u* p) { return p->f; }\nvoid s%u(struct R%u* p, %s v) { p->f = v; }\n", count,
+                                          shape == B1_FIELD_BEHIND || shape == B1_FIELD_BETWEEN ? "char b; " : "", bits, shape == B1_FIELD_ZERO_WIDTH ? " char : 0;" : "",
+                                          (width & 1u) != 0u ? "signed" : "unsigned", type, width, behind, type,
+                                          count, count, count, count, type);
+                    count += 1u;
+                }
+            }
+        }
+        WfOptModule mod;
+        WfOptSsaBuilder ssa;
+        WfB1Stats st;
+        memset(&st, 0, sizeof(st));
+        ok = n < sizeof(src);
+        if (count == 0u)
+        {
+            // No field of a short is behind another byte and before one more.
+        }
+        else if (ok && wf_opt_mod_init_ex(&mod, UINT64_C(64) << 20, 8192u, 8192u, 16384u, 1u << 18, 1u << 16, 1024u) && wf_opt_ssa_init(&ssa, UINT64_C(4) << 20))
+        {
+            ok = b1_compile_and_build_mem("bit-fields", src, &mod, &ssa, &st) && mod.func_count == 2u * count && b1_eng.struct_count >= count;
+            uint32_t at = 0u;
+            for (uint32_t lead = 0u; lead < unit && ok; lead += 1u)
+            {
+                for (uint32_t width = 1u; width <= unit && ok; width += 1u)
+                {
+                    const uint32_t bit = b1_field_bit(shape, unit, lead, width);
+                    if (bit != UINT32_MAX)
+                    {
+                        // The unit's records are the last ones, in order, and `f` is the first bit-field of each with a name or the second.
+                        const WfStructInfo* const si = &b1_eng.structs[b1_eng.struct_count - count + 1u + at];
+                        uint32_t ty = 0u;
+                        uint32_t from = 0u;
+                        uint32_t before = lead & 1u;
+                        for (uint32_t fi = si->first_field; fi != 0u; fi = b1_eng.struct_fields[fi].next_field)
+                        {
+                            const WfStructField* const f = &b1_eng.struct_fields[fi];
+                            if (wf_ty_is_bitfield(f->field_type))
+                            {
+                                from = before == 0u ? f->byte_off : from;
+                                ty = before == 0u ? f->field_type : ty;
+                                before -= 1u;
+                            }
+                        }
+                        const uint32_t to = from + wf_ty_bf_size(ty);
+                        const uint32_t run_from = shape == B1_FIELD_BEHIND || shape == B1_FIELD_BETWEEN ? 1u : shape == B1_FIELD_ZERO_WIDTH ? bit / 8u : 0u;
+                        const uint32_t run_to = shape == B1_FIELD_BEFORE || shape == B1_FIELD_ZERO_WIDTH ? (bit + width + 7u) / 8u : unit / 8u;
+                        const bool placed = si->size == unit / 8u && from * 8u + wf_ty_bf_off(ty) == bit && wf_ty_bf_width(ty) == width && from >= run_from && to <= run_to &&
+                                            from * 8u <= bit && to * 8u >= bit + width && (shape != B1_FIELD_ALONE || (from == 0u && to == unit / 8u));
+                        const uint32_t all = ((1u << (to - from)) - 1u) << from;
+                        uint32_t loaded[2] = { 0u, 0u };
+                        uint32_t stored[2] = { 0u, 0u };
+                        bool touched = true;
+                        for (uint32_t s = 0u; s < 2u; s += 1u)
+                        {
+                            char name[16];
+                            uint32_t fi = 2u * at + s; // the order of the source, but for a module that has another
+                            snprintf(name, sizeof(name), "%c%u", s == 0u ? 'g' : 's', at);
+                            const WfOptSymbol* const sym = &mod.syms[mod.funcs[fi].sym_id];
+                            const bool here = sym->name_len == strlen(name) && memcmp(mod.str_pool + sym->name_off, name, sym->name_len) == 0;
+                            touched = (here || b1_find_func_by_name(&mod, name, &fi)) && b1_field_bytes(&mod.funcs[fi], &loaded[s], &stored[s]) && touched;
+                        }
+                        if (!placed || !touched || loaded[0] != all || stored[0] != 0u || stored[1] != all || (loaded[1] & ~all) != 0u)
+                        {
+                            fprintf(stderr, "FAIL [bit-fields]: shape %u, %s, %u bits behind %u: the layout has %u bits from %u on in bytes %u to %u, the read loads %#x, the write loads %#x and stores %#x\n",
+                                    (uint32_t)shape, type, width, lead, wf_ty_bf_width(ty), from * 8u + wf_ty_bf_off(ty), from, to, loaded[0], loaded[1], stored[1]);
+                            ok = false;
+                        }
+                        narrow += wf_ty_bf_is_narrow(ty) ? 1u : 0u;
+                        at += 1u;
+                    }
+                }
+            }
+            fields += count;
+            wf_opt_ssa_destroy(&ssa);
+            wf_opt_mod_destroy(&mod);
+        }
+        else
+        {
+            ok = false;
+        }
+        if (!ok)
+        {
+            fprintf(stderr, "FAIL [bit-fields]: shape %u of %s, a unit of %u records\n", (uint32_t)shape, type, count);
+        }
+    }
+    if (ok)
+    {
+        printf("[bit-fields] PASS (%u records, %u of them with a field that has fewer bytes than its type)\n", fields, narrow);
     }
     return ok;
 }
@@ -2015,13 +2279,13 @@ static bool b1_run_inlined_constants(void)
         b1_run_b2 = true;
         for (uint32_t control = 0u; control < 2u && ok; control += 1u)
         {
-            B1Widen w = { .changes = control == 0u };
+            B1Widen w = { .change = control == 0u ? b1_widen_constants : NULL };
             WfB1Stats st;
             uint32_t entry = 0u;
             memset(&st, 0, sizeof(st));
             wf_opt_mod_reset(&mod);
             b1_widen = &w;
-            ok = b1_compile_and_build_mem("inlined_constants", src, &mod, &ssa, &st) && st.refused_fns == 0u && w.changed == w.changes && b1_find_func_by_name(&mod, "main", &entry);
+            ok = b1_compile_and_build_mem("inlined_constants", src, &mod, &ssa, &st) && st.refused_fns == 0u && w.changed == (control == 0u) && b1_find_func_by_name(&mod, "main", &entry);
             b1_widen = NULL;
             const WfOptVerifyResult v = ok ? wf_opt_verify_module(&scratch, &mod) : (WfOptVerifyResult){ .ok = false, .msg = "it doesn't compile" };
             // Without a call left in it, `main` has taken both bodies.
@@ -2049,6 +2313,172 @@ static bool b1_run_inlined_constants(void)
         }
         wf_opt_ir_arena_destroy(&scratch);
         wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
+// How many rows of FN are operation OP, or if NEXT isn't WF_IR_OP_INVALID, have another one than that behind them.
+static uint32_t b1_count_rows(const WfOptFunc* fn, uint8_t op, uint8_t next)
+{
+    uint32_t count = 0u;
+    for (uint32_t i = 0u; i + 1u < fn->inst_count; i += 1u)
+    {
+        count += fn->insts[i].op == op && (next == WF_IR_OP_INVALID || fn->insts[i + 1u].op != next) ? 1u : 0u;
+    }
+    return count;
+}
+
+// Suite 1i: a gather and a scatter in a body that is inlined (#6125), as b1_run_inlined_constants has its constants. The body makes the
+// address to scatter to between the scatter's two rows, from one that is a global's at the first call and a place in the frame at the
+// second, which the inliner makes anew in the block that uses it. Both copies need the pair whole and nothing else between its rows. The
+// third call's argument says that their block doesn't run, so that both rows stay behind. The unit without the change says 8: it moves two
+// words at each of the first two calls.
+static bool b1_run_inlined_scatter(void)
+{
+    static const char* const src =
+        "#define AI inline __attribute__((always_inline))\n"
+        "typedef unsigned long long W __attribute__((vector_size(16)));\n"
+        "unsigned long long table[8] __attribute__((aligned(16))) = { 10, 11, 12, 13, 14, 15, 16, 17 };\n"
+        "unsigned long long out[10] __attribute__((aligned(16)));\n"
+        "W index[4];\n"
+        "int mark;\n"
+        "AI void move(W* from, W* to, int lanes, int go)\n"
+        "{\n"
+        "    index[0] = (W){ 101, 102 };\n"
+        "    if (mark) mark = 1;\n"
+        "    if (go)\n"
+        "    {\n"
+        "        int m = (signed char)lanes;\n"
+        "        W picked = *from;\n"
+        "        mark = m;\n"
+        "        to[1] = picked;\n"
+        "    }\n"
+        "}\n"
+        "AI void after(void) {}\n"
+        "int main(void)\n"
+        "{\n"
+        "    static const unsigned long long want[2][8] = { { 0, 11, 12, 13, 14, 0, 16, 17 }, { 10, 0, 0, 0, 0, 15, 0, 0 } };\n"
+        "    unsigned long long local[12] __attribute__((aligned(16))) = { 0 };\n"
+        "    int wrong = 0;\n"
+        "    move((W*)table, (W*)out, 0x6F, 1);\n"
+        "    move((W*)table, (W*)(local + 2), 0x90, 1);\n"
+        "    move((W*)table, (W*)(local + 2), 0x7F, 0);\n"
+        "    after();\n"
+        "    for (int i = 0; i < 8; i += 1) wrong += (out[i + 2] != want[0][i]) + (local[i + 4] != want[1][i]);\n"
+        "    return wrong;\n"
+        "}\n";
+    static const int32_t exits[2] = { 0, 8 };
+    bool ok = false;
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena scratch;
+    if (!wf_opt_mod_init(&mod, UINT64_C(8) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20) || !wf_opt_ir_arena_init(&scratch, UINT64_C(4) << 20))
+    {
+        fprintf(stderr, "FAIL [inlined_scatter]: allocation failed\n");
+    }
+    else
+    {
+        const bool runs_b2 = b1_run_b2;
+        ok = true;
+        b1_arch = WF_OPT_ARCH_V4;
+        b1_run_b2 = true;
+        for (uint32_t control = 0u; control < 2u && ok; control += 1u)
+        {
+            B1Widen w = { .change = control == 0u ? b1_widen_accesses : NULL };
+            WfB1Stats st;
+            uint32_t entry = 0u;
+            uint32_t body = 0u;
+            memset(&st, 0, sizeof(st));
+            wf_opt_mod_reset(&mod);
+            b1_widen = &w;
+            ok = b1_compile_and_build_mem("inlined_scatter", src, &mod, &ssa, &st) && st.refused_fns == 0u && w.changed == (control == 0u) && b1_find_func_by_name(&mod, "main", &entry) &&
+                 b1_find_func_by_name(&mod, "move", &body);
+            b1_widen = NULL;
+            const WfOptVerifyResult v = ok ? wf_opt_verify_module(&scratch, &mod) : (WfOptVerifyResult){ .ok = false, .msg = "it doesn't compile" };
+            // Without a call left in it, `main` has taken the bodies.
+            const uint32_t pairs = control == 0u ? 2u : 0u;
+            const uint32_t apart = v.ok ? b1_count_rows(&mod.funcs[body], WF_IR_OP_VEC_MASK, WF_IR_OP_VEC_SCATTER) : 0u;
+            const uint32_t masks = v.ok ? b1_count_rows(&mod.funcs[entry], WF_IR_OP_VEC_MASK, WF_IR_OP_INVALID) : 0u;
+            const uint32_t scatters = v.ok ? b1_count_rows(&mod.funcs[entry], WF_IR_OP_VEC_SCATTER, WF_IR_OP_INVALID) : 0u;
+            if (v.ok && (mod.funcs[entry].flags & BUSTER_WF_IR_FN_LEAF) != 0u && apart == pairs / 2u && masks == pairs && scatters == pairs)
+            {
+                WfOptInterpResult r;
+                ok = b1_run_interp_main(&mod, "inlined_scatter", &r) && r.exit_code == exits[control];
+                if (!ok)
+                {
+                    fprintf(stderr, "FAIL [inlined_scatter]: %d words are wrong, and should be %d%s: %s\n", r.exit_code, exits[control], control != 0u ? " without the change" : "", r.msg);
+                }
+                wf_opt_interp_result_destroy(&r);
+            }
+            else
+            {
+                fprintf(stderr, "FAIL [inlined_scatter]: %s: %u and %u rows for %u scatters\n", v.ok ? "a body stays a call, no address is made between a scatter's rows, or one is in main that doesn't run" : v.msg, masks,
+                        scatters, pairs);
+                ok = false;
+            }
+        }
+        b1_run_b2 = runs_b2;
+        b1_arch = WF_OPT_ARCH_X86_64;
+        if (ok)
+        {
+            printf("[inlined_scatter] PASS (a gather and a scatter whose address is made between its two rows do what they should in both places that take them, in the IR and as B2's machine operations, and neither row is where their block doesn't run)\n");
+        }
+        wf_opt_ir_arena_destroy(&scratch);
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
+// Suite 1j: T3's census takes no loop for a scan that loads, stores, gathers or scatters under a mask (#6125). Its list has the rows with an
+// effect by name, and what isn't there counts as none. No C source makes these rows yet, so the loops are written as IR.
+static bool b1_run_scan_effects(void)
+{
+    static const char* const extra[5] = {
+        "",
+        "  %12:v128 = vec.load load.d %0, %3 imm 0\n",
+        "  vec.store store.d %0, %1, %3 imm 0\n",
+        "  %12:v128 = vec.gather gather.dd %0, %1, %3 imm 2\n",
+        "  vec.mask %3\n  vec.scatter scatter.dd %0, %1, %1 imm 2\n",
+    };
+    char text[4096];
+    char err[256] = "allocation failed";
+    size_t used = 0u;
+    for (uint32_t k = 0u; k < 5u; k += 1u)
+    {
+        const int n = snprintf(text + used, sizeof(text) - used,
+                               "fn @scan_%u(ptr, v128, i8) -> i64 [auto, x86-64-v4] {\nbb0:\n  %%0:ptr = param 0\n  %%1:v128 = param 1\n  %%2:i8 = param 2\n  %%3:k8 = vec.un mask.from.int %%2 imm 0\n"
+                               "  %%4:i64 = iconst 0\n  %%5:i64 = iconst 1\n  %%6:i8 = iconst 0\n  br bb1\nbb1:\n  %%7:i64 = phi2 %%4, %%10\n  %%8:ptr = ptradd %%0, %%7\n  %%9:i8 = load %%8 align 1 alias 0\n%s"
+                               "  %%10:i64 = add %%7, %%5\n  %%11:i1 = icmp eq %%9, %%6\n  cond_br %%11, bb2, bb1\nbb2:\n  ret %%7\n}\n",
+                               k, extra[k]);
+        used += n > 0 && (size_t)n < sizeof(text) - used ? (size_t)n : 0u;
+    }
+    WfOptModule mod;
+    WfT3Work work;
+    WfT3Census census;
+    memset(&work, 0, sizeof(work));
+    memset(&census, 0, sizeof(census));
+    const bool room = wf_opt_mod_init(&mod, UINT64_C(8) << 20);
+    bool ok = room && wf_t3_work_init(&work) && wf_opt_parse_ir(text, used, &mod, err, sizeof(err));
+    if (ok)
+    {
+        wf_t3_census_module(&mod, &work, &census, NULL, "scan_effects");
+        ok = census.innermost == 5u && census.verdicts[WF_T3_SCAN] == 1u && census.verdicts[WF_T3_REFUSE_EFFECT] == 4u;
+        snprintf(err, sizeof(err), "of %llu loops %llu are scans and %llu have an effect, not 1 and 4", (unsigned long long)census.innermost, (unsigned long long)census.verdicts[WF_T3_SCAN],
+                 (unsigned long long)census.verdicts[WF_T3_REFUSE_EFFECT]);
+    }
+    if (ok)
+    {
+        printf("[scan_effects] PASS (a loop that loads, stores, gathers or scatters under a mask is no scan)\n");
+    }
+    else
+    {
+        fprintf(stderr, "FAIL [scan_effects]: %s\n", err);
+    }
+    wf_t3_work_destroy(&work);
+    if (room)
+    {
         wf_opt_mod_destroy(&mod);
     }
     return ok;
@@ -2096,6 +2526,58 @@ static bool b1_run_label_diff_refusal(void)
         }
         wf_opt_ssa_destroy(&ssa);
         wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
+// Suite 1i: a compare-exchange ends its block and needs two more (#6259). 300 in a function are more than the 512 that one is given at
+// first, so B1 gives up in the middle and lowers it again with more room. In the first unit the second of an exchange's two blocks is
+// the one that is missing, and in the other, whose `?:` makes three, the first. Each has builders of its own: they keep what they get.
+static bool b1_run_exchange_room(void)
+{
+#define BUSTER_B1_EXCHANGES(BEFORE)                                                                          \
+    "#define E __atomic_compare_exchange_n(p, p, *p + 1, 0, 5, 5),\n"                                        \
+    "#define E10 E E E E E E E E E E\n"                                                                      \
+    "#define E100 E10 E10 E10 E10 E10 E10 E10 E10 E10 E10\n"                                                 \
+    "int many(int* p) { return " BEFORE " E100 E100 E100 *p; }\n"                                            \
+    "int main(void) { int x = 5; int was = 4; int n = many(&x) + x; /* 610 */\n"                             \
+    "                 n += __atomic_compare_exchange_n(&x, &was, 1, 0, 5, 5) * 1000; return n * 1000 + was; }\n"
+    static const char* const src[2] = { BUSTER_B1_EXCHANGES(""), BUSTER_B1_EXCHANGES("*p ? 1 : 2,") };
+#undef BUSTER_B1_EXCHANGES
+    bool ok = true;
+    for (uint32_t u = 0u; u < 2u && ok; u += 1u)
+    {
+        WfOptModule mod;
+        WfOptSsaBuilder ssa;
+        WfOptIrArena scratch;
+        if (!wf_opt_mod_init(&mod, UINT64_C(8) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20) || !wf_opt_ir_arena_init(&scratch, UINT64_C(4) << 20))
+        {
+            fprintf(stderr, "FAIL [exchange_room]: allocation failed\n");
+            ok = false;
+        }
+        else
+        {
+            WfB1Stats st;
+            WfOptInterpResult r;
+            memset(&st, 0, sizeof(st));
+            memset(&r, 0, sizeof(r));
+            const bool built = b1_compile_and_build_mem("exchange_room", src[u], &mod, &ssa, &st) && wf_opt_verify_module(&scratch, &mod).ok;
+            ok = built && st.refused_fns == 1u && st.refusal_counts[WF_B1_REFUSE_CAP_EXCEEDED] == 1u && mod.func_count == 2u &&
+                 b1_run_interp_main(&mod, "exchange_room", &r) && r.exit_code == 610305;
+            if (!ok)
+            {
+                fprintf(stderr, "FAIL [exchange_room]: unit %u: %u refusals, %u of them for room, %u functions, main returns %d (want 1, 1, 2, 610305)%s\n", u, st.refused_fns,
+                        st.refusal_counts[WF_B1_REFUSE_CAP_EXCEEDED], mod.func_count, r.exit_code, built ? "" : ", and the unit isn't built or verified");
+            }
+            wf_opt_interp_result_destroy(&r);
+            wf_opt_ir_arena_destroy(&scratch);
+            wf_opt_ssa_destroy(&ssa);
+            wf_opt_mod_destroy(&mod);
+        }
+    }
+    if (ok)
+    {
+        printf("[exchange_room] PASS (300 exchanges, refused at the first and at the second of an exchange's blocks, are lowered again and right)\n");
     }
     return ok;
 }
@@ -3023,6 +3505,10 @@ int main(int argc, char** argv)
         {
             all_ok = false;
         }
+        if (!b1_run_bit_fields())
+        {
+            all_ok = false;
+        }
         if (!b1_run_tls_symbols())
         {
             all_ok = false;
@@ -3035,11 +3521,23 @@ int main(int argc, char** argv)
         {
             all_ok = false;
         }
+        if (!b1_run_exchange_room())
+        {
+            all_ok = false;
+        }
         if (!b1_run_inlined_goto())
         {
             all_ok = false;
         }
         if (!b1_run_inlined_constants())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_inlined_scatter())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_scan_effects())
         {
             all_ok = false;
         }

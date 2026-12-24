@@ -604,8 +604,8 @@ static void wf_fx_refused(WfFx* fx, const char* level, const char* const* units,
 // 4. pragma: pragmas that change the object (#5303)
 // ---------------------------------------------------------------------------
 
-// #pragma weak after a declaration (where clang's result depends on what it had emitted; a body's pragma is taken after
-// the declarations that follow its function), weak NAME = ALIAS, a weak static, _Pragma("weak ...") and
+// #pragma weak after a declaration (where clang's result depends on what it had emitted), in a body too, whose parameter or
+// local of the name clang gives it to (#6139), weak NAME = ALIAS, a weak static, _Pragma("weak ...") and
 // _Pragma("GCC visibility ...") in an expression, an unmatched GCC visibility pop, redefine_extname, ms_struct on, clang
 // section and clang attribute.
 static const char* const wf_fx_pragma_refused[] = {
@@ -620,26 +620,76 @@ static const char* const wf_fx_pragma_refused[] = {
     "#pragma ms_struct on\nstruct pw_m { char c; int i : 3; };",
     "#pragma clang section bss = \"pw_bss\"\nint pw_c;",
     "#pragma clang attribute push (__attribute__((cold)), apply_to = function)\nvoid pw_f(void) {}\n#pragma clang attribute pop",
-    // Last, because the optimizer takes it: it reads a body's pragma in its place in the file (body.c, #6124).
-    "int pw_b(void) {\n#pragma weak pw_q\nreturn 0; }\nint pw_q(void);",
+    "int pw_b(void) { int pw_q = 1;\n#pragma weak pw_q\nreturn pw_q; }\nint pw_q = 2;",
+    "int pw_b(int pw_q) {\n#pragma weak pw_q\nreturn pw_q; }\nint pw_q = 2;",
+    "static inline int pw_b(int pw_q) {\n#pragma weak pw_q\nreturn pw_q; }\nint pw_q = 2;",
+    "int pw_b(void) { extern int pw_q; int r = pw_q;\n#pragma weak pw_q\nreturn r; }\nint pw_q = 2;",
 };
+
+// body.c twice with weak.c between them, in a batch at several tile targets: each object equals the unit's alone at the default
+// target, so a body's pragmas, those of the inline ones that are kept back included, reach neither the next unit nor take effect
+// twice where names that they made weak are declared later (#6139).
+static void wf_fx_pragma_batch(WfFx* fx, const char* level)
+{
+    static const char* const units[3] = { "body", "weak", "body" };
+    static const char* const targets[5] = { NULL, "16", "33", "64", "1024" };
+    char src[3][64], path[BUSTER_WF_FX_PATH], batch[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, batch, "batch");
+    bool ok = wf_mkdir_p(batch);
+    for (uint32_t u = 0u; u < 3u && ok; u += 1u)
+    {
+        char name[128], from[BUSTER_WF_FX_PATH], object[BUSTER_WF_FX_PATH];
+        snprintf(name, sizeof(name), "pragma/%s.c", units[u]);
+        wf_fx_in(fx, from, name);
+        snprintf(src[u], sizeof(src[u]), "../pb_%u.c", u);
+        wf_fx_out(fx, path, "pb_%u.c", u);
+        wf_fx_out(fx, object, "pb_%u.o", u);
+        ok = wf_fx_need(fx, wf_copy_file(from, path) ? 0 : 1, "copying a pragma unit") &&
+             wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", path, "-o", object, level), "pragma batch: a unit alone");
+    }
+    for (uint32_t t = 0u; t < BUSTER_WF_FX_COUNT(targets) && ok; t += 1u)
+    {
+        char what[64];
+        snprintf(what, sizeof(what), "pragma batch at tile target %s", targets[t] != NULL ? targets[t] : "default");
+        for (uint32_t u = 0u; u < 3u; u += 1u)
+        {
+            wf_fx_out(fx, path, "batch/pb_%u.o", u);
+            (void)unlink(path);
+        }
+        // The level is NULL for buster-wf-cc and ends the list, so the target stands before it.
+        const int rc = targets[t] == NULL ? BUSTER_WF_FX_RUN(batch, fx->log, fx->cc, "-c", src[0], src[1], src[2], level)
+                                          : BUSTER_WF_FX_RUN(batch, fx->log, fx->cc, "-c", "--tile-target", targets[t], src[0], src[1], src[2], level);
+        wf_fx_need(fx, rc, what);
+        for (uint32_t u = 0u; u < 3u; u += 1u)
+        {
+            char alone[BUSTER_WF_FX_PATH];
+            wf_fx_out(fx, path, "batch/pb_%u.o", u);
+            wf_fx_out(fx, alone, "pb_%u.o", u);
+            if (!wf_files_equal(alone, path))
+            {
+                wf_fx_fail(fx, "%s: unit %u, %s.c, differs from the unit compiled alone", what, u, units[u]);
+            }
+        }
+    }
+}
 
 // weak.c and visibility.c: #pragma weak, _Pragma("weak ..."), #pragma GCC visibility push/pop (hidden, protected, internal,
 // default; nested) before declarations and definitions give clang's symbols (binding, visibility, defined or not), and
 // the program linked with each wavefront object prints clang's value. visibility_negative.c checks that malformed or
 // unknown visibility pragmas are ignored as clang ignores them, leaving the stack and symbols unchanged, in #pragma and
-// _Pragma forms. With a LEVEL for the optimizer, body.c, whose pragmas are in function bodies (#6124), takes visibility.c's
-// place: the optimizer gives an undefined function that is redeclared hidden after its use gcc's visibility, not clang's.
+// _Pragma forms. body.c has its pragmas in function bodies (#6124, #6139). With a LEVEL for the optimizer visibility.c is left
+// out: the optimizer gives an undefined function that is redeclared hidden after its use gcc's visibility, not clang's.
 static void wf_fx_pragma(WfFx* fx, const char* level)
 {
     const bool optimized = level[0] != '\0';
-    const char* const units[3] = { "weak", optimized ? "body" : "visibility", "visibility_negative" };
+    const char* const units[4] = { "weak", "body", "visibility_negative", "visibility" };
+    const uint32_t unit_count = optimized ? 3u : 4u;
     wf_fx_program_control(fx);
     char clang_o[BUSTER_WF_FX_PATH], wf_o[BUSTER_WF_FX_PATH], main_o[BUSTER_WF_FX_PATH];
     wf_fx_out(fx, clang_o, "clang.o");
     wf_fx_out(fx, wf_o, "wf.o");
     wf_fx_out(fx, main_o, "main.o");
-    for (uint32_t i = 0u; i < 3u; i += 1u)
+    for (uint32_t i = 0u; i < unit_count; i += 1u)
     {
         char name[128], src[BUSTER_WF_FX_PATH], main_c[BUSTER_WF_FX_PATH];
         snprintf(name, sizeof(name), "pragma/%s.c", units[i]);
@@ -650,16 +700,17 @@ static void wf_fx_pragma(WfFx* fx, const char* level)
             wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", src, "-o", wf_o, optimized ? level : NULL), units[i]))
         {
             wf_fx_same_view(fx, units[i], clang_o, wf_o, WF_FX_SYMBOLS, "symbols");
-            if (i < 2u && wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=c17", "-c", main_c, "-o", main_o), "the harness"))
+            if (i != 2u && wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=c17", "-c", main_c, "-o", main_o), "the harness"))
             {
                 wf_fx_same_program(fx, units[i], main_o, clang_o, wf_o);
             }
         }
     }
+    wf_fx_pragma_batch(fx, optimized ? level : NULL);
     static const char* const words[2] = { "pragma", "_Pragma" };
-    const uint32_t refused = BUSTER_WF_FX_COUNT(wf_fx_pragma_refused) - (optimized ? 1u : 0u);
+    const uint32_t refused = BUSTER_WF_FX_COUNT(wf_fx_pragma_refused);
     wf_fx_refused(fx, level, wf_fx_pragma_refused, refused, words, 2u);
-    printf("pragma fixtures: %u failures (weak.c, %s.c and visibility_negative.c against clang, %u refused units)\n", fx->bad, units[1], refused);
+    printf("pragma fixtures: %u failures (weak.c, body.c%s and visibility_negative.c against clang, a batch at 5 tile targets, %u refused units)\n", fx->bad, optimized ? "" : ", visibility.c", refused);
 }
 
 // ---------------------------------------------------------------------------
@@ -1749,9 +1800,11 @@ struct WfFxBatch
     const char* name;
     bool root;
     bool written;
-    // Also as a batch without the pool, and as one in reverse order.
+    // Also as a batch without the pool, and as one in reverse order; both, as one without the pool in reverse order as well.
     bool no_pool;
     bool reverse;
+    // Again by buster-wf.
+    bool both_drivers;
     // The pooled batch must restore a preamble at least once.
     bool restores;
     // -MD: the depfiles of the pooled batches must be the same as alone too.
@@ -1759,6 +1812,8 @@ struct WfFxBatch
     // Texts that the pooled batch's --preamble-stats line must hold, and one that every one of its objects must.
     const char* stats[4];
     const char* object_text;
+    // Every unit alone must hold the string that starts with this text as clang's object does.
+    const char* clang_text;
     const char* flags[4];
     uint32_t unit_count;
     const char* units[BUSTER_WF_FX_BATCH_MAX];
@@ -1775,6 +1830,35 @@ static bool wf_fx_holds(const char* path, const char* text)
         fclose(fp);
     }
     return memmem(buf, n, text, strlen(text)) != NULL;
+}
+
+// The string in the file at PATH, read up to 64 KiB, that starts with TEXT, into OUT; an empty one when there is none.
+static void wf_fx_string_at(const char* path, const char* text, char* out, size_t size)
+{
+    static char buf[65536];
+    FILE* const fp = fopen(path, "rb");
+    const size_t n = fp != NULL ? fread(buf, 1u, sizeof(buf) - 1u, fp) : 0u;
+    if (fp != NULL)
+    {
+        fclose(fp);
+    }
+    buf[n] = '\0';
+    const char* const at = memmem(buf, n, text, strlen(text));
+    snprintf(out, size, "%s", at != NULL ? at : "");
+}
+
+// UNIT's object alone must spell its string that starts with TEXT as clang's does; the batches' objects equal that one.
+static void wf_fx_as_clang(WfFx* fx, const char* group, const char* unit, const char* text)
+{
+    char object[BUSTER_WF_FX_PATH], ours[4096], theirs[4096];
+    wf_fx_out(fx, object, "%s/alone/%.*so", group, (int)strlen(unit) - 1, unit);
+    wf_fx_string_at(object, text, ours, sizeof(ours));
+    wf_fx_out(fx, object, "%s/clang/%.*so", group, (int)strlen(unit) - 1, unit);
+    wf_fx_string_at(object, text, theirs, sizeof(theirs));
+    if (theirs[0] == '\0' || strcmp(ours, theirs) != 0)
+    {
+        wf_fx_fail(fx, "preamble %s: %s alone has\n  %s\nand clang\n  %s", group, unit, ours, theirs);
+    }
 }
 
 // The log must hold each text of a NULL-terminated list, or one of COUNT.
@@ -1805,7 +1889,7 @@ static void wf_fx_same_output(WfFx* fx, const char* group, const char* mode, con
 
 static void wf_fx_batch(WfFx* fx, const WfFxBatch* group)
 {
-    static const char* const modes[3] = { "batch", "batch_nopre", "batch_rev" };
+    static const char* const modes[4] = { "batch", "batch_nopre", "batch_rev", "batch_nopre_rev" };
     static char src[BUSTER_WF_FX_BATCH_MAX][BUSTER_WF_FX_PATH];
     const uint32_t before = fx->bad;
     char dir[BUSTER_WF_FX_PATH], include[BUSTER_WF_FX_PATH + 8], work[BUSTER_WF_FX_PATH], what[128];
@@ -1841,17 +1925,36 @@ static void wf_fx_batch(WfFx* fx, const WfFxBatch* group)
         argv[fixed + 1u] = NULL;
         ok = wf_fx_need(fx, wf_run_proc((char* const*)argv, work, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT), group->units[u]);
     }
-    for (uint32_t m = 0u; m < 3u && ok; m += 1u)
+    if (group->clang_text != NULL && ok)
     {
-        if ((m == 1u && !group->no_pool) || (m == 2u && !group->reverse))
+        wf_fx_out(fx, work, "%s/clang", group->name);
+        ok = wf_fx_need(fx, wf_mkdir_p(work) ? 0 : 1, "making a group's directory for clang");
+        argv[0] = fx->clang;
+        for (uint32_t u = 0u; u < group->unit_count && ok; u += 1u)
+        {
+            argv[fixed] = src[u];
+            argv[fixed + 1u] = NULL;
+            ok = wf_fx_need(fx, wf_run_proc((char* const*)argv, work, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT), "clang on a unit");
+            if (ok)
+            {
+                wf_fx_as_clang(fx, group->name, group->units[u], group->clang_text);
+            }
+        }
+        argv[0] = fx->cc;
+    }
+    for (uint32_t m = 0u; m < 4u && ok; m += 1u)
+    {
+        const bool no_pool = (m & 1u) != 0u;
+        const bool reverse = m >= 2u;
+        if ((no_pool && !group->no_pool) || (reverse && !group->reverse))
         {
             continue;
         }
         uint32_t n = fixed;
-        argv[n++] = m == 1u ? "--no-preamble-pool" : "--preamble-stats";
+        argv[n++] = no_pool ? "--no-preamble-pool" : "--preamble-stats";
         for (uint32_t u = 0u; u < group->unit_count; u += 1u)
         {
-            argv[n++] = src[m == 2u ? group->unit_count - 1u - u : u];
+            argv[n++] = src[reverse ? group->unit_count - 1u - u : u];
         }
         argv[n] = NULL;
         snprintf(what, sizeof(what), "preamble %s, the %s", group->name, modes[m]);
@@ -1870,7 +1973,7 @@ static void wf_fx_batch(WfFx* fx, const WfFxBatch* group)
             for (uint32_t u = 0u; u < group->unit_count; u += 1u)
             {
                 wf_fx_same_output(fx, group->name, modes[m], group->units[u], 'o');
-                if (group->depfiles && m != 1u)
+                if (group->depfiles && !no_pool)
                 {
                     wf_fx_same_output(fx, group->name, modes[m], group->units[u], 'd');
                 }
@@ -1949,6 +2052,22 @@ static const WfFxBatch wf_fx_batches[] = {
         .object_text = "1.2500L",
         .unit_count = 4u,
         .units = { "u1.c", "u2.c", "u3.c", "u4.c" },
+    },
+    // `#` and `##` in a batch spell a preamble's constants as alone (#6326). Two preambles in turn: spell.h is replayed, and
+    // packed.h's captured state holds bodies and plans. The units' own texts differ in length, so one that lands on text that
+    // a kept plan names shows.
+    {
+        .name = "spell",
+        .no_pool = true,
+        .reverse = true,
+        .both_drivers = true,
+        .restores = true,
+        .stats = { "captured=2 ", "sticky=2 " },
+        .object_text = "|10000000000UL|30000000000",
+        .clang_text = "spelled:",
+        .flags = { "-DCLI=30000000000" },
+        .unit_count = 9u,
+        .units = { "u1.c", "u2.c", "u3.c", "u4.c", "u5.c", "u6.c", "u7.c", "u8.c", "u9.c" },
     },
     // Baked header-segment replay and validation bitmask regression (#5272 Phase 1 + #5273 Ideas 1 & 2): exercises
     // contiguous full-run (>32 macros) and multi-run vector copy, bitmask-AND overlap fallback, has_pdep ident_mac_ver
@@ -2218,7 +2337,8 @@ static void wf_fx_preamble_bucket(WfFx* fx)
     wf_fx_out(fx, path, "bkt/sub_b/h1.h");
     ok = ok && wf_write_text(path, "#ifndef BKT_H1_B\n#define BKT_H1_B\nstruct BktB { int a; int b; };\nextern int bkt_ext_b(struct BktB x);\n#define BKT_H1_V 202\n#endif\n");
     wf_fx_out(fx, path, "bkt/inc/h2.h");
-    ok = ok && wf_write_text(path, "#ifndef BKT_H2\n#define BKT_H2\nstruct BktC { int a; int b; };\nextern int bkt_ext_c(struct BktC x);\n#define BKT_H2_V 303\n#endif\n");
+    ok = ok && wf_write_text(path, "#ifndef BKT_H2\n#define BKT_H2\nstruct BktC { int a; int b; };\nextern int bkt_ext_c(struct BktC x);\n#define BKT_H2_V 303\n"
+                                   "#define BKT_S1(x) #x\n#define BKT_S(x) BKT_S1(x)\n#define BKT_BIG 10000000000\n#define BKT_TEXT BKT_S(text BKT_BIG)\n#endif\n");
     wf_fx_out(fx, path, "bkt/inc/h3.h");
     ok = ok && wf_write_text(path, "#ifndef BKT_H3\n#define BKT_H3\nstruct BktD { int a; int b; };\nextern int bkt_ext_d(struct BktD x);\n#ifdef BKT_TEST_FEAT\n#define BKT_H3_V 404\n#else\n#define BKT_H3_V 4\n#endif\n#endif\n");
 
@@ -2248,7 +2368,8 @@ static void wf_fx_preamble_bucket(WfFx* fx)
         else
         {
             wf_fx_out(fx, src[i], "bkt/%s/u%03u.c", ((i >> 2) & 1u) == 0u ? "sub_a" : "sub_b", i);
-            snprintf(text, sizeof(text), "#include <h2.h>\nint bkt_fn_%u(int x) { struct BktC s = { x, BKT_H2_V + %u }; return bkt_ext_c(s); }\n", i, i);
+            snprintf(text, sizeof(text), "#include <h2.h>\nint bkt_fn_%u(int x) { struct BktC s = { x, BKT_H2_V + %u }; return bkt_ext_c(s); }\n"
+                     "const char *const bkt_own_%u = BKT_S(unit %u);\nconst char bkt_text_%u[] = BKT_TEXT BKT_S(BKT_BIG);\n", i, i, i, i, i);
         }
         ok = wf_write_text(src[i], text);
     }
@@ -2555,6 +2676,13 @@ static void wf_fx_preamble(WfFx* fx)
         for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_fx_batches); i += 1u)
         {
             wf_fx_batch(fx, &wf_fx_batches[i]);
+            if (wf_fx_batches[i].both_drivers)
+            {
+                WfFx other = *fx;
+                snprintf(other.cc, sizeof(other.cc), "%s", fx->extra);
+                wf_fx_batch(&other, &wf_fx_batches[i]);
+                fx->bad = other.bad;
+            }
         }
         wf_fx_preamble_trivial(fx);
         wf_fx_preamble_breaker(fx);
@@ -2594,7 +2722,7 @@ static int wf_fx_main(int argc, char** argv)
         fprintf(stderr, "usage: wf_gates --fixture pragma|cond|attributes|diag|required|pptok|sema|preamble|options|driver|errors|names|references|values BUSTER_WF_CC [CLANG [EXTRA]]\n");
     }
     else if (getcwd(fx.repo, sizeof(fx.repo)) == NULL || !wf_fx_program(argv[3], fx.cc) || !wf_fx_program(argc > 4 ? argv[4] : "clang", fx.clang) ||
-             snprintf(fx.extra, sizeof(fx.extra), "%s", argc > 5 ? argv[5] : "") >= (int)sizeof(fx.extra) || snprintf(fx.out, sizeof(fx.out), "%s/wf_fixture_XXXXXX", tmp) >= (int)sizeof(fx.out) ||
+             !wf_fx_program(argc > 5 ? argv[5] : "", fx.extra) || snprintf(fx.out, sizeof(fx.out), "%s/wf_fixture_XXXXXX", tmp) >= (int)sizeof(fx.out) ||
              mkdtemp(fx.out) == NULL)
     {
         fprintf(stderr, "wf_gates --fixture: a path is wrong, or no temporary directory: %s\n", strerror(errno));

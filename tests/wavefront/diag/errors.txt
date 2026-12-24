@@ -22,6 +22,12 @@ return_struct|a struct or union value cannot be converted to a scalar type||stru
 neg_struct|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { return -s; }
 and_struct|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { return s && 1; }
 cond_struct|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { return s ? 1 : 2; }
+if_struct|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { if (s) return 1; return 2; }
+if_struct_call|a struct or union value cannot be converted to a scalar type||struct S { long a; }; struct S g(void); int f(void) { if (g()) return 1; return 2; }
+while_union|a struct or union value cannot be converted to a scalar type||union U { int a; float b; }; int f(union U* u) { while (*u) u++; return 2; }
+for_struct|a struct or union value cannot be converted to a scalar type||struct S { int a[9]; }; int f(struct S* s) { for (; *s;) s++; return 2; }
+do_struct|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { do s.a++; while (s); return 2; }
+if_vector|a vector converts only to and from a vector or an integer of its size||typedef int V __attribute__((vector_size(16))); int f(V* v) { if (*v) return 1; return 2; }
 assign_struct_to_int|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { int a; a = s; return a; }
 struct_arg|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int g(double); int f(struct S s) { return g(s); }
 incomplete_param_use|a struct or union value cannot be converted to a scalar type||struct T; int g(struct T*); int f(struct T* p) { return g(*p); }

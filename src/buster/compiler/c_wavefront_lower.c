@@ -1228,6 +1228,21 @@ static inline bool wf_field_is_sibling(const WfStructField* f, const WfStructFie
     return n->byte_off <= f->byte_off && wf_field_start_bit(n) <= wf_field_start_bit(f);
 }
 
+// Gives the tables that find a struct's member by its name the field fi.
+static inline __attribute__((always_inline)) void wf_member_index(
+    WfEngine* eng, const WfStructInfo* si, uint32_t struct_id, uint32_t field_id, uint32_t byte_off, uint32_t field_type, uint32_t fi)
+{
+    const uint32_t fkey = ((struct_id & 0x1fffu) << 19) | (field_id & 0x7ffffu);
+    const uint32_t h = fkey * UINT32_C(0x9e3779b1);
+    const WfVal pv = wf_val_pack(0u, BUSTER_WF_VAL_LVAL, field_type, (int32_t)byte_off);
+    wf_member_l1_put(eng, h, fkey, pv, fi);
+    if (BUSTER_UNLIKELY((si->overlap_flags & BUSTER_WF_STRUCT_MEMBERS_INDEXED) != 0u &&
+                         eng->memb_dirty_count != BUSTER_WF_MEMB_SATURATED))
+    {
+        (void)wf_member_hash_insert_cold(eng, fkey, byte_off, field_type, fi);
+    }
+}
+
 // Append a field to eng->struct_fields and pre-warm direct-mapped member_l1, deferring 512 KiB eng->members
 // hash-table population until an actual member_l1 eviction miss on a >4-field struct (#5487).
 BUSTER_WF_COLD_OZ
@@ -1276,15 +1291,7 @@ static void wf_member_insert(WfEngine* eng, uint32_t struct_id, uint32_t field_i
             eng->struct_fields[si->last_field].next_field = fi;
             si->last_field = fi;
         }
-        const uint32_t fkey = ((struct_id & 0x1fffu) << 19) | (field_id & 0x7ffffu);
-        const uint32_t h = fkey * UINT32_C(0x9e3779b1);
-        const WfVal pv = wf_val_pack(0u, BUSTER_WF_VAL_LVAL, field_type, (int32_t)byte_off);
-        wf_member_l1_put(eng, h, fkey, pv, fi);
-        if (BUSTER_UNLIKELY((si->overlap_flags & BUSTER_WF_STRUCT_MEMBERS_INDEXED) != 0u &&
-                             eng->memb_dirty_count != BUSTER_WF_MEMB_SATURATED))
-        {
-            (void)wf_member_hash_insert_cold(eng, fkey, byte_off, field_type, fi);
-        }
+        wf_member_index(eng, si, struct_id, field_id, byte_off, field_type, fi);
     }
     else
     {
@@ -1830,7 +1837,7 @@ static uint32_t wf_type_byte_size(WfEngine* eng, uint32_t t)
                     }
                     else
                     {
-                        result = 1u << (t & 3u);
+                        result = BUSTER_UNLIKELY(wf_ty_is_bitfield(t)) ? wf_ty_bf_size(t) : 1u << (t & 3u);
                     }
                 }
             }
@@ -4879,6 +4886,82 @@ static inline void wf_apply_pragma_pack(WfEngine* eng, uint32_t code)
     }
 }
 
+// Whether a WF_TOK_PRAGMA_PACK is among the count tokens at kinds.
+static inline bool wf_has_pragma(const uint8_t* kinds, uint32_t count)
+{
+    const __m512i v_pragma = _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK);
+    __mmask64 found = 0u;
+    uint32_t i = 0u;
+    for (; i + 64u <= count; i += 64u)
+    {
+        found |= _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(kinds + i)), v_pragma);
+    }
+    const __mmask64 tail = (UINT64_C(1) << (count - i)) - 1u;
+    found |= _mm512_mask_cmpeq_epi8_mask(tail, _mm512_maskz_loadu_epi8(tail, kinds + i), v_pragma);
+    return found != 0u;
+}
+
+// Whether one of the pragmas among the tile's first count tokens stands inside braces.
+BUSTER_WF_COLD
+static bool wf_pragma_in_braces_cold(const WfTile* tile, uint32_t count)
+{
+    bool found = false;
+    for (uint32_t i = 0u; i < count && !found; i += 1u)
+    {
+        found = tile->kind[i] == WF_TOK_PRAGMA_PACK && tile->brace_depth[i] != 0u;
+    }
+    return found;
+}
+
+// Whether the function whose body starts at body_start names id before its token at: clang gives `#pragma weak` to a parameter
+// or local of the name, and what a declaration in the body gets depends on its uses. An old-style definition counts as if it did.
+BUSTER_WF_COLD
+static bool wf_fn_names_before_cold(const WfTile* tile, uint32_t id, uint32_t body_start, uint32_t at)
+{
+    bool found = body_start != 0u && tile->kind[body_start - 1u] == WF_TOK_SEMI;
+    bool in_fn = true;
+    for (uint32_t q = at; q > 0u && in_fn && !found; q -= 1u)
+    {
+        const uint32_t t = q - 1u;
+        in_fn = t >= body_start || (tile->top_end_mask[t >> 6] >> (t & 63u) & 1u) == 0u;
+        found = in_fn && tile->kind[t] == WF_TOK_IDENT && tile->data[t] == id;
+    }
+    return found;
+}
+
+// Takes the pragmas of the function body at body_start in the tile, count tokens, where the body stands in the file (#6124,
+// #6139): a pack, visibility or weak one holds for what follows, past the function's end too. The body is lowered later, never or
+// more than once, so in datas, the body's or a copy of it, a pragma's token is left with just the packing from it on. The body
+// needs the packing from before this call.
+BUSTER_WF_COLD
+static void wf_take_body_pragmas_cold(WfEngine* eng, uint32_t* datas, uint32_t body_start, uint32_t count)
+{
+    const uint8_t* const kinds = eng->tile->kind + body_start;
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        if (kinds[i] == WF_TOK_PRAGMA_PACK)
+        {
+            const uint32_t code = datas[i];
+            const bool vis = (code & BUSTER_WF_PRAGMA_VIS_BIT) != 0u;
+            const bool weak = !vis && (code & BUSTER_WF_PRAGMA_WEAK_BIT) != 0u;
+#if BUSTER_WF_OPT
+            const bool stdc = !vis && !weak && (code & BUSTER_WF_PRAGMA_OPT_STDC_BIT) != 0u;
+#else
+            const bool stdc = false;
+#endif
+            if (weak && wf_fn_names_before_cold(eng->tile, code & ~BUSTER_WF_PRAGMA_WEAK_BIT, body_start, body_start + i))
+            {
+                wf_fail_cold(eng, "#pragma weak after a declaration of its name is not supported");
+            }
+            if (!stdc)
+            {
+                wf_apply_pragma_pack(eng, code);
+            }
+            datas[i] = eng->pragma_pack;
+        }
+    }
+}
+
 // The depths and masks of the tok_len tokens at base of the lazy tile lt, which start at depth 0, and the end markers
 // behind them.
 static inline __attribute__((always_inline)) void wf_lazy_structure_slice(WfTile* lt, uint32_t base, uint32_t tok_len)
@@ -5044,6 +5127,12 @@ struct WfStructFrame
     uint8_t pack;
     // `is_packed` or `pack`: its members don't simply take their type's alignment.
     bool packs;
+    // The run of bit-fields that is open (wf_end_bitfield_run_cold): its end in bits, or 0 for none, its first byte, and
+    // the struct's last fields before the run and in it.
+    uint32_t run_begin;
+    uint64_t run_end;
+    uint32_t run_before;
+    uint32_t run_last;
 };
 
 // What a member's declaration asks for besides its type (#5571, #6117).
@@ -5184,6 +5273,67 @@ static bool wf_body_packed_after_cold(const WfEngine* eng, uint32_t p, uint32_t 
     return packed;
 }
 
+// Ends the run of bit-fields that `fr` has open, behind which byte `end` is the next that isn't the run's (#6255). A run
+// ends with the body, at a member that isn't a bit-field and at one without a width. To C17 (3.14) it is one memory
+// location, and what stands beside it is another, which a second thread may write at the same time. So no access leaves the
+// run. A field whose type's storage unit does gets an access of fewer bytes: the unit's bytes in the run are cut into parts
+// of 4, 2 and 1 bytes, and the field is read and written with the part that it is in. The unit's other fields there have the
+// same parts, since a load that needs the bytes of a narrower store waits for it. A field in two parts has its own bytes.
+BUSTER_WF_COLD
+static void wf_end_bitfield_run_cold(WfEngine* eng, WfStructFrame* fr, uint32_t end)
+{
+    WfStructField* const fields = eng->struct_fields;
+    WfStructInfo* const si = &eng->structs[fr->sid];
+    uint32_t fi = fr->run_before != 0u ? fields[fr->run_before].next_field : si->first_field;
+    const uint32_t behind = fr->run_last != 0u ? fields[fr->run_last].next_field : si->first_field;
+    const uint32_t limit = behind != 0u ? fields[behind].byte_off : end;
+    const uint32_t used = (uint32_t)((fr->run_end + 7u) >> 3);
+    uint32_t prev = fr->run_before;
+    while (fi != behind)
+    {
+        WfStructField* const f = &fields[fi];
+        const uint32_t ty = f->field_type;
+        const uint32_t unit = f->byte_off;
+        const uint32_t unit_end = unit + (1u << wf_ty_size_log2(ty));
+        if (!wf_ty_bf_is_narrow(ty) && (unit < fr->run_begin || unit_end > limit))
+        {
+            const uint32_t lo = unit > fr->run_begin ? unit : fr->run_begin;
+            const uint32_t hi = unit_end < limit ? unit_end : limit;
+            const uint32_t width = wf_ty_bf_width(ty);
+            const uint32_t own = unit + (wf_ty_bf_off(ty) >> 3);
+            const uint32_t own_end = unit + ((wf_ty_bf_off(ty) + width + 7u) >> 3);
+            uint32_t at = lo;
+            uint32_t left = (used < hi ? used : hi) - lo;
+            left = left == 3u && lo + 4u <= hi ? 4u : left; // the fourth byte is padding
+            uint32_t bytes = 1u << wf_bitfield_part_log2(left);
+            while (at + bytes <= own)
+            {
+                at += bytes;
+                left -= bytes;
+                bytes = 1u << wf_bitfield_part_log2(left);
+            }
+            if (own_end > at + bytes)
+            {
+                at = own;
+                bytes = own_end - own;
+                bytes = bytes == 3u && own + 4u <= hi ? 4u : bytes;
+            }
+            const uint32_t bit = (own - at) * 8u + (wf_ty_bf_off(ty) & 7u);
+            f->byte_off = at;
+            f->field_type = wf_ty_make_narrow_bitfield(ty, bytes, bit, width);
+            f->bf_meta = (f->bf_meta & ~UINT32_C(0xff)) | bit;
+            wf_member_index(eng, si, fr->sid, f->field_id, at, f->field_type, fi);
+        }
+        if (prev != 0u && f->byte_off <= fields[prev].byte_off)
+        {
+            si->overlap_flags |= BUSTER_WF_STRUCT_HAS_OVERLAP;
+        }
+        prev = fi;
+        fi = f->next_field;
+    }
+    fr->run_end = 0u;
+}
+
 // Reads the bit-field `fid`, or an unnamed one, of type `ty` from its width at `p` on, places it and returns the token
 // behind it.
 BUSTER_WF_COLD
@@ -5217,17 +5367,36 @@ static uint32_t wf_parse_bitfield_cold(WfEngine* eng, WfStructFrame* fr, const W
     }
     const uint32_t ty_align = wf_type_align(eng, ty);
     const uint32_t falign = ask->td_align > ty_align ? ask->td_align : ty_align;
+    const WfStructInfo* const si = &eng->structs[fr->sid];
+    if (fr->run_end != 0u && (fr->run_end != fr->bit_off || fr->run_last != si->last_field))
+    {
+        wf_end_bitfield_run_cold(eng, fr, (uint32_t)((fr->run_end + 7u) >> 3)); // another member came behind it
+    }
+    if (fr->run_end == 0u)
+    {
+        fr->run_begin = (uint32_t)(fr->bit_off >> 3);
+        fr->run_before = si->last_field;
+    }
     const uint64_t bit = wf_place_bitfield_cold(fr, ubits, falign, req, packed, bw, fid != 0u);
     if (fid != 0u && bw != 0u)
     {
         // The field is read in its type's storage unit where that holds it and the record can't end before it, or
-        // else from its first byte on (#5558, #6006).
+        // else from its first byte on (#5558, #6006). The end of its run may still narrow the access.
         const uint64_t in_unit = bit % ubits;
         const bool by_unit = !fr->is_packed && !packed && (fr->pack == 0u || fr->pack >= usz) && in_unit + bw <= ubits;
         const uint64_t first_bit = by_unit ? bit - in_unit : bit & ~UINT64_C(7);
         const uint32_t bpos = (uint32_t)(bit - first_bit);
         const uint32_t bty = by_unit ? wf_ty_make_bitfield(ty, bpos, bw) : wf_ty_make_packed_bitfield(ty, bpos, bw);
         wf_member_insert(eng, fr->sid, fid, wf_checked_size(eng, first_bit >> 3), bty, ex);
+    }
+    if (bw == 0u && fr->run_end != 0u)
+    {
+        wf_end_bitfield_run_cold(eng, fr, wf_checked_size(eng, fr->bit_off >> 3));
+    }
+    else if (bw != 0u && !fr->is_union)
+    {
+        fr->run_end = fr->bit_off;
+        fr->run_last = si->last_field;
     }
     return p;
 }
@@ -5246,6 +5415,10 @@ static uint32_t wf_close_struct_body_cold(WfEngine* eng, WfStructFrame* fr, uint
     fr->max_align = post_align > fr->max_align ? post_align : fr->max_align;
     const uint64_t byte_end = (fr->bit_off + 7u) >> 3;
     const uint32_t total = wf_checked_size(eng, (byte_end + fr->max_align - 1u) & ~(uint64_t)(fr->max_align - 1u));
+    if (fr->run_end != 0u)
+    {
+        wf_end_bitfield_run_cold(eng, fr, total);
+    }
     if (fr->sid <= eng->pre_hwm_struct && fr->sid != eng->pre_mat_active_sid)
     {
         eng->pre_mut_mask |= BUSTER_WF_PMUT_STRUCTS;
@@ -15502,12 +15675,16 @@ BUSTER_WF_PRESERVE_COLD_OZ
 static void wf_emit_cond_slow_cold(WfEngine* eng, WfVal cv, uint32_t false_label)
 {
     const uint32_t vty = wf_val_type(cv);
+    // Bit-fields come here too, where the bits of their width set the one of BUSTER_WF_TY_I128: those of 17 to 32 and of 49
+    // to 64 bits, and packed ones of 33 to 48 (#6260).
+    const uint32_t sz = wf_ty_is_bitfield(vty) && wf_ty_bf_width(vty) > 32u ? 3u : 2u;
     if (wf_ty_is_i128(vty))
     {
         (void)wf_emit_i128_cast_cold(eng, cv, wf_ty_bool(), WF_REG_RAX);
     }
-    else if (wf_ty_is_ldouble(vty) || wf_ty_is_complex(eng, vty))
+    else if (wf_ty_is_ldouble(vty) || (vty & BUSTER_WF_TY_STRUCT) != 0u)
     {
+        // A complex value, or a struct, union or vector, which the cast refuses.
         const WfVal b = wf_emit_cast_cold(eng, cv, wf_ty_bool(), WF_REG_RAX);
         wf_emit_load_lval(eng, b, WF_REG_RAX);
     }
@@ -15520,7 +15697,7 @@ static void wf_emit_cond_slow_cold(WfEngine* eng, WfVal cv, uint32_t false_label
     {
         wf_emit_load_lval(eng, cv, WF_REG_RAX);
     }
-    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_TEST_RR, 2u, WF_REG_RAX, WF_REG_RAX, 0u, 0u, 0));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_TEST_RR, sz, WF_REG_RAX, WF_REG_RAX, 0u, 0u, 0));
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, WF_CC_E, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)false_label));
 }
 
@@ -28458,10 +28635,12 @@ static uint32_t wf_init_global_struct_burst_cold(
                 break;
             }
             const uint32_t foff = st_base + f.byte_off;
+            uint32_t fsz = 1u << wf_ty_size_log2(fty);
             if (wf_ty_is_bitfield(fty))
             {
                 const uint32_t boff = wf_ty_bf_off(fty);
                 const uint32_t bw = wf_ty_bf_width(fty);
+                fsz = wf_ty_bf_size(fty);
                 if (BUSTER_LIKELY(boff + bw <= 8u && foff + 1u <= eng->data_cap))
                 {
                     if (foff != bf_off)
@@ -28505,7 +28684,7 @@ static uint32_t wf_init_global_struct_burst_cold(
                 }
                 wf_store_global_int_inline(eng, foff, fty, iv);
             }
-            const uint32_t eoff = (foff - data_off) + (1u << wf_ty_size_log2(fty));
+            const uint32_t eoff = (foff - data_off) + fsz;
             if (eoff > max_end)
             {
                 max_end = eoff;
@@ -28842,7 +29021,7 @@ static uint32_t wf_init_global_step_cold(
             {
                 wf_store_global_int_inline(eng, target_off, target_ty, iv);
                 p = next_p;
-                const uint32_t end_w = (target_off - data_off) + (1u << wf_ty_size_log2(target_ty));
+                const uint32_t end_w = (target_off - data_off) + wf_type_byte_size_fast(eng, target_ty);
                 if (end_w > written)
                 {
                     written = end_w;
@@ -31950,6 +32129,33 @@ static const uint64_t wf_epilog_mops[6][8] __attribute__((aligned(64))) = {
 #undef BUSTER_WF_M_LBL
 #undef BUSTER_WF_MLO
 
+// Loads the eightbyte at base + disp of a returned structure into dst_reg, rax or rdx. Of its bytes the structure has `bytes`,
+// or all 8 when that is more: each is read once and no other, since a page may end with them (#6257) and they may be volatile.
+// 1, 2, 4 and 8 are one load, which an _Atomic object needs. The parts of 3, 5, 6 and 7 meet in two registers that hold nothing
+// at a return, as after a call.
+BUSTER_WF_PRESERVE_COLD
+static void wf_emit_return_eightbyte_cold(WfEngine* eng, uint8_t dst_reg, uint8_t base, int32_t disp, uint32_t bytes)
+{
+    const uint32_t busy = (1u << WF_REG_RAX) | (1u << WF_REG_RDX) | (1u << base);
+    const uint8_t sum = wf_bitfield_scratch_cold(busy);
+    const uint8_t next = wf_bitfield_scratch_cold(busy | (1u << sum));
+    const uint32_t count = bytes < 8u ? bytes : 8u;
+    uint32_t at = 0u;
+    while (at < count)
+    {
+        const uint32_t part = count == 8u ? 3u : wf_bitfield_part_log2(count - at);
+        const bool last = at + (1u << part) == count;
+        const uint8_t reg = last ? dst_reg : (at == 0u ? sum : next); // dst_reg may be base, so it comes last
+        wf_emit_mop_fast(eng, wf_mop_pack(wf_bitfield_load_op(part), part == 3u ? 3u : 2u, reg, base, 0u, 0u, disp + (int32_t)at));
+        if (at != 0u)
+        {
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHL_RI, 3u, reg, 0u, 0u, 0u, (int32_t)(at * 8u)));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_OR_RR, 3u, last ? dst_reg : sum, last ? sum : next, 0u, 0u, 0));
+        }
+        at += 1u << part;
+    }
+}
+
 BUSTER_WF_PRESERVE_COLD
 static void wf_emit_return_special_cold(WfEngine* eng, WfVal rv, uint32_t fty)
 {
@@ -32002,6 +32208,8 @@ static void wf_emit_return_special_cold(WfEngine* eng, WfVal rv, uint32_t fty)
                 }
                 const uint32_t sz = wf_type_byte_size(eng, fty);
                 const uint32_t cls = wf_sysv_struct_class(eng, fty);
+                const uint32_t from = wf_type_byte_size(eng, wf_val_type(rv));
+                const uint32_t object = from > sz ? from : sz; // an _Atomic one fills the power of two at or above its value
                 const uint8_t sbase = wf_val_is_stack(rv) ? WF_REG_RBP : wf_val_reg(rv);
                 const int32_t sdisp = wf_val_disp(rv);
                 switch (cls)
@@ -32019,17 +32227,17 @@ static void wf_emit_return_special_cold(WfEngine* eng, WfVal rv, uint32_t fty)
                         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, eng->fn_sret_slot));
                         break;
                     case WF_SYSV_INT:
-                        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, sbase, 0u, 0u, sdisp));
+                        wf_emit_return_eightbyte_cold(eng, WF_REG_RAX, sbase, sdisp, object);
                         break;
                     case WF_SYSV_INT_INT:
                         if (sbase == WF_REG_RDX)
                         {
                             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, sbase, 0u, 0u, sdisp));
-                            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RDX, sbase, 0u, 0u, sdisp + 8));
+                            wf_emit_return_eightbyte_cold(eng, WF_REG_RDX, sbase, sdisp + 8, object - 8u);
                         }
                         else
                         {
-                            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RDX, sbase, 0u, 0u, sdisp + 8));
+                            wf_emit_return_eightbyte_cold(eng, WF_REG_RDX, sbase, sdisp + 8, object - 8u);
                             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, sbase, 0u, 0u, sdisp));
                         }
                         break;
@@ -32047,10 +32255,10 @@ static void wf_emit_return_special_cold(WfEngine* eng, WfVal rv, uint32_t fty)
                         break;
                     case WF_SYSV_SSE_INT:
                         wf_emit_xmm_mem_cold(eng, false, true, 0u, sbase, sdisp);
-                        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, sbase, 0u, 0u, sdisp + 8));
+                        wf_emit_return_eightbyte_cold(eng, WF_REG_RAX, sbase, sdisp + 8, object - 8u);
                         break;
                     case WF_SYSV_PAD_INT:
-                        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, sbase, 0u, 0u, sdisp + 8));
+                        wf_emit_return_eightbyte_cold(eng, WF_REG_RAX, sbase, sdisp + 8, object - 8u);
                         break;
                     case WF_SYSV_PAD_SSE:
                         wf_emit_xmm_mem_cold(eng, false, sz > 12u, 0u, sbase, sdisp + 8);
@@ -34559,6 +34767,11 @@ static bool wf_defer_static_inline_store_cold(
                     eng->inl_param_types[poff + a] = ptys[a];
                 }
                 eng->inl_param_used += nparams;
+                const uint8_t body_pack = eng->pragma_pack;
+                if (BUSTER_UNLIKELY(eng->tile->body_pragmas))
+                {
+                    wf_take_body_pragmas_cold(eng, eng->tile->data + body_start, body_start, tok_count);
+                }
                 uint32_t doff = 0u;
                 const uint32_t toff = wf_inl_store_body(eng, eng->tile, body_start, tok_count, &doff);
                 WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
@@ -34576,7 +34789,7 @@ static bool wf_defer_static_inline_store_cold(
                     .inl_flags = inl_flags,
                     .emitted = false,
                     .pad = 0u,
-                    .pack = eng->pragma_pack,
+                    .pack = body_pack,
                 };
                 if (BUSTER_UNLIKELY(eng->decl_keep_fn))
                 {
@@ -34597,8 +34810,8 @@ static bool wf_defer_static_inline_cold(
 {
     // In a unity unit wf_flush_queued_fns keeps functions back as well. The ones it still holds were defined
     // before this one: they go first, so that the kept functions stand in the order of their definitions
-    // whatever the tile target.
-    if (BUSTER_UNLIKELY(eng->lazy_static_fns && eng->qfn_count != 0u))
+    // whatever the tile target. They also go before this one's pragmas take effect.
+    if (BUSTER_UNLIKELY((eng->lazy_static_fns || eng->tile->body_pragmas) && eng->qfn_count != 0u))
     {
         wf_flush_queued_fns(eng);
     }
@@ -34618,7 +34831,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
     const uint8_t* const kinds = tile->kind;
     const uint32_t* const datas = tile->data;
     // As in wf_defer_static_inline_cold: a unity unit's queued functions were defined before this one.
-    if (BUSTER_UNLIKELY(eng->lazy_static_fns && eng->qfn_count != 0u))
+    if (BUSTER_UNLIKELY((eng->lazy_static_fns || tile->body_pragmas) && eng->qfn_count != 0u))
     {
         wf_flush_queued_fns(eng);
     }
@@ -34793,6 +35006,11 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                     eng->lazy_tok_used = off + plen;
                     memcpy(eng->lazy_tok_k + off, kinds + ps, plen);
                     memcpy(eng->lazy_tok_d + off, datas + ps, (size_t)plen * sizeof(uint32_t));
+                    const uint8_t body_pack = eng->pragma_pack;
+                    if (BUSTER_UNLIKELY(tile->body_pragmas))
+                    {
+                        wf_take_body_pragmas_cold(eng, tile->data + body_start, body_start, tok_count);
+                    }
                     uint32_t doff = 0u;
                     const uint32_t toff = wf_inl_store_body(eng, tile, body_start, tok_count, &doff);
                     WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
@@ -34811,7 +35029,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                         .inl_flags = inl_flags,
                         .emitted = false,
                         .pad = 0u,
-                        .pack = eng->pragma_pack,
+                        .pack = body_pack,
                     };
                     if (!already_final)
                     {
@@ -36343,6 +36561,19 @@ static void wf_flush_queued_fns(WfEngine* eng)
     }
 }
 
+// Lowers the one queued function, whose body, count tokens at body_start, has a pragma: before the declarations behind it,
+// with the packing from before the body, and then leaves them what its pragmas leave (#6139).
+BUSTER_WF_COLD
+static void wf_flush_pragma_fn_cold(WfEngine* eng, uint32_t body_start, uint32_t count)
+{
+    const uint8_t body_pack = eng->pragma_pack;
+    wf_take_body_pragmas_cold(eng, eng->tile->data + body_start, body_start, count);
+    const uint8_t next_pack = eng->pragma_pack;
+    eng->pragma_pack = body_pack;
+    wf_flush_queued_fns(eng);
+    eng->pragma_pack = next_pack;
+}
+
 BUSTER_WF_COLD_OZ
 static uint32_t wf_find_tile_safe_limit_cold(const WfEngine* eng, const WfTile* tile, uint32_t count)
 {
@@ -37465,9 +37696,11 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
         if (!done)
         {
             const WfBind* const binds = eng->binds;
+            const bool body_pragmas = BUSTER_UNLIKELY(wf_has_pragma(kinds, safe_limit)) && wf_pragma_in_braces_cold(tile, safe_limit);
+            eng->tile->body_pragmas = body_pragmas;
             // Most declarations of a header are read by their phrase (c_wavefront_decl_phrase.c). The trace census and the
-            // optimizing path note each one below, so they read them all here.
-            bool by_phrase = eng->undo_count == 0u && tile != eng->lazy_tile;
+            // optimizing path note each one below, so they read them all here, as is a body with a pragma.
+            bool by_phrase = eng->undo_count == 0u && tile != eng->lazy_tile && !body_pragmas;
 #if BUSTER_WF_ENABLE_TRACE
             by_phrase = by_phrase && eng->census == NULL;
 #endif
@@ -38198,7 +38431,8 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                 continue;
                             }
                         }
-                        if (BUSTER_UNLIKELY(eng->qfn_count >= BUSTER_WF_MAX_QFN || eng->qfn_pused + nparams > BUSTER_WF_MAX_QFN_PARAMS))
+                        const bool pragmas = BUSTER_UNLIKELY(body_pragmas) && wf_has_pragma(kinds + body_start, p - body_start);
+                        if (BUSTER_UNLIKELY(eng->qfn_count >= BUSTER_WF_MAX_QFN || eng->qfn_pused + nparams > BUSTER_WF_MAX_QFN_PARAMS || pragmas))
                         {
                             wf_flush_queued_fns(eng);
                         }
@@ -38227,6 +38461,10 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             .keep = eng->decl_keep_fn,
                             .kr_float_mask = kr_float_mask,
                         };
+                        if (BUSTER_UNLIKELY(pragmas))
+                        {
+                            wf_flush_pragma_fn_cold(eng, body_start, p - body_start);
+                        }
                     }
                     else
                     {

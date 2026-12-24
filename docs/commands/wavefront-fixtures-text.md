@@ -41,7 +41,8 @@ Part of [the wavefront guide](wavefront.md).
 - `pp_tmpl.c`: C17 preprocessor bytecode template, redefinition invalidation (`pdep` dedup and `>272`
   overflow fallback), dynamic `__LINE__` pasting, Tag-7 SIMD burst, Tag-8 fast patching, hoisted
   object/function X-list streaming, hideset disjointness, `#exp` spacing, and `__COUNTER__` exactness,
-  verified at every tile target from 16 to 80.
+  verified at every tile target from 16 to 80. Also ([#6326](https://github.com/buster14a/buster/issues/6326)) a name that
+  `#`, `##` or an unused parameter took out of a plan, defined afterwards, and the blanks that `#` spells in a plan.
 - `counter_if.c`: `__COUNTER__` read by `#if` and `#elif`
   ([#5317](https://github.com/buster14a/buster/issues/5317)), directly and through object-like and
   function-like macros, with text uses before, between and after; `#elif` after a false `#if`, in skipped
@@ -105,7 +106,8 @@ Part of [the wavefront guide](wavefront.md).
   same diagnostic rather than compiled truncated (#5468). Verified at every tile target from 16
   to 80.
 - `pragma_in_body.c` ([#6124](https://github.com/buster14a/buster/issues/6124)): `#pragma STDC` and `#pragma pack` inside
-  functions, one of them in a body that the optimizer leaves to `-O0`'s code. See [the language guide](wavefront-language.md#pragmas-in-a-captured-body).
+  functions, one of them in a body that the optimizer leaves to `-O0`'s code, and the declarations after such functions
+  ([#6139](https://github.com/buster14a/buster/issues/6139)). `unity.c` has them in functions that a unity unit keeps back. See [the language guide](wavefront-language.md#pragmas-in-a-captured-body).
 - `ucn.c` ([#5345](https://github.com/buster14a/buster/issues/5345)): string literal escapes and prefixes. A
   `\u`/`\U` escape is its code point's UTF-8 in a narrow or `u8` literal (`wf_unescape_str_cold`); a wide
   literal is decoded from its source straight to code units (`wf_unescape_wide_cold`): a source character or
@@ -244,6 +246,10 @@ Part of [the wavefront guide](wavefront.md).
   line stays wide and is clamped only when `__LINE__` is returned, so forward saturation followed by a backward
   lookup agrees with a fresh lookup, as `--test` checks together with restoring that wide line from a saved
   include-point anchor.
+- `directive_name.c` ([#6340](https://github.com/buster14a/buster/issues/6340)): the valid neighbours of the `directive
+  name` refusal rows ([rules](wavefront-preprocessor.md#names-in-directives-6340)): null directives, blanks, comments and
+  splices around macro names, each form of a parameter list, a list that ends at byte 63, 64 and 65 of the line's load,
+  line markers, and names that are none in a skipped group.
 - `directive_text.c` ([#6240](https://github.com/buster14a/buster/issues/6240)): strings in `#line N "file"`, in
   `#include` through a macro, and in `#if` and `#elif` lines with a splice. Their text is copied to a buffer before it
   is lexed, and a string's scan loads 64 bytes at a time, so 64 zero bytes follow the copy. The `msan` gate compiles
