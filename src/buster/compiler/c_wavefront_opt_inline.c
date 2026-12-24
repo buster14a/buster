@@ -773,10 +773,10 @@ static uint32_t wf_inl_object(WfB1FnCtx* fc, const WfInlBody* b, uint32_t size, 
     for (uint32_t i = 0u; i < inl->left_count; i += 1u)
     {
         const WfInlObject* const o = &inl->left[i];
-        const bool fits = o->value == BUSTER_WF_IR_VAL_NONE && o->size >= size && o->align >= align;
+        const bool fits = o->size >= size && o->align >= align;
         found = fits && (found == UINT32_MAX || o->size < inl->left[found].size) ? i : found;
     }
-    WfInlObject object = { .size = size, .align = align, .value = BUSTER_WF_IR_VAL_NONE };
+    WfInlObject object = { .size = size, .align = align };
     if (found != UINT32_MAX)
     {
         object = inl->left[found];
@@ -795,55 +795,6 @@ static uint32_t wf_inl_object(WfB1FnCtx* fc, const WfInlBody* b, uint32_t size, 
     }
     *off = object.off;
     return object.row;
-}
-
-// Whether one of the COUNT values VALS is row ID.
-static inline bool wf_inl_among(const WfB1Val* vals, uint32_t count, uint32_t id)
-{
-    bool found = false;
-    for (uint32_t i = 0u; i < count && !found; i += 1u)
-    {
-        found = wf_b1_v_id(vals[i]) == id;
-    }
-    return found;
-}
-
-// Whether row ID waits on the expression stacks, or is one of the COUNT arguments ARGS.
-static bool wf_inl_waits(const WfB1SinkCtx* sink, uint32_t id, const uint32_t* args, uint32_t count)
-{
-    bool waits = false;
-    for (uint32_t a = 0u; a < count && !waits; a += 1u)
-    {
-        waits = args[a] == id;
-    }
-    for (uint32_t d = 0u; d < sink->expr_depth && !waits; d += 1u)
-    {
-        waits = wf_inl_among(sink->vstk + sink->vstk_sb[d], sink->vstk_vsp[d], id);
-    }
-    for (const WfB1LiveFrame* f = sink->live_head; f != NULL && !waits; f = f->prev)
-    {
-        const uint32_t n = f->count_ptr != NULL ? *f->count_ptr : f->fixed_count;
-        waits = f->raw_ids == NULL && wf_inl_among(f->vals, n, id);
-        for (uint32_t r = 0u; r < n && f->raw_ids != NULL && !waits; r += 1u)
-        {
-            waits = f->raw_ids[r] == id;
-        }
-    }
-    return waits;
-}
-
-// Before a call with the COUNT arguments ARGS: ended bodies' objects are free if their aggregates have been read. An aggregate is a value, so
-// one that is still to be read would only cost a copy.
-static void wf_inl_free_objects(WfB1FnCtx* fc, const uint32_t* args, uint32_t count)
-{
-    WfInline* const inl = &fc->mc->inl;
-    const WfB1SinkCtx* const sink = (const WfB1SinkCtx*)fc->opt->b1_sink;
-    for (uint32_t i = 0u; i < inl->left_count; i += 1u)
-    {
-        WfInlObject* const o = &inl->left[i];
-        const bool free = o->value == BUSTER_WF_IR_VAL_NONE || !wf_inl_waits(sink, o->value, args, count);
-        o->value = free ? BUSTER_WF_IR_VAL_NONE : o->value;
-    }
 }
 
 // Goes on with block K of B, whose rows come next.
@@ -1582,13 +1533,11 @@ static uint32_t wf_inl_close(WfB1FnCtx* fc, const WfInlBody* b)
     {
         id = wf_opt_ssa_read_var(fc->ssa, b->result, 0u, 0u);
     }
-    // Another body may use its objects now, but for one that the call's aggregate may still be read from.
+    // The next body may use its objects. The aggregate that the call gives is a value: B2 copies it first if it is still to be read then.
     WfInline* const inl = &fc->mc->inl;
     for (uint32_t i = b->used; i < inl->used_count && inl->left_count < BUSTER_WF_INL_KEPT; i += 1u)
     {
-        WfInlObject* const o = &inl->left[inl->left_count];
-        *o = inl->used[i];
-        o->value = b->g->ret_ty == WF_IR_TY_AGG ? id : BUSTER_WF_IR_VAL_NONE;
+        inl->left[inl->left_count] = inl->used[i];
         inl->left_count += 1u;
     }
     inl->used_count = b->used;
@@ -1682,7 +1631,6 @@ static WfB1Val wf_inl_take(WfB1FnCtx* fc, uint32_t fi, const uint32_t* args, uin
     uint32_t id = BUSTER_WF_IR_VAL_NONE;
     uint32_t depth = 1u;
     inl->room_used = 0u;
-    wf_inl_free_objects(fc, args, nargs);
     wf_inl_open(fc, 0u, fi, args, nargs);
     while (depth != 0u && wf_b1_ok(fc))
     {
@@ -1748,9 +1696,11 @@ static bool wf_inl_judge(WfB1ModuleCtx* mc, uint32_t fi, const WfOptFunc* g)
     {
         const WfOptInst* const in = &g->insts[i];
         const bool param = in->op == WF_IR_OP_PARAM;
+        // Its own code stays then, and that is where the calls are.
+        const bool itself = in->op == WF_IR_OP_CALL && g->aux[i].alias_id == g->sym_id;
         returns = returns || in->op == WF_IR_OP_RET;
         bytes += in->op == WF_IR_OP_ALLOCA ? wf_ir_aux_lo(g->aux[i].imm_u64) : 0u;
-        ok = in->op != WF_IR_OP_BLOCKADDR && in->op != WF_IR_OP_INDIRECT_BR && in->op != WF_IR_OP_PHI && in->op != WF_IR_OP_VA_START &&
+        ok = (always || !itself) && in->op != WF_IR_OP_BLOCKADDR && in->op != WF_IR_OP_INDIRECT_BR && in->op != WF_IR_OP_PHI && in->op != WF_IR_OP_VA_START &&
              (in->op != WF_IR_OP_ALLOCA || in->op0 == BUSTER_WF_IR_VAL_NONE) && param == (i < g->param_count) &&
              (!param || wf_ir_aux_lo(g->aux[i].imm_u64) == i) && (in->op != WF_IR_OP_PHI2 || (in->op0 < n && in->op1 < n));
     }

@@ -227,7 +227,6 @@ struct WfInlObject
     uint32_t off;
     uint32_t size;
     uint32_t align;
-    uint32_t value;
 };
 
 // Which ordinary functions go into their callers, by the rows that they have.

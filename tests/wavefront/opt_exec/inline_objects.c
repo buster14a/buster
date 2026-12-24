@@ -127,6 +127,8 @@ INIT(called_first, P16 s = { read(&b, sizeof(b)) };)
 INIT(volatile_one, volatile int t[2] = { (int)a, (int)b }; int s = t[0] + t[1];)
 INIT(literal, P16 s = *&(P16){ a, b }; s.a += (&(P16){ b })->b;)
 INIT(one_of_union, Either s = { .c = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 } }; s.c[k] = 7; memset(s.c + 12, 0, sizeof(s) - 12);)
+// Only one way through an initializer stores the second half. The other one is taken here.
+NOINLINE L in_a_branch(L a, int k) { P16 s = { ({ if (k) { s.b = a; } a; }) }; return read(&s, sizeof(s)); }
 // The object's own address in its initializer.
 typedef struct Node Node;
 struct Node { Node* next; L value; };
@@ -134,6 +136,18 @@ NOINLINE L own_address(L a) { Node s = { &s, a }; return s.next->value + (s.next
 NOINLINE L own_address_less(L a) { Node s = { &s }; return s.next->value + a; }
 NOINLINE L seen(const Node* n, L a) { return n->value + a; }
 NOINLINE L seen_before(L a) { struct { Node n; L l, m; } s = { .l = a, .m = a }; return seen(&s.n, s.l + s.m); }
+
+// An object can't take the place of one that is aligned to less. One of 24 bytes or one of 32 is a wrong place, whatever else the frame has.
+typedef struct { L v[3]; } A24;
+typedef struct { L v[4]; } A32;
+static L low24(L x) { A24 a = { { x, x + 1, x + 2 } }; return add(a.v, 3); }
+static L low32(L x) { A32 a = { { x, x + 1, x + 2, x + 3 } }; return add(a.v, 4); }
+static L high16(L x) { _Alignas(16) L v[2] = { x, x + 1 }; return add(v, 2) + ((L)v % 16) * 1000003; }
+static L high32(L x) { _Alignas(32) L v[2] = { x, x + 1 }; return add(v, 2) + ((L)v % 32) * 1000003; }
+static L high64(L x) { _Alignas(64) L v[5] = { x, x + 1, x + 2, x + 3, x + 4 }; return add(v, 5) + ((L)v % 64) * 1000003; }
+NOINLINE L aligned_after_24(L x) { return low24(x) * 3 + high16(x); }
+NOINLINE L aligned_after_32(L x) { return low32(x) * 3 + high16(x); }
+NOINLINE L aligned_after_both(L x) { return low32(low24(x) * 3) + high64(x) + high32(high16(x)); }
 
 // Static functions whose calls all take their body, and that something else refers to: a table, a pointer that is returned or compared, an
 // alias, and another static function that waits itself.
@@ -161,6 +175,8 @@ int main(void)
     X(chosen_first) X(called) X(called_first) X(volatile_one) X(literal) X(one_of_union)
 #define ONE(name) for (int k = 0; k < 3; k++) { dirty(); SHOW(name(0x1122334455667788, -3, k)); }
     ALL(ONE)
+    dirty(); SHOW(in_a_branch(5, 0));
+    SHOW(aligned_after_24(5)); SHOW(aligned_after_32(5)); SHOW(aligned_after_both(5));
     dirty(); SHOW(own_address(5));
     dirty(); SHOW(own_address_less(5));
     dirty(); SHOW(seen_before(5));

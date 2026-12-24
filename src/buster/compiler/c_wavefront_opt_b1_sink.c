@@ -3752,8 +3752,9 @@ static void wf_sink_zero_mem(WfB1FnCtx* fc, uint32_t ptr, uint32_t sz, uint32_t 
     }
 }
 
-// Drops the zeros that row FILL gives the SIZE bytes at PTR if the rows behind it, in the same block, store all of them and do nothing else with
-// the object: `String8 s = { text, length };`. In a function that goes into its callers they would come with every call.
+// Drops the zeros that row FILL gives the SIZE bytes at PTR if the rows behind it, in the same block, store all of them: `String8 s = { text,
+// length };`. In a function that goes into its callers they would come with every call. A load keeps them, since a bit-field's store begins with
+// one. What else may read the object meanwhile finds its last value or a new one (C17 6.7.9p23), and no zeros.
 BUSTER_WF_OPT_B1_COLD_OZ
 static void wf_sink_drop_fill(WfB1FnCtx* fc, uint32_t ptr, uint32_t size, uint32_t fill)
 {
@@ -3772,31 +3773,20 @@ static void wf_sink_drop_fill(WfB1FnCtx* fc, uint32_t ptr, uint32_t size, uint32
     {
         const WfOptInst in = ssa->draft_inst[i];
         const uint64_t imm = ssa->draft_aux[i].imm_u64;
-        const bool call = in.op == WF_IR_OP_CALL || in.op == WF_IR_OP_CALL_IND || in.op == WF_IR_OP_CALL_HELPER;
         const bool store = in.op == WF_IR_OP_STORE || in.op == WF_IR_OP_AGG_STORE;
         uint32_t to = UINT32_MAX;
-        bool used = false;
         for (uint32_t k = 0u; k < places; k += 1u)
         {
             to = in.op0 == place[k] ? k : to;
-            used = used || in.op1 == place[k] || in.op2 == place[k];
-            for (uint32_t a = 0u; call && a < wf_ir_aux_hi(imm); a += 1u)
-            {
-                used = used || ssa->call_args[wf_ir_aux_lo(imm) + a] == place[k];
-            }
         }
         uint64_t by = 0u;
-        if (used || to == UINT32_MAX)
-        {
-            ok = !used;
-        }
-        else if (in.op == WF_IR_OP_PTRADD && wf_b1_const_int(ssa, in.op1, &by) && places < PLACES)
+        if (to != UINT32_MAX && in.op == WF_IR_OP_PTRADD && wf_b1_const_int(ssa, in.op1, &by) && places < PLACES)
         {
             place[places] = i;
             at[places] = at[to] + by;
             places += 1u;
         }
-        else
+        else if (to != UINT32_MAX)
         {
             const uint32_t bytes = in.op == WF_IR_OP_AGG_STORE ? wf_ir_aux_lo(imm) : store ? wf_ir_type_bytes(wf_opt_ssa_val_ty(ssa, in.op1)) : 0u;
             ok = store && (in.flags & BUSTER_WF_IR_F_VOLATILE) == 0u && bytes <= 64u && at[to] < 64u;

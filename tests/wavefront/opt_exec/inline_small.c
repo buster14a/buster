@@ -49,8 +49,15 @@ U cbcc_step(U x) { for (int n = 0; n < 5; n++, x = f_step(f_step(f_step(f_step(f
 static U f_do BODY(S8)
 U cbcc_do(U x) { int n = 0; do { x += 5u; } while (++n < 5 && f_do(f_do(f_do(f_do(f_do(f_do(x)))))) > 3u); return x; }
 // Behind a loop and in a loop's first part it isn't in one.
-static U f_behind BODY(S8)
-U cccc_behind(U x) { for (int i = f_behind(x) & 3; i < 5; i++) { x += 3u; } do { x += 9u; } while (x < 5u); while (x < 3u) { x++; } return f_behind(f_behind(f_behind(f_behind(f_behind(x))))); }
+#define SIX(f) f(f(f(f(f(f(x))))))
+static U f_before BODY(S8)
+U cccc_before(U x) { for (U i = SIX(f_before) & 3u; i < 5u; i++) { x += 3u; } return x; }
+static U f_behind_for BODY(S8)
+U cccc_behind_for(U x) { for (int i = 0; i < 5; i++) { x += 3u; } return SIX(f_behind_for); }
+static U f_behind_while BODY(S8)
+U cccc_behind_while(U x) { while (x < 3u) { x++; } return SIX(f_behind_while); }
+static U f_behind_do BODY(S8)
+U cccc_behind_do(U x) { do { x += 9u; } while (x < 5u); return SIX(f_behind_do); }
 
 // By what all calls together add: 100 rows, less the function itself if it is static. So 27 rows fit five times, but not six.
 static U f_fits_five BODY(S4 S1)
@@ -73,6 +80,8 @@ U bbcc_two_calls(U x) { return f_two_calls(f_two_calls(x)); }
 // one for each token of its own.
 static U f_once BODY(S16 S2)
 U bbcc_once(U x) { return f_once(x); }
+static U f_once_more BODY(S16 S4)
+U cbcc_once_more(U x) { return f_once_more(x); }
 static U f_once_large BODY(S256 S64 S64 S8)
 U cbcc_once_large(U x) { return f_once_large(x); }
 static U f_once_too_large BODY(S256 S64 S64 S32)
@@ -108,6 +117,10 @@ static U f_passed BODY(S4)
 U cbcc_passed(U x) { return through(f_passed, x); }
 static U f_passed_large BODY(S8)
 U cccc_passed_large(U x) { return through(f_passed_large, x); }
+static U f_passed_too BODY(S8)
+U cccc_passed_too(U x) { return through(f_passed_too, f_passed_too(x)); }
+static U f_parentheses BODY(S8)
+U cccc_parentheses(U x) { return (f_parentheses)((f_parentheses)((f_parentheses)(x))); }
 
 // What always stays a call.
 __attribute__((weak)) U f_weak BODY(S1)
@@ -117,8 +130,23 @@ U f_pragma BODY(S1)
 U cccc_pragma(U x) { return f_pragma(x); }
 static U f_variable(U x, ...) { va_list a; va_start(a, x); x += va_arg(a, U); va_end(a); return x; }
 U cccc_variable(U x) { return f_variable(x, 5u); }
-static U f_itself(U x) { return x < 2u ? 1u : f_itself(x - 1u) + f_itself(x - 2u); }
-U cccc_itself(U x) { return f_itself(x % 9u); }
+static U f_dots(U x, ...) { return x * 3u; }
+U cccc_dots(U x) { return f_dots(x); }
+// itself's call of f_leaf would come with its body.
+static __attribute__((noinline)) U f_leaf BODY(S1)
+static U itself(U x) { return x < 2u ? f_leaf(x) : itself(x - 1u) + itself(x - 2u); }
+U bbbb_leaf(U x) { return itself(x % 9u); }
+// With the other one's body it calls itself.
+static U other(U x);
+static U f_mutual(U x) { return x < 3u ? x : other(x - 1u); }
+static U other(U x) { return f_mutual(x / 2u) + 1u; }
+U cccc_mutual(U x) { return f_mutual(x); }
+// This one doesn't: the other one is too large. Its first call is in there, before it is known what becomes of it.
+static U larger(U x);
+static U f_first_call(U x) { return larger(x >> 1) ^ 5u; }
+static U larger(U x) { S8 S1 return x % 4u == 0u ? x : f_first_call(x); }
+U larger_ones(U x) { return larger(larger(larger(larger(x)))); }
+U bbcc_first_call(U x) { return f_first_call(x); }
 static U f_twice(jmp_buf b) { return (U)_setjmp(b); }
 U cccc_twice(U x) { jmp_buf b; return f_twice(b) + x; }
 static __attribute__((target("avx2"))) U f_target BODY(S1)
@@ -142,18 +170,24 @@ U cccc_cold(U x) { return CALLS(f_cold); }
 static __attribute__((cold)) U f_cold_small BODY(S1)
 U bbcc_cold_small(U x) { return CALLS(f_cold_small); }
 
-// Its objects: 1,024 bytes a function, and 4 times that for all that are needed at once.
+// Its objects: 1,024 bytes a function, and 4 times that for a caller's bodies. A body takes an object that another one has left if it is large
+// enough.
 __attribute__((noinline)) U sum(const unsigned char* p, U n) { U s = 0; for (U i = 0; i < n; i++) { s = s * 31u + p[i]; } return s; }
 static U f_kilobyte(U x) { unsigned char b[1024]; memset(b, (int)x, sizeof(b)); return sum(b, sizeof(b)); }
 U bbcc_kilobyte(U x) { return f_kilobyte(x) + f_kilobyte(x + 1u); }
 static U f_more_bytes(U x) { unsigned char b[1040]; memset(b, (int)x, sizeof(b)); return sum(b, sizeof(b)); }
 U cccc_more_bytes(U x) { return f_more_bytes(x); }
-typedef struct { unsigned char b[800]; } Large;
-__attribute__((noinline)) U sums(Large a, Large b, Large c, Large d, Large e, Large f) { return sum(a.b, 800) + sum(b.b, 800) * 3u + sum(c.b, 800) * 5u + sum(d.b, 800) * 7u + sum(e.b, 800) * 9u + sum(f.b, 800) * 11u; }
-static Large f_five_at_once(U x) { Large l; memset(&l, (int)x, sizeof(l)); return l; }
-U bbcc_five_at_once(U x) { Large l; memset(&l, 1, sizeof(l)); return sums(f_five_at_once(x), f_five_at_once(x + 1u), f_five_at_once(x + 2u), l, f_five_at_once(x + 4u), f_five_at_once(x + 5u)); }
-static Large f_six_at_once(U x) { Large l; memset(&l, (int)x, sizeof(l)); return l; }
-U cccc_six_at_once(U x) { return sums(f_six_at_once(x), f_six_at_once(x + 1u), f_six_at_once(x + 2u), f_six_at_once(x + 3u), f_six_at_once(x + 4u), f_six_at_once(x + 5u)); }
+// The first five have 4,000 bytes together, and a sixth would have 4,950.
+#define FILLED(name, size) static U name(U x) { unsigned char b[size]; memset(b, (int)x, size); return sum(b, size); }
+FILLED(up_a, 700) FILLED(up_b, 750) FILLED(up_c, 800) FILLED(up_d, 850) FILLED(up_e, 900)
+FILLED(f_fifth_larger, 900)
+U bbcc_fifth_larger(U x) { return up_a(x) + up_b(x) + up_c(x) + up_d(x) + f_fifth_larger(x); }
+FILLED(f_sixth_larger, 950)
+U cccc_sixth_larger(U x) { return up_a(x) + up_b(x) + up_c(x) + up_d(x) + up_e(x) + f_sixth_larger(x); }
+// All of these are in the first one's place.
+FILLED(down_a, 1000) FILLED(down_b, 990) FILLED(down_c, 980) FILLED(down_d, 970)
+FILLED(f_fifth_smaller, 960)
+U bbcc_fifth_smaller(U x) { return down_a(x) + down_b(x) + down_c(x) + down_d(x) + f_fifth_smaller(x); }
 
 // All bodies together count for that. Of 256 calls here, some stay.
 static U f_many BODY(S4)
@@ -187,12 +221,12 @@ int main(void)
 #define SHOW(call) printf("%s %u\n", #call, call)
     U x = 12345;
     SHOW(bbcc_one_step(x)); SHOW(cbcc_four_steps(x)); SHOW(cccc_five_steps(x)); SHOW(cbcc_external(x)); SHOW(cbcc_nine_steps(x, 7)); SHOW(cccc_ten_steps(x, 7));
-    SHOW(cbcc_condition(x)); SHOW(cbcc_step(x)); SHOW(cbcc_do(x)); SHOW(cccc_behind(x)); SHOW(cbcc_fits_five(x)); SHOW(cccc_fits_not_six(x)); SHOW(cbcc_external_four(x));
-    SHOW(cccc_external_five(x)); SHOW(cbcc_two_large(x)); SHOW(cccc_two_larger(x)); SHOW(bbcc_two_calls(x)); SHOW(bbcc_once(x)); SHOW(cbcc_once_large(x));
+    SHOW(cbcc_condition(x)); SHOW(cbcc_step(x)); SHOW(cbcc_do(x)); SHOW(cccc_before(x)); SHOW(cccc_behind_for(x)); SHOW(cccc_behind_while(x)); SHOW(cccc_behind_do(x)); SHOW(cbcc_fits_five(x)); SHOW(cccc_fits_not_six(x)); SHOW(cbcc_external_four(x));
+    SHOW(cccc_external_five(x)); SHOW(cbcc_two_large(x)); SHOW(cccc_two_larger(x)); SHOW(bbcc_two_calls(x)); SHOW(bbcc_once(x)); SHOW(cbcc_once_more(x)); SHOW(cbcc_once_large(x));
     SHOW(cccc_once_too_large(x)); SHOW(cccc_external_once(x)); SHOW(cccc_in_table(x)); SHOW(table[0](x)); SHOW(cbcb_hinted(x)); SHOW(cccc_never_mind(x)); SHOW(bbbb_always(x));
-    SHOW(cbcc_outer(x)); SHOW(cccc_inside(x)); SHOW(cbcc_passed(x)); SHOW(cccc_passed_large(x)); SHOW(cccc_weak(x)); SHOW(cccc_pragma(x)); SHOW(cccc_variable(x));
-    SHOW(cccc_itself(x)); SHOW(cccc_twice(x)); SHOW(cccc_target(x)); SHOW(cccc_static(x)); SHOW(cccc_static(x)); SHOW(cccc_name(x)); SHOW(cccc_noipa(x)); SHOW(cccc_optnone(x));
-    SHOW(cccc_cold(x)); SHOW(bbcc_cold_small(x)); SHOW(bbcc_kilobyte(x)); SHOW(cccc_more_bytes(x)); SHOW(bbcc_five_at_once(x)); SHOW(cccc_six_at_once(x)); SHOW(cccc_many(x)); SHOW(cbcc_fewer(x));
+    SHOW(cbcc_outer(x)); SHOW(cccc_inside(x)); SHOW(cbcc_passed(x)); SHOW(cccc_passed_large(x)); SHOW(cccc_passed_too(x)); SHOW(cccc_parentheses(x)); SHOW(cccc_weak(x)); SHOW(cccc_pragma(x)); SHOW(cccc_variable(x));
+    SHOW(cccc_dots(x)); SHOW(bbbb_leaf(x)); SHOW(cccc_mutual(x)); SHOW(larger_ones(x)); SHOW(bbcc_first_call(x)); SHOW(cccc_twice(x)); SHOW(cccc_target(x)); SHOW(cccc_static(x)); SHOW(cccc_static(x)); SHOW(cccc_name(x)); SHOW(cccc_noipa(x)); SHOW(cccc_optnone(x));
+    SHOW(cccc_cold(x)); SHOW(bbcc_cold_small(x)); SHOW(bbcc_kilobyte(x)); SHOW(cccc_more_bytes(x)); SHOW(bbcc_fifth_larger(x)); SHOW(cccc_sixth_larger(x)); SHOW(bbcc_fifth_smaller(x)); SHOW(cccc_many(x)); SHOW(cbcc_fewer(x));
     SHOW(frame_one(x)); SHOW(frame_eight(x));
     return 0;
 }
