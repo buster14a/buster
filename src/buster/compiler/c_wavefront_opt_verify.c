@@ -633,7 +633,7 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
         {
             wf_verify_fail(res, WF_VERIFY_ERR_CALL_SIGNATURE, fi, bb, iid, "not an aggregate, or no class one can have");
         }
-        else if (op == WF_IR_OP_VA_ARG && (cls == WF_IR_ABI_VEC32 || cls == WF_IR_ABI_VEC64))
+        else if (op == WF_IR_OP_VA_ARG && (wf_ir_abi_base(cls) == WF_IR_ABI_VEC32 || wf_ir_abi_base(cls) == WF_IR_ABI_VEC64))
         {
             wf_verify_fail(res, WF_VERIFY_ERR_CALL_SIGNATURE, fi, bb, iid, "va_arg of a class that no unnamed argument has");
         }

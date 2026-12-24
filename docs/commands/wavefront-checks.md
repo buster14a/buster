@@ -1,6 +1,6 @@
 # Wavefront: checkers, generators and diagnostics
 
-What finds a wrong object or a missing diagnostic: `wf_objcheck`, `wf_gen`, `wf_sema`, `wf_fuzz`, the fixture suites and the
+What finds a wrong object or a missing diagnostic: `wf_objcheck`, `wf_gen`, `wf_calls`, `wf_sema`, `wf_fuzz`, the fixture suites and the
 diagnostic pairs. Part of [the wavefront guide](wavefront.md), which has the tools, the builds and the gates.
 
 ## The object checker (`wf_objcheck`, #5837)
@@ -149,7 +149,46 @@ expressions. It runs only when named. **The merge queue** names it beside
 fails. Pull requests don't run it: run it before queueing. **The nightly snapshot's run** names it on the 9700X, after the wavefront
 block's measurements are kept (`9700x.yml`), so a failure fails that run without losing them. The list was checked with gcc 13, 15 and 16. gcc before 15 zeroes the
 rest of a union, which C leaves unspecified, so a failure that only they show can be that. Not covered: `__int128`, `long double` and
-vectors in expressions, variable length arrays, flexible array members, and the ABI harness of #5638.
+vectors in expressions, variable length arrays and flexible array members.
+
+## Generated calls (`wf_calls`, #6284)
+
+A caller and a callee from one compiler can share a mistake. `tools/wavefront/wf_calls.c` draws signatures, compiles a caller and a
+callee for each in two units with `buster-wf-cc`, `buster-wf-opt`, clang and gcc, and links and runs every pairing.
+
+```sh
+clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_calls.c -o build/wf_calls
+build/wf_calls run --config base --cases 1..1500 --known tests/wavefront/calls/known.tsv  # build/buster-wf-cc and build/buster-wf-opt unless --cc and --opt name others
+build/wf_calls run --config v3 --cases 601..3000                                          # new cases: every failure is shrunk
+build/wf_calls run --config aarch64 --cases 1..500                                        # clang and gcc for AArch64
+build/wf_calls replay base:0400000003000100430001000h                                     # one case, and what each pairing makes of it
+build/wf_calls self-test
+```
+
+- **Signatures** have results and up to 30 arguments of 23 scalar types (`_Bool`, `__int128`, binary128 and complex ones among them),
+  vectors of 8 to 64 bytes, and structs and unions: equal members, arrays, nested, empty, packed and overaligned ones, bit-fields. Runs
+  of `long` and `double` use the registers up. Some arguments are variable. Calls are direct, through a pointer or without a prototype, and some
+  callees pass their arguments, or their `va_list`, on to the caller's unit.
+- **Each value has bytes that name its argument,** so a report says whose a wrong one is. Padding isn't compared. The program around the
+  cases also checks narrow values extended by their reader, sizes and alignments, the addresses of parameters, the stack's alignment and
+  the caller's variables after the call. It makes each call at four stack alignments, and runs each case in a process of its own.
+- **Configurations:** `base` compares `buster-wf-cc` and `buster-wf-opt -O2`. `v3` and `v4` have `-march=x86-64-v3` and `-v4`, and
+  `buster-wf-opt` at `-O0` and `-O2`. `aarch64` has only clang and gcc until buster has that target (`--cc` and `--opt` add a driver), and needs
+  `gcc-aarch64-linux-gnu` and, elsewhere than on Arm, `qemu-user`. No gate runs it yet.
+- **Results** name what is wrong: `cc>gcc` is `buster-wf-cc`'s caller with gcc's callee, `->opt` a callee that `buster-wf-opt` refuses, and
+  `opt>~` a caller that it leaves to `-O0`'s code.
+- **[`known.tsv`](../../tests/wavefront/calls/known.tsv)** lists known failures by issue: refusals by their words and count, and wrong pairings
+  by case. Where clang and gcc differ, the case names a split, a rule that the list defines with both answers, and its line
+  has all pairings that may go wrong, since that varies with their versions. One that buster gets wrong with both needs an issue too. A new failure fails the run, and so does a listed one that passes or changes.
+- **A failure shrinks** as `wf_gen`'s do. Read the reasons below the shrunk program: a mistake in one place shifts what comes after it.
+
+`self-test` puts faulty compilers in `cc`'s place, clang with a change: a convention that caller and callee share (each pairing with
+another compiler finds it, the one with itself doesn't), narrow arguments that nobody extends, a wrong result, a crash and refusals. It also checks that a case whose
+result is left out, repeated or unexpected stops the run. **The `calls`
+gate** (`wf_gates --only calls`) runs it, then 1,500 cases of `base` and 600 each of `v3` and `v4`, on every pull request.
+
+Not covered: `_Float16`, which buster doesn't have, types whose `typedef` changes an alignment, and the hidden result's address in `rax`, which
+`opt_exec/abi.c` checks.
 
 ## Fixture suites (#5992)
 

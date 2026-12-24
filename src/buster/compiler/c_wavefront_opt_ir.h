@@ -665,8 +665,18 @@ enum WfOptAbiClass
     WF_IR_ABI_VEC64 = 17, // one zmm register, with an AVX-512 target
     WF_IR_ABI_COUNT = 18,
 };
+// A class that takes registers also says where its argument goes on the stack once they have run out (#6284): at a multiple of 16 for
+// a structure that has that alignment, and at the next eightbyte for a packed vector. Without either it is the class's own.
+#define BUSTER_WF_IR_ABI_BASE 31u
+#define BUSTER_WF_IR_ABI_AT8 32u
+#define BUSTER_WF_IR_ABI_AT16 64u
 #define BUSTER_WF_IR_ABI_SHIFT 8u
 #define BUSTER_WF_IR_CALL_ABI_SHIFT 14u
+
+static inline uint32_t wf_ir_abi_base(uint32_t cls)
+{
+    return cls & BUSTER_WF_IR_ABI_BASE;
+}
 
 // The class of each eightbyte of a class that takes registers: 0 none, 1 a general register, 2 a vector register, and 3 the
 // whole 16, 32 or 64 bytes in one vector register.
@@ -678,13 +688,15 @@ static inline uint8_t wf_ir_abi_part(uint8_t cls, uint32_t part)
         [WF_IR_ABI_PAD_INT] = { 0u, 1u }, [WF_IR_ABI_PAD_SSE] = { 0u, 2u }, [WF_IR_ABI_VEC16] = { 3u, 0u },
         [WF_IR_ABI_VEC32] = { 3u, 0u },   [WF_IR_ABI_VEC64] = { 3u, 0u },
     };
-    return cls < WF_IR_ABI_COUNT && part < 2u ? parts[cls][part] : 0u;
+    const uint32_t base = wf_ir_abi_base(cls);
+    return base < WF_IR_ABI_COUNT && part < 2u ? parts[base][part] : 0u;
 }
 
 // The bytes that each register of an aggregate of class CLS holds.
 static inline uint8_t wf_ir_abi_part_bytes(uint8_t cls)
 {
-    return cls == WF_IR_ABI_VEC64 ? 64u : cls == WF_IR_ABI_VEC32 ? 32u : cls == WF_IR_ABI_VEC16 ? 16u : 8u;
+    const uint32_t base = wf_ir_abi_base(cls);
+    return base == WF_IR_ABI_VEC64 ? 64u : base == WF_IR_ABI_VEC32 ? 32u : base == WF_IR_ABI_VEC16 ? 16u : 8u;
 }
 
 // The bytes of the copy that an aggregate of class CLS is put together in from its registers.
@@ -700,22 +712,28 @@ static inline uint32_t wf_ir_abi_reg_bytes(uint8_t cls)
     return wf_ir_abi_part(cls, 1u) != 0u ? 16u : wf_ir_abi_part(cls, 0u) != 0u ? wf_ir_abi_part_bytes(cls) : 0u;
 }
 
-// Whether CLS is a class that an aggregate of SIZE bytes can have: one ymm or zmm register holds just its own size.
-static inline bool wf_ir_abi_can_be(uint64_t cls, uint64_t size)
-{
-    return cls != WF_IR_ABI_NONE && cls < WF_IR_ABI_COUNT && (cls != WF_IR_ABI_VEC32 || size == 32u) && (cls != WF_IR_ABI_VEC64 || size == 64u);
-}
-
 // Whether an aggregate of class CLS is returned in the object whose address the caller passes.
 static inline bool wf_ir_abi_in_memory(uint32_t cls)
 {
     return cls == WF_IR_ABI_MEMORY || (cls >= WF_IR_ABI_MEMORY16 && cls <= WF_IR_ABI_MEMORY64);
 }
 
+// Whether CLS is a class that an aggregate of SIZE bytes can have: one ymm or zmm register holds just its own size.
+static inline bool wf_ir_abi_can_be(uint64_t cls, uint64_t size)
+{
+    const uint64_t base = cls & BUSTER_WF_IR_ABI_BASE;
+    const uint64_t at = cls & ~(uint64_t)BUSTER_WF_IR_ABI_BASE;
+    const bool wide = base == WF_IR_ABI_VEC16 || base == WF_IR_ABI_VEC32 || base == WF_IR_ABI_VEC64;
+    const bool placed = at == 0u || (at == BUSTER_WF_IR_ABI_AT8 && wide) || (at == BUSTER_WF_IR_ABI_AT16 && base >= WF_IR_ABI_INT && base != WF_IR_ABI_VEC16 && !wf_ir_abi_in_memory((uint32_t)base));
+    return placed && base != WF_IR_ABI_NONE && base < WF_IR_ABI_COUNT && (base != WF_IR_ABI_VEC32 || size == 32u) && (base != WF_IR_ABI_VEC64 || size == 64u);
+}
+
 // What the offset of an argument of class CLS among those on the stack is a multiple of.
 static inline uint32_t wf_ir_abi_align(uint32_t cls)
 {
-    return cls == WF_IR_ABI_MEMORY64 || cls == WF_IR_ABI_VEC64   ? 64u
+    return (cls & BUSTER_WF_IR_ABI_AT8) != 0u                     ? 8u
+           : (cls & BUSTER_WF_IR_ABI_AT16) != 0u                    ? 16u
+           : cls == WF_IR_ABI_MEMORY64 || cls == WF_IR_ABI_VEC64   ? 64u
            : cls == WF_IR_ABI_MEMORY32 || cls == WF_IR_ABI_VEC32 ? 32u
            : cls == WF_IR_ABI_MEMORY16 || cls == WF_IR_ABI_X87 || cls == WF_IR_ABI_VEC16 ? 16u
                                                                                            : 8u;

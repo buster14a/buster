@@ -2707,7 +2707,7 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_call_abi(const WfOptSoAFunc* sf,
             if (agg && size != 0u)
             {
                 const uint8_t mop = size <= BUSTER_WF_B2_SMALL_COPY ? WF_MOP2_COPY : WF_MOP2_MEMCPY;
-                const uint8_t width = mop == WF_MOP2_COPY ? wf_b2_copy_piece(size, align) : 0u; // one with a vector is aligned to it
+                const uint8_t width = mop == WF_MOP2_COPY ? wf_b2_copy_piece(size, wf_ir_abi_align(wf_ir_abi_base(cls))) : 0u; // one with a vector is aligned to it
                 (void)wf_b2_soa_push_m(&stack[nstack + 1u], mop, width, BUSTER_WF_B2_OUTGOING,
                                        BUSTER_WF_VMOP_F_SIDE_EFFECT | BUSTER_WF_VMOP_F_HAS_IMM, i, ni, ni, from.base, ni, stk, size);
                 nstack += 1u;

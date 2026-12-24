@@ -972,6 +972,13 @@ static void wf_ke_places(const WfEmit* e, WfEmitPlaces* p)
     }
 }
 
+// Where parameter K is, an aggregate that didn't come in registers, from rbp. An empty one came nowhere and has nothing to read, but
+// its address may still be asked for.
+static int32_t wf_ke_param_at(const WfEmit* e, const WfEmitPlaces* p, uint32_t k)
+{
+    return p->cls[k] == WF_IR_ABI_EMPTY ? -(int32_t)e->scratch : p->stack[k];
+}
+
 // The parameters, the ops up to COUNT of the first block, from where System V passes them to where B2 wants them. What
 // goes to memory goes first; then the registers trade places; then the rest is read from the stack. The addresses of the
 // aggregates' copies among them are made last.
@@ -1028,16 +1035,15 @@ static void wf_ke_params(WfEmit* e, const WfOptPhysMop* m, uint32_t count, const
                 }
             }
         }
+        else if ((m[i].flags & BUSTER_WF_PMOP_F_HAS_MEM) != 0u && e->mod->param_tys[e->fn->param_off + k] == WF_IR_TY_AGG)
+        {
+            // Its address goes to a slot. rax passes nothing, and no parameter is in its register yet.
+            wf_ke_lea(e, BUSTER_WF_EMIT_RAX, BUSTER_WF_EMIT_RBP, wf_ke_param_at(e, p, k));
+            wf_ke_store(e, 8u, BUSTER_WF_EMIT_RAX, BUSTER_WF_EMIT_RBP, slot);
+        }
         else if (p->cls[k] != WF_IR_ABI_EMPTY)
         {
-            // rax passes nothing, and no parameter is in its register yet. An aggregate's address goes to a slot.
             const bool agg = (m[i].flags & BUSTER_WF_PMOP_F_HAS_MEM) == 0u;
-            if (!agg && e->mod->param_tys[e->fn->param_off + k] == WF_IR_TY_AGG)
-            {
-                wf_ke_lea(e, BUSTER_WF_EMIT_RAX, BUSTER_WF_EMIT_RBP, p->stack[k]);
-                wf_ke_store(e, 8u, BUSTER_WF_EMIT_RAX, BUSTER_WF_EMIT_RBP, slot);
-                continue;
-            }
             if (m[i].width > 16u)
             {
                 // Whole, or the first load from the slot would wait for eight small stores.
@@ -1073,7 +1079,7 @@ static void wf_ke_params(WfEmit* e, const WfOptPhysMop* m, uint32_t count, const
             const bool agg = e->mod->param_tys[e->fn->param_off + k] == WF_IR_TY_AGG;
             if (agg)
             {
-                wf_ke_lea(e, dst, BUSTER_WF_EMIT_RBP, p->cls[k] == WF_IR_ABI_EMPTY ? -(int32_t)e->scratch : p->stack[k]);
+                wf_ke_lea(e, dst, BUSTER_WF_EMIT_RBP, wf_ke_param_at(e, p, k));
             }
             else
             {
@@ -2329,11 +2335,12 @@ static void wf_ke_va_arg(WfEmit* e, WfOptPhysMop m)
             wf_ke_rr(e, WF_MOP2_ADD_RR, 8u, fp, fp, at);
             wf_ke_bump(e, ap, BUSTER_WF_EMIT_VA_FP, (int32_t)(16u * xmms));
         }
-        if (cls == WF_IR_ABI_INT || cls == WF_IR_ABI_INT_INT)
+        const uint32_t base = wf_ir_abi_base(cls);
+        if (base == WF_IR_ABI_INT || base == WF_IR_ABI_INT_INT)
         {
             wf_ke_move(e, at, gp, 8u);
         }
-        else if (cls == WF_IR_ABI_SSE || cls == WF_IR_ABI_VEC16)
+        else if (base == WF_IR_ABI_SSE || base == WF_IR_ABI_VEC16)
         {
             wf_ke_move(e, at, fp, 8u);
         }

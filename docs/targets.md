@@ -170,10 +170,10 @@ By [Arm's standard](https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aap
 
 **A harness checks calls.** It runs every pair of caller and callee among Buster, clang and gcc, over generated
 signatures. It covers the rules above and `_Bool`, empty, nested and overaligned structs, complex and binary128 values,
-narrow results, promotions, and calls between units. It runs on x86-64 first. Each failure is one of four: a listed
-x86-64 defect (some are open, as [#6098](https://github.com/buster14a/buster/issues/6098) and
-[#6099](https://github.com/buster14a/buster/issues/6099)), a new one, an AArch64 one, or a case where clang and gcc
-differ.
+narrow results, promotions, and calls between units. Each failure is one of four: a listed x86-64 defect (some are open, as
+[#6098](https://github.com/buster14a/buster/issues/6098)), a new one, an AArch64 one, or a case where clang and gcc differ.
+It is [`wf_calls`](commands/wavefront-checks.md#generated-calls-wf_calls-6284), and `wf_gates` runs it for x86-64. For AArch64 it
+compares clang and gcc so far, and Buster joins them with `--cc` and `--opt`.
 
 ## What AArch64 needs beyond the description
 

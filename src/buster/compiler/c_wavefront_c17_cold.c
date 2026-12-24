@@ -8170,7 +8170,7 @@ static void wf_call_full_struct_arg_cold(
         uint8_t fp0 = 0u;
         if (BUSTER_UNLIKELY(scls == WF_SYSV_X87))
         {
-            *io_stack_qwords = (*io_stack_qwords + 1u) & ~1u;
+            *io_stack_qwords = wf_sysv_stack_align(eng, aty, scls) >= 16u ? (*io_stack_qwords + 1u) & ~1u : *io_stack_qwords;
             arg_cls[a] = 3u;
             arg_loc[a] = *io_stack_qwords;
             *io_stack_qwords += 2u;

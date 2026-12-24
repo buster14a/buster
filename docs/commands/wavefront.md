@@ -55,7 +55,7 @@ Read the one for what you change; this file has what every change needs: the too
 | [Optimizer](wavefront-optimizer.md) | `buster-wf-opt`: its code and encoder, the checks on B1 and B2, whole-program differentials |
 | [Inlining](wavefront-inlining.md) | `buster-wf-opt`: which calls take the function's body, and how |
 | [Wide vectors and masks](wavefront-wide.md) | `buster-wf-opt`: vectors of 32 and 64 bytes and masks, in registers, in arithmetic and in calls |
-| [Checks](wavefront-checks.md) | `wf_objcheck`, `wf_gen`, `wf_sema`, `wf_fuzz`, fixture suites, diagnostics |
+| [Checks](wavefront-checks.md) | `wf_objcheck`, `wf_gen`, `wf_calls`, `wf_sema`, `wf_fuzz`, fixture suites, diagnostics |
 | Value fixtures: [text](wavefront-fixtures-text.md), [values](wavefront-fixtures-values.md), [code](wavefront-fixtures-code.md) | what each program in `tests/wavefront/values/` tests |
 
 Each holds at most 60,000 bytes, which `tools/ci/guide-size.c` checks. When one is full, split it by subject, or move what a
@@ -81,6 +81,7 @@ fixture or a function does into its own comment.
 | `wf_objcheck` | `tools/wavefront/wf_objcheck.c`, `wf_objcheck_flow.c`, `wf_objcheck_faults.c`, `wf_objrecord.h` | Whether an object is well formed, from its bytes alone (#5837): sections, symbols, relocations, instructions, branch targets, stack, callee-saved registers and `.eh_frame`, and one JSON record for each object ([the checks guide](wavefront-checks.md#the-object-checker-wf_objcheck-5837)) |
 | `wf_t3_trips` | `tools/wavefront/wf_t3_trips.c`, `tools/wavefront/wf_t3_trips_rt.c` | T3.1 (#4969) trip counts: rewrites the scans `wf_opt_b1_test --t3-report` found in a preprocessed unit so that a run records the bytes each scan execution examined; `report` prints the histogram |
 | `wf_gen` | `tools/wavefront/wf_gen.c` | Generated expressions and initializers against clang and gcc, each failure shrunk to a small program with a token that replays it ([the checks guide](wavefront-checks.md#generated-expressions-and-initializers-wf_gen-5638)); run by `wf_gates`' `gen` gate |
+| `wf_calls` | `tools/wavefront/wf_calls.c` | Generated signatures, every caller and callee among both drivers, clang and gcc linked and run ([the checks guide](wavefront-checks.md#generated-calls-wf_calls-6284)); run by `wf_gates`' `calls` gate |
 | `wf_pptok` | `tools/wavefront/wf_pptok.c` | Preprocessing tokens in every place a macro can put them, against clang's and gcc's frozen answers ([the preprocessor guide](wavefront-preprocessor.md#preprocessing-tokens-by-macro-place-5895)); run by `wf_gates`' `self` gate |
 | `wf_sema` | `tools/wavefront/wf_sema.c`, `wf_sema_cells.c` | C's types and constant expressions, each form in each place, against clang's and gcc's frozen answers ([the checks guide](wavefront-checks.md#types-and-constant-expressions-wf_sema-4961)); run by `wf_gates`' `self` gate for both drivers |
 | `wf_fuzz` | `tools/wavefront/wf_fuzz.c` | In-process Wavefront C17 libFuzzer target (one reused engine, ASan+UBSan+fuzzer, label check, no disk I/O; CI's `fw1` item) |
@@ -318,7 +319,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   ./build/wf_gates
   ```
   Optional filters: `--only GATE[,GATE...]` of `build`, `self`, `tile`, `ctest`, `sqlite`, `lua`, `musl`, `rad`,
-  `skip`, `objcheck`, `opt`, `san`, `cxx` (or `all`), `--except GATE[,GATE...]`, `--inputs DIR`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--rad`,
+  `skip`, `objcheck`, `opt`, `san`, `cxx`, `calls` (or `all`), `--except GATE[,GATE...]`, `--inputs DIR`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--rad`,
   `--rad-system-headers`, `--clang`, `--arch NAME`, `--host-flags FLAGS`, `--linker`, `--require-qemu`, `--tmp`,
   `--keep-tmp`. An unknown option or gate name fails (#5466).
 
@@ -332,7 +333,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   ./build/wf_gates --only msan --arch vector --inputs /tmp/wf-inputs
   ./build/wf_gates --only tsan,csmith,gen --arch vector --inputs /tmp/wf-inputs
   ```
-  The default (`all`) runs the thirteen gates; `--only msan`, `--only tsan` (#5467), `--only csmith`
+  The default (`all`) runs the fourteen gates; `--only msan`, `--only tsan` (#5467), `--only csmith`
   ([the optimizer guide](wavefront-optimizer.md#differential-runs-wf_opt_diff-5524)) and `--only gen`
   ([the checks guide](wavefront-checks.md#generated-expressions-and-initializers-wf_gen-5638)) run only when named and build only their own drivers (plus `buster-wf-cc`
   for `tsan`'s single-threaded object oracle):
@@ -352,6 +353,8 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     be another part of that program, as `wf_opt_ir_test.c` is.
   - `cxx` ([#6135](https://github.com/buster14a/buster/issues/6135)) holds the C++ driver's tokens and declarations against
     clang's ([guide](cxx.md#checks)).
+  - `calls` ([#6284](https://github.com/buster14a/buster/issues/6284)) runs `wf_calls`' self-test and 2,700 generated signatures between
+    both drivers, clang and gcc ([the checks guide](wavefront-checks.md#generated-calls-wf_calls-6284)). It needs `gcc`.
   - `san` enables LeakSanitizer (`detect_leaks=1`). Because the drivers exit via `SYS_exit_group` past `atexit`,
     `c_wavefront_sys.h`'s `wf_sys_exit` calls `__lsan_do_leak_check()` under ASan/LSan (respecting `detect_leaks=0`).
   - `msan` builds at `-O1` with `-fsanitize=memory -fsanitize-memory-track-origins=2 -fno-omit-frame-pointer` and

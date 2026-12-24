@@ -5227,19 +5227,26 @@ static uint8_t wf_b1_abi_class(WfB1FnCtx* fc, uint32_t wty, uint32_t place, uint
     {
         cls = WF_SYSV_MEMORY;
     }
-    // The IR's classes of a ymm and a zmm register have the vector's own alignment on the stack; a packed structure has not.
-    const bool wide = cls == WF_SYSV_WIDE && (place == WF_B1_ABI_RESULT || align == *size);
+    else if (cls == WF_SYSV_X87 && place != WF_B1_ABI_RESULT && align < 16u)
+    {
+        cls = WF_SYSV_MEMORY; // a packed structure of a long double takes the next eightbytes
+    }
+    const bool wide = cls == WF_SYSV_WIDE && (align == *size || align <= 16u || place == WF_B1_ABI_RESULT);
     if (cls == WF_SYSV_NONE || (cls > WF_SYSV_VEC16 && !wide))
     {
-        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, cls == WF_SYSV_WIDE ? "a packed aggregate argument that is a vector wider than 16 bytes"
-                                                                            : "an aggregate that System V passes in no way the IR has");
+        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "an aggregate that System V passes in no way the IR has");
         cls = WF_SYSV_MEMORY;
     }
     if ((cls == WF_SYSV_MEMORY && align > 64u) || (cls == WF_SYSV_X87 && align > 16u))
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "an aggregate argument aligned to more than 64 bytes");
     }
-    return wide                                        ? (uint8_t)(*size == 64u ? WF_IR_ABI_VEC64 : WF_IR_ABI_VEC32)
+    // Where an argument in registers goes on the stack once they have run out, if that isn't the class's own place.
+    const uint32_t at = place == WF_B1_ABI_RESULT || cls < WF_SYSV_INT     ? 0u
+                        : align <= 8u && (wide || cls == WF_SYSV_VEC16) ? BUSTER_WF_IR_ABI_AT8
+                        : align == 16u && cls != WF_SYSV_VEC16          ? BUSTER_WF_IR_ABI_AT16
+                                                                          : 0u;
+    return wide || at != 0u                       ? (uint8_t)((!wide ? cls : *size == 64u ? WF_IR_ABI_VEC64 : WF_IR_ABI_VEC32) | at)
            : cls != WF_SYSV_MEMORY || align < 16u ? (uint8_t)cls
            : align < 32u                        ? (uint8_t)WF_IR_ABI_MEMORY16
            : align < 64u                        ? (uint8_t)WF_IR_ABI_MEMORY32

@@ -31843,7 +31843,7 @@ static uint64_t wf_bind_params_slow_cold(WfEngine* eng, uint32_t mc, uint32_t np
             }
             else if (scls == WF_SYSV_X87)
             {
-                n_stack = (n_stack + 1u) & ~1u;
+                n_stack = wf_sysv_stack_align(eng, pty, scls) >= 16u ? (n_stack + 1u) & ~1u : n_stack; // a packed structure takes the next two
                 const int32_t in_disp = 16 + (int32_t)(n_stack * 8u);
                 n_stack += 2u;
                 if (pid != 0u)
