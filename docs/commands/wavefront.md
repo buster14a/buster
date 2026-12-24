@@ -36,6 +36,11 @@ become one text with two emitters, so the lowering that only finds errors goes; 
 its definition; and a refusal never hides an error ([#6089](https://github.com/buster14a/buster/issues/6089)). It is a
 design; the engine does not use it.
 
+[The structure](../structure.md), [the hosts](../hosts.md) and [the targets](../targets.md): the engine as modules in
+the build that the linker has, on AVX2, Arm, macOS and Windows, and writing code for AArch64 Linux
+([#6265](https://github.com/buster14a/buster/issues/6265)). They are designs; the engine runs on Linux x86-64 with AVX-512
+and writes code for x86-64 Linux only.
+
 ## Guides
 
 Read the one for what you change; this file has what every change needs: the tools, the options, the build and the gates.
