@@ -119,34 +119,13 @@ static uint32_t wf_inl_next_callee(WfB1ModuleCtx* mc, uint32_t fi, uint32_t* at)
     return result;
 }
 
-// Whether G calls a function that can return twice, as clang's returns_twice list has them. Each symbol of the module is looked
-// at once, and G's rows only where the unit has such a function.
-static bool wf_inl_returns_twice(WfB1ModuleCtx* mc, const WfOptFunc* g)
+// Whether G calls a function that can return twice.
+static bool wf_inl_returns_twice(const WfB1ModuleCtx* mc, const WfOptFunc* g)
 {
-    static const char names[7][12] = { "setjmp", "_setjmp", "sigsetjmp", "__sigsetjmp", "savectx", "vfork", "getcontext" };
-    const WfOptModule* const mod = mc->mod;
-    WfInline* const inl = &mc->inl;
-    for (uint32_t i = inl->twice_seen; i < mod->sym_count; i += 1u)
-    {
-        const WfOptSymbol* const s = &mod->syms[i];
-        const bool may = s->name_len >= 5u && s->name_len <= 11u;
-        for (uint32_t k = 0u; k < 7u && may; k += 1u)
-        {
-            if (s->name_len == strlen(names[k]) && memcmp(mod->str_pool + s->name_off, names[k], s->name_len) == 0 && inl->twice_count < 8u)
-            {
-                inl->twice[inl->twice_count] = i;
-                inl->twice_count += 1u;
-            }
-        }
-    }
-    inl->twice_seen = mod->sym_count;
     bool result = false;
-    for (uint32_t i = 0u; i < g->inst_count && inl->twice_count != 0u && !result; i += 1u)
+    for (uint32_t i = 0u; i < g->inst_count && mc->has_returns_twice && !result; i += 1u)
     {
-        for (uint32_t k = 0u; k < inl->twice_count; k += 1u)
-        {
-            result = result || (g->insts[i].op == WF_IR_OP_CALL && g->aux[i].alias_id == inl->twice[k]);
-        }
+        result = g->insts[i].op == WF_IR_OP_CALL && (mc->mod->syms[g->aux[i].alias_id].flags & BUSTER_WF_IR_SYM_RETURNS_TWICE) != 0u;
     }
     return result;
 }

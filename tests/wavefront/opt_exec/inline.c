@@ -389,7 +389,25 @@ _Atomic int counter;
 AI int bump(int by) { counter += by; const int old = counter++; return old * 2 + counter; }
 CALLED _Noreturn void stop(int code) { printf("stopped %d\n", code); exit(code); }
 AI int checks(int x) { if (x < -100) { stop(3); } return x + 1; }
-int atomics(int x) { return bump(x) + bump(2) + checks(x); }
+typedef struct { _Atomic long l; _Atomic unsigned char c; _Atomic(double) d; _Atomic(int*) p; } Cells;
+AI long cells(Cells* a, int by)
+{
+    const long old = a->l;
+    _Atomic short s = (short)by;
+    a->l -= by;
+    a->c += (unsigned char)(by * 3);
+    a->d = a->d * 2 + by;
+    a->p = a->p + 1;
+    s ^= 5;
+    return old + a->l + a->c + (long)a->d + s + *a->p;
+}
+int atomics(int x)
+{
+    int v[3] = { x, x + 1, 7 };
+    Cells a = { .l = x, .c = 250, .d = 1.5, .p = v };
+    const long first = cells(&a, x);
+    return bump(x) + bump(2) + checks(x) + (int)(first * 3 + cells(&a, 9) * 5 + a.l + a.c + *a.p);
+}
 
 int main(void)
 {

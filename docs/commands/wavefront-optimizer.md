@@ -463,10 +463,15 @@ has all of it. No other call is inlined yet. The next steps are in [#6090](https
   is inlined too. The tables hold bodies of up to 131,072 rows.
 - **What stays a call:**
   - a function with several blocks that has a definition;
-  - a function that is `noinline`, weak or variadic, returns twice or calls one that does, or calls itself;
+  - a function that is `noinline`, weak or variadic, returns twice or calls one that does, or calls itself. What returns twice says its
+    declaration or its name, as clang has them, and the symbol keeps it (`BUSTER_WF_IR_SYM_RETURNS_TWICE`): in a caller of such a function
+    B2 shares no spill slots either;
   - a body with a `static` object, `__func__`, a stack that grows or the address of a label;
   - a callee that B1 refuses or that `--bisect-fn` leaves out, and one with another `FENV_ACCESS` than its caller;
   - a call whose arguments don't fit the parameters.
+
+  A function's `target` doesn't matter here, since it doesn't choose instructions. clang and GCC refuse a callee that needs more than its
+  caller has, and we don't yet ([#6252](https://github.com/buster14a/buster/issues/6252)).
 
   A caller that needs such a body takes `-O0`'s code, which [expands the call](wavefront-codegen.md#calls-of-always_inline-functions-are-expanded-where-they-stand-5830)
   within its own limits.
@@ -481,7 +486,7 @@ has all of it. No other call is inlined yet. The next steps are in [#6090](https
   just before and once. Its finished rows stay for its callers and for its own code, which is written only if something refers to it.
 - **Memory:** the rows of a function that goes into others stay for the unit. Any other function's make room for the next one's once its code
   is written (`wf_b1_drop_rows`), so the module needs little more than its longest function does, and its huge pages are counted by that
-  (`tok_longest`). Compiles take 0.4% to 2% fewer cycles than with all rows kept.
+  (`tok_longest`). Compiles take 0.4% to 1.4% fewer cycles than with all rows kept.
 - **The copy** (`wf_inl_take`): names, labels, types and modes are resolved in the rows. What changes is where a value is, so four rows at a
   time go over with their operands looked up in a table. A parameter's place is the argument. Calls, stack objects, branches, phis and
   pooled constants have a bit in a mask and go through the builder's own functions, which keep its counts. So do rows that a
@@ -496,7 +501,8 @@ has all of it. No other call is inlined yet. The next steps are in [#6090](https
 - **Programs, in `wf_gates`' `self` gate:** `opt_exec/inline.c` has what the caller's code must keep: arguments, structures, names, control flow, stack objects,
   constants, calls, and the functions that stay calls. It runs at each level with `--opt-strict`, against clang's output. The object of
   `opt_exec/inline_sizes.c` shows what a program's output can't: functions written with intrinsics have the same size as with the operators that they stand
-  for, no intrinsic has code of its own, and calls that must stay calls still have something to call.
+  for, no intrinsic has code of its own, and calls that must stay calls are in the code (`WF_FX_CALLS`). A build with two planted ones that
+  aren't has to fail that check.
 - **Random programs:** `wf_opt_diff csmith` and `yarpgen` with `--inline --allow-refusals` make each generated function `always_inline`. Its calls have to
   take its body, or, with Csmith's odd seeds, may do either.
 

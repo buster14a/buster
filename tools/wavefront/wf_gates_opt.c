@@ -797,9 +797,35 @@ static bool wf_opt_inline_only(const WfGateCfg* cfg)
     return ok;
 }
 
+// Prints which of the COUNT functions CALLS, each a line of WF_FX_SIZES that starts with `calls_`, has no call of the function named
+// `kept_` like it, and returns how many. CALLED are the object's calls.
+static uint32_t wf_opt_inline_uncalled(char* const* calls, uint32_t count, const WfFxLines* called)
+{
+    uint32_t missing = 0u;
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        const char* const name = calls[i] + strlen("calls_");
+        const int length = (int)strcspn(name, " ");
+        char want[256];
+        snprintf(want, sizeof(want), "calls_%.*s kept_%.*s", length, name, length, name);
+        bool found = false;
+        for (uint32_t c = 0u; c < called->count && !found; c += 1u)
+        {
+            found = strcmp(called->line[c], want) == 0;
+        }
+        if (!found)
+        {
+            printf("  [self] no call: %s\n", want);
+            missing += 1u;
+        }
+    }
+    return missing;
+}
+
 // What only the object shows of the inliner (#6090). opt_exec/inline_sizes.c has functions twice, `wrapped_` with intrinsics and
 // `written_` with the operators that they stand for, which must have the same size. No wrapper `_mm` may have code of its own. Its
-// functions `calls_` each call one named `kept_` that has to stay a call, so it has.
+// functions `calls_` must each have a call of the one named `kept_` like it. With PLANTED two of them have the body instead, which the
+// check must see although their callees are there.
 static bool wf_opt_inline_sizes(const WfGateCfg* cfg)
 {
     enum
@@ -820,13 +846,17 @@ static bool wf_opt_inline_sizes(const WfGateCfg* cfg)
     uint32_t pairs = 0u;
     uint32_t calls = 0u;
     bool ok = true;
-    for (uint32_t l = 0u; l < 3u && ok; l += 1u)
+    for (uint32_t l = 0u; l < 4u && ok; l += 1u)
     {
-        char* av[] = { (char*)cfg->wf_opt_cc_bin, "-std=gnu17", (char*)levels[l], "--opt-strict", "--opt-verify", "-c", src, "-o", obj, NULL };
+        const bool planted = l == 3u;
+        const char* const level = levels[planted ? 1u : l];
+        const uint32_t wrong = planted ? 2u : 0u;
+        char* av[] = { (char*)cfg->wf_opt_cc_bin, "-std=gnu17", (char*)level, planted ? "-DPLANTED" : "-UPLANTED", "--opt-strict", "--opt-verify", "-c", src, "-o", obj, NULL };
         (void)unlink(obj);
         ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0;
         // Sorted, the ones of each kind follow each other in the same order.
         WfFxLines lines = wf_fx_view(obj, WF_FX_SIZES);
+        WfFxLines called = wf_fx_view(obj, WF_FX_CALLS);
         uint32_t first[KINDS] = { 0 };
         uint32_t count[KINDS] = { 0 };
         for (uint32_t i = lines.count; i > 0u; i -= 1u)
@@ -840,15 +870,21 @@ static bool wf_opt_inline_sizes(const WfGateCfg* cfg)
         }
         pairs = count[WRAPPED];
         calls = count[KEPT];
-        ok = ok && lines.ok && pairs != 0u && pairs == count[WRITTEN];
+        ok = ok && lines.ok && called.ok && pairs != 0u && pairs == count[WRITTEN];
         if (ok && (calls == 0u || calls != count[CALLS]))
         {
-            fprintf(stderr, "[self] FAIL: opt_exec/inline_sizes.c %s: %u functions `calls_` need as many `kept_` with code of their own, and there are %u\n", levels[l], count[CALLS], calls);
+            fprintf(stderr, "[self] FAIL: opt_exec/inline_sizes.c %s: %u functions `calls_` need as many `kept_` with code of their own, and there are %u\n", level, count[CALLS], calls);
+            ok = false;
+        }
+        const uint32_t uncalled = ok ? wf_opt_inline_uncalled(lines.line + first[CALLS], calls, &called) : 0u;
+        if (ok && uncalled != wrong)
+        {
+            fprintf(stderr, "[self] FAIL: opt_exec/inline_sizes.c %s %s: %u functions `calls_` don't call the `kept_` one, and it should be %u\n", level, av[3], uncalled, wrong);
             ok = false;
         }
         if (ok && count[INTRINSIC] != 0u)
         {
-            fprintf(stderr, "[self] FAIL: opt_exec/inline_sizes.c %s: %u intrinsics have code of their own, the first %s\n", levels[l], count[INTRINSIC], lines.line[first[INTRINSIC]]);
+            fprintf(stderr, "[self] FAIL: opt_exec/inline_sizes.c %s: %u intrinsics have code of their own, the first %s\n", level, count[INTRINSIC], lines.line[first[INTRINSIC]]);
             ok = false;
         }
         for (uint32_t i = 0u; i < pairs && ok; i += 1u)
@@ -858,15 +894,16 @@ static bool wf_opt_inline_sizes(const WfGateCfg* cfg)
             ok = strcmp(a + strlen(prefixes[WRAPPED]), b + strlen(prefixes[WRITTEN])) == 0;
             if (!ok)
             {
-                fprintf(stderr, "[self] FAIL: opt_exec/inline_sizes.c %s: two functions and their sizes should agree: %s, %s\n", levels[l], a, b);
+                fprintf(stderr, "[self] FAIL: opt_exec/inline_sizes.c %s: two functions and their sizes should agree: %s, %s\n", level, a, b);
             }
         }
+        wf_fx_free(&called);
         wf_fx_free(&lines);
     }
     if (ok)
     {
-        printf("  [self] intrinsics cost nothing (#6090): %u functions of opt_exec/inline_sizes.c with them and with operators have the same sizes, and %u others stay calls, at "
-               "-O1 to -O3 PASS\n", pairs, calls);
+        printf("  [self] what is inlined and what isn't (#6090): %u functions of opt_exec/inline_sizes.c with intrinsics and with operators have the same sizes, and %u others call "
+               "what they should, at -O1 to -O3; two planted ones that don't are found PASS\n", pairs, calls);
     }
     else
     {

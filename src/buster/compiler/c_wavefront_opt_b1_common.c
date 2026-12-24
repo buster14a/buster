@@ -137,9 +137,6 @@ struct WfInline
     WfOptIrArena arena;
     WfInlFn* fns;  // NULL where no function of the unit is always_inline
     uint32_t last; // the function that was lowered last
-    uint32_t twice[8]; // the symbols, among the first twice_seen, of functions that can return twice
-    uint32_t twice_count;
-    uint32_t twice_seen;
     WfInlRoom room; // for the one being lowered
     uint64_t* special;
     uint32_t special_used;
@@ -197,6 +194,7 @@ struct WfB1ModuleCtx
     WfB1DataSymSpan* tdata_spans;
     uint32_t tdata_span_count;
     bool has_thread_locals; // some symbol is BUSTER_WF_IR_SYM_TLS
+    bool has_returns_twice; // or BUSTER_WF_IR_SYM_RETURNS_TWICE
     char refusal[80];       // a refusal's message that names something
 
     // Persistent O(1) ident_id -> 16-byte local binding array (reset in O(touched) via loc_dirty[] per function!).
@@ -999,6 +997,33 @@ static bool wf_b1_ident_is_thread_local(const WfEngine* eng, uint32_t ident_id)
     return ident_id != 0u && ident_id <= eng->ident_count && wf_bind_sym_kind(eng->binds[ident_id]) == WF_SYM_TLS;
 }
 
+// Whether calls of the identifier's function can return twice: one of its declarations says so, or it has one of the names that clang
+// takes for it.
+static bool wf_b1_ident_returns_twice(const WfEngine* eng, uint32_t ident_id)
+{
+    static const char names[7][12] = { "setjmp", "_setjmp", "sigsetjmp", "__sigsetjmp", "savectx", "vfork", "getcontext" };
+    const WfOptCtx* const opt = eng->opt;
+    const uint32_t len = eng->ident_str_len[ident_id];
+    const char* const name = (const char*)wf_ident_ptr(eng, ident_id);
+    bool result = opt != NULL && ident_id < opt->ident_meta_cap && (opt->ident_meta[ident_id].attr_flags & BUSTER_WF_OPT_ATTR_RETURNS_TWICE) != 0u;
+    for (uint32_t k = 0u; k < 7u && !result && len >= 5u && len <= 11u; k += 1u)
+    {
+        result = len == strlen(names[k]) && memcmp(name, names[k], len) == 0;
+    }
+    return result;
+}
+
+// Symbol SYM is the identifier's from here on.
+static void wf_b1_name_sym(WfB1ModuleCtx* mc, uint32_t ident_id, uint32_t sym)
+{
+    mc->ident_to_sym[ident_id] = sym + 1u;
+    if (wf_b1_ident_returns_twice(mc->eng, ident_id))
+    {
+        mc->mod->syms[sym].flags |= BUSTER_WF_IR_SYM_RETURNS_TWICE;
+        mc->has_returns_twice = true;
+    }
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_b1_get_or_add_ident_sym_slow_cold(WfB1ModuleCtx* mc, uint32_t ident_id, bool is_func, uint8_t ret_ty)
 {
@@ -1018,7 +1043,7 @@ static uint32_t wf_b1_get_or_add_ident_sym_slow_cold(WfB1ModuleCtx* mc, uint32_t
             if (osym != 0u && osym < mc->objsym_cap && mc->objsym_to_sym[osym] != 0u)
             {
                 sym = mc->objsym_to_sym[osym] - 1u;
-                mc->ident_to_sym[ident_id] = sym + 1u;
+                wf_b1_name_sym(mc, ident_id, sym);
             }
             else
             {
@@ -1032,7 +1057,7 @@ static uint32_t wf_b1_get_or_add_ident_sym_slow_cold(WfB1ModuleCtx* mc, uint32_t
                     {
                         wf_b1_mark_thread_local(mc, sym);
                     }
-                    mc->ident_to_sym[ident_id] = sym + 1u;
+                    wf_b1_name_sym(mc, ident_id, sym);
                 }
             }
         }
@@ -1215,7 +1240,7 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
             mc->objsym_to_sym[si] = ir_sym + 1u;
             if (names_ident)
             {
-                mc->ident_to_sym[ident_id] = ir_sym + 1u;
+                wf_b1_name_sym(mc, ident_id, ir_sym);
             }
         }
     }

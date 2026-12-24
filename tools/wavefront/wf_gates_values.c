@@ -388,6 +388,7 @@ struct WfVlUnit
 // and _Complex __float128 must fail with a diagnostic and no object, in functions and static initializers alike.
 // unwind.c (#5615) is compiled with the C++ harness unwind_main.cpp: a throw through its ordinary C frames must
 // unwind to the caller's handler, and backtrace() from a callback must walk through the wavefront frames.
+// returns_twice.c (#6090) has values that only a second return needs, for a function that its declaration alone says returns twice.
 // request_align.c (#5571) checks `_Alignas` and `aligned` on members, typedefs, globals, static, thread-local and
 // automatic objects against clang; unwind.c's uw_aligned throws and walks through a frame realigned for its local.
 // Its support boundary is pinned too: each refusal (a request above 4096 or not a power of two, an over-aligned local
@@ -542,6 +543,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "paren_declarators", false },
     { "record_layout", true },
     { "request_align", false },
+    { "returns_twice", true },
     { "return_expressions", false },
     { "scalar_excess", true },
     { "sizeof_operand", true },

@@ -215,6 +215,7 @@ enum WfFxView
     WF_FX_KINDS,      // every symbol but sections' and files': name, and nm's letter for its section and binding
     WF_FX_SIZES,      // every defined symbol but sections', files' and .L ones: name, size
     WF_FX_RELOCATIONS, // each relocation section: its name; each relocation: the section's name, type, symbol or its section
+    WF_FX_CALLS,      // each direct call in a function: its name, the called function's
 };
 
 typedef struct WfFxLines WfFxLines;
@@ -396,6 +397,65 @@ static void wf_fx_view_relocations(WfFxLines* lines, const uint8_t* file, size_t
     }
 }
 
+static Elf64_Sym wf_fx_symbol(const uint8_t* file, const Elf64_Shdr* symbols, uint64_t index)
+{
+    Elf64_Sym sym;
+    memcpy(&sym, file + symbols->sh_offset + index * sizeof(sym), sizeof(sym));
+    return sym;
+}
+
+// The function that a `call rel32` at byte AT of section TEXT would call: the relocation behind its first byte says it, or else the
+// distance, which leads to a function's first byte. NULL if neither does. So bytes that only look like a call are none.
+static const char* wf_fx_called(const uint8_t* file, size_t size, const Elf64_Ehdr* header, const Elf64_Shdr* sections, const Elf64_Shdr* symbols, uint32_t text, uint64_t at)
+{
+    const Elf64_Shdr* const strings = &sections[symbols->sh_link];
+    const uint64_t count = symbols->sh_size / sizeof(Elf64_Sym);
+    const char* name = NULL;
+    bool related = false;
+    for (uint32_t s = 0u; s < header->e_shnum; s += 1u)
+    {
+        const Elf64_Shdr* const section = &sections[s];
+        const bool its = section->sh_type == SHT_RELA && section->sh_info == text && section->sh_offset <= size && section->sh_size <= size - section->sh_offset;
+        for (uint64_t i = 0u; its && i < section->sh_size / sizeof(Elf64_Rela) && !related; i += 1u)
+        {
+            Elf64_Rela rela;
+            memcpy(&rela, file + section->sh_offset + i * sizeof(rela), sizeof(rela));
+            related = rela.r_offset == at + 1u;
+            name = related && ELF64_R_SYM(rela.r_info) < count ? wf_fx_string(file, size, strings, wf_fx_symbol(file, symbols, ELF64_R_SYM(rela.r_info)).st_name) : name;
+        }
+    }
+    int32_t distance;
+    memcpy(&distance, file + sections[text].sh_offset + at + 1u, sizeof(distance));
+    const uint64_t to = at + 5u + (uint64_t)(int64_t)distance;
+    for (uint64_t i = 0u; i < count && !related && name == NULL; i += 1u)
+    {
+        const Elf64_Sym sym = wf_fx_symbol(file, symbols, i);
+        name = ELF64_ST_TYPE(sym.st_info) == STT_FUNC && sym.st_shndx == text && sym.st_value == to ? wf_fx_string(file, size, strings, sym.st_name) : NULL;
+    }
+    return name;
+}
+
+static void wf_fx_view_calls(WfFxLines* lines, const uint8_t* file, size_t size, const Elf64_Ehdr* header, const Elf64_Shdr* sections, const Elf64_Shdr* symbols)
+{
+    for (uint64_t i = 0u; lines->ok && i < symbols->sh_size / sizeof(Elf64_Sym); i += 1u)
+    {
+        const Elf64_Sym sym = wf_fx_symbol(file, symbols, i);
+        const char* const name = wf_fx_string(file, size, &sections[symbols->sh_link], sym.st_name);
+        const bool function = ELF64_ST_TYPE(sym.st_info) == STT_FUNC && sym.st_shndx != SHN_UNDEF && sym.st_shndx < header->e_shnum;
+        const Elf64_Shdr* const text = &sections[function ? sym.st_shndx : 0u];
+        const uint64_t end = sym.st_value + sym.st_size;
+        lines->ok = name != NULL && (!function || (text->sh_offset <= size && text->sh_size <= size - text->sh_offset && sym.st_value <= end && end <= text->sh_size));
+        for (uint64_t at = sym.st_value; lines->ok && function && at + 5u <= end; at += 1u)
+        {
+            const char* const called = file[text->sh_offset + at] == 0xE8u ? wf_fx_called(file, size, header, sections, symbols, sym.st_shndx, at) : NULL;
+            if (called != NULL)
+            {
+                wf_fx_add(lines, "%s %s", name, called);
+            }
+        }
+    }
+}
+
 static void wf_fx_view_file(WfFxLines* lines, WfFxView view, const uint8_t* file, size_t size)
 {
     Elf64_Ehdr header;
@@ -437,7 +497,11 @@ static void wf_fx_view_file(WfFxLines* lines, WfFxView view, const uint8_t* file
         else if (section->sh_type == SHT_SYMTAB)
         {
             lines->ok = section->sh_link < header.e_shnum && section->sh_offset <= size && section->sh_size <= size - section->sh_offset;
-            for (uint64_t i = 0u; lines->ok && i < section->sh_size / sizeof(Elf64_Sym); i += 1u)
+            if (view == WF_FX_CALLS && lines->ok)
+            {
+                wf_fx_view_calls(lines, file, size, &header, sections, section);
+            }
+            for (uint64_t i = 0u; lines->ok && view != WF_FX_CALLS && i < section->sh_size / sizeof(Elf64_Sym); i += 1u)
             {
                 Elf64_Sym sym;
                 memcpy(&sym, file + section->sh_offset + i * sizeof(sym), sizeof(sym));

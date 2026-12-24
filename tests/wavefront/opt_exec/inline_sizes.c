@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // What the inliner (#6090) does and a program's output can't show: the gate reads it from the object.
-// - An intrinsic costs nothing. Each function comes twice, `wrapped_` with the wrappers of emmintrin.h and `written_` with the vector
-//   operators and lists that they stand for. Both must have the same instructions, so their sizes are compared. Lanes that are
-//   constants or one value reach the wrappers as arguments. Other always_inline functions cost nothing either.
+// - An intrinsic costs no code. Each function comes twice, `wrapped_` with the wrappers of emmintrin.h and `written_` with the vector
+//   operators and lists that they stand for. Both must have the same size; that they do the same is inline.c's affair. Lanes that are
+//   constants or one value reach the wrappers as arguments. Other always_inline functions cost no code either.
 // - No wrapper `_mm` has code of its own.
-// - A call that has to stay one: each function `calls_` calls one named `kept_`, which must have code of its own.
+// - A call that has to stay one: each function `calls_` must have a call of the one named `kept_`.
 #include <immintrin.h>
 #include <setjmp.h>
 #include <stddef.h>
@@ -115,6 +115,11 @@ int written_count(const unsigned char* p, size_t n, unsigned char c)
     return r;
 }
 
+// A function for a processor that has less than its caller's. The other way round clang and GCC refuse the unit.
+static __attribute__((always_inline, target("sse4.1"))) __m128i less_target(__m128i a, __m128i b) { return (__m128i)((__v4su)a * (__v4su)b); }
+__attribute__((target("avx2,bmi"))) __m128i wrapped_target(__m128i a, __m128i b) { return less_target(a, b); }
+__attribute__((target("avx2,bmi"))) __m128i written_target(__m128i a, __m128i b) { return (__m128i)((__v4su)a * (__v4su)b); }
+
 // These stay calls: with an object or a name that there is once, that call themselves, whose stack grows, that return twice, that
 // another definition may replace, with a variable number of arguments, that ask for the rounding direction, and with a loop, where
 // the file has a definition to call.
@@ -124,6 +129,8 @@ KEPT const char* kept_name(void) { return __func__; }
 KEPT int kept_recursive(int n) { return n + kept_recursive(n - 1); }
 KEPT void kept_stack(char** p, int n) { *p = __builtin_alloca((unsigned)n); }
 KEPT int kept_twice(jmp_buf b) { return _setjmp(b); }
+extern int returns(jmp_buf b) __attribute__((returns_twice));
+KEPT int kept_declared_twice(jmp_buf b) { return returns(b); }
 __attribute__((always_inline, weak)) int kept_weak(int x) { return x + 1; }
 KEPT int kept_variadic(int n, ...) { return n + 1; }
 #pragma STDC FENV_ACCESS ON
@@ -136,7 +143,14 @@ int calls_name(void) { return kept_name()[0]; }
 int calls_recursive(int n) { return kept_recursive(n); }
 int calls_stack(char** p) { kept_stack(p, 40); return 1; }
 int calls_twice(jmp_buf b) { return kept_twice(b) + 1; }
-int calls_weak(int x) { return kept_weak(x); }
+int calls_declared_twice(jmp_buf b) { return kept_declared_twice(b) + 1; }
 int calls_variadic(int x) { return kept_variadic(x, 1, 2.0); }
 double calls_rounding(void) { return kept_rounding(1); }
+// Other units may call these two, so they have code whatever becomes of the calls here.
+#ifndef PLANTED
+int calls_weak(int x) { return kept_weak(x); }
 int calls_loop(int n) { return kept_loop(n); }
+#else
+int calls_weak(int x) { return x + 1; }
+int calls_loop(int n) { int s = 0; while (n > 0) { s += n * n; n -= 1; } return s; }
+#endif
