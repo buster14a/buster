@@ -15378,7 +15378,7 @@ static void wf_emit_switch_cases_cold(WfEngine* eng, uint32_t case_start, uint32
 }
 
 // Two case labels of one switch whose values are equal once converted to the promoted controlling type, or GNU
-// ranges that overlap (C17 6.8.4.2p3, #5564). Most switches list their cases rising, which one pass confirms; others
+// ranges that overlap (C17 6.8.4.2p3, #5564). An empty range has no value, so it is left out (#6296). Most switches list their cases rising, which one pass confirms; others
 // whose values lie within 16,384 of each other set a bit per value; the rest compare each case with every later one,
 // eight lanes at a time. Values are compared as the controlling type's: unsigned for an unsigned 64-bit one.
 BUSTER_WF_PRESERVE_COLD
@@ -15386,15 +15386,18 @@ static void wf_switch_dup_check_cold(WfEngine* eng, uint32_t case_start, uint32_
 {
     int64_t lo[2048];
     int64_t hi[2048];
-    const uint32_t n = eng->switch_case_count - case_start;
+    const uint32_t cases = eng->switch_case_count - case_start;
     const uint64_t flip = wf_ty_size_log2(cond_ty) == 3u && (cond_ty & BUSTER_WF_TY_UNSIGNED) != 0u ? UINT64_C(1) << 63 : 0u;
     bool rising = true;
-    for (uint32_t i = 0u; i < n; i += 1u)
+    uint32_t n = 0u;
+    for (uint32_t i = 0u; i < cases; i += 1u)
     {
         // Flipping the sign bit of an unsigned 64-bit value makes signed order its unsigned order.
-        lo[i] = (int64_t)((uint64_t)wf_switch_case_norm(eng->switch_cases[case_start + i].val, cond_ty) ^ flip);
-        hi[i] = (int64_t)((uint64_t)wf_switch_case_norm(eng->switch_cases[case_start + i].hi, cond_ty) ^ flip);
-        rising = rising && (i == 0u || lo[i] > hi[i - 1u]);
+        lo[n] = (int64_t)((uint64_t)wf_switch_case_norm(eng->switch_cases[case_start + i].val, cond_ty) ^ flip);
+        hi[n] = (int64_t)((uint64_t)wf_switch_case_norm(eng->switch_cases[case_start + i].hi, cond_ty) ^ flip);
+        const bool keep = lo[n] <= hi[n];
+        rising = rising && (!keep || n == 0u || lo[n] > hi[n - 1u]);
+        n += keep;
     }
     bool dup = false;
     if (!rising)
