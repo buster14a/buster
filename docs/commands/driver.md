@@ -63,14 +63,24 @@ decided the link, which the link records as it looks (`foreign_ask` in
   inputs in the `-L` directories, a thin archive's member in the working
   directory, the `.so` that would make the output dynamic, and `-R`'s argument;
 - what GNU ld's search for the `DT_NEEDED` names off the line read or missed,
-  with `/etc/ld.so.conf`, its includes and their directories.
+  with `/etc/ld.so.conf`, its includes and every directory whose names decide
+  what an include's wildcards match (`foreign_ask_pattern`).
 
 An input that changed is compared and patched or linked anew; one of the others
-that changed, or a place that has a file now, is a full link. A file changed in
-the kernel's clock tick in which the link that read it began (up to 10 ms) is
-read again by the next link, since another write in that tick would leave its
-times as they were. The environment's `LD_RUN_PATH` and `LD_LIBRARY_PATH` are
-the daemon's own, not the client's.
+that changed, or a place that has a file now, is a full link. The environment's
+`LD_RUN_PATH` and `LD_LIBRARY_PATH` are the daemon's own, not the client's
+([#6312](https://github.com/buster14a/buster/issues/6312)).
+
+**Times that prove nothing.** Without the finer timestamps of Linux 6.13 and
+later (ext4, XFS, btrfs, tmpfs), the kernel stamps a change with its clock's
+last tick, up to 10 ms old, so a file rewritten at its size in the tick in which
+it was read keeps its times. A file read that soon after a change is `young`
+(`ForeignFileTimes`), and its times never count: an input is read and compared
+again at the next request, the cache of files gives its bytes to no later link,
+and one of the others means a full link. A link or a patch makes the daemon
+forget the other links' outputs at the same file, since two lines may write one
+output in turn. What isn't seen is another program that rewrites an output, at
+its size, in the tick in which the daemon wrote it.
 
 On the 9700X (#5397), a sweep of 220 small executables took 93 ms a pass with
 16 entries and 32 ms once warm with the defaults, at 205 MB; 220 links of

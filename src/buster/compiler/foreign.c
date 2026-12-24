@@ -301,24 +301,25 @@ struct ForeignFileIdentity
 };
 
 // When a file's bytes were last written and when anything about it last changed (st_mtim and st_ctim), in nanoseconds
-// since 1970. A rewrite in place can set the first back, as `touch -r` does, but not the second.
+// since 1970. A rewrite in place can set the first back, as `touch -r` does, but not the second. `young` is for a file that
+// was read: it had changed in the clock's tick in which the reader looked at the clock before (foreign_tick), or later, so
+// that another change can have left the same times. Those of a young file never show that it is still what was read.
 typedef struct ForeignFileTimes ForeignFileTimes;
 struct ForeignFileTimes
 {
     int64_t modified;
     int64_t changed;
+    bool young;
 };
 
 // What a link found where it looked for something else than an input's bytes (#6107): no file, or something that isn't a
-// regular file, so that a search went on; a file whose presence alone counts; a file or a directory that it read; or one
-// it read so soon after a change that another could leave the same times (foreign_ask_begin).
+// regular file, so that a search went on; a file whose presence alone counts; or a file or a directory that it read.
 typedef enum ForeignAnswer
 {
     FOREIGN_ANSWER_NOTHING,
     FOREIGN_ANSWER_OTHER,
     FOREIGN_ANSWER_FILE,
     FOREIGN_ANSWER_READ,
-    FOREIGN_ANSWER_YOUNG,
 } ForeignAnswer;
 
 // One such place: an option's file, a place that a search tried before the one that had the file, a thin archive's
@@ -341,9 +342,9 @@ struct ForeignAskedList
 {
     const ForeignAsked* last;
     uint32_t count;
-    // The kernel's clock before the first look (foreign_ask_begin).
+    // foreign_tick before the first look.
     int64_t begun;
-    // Whether one is missing for want of memory: the daemon doesn't keep such a link.
+    // Whether one is missing, for want of memory or as foreign_ask_pattern says: the daemon doesn't keep such a link.
     bool lost;
 };
 
@@ -1418,11 +1419,22 @@ static ForeignFileIdentity foreign_file_identity(const struct stat* status)
     };
 }
 
-static ForeignFileTimes foreign_file_times(const struct stat* status)
+// The clock that the kernel stamps a change with, as of its last tick, up to 10 ms ago.
+static int64_t foreign_tick(void)
 {
+    struct timespec tick = { 0 };
+    clock_gettime(CLOCK_REALTIME_COARSE, &tick);
+    return (int64_t)tick.tv_sec * 1000000000 + (int64_t)tick.tv_nsec;
+}
+
+// `tick` is foreign_tick from before the status and the read, or INT64_MAX where nothing is read.
+static ForeignFileTimes foreign_file_times(const struct stat* status, int64_t tick)
+{
+    const int64_t changed = (int64_t)status->st_ctim.tv_sec * 1000000000 + (int64_t)status->st_ctim.tv_nsec;
     return (ForeignFileTimes){
         .modified = (int64_t)status->st_mtim.tv_sec * 1000000000 + (int64_t)status->st_mtim.tv_nsec,
-        .changed = (int64_t)status->st_ctim.tv_sec * 1000000000 + (int64_t)status->st_ctim.tv_nsec,
+        .changed = changed,
+        .young = changed >= tick,
     };
 }
 
@@ -1430,16 +1442,6 @@ static ForeignFileTimes foreign_file_times(const struct stat* status)
 static ForeignAnswer foreign_answer(const struct stat* status)
 {
     return status == 0 ? FOREIGN_ANSWER_NOTHING : S_ISREG(status->st_mode) ? FOREIGN_ANSWER_FILE : FOREIGN_ANSWER_OTHER;
-}
-
-// An empty list, before its owner looks anywhere. The kernel stamps a change with its clock's last tick, up to 10 ms old,
-// so a file changed in the tick in which a link starts may change again after the link has read it and keep its times.
-// One as young as that never counts as unchanged (FOREIGN_ANSWER_YOUNG): the next link reads it again.
-static ForeignAskedList foreign_ask_begin(void)
-{
-    struct timespec tick = { 0 };
-    clock_gettime(CLOCK_REALTIME_COARSE, &tick);
-    return (ForeignAskedList){ .begun = (int64_t)tick.tv_sec * 1000000000 + (int64_t)tick.tv_nsec };
 }
 
 // Adds what the link found at `path` to `list`, in its owner's arena. For a file or directory that it read, `status` is
@@ -1456,15 +1458,14 @@ static void foreign_ask(ForeignAskedList* list, Arena* arena, const char* path, 
     else
     {
         const bool read = answer == FOREIGN_ANSWER_READ;
-        const ForeignFileTimes times = read ? foreign_file_times(status) : (ForeignFileTimes){ 0 };
         memcpy(copy, path, length + 1);
         *asked = (ForeignAsked){
             .previous = list->last,
             .path = copy,
             .identity = read ? foreign_file_identity(status) : (ForeignFileIdentity){ 0 },
             .size = read ? (uint64_t)status->st_size : 0,
-            .times = times,
-            .answer = read && times.changed >= list->begun ? FOREIGN_ANSWER_YOUNG : answer,
+            .times = read ? foreign_file_times(status, list->begun) : (ForeignFileTimes){ 0 },
+            .answer = answer,
         };
         list->last = asked;
         list->count += 1;
@@ -1821,18 +1822,61 @@ static String8 foreign_map_beside(ForeignLane* lane, const char* path, int* erro
     return result;
 }
 
-// Before a glob: the pattern's directory, whose times change with the names in it. One with a wildcard of its own reads as
-// missing, and as such stays.
-static void foreign_ask_directory(ForeignLane* lane, char* pattern)
+// A directory whose names a glob goes by: they change its times.
+static void foreign_ask_directory(ForeignLane* lane, const char* path)
 {
-    char* const end = lane->asks ? strrchr(pattern, '/') : 0;
-    if (end != 0)
+    struct stat status;
+    const ForeignAnswer answer = foreign_answer(stat(path, &status) == 0 ? &status : 0);
+    const bool directory = answer == FOREIGN_ANSWER_OTHER && S_ISDIR(status.st_mode);
+    foreign_ask(&lane->asked, &lane->arena, path, directory ? FOREIGN_ANSWER_READ : answer, &status);
+}
+
+// Before a glob: what decides the names that `pattern` matches. One without a wildcard is a place for a file. Otherwise it
+// is the names in the directory before the first part with a wildcard, and, for each part after that one, those in every
+// match of the parts before it: for /a/*/b/*.conf, /a, each /a/X and each /a/X/b.
+static void foreign_ask_pattern(ForeignLane* lane, char* pattern)
+{
+    const uint64_t length = strlen(pattern);
+    const uint64_t wildcard = strcspn(pattern, "*?[\\");
+    if (lane->asks && wildcard == length)
     {
-        struct stat status;
-        *end = 0;
-        const bool there = stat(end != pattern ? pattern : "/", &status) == 0;
-        foreign_ask(&lane->asked, &lane->arena, end != pattern ? pattern : "/", there ? FOREIGN_ANSWER_READ : FOREIGN_ANSWER_NOTHING, &status);
-        *end = '/';
+        foreign_exists(lane, pattern);
+    }
+    else if (lane->asks)
+    {
+        uint64_t at = wildcard;
+        while (at != 0 && pattern[at] != '/')
+        {
+            at -= 1;
+        }
+        // The first file's path starts with '/', and so do the patterns; a link with another isn't kept.
+        lane->asked.lost = lane->asked.lost || pattern[at] != '/';
+        const uint64_t first = at;
+        while (pattern[at] == '/')
+        {
+            pattern[at] = 0;
+            if (at == first)
+            {
+                foreign_ask_directory(lane, at != 0 ? pattern : "/");
+            }
+            else
+            {
+                glob_t matches = { 0 };
+                const int globbed = glob(pattern, 0, 0, &matches);
+                for (size_t i = 0; globbed == 0 && i < matches.gl_pathc; i += 1)
+                {
+                    foreign_ask_directory(lane, matches.gl_pathv[i]);
+                }
+                lane->asked.lost = lane->asked.lost || (globbed != 0 && globbed != GLOB_NOMATCH);
+                globfree(&matches);
+            }
+            pattern[at] = '/';
+            at += 1;
+            while (at < length && pattern[at] != '/')
+            {
+                at += 1;
+            }
+        }
     }
 }
 
@@ -7570,7 +7614,7 @@ static void foreign_search_conf(ForeignSearch* search, const char* path, Foreign
                     memcpy(pattern, file->path, prefix);
                     memcpy(pattern + prefix, bytes.pointer + word, after - word);
                     pattern[prefix + (after - word)] = 0;
-                    foreign_ask_directory(lane, pattern);
+                    foreign_ask_pattern(lane, pattern);
                     const int globbed = glob(pattern, appended ? GLOB_APPEND : 0, 0, &file->matches);
                     appended = appended || globbed == 0 || globbed == GLOB_NOMATCH;
                 }
@@ -7811,7 +7855,9 @@ __attribute__((cold, noinline)) static void foreign_search_offline(Foreign* fore
             found = found == UINT32_MAX ? foreign_search_list(foreign, search, by_versions->search_path, origin, name, lane) : found;
             if (found == UINT32_MAX && !search->conf_read)
             {
-                foreign_search_conf(search, "/etc/ld.so.conf", lane);
+                // BUSTER_TEST_LD_SO_CONF is the tests' (tests/foreign/daemon.c), which can't change the system's.
+                const char* const tested = getenv("BUSTER_TEST_LD_SO_CONF");
+                foreign_search_conf(search, tested != 0 ? tested : "/etc/ld.so.conf", lane);
                 search->conf_read = true;
             }
             found = found == UINT32_MAX ? foreign_search_list(foreign, search, (String8){ .pointer = search->conf, .length = search->conf_length }, origin, name, lane) : found;
@@ -8801,7 +8847,7 @@ static void foreign_lane_reserve(const Foreign* foreign, ForeignLane* lane)
     lane->asks = foreign->cache != 0;
     if (lane->asks)
     {
-        lane->asked = foreign_ask_begin();
+        lane->asked = (ForeignAskedList){ .begun = foreign_tick() };
     }
 }
 

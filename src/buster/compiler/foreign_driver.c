@@ -1265,7 +1265,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         .merge_strings = true,
         .dedup_unwind = true,
         .linker = { .path_capacity = (uint32_t)argc + 1 },
-        .asked = foreign_ask_begin(),
+        .asked = { .begun = foreign_tick() },
     };
     char** inputs = argc >= 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, char*, (uint64_t)argc + 2) : 0;
     bool valid = inputs != 0;
