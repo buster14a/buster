@@ -982,6 +982,44 @@ static bool wf_opt_mod_init_for_engine(WfOptModule* mod, const WfEngine* eng, si
     return ok;
 }
 
+BUSTER_WF_OPT_B1_COLD_OZ
+static __attribute__((unused)) bool wf_opt_mod_reuse_for_engine(WfOptModule* mod, const WfEngine* eng, size_t arena_bytes, bool all)
+{
+    bool ok = false;
+    if (mod->arena.owned && mod->arena.raw_base != NULL && mod->arena_orig_cap >= arena_bytes)
+    {
+        const uint32_t fn_cnt = eng->opt != NULL ? eng->opt->store.fn_count : 0u;
+        const uint32_t tok_tot = eng->opt != NULL ? eng->opt->store.tok_kind_used : 0u;
+        const uint32_t param_tot = eng->opt != NULL ? (eng->opt->store.param_used + eng->opt->fn_sig_param_used) : 0u;
+        const uint32_t sym_cap = fn_cnt + eng->sym_count * 2u + (tok_tot >> 7) + 3584u;
+        const uint32_t func_cap = fn_cnt + 32u;
+        const uint32_t param_cap = param_tot + fn_cnt * 2u + 512u;
+        const uint32_t str_cap = eng->str_pool_used + eng->sym_count * 24u + (tok_tot >> 5) + 98304u;
+        const uint32_t data_cap = eng->rodata_used * 2u + eng->data_used * 2u + eng->tdata_used + (eng->src_arena_used >> 1) + 524288u;
+        const uint32_t reloc_cap = eng->data_reloc_count + eng->init_other.reloc_count + eng->tls_reloc_count + (tok_tot >> 8) + 1024u;
+        const WfOptIrArena saved_arena = mod->arena;
+        const size_t saved_orig_cap = mod->arena_orig_cap;
+        memset(mod, 0, sizeof(*mod));
+        mod->arena = saved_arena;
+        mod->arena_orig_cap = saved_orig_cap;
+        mod->arena.cap = saved_orig_cap;
+        wf_opt_ir_arena_reset(&mod->arena);
+        mod->sym_cap = sym_cap < 64u ? 64u : sym_cap;
+        mod->param_cap = param_cap < 256u ? 256u : param_cap;
+        mod->str_cap = str_cap < 4096u ? 4096u : str_cap;
+        mod->data_cap = data_cap < 4096u ? 4096u : data_cap;
+        mod->reloc_cap = reloc_cap < 64u ? 64u : reloc_cap;
+        mod->func_cap = func_cap < 64u ? 64u : func_cap;
+        ok = wf_opt_mod_setup_pools(mod);
+    }
+    else
+    {
+        wf_opt_mod_destroy(mod);
+        ok = wf_opt_mod_init_for_engine(mod, eng, arena_bytes, all);
+    }
+    return ok;
+}
+
 // Gives back the room of the function that was lowered last. Nothing reads its rows any more.
 static inline void wf_b1_drop_rows(WfB1ModuleCtx* mc)
 {
@@ -1039,6 +1077,7 @@ static bool wf_b1_mod_ctx_init(WfB1ModuleCtx* mc, WfEngine* eng, WfOptModule* mo
             mc->map_arena.cap = d_cap;
             mc->map_arena.used = 0u;
             mc->map_arena.high_water = tail_dirty ? d_cap : 0u;
+            mc->map_arena.dirty_top = d_cap;
             mc->map_arena.generation = 1u;
             mc->map_arena.owned = false;
             st->tok_tail_dirty = true;
@@ -1064,6 +1103,7 @@ static bool wf_b1_mod_ctx_init(WfB1ModuleCtx* mc, WfEngine* eng, WfOptModule* mo
             ssa->scratch.base = (uint8_t*)k_lo;
             ssa->scratch.cap = k_cap;
             ssa->scratch.high_water = tail_dirty ? k_cap : 0u;
+            ssa->scratch.dirty_top = k_cap;
             ssa->scratch.generation = 1u;
             ssa->scratch.owned = false;
             st->tok_tail_dirty = true;
@@ -1073,7 +1113,7 @@ static bool wf_b1_mod_ctx_init(WfB1ModuleCtx* mc, WfEngine* eng, WfOptModule* mo
                                (mod->arena.cap - mod->arena.used) > total_need + (size_t)(UINT64_C(8) << 20);
     const size_t map_need = use_front_thp ? sparse_bytes : total_need;
     if (map_ready || wf_opt_ir_arena_init_sub_top(&mc->map_arena, &mod->arena, map_need, 64u) ||
-        wf_opt_ir_arena_init(&mc->map_arena, map_need))
+        wf_opt_ir_arena_init_ex(&mc->map_arena, map_need, false))
     {
         WfOptIrArena* const dense_ar = use_front_thp ? &mod->arena : &mc->map_arena;
         mc->ident_cap = icap;
@@ -5712,12 +5752,34 @@ static uint32_t wf_b1_word_at(WfB1FnCtx* fc, uint32_t ptr, uint32_t at)
     return wf_b1_emit_load(fc, WF_IR_TY_I64, 0u, wf_b1_emit_ptradd_const(fc, ptr, at), 0u, wf_ir_meta_pack(8u, 0u));
 }
 
-// The compare-exchange of 16 bytes at OBJECT with those at EXPECTED, which get what was there, for DESIRED of type TY.
+// Goes on with a block that only a compare-exchange which failed reaches, SAME being whether it succeeded, and returns the one where both
+// ways meet. After a success the memory at `expected` may be another thread's, or the object itself, so nothing may be stored there (#6259).
+// What waits for the exchange's value is read behind that block, so it must be frozen (wf_sink_freeze_all_live).
+BUSTER_WF_COLD
+static uint32_t wf_b1_begin_failed(WfB1FnCtx* fc, uint32_t same)
+{
+    const uint32_t failed = wf_opt_ssa_new_block(fc->ssa);
+    const uint32_t met = wf_opt_ssa_new_block(fc->ssa);
+    if (failed == BUSTER_WF_IR_BB_NONE || met == BUSTER_WF_IR_BB_NONE)
+    {
+        wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "no room for a compare-exchange's blocks");
+    }
+    else
+    {
+        wf_b1_emit_cond_br(fc, same, met, failed);
+        wf_opt_ssa_set_block(fc->ssa, failed);
+        fc->cur_terminated = false;
+    }
+    return met;
+}
+
+// The compare-exchange of 16 bytes at OBJECT with those at EXPECTED, which get what was there if it differs, for DESIRED of type TY.
 BUSTER_WF_COLD
 static WfB1Val wf_b1_emit_cmpxchg16b(WfB1FnCtx* fc, uint32_t object, uint32_t expected, WfB1Val desired, uint32_t ty)
 {
     const uint32_t none = BUSTER_WF_IR_VAL_NONE;
     const uint32_t value = wf_b1_materialize_as(fc, desired, ty);
+    expected = wf_opt_ssa_freeze_read(fc->ssa, expected);
     const uint32_t block = wf_opt_ssa_emit_stack(fc->ssa, 40u, 16u);
     const uint32_t old_lo = wf_b1_word_at(fc, expected, 0u);
     const uint32_t old_hi = wf_b1_word_at(fc, expected, 8u);
@@ -5735,11 +5797,13 @@ static WfB1Val wf_b1_emit_cmpxchg16b(WfB1FnCtx* fc, uint32_t object, uint32_t ex
     wf_b1_emit_x86_sys(fc, WF_X86_CMPXCHG16B, block);
     const uint32_t lo = wf_b1_word_at(fc, block, 0u);
     const uint32_t hi = wf_b1_word_at(fc, block, 8u);
-    (void)wf_b1_emit_store(fc, 0u, expected, lo, 0u, wf_ir_meta_pack(8u, 0u));
-    (void)wf_b1_emit_store(fc, 0u, wf_b1_emit_ptradd_const(fc, expected, 8), hi, 0u, wf_ir_meta_pack(8u, 0u));
     const uint32_t differ = wf_b1_emit_op2(fc, WF_IR_OP_OR, WF_IR_TY_I64, wf_b1_emit_op2(fc, WF_IR_OP_XOR, WF_IR_TY_I64, lo, old_lo),
                                            wf_b1_emit_op2(fc, WF_IR_OP_XOR, WF_IR_TY_I64, hi, old_hi));
     const uint32_t same = wf_b1_emit_icmp(fc, WF_IR_ICMP_EQ, differ, wf_b1_emit_iconst(fc, WF_IR_TY_I64, 0u));
+    const uint32_t met = wf_b1_begin_failed(fc, same);
+    (void)wf_b1_emit_store(fc, 0u, expected, lo, 0u, wf_ir_meta_pack(8u, 0u));
+    (void)wf_b1_emit_store(fc, 0u, wf_b1_emit_ptradd_const(fc, expected, 8), hi, 0u, wf_ir_meta_pack(8u, 0u));
+    wf_b1_switch_bb(fc, met);
     return wf_b1_make_rval(wf_b1_emit_checked(fc, WF_IR_OP_ZEXT, WF_IR_TY_I8, 0u, same, none, none, 0u, 0u, 0u), wf_ty_bool(), 0u);
 }
 
@@ -5792,7 +5856,7 @@ static WfB1Val wf_b1_emit_atomic_builtin(WfB1FnCtx* fc, uint8_t kw, const WfB1Va
             }
             else if (kw == WF_TOK_KW_ATOMIC_CMPXCHG_N && nargs >= 6u)
             {
-                const uint32_t exp_ptr = wf_b1_materialize_rval(fc, args[1]);
+                const uint32_t exp_ptr = wf_opt_ssa_freeze_read(fc->ssa, wf_b1_materialize_rval(fc, args[1]));
                 const uint32_t exp_v = wf_b1_emit_checked(fc, WF_IR_OP_LOAD, elem_irty, 0u, exp_ptr,
                                                           BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
                                                           0u, 0u, wf_ir_meta_pack(al, 0u));
@@ -5805,9 +5869,10 @@ static WfB1Val wf_b1_emit_atomic_builtin(WfB1FnCtx* fc, uint8_t kw, const WfB1Va
                                                           ptr_id, exp_v, des_v, 0u, 0u, wf_ir_meta_pack(al, 0u));
                 const uint32_t eq1 = wf_b1_emit_checked(fc, WF_IR_OP_ICMP, WF_IR_TY_I1, 0u,
                                                         old_v, exp_v, BUSTER_WF_IR_VAL_NONE, WF_IR_ICMP_EQ, 0u, 0u);
-                // Store observed old value back to *expected on failure (branchless: store old_v unconditionally!).
+                const uint32_t met = wf_b1_begin_failed(fc, eq1);
                 (void)wf_b1_emit_checked(fc, WF_IR_OP_STORE, WF_IR_TY_VOID, 0u, exp_ptr, old_v, BUSTER_WF_IR_VAL_NONE,
                                          0u, 0u, wf_ir_meta_pack(al, 0u));
+                wf_b1_switch_bb(fc, met);
                 const uint32_t b8 = wf_b1_emit_checked(fc, WF_IR_OP_ZEXT, WF_IR_TY_I8, 0u,
                                                        eq1, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
                 res = wf_b1_make_rval(b8, wf_ty_bool(), 0u);
