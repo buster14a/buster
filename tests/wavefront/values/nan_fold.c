@@ -2,7 +2,8 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // NaNs in folded floating constants (#6266): an invalid operation gives the positive quiet NaN without a payload, where
 // x86's instruction gives the negative one. A NaN operand is passed on with its sign, the first one of two, and a
-// negation flips the sign. nan_fold_main.c prints every value's bytes; the values suite compares them with clang's.
+// negation flips the sign. CONTROLS are operations that give no NaN. No initializer that the engine folds can make a NaN with
+// a payload or a signaling one (#5983), so neither is tested. nan_fold_main.c prints every value's bytes; the values suite compares them with clang's.
 
 // The invalid operations of a type, whose infinity is I and whose suffix is S.
 #define INVALID(I, S)                                                                                                  \
@@ -16,6 +17,13 @@
         -3.0##S / -(N), (N) + -(N), -(N) + (N), (N) - (N), -(N) - (N), (N) * -(N), -(N) * (N), (N) / -(N), -(N) / (N), \
         (N) * 0.0##S, 0.0##S / -(N), (I) - (N), (I) * -(N), 1 ? -(N) : 0.0##S, 0 + (N), -(N) * 2
 
+// Finite results, exact and rounded, both zeros, and infinities, none of which a NaN's folding may touch.
+#define CONTROLS(I, S)                                                                                                 \
+    1.5##S + 2.25##S, 0.1##S + 0.2##S, 1.0##S - 3.0##S, 0.1##S * 0.3##S, 1.0##S / 3.0##S, -2.0##S / 7.0##S,            \
+        0.0##S + -0.0##S, -0.0##S + -0.0##S, -0.0##S - 0.0##S, 1.0##S - 1.0##S, 0.0##S * -1.0##S, -0.0##S * -1.0##S,   \
+        0.0##S / -3.0##S, 1.0##S / (I), -1.0##S / (I), -(0.0##S), 1.0##S / 0.0##S, -1.0##S / 0.0##S, 1.0##S / -0.0##S, \
+        (I) + (I), (I) - 1.0##S, 1.0##S - (I), (I) * -2.0##S, -(I) / 2.0##S, (I) / -0.0##S
+
 #define FINF (1e38f * 10.0f)
 #define DINF (1e308 * 10.0)
 #define LINF (1e4932L * 10.0L)
@@ -28,6 +36,7 @@
 float nan_f[] = {
     INVALID(FINF, f),
     PASSED(FNAN, FINF, f),
+    CONTROLS(FINF, f),
     DNAN,
     -DNAN,
     LNAN,
@@ -36,11 +45,18 @@ float nan_f[] = {
     -QNAN,
     (float)DNAN,
     (float)-(double)FNAN,
+    0.1 + 0.2,
+    1e308 * 1.0,
+    -1e-320 * 1.0,
+    DINF,
+    -LINF,
+    (float)(DINF - DINF),
 };
 
 double nan_d[] = {
     INVALID(DINF, ),
     PASSED(DNAN, DINF, ),
+    CONTROLS(DINF, ),
     1e308 * 10 - 1e308 * 10,
     FNAN,
     -FNAN,
@@ -51,11 +67,18 @@ double nan_d[] = {
     FNAN + 1.0,
     1.0f - -DNAN,
     (double)(float)-DNAN,
+    0.1f + 0.2f,
+    0.1L + 0.2L,
+    0.1q / -3.0q,
+    -LINF,
+    -FINF,
+    (double)(FINF - FINF),
 };
 
 long double nan_ld[] = {
     INVALID(LINF, L),
     PASSED(LNAN, LINF, L),
+    CONTROLS(LINF, L),
     FNAN,
     -FNAN,
     DNAN,
@@ -70,6 +93,7 @@ long double nan_ld[] = {
 __float128 nan_q[] = {
     INVALID(QINF, q),
     PASSED(QNAN, QINF, q),
+    CONTROLS(QINF, q),
     FNAN,
     -FNAN,
     DNAN,

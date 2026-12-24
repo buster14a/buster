@@ -136,7 +136,8 @@ Part of [the wavefront guide](wavefront.md).
   `long double`, `__float128` and complex constants, bit for bit. `wf_float_fold_nan` gives an invalid operation
   (`0.0 / 0.0`, infinity minus infinity, `0.0` times infinity) clang's positive quiet NaN, not x86's negative
   one, and passes a NaN operand on with its sign, the first of two. The `self` gate compares `buster-wf-opt`'s objects
-  at `-O0` and `-O2` too. Code that runs keeps the instruction's NaN.
+  at `-O0` and `-O2` too. Finite results, zeros and infinities are controls. NaNs with a payload and signaling ones
+  aren't covered: no initializer that the engine folds makes one. Code that runs keeps the instruction's NaN.
 - `uint_fold.c` ([#5495](https://github.com/buster14a/buster/issues/5495)): integer constant expressions with
   unsigned and 64-bit operands in static initializers, case labels, enumerators and array sizes. Each value of
   `wf_eval_const_expr_cold` has a class, int, unsigned int, long or unsigned long (an `INT64` literal's pool type,
