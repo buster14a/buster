@@ -59,6 +59,15 @@ ways, and the command is built around them:
 | The waiting harness shared a CPU with a link on one lane ([#5897](https://github.com/buster14a/buster/issues/5897)) | It waits on another core |
 | Two holds of one row were 5% apart | Each row has two holds at least, and the table shows each |
 
+**Only whole samples count.** The last line of a cell's samples is its receipt. It names the comparison, what was linked
+and the count of the rounds, and each of them has to be there once, for every build at every place. For the relinks it
+is every edit of every input. Anything else is timed again, and a comparison without it isn't finished.
+
+- **What is linked** is hashed in each hold: the objects, the link lines, the system's objects in them, and the C and
+  C++ libraries. If that changes after the first hold that times, the comparison ends and has to start over.
+- **The sources** are checked against their hashes before an input is made of them.
+- **The CPUs** are checked too. A hold that may not use all of the machine, or that can't take CPU 2, times nothing.
+
 **The places have to differ in fact.** `build` ends if one of the linker's hot functions
 (`tools/wavefront/wf_hot_functions.h`) has the same place in its line in two of the four. By hand, for any linked
 executables of `buster-ld`:
@@ -78,10 +87,10 @@ behind them.
 - **A row whose *main again* isn't level with main is open too,** whatever the head reads: then the machine wasn't quiet
   enough to say anything.
 - **Output** says whether both builds wrote the same file. If they didn't, the programs are run, and a program that then
-  behaves differently is a wrong one.
-- **An edit counts against the change** if its path is another one than main's, if its result isn't a fresh link's, or if
-  its lower end is above 1.01 and above what main has against itself. The times of patched edits vary by several percent,
-  so a small loss there needs a look at `--time`.
+  behaves differently is a wrong one. One hold that says so is enough.
+- **An edit counts against the change** if its path is another one than main's, if its result isn't a fresh link's, if a
+  hold found no object for it that should be there, or if its lower end is above 1.01 and above what main has against
+  itself. The times of patched edits vary by several percent, so a small loss there needs a look at `--time`.
 
 ## Limits
 
