@@ -3091,74 +3091,88 @@ static void wf_b1_store_split_bf_cold(WfB1FnCtx* fc, uint32_t masked, uint32_t p
     (void)wf_b1_emit_checked(fc, WF_IR_OP_STORE, WF_IR_TY_VOID, mfl, end_ptr, merged, BUSTER_WF_IR_VAL_NONE, 0u, alias_id, wf_ir_meta_pack(1u, 0u));
 }
 
-// A part of a short field (#6006): its IR type, and its bytes, the largest power of two in the LEFT ones, at most 4.
-static inline uint8_t wf_b1_bf_part_ty(uint32_t left, uint32_t* bytes)
+// The IR's type of a part of 1 << LOG2 bytes, at most 4, of a narrow field (#6006, #6255).
+static inline uint8_t wf_b1_bf_part_ty(uint32_t log2)
 {
-    *bytes = left >= 4u ? 4u : (left >= 2u ? 2u : 1u);
-    return left >= 4u ? WF_IR_TY_I32 : (left >= 2u ? WF_IR_TY_I16 : WF_IR_TY_I8);
+    return log2 == 2u ? WF_IR_TY_I32 : (log2 == 1u ? WF_IR_TY_I16 : WF_IR_TY_I8);
 }
 
-// Reads a short field, whose bits lie in fewer bytes than its unit has, from those bytes alone. The result is the field's
+// Reads a narrow field, whose access covers fewer bytes than its unit has, from those bytes alone. The result is the field's
 // value in its declared type.
 BUSTER_WF_OPT_B1_COLD_OZ
-static uint32_t wf_b1_load_short_bf_cold(WfB1FnCtx* fc, uint32_t ptr, uint32_t wty, uint16_t mfl, uint32_t alias_id)
+static uint32_t wf_b1_load_narrow_bf_cold(WfB1FnCtx* fc, uint32_t ptr, uint32_t wty, uint16_t mfl, uint32_t alias_id)
 {
     const uint32_t base_wty = wf_ty_strip_bitfield(wty);
-    const uint8_t unit_ty = wf_b1_ir_ty_from_wfty(fc->eng, base_wty);
+    const bool uns = wf_b1_wfty_is_unsigned(base_wty);
+    const uint32_t unit_bits = wf_ir_type_bits(wf_b1_ir_ty_from_wfty(fc->eng, base_wty));
     const uint32_t total = wf_ty_bf_bytes(wty);
     const uint32_t bw = wf_ty_bf_width(wty);
+    const uint32_t bo = wf_ty_bf_off(wty);
+    // One part is worked on in 32 bits, more in 64.
+    const uint32_t bits = total <= 4u && total != 3u ? 32u : 64u;
+    const uint8_t ty = bits == 32u ? WF_IR_TY_I32 : WF_IR_TY_I64;
     uint32_t cur = BUSTER_WF_IR_VAL_NONE;
     uint32_t at = 0u;
     while (at < total)
     {
-        uint32_t bytes = 0u;
-        const uint8_t part_ty = wf_b1_bf_part_ty(total - at, &bytes);
+        const uint32_t log2 = wf_bitfield_part_log2(total - at);
+        const uint8_t part_ty = wf_b1_bf_part_ty(log2);
         const uint32_t part_ptr = wf_b1_emit_ptradd_const(fc, ptr, (int64_t)at);
         const uint32_t part = wf_b1_emit_checked(fc, WF_IR_OP_LOAD, part_ty, mfl, part_ptr, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
                                                  0u, alias_id, wf_ir_meta_pack(1u, 0u));
-        uint32_t wide = wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I64, part);
+        uint32_t wide = part_ty != ty ? wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, ty, part) : part;
         if (at != 0u)
         {
-            wide = wf_b1_emit_op2(fc, WF_IR_OP_SHL, WF_IR_TY_I64, wide, wf_b1_emit_iconst(fc, WF_IR_TY_I64, at * 8u));
-            wide = wf_b1_emit_op2(fc, WF_IR_OP_OR, WF_IR_TY_I64, cur, wide);
+            wide = wf_b1_emit_op2(fc, WF_IR_OP_SHL, ty, wide, wf_b1_emit_iconst(fc, ty, at * 8u));
+            wide = wf_b1_emit_op2(fc, WF_IR_OP_OR, ty, cur, wide);
         }
         cur = wide;
-        at += bytes;
+        at += 1u << log2;
     }
-    // At most 7 bytes, so both shifts are at least 1.
-    cur = wf_b1_emit_op2(fc, WF_IR_OP_SHL, WF_IR_TY_I64, cur, wf_b1_emit_iconst(fc, WF_IR_TY_I64, 64u - bw - wf_ty_bf_off(wty)));
-    cur = wf_b1_emit_op2(fc, wf_b1_wfty_is_unsigned(base_wty) ? WF_IR_OP_LSHR : WF_IR_OP_ASHR, WF_IR_TY_I64, cur,
-                         wf_b1_emit_iconst(fc, WF_IR_TY_I64, 64u - bw));
-    return wf_ir_type_bits(unit_ty) < 64u ? wf_b1_emit_op1(fc, WF_IR_OP_TRUNC, unit_ty, cur) : cur;
+    if (uns)
+    {
+        cur = bo != 0u ? wf_b1_emit_op2(fc, WF_IR_OP_LSHR, ty, cur, wf_b1_emit_iconst(fc, ty, bo)) : cur;
+        cur = bo + bw < total * 8u ? wf_b1_emit_op2(fc, WF_IR_OP_AND, ty, cur, wf_b1_emit_iconst(fc, ty, (UINT64_C(1) << bw) - 1u)) : cur;
+    }
+    else
+    {
+        cur = bo + bw < bits ? wf_b1_emit_op2(fc, WF_IR_OP_SHL, ty, cur, wf_b1_emit_iconst(fc, ty, bits - bw - bo)) : cur;
+        cur = bw < bits ? wf_b1_emit_op2(fc, WF_IR_OP_ASHR, ty, cur, wf_b1_emit_iconst(fc, ty, bits - bw)) : cur;
+    }
+    return unit_bits < bits   ? wf_b1_emit_op1(fc, WF_IR_OP_TRUNC, wf_b1_ir_ty_from_wfty(fc->eng, base_wty), cur)
+           : unit_bits > bits ? wf_b1_emit_op1(fc, uns ? WF_IR_OP_ZEXT : WF_IR_OP_SEXT, WF_IR_TY_I64, cur)
+                              : cur;
 }
 
-// Writes MASKED, a short field's value in its declared type without bits above its width, to the field's bytes alone.
+// Writes MASKED, a narrow field's value in its declared type without bits above its width, to the bytes of its access alone.
 BUSTER_WF_OPT_B1_COLD_OZ
-static void wf_b1_store_short_bf_cold(WfB1FnCtx* fc, uint32_t masked, uint32_t ptr, uint32_t lty, uint16_t mfl, uint32_t alias_id)
+static void wf_b1_store_narrow_bf_cold(WfB1FnCtx* fc, uint32_t masked, uint32_t ptr, uint32_t lty, uint16_t mfl, uint32_t alias_id)
 {
-    const uint8_t unit_ty = wf_b1_ir_ty_from_wfty(fc->eng, wf_ty_strip_bitfield(lty));
+    const uint32_t unit_bits = wf_ir_type_bits(wf_b1_ir_ty_from_wfty(fc->eng, wf_ty_strip_bitfield(lty)));
     const uint32_t total = wf_ty_bf_bytes(lty);
     const uint32_t bo = wf_ty_bf_off(lty);
     const uint64_t field = ((UINT64_C(1) << wf_ty_bf_width(lty)) - 1u) << bo;
-    uint32_t placed = wf_ir_type_bits(unit_ty) < 64u ? wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I64, masked) : masked;
+    const uint32_t bits = total <= 4u && total != 3u ? 32u : 64u;
+    const uint8_t ty = bits == 32u ? WF_IR_TY_I32 : WF_IR_TY_I64;
+    uint32_t placed = unit_bits != bits ? wf_b1_emit_op1(fc, unit_bits < bits ? WF_IR_OP_ZEXT : WF_IR_OP_TRUNC, ty, masked) : masked;
     if (bo != 0u)
     {
-        placed = wf_b1_emit_op2(fc, WF_IR_OP_SHL, WF_IR_TY_I64, placed, wf_b1_emit_iconst(fc, WF_IR_TY_I64, bo));
+        placed = wf_b1_emit_op2(fc, WF_IR_OP_SHL, ty, placed, wf_b1_emit_iconst(fc, ty, bo));
     }
     uint32_t at = 0u;
     while (at < total)
     {
-        uint32_t bytes = 0u;
-        const uint8_t part_ty = wf_b1_bf_part_ty(total - at, &bytes);
-        const uint64_t part_mask = (UINT64_C(1) << (bytes * 8u)) - 1u;
+        const uint32_t log2 = wf_bitfield_part_log2(total - at);
+        const uint8_t part_ty = wf_b1_bf_part_ty(log2);
+        const uint64_t part_mask = (UINT64_C(1) << (8u << log2)) - 1u;
         const uint64_t kept_mask = part_mask & ~(field >> (at * 8u));
         const uint32_t part_ptr = wf_b1_emit_ptradd_const(fc, ptr, (int64_t)at);
         uint32_t part = placed;
         if (at != 0u)
         {
-            part = wf_b1_emit_op2(fc, WF_IR_OP_LSHR, WF_IR_TY_I64, part, wf_b1_emit_iconst(fc, WF_IR_TY_I64, at * 8u));
+            part = wf_b1_emit_op2(fc, WF_IR_OP_LSHR, ty, part, wf_b1_emit_iconst(fc, ty, at * 8u));
         }
-        part = wf_b1_emit_op1(fc, WF_IR_OP_TRUNC, part_ty, part);
+        part = part_ty != ty ? wf_b1_emit_op1(fc, WF_IR_OP_TRUNC, part_ty, part) : part;
         if (kept_mask != 0u)
         {
             const uint32_t old = wf_b1_emit_checked(fc, WF_IR_OP_LOAD, part_ty, mfl, part_ptr, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
@@ -3168,7 +3182,7 @@ static void wf_b1_store_short_bf_cold(WfB1FnCtx* fc, uint32_t masked, uint32_t p
         }
         (void)wf_b1_emit_checked(fc, WF_IR_OP_STORE, WF_IR_TY_VOID, mfl, part_ptr, part, BUSTER_WF_IR_VAL_NONE, 0u, alias_id,
                                  wf_ir_meta_pack(1u, 0u));
-        at += bytes;
+        at += 1u << log2;
     }
 }
 
@@ -3248,8 +3262,8 @@ static inline uint64_t wf_b1_copy_size(WfB1FnCtx* fc, uint32_t wty)
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_b1_materialize_bf_cold(WfB1FnCtx* fc, WfB1Val v, uint32_t wty, uint16_t mfl, uint32_t alias_id)
 {
-    return wf_ty_bf_is_short(wty) ? wf_b1_load_short_bf_cold(fc, wf_b1_addr_of(fc, v), wty, (uint16_t)(mfl & BUSTER_WF_IR_F_VOLATILE), alias_id)
-                                  : wf_b1_materialize_unit_bf_cold(fc, v, wty, mfl, alias_id);
+    return wf_ty_bf_is_narrow(wty) ? wf_b1_load_narrow_bf_cold(fc, wf_b1_addr_of(fc, v), wty, (uint16_t)(mfl & BUSTER_WF_IR_F_VOLATILE), alias_id)
+                                   : wf_b1_materialize_unit_bf_cold(fc, v, wty, mfl, alias_id);
 }
 
 // The type of an atomic access to a value of type TY. The IR's are of integers and pointers, so a float or double goes as an
@@ -3865,10 +3879,10 @@ static WfB1Val wf_b1_store_bf_cold(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rhs, uint
     const uint32_t bo = wf_ty_bf_off(lty);
     const uint64_t fmask = bw >= 64u ? ~UINT64_C(0) : ((UINT64_C(1) << bw) - 1u);
     uint32_t masked_rv;
-    if (wf_ty_bf_is_short(lty))
+    if (wf_ty_bf_is_narrow(lty))
     {
         masked_rv = wf_b1_emit_op2(fc, WF_IR_OP_AND, unit_ty, rv, wf_b1_emit_iconst(fc, unit_ty, fmask));
-        wf_b1_store_short_bf_cold(fc, masked_rv, ptr, lty, bfl, lalias);
+        wf_b1_store_narrow_bf_cold(fc, masked_rv, ptr, lty, bfl, lalias);
     }
     else
     {
@@ -4900,6 +4914,8 @@ static WfB1Val wf_b1_emit_cast(WfB1FnCtx* fc, WfB1Val src, uint32_t dst_wty, uin
     return res;
 }
 
+// The optimizer's type of member FIELD_ID, for the few fields without one at the number that the cache has: in a struct whose body isn't
+// complete, and in one whose body was read twice, as in `&(struct S { volatile int v; }){ 1 }`. There the first fields have the types.
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_b1_member_field_opt_ty_cold(WfB1FnCtx* fc, uint32_t sid, uint32_t field_id)
 {
@@ -4916,6 +4932,12 @@ static uint32_t wf_b1_member_field_opt_ty_cold(WfB1FnCtx* fc, uint32_t sid, uint
         }
     }
     return f_opt_ty;
+}
+
+// The optimizer's type of the field with number FI, or 0.
+static inline uint32_t wf_b1_field_opt_ty(const WfOptCtx* opt, uint32_t fi)
+{
+    return fi < opt->field_meta_cap ? opt->field_meta[fi].opt_ty : 0u;
 }
 
 BUSTER_WF_OPT_B1_COLD_OZ
@@ -5004,7 +5026,12 @@ static WfB1Val wf_b1_emit_member_slow_cold(WfB1FnCtx* fc, WfB1Val base, bool is_
         uint32_t f_opt_ty = 0u;
         if ((marks & WF_B1_STRUCT_OPT_TYPES) != 0u)
         {
-            f_opt_ty = wf_b1_member_field_opt_ty_cold(fc, sid, field_id);
+            // The lookup has written the field's number there.
+            f_opt_ty = BUSTER_LIKELY(mc1->full_key == fkey) ? wf_b1_field_opt_ty(fc->opt, mc1->field_idx) : 0u;
+            if (BUSTER_UNLIKELY(f_opt_ty == 0u))
+            {
+                f_opt_ty = wf_b1_member_field_opt_ty_cold(fc, sid, field_id);
+            }
         }
 
         uint16_t f_mfl = BUSTER_UNLIKELY(f_opt_ty != 0u) ? wf_b1_opt_mfl_fast(fc->opt, f_opt_ty) : 0u;
@@ -5069,7 +5096,7 @@ static WfB1Val wf_b1_emit_member_slow_cold(WfB1FnCtx* fc, WfB1Val base, bool is_
     return res;
 }
 
-// Leaf fast path for member lookup (. and ->): 0 non-tail calls, tail-calls slow path on L1 miss / agg / opt meta.
+// Leaf fast path for member lookup (. and ->): 0 non-tail calls, tail-calls slow path on L1 miss / agg / volatile / atomic.
 BUSTER_WF_OPT_B1_HOT
 static WfB1Val wf_b1_emit_member(WfB1FnCtx* fc, WfB1Val base, bool is_arrow, uint32_t field_id)
 {
@@ -5079,15 +5106,22 @@ static WfB1Val wf_b1_emit_member(WfB1FnCtx* fc, WfB1Val base, bool is_arrow, uin
     const WfEngine* const eng = fc->eng;
     const uint32_t sid = (bty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
     if (BUSTER_LIKELY(fc->refused == WF_B1_OK && (bty & (BUSTER_WF_TY_BITFIELD | BUSTER_WF_TY_ARRAY | BUSTER_WF_B1_TY_FUNCTION_NAME)) == 0u &&
-                      wf_b1_v_opt_ty(base) == 0u && sid != 0u && sid <= eng->struct_count))
+                      sid != 0u && sid <= eng->struct_count))
     {
         const uint32_t fkey = ((sid & 0x1fffu) << 19) | (field_id & 0x7ffffu);
         const WfMemberCache* const mc1 =
             eng->member_l1 + ((fkey * UINT32_C(0x9e3779b1)) >> (32u - BUSTER_WF_MEMB_L1_SHIFT));
         const WfB1ModuleCtx* const mc = fc->mc;
-        const bool no_opt_meta = mc->struct_has_opt_meta == NULL || sid >= mc->struct_meta_cap ||
-                                 mc->struct_has_opt_meta[sid] == 0u;
-        if (BUSTER_LIKELY(mc1->full_key == fkey && no_opt_meta))
+        const WfOptCtx* const opt = fc->opt;
+        const uint8_t marks = BUSTER_LIKELY(sid < mc->struct_meta_cap) ? mc->struct_has_opt_meta[sid] : 0u;
+        const bool typed = (marks & WF_B1_STRUCT_OPT_TYPES) != 0u;
+        // The entry can be another field's. Each number in it is below field_meta_cap or read as none, and each type there is one of this unit
+        // or 0, so what comes from it can be looked up, and isn't used.
+        const uint32_t f_oty = typed ? wf_b1_field_opt_ty(opt, mc1->field_idx) : 0u;
+        // Nothing volatile or atomic, neither the field nor on the way to it. Type 0 is empty.
+        const uint32_t odd = (uint32_t)(marks & WF_B1_STRUCT_LATE) | opt->types[wf_b1_v_opt_ty(base)].meta_flags |
+                             (uint32_t)(opt->types[f_oty].quals & (BUSTER_WF_OPT_Q_VOLATILE | BUSTER_WF_OPT_Q_ATOMIC));
+        if (BUSTER_LIKELY(mc1->full_key == fkey && odd == 0u && typed == (f_oty != 0u)))
         {
             const WfVal mf = mc1->packed_val;
             const uint32_t byte_off = (uint32_t)wf_val_disp(mf);
@@ -5116,13 +5150,13 @@ static WfB1Val wf_b1_emit_member(WfB1FnCtx* fc, WfB1Val base, bool is_arrow, uin
                         ssa->ssa_read_bb[bb_idx] = ssa->cur_bb;
                         sv->cur_bb_gen = epoch;
                         sv->cur_bb_val = ptr;
-                        res = wf_b1_v_make_addr(is_bf ? WF_B1_V_BF_ADDR : WF_B1_V_ADDR, ptr, (int32_t)byte_off, fty, 0u, 0u);
+                        res = wf_b1_v_make_addr(is_bf ? WF_B1_V_BF_ADDR : WF_B1_V_ADDR, ptr, (int32_t)byte_off, fty, f_oty, 0u);
                         fast_ok = true;
                     }
                 }
                 else if (bk == WF_B1_V_SSA)
                 {
-                    res = wf_b1_v_make_addr(is_bf ? WF_B1_V_BF_ADDR : WF_B1_V_ADDR, bid, (int32_t)byte_off, fty, 0u, 0u);
+                    res = wf_b1_v_make_addr(is_bf ? WF_B1_V_BF_ADDR : WF_B1_V_ADDR, bid, (int32_t)byte_off, fty, f_oty, 0u);
                     fast_ok = true;
                 }
             }
@@ -5134,13 +5168,13 @@ static WfB1Val wf_b1_emit_member(WfB1FnCtx* fc, WfB1Val base, bool is_arrow, uin
                 {
                     const WfOptSsaVar* const sv = &fc->ssa->vars[bid];
                     res = wf_b1_v_make_addr(is_bf ? WF_B1_V_BF_ADDR : WF_B1_V_ADDR, sv->alloca_inst,
-                                            bdisp + (int32_t)sv->alloca_off + (int32_t)byte_off, fty, 0u, f_mfl);
+                                            bdisp + (int32_t)sv->alloca_off + (int32_t)byte_off, fty, f_oty, f_mfl);
                 }
                 else
                 {
                     const uint8_t kind = bk == WF_B1_V_SYM ? (is_bf ? WF_B1_V_BF_SYM : WF_B1_V_SYM)
                                                            : (is_bf ? WF_B1_V_BF_ADDR : WF_B1_V_ADDR);
-                    res = wf_b1_v_make_addr(kind, bid, bdisp + (int32_t)byte_off, fty, 0u, f_mfl);
+                    res = wf_b1_v_make_addr(kind, bid, bdisp + (int32_t)byte_off, fty, f_oty, f_mfl);
                 }
                 fast_ok = true;
             }
@@ -5769,12 +5803,34 @@ static uint32_t wf_b1_word_at(WfB1FnCtx* fc, uint32_t ptr, uint32_t at)
     return wf_b1_emit_load(fc, WF_IR_TY_I64, 0u, wf_b1_emit_ptradd_const(fc, ptr, at), 0u, wf_ir_meta_pack(8u, 0u));
 }
 
-// The compare-exchange of 16 bytes at OBJECT with those at EXPECTED, which get what was there, for DESIRED of type TY.
+// Goes on with a block that only a compare-exchange which failed reaches, SAME being whether it succeeded, and returns the one where both
+// ways meet. After a success the memory at `expected` may be another thread's, or the object itself, so nothing may be stored there (#6259).
+// What waits for the exchange's value is read behind that block, so it must be frozen (wf_sink_freeze_all_live).
+BUSTER_WF_COLD
+static uint32_t wf_b1_begin_failed(WfB1FnCtx* fc, uint32_t same)
+{
+    const uint32_t failed = wf_opt_ssa_new_block(fc->ssa);
+    const uint32_t met = wf_opt_ssa_new_block(fc->ssa);
+    if (failed == BUSTER_WF_IR_BB_NONE || met == BUSTER_WF_IR_BB_NONE)
+    {
+        wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "no room for a compare-exchange's blocks");
+    }
+    else
+    {
+        wf_b1_emit_cond_br(fc, same, met, failed);
+        wf_opt_ssa_set_block(fc->ssa, failed);
+        fc->cur_terminated = false;
+    }
+    return met;
+}
+
+// The compare-exchange of 16 bytes at OBJECT with those at EXPECTED, which get what was there if it differs, for DESIRED of type TY.
 BUSTER_WF_COLD
 static WfB1Val wf_b1_emit_cmpxchg16b(WfB1FnCtx* fc, uint32_t object, uint32_t expected, WfB1Val desired, uint32_t ty)
 {
     const uint32_t none = BUSTER_WF_IR_VAL_NONE;
     const uint32_t value = wf_b1_materialize_as(fc, desired, ty);
+    expected = wf_opt_ssa_freeze_read(fc->ssa, expected);
     const uint32_t block = wf_opt_ssa_emit_stack(fc->ssa, 40u, 16u);
     const uint32_t old_lo = wf_b1_word_at(fc, expected, 0u);
     const uint32_t old_hi = wf_b1_word_at(fc, expected, 8u);
@@ -5792,11 +5848,13 @@ static WfB1Val wf_b1_emit_cmpxchg16b(WfB1FnCtx* fc, uint32_t object, uint32_t ex
     wf_b1_emit_x86_sys(fc, WF_X86_CMPXCHG16B, block);
     const uint32_t lo = wf_b1_word_at(fc, block, 0u);
     const uint32_t hi = wf_b1_word_at(fc, block, 8u);
-    (void)wf_b1_emit_store(fc, 0u, expected, lo, 0u, wf_ir_meta_pack(8u, 0u));
-    (void)wf_b1_emit_store(fc, 0u, wf_b1_emit_ptradd_const(fc, expected, 8), hi, 0u, wf_ir_meta_pack(8u, 0u));
     const uint32_t differ = wf_b1_emit_op2(fc, WF_IR_OP_OR, WF_IR_TY_I64, wf_b1_emit_op2(fc, WF_IR_OP_XOR, WF_IR_TY_I64, lo, old_lo),
                                            wf_b1_emit_op2(fc, WF_IR_OP_XOR, WF_IR_TY_I64, hi, old_hi));
     const uint32_t same = wf_b1_emit_icmp(fc, WF_IR_ICMP_EQ, differ, wf_b1_emit_iconst(fc, WF_IR_TY_I64, 0u));
+    const uint32_t met = wf_b1_begin_failed(fc, same);
+    (void)wf_b1_emit_store(fc, 0u, expected, lo, 0u, wf_ir_meta_pack(8u, 0u));
+    (void)wf_b1_emit_store(fc, 0u, wf_b1_emit_ptradd_const(fc, expected, 8), hi, 0u, wf_ir_meta_pack(8u, 0u));
+    wf_b1_switch_bb(fc, met);
     return wf_b1_make_rval(wf_b1_emit_checked(fc, WF_IR_OP_ZEXT, WF_IR_TY_I8, 0u, same, none, none, 0u, 0u, 0u), wf_ty_bool(), 0u);
 }
 
@@ -5849,7 +5907,7 @@ static WfB1Val wf_b1_emit_atomic_builtin(WfB1FnCtx* fc, uint8_t kw, const WfB1Va
             }
             else if (kw == WF_TOK_KW_ATOMIC_CMPXCHG_N && nargs >= 6u)
             {
-                const uint32_t exp_ptr = wf_b1_materialize_rval(fc, args[1]);
+                const uint32_t exp_ptr = wf_opt_ssa_freeze_read(fc->ssa, wf_b1_materialize_rval(fc, args[1]));
                 const uint32_t exp_v = wf_b1_emit_checked(fc, WF_IR_OP_LOAD, elem_irty, 0u, exp_ptr,
                                                           BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
                                                           0u, 0u, wf_ir_meta_pack(al, 0u));
@@ -5862,9 +5920,10 @@ static WfB1Val wf_b1_emit_atomic_builtin(WfB1FnCtx* fc, uint8_t kw, const WfB1Va
                                                           ptr_id, exp_v, des_v, 0u, 0u, wf_ir_meta_pack(al, 0u));
                 const uint32_t eq1 = wf_b1_emit_checked(fc, WF_IR_OP_ICMP, WF_IR_TY_I1, 0u,
                                                         old_v, exp_v, BUSTER_WF_IR_VAL_NONE, WF_IR_ICMP_EQ, 0u, 0u);
-                // Store observed old value back to *expected on failure (branchless: store old_v unconditionally!).
+                const uint32_t met = wf_b1_begin_failed(fc, eq1);
                 (void)wf_b1_emit_checked(fc, WF_IR_OP_STORE, WF_IR_TY_VOID, 0u, exp_ptr, old_v, BUSTER_WF_IR_VAL_NONE,
                                          0u, 0u, wf_ir_meta_pack(al, 0u));
+                wf_b1_switch_bb(fc, met);
                 const uint32_t b8 = wf_b1_emit_checked(fc, WF_IR_OP_ZEXT, WF_IR_TY_I8, 0u,
                                                        eq1, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
                 res = wf_b1_make_rval(b8, wf_ty_bool(), 0u);
