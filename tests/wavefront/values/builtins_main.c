@@ -20,6 +20,13 @@ unsigned long long bi_rotl64(unsigned long long, int);
 unsigned bi_rotr32(unsigned, int);
 unsigned long long bi_rotr64(unsigned long long, int);
 int bi_floor_ceil(void);
+struct bi_bits
+{
+    int a : 7;
+    int b : 9;
+};
+double bi_floor_of(int, int, unsigned long, float, long double, struct bi_bits);
+double bi_ceil_of(int, int, unsigned long, float, long double, struct bi_bits);
 int bi_infs(void);
 int bi_offsetof(void);
 int bi_va_list_size(void);
@@ -54,5 +61,11 @@ int main(void)
     printf(" %d %d %d %d %d\n", bi_signbit_direct(-0.0, -0.0f, -0.0L),
            bi_signbit_direct(1.5, 1.5f, 1.5L), bi_signbit_direct(-1.5, 1.5f, -2.5L),
            bi_signbit_effects(), bi_signbit_consts());
+    for (int kind = 0; kind < 5; kind++)
+    {
+        const struct bi_bits s = {1, -9};
+        printf("%.17g %.17g ", bi_floor_of(kind, -70000, 0xfedcba9876543210ul, 2.75f, 5.25L, s), bi_ceil_of(kind, 7, 9, -2.75f, 5.25L, s));
+    }
+    printf("\n");
     return 0;
 }

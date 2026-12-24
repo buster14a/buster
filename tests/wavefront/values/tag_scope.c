@@ -122,6 +122,48 @@ long ts_forward_local(void)
     return (long)sizeof(struct TsFwd) + (long)v.b;
 }
 
+// `struct T;` alone declares another type in its scope (C17 6.7.2.3p7), so what comes between it and the type's members is of
+// that one, not of the file's (#6299).
+long ts_declared_again(void)
+{
+    struct TsLazy;
+    struct holder
+    {
+        struct TsLazy* p;
+    } h;
+    struct TsLazy
+    {
+        int b;
+        long a;
+    } v = { 5, 6 };
+    h.p = &v;
+    long r = h.p->a * 100 + h.p->b * 10;
+    {
+        struct TsLazy;
+        typedef struct TsLazy T;
+        struct TsLazy
+        {
+            char c[3], a;
+        };
+        T w = { { 1, 2, 3 }, 4 };
+        r += w.a + (long)sizeof(T) * 1000;
+    }
+    return r;
+}
+
+long ts_union_declared_again(void)
+{
+    union un;
+    union un* p = 0;
+    union un
+    {
+        char q[5];
+        long i;
+    } v = { .i = 7 };
+    p = &v;
+    return p->i * 100 + (long)sizeof(*p);
+}
+
 long ts_enum_tag_shadow(void)
 {
     long a = (long)sizeof(enum TsE) + TS_E_B;

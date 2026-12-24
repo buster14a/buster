@@ -3194,6 +3194,8 @@ struct WfEngine
 #if BUSTER_WF_OPT
     // Opt-only context pointer (strictly absent from -O0 WfEngine -> +0 B in -O0 structs, #5522 Opt-1.3).
     WfOptCtx* opt;
+    uint8_t* b1_refused; // while B1 reads a function: whether it refused something, which ends its walks; else NULL
+    uint8_t b1_error; // whose words the error that it found has (WfB1Error)
 #endif
     // Local struct/union/enum tag bindings and their lexical scopes (at the tail so no hot field moves).
     WfTagUndo tag_undo[BUSTER_WF_MAX_TAG_UNDO];
@@ -5298,13 +5300,39 @@ struct WfDeferredInline
     uint8_t pack; // `#pragma pack` at the definition: the body's own records are laid out under it
 };
 
+#if BUSTER_WF_OPT
+#define BUSTER_WF_B1_INVALID 255u // *b1_refused where the function has an error
+
+// Whose words an error has that B1 found, so that both drivers say the same.
+enum WfB1Error
+{
+    WF_B1_ERROR_ASKS,   // those of -O0's copy of the reader; if it finds none, the function has none
+    WF_B1_ERROR_HOLDS,  // that copy's or, where it finds none, B1's: it has no such check
+    WF_B1_ERROR_STANDS, // B1's: that copy can't come to it again, only to a later one
+};
+#endif
+
 BUSTER_WF_PRESERVE_COLD
 static void wf_fail_cold(WfEngine* eng, const char* reason)
 {
-    if (!eng->failed)
+#if BUSTER_WF_OPT
+    // -O0's copy of the reader reads a function that B1 refused, and finds its errors.
+    const bool counts = !eng->failed && (eng->b1_refused == NULL || *eng->b1_refused == 0u);
+#else
+    const bool counts = !eng->failed;
+#endif
+    if (counts)
     {
         eng->failed = true;
         eng->fail_reason = reason;
+#if BUSTER_WF_OPT
+        if (eng->b1_refused != NULL)
+        {
+            *eng->b1_refused = BUSTER_WF_B1_INVALID;
+            // Nothing parses a struct or a prototype again.
+            eng->b1_error = eng->tile == eng->lazy_tile ? WF_B1_ERROR_STANDS : WF_B1_ERROR_ASKS;
+        }
+#endif
     }
 }
 
