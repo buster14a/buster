@@ -1141,10 +1141,18 @@ static bool image_same_target(const Image* a, const Image* b, Function* const* p
     return partner != NULL ? partner->address == there : function == NULL && image_function(b, there) == NULL && here == there;
 }
 
-// The word at an address of the loaded program: what a relocation puts there, or what the file has.
-static uint64_t image_word(const Image* image, uint64_t address)
+// What the loaded program has at an address of an array of calls: an address of its own, or a symbol that the loader looks
+// up, and an offset.
+typedef struct Target Target;
+struct Target
 {
-    uint64_t word = 0;
+    const char* symbol;
+    uint64_t value;
+};
+
+static Target image_target(const Image* image, uint64_t address)
+{
+    Target target = { 0 };
     bool found = false;
     for (uint32_t s = 0; !found && s < image->header->e_shnum; s += 1)
     {
@@ -1153,8 +1161,20 @@ static uint64_t image_word(const Image* image, uint64_t address)
         const Elf64_Rela* relocation = read ? image_at(image, table->sh_offset, table->sh_size, 8) : NULL;
         for (uint64_t i = 0; read && !found && i < table->sh_size / sizeof(Elf64_Rela); i += 1)
         {
-            found = relocation[i].r_offset == address && ELF64_R_TYPE(relocation[i].r_info) == R_X86_64_RELATIVE;
-            word = found ? (uint64_t)relocation[i].r_addend : word;
+            found = relocation[i].r_offset <= address + 7 && address <= relocation[i].r_offset + 7;
+            const uint64_t type = found ? ELF64_R_TYPE(relocation[i].r_info) : 0;
+            target.value = found ? (uint64_t)relocation[i].r_addend : 0;
+            if (found && type == R_X86_64_64 && relocation[i].r_offset == address && table->sh_link < image->header->e_shnum)
+            {
+                const Elf64_Shdr* symbols = image->sections + table->sh_link;
+                const uint64_t index = ELF64_R_SYM(relocation[i].r_info);
+                const Elf64_Sym* symbol = image_at(image, symbols->sh_offset + index * sizeof(Elf64_Sym), sizeof(Elf64_Sym), 8);
+                target.symbol = symbols->sh_link < image->header->e_shnum ? image_string(image, image->sections + symbols->sh_link, symbol->st_name) : "";
+            }
+            else if (found && (type != R_X86_64_RELATIVE || relocation[i].r_offset != address))
+            {
+                same_die("%s: an array of calls has a relocation of type %lu, which this tool can't compare yet", image->path, (unsigned long)type);
+            }
         }
     }
     for (uint32_t i = 0; !found && i < image->header->e_phnum; i += 1)
@@ -1163,10 +1183,10 @@ static uint64_t image_word(const Image* image, uint64_t address)
         found = segment->p_type == PT_LOAD && address >= segment->p_vaddr && address + 8 <= segment->p_vaddr + segment->p_filesz;
         if (found)
         {
-            memcpy(&word, image_at(image, segment->p_offset + (address - segment->p_vaddr), 8, 1), 8);
+            memcpy(&target.value, image_at(image, segment->p_offset + (address - segment->p_vaddr), 8, 1), 8);
         }
     }
-    return word;
+    return target;
 }
 
 static bool compare_images(const char* base_path, const char* head_path, const Rules* rules, const char* const* hot, size_t hot_count, bool same_file, bool quiet, Moves* moves)
@@ -1208,11 +1228,14 @@ static bool compare_images(const char* base_path, const char* head_path, const R
         differ = image_differs(quiet, resized, "section %s: %lu bytes became %lu", name, (unsigned long)p->sh_size, (unsigned long)q->sh_size) || differ;
         for (uint64_t at = 0; calls && !resized && at + 8 <= p->sh_size; at += 8)
         {
-            const uint64_t here = image_word(&a, p->sh_addr + at);
-            const uint64_t there = image_word(&b, q->sh_addr + at);
-            const Function* function = image_function(&a, here);
-            differ = image_differs(quiet, !image_same_target(&a, &b, partners, here, there), "section %s: call %lu isn't %s any more", name, (unsigned long)(at / 8),
-                                   function != NULL ? function->name : "the same address") ||
+            const Target here = image_target(&a, p->sh_addr + at);
+            const Target there = image_target(&b, q->sh_addr + at);
+            const bool symbols = here.symbol != NULL && there.symbol != NULL;
+            const bool same_call = symbols ? here.value == there.value && image_renamed(rules, here.symbol, there.symbol)
+                                           : here.symbol == NULL && there.symbol == NULL && image_same_target(&a, &b, partners, here.value, there.value);
+            const Function* function = here.symbol == NULL ? image_function(&a, here.value) : NULL;
+            differ = image_differs(quiet, !same_call, "section %s: call %lu isn't %s any more", name, (unsigned long)(at / 8),
+                                   here.symbol != NULL ? here.symbol : function != NULL ? function->name : "the same address") ||
                      differ;
         }
         i = image_loaded(&a, i + 1);
@@ -1235,11 +1258,15 @@ static bool compare_images(const char* base_path, const char* head_path, const R
         const bool in_page = p->address % 4096 != address % 4096;
         const bool resized = q != NULL && p->size != q->size;
         const bool passed = q != NULL && address < last;
+        // Names that share an address there have to share it here, and no others.
+        const Function* before = f != 0 ? partners[f - 1] : NULL;
+        const bool parted = q != NULL && before != NULL && !passed && (before->address == q->address) != p->another;
         const bool silent = quiet || shown >= BUSTER_SAME_SHOWN;
         differ = image_differs(silent, q == NULL, "function %s isn't in the head; has it a new name?", p->name) || differ;
         differ = image_differs(silent, resized, "function %s: %lu bytes became %lu", p->name, (unsigned long)p->size, q ? (unsigned long)q->size : 0) || differ;
         differ = image_differs(silent, passed, "function %s stands before one that it was behind", p->name) || differ;
-        shown += q == NULL || resized || passed ? 1 : 0;
+        differ = image_differs(silent, parted, "functions %s and %s %s an address", a.functions[f - (f != 0)].name, p->name, p->another ? "no longer share" : "now share") || differ;
+        shown += q == NULL || resized || passed || parted ? 1 : 0;
         last = q != NULL && address > last ? address : last;
         functions += p->another ? 0 : 1;
         moves->moved += !p->another && p->address != address ? 1 : 0;
@@ -1525,6 +1552,7 @@ static bool same_self_test(const char* fixture)
         { "LARGER_BSS", false, "" },
         { "LARGER_VISIBLE_OBJECT", false, "" },
         { "SWAPPED_TWINS", false, "" },
+        { "FUNCTION_FOR_ALIAS", false, "" },
         { "LARGER_THREAD_STORAGE", false, "" },
         { "ANOTHER_THREAD_VALUE", false, "" },
         { "ANOTHER_SECTION_FLAG", false, "" },
@@ -1608,6 +1636,10 @@ static bool same_self_test(const char* fixture)
         { BUSTER_SAME_SHARED "-DSWAPPED_START_FUNCTIONS=1", 12, false, false, false, false, false },
         { BUSTER_SAME_SHARED "-DLARGER_VISIBLE_OBJECT=1", 12, false, false, false, false, false },
         { BUSTER_SAME_SHARED "-DANOTHER_VISIBLE_NAME=1", 12, false, false, false, false, false },
+        // The loader looks these start functions up by name.
+        { BUSTER_SAME_SHARED "-DVISIBLE_START_FUNCTIONS=1", 16, false, true, false, false, false },
+        { BUSTER_SAME_SHARED "-DVISIBLE_START_FUNCTIONS=1 -DSWAPPED_START_FUNCTIONS=1", 16, false, false, false, false, false },
+        { BUSTER_SAME_STATIC "-DPAD=0 -DFUNCTION_FOR_ALIAS=1", 0, false, false, false, false, false },
     };
     static const char* const hot[] = { "visible" };
     const size_t link_count = sizeof(links) / sizeof(links[0]);

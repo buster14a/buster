@@ -53,8 +53,10 @@ The hot functions are in `tools/wavefront/wf_hot_functions.h`, which `wf_bench -
 - **A name that another file sees** has to stay: one that is exported or weak, or that the C library defines.
 - **The linked programs** are compared for what a text doesn't have: where the functions lie, the entry and the
   segments. A function is the one of its name, or of the new name that the texts have proved. It is never just the next
-  one, so two functions of one size that changed places are found. `programs` has no texts, so there `--names` says what
-  was renamed.
+  one, so two functions of one size that changed places are found. Names that share an address have to go on sharing it,
+  and no others. `programs` has no texts, so there `--names` says what was renamed.
+- **The calls at start and exit** are compared by the function that each one means, or in a shared library by the symbol
+  that the loader looks up. A relocation of another kind there ends the comparison.
 - **An assert's file and line** change wherever code moves to. In the linker's text, which has asserts, they are fixed.
 
 ## What may differ
@@ -80,9 +82,10 @@ build/same-code --self-test tests/ci/same-code.c
 It compiles the fixture once for each planted difference: a constant, a branch target, a reference, a callee, a data
 byte, a pointer in a table, two swapped functions, a binding, a visibility, an alignment, the size of `.bss` and of
 thread-local storage, a section's flag, two start functions in another order, a visible name and a text. Then it links
-the fixture as a program and as a shared library: at other addresses, with two functions of one size swapped, with the
-start functions swapped, with a larger visible object, and with other names, once with what the texts prove and once
-without. CI runs it with the glue's fixtures in `9700x.yml`.
+the fixture as programs and shared libraries: at other addresses, with two functions of one size swapped, with an alias
+made a function, with the start functions swapped, bound at link time and by the loader, with a larger visible object,
+and with other names, once with what the texts prove and once without. CI runs it with the glue's fixtures in
+`9700x.yml`.
 
 Beyond the fixture, at `98cfd653`: with all 30,759 internal names of `buster-wf-cc`'s text changed it said *the same
 code*, and it found each of 400 random single changes in that text. A commit that renamed a file and a family of

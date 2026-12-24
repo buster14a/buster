@@ -235,18 +235,39 @@ VISIBLE int visible(int x)
     return (x ^ 0x55) + counter;
 }
 
+__attribute__((noinline)) int aliased(int x)
+{
+    return (x ^ 0x55) + counter;
+}
+
+// A second name of that function, or a function of its size and code right behind it.
+#ifdef FUNCTION_FOR_ALIAS
+__attribute__((noinline)) int second_name(int x)
+{
+    return (x ^ 0x55) + counter;
+}
+#else
+int second_name(int x) __attribute__((alias("aliased")));
+#endif
+
 #ifdef ANOTHER_SECTION_FLAG
 __attribute__((section("marked"), used)) static int mark = 1;
 #else
 __attribute__((section("marked"), used)) static const int mark = 1;
 #endif
 
-KEPT void begin_one(void)
+#ifdef VISIBLE_START_FUNCTIONS
+#define BEGINS __attribute__((noinline))
+#else
+#define BEGINS KEPT
+#endif
+
+BEGINS void begin_one(void)
 {
     counter += 3;
 }
 
-KEPT void begin_two(void)
+BEGINS void begin_two(void)
 {
     counter *= 5;
 }
