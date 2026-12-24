@@ -7022,6 +7022,7 @@ struct WfPpExpFrame
     uint32_t hs_off;
     uint8_t hs_len;
     uint8_t inv_flags;
+    uint8_t arg_flags; // an argument's frame: the blank before the parameter it replaces, which no call inside it may change (#6198)
     uint32_t inv_src_off;
     uint16_t cur_body_i;
     uint16_t arg_count;
@@ -7119,6 +7120,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
         frames[0].hs_off = 0u;
         frames[0].hs_len = 0u;
         frames[0].inv_flags = 0u;
+        frames[0].arg_flags = 0u;
         frames[0].inv_src_off = 0u;
         frames[0].cur_body_i = 0u;
         frames[0].arg_count = 0u;
@@ -7261,6 +7263,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                                             frames[fp].hs_off = 0u;
                                             frames[fp].hs_len = 0u;
                                             frames[fp].inv_flags = 0u;
+                                            frames[fp].arg_flags = 0u;
                                             frames[fp].inv_src_off = 0u;
                                             frames[fp].cur_body_i = 0u;
                                             frames[fp].arg_count = 0u;
@@ -7425,8 +7428,20 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                                         fr->pending_space = false;
                                     }
                                 }
+                                else if ((tfl & BUSTER_WF_PP_SPACE) != 0u)
+                                {
+                                    fr->pending_space = true;
+                                }
                             }
-                            else if (al > 0u)
+                            else if (al == 0u)
+                            {
+                                // The blank before a parameter whose argument has no tokens goes to what follows it (#6198).
+                                if ((tfl & BUSTER_WF_PP_SPACE) != 0u)
+                                {
+                                    fr->pending_space = true;
+                                }
+                            }
+                            else
                             {
                                 bool has_mac = false;
                                 for (uint32_t k = 0u; k < al; k += 1u)
@@ -7483,7 +7498,8 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                                         frames[fp].macro_id = 0u;
                                         frames[fp].hs_off = 0u;
                                         frames[fp].hs_len = 0u;
-                                        frames[fp].inv_flags = tfl & BUSTER_WF_PP_SPACE;
+                                        frames[fp].inv_flags = 0u;
+                                        frames[fp].arg_flags = tfl & BUSTER_WF_PP_SPACE;
                                         frames[fp].inv_src_off = 0u;
                                         frames[fp].cur_body_i = 0u;
                                         frames[fp].arg_count = 0u;
@@ -7562,6 +7578,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                 {
                     continue;
                 }
+                const bool last_space = fr->pending_space; // a blank that no token of the body took
                 fr->pending_space = false;
                 if (fr->va_gap_len != 0u)
                 {
@@ -7612,9 +7629,9 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                 }
 
                 const uint32_t sub_cnt = w - fr->subst_base;
-                if (sub_cnt == 0u && (fr->inv_flags & BUSTER_WF_PP_SPACE) != 0u)
+                if ((last_space || (sub_cnt == 0u && (fr->inv_flags & BUSTER_WF_PP_SPACE) != 0u)) && fr->in_sp > fr->in_base)
                 {
-                    fr->pending_space = true;
+                    stk[fr->in_sp - 1u].flags |= BUSTER_WF_PP_SPACE; // before the token that follows the call, as in clang and gcc (#6198)
                 }
                 if (sub_cnt > 0u)
                 {
@@ -7805,7 +7822,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                 {
                     if (fr->out_cnt > 0u)
                     {
-                        scratch[fr->out_base].flags = (uint8_t)((scratch[fr->out_base].flags & ~BUSTER_WF_PP_SPACE) | (fr->inv_flags & BUSTER_WF_PP_SPACE));
+                        scratch[fr->out_base].flags = (uint8_t)((scratch[fr->out_base].flags & ~BUSTER_WF_PP_SPACE) | fr->arg_flags);
                     }
                     if (fr->out_cnt > 0u)
                     {
@@ -7814,7 +7831,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                             parent->pending_space = false;
                         }
                     }
-                    else if ((fr->inv_flags & BUSTER_WF_PP_SPACE) != 0u)
+                    else if (fr->arg_flags != 0u)
                     {
                         parent->pending_space = true;
                     }
@@ -18002,6 +18019,9 @@ static uint64_t wf_pp_flat_mac_mask_soa(const WfEngine* eng, const WfFlatSoA* cu
 
 #define BUSTER_WF_CF_BLUE_PAINT 16u
 #define BUSTER_WF_CF_VA_SPEC 32u
+// The plan left out something empty, whose blank or whose place as the first token `#` still shows in the next one (#6198). A plan
+// that would spell such tokens isn't made: wf_pp_expand_stream_run knows where the blank goes.
+#define BUSTER_WF_CF_BLANK 64u
 
 typedef struct WfPpVaDir WfPpVaDir;
 struct WfPpVaDir
@@ -18298,6 +18318,17 @@ static inline __attribute__((always_inline)) bool wf_flat_flush_lit(
         }
     }
     return ok;
+}
+
+// Token at of a plan comes behind something that was expanded, or starts what replaced it. If it is a parenthesis, no name before it
+// is a call of it, whatever later passes put there: the name's next token was another one (C17 6.10.3p10).
+BUSTER_WF_COLD
+static void wf_pp_flat_set_apart_cold(WfFlatSoA* flat, uint32_t at, uint32_t end)
+{
+    if (at < end && flat->kind[at] == WF_TOK_LPAREN)
+    {
+        flat->flags[at] |= BUSTER_WF_PP_APART;
+    }
 }
 
 // Complex fixed-point template bytecode compiler (bodies with ##, nested macros, WF_MAC_SINGLE chains,
@@ -18665,6 +18696,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
     bool has_call_obj = false;
     bool used_param_in_nested_call = false;
     bool has_blue_paint = false;
+    bool lost_blank = false; // BUSTER_WF_CF_BLANK
     if (ok && (mac->flags & BUSTER_WF_MAC_HAS_PASTE) != 0u)
     {
         ok = wf_pp_fold_paste_flat(eng, cur, 0u, n, &n, &any_changed, &has_rt_paste, true);
@@ -18774,6 +18806,11 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                         break;
                     }
                     continue;
+                }
+                if ((cur->flags[i + 1u] & BUSTER_WF_PP_APART) != 0u)
+                {
+                    ok = false;
+                    break;
                 }
                 const bool sm_has_paste = (sm->flags & BUSTER_WF_MAC_HAS_PASTE) != 0u;
                 const bool sm_var = (sm->flags & BUSTER_WF_MAC_VARIADIC) != 0u;
@@ -19094,6 +19131,11 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                 // Symbolic template composition (#5270): splice an already-compiled callee template (cm=4/5/7)
                 // directly instead of re-expanding its raw nested token tree across multiple passes.
                 bool composed = false;
+                const uint32_t call_start = wn;
+                for (uint32_t p = 0u; p < sm->param_count; p += 1u)
+                {
+                    lost_blank |= sub_s[p] == sub_e[p];
+                }
                 if (!eng->hdr_rec_active && eng->pp_dep_capture_on == 0u && !sm_var)
                 {
                     WfMacro* const sm_mut = &eng->macros[smid];
@@ -19112,7 +19154,10 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                     literal = ai + 1u;
                     mw = literal >> 6;
                     mbits = (mw < nwords) ? (mac_mask[mw] & (~UINT64_C(0) << (literal & 63u))) : UINT64_C(0);
+                    lost_blank |= wn == call_start || (sm->cached_has_flt & BUSTER_WF_CF_BLANK) != 0u;
                     changed = true;
+                    wf_pp_flat_set_apart_cold(nxt, call_start, wn);
+                    wf_pp_flat_set_apart_cold(cur, ai + 1u, wn == call_start ? n : 0u);
                     continue;
                 }
 
@@ -19160,7 +19205,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                                 wn += 1u;
                                 continue;
                             }
-                            if (ae - as <= 32u)
+                            if (ae - as <= 32u && !lost_blank)
                             {
                                 bool const_ok = true;
                                 WfPpTok tmp_st[32];
@@ -19257,7 +19302,10 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                 literal = ai + 1u;
                 mw = literal >> 6;
                 mbits = (mw < nwords) ? (mac_mask[mw] & (~UINT64_C(0) << (literal & 63u))) : UINT64_C(0);
+                lost_blank |= wn == call_start;
                 changed = true;
+                wf_pp_flat_set_apart_cold(nxt, call_start, wn);
+                wf_pp_flat_set_apart_cold(cur, ai + 1u, wn == call_start ? n : 0u);
                 continue;
             }
 
@@ -19270,6 +19318,8 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                 }
                 literal = i + 1u;
                 changed = true;
+                lost_blank = true;
+                wf_pp_flat_set_apart_cold(cur, i + 1u, n);
                 if (nflat < 64u)
                 {
                     flat_mids[nflat++] = smid;
@@ -19351,6 +19401,9 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                         const uint32_t sn = (uint32_t)sm_mut->cached_need;
                         wf_flat_copy_pp_lit(nxt, wn, eng, sm_mut->param_start, sn, BUSTER_WF_PP_SPACE, nhs);
                         wn += sn;
+                        lost_blank |= sn == 0u || (sm_mut->cached_has_flt & BUSTER_WF_CF_BLANK) != 0u;
+                        wf_pp_flat_set_apart_cold(nxt, wn - sn, wn);
+                        wf_pp_flat_set_apart_cold(cur, i + 1u, sn == 0u ? n : 0u);
                         wf_pp_merge_plan_deps(eng, smid, sid, self_id, pdeps, &npdeps, pdep_bloom, &pdep_ovf, pdep_cache);
                         literal = i + 1u;
                         changed = true;
@@ -19413,6 +19466,8 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                 }
                 literal = i + 1u;
                 changed = true;
+                wf_pp_flat_set_apart_cold(nxt, sub_start, wn);
+                wf_pp_flat_set_apart_cold(cur, i + 1u, wn == sub_start ? n : 0u);
                 continue;
             }
             ok = false;
@@ -19659,7 +19714,8 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                     if (BUSTER_LIKELY(va_out == NULL) && param_uses == 0u && !has_dyn && !has_call_obj && !actual_rt_paste && !has_str)
                     {
                         const uint8_t cf5 = (uint8_t)((has_flt ? BUSTER_WF_CF_FLT : 0u) |
-                                                      (has_blue_paint ? BUSTER_WF_CF_BLUE_PAINT : 0u));
+                                                      (has_blue_paint ? BUSTER_WF_CF_BLUE_PAINT : 0u) |
+                                                      (lost_blank ? BUSTER_WF_CF_BLANK : 0u));
                         mac->param_start = lit_off;
                         mac->cached_gen = mac_gen;
                         mac->cached_mode = 5u;
@@ -19871,7 +19927,8 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                                                       (has_dyn ? BUSTER_WF_CF_DYN : 0u) |
                                                       (actual_rt_paste ? BUSTER_WF_CF_PASTE : 0u) |
                                                       (has_str ? BUSTER_WF_CF_STR : 0u) |
-                                                      (has_blue_paint ? BUSTER_WF_CF_BLUE_PAINT : 0u));
+                                                      (has_blue_paint ? BUSTER_WF_CF_BLUE_PAINT : 0u) |
+                                                      (lost_blank ? BUSTER_WF_CF_BLANK : 0u));
                         if (BUSTER_UNLIKELY(va_out != NULL))
                         {
                             va_out->tmpl_idx = (uint16_t)tmpl_idx;
@@ -20790,6 +20847,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(
         const uint32_t self_id = mac->ident_id;
         bool has_flt = false;
         bool has_str = false;
+        bool lost_blank = false; // BUSTER_WF_CF_BLANK
         uint32_t param_uses = 0u;
         uint16_t exp_pmask = 0u;
         bool clean = true;
@@ -20831,6 +20889,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(
                         {
                             flat_mids[nflat++] = smid;
                         }
+                        lost_blank = true;
                         wf_pp_pdep_add(pdeps, &npdeps, pdep_bloom, &pdep_ovf, self_id, bd);
                         continue;
                     }
@@ -20931,6 +20990,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(
                                 {
                                     has_flt = true;
                                 }
+                                lost_blank |= (sm->cached_has_flt & BUSTER_WF_CF_BLANK) != 0u;
                                 if (nflat < 64u)
                                 {
                                     flat_mids[nflat++] = smid;
@@ -21066,7 +21126,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(
                         mac->cached_gen = mac_gen;
                         mac->cached_mode = 5u;
                         mac->cached_need = (uint16_t)fn;
-                        mac->cached_has_flt = has_flt ? BUSTER_WF_CF_FLT : 0u;
+                        mac->cached_has_flt = (uint8_t)((has_flt ? BUSTER_WF_CF_FLT : 0u) | (lost_blank ? BUSTER_WF_CF_BLANK : 0u));
                         mac->cached_pad = 0u;
                         if (fn <= 127u && mid != 0u && mid < BUSTER_WF_MAX_MACROS && mac_gen < 65535u)
                         {
@@ -21162,7 +21222,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(
                         mac->cached_gen = mac_gen;
                         mac->cached_mode = 7u;
                         mac->cached_need = (uint16_t)fn;
-                        mac->cached_has_flt = (uint8_t)((has_flt ? BUSTER_WF_CF_FLT : 0u) | (has_str ? BUSTER_WF_CF_STR : 0u));
+                        mac->cached_has_flt = (uint8_t)((has_flt ? BUSTER_WF_CF_FLT : 0u) | (has_str ? BUSTER_WF_CF_STR : 0u) | (lost_blank ? BUSTER_WF_CF_BLANK : 0u));
                         mac->cached_pad = (uint8_t)(param_uses < 255u ? param_uses : 255u);
                         if (mid != 0u && mid < BUSTER_WF_MAX_MACROS && mac_gen < 65535u)
                         {

@@ -165,8 +165,8 @@ Part of [the wavefront guide](wavefront.md).
 - `dollar_names.c` ([#6198](https://github.com/buster14a/buster/issues/6198)): names with a `$` as macros, parameters, objects
   and guards, in every directive that has a name, from one byte to more than 64, at every tile target from 16 to 80.
 - `operand_blanks.c` ([#6198](https://github.com/buster14a/buster/issues/6198)): tokens that touch, spelled by `#`: digraphs, numbers
-  that start with a dot, dots, and operators longer than any token, with case ranges and operators without blanks as code, at
-  every tile target from 16 to 80.
+  that start with a dot, dots, operators longer than any token, and the blanks of expansions that leave nothing, with case ranges
+  and operators without blanks as code, at every tile target from 16 to 80.
 - `splice_comment.c` ([#5968](https://github.com/buster14a/buster/issues/5968),
   [#5969](https://github.com/buster14a/buster/issues/5969), [#5970](https://github.com/buster14a/buster/issues/5970)): splices in
   comment ends and openers, before a `#define`'s name and in pragmas, also as CRLF, both at every tile target from 16 to

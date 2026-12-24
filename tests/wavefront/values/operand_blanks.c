@@ -11,6 +11,31 @@
 #define N name
 #define E
 
+// What an expansion leaves empty or starts with another one keeps its blank.
+#define CALL(x) ( x * 2 )
+#define ROOM(x) [ 1 x]
+#define BOTH(x) [ x 1 x ]
+#define LAST(x) 1 x
+#define TWICE(x) x x
+#define NONE(x)
+#define EMPTY_LAST 1 E
+#define EMPTY_FIRST E 1
+#define EMPTY_IN [ 1 E]
+#define GLUE(a, b) a##b
+#define IN_PLAN X(+ EMPTY_IN)
+#define IN_PLAN_LAST X(( EMPTY_LAST))
+#define IN_PLAN_FIRST X((EMPTY_FIRST))
+#define IN_PLAN_CALL X((TWICE()))
+#define IN_PLAN_ARGUMENT(x) X([ x LAST()])
+
+// A name whose next token was a macro isn't a call, whatever that macro leaves (C17 6.10.3p10).
+#define SAME(x) x
+#define OPEN() (1)
+#define APART_EMPTY() SAME(NONE)E (1)
+#define APART_CALL() SAME(NONE) OPEN()
+#define APART_LATER() CALL(SAME(NONE)E (1))
+#define TOGETHER() SAME(NONE) (1)
+
 const char* const ob_text[] = {
     // Digraphs.
     T(<:<:), T(<: <:), T(<:a:>), T(<: a :>), T(a<:1:>), T(a <: 1 :>), T(<%x), T(<% x), T(x%>), T(x %>), T(<%%>), T(<% %>), T(<::>), T(<: :>), T(:>:>), T(%>%>),
@@ -37,6 +62,11 @@ a), T(<:\
     T(&&&), T(&&&&), T(&&=), T(|||), T(||=), T(^==), T(*==), T(/==), T(%==), T(<<= =), T(<< =), T(< <=), T(a<<==b), T(a<<<=b), T(->=), T(-=-), T(=-=), T(<=>), T(=<=), T(=>>=), T(=>>>=), T(:>>=), T(?:>>),
     // With empty macros and comments between.
     X(<:E:>), X(E<%E x), X(a E.5fx), X(+E+), X(+ E+),
+    // In expansions.
+    X(CALL(CALL(1))), X(CALL(ROOM())), X(CALL(LAST(CALL(1)))), X(ROOM()), X(ROOM(E)), X(ROOM(NONE(1))), X(ROOM(1)), X(BOTH()), X(BOTH(E)), X((LAST())), X((LAST(E))), X((LAST())2),
+    X((TWICE())), X((TWICE(E))), X((TWICE(TWICE()))), X([EMPTY_LAST]), X([EMPTY_FIRST]), X(EMPTY_IN), X([ GLUE(,)]), X([ GLUE(E, 1)]), X(CALL(EMPTY_LAST)), X(CALL(CALL(LAST()))),
+    IN_PLAN, IN_PLAN_LAST, IN_PLAN_FIRST, IN_PLAN_CALL, IN_PLAN_ARGUMENT(), IN_PLAN_ARGUMENT(2), IN_PLAN_ARGUMENT(CALL(E)),
+    X(APART_EMPTY()), X(APART_CALL()), X(APART_LATER()), X([TOGETHER()]), X(SAME(NONE)E (1)), X(SAME(NONE) (1)),
 };
 const unsigned ob_text_count = sizeof ob_text / sizeof *ob_text;
 

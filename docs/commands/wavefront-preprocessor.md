@@ -310,6 +310,11 @@ white space (C17 5.1.1.2, 6.10p2). `T((mov r0, #1))` has none, and `int t = 2; #
 - **The blanks that `#` writes** come from the places of the two tokens (`wf_pp_space_flag_at`). A digraph is a byte longer than
   the bracket it stands for. Names and invalid numbers have no place, and the one pair of them that can touch is a name and a
   number that starts with a dot (`a.5fx`): that number stays a `WF_TOK_SPELL` at its place until `wf_restore_spelled_ints`.
+- **In an expansion** a macro or an argument that leaves nothing passes its blank to the next token, also past the end of the
+  call, as in clang and gcc (`pending_space` and `last_space` in `wf_pp_expand_stream_run`). A plan has no place for such a blank:
+  one that left something empty out is marked (`BUSTER_WF_CF_BLANK`), and a `#` over its tokens goes to the general expander.
+- **A name isn't a call** if its next token was another macro, even one that leaves nothing or starts with `(` (C17 6.10.3p10).
+  While a plan is made, `BUSTER_WF_PP_APART` marks such a parenthesis, and a macro's name that ends up before it ends the plan.
 - **A macro call** needs as many arguments as its macro has parameters (6.10.3p4). The general expander
   (`wf_pp_expand_stream_run`) refuses any other count. The faster ones leave such a call to it, also those that skip the call of a
   macro without uses of its parameters: `wf_pp_skip_call_fast` counts the commas in the vectors that find the `)`, and
