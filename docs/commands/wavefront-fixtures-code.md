@@ -191,7 +191,7 @@ Part of [the wavefront guide](wavefront.md).
   `__int128` save what they use. `r11` is no place to wait: a left operand in it moves to its slot's register before
   the right one is evaluated (`BUSTER_WF_PUSH_MOVE_REGS`). `deep_operand.c` has more operands waiting.
 - `value_type.c` ([#5853](https://github.com/buster14a/buster/issues/5853)): who uses the value of an operation gets it in
-  the operation's type, already converted. An assignment to a `char` or `short` in memory, in 27 contexts and at seven
+  the operation's type, already converted. An assignment to a `char` or `short` in memory, in 28 contexts and at seven
   places: the hot store in `wf_eval_expr` leaves the right operand as the value where the assignment ends its expression,
   which only a statement may see ([#5741](https://github.com/buster14a/buster/issues/5741)). A statement's walk has the
   flags `BUSTER_WF_EXPR_UNUSED` and nothing else, and every other caller's are different. `+`, `-` and `~` of a `_Bool`

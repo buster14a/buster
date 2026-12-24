@@ -22,6 +22,9 @@ static __attribute__((noinline)) long vt_variadic(int count, ...)
     return v;
 }
 
+static char vt_span[1 << 18];
+#define VT_MIDDLE (vt_span + (1 << 17)) // any value here is an index of vt_span from its middle, converted or not
+
 // The contexts of a value V. SETUP comes first in each function, and X is the function's argument.
 #define USES(ID, SETUP, V)                                                                                               \
     static long ID##_return(int x) { SETUP return V; }                                                                   \
@@ -49,7 +52,8 @@ static __attribute__((noinline)) long vt_variadic(int count, ...)
     static long ID##_sum(int x) { SETUP return 1 + (V); }                                                                \
     static long ID##_minus(int x) { SETUP return -(V); }                                                                 \
     static long ID##_not(int x) { SETUP return !(V); }                                                                   \
-    static long ID##_index(int x) { SETUP static const int table[4] = { 3, 1, 4, 1 }; return table[(V) & 3]; }           \
+    static long ID##_index(int x) { SETUP return &VT_MIDDLE[V] - VT_MIDDLE; }                                            \
+    static long ID##_offset(int x) { SETUP const char* moved = VT_MIDDLE; moved += V; return moved - VT_MIDDLE; }        \
     static long ID##_target(int x) { SETUP static signed char narrow; return vt_int(narrow = V); }                       \
     static long ID##_target_long(int x) { SETUP static long wide; wide = V; return wide; }
 
@@ -63,7 +67,7 @@ static __attribute__((noinline)) long vt_variadic(int count, ...)
     ROW(ID, return) ROW(ID, return_int) ROW(ID, argument) ROW(ID, argument_long) ROW(ID, argument_short) ROW(ID, argument_double) ROW(ID, argument_last) \
     ROW(ID, argument_variadic) ROW(ID, argument_pointer) ROW(ID, initializer) ROW(ID, initializer_long) ROW(ID, initializer_array) ROW(ID, initializer_member) \
     ROW(ID, if) ROW(ID, while) ROW(ID, do) ROW(ID, for) ROW(ID, switch) ROW(ID, comma) ROW(ID, statement) ROW(ID, conditional) ROW(ID, sum) ROW(ID, minus) \
-    ROW(ID, not) ROW(ID, index) ROW(ID, target) ROW(ID, target_long)
+    ROW(ID, not) ROW(ID, index) ROW(ID, offset) ROW(ID, target) ROW(ID, target_long)
 #define STATEMENT_ROWS(ID) ROW(ID, alone) ROW(ID, for_first) ROW(ID, for_last)
 #define ROW(ID, USE) { #ID " " #USE, ID##_##USE },
 
