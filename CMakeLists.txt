@@ -585,6 +585,7 @@ buster_capture(tools/wavefront/wf_opt_enc_wide_test.c "${call_graph}/wavefront/w
 buster_capture(tools/wavefront/wf_opt_corpus_test.c "${call_graph}/wavefront/wf_opt_corpus_test.ll" -Wno-unused-function)
 buster_capture(tools/wavefront/wf_opt_enc_test.c "${call_graph}/wavefront/wf_opt_enc_test.ll" -Wno-unused-function)
 buster_capture(tools/wavefront/wf_objcheck.c "${call_graph}/wavefront/wf_objcheck.ll" -Wno-unused-function)
+buster_capture(tools/wavefront/wf_equiv.c "${call_graph}/wavefront/wf_equiv.ll" -Wno-unused-function)
 # buster-ld's unity unit, the linker's sources with its own main, checked alone against the compiler's allowlist (#5465).
 buster_capture(src/buster/compiler/buster_ld.c "${call_graph}/buster-ld/buster_ld.ll")
 add_custom_target(call-graph-ir DEPENDS ${captures} "${BUSTER_BUILD_STEP}")

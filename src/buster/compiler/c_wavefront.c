@@ -2112,10 +2112,10 @@ static void wf_engine_reset_warm(WfEngine* eng)
         {
             memset(eng->ident_asm_off, 0, (size_t)nclear * sizeof(uint32_t));
         }
-        eng->asm_dirty_count = 0u;
         eng->has_asm_renames = false;
-    eng->asm_str_top = (8u << 20) - 64u;
+        eng->asm_str_top = (8u << 20) - 64u;
     }
+    eng->asm_dirty_count = 0u;
     if (!eng->failed && eng->ty_extra_dirty_count <= 4096u)
     {
         uint16_t* const restrict te = eng->ident_ty_extra;
@@ -2796,6 +2796,38 @@ static bool wf_load_source_buf_into_slab(WfEngine* eng, const char* path, const 
             // On 4 KiB pages the copy faults on each: two pages or more are mapped in one call first, as the header
             // arena is (wf_vfs_arena_alloc_cold).
             if (eng->vfs_populate && sz >= 8192u)
+            {
+                (void)madvise(eng->src_arena, (size_t)map_len, BUSTER_WF_MADV_POPULATE_WRITE);
+            }
+            if (sz > 0u)
+            {
+                memcpy(eng->src_arena, buf, (size_t)sz);
+            }
+            memset(eng->src_arena + sz, 0, BUSTER_WF_SRC_PAD);
+            eng->src = eng->src_arena;
+            eng->src_len = sz;
+            eng->src_mapped_len = 0u;
+            eng->src_arena_used = (uint32_t)(map_len + 4096u);
+            wf_init_src_frame_0(eng, path, sz);
+            ok = true;
+        }
+    }
+    wf_perf_pop(eng, prev_stg);
+    return ok;
+}
+
+BUSTER_WF_COLD_END BUSTER_MAYBE_UNUSED
+static bool wf_batch_load_source_cold(WfEngine* eng, const char* path, const uint8_t* buf, uint64_t sz, bool populate)
+{
+    const uint32_t prev_stg = wf_perf_push(eng, WF_STG_READ);
+    bool ok = false;
+    if (eng->src_arena != NULL)
+    {
+        wf_unmap_source(eng);
+        const uint64_t map_len = (sz + 4095u) & ~UINT64_C(4095);
+        if (map_len + 8192u <= (uint64_t)BUSTER_WF_VFS_ARENA_BASE)
+        {
+            if (populate && eng->vfs_populate && sz >= 8192u)
             {
                 (void)madvise(eng->src_arena, (size_t)map_len, BUSTER_WF_MADV_POPULATE_WRITE);
             }
@@ -7429,6 +7461,21 @@ static bool wf_pre_pool_ensure_scratch_cold(WfPrePool* pool)
     return pool->scratch != NULL;
 }
 
+static inline uint64_t wf_pre_pool_batch_off(void)
+{
+    const uint64_t store_off = ((uint64_t)sizeof(WfPrePool) + 63u) & ~UINT64_C(63);
+    const uint64_t store_end = store_off + (uint64_t)BUSTER_WF_PRE_STORE_BYTES;
+    return (store_end + BUSTER_WF_HUGE_PAGE - 1u) & ~(BUSTER_WF_HUGE_PAGE - 1u);
+}
+
+static inline uint8_t* wf_pre_pool_batch_buf(WfPrePool* pool)
+{
+    const uint64_t batch_off = wf_pre_pool_batch_off();
+    return (pool != NULL && pool->map_sz >= batch_off + (uint64_t)BUSTER_WF_BATCH_BUF_BYTES + BUSTER_WF_HUGE_PAGE)
+               ? ((uint8_t*)pool + batch_off)
+               : NULL;
+}
+
 BUSTER_WF_COLD
 static WfPrePool* wf_pre_pool_get_cold(WfEngine* eng)
 {
@@ -7436,7 +7483,9 @@ static WfPrePool* wf_pre_pool_get_cold(WfEngine* eng)
     if (pool == NULL)
     {
         const uint64_t store_off = ((uint64_t)sizeof(WfPrePool) + 63u) & ~UINT64_C(63);
-        const uint64_t need_bytes = store_off + (uint64_t)BUSTER_WF_PRE_STORE_BYTES;
+        const uint64_t store_end = store_off + (uint64_t)BUSTER_WF_PRE_STORE_BYTES;
+        const uint64_t batch_off = wf_pre_pool_batch_off();
+        const uint64_t need_bytes = eng->batch_large ? (batch_off + (uint64_t)BUSTER_WF_BATCH_BUF_BYTES) : store_end;
         const uint64_t map_sz = need_bytes + BUSTER_WF_HUGE_PAGE;
         void* const raw = mmap(NULL, (size_t)map_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         if (raw != MAP_FAILED)
@@ -7506,10 +7555,28 @@ static inline uint32_t wf_pre_find_slot(const WfPrePool* pool, const uint8_t* ca
     return slot;
 }
 
+typedef struct WfPreCachedScan WfPreCachedScan;
+struct WfPreCachedScan
+{
+    const uint8_t* src;
+    const uint8_t* canon;
+    const WfPreLine* lines;
+    uint32_t src_len;
+    uint32_t first_quoted;
+    uint32_t line_count;
+    uint32_t canon_len;
+    uint32_t skip;
+    bool populate;
+    bool quoted;
+    bool scan_valid;
+};
+
 // Compiles one unit of a batch through the preamble pool. Callers may either call wf_engine_reset_warm
 // beforehand or set eng->deferred_warm_reset = true to allow O(post-preamble dirty) sticky warm resets.
+// When `pre` supplies pre-read source bytes (and optionally a `#define`-free cached preamble scan), the
+// unit loads from memory and skips redundant preamble scanning (#6333).
 BUSTER_WF_COLD
-static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
+static bool wf_compile_unit_pooled_ex(WfEngine* eng, const char* path, bool timed, const WfPreCachedScan* pre)
 {
     const bool pool_active = wf_pre_pool_active(eng)
 #if BUSTER_WF_OPT
@@ -7521,8 +7588,10 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
     {
         wf_engine_reset_warm(eng);
     }
+    const bool has_pre_src = pre != NULL && pre->src != NULL;
     const uint64_t tr0 = timed ? wf_now_ns() : 0u;
-    bool ok = wf_read_source_into_slab(eng, path);
+    bool ok = has_pre_src ? wf_batch_load_source_cold(eng, path, pre->src, pre->src_len, pre->populate)
+                          : wf_read_source_into_slab(eng, path);
     const uint64_t read_ns = timed ? (wf_now_ns() - tr0) : 0u;
     if (!ok && eng->deferred_warm_reset)
     {
@@ -7552,16 +7621,36 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
             pool->config_print = print;
         }
         bool quoted = false;
-        uint8_t canon[BUSTER_WF_PRE_MAX_BLOCK];
+        uint8_t canon_buf[BUSTER_WF_PRE_MAX_BLOCK];
+        const uint8_t* canon = canon_buf;
         uint32_t blen = 0u;
-        WfPreBounds bounds;
+        WfPreBounds bounds_buf;
+        const WfPreLine* lines = bounds_buf.lines;
+        uint32_t line_count = 0u;
+        uint32_t first_quoted = UINT32_MAX;
         WfPreHoist hoists[BUSTER_WF_PRE_MAX_HOIST];
         uint32_t hoist_cnt = 0u;
-        uint32_t skip = wf_pre_block_scan_ex(eng, pool, eng->src + eng->cur_src_start, (uint64_t)eng->cur_src_end - eng->cur_src_start,
-                                             canon, &blen, &quoted, &bounds, hoists, &hoist_cnt);
-        if (hoist_cnt > 0u)
+        uint32_t skip = 0u;
+        if (pre != NULL && pre->scan_valid)
         {
-            pool->any_hoisted = true;
+            canon = pre->canon;
+            blen = pre->canon_len;
+            quoted = pre->quoted;
+            lines = pre->lines;
+            line_count = pre->line_count;
+            first_quoted = pre->first_quoted;
+            skip = pre->skip;
+        }
+        else
+        {
+            skip = wf_pre_block_scan_ex(eng, pool, eng->src + eng->cur_src_start, (uint64_t)eng->cur_src_end - eng->cur_src_start,
+                                        canon_buf, &blen, &quoted, &bounds_buf, hoists, &hoist_cnt);
+            line_count = bounds_buf.count;
+            first_quoted = bounds_buf.first_quoted;
+            if (hoist_cnt > 0u)
+            {
+                pool->any_hoisted = true;
+            }
         }
         const char* const slash = strrchr(path, '/');
         const uint32_t dlen = quoted && slash != NULL ? (uint32_t)(slash - path) : 0u;
@@ -7569,7 +7658,7 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
         WfPreEntry* cap_ent = NULL;
         bool cap_live = false;
         const uint64_t dir_key = dlen == 0u ? 0u : (uint64_t)wf_hash_long((const uint8_t*)path, dlen) * UINT64_C(0xc2b2ae3d27d4eb4f) + dlen;
-        if (blen == 0u || bounds.count == 0u)
+        if (blen == 0u || line_count == 0u)
         {
             pool->no_block += 1u;
         }
@@ -7582,16 +7671,16 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
             bool any_missing = false;
             bool full_missing = false;
             bool stale_reset = false;
-            for (int32_t i = (int32_t)bounds.count - 1; i >= 0; i -= 1)
+            for (int32_t i = (int32_t)line_count - 1; i >= 0; i -= 1)
             {
-                const WfPreLine line = bounds.lines[i];
-                const uint32_t dir = line.len >= bounds.first_quoted ? dlen : 0u;
+                const WfPreLine line = lines[i];
+                const uint32_t dir = line.len >= first_quoted ? dlen : 0u;
                 const uint64_t key = (uint64_t)line.hash * UINT64_C(0x9e3779b97f4a7c15) ^ (dir != 0u ? dir_key : 0u);
                 const uint32_t slot = wf_pre_find_slot(pool, canon, line.len, path, dir, key);
                 if (pool->slots[slot] == 0u)
                 {
                     any_missing = true;
-                    if (i == (int32_t)bounds.count - 1)
+                    if (i == (int32_t)line_count - 1)
                     {
                         full_missing = true;
                     }
@@ -7622,12 +7711,12 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
                 }
                 else if (e->state == BUSTER_WF_PRE_SEEN && ready_ent == NULL)
                 {
-                    if (seen_ent == NULL && (i == (int32_t)bounds.count - 1 || e->hits >= 1u))
+                    if (seen_ent == NULL && (i == (int32_t)line_count - 1 || e->hits >= 1u))
                     {
                         seen_ent = e;
                         seen_idx = i;
                     }
-                    else if (i < (int32_t)bounds.count - 1)
+                    else if (i < (int32_t)line_count - 1)
                     {
                         e->hits += 1u;
                     }
@@ -7647,10 +7736,10 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
                     }
                     pool->store_used += need;
                     bool added_full = false;
-                    for (uint32_t i = 0u; i < bounds.count; i += 1u)
+                    for (uint32_t i = 0u; i < line_count; i += 1u)
                     {
-                        const WfPreLine line = bounds.lines[i];
-                        const uint32_t dir = line.len >= bounds.first_quoted ? dlen : 0u;
+                        const WfPreLine line = lines[i];
+                        const uint32_t dir = line.len >= first_quoted ? dlen : 0u;
                         const uint64_t key = (uint64_t)line.hash * UINT64_C(0x9e3779b97f4a7c15) ^ (dir != 0u ? dir_key : 0u);
                         const uint32_t slot = wf_pre_find_slot(pool, canon, line.len, path, dir, key);
                         if (pool->slots[slot] != 0u)
@@ -7673,7 +7762,7 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
                         e->dir_off = dir != 0u ? shared_dir_off : 0u;
                         e->touched_off = UINT64_MAX;
                         e->state = BUSTER_WF_PRE_SEEN;
-                        if (i == bounds.count - 1u)
+                        if (i == line_count - 1u)
                         {
                             added_full = true;
                         }
@@ -7705,12 +7794,13 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
                     const uint64_t saved_len = eng->src_len;
                     const uint64_t scratch_off = (uint64_t)BUSTER_WF_MAX_IDENTS * 12u;
                     const uint64_t scratch_cap = (uint64_t)BUSTER_WF_MAX_IDENTS * 40u - scratch_off;
-                    const bool saved_in_mem = saved_len <= scratch_cap;
+                    const bool saved_in_mem = !has_pre_src && saved_len <= scratch_cap;
                     if (saved_in_mem && saved_len > 0u)
                     {
                         memcpy(pool->scratch + scratch_off, eng->src, (size_t)saved_len);
                     }
-                    if (wf_load_source_buf_into_slab(eng, path, pool->store + seen_ent->block_off, seen_ent->block_len) &&
+                    if ((has_pre_src ? wf_batch_load_source_cold(eng, path, pool->store + seen_ent->block_off, seen_ent->block_len, false)
+                                     : wf_load_source_buf_into_slab(eng, path, pool->store + seen_ent->block_off, seen_ent->block_len)) &&
                         eng->src_arena_used <= BUSTER_WF_PRE_SRC_BASE)
                     {
                         eng->src_arena_used = BUSTER_WF_PRE_SRC_BASE;
@@ -7751,7 +7841,7 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
                         eng->pre_capturing = track_touched;
                         const bool built = wf_compile_memory(eng, false);
                         eng->pre_capturing = false;
-                        const bool partial_prefix = seen_idx < (int32_t)bounds.count - 1;
+                        const bool partial_prefix = seen_idx < (int32_t)line_count - 1;
                         const WfPredefSnap* const ps_chk = eng->predef_snap;
                         const uint32_t ps_mc = (ps_chk != NULL && ps_chk->valid) ? ps_chk->macro_count : 0u;
                         const bool trivial_partial = built && partial_prefix &&
@@ -7794,8 +7884,9 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
                         wf_pre_note_refusal(pool, "the preamble could not be loaded alone");
                         wf_engine_reset_warm(eng);
                     }
-                    ok = saved_in_mem ? wf_load_source_buf_into_slab(eng, path, pool->scratch + scratch_off, saved_len)
-                                      : wf_read_source_into_slab(eng, path);
+                    ok = has_pre_src ? wf_batch_load_source_cold(eng, path, pre->src, pre->src_len, false)
+                                     : (saved_in_mem ? wf_load_source_buf_into_slab(eng, path, pool->scratch + scratch_off, saved_len)
+                                                     : wf_read_source_into_slab(eng, path));
                     if (timed)
                     {
                         eng->stats.io_read_ns = read_ns;
@@ -7805,7 +7896,7 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
             if (ready_ent != NULL && ready_idx >= 0)
             {
                 ent = ready_ent;
-                skip = bounds.lines[ready_idx].skip;
+                skip = lines[ready_idx].skip;
             }
         }
         const char* action = blen == 0u ? "no-block" : (ent == NULL ? "first-or-full" : "plain");
@@ -8044,6 +8135,394 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
     if (!ok)
     {
         eng->last_pre_ent = NULL;
+    }
+    return ok;
+}
+
+static inline bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
+{
+    return wf_compile_unit_pooled_ex(eng, path, timed, NULL);
+}
+
+#define BUSTER_WF_BU_HAS_SRC 1u
+#define BUSTER_WF_BU_QUOTED 2u
+#define BUSTER_WF_BU_SCAN_VALID 4u
+
+typedef struct WfBatchUnit WfBatchUnit;
+struct WfBatchUnit
+{
+    uint64_t key;
+    uint32_t src_off;
+    uint32_t src_len;
+    uint32_t canon_off;
+    uint32_t lines_off;
+    uint16_t canon_len;
+    uint16_t skip;
+    uint16_t line_count;
+    uint16_t first_quoted;
+    uint16_t dir_len;
+    uint8_t flags;
+    uint8_t pad;
+};
+_Static_assert(sizeof(WfBatchUnit) == 40u, "WfBatchUnit layout");
+
+typedef struct WfBatchPlan WfBatchPlan;
+struct WfBatchPlan
+{
+    WfBatchUnit* units;
+    uint32_t* order;
+    uint8_t* bump;
+    uint32_t count;
+    uint32_t src_pop_hwm;
+};
+
+// Output object stem derived from an input path, matching wf_cc.c's default .o naming.
+BUSTER_WF_COLD_END BUSTER_MAYBE_UNUSED
+static const char* wf_batch_out_stem(const char* path, uint32_t* out_len)
+{
+    const char* const slash = strrchr(path, '/');
+    const char* const base = slash != NULL ? slash + 1 : path;
+    size_t blen = strlen(base);
+    if (blen >= 2u && base[blen - 2u] == '.' && base[blen - 1u] == 'c')
+    {
+        blen -= 2u;
+    }
+    *out_len = (uint32_t)blen;
+    return base;
+}
+
+// Reads one regular source file into dst (up to max_read bytes) through the engine's cached dir-fd opener.
+BUSTER_WF_COLD_END BUSTER_MAYBE_UNUSED
+static bool wf_batch_read_one_cold(WfEngine* eng, const char* path, uint8_t* dst, uint32_t max_read, uint32_t* out_sz)
+{
+    bool ok = false;
+    uint32_t sz = 0u;
+    if (max_read > 0u)
+    {
+        const int fd = wf_open_source_cold(eng, path);
+        if (fd >= 0)
+        {
+            const uint32_t first_cap = max_read < 65536u ? max_read : 65536u;
+            long raw = 0;
+            do
+            {
+                raw = wf_sys_read_raw(fd, dst, first_cap);
+            }
+            while (raw == -EINTR);
+            if (raw >= 0 && (uint32_t)raw < first_cap)
+            {
+                sz = (uint32_t)raw;
+                ok = true;
+            }
+            else if (raw > 0 && (uint32_t)raw == first_cap)
+            {
+                struct stat st;
+                if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
+                    st.st_size >= (off_t)first_cap && (uint64_t)st.st_size <= (uint64_t)max_read)
+                {
+                    sz = (uint32_t)st.st_size;
+                    uint32_t got = first_cap;
+                    bool r_ok = true;
+                    while (got < sz)
+                    {
+                        const long r = wf_sys_read_raw(fd, dst + got, (size_t)(sz - got));
+                        if (r == -EINTR)
+                        {
+                            continue;
+                        }
+                        if (r <= 0)
+                        {
+                            r_ok = false;
+                            break;
+                        }
+                        got += (uint32_t)r;
+                    }
+                    ok = r_ok && got == sz;
+                }
+            }
+            (void)close(fd);
+        }
+    }
+    *out_sz = sz;
+    return ok;
+}
+
+// Pre-reads an unordered large CLI batch into the preamble pool's trailing THP buffer in original directory
+// order, scans each unit's preamble while hot in L1D, and builds an O(N) first-seen exact-key bucket order
+// (#6333). Returns false without opening any file if the batch has special inputs, duplicate .o stems, or
+// falls outside [BUSTER_WF_BATCH_MIN_UNITS, BUSTER_WF_BATCH_MAX_UNITS]. If the 8 MiB source cap or a file
+// read fails mid-way, keeps exact CLI order while still serving already-read units from memory.
+BUSTER_WF_COLD_END BUSTER_MAYBE_UNUSED
+static bool wf_batch_preread_cold(WfEngine* eng, uint32_t in_count, char* const* in_files, WfBatchPlan* out_plan)
+{
+    bool ready = false;
+    WfPrePool* const pool = (in_count >= BUSTER_WF_BATCH_MIN_UNITS && in_count <= BUSTER_WF_BATCH_MAX_UNITS &&
+                             eng->batch_large && eng->cli_include_count == 0u && wf_pre_pool_active(eng))
+                                ? wf_pre_pool_get_cold(eng)
+                                : NULL;
+    uint8_t* const base = wf_pre_pool_batch_buf(pool);
+    if (base != NULL)
+    {
+        uint32_t ht_cap = 512u;
+        while (ht_cap < in_count * 2u)
+        {
+            ht_cap <<= 1u;
+        }
+        const uint32_t ht_mask = ht_cap - 1u;
+        uint32_t off = 0u;
+        WfBatchUnit* const units = (WfBatchUnit*)(void*)(base + off);
+        off += (uint32_t)sizeof(WfBatchUnit) * in_count;
+        uint32_t* const order = (uint32_t*)(void*)(base + off);
+        off += 4u * in_count;
+        uint32_t* const next_unit = (uint32_t*)(void*)(base + off);
+        off += 4u * in_count;
+        uint32_t* const bucket_head = (uint32_t*)(void*)(base + off);
+        off += 4u * in_count;
+        uint32_t* const bucket_tail = (uint32_t*)(void*)(base + off);
+        off += 4u * in_count;
+        uint32_t* const ht = (uint32_t*)(void*)(base + off);
+        off += 4u * ht_cap;
+        off = (off + 63u) & ~63u;
+        uint8_t* const bump = base + off;
+        const uint32_t bump_cap = BUSTER_WF_BATCH_BUF_BYTES - off;
+
+        // Pass 0: reject special inputs and duplicate .o basenames before opening any file.
+        memset(ht, 0, (size_t)ht_cap * sizeof(uint32_t));
+        bool paths_ok = true;
+        for (uint32_t fi = 0u; fi < in_count && paths_ok; fi += 1u)
+        {
+            const char* const path = in_files[fi];
+            if (wf_path_is_special_input(path))
+            {
+                paths_ok = false;
+            }
+            else
+            {
+                uint32_t slen = 0u;
+                const char* const stem = wf_batch_out_stem(path, &slen);
+                if (slen >= 1020u)
+                {
+                    paths_ok = false;
+                }
+                else
+                {
+                    const uint32_t h = wf_hash_long((const uint8_t*)stem, slen);
+                    uint32_t slot = h & ht_mask;
+                    while (ht[slot] != 0u)
+                    {
+                        const uint32_t prev = ht[slot] - 1u;
+                        uint32_t plen = 0u;
+                        const char* const pstem = wf_batch_out_stem(in_files[prev], &plen);
+                        if (plen == slen && memcmp(pstem, stem, slen) == 0)
+                        {
+                            paths_ok = false;
+                            break;
+                        }
+                        slot = (slot + 1u) & ht_mask;
+                    }
+                    if (paths_ok)
+                    {
+                        ht[slot] = fi + 1u;
+                    }
+                }
+            }
+        }
+
+        if (paths_ok)
+        {
+            const uint32_t prev_stg = wf_perf_push(eng, WF_STG_READ);
+            memset(ht, 0, (size_t)ht_cap * sizeof(uint32_t));
+            uint8_t canon_tmp[BUSTER_WF_PRE_MAX_BLOCK];
+            WfPreBounds bounds;
+            uint32_t bump_used = 0u;
+            uint32_t src_total = 0u;
+            uint32_t bucket_count = 0u;
+            uint32_t preread_count = 0u;
+            bool complete = true;
+
+            for (uint32_t fi = 0u; fi < in_count; fi += 1u)
+            {
+                const uint32_t rem_src = BUSTER_WF_BATCH_SRC_CAP - src_total;
+                const uint32_t rem_bump = bump_cap - bump_used;
+                const uint32_t max_read = rem_src < rem_bump ? rem_src : rem_bump;
+                uint32_t sz = 0u;
+                if (!wf_batch_read_one_cold(eng, in_files[fi], bump + bump_used, max_read, &sz))
+                {
+                    complete = false;
+                    break;
+                }
+                const uint32_t src_off = bump_used;
+                bump_used += sz;
+                src_total += sz;
+
+                const uint8_t* const s = bump + src_off;
+                const uint32_t bom = wf_source_bom_len(s, sz);
+                bool quoted = false;
+                uint32_t blen = 0u;
+                const uint32_t skip = wf_pre_block_scan_ex(eng, NULL, s + bom, (uint64_t)(sz - bom),
+                                                           canon_tmp, &blen, &quoted, &bounds, NULL, NULL);
+                const char* const path = in_files[fi];
+                const char* const slash = quoted ? strrchr(path, '/') : NULL;
+                const uint32_t dlen = slash != NULL ? (uint32_t)(slash - path) : 0u;
+
+                WfBatchUnit* const u = &units[fi];
+                u->key = 0u;
+                u->src_off = src_off;
+                u->src_len = sz;
+                u->canon_off = 0u;
+                u->lines_off = 0u;
+                u->canon_len = 0u;
+                u->skip = 0u;
+                u->line_count = 0u;
+                u->first_quoted = UINT16_MAX;
+                u->dir_len = 0u;
+                u->flags = BUSTER_WF_BU_HAS_SRC;
+                u->pad = 0u;
+                preread_count = fi + 1u;
+
+                if (blen > 0u && bounds.count > 0u && dlen <= UINT16_MAX)
+                {
+                    const WfPreLine last = bounds.lines[bounds.count - 1u];
+                    const uint64_t dir_key = dlen == 0u ? 0u : (uint64_t)wf_hash_long((const uint8_t*)path, dlen) * UINT64_C(0xc2b2ae3d27d4eb4f) + dlen;
+                    const uint64_t key = (uint64_t)last.hash * UINT64_C(0x9e3779b97f4a7c15) ^ (dlen != 0u ? dir_key : 0u);
+                    uint32_t slot = (uint32_t)(key ^ (key >> 32)) & ht_mask;
+                    uint32_t bid = UINT32_MAX;
+                    while (ht[slot] != 0u)
+                    {
+                        const uint32_t cand_b = ht[slot] - 1u;
+                        const uint32_t rep = bucket_head[cand_b];
+                        const WfBatchUnit* const ru = &units[rep];
+                        if (ru->key == key && ru->canon_len == (uint16_t)blen && ru->dir_len == (uint16_t)dlen &&
+                            memcmp(bump + ru->canon_off, canon_tmp, blen) == 0 &&
+                            (dlen == 0u || memcmp(in_files[rep], path, dlen) == 0))
+                        {
+                            bid = cand_b;
+                            break;
+                        }
+                        slot = (slot + 1u) & ht_mask;
+                    }
+#if !BUSTER_WF_CXX
+                    const bool scan_valid = canon_tmp[0] == '#' && canon_tmp[1] == 'i';
+#else
+                    const bool scan_valid = false;
+#endif
+                    const uint32_t c_bytes = bid == UINT32_MAX ? blen : 0u;
+                    const uint32_t l_off = (bump_used + c_bytes + 3u) & ~3u;
+                    const uint32_t l_bytes = scan_valid ? bounds.count * (uint32_t)sizeof(WfPreLine) : 0u;
+                    if (l_off + l_bytes > bump_cap)
+                    {
+                        complete = false;
+                        break;
+                    }
+                    uint32_t canon_off = 0u;
+                    if (bid == UINT32_MAX)
+                    {
+                        canon_off = bump_used;
+                        memcpy(bump + canon_off, canon_tmp, blen);
+                        bid = bucket_count++;
+                        ht[slot] = bid + 1u;
+                        bucket_head[bid] = fi;
+                        bucket_tail[bid] = fi;
+                    }
+                    else
+                    {
+                        canon_off = units[bucket_head[bid]].canon_off;
+                        next_unit[bucket_tail[bid]] = fi;
+                        bucket_tail[bid] = fi;
+                    }
+                    next_unit[fi] = UINT32_MAX;
+                    if (scan_valid)
+                    {
+                        memcpy(bump + l_off, bounds.lines, l_bytes);
+                    }
+                    bump_used = l_off + l_bytes;
+                    u->key = key;
+                    u->canon_off = canon_off;
+                    u->lines_off = l_off;
+                    u->canon_len = (uint16_t)blen;
+                    u->skip = (uint16_t)skip;
+                    u->line_count = (uint16_t)bounds.count;
+                    u->first_quoted = bounds.first_quoted <= BUSTER_WF_PRE_MAX_BLOCK ? (uint16_t)bounds.first_quoted : UINT16_MAX;
+                    u->dir_len = (uint16_t)dlen;
+                    u->flags = (uint8_t)(BUSTER_WF_BU_HAS_SRC | (quoted ? BUSTER_WF_BU_QUOTED : 0u) |
+                                         (scan_valid ? BUSTER_WF_BU_SCAN_VALID : 0u));
+                }
+                else
+                {
+                    const uint32_t bid = bucket_count++;
+                    bucket_head[bid] = fi;
+                    bucket_tail[bid] = fi;
+                    next_unit[fi] = UINT32_MAX;
+                }
+            }
+
+            if (complete)
+            {
+                uint32_t out = 0u;
+                for (uint32_t b = 0u; b < bucket_count; b += 1u)
+                {
+                    for (uint32_t u = bucket_head[b]; u != UINT32_MAX; u = next_unit[u])
+                    {
+                        order[out++] = u;
+                    }
+                }
+            }
+            else
+            {
+                for (uint32_t i = 0u; i < in_count; i += 1u)
+                {
+                    order[i] = i;
+                }
+                for (uint32_t i = preread_count; i < in_count; i += 1u)
+                {
+                    units[i].flags = 0u;
+                }
+            }
+            out_plan->units = units;
+            out_plan->order = order;
+            out_plan->bump = bump;
+            out_plan->count = in_count;
+            out_plan->src_pop_hwm = 0u;
+            ready = true;
+            wf_perf_pop(eng, prev_stg);
+        }
+    }
+    return ready;
+}
+
+BUSTER_WF_COLD_END BUSTER_MAYBE_UNUSED
+static bool wf_batch_compile_unit_cold(WfEngine* eng, WfBatchPlan* plan, uint32_t fi, const char* path)
+{
+    const WfBatchUnit* const u = &plan->units[fi];
+    bool ok = false;
+    if ((u->flags & BUSTER_WF_BU_HAS_SRC) != 0u)
+    {
+        const uint64_t map_len = ((uint64_t)u->src_len + 4095u) & ~UINT64_C(4095);
+        bool populate = false;
+        if (eng->vfs_populate && map_len >= 8192u && map_len > (uint64_t)plan->src_pop_hwm)
+        {
+            populate = true;
+            plan->src_pop_hwm = (uint32_t)map_len;
+        }
+        const bool scan_valid = (u->flags & BUSTER_WF_BU_SCAN_VALID) != 0u;
+        const WfPreCachedScan pre = {
+            .src = plan->bump + u->src_off,
+            .canon = scan_valid ? (plan->bump + u->canon_off) : NULL,
+            .lines = scan_valid ? (const WfPreLine*)(const void*)(plan->bump + u->lines_off) : NULL,
+            .src_len = u->src_len,
+            .first_quoted = u->first_quoted == UINT16_MAX ? UINT32_MAX : (uint32_t)u->first_quoted,
+            .line_count = u->line_count,
+            .canon_len = u->canon_len,
+            .skip = u->skip,
+            .populate = populate,
+            .quoted = (u->flags & BUSTER_WF_BU_QUOTED) != 0u,
+            .scan_valid = scan_valid,
+        };
+        ok = wf_compile_unit_pooled_ex(eng, path, false, &pre);
+    }
+    else
+    {
+        ok = wf_compile_unit_pooled(eng, path, false);
     }
     return ok;
 }
