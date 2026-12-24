@@ -450,6 +450,7 @@ index](docs/commands/README.md#detailed-sections).
 - `check-call-graph, test-call-graph` — `call_graph.c` — [guide](docs/commands/call-graph.md).
 - `correctness.tests, costs, nightly observe, campaign, /bench` — `tools/ci/` — [guide](docs/commands/ci.md).
 - `dco status, audit, compose` — `tools/dco/dco.c` — [guide](docs/commands/dco.md).
+- `fetch-suite` (mold's benchmark suite, link by link) — `tools/ci/fetch-suite.c` — [guide](docs/commands/fetch-suite.md).
 - `single_return list, check` (one return per function) — `tools/ci/single_return.c` — [guide](docs/commands/ci.md).
 - `style list, show, lines, check, self-test` (layout rules, allowlist) — `tools/ci/style.c` — [guide](docs/commands/ci.md).
 - `same-code` (whether two revisions have the same machine code) — `tools/ci/same-code.c` — [guide](docs/commands/same-code.md).

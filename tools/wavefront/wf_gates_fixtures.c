@@ -626,8 +626,8 @@ static void wf_fx_refused(WfFx* fx, const char* level, const char* const* units,
 // 4. pragma: pragmas that change the object (#5303)
 // ---------------------------------------------------------------------------
 
-// #pragma weak after a declaration (where clang's result depends on what it had emitted; a body's pragma is taken after
-// the declarations that follow its function), weak NAME = ALIAS, a weak static, _Pragma("weak ...") and
+// #pragma weak after a declaration (where clang's result depends on what it had emitted), in a body too, whose parameter or
+// local of the name clang gives it to (#6139), weak NAME = ALIAS, a weak static, _Pragma("weak ...") and
 // _Pragma("GCC visibility ...") in an expression, an unmatched GCC visibility pop, redefine_extname, ms_struct on, clang
 // section and clang attribute.
 static const char* const wf_fx_pragma_refused[] = {
@@ -642,26 +642,76 @@ static const char* const wf_fx_pragma_refused[] = {
     "#pragma ms_struct on\nstruct pw_m { char c; int i : 3; };",
     "#pragma clang section bss = \"pw_bss\"\nint pw_c;",
     "#pragma clang attribute push (__attribute__((cold)), apply_to = function)\nvoid pw_f(void) {}\n#pragma clang attribute pop",
-    // Last, because the optimizer takes it: it reads a body's pragma in its place in the file (body.c, #6124).
-    "int pw_b(void) {\n#pragma weak pw_q\nreturn 0; }\nint pw_q(void);",
+    "int pw_b(void) { int pw_q = 1;\n#pragma weak pw_q\nreturn pw_q; }\nint pw_q = 2;",
+    "int pw_b(int pw_q) {\n#pragma weak pw_q\nreturn pw_q; }\nint pw_q = 2;",
+    "static inline int pw_b(int pw_q) {\n#pragma weak pw_q\nreturn pw_q; }\nint pw_q = 2;",
+    "int pw_b(void) { extern int pw_q; int r = pw_q;\n#pragma weak pw_q\nreturn r; }\nint pw_q = 2;",
 };
+
+// body.c twice with weak.c between them, in a batch at several tile targets: each object equals the unit's alone at the default
+// target, so a body's pragmas, those of the inline ones that are kept back included, reach neither the next unit nor take effect
+// twice where names that they made weak are declared later (#6139).
+static void wf_fx_pragma_batch(WfFx* fx, const char* level)
+{
+    static const char* const units[3] = { "body", "weak", "body" };
+    static const char* const targets[5] = { NULL, "16", "33", "64", "1024" };
+    char src[3][64], path[BUSTER_WF_FX_PATH], batch[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, batch, "batch");
+    bool ok = wf_mkdir_p(batch);
+    for (uint32_t u = 0u; u < 3u && ok; u += 1u)
+    {
+        char name[128], from[BUSTER_WF_FX_PATH], object[BUSTER_WF_FX_PATH];
+        snprintf(name, sizeof(name), "pragma/%s.c", units[u]);
+        wf_fx_in(fx, from, name);
+        snprintf(src[u], sizeof(src[u]), "../pb_%u.c", u);
+        wf_fx_out(fx, path, "pb_%u.c", u);
+        wf_fx_out(fx, object, "pb_%u.o", u);
+        ok = wf_fx_need(fx, wf_copy_file(from, path) ? 0 : 1, "copying a pragma unit") &&
+             wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", path, "-o", object, level), "pragma batch: a unit alone");
+    }
+    for (uint32_t t = 0u; t < BUSTER_WF_FX_COUNT(targets) && ok; t += 1u)
+    {
+        char what[64];
+        snprintf(what, sizeof(what), "pragma batch at tile target %s", targets[t] != NULL ? targets[t] : "default");
+        for (uint32_t u = 0u; u < 3u; u += 1u)
+        {
+            wf_fx_out(fx, path, "batch/pb_%u.o", u);
+            (void)unlink(path);
+        }
+        // The level is NULL for buster-wf-cc and ends the list, so the target stands before it.
+        const int rc = targets[t] == NULL ? BUSTER_WF_FX_RUN(batch, fx->log, fx->cc, "-c", src[0], src[1], src[2], level)
+                                          : BUSTER_WF_FX_RUN(batch, fx->log, fx->cc, "-c", "--tile-target", targets[t], src[0], src[1], src[2], level);
+        wf_fx_need(fx, rc, what);
+        for (uint32_t u = 0u; u < 3u; u += 1u)
+        {
+            char alone[BUSTER_WF_FX_PATH];
+            wf_fx_out(fx, path, "batch/pb_%u.o", u);
+            wf_fx_out(fx, alone, "pb_%u.o", u);
+            if (!wf_files_equal(alone, path))
+            {
+                wf_fx_fail(fx, "%s: unit %u, %s.c, differs from the unit compiled alone", what, u, units[u]);
+            }
+        }
+    }
+}
 
 // weak.c and visibility.c: #pragma weak, _Pragma("weak ..."), #pragma GCC visibility push/pop (hidden, protected, internal,
 // default; nested) before declarations and definitions give clang's symbols (binding, visibility, defined or not), and
 // the program linked with each wavefront object prints clang's value. visibility_negative.c checks that malformed or
 // unknown visibility pragmas are ignored as clang ignores them, leaving the stack and symbols unchanged, in #pragma and
-// _Pragma forms. With a LEVEL for the optimizer, body.c, whose pragmas are in function bodies (#6124), takes visibility.c's
-// place: the optimizer gives an undefined function that is redeclared hidden after its use gcc's visibility, not clang's.
+// _Pragma forms. body.c has its pragmas in function bodies (#6124, #6139). With a LEVEL for the optimizer visibility.c is left
+// out: the optimizer gives an undefined function that is redeclared hidden after its use gcc's visibility, not clang's.
 static void wf_fx_pragma(WfFx* fx, const char* level)
 {
     const bool optimized = level[0] != '\0';
-    const char* const units[3] = { "weak", optimized ? "body" : "visibility", "visibility_negative" };
+    const char* const units[4] = { "weak", "body", "visibility_negative", "visibility" };
+    const uint32_t unit_count = optimized ? 3u : 4u;
     wf_fx_program_control(fx);
     char clang_o[BUSTER_WF_FX_PATH], wf_o[BUSTER_WF_FX_PATH], main_o[BUSTER_WF_FX_PATH];
     wf_fx_out(fx, clang_o, "clang.o");
     wf_fx_out(fx, wf_o, "wf.o");
     wf_fx_out(fx, main_o, "main.o");
-    for (uint32_t i = 0u; i < 3u; i += 1u)
+    for (uint32_t i = 0u; i < unit_count; i += 1u)
     {
         char name[128], src[BUSTER_WF_FX_PATH], main_c[BUSTER_WF_FX_PATH];
         snprintf(name, sizeof(name), "pragma/%s.c", units[i]);
@@ -672,16 +722,17 @@ static void wf_fx_pragma(WfFx* fx, const char* level)
             wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", src, "-o", wf_o, optimized ? level : NULL), units[i]))
         {
             wf_fx_same_view(fx, units[i], clang_o, wf_o, WF_FX_SYMBOLS, "symbols");
-            if (i < 2u && wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=c17", "-c", main_c, "-o", main_o), "the harness"))
+            if (i != 2u && wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=c17", "-c", main_c, "-o", main_o), "the harness"))
             {
                 wf_fx_same_program(fx, units[i], main_o, clang_o, wf_o);
             }
         }
     }
+    wf_fx_pragma_batch(fx, optimized ? level : NULL);
     static const char* const words[2] = { "pragma", "_Pragma" };
-    const uint32_t refused = BUSTER_WF_FX_COUNT(wf_fx_pragma_refused) - (optimized ? 1u : 0u);
+    const uint32_t refused = BUSTER_WF_FX_COUNT(wf_fx_pragma_refused);
     wf_fx_refused(fx, level, wf_fx_pragma_refused, refused, words, 2u);
-    printf("pragma fixtures: %u failures (weak.c, %s.c and visibility_negative.c against clang, %u refused units)\n", fx->bad, units[1], refused);
+    printf("pragma fixtures: %u failures (weak.c, body.c%s and visibility_negative.c against clang, a batch at 5 tile targets, %u refused units)\n", fx->bad, optimized ? "" : ", visibility.c", refused);
 }
 
 // ---------------------------------------------------------------------------

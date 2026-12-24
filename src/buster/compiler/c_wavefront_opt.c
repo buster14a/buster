@@ -4635,13 +4635,13 @@ static bool wf_opt_grow_tok_store_cold(WfOptUnitStore* s, uint64_t need_toks)
     return ok;
 }
 
-// The COUNT tokens at KINDS and DATAS, a body that is captured, have a pragma (#6124). Each takes effect here, in its place in
-// the file: a pack, visibility or weak one for what follows, past the function's end too, and a floating-point one for this whole
-// function alone, where it can only take a permission away. The copy is lowered later, more than once, and out of order, so a
-// pragma's token there only says which packing holds from it on.
+// The body at BODY_START, COUNT tokens whose copy at DATAS is captured, has a pragma (#6124). Each takes effect here, in its place in
+// the file: a pack, visibility or weak one as wf_take_body_pragmas_cold has it, and a floating-point one for this whole function
+// alone, where it can only take a permission away.
 BUSTER_WF_COLD
-static void wf_opt_capture_pragmas_cold(WfEngine* eng, const uint8_t* kinds, uint32_t* datas, uint32_t count, uint8_t* fp_contract, uint8_t* fenv_access)
+static void wf_opt_capture_pragmas_cold(WfEngine* eng, uint32_t* datas, uint32_t body_start, uint32_t count, uint8_t* fp_contract, uint8_t* fenv_access)
 {
+    const uint8_t* const kinds = eng->tile->kind + body_start;
     for (uint32_t i = 0u; i < count; i += 1u)
     {
         if (kinds[i] == WF_TOK_PRAGMA_PACK)
@@ -4650,21 +4650,17 @@ static void wf_opt_capture_pragmas_cold(WfEngine* eng, const uint8_t* kinds, uin
             const bool stdc = (code & (BUSTER_WF_PRAGMA_VIS_BIT | BUSTER_WF_PRAGMA_WEAK_BIT)) == 0u && (code & BUSTER_WF_PRAGMA_OPT_STDC_BIT) != 0u;
             const uint32_t which = code & 3u;
             const uint32_t val = (code >> 2) & 3u;
-            if (!stdc)
-            {
-                wf_apply_pragma_pack(eng, code);
-            }
-            else if (which == BUSTER_WF_OPT_STDC_FENV_ACCESS && val == BUSTER_WF_OPT_STDC_VAL_ON)
+            if (stdc && which == BUSTER_WF_OPT_STDC_FENV_ACCESS && val == BUSTER_WF_OPT_STDC_VAL_ON)
             {
                 *fenv_access = 1u;
             }
-            else if (which == BUSTER_WF_OPT_STDC_FP_CONTRACT && val == BUSTER_WF_OPT_STDC_VAL_OFF)
+            else if (stdc && which == BUSTER_WF_OPT_STDC_FP_CONTRACT && val == BUSTER_WF_OPT_STDC_VAL_OFF)
             {
                 *fp_contract = WF_OPT_FP_CONTRACT_OFF;
             }
-            datas[i] = eng->pragma_pack;
         }
     }
+    wf_take_body_pragmas_cold(eng, datas, body_start, count);
 }
 
 // Whether one of a body's names is `weak`, as in `extern int x __attribute__((weak));`. The body has an attribute.
@@ -4772,7 +4768,7 @@ static bool wf_opt_capture_fn_cold(
             }
             if (BUSTER_UNLIKELY(pragmas != 0u))
             {
-                wf_opt_capture_pragmas_cold(eng, s->tok_kind + toff, s->tok_data + doff, tok_count, &fp_contract, &fenv_access);
+                wf_opt_capture_pragmas_cold(eng, s->tok_data + doff, body_start, tok_count, &fp_contract, &fenv_access);
             }
 
             // 3. Capture compact RLE source-line spans overlapping [body_start .. body_end].
