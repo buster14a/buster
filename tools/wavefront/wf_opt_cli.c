@@ -284,6 +284,14 @@ static bool wf_opt_cli_take(WfCli* cli, WfOptCfg* cfg, int argc, char** argv, in
     {
         cfg->wrapv = false;
     }
+    else if (strcmp(a, "-fno-inline") == 0 || strcmp(a, "-finline") == 0)
+    {
+        cfg->no_inline = strcmp(a, "-fno-inline") == 0;
+    }
+    else if (strcmp(a, "-fno-inline-functions") == 0 || strcmp(a, "-finline-functions") == 0)
+    {
+        cfg->inline_hinted = strcmp(a, "-fno-inline-functions") == 0;
+    }
     else if (strcmp(a, "-fPIC") == 0 || strcmp(a, "-fpic") == 0)
     {
         cfg->pic = true;

@@ -344,8 +344,8 @@ static int wf_cc_main(int argc, char** argv)
                     {
                         built = wf_compile_unit_pooled(&eng, in_files[fi], false);
                     }
-                    if (!built || !wf_write_elf_file(&eng, dst_o) ||
-                        (cli->dep_write && !wf_cli_write_depfile(cli, &eng, in_files[fi], dst_o)) ||
+                    if (!built || (cli->dep_write && !wf_cli_write_depfile(cli, &eng, in_files[fi], dst_o)) ||
+                        !wf_write_elf_file(&eng, dst_o) ||
                         (cfg.record_path != NULL && !wf_opt_record_unit(&eng, dst_o)))
                     {
                         if (eng.elf_map != NULL)

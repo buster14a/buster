@@ -1,0 +1,2634 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// Generated calls between buster, clang and gcc: every compiler calls every other one's functions (#6284).
+//
+//   wf_calls run --config base|v3|v4|aarch64 --cases A..B [options]   the cases A to B; what fails is shrunk and printed with its token
+//   wf_calls replay TOKEN [options]                                    one case, and what each pairing makes of it
+//   wf_calls self-test [options]                                       a sound compiler passes, and planted mistakes are found
+//
+// Options: --cc BIN (buster-wf-cc), --opt BIN (buster-wf-opt), --clang BIN, --gcc BIN, --known FILE, --no-shrink, --jobs N, --dir DIR (kept).
+//
+// A case is a signature, drawn at random: a result, up to 30 arguments, perhaps some of them variable, and how both sides handle
+// them. The caller c<N> and the function f<N> that it calls are in two units. Each compiler compiles both units, and every caller is
+// linked with every callee and run, so that a mistake that a compiler makes on both sides shows where another compiler is on
+// one of them. In some cases f<N> first passes its arguments on, in another order, or its va_list, to g<N> in the caller's unit.
+//
+// The sides of a configuration, by the names that results and the list use:
+//   base      clang, gcc, cc (buster-wf-cc) and opt (buster-wf-opt -O2) for x86-64
+//   v3, v4    clang, gcc, opt0 (buster-wf-opt -O0) and opt, all for x86-64-v3 or -v4: 32- and 64-byte vectors in registers
+//   aarch64   clang and gcc for AArch64, run by qemu-aarch64 on another machine. cc and opt join them if --cc and --opt name them
+//
+// Values. The byte I of argument K is K where I is even and I/2 where it is odd, with sign bits that depend on K (calls_pattern in the
+// program below), so a value in a wrong register or slot says whose it is. Only bytes and bits that a member covers are compared;
+// padding holds something else. An integer up to 8 bytes is compared as the long long that the reader makes of it, which shows a
+// narrow argument or result that nobody extended. The program also checks sizes, alignments of the types and of the addresses that the
+// callee gives its parameters, the stack's alignment, and that the caller's variables are unchanged after the call. It makes each call
+// four times, with the stack pointer at each multiple of 16 below 64 and every other time with inverted values, so that a mistake can't be
+// right by luck in one run and wrong in the next.
+//
+// Results. A case's result is `right` or the list of what is wrong with it: `A>B` for A's caller with B's callee, `A>-` and
+// `->A` where A refuses the caller's unit or the callee's, `A>~` and `~>A` where buster-wf-opt leaves one of the case's functions
+// there to -O0's code. The verdict on a case is that of its own unit line: every case of a pairing runs in a process of its own.
+//
+// --known FILE lists what isn't right. Anything else than the listed result, or than right where nothing is listed, fails the run.
+//   refusal TAB CONFIG TAB COUNT TAB #ISSUE TAB REASON   how often buster refuses a unit, or leaves a function to -O0's code, with these
+//                                                       words. A result leaves such a refusal out.
+//   split TAB NAME TAB CLANG'S ANSWER TAB GCC'S ANSWER   a rule on which clang and gcc differ
+//   CONFIG TAB CASE TAB RESULT TAB CAUSE                 CAUSE is an issue, #N, a split's name, or several of these with commas
+// A case where clang and gcc don't call each other needs a split. One where they do, or where a buster side calls neither of them or
+// not itself, needs an issue. With a split, RESULT has all that may be wrong, since that can depend on the versions of clang and gcc.
+//
+// Cases come from a tape of small choices, as wf_gen's do (tools/wavefront/wf_gen.c): 0 is always the simplest choice, a case's number
+// seeds its tape, a token holds one, and a failure shrinks by editing the choices and generating again.
+//
+// Layout: processes and files; the tape; types (calls_draw_type); a case and its text (calls_draw); the program around the cases
+// (calls_around); the judge; shrinking; runs; the faulty compiler and the self-test; main.
+#define _GNU_SOURCE
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#define BUSTER_CALLS_TAPE 256u
+#define BUSTER_CALLS_DIGITS 62u // a choice is one letter or digit of a token
+#define BUSTER_CALLS_TEXT (64u * 1024u)
+#define BUSTER_CALLS_UNIT 50u // cases in a unit
+#define BUSTER_CALLS_SPANS 128u
+#define BUSTER_CALLS_NODES 256u
+#define BUSTER_CALLS_PARAMS 30u // the program names 31 values, the result among them
+#define BUSTER_CALLS_SIDES 4u
+#define BUSTER_CALLS_ARGS 16u
+#define BUSTER_CALLS_JOBS 64u
+#define BUSTER_CALLS_KNOWN 4096u
+#define BUSTER_CALLS_SPLITS 64u
+#define BUSTER_CALLS_REFUSALS 64u
+#define BUSTER_CALLS_SEEN 65536u
+#define BUSTER_CALLS_REASON 1200u
+#define BUSTER_CALLS_RESULT 256u
+#define BUSTER_CALLS_SECONDS 60u
+#define BUSTER_CALLS_COUNT(a) ((uint32_t)(sizeof(a) / sizeof((a)[0])))
+
+typedef enum CallsConfig CallsConfig;
+enum CallsConfig
+{
+    CALLS_BASE,
+    CALLS_V3,
+    CALLS_V4,
+    CALLS_AARCH64,
+    CALLS_CONFIGS,
+};
+
+static const char* const calls_config_names[CALLS_CONFIGS] = { "base", "v3", "v4", "aarch64" };
+
+typedef struct CallsCfg CallsCfg;
+struct CallsCfg
+{
+    char self[PATH_MAX];
+    const char* cc; // NULL: the side is left out
+    const char* cc_args[BUSTER_CALLS_ARGS];
+    uint32_t cc_arg_count;
+    const char* opt;
+    const char* clang;
+    const char* gcc;
+    const char* known;
+    const char* token;
+    char dir[PATH_MAX - 512];
+    bool keep_dir;
+    bool quiet;
+    uint32_t shrink; // the failures to shrink at most, the first ones
+    CallsConfig config;
+    bool has_config;
+    bool has_cases;
+    uint32_t first;
+    uint32_t last;
+    uint32_t jobs;
+    struct CallsRefusals* refusals; // shared by the jobs
+};
+
+// The list's refusals, by what the message says, and how many the run met.
+typedef struct CallsRefusals CallsRefusals;
+struct CallsRefusals
+{
+    uint32_t count;
+    uint32_t met[BUSTER_CALLS_REFUSALS];
+    uint32_t expected[BUSTER_CALLS_REFUSALS];
+    char reason[BUSTER_CALLS_REFUSALS][160];
+};
+
+// ---------------------------------------------------------------------------
+// 1. Processes and files
+// ---------------------------------------------------------------------------
+
+// ARGV's exit status, 128 and its signal, or -1. OUT gets what it prints and ERR its messages.
+static int calls_exec(char* const argv[], const char* out, const char* err)
+{
+    const pid_t pid = fork();
+    if (pid == 0)
+    {
+        const int in = open("/dev/null", O_RDONLY);
+        const int fd_out = open(out, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        const int fd_err = open(err, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (in >= 0 && fd_out >= 0 && fd_err >= 0 && dup2(in, STDIN_FILENO) >= 0 && dup2(fd_out, STDOUT_FILENO) >= 0 && dup2(fd_err, STDERR_FILENO) >= 0)
+        {
+            (void)alarm(BUSTER_CALLS_SECONDS);
+            (void)execvp(argv[0], argv);
+        }
+        _exit(127);
+    }
+    int status = -1;
+    pid_t got = -1;
+    do
+    {
+        got = pid > 0 ? waitpid(pid, &status, 0) : -1;
+    }
+    while (got < 0 && pid > 0 && errno == EINTR);
+    return got != pid || pid <= 0 ? -1 : WIFEXITED(status) ? WEXITSTATUS(status) : WIFSIGNALED(status) ? 128 + WTERMSIG(status) : -1;
+}
+
+// PATH's text, or NULL.
+static char* calls_read(const char* path)
+{
+    char* data = NULL;
+    FILE* const file = fopen(path, "rb");
+    struct stat st;
+    if (file != NULL && fstat(fileno(file), &st) == 0)
+    {
+        data = malloc((size_t)st.st_size + 1u);
+        if (data != NULL)
+        {
+            data[fread(data, 1u, (size_t)st.st_size, file)] = '\0';
+        }
+    }
+    if (file != NULL)
+    {
+        (void)fclose(file);
+    }
+    return data;
+}
+
+// Removes DIR, which this program made, and what is in it: files, and directories that hold only files.
+static void calls_remove_dir(const char* dir, uint32_t depth)
+{
+    DIR* const d = opendir(dir);
+    const struct dirent* entry = NULL;
+    while (d != NULL && (entry = readdir(d)) != NULL)
+    {
+        if (strcmp(entry->d_name, ".") != 0 && strcmp(entry->d_name, "..") != 0 && unlinkat(dirfd(d), entry->d_name, 0) != 0 && depth > 0u)
+        {
+            char path[PATH_MAX];
+            snprintf(path, sizeof(path), "%s/%s", dir, entry->d_name);
+            calls_remove_dir(path, depth - 1u);
+        }
+    }
+    if (d != NULL)
+    {
+        (void)closedir(d);
+    }
+    (void)rmdir(dir);
+}
+
+// ---------------------------------------------------------------------------
+// 2. The tape
+// ---------------------------------------------------------------------------
+
+typedef struct CallsTape CallsTape;
+struct CallsTape
+{
+    uint8_t draws[BUSTER_CALLS_TAPE];
+    uint32_t count; // choices given; after them come random ones, or zeros
+    uint32_t at;
+    uint64_t random; // 0: no random choices
+};
+
+// The choices that a part of a case took. Shrinking removes the part, or puts one of its inner parts in its place.
+typedef struct CallsSpan CallsSpan;
+struct CallsSpan
+{
+    uint32_t begin;
+    uint32_t end;
+};
+
+typedef enum CallsKind CallsKind;
+enum CallsKind
+{
+    CALLS_LEAF,
+    CALLS_BITS,
+    CALLS_PAD_BITS, // an unnamed bit-field
+    CALLS_ARRAY,
+    CALLS_STRUCT,
+    CALLS_UNION,
+};
+
+// A type, or a member with its type. Node 0 is void. A record's members are linked from `child` by `next`.
+typedef struct CallsNode CallsNode;
+struct CallsNode
+{
+    CallsKind kind;
+    uint32_t leaf;  // an index of calls_leaves; a bit-field's type
+    uint32_t count; // an array's elements, a bit-field's width
+    uint32_t child;
+    uint32_t next;
+    uint32_t aligned; // of the attribute, or 0
+    bool packed;
+};
+
+typedef struct CallsParam CallsParam;
+struct CallsParam
+{
+    uint32_t node;
+    uint32_t give; // how the caller makes the argument, and
+    uint32_t take; // how the callee reads it (calls_put_give, calls_put_take)
+};
+
+typedef struct CallsText CallsText;
+struct CallsText
+{
+    char* text;
+    size_t length;
+};
+
+typedef struct Calls Calls;
+struct Calls
+{
+    CallsTape* tape;
+    CallsConfig config;
+    uint32_t id;
+    bool overflow; // a limit was reached: the case is left out
+    bool narrow;   // draw no vector of more than 16 bytes, but for the configurations without -march
+    CallsSpan spans[BUSTER_CALLS_SPANS];
+    uint32_t span_count;
+    CallsNode nodes[BUSTER_CALLS_NODES];
+    uint32_t node_count;
+    CallsParam params[BUSTER_CALLS_PARAMS + 1u]; // from 1; 0 is the result, given by the callee and taken by the caller
+    uint32_t count;
+    uint32_t named; // fewer than count: the others are variable arguments
+    CallsText types;
+    CallsText caller;
+    CallsText callee;
+    CallsText around;
+};
+
+static uint64_t calls_random(uint64_t* state)
+{
+    *state += UINT64_C(0x9e3779b97f4a7c15);
+    uint64_t z = *state;
+    z = (z ^ (z >> 30u)) * UINT64_C(0xbf58476d1ce4e5b9);
+    z = (z ^ (z >> 27u)) * UINT64_C(0x94d049bb133111eb);
+    return z ^ (z >> 31u);
+}
+
+static void calls_seed(CallsTape* tape, CallsConfig config, uint32_t number)
+{
+    memset(tape, 0, sizeof(*tape));
+    tape->random = ((uint64_t)number << 8u) | ((uint64_t)config << 1u) | 1u;
+}
+
+// A choice below N. A given choice that is too large for this place becomes 0.
+static uint32_t calls_pick(Calls* c, uint32_t n)
+{
+    CallsTape* const t = c->tape;
+    uint32_t value = 0u;
+    if (t->at < BUSTER_CALLS_TAPE)
+    {
+        if (t->at < t->count)
+        {
+            value = t->draws[t->at] < n ? t->draws[t->at] : 0u;
+        }
+        else if (t->random != 0u)
+        {
+            value = (uint32_t)(calls_random(&t->random) % n);
+        }
+        t->draws[t->at] = (uint8_t)value;
+        t->at += 1u;
+    }
+    else
+    {
+        c->overflow = true;
+    }
+    return value;
+}
+
+static void calls_span(Calls* c, uint32_t begin)
+{
+    if (c->span_count < BUSTER_CALLS_SPANS && c->tape->at > begin)
+    {
+        c->spans[c->span_count] = (CallsSpan){
+            .begin = begin,
+            .end = c->tape->at,
+        };
+        c->span_count += 1u;
+    }
+}
+
+static const char calls_digits[] = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+static void calls_token(CallsConfig config, const CallsTape* tape, char token[BUSTER_CALLS_TAPE + 16u])
+{
+    size_t n = (size_t)snprintf(token, 16u, "%s:", calls_config_names[config]);
+    for (uint32_t i = 0u; i < tape->count; i += 1u)
+    {
+        token[n] = calls_digits[tape->draws[i]];
+        n += 1u;
+    }
+    token[n] = '\0';
+}
+
+static bool calls_parse_config(const char* text, size_t length, CallsConfig* config)
+{
+    bool found = false;
+    for (uint32_t i = 0u; i < CALLS_CONFIGS && !found; i += 1u)
+    {
+        found = strlen(calls_config_names[i]) == length && memcmp(calls_config_names[i], text, length) == 0;
+        *config = found ? (CallsConfig)i : *config;
+    }
+    return found;
+}
+
+static bool calls_parse_token(const char* token, CallsConfig* config, CallsTape* tape)
+{
+    const char* const colon = strchr(token, ':');
+    memset(tape, 0, sizeof(*tape));
+    bool ok = colon != NULL && calls_parse_config(token, (size_t)(colon - token), config);
+    for (const char* at = ok ? colon + 1 : ""; ok && *at != '\0'; at += 1)
+    {
+        const char* const digit = strchr(calls_digits, *at);
+        ok = digit != NULL && tape->count < BUSTER_CALLS_TAPE;
+        if (ok)
+        {
+            tape->draws[tape->count] = (uint8_t)(digit - calls_digits);
+            tape->count += 1u;
+        }
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// 3. Types
+// ---------------------------------------------------------------------------
+
+typedef struct CallsLeaf CallsLeaf;
+struct CallsLeaf
+{
+    const char* name;
+    const char* promoted; // what va_arg asks for, where that is another type
+    char use;             // i: compared as a long long; b: that, and _Bool; l, L: long double and its complex type, which have padding; else 0
+    uint32_t bits;        // of a type that a bit-field can have
+};
+
+#define BUSTER_CALLS_SCALARS 23u
+#define BUSTER_CALLS_X86_SCALARS 1u // the last of them, which AArch64's compilers don't have
+
+static const CallsLeaf calls_leaves[] = {
+    { "int", NULL, 'i', 32u },
+    { "double", NULL, 0, 0u },
+    { "long", NULL, 'i', 64u },
+    { "float", "double", 0, 0u },
+    { "_Bool", "int", 'b', 1u },
+    { "char", "int", 'i', 8u },
+    { "signed char", "int", 'i', 8u },
+    { "unsigned char", "int", 'i', 8u },
+    { "short", "int", 'i', 16u },
+    { "unsigned short", "int", 'i', 16u },
+    { "unsigned", NULL, 'i', 32u },
+    { "unsigned long", NULL, 'i', 64u },
+    { "long long", NULL, 'i', 64u },
+    { "unsigned long long", NULL, 'i', 64u },
+    { "enum E", NULL, 'i', 0u },
+    { "void *", NULL, 0, 0u },
+    { "long double", NULL, 'l', 0u },
+    { "__int128", NULL, 0, 0u },
+    { "unsigned __int128", NULL, 0, 0u },
+    { "_Complex float", NULL, 0, 0u },
+    { "_Complex double", NULL, 0, 0u },
+    { "_Complex long double", NULL, 'L', 0u },
+    { "__float128", NULL, 0, 0u },
+    // Vectors, eight of each size, the prelude's names.
+#define BUSTER_CALLS_VECTORS(bytes)                                                                                          \
+    { "Char" #bytes, NULL, 0, 0u }, { "Short" #bytes, NULL, 0, 0u }, { "Int" #bytes, NULL, 0, 0u }, { "Long" #bytes, NULL, 0, 0u }, { "Float" #bytes, NULL, 0, 0u }, \
+        { "Double" #bytes, NULL, 0, 0u }, { "UChar" #bytes, NULL, 0, 0u }, { "ULong" #bytes, NULL, 0, 0u }
+    BUSTER_CALLS_VECTORS(16),
+    BUSTER_CALLS_VECTORS(8),
+    BUSTER_CALLS_VECTORS(32),
+    BUSTER_CALLS_VECTORS(64),
+};
+
+// The first lines of every unit. HOW is for the self-test, which gives the functions another convention.
+#define BUSTER_CALLS_TYPEDEFS(bytes)                                                                                         \
+    "typedef char Char" #bytes " __attribute__((vector_size(" #bytes "))); typedef short Short" #bytes " __attribute__((vector_size(" #bytes "))); "    \
+    "typedef int Int" #bytes " __attribute__((vector_size(" #bytes "))); typedef long Long" #bytes " __attribute__((vector_size(" #bytes "))); "        \
+    "typedef float Float" #bytes " __attribute__((vector_size(" #bytes "))); typedef double Double" #bytes " __attribute__((vector_size(" #bytes "))); " \
+    "typedef unsigned char UChar" #bytes " __attribute__((vector_size(" #bytes "))); typedef unsigned long ULong" #bytes " __attribute__((vector_size(" #bytes "))); "
+static const char calls_prelude[] =
+    "#ifndef HOW\n#define HOW\n#endif\n"
+    "typedef __builtin_va_list List; void *memcpy(void *, const void *, unsigned long); void *memset(void *, int, unsigned long); enum E { E0, E1 = 0x7fffffff }; "
+    BUSTER_CALLS_TYPEDEFS(8) BUSTER_CALLS_TYPEDEFS(16) BUSTER_CALLS_TYPEDEFS(32) BUSTER_CALLS_TYPEDEFS(64)
+    "extern unsigned char *in[]; extern long long wide[]; void see(int, const void *, unsigned long, unsigned long); void see_int(int, long long); void kept(int, const void *);";
+
+static void __attribute__((format(printf, 3, 4))) calls_put(Calls* c, CallsText* t, const char* format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    const size_t room = BUSTER_CALLS_TEXT - t->length;
+    const int n = vsnprintf(t->text + t->length, room, format, args);
+    va_end(args);
+    if (n < 0 || (size_t)n >= room)
+    {
+        c->overflow = true;
+        t->text[t->length] = '\0';
+    }
+    else
+    {
+        t->length += (size_t)n;
+    }
+}
+
+static uint32_t calls_node(Calls* c, CallsNode node)
+{
+    uint32_t index = 1u;
+    if (c->node_count < BUSTER_CALLS_NODES)
+    {
+        index = c->node_count;
+        c->nodes[index] = node;
+        c->node_count += 1u;
+    }
+    else
+    {
+        c->overflow = true;
+    }
+    return index;
+}
+
+static uint32_t calls_draw_scalar(Calls* c)
+{
+    return calls_pick(c, c->config == CALLS_AARCH64 ? BUSTER_CALLS_SCALARS - BUSTER_CALLS_X86_SCALARS : BUSTER_CALLS_SCALARS);
+}
+
+// A vector: 16 or 8 bytes, and at times 32 or 64. Those are most of them where they go in registers.
+static uint32_t calls_draw_vector(Calls* c)
+{
+    static const uint8_t narrow[] = { 0u, 1u, 0u, 1u, 0u, 1u, 0u, 1u, 0u, 1u, 0u, 1u, 0u, 1u, 2u, 3u };
+    static const uint8_t v3[] = { 2u, 0u, 2u, 2u, 1u, 2u, 2u, 0u };
+    static const uint8_t v4[] = { 3u, 2u, 0u, 3u, 2u, 1u, 3u, 2u };
+    const bool wide = c->config == CALLS_V3 || c->config == CALLS_V4;
+    const uint32_t size = calls_pick(c, wide ? 8u : 16u);
+    const uint32_t group = wide && c->narrow ? size & 1u : c->config == CALLS_V3 ? v3[size] : c->config == CALLS_V4 ? v4[size] : narrow[size];
+    return BUSTER_CALLS_SCALARS + group * 8u + calls_pick(c, 8u);
+}
+
+static uint32_t calls_draw_leaf(Calls* c)
+{
+    const bool wide = c->config == CALLS_V3 || c->config == CALLS_V4;
+    return calls_pick(c, wide ? 2u : 6u) == 1u ? calls_draw_vector(c) : calls_draw_scalar(c);
+}
+
+static uint32_t calls_draw_alignment(Calls* c, uint32_t odds)
+{
+    static const uint8_t alignments[] = { 16u, 32u, 8u, 64u };
+    return calls_pick(c, odds) == odds - 1u ? alignments[calls_pick(c, 4u)] : 0u;
+}
+
+// A struct or union. DEPTH bounds the recursion.
+static uint32_t calls_draw_record(Calls* c, uint32_t depth)
+{
+    static const uint8_t lengths[] = { 2u, 3u, 1u, 4u, 5u, 7u, 8u, 9u, 16u, 17u, 24u, 33u };
+    const uint32_t begin = c->tape->at;
+    CallsNode record = {
+        .kind = calls_pick(c, 6u) == 5u ? CALLS_UNION : CALLS_STRUCT,
+    };
+    const uint32_t shape = calls_pick(c, 8u); // equal members, an array, or members of any kind
+    const uint32_t equal = shape < 3u ? calls_draw_leaf(c) : 0u;
+    // One in 28 is empty.
+    const uint32_t members = shape == 2u ? 1u : shape == 7u ? calls_pick(c, 4u) : 1u + calls_pick(c, shape < 2u ? 5u : 4u);
+    uint32_t last = 0u;
+    for (uint32_t i = 0u; i < members; i += 1u)
+    {
+        const uint32_t start = c->tape->at;
+        CallsNode member = {
+            .kind = CALLS_LEAF,
+            .leaf = equal,
+        };
+        if (shape == 2u)
+        {
+            const uint32_t length = lengths[calls_pick(c, BUSTER_CALLS_COUNT(lengths))];
+            member.kind = CALLS_ARRAY;
+            member.count = length > 5u && equal != 5u ? length % 5u + 1u : length; // long ones have char only
+        }
+        else if (shape > 2u)
+        {
+            const uint32_t kind = calls_pick(c, 12u);
+            if (kind < 7u || (kind > 9u && depth == 0u))
+            {
+                member.leaf = calls_draw_leaf(c);
+            }
+            else if (kind < 9u)
+            {
+                const uint32_t type = calls_draw_scalar(c);
+                const uint32_t bits = calls_leaves[type].bits;
+                member.leaf = bits > 0u ? type : 0u;
+                member.kind = calls_pick(c, 6u) == 5u ? CALLS_PAD_BITS : CALLS_BITS;
+                member.count = 1u + calls_pick(c, 62u) % (bits > 0u ? bits : 32u);
+            }
+            else if (kind == 9u)
+            {
+                member.kind = CALLS_ARRAY;
+                member.leaf = calls_draw_leaf(c);
+                member.count = 1u + calls_pick(c, 4u);
+            }
+            else
+            {
+                const uint32_t inner = calls_draw_record(c, depth - 1u);
+                member.kind = kind == 10u ? CALLS_STRUCT : CALLS_ARRAY; // of the record `child`
+                member.child = inner;
+                member.count = 1u + (kind == 10u ? 0u : calls_pick(c, 3u));
+            }
+        }
+        if (member.kind != CALLS_BITS && member.kind != CALLS_PAD_BITS)
+        {
+            member.aligned = calls_draw_alignment(c, 16u);
+        }
+        const uint32_t index = calls_node(c, member);
+        if (last == 0u)
+        {
+            record.child = index;
+        }
+        else
+        {
+            c->nodes[last].next = index;
+        }
+        last = index;
+        calls_span(c, start);
+    }
+    record.packed = calls_pick(c, 12u) == 11u;
+    record.aligned = calls_draw_alignment(c, 12u);
+    const uint32_t index = calls_node(c, record);
+    calls_span(c, begin);
+    return index;
+}
+
+static uint32_t calls_draw_type(Calls* c)
+{
+    const uint32_t begin = c->tape->at;
+    uint32_t index = 0u;
+    if (calls_pick(c, 2u) == 0u)
+    {
+        const uint32_t leaf = calls_draw_leaf(c);
+        index = calls_node(c, (CallsNode){ .kind = CALLS_LEAF, .leaf = leaf });
+    }
+    else
+    {
+        index = calls_draw_record(c, 2u);
+    }
+    calls_span(c, begin);
+    return index;
+}
+
+static bool calls_is_record(const CallsNode* n)
+{
+    return n->kind == CALLS_STRUCT || n->kind == CALLS_UNION;
+}
+
+// The name of a parameter's type.
+static const char* calls_type(const Calls* c, uint32_t node, char name[48])
+{
+    const CallsNode* const n = &c->nodes[node];
+    if (node == 0u)
+    {
+        snprintf(name, 48u, "void");
+    }
+    else if (n->kind == CALLS_LEAF)
+    {
+        snprintf(name, 48u, "%s", calls_leaves[n->leaf].name);
+    }
+    else
+    {
+        snprintf(name, 48u, "%s S%u_%u", n->kind == CALLS_UNION ? "union" : "struct", c->id, node);
+    }
+    return name;
+}
+
+// A member that is a record, or an array of one, has the record as its child.
+static bool calls_holds_record(const CallsNode* member)
+{
+    return member->child != 0u;
+}
+
+// Declares the record NODE, the ones inside it first.
+static void calls_put_record(Calls* c, uint32_t node)
+{
+    CallsText* const t = &c->types;
+    const CallsNode* const record = &c->nodes[node];
+    char name[48];
+    for (uint32_t m = record->child; m != 0u; m = c->nodes[m].next)
+    {
+        if (calls_holds_record(&c->nodes[m]))
+        {
+            calls_put_record(c, c->nodes[m].child);
+        }
+    }
+    calls_put(c, t, "%s { ", calls_type(c, node, name));
+    for (uint32_t m = record->child; m != 0u; m = c->nodes[m].next)
+    {
+        const CallsNode* const member = &c->nodes[m];
+        calls_put(c, t, "%s", calls_holds_record(member) ? calls_type(c, member->child, name) : calls_leaves[member->leaf].name);
+        if (member->kind == CALLS_PAD_BITS)
+        {
+            calls_put(c, t, " : %u", member->count);
+        }
+        else if (member->kind == CALLS_BITS)
+        {
+            calls_put(c, t, " m%u : %u", m, member->count);
+        }
+        else if (member->kind == CALLS_ARRAY)
+        {
+            calls_put(c, t, " m%u[%u]", m, member->count);
+        }
+        else
+        {
+            calls_put(c, t, " m%u", m);
+        }
+        if (member->aligned != 0u)
+        {
+            calls_put(c, t, " __attribute__((aligned(%u)))", member->aligned);
+        }
+        calls_put(c, t, "; ");
+    }
+    calls_put(c, t, "}");
+    if (record->packed)
+    {
+        calls_put(c, t, " __attribute__((packed))");
+    }
+    if (record->aligned != 0u)
+    {
+        calls_put(c, t, " __attribute__((aligned(%u)))", record->aligned);
+    }
+    calls_put(c, t, "; ");
+}
+
+static void calls_put_members(Calls* c, CallsText* t, uint32_t record, const char* path, const char* to, const char* from);
+
+// What is done with the object PATH of the type NODE, a leaf or a record: TO's is assigned from FROM's, a union as a whole; or with no
+// FROM the program's marks for its bytes.
+static void calls_put_object(Calls* c, CallsText* t, uint32_t record, uint32_t leaf, const char* path, const char* to, const char* from)
+{
+    if (record != 0u && (from == NULL || c->nodes[record].kind == CALLS_STRUCT))
+    {
+        calls_put_members(c, t, record, path, to, from);
+    }
+    else if (from != NULL)
+    {
+        calls_put(c, t, "%s%s = %s%s; ", to, path, from, path);
+    }
+    else
+    {
+        const char use = calls_leaves[leaf].use;
+        calls_put(c, t, "%s(%s); ", use == 'b' ? "BOOL" : use == 'l' ? "X87" : use == 'L' ? "X87S" : "ALL", path);
+    }
+}
+
+static void calls_put_members(Calls* c, CallsText* t, uint32_t record, const char* path, const char* to, const char* from)
+{
+    for (uint32_t m = c->nodes[record].child; m != 0u; m = c->nodes[m].next)
+    {
+        const CallsNode* const member = &c->nodes[m];
+        char inner[128];
+        if (member->kind == CALLS_BITS && from == NULL)
+        {
+            calls_put(c, t, "BITS(%s.m%u); ", path, m);
+        }
+        else if (member->kind == CALLS_ARRAY)
+        {
+            for (uint32_t i = 0u; i < member->count; i += 1u)
+            {
+                snprintf(inner, sizeof(inner), "%s.m%u[%u]", path, m, i);
+                calls_put_object(c, t, member->child, member->leaf, inner, to, from);
+            }
+        }
+        else if (member->kind != CALLS_PAD_BITS)
+        {
+            snprintf(inner, sizeof(inner), "%s.m%u", path, m);
+            calls_put_object(c, t, member->child, member->leaf, inner, to, from);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. A case and its text
+// ---------------------------------------------------------------------------
+
+static bool calls_is_int(const Calls* c, uint32_t node)
+{
+    const CallsNode* const n = &c->nodes[node];
+    return node != 0u && n->kind == CALLS_LEAF && (calls_leaves[n->leaf].use == 'i' || calls_leaves[n->leaf].use == 'b');
+}
+
+static bool calls_is_promoted(const Calls* c, uint32_t node)
+{
+    const CallsNode* const n = &c->nodes[node];
+    return n->kind == CALLS_LEAF && calls_leaves[n->leaf].promoted != NULL;
+}
+
+// Statements that make the value K, and in VALUE the expression that it is then given as: a variable, the object where the program
+// keeps the value, or a variable that was assigned member by member. An integer's third way is a long long with other bits above the
+// type's, which the call or the return converts, or a cast where CAST.
+static void calls_put_give(Calls* c, CallsText* t, uint32_t k, bool cast, char value[96])
+{
+    const CallsParam* const p = &c->params[k];
+    char type[48], to[16], from[96];
+    (void)calls_type(c, p->node, type);
+    if (p->give == 1u)
+    {
+        snprintf(value, 96u, "*(%s *)in[%u]", type, k);
+    }
+    else if (p->give == 2u && calls_is_int(c, p->node))
+    {
+        snprintf(value, 96u, cast ? "(%s)wide[%u]" : "%.0swide[%u]", type, k);
+    }
+    else if (p->give == 2u && c->nodes[p->node].kind == CALLS_STRUCT)
+    {
+        snprintf(to, sizeof(to), "v%u", k);
+        snprintf(from, sizeof(from), "(*(%s *)in[%u])", type, k);
+        calls_put(c, t, "%s v%u; ", type, k);
+        calls_put_members(c, t, p->node, "", to, from);
+        snprintf(value, 96u, "v%u", k);
+    }
+    else
+    {
+        calls_put(c, t, "%s v%u; memcpy(&v%u, in[%u], sizeof(v%u)); ", type, k, k, k, k);
+        snprintf(value, 96u, "v%u", k);
+    }
+}
+
+static bool calls_has_variable(const Calls* c, uint32_t k)
+{
+    const CallsParam* const p = &c->params[k];
+    return p->give == 0u || (p->give == 2u && !calls_is_int(c, p->node));
+}
+
+// Statements that show the program the value K, which is in the variable NAME: by its address, and then the variable is overwritten; as
+// a copy; or as a copy made member by member. An integer goes by value, or by its address.
+static void calls_put_take(Calls* c, CallsText* t, uint32_t k, const char* name)
+{
+    const CallsParam* const p = &c->params[k];
+    char type[48], copy[16];
+    (void)calls_type(c, p->node, type);
+    if (calls_is_int(c, p->node) && p->take != 1u)
+    {
+        calls_put(c, t, "see_int(%u, %s); ", k, name);
+    }
+    else if (p->take == 0u || calls_is_int(c, p->node))
+    {
+        calls_put(c, t, "see(%u, &%s, sizeof(%s), __alignof__(%s)); memset(&%s, 90, sizeof(%s)); ", k, name, name, type, name, name);
+    }
+    else
+    {
+        snprintf(copy, sizeof(copy), "w%u", k);
+        if (p->take == 2u && c->nodes[p->node].kind == CALLS_STRUCT)
+        {
+            calls_put(c, t, "%s %s; ", type, copy);
+            calls_put_members(c, t, p->node, "", copy, name);
+        }
+        else
+        {
+            calls_put(c, t, "%s %s = %s; ", type, copy, name);
+        }
+        calls_put(c, t, "see(%u, &%s, sizeof(%s), __alignof__(%s)); ", k, copy, copy, type);
+    }
+}
+
+// Takes the variable arguments from the va_list `list`.
+static void calls_put_variable(Calls* c, CallsText* t)
+{
+    for (uint32_t k = c->named + 1u; k <= c->count; k += 1u)
+    {
+        char type[48], name[16];
+        (void)calls_type(c, c->params[k].node, type);
+        snprintf(name, sizeof(name), "a%u", k);
+        const char* const promoted = calls_is_promoted(c, c->params[k].node) ? calls_leaves[c->nodes[c->params[k].node].leaf].promoted : type;
+        calls_put(c, t, "%s %s = __builtin_va_arg(list, %s); ", type, name, promoted);
+        calls_put_take(c, t, k, name);
+    }
+}
+
+typedef enum CallsBody CallsBody;
+enum CallsBody
+{
+    CALLS_READS,
+    CALLS_FORWARDS, // f first passes its arguments on to g in the caller's unit, in another order; or it passes its va_list
+};
+
+// The parameters' list, with names or without. ORDER holds their numbers.
+static void calls_put_parameters(Calls* c, CallsText* t, const uint32_t* order, bool names)
+{
+    for (uint32_t i = 0u; i < c->named; i += 1u)
+    {
+        char type[48];
+        calls_put(c, t, "%s%s", i > 0u ? ", " : "", calls_type(c, c->params[order[i]].node, type));
+        if (names)
+        {
+            calls_put(c, t, " a%u", order[i]);
+        }
+    }
+    calls_put(c, t, "%s", c->count > c->named ? ", ..." : c->count == 0u ? "void" : "");
+}
+
+// Draws a case from TAPE and writes its lines. False when a limit was reached. TAPE's count becomes the choices that the case took.
+static bool calls_draw(Calls* c, CallsConfig config, CallsTape* tape, uint32_t id)
+{
+    tape->at = 0u;
+    c->tape = tape;
+    c->config = config;
+    c->id = id;
+    c->overflow = false;
+    c->narrow = false;
+    c->span_count = 0u;
+    c->node_count = 1u;
+    memset(c->nodes, 0, sizeof(c->nodes[0]));
+    c->types.length = 0u;
+    c->caller.length = 0u;
+    c->callee.length = 0u;
+    c->around.length = 0u;
+    c->types.text[0] = '\0';
+
+    // The signature. Arguments come in runs of one type, so that registers run out, and some runs are only there for that.
+    c->params[0] = (CallsParam){ 0 };
+    if (calls_pick(c, 3u) != 0u)
+    {
+        c->params[0].node = calls_draw_type(c);
+        c->params[0].give = calls_pick(c, 3u);
+        c->params[0].take = calls_pick(c, 3u);
+    }
+    c->count = 0u;
+    c->named = 0u;
+    const uint32_t runs = calls_pick(c, 7u);
+    const uint32_t variable_runs = calls_pick(c, 4u) == 3u ? 1u + calls_pick(c, 4u) : 0u;
+    // clang and gcc differ on the named wide vectors of a function with variable arguments, so few cases have any.
+    const bool narrow = variable_runs > 0u && calls_pick(c, 16u) != 15u;
+    for (uint32_t r = 0u; r < runs + variable_runs + (variable_runs > 0u && runs == 0u ? 1u : 0u); r += 1u)
+    {
+        const uint32_t begin = c->tape->at;
+        const uint32_t filler = calls_pick(c, 6u);
+        c->narrow = narrow && r < (runs > 0u ? runs : 1u);
+        CallsParam p = { 0 };
+        p.node = filler == 4u || filler == 5u ? calls_node(c, (CallsNode){ .kind = CALLS_LEAF, .leaf = filler == 4u ? 2u : 1u }) : calls_draw_type(c);
+        const uint32_t repeat = 1u + (filler >= 4u ? calls_pick(c, 8u) : filler == 3u ? calls_pick(c, 4u) : 0u);
+        p.give = calls_pick(c, 3u);
+        p.take = calls_pick(c, 3u);
+        for (uint32_t i = 0u; i < repeat && c->count < BUSTER_CALLS_PARAMS; i += 1u)
+        {
+            c->count += 1u;
+            c->params[c->count] = p;
+        }
+        c->named = r < (runs > 0u ? runs : 1u) ? c->count : c->named;
+        calls_span(c, begin);
+    }
+    const uint32_t how = calls_pick(c, 4u); // a direct call, one through a pointer, one without a prototype
+    const CallsBody body = calls_pick(c, 4u) == 3u && c->count > 0u ? CALLS_FORWARDS : CALLS_READS;
+    const uint32_t turn = body == CALLS_FORWARDS ? calls_pick(c, BUSTER_CALLS_PARAMS) : 0u;
+    const bool variable = c->count > c->named;
+    bool promoted = false;
+    uint32_t order[BUSTER_CALLS_PARAMS] = { 0u };
+    uint32_t turned[BUSTER_CALLS_PARAMS] = { 0u };
+    for (uint32_t i = 0u; i < c->named; i += 1u)
+    {
+        order[i] = i + 1u;
+        turned[i] = turn == 0u ? c->named - i : (i + turn) % c->named + 1u; // reversed, or turned round
+        promoted = promoted || calls_is_promoted(c, c->params[i + 1u].node);
+    }
+    const bool bare = how == 3u && !variable && !promoted; // these can be called without a prototype
+
+    for (uint32_t i = 1u; i < c->node_count; i += 1u)
+    {
+        bool parameter = false;
+        for (uint32_t k = 0u; k <= c->count; k += 1u)
+        {
+            parameter = parameter || c->params[k].node == i;
+        }
+        if (parameter && calls_is_record(&c->nodes[i]))
+        {
+            calls_put_record(c, i);
+        }
+    }
+
+    // The caller's unit.
+    char type[48], value[96];
+    CallsText* t = &c->caller;
+    (void)calls_type(c, c->params[0].node, type);
+    calls_put(c, t, "%s%s HOW f%u(", c->types.text, type, id);
+    if (!bare)
+    {
+        calls_put_parameters(c, t, order, false);
+    }
+    calls_put(c, t, "); ");
+    if (body == CALLS_FORWARDS && variable)
+    {
+        calls_put(c, t, "void g%u(List list) { ", id);
+        calls_put_variable(c, t);
+        calls_put(c, t, "} ");
+    }
+    else if (body == CALLS_FORWARDS)
+    {
+        calls_put(c, t, "void HOW g%u(", id);
+        calls_put_parameters(c, t, turned, true);
+        calls_put(c, t, ") { ");
+        for (uint32_t k = 1u; k <= c->count; k += 1u)
+        {
+            char name[16];
+            snprintf(name, sizeof(name), "a%u", k);
+            calls_put_take(c, t, k, name);
+        }
+        calls_put(c, t, "} ");
+    }
+    calls_put(c, t, "void c%u(void) { ", id);
+    char (*const values)[96] = calloc(BUSTER_CALLS_PARAMS + 1u, 96u);
+    for (uint32_t k = 1u; k <= c->count && values != NULL; k += 1u)
+    {
+        calls_put_give(c, t, k, k > c->named || bare, values[k]);
+    }
+    if (how == 1u)
+    {
+        calls_put(c, t, "%s (HOW *volatile pointer)(", type);
+        calls_put_parameters(c, t, order, false);
+        calls_put(c, t, ") = f%u; ", id);
+    }
+    if (c->params[0].node != 0u)
+    {
+        calls_put(c, t, "%s a0 = ", calls_is_int(c, c->params[0].node) && c->params[0].take != 1u ? "long long" : type);
+    }
+    if (how == 1u)
+    {
+        calls_put(c, t, "pointer(");
+    }
+    else
+    {
+        calls_put(c, t, "f%u(", id);
+    }
+    for (uint32_t k = 1u; k <= c->count && values != NULL; k += 1u)
+    {
+        calls_put(c, t, "%s%s", k > 1u ? ", " : "", values[k]);
+    }
+    calls_put(c, t, "); ");
+    c->overflow = c->overflow || values == NULL;
+    free(values);
+    if (c->params[0].node != 0u)
+    {
+        calls_put_take(c, t, 0u, "a0");
+    }
+    for (uint32_t k = 1u; k <= c->count; k += 1u)
+    {
+        if (calls_has_variable(c, k))
+        {
+            calls_put(c, t, "kept(%u, &v%u); ", k, k);
+        }
+    }
+    calls_put(c, t, "}");
+
+    // The callee's.
+    t = &c->callee;
+    calls_put(c, t, "%s", c->types.text);
+    if (body == CALLS_FORWARDS && variable)
+    {
+        calls_put(c, t, "void g%u(List); ", id);
+    }
+    else if (body == CALLS_FORWARDS)
+    {
+        calls_put(c, t, "void HOW g%u(", id);
+        calls_put_parameters(c, t, turned, false);
+        calls_put(c, t, "); ");
+    }
+    calls_put(c, t, "%s HOW f%u(", type, id);
+    calls_put_parameters(c, t, order, true);
+    calls_put(c, t, ") { ");
+    if (body == CALLS_FORWARDS && !variable)
+    {
+        calls_put(c, t, "g%u(", id);
+        for (uint32_t i = 0u; i < c->named; i += 1u)
+        {
+            calls_put(c, t, "%sa%u", i > 0u ? ", " : "", turned[i]);
+        }
+        calls_put(c, t, "); ");
+    }
+    for (uint32_t k = 1u; k <= c->named; k += 1u)
+    {
+        char name[16];
+        snprintf(name, sizeof(name), "a%u", k);
+        calls_put_take(c, t, k, name);
+    }
+    if (variable)
+    {
+        calls_put(c, t, "List list; __builtin_va_start(list, a%u); ", c->named);
+        if (body == CALLS_FORWARDS)
+        {
+            calls_put(c, t, "g%u(list); ", id);
+        }
+        else
+        {
+            calls_put_variable(c, t);
+        }
+        calls_put(c, t, "__builtin_va_end(list); ");
+    }
+    if (c->params[0].node != 0u)
+    {
+        calls_put_give(c, t, 0u, false, value);
+        calls_put(c, t, "return %s; ", value);
+    }
+    calls_put(c, t, "}");
+
+    // The program's: for each value its type's size and alignment, which bytes are its value, and what an integer is as a long long.
+    t = &c->around;
+    calls_put(c, t, "%s", c->types.text);
+    for (uint32_t k = 0u; k <= c->count; k += 1u)
+    {
+        const uint32_t node = c->params[k].node;
+        if (node != 0u && (k == 0u || node != c->params[k - 1u].node))
+        {
+            (void)calls_type(c, node, type);
+            calls_put(c, t, "static void mark%u_%u(void *pt, void *pb) { %s *t = pt, *b = pb; (void)t; (void)b; ", id, k, type);
+            calls_put_object(c, t, calls_is_record(&c->nodes[node]) ? node : 0u, c->nodes[node].leaf, "", NULL, NULL);
+            calls_put(c, t, "} ");
+            if (calls_is_int(c, node))
+            {
+                calls_put(c, t, "static long long value%u_%u(const void *p) { return *(const %s *)p; } ", id, k, type);
+            }
+        }
+    }
+    calls_put(c, t, "static const Info info%u[] = { ", id);
+    uint32_t shown = 0u;
+    for (uint32_t k = 0u; k <= c->count; k += 1u)
+    {
+        const uint32_t node = c->params[k].node;
+        shown = k > 0u && node == c->params[k - 1u].node ? shown : k;
+        if (node == 0u)
+        {
+            calls_put(c, t, "{ 0 }, ");
+        }
+        else
+        {
+            (void)calls_type(c, node, type);
+            calls_put(c, t, "{ \"%s\", sizeof(%s), __alignof__(%s), mark%u_%u, ", type, type, type, id, shown);
+            if (calls_is_int(c, node))
+            {
+                calls_put(c, t, "value%u_%u }, ", id, shown);
+            }
+            else
+            {
+                calls_put(c, t, "0 }, ");
+            }
+        }
+    }
+    calls_put(c, t, "}; WEAK void f%u(void) { missing(\"callee\"); } WEAK void g%u(void) { missing(\"caller\"); } WEAK void c%u(void) { missing(\"caller\"); }", id, id, id);
+    tape->count = tape->at;
+    while (tape->count > 0u && tape->draws[tape->count - 1u] == 0u)
+    {
+        tape->count -= 1u;
+    }
+    return !c->overflow;
+}
+
+static void calls_delete(Calls* c)
+{
+    if (c != NULL)
+    {
+        free(c->types.text);
+        free(c->caller.text);
+        free(c->callee.text);
+        free(c->around.text);
+        free(c);
+    }
+}
+
+static Calls* calls_new(void)
+{
+    Calls* c = calloc(1u, sizeof(Calls));
+    if (c != NULL)
+    {
+        c->types.text = malloc(BUSTER_CALLS_TEXT);
+        c->caller.text = malloc(BUSTER_CALLS_TEXT);
+        c->callee.text = malloc(BUSTER_CALLS_TEXT);
+        c->around.text = malloc(BUSTER_CALLS_TEXT);
+        if (c->types.text == NULL || c->caller.text == NULL || c->callee.text == NULL || c->around.text == NULL)
+        {
+            calls_delete(c);
+            c = NULL;
+        }
+    }
+    return c;
+}
+
+// ---------------------------------------------------------------------------
+// 5. The program around the cases
+// ---------------------------------------------------------------------------
+
+// Prints `CASE TAB ok|wrong|missing TAB WHY` for each case. WHY is the first thing that was wrong.
+static const char calls_around[] =
+    "#include <alloca.h>\n#include <signal.h>\n#include <stdarg.h>\n#include <stdio.h>\n#include <sys/mman.h>\n#include <sys/wait.h>\n#include <unistd.h>\n"
+    "#define WEAK __attribute__((weak))\n"
+    "#define ALL(path) memset(&(*t)path, 255, sizeof((*t)path))\n"
+    "#define BITS(path) (*t)path = -1\n"
+    "#define BOOL(path) (ALL(path), memset(&(*b)path, 1, 1))\n"
+    // x87's long double is 10 bytes, with a bit that is set in every ordinary value
+    "#define X87(path) (memset(&(*t)path, 255, __LDBL_MANT_DIG__ == 64 ? 10 : 16), memset((char *)&(*b)path + 7, 2, 1))\n"
+    "#define X87S(path) (memset(&(*t)path, 255, __LDBL_MANT_DIG__ == 64 ? 10 : 16), memset((char *)&(*t)path + 16, 255, __LDBL_MANT_DIG__ == 64 ? 10 : 16), "
+    "memset((char *)&(*b)path + 7, 2, 1), memset((char *)&(*b)path + 23, 2, 1))\n"
+    "enum { VALUES = 31, BYTES = 32768 };\n"
+    "typedef struct Info { const char *type; unsigned long size, align; void (*mark)(void *, void *); long long (*value)(const void *); } Info;\n"
+    "static unsigned char image[VALUES][BYTES] __attribute__((aligned(128))), mask[VALUES][BYTES] __attribute__((aligned(128)));\n"
+    "unsigned char *in[VALUES]; long long wide[VALUES];\n"
+    "static const Info *now; static int values; static char *said; static unsigned long seen;\n"
+    "static void __attribute__((format(printf, 1, 2))) say(const char *format, ...) { va_list a; va_start(a, format); if (!said[0]) vsnprintf(said, 400, format, a); va_end(a); }\n"
+    "static void missing(const char *unit) { say(\"missing %s\", unit); _exit(0); }\n"
+    "static const char *name(int k) { static char text[2][160]; static int turn; turn ^= 1; if (k) snprintf(text[turn], 160, \"argument %d (%s)\", k, now[k].type); else snprintf(text[turn], 160, \"the result (%s)\", now[0].type); return text[turn]; }\n"
+    "static unsigned char pattern(int k, unsigned long i, int inverted) { int n = k ? k : 31; return (i & 1 ? (i >> 1 & 63) | (n & 2 ? 128 : 0) : n | (n & 1 ? 128 : 0)) ^ (inverted ? 255 : 0); }\n"
+    // Whose bytes these are
+    "static void whose(const unsigned char *p, unsigned long n, char *out) { out[0] = 0; if (n < 2) return; if (n > 8) n = 8;\n"
+    "  for (int k = 0; k < values; k++) for (unsigned long i = 0; i + n <= now[k].size; i++) if (!memcmp(image[k] + i, p, n)) { sprintf(out, \"; that is %s from byte %lu\", name(k), i); return; } }\n"
+    "static void compare(int k, const unsigned char *p, const char *what) { for (unsigned long i = 0; i < now[k].size; i++) if ((p[i] ^ image[k][i]) & mask[k][i]) {\n"
+    "    unsigned long from = i & ~7ul, n = now[k].size - from; char got[24] = \"\", right[24] = \"\", owner[240]; if (n > 8) n = 8;\n"
+    "    for (unsigned long j = 0; j < n; j++) { sprintf(got + 2 * j, \"%02x\", p[from + j]); sprintf(right + 2 * j, \"%02x\", image[k][from + j]); }\n"
+    "    whose(p + from, n, owner); say(\"%s%s: from byte %lu %s, not %s%s\", name(k), what, from, got, right, owner); return; } }\n"
+    "static int valid(int k) { if (k < 0 || k >= values || !now[k].size && !now[k].type) { say(\"a value %d that there isn't\", k); return 0; }\n"
+    "  seen |= 1ul << k;\n"
+    "  if ((unsigned long)__builtin_frame_address(0) % 16) say(\"the stack isn't aligned to 16 where %s is shown\", name(k)); return 1; }\n"
+    "void see(int k, const void *p, unsigned long size, unsigned long align) { if (!valid(k)) return;\n"
+    "  if (size != now[k].size || align != now[k].align) { say(\"%s has the size %lu and alignment %lu, not %lu and %lu\", name(k), size, align, now[k].size, now[k].align); return; }\n"
+    "  if (size && (unsigned long)p % align) say(\"%s is at an address that isn't a multiple of %lu\", name(k), align); compare(k, p, \"\"); }\n"
+    "void see_int(int k, long long v) { if (!valid(k)) return; long long right = now[k].value(image[k]); if (v != right) { char owner[240]; whose((unsigned char *)&v, 8, owner);\n"
+    "    say(\"%s is 0x%llx, not 0x%llx%s\", name(k), v, right, owner); } }\n"
+    "void kept(int k, const void *p) { compare(k, p, \", after the call\"); }\n"
+    "static void __attribute__((noinline)) fill(void) { volatile char a[16384]; for (unsigned i = 0; i < sizeof a; i++) a[i] = 0x5b; }\n"
+    // Calls F with the stack pointer 16 * TURN bytes above a multiple of 64
+    "static void __attribute__((noinline)) call(void (*f)(void), int turn) { volatile char *a = alloca(16); a = alloca(((unsigned long)a - 16 * turn & 63) + 64); a[0] = 0; f(); }\n"
+    "static void prepare(int inverted) { for (int k = 0; k < values; k++) { static unsigned char marks[BYTES] __attribute__((aligned(128))); unsigned long size = now[k].size;\n"
+    "    in[k] = image[k]; if (size > BYTES) { say(\"%s is too large for this program\", name(k)); _exit(0); } if (!now[k].type) continue; memset(marks, 0, size); now[k].mark(mask[k], marks);\n"
+    "    for (unsigned long i = 0; i < size; i++) { unsigned char c = pattern(k, i, inverted); c = marks[i] & 1 ? c & 1 : marks[i] & 2 ? c | 128 : c; image[k][i] = (c & mask[k][i]) | (0xee & ~mask[k][i]); }\n"
+    "    if (now[k].value) { long long v = now[k].value(image[k]); wide[k] = marks[0] ? v ? 0x7a5b3c1d00000000 : 0 : size < 8 ? (long long)((unsigned long long)v & ((1ull << 8 * size) - 1) | 0x7a5b3c1d2e4f6a7bull << 8 * size) : v; } } }\n";
+
+static const char calls_around_main[] =
+    "int main(void) { said = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0); if (said == MAP_FAILED) return 1;\n"
+    "  for (unsigned i = 0; i < sizeof all / sizeof all[0]; i++) { said[0] = 0; fflush(stdout); pid_t pid = fork(); if (pid < 0) return 1;\n"
+    "    if (!pid) { alarm(10); now = all[i].info; values = all[i].values;\n"
+    "      for (int turn = 0; turn < 4; turn++) { seen = 0; prepare(turn & 1); fill(); call(all[i].f, turn); for (int k = 0; k < values; k++) if (now[k].type && !(seen >> k & 1)) say(\"%s never comes\", name(k)); } _exit(0); }\n"
+    "    int status = 0; if (waitpid(pid, &status, 0) != pid) return 1; if (WIFSIGNALED(status)) say(\"signal %d\", WTERMSIG(status)); else if (status) say(\"exit status %d\", WEXITSTATUS(status));\n"
+    "    printf(\"%u\\t%s\\t%s\\n\", all[i].id, !said[0] ? \"ok\" : !strncmp(said, \"missing\", 7) ? \"missing\" : \"wrong\", said); }\n"
+    "  puts(\"end\"); return 0; }\n";
+
+// ---------------------------------------------------------------------------
+// 6. The judge
+// ---------------------------------------------------------------------------
+
+typedef struct CallsVerdict CallsVerdict;
+struct CallsVerdict
+{
+    bool fits;           // the case is within the limits
+    uint32_t ran;        // pairings that ran, a bit for each: the caller's side times BUSTER_CALLS_SIDES, and the callee's
+    uint32_t wrong;      // pairings that went wrong
+    uint32_t refused[2]; // sides that refuse the caller's unit, and the callee's
+    uint32_t listed[2];  // of these, the ones whose reason is in the list
+    uint32_t left[2];    // sides that leave a function there to -O0's code for a reason that isn't
+    char reason[BUSTER_CALLS_REASON];
+};
+
+#define BUSTER_CALLS_PAIR(caller, callee) (1u << ((caller) * BUSTER_CALLS_SIDES + (callee)))
+#define BUSTER_CALLS_REFERENCES (BUSTER_CALLS_PAIR(0u, 0u) | BUSTER_CALLS_PAIR(0u, 1u) | BUSTER_CALLS_PAIR(1u, 0u) | BUSTER_CALLS_PAIR(1u, 1u))
+#define BUSTER_CALLS_EVERY 0xffffu
+// SIDE's caller with clang's and gcc's callees, and their callers with SIDE's callee
+#define BUSTER_CALLS_CALLS(side) (BUSTER_CALLS_PAIR(side, 0u) | BUSTER_CALLS_PAIR(side, 1u))
+#define BUSTER_CALLS_CALLED(side) (BUSTER_CALLS_PAIR(0u, side) | BUSTER_CALLS_PAIR(1u, side))
+
+static const char* calls_side_name(CallsConfig config, uint32_t side)
+{
+    static const char* const names[BUSTER_CALLS_SIDES] = { "clang", "gcc", "cc", "opt" };
+    return side == 2u && (config == CALLS_V3 || config == CALLS_V4) ? "opt0" : names[side];
+}
+
+static bool calls_right(const CallsVerdict* v)
+{
+    const uint32_t refused = (v->refused[0] & ~v->listed[0]) | (v->refused[1] & ~v->listed[1]);
+    return v->fits && v->wrong == 0u && refused == 0u && v->left[0] == 0u && v->left[1] == 0u;
+}
+
+// The result as the list has it.
+static void calls_result(CallsConfig config, const CallsVerdict* v, char text[BUSTER_CALLS_RESULT])
+{
+    size_t n = 0u;
+    text[0] = '\0';
+    for (uint32_t pair = 0u; pair < BUSTER_CALLS_SIDES * BUSTER_CALLS_SIDES; pair += 1u)
+    {
+        if ((v->wrong >> pair & 1u) != 0u)
+        {
+            n += (size_t)snprintf(text + n, BUSTER_CALLS_RESULT - n, "%s%s>%s", n > 0u ? "," : "", calls_side_name(config, pair / BUSTER_CALLS_SIDES), calls_side_name(config, pair % BUSTER_CALLS_SIDES));
+        }
+    }
+    for (uint32_t side = 0u; side < BUSTER_CALLS_SIDES; side += 1u)
+    {
+        const char* const name = calls_side_name(config, side);
+        const char* const formats[4] = { "%s%s>-", "%s->%s", "%s%s>~", "%s~>%s" };
+        const uint32_t bits[4] = { v->refused[0] & ~v->listed[0], v->refused[1] & ~v->listed[1], v->left[0], v->left[1] };
+        for (uint32_t i = 0u; i < 4u; i += 1u)
+        {
+            if ((bits[i] >> side & 1u) != 0u)
+            {
+                n += (size_t)snprintf(text + n, BUSTER_CALLS_RESULT - n, formats[i], n > 0u ? "," : "", name);
+            }
+        }
+    }
+    if (n == 0u)
+    {
+        snprintf(text, BUSTER_CALLS_RESULT, "%s", v->fits ? "right" : "too large");
+    }
+}
+
+static void __attribute__((format(printf, 2, 3))) calls_say(CallsVerdict* v, const char* format, ...)
+{
+    const size_t length = strlen(v->reason);
+    va_list args;
+    va_start(args, format);
+    (void)vsnprintf(v->reason + length, sizeof(v->reason) - length, format, args);
+    va_end(args);
+}
+
+typedef struct CallsUnit CallsUnit;
+struct CallsUnit
+{
+    const CallsCfg* cfg;
+    CallsConfig config;
+    const char* dir;
+    uint32_t pairs; // the pairings to run
+    uint32_t count;
+    CallsVerdict* verdicts;
+    char* lines[2][BUSTER_CALLS_UNIT]; // of the caller's unit and the callee's
+};
+
+static bool calls_has_side(const CallsCfg* cfg, uint32_t side)
+{
+    return side < 2u || (side == 2u ? cfg->cc != NULL : cfg->opt != NULL);
+}
+
+// The compile of SOURCE by SIDE. Returns how many arguments that is.
+static uint32_t calls_command(const CallsCfg* cfg, CallsConfig config, uint32_t side, char* source, char* object, char* argv[2u * BUSTER_CALLS_ARGS])
+{
+    // Also for x86-64, since a gcc can have a newer default.
+    static char* const march[CALLS_CONFIGS] = { "-march=x86-64", "-march=x86-64-v3", "-march=x86-64-v4", NULL };
+    char* const references[] = { "-std=gnu17", "-O2", "-fno-strict-aliasing", "-fno-pie", "-w" };
+    const bool level_0 = side == 2u && (config == CALLS_V3 || config == CALLS_V4); // buster-wf-cc has no -march
+    uint32_t n = 0u;
+    argv[n++] = (char*)(side == 0u ? cfg->clang : side == 1u ? cfg->gcc : side == 2u && !level_0 ? cfg->cc : cfg->opt);
+    if (side == 0u && config == CALLS_AARCH64)
+    {
+        argv[n++] = "--target=aarch64-linux-gnu";
+    }
+    for (uint32_t i = 0u; side < 2u && i < BUSTER_CALLS_COUNT(references); i += 1u)
+    {
+        argv[n++] = references[i];
+    }
+    for (uint32_t i = 0u; side == 2u && i < cfg->cc_arg_count; i += 1u)
+    {
+        argv[n++] = (char*)cfg->cc_args[i];
+    }
+    if (side == 3u || level_0)
+    {
+        argv[n++] = side == 3u ? "-O2" : "-O0";
+    }
+    if (side == 3u)
+    {
+        argv[n++] = "--opt-report";
+    }
+    if (march[config] != NULL && (side != 2u || level_0))
+    {
+        argv[n++] = march[config];
+    }
+    argv[n++] = "-c";
+    argv[n++] = source;
+    argv[n++] = "-o";
+    argv[n++] = object;
+    argv[n] = NULL;
+    return n;
+}
+
+static const char* const calls_halves[2] = { "caller", "callee" };
+
+// Compiles the lines of COUNT cases from FIRST that SIDE hasn't refused, as HALF's unit. A case's line follows the prelude's.
+static int calls_compile(const CallsUnit* u, uint32_t side, uint32_t half, uint32_t first, uint32_t count, const char* log)
+{
+    char source[PATH_MAX], object[PATH_MAX], out[PATH_MAX];
+    char* argv[2u * BUSTER_CALLS_ARGS];
+    snprintf(source, sizeof(source), "%s/%s.%u.c", u->dir, calls_halves[half], side);
+    snprintf(object, sizeof(object), "%s/%s.%u.o", u->dir, calls_halves[half], side);
+    snprintf(out, sizeof(out), "%s/compile.out", u->dir);
+    (void)unlink(object);
+    FILE* const file = fopen(source, "w");
+    bool ok = file != NULL;
+    if (ok)
+    {
+        fprintf(file, "%s\n", calls_prelude);
+        for (uint32_t i = 0u; i < u->count; i += 1u)
+        {
+            const CallsVerdict* const v = &u->verdicts[i];
+            const bool present = i >= first && i < first + count && v->fits && (v->refused[half] >> side & 1u) == 0u;
+            fprintf(file, "%s\n", present ? u->lines[half][i] : "");
+        }
+        ok = fclose(file) == 0;
+    }
+    (void)calls_command(u->cfg, u->config, side, source, object, argv);
+    return ok ? calls_exec(argv, out, log) : -1;
+}
+
+// Whether the list has a refusal for this reason, which ends at the line's end. Counts it.
+static bool calls_refusal(const CallsCfg* cfg, const char* reason)
+{
+    const size_t length = strcspn(reason, "\n");
+    bool found = false;
+    for (uint32_t i = 0u; cfg->refusals != NULL && i < cfg->refusals->count && !found; i += 1u)
+    {
+        const char* const listed = cfg->refusals->reason[i];
+        found = strlen(listed) == length && memcmp(listed, reason, length) == 0;
+        if (found)
+        {
+            (void)__atomic_fetch_add(&cfg->refusals->met[i], 1u, __ATOMIC_RELAXED);
+        }
+    }
+    return found;
+}
+
+// SIDE's object of HALF's unit without the cases that it refuses: a refused range is halved until one case is left. Then notes the
+// functions that --opt-report names.
+static bool calls_object(const CallsUnit* u, uint32_t side, uint32_t half)
+{
+    char log[PATH_MAX];
+    snprintf(log, sizeof(log), "%s/compile.%u.log", u->dir, side);
+    uint32_t stack[2u * BUSTER_CALLS_UNIT][2] = { { 0u, u->count } };
+    int status = calls_compile(u, side, half, 0u, u->count, log);
+    uint32_t top = status != 0 ? 1u : 0u;
+    const bool again = top > 0u;
+    while (top > 0u)
+    {
+        top -= 1u;
+        const uint32_t first = stack[top][0];
+        const uint32_t count = stack[top][1];
+        status = calls_compile(u, side, half, first, count, log);
+        if (status != 0 && count > 1u)
+        {
+            const uint32_t middle = count / 2u;
+            stack[top][0] = first;
+            stack[top][1] = middle;
+            stack[top + 1u][0] = first + middle;
+            stack[top + 1u][1] = count - middle;
+            top += 2u;
+        }
+        else if (status != 0 && u->verdicts[first].fits)
+        {
+            char* const text = calls_read(log);
+            const char* line = text != NULL ? strstr(text, "error: ") : NULL;
+            const char* const reason = line != NULL ? strstr(line, "): ") : NULL; // buster names the file before its reason
+            line = reason != NULL ? reason + 3 : line != NULL ? line + 7 : text != NULL ? text : "";
+            u->verdicts[first].refused[half] |= 1u << side;
+            u->verdicts[first].listed[half] |= side >= 2u && status == 1 && calls_refusal(u->cfg, line) ? 1u << side : 0u;
+            calls_say(&u->verdicts[first], "    %s's %s: status %d: %.*s\n", calls_side_name(u->config, side), calls_halves[half], status, (int)strcspn(line, "\n"), line);
+            free(text);
+        }
+    }
+    const bool ok = (again ? calls_compile(u, side, half, 0u, u->count, log) : status) == 0;
+    char* const report = ok && side == 3u ? calls_read(log) : NULL;
+    char* save = NULL;
+    for (const char* line = report != NULL ? strtok_r(report, "\n", &save) : NULL; line != NULL; line = strtok_r(NULL, "\n", &save))
+    {
+        // buster-wf-opt: 'f12' takes -O0's code: WHY
+        const char* const name = strchr(line, '\'');
+        const char* const takes = strstr(line, "' takes -O0's code: ");
+        const unsigned long id = name != NULL && takes != NULL ? strtoul(name + 2, NULL, 10) : ULONG_MAX;
+        if (id < u->count && !calls_refusal(u->cfg, takes + 20))
+        {
+            u->verdicts[id].left[half] |= 1u << side;
+            calls_say(&u->verdicts[id], "    %s's %s: %.*s\n", calls_side_name(u->config, side), calls_halves[half], (int)strcspn(name, "\n"), name);
+        }
+    }
+    free(report);
+    return ok;
+}
+
+// The program's object. It is x86-64's or AArch64's, never of a wider -march, since it has nothing of the cases' code but their types.
+static bool calls_around_object(const CallsUnit* u, Calls* const* cases)
+{
+    char source[PATH_MAX], object[PATH_MAX], log[PATH_MAX];
+    snprintf(source, sizeof(source), "%s/around.c", u->dir);
+    snprintf(object, sizeof(object), "%s/around.o", u->dir);
+    snprintf(log, sizeof(log), "%s/around.log", u->dir);
+    FILE* const file = fopen(source, "w");
+    bool ok = file != NULL;
+    if (ok)
+    {
+        // The prelude's declarations of memcpy and memset are string.h's.
+        fprintf(file, "#include <string.h>\n%s\n%s", calls_prelude, calls_around);
+        for (uint32_t i = 0u; i < u->count; i += 1u)
+        {
+            fprintf(file, "%s\n", u->verdicts[i].fits ? cases[i]->around.text : "");
+        }
+        fprintf(file, "static const struct { unsigned id; int values; const Info *info; void (*f)(void); } all[] = { ");
+        for (uint32_t i = 0u; i < u->count; i += 1u)
+        {
+            if (u->verdicts[i].fits)
+            {
+                fprintf(file, "{ %u, %u, info%u, c%u }, ", i, cases[i]->count + 1u, i, i);
+            }
+        }
+        fprintf(file, "};\n%s", calls_around_main);
+        ok = fclose(file) == 0;
+        char* argv[] = { (char*)u->cfg->clang, "-std=gnu17", "-O0", "-fno-omit-frame-pointer", "-fno-pie", "-w", u->config == CALLS_AARCH64 ? "--target=aarch64-linux-gnu" : "-march=x86-64", "-c", source, "-o", object, NULL };
+        ok = ok && calls_exec(argv, log, log) == 0;
+    }
+    return ok;
+}
+
+static bool calls_foreign(CallsConfig config)
+{
+#if defined(__aarch64__)
+    return config != CALLS_AARCH64;
+#else
+    return config == CALLS_AARCH64;
+#endif
+}
+
+// Reads the rows that CALLER's cases with CALLEE's functions printed, TEXT, and says in WHY what is wrong with them. Each case that fits has
+// one row. It is `missing` just where one of the sides refuses the case's unit, and else `ok` or `wrong`: a case without a result must
+// never pass for a right one.
+static bool calls_read_rows(const CallsUnit* u, uint32_t caller, uint32_t callee, char* text, char why[160])
+{
+    const uint32_t bit = BUSTER_CALLS_PAIR(caller, callee);
+    bool seen[BUSTER_CALLS_UNIT] = { false };
+    bool end = false;
+    char* save = NULL;
+    why[0] = '\0';
+    for (char* line = strtok_r(text, "\n", &save); line != NULL && why[0] == '\0'; line = strtok_r(NULL, "\n", &save))
+    {
+        uint32_t id = 0u;
+        char word[8] = "";
+        int at = 0;
+        const bool row = sscanf(line, "%u\t%7[a-z]\t%n", &id, word, &at) == 2 && at > 0 && id < u->count && u->verdicts[id].fits;
+        const bool missing = strcmp(word, "missing") == 0;
+        const bool wrong = strcmp(word, "wrong") == 0;
+        if (end || (!row && strcmp(line, "end") != 0) || (row && !missing && !wrong && strcmp(word, "ok") != 0))
+        {
+            snprintf(why, 160u, "the unexpected line '%.100s'", line);
+        }
+        else if (!row)
+        {
+            end = true;
+        }
+        else if (seen[id])
+        {
+            snprintf(why, 160u, "a second row for case %u of the unit", id);
+        }
+        else
+        {
+            CallsVerdict* const v = &u->verdicts[id];
+            const bool refused = (v->refused[0] >> caller & 1u) != 0u || (v->refused[1] >> callee & 1u) != 0u;
+            seen[id] = true;
+            v->ran |= missing ? 0u : bit;
+            if (missing != refused)
+            {
+                snprintf(why, 160u, "case %u of the unit %s", id, refused ? "ran, and one side refuses it" : "has no caller or no callee, and no side refuses it");
+            }
+            else if (wrong)
+            {
+                v->wrong |= bit;
+                calls_say(v, "    %s>%s: %s\n", calls_side_name(u->config, caller), calls_side_name(u->config, callee), line + at);
+            }
+        }
+    }
+    for (uint32_t i = 0u; i < u->count && why[0] == '\0'; i += 1u)
+    {
+        if (u->verdicts[i].fits && !seen[i])
+        {
+            snprintf(why, 160u, "no row for case %u of the unit", i);
+        }
+    }
+    if (why[0] == '\0' && !end)
+    {
+        snprintf(why, 160u, "no last line");
+    }
+    return why[0] == '\0';
+}
+
+// Links one caller with one callee and runs the cases that both sides compiled.
+static bool calls_run_pair(const CallsUnit* u, uint32_t caller, uint32_t callee)
+{
+    char around[PATH_MAX], first[PATH_MAX], second[PATH_MAX], exe[PATH_MAX], out[PATH_MAX], log[PATH_MAX];
+    snprintf(around, sizeof(around), "%s/around.o", u->dir);
+    snprintf(first, sizeof(first), "%s/caller.%u.o", u->dir, caller);
+    snprintf(second, sizeof(second), "%s/callee.%u.o", u->dir, callee);
+    snprintf(exe, sizeof(exe), "%s/pair.x", u->dir);
+    snprintf(out, sizeof(out), "%s/pair.out", u->dir);
+    snprintf(log, sizeof(log), "%s/pair.log", u->dir);
+    char* const link[] = { (char*)u->cfg->gcc, "-no-pie", around, first, second, "-o", exe, NULL };
+    const bool foreign = calls_foreign(u->config);
+    char* const run[] = { "qemu-aarch64", "-L", "/usr/aarch64-linux-gnu", exe, NULL };
+    (void)unlink(exe);
+    bool ok = calls_exec(link, out, log) == 0 && calls_exec(foreign ? run : run + 3, out, log) == 0;
+    char* const text = ok ? calls_read(out) : NULL;
+    char why[160] = "it can't be linked, or doesn't end with 0";
+    ok = text != NULL && calls_read_rows(u, caller, callee, text, why);
+    if (!ok)
+    {
+        fprintf(stderr, "wf_calls: the program of %s>%s: %s\n", calls_side_name(u->config, caller), calls_side_name(u->config, callee), why);
+    }
+    free(text);
+    return ok;
+}
+
+// Judges COUNT tapes in one unit, by the pairings PAIRS. False when a step that has to work failed.
+static bool calls_judge(const CallsCfg* cfg, CallsConfig config, const char* dir, uint32_t pairs, CallsTape* tapes, uint32_t count, CallsVerdict* verdicts)
+{
+    CallsUnit* const u = calloc(1u, sizeof(CallsUnit));
+    Calls* cases[BUSTER_CALLS_UNIT] = { NULL };
+    bool ok = u != NULL && count <= BUSTER_CALLS_UNIT;
+    if (ok)
+    {
+        *u = (CallsUnit){
+            .cfg = cfg,
+            .config = config,
+            .dir = dir,
+            .pairs = pairs,
+            .count = count,
+            .verdicts = verdicts,
+        };
+    }
+    memset(verdicts, 0, count * sizeof(verdicts[0]));
+    for (uint32_t i = 0u; ok && i < count; i += 1u)
+    {
+        cases[i] = calls_new();
+        ok = cases[i] != NULL;
+        if (ok)
+        {
+            verdicts[i].fits = calls_draw(cases[i], config, &tapes[i], i);
+            u->lines[0][i] = cases[i]->caller.text;
+            u->lines[1][i] = cases[i]->callee.text;
+        }
+    }
+    ok = ok && calls_around_object(u, cases);
+    for (uint32_t side = 0u; ok && side < BUSTER_CALLS_SIDES; side += 1u)
+    {
+        const uint32_t callers = 0xfu << (side * BUSTER_CALLS_SIDES);
+        const uint32_t callees = 0x1111u << side;
+        ok = !calls_has_side(cfg, side) || (pairs & callers) == 0u || calls_object(u, side, 0u);
+        ok = ok && (!calls_has_side(cfg, side) || (pairs & callees) == 0u || calls_object(u, side, 1u));
+    }
+    for (uint32_t pair = 0u; ok && pair < BUSTER_CALLS_SIDES * BUSTER_CALLS_SIDES; pair += 1u)
+    {
+        const uint32_t caller = pair / BUSTER_CALLS_SIDES;
+        const uint32_t callee = pair % BUSTER_CALLS_SIDES;
+        if ((pairs >> pair & 1u) != 0u && calls_has_side(cfg, caller) && calls_has_side(cfg, callee))
+        {
+            ok = calls_run_pair(u, caller, callee);
+        }
+    }
+    for (uint32_t i = 0u; i < count && i < BUSTER_CALLS_UNIT; i += 1u)
+    {
+        calls_delete(cases[i]);
+    }
+    free(u);
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// 7. Shrinking
+// ---------------------------------------------------------------------------
+
+// Shorter first, then smaller choices first.
+static int calls_order(const CallsTape* a, const CallsTape* b)
+{
+    return a->count != b->count ? (a->count < b->count ? -1 : 1) : memcmp(a->draws, b->draws, a->count);
+}
+
+static int calls_order_tapes(const void* a, const void* b)
+{
+    return calls_order(a, b);
+}
+
+// The one thing that a candidate has to have wrong too: that a buster side calls neither clang nor gcc, is called by neither, or doesn't
+// call itself; else the first pairing that is wrong, refusal or function left to -O0's code. Where clang and gcc call each other, a
+// candidate's must too.
+typedef struct CallsTarget CallsTarget;
+struct CallsTarget
+{
+    uint32_t wrong;
+    uint32_t refused[2];
+    uint32_t left[2];
+    bool agreed;
+    uint32_t pairs; // what has to run to see it
+};
+
+static uint32_t calls_lowest(uint32_t bits)
+{
+    return bits & (0u - bits);
+}
+
+static CallsTarget calls_target(const CallsVerdict* v)
+{
+    CallsTarget t = {
+        .agreed = (v->wrong & BUSTER_CALLS_REFERENCES) == 0u,
+    };
+    bool found = false;
+    uint32_t buster = 0u;
+    for (uint32_t side = 2u; side < BUSTER_CALLS_SIDES && buster == 0u; side += 1u)
+    {
+        const uint32_t ways[3] = { BUSTER_CALLS_CALLS(side), BUSTER_CALLS_CALLED(side), BUSTER_CALLS_PAIR(side, side) };
+        for (uint32_t i = 0u; i < 3u && buster == 0u; i += 1u)
+        {
+            buster = (v->wrong & ways[i]) == ways[i] ? ways[i] : 0u;
+        }
+    }
+    if (buster != 0u || v->wrong != 0u)
+    {
+        t.wrong = buster != 0u ? buster : calls_lowest(v->wrong);
+        t.pairs |= t.wrong;
+        found = true;
+    }
+    for (uint32_t half = 0u; half < 2u && !found; half += 1u)
+    {
+        t.refused[half] = calls_lowest(v->refused[half] & ~v->listed[half]);
+        t.left[half] = t.refused[half] == 0u ? calls_lowest(v->left[half]) : 0u;
+        const uint32_t sides = t.refused[half] | t.left[half];
+        found = sides != 0u;
+        for (uint32_t side = 0u; side < BUSTER_CALLS_SIDES; side += 1u)
+        {
+            t.pairs |= (sides >> side & 1u) == 0u ? 0u : half == 0u ? BUSTER_CALLS_PAIR(side, 0u) : BUSTER_CALLS_PAIR(0u, side);
+        }
+    }
+    return t;
+}
+
+static bool calls_meets(const CallsVerdict* v, const CallsTarget* t)
+{
+    const bool agreed = !t->agreed || (v->wrong & BUSTER_CALLS_REFERENCES) == 0u;
+    const bool same = (v->wrong & t->wrong) == t->wrong && (v->refused[0] & t->refused[0]) == t->refused[0] && (v->refused[1] & t->refused[1]) == t->refused[1];
+    return v->fits && agreed && same && (v->left[0] & t->left[0]) == t->left[0] && (v->left[1] & t->left[1]) == t->left[1];
+}
+
+typedef struct CallsShrink CallsShrink;
+struct CallsShrink
+{
+    const CallsCfg* cfg;
+    const char* dir;
+    CallsTarget target;
+    CallsTape best;
+    CallsTape batch[BUSTER_CALLS_UNIT];
+    uint32_t batch_count;
+    uint64_t* seen; // hashes of the tapes that were judged
+    Calls* c;
+    bool moved;
+};
+
+// Judges the batch by the target's pairings, which takes a few compiles. Its least candidate that fails, and that fails so alone while
+// clang and gcc do as before, is the new best.
+static void calls_flush(CallsShrink* s)
+{
+    CallsVerdict* const verdicts = calloc(BUSTER_CALLS_UNIT + 1u, sizeof(CallsVerdict));
+    if (verdicts != NULL && s->batch_count > 0u && !s->moved)
+    {
+        qsort(s->batch, s->batch_count, sizeof(s->batch[0]), calls_order_tapes);
+        const bool ok = calls_judge(s->cfg, s->cfg->config, s->dir, s->target.pairs, s->batch, s->batch_count, verdicts);
+        for (uint32_t i = 0u; ok && i < s->batch_count && !s->moved; i += 1u)
+        {
+            CallsVerdict* const alone = &verdicts[BUSTER_CALLS_UNIT];
+            if (calls_meets(&verdicts[i], &s->target) && calls_judge(s->cfg, s->cfg->config, s->dir, s->target.pairs | BUSTER_CALLS_REFERENCES, &s->batch[i], 1u, alone) && calls_meets(alone, &s->target))
+            {
+                s->best = s->batch[i];
+                s->moved = true;
+            }
+        }
+    }
+    s->batch_count = 0u;
+    free(verdicts);
+}
+
+// BEST with the choices from BEGIN to END replaced by COUNT choices from WITH, if that is a case less than BEST and new.
+static void calls_try(CallsShrink* s, uint32_t begin, uint32_t end, const uint8_t* with, uint32_t count)
+{
+    const CallsTape* const best = &s->best;
+    const uint32_t stop = end < best->count ? end : best->count;
+    if (!s->moved && begin < best->count && begin + count + (best->count - stop) <= BUSTER_CALLS_TAPE)
+    {
+        CallsTape t;
+        memset(&t, 0, sizeof(t));
+        memcpy(t.draws, best->draws, begin);
+        memcpy(t.draws + begin, with, count);
+        memcpy(t.draws + begin + count, best->draws + stop, best->count - stop);
+        t.count = begin + count + best->count - stop;
+        if (calls_draw(s->c, s->cfg->config, &t, 0u) && calls_order(&t, best) < 0)
+        {
+            uint64_t hash = UINT64_C(0xcbf29ce484222325);
+            for (uint32_t i = 0u; i < t.count; i += 1u)
+            {
+                hash = (hash ^ (t.draws[i] + 1u)) * UINT64_C(0x100000001b3);
+            }
+            hash |= 1u;
+            uint32_t at = (uint32_t)(hash >> 32u) % BUSTER_CALLS_SEEN;
+            uint32_t probes = 0u;
+            while (probes < 64u && s->seen[at] != 0u && s->seen[at] != hash)
+            {
+                at = (at + 1u) % BUSTER_CALLS_SEEN;
+                probes += 1u;
+            }
+            if (s->seen[at] != hash)
+            {
+                s->seen[at] = hash;
+                s->batch[s->batch_count] = t;
+                s->batch_count += 1u;
+                if (s->batch_count == BUSTER_CALLS_UNIT)
+                {
+                    calls_flush(s);
+                }
+            }
+        }
+    }
+}
+
+// Makes TAPE, whose verdict is V, as small as edits of it with the same thing wrong can: a part removed or replaced by one inside it, runs
+// of choices removed, single choices lowered. It ends when no edit is a smaller failure.
+static void calls_shrink(const CallsCfg* cfg, const char* dir, CallsTape* tape, const CallsVerdict* v)
+{
+    CallsShrink* const s = calloc(1u, sizeof(CallsShrink));
+    uint64_t* const seen = calloc(BUSTER_CALLS_SEEN, sizeof(uint64_t));
+    Calls* const c = calls_new();
+    if (s != NULL && seen != NULL && c != NULL)
+    {
+        *s = (CallsShrink){
+            .cfg = cfg,
+            .dir = dir,
+            .target = calls_target(v),
+            .best = *tape,
+            .seen = seen,
+            .c = c,
+            .moved = true,
+        };
+        while (s->moved)
+        {
+            static const uint8_t zeros[2];
+            CallsSpan spans[BUSTER_CALLS_SPANS];
+            s->moved = false;
+            (void)calls_draw(c, cfg->config, &s->best, 0u);
+            const uint32_t span_count = c->span_count;
+            memcpy(spans, c->spans, sizeof(spans));
+            for (uint32_t i = 0u; i < span_count; i += 1u)
+            {
+                const CallsSpan outer = spans[i];
+                calls_try(s, outer.begin, outer.end, zeros, 0u);
+                calls_try(s, outer.begin, outer.end, zeros, 1u);
+                calls_try(s, outer.begin, outer.end, zeros, 2u);
+                for (uint32_t j = 0u; j < i; j += 1u)
+                {
+                    if (spans[j].begin >= outer.begin && spans[j].end <= outer.end && spans[j].end - spans[j].begin < outer.end - outer.begin)
+                    {
+                        const CallsTape best = s->best;
+                        calls_try(s, outer.begin, outer.end, best.draws + spans[j].begin, spans[j].end - spans[j].begin);
+                    }
+                }
+            }
+            calls_flush(s);
+            for (uint32_t i = 0u; i < s->best.count; i += 1u)
+            {
+                // A count that is lowered as the choices after it, a run or a member, go.
+                for (uint32_t run = 8u; run > 0u; run /= 2u)
+                {
+                    calls_try(s, i, i + run, zeros, 0u);
+                }
+                const uint8_t value = s->best.draws[i];
+                for (uint8_t lower = 0u; lower < value; lower += 1u)
+                {
+                    calls_try(s, i, i + 1u, &lower, 1u);
+                }
+            }
+            for (uint32_t i = 0u; i < span_count; i += 1u)
+            {
+                for (uint32_t at = 0u; at < spans[i].begin && !s->moved; at += 1u)
+                {
+                    if (s->best.draws[at] > 0u && spans[i].begin - at < 48u)
+                    {
+                        uint8_t with[48];
+                        memcpy(with, s->best.draws + at, spans[i].begin - at);
+                        with[0] -= 1u;
+                        calls_try(s, at, spans[i].end, with, spans[i].begin - at);
+                    }
+                }
+            }
+            calls_flush(s);
+        }
+        *tape = s->best;
+    }
+    calls_delete(c);
+    free(seen);
+    free(s);
+}
+
+// ---------------------------------------------------------------------------
+// 8. Runs
+// ---------------------------------------------------------------------------
+
+typedef struct CallsCase CallsCase;
+struct CallsCase
+{
+    CallsVerdict verdict;
+    CallsTape tape;
+    CallsVerdict small; // of the shrunk tape
+    bool judged;
+};
+
+typedef struct CallsKnown CallsKnown;
+struct CallsKnown
+{
+    uint32_t number;
+    char result[BUSTER_CALLS_RESULT];
+    char cause[96];
+    bool met;
+};
+
+typedef struct CallsList CallsList;
+struct CallsList
+{
+    char splits[BUSTER_CALLS_SPLITS][48];
+    uint32_t split_count;
+    CallsKnown* known;
+    uint32_t count;
+};
+
+// Reads the list: its splits, and the lines of the run's configuration.
+static bool calls_read_list(const CallsCfg* cfg, CallsList* list)
+{
+    FILE* const file = cfg->known != NULL ? fopen(cfg->known, "r") : NULL;
+    char line[1024] = "";
+    bool ok = cfg->known == NULL || file != NULL;
+    while (ok && file != NULL && fgets(line, sizeof(line), file) != NULL)
+    {
+        char first[48], answers[2][512];
+        CallsKnown k = { 0 };
+        CallsConfig config = CALLS_BASE;
+        if (strncmp(line, "refusal\t", 8u) == 0)
+        {
+            CallsRefusals* const r = cfg->refusals;
+            uint32_t met = 0u;
+            ok = r->count < BUSTER_CALLS_REFUSALS && sscanf(line + 8, "%47[^\t]\t%u\t#%u\t%159[^\n]", first, &met, &k.number, r->reason[r->count]) == 4 && calls_parse_config(first, strlen(first), &config);
+            if (ok && config == cfg->config)
+            {
+                r->expected[r->count] = met;
+                r->count += 1u;
+            }
+        }
+        else if (strncmp(line, "split\t", 6u) == 0)
+        {
+            ok = list->split_count < BUSTER_CALLS_SPLITS && sscanf(line + 6, "%47[^\t]\t%511[^\t]\t%511[^\t\n]", first, answers[0], answers[1]) == 3 && first[0] != '#';
+            if (ok)
+            {
+                memcpy(list->splits[list->split_count], first, sizeof(first));
+                list->split_count += 1u;
+            }
+        }
+        else if (line[0] != '/' && line[0] != '\n')
+        {
+            ok = sscanf(line, "%47[^\t]\t%u\t%255[^\t]\t%95[^\t\n]", first, &k.number, k.result, k.cause) == 4 && calls_parse_config(first, strlen(first), &config) && list->count < BUSTER_CALLS_KNOWN;
+            if (ok && config == cfg->config)
+            {
+                list->known[list->count] = k;
+                list->count += 1u;
+            }
+        }
+    }
+    if (file != NULL)
+    {
+        (void)fclose(file);
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "wf_calls: %s can't be read, or this line isn't one of those that tools/wavefront/wf_calls.c describes: %s\n", cfg->known, line);
+    }
+    return ok;
+}
+
+// Whether a line's causes explain the verdict: a split where clang and gcc don't call each other, and else, or where a buster side fits
+// neither of them or something is refused or left to -O0's code, an issue.
+static bool calls_explained(const CallsCfg* cfg, const CallsList* list, const CallsKnown* k, const CallsVerdict* v)
+{
+    bool issue = false;
+    bool split = false;
+    bool ok = true;
+    char causes[sizeof(k->cause)];
+    memcpy(causes, k->cause, sizeof(causes));
+    char* save = NULL;
+    for (const char* cause = strtok_r(causes, ",", &save); cause != NULL; cause = strtok_r(NULL, ",", &save))
+    {
+        bool named = false;
+        for (uint32_t i = 0u; i < list->split_count; i += 1u)
+        {
+            named = named || strcmp(cause, list->splits[i]) == 0;
+        }
+        split = split || named;
+        issue = issue || cause[0] == '#';
+        ok = ok && (named || (cause[0] == '#' && strspn(cause + 1, "0123456789") == strlen(cause + 1) && cause[1] != '\0'));
+    }
+    const uint32_t refused = (v->refused[0] & ~v->listed[0]) | (v->refused[1] & ~v->listed[1]);
+    const bool splits = (v->wrong & BUSTER_CALLS_REFERENCES) != 0u || (refused & 3u) != 0u;
+    bool buster = (refused & ~3u) != 0u || v->left[0] != 0u || v->left[1] != 0u || !splits;
+    for (uint32_t side = 2u; side < BUSTER_CALLS_SIDES; side += 1u)
+    {
+        const uint32_t calls = BUSTER_CALLS_CALLS(side);
+        const uint32_t called = BUSTER_CALLS_CALLED(side);
+        buster = buster || (calls_has_side(cfg, side) && ((v->wrong & calls) == calls || (v->wrong & called) == called || (v->wrong & BUSTER_CALLS_PAIR(side, side)) != 0u));
+    }
+    return ok && (split || !splits) && (issue || !buster) && (!split || splits);
+}
+
+static CallsKnown* calls_find_known(const CallsList* list, uint32_t number)
+{
+    CallsKnown* found = NULL;
+    for (uint32_t i = 0u; i < list->count && found == NULL; i += 1u)
+    {
+        found = list->known[i].number == number ? &list->known[i] : NULL;
+    }
+    return found;
+}
+
+// Whether the line K says RESULT, the verdict V's. What goes wrong where clang and gcc differ can depend on their versions and on what they
+// leave in registers, so there the line has all that may, and RESULT some of it.
+static bool calls_as_listed(const CallsKnown* k, const char* result, const CallsVerdict* v)
+{
+    const bool splits = (v->wrong & BUSTER_CALLS_REFERENCES) != 0u || ((v->refused[0] | v->refused[1]) & 3u) != 0u;
+    bool ok = splits || strcmp(k->result, result) == 0;
+    char items[BUSTER_CALLS_RESULT];
+    snprintf(items, sizeof(items), "%s", result);
+    char* save = NULL;
+    for (const char* item = splits ? strtok_r(items, ",", &save) : NULL; item != NULL; item = strtok_r(NULL, ",", &save))
+    {
+        const size_t length = strlen(item);
+        bool found = false;
+        for (const char* at = strstr(k->result, item); at != NULL && !found; at = strstr(at + 1, item))
+        {
+            found = (at == k->result || at[-1] == ',') && (at[length] == ',' || at[length] == '\0');
+        }
+        ok = ok && found;
+    }
+    return ok;
+}
+
+// One job: judges units of cases until none is left (FAILURES NULL), or shrinks the cases in FAILURES.
+static bool calls_job(const CallsCfg* cfg, uint32_t job, CallsCase* cases, uint32_t* next, const uint32_t* failures, uint32_t failure_count)
+{
+    char dir[PATH_MAX];
+    snprintf(dir, sizeof(dir), "%s/job%u", cfg->dir, job);
+    bool ok = mkdir(dir, 0755) == 0 || errno == EEXIST;
+    const uint32_t total = failures != NULL ? failure_count : (cfg->last - cfg->first) / BUSTER_CALLS_UNIT + 1u;
+    CallsTape* const tapes = malloc(BUSTER_CALLS_UNIT * sizeof(CallsTape));
+    CallsVerdict* const verdicts = malloc(BUSTER_CALLS_UNIT * sizeof(CallsVerdict));
+    ok = ok && tapes != NULL && verdicts != NULL;
+    uint32_t at = __atomic_fetch_add(next, 1u, __ATOMIC_RELAXED);
+    while (ok && at < total)
+    {
+        if (failures != NULL)
+        {
+            CallsCase* const c = &cases[failures[at]];
+            calls_shrink(cfg, dir, &c->tape, &c->verdict);
+            ok = calls_judge(cfg, cfg->config, dir, BUSTER_CALLS_EVERY, &c->tape, 1u, &c->small);
+        }
+        else
+        {
+            const uint32_t begin = at * BUSTER_CALLS_UNIT;
+            const uint32_t left = cfg->last - cfg->first + 1u - begin;
+            const uint32_t count = left < BUSTER_CALLS_UNIT ? left : BUSTER_CALLS_UNIT;
+            for (uint32_t i = 0u; i < count; i += 1u)
+            {
+                calls_seed(&tapes[i], cfg->config, cfg->first + begin + i);
+            }
+            ok = calls_judge(cfg, cfg->config, dir, BUSTER_CALLS_EVERY, tapes, count, verdicts);
+            for (uint32_t i = 0u; ok && i < count; i += 1u)
+            {
+                CallsCase* const c = &cases[begin + i];
+                c->verdict = verdicts[i];
+                c->small = verdicts[i];
+                c->tape = tapes[i];
+                c->judged = true;
+            }
+        }
+        at = ok ? __atomic_fetch_add(next, 1u, __ATOMIC_RELAXED) : at;
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "wf_calls: a compile, link, run or file that has to work failed; see %s with --dir\n", dir);
+    }
+    free(tapes);
+    free(verdicts);
+    return ok;
+}
+
+static bool calls_jobs(const CallsCfg* cfg, CallsCase* cases, uint32_t* next, const uint32_t* failures, uint32_t failure_count)
+{
+    *next = 0u;
+    uint32_t started = 0u;
+    bool ok = true;
+    (void)fflush(NULL);
+    for (uint32_t job = 0u; job < cfg->jobs; job += 1u)
+    {
+        const pid_t pid = fork();
+        if (pid == 0)
+        {
+            _exit(calls_job(cfg, job, cases, next, failures, failure_count) ? 0 : 1);
+        }
+        started += pid > 0 ? 1u : 0u;
+        ok = ok && pid > 0;
+    }
+    for (uint32_t i = 0u; i < started; i += 1u)
+    {
+        int status = 0;
+        ok = wait(&status) > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0 && ok;
+    }
+    return ok;
+}
+
+static void calls_print_case(CallsConfig config, const CallsTape* tape)
+{
+    Calls* const c = calls_new();
+    CallsTape copy = *tape;
+    if (c != NULL && calls_draw(c, config, &copy, 0u))
+    {
+        const size_t types = c->types.length;
+        printf("    types:  %s\n    caller: %s\n    callee: %s\n", c->types.text, c->caller.text + types, c->callee.text + types);
+    }
+    calls_delete(c);
+}
+
+// Prints what isn't as listed, one of each shrunk case with the cases that came to it, and the totals. True when nothing is unexpected.
+static bool calls_report(const CallsCfg* cfg, const CallsCase* cases, uint32_t count, const CallsList* list)
+{
+    uint32_t right = 0u;
+    uint32_t listed = 0u;
+    uint32_t splits = 0u;
+    uint32_t unexpected = 0u;
+    uint32_t pairings = 0u;
+    uint32_t wrong = 0u;
+    uint32_t by_caller[BUSTER_CALLS_SIDES] = { 0u };
+    uint32_t by_callee[BUSTER_CALLS_SIDES] = { 0u };
+    bool enough = true;
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        const CallsVerdict* const v = &cases[i].verdict;
+        const uint32_t number = cfg->first + i;
+        char result[BUSTER_CALLS_RESULT];
+        calls_result(cfg->config, v, result);
+        CallsKnown* const k = calls_find_known(list, number);
+        right += calls_right(v) ? 1u : 0u;
+        splits += (v->wrong & BUSTER_CALLS_REFERENCES) != 0u ? 1u : 0u;
+        pairings += (uint32_t)__builtin_popcount(v->ran);
+        wrong += (uint32_t)__builtin_popcount(v->wrong);
+        for (uint32_t side = 0u; side < BUSTER_CALLS_SIDES; side += 1u)
+        {
+            by_caller[side] += (v->ran >> (side * BUSTER_CALLS_SIDES) & 0xfu) != 0u ? 1u : 0u;
+            by_callee[side] += (v->ran >> side & 0x1111u) != 0u ? 1u : 0u;
+        }
+        const bool as_listed = k != NULL && calls_as_listed(k, result, v);
+        if (k != NULL)
+        {
+            k->met = true;
+        }
+        if (as_listed && calls_explained(cfg, list, k, v))
+        {
+            listed += 1u;
+        }
+        else if (k != NULL)
+        {
+            unexpected += 1u;
+            (void)fflush(stdout);
+            fprintf(stderr, "%s case %u is listed as %s (%s) and is %s%s: update %s\n", calls_config_names[cfg->config], number, k->result, k->cause, result,
+                    as_listed ? ", which its cause doesn't explain (a split where clang and gcc differ, an issue for the rest)" : "", cfg->known);
+        }
+        else if (!calls_right(v))
+        {
+            unexpected += 1u;
+            uint32_t first = 0u;
+            while (first < i && (calls_right(&cases[first].verdict) || calls_find_known(list, cfg->first + first) != NULL || calls_order(&cases[first].tape, &cases[i].tape) != 0))
+            {
+                first += 1u;
+            }
+            if (!cfg->quiet)
+            {
+                char token[BUSTER_CALLS_TAPE + 16u];
+                calls_token(cfg->config, &cases[i].tape, token);
+                printf("%s\t%u\t%s\t%s\n", calls_config_names[cfg->config], number, result, token);
+                if (first == i)
+                {
+                    calls_print_case(cfg->config, &cases[i].tape);
+                    printf("%s", cases[i].small.reason);
+                }
+            }
+        }
+    }
+    for (uint32_t i = 0u; i < list->count; i += 1u)
+    {
+        if (!list->known[i].met)
+        {
+            unexpected += 1u;
+            fprintf(stderr, "%s case %u is listed (%s) and isn't in the run\n", calls_config_names[cfg->config], list->known[i].number, list->known[i].cause);
+        }
+    }
+    uint32_t refusals = 0u;
+    (void)fflush(stdout);
+    for (uint32_t i = 0u; i < cfg->refusals->count; i += 1u)
+    {
+        const CallsRefusals* const r = cfg->refusals;
+        refusals += r->met[i];
+        if (r->met[i] != r->expected[i])
+        {
+            unexpected += 1u;
+            fprintf(stderr, "%s has %u refusals for \"%s\", and %u are listed: update %s\n", calls_config_names[cfg->config], r->met[i], r->reason[i], r->expected[i], cfg->known);
+        }
+    }
+    printf("wf_calls %s: %u signatures, %u pairings run, %u wrong; the cases that ran, as caller and callee:", calls_config_names[cfg->config], count, pairings, wrong);
+    for (uint32_t side = 0u; side < BUSTER_CALLS_SIDES; side += 1u)
+    {
+        if (calls_has_side(cfg, side))
+        {
+            printf(" %s %u %u", calls_side_name(cfg->config, side), by_caller[side], by_callee[side]);
+            enough = enough && by_caller[side] >= (count + 1u) / 2u && by_callee[side] >= (count + 1u) / 2u;
+        }
+    }
+    printf("\nwf_calls %s: %u right, %u as listed, %u unexpected; clang and gcc differ on %u; %u refusals listed\n", calls_config_names[cfg->config], right, listed, unexpected, splits, refusals);
+    if (!enough)
+    {
+        fprintf(stderr, "wf_calls %s: FAIL: a compiler took part in fewer than half of the cases\n", calls_config_names[cfg->config]);
+    }
+    return unexpected == 0u && enough;
+}
+
+// Judges the configured cases. COPY, if given, gets the results.
+static bool calls_run(CallsCfg* cfg, CallsCase* copy)
+{
+    const uint32_t count = cfg->last - cfg->first + 1u;
+    const size_t bytes = (size_t)count * sizeof(CallsCase) + sizeof(uint32_t);
+    CallsList* const list = calloc(1u, sizeof(CallsList));
+    uint32_t* const failures = malloc(count * sizeof(uint32_t));
+    CallsCase* const cases = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    cfg->refusals = mmap(NULL, sizeof(CallsRefusals), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    bool ok = list != NULL && failures != NULL && cases != MAP_FAILED && cfg->refusals != MAP_FAILED;
+    if (ok)
+    {
+        list->known = calloc(BUSTER_CALLS_KNOWN, sizeof(CallsKnown));
+        ok = list->known != NULL && calls_read_list(cfg, list);
+    }
+    if (ok)
+    {
+        uint32_t* const next = (uint32_t*)(void*)(cases + count);
+        ok = calls_jobs(cfg, cases, next, NULL, 0u);
+        uint32_t met[BUSTER_CALLS_REFUSALS];
+        memcpy(met, cfg->refusals->met, sizeof(met)); // shrinking counts on
+        uint32_t failure_count = 0u;
+        for (uint32_t i = 0u; ok && i < count; i += 1u)
+        {
+            if (!calls_right(&cases[i].verdict) && cases[i].verdict.fits && calls_find_known(list, cfg->first + i) == NULL)
+            {
+                failures[failure_count] = i;
+                failure_count += 1u;
+            }
+            ok = cases[i].judged;
+        }
+        ok = ok && (cfg->shrink == 0u || failure_count == 0u || calls_jobs(cfg, cases, next, failures, failure_count < cfg->shrink ? failure_count : cfg->shrink));
+        memcpy(cfg->refusals->met, met, sizeof(met));
+        ok = ok && calls_report(cfg, cases, count, list);
+        if (copy != NULL)
+        {
+            memcpy(copy, cases, count * sizeof(CallsCase));
+        }
+    }
+    if (cases != MAP_FAILED)
+    {
+        (void)munmap(cases, bytes);
+    }
+    if (cfg->refusals != MAP_FAILED)
+    {
+        (void)munmap(cfg->refusals, sizeof(CallsRefusals));
+    }
+    cfg->refusals = NULL;
+    free(list != NULL ? list->known : NULL);
+    free(list);
+    free(failures);
+    return ok;
+}
+
+static bool calls_replay(CallsCfg* cfg)
+{
+    CallsTape tape;
+    CallsVerdict* const verdict = calloc(1u, sizeof(CallsVerdict));
+    bool ok = verdict != NULL && calls_parse_token(cfg->token, &cfg->config, &tape);
+    if (!ok)
+    {
+        fprintf(stderr, "wf_calls: %s is no token\n", cfg->token);
+    }
+    else
+    {
+        char result[BUSTER_CALLS_RESULT] = "a compile, link, run or file that has to work failed";
+        calls_print_case(cfg->config, &tape);
+        ok = calls_judge(cfg, cfg->config, cfg->dir, BUSTER_CALLS_EVERY, &tape, 1u, verdict);
+        if (ok)
+        {
+            calls_result(cfg->config, verdict, result);
+        }
+        printf("%s%s\n", verdict->reason, result);
+        ok = ok && calls_right(verdict);
+    }
+    free(verdict);
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// 9. The faulty compiler and the self-test
+// ---------------------------------------------------------------------------
+
+// A compiler that stands in cc's place: clang at -O2, with FIND read as REPLACE in the source or, where IR, in LLVM's text of the unit at -O1.
+// With no REPLACE it refuses a unit that has FIND.
+typedef struct CallsFault CallsFault;
+struct CallsFault
+{
+    const char* name;
+    bool ir;
+    const char* find;
+    const char* replace;
+    uint32_t cases;
+    uint32_t longest; // the choices that a shrunk failure can have at most, or 0 where none is shrunk
+    const char* some;  // a result that at least one case must have
+    uint32_t never;    // pairings that must be right in every case
+    bool lists;        // also run with lists of known failures
+};
+
+#define BUSTER_CALLS_WITH_CC (BUSTER_CALLS_PAIR(2u, 0u) | BUSTER_CALLS_PAIR(2u, 1u) | BUSTER_CALLS_PAIR(0u, 2u) | BUSTER_CALLS_PAIR(1u, 2u))
+
+static const CallsFault calls_faults[] = {
+    { "sound", false, NULL, NULL, 100u, 0u, NULL, BUSTER_CALLS_WITH_CC | BUSTER_CALLS_PAIR(2u, 2u), true },
+    // The mistake that no test of one compiler finds: caller and callee share a convention of their own. It has no variable arguments.
+    { "shared convention", false, " HOW ", " __attribute__((ms_abi)) ", 50u, 12u, "clang>cc,gcc>cc,cc>clang,cc>gcc", BUSTER_CALLS_PAIR(2u, 2u), true },
+    // clang relies on the caller to extend a narrow argument, and gcc doesn't.
+    { "narrow arguments", true, " signext", "", 200u, 0u, "cc>clang", BUSTER_CALLS_PAIR(2u, 2u) | BUSTER_CALLS_PAIR(2u, 1u), false },
+    { "callee's result", false, "in[0]", "(in[0] + 1)", 50u, 0u, "clang>cc,gcc>cc,cc>cc", BUSTER_CALLS_PAIR(2u, 0u) | BUSTER_CALLS_PAIR(2u, 1u), false },
+    { "caller's crash", false, "in[1]", "(unsigned char *)8", 50u, 0u, "cc>clang,cc>gcc,cc>cc", BUSTER_CALLS_PAIR(0u, 2u) | BUSTER_CALLS_PAIR(1u, 2u), false },
+    { "refusal", false, "__int128", NULL, 50u, 0u, "cc>-,->cc", BUSTER_CALLS_WITH_CC | BUSTER_CALLS_PAIR(2u, 2u), true },
+    { "everything", false, "void", NULL, 10u, 0u, "cc>-,->cc", 0u, true }, // the run must fail for want of results, with a list too
+};
+
+// Writes TEXT to PATH with FIND replaced.
+static bool calls_write_replaced(const char* path, const char* text, const CallsFault* fault)
+{
+    FILE* const file = fopen(path, "w");
+    const char* hit = fault->find != NULL ? strstr(text, fault->find) : NULL;
+    while (file != NULL && hit != NULL)
+    {
+        (void)fwrite(text, 1u, (size_t)(hit - text), file);
+        fputs(fault->replace, file);
+        text = hit + strlen(fault->find);
+        hit = strstr(text, fault->find);
+    }
+    if (file != NULL)
+    {
+        fputs(text, file);
+    }
+    return file != NULL && fclose(file) == 0;
+}
+
+// `fault NAME CLANG -c SOURCE -o OBJECT`.
+static int calls_faulty_cc(int argc, char** argv)
+{
+    const CallsFault* fault = NULL;
+    int status = 2;
+    for (uint32_t i = 0u; argc == 8 && i < BUSTER_CALLS_COUNT(calls_faults); i += 1u)
+    {
+        fault = strcmp(argv[2], calls_faults[i].name) == 0 ? &calls_faults[i] : fault;
+    }
+    char* const source = fault != NULL ? calls_read(argv[5]) : NULL;
+    const size_t prelude = sizeof(calls_prelude) - 1u;
+    const char* const cases = source != NULL && strncmp(source, calls_prelude, prelude) == 0 ? source + prelude : NULL;
+    if (cases != NULL && fault->find != NULL && fault->replace == NULL && strstr(cases, fault->find) != NULL)
+    {
+        fprintf(stderr, "error: a planted refusal\n");
+        status = 1;
+    }
+    else if (cases != NULL)
+    {
+        static const CallsFault none = { .name = "none" };
+        char path[PATH_MAX], ir[PATH_MAX];
+        snprintf(path, sizeof(path), "%s.fault.c", argv[7]);
+        snprintf(ir, sizeof(ir), "%s.fault.ll", argv[7]);
+        char* to_ir[] = { argv[3], "-std=gnu17", "-O1", "-w", "-DHOW=", "-S", "-emit-llvm", path, "-o", ir, NULL };
+        char* to_object[] = { argv[3], "-O2", "-w", "-fno-strict-aliasing", "-std=gnu17", "-DHOW=", "-c", path, "-o", argv[7], NULL };
+        status = calls_write_replaced(path, source, fault->ir || fault->replace == NULL ? &none : fault) ? 0 : 1;
+        if (status == 0 && fault->ir)
+        {
+            status = calls_exec(to_ir, "/dev/null", "/dev/null");
+            char* const text = status == 0 ? calls_read(ir) : NULL;
+            status = text != NULL && calls_write_replaced(ir, text, fault) ? 0 : 1;
+            free(text);
+            to_object[3] = "-w";
+            to_object[4] = "-w";
+            to_object[7] = ir;
+        }
+        status = status == 0 ? calls_exec(to_object, "/dev/null", "/dev/null") : status;
+    }
+    free(source);
+    return status;
+}
+
+// Writes a list with every failure of CASES, and with SPARE a case that is right too, or CHANGED, one failure with another result.
+static bool calls_write_list(const CallsCfg* cfg, const char* path, const CallsCase* cases, uint32_t count, bool spare, bool changed)
+{
+    FILE* const file = fopen(path, "w");
+    if (file != NULL)
+    {
+        fprintf(file, "split\tany\tone\tanother\n");
+        for (uint32_t i = 0u; i < count; i += 1u)
+        {
+            char result[BUSTER_CALLS_RESULT];
+            const bool fails = !calls_right(&cases[i].verdict);
+            calls_result(cfg->config, &cases[i].verdict, result);
+            if (fails || spare)
+            {
+                const bool split = (cases[i].verdict.wrong & BUSTER_CALLS_REFERENCES) != 0u;
+                fprintf(file, "%s\t%u\t%s\t%s\n", calls_config_names[cfg->config], i + 1u, fails && !changed ? result : "clang>cc", split ? "any,#1" : "#1");
+                spare = spare && fails;
+                changed = false;
+            }
+        }
+    }
+    return file != NULL && fclose(file) == 0;
+}
+
+// Runs CFG quietly with the fault INDEX planted, and checks what the run finds.
+static bool calls_check_fault(CallsCfg cfg, uint32_t index)
+{
+    const CallsFault* const fault = &calls_faults[index];
+    const uint32_t count = fault->cases;
+    CallsCase* const cases = calloc(count, sizeof(CallsCase));
+    cfg.cc = cfg.self;
+    cfg.cc_args[0] = "fault";
+    cfg.cc_args[1] = fault->name;
+    cfg.cc_args[2] = cfg.clang;
+    cfg.cc_arg_count = 3u;
+    cfg.opt = NULL;
+    cfg.config = CALLS_BASE;
+    cfg.first = 1u;
+    cfg.last = count;
+    cfg.known = NULL;
+    cfg.quiet = true;
+    cfg.shrink = fault->longest > 0u ? 1u : 0u;
+    (void)calls_run(&cfg, cases);
+    uint32_t judged = 0u;
+    uint32_t some = 0u;
+    uint32_t never = 0u;
+    uint32_t shortest = UINT32_MAX;
+    for (uint32_t i = 0u; cases != NULL && i < count; i += 1u)
+    {
+        // A case where clang and gcc differ says nothing about the fault.
+        const CallsVerdict* const v = &cases[i].verdict;
+        const bool split = (v->wrong & BUSTER_CALLS_REFERENCES) != 0u;
+        char result[BUSTER_CALLS_RESULT];
+        calls_result(cfg.config, v, result);
+        judged += cases[i].judged ? 1u : 0u;
+        some += fault->some != NULL && strcmp(result, fault->some) == 0 ? 1u : 0u;
+        never += !split && (v->wrong & fault->never) != 0u ? 1u : 0u;
+        shortest = !split && !calls_right(v) && cases[i].tape.count < shortest ? cases[i].tape.count : shortest;
+    }
+    bool ok = judged == count && (some > 0u) == (fault->some != NULL) && never == 0u && (fault->longest == 0u || shortest <= fault->longest);
+    printf("  %s: %u of %u cases show it, %u pairings that it can't touch are wrong: %s\n", fault->name, some, count, never, ok ? "PASS" : "FAIL");
+
+    // With every failure listed a run passes. With a right case listed, or another result, it doesn't.
+    if (ok && fault->lists)
+    {
+        char path[PATH_MAX];
+        snprintf(path, sizeof(path), "%s/known.tsv", cfg.dir);
+        cfg.known = path;
+        cfg.shrink = 0u;
+        const bool compares = strcmp(fault->name, "everything") != 0;
+        ok = calls_write_list(&cfg, path, cases, count, false, false) && calls_run(&cfg, NULL) == compares;
+        ok = ok && (!compares || (calls_write_list(&cfg, path, cases, count, true, false) && !calls_run(&cfg, NULL)));
+        ok = ok && (!compares || fault->some == NULL || (calls_write_list(&cfg, path, cases, count, false, true) && !calls_run(&cfg, NULL)));
+        printf("  %s, with its failures listed: %s\n", fault->name, ok ? "PASS" : "FAIL");
+    }
+    free(cases);
+    return ok;
+}
+
+// What a program prints for four cases, the third refused by the callee's side and the last too large, and whether that may count.
+static bool calls_check_rows(void)
+{
+    static const struct
+    {
+        const char* name;
+        const char* text;
+        bool accepted;
+    } rows[] = {
+        { "complete", "0\tok\t\n1\twrong\twhy\n2\tmissing\tmissing callee\nend\n", true },
+        { "a row left out", "0\tok\t\n2\tmissing\tmissing callee\nend\n", false },
+        { "the refused case's row left out", "0\tok\t\n1\tok\t\nend\n", false },
+        { "a row twice", "0\tok\t\n0\tok\t\n1\tok\t\n2\tmissing\tmissing callee\nend\n", false },
+        { "missing, and nobody refuses it", "0\tmissing\tmissing callee\n1\tok\t\n2\tmissing\tmissing callee\nend\n", false },
+        { "refused, and it ran", "0\tok\t\n1\tok\t\n2\tok\t\nend\n", false },
+        { "a row for the case that is too large", "0\tok\t\n1\tok\t\n2\tmissing\tmissing callee\n3\tok\t\nend\n", false },
+        { "an unknown word", "0\tfine\t\n1\tok\t\n2\tmissing\tmissing callee\nend\n", false },
+        { "no last line", "0\tok\t\n1\tok\t\n2\tmissing\tmissing callee\n", false },
+        { "nothing", "", false },
+    };
+    bool ok = true;
+    for (uint32_t i = 0u; i < BUSTER_CALLS_COUNT(rows); i += 1u)
+    {
+        CallsVerdict verdicts[4] = { { .fits = true }, { .fits = true }, { .fits = true, .refused = { 0u, 1u << 2u } }, { 0 } };
+        const CallsUnit unit = {
+            .config = CALLS_BASE,
+            .count = 4u,
+            .verdicts = verdicts,
+        };
+        char text[256], why[160];
+        snprintf(text, sizeof(text), "%s", rows[i].text);
+        const bool accepted = calls_read_rows(&unit, 0u, 2u, text, why);
+        const bool right = accepted == rows[i].accepted && (!accepted || (verdicts[0].wrong == 0u && verdicts[1].wrong == BUSTER_CALLS_PAIR(0u, 2u) && verdicts[2].ran == 0u));
+        if (!right)
+        {
+            printf("  a program's rows, %s: FAIL\n", rows[i].name);
+        }
+        ok = ok && right;
+    }
+    printf("  rows left out, repeated or unexpected are no results: %s\n", ok ? "PASS" : "FAIL");
+    return ok;
+}
+
+// A token must give its tape back, and a tape its case, whatever its choices were.
+static bool calls_check_tokens(void)
+{
+    Calls* const a = calls_new();
+    Calls* const b = calls_new();
+    bool ok = a != NULL && b != NULL;
+    for (uint32_t i = 0u; ok && i < 4000u; i += 1u)
+    {
+        CallsTape tape;
+        CallsTape again;
+        CallsConfig config = CALLS_BASE;
+        char token[BUSTER_CALLS_TAPE + 16u];
+        calls_seed(&tape, (CallsConfig)(i % CALLS_CONFIGS), i);
+        if (calls_draw(a, (CallsConfig)(i % CALLS_CONFIGS), &tape, 0u))
+        {
+            calls_token((CallsConfig)(i % CALLS_CONFIGS), &tape, token);
+            ok = calls_parse_token(token, &config, &again) && calls_draw(b, config, &again, 0u) && strcmp(a->caller.text, b->caller.text) == 0 && strcmp(a->callee.text, b->callee.text) == 0;
+        }
+    }
+    printf("  tokens replay their cases: %s\n", ok ? "PASS" : "FAIL");
+    calls_delete(a);
+    calls_delete(b);
+    return ok;
+}
+
+// Each fault's check is a process of its own, with a directory and one job, as most have only a unit or two.
+static bool calls_self_test(const CallsCfg* cfg)
+{
+    bool ok = calls_check_tokens();
+    ok = calls_check_rows() && ok;
+    (void)fflush(NULL);
+    for (uint32_t i = 0u; i < BUSTER_CALLS_COUNT(calls_faults); i += 1u)
+    {
+        const pid_t pid = fork();
+        if (pid == 0)
+        {
+            CallsCfg own = *cfg;
+            own.jobs = 1u;
+            bool passed = (size_t)snprintf(own.dir, sizeof(own.dir), "%s/fault%u", cfg->dir, i) < sizeof(own.dir) && mkdir(own.dir, 0755) == 0;
+            passed = passed && calls_check_fault(own, i);
+            (void)fflush(NULL);
+            _exit(passed ? 0 : 1);
+        }
+        ok = pid > 0 && ok;
+    }
+    int status = 0;
+    while (wait(&status) > 0)
+    {
+        ok = WIFEXITED(status) && WEXITSTATUS(status) == 0 && ok;
+    }
+    printf("wf_calls self-test: %s\n", ok ? "PASS" : "FAIL");
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// 10. Main
+// ---------------------------------------------------------------------------
+
+static bool calls_option(CallsCfg* cfg, const char* name, const char* value)
+{
+    bool ok = true;
+    if (strcmp(name, "--config") == 0)
+    {
+        ok = calls_parse_config(value, strlen(value), &cfg->config);
+        cfg->has_config = ok;
+    }
+    else if (strcmp(name, "--cases") == 0)
+    {
+        int end = 0;
+        ok = sscanf(value, "%u..%u%n", &cfg->first, &cfg->last, &end) == 2 && value[end] == '\0' && cfg->first <= cfg->last && cfg->last - cfg->first < 1000000u;
+        cfg->has_cases = ok;
+    }
+    else if (strcmp(name, "--jobs") == 0)
+    {
+        cfg->jobs = (uint32_t)strtoul(value, NULL, 10);
+        ok = cfg->jobs >= 1u && cfg->jobs <= BUSTER_CALLS_JOBS;
+    }
+    else if (strcmp(name, "--dir") == 0)
+    {
+        ok = (size_t)snprintf(cfg->dir, sizeof(cfg->dir), "%s", value) < sizeof(cfg->dir);
+        cfg->keep_dir = true;
+    }
+    else
+    {
+        const char** const slot = strcmp(name, "--cc") == 0 ? &cfg->cc : strcmp(name, "--opt") == 0 ? &cfg->opt : strcmp(name, "--clang") == 0 ? &cfg->clang : strcmp(name, "--gcc") == 0 ? &cfg->gcc : strcmp(name, "--known") == 0 ? &cfg->known : NULL;
+        ok = slot != NULL;
+        if (ok)
+        {
+            *slot = value;
+        }
+    }
+    return ok;
+}
+
+int main(int argc, char** argv)
+{
+    static CallsCfg cfg = {
+        .clang = "clang",
+        .shrink = UINT32_MAX,
+    };
+    int status = 2;
+    const char* const command = argc > 1 ? argv[1] : "";
+    if (strcmp(command, "fault") == 0)
+    {
+        status = calls_faulty_cc(argc, argv);
+    }
+    else
+    {
+        const bool replay = strcmp(command, "replay") == 0;
+        const bool run = strcmp(command, "run") == 0;
+        bool ok = replay || run || strcmp(command, "self-test") == 0;
+        int at = 2;
+        cpu_set_t cpus;
+        cfg.jobs = sched_getaffinity(0, sizeof(cpus), &cpus) == 0 ? (uint32_t)CPU_COUNT(&cpus) : 1u;
+        cfg.jobs = cfg.jobs < BUSTER_CALLS_JOBS ? cfg.jobs : BUSTER_CALLS_JOBS;
+        if (replay)
+        {
+            CallsTape tape;
+            ok = argc > 2 && calls_parse_token(argv[2], &cfg.config, &tape);
+            cfg.token = ok ? argv[2] : "";
+            at = 3;
+        }
+        while (ok && at < argc)
+        {
+            if (strcmp(argv[at], "--no-shrink") == 0)
+            {
+                cfg.shrink = 0u;
+                at += 1;
+            }
+            else
+            {
+                ok = at + 1 < argc && calls_option(&cfg, argv[at], argv[at + 1]);
+                at += 2;
+            }
+        }
+        const bool aarch64 = cfg.config == CALLS_AARCH64;
+        const ssize_t length = readlink("/proc/self/exe", cfg.self, sizeof(cfg.self) - 1u);
+        ok = ok && length > 0 && (!run || (cfg.has_config && cfg.has_cases));
+        cfg.gcc = cfg.gcc != NULL ? cfg.gcc : aarch64 ? "aarch64-linux-gnu-gcc" : "gcc";
+        cfg.cc = cfg.cc != NULL || aarch64 ? cfg.cc : "build/buster-wf-cc";
+        cfg.opt = cfg.opt != NULL || aarch64 ? cfg.opt : "build/buster-wf-opt";
+        if (!ok)
+        {
+            fprintf(stderr, "usage: wf_calls run --config base|v3|v4|aarch64 --cases A..B | replay TOKEN | self-test\n"
+                            "       [--cc BIN] [--opt BIN] [--clang BIN] [--gcc BIN] [--known FILE] [--no-shrink] [--jobs N] [--dir DIR]\n");
+        }
+        else
+        {
+            const char* const tmp = getenv("TMPDIR");
+            if (!cfg.keep_dir)
+            {
+                snprintf(cfg.dir, sizeof(cfg.dir), "%s/wf_calls.XXXXXX", tmp != NULL ? tmp : "/tmp");
+            }
+            ok = cfg.keep_dir ? mkdir(cfg.dir, 0755) == 0 || errno == EEXIST : mkdtemp(cfg.dir) != NULL;
+            if (!ok)
+            {
+                fprintf(stderr, "wf_calls: can't make %s\n", cfg.dir);
+            }
+            else
+            {
+                status = (replay ? calls_replay(&cfg) : run ? calls_run(&cfg, NULL) : calls_self_test(&cfg)) ? 0 : 1;
+                if (!cfg.keep_dir)
+                {
+                    calls_remove_dir(cfg.dir, 2u);
+                }
+            }
+        }
+    }
+    return status;
+}

@@ -190,10 +190,12 @@ Part of [the wavefront guide](wavefront.md).
 - `init_walk.c` ([#6113](https://github.com/buster14a/buster/issues/6113),
   [#6114](https://github.com/buster14a/buster/issues/6114), [#6115](https://github.com/buster14a/buster/issues/6115),
   [#6120](https://github.com/buster14a/buster/issues/6120), [#6205](https://github.com/buster14a/buster/issues/6205)):
-  102 initializers, each for a static object and an automatic one, whose bytes must be clang's. Both walks share these rules:
+  108 initializers, each for a static object and an automatic one, whose bytes must be clang's. Both walks share these rules:
   - **Designators** are read by `wf_init_designators_cold`. In a GNU range it names the last element. The walk
     initializes that one and goes on there, and the others are copies of it, relocations included, so a value is
     evaluated once (`init_range_gnu.c`, against gcc; [#5760](https://github.com/buster14a/buster/issues/5760)).
+    When the value has no braces and an element had an earlier one, each member that gets a value is copied, not the
+    element (`wf_init_frame_each`, [#6334](https://github.com/buster14a/buster/issues/6334)).
     Nested ranges multiply; more than three that can't be merged are refused.
   - **A later value** for the same subobject takes the earlier one back whole (C17 6.7.9p19). A frame knows which bytes
     had values before its last designator (`seen_lo`, `seen_hi`), and only a target among them is cleared first.

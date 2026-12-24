@@ -111,7 +111,8 @@ struct WfVlUnit
 // narrow_cast.c initializes static objects, enumerators and case labels through narrowing integer casts, which
 // convert their operand to the cast type before the object's, integer or floating (#5449).
 // bitfield_promote.c checks ordinary integer promotions of unsigned bit-field values: widths 1, 3 and 31 promote
-// to signed int and width 32 stays unsigned int in unary, comparison, division and long/double widenings (#5582).
+// to signed int and width 32 stays unsigned int in unary, comparison, division and long/double widenings (#5582), and in
+// the types of operands that are not evaluated, for every width class (#6302, #6024).
 // packed_bitfield.c holds char, short, int and long bit-fields of packed structs whose bits cross the end of their
 // unit: each is read and written in full, never past its last byte, which its harness puts before a PROT_NONE page
 // (#5558).
@@ -225,11 +226,11 @@ struct WfVlUnit
 // unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
 // prefetch.c checks that __builtin_prefetch evaluates its argument expressions for their side effects (#5592).
 // builtin_args.c checks that va_end evaluates its argument and __builtin_expect its second one, once each, without
-// disturbing the first one's value (#5862).
+// disturbing the first one's value (#5862), and that __builtin_nondeterministic_value evaluates none (#6088).
 // static_lit.c holds static compound literals that name more compound literals (#5443): chains three deep, a member or
 // element selected after the literal, grouped literals and members, array-member decay and pointer arithmetic with
 // casts, and the plain and literal siblings after it; checked at every tile target too.
-// init_walk.c has 102 initializers in static and automatic objects whose values replace earlier ones, change a union's
+// init_walk.c has 108 initializers in static and automatic objects whose values replace earlier ones, change a union's
 // member, go behind a union or into anonymous members, or fill GNU ranges (#6113, #6114, #6115, #6120, #6205);
 // init_range_gnu.c, against gcc, has ranges of addresses, labels and values with side effects (#5760).
 // init_outer.c has arrays of 20 or more elements that outer designators come back to in other orders (#6254).
@@ -1746,6 +1747,37 @@ static const WfVlRow wf_vl_stray[] = {
     { "#define H %:\nint f(void) { return H 1; }", NULL, false },
     { "#define ID(x) x\nint x = ID(#) 1;", NULL, false },
     { "#define H #\n#if H\n#endif", NULL, false },
+    // The control bytes (#5914), each at its own offset in the lexer's 64-byte block.
+    { " int x = 1 \001;", NULL, false },
+    { "                    int x = 1 \002;", NULL, false },
+    { "                                       int x = 1 \003;", NULL, false },
+    { "                                                          int x = 1 \004;", NULL, false },
+    { "             int x = 1 \005;", NULL, false },
+    { "                                int x = 1 \006;", NULL, false },
+    { "                                                   int x = 1 \007;", NULL, false },
+    { "      int x = 1 \010;", NULL, false },
+    { "                         int x = 1 \016;", NULL, false },
+    { "                                            int x = 1 \017;", NULL, false },
+    { "                                                               int x = 1 \020;", NULL, false },
+    { "                  int x = 1 \021;", NULL, false },
+    { "                                     int x = 1 \022;", NULL, false },
+    { "                                                        int x = 1 \023;", NULL, false },
+    { "           int x = 1 \024;", NULL, false },
+    { "                              int x = 1 \025;", NULL, false },
+    { "                                                 int x = 1 \026;", NULL, false },
+    { "    int x = 1 \027;", NULL, false },
+    { "                       int x = 1 \030;", NULL, false },
+    { "                                          int x = 1 \031;", NULL, false },
+    { "                                                             int x = 1 \032;", NULL, false },
+    { "                int x = 1 \033;", NULL, false },
+    { "                                   int x = 1 \034;", NULL, false },
+    { "                                                      int x = 1 \035;", NULL, false },
+    { "         int x = 1 \036;", NULL, false },
+    { "                            int x = 1 \037;", NULL, false },
+    { "                                               int x = 1 \177;", NULL, false },
+    { "#define AT \001\nint g(void) { return 1 AT 2; }", NULL, false },
+    { "#define ID(x) x\nint f(void) { return ID(1 \177 2); }", NULL, false },
+    { "#if 1 \032\n#endif", NULL, false },
 };
 
 static const WfVlRow wf_vl_line_open[] = {
@@ -2019,9 +2051,9 @@ static const WfVlGroup wf_vl_groups[] = {
     // An incomplete 0x/0b pp-number is valid only in preprocessing (#5448): stringizing keeps its spelling (str_int.c), but
     // one that survives into code or #if is refused.
     { "incomplete pp-number", BUSTER_WF_VL_ROWS(wf_vl_number), .pattern = "invalid suffix|invalid digit" },
-    // '@', '`', '\\', or a '#' or '%:' that starts no directive (#5912), in active code, a used macro's body, a macro argument
+    // '@', '`', '\\', a control byte (#5914), or a '#' or '%:' that starts no directive (#5912), in active code, a used macro's body, a macro argument
     // that survives, or a #if line (#5450). stray.c has the places where clang accepts them.
-    { "stray", BUSTER_WF_VL_ROWS(wf_vl_stray), .pattern = "stray '(.|%:)' in program" },
+    { "stray", BUSTER_WF_VL_ROWS(wf_vl_stray), .pattern = "stray ('(.|%:)'|control character) in program" },
     // A #line filename that does not close on its line (at the end of the file, before a newline, after an escaped backslash):
     // it was scanned to the source arena's capacity, and a batch or the fuzzer's reused engine then decoded it over its own
     // source (#5761's merge-queue fuzz campaign).
@@ -2876,6 +2908,35 @@ static void wf_vl_depths(WfFx* fx)
         fclose(fp);
         wf_vl_refuse(fx, "an #if line past the expander's tokens", wf_dr_at(fx, "deep.c"), NULL, NULL, "token capacity", NULL, 0u);
     }
+    // 60 structs, whose bodies are parsed when their sizes are needed, each inside the one before it from a dimension nested
+    // 60 deep: 23 MB of stack, three times the usual limit (#5443). With no more to be had, the engine says so.
+    fp = wf_vl_open_deep(fx);
+    if (fp != NULL)
+    {
+        fputs("struct S0 { char x[4]; };\n", fp);
+        for (uint32_t i = 1u; i < 60u; i += 1u)
+        {
+            fprintf(fp, "struct S%u { char a[", i);
+            wf_vl_repeat(fp, "sizeof(struct { char x[", 60u);
+            fprintf(fp, "sizeof(struct S%u)", i - 1u);
+            wf_vl_repeat(fp, "]; })", 60u);
+            fputs("]; };\n", fp);
+        }
+        fputs("_Static_assert(sizeof(struct S59) == 4, \"\");\n", fp);
+        fclose(fp);
+        wf_vl_clang(fx, "a chain of 60 structs", wf_dr_at(fx, "deep.c"), NULL, true);
+        // Each limit, in KB, soft alone and hard too.
+        static const char* const limits[3] = { "2048", "4096", "8192" };
+        for (uint32_t i = 0u; i < 3u; i += 1u)
+        {
+            snprintf(label, sizeof(label), "a chain of 60 structs, where a stack of %s KB can grow", limits[i]);
+            wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, "/bin/sh", "-c", "ulimit -S -s \"$0\" && exec \"$@\"", limits[i], fx->cc, "-c", "-w", wf_dr_at(fx, "deep.c"), "-o", wf_dr_at(fx, "deep.o")), label);
+            const int refused = BUSTER_WF_FX_RUN(NULL, wf_dr_at(fx, "deep.log"), "/bin/sh", "-c", "ulimit -s \"$0\" && exec \"$@\"", limits[i], fx->cc, "-c", "-w", wf_dr_at(fx, "deep.c"), "-o", wf_dr_at(fx, "deep.o"));
+            const int said = BUSTER_WF_FX_RUN(NULL, fx->log, "grep", "-q", "struct definitions that need each other nested too deeply", wf_dr_at(fx, "deep.log"));
+            snprintf(label, sizeof(label), "a chain of 60 structs in %s KB of stack is refused with its diagnostic", limits[i]);
+            wf_fx_need(fx, wf_fx_exited_refusing(refused) ? said : 1, label);
+        }
+    }
     // A function-like macro's '#' must name a parameter (C17 6.10.3.2).
     wf_dr_write(fx, "hash.c", "#define BAD(x) x # 1\nint f(void) { return BAD(1); }\n");
     wf_vl_clang(fx, "a macro's '#' without a parameter", wf_dr_at(fx, "hash.c"), NULL, false);
@@ -3161,9 +3222,9 @@ static void wf_vl_inline_linkage(WfFx* fx)
     static const char* const names[4] = { "inline_linkage_a", "inline_linkage_b", "inline_linkage_c", "inline_linkage_d" };
     static const char* const kinds[3] = { "cold", "clang", "opt" };
     static const char* const symbols[4] = {
-        "il_provider:T il_twice:T il_plus_seven:T il_zero:T il_plain_extern:T il_static_local:t il_unused_ext:- il_extern_here:-",
-        "il_extern_here_caller:T il_extern_here:T il_twice:U il_plus_seven:U il_zero:U il_plain_extern:U il_static_local:t il_unused_ext:-",
-        "il_caller:T il_twice:U il_plus_seven:U il_zero:U il_extern_here:U il_plain_extern:U il_static_local:t il_unused_ext:-",
+        "il_provider:T il_twice:T il_plus_seven:T il_zero:T il_plain_extern:T il_unused_ext:- il_extern_here:-",
+        "il_extern_here_caller:T il_extern_here:T il_twice:U il_plus_seven:U il_zero:U il_plain_extern:U il_unused_ext:-",
+        "il_caller:T il_twice:U il_plus_seven:U il_zero:U il_extern_here:U il_plain_extern:U il_unused_ext:-",
         "il_direct:T il_predecl:T il_direct_caller:T",
     };
     // The programs: which build each of the four units comes from.
@@ -3191,6 +3252,8 @@ static void wf_vl_inline_linkage(WfFx* fx)
         {
             ok = wf_dr_need(fx, names[i], k == 1u ? fx->clang : fx->cc, "", "%s -c -w '%s' '%s/%s.c' -o %s/%s.o", options[k], include, where, names[i], kinds[k], names[i]) && ok;
             wf_vl_need_symbols(fx, names[i], wf_dr_at(fx, "%s/%s.o", kinds[k], names[i]), symbols[i]);
+            // The optimizer takes a small static function's body (#6090). An inline definition alone stays a call of the external function.
+            wf_vl_need_symbols(fx, names[i], wf_dr_at(fx, "%s/%s.o", kinds[k], names[i]), k == 2u || i == 3u ? "il_static_local:-" : "il_static_local:t");
         }
         if (wf_dr_need(fx, "inline_linkage_only.c", k == 1u ? fx->clang : fx->cc, "", "%s -c -w '%s' '%s/extra/inline_linkage_only.c' -o only.o", options[k], include, where))
         {

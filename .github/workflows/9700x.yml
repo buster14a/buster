@@ -770,8 +770,8 @@ jobs:
       row: fuzz
       hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}
 
-  # The wavefront gates (#5466): tools/wavefront/wf_gates.c's thirteen gates (build, self, tile, ctest, sqlite, lua, musl,
-  # rad, skip, objcheck, opt, san, cxx) for the explicit vector target, their executables linked by buster-ld built from this commit, on an
+  # The wavefront gates (#5466): tools/wavefront/wf_gates.c's fourteen gates (build, self, tile, ctest, sqlite, lua, musl,
+  # rad, skip, objcheck, opt, san, cxx, calls) for the explicit vector target, their executables linked by buster-ld built from this commit, on an
   # AVX-512 runner drawn as the rows' are (drawn.yml's `wavefront` row, whose items w1 and w2 share them, #5966). Its corpora
   # and the RAD Debugger's build packages are the preparation's wavefront bundle, read with no network. It runs wherever
   # the hosted rows run, pull requests included, beside them; the aggregate counts it as one of them

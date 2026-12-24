@@ -1322,6 +1322,41 @@ static void wf_fx_align_batch(WfFx* fx)
     }
 }
 
+// Constructors and destructors without a priority and with one at each length's ends (#6009; 65535 is the default, which has no
+// name of its own): each unit has clang's sections, and the same object
+// alone and after dense.c, whose larger object leaves its bytes in the output buffer.
+static void wf_fx_priority_batch(WfFx* fx)
+{
+    static const char* const kinds[2] = { "constructor", "destructor" };
+    static const char* const priorities[12] = { "", "(0)", "(9)", "(10)", "(99)", "(100)", "(999)", "(1000)", "(9999)", "(10000)", "(65534)", "(65535)" };
+    char before[BUSTER_WF_FX_PATH], batch[BUSTER_WF_FX_PATH];
+    snprintf(before, sizeof(before), "%s/tests/wavefront/values/dense.c", fx->repo);
+    wf_fx_out(fx, batch, "prio_batch");
+    bool ok = wf_fx_need(fx, wf_mkdir_p(batch) ? 0 : 1, "making the priority batch's directory");
+    for (uint32_t i = 0u; i < 24u && ok; i += 1u)
+    {
+        char src[BUSTER_WF_FX_PATH], clang_o[BUSTER_WF_FX_PATH], alone[BUSTER_WF_FX_PATH], after[BUSTER_WF_FX_PATH], text[128], what[64];
+        snprintf(what, sizeof(what), "%s%s", kinds[i / 12u], priorities[i % 12u]);
+        snprintf(text, sizeof(text), "__attribute__((%s)) void prio_fn(void) { }\n", what);
+        wf_fx_out(fx, src, "prio_%u.c", i);
+        wf_fx_out(fx, clang_o, "prio_%u.clang.o", i);
+        wf_fx_out(fx, alone, "prio_%u.o", i);
+        wf_fx_out(fx, after, "prio_batch/prio_%u.o", i);
+        ok = wf_fx_need(fx, wf_write_text(src, text) ? 0 : 1, what) &&
+             wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-w", "-c", src, "-o", clang_o), what) &&
+             wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", src, "-o", alone), what) &&
+             wf_fx_need(fx, BUSTER_WF_FX_RUN(batch, fx->log, fx->cc, "-w", "-c", before, src), what);
+        if (ok)
+        {
+            wf_fx_same_view(fx, what, clang_o, alone, WF_FX_SECTIONS, "added sections");
+            if (!wf_files_equal(alone, after))
+            {
+                wf_fx_fail(fx, "%s: another object after dense.c than alone", what);
+            }
+        }
+    }
+}
+
 // linkage.c's weak, visibility and ifunc symbols equal clang's, and the program linked -no-pie with linkage_main.c (which
 // overrides the weak definitions) prints clang's values; sections.c adds clang's sections (name, type and flags of each
 // .init_array/.fini_array[.N], named section and its .rela).
@@ -1351,6 +1386,7 @@ static void wf_fx_attributes(WfFx* fx)
     wf_fx_alias_batch(fx);
     wf_fx_fn_align(fx);
     wf_fx_align_batch(fx);
+    wf_fx_priority_batch(fx);
     static const char* const words[5] = { "attribute", "alias", "ifunc", "weak", "cleanup" };
     wf_fx_refused(fx, "", wf_fx_attribute_refused, BUSTER_WF_FX_COUNT(wf_fx_attribute_refused), words, 5u);
     printf("attribute fixtures: %u failures (linkage.c, sections.c, alias.c and fn_align.c against clang%s, %u refused units)\n", fx->bad,

@@ -118,6 +118,10 @@ __attribute__((naked, noinline, used)) static void b2n_enter(B2nCall* call)
             ".irp k,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31\n"
             "vmovdqu64 256+64*\\k(%rdi), %zmm\\k\n"
             ".endr\n"
+            "movabsq $0xA5A5A5A5A5A5A5A5, %rcx\n" // no mask is an argument
+            ".irp k,0,1,2,3,4,5,6,7\n"
+            "kmovq %rcx, %k\\k\n"
+            ".endr\n"
             "ldmxcsr 200(%rdi)\n"
             "movq 136(%rdi), %rsp\n"
             "movq 0(%rdi), %rax\n"
@@ -495,6 +499,10 @@ enum B2nPlant
     B2N_PLANT_LOWER,     // the lower half of a vector for the upper one
     B2N_PLANT_THIRD,     // a vector operation's result in its first operand's register
     B2N_PLANT_CONSTANT,  // half of a wide constant
+    B2N_PLANT_MASK,      // a comparison or a blend by another mask register
+    B2N_PLANT_UNMASKED,  // or by none
+    B2N_PLANT_TEST,      // whether every set lane is active instead of every active one set
+    B2N_PLANT_ORDER,     // another order of a comparison
     B2N_PLANTS,
 };
 
@@ -653,6 +661,25 @@ static bool b2n_plant(const B2nNative* n, const WfOptB2FuncOut* b2, WfOptEmitOut
             m->width /= 2u;
             planted = true;
         }
+        else if ((plant == B2N_PLANT_MASK || plant == B2N_PLANT_UNMASKED) && m->op >= BUSTER_WF_VI_OP && (m->cc_scale & BUSTER_WF_VI_CS_MASK) != 0u)
+        {
+            const uint8_t mask = m->cc_scale & BUSTER_WF_VI_CS_MASK;
+            m->cc_scale = (uint8_t)((m->cc_scale & ~BUSTER_WF_VI_CS_MASK) | (plant == B2N_PLANT_MASK ? mask % 6u + 1u : 0u));
+            planted = true;
+        }
+        else if (plant == B2N_PLANT_TEST && b2n_is_vector(m, WF_VI_K_TEST) && m->src0_reg != m->src1_reg && (m[1].op == WF_MOP2_JCC || m[1].op == WF_MOP2_SETCC) &&
+                 (m[1].cc_scale & 15u) == wf_b2_mask_cc(WF_VEC_KALL))
+        {
+            const uint8_t first = m->src0_reg;
+            m->src0_reg = m->src1_reg;
+            m->src1_reg = first;
+            planted = true;
+        }
+        else if (plant == B2N_PLANT_ORDER && b2n_vec_of(m, WF_VEC_CMPI8, WF_VEC_CMPF64) != WF_VEC_COUNT)
+        {
+            m->disp ^= 1;
+            planted = true;
+        }
         else if ((plant == B2N_PLANT_BESIDE || plant == B2N_PLANT_PAGE) && b2n_store_to_global(m))
         {
             const uint64_t from = n->suite.fresh.sym_addr[m->imm32];
@@ -700,7 +727,7 @@ static bool b2n_dirties(const B2nNative* n, uint32_t fi, const WfOptB2FuncOut* b
     for (uint32_t k = 0u; k < fn->param_count; k += 1u)
     {
         const WfB2iSpot* const s = &n->suite.pair.machine.spots[fn->param_off + k];
-        dirties = dirties || (s->in_regs && (s->cls == WF_IR_ABI_VEC32 || s->cls == WF_IR_ABI_VEC64));
+        dirties = dirties || (s->in_regs && wf_ir_abi_part_bytes(s->cls) > 16u);
     }
     return dirties;
 }
@@ -1618,8 +1645,9 @@ static bool b2n_shows(const B2nNative* n, const B2xCase* c, uint32_t fi, uint32_
     }
     else if (plant >= B2N_PLANT_VECTOR)
     {
-        // As for wf_opt_b2_exec.c's faults: elsewhere a later row can hide what a vector operation gives.
-        shows = shows && c->inputs != B2X_RANDOM && c->inputs != B2X_LOOP;
+        // As for wf_opt_b2_exec.c's faults: elsewhere a later row can hide what a vector operation gives, or the few inputs of a twin beside
+        // wide values do.
+        shows = shows && c->inputs != B2X_RANDOM && c->inputs != B2X_LOOP && c->beside == 0u;
     }
     return shows;
 }
@@ -1641,6 +1669,10 @@ static bool b2n_faults(B2nNative* n, uint32_t inputs)
         [B2N_PLANT_LOWER] = "the other half of a vector",
         [B2N_PLANT_THIRD] = "a result over its operand",
         [B2N_PLANT_CONSTANT] = "half of a wide constant",
+        [B2N_PLANT_MASK] = "another mask",
+        [B2N_PLANT_UNMASKED] = "no mask",
+        [B2N_PLANT_TEST] = "masks tested the wrong way round",
+        [B2N_PLANT_ORDER] = "another order of a comparison",
     };
     static const enum B2nVerdict wanted[B2N_PLANTS] = {
         [B2N_PLANT_OPERATION] = B2N_DIFFERS,
@@ -1655,6 +1687,10 @@ static bool b2n_faults(B2nNative* n, uint32_t inputs)
         [B2N_PLANT_LOWER] = B2N_DIFFERS,
         [B2N_PLANT_THIRD] = B2N_DIFFERS,
         [B2N_PLANT_CONSTANT] = B2N_DIFFERS,
+        [B2N_PLANT_MASK] = B2N_DIFFERS,
+        [B2N_PLANT_UNMASKED] = B2N_DIFFERS,
+        [B2N_PLANT_TEST] = B2N_DIFFERS,
+        [B2N_PLANT_ORDER] = B2N_DIFFERS,
     };
     bool ok = true;
     for (uint32_t plant = B2N_PLANT_NONE + 1u; plant < B2N_PLANTS; plant += 1u)
@@ -1674,6 +1710,9 @@ static bool b2n_faults(B2nNative* n, uint32_t inputs)
             {
                 if (b2n_compile(n, 0u, fi, (enum B2nPlant)plant) == NULL && b2n_link(n, reloc_count) && b2n_protect(n, false))
                 {
+                    // What its callees do to upper halves was found with the whole module.
+                    n->funcs[0][fi].may_clear = was.may_clear;
+                    n->funcs[0][fi].narrows = was.narrows;
                     planted += 1u;
                     b2n_run(n, i, i + 1u, inputs, true);
                     if (n->shared->counts[wanted[plant]] == 1u)

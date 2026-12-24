@@ -97,10 +97,12 @@ static const CallGraphAllowed call_graph_allowed[] = {
 // --wavefront (#5365). Each entry is preceded by a comment saying what bounds its depth.
 static const CallGraphAllowed call_graph_wavefront_allowed[] = {
     // Interim (#5443): the lowerer's descent into nested expressions, statement expressions, types, struct bodies and
-    // initializers (c_wavefront_lower.c, c_wavefront_c17_cold.c), one component of about 120 functions, which #5443
-    // rewrites as loops. Each turn opens a parenthesis, and the tile fails a compile nested 256 deep (#5373), or a
-    // struct body (struct nesting depth exceeded), or a control-stack entry; at those caps the deepest case measured,
-    // 254 nested statement expressions, used 4 MB of stack.
+    // initializers (c_wavefront_lower.c, c_wavefront_c17_cold.c), one component of 319 functions, which #5443
+    // rewrites as loops. Two things bound its depth. Within one token slice each turn opens a parenthesis or a brace, and
+    // the tile fails a compile nested 256 deep in either (#5373, #5418), or a control-stack entry; at those caps the
+    // deepest case measured, 250 nested statement expressions, used 3 MB of stack. A deferred struct body is a slice of
+    // its own, where those caps start again, so wf_materialize_struct_cold fails the compile when the stack in use
+    // passes the room that wf_stack_room_cold finds. All of it takes the main thread's usual 8 MB of stack.
     {
         .functions = BUSTER_S8_INIT("wf_eval_expr wf_ensure_struct_parsed wf_parse_type_impl"),
         .anchored = true,

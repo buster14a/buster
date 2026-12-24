@@ -5,6 +5,9 @@
 // The last ten keep the promoted type where the value waits in the frame under pending operands, and where it is
 // the value of an assignment to the field (#6287).
 // The type of an assignment in an unevaluated operand stays the field's declared one.
+// bp_types is the same rule in operands that are not evaluated (#6302, #6024): for a field of each width class, signed and
+// unsigned, the type and size of each form in `_Generic`, `sizeof`, `__typeof__`, `__auto_type` and constant expressions.
+// A field of more than 32 bits keeps its declared type, as in clang; gcc makes a type of its width.
 // bitfield_promote_main.c prints every expression; the values suite compares them with clang.
 
 struct BpFields
@@ -111,4 +114,142 @@ void bp_values(long* longs, double* doubles)
     longs[61] = _Generic((w.thirty_two = 1), int: 1, unsigned: 2, default: 3);
     longs[62] = _Generic((w.thirty_two += 1), int: 1, unsigned: 2, default: 3);
     longs[63] = (long)(sizeof(w.three = 1) * 10 + sizeof(w.thirty_two += 1));
+}
+
+struct BpWidths
+{
+    unsigned int u5 : 5;
+    int s5 : 5;
+    unsigned int u31 : 31;
+    int s31 : 31;
+    unsigned int u32 : 32;
+    int s32 : 32;
+    unsigned long ul20 : 20;
+    long sl20 : 20;
+    unsigned long ul32 : 32;
+    long sl32 : 32;
+    unsigned long ul33 : 33;
+    long sl33 : 33;
+    unsigned long long ull63 : 63;
+    long long sll63 : 63;
+    unsigned long ul64 : 64;
+    long sl64 : 64;
+    unsigned char uc3 : 3;
+    short ss9 : 9;
+    _Bool b1 : 1;
+    struct
+    {
+        unsigned int u7 : 7;
+    } in[2];
+};
+
+#define BP_KIND(x)                                                                                                             \
+    _Generic((x), _Bool: 1, signed char: 2, unsigned char: 3, short: 4, int: 5, unsigned: 6, long: 7, unsigned long: 8,        \
+             long long: 9, unsigned long long: 10, default: 11)
+#define BP_TYPE(x) (long)(BP_KIND(x) * 100 + sizeof(x))
+#define BP_FIELD(m)                                                                                                            \
+    do                                                                                                                         \
+    {                                                                                                                          \
+        out[n++] = BP_TYPE(+t.m);                                                                                              \
+        out[n++] = BP_TYPE(-t.m);                                                                                              \
+        out[n++] = BP_TYPE(~t.m);                                                                                              \
+        out[n++] = BP_TYPE(t.m << 1);                                                                                          \
+        out[n++] = BP_TYPE(t.m >> t.m);                                                                                        \
+        out[n++] = BP_TYPE(t.m + 0);                                                                                           \
+        out[n++] = BP_TYPE(t.m & t.m);                                                                                         \
+        out[n++] = BP_TYPE(c ? t.m : t.m);                                                                                     \
+        out[n++] = BP_TYPE(c ? 0 : t.m);                                                                                       \
+        out[n++] = BP_TYPE(t.m ?: t.m);                                                                                        \
+        out[n++] = BP_TYPE(+(0, t.m));                                                                                         \
+        out[n++] = BP_TYPE(+(t.m = 1));                                                                                        \
+        out[n++] = BP_TYPE(+(t.m += 1));                                                                                       \
+        out[n++] = BP_TYPE(+(++t.m));                                                                                          \
+        out[n++] = BP_TYPE((0, t.m));                                                                                          \
+        out[n++] = BP_TYPE((t.m = 1));                                                                                         \
+        out[n++] = BP_TYPE(({ t.m; }));                                                                                        \
+        out[n++] = BP_TYPE(+({ t.m; }));                                                                                       \
+        out[n++] = BP_TYPE(t.m++ + 0);                                                                                         \
+        out[n++] = BP_TYPE(_Generic(0, default: t.m) + 0);                                                                     \
+        __typeof__(-t.m) v = -1;                                                                                               \
+        out[n++] = v < 0;                                                                                                      \
+        out[n++] = (long)v;                                                                                                    \
+    } while (0)
+
+// buster-wf-opt doesn't lower `__auto_type`, so these are in a function of their own, which takes -O0's code.
+#define BP_AUTO(m)                                                                                                             \
+    do                                                                                                                         \
+    {                                                                                                                          \
+        __auto_type a = c ? t.m : t.m;                                                                                         \
+        __auto_type b = +t.m;                                                                                                  \
+        __auto_type d = (0, t.m);                                                                                              \
+        a = -1;                                                                                                                \
+        out[n++] = BP_TYPE(a);                                                                                                 \
+        out[n++] = BP_TYPE(b);                                                                                                 \
+        out[n++] = BP_TYPE(d);                                                                                                 \
+        out[n++] = a < 0;                                                                                                      \
+    } while (0)
+
+#define BP_EVERY_FIELD(M)                                                                                                      \
+    M(u5);                                                                                                                     \
+    M(s5);                                                                                                                     \
+    M(u31);                                                                                                                    \
+    M(s31);                                                                                                                    \
+    M(u32);                                                                                                                    \
+    M(s32);                                                                                                                    \
+    M(ul20);                                                                                                                   \
+    M(sl20);                                                                                                                   \
+    M(ul32);                                                                                                                   \
+    M(sl32);                                                                                                                   \
+    M(ul33);                                                                                                                   \
+    M(sl33);                                                                                                                   \
+    M(ull63);                                                                                                                  \
+    M(sll63);                                                                                                                  \
+    M(ul64);                                                                                                                   \
+    M(sl64);                                                                                                                   \
+    M(uc3);                                                                                                                    \
+    M(ss9);                                                                                                                    \
+    M(b1)
+
+int bp_auto_types(long* out)
+{
+    struct BpWidths t = { 0 };
+    int c = 1;
+    int n = 0;
+    BP_EVERY_FIELD(BP_AUTO);
+    return n;
+}
+
+int bp_types(long* out)
+{
+    struct BpWidths t = { 0 };
+    struct BpWidths* p = &t;
+    int c = 1;
+    int n = 0;
+    BP_EVERY_FIELD(BP_FIELD);
+
+    out[n++] = BP_TYPE(+p->ul20);
+    out[n++] = BP_TYPE(p->in[1].u7 + 0);
+    out[n++] = BP_TYPE(+1 [p->in].u7);
+    out[n++] = BP_TYPE(-((struct BpWidths){ 0 }).u5);
+    out[n++] = BP_TYPE(__extension__ +t.u5);
+
+    static const int sized = sizeof(-t.ul20);
+    enum
+    {
+        BP_PICKED = _Generic(+t.u5, int: 1, default: 2)
+    };
+    int picked[_Generic(t.u5 + 0, int: 3, default: 4)];
+    out[n++] = sized;
+    out[n++] = BP_PICKED;
+    out[n++] = sizeof(picked);
+    switch (c)
+    {
+        case _Generic(+t.u5, int: 1, default: 2):
+            out[n++] = 1;
+            break;
+        default:
+            out[n++] = 2;
+            break;
+    }
+    return n;
 }

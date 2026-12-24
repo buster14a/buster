@@ -368,13 +368,20 @@ static uint32_t wf_b2i_alu_bytes(uint32_t width)
     return width < 4u ? 4u : width;
 }
 
+// The bytes of register R that REG has: those of a vector register from 16 on are elsewhere, and xmm16 to xmm31 are only read whole.
+static uint32_t wf_b2i_reg_bytes_of(uint8_t r)
+{
+    const uint8_t rc = wf_b2_reg_rclass(r);
+    return rc == WF_B2_RC_GPR || rc == WF_B2_RC_K ? 8u : rc == WF_B2_RC_XMM && r < BUSTER_WF_B2_KMASK_BASE ? 16u : 0u;
+}
+
 // Registers. A read of more bytes than the register has, or of no register, fails.
 static WfB2iVal wf_b2i_reg(WfB2iMachine* m, uint8_t r, uint32_t bytes)
 {
     WfB2iVal x = wf_b2i_undef();
-    if (r >= BUSTER_WF_B2_KMASK_BASE || bytes > (r < BUSTER_WF_B2_XMM_BASE ? 8u : 16u))
+    if (bytes > wf_b2i_reg_bytes_of(r))
     {
-        wf_b2i_fail(m, WF_B2I_ERR_OPERAND, "reads a missing register, a mask register or more bytes than the register has");
+        wf_b2i_fail(m, WF_B2I_ERR_OPERAND, "reads a missing register or more bytes than the register has");
     }
     else
     {
@@ -386,13 +393,14 @@ static WfB2iVal wf_b2i_reg(WfB2iMachine* m, uint8_t r, uint32_t bytes)
 // The whole register, X's upper part included.
 static void wf_b2i_set(WfB2iMachine* m, uint8_t r, WfB2iVal x)
 {
-    if (r >= BUSTER_WF_B2_KMASK_BASE || r == BUSTER_WF_B2_GPR_RSP || r == BUSTER_WF_B2_GPR_RBP)
+    const uint32_t bytes = wf_b2i_reg_bytes_of(r);
+    if (bytes == 0u || r == BUSTER_WF_B2_GPR_RSP || r == BUSTER_WF_B2_GPR_RBP)
     {
-        wf_b2i_fail(m, WF_B2I_ERR_OPERAND, "writes a missing register, a mask register, rsp or rbp");
+        wf_b2i_fail(m, WF_B2I_ERR_OPERAND, "writes a missing register, rsp or rbp");
     }
     else
     {
-        m->reg[r] = wf_b2i_low(x, r < BUSTER_WF_B2_XMM_BASE ? 8u : 16u);
+        m->reg[r] = wf_b2i_low(x, bytes);
         m->whole_set &= ~(UINT64_C(1) << r);
         if (m->st.depth != 0u)
         {
@@ -1009,7 +1017,7 @@ static WfB2iSpot wf_b2i_next_arg(WfB2iAbi* abi, uint8_t ty, uint8_t cls, uint32_
 static WfB2iVal wf_b2i_from_regs(const WfB2iVal* regs, const WfB2iSpot* s)
 {
     WfB2iVal x = wf_b2i_undef();
-    if (s->cls == WF_IR_ABI_VEC16)
+    if (wf_ir_abi_base(s->cls) == WF_IR_ABI_VEC16)
     {
         x = regs[s->reg[0]];
     }
@@ -2859,23 +2867,48 @@ static void wf_b2i_reg_bytes(WfB2iMachine* m, uint8_t r, uint32_t bytes, uint8_t
     memcpy(undef, w.undef, bytes);
 }
 
+// The flags of the test of masks A and B, for mask.any and mask.all: ZF says that they have no bit in common, CF that A has all of B's.
+static void wf_b2i_mask_flags(WfB2iMachine* m, WfB2iVal a, WfB2iVal b)
+{
+    m->flags = (uint8_t)(((a.v & b.v) == 0u ? WF_B2I_ZF : 0) | ((~a.v & b.v) == 0u ? WF_B2I_CF : 0));
+    m->flags_undef = b.undef != 0u || (a.undef & b.v) != 0u ? WF_B2I_ALL_FLAGS : 0u;
+}
+
 static void wf_b2i_vec_op(WfB2iMachine* m, const WfOptPhysMop* pm)
 {
     const uint32_t word = (uint32_t)pm->imm32;
-    const bool two = !wf_ir_vec_is_unary(wf_ir_vec_what(word));
-    const uint32_t from = two ? pm->width : pm->cc_scale;
-    uint8_t in[4][64] = { 0 };
+    const uint32_t what = wf_ir_vec_what(word);
+    const uint8_t shape = what < WF_VEC_COUNT ? wf_ir_vec_shapes[what] : 0u;
+    const bool two = !wf_ir_vec_is_unary(what);
+    const uint32_t from = two && shape < WF_VEC_SHAPE_CMP ? pm->width : pm->cc_scale;
+    uint8_t in[6][64] = { 0 };
     uint8_t out[2][64];
     if (from > 64u || pm->width > 64u)
     {
         wf_b2i_fail(m, WF_B2I_ERR_OPERAND, "a vector of more than 64 bytes");
+    }
+    else if (shape == WF_VEC_SHAPE_KTEST)
+    {
+        const WfB2iVal every = wf_b2i_const((__uint128_t)wf_b2i_mask(from));
+        wf_b2i_mask_flags(m, wf_b2i_reg(m, pm->src0_reg, from), pm->src1_reg != BUSTER_WF_B2_REG_NONE ? wf_b2i_reg(m, pm->src1_reg, from) : every);
     }
     else
     {
         wf_b2i_reg_bytes(m, pm->src0_reg, from, in[0], in[1]);
         if (two)
         {
-            wf_b2i_reg_bytes(m, pm->src1_reg, pm->width, in[2], in[3]);
+            wf_b2i_reg_bytes(m, pm->src1_reg, from, in[2], in[3]);
+        }
+        if (shape == WF_VEC_SHAPE_CMP || shape == WF_VEC_SHAPE_BLEND)
+        {
+            // Without a mask a comparison is one of all lanes.
+            const uint32_t lanes = from / wf_ir_vec_lanes[what];
+            const uint64_t every = UINT64_MAX >> (64u - lanes);
+            memcpy(in[4], &every, sizeof(every));
+            if (pm->idx_reg != BUSTER_WF_B2_REG_NONE)
+            {
+                wf_b2i_reg_bytes(m, pm->idx_reg, lanes < 8u ? 1u : lanes / 8u, in[4], in[5]);
+            }
         }
         wf_interp_vec_bytes(word, from, pm->width, in, out);
         WfB2iWide w = wf_b2i_widen(wf_b2i_undef(), 0u);
