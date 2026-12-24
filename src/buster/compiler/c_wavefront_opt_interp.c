@@ -2979,6 +2979,29 @@ static void wf_interp_vec_masks(uint32_t word, uint32_t from, uint32_t width, ui
             r = (what == WF_VEC_KANY ? (a & b) != 0u : (a & b) == b) ? 1u : 0u;
             s = ((sa & b) | sb) != 0u ? 1u : 0u;
             break;
+        case WF_VEC_SHAPE_PACK:
+        {
+            const uint64_t there = UINT64_MAX >> (64u - width / lane);
+            const bool compresses = what <= WF_VEC_COMPRESSQ;
+            uint32_t next = 0u;
+            for (uint32_t i = 0u; i < width / lane; i += 1u)
+            {
+                if (((b >> i) & 1u) != 0u)
+                {
+                    const uint32_t to = (compresses ? next : i) * lane;
+                    const uint32_t at = (compresses ? i : next) * lane;
+                    memcpy(out[0] + to, in[0] + at, lane);
+                    memcpy(out[1] + to, in[1] + at, lane);
+                    next += 1u;
+                }
+            }
+            // Which element goes where depends on every bit of the mask. compress has a rule for its vector, too: a pass blends it first.
+            if ((sb & there) != 0u || (compresses && !wf_interp_bytes_defined(in[1], width)))
+            {
+                memset(out[1], 0xFF, width);
+            }
+            break;
+        }
         case WF_VEC_SHAPE_KFROM:
         case WF_VEC_SHAPE_KSIZE:
         default:
@@ -2986,7 +3009,7 @@ static void wf_interp_vec_masks(uint32_t word, uint32_t from, uint32_t width, ui
             s = sa;
             break;
     }
-    if (wf_ir_vec_shapes[what] != WF_VEC_SHAPE_BLEND && wf_ir_vec_shapes[what] != WF_VEC_SHAPE_KLANES)
+    if (wf_ir_vec_shapes[what] != WF_VEC_SHAPE_BLEND && wf_ir_vec_shapes[what] != WF_VEC_SHAPE_KLANES && wf_ir_vec_shapes[what] != WF_VEC_SHAPE_PACK)
     {
         memcpy(out[0], &r, width < 8u ? width : 8u);
         memcpy(out[1], &s, width < 8u ? width : 8u);
@@ -3033,6 +3056,80 @@ static void wf_interp_vec_bytes(uint32_t word, uint32_t from, uint32_t width, ui
             undef = width > 16u ? _mm_or_si128(undef, wf_interp_vec_two_nans(what, x[0], x[2])) : undef;
             _mm_storeu_si128((__m128i*)(out[0] + at), r);
             _mm_storeu_si128((__m128i*)(out[1] + at), undef);
+        }
+    }
+}
+
+// What a vector operation on memory takes and gives, each with its undefined bits behind it.
+typedef struct WfInterpVecAccess WfInterpVecAccess;
+struct WfInterpVecAccess
+{
+    uint64_t at[2]; // the address
+    uint64_t mask[2];
+    uint32_t index_bytes; // of a gather or scatter
+    uint32_t data_bytes;
+    uint8_t index[2][64];
+    uint8_t data[2][64]; // what is stored or, afterwards, what was loaded
+};
+
+// Makes the accesses of WORD, the low aux word of a load, store, gather or scatter: one for each lane that the mask has, from the lowest on.
+// Which bytes these are must not depend on an undefined bit: of the mask, or of the address or index of a lane that it has. Undefined
+// bits of the data go along, as with a scalar access. The two interpreters share it.
+static void wf_interp_vec_access(WfInterpState* st, uint32_t word, WfInterpVecAccess* x)
+{
+    const uint32_t what = wf_ir_vec_what(word);
+    const uint8_t shape = wf_ir_vec_shapes[what];
+    const uint32_t lane = wf_ir_vec_lanes[what];
+    const uint32_t index_lane = wf_ir_vec_index_lane(what);
+    const bool indexed = shape == WF_VEC_SHAPE_GATHER || shape == WF_VEC_SHAPE_SCATTER;
+    const bool loads = shape == WF_VEC_SHAPE_LOAD || shape == WF_VEC_SHAPE_GATHER;
+    const uint32_t lanes = indexed ? wf_ir_vec_gather_lanes(what, x->index_bytes, x->data_bytes) : x->data_bytes / lane;
+    const uint64_t there = lanes != 0u ? UINT64_MAX >> (64u - lanes) : 0u;
+    const uint64_t active = x->mask[0] & there;
+    if (loads)
+    {
+        memset(x->data, 0, sizeof(x->data));
+    }
+    if (lanes == 0u)
+    {
+        wf_interp_fail(st, WF_INTERP_ERR_INVALID_IR, "a vector access on other sizes");
+    }
+    else if ((x->mask[1] & there) != 0u)
+    {
+        wf_interp_refuse_undef(st, "the mask of a vector access");
+    }
+    else if (active != 0u && x->at[1] != 0u)
+    {
+        wf_interp_refuse_undef(st, "the address of a vector access");
+    }
+    for (uint32_t i = 0u; i < lanes && st->res->ok; i += 1u)
+    {
+        if (((active >> i) & 1u) != 0u)
+        {
+            uint64_t far = (uint64_t)i * lane;
+            if (indexed)
+            {
+                int32_t half = 0;
+                memcpy(&half, x->index[0] + i * index_lane, sizeof(half));
+                far = (uint64_t)(int64_t)half;
+                if (index_lane == sizeof(far))
+                {
+                    memcpy(&far, x->index[0] + i * index_lane, sizeof(far));
+                }
+                far <<= wf_ir_vec_imm(word);
+                if (!wf_interp_bytes_defined(x->index[1] + i * index_lane, index_lane))
+                {
+                    wf_interp_refuse_undef(st, "the index of a vector access");
+                }
+            }
+            if (st->res->ok && loads)
+            {
+                (void)wf_interp_mem_read_sh(st, x->at[0] + far, x->data[0] + i * lane, x->data[1] + i * lane, lane);
+            }
+            else if (st->res->ok)
+            {
+                (void)wf_interp_mem_write_sh(st, x->at[0] + far, x->data[0] + i * lane, x->data[1] + i * lane, lane);
+            }
         }
     }
 }
@@ -3827,6 +3924,41 @@ static void wf_interp_call(WfInterpState* stp, uint32_t esym, const WfInterpVal*
                 *dst = made;
                 break;
             }
+            case WF_IR_OP_VEC_LOAD:
+            case WF_IR_OP_VEC_STORE:
+            case WF_IR_OP_VEC_GATHER:
+            case WF_IR_OP_VEC_SCATTER:
+            {
+                const bool scatters = op == WF_IR_OP_VEC_SCATTER;
+                const bool loads = op == WF_IR_OP_VEC_LOAD || op == WF_IR_OP_VEC_GATHER;
+                const uint32_t mask = scatters ? wf_ir_scatter_mask(fn, iid) : op == WF_IR_OP_VEC_LOAD ? inst->op1 : inst->op2;
+                WfInterpVecAccess x;
+                uint32_t n = 0u;
+                memset(&x, 0, sizeof(x));
+                bool ok = wf_interp_val_to_bytes(&st, &vals[inst->op0], (uint8_t*)&x.at[0], (uint8_t*)&x.at[1], &n) &&
+                          wf_interp_val_to_bytes(&st, &vals[mask], (uint8_t*)&x.mask[0], (uint8_t*)&x.mask[1], &n);
+                if (scatters || op == WF_IR_OP_VEC_GATHER)
+                {
+                    ok = ok && wf_interp_val_to_bytes(&st, &vals[inst->op1], x.index[0], x.index[1], &x.index_bytes);
+                }
+                x.data_bytes = wf_ir_type_bytes(ty);
+                if (!loads)
+                {
+                    ok = ok && wf_interp_val_to_bytes(&st, &vals[scatters ? inst->op2 : inst->op1], x.data[0], x.data[1], &x.data_bytes);
+                }
+                if (ok)
+                {
+                    wf_interp_vec_access(&st, wf_ir_aux_lo(aux->imm_u64), &x);
+                    ok = !loads || wf_interp_bytes_to_val(&st, ty, x.data[0], x.data[1], x.data_bytes, dst);
+                }
+                if (!ok)
+                {
+                    wf_interp_fail(&st, WF_INTERP_ERR_INVALID_IR, "a vector access on other types");
+                }
+                break;
+            }
+            case WF_IR_OP_VEC_MASK:
+                break; // the scatter below it reads its operand
             case WF_IR_OP_X86_SYS:
                 if (wf_ir_vec_what(wf_ir_aux_lo(aux->imm_u64)) <= WF_X86_LAST_FIXED)
                 {

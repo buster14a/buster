@@ -58,6 +58,7 @@ static inline uint32_t wf_b2_frame_add(uint32_t off, uint32_t size, uint32_t ali
 
 #define BUSTER_WF_B2_XMM_BASE 16u
 #define BUSTER_WF_B2_KMASK_BASE 32u
+#define BUSTER_WF_B2_KMASK_IN (BUSTER_WF_B2_KMASK_BASE + 7u) // k7: from a MASK_IN to the gather or scatter behind it, which clears it
 #define BUSTER_WF_B2_XMM_HIGH_BASE 48u
 #define BUSTER_WF_B2_PHYS_REG_COUNT 64u
 
@@ -288,7 +289,8 @@ enum WfOptMopOp
     WF_MOP2_MEMMOVE = 98, // what a call does, as the next two, ATOMIC_RMW, VA_START, VA_ARG, VA_COPY and WIDE do
     WF_MOP2_MEMSET = 99,
     WF_MOP2_HOME_MOV = 100, // virtual block-exit parallel home assignment (v_dst = home, v_src0 = value); lowered by K-RA
-    WF_MOP2_AGG_STORE = 101,
+    WF_MOP2_MASK_IN = 101, // k7 = the mask src1, one in its spill slot, or with HAS_IMM the constant in disp and imm32, for the next gather or
+                           // scatter. Reloads may stand between the two
     WF_MOP2_ATOMIC_LOAD = 102,
     WF_MOP2_ATOMIC_STORE = 103,
     WF_MOP2_ATOMIC_RMW = 104,
@@ -330,7 +332,11 @@ enum WfOptMopOp
     WF_MOP2_VEC = 127,      // dst = the vector operation imm32 (wf_ir_vec_pack) of src0 and, by its opcode, src1 and the third,
                             // a mask; cc_scale is src0's width for vec.un and where there is a mask, else 0. A comparison
                             // without its mask is one of all lanes. mask.any and mask.all have no dst: they set the flags for
-                            // the operation behind them (wf_b2_mask_cc). Without src1 their active mask has every bit of its type
+                            // the operation behind them (wf_b2_mask_cc). Without src1 their active mask has every bit of its type.
+                            // Loads, stores, gathers and scatters have their memory at [src0 + disp] or, with MEM_FRAME, [rbp + disp]. A
+                            // load has a scaled index in src1 beside it and its mask in the third, a store the value in src1 and its
+                            // mask in the third, or none for all lanes. The other two have their index's vector in src1, scaled by
+                            // the immediate, and its width in cc_scale; a scatter's value is the third, and their mask is in k7
 
     WF_MOP2_OP_COUNT = 128,
 };

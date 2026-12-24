@@ -3578,7 +3578,8 @@ static bool wf_test_vec_equal(uint32_t what, uint32_t width, const uint8_t* got,
     return same;
 }
 
-// Form N of WHAT, an operation with a mask: the bytes of its first operand and of its result. False if there are no more.
+// Form N of WHAT, an operation with a mask that doesn't use memory: the bytes of its first operand and of its result. False if there are no
+// more.
 static bool wf_test_mask_form(uint32_t what, uint32_t n, uint32_t* from, uint32_t* width)
 {
     const uint8_t shape = wf_ir_vec_shapes[what];
@@ -3589,7 +3590,11 @@ static bool wf_test_mask_form(uint32_t what, uint32_t n, uint32_t* from, uint32_
     uint32_t count = 4u;
     *from = size;
     *width = size;
-    if (shape == WF_VEC_SHAPE_CMP || shape == WF_VEC_SHAPE_BLEND || shape == WF_VEC_SHAPE_KLANES)
+    if (wf_ir_vec_is_memory(what))
+    {
+        count = 0u; // wf_opt_ir_mem_test.c
+    }
+    else if (shape == WF_VEC_SHAPE_CMP || shape == WF_VEC_SHAPE_BLEND || shape == WF_VEC_SHAPE_KLANES || shape == WF_VEC_SHAPE_PACK)
     {
         count = 3u;
         *from = shape == WF_VEC_SHAPE_KLANES ? mask : vector;
@@ -3676,6 +3681,7 @@ static void wf_test_mask_expect(uint32_t what, uint32_t imm, uint32_t from, uint
     const uint8_t shape = wf_ir_vec_shapes[what];
     const uint32_t lane = wf_ir_vec_lanes[what];
     const uint32_t bits = 8u * from;
+    const bool compresses = strncmp(wf_ir_vec_names[what], "compress", 8u) == 0;
     bool lost = false; // an undefined bit that takes the whole result along
     bool some = false;
     bool every = true;
@@ -3683,9 +3689,19 @@ static void wf_test_mask_expect(uint32_t what, uint32_t imm, uint32_t from, uint
     {
         const uint8_t x = wf_test_bit(in, 0u, i);
         const uint8_t active = shape == WF_VEC_SHAPE_KTEST ? wf_test_bit(in, 1u, i) : BIT_0;
-        lost = lost || (shape == WF_VEC_SHAPE_KTO && x == BIT_ANY) || active == BIT_ANY || (active == BIT_1 && x == BIT_ANY);
+        lost = lost || ((shape == WF_VEC_SHAPE_KTO || compresses) && x == BIT_ANY) || active == BIT_ANY || (active == BIT_1 && x == BIT_ANY);
         some = some || (active == BIT_1 && x == BIT_1);
         every = every && (active != BIT_1 || x == BIT_1);
+    }
+    uint32_t takes[64]; // compress and expand: by lanes of the result, the operand's that goes there, or 64 for none
+    uint32_t taken = 0u;
+    memset(takes, 0xFF, sizeof(takes));
+    for (uint32_t k = 0u; k < 64u && shape == WF_VEC_SHAPE_PACK && k < width / lane; k += 1u)
+    {
+        const uint8_t active = wf_test_bit(in, 1u, k);
+        lost = lost || active == BIT_ANY;
+        takes[compresses ? taken : k] = active != BIT_1 ? UINT32_MAX : compresses ? k : taken;
+        taken += active == BIT_1 ? 1u : 0u;
     }
     memset(out, 0, 128u);
     for (uint32_t i = 0u; i < 8u * width; i += 1u)
@@ -3712,6 +3728,7 @@ static void wf_test_mask_expect(uint32_t what, uint32_t imm, uint32_t from, uint
                 break;
             }
             case WF_VEC_SHAPE_KLANES: r = wf_test_bit(in, 0u, k); break;
+            case WF_VEC_SHAPE_PACK: r = lost ? BIT_ANY : takes[k] == UINT32_MAX ? BIT_0 : wf_test_bit(in, 0u, takes[k] * 8u * lane + i % (8u * lane)); break;
             case WF_VEC_SHAPE_KNOT: r = wf_test_bit_not(x); break;
             case WF_VEC_SHAPE_KSHIFT:
                 r = what == WF_VEC_KSHL ? (i >= imm ? wf_test_bit(in, 0u, i - imm) : BIT_0) : i + imm < 8u * width ? wf_test_bit(in, 0u, i + imm) : BIT_0;
@@ -3813,8 +3830,9 @@ static bool test_mask_operations(uint32_t* checked)
             wf_test_mask_expect(what, imm, from, width, in, want);
             for (uint32_t k = 0u; k < 6u; k += 1u)
             {
-                // A value has no more bytes than its type.
-                const uint32_t bytes = k < 4u ? from : (wf_ir_vec_lanes[what] != 0u && from / wf_ir_vec_lanes[what] > 8u ? from / wf_ir_vec_lanes[what] / 8u : 1u);
+                // A value has no more bytes than its type. A mask is the third or, for compress and expand, the second.
+                const bool vector = k < 2u || (k < 4u && wf_ir_vec_shapes[what] != WF_VEC_SHAPE_PACK);
+                const uint32_t bytes = vector ? from : (wf_ir_vec_lanes[what] != 0u && from / wf_ir_vec_lanes[what] > 8u ? from / wf_ir_vec_lanes[what] / 8u : 1u);
                 memset(in[k] + bytes, 0, 64u - bytes);
             }
             wf_interp_vec_bytes(wf_ir_vec_pack(what, imm), from, width, in, got);
@@ -4024,7 +4042,7 @@ static bool test_vector_text(void)
     char* const again = (char*)malloc(ROOM);
     uint8_t* const dump = (uint8_t*)malloc(ROOM);
     size_t used = text == NULL ? 0u
-                               : (size_t)snprintf(text, ROOM, "fn @f(i64) -> void [auto, x86-64-v4] {\nbb0:\n  %%0:i64 = param 0\n  %%1:v128 = vec.un from.int %%0 imm 0\n"
+                               : (size_t)snprintf(text, ROOM, "fn @f(i64) -> void [auto, znver5] {\nbb0:\n  %%0:i64 = param 0\n  %%1:v128 = vec.un from.int %%0 imm 0\n"
                                                               "  %%2:v128 = fconst 0x0000000000000001 0x8000000000000002\n  %%3:f64 = vec.un to.fp %%2 imm 0\n"
                                                               "  %%4:v256 = fconst 0x0000000000000003 0x0000000000000004\n"
                                                               "  %%5:v256 = fconst 0x0000000000000005 0x0000000000000006 0x0000000000000007 0x0000000000000008\n"
@@ -4055,8 +4073,9 @@ static bool test_vector_text(void)
             const uint32_t count = wf_ir_op_operand_count_tbl[wf_ir_vec_op(what)];
             const uint32_t lanes = f < 4u ? 1u : from / wf_ir_vec_lanes[what];
             const char* const active = masks[lanes > 32u ? 3u : lanes > 16u ? 2u : lanes > 8u ? 1u : 0u];
+            const char* const second = shape == WF_VEC_SHAPE_PACK ? active : x;
             used += (size_t)snprintf(text + used, ROOM - used, "  %%%u:%s = %s %s %s%s%s%s%s imm %u\n", row, types[kind][w], wf_ir_op_names[wf_ir_vec_op(what)], wf_ir_vec_names[what], x,
-                                     count > 1u ? ", " : "", count > 1u ? x : "", count > 2u ? ", " : "", count > 2u ? active : "", 179u & wf_ir_vec_last_imm(what));
+                                     count > 1u ? ", " : "", count > 1u ? second : "", count > 2u ? ", " : "", count > 2u ? active : "", 179u & wf_ir_vec_last_imm(what));
             row += 1u;
         }
     }
@@ -4153,12 +4172,12 @@ static bool test_vector_constants(void)
 }
 
 // The verifier takes each operation at each width on a target that has it, and on no other: today's on 16 bytes everywhere, and the rest
-// where AVX, AVX2 or the part of AVX-512 is there that the manual names.
+// where AVX, AVX2 or the part of AVX-512 is there that the manual names. A load or store under a mask needs all that a mask does.
 static bool test_vector_targets(uint32_t* accepted)
 {
     static const uint64_t bw = BUSTER_WF_ISA_AVX512BW;
     static const uint64_t dq = BUSTER_WF_ISA_AVX512DQ;
-    static const uint64_t targets[8] = {
+    static const uint64_t targets[9] = {
         BUSTER_WF_ISA_MASK_X86_64,
         BUSTER_WF_ISA_MASK_V2,
         BUSTER_WF_ISA_MASK_V2 | BUSTER_WF_ISA_AVX,
@@ -4166,6 +4185,7 @@ static bool test_vector_targets(uint32_t* accepted)
         BUSTER_WF_ISA_MASK_V4,
         BUSTER_WF_ISA_MASK_V3 | BUSTER_WF_ISA_AVX512F | BUSTER_WF_ISA_AVX512VL,
         BUSTER_WF_ISA_MASK_V3 | BUSTER_WF_ISA_AVX512F | BUSTER_WF_ISA_AVX512DQ,
+        BUSTER_WF_ISA_MASK_V4 | BUSTER_WF_ISA_AVX512VBMI2,
         BUSTER_WF_ISA_MASK_ZNVER5,
     };
     bool ok = true;
@@ -4182,14 +4202,17 @@ static bool test_vector_targets(uint32_t* accepted)
         const bool real = name[0] == 'a' || name[0] == 'm' || name[0] == 'd' || strncmp(name, "sub", 3u) == 0;
         // Comparisons, blends and lanes from a mask are AVX-512's, the last DQ's from 32 bits on. What works on masks alone is where masks are.
         const bool masks = what > WF_VEC_HALF;
-        const bool alone = wf_ir_vec_is_mask_logic(what);
+        const bool alone = strncmp(name, "mask.", 5u) == 0 && strncmp(name, "mask.lanes", 10u) != 0;
         const bool from_bits = what >= WF_VEC_LANESB && what <= WF_VEC_LANESQ;
+        const bool packs = strncmp(name, "compress", 8u) == 0 || strncmp(name, "expand", 6u) == 0;
+        const bool memory = what > WF_VEC_KALL && !packs;
         const bool narrow = (masks ? wf_ir_vec_lanes[what] : wf_test_vec_lane_bytes(name)) < 4u && what != WF_VEC_HALF;
         const bool only512 = what == WF_VEC_PMULLQ || what == WF_VEC_PSRAQI || masks;
         const uint64_t avx2 = (width == 16u && strncmp(name, "splat", 5u) != 0 && what != WF_VEC_HALF) || real ? BUSTER_WF_ISA_AVX : BUSTER_WF_ISA_AVX2;
-        const uint64_t avx512 = BUSTER_WF_ISA_AVX512F | (width == 64u || (what == WF_VEC_HALF && width == 32u) ? 0u : BUSTER_WF_ISA_AVX512VL) | (narrow ? bw : 0u) |
-                                (what == WF_VEC_PMULLQ || (from_bits && !narrow) ? dq : 0u) | (alone ? BUSTER_WF_ISA_MASK_V4 & ~BUSTER_WF_ISA_MASK_V3 : 0u);
-        for (uint32_t k = 0u; k < 8u && there; k += 1u)
+        const uint64_t avx512 = BUSTER_WF_ISA_AVX512F | (width == 64u || (what == WF_VEC_HALF && width == 32u) ? 0u : BUSTER_WF_ISA_AVX512VL) |
+                                (narrow ? packs ? BUSTER_WF_ISA_AVX512VBMI2 : bw : 0u) | (what == WF_VEC_PMULLQ || (from_bits && !narrow) ? dq : 0u) |
+                                (alone || memory ? BUSTER_WF_ISA_MASK_V4 & ~BUSTER_WF_ISA_MASK_V3 : 0u);
+        for (uint32_t k = 0u; k < sizeof(targets) / sizeof(targets[0]) && there; k += 1u)
         {
             const bool vex = width <= 32u && !only512 && !(what == WF_VEC_HALF && width == 32u) && (targets[k] & avx2) == avx2;
             const bool want = (old && width == 16u) || vex || (targets[k] & avx512) == avx512;
@@ -4204,6 +4227,8 @@ static bool test_vector_targets(uint32_t* accepted)
     }
     return ok;
 }
+
+#include "wf_opt_ir_mem_test.c"
 
 static bool test_vector_operations(void)
 {
@@ -4256,6 +4281,9 @@ static bool test_vector_operations(void)
         }
     }
     ok = test_mask_operations(&checked) && ok;
+    uint32_t accesses = 0u;
+    uint32_t wrong = 0u;
+    ok = test_vector_memory(&accesses, &wrong) && ok;
     ok = test_vector_text() && ok;
     ok = test_vector_constants() && ok;
     // The verifier refuses an operation on lanes, a class of value or a count of them that it doesn't have.
@@ -4400,8 +4428,8 @@ static bool test_vector_operations(void)
     ok = test_wide_instructions(sha) && ok;
     if (ok)
     {
-        printf("  [vector_operations] PASS (%u operations: %u results equal the lanes' own, their text and dump come back, %u malformed ones refused, %u forms on 8 targets)\n",
-               (uint32_t)WF_VEC_COUNT, checked, (uint32_t)(sizeof(refused) / sizeof(refused[0]) + sizeof(masks) / sizeof(masks[0]) + 3u), accepted);
+        printf("  [vector_operations] PASS (%u operations: %u results and %u accesses equal the lanes' own, their text and dump come back, %u malformed ones refused, %u forms on 9 targets)\n",
+               (uint32_t)WF_VEC_COUNT, checked, accesses, (uint32_t)(sizeof(refused) / sizeof(refused[0]) + sizeof(masks) / sizeof(masks[0]) + 3u) + wrong, accepted);
     }
     return ok;
 }

@@ -25,8 +25,8 @@
 #include <buster/compiler/c_wavefront_opt_b2_verify.c>
 #include <buster/compiler/c_wavefront_opt_ir_text.c>
 #include "wf_opt_finalize.c"
-#include "wf_opt_b2_faults.c"
 #include "wf_opt_b2_exec.c"
+#include "wf_opt_b2_faults.c"
 #include "wf_opt_b2_native.c"
 
 static uint64_t b2_now_ns(void)
@@ -1311,17 +1311,138 @@ static bool b2_run_mask_choices(bool quiet)
     return bad == NULL;
 }
 
+// Whether every form of address is in the access itself as far as that has room: a load's index with its scale, all displacements and a place
+// in the frame. A store and a gather take one addition first for an index. Every lane of a load or a store needs no mask.
+static bool b2_access_places(void)
+{
+    static const char ir[] = "fn @places(ptr, i64, i16) -> void [auto, x86-64-v4] {\nbb0:\n  %0:ptr = param 0\n  %1:i64 = param 1\n  %2:i16 = param 2\n  %3:k16 = vec.un mask.from.int %2 imm 0\n"
+                             "  %4:v512 = load %0 align 1 alias 0\n  %5:ptr = alloca size 256 align 16\n"
+                             "  %10:i64 = iconst 2\n  %11:i64 = shl %1, %10\n  %12:ptr = ptradd %0, %11\n  %13:i64 = iconst 64\n  %14:ptr = ptradd %12, %13\n  %15:v512 = vec.load load.d %14, %3 imm 0\n"
+                             "  %20:i64 = iconst 2\n  %21:i64 = shl %1, %20\n  %22:ptr = ptradd %0, %21\n  %23:i64 = iconst 128\n  %24:ptr = ptradd %22, %23\n  vec.store store.d %24, %15, %3 imm 0\n"
+                             "  %30:i64 = iconst 16\n  %31:ptr = ptradd %0, %30\n  %32:v512 = vec.gather gather.dd %31, %4, %3 imm 2\n"
+                             "  %40:i64 = iconst 72\n  %41:ptr = ptradd %5, %40\n  vec.mask %3\n  vec.scatter scatter.dd %41, %4, %32 imm 2\n"
+                             "  %50:ptr = ptradd %0, %1\n  %51:v512 = vec.gather gather.dd %50, %4, %3 imm 3\n"
+                             "  %60:k16 = iconst 0xffff\n  %61:i64 = iconst 80\n  %62:ptr = ptradd %5, %61\n  vec.store store.d %62, %51, %60 imm 0\n  %63:v512 = vec.load load.d %5, %60 imm 0\n  store %0, %63 align 1 alias 0\n  ret\n}\n";
+    static const struct
+    {
+        uint8_t what;
+        uint8_t flags;
+        bool index;
+        bool mask;
+        int32_t disp;
+    } want[7] = {
+        { WF_VEC_LOADD, 0u, true, true, 64 },     { WF_VEC_STORED, 0u, false, true, 128 },  { WF_VEC_GATHERDD, 0u, false, false, 16 }, { WF_VEC_SCATTERDD, BUSTER_WF_PMOP_F_MEM_FRAME, false, false, -184 },
+        { WF_VEC_GATHERDD, 0u, false, false, 0 }, { WF_VEC_STORED, BUSTER_WF_PMOP_F_MEM_FRAME, false, false, -176 }, { WF_VEC_LOADD, BUSTER_WF_PMOP_F_MEM_FRAME, false, false, -256 },
+    };
+    B2xSuite s;
+    const WfOptB2FuncOut* const out = b2_mask_compile(&s, ir, sizeof(ir) - 1u, NULL);
+    uint32_t found = 0u;
+    uint32_t sums = 0u;
+    uint32_t constants = 0u;
+    bool right = out != NULL;
+    for (uint32_t k = 0u; right && k < out->pmop_count; k += 1u)
+    {
+        const WfOptPhysMop* const pm = &out->pmops[k];
+        const bool access = pm->op == WF_MOP2_VEC && (pm->flags & BUSTER_WF_PMOP_F_HAS_MEM) != 0u;
+        sums += pm->op == WF_MOP2_LEA_SIB || pm->op == WF_MOP2_LEA_FRAME || (pm->op >= WF_MOP2_ADD_RR && pm->op <= WF_MOP2_XOR_RM) || pm->op == WF_MOP2_SHL_RI ? 1u : 0u;
+        constants += pm->op == WF_MOP2_MOV_RI32 || pm->op == WF_MOP2_MOV_RI64 ? 1u : 0u;
+        if (access)
+        {
+            const uint32_t what = wf_ir_vec_what((uint32_t)pm->imm32);
+            const bool loads = found < 7u && what == WF_VEC_LOADD;
+            const bool plain = loads || (found < 7u && what == WF_VEC_STORED);
+            right = found < 7u && what == want[found].what && (pm->flags & BUSTER_WF_PMOP_F_MEM_FRAME) == want[found].flags && pm->disp == want[found].disp &&
+                    (!loads || (pm->src1_reg != BUSTER_WF_B2_REG_NONE) == want[found].index) && (!want[found].index || wf_b2_unpack_scale(pm->cc_scale) == 2u) &&
+                    (!plain || (pm->idx_reg != BUSTER_WF_B2_REG_NONE) == want[found].mask);
+            found += 1u;
+        }
+    }
+    b2_mask_close(&s);
+    return right && found == 7u && sums == 2u && constants == 0u;
+}
+
+// Whether a gather's mask goes to k7 without another register: from its slot, where eight masks live on behind it, or as a constant. A gather
+// is three instructions, the one that makes its other lanes 0 among them.
+static bool b2_access_masks(void)
+{
+    char ir[4096];
+    B2xSuite s;
+    WfOptEmitOut emit;
+    size_t at = (size_t)snprintf(ir, sizeof(ir), "fn @masks(ptr) -> void [auto, x86-64-v4] {\nbb0:\n  %%0:ptr = param 0\n  %%1:v512 = load %%0 align 1 alias 0\n");
+    for (uint32_t k = 0u; k < 8u; k += 1u)
+    {
+        at += (size_t)snprintf(ir + at, sizeof(ir) - at, "  %%%u:k16 = load %%0 align 1 alias 0\n", 10u + k);
+    }
+    for (uint32_t k = 0u; k < 8u; k += 1u)
+    {
+        at += (size_t)snprintf(ir + at, sizeof(ir) - at, "  %%%u:v512 = vec.gather gather.dd %%0, %%1, %%%u imm 2\n  store %%0, %%%u align 1 alias 0\n", 20u + k, 10u + k, 20u + k);
+    }
+    at += (size_t)snprintf(ir + at, sizeof(ir) - at, "  %%2:k16 = iconst 0x1234\n  %%3:v512 = vec.gather gather.dd %%0, %%1, %%2 imm 2\n  store %%0, %%3 align 1 alias 0\n");
+    for (uint32_t k = 0u; k < 8u; k += 1u)
+    {
+        at += (size_t)snprintf(ir + at, sizeof(ir) - at, "  store %%0, %%%u align 1 alias 0\n", 10u + k);
+    }
+    at += (size_t)snprintf(ir + at, sizeof(ir) - at, "  ret\n}\n");
+    const WfOptB2FuncOut* const out = b2_mask_compile(&s, ir, at, &emit);
+    uint32_t from[3] = { 0u }; // a slot, a constant, a register
+    uint32_t reloads = 0u;     // between the gathers
+    uint32_t constants = 0u;   // in a register of their own
+    uint32_t first = UINT32_MAX;
+    uint32_t last = 0u;
+    for (uint32_t k = 0u; out != NULL && k < out->pmop_count; k += 1u)
+    {
+        const WfOptPhysMop* const pm = &out->pmops[k];
+        from[0] += pm->op == WF_MOP2_MASK_IN && (pm->flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u ? 1u : 0u;
+        from[1] += pm->op == WF_MOP2_MASK_IN && (pm->flags & BUSTER_WF_PMOP_F_HAS_IMM) != 0u ? 1u : 0u;
+        from[2] += pm->op == WF_MOP2_MASK_IN && pm->src1_reg != BUSTER_WF_B2_REG_NONE ? 1u : 0u;
+        constants += pm->op == WF_MOP2_MOV_RI32 || pm->op == WF_MOP2_MOV_RI64 ? 1u : 0u;
+        first = pm->op == WF_MOP2_MASK_IN && first == UINT32_MAX ? k : first;
+        last = pm->op == WF_MOP2_MASK_IN ? k : last;
+    }
+    for (uint32_t k = first; k < last; k += 1u)
+    {
+        reloads += out->pmops[k].op == WF_MOP2_RELOAD_LOAD ? 1u : 0u;
+    }
+    uint32_t gathers = 0u;
+    for (uint32_t k = 2u; out != NULL && k < emit.op_count; k += 1u)
+    {
+        const WfOptPhysMop* const m = &emit.ops[k];
+        gathers += b2n_is_vector(m, WF_VI_GATHER_DD) && b2n_is_vector(m - 1, WF_VI_XOR_D) && m[-1].dst_reg == m->dst_reg && m[-2].dst_reg == BUSTER_WF_B2_KMASK_IN ? 1u : 0u;
+    }
+    b2_mask_close(&s);
+    return out != NULL && from[0] == 2u && from[1] == 1u && from[2] == 6u && reloads == 0u && constants == 0u && gathers == 9u;
+}
+
+// Whether accesses under a mask cost no more registers and instructions than they need, where a run only shows that they are right.
+static bool b2_run_access_choices(bool quiet)
+{
+    const char* bad = !b2_access_places() ? "an address isn't in the access, or a load or a store of every lane has a mask" : NULL;
+    bad = !b2_access_masks() ? "a gather's mask takes a register on its way to k7, or a gather is more than three instructions" : bad;
+    if (bad != NULL)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [accesses]: %s\n", bad);
+    }
+    else if (!quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: accesses under a mask have their address in them, and a gather's mask goes to k7 from its slot, its register or as a constant\n");
+    }
+    return bad == NULL;
+}
+
 // Whether --dump-enc refuses values of 32 and 64 bytes, masks and an operation that baseline x86-64 lacks, each by name, and K-Emit takes
 // all of them. Both take a value of 16 bytes.
 static bool b2_run_wide_refusals(bool quiet)
 {
-    static const char* const types[5] = { "v128) -> void [auto]", "v256) -> void [auto, x86-64-v3]", "v512) -> void [auto, x86-64-v4]", "i64) -> void [auto, x86-64-v4]",
-                                          "v128) -> void [auto, x86-64-v3]" };
-    static const char* const rows[5] = { "", "", "", "  %2:k64 = vec.un mask.from.int %1 imm 0\n", "  %2:v128 = vec.bin pmulld %1, %1 imm 0\n" };
+    static const char* const types[6] = { "v128) -> void [auto]", "v256) -> void [auto, x86-64-v3]", "v512) -> void [auto, x86-64-v4]", "i64) -> void [auto, x86-64-v4]",
+                                          "v128) -> void [auto, x86-64-v3]", "v128) -> void [auto, x86-64-v4]" };
+    static const char* const rows[6] = { "", "", "", "  %2:k64 = vec.un mask.from.int %1 imm 0\n", "  %2:v128 = vec.bin pmulld %1, %1 imm 0\n",
+                                         "  %3:k8 = iconst 5\n  %2:v128 = vec.gather gather.dd %0, %1, %3 imm 0\n" };
     static const char wide[] = "wide: values of more than 16 bytes in registers (machine op 0)";
     static const char lacks[] = "wide: a vector operation without a baseline instruction (machine op 127)";
+    static const char mask[] = "wide: a gather's or a scatter's mask (machine op 101)";
+    static const char* const why_not[6] = { "", wide, wide, lacks, lacks, mask };
     bool ok = true;
-    for (uint32_t t = 0u; t < 5u; t += 1u)
+    for (uint32_t t = 0u; t < 6u; t += 1u)
     {
         char ir[256];
         char why[256] = "out of memory";
@@ -1340,7 +1461,7 @@ static bool b2_run_wide_refusals(bool quiet)
             wf_fin_func(&fin, &s.mod.funcs[0], &s.code.outs[0]);
             (void)wf_opt_emit_func(&s.code.work.arena, &s.mod, &s.mod.funcs[0], &s.code.outs[0], s.code.work.isa, false, &emit);
         }
-        const bool finalizes = t == 0u ? fin.error[0] == '\0' : strcmp(fin.error, t >= 3u ? lacks : wide) == 0;
+        const bool finalizes = strcmp(fin.error, why_not[t]) == 0;
         const bool emits = emit.refused == NULL;
         if (!made || !finalizes || !emits)
         {
@@ -1355,7 +1476,7 @@ static bool b2_run_wide_refusals(bool quiet)
     }
     if (ok && !quiet)
     {
-        printf("[SELF-TEST B2-SoA] PASS: --dump-enc refuses values of 32 and 64 bytes, masks and what baseline x86-64 lacks by name, and K-Emit takes them\n");
+        printf("[SELF-TEST B2-SoA] PASS: --dump-enc refuses values of 32 and 64 bytes, masks, gathers and what baseline x86-64 lacks by name, and K-Emit takes them\n");
     }
     return ok;
 }
@@ -1881,7 +2002,7 @@ int main(int argc, char** argv)
     if (arg_ok && do_self_test)
     {
         rc = (b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_run_float_conditions(quiet) && b2_run_described(quiet) && b2_run_loop_order(quiet) && b2_run_register_numbers(quiet) &&
-              b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) && b2_run_wide_refusals(quiet)) ? 0 : 1;
+              b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) && b2_run_access_choices(quiet) && b2_run_wide_refusals(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
     {

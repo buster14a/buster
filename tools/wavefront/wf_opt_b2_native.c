@@ -442,6 +442,7 @@ struct B2nFunc
     const char* refused; // why there is no code, or NULL
     uint32_t at;         // in the block
     uint32_t bytes;
+    uint32_t code;       // of them, up to the tables of its switches
     uint32_t consts_at;
     bool first;          // there is only the first target's code, which b2n_code gives
     bool same;           // the first target's code is the same
@@ -499,10 +500,13 @@ enum B2nPlant
     B2N_PLANT_LOWER,     // the lower half of a vector for the upper one
     B2N_PLANT_THIRD,     // a vector operation's result in its first operand's register
     B2N_PLANT_CONSTANT,  // half of a wide constant
-    B2N_PLANT_MASK,      // a comparison or a blend by another mask register
+    B2N_PLANT_MASK,      // an operation by another mask register
     B2N_PLANT_UNMASKED,  // or by none
     B2N_PLANT_TEST,      // whether every set lane is active instead of every active one set
     B2N_PLANT_ORDER,     // another order of a comparison
+    B2N_PLANT_LANES,     // no move of a gather's or a scatter's mask to k7
+    B2N_PLANT_ZEROS,     // a gather over what its register had
+    B2N_PLANT_SCALE,     // another scale of a gather's or a scatter's index
     B2N_PLANTS,
 };
 
@@ -587,6 +591,12 @@ static uint32_t b2n_vec_of(const WfOptPhysMop* m, uint32_t first, uint32_t last)
     return what;
 }
 
+// Whether the encoder's instruction M is a gather, or with SCATTERS one of those.
+static bool b2n_is_gather(const WfOptPhysMop* m, bool scatters)
+{
+    return b2n_vec_of(m, scatters ? WF_VEC_SCATTERDD : WF_VEC_GATHERDD, scatters ? WF_VEC_SCATTERQQ : WF_VEC_GATHERQQ) != WF_VEC_COUNT;
+}
+
 // Whether only registers are put back between op AT and the function's return.
 static bool b2n_returns_soon(const WfOptEmitOut* emit, uint32_t at)
 {
@@ -661,7 +671,23 @@ static bool b2n_plant(const B2nNative* n, const WfOptB2FuncOut* b2, WfOptEmitOut
             m->width /= 2u;
             planted = true;
         }
-        else if ((plant == B2N_PLANT_MASK || plant == B2N_PLANT_UNMASKED) && m->op >= BUSTER_WF_VI_OP && (m->cc_scale & BUSTER_WF_VI_CS_MASK) != 0u)
+        else if (plant == B2N_PLANT_ZEROS && i + 1u < emit->op_count && b2n_is_vector(m, WF_VI_XOR_D) && b2n_is_gather(&m[1], false))
+        {
+            m->op = WF_MOP2_NOP;
+            m->cc_scale = 0u;
+            planted = true;
+        }
+        else if (plant == B2N_PLANT_LANES && m->op >= BUSTER_WF_VI_OP && m->dst_reg == BUSTER_WF_B2_KMASK_IN)
+        {
+            *m = (WfOptPhysMop){ .op = WF_MOP2_NOP, .dst_reg = BUSTER_WF_B2_REG_NONE, .src0_reg = BUSTER_WF_B2_REG_NONE, .src1_reg = BUSTER_WF_B2_REG_NONE, .idx_reg = BUSTER_WF_B2_REG_NONE };
+            planted = true;
+        }
+        else if (plant == B2N_PLANT_SCALE && (b2n_is_gather(m, false) || b2n_is_gather(m, true)))
+        {
+            m->cc_scale ^= 1u << 4;
+            planted = true;
+        }
+        else if ((plant == B2N_PLANT_MASK || plant == B2N_PLANT_UNMASKED) && m->op >= BUSTER_WF_VI_OP && (m->cc_scale & BUSTER_WF_VI_CS_MASK) != 0u && !b2n_is_gather(m, false) && !b2n_is_gather(m, true))
         {
             const uint8_t mask = m->cc_scale & BUSTER_WF_VI_CS_MASK;
             m->cc_scale = (uint8_t)((m->cc_scale & ~BUSTER_WF_VI_CS_MASK) | (plant == B2N_PLANT_MASK ? mask % 6u + 1u : 0u));
@@ -900,6 +926,11 @@ static const char* b2n_compile(B2nNative* n, uint32_t target, uint32_t fi, enum 
             memcpy(n->block + BUSTER_B2N_CONSTS_AT + n->consts_used, emit.consts, const_bytes);
             f->at = n->text_used;
             f->bytes = r.bytes;
+            f->code = r.bytes;
+            for (uint32_t k = 0u; k < emit.table_count; k += 1u)
+            {
+                f->code = label_off[emit.tables[k].label] < f->code ? label_off[emit.tables[k].label] : f->code;
+            }
             f->consts_at = BUSTER_B2N_CONSTS_AT + n->consts_used;
             f->is_signed = b2n_returns_signed(&s->mod.funcs[fi]);
             f->dirties = b2n_dirties(n, fi, &b2);
@@ -1649,6 +1680,12 @@ static bool b2n_shows(const B2nNative* n, const B2xCase* c, uint32_t fi, uint32_
         // wide values do.
         shows = shows && c->inputs != B2X_RANDOM && c->inputs != B2X_LOOP && c->beside == 0u;
     }
+    for (uint32_t i = 0u; i < fn->inst_count && shows; i += 1u)
+    {
+        // What stays in the frame isn't compared, and a gather of every lane leaves no old value.
+        const WfOptInst* const in = &fn->insts[i];
+        shows = plant == B2N_PLANT_CONSTANT ? in->op != WF_IR_OP_ALLOCA : plant != B2N_PLANT_ZEROS || in->op != WF_IR_OP_VEC_GATHER || fn->insts[in->op2].op != WF_IR_OP_ICONST;
+    }
     return shows;
 }
 
@@ -1673,6 +1710,9 @@ static bool b2n_faults(B2nNative* n, uint32_t inputs)
         [B2N_PLANT_UNMASKED] = "no mask",
         [B2N_PLANT_TEST] = "masks tested the wrong way round",
         [B2N_PLANT_ORDER] = "another order of a comparison",
+        [B2N_PLANT_LANES] = "no mask moved to k7",
+        [B2N_PLANT_ZEROS] = "a gather over an old value",
+        [B2N_PLANT_SCALE] = "another scale of an index",
     };
     static const enum B2nVerdict wanted[B2N_PLANTS] = {
         [B2N_PLANT_OPERATION] = B2N_DIFFERS,
@@ -1691,6 +1731,9 @@ static bool b2n_faults(B2nNative* n, uint32_t inputs)
         [B2N_PLANT_UNMASKED] = B2N_DIFFERS,
         [B2N_PLANT_TEST] = B2N_DIFFERS,
         [B2N_PLANT_ORDER] = B2N_DIFFERS,
+        [B2N_PLANT_LANES] = B2N_DIFFERS,
+        [B2N_PLANT_ZEROS] = B2N_DIFFERS,
+        [B2N_PLANT_SCALE] = B2N_DIFFERS,
     };
     bool ok = true;
     for (uint32_t plant = B2N_PLANT_NONE + 1u; plant < B2N_PLANTS; plant += 1u)
@@ -1715,7 +1758,9 @@ static bool b2n_faults(B2nNative* n, uint32_t inputs)
                     n->funcs[0][fi].narrows = was.narrows;
                     planted += 1u;
                     b2n_run(n, i, i + 1u, inputs, true);
-                    if (n->shared->counts[wanted[plant]] == 1u)
+                    // A lane that must not be touched can be on a page that isn't there.
+                    const bool lanes = plant == B2N_PLANT_MASK || plant == B2N_PLANT_UNMASKED || plant >= B2N_PLANT_LANES;
+                    if (n->shared->counts[wanted[plant]] == 1u || (lanes && n->shared->counts[B2N_CRASHES] == 1u))
                     {
                         seen += 1u;
                     }
@@ -1763,6 +1808,8 @@ static bool b2n_fault_exponent(B2nNative* n, uint32_t inputs)
     return seen;
 }
 
+#include "wf_opt_b2_native_as.c"
+
 // Every generated function of MADE, which this closes, as native code over INPUTS inputs at most and, with FAULTS, with mistakes
 // in some.
 static bool b2n_run_suite(const B2xSuite* made, uint32_t inputs, bool faults)
@@ -1786,6 +1833,7 @@ static bool b2n_run_suite(const B2xSuite* made, uint32_t inputs, bool faults)
                counts[B2N_CRASHES], (double)(b2x_now_ns() - t1) / 1e6, (double)(t1 - t0) / 1e6);
         ok = counts[B2N_MATCHES] != 0u && counts[B2N_DIFFERS] + counts[B2N_REGISTERS] + counts[B2N_OUTSIDE] + counts[B2N_CRASHES] == 0u;
         ok = b2n_check_refusals(n) && ok;
+        ok = b2n_check_features(n) && ok;
         ok = (!faults || b2n_faults(n, inputs)) && ok;
         ok = (!faults || b2n_fault_exponent(n, inputs)) && ok;
     }

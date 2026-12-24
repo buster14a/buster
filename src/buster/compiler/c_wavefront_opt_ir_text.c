@@ -506,6 +506,10 @@ static void wf_ir_print_inst(WfIrOutBuf* ob, const WfOptModule* mod, const WfOpt
             case WF_IR_OP_VEC_BIN:
             case WF_IR_OP_VEC_CMP:
             case WF_IR_OP_VEC_TER:
+            case WF_IR_OP_VEC_LOAD:
+            case WF_IR_OP_VEC_STORE:
+            case WF_IR_OP_VEC_GATHER:
+            case WF_IR_OP_VEC_SCATTER:
             {
                 const uint32_t what = wf_ir_vec_what(wf_ir_aux_lo(aux->imm_u64));
                 const uint32_t operands[3] = { inst->op0, inst->op1, inst->op2 };
@@ -2409,6 +2413,10 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                 case WF_IR_OP_VEC_BIN:
                 case WF_IR_OP_VEC_CMP:
                 case WF_IR_OP_VEC_TER:
+                case WF_IR_OP_VEC_LOAD:
+                case WF_IR_OP_VEC_STORE:
+                case WF_IR_OP_VEC_GATHER:
+                case WF_IR_OP_VEC_SCATTER:
                 {
                     const char* name = NULL;
                     uint32_t name_len = 0u;
