@@ -2655,6 +2655,7 @@ static int wfb_self_test_placements(void)
 #include "wf_bench_corpora.c"
 #include "wf_bench_sweep.c"
 #include "wf_bench_linker.c"
+#include "wf_bench_linker_peers.c"
 #include "wf_bench_builds.c"
 
 int main(int argc, char** argv)
@@ -2711,6 +2712,10 @@ int main(int argc, char** argv)
             {
                 result = wfb_self_test_linker();
             }
+            if (result == 0)
+            {
+                result = peers_self_test();
+            }
             done = true;
             break;
         }
@@ -2722,7 +2727,7 @@ int main(int argc, char** argv)
         }
         else if (strcmp(argv[i], "--linker") == 0 && i == 1)
         {
-            result = linker_main(argv[0], argc - 2, argv + 2);
+            result = argc > 2 && strcmp(argv[2], "peers") == 0 ? peers_main(argv[0], argc - 3, argv + 3) : linker_main(argv[0], argc - 2, argv + 2);
             done = true;
             break;
         }

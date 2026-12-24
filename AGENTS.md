@@ -469,7 +469,7 @@ index](docs/commands/README.md#detailed-sections).
 - `test-lanes, benchmark-lanes` — `lane.c` — [guide](docs/commands/lanes.md).
 - `test-link` — `link.c` — [guide](docs/commands/link.md).
 - `benchmark-link` — `link_benchmark.c` — [guide](docs/commands/link-benchmark.md).
-- `wf_bench --linker` (a linker change against its base on the 9700X) — `tools/wavefront/wf_bench_linker.c` — [guide](docs/commands/linker-comparison.md).
+- `wf_bench --linker` (a linker change against its base on the 9700X) — `tools/wavefront/wf_bench_linker.c` — [guide](docs/commands/linker-comparison.md); `peers`: beside other linkers — [guide](docs/commands/linker-peers.md).
 - `parallel, test-parallel` — `parallel.c` — [guide](docs/commands/parallel.md).
 - `dev.c, ab, time-runs, test-profile, paired` — [guide](docs/commands/profiling.md).
 - `buster-wf-cxx, wf_cxx_check` (C++) — `cxx_*.c`, `tools/wavefront/` — [guide](docs/commands/cxx.md).

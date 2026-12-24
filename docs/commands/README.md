@@ -45,6 +45,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `test-link` | `link.c` | [link](link.md) |
 | `benchmark-link` | `link_benchmark.c` | [link-benchmark](link-benchmark.md) |
 | `wf_bench --linker` (a linker change against its base) | `tools/wavefront/wf_bench_linker.c` | [linker-comparison](linker-comparison.md) |
+| `wf_bench --linker peers` (`buster-ld` beside other linkers) | `tools/wavefront/wf_bench_linker_peers.c` | [linker-peers](linker-peers.md) |
 | `dev.c build, asm` | `tools/performance/dev.c` | [hand-edit measurements](profiling.md#measuring-a-hand-edit) |
 | `parallel, test-parallel` | `parallel.c` | [parallel](parallel.md) |
 | `ab, time-runs, start-order, start-trace, test-profile` | `profile.c` | [profiling](profiling.md) |
@@ -72,7 +73,7 @@ The original section titles are retained in their owning guides.
 - [Direct executable tests](executable.md#direct-executable-tests).
 - [Executable benchmark](executable.md#executable-benchmark).
 - [Link benchmark](link-benchmark.md#link-benchmark).
-- [Linker comparison](linker-comparison.md).
+- [Linker comparison](linker-comparison.md) and [other linkers](linker-peers.md).
 - [Floors benchmark](floors.md#floors-benchmark).
 - [Foreign tests](foreign.md#foreign-tests).
 - [Foreign benchmark](foreign.md#foreign-benchmark).
