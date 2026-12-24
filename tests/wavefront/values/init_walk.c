@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Where the values of an initializer go (#6113, #6114, #6115, #6120, #6205, #6307). Each case initializes a static object and an
-// automatic one alike; the harness prints the bytes of both. clang and gcc agree on every one but 99,
-// where gcc forgets the rest of a compound literal in the automatic object. IW_CASE's objects have no
+// Where the values of an initializer go (#6113, #6114, #6115, #6120, #6205, #6307, #6334). Each case initializes a static object and an
+// automatic one alike; the harness prints the bytes of both. clang and gcc agree on every one up to 98.
+// Later ones have ranges over earlier values, where gcc keeps or drops others than C17 6.7.9p19 says. IW_CASE's objects have no
 // padding that a member's value leaves unspecified, since both are zero but for what the initializer names.
 
 #include <stdint.h>
@@ -320,6 +320,13 @@ typedef struct
 } IwRangedHolder;
 typedef IwRanged IwRanged4[4];
 typedef IwRangedHolder IwRangedHolders3[3];
+typedef struct
+{
+    unsigned f : 5, g : 11;
+    unsigned rest : 16;
+    IwPair p;
+} IwRangedBits;
+typedef IwRangedBits IwRangedBits3[3];
 
 #define IW_CASE(number, type, ...)                         \
     static type iw_static_##number = __VA_ARGS__;          \
@@ -557,6 +564,13 @@ IW_CASE(99, IwRanged4, { [1].d=1, [0 ... 2]=(IwRanged){ 7, 8, 9 }, [1].a=3 })
 IW_CASE(100, IwRangedHolders3, { [0].u.d=1, [1].v[0].d=1, [0 ... 2].u={ 7, 8, 9 }, [0].u.a=3, [0 ... 2].v={ { 4, 5, 6 } }, [1].v[0].a=2 })
 IW_CASE(101, IwRangedHolders3, { [0].v[0].d=1, [1].v[1].d=1, [0 ... 2].v[0 ... 1]={ 7, 8, 9 }, [0].v[0].a=3, [1].v[1].a=4 })
 IW_CASE(102, IwRangedHolders3, { [0].p={ 1, 2 }, [1].p.a=3, [0 ... 2].u={ 7, { 8 } }, [0].p.b=4, [1].p.b=5 })
+// Without braces it replaces only the members that it has values for (#6334).
+IW_CASE(103, IwRanged4, { [0].a=4, [1].b=6, [0 ... 2]=7, [1].a=5 })
+IW_CASE(104, IwRanged4, { [0]={ 1, 2, 3 }, [2].b=6, [0 ... 2]=7, 8 })
+IW_CASE(105, IwRanged4, { [0]={ 1, 2, 3 }, [2].b=6, [0 ... 2]=7, { 8 }, [1].b=9 })
+IW_CASE(106, IwRangedHolders3, { [0].v[1].b=1, [1].u.b=2, [2].p.b=3, [0 ... 2]=4, 5, 6, 7, 8 })
+IW_CASE(107, IwRangedHolders3, { [0].v[1].b=1, [2].v[0].b=2, [0 ... 2].v[0 ... 1]=4, 5 })
+IW_CASE(108, IwRangedBits3, { [0]={ 1, 2, 3, { 4, 5 } }, [1].rest=6, [0 ... 2]=7, 8, [1].p.b=9 })
 
 // clang-format on
 
@@ -635,7 +649,8 @@ static uint32_t (*const iw_cases[])(uint8_t* out) = {
     iw_case_72, iw_case_73, iw_case_74, iw_case_75, iw_case_76, iw_case_77, iw_case_78,
     iw_case_79, iw_case_80, iw_case_81, iw_case_82, iw_case_83, iw_case_84, iw_case_85, iw_case_86, iw_case_87,
     iw_case_88, iw_case_89, iw_case_90, iw_case_91, iw_case_92, iw_case_93, iw_case_94, iw_case_95, iw_case_96, iw_case_97,
-    iw_case_98, iw_case_99, iw_case_100, iw_case_101, iw_case_102,
+    iw_case_98, iw_case_99, iw_case_100, iw_case_101, iw_case_102, iw_case_103, iw_case_104, iw_case_105, iw_case_106,
+    iw_case_107, iw_case_108,
 };
 
 uint32_t iw_count(void)
@@ -828,6 +843,27 @@ uint32_t iw_replaced(uint64_t* out, int32_t v)
     const uint64_t values[] = { iw_nested_hash(&nested, 1u), iw_nested_hash(&auto_nested, 1u), iw_nested_hash(&holder.t, 1u),
         iw_nested_hash(&auto_holder.t, 1u), iw_nested_hash(range, 3u), iw_nested_hash(auto_range, 3u), iw_pairs_hash(pairs, 2u),
         iw_pairs_hash(auto_pairs, 2u), iw_pairs_hash(pair_ranges, 4u), iw_pairs_hash(auto_pair_ranges, 4u), rows[0], rows[1] };
+    memcpy(out, values, sizeof(values));
+    return sizeof(values) / sizeof(values[0]);
+}
+
+// Values that aren't lists (#6334): a structure's replaces all that its elements had, and a literal of a member's type is
+// that member's value, in a static object too.
+uint32_t iw_whole(uint64_t* out, int32_t v)
+{
+    typedef struct
+    {
+        IwAddresses pairs[2];
+        int32_t* last;
+    } IwPairHolder;
+    const IwRanged from = { v, { { v + 1, v + 2 } } };
+    IwRanged one[2] = { [0].d = 1, [0] = from, [0].a = 3 };
+    IwRanged all[2] = { [0].d = 1, [1].d = 1, [0 ... 1] = from, [0].a = 3, [1].a = 4 };
+    static int32_t numbers[5] = { 10, 11, 12, 13, 14 };
+    static IwPairHolder holders[2] = { [1] = (IwAddresses){ &numbers[1], &numbers[2] }, { &numbers[3] }, [0].last = &numbers[4] };
+    const uint64_t values[] = { (uint64_t)one[0].k, (uint64_t)one[0].a, (uint64_t)one[0].b, (uint64_t)all[0].a, (uint64_t)all[0].b,
+        (uint64_t)all[1].a, (uint64_t)all[1].b, iw_which(holders[1].pairs[0].a), iw_which(holders[1].pairs[0].b),
+        iw_which(holders[1].pairs[1].a), iw_which(holders[0].last) };
     memcpy(out, values, sizeof(values));
     return sizeof(values) / sizeof(values[0]);
 }
