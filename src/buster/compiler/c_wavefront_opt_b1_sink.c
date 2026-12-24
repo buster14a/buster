@@ -1864,9 +1864,8 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
     return out;
 }
 
-// Forward declare brace initializer lowerer, vector initializer list lowerer, and live-value freezer.
-static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, uint32_t base_wty, uint32_t base_oty,
-                                         uint32_t p, uint32_t limit, uint32_t depth);
+// Forward declare initializer list lowerer, vector initializer list lowerer, and live-value freezer.
+static uint32_t wf_sink_lower_list(WfB1SinkCtx* sink, uint32_t ptr, uint32_t wty, uint32_t oty, uint32_t p, uint32_t limit);
 static WfB1Val wf_sink_vector_list(WfB1SinkCtx* sink, uint32_t wty, uint32_t* p_io, uint32_t limit);
 static void wf_sink_freeze_all_live(WfB1SinkCtx* sink, WfOptSsaBuilder* ssa, uint32_t sb, uint32_t vsp);
 
@@ -1976,7 +1975,7 @@ static uint32_t wf_sink_eval_lparen_type(WfB1SinkCtx* sink, uint32_t* p_io, uint
                     sink->cast_top = saved_ct + ((*d_osp_io >> 20) & 15u);
                     const uint32_t aptr = wf_opt_ssa_var_addr(fc->ssa, vid);
                     sink->live_depth += 1u;
-                    q = wf_sink_lower_brace_init(sink, aptr, tw, to, q, limit, 0u);
+                    q = wf_sink_lower_list(sink, aptr, tw, to, q, limit);
                     sink->live_depth -= 1u;
                     sink->cast_top = saved_ct;
                     *out_val = wf_b1_v_make_addr(WF_B1_V_VAR, vid, 0, tw, to, wf_b1_opt_mfl_fast(fc->opt, to));
@@ -4509,6 +4508,54 @@ static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, u
     return end;
 }
 
+// Another object of type WTY in the frame, or PTR if there's no room for one.
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint32_t wf_sink_object_beside(WfB1FnCtx* fc, uint32_t ptr, uint32_t wty)
+{
+    const uint16_t align = (uint16_t)wf_b1_pow2_align(wf_type_align(fc->eng, wty));
+    const uint32_t vid = wf_opt_ssa_decl_local(fc->ssa, wf_b1_ir_ty_from_wfty(fc->eng, wty), true, false, wf_type_byte_size(fc->eng, wty), align);
+    if (vid == UINT32_MAX)
+    {
+        wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "a place for an initializer list");
+    }
+    return vid == UINT32_MAX ? ptr : wf_opt_ssa_var_addr(fc->ssa, vid);
+}
+
+// Whether the initializer list at P may read its object from the last time (wf_list_again_cold).
+BUSTER_WF_OPT_B1_COLD_OZ
+static bool wf_sink_list_again(const WfB1FnCtx* fc, uint32_t p, uint32_t limit)
+{
+    const uint8_t* const kinds = fc->eng->tok_kind;
+    uint32_t ids[1024];
+    uint32_t count = 0u;
+    for (uint32_t i = 0u; i < fc->lbl_count && count < 1024u; i += 1u)
+    {
+        ids[count] = fc->lbl_ident[i];
+        count += fc->lbl_defined[i] != 0u ? 1u : 0u;
+    }
+    const uint32_t end = wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LBRACE, WF_TOK_RBRACE);
+    return wf_list_again_cold(kinds, fc->eng->tok_data, p, end, fc->fn_desc->tok_count, ids, count);
+}
+
+// Lowers the initializer list at P for the object of type WTY at PTR. As in wf_init_place_cold, a list that may read the object from the last time
+// makes its own beside it, and the copy comes last (#6323).
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint32_t wf_sink_lower_list(WfB1SinkCtx* sink, uint32_t ptr, uint32_t wty, uint32_t oty, uint32_t p, uint32_t limit)
+{
+    WfB1FnCtx* const fc = wf_sink_fc(sink);
+    const uint32_t size = wf_type_byte_size(fc->eng, wty);
+    const bool again = BUSTER_UNLIKELY(fc->lbl_count != 0u) && size != 0u && wf_sink_list_again(fc, p, limit);
+    const uint32_t made = again ? wf_sink_object_beside(fc, ptr, wty) : ptr;
+    p = wf_sink_lower_brace_init(sink, made, wty, oty, p, limit, 0u);
+    if (made != ptr && wf_b1_ok(fc))
+    {
+        const uint32_t bytes = wf_b1_emit_iconst(fc, WF_IR_TY_I64, size);
+        (void)wf_b1_emit_checked(fc, WF_IR_OP_MEMCPY, WF_IR_TY_VOID, 0u, ptr, made, bytes, wf_ir_aux_pack(0u, wf_ir_aux_hi(wf_b1_copy_size(fc, wty))), 0u,
+                                 wf_ir_meta_pack(wf_b1_copy_align(fc, wty), 0u));
+    }
+    return p;
+}
+
 // Lowers a local's initializer at P, into its zero-filled or unset object at PTR.
 static uint32_t wf_sink_lower_init(WfB1SinkCtx* sink, uint32_t ptr, uint32_t wty, uint32_t oty, uint32_t p, uint32_t limit)
 {
@@ -4516,7 +4563,7 @@ static uint32_t wf_sink_lower_init(WfB1SinkCtx* sink, uint32_t ptr, uint32_t wty
     const uint8_t* const kinds = fc->eng->tok_kind;
     if (p < limit && kinds[p] == WF_TOK_LBRACE)
     {
-        p = wf_sink_lower_brace_init(sink, ptr, wty, oty, p, limit, 0u);
+        p = wf_sink_lower_list(sink, ptr, wty, oty, p, limit);
     }
     else if (!wf_sink_try_str_arr_init(fc, kinds, fc->eng->tok_data, &p, limit, ptr, wty))
     {

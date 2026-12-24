@@ -451,7 +451,7 @@ They are numbered as they were designed, and built in the order of this table. E
 | 2 | Names as of the definition, and errors for incomplete types in `buster-wf-opt` | names from later in the file | done |
 | part of #5564 | The same errors for incomplete types in `buster-wf-cc` | | next |
 | 3, the operations | The typed operations | most of what differs between the two copies of a walk, and B1's own readers of expressions and statements, about 4,000 lines | gets a plan of its own |
-| 7 | Run-time conversions from the types design's functions, in `-O0` too. Fixes [#5839](https://github.com/buster14a/buster/issues/5839), [#5853](https://github.com/buster14a/buster/issues/5853) and [#5996](https://github.com/buster14a/buster/issues/5996) | the lowering's own copies of the conversions, with the fixes of #6060 and [#6181](https://github.com/buster14a/buster/issues/6181) | after the operations and the types design's T1 |
+| 7 | Run-time conversions from the types design's functions, in `-O0` too. Fixes [#5996](https://github.com/buster14a/buster/issues/5996), and keeps [#5853](https://github.com/buster14a/buster/issues/5853)'s rule, which `value_type.c` tests | the lowering's own copies of the conversions, with the fixes of #6060 and [#6181](https://github.com/buster14a/buster/issues/6181) | after the operations and the types design's T1 |
 
 - **Why 4, 5 and 6 were one:** while the first lowering ran, it found every error first. So no test could show whether
   B1's own checks work, and they would have cost up to 1% for nothing.
