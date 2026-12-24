@@ -64,6 +64,8 @@ struct WfB2vCtx
     uint32_t frame_unit_count;
     uint32_t* use_cnt;    // K-Match: live uses of row i
     uint32_t* mem_epoch;  // K-Match: memory barriers before row i in its block
+    uint8_t wide_bytes;   // the size of the function's widest value when that is over 16 bytes, else 0
+    bool upper;           // its target has xmm16 to xmm31 for values of every size over 16 bytes
 };
 
 static uint8_t wf_b2v_val_ty(const WfB2vCtx* c, uint32_t v)
@@ -216,6 +218,14 @@ static bool wf_b2v_ctx_init(WfB2vCtx* c, WfOptIrArena* scratch, const WfOptFunc*
     c->err = err;
     c->stage = stage;
     c->fi = fi;
+    // xmm16 to xmm31 are AVX-512's. x86-64-v4 has all that a function needs to do without the lower half there.
+    const uint64_t with_upper = BUSTER_WF_ISA_AVX512F | BUSTER_WF_ISA_AVX512BW | BUSTER_WF_ISA_AVX512CD | BUSTER_WF_ISA_AVX512DQ | BUSTER_WF_ISA_AVX512VL;
+    c->upper = (fn->isa & with_upper) == with_upper;
+    for (uint32_t v = 0u; v < ni + nh; v += 1u)
+    {
+        const uint8_t bytes = wf_b2_type_width(v < ni ? fn->insts[v].ty : fn->home_tys[v - ni]);
+        c->wide_bytes = bytes > 16u && bytes > c->wide_bytes ? bytes : c->wide_bytes;
+    }
     uint32_t nt = 0u;
     if (nh > 0u && fn->home_write_count > 0u)
     {
@@ -877,13 +887,15 @@ static bool wf_b2v_abi_place(WfB2vAbi* abi, uint8_t cls, uint32_t size, uint32_t
     return in_regs;
 }
 
-// The class of a value that is no aggregate: INTEGER for integers and pointers, SSE for float and double, SSE and SSEUP for a
-// vector of 16 bytes, two INTEGERs for __int128, and memory for long double.
+// The class of a value that is no aggregate: INTEGER for integers and pointers, SSE for float and double, SSE and SSEUPs for a
+// vector, two INTEGERs for __int128, and memory for long double.
 static uint8_t wf_b2v_scalar_class(uint8_t ty)
 {
     return ty == WF_IR_TY_I128                                ? (uint8_t)WF_IR_ABI_INT_INT
            : ty == WF_IR_TY_F80                               ? (uint8_t)WF_IR_ABI_X87
            : ty == WF_IR_TY_V128                              ? (uint8_t)WF_IR_ABI_VEC16
+           : ty == WF_IR_TY_V256                              ? (uint8_t)WF_IR_ABI_VEC32
+           : ty == WF_IR_TY_V512                              ? (uint8_t)WF_IR_ABI_VEC64
            : wf_b2_type_rclass(ty) == WF_B2_RC_XMM           ? (uint8_t)WF_IR_ABI_SSE
                                                                : (uint8_t)WF_IR_ABI_INT;
 }
@@ -2085,7 +2097,7 @@ static bool wf_b2_verify_match(WfOptIrArena* scratch, const WfOptFunc* fn, uint3
 // 4. K-RA: each allocated operation against the selected one, by simulation
 // ---------------------------------------------------------------------------
 
-#define BUSTER_WF_B2V_SLOT_BYTES 16u
+#define BUSTER_WF_B2V_SLOT_BYTES 16u // of one for a value of up to 16 bytes; a wider one has the size of the function's widest
 #define BUSTER_WF_B2V_SCRATCH_SLOTS 2u // beside the values' slots, at least: a cycle's or an operand's, and a saved register's
 
 // System V x86-64 psABI 3.2.1: a call keeps rbx, rsp, rbp and r12..r15 (rsp and rbp are never allocated).
@@ -2098,29 +2110,47 @@ typedef struct WfB2vState WfB2vState;
 struct WfB2vState
 {
     uint32_t reg[BUSTER_WF_B2_PHYS_REG_COUNT];
-    uint32_t* slot;
-    uint32_t slots;
+    uint32_t* slot;     // the slots of 16 bytes, and behind them the wide ones
+    uint32_t slots;     // of 16 bytes
+    uint32_t all_slots; // of both sizes
     uint64_t* written;
 };
 
 static bool wf_b2v_allocatable(uint8_t r)
 {
-    return r < BUSTER_WF_B2_PHYS_REG_COUNT && r != BUSTER_WF_B2_GPR_RSP && r != BUSTER_WF_B2_GPR_RBP &&
+    return wf_b2_reg_rclass(r) != WF_B2_RC_NONE && r != BUSTER_WF_B2_GPR_RSP && r != BUSTER_WF_B2_GPR_RBP &&
            r != BUSTER_WF_B2_KMASK_BASE;
 }
 
+// Whether a move of WIDTH bytes may name register R. Only instructions on more than 16 bytes are encoded with xmm16 to xmm31.
+static bool wf_b2v_movable(const WfB2vCtx* c, uint8_t r, uint32_t width)
+{
+    return wf_b2v_allocatable(r) && (r < BUSTER_WF_B2_XMM_HIGH_BASE || (c->upper && width > 16u));
+}
+
 // Spill slot S is 16 bytes, below the static allocas, K-Match's frame objects and the slots before it, 16-byte aligned
-// from rbp.
+// from rbp. A wide one is C's wide_bytes, and lies as many of them from where K-Emit puts the first.
 static int32_t wf_b2v_slot_disp(const WfB2vCtx* c, uint32_t s)
 {
     const uint32_t objects = (c->out->static_alloca_bytes + BUSTER_WF_B2V_SLOT_BYTES - 1u) & ~(BUSTER_WF_B2V_SLOT_BYTES - 1u);
-    return -(int32_t)(objects + (s + 1u) * BUSTER_WF_B2V_SLOT_BYTES);
+    const uint32_t first = c->out->wide_slot_first;
+    return c->wide_bytes != 0u && s >= first ? (int32_t)((s - first) * c->wide_bytes) : -(int32_t)(objects + (s + 1u) * BUSTER_WF_B2V_SLOT_BYTES);
+}
+
+// What the state has in spill slot S, which an access of WIDTH bytes names, or NULL when the frame has no slot of that size
+// there: K-Emit finds a slot by its displacement and the width.
+static uint32_t* wf_b2v_slot(const WfB2vCtx* c, const WfB2vState* st, uint32_t s, uint32_t width)
+{
+    const uint32_t first = c->out->wide_slot_first;
+    const bool wide = width > BUSTER_WF_B2V_SLOT_BYTES;
+    const bool there = wide ? width <= c->wide_bytes && s >= first && s - first < st->all_slots - st->slots : s < st->slots;
+    return !there ? NULL : wide ? &st->slot[st->slots + (s - first)] : &st->slot[s];
 }
 
 // Whether register R may hold value V.
 static bool wf_b2v_fits_reg(const WfB2vCtx* c, uint8_t r, uint32_t v)
 {
-    return wf_b2v_allocatable(r) && v < c->val_count && wf_b2_reg_rclass(r) == wf_b2_type_rclass(wf_b2v_val_ty(c, v));
+    return v < c->val_count && wf_b2v_movable(c, r, wf_b2_type_width(wf_b2v_val_ty(c, v))) && wf_b2_reg_rclass(r) == wf_b2_type_rclass(wf_b2v_val_ty(c, v));
 }
 
 static void wf_b2v_write(WfB2vState* st, uint8_t r, uint32_t v)
@@ -2180,7 +2210,7 @@ static const char* wf_b2v_move(const WfB2vCtx* c, const WfOptPhysMop* pm, uint16
         const bool swap = pm->op == WF_MOP2_XCHG_RR;
         const uint8_t rc = wf_b2_reg_rclass(pm->dst_reg);
         if (!plain || pm->flags != edge || pm->disp != 0 || slot != BUSTER_WF_B2_SLOT_NONE ||
-            !wf_b2v_allocatable(pm->dst_reg) || !wf_b2v_allocatable(pm->src0_reg) ||
+            !wf_b2v_movable(c, pm->dst_reg, pm->width) || !wf_b2v_movable(c, pm->src0_reg, pm->width) ||
             wf_b2_reg_rclass(pm->src0_reg) != rc || (swap && (rc != WF_B2_RC_GPR || pm->width != 8u)))
         {
             bad = "malformed register copy or exchange";
@@ -2189,9 +2219,9 @@ static const char* wf_b2v_move(const WfB2vCtx* c, const WfOptPhysMop* pm, uint16
         {
             const uint32_t v = st->reg[pm->src0_reg];
             const uint32_t old = st->reg[pm->dst_reg];
-            if (v == BUSTER_WF_IR_VAL_NONE || pm->width < wf_b2_type_width(wf_b2v_val_ty(c, v)))
+            if (v == BUSTER_WF_IR_VAL_NONE || pm->width < wf_b2_type_width(wf_b2v_val_ty(c, v)) || !wf_b2v_fits_reg(c, pm->dst_reg, v))
             {
-                bad = "copy of a register that holds no value, or of part of one";
+                bad = "copy of a register that holds no value, or of part of one, or to one that can't hold it";
             }
             wf_b2v_write(st, pm->dst_reg, v);
             if (swap)
@@ -2205,8 +2235,8 @@ static const char* wf_b2v_move(const WfB2vCtx* c, const WfOptPhysMop* pm, uint16
         const uint8_t r = store ? pm->src0_reg : pm->dst_reg;
         const uint8_t other = store ? pm->dst_reg : pm->src0_reg;
         const uint8_t kind = store ? BUSTER_WF_PMOP_F_SPILL_STORE : BUSTER_WF_PMOP_F_RELOAD_LOAD;
-        if (!plain || pm->flags != (uint8_t)(mem | kind | edge) || other != none || !wf_b2v_allocatable(r) ||
-            slot >= st->slots || pm->width == 0u || pm->width > BUSTER_WF_B2V_SLOT_BYTES)
+        uint32_t* const at = wf_b2v_slot(c, st, slot, pm->width);
+        if (!plain || pm->flags != (uint8_t)(mem | kind | edge) || other != none || !wf_b2v_movable(c, r, pm->width) || at == NULL || pm->width == 0u)
         {
             bad = "malformed spill store or reload";
         }
@@ -2216,7 +2246,7 @@ static const char* wf_b2v_move(const WfB2vCtx* c, const WfOptPhysMop* pm, uint16
         }
         else
         {
-            const uint32_t v = store ? st->reg[r] : st->slot[slot];
+            const uint32_t v = store ? st->reg[r] : *at;
             if (v != BUSTER_WF_IR_VAL_NONE &&
                 (!wf_b2v_fits_reg(c, r, v) || pm->width < wf_b2_type_width(wf_b2v_val_ty(c, v))))
             {
@@ -2224,7 +2254,7 @@ static const char* wf_b2v_move(const WfB2vCtx* c, const WfOptPhysMop* pm, uint16
             }
             if (store)
             {
-                st->slot[slot] = v;
+                *at = v;
             }
             else
             {
@@ -2318,9 +2348,10 @@ static const char* wf_b2v_arg_source(const WfB2vCtx* c, const WfOptMop* m, const
     }
     else if (!wf_b2v_is_remat(c->fn, v))
     {
-        const bool part = m->aux == BUSTER_WF_B2_ARG_AT;
+        const bool part = m->aux == BUSTER_WF_B2_ARG_AT; // of an aggregate, whose address is in the slot
         const int32_t in_slot = m->aux == BUSTER_WF_B2_ARG_HALF ? m->disp : 0;
-        const bool same = pm->flags == mem && slot < st->slots && st->slot[slot] == v && pm->disp == wf_b2v_slot_disp(c, slot) + in_slot &&
+        const uint32_t* const at = wf_b2v_slot(c, st, slot, part ? 8u : pm->width);
+        const bool same = pm->flags == mem && at != NULL && *at == v && pm->disp == wf_b2v_slot_disp(c, slot) + in_slot &&
                           pm->imm32 == (part ? (int32_t)(BUSTER_WF_B2_ARG_AT | ((uint32_t)m->disp << 8)) : 0);
         bad = same ? NULL : "argument read from a slot that holds another value";
     }
@@ -2370,6 +2401,7 @@ static const char* wf_b2v_step_selected(const WfB2vCtx* c, const WfOptMop* m, co
     const bool scratch = m->op == WF_MOP2_COPY || m->op == WF_MOP2_JMP_TABLE; // K-Emit's, in dst and a table's in src1 too
     const uint8_t regs[3] = { pm->src0_reg, m->op == WF_MOP2_JMP_TABLE ? BUSTER_WF_B2_REG_NONE : pm->src1_reg, pm->idx_reg };
     uint32_t vals[3] = { wf_b2v_val(c, m->v_src0), wf_b2v_val(c, m->v_src1), wf_b2v_val(c, m->v_src2) };
+    uint32_t* const at = wf_b2v_slot(c, st, slot, from_slot ? 8u : pm->width); // the slot of an address has 8 bytes in use, whatever a call gives
     const char* bad = NULL;
     if (pm->op != m->op || pm->width != m->width || pm->cc_scale != m->cc_scale || (!moved && pm->imm32 != (int32_t)m->aux) ||
         (!moved && pm->flags != (uint8_t)((m->flags & BUSTER_WF_PMOP_F_COPY_MASK) | (folded ? fold : 0u) | (from_slot || to_slot ? mem : 0u))))
@@ -2383,13 +2415,13 @@ static const char* wf_b2v_step_selected(const WfB2vCtx* c, const WfOptMop* m, co
     }
     else if (from_slot || to_slot)
     {
-        const bool holds = to_slot || (slot < st->slots && st->slot[slot] == vals[0]);
-        bad = slot < st->slots && holds && pm->disp == wf_b2v_slot_disp(c, slot) ? NULL : "operand's slot holds another value, or lies elsewhere";
+        const bool holds = at != NULL && (to_slot || *at == vals[0]);
+        bad = holds && pm->disp == wf_b2v_slot_disp(c, slot) ? NULL : "operand's slot holds another value, or lies elsewhere";
         vals[0] = none;
     }
     else if (folded)
     {
-        const uint32_t held = slot < st->slots ? st->slot[slot] : none;
+        const uint32_t held = at != NULL ? *at : none;
         if (!wf_b2v_folds_slot(m->op) || (m->flags & BUSTER_WF_VMOP_F_HAS_MEM) != 0u || held == none ||
             pm->disp != wf_b2v_slot_disp(c, slot))
         {
@@ -2444,7 +2476,7 @@ static const char* wf_b2v_step_selected(const WfB2vCtx* c, const WfOptMop* m, co
             {
                 st->reg[r] = st->reg[r] == dst ? none : st->reg[r];
             }
-            for (uint32_t s = 0u; s < st->slots; s += 1u)
+            for (uint32_t s = 0u; s < st->all_slots; s += 1u)
             {
                 st->slot[s] = st->slot[s] == dst ? none : st->slot[s];
             }
@@ -2455,7 +2487,7 @@ static const char* wf_b2v_step_selected(const WfB2vCtx* c, const WfOptMop* m, co
             const uint8_t rc = !table && m->aux >= 4u ? WF_B2_RC_XMM : WF_B2_RC_GPR;
             const bool two = !table || (pm->src1_reg < 16u && pm->src1_reg != pm->dst_reg && pm->src1_reg != pm->src0_reg && wf_b2v_allocatable(pm->src1_reg));
             const bool none_free = table && pm->dst_reg == BUSTER_WF_B2_REG_NONE && pm->src1_reg == BUSTER_WF_B2_REG_NONE;
-            const bool good = none_free || (wf_b2v_allocatable(pm->dst_reg) && wf_b2_reg_rclass(pm->dst_reg) == rc && two &&
+            const bool good = none_free || (wf_b2v_movable(c, pm->dst_reg, 16u) && wf_b2_reg_rclass(pm->dst_reg) == rc && two &&
                                             pm->dst_reg != pm->src0_reg && (table || pm->dst_reg != pm->src1_reg));
             bad = good ? NULL : "scratch register missing, reserved, of another class or one of the operands'";
         }
@@ -2465,7 +2497,7 @@ static const char* wf_b2v_step_selected(const WfB2vCtx* c, const WfOptMop* m, co
         }
         else if (to_slot)
         {
-            st->slot[slot] = dst;
+            *at = dst;
         }
         else if (dst != none || pm->dst_reg != BUSTER_WF_B2_REG_NONE)
         {
@@ -2646,8 +2678,10 @@ static void wf_b2v_check_entry(const WfB2vCtx* c, uint32_t b)
         const WfOptB2EntryLoc* const el = &out->bb_entries[first + k];
         const bool in_reg = el->reg != BUSTER_WF_B2_REG_NONE;
         const bool in_slot = el->slot != BUSTER_WF_B2_SLOT_NONE;
+        const bool wide = el->val < nvals && wf_b2_type_width(wf_b2v_val_ty(c, el->val)) > BUSTER_WF_B2V_SLOT_BYTES;
+        const bool has_slot = wide ? el->slot >= out->wide_slot_first && el->slot - out->wide_slot_first < out->wide_slot_count : el->slot < out->spill_slot_count;
         if (el->val >= nvals || (b == 0u && el->val < ni) || in_reg == in_slot ||
-            (in_reg && !wf_b2v_fits_reg(c, el->reg, el->val)) || (in_slot && el->slot >= out->spill_slot_count))
+            (in_reg && !wf_b2v_fits_reg(c, el->reg, el->val)) || (in_slot && !has_slot))
         {
             wf_b2v_error(c, b, el->val, "entry state places a value nowhere, twice or where it does not fit");
         }
@@ -2660,11 +2694,11 @@ static void wf_b2v_enter_block(const WfB2vCtx* c, uint32_t b, WfB2vState* st)
 {
     const WfOptB2FuncOut* const out = c->out;
     memset(st->reg, 0xFF, sizeof(st->reg));
-    memset(st->slot, 0xFF, (size_t)st->slots * sizeof(uint32_t));
+    memset(st->slot, 0xFF, (size_t)st->all_slots * sizeof(uint32_t));
     for (uint32_t k = 0u; k < out->bb_entry_cnt[b] && c->err->ok; k += 1u)
     {
         const WfOptB2EntryLoc* const el = &out->bb_entries[out->bb_entry_off[b] + k];
-        uint32_t* const at = el->reg != BUSTER_WF_B2_REG_NONE ? &st->reg[el->reg] : &st->slot[el->slot];
+        uint32_t* const at = el->reg != BUSTER_WF_B2_REG_NONE ? &st->reg[el->reg] : wf_b2v_slot(c, st, el->slot, wf_b2_type_width(wf_b2v_val_ty(c, el->val)));
         if (*at != BUSTER_WF_IR_VAL_NONE && *at != el->val)
         {
             wf_b2v_error(c, b, el->val, "two live-in values interfere in one register or slot");
@@ -2709,7 +2743,7 @@ static void wf_b2v_run_edge(const WfB2vCtx* c, uint32_t b, uint32_t succ, uint32
         {
             expected = home_mov_src[expected - ni];
         }
-        const uint32_t held = el->reg != BUSTER_WF_B2_REG_NONE ? st->reg[el->reg] : st->slot[el->slot];
+        const uint32_t held = el->reg != BUSTER_WF_B2_REG_NONE ? st->reg[el->reg] : *wf_b2v_slot(c, st, el->slot, wf_b2_type_width(wf_b2v_val_ty(c, el->val)));
         const bool any = expected < ni && fn->insts[expected].op == WF_IR_OP_UNDEF;
         if (!any && (expected >= nvals || held != expected))
         {
@@ -2732,6 +2766,7 @@ static bool wf_b2_verify_ra(WfOptIrArena* scratch, const WfOptFunc* fn, uint32_t
     const uint32_t in_frame = out->frame_bytes > objects ? (out->frame_bytes - objects) / BUSTER_WF_B2V_SLOT_BYTES : 0u;
     const uint32_t least = out->spill_slot_count + BUSTER_WF_B2V_SCRATCH_SLOTS;
     const uint32_t slots = in_frame > least ? in_frame : least;
+    const uint32_t all_slots = slots + out->wide_slot_count;
     const uint32_t nh = fn->home_count;
     uint64_t written = 0u;
     WfB2vCtx ctx;
@@ -2739,13 +2774,15 @@ static bool wf_b2_verify_ra(WfOptIrArena* scratch, const WfOptFunc* fn, uint32_t
     WfB2vState st;
     WfB2vState at_end;
     const bool ctx_ok = wf_b2v_ctx_init(c, scratch, fn, fi, out, err, "K-RA");
-    st.slot = (uint32_t*)wf_opt_ir_arena_alloc(scratch, (size_t)slots * sizeof(uint32_t), 64u);
-    at_end.slot = (uint32_t*)wf_opt_ir_arena_alloc(scratch, (size_t)slots * sizeof(uint32_t), 64u);
+    st.slot = (uint32_t*)wf_opt_ir_arena_alloc(scratch, (size_t)all_slots * sizeof(uint32_t), 64u);
+    at_end.slot = (uint32_t*)wf_opt_ir_arena_alloc(scratch, (size_t)all_slots * sizeof(uint32_t), 64u);
     uint32_t* const home_mov_src =
         nh > 0u ? (uint32_t*)wf_opt_ir_arena_alloc(scratch, (size_t)nh * sizeof(uint32_t), 64u) : NULL;
     st.slots = slots;
+    st.all_slots = all_slots;
     st.written = &written;
     at_end.slots = slots;
+    at_end.all_slots = all_slots;
     at_end.written = &written;
     if (out->pcerts == NULL || out->edge_certs == NULL || out->bb_entries == NULL)
     {
@@ -2759,6 +2796,10 @@ static bool wf_b2_verify_ra(WfOptIrArena* scratch, const WfOptFunc* fn, uint32_t
              (int64_t)out->frame_bytes < -(int64_t)wf_b2v_slot_disp(c, slots - 1u))
     {
         wf_b2v_error(c, 0u, out->frame_bytes, "frame does not hold the static allocas and the spill slots");
+    }
+    else if (out->wide_bytes != c->wide_bytes || (c->wide_bytes == 0u ? out->wide_slot_count != 0u : out->wide_slot_first < slots))
+    {
+        wf_b2v_error(c, 0u, out->wide_slot_first, "wide spill slots of another size than the function's widest value, or numbered like the others");
     }
     for (uint32_t b = 0u; b < fn->block_count && err->ok; b += 1u)
     {
@@ -2787,7 +2828,7 @@ static bool wf_b2_verify_ra(WfOptIrArena* scratch, const WfOptFunc* fn, uint32_t
             uint32_t ord = UINT32_MAX;
             const uint32_t succ = wf_opt_term_succ_at(fn, b, s, &ord);
             memcpy(st.reg, at_end.reg, sizeof(st.reg));
-            memcpy(st.slot, at_end.slot, (size_t)slots * sizeof(uint32_t));
+            memcpy(st.slot, at_end.slot, (size_t)all_slots * sizeof(uint32_t));
             wf_b2v_run_edge(c, b, succ, blk->succ_off + s, ord, &st, home_mov_src);
         }
     }

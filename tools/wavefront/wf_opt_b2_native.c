@@ -19,6 +19,14 @@
 //
 // Every function is compiled for two targets, the one with BMI and BMI2 and baseline x86-64, and runs as the second where that
 // code is another. b2n_refusals counts the functions without code, by reason, and b2n_faults plants mistakes in the code.
+// One whose vector registers hold nothing but values of 32 and 64 bytes is compiled once more, with other registers than K-RA
+// chose (b2n_swap_banks): K-Emit then has to move parameters and arguments that otherwise stay where they are.
+//
+// The vector registers are filled whole before a run. At each call to a way out and at the return, xmm0 to xmm15 must have their
+// upper halves clear if the function writes to one of them (b2n_dirties), and otherwise as they were (b2n_judge_uppers).
+//
+// Two of the globals are thread-local, and one of these is from outside (b2n_thread). The functions named clang_... are IR for the
+// interpreters and compiled by clang here, so that arguments and results of 32 and 64 bytes meet another compiler's.
 #pragma once
 
 #include <cpuid.h>
@@ -33,8 +41,8 @@
 #include <buster/compiler/c_wavefront_opt_emit.c>
 
 #define BUSTER_B2N_PAGE UINT32_C(4096)
-#define BUSTER_B2N_TEXT_CAP (UINT32_C(16) << 20)
-#define BUSTER_B2N_CONST_CAP (UINT32_C(2) << 20)
+#define BUSTER_B2N_TEXT_CAP (UINT32_C(64) << 20)
+#define BUSTER_B2N_CONST_CAP (UINT32_C(4) << 20)
 #define BUSTER_B2N_STACK_CAP (UINT32_C(1) << 20)
 #define BUSTER_B2N_GLOBAL_CAP (UINT32_C(1) << 20)
 #define BUSTER_B2N_CONSTS_AT BUSTER_B2N_TEXT_CAP
@@ -43,17 +51,25 @@
 #define BUSTER_B2N_BLOCK (BUSTER_B2N_GLOBALS_AT + BUSTER_B2N_GLOBAL_CAP)
 #define BUSTER_B2N_WAY_BYTES 32u
 #define BUSTER_B2N_OP_CAP (UINT32_C(1) << 18)
-#define BUSTER_B2N_RELOC_CAP (UINT32_C(1) << 18)
+#define BUSTER_B2N_RELOC_CAP (UINT32_C(1) << 21)
 #define BUSTER_B2N_SECONDS 2   // of processor time for one function, which takes milliseconds: a wrong branch may never end
 #define BUSTER_B2N_CRASHES 8u  // after so many a run stops: they cost seconds, and say the same
 #define BUSTER_B2N_DIRTY 4096u // bytes under the stack pointer that hold garbage at a call
-#define BUSTER_B2N_TARGETS 2u
 
 // What no type says: the bits above a narrow argument, and the registers that hold none.
 #define BUSTER_B2N_GARBAGE UINT64_C(0xA5A5A5A5A5A5A5A5)
+#define BUSTER_B2N_UPPER 0x5Au // the vector registers' bytes that hold no argument
 #define BUSTER_B2N_MXCSR UINT32_C(0x1F80)
 #define BUSTER_B2N_X87_CONTROL UINT16_C(0x037F)
 #define BUSTER_B2N_NO_SHA "SHA instructions, which this processor lacks"
+
+enum B2nTarget
+{
+    B2N_TARGET_FULL,
+    B2N_TARGET_BASELINE,
+    B2N_TARGET_SWAPPED, // the first with other vector registers
+    B2N_TARGETS,
+};
 
 // ---------------------------------------------------------------------------
 // 1. A call, and the ways out
@@ -64,24 +80,28 @@ typedef struct B2nCall B2nCall;
 struct B2nCall
 {
     uint64_t gpr[16]; // by the register's number; rsp's is below
-    uint8_t xmm[16][16];
     uint64_t target;
     uint64_t rsp;
     uint8_t st0[16];
     uint64_t wants_st0;
     uint8_t x87[32]; // fnstenv's 28 bytes, once st0 is off the stack
     uint32_t mxcsr;
-    uint32_t pad;
+    uint32_t pad0;
     uint64_t flags;
     uint64_t own_rsp;
+    uint8_t pad1[32];
+    uint8_t zmm[32][64];
 };
-_Static_assert(offsetof(B2nCall, xmm) == 128u && offsetof(B2nCall, target) == 384u && offsetof(B2nCall, rsp) == 392u && offsetof(B2nCall, st0) == 400u &&
-                   offsetof(B2nCall, wants_st0) == 416u && offsetof(B2nCall, x87) == 424u && offsetof(B2nCall, mxcsr) == 456u &&
-                   offsetof(B2nCall, flags) == 464u && offsetof(B2nCall, own_rsp) == 472u,
+_Static_assert(offsetof(B2nCall, target) == 128u && offsetof(B2nCall, rsp) == 136u && offsetof(B2nCall, st0) == 144u && offsetof(B2nCall, wants_st0) == 160u &&
+                   offsetof(B2nCall, x87) == 168u && offsetof(B2nCall, mxcsr) == 200u && offsetof(B2nCall, flags) == 208u && offsetof(B2nCall, own_rsp) == 216u &&
+                   offsetof(B2nCall, zmm) == 256u,
                "b2n_enter's offsets");
 
 __attribute__((used)) static B2nCall* b2n_current; // the call that b2n_enter is in
 __attribute__((used)) static uint64_t b2n_back;    // where b2n_outside goes back to
+__attribute__((used)) static uint64_t b2n_back_wide; // and b2n_outside_wide
+__attribute__((used)) static const uint8_t b2n_upper = BUSTER_B2N_UPPER;
+__attribute__((used)) static uint8_t b2n_upper_masks[2]; // at a way out: the quarters of every one of xmm0 to xmm15 that are as they were, and clear
 
 // Calls TARGET on the stack RSP with the registers in CALL, and leaves there what it finds after.
 __attribute__((naked, noinline, used)) static void b2n_enter(B2nCall* call)
@@ -93,19 +113,19 @@ __attribute__((naked, noinline, used)) static void b2n_enter(B2nCall* call)
             "pushq %r14\n"
             "pushq %r15\n"
             "movq %rdi, b2n_current(%rip)\n"
-            "movq %rsp, 472(%rdi)\n"
-            ".irp k,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15\n"
-            "movups 128+16*\\k(%rdi), %xmm\\k\n"
+            "movq %rsp, 216(%rdi)\n"
+            ".irp k,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31\n"
+            "vmovdqu64 256+64*\\k(%rdi), %zmm\\k\n"
             ".endr\n"
-            "ldmxcsr 456(%rdi)\n"
-            "movq 392(%rdi), %rsp\n"
+            "ldmxcsr 200(%rdi)\n"
+            "movq 136(%rdi), %rsp\n"
             "movq 0(%rdi), %rax\n"
             "movq 8(%rdi), %rcx\n"
             "movq 16(%rdi), %rdx\n"
             "movq 24(%rdi), %rbx\n"
             "movq 40(%rdi), %rbp\n"
             "movq 48(%rdi), %rsi\n"
-            "movq 384(%rdi), %r11\n"
+            "movq 128(%rdi), %r11\n"
             ".irp k,8,9,10,12,13,14,15\n"
             "movq 8*\\k(%rdi), %r\\k\n"
             ".endr\n"
@@ -116,22 +136,24 @@ __attribute__((naked, noinline, used)) static void b2n_enter(B2nCall* call)
             "movq %rdx, 16(%r11)\n"
             "movq %rbx, 24(%r11)\n"
             "movq %rbp, 40(%r11)\n"
-            "movq %rsp, 392(%r11)\n"
+            "movq %rsp, 136(%r11)\n"
             ".irp k,12,13,14,15\n"
             "movq %r\\k, 8*\\k(%r11)\n"
             ".endr\n"
-            "movups %xmm0, 128(%r11)\n"
-            "movups %xmm1, 144(%r11)\n"
-            "movq 472(%r11), %rsp\n"
+            ".irp k,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15\n"
+            "vmovdqu64 %zmm\\k, 256+64*\\k(%r11)\n"
+            ".endr\n"
+            "vzeroupper\n"
+            "movq 216(%r11), %rsp\n"
             "pushfq\n"
-            "popq 464(%r11)\n"
+            "popq 208(%r11)\n"
             "cld\n"
-            "stmxcsr 456(%r11)\n"
-            "cmpq $0, 416(%r11)\n"
+            "stmxcsr 200(%r11)\n"
+            "cmpq $0, 160(%r11)\n"
             "je 1f\n"
-            "fstpt 400(%r11)\n"
+            "fstpt 144(%r11)\n"
             "1:\n"
-            "fnstenv 424(%r11)\n"
+            "fnstenv 168(%r11)\n"
             "fninit\n"
             "popq %r15\n"
             "popq %r14\n"
@@ -142,26 +164,70 @@ __attribute__((naked, noinline, used)) static void b2n_enter(B2nCall* call)
             "retq\n");
 }
 
+// Looks at the upper halves of xmm0 to xmm15 before the call that b2n_outside makes, once it is made.
+__attribute__((used, noinline)) static void b2n_note_call(void);
+
 // Calls r11, whose arguments in memory stay where they are, since its return address takes the place of the one here. Then it
-// fills what a call may change and returns nothing in: all but rax, rdx, xmm0 and xmm1.
+// fills what a call may change and returns nothing in: all but rax, rdx and the low halves of xmm0 and xmm1.
 __attribute__((naked, noinline, used)) static void b2n_outside(void)
 {
     __asm__("popq b2n_back(%rip)\n"
+            "vpbroadcastb b2n_upper(%rip), %zmm16\n"
+            "kxnorw %k2, %k2, %k2\n"
+            "kxnorw %k3, %k3, %k3\n"
+            ".irp k,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15\n"
+            "vpcmpeqq %zmm16, %zmm\\k, %k2{%k2}\n"
+            "vptestnmq %zmm\\k, %zmm\\k, %k3{%k3}\n"
+            ".endr\n"
+            "kmovb %k2, b2n_upper_masks(%rip)\n"
+            "kmovb %k3, 1+b2n_upper_masks(%rip)\n"
             "callq *%r11\n"
+            "subq $64, %rsp\n"
+            "movq %rax, (%rsp)\n"
+            "movq %rdx, 8(%rsp)\n"
+            "movups %xmm0, 16(%rsp)\n"
+            "movups %xmm1, 32(%rsp)\n"
+            "callq b2n_note_call\n"
             "movabsq $0x5A5A5A5A5A5A5A5A, %rcx\n"
+            ".irp k,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31\n"
+            "vpbroadcastq %rcx, %zmm\\k\n"
+            ".endr\n"
+            "movq (%rsp), %rax\n"
+            "movq 8(%rsp), %rdx\n"
+            "movups 16(%rsp), %xmm0\n" // which leaves the upper halves
+            "movups 32(%rsp), %xmm1\n"
+            "addq $64, %rsp\n"
             "movq %rcx, %rsi\n"
             "movq %rcx, %rdi\n"
             ".irp k,8,9,10,11\n"
             "movq %rcx, %r\\k\n"
             ".endr\n"
-            "vpbroadcastq %rcx, %zmm2\n"
-            ".irp k,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31\n"
-            "vmovdqa64 %zmm2, %zmm\\k\n"
-            ".endr\n"
             ".irp k,0,1,2,3,4,5,6,7\n"
             "kmovq %rcx, %k\\k\n"
             ".endr\n"
             "pushq b2n_back(%rip)\n"
+            "retq\n");
+}
+
+// The same for a function that takes or returns more than 16 bytes in a register: it leaves all of zmm0, and asks nothing about the
+// upper halves at the call.
+__attribute__((naked, noinline, used)) static void b2n_outside_wide(void)
+{
+    __asm__("popq b2n_back_wide(%rip)\n"
+            "callq *%r11\n"
+            "movabsq $0x5A5A5A5A5A5A5A5A, %rcx\n"
+            ".irp k,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31\n"
+            "vpbroadcastq %rcx, %zmm\\k\n"
+            ".endr\n"
+            "movq %rcx, %rsi\n"
+            "movq %rcx, %rdi\n"
+            ".irp k,8,9,10,11\n"
+            "movq %rcx, %r\\k\n"
+            ".endr\n"
+            ".irp k,0,1,2,3,4,5,6,7\n"
+            "kmovq %rcx, %k\\k\n"
+            ".endr\n"
+            "pushq b2n_back_wide(%rip)\n"
             "retq\n");
 }
 
@@ -238,12 +304,39 @@ BUSTER_B2N_CONVERSION(fixunsxfti, long double, __uint128_t)
 #undef BUSTER_B2N_CONVERSION
 
 // The functions outside: K-Emit's helpers by their number, then those that the module declares.
+// Functions as clang compiles them, whose IR wf_opt_b2_exec_wide.c has under the same names: PICK gives X or Y, as K says, and
+// writes the other one to OUT; STACKED has more vectors than registers for them, and gives one of all; THROUGH calls the code
+// at F with its vectors the other way round.
+#define BUSTER_B2N_CLANG(bits, target_name) \
+    __attribute__((noinline, target(target_name))) static __m##bits##i b2n_clang_pick_##bits(__m##bits##i* out, __m##bits##i x, int32_t k, double d, __m##bits##i y) \
+    { \
+        *out = k < 5 ? y : x; \
+        ((double*)out)[0] = d > 0.0 ? d : ((double*)out)[0]; \
+        return k < 5 ? x : y; \
+    } \
+    __attribute__((noinline, target(target_name))) static __m##bits##i b2n_clang_stacked_##bits(__m##bits##i a, int64_t s0, __m##bits##i b, __m##bits##i c, __m##bits##i d, __m##bits##i e, \
+                                                                                                 __m##bits##i f, double s1, __m##bits##i g, __m##bits##i h, __m##bits##i i, int32_t k) \
+    { \
+        const __m##bits##i all[9] = { a, b, c, d, e, f, g, h, i }; \
+        return all[((uint64_t)k + (uint64_t)s0 + (s1 > 0.0 ? 1u : 0u)) % 9u]; \
+    } \
+    __attribute__((noinline, target(target_name))) static __m##bits##i b2n_clang_through_##bits(uint64_t code, __m##bits##i a, __m##bits##i b, int32_t k) \
+    { \
+        return ((__m##bits##i(*)(__m##bits##i, int32_t, __m##bits##i))(uintptr_t)code)(b, k, a); \
+    }
+BUSTER_B2N_CLANG(256, "avx2")
+BUSTER_B2N_CLANG(512, "avx512f")
+
 #define BUSTER_B2N_WAY(name) (uintptr_t)(void*)b2n_##name
 enum B2nWay
 {
     B2N_WAY_PRINTF = WF_EMIT_FN_COUNT,
     B2N_WAY_STRLEN,
-    B2N_WAYS,
+    B2N_WAY_CLANG, // from here on, by b2n_clang_names
+    B2N_WAYS = B2N_WAY_CLANG + 6,
+};
+static const char* const b2n_clang_names[B2N_WAYS - B2N_WAY_CLANG] = {
+    "clang_pick_v256", "clang_stacked_v256", "clang_through_v256", "clang_pick_v512", "clang_stacked_v512", "clang_through_v512",
 };
 
 static uintptr_t b2n_way(uint32_t k)
@@ -270,8 +363,26 @@ static uintptr_t b2n_way(uint32_t k)
         [WF_EMIT_FN_FIXUNSXFTI] = BUSTER_B2N_WAY(fixunsxfti),
         [B2N_WAY_PRINTF] = BUSTER_B2N_WAY(printf),
         [B2N_WAY_STRLEN] = BUSTER_B2N_WAY(strlen),
+        [B2N_WAY_CLANG] = BUSTER_B2N_WAY(clang_pick_256),
+        [B2N_WAY_CLANG + 1] = BUSTER_B2N_WAY(clang_stacked_256),
+        [B2N_WAY_CLANG + 2] = BUSTER_B2N_WAY(clang_through_256),
+        [B2N_WAY_CLANG + 3] = BUSTER_B2N_WAY(clang_pick_512),
+        [B2N_WAY_CLANG + 4] = BUSTER_B2N_WAY(clang_stacked_512),
+        [B2N_WAY_CLANG + 5] = BUSTER_B2N_WAY(clang_through_512),
     };
     return ways[k];
+}
+
+// The module's thread-local objects, by name, which this thread has here and the other globals have in the block: the first is the
+// module's own, and the second is compiled as one from outside. What a run sees there is copied in, and what it leaves back.
+#define BUSTER_B2N_THREAD_BYTES 256u
+static const char* const b2n_thread_names[2] = { "tls_own", "tls_outside" };
+static _Thread_local uint8_t b2n_thread[2][BUSTER_B2N_THREAD_BYTES] __attribute__((aligned(64)));
+
+// Where object K is from the thread pointer, as a linker or a loader would say it.
+static int64_t b2n_thread_offset(uint32_t k)
+{
+    return (int64_t)((uintptr_t)b2n_thread[k] - (uintptr_t)__builtin_thread_pointer());
 }
 
 // ---------------------------------------------------------------------------
@@ -311,6 +422,7 @@ struct B2nReloc
     uint32_t at; // in the block
     uint32_t sym;
     int32_t addend;
+    uint32_t type;
 };
 
 typedef struct B2nFunc B2nFunc;
@@ -320,8 +432,12 @@ struct B2nFunc
     uint32_t at;         // in the block
     uint32_t bytes;
     uint32_t consts_at;
-    bool same;           // the code for the target before this one is the same
+    bool first;          // there is only the first target's code, which b2n_code gives
+    bool same;           // the first target's code is the same
     bool is_signed;      // a result narrower than 32 bits is extended with its sign
+    bool dirties;        // it writes to an upper half of xmm0 to xmm15 (b2n_dirties)
+    bool may_clear;      // or something it may call does
+    uint32_t wide_slots; // how many spill slots of more than 16 bytes lie at rsp, or 0 if anything else may
 };
 
 typedef struct B2nNative B2nNative;
@@ -330,14 +446,29 @@ struct B2nNative
     B2xSuite suite;
     uint8_t* block;
     B2nShared* shared;
-    B2nFunc* funcs[BUSTER_B2N_TARGETS]; // one a function of the module
+    B2nFunc* funcs[B2N_TARGETS]; // one a function of the module
     B2nReloc* relocs;
     WfOptIrArena enc_arena;
     WfOptEncWork enc;
     uint32_t reloc_count;
     uint32_t text_used;
     uint32_t consts_used;
+    uint8_t* beside;              // for each function, whether it is a twin with wide values
+    uint32_t* by_place;           // the functions with code as TARGET * func_count + FUNC, in the order that they lie in
+    uint32_t placed;
+    uint32_t thread_syms[2];      // the thread-local objects' symbols
+    WfInterpObj* thread_objs[2];  // and their bytes in the block, or NULL
+    bool has_sha;                 // this processor
+    uint32_t running;             // the function that the harness called
+    const char* uppers_wrong;     // what was wrong with the upper halves first in this run, or NULL
 };
+static B2nNative* b2n_running; // the child's
+
+// Function FI's code that is called in a run for TARGET.
+static B2nFunc* b2n_code(const B2nNative* n, uint32_t target, uint32_t fi)
+{
+    return &n->funcs[n->funcs[target][fi].first ? (uint32_t)B2N_TARGET_FULL : target][fi];
+}
 
 // A mistake to plant in a function's code, to see that a run finds it.
 enum B2nPlant
@@ -347,6 +478,10 @@ enum B2nPlant
     B2N_PLANT_REGISTER,  // rbx doesn't come back
     B2N_PLANT_BESIDE,    // a store right behind a global
     B2N_PLANT_PAGE,      // a store to the page behind it
+    B2N_PLANT_UNCLEARED, // no vzeroupper before any return
+    B2N_PLANT_CLEARED,   // one before each return of a function that needs none
+    B2N_PLANT_SLOT,      // a wide spill slot that is another one
+    B2N_PLANT_HALF,      // 16 bytes stored to one
     B2N_PLANTS,
 };
 
@@ -355,17 +490,47 @@ static bool b2n_store_to_global(const WfOptPhysMop* m)
     return m->op == WF_MOP2_STORE && (m->flags & (BUSTER_WF_PMOP_F_MEM_RIP | BUSTER_WF_PMOP_F_MEM_FRAME)) == BUSTER_WF_PMOP_F_MEM_RIP && (uint32_t)m->imm32 < BUSTER_WF_EMIT_SYM_GOTTPOFF;
 }
 
+// Whether FN has a value of 32 or 64 bytes, and none of up to 16 in a vector register.
+static bool b2n_only_wide(const WfOptFunc* fn)
+{
+    bool any = false;
+    bool only = true;
+    for (uint32_t i = 0u; i < fn->inst_count + fn->home_count && only; i += 1u)
+    {
+        const uint8_t ty = i < fn->inst_count ? fn->insts[i].ty : fn->home_tys[i - fn->inst_count];
+        any = any || wf_ir_type_is_wide_vec(ty);
+        only = ty == WF_IR_TY_VOID || wf_b2_type_rclass(ty) != WF_B2_RC_XMM || wf_ir_type_is_wide_vec(ty);
+    }
+    return any && only;
+}
+
+// Changes each of xmm1 to xmm15 in the operations of B2 for the register 16 above it, and the other way round. A call's result comes
+// in xmm0, and where its arguments go no operand says. False, and B2 is of no more use, if an operation on up to 16 bytes names a
+// vector register, as a copy in memory does for its scratch: that can't be one of the upper 16.
+static bool b2n_swap_banks(WfOptB2FuncOut* b2)
+{
+    bool ok = true;
+    for (uint32_t k = 0u; k < b2->pmop_count + b2->edge_mop_count && ok; k += 1u)
+    {
+        WfOptPhysMop* const m = k < b2->pmop_count ? &b2->pmops[k] : &b2->edge_mops[k - b2->pmop_count];
+        uint8_t* const regs[4] = { &m->dst_reg, &m->src0_reg, &m->src1_reg, &m->idx_reg };
+        for (uint32_t r = 0u; r < 4u; r += 1u)
+        {
+            const bool vector = wf_b2_reg_rclass(*regs[r]) == WF_B2_RC_XMM;
+            const uint8_t lane = vector ? wf_b2_reg_lane(*regs[r]) : 0u;
+            *regs[r] = (lane & 15u) != 0u ? wf_b2_make_reg(WF_B2_RC_XMM, lane ^ 16u) : *regs[r];
+            ok = ok && (!vector || m->width > 16u);
+        }
+    }
+    return ok;
+}
+
 // Whether FN has an instruction that this processor lacks. All others are in host_isa.h's set, without which the test itself
 // doesn't start.
-static bool b2n_lacks_sha(const WfOptFunc* fn)
+static bool b2n_lacks_sha(const B2nNative* n, const WfOptFunc* fn)
 {
-    uint32_t eax = 0u;
-    uint32_t ebx = 0u;
-    uint32_t ecx = 0u;
-    uint32_t edx = 0u;
-    const bool has = __get_cpuid_count(7u, 0u, &eax, &ebx, &ecx, &edx) != 0 && (ebx & bit_SHA) != 0u;
     bool uses = false;
-    for (uint32_t i = 0u; i < fn->inst_count && !has && !uses; i += 1u)
+    for (uint32_t i = 0u; i < fn->inst_count && !n->has_sha && !uses; i += 1u)
     {
         const uint32_t what = wf_ir_aux_lo(fn->aux[i].imm_u64) & 0xFFu;
         uses = (fn->insts[i].op == WF_IR_OP_VEC_BIN && what >= WF_VEC_SHA1NEXTE && what <= WF_VEC_SHA256MSG2) || (fn->insts[i].op == WF_IR_OP_X86_SYS && what == WF_X86_SHA256RNDS2);
@@ -373,7 +538,8 @@ static bool b2n_lacks_sha(const WfOptFunc* fn)
     return uses;
 }
 
-// Another op like op AT before it, which the caller changes. The emitter's buffer has room for four more than it uses.
+// Another op like op AT before it, which the caller changes. The emitter's buffer has room for it: for 24 ops where a return is, and
+// for four more in all.
 static void b2n_insert(WfOptEmitOut* emit, uint32_t at)
 {
     memmove(emit->ops + at + 1u, emit->ops + at, (size_t)(emit->op_count - at) * sizeof(*emit->ops));
@@ -384,11 +550,28 @@ static void b2n_insert(WfOptEmitOut* emit, uint32_t at)
     }
 }
 
-// Plants PLANT at the first op of EMIT that it fits. False if there is none.
-static bool b2n_plant(const B2nNative* n, WfOptEmitOut* emit, enum B2nPlant plant)
+static bool b2n_is_vector(const WfOptPhysMop* m, uint32_t vi)
 {
+    return m->op == wf_vi_op(vi) && (m->cc_scale & BUSTER_WF_VI_CS_LIST) == wf_vi_cs(vi);
+}
+
+// Whether only registers are put back between op AT and the function's return.
+static bool b2n_returns_soon(const WfOptEmitOut* emit, uint32_t at)
+{
+    uint32_t next = at + 1u;
+    while (next < emit->op_count && emit->ops[next].op == WF_MOP2_LOAD && emit->ops[next].dst_reg < BUSTER_WF_B2_XMM_BASE)
+    {
+        next += 1u;
+    }
+    return next < emit->op_count && emit->ops[next].op == WF_MACH_LEAVE;
+}
+
+// Plants PLANT at the first op of EMIT that it fits, or at every return, since the inputs may reach only one. False if there is none.
+static bool b2n_plant(const B2nNative* n, const WfOptB2FuncOut* b2, WfOptEmitOut* emit, enum B2nPlant plant)
+{
+    const bool everywhere = plant == B2N_PLANT_UNCLEARED || plant == B2N_PLANT_CLEARED;
     bool planted = plant == B2N_PLANT_NONE;
-    for (uint32_t i = 0u; i < emit->op_count && !planted; i += 1u)
+    for (uint32_t i = 0u; i < emit->op_count && (!planted || everywhere) && plant != B2N_PLANT_NONE; i += 1u)
     {
         WfOptPhysMop* const m = &emit->ops[i];
         const bool from_frame = m->op == WF_MOP2_LOAD && (m->flags & BUSTER_WF_ENC_F_MEM_TPOFF) == BUSTER_WF_PMOP_F_MEM_FRAME;
@@ -402,6 +585,27 @@ static bool b2n_plant(const B2nNative* n, WfOptEmitOut* emit, enum B2nPlant plan
             // The prologue pushes rbx first, so this is where it comes back.
             m->dst_reg = BUSTER_WF_B2_GPR_RCX;
             planted = true;
+        }
+        else if (plant == B2N_PLANT_UNCLEARED && b2n_is_vector(m, WF_VI_ZEROUPPER) && b2n_returns_soon(emit, i))
+        {
+            m->op = WF_MOP2_NOP;
+            m->cc_scale = 0u;
+            planted = true;
+        }
+        else if (plant == B2N_PLANT_CLEARED && m->op == WF_MACH_LEAVE)
+        {
+            b2n_insert(emit, i);
+            *m = (WfOptPhysMop){ .op = wf_vi_op(WF_VI_ZEROUPPER), .width = 16u, .cc_scale = wf_vi_cs(WF_VI_ZEROUPPER), .dst_reg = BUSTER_WF_B2_REG_NONE,
+                                 .src0_reg = BUSTER_WF_B2_REG_NONE, .src1_reg = BUSTER_WF_B2_REG_NONE, .idx_reg = BUSTER_WF_B2_REG_NONE };
+            i += 1u; // past the return, which has moved up
+            planted = true;
+        }
+        else if ((plant == B2N_PLANT_SLOT || plant == B2N_PLANT_HALF) && b2n_is_vector(m, WF_VI_STORE_Q) && m->src0_reg == BUSTER_WF_B2_GPR_RSP)
+        {
+            // B2nFunc.wide_slots says that the slots lie at rsp itself.
+            m->disp += plant == B2N_PLANT_SLOT ? (int32_t)b2->wide_bytes : 0;
+            m->width = plant == B2N_PLANT_HALF ? 16u : m->width;
+            planted = m->disp < (int32_t)((uint32_t)b2->wide_slot_count * b2->wide_bytes);
         }
         else if ((plant == B2N_PLANT_BESIDE || plant == B2N_PLANT_PAGE) && b2n_store_to_global(m))
         {
@@ -430,24 +634,140 @@ static bool b2n_returns_signed(const WfOptFunc* fn)
     return is_signed;
 }
 
+// Whether function FI, whose operations are B2, writes to an upper half of one of xmm0 to xmm15: in one of its operations or edges,
+// or by the calling convention, with a parameter or a call's result of more than 16 bytes in a register. A parameter in memory that
+// goes to a spill slot does as well on a target without xmm16.
+static bool b2n_dirties(const B2nNative* n, uint32_t fi, const WfOptB2FuncOut* b2)
+{
+    const WfOptFunc* const fn = &n->suite.mod.funcs[fi];
+    const uint64_t with_upper = BUSTER_WF_ISA_AVX512F | BUSTER_WF_ISA_AVX512BW | BUSTER_WF_ISA_AVX512CD | BUSTER_WF_ISA_AVX512DQ | BUSTER_WF_ISA_AVX512VL;
+    bool dirties = false;
+    for (uint32_t k = 0u; k < b2->pmop_count + b2->edge_mop_count; k += 1u)
+    {
+        const WfOptPhysMop* const m = k < b2->pmop_count ? &b2->pmops[k] : &b2->edge_mops[k - b2->pmop_count];
+        const uint32_t to = m->op == WF_MOP2_ARG_MOV ? m->cc_scale & 31u : m->dst_reg;
+        dirties = dirties || (m->width > 16u && to >= BUSTER_WF_B2_XMM_BASE && to < BUSTER_WF_B2_KMASK_BASE);
+        dirties = dirties || (m->op == WF_MOP2_RESULT && (m->cc_scale == WF_IR_ABI_VEC32 || m->cc_scale == WF_IR_ABI_VEC64));
+        dirties = dirties || (m->width > 16u && (m->op == WF_MOP2_CALL_REL || m->op == WF_MOP2_CALL_IND)); // its result, used or not
+        dirties = dirties || (m->op == WF_MOP2_PARAM_IN && m->width > 16u && (m->flags & BUSTER_WF_PMOP_F_HAS_MEM) != 0u && (fn->isa & with_upper) != with_upper);
+    }
+    for (uint32_t k = 0u; k < fn->param_count; k += 1u)
+    {
+        const WfB2iSpot* const s = &n->suite.pair.machine.spots[fn->param_off + k];
+        dirties = dirties || (s->in_regs && (s->cls == WF_IR_ABI_VEC32 || s->cls == WF_IR_ABI_VEC64));
+    }
+    return dirties;
+}
+
+// Whether function FI, whose operations are B2, has a wide value in one of xmm0 to xmm15 only where all of xmm16 to xmm31 have a use
+// as well, if its target has those. No run shows that either: such a function is right, but it needs a vzeroupper. One that passes,
+// takes or returns such a value has it in the lower registers anyway, and a scalar's register that is borrowed is saved whole.
+static bool b2n_fills_upper_first(const B2nNative* n, uint32_t fi, const WfOptB2FuncOut* b2)
+{
+    uint64_t used = 0u;
+    uint64_t holds = 0u; // by an operation that is no save
+    bool passes = (wf_ir_type_isa(WF_IR_TY_V512) & ~n->suite.mod.funcs[fi].isa) != 0u;
+    for (uint32_t k = 0u; k < b2->pmop_count + b2->edge_mop_count; k += 1u)
+    {
+        const WfOptPhysMop* const m = k < b2->pmop_count ? &b2->pmops[k] : &b2->edge_mops[k - b2->pmop_count];
+        const uint8_t regs[4] = { m->dst_reg, m->src0_reg, m->src1_reg, m->idx_reg };
+        const bool saves = m->op == WF_MOP2_SPILL_STORE || m->op == WF_MOP2_RELOAD_LOAD;
+        const bool moves = m->op == WF_MOP2_LOAD || m->op == WF_MOP2_STORE || m->op == WF_MOP2_MOV_RR || m->op == WF_MOP2_CMOVCC;
+        passes = passes || (m->width > 16u && !saves && !moves);
+        for (uint32_t r = 0u; r < 4u && m->width > 16u; r += 1u)
+        {
+            const uint64_t reg = regs[r] < BUSTER_WF_B2_PHYS_REG_COUNT ? UINT64_C(1) << regs[r] : 0u;
+            used |= reg;
+            holds |= saves ? 0u : reg;
+        }
+    }
+    return passes || ((holds >> BUSTER_WF_B2_XMM_BASE) & 0xFFFFu) == 0u || (used >> BUSTER_WF_B2_XMM_HIGH_BASE) == 0xFFFFu;
+}
+
+// What is wrong with the upper halves of xmm0 to xmm15 at a call or a return of function F that has nothing there itself: KEPT, they
+// are as they were before the run, or CLEAR. NULL if nothing is.
+static const char* b2n_judge_uppers(const B2nFunc* f, bool may_clear, bool kept, bool clear)
+{
+    return f->dirties             ? (clear ? NULL : "without a vzeroupper in a function that writes to an upper half")
+           : kept                 ? NULL
+           : clear && !may_clear ? "with a vzeroupper that nothing needs"
+           : clear                ? NULL
+                                  : "with something in an upper half that no vzeroupper follows";
+}
+
+// The function whose code for TARGET has offset AT of the block.
+static const B2nFunc* b2n_func_at(const B2nNative* n, uint32_t target, uint32_t at)
+{
+    const B2nFunc* f = &n->funcs[target][n->running];
+    if (at < f->at || at - f->at >= f->bytes)
+    {
+        uint32_t lo = 0u;
+        for (uint32_t hi = n->placed; hi - lo > 1u;)
+        {
+            const uint32_t mid = lo + (hi - lo) / 2u;
+            const B2nFunc* const at_mid = &n->funcs[n->by_place[mid] / n->suite.mod.func_count][n->by_place[mid] % n->suite.mod.func_count];
+            lo = at_mid->at <= at ? mid : lo;
+            hi = at_mid->at <= at ? hi : mid;
+        }
+        f = &n->funcs[n->by_place[lo] / n->suite.mod.func_count][n->by_place[lo] % n->suite.mod.func_count];
+    }
+    return f;
+}
+
+static void b2n_note_call(void)
+{
+    B2nNative* const n = b2n_running;
+    const uint32_t target = n->shared->target;
+    const B2nFunc* const f = b2n_func_at(n, target, (uint32_t)(b2n_back - (uint64_t)(uintptr_t)n->block) - 1u); // in the call, which may be the last
+    const char* const wrong = b2n_judge_uppers(f, n->funcs[target][n->running].may_clear, (b2n_upper_masks[0] | 3u) == 0xFFu, (b2n_upper_masks[1] | 3u) == 0xFFu);
+    n->uppers_wrong = n->uppers_wrong == NULL ? wrong : n->uppers_wrong;
+}
+
+// Whether the wide spill slots of B2 lie at multiples of their size in EMIT, which no run shows, since every move takes any address:
+// rsp is rounded down to one, and what is at rsp has a multiple of its own size for its displacement. An alloca moves rsp, and
+// there the slots are where they are.
+static bool b2n_slots_aligned(const WfOptB2FuncOut* b2, const WfOptEmitOut* emit)
+{
+    uint32_t rounded = 16u;
+    bool moves = false;
+    bool ok = true;
+    for (uint32_t i = 0u; i < b2->pmop_count; i += 1u)
+    {
+        moves = moves || b2->pmops[i].op == WF_MOP2_ALL_DYN;
+    }
+    for (uint32_t i = 0u; i < emit->op_count; i += 1u)
+    {
+        const WfOptPhysMop* const m = &emit->ops[i];
+        const bool wide = m->width > 16u && (b2n_is_vector(m, WF_VI_LOAD_Q) || b2n_is_vector(m, WF_VI_STORE_Q));
+        rounded = m->op == WF_MOP2_AND_RI && m->dst_reg == BUSTER_WF_B2_GPR_RSP ? (uint32_t)-m->disp : rounded;
+        ok = ok && (!wide || m->src0_reg != BUSTER_WF_B2_GPR_RSP || (uint32_t)m->disp % m->width == 0u);
+    }
+    return b2->wide_slot_count == 0u || moves || (ok && rounded % b2->wide_bytes == 0u);
+}
+
 // Function FI for TARGET through B2, K-Emit and the encoder to the block's end, with PLANT in it, and its relocations to the
 // list. Returns why it has no code, or NULL.
 static const char* b2n_compile(B2nNative* n, uint32_t target, uint32_t fi, enum B2nPlant plant)
 {
-    static const uint32_t isas[BUSTER_B2N_TARGETS] = { BUSTER_WF_B2_ISA_ALL, 0u };
+    static const uint32_t isas[B2N_TARGETS] = { [B2N_TARGET_FULL] = BUSTER_WF_B2_ISA_ALL, [B2N_TARGET_SWAPPED] = BUSTER_WF_B2_ISA_ALL };
     B2xSuite* const s = &n->suite;
     WfOptB2Work* const work = &s->code.work;
     B2nFunc* const f = &n->funcs[target][fi];
     WfOptB2FuncOut b2;
     WfOptEmitOut emit;
     const char* why = NULL;
+    const bool swapped = target == B2N_TARGET_SWAPPED;
     memset(&b2, 0, sizeof(b2));
     memset(&emit, 0, sizeof(emit));
     memset(f, 0, sizeof(*f));
     n->text_used = (n->text_used + 15u) & ~15u;
     work->isa = isas[target];
+    // To the compiler this one is from outside.
+    WfOptSymbol* const outside = &s->mod.syms[n->thread_syms[1]];
+    const uint8_t kind = outside->kind;
+    outside->kind = WF_IR_SYM_GLOBAL_EXTERN;
     // Without certificates, as the compiler runs it.
-    if (b2n_lacks_sha(&s->mod.funcs[fi]))
+    if (b2n_lacks_sha(n, &s->mod.funcs[fi]))
     {
         why = BUSTER_B2N_NO_SHA;
     }
@@ -455,11 +775,24 @@ static const char* b2n_compile(B2nNative* n, uint32_t target, uint32_t fi, enum 
     {
         why = "B2 gives up on it";
     }
-    else if (!wf_opt_emit_func(&work->arena, &s->mod, &s->mod.funcs[fi], &b2, work->isa, false, &emit))
+    else if (swapped && !b2n_swap_banks(&b2))
+    {
+        f->first = true;
+        f->same = true;
+    }
+    else if (!wf_opt_emit_func(&work->arena, &s->mod, &s->mod.funcs[fi], &b2, work->isa, true, &emit))
     {
         why = emit.refused;
     }
-    else if (!b2n_plant(n, &emit, plant))
+    else if (!b2n_slots_aligned(&b2, &emit))
+    {
+        why = "a wide spill slot that isn't aligned";
+    }
+    else if (!swapped && !b2n_fills_upper_first(n, fi, &b2))
+    {
+        why = "a wide value in xmm0 to xmm15 where one of xmm16 to xmm31 is free";
+    }
+    else if (!b2n_plant(n, &b2, &emit, plant))
     {
         why = "there is no place for the mistake";
     }
@@ -479,7 +812,8 @@ static const char* b2n_compile(B2nNative* n, uint32_t target, uint32_t fi, enum 
             .text_base = n->text_used,
             .relocs = relocs,
             .reloc_cap = emit.op_count + 1u,
-            .isa = UINT64_MAX, // the test itself needs AVX-512 (host_isa.h)
+            // The test itself needs AVX-512 (host_isa.h), and so do wide builtins in functions for baseline x86-64.
+            .isa = s->mod.funcs[fi].isa,
         };
         const bool room = relocs != NULL && label_off != NULL && n->consts_used + const_bytes <= BUSTER_B2N_CONST_CAP;
         const WfOptEncResult r = room ? wf_opt_enc_job(&job, &n->enc) : (WfOptEncResult){ .status = WF_ENC_ERR_OUT_CAP };
@@ -495,15 +829,25 @@ static const char* b2n_compile(B2nNative* n, uint32_t target, uint32_t fi, enum 
             f->bytes = r.bytes;
             f->consts_at = BUSTER_B2N_CONSTS_AT + n->consts_used;
             f->is_signed = b2n_returns_signed(&s->mod.funcs[fi]);
+            f->dirties = b2n_dirties(n, fi, &b2);
+            f->wide_slots = b2.wide_slot_count;
+            for (uint32_t k = 0u; k < b2.pmop_count; k += 1u)
+            {
+                const uint8_t op = b2.pmops[k].op;
+                f->wide_slots = op == WF_MOP2_STK_ARG || op == WF_MOP2_ALL_DYN || op == WF_MOP2_WIDE || op == WF_MOP2_COPY || op == WF_MOP2_MEMCPY ? 0u : f->wide_slots;
+            }
             for (uint32_t k = 0u; k < r.reloc_count; k += 1u)
             {
-                n->relocs[n->reloc_count] = (B2nReloc){ .target = target, .func = fi, .at = relocs[k].offset, .sym = relocs[k].sym_idx, .addend = relocs[k].addend };
+                n->relocs[n->reloc_count] = (B2nReloc){
+                    .target = target, .func = fi, .at = relocs[k].offset, .sym = relocs[k].sym_idx, .addend = relocs[k].addend, .type = relocs[k].type,
+                };
                 n->reloc_count += 1u;
             }
             n->text_used += r.bytes;
             n->consts_used += const_bytes;
         }
     }
+    outside->kind = kind;
     f->refused = why;
     return why;
 }
@@ -513,6 +857,23 @@ static uint32_t b2n_callee(const B2nNative* n, const B2nReloc* r)
 {
     const WfOptModule* const mod = &n->suite.mod;
     return r->sym < mod->sym_count && mod->syms[r->sym].kind == WF_IR_SYM_FUNC_DEF ? mod->syms[r->sym].func_idx : UINT32_MAX;
+}
+
+// Which of the two thread-local objects symbol SYM is.
+static uint32_t b2n_thread_of(const B2nNative* n, uint32_t sym)
+{
+    return sym == n->thread_syms[1] ? 1u : 0u;
+}
+
+// The way out to the function of clang's that NAME is IR for, or UINT32_MAX.
+static uint32_t b2n_clang_way(const char* name)
+{
+    uint32_t way = UINT32_MAX;
+    for (uint32_t k = 0u; k < B2N_WAYS - B2N_WAY_CLANG && name[0] == 'c'; k += 1u)
+    {
+        way = strcmp(name, b2n_clang_names[k]) == 0 ? B2N_WAY_CLANG + k : way;
+    }
+    return way;
 }
 
 // Where relocation R's symbol is, in the block, or 0.
@@ -529,9 +890,15 @@ static uint64_t b2n_address(const B2nNative* n, const B2nReloc* r)
     {
         at = (uint64_t)(uintptr_t)n->block + (r->sym - BUSTER_WF_EMIT_SYM_HELPER) * BUSTER_B2N_WAY_BYTES;
     }
+    else if ((r->sym & BUSTER_WF_EMIT_SYM_GOTTPOFF) != 0u)
+    {
+        // The distances are the first of the constants.
+        at = (uint64_t)(uintptr_t)n->block + BUSTER_B2N_CONSTS_AT + 8u * b2n_thread_of(n, r->sym & ~BUSTER_WF_EMIT_SYM_GOTTPOFF);
+    }
     else if (callee != UINT32_MAX)
     {
-        at = (uint64_t)(uintptr_t)n->block + n->funcs[r->target][callee].at;
+        const uint32_t way = b2n_clang_way(wf_opt_mod_sym_name(mod, r->sym));
+        at = (uint64_t)(uintptr_t)n->block + (way != UINT32_MAX ? way * BUSTER_B2N_WAY_BYTES : b2n_code(n, r->target, callee)->at);
     }
     else if (r->sym < mod->sym_count && mod->syms[r->sym].kind == WF_IR_SYM_FUNC_EXTERN)
     {
@@ -556,7 +923,9 @@ static bool b2n_link(B2nNative* n, uint32_t first)
         if (n->funcs[r->target][r->func].refused == NULL)
         {
             const uint64_t to = b2n_address(n, r);
-            const int64_t distance = (int64_t)(to + (uint64_t)(int64_t)r->addend - ((uint64_t)(uintptr_t)n->block + r->at));
+            const bool in_thread = r->type == BUSTER_WF_ENC_RELOC_TPOFF32;
+            const int64_t distance = in_thread ? b2n_thread_offset(b2n_thread_of(n, r->sym)) + r->addend
+                                               : (int64_t)(to + (uint64_t)(int64_t)r->addend - ((uint64_t)(uintptr_t)n->block + r->at));
             const int32_t field = (int32_t)distance;
             ok = ok && to != 0u && field == distance;
             memcpy(n->block + r->at, &field, sizeof(field));
@@ -583,10 +952,16 @@ static void b2n_ready(B2nNative* n)
     }
 }
 
-// The block, the module and its globals, and every function's code.
-static bool b2n_open(B2nNative* n)
+// The block, the globals of MADE's module, and every function's code.
+static bool b2n_open(B2nNative* n, const B2xSuite* made)
 {
+    uint32_t eax = 0u;
+    uint32_t ebx = 0u;
+    uint32_t ecx = 0u;
+    uint32_t edx = 0u;
     memset(n, 0, sizeof(*n));
+    n->suite = *made;
+    n->has_sha = __get_cpuid_count(7u, 0u, &eax, &ebx, &ecx, &edx) != 0 && (ebx & bit_SHA) != 0u;
     void* const block = mmap(NULL, BUSTER_B2N_BLOCK, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     void* const shared = mmap(NULL, sizeof(B2nShared), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     n->block = block != MAP_FAILED ? (uint8_t*)block : NULL;
@@ -594,18 +969,25 @@ static bool b2n_open(B2nNative* n)
     bool ok = n->block != NULL && n->shared != NULL && b2n_protect(n, true) &&
               mprotect(n->block + BUSTER_B2N_CONSTS_AT, BUSTER_B2N_CONST_CAP, PROT_READ | PROT_WRITE) == 0 &&
               mprotect(n->block + BUSTER_B2N_STACK_AT, BUSTER_B2N_STACK_CAP, PROT_READ | PROT_WRITE) == 0;
-    ok = ok && b2x_suite_open(&n->suite, (uint64_t)(uintptr_t)n->block + BUSTER_B2N_GLOBALS_AT);
+    ok = ok && b2x_suite_ready(&n->suite, (uint64_t)(uintptr_t)n->block + BUSTER_B2N_GLOBALS_AT);
     n->relocs = (B2nReloc*)malloc((size_t)BUSTER_B2N_RELOC_CAP * sizeof(B2nReloc));
-    for (uint32_t t = 0u; t < BUSTER_B2N_TARGETS; t += 1u)
+    for (uint32_t t = 0u; t < B2N_TARGETS; t += 1u)
     {
         n->funcs[t] = (B2nFunc*)calloc((size_t)n->suite.mod.func_count + 1u, sizeof(B2nFunc));
         ok = ok && n->funcs[t] != NULL;
     }
     ok = ok && n->relocs != NULL && wf_opt_ir_arena_init(&n->enc_arena, (size_t)BUSTER_B2N_OP_CAP * 72u + ((size_t)1u << 20)) &&
          wf_opt_enc_work_init(&n->enc, &n->enc_arena, BUSTER_B2N_OP_CAP);
+    n->by_place = (uint32_t*)malloc(((size_t)n->suite.mod.func_count + 1u) * B2N_TARGETS * sizeof(uint32_t));
+    n->beside = (uint8_t*)calloc((size_t)n->suite.mod.func_count + 1u, 1u);
+    ok = ok && n->by_place != NULL && n->beside != NULL;
+    for (uint32_t c = 0u; c < n->suite.gen.count && ok; c += 1u)
+    {
+        n->beside[n->suite.mod.syms[n->suite.gen.cases[c].sym].func_idx] = n->suite.gen.cases[c].beside != 0u ? 1u : 0u;
+    }
     for (uint32_t i = 0u; i < n->suite.globals && ok; i += 1u)
     {
-        const WfInterpObj* const o = &n->suite.fresh.objs[i];
+        WfInterpObj* const o = &n->suite.fresh.objs[i];
         void* const at = (void*)(uintptr_t)o->page_base;
         ok = o->page_base + o->mapped_bytes < (uint64_t)(uintptr_t)n->block + BUSTER_B2N_BLOCK && mprotect(at, o->mapped_bytes, PROT_READ | PROT_WRITE) == 0;
         if (ok)
@@ -613,15 +995,26 @@ static bool b2n_open(B2nNative* n)
             memcpy(at, o->data, o->mapped_bytes);
             ok = o->readonly == 0u || mprotect(at, o->mapped_bytes, PROT_READ) == 0;
         }
+        for (uint32_t k = 0u; k < 2u; k += 1u)
+        {
+            const uint32_t sym = b2x_symbol(&n->suite, b2n_thread_names[k]);
+            const bool its = sym < n->suite.mod.sym_count && n->suite.fresh.sym_addr[sym] == o->base;
+            n->thread_syms[k] = its ? sym : n->thread_syms[k];
+            n->thread_objs[k] = its && o->size == BUSTER_B2N_THREAD_BYTES ? o : n->thread_objs[k];
+        }
     }
+    ok = ok && n->thread_objs[0] != NULL && n->thread_objs[1] != NULL;
     if (ok)
     {
+        const int64_t offsets[2] = { b2n_thread_offset(0u), b2n_thread_offset(1u) };
+        memcpy(n->block + BUSTER_B2N_CONSTS_AT, offsets, sizeof(offsets));
+        n->consts_used = sizeof(offsets);
         for (uint32_t k = 0u; k < B2N_WAYS; k += 1u)
         {
-            // movabs r11, the function; movabs r10, b2n_outside; jmp r10
+            // movabs r11, the function; movabs r10, b2n_outside or b2n_outside_wide; jmp r10
             uint8_t* const at = n->block + k * BUSTER_B2N_WAY_BYTES;
             const uint64_t to = b2n_way(k);
-            const uint64_t through = (uint64_t)(uintptr_t)(void*)b2n_outside;
+            const uint64_t through = k < B2N_WAY_CLANG ? (uint64_t)(uintptr_t)(void*)b2n_outside : (uint64_t)(uintptr_t)(void*)b2n_outside_wide;
             const uint8_t bytes[23] = { [0] = 0x49u, [1] = 0xBBu, [10] = 0x49u, [11] = 0xBAu, [20] = 0x41u, [21] = 0xFFu, [22] = 0xE2u };
             memcpy(at, bytes, sizeof(bytes));
             memcpy(at + 2u, &to, 8u);
@@ -630,13 +1023,24 @@ static bool b2n_open(B2nNative* n)
         n->text_used = B2N_WAYS * BUSTER_B2N_WAY_BYTES;
         for (uint32_t fi = 0u; fi < n->suite.mod.func_count; fi += 1u)
         {
-            const B2nFunc* before = NULL;
-            for (uint32_t t = 0u; t < BUSTER_B2N_TARGETS; t += 1u)
+            const WfOptFunc* const fn = &n->suite.mod.funcs[fi];
+            const B2nFunc* const first = &n->funcs[B2N_TARGET_FULL][fi];
+            const bool swaps = (wf_ir_type_isa(WF_IR_TY_V512) & ~fn->isa) == 0u && b2n_only_wide(fn);
+            for (uint32_t t = 0u; t < B2N_TARGETS; t += 1u)
             {
-                (void)b2n_compile(n, t, fi, B2N_PLANT_NONE);
                 B2nFunc* const f = &n->funcs[t][fi];
-                f->same = before != NULL && f->bytes == before->bytes && memcmp(n->block + f->at, n->block + before->at, f->bytes) == 0;
-                before = f;
+                f->first = t == B2N_TARGET_SWAPPED && !swaps;
+                f->same = f->first;
+                if (!f->first)
+                {
+                    (void)b2n_compile(n, t, fi, B2N_PLANT_NONE);
+                }
+                if (!f->first)
+                {
+                    n->by_place[n->placed] = t * n->suite.mod.func_count + fi;
+                    n->placed += f->refused == NULL ? 1u : 0u;
+                    f->same = f != first && f->bytes == first->bytes && memcmp(n->block + f->at, n->block + first->at, f->bytes) == 0;
+                }
             }
         }
         // A function that names one without code has none either.
@@ -646,10 +1050,36 @@ static bool b2n_open(B2nNative* n)
             for (uint32_t k = 0u; k < n->reloc_count; k += 1u)
             {
                 const uint32_t callee = b2n_callee(n, &n->relocs[k]);
-                B2nFunc* const funcs = n->funcs[n->relocs[k].target];
-                if (callee != UINT32_MAX && funcs[callee].refused != NULL && funcs[n->relocs[k].func].refused == NULL)
+                B2nFunc* const f = &n->funcs[n->relocs[k].target][n->relocs[k].func];
+                if (callee != UINT32_MAX && b2n_code(n, n->relocs[k].target, callee)->refused != NULL && f->refused == NULL)
                 {
-                    funcs[n->relocs[k].func].refused = "a call to one of the others";
+                    f->refused = "a call to one of the others";
+                    changed = true;
+                }
+            }
+        }
+        // Nor is an upper half that something else may clear in a function's hands. A call through a pointer may be to any.
+        for (uint32_t k = 0u; k < n->placed; k += 1u)
+        {
+            const uint32_t fi = n->by_place[k] % n->suite.mod.func_count;
+            const WfOptFunc* const fn = &n->suite.mod.funcs[fi];
+            B2nFunc* const f = &n->funcs[n->by_place[k] / n->suite.mod.func_count][fi];
+            f->may_clear = f->dirties;
+            for (uint32_t i = 0u; i < fn->inst_count; i += 1u)
+            {
+                f->may_clear = f->may_clear || fn->insts[i].op == WF_IR_OP_CALL_IND;
+            }
+        }
+        for (bool changed = true; changed;)
+        {
+            changed = false;
+            for (uint32_t k = 0u; k < n->reloc_count; k += 1u)
+            {
+                const uint32_t callee = b2n_callee(n, &n->relocs[k]);
+                B2nFunc* const f = &n->funcs[n->relocs[k].target][n->relocs[k].func];
+                if (callee != UINT32_MAX && b2n_code(n, n->relocs[k].target, callee)->may_clear && !f->may_clear)
+                {
+                    f->may_clear = true;
                     changed = true;
                 }
             }
@@ -668,7 +1098,9 @@ static void b2n_close(B2nNative* n)
     b2x_suite_close(&n->suite);
     wf_opt_ir_arena_destroy(&n->enc_arena);
     free(n->relocs);
-    for (uint32_t t = 0u; t < BUSTER_B2N_TARGETS; t += 1u)
+    free(n->by_place);
+    free(n->beside);
+    for (uint32_t t = 0u; t < B2N_TARGETS; t += 1u)
     {
         free(n->funcs[t]);
     }
@@ -718,24 +1150,32 @@ static enum B2nVerdict b2n_same_globals(B2nNative* n, bool whole)
 // Puts ARGS where the calling convention has them, on a stack of the block's.
 static void b2n_place_args(B2nNative* n, B2nCall* call, const WfInterpVal* args, uint32_t argc)
 {
-    uint8_t memory[16u * BUSTER_B2X_ARG_CAP];
+    uint8_t memory[128u * BUSTER_B2X_ARG_CAP];
     WfB2iAbi at = { 0u, 0u, 0u };
+    bool asks = false; // for more than 16 bytes' alignment
     memset(memory, (int)(uint8_t)BUSTER_B2N_GARBAGE, sizeof(memory));
-    memset(call, (int)(uint8_t)BUSTER_B2N_GARBAGE, sizeof(*call));
+    memset(call, (int)(uint8_t)BUSTER_B2N_GARBAGE, offsetof(B2nCall, zmm));
+    memset(call->zmm, BUSTER_B2N_UPPER, sizeof(call->zmm));
     for (uint32_t k = 0u; k < argc; k += 1u)
     {
         const WfB2iSpot s = wf_b2i_next_arg(&at, args[k].ty, WF_IR_ABI_NONE, 0u);
         const uint32_t bytes = wf_ir_type_bytes(args[k].ty);
+        const WfB2iWide value = wf_b2i_untyped(&n->suite.pair.machine, &args[k]);
         const __uint128_t garbage = (__uint128_t)BUSTER_B2N_GARBAGE << 64 | BUSTER_B2N_GARBAGE;
         const __uint128_t mask = wf_b2i_mask(bytes);
-        const __uint128_t bits = (wf_b2i_untyped(&n->suite.pair.machine, &args[k]).v & mask) | (garbage & ~mask);
-        if (!s.in_regs)
+        const __uint128_t bits = (wf_b2i_narrow(&value).v & mask) | (garbage & ~mask);
+        asks = asks || (bytes > 16u && !s.in_regs);
+        if (bytes > 16u)
+        {
+            memcpy(s.in_regs ? call->zmm[s.reg[0] - BUSTER_WF_B2_XMM_BASE] : memory + s.stack, value.v, bytes);
+        }
+        else if (!s.in_regs)
         {
             memcpy(memory + s.stack, &bits, bytes <= 8u ? 8u : 16u);
         }
         else if (s.reg[0] >= BUSTER_WF_B2_XMM_BASE)
         {
-            memcpy(call->xmm[s.reg[0] - BUSTER_WF_B2_XMM_BASE], &bits, 16u);
+            memcpy(call->zmm[s.reg[0] - BUSTER_WF_B2_XMM_BASE], &bits, 16u);
         }
         else
         {
@@ -745,7 +1185,9 @@ static void b2n_place_args(B2nNative* n, B2nCall* call, const WfInterpVal* args,
         n->shared->args[k] = bits & mask;
     }
     n->shared->argc = argc;
-    const uint32_t room = (at.stack + 15u) & ~15u;
+    // At a multiple of 64 for the vectors that ask for it, and otherwise at every multiple of 16 in turn: a function that needs more
+    // has to see to it.
+    const uint32_t room = ((at.stack + 63u) & ~63u) + (asks ? 0u : 16u * (uint32_t)(n->shared->runs % 4u));
     uint8_t* const rsp = n->block + BUSTER_B2N_STACK_AT + BUSTER_B2N_STACK_CAP - 64u - room;
     memcpy(rsp, memory, at.stack);
     memset(rsp - BUSTER_B2N_DIRTY, (int)(uint8_t)BUSTER_B2N_GARBAGE, BUSTER_B2N_DIRTY);
@@ -779,6 +1221,42 @@ static bool b2n_kept(B2xPair* p, const B2nCall* before, const B2nCall* after)
     return what == NULL;
 }
 
+// Whether the upper halves are right after function FI returned, whose result has RESULT bytes, and at the calls that it made.
+static bool b2n_right_uppers(B2nNative* n, uint32_t target, uint32_t fi, const B2nCall* after, uint32_t result)
+{
+    const B2nFunc* const f = &n->funcs[target][fi];
+    const char* wrong = n->uppers_wrong;
+    const bool at_call = wrong != NULL;
+    if (wrong == NULL && result <= 16u)
+    {
+        const __m512i v_old = _mm512_set1_epi8(BUSTER_B2N_UPPER);
+        uint32_t kept = 0xFFu;
+        uint32_t clear = 0xFFu;
+        for (uint32_t r = 0u; r < 16u; r += 1u)
+        {
+            const __m512i v = _mm512_loadu_si512((const void*)after->zmm[r]);
+            kept &= _mm512_cmpeq_epi64_mask(v, v_old) | 3u;
+            clear &= _mm512_testn_epi64_mask(v, v) | 3u;
+        }
+        wrong = b2n_judge_uppers(f, f->may_clear, kept == 0xFFu, clear == 0xFFu);
+    }
+    if (wrong != NULL)
+    {
+        snprintf(n->suite.pair.why, sizeof(n->suite.pair.why), "%s %s", at_call ? "calls" : "returns", wrong);
+    }
+    return wrong == NULL;
+}
+
+// Copies the thread-local objects from the block to this thread, or BACK.
+static void b2n_thread_copy(B2nNative* n, bool back)
+{
+    for (uint32_t k = 0u; k < 2u; k += 1u)
+    {
+        uint8_t* const in_block = (uint8_t*)(uintptr_t)n->thread_objs[k]->base;
+        memcpy(back ? in_block : b2n_thread[k], back ? b2n_thread[k] : in_block, BUSTER_B2N_THREAD_BYTES);
+    }
+}
+
 // Calls function SYM's code for TARGET after its run as IR, and compares.
 static enum B2nVerdict b2n_call(B2nNative* n, uint32_t target, uint32_t sym, const WfInterpVal* args, uint32_t argc)
 {
@@ -792,16 +1270,22 @@ static enum B2nVerdict b2n_call(B2nNative* n, uint32_t target, uint32_t sym, con
     call.target = (uint64_t)(uintptr_t)n->block + n->funcs[target][n->suite.mod.syms[sym].func_idx].at;
     call.wants_st0 = ty == WF_IR_TY_F80 ? 1u : 0u;
     const B2nCall before = call;
+    n->running = n->suite.mod.syms[sym].func_idx;
+    n->uppers_wrong = NULL;
+    b2n_thread_copy(n, false);
     b2n_enter(&call);
-    if (b2n_kept(p, &before, &call))
+    b2n_thread_copy(n, true);
+    if (b2n_kept(p, &before, &call) && b2n_right_uppers(n, target, n->running, &call, bytes))
     {
+        const bool wide = wf_ir_type_is_wide_vec(ty);
+        const uint8_t defined[64] = { 0u };
         WfB2iVal value = wf_b2i_const(call.gpr[BUSTER_WF_B2_GPR_RAX]);
         value.v |= ty == WF_IR_TY_I128 ? (__uint128_t)call.gpr[BUSTER_WF_B2_GPR_RDX] << 64 : 0u;
         if (ty == WF_IR_TY_F80 || wf_b2i_is_sse(ty))
         {
-            memcpy(&value.v, ty == WF_IR_TY_F80 ? call.st0 : call.xmm[0], 16u);
+            memcpy(&value.v, ty == WF_IR_TY_F80 ? call.st0 : call.zmm[0], 16u);
         }
-        const WfInterpVal typed = wf_b2i_typed(&p->machine, value, ty);
+        const WfInterpVal typed = wide ? wf_b2i_typed_bytes(&p->machine, call.zmm[0], defined, ty, bytes) : wf_b2i_typed(&p->machine, value, ty);
         // Callers that clang compiles take a narrow result as extended to 32 bits, with its sign where the IR says so.
         const uint32_t unused = ty == WF_IR_TY_I1 || ty == WF_IR_TY_I8 || ty == WF_IR_TY_I16 ? 32u - 8u * bytes : 0u;
         const uint32_t high = (uint32_t)value.v << unused;
@@ -866,12 +1350,13 @@ static enum B2nVerdict b2n_run_case(B2nNative* n, uint32_t target, const B2xCase
 
 static uint32_t b2n_func_of(const B2nNative* n, uint32_t at)
 {
-    return n->suite.mod.syms[b2x_symbol(&n->suite, n->suite.gen.cases[at].name)].func_idx;
+    return n->suite.mod.syms[n->suite.gen.cases[at].sym].func_idx;
 }
 
 static const char* b2n_target_name(uint32_t target)
 {
-    return target == 0u ? "native code" : "native code for baseline x86-64";
+    static const char* const names[B2N_TARGETS] = { "native code", "native code for baseline x86-64", "native code with other vector registers" };
+    return names[target];
 }
 
 // The child: runs the cases from FIRST to before LAST that have code, and never returns.
@@ -885,12 +1370,13 @@ static void b2n_child(B2nNative* n, uint32_t first, uint32_t last, uint32_t cap,
         (void)signal(fatal[k], SIG_DFL);
     }
     b2n_printing = &n->suite.pair.machine.st;
+    b2n_running = n;
     for (uint32_t i = first; i < last; i += 1u)
     {
         const uint32_t fi = b2n_func_of(n, i);
         enum B2nVerdict v = B2N_MATCHES;
         n->shared->at = i;
-        for (uint32_t t = 0u; t < BUSTER_B2N_TARGETS && v == B2N_MATCHES; t += 1u)
+        for (uint32_t t = 0u; t < B2N_TARGETS && v == B2N_MATCHES; t += 1u)
         {
             const B2nFunc* const f = &n->funcs[t][fi];
             if (f->refused == NULL && !f->same)
@@ -975,22 +1461,34 @@ static const B2nRefusal b2n_refusals[] = {
     { "a shift narrower than 32 bits", 2u },
     { "a local aligned to more than 16 bytes", 1u },
     { "a long double operation the scalar path doesn't expand", 1u },
-    { "a switch on an index narrower than 32 bits", 3u }, // one, and its twins
+    { "a switch on an index narrower than 32 bits", 3u }, // one, and its twins with homes
 };
 #define BUSTER_B2N_REFUSALS ((uint32_t)(sizeof(b2n_refusals) / sizeof(b2n_refusals[0])))
 
-// Whether the functions without code are those that b2n_refusals counts, and prints them.
+// Whether the functions without code are those that b2n_refusals counts, and their twins with wide values, and prints them.
 static bool b2n_check_refusals(const B2nNative* n)
 {
+    const B2xGen* const g = &n->suite.gen;
     bool ok = true;
-    for (uint32_t t = 0u; t < BUSTER_B2N_TARGETS; t += 1u)
+    for (uint32_t t = 0u; t < B2N_TARGETS; t += 1u)
     {
         uint32_t counts[BUSTER_B2N_REFUSALS] = { 0u };
         uint32_t others = 0u;
         uint32_t sha = 0u;
+        for (uint32_t c = 0u; c < g->count; c += 1u)
+        {
+            const char* const why = b2n_code(n, t, b2n_func_of(n, c))->refused;
+            const char* const original = g->cases[c].beside != 0u ? b2n_code(n, t, b2n_func_of(n, g->cases[c].beside - 1u))->refused : why;
+            if ((why == NULL) != (original == NULL) || (why != NULL && strcmp(why, original) != 0))
+            {
+                fprintf(stderr, "[exec] FAIL: %s as %s: %s, but without its wide values: %s\n", g->cases[c].name, b2n_target_name(t), why != NULL ? why : "there is some",
+                        original != NULL ? original : "there is some");
+                ok = false;
+            }
+        }
         for (uint32_t fi = 0u; fi < n->suite.mod.func_count; fi += 1u)
         {
-            const char* const why = n->funcs[t][fi].refused;
+            const char* const why = n->beside[fi] != 0u ? NULL : b2n_code(n, t, fi)->refused;
             const bool lacks = why != NULL && strcmp(why, BUSTER_B2N_NO_SHA) == 0;
             bool known = why == NULL || lacks;
             for (uint32_t k = 0u; k < BUSTER_B2N_REFUSALS && !known; k += 1u)
@@ -1016,10 +1514,11 @@ static bool b2n_check_refusals(const B2nNative* n)
         }
         for (uint32_t fi = 0u; fi < n->suite.mod.func_count && !same; fi += 1u)
         {
-            if (n->funcs[t][fi].refused != NULL)
+            const char* const why = b2n_code(n, t, fi)->refused;
+            if (why != NULL && n->beside[fi] == 0u)
             {
                 fprintf(stderr, "[exec] FAIL: other functions than b2n_refusals counts have no %s: %s: %s\n", b2n_target_name(t),
-                        wf_opt_mod_sym_name(&n->suite.mod, n->suite.mod.funcs[fi].sym_id), n->funcs[t][fi].refused);
+                        wf_opt_mod_sym_name(&n->suite.mod, n->suite.mod.funcs[fi].sym_id), why);
             }
         }
         ok = ok && same;
@@ -1042,6 +1541,28 @@ static bool b2n_shows_operations(const B2xCase* c, const WfOptFunc* fn)
     return shows;
 }
 
+// Whether function FI of case C shows mistake PLANT, wherever b2n_plant puts it.
+static bool b2n_shows(const B2nNative* n, const B2xCase* c, uint32_t fi, uint32_t plant)
+{
+    const B2nFunc* const f = &n->funcs[0][fi];
+    const WfOptFunc* const fn = &n->suite.mod.funcs[fi];
+    bool shows = f->refused == NULL;
+    if (plant == B2N_PLANT_OPERATION)
+    {
+        shows = shows && b2n_shows_operations(c, fn);
+    }
+    else if (plant == B2N_PLANT_CLEARED)
+    {
+        shows = shows && !f->dirties && !f->may_clear;
+    }
+    else if (plant == B2N_PLANT_SLOT || plant == B2N_PLANT_HALF)
+    {
+        // A scalar's register is saved whole as well, and may lose what is above it.
+        shows = shows && f->wide_slots > 1u && b2n_only_wide(fn);
+    }
+    return shows;
+}
+
 // Plants each kind of mistake in functions all over the suite, one at a time, and runs them. Each must be found, and as what it
 // is.
 static bool b2n_faults(B2nNative* n, uint32_t inputs)
@@ -1051,12 +1572,20 @@ static bool b2n_faults(B2nNative* n, uint32_t inputs)
         [B2N_PLANT_REGISTER] = "rbx not put back",
         [B2N_PLANT_BESIDE] = "a store right behind a global",
         [B2N_PLANT_PAGE] = "a store to the page behind it",
+        [B2N_PLANT_UNCLEARED] = "no vzeroupper at the return",
+        [B2N_PLANT_CLEARED] = "a needless vzeroupper",
+        [B2N_PLANT_SLOT] = "a store to the next wide slot",
+        [B2N_PLANT_HALF] = "16 bytes of a wide value stored",
     };
     static const enum B2nVerdict wanted[B2N_PLANTS] = {
         [B2N_PLANT_OPERATION] = B2N_DIFFERS,
         [B2N_PLANT_REGISTER] = B2N_REGISTERS,
         [B2N_PLANT_BESIDE] = B2N_OUTSIDE,
         [B2N_PLANT_PAGE] = B2N_CRASHES,
+        [B2N_PLANT_UNCLEARED] = B2N_REGISTERS,
+        [B2N_PLANT_CLEARED] = B2N_REGISTERS,
+        [B2N_PLANT_SLOT] = B2N_DIFFERS,
+        [B2N_PLANT_HALF] = B2N_DIFFERS,
     };
     bool ok = true;
     for (uint32_t plant = B2N_PLANT_NONE + 1u; plant < B2N_PLANTS; plant += 1u)
@@ -1072,8 +1601,7 @@ static bool b2n_faults(B2nNative* n, uint32_t inputs)
             const uint32_t text_used = n->text_used;
             const uint32_t consts_used = n->consts_used;
             const uint32_t reloc_count = n->reloc_count;
-            const bool shows = plant != B2N_PLANT_OPERATION || b2n_shows_operations(&n->suite.gen.cases[i], &n->suite.mod.funcs[fi]);
-            if (was.refused == NULL && shows && b2n_protect(n, true))
+            if (b2n_shows(n, &n->suite.gen.cases[i], fi, plant) && b2n_protect(n, true))
             {
                 if (b2n_compile(n, 0u, fi, (enum B2nPlant)plant) == NULL && b2n_link(n, reloc_count) && b2n_protect(n, false))
                 {
@@ -1127,26 +1655,27 @@ static bool b2n_fault_exponent(B2nNative* n, uint32_t inputs)
     return seen;
 }
 
-// Every generated function as native code over INPUTS inputs at most and, with FAULTS, with mistakes in some.
-static bool b2n_run_suite(uint32_t inputs, bool faults)
+// Every generated function of MADE, which this closes, as native code over INPUTS inputs at most and, with FAULTS, with mistakes
+// in some.
+static bool b2n_run_suite(const B2xSuite* made, uint32_t inputs, bool faults)
 {
     B2nNative* const n = (B2nNative*)calloc(1u, sizeof(B2nNative));
     const uint64_t t0 = b2x_now_ns();
-    bool ok = n != NULL && b2n_open(n);
+    bool ok = n != NULL && b2n_open(n, made);
     if (ok)
     {
         const uint64_t t1 = b2x_now_ns();
-        uint32_t twice = 0u;
-        for (uint32_t i = 0u; i < n->suite.gen.count; i += 1u)
+        uint32_t again[B2N_TARGETS] = { 0u };
+        for (uint32_t i = 0u; i < n->suite.gen.count * B2N_TARGETS; i += 1u)
         {
-            const B2nFunc* const f = &n->funcs[1][b2n_func_of(n, i)];
-            twice += f->refused == NULL && !f->same ? 1u : 0u;
+            const B2nFunc* const f = &n->funcs[i % B2N_TARGETS][b2n_func_of(n, i / B2N_TARGETS)];
+            again[i % B2N_TARGETS] += f->refused == NULL && !f->same ? 1u : 0u;
         }
         b2n_run(n, 0u, n->suite.gen.count, inputs, false);
         const uint32_t* const counts = n->shared->counts;
-        printf("[exec] native: %u functions, %u of them also for baseline x86-64, over %llu inputs: %u match the IR, %u differ, %u lose a register or a mode, %u write beside a global, %u crash (%.0f ms, and %.0f ms to compile)\n",
-               n->suite.gen.count, twice, (unsigned long long)n->shared->runs, counts[B2N_MATCHES], counts[B2N_DIFFERS], counts[B2N_REGISTERS], counts[B2N_OUTSIDE], counts[B2N_CRASHES],
-               (double)(b2x_now_ns() - t1) / 1e6, (double)(t1 - t0) / 1e6);
+        printf("[exec] native: %u functions, %u of them also for baseline x86-64 and %u with other vector registers, over %llu inputs: %u match the IR, %u differ, %u lose a register or a mode, %u write beside a global, %u crash (%.0f ms, and %.0f ms to compile)\n",
+               n->suite.gen.count, again[B2N_TARGET_BASELINE], again[B2N_TARGET_SWAPPED], (unsigned long long)n->shared->runs, counts[B2N_MATCHES], counts[B2N_DIFFERS], counts[B2N_REGISTERS], counts[B2N_OUTSIDE],
+               counts[B2N_CRASHES], (double)(b2x_now_ns() - t1) / 1e6, (double)(t1 - t0) / 1e6);
         ok = counts[B2N_MATCHES] != 0u && counts[B2N_DIFFERS] + counts[B2N_REGISTERS] + counts[B2N_OUTSIDE] + counts[B2N_CRASHES] == 0u;
         ok = b2n_check_refusals(n) && ok;
         ok = (!faults || b2n_faults(n, inputs)) && ok;
@@ -1164,12 +1693,14 @@ static bool b2n_run_suite(uint32_t inputs, bool faults)
 static bool b2n_show(const char* name)
 {
     B2nNative* const n = (B2nNative*)calloc(1u, sizeof(B2nNative));
-    bool ok = n != NULL && b2n_open(n);
+    B2xSuite* const s = (B2xSuite*)calloc(1u, sizeof(B2xSuite));
+    bool ok = n != NULL && s != NULL && b2x_suite_make(s, 1u) && b2n_open(n, s);
+    free(s);
     for (uint32_t i = 0u; ok && i < n->suite.gen.count; i += 1u)
     {
         if (strcmp(n->suite.gen.cases[i].name, name) == 0)
         {
-            for (uint32_t t = 0u; t < BUSTER_B2N_TARGETS; t += 1u)
+            for (uint32_t t = 0u; t < B2N_TARGETS; t += 1u)
             {
                 const B2nFunc* const f = &n->funcs[t][b2n_func_of(n, i)];
                 printf("[exec] %s: %s", b2n_target_name(t), f->refused != NULL ? "none, for it has " : f->same ? "the same" : "");

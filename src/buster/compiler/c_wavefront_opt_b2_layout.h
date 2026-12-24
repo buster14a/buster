@@ -23,12 +23,13 @@
 #define BUSTER_WF_B2_REG_NONE UINT8_C(0xFF)
 #define BUSTER_WF_B2_SLOT_NONE UINT16_C(0xFFFF)
 
-// Physical register numbering (unified 0..39 space):
+// Physical register numbering (unified 0..63 space):
 //   0..15  : GPR  (rax=0, rcx=1, rdx=2, rbx=3, rsp=4[res], rbp=5[res], rsi=6, rdi=7, r8=8..r15=15)
 //   16..31 : XMM/YMM/ZMM (xmm0=16..xmm15=31)
 //   32..39 : Opmask (k0=32[res], k1=33..k7=39)
-//   48..63 : XMM/YMM/ZMM (xmm16=48..xmm31=63), in the encoder's vector instructions alone (c_wavefront_opt_vec.h). Bit 4 is
-//            set in every vector register's number. 40..47 are no registers. B2 allocates none of these.
+//   40..47 : no registers
+//   48..63 : XMM/YMM/ZMM (xmm16=48..xmm31=63), for wide values, those of 32 and 64 bytes, in functions with AVX-512. Bit 4 is
+//            set in every vector register's number.
 #define BUSTER_WF_B2_GPR_RAX 0u
 #define BUSTER_WF_B2_GPR_RCX 1u
 #define BUSTER_WF_B2_GPR_RDX 2u
@@ -49,13 +50,13 @@
 #define BUSTER_WF_B2_XMM_BASE 16u
 #define BUSTER_WF_B2_KMASK_BASE 32u
 #define BUSTER_WF_B2_XMM_HIGH_BASE 48u
-#define BUSTER_WF_B2_PHYS_REG_COUNT 40u
+#define BUSTER_WF_B2_PHYS_REG_COUNT 64u
 
 // Allocatable masks inside each 16-lane register class (rsp=4 & rbp=5 reserved per #5520/#5525).
 #define BUSTER_WF_B2_GPR_ALLOC_MASK UINT16_C(0xFFCF)
 #define BUSTER_WF_B2_GPR_CALLER_MASK UINT16_C(0x0FC7) // rax,rcx,rdx,rsi,rdi,r8,r9,r10,r11
 #define BUSTER_WF_B2_GPR_CALLEE_MASK UINT16_C(0xF008) // rbx,r12,r13,r14,r15
-#define BUSTER_WF_B2_XMM_ALLOC_MASK UINT16_C(0xFFFF)  // xmm0..xmm15 (all caller-saved in SysV ABI)
+#define BUSTER_WF_B2_XMM_ALLOC_MASK UINT16_C(0xFFFF)  // xmm0..xmm15 and, for wide values, xmm16..xmm31 (all caller-saved in SysV ABI)
 #define BUSTER_WF_B2_K_ALLOC_MASK UINT16_C(0x00FE)    // k1..k7 (k0 reserved)
 
 enum WfOptRegClass
@@ -99,17 +100,18 @@ static inline uint8_t wf_b2_reg_rclass(uint8_t preg)
     {
         rc = WF_B2_RC_GPR;
     }
-    else if (preg < 32u)
+    else if (preg < BUSTER_WF_B2_PHYS_REG_COUNT && (preg & 16u) != 0u)
     {
         rc = WF_B2_RC_XMM;
     }
-    else if (preg < 40u)
+    else if (preg >= 32u && preg < 40u)
     {
         rc = WF_B2_RC_K;
     }
     return rc;
 }
 
+// A register's number in its class: 0 to 15, 0 to 31 for a vector register, 0 to 7 for a mask; 0 for what is no register.
 static inline uint8_t wf_b2_reg_lane(uint8_t preg)
 {
     uint8_t lane = 0u;
@@ -117,11 +119,11 @@ static inline uint8_t wf_b2_reg_lane(uint8_t preg)
     {
         lane = preg;
     }
-    else if (preg < 32u)
+    else if (preg < BUSTER_WF_B2_PHYS_REG_COUNT && (preg & 16u) != 0u)
     {
-        lane = (uint8_t)(preg - 16u);
+        lane = (uint8_t)((preg & 15u) + (preg >= BUSTER_WF_B2_XMM_HIGH_BASE ? 16u : 0u));
     }
-    else if (preg < 40u)
+    else if (preg >= 32u && preg < 40u)
     {
         lane = (uint8_t)(preg - 32u);
     }
@@ -137,7 +139,7 @@ static inline uint8_t wf_b2_make_reg(uint8_t rc, uint8_t lane)
     }
     else if (rc == WF_B2_RC_XMM)
     {
-        preg = (uint8_t)(16u + lane);
+        preg = (uint8_t)(lane + (lane < 16u ? BUSTER_WF_B2_XMM_BASE : BUSTER_WF_B2_XMM_HIGH_BASE - 16u));
     }
     else if (rc == WF_B2_RC_K)
     {
@@ -441,7 +443,7 @@ typedef struct WfOptB2EntryLoc WfOptB2EntryLoc;
 struct WfOptB2EntryLoc
 {
     uint32_t val;
-    uint8_t reg;  // 0..39 or REG_NONE
+    uint8_t reg;  // a physical register or REG_NONE
     uint8_t pad0;
     uint16_t slot; // 0..S-1 or SLOT_NONE
 };
@@ -505,6 +507,14 @@ struct WfOptB2FuncOut
     uint32_t static_alloca_bytes;
     uint16_t callee_saved_mask;
     uint16_t scratch_slot; // dedicated emergency swap slot when needed
+
+    // Spill slots have 16 bytes and lie in the frame, below rbp, so an access to one has a negative displacement. A function
+    // with wide values (32 or 64 bytes) has a second group, for these alone: slot wide_slot_first + J is wide_bytes bytes at
+    // displacement J * wide_bytes, which is zero or more, from a place that K-Emit chooses. Only an access to a spill slot
+    // says that: SPILL_STORE, RELOAD_LOAD, a folded spill (FOLDED_SPILL), and an ARG_MOV or PARAM_IN with HAS_MEM | MEM_FRAME.
+    uint16_t wide_slot_first;
+    uint16_t wide_slot_count; // with the emergency slots that the moves use
+    uint8_t wide_bytes;       // the size of the function's widest value, 32 or 64, or 0 when it has no wide one
 };
 
 typedef struct WfOptB2VerifyErr WfOptB2VerifyErr;

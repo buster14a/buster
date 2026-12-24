@@ -4,7 +4,7 @@
 // block writes the phi's argument to its home, and the rows that used the phi read the home, or a copy of it where the home
 // may have been written again. Every second twin keeps about a quarter of its phis. One more home is written by every block and never read. X_rebuilt is the SSA form that
 // wf_opt_homes_to_ssa makes of X_homes for the vectorizers. Both must do what X does. They are printed and parsed with the other
-// functions, so whatever runs those runs these too.
+// functions, so whatever runs those runs these too. Behind each function comes its twin with wide values (wf_opt_b2_exec_wide.c).
 // wf_opt_b2_exec.c includes this file.
 #pragma once
 
@@ -293,9 +293,10 @@ static void b2x_twin_put(B2xGen* g, const WfOptModule* mod, uint32_t fi, uint32_
     size_t len = 0u;
     char head[96];
     const int n = snprintf(head, sizeof(head), "\nfn @%s(", g->cases[c].name);
-    if (g->count < BUSTER_B2X_CASE_CAP && wf_opt_print_func_ir(mod, fi, text, room, &len) && strncmp(text, head, (size_t)n) == 0)
+    if (g->count < BUSTER_B2X_CASE_CAP && wf_opt_print_func_ir(mod, fi, text, room - 1u, &len) && strncmp(text, head, (size_t)n) == 0)
     {
-        B2xCase* const twin = &g->cases[g->count];
+        const uint32_t at = g->count;
+        B2xCase* const twin = &g->cases[at];
         g->count += 1u;
         const int named = snprintf(twin->name, sizeof(twin->name), "%s%s", g->cases[c].name, suffix);
         twin->inputs = g->cases[c].inputs;
@@ -307,6 +308,7 @@ static void b2x_twin_put(B2xGen* g, const WfOptModule* mod, uint32_t fi, uint32_
         {
             memcpy(g->text + g->used, text + n, body);
             g->used += body;
+            g->failed = !b2x_add_beside(g, mod, fi, at, text, len) || g->failed;
         }
         else
         {
@@ -325,15 +327,17 @@ static bool b2x_add_twins(B2xGen* g, WfOptModule* mod, char* err, size_t err_cap
     WfOptIrArena arena;
     const size_t room = (size_t)1u << 20;
     char* const text = (char*)malloc(room);
-    bool ok = text != NULL && wf_opt_ir_arena_init(&arena, UINT64_C(64) << 20);
+    bool ok = text != NULL && b2x_find_cases(g, mod) && wf_opt_ir_arena_init(&arena, UINT64_C(64) << 20);
     const uint32_t count = g->count;
     if (ok)
     {
         g->used -= 1u; // the text's end
         for (uint32_t c = 0u; c < count && ok; c += 1u)
         {
-            const uint32_t fi = mod->syms[wf_opt_mod_find_sym(mod, g->cases[c].name, (uint32_t)strlen(g->cases[c].name))].func_idx;
+            const uint32_t fi = mod->syms[g->cases[c].sym].func_idx;
             const WfOptFunc was = mod->funcs[fi];
+            size_t len = 0u;
+            g->failed = !(wf_opt_print_func_ir(mod, fi, text, room - 1u, &len) && b2x_add_beside(g, mod, fi, c, text, len)) || g->failed;
             const bool has = was.home_count != 0u; // written with homes
             WfOptFunc homes = was;
             WfOptFunc rebuilt;

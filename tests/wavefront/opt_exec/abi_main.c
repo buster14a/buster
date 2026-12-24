@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Runs both sides of abi.c, and has the assembly that shows it what C can't. clang compiles this.
+// Runs both sides of abi.c or wide_abi.c, and has the assembly that shows them what C can't. clang compiles this.
 
 // observeMemory24, observeMemory32 and observeMemory72 are one function, and abi.c declares each with its own type. It is
 // called in the place of the function in abi_target and calls that, which finds its arguments where the caller put them, since
@@ -22,6 +22,19 @@ __asm__(".local abi_return_address\n"
         "    call *abi_target(%rip)\n"
         "    movq %rax, abi_returned(%rip)\n"
         "    pushq abi_return_address(%rip)\n"
+        "    ret\n");
+
+// Which of xmm0 to xmm15 have anything in bits 128 to 255 of their ymm registers. wide_abi.c alone calls this.
+__asm__(".globl upper_halves\n"
+        "upper_halves:\n"
+        "    xorl %eax, %eax\n"
+        "    .irp k,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0\n"
+        "    vextractf128 $1, %ymm\\k, -24(%rsp)\n"
+        "    movq -24(%rsp), %rcx\n"
+        "    orq -16(%rsp), %rcx\n"
+        "    negq %rcx\n"
+        "    adcl %eax, %eax\n"
+        "    .endr\n"
         "    ret\n");
 
 int run_a(void);

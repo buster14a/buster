@@ -218,7 +218,7 @@ static bool b2x_same_trace(B2xPair* p)
 static bool b2x_same_value(const WfOptInterpResult* a, const WfOptInterpResult* b)
 {
     return a->exited == b->exited && a->exit_code == b->exit_code && a->ret_u64 == b->ret_u64 && a->ret_hi64 == b->ret_hi64 &&
-           memcmp(&a->ret_f64, &b->ret_f64, 8u) == 0;
+           memcmp(&a->ret_f64, &b->ret_f64, 8u) == 0 && memcmp(a->ret_vec, b->ret_vec, sizeof(a->ret_vec)) == 0;
 }
 
 // A result for a message, as HIGH:LOW where it has a high word.
@@ -356,6 +356,7 @@ struct B2xSuite
 #define BUSTER_B2X_ARG_CAP 10u
 #define BUSTER_B2X_RUN_CAP 1000u // a function's inputs, past which they are sampled
 #define BUSTER_B2X_RANDOM_CAP 24u
+#define BUSTER_B2X_BESIDE_CAP 6u
 #define BUSTER_B2X_STEPS UINT64_C(200000)
 
 // The values that parameter K, of type TY, of a function with inputs INPUTS takes.
@@ -382,10 +383,26 @@ static uint32_t b2x_values(const B2xSuite* s, uint32_t k, uint8_t ty, uint8_t in
     const uint32_t bytes = wf_ir_type_bytes(ty);
     uint32_t n = 0u;
     memset(out, 0, BUSTER_B2X_VALUE_CAP * sizeof(*out));
+    if (wf_ir_type_is_wide_vec(ty))
+    {
+        // Every byte is another one, those of the low half alone, those of the upper half alone, and all bits.
+        for (uint32_t i = 0u; i < 4u; i += 1u)
+        {
+            for (uint32_t at = i == 2u ? bytes / 2u : 0u; at < (i == 1u ? bytes / 2u : bytes); at += 1u)
+            {
+                out[i].v.bytes[at] = i == 3u ? 0xFFu : (uint8_t)(at * 3u + 1u + k * 71u);
+            }
+        }
+        n = 4u;
+    }
     const WfOptSymbol* const data = &s->mod.syms[wf_opt_mod_find_sym(&s->mod, "buf", 3u)];
     const WfOptSymbol* const mid = &s->mod.syms[wf_opt_mod_find_sym(&s->mod, "mid", 3u)];
     const uint64_t buf = s->pair.ir.sym_addr[data - s->mod.syms];
-    if (ty == WF_IR_TY_PTR)
+    if (wf_ir_type_is_wide_vec(ty))
+    {
+        // Above.
+    }
+    else if (ty == WF_IR_TY_PTR)
     {
         out[0].v.u64 = buf + 128u;
         out[1].v.u64 = buf + 120u;
@@ -443,7 +460,7 @@ static uint32_t b2x_values(const B2xSuite* s, uint32_t k, uint8_t ty, uint8_t in
             }
         }
     }
-    if (beside && k != 0u && !index && ty != WF_IR_TY_I1)
+    if (beside && k != 0u && !index && ty != WF_IR_TY_I1 && !wf_ir_type_is_wide_vec(ty))
     {
         for (uint32_t i = 0u; i < BUSTER_B2X_COUNT(pointed) + BUSTER_B2X_COUNT(pointed_mid); i += 1u)
         {
@@ -560,7 +577,7 @@ struct B2xInput
 // Case C's inputs, CAP of them at most.
 static void b2x_input_open(B2xInput* in, const B2xSuite* s, const B2xCase* c, uint32_t cap)
 {
-    in->sym = b2x_symbol(s, c->name);
+    in->sym = c->sym;
     const WfOptFunc* const fn = &s->mod.funcs[s->mod.syms[in->sym].func_idx];
     uint64_t all = 1u;
     for (uint32_t k = 0u; k < fn->param_count; k += 1u)
@@ -568,8 +585,9 @@ static void b2x_input_open(B2xInput* in, const B2xSuite* s, const B2xCase* c, ui
         in->counts[k] = b2x_values(s, k, s->mod.param_tys[fn->param_off + k], c->inputs, in->values[k]);
         all = all * in->counts[k] < UINT32_MAX ? all * in->counts[k] : UINT32_MAX;
     }
-    const bool few = c->inputs == B2X_RANDOM || c->inputs == B2X_LOOP;
+    const bool few = c->inputs == B2X_RANDOM || c->inputs == B2X_LOOP || c->inputs == B2X_FEW;
     cap = few && cap > BUSTER_B2X_RANDOM_CAP ? BUSTER_B2X_RANDOM_CAP : cap;
+    cap = c->beside != 0u && cap > BUSTER_B2X_BESIDE_CAP ? BUSTER_B2X_BESIDE_CAP : cap;
     in->argc = fn->param_count;
     in->count = all < cap ? (uint32_t)all : cap;
     in->picked = all > cap;
@@ -602,7 +620,7 @@ static enum B2xVerdict b2x_run_case(B2xSuite* s, const B2xCase* c, uint32_t cap,
     B2xPair* const p = &s->pair;
     B2xInput in;
     b2x_input_open(&in, s, c, cap);
-    const uint32_t original = c->of != 0u ? b2x_symbol(s, s->gen.cases[c->of - 1u].name) : in.sym;
+    const uint32_t original = c->of != 0u ? s->gen.cases[c->of - 1u].sym : in.sym;
     enum B2xVerdict v = s->code.outs[s->mod.syms[in.sym].func_idx].pmops == NULL ? B2X_GIVEN_UP : B2X_MATCH;
     p->why[0] = '\0';
     b2x_ready(s);
@@ -682,19 +700,20 @@ static B2xFinding b2x_find(B2xSuite* s, const B2xCase* c, uint32_t cap, WfB2iSha
 {
     B2xFinding f;
     f.verdict = b2x_run_case(s, c, cap, shapes, runs);
-    f.accepted = b2x_accepted(s, s->mod.syms[b2x_symbol(s, c->name)].func_idx, &f.err);
+    f.accepted = b2x_accepted(s, s->mod.syms[c->sym].func_idx, &f.err);
     return f;
 }
 
 // Reads G's text into MOD, which this makes.
 static bool b2x_parse(const B2xGen* g, WfOptModule* mod, char* err, size_t err_cap)
 {
-    return wf_opt_mod_init_ex(mod, UINT64_C(512) << 20, 32768u, 32768u, 65536u, 1u << 20, 1u << 16, 1024u) &&
+    return wf_opt_mod_init_ex(mod, UINT64_C(1) << 30, 40960u, 40960u, 1u << 18, 1u << 21, 1u << 16, 1024u) &&
            wf_opt_parse_ir(g->text, strlen(g->text), mod, err, err_cap);
 }
 
-// Generates the module, checks its IR and compiles it. Its memory, from address FIRST on, and both states are ready then.
-static bool b2x_suite_open(B2xSuite* s, uint64_t first)
+// Generates the module, checks its IR and compiles it. Every STEP-th function has a twin with wide values, or none does. False, with a
+// message, if anything fails.
+static bool b2x_suite_make(B2xSuite* s, uint32_t step)
 {
     char err[256] = "out of memory";
     WfOptIrArena scratch;
@@ -702,6 +721,7 @@ static bool b2x_suite_open(B2xSuite* s, uint64_t first)
     s->gen.text = (char*)malloc(BUSTER_B2X_TEXT_CAP);
     s->gen.cases = (B2xCase*)calloc(BUSTER_B2X_CASE_CAP, sizeof(B2xCase));
     bool ok = s->gen.text != NULL && s->gen.cases != NULL;
+    s->gen.beside_step = step;
     if (ok)
     {
         WfOptModule originals;
@@ -709,7 +729,7 @@ static bool b2x_suite_open(B2xSuite* s, uint64_t first)
         b2x_generate(&s->gen);
         ok = !s->gen.failed && b2x_parse(&s->gen, &originals, err, sizeof(err)) && b2x_add_twins(&s->gen, &originals, err, sizeof(err));
         wf_opt_mod_destroy(&originals);
-        ok = ok && b2x_parse(&s->gen, &s->mod, err, sizeof(err));
+        ok = ok && b2x_parse(&s->gen, &s->mod, err, sizeof(err)) && b2x_find_cases(&s->gen, &s->mod);
     }
     if (ok && wf_opt_ir_arena_init(&scratch, UINT64_C(64) << 20))
     {
@@ -727,14 +747,16 @@ static bool b2x_suite_open(B2xSuite* s, uint64_t first)
         fprintf(stderr, "[exec] FAIL: out of memory for the generated functions\n");
         ok = false;
     }
-    else
-    {
-        wf_interp_open(&s->fresh, &s->mod, first, 0u, &s->fresh_res);
-        s->globals = s->fresh.obj_count;
-        b2x_open(&s->pair, &s->mod, &s->code, first, BUSTER_B2X_STEPS);
-        ok = s->fresh_res.ok && s->pair.ir_res.ok && s->pair.machine_res.ok && wf_opt_ir_arena_init(&s->scratch, UINT64_C(16) << 20);
-    }
     return ok;
+}
+
+// Gives the finished module's memory addresses from FIRST on, and both states theirs.
+static bool b2x_suite_ready(B2xSuite* s, uint64_t first)
+{
+    wf_interp_open(&s->fresh, &s->mod, first, 0u, &s->fresh_res);
+    s->globals = s->fresh.obj_count;
+    b2x_open(&s->pair, &s->mod, &s->code, first, BUSTER_B2X_STEPS);
+    return s->fresh_res.ok && s->pair.ir_res.ok && s->pair.machine_res.ok && wf_opt_ir_arena_init(&s->scratch, UINT64_C(16) << 20);
 }
 
 static void b2x_suite_close(B2xSuite* s)
@@ -765,6 +787,8 @@ enum B2xFault
     B2X_FAULT_IMMEDIATE,
     B2X_FAULT_EDGE_MOVE,
     B2X_FAULT_HOME_MOVE, // behind a block's rows, for a home that it writes
+    B2X_FAULT_WIDE_HALF, // of a move of 64 bytes, or 16 bytes of a wide register or value spilled or reloaded
+    B2X_FAULT_WIDE_RELOAD, // of more than 16 bytes, dropped
     B2X_FAULT_COUNT,
 };
 
@@ -820,6 +844,22 @@ static uint32_t b2x_other_argument(const WfOptB2FuncOut* out, uint32_t k)
     return other;
 }
 
+// Whether the register that operation AT fills from a spill slot has that slot's value already: K-RA reloads one for each use.
+static bool b2x_holds_reload(const WfOptB2FuncOut* out, uint32_t at)
+{
+    const WfOptPhysMop* const pm = &out->pmops[at];
+    bool holds = false;
+    bool ends = false;
+    for (uint32_t k = at; k > 0u && !holds && !ends; k -= 1u)
+    {
+        const WfOptPhysMop* const before = &out->pmops[k - 1u];
+        const bool same_slot = before->disp == pm->disp && before->width == pm->width;
+        holds = same_slot && ((before->op == WF_MOP2_RELOAD_LOAD && before->dst_reg == pm->dst_reg) || (before->op == WF_MOP2_SPILL_STORE && before->src0_reg == pm->dst_reg));
+        ends = before->dst_reg == pm->dst_reg || wf_b2v_clobbers(before->op);
+    }
+    return holds;
+}
+
 static void b2x_fault_pmop(B2xFaults* f, WfOptB2FuncOut* out, uint32_t at)
 {
     WfOptPhysMop* const pm = &out->pmops[at];
@@ -859,6 +899,21 @@ static void b2x_fault_pmop(B2xFaults* f, WfOptB2FuncOut* out, uint32_t at)
         b2x_try_fault(f, B2X_FAULT_HOME_MOVE, "operation", at);
         *pm = was;
     }
+    const bool spills = was.op == WF_MOP2_SPILL_STORE || was.op == WF_MOP2_RELOAD_LOAD;
+    const bool moves = was.op == WF_MOP2_LOAD || was.op == WF_MOP2_STORE || was.op == WF_MOP2_MOV_RR || was.op == WF_MOP2_PARAM_IN || was.op == WF_MOP2_ARG_MOV || was.op == WF_MOP2_STK_ARG || was.op == WF_MOP2_RET;
+    if (was.width > 16u && (spills || (was.width == 64u && moves)))
+    {
+        // K-Emit has a place for a spill slot of 32 or 64 bytes only if the operation has as many.
+        pm->width = spills ? 16u : 32u;
+        b2x_try_fault(f, B2X_FAULT_WIDE_HALF, "operation", at);
+        *pm = was;
+    }
+    if (was.width > 16u && was.op == WF_MOP2_RELOAD_LOAD && !b2x_holds_reload(out, at))
+    {
+        pm->op = WF_MOP2_NOP;
+        b2x_try_fault(f, B2X_FAULT_WIDE_RELOAD, "operation", at);
+        *pm = was;
+    }
     if ((was.flags & BUSTER_WF_PMOP_F_HAS_IMM) != 0u && (was.flags & BUSTER_WF_PMOP_F_HAS_MEM) == 0u && was.op >= WF_MOP2_ADD_RR && was.op <= WF_MOP2_XOR_RM)
     {
         pm->disp ^= 0x7F;
@@ -870,7 +925,7 @@ static void b2x_fault_pmop(B2xFaults* f, WfOptB2FuncOut* out, uint32_t at)
 static void b2x_fault_func(B2xFaults* f)
 {
     B2xSuite* const s = f->suite;
-    const uint32_t fi = s->mod.syms[b2x_symbol(s, f->c->name)].func_idx;
+    const uint32_t fi = s->mod.syms[f->c->sym].func_idx;
     const WfOptFunc* const fn = &s->mod.funcs[fi];
     WfOptB2FuncOut* const out = &s->code.outs[fi];
     for (uint32_t k = 0u; k < out->pmop_count; k += 1u)
@@ -997,7 +1052,7 @@ static void b2x_print_ops(const WfOptB2FuncOut* out, const WfOptPhysMop* ops, co
 static bool b2x_show(const char* name)
 {
     B2xSuite* const s = (B2xSuite*)calloc(1u, sizeof(B2xSuite));
-    const bool ok = s != NULL && b2x_suite_open(s, BUSTER_WF_INTERP_VA_OBJ_BASE);
+    const bool ok = s != NULL && b2x_suite_make(s, 1u) && b2x_suite_ready(s, BUSTER_WF_INTERP_VA_OBJ_BASE);
     const B2xCase* c = NULL;
     enum B2xVerdict v = B2X_GIVEN_UP;
     for (uint32_t i = 0u; ok && i < s->gen.count; i += 1u)
@@ -1010,7 +1065,7 @@ static bool b2x_show(const char* name)
     }
     else
     {
-        const uint32_t fi = s->mod.syms[b2x_symbol(s, name)].func_idx;
+        const uint32_t fi = s->mod.syms[c->sym].func_idx;
         const WfOptFunc* const fn = &s->mod.funcs[fi];
         const WfOptB2FuncOut* const out = &s->code.outs[fi];
         const size_t cap = (size_t)1u << 20;
@@ -1104,7 +1159,7 @@ static bool b2x_control_long_double(void)
 
 static void b2x_control(B2xSuite* s, const B2xCase* c, B2xFaultTally* tally, uint64_t* runs)
 {
-    const uint32_t fi = s->mod.syms[b2x_symbol(s, c->name)].func_idx;
+    const uint32_t fi = s->mod.syms[c->sym].func_idx;
     WfOptB2FuncOut* const out = &s->code.outs[fi];
     if (out->pmops != NULL)
     {
@@ -1148,11 +1203,10 @@ static void b2x_control(B2xSuite* s, const B2xCase* c, B2xFaultTally* tally, uin
     }
 }
 
-// Runs every generated function as machine operations and as IR over INPUTS inputs at most, then, with FAULTS, the seeded
-// faults. COVERED, if not NULL, is a module whose shapes of operation the functions must have run.
-static bool b2x_run_suite(const WfOptModule* covered, uint32_t inputs, bool faults)
+// Runs every generated function of S, which is made, as machine operations and as IR over INPUTS inputs at most, then, with FAULTS,
+// the seeded faults. COVERED, if not NULL, is a module whose shapes of operation the functions must have run.
+static bool b2x_run_suite(B2xSuite* s, const WfOptModule* covered, uint32_t inputs, bool faults)
 {
-    B2xSuite* const s = (B2xSuite*)calloc(1u, sizeof(B2xSuite));
     WfB2iShapes* const shapes = (WfB2iShapes*)calloc(2u, sizeof(WfB2iShapes)); // all functions', then one's
     B2xFaults f = {
         .suite = s,
@@ -1165,6 +1219,8 @@ static bool b2x_run_suite(const WfOptModule* covered, uint32_t inputs, bool faul
             [B2X_FAULT_IMMEDIATE] = { .name = "wrong immediate" },
             [B2X_FAULT_EDGE_MOVE] = { .name = "dropped edge move" },
             [B2X_FAULT_HOME_MOVE] = { .name = "dropped home move" },
+            [B2X_FAULT_WIDE_HALF] = { .name = "part of a wide move" },
+            [B2X_FAULT_WIDE_RELOAD] = { .name = "dropped wide reload" },
         },
     };
     B2xFaultTally controls[B2X_CONTROLS] = {
@@ -1173,17 +1229,20 @@ static bool b2x_run_suite(const WfOptModule* covered, uint32_t inputs, bool faul
         [B2X_CONTROL_OUTPUT] = { .name = "no operations" },
     };
     const uint64_t t0 = b2x_now_ns();
-    bool ok = s != NULL && shapes != NULL && b2x_suite_open(s, BUSTER_WF_INTERP_VA_OBJ_BASE);
+    const bool ok = shapes != NULL && b2x_suite_ready(s, BUSTER_WF_INTERP_VA_OBJ_BASE);
     uint32_t counts[B2X_VERDICTS] = { 0u };
     uint32_t wrong = 0u;
     uint64_t runs = 0u;
     for (uint32_t i = 0u; ok && i < s->gen.count; i += 1u)
     {
         const B2xCase* const c = &s->gen.cases[i];
-        memset(&shapes[1], 0, sizeof(shapes[1]));
-        const B2xFinding f = b2x_find(s, c, inputs, &shapes[1], &runs);
+        if (covered != NULL)
+        {
+            memset(&shapes[1], 0, sizeof(shapes[1]));
+        }
+        const B2xFinding f = b2x_find(s, c, inputs, covered != NULL ? &shapes[1] : NULL, &runs);
         counts[f.verdict] += 1u;
-        if (f.verdict == B2X_MATCH)
+        if (f.verdict == B2X_MATCH && covered != NULL)
         {
             b2x_add_shapes(shapes, &shapes[1]);
         }
@@ -1207,12 +1266,12 @@ static bool b2x_run_suite(const WfOptModule* covered, uint32_t inputs, bool faul
         f.c = &s->gen.cases[i];
         // A random function computes values that a later row can hide, as loops do, so a fault there may change nothing. The
         // copies in a rebuilt twin can make a move superfluous.
-        const bool rebuilt = f.c->of != 0u && s->mod.funcs[s->mod.syms[b2x_symbol(s, f.c->name)].func_idx].home_count == 0u;
-        if (f.c->inputs != B2X_RANDOM && f.c->inputs != B2X_LOOP && !rebuilt)
+        const bool rebuilt = f.c->of != 0u && s->mod.funcs[s->mod.syms[f.c->sym].func_idx].home_count == 0u;
+        if (f.c->inputs != B2X_RANDOM && f.c->inputs != B2X_LOOP && !rebuilt && f.c->beside == 0u)
         {
             b2x_fault_func(&f);
         }
-        if (f.c->inputs == B2X_RANDOM && f.c->of == 0u)
+        if (f.c->inputs == B2X_RANDOM && f.c->of == 0u && f.c->beside == 0u)
         {
             b2x_control(s, f.c, controls, &f.runs);
         }
@@ -1234,11 +1293,6 @@ static bool b2x_run_suite(const WfOptModule* covered, uint32_t inputs, bool faul
         printf("[exec] faults: %llu runs (%.0f ms)\n", (unsigned long long)f.runs, (double)(b2x_now_ns() - t1) / 1e6);
     }
     const bool covers = !ok || covered == NULL || b2x_covers(shapes, covered);
-    if (s != NULL)
-    {
-        b2x_suite_close(s);
-    }
-    free(s);
     free(shapes);
     return ok && wrong == 0u && seen && covers;
 }
