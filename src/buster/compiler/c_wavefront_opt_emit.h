@@ -65,10 +65,12 @@ struct WfOptEmitOut
     WfOptConst128* consts;
     WfOptEmitTable* tables;
     uint32_t* entries;  // the tables' labels
+    WfOptEncAlign* aligns;
     uint32_t op_count;
     uint32_t label_count;
     uint32_t const_count;
     uint32_t table_count;
     uint32_t entry_count;
+    uint32_t align_count;
     const char* refused; // why the function can't be emitted, or NULL
 };

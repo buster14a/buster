@@ -1109,6 +1109,10 @@ static const char* b2n_compile(B2nNative* n, uint32_t target, uint32_t fi, enum 
     }
     else
     {
+        if (emit.align_count != 0u)
+        {
+            n->text_used = (n->text_used + 63u) & ~63u;
+        }
         const uint32_t const_bytes = emit.const_count * 16u;
         WfOptEncReloc* const relocs = (WfOptEncReloc*)wf_opt_ir_arena_alloc(&work->arena, ((size_t)emit.op_count + 1u) * sizeof(WfOptEncReloc), 64u);
         uint32_t* const label_off = (uint32_t*)wf_opt_ir_arena_alloc(&work->arena, ((size_t)emit.label_count + 1u) * sizeof(uint32_t), 64u);
@@ -1123,9 +1127,14 @@ static const char* b2n_compile(B2nNative* n, uint32_t target, uint32_t fi, enum 
             .text_base = n->text_used,
             .relocs = relocs,
             .reloc_cap = emit.op_count + 1u,
-            // Encoded against the function's own target ISA; AVX-512 functions are still checked and encoded on v3 hosts,
-            // then skipped before execution if this processor lacks AVX-512.
-            .isa = s->mod.funcs[fi].isa,
+            // Encoded against the function's own target ISA (mirroring work->isa for BMI1/BMI2 since TARGET_FULL tests
+            // BMI on baseline functions too); AVX-512 functions are still checked and encoded on v3 hosts, then skipped
+            // before execution if this processor lacks AVX-512.
+            .isa = (s->mod.funcs[fi].isa & ~(BUSTER_WF_ISA_BMI | BUSTER_WF_ISA_BMI2)) |
+                   ((work->isa & BUSTER_WF_B2_ISA_BMI1) != 0u ? BUSTER_WF_ISA_BMI : 0u) |
+                   ((work->isa & BUSTER_WF_B2_ISA_BMI2) != 0u ? BUSTER_WF_ISA_BMI2 : 0u),
+            .aligns = emit.aligns,
+            .align_count = emit.align_count,
         };
         const bool room = relocs != NULL && label_off != NULL && n->consts_used + const_bytes <= BUSTER_B2N_CONST_CAP;
         const WfOptEncResult r = room ? wf_opt_enc_job(&job, &n->enc) : (WfOptEncResult){ .status = WF_ENC_ERR_OUT_CAP };

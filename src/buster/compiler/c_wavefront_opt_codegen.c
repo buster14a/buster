@@ -596,6 +596,14 @@ static void wf_opt_codegen_append(WfOptCodegen* cg, WfEngine* eng, const WfOptFn
     {
         const bool lazy = (fn->flags & BUSTER_WF_OPT_FN_PARAMS_LAZY) != 0u;
         const bool is_static = lazy ? (fn->flags & BUSTER_WF_OPT_FN_C99_INLINE) == 0u : (fn->wf_fn_flags & 1u) != 0u;
+        for (uint32_t ai = 0u; ai < emit->align_count; ai += 1u)
+        {
+            const uint32_t need_align = UINT32_C(1) << emit->aligns[ai].align_log2;
+            if (need_align > eng->text_align)
+            {
+                eng->text_align = need_align;
+            }
+        }
         eng->text_used = start + bytes;
         eng->undo_count = 0u;
         eng->decl_is_weak = (fn->flags & BUSTER_WF_OPT_FN_WEAK) != 0u;
@@ -831,17 +839,19 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
             wf_place_aligned_fn_cold(eng, fn->name_id);
         }
         const uint32_t start = (eng->text_used + 15u) & ~15u;
-        const uint64_t need = (uint64_t)start + (uint64_t)emit.op_count * 15u + 128u;
+        const uint64_t need = (uint64_t)start + (uint64_t)emit.op_count * 15u + (uint64_t)emit.align_count * 64u + 128u;
         WfOptEncReloc* const relocs =
             (WfOptEncReloc*)wf_opt_ir_arena_alloc(&cg->b2.arena, ((size_t)emit.op_count + 1u) * sizeof(WfOptEncReloc), 64u);
-        uint32_t* const label_off = (uint32_t*)wf_opt_ir_arena_alloc(&cg->b2.arena, ((size_t)emit.label_count + 1u) * sizeof(uint32_t), 64u);
+        uint32_t* const label_off = emit.table_count != 0u
+                                        ? (uint32_t*)wf_opt_ir_arena_alloc(&cg->b2.arena, ((size_t)emit.label_count + 1u) * sizeof(uint32_t), 64u)
+                                        : NULL;
         WfOptEncWork enc;
         const bool enc_ok = emit.op_count <= BUSTER_WF_OPT_CG_OPS && wf_opt_enc_work_init(&enc, &cg->b2.arena, emit.op_count);
         if (need > eng->text_cap)
         {
             (void)wf_elf_map_grow_text_cold(eng, need);
         }
-        if (relocs == NULL || label_off == NULL || !enc_ok || need > eng->text_cap)
+        if (relocs == NULL || (emit.table_count != 0u && label_off == NULL) || !enc_ok || need > eng->text_cap)
         {
             cg->why = "no room to encode it";
         }
@@ -860,6 +870,8 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
                 .relocs = relocs,
                 .reloc_cap = emit.op_count + 1u,
                 .isa = eng->opt->cfg.isa_mask,
+                .aligns = emit.aligns,
+                .align_count = emit.align_count,
             };
             const WfOptEncResult r = wf_opt_enc_job(&job, &enc);
             if (r.status != WF_ENC_OK)
@@ -870,7 +882,10 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
             }
             else
             {
-                wf_opt_emit_tables(&emit, label_off, eng->text + start);
+                if (emit.table_count != 0u)
+                {
+                    wf_opt_emit_tables(&emit, label_off, eng->text + start);
+                }
                 wf_opt_codegen_append(cg, eng, fn, &emit, relocs, r.reloc_count, start, r.bytes);
             }
         }

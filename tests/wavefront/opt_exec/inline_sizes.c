@@ -75,7 +75,8 @@ __attribute__((target("avx2"))) int wide_equal(const __m256i* a, const __m256i* 
 __attribute__((target("avx2"))) void wide_mix(__m256i* to, __m256i a, __m256i b) { _mm256_storeu_si256(to, _mm256_add_epi32(_mm256_xor_si256(a, b), _mm256_set1_epi32(3))); }
 
 // Loops: each vector is loaded, worked on and stored without a call.
-void wrapped_loop(unsigned char* to, const unsigned char* a, const unsigned char* b, size_t n)
+// Aligned to 64 B so paired identical loop bodies sit at the same cache-line offset and receive identical loop alignment (#5525).
+__attribute__((aligned(64))) void wrapped_loop(unsigned char* to, const unsigned char* a, const unsigned char* b, size_t n)
 {
     const V one = _mm_set1_epi8(1);
     for (size_t i = 0; i < n; i += 16)
@@ -85,7 +86,7 @@ void wrapped_loop(unsigned char* to, const unsigned char* a, const unsigned char
         _mm_storeu_si128((__m128i_u*)(to + i), _mm_add_epi8(_mm_xor_si128(x, y), one));
     }
 }
-void written_loop(unsigned char* to, const unsigned char* a, const unsigned char* b, size_t n)
+__attribute__((aligned(64))) void written_loop(unsigned char* to, const unsigned char* a, const unsigned char* b, size_t n)
 {
     const V one = (V)(B){ 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
     for (size_t i = 0; i < n; i += 16)
@@ -95,7 +96,7 @@ void written_loop(unsigned char* to, const unsigned char* a, const unsigned char
         *(__m128i_u*)(to + i) = (V)((B)((Q)x ^ (Q)y) + (B)one);
     }
 }
-int wrapped_count(const unsigned char* p, size_t n, unsigned char c)
+__attribute__((aligned(64))) int wrapped_count(const unsigned char* p, size_t n, unsigned char c)
 {
     int r = 0;
     for (size_t i = 0; i < n; i += 16)
@@ -104,7 +105,7 @@ int wrapped_count(const unsigned char* p, size_t n, unsigned char c)
     }
     return r;
 }
-int written_count(const unsigned char* p, size_t n, unsigned char c)
+__attribute__((aligned(64))) int written_count(const unsigned char* p, size_t n, unsigned char c)
 {
     const char k = (char)c;
     int r = 0;
@@ -157,8 +158,8 @@ int written_sides(int x) { return x; }
 // Arguments that say nothing: the body's blocks follow each other as they would in a function of their own, and its variables have as many moves.
 #define STEPS_BACK { int r = a; while (r > b) { r -= b; if (r & 1) { b += 3; } } { const int c = r * 3; if (c > a) { r ^= c; } } return r + b; }
 static inline __attribute__((always_inline)) int steps_back(int a, int b) STEPS_BACK
-int wrapped_nothing_told(int a, int b) { return steps_back(a, b); }
-int written_nothing_told(int a, int b) STEPS_BACK
+__attribute__((aligned(64))) int wrapped_nothing_told(int a, int b) { return steps_back(a, b); }
+__attribute__((aligned(64))) int written_nothing_told(int a, int b) STEPS_BACK
 #define LARGEST { if (a < b) { a = b; } if (a < c) { a = c; } return a; }
 static inline __attribute__((always_inline)) int largest(int a, int b, int c) LARGEST
 int wrapped_largest(int a, int b, int c) { return largest(a, b, c); }

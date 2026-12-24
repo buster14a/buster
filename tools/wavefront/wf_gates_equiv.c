@@ -65,7 +65,7 @@ static bool wf_gate_equiv(const WfGateCfg* cfg)
     char list[2][PATH_MAX], log[2][PATH_MAX], known[PATH_MAX + 64];
     pid_t pid[2] = { -1, -1 };
     WfCorporaRoots roots;
-    bool ok = wf_build_wait(cfg, 1u) && wf_build_wait(cfg, 6u) && wf_build_wait(cfg, 23u) && wf_oc_load(cfg, &roots) && wf_oc_collect(cfg);
+    bool ok = wf_build_wait(cfg, 1u) && wf_build_wait(cfg, 6u) && wf_build_wait(cfg, 21u) && wf_oc_load(cfg, &roots) && wf_oc_collect(cfg);
     snprintf(known, sizeof(known), "%s/tests/wavefront/equiv/known.tsv", cfg->repo);
     // The self-test compares what the tool says of SQLite's instructions with this processor, beside the comparison itself.
     for (uint32_t i = 0u; i < 2u && ok; i += 1u)

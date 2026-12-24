@@ -439,15 +439,10 @@ optimizer/native
   today    wf_gates opt: wf_opt_b2_test --exec
 
 optimizer/encoder
-  proves   Each instruction's bytes, and each branch's length, equal LLVM's
-  owner    runner
-  today    wf_gates opt: wf_opt_enc_test --self-test
-
-optimizer/encoder-wide
-  proves   The wide encoder's bytes equal LLVM's and run
+  proves   Each scalar/vector instruction's bytes, branch lengths, alignment and silicon execution equal LLVM's
   owner    runner
   needs    avx512
-  today    wf_gates opt: wf_opt_enc_wide_test
+  today    wf_gates opt: wf_opt_enc_test --self-test
 
 optimizer/encoder-corpus
   proves   Two encodings of the same code compare equal, and other code doesn't

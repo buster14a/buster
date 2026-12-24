@@ -243,14 +243,13 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
 
 ## The encoder corpus (#5525)
 
-Bake-off B4 (`Opt-10.2`) chooses the optimizing path's machine encoder. Its arms read frozen input and are judged on the
-objects they write; `Opt-10.1` is that input and that judge.
+Bake-off B4 (`Opt-10.2`, [buster-performance record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-opt10-b4-bakeoff-5525-2026-12-24)) selected Arm 3 (64-wide byte-SoA K-Enc, `c_wavefront_opt_enc.c`) as the optimizing path's sole machine encoder (`Opt-10.3`), deleting the legacy `c_wavefront_opt_enc_wide.c` / `wf_opt_enc_wide_test.c` prototype. Its arms read frozen input and were judged on the objects they wrote; `Opt-10.1` is that input and that judge.
 
 | Part | File | What it holds | Made by | Proved by |
 | --- | --- | --- | --- | --- |
 | 1 | `sqlite3.wfo0` | `sqlite3.c`'s -O0 machine ops (`WfMop`, 8 bytes) | `buster-wf --dump-mops` | `buster-wf --replay-mops` |
 | 2 | `sqlite3.wfenc`, `lvm.wfenc`, `raddbg.wfenc` | B2's code for `sqlite3.c`, Lua's `lvm.c` and `raddbg_main.c`, one 16-byte record an instruction | `wf_opt_b2_test --dump-enc` | `wf_opt_corpus_test --verify-enc` |
-| 3 | `synthetic.wfevex` | #5650's vector, opmask and displacement-boundary instructions | `wf_opt_enc_wide_test --dump-fixture` | its LLVM MC parity, and `--compare` |
+| 3 | `synthetic.wfevex` | #5650/#5525 vector, opmask and displacement-boundary instructions (archived in `buster-performance` B4 record; live coverage in `wf_opt_enc_test`) | archived B4 fixture / `wf_opt_enc_test` | LLVM MC parity, live silicon, and `--compare` |
 
 `tools/wavefront/wf_opt_corpus.h` defines the first two formats and reads them. A file is complete when an encoder needs
 nothing else of the compiler, which is what the last column shows:

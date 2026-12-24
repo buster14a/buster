@@ -3452,6 +3452,177 @@ static const char* wf_ke_unsupported(const WfOptModule* mod, const WfOptFunc* fn
     return why;
 }
 
+// Collects Zen 5 alignment directives for loop headers (#6228 anti-64B-line-split for tight loops, #3909 32B align
+// for switch dispatch loops) in strictly ascending op_idx order over B2's layout (#6298).
+static __attribute__((noinline)) void wf_ke_collect_aligns(const WfEmit* e, WfOptIrArena* arena, uint32_t tables, WfOptEmitOut* out)
+{
+    const WfOptFunc* const fn = e->fn;
+    const WfOptB2FuncOut* const b2 = e->b2;
+    const uint32_t lay_n = b2->rpo_count;
+    const uint32_t* const layout = b2->layout != NULL ? b2->layout : b2->rpo_order;
+    if (lay_n != 0u && fn->succ_count != 0u && layout != NULL)
+    {
+        const uint32_t latch_n = (lay_n + 16u) & ~15u;
+        uint32_t stack_latch[272] __attribute__((aligned(64)));
+        uint32_t stack_pos[256];
+        uint32_t* max_latch = NULL;
+        const uint32_t* lay_pos = NULL;
+        if (lay_n <= 256u)
+        {
+            memset(stack_latch, 0, (size_t)latch_n * sizeof(uint32_t));
+            max_latch = stack_latch;
+        }
+        else
+        {
+            max_latch = (uint32_t*)wf_opt_ir_arena_zalloc(arena, (size_t)latch_n * sizeof(uint32_t), 64u);
+        }
+        if (layout == b2->rpo_order && b2->rpo_num != NULL)
+        {
+            lay_pos = b2->rpo_num;
+        }
+        else
+        {
+            uint32_t* pos = fn->block_count <= 256u ? stack_pos : (uint32_t*)wf_opt_ir_arena_alloc(arena, (size_t)fn->block_count * sizeof(uint32_t), 64u);
+            if (pos != NULL)
+            {
+                if (lay_n < fn->block_count)
+                {
+                    memset(pos, 0, (size_t)fn->block_count * sizeof(uint32_t));
+                }
+                for (uint32_t li = 0u; li < lay_n; li += 1u)
+                {
+                    pos[layout[li]] = li;
+                }
+                lay_pos = pos;
+            }
+        }
+        if (max_latch != NULL && lay_pos != NULL)
+        {
+            const WfOptBlock* const restrict blocks = fn->blocks;
+            const uint32_t* const restrict succs = fn->succs;
+            const uint32_t* const restrict loop_depth = b2->loop_depth;
+            uint32_t any_back = 0u;
+            // Branchless over 0/1/2-successor blocks (mirrors wf_b2_sweep_loops; max_latch[lay_n] is sentinel).
+            for (uint32_t li = 0u; li < lay_n; li += 1u)
+            {
+                const uint32_t bb = layout[li];
+                const WfOptBlock* const blk = &blocks[bb];
+                const uint32_t so = blk->succ_off;
+                const uint32_t sc = blk->succ_count;
+                const uint32_t has0 = 0u - (uint32_t)(sc != 0u);
+                const uint32_t has1 = 0u - (uint32_t)(sc > 1u);
+                const uint32_t d0 = (lay_pos[succs[so & has0]] & has0) | (lay_n & ~has0);
+                const uint32_t d1 = (lay_pos[succs[(so + 1u) & has1]] & has1) | (lay_n & ~has1);
+                const uint32_t in_loop = loop_depth != NULL ? (0u - (uint32_t)(loop_depth[bb] != 0u)) : ~UINT32_C(0);
+                const uint32_t b0 = (d0 <= li ? (li + 1u) : 0u) & in_loop;
+                const uint32_t b1 = (d1 <= li ? (li + 1u) : 0u) & in_loop;
+                max_latch[d0] = b0 > max_latch[d0] ? b0 : max_latch[d0];
+                max_latch[d1] = b1 > max_latch[d1] ? b1 : max_latch[d1];
+                any_back |= b0 | b1;
+                if (BUSTER_UNLIKELY(sc > 2u))
+                {
+                    for (uint32_t s = 2u; s < sc; s += 1u)
+                    {
+                        const uint32_t dst_li = lay_pos[succs[so + s]];
+                        const uint32_t cand = (dst_li <= li ? (li + 1u) : 0u) & in_loop;
+                        max_latch[dst_li] = cand > max_latch[dst_li] ? cand : max_latch[dst_li];
+                        any_back |= cand;
+                    }
+                }
+            }
+            if (any_back != 0u)
+            {
+                const __m512i zero = _mm512_setzero_si512();
+                const uint32_t lay_end_op = e->stub_count != 0u ? out->label_op[e->stubs[0].label] : e->op_count;
+                WfOptEncAlign stack_aligns[64];
+                WfOptEncAlign* dst_buf = stack_aligns;
+                uint32_t dst_cap = 64u;
+                uint32_t count = 0u;
+                bool alloc_ok = true;
+                for (uint32_t base = 0u; base < lay_n && alloc_ok; base += 16u)
+                {
+                    const uint32_t rem = lay_n - base;
+                    const __mmask16 live = (__mmask16)(rem >= 16u ? 0xFFFFu : ((UINT32_C(1) << rem) - 1u));
+                    uint32_t mask = (uint32_t)_mm512_mask_cmpneq_epi32_mask(live, _mm512_load_si512((const void*)(max_latch + base)), zero);
+                    while (mask != 0u && alloc_ok)
+                    {
+                        const uint32_t li = base + (uint32_t)__builtin_ctz(mask);
+                        mask &= mask - 1u;
+                        const uint32_t latch = max_latch[li] - 1u;
+                        const uint32_t hdr_bb = layout[li];
+                        const uint32_t start_op = out->label_op[hdr_bb];
+                        const uint32_t end_op = latch + 1u < lay_n ? out->label_op[layout[latch + 1u]] : lay_end_op;
+                        if (start_op >= end_op || (count != 0u && start_op <= dst_buf[count - 1u].op_idx))
+                        {
+                            continue;
+                        }
+                        bool is_sw = false;
+                        if (BUSTER_UNLIKELY(tables != 0u))
+                        {
+                            const WfOptBlock* const hb = &blocks[hdr_bb];
+                            const WfOptBlock* const lb = &blocks[layout[latch]];
+                            const bool hdr_sw = hb->inst_count != 0u && fn->insts[hb->inst_off + hb->inst_count - 1u].op == WF_IR_OP_BR_TABLE &&
+                                                wf_ir_aux_hi(fn->aux[hb->inst_off + hb->inst_count - 1u].imm_u64) >= BUSTER_WF_EMIT_TABLE_CASES;
+                            const bool lat_sw = lb->inst_count != 0u && fn->insts[lb->inst_off + lb->inst_count - 1u].op == WF_IR_OP_BR_TABLE &&
+                                                wf_ir_aux_hi(fn->aux[lb->inst_off + lb->inst_count - 1u].imm_u64) >= BUSTER_WF_EMIT_TABLE_CASES;
+                            is_sw = hdr_sw || lat_sw;
+                        }
+                        if (is_sw || end_op - start_op <= 20u)
+                        {
+                            if (BUSTER_UNLIKELY(count == dst_cap))
+                            {
+                                WfOptEncAlign* const grown = (WfOptEncAlign*)wf_opt_ir_arena_alloc(arena, (size_t)lay_n * sizeof(WfOptEncAlign), 64u);
+                                if (grown == NULL)
+                                {
+                                    alloc_ok = false;
+                                }
+                                else
+                                {
+                                    memcpy(grown, dst_buf, (size_t)count * sizeof(WfOptEncAlign));
+                                    dst_buf = grown;
+                                    dst_cap = lay_n;
+                                }
+                            }
+                            if (alloc_ok)
+                            {
+                                dst_buf[count] = is_sw ? (WfOptEncAlign){
+                                    .op_idx = start_op,
+                                    .span_op = 0u,
+                                    .align_log2 = 5u,
+                                    .max_pad = 31u,
+                                } : (WfOptEncAlign){
+                                    .op_idx = start_op,
+                                    .span_op = end_op,
+                                    .align_log2 = 6u,
+                                    .max_pad = 47u,
+                                };
+                                count += 1u;
+                            }
+                        }
+                    }
+                }
+                if (alloc_ok && count != 0u)
+                {
+                    WfOptEncAlign* aligns = dst_buf;
+                    if (dst_buf == stack_aligns)
+                    {
+                        aligns = (WfOptEncAlign*)wf_opt_ir_arena_alloc(arena, (size_t)count * sizeof(WfOptEncAlign), 64u);
+                        if (aligns != NULL)
+                        {
+                            memcpy(aligns, stack_aligns, (size_t)count * sizeof(WfOptEncAlign));
+                        }
+                    }
+                    if (aligns != NULL)
+                    {
+                        out->aligns = aligns;
+                        out->align_count = count;
+                    }
+                }
+            }
+        }
+    }
+}
+
 // Emits FN, which B2 allocated as B2 (without certificates or with them). OUT's buffers come from ARENA. HAS_THREAD_LOCALS
 // says that some symbol of the module is a thread-local object's.
 static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const WfOptFunc* fn, const WfOptB2FuncOut* b2,
@@ -3592,6 +3763,10 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
         if (has_thread_locals && e.refused == NULL)
         {
             wf_ke_thread_locals(&e, arena);
+        }
+        if (e.refused == NULL && (fn->flags & BUSTER_WF_IR_FN_ACYCLIC) == 0u)
+        {
+            wf_ke_collect_aligns(&e, arena, tables, out);
         }
     }
     out->ops = e.ops;
