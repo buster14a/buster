@@ -2016,6 +2016,7 @@ struct WfTile
     bool saw_float;
     bool has_amp;
     bool exp_hole; // a signed exponent left WF_TOK_OTHER tokens (wf_parse_int_slow_ext) for wf_intern_tile to drop
+    bool body_pragmas; // a pragma stands inside braces: set by wf_lower_tile (#6139)
     uint32_t dyn_line_count;
     uint32_t dyn_line_idx[BUSTER_WF_MAX_DYN_LINE];
     uint32_t dyn_line_off[BUSTER_WF_MAX_DYN_LINE];
@@ -3754,7 +3755,7 @@ BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED static void wf_pre_undo_struct_co
 BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED static void wf_pre_undo_fn_sig_cold(WfEngine* eng, uint32_t sig_idx);
 BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED static void wf_pre_undo_undef_cold(WfEngine* eng, uint32_t mid, uint32_t id);
 BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED static void wf_pre_undo_memb_cold(WfEngine* eng, uint32_t idx, uint32_t ins_w, bool ins_empty);
-BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED static void wf_pre_note_mat_macro_cold(WfEngine* eng, uint32_t saved_src_used, bool saved_has_line);
+BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED static void wf_pre_keep_macro_text_cold(WfEngine* eng, uint32_t saved_src_used, bool saved_has_line);
 
 static inline void wf_set_ident_sym_idx(WfEngine* eng, uint32_t id, uint32_t sym_idx)
 {
@@ -4876,6 +4877,9 @@ struct WfHdrReplayPool
     WfBatchDep tmpl_deps[BUSTER_WF_HR_MAX_TMPL_DEPS];
     WfHdrI64Lit tmpl_i64s[BUSTER_WF_HR_MAX_TMPL_I64S];
     WfHdrF64Lit tmpl_f64s[BUSTER_WF_HR_MAX_TMPL_F64S];
+    // Where those literals are spelled in the VFS arena, for `#` and `##` (#6326); 0 for one without a spelling.
+    uint32_t tmpl_i64_src[BUSTER_WF_HR_MAX_TMPL_I64S];
+    uint32_t tmpl_f64_src[BUSTER_WF_HR_MAX_TMPL_F64S];
     // A depfile's files a variant's recording listed without an hdr_cache entry that replay recreates (#5368): files
     // without a VFS entry (an #include_next'd header), __has_include hits and guard-skipped headers. Their paths are
     // in the VFS arena. Kept only under dep_track; a replay adds them to the unit's dep_extra.
@@ -5054,6 +5058,7 @@ struct WfPreSticky
     uint32_t hwm_asm_str_top;
     uint32_t hwm_hdr_ang;
     uint32_t sticky_src_hwm;
+    uint32_t sticky_i64_src_hwm;
     uint32_t sticky_f64_src_hwm;
     uint32_t sticky_bloom_adds;
     uint32_t undo_bind_cnt;
@@ -5267,13 +5272,18 @@ static void wf_pre_undo_proto_cold(WfEngine* eng, uint32_t id, uint16_t val)
     }
 }
 
+// A sticky reset keeps what a unit parsed or expanded of a preamble's macro: its body's tokens and its plan. So keep what
+// they name as well: the literals' spellings and the text written to the source arena since saved_src_used, such as the
+// string a # made, which the next unit would write over (#6326).
 BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED
-static void wf_pre_note_mat_macro_cold(WfEngine* eng, uint32_t saved_src_used, bool saved_has_line)
+static void wf_pre_keep_macro_text_cold(WfEngine* eng, uint32_t saved_src_used, bool saved_has_line)
 {
     WfPrePool* const pool = eng->pre_pool;
-    if (eng->last_pre_ent != NULL && pool != NULL && eng->f64_count > pool->sticky.sticky_f64_src_hwm)
+    if (eng->last_pre_ent != NULL && pool != NULL)
     {
-        pool->sticky.sticky_f64_src_hwm = eng->f64_count;
+        WfPreSticky* const st = &pool->sticky;
+        st->sticky_i64_src_hwm = eng->i64_count > st->sticky_i64_src_hwm ? eng->i64_count : st->sticky_i64_src_hwm;
+        st->sticky_f64_src_hwm = eng->f64_count > st->sticky_f64_src_hwm ? eng->f64_count : st->sticky_f64_src_hwm;
     }
     if ((!saved_has_line && eng->pp_has_line_macros) || eng->failed)
     {

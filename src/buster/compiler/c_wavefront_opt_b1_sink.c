@@ -853,7 +853,8 @@ static WfB1Val wf_sink_eval_undeclared_ident_cold(WfB1SinkCtx* sink, uint32_t id
         else if ((nl == 16u && (memcmp(nm, "__builtin_memcpy", 16u) == 0 || memcmp(nm, "__builtin_memset", 16u) == 0)) ||
                  (nl == 17u && memcmp(nm, "__builtin_memmove", 17u) == 0))
         {
-            const char* const std_nm = nm + 10;
+            // NM stands in the source, where nothing ends it.
+            const char* const std_nm = nl == 17u ? "memmove" : nm[13] == 's' ? "memset" : "memcpy";
             const uint32_t sym = wf_opt_mod_add_sym(fc->mc->mod, std_nm, WF_IR_SYM_FUNC_EXTERN, WF_IR_TY_PTR);
             iv = wf_b1_v_make_fn_sym(sym, 0u, wf_ty_ptr(wf_ty_void(), 0u), 0u);
         }
@@ -3149,14 +3150,14 @@ static uint64_t wf_sink_close_single(WfB1SinkCtx* sink, uint32_t p, uint32_t bod
 }
 
 // ---------------------------------------------------------------------------
-// Inline assembly: the empty template, cpuid and xgetbv
+// Inline assembly: the empty template, cpuid, xgetbv, syscall and mov %%fs:0
 // ---------------------------------------------------------------------------
 
 // Reads the `asm` statement in the parentheses from P to END: its template into TMPL, with one space for any white space, and
-// its operands into OPS, 16 at most, of which the first *N_OUTS are outputs. Returns how many. -O0's lowering has read it
-// before and refused what is no such statement.
+// its operands into OPS, 16 at most, of which the first *N_OUTS are outputs. Returns how many. *WHOLE says that this is all there is to the
+// statement, and that nothing in it is wrong but maybe an operand's expression. What isn't whole is for -O0's lowering to read and refuse.
 BUSTER_WF_OPT_B1_COLD_OZ
-static uint32_t wf_sink_asm_read_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t end, char tmpl[256], WfAsmOp* ops, uint32_t* n_outs)
+static uint32_t wf_sink_asm_read_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t end, char tmpl[256], WfAsmOp* ops, uint32_t* n_outs, bool* whole)
 {
     WfEngine* const eng = wf_sink_fc(sink)->eng;
     const uint8_t* const kinds = eng->tok_kind;
@@ -3177,6 +3178,8 @@ static uint32_t wf_sink_asm_read_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t en
     tmpl[n] = 0;
     uint32_t section = 0u;
     uint32_t count = 0u;
+    bool open = true; // an operand or a clobber may stand here, and not a comma
+    bool clean = kinds[p + 1u] == WF_TOK_STR && len < sizeof(raw) - 1u;
     *n_outs = 0u;
     while (q + 1u < end)
     {
@@ -3184,25 +3187,63 @@ static uint32_t wf_sink_asm_read_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t en
         if ((section == 1u || section == 2u) && count < 16u && (named || kinds[q] == WF_TOK_STR))
         {
             WfAsmOp* const op = &ops[count];
+            clean = clean && open && (!named || (q + 3u < end && kinds[q + 1u] == WF_TOK_IDENT && kinds[q + 2u] == WF_TOK_RBRACKET && kinds[q + 3u] == WF_TOK_STR));
             memset(op, 0, sizeof(*op));
             op->name_id = named ? eng->tok_data[q + 1u] : 0u;
             q += named ? 3u : 0u;
             op->constr[wf_unescape_adj_str_cold(eng, &q, end, (uint8_t*)op->constr, sizeof(op->constr) - 1u)] = 0;
             op->is_out = section == 1u;
             op->is_rw = op->is_out && op->constr[0] == '+';
+            clean = clean && kinds[q] == WF_TOK_LPAREN;
             op->expr_s = q + 1u;
             q = wf_b1d_skip_balanced(kinds, q, end, WF_TOK_LPAREN, WF_TOK_RPAREN);
             op->expr_e = q - 1u;
+            clean = clean && op->expr_s < op->expr_e;
             count += 1u;
             *n_outs += section == 1u ? 1u : 0u;
+            open = false;
         }
         else
         {
-            section += kinds[q] == WF_TOK_COLON ? 1u : 0u;
+            const bool colon = kinds[q] == WF_TOK_COLON;
+            const bool comma = kinds[q] == WF_TOK_COMMA && !open && section != 0u;
+            const bool clobber = kinds[q] == WF_TOK_STR && open && section == 3u;
+            const bool more = q + 2u < end && kinds[q + 1u] != WF_TOK_COLON; // after a comma
+            clean = clean && ((colon && section < 3u) || (comma && more) || clobber);
+            section += colon ? 1u : 0u;
+            open = colon || comma;
             q += 1u;
         }
     }
+    *whole = clean;
     return count;
+}
+
+// The registers that a system call has its fourth to sixth argument in. No constraint names them, so a program binds a variable to one.
+#define BUSTER_WF_SINK_BOUND_FIRST 4u
+
+// Reads the assembler name of a local's declarator, whose keyword is at *P_IO. Returns which argument of a system call is in the register of
+// that name, and moves *P_IO past it, or 0 for any other name. The variable is like any other for all but an operand of a statement.
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint8_t wf_sink_read_register_cold(WfB1FnCtx* fc, uint32_t* p_io, uint32_t end)
+{
+    static const char names[3][4] = { "r10", "r8", "r9" };
+    const uint8_t* const kinds = fc->eng->tok_kind;
+    uint32_t p = *p_io;
+    uint8_t name[8] = { 0u };
+    uint32_t arg = 0u;
+    if (p + 3u < end && kinds[p + 1u] == WF_TOK_LPAREN && kinds[p + 2u] == WF_TOK_STR)
+    {
+        p += 2u;
+        name[wf_unescape_adj_str_cold(fc->eng, &p, end, name, sizeof(name) - 1u)] = 0u;
+        for (uint32_t k = 0u; k < 3u; k += 1u)
+        {
+            arg = strcmp((const char*)name, names[k]) == 0 ? BUSTER_WF_SINK_BOUND_FIRST + k : arg;
+        }
+    }
+    const bool ends = p + 1u < end && kinds[p] == WF_TOK_RPAREN && kinds[p + 1u] != WF_TOK_KW_ATTRIBUTE && kinds[p + 1u] != WF_TOK_KW_ASM;
+    *p_io = arg != 0u && ends ? p + 1u : *p_io;
+    return ends ? (uint8_t)arg : 0u;
 }
 
 // OP's expression, unread when it is an object.
@@ -3412,6 +3453,80 @@ static void wf_sink_asked_asm_cold(WfB1SinkCtx* sink, uint32_t insn, const WfAsm
     }
 }
 
+// Whether V, an operand in a general register, is an integer or pointer of up to 8 bytes, as -O0's lowering wants them.
+BUSTER_WF_OPT_B1_COLD_OZ
+static bool wf_sink_asm_word_cold(WfB1Val v)
+{
+    return wf_asm_type_class(wf_ty_strip_bitfield(v.wf_ty)) <= 3u;
+}
+
+// `syscall`, in the one form that -O0's lowering takes too (wf_asm_syscall_shape_cold): the output "=a" or none, then the number and up to six
+// arguments, each in the register that the kernel reads it from. The output's object is evaluated first, then each input once and in order.
+// What a call writes is unknown, so SYSCALL counts as a write to all memory, with "memory" among the clobbers or not. False if the operands are others.
+BUSTER_WF_OPT_B1_COLD_OZ
+static bool wf_sink_syscall_cold(WfB1SinkCtx* sink, const WfAsmOp* ops, uint32_t n_outs, uint32_t n_ops)
+{
+    static const char constraints[BUSTER_WF_IR_SYSCALL_ARGS] = { 'a', 'D', 'S', 'd', 'r', 'r', 'r' };
+    WfB1FnCtx* const fc = wf_sink_fc(sink);
+    const uint32_t count = n_ops - n_outs;
+    uint32_t words[BUSTER_WF_IR_SYSCALL_ARGS];
+    WfB1Val to = wf_b1_v_none();
+    bool fits = count != 0u && count <= BUSTER_WF_IR_SYSCALL_ARGS && (n_outs == 0u || (n_outs == 1u && strcmp(ops[0].constr, "=a") == 0));
+    if (fits && n_outs != 0u)
+    {
+        to = wf_sink_asm_expr_cold(sink, &ops[0]);
+        fits = wf_sink_asm_word_cold(to);
+    }
+    for (uint32_t i = 0u; i < count && fits && wf_b1_ok(fc); i += 1u)
+    {
+        const WfAsmOp* const op = &ops[n_outs + i];
+        const WfB1Val v = wf_sink_asm_expr_cold(sink, op);
+        fits = op->constr[0] == constraints[i] && op->constr[1] == 0 && wf_sink_asm_word_cold(v);
+        if (fits && i >= BUSTER_WF_SINK_BOUND_FIRST)
+        {
+            bool bound = false;
+            for (uint32_t k = 0u; k < fc->bound_count; k += 1u)
+            {
+                bound = bound || (fc->bound_arg[k] == i && fc->bound_var[k] == wf_b1_v_id(v));
+            }
+            fits = bound && op->expr_s + 1u == op->expr_e && wf_b1_v_kind(v) == WF_B1_V_VAR;
+        }
+        words[i] = fits ? wf_b1_materialize_rval(fc, wf_sink_asm_moved_cold(fc, v, wf_ty_scalar(3u, true))) : BUSTER_WF_IR_VAL_NONE;
+    }
+    if (fits && wf_b1_ok(fc))
+    {
+        const uint32_t result = wf_b1_emit_syscall(fc, words, count);
+        if (n_outs != 0u && wf_b1_ok(fc))
+        {
+            const uint32_t ty = wf_ty_strip_atomic(wf_ty_strip_bitfield(to.wf_ty));
+            (void)wf_b1_store_to_lval(fc, to, wf_sink_asm_moved_cold(fc, wf_b1_make_rval(result, wf_ty_scalar(3u, true), 0u), ty));
+        }
+    }
+    return fits;
+}
+
+// `mov %%fs:0, OUT`: the thread's pointer. A `volatile` one is read even if nobody wants the value, and nothing moves across it.
+BUSTER_WF_OPT_B1_COLD_OZ
+static bool wf_sink_thread_pointer_cold(WfB1SinkCtx* sink, const WfAsmOp* ops, uint32_t n_outs, uint32_t n_ops, bool is_volatile)
+{
+    WfB1FnCtx* const fc = wf_sink_fc(sink);
+    const uint32_t none = BUSTER_WF_IR_VAL_NONE;
+    bool fits = n_outs == 1u && n_ops == 1u && strcmp(ops[0].constr, "=r") == 0;
+    if (fits)
+    {
+        const WfB1Val to = wf_sink_asm_expr_cold(sink, &ops[0]);
+        fits = wf_asm_type_class(wf_ty_strip_bitfield(to.wf_ty)) == 3u;
+        const uint16_t flags = is_volatile ? BUSTER_WF_IR_F_VOLATILE : 0u;
+        const uint32_t v = fits ? wf_b1_emit_checked(fc, WF_IR_OP_X86_NUL, WF_IR_TY_I64, flags, none, none, none, WF_X86_FS0, 0u, 0u) : none;
+        if (fits && wf_b1_ok(fc))
+        {
+            const uint32_t ty = wf_ty_strip_atomic(wf_ty_strip_bitfield(to.wf_ty));
+            (void)wf_b1_store_to_lval(fc, to, wf_sink_asm_moved_cold(fc, wf_b1_make_rval(v, wf_ty_scalar(3u, true), 0u), ty));
+        }
+    }
+    return fits;
+}
+
 // The `asm` statement whose keyword is before P. Returns the place after it.
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_sink_asm_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t body_end)
@@ -3421,20 +3536,33 @@ static uint32_t wf_sink_asm_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t body_en
     WfAsmOp ops[16];
     char tmpl[256];
     uint32_t n_outs = 0u;
+    bool whole = true;
+    bool is_volatile = false;
+    bool is_goto = false;
     while (kinds[p] == WF_TOK_KW_VOLATILE || kinds[p] == WF_TOK_KW_INLINE || kinds[p] == WF_TOK_KW_GOTO)
     {
+        is_volatile = is_volatile || kinds[p] == WF_TOK_KW_VOLATILE;
+        is_goto = is_goto || kinds[p] == WF_TOK_KW_GOTO;
         p += 1u;
     }
     if (kinds[p] != WF_TOK_LPAREN)
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "an asm without its parentheses");
     }
-    fc->unread = true; // it only looks for the forms that it knows
     const uint32_t end = wf_b1d_skip_balanced(kinds, p, body_end, WF_TOK_LPAREN, WF_TOK_RPAREN);
-    const uint32_t n_ops = wf_sink_asm_read_cold(sink, p, end, tmpl, ops, &n_outs);
+    const uint32_t n_ops = wf_sink_asm_read_cold(sink, p, end, tmpl, ops, &n_outs, &whole);
+    whole = whole && !is_goto && end < body_end && kinds[end] == WF_TOK_SEMI;
     const bool cpuid = strcmp(tmpl, "cpuid") == 0 || strcmp(tmpl, "xchg{q|} {%%|}rbx,%q1 cpuid xchg{q|} {%%|}rbx,%q1") == 0 ||
                        strcmp(tmpl, "xchgq %%rbx,%q1 cpuid xchgq %%rbx,%q1") == 0;
-    if (tmpl[0] == 0)
+    // The first two check their operands. The others only look for the forms that they know.
+    bool done = whole && strcmp(tmpl, "syscall") == 0 && wf_sink_syscall_cold(sink, ops, n_outs, n_ops);
+    done = done || (whole && strcmp(tmpl, "mov %%fs:0,%0") == 0 && wf_sink_thread_pointer_cold(sink, ops, n_outs, n_ops, is_volatile));
+    fc->unread = fc->unread || !done;
+    if (done)
+    {
+        // All of it is read and lowered.
+    }
+    else if (tmpl[0] == 0)
     {
         wf_sink_empty_asm_cold(sink, ops, n_outs, n_ops);
     }
@@ -4884,9 +5012,16 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
             wf_b1d_parse_declarator(fc, kinds, datas, ds->wf_ty, ds->opt_ty, ds->ex, &p, body_end, &sink->structured);
         const uint32_t td_align = (d.wf_ty & BUSTER_WF_TY_PTR_MASK) == 0u ? ds->td_align : 0u;
         const uint32_t req_align = fc->decl_align > td_align ? fc->decl_align : td_align;
+        uint8_t bound = 0u;
         if (BUSTER_UNLIKELY(p < body_end && kinds[p] == WF_TOK_KW_ASM))
         {
-            wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a local with an assembler name");
+            // An integer or pointer with automatic storage: nothing else goes to the kernel in a register.
+            const bool word = !(ds->is_typedef || ds->is_extern || ds->is_static || d.is_fn_proto || d.is_vla || wf_ty_is_fn_type(d.wf_ty)) && wf_asm_type_class(d.wf_ty) <= 3u;
+            bound = word && fc->bound_count < sizeof(fc->bound_arg) ? wf_sink_read_register_cold(fc, &p, body_end) : 0u;
+            if (bound == 0u)
+            {
+                wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a local with an assembler name");
+            }
         }
         if (BUSTER_UNLIKELY(!wf_b1_ok(fc)))
         {
@@ -4957,6 +5092,12 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
             if (BUSTER_LIKELY(v_id != 0u))
             {
                 wf_b1_loc_bind(fc, v_id, vid, UINT32_MAX, v_wty, d.ex, v_oty, 0u);
+            }
+            if (BUSTER_UNLIKELY(bound != 0u))
+            {
+                fc->bound_var[fc->bound_count] = vid;
+                fc->bound_arg[fc->bound_count] = bound;
+                fc->bound_count += 1u;
             }
             if (has_init)
             {

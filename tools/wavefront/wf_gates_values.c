@@ -68,6 +68,8 @@ struct WfVlUnit
 // (#5761's merge-queue fuzz campaign).
 // line_marker.c checks GNU line markers `# N "file" [flags]` in the main file and in an included header against
 // clang (#5613).
+// directive_name.c has null directives, blanks and splices around macro names, the forms of a parameter list and names that
+// are no identifiers in skipped groups, beside the directive name refusal rows (#6340).
 // directive_text.c puts strings in #line, in #include through a macro and in spliced #if and #elif lines, whose text
 // is copied to a buffer before it is lexed (#6240).
 // numeric_literals.c holds valid C17 constants beside #5719's malformed shapes and malformed pp-numbers kept only in
@@ -228,6 +230,7 @@ struct WfVlUnit
 // constraints over the scalar, pointer, floating, struct and vector types and storage classes, crossed and named ties,
 // one evaluation of each operand in order, bit-fields, register variables and the Linux and benchmark idioms; at every
 // tile target too. The forms outside it are refused, below.
+// syscalls.c makes system calls as musl's headers write them, with zero to six arguments, and reads the thread pointer (#6094).
 // memb_sat.c saturates the 32,768-slot eng->members table with 42,000 struct fields (600 x 70) and verifies exact
 // offsets after member_l1 eviction across pre-, boundary-, and post-saturation structs (#5487).
 // unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
@@ -317,7 +320,8 @@ struct WfVlUnit
 // declared_scope.c has variables that only their declaration defines, and labels that enter their scope behind it (#5601).
 // homes_start.c has loops with more variables than registers, which one block writes together: in pairs from one constant, as
 // copies, and with addresses of local arrays, and a switch on a constant among them (#5601).
-// pragma_in_body.c has `#pragma STDC` and `#pragma pack` inside functions (#6124), at every tile target too.
+// pragma_in_body.c has `#pragma STDC` and `#pragma pack` inside functions (#6124), and declarations after them (#6139), at every
+// tile target too.
 // omitted_init.c has `c ?: b` in floating and address initializers (#6101), at every tile target too.
 // case_conditional.c has case labels with a `?:` in them (#6079), at every tile target too, where the optimizer ended the
 // label at the first colon, and `c ?: b` in integer constants, which neither compiler read.
@@ -332,7 +336,7 @@ struct WfVlUnit
 // results of every kind of type, names the caller shares, and bodies that stay calls. always_inline_needed.c makes them C17
 // inline definitions without an external one, as always_inline_c99.c's are, which have loops and early returns: those
 // programs link only if every call is expanded, as does always_inline_scope.c, whose bodies close blocks in the scope of the
-// caller's cleanup variables and have arrays of variable length (#5560). All at every tile target.
+// caller's cleanup variables and tags (#6199) and have arrays of variable length (#5560). All at every tile target.
 // generic_const.c puts _Generic in constant expressions of every kind (#6052), at every tile target too; a selection whose
 // result expression is no constant, or that picks nothing, is refused.
 // sizeof_operand.c gives sizeof and _Alignof operands that go on after their parentheses, `sizeof (a)[i]` (#5989), in
@@ -505,6 +509,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "deep_operand", true },
     { "dense", true },
     { "digraph", true },
+    { "directive_name", true },
     { "directive_text", true },
     { "edge_borrow", false },
     { "elide", true },
@@ -624,6 +629,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "stream_self", true },
     { "string_value", true },
     { "switch_table", true },
+    { "syscalls", true },
     { "t1l_pp", true },
     { "tag_scope", true },
     { "ternary_wide", false },
@@ -1796,6 +1802,144 @@ static const WfVlRow wf_vl_stray[] = {
     { "#if 1 \032\n#endif", NULL, false },
 };
 
+static const WfVlRow wf_vl_directive_name[] = {
+    { "#@", NULL, false },
+    { "# @", NULL, false },
+    { "#/**/`", NULL, false },
+    { "#\\\n@", NULL, false },
+    { "  #!", NULL, false },
+    { "#\001", NULL, false },
+    { "#.", NULL, false },
+    { "#\"a\"", NULL, false },
+    { "#$", NULL, false },
+    { "#\303\251", NULL, false },
+    { "#\\u00e9", NULL, false },
+    { "int a;\n#@ define X 1", NULL, false },
+    { "#if 1\n#else\n#endif\n#-", NULL, false },
+    { "#define@Z 1", NULL, false },
+    { "#define @ 1", NULL, false },
+    { "#define\t\001 1", NULL, false },
+    { "#define 1X 1", NULL, false },
+    { "#define \"a\" 1", NULL, false },
+    { "#define (X) 1", NULL, false },
+    { "#define \\@ 1", NULL, false },
+    { "#define /**/ @ 1", NULL, false },
+    { "#define", NULL, false },
+    { "#define ", NULL, false },
+    { "#define // c", NULL, false },
+    { "#define /* c */", NULL, false },
+    { "#define @ /* a comment that carries the line past the 64 bytes that the fast path loads */ 1", NULL, false },
+    { "#define 1X /* a comment that carries the line past the 64 bytes that the fast path loads */ 1", NULL, false },
+    { "#define$Z 1", NULL, false },
+    { "#undef@Z", NULL, false },
+    { "#undef @", NULL, false },
+    { "#undef\t\001", NULL, false },
+    { "#undef 1X", NULL, false },
+    { "#undef \"a\"", NULL, false },
+    { "#undef (X)", NULL, false },
+    { "#undef \\@", NULL, false },
+    { "#undef /**/ @", NULL, false },
+    { "#undef", NULL, false },
+    { "#undef ", NULL, false },
+    { "#undef // c", NULL, false },
+    { "#undef /* c */", NULL, false },
+    { "#undef @ /* a comment that carries the line past the 64 bytes that the fast path loads */", NULL, false },
+    { "#undef 1X /* a comment that carries the line past the 64 bytes that the fast path loads */", NULL, false },
+    { "#undef$Z", NULL, false },
+    { "#ifdef@Z\n#endif", NULL, false },
+    { "#ifdef @\n#endif", NULL, false },
+    { "#ifdef\t\001\n#endif", NULL, false },
+    { "#ifdef 1X\n#endif", NULL, false },
+    { "#ifdef \"a\"\n#endif", NULL, false },
+    { "#ifdef (X)\n#endif", NULL, false },
+    { "#ifdef \\@\n#endif", NULL, false },
+    { "#ifdef /**/ @\n#endif", NULL, false },
+    { "#ifdef\n#endif", NULL, false },
+    { "#ifdef \n#endif", NULL, false },
+    { "#ifdef // c\n#endif", NULL, false },
+    { "#ifdef /* c */\n#endif", NULL, false },
+    { "#ifdef @ /* a comment that carries the line past the 64 bytes that the fast path loads */\n#endif", NULL, false },
+    { "#ifdef 1X /* a comment that carries the line past the 64 bytes that the fast path loads */\n#endif", NULL, false },
+    { "#ifdef$Z\n#endif", NULL, false },
+    { "#ifndef@Z\n#endif", NULL, false },
+    { "#ifndef @\n#endif", NULL, false },
+    { "#ifndef\t\001\n#endif", NULL, false },
+    { "#ifndef 1X\n#endif", NULL, false },
+    { "#ifndef \"a\"\n#endif", NULL, false },
+    { "#ifndef (X)\n#endif", NULL, false },
+    { "#ifndef \\@\n#endif", NULL, false },
+    { "#ifndef /**/ @\n#endif", NULL, false },
+    { "#ifndef\n#endif", NULL, false },
+    { "#ifndef \n#endif", NULL, false },
+    { "#ifndef // c\n#endif", NULL, false },
+    { "#ifndef /* c */\n#endif", NULL, false },
+    { "#ifndef @ /* a comment that carries the line past the 64 bytes that the fast path loads */\n#endif", NULL, false },
+    { "#ifndef 1X /* a comment that carries the line past the 64 bytes that the fast path loads */\n#endif", NULL, false },
+    { "#ifndef$Z\n#endif", NULL, false },
+    { "#define A 1\n#define B 2\n#define 1C 3\n#define D 4", NULL, false },
+    { "#define A 1\n#define B 2\n#define F(a b) 1\n#define D 4", NULL, false },
+    { "#define F(a@) 1", NULL, false },
+    { "#define F(@) 1", NULL, false },
+    { "#define F(1) 1", NULL, false },
+    { "#define F(1a) 1", NULL, false },
+    { "#define F(a b) 1", NULL, false },
+    { "#define F(a,) 1", NULL, false },
+    { "#define F(a,,b) 1", NULL, false },
+    { "#define F(,) 1", NULL, false },
+    { "#define F(a,@) 1", NULL, false },
+    { "#define F(\"a\") 1", NULL, false },
+    { "#define F(a(b)) 1", NULL, false },
+    { "#define F(a.b) 1", NULL, false },
+    { "#define F(..) 1", NULL, false },
+    { "#define F(a,..) 1", NULL, false },
+    { "#define F(...,a) 1", NULL, false },
+    { "#define F(... a) 1", NULL, false },
+    { "#define F(a...,b) 1", NULL, false },
+    { "#define F(a /* c */ b) 1", NULL, false },
+    { "#define F(a\\\n b) 1", NULL, false },
+    { "#define F(a,\\@) 1", NULL, false },
+    { "#define F(", NULL, false },
+    { "#define F(a", NULL, false },
+    { "#define F(a,", NULL, false },
+    { "#define F(a // )", NULL, false },
+    { "#define F(a\n)", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n)", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n)", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n)", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n)", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,@) 1", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,@) 1", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,@) 1", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,@) 1", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,) 1", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,) 1", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,) 1", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,) 1", NULL, false },
+    { "#define F(a,b\nint y = (1);", NULL, false },
+    { "#define F(\n)", NULL, false },
+    { "#define F(...", NULL, false },
+    { "#define F(p0,p1,p2,p3,p4,p5,p6,p7,p8,p9,p10,p11,p12,p13,p14,p15,p16,p17,p18,p19,p20,p21,p22,p23,p24,p25,p26,p27,p28,p29,@) 1", NULL, false },
+    { "#1x", NULL, false },
+    { "#line", NULL, false },
+    { "#line 1x", NULL, false },
+    { "#line X", NULL, false },
+    { "#line -1", NULL, false },
+};
+
+// No newline follows any of these: the file ends in the directive.
+static const WfVlRow wf_vl_directive_end[] = {
+    { "#@", NULL, false },
+    { "#define", NULL, false },
+    { "#ifdef", NULL, false },
+    { "#undef @", NULL, false },
+    { "#define F(", NULL, false },
+    { "#define F(a", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", NULL, false },
+};
+
 static const WfVlRow wf_vl_line_open[] = {
     { "#line 7 \"\\\\", NULL, false },
     { "#line 7 \"ab\nint x;\n", NULL, false },
@@ -1842,6 +1986,14 @@ static const WfVlRow wf_vl_asm[] = {
     { "void f(long *p) { __asm__ volatile(\"lock ; incl %0\" : \"=m\"(*p) : \"m\"(*p) : \"memory\"); }", "lock ; incl %0", false },
     { "short f(short x) { short r; __asm__(\"bsf %1,%0\" : \"=r\"(r) : \"r\"(x)); return r; }", "bsf %1,%0", false },
     { "long f(long n, long x) { long r; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(x) : \"rcx\", \"r11\", \"memory\"); return r; }", "syscall", false },
+    { "long f(long n, long x, long y) { long r; register long r10 __asm__(\"r10\") = x; register long r8 __asm__(\"r8\") = y; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r8), \"r\"(r10) : \"rcx\", \"r11\", \"memory\"); return r; }", "syscall", false },
+    { "long f(long n, long x) { long r; register long v __asm__(\"r12\") = x; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(v) : \"rcx\", \"r11\", \"memory\"); return r; }", "syscall", false },
+    { "long f(long n, long x) { long r; register long r10 __asm__(\"r10\") = x; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r10 + 1) : \"rcx\", \"r11\", \"memory\"); return r; }", "syscall", false },
+    { "long f(long n) { char b[8] = { 0 }; long r; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(b), \"d\"(8L) : \"rcx\", \"r11\", \"memory\"); return r; }", "syscall", false },
+    { "long f(long n) { __asm__ volatile(\"syscall\" : \"+a\"(n) : : \"rcx\", \"r11\", \"memory\"); return n; }", "syscall", false },
+    { "long f(long n) { __asm__ goto(\"syscall\" : : \"a\"(n) : \"rcx\", \"r11\", \"memory\" : done); n += 1; done: return n; }", "syscall", false },
+    { "int f(void) { int r; __asm__(\"mov %%fs:0,%0\" : \"=r\"(r)); return r; }", "mov %%fs:0,%0", false },
+    { "long f(long x) { long r; __asm__(\"mov %%fs:0,%0\" : \"=r\"(r) : \"r\"(x)); return r; }", "mov %%fs:0,%0", false },
     { "unsigned f(void) { unsigned a, b, c; __asm__ volatile(\"cpuid\" : \"=a\"(a), \"=b\"(b), \"=c\"(c) : \"a\"(0u) : \"rdx\"); return a ^ b ^ c; }", "cpuid", false },
     { "void f(int x) { __asm__ volatile(\"pause\" : : \"r\"(x)); }", "pause", false },
     { "void f(void) { __asm__ goto(\"pause\" : : : : done); done:; }", "pause", false },
@@ -2070,6 +2222,11 @@ static const WfVlGroup wf_vl_groups[] = {
     // '@', '`', '\\', a control byte (#5914), or a '#' or '%:' that starts no directive (#5912), in active code, a used macro's body, a macro argument
     // that survives, or a #if line (#5450). stray.c has the places where clang accepts them.
     { "stray", BUSTER_WF_VL_ROWS(wf_vl_stray), .pattern = "stray ('(.|%:)'|control character) in program" },
+    // A directive's name, macro name, parameter or line number that is missing or none (#6340). directive_name.c has the valid neighbours.
+    { "directive name", BUSTER_WF_VL_ROWS(wf_vl_directive_name),
+      .pattern = "invalid preprocessing directive|macro name (missing|must be an identifier)|macro parameter list|#line directive requires" },
+    { "directive name at the file's end", BUSTER_WF_VL_ROWS(wf_vl_directive_end),
+      .pattern = "invalid preprocessing directive|macro name (missing|must be an identifier)|macro parameter list", .suffix = "" },
     // A #line filename that does not close on its line (at the end of the file, before a newline, after an escaped backslash):
     // it was scanned to the source arena's capacity, and a batch or the fuzzer's reused engine then decoded it over its own
     // source (#5761's merge-queue fuzz campaign).

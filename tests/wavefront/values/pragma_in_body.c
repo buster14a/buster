@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Pragmas inside function bodies (#6124): `#pragma STDC` changes no layout, and `#pragma pack` keeps its stack there.
-// pragma_in_body_main.c prints the sizes and offsets; the values suite builds it with clang. What a body's pragma leaves for the
-// code after it is in wf_opt_test.c.
+// The second half has what a body's pragma leaves for the declarations after it (#6139).
+// pragma_in_body_main.c prints the sizes and offsets; the values suite builds it with clang.
 #define PAIR(tag) struct tag { char c; double d; }
 #define SIZE(tag) (int)(sizeof(struct tag) * 100 + __builtin_offsetof(struct tag, d))
 
@@ -114,3 +114,115 @@ int pb_fallback(void)
     return SIZE(A) + 3 * SIZE(B) + 5 * SIZE(C) + 7 * SIZE(D) + (int)__real__ z;
 }
 #pragma pack(pop)
+
+// A pack holds from its place on, past its function's end. A push and its pop in two bodies, with a push and a pop of its own in
+// a third, and functions without a pragma around them.
+PAIR(Start);
+int pb_first(void)
+{
+    PAIR(A);
+    return SIZE(A);
+}
+int pb_opens(void)
+{
+    PAIR(A);
+#pragma pack(push, 1)
+    PAIR(B);
+    return SIZE(A) + 3 * SIZE(B);
+}
+PAIR(Opened);
+int pb_inside(void)
+{
+    PAIR(A);
+    return SIZE(A);
+}
+int pb_own(void)
+{
+    PAIR(A);
+#pragma pack(push, 2)
+    PAIR(B);
+#pragma pack(pop)
+    PAIR(C);
+    return SIZE(A) + 3 * SIZE(B) + 5 * SIZE(C);
+}
+PAIR(Owned);
+int pb_shuts(int n)
+{
+    PAIR(A);
+    if (n)
+    {
+        for (;;)
+        {
+#pragma pack(pop)
+            break;
+        }
+    }
+    PAIR(B);
+    return SIZE(A) + 3 * SIZE(B) + n;
+}
+PAIR(Shut);
+
+// Bodies that nothing calls, which are never compiled, and one that is, after the rest of the file, more than once.
+static inline int unused(void)
+{
+#pragma pack(push, 4)
+    return 1;
+}
+PAIR(AfterUnused);
+static inline int unused_parameters(int a, struct AfterUnused* b)
+{
+#pragma pack(push, 2)
+    return a + (int)sizeof(*b);
+}
+PAIR(AfterParameters);
+static inline __attribute__((always_inline)) int expanded(int x)
+{
+    PAIR(A);
+#pragma pack(1)
+    PAIR(B);
+#pragma pack(pop)
+    PAIR(C);
+    return x + SIZE(A) + 3 * SIZE(B) + 5 * SIZE(C);
+}
+PAIR(AfterExpanded);
+static int plain(int x)
+{
+    PAIR(A);
+#pragma pack(pop)
+    PAIR(B);
+    return x + SIZE(A) + 3 * SIZE(B);
+}
+PAIR(AfterPlain);
+int pb_calls(void)
+{
+    PAIR(A);
+    return expanded(1) + 7 * expanded(2) + 11 * plain(3) + 13 * SIZE(A);
+}
+
+// An old-style definition, one that returns a pointer to a function, and one whose code can't run.
+int pb_old_style(a, b) int a; long b;
+{
+#pragma pack(push, 1)
+    return a + (int)b;
+}
+PAIR(AfterOldStyle);
+int (*pb_returns_function(void))(void)
+{
+#pragma pack(2)
+    return pb_first;
+}
+PAIR(AfterReturns);
+int pb_dead(void)
+{
+    return 5;
+    if (0)
+    {
+#pragma pack(pop)
+    }
+}
+PAIR(AfterDead);
+
+const int pb_after[13] = {
+    SIZE(Start), SIZE(Opened), SIZE(Owned), SIZE(Shut), SIZE(AfterUnused), SIZE(AfterParameters), SIZE(AfterExpanded),
+    SIZE(AfterPlain), SIZE(AfterOldStyle), SIZE(AfterReturns), SIZE(AfterDead), sizeof(struct Owned), 1,
+};

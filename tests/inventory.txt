@@ -508,6 +508,11 @@ tools/same-code
   owner    runner
   today    9700x.yml glue fixture: same-code
 
+tools/fetch-suite
+  proves   A link of mold's suite unpacked from the middle of the archive is what the whole has, and a changed or unsafe one is refused
+  owner    runner
+  today    9700x.yml glue fixture: fetch-suite
+
 tools/source-checks
   proves   The style and one-return checks fail promptly without input and find what they should
   owner    runner

@@ -19,6 +19,10 @@ int pp_name_groups(int v);
 int pp_va_spec(int v);
 int pp_cm3_wrappers(int v);
 int pp_compose_soa(int v);
+int pp_joined_before(void);
+int pp_joined_after(void);
+int pp_plan_sum(void);
+extern const char pp_plan_before[], pp_plan_after[], pp_plan_next[], pp_plan_blanks[], pp_plan_blanks_again[];
 
 int main(void)
 {
@@ -39,5 +43,7 @@ int main(void)
            pp_va_spec(5),
            pp_cm3_wrappers(6),
            pp_compose_soa(7));
+    printf("%d %d %d\n%s\n%s\n%s\n%s\n%s\n", pp_joined_before(), pp_joined_after(), pp_plan_sum(), pp_plan_before, pp_plan_after,
+           pp_plan_next, pp_plan_blanks, pp_plan_blanks_again);
     return 0;
 }
