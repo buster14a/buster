@@ -121,6 +121,8 @@ struct WfVlUnit
 // #6119); checked at every tile target too.
 // bitfield_bounds.c reads and writes bit-fields of packed structs and unions whose bits need one to seven bytes, fewer
 // than their type's unit has, right before a PROT_NONE page: no access may leave the record (#6006). Every tile target too.
+// bitfield_cond.c has a bit-field of each width as the condition of `if`, `while`, `for` and `do`, with each of its bits
+// alone set (#6260). Every tile target too.
 // call_conversion.c checks ordinary function calls through function pointers convert each argument to the parameter
 // types of variables, struct members, array elements, callback parameters, typedefs, dereferences and address-of
 // expressions, including variadic, struct-returning and long double calls (#5586); checked at every tile target too.
@@ -365,7 +367,8 @@ struct WfVlUnit
 // forms, members, array elements, pointer dereferences and shared globals across four pthreads, floating operands on
 // integer objects, seq_cst stores, and a store-buffering litmus test that plain stores fail. atomic_paths.c reaches an
 // `_Atomic` scalar of each kind by eleven kinds of expression and in inlined functions; wf_opt_atomic reads the locks from its
-// object (#6229).
+// object (#6229). compare_exchange.c has __atomic_compare_exchange_n at every width, which writes `*expected` only when it
+// fails (#6259), with operands, arguments and stepped variables that wait for its value.
 // narrow_call_callee.c and narrow_call_caller.c are the two sides of calls with _Bool, char and short parameters and
 // results (#5557, #5669): the caller extends each such argument to 32 bits by the parameter's type and each such result
 // from al or ax, direct, variadic and through pointers, in registers and on the stack. Each file is built by wavefront,
@@ -457,9 +460,11 @@ static const WfVlUnit wf_vl_units[] = {
     { "atomic_layout", true },
     { "atomic_paths", false },
     { "atomic_rmw", false },
+    { "compare_exchange", false },
     { "auto_type", true },
     { "baseline_isa", true },
     { "bitfield_bounds", true },
+    { "bitfield_cond", true },
     { "bitfield_promote", true },
     { "bool_conversion", false },
     { "builtins", false },

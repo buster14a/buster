@@ -2671,7 +2671,7 @@ static int wf_fx_main(int argc, char** argv)
         fprintf(stderr, "usage: wf_gates --fixture pragma|cond|attributes|diag|required|pptok|sema|preamble|options|driver|errors|names|references|values BUSTER_WF_CC [CLANG [EXTRA]]\n");
     }
     else if (getcwd(fx.repo, sizeof(fx.repo)) == NULL || !wf_fx_program(argv[3], fx.cc) || !wf_fx_program(argc > 4 ? argv[4] : "clang", fx.clang) ||
-             snprintf(fx.extra, sizeof(fx.extra), "%s", argc > 5 ? argv[5] : "") >= (int)sizeof(fx.extra) || snprintf(fx.out, sizeof(fx.out), "%s/wf_fixture_XXXXXX", tmp) >= (int)sizeof(fx.out) ||
+             !wf_fx_program(argc > 5 ? argv[5] : "", fx.extra) || snprintf(fx.out, sizeof(fx.out), "%s/wf_fixture_XXXXXX", tmp) >= (int)sizeof(fx.out) ||
              mkdtemp(fx.out) == NULL)
     {
         fprintf(stderr, "wf_gates --fixture: a path is wrong, or no temporary directory: %s\n", strerror(errno));
