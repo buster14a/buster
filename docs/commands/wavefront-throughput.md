@@ -374,8 +374,9 @@ written back for later units with the same block (`wf_compile_unit_pooled` in `c
     - the `ldstr` check: a header macro written as `1.2500L` keeps that spelling when stringized in a
       fresh, restored or sticky preamble unit, matching the unit compiled alone;
     - `spell` (#6326), by both drivers: `#` and `##` on every kind of constant, from a header that is replayed and one that
-      isn't, in units whose own strings differ in length, so that one written over a kept plan's text shows. The 260 units
-      of the grouped batch (#6333) spell a constant too;
+      isn't, in units whose own strings differ in length, so that one written over a kept plan's text shows; one value in
+      five spellings, and empty arguments. Batches run with and without the pool, in both orders, and each unit alone must
+      spell its string as clang does. The 260 units of the grouped batch (#6333) spell a constant too;
     - `quals` ([#6008](https://github.com/buster14a/buster/issues/6008)): two headers in turn give the same names
       different qualifiers behind more than three pointers, and each unit adds its own, so the numbers that a
       restored preamble and a remembered phrase keep must still name the right extras (clearing `tyex_deep` and

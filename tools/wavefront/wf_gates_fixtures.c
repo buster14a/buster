@@ -1749,7 +1749,7 @@ struct WfFxBatch
     const char* name;
     bool root;
     bool written;
-    // Also as a batch without the pool, and as one in reverse order.
+    // Also as a batch without the pool, and as one in reverse order; both, as one without the pool in reverse order as well.
     bool no_pool;
     bool reverse;
     // Again by buster-wf.
@@ -1761,6 +1761,8 @@ struct WfFxBatch
     // Texts that the pooled batch's --preamble-stats line must hold, and one that every one of its objects must.
     const char* stats[4];
     const char* object_text;
+    // Every unit alone must hold the string that starts with this text as clang's object does.
+    const char* clang_text;
     const char* flags[4];
     uint32_t unit_count;
     const char* units[BUSTER_WF_FX_BATCH_MAX];
@@ -1777,6 +1779,35 @@ static bool wf_fx_holds(const char* path, const char* text)
         fclose(fp);
     }
     return memmem(buf, n, text, strlen(text)) != NULL;
+}
+
+// The string in the file at PATH, read up to 64 KiB, that starts with TEXT, into OUT; an empty one when there is none.
+static void wf_fx_string_at(const char* path, const char* text, char* out, size_t size)
+{
+    static char buf[65536];
+    FILE* const fp = fopen(path, "rb");
+    const size_t n = fp != NULL ? fread(buf, 1u, sizeof(buf) - 1u, fp) : 0u;
+    if (fp != NULL)
+    {
+        fclose(fp);
+    }
+    buf[n] = '\0';
+    const char* const at = memmem(buf, n, text, strlen(text));
+    snprintf(out, size, "%s", at != NULL ? at : "");
+}
+
+// UNIT's object alone must spell its string that starts with TEXT as clang's does; the batches' objects equal that one.
+static void wf_fx_as_clang(WfFx* fx, const char* group, const char* unit, const char* text)
+{
+    char object[BUSTER_WF_FX_PATH], ours[4096], theirs[4096];
+    wf_fx_out(fx, object, "%s/alone/%.*so", group, (int)strlen(unit) - 1, unit);
+    wf_fx_string_at(object, text, ours, sizeof(ours));
+    wf_fx_out(fx, object, "%s/clang/%.*so", group, (int)strlen(unit) - 1, unit);
+    wf_fx_string_at(object, text, theirs, sizeof(theirs));
+    if (theirs[0] == '\0' || strcmp(ours, theirs) != 0)
+    {
+        wf_fx_fail(fx, "preamble %s: %s alone has\n  %s\nand clang\n  %s", group, unit, ours, theirs);
+    }
 }
 
 // The log must hold each text of a NULL-terminated list, or one of COUNT.
@@ -1807,7 +1838,7 @@ static void wf_fx_same_output(WfFx* fx, const char* group, const char* mode, con
 
 static void wf_fx_batch(WfFx* fx, const WfFxBatch* group)
 {
-    static const char* const modes[3] = { "batch", "batch_nopre", "batch_rev" };
+    static const char* const modes[4] = { "batch", "batch_nopre", "batch_rev", "batch_nopre_rev" };
     static char src[BUSTER_WF_FX_BATCH_MAX][BUSTER_WF_FX_PATH];
     const uint32_t before = fx->bad;
     char dir[BUSTER_WF_FX_PATH], include[BUSTER_WF_FX_PATH + 8], work[BUSTER_WF_FX_PATH], what[128];
@@ -1843,17 +1874,36 @@ static void wf_fx_batch(WfFx* fx, const WfFxBatch* group)
         argv[fixed + 1u] = NULL;
         ok = wf_fx_need(fx, wf_run_proc((char* const*)argv, work, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT), group->units[u]);
     }
-    for (uint32_t m = 0u; m < 3u && ok; m += 1u)
+    if (group->clang_text != NULL && ok)
     {
-        if ((m == 1u && !group->no_pool) || (m == 2u && !group->reverse))
+        wf_fx_out(fx, work, "%s/clang", group->name);
+        ok = wf_fx_need(fx, wf_mkdir_p(work) ? 0 : 1, "making a group's directory for clang");
+        argv[0] = fx->clang;
+        for (uint32_t u = 0u; u < group->unit_count && ok; u += 1u)
+        {
+            argv[fixed] = src[u];
+            argv[fixed + 1u] = NULL;
+            ok = wf_fx_need(fx, wf_run_proc((char* const*)argv, work, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT), "clang on a unit");
+            if (ok)
+            {
+                wf_fx_as_clang(fx, group->name, group->units[u], group->clang_text);
+            }
+        }
+        argv[0] = fx->cc;
+    }
+    for (uint32_t m = 0u; m < 4u && ok; m += 1u)
+    {
+        const bool no_pool = (m & 1u) != 0u;
+        const bool reverse = m >= 2u;
+        if ((no_pool && !group->no_pool) || (reverse && !group->reverse))
         {
             continue;
         }
         uint32_t n = fixed;
-        argv[n++] = m == 1u ? "--no-preamble-pool" : "--preamble-stats";
+        argv[n++] = no_pool ? "--no-preamble-pool" : "--preamble-stats";
         for (uint32_t u = 0u; u < group->unit_count; u += 1u)
         {
-            argv[n++] = src[m == 2u ? group->unit_count - 1u - u : u];
+            argv[n++] = src[reverse ? group->unit_count - 1u - u : u];
         }
         argv[n] = NULL;
         snprintf(what, sizeof(what), "preamble %s, the %s", group->name, modes[m]);
@@ -1872,7 +1922,7 @@ static void wf_fx_batch(WfFx* fx, const WfFxBatch* group)
             for (uint32_t u = 0u; u < group->unit_count; u += 1u)
             {
                 wf_fx_same_output(fx, group->name, modes[m], group->units[u], 'o');
-                if (group->depfiles && m != 1u)
+                if (group->depfiles && !no_pool)
                 {
                     wf_fx_same_output(fx, group->name, modes[m], group->units[u], 'd');
                 }
@@ -1963,6 +2013,7 @@ static const WfFxBatch wf_fx_batches[] = {
         .restores = true,
         .stats = { "captured=2 ", "sticky=2 " },
         .object_text = "|10000000000UL|30000000000",
+        .clang_text = "spelled:",
         .flags = { "-DCLI=30000000000" },
         .unit_count = 9u,
         .units = { "u1.c", "u2.c", "u3.c", "u4.c", "u5.c", "u6.c", "u7.c", "u8.c", "u9.c" },

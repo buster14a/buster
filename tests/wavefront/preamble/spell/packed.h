@@ -12,11 +12,12 @@
 #define UNS 4294967295u
 #define CHR u'a'
 #define FLT 1.50F
+#define SAME 0x2540be400 10000000000L BIG
 #define SUM ( BIG + HEX )
 #define TEXT SPELL(version 1.2)
 #define LIMIT JOIN(BIG, UL)
 struct packed { char c; long l; };
 #pragma pack(pop)
-extern char packed_name[sizeof SPELL(BIG) + sizeof SPELL(SUM) + sizeof SPELL(HEX UNS CHR FLT) + sizeof TEXT];
+extern char packed_name[sizeof SPELL(BIG) + sizeof SPELL(SUM) + sizeof SPELL(SAME) + sizeof SPELL(HEX UNS CHR FLT) + sizeof TEXT];
 extern char packed_limit[LIMIT > HEX ? 1 : 2];
 #endif
