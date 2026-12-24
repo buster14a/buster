@@ -146,9 +146,12 @@ to agree on between hosts. Only `wf_f80_*` and `wf_f128_*`, the operations of to
 where the host has them, so that the code there stayed what it was. `-DBUSTER_WF_REAL_NATIVE=0` makes them integer code
 too. C1 deletes them with `wf_float_val_*`.
 
-**On an x86-64 Linux host three things changed:** `float` literals, which were rounded twice
-([#6263](https://github.com/buster14a/buster/issues/6263)); complex `*` and `/`, which were computed in `long double` by the
-textbook formulas; and the padding of a `long double` in a long run of small integers, which wasn't set.
+**On an x86-64 Linux host these values changed:**
+
+- `float` literals: they were rounded twice ([#6263](https://github.com/buster14a/buster/issues/6263)).
+- Literals of more than 255 digits: they lost the others with the exponent.
+- Complex `*` and `/`: they were computed in `long double` by the textbook formulas.
+- The padding of a `long double` in a long run of small integers: it wasn't set.
 
 **Why the code is our own.** Two libraries with licenses that fit were looked at first:
 
