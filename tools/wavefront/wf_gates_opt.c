@@ -37,7 +37,7 @@ static const char* const wf_opt_baseline[] = {
     "ret",       "rol",       "ror",       "sar",       "sbb",       "seta",      "setae",     "setb",      "setbe",
     "sete",      "setg",      "setge",     "setl",      "setle",     "setne",     "setnp",     "setns",     "setp",
     "sets",      "shl",       "shld",      "shr",       "shrd",      "sqrtsd",    "sqrtss",    "stos",      "sub",
-    "subb",      "subl",      "subpd",     "subps",     "subq",      "subsd",     "subss",     "subw",      "test",
+    "subb",      "subl",      "subpd",     "subps",     "subq",      "subsd",     "subss",     "subw",      "syscall",   "test",
     "testb",     "testl",     "testq",     "testw",     "tzcnt",     "ucomisd",   "ucomiss",   "ud2",       "unpcklpd",  "xadd",
     "xchg",      "xor",       "xorb",      "xorl",      "xorpd",     "xorps",     "xorq",      "xorw",
 };
