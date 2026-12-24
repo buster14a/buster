@@ -76,12 +76,14 @@ struct WfGateCfg
     char host_flag_text[1024];
     char* host_flags[32];
     uint32_t host_flag_count;
-    // buster-wf's, buster-wf-cc's and buster-wf-cxx's own flags, from the tree's drivers.flags (#5964).
+    // buster-wf's, buster-wf-cc's, buster-wf-opt's and buster-wf-cxx's own flags, from the tree's drivers.flags (#5964, #5965).
     char wf_flag_text[8192];
     char cc_flag_text[8192];
+    char opt_flag_text[8192];
     char cxx_flag_text[8192];
     WfDriverFlags wf_flags;
     WfDriverFlags cc_flags;
+    WfDriverFlags opt_flags;
     WfDriverFlags cxx_flags;
     // The RAD Debugger's tree, the directory holding src/ (rad_root's raddebugger/ on the 9700X, rad_root itself for
     // tools/ci/fetch-pinned.c's checkout), and its include options: the 9700X's frozen headers under rad_root/headers, or
@@ -1916,18 +1918,11 @@ static bool wf_gate_build(const WfGateCfg* cfg)
         av[i][k++] = "-lm";
         av[i][k] = NULL;
     }
-    // Static optimizing driver object (buster-wf-opt, #5522 Opt-1.1) and its Release / ASan+UBSan unit test binaries.
-    // wf_bench_sweep.c's wfs_build and tools/ci/same-code.c build with the object's flags: change them there too.
-    // Drops -mllvm -enable-ipra (#5965) as well as the four #5819 LLVM options.
+    // Static optimizing driver object (buster-wf-opt, #5522 Opt-1.1, drivers.flags #5965) and its Release / ASan+UBSan unit test binaries.
     k = 0u;
     av[6][k++] = (char*)cfg->clang_bin;
-    av[6][k++] = "-O3";
     k = wf_host_args(cfg, av[6], k);
-    av[6][k++] = "-fno-strict-aliasing";
-    av[6][k++] = "-Wall";
-    av[6][k++] = "-Wextra";
-    av[6][k++] = "-Werror";
-    av[6][k++] = "-fno-pie";
+    k = wf_flag_args(&cfg->opt_flags.compile, av[6], k);
     av[6][k++] = src_inc;
     av[6][k++] = "-c";
     av[6][k++] = opt_cc_c;
@@ -2240,10 +2235,8 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     }
     char* cc_link[8u + BUSTER_WF_DRIVER_FLAGS_MAX] = { (char*)cfg->clang_bin, cc_obj, "-o", (char*)cfg->wf_cc_bin };
     cc_link[wf_flag_args(&cfg->cc_flags.link, cc_link, 4u)] = NULL;
-    char* opt_link[] = {
-        (char*)cfg->clang_bin, "-static", "-Wl,--wrap=__register_frame_info", "-Wl,--wrap=__deregister_frame_info",
-        "-Wl,-e,wf_cc_start", opt_cc_obj, "-o", (char*)cfg->wf_opt_cc_bin, NULL,
-    };
+    char* opt_link[8u + BUSTER_WF_DRIVER_FLAGS_MAX] = { (char*)cfg->clang_bin, opt_cc_obj, "-o", (char*)cfg->wf_opt_cc_bin };
+    opt_link[wf_flag_args(&cfg->opt_flags.link, opt_link, 4u)] = NULL;
     char* cxx_link[8u + BUSTER_WF_DRIVER_FLAGS_MAX] = { (char*)cfg->clang_bin, cxx_obj, "-o", (char*)cfg->wf_cxx_bin };
     cxx_link[wf_flag_args(&cfg->cxx_flags.link, cxx_link, 4u)] = NULL;
     result = result && (!want[1] || wf_static_driver(cfg, "buster-wf-cc", "wf_cc", cc_obj, cc_link, cfg->wf_cc_bin, log[1]));
@@ -6228,6 +6221,8 @@ static bool wf_driver_flags(WfGateCfg* cfg)
                         wf_driver_flags_parse(cfg->wf_flag_text, "buster-wf", &cfg->wf_flags) &&
                         wf_driver_flags_read(path, cfg->cc_flag_text, sizeof(cfg->cc_flag_text)) &&
                         wf_driver_flags_parse(cfg->cc_flag_text, "buster-wf-cc", &cfg->cc_flags) &&
+                        wf_driver_flags_read(path, cfg->opt_flag_text, sizeof(cfg->opt_flag_text)) &&
+                        wf_driver_flags_parse(cfg->opt_flag_text, "buster-wf-opt", &cfg->opt_flags) &&
                         wf_driver_flags_read(path, cfg->cxx_flag_text, sizeof(cfg->cxx_flag_text)) &&
                         wf_driver_flags_parse(cfg->cxx_flag_text, "buster-wf-cxx", &cfg->cxx_flags);
     if (!result)

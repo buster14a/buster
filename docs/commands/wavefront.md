@@ -228,13 +228,13 @@ failure statuses, depfiles through the manifest and the GNU Make `$(file >>manif
 mapfile -d '' -t zen5 < <(BUSTER_HOST_ARCH=znver5 ./build.sh print-host-flags)
 clang -g "${zen5[@]}" -O3 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -Isrc tools/wavefront/wf_driver.c -o build/buster-wf -no-pie -lm
 clang "${zen5[@]}" -O3 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -Isrc tools/wavefront/wf_cc.c -o build/buster-wf-cc -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start
-clang -O3 "${zen5[@]}" -fno-strict-aliasing -Wall -Wextra -Werror -fno-pie -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_opt_cc.c -o build/buster-wf-opt
+clang "${zen5[@]}" -O3 -fno-strict-aliasing -Wall -Wextra -Werror -fno-pie -Isrc tools/wavefront/wf_opt_cc.c -o build/buster-wf-opt -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o build/wf_gates
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_bench.c -o build/wf_bench -lm
 ```
 
-The first two lines' other flags are [`tools/wavefront/drivers.flags`](../../tools/wavefront/drivers.flags)', one list
-for each driver, the C++ one ([guide](cxx.md)) included ([#5964](https://github.com/buster14a/buster/issues/5964)). `wf_gates`, `tools/ci/build-benchmarks.c` and
+The first three lines' other flags are [`tools/wavefront/drivers.flags`](../../tools/wavefront/drivers.flags)', one list
+for each driver, the C++ one ([guide](cxx.md)) included ([#5964](https://github.com/buster14a/buster/issues/5964), [#5965](https://github.com/buster14a/buster/issues/5965)). `wf_gates`, `wf_bench --sweep`, `same-code`, `tools/ci/build-benchmarks.c` and
 CI's analyzer job read that file, so change a flag there and copy it here: the selector's self-test
 (`tools/ci/changes.c`) fails when the two differ. To compare a flag change by hand, build each tree with its own list.
 

@@ -1321,11 +1321,12 @@ struct Program
 };
 
 #define BUSTER_SAME_DRIVER_FLAGS(NAME) "$(sed -n 's/^" NAME " compile //p' tools/wavefront/drivers.flags)"
+// A tree before #5965 has no buster-wf-opt line in drivers.flags and built it with -enable-ipra.
+#define BUSTER_SAME_OPT_FLAGS "$(f=$(sed -n 's/^buster-wf-opt compile //p' tools/wavefront/drivers.flags); printf '%s' \"${f:--O3 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -fno-pie}\")"
 
 static const Program same_programs[] = {
     { "buster-wf-cc", "tools/wavefront/wf_cc.c", BUSTER_SAME_DRIVER_FLAGS("buster-wf-cc"), { BUSTER_WF_HOT_ENGINE } },
-    // buster-wf-opt keeps its own flags (#5819, #5965), as wf_gates.c has them.
-    { "buster-wf-opt", "tools/wavefront/wf_opt_cc.c", "-O3 -fno-strict-aliasing -Wall -Wextra -Werror -fno-pie", { BUSTER_WF_HOT_ENGINE, BUSTER_WF_HOT_OPTIMIZER } },
+    { "buster-wf-opt", "tools/wavefront/wf_opt_cc.c", BUSTER_SAME_OPT_FLAGS, { BUSTER_WF_HOT_ENGINE, BUSTER_WF_HOT_OPTIMIZER } },
     { "buster-wf-cxx", "tools/wavefront/wf_cxx.c", BUSTER_SAME_DRIVER_FLAGS("buster-wf-cxx"), { BUSTER_WF_HOT_ENGINE } },
     { "buster-ld", "src/buster/compiler/buster_ld.c", NULL, { NULL } },
     { "buster-ldc", "src/buster/compiler/buster_ld_client.c", NULL, { NULL } },

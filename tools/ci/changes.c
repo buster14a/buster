@@ -4067,8 +4067,9 @@ static void changes_test_zen5_flags_policy(ChangesTest* test, Text settings, con
     }
 }
 
-// The wavefront drivers' flags are tools/wavefront/drivers.flags' (#5964), which wf_gates, build-benchmarks and the
-// workflow's analyze job read. The guide's two build lines repeat them for a person to copy, so each must be the lists' line.
+// The wavefront drivers' flags are tools/wavefront/drivers.flags' (#5964, #5965), which wf_gates, wf_bench --sweep,
+// same-code, build-benchmarks and the workflow's analyze job read. The guide's three build lines repeat them for a
+// person to copy, so each must be the lists' line.
 static bool changes_driver_flags_policy(Text flags, Text guide, Text workflow)
 {
     static const struct
@@ -4079,6 +4080,7 @@ static bool changes_driver_flags_policy(Text flags, Text guide, Text workflow)
     } drivers[] = {
         { "\nbuster-wf compile ", "\nbuster-wf link ", "\nclang -g \"${zen5[@]}\" %.*s -Isrc tools/wavefront/wf_driver.c -o build/buster-wf %.*s\n" },
         { "\nbuster-wf-cc compile ", "\nbuster-wf-cc link ", "\nclang \"${zen5[@]}\" %.*s -Isrc tools/wavefront/wf_cc.c -o build/buster-wf-cc %.*s\n" },
+        { "\nbuster-wf-opt compile ", "\nbuster-wf-opt link ", "\nclang \"${zen5[@]}\" %.*s -Isrc tools/wavefront/wf_opt_cc.c -o build/buster-wf-opt %.*s\n" },
     };
     const char* flags_text = text_terminated(flags);
     // The workflow reads the lists and has no option of theirs written out.
@@ -4114,10 +4116,12 @@ static void changes_test_driver_flags_policy(ChangesTest* test, Text workflow, c
     } mutants[] = {
         { 0, "\nbuster-wf compile ", "-inline-threshold=100", "-inline-threshold=50", "a buster-wf flag the guide lacks" },
         { 0, "\nbuster-wf-cc compile ", "-inline-threshold=100", "-inline-threshold=50", "a buster-wf-cc flag the guide lacks" },
+        { 0, "\nbuster-wf-opt compile ", "-fno-pie", "-mllvm -enable-ipra -fno-pie", "a buster-wf-opt flag the guide lacks" },
         { 0, "\nbuster-wf-cc link ", " -Wl,-e,wf_cc_start", "", "a link flag only the guide has" },
         { 0, NULL, "\nbuster-wf-cc link ", "\nbuster-wf-ld link ", "a driver without its link's list" },
         { 1, "\nclang -g ", " -enable-ipra", " -enable-ipra -funroll-loops", "a buster-wf flag only the guide has" },
         { 1, "\nclang \"${zen5[@]}\"", " -fno-pie", "", "a buster-wf-cc flag the guide dropped" },
+        { 1, "\nclang \"${zen5[@]}\" -O3 -fno-strict-aliasing -Wall -Wextra -Werror -fno-pie -Isrc tools/wavefront/wf_opt_cc.c", " -fno-pie", "", "a buster-wf-opt flag the guide dropped" },
         { 2, NULL, "./build.sh print-host-flags | ", "wf_compile=(-O3 -mllvm -enable-ipra); ./build.sh print-host-flags | ", "a workflow with flags of its own" },
     };
     for (uint32_t i = 0; readable && i < sizeof(mutants) / sizeof(mutants[0]); i += 1)
