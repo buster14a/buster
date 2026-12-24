@@ -5170,10 +5170,11 @@ static uint8_t executable_relocation_class(const Link* link, SymbolId symbol, ui
     const bool shared = source == BUSTER_LINK_SOURCE_RUNTIME_SHARED || source == BUSTER_LINK_SOURCE_FOREIGN_SHARED;
     const bool absolute = source == BUSTER_LINK_SOURCE_ABSOLUTE;
     const bool library = scope == BUSTER_EXECUTABLE_SCOPE_SHARED;
-    // -Bsymbolic binds defined symbols locally (#5171): mode 3 all, 1 functions, 2 non-weak functions.
+    // -Bsymbolic binds defined symbols locally (#5171): mode 3 all, 1 functions, 2 non-weak functions. A reference to
+    // nothing stays the loader's to bind in every mode, as in the bitsets (executable_mark_symbols).
     const bool function = (flags & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION;
     const bool symbolic_bound = symbolic_mode == 3 || (function && (symbolic_mode == 1 || (symbolic_mode == 2 && !weak)));
-    const bool preemptible = library && !local && visible && named && !symbolic_bound && (symbols->atom[symbol] != 0 || absolute || nowhere);
+    const bool preemptible = library && !local && visible && named && (nowhere || (!symbolic_bound && (symbols->atom[symbol] != 0 || absolute)));
     uint8_t result = BUSTER_EXECUTABLE_RELOCATION_RELATIVE;
     if (scope != BUSTER_EXECUTABLE_SCOPE_STATIC && (shared || preemptible || (nowhere && weak && visible && !tls && named)))
     {
@@ -5198,13 +5199,16 @@ static bool executable_is_defined(const Link* link, SymbolId symbol)
     return link->symbols.atom[symbol] != 0 || link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE;
 }
 
-// Whether a dynamic PIE refuses a fixup of `kind` to an absolute symbol: one measured from its field (CALL, PC32 and
-// PC64), which no load address makes right, since the loader moves the field and not the symbol. GNU ld and lld refuse
-// them too.
+// Whether a dynamic PIE refuses a fixup of `kind` to an absolute symbol: one measured from its field (CALL, PC8 to PC64)
+// or from the GOT (GOTOFF64, PLTOFF64), which no load address makes right, since the loader moves the field and the GOT
+// and not the symbol. GNU ld and lld refuse them too. They take a CALL and a PLTOFF64 to a shared library's preemptible
+// absolute symbol, through its stub; here it has none, since a symbol with a stub is exported at the stub's reference
+// (executable_resolve_mixed).
 static bool executable_refuses_absolute(uint8_t kind)
 {
     return kind == BUSTER_LINK_FIXUP_CALL || kind == BUSTER_LINK_FIXUP_PC32 || kind == BUSTER_LINK_FIXUP_PC64 ||
-           kind == BUSTER_LINK_FIXUP_PC8 || kind == BUSTER_LINK_FIXUP_PC16;
+           kind == BUSTER_LINK_FIXUP_PC8 || kind == BUSTER_LINK_FIXUP_PC16 || kind == BUSTER_LINK_FIXUP_GOTOFF64 ||
+           kind == BUSTER_LINK_FIXUP_PLTOFF64;
 }
 
 // Whether a PIE's symbol is at address 0 wherever the image loads: a weak reference to nothing that isn't dynamic or
@@ -5334,15 +5338,13 @@ static bool executable_bit(const uint64_t* bits, uint64_t index)
     return (bits[index / 64] >> (index % 64) & 1) != 0;
 }
 
-// Whether an executable's TLSDESC access to `target` relaxes to local-exec: in a dynamic executable the target is
-// the image's own (defined in a TLS atom, or the module base) rather than an import; in a static executable every
-// defined TLS symbol is the image's (#5579).
-static bool executable_tlsdesc_relaxes(const Link* link, const ExecutableShared* shared, SymbolId target)
+// Whether an executable's TLSDESC access to `target` relaxes to local-exec, which is executable_patch_other's rule: in a
+// dynamic executable every target but an import does, and in a static executable every one (#5579). A weak reference to
+// nothing is one of them: its offset from the thread pointer is 0, as a relaxed TLSGD access to it has it.
+static bool executable_tlsdesc_relaxes(const ExecutableShared* shared, SymbolId target)
 {
-    const AtomId atom = link->symbols.atom[target];
-    const bool defined = (atom != 0 && link_class_is_tls(link->atoms.class[atom])) || executable_is_tls_module_base(link, target);
     const bool imported = shared->dynamic_bits != 0 && executable_bit(shared->dynamic_bits, target);
-    return (shared->scope == BUSTER_EXECUTABLE_SCOPE_IMPORTS || shared->scope == BUSTER_EXECUTABLE_SCOPE_STATIC) && defined && !imported;
+    return shared->scope != BUSTER_EXECUTABLE_SCOPE_SHARED && !imported;
 }
 
 // What a dynamic symbol, found in this lane's range, adds to its counts: its .dynsym entry, its name's bytes and the
@@ -6481,7 +6483,7 @@ static void executable_count(Link* link, ExecutableShared* shared, uint32_t lane
                 const FixupId at = group + (FixupId)__builtin_ctzll(left);
                 const SymbolId target = fixups->target[at];
                 const uint8_t at_kind = fixups->kind[at] & BUSTER_LINK_FIXUP_KIND;
-                if (at_kind == BUSTER_LINK_FIXUP_GOTPC32_TLSDESC && executable_tlsdesc_relaxes(link, shared, target))
+                if (at_kind == BUSTER_LINK_FIXUP_GOTPC32_TLSDESC && executable_tlsdesc_relaxes(shared, target))
                 {
                     continue;
                 }
@@ -6490,7 +6492,6 @@ static void executable_count(Link* link, ExecutableShared* shared, uint32_t lane
                 {
                     tlsdesc_marks[target / 64] |= 1ull << (target % 64);
                 }
-                refused += link->symbols.atom[target] == 0 && !executable_bit(shared->dynamic_bits, target) ? 1 : 0;
             }
             pie_direct &= ~gd;
         }
@@ -6504,7 +6505,7 @@ static void executable_count(Link* link, ExecutableShared* shared, uint32_t lane
             {
                 const FixupId at = group + (FixupId)__builtin_ctzll(left);
                 const SymbolId target = fixups->target[at];
-                refused += executable_tlsdesc_relaxes(link, shared, target) ? 0 : 1;
+                refused += executable_tlsdesc_relaxes(shared, target) ? 0 : 1;
             }
         }
         if (shared->relaxes_tls)
@@ -7066,21 +7067,22 @@ static bool executable_is_refused(const Link* link, const ExecutableShared* shar
     // A dynamic PIE's general-dynamic access to an import relaxes to initial-exec through its GOT slot, when the PIE
     // relaxes its accesses (executable_check_direct's rule).
     const bool initial_exec = scope == BUSTER_EXECUTABLE_SCOPE_IMPORTS && kind == BUSTER_LINK_FIXUP_TLSGD && relaxes_tls;
-    // PC8/PC16 (#5030) are not direct: no dynamic relocation patches a 1/2-byte field, and to a defined symbol the
-    // distance is load-invariant, as GNU ld resolves them; to an import they are refused with the direct ones below.
-    const bool small_pc = kind == BUSTER_LINK_FIXUP_PC8 || kind == BUSTER_LINK_FIXUP_PC16;
-    const bool direct = !executable_kind_reads_got(kind) && kind != BUSTER_LINK_FIXUP_ABS64 && kind != BUSTER_LINK_FIXUP_CALL && kind != BUSTER_LINK_FIXUP_TLSDESC_CALL && !dynamic_tls && !initial_exec && !small_pc && !canonical;
+    // A PLTOFF64 names its symbol's stub, as a CALL does (#4948). PC8 and PC16 (#5030) are direct as PC32 is: to a
+    // symbol that nothing preempts the distance is load-invariant, and to a dynamic one no relocation patches the field.
+    const bool direct = !executable_kind_reads_got(kind) && kind != BUSTER_LINK_FIXUP_ABS64 && kind != BUSTER_LINK_FIXUP_CALL && kind != BUSTER_LINK_FIXUP_PLTOFF64 &&
+                        kind != BUSTER_LINK_FIXUP_TLSDESC_CALL && !dynamic_tls && !initial_exec && !canonical;
     const bool relative = kind == BUSTER_LINK_FIXUP_PC32 || kind == BUSTER_LINK_FIXUP_PC64 || kind == BUSTER_LINK_FIXUP_PC8 || kind == BUSTER_LINK_FIXUP_PC16;
     const bool absolute = link->symbols.source[target] == BUSTER_LINK_SOURCE_ABSOLUTE;
-    const bool missing_tls_pair = scope == BUSTER_EXECUTABLE_SCOPE_SHARED && kind == BUSTER_LINK_FIXUP_TLSGD &&
-                                  link->symbols.atom[target] == 0 && class != BUSTER_EXECUTABLE_RELOCATION_SYMBOLIC;
-    const bool dynamic_direct = (direct || (small_pc && import)) && class == BUSTER_EXECUTABLE_RELOCATION_SYMBOLIC && (pie || import);
+    const bool missing_tls_pair = scope == BUSTER_EXECUTABLE_SCOPE_SHARED && (kind == BUSTER_LINK_FIXUP_TLSGD || kind == BUSTER_LINK_FIXUP_GOTPC32_TLSDESC) &&
+                                  link->symbols.atom[target] == 0 && class != BUSTER_EXECUTABLE_RELOCATION_SYMBOLIC &&
+                                  !executable_is_tls_module_base(link, target);
+    const bool dynamic_direct = direct && class == BUSTER_EXECUTABLE_RELOCATION_SYMBOLIC && (pie || import);
     const bool zero = pie && relative && executable_is_absolute_zero(link, target, scope);
     const bool absolute_refused = pie && absolute && executable_refuses_absolute(kind);
-    // A TLSDESC access with no descriptor pairs allocated (a static image) relaxes to local-exec when its target is
-    // the image's own; otherwise it cannot be relocated (#4944, #5579).
+    // A TLSDESC access with no descriptor pairs allocated relaxes to local-exec unless its target is an import, which
+    // cannot be relocated then (#4944, #5579).
     const bool tlsdesc_unpaired = kind == BUSTER_LINK_FIXUP_GOTPC32_TLSDESC && shared->tlsgd_slots == 0 &&
-                                  !executable_tlsdesc_relaxes(link, shared, target);
+                                  !executable_tlsdesc_relaxes(shared, target);
     const bool refused = (relocated && (text || (absolute32 && !canonical) || absolute_small)) || dynamic_direct || tlsdesc_unpaired || zero || absolute_refused || missing_tls_pair ||
                          (scope == BUSTER_EXECUTABLE_SCOPE_SHARED && (executable_shared_refuses(kind) || (module_kind && link->symbols.atom[target] == 0)));
     *cause = !refused                          ? EXECUTABLE_CAUSE_NONE :
@@ -7129,7 +7131,7 @@ static void executable_check_relocations(const Link* link, const ExecutableShare
             const uint8_t kind = fixups->kind[fixup] & BUSTER_LINK_FIXUP_KIND;
             const bool smaller = failed == 0 || fixup < failed;
             ExecutableCause current = EXECUTABLE_CAUSE_NONE;
-            const uint8_t target = fixups->target[fixup];
+            const SymbolId target = fixups->target[fixup];
             const bool refused_here = executable_is_refused(link, shared, kind, target, atoms->class[atom], &current);
             if (smaller && refused_here)
             {
@@ -7143,6 +7145,12 @@ static void executable_check_relocations(const Link* link, const ExecutableShare
     if (failed != 0)
     {
         executable_lane_fail_detail(error, EXECUTABLE_ERROR_RELOCATION, cause, 0, 0, failed_atom, failed_symbol, failed);
+    }
+    else if (refused != 0)
+    {
+        // The counts refuse no fixup that this walk accepts. If the two ever disagree, the link fails, without a name,
+        // rather than writing a field that nothing relocates (#5885).
+        executable_lane_fail_detail(error, EXECUTABLE_ERROR_RELOCATION, EXECUTABLE_CAUSE_RELOCATION_UNNAMED, refused, 0, 0, 0, 0);
     }
 }
 
@@ -12310,7 +12318,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         for (FixupId f = executable_next_of_kind(&link->fixups, BUSTER_LINK_FIXUP_GOTPC32_TLSDESC, 1, link->fixups.count); f < link->fixups.count;
              f = executable_next_of_kind(&link->fixups, BUSTER_LINK_FIXUP_GOTPC32_TLSDESC, f + 1, link->fixups.count))
         {
-            if (!executable_tlsdesc_relaxes(link, shared, link->fixups.target[f]))
+            if (!executable_tlsdesc_relaxes(shared, link->fixups.target[f]))
             {
                 executable_lane_fail_detail(executable_error(shared, EXECUTABLE_PHASE_LAYOUT, lane, lanes), EXECUTABLE_ERROR_RELOCATION,
                                             EXECUTABLE_CAUSE_RELOCATION_DYNAMIC, 0, 0, 0, link->fixups.target[f], f);

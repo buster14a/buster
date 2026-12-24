@@ -9458,6 +9458,165 @@ static void foreign_driver_test_map_sections(ForeignTestTally* tally, const char
 // Issue fixtures from ordinary compiled C: canonical PLT entries (#5553, #5555), .symver aliases in a versioned shared
 // library (#5554), the large code model's sdata8 FDEs and GOT64 slots (#5581), and gnu2 TLS descriptors' module base
 // (#5579).
+// Fixups that no relocation makes right, each behind 300 other symbols, since the walk that names them once kept their
+// targets in a byte (#5885), and valid ones beside a field that asks for that walk. The diagnostic must give the cause,
+// the symbol and its number; a linked program must exit with 42.
+typedef struct ForeignDriverRefusal ForeignDriverRefusal;
+struct ForeignDriverRefusal
+{
+    const char* name;
+    const char* options[2];
+    // The assembly after the 300 symbols, from main on, and the diagnostic's cause and symbol, or 0 for a link that
+    // succeeds.
+    const char* text;
+    const char* cause;
+    // --defsym's symbol comes before the inputs'.
+    bool first;
+};
+
+static const ForeignDriverRefusal foreign_driver_refusals[] = {
+    {
+        .name = "shared_pc32",
+        .options = { "-shared" },
+        .text = ".data\n.globl fdriver_g\nfdriver_g: .quad 5\n.text\nmovq fdriver_g(%rip), %rax\n",
+        .cause = "(dynamic relocation): fdriver_g in ",
+    },
+    {
+        .name = "pie_abs32",
+        .options = { "-pie" },
+        .text = ".data\n.globl fdriver_g\nfdriver_g: .quad 5\n.text\nmovl $fdriver_g, %eax\n",
+        .cause = "(absolute 32-bit relocation): fdriver_g in ",
+    },
+    {
+        .name = "pie_zero",
+        .options = { "-pie" },
+        .text = ".weak fdriver_g\n.hidden fdriver_g\nleaq fdriver_g(%rip), %rax\n",
+        .cause = "(relocation to address 0): fdriver_g in ",
+    },
+    // The counts refused these and the walk didn't, whatever the number.
+    {
+        .name = "shared_pc16",
+        .options = { "-shared" },
+        .text = ".globl fdriver_g\nfdriver_g: ret\n.data\n.reloc ., R_X86_64_PC16, fdriver_g\n.value 0\n",
+        .cause = "(dynamic relocation): fdriver_g in ",
+    },
+    {
+        .name = "pie_pc16",
+        .options = { "-pie" },
+        .text = ".weak fdriver_g\n.data\n.reloc ., R_X86_64_PC16, fdriver_g\n.value 0\n",
+        .cause = "(dynamic relocation): fdriver_g in ",
+    },
+    {
+        .name = "symbolic_pc32",
+        .options = { "-shared", "-Bsymbolic" },
+        .text = "movq fdriver_g(%rip), %rax\n",
+        .cause = "(dynamic relocation): fdriver_g in ",
+    },
+    {
+        .name = "shared_absent_descriptor",
+        .options = { "-shared" },
+        .text = ".weak fdriver_g\n.hidden fdriver_g\nleaq fdriver_g@tlsdesc(%rip), %rax\ncall *fdriver_g@tlscall(%rax)\n",
+        .cause = "(shared-library relocation): fdriver_g in ",
+    },
+    // Neither did: the GOT moves, and an absolute symbol doesn't.
+    {
+        .name = "pie_gotoff64",
+        .options = { "-pie", "--defsym=fdriver_g=16" },
+        .text = ".reloc ., R_X86_64_GOTOFF64, fdriver_g\n.quad 0\n",
+        .cause = "(absolute relocation): fdriver_g in ",
+        .first = true,
+    },
+    // The walk refused these, once a 32-bit field that takes address 0 asked for it.
+    {
+        .name = "shared_pltoff64",
+        .options = { "-shared" },
+        .text = ".globl fdriver_g\nfdriver_g: ret\n.reloc ., R_X86_64_PLTOFF64, fdriver_g\n.quad 0\n"
+                ".weak fdriver_a\n.hidden fdriver_a\n.data\n.long fdriver_a\n",
+    },
+    {
+        .name = "symbolic_tlsgd",
+        .options = { "-shared", "-Bsymbolic" },
+        .text = ".byte 0x66\nleaq fdriver_g@tlsgd(%rip), %rdi\n.value 0x6666\nrex64\ncall __tls_get_addr@PLT\n"
+                ".weak fdriver_a\n.hidden fdriver_a\n.data\n.long fdriver_a\n",
+    },
+    // A weak thread-local that nothing defines is at the thread pointer in every executable, through a descriptor too.
+    {
+        .name = "static_absent_descriptor",
+        .options = { "-static" },
+        .text = ".weak fdriver_g\nleaq fdriver_g@tlsdesc(%rip), %rax\ncall *fdriver_g@tlscall(%rax)\naddl $42, %eax\nret\n",
+    },
+    {
+        .name = "pie_absent_descriptor",
+        .options = { "-pie" },
+        .text = ".weak fdriver_g\nleaq fdriver_g@tlsdesc(%rip), %rax\ncall *fdriver_g@tlscall(%rax)\naddl $42, %eax\nret\n",
+    },
+};
+
+static void foreign_driver_test_refusals(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter, char* start_object)
+{
+    static const char before[] =
+        ".macro fdriver_before\n"
+        ".globl fdriver_before\\@\n"
+        ".hidden fdriver_before\\@\n"
+        "fdriver_before\\@: .byte 0\n"
+        ".endm\n"
+        ".section .note.GNU-stack,\"\",@progbits\n"
+        ".data\n"
+        ".rept 300\n"
+        "fdriver_before\n"
+        ".endr\n"
+        ".text\n"
+        ".globl main\n"
+        "main:\n";
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(foreign_driver_refusals); i += 1)
+    {
+        const ForeignDriverRefusal* refusal = &foreign_driver_refusals[i];
+        const bool library = strcmp(refusal->options[0], "-shared") == 0;
+        ForeignTestPath source;
+        ForeignTestPath object;
+        char name[64];
+        char text[2048];
+        snprintf(name, sizeof(name), "refusal_%s", refusal->name);
+        snprintf(source, sizeof(source), "%s/fdriver_%s.S", directory, name);
+        snprintf(object, sizeof(object), "%s/fdriver_%s.o", directory, name);
+        const int length = snprintf(text, sizeof(text), "%s%s", before, refusal->text);
+        const bool made = length > 0 && (uint64_t)length < sizeof(text) && foreign_driver_test_compile_c(tally, "assemble a refusal's object", source, object, text, 0, 0);
+        char* arguments[8];
+        uint32_t count = 0;
+        for (uint32_t o = 0; o < BUSTER_ARRAY_LENGTH(refusal->options) && refusal->options[o] != 0; o += 1)
+        {
+            arguments[count++] = (char*)refusal->options[o];
+        }
+        if (strcmp(refusal->options[0], "-pie") == 0)
+        {
+            arguments[count++] = (char*)"-dynamic-linker";
+            arguments[count++] = interpreter.pointer;
+        }
+        if (!library)
+        {
+            arguments[count++] = start_object;
+        }
+        arguments[count++] = object;
+        if (made && refusal->cause != 0)
+        {
+            const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, name, arguments, count, arena);
+            const char* number = diagnostic.pointer != 0 ? strstr(diagnostic.pointer, "symbol ") : 0;
+            foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, refusal->cause), "a refusal gives its cause and its symbol", diagnostic.pointer);
+            foreign_test_expect(tally, number != 0 && (strtoul(number + 7, 0, 10) > 255) != refusal->first, "a refused symbol's number is past a byte", diagnostic.pointer);
+        }
+        else if (made && library)
+        {
+            ForeignTestPath output;
+            snprintf(output, sizeof(output), "%s/libfdriver_%s.so", directory, name);
+            foreign_driver_test_link_shared(tally, directory, name, output, arguments, count);
+        }
+        else if (made)
+        {
+            foreign_driver_test_invoke(tally, directory, name, "-o", arguments, count, true, 42, arena);
+        }
+    }
+}
+
 static void foreign_driver_test_regressions(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter)
 {
     const uint64_t saved = arena->length;
@@ -9482,6 +9641,7 @@ static void foreign_driver_test_regressions(ForeignTestTally* tally, const char*
         foreign_driver_test_regressions_cases(tally, directory, arena, interpreter, start_object);
         foreign_driver_test_map_members(tally, directory, arena, start_object);
         foreign_driver_test_map_sections(tally, directory, arena, interpreter, start_object);
+        foreign_driver_test_refusals(tally, directory, arena, interpreter, start_object);
     }
     arena_pop_to(arena, saved);
 }

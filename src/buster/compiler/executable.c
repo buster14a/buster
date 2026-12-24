@@ -621,6 +621,8 @@ typedef enum ExecutableCause
     EXECUTABLE_CAUSE_RELOCATION_SHARED,
     // An 8/16-bit absolute field against a symbol that moves at load time (#5030), which no dynamic relocation can patch.
     EXECUTABLE_CAUSE_RELOCATION_ABSOLUTE_SMALL,
+    // Fixups that the lanes' counts refuse (ExecutableResult.value, how many) and the walk that names them doesn't find.
+    EXECUTABLE_CAUSE_RELOCATION_UNNAMED,
 } ExecutableCause;
 
 // How the output was written.

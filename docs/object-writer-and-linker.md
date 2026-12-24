@@ -1587,9 +1587,10 @@ cost of the feature, not a throughput improvement. Raw logs remain at
   the image's symbols that `GOTPCREL` reads (RELATIVE), and the
   thread-locals' offsets that initial-exec accesses read. A gnu2 TLS
   descriptor access (`lea x@tlsdesc(%rip), %rax; call *x@tlscall(%rax)`) to
-  the image's own TLS symbol or the linker's `_TLS_MODULE_BASE_` relaxes in
-  an executable to `mov $imm32, %rax; xchg %ax, %ax`, the immediate 0 for the
-  module base and TPOFF for a symbol; a shared library writes a symbol-less
+  the image's own TLS symbol, the linker's `_TLS_MODULE_BASE_` or a weak
+  reference to nothing relaxes in an executable to `mov $imm32, %rax; xchg %ax,
+  %ax`, the immediate TPOFF for a symbol and 0 for the others; a shared library
+  refuses the last and writes a symbol-less
   `R_X86_64_TLSDESC` with addend 0 for `_TLS_MODULE_BASE_` (a local hidden
   TLS symbol at the TLS segment's start), and names a dynamic symbol.
 - **Position-dependent executables' canonical PLT entries.** An imported
