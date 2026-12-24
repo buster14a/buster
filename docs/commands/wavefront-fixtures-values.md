@@ -250,6 +250,12 @@ Part of [the wavefront guide](wavefront.md).
   operator's right side, `_Generic`'s associations (`wf_generic_pick_cold`, which the lowering and B1 use too), and
   the declarations of a statement expression, which it binds until the last statement's type is known. An expression
   that it cannot type, or one with too many operators for the stack, fails the compile; it is no longer an `int`.
+- `types.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 124 values that depend on a type which has a row or on a
+  rule about two types: enums that a pointer, a member, a parameter or a typedef names before their bodies, in functions that
+  stand before, between and after two of those and are read at once, when something names them or in their caller; typedefs' alignments of one byte and more, in structs, arrays and `_Alignof`; vectors past the
+  128th; `_Atomic` pointers and structs; `?:` between pointers with `void *`, null pointer constants and qualifiers, and what is
+  read or stepped through the result; steps over `void`, functions, empty structs, `[0]` and arrays of variable length; and the
+  types of real parts and of unsigned bit-fields.
 - `offsetof_index.c` ([#6109](https://github.com/buster14a/buster/issues/6109)): `__builtin_offsetof` with subscripts that
   vary, which `wf_lower_offsetof_cold` and `wf_sink_offsetof_cold` compute. They were 0, as every name was that the
   evaluator of integer constants couldn't fold. `wf_eval_const_expr_named_cold` returns the name that keeps a value from

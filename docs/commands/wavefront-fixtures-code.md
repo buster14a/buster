@@ -425,7 +425,7 @@ Part of [the wavefront guide](wavefront.md).
   `wf_lower_local_decl_loop_cold`, with block-exit register reuse (`WfUndo.prev_next_callee`, suppressed once
   any `goto`, named label, `&&label`, or computed `goto *` sets `fn_pad0` bit 1), high-water
   `eng->fn_peak_callee` for `#5302` prologue/epilogue trimming, top-level `volatile` tracking
-  (`BUSTER_WF_TYEX_TOP_VOLATILE`) pinning volatile locals across `setjmp`/`longjmp`, sub-32-bit integer
+  (`BUSTER_WF_TYPE_VOLATILE`) pinning volatile locals across `setjmp`/`longjmp`, sub-32-bit integer
   narrowing (`wf_emit_narrow_warm`) on register-homed initializers, `({ ... })` reentrancy, and braced scalar
   initializers. `nested_regs_main.c` checks values against clang and all five callee-saved register canaries
   across nested/sibling `for` loops, deep shadowing, forward/backward/computed `goto`, `switch` blocks and
