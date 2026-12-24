@@ -486,6 +486,8 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   `x86_builtins.c` (#5996), whose operations run with more values alive than there are registers.
   `__builtin_prefetch`'s four hints and the lock of `cmpxchg16b`, which output can't show or shows by luck, are read back from
   the object.
+- A `double` without an initializer in one case of a loop's `switch`: only that case moves it to and from the frame, and a
+  `volatile` one has just the program's accesses, read back from the object (`wf_opt_dead_locals`, #6074).
 - The locks and fences of `_Atomic` scalars, which threads miss only by luck, read back from `values/atomic_paths.c`'s object at
   three settings and from `buster-wf-cc` (`wf_opt_atomic`, #6229). Atomic pointers and wider types are still plain (#5754).
 - Every error that `buster-wf-cc` finds in the invalid units of the other suites and of `tests/wavefront/diag/errors.txt`, with
