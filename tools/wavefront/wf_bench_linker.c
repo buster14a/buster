@@ -406,7 +406,8 @@ static bool linker_ready(const char* here, const char* inputs, const LinkerSetti
 }
 
 // What the wanted inputs link: 16 digits of a hash over their objects' hashes, which linker_ready has just checked, their link
-// lines, the objects of the system in those, and the libraries that all of them name.
+// lines, the objects of the system in those, and the system's libraries. Each has to be there: with one that is missing or
+// can't be read this is an empty text. So no command's result is hidden in front of a pipe.
 static char* linker_identity(const char* inputs, const LinkerSettings* settings)
 {
     const char* files = "";
@@ -416,9 +417,10 @@ static char* linker_identity(const char* inputs, const LinkerSettings* settings)
         const bool used = linker_wanted(settings, input->name) || (linker_wanted(settings, "daemon") && linker_edits_input(input->name));
         files = used ? wfb_text("%s %s/complete %s.line", files, input->directory, input->name) : files;
     }
-    return wfb_corpora_ask(wfb_text("cd '%s' && { cat %s && cat %s | grep '^/.*\\.o$' | sort -u | xargs -r sha256sum && "
-                                    "for l in libc.a libc.so.6 libm.so.6 libgcc.a libgcc_eh.a libgcc_s.so.1 libstdc++.so.6; do f=$(clang -print-file-name=$l); [ ! -e \"$f\" ] || sha256sum \"$f\"; done; } > "
-                                    "identity.part && sha256sum < identity.part | cut -c1-16",
+    return wfb_corpora_ask(wfb_text("cd '%s' && cat %s > identity.part && { grep -h '^/.*\\.o$' %s > identity.objects || [ $? = 1 ]; } && sort -u -o identity.objects identity.objects && "
+                                    "xargs -r sha256sum < identity.objects >> identity.part && "
+                                    "for l in libc.a libc_nonshared.a libc.so.6 libm.so.6 libdl.so.2 ld-linux-x86-64.so.2 libgcc.a libgcc_eh.a libgcc_s.so.1 libstdc++.so.6; "
+                                    "do f=$(clang -print-file-name=$l) && sha256sum \"$f\" >> identity.part || exit 1; done && sha256sum identity.part > identity.sum && cut -c1-16 identity.sum",
                                     inputs, files, files));
 }
 
@@ -1453,7 +1455,11 @@ static int linker_hold(const char* directory)
     else if (linker_ready(here, inputs, &settings, start))
     {
         const char* linked = linker_identity(inputs, &settings);
-        if (strcmp(settings.linked, "-") == 0 && strlen(linked) == 16u)
+        if (strlen(linked) != 16u)
+        {
+            wfb_corpora_die("can't hash all that is linked");
+        }
+        if (strcmp(settings.linked, "-") == 0)
         {
             wfs_expect(wfs_shell("echo %s > '%s/raw/inputs'", linked, here), "naming what is linked");
             linker_take_inputs(&settings, here);
@@ -1917,7 +1923,15 @@ static int wfb_self_test_linker(void)
     bound = bound && strlen(linked) == 16u && strcmp(linked, linker_identity(work, &settings)) == 0;
     bound = bound && wfs_shell("cd '%s' && echo -lm >> hello_pie.line", work) == 0 && strcmp(linked, linker_identity(work, &settings)) != 0;
     linked = linker_identity(work, &settings);
-    bound = bound && wfs_shell("cd '%s' && echo 'bb  ./hello.o' > hello/complete", work) == 0 && strcmp(linked, linker_identity(work, &settings)) != 0;
+    bound = bound && wfs_shell("cd '%s' && echo 'bb  ./hello.o' > hello/complete", work) == 0 && strcmp(linked, linker_identity(work, &settings)) != 0 && strlen(linker_identity(work, &settings)) == 16u;
+    // One part that is missing leaves no identity: an object of the system, a library in the middle, and the objects' own list.
+    const int hidden = wfb_silence_stderr();
+    const char* path = wfb_text("%s", getenv("PATH") != NULL ? getenv("PATH") : "/usr/bin:/bin");
+    bound = bound && wfs_shell("cd '%s' && cp hello_pie.line kept && echo /nowhere/crt1.o >> hello_pie.line", work) == 0 && linker_identity(work, &settings)[0] == '\0';
+    bound = bound && wfs_shell("cd '%s' && mv kept hello_pie.line && mkdir bin && printf '#!/bin/sh\\ncase $1 in *libm.so.6) echo /nowhere/libm.so.6;; *) echo /bin/sh;; esac\\n' > bin/clang && chmod +x bin/clang", work) == 0;
+    bound = bound && setenv("PATH", wfb_text("%s/bin:%s", work, path), 1) == 0 && linker_identity(work, &settings)[0] == '\0' && setenv("PATH", path, 1) == 0;
+    bound = bound && strlen(linker_identity(work, &settings)) == 16u && unlink(wfb_text("%s/hello/complete", work)) == 0 && linker_identity(work, &settings)[0] == '\0';
+    wfb_restore_stderr(hidden);
     // A CPU that isn't there ends a cell, and so does a process that may use one CPU alone. This one stays where it was.
     cpu_set_t before;
     cpu_set_t some;
@@ -1949,7 +1963,7 @@ static int wfb_self_test_linker(void)
     ok = ok && ordered && bound && pinned && exact;
     (void)wfs_shell("rm -rf '%s'", work);
     printf("wf_bench --self-test: --linker %s (%zu sets of samples: the places' own times cancel, a main that isn't level with itself decides nothing, and samples that aren't whole or have another "
-           "receipt don't count; edits with something missing or double; a wrong program stays one; the order of work; other inputs; a missing CPU, and one CPU alone; the interval of 100 values)\n",
+           "receipt don't count; edits with something missing or double; a wrong program stays one; the order of work; other inputs, and a part of them that is missing; a missing CPU, and one CPU alone; the interval of 100 values)\n",
            ok ? "PASS" : "FAIL", sets);
     return ok ? 0 : 1;
 }
