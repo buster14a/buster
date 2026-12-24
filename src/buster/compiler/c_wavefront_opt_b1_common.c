@@ -4897,6 +4897,8 @@ static WfB1Val wf_b1_emit_cast(WfB1FnCtx* fc, WfB1Val src, uint32_t dst_wty, uin
     return res;
 }
 
+// The optimizer's type of member FIELD_ID, for the few fields without one at the number that the cache has: in a struct whose body isn't
+// complete, and in one whose body was read twice, as in `&(struct S { volatile int v; }){ 1 }`. There the first fields have the types.
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_b1_member_field_opt_ty_cold(WfB1FnCtx* fc, uint32_t sid, uint32_t field_id)
 {
@@ -4913,6 +4915,12 @@ static uint32_t wf_b1_member_field_opt_ty_cold(WfB1FnCtx* fc, uint32_t sid, uint
         }
     }
     return f_opt_ty;
+}
+
+// The optimizer's type of the field with number FI, or 0.
+static inline uint32_t wf_b1_field_opt_ty(const WfOptCtx* opt, uint32_t fi)
+{
+    return fi < opt->field_meta_cap ? opt->field_meta[fi].opt_ty : 0u;
 }
 
 BUSTER_WF_OPT_B1_COLD_OZ
@@ -5001,7 +5009,12 @@ static WfB1Val wf_b1_emit_member_slow_cold(WfB1FnCtx* fc, WfB1Val base, bool is_
         uint32_t f_opt_ty = 0u;
         if ((marks & WF_B1_STRUCT_OPT_TYPES) != 0u)
         {
-            f_opt_ty = wf_b1_member_field_opt_ty_cold(fc, sid, field_id);
+            // The lookup has written the field's number there.
+            f_opt_ty = BUSTER_LIKELY(mc1->full_key == fkey) ? wf_b1_field_opt_ty(fc->opt, mc1->field_idx) : 0u;
+            if (BUSTER_UNLIKELY(f_opt_ty == 0u))
+            {
+                f_opt_ty = wf_b1_member_field_opt_ty_cold(fc, sid, field_id);
+            }
         }
 
         uint16_t f_mfl = BUSTER_UNLIKELY(f_opt_ty != 0u) ? wf_b1_opt_mfl_fast(fc->opt, f_opt_ty) : 0u;
@@ -5066,7 +5079,7 @@ static WfB1Val wf_b1_emit_member_slow_cold(WfB1FnCtx* fc, WfB1Val base, bool is_
     return res;
 }
 
-// Leaf fast path for member lookup (. and ->): 0 non-tail calls, tail-calls slow path on L1 miss / agg / opt meta.
+// Leaf fast path for member lookup (. and ->): 0 non-tail calls, tail-calls slow path on L1 miss / agg / volatile / atomic.
 BUSTER_WF_OPT_B1_HOT
 static WfB1Val wf_b1_emit_member(WfB1FnCtx* fc, WfB1Val base, bool is_arrow, uint32_t field_id)
 {
@@ -5076,15 +5089,22 @@ static WfB1Val wf_b1_emit_member(WfB1FnCtx* fc, WfB1Val base, bool is_arrow, uin
     const WfEngine* const eng = fc->eng;
     const uint32_t sid = (bty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
     if (BUSTER_LIKELY(fc->refused == WF_B1_OK && (bty & (BUSTER_WF_TY_BITFIELD | BUSTER_WF_TY_ARRAY | BUSTER_WF_B1_TY_FUNCTION_NAME)) == 0u &&
-                      wf_b1_v_opt_ty(base) == 0u && sid != 0u && sid <= eng->struct_count))
+                      sid != 0u && sid <= eng->struct_count))
     {
         const uint32_t fkey = ((sid & 0x1fffu) << 19) | (field_id & 0x7ffffu);
         const WfMemberCache* const mc1 =
             eng->member_l1 + ((fkey * UINT32_C(0x9e3779b1)) >> (32u - BUSTER_WF_MEMB_L1_SHIFT));
         const WfB1ModuleCtx* const mc = fc->mc;
-        const bool no_opt_meta = mc->struct_has_opt_meta == NULL || sid >= mc->struct_meta_cap ||
-                                 mc->struct_has_opt_meta[sid] == 0u;
-        if (BUSTER_LIKELY(mc1->full_key == fkey && no_opt_meta))
+        const WfOptCtx* const opt = fc->opt;
+        const uint8_t marks = BUSTER_LIKELY(sid < mc->struct_meta_cap) ? mc->struct_has_opt_meta[sid] : 0u;
+        const bool typed = (marks & WF_B1_STRUCT_OPT_TYPES) != 0u;
+        // The entry can be another field's. Each number in it is below field_meta_cap or read as none, and each type there is one of this unit
+        // or 0, so what comes from it can be looked up, and isn't used.
+        const uint32_t f_oty = typed ? wf_b1_field_opt_ty(opt, mc1->field_idx) : 0u;
+        // Nothing volatile or atomic, neither the field nor on the way to it. Type 0 is empty.
+        const uint32_t odd = (uint32_t)(marks & WF_B1_STRUCT_LATE) | opt->types[wf_b1_v_opt_ty(base)].meta_flags |
+                             (uint32_t)(opt->types[f_oty].quals & (BUSTER_WF_OPT_Q_VOLATILE | BUSTER_WF_OPT_Q_ATOMIC));
+        if (BUSTER_LIKELY(mc1->full_key == fkey && odd == 0u && typed == (f_oty != 0u)))
         {
             const WfVal mf = mc1->packed_val;
             const uint32_t byte_off = (uint32_t)wf_val_disp(mf);
@@ -5113,13 +5133,13 @@ static WfB1Val wf_b1_emit_member(WfB1FnCtx* fc, WfB1Val base, bool is_arrow, uin
                         ssa->ssa_read_bb[bb_idx] = ssa->cur_bb;
                         sv->cur_bb_gen = epoch;
                         sv->cur_bb_val = ptr;
-                        res = wf_b1_v_make_addr(is_bf ? WF_B1_V_BF_ADDR : WF_B1_V_ADDR, ptr, (int32_t)byte_off, fty, 0u, 0u);
+                        res = wf_b1_v_make_addr(is_bf ? WF_B1_V_BF_ADDR : WF_B1_V_ADDR, ptr, (int32_t)byte_off, fty, f_oty, 0u);
                         fast_ok = true;
                     }
                 }
                 else if (bk == WF_B1_V_SSA)
                 {
-                    res = wf_b1_v_make_addr(is_bf ? WF_B1_V_BF_ADDR : WF_B1_V_ADDR, bid, (int32_t)byte_off, fty, 0u, 0u);
+                    res = wf_b1_v_make_addr(is_bf ? WF_B1_V_BF_ADDR : WF_B1_V_ADDR, bid, (int32_t)byte_off, fty, f_oty, 0u);
                     fast_ok = true;
                 }
             }
@@ -5131,13 +5151,13 @@ static WfB1Val wf_b1_emit_member(WfB1FnCtx* fc, WfB1Val base, bool is_arrow, uin
                 {
                     const WfOptSsaVar* const sv = &fc->ssa->vars[bid];
                     res = wf_b1_v_make_addr(is_bf ? WF_B1_V_BF_ADDR : WF_B1_V_ADDR, sv->alloca_inst,
-                                            bdisp + (int32_t)sv->alloca_off + (int32_t)byte_off, fty, 0u, f_mfl);
+                                            bdisp + (int32_t)sv->alloca_off + (int32_t)byte_off, fty, f_oty, f_mfl);
                 }
                 else
                 {
                     const uint8_t kind = bk == WF_B1_V_SYM ? (is_bf ? WF_B1_V_BF_SYM : WF_B1_V_SYM)
                                                            : (is_bf ? WF_B1_V_BF_ADDR : WF_B1_V_ADDR);
-                    res = wf_b1_v_make_addr(kind, bid, bdisp + (int32_t)byte_off, fty, 0u, f_mfl);
+                    res = wf_b1_v_make_addr(kind, bid, bdisp + (int32_t)byte_off, fty, f_oty, f_mfl);
                 }
                 fast_ok = true;
             }
