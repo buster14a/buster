@@ -88,13 +88,13 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
   ./build/wf_opt_b2_test --dump sqlite3.wfir --verify          # check K-LiveDCE, K-Match and K-RA on every function
   ./build/wf_opt_b2_test --dump sqlite3.wfir --faults          # seed faults in their output; --every-fault: each class
   ```
-  K-LiveDCE's block order (each loop's blocks together, #6298), layout, live set and live-in sets are checked against the CFG.
+  K-LiveDCE's block order (loops together, #6298), layout, live set and live-in sets are checked against the CFG.
   Each group of K-Match's operations is checked against the IR row it names: opcode, condition, width, address, symbol,
   immediate, branch and jump targets, ABI argument registers and operands. Each of K-RA's is checked against the selected
   operation its certificate
   (`WfOptPhysCert`) names, by simulating which value every register and spill slot holds, across every edge; offsets,
-  fixed registers and `callee_saved_mask` are checked too, and a selected operation without an allocated one fails. The
-  certificate only names things: the checker takes no value or opcode from it. The checker shares the layout header
+  fixed registers and `callee_saved_mask` are checked, and a selected operation without an allocated one fails. The checker takes
+  no value or opcode from the certificate. The checker shares the layout header
   (`c_wavefront_opt_b2_layout.h`) and the IR's reader with the producer and nothing else, and `wf_gates`' `build` gate
   compiles it alone and checks its includes. What an opcode does is not checked there but [by running
   it](#running-b2s-operations-5833), and the file's header lists the moves that K-RA leaves to the code generator. It
