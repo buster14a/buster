@@ -122,5 +122,7 @@ build/wf_cxx_check --unit build/buster-wf-cxx clang FLAGS... unit.cpp    # any u
   [X1 record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/cxx-text-x1-6135-2026-12-23).
 - **A new fixture** names its dialects in its first line (`// std: c++17 gnu++20`). One whose name starts with `refused-` must
   be refused by both compilers.
+- **Header search:** the fixtures search `include-first`, where every name is a directory, and then `include-second`.
+  `text-directories.cpp` and `refused-directory-*.cpp` hold that a directory is no header (#6217).
 - **A new clang** needs `cxx_clang_facts.h` and `cxx_words.h` checked with `--facts`. The record has the scripts that
   generate the first.
