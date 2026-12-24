@@ -50,6 +50,13 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   - **After a failure.** A hold that is cut short costs one corpus at one pad: the next one goes on from there. Three failed
     holds in a row stop the sweep, and `report` shows the end of its log. Once the cause is gone, `./wf_bench --sweep run .` in
     its directory there goes on.
+- **For the linker** there is `wf_bench --linker` ([guide](linker-comparison.md)).
+- **The comparisons' builds: `wf_bench --check-builds DIR [REV]`** (`tools/wavefront/wf_bench_builds.c`) says whether both can
+  still build an old revision and a new one. They compile each side from its own tree's description, so a change to how the
+  programs are built can break them without anybody noticing. It builds `buster-wf-cc` and `buster-wf-opt` at two pads and
+  `buster-ld` at its four places, of `REV` (`HEAD`) and of each revision that the file names, checks the places and times
+  nothing: 77 s on four CPUs. `comparison-builds.yml` runs it on pull requests that change what the comparisons read. A step
+  of [the restructuring](../structure.md) that changes how a revision is built adds the last one before it.
 - **`wf_bench --corpora`** (`tools/wavefront/wf_bench_corpora.c`) runs it once for each of the seven pinned corpora, as
   the nightly campaign and `/bench wavefront` do; the file's comment has the environment it reads.
 - **`wf_bench`** (`tools/wavefront/wf_bench.c`) pins itself once to `--cpu N` (default 2). It times

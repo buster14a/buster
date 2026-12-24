@@ -25,7 +25,8 @@
 // BUSTER_SWEEP_PAUSE stand for the 9700X, its lock script and the pause in a trial elsewhere.
 // Layout: wfs_shell and wfs_plain; what the linker's comparison shares (wfs_change to wfs_take_hold: the revisions, the owner,
 // the way there and back, the lock); wfs_settings (the manifest), wfs_read (a cell's ratio from its samples), wfs_next (what is
-// left to time), then the steps and the self-test.
+// left to time); the parts of a build (wfs_tree to wfs_places), which --linker and --check-builds share; the steps and the
+// self-test.
 
 #define BUSTER_WFS_PADS 8u
 #define BUSTER_WFS_ARMS 4u
@@ -360,6 +361,102 @@ static const char* wfs_hashes(const char* only)
                     wfs_needs_rad(only) ? "" : "-path 'wavefront-inputs/raddebugger/*' -prune -o");
 }
 
+static const char* const wfs_sides[2] = { "base", "head" };
+
+// Exports a revision's tree to DIR/src-SIDE. SIDE.host gets its build.sh's flags for the Zen 5 host, and SIDE.path the
+// directory of the clang that builds it: CI's, which build.sh leaves staged, or with BUSTER_TOOLCHAIN=path PATH's.
+static void wfs_tree(const char* directory, const char* side, const char* revision)
+{
+    printf("%s is %s\n", side, wfb_corpora_ask(wfb_text("git log -1 --format='%%h %%s' %s", revision)));
+    wfs_expect(wfs_shell("rm -rf '%s/src-%s' && mkdir -p '%s/src-%s' && git archive %s | tar -x -C '%s/src-%s' && cd '%s/src-%s' && "
+                         "BUSTER_HOST_ARCH=znver5 ./build.sh print-host-flags | tr '\\0' ' ' > ../%s.host && test -s ../%s.host && "
+                         "if [ \"${BUSTER_TOOLCHAIN:-}\" = path ]; then dirname \"$(command -v clang)\"; "
+                         "else BUSTER_SOURCE_ROOT=$PWD \"${XDG_CACHE_HOME:-$HOME/.cache}/buster/ci-tools/session-toolchain\" stage; fi > ../%s.path",
+                         directory, side, directory, side, revision, directory, side, directory, side, side, side, side),
+               wfb_text("preparing the %s", side));
+}
+
+// The command that builds a driver of a side's tree at a pad, as DIR/SIDE/pPAD/NAME. Each side has the flags of its own
+// drivers.flags; buster-wf-opt keeps its own (#5819), here as wf_gates.c has them.
+static char* wfs_driver(const char* directory, const char* side, bool optimizing, const char* pad, const char* name)
+{
+    return wfb_text("cd '%s/src-%s' && PATH=\"$(cat ../%s.path):$PATH\" && o=../%s/p%s && mkdir -p $o && "
+                    "clang $(cat ../%s.host) %s -DBUSTER_WF_HOT_PAD_BYTES=%s -Isrc -c tools/wavefront/%s -o $o/%s.o && "
+                    "clang -DWF_PAD_BYTES=%s -c tools/wavefront/wf_pad.c -o $o/%s-pad.o && "
+                    "clang $o/%s-pad.o $o/%s.o -o $o/%s $(sed -n 's/^buster-wf-cc link //p' tools/wavefront/drivers.flags) && rm $o/%s.o $o/%s-pad.o",
+                    directory, side, side, side, pad, side,
+                    optimizing ? "-O3 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -fno-pie" : "$(sed -n 's/^buster-wf-cc compile //p' tools/wavefront/drivers.flags)", pad,
+                    optimizing ? "wf_opt_cc.c" : "wf_cc.c", name, pad, name, name, name, name, name, name);
+}
+
+// Runs the shell's commands, as many at once as there are CPUs: whether all end well. After a failure no other one starts.
+static bool wfs_commands(char* const* commands, uint32_t count)
+{
+    const long processors = sysconf(_SC_NPROCESSORS_ONLN);
+    const uint32_t jobs = processors > 0 ? (uint32_t)processors : 1u;
+    bool good = true;
+    uint32_t running = 0u;
+    for (uint32_t job = 0u; (good && job < count) || running != 0u;)
+    {
+        if (good && job < count && running < jobs)
+        {
+            char* const arguments[] = { "sh", "-c", commands[job], NULL };
+            pid_t child = -1;
+            good = posix_spawn(&child, "/bin/sh", NULL, NULL, arguments, environ) == 0;
+            running += good ? 1u : 0u;
+            job += 1u;
+        }
+        else
+        {
+            int status = -1;
+            good = wait(&status) > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0 && good;
+            running -= 1u;
+        }
+    }
+    return good;
+}
+
+// How a program's builds are placed: the names of the places, its hot functions, and in how many places of the 64-byte line
+// each has to be, if that counts.
+typedef struct WfsPlaces WfsPlaces;
+struct WfsPlaces
+{
+    const char* program;
+    const char* const* names;
+    uint32_t count;
+    const WfbHotSet* set;
+    uint32_t line_places;
+};
+
+// Ends it when two of a side's builds have a hot function at one place.
+static void wfs_side_places(const char* directory, const char* side, WfsPlaces places)
+{
+    const char* paths[BUSTER_WFS_PADS];
+    for (uint32_t i = 0u; i < places.count; i += 1u)
+    {
+        paths[i] = wfb_text("%s/%s/p%s/%s", directory, side, places.names[i], places.program);
+    }
+    wfs_expect(wfb_check_placements_cmd(paths, places.count, places.set, places.line_places), wfb_text("the places of the %s's %s", side, places.program));
+}
+
+// The same for both sides. A function that the change moved is only named: there the sides differ in layout too.
+static void wfs_places(const char* directory, WfsPlaces places)
+{
+    const char* paths[2u * BUSTER_WFS_PADS + 1u];
+    for (uint32_t i = 0u; i < places.count; i += 1u)
+    {
+        paths[i] = wfb_text("%s/base/p%s/%s", directory, places.names[i], places.program);
+        paths[places.count + 1u + i] = wfb_text("%s/head/p%s/%s", directory, places.names[i], places.program);
+    }
+    paths[places.count] = ":::";
+    wfs_side_places(directory, wfs_sides[0], places);
+    wfs_side_places(directory, wfs_sides[1], places);
+    if (wfb_check_placements_cmd(paths, 2u * places.count + 1u, places.set, places.line_places) != 0)
+    {
+        printf("the change moved the functions above, so the sides differ in layout too: read all places together, not one\n");
+    }
+}
+
 static int wfs_build(const char* directory, const char* inputs, const char* revision)
 {
     const char* corpora = wfs_corpora(wfb_corpora_setting("BUSTER_SWEEP_CORPORA", "sqlite3,shell"));
@@ -379,71 +476,17 @@ static int wfs_build(const char* directory, const char* inputs, const char* revi
     wfs_expect(wfs_shell("test -d '%s/raddebugger' && mkdir -p '%s' && ln -sfn \"$(realpath '%s')\" '%s/wavefront-inputs' && cd '%s' && rm -rf base head raw results results.tgz run.log owner manifest",
                          inputs, directory, inputs, directory, directory),
                "finding the inputs");
-    static const char* const arms[2] = { "base", "head" };
-    for (uint32_t arm = 0u; arm < 2u; arm += 1u)
+    wfs_tree(directory, wfs_sides[0], base);
+    wfs_tree(directory, wfs_sides[1], head);
+    // Either driver has the name that --corpora looks for.
+    char* commands[2u * BUSTER_WFS_PADS];
+    for (uint32_t job = 0u; job < 2u * BUSTER_WFS_PADS; job += 1u)
     {
-        printf("sweep: %s is %s\n", arms[arm], wfb_corpora_ask(wfb_text("git log -1 --format='%%h %%s' %s", arm == 0u ? base : head)));
-        // Each arm has its own flags: drivers.flags' and its build.sh's for the Zen 5 host. build.sh leaves CI's clang staged.
-        wfs_expect(wfs_shell("rm -rf '%s/src-%s' && mkdir -p '%s/src-%s' && git archive %s | tar -x -C '%s/src-%s' && cd '%s/src-%s' && "
-                             "BUSTER_HOST_ARCH=znver5 ./build.sh print-host-flags | tr '\\0' ' ' > ../%s.host && test -s ../%s.host && "
-                             "BUSTER_SOURCE_ROOT=$PWD \"${XDG_CACHE_HOME:-$HOME/.cache}/buster/ci-tools/session-toolchain\" stage > ../%s.path",
-                             directory, arms[arm], directory, arms[arm], arm == 0u ? base : head, directory, arms[arm], directory, arms[arm], arms[arm], arms[arm], arms[arm]),
-                   "preparing an arm");
+        commands[job] = wfs_driver(directory, wfs_sides[job % 2u], optimizing, wfs_pads[job / 2u], "buster-wf-cc");
     }
-    const long processors = sysconf(_SC_NPROCESSORS_ONLN);
-    const uint32_t jobs = processors > 0 ? (uint32_t)processors : 1u;
-    bool built = true;
-    uint32_t running = 0u;
-    for (uint32_t job = 0u; job < 2u * BUSTER_WFS_PADS || running != 0u;)
-    {
-        if (built && job < 2u * BUSTER_WFS_PADS && running < jobs)
-        {
-            const char* arm = arms[job % 2u];
-            const char* pad = wfs_pads[job / 2u];
-            // buster-wf-opt keeps its own flags (#5819), here as wf_gates.c has them. Either driver has the name that
-            // --corpora looks for.
-            char* command = wfb_text("cd '%s/src-%s' && PATH=\"$(cat ../%s.path):$PATH\" && o=../%s/p%s && mkdir -p $o && "
-                                     "clang $(cat ../%s.host) %s -DBUSTER_WF_HOT_PAD_BYTES=%s -Isrc -c tools/wavefront/%s -o $o/driver.o && "
-                                     "clang -DWF_PAD_BYTES=%s -c tools/wavefront/wf_pad.c -o $o/pad.o && "
-                                     "clang $o/pad.o $o/driver.o -o $o/buster-wf-cc $(sed -n 's/^buster-wf-cc link //p' tools/wavefront/drivers.flags) && rm $o/driver.o $o/pad.o",
-                                     directory, arm, arm, arm, pad, arm,
-                                     optimizing ? "-O3 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -fno-pie"
-                                                : "$(sed -n 's/^buster-wf-cc compile //p' tools/wavefront/drivers.flags)",
-                                     pad, optimizing ? "wf_opt_cc.c" : "wf_cc.c", pad);
-            char* const arguments[] = { "sh", "-c", command, NULL };
-            pid_t child = -1;
-            built = posix_spawn(&child, "/bin/sh", NULL, NULL, arguments, environ) == 0;
-            running += built ? 1u : 0u;
-            job += 1u;
-        }
-        else if (running != 0u)
-        {
-            int status = -1;
-            built = wait(&status) > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0 && built;
-            running -= 1u;
-        }
-        else
-        {
-            job = 2u * BUSTER_WFS_PADS;
-        }
-    }
-    wfs_expect(built ? 0 : 1, "building the drivers");
-    const char* paths[2u * BUSTER_WFS_PADS + 1u];
-    for (uint32_t pad = 0u; pad < BUSTER_WFS_PADS; pad += 1u)
-    {
-        paths[pad] = wfb_text("%s/base/p%s/buster-wf-cc", directory, wfs_pads[pad]);
-        paths[BUSTER_WFS_PADS + 1u + pad] = wfb_text("%s/head/p%s/buster-wf-cc", directory, wfs_pads[pad]);
-    }
-    paths[BUSTER_WFS_PADS] = ":::";
-    // Two pads at one placement end it, and so does a buster-wf-opt without the function that stands for B1's code. A function
-    // that the change moved is only named: there the arms differ in layout too.
-    const WfbHotSet* set = optimizing ? &wfb_hot_optimizer : &wfb_hot_driver;
-    wfs_expect(wfb_check_placements_cmd(paths, BUSTER_WFS_PADS, set, 0u), "the base's placements");
-    wfs_expect(wfb_check_placements_cmd(paths + BUSTER_WFS_PADS + 1u, BUSTER_WFS_PADS, set, 0u), "the head's placements");
-    if (wfb_check_placements_cmd(paths, 2u * BUSTER_WFS_PADS + 1u, set, 0u) != 0)
-    {
-        printf("sweep: the change moved the functions above, so the arms differ in layout at those pads; read the whole sweep, not one pad\n");
-    }
+    wfs_expect(wfs_commands(commands, 2u * BUSTER_WFS_PADS) ? 0 : 1, "building the drivers");
+    // A buster-wf-opt without the function that stands for B1's code ends it too.
+    wfs_places(directory, (WfsPlaces){ .program = "buster-wf-cc", .names = wfs_pads, .count = BUSTER_WFS_PADS, .set = optimizing ? &wfb_hot_optimizer : &wfb_hot_driver });
     wfs_expect(wfs_shell("cp /proc/%ld/exe '%s/wf_bench'", (long)getpid(), directory), "copying wf_bench");
     wfs_expect(wfs_shell("cd '%s' && { echo '%s %s %s %s' && %s; } > manifest", directory, corpora, optimizing ? "-O2" : "-", base, head, wfs_hashes(corpora)), "writing the manifest");
     printf("sweep: built 16 drivers in %s; next: wf_bench --sweep send %s OWNER TITLE LINK\n", directory, directory);

@@ -496,6 +496,11 @@ tools/same-code
   owner    runner
   today    9700x.yml glue fixture: same-code
 
+tools/comparison-builds
+  proves   The comparisons on the 9700X can build an old revision beside today's, at places that differ
+  owner    runner
+  today    comparison-builds.yml builds: Build an old and a new revision as the comparisons do
+
 tools/source-checks
   proves   The style and one-return checks fail promptly without input and find what they should
   owner    runner
@@ -1017,6 +1022,10 @@ speed/generated-programs
 # ci-timings.yml
 - ci-timings.yml report: Account for CI phases and hosted capacity
 - ci-timings.yml report: Publish summary
+
+# comparison-builds.yml
+- comparison-builds.yml builds: Stage the pinned compiler and build tools
+- comparison-builds.yml builds: Fetch the old revisions
 
 # drawn.yml
 - drawn.yml draw-1: Take the vector item the draw assigns, or end as a redraw

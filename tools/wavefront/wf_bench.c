@@ -29,6 +29,7 @@
 //   - --corpora: the seven pinned corpora, a run of this tool each (wf_bench_corpora.c, #5992).
 //   - --sweep: a change against its merge base on the 9700X at eight placements, for the 1% gate (wf_bench_sweep.c).
 //   - --linker: the same for buster-ld, at four, with relinks through its daemon (wf_bench_linker.c).
+//   - --check-builds: whether those two can still build an old and a new revision (wf_bench_builds.c).
 #define _GNU_SOURCE
 #include <elf.h>
 #include <errno.h>
@@ -2654,6 +2655,7 @@ static int wfb_self_test_placements(void)
 #include "wf_bench_corpora.c"
 #include "wf_bench_sweep.c"
 #include "wf_bench_linker.c"
+#include "wf_bench_builds.c"
 
 int main(int argc, char** argv)
 {
@@ -2721,6 +2723,12 @@ int main(int argc, char** argv)
         else if (strcmp(argv[i], "--linker") == 0 && i == 1)
         {
             result = linker_main(argv[0], argc - 2, argv + 2);
+            done = true;
+            break;
+        }
+        else if (strcmp(argv[i], "--check-builds") == 0 && i == 1 && (argc == 3 || argc == 4))
+        {
+            result = builds_check(argv[2], argc == 4 ? argv[3] : "HEAD");
             done = true;
             break;
         }
@@ -2957,7 +2965,7 @@ int main(int argc, char** argv)
                             {
                                 if (cmd_idx < 0 || cmd_idx >= argc)
                                 {
-                                    fprintf(stderr, "usage: wf_bench [--self-test] [--corpora] [--sweep build DIR INPUTS [REV] | send DIR OWNER TITLE LINK | report DIR] [--linker, with the same steps] [--check-placements [--linker] [--line-places N] BIN1 BIN2... [::: HEAD1 HEAD2...]] [--cpu N] [--reps N] [--perf-reps K] [--bytes B] [--label S] [-C dir] [--raw FILE] [--sibling-max PCT] [--perproc-list file | -- cmd... | --pair [--repeat N] [--copies N] [--copy-dir DIR] -- LABEL cmd... ::: LABEL cmd...]\n");
+                                    fprintf(stderr, "usage: wf_bench [--self-test] [--corpora] [--sweep build DIR INPUTS [REV] | send DIR OWNER TITLE LINK | report DIR] [--linker, with the same steps] [--check-builds DIR [REV]] [--check-placements [--linker] [--line-places N] BIN1 BIN2... [::: HEAD1 HEAD2...]] [--cpu N] [--reps N] [--perf-reps K] [--bytes B] [--label S] [-C dir] [--raw FILE] [--sibling-max PCT] [--perproc-list file | -- cmd... | --pair [--repeat N] [--copies N] [--copy-dir DIR] -- LABEL cmd... ::: LABEL cmd...]\n");
                                     result = 2;
                                     done = true;
                                 }

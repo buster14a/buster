@@ -281,7 +281,7 @@ So it learns with each step:
 
 | Step | What the sweep learns |
 | --- | --- |
-| Mod 1 | A test builds two revisions and checks their placements, without timing them. In every step below it pairs the current revision with each fixed old one that exists by then: the last before Mod 2, the last before Mod 5 and the last before Mod 8 |
+| Mod 1 | `wf_bench --check-builds` builds two revisions and checks their placements, without timing them ([guide](commands/wavefront-timing.md)). In every step below it pairs the current revision with each fixed old one that exists by then: the last before Mod 2, the last before Mod 5 and the last before Mod 8 |
 | Mod 2 | Old and new paths and program names |
 | Mod 5 | Each revision is built by its own build description. One from before Mod 5 still uses `drivers.flags` |
 | Mod 7 | It becomes a command of `buster-dev` |

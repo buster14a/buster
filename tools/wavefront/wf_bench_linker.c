@@ -1325,6 +1325,14 @@ static int linker_run(const char* directory, const char* self)
     return failures < 3 ? 0 : 1;
 }
 
+// The command that builds buster-ld in a side's tree, whose directory of CMake's SIDE.tree then names.
+static char* linker_builder(const char* directory, const char* side)
+{
+    return wfb_text("d=$(realpath '%s') && s=%s && mkdir -p \"$d/$s\" && cd \"$d/src-$s\" && { BUSTER_HOST_ARCH=znver5 BUSTER_DEBUG_INFO=0 ./build.sh configure --config Release && "
+                    "cd build/cmake/*/ && pwd > \"$d/$s.tree\" && cmake --build . --config Release --target buster-ld; } > \"$d/$s.log\" 2>&1 || { tail -n 20 \"$d/$s.log\"; exit 1; }",
+                    directory, side);
+}
+
 // Links a build's buster-ld at the four places: 0, 16, 32 and 48 bytes more in front of its code, and 65 times that in front
 // of its constants, whose place counts too (#5923). The order of the start has the padding first, and more of it last: it
 // ends with the C library's functions, whose alignment to 64 bytes would put the rest of the code back in its place.
@@ -1353,6 +1361,9 @@ static void linker_build_places(const char* directory, const char* arm)
                wfb_text("linking the %s at four places", arm));
 }
 
+static const char* const linker_place_names[BUSTER_LINKER_PLACES] = { "0", "1", "2", "3" };
+static const WfsPlaces linker_places = { "buster-ld", linker_place_names, BUSTER_LINKER_PLACES, &wfb_hot_linker, BUSTER_LINKER_PLACES };
+
 static int linker_build(const char* directory, const char* inputs, const char* revision)
 {
     char* head = NULL;
@@ -1378,31 +1389,13 @@ static int linker_build(const char* directory, const char* inputs, const char* r
     }
     linker_close(file, commands);
     wfs_expect(wfs_shell("cd '%s' && find sources -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > sources.sha256", directory), "hashing the inputs' sources");
-    static const char* const arms[2] = { "base", "head" };
-    const char* revisions[2] = { base, head };
-    for (uint32_t arm = 0u; arm < 2u; arm += 1u)
-    {
-        printf("linker: %s is %s\n", arms[arm], wfb_corpora_ask(wfb_text("git log -1 --format='%%h %%s' %s", revisions[arm])));
-        wfs_expect(wfs_shell("d=$(realpath '%s') && a=%s && mkdir -p \"$d/src-$a\" \"$d/$a\" && git archive %s | tar -x -C \"$d/src-$a\" && cd \"$d/src-$a\" && "
-                             "BUSTER_HOST_ARCH=znver5 BUSTER_DEBUG_INFO=0 ./build.sh configure --config Release > \"$d/$a.log\" 2>&1 && cd build/cmake/*/ && pwd > \"$d/$a.tree\" && "
-                             "cmake --build . --config Release --target buster-ld >> \"$d/$a.log\" 2>&1",
-                             directory, arms[arm], revisions[arm]),
-                   wfb_text("building the %s", arms[arm]));
-        linker_build_places(directory, arms[arm]);
-    }
-    const char* paths[2u * BUSTER_LINKER_PLACES + 1u];
-    for (uint32_t place = 0u; place < BUSTER_LINKER_PLACES; place += 1u)
-    {
-        paths[place] = wfb_text("%s/base/p%u/buster-ld", directory, place);
-        paths[BUSTER_LINKER_PLACES + 1u + place] = wfb_text("%s/head/p%u/buster-ld", directory, place);
-    }
-    paths[BUSTER_LINKER_PLACES] = ":::";
-    wfs_expect(wfb_check_placements_cmd(paths, BUSTER_LINKER_PLACES, &wfb_hot_linker, BUSTER_LINKER_PLACES), "the base's places");
-    wfs_expect(wfb_check_placements_cmd(paths + BUSTER_LINKER_PLACES + 1u, BUSTER_LINKER_PLACES, &wfb_hot_linker, BUSTER_LINKER_PLACES), "the head's places");
-    if (wfb_check_placements_cmd(paths, 2u * BUSTER_LINKER_PLACES + 1u, &wfb_hot_linker, BUSTER_LINKER_PLACES) != 0)
-    {
-        printf("linker: the change moved the functions above, so the builds differ in layout too; the four places are there for that\n");
-    }
+    wfs_tree(directory, wfs_sides[0], base);
+    wfs_tree(directory, wfs_sides[1], head);
+    char* const builds[2] = { linker_builder(directory, wfs_sides[0]), linker_builder(directory, wfs_sides[1]) };
+    wfs_expect(wfs_commands(builds, 2u) ? 0 : 1, "building buster-ld");
+    linker_build_places(directory, wfs_sides[0]);
+    linker_build_places(directory, wfs_sides[1]);
+    wfs_places(directory, linker_places);
     wfs_expect(wfs_shell("cp /proc/%ld/exe '%s/wf_bench'", (long)getpid(), directory), "copying wf_bench");
     wfs_expect(wfs_shell("cd '%s' && { echo '%s %s %s' && %s; } > manifest", directory, only, base, head, linker_hashes), "writing the manifest");
     printf("linker: built both at four places in %s; next: wf_bench --linker send %s OWNER TITLE LINK\n", directory, directory);
