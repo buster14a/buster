@@ -648,94 +648,10 @@ static bool b2_run_described(bool quiet)
     return ok;
 }
 
-// Marks what FROM reaches in FN without entering AVOID, forward or against the edges.
-static void b2_reach(const WfOptFunc* fn, uint32_t from, uint32_t avoid, bool backward, uint8_t* seen, uint32_t* stack)
-{
-    uint32_t top = 0u;
-    if (from != avoid && seen[from] == 0u)
-    {
-        seen[from] = 1u;
-        stack[top] = from;
-        top += 1u;
-    }
-    while (top != 0u)
-    {
-        top -= 1u;
-        const WfOptBlock* const blk = &fn->blocks[stack[top]];
-        const uint32_t* const next = backward ? fn->preds + blk->pred_off : fn->succs + blk->succ_off;
-        const uint32_t count = backward ? blk->pred_count : blk->succ_count;
-        for (uint32_t k = 0u; k < count; k += 1u)
-        {
-            const uint32_t b = next[k];
-            if (b < fn->block_count && b != avoid && seen[b] == 0u)
-            {
-                seen[b] = 1u;
-                stack[top] = b;
-                top += 1u;
-            }
-        }
-    }
-}
-
-// Whether the blocks of each loop are next to each other in B2's order, its header first (#6298). A loop is found here by
-// what reaches what, and not by the producer's dominators. *HEADER is the first loop that isn't together. A cycle with
-// several entries is no loop.
-static bool b2_loops_together(const WfOptFunc* fn, const WfOptB2FuncOut* out, uint32_t* header, uint32_t* loops)
-{
-    const uint32_t nb = fn->block_count;
-    uint8_t* const around = (uint8_t*)malloc((size_t)nb + 1u);
-    uint8_t* const inside = (uint8_t*)malloc((size_t)nb + 1u);
-    uint32_t* const stack = (uint32_t*)malloc(((size_t)nb + 1u) * sizeof(uint32_t));
-    bool ok = around != NULL && inside != NULL && stack != NULL;
-    for (uint32_t ri = 0u; ri < out->rpo_count && ok; ri += 1u)
-    {
-        const uint32_t h = out->rpo_order[ri];
-        const WfOptBlock* const blk = &fn->blocks[h];
-        bool entered_again = false;
-        for (uint32_t p = 0u; p < blk->pred_count; p += 1u)
-        {
-            const uint32_t from = fn->preds[blk->pred_off + p];
-            entered_again |= from < nb && out->rpo_num[from] != UINT32_MAX && out->rpo_num[from] >= ri;
-        }
-        if (entered_again && (blk->flags & BUSTER_WF_BB_IRREDUCIBLE) == 0u)
-        {
-            memset(around, 0, nb);
-            memset(inside, 0, nb);
-            b2_reach(fn, 0u, h, false, around, stack);
-            for (uint32_t p = 0u; p < blk->pred_count; p += 1u)
-            {
-                const uint32_t from = fn->preds[blk->pred_off + p];
-                if (from < nb && out->rpo_num[from] != UINT32_MAX && around[from] == 0u)
-                {
-                    inside[h] = 1u;
-                    b2_reach(fn, from, h, true, inside, stack);
-                }
-            }
-            uint32_t count = 0u;
-            uint32_t last = ri;
-            for (uint32_t b = 0u; b < nb; b += 1u)
-            {
-                if (inside[b] != 0u && out->rpo_num[b] != UINT32_MAX)
-                {
-                    count += 1u;
-                    ok = ok && out->rpo_num[b] >= ri;
-                    last = out->rpo_num[b] > last ? out->rpo_num[b] : last;
-                }
-            }
-            ok = ok && (count == 0u || last - ri + 1u == count);
-            *loops += count != 0u ? 1u : 0u;
-            *header = ok ? *header : h;
-        }
-    }
-    free(around);
-    free(inside);
-    free(stack);
-    return ok;
-}
-
 // Loops that B2's search alone takes apart (#6298): two in a row, whose exits it visits after their bodies; one that only a
 // `break` leaves; and one with a way out in one arm of an `if`, inside another. INSIDE has an inner loop that jumps back
-// before its exit and after it, and TWO_WAYS is a cycle with two entries, which stays as it is.
+// before its exit and after it. TWO_WAYS is a cycle with two entries, which stays as it is, and AROUND a loop around one.
+// --exec has the same in functions of more than 64 blocks.
 static bool b2_run_loop_order(bool quiet)
 {
     static const char ir[] =
@@ -756,8 +672,12 @@ static bool b2_run_loop_order(bool quiet)
         "bb4:\n  %9:i32 = call @c()\n  br bb2\nbb5:\n  %10:i32 = call @c()\n  br bb2\nbb6:\n  %11:i32 = call @c()\n  br bb1\nbb7:\n  ret\n}\n"
         "fn @two_ways() -> void [auto] {\nbb0:\n  %0:i32 = call @c()\n  %1:i32 = iconst 0x0\n  %2:i1 = icmp ne %0, %1\n  cond_br %2, bb1, bb2\n"
         "bb1:\n  %3:i32 = call @c()\n  br bb2\nbb2:\n  %4:i32 = call @c()\n  %5:i32 = iconst 0x0\n  %6:i1 = icmp ne %4, %5\n"
-        "  cond_br %6, bb1, bb3\nbb3:\n  ret\n}\n";
-    static const uint32_t wanted[] = { 2u, 1u, 3u, 2u, 0u };
+        "  cond_br %6, bb1, bb3\nbb3:\n  ret\n}\n"
+        "fn @around() -> void [auto] {\nbb0:\n  br bb1\nbb1:\n  %0:i32 = call @c()\n  %1:i32 = iconst 0x0\n  %2:i1 = icmp ne %0, %1\n"
+        "  cond_br %2, bb2, bb6\nbb2:\n  %3:i32 = call @c()\n  %4:i32 = iconst 0x0\n  %5:i1 = icmp ne %3, %4\n  cond_br %5, bb3, bb4\n"
+        "bb3:\n  %6:i32 = call @c()\n  br bb4\nbb4:\n  %7:i32 = call @c()\n  %8:i32 = iconst 0x0\n  %9:i1 = icmp ne %7, %8\n"
+        "  cond_br %9, bb3, bb5\nbb5:\n  %10:i32 = call @c()\n  br bb1\nbb6:\n  ret\n}\n";
+    static const uint32_t wanted[] = { 2u, 1u, 3u, 2u, 0u, 1u };
     const uint32_t count = sizeof(wanted) / sizeof(wanted[0]);
     char why[256] = "out of memory";
     B2xSuite s;
@@ -779,7 +699,7 @@ static bool b2_run_loop_order(bool quiet)
         memset(&err, 0, sizeof(err));
         err.ok = true;
         ok = wf_b2_soa_run_func(&s.code.work, &s.code.soa.funcs[i], i, WF_B2_K_ALL, true, &out);
-        const bool together = ok && b2_loops_together(&s.mod.funcs[i], &out, &header, &loops);
+        const bool together = ok && b2x_loops_together(&s.mod.funcs[i], &out, &header, &loops);
         wf_b2_verify_live_dce(&s.scratch, &s.mod.funcs[i], i, &out, &err);
         if (!ok || !together || !err.ok || loops != wanted[i])
         {
@@ -793,7 +713,7 @@ static bool b2_run_loop_order(bool quiet)
     wf_opt_mod_destroy(&s.mod);
     if (ok && !quiet)
     {
-        printf("[SELF-TEST B2-SoA] PASS: the blocks of 8 loops are together, and a cycle with two entries is no loop\n");
+        printf("[SELF-TEST B2-SoA] PASS: the blocks of 9 loops are together, and a cycle with two entries is no loop\n");
     }
     return ok;
 }
@@ -1683,7 +1603,7 @@ int main(int argc, char** argv)
                     }
                     uint32_t header = 0u;
                     uint32_t loops = 0u;
-                    if (all_ok && err.ok && !b2_loops_together(fn, &out, &header, &loops))
+                    if (all_ok && err.ok && !b2x_loops_together(fn, &out, &header, &loops))
                     {
                         wf_b2v_fail(&err, fi, header, loops, "SoA-LoopOrder", "the blocks of the loop at this header are apart");
                     }

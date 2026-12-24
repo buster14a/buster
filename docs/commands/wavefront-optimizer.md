@@ -88,9 +88,10 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
   ./build/wf_opt_b2_test --dump sqlite3.wfir --verify          # check K-LiveDCE, K-Match and K-RA on every function
   ./build/wf_opt_b2_test --dump sqlite3.wfir --faults          # seed faults in their output; --every-fault: each class
   ```
-  K-LiveDCE's block order, live set and live-in sets are checked against the CFG. Each group of K-Match's operations is
-  checked against the IR row it names: opcode, condition, width, address, symbol, immediate, branch and jump targets, ABI
-  argument registers and operands. Each of K-RA's is checked against the selected operation its certificate
+  K-LiveDCE's block order (each loop's blocks together, #6298), live set and live-in sets are checked against the CFG.
+  Each group of K-Match's operations is checked against the IR row it names: opcode, condition, width, address, symbol,
+  immediate, branch and jump targets, ABI argument registers and operands. Each of K-RA's is checked against the selected
+  operation its certificate
   (`WfOptPhysCert`) names, by simulating which value every register and spill slot holds, across every edge; offsets,
   fixed registers and `callee_saved_mask` are checked too, and a selected operation without an allocated one fails. The
   certificate only names things: the checker takes no value or opcode from it. The checker shares the layout header
@@ -104,10 +105,6 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
   was not read again, by the test's own walk over the unchanged stream. `wf_gates` runs it on `sqlite3.wfir`, `lvm.wfir`
   and `tests/wavefront/opt_b2/faults.c`, the last also under ASan+UBSan. Eight more classes need values of 32 or 64
   bytes, which no C program has yet: `--exec` seeds them in its generated functions.
-
-- <a id="block-order-6298"></a>**B2's block order (`c_wavefront_opt_b2_order.c`, #6298)** is a reverse post-order with each loop's blocks
-  together. Alone, it puts a loop's body behind all that follows the loop, and loops in a row take each other's registers.
-  `--verify` and `--self-test` check it.
 
 - <a id="b2s-contract-5829"></a>**What B2 tells the code generator (#5829).** `c_wavefront_opt_b2_layout.h` has every
   operation's operands; the parts that a stream of registers and opcodes can't show are:
