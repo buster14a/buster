@@ -203,7 +203,7 @@ static bool wf_gate_number(const WfGateCfg* cfg)
     char log[2][PATH_MAX];
     pid_t pid[2] = { -1, -1 };
     bool ok = true;
-    for (uint32_t i = 24u; i < 28u; i += 1u)
+    for (uint32_t i = 25u; i < 29u; i += 1u)
     {
         ok = wf_build_wait(cfg, i) && ok;
     }

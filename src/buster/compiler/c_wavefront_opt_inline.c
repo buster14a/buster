@@ -148,6 +148,7 @@ static bool wf_inl_begin(WfB1ModuleCtx* mc)
 {
     const WfOptCtx* const opt = mc->eng->opt;
     WfInline* const inl = &mc->inl;
+    WfOptIrArena reused = inl->arena;
     memset(inl, 0, sizeof(*inl));
     bool ok = true;
     const bool fast = opt != NULL && (opt->cfg.opt_level == WF_OPT_O2 || opt->cfg.opt_level == WF_OPT_O3);
@@ -162,7 +163,16 @@ static bool wf_inl_begin(WfB1ModuleCtx* mc)
         const size_t bytes = (size_t)count * sizeof(WfInlFn) + (size_t)inl->mask_cap * sizeof(uint64_t) + (size_t)inl->list_cap * sizeof(WfInlList) +
                              ((size_t)inl->lane_cap + mc->mod->sym_cap + inl->call_cap) * sizeof(uint32_t) + BUSTER_WF_INL_DEPTH * sizeof(WfInlBody) +
                              2u * BUSTER_WF_INL_KEPT * sizeof(WfInlObject) + (size_t)BUSTER_WF_INL_ROOM * sizeof(uint64_t) + 4096u;
-        ok = wf_opt_ir_arena_init_ex(&inl->arena, bytes, false);
+        if (reused.owned && reused.raw_base != NULL && reused.cap >= bytes)
+        {
+            inl->arena = reused;
+            wf_opt_ir_arena_reset(&inl->arena);
+        }
+        else
+        {
+            wf_opt_ir_arena_destroy(&reused);
+            ok = wf_opt_ir_arena_init_ex(&inl->arena, bytes, false);
+        }
         WfInlFn* const fns = ok ? (WfInlFn*)wf_opt_ir_arena_zalloc(&inl->arena, (size_t)count * sizeof(WfInlFn), 64u) : NULL;
         inl->masks = ok ? (uint64_t*)wf_opt_ir_arena_alloc(&inl->arena, (size_t)inl->mask_cap * sizeof(uint64_t), 64u) : NULL;
         inl->lists = ok ? (WfInlList*)wf_opt_ir_arena_alloc(&inl->arena, (size_t)inl->list_cap * sizeof(WfInlList), 64u) : NULL;
@@ -185,6 +195,10 @@ static bool wf_inl_begin(WfB1ModuleCtx* mc)
         {
             wf_inl_look(mc, fi);
         }
+    }
+    else
+    {
+        inl->arena = reused;
     }
     return ok;
 }
