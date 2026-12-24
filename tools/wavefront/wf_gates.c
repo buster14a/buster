@@ -1402,6 +1402,8 @@ static bool wf_host_start_emulated(const WfGateCfg* cfg, const char* name, const
 // C++ driver's three programs (#6135), the equiv gate's checker (#6249), the ASan+UBSan optimizing driver (#6142), and the number
 // gate's two tests and two drivers (#6274).
 #define BUSTER_WF_BUILD_COUNT 29u
+// The number gate's four (wf_gates_number.c): its test as it is and forced, and the two forced drivers.
+#define BUSTER_WF_BUILD_NUMBER 25u
 static const char* const wf_build_names[BUSTER_WF_BUILD_COUNT] = {
     "buster-wf",
     "static buster-wf-cc (no -lm)",
@@ -2273,7 +2275,7 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     // 64 bits as on macOS and Windows, which the engine may not use then, and -O0, which builds in 5 s and not in 25 s.
     char number_c[PATH_MAX];
     snprintf(number_c, sizeof(number_c), "%.3000s/tools/wavefront/wf_number_test.c", cfg->repo);
-    for (uint32_t i = 25u; i < 27u; i += 1u)
+    for (uint32_t i = BUSTER_WF_BUILD_NUMBER; i < BUSTER_WF_BUILD_NUMBER + 2u; i += 1u)
     {
         k = 0u;
         av[i][k++] = (char*)cfg->clang_bin;
@@ -2285,7 +2287,7 @@ static bool wf_gate_build(const WfGateCfg* cfg)
         av[i][k++] = "-Wall";
         av[i][k++] = "-Wextra";
         av[i][k++] = "-Werror";
-        if (i == 26u)
+        if (i == BUSTER_WF_BUILD_NUMBER + 1u)
         {
             av[i][k++] = "-DBUSTER_WF_REAL_NATIVE=0";
             av[i][k++] = "-fsanitize=undefined";
@@ -2294,24 +2296,24 @@ static bool wf_gate_build(const WfGateCfg* cfg)
         av[i][k++] = src_inc;
         av[i][k++] = number_c;
         av[i][k++] = "-o";
-        av[i][k++] = (char*)cfg->wf_number_test_bin[i - 25u];
+        av[i][k++] = (char*)cfg->wf_number_test_bin[i - BUSTER_WF_BUILD_NUMBER];
         av[i][k++] = "-lm";
         av[i][k] = NULL;
     }
-    for (uint32_t i = 27u; i < 29u; i += 1u)
+    for (uint32_t i = BUSTER_WF_BUILD_NUMBER + 2u; i < BUSTER_WF_BUILD_NUMBER + 4u; i += 1u)
     {
         k = 0u;
         av[i][k++] = (char*)cfg->clang_bin;
         k = wf_host_args(cfg, av[i], k);
-        k = wf_flag_args(i == 27u ? &cfg->cc_flags.compile : &cfg->opt_flags.compile, av[i], k);
+        k = wf_flag_args(i == BUSTER_WF_BUILD_NUMBER + 2u ? &cfg->cc_flags.compile : &cfg->opt_flags.compile, av[i], k);
         av[i][k++] = "-DBUSTER_WF_REAL_NATIVE=0";
         av[i][k++] = "-mlong-double-64";
         av[i][k++] = "-O0";
         av[i][k++] = src_inc;
         av[i][k++] = "-c";
-        av[i][k++] = i == 27u ? cc_c : opt_cc_c;
+        av[i][k++] = i == BUSTER_WF_BUILD_NUMBER + 2u ? cc_c : opt_cc_c;
         av[i][k++] = "-o";
-        av[i][k++] = (char*)cfg->wf_forced_obj[i - 27u];
+        av[i][k++] = (char*)cfg->wf_forced_obj[i - BUSTER_WF_BUILD_NUMBER - 2u];
         av[i][k] = NULL;
     }
 

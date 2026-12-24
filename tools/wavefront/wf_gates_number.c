@@ -29,6 +29,30 @@ static bool wf_num_is_forced(const WfGateCfg* cfg, uint32_t which, const char* l
     return ok;
 }
 
+// Whether neither of a driver's objects, PLAIN's and the forced one, has an instruction that loads MXCSR or x87's control
+// word. Linux starts each program with both at their defaults, and wf_cc_glibc.allow has neither setlocale nor fesetround,
+// so a compile runs in the default environment, whatever its caller's is.
+static bool wf_num_keeps_environment(const WfGateCfg* cfg, uint32_t which, const char* log)
+{
+    // The third object, of one fldcw and one ldmxcsr, shows that such an instruction is found.
+    static const char script[] =
+        "count() { objdump -d --no-show-raw-insn \"$1\" > \"$1.dis\" && grep -cE '[[:space:]](v?ldmxcsr|fldcw|fldenv|frstor|f?xrstors?(64)?|fn?init)([[:space:]]|$)' \"$1.dis\"; rm -f \"$1.dis\"; }; "
+        "echo 'void f(unsigned short* c, unsigned* m) { __asm__ volatile(\"fldcw %0; ldmxcsr %1\" : : \"m\"(*c), \"m\"(*m)); }' > \"$3.c\" && \"$4\" -c \"$3.c\" -o \"$3.o\" || exit 1; "
+        "f=$(count \"$1\"); p=$(count \"$2\"); c=$(count \"$3.o\"); echo \"forced $f, plain $p, control $c\"; test \"$f\" = 0 && test \"$p\" = 0 && test \"$c\" = 2";
+    char plain[PATH_MAX + 32];
+    char control[PATH_MAX + 32];
+    snprintf(plain, sizeof(plain), "%s/%s", cfg->tmp_dir, which == 0u ? "wf_cc.o" : "wf_opt_cc.o");
+    snprintf(control, sizeof(control), "%s/number_control_%u", cfg->tmp_dir, which);
+    char* av[] = { "/bin/sh", "-c", (char*)script, "sh", (char*)cfg->wf_forced_obj[which], plain, control, (char*)cfg->clang_bin, NULL };
+    const bool ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
+    if (!ok)
+    {
+        fprintf(stderr, "[number] FAIL: instructions that change the floating-point environment in %s's objects (0, 0, and the control's 2):\n", wf_num_names[which]);
+        wf_print_file_tail(log, 1024u);
+    }
+    return ok;
+}
+
 static bool wf_num_link(const WfGateCfg* cfg, uint32_t which, const char* log)
 {
     char* av[8u + BUSTER_WF_DRIVER_FLAGS_MAX] = { (char*)cfg->clang_bin, (char*)cfg->wf_forced_obj[which], "-o", (char*)cfg->wf_forced_bin[which] };
@@ -62,6 +86,9 @@ static bool wf_num_compile(const WfOptPool* pool, const WfOcRun* r, bool forced)
     av[k++] = "-w";
     av[k++] = "-c";
     av[k++] = r->mode == 0u ? "-O0" : "-O2";
+    // The RAD Debugger's units have the time in them: the same one for both drivers.
+    av[k++] = "-D__DATE__=\"Dec 24 2026\"";
+    av[k++] = "-D__TIME__=\"12:34:56\"";
     k = wf_oc_flags(cfg, u->group, av, k, inc);
     for (uint32_t i = 0u; i < r->count; i += 1u)
     {
@@ -85,7 +112,7 @@ static bool wf_num_compile(const WfOptPool* pool, const WfOcRun* r, bool forced)
     return ok;
 }
 
-// The first unit of R whose two objects differ, or its count.
+// The first unit of R whose two objects differ or aren't both there, or its count.
 static uint32_t wf_num_compare(const WfOptPool* pool, const WfOcRun* r)
 {
     char name[256];
@@ -111,21 +138,47 @@ static uint32_t wf_num_compare(const WfOptPool* pool, const WfOcRun* r)
 static bool wf_num_run(const WfOptPool* pool, uint32_t item)
 {
     const WfOcRun* const r = &wf_oc_runs[item];
-    uint32_t at = 0u;
-    bool ok = true;
-    // Again once if __TIME__ ticked between the two, which the RAD Debugger's units use.
-    for (uint32_t attempt = 0u; attempt < 2u && ok && at < r->count; attempt += 1u)
-    {
-        ok = wf_num_compile(pool, r, false) && wf_num_compile(pool, r, true);
-        at = ok ? wf_num_compare(pool, r) : 0u;
-    }
+    bool ok = wf_num_compile(pool, r, false) && wf_num_compile(pool, r, true);
+    const uint32_t at = ok ? wf_num_compare(pool, r) : 0u;
     if (ok && at < r->count)
     {
         fprintf(stderr, "[number] FAIL: %s writes another object for %s when it computes its constants in integer code\n", wf_num_names[r->mode],
                 wf_oc_units[r->first + at].source);
         ok = false;
     }
-    __atomic_fetch_add(pool->checked, ok ? r->count : 0u, __ATOMIC_RELAXED);
+    __atomic_fetch_add(pool->checked, at, __ATOMIC_RELAXED);
+    return ok;
+}
+
+// Whether the comparison finds the object it should: in the first run of each driver, the forced driver's object of the unit
+// in the middle gets another last byte, and then goes. The pool has compared all of them by now.
+static bool wf_num_control(const WfOptPool* pool)
+{
+    bool ok = true;
+    for (uint32_t m = 0u; m < 2u && ok; m += 1u)
+    {
+        const WfOcRun* const r = &wf_oc_runs[m];
+        const uint32_t middle = r->count / 2u;
+        char name[256], dir[PATH_MAX], object[PATH_MAX + 256];
+        uint8_t last = 0u;
+        wf_oc_object(wf_oc_units[r->first + middle].source, name);
+        wf_num_dir(pool, r->mode, true, wf_oc_units[r->first].group, dir);
+        snprintf(object, sizeof(object), "%s/%s", dir, name);
+        const int file = open(object, O_RDWR);
+        const off_t size = file >= 0 ? lseek(file, 0, SEEK_END) : 0;
+        ok = r->mode == m && wf_num_compare(pool, r) == r->count && size > 0 && pread(file, &last, 1u, size - 1) == 1;
+        last ^= 1u;
+        ok = ok && pwrite(file, &last, 1u, size - 1) == 1 && wf_num_compare(pool, r) == middle;
+        ok = ok && unlink(object) == 0 && wf_num_compare(pool, r) == middle;
+        if (file >= 0)
+        {
+            close(file);
+        }
+        if (!ok)
+        {
+            fprintf(stderr, "[number] FAIL: the comparison misses a changed or missing object, %s\n", object);
+        }
+    }
     return ok;
 }
 
@@ -160,7 +213,7 @@ static bool wf_num_objects(const WfGateCfg* cfg)
     snprintf(log, sizeof(log), "%s/number_link.log", cfg->tmp_dir);
     for (uint32_t w = 0u; w < 2u; w += 1u)
     {
-        ok = ok && wf_num_is_forced(cfg, w, log) && wf_num_link(cfg, w, log);
+        ok = ok && wf_num_is_forced(cfg, w, log) && wf_num_keeps_environment(cfg, w, log) && wf_num_link(cfg, w, log);
     }
     for (uint32_t i = 0u; i < 4u && ok; i += 1u)
     {
@@ -182,6 +235,7 @@ static bool wf_num_objects(const WfGateCfg* cfg)
         fprintf(stderr, "[number] FAIL: %llu objects compared, not %u\n", (unsigned long long)*pool.checked, 2u * wf_oc_count);
         ok = false;
     }
+    ok = ok && wf_num_control(&pool);
     if (ok)
     {
         printf("  [number] the corpora's %u units: with every constant computed in integer code, and a long double of 64 bits, buster-wf-cc -O0 and buster-wf-opt "
@@ -203,7 +257,7 @@ static bool wf_gate_number(const WfGateCfg* cfg)
     char log[2][PATH_MAX];
     pid_t pid[2] = { -1, -1 };
     bool ok = true;
-    for (uint32_t i = 25u; i < 29u; i += 1u)
+    for (uint32_t i = BUSTER_WF_BUILD_NUMBER; i < BUSTER_WF_BUILD_NUMBER + 4u; i += 1u)
     {
         ok = wf_build_wait(cfg, i) && ok;
     }

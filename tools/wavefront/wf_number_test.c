@@ -17,6 +17,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include <fenv.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,6 +42,7 @@ typedef unsigned __int128 NumberBits;
 #define BUSTER_NUMBER_LITERALS 50000u
 #define BUSTER_NUMBER_TIES 1500u
 #define BUSTER_NUMBER_COMPLEX 40000u
+#define BUSTER_NUMBER_ENVIRONMENT 12000u
 #define BUSTER_NUMBER_REPORTS 12u
 
 static const char* const number_names[BUSTER_NUMBER_FORMATS] = { "binary32", "binary64", "x87", "binary128" };
@@ -1029,6 +1031,135 @@ static void number_test_complex(void)
     }
 }
 
+// Every function of the integer code on inputs from SEED: the hash of what they give.
+static uint64_t number_environment_hash(uint64_t seed)
+{
+    static const WfRealOp ops[4] = { WF_REAL_ADD, WF_REAL_SUB, WF_REAL_MUL, WF_REAL_DIV };
+    const NumberTest before = number_test;
+    char text[64 + BUSTER_WF_REAL_SPELL_F80_MAX];
+    number_test.random = seed;
+    number_test.hash = seed;
+    for (uint32_t i = 0u; i < BUSTER_NUMBER_ENVIRONMENT; i += 1u)
+    {
+        const uint32_t format = i % BUSTER_NUMBER_FORMATS;
+        const uint32_t bias = number_largest(format) >> 1;
+        const NumberBits a = i % 8u < 4u ? number_value(format, bias) : number_edge(format, number_below(BUSTER_NUMBER_EDGES));
+        const NumberBits b = number_value(format, number_exponent(format, a));
+        const WfReal x = number_real(format, a);
+        const WfReal y = number_real(format, b);
+        const WfReal z[2] = { number_real(format, number_value(format, bias)), y };
+        const WfReal w[2] = { y, x };
+        for (uint32_t op = 0u; op < 4u; op += 1u)
+        {
+            number_hash(number_bits(format, wf_real_binary((WfRealFormat)format, ops[op], x, y)));
+        }
+        number_hash(number_bits(format, wf_real_fma((WfRealFormat)format, x, y, z[0])));
+        number_hash((NumberBits)wf_real_compare((WfRealFormat)format, x, y));
+        for (uint32_t to = 0u; to < BUSTER_NUMBER_FORMATS; to += 1u)
+        {
+            number_hash(number_bits(to, wf_real_convert((WfRealFormat)format, (WfRealFormat)to, x)));
+        }
+        number_hash(number_bits(format, wf_real_from_int((WfRealFormat)format, (__int128)number_fraction(128u), (i & 16u) != 0u)));
+        __int128 integer = 0;
+        number_hash((NumberBits)wf_real_to_int((WfRealFormat)format, x, 64u, false, &integer));
+        number_hash((NumberBits)integer);
+        if (format != WF_REAL_F128)
+        {
+            WfReal parts[2];
+            wf_real_complex_mul((WfRealFormat)format, z, w, parts);
+            number_hash(number_bits(format, parts[0]));
+            number_hash(number_bits(format, parts[1]));
+            wf_real_complex_div((WfRealFormat)format, z, w, parts);
+            number_hash(number_bits(format, parts[0]));
+            number_hash(number_bits(format, parts[1]));
+        }
+        uint32_t used = number_put_digits(text, 1u + number_below(24u), false);
+        text[used] = '.';
+        used += 1u + number_put_digits(text + used + 1u, number_below(24u), false);
+        snprintf(text + used, 16u, "e%d", (int)number_below(80u) - 40);
+        const char* end = NULL;
+        number_hash(number_bits(format, wf_real_parse((WfRealFormat)format, text, &end)));
+        number_hash((NumberBits)(end - text));
+        if (i % 128u == 2u || i % 512u == 6u) // of the format; an edge's thousands of digits take a millisecond
+        {
+            const uint32_t length = wf_real_spell_f80(x.f80, text);
+            for (uint32_t k = 0u; k < length; k += 1u)
+            {
+                number_hash((NumberBits)(uint8_t)text[k]);
+            }
+        }
+    }
+    const uint64_t hash = number_test.hash;
+    number_test = before;
+    return hash;
+}
+
+// The integer code doesn't read the floating-point environment: it gives the same results in each other rounding mode, and
+// on x86-64 also with subnormal values taken as 0 (FTZ and DAZ) and with x87 rounding to 53 bits. Each environment first
+// has to show in the host's own arithmetic, or the comparison would prove nothing.
+static void number_test_environment(void)
+{
+    static const struct
+    {
+        const char* name;
+        int rounding;
+        bool flushes;
+        bool narrow;
+    } environments[] = {
+        { "rounding upward", FE_UPWARD, false, false },
+        { "rounding downward", FE_DOWNWARD, false, false },
+        { "rounding toward zero", FE_TOWARDZERO, false, false },
+#if defined(__x86_64__)
+        { "FTZ and DAZ", FE_TONEAREST, true, false },
+        { "x87 with 53 bits", FE_TONEAREST, false, true },
+#endif
+    };
+    // Through a pointer that the compiler can't see through, so that no call is moved over a change of the environment.
+    uint64_t (*volatile hash)(uint64_t) = number_environment_hash;
+    volatile double one = 1.0;
+    volatile double three = 3.0;
+    volatile double ten = 10.0;
+    volatile double least_normal = DBL_MIN;
+    volatile long double wide = 1.0L;
+    const uint64_t seed = UINT64_C(0x6a09e667f3bcc909);
+    const uint64_t wanted = hash(seed);
+    const double third = one / three;
+    const double tenth = one / ten;
+    const long double wide_third = wide / (long double)three;
+    for (uint32_t i = 0u; i < sizeof(environments) / sizeof(environments[0]); i += 1u)
+    {
+        fenv_t saved;
+        bool ok = fegetenv(&saved) == 0 && fesetround(environments[i].rounding) == 0;
+#if defined(__x86_64__)
+        if (environments[i].flushes)
+        {
+            __builtin_ia32_ldmxcsr(__builtin_ia32_stmxcsr() | 0x8040u);
+        }
+        if (environments[i].narrow)
+        {
+            uint16_t control = 0u;
+            __asm__ volatile("fnstcw %0" : "=m"(control));
+            control = (uint16_t)((control & ~0x300u) | 0x200u);
+            __asm__ volatile("fldcw %0" : : "m"(control));
+        }
+#endif
+        volatile double host_third = one / three;
+        volatile double host_tenth = one / ten;
+        volatile double host_half = least_normal / ten;
+        volatile long double host_wide = wide / (long double)three;
+        const uint64_t got = hash(seed);
+        ok = fesetenv(&saved) == 0 && ok;
+        const bool shows = environments[i].flushes ? host_half == 0.0
+                                                   : (environments[i].narrow ? host_wide != wide_third : host_third != third || host_tenth != tenth);
+        if (!ok || !shows)
+        {
+            fprintf(stderr, "[number] FAIL: the host's arithmetic doesn't show %s\n", environments[i].name);
+            number_test.failures += 1u;
+        }
+        number_check(environments[i].name, "the integer code", got, wanted, 0u, 0u);
+    }
+}
+
 int main(int argc, char** argv)
 {
     const bool print = argc == 2 && strcmp(argv[1], "--print") == 0;
@@ -1049,6 +1180,7 @@ int main(int argc, char** argv)
         const uint64_t hash = number_test.hash;
         number_test_names();
         number_test_ties();
+        number_test_environment();
         if (print)
         {
             printf("0x%016llx\n", (unsigned long long)hash);

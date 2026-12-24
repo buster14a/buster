@@ -207,15 +207,19 @@ clang -O2 -Wall -Wextra -Werror -Isrc tools/wavefront/wf_number_test.c -lm -o bu
   bytes. The inputs come from a fixed seed: each edge of a format with every other, random values close enough to cancel or to
   tie, and the exact decimal digits of the middle between two values.
 - **NaNs** follow the design's rules, since x86's own are negative.
+- **The environment doesn't count:** the integer code gives the same results in the other rounding modes, with FTZ and DAZ,
+  and with x87 at 53 bits. Each environment first has to show in the host's own arithmetic.
 - **On another host** nothing there computes x87's format, so the results only need the frozen hash. A change to it is a
   change of what the compiler writes.
 - **glibc isn't always right:** 2.39's `strtof("0x1.000001p-150")` is 0, where clang and gcc have the least `float`.
 
 **The gate.** `wf_gates --only number` runs it as it is, and once with `-DBUSTER_WF_REAL_NATIVE=0` under UBSan. Then it builds
 both drivers with that and with a `long double` of 64 bits, and checks that their objects ask for none of libgcc's routines for
-the wide formats. They have to write the same objects as the drivers do for the `objcheck` gate's units, SQLite's shell and the RAD
-Debugger's five programs. It takes 11 s in a 4-CPU container beside the builds, and runs in the merge queue and in full
-runs, on the item `t1`.
+the wide formats, and that no driver's object has an instruction that loads MXCSR or x87's control word. They have to write the
+same objects as the drivers do for the `objcheck` gate's units, SQLite's shell and the RAD Debugger's five programs, all compiled
+with one fixed `__DATE__` and `__TIME__`. Every unit's two objects must be there and be equal, and the gate then changes one
+object and removes it, which the comparison has to notice. It takes 11 s in a 4-CPU container beside the builds, and runs in the
+merge queue and in full runs, on the item `t1`.
 
 The interpreters' `long double`, which is x87's at run time with x87's NaNs, is compared with the processor by
 `wf_opt_test --ir`. What clang folds is the value fixtures' part: `float_once.c`, `complex_fold.c`, `nan_fold.c`.

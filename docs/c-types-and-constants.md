@@ -119,7 +119,11 @@ void wf_real_store(WfRealFormat format, WfReal a, uint8_t* bytes);     // as an 
   negative one ([#6266](https://github.com/buster14a/buster/issues/6266), which `nan_fold.c` tests). A NaN operand is
   passed on and made quiet, the first one if both are NaNs. In one case only clang is followed: gcc gives an invalid
   product or quotient of operands with different signs, such as `-0.0 / 0.0`, a negative NaN.
-- **Nothing outside counts:** not the caller's floating-point environment, not the locale, and not the C library.
+- **Nothing outside counts:** not the caller's floating-point environment, not the locale, and not the C library. The
+  integer code reads none of them. The host's own arithmetic, which folds `double` and, on an x86-64 Linux host, the two wide
+  formats, does depend on the rounding mode, so a compile runs in the default one: Linux starts each program with MXCSR and
+  x87's control word at their defaults, whatever the caller set, and neither driver ever changes them. Nor can it change the
+  locale from `"C"`: `wf_cc_glibc.allow` has no `setlocale`. `wf_gates --only number` checks both.
 - **Literals** are rounded once, from all their digits to their own type, also a hexadecimal one with more digits than the
   type (6.4.4.2p3 leaves a decimal one more room). Too large a value is an infinity. Of the text, a literal takes what
   `strtod` would: `1e+` ends behind the `1`.
