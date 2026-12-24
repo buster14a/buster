@@ -415,7 +415,7 @@ division by zero, one that overflows, and a shift past the width stay as they ar
     an object, in parentheses or not, and so has one whose address is taken. A lane that a `_Generic` list with a comma after
     it chooses, `_Generic(0, int: v[0], default: w[0]) = x`, isn't recognized: that function falls back.
   - A cast between a vector and a scalar of its size keeps the bits. `-O0`'s code gets that wrong (#6038).
-  - **Builtins:** every one that `-O0`'s lowering knows. One of 16 bytes is an operation of `vec.un` or `vec.bin`, which names an
+  - **Builtins:** every one that `-O0`'s lowering knows, from [the same table](wavefront-language.md#builtins). One of 16 bytes is an operation of `vec.un` or `vec.bin`, which names an
     instruction outside baseline x86-64 only when the source does (`pshufb128`, `palignr128`, the `sha` ones). One of 32 bytes
     is made of two halves. `sha256rnds2`, whose third operand is `xmm0`, and the ones of 64 bytes are `x86.sys`, on a block
     in memory that has the operands or their addresses. The latter are AVX-512 instructions on `zmm16` to `zmm18` and `k1`,

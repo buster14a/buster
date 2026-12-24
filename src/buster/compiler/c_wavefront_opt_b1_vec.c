@@ -1137,9 +1137,11 @@ static WfB1Val wf_b1_vec_shufflevector(WfB1FnCtx* fc, WfB1Val a, WfB1Val b, cons
 {
     WfB1Val res = wf_b1_v_none();
     const uint32_t wty = wf_ty_strip_bitfield(a.wf_ty);
-    if (!wf_ty_is_vector(fc->eng, wty) || !wf_ty_is_vector(fc->eng, wf_ty_strip_bitfield(b.wf_ty)))
+    const uint32_t other = wf_ty_strip_bitfield(b.wf_ty);
+    if (!wf_ty_is_vector(fc->eng, wty) || !wf_ty_is_vector(fc->eng, other) || wf_vec_elem_ty(fc->eng, wty) != wf_vec_elem_ty(fc->eng, other) ||
+        wf_type_byte_size(fc->eng, wty) != wf_type_byte_size(fc->eng, other))
     {
-        wf_b1_refuse(fc, WF_B1_REFUSE_VECTOR_OP, "a shuffle of no vectors");
+        wf_b1_refuse(fc, WF_B1_REFUSE_VECTOR_OP, "a shuffle of no two vectors of one type");
     }
     else
     {
@@ -1234,7 +1236,8 @@ static uint32_t wf_b1_vec_wide(WfB1FnCtx* fc, uint32_t word, const uint32_t* wor
 }
 
 // A builtin that the instruction INSN is for, or that WHAT (enum WfB1VecBuiltin) says how to make. IMM is its constant argument.
-// The ones on more than 16 bytes read and write memory, and no value is wider than that.
+// The ones on more than 16 bytes read and write memory, and no value is wider than that. A vector result has the arguments' type; the
+// caller has the builtin's.
 BUSTER_WF_COLD
 static WfB1Val wf_b1_vec_builtin(WfB1FnCtx* fc, uint32_t what, uint32_t insn, const WfB1Val* args, uint32_t imm)
 {
@@ -1261,8 +1264,7 @@ static WfB1Val wf_b1_vec_builtin(WfB1FnCtx* fc, uint32_t what, uint32_t insn, co
             case WF_B1_VB_TWO:
             {
                 const uint32_t r = wf_b1_vec2i(fc, insn, imm & wf_ir_vec_last_imm(insn), a, wf_b1_materialize_rval(fc, args[1]));
-                const uint32_t ty = insn == WF_VEC_PMULUDQ ? wf_make_vector_type_cold(fc->eng, wf_ty_scalar(3u, false), 16u, 16u) : wty;
-                res = wf_b1_make_rval(r, ty, 0u);
+                res = wf_b1_make_rval(r, wty, 0u);
                 break;
             }
             case WF_B1_VB_SHUFFLE:
@@ -1270,7 +1272,7 @@ static WfB1Val wf_b1_vec_builtin(WfB1FnCtx* fc, uint32_t what, uint32_t insn, co
                 break;
             case WF_B1_VB_SHIFT:
             {
-                const uint32_t count = wf_b1_vec1(fc, WF_VEC_FROM_INT, 0u, WF_IR_TY_V128, wf_b1_word(fc, args[1], false));
+                const uint32_t count = wf_b1_vec1(fc, WF_VEC_FROM_INT, 0u, WF_IR_TY_V128, wf_b1_materialize_as(fc, args[1], int_ty));
                 res = wf_b1_make_rval(wf_b1_vec2(fc, insn, a, count), wty, 0u);
                 break;
             }

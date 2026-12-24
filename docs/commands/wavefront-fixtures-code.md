@@ -65,6 +65,9 @@ Part of [the wavefront guide](wavefront.md).
   `__builtin_nondeterministic_value` takes only its argument's type and evaluates nothing
   ([#6088](https://github.com/buster14a/buster/issues/6088)): the argument is lowered for its errors and its type, and
   then its code is taken back, so the object doesn't refer to what only the argument names.
+- `builtin_types.c` ([#6341](https://github.com/buster14a/buster/issues/6341),
+  [#6083](https://github.com/buster14a/buster/issues/6083)): the type of each builtin where nothing evaluates it, in `sizeof`,
+  `_Generic`, `__typeof__` and `__auto_type`, and shuffles to 63, 64 and 128 lanes, `_mm512_unpacklo_epi8`'s among them.
 - `two_phase.c`: two-phase tile lowering (`bdepth==0` `FILE_SCOPE` sweep then continuous `FUNC_BODY`
   sweep), C17 ordering flush guards (`#pragma pack`, forward struct completion, K&R prototypes, globals
   and weak functions), lazy `static inline` deferral (unused, direct, transitive, address-taken and

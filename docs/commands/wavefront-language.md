@@ -85,6 +85,21 @@ still compile. The `values` suite runs `complex.c` against clang at every tile t
 refusals; musl's 68 `src/complex` units are back in `wf_gates`' 1,336-unit musl gate and in the `musl1336` benchmark
 series.
 
+## Builtins
+
+What a builtin takes and gives is one row of a table in `c_wavefront_lower.c`: `wf_named_builtins` for the ones without a
+keyword and `wf_keyword_builtins` for the others. The typer (`wf_infer_expr_type_cold`), `-O0`'s emitter
+(`wf_eval_named_builtin_cold`) and B1 (`wf_sink_named_builtin`) read the same row, so a builtin has one type in `sizeof` and
+where it is called, and one count of arguments.
+
+- **To add one,** write its row. The two emitters then don't compile until their switches over `WfNamedBuiltin` have a case for it.
+- **`__builtin_shufflevector`** has as many lanes as it is given, which aren't counted as a call's arguments. B1 takes 64, and a
+  function with more gets `-O0`'s code.
+- **`__builtin_constant_p`** has no type for the typer: its value decides whether a cast of it is a null pointer constant
+  ([#6123](https://github.com/buster14a/buster/issues/6123)).
+- **Refused:** too many or too few arguments, a vector of another size, two different vectors in a
+  shuffle, and a lane that neither has. A pointer for an integer parameter is accepted, as in any call.
+
 ## GNU `__auto_type` (#5576)
 
 `__auto_type` is a built-in typedef name at the fixed identifier id `BUSTER_WF_AUTO_TYPE_KW_ID` (368, after the baked

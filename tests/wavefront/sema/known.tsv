@@ -989,7 +989,7 @@
 #6162	C3	const	&cs.a[1] - &cs.a[0]	refused	enum	case	width	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
 #6162	C3	const	&cs.a[1] > &cs.a[0]	refused	enum	case	width	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
 #6162	C3	const	__builtin_strlen("abc")	refused	enum	case	width	assert	extent	designator	chosen	null	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
-#6162	C3	const	__builtin_popcount(7)	refused	enum	case	width	assert	extent	designator	chosen	null	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
+#6162	C3	const	__builtin_popcount(7)	refused	enum	case	width	assert	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
 #6162	C3	const	__builtin_expect(4, 1)	refused	enum	case	width	assert	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned
 #6162	C3	const	__builtin_types_compatible_p(int, const int)	refused	enum	case	width	assert	extent	designator	chosen	null	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
 #6162	C3	const	__extension__ 4	refused	chosen
@@ -1017,7 +1017,7 @@
 #6162	C3	const	__builtin_offsetof(struct S, a[(0, 1)])	refused	enum	case	width	assert	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
 #6162	C3	const	__builtin_offsetof(struct S, a[(int)(0.5 + 0.6)])	refused	chosen
 #6162	C3	const	__builtin_abs(-3)	refused	enum	case	width	assert	extent	designator	chosen	null	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
-#6162	C3	const	__builtin_popcount(k4)	refused	enum	case	width	assert	extent	designator	chosen	null	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
+#6162	C3	const	__builtin_popcount(k4)	refused	enum	case	width	assert	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
 #6162	C3	automatic	const int n = 3;	refused	enum	static-extent
 #6162	C3	automatic	enum { K = 3 }; const int n = K;	refused	enum	static-extent
 #6162	C3	automatic	typedef short T; const int n = sizeof(T);	refused	enum	static-extent

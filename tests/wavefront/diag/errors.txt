@@ -156,9 +156,25 @@ va_arg_without_type_in_sizeof|expected a type name in va_arg||int f(int n, ...) 
 label_address_in_sizeof|the type of an expression that is not evaluated is not known||int f(int i) { return sizeof(&&(i)); }
 real_part_of_pointer_in_sizeof|invalid operand to __real__ or __imag__||int f(int* p) { return sizeof(__real__(p)); }
 complex_of_pointers|__builtin_complex takes two real floating arguments of the same type||_Complex double f(int* p) { return __builtin_complex(p, p); }
-complex_of_one|__builtin_complex takes two arguments||_Complex double f(void) { return __builtin_complex(1.0); }
+complex_of_one|too few arguments to function call||_Complex double f(void) { return __builtin_complex(1.0); }
 complex_remainder|invalid operands to a binary operator with a complex operand||_Complex double f(_Complex double z) { return z % z; }
 signbit_without_parentheses|floating point classification requires an argument||int f(void) { __builtin_signbit; return 0; }
+popcount_of_two|too many arguments to function call||int f(int a) { return __builtin_popcount(a, a); }
+popcount_of_none|too few arguments to function call||int f(int a) { return a + __builtin_popcount(); }
+ctz_of_two|too many arguments to function call||int f(int a) { return __builtin_ctz(a, a); }
+rotate_of_one|too few arguments to function call||unsigned f(unsigned a) { return __builtin_rotateleft32(a); }
+expect_of_one|too few arguments to function call||long f(int a) { return __builtin_expect(a); }
+trap_of_one|too many arguments to function call||void f(int a) { __builtin_trap(a); }
+popcount_of_none_in_sizeof|too few arguments to function call||int f(void) { return sizeof(__builtin_popcount()); }
+clz_of_two_in_sizeof|too many arguments to function call||int f(int a) { return sizeof(__builtin_clz(a, a)); }
+unknown_builtin_in_sizeof|unknown builtin '__builtin_nonesuch' is not supported||int f(int a) { return sizeof(__builtin_nonesuch(a)); }
+shuffle_of_ints_in_sizeof|__builtin_shufflevector takes two vectors of the same type||int f(int a) { return sizeof(__builtin_shufflevector(a, a, 0)); }
+shuffle_of_ints|__builtin_shufflevector takes two vectors of the same type||typedef int V4 __attribute__((vector_size(16))); V4 f(int a) { return __builtin_shufflevector(a, a, 0, 1, 2, 3); }
+shuffle_of_two_types|__builtin_shufflevector takes two vectors of the same type||typedef int V4 __attribute__((vector_size(16))); typedef short V8 __attribute__((vector_size(16))); V4 f(V4 a, V8 b) { return __builtin_shufflevector(a, b, 0, 1, 2, 3); }
+shuffle_past_the_end|a lane of __builtin_shufflevector is beyond both vectors||typedef int V4 __attribute__((vector_size(16))); V4 f(V4 a) { return __builtin_shufflevector(a, a, 0, 1, 2, 8); }
+shuffle_before_the_start|a lane of __builtin_shufflevector is beyond both vectors||typedef int V4 __attribute__((vector_size(16))); V4 f(V4 a) { return __builtin_shufflevector(a, a, 0, 1, 2, -2); }
+pmovmskb_of_int|a builtin's argument is no vector of its parameter's size||int f(int a) { return __builtin_ia32_pmovmskb128(a); }
+pshufb_of_half|a builtin's argument is no vector of its parameter's size||typedef char B16 __attribute__((vector_size(16))); typedef char B8 __attribute__((vector_size(8))); B16 f(B16 a, B8 b) { return __builtin_ia32_pshufb128(a, b); }
 signbit_of_int|floating point classification requires argument of floating point type||int f(int i) { return __builtin_signbit(i); }
 signbit_of_int_static|floating point classification requires argument of floating point type||int f(void) { static double x = __builtin_signbit(1); return x; }
 builtin_with_two_closers|unmatched closing ')'||int f(int* p) { return __atomic_load_n(p, 5, )); }

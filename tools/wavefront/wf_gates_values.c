@@ -463,6 +463,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "bitfield_promote", true },
     { "bool_conversion", false },
     { "builtins", false },
+    { "builtin_types", true },
     { "brace_depth", true },
     { "enum_scope", true },
     { "enum_type", true },
