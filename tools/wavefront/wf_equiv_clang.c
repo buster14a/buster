@@ -56,6 +56,17 @@ struct EqIrDivision
     bool shifts; // clang makes a shift of it
 };
 
+// A place in the text where clang's code asks whether a byte is 0.
+typedef struct EqIrTest EqIrTest;
+struct EqIrTest
+{
+    uint32_t number; // the place's in the IR
+    uint32_t line;
+    uint32_t column;
+    bool loads; // the byte is a _Bool that it has just loaded
+    bool other; // another byte, too
+};
+
 typedef struct EqSlot EqSlot;
 struct EqSlot
 {
@@ -121,6 +132,7 @@ struct EqFacts
     WfCorpusVec signatures;
     WfCorpusVec calls;
     WfCorpusVec divisions;
+    WfCorpusVec tests; // where the IR has places, by their numbers
     WfCorpusVec slots;
     WfCorpusVec locals;
     WfCorpusVec types;
@@ -834,8 +846,68 @@ static void eq_read_body_line(EqFacts* f, EqIrFunction* fn, const char* line, co
 }
 
 // Reads clang's IR, which becomes F's own.
+static int eq_by_test_number(const void* a, const void* b)
+{
+    const EqIrTest* const x = (const EqIrTest*)a;
+    const EqIrTest* const y = (const EqIrTest*)b;
+    return (x->number > y->number) - (x->number < y->number);
+}
+
+// Notes LINE if it asks whether a byte is 0. The name of the answer says whether that is a _Bool that was loaded.
+static void eq_read_test(EqFacts* f, const char* line, const char* end)
+{
+    const char* const test = (const char*)memmem(line, (size_t)(end - line), " = icmp ", 8u);
+    const char* const place = test != NULL ? (const char*)memmem(test, (size_t)(end - test), ", 0, !dbg !", 11u) : NULL;
+    const bool byte = place != NULL && memmem(test, (size_t)(place - test), " i8 ", 4u) != NULL;
+    EqIrTest* const t = byte ? (EqIrTest*)wf_corpus_vec_add(&f->tests, 1u, sizeof(*t)) : NULL;
+    if (t != NULL)
+    {
+        const bool loads = memmem(line, (size_t)(test - line), "%loadedv", 8u) != NULL;
+        *t = (EqIrTest){ .number = (uint32_t)strtoul(place + 11, NULL, 10), .loads = loads, .other = !loads };
+    }
+}
+
+// Sorts the tests, and has one for each place.
+static void eq_join_tests(EqFacts* f)
+{
+    EqIrTest* const all = (EqIrTest*)f->tests.data;
+    uint32_t count = 0u;
+    qsort(all, f->tests.count, sizeof(*all), eq_by_test_number);
+    for (uint32_t i = 0u; i < f->tests.count; i += 1u)
+    {
+        if (count != 0u && all[count - 1u].number == all[i].number)
+        {
+            all[count - 1u].loads = all[count - 1u].loads || all[i].loads;
+            all[count - 1u].other = all[count - 1u].other || all[i].other;
+        }
+        else
+        {
+            all[count] = all[i];
+            count += 1u;
+        }
+    }
+    f->tests.count = count;
+}
+
+// Gives a test its place in the text if LINE says where that is.
+static void eq_read_place(EqFacts* f, const char* line)
+{
+    char* at = NULL;
+    const EqIrTest wanted = { .number = (uint32_t)strtoul(line + 1, &at, 10) };
+    static const char form[] = " = !DILocation(line: ";
+    const bool place = strncmp(at, form, sizeof(form) - 1u) == 0;
+    EqIrTest* const t = place ? (EqIrTest*)bsearch(&wanted, f->tests.data, f->tests.count, sizeof(wanted), eq_by_test_number) : NULL;
+    if (t != NULL)
+    {
+        t->line = (uint32_t)strtoul(at + sizeof(form) - 1u, &at, 10);
+        t->column = strncmp(at, ", column: ", 10u) == 0 ? (uint32_t)strtoul(at + 10, NULL, 10) : 0u;
+    }
+}
+
 static void eq_read_ir(EqFacts* f, char* ir)
 {
+    const bool places = strstr(ir, "\n!llvm.dbg.cu = ") != NULL;
+    bool joined = false;
     f->ir = ir;
     eq_read_groups(f);
     EqIrFunction fn = { 0 };
@@ -930,6 +1002,19 @@ static void eq_read_ir(EqFacts* f, char* ir)
         else if (inside && f->functions.count != 0u)
         {
             eq_read_body_line(f, &((EqIrFunction*)f->functions.data)[f->functions.count - 1u], line, end);
+            if (places)
+            {
+                eq_read_test(f, line, end);
+            }
+        }
+        else if (line[0] == '!' && f->tests.count != 0u)
+        {
+            if (!joined)
+            {
+                eq_join_tests(f); // the places come last
+                joined = true;
+            }
+            eq_read_place(f, line);
         }
         line = newline != NULL ? newline + 1 : NULL;
     }
@@ -941,7 +1026,7 @@ static void eq_read_ir(EqFacts* f, char* ir)
     {
         qsort(f->objects.data, f->objects.count, sizeof(EqIrObject), eq_by_object_name);
     }
-    if (f->functions.failed || f->signatures.failed || f->calls.failed || f->divisions.failed || f->types.failed || f->objects.failed)
+    if (f->functions.failed || f->signatures.failed || f->calls.failed || f->divisions.failed || f->tests.failed || f->types.failed || f->objects.failed)
     {
         snprintf(f->error, sizeof(f->error), "out of memory");
     }
@@ -992,6 +1077,7 @@ static void eq_free_facts(EqFacts* f)
     free(f->signatures.data);
     free(f->calls.data);
     free(f->divisions.data);
+    free(f->tests.data);
     free(f->slots.data);
     free(f->locals.data);
     free(f->types.data);
