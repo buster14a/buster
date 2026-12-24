@@ -23,7 +23,8 @@
 // BUSTER_SWEEP_CORPORA names the corpora (sqlite3,shell; wf_bench_corpora.c has the others), BUSTER_SWEEP_DRIVER the driver
 // (buster-wf-cc, or buster-wf-opt, at -O2) and BUSTER_SWEEP_BASE another base. BUSTER_SWEEP_HOST, BUSTER_SWEEP_LOCK and
 // BUSTER_SWEEP_PAUSE stand for the 9700X, its lock script and the pause in a trial elsewhere.
-// Layout: wfs_shell, wfs_plain, wfs_settings (the manifest), wfs_read (a cell's ratio from its samples), wfs_next (what is
+// Layout: wfs_shell and wfs_plain; what the linker's comparison shares (wfs_change to wfs_take_hold: the revisions, the owner,
+// the way there and back, the lock); wfs_settings (the manifest), wfs_read (a cell's ratio from its samples), wfs_next (what is
 // left to time), then the steps and the self-test.
 
 #define BUSTER_WFS_PADS 8u
@@ -103,6 +104,90 @@ static void wfs_expect(int status, const char* what)
     {
         wfb_corpora_die("%s failed (exit %d)", what, status);
     }
+}
+
+// The change that a comparison times: `revision`, and its merge base with what the variable `other` names, or origin/main.
+static void wfs_change(const char* revision, const char* other, char** base, char** head)
+{
+    *head = wfb_corpora_ask(wfb_text("git rev-parse --verify --quiet '%s^{commit}'", wfs_plain(revision)));
+    *base = wfb_corpora_ask(wfb_text("git rev-parse --verify --quiet \"$(git merge-base '%s' '%s')^{commit}\"", wfs_plain(wfb_corpora_setting(other, "origin/main")), revision));
+    if ((*head)[0] == '\0' || (*base)[0] == '\0' || strcmp(*head, *base) == 0)
+    {
+        wfb_corpora_die("no change to time: %s is '%s', its base '%s'", revision, *head, *base);
+    }
+}
+
+// DIR/owner: who holds the 9700X's lock, for what, and a link to it.
+static void wfs_write_owner(const char* directory, const char* owner, const char* title, const char* link)
+{
+    FILE* file = fopen(wfb_text("%s/owner", directory), "w");
+    const bool written = file != NULL && fprintf(file, "%s\n%.*s\n%.*s\n", wfs_plain(owner), (int)strcspn(title, "\n"), title, (int)strcspn(link, "\n"), link) > 0;
+    wfs_expect(file != NULL && fclose(file) == 0 && written ? 0 : 1, "writing the owner");
+}
+
+// The directory of a comparison on the 9700X, below its owner's home.
+static const char* wfs_remote(const char* directory, const char* kind, const char* identity)
+{
+    char owner[128] = "";
+    FILE* file = fopen(wfb_text("%s/owner", directory), "r");
+    if (file == NULL || fscanf(file, "%127s", owner) != 1)
+    {
+        wfb_corpora_die("%s wasn't sent", directory);
+    }
+    fclose(file);
+    return wfb_text("buster-fast-bench/%s-%s-%s", wfs_plain(owner), kind, identity);
+}
+
+// Copies DIR/sweep.tgz there, unpacks it and starts `wf_bench OPTION run` detached.
+static void wfs_upload(const char* directory, const char* remote, const char* option)
+{
+    const char* sum = wfb_corpora_ask(wfb_text("sha256sum < '%s/sweep.tgz' | cut -c1-64", directory));
+    int status = 1;
+    // An upload through ssh has arrived empty, so its hash is checked there before anything runs.
+    for (int attempt = 0; attempt < 3 && status != 0 && status != 9; attempt += 1)
+    {
+        status = wfs_shell("tailscale ssh %s \"mkdir -p %s && cd %s && if [ -e run.log ] || [ -e raw ]; then echo '%s was sent before' >&2; exit 9; fi && "
+                           "cat > sweep.tgz && echo '%s  sweep.tgz' | sha256sum -c --quiet && tar -xzf sweep.tgz && rm sweep.tgz && "
+                           "{ setsid nohup ./wf_bench %s run . > run.log 2>&1 < /dev/null & } && echo 'started in %s'\" < '%s/sweep.tgz'",
+                           wfs_plain(wfb_corpora_setting("BUSTER_SWEEP_HOST", "david@benchpress")), remote, remote, remote, sum, option, remote, directory);
+    }
+    wfs_expect(status, "sending");
+}
+
+// Fetches a comparison's samples into DIR/results. They are where they were made, so that machine names its CPU for the
+// table. The cell being timed stays there, and tar's 1 is a file that grew while it was read.
+static const char* wfs_fetch(const char* directory, const char* remote)
+{
+    const char* results = wfb_text("%s/results", directory);
+    wfs_expect(wfs_shell("rm -rf '%s' && mkdir -p '%s' && tailscale ssh %s \"cd %s && sed -n 's/^model name[^:]*: //p;T;q' /proc/cpuinfo > machine && "
+                         "{ tar -czf - --exclude='*.part' raw run.log machine || [ \\$? = 1 ]; }\" > '%s.tgz' && tar -xzf '%s.tgz' -C '%s'",
+                         results, results, wfs_plain(wfb_corpora_setting("BUSTER_SWEEP_HOST", "david@benchpress")), remote, results, results, results),
+               "fetching the samples");
+    return results;
+}
+
+// Tells the lock who asks for it, and makes raw/, since `report` may come before the first cell is timed.
+static void wfs_prepare_run(const char* directory)
+{
+    char line[1024];
+    FILE* file = fopen(wfb_text("%s/owner", directory), "r");
+    static const char* const names[3] = { "EXCLUSIVE_OWNER", "EXCLUSIVE_TITLE", "EXCLUSIVE_LINK" };
+    for (uint32_t i = 0u; i < 3u && file != NULL && fgets(line, sizeof(line), file) != NULL; i += 1u)
+    {
+        line[strcspn(line, "\n")] = '\0';
+        setenv(names[i], line, 1);
+    }
+    if (file != NULL)
+    {
+        fclose(file);
+    }
+    wfs_expect(wfs_shell("mkdir -p '%s/raw'", directory), "making raw/");
+}
+
+// One hold of the lock for `wf_bench OPTION hold`.
+static int wfs_take_hold(const char* directory, const char* self, const char* option)
+{
+    return wfs_shell("\"%s\" '%s' %s hold '%s'", wfb_corpora_setting("BUSTER_SWEEP_LOCK", "$HOME/buster-fast-bench/exclusive.sh"), self, option, directory);
 }
 
 static WfsSettings wfs_settings(const char* directory)
@@ -284,12 +369,9 @@ static int wfs_build(const char* directory, const char* inputs, const char* revi
     {
         wfb_corpora_die("no driver %s", driver);
     }
-    char* head = wfb_corpora_ask(wfb_text("git rev-parse --verify --quiet '%s^{commit}'", wfs_plain(revision)));
-    char* base = wfb_corpora_ask(wfb_text("git rev-parse --verify --quiet \"$(git merge-base '%s' '%s')^{commit}\"", wfs_plain(wfb_corpora_setting("BUSTER_SWEEP_BASE", "origin/main")), revision));
-    if (head[0] == '\0' || base[0] == '\0' || strcmp(head, base) == 0)
-    {
-        wfb_corpora_die("no change to time: %s is '%s', its base '%s'", revision, head, base);
-    }
+    char* head = NULL;
+    char* base = NULL;
+    wfs_change(revision, "BUSTER_SWEEP_BASE", &base, &head);
     wfs_plain(directory);
     wfs_plain(inputs);
     // DIR is new, empty or an earlier sweep's: what an earlier one left is deleted.
@@ -355,10 +437,10 @@ static int wfs_build(const char* directory, const char* inputs, const char* revi
     paths[BUSTER_WFS_PADS] = ":::";
     // Two pads at one placement end it, and so does a buster-wf-opt without the function that stands for B1's code. A function
     // that the change moved is only named: there the arms differ in layout too.
-    const uint32_t required = optimizing ? BUSTER_WFB_HOT_SYM_COUNT : BUSTER_WFB_HOT_SYM_REQUIRED;
-    wfs_expect(wfb_check_placements_cmd(paths, BUSTER_WFS_PADS, required), "the base's placements");
-    wfs_expect(wfb_check_placements_cmd(paths + BUSTER_WFS_PADS + 1u, BUSTER_WFS_PADS, required), "the head's placements");
-    if (wfb_check_placements_cmd(paths, 2u * BUSTER_WFS_PADS + 1u, required) != 0)
+    const WfbHotSet* set = optimizing ? &wfb_hot_optimizer : &wfb_hot_driver;
+    wfs_expect(wfb_check_placements_cmd(paths, BUSTER_WFS_PADS, set, 0u), "the base's placements");
+    wfs_expect(wfb_check_placements_cmd(paths + BUSTER_WFS_PADS + 1u, BUSTER_WFS_PADS, set, 0u), "the head's placements");
+    if (wfb_check_placements_cmd(paths, 2u * BUSTER_WFS_PADS + 1u, set, 0u) != 0)
     {
         printf("sweep: the change moved the functions above, so the arms differ in layout at those pads; read the whole sweep, not one pad\n");
     }
@@ -368,40 +450,14 @@ static int wfs_build(const char* directory, const char* inputs, const char* revi
     return 0;
 }
 
-// The sweep's directory on the 9700X, below its owner's home.
-static const char* wfs_remote(const char* directory, const WfsSettings* settings)
-{
-    char owner[128] = "";
-    FILE* file = fopen(wfb_text("%s/owner", directory), "r");
-    if (file == NULL || fscanf(file, "%127s", owner) != 1)
-    {
-        wfb_corpora_die("%s wasn't sent", directory);
-    }
-    fclose(file);
-    return wfb_text("buster-fast-bench/%s-sweep-%s", wfs_plain(owner), settings->identity);
-}
-
 static int wfs_send(const char* directory, const char* owner, const char* title, const char* link)
 {
     const WfsSettings settings = wfs_settings(wfs_plain(directory));
-    FILE* file = fopen(wfb_text("%s/owner", directory), "w");
-    const bool written = file != NULL && fprintf(file, "%s\n%.*s\n%.*s\n", wfs_plain(owner), (int)strcspn(title, "\n"), title, (int)strcspn(link, "\n"), link) > 0;
-    wfs_expect(file != NULL && fclose(file) == 0 && written ? 0 : 1, "writing the owner");
+    wfs_write_owner(directory, owner, title, link);
     wfs_expect(wfs_shell("cd '%s' && tar -chzf sweep.tgz --exclude=.git %s wf_bench manifest owner base head wavefront-inputs", directory,
                          wfs_needs_rad(settings.only) ? "" : "--exclude='raddebugger/*'"),
                "packing");
-    const char* sum = wfb_corpora_ask(wfb_text("sha256sum < '%s/sweep.tgz' | cut -c1-64", directory));
-    const char* remote = wfs_remote(directory, &settings);
-    int status = 1;
-    // An upload through ssh has arrived empty, so its hash is checked there before anything runs.
-    for (int attempt = 0; attempt < 3 && status != 0 && status != 9; attempt += 1)
-    {
-        status = wfs_shell("tailscale ssh %s \"mkdir -p %s && cd %s && if [ -e run.log ] || [ -e raw ]; then echo 'sweep: %s was sent before' >&2; exit 9; fi && "
-                           "cat > sweep.tgz && echo '%s  sweep.tgz' | sha256sum -c --quiet && tar -xzf sweep.tgz && rm sweep.tgz && "
-                           "{ setsid nohup ./wf_bench --sweep run . > run.log 2>&1 < /dev/null & } && echo 'sweep: started in %s'\" < '%s/sweep.tgz'",
-                           wfs_plain(wfb_corpora_setting("BUSTER_SWEEP_HOST", "david@benchpress")), remote, remote, remote, sum, remote, directory);
-    }
-    wfs_expect(status, "sending");
+    wfs_upload(directory, wfs_remote(directory, "sweep", settings.identity), "--sweep");
     return 0;
 }
 
@@ -479,25 +535,12 @@ static int wfs_hold(const char* directory, const char* self)
 static int wfs_run(const char* directory, const char* self)
 {
     const WfsSettings settings = wfs_settings(wfs_plain(directory));
-    char line[1024];
-    FILE* file = fopen(wfb_text("%s/owner", directory), "r");
-    static const char* const names[3] = { "EXCLUSIVE_OWNER", "EXCLUSIVE_TITLE", "EXCLUSIVE_LINK" };
-    for (uint32_t i = 0u; i < 3u && file != NULL && fgets(line, sizeof(line), file) != NULL; i += 1u)
-    {
-        line[strcspn(line, "\n")] = '\0';
-        setenv(names[i], line, 1);
-    }
-    if (file != NULL)
-    {
-        fclose(file);
-    }
-    // `report` may come before the first cell is timed.
-    wfs_expect(wfs_shell("mkdir -p '%s/raw'", directory), "making raw/");
+    wfs_prepare_run(directory);
     const unsigned pause = (unsigned)atoi(wfb_corpora_setting("BUSTER_SWEEP_PAUSE", "30"));
     int failures = 0;
     while (failures < 3 && wfs_next(directory, &settings, 0u).left)
     {
-        const int status = wfs_shell("\"%s\" '%s' --sweep hold '%s'", wfb_corpora_setting("BUSTER_SWEEP_LOCK", "$HOME/buster-fast-bench/exclusive.sh"), self, directory);
+        const int status = wfs_take_hold(directory, self, "--sweep");
         failures = status == 0 ? 0 : failures + 1;
         if (wfs_next(directory, &settings, 0u).left)
         {
@@ -590,13 +633,7 @@ static int wfs_print(const char* results, const WfsSettings* settings)
 static int wfs_report(const char* directory)
 {
     const WfsSettings settings = wfs_settings(wfs_plain(directory));
-    const char* results = wfb_text("%s/results", directory);
-    // The samples are where they were made, so that machine names its CPU for the table. The cell being timed stays there,
-    // and tar's 1 is a file that grew while it was read.
-    wfs_expect(wfs_shell("rm -rf '%s' && mkdir -p '%s' && tailscale ssh %s \"cd %s && sed -n 's/^model name[^:]*: //p;T;q' /proc/cpuinfo > machine && "
-                         "{ tar -czf - --exclude='*.part' raw run.log machine || [ \\$? = 1 ]; }\" > '%s.tgz' && tar -xzf '%s.tgz' -C '%s'",
-                         results, results, wfs_plain(wfb_corpora_setting("BUSTER_SWEEP_HOST", "david@benchpress")), wfs_remote(directory, &settings), results, results, results),
-               "fetching the samples");
+    const char* results = wfs_fetch(directory, wfs_remote(directory, "sweep", settings.identity));
     const int result = wfs_print(results, &settings);
     if (result == 3)
     {
@@ -750,7 +787,7 @@ static int wfb_self_test_sweep(void)
     // The same head and owner with another base: another directory on the 9700X, where none of these samples count.
     bool apart = ordered && wfs_test_file(wfb_text("%s/manifest", work), "shell,lnk - other head\n");
     const WfsSettings other = apart ? wfs_settings(work) : (WfsSettings){ 0 };
-    apart = apart && strcmp(wfs_remote(work, &settings), wfs_remote(work, &other)) != 0 && wfs_test_next(work, &other, (WfsCell){ 0 });
+    apart = apart && strcmp(wfs_remote(work, "sweep", settings.identity), wfs_remote(work, "sweep", other.identity)) != 0 && wfs_test_next(work, &other, (WfsCell){ 0 });
     if (ordered && !apart)
     {
         fputs("wf_bench --self-test FAIL: --sweep takes another sweep's samples\n", stderr);

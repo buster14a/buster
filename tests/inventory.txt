@@ -866,6 +866,12 @@ speed/compiler-change
   needs    9700x
   today    tools/wavefront/wf_bench.c: --sweep
 
+speed/linker-change
+  proves   A change of the linker stays within 1% on the 9700X, and an edit is patched where it was before
+  owner    dev
+  needs    9700x
+  today    tools/wavefront/wf_bench.c: --linker
+
 speed/placements
   proves   A comparison's placements differ in fact
   owner    dev
