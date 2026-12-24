@@ -113,7 +113,7 @@ with `inc_quote_count`, `inc_isystem_count` and `inc_after_count`; `wf_pp_init_s
 directories between `-isystem` and `-idirafter` and sets `inc_sys_start` at the first `-isystem` directory, so
 `-isystem` headers are system headers for `-MMD`. The VFS and preamble-pool keys include the three counts.
 
-**Depfiles** (`wf_cli_write_depfile`): after a unit's object, `-MD`/`-MMD` write one make rule to `-MF`'s file or
+**Depfiles** (`wf_cli_write_depfile`): before a unit's object is published, `-MD`/`-MMD` write one make rule to `-MF`'s file or
 to the object's path with `.d` for its suffix. Its targets are the `-MT`/`-MQ` ones or the object (quoted as `-MQ`
 quotes); its prerequisites are the main file and each entry of the unit's `hdr_cache`, `-include` files among them,
 then the files the unit lists without entering them (`dep_extra`, `wf_dep_note_cold`): each header `__has_include`
@@ -129,8 +129,15 @@ The preamble pool captures and restores `dep_extra` with the rest of the unit's 
 Every unit of Lua (33), musl (1,336), sqlite3 and RAD's five programs lists clang's files under `-MD` and `-MMD`,
 alone and in a batch (#5301).
 `-MP` adds a phony rule per header. Names are escaped as clang escapes them, and the format is clang 23's, byte
-for byte (`wf_gates --fixture driver` compares). The rule goes to a temporary file renamed over the depfile;
-a failed compile removes the unit's depfile. In a batch each unit gets its own depfile; `-MF`, `-MT` and `-MQ` are
+for byte (`wf_gates --fixture driver` compares). The rule is written in place without `O_TRUNC` and cut with `ftruncate`
+only when an existing regular depfile was longer (#5826), matching clang 23 and `wf_write_elf_file`: an existing symlink
+is followed and preserved (its target is updated) and a hard-linked depfile updates the shared inode rather than
+replacing the directory entry (manifest preflight still refuses aliases against inputs and other outputs). Unlike
+temp-file + `rename`, an interrupted in-place write (`SIGKILL` mid-write/truncate, or a multi-chunk flush) can leave a
+partly updated depfile visible to an independent reader, matching clang 23; writing the depfile before `wf_write_elf_file`
+protects coordinated readers on non-mapped compiles, whereas direct-mapped single-unit compiles (`wf_elf_map_begin_cold`)
+already write through the object mapping while compiling (aborting and removing both files on compile or depfile errors).
+A failed compile removes the unit's depfile. In a batch each unit gets its own depfile; `-MF`, `-MT` and `-MQ` are
 refused with more than one input.
 
 A depfile needs `hdr_cache` and `dep_extra` to hold every file the unit lists. A replayed variant's guard effects
