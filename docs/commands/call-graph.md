@@ -82,7 +82,7 @@ component of 319 functions (expressions, statement expressions, types,
 struct bodies, initializers), until #5443 rewrites it as loops. The tile's caps
 of 256 parentheses and braces (#5373, #5418) bound it within one token slice,
 and the stack check in `wf_materialize_struct_cold` bounds a chain of deferred
-struct bodies, each a slice of its own. The 9700X job runs
+struct bodies, each a slice of its own, given the usual 8 MB of stack. The 9700X job runs
 `test-call-graph` and the check after the build; the check, which captures the
 units' IR at once, takes about 2 s.
 

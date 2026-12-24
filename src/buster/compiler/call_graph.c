@@ -102,7 +102,7 @@ static const CallGraphAllowed call_graph_wavefront_allowed[] = {
     // the tile fails a compile nested 256 deep in either (#5373, #5418), or a control-stack entry; at those caps the
     // deepest case measured, 250 nested statement expressions, used 3 MB of stack. A deferred struct body is a slice of
     // its own, where those caps start again, so wf_materialize_struct_cold fails the compile when the stack in use
-    // passes the room that wf_stack_room_cold finds.
+    // passes the room that wf_stack_room_cold finds. All of it takes the main thread's usual 8 MB of stack.
     {
         .functions = BUSTER_S8_INIT("wf_eval_expr wf_ensure_struct_parsed wf_parse_type_impl"),
         .anchored = true,

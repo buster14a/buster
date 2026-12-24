@@ -5363,10 +5363,13 @@ static void wf_parse_struct_body_cold(
 // Whether a deferred struct body may be parsed with `used` bytes of stack in use (#5443). A body that needs another
 // deferred struct's size or members parses that one inside itself, and each body is a tile slice of its own, in which the
 // nesting caps of 256 parentheses and braces start again: only this bounds a chain of them. Few compiles come here, so
-// the limit is looked up here, and the soft one raised as far as the hard one allows. One body uses less than 2 MB at
-// those caps: BUSTER_WF_STACK_KEPT stays free for it, or half of a stack that is too small for that. The limit is the main
-// thread's, whose stack grows up to it. Lowering runs there; on another thread, whose stack has a size of its own, the room
-// stays as it is.
+// the limit is looked up here, and the soft one raised as far as the hard one allows.
+//
+// This holds for a compile on the main thread, whose stack grows up to the limit, with a limit of 8 MB or more, of which
+// little is in use when the engine is initialized. BUSTER_WF_STACK_KEPT then stays free, and one body was measured to use
+// less than 2 MB at those caps. It is no bound for less: under a smaller limit half of it stays free, which one body can
+// overflow, as nested expressions can overflow 3 MB without any deferred body. On another thread, where nothing lowers
+// today, the size of the stack isn't known: the room stays BUSTER_WF_STACK_ROOM, which takes 8 MB of stack to be safe too.
 BUSTER_WF_COLD
 static bool wf_stack_room_cold(WfEngine* eng, uintptr_t used)
 {

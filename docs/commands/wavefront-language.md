@@ -304,6 +304,8 @@ clang's object or stop the compile with a diagnostic naming them:
   them nests, and the caps on parentheses and braces start again in each. `wf_materialize_struct_cold` bounds the stack instead
   (#5443): past 512 KB `wf_stack_room_cold` looks up the stack's limit and raises the soft one to 64 MB, as far as the hard one
   allows. With less than 4 MB of that left, or half of a limit of 8 MB or less, the compile fails with `struct definitions that need each other nested too deeply`.
+  **The engine needs a stack of 8 MB**, the usual limit, and lowers on the main thread. With less, the check still refuses most
+  such chains, but a unit nested near the caps can overflow the stack, with a deferred body or without one.
 
 ## Explicit hard-limit failures
 
