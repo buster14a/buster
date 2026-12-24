@@ -521,7 +521,8 @@ static void foreign_corpus_check_object(const ForeignCorpusOutput* output, Strin
                     // The field and what a linker may rewrite with it aren't the input's bytes.
                     uint32_t before = 0;
                     const uint32_t thread = foreign_corpus_thread_bytes(type, &before);
-                    const bool got = type == R_X86_64_GOTPCRELX || type == R_X86_64_REX_GOTPCRELX;
+                    // R_X86_64_GOTPCREL doesn't say that its instruction may be rewritten, but wild and bald read it and do.
+                    const bool got = type == R_X86_64_GOTPCRELX || type == R_X86_64_REX_GOTPCRELX || (type == R_X86_64_GOTPCREL && (section->sh_flags & SHF_EXECINSTR) != 0);
                     const uint64_t begin = thread != 0 ? before : got ? 3 : 0;
                     const uint64_t width = thread != 0 ? thread : type == R_X86_64_64 || type == R_X86_64_PC64 || type == R_X86_64_SIZE64 ? 8 : 4;
                     const uint64_t first = offset > begin ? offset - begin : 0;
