@@ -103,7 +103,10 @@ by half.
   reach. So a fetch starts some MB early, and every file's hash decides. Clang release is about 115 MB this way.
 - **A lock file** beside the others in `tools/ci` pins the archive's length and MD5. For each link it has the byte range,
   where its first tar header is in the unpacked data, and a hash over sorted paths, types, link targets, modes and
-  contents. An entry that is no file, folder, symbolic link or GNU long name is refused.
+  contents (SHA-256; the MD5 only says that the archive is Zenodo's). An entry that is no file, folder, symbolic link or
+  GNU long name is refused, and so is a path twice, one that leaves the link's folder, or a link that points out of it.
+- **A link appears whole or not at all:** it is unpacked into a folder beside its place, checked against the lock file,
+  and then renamed. What a stopped fetch leaves behind never counts as a link.
 - **`--archive FILE`** takes a local copy, since Zenodo refuses some networks.
 - **It uses the system's zlib,** because `inflate.c` needs AVX-512.
 - **Nothing is hosted again.** The inputs carry nine projects' licenses.
@@ -124,7 +127,12 @@ by half.
   output, it takes the relocations and computes what each field should reach: direct ones, 64-bit addresses, and GOT loads
   and calls, relaxed or not. Thread-local accesses, merged constants and folded code are skipped and counted. The report
   says how much it covered.
-- **The program starts,** or the library loads, in a folder of pinned Ubuntu 24.04 packages.
+- **The program starts,** or the library loads, in a folder of pinned Ubuntu 24.04 packages. Then it does a small piece of
+  its work where that needs no display: Clang compiles a file, ClickHouse answers a query. Both are reported apart, since
+  starting alone proves little.
+- **What the contents check skips is tested elsewhere.** Each kind of field that it skips and the link uses needs a test
+  of its own with a planted fault, in the corpus or in the feature's tests. A link that uses a kind without one isn't
+  ranked.
 - **A link doesn't depend on the machine.** It also runs in a user namespace that holds only its folder, the linker and
   the output, and gives the same bytes there.
 
@@ -143,10 +151,14 @@ A link is *validated* when all of that passes.
   marked.
 - **#5841's three modes:** default lanes, one lane on CPU 2, and one lane on any CPU.
 - **A link counts** only if its processes read nothing from storage, by the kernel's `read_bytes` for them.
-- **Rounds:** six, the fewest that give a 95% interval. Debug links on one lane get three and only an output that isn't
-  there before, shown as a range.
+- **Rounds:** six. A row is the median over the rounds of the ratio within a round, and its interval goes from the
+  smallest ratio to the largest: with six independent rounds it holds the true median in 97 of 100 cases. That is for
+  one look after a fixed number of rounds. Each hold's median is reported too, so that a hold that differs shows. Six
+  rounds rank linkers that differ by far more than 1%; a row whose interval includes 1 has no winner. Debug links on one
+  lane get three rounds and only an output that isn't there before, shown as a range.
 - **The 1% gate** takes the release links in a committed list, if 24 links fit in 60 s. Their rounds add up over several
-  holds, and a listed link that fails fails the gate.
+  holds, and the rule for deciding after each hold is #6322's. A row that can't be decided stays undecided, which is no
+  pass, and a listed link that fails fails the gate.
 - **The baseline** is the first such comparison, with `--time`'s stages and peak memory for every link that works.
 
 ## Later steps
@@ -190,14 +202,20 @@ streams are refused, and Chromium's objects are read.
    and `.fini`, sections named as a C identifier, or anything writable.
 2. **A first hash** of each section: size, bytes, relocations (offset, kind, addend) and its unwind record. A section with
    a hash of its own is out, which most are.
-3. **Refining:** a section's new hash is made of its own and those of what its relocations reach, until no group splits
-   any more. Groups only ever split, so functions that call each other in a circle fold too.
-4. **Comparing:** the sections of each final group are compared byte by byte and relocation by relocation with the group's
-   first, so a hash that collides folds nothing.
+3. **Refining:** a section's new key is its old group's number and what its relocations reach, until no group splits any
+   more. With the old number in it, groups only ever split, so this ends, and functions that call each other in a circle
+   fold too. What a relocation reaches is the group of the section there and the offset in it. A symbol that is compared
+   as itself, never by its contents: one from a library, with its version; one that another module can replace; a
+   thread-local one; and anything outside the sections that may fold.
+4. **Comparing:** the sections of each final group are compared with the group's first: bytes, relocations by what they
+   reach in the final groups, flags, alignment, and unwind records with their handlers. So a hash that collides folds
+   nothing.
 5. **Folding:** symbols move to the first section in link order. The others go as dead ones do, with their unwind records.
    Debug information that names them gets lld's tombstone.
 
-**Done when** Chromium release is validated, and what it folds is what lld lists with `--print-icf-sections`.
+**Done when** small programs fold as they should: functions that call each other in a circle, and pairs that differ in one
+addend, one target, one handler or one symbol's version, which must not fold. Then Chromium release is validated, and what
+it folds is what lld lists with `--print-icf-sections`.
 
 ### The GDB index
 
