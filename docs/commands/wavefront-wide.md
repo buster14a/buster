@@ -32,8 +32,9 @@ The IR's `v256` and `v512` are loaded, stored, copied, chosen by `select`, merge
 
 ## Arithmetic (#6125)
 
-`BUSTER_WF_VEC_LIST` (`c_wavefront_opt_ir.h`) has 109 operations. 31 are for [masks](#masks-6125). The other 78 are those of `vec.un` and
-`vec.bin` on vectors, each with one instruction or two:
+`BUSTER_WF_VEC_LIST` (`c_wavefront_opt_ir.h`) has 133 operations. 31 are for [masks](#masks-6125), and 24 for [memory under one and what
+packs vectors by one](#memory-under-a-mask-6125). The other 78 are those of `vec.un` and `vec.bin` on vectors, each with one instruction or
+two:
 
 | For | Instruction | Its result |
 | --- | --- | --- |
@@ -100,15 +101,62 @@ phis and homes, spilled, and in a slot over a call.
   it uses, and one that it doesn't goes to a slot of 16 bytes. An operation that needs one borrows it, saved with all 8 bytes. `k7` stays
   free for gathers and scatters, which clear their mask. `k0` can't be an instruction's mask. It carries masks from slot to slot on an edge.
 - **Constants:** K-Emit makes a mask without a bit and one with all of its type in the register. Any other one it loads.
-- **Not there yet:** loads, stores, gathers and scatters under a mask, compress and expand.
 
-## Tests of both
+## Memory under a mask (#6125)
+
+**A lane that the mask leaves out isn't accessed.** Its address may lead nowhere, and an empty mask may stand beside any pointer, `NULL`
+too. A load and a gather give 0 there. The mask's bits above the last lane don't count.
+
+| Operation | In the IR | Its instructions, for 32-bit lanes |
+| --- | --- | --- |
+| Load, of 8 to 64 bits a lane | `%4:v512 = vec.load load.d %0, %3 imm 0` | `vmovdqu32`, with zeros elsewhere |
+| Store | `vec.store store.d %0, %4, %3 imm 0` | `vmovdqu32` |
+| Gather: each lane from `%0` plus its index in `%1`, times 4 for `imm 2` | `%5:v512 = vec.gather gather.dd %0, %1, %3 imm 2` | `kmovw` to `k7`, `vpxord`, `vpgatherdd` |
+| Scatter. Of two lanes for one place the higher one stays | `vec.mask %3`, then `vec.scatter scatter.dd %0, %1, %5 imm 2` | `kmovw` to `k7`, `vpscatterdd` |
+| Compress: the mask's lanes side by side from the lowest on. Zeros above | `%6:v512 = vec.bin compress.d %5, %3 imm 0` | `vpcompressd` |
+| Expand: the way back, the lowest lanes to where the mask has a bit | `%7:v512 = vec.bin expand.d %6, %3 imm 0` | `vpexpandd` |
+
+**Gathers and scatters** name two sizes: `gather.dq` has indexes of 32 bits and loads 64. An index has a sign. It is extended to 64 bits and
+multiplied by 1, 2, 4 or 8, for the immediates 0 to 3. `wf_ir_vec_gather_lanes` knows these forms and no other:
+
+| | Index | Data | Index's vector | Data's vector | Lanes | Mask |
+| --- | --- | --- | --- | --- | --- | --- |
+| `dd` | 32 bits | 32 bits | `v128`, `v256`, `v512` | The same | 4, 8, 16 | `k8`, `k8`, `k16` |
+| `qq` | 64 | 64 | `v128`, `v256`, `v512` | The same | 2, 4, 8 | `k8` |
+| `dq` | 32 | 64 | `v128`, `v128`, `v256` | `v128`, `v256`, `v512` | 2, 4, 8 | `k8` |
+| `qd` | 64 | 32 | `v128`, `v256`, `v512` | `v128`, `v128`, `v256` | 2, 4, 8 | `k8` |
+
+- **With two lanes** only the lower half of the vector with the 32-bit elements counts. The upper half of an index or of what is stored isn't
+  read, and that of a result is 0.
+- **A scatter is two rows,** since a row has room for three operands. [The design](../wavefront-vectors.md#gathers-and-scatters) has their
+  rules, which every pass that touches one has to keep: both in one block, nothing between them but constants, addresses and copies, and
+  both copied, moved or deleted together. The IR's verifier refuses a pair that breaks the first two, and a mask of another type. It can't
+  see whether a `k8` was made for 2, 4 or 8 lanes.
+- **Undefined bits** may be in a lane that isn't there, and in the data that a store or a scatter writes. Not in the mask's lane bits, nor in
+  the address or the index of a lane that is there: which bytes are accessed would depend on them. An undefined bit in the vector that compress
+  packs makes all of its result undefined.
+- **An address** goes into the instruction as for a scalar load: a base, a displacement, a place in the frame and, for a load, an index with
+  its scale. Three things take an addition before it: a global's address, a store's index, and an index in the base of a gather or a scatter,
+  whose one index is the vector.
+- **"Every lane"** as the mask of a load or a store is left out, as in a comparison. **A gather's or scatter's mask** goes to `k7` from its
+  register, from its slot or as a constant (B2's operation `MASK_IN`). The instruction clears it there, and the value keeps its own place.
+- **A gather's result** never gets its index's register, because its zeros come first.
+- **`compress.b`, `compress.w`, `expand.b` and `expand.w`** need AVX512-VBMI2, which `x86-64-v4` doesn't have. Everything else here needs the
+  AVX-512 of that level, as masks do.
+- **Not there yet:** volatile accesses under a mask, compress straight to memory (slower on the 9700X than a store of a compressed register),
+  and a test for lanes with the same index.
+
+## Tests of all these
 
 - **`wf_opt_test --ir`** runs each operation at each width on 4,000 random and extreme inputs, undefined bits among them, and
-  compares with plain C that works lane by lane, and every order of a comparison with the processor. Text and dump must come back, and 107
-  malformed rows are refused, as is every wrong place and number of a constant's pieces.
+  compares with plain C that works lane by lane, and every order of a comparison with the processor. `wf_opt_ir_mem_test.c` does so with
+  4,000 accesses of each form that has a mask: in a room of one page with nothing around it, with indexes that lead anywhere, empty masks and
+  undefined bits. Text and dump must come back, and 485 malformed rows are refused, every wrong pair of a scatter's rows and every wrong
+  combination of types among them, as is every wrong place and number of a constant's pieces.
 - **`wf_opt_b1_test`** (suite `inlined_constants`) inlines a function whose finished rows got constants of 16, 32 and 64 bytes with 1, 2
-  and 4 pieces, since no C source makes such a constant yet. `main` compares every word, in the IR and as machine operations.
+  and 4 pieces, since no C source makes such a constant yet. `main` compares every word, in the IR and as machine operations. In the same way
+  `inlined_scatter` inlines a gather and a scatter whose address is made between its two rows. `scan_effects` asks T3 about loops with an
+  access under a mask.
 - **`wf_opt_enc_test --self-test`** asks the encoder about every instruction and width under 25 sets of features, and `wf_vi_has` must
   agree.
 - **`wf_opt_b2_test --exec`** has `tools/wavefront/wf_opt_b2_exec_vec.c`: each operation for `x86-64-v3` and `x86-64-v4` on operands that
@@ -119,13 +167,25 @@ phis and homes, spilled, and in a slot over a call.
   `if (x < y) ... else ...` under an active mask, as a vectorizer writes it; tests as a value, a branch and both; 40 vectors and 20 masks at
   once; masks across a 64-byte builtin; and 120 random ones. 344 are twins, `X_masks`, of the wide functions that only move their values,
   whose loops change the places of up to 40. Calls go to a function that writes `k1` to `k6` and all 32 vector registers.
+- **`tools/wavefront/wf_opt_b2_exec_mem.c`** has 1,148 functions with accesses under a mask, compress and expand: each access with 24 forms of
+  address, and all with operands in the same places as above. Unused lanes have indexes that lead nowhere, and 48 functions work at the first and the last
+  byte of a page beside missing ones, there and at `NULL` with empty masks. Others have more of all values than registers; a scatter's rows at
+  rows 61 to 66 of a function, since the passes take 64 at a time; and accesses between a call that returns an aggregate and its store. 120
+  random ones mix them with scalar loads and stores of the same bytes.
+- **GNU `as`** gets the code of all functions with wide values or masks back from `objdump`, for each target with exactly its features
+  (`wf_opt_b2_native_as.c`): 220,000 different instructions. It has to refuse a `vpcompressb` among those for `x86-64-v4` and a load under a
+  mask among those for `x86-64-v3`.
 - **Planted mistakes:** another operation, another immediate, a result in its first operand's register, half of a constant, another mask, none,
-  and a test with its operands the other way round. They are planted in what the interpreter runs, in what B2's checker reads and in the
-  native code. The checker also gets half of a mask spilled and masks in `k0` and `k7`.
+  and a test with its operands the other way round. For accesses also no mask in `k7`, another one or that of the next scatter; a gather into
+  its index's register or over an old value; another scale, displacement or size of the index. They are planted in what the interpreter runs,
+  in what B2's checker reads and in the native code. The checker also gets half of a mask spilled, masks in `k0` and `k7`, one row of a
+  scatter marked dead, a load folded past a store or a scatter under a mask, and a call's result in its variable before a load or a gather has
+  read that.
 - **`wf_opt_b2_test --self-test`** has what a run can't show, since the code would only be slower. Of 33 vectors that live across a
   loop, a constant that the loop uses keeps its register, and one that is needed once behind it gives way. No operand is copied to
   save it. K-Emit writes a constant down once, and a number goes from a general register to every lane at once. Of eight masks the one that
-  a loop uses keeps its register, "all lanes" takes none, and an edge saves none to move masks between slots.
+  a loop uses keeps its register, "all lanes" takes none, and an edge saves none to move masks between slots. An access has its address in it,
+  and a gather's mask goes from its slot straight to `k7`.
 
 ## Vectors wider than 16 bytes with an AVX target (#5849)
 
