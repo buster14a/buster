@@ -211,6 +211,15 @@ static __attribute__((noinline)) void wf_ir_out_flags(WfIrOutBuf* ob, uint16_t f
 }
 
 // The class of an aggregate parameter, return value or variable argument (BUSTER_WF_IR_ABI_SHIFT).
+static void wf_ir_out_piece(WfIrOutBuf* ob, uint64_t imm)
+{
+    if (wf_ir_aux_hi(imm) != 0u)
+    {
+        wf_ir_out_cstr(ob, " piece ");
+        wf_ir_out_u64(ob, wf_ir_aux_hi(imm));
+    }
+}
+
 static void wf_ir_out_abi(WfIrOutBuf* ob, uint32_t meta)
 {
     if ((meta >> BUSTER_WF_IR_ABI_SHIFT) != 0u)
@@ -273,6 +282,7 @@ static void wf_ir_print_inst(WfIrOutBuf* ob, const WfOptModule* mod, const WfOpt
             }
             wf_ir_out_val(ob, vals[k]);
         }
+        wf_ir_out_piece(ob, inst->op == WF_IR_OP_MEMCPY ? aux->imm_u64 : 0u);
     }
     else
     {
@@ -409,6 +419,7 @@ static void wf_ir_print_inst(WfIrOutBuf* ob, const WfOptModule* mod, const WfOpt
                 wf_ir_out_val(ob, inst->op0);
                 wf_ir_out_cstr(ob, " size ");
                 wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_lo(aux->imm_u64));
+                wf_ir_out_piece(ob, aux->imm_u64);
                 wf_ir_out_cstr(ob, " align ");
                 wf_ir_out_u64(ob, (uint64_t)wf_ir_meta_lo(aux->meta));
                 wf_ir_out_cstr(ob, " alias ");
@@ -421,6 +432,7 @@ static void wf_ir_print_inst(WfIrOutBuf* ob, const WfOptModule* mod, const WfOpt
                 wf_ir_out_val(ob, inst->op1);
                 wf_ir_out_cstr(ob, " size ");
                 wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_lo(aux->imm_u64));
+                wf_ir_out_piece(ob, aux->imm_u64);
                 wf_ir_out_cstr(ob, " align ");
                 wf_ir_out_u64(ob, (uint64_t)wf_ir_meta_lo(aux->meta));
                 wf_ir_out_cstr(ob, " alias ");
@@ -1568,6 +1580,16 @@ static uint32_t wf_ir_remap_parsed_val(const uint32_t* map, uint32_t map_cap, ui
     return out;
 }
 
+static uint32_t wf_ir_parse_piece(WfIrLex* lx)
+{
+    uint64_t piece = 0u;
+    if (wf_ir_consume_kw(lx, "piece") && (!wf_ir_read_u64(lx, &piece) || piece > UINT32_MAX))
+    {
+        wf_ir_lex_err(lx, "expected a number of bytes after 'piece'");
+    }
+    return (uint32_t)piece;
+}
+
 static uint32_t wf_ir_parse_abi(WfIrLex* lx)
 {
     uint64_t cls = 0u;
@@ -1881,6 +1903,7 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                     else
                     {
                         inst->op2 = wf_ir_parse_val_id(lx);
+                        aux->imm_u64 = inst->op == WF_IR_OP_MEMCPY ? wf_ir_aux_pack(0u, wf_ir_parse_piece(lx)) : aux->imm_u64;
                     }
                 }
             }
@@ -2174,6 +2197,7 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                         body_ok = false;
                         break;
                     }
+                    const uint32_t piece = wf_ir_parse_piece(lx);
                     if (wf_ir_consume_kw(lx, "align"))
                     {
                         (void)wf_ir_read_u64(lx, &al);
@@ -2182,7 +2206,7 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                     {
                         (void)wf_ir_read_u64(lx, &aid);
                     }
-                    aux->imm_u64 = wf_ir_aux_pack((uint32_t)sz, 0u);
+                    aux->imm_u64 = wf_ir_aux_pack((uint32_t)sz, piece);
                     aux->meta = wf_ir_meta_pack((uint16_t)al, 0u);
                     aux->alias_id = (uint32_t)aid;
                     break;
@@ -2206,6 +2230,7 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                         body_ok = false;
                         break;
                     }
+                    const uint32_t piece = wf_ir_parse_piece(lx);
                     if (wf_ir_consume_kw(lx, "align"))
                     {
                         (void)wf_ir_read_u64(lx, &al);
@@ -2214,7 +2239,7 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                     {
                         (void)wf_ir_read_u64(lx, &aid);
                     }
-                    aux->imm_u64 = wf_ir_aux_pack((uint32_t)sz, 0u);
+                    aux->imm_u64 = wf_ir_aux_pack((uint32_t)sz, piece);
                     aux->meta = wf_ir_meta_pack((uint16_t)al, 0u);
                     aux->alias_id = (uint32_t)aid;
                     break;
