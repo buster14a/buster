@@ -9038,6 +9038,182 @@ static bool foreign_driver_test_link_shared(ForeignTestTally* tally, const char*
     return linked;
 }
 
+// Which of `names` a library exports, in their order and each with its version, as "one@@V1 two ", from .dynsym,
+// .gnu.version and .gnu.version_d.
+static void foreign_driver_test_exports(String8 bytes, const char* const* names, uint32_t count, char* text, uint64_t capacity)
+{
+    const DynamicTestImage image = dynamic_test_image(bytes);
+    const Elf64_Shdr* table = dynamic_test_section(&image, ".dynsym");
+    const Elf64_Shdr* strings = dynamic_test_section(&image, ".dynstr");
+    const Elf64_Shdr* definitions = dynamic_test_section(&image, ".gnu.version_d");
+    const Elf64_Sym* symbols = (const Elf64_Sym*)dynamic_test_bytes(&image, table);
+    const char* text_of = (const char*)dynamic_test_bytes(&image, strings);
+    const Elf64_Half* versions = (const Elf64_Half*)dynamic_test_bytes(&image, dynamic_test_section(&image, ".gnu.version"));
+    text[0] = 0;
+    for (uint32_t n = 0; symbols != 0 && text_of != 0 && n < count; n += 1)
+    {
+        for (uint64_t i = 1; i < table->sh_size / sizeof(Elf64_Sym); i += 1)
+        {
+            if (symbols[i].st_shndx != SHN_UNDEF && strcmp(text_of + symbols[i].st_name, names[n]) == 0)
+            {
+                const Elf64_Half version = versions != 0 ? versions[i] : VER_NDX_GLOBAL;
+                const char* named = "";
+                uint64_t offset = 0;
+                for (uint32_t d = 0; definitions != 0 && d < definitions->sh_info; d += 1)
+                {
+                    const Elf64_Verdef* definition = (const Elf64_Verdef*)(dynamic_test_bytes(&image, definitions) + offset);
+                    const Elf64_Verdaux* name = (const Elf64_Verdaux*)((const char*)definition + definition->vd_aux);
+                    named = definition->vd_ndx == (version & 0x7fff) && version > VER_NDX_GLOBAL ? text_of + name->vda_name : named;
+                    offset += definition->vd_next;
+                }
+                const uint64_t used = strlen(text);
+                snprintf(text + used, capacity - used, "%s%s%s ", names[n], named[0] == 0 ? "" : (version & 0x8000) != 0 ? "@" : "@@", named);
+            }
+        }
+    }
+}
+
+// What version scripts and dynamic lists export and at which version, on one lane and on several. The expected exports
+// are those that GNU ld 2.42, lld 23 and mold 3.0 all give for these scripts: an exact name counts before a wildcard and
+// that before a bare `*`, a global wildcard before a local one, of equal wildcards the last, and a name that no pattern
+// has is exported.
+static void foreign_driver_test_version_scripts(ForeignTestTally* tally, const char* directory, Arena* arena)
+{
+    static const char* const names[] = { "a_one", "a_two", "b_one", "b_two", "ab", "c" };
+    static const struct
+    {
+        const char* script;
+        const char* exports;
+    } cases[] = {
+        { "{ global: a?; ab; [ab]_one; local: *_two; };", "a_one b_one ab c " },
+        { "{ global: a_one; [ab]_one; *; local: b_*; *_two; };", "a_one b_one ab c " },
+        { "V1 { global: *_two; };", "a_one a_two@@V1 b_one b_two@@V1 ab c " },
+        { "V1 { global: *_one; local: c; b_*; };", "a_one@@V1 a_two b_one@@V1 ab " },
+        { "V1 { global: b_*; local: *_two; };", "a_one b_one@@V1 b_two@@V1 ab c " },
+        { "V1 { global: a_two; *_one; local: a_one; };", "a_two@@V1 b_one@@V1 b_two ab c " },
+        { "V1 { local: b_*; };", "a_one a_two ab c " },
+        { "V1 { global: a_one; b_*; local: *; };", "a_one@@V1 b_one@@V1 b_two@@V1 " },
+        { "V1 { local: ab; a_one; }; V2 { global: c; local: a_*; };", "b_one b_two c@@V2 " },
+        { "V1 { global: *b*; }; V2 { global: *_one; local: b_one; ab; };", "a_one@@V2 a_two b_two@@V1 c " },
+        { "V1 { global: a_*; }; V2 { global: *_two; } V1;", "a_one@@V1 a_two@@V2 b_one b_two@@V2 ab c " },
+    };
+    ForeignTestPath source;
+    ForeignTestPath object;
+    ForeignTestPath script;
+    snprintf(source, sizeof(source), "%s/fdriver_scripted.c", directory);
+    snprintf(object, sizeof(object), "%s/fdriver_scripted.o", directory);
+    snprintf(script, sizeof(script), "%s/fdriver_scripted.map", directory);
+    bool ready = foreign_driver_test_compile_c(tally, "compile the names of the version scripts", source, object,
+                                               "int a_one(void) { return 1; }\nint a_two(void) { return 2; }\nint b_one(void) { return 3; }\n"
+                                               "int b_two(void) { return 4; }\nint ab(void) { return 5; }\nint c(void) { return 6; }\n",
+                                               0, 0);
+    static const char* const lanes[] = { "--lanes=1", "--lanes=3" };
+    for (uint32_t c = 0; ready && c < BUSTER_ARRAY_LENGTH(cases); c += 1)
+    {
+        ready = foreign_test_write(script, cases[c].script, strlen(cases[c].script));
+        for (uint32_t l = 0; ready && l < BUSTER_ARRAY_LENGTH(lanes); l += 1)
+        {
+            ForeignTestPath library;
+            snprintf(library, sizeof(library), "%s/libfdriver_scripted_%u_%u.so", directory, c, l);
+            char* arguments[] = { (char*)lanes[l], (char*)"--version-script", script, object };
+            const bool linked = foreign_driver_test_link_shared(tally, directory, "scripted", library, arguments, BUSTER_ARRAY_LENGTH(arguments));
+            char exports[256];
+            foreign_driver_test_exports(linked ? foreign_test_read(arena, library) : (String8){ 0 }, names, BUSTER_ARRAY_LENGTH(names), exports, sizeof(exports));
+            char detail[768];
+            snprintf(detail, sizeof(detail), "%s, %s: %s, expected %s", cases[c].script, lanes[l], exports, cases[c].exports);
+            foreign_test_expect(tally, strcmp(exports, cases[c].exports) == 0, "a version script exports what the other linkers do", detail);
+        }
+    }
+    // Wildcards that only add exports, to a static PIE and through the options that name them.
+    static const char* const lists[] = { "--dynamic-list", "--export-dynamic-symbol" };
+    static const char list[] = "{ *_two; b_*; c; };\n";
+    ready = ready && foreign_test_write(script, list, sizeof(list) - 1);
+    for (uint32_t o = 0; ready && o < BUSTER_ARRAY_LENGTH(lists); o += 1)
+    {
+        char texts[2][256];
+        for (uint32_t l = 0; l < BUSTER_ARRAY_LENGTH(lanes); l += 1)
+        {
+            ForeignTestPath program;
+            ForeignTestPath output;
+            snprintf(program, sizeof(program), "%s/fdriver_listed_%u_%u", directory, o, l);
+            snprintf(output, sizeof(output), "%s/fdriver_listed.out", directory);
+            char* arguments[] = {
+                (char*)"/proc/self/exe", (char*)"link-foreign", (char*)lanes[l], (char*)"-pie", (char*)"-dynamic-linker", (char*)"/lib64/ld-linux-x86-64.so.2",
+                (char*)"-e", (char*)"a_one", (char*)lists[o], o == 0 ? script : (char*)"*_two", object, (char*)"-o", program, 0,
+            };
+            const bool linked = test_run(arguments, output, output) == 0;
+            foreign_test_expect(tally, linked, "link a program with a list of exports", lists[o]);
+            foreign_driver_test_exports(linked ? foreign_test_read(arena, program) : (String8){ 0 }, names, BUSTER_ARRAY_LENGTH(names), texts[l], sizeof(texts[l]));
+        }
+        const char* expected = o == 0 ? "a_two b_one b_two c " : "a_two b_two ";
+        foreign_test_expect(tally, strcmp(texts[0], expected) == 0 && strcmp(texts[1], expected) == 0, "a list's wildcards export on every lane count", texts[1]);
+    }
+}
+
+// A name with a hidden and a default version (.symver's name@VER and name@@VER): a reference to the bare name, in the
+// library itself too, reaches the default one, whichever comes first.
+static void foreign_driver_test_default_version(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter, char* start_object)
+{
+    static const char* const flags[] = { "-O2", "-fPIC" };
+    static const char main_text[] = "int fdriver_through(int);\nint fdriver_twice(int);\nint main(void) { return fdriver_through(10) + fdriver_twice(1) + 20; }\n";
+    static const char* const texts[] = {
+        "int fdriver_twice_old(int x) { return x + x + 1; }\nint fdriver_twice_new(int x) { return x + x; }\n"
+        "__asm__(\".symver fdriver_twice_old,fdriver_twice@V1\\n.symver fdriver_twice_new,fdriver_twice@@V2\\n\");\n",
+        "int fdriver_twice(int);\nint fdriver_through(int x) { return fdriver_twice(x); }\n",
+    };
+    static const char script_text[] = "V1 { global: fdriver_twice; }; V2 { global: fdriver_twice; fdriver_through; } V1;\n";
+    ForeignTestPath objects[2];
+    ForeignTestPath script;
+    snprintf(script, sizeof(script), "%s/fdriver_default_version.map", directory);
+    bool ready = foreign_test_write(script, script_text, sizeof(script_text) - 1);
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(texts); i += 1)
+    {
+        ForeignTestPath source;
+        snprintf(source, sizeof(source), "%s/fdriver_default_version_%u.c", directory, i);
+        snprintf(objects[i], sizeof(objects[i]), "%s/fdriver_default_version_%u.o", directory, i);
+        ready = foreign_driver_test_compile_c(tally, "compile a name with two versions", source, objects[i], texts[i], flags, BUSTER_ARRAY_LENGTH(flags)) && ready;
+    }
+    ForeignTestPath main_source;
+    ForeignTestPath main_object;
+    snprintf(main_source, sizeof(main_source), "%s/fdriver_default_version_main.c", directory);
+    snprintf(main_object, sizeof(main_object), "%s/fdriver_default_version_main.o", directory);
+    ready = foreign_driver_test_compile_c(tally, "compile a caller of the default version", main_source, main_object, main_text, flags, BUSTER_ARRAY_LENGTH(flags)) && ready;
+    static const char* const names[] = { "fdriver_twice", "fdriver_through" };
+    for (uint32_t c = 0; ready && c < 8; c += 1)
+    {
+        ForeignTestPath library;
+        snprintf(library, sizeof(library), "%s/libfdriver_default_version_%u.so", directory, c);
+        char* arguments[] = {
+            (char*)((c & 1) != 0 ? "--lanes=3" : "--lanes=1"),
+            (char*)((c & 2) != 0 ? "-Bsymbolic" : "-z"),
+            (char*)((c & 2) != 0 ? "--version-script" : "now"),
+            (c & 2) != 0 ? script : (char*)"--version-script",
+            (c & 2) != 0 ? objects[(c >> 2) & 1] : script,
+            (c & 2) != 0 ? objects[~(c >> 2) & 1] : objects[(c >> 2) & 1],
+            objects[~(c >> 2) & 1],
+        };
+        const bool linked = foreign_driver_test_link_shared(tally, directory, "default_version", library, arguments, (c & 2) != 0 ? 6 : 7);
+        char exports[256];
+        foreign_driver_test_exports(linked ? foreign_test_read(arena, library) : (String8){ 0 }, names, BUSTER_ARRAY_LENGTH(names), exports, sizeof(exports));
+        const bool both = strstr(exports, "fdriver_twice@V1 ") != 0 && strstr(exports, "fdriver_twice@@V2 ") != 0 && strstr(exports, "fdriver_through@@V2 ") != 0;
+        foreign_test_expect(tally, both && strlen(exports) == strlen("fdriver_twice@V1 fdriver_twice@@V2 fdriver_through@@V2 "), "each version is exported once", exports);
+        char* program[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            start_object,
+            main_object,
+            library,
+        };
+        char name[32];
+        snprintf(name, sizeof(name), "default_version_%u", c);
+        if (linked)
+        {
+            foreign_driver_test_invoke(tally, directory, name, "-o", program, BUSTER_ARRAY_LENGTH(program), true, 42, arena);
+        }
+    }
+}
+
 // Covers issues #5553, #5554, #5555, #5581 and #5579 against ordinary compiled fixtures.
 static void foreign_driver_test_regressions_cases(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter, char* start_object)
 {
@@ -10065,6 +10241,7 @@ static void foreign_driver_test_regressions(ForeignTestTally* tally, const char*
         foreign_driver_test_regressions_cases(tally, directory, arena, interpreter, start_object);
         foreign_driver_test_map_members(tally, directory, arena, start_object);
         foreign_driver_test_map_sections(tally, directory, arena, interpreter, start_object);
+        foreign_driver_test_default_version(tally, directory, arena, interpreter, start_object);
     }
     foreign_driver_test_script_bounds(tally, directory, arena);
     arena_pop_to(arena, saved);
@@ -10115,6 +10292,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_link_options(&tally, directory, &files, arena, runtime.loader_path);
         foreign_driver_test_notes(&tally, directory, &files, arena);
         foreign_driver_test_regressions(&tally, directory, arena, runtime.loader_path);
+        foreign_driver_test_version_scripts(&tally, directory, arena);
         foreign_driver_test_tls_definition(&tally, directory, &files, arena, cross_check, runtime.loader_path, system);
         if (cross_check)
         {

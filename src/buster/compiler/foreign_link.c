@@ -1063,9 +1063,20 @@ static uint32_t foreign_link_referrer(const Foreign* foreign, uint32_t name)
 }
 
 static bool foreign_link_pattern_listed(const String8* patterns, uint32_t count, const uint8_t* name, uint32_t length);
-static bool foreign_link_pattern_decides(const String8* globals, uint32_t global_count, const String8* locals, uint32_t local_count, const uint8_t* name,
-                                         uint32_t length, bool* is_global);
-static bool foreign_link_pattern_match(const uint8_t* name, uint32_t length, const String8* pattern);
+
+// What the version scripts say of a name: whether a pattern has it, whether that exports it or makes it local, and the
+// named node the pattern is in (UINT32_MAX for an anonymous one).
+typedef struct ForeignScriptDecision ForeignScriptDecision;
+struct ForeignScriptDecision
+{
+    bool matched;
+    bool global;
+    uint32_t node;
+};
+
+static ForeignScriptDecision foreign_link_script_decide(const ForeignLink* output, const uint8_t* name, uint32_t length);
+static bool foreign_link_export_kept(const ForeignLink* output, const uint8_t* name, uint32_t length);
+static bool foreign_link_is_scripted(const ForeignLink* output);
 
 // The decision for name `name`, which reads the conversion so far and changes nothing (foreign_link_add_name acts on
 // it): the same on any lane.
@@ -1211,17 +1222,11 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
         {
             hide = true;
         }
+        if (kind == RUNTIME_KIND_SHARED && !foreign_link_export_kept(output, names->bytes[name], names->length[name]))
         {
-            bool script_global = false;
-            if (kind == RUNTIME_KIND_SHARED && (output->version_global_count != 0 || output->version_local_count != 0) &&
-                foreign_link_pattern_decides(output->version_globals, output->version_global_count, output->version_locals,
-                                             output->version_local_count, names->bytes[name], names->length[name], &script_global) &&
-                !script_global)
-            {
-                // --version-script localizes the definition (#5147): not exported (foreign_link_shared_finish's `kept`),
-                // so a PLT/GOT reference to it must bind locally, not through a .dynsym entry it has none of.
-                hide = true;
-            }
+            // --version-script localizes the definition (#5147): not exported (foreign_link_shared_finish's `kept`),
+            // so a PLT/GOT reference to it must bind locally, not through a .dynsym entry it has none of.
+            hide = true;
         }
         if (!known)
         {
@@ -1345,29 +1350,9 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     if (version == 0 && defined && output->version_node_count != 0 &&
         (kind == RUNTIME_KIND_SHARED || runtime_kind_is_dynamic_executable(kind)))
     {
-        // A version script node's globals give the definition its version (#5025): an exact pattern beats a
-        // wildcard one across nodes (GNU ld's rule), first matching node within each kind.
-        for (uint32_t pass = 0; version == 0 && pass < 2; pass += 1)
-        {
-            for (uint32_t node = 0; version == 0 && node < output->version_node_count; node += 1)
-            {
-                const ForeignVersionNode* const version_node = &output->version_nodes[node];
-                for (uint32_t pat = 0; pat < version_node->global_count; pat += 1)
-                {
-                    const String8* const pattern = &version_node->globals[pat];
-                    bool exact = true;
-                    for (uint32_t at = 0; at < pattern->length; at += 1)
-                    {
-                        exact = exact && pattern->pointer[at] != '*' && pattern->pointer[at] != '?' && pattern->pointer[at] != '[';
-                    }
-                    if ((pass == 0) == exact && foreign_link_pattern_match(names->bytes[name], names->length[name], pattern))
-                    {
-                        version = (uint16_t)(node + 2);
-                        break;
-                    }
-                }
-            }
-        }
+        // A version script node's globals give the definition its version (#5025).
+        const ForeignScriptDecision decision = foreign_link_script_decide(output, names->bytes[name], names->length[name]);
+        version = decision.global && decision.node != UINT32_MAX ? (uint16_t)(decision.node + 2) : version;
     }
     result.value = value;
     result.size = size;
@@ -3348,64 +3333,11 @@ static void foreign_link_dynamic_unmark_copies(const ForeignLink* output, const 
 }
 
 // Appends `canonical`'s .symver alias symbols (#5025) to an exports list being collected.
-// Whether a name survives a version script's globals/locals (a --version-script file's lists, or a script
-// VERSION command's nodes: exact patterns first across nodes, then locals, and any node's locals hide the
-// rest). Unscripted, everything is kept.
-BUSTER_MAYBE_UNUSED static bool foreign_link_export_kept(const ForeignLink* output, const uint8_t* name, uint32_t length)
+// Whether a version script leaves a name exported: unless it makes the name local.
+static bool foreign_link_export_kept(const ForeignLink* output, const uint8_t* name, uint32_t length)
 {
-    bool result = true;
-    const bool scripted = output->version_global_count != 0 || output->version_local_count != 0 || output->version_node_count != 0;
-    if (scripted)
-    {
-        bool decided_global = false;
-        bool decided = foreign_link_pattern_decides(output->version_globals, output->version_global_count, output->version_locals,
-                                                    output->version_local_count, name, length, &decided_global);
-        if (!decided && output->version_node_count != 0)
-        {
-            // pattern_decides wrote *is_global=true on its empty-list tie; the nodes decide afresh below.
-            decided_global = false;
-            bool any_locals = false;
-            for (uint32_t pass = 0; !decided && pass < 2; pass += 1)
-            {
-                for (uint32_t node = 0; !decided && node < output->version_node_count; node += 1)
-                {
-                    const ForeignVersionNode* version_node = &output->version_nodes[node];
-                    for (uint32_t pat = 0; !decided && pat < version_node->global_count; pat += 1)
-                    {
-                        const String8* pattern = &version_node->globals[pat];
-                        bool exact = true;
-                        for (uint32_t at = 0; at < pattern->length; at += 1)
-                        {
-                            exact = exact && pattern->pointer[at] != '*' && pattern->pointer[at] != '?' && pattern->pointer[at] != '[';
-                        }
-                        if ((pass == 0) == exact && foreign_link_pattern_match(name, length, pattern))
-                        {
-                            decided = true;
-                            decided_global = true;
-                        }
-                    }
-                }
-            }
-            for (uint32_t node = 0; node < output->version_node_count; node += 1)
-            {
-                any_locals = any_locals || output->version_nodes[node].local_count != 0;
-            }
-            if (!decided)
-            {
-                for (uint32_t node = 0; !decided && node < output->version_node_count; node += 1)
-                {
-                    const ForeignVersionNode* version_node = &output->version_nodes[node];
-                    for (uint32_t pat = 0; !decided && pat < version_node->local_count; pat += 1)
-                    {
-                        decided = foreign_link_pattern_match(name, length, &version_node->locals[pat]);
-                    }
-                }
-                decided = decided || any_locals;
-            }
-        }
-        result = !decided || decided_global;
-    }
-    return result;
+    const ForeignScriptDecision decision = foreign_link_script_decide(output, name, length);
+    return !decision.matched || decision.global;
 }
 
 static uint32_t foreign_link_append_aliases(const ForeignLink* output, SymbolId* exports, uint32_t count, SymbolId canonical)
@@ -3551,7 +3483,12 @@ static bool foreign_link_pattern_match(const uint8_t* name, uint32_t length, con
     bool result = false;
     for (uint32_t p = 0;;)
     {
-        if (p < pattern->length && pattern->pointer[p] == '*')
+        if (p == pattern->length && at == length)
+        {
+            result = true;
+            break;
+        }
+        else if (p < pattern->length && pattern->pointer[p] == '*')
         {
             starred = p;
             retry = at;
@@ -3574,50 +3511,73 @@ static bool foreign_link_pattern_match(const uint8_t* name, uint32_t length, con
         }
         else
         {
-            result = p == pattern->length && at == length;
             break;
         }
     }
     return result;
 }
 
-// How specific a matching pattern is for `name` (#5038): 0 no match, 1 a bare `*`, 2 a wildcard, 3 exact.
-static uint32_t foreign_link_pattern_specificity(const String8* patterns, uint32_t count, const uint8_t* name, uint32_t length)
+// How specific a pattern is: 0 for a bare `*`, 1 for another wildcard, 2 for an exact name, also a quoted one whose
+// special bytes foreign_driver_escape_pattern put into classes of their own.
+static uint32_t foreign_link_pattern_specificity(const String8* pattern)
 {
-    uint32_t result = 0;
-    for (uint32_t i = 0; i < count; i += 1)
+    uint32_t result = 2;
+    for (uint32_t at = 0; at < pattern->length; at += 1)
     {
-        if (!foreign_link_pattern_match(name, length, &patterns[i]))
-        {
-            continue;
-        }
-        uint32_t specificity = 3;
-        if (patterns[i].length == 1 && patterns[i].pointer[0] == '*')
-        {
-            specificity = 1;
-        }
-        else
-        {
-            for (uint32_t j = 0; j < patterns[i].length; j += 1)
-            {
-                const uint8_t at = patterns[i].pointer[j];
-                specificity = at == '*' || at == '?' || at == '[' ? 2 : specificity;
-            }
-        }
-        result = specificity > result ? specificity : result;
+        const char byte = pattern->pointer[at];
+        const bool escaped = byte == '[' && at + 2 < pattern->length && pattern->pointer[at + 2] == ']' &&
+                             (pattern->pointer[at + 1] == '*' || pattern->pointer[at + 1] == '?' || pattern->pointer[at + 1] == '[');
+        result = !escaped && (byte == '*' || byte == '?' || byte == '[') ? 1 : result;
+        at += escaped ? 2 : 0;
     }
-    return result;
+    return pattern->length == 1 && pattern->pointer[0] == '*' ? 0 : result;
 }
 
-// Which of two pattern lists decides `name` (#5038): exact beats wildcard beats `*`, global breaks a tie.
-// Returns false when neither list matches.
-static bool foreign_link_pattern_decides(const String8* globals, uint32_t global_count, const String8* locals, uint32_t local_count, const uint8_t* name,
-                                         uint32_t length, bool* is_global)
+// Weighs the patterns of a version script's node, its globals or its locals, for `name` into `decision`, whose rank
+// `best` is: an exact name counts before a wildcard, and that before a bare `*`; among the wildcards a global one before a
+// local one. The first node with an exact name keeps it, and of equal wildcards the last node's has it, as GNU ld, lld
+// and mold do it.
+static void foreign_link_script_weigh(const String8* patterns, uint32_t count, bool global, uint32_t node, const uint8_t* name, uint32_t length,
+                                      ForeignScriptDecision* decision, uint32_t* best)
 {
-    const uint32_t global = foreign_link_pattern_specificity(globals, global_count, name, length);
-    const uint32_t local = foreign_link_pattern_specificity(locals, local_count, name, length);
-    *is_global = global >= local;
-    return global != 0 || local != 0;
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        if (foreign_link_pattern_match(name, length, &patterns[i]))
+        {
+            const uint32_t specificity = foreign_link_pattern_specificity(&patterns[i]);
+            const uint32_t rank = specificity == 2 ? 5 : 1 + 2 * specificity + (global ? 1 : 0);
+            if (rank > *best || (rank == *best && rank != 5))
+            {
+                *best = rank;
+                *decision = (ForeignScriptDecision){ .matched = true, .global = global, .node = node };
+            }
+        }
+    }
+}
+
+static bool foreign_link_is_scripted(const ForeignLink* output)
+{
+    return output->version_global_count != 0 || output->version_local_count != 0 || output->version_node_count != 0;
+}
+
+// What the version scripts say of a name (#5025, #5038): of the named nodes' patterns, and where none of them has it, of
+// the anonymous ones'.
+static ForeignScriptDecision foreign_link_script_decide(const ForeignLink* output, const uint8_t* name, uint32_t length)
+{
+    ForeignScriptDecision result = { .node = UINT32_MAX };
+    uint32_t best = 0;
+    for (uint32_t node = 0; node < output->version_node_count; node += 1)
+    {
+        const ForeignVersionNode* version_node = &output->version_nodes[node];
+        foreign_link_script_weigh(version_node->globals, version_node->global_count, true, node, name, length, &result, &best);
+        foreign_link_script_weigh(version_node->locals, version_node->local_count, false, node, name, length, &result, &best);
+    }
+    if (best == 0)
+    {
+        foreign_link_script_weigh(output->version_globals, output->version_global_count, true, UINT32_MAX, name, length, &result, &best);
+        foreign_link_script_weigh(output->version_locals, output->version_local_count, false, UINT32_MAX, name, length, &result, &best);
+    }
+    return result;
 }
 
 static bool foreign_link_pattern_listed(const String8* patterns, uint32_t count, const uint8_t* name, uint32_t length)
@@ -3676,28 +3636,23 @@ static ForeignLinkError foreign_link_dynamic_finish(ForeignLink* output, const F
                 }
             }
         }
-        if (options.version_global_count != 0 || options.version_local_count != 0)
+        if (foreign_link_is_scripted(output))
         {
-            // --version-script (#4989, #5038): the more specific list decides (exact over wildcard over `*`);
-            // unlisted names keep the marks above.
+            // --version-script (#4989, #5038): unlisted names keep the marks above.
             for (uint32_t n = 0; n < foreign->names.count; n += 1)
             {
                 const uint8_t* const bytes = foreign->names.bytes[n];
                 const uint32_t length = foreign->names.length[n];
-                bool global = false;
-                if (foreign_link_pattern_decides(options.version_globals, options.version_global_count, options.version_locals,
-                                                 options.version_local_count, bytes, length, &global))
+                const ForeignScriptDecision decision = foreign_link_script_decide(output, bytes, length);
+                if (decision.matched && decision.global && marked[n] == 0)
                 {
-                    if (global && marked[n] == 0)
-                    {
-                        marked[n] = 1;
-                        marked_count += 1;
-                    }
-                    else if (!global && marked[n] != 0)
-                    {
-                        marked[n] = 0;
-                        marked_count -= 1;
-                    }
+                    marked[n] = 1;
+                    marked_count += 1;
+                }
+                else if (decision.matched && !decision.global && marked[n] != 0)
+                {
+                    marked[n] = 0;
+                    marked_count -= 1;
                 }
             }
         }
@@ -4855,7 +4810,7 @@ static ForeignLinkError foreign_link_static_finish(ForeignLink* output, const Fo
             .init = foreign_link_named(output, foreign, "_init"),
             .fini = foreign_link_named(output, foreign, "_fini"),
         };
-        if (options.dynamic_list_count != 0 || options.export_dynamic || options.version_global_count != 0 || options.version_local_count != 0)
+        if (options.dynamic_list_count != 0 || options.export_dynamic || foreign_link_is_scripted(output))
         {
             // A static PIE's --dynamic-list exports, in name order: its listed names the link defines visibly
             // (with -E, every name a regular object defines).
@@ -4879,12 +4834,9 @@ static ForeignLinkError foreign_link_static_finish(ForeignLink* output, const Fo
                     const uint8_t visibility = flags & BUSTER_LINK_SYMBOL_VISIBILITY;
                     const bool defined = symbol != 0 && (symbols->atom[symbol] != 0 || symbols->source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE);
                     const bool global = (flags & BUSTER_LINK_SYMBOL_BINDING) != BUSTER_LINK_SYMBOL_LOCAL;
-                    const bool scripted = options.version_global_count != 0 || options.version_local_count != 0;
-                    bool decided_global = false;
-                    const bool decided = foreign_link_pattern_decides(options.version_globals, options.version_global_count, options.version_locals,
-                                                                      options.version_local_count, foreign->names.bytes[n], foreign->names.length[n], &decided_global);
-                    const bool kept = !scripted || !decided || decided_global;
-                    if (((listed[n] != 0 || options.export_dynamic) || (scripted && options.version_global_count != 0)) && kept && defined && global &&
+                    const ForeignScriptDecision decision = foreign_link_script_decide(output, foreign->names.bytes[n], foreign->names.length[n]);
+                    const bool kept = !decision.matched || decision.global;
+                    if ((listed[n] != 0 || options.export_dynamic || (decision.matched && decision.global)) && kept && defined && global &&
                         (visibility == BUSTER_LINK_SYMBOL_DEFAULT || visibility == BUSTER_LINK_SYMBOL_PROTECTED))
                     {
                         if ((foreign->names.flags[n] & BUSTER_FOREIGN_NAME_VERSIONED_ONLY) == 0)
@@ -5052,6 +5004,24 @@ static void foreign_link_version_aliases(ForeignLinkBuild* build)
                 const AtomId alias_atom = defined.st_shndx != SHN_UNDEF && defined.st_shndx < definer->elf.section_count
                                               ? output->objects[records[r].object].section_atoms[defined.st_shndx]
                                               : 0;
+                // The default version's definition stands for the bare name (foreign_win_versioned), so the name's own
+                // symbol is its export: a reference to the name is then to an export, and .symtab has the name once.
+                // A name that is also defined without a version, and has another from the script, keeps both, as GNU ld has it.
+                const bool versioned_only = (foreign->names.flags[records[r].name - 1] & BUSTER_FOREIGN_NAME_VERSIONED_ONLY) != 0;
+                const uint16_t scripted = versioned_only ? 0 : link->symbols.version[canonical];
+                const bool own = !records[r].hidden && (scripted == 0 || scripted == ndx) && alias_atom == link->symbols.atom[canonical] &&
+                                 defined.st_value == link->symbols.value[canonical];
+                if (own)
+                {
+                    link->symbols.version[canonical] = ndx;
+                    if (versioned_only)
+                    {
+                        aliases[output->version_alias_count] = canonical;
+                        alias_for[output->version_alias_count] = canonical;
+                        output->version_alias_count += 1;
+                    }
+                    continue;
+                }
                 const SymbolId alias = link_add_symbol(link, link->symbols.name[canonical], alias_atom, defined.st_value, defined.st_size,
                                                        link->symbols.flags[canonical], link->symbols.source[canonical]);
                 if (alias == 0)

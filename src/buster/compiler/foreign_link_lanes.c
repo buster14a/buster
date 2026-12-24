@@ -1944,6 +1944,21 @@ static void foreign_link_lane(void* argument)
         // The library and dynamic-list passes marked names on every lane; synchronize before each lane reads and
         // updates its own slice of the mark array.
         lane_sync();
+        // --dynamic-list's wildcards, which name more than the table's lookup above finds.
+        for (uint32_t p = 0; p < build->options.dynamic_list_count; p += 1)
+        {
+            const String8* pattern = &build->options.dynamic_list[p];
+            const bool wild = memchr(pattern->pointer, '*', pattern->length) != 0 || memchr(pattern->pointer, '?', pattern->length) != 0 ||
+                              memchr(pattern->pointer, '[', pattern->length) != 0;
+            for (uint32_t n = (uint32_t)mr.begin; wild && n < mr.end; n += 1)
+            {
+                if (state->export_marked[n] == 0 && foreign_link_pattern_match(foreign->names.bytes[n], foreign->names.length[n], pattern))
+                {
+                    state->export_marked[n] = 1;
+                    marked_any = 1;
+                }
+            }
+        }
         if (build->options.export_dynamic)
         {
             // -E: this lane's names a regular object defines, as the exact finish marks them.
@@ -1959,23 +1974,16 @@ static void foreign_link_lane(void* argument)
                 }
             }
         }
-        if (build->options.version_global_count != 0 || build->options.version_local_count != 0)
+        if (foreign_link_is_scripted(output))
         {
-            // --version-script (#4989), as the exact finish applies it: a global pattern exports (even over a
-            // local one), a local pattern alone hides; unlisted names keep the marks above.
+            // --version-script (#4989), as the exact finish applies it: unlisted names keep the marks above.
             for (uint32_t n = (uint32_t)mr.begin; n < mr.end; n += 1)
             {
                 const uint8_t* const bytes = foreign->names.bytes[n];
                 const uint32_t length = foreign->names.length[n];
-                if (foreign_link_pattern_listed(build->options.version_globals, build->options.version_global_count, bytes, length))
-                {
-                    state->export_marked[n] = 1;
-                    marked_any = 1;
-                }
-                else if (foreign_link_pattern_listed(build->options.version_locals, build->options.version_local_count, bytes, length))
-                {
-                    state->export_marked[n] = 0;
-                }
+                const ForeignScriptDecision decision = foreign_link_script_decide(output, bytes, length);
+                state->export_marked[n] = decision.matched ? (uint8_t)decision.global : state->export_marked[n];
+                marked_any = decision.matched && decision.global ? 1 : marked_any;
             }
         }
         if (state->canonical_bits != 0)

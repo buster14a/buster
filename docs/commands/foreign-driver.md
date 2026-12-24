@@ -21,12 +21,14 @@ requirements. [Command index](README.md).
   (in `-shared` too, naming the symbol and its object) and whose `--no-allow-shlib-undefined` alone checks
   needed libraries' references (#5043, splitting #4977's merged check), whose `--sysroot` directory absolute
   linker-script members resolve under (#4983), whose `--version-script`
-  global patterns export and local patterns hide (#4989; a localized definition's own references bind
+  global patterns export and local patterns hide (#4989) by one rule, GNU ld's, lld's and mold's: an
+  exact name counts before a wildcard and that before a bare `*`, a global wildcard before a local one, of
+  equal wildcards the last, and a name that no pattern has is exported (a localized definition's own references bind
   locally, hidden rather than through a `.dynsym` entry it has none of, #5147), whose named
   version nodes write `.gnu.version_d` with each export at its node's
   version, and whose `.symver` definitions (`name@VER` hidden, `name@@VER`
-  default) export as alias symbols at their versions (#5025), without also
-  exporting a bare copy of a name that only versioned aliases define (#5554),
+  default) export at their versions (#5025), where a reference to the bare name reaches
+  the default version, without also exporting a bare copy of a name that only versioned aliases define (#5554),
   whose refusals name their causes — a TLS
   mismatch by symbol, both inputs and the defining section; a discarded-COMDAT reference by symbol,
   referencing section and the discarded section; other relocations by section name and offset (#5037) —

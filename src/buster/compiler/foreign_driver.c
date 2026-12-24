@@ -737,7 +737,7 @@ static bool foreign_driver_version_script(ForeignDriver* driver, const char* pat
                                                             : (String8**)&driver->version_nodes[current_node].locals;
                         uint32_t* node_count = mode == 1 ? &driver->version_nodes[current_node].global_count : &driver->version_nodes[current_node].local_count;
                         uint32_t* node_capacity = mode == 1 ? &node_globals_capacity : &node_locals_capacity;
-                        resource = !foreign_driver_version_append(node_patterns, node_count, node_capacity, token, arena);
+                        resource = !foreign_driver_version_append(node_patterns, node_count, node_capacity, pattern, arena);
                         result = !resource;
                     }
                 }
