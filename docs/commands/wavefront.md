@@ -53,6 +53,7 @@ Read the one for what you change; this file has what every change needs: the too
 | [Language](wavefront-language.md) | qualifiers, complex, binary128, attributes, pragmas, size limits |
 | [Generated code](wavefront-codegen.md) | `-O0`: unwinding, alignment, `always_inline`, switches, inline assembly, vectors |
 | [Optimizer](wavefront-optimizer.md) | `buster-wf-opt`: its code and encoder, the checks on B1 and B2, whole-program differentials |
+| [Inlining](wavefront-inlining.md) | `buster-wf-opt`: which calls take the function's body, and how |
 | [Wide vectors](wavefront-wide.md) | `buster-wf-opt`: vectors of 32 and 64 bytes, in registers, in arithmetic and in calls |
 | [Checks](wavefront-checks.md) | `wf_objcheck`, `wf_gen`, `wf_sema`, `wf_fuzz`, fixture suites, diagnostics |
 | Value fixtures: [text](wavefront-fixtures-text.md), [values](wavefront-fixtures-values.md), [code](wavefront-fixtures-code.md) | what each program in `tests/wavefront/values/` tests |
@@ -318,7 +319,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   ./build/wf_gates --except opt,san --arch vector --inputs /tmp/wf-inputs     # CI's w1
   ./build/wf_gates --only build,opt,san --arch vector --inputs /tmp/wf-inputs # CI's w2
   ./build/wf_gates --only msan --arch vector --inputs /tmp/wf-inputs
-  ./build/wf_gates --only tsan,csmith --arch vector --inputs /tmp/wf-inputs
+  ./build/wf_gates --only tsan,csmith,gen --arch vector --inputs /tmp/wf-inputs
   ```
   The default (`all`) runs the thirteen gates; `--only msan`, `--only tsan` (#5467), `--only csmith`
   ([the optimizer guide](wavefront-optimizer.md#differential-runs-wf_opt_diff-5524)) and `--only gen`
