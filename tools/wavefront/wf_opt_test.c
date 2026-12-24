@@ -1400,8 +1400,8 @@ static bool test_opt1_pragma_and_batch_reset(void)
 
 // ---------------------------------------------------------------------------
 // Test 10: pragmas inside a body (#6124). The floating-point ones hold for the whole function and no other, and may only take a
-// permission away. A pack, or a visibility push whose pop is outside, holds for what follows the function: the unit's own
-// _Static_assert's check that, since -O0's lowering, which the values suite's pragma_in_body.c runs too, gives it another layout.
+// permission away. A pack, or a visibility push whose pop is outside, holds for what follows the function, as the unit's own
+// _Static_assert's check.
 // ---------------------------------------------------------------------------
 static bool test_opt1_body_pragmas(void)
 {

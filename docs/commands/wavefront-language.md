@@ -158,17 +158,19 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
   emitted: a declaration not yet used becomes weak, while a definition or a use stays global. So the name must have no
   declaration, symbol or asm label yet, or the compile fails. `wf_build_elf` then binds every global symbol of the name
   `STB_WEAK`, defined or undefined (`wf_apply_pragma_weak_cold`, one test per unit when no pragma was seen); a static
-  one fails, as in clang. Lowering takes a function body after the declarations that follow it in its tile, so a
-  `#pragma weak` in a body whose name is declared later fails too. `weak NAME = ALIAS` and a `_Pragma("weak ...")`
+  one fails, as in clang. `weak NAME = ALIAS` and a `_Pragma("weak ...")`
   inside an expression fail with a diagnostic. A header with `#pragma weak` isn't recorded for replay or pooled.
-- <a id="pragmas-in-a-captured-body"></a>**In a body that the optimizer captures (#6124),** each pragma takes effect at the
-  capture, where it stands in the file (`wf_opt_capture_pragmas_cold`). A `pack`, `visibility` or `weak` holds for the
-  code after the function too, as in clang. `STDC FENV_ACCESS ON` and `STDC FP_CONTRACT OFF`, as directives or by
-  `_Pragma`, hold for the whole function and no other. `FENV_ACCESS OFF` and `FP_CONTRACT ON` in a body change nothing, so
-  a pragma there only takes a permission away. The body is lowered later and more than once (by B1, by `-O0`'s code where
-  B1 refuses, and by the check for errors), so in the copy the pragma's token holds just the packing from there on.
-  `tests/wavefront/pragma/body.c` checks the symbols against clang's: the `self` gate runs `--fixture pragma` with
-  `buster-wf-opt -O2` too. `-O0` gets it wrong ([#6139](https://github.com/buster14a/buster/issues/6139)).
+- <a id="pragmas-in-a-captured-body"></a>**In a function body (#6124, #6139),** a pragma takes effect where it stands in the
+  file, as in clang: a `pack`, `visibility` or `weak` holds for the code after the function too, also when the function is
+  never emitted. The body itself is lowered later, never or more than once, so `wf_take_body_pragmas_cold` applies its pragmas
+  before that and leaves each one's token with just the packing from there on; the body starts with the packing of its own
+  place. It runs where the optimizer captures a body and where `-O0` queues or keeps one. A queued function with a pragma is
+  lowered at once, behind the ones queued before it (`wf_flush_pragma_fn_cold`). `-O0` looks for the pragma's token once a
+  tile (`wf_has_pragma`), and a tile with one inside braces is read without phrases. A `weak` whose name the
+  function has before it, as a parameter, a local or in an expression, fails, and so does any in an old-style definition.
+- **`STDC FENV_ACCESS ON` and `STDC FP_CONTRACT OFF`** in a body that the optimizer captures, as directives or by
+  `_Pragma`, hold for the whole function and no other (`wf_opt_capture_pragmas_cold`). `FENV_ACCESS OFF` and `FP_CONTRACT ON`
+  in a body change nothing, so a pragma there only takes a permission away.
 - **`GCC visibility`** leaves a `WF_TOK_PRAGMA_PACK` coded `BUSTER_WF_PRAGMA_VIS_BIT | op | vis` (op 1 push, 2 pop) in
   the token stream; lowering keeps a 16-deep push stack (`wf_apply_pragma_visibility_cold`) in token order and an
   unmatched `pop` fails. Clang ignores a visibility pragma missing `)`, naming an unknown visibility, or with
@@ -195,9 +197,11 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
     function referenced before a later hidden prototype (the undefined symbol stays `STV_DEFAULT`, as clang's),
     tentative declarations, weak plus hidden, aliases, and a body's unbalanced push, give clang's `readelf -s` binding
     and visibility; linking it with `visibility_main.c` (which defines the hidden externs) prints clang's values.
+  - `body.c`: the pragmas inside function bodies, with both drivers: a push and its pop in one body, in two and at file
+    scope, nested ones, bodies that are never emitted or expanded twice, and names made weak before their declaration.
   - `visibility_negative.c`: missing `)`, extra tokens, unknown visibility, and missing operands, in `#pragma` and
     `_Pragma` forms inside live visibility scopes, are ignored as clang ignores them and leave the symbols unchanged.
-  - 12 refused units each fail with a diagnostic and leave no object.
+  - 15 refused units each fail with a diagnostic and leave no object.
 
 ## Attributes that change the object (#5572)
 
