@@ -426,8 +426,8 @@ User and kernel cycles together, in millions, the means of four code placements:
 **On `main` the single reading saves as much** ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-one-read-6089-2026-12-24),
 eight placements): 13.9% on `sqlite3.c`, 11.1% on `raddbg_main.c`, 12.1% on `lnk.c`, 9.5% on `radbin_main.c` and 8.4% on
 Lua.
-**The names as of the definition cost nothing that shows** ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-names-at-definition-6089-2026-12-24)):
-0.998 on `sqlite3.c`, 1.004 on Lua, 1.001 on `radbin_main.c` and 1.000 on `lnk.c`, with a slowest placement of 1.009.
+**The names as of the definition cost half a percent** ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-names-at-definition-6089-2026-12-24)):
+1.005 on `sqlite3.c`, `radbin_main.c` and `lnk.c` and 1.006 on Lua, with a slowest placement of 1.010.
 
 It writes the same objects as its base, and none of the 144 errors is lost. The owner chose this design for that on
 2026-12-24, with the faster compiles first. It would have failed on any of these, and they stay its limits:
