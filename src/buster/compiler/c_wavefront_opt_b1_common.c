@@ -5044,6 +5044,8 @@ static WfB1Val wf_b1_emit_member(WfB1FnCtx* fc, WfB1Val base, bool is_arrow, uin
         const WfOptCtx* const opt = fc->opt;
         const uint8_t marks = BUSTER_LIKELY(sid < mc->struct_meta_cap) ? mc->struct_has_opt_meta[sid] : 0u;
         const bool typed = (marks & WF_B1_STRUCT_OPT_TYPES) != 0u;
+        // The entry can be another field's. Each number in it is below field_meta_cap or read as none, and each type there is one of this unit
+        // or 0, so what comes from it can be looked up, and isn't used.
         const uint32_t f_oty = typed ? wf_b1_field_opt_ty(opt, mc1->field_idx) : 0u;
         // Nothing volatile or atomic, neither the field nor on the way to it. Type 0 is empty.
         const uint32_t odd = (uint32_t)(marks & WF_B1_STRUCT_LATE) | opt->types[wf_b1_v_opt_ty(base)].meta_flags |
