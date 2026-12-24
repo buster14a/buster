@@ -342,6 +342,9 @@ struct WfVlUnit
 // inline definitions without an external one, as always_inline_c99.c's are, which have loops and early returns: those
 // programs link only if every call is expanded, as does always_inline_scope.c, whose bodies close blocks in the scope of the
 // caller's cleanup variables and tags (#6199) and have arrays of variable length (#5560). All at every tile target.
+// dead_code.c has code that can't run (#6319) before and between code that uses the same strings, constants, static objects and
+// tables, and around the ends of such code, which is longer than the buffer of micro-ops; at every tile target too. What it
+// leaves in the object is checked by references/dead_code.txt.
 // generic_const.c puts _Generic in constant expressions of every kind (#6052), at every tile target too; a selection whose
 // result expression is no constant, or that picks nothing, is refused.
 // sizeof_operand.c gives sizeof and _Alignof operands that go on after their parentheses, `sizeof (a)[i]` (#5989), in
@@ -510,6 +513,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "compact_encode", true },
     { "compound_wide", false },
     { "cond", false },
+    { "dead_code", true },
     { "decl_list", true },
     { "decl_phrase", true },
     { "counter_args", true },

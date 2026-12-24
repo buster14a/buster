@@ -7,7 +7,8 @@
 //   errors      every unit that another suite has buster-wf-cc refuse, those of diag/errors.txt, and each body of
 //               diag/error-bodies.txt in eight functions (wf_er_functions); the valid units beside them must compile
 //   names       names/names.txt: a function sees the names as they are where it stands
-//   references  references/references.txt: what makes a driver read a function that it holds back
+//   references  references/references.txt: what makes a driver read a function that it holds back, and references/dead_code.txt:
+//               what code that can't run leaves in the object
 //
 // To add a unit: a line of its file, which says what the columns are. What a driver gets wrong today is in the line's KNOWN
 // column (wf_er_verdict). The suite fails when that changes, so a fix deletes it there.
@@ -33,6 +34,7 @@ struct WfErUnit
     bool ask_clang;
     const char* standard; // an option, or NULL for -std=gnu17
     const char* reported; // the functions that take -O0's code at -O2, each with a space behind it, or NULL if they aren't asked for
+    const char* clang_level; // what clang compiles a program with, or NULL for -O0
 };
 
 #define BUSTER_WF_ER_UNITS 4096u
@@ -235,7 +237,7 @@ static void wf_er_add_file(WfFx* fx, const char* set, const char* file, const ch
         else
         {
             const bool own = expected == NULL;
-            wf_er_add(fx, (WfErUnit){ set, columns[0], own ? columns[1] : expected, own ? columns[2] : "", NULL, columns[count - 1u], own, NULL, NULL });
+            wf_er_add(fx, (WfErUnit){ set, columns[0], own ? columns[1] : expected, own ? columns[2] : "", NULL, columns[count - 1u], own, NULL, NULL, NULL });
         }
     }
 }
@@ -259,7 +261,7 @@ static void wf_er_add_bodies(WfFx* fx)
     {
         const WfErFunction* const f = &wf_er_functions[i];
         const char* const strict = f->reason != NULL ? wf_er_format("--opt-strict: 'w' can't be optimized: %s", f->reason) : "ok";
-        wf_er_add(fx, (WfErUnit){ "a valid body", f->name, "ok", "", strict, wf_er_function(f, "", "int", "b += *p;"), true, NULL, NULL });
+        wf_er_add(fx, (WfErUnit){ "a valid body", f->name, "ok", "", strict, wf_er_function(f, "", "int", "b += *p;"), true, NULL, NULL, NULL });
     }
     for (char* line = text != NULL ? strtok_r(text, "\n", &rest) : NULL; line != NULL; line = strtok_r(NULL, "\n", &rest))
     {
@@ -280,7 +282,7 @@ static void wf_er_add_bodies(WfFx* fx)
                 // A function that returns a complex value can't be one that returns nothing.
                 if (f->result == NULL || strcmp(columns[2], "void") != 0)
                 {
-                    wf_er_add(fx, (WfErUnit){ columns[0], f->name, columns[1], "", "=", wf_er_function(f, columns[3], columns[2], columns[4]), i == 0u, NULL, NULL });
+                    wf_er_add(fx, (WfErUnit){ columns[0], f->name, columns[1], "", "=", wf_er_function(f, columns[3], columns[2], columns[4]), i == 0u, NULL, NULL, NULL });
                 }
             }
         }
@@ -296,7 +298,7 @@ static void wf_er_add_orders(WfFx* fx)
                                         ? wf_er_format("--opt-strict: '%.*s' can't be optimized", (int)strcspn(o->reported, " "), o->reported)
                                         : "ok";
         wf_er_add(fx, (WfErUnit){ "order of errors", o->name, o->error != NULL ? o->error : "ok", o->cc != NULL ? wf_er_format("cc refuses: %s", o->cc) : "",
-                                  o->error != NULL ? o->error : refused, wf_er_format("%s%s\n", wf_er_order_macros, o->text), true, NULL, o->reported });
+                                  o->error != NULL ? o->error : refused, wf_er_format("%s%s\n", wf_er_order_macros, o->text), true, NULL, o->reported, NULL });
     }
 }
 
@@ -317,7 +319,7 @@ static void wf_er_add_refused(WfFx* fx, const char* set, const char* const* text
 {
     for (uint32_t i = 0u; i < count; i += 1u)
     {
-        wf_er_add(fx, (WfErUnit){ set, wf_er_format("%u", i + 1u), "*", wf_er_optimizer_does(texts[i], taken) ? "opt accepts" : "", NULL, texts[i], false, NULL, NULL });
+        wf_er_add(fx, (WfErUnit){ set, wf_er_format("%u", i + 1u), "*", wf_er_optimizer_does(texts[i], taken) ? "opt accepts" : "", NULL, texts[i], false, NULL, NULL, NULL });
     }
 }
 
@@ -334,7 +336,7 @@ static void wf_er_add_values(WfFx* fx, uint32_t* taken)
             const char* const expected = row->compiles ? "ok" : row->message != NULL ? row->message : "*";
             const char* const known = takes ? "opt accepts" : "";
             wf_er_add(fx, (WfErUnit){ group->name, wf_er_format("%u", i + 1u), expected, known, row->compiles || known[0] != '\0' ? NULL : "=",
-                                      wf_er_format("%s%s%s", group->prefix != NULL ? group->prefix : "", row->text, group->suffix != NULL ? group->suffix : "\n"), false, group->standard, NULL });
+                                      wf_er_format("%s%s%s", group->prefix != NULL ? group->prefix : "", row->text, group->suffix != NULL ? group->suffix : "\n"), false, group->standard, NULL, NULL });
         }
     }
 }
@@ -654,7 +656,7 @@ static void wf_er_worker(WfFx* fx, const void* data, uint32_t worker, uint32_t w
         wf_fx_need(fx, wf_write_text(src, unit->text) ? 0 : 1, "writing a unit");
         if (unit->ask_clang)
         {
-            const int rc = program ? BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=gnu17", "-w", src, "-o", exe)
+            const int rc = program ? BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=gnu17", "-w", src, "-o", exe, unit->clang_level)
                                    : BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=gnu17", "-w", "-fsyntax-only", src);
             if (compiles ? rc != 0 : !wf_fx_exited_refusing(rc))
             {
@@ -860,7 +862,7 @@ static void wf_er_errors(WfFx* fx)
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_fx_diagnostics); i += 1u)
     {
         const WfFxUnit* const unit = &wf_fx_diagnostics[i];
-        wf_er_add(fx, (WfErUnit){ "required", unit->name, unit->message != NULL ? unit->message : "ok", "", NULL, unit->text, false, NULL, NULL });
+        wf_er_add(fx, (WfErUnit){ "required", unit->name, unit->message != NULL ? unit->message : "ok", "", NULL, unit->text, false, NULL, NULL, NULL });
     }
     wf_er_add_values(fx, &taken);
     wf_er_add_refused(fx, "attributes", wf_fx_attribute_refused, BUSTER_WF_FX_COUNT(wf_fx_attribute_refused), &taken);
@@ -926,8 +928,72 @@ static void wf_er_names(WfFx* fx)
     wf_er_run(fx, "names");
 }
 
+// Code that can't run leaves no data, symbol or name either (#6319): its unit's object is as long as that of the same unit without it.
+typedef struct WfErPair WfErPair;
+struct WfErPair
+{
+    const char* name;
+    const char* before; // the function's statements around the code
+    const char* after;
+    const char* alone;  // and those of the other unit
+};
+
+static const WfErPair wf_er_pairs[] = {
+    { "if", "if (0) ", "return g(x);", "return g(x);" },
+    { "while", "while (0) ", "return g(x);", "return g(x);" },
+    { "for", "for (; 0; missing(x)) ", "return g(x);", "return g(x);" },
+    { "conditional", "x = 0 ? ({ ", " 1; }) : g(x); return x;", "x = g(x); return x;" },
+    { "and", "return 0 && ({ ", " 1; });", "return 0;" },
+    { "or", "return 1 || ({ ", " 1; });", "return 1;" },
+    { "behind an endless loop", "for (;;) { x = g(x); if (x > 9) return x; } ", "", "for (;;) { x = g(x); if (x > 9) return x; }" },
+};
+
+static const char wf_er_pair_prefix[] = "struct Big { int a[6]; char text[8]; double d; }; struct Big make_big(int); int missing(int); int g(int); int note(const char*, ...);\n"
+                                        "extern int object; extern _Thread_local int thread;\n"
+                                        "static inline int held(int x) { static int count = 3; return missing(x + count++); }\n";
+// It makes one of each kind of thing that has a place in the object.
+static const char wf_er_pair_body[] = "{ static const char* const names[] = { \"a name\", \"another\" }; static int count = 5; static int none; static _Thread_local int own;"
+                                      " const struct Big b = { { 9, 8 }, \"text\", 2.75 }; struct Big c = make_big(x);"
+                                      " note(\"format\", names[x & 1], 2.5L * x, 1e300 * x, b.d, c.d, (__int128)x * x, own += count++, none++, object, thread, held(x));"
+                                      " switch (x) { case 1: note(\"one\"); break; case 2: note(\"two\"); case 3: note(\"three\"); case 4: note(\"4\"); break; case 5: note(\"5\"); } }";
+
+static void wf_er_sizes(WfFx* fx)
+{
+    const char* const drivers[2] = { fx->cc, fx->extra };
+    char src[BUSTER_WF_FX_PATH], obj[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, src, "pair.c");
+    wf_fx_out(fx, obj, "pair.o");
+    for (uint32_t i = 0u; i < 2u * BUSTER_WF_FX_COUNT(wf_er_pairs) && fx->extra[0] != '\0'; i += 1u)
+    {
+        const WfErPair* const pair = &wf_er_pairs[i / 2u];
+        const uint32_t d = i % 2u;
+        off_t size[2] = { 0 };
+        for (uint32_t k = 0u; k < 2u; k += 1u)
+        {
+            struct stat st = { 0 };
+            const char* const text = k == 0u ? wf_er_format("%sint f(int x) { %s%s%s }\n", wf_er_pair_prefix, pair->before, wf_er_pair_body, pair->after)
+                                             : wf_er_format("%sint f(int x) { %s }\n", wf_er_pair_prefix, pair->alone);
+            (void)unlink(obj);
+            wf_fx_need(fx, wf_write_text(src, text) ? 0 : 1, "writing a unit");
+            wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, drivers[d], "-c", "-w", src, "-o", obj, d != 0u ? "-O2" : NULL), "compiling a unit");
+            size[k] = stat(obj, &st) == 0 ? st.st_size : 0;
+        }
+        if (size[0] != size[1] || size[0] == 0)
+        {
+            wf_fx_fail(fx, "code that can't run, %s: %s's object has %lld bytes, and %lld without it", pair->name, d != 0u ? "opt" : "cc", (long long)size[0], (long long)size[1]);
+        }
+    }
+}
+
 static void wf_er_references(WfFx* fx)
 {
+    wf_er_sizes(fx);
     wf_er_add_file(fx, "references", "references/references.txt", NULL);
+    const uint32_t programs = wf_er_count;
+    wf_er_add_file(fx, "dead code", "references/dead_code.txt", NULL);
+    for (uint32_t i = programs; i < wf_er_count; i += 1u)
+    {
+        wf_er_units[i].clang_level = "-O1";
+    }
     wf_er_run(fx, "references");
 }

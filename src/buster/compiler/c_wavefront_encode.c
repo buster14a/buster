@@ -698,6 +698,7 @@ static void wf_encode_flush(WfEngine* eng)
         const uint32_t prev_stg = wf_perf_push(eng, WF_STG_ENCODE);
         eng->stats.total_mops += total;
         eng->flush_gen += 1u;
+        eng->last_mop = eng->mops[total - 1u];
 
         // Pad tail up to a multiple of 16 with WF_MOP_NOP (0 bytes emitted; masked ZMM stores = zero memset@plt!).
         const uint32_t padded = (total + 15u) & ~15u;
