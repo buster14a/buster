@@ -202,7 +202,7 @@ Part of [the wavefront guide](wavefront.md).
     `data_reloc_index`, which has the relocation in each 8 bytes, and adds those it lacks. Whatever gives back the last of
     `data_relocs` calls `wf_data_reloc_index_cut`, and whatever else changes them, but for `wf_add_data_reloc_cold` and
     `wf_data_reloc_remove_cold`, calls `wf_data_reloc_index_drop`. `wf_driver --test`
-    counts what is looked at for 21 kinds of element (`wf_test_replaced_values`) and compares the
+    counts what is looked at for 24 kinds of element (`wf_test_replaced_values`) and compares the
     index's addresses with those of the plain look (`wf_test_reloc_index`), and `init_outer.c` has the values.
   - **Without braces**, a union takes one value or one member's: `wf_init_field_after_cold` steps every walk behind it,
     also when it starts with a bit-field or holds an anonymous struct.

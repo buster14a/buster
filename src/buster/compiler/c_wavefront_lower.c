@@ -19241,13 +19241,14 @@ static void wf_init_note_forget_cold(WfEngine* eng, const WfInitFrame* st, uint3
 BUSTER_WF_COLD
 static void wf_init_note_forget_rep_cold(WfEngine* eng, const WfInitFrame* st, uint32_t sp, int32_t off, uint32_t size, const WfInitRep* rep)
 {
-    const uint32_t total = wf_init_rep_total(rep);
+    const uint32_t from = sp != 0u ? st[sp - 1u].notes : eng->init_note_from;
+    const uint32_t total = eng->init_notes != NULL && eng->init_note_count > from ? wf_init_rep_total(rep) : 0u; // often none
     bool row = rep->n == 1u && rep->stride[0] == size; // the others lie right before it, and no struct is around each
     for (uint32_t j = 0u; j < sp && row; j += 1u)
     {
         row = !st[j].is_struct || (uint32_t)(off - st[j].base_off) >= size;
     }
-    for (uint32_t k = row ? 1u : total; k > 0u; k -= 1u)
+    for (uint32_t k = row && total != 0u ? 1u : total; k > 0u; k -= 1u)
     {
         const uint32_t element = row ? total - 1u : k - 1u;
         const int32_t to = off - (int32_t)wf_init_rep_back(rep, element);
@@ -19269,7 +19270,7 @@ static void wf_init_note_forget_rep_cold(WfEngine* eng, const WfInitFrame* st, u
                 own_count += 1u;
             }
         }
-        wf_init_note_drop_cold(eng, sp != 0u ? st[sp - 1u].notes : eng->init_note_from, to, row ? total * size : size, own, own_count);
+        wf_init_note_drop_cold(eng, from, to, row ? total * size : size, own, own_count);
     }
 }
 
