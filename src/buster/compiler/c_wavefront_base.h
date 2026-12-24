@@ -33,6 +33,7 @@
 
 // After every system header: its macros carry glibc's names.
 #include <buster/compiler/c_wavefront_sys.h>
+#include <buster/compiler/c_wavefront_target.h>
 
 // x86-64's long double is the 80-bit extended format in a 16-byte object: the 64-bit significand in bytes 0..7, the
 // 16-bit sign and exponent in bytes 8..9, and six padding bytes. The floating literal pool stores the first ten bytes,
@@ -970,6 +971,81 @@ static inline __attribute__((always_inline)) bool wf_ty_is_ptr_wide(uint32_t t)
            (t & BUSTER_WF_TY_STRUCT) == 0u && ((t >> BUSTER_WF_TY_PELEM_SHIFT) & 3u) <= 1u;
 }
 
+
+// A type (docs/c-types-and-constants.md, "Contract 1"): how a value of it is held, and what the word leaves out.
+typedef struct WfType WfType;
+struct WfType
+{
+    uint32_t word; // BUSTER_WF_TY_*
+    uint16_t code; // BUSTER_WF_TYEX_*: the qualifiers of its levels, and whether it is the marked one of two types with one word
+};
+
+// The integer types by their conversion rank (C17 6.3.1.1p1), which isn't their size.
+typedef enum WfRank
+{
+    WF_RANK_BOOL,
+    WF_RANK_CHAR,
+    WF_RANK_SHORT,
+    WF_RANK_INT,
+    WF_RANK_LONG,
+    WF_RANK_LONG_LONG,
+    WF_RANK_INT128,
+} WfRank;
+
+// Of the two integer types that have one size, the one that BUSTER_WF_TYEX_BASE marks: `long long`, or `long` where that
+// has `int`'s size.
+#define BUSTER_WF_RANK_MARKED (BUSTER_WF_TARGET_LONG_BYTES == 8u ? WF_RANK_LONG_LONG : WF_RANK_LONG)
+
+// The integer type of a rank, unqualified. A `char` is `signed char` or `unsigned char`, whichever plain `char` has the
+// word of being plain `char`.
+static inline __attribute__((always_inline)) WfType wf_type_int(WfRank rank, bool is_unsigned)
+{
+    WfType result = {
+        .word = 0u,
+        .code = rank == BUSTER_WF_RANK_MARKED ? BUSTER_WF_TYEX_BASE : 0u,
+    };
+    if (rank == WF_RANK_BOOL)
+    {
+        result.word = wf_ty_bool();
+    }
+    else if (rank == WF_RANK_INT128)
+    {
+        result.word = wf_ty_i128(is_unsigned);
+    }
+    else
+    {
+        const uint32_t size_log2 = rank == WF_RANK_LONG ? (BUSTER_WF_TARGET_LONG_BYTES == 8u ? 3u : 2u) : rank < WF_RANK_LONG ? (uint32_t)rank - 1u : 3u;
+        result.word = wf_ty_scalar(size_log2, is_unsigned);
+    }
+    return result;
+}
+
+// Whether t's word is an integer type's: `_Bool` and __int128 among them, enums as their integer type, and no bit-field.
+static inline bool wf_type_is_int(WfType t)
+{
+    return (t.word & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID | BUSTER_WF_TY_BITFIELD)) == 0u;
+}
+
+// The rank of an integer type.
+static inline WfRank wf_type_rank(WfType t)
+{
+    const uint32_t size_log2 = t.word & BUSTER_WF_TY_SIZE_MASK;
+    const bool marked = (t.code & BUSTER_WF_TYEX_BASE) != 0u;
+    WfRank rank = size_log2 == 3u ? WF_RANK_LONG_LONG : (WfRank)(size_log2 + 1u);
+    if (wf_ty_is_bool(t.word))
+    {
+        rank = WF_RANK_BOOL;
+    }
+    else if (wf_ty_is_i128(t.word))
+    {
+        rank = WF_RANK_INT128;
+    }
+    else if (size_log2 == (BUSTER_WF_TARGET_LONG_BYTES == 8u ? 3u : 2u) && marked == (BUSTER_WF_RANK_MARKED == WF_RANK_LONG))
+    {
+        rank = WF_RANK_LONG;
+    }
+    return rank;
+}
 
 BUSTER_WF_COLD_OZ BUSTER_MAYBE_UNUSED
 static uint32_t wf_ty_ptr_slow_cold(uint32_t base)

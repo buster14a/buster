@@ -720,6 +720,7 @@ static inline uint32_t wf_intern_one(WfEngine* eng, const uint8_t* p, uint32_t l
 #include <buster/compiler/cxx_macros.c>
 #endif
 #include <buster/compiler/c_wavefront_encode.c>
+#include <buster/compiler/c_wavefront_type.c>
 #include <buster/compiler/c_wavefront_lower.c>
 #if BUSTER_WF_CXX
 #include <buster/compiler/cxx_tape.c>
