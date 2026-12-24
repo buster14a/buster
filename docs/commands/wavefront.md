@@ -56,6 +56,7 @@ Read the one for what you change; this file has what every change needs: the too
 | [Inlining](wavefront-inlining.md) | `buster-wf-opt`: which calls take the function's body, and how |
 | [Wide vectors and masks](wavefront-wide.md) | `buster-wf-opt`: vectors of 32 and 64 bytes and masks, in registers, in arithmetic and in calls |
 | [The machine code against clang's](wavefront-equiv.md) | `wf_equiv`: whether our code does what clang's does for every input, and what the gate `equiv` expects |
+| [Two versions of a kernel](wavefront-kernels.md) | `wf_equiv pair` and `wf_equiv layer`: the engine's vector code for Zen 5 against that for x86-64-v3 |
 | [Checks](wavefront-checks.md) | `wf_objcheck`, `wf_number_test`, `wf_gen`, `wf_calls`, `wf_sema`, `wf_fuzz`, fixture suites, diagnostics |
 | Value fixtures: [text](wavefront-fixtures-text.md), [values](wavefront-fixtures-values.md), [code](wavefront-fixtures-code.md) | what each program in `tests/wavefront/values/` tests |
 

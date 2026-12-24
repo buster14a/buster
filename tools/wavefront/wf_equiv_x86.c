@@ -76,6 +76,20 @@ enum EqX86
     EQ_X_BSR,
     EQ_X_TZCNT,
     EQ_X_LZCNT,
+    EQ_X_POPCNT, // the first of eq_step_bits
+    EQ_X_ANDN,
+    EQ_X_BEXTR,
+    EQ_X_BLSI,
+    EQ_X_BLSMSK,
+    EQ_X_BLSR,
+    EQ_X_BZHI,
+    EQ_X_MULX,
+    EQ_X_PDEP,
+    EQ_X_PEXT,
+    EQ_X_RORX,
+    EQ_X_SARX,
+    EQ_X_SHLX,
+    EQ_X_SHRX, // the last
     EQ_X_BSWAP,
     EQ_X_BT,
     EQ_X_XCHG,
@@ -141,6 +155,7 @@ enum EqX86
     EQ_X_BTS,
     EQ_X_BTR,
     EQ_X_BTC,
+    EQ_X_WIDE, // one of wf_equiv_vector.c
 };
 
 typedef struct EqInsn EqInsn;
@@ -148,6 +163,7 @@ struct EqInsn
 {
     EqOperand v[3]; // the last one is the result
     const char* name;
+    const char* text; // its operands
     uint64_t addr;
     uint32_t size;
     uint32_t target; // of a jump: the place in its function, or UINT32_MAX
@@ -356,6 +372,20 @@ static const EqName eq_sized_names[] = {
     { "bsr", EQ_X_BSR, 0u, 0u },
     { "tzcnt", EQ_X_TZCNT, 0u, 0u },
     { "lzcnt", EQ_X_LZCNT, 0u, 0u },
+    { "popcnt", EQ_X_POPCNT, 0u, 0u },
+    { "andn", EQ_X_ANDN, 0u, 0u },
+    { "bextr", EQ_X_BEXTR, 0u, 0u },
+    { "blsi", EQ_X_BLSI, 0u, 0u },
+    { "blsmsk", EQ_X_BLSMSK, 0u, 0u },
+    { "blsr", EQ_X_BLSR, 0u, 0u },
+    { "bzhi", EQ_X_BZHI, 0u, 0u },
+    { "mulx", EQ_X_MULX, 0u, 0u },
+    { "pdep", EQ_X_PDEP, 0u, 0u },
+    { "pext", EQ_X_PEXT, 0u, 0u },
+    { "rorx", EQ_X_RORX, 0u, 0u },
+    { "sarx", EQ_X_SARX, 0u, 0u },
+    { "shlx", EQ_X_SHLX, 0u, 0u },
+    { "shrx", EQ_X_SHRX, 0u, 0u },
     { "bswap", EQ_X_BSWAP, 0u, 0u },
     { "bt", EQ_X_BT, 0u, 0u },
     { "bts", EQ_X_BTS, 0u, 0u },
@@ -582,11 +612,14 @@ static bool eq_read_operand(EqOperand* o, const char* text, size_t length)
     return ok;
 }
 
+static bool eq_is_wide_name(const char* name); // in wf_equiv_vector.c
+
 // Reads one instruction of a listing. One that isn't understood gets EQ_X_UNKNOWN.
 static void eq_decode(EqInsn* in, const char* name, const char* operands, uint64_t addr, uint32_t size, bool rep, bool lock)
 {
     memset(in, 0, sizeof(*in));
     in->name = name;
+    in->text = operands;
     in->addr = addr;
     in->size = size;
     in->target = UINT32_MAX;
@@ -594,6 +627,7 @@ static void eq_decode(EqInsn* in, const char* name, const char* operands, uint64
     in->lock = lock;
     eq_read_name(in, name);
     const bool jump = in->op == EQ_X_J || in->op == EQ_X_JMP || in->op == EQ_X_CALL;
+    const bool wide = in->op == EQ_X_UNKNOWN && (name[0] == 'v' || name[0] == 'k') && eq_is_wide_name(name);
     if (in->op != EQ_X_NOP && in->op != EQ_X_UD1 && !(jump && operands[0] != '*') && operands[0] != '\0')
     {
         const char* at = operands[0] == '*' ? operands + 1 : operands;
@@ -617,6 +651,31 @@ static void eq_decode(EqInsn* in, const char* name, const char* operands, uint64
                 in->count += in->count < 3u ? 1u : 0u;
                 start = at + 1 + strspn(at + (more ? 1 : 0), " ");
             }
+        }
+    }
+    if (wide)
+    {
+        // Its operands are read again when it runs. The one in memory is here for its relocation.
+        EqOperand memory = { 0 };
+        for (uint32_t i = 0u; i < in->count; i += 1u)
+        {
+            memory = in->v[i].kind == 'm' ? in->v[i] : memory;
+        }
+        const char* const open = strchr(operands, '(');
+        in->op = EQ_X_WIDE;
+        in->count = open != NULL ? 1u : 0u;
+        in->v[0] = memory;
+        if (open != NULL && memory.kind != 'm')
+        {
+            // After three others, or with something in braces behind it.
+            const char* start = open;
+            while (start != operands && start[-1] != ' ')
+            {
+                start -= 1;
+            }
+            const char* const close = strchr(open, ')');
+            (void)eq_read_operand(&in->v[0], start, close != NULL ? (size_t)(close - start) + 1u : strlen(start));
+            in->v[0].kind = 'm';
         }
     }
     // The other way to write a fence.
@@ -666,6 +725,8 @@ enum EqFlagsKind
     EQ_FL_LOGIC,
     EQ_FL_MUL, // whether the signed product of a and b fits
     EQ_FL_FCMP,
+    EQ_FL_COUNT,  // of popcnt: whether a is zero, and nothing else
+    EQ_FL_CHOSEN, // of BMI: zero and sign are r's. Carry is BIT[0], or whether a is zero, or with BIT[0] whether it isn't
 };
 
 typedef struct EqFlags EqFlags;
@@ -724,7 +785,8 @@ typedef struct EqState EqState;
 struct EqState
 {
     EqTerm r[16];
-    EqTerm x[16][2];
+    EqTerm x[32][8]; // of the parts above the first two only what was written, or else 0
+    EqTerm k[8];     // and of these
     EqTerm wrote_rax; // what was last written to it or a part of it, 0 if that was a call
     EqFlags flags;
     EqFlags before; // what a carry that inc and dec keep comes from
@@ -793,6 +855,10 @@ static bool eq_is_exact(EqRun* run, EqState* s, const EqInsn* in, EqTerm x, uint
 static void eq_round_address(EqRun* run, EqState* s, uint64_t at, uint64_t mask, bool frame);
 static void eq_copy(EqRun* run, EqState* s, EqTerm to, EqTerm from, EqTerm byte, uint32_t bytes);
 static void eq_undecided(EqState* s, const char* why);
+static void eq_step_wide(EqRun* run, EqState* s, const EqInsn* in); // in wf_equiv_vector.c
+static EqBit eq_only_if(EqRun* run, EqBit when);
+static EqTerm eq_peek_memory(EqRun* run, EqState* s, EqTerm addr, uint32_t bytes);
+static void eq_check_wide_alignment(EqRun* run, EqState* s, EqTerm addr, uint32_t bytes);
 static void eq_check_alignment(EqRun* run, EqState* s, const EqOperand* o, EqTerm addr);
 static void eq_check_division(EqRun* run, EqState* s, EqTerm lo, EqTerm hi, EqTerm by, bool is_signed);
 static Eq* eq_of(EqRun* run);
@@ -971,6 +1037,8 @@ enum EqFuncName
     EQ_N_MUL_OVERFLOWS,
     EQ_N_CLZ,
     EQ_N_CTZ,
+    EQ_N_PEXT, // the bits of the first number that the second one has, moved together
+    EQ_N_PDEP, // and back
     EQ_N_EXACT_DIV,
     // What functions of libraries compute. Those of numbers of 128 bits and of complex ones have two results, the second one
     // with BUSTER_EQ_SECOND more, and their second operand is an EQ_N_PAIR.
@@ -1009,13 +1077,21 @@ static EqBit eq_flag(EqRun* run, EqState* s, uint32_t which)
     Eq* const q = eq_of(run);
     const EqFlags* const f = which == EQ_F_CARRY && s->flags.keeps ? &s->before : &s->flags;
     EqBit result = BUSTER_EQ_FALSE;
-    if (f->kind == EQ_FL_BITS)
+    if ((f->kind == EQ_FL_BITS || f->kind == EQ_FL_CHOSEN) && (f->known & which) == 0u)
+    {
+        eq_undecided(s, s->side == 0u ? "an undefined flag is read" : "our code reads an undefined flag");
+    }
+    else if (f->kind == EQ_FL_BITS)
     {
         result = f->bit[__builtin_ctz(which)];
-        if ((f->known & which) == 0u)
-        {
-            eq_undecided(s, s->side == 0u ? "an undefined flag is read" : "our code reads an undefined flag");
-        }
+    }
+    else if (f->kind == EQ_FL_COUNT)
+    {
+        result = which == EQ_F_ZERO ? eq_is_zero(q, f->a) : BUSTER_EQ_FALSE;
+    }
+    else if (f->kind == EQ_FL_CHOSEN && which == EQ_F_CARRY)
+    {
+        result = f->a != 0u ? eq_is_zero(q, f->a) ^ f->bit[0] : f->bit[0];
     }
     else if (f->kind == EQ_FL_FCMP)
     {
@@ -1383,12 +1459,9 @@ static void eq_from_lanes(Eq* q, EqTerm out[2], const EqTerm* lanes, uint32_t wi
     const uint32_t per = 64u / width;
     for (uint32_t half = 0u; half < 2u; half += 1u)
     {
-        EqTerm v = lanes[half * per];
-        for (uint32_t i = 1u; i < per; i += 1u)
-        {
-            v = eq_cat(q, lanes[half * per + i], v);
-        }
-        out[half] = v;
+        EqTerm v[8];
+        memcpy(v, lanes + half * per, per * sizeof(EqTerm));
+        out[half] = eq_join_parts(q, v, per);
     }
 }
 
@@ -1449,6 +1522,32 @@ static void eq_step_shift(EqRun* run, EqState* s, const EqInsn* in)
     }
 }
 
+// In wf_equiv_vector.c.
+static void eq_mark_control(Eq* q, EqBit f);
+static EqTerm eq_from_bits(Eq* q, const EqBit* bits, uint32_t width);
+static EqTerm eq_count_ones(Eq* q, EqTerm x);
+
+// The place of X's lowest bit that is 1, or how many zeros are above its highest one, bit by bit. 0 if X is 0.
+static EqTerm eq_first_one(Eq* q, EqTerm x, bool leading, uint32_t digits)
+{
+    const uint32_t width = eq_at(q, x)->width;
+    EqBit bits[64];
+    EqBit out[8] = { BUSTER_EQ_FALSE };
+    EqBit none = BUSTER_EQ_TRUE; // so far
+    memcpy(bits, eq_bits(q, x), width * sizeof(EqBit));
+    for (uint32_t i = 0u; i < width; i += 1u)
+    {
+        const EqBit one = bits[leading ? width - 1u - i : i];
+        const EqBit here = eq_and(q, none, one);
+        none = eq_and(q, none, eq_not(one));
+        for (uint32_t k = 0u; k < digits; k += 1u)
+        {
+            out[k] = (i >> k & 1u) != 0u ? eq_or(q, out[k], here) : out[k];
+        }
+    }
+    return eq_from_bits(q, out, digits);
+}
+
 static void eq_step_count(EqRun* run, EqState* s, const EqInsn* in)
 {
     Eq* const q = eq_of(run);
@@ -1467,7 +1566,7 @@ static void eq_step_count(EqRun* run, EqState* s, const EqInsn* in)
     }
     else
     {
-        n = eq_named(q, digits, leading ? EQ_N_CLZ : EQ_N_CTZ, x, 0u);
+        n = q->lanes ? eq_first_one(q, x, leading, digits) : eq_named(q, digits, leading ? EQ_N_CLZ : EQ_N_CTZ, x, 0u);
     }
     const EqTerm r = eq_zext(q, in->op == EQ_X_BSR ? eq_invert(q, n) : n, width);
     const EqTerm result = scan ? r : eq_choose(q, zero, eq_const(q, width, width), r);
@@ -1477,6 +1576,138 @@ static void eq_step_count(EqRun* run, EqState* s, const EqInsn* in)
     s->r[in->v[1].reg] = scan ? eq_choose(q, zero, before, s->r[in->v[1].reg]) : s->r[in->v[1].reg];
     const EqBit bits[5] = { zero, BUSTER_EQ_FALSE, scan ? zero : eq_is_zero(q, result), BUSTER_EQ_FALSE, BUSTER_EQ_FALSE };
     eq_set_bits(s, scan ? EQ_F_ZERO : EQ_F_ZERO | EQ_F_CARRY, bits);
+}
+
+// The bits of X that MASK chooses, moved together, or X's low bits moved to where MASK has them.
+static EqTerm eq_squeeze_bits(Eq* q, EqTerm x, EqTerm mask, bool together)
+{
+    const uint32_t width = eq_at(q, x)->width;
+    EqBit from[64];
+    EqBit chosen[64];
+    EqBit out[64];
+    EqBit counts[66] = { BUSTER_EQ_TRUE }; // whether so many bits before this one are chosen
+    memcpy(from, eq_bits(q, x), width * sizeof(EqBit));
+    memcpy(chosen, eq_bits(q, mask), width * sizeof(EqBit));
+    for (uint32_t i = 0u; i < width; i += 1u)
+    {
+        out[i] = BUSTER_EQ_FALSE;
+        eq_mark_control(q, chosen[i]);
+    }
+    for (uint32_t i = 0u; i < width; i += 1u)
+    {
+        for (uint32_t k = 0u; k <= i; k += 1u)
+        {
+            const EqBit here = eq_and(q, chosen[i], counts[k]);
+            const uint32_t to = together ? k : i;
+            out[to] = eq_or(q, out[to], eq_and(q, here, from[together ? i : k]));
+        }
+        for (uint32_t k = i + 2u; k-- != 0u;)
+        {
+            counts[k] = eq_ite(q, chosen[i], k != 0u ? counts[k - 1u] : BUSTER_EQ_FALSE, k <= i ? counts[k] : BUSTER_EQ_FALSE);
+        }
+    }
+    return eq_from_bits(q, out, width);
+}
+
+// popcnt and the instructions of BMI1 and BMI2, which clang uses for x86-64-v3 and above. They write a register apart from what they
+// take, and most leave some flags undefined or alone.
+static void eq_step_bits(EqRun* run, EqState* s, const EqInsn* in)
+{
+    Eq* const q = eq_of(run);
+    const uint32_t width = in->width;
+    const bool three = in->count == 3u && in->op != EQ_X_MULX;
+    const EqOperand* const to = &in->v[in->count - 1u];
+    const EqTerm one = eq_const(q, 1u, width);
+    const EqTerm y = eq_value(run, s, in, &in->v[0], in->v[0].kind == 'i' ? 8u : width);
+    const EqTerm x = three ? eq_value(run, s, in, &in->v[1], width) : y;
+    const EqTerm count = eq_logic(q, EQ_AND, eq_ext(q, y, 0u, 8u), eq_const(q, width - 1u, 8u));
+    EqTerm tested = 0u; // the carry says whether it is zero, or with CARRY whether it isn't
+    EqBit carry = BUSTER_EQ_FALSE;
+    EqTerm r = x;
+    uint8_t known = EQ_F_CARRY | EQ_F_ZERO | EQ_F_SIGN | EQ_F_OVERFLOW;
+    switch (in->op)
+    {
+        case EQ_X_POPCNT:
+            r = eq_count_ones(q, x);
+            known = EQ_F_ALL;
+            break;
+        case EQ_X_ANDN: r = eq_logic(q, EQ_AND, eq_invert(q, x), y); break;
+        case EQ_X_BLSI:
+            r = eq_logic(q, EQ_AND, x, eq_sub(q, eq_const(q, 0u, width), x));
+            tested = x;
+            carry = BUSTER_EQ_TRUE;
+            break;
+        case EQ_X_BLSMSK:
+            r = eq_logic(q, EQ_XOR, x, eq_sub(q, x, one));
+            tested = x;
+            break;
+        case EQ_X_BLSR:
+            r = eq_logic(q, EQ_AND, x, eq_sub(q, x, one));
+            tested = x;
+            break;
+        case EQ_X_BZHI:
+        {
+            const EqTerm low = eq_sub(q, eq_shift(q, EQ_SHL, one, count), one);
+            carry = eq_not(eq_test(q, EQ_IS_BELOW, eq_ext(q, y, 0u, 8u), eq_const(q, width, 8u)));
+            r = eq_choose(q, carry, x, eq_logic(q, EQ_AND, x, low));
+            break;
+        }
+        case EQ_X_BEXTR:
+        {
+            const EqTerm length = eq_ext(q, y, 8u, 8u);
+            const EqTerm low = eq_sub(q, eq_shift(q, EQ_SHL, one, eq_logic(q, EQ_AND, length, eq_const(q, width - 1u, 8u))), one);
+            const EqTerm from = eq_choose(q, eq_test(q, EQ_IS_BELOW, eq_ext(q, y, 0u, 8u), eq_const(q, width, 8u)), eq_shift(q, EQ_SHR, x, count), eq_const(q, 0u, width));
+            r = eq_choose(q, eq_test(q, EQ_IS_BELOW, length, eq_const(q, width, 8u)), eq_logic(q, EQ_AND, from, low), from);
+            known = EQ_F_CARRY | EQ_F_ZERO | EQ_F_OVERFLOW;
+            break;
+        }
+        case EQ_X_MULX:
+        {
+            const EqTerm by = eq_ext(q, s->r[EQ_RDX], 0u, width);
+            const EqTerm low = eq_mul(q, x, by);
+            r = eq_high_product(q, x, by, false);
+            eq_put(run, s, in, &in->v[1], low); // and if both are one register, it gets the high half
+            known = 0u;
+            break;
+        }
+        case EQ_X_PDEP:
+        case EQ_X_PEXT:
+        {
+            // By a variable mask the bits are only of a useful size if the lowest ones come first, as in a kernel.
+            const bool together = in->op == EQ_X_PEXT;
+            const bool plain = q->lanes || eq_is_const(q, y);
+            r = plain ? eq_squeeze_bits(q, x, y, together) : eq_named(q, width, together ? EQ_N_PEXT : EQ_N_PDEP, x, y);
+            known = 0u;
+            break;
+        }
+        case EQ_X_RORX:
+        {
+            const uint32_t n = (uint32_t)eq_at(q, count)->imm;
+            r = n == 0u ? x : eq_cat(q, eq_ext(q, x, 0u, n), eq_ext(q, x, n, width - n));
+            known = 0u;
+            break;
+        }
+        case EQ_X_SARX:
+            r = eq_shift(q, EQ_SAR, x, count);
+            known = 0u;
+            break;
+        case EQ_X_SHLX:
+            r = eq_shift(q, EQ_SHL, x, count);
+            known = 0u;
+            break;
+        case EQ_X_SHRX:
+            r = eq_shift(q, EQ_SHR, x, count);
+            known = 0u;
+            break;
+        default: break;
+    }
+    eq_put(run, s, in, to, r);
+    if (known != 0u)
+    {
+        // They are worked out when something reads them. Whether many comparisons are all false may be a large question.
+        const bool counts = in->op == EQ_X_POPCNT;
+        s->flags = (EqFlags){ .kind = counts ? EQ_FL_COUNT : EQ_FL_CHOSEN, .a = counts ? x : tested, .r = r, .bit = { carry }, .known = known };
+    }
 }
 
 // Copies are taken to read everything before they write anything. The processor doesn't when a copy goes into its own source, but
@@ -1835,6 +2066,7 @@ static void eq_step(EqRun* run, EqState* s, const EqInsn* in)
     switch (in->op)
     {
         case EQ_X_NOP: break;
+        case EQ_X_WIDE: eq_step_wide(run, s, in); break;
         case EQ_X_MOV: eq_put(run, s, in, &in->v[1], eq_value(run, s, in, &in->v[0], width)); break;
         case EQ_X_MOVZX: eq_put(run, s, in, &in->v[1], eq_zext(q, eq_value(run, s, in, &in->v[0], in->from), width)); break;
         case EQ_X_MOVSX: eq_put(run, s, in, &in->v[1], eq_sext(q, eq_value(run, s, in, &in->v[0], in->from), width)); break;
@@ -1869,6 +2101,20 @@ static void eq_step(EqRun* run, EqState* s, const EqInsn* in)
         case EQ_X_BSR:
         case EQ_X_TZCNT:
         case EQ_X_LZCNT: eq_step_count(run, s, in); break;
+        case EQ_X_POPCNT:
+        case EQ_X_ANDN:
+        case EQ_X_BEXTR:
+        case EQ_X_BLSI:
+        case EQ_X_BLSMSK:
+        case EQ_X_BLSR:
+        case EQ_X_BZHI:
+        case EQ_X_MULX:
+        case EQ_X_PDEP:
+        case EQ_X_PEXT:
+        case EQ_X_RORX:
+        case EQ_X_SARX:
+        case EQ_X_SHLX:
+        case EQ_X_SHRX: eq_step_bits(run, s, in); break;
         case EQ_X_BSWAP:
         {
             const EqTerm x = eq_value(run, s, in, &in->v[0], width);

@@ -6,6 +6,9 @@
 //                       variable has a value: no rule may say anything that is wrong there
 //   eq_test_pairs       pairs of functions or static objects that are equal, and pairs that aren't: one for each rule, which must
 //                       refuse it
+//   eq_test_versions    pairs of two versions of a kernel, in the same way
+//   eq_test_layers      small vector layers and lists of them, and eq_test_proofs, eq_test_written_layer and eq_test_immediates the parts of
+//                       that: which proofs an operation needs, what is written for it, and which immediates there are
 //   eq_test_bools       where clang's IR says that a byte is a _Bool
 //   eq_test_layout      clang's report of a frame
 //   eq_test_processor   what eq_step says that an instruction does, against the processor
@@ -328,6 +331,7 @@ static bool eq_test_world(Eq* q, EqTestWorld* w, uint32_t* found, uint32_t* show
     static EqPath path;
     static EqPath unequal;
     bool ok = true;
+    q->lanes = (eq_random() & 1u) != 0u; // as for kernels
     eq_reset(q, UINT32_C(1) << 21, UINT64_C(300000));
     eq_clear_world(&w->world, eq_random(), eq_below(4u));
     w->count = 0u;
@@ -530,6 +534,7 @@ static const char eq_pair_head[] = "typedef unsigned long ul; struct S { char a;
                                    "#define EQ_STEP(n) static int n(int x) { return ext_i(x + 1); }\n#define EQ_CALL(n) x = n(x);\n#define EQ_INLINED(n) x = ext_i(x + 1);\n";
 
 static const EqPair eq_pairs[] = {
+    { "code_missing", '!', "int code_missing(int x) { return x; }", BUSTER_EQ_ASM("code_missing", "") },
     // Memory: which stores and loads may change places, and which bytes are touched.
     { "stores", '=', "void stores(int* p) { p[0] = 1; p[1] = 2; }", "void stores(int* p) { p[1] = 2; p[0] = 1; }" },
     { "stores_alias", '!', "void stores_alias(int* p, int* q) { *p = 1; *q = 2; }", "void stores_alias(int* p, int* q) { *q = 2; *p = 1; }" },
@@ -837,7 +842,89 @@ static const EqPair eq_pairs[] = {
     { "data_shared", '!', "int* data_shared[2] = { (int[]){ 1, 2 }, (int[]){ 2, 3 } };", BUSTER_EQ_DATA("data_shared", "16", ".quad 1f, 1f + 4\\n 1: .long 1, 2, 3") },
 };
 
-#define BUSTER_EQ_PAIRS (sizeof(eq_pairs) / sizeof(eq_pairs[0]))
+#define BUSTER_EQ_PAIRS ((uint32_t)(sizeof(eq_pairs) / sizeof(eq_pairs[0])))
+
+// Two versions of a kernel, both from clang. The second one is built for AVX2.
+static const char eq_version_head[] = "typedef unsigned long ul; typedef unsigned char V __attribute__((vector_size(32), aligned(1), may_alias));\n"
+                                      "typedef int L __attribute__((vector_size(64))); typedef int U __attribute__((vector_size(64), aligned(4), may_alias));\n"
+                                      "#define E4(i) (i) ^ (i) >> 1, (i) + 1 ^ (i) + 1 >> 1, (i) + 2 ^ (i) + 2 >> 1, (i) + 3 ^ (i) + 3 >> 1\n"
+                                      "#define E16(i) E4(i), E4(i + 4), E4(i + 8), E4(i + 12)\n#define E128 E16(0), E16(16), E16(32), E16(48), E16(64), E16(80), E16(96), E16(112)\n";
+
+static const EqPair eq_versions[] = {
+    // The second version may read another byte only from a page that the first one uses.
+    { "page_block", '=', "int page_block(const unsigned char* p) { return p[0]; }", "int page_block(const unsigned char* p) { (void)*(const volatile V*)((ul)p & ~31ul); return p[0]; }" },
+    { "page_next_bad", '!', "int page_next_bad(const unsigned char* p) { return p[0]; }", "int page_next_bad(const unsigned char* p) { (void)*(const volatile unsigned char*)(p + 1); return p[0]; }" },
+    { "page_before_bad", '!', "int page_before_bad(const unsigned char* p) { return p[0]; }", "int page_before_bad(const unsigned char* p) { (void)*(const volatile unsigned char*)(p - 1); return p[0]; }" },
+    { "page_rest", '=', "int page_rest(const unsigned char* p) { return ((ul)p & 4095) <= 4064 ? p[0] : 0; }", "int page_rest(const unsigned char* p) { if (((ul)p & 4095) <= 4064) { return ((const volatile V*)p)[0][0]; } return 0; }" },
+    { "page_rest_bad", '!', "int page_rest_bad(const unsigned char* p) { return ((ul)p & 4095) <= 4065 ? p[0] : 0; }", "int page_rest_bad(const unsigned char* p) { if (((ul)p & 4095) <= 4065) { return ((const volatile V*)p)[0][0]; } return 0; }" },
+    { "page_start", '=', "int page_start(const unsigned char* p) { return ((ul)p & 4095) >= 24 ? p[0] : 0; }", "int page_start(const unsigned char* p) { if (((ul)p & 4095) >= 24) { (void)*(const volatile unsigned char*)(p - 24); return p[0]; } return 0; }" },
+    { "page_start_bad", '!', "int page_start_bad(const unsigned char* p) { return ((ul)p & 4095) >= 23 ? p[0] : 0; }", "int page_start_bad(const unsigned char* p) { if (((ul)p & 4095) >= 23) { (void)*(const volatile unsigned char*)(p - 24); return p[0]; } return 0; }" },
+    { "page_between", '=', "int page_between(const unsigned char* p) { return p[0] + p[4000]; }", "int page_between(const unsigned char* p) { (void)*(const volatile unsigned char*)(p + 2000); return p[0] + p[4000]; }" },
+    { "page_between_bad", '!', "int page_between_bad(const unsigned char* p) { return p[0] + p[4200]; }", "int page_between_bad(const unsigned char* p) { (void)*(const volatile unsigned char*)(p + 2000); return p[0] + p[4200]; }" },
+    { "page_index", '=', "int page_index(const unsigned char* p, long i) { return p[i]; }", "int page_index(const unsigned char* p, long i) { (void)*(const volatile V*)((ul)(p + i) & ~31ul); return p[i]; }" },
+    { "page_index_bad", '!', "int page_index_bad(const unsigned char* p, long i) { return p[i]; }", "int page_index_bad(const unsigned char* p, long i) { (void)*(const volatile V*)(((ul)(p + i) & ~31ul) + 32); return p[i]; }" },
+    { "page_few", '=', "int page_few(const unsigned char* p, unsigned i) { return p[i & 7]; }", "int page_few(const unsigned char* p, unsigned i) { return p[(i ^ 5) % 8 ^ 5]; }" },
+    { "page_few_bad", '!', "int page_few_bad(const unsigned char* p, unsigned i) { return p[i & 7]; }", "int page_few_bad(const unsigned char* p, unsigned i) { (void)*(const volatile unsigned char*)(p + 7); return p[i & 7]; }" },
+    { "page_path_bad", '!', "int page_path_bad(const unsigned char* p, int k) { return k ? p[0] : 0; }", "int page_path_bad(const unsigned char* p, int k) { int v = *(const volatile unsigned char*)p; return k ? v : 0; }" },
+    { "page_far_bad", '!', "int page_far_bad(const unsigned char* p) { return p[0]; }", "int page_far_bad(const unsigned char* p) { (void)*(const volatile unsigned char*)(p + 8192); return p[0]; }" },
+    { "page_ones", '=', "int page_ones(const unsigned char* p, unsigned i) { return p[(i & 3) | 4]; }", "int page_ones(const unsigned char* p, unsigned i) { i &= 3; int a = i & 1 ? *(const volatile unsigned char*)(p + 5 + (i & 2)) : *(const volatile unsigned char*)(p + 4 + (i & 2)); return a; }" },
+    { "page_many", '=', "int page_many(const unsigned char* p, unsigned i) { return p[i & 127]; }", "int page_many(const unsigned char* p, unsigned i) { return p[(i ^ 90) % 128 ^ 90]; }" },
+    { "page_many_bad", '?', "int page_many_bad(const unsigned char* p, unsigned i) { return p[i & 127]; }", "int page_many_bad(const unsigned char* p, unsigned i) { i &= 127; return p[i == 100 ? 101 : i]; }" },
+    // Which lanes a mask chooses counts together with the place.
+    { "page_masked", '=', "void page_masked(int* o, const int* p, unsigned i, unsigned short k) { *(U*)o = (U)__builtin_ia32_loaddqusi512_mask(p + (i & 1), (L){ 0 }, k & 5); }", "void page_masked(int* o, const int* p, unsigned i, unsigned short k) { p += i & 1; int a = k & 1 ? *(const volatile int*)p : 0, b = k & 4 ? *(const volatile int*)(p + 2) : 0; __builtin_memset(o, 0, 64); o[0] = a; o[2] = b; }" },
+    { "page_masked_bad", '!', "void page_masked_bad(int* o, const int* p, unsigned i, unsigned short k) { *(U*)o = (U)__builtin_ia32_loaddqusi512_mask(p + (i & 1), (L){ 0 }, k & 5); }", "void page_masked_bad(int* o, const int* p, unsigned i, unsigned short k) { p += i & 1; int a = *(const volatile int*)p, b = k & 4 ? *(const volatile int*)(p + 2) : 0; __builtin_memset(o, 0, 64); o[0] = k & 1 ? a : 0; o[2] = b; }" },
+    // And it writes the bytes that the first one writes, and no others.
+    { "write_few", '=', "int write_few(unsigned char* p, unsigned i, int v) { p[i & 7] = v; return p[3]; }", "int write_few(unsigned char* p, unsigned i, int v) { int r = i % 8 == 3 ? (unsigned char)v : p[3]; p[i & 7] = v; return r; }" },
+    { "write_few_bad", '!', "int write_few_bad(unsigned char* p, unsigned i, int v) { p[i & 7] = v; return p[3]; }", "int write_few_bad(unsigned char* p, unsigned i, int v) { int r = p[3]; p[i & 7] = v; return r; }" },
+    { "write_back_bad", '!', "void write_back_bad(unsigned char* p, unsigned i, unsigned char v) { p[i & 7] = v; }", "void write_back_bad(unsigned char* p, unsigned i, unsigned char v) { ul w; __builtin_memcpy(&w, p, 8); w = (w & ~(255ul << 8 * (i & 7))) | (ul)v << 8 * (i & 7); __builtin_memcpy(p, &w, 8); }" },
+    { "write_more_bad", '!', "void write_more_bad(unsigned char* p) { p[0] = p[1]; }", "void write_more_bad(unsigned char* p) { unsigned char v = p[1]; *(volatile unsigned char*)(p + 1) = v; p[0] = v; }" },
+    { "write_page_bad", '!', "void write_page_bad(unsigned char* p) { if (((ul)p & 4095) < 4000) { p[0] = p[1]; } }", "void write_page_bad(unsigned char* p) { if (((ul)p & 4095) < 4000) { unsigned char v = p[1]; *(volatile unsigned char*)(p + 1) = v; p[0] = v; } }" },
+    { "write_near_bad", '!', "int write_near_bad(unsigned char* p, long i, long j, int v) { int r = p[j]; p[i] = v; return r; }", "int write_near_bad(unsigned char* p, long i, long j, int v) { int r = *(volatile unsigned char*)(p + j); p[i] = v; long d = j - i; __asm__(\"\" : \"+r\"(d)); if (d == 1) { *(volatile unsigned char*)(p + j) = r; } return r; }" },
+    // A table that only the second version has.
+    { "table_sums", '=', "int table_sums(unsigned x) { return (x & 7) + (x & 3); }", "static const unsigned char ts[8] = { 0, 2, 4, 6, 4, 6, 8, 10 }; int table_sums(unsigned x) { return ts[x & 7]; }" },
+    { "table_sums_bad", '!', "int table_sums_bad(unsigned x) { return (x & 7) + (x & 3); }", "static const unsigned char tb[8] = { 0, 2, 4, 6, 4, 6, 8, 11 }; int table_sums_bad(unsigned x) { return tb[x & 7]; }" },
+    { "table_beyond_bad", '!', "int table_beyond_bad(unsigned x) { return x & 8 ? 0 : (x & 7) + 1; }", "static const unsigned char te[8] = { 1, 2, 3, 4, 5, 6, 7, 8 }; static const unsigned char tf[24] = { 1 }; int table_beyond_bad(unsigned x) { int v = *(const volatile unsigned char*)&te[x & 15]; return x & 8 ? tf[x & 7 | 8] : v; }" },
+    { "table_large", '=', "int table_large(unsigned x) { x &= 127; return x ^ x >> 1; }", "static const unsigned char tl[128] = { E128 }; int table_large(unsigned x) { return tl[x & 127]; }" },
+    { "table_large_bad", '!', "int table_large_bad(unsigned x) { x &= 127; return x ^ x >> 1; }", "static const unsigned char tm[128] = { E128, [77] = 1 }; int table_large_bad(unsigned x) { return tm[x & 127]; }" },
+    { "table_past_bad", '!', "int table_past_bad(unsigned x) { x &= 255; return x < 128 ? x ^ x >> 1 : 5; }", "static const unsigned char tn[128] = { E128 }; static const unsigned char tp[128] = { E128, [3] = 9 }; int table_past_bad(unsigned x) { int v = *(const volatile unsigned char*)&tn[x & 255]; return x & 128 ? tp[x & 127] * 0 + 5 : v; }" },
+    { "table_end_bad", '!', "int table_end_bad(void) { return 0x0807; }", "static const unsigned char tq[8] = { 1, 2, 3, 4, 5, 6, 7, 8 }; static const unsigned char tr[24] = { 1 }; int tr_use(int i) { return tr[i]; } int table_end_bad(void) { return *(const volatile unsigned __attribute__((aligned(1)))*)(tq + 6) & 0xFFFF; }" },
+    // Loops that only one version has.
+    { "loop_second", '3', "int loop_second(unsigned x) { return __builtin_popcount(x); }", "int loop_second(unsigned x) { int n = 0; while (x != 0) { x &= x - 1; n += 1; __asm__(\"\" : \"+r\"(x)); } return n; }" },
+    { "loop_second_bad", '!', "int loop_second_bad(unsigned x) { return __builtin_popcount(x); }", "int loop_second_bad(unsigned x) { int n = 0; while (x != 0) { x &= x - 1; n += n < 2; __asm__(\"\" : \"+r\"(x)); } return n; }" },
+    { "loop_first", '3', "int loop_first(unsigned x) { int n = 0; while (x != 0) { x &= x - 1; n += 1; } return n; }", "int loop_first(unsigned x) { return __builtin_popcount(x); }" },
+    { "loop_first_bad", '!', "int loop_first_bad(unsigned x) { int n = 0; while (x != 0) { x &= x - 1; n += 1; } return n; }", "int loop_first_bad(unsigned x) { return __builtin_popcount(x >> 1) + (x & 1 & ~(x >> 31)); }" },
+    { "loop_second_late", 'p', "int loop_second_late(unsigned x) { return __builtin_popcount(x); }", "int loop_second_late(unsigned x) { int n = 0; _Pragma(\"clang loop unroll(disable)\") while (x != 0) { x &= x - 1; n += 1; __asm__(\"\" : \"+r\"(x)); if (n == 20) { __asm__ volatile(\"nop\"); } } return n; }" },
+    { "loop_hangs", 'p', "int loop_hangs(int x) { return x; }", BUSTER_EQ_ASM("loop_hangs", "1: cmpl $77, %edi\\n je 1b\\n movl %edi, %eax\\n retq") },
+    { "loop_forever", '?', "int loop_forever(int x) { return x; }", BUSTER_EQ_ASM("loop_forever", "1: jmp 1b\\n movl %edi, %eax\\n retq") },
+    // Both versions are clang's, whose code relies on it that a caller extends narrow arguments.
+    { "narrow_mask", '=', "ul narrow_mask(unsigned short a, unsigned short b) { return a & b; }", "ul narrow_mask(unsigned short a, unsigned short b) { return a & b; }" },
+    { "narrow_signed", '=', "long narrow_signed(int a, int b, int c, int d, int e, int f, signed char g, short h) { return g * 3 + h; }", "long narrow_signed(int a, int b, int c, int d, int e, int f, signed char g, short h) { return g + h + 2 * g; }" },
+    { "narrow_kept", '=', "ul narrow_kept(unsigned short a) { return a; }", BUSTER_EQ_ASM("narrow_kept", "movl %edi, %eax\\n retq") },
+    { "narrow_bad", '!', "long narrow_bad(short a) { return (unsigned short)a; }", BUSTER_EQ_ASM("narrow_bad", "movl %edi, %eax\\n retq") },
+    { "narrow_above_bad", '!', "ul narrow_above_bad(unsigned short a) { return a; }", BUSTER_EQ_ASM("narrow_above_bad", "movq %rdi, %rax\\n retq") },
+    // AVX2 compares with a sign only.
+    { "below_turned", '=', "int below_turned(unsigned a, unsigned b) { return a < b; }", "int below_turned(unsigned a, unsigned b) { a ^= 1u << 31; __asm__(\"\" : \"+r\"(a)); b ^= 1u << 31; __asm__(\"\" : \"+r\"(b)); return (int)a < (int)b; }" },
+    { "below_turned_bad", '!', "int below_turned_bad(unsigned a, unsigned b) { return a < b; }", "int below_turned_bad(unsigned a, unsigned b) { a ^= 1u << 31; __asm__(\"\" : \"+r\"(a)); b ^= 1u << 30; __asm__(\"\" : \"+r\"(b)); return (int)a < (int)b; }" },
+    { "small_signed_bad", '!', "int small_signed_bad(unsigned a, unsigned b) { return (signed char)((a & 127) + (b & 127)); }", "int small_signed_bad(unsigned a, unsigned b) { return (a & 127) + (b & 127); }" },
+    // Where the bits of a load need those of its address first, in the middle of others. And the least of two is one of them.
+    { "rounded", '=', "ul rounded(ul p) { return *(ul*)(p & ~63ul); }", "ul rounded(ul p) { const unsigned* q = (const unsigned*)(p & ~63ul); ul a = *(const volatile unsigned*)(q + 1); return a << 32 | *(const volatile unsigned*)q; }" },
+    { "rounded_bad", '!', "ul rounded_bad(ul p) { const unsigned* q = (const unsigned*)(p & ~63ul); return (ul)q[1] << 32 | q[0]; }", "ul rounded_bad(ul p) { const unsigned* q = (const unsigned*)(p & ~63ul); ul a = *(const volatile unsigned*)q; return a << 32 | *(const volatile unsigned*)(q + 1); }" },
+    { "least", '=', "int least(unsigned a, unsigned b) { return a <= b; }", "int least(unsigned a, unsigned b) { unsigned m = a < b ? a : b; __asm__(\"\" : \"+r\"(m)); return m == a; }" },
+    { "least_bad", '!', "int least_bad(unsigned a, unsigned b) { return a < b; }", "int least_bad(unsigned a, unsigned b) { unsigned m = a < b ? a : b; __asm__(\"\" : \"+r\"(m)); return m == a; }" },
+    // A static function that is still called, and registers that nothing is known of.
+    { "static_kept", '=', "int static_kept(int x) { return (x * 3 + 1) ^ (x * 15 + 16); }", "__attribute__((noinline)) static int in_kept(int x) { return x * 3 + 1; } int static_kept(int x) { return in_kept(x) ^ in_kept(5 * x + 5); }" },
+    { "static_kept_bad", '!', "int static_kept_bad(int x) { return (x * 3 + 1) ^ (x * 15 + 16); }", "__attribute__((noinline)) static int in_kept_bad(int x) { return x * 3 + (x != 99); } int static_kept_bad(int x) { return in_kept_bad(x) ^ in_kept_bad(5 * x + 5); }" },
+    { "static_both_bad", '!', "__attribute__((noinline)) static int in_both(int x) { return x * 3 + 1; } int static_both_bad(int x) { return in_both(x); }", "__attribute__((noinline)) static int in_both(int x) { return x * 3 + 2; } int static_both_bad(int x) { return in_both(x); }" },
+    { "code_none_bad", '!', "int code_none_bad(int x) { return x; }", BUSTER_EQ_ASM("code_none_bad", "") },
+    { "register_unset_bad", '!', "int register_unset_bad(int x) { return x; }", BUSTER_EQ_ASM("register_unset_bad", "vmovd %xmm9, %eax\\n retq") },
+    { "mask_unset_bad", '!', "int mask_unset_bad(int x) { return 0; }", BUSTER_EQ_ASM("mask_unset_bad", "kmovd %k3, %eax\\n retq") },
+    // A helper whose call the second version has written out, which only a comparison shows here. Without the steps to look again, that is
+    // no difference yet.
+    { "helper_pointer", '=', "int hp_more(int x) { return x + 1; } int helper_pointer(int x) { int (*f)(int) = hp_more; return f(x); }", "int hp_more(int x) { return x + 1; } int helper_pointer(int x) { return x + 1; }" },
+    { "helper_pointer_bad", '!', "int hb_more(int x) { return x + 1; } int helper_pointer_bad(int x) { int (*f)(int) = hb_more; return f(x); }", "int hb_more(int x) { return x + 1; } int helper_pointer_bad(int x) { return x + 2; }" },
+};
+
+#define BUSTER_EQ_VERSIONS ((uint32_t)(sizeof(eq_versions) / sizeof(eq_versions[0])))
 
 // Which order C leaves open, for the rule by itself: @ stands before the read, # before a call or another read, ` before a store,
 // and ^ first where clang's code reads later though the read's place is first.
@@ -1105,23 +1192,95 @@ static bool eq_test_order(void)
 static const char eq_layout_text[] = "extern void ext_l(void*, void*, void*, void*); struct L { int x; char y; };\n"
                                      "long eq_layout(int n) { char a[10]; long b = n; struct L c; int d[7]; ext_l(a, &b, &c, d); return b; }\n";
 
-static bool eq_write_text(const EqOptions* opt, const char* suffix, bool ours)
+// Writes one side of the COUNT PAIRS into PATH, after HEAD and before TAIL.
+static bool eq_write_text(const char* path, const char* head, const EqPair* pairs, uint32_t count, const char* tail, bool ours)
 {
-    char path[PATH_MAX];
-    eq_unit_path(opt, 0u, suffix, path);
     FILE* const f = fopen(path, "w");
     bool ok = f != NULL;
     if (ok)
     {
-        ok = fputs(eq_pair_head, f) >= 0;
-        for (uint32_t i = 0u; i < BUSTER_EQ_PAIRS && ok; i += 1u)
+        ok = fputs(head, f) >= 0;
+        for (uint32_t i = 0u; i < count && ok; i += 1u)
         {
-            ok = fprintf(f, "%s\n", ours ? eq_pairs[i].ours : eq_pairs[i].theirs) > 0;
+            ok = fprintf(f, "%s\n", ours ? pairs[i].ours : pairs[i].theirs) > 0;
         }
-        ok = ok && fputs(eq_layout_text, f) >= 0;
+        ok = ok && fputs(tail, f) >= 0;
         ok = fclose(f) == 0 && ok;
     }
     return ok;
+}
+
+// However few steps there are, two functions that are equal aren't different. Judges function A of clang's with numbers of them up to
+// what a pair takes. Returns whether that is so, and adds to UNSETTLED how many of the verdicts are open.
+static bool eq_judge_with_few_steps(EqRun* run, EqLoaded* l, uint32_t a, const char* name, uint32_t* unsettled)
+{
+    const uint64_t all = run->limit;
+    bool ok = true;
+    for (uint64_t limit = 32u; limit <= 65536u; limit += limit / 2u)
+    {
+        EqResult few = { 0 };
+        run->limit = limit;
+        eq_judge_one(run, l, a, NULL, &few);
+        *unsettled += few.verdict == EQ_UNDECIDED ? 1u : 0u;
+        if (few.verdict == EQ_DIFFERS || few.verdict == EQ_ORDER)
+        {
+            printf("wf_equiv: the pair %s with %llu steps is '%s', %s\n", name, (unsigned long long)limit, eq_verdict_names[few.verdict], few.why);
+            ok = false;
+        }
+    }
+    run->limit = all;
+    return ok;
+}
+
+// What eq_judge_pairs counts besides the verdicts that are as expected.
+typedef struct EqPairCounts EqPairCounts;
+struct EqPairCounts
+{
+    uint32_t refused;   // as expected, and no proof
+    uint32_t unsettled; // open with too few steps
+};
+
+// Judges the COUNT PAIRS, whose objects are in L. Returns how many verdicts are the expected ones, with all steps and with fewer.
+static uint32_t eq_judge_pairs(EqRun* run, EqLoaded* l, const EqPair* pairs, uint32_t count, EqPairCounts* counts)
+{
+    uint32_t fine = 0u;
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        const EqPair* const p = &pairs[i];
+        uint32_t a = eq_function_by_name(&l->clang, p->name);
+        for (uint32_t k = 0u; k < l->clang.data_count && a == UINT32_MAX; k += 1u)
+        {
+            a = strcmp(eq_symbol_name(&l->clang, l->clang.data[k]), p->name) == 0 ? l->clang.function_count + k : a;
+        }
+        EqResult r = { 0 };
+        eq_judge_one(run, l, a, NULL, &r);
+        const enum EqVerdict v = (enum EqVerdict)r.verdict;
+        const bool proved = v == EQ_PROVED || v == EQ_PROVED_TURNS;
+        uint32_t data = 0u;
+        for (uint32_t k = 0u; k < l->clang.data_count; k += 1u)
+        {
+            const char* const name = eq_symbol_name(&l->clang, l->clang.data[k]);
+            const size_t length = strlen(p->name);
+            EqResult d = { 0 };
+            if (strncmp(name, p->name, length) == 0 && name[length] == '.')
+            {
+                eq_judge_one(run, l, l->clang.function_count + k, NULL, &d);
+                data += d.verdict == EQ_DIFFERS ? 1u : 0u;
+            }
+        }
+        static const enum EqVerdict verdicts[128] = { ['='] = EQ_PROVED, ['3'] = EQ_PROVED_TURNS, ['p'] = EQ_PROVED_PART, ['!'] = EQ_DIFFERS, ['o'] = EQ_ORDER, ['w'] = EQ_WIDE, ['u'] = EQ_UNDEFINED, ['n'] = EQ_UNDECIDED };
+        const char e = p->expected;
+        const bool right = e == 'd' ? proved && data == 1u : data != 0u ? false : e == '?' ? !eq_is_proof(v) : e == 'c' ? proved && r.reordered : e == 'W' ? v == EQ_WIDE && r.reordered : v == verdicts[(uint8_t)e] && !r.reordered;
+        const bool equal = (e == '=' || e == '3') && a < l->clang.function_count;
+        const bool few = !equal || eq_judge_with_few_steps(run, l, a, p->name, &counts->unsettled);
+        counts->refused += e != '=' && e != '3' && e != 'p' && e != 'c' && e != 'W' && right ? 1u : 0u;
+        fine += right && few ? 1u : 0u;
+        if (!right)
+        {
+            printf("wf_equiv: the pair %s is '%s', %s\n", p->name, eq_verdict_names[v], r.why);
+        }
+    }
+    return fine;
 }
 
 static bool eq_test_pairs(const EqOptions* opt, EqLoaded* l)
@@ -1138,7 +1297,8 @@ static bool eq_test_pairs(const EqOptions* opt, EqLoaded* l)
     alone.ours[0] = NULL;
     alone.ours[1] = NULL;
     char* argv[] = { (char*)opt->clang, "-std=gnu17", "-w", "-O1", "-fno-strict-aliasing", "-fno-optimize-sibling-calls", "-fno-vectorize", "-fno-slp-vectorize", "-fcf-protection=none", "-fno-stack-protector", "-c", ours, "-o", object, NULL };
-    bool ok = eq_write_text(opt, "c", false) && eq_write_text(opt, "ours.c", true) && eq_run_tool(argv, NULL, NULL);
+    bool ok = eq_write_text(u.source, eq_pair_head, eq_pairs, BUSTER_EQ_PAIRS, eq_layout_text, false) && eq_write_text(ours, eq_pair_head, eq_pairs, BUSTER_EQ_PAIRS, eq_layout_text, true) &&
+              eq_run_tool(argv, NULL, NULL);
     if (ok)
     {
         (void)eq_compile(&alone, 0u, &u, why);
@@ -1150,58 +1310,58 @@ static bool eq_test_pairs(const EqOptions* opt, EqLoaded* l)
         printf("wf_equiv: %s\n", wrong);
     }
     eq_open_run(&run);
-    uint32_t refused = 0u;
-    uint32_t unsettled = 0u;
-    ok = wrong == NULL;
-    for (uint32_t i = 0u; i < BUSTER_EQ_PAIRS && wrong == NULL; i += 1u)
+    EqPairCounts counts = { 0 };
+    ok = wrong == NULL && eq_judge_pairs(&run, l, eq_pairs, BUSTER_EQ_PAIRS, &counts) == BUSTER_EQ_PAIRS;
+    printf("  pairs      %u pairs of functions or objects, %u of them refused, %u verdicts left open with too few steps\n", BUSTER_EQ_PAIRS, counts.refused, counts.unsettled);
+    return ok;
+}
+
+#define BUSTER_EQ_TEST_FEW_STEPS UINT64_C(30000) // loop_first takes 18,000 for one turn and 27,000 more for three
+
+// The same for two versions of a kernel, compared as `wf_equiv pair` does.
+static bool eq_test_versions(const EqOptions* opt)
+{
+    static EqRun run;
+    static EqLoaded l;
+    const uint32_t unit = 1u;
+    EqUnit u = { .name = "versions" };
+    char why[2][160] = { "" };
+    char second[PATH_MAX];
+    eq_unit_path(opt, unit, "c", u.source);
+    eq_unit_path(opt, unit, "second.c", second);
+    EqOptions alone = *opt;
+    alone.second = second;
+    alone.flags[0] = NULL;
+    alone.flags[1] = NULL;
+    const bool written = eq_write_text(u.source, eq_version_head, eq_versions, BUSTER_EQ_VERSIONS, "", false) && eq_write_text(second, eq_version_head, eq_versions, BUSTER_EQ_VERSIONS, "", true);
+    if (written)
     {
-        const EqPair* const p = &eq_pairs[i];
-        uint32_t a = eq_function_by_name(&l->clang, p->name);
-        for (uint32_t k = 0u; k < l->clang.data_count && a == UINT32_MAX; k += 1u)
-        {
-            a = strcmp(eq_symbol_name(&l->clang, l->clang.data[k]), p->name) == 0 ? l->clang.function_count + k : a;
-        }
+        eq_compile_pair(&alone, unit, &u, why);
+        eq_list_units(opt, unit, 1u);
+    }
+    const char* const wrong = !written ? "the versions can't be written" : why[0][0] != '\0' ? why[0] : eq_load_unit(opt, &l, unit, 0u);
+    if (wrong != NULL)
+    {
+        printf("wf_equiv: %s\n", wrong);
+    }
+    eq_open_run(&run);
+    run.pair = true;
+    EqPairCounts counts = { 0 };
+    bool ok = wrong == NULL && eq_judge_pairs(&run, &l, eq_versions, BUSTER_EQ_VERSIONS, &counts) == BUSTER_EQ_VERSIONS;
+    if (wrong == NULL)
+    {
+        // With steps for one turn of its loop and not for three, a proof has to say so.
         EqResult r = { 0 };
-        eq_judge_one(&run, l, a, NULL, &r);
-        const enum EqVerdict v = (enum EqVerdict)r.verdict;
-        const bool proved = v == EQ_PROVED || v == EQ_PROVED_TURNS;
-        uint32_t data = 0u;
-        for (uint32_t k = 0u; k < l->clang.data_count; k += 1u)
-        {
-            const char* const name = eq_symbol_name(&l->clang, l->clang.data[k]);
-            const size_t length = strlen(p->name);
-            EqResult d = { 0 };
-            if (strncmp(name, p->name, length) == 0 && name[length] == '.')
-            {
-                eq_judge_one(&run, l, l->clang.function_count + k, NULL, &d);
-                data += d.verdict == EQ_DIFFERS ? 1u : 0u;
-            }
-        }
-        static const enum EqVerdict verdicts[128] = { ['='] = EQ_PROVED, ['3'] = EQ_PROVED_TURNS, ['p'] = EQ_PROVED_PART, ['!'] = EQ_DIFFERS, ['o'] = EQ_ORDER, ['w'] = EQ_WIDE, ['u'] = EQ_UNDEFINED, ['n'] = EQ_UNDECIDED };
-        const char e = p->expected;
-        const bool right = e == 'd' ? proved && data == 1u : data != 0u ? false : e == '?' ? !eq_is_proof(v) : e == 'c' ? proved && r.reordered : e == 'W' ? v == EQ_WIDE && r.reordered : v == verdicts[(uint8_t)e] && !r.reordered;
-        refused += e != '=' && e != '3' && e != 'p' && e != 'c' && e != 'W' && right ? 1u : 0u;
+        run.limit = BUSTER_EQ_TEST_FEW_STEPS;
+        eq_judge_one(&run, &l, eq_function_by_name(&l.clang, "loop_first"), NULL, &r);
+        const bool right = r.verdict == EQ_PROVED_PART && strcmp(r.why, "for 1 turn of each loop") == 0;
         if (!right)
         {
-            printf("wf_equiv: the pair %s is '%s', %s\n", p->name, eq_verdict_names[v], r.why);
-            ok = false;
+            printf("wf_equiv: with few steps the pair loop_first is '%s', %s\n", eq_verdict_names[r.verdict], r.why);
         }
-        // However few steps there are, two functions that are equal aren't different.
-        for (uint64_t limit = 32u; limit <= 65536u && e == '=' && a < l->clang.function_count; limit += limit / 2u)
-        {
-            EqResult few = { 0 };
-            run.limit = limit;
-            eq_judge_one(&run, l, a, NULL, &few);
-            unsettled += few.verdict == EQ_UNDECIDED ? 1u : 0u;
-            if (few.verdict == EQ_DIFFERS || few.verdict == EQ_ORDER)
-            {
-                printf("wf_equiv: the pair %s with %llu steps is '%s', %s\n", p->name, (unsigned long long)limit, eq_verdict_names[few.verdict], few.why);
-                ok = false;
-            }
-        }
-        run.limit = BUSTER_EQ_TOTAL_STEPS;
+        ok = ok && right;
     }
-    printf("  pairs      %u pairs of functions or objects, %u of them refused, %u verdicts left open with too few steps\n", (uint32_t)BUSTER_EQ_PAIRS, refused, unsettled);
+    printf("  versions   %u pairs of versions of a kernel, %u of them refused, %u verdicts left open with too few steps\n", BUSTER_EQ_VERSIONS, counts.refused, counts.unsettled);
     return ok;
 }
 
@@ -1282,6 +1442,250 @@ static bool eq_test_layout(const EqLoaded* l)
     return ok;
 }
 
+// The operands that vector instructions may have, for a test of every form. @ stands for the letter of the vectors' length, # for an
+// immediate, M for a place in memory and N for how often a lane there is repeated. The first letter says who gets it: v vectors
+// alone, i with an immediate, g gathers and k masks.
+#define BUSTER_EQ_FORMS 8u // of so many forms of vector instructions the gate tests one. Those beside it differ in masks and lengths
+
+static const char* const eq_wide_shapes[] = {
+    "v",
+    "v%@mm1, %@mm0",
+    "vM, %@mm0",
+    "v%@mm1, M",
+    "v%@mm2, %@mm1, %@mm0",
+    "v%@mm18, %@mm17, %@mm16",
+    "vM, %@mm1, %@mm0",
+    "vM{1toN}, %@mm1, %@mm0",
+    "v%@mm2, %@mm1, %k2",
+    "vM, %@mm1, %k2",
+    "vM{1toN}, %@mm1, %k2",
+    "v%xmm1, %@mm0",
+    "v%ymm1, %@mm0",
+    "v%@mm1, %xmm0",
+    "v%@mm1, %ymm0",
+    "v%eax, %@mm0",
+    "v%rax, %@mm0",
+    "v%@mm1, %eax",
+    "v%@mm1, %rax",
+    "v%k1, %@mm0",
+    "v%@mm1, %k2",
+    "v%xmm2, %@mm1, %@mm0",
+    "v%@mm2, %@mm1, M",
+    "v%@mm3, %@mm2, %@mm1, %@mm0",
+    "i%@mm2, %@mm1, %@mm0",
+    "i%xmm2, %@mm1, %@mm0",
+    "i$#, %@mm1, %@mm0",
+    "i$#, %@mm2, %@mm1, %@mm0",
+    "i$#, M, %@mm1, %@mm0",
+    "i$#, %@mm1, %xmm0",
+    "i$#, %@mm1, %ymm0",
+    "i$#, %@mm1, M",
+    "i$#, %xmm2, %@mm1, %@mm0",
+    "i$#, %ymm2, %@mm1, %@mm0",
+    "i$#, %eax, %xmm1, %xmm0",
+    "i$#, %rax, %xmm1, %xmm0",
+    "i$#, %xmm1, %eax",
+    "i$#, %xmm1, %rax",
+    "g(%rax,%@mm1,4), %xmm0",
+    "g(%rax,%@mm1,4), %ymm0",
+    "g8(%rax,%@mm1,8), %zmm0",
+    "g%xmm2, (%rax,%@mm1,4), %xmm0",
+    "g%ymm2, (%rax,%@mm1,4), %ymm0",
+    "k%k1, %k2",
+    "k%k1, %k2, %k3",
+    "k$#, %k1, %k2",
+    "k%eax, %k2",
+    "k%rax, %k2",
+    "k%k1, %eax",
+    "k%k1, %rax",
+    "kM, %k2",
+    "k%k1, M",
+};
+
+static bool eq_is_wanted_form(const uint8_t* bad, uint32_t line)
+{
+    return bad == NULL || (bad[line / 8u] >> (line % 8u) & 1u) == 0u;
+}
+
+// Writes a line of assembly for each form of a vector instruction to PATH, without those that BAD says, by their numbers. Returns how
+// many there are.
+static uint32_t eq_write_wide_forms(const char* path, const uint8_t* bad)
+{
+    // The scalar instructions that come with them. @ stands for the width, M for an operand in memory.
+    static const char* const bits[] = {
+        "popcnt", "lzcnt", "tzcnt", "blsi", "blsmsk", "blsr", // from S to D
+        "andn", "mulx", "pdep", "pext",                       // from S and T to D
+        "bextr", "bzhi", "sarx", "shlx", "shrx",              // T says how, from S to D
+        "rorx",                                               // or a number does
+    };
+    static const char* const masks[3] = { "", " {%k1}", " {%k1} {z}" };
+    static const uint8_t numbers[6] = { 0u, 1u, 0x1Bu, 0x4Eu, 0x93u, 0xE8u };
+    FILE* const out = fopen(path, "w");
+    uint32_t line = 0u;
+    if (out != NULL)
+    {
+        fprintf(out, ".type forms,@function; .globl forms; forms:\n");
+    }
+    for (uint32_t n = 0u; n < sizeof(eq_wide_names) / sizeof(eq_wide_names[0]) + 48u + 128u && out != NULL; n += 1u)
+    {
+        // After the names in the table come the comparisons.
+        const uint32_t extra = n - (uint32_t)(sizeof(eq_wide_names) / sizeof(eq_wide_names[0]));
+        char name[24];
+        EqWideName w;
+        uint8_t test;
+        if (extra < 48u)
+        {
+            snprintf(name, sizeof(name), "vpcmp%s%s%c", eq_wide_tests[1u + extra / 8u], (extra & 4u) != 0u ? "u" : "", "bwdq"[extra & 3u]);
+        }
+        else if (extra < 48u + 128u)
+        {
+            snprintf(name, sizeof(name), "vcmp%s%c%c", eq_float_tests[(extra - 48u) / 4u], (extra & 2u) != 0u ? 'p' : 's', (extra & 1u) != 0u ? 'd' : 's');
+        }
+        else
+        {
+            snprintf(name, sizeof(name), "%s", eq_wide_names[n].text);
+        }
+        const bool known = eq_find_wide(name, &w, &test);
+        const bool by = w.kind == EQ_V_SHIFT || (w.kind == EQ_V_SHIFT_PAIR && w.from != 0u) || w.kind == EQ_V_SHIFT_BYTES || w.kind == EQ_V_LOGIC3 || w.kind == EQ_V_PART || w.kind == EQ_V_JOIN || w.kind == EQ_V_PICK || w.kind == EQ_V_SHUFFLE_BY || w.kind == EQ_V_ALIGN || w.kind == EQ_V_BLEND_BY || w.kind == EQ_V_LANE_OUT || w.kind == EQ_V_LANE_IN || w.kind == EQ_V_BLOCKS || w.kind == EQ_V_AFFINE;
+        const char group = name[0] == 'k' ? 'k' : w.kind == EQ_V_GATHER ? 'g' : by ? 'i' : 'v';
+        for (uint32_t shape = 0u; shape < sizeof(eq_wide_shapes) / sizeof(eq_wide_shapes[0]) && known; shape += 1u)
+        {
+            const char* const text = eq_wide_shapes[shape];
+            const uint32_t immediates = strchr(text, '#') != NULL ? (w.kind == EQ_V_LOGIC3 && strncmp(text, "i$#, %@mm2", 10u) == 0 ? 256u : 6u) : 1u;
+            const uint32_t lengths = text[0] == 'k' ? 1u : 3u;
+            for (uint32_t k = 0u; k < immediates * lengths * 3u && text[0] == group; k += 1u)
+            {
+                const uint32_t length = k / 3u % lengths;
+                const uint32_t number = immediates == 256u ? k / 3u / lengths : numbers[k / 3u / lengths % 6u];
+                if (eq_is_wanted_form(bad, line))
+                {
+                    fprintf(out, "%s ", name);
+                    for (const char* c = text + 1; *c != '\0'; c += 1)
+                    {
+                        if (*c == '@')
+                        {
+                            fputc("xyz"[length], out);
+                        }
+                        else if (*c == '#')
+                        {
+                            fprintf(out, "%u", number);
+                        }
+                        else if (*c == 'M')
+                        {
+                            fputs("16(%rax,%rcx,2)", out);
+                        }
+                        else if (*c == 'N')
+                        {
+                            fprintf(out, "%u", (128u << length) / (w.lane != 0u ? w.lane : 64u));
+                        }
+                        else
+                        {
+                            fputc(*c, out);
+                        }
+                    }
+                    fprintf(out, "%s\n", masks[k % 3u]);
+                }
+                line += 1u;
+            }
+        }
+    }
+    for (uint32_t i = 0u; i < 4u * sizeof(bits) / sizeof(bits[0]) && out != NULL; i += 1u)
+    {
+        const uint32_t which = i / 4u;
+        const bool wide = (i & 1u) != 0u;
+        const char* const s = (i & 2u) != 0u ? "16(%rax,%rcx,2)" : wide ? "%rsi" : "%esi";
+        const char* const t = wide ? "%rdi" : "%edi";
+        const char* const d = wide ? "%rbx" : "%ebx";
+        for (uint32_t k = 0u; k < (which == 15u ? 3u : 1u); k += 1u)
+        {
+            static const char* const numbers[3] = { "$0", "$13", "$97" };
+            const char* const first = which < 10u ? s : which == 15u ? numbers[k] : t;
+            const char* const second = which < 6u ? "" : which < 10u ? t : s;
+            if (eq_is_wanted_form(bad, line))
+            {
+                fprintf(out, "%s%c %s, %s%s%s\n", bits[which], wide ? 'q' : 'l', first, second, second[0] != '\0' ? ", " : "", d);
+            }
+            line += 1u;
+        }
+    }
+    if (out != NULL)
+    {
+        fprintf(out, ".size forms, . - forms\n");
+        fclose(out);
+    }
+    return line;
+}
+
+// Tests the forms of vector instructions that the assembler takes, all or one in BUSTER_EQ_FORMS, if the processor has them. Counts those that can't be
+// tested, among all. Returns how many were tested.
+static uint32_t eq_test_wide_forms(const EqOptions* opt, EqCpuTest* t)
+{
+    char source[PATH_MAX];
+    char object[PATH_MAX];
+    char messages[PATH_MAX];
+    eq_unit_path(opt, 0u, "wide.s", source);
+    eq_unit_path(opt, 0u, "wide.o", object);
+    eq_unit_path(opt, 0u, "messages", messages);
+    char* argv[] = { (char*)opt->clang, "-march=x86-64-v4", "-mavx512vbmi", "-mavx512vbmi2", "-mavx512vpopcntdq", "-mavx512bitalg", "-mgfni", "-maes", "-mvaes", "-mpclmul", "-mvpclmulqdq", "-ferror-limit=0", "-fno-caret-diagnostics", "-c", source, "-o", object, NULL };
+    const uint32_t lines = eq_write_wide_forms(source, NULL); // the messages say which line isn't an instruction
+    uint8_t* const bad = (uint8_t*)calloc((size_t)lines / 8u + 1u, 1u);
+    (void)eq_run_tool(argv, NULL, messages);
+    char* const text = eq_read_text(messages);
+    for (const char* at = text; at != NULL && *at != '\0' && bad != NULL;)
+    {
+        // FILE:LINE:COLUMN: error: ...
+        const size_t length = strcspn(at, "\n");
+        const char* const error = (const char*)memmem(at, length, ": error: ", 9u);
+        const char* colon = error;
+        for (uint32_t back = 0u; back < 2u && error != NULL; colon -= 1)
+        {
+            back += colon != error && *colon == ':' ? 1u : 0u;
+        }
+        const uint32_t line = error != NULL ? (uint32_t)strtoul(colon + 2, NULL, 10) : 0u;
+        if (line > 1u && line - 2u < lines)
+        {
+            bad[(line - 2u) / 8u] |= (uint8_t)(1u << ((line - 2u) % 8u)); // the first line isn't an instruction
+        }
+        at += length + (at[length] != '\0' ? 1u : 0u);
+    }
+    free(text);
+    (void)eq_write_wide_forms(source, bad);
+    free(bad);
+    const uint32_t before = t->tested;
+    if (!eq_run_tool(argv, NULL, messages))
+    {
+        printf("wf_equiv: the forms of vector instructions don't assemble\n");
+        t->failed += 1u;
+    }
+    else
+    {
+        static char paths[1][PATH_MAX];
+        EqObject ob;
+        snprintf(paths[0], PATH_MAX, "%s", object);
+        eq_list_objects(paths, 1u, opt->objdump);
+        eq_open_object(&ob, object);
+        if (ob.o.error[0] == '\0')
+        {
+            t->every = opt->every_form ? 1u : BUSTER_EQ_FORMS;
+            eq_cpu_count_gaps(t, &ob);
+            eq_cpu_test_object(t, &ob);
+            if (t->tested - before <= t->written / t->every / 2u)
+            {
+                printf("wf_equiv: only %u of %u forms of vector instructions are tested\n", t->tested - before, t->written);
+                t->failed += 1u;
+            }
+            t->every = 0u;
+        }
+        else
+        {
+            printf("wf_equiv: %s\n", ob.o.error);
+            t->failed += 1u;
+        }
+        eq_close_object(&ob);
+    }
+    return t->tested - before;
+}
+
 // The instructions of the pairs' two objects, and of those that UNITS give, on this processor.
 static bool eq_test_processor(const EqOptions* opt, const EqLoaded* pairs, const EqUnit* units, uint32_t unit_count)
 {
@@ -1314,8 +1718,25 @@ static bool eq_test_processor(const EqOptions* opt, const EqLoaded* pairs, const
             }
         }
     }
+    const bool has = __builtin_cpu_supports("avx512vbmi2") && __builtin_cpu_supports("avx512bitalg") && __builtin_cpu_supports("vaes") && __builtin_cpu_supports("gfni");
+    const uint32_t others = t.tested;
+    const uint32_t skipped = t.skipped;
+    const uint32_t wide = has ? eq_test_wide_forms(opt, &t) : 0u;
     eq_cpu_name(name);
-    printf("  processor  %u forms of instructions, %u that aren't tested, on %s\n", t.tested, t.skipped, name);
+    printf("  processor  %u forms of instructions, %u that aren't tested, on %s\n", others, skipped, name);
+    if (has)
+    {
+        printf("  vectors    %u of %u forms of vector instructions. Never tested are", wide, t.written);
+        for (uint32_t i = 0u; i < EQ_GAPS; i += 1u)
+        {
+            printf("%s %u %s", i == 0u ? "" : i + 1u < EQ_GAPS ? "," : " and", t.gaps[i], eq_wide_gaps[i].what);
+        }
+        printf("\n");
+    }
+    else
+    {
+        printf("  vectors    this processor doesn't have the instructions\n");
+    }
     return t.failed == 0u && t.tested > 100u;
 }
 
@@ -1323,31 +1744,53 @@ static bool eq_test_processor(const EqOptions* opt, const EqLoaded* pairs, const
 // The report and the list of known differences
 // ---------------------------------------------------------------------------
 
-// Results of five functions, EQ_VERDICTS for one that ours leaves out, and whether they are as eq_report_list expects.
-typedef struct EqReportCase EqReportCase;
-struct EqReportCase
-{
-    const char* what;
-    uint8_t verdicts[5];
-    bool expected;
-};
-
 static const char eq_report_list[] = "# a comment\n"
                                      "g/u\tcc\ta_*2\tdiffers\ttwo functions\n"
                                      "g/u\tboth\tb\torder\tone\n"
                                      "g\tcc\t-\tat least\t1\n"
                                      "g\tcc\t-\tat least to 3 turns\t2\n";
 
+// Lists with every verdict, and some that lack a function.
+#define BUSTER_EQ_PROOF(name) "g/u\tcc\t" name "\tproved\t\n"
+#define BUSTER_EQ_PROOF_TURNS(name) "g/u\tcc\t" name "\tproved to 3 turns\t\n"
+#define BUSTER_EQ_VERDICTS_OF_FOUR "g/u\tcc\ta_1\tdiffers\tone\n" BUSTER_EQ_PROOF("a_2") BUSTER_EQ_PROOF("c") BUSTER_EQ_PROOF_TURNS("d")
+static const char eq_report_every[] = BUSTER_EQ_VERDICTS_OF_FOUR BUSTER_EQ_PROOF("b");
+static const char eq_report_four[] = BUSTER_EQ_VERDICTS_OF_FOUR;
+static const char eq_report_twice[] = BUSTER_EQ_VERDICTS_OF_FOUR BUSTER_EQ_PROOF("b") BUSTER_EQ_PROOF("b");
+static const char eq_report_proofs[] = BUSTER_EQ_PROOF("a_1") BUSTER_EQ_PROOF("a_2") BUSTER_EQ_PROOF("b") BUSTER_EQ_PROOF("c");
+static const char eq_report_turns[] = BUSTER_EQ_PROOF_TURNS("a_1") BUSTER_EQ_PROOF_TURNS("a_2") BUSTER_EQ_PROOF_TURNS("b") BUSTER_EQ_PROOF_TURNS("c");
+
+// Results of five functions, EQ_VERDICTS for one that ours leaves out, and whether they are as LIST expects.
+typedef struct EqReportCase EqReportCase;
+struct EqReportCase
+{
+    const char* what;
+    const char* list;
+    uint8_t verdicts[5];
+    bool expected;
+};
+
 static const EqReportCase eq_report_cases[] = {
-    { "just what the list has", { EQ_DIFFERS, EQ_DIFFERS, EQ_ORDER, EQ_PROVED, EQ_PROVED_TURNS }, true },
-    { "a function that ours leaves out", { EQ_DIFFERS, EQ_DIFFERS, EQ_ORDER, EQ_VERDICTS, EQ_PROVED_TURNS }, true },
-    { "a function more that differs", { EQ_DIFFERS, EQ_DIFFERS, EQ_ORDER, EQ_PROVED, EQ_DIFFERS }, false },
-    { "one fewer of a name with *", { EQ_DIFFERS, EQ_PROVED, EQ_ORDER, EQ_PROVED, EQ_PROVED_TURNS }, false },
-    { "another class than the line's", { EQ_DIFFERS, EQ_DIFFERS, EQ_DIFFERS, EQ_PROVED, EQ_PROVED_TURNS }, false },
-    { "a line that doesn't happen", { EQ_DIFFERS, EQ_DIFFERS, EQ_PROVED, EQ_PROVED, EQ_PROVED_TURNS }, false },
-    { "a weaker proof", { EQ_DIFFERS, EQ_DIFFERS, EQ_ORDER, EQ_PROVED_TURNS, EQ_PROVED_TURNS }, false },
-    { "a lost proof to 3 turns", { EQ_DIFFERS, EQ_DIFFERS, EQ_ORDER, EQ_PROVED, EQ_UNDECIDED }, false },
-    { "an input that can't be read", { EQ_DIFFERS, EQ_DIFFERS, EQ_ORDER, EQ_PROVED, EQ_UNREADABLE }, false },
+    { "just what the list has", eq_report_list, { EQ_DIFFERS, EQ_DIFFERS, EQ_ORDER, EQ_PROVED, EQ_PROVED_TURNS }, true },
+    { "a function that ours leaves out", eq_report_list, { EQ_DIFFERS, EQ_DIFFERS, EQ_ORDER, EQ_VERDICTS, EQ_PROVED_TURNS }, true },
+    { "a function more that differs", eq_report_list, { EQ_DIFFERS, EQ_DIFFERS, EQ_ORDER, EQ_PROVED, EQ_DIFFERS }, false },
+    { "one fewer of a name with *", eq_report_list, { EQ_DIFFERS, EQ_PROVED, EQ_ORDER, EQ_PROVED, EQ_PROVED_TURNS }, false },
+    { "another class than the line's", eq_report_list, { EQ_DIFFERS, EQ_DIFFERS, EQ_DIFFERS, EQ_PROVED, EQ_PROVED_TURNS }, false },
+    { "a line that doesn't happen", eq_report_list, { EQ_DIFFERS, EQ_DIFFERS, EQ_PROVED, EQ_PROVED, EQ_PROVED_TURNS }, false },
+    { "a weaker proof", eq_report_list, { EQ_DIFFERS, EQ_DIFFERS, EQ_ORDER, EQ_PROVED_TURNS, EQ_PROVED_TURNS }, false },
+    { "a lost proof to 3 turns", eq_report_list, { EQ_DIFFERS, EQ_DIFFERS, EQ_ORDER, EQ_PROVED, EQ_UNDECIDED }, false },
+    { "an input that can't be read", eq_report_list, { EQ_DIFFERS, EQ_DIFFERS, EQ_ORDER, EQ_PROVED, EQ_UNREADABLE }, false },
+    { "every verdict as it is listed", eq_report_every, { EQ_DIFFERS, EQ_PROVED, EQ_PROVED, EQ_PROVED, EQ_PROVED_TURNS }, true },
+    { "a weaker proof than its line", eq_report_every, { EQ_DIFFERS, EQ_PROVED, EQ_PROVED_TURNS, EQ_PROVED, EQ_PROVED_TURNS }, false },
+    { "a better proof than its line", eq_report_every, { EQ_DIFFERS, EQ_PROVED, EQ_PROVED, EQ_PROVED, EQ_PROVED }, false },
+    { "a proof less, and one instead of a difference", eq_report_every, { EQ_PROVED, EQ_DIFFERS, EQ_PROVED, EQ_PROVED, EQ_PROVED_TURNS }, false },
+    { "no verdict where a proof is listed", eq_report_every, { EQ_DIFFERS, EQ_PROVED, EQ_UNDECIDED, EQ_PROVED, EQ_PROVED_TURNS }, false },
+    { "a function that isn't listed", eq_report_four, { EQ_DIFFERS, EQ_PROVED, EQ_PROVED, EQ_PROVED, EQ_PROVED_TURNS }, false },
+    { "a function that is listed twice", eq_report_twice, { EQ_DIFFERS, EQ_PROVED, EQ_PROVED, EQ_PROVED, EQ_PROVED_TURNS }, false },
+    { "proofs alone, as they are listed", eq_report_proofs, { EQ_PROVED, EQ_PROVED, EQ_PROVED, EQ_PROVED, EQ_VERDICTS }, true },
+    { "proofs to 3 turns alone, as they are listed", eq_report_turns, { EQ_PROVED_TURNS, EQ_PROVED_TURNS, EQ_PROVED_TURNS, EQ_PROVED_TURNS, EQ_VERDICTS }, true },
+    { "an undecided function that isn't listed beside proofs", eq_report_proofs, { EQ_PROVED, EQ_PROVED, EQ_PROVED, EQ_PROVED, EQ_UNDECIDED }, false },
+    { "one that isn't listed beside proofs to 3 turns", eq_report_turns, { EQ_PROVED_TURNS, EQ_PROVED_TURNS, EQ_PROVED_TURNS, EQ_PROVED_TURNS, EQ_UNDECIDED }, false },
 };
 
 static bool eq_write_file(const char* path, const char* text)
@@ -1385,7 +1828,7 @@ static bool eq_test_reports(const EqOptions* opt)
     EqUnit unit = { .name = "g/u" };
     snprintf(list, sizeof(list), "%s/known", opt->dir);
     snprintf(unit.source, sizeof(unit.source), "%s/report.c", opt->dir);
-    bool ok = eq_write_file(list, eq_report_list) && eq_write_file(unit.source, text);
+    bool ok = eq_write_file(unit.source, text);
     uint32_t planted = 0u;
     uint32_t caught = 0u;
     for (uint32_t i = 0u; i < cases; i += 1u)
@@ -1400,7 +1843,7 @@ static bool eq_test_reports(const EqOptions* opt)
             snprintf(results[k].name, sizeof(results[k].name), "%s", names[k]);
         }
         const EqOptions o = { .clang = opt->clang, .ours = { opt->clang, NULL }, .known = list };
-        const bool right = eq_is_fine(&o, &unit, results, 5u) == eq_report_cases[i].expected;
+        const bool right = eq_write_file(list, eq_report_cases[i].list) && eq_is_fine(&o, &unit, results, 5u) == eq_report_cases[i].expected;
         ok = ok && right;
         planted += eq_report_cases[i].expected ? 0u : 1u;
         caught += right && !eq_report_cases[i].expected ? 1u : 0u;
@@ -1424,6 +1867,327 @@ static bool eq_test_reports(const EqOptions* opt)
     }
     printf("  reports    %u of %u planted faults fail the run\n", caught, planted);
     return ok;
+}
+
+// ---------------------------------------------------------------------------
+// The vector layer and its list
+// ---------------------------------------------------------------------------
+
+// A header with a small layer: two names for one function, an immediate, a result that isn't defined, and the two moves that every function for
+// an operation on vectors needs.
+#define BUSTER_EQ_LAYER_MACRO "#define BUSTER_HOST_ISA_V3 1\n"
+#define BUSTER_EQ_LAYER_AND "BUSTER_ISA_INLINE __mmask16 buster_isa_mm512_kand(__mmask16 a, __mmask16 b)\n{\n    return (__mmask16)(a & b);\n}\n"
+#define BUSTER_EQ_LAYER_OR "BUSTER_ISA_INLINE __mmask16 buster_isa_mm512_kor(__mmask16 a, __mmask16 b)\n{\n    return (__mmask16)(a | b);\n}\n"
+#define BUSTER_EQ_LAYER_HALF(which) \
+    "BUSTER_ISA_INLINE __m256i buster_isa_mm512_extracti64x4_epi64(__m512i a, int imm)\n{\n    __m256i r;\n    __builtin_memcpy(&r, (const char*)&a + 32 * (" which "), 32);\n    return r;\n}\n"
+#define BUSTER_EQ_LAYER_ANY "BUSTER_ISA_INLINE __m512i buster_isa_mm512_undefined_epi32(void)\n{\n    __m512i r;\n    __builtin_memset(&r, 0, 64);\n    return r;\n}\n"
+#define BUSTER_EQ_LAYER_MOVES \
+    "BUSTER_ISA_INLINE __m512i buster_isa_mm512_loadu_si512(const void* p)\n{\n    __m512i r;\n    __builtin_memcpy(&r, p, 64);\n    return r;\n}\n" \
+    "BUSTER_ISA_INLINE void buster_isa_mm512_storeu_si512(void* p, __m512i a)\n{\n    __builtin_memcpy(p, &a, 64);\n}\n"
+#define BUSTER_EQ_LAYER_NAME(name, function) "#undef " name "\n#define " name " " function "\n"
+#define BUSTER_EQ_LAYER_KAND BUSTER_EQ_LAYER_NAME("_mm512_kand", "buster_isa_mm512_kand")
+#define BUSTER_EQ_LAYER_NAMES \
+    BUSTER_EQ_LAYER_KAND BUSTER_EQ_LAYER_NAME("_kand_mask16", "buster_isa_mm512_kand") BUSTER_EQ_LAYER_NAME("_mm512_undefined_epi32", "buster_isa_mm512_undefined_epi32") \
+    BUSTER_EQ_LAYER_NAME("_mm512_extracti64x4_epi64", "buster_isa_mm512_extracti64x4_epi64") BUSTER_EQ_LAYER_NAME("_mm512_loadu_si512", "buster_isa_mm512_loadu_si512") \
+    BUSTER_EQ_LAYER_NAME("_mm512_storeu_si512", "buster_isa_mm512_storeu_si512")
+#define BUSTER_EQ_LAYER_REST BUSTER_EQ_LAYER_AND BUSTER_EQ_LAYER_ANY BUSTER_EQ_LAYER_MOVES
+#define BUSTER_EQ_LAYER_FUNCTIONS BUSTER_EQ_LAYER_REST BUSTER_EQ_LAYER_HALF("imm & 1")
+#define BUSTER_EQ_LAYER_ALL BUSTER_EQ_LAYER_MACRO BUSTER_EQ_LAYER_FUNCTIONS BUSTER_EQ_LAYER_NAMES
+
+// Its list.
+#define BUSTER_EQ_LIST_MOVES "_mm512_loadu_si512\tevery input\t-\n_mm512_storeu_si512\tevery input\t-\n"
+#define BUSTER_EQ_LIST_KAND "_mm512_kand\tevery input\t-\n"
+#define BUSTER_EQ_LIST_MASK "_kand_mask16\tevery input\t-\n"
+#define BUSTER_EQ_LIST_OPEN "_mm512_undefined_epi32\tno defined result\t-\n"
+#define BUSTER_EQ_LIST_HALF(values) "_mm512_extracti64x4_epi64\tevery input\t" values "\n"
+#define BUSTER_EQ_LIST_REST BUSTER_EQ_LIST_MOVES BUSTER_EQ_LIST_KAND BUSTER_EQ_LIST_MASK BUSTER_EQ_LIST_OPEN
+#define BUSTER_EQ_LIST_ALL BUSTER_EQ_LIST_REST BUSTER_EQ_LIST_HALF("0-1")
+#define BUSTER_EQ_LIST_PENDING "pending\t#6407\n"
+
+typedef struct EqLayerCase EqLayerCase;
+struct EqLayerCase
+{
+    const char* what;
+    const char* header;
+    const char* list;
+    int result;       // the program's
+    const char* says; // a part of its output
+};
+
+static const EqLayerCase eq_layer_cases[] = {
+    { "no layer, and it is pending", "", BUSTER_EQ_LIST_PENDING BUSTER_EQ_LIST_ALL, 0, "Nothing is compared" },
+    { "a layer, and it is still pending", BUSTER_EQ_LAYER_ALL, BUSTER_EQ_LIST_PENDING BUSTER_EQ_LIST_ALL, 1, "Delete the line `pending`" },
+    { "no layer, but a complete list", "", BUSTER_EQ_LIST_ALL, 1, "has none, but its operations are in" },
+    { "a layer and its list", BUSTER_EQ_LAYER_ALL, BUSTER_EQ_LIST_ALL, 0, "6 operations, 5 proved for every input, 0 for chosen masks, 1 without a defined result, as the list has them" },
+    { "the macro without operations", BUSTER_EQ_LAYER_MACRO, BUSTER_EQ_LIST_PENDING, 2, "none of its operations" },
+    { "operations without the macro", BUSTER_EQ_LAYER_FUNCTIONS BUSTER_EQ_LAYER_NAMES, BUSTER_EQ_LIST_ALL, 2, "not its macro" },
+    { "a name whose function is missing", BUSTER_EQ_LAYER_ALL BUSTER_EQ_LAYER_NAME("_mm512_kor", "buster_isa_mm512_kor"), BUSTER_EQ_LIST_ALL, 2, "_mm512_kor isn't understood" },
+    { "a name for something else", BUSTER_EQ_LAYER_ALL BUSTER_EQ_LAYER_NAME("_mm512_kor", "kor"), BUSTER_EQ_LIST_ALL, 2, "_mm512_kor isn't understood" },
+    { "a function that has the name itself",
+      BUSTER_EQ_LAYER_ALL "#undef _mm512_kor\nBUSTER_ISA_INLINE __mmask16 _mm512_kor(__mmask16 a, __mmask16 b)\n{\n    return a;\n}\n", BUSTER_EQ_LIST_ALL, 2, "no operation of that name" },
+    { "parameters that can't be read",
+      BUSTER_EQ_LAYER_ALL "BUSTER_ISA_INLINE __mmask16 buster_isa_mm512_kor(int a, long b, int c, long d, int e, long f, int g, long h, int i)\n{\n    return 0;\n}\n" BUSTER_EQ_LAYER_NAME("_mm512_kor", "buster_isa_mm512_kor"),
+      BUSTER_EQ_LIST_ALL, 2, "_mm512_kor isn't understood" },
+    { "an immediate that the tool doesn't know",
+      BUSTER_EQ_LAYER_ALL "BUSTER_ISA_INLINE __m512i buster_isa_mm512_permutex_epi64(__m512i a, int imm)\n{\n    return a;\n}\n" BUSTER_EQ_LAYER_NAME("_mm512_permutex_epi64", "buster_isa_mm512_permutex_epi64"),
+      BUSTER_EQ_LIST_ALL, 1, "must be a constant integer" },
+    { "a name that the header lacks", BUSTER_EQ_LAYER_ALL, BUSTER_EQ_LIST_ALL "_mm512_kor\tevery input\t-\n", 1, "doesn't have it" },
+    { "a name that the list lacks", BUSTER_EQ_LAYER_ALL, BUSTER_EQ_LIST_MOVES BUSTER_EQ_LIST_KAND BUSTER_EQ_LIST_OPEN BUSTER_EQ_LIST_HALF("0-1"), 1, "needs the line: _kand_mask16\tevery input\t-" },
+    { "another name instead of one", BUSTER_EQ_LAYER_ALL, BUSTER_EQ_LIST_MOVES BUSTER_EQ_LIST_KAND "_kor_mask16\tevery input\t-\n" BUSTER_EQ_LIST_OPEN BUSTER_EQ_LIST_HALF("0-1"), 1, "_kor_mask16 is in" },
+    { "a name twice in the header", BUSTER_EQ_LAYER_ALL BUSTER_EQ_LAYER_KAND, BUSTER_EQ_LIST_ALL, 2, "_mm512_kand twice" },
+    { "a name twice in the list", BUSTER_EQ_LAYER_ALL, BUSTER_EQ_LIST_ALL BUSTER_EQ_LIST_OPEN, 2, "_mm512_undefined_epi32 twice" },
+    { "a weaker class than the list's", BUSTER_EQ_LAYER_ALL, BUSTER_EQ_LIST_MOVES BUSTER_EQ_LIST_KAND BUSTER_EQ_LIST_MASK "_mm512_undefined_epi32\tevery input\t-\n" BUSTER_EQ_LIST_HALF("0-1"), 1, "_mm512_undefined_epi32 has `no defined result`" },
+    { "a better class than the list's", BUSTER_EQ_LAYER_ALL, BUSTER_EQ_LIST_MOVES "_mm512_kand\tchosen masks\t-\n" BUSTER_EQ_LIST_MASK BUSTER_EQ_LIST_OPEN BUSTER_EQ_LIST_HALF("0-1"), 1, "`chosen masks` and -" },
+    { "a class that is none", BUSTER_EQ_LAYER_ALL, BUSTER_EQ_LIST_ALL "_mm512_kor\tmost inputs\t-\n", 2, "not NAME" },
+    { "an immediate more than the list's", BUSTER_EQ_LAYER_ALL, BUSTER_EQ_LIST_REST BUSTER_EQ_LIST_HALF("0"), 1, "the immediates 0,1, and" },
+    { "an immediate fewer than the list's", BUSTER_EQ_LAYER_ALL, BUSTER_EQ_LIST_REST BUSTER_EQ_LIST_HALF("0-2"), 1, "`every input` and 0-2" },
+    { "an immediate twice in the list", BUSTER_EQ_LAYER_ALL, BUSTER_EQ_LIST_REST BUSTER_EQ_LIST_HALF("0,1,1"), 2, "each once" },
+    { "a wrong function", BUSTER_EQ_LAYER_MACRO BUSTER_EQ_LAYER_REST BUSTER_EQ_LAYER_HALF("~imm & 1") BUSTER_EQ_LAYER_NAMES, BUSTER_EQ_LIST_ALL, 1, "not all of it is proved" },
+    { "a second name for a wrong function", BUSTER_EQ_LAYER_ALL BUSTER_EQ_LAYER_OR BUSTER_EQ_LAYER_NAME("_kor_mask16", "buster_isa_mm512_kand"), BUSTER_EQ_LIST_ALL "_kor_mask16\tevery input\t-\n", 1, "_kor_mask16: not all of it is proved" },
+};
+
+// Runs a case in a process of its own, whose files and output are in DIR.
+static pid_t eq_start_layer(const EqOptions* opt, const EqLayerCase* c, const char* dir)
+{
+    (void)fflush(stdout);
+    const pid_t pid = fork();
+    if (pid == 0)
+    {
+        char list[PATH_MAX];
+        char out[PATH_MAX];
+        EqUnit u = { .name = "layer" };
+        EqOptions o = { .clang = opt->clang, .ours = { opt->clang, NULL }, .objdump = opt->objdump, .second = u.source, .known = list, .jobs = 1u, .prove = true, .turns = BUSTER_EQ_LAYER_TURNS };
+        snprintf(list, sizeof(list), "%s/list", dir);
+        snprintf(out, sizeof(out), "%s/out", dir);
+        snprintf(o.dir, sizeof(o.dir), "%s", dir);
+        snprintf(u.source, sizeof(u.source), "%s/host_isa.h", dir);
+        eq_compilers[0] = "second";
+        bool ok = mkdir(dir, 0700) == 0 && eq_write_file(list, c->list) && freopen(out, "w", stdout) != NULL && dup2(STDOUT_FILENO, STDERR_FILENO) >= 0;
+        FILE* const header = ok ? fopen(u.source, "w") : NULL;
+        ok = header != NULL && fprintf(header, "#pragma once\n#include <immintrin.h>\n#ifndef __AVX512BW__\n#define BUSTER_ISA_INLINE static inline __attribute__((always_inline))\n%s#endif\n", c->header) > 0;
+        ok = header != NULL && fclose(header) == 0 && ok;
+        const int result = ok ? eq_run_layer(&o, &u) : 9;
+        (void)fflush(stdout);
+        _exit(result);
+    }
+    return pid;
+}
+
+// What the program says of small layers and lists.
+static bool eq_test_layers(const EqOptions* opt)
+{
+    const uint32_t count = sizeof(eq_layer_cases) / sizeof(eq_layer_cases[0]);
+    pid_t pids[sizeof(eq_layer_cases) / sizeof(eq_layer_cases[0])];
+    uint32_t right = 0u;
+    for (uint32_t i = 0u; i < count + opt->jobs; i += 1u)
+    {
+        char dir[64];
+        const uint32_t done = i - opt->jobs; // so many run at once
+        if (i >= opt->jobs && done < count)
+        {
+            const EqLayerCase* const c = &eq_layer_cases[done];
+            int status = 0;
+            char path[PATH_MAX];
+            snprintf(dir, sizeof(dir), "%.40s/layer%u", opt->dir, done);
+            snprintf(path, sizeof(path), "%s/out", dir);
+            const bool ended = pids[done] > 0 && waitpid(pids[done], &status, 0) == pids[done] && WIFEXITED(status);
+            char* const out = eq_read_text(path);
+            const bool fine = ended && WEXITSTATUS(status) == c->result && out != NULL && strstr(out, c->says) != NULL;
+            right += fine ? 1u : 0u;
+            if (!fine)
+            {
+                printf("wf_equiv: the layer with %s ends with %d and not %d and \"%s\": %.600s\n", c->what, WIFEXITED(status) ? WEXITSTATUS(status) : -1, c->result, c->says, out != NULL ? out : "");
+            }
+            free(out);
+            eq_remove_directory(dir);
+        }
+        if (i < count)
+        {
+            snprintf(dir, sizeof(dir), "%.40s/layer%u", opt->dir, i);
+            pids[i] = eq_start_layer(opt, &eq_layer_cases[i], dir);
+        }
+    }
+    printf("  layer      %u of %u small vector layers and lists are judged as they should be\n", right, count);
+    return right == count;
+}
+
+// How many operations of LAYER eq_check_layer calls wrong. It runs in a process of its own, without its output.
+static uint32_t eq_count_wrong(const EqLayer* layer)
+{
+    int status = 0;
+    (void)fflush(stdout);
+    const pid_t pid = fork();
+    if (pid == 0)
+    {
+        const bool quiet = freopen("/dev/null", "w", stdout) != NULL;
+        _exit(quiet ? (int)eq_check_layer(layer, NULL) : 9);
+    }
+    return pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) ? (uint32_t)WEXITSTATUS(status) : 9u;
+}
+
+// Whether each immediate and each kind of masks has to have a proof of its own.
+static bool eq_test_proofs(void)
+{
+    static const char half[] = "_mm512_extracti64x4_epi64";
+    static const char masked[] = "_mm512_mask_storeu_epi16";
+    static const struct
+    {
+        const char* what;
+        const char* operation;
+        const char* proved[6]; // what is behind the operation's name in those of the proved functions
+        uint32_t refused;      // how many of them say nothing new
+        bool covered;
+    } cases[] = {
+        { "both immediates", half, { "_0", "_1" }, 0u, true },
+        { "one immediate twice", half, { "_1", "_1" }, 1u, false },
+        { "one immediate", half, { "_1" }, 0u, false },
+        { "an immediate that there isn't", half, { "_0", "_2" }, 0u, false },
+        { "an immediate of 256", half, { "_0", "_1", "_256" }, 1u, true },
+        { "something behind an immediate", half, { "_0", "_1_low" }, 1u, false },
+        { "no immediate", half, { "_0", "" }, 1u, false },
+        { "all kinds of masks", masked, { "_low", "_low_and_all", "_high", "_high_and_all", "_repeated" }, 0u, true },
+        { "one kind of masks twice", masked, { "_low", "_low", "_high", "_high_and_all", "_repeated" }, 1u, false },
+        { "all kinds of masks but one, whose name starts another", masked, { "_low_and_all", "_high", "_high_and_all", "_repeated" }, 0u, false },
+        { "a function for all masks, which isn't written", masked, { "" }, 1u, false },
+        { "every input", "_mm512_kand", { "" }, 0u, true },
+        { "every input twice", "_mm512_kand", { "", "" }, 1u, true },
+        { "another operation, whose name starts with this one's", "_mm512_kand", { "n" }, 1u, false },
+        { "no proof", "_mm512_kand", { NULL }, 0u, false },
+    };
+    const uint32_t count = sizeof(cases) / sizeof(cases[0]);
+    uint32_t covered = 0u;
+    bool ok = true;
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        EqLayerLine line = { .class = cases[i].operation == masked ? EQ_LAYER_MASKS : EQ_LAYER_EVERY, .takes = cases[i].operation == half };
+        EqLayer layer = { .lines = &line, .count = 1u };
+        uint32_t refused = 0u;
+        snprintf(line.name, sizeof(line.name), "%s", cases[i].operation);
+        for (uint32_t k = 0u; k < 6u && cases[i].proved[k] != NULL; k += 1u)
+        {
+            char name[128];
+            snprintf(name, sizeof(name), "layer%s%s", cases[i].operation, cases[i].proved[k]);
+            refused += eq_note_proof(&layer, name) ? 0u : 1u;
+        }
+        const uint32_t wrong = eq_count_wrong(&layer);
+        covered += wrong == 0u ? 1u : 0u;
+        if (refused != cases[i].refused || wrong != (cases[i].covered ? 0u : 1u))
+        {
+            printf("wf_equiv: with proofs for %s, %u are refused, and %u operations are wrong\n", cases[i].what, refused, wrong);
+            ok = false;
+        }
+    }
+    printf("  proofs     %u sets of proofs of an operation, %u of which cover it\n", count, covered);
+    return ok;
+}
+
+// The functions that are written for a layer, to the letter: with each immediate where it belongs, a cast's defined part, and the kinds of masks.
+static bool eq_test_written_layer(const EqOptions* opt)
+{
+    static const char header[] = "\n"
+                                 "#define BUSTER_HOST_ISA_V3 1\n"
+                                 "BUSTER_ISA_INLINE __mmask16 buster_isa_mm512_kand(__mmask16 a, __mmask16 b)\n"
+                                 "BUSTER_ISA_INLINE __m512i buster_isa_mm512_undefined_epi32(void)\n"
+                                 "BUSTER_ISA_INLINE __m256i buster_isa_mm512_extracti64x4_epi64(__m512i a, int imm)\n"
+                                 "BUSTER_ISA_INLINE __m512i buster_isa_mm512_castsi128_si512(__m128i a)\n"
+                                 "BUSTER_ISA_INLINE void buster_isa_mm512_mask_storeu_epi16(void* p, __mmask32 k, __m512i a)\n"
+                                 "#define _mm512_kand buster_isa_mm512_kand\n"
+                                 "#define _kand_mask16 buster_isa_mm512_kand\n"
+                                 "#define _mm512_undefined_epi32 buster_isa_mm512_undefined_epi32\n"
+                                 "#define _mm512_extracti64x4_epi64 buster_isa_mm512_extracti64x4_epi64\n"
+                                 "#define _mm512_i32gather_epi32(index, base, scale) x\n"
+                                 "#define _mm512_castsi128_si512 buster_isa_mm512_castsi128_si512\n"
+                                 "#define _mm512_mask_storeu_epi16 buster_isa_mm512_mask_storeu_epi16\n";
+    static const char* const wanted[] = {
+        "uint64_t layer_mm512_kand(__mmask16 a, __mmask16 b) { return (uint64_t)_mm512_kand(a, b); }\n",
+        "uint64_t layer_kand_mask16(__mmask16 a, __mmask16 b) { return (uint64_t)_kand_mask16(a, b); }\n",
+        "void layer_mm512_extracti64x4_epi64_0(unsigned char* o, const unsigned char* a) { _mm256_storeu_si256((__m256i*)o, _mm512_extracti64x4_epi64(_mm512_loadu_si512(a), 0)); }\n",
+        "void layer_mm512_extracti64x4_epi64_1(unsigned char* o, const unsigned char* a) { _mm256_storeu_si256((__m256i*)o, _mm512_extracti64x4_epi64(_mm512_loadu_si512(a), 1)); }\n",
+        "void layer_mm512_i32gather_epi32_1(unsigned char* o, const unsigned char* a, const void* b) { _mm512_storeu_si512(o, _mm512_i32gather_epi32(_mm512_loadu_si512(a), b, 1)); }\n",
+        "void layer_mm512_i32gather_epi32_2(unsigned char* o, const unsigned char* a, const void* b) { _mm512_storeu_si512(o, _mm512_i32gather_epi32(_mm512_loadu_si512(a), b, 2)); }\n",
+        "void layer_mm512_i32gather_epi32_4(unsigned char* o, const unsigned char* a, const void* b) { _mm512_storeu_si512(o, _mm512_i32gather_epi32(_mm512_loadu_si512(a), b, 4)); }\n",
+        "void layer_mm512_i32gather_epi32_8(unsigned char* o, const unsigned char* a, const void* b) { _mm512_storeu_si512(o, _mm512_i32gather_epi32(_mm512_loadu_si512(a), b, 8)); }\n",
+        "void layer_mm512_castsi128_si512(unsigned char* o, const unsigned char* a) { _mm_storeu_si128((__m128i*)o, _mm512_castsi512_si128(_mm512_castsi128_si512(_mm_loadu_si128((const __m128i*)a)))); }\n",
+        "void layer_mm512_mask_storeu_epi16_low(void* a, __mmask16 b, const unsigned char* c) { _mm512_mask_storeu_epi16(a, (__mmask32)((__mmask32)b << 0 | (__mmask32)0 >> 16), _mm512_loadu_si512(c)); }\n",
+        "void layer_mm512_mask_storeu_epi16_low_and_all(void* a, __mmask16 b, const unsigned char* c) { _mm512_mask_storeu_epi16(a, (__mmask32)((__mmask32)b << 0 | ~(__mmask32)0 << 16), _mm512_loadu_si512(c)); }\n",
+        "void layer_mm512_mask_storeu_epi16_high(void* a, __mmask16 b, const unsigned char* c) { _mm512_mask_storeu_epi16(a, (__mmask32)((__mmask32)b << 16 | (__mmask32)0 >> 16), _mm512_loadu_si512(c)); }\n",
+        "void layer_mm512_mask_storeu_epi16_high_and_all(void* a, __mmask16 b, const unsigned char* c) { _mm512_mask_storeu_epi16(a, (__mmask32)((__mmask32)b << 16 | ~(__mmask32)0 >> 16), _mm512_loadu_si512(c)); }\n",
+        "void layer_mm512_mask_storeu_epi16_repeated(void* a, __mmask16 b, const unsigned char* c) { _mm512_mask_storeu_epi16(a, (__mmask32)(b * 0x00010001u), _mm512_loadu_si512(c)); }\n",
+    };
+    char path[PATH_MAX];
+    char* text = NULL;
+    size_t length = 0u;
+    EqLayer layer;
+    FILE* const out = open_memstream(&text, &length);
+    snprintf(path, sizeof(path), "%s/small.h", opt->dir);
+    bool ok = out != NULL && eq_write_file(path, header) && eq_write_layer(out, path, &layer) == EQ_LAYER_THERE;
+    ok = out != NULL && fclose(out) == 0 && ok;
+    const char* at = ok ? strstr(text, "\nuint64_t ") : NULL;
+    at = at != NULL ? at + 1 : "";
+    for (uint32_t i = 0u; i < sizeof(wanted) / sizeof(wanted[0]) && ok; i += 1u)
+    {
+        ok = strncmp(at, wanted[i], strlen(wanted[i])) == 0;
+        if (!ok)
+        {
+            printf("wf_equiv: the layer's function is %.*s\nand not %s", (int)strcspn(at, "\n"), at, wanted[i]);
+        }
+        at += ok ? strlen(wanted[i]) : 0u;
+    }
+    ok = ok && *at == '\0';
+    printf(ok ? "  written    the functions for 7 operations of a layer are as they should be\n" : "wf_equiv: the functions for a layer aren't as they should be\n");
+    free(text);
+    free(ok ? layer.lines : NULL);
+    return ok;
+}
+
+// Whether eq_immediates has just the immediates that clang accepts: the last one of each operation and none after it. Of the gathers' it takes 1, 2, 4
+// and 8 alone. A ternary operation's immediate is cut to 8 bits in clang's header, so there 256 is 0 again.
+static bool eq_test_immediates(const EqOptions* opt)
+{
+    static const char* const arguments[] = { "a, a, a", "a, a, a", "a, a", "a, a", "a, a", "a", "a", "a, b", "a", "a", "a, p", "a, 1, a, p", "a, 1, b, p", "d, d" };
+    const uint32_t count = sizeof(eq_immediates) / sizeof(eq_immediates[0]);
+    char calls[4u * sizeof(eq_immediates) / sizeof(eq_immediates[0])][96];
+    bool refused[4u * sizeof(eq_immediates) / sizeof(eq_immediates[0])];
+    uint32_t call_count = 0u;
+    uint32_t right = 0u;
+    char source[PATH_MAX];
+    char messages[PATH_MAX];
+    char mark[PATH_MAX + 32];
+    snprintf(source, sizeof(source), "%s/immediates.c", opt->dir);
+    snprintf(messages, sizeof(messages), "%s/immediates.txt", opt->dir);
+    FILE* const out = fopen(source, "w");
+    bool ok = out != NULL && sizeof(arguments) / sizeof(arguments[0]) == count && fprintf(out, "#include <immintrin.h>\n") > 0;
+    for (uint32_t i = 0u; i < count && ok; i += 1u)
+    {
+        const EqImmediate* const of = &eq_immediates[i];
+        const uint32_t values[4] = { of->powers ? 1u << (of->count - 1u) : of->count - 1u, of->powers ? 1u << of->count : of->count, 0u, 3u };
+        const bool cut = strstr(of->name, "_ternarylogic_") != NULL && of->count == 256u;
+        for (uint32_t v = 0u; v < (of->powers ? 4u : 2u) && ok; v += 1u)
+        {
+            snprintf(calls[call_count], sizeof(calls[0]), "%s(%s, %u)", of->name, arguments[i], values[v]);
+            refused[call_count] = v != 0u && !cut;
+            ok = fprintf(out, "void f%u(__m512i a, __m256i b, __m128d d, const void* p) { (void)%s; }\n", call_count, calls[call_count]) > 0;
+            call_count += 1u;
+        }
+    }
+    ok = out != NULL && fclose(out) == 0 && ok;
+    char* argv[] = { (char*)opt->clang, "-std=c17", "-march=x86-64-v4", "-fsyntax-only", "-ferror-limit=0", source, NULL };
+    ok = ok && !eq_run_tool(argv, NULL, messages);
+    char* const text = ok ? eq_read_text(messages) : NULL;
+    for (uint32_t i = 0u; i < call_count && text != NULL; i += 1u)
+    {
+        snprintf(mark, sizeof(mark), "%s:%u:", source, i + 2u);
+        const char* const here = strstr(text, mark);
+        const bool error = here != NULL && memmem(here, strcspn(here, "\n"), " error: ", 8u) != NULL;
+        right += error == refused[i] ? 1u : 0u;
+        if (error != refused[i])
+        {
+            printf("wf_equiv: clang %s %s, and eq_immediates says otherwise\n", error ? "refuses" : "accepts", calls[i]);
+        }
+    }
+    printf("  immediates %u of %u that %u operations take or don't take are as clang has them\n", right, call_count, count);
+    free(text);
+    return ok && text != NULL && right == call_count;
 }
 
 // ---------------------------------------------------------------------------
@@ -1508,8 +2272,13 @@ static bool eq_self_test(const EqOptions* opt, const EqUnit* units, uint32_t uni
     ok = eq_test_pairs(opt, &l) && ok;
     ok = eq_test_bools() && ok;
     ok = eq_test_layout(&l) && ok;
+    ok = eq_test_versions(opt) && ok;
     ok = eq_test_order() && ok;
     ok = eq_test_reports(opt) && ok;
+    ok = eq_test_proofs() && ok;
+    ok = eq_test_written_layer(opt) && ok;
+    ok = eq_test_immediates(opt) && ok;
+    ok = eq_test_layers(opt) && ok;
     ok = eq_test_symbols(opt) && ok;
     ok = eq_test_processor(opt, &l, units, unit_count) && ok;
     printf("[SELF-TEST wf_equiv] %s\n", ok ? "PASS" : "FAIL");

@@ -1,7 +1,8 @@
 # Wavefront: the machine code against clang's (`wf_equiv`, #6249)
 
 Whether our compilers' machine code does what clang's does, for every input. Part of [the wavefront guide](wavefront.md), which has the
-tools, the builds and the gates. [The checks guide](wavefront-checks.md) has the other checkers.
+tools, the builds and the gates. [The checks guide](wavefront-checks.md) has the other checkers. `wf_equiv pair` and `wf_equiv layer`, which compare
+two versions of a vector kernel, have [a guide of their own](wavefront-kernels.md).
 
 `wf_equiv` compares our machine code for each function of a C file with clang's at `-O0`, for every input: the same result,
 the same calls with the same arguments, the same memory, and no byte read or written that clang's code leaves alone. Nothing
