@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Where the values of an initializer go (#6113, #6114, #6115, #6120, #6205). Each case initializes a static object and an
-// automatic one alike; the harness prints the bytes of both. clang and gcc agree on every one. IW_CASE's objects have no
+// Where the values of an initializer go (#6113, #6114, #6115, #6120, #6205, #6307). Each case initializes a static object and an
+// automatic one alike; the harness prints the bytes of both. clang and gcc agree on every one but 99,
+// where gcc forgets the rest of a compound literal in the automatic object. IW_CASE's objects have no
 // padding that a member's value leaves unspecified, since both are zero but for what the initializer names.
 
 #include <stdint.h>
@@ -287,6 +288,39 @@ typedef struct
 } IwTextNumber;
 typedef IwTextNumber IwTextNumbers[3];
 
+// Unions in the elements of ranges (#6307): the holder, and its first member, start where the union's structure does.
+typedef struct
+{
+    int k;
+    union
+    {
+        struct
+        {
+            int a, b;
+        };
+        struct
+        {
+            struct
+            {
+                int c;
+            } q;
+            int d;
+        };
+    };
+} IwRanged;
+typedef struct
+{
+    IwRanged u;
+    IwRanged v[2];
+    union
+    {
+        IwPair p;
+        int x;
+    };
+} IwRangedHolder;
+typedef IwRanged IwRanged4[4];
+typedef IwRangedHolder IwRangedHolders3[3];
+
 #define IW_CASE(number, type, ...)                         \
     static type iw_static_##number = __VA_ARGS__;          \
     static uint32_t iw_case_##number(uint8_t* out)         \
@@ -517,6 +551,12 @@ IW_CASE(70, IwInts23, { [0 ... 1]={ 1, 2 }, [1][0]=5 })
 IW_CASE(71, IwRows, { [0 ... 1].x[0 ... 1].b=6 })
 IW_CASE(72, IwPairs3, { [0 ... 1]={ 1, 2 }, 3 })
 IW_CASE(73, IwTextNumbers, { [0 ... 1].s="ab", [1].n=2 })
+// A value for a range replaces what each of its elements had (#6307), and no more than that.
+IW_CASE(98, IwRanged4, { [0].d=1, [2].d=1, [0 ... 2]={ 7, 8, 9 }, [0].a=3, [1].a=4, [2].a=5 })
+IW_CASE(99, IwRanged4, { [1].d=1, [0 ... 2]=(IwRanged){ 7, 8, 9 }, [1].a=3 })
+IW_CASE(100, IwRangedHolders3, { [0].u.d=1, [1].v[0].d=1, [0 ... 2].u={ 7, 8, 9 }, [0].u.a=3, [0 ... 2].v={ { 4, 5, 6 } }, [1].v[0].a=2 })
+IW_CASE(101, IwRangedHolders3, { [0].v[0].d=1, [1].v[1].d=1, [0 ... 2].v[0 ... 1]={ 7, 8, 9 }, [0].v[0].a=3, [1].v[1].a=4 })
+IW_CASE(102, IwRangedHolders3, { [0].p={ 1, 2 }, [1].p.a=3, [0 ... 2].u={ 7, { 8 } }, [0].p.b=4, [1].p.b=5 })
 
 // clang-format on
 
@@ -595,6 +635,7 @@ static uint32_t (*const iw_cases[])(uint8_t* out) = {
     iw_case_72, iw_case_73, iw_case_74, iw_case_75, iw_case_76, iw_case_77, iw_case_78,
     iw_case_79, iw_case_80, iw_case_81, iw_case_82, iw_case_83, iw_case_84, iw_case_85, iw_case_86, iw_case_87,
     iw_case_88, iw_case_89, iw_case_90, iw_case_91, iw_case_92, iw_case_93, iw_case_94, iw_case_95, iw_case_96, iw_case_97,
+    iw_case_98, iw_case_99, iw_case_100, iw_case_101, iw_case_102,
 };
 
 uint32_t iw_count(void)

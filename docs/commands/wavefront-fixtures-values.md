@@ -79,6 +79,8 @@ Part of [the wavefront guide](wavefront.md).
   symbols) fails the unit with `initializer element is not a compile-time constant`, as clang does; the `values` suite
   keeps nine such refusals. An integer initializer it folds is stored the same way; one it cannot fold without an
   address (a floating operand) goes to the integer and floating paths, and `f` or `&x` alone skip the descent.
+  `*` of a function or of a pointer constant to one is the function again, so `*f`, `**f` and `&*f` are `f`'s address
+  ([#6164](https://github.com/buster14a/buster/issues/6164)); of a function pointer object it reads the object, which is refused.
   A string literal is an array lvalue in `.rodata`, so `&"XY"[1]`, `&*"XY"`, `&1["XY"]` and `L"XY" + 1` are
   relocations to it plus the scaled index ([#5860](https://github.com/buster14a/buster/issues/5860)). `"XY"[1]`
   folds to the element's value unless a pending `&` takes its address (`wf_ac_str_elem_addr_cold`); a pointer
@@ -132,6 +134,12 @@ Part of [the wavefront guide](wavefront.md).
   `sqlite3.c`, -249 on `shell.c` and +573 on Lua's units in `wf_eval_const_expr_cold` (1,918 of the 2,126 in the
   helper, for 29 narrowing casts), and by -4,568, -479 and -2,451 in `wf_eval_global_scalar_cold` (+37, +23 and +32
   on `llex.c`, `ltm.c` and `luac.c`, a register move per string literal).
+- `nan_fold.c` ([#6266](https://github.com/buster14a/buster/issues/6266)): NaNs in folded `float`, `double`,
+  `long double`, `__float128` and complex constants, bit for bit. `wf_float_fold_nan` gives an invalid operation
+  (`0.0 / 0.0`, infinity minus infinity, `0.0` times infinity) clang's positive quiet NaN, not x86's negative
+  one, and passes a NaN operand on with its sign, the first of two. The `self` gate compares `buster-wf-opt`'s objects
+  at `-O0` and `-O2` too. Finite results, zeros and infinities are controls. NaNs with a payload and signaling ones
+  aren't covered: no initializer that the engine folds makes one. Code that runs keeps the instruction's NaN.
 - `uint_fold.c` ([#5495](https://github.com/buster14a/buster/issues/5495)): integer constant expressions with
   unsigned and 64-bit operands in static initializers, case labels, enumerators and array sizes. Each value of
   `wf_eval_const_expr_cold` has a class, int, unsigned int, long or unsigned long (an `INT64` literal's pool type,
@@ -144,7 +152,7 @@ Part of [the wavefront guide](wavefront.md).
   unsigned too. `cmp`'s imm32 is sign-extended, so a case value outside `int32_t` (`case 97u - 98:`, `case
   4294967200:`) sets its switch's bit in `switch_wide` and the dispatch of a 64-bit switch loads such values into
   r11 (`wf_emit_switch_wide_cases_cold`); a negated `INT64` element (`-97u`) wraps in its type
-  (`wf_const_neg_i64_cold`). Objects of `sqlite3.c`, `shell.c` and Lua's 34 units are byte-identical.
+  (`wf_const_neg_i64_cold`), and so does the least `long` (#6216). Objects of `sqlite3.c`, `shell.c` and Lua's 34 units are byte-identical.
 - `stream_depth.c` ([#5453](https://github.com/buster14a/buster/issues/5453)): file-scope initializers longer than
   a tile, each followed by functions with nested blocks and another braced initializer. Such an initializer is
   lowered across tiles (`wf_try_begin_stream_init_cold`, `wf_stream_init_continue_cold`), and where a tile's part
@@ -182,7 +190,7 @@ Part of [the wavefront guide](wavefront.md).
 - `init_walk.c` ([#6113](https://github.com/buster14a/buster/issues/6113),
   [#6114](https://github.com/buster14a/buster/issues/6114), [#6115](https://github.com/buster14a/buster/issues/6115),
   [#6120](https://github.com/buster14a/buster/issues/6120), [#6205](https://github.com/buster14a/buster/issues/6205)):
-  97 initializers, each for a static object and an automatic one, whose bytes must be clang's. Both walks share these rules:
+  102 initializers, each for a static object and an automatic one, whose bytes must be clang's. Both walks share these rules:
   - **Designators** are read by `wf_init_designators_cold`. In a GNU range it names the last element. The walk
     initializes that one and goes on there, and the others are copies of it, relocations included, so a value is
     evaluated once (`init_range_gnu.c`, against gcc; [#5760](https://github.com/buster14a/buster/issues/5760)).
@@ -191,8 +199,9 @@ Part of [the wavefront guide](wavefront.md).
     had values before its last designator (`seen_lo`, `seen_hi`), and only a target among them is cleared first.
   - **A union** has the value of one member, so naming another one, or a part of it, clears it
     (`wf_init_union_switch_cold`). `init_notes` has the members that designators named, those of a range's
-    copies too, for as long as the initializer is read. It holds 2^22 and fails the compile when it is full. An
-    initializer inside another one takes its notes back when it ends (`wf_init_note_rewind`, `wf_driver --test`).
+    copies too, for as long as the initializer is read. It holds 2^22 and fails the compile when it is full. A value
+    for a range forgets what was noted about each of its elements (`wf_init_note_forget_rep_cold`,
+    [#6307](https://github.com/buster14a/buster/issues/6307)). An initializer inside another one takes its notes back when it ends (`wf_init_note_rewind`, `wf_driver --test`).
   - **Linear time:** a frame knows how many relocations and notes there were when it began, so taking a value back looks
     only at its own. Outer designators that come back to an array's elements would still look at all that the array has
     ([#6254](https://github.com/buster14a/buster/issues/6254)), so both are found by where they lie: the notes about the
@@ -201,7 +210,7 @@ Part of [the wavefront guide](wavefront.md).
     `data_reloc_index`, which has the relocation in each 8 bytes, and adds those it lacks. Whatever gives back the last of
     `data_relocs` calls `wf_data_reloc_index_cut`, and whatever else changes them, but for `wf_add_data_reloc_cold` and
     `wf_data_reloc_remove_cold`, calls `wf_data_reloc_index_drop`. `wf_driver --test`
-    counts what is looked at for 21 kinds of element (`wf_test_replaced_values`) and compares the
+    counts what is looked at for 24 kinds of element (`wf_test_replaced_values`) and compares the
     index's addresses with those of the plain look (`wf_test_reloc_index`), and `init_outer.c` has the values.
   - **Without braces**, a union takes one value or one member's: `wf_init_field_after_cold` steps every walk behind it,
     also when it starts with a bit-field or holds an anonymous struct.
@@ -297,16 +306,16 @@ Part of [the wavefront guide](wavefront.md).
   string literal in parentheses, `("ab")` or `(("a" "b"))`, which clang and gcc take as the literal though C17
   6.7.9p14 names only the bare one. Every place that sizes, counts or stores such an array finds the literal with
   `wf_init_str_pos`: the first piece when the parentheses hold only the literal and are the whole initializer, else
-  the token it was given, so `("ab")[1]` stays an expression. The literal must fit the element type
-  (`wf_init_str_fits_cold`): outside braces another type is refused, and in braces the literal is left to the
-  element, whose own rules apply. A bare literal's element type is not checked yet. A member takes a literal whole
-  only if its elements are characters (`wf_init_str_elem_size`); rows of 1, 2 or 4 bytes each take one by brace
-  elision. The `values` suite also requires the same object with and without the parentheses at file scope. Function bodies
+  the token it was given, so `("ab")[1]` stays an expression. The literal, bare or not, must fit the element type
+  (`wf_init_str_cold`, [#5977](https://github.com/buster14a/buster/issues/5977)): `float a[3] = "ab"` and
+  `char a[] = L"ab"` are refused, and so is such a literal in braces for an array of numbers. In braces a pointer or
+  `_Bool` element takes the literal's address, so `_Bool a[3] = {"ab"}` is one `true`, and rows and structures take
+  the literal by brace elision. An enumeration has its integer type here, so `U"ab"` fits an array of one. The `values` suite also requires the same object with and without the parentheses at file scope. Function bodies
   may differ in frame size alone, which follows the body's token count.
 - `string_value.c`: where a string literal does and does not stand for the whole array. An array type of unknown
   size that reaches the declaration whole, from a later declarator of a list or a typedef, takes its count from the
   literal as `b[]` does ([#5938](https://github.com/buster14a/buster/issues/5938)). Inside braces a literal
-  initializes a character array only if it is the whole value (`wf_init_whole_str_cold`); `"abc"[2]` is a character,
+  initializes a character array only if it is the whole value (`wf_init_whole_str`); `"abc"[2]` is a character,
   which brace elision gives to the first element ([#5939](https://github.com/buster14a/buster/issues/5939)).
 - `elide.c` ([#5375](https://github.com/buster14a/buster/issues/5375)): values that leave out struct elements'
   braces, in globals, locals and static locals, from separate tokens and from the lexer's packed byte runs, and GNU

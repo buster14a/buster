@@ -624,7 +624,7 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
             ds.wf_ty = wf_ty_scalar(2u, saw_unsigned);
         }
     }
-    if (ds.seen && (ds.quals & BUSTER_WF_OPT_Q_ATOMIC) != 0u && ds.wf_ty != 0u)
+    if (ds.seen && (ds.quals & BUSTER_WF_OPT_Q_ATOMIC) != 0u) // char is type 0, too
     {
         ds.wf_ty = wf_atomic_adjust_type_cold(eng, ds.wf_ty);
     }
@@ -1349,16 +1349,6 @@ static void wf_b1d_eval_static_init(WfB1FnCtx* fc, const uint8_t* kinds, const u
     WfEngine* const eng = fc->eng;
     const WfB1ModuleCtx* const mc = fc->mc;
     const uint32_t undo = eng->undo_count;
-    uint32_t str_s = 0u;
-    uint32_t str_e = 0u;
-    if ((wty & BUSTER_WF_TY_ARRAY) != 0u && wf_str_group_end_cold(kinds, init_s, init_e, &str_s, &str_e) == init_e)
-    {
-        const uint32_t ety = wf_ty_deref_ext(eng, wty);
-        if (!wf_ty_is_vec_cast_int(ety) || wf_type_byte_size(eng, ety) != wf_str_adj_width(eng, str_s, str_e))
-        {
-            wf_b1_invalid(eng, "array initialized from a string literal of another element type");
-        }
-    }
     for (uint32_t p = init_s; p < init_e; p += 1u)
     {
         const uint32_t id = kinds[p] == WF_TOK_IDENT ? datas[p] : 0u;
