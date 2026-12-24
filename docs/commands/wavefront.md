@@ -371,7 +371,8 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   its detectors miss nothing an optimized build would catch, and its first run at `-O0` caught `--test` handing the lexer
   an unpadded buffer). A step that reaches its time limit is reported as `[time] FAIL: ran out of time after N s`, with its command, before the
   gate's own message, and no child of it runs on: each command has its own process group,
-  and a guard process ends those that still run when `wf_gates` itself is ended (#6245). The `self` gate runs `--test` and its fixture suites at once, `values` its jobs in
+  and a guard process ends those that still run when `wf_gates` itself is ended (#6245).
+  That needs Linux 6.9 or later, and `wf_gates` stops at once on an older kernel. The `self` gate runs `--test` and its fixture suites at once, `values` its jobs in
   a process per CPU; the `rad` gate runs the
   five clang -O0 reference compiles at once. The nine gates before `skip` took 46 to 50 s in a 4-CPU container (59.0 s
   before, 108.8 s before that); the `skip` gate adds four trace-census runs of about 0.2 s together.

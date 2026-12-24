@@ -376,6 +376,23 @@ static void wf_guard_run(int socket)
     }
 }
 
+// Whether this kernel signals a process group through a pidfd; says so if it doesn't. Signal 0 reaches no one, and this process
+// need not lead its group.
+static bool wf_guard_supported(void)
+{
+    const int self = (int)syscall(SYS_pidfd_open, getpid(), 0u);
+    const bool ok = self >= 0 && (syscall(SYS_pidfd_send_signal, self, 0, NULL, BUSTER_WF_PIDFD_SIGNAL_GROUP) == 0 || errno == ESRCH);
+    if (!ok)
+    {
+        fprintf(stderr, "wf_gates: needs Linux 6.9 or later, whose pidfd_send_signal reaches a process group (PIDFD_SIGNAL_PROCESS_GROUP): %s\n", strerror(errno));
+    }
+    if (self >= 0)
+    {
+        (void)close(self);
+    }
+    return ok;
+}
+
 // Starts this process's guard, in a session of its own, so that what ends this process doesn't end it. False if it can't.
 static bool wf_guard_start(void)
 {
@@ -6596,7 +6613,7 @@ static int wf_gates_main(int argc, char** argv)
 int main(int argc, char** argv)
 {
     int result = 1;
-    if (!wf_guard_start())
+    if (!wf_guard_supported() || !wf_guard_start())
     {
         // It has said so.
     }
