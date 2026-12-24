@@ -494,6 +494,12 @@ static inline bool wf_tok_is_stray(uint8_t k)
     return k == WF_TOK_STRAY || k == WF_TOK_PP_STR || k == WF_TOK_PP_PASTE;
 }
 
+// A control byte that begins no C token (#5914), as to clang and gcc. NUL, tab, LF, VT, FF and CR are white space.
+static inline bool wf_is_control_stray(uint8_t c)
+{
+    return (c != 0u && c < ' ' && (c < '\t' || c > '\r')) || c == 0x7fu;
+}
+
 // The diagnostic for a stray byte that begins no C token (#5450), or for a '#' or a '%:' that starts no directive
 // (#5912). A '"' is a string literal its line leaves open (#5894).
 static inline const char* wf_stray_reason(uint8_t c)
@@ -506,6 +512,10 @@ static inline const char* wf_stray_reason(uint8_t c)
     else if (c == '`')
     {
         reason = "stray '`' in program";
+    }
+    else if (wf_is_control_stray(c))
+    {
+        reason = "stray control character in program";
     }
     else if (c == '\\')
     {

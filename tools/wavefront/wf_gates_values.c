@@ -1743,6 +1743,37 @@ static const WfVlRow wf_vl_stray[] = {
     { "#define H %:\nint f(void) { return H 1; }", NULL, false },
     { "#define ID(x) x\nint x = ID(#) 1;", NULL, false },
     { "#define H #\n#if H\n#endif", NULL, false },
+    // The control bytes (#5914), each at its own offset in the lexer's 64-byte block.
+    { " int x = 1 \001;", NULL, false },
+    { "                    int x = 1 \002;", NULL, false },
+    { "                                       int x = 1 \003;", NULL, false },
+    { "                                                          int x = 1 \004;", NULL, false },
+    { "             int x = 1 \005;", NULL, false },
+    { "                                int x = 1 \006;", NULL, false },
+    { "                                                   int x = 1 \007;", NULL, false },
+    { "      int x = 1 \010;", NULL, false },
+    { "                         int x = 1 \016;", NULL, false },
+    { "                                            int x = 1 \017;", NULL, false },
+    { "                                                               int x = 1 \020;", NULL, false },
+    { "                  int x = 1 \021;", NULL, false },
+    { "                                     int x = 1 \022;", NULL, false },
+    { "                                                        int x = 1 \023;", NULL, false },
+    { "           int x = 1 \024;", NULL, false },
+    { "                              int x = 1 \025;", NULL, false },
+    { "                                                 int x = 1 \026;", NULL, false },
+    { "    int x = 1 \027;", NULL, false },
+    { "                       int x = 1 \030;", NULL, false },
+    { "                                          int x = 1 \031;", NULL, false },
+    { "                                                             int x = 1 \032;", NULL, false },
+    { "                int x = 1 \033;", NULL, false },
+    { "                                   int x = 1 \034;", NULL, false },
+    { "                                                      int x = 1 \035;", NULL, false },
+    { "         int x = 1 \036;", NULL, false },
+    { "                            int x = 1 \037;", NULL, false },
+    { "                                               int x = 1 \177;", NULL, false },
+    { "#define AT \001\nint g(void) { return 1 AT 2; }", NULL, false },
+    { "#define ID(x) x\nint f(void) { return ID(1 \177 2); }", NULL, false },
+    { "#if 1 \032\n#endif", NULL, false },
 };
 
 static const WfVlRow wf_vl_line_open[] = {
@@ -2016,9 +2047,9 @@ static const WfVlGroup wf_vl_groups[] = {
     // An incomplete 0x/0b pp-number is valid only in preprocessing (#5448): stringizing keeps its spelling (str_int.c), but
     // one that survives into code or #if is refused.
     { "incomplete pp-number", BUSTER_WF_VL_ROWS(wf_vl_number), .pattern = "invalid suffix|invalid digit" },
-    // '@', '`', '\\', or a '#' or '%:' that starts no directive (#5912), in active code, a used macro's body, a macro argument
+    // '@', '`', '\\', a control byte (#5914), or a '#' or '%:' that starts no directive (#5912), in active code, a used macro's body, a macro argument
     // that survives, or a #if line (#5450). stray.c has the places where clang accepts them.
-    { "stray", BUSTER_WF_VL_ROWS(wf_vl_stray), .pattern = "stray '(.|%:)' in program" },
+    { "stray", BUSTER_WF_VL_ROWS(wf_vl_stray), .pattern = "stray ('(.|%:)'|control character) in program" },
     // A #line filename that does not close on its line (at the end of the file, before a newline, after an escaped backslash):
     // it was scanned to the source arena's capacity, and a batch or the fuzzer's reused engine then decoded it over its own
     // source (#5761's merge-queue fuzz campaign).

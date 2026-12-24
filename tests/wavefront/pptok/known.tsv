@@ -12,10 +12,6 @@
 #5913	0x1e+1	live,live-argument,live-list	31
 #5913	0x1e+1	live-twice	62
 #5913	0x1e+1	live-function,live-static,live-case,if	1
-// #5914: a control byte is taken for white space.
-#5914	\x01	str,str-nested,str-body	""
-#5914	\x01	str-variadic	", z"
-#5914	\x01	str-neighbours	"( )"
 // #5915: universal character names and UTF-8 in identifiers.
 #5915	\xc3\xa9	if,if-argument,if-body	refused
 #5915	\\u00e9	str,str-nested,str-body	"\\u00e9"
@@ -54,7 +50,6 @@
 #5916	...	if,if-argument,if-body	1
 #5916	+ +	if,if-argument,if-body	1
 #5916	a . b	if,if-argument,if-body	1
-#5916	\x01	if,if-argument,if-body	1
 // #5917: a malformed escape in a string literal.
 #5917	"\\x"	live,live-argument,live-body	0
 #5917	"\\x"	live-function,live-static	1
