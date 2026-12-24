@@ -714,6 +714,10 @@ static void wf_ai_bind(WfEngine* eng, uint32_t id, WfBind b, WfTypeCode code)
 
 // Gives the names of the body their file-scope meaning: what the lowest undo entry of each put aside. st's bit of a
 // name may be another's, whose own meaning is then hidden from a body that doesn't use it.
+//
+// Where the caller has tags of its own, at least one entry at depth 0 goes above them. Each `}` of the body drops the tags of the
+// deeper blocks (wf_tag_pop_to_brace_cold), and the body's depths start at 1 again, so it would take the caller's for its own
+// (#6199).
 BUSTER_WF_AI_TEXT
 static void wf_ai_hide_caller(WfEngine* eng, const WfAlwaysInlineFn* f)
 {
@@ -750,6 +754,10 @@ static void wf_ai_hide_caller(WfEngine* eng, const WfAlwaysInlineFn* f)
                 wf_tag_bind_local(eng, tid, eng->tag_undo[t].prev, 0u);
             }
         }
+    }
+    else if (eng->tag_undo_count != 0u)
+    {
+        wf_tag_bind_local(eng, 0u, 0u, 0u); // of no name
     }
 }
 
