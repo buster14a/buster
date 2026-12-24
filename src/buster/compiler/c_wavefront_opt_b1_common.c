@@ -778,6 +778,7 @@ static bool wf_b1_mod_ctx_init(WfB1ModuleCtx* mc, WfEngine* eng, WfOptModule* mo
     memset(mc, 0, sizeof(*mc));
     mc->eng = eng;
     mc->mod = mod;
+    mod->isa = eng->opt->cfg.isa_mask;
     mc->ssa = ssa;
     mc->sym_rodata = BUSTER_WF_IR_SYM_NONE;
     mc->sym_data_anon = BUSTER_WF_IR_SYM_NONE;

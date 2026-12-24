@@ -1,9 +1,16 @@
 # Vectors and masks in `buster-wf-opt`
 
-**Status: a design.** Built so far: the encoder's vector and mask instructions
-([#6125](https://github.com/buster14a/buster/issues/6125)). It says how the optimizing path keeps 32- and 64-byte
-vectors and masks in registers: the IR's rows, the machine records, the registers, the spill slots, the calls and the
-encoding. Part of [#5520](https://github.com/buster14a/buster/issues/5520). Measurements are from the Ryzen 7 9700X.
+**Status: a design that is being built** ([#6125](https://github.com/buster14a/buster/issues/6125)). It says how the
+optimizing path keeps 32- and 64-byte vectors and masks in registers: the IR's rows, the machine records, the registers,
+the spill slots, the calls and the encoding. Part of [#5520](https://github.com/buster14a/buster/issues/5520). There are:
+
+- **The encoder's** vector and mask instructions.
+- **Wide values in registers,** loaded, stored, copied, chosen, passed and returned, with their slots and `vzeroupper`
+  ([the optimizer's guide](commands/wavefront-optimizer.md#values-of-32-and-64-bytes-in-registers-6125)). [Where that
+  differs](#what-is-built) from the text here is said below.
+
+Arithmetic on them, masks, gathers and scatters aren't, and no C source makes a wide value yet. Measurements are from the
+Ryzen 7 9700X.
 Those without a link are in [this design's
 record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-vector-design-2026-12-23).
 
@@ -23,8 +30,8 @@ K-Emit writes the instructions out, and K-Enc encodes them. B2 is K-Match and K-
 - [Machine records](#machine-records), [registers](#registers), [borrowing and edges](#borrowing-and-edges), [gathers
   and scatters](#gathers-and-scatters)
 - [Calls and upper halves](#calls-and-upper-halves), [the stack](#the-stack), [the encoder](#the-encoder)
-- [Worked cases](#worked-cases), [what stage 1 runs into](#what-stage-1-runs-into), [stages](#stages),
-  [evidence](#evidence), [left open](#left-open)
+- [Worked cases](#worked-cases), [what stage 1 runs into](#what-stage-1-runs-into), [stages](#stages), [what is
+  built](#what-is-built), [evidence](#evidence), [left open](#left-open)
 
 ## Types and features
 
@@ -62,8 +69,7 @@ The IR's verifier checks an operation against both sets, and a value's type agai
 an instruction outside the first set only for the builtin that names it. Keeping such a builtin's values in registers
 would need the IR to say which blocks a check guards. That is [left open](#left-open).
 
-`WfOptFunc` has no such field today, and the binary dump doesn't store one. Both sets go into the dump's next version.
-An older dump reads as baseline.
+`WfOptFunc.isa` is the first set, and the binary dump has it from version 3 on. The second has no field yet.
 
 ## Rows in the IR
 
@@ -210,8 +216,7 @@ lanes" and the mask register, and `width` is the length in bytes.
 | 32 to 39 | `k0` to `k7` | Masks in `k1` to `k6`. `k7` for gathers and scatters, `k0` for moves on edges |
 | 48 to 63 | `zmm16` to `zmm31` | Wide values first, in functions with AVX-512 |
 
-`BUSTER_WF_B2_PHYS_REG_COUNT` becomes 64, so a location from 64 on is a spill slot. A set of registers still fits 64
-bits.
+`BUSTER_WF_B2_PHYS_REG_COUNT` is 64, so a location from 64 on is a spill slot. A set of registers still fits 64 bits.
 
 - **The upper half is a preference, not a rule.** In [#3826](https://github.com/buster14a/buster/issues/3826) it removed
   all 4.63 million `vzeroupper` that speedtest1 ran. Forcing it cost 1,516 more spills.
@@ -236,11 +241,10 @@ An operation whose operands are all in slots borrows registers for the time it r
 
 - **A borrowed register is saved whole,** whatever it is borrowed for: 8 bytes for a general register or a mask, and for
   a vector register 16 bytes, or the size of a wide slot in a function that has wide values. Saving less loses the upper
-  half of a value that isn't part of the operation, which happens today with 16-byte ones
+  half of a value that isn't part of the operation, which happened with 16-byte ones
   ([#6100](https://github.com/buster14a/buster/issues/6100)).
 - **Masks need emergency slots too,** because `k0` can't be a write mask.
-- **For a wide value,** borrow from `zmm16` to `zmm31` first. `wf_b2_soa_emit_pick_scratch` takes the lowest free
-  register today, which would be `zmm0`.
+- **For a wide value,** borrow from `zmm16` to `zmm31` first (`wf_b2_first_reg`).
 - **At most four registers** are borrowed by one operation: a masked comparison takes two vectors and two masks. There
   is room for six (`BUSTER_WF_B2_BORROWED`).
 
@@ -249,8 +253,8 @@ An operation whose operands are all in slots borrows registers for the time it r
 - **`k0` carries a mask from slot to slot,** and does nothing else.
 - **A cycle is broken through an emergency slot,** for masks as for vectors. `k0` can't hold the saved mask as well: a
   cycle can contain a move from slot to slot, which would overwrite it. The experiment's checker found this.
-- **A vector register is borrowed once for an edge,** not once for each move. A value of up to 8 bytes goes through a
-  general register if one is free.
+- **A vector register is borrowed once for an edge,** not once for each move: one that none of the moves left reads or
+  writes is saved for all of them. While there is none, each move saves one for itself.
 
 ## Gathers and scatters
 
@@ -289,10 +293,9 @@ where a wide argument or result is in a register:
 | A call | The call **passes** a wide value in a register. If it only returns one, `vzeroupper` stays |
 | A return | The function **returns** a wide value in a register. If it only takes one, `vzeroupper` stays |
 
-K-Match sets bit `0x10` of `cc_scale` on the call or return where the right column holds. It is the only free bit on
-both. B2 reports "dirty" beside the records, and K-Emit writes `vzeroupper` if it is set and the bit isn't. Library
-calls that K-Emit makes itself (`wf_ke_call`, for `memcpy` or `__divti3`) pass nothing wide, and get it in every dirty
-function.
+K-Emit finds both out by itself. Its first pass over the records sees every write and every argument, those of the edges
+too (`wf_ke_wide_needs`), so B2 reports nothing and the records need no bit for it. Library calls that K-Emit makes itself
+(`wf_ke_call`, for `memcpy` or `__divti3`) pass nothing wide, and get it in every dirty function.
 
 **2. VEX forms for scalars.** An SSE instruction keeps the upper bits of its result's register, so it waits for that
 register's last writer. In a dirty function, scalar and 16-byte SSE instructions take their VEX forms. The registers and
@@ -326,7 +329,7 @@ rsp ->  outgoing arguments
 - **16-byte slots** keep today's displacements from `rbp`. A one-byte displacement reaches 8 of them, where it would
   reach 2 of 64 bytes, and `wf_b2_soa_color_spills` puts the 8 hottest there.
 - **Wide slots** are all of one size, 32 or 64 bytes, by the function's widest value. Slot `j` is at
-  `rsp + outgoing + j * size`, where `outgoing` is rounded up to a multiple of `size`.
+  `rsp + outgoing + j * size`, where `outgoing` is rounded up to a multiple of `size` (`wf_ke_wide_needs`).
 - **`rsp`** is rounded down after `sub rsp` to a multiple of 16, of `size`, and of what the arguments need.
   `wf_ke_align_stack` does this for arguments today. The prologue up to `sub rsp` doesn't change, because `.eh_frame` is
   read from it.
@@ -338,7 +341,7 @@ rsp ->  outgoing arguments
   refuses them, as today.
 
 **How B2 names a wide slot.** Only K-Emit knows `outgoing`, so B2 writes `j * size` as the displacement of slot `j`, and
-K-Emit adds the rest. Today a spill slot's displacement is always negative, so one of zero or more is a wide slot.
+K-Emit adds the rest. A slot of 16 bytes always has a negative one, so one of zero or more is a wide slot.
 **This holds only for accesses to spill slots:** `SPILL_STORE`, `RELOAD_LOAD`, a folded spill, and an argument,
 parameter or mask taken from its slot. An ordinary access to a local can have a positive displacement: `a[5]`
 of an array of 4, in a branch that never runs. The checker and the interpreter work with B2's numbers and need no
@@ -496,16 +499,14 @@ stays isolated, and no instruction outside its block goes beyond v3.
 
 ## What stage 1 runs into
 
-Places on `main` that assume 16-byte vectors or 32 registers, by file (`c_wavefront_opt_...`):
+Places on `main` that what is left of stage 1 has to change, by file (`c_wavefront_opt_...`):
 
 | File | What |
 | --- | --- |
-| `b2_soa.c` | `wf_b2_soa_emit_pick_scratch` and `..._slow` use 16-bit sets, and the slow one never frees a mask register. K-LiveDCE finds calls by a range of opcodes (`v_call_lo`) and in three more tests by name, so it would lose a scatter's operands |
-| `b2_edge.c` | `wf_b2_emit_edge_move_slot_to_slot` and `wf_b2_resolve_parallel_edge` cut the set of busy registers to 16 bits, and fall back to `xmm15` and `k7` |
+| `b2_soa.c` | `wf_b2_soa_emit_pick_scratch_slow` never frees a mask register. K-LiveDCE finds calls by a range of opcodes (`v_call_lo`) and in three more tests by name, so it would lose a scatter's operands |
+| `b2_edge.c` | `wf_b2_edge_borrow` falls back to `k7` for a mask |
 | `t1.c`, `t3.c` | They too find an operand list by the opcodes of calls |
 | `b2_verify.c` | `wf_b2v_allocatable` refuses `k0` everywhere. Edge moves need it |
-| `emit.c` | `WfEmitCopies` holds 32 registers, and shifts 1 by a register's number in 32 bits. `wf_ke_params` masks a register's number with 31, which turns `zmm16`, number 48, into `zmm0`. `wf_ke_move` and `wf_ke_swap` move 16 bytes |
-| `emit.c` | `wf_ke_ops` subtracts the saved registers' size from every frame displacement. It, `wf_ke_args`, `wf_ke_params` and the edges have to turn a wide slot's into one from `rsp`, in functions that have any. The others keep today's loop |
 | `codegen.c` | `wf_opt_codegen_append` aligns a function's constants to 16 bytes |
 | `b2.h` | `wf_b2_type_is_wide` means `__int128` and `long double` |
 
@@ -523,6 +524,22 @@ Removing `enc_wide.c` also touches `wf_opt_enc_test.c`, `wf_opt_enc_wide_test.c`
 | **4** | More blends folded into their operations. Three-operand forms for scalars with AVX | Unclaimed | Runtime on the 9700X |
 
 Every stage keeps 1a's gate for code without wide values. Stage 1a has no other effect to measure than its compile time.
+
+## What is built
+
+[#6125](https://github.com/buster14a/buster/issues/6125) has the pull requests of stage 1. After the encoder (#6143), and the
+native runs of the generated functions (#6146), one brought stage 1a without masks, and from 1b the moves, the calls and
+`vzeroupper`. It moves wide values about and computes nothing with them, so that a mistake in the allocator or the frame,
+which silently loses half of a value, is looked for alone. Next come arithmetic with the table, wide constants and VEX
+forms, then masks, then gathers and scatters.
+
+Where it went another way than this text first said:
+
+- **K-Emit decides about `vzeroupper` alone,** without a report from B2 and without a bit in the records.
+- **A value of up to 8 bytes on an edge** goes from slot to slot through a register of its own class, as before, and not
+  through a general one.
+- **SSE beside wide values stays SSE** until the VEX forms are there. That is right and slow, and nothing makes such code
+  yet.
 
 ## Evidence
 

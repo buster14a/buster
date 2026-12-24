@@ -4,7 +4,8 @@
 // Resolves arbitrary simultaneous { dst_loc := src_loc } assignments across GPR, XMM, K-mask, and spill slots:
 //   - Drains acyclic chains via ready queue (O(k)).
 //   - Breaks pure GPR cycles with XCHG (zero scratch registers).
-//   - Breaks XMM/K/slot cycles via free register or dedicated emergency scratch_slot.
+//   - Breaks XMM/K/slot cycles via a dedicated emergency slot.
+//   - Moves from slot to slot go through a free register or a borrowed one, which is saved whole.
 //   - Emits rematerializable constants/frame-addrs last (zero clobber of pending sources).
 // Zero recursion, single return per function, zero goto.
 #pragma once
@@ -14,8 +15,8 @@
 typedef struct WfB2ParCopy WfB2ParCopy;
 struct WfB2ParCopy
 {
-    uint32_t dst_loc;    // 0..39 phys reg, 40+slot for spill slot
-    uint32_t src_loc;    // 0..39 phys reg, 40+slot for spill slot, UINT32_MAX = remat
+    uint32_t dst_loc;    // phys reg, BUSTER_WF_B2_PHYS_REG_COUNT + slot for spill slot
+    uint32_t src_loc;    // the same, UINT32_MAX = remat
     uint32_t src_val;    // SSA value ID to rematerialize when src_loc == UINT32_MAX
     uint8_t width;
     uint8_t rclass;
@@ -29,6 +30,7 @@ struct WfB2MopBuf
     WfOptPhysMop* mops;
     WfOptPhysCert* certs; // NULL when !record_certs
     uint32_t borrowed; // the most registers that one operation saved to use them
+    uint32_t wide_borrowed; // of the wide emergency slots, how many have a use
     uint64_t scratch_rmask; // registers written as scratch, which the allocation itself may never have used
     uint32_t count;
     uint32_t cap;
@@ -69,11 +71,52 @@ static inline void wf_b2_emit_pmop(WfB2MopBuf* buf, WfOptPhysMop pm, WfOptPhysCe
     }
 }
 
-static inline int32_t wf_b2_slot_disp(uint16_t slot, uint32_t static_alloca_bytes)
+// Where the spill slots are (WfOptB2FuncOut): those of 16 bytes for values, their emergency slots, in a function with wide values
+// those of WIDE_BYTES, and their emergency slots.
+typedef struct WfB2Slots WfB2Slots;
+struct WfB2Slots
+{
+    uint32_t static_alloca_bytes; // of the locals, which lie above the slots of 16 bytes
+    uint16_t scratch;             // the first emergency slot of 16 bytes
+    uint16_t wide_first;          // the first wide slot; UINT16_MAX without wide values
+    uint16_t wide_scratch;        // the first wide emergency slot
+    uint8_t wide_bytes;           // 32 or 64, or 0 without wide values
+    bool upper;                   // the function has xmm16 to xmm31
+};
+
+// The wide emergency slots on an edge: for a cycle's value, and for a borrowed register of xmm0 to xmm15 and one of xmm16 to
+// xmm31. An operation's borrowed registers take them from the first on.
+#define BUSTER_WF_B2_WIDE_LENT 1u
+
+static inline int32_t wf_b2_slot_disp(const WfB2Slots* slots, uint16_t slot)
 {
     // Frame layout: [rbp - 8 .. -static_alloca_bytes] for static allocas, followed by 16-byte aligned spill slots.
-    const uint32_t base = (static_alloca_bytes + 15u) & ~15u;
-    return -(int32_t)(base + ((uint32_t)slot + 1u) * 16u);
+    const uint32_t base = (slots->static_alloca_bytes + 15u) & ~15u;
+    return slot < slots->wide_first ? -(int32_t)(base + ((uint32_t)slot + 1u) * 16u) : (int32_t)((uint32_t)(slot - slots->wide_first) * slots->wide_bytes);
+}
+
+// Wide emergency slot NTH, which has a use now.
+static inline uint16_t wf_b2_wide_emergency(WfB2MopBuf* buf, const WfB2Slots* slots, uint32_t nth)
+{
+    buf->wide_borrowed = nth + 1u > buf->wide_borrowed ? nth + 1u : buf->wide_borrowed;
+    return (uint16_t)(slots->wide_scratch + nth);
+}
+
+// The registers that a value of class RCLASS can be in. xmm16 to xmm31 are for wide values alone: no other's instructions know them.
+static inline uint64_t wf_b2_class_regs(const WfB2Slots* slots, uint8_t rclass, bool wide)
+{
+    const uint64_t lower = rclass == WF_B2_RC_XMM ? (uint64_t)BUSTER_WF_B2_XMM_ALLOC_MASK << BUSTER_WF_B2_XMM_BASE
+                           : rclass == WF_B2_RC_K ? (uint64_t)BUSTER_WF_B2_K_ALLOC_MASK << BUSTER_WF_B2_KMASK_BASE
+                                                  : (uint64_t)BUSTER_WF_B2_GPR_ALLOC_MASK;
+    return lower | (wide && slots->upper ? (uint64_t)BUSTER_WF_B2_XMM_ALLOC_MASK << BUSTER_WF_B2_XMM_HIGH_BASE : 0u);
+}
+
+// The register of REGS, which isn't empty, that a value takes first: the lowest one, but one of xmm16 to xmm31 before any other,
+// since those need no vzeroupper.
+static inline uint8_t wf_b2_first_reg(uint64_t regs)
+{
+    const uint64_t upper = regs & ((uint64_t)BUSTER_WF_B2_XMM_ALLOC_MASK << BUSTER_WF_B2_XMM_HIGH_BASE);
+    return (uint8_t)__builtin_ctzll(upper != 0u ? upper : regs);
 }
 
 static __attribute__((noinline)) void wf_b2_emit_remat_to_reg(WfB2MopBuf* buf, const WfOptFunc* fn,
@@ -136,108 +179,131 @@ static __attribute__((noinline)) void wf_b2_emit_remat_to_reg(WfB2MopBuf* buf, c
     wf_b2_emit_pmop(buf, pm, pc);
 }
 
-// The bytes to save of a register that a move borrows: all that a value in it may have, whatever the move's width. A vector
-// register may hold a vector, a long double or an __int128 (#6100).
-static inline uint8_t wf_b2_borrowed_width(uint8_t rclass)
+// The bytes to save of a register that a move or an operation borrows: all that a value in it may have, whatever it is borrowed
+// for. A vector register may hold a vector, a long double or an __int128 (#6100), and in a function with wide values one of those.
+static inline uint8_t wf_b2_borrowed_width(const WfB2Slots* slots, uint8_t rclass)
 {
-    return rclass == WF_B2_RC_XMM ? 16u : 8u;
+    return rclass != WF_B2_RC_XMM ? 8u : slots->wide_bytes != 0u ? slots->wide_bytes : 16u;
 }
 
-// Outlined cold slot-to-slot edge move (only reached from cold parallel-edge resolution; keeps hot single-move path tiny!).
-static __attribute__((noinline, cold)) void wf_b2_emit_edge_move_slot_to_slot(WfB2MopBuf* buf, uint32_t dst_loc,
-                                                                              uint32_t src_loc, uint8_t width,
-                                                                              uint8_t rclass,
-                                                                              uint32_t static_alloca_bytes,
-                                                                              uint16_t scratch_slot,
-                                                                              uint64_t live_reg_mask)
+// REG's low WIDTH bytes to SLOT, or with LOAD back from it, on an edge.
+static __attribute__((noinline, cold)) void wf_b2_emit_edge_slot(WfB2MopBuf* buf, const WfB2Slots* slots, uint8_t reg, uint16_t slot, uint8_t width,
+                                                                 bool load)
 {
-    // Slot-to-slot move: use a free register in rclass if available, else save/restore a temp reg to scratch_slot+1.
-    const uint16_t src_s = (uint16_t)(src_loc - BUSTER_WF_B2_PHYS_REG_COUNT);
-    const uint16_t dst_s = (uint16_t)(dst_loc - BUSTER_WF_B2_PHYS_REG_COUNT);
-    const uint16_t save_s = (uint16_t)(scratch_slot + 1u);
-    uint8_t tmp_r = BUSTER_WF_B2_REG_NONE;
-    const uint32_t base_r = rclass == WF_B2_RC_XMM ? BUSTER_WF_B2_XMM_BASE
-                                                   : (rclass == WF_B2_RC_K ? BUSTER_WF_B2_KMASK_BASE : 0u);
-    const uint16_t amask = rclass == WF_B2_RC_XMM ? BUSTER_WF_B2_XMM_ALLOC_MASK
-                                                  : (rclass == WF_B2_RC_K ? BUSTER_WF_B2_K_ALLOC_MASK
-                                                                          : BUSTER_WF_B2_GPR_ALLOC_MASK);
-    const uint16_t busy = (uint16_t)((live_reg_mask >> base_r) & 0xFFFFu);
-    const uint16_t free_m = (uint16_t)(amask & (uint16_t)(~busy));
-    bool need_save = false;
-    if (free_m != 0u)
+    WfOptPhysMop pm;
+    memset(&pm, 0, sizeof(pm));
+    pm.op = load ? WF_MOP2_RELOAD_LOAD : WF_MOP2_SPILL_STORE;
+    pm.width = width;
+    pm.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME | BUSTER_WF_PMOP_F_EDGE_MOVE |
+                         (load ? BUSTER_WF_PMOP_F_RELOAD_LOAD : BUSTER_WF_PMOP_F_SPILL_STORE));
+    pm.dst_reg = load ? reg : BUSTER_WF_B2_REG_NONE;
+    pm.src0_reg = load ? BUSTER_WF_B2_REG_NONE : reg;
+    pm.src1_reg = BUSTER_WF_B2_REG_NONE;
+    pm.idx_reg = BUSTER_WF_B2_REG_NONE;
+    pm.disp = wf_b2_slot_disp(slots, slot);
+    wf_b2_emit_pmop(buf, pm, wf_b2_cert_move(slot));
+}
+
+// The registers while the moves of one edge, or of a block's homes, are made.
+typedef struct WfB2EdgeRegs WfB2EdgeRegs;
+struct WfB2EdgeRegs
+{
+    uint64_t live;   // hold what is still needed, or are a move's source or result
+    uint64_t filled; // get a constant or an address, after the moves
+    uint64_t lent;   // were saved for all of the moves that were left then
+    const WfB2ParCopy* copies;
+    uint32_t copy_count;
+};
+
+// The registers that a move still to be made reads or writes.
+static uint64_t wf_b2_edge_moving(const WfB2EdgeRegs* regs)
+{
+    uint64_t moving = regs->filled;
+    for (uint32_t i = 0u; i < regs->copy_count; i += 1u)
     {
-        tmp_r = (uint8_t)(base_r + (uint32_t)__builtin_ctz((uint32_t)free_m));
-        buf->scratch_rmask |= UINT64_C(1) << tmp_r;
+        const WfB2ParCopy* const c = &regs->copies[i];
+        moving |= c->done == 0u && c->src_loc < BUSTER_WF_B2_PHYS_REG_COUNT ? UINT64_C(1) << c->src_loc : 0u;
+        moving |= c->done == 0u && c->dst_loc < BUSTER_WF_B2_PHYS_REG_COUNT ? UINT64_C(1) << c->dst_loc : 0u;
+    }
+    return moving;
+}
+
+// A register to carry one value, and the slot that has its own value meanwhile, or none when it has nothing to give back yet.
+typedef struct WfB2Loan WfB2Loan;
+struct WfB2Loan
+{
+    uint8_t reg;
+    uint16_t slot;
+};
+
+// A register for a value of class RCLASS and WIDTH bytes: a free one, or one that is saved, whole. In a function with wide values a
+// vector register that none of the moves left reads or writes serves all of them, and wf_b2_edge_return gives it back; every other
+// one is saved for this value alone, a general register or a mask in SLOT.
+static __attribute__((noinline, cold)) WfB2Loan wf_b2_edge_borrow(WfB2MopBuf* buf, const WfB2Slots* slots, WfB2EdgeRegs* regs, uint8_t rclass,
+                                                                  uint8_t width, uint16_t slot)
+{
+    const uint64_t can = wf_b2_class_regs(slots, rclass, width > 16u);
+    const uint64_t unused = can & ~regs->live;
+    WfB2Loan loan = { BUSTER_WF_B2_REG_NONE, BUSTER_WF_B2_SLOT_NONE };
+    if (unused != 0u)
+    {
+        loan.reg = wf_b2_first_reg(unused);
+        buf->scratch_rmask |= UINT64_C(1) << loan.reg;
+    }
+    else if ((can & regs->lent) != 0u)
+    {
+        loan.reg = wf_b2_first_reg(can & regs->lent);
     }
     else
     {
-        tmp_r = rclass == WF_B2_RC_XMM ? (uint8_t)(BUSTER_WF_B2_XMM_BASE + 15u)
-                                       : (rclass == WF_B2_RC_K ? (uint8_t)(BUSTER_WF_B2_KMASK_BASE + 7u)
-                                                               : (uint8_t)BUSTER_WF_B2_GPR_R11);
-        need_save = true;
+        const bool whole = rclass == WF_B2_RC_XMM && slots->wide_bytes != 0u;
+        const uint64_t idle = whole ? can & ~wf_b2_edge_moving(regs) : 0u;
+        const uint8_t last = rclass == WF_B2_RC_XMM ? (uint8_t)(BUSTER_WF_B2_XMM_BASE + 15u)
+                             : rclass == WF_B2_RC_K ? (uint8_t)(BUSTER_WF_B2_KMASK_BASE + 7u)
+                                                    : (uint8_t)BUSTER_WF_B2_GPR_R11;
+        loan.reg = idle != 0u ? wf_b2_first_reg(idle) : whole ? wf_b2_first_reg(can) : last;
+        const uint16_t to = whole ? wf_b2_wide_emergency(buf, slots, BUSTER_WF_B2_WIDE_LENT + (loan.reg >= BUSTER_WF_B2_XMM_HIGH_BASE ? 1u : 0u)) : slot;
+        wf_b2_emit_edge_slot(buf, slots, loan.reg, to, wf_b2_borrowed_width(slots, rclass), false);
+        regs->lent |= idle != 0u ? UINT64_C(1) << loan.reg : 0u;
+        loan.slot = idle != 0u ? BUSTER_WF_B2_SLOT_NONE : to;
     }
-    if (need_save)
-    {
-        WfOptPhysMop sp;
-        memset(&sp, 0, sizeof(sp));
-        sp.op = WF_MOP2_SPILL_STORE;
-        sp.width = wf_b2_borrowed_width(rclass);
-        sp.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME | BUSTER_WF_PMOP_F_SPILL_STORE |
-                             BUSTER_WF_PMOP_F_EDGE_MOVE);
-        sp.dst_reg = BUSTER_WF_B2_REG_NONE;
-        sp.src0_reg = tmp_r;
-        sp.src1_reg = BUSTER_WF_B2_REG_NONE;
-        sp.idx_reg = BUSTER_WF_B2_REG_NONE;
-        sp.disp = wf_b2_slot_disp(save_s, static_alloca_bytes);
-        wf_b2_emit_pmop(buf, sp, wf_b2_cert_move(save_s));
-    }
-    {
-        WfOptPhysMop lp;
-        memset(&lp, 0, sizeof(lp));
-        lp.op = WF_MOP2_RELOAD_LOAD;
-        lp.width = width;
-        lp.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME | BUSTER_WF_PMOP_F_RELOAD_LOAD |
-                             BUSTER_WF_PMOP_F_EDGE_MOVE);
-        lp.dst_reg = tmp_r;
-        lp.src0_reg = BUSTER_WF_B2_REG_NONE;
-        lp.src1_reg = BUSTER_WF_B2_REG_NONE;
-        lp.idx_reg = BUSTER_WF_B2_REG_NONE;
-        lp.disp = wf_b2_slot_disp(src_s, static_alloca_bytes);
-        wf_b2_emit_pmop(buf, lp, wf_b2_cert_move(src_s));
+    return loan;
+}
 
-        WfOptPhysMop stp;
-        memset(&stp, 0, sizeof(stp));
-        stp.op = WF_MOP2_SPILL_STORE;
-        stp.width = width;
-        stp.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME | BUSTER_WF_PMOP_F_SPILL_STORE |
-                              BUSTER_WF_PMOP_F_EDGE_MOVE);
-        stp.dst_reg = BUSTER_WF_B2_REG_NONE;
-        stp.src0_reg = tmp_r;
-        stp.src1_reg = BUSTER_WF_B2_REG_NONE;
-        stp.idx_reg = BUSTER_WF_B2_REG_NONE;
-        stp.disp = wf_b2_slot_disp(dst_s, static_alloca_bytes);
-        wf_b2_emit_pmop(buf, stp, wf_b2_cert_move(dst_s));
-    }
-    if (need_save)
+// Gives LOAN's register back its value.
+static inline void wf_b2_edge_repay(WfB2MopBuf* buf, const WfB2Slots* slots, uint8_t rclass, WfB2Loan loan)
+{
+    if (loan.slot != BUSTER_WF_B2_SLOT_NONE)
     {
-        WfOptPhysMop rp;
-        memset(&rp, 0, sizeof(rp));
-        rp.op = WF_MOP2_RELOAD_LOAD;
-        rp.width = wf_b2_borrowed_width(rclass);
-        rp.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME | BUSTER_WF_PMOP_F_RELOAD_LOAD |
-                             BUSTER_WF_PMOP_F_EDGE_MOVE);
-        rp.dst_reg = tmp_r;
-        rp.src0_reg = BUSTER_WF_B2_REG_NONE;
-        rp.src1_reg = BUSTER_WF_B2_REG_NONE;
-        rp.idx_reg = BUSTER_WF_B2_REG_NONE;
-        rp.disp = wf_b2_slot_disp(save_s, static_alloca_bytes);
-        wf_b2_emit_pmop(buf, rp, wf_b2_cert_move(save_s));
+        wf_b2_emit_edge_slot(buf, slots, loan.reg, loan.slot, wf_b2_borrowed_width(slots, rclass), true);
     }
 }
 
-static void wf_b2_emit_edge_move_single(WfB2MopBuf* buf, uint32_t dst_loc, uint32_t src_loc, uint8_t width,
-                                        uint8_t rclass, uint32_t static_alloca_bytes, uint16_t scratch_slot,
-                                        uint64_t live_reg_mask)
+// Gives the registers back that served all of an edge's moves.
+static __attribute__((noinline, cold)) void wf_b2_edge_return(WfB2MopBuf* buf, const WfB2Slots* slots, WfB2EdgeRegs* regs)
+{
+    while (regs->lent != 0u)
+    {
+        const uint8_t reg = (uint8_t)__builtin_ctzll(regs->lent);
+        const uint16_t slot = wf_b2_wide_emergency(buf, slots, BUSTER_WF_B2_WIDE_LENT + (reg >= BUSTER_WF_B2_XMM_HIGH_BASE ? 1u : 0u));
+        wf_b2_emit_edge_slot(buf, slots, reg, slot, slots->wide_bytes, true);
+        regs->lent &= regs->lent - 1u;
+    }
+}
+
+// Outlined cold slot-to-slot edge move (only reached from cold parallel-edge resolution; keeps hot single-move path tiny!).
+static __attribute__((noinline, cold)) void wf_b2_emit_edge_move_slot_to_slot(WfB2MopBuf* buf, const WfB2Slots* slots, WfB2EdgeRegs* regs,
+                                                                              uint32_t dst_loc, uint32_t src_loc, uint8_t width, uint8_t rclass)
+{
+    const WfB2Loan loan = wf_b2_edge_borrow(buf, slots, regs, rclass, width, (uint16_t)(slots->scratch + 1u));
+    wf_b2_emit_edge_slot(buf, slots, loan.reg, (uint16_t)(src_loc - BUSTER_WF_B2_PHYS_REG_COUNT), width, true);
+    wf_b2_emit_edge_slot(buf, slots, loan.reg, (uint16_t)(dst_loc - BUSTER_WF_B2_PHYS_REG_COUNT), width, false);
+    wf_b2_edge_repay(buf, slots, rclass, loan);
+}
+
+// One move. REGS is only read for one from slot to slot.
+static void wf_b2_emit_edge_move_single(WfB2MopBuf* buf, const WfB2Slots* slots, WfB2EdgeRegs* regs, uint32_t dst_loc, uint32_t src_loc, uint8_t width,
+                                        uint8_t rclass)
 {
     WfOptPhysMop pm;
     memset(&pm, 0, sizeof(pm));
@@ -262,7 +328,7 @@ static void wf_b2_emit_edge_move_single(WfB2MopBuf* buf, uint32_t dst_loc, uint3
         pm.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME | BUSTER_WF_PMOP_F_RELOAD_LOAD |
                              BUSTER_WF_PMOP_F_EDGE_MOVE);
         pm.dst_reg = (uint8_t)dst_loc;
-        pm.disp = wf_b2_slot_disp(s, static_alloca_bytes);
+        pm.disp = wf_b2_slot_disp(slots, s);
         wf_b2_emit_pmop(buf, pm, wf_b2_cert_move(s));
     }
     else if (dst_loc >= BUSTER_WF_B2_PHYS_REG_COUNT && src_loc < BUSTER_WF_B2_PHYS_REG_COUNT)
@@ -272,13 +338,12 @@ static void wf_b2_emit_edge_move_single(WfB2MopBuf* buf, uint32_t dst_loc, uint3
         pm.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME | BUSTER_WF_PMOP_F_SPILL_STORE |
                              BUSTER_WF_PMOP_F_EDGE_MOVE);
         pm.src0_reg = (uint8_t)src_loc;
-        pm.disp = wf_b2_slot_disp(s, static_alloca_bytes);
+        pm.disp = wf_b2_slot_disp(slots, s);
         wf_b2_emit_pmop(buf, pm, wf_b2_cert_move(s));
     }
     else
     {
-        wf_b2_emit_edge_move_slot_to_slot(buf, dst_loc, src_loc, width, rclass, static_alloca_bytes, scratch_slot,
-                                          live_reg_mask);
+        wf_b2_emit_edge_move_slot_to_slot(buf, slots, regs, dst_loc, src_loc, width, rclass);
     }
 }
 
@@ -287,9 +352,15 @@ static void wf_b2_emit_edge_move_single(WfB2MopBuf* buf, uint32_t dst_loc, uint3
 static __attribute__((noinline, cold)) void wf_b2_resolve_parallel_edge(WfOptIrArena* scratch, WfB2MopBuf* buf,
                                                                   const WfOptFunc* fn,
                                         const uint32_t* alloca_off, WfB2ParCopy* copies, uint32_t nc,
-                                        const WfB2ParCopy* remats, uint32_t nr, uint32_t total_locs,
-                                        uint32_t static_alloca_bytes, uint16_t scratch_slot, uint64_t succ_live_reg_mask)
+                                        const WfB2ParCopy* remats, uint32_t nr, const WfB2Slots* slots, uint64_t succ_live_reg_mask)
 {
+    const uint32_t last_slot = slots->wide_bytes != 0u ? slots->wide_scratch : slots->scratch; // where a cycle's value goes
+    const uint32_t total_locs = (uint32_t)BUSTER_WF_B2_PHYS_REG_COUNT + last_slot + 2u;
+    WfB2EdgeRegs regs = { .live = succ_live_reg_mask, .copies = copies, .copy_count = nc };
+    for (uint32_t i = 0u; i < nr; i += 1u)
+    {
+        regs.filled |= remats[i].dst_loc < BUSTER_WF_B2_PHYS_REG_COUNT ? UINT64_C(1) << remats[i].dst_loc : 0u;
+    }
     const size_t saved = scratch->used;
     const uint32_t loc_cap = total_locs + 2u;
     if (nc > 0u)
@@ -300,7 +371,7 @@ static __attribute__((noinline, cold)) void wf_b2_resolve_parallel_edge(WfOptIrA
         if (src_ref != NULL && dst_owner != NULL && ready != NULL)
         {
             memset(dst_owner, 0xFF, (size_t)loc_cap * sizeof(uint32_t));
-            uint64_t live_rmask = succ_live_reg_mask;
+            uint64_t copied = 0u;
             for (uint32_t i = 0u; i < nc; i += 1u)
             {
                 copies[i].done = 0u;
@@ -308,13 +379,14 @@ static __attribute__((noinline, cold)) void wf_b2_resolve_parallel_edge(WfOptIrA
                 dst_owner[copies[i].dst_loc] = i;
                 if (copies[i].src_loc < BUSTER_WF_B2_PHYS_REG_COUNT)
                 {
-                    live_rmask |= (UINT64_C(1) << copies[i].src_loc);
+                    copied |= (UINT64_C(1) << copies[i].src_loc);
                 }
                 if (copies[i].dst_loc < BUSTER_WF_B2_PHYS_REG_COUNT)
                 {
-                    live_rmask |= (UINT64_C(1) << copies[i].dst_loc);
+                    copied |= (UINT64_C(1) << copies[i].dst_loc);
                 }
             }
+            regs.live |= copied;
             uint32_t rhead = 0u;
             uint32_t rtail = 0u;
             for (uint32_t i = 0u; i < nc; i += 1u)
@@ -342,8 +414,7 @@ static __attribute__((noinline, cold)) void wf_b2_resolve_parallel_edge(WfOptIrA
                     const uint32_t s = copies[ci].src_loc;
                     if (d != s)
                     {
-                        wf_b2_emit_edge_move_single(buf, d, s, copies[ci].width, copies[ci].rclass, static_alloca_bytes,
-                                                    scratch_slot, live_rmask);
+                        wf_b2_emit_edge_move_single(buf, slots, &regs, d, s, copies[ci].width, copies[ci].rclass);
                     }
                     copies[ci].done = 1u;
                     dst_owner[d] = UINT32_MAX;
@@ -423,10 +494,10 @@ static __attribute__((noinline, cold)) void wf_b2_resolve_parallel_edge(WfOptIrA
                 }
                 else if (reader != UINT32_MAX)
                 {
-                    // XMM / K / slot cycle: save d -> scratch_slot (or free reg), redirect reader -> temp, drain cycle!
-                    const uint32_t temp_loc = (uint32_t)BUSTER_WF_B2_PHYS_REG_COUNT + (uint32_t)scratch_slot;
-                    wf_b2_emit_edge_move_single(buf, temp_loc, d, copies[reader].width, copies[reader].rclass,
-                                                static_alloca_bytes, scratch_slot, live_rmask);
+                    // XMM / K / slot cycle: save d -> an emergency slot of its size, redirect reader -> temp, drain cycle!
+                    const uint32_t temp_slot = copies[reader].width > 16u ? wf_b2_wide_emergency(buf, slots, 0u) : slots->scratch;
+                    const uint32_t temp_loc = (uint32_t)BUSTER_WF_B2_PHYS_REG_COUNT + temp_slot;
+                    wf_b2_emit_edge_move_single(buf, slots, &regs, temp_loc, d, copies[reader].width, copies[reader].rclass);
                     copies[reader].src_loc = temp_loc;
                     src_ref[temp_loc] += 1u;
                     src_ref[d] = 0u;
@@ -449,16 +520,16 @@ static __attribute__((noinline, cold)) void wf_b2_resolve_parallel_edge(WfOptIrA
 
     // Emit rematerializable constants / frame addrs AFTER all reg/slot reads have completed! One that goes to a slot needs a
     // register, and that must be none that this batch fills. The mask lacks those of homes that begin here.
-    uint64_t rlive = succ_live_reg_mask;
+    regs.live = succ_live_reg_mask;
     for (uint32_t i = 0u; i < nc; i += 1u)
     {
-        rlive |= copies[i].dst_loc < BUSTER_WF_B2_PHYS_REG_COUNT ? UINT64_C(1) << copies[i].dst_loc : 0u;
+        regs.live |= copies[i].dst_loc < BUSTER_WF_B2_PHYS_REG_COUNT ? UINT64_C(1) << copies[i].dst_loc : 0u;
     }
     for (uint32_t i = 0u; i < nr && !buf->oom; i += 1u)
     {
         if (remats[i].dst_loc < BUSTER_WF_B2_PHYS_REG_COUNT)
         {
-            rlive |= (UINT64_C(1) << remats[i].dst_loc);
+            regs.live |= (UINT64_C(1) << remats[i].dst_loc);
         }
     }
     for (uint32_t i = 0u; i < nr && !buf->oom; i += 1u)
@@ -471,63 +542,12 @@ static __attribute__((noinline, cold)) void wf_b2_resolve_parallel_edge(WfOptIrA
         }
         else
         {
-            const uint16_t ds = (uint16_t)(d - BUSTER_WF_B2_PHYS_REG_COUNT);
-            const uint8_t rc = remats[i].rclass;
-            const uint32_t base_r = rc == WF_B2_RC_XMM ? BUSTER_WF_B2_XMM_BASE
-                                                       : (rc == WF_B2_RC_K ? BUSTER_WF_B2_KMASK_BASE : 0u);
-            const uint16_t amask = rc == WF_B2_RC_XMM ? BUSTER_WF_B2_XMM_ALLOC_MASK
-                                                      : (rc == WF_B2_RC_K ? BUSTER_WF_B2_K_ALLOC_MASK
-                                                                          : BUSTER_WF_B2_GPR_ALLOC_MASK);
-            const uint16_t busy = (uint16_t)((rlive >> base_r) & 0xFFFFu);
-            const uint16_t free_m = (uint16_t)(amask & (uint16_t)(~busy));
-            uint8_t tmp_r = BUSTER_WF_B2_GPR_R11;
-            bool need_save = false;
-            if (free_m != 0u)
-            {
-                tmp_r = (uint8_t)(base_r + (uint32_t)__builtin_ctz((uint32_t)free_m));
-                buf->scratch_rmask |= UINT64_C(1) << tmp_r;
-            }
-            else
-            {
-                tmp_r = rc == WF_B2_RC_XMM ? (uint8_t)(BUSTER_WF_B2_XMM_BASE + 15u)
-                                           : (rc == WF_B2_RC_K ? (uint8_t)(BUSTER_WF_B2_KMASK_BASE + 7u)
-                                                               : (uint8_t)BUSTER_WF_B2_GPR_R11);
-                need_save = true;
-            }
-            if (need_save)
-            {
-                WfOptPhysMop sp;
-                memset(&sp, 0, sizeof(sp));
-                sp.op = WF_MOP2_SPILL_STORE;
-                sp.width = wf_b2_borrowed_width(rc);
-                sp.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME |
-                                     BUSTER_WF_PMOP_F_SPILL_STORE | BUSTER_WF_PMOP_F_EDGE_MOVE);
-                sp.dst_reg = BUSTER_WF_B2_REG_NONE;
-                sp.src0_reg = tmp_r;
-                sp.src1_reg = BUSTER_WF_B2_REG_NONE;
-                sp.idx_reg = BUSTER_WF_B2_REG_NONE;
-                sp.disp = wf_b2_slot_disp(scratch_slot, static_alloca_bytes);
-                wf_b2_emit_pmop(buf, sp, wf_b2_cert_move(scratch_slot));
-            }
-            wf_b2_emit_remat_to_reg(buf, fn, alloca_off, v, tmp_r, true);
-            wf_b2_emit_edge_move_single(buf, (uint32_t)BUSTER_WF_B2_PHYS_REG_COUNT + ds, tmp_r, remats[i].width, rc,
-                                        static_alloca_bytes, scratch_slot, rlive);
-            if (need_save)
-            {
-                WfOptPhysMop rp;
-                memset(&rp, 0, sizeof(rp));
-                rp.op = WF_MOP2_RELOAD_LOAD;
-                rp.width = wf_b2_borrowed_width(rc);
-                rp.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME |
-                                     BUSTER_WF_PMOP_F_RELOAD_LOAD | BUSTER_WF_PMOP_F_EDGE_MOVE);
-                rp.dst_reg = tmp_r;
-                rp.src0_reg = BUSTER_WF_B2_REG_NONE;
-                rp.src1_reg = BUSTER_WF_B2_REG_NONE;
-                rp.idx_reg = BUSTER_WF_B2_REG_NONE;
-                rp.disp = wf_b2_slot_disp(scratch_slot, static_alloca_bytes);
-                wf_b2_emit_pmop(buf, rp, wf_b2_cert_move(scratch_slot));
-            }
+            const WfB2Loan loan = wf_b2_edge_borrow(buf, slots, &regs, remats[i].rclass, remats[i].width, slots->scratch);
+            wf_b2_emit_remat_to_reg(buf, fn, alloca_off, v, loan.reg, true);
+            wf_b2_emit_edge_move_single(buf, slots, &regs, d, loan.reg, remats[i].width, remats[i].rclass);
+            wf_b2_edge_repay(buf, slots, remats[i].rclass, loan);
         }
     }
+    wf_b2_edge_return(buf, slots, &regs);
     scratch->used = saved;
 }

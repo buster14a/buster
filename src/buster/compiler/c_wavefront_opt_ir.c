@@ -385,6 +385,20 @@ static bool wf_ir_type_is_vec(uint8_t ty)
     return ty == WF_IR_TY_V128 || ty == WF_IR_TY_V256 || ty == WF_IR_TY_V512;
 }
 
+// A vector of 32 or 64 bytes.
+static bool wf_ir_type_is_wide_vec(uint8_t ty)
+{
+    return ty == WF_IR_TY_V256 || ty == WF_IR_TY_V512;
+}
+
+// The features without which no register keeps a value of type TY (docs/wavefront-vectors.md, "Types and features").
+static uint64_t wf_ir_type_isa(uint8_t ty)
+{
+    const uint64_t half = BUSTER_WF_ISA_AVX | BUSTER_WF_ISA_AVX2;
+    const uint64_t whole = half | BUSTER_WF_ISA_AVX512F | BUSTER_WF_ISA_AVX512BW | BUSTER_WF_ISA_AVX512CD | BUSTER_WF_ISA_AVX512DQ | BUSTER_WF_ISA_AVX512VL;
+    return ty == WF_IR_TY_V512 ? whole : ty == WF_IR_TY_V256 ? half : 0u;
+}
+
 static bool wf_ir_type_is_mask(uint8_t ty)
 {
     return ty >= WF_IR_TY_K8 && ty <= WF_IR_TY_K64;
@@ -449,6 +463,7 @@ static bool wf_opt_mod_setup_pools(WfOptModule* mod)
 {
     bool ok = false;
     mod->arena.cap = mod->arena_orig_cap;
+    mod->isa = BUSTER_WF_ISA_MASK_X86_64;
     mod->insts_buf = NULL;
     mod->aux_buf = NULL;
     mod->insts_used = 0u;
@@ -5831,6 +5846,7 @@ static BUSTER_WF_OPT_SSA_HOT bool wf_opt_ssa_finalize(WfOptSsaBuilder* b, WfOptM
         fn->flags = fn_flags;
         fn->param_off = mod->param_used;
         fn->param_count = param_count;
+        fn->isa = mod->isa;
 
         const uint32_t tail0 = b->bb_tail[0];
         if (nb == 1u && tail0 != UINT32_MAX &&
@@ -6294,10 +6310,11 @@ struct WfOptBinFuncHdr
     uint32_t const_pool_count;
     uint32_t home_count;
     uint32_t home_write_count;
+    uint64_t isa;
 };
 
 // All that a dump stores as it is in memory. A structure that changes here makes another format: raise the version with it.
-_Static_assert(BUSTER_WF_IR_BIN_VERSION == 2u && sizeof(WfOptBinHdr) == 48u && sizeof(WfOptBinFuncHdr) == 80u && sizeof(WfOptSymbol) == 44u &&
+_Static_assert(BUSTER_WF_IR_BIN_VERSION == 3u && sizeof(WfOptBinHdr) == 48u && sizeof(WfOptBinFuncHdr) == 88u && sizeof(WfOptSymbol) == 44u &&
                    sizeof(WfOptGlobalReloc) == 16u && sizeof(WfOptBlock) == 48u && sizeof(WfOptInst) == 16u && sizeof(WfOptInstAux) == 16u &&
                    sizeof(WfOptSwitchCase) == 16u && sizeof(WfOptIndTarget) == 8u && sizeof(WfOptConst128) == 16u && sizeof(WfOptHomeWrite) == 8u,
                "a structure of the binary IR has another size: raise BUSTER_WF_IR_BIN_VERSION");
@@ -6402,6 +6419,7 @@ static bool wf_opt_dump_bin(const WfOptModule* mod, uint8_t* out_buf, size_t out
             fh.const_pool_count = fn->const_pool_count;
             fh.home_count = fn->home_count;
             fh.home_write_count = fn->home_write_count;
+            fh.isa = fn->isa;
             ok = wf_opt_bin_write(out_buf, out_cap, &pos, &fh, sizeof(fh)) &&
                  wf_opt_bin_write(out_buf, out_cap, &pos, fn->blocks, (size_t)fn->block_count * sizeof(WfOptBlock)) &&
                  wf_opt_bin_write(out_buf, out_cap, &pos, fn->insts, (size_t)fn->inst_count * sizeof(WfOptInst)) &&
@@ -6489,6 +6507,7 @@ static bool wf_opt_load_bin(const uint8_t* buf, size_t len, WfOptModule* mod, ch
                 fn->loop_count = fh.loop_count;
                 fn->irreducible_scc_count = fh.irreducible_scc_count;
                 fn->call_site_count = fh.call_site_count;
+                fn->isa = fh.isa;
                 fn->block_count = fh.block_count;
                 fn->block_cap = fh.block_count == 0u ? 1u : fh.block_count;
                 fn->inst_count = fh.inst_count;

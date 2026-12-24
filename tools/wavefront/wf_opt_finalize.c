@@ -1066,11 +1066,11 @@ static void wf_fin_block(WfFin* f, uint32_t b, uint32_t next_label)
     }
 }
 
-// Appends FN, which B2 allocated as OUT with its certificates.
-static void wf_fin_func(WfFin* f, const WfOptFunc* fn, const WfOptB2FuncOut* out)
+// Appends the function that F is at.
+static void wf_fin_code(WfFin* f)
 {
-    f->fn = fn;
-    f->out = out;
+    const WfOptFunc* const fn = f->fn;
+    const WfOptB2FuncOut* const out = f->out;
     f->label_base = f->label_count;
     f->label_count += fn->block_count;
     f->stubs.count = 0u;
@@ -1113,6 +1113,22 @@ static void wf_fin_func(WfFin* f, const WfOptFunc* fn, const WfOptB2FuncOut* out
     if (func != NULL)
     {
         *func = (WfCorpusEncFunc){ .sym_idx = fn->sym_id, .insn_count = f->insns.count - first };
+    }
+}
+
+// Appends FN, which B2 allocated as OUT with its certificates.
+static void wf_fin_func(WfFin* f, const WfOptFunc* fn, const WfOptB2FuncOut* out)
+{
+    f->fn = fn;
+    f->out = out;
+    if (out->wide_bytes != 0u)
+    {
+        // The stream has neither their registers nor their spill slots (#6125). No C program makes any yet.
+        wf_fin_fail(f, "values of more than 16 bytes in registers", WF_MOP2_NOP);
+    }
+    else
+    {
+        wf_fin_code(f);
     }
 }
 

@@ -1480,9 +1480,10 @@ static bool wf_opt_wide_abi(const WfGateCfg* cfg)
             const uint32_t c = i / 2u;
             const bool b = (i & 1u) != 0u;
             snprintf(obj[c][b], sizeof(obj[c][b]), "%s/opt_wide_abi_%u%s.o", cfg->tmp_dir, c, b ? "b" : "a");
+            // What follows the object is for the optimizing path alone: it puts a vzeroupper where one belongs (#6125).
             char* av[] = {
                 (char*)cc[c].bin, (char*)cc[c].level, "-std=gnu17", "-w", arch, b ? "-DSIDE=b" : "-DSIDE=a", b ? "-DOTHER=a" : "-DOTHER=b",
-                psabi ? "-DPSABI" : "-DALL", "-c", src[0], "-o", obj[c][b], c == 3u ? "--opt-verify" : NULL, NULL,
+                psabi ? "-DPSABI" : "-DALL", "-c", src[0], "-o", obj[c][b], c == 3u ? "--opt-verify" : NULL, "-DCLEAN", NULL,
             };
             ok = !use[c] || wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
             if (!ok)

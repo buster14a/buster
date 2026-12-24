@@ -27,18 +27,22 @@ enum B2xInputs
     B2X_FIT_U64,
     B2X_RANDOM, // a few inputs for a large function
     B2X_LOOP,   // and for a loop, of which there are many
+    B2X_FEW,    // and for a function in which every mistake must show with them
 };
 
 typedef struct B2xCase B2xCase;
 struct B2xCase
 {
-    char name[72];
-    uint32_t of; // the case that this is a twin of (wf_opt_b2_exec_homes.c), counted from 1
+    char name[80];
+    uint32_t sym; // the function's symbol, once the module is there
+    uint32_t of;  // the case that this is a twin of (wf_opt_b2_exec_homes.c), counted from 1
+    uint32_t beside; // the case, counted from 1, that this is with values of more than 16 bytes beside its own (wf_opt_b2_exec_wide.c)
     uint8_t inputs;
 };
 
-#define BUSTER_B2X_TEXT_CAP (UINT32_C(32) << 20)
-#define BUSTER_B2X_CASE_CAP 12288u
+#define BUSTER_B2X_TEXT_CAP (UINT32_C(128) << 20)
+#define BUSTER_B2X_CASE_CAP 32768u
+#define BUSTER_B2X_TEMPS 40000u // the numbers of a function's rows that the generator counts itself (B2xGen.temp) start here
 
 typedef struct B2xGen B2xGen;
 struct B2xGen
@@ -47,8 +51,12 @@ struct B2xGen
     size_t used;
     B2xCase* cases;
     uint32_t count;
+    uint32_t temp;
+    uint32_t beside_step; // every so many functions get a twin with wide values, or none do
+    uint32_t beside_seen;
     bool failed;
     uint64_t seed;
+    const char* isa; // the features that the next functions are for, behind a comma, or NULL
 };
 
 static void b2x_char(B2xGen* g, char c)
@@ -125,7 +133,8 @@ static void b2x_def(B2xGen* g, enum B2xInputs inputs, const char* name, const ch
         const size_t params_end = g->used;
         b2x_put(g, ") -> ");
         b2x_fill(g, ret, args);
-        b2x_put(g, " [auto] {\nbb0:\n");
+        b2x_put(g, " [auto%s] {\nbb0:\n", g->isa != NULL ? g->isa : "");
+        g->temp = BUSTER_B2X_TEMPS;
         uint32_t k = 0u;
         for (size_t at = params_at; at < params_end;)
         {
@@ -764,14 +773,15 @@ static void b2x_gen_aggregates(B2xGen* g)
         b2x_keep_aggregate(keep, sizeof(keep), a, 60u, 0u);
         // A ymm or zmm register never has an unnamed argument (#5849).
         const char* const unnamed = strcmp(a->cls, "16") == 0 ? "14" : strcmp(a->cls, "17") == 0 ? "15" : a->cls;
-        const char* const* const args = BUSTER_B2X_ARGS(a->name, a->size, a->cls, a->in_memory, unnamed);
+        g->isa = strcmp(a->cls, "16") == 0 ? ", x86-64-v3" : strcmp(a->cls, "17") == 0 ? ", x86-64-v4" : NULL;
+        const char* const* const args = BUSTER_B2X_ARGS(a->name, a->size, a->cls, a->in_memory, unnamed, g->isa != NULL ? g->isa : "");
         // One of two aggregates, by the arguments around them; then with no register left for all of one, whose neighbour
         // takes the last.
-        b2x_fill(g, "fn @h_pick_$a(i32, agg $b, f64, agg $b, i64) -> agg $b $d[auto] {\nbb0:\n  %0:i32 = param 0\n  %1:agg = param 1 size $b abi $c\n  %2:f64 = param 2\n"
+        b2x_fill(g, "fn @h_pick_$a(i32, agg $b, f64, agg $b, i64) -> agg $b $d[auto$f] {\nbb0:\n  %0:i32 = param 0\n  %1:agg = param 1 size $b abi $c\n  %2:f64 = param 2\n"
                     "  %3:agg = param 3 size $b abi $c\n  %4:i64 = param 4\n  %5:i64 = bitcast %2\n  %6:i64 = sext %0\n  %7:i64 = xor %5, %6\n  %8:i64 = sub %7, %4\n"
                     "  %9:ptr = symaddr @slot\n  store %9, %8 align 8 alias 0\n  %10:i64 = iconst 0\n  %11:i1 = icmp slt %8, %10\n"
                     "  cond_br %11, bb1, bb2\nbb1:\n  ret %1 abi $c\nbb2:\n  ret %3 abi $c\n}\n"
-                    "fn @h_late_$a(i64, i64, i64, i64, i64, f64, f64, f64, f64, f64, f64, f64, agg $b, i64, f64, agg $b) -> agg $b $d[auto] {\nbb0:\n", args);
+                    "fn @h_late_$a(i64, i64, i64, i64, i64, f64, f64, f64, f64, f64, f64, f64, agg $b, i64, f64, agg $b) -> agg $b $d[auto$f] {\nbb0:\n", args);
         for (uint32_t k = 0u; k < 16u; k += 1u)
         {
             const bool agg = k == 12u || k == 15u;
@@ -788,7 +798,7 @@ static void b2x_gen_aggregates(B2xGen* g)
         }
         b2x_fill(g, "  %80:i64 = bitcast %76\n  %81:i64 = xor %80, %45\n  %82:ptr = symaddr @slot\n  store %82, %81 align 8 alias 0\n  %83:i64 = iconst 0\n  %84:i1 = icmp slt %81, %83\n"
                     "  cond_br %84, bb1, bb2\nbb1:\n  ret %12 abi $c\nbb2:\n  ret %15 abi $c\n}\n"
-                    "fn @h_vararg_$a(i32, ...) -> void [auto] {\nbb0:\n  %0:i32 = param 0\n  %1:ptr = alloca size 24 align 8\n  va_start %1\n  %2:agg = va_arg %1 size $b abi $e\n"
+                    "fn @h_vararg_$a(i32, ...) -> void [auto$f] {\nbb0:\n  %0:i32 = param 0\n  %1:ptr = alloca size 24 align 8\n  va_start %1\n  %2:agg = va_arg %1 size $b abi $e\n"
                     "  %3:f64 = va_arg %1\n  %4:agg = va_arg %1 size $b abi $e\n  %5:i64 = va_arg %1\n  %6:agg = va_arg %1 size $b abi $e\n  %7:agg = va_arg %1 size $b abi $e\n  %8:agg = va_arg %1 size $b abi $e\n"
                     "  va_end %1\n  %9:i64 = bitcast %3\n  %10:i64 = xor %5, %9\n  %11:i64 = sext %0\n  %12:i64 = sub %10, %11\n  %13:ptr = symaddr @slot\n  store %13, %12 align 8 alias 0\n", args);
         static const uint8_t arrived[5] = { 2u, 4u, 6u, 7u, 8u };
@@ -809,10 +819,27 @@ static void b2x_gen_aggregates(B2xGen* g)
         b2x_def(g, B2X_MEMORY, "agg_late_$a", "ptr, i64, i64, f64, f64", "i64", body, args);
         snprintf(body, sizeof(body), "%s  call @h_vararg_$a(%%1, %%50, %%3, %%52, %%2, %%54, %%50, %%52) variadic abi $b:$e, $b:$e, $b:$e, $b:$e, $b:$e\n  ret %%2\n", three);
         b2x_def(g, B2X_MEMORY, "agg_vararg_$a", "ptr, i32, i64, f64", "i64", body, args);
+        // With so many other values live that the addresses of the aggregates come from slots.
+        snprintf(body, sizeof(body), "%s", "  %50:agg = agg.load %0 size $b align 1 alias 0\n  %51:ptr = symaddr @buf\n  %52:agg = agg.load %51 size $b align 1 alias 0\n");
+        b2x_def(g, B2X_MEMORY, "agg_crowded_$a", "ptr, i32, i64, f64", "i64", body, args);
+        g->used -= 2u; // reopen the body
+        for (uint32_t k = 0u; k < 12u; k += 1u)
+        {
+            b2x_put(g, "  %%%u:i64 = %s %%%u, %%2\n", 20u + k, k % 3u == 0u ? "mul" : k % 3u == 1u ? "sub" : "xor", k == 0u ? 2u : 19u + k);
+        }
+        b2x_put(g, "  call @h_none()\n");
+        b2x_fill(g, "  %60:agg = call @h_pick_$a(%1, %50, %3, %52, %2) abi $b:$c, $b:$c, $b:$c\n", args);
+        b2x_put(g, "%s", keep);
+        for (uint32_t k = 0u; k < 12u; k += 1u)
+        {
+            b2x_put(g, "  %%%u:i64 = %s %%%u, %%%u\n", 70u + k, k % 2u == 0u ? "sub" : "mul", k == 0u ? 2u : 69u + k, 20u + k);
+        }
+        b2x_put(g, "  ret %%81\n}\n");
         // Copied out of the way of a store to where it came from.
         snprintf(body, sizeof(body), "  %%60:agg = agg.load %%0 size $b align 1 alias 0\n  store %%0, %%1 align 1 alias 0\n%s  ret\n", keep);
         b2x_def(g, B2X_MEMORY, "agg_kept_$a", "ptr, i64", "void", body, args);
     }
+    g->isa = NULL;
     // __int128 in two registers, in one and memory (which System V doesn't split), and in memory; and long double.
     b2x_put(g, "fn @h_wide(i128, i64, i64, i64, i128, i64, i128) -> i128 [auto] {\nbb0:\n  %%0:i128 = param 0\n  %%1:i64 = param 1\n  %%2:i64 = param 2\n  %%3:i64 = param 3\n  %%4:i128 = param 4\n"
                "  %%5:i64 = param 5\n  %%6:i128 = param 6\n  %%20:i64 = iconst 7\n  %%21:i64 = mul %%1, %%20\n  %%7:i64 = xor %%21, %%2\n  %%8:i64 = sub %%7, %%3\n  %%22:i64 = mul %%8, %%20\n  %%9:i64 = add %%22, %%5\n  %%10:i128 = zext %%9\n  %%11:i128 = sub %%0, %%4\n"
@@ -1506,6 +1533,7 @@ static void b2x_gen_borrowed_edges(B2xGen* g)
 }
 
 #include "wf_opt_b2_exec_loops.c"
+#include "wf_opt_b2_exec_wide.c"
 
 #define BUSTER_B2X_RANDOM_FUNCS 200u
 #define BUSTER_B2X_RANDOM_VECTORS 60u
@@ -1514,22 +1542,24 @@ static void b2x_generate(B2xGen* g)
 {
     static const char hex[17] = "0123456789abcdef";
     b2x_put(g, "extern fn @printf(ptr, ...) -> i32\nextern fn @strlen(ptr) -> i64\nglobal @fmt rodata align 1 size 9 = hex \"2564202567205b0a00\"\n");
-    static const char* const bufs[2] = { "buf", "mid" };
-    for (uint32_t b = 0u; b < 2u; b += 1u)
+    static const char* const bufs[5] = { "buf", "mid", "wide_in", "tls_own", "tls_outside" };
+    static const uint32_t sizes[5] = { 320u, 256u, 64u * BUSTER_B2X_WIDE_SLOTS, 256u, 256u };
+    for (uint32_t b = 0u; b < BUSTER_B2X_COUNT(bufs); b += 1u)
     {
-        b2x_put(g, "global @%s data align 64 size 256 = hex \"", bufs[b]);
-        for (uint32_t i = 0u; i < 256u; i += 1u)
+        b2x_put(g, "global @%s data align 64 size %u%s = hex \"", bufs[b], sizes[b], b >= 3u ? " tls" : "");
+        for (uint32_t i = 0u; i < sizes[b]; i += 1u)
         {
             // A double NaN at 120 and a float NaN at 136, for the comparisons with memory that ask for one.
             const bool nan = (i >= 120u && i < 128u) || (i >= 136u && i < 140u);
             const uint8_t top = i < 128u ? (uint8_t)(i == 127u ? 0x7Fu : (i == 126u ? 0xF8u : 0u)) : (uint8_t)(i == 139u ? 0x7Fu : (i == 138u ? 0xC0u : 0u));
-            const uint8_t byte = nan ? top : (uint8_t)(i * 37u + 11u + (i >> 5) * 91u + b);
+            const uint8_t byte = nan ? top : (uint8_t)(i * 37u + 11u + (i >> 5) * 91u + (i >> 8) * 29u + b);
             b2x_char(g, hex[byte >> 4]);
             b2x_char(g, hex[byte & 15u]);
         }
         b2x_put(g, "\"\n");
     }
-    b2x_put(g, "global @out bss align 16 size 64\nglobal @slot bss align 8 size 8\nglobal @big bss align 16 size 640\n");
+    b2x_put(g, "global @out bss align 16 size 64\nglobal @slot bss align 8 size 8\nglobal @big bss align 16 size 640\n"
+               "global @wide_out bss align 64 size %u\n", 64u * BUSTER_B2X_WIDE_SLOTS);
     b2x_gen_arith(g);
     b2x_gen_x86(g);
     b2x_gen_compare(g);
@@ -1543,6 +1573,7 @@ static void b2x_generate(B2xGen* g)
     b2x_gen_vectors(g);
     b2x_gen_borrowed_edges(g);
     b2x_gen_loops(g);
+    b2x_gen_wide(g);
     for (uint32_t n = 0u; n < BUSTER_B2X_RANDOM_FUNCS; n += 1u)
     {
         b2x_gen_random(g, n);
