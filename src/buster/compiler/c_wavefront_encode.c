@@ -2231,21 +2231,27 @@ static inline __attribute__((always_inline)) uint32_t wf_eh_prologue_assigned(co
     return assigned;
 }
 
-// Marks the symbols FIRST to LAST that the COUNT relocations name, in MARKS.
+// Marks the symbols FIRST to LAST that the COUNT relocations name, in MARKS. All others mark the one before FIRST, which nobody reads:
+// which relocations name one of them is as good as random, so a branch on that would be mispredicted.
 static inline __attribute__((always_inline)) void wf_mark_named_syms(const WfObjReloc* relocs, uint32_t count, uint32_t first, uint32_t last, uint32_t* marks)
 {
     const uint32_t* const words = (const uint32_t*)relocs;
-    const __m512i v_first = _mm512_set1_epi32((int)first);
-    const __m512i v_span = _mm512_set1_epi32((int)(last - first));
+    const __m512i v_last = _mm512_set1_epi32((int)last);
+    const __m512i v_over = _mm512_set1_epi32((int)(last - first + 1u));
+    const __m512i v_pick = _mm512_setr_epi32(1, 5, 9, 13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     for (uint32_t i = 0u; i < count; i += 4u)
     {
         const uint32_t left = count - i;
         const __mmask16 lanes = (__mmask16)_bzhi_u32(0x2222u, left < 4u ? left * 4u : 16u);
         const __m512i r = _mm512_maskz_loadu_epi32(lanes, words + (size_t)i * 4u);
-        for (uint32_t m = _mm512_mask_cmple_epu32_mask(lanes, _mm512_sub_epi32(r, v_first), v_span); m != 0u; m &= m - 1u)
-        {
-            marks[words[(size_t)i * 4u + _tzcnt_u32(m)]] = 1u;
-        }
+        const __m512i below = _mm512_min_epu32(_mm512_sub_epi32(v_last, r), v_over);
+        const __m128i named = _mm512_castsi512_si128(_mm512_permutexvar_epi32(v_pick, _mm512_sub_epi32(v_last, below)));
+        const uint64_t low = (uint64_t)_mm_cvtsi128_si64(named);
+        const uint64_t high = (uint64_t)_mm_extract_epi64(named, 1);
+        marks[(uint32_t)low] = 1u;
+        marks[low >> 32u] = 1u;
+        marks[(uint32_t)high] = 1u;
+        marks[high >> 32u] = 1u;
     }
 }
 
