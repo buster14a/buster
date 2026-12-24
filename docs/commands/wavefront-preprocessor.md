@@ -192,7 +192,7 @@ every optimizing target profile.
 
 `wf_vl_features` in `tools/wavefront/wf_gates_values.c` pairs each feature macro with a program that uses the feature.
 For `buster-wf-cc`, and for `--wf-opt -O2` at every `-march`, a macro that promises the feature means that the program
-compiles, links and prints what clang's does, and one that doesn't means that the program is refused with a message and
+compiles, links and prints what clang's does, and one that doesn't means that the program is refused with its own message and
 leaves no object. A change that adds a feature therefore changes its macro too. The `-march` macros of single
 instruction sets (`__AVX2__` and the rest) aren't in the table.
 
