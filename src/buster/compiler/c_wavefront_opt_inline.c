@@ -1261,8 +1261,10 @@ static void wf_inl_return(WfB1FnCtx* fc, WfInlBody* b, uint32_t op, uint32_t v)
         // Where the body's end is reached without a `return`, there's nothing to copy, not even an address.
         if (op != BUSTER_WF_IR_VAL_NONE && b->g->ret_agg_size != 0u && b->g->insts[op].op != WF_IR_OP_UNDEF)
         {
+            // One that holds a vector is aligned as it is, which the row's class says.
+            b->piece = wf_ir_abi_align(b->g->aux[b->last].meta >> BUSTER_WF_IR_ABI_SHIFT) >= 16u ? BUSTER_WF_IR_PIECE : 0u;
             (void)wf_b1_emit_checked(fc, WF_IR_OP_AGG_STORE, WF_IR_TY_VOID, 0u, wf_b1_emit_ptradd_const(fc, b->object, b->object_off), v, BUSTER_WF_IR_VAL_NONE,
-                                     wf_ir_aux_pack(b->g->ret_agg_size, 0u), 0u, wf_ir_meta_pack(1u, 0u));
+                                     wf_ir_aux_pack(b->g->ret_agg_size, b->piece), 0u, wf_ir_meta_pack(1u, 0u));
         }
     }
     else if (b->result == UINT32_MAX)
@@ -1388,7 +1390,7 @@ static uint32_t wf_inl_close(WfB1FnCtx* fc, const WfInlBody* b)
     {
         const uint32_t size = b->g->ret_agg_size != 0u ? b->g->ret_agg_size : 1u;
         id = wf_b1_emit_checked(fc, WF_IR_OP_AGG_LOAD, WF_IR_TY_AGG, 0u, wf_b1_emit_ptradd_const(fc, b->object, b->object_off), BUSTER_WF_IR_VAL_NONE,
-                                BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(size, 0u), 0u, wf_ir_meta_pack(1u, 0u));
+                                BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(size, b->piece), 0u, wf_ir_meta_pack(1u, 0u));
     }
     else if (b->result != UINT32_MAX)
     {

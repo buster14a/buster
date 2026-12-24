@@ -970,6 +970,90 @@ static bool wf_opt_inline_sizes(const WfGateCfg* cfg)
     return ok;
 }
 
+// The operations in function NAME of OBJ, as objdump reads them: in *STORES the stores of a general register to the frame, and in *WIDE
+// how many use a vector register. False if there is no such function.
+static bool wf_opt_frame_use(const WfGateCfg* cfg, const char* obj, const char* name, uint32_t* stores, uint32_t* wide)
+{
+    char out[PATH_MAX], log[PATH_MAX], pick[128], line[1024];
+    snprintf(out, sizeof(out), "%s/opt_struct_copies.dis", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/opt_struct_copies.dis.log", cfg->tmp_dir);
+    snprintf(pick, sizeof(pick), "--disassemble=%s", name);
+    char* av[] = { "objdump", pick, "--no-show-raw-insn", (char*)obj, NULL };
+    FILE* const fp = wf_run_proc(av, cfg->tmp_dir, NULL, out, log, NULL, 0u, 30u) == 0 ? fopen(out, "r") : NULL;
+    uint32_t count = 0u;
+    *stores = 0u;
+    *wide = 0u;
+    while (fp != NULL && fgets(line, sizeof(line), fp) != NULL)
+    {
+        const char* const insn = strchr(line, '\t');
+        const char* const to = insn != NULL ? strrchr(insn, ',') : NULL;
+        count += insn != NULL ? 1u : 0u;
+        const bool vector = insn != NULL && strstr(insn, "%xmm") != NULL;
+        *stores += !vector && to != NULL && strstr(to, "(%rbp)") != NULL ? 1u : 0u;
+        *wide += vector ? 1u : 0u;
+    }
+    if (fp != NULL)
+    {
+        fclose(fp);
+    }
+    return count != 0u;
+}
+
+// Structures that go straight to where they are needed (#6086). opt_exec/struct_copies.c has 35 kinds, whose uses print what clang's
+// code does. That a copy is left out shows only in the object: read_at stores the two registers of its parameter and nothing else,
+// through those of its parameter and of two results, and put those of its parameter and of a result that is copied on. A load of
+// both halves at once, in a vector register, would wait for the stores. The other way round, whole is about vectors and moves none
+// of them in halves. With --opt-strict no function falls back.
+static bool wf_opt_struct_copies(const WfGateCfg* cfg)
+{
+    static const char* const levels[3] = { "-O1", "-O2", "-O3" };
+    static const char* const functions[4] = { "read_at", "through", "put", "whole" };
+    static const uint32_t wanted[4] = { 2u, 6u, 4u, 0u };
+    char src[PATH_MAX], obj[PATH_MAX], exe[PATH_MAX], want[PATH_MAX], out[PATH_MAX], log[PATH_MAX];
+    snprintf(src, sizeof(src), "%s/tests/wavefront/opt_exec/struct_copies.c", cfg->repo);
+    snprintf(obj, sizeof(obj), "%s/opt_struct_copies.o", cfg->tmp_dir);
+    snprintf(exe, sizeof(exe), "%s/opt_struct_copies", cfg->tmp_dir);
+    snprintf(want, sizeof(want), "%s/opt_struct_copies.want", cfg->tmp_dir);
+    snprintf(out, sizeof(out), "%s/opt_struct_copies.out", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/opt_struct_copies.log", cfg->tmp_dir);
+    char* cc[] = { (char*)cfg->clang_bin, "-std=gnu17", "-O1", "-c", src, "-o", obj, NULL };
+    char* ld[] = { obj, "-o", exe, NULL };
+    bool ok = wf_run_proc(cc, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_link(cfg, ld, true, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe, cfg->tmp_dir, want) == 0;
+    for (uint32_t l = 0u; l < 3u && ok; l += 1u)
+    {
+        char* av[] = { (char*)cfg->wf_opt_cc_bin, "-std=gnu17", (char*)levels[l], "--opt-strict", "--opt-verify", "-c", src, "-o", obj, NULL };
+        (void)unlink(obj);
+        ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_link(cfg, ld, true, cfg->tmp_dir, log, 60u);
+        if (ok && (wf_opt_run_to(exe, cfg->tmp_dir, out) != 0 || !wf_files_equal(want, out)))
+        {
+            fprintf(stderr, "[self] FAIL: opt_exec/struct_copies.c %s doesn't print what clang's code does\n", levels[l]);
+            ok = false;
+        }
+        for (uint32_t f = 0u; f < 4u && ok; f += 1u)
+        {
+            const bool vectors = f == 3u;
+            uint32_t stores = 0u;
+            uint32_t wide = 0u;
+            ok = wf_opt_frame_use(cfg, obj, functions[f], &stores, &wide) && stores == wanted[f] && (wide != 0u) == vectors;
+            if (!ok)
+            {
+                fprintf(stderr, "[self] FAIL: opt_exec/struct_copies.c %s: %s stores general registers to the frame %u times, not %u, and uses vector registers %u times, which it %s\n",
+                        levels[l], functions[f], stores, wanted[f], wide, vectors ? "should" : "shouldn't");
+            }
+        }
+    }
+    if (ok)
+    {
+        printf("  [self] structures go straight to where they are needed (#6086): 35 kinds in opt_exec/struct_copies.c print what clang's code does at -O1 to -O3, parameters and results aren't copied, and vectors move whole PASS\n");
+    }
+    else
+    {
+        fprintf(stderr, "[self] FAIL: opt_exec/struct_copies.c with buster-wf-opt --opt-strict --opt-verify:\n");
+        wf_print_file_tail(log, 2048u);
+    }
+    return ok;
+}
+
 // Types and constant expressions (#4961) from the optimizing driver, whose known failures are buster-wf-cc's but for a few.
 static bool wf_opt_sema(const WfGateCfg* cfg)
 {
@@ -1663,6 +1747,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool late = wf_opt_late_refusals(cfg);
     const bool inline_only = wf_opt_inline_only(cfg);
     const bool inline_sizes = wf_opt_inline_sizes(cfg);
+    const bool struct_copies = wf_opt_struct_copies(cfg);
     const bool isa = wf_opt_isa_control(cfg);
     const bool unseen = wf_opt_unseen(cfg);
     const bool atomic = wf_opt_atomic(cfg);
@@ -1673,7 +1758,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool sema = wf_opt_sema(cfg);
     const bool pragmas = wf_opt_pragmas(cfg);
     const bool values = wf_opt_values(cfg);
-    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && isa && unseen && atomic && abi && wide_abi && wide_local && thread_local_objects && sema && pragmas && values;
+    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && struct_copies && isa && unseen && atomic && abi && wide_abi && wide_local && thread_local_objects && sema && pragmas && values;
 }
 
 // ---------------------------------------------------------------------------

@@ -185,6 +185,7 @@ struct WfInlBody
     uint32_t result;         // the variable that several returns write, or UINT32_MAX
     uint32_t object;         // or the object that they write, OBJECT_OFF bytes behind this row
     uint32_t object_off;
+    uint32_t piece; // BUSTER_WF_IR_PIECE if the object holds a vector, else 0
     bool done;
     bool one;                // one block
     bool whole;              // or one after the other, which stand in the caller's current block: the map has the homes' values
@@ -3033,6 +3034,15 @@ static inline uint16_t wf_b1_copy_align(WfB1FnCtx* fc, uint32_t wty)
     return (uint16_t)(align < 16u ? align : 16u);
 }
 
+// The size of an object of type WTY for a row that copies it, and whether it is written and read 16 bytes at a time: a vector, aligned
+// or not, and what holds a vector, a long double or an __int128 and so is aligned to 16.
+static inline uint64_t wf_b1_copy_size(WfB1FnCtx* fc, uint32_t wty)
+{
+    const uint32_t size = wf_type_byte_size(fc->eng, wty);
+    const bool whole = wf_b1_copy_align(fc, wty) >= 16u || wf_ty_is_vector(fc->eng, wty);
+    return wf_ir_aux_pack(size == 0u ? 1u : size, whole ? BUSTER_WF_IR_PIECE : 0u);
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_b1_materialize_bf_cold(WfB1FnCtx* fc, WfB1Val v, uint32_t wty, uint16_t mfl, uint32_t alias_id)
 {
@@ -3131,12 +3141,11 @@ static uint32_t wf_b1_materialize_rval_cold(WfB1FnCtx* fc, WfB1Val v)
         if (ir_ty == WF_IR_TY_AGG)
         {
             const uint32_t ptr = wf_b1_addr_of(fc, v);
-            const uint32_t sz = wf_type_byte_size(fc->eng, wty);
             const uint16_t al = wf_b1_copy_align(fc, wty);
             out = wf_b1_emit_checked(fc, WF_IR_OP_AGG_LOAD, WF_IR_TY_AGG,
                                      (uint16_t)(mfl & BUSTER_WF_IR_F_VOLATILE),
                                      ptr, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
-                                     wf_ir_aux_pack(sz == 0u ? 1u : sz, 0u), alias_id, wf_ir_meta_pack(al, 0u));
+                                     wf_b1_copy_size(fc, wty), alias_id, wf_ir_meta_pack(al, 0u));
         }
         else if (wf_b1_v_disp(v) != 0 || wf_ir_get_mo(mfl) != WF_IR_MO_NONE)
         {
@@ -3166,12 +3175,11 @@ static uint32_t wf_b1_materialize_rval_cold(WfB1FnCtx* fc, WfB1Val v)
         const uint32_t ptr = wf_b1_addr_of(fc, v);
         if (ir_ty == WF_IR_TY_AGG)
         {
-            const uint32_t sz = wf_type_byte_size(fc->eng, wty);
             const uint16_t al = wf_b1_copy_align(fc, wty);
             out = wf_b1_emit_checked(fc, WF_IR_OP_AGG_LOAD, WF_IR_TY_AGG,
                                      (uint16_t)(mfl & BUSTER_WF_IR_F_VOLATILE),
                                      ptr, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
-                                     wf_ir_aux_pack(sz == 0u ? 1u : sz, 0u), alias_id, wf_ir_meta_pack(al, 0u));
+                                     wf_b1_copy_size(fc, wty), alias_id, wf_ir_meta_pack(al, 0u));
         }
         else if (ir_ty == WF_IR_TY_VOID)
         {
@@ -3657,7 +3665,7 @@ static WfB1Val wf_b1_store_agg_cold(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rhs, uin
         (void)wf_b1_emit_checked(fc, WF_IR_OP_AGG_STORE, WF_IR_TY_VOID,
                                  (uint16_t)(lmfl & BUSTER_WF_IR_F_VOLATILE),
                                  dptr, wf_b1_v_id(rhs), BUSTER_WF_IR_VAL_NONE,
-                                 wf_ir_aux_pack(sz == 0u ? 1u : sz, 0u), lalias, wf_ir_meta_pack(al, 0u));
+                                 wf_b1_copy_size(fc, lty), lalias, wf_ir_meta_pack(al, 0u));
         res = rhs;
     }
     else if (sz != 0u)
@@ -3666,7 +3674,7 @@ static WfB1Val wf_b1_store_agg_cold(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rhs, uin
         const uint32_t sz_v = wf_b1_emit_iconst(fc, WF_IR_TY_I64, (uint64_t)sz);
         (void)wf_b1_emit_checked(fc, WF_IR_OP_MEMCPY, WF_IR_TY_VOID,
                                  (uint16_t)(lmfl & BUSTER_WF_IR_F_VOLATILE),
-                                 dptr, sptr, sz_v, 0u, lalias, wf_ir_meta_pack(al, 0u));
+                                 dptr, sptr, sz_v, wf_ir_aux_pack(0u, wf_ir_aux_hi(wf_b1_copy_size(fc, lty))), lalias, wf_ir_meta_pack(al, 0u));
         res = lhs;
     }
     return res;
@@ -4609,7 +4617,7 @@ static WfB1Val wf_b1_member_agg_rval_cold(WfB1FnCtx* fc, uint32_t bty, uint32_t 
     else
     {
         (void)wf_b1_emit_checked(fc, WF_IR_OP_AGG_STORE, WF_IR_TY_VOID, 0u, tmp, bid, BUSTER_WF_IR_VAL_NONE,
-                                 wf_ir_aux_pack(ssz == 0u ? 1u : ssz, 0u), 0u, wf_ir_meta_pack(sal, 0u));
+                                 wf_b1_copy_size(fc, bty), 0u, wf_ir_meta_pack(sal, 0u));
         res = wf_b1_v_make_addr(is_bf ? WF_B1_V_BF_ADDR : WF_B1_V_ADDR, tmp, (int32_t)byte_off, fty, f_opt_ty, f_mfl);
     }
     return res;

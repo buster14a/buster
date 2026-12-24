@@ -360,6 +360,15 @@ enum WfOptMopOp
 #define BUSTER_WF_B2_CC_UNE 1u
 
 #define BUSTER_WF_B2_SMALL_COPY 64u
+// The most bytes that a COPY of COUNT bytes moves at a time, which is its width: 8 through a general register or 16 through a vector
+// one. A load takes its bytes from a single store at once, but waits until all stores that it needs bytes of have left the store
+// queue. So handing 16 bytes on in one piece that were stored in two takes 24 cycles on Zen 5, and 2 in halves (#6086). Most
+// structures are written in pieces of 8. A vector, for which PIECE is 16 (BUSTER_WF_IR_PIECE), is written whole and read whole
+// again, and a copy beyond 32 bytes costs less in half the pieces.
+static inline uint8_t wf_b2_copy_piece(uint32_t count, uint32_t piece)
+{
+    return count > 32u || (count >= 16u && piece >= 16u) ? 16u : 8u;
+}
 
 // WIDE's imm32: the IR row's opcode, its predicate, and its operands' and result's types.
 static inline uint32_t wf_b2_wide_pack(uint8_t op, uint8_t pred, uint8_t from, uint8_t to)
