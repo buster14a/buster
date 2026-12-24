@@ -16,6 +16,9 @@ int lt_address_in_parentheses(int i);
 int lt_read_twice(int i);
 int lt_constant(int i, struct Named* named);
 int lt_jumps_alone(const unsigned char* code);
+void lt_fill(void);
+int lt_short(int i);
+int lt_volatile(int i);
 
 int main(void)
 {
@@ -32,5 +35,10 @@ int main(void)
     const int c = lt_constant(2, &named);
     printf("constant %d %d %d\n", a, c, lt_constant(1, &named));
     printf("jumps %d\n", lt_jumps_alone((const unsigned char[]){ 1, 2, 1, 2, 0 }));
+    lt_fill();
+    const int third = lt_short(2);
+    lt_fill();
+    printf("short %d %d %d %d\n", lt_short(3), third, lt_short(0), lt_short(1));
+    printf("volatile %d %d\n", lt_volatile(0), lt_volatile(1));
     return 0;
 }

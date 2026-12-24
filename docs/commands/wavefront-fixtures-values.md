@@ -114,9 +114,9 @@ Part of [the wavefront guide](wavefront.md).
   static initializer that computes with labels (`wf_opt_b1_test`'s `label_diff_refusal`).
 - `label_table.c` ([#6065](https://github.com/buster14a/buster/issues/6065)): static tables of label addresses. One is
   changed by a call that the next call has to see, one leaves its function as threaded interpreters do, and others have
-  the address of an entry taken or an entry read. The optimizer keeps a table in the frame only if nothing can tell
-  (`wf_b1d_table_may_move`): a `const` one that is only subscripted, or one that only `goto *table[i];` uses. The `opt`
-  gate counts the five functions with `-O0`'s code.
+  the address of an entry taken, an entry read, entries without a label or volatile ones. The optimizer keeps a table in
+  the frame only if nothing can tell (`wf_b1d_table_may_move`): a `const` one that is only subscripted, or one that only
+  `goto *table[i];` uses. The `opt` gate counts the seven functions with `-O0`'s code.
 - `array_typedef_ptr.c` ([#5589](https://github.com/buster14a/buster/issues/5589)): `T*` where `T` is an array
   typedef points to the whole array, as `elem (*)[N]` does: `sizeof *p`, its stride, `*p` decaying, a row pointer
   `r[i][j]`, a `va_list*` helper, `va_start(*p, n)` on a heap `va_list` and `longjmp(*j, v)` through a `jmp_buf*`.

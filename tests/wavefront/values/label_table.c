@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Static tables of label addresses (#6065): an entry that one call changes and the next one reads, a table that leaves its
-// function, the address of an entry, and the two forms that the optimizer keeps in the frame, a const table that is only
-// subscripted and one that only `goto *table[i];` uses. label_table_main.c prints every result; the values suite compares
-// it with clang, and the opt gate counts the functions with -O0's code.
+// function, the address of an entry, entries without a label, a volatile table, and the two forms that the optimizer keeps in
+// the frame, a const table that is only subscripted and one that only `goto *table[i];` uses. label_table_main.c prints every
+// result; the values suite compares it with clang, and the opt gate counts the functions with -O0's code.
 
 typedef struct Named Named;
 struct Named
@@ -119,4 +119,34 @@ twice:
     goto *jumps[*code++];
 stop:
     return n;
+}
+
+void lt_fill(void)
+{
+    volatile long other[64];
+    for (int i = 0; i < 64; i += 1) other[i] = -1;
+}
+
+int lt_short(int i)
+{
+    static const void* const jumps[4] = { &&a, &&b };
+    if (jumps[i] == 0)
+    {
+        return 3;
+    }
+    goto *jumps[i];
+a:
+    return 1;
+b:
+    return 2;
+}
+
+int lt_volatile(int i)
+{
+    static void* volatile jumps[] = { &&a, &&b };
+    goto *jumps[i];
+a:
+    return 1;
+b:
+    return 2;
 }

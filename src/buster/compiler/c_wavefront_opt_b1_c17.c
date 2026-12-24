@@ -1165,23 +1165,27 @@ static bool wf_b1d_emit_blockaddr_table_local(WfB1FnCtx* fc, const uint8_t* kind
 {
     // Handles `static const void *const disptab[N] = { &&L_0, &&L_1, ... };` (luaV_execute)!
     // Its elements are the pointers `&&label` alone. -O0's code has the rest: a difference, an offset or a cast (#5857), another value,
-    // a designator, and an object that is no array (#6065).
+    // a designator, an object that is no array, and elements without a label, which are null pointers (#6065).
     bool ok = false;
     uint32_t cnt = 0u;
     uint32_t q = init_s;
     bool plain = q < init_e && kinds[q] == WF_TOK_LBRACE && (var_wty & BUSTER_WF_TY_ARRAY) != 0u &&
                  (wf_ty_deref_ext(fc->eng, var_wty) & BUSTER_WF_TY_PTR_MASK) != 0u;
     q += plain ? 1u : 0u;
+    uint32_t labels = 0u;
     for (uint32_t t = q; t + 1u < init_e && plain; t += 3u)
     {
         plain = t + 2u < init_e && kinds[t] == WF_TOK_LAND && kinds[t + 1u] == WF_TOK_IDENT && (kinds[t + 2u] == WF_TOK_COMMA || t + 3u == init_e);
+        labels += 1u;
     }
+    plain = plain && wf_type_byte_size(fc->eng, var_wty) <= labels * 8u;
     if (!plain)
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a static initializer with more than the addresses of labels");
         q = init_e;
     }
-    else if (!wf_b1d_table_may_move(kinds, datas, name_id, (var_ex & BUSTER_WF_TYEX_TOP_CONST) != 0u, init_e, body_end))
+    else if ((var_ex & BUSTER_WF_TYEX_TOP_VOLATILE) != 0u ||
+             !wf_b1d_table_may_move(kinds, datas, name_id, (var_ex & BUSTER_WF_TYEX_TOP_CONST) != 0u, init_e, body_end))
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a static table of labels that changes or whose address is used");
         q = init_e;
