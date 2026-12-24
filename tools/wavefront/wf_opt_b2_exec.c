@@ -665,7 +665,141 @@ static const char* const b2x_verdict_names[B2X_VERDICTS] = {
     [B2X_GIVEN_UP] = "is not compiled",
 };
 
-// Whether B2's checker (#5834) accepts function FI's operations as they are in S, a planted fault included; ERR says why not.
+// Marks what FROM reaches in FN without entering AVOID, forward or against the edges.
+static void b2x_reach(const WfOptFunc* fn, uint32_t from, uint32_t avoid, bool backward, uint8_t* seen, uint32_t* stack)
+{
+    uint32_t top = 0u;
+    if (from != avoid && seen[from] == 0u)
+    {
+        seen[from] = 1u;
+        stack[top] = from;
+        top += 1u;
+    }
+    while (top != 0u)
+    {
+        top -= 1u;
+        const WfOptBlock* const blk = &fn->blocks[stack[top]];
+        const uint32_t* const next = backward ? fn->preds + blk->pred_off : fn->succs + blk->succ_off;
+        const uint32_t count = backward ? blk->pred_count : blk->succ_count;
+        for (uint32_t k = 0u; k < count; k += 1u)
+        {
+            const uint32_t b = next[k];
+            if (b < fn->block_count && b != avoid && seen[b] == 0u)
+            {
+                seen[b] = 1u;
+                stack[top] = b;
+                top += 1u;
+            }
+        }
+    }
+}
+
+// Whether the blocks of each loop are next to each other in B2's order, its header first (#6298). A loop is found here by
+// what reaches what, and not by the producer's dominators. *HEADER is the first loop that isn't together. A cycle with
+// several entries is no loop.
+static bool b2x_loops_together(const WfOptFunc* fn, const WfOptB2FuncOut* out, uint32_t* header, uint32_t* loops)
+{
+    const uint32_t nb = fn->block_count;
+    uint8_t* const around = (uint8_t*)malloc((size_t)nb + 1u);
+    uint8_t* const inside = (uint8_t*)malloc((size_t)nb + 1u);
+    uint32_t* const stack = (uint32_t*)malloc(((size_t)nb + 1u) * sizeof(uint32_t));
+    bool ok = around != NULL && inside != NULL && stack != NULL;
+    for (uint32_t ri = 0u; ri < out->rpo_count && ok; ri += 1u)
+    {
+        const uint32_t h = out->rpo_order[ri];
+        const WfOptBlock* const blk = &fn->blocks[h];
+        bool entered_again = false;
+        for (uint32_t p = 0u; p < blk->pred_count; p += 1u)
+        {
+            const uint32_t from = fn->preds[blk->pred_off + p];
+            entered_again |= from < nb && out->rpo_num[from] != UINT32_MAX && out->rpo_num[from] >= ri;
+        }
+        if (entered_again && (blk->flags & BUSTER_WF_BB_IRREDUCIBLE) == 0u)
+        {
+            memset(around, 0, nb);
+            memset(inside, 0, nb);
+            b2x_reach(fn, 0u, h, false, around, stack);
+            for (uint32_t p = 0u; p < blk->pred_count; p += 1u)
+            {
+                const uint32_t from = fn->preds[blk->pred_off + p];
+                if (from < nb && out->rpo_num[from] != UINT32_MAX && around[from] == 0u)
+                {
+                    inside[h] = 1u;
+                    b2x_reach(fn, from, h, true, inside, stack);
+                }
+            }
+            uint32_t count = 0u;
+            uint32_t last = ri;
+            for (uint32_t b = 0u; b < nb; b += 1u)
+            {
+                if (inside[b] != 0u && out->rpo_num[b] != UINT32_MAX)
+                {
+                    count += 1u;
+                    ok = ok && out->rpo_num[b] >= ri;
+                    last = out->rpo_num[b] > last ? out->rpo_num[b] : last;
+                }
+            }
+            ok = ok && (count == 0u || last - ri + 1u == count);
+            *loops += count != 0u ? 1u : 0u;
+            *header = ok ? *header : h;
+        }
+    }
+    free(around);
+    free(inside);
+    free(stack);
+    return ok;
+}
+
+// Whether a function with a cycle has its code in the order of a plain depth-first search, each block's successors first to last,
+// and not in the one with the loops together that K-RA numbers places in (#6298). In that one, a loop that turns no time would
+// be jumped over. *PLACE is the first that differs.
+static bool b2x_layout_searched(const WfOptFunc* fn, const WfOptB2FuncOut* out, uint32_t* place)
+{
+    const uint32_t nb = fn->block_count;
+    const bool cycle = (fn->flags & BUSTER_WF_IR_FN_ACYCLIC) == 0u && nb > 1u && fn->inst_count != 0u;
+    uint8_t* const seen = (uint8_t*)calloc((size_t)nb + 1u, 1u);
+    uint32_t* const path = (uint32_t*)malloc(((size_t)nb + 1u) * sizeof(uint32_t));
+    uint32_t* const next = (uint32_t*)calloc((size_t)nb + 1u, sizeof(uint32_t));
+    bool ok = seen != NULL && path != NULL && next != NULL;
+    uint32_t left = out->rpo_count;
+    uint32_t depth = ok && cycle ? 1u : 0u;
+    if (depth != 0u)
+    {
+        path[0] = 0u;
+        seen[0] = 1u;
+    }
+    // The last block of the path that has no successor left is the last of the layout that is still open.
+    while (depth != 0u && ok)
+    {
+        const uint32_t b = path[depth - 1u];
+        const WfOptBlock* const blk = &fn->blocks[b];
+        if (next[b] < blk->succ_count)
+        {
+            const uint32_t to = fn->succs[blk->succ_off + next[b]];
+            next[b] += 1u;
+            if (to < nb && seen[to] == 0u)
+            {
+                seen[to] = 1u;
+                path[depth] = to;
+                depth += 1u;
+            }
+        }
+        else
+        {
+            ok = left != 0u && out->layout[left - 1u] == b;
+            left -= left != 0u ? 1u : 0u;
+            *place = left;
+            depth -= 1u;
+        }
+    }
+    free(seen);
+    free(path);
+    free(next);
+    return ok && (!cycle || left == 0u);
+}
+
+// Whether B2's checker (#5834) accepts function FI's operations as they are in S, a planted fault included, and each loop's
+// blocks are together and the code is laid out as before that (#6298); ERR says why not.
 static bool b2x_accepted(B2xSuite* s, uint32_t fi, WfOptB2VerifyErr* err)
 {
     const WfOptFunc* const fn = &s->mod.funcs[fi];
@@ -687,7 +821,19 @@ static bool b2x_accepted(B2xSuite* s, uint32_t fi, WfOptB2VerifyErr* err)
     {
         memcpy(out.pmops, ran->pmops, out.pmop_count * sizeof(WfOptPhysMop));
         memcpy(out.edge_mops, ran->edge_mops, out.edge_mop_count * sizeof(WfOptPhysMop));
-        (void)(wf_b2_verify_live_dce(&s->scratch, fn, fi, &out, err) && wf_b2_verify_match(&s->scratch, fn, fi, &out, err) && wf_b2_verify_ra(&s->scratch, fn, fi, &out, err));
+        // The loops are looked for in an order that has been found valid.
+        uint32_t header = 0u;
+        uint32_t loops = 0u;
+        if (wf_b2_verify_live_dce(&s->scratch, fn, fi, &out, err) && !b2x_loops_together(fn, &out, &header, &loops))
+        {
+            wf_b2v_fail(err, fi, header, loops, "loop order", "the blocks of the loop at this header are apart");
+        }
+        uint32_t place = 0u;
+        if (err->ok && !b2x_layout_searched(fn, &out, &place))
+        {
+            wf_b2v_fail(err, fi, out.layout[place], place, "layout", "the code isn't laid out in the search's order");
+        }
+        (void)(err->ok && wf_b2_verify_match(&s->scratch, fn, fi, &out, err) && wf_b2_verify_ra(&s->scratch, fn, fi, &out, err));
     }
     return err->ok;
 }

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Wavefront optimizing path B2 block order (#5520, #5523 Opt-2.3): the reverse post-order that the producer's kernels run
-// in (wf_b2_compute_rpo) and the natural-loop depth its weights use (wf_b2_compute_exact_loop_depth). The checker does not
-// include this file: it finds the reachable blocks itself and checks the order it is given (#5834).
+// in (wf_b2_compute_rpo), the natural-loop depth its weights use (wf_b2_compute_exact_loop_depth), and each loop's blocks
+// together in that order (wf_b2_place_loops, #6298), which the code's layout doesn't follow. The checker does not include this file: it finds the reachable blocks
+// itself and checks the order it is given (#5834).
 // Zero recursion, single return per function, zero goto.
 #pragma once
 
@@ -82,17 +83,55 @@ static __attribute__((noinline)) void wf_b2_compute_idom(const WfOptFunc* fn, co
     }
 }
 
-// Compute exact natural-loop nesting depth per reachable block (used by K-RA & the quality scorer).
+// Puts the blocks of each loop next to each other (#6298). The reverse post-order alone puts the body of
+// `for (...) { }` behind everything that follows the loop, because the search visits the body first. Then the loop's
+// variables look alive in all of that, and loops that follow each other take each other's registers.
+//
+// INNER has each block's innermost loop, NEXT the number of blocks of each loop with those of the loops inside it, and
+// PARENT the loop around it. Loops count from 1, outer ones before those inside them, and 0 is the function. A loop takes
+// its places in its parent when its header comes, which is before its other blocks. The blocks of one loop keep the order
+// they had, and only blocks outside a loop move behind it, so an edge that went forward still does. OLD has the order before.
+static __attribute__((noinline)) void wf_b2_place_loops(uint32_t* restrict rpo_order, uint32_t* restrict rpo_num,
+                                                        uint32_t rpo_count, const uint32_t* restrict hdrs,
+                                                        const uint32_t* restrict inner, const uint32_t* restrict parent,
+                                                        uint32_t* restrict next, const uint32_t* restrict old)
+{
+    next[0] = 0u;
+    BUSTER_B2_ORDER_NOVEC
+    for (uint32_t ri = 0u; ri < rpo_count; ri += 1u)
+    {
+        const uint32_t b = old[ri];
+        const uint32_t loop = inner[b];
+        if (loop != 0u && hdrs[loop - 1u] == b)
+        {
+            const uint32_t blocks = next[loop];
+            next[loop] = next[parent[loop]];
+            next[parent[loop]] += blocks;
+        }
+        const uint32_t place = next[loop];
+        next[loop] = place + 1u;
+        rpo_order[place] = b;
+        rpo_num[b] = place;
+    }
+}
+
+// Compute exact natural-loop nesting depth per reachable block (used by K-RA & the quality scorer). With LAYOUT the
+// order is changed so that each loop's blocks are together, and LAYOUT gets the one before. The code is laid out in that one:
+// a loop that turns no time, such as Lua's for missing arguments, then falls through to what follows it.
 static __attribute__((noinline)) bool wf_b2_compute_exact_loop_depth(WfOptIrArena* scratch, const WfOptFunc* fn,
-                                                                     const uint32_t* restrict rpo_order,
-                                                                     const uint32_t* restrict rpo_num,
+                                                                     uint32_t* restrict rpo_order,
+                                                                     uint32_t* restrict rpo_num,
                                                                      uint32_t rpo_count, uint32_t* restrict out_depth,
-                                                                     uint8_t* restrict out_is_hdr)
+                                                                     uint8_t* restrict out_is_hdr, uint32_t* restrict layout)
 {
     bool ok = true;
     const uint32_t nb = fn->block_count;
     const size_t saved = scratch->used;
     memset(out_depth, 0, (size_t)nb * sizeof(uint32_t));
+    if (layout != NULL)
+    {
+        memcpy(layout, rpo_order, (size_t)rpo_count * sizeof(uint32_t));
+    }
     if (out_is_hdr != NULL)
     {
         memset(out_is_hdr, 0, (size_t)nb);
@@ -106,8 +145,9 @@ static __attribute__((noinline)) bool wf_b2_compute_exact_loop_depth(WfOptIrAren
         const uint32_t max_be = fn->succ_count + 1u;
         const size_t sz_nb = wf_b2_order_align64((size_t)nb * sizeof(uint32_t));
         const size_t sz_be = wf_b2_order_align64((size_t)max_be * sizeof(uint32_t));
+        const size_t sz_loops = wf_b2_order_align64(((size_t)nb + 1u) * sizeof(uint32_t));
         const size_t sz_idom = need_idom ? sz_nb : 0u;
-        uint8_t* const slab = (uint8_t*)wf_opt_ir_arena_alloc(scratch, sz_nb * 4u + sz_be * 2u + sz_idom, 64u);
+        uint8_t* const slab = (uint8_t*)wf_opt_ir_arena_alloc(scratch, sz_nb * 4u + sz_be * 2u + sz_loops * 3u + sz_idom, 64u);
         if (slab == NULL)
         {
             ok = false;
@@ -120,7 +160,10 @@ static __attribute__((noinline)) bool wf_b2_compute_exact_loop_depth(WfOptIrAren
             uint32_t* const restrict wl = (uint32_t*)(slab + sz_nb * 3u);
             uint32_t* const restrict be_src = (uint32_t*)(slab + sz_nb * 4u);
             uint32_t* const restrict be_next = (uint32_t*)(slab + sz_nb * 4u + sz_be);
-            uint32_t* const restrict idom = need_idom ? (uint32_t*)(slab + sz_nb * 4u + sz_be * 2u) : NULL;
+            uint32_t* const restrict inner = (uint32_t*)(slab + sz_nb * 4u + sz_be * 2u);
+            uint32_t* const restrict parent = (uint32_t*)(slab + sz_nb * 4u + sz_be * 2u + sz_loops);
+            uint32_t* const restrict members = (uint32_t*)(slab + sz_nb * 4u + sz_be * 2u + sz_loops * 2u);
+            uint32_t* const restrict idom = need_idom ? (uint32_t*)(slab + sz_nb * 4u + sz_be * 2u + sz_loops * 3u) : NULL;
             if (idom != NULL)
             {
                 wf_b2_compute_idom(fn, rpo_order, rpo_num, rpo_count, idom);
@@ -156,15 +199,7 @@ static __attribute__((noinline)) bool wf_b2_compute_exact_loop_depth(WfOptIrAren
                         }
                         if (doms || (blocks[h].flags & BUSTER_WF_BB_IRREDUCIBLE) != 0u)
                         {
-                            if (hdr_head[h] == UINT32_MAX)
-                            {
-                                hdrs[nhdr] = h;
-                                nhdr += 1u;
-                                if (out_is_hdr != NULL)
-                                {
-                                    out_is_hdr[h] = 1u;
-                                }
-                            }
+                            nhdr += hdr_head[h] == UINT32_MAX ? 1u : 0u;
                             be_src[be_cnt] = u;
                             be_next[be_cnt] = hdr_head[h];
                             hdr_head[h] = be_cnt;
@@ -175,7 +210,22 @@ static __attribute__((noinline)) bool wf_b2_compute_exact_loop_depth(WfOptIrAren
             }
             if (nhdr > 0u)
             {
+                // In the order of the headers, so that a loop comes before those inside it (the jumps back come the other
+                // way round).
+                uint32_t found = 0u;
+                BUSTER_B2_ORDER_NOVEC
+                for (uint32_t ri = 0u; ri < rpo_count; ri += 1u)
+                {
+                    const uint32_t b = rpo_order[ri];
+                    hdrs[found] = b;
+                    found += hdr_head[b] != UINT32_MAX ? 1u : 0u;
+                    if (out_is_hdr != NULL)
+                    {
+                        out_is_hdr[b] = hdr_head[b] != UINT32_MAX ? 1u : 0u;
+                    }
+                }
                 memset(mark, 0, (size_t)nb * sizeof(uint32_t));
+                memset(inner, 0, (size_t)nb * sizeof(uint32_t));
                 uint32_t stamp = 1u;
                 for (uint32_t hi = 0u; hi < nhdr; hi += 1u)
                 {
@@ -183,6 +233,12 @@ static __attribute__((noinline)) bool wf_b2_compute_exact_loop_depth(WfOptIrAren
                     stamp += 1u;
                     mark[h] = stamp;
                     out_depth[h] += 1u;
+                    // A cycle that has other entries than its header isn't a loop to place: its blocks stay in the loop
+                    // around it.
+                    const uint32_t loop = (blocks[h].flags & BUSTER_WF_BB_IRREDUCIBLE) == 0u ? hi + 1u : 0u;
+                    uint32_t count = 1u;
+                    parent[hi + 1u] = inner[h];
+                    inner[h] = loop != 0u ? loop : inner[h];
                     uint32_t top = 0u;
                     BUSTER_B2_ORDER_NOVEC
                     for (uint32_t ei = hdr_head[h]; ei != UINT32_MAX; ei = be_next[ei])
@@ -192,6 +248,8 @@ static __attribute__((noinline)) bool wf_b2_compute_exact_loop_depth(WfOptIrAren
                         {
                             mark[tail] = stamp;
                             out_depth[tail] += 1u;
+                            inner[tail] = loop != 0u ? loop : inner[tail];
+                            count += 1u;
                             wl[top] = tail;
                             top += 1u;
                         }
@@ -217,11 +275,18 @@ static __attribute__((noinline)) bool wf_b2_compute_exact_loop_depth(WfOptIrAren
                                 }
                                 mark[pr] = stamp;
                                 out_depth[pr] += 1u;
+                                inner[pr] = loop != 0u ? loop : inner[pr];
+                                count += 1u;
                                 wl[top] = pr;
                                 top += 1u;
                             }
                         }
                     }
+                    members[hi + 1u] = count;
+                }
+                if (layout != NULL)
+                {
+                    wf_b2_place_loops(rpo_order, rpo_num, rpo_count, hdrs, inner, parent, members, layout);
                 }
             }
         }
