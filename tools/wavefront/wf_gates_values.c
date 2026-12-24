@@ -289,8 +289,8 @@ struct WfVlUnit
 // with trailing commas, and compound literals), the address of a string literal, and mixed floating/integer constant
 // expressions converted only after evaluation.
 // long_tokens.c has names that differ behind their 255th character only, and `#`, `##` and __FILE__ on both sides of the
-// preprocessor's buffers of 256, 1,024 and 4,096 bytes and far beyond them (#5971, #6175). A name of 65,536 characters must be
-// refused: its length has 16 bits.
+// preprocessor's buffers of 256, 1,024 and 4,096 bytes and far beyond them (#5971, #6175). Names of
+// 65,535 characters, whose length just fits its 16 bits, are written by wf_vl_long_names.
 // long_string.c initializes character arrays from literals of more than 4,096 characters (one long literal,
 // concatenated pieces, escapes, a universal character name cut by the array's end, wide), unsized, larger and
 // shorter, at file scope, as locals and as struct members (#5606).
@@ -3036,21 +3036,6 @@ static void wf_vl_growth(WfFx* fx)
         wf_vl_clang(fx, "138,240 hexadecimal literals", wf_dr_at(fx, "pool.c"), "-nostdinc", true);
         wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-nostdinc", "-w", "-c", wf_dr_at(fx, "pool.c"), "-o", wf_dr_at(fx, "pool.o")), "138,240 hexadecimal literals");
     }
-    // `##` doubles 16 characters twelve times, once to 65,536 and once with one character less, which is the longest name.
-    fp = fopen(wf_dr_at(fx, "long_name.c"), "wb");
-    if (wf_fx_need(fx, fp != NULL ? 0 : 1, "writing long_name.c"))
-    {
-        fputs("#define P_(a, b) a##b\n#define P(a, b) P_(a, b)\n#define A4 a123456789abcdef\n#define B4 b123456789abcde\n", fp);
-        for (uint32_t i = 5u; i < 17u; i += 1u)
-        {
-            fprintf(fp, "#define A%u P(A%u, A%u)\n#define B%u P(B%u, A%u)\n", i, i - 1u, i - 1u, i, i - 1u, i - 1u);
-        }
-        fputs("int B16 = 1;\n#ifdef TOO_LONG\nint A16 = 1;\n#endif\n", fp);
-        fclose(fp);
-        wf_vl_clang(fx, "a name of 65,536 characters", wf_dr_at(fx, "long_name.c"), "-DTOO_LONG", true);
-        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-w", "-c", wf_dr_at(fx, "long_name.c"), "-o", wf_dr_at(fx, "long_name.o")), "a name of 65,535 characters");
-        wf_vl_refuse(fx, "a name of 65,536 characters", wf_dr_at(fx, "long_name.c"), "-DTOO_LONG", NULL, "more than 65535 characters", NULL, 0u);
-    }
     // A unity unit with >50K distinct 9..24 B identifiers must grow 2 MiB T1M (shift=15 -> 16) cleanly (#5371).
     static const uint32_t bounds[4] = { 0u, 18000u, 36000u, 52500u };
     for (uint32_t part = 0u; part < 3u; part += 1u)
@@ -3238,6 +3223,138 @@ static void wf_vl_static_linkage(WfFx* fx)
             wf_dr_need(fx, "linking sl_iso", fx->clang, "", "main.o pool/sl_iso_1.o pool/sl_iso_2.o pool/sl_iso_3.o pool/sl_iso_4.o -o got"))
         {
             wf_vl_same_programs(fx, "sl_iso", wf_dr_at(fx, "want"), wf_dr_at(fx, "got"), NULL, NULL);
+        }
+    }
+}
+
+// A name of LENGTH characters that starts with PREFIX, which may be a `#define`, and ends in LAST.
+static void wf_vl_long_name(FILE* fp, const char* prefix, uint32_t length, char last)
+{
+    const size_t name = strlen(prefix) - (strrchr(prefix, ' ') != NULL ? (size_t)(strrchr(prefix, ' ') + 1 - prefix) : 0u);
+    fputs(prefix, fp);
+    wf_vl_repeat(fp, "n", length - (uint32_t)name - 1u);
+    fputc(last, fp);
+}
+
+// Names of 65,535 characters, the most that an identifier may have (#5971): two each of objects, static objects and macros that
+// differ in the last one only, written in the source and in a header that every unit includes twice, with a guard as long. A
+// unit alone, in a batch, in one without the preamble pool and in reverse gives one object. clang compiles the harness, so
+// the program links and prints the right values only if the symbols' names are whole.
+static void wf_vl_long_names(WfFx* fx)
+{
+    enum
+    {
+        BUSTER_WF_VL_LONGEST = 65535,
+    };
+    static const char* const names[3] = { "long_a", "long_b", "long_c" };
+    static const char* const files[5] = { "long_a.c", "long_b.c", "long_c.c", "long.h", "long_main.c" };
+    char where[BUSTER_WF_FX_PATH];
+    snprintf(where, sizeof(where), "%s", wf_dr_at(fx, "long"));
+    wf_dr_mkdir(fx, "long");
+    wf_dr_mkdir(fx, "cold");
+    wf_dr_mkdir(fx, "clang");
+    bool ok = true;
+    for (uint32_t file = 0u; file < 5u && ok; file += 1u)
+    {
+        FILE* const fp = fopen(wf_dr_at(fx, "long/%s", files[file]), "wb");
+        ok = wf_fx_need(fx, fp != NULL ? 0 : 1, "writing a unit of long names");
+        for (uint32_t pair = 0u; pair < 2u && ok; pair += 1u)
+        {
+            const char last = pair == 0u ? 'x' : 'y';
+            if (file == 3u)
+            {
+                wf_vl_long_name(fp, pair == 0u ? "#ifndef G" : "#define G", BUSTER_WF_VL_LONGEST, 'x');
+                wf_vl_long_name(fp, "\n#define M", BUSTER_WF_VL_LONGEST, last);
+                fprintf(fp, " %u\nstatic int ", 5u + pair);
+                wf_vl_long_name(fp, "s", BUSTER_WF_VL_LONGEST, last);
+                fprintf(fp, " = %u;\n", 7u + pair);
+            }
+            else
+            {
+                fputs(file == 0u ? "int " : "extern int ", fp);
+                wf_vl_long_name(fp, "e", BUSTER_WF_VL_LONGEST, last);
+                fprintf(fp, file == 0u ? " = %u;\n" : ";\n", 1u + pair);
+            }
+        }
+        if (ok && file == 3u)
+        {
+            // `#` of 6,000 characters, too.
+            fputs("#define TEXT(...) #__VA_ARGS__\nstatic const char text[] = TEXT(", fp);
+            for (uint32_t i = 0u; i < 4u; i += 1u)
+            {
+                fputs(" \"", fp);
+                wf_vl_repeat(fp, "q", 1500u);
+                fputs("\"", fp);
+            }
+            fputs(");\n#endif\n", fp);
+        }
+        else if (ok)
+        {
+            // Each name twice, so that the second is looked up.
+            static const char* const starts[3] = { "e", "s", "M" };
+            fprintf(fp, file < 3u ? "#include \"long.h\"\n#include \"long.h\"\nint f%u(int i)\n{\n    return i == 99 ? %u" : "int printf(const char*, ...);\nint f0(int), f1(int), f2(int);\nint main(void)\n{\n    printf(\"%%d %%d", file, file);
+            for (uint32_t use = 0u; use < 12u && file < 3u; use += 1u)
+            {
+                fprintf(fp, " : i == %u ? ", use);
+                wf_vl_long_name(fp, starts[use % 6u / 2u], BUSTER_WF_VL_LONGEST, use % 2u == 0u ? 'x' : 'y');
+            }
+            if (file < 3u)
+            {
+                fputs(" : (int)sizeof(text) + text[5000];\n}\n", fp);
+            }
+            else
+            {
+                fputs("\\n\", ", fp);
+                wf_vl_long_name(fp, "e", BUSTER_WF_VL_LONGEST, 'x');
+                fputs(", ", fp);
+                wf_vl_long_name(fp, "e", BUSTER_WF_VL_LONGEST, 'y');
+                fputs(");\n    for (int i = 0; i < 13; i++) printf(\"%d%d%d \", f0(i), f1(i), f2(i));\n    return 0;\n}\n", fp);
+            }
+        }
+        if (fp != NULL)
+        {
+            fclose(fp);
+        }
+    }
+    ok = ok && wf_vl_batch(fx, "long names, a batch", "pool", "", where, names, 3u, false) &&
+         wf_vl_batch(fx, "long names, a batch in reverse", "rev", "", where, names, 3u, true) &&
+         wf_vl_batch(fx, "long names, a batch without the pool", "nopool", "--no-preamble-pool", where, names, 3u, false);
+    for (uint32_t i = 0u; i < 3u && ok; i += 1u)
+    {
+        ok = wf_dr_need(fx, names[i], fx->cc, "", "-w -c long/%s.c -o cold/%s.o", names[i], names[i]) &&
+             wf_dr_need(fx, names[i], fx->clang, "", "-w -c long/%s.c -o clang/%s.o", names[i], names[i]);
+    }
+    if (ok)
+    {
+        wf_vl_same_as_cold(fx, "pool", "cold", names, 3u);
+        wf_vl_same_as_cold(fx, "rev", "cold", names, 3u);
+        wf_vl_same_as_cold(fx, "nopool", "cold", names, 3u);
+        if (wf_dr_need(fx, "long_main.c", fx->clang, "", "-w -c long/long_main.c -o main.o") &&
+            wf_dr_need(fx, "linking clang's long names", fx->clang, "", "main.o clang/long_a.o clang/long_b.o clang/long_c.o -o want") &&
+            wf_dr_need(fx, "linking long names", fx->clang, "", "main.o pool/long_a.o pool/long_b.o pool/long_c.o -o got"))
+        {
+            wf_vl_same_programs(fx, "long names", wf_dr_at(fx, "want"), wf_dr_at(fx, "got"),
+                                "1 2\n111 222 777 888 555 666 111 222 777 888 555 666 612561256125 ", NULL);
+        }
+    }
+    // One character more, from the source and from `##`, which doubles 16 characters twelve times.
+    FILE* const fp = fopen(wf_dr_at(fx, "too_long.c"), "wb");
+    if (wf_fx_need(fx, fp != NULL ? 0 : 1, "writing too_long.c"))
+    {
+        fputs("#define P_(a, b) a##b\n#define P(a, b) P_(a, b)\n#define A4 a123456789abcdef\n", fp);
+        for (uint32_t i = 5u; i < 17u; i += 1u)
+        {
+            fprintf(fp, "#define A%u P(A%u, A%u)\n", i, i - 1u, i - 1u);
+        }
+        fputs("#ifdef PASTED\nint A16 = 1;\n#else\n", fp);
+        wf_vl_long_name(fp, "int a", BUSTER_WF_VL_LONGEST + 1u, 'x');
+        fputs(" = 1;\n#endif\n", fp);
+        fclose(fp);
+        static const char* const options[2] = { "-UPASTED", "-DPASTED" };
+        for (uint32_t i = 0u; i < 2u; i += 1u)
+        {
+            wf_vl_clang(fx, "a name of 65,536 characters", wf_dr_at(fx, "too_long.c"), options[i], true);
+            wf_vl_refuse(fx, "a name of 65,536 characters", wf_dr_at(fx, "too_long.c"), options[i], NULL, "more than 65535 characters", NULL, 0u);
         }
     }
 }
@@ -4075,6 +4192,7 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_unwinding,
     wf_vl_differentials,
     wf_vl_static_linkage,
+    wf_vl_long_names,
     wf_vl_open_array,
     wf_vl_version,
     wf_vl_always_inline,

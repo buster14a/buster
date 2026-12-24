@@ -1691,7 +1691,7 @@ static void wf_hdr_rec_dep_cold(WfEngine* eng, const uint8_t* name, uint32_t nam
     {
         WfHdrReplayPool* const pool = eng->hdr_pool;
         WfHdrRecorder* const rec = eng->hdr_rec;
-        if (!(rec->aborted || name_len == 0u || name_len > 65000u))
+        if (!(rec->aborted || name_len == 0u || name_len > UINT16_MAX))
         {
             if (!wf_hdr_rec_is_local_def(pool, rec, name, name_len, hash))
             {
@@ -1908,7 +1908,7 @@ static void wf_hdr_rec_mac_eff_cold(WfEngine* eng, uint32_t id, const uint8_t* n
     {
         WfHdrReplayPool* const pool = eng->hdr_pool;
         WfHdrRecorder* const rec = eng->hdr_rec;
-        if (!(rec->aborted || name_len == 0u || name_len > 65000u))
+        if (!(rec->aborted || name_len == 0u || name_len > UINT16_MAX))
         {
             if (rec->mac_count >= BUSTER_WF_HR_REC_MAX_MACS)
             {
