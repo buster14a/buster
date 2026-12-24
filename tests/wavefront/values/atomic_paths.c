@@ -64,3 +64,27 @@ INTEGERS(DEFINE_OR)
     T plain_n_release_##n ARGUMENTS(T, n) { UNUSED; __atomic_store_n((T*)p, x, __ATOMIC_RELEASE); return x; }                     \
     T plain_n_relaxed_##n ARGUMENTS(T, n) { UNUSED; __atomic_store_n((T*)p, x, __ATOMIC_RELAXED); return x; }
 INTEGERS(DEFINE_ORDERS)
+
+// A seq_cst store is an exchange, which leaves the old value in a register. What the function still needs must be somewhere else,
+// also where it needs more than there are registers.
+#define KEEP const long e = a * b, f = c - d, g = a ^ c, h = b + d, i = a + 7, j = b ^ 5, k = c * 3, l = d - 9
+#define KEPT (e + f * 2 + g * 3 + h * 5 + i * 7 + j * 11 + k * 13 + l * 17)
+#define DEFINE_KEPT(T, n)                                                                       \
+    long kept_##n(_Atomic T* p, T* q, T v, T w, long a, long b, long c, long d)                 \
+    {                                                                                           \
+        KEEP;                                                                                   \
+        p[0] = v, p[1] = w, q[0] = v, p[2] = v, q[1] = w;                                       \
+        return KEPT;                                                                            \
+    }
+#define DEFINE_KEPT_ORDERS(T, n)                                                                \
+    long kept_n_##n(T* p, T* q, T v, long a, long b, long c, long d)                            \
+    {                                                                                           \
+        KEEP;                                                                                   \
+        __atomic_store_n(p, v, __ATOMIC_SEQ_CST), __atomic_store_n(p + 1, v, __ATOMIC_RELEASE); \
+        q[0] = v;                                                                               \
+        __atomic_store_n(p + 2, v, __ATOMIC_SEQ_CST), __atomic_store_n(p + 3, v, __ATOMIC_RELAXED); \
+        q[1] = v;                                                                               \
+        return KEPT;                                                                            \
+    }
+TYPES(DEFINE_KEPT)
+INTEGERS(DEFINE_KEPT_ORDERS)
