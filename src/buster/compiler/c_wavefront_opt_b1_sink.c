@@ -4033,10 +4033,17 @@ static uint32_t wf_sink_init_designators(WfB1FnCtx* fc, WfB1InitLevel* lv, uint3
     return top;
 }
 
+// Stores the first value of an object. That isn't an atomic access, whatever the object's type (C17 7.17.2.1).
+static void wf_sink_init_object(WfB1FnCtx* fc, uint8_t kind, uint32_t id, uint32_t wty, uint32_t oty, uint16_t mfl, WfB1Val v)
+{
+    const uint32_t plain = wf_b1_is_atomic(wty) ? wf_ty_strip_atomic(wty) : wty;
+    (void)wf_b1_store_to_lval(fc, wf_b1_v_make_addr(kind, id, 0, plain, oty, (uint16_t)(mfl & BUSTER_WF_IR_F_VOLATILE)), v);
+}
+
 static void wf_sink_init_store(WfB1FnCtx* fc, uint32_t ptr, uint32_t wty, uint32_t oty, WfB1Val v)
 {
     const uint8_t lk = wf_ty_is_bitfield(wty) ? WF_B1_V_BF_ADDR : WF_B1_V_ADDR;
-    (void)wf_b1_store_to_lval(fc, wf_b1_v_make_addr(lk, ptr, 0, wty, oty, wf_b1_opt_mfl_fast(fc->opt, oty)), v);
+    wf_sink_init_object(fc, lk, ptr, wty, oty, wf_b1_opt_mfl_fast(fc->opt, oty), v);
 }
 
 // The vector of type WTY with the lanes that the initializer list at *P_IO, a `{`, gives it.
@@ -4615,7 +4622,7 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
             const bool is_agg = (ir_ty == WF_IR_TY_AGG) || is_arr;
             const bool at = is_agg || (v_id != 0u && (wf_is_addr_taken_fast(eng, v_id) ||
                                                       (ir_ty == WF_IR_TY_V128 && wf_b1_vec_ident_is_written(fc, v_id))));
-            const bool vol_at = (mfl & (BUSTER_WF_IR_F_VOLATILE | BUSTER_WF_IR_F_MO_MASK)) != 0u;
+            const bool vol_at = (mfl & (BUSTER_WF_IR_F_VOLATILE | BUSTER_WF_IR_F_MO_MASK)) != 0u || wf_b1_is_atomic(v_wty);
             const uint32_t sz = wf_type_byte_size(eng, v_wty);
             const uint32_t own_align = wf_b1_pow2_align(wf_type_align(eng, v_wty));
             uint16_t al = (uint16_t)(req_align > own_align ? req_align : own_align);
@@ -4641,8 +4648,7 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
                     const WfB1Val iv = wf_sink_eval_expr_val(sink, p, 0u, &p);
                     if (BUSTER_LIKELY(wf_b1_ok(fc)))
                     {
-                        const WfB1Val lval = wf_b1_v_make_addr(WF_B1_V_VAR, vid, 0, v_wty, v_oty, mfl);
-                        (void)wf_b1_store_to_lval(fc, lval, iv);
+                        wf_sink_init_object(fc, WF_B1_V_VAR, vid, v_wty, v_oty, mfl, iv);
                         wf_opt_ssa_var_declared(fc->ssa, vid);
                     }
                 }
@@ -4898,7 +4904,7 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                     const bool is_semi = (ka == WF_TOK_SEMI);
                     const bool is_comma = (ka == WF_TOK_COMMA);
                     const bool is_init = (ka == WF_TOK_ASSIGN && q + 2u < body_end && kinds[q + 2u] != WF_TOK_LBRACE);
-                    if ((is_semi || is_comma || is_init) && v_id != 0u && wf_b1_opt_mfl_fast(fc->opt, v_oty) == 0u)
+                    if ((is_semi || is_comma || is_init) && v_id != 0u && wf_b1_opt_mfl_fast(fc->opt, v_oty) == 0u && !wf_b1_is_atomic(v_wty))
                     {
                         const uint8_t ir_ty = wf_b1_ir_ty_from_wfty(eng, v_wty);
                         if ((ir_ty >= WF_IR_TY_I8 && ir_ty <= WF_IR_TY_I64) || ir_ty == WF_IR_TY_PTR ||
@@ -5224,7 +5230,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
                 }
                 const bool at = (ir_ty == WF_IR_TY_AGG) || wf_is_addr_taken_fast(eng, pid) ||
                                 (BUSTER_UNLIKELY(ir_ty == WF_IR_TY_V128) && wf_b1_vec_ident_is_written(&fc, pid));
-                const bool vol_at = (mfl & (BUSTER_WF_IR_F_VOLATILE | BUSTER_WF_IR_F_MO_MASK)) != 0u;
+                const bool vol_at = (mfl & (BUSTER_WF_IR_F_VOLATILE | BUSTER_WF_IR_F_MO_MASK)) != 0u || wf_b1_is_atomic(pwty);
                 const WfTyEx pex = wf_tyex_of(eng, pids[pi] >> BUSTER_WF_PARAM_EX_SHIFT);
                 if (BUSTER_LIKELY(!at && !vol_at && ir_ty != WF_IR_TY_VOID && pv < ssa->draft_count &&
                                   ssa->var_count < ssa->var_cap && ssa->write_count < ssa->write_cap))
