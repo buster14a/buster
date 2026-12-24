@@ -182,7 +182,7 @@ Part of [the wavefront guide](wavefront.md).
 - `init_walk.c` ([#6113](https://github.com/buster14a/buster/issues/6113),
   [#6114](https://github.com/buster14a/buster/issues/6114), [#6115](https://github.com/buster14a/buster/issues/6115),
   [#6120](https://github.com/buster14a/buster/issues/6120), [#6205](https://github.com/buster14a/buster/issues/6205)):
-  97 initializers, each for a static object and an automatic one, whose bytes must be clang's. Both walks share these rules:
+  102 initializers, each for a static object and an automatic one, whose bytes must be clang's. Both walks share these rules:
   - **Designators** are read by `wf_init_designators_cold`. In a GNU range it names the last element. The walk
     initializes that one and goes on there, and the others are copies of it, relocations included, so a value is
     evaluated once (`init_range_gnu.c`, against gcc; [#5760](https://github.com/buster14a/buster/issues/5760)).
@@ -191,8 +191,9 @@ Part of [the wavefront guide](wavefront.md).
     had values before its last designator (`seen_lo`, `seen_hi`), and only a target among them is cleared first.
   - **A union** has the value of one member, so naming another one, or a part of it, clears it
     (`wf_init_union_switch_cold`). `init_notes` has the members that designators named, those of a range's
-    copies too, for as long as the initializer is read. It holds 2^22 and fails the compile when it is full. An
-    initializer inside another one takes its notes back when it ends (`wf_init_note_rewind`, `wf_driver --test`).
+    copies too, for as long as the initializer is read. It holds 2^22 and fails the compile when it is full. A value
+    for a range forgets what was noted about each of its elements (`wf_init_note_forget_rep_cold`,
+    [#6307](https://github.com/buster14a/buster/issues/6307)). An initializer inside another one takes its notes back when it ends (`wf_init_note_rewind`, `wf_driver --test`).
   - **Linear time:** a frame knows how many relocations and notes there were when it began, so taking a value back looks
     only at its own. Outer designators that come back to an array's elements would still look at all that the array has
     ([#6254](https://github.com/buster14a/buster/issues/6254)), so both are found by where they lie: the notes about the
@@ -201,7 +202,7 @@ Part of [the wavefront guide](wavefront.md).
     `data_reloc_index`, which has the relocation in each 8 bytes, and adds those it lacks. Whatever gives back the last of
     `data_relocs` calls `wf_data_reloc_index_cut`, and whatever else changes them, but for `wf_add_data_reloc_cold` and
     `wf_data_reloc_remove_cold`, calls `wf_data_reloc_index_drop`. `wf_driver --test`
-    counts what is looked at for 21 kinds of element (`wf_test_replaced_values`) and compares the
+    counts what is looked at for 24 kinds of element (`wf_test_replaced_values`) and compares the
     index's addresses with those of the plain look (`wf_test_reloc_index`), and `init_outer.c` has the values.
   - **Without braces**, a union takes one value or one member's: `wf_init_field_after_cold` steps every walk behind it,
     also when it starts with a bit-field or holds an anonymous struct.
