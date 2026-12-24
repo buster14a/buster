@@ -297,7 +297,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "tls_addr", 1u, "", 0u },
     { "tls_label", 3u, "", 0u },
     { "type_quals", 1u, "", 0u },
-    { "types", 1u, "", 0u },
+    { "types", 2u, "", 0u }, // `[0]` beside `[]` in `?:` until the optimizer has the shared types (#6202, O1)
     { "value_type", 28u, "", 0u },
     { "vector_cast", 3u, "", 0u },
     { "vla_align", 1u, "", 0u },
