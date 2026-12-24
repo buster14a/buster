@@ -5,6 +5,9 @@
 // clang; it is never run. oc_join is named there.
 extern int external(int, ...);
 extern int external_data;
+extern int external_more;
+extern int external_unused; // no symbol (#6318)
+extern _Thread_local int external_thread_unused;
 
 typedef struct Big Big;
 struct Big
@@ -51,7 +54,7 @@ int oc_frame(int a, int b, int c)
 
 int oc_leaf(int a, int b)
 {
-    return a * b + visible + external_data + per_thread;
+    return a * b + visible + external_data + external_more + per_thread;
 }
 
 #define BUSTER_CASE(n) case n: r = r * 3 + external(n + 1); break;
