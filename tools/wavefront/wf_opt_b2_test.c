@@ -1311,6 +1311,69 @@ static bool b2_run_mask_choices(bool quiet)
     return bad == NULL;
 }
 
+// How many operands of OUT name symbol SYM, and in *ADDRESSES how often its address goes into a register.
+static uint32_t b2_names_symbol(const WfOptB2FuncOut* out, uint32_t sym, uint32_t* addresses)
+{
+    uint32_t operands = 0u;
+    *addresses = 0u;
+    for (uint32_t k = 0u; k < out->pmop_count; k += 1u)
+    {
+        const WfOptPhysMop* const pm = &out->pmops[k];
+        const bool named = (pm->flags & BUSTER_WF_PMOP_F_MEM_RIP) != 0u && pm->op != WF_MOP2_LEA_BLOCK && (uint32_t)pm->imm32 == sym;
+        *addresses += named && pm->op == WF_MOP2_LEA_RIP ? 1u : 0u;
+        operands += named && pm->op != WF_MOP2_LEA_RIP ? 1u : 0u;
+    }
+    return operands;
+}
+
+// Whether memory operands name a symbol, at its start and behind it, unless it has BUSTER_WF_IR_SYM_ADDRESS_FIRST (#6106). Of two symbols
+// first none has it, then the first one, and then the workspace doesn't know the module's symbols, which leaves both in operands.
+static bool b2_run_operand_symbols(bool quiet)
+{
+    static const char ir[] = "extern global @one\nextern global @other\nfn @f() -> i32 [auto] {\nbb0:\n  %0:i64 = iconst 8\n  %1:ptr = symaddr @one\n  %2:i32 = load %1 align 4 alias 0\n"
+                             "  %3:ptr = symaddr @one\n  %4:ptr = ptradd %3, %0\n  store %4, %2 align 4 alias 0\n  %5:ptr = symaddr @other\n  %6:i32 = load %5 align 4 alias 0\n"
+                             "  %7:ptr = symaddr @other\n  %8:ptr = ptradd %7, %0\n  store %8, %6 align 4 alias 0\n  %9:i32 = add %2, %6\n  ret %9\n}\n";
+    char why[256] = "out of memory";
+    B2xSuite s;
+    memset(&s, 0, sizeof(s));
+    bool ok = wf_opt_mod_init(&s.mod, UINT64_C(16) << 20) && wf_opt_parse_ir(ir, sizeof(ir) - 1u, &s.mod, why, sizeof(why)) && b2x_compile(&s.code, &s.mod);
+    uint32_t one = UINT32_MAX;
+    uint32_t other = UINT32_MAX;
+    for (uint32_t k = 0u; ok && k < s.mod.sym_count; k += 1u)
+    {
+        const char* const name = s.mod.str_pool + s.mod.syms[k].name_off;
+        one = s.mod.syms[k].name_len == 3u && memcmp(name, "one", 3u) == 0 ? k : one;
+        other = s.mod.syms[k].name_len == 5u && memcmp(name, "other", 5u) == 0 ? k : other;
+    }
+    ok = ok && one != UINT32_MAX && other != UINT32_MAX;
+    for (uint32_t round = 0u; round < 3u && ok; round += 1u)
+    {
+        WfOptB2FuncOut out;
+        uint32_t addresses[2] = { 0u, 0u };
+        s.mod.syms[one].flags |= round != 0u ? BUSTER_WF_IR_SYM_ADDRESS_FIRST : 0u;
+        s.code.work.syms = round == 2u ? NULL : s.mod.syms;
+        ok = b2x_compile_func(&s.code, &s.mod, 0u, &out);
+        const uint32_t of_one = ok ? b2_names_symbol(&out, one, &addresses[0]) : 0u;
+        const uint32_t of_other = ok ? b2_names_symbol(&out, other, &addresses[1]) : 0u;
+        ok = ok && of_other == 2u && addresses[1] == 0u && of_one == (round == 1u ? 0u : 2u) && (addresses[0] != 0u) == (round == 1u);
+        if (!ok)
+        {
+            snprintf(why, sizeof(why), "round %u: %u operands and %u addresses of the first symbol, %u and %u of the second", round, of_one, addresses[0], of_other, addresses[1]);
+        }
+    }
+    b2x_free(&s.code);
+    wf_opt_mod_destroy(&s.mod);
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [operand symbols]: %s\n", why);
+    }
+    else if (!quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: operand symbols: only one whose address comes first stays out of memory operands, at its start and behind it\n");
+    }
+    return ok;
+}
+
 // Whether --dump-enc refuses values of 32 and 64 bytes, masks and an operation that baseline x86-64 lacks, each by name, and K-Emit takes
 // all of them. Both take a value of 16 bytes.
 static bool b2_run_wide_refusals(bool quiet)
@@ -1881,7 +1944,7 @@ int main(int argc, char** argv)
     if (arg_ok && do_self_test)
     {
         rc = (b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_run_float_conditions(quiet) && b2_run_described(quiet) && b2_run_loop_order(quiet) && b2_run_register_numbers(quiet) &&
-              b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) && b2_run_wide_refusals(quiet)) ? 0 : 1;
+              b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) && b2_run_operand_symbols(quiet) && b2_run_wide_refusals(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
     {
@@ -1941,6 +2004,7 @@ int main(int argc, char** argv)
             memset(&v_arena, 0, sizeof(v_arena));
 
             const bool w_ok = wf_b2_work_init(&work, 512u * 1024u * 1024u);
+            work.syms = mod.syms;
             const bool va_ok = wf_opt_ir_arena_init(&v_arena, 512u * 1024u * 1024u);
             bool all_ok = w_ok && va_ok;
 
