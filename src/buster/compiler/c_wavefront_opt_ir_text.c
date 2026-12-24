@@ -1583,7 +1583,7 @@ static uint32_t wf_ir_remap_parsed_val(const uint32_t* map, uint32_t map_cap, ui
 static uint32_t wf_ir_parse_piece(WfIrLex* lx)
 {
     uint64_t piece = 0u;
-    if (wf_ir_consume_kw(lx, "piece") && !wf_ir_read_u64(lx, &piece))
+    if (wf_ir_consume_kw(lx, "piece") && (!wf_ir_read_u64(lx, &piece) || piece > UINT32_MAX))
     {
         wf_ir_lex_err(lx, "expected a number of bytes after 'piece'");
     }
