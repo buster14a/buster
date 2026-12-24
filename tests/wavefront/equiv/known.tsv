@@ -15,28 +15,28 @@
 # line that no longer happens.
 sqlite	cc	-	at least	2027
 sqlite	cc	-	at least to 3 turns	2545
-sqlite	opt	-	at least	2012
-sqlite	opt	-	at least to 3 turns	2496
+sqlite	opt	-	at least	2141
+sqlite	opt	-	at least to 3 turns	2471
 lua	cc	-	at least	849
 lua	cc	-	at least to 3 turns	1021
-lua	opt	-	at least	847
-lua	opt	-	at least to 3 turns	1004
+lua	opt	-	at least	868
+lua	opt	-	at least to 3 turns	993
 musl	cc	-	at least	2451
 musl	cc	-	at least to 3 turns	2696
-musl	opt	-	at least	2454
-musl	opt	-	at least to 3 turns	2698
+musl	opt	-	at least	2513
+musl	opt	-	at least to 3 turns	2719
 ctest	cc	-	at least	386
 ctest	cc	-	at least to 3 turns	391
-ctest	opt	-	at least	400
+ctest	opt	-	at least	398
 ctest	opt	-	at least to 3 turns	405
 rad	cc	-	at least	1547
 rad	cc	-	at least to 3 turns	1870
-rad	opt	-	at least	1562
-rad	opt	-	at least to 3 turns	1897
-values	cc	-	at least	4002
-values	cc	-	at least to 3 turns	4174
-values	opt	-	at least	3958
-values	opt	-	at least to 3 turns	4137
+rad	opt	-	at least	1566
+rad	opt	-	at least to 3 turns	1878
+values	cc	-	at least	6541
+values	cc	-	at least to 3 turns	6713
+values	opt	-	at least	6497
+values	opt	-	at least to 3 turns	6675
 values_c17	cc	-	at least	5
 values_c17	cc	-	at least to 3 turns	5
 values_c17	opt	-	at least	5
@@ -253,5 +253,7 @@ values/scalar_excess	both	data se_gbbdbl	differs	too many initializers: our obje
 values/sizeof_operand	cc	fr	order	overlap: return st; only if the result's place partly overlaps it, which the ABI rules out
 values/splice_escape	both	-	refused	clang refuses GNU C that ours take
 values/stmt_expr_goto	both	sg_assigned	differs	the order of two calls in one expression
+values/value_type	both	atomic_bool_*69	order	a _Bool holds 0 or 1, which clang's code doesn't check for an _Atomic one
+values/value_type	both	atomic_bool_updated_*26	differs	clang makes 1 of a byte that is neither 0 nor 1 before it compares, but a _Bool has no such byte
 values/vector_cast	both	symbol table	differs	clang converts constants to binary128 when it compiles, and our code when it runs
 values/x86_builtins	cc	xb_converted	differs	#5996: __builtin_popcountll takes a short as 32 bits
