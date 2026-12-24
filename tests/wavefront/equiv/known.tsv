@@ -6,8 +6,10 @@
 #   at least to 3 turns  how many for every input that goes round each loop at most 3 times, the former among them
 #   refused              clang doesn't compile the unit
 #   differs              a difference that is no fault of ours, or the issue that has it
-#   order                equal but for whether something is read before or after a call or a store. Each was confirmed as open
-#                        in C: gcc's code differs from clang's there as well, or the source shows it
+#   order                equal but for whether something is read before or after a call or a store. The reason says why C allows
+#                        that: the order of a call's `arguments` is open, or only undefined behaviour shows the difference, an
+#                        `overlap` of two objects or a pointer to one whose `lifetime` has ended. Lines with the checker's own
+#                        words were confirmed as open, too: gcc's code differs from clang's there, or the source shows it
 #
 # A name that ends in * and a number is that many functions that begin so. Any other difference fails the gate, and so does a
 # line that no longer happens.
@@ -157,12 +159,12 @@ ctest/00204	cc	fr_s5	differs	#6257: the last bytes of a small struct are read 8 
 ctest/00204	cc	fr_s6	differs	#6257: the last bytes of a small struct are read 8 at a time
 ctest/00204	cc	fr_s7	differs	#6257: the last bytes of a small struct are read 8 at a time
 ctest/00204	cc	fr_s9	differs	#6257: the last bytes of a small struct are read 8 at a time
-ctest/00204	cc	fr_hfa23	order	memory at the end: what is read around a call or store
-ctest/00204	cc	fr_hfa24	order	memory at the end: what is read around a call or store
-ctest/00204	both	fr_hfa32	order	memory at the end: what is read around a call or store
-ctest/00204	opt	fr_hfa33	order	memory at the end: what is read around a call or store
-ctest/00204	opt	fr_hfa34	order	memory at the end: what is read around a call or store
-ctest/00204	cc	fr_s17	order	memory at the end: what is read around a call or store
+ctest/00204	cc	fr_hfa23	order	overlap: return hfa23; only if the result's place partly overlaps it, which the ABI rules out
+ctest/00204	cc	fr_hfa24	order	overlap: return hfa24; only if the result's place partly overlaps it, which the ABI rules out
+ctest/00204	both	fr_hfa32	order	overlap: return hfa32; only if the result's place partly overlaps it, which the ABI rules out
+ctest/00204	opt	fr_hfa33	order	overlap: return hfa33; only if the result's place partly overlaps it, which the ABI rules out
+ctest/00204	opt	fr_hfa34	order	overlap: return hfa34; only if the result's place partly overlaps it, which the ABI rules out
+ctest/00204	cc	fr_s17	order	overlap: return s17; only if the result's place partly overlaps it, which the ABI rules out
 ctest/00214	cc	chk	differs	it returns no value, and its caller doesn't use one
 rad/raddbg_main	both	rd_cmd_list_menu_buttons	differs	evaluates an initializer that a later one overrides, which C allows
 rad/raddbg_main	both	rd_regs_fill_slot_from_string	differs	evaluates an initializer that a later one overrides, which C allows
@@ -172,12 +174,12 @@ rad/raddbg_main	both	XXH3_mix2Accs	order	the result: what is read around a call
 rad/raddbg_main	both	access_open	order	it writes 8 bytes that clang's code doesn't: what is read around a call
 rad/raddbg_main	both	async_thread_entry_point	order	argument 1 of pthread_cond_timedwait: what is read around a call
 rad/raddbg_main	both	cfg_target_rect_from_panel_node_child	order	the checker takes two locals for each other: their addresses are first used in another order
-rad/raddbg_main	opt	d_ctrl_thread__close_dump_process	order	argument 1 of munmap: what is read around a call or store
+rad/raddbg_main	opt	d_ctrl_thread__close_dump_process	order	arguments: ->base is read before or after r1u64(), both arguments of one file_map_view_close()
 rad/raddbg_main	both	d_lines_from_dbgi_key_path_voff	order	argument 1 of rdi_line_info_idx_from_voff: what is read around a call or store
 rad/raddbg_main	both	d_trap_net_from_thread__step_into_line	order	memory at the call of str8fv, which comes from uninitialized memory or a leftover register: what is read around a call
 rad/raddbg_main	cc	d_trap_net_from_thread__step_over_inst	order	memory at the call of str8fv, which comes from uninitialized memory or a leftover register: what is read around a call
 rad/raddbg_main	both	d_u2c_push_msgs	order	argument 1 of wrapped_write: what is read around a call
-rad/raddbg_main	opt	d_unwind_from_thread	order	memory at the call of d_dmn_from_handle: what is read around a call
+rad/raddbg_main	opt	d_unwind_from_thread	order	lifetime: only if module_entity or module_info points to unwinder_module_info of the loop's last round, which has ended
 rad/raddbg_main	both	dasm_artifact_create	order	memory at the call of memcmp: what is read around a call
 rad/raddbg_main	cc	di_rdi_from_key	order	argument 1 of pthread_mutex_unlock: what is read around a call or store
 rad/raddbg_main	both	dmn_halt	order	argument 1 of kill: what is read around a call
@@ -203,7 +205,7 @@ rad/raddbg_main	cc	rd_view_scroll_pos	order	memory at the end: what is read arou
 rad/raddbg_main	both	rdim_bake_name_map_insert	order	memory at the call of arena_push: what is read around a call
 rad/raddbg_main	cc	rdim_bake_string_map_loose_insert	order	argument 1 of rdim_str8_match: what is read around a call
 rad/raddbg_main	both	sock_init	order	memory at the call of epoll_create: what is read around a call
-rad/raddbg_main	opt	stap_arg_copy	order	memory at the end: what is read around a call or store
+rad/raddbg_main	opt	stap_arg_copy	order	overlap: return *src; only if the result's place partly overlaps it, which the ABI rules out
 rad/raddbg_main	cc	ui_image_draw	order	memory at the call of memcmp: what is read around a call
 rad/raddbg_main	both	ui_scroll_list_begin	order	memory at the call of ui_pop_fixed_height: what is read around a call
 values/aligned_results_caller	both	ar_places	order	nests[ar_32(1).k].in[...].k += ar_32(n).k: which side's calls come first
@@ -231,7 +233,7 @@ values/elvis_wide	cc	s_s_memory	order	memory at the end: what is read around a c
 values/elvis_wide	cc	s_u_memory	order	memory at the end: what is read around a call or store
 values/elvis_wide	cc	u_s_memory	order	memory at the end: what is read around a call or store
 values/empty_asm	both	ea_keep_kept_int_alternatives	order	it writes 4 bytes that clang's code doesn't: what is read around a call
-values/expr_types	cc	fr	order	memory at the end: what is read around a call or store
+values/expr_types	cc	fr	order	overlap: return st; only if the result's place partly overlaps it, which the ABI rules out
 values/float128_gnu	both	-	refused	clang has no _Float128 on this target
 values/fn_declarators	both	functions	order	memory at the call of variadic: what is read around a call
 values/fn_declarators	both	locals	order	the function called: what is read around a call
@@ -253,7 +255,7 @@ values/scalar_excess	both	data se_gbb	differs	too many initializers: our object 
 values/scalar_excess	both	data se_gbb1	differs	too many initializers: our object is larger than its type
 values/scalar_excess	both	data se_gbb3	differs	too many initializers: our object is larger than its type
 values/scalar_excess	both	data se_gbbdbl	differs	too many initializers: our object is larger than its type
-values/sizeof_operand	cc	fr	order	memory at the end: what is read around a call or store
+values/sizeof_operand	cc	fr	order	overlap: return st; only if the result's place partly overlaps it, which the ABI rules out
 values/splice_escape	both	-	refused	clang refuses GNU C that ours take
 values/stmt_expr_goto	both	sg_assigned	differs	the order of two calls in one expression
 values/vector_cast	both	symbol table	differs	clang converts constants to binary128 when it compiles, and our code when it runs
