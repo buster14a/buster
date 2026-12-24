@@ -3925,10 +3925,10 @@ static bool wf_sink_try_str_arr_init(WfB1FnCtx* fc, const uint8_t* kinds, const 
                                      uint32_t limit, uint32_t dst_ptr, uint32_t arr_wty)
 {
     bool handled = false;
-    const uint32_t esz = (arr_wty & BUSTER_WF_TY_ARRAY) != 0u ? wf_init_str_elem_size(fc->eng, arr_wty) : 0u;
     uint32_t p = *p_io;
-    if (esz != 0u && wf_init_whole_str_cold(fc->eng, *p_io, limit, arr_wty, &p))
+    if ((arr_wty & BUSTER_WF_TY_ARRAY) != 0u && wf_init_whole_str(fc->eng, *p_io, limit, arr_wty, &p))
     {
+        const uint32_t esz = wf_init_str_elem_size(fc->eng, arr_wty);
         const uint32_t parens = p - *p_io;
         uint32_t slen = 0u;
         const uint32_t sym = wf_b1_decode_str_to_rodata(fc, kinds, datas, &p, limit, &slen, NULL);

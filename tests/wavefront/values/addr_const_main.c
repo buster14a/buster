@@ -106,6 +106,8 @@ extern int* ac_str_val;
 extern int* ac_str_val2;
 const char* ac_str_local(int i);
 int ac_call(int i, int x);
+int ac_call_deref(int i, int x);
+int ac_fderef_values(void);
 long ac_static(int i);
 extern const struct AcSelf ac_self;
 long ac_self_local(int i);
@@ -127,6 +129,11 @@ int main(void)
         printf("op %s %ld %ld\n", ac_ops[i].name, (long)(ac_ops[i].p - ac_arr), ac_ops[i].off);
     }
     printf("call %d %d\n", ac_call(0, 10), ac_call(1, 10));
+    for (int i = 0; i < 12; i += 1)
+    {
+        printf("deref %d %d\n", i, ac_call_deref(i, 10));
+    }
+    printf("deref values %d\n", ac_fderef_values());
     printf("mat %ld %ld %ld %ld\n", (long)(ac_pm - &ac_mat[0][0]), (long)(ac_pm2 - &ac_mat[0][0]), (long)((int*)ac_prow - &ac_mat[0][0]),
            (long)((int*)ac_prow2 - &ac_mat[0][0]));
     printf("member %ld %ld %ld %ld\n", ac_bytes(ac_pe, &ac_gs), ac_bytes(ac_pin, ac_gsa), ac_bytes(ac_psx, ac_gsa), ac_bytes(ac_py, ac_gsa));

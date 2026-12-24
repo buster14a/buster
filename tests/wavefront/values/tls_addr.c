@@ -50,6 +50,7 @@ _Thread_local const char* ta_str = "hello";
 _Thread_local const char* ta_str_off = "hello" + 2;
 _Thread_local TaFn ta_fn = ta_twice;
 _Thread_local TaFn ta_fn_amp = &ta_plus;
+_Thread_local TaFn ta_fn_star = *ta_plus;
 _Thread_local unsigned long ta_int = (unsigned long)&ta_x;
 _Thread_local int* ta_null = 0;
 _Thread_local _Alignas(64) int* ta_aligned = &ta_x;
@@ -99,7 +100,7 @@ static const char* ta_local_str(int i)
 {
     static _Thread_local const char* s = "local";
     static _Thread_local struct TaRow row = { "lrow", ta_plus, &ta_x, 0 };
-    static _Thread_local TaFn fn = ta_twice;
+    static _Thread_local TaFn fn = **ta_twice;
     return i == 0 ? s : i == 1 ? row.name : row.fn(1) + fn(2) + *row.p == 11 ? "ok" : "bad";
 }
 
@@ -149,6 +150,7 @@ void ta_check(TaEmit e)
     e("str_off", ta_str_off[0]);
     e("fn", ta_fn(21));
     e("fn_amp", ta_fn_amp(21));
+    e("fn_star", ta_fn_star(21));
     e("int", ta_int == (unsigned long)&ta_x);
     e("null", ta_null == 0);
     e("aligned", *ta_aligned + (long)((unsigned long)&ta_aligned % 64));
