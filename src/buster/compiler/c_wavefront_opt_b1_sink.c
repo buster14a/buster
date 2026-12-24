@@ -2146,7 +2146,7 @@ static void wf_sink_discard_cold(WfB1SinkCtx* sink, WfB1Val v, uint32_t s, uint3
 {
     WfB1FnCtx* const fc = wf_sink_fc(sink);
     WfEngine* const eng = fc->eng;
-    if (wf_b1_ok(fc) && (v.wf_ty & BUSTER_WF_TY_ARRAY) == 0u)
+    if (wf_b1_ok(fc) && (v.wf_ty & BUSTER_WF_TY_ARRAY) == 0u && (e == UINT32_MAX || !wf_leaves_no_read(eng->tile, s, e)))
     {
         const uint32_t end = e == UINT32_MAX ? wf_cast_operand_end_cold(eng, s, sink->body_limit) : e;
         const uint32_t access = wf_discard_access_cold(eng, s, end);

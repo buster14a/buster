@@ -12,20 +12,11 @@ static inline __attribute__((always_inline)) uint32_t wf_sink_stmt_expr(WfEngine
 static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine* eng, const uint8_t* restrict kinds, uint32_t p)
 #endif
 {
-    uint32_t result;
-    const uint32_t before = p;
 #if BUSTER_WF_WALK_IR
+    const uint32_t before = p;
     const WfB1Val ev = wf_sink_walk_expr(eng, p, 0x40u);
-    result = sink->expr_next_p;
+    uint32_t result = sink->expr_next_p;
     wf_sink_stmt_value(sink, kinds, ev, start, result, body_end);
-#else
-    const WfExprOut er = wf_eval_expr(eng, p, BUSTER_WF_EXPR_UNUSED);
-    result = er.next_p;
-    if (BUSTER_UNLIKELY(wf_val_is_lval(er.v)))
-    {
-        wf_discard_cold(eng, er.v, before, result, WF_REG_RAX);
-    }
-#endif
     if (BUSTER_LIKELY(kinds[result] == WF_TOK_SEMI))
     {
         result += 1u;
@@ -41,6 +32,15 @@ static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine
         wf_fail_expected_semi_cold(eng);
         result += result == before ? 1u : 0u;
     }
+#else
+    // A place that nobody uses may have to be read (#6230). Two tests, since one of both takes three instructions more.
+    const WfExprOut er = wf_eval_expr(eng, p, BUSTER_WF_EXPR_UNUSED);
+    uint32_t result = er.next_p + 1u;
+    if (BUSTER_UNLIKELY(wf_val_is_lval(er.v)) || BUSTER_UNLIKELY(kinds[er.next_p] != WF_TOK_SEMI))
+    {
+        result = wf_stmt_end_rare(eng, er.v, p, er.next_p);
+    }
+#endif
     return result;
 }
 
