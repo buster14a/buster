@@ -9358,6 +9358,11 @@ static void foreign_driver_test_script_phdrs(ForeignTestTally* tally, const char
         // The segments that hold the output section `own`, or 0 to leave them; and a section in the file that none loads.
         uint32_t own_segments;
         const char* unloaded;
+        // An option beside the script, or null; the script's bytes in its note section `.n`, or 0 for none; and whether the
+        // build-id note follows them there.
+        const char* option;
+        uint64_t note_bytes;
+        bool build_id;
     };
     static const PhdrsCase cases[] = {
         {
@@ -9402,6 +9407,31 @@ static void foreign_driver_test_script_phdrs(ForeignTestTally* tally, const char
             .flags = { PF_R | PF_X, PF_R | PF_W },
             .loads = 2,
             .own_segments = 2,
+            .note_bytes = 20,
+            .build_id = true,
+        },
+        {
+            .name = "script_phdrs_note_alone",
+            .script = "PHDRS { text PT_LOAD FLAGS(5); data PT_LOAD FLAGS(6); note PT_NOTE FLAGS(4); }\n"
+                      "SECTIONS { . = 0x400000; .text : { *(.text) } :text . = 0x401024; .keep : { LONG(9) } :data "
+                      ".n : { LONG(4) LONG(4) LONG(1) LONG(0x554e47) LONG(7) } :data :note own : { *(own) } .bss : { *(.bss) } :data }\n",
+            .flags = { PF_R | PF_X, PF_R | PF_W },
+            .loads = 2,
+            .own_segments = 2,
+            .option = "--build-id=none",
+            .note_bytes = 20,
+        },
+        {
+            // The build-id note is aligned after contents of any size, and `own` starts after it.
+            .name = "script_phdrs_note_uneven",
+            .script = "PHDRS { text PT_LOAD FLAGS(5); data PT_LOAD FLAGS(6); note PT_NOTE FLAGS(4); }\n"
+                      "SECTIONS { . = 0x400000; .text : { *(.text) } :text . = 0x401024; "
+                      ".n : { LONG(4) LONG(4) LONG(1) LONG(0x554e47) LONG(7) BYTE(1) } :data :note own : { *(own) } :data .bss : { *(.bss) } }\n",
+            .flags = { PF_R | PF_X, PF_R | PF_W },
+            .loads = 2,
+            .own_segments = 1,
+            .note_bytes = 21,
+            .build_id = true,
         },
         {
             // A section in two PT_LOADs.
@@ -9439,8 +9469,9 @@ static void foreign_driver_test_script_phdrs(ForeignTestTally* tally, const char
         foreign_test_expect(tally, written, "write script headers script", test->name);
         if (written)
         {
-            char* arguments[] = { (char*)"-static", (char*)"-T", script, object };
-            const String8 bytes = foreign_driver_test_invoke(tally, directory, test->name, "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+            char* arguments[] = { (char*)"-static", (char*)"-T", script, object, (char*)test->option };
+            const uint32_t argument_count = BUSTER_ARRAY_LENGTH(arguments) - (test->option == 0 ? 1 : 0);
+            const String8 bytes = foreign_driver_test_invoke(tally, directory, test->name, "-o", arguments, argument_count, true, 42, arena);
             const ExecutableTestImage image = executable_test_image_of(bytes, ET_EXEC);
             const Elf64_Shdr* own = executable_test_section(&image, "own");
             const Elf64_Shdr* unloaded = test->unloaded != 0 ? executable_test_section(&image, test->unloaded) : 0;
@@ -9482,6 +9513,31 @@ static void foreign_driver_test_script_phdrs(ForeignTestTally* tally, const char
                 }
             }
             foreign_test_expect(tally, consistent, "a script's segments map their sections' bytes, no two at one address", test->name);
+            if (test->note_bytes != 0)
+            {
+                // The note: its header, "GNU" and a digest of 16 bytes that isn't all zeros.
+                enum
+                {
+                    NOTE_BYTES = sizeof(Elf64_Nhdr) + 4 + 16
+                };
+                const Elf64_Shdr* notes = image.valid ? executable_test_section(&image, ".n") : 0;
+                const uint64_t contents = test->build_id ? (test->note_bytes + 3) & ~UINT64_C(3) : test->note_bytes;
+                const bool sized = notes != 0 && own != 0 && notes->sh_size == contents + (test->build_id ? NOTE_BYTES : 0) && notes->sh_offset + notes->sh_size <= bytes.length;
+                foreign_test_expect(tally, sized && own->sh_addr == ((notes->sh_addr + notes->sh_size + 3) & ~UINT64_C(3)),
+                                    "a script's note section has room for the build-id note alone, and the next section follows it", test->name);
+                bool found = false;
+                if (sized && test->build_id)
+                {
+                    static const uint8_t none[16] = { 0 };
+                    Elf64_Nhdr header;
+                    const char* note = bytes.pointer + notes->sh_offset + contents;
+                    memcpy(&header, note, sizeof(header));
+                    found = (notes->sh_addr + contents) % 4 == 0 && header.n_namesz == 4 && header.n_descsz == 16 && header.n_type == NT_GNU_BUILD_ID &&
+                            memcmp(note + sizeof(header), "GNU", 4) == 0 && memcmp(note + sizeof(header) + 4, none, sizeof(none)) != 0;
+                }
+                foreign_test_expect(tally, found == test->build_id && foreign_driver_test_segments(bytes, PT_NOTE) == 1 && executable_test_section(&image, ".note.gnu.build-id") == 0,
+                                    "a script's build-id note is whole, once and aligned, or not there", test->name);
+            }
             foreign_test_expect(tally, test->own_segments == 0 || owners == test->own_segments, "a script's section is in every segment of its list", test->name);
             foreign_test_expect(tally, same && loads == test->loads, "a script's sections are in the segments of the last list before them", test->name);
         }
