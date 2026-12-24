@@ -527,6 +527,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "init_walk", true },
     { "kr_call", true },
     { "label_diff", true },
+    { "label_table", true },
     { "lazy_member", true },
     { "line", true },
     { "line_marker", true },

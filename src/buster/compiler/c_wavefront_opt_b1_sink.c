@@ -4696,7 +4696,7 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
         }
         else if (has_init && wf_b1d_init_has_blockaddr(kinds, init_s, init_e))
         {
-            (void)wf_b1d_emit_blockaddr_table_local(fc, kinds, datas, v_id, v_wty, d->ex, v_oty, init_s, init_e);
+            (void)wf_b1d_emit_blockaddr_table_local(fc, kinds, datas, v_id, v_wty, d->ex, v_oty, init_s, init_e, sink->body_limit);
         }
         else
         {
