@@ -134,6 +134,10 @@ static const WfErOrder wf_er_orders[] = {
     { "a valid refused callee without code of its own", NULL, NULL, "f ", "ONLY int g(int k) { REFUSED return k; }\nint f(int x) { return g(x); }\nint e(int x) { return x + 1; }" },
     { "a valid refused caller", NULL, NULL, "f ", "AI int g(int k) { return k * 3; }\nint f(int x) { REFUSED return g(x); }\nint e(int x) { return g(x) + 1; }" },
     { "a valid callee with an unread arm", NULL, NULL, "", "AI int g(int k) { return _Generic(k, long: k + 1, int: k); }\nint f(int x) { return g(x); }" },
+    { "a valid callee before a struct's body", NULL, NULL, "", "struct S;\nAI int g(struct S* p) { return p != 0; }\nstruct S { int a, b; };\nint f(struct S* p) { int x = p->a; x += g(p); return x + p->b; }" },
+    { "a valid callee before a struct's body, for a refused caller", NULL, NULL, "f ", "struct S;\nAI int g(struct S* p) { return p != 0; }\nstruct S { int a, b; };\nint f(struct S* p) { REFUSED int x = p->a; x += g(p); return x + p->b; }" },
+    { "a valid callee behind a struct's body", NULL, NULL, "", "struct S;\nAI int g(struct S* p);\nint f(struct S* p) { return g(p) + g(p); }\nstruct S { int a, b; };\nAI int g(struct S* p) { return p->a * p->b; }\nint e(struct S* p) { return p->b + g(p); }" },
+    { "a valid callee behind a struct's body, for a refused caller", NULL, NULL, "f ", "struct S;\nAI int g(struct S* p);\nint f(struct S* p) { REFUSED return g(p) + g(p); }\nstruct S { int a, b; };\nAI int g(struct S* p) { return p->a * p->b; }\nint e(struct S* p) { return p->b + g(p); }" },
 };
 
 static void wf_er_add(WfFx* fx, WfErUnit unit)
@@ -805,8 +809,85 @@ static void wf_er_errors(WfFx* fx)
     wf_er_run(fx, "errors");
 }
 
+// How often buster-wf-opt exchanges an entry of its log of names for a unit with N functions, each of which takes an always_inline one from the other side
+// of the N * 2 declarations that change something: from behind them, or from in front. The unit's program has to end with 0.
+static uint64_t wf_er_distant(WfFx* fx, uint32_t n, bool behind, bool refused)
+{
+    char src[BUSTER_WF_FX_PATH], obj[BUSTER_WF_FX_PATH], exe[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, src, "distant.c");
+    wf_fx_out(fx, obj, "distant.o");
+    wf_fx_out(fx, exe, "distant");
+    (void)unlink(obj);
+    unsigned long long swaps = 0u;
+    unsigned entries = 0u;
+    FILE* const out = fopen(src, "w");
+    if (wf_fx_need(fx, out != NULL ? 0 : 1, "writing a unit"))
+    {
+        const char* const first = refused ? "REFUSED " : "";
+        fputs(wf_er_order_macros, out);
+        for (uint32_t k = 0u; k < n && !behind; k += 1u)
+        {
+            fprintf(out, "struct S%u; extern int a%u[]; int g%u(); AI int h%u(struct S%u* p) { return (p != 0) + a%u[0] + g%u(%u); }\n", k, k, k, k, k, k, k, k);
+        }
+        for (uint32_t k = 0u; k < n; k += 1u)
+        {
+            if (behind)
+            {
+                fprintf(out, "struct S%u; extern int a%u[]; int g%u(); AI int h%u(struct S%u* p); int f%u(struct S%u* p) { %sreturn h%u(p) + g%u(%u) + (a%u != 0); }\n", k, k, k, k, k, k, k, first, k, k, k, k);
+            }
+            fprintf(out, "struct S%u { int x, y; }; int a%u[2] = { 1, 2 }; int g%u(int v) { return v + 2; }\n", k, k, k);
+            if (!behind)
+            {
+                fprintf(out, "int f%u(struct S%u* p) { %sreturn p->x + h%u(p) + p->y + (int)sizeof a%u; }\n", k, k, first, k, k);
+            }
+        }
+        for (uint32_t k = 0u; k < n && behind; k += 1u)
+        {
+            fprintf(out, "AI int h%u(struct S%u* p) { return p->x * (int)(sizeof a%u / sizeof(int)) + p->y + a%u[1]; }\n", k, k, k, k);
+        }
+        fputs("int main(void)\n{\n    int bad = 0;\n", out);
+        for (uint32_t k = 0u; k < n; k += 1u)
+        {
+            fprintf(out, "    bad |= f%u(&(struct S%u){ 3, 4 }) != %u;\n", k, k, k + (behind ? 15u : 19u));
+        }
+        fputs("    return bad;\n}\n", out);
+        wf_fx_need(fx, fclose(out), "writing a unit");
+        if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->extra, "-O2", "--opt-capture-stats", "-c", src, "-o", obj), "compiling distant calls"))
+        {
+            char text[4096] = { 0 };
+            FILE* const log = fopen(fx->log, "r");
+            if (log != NULL)
+            {
+                (void)!fread(text, 1u, sizeof(text) - 1u, log);
+                fclose(log);
+            }
+            const char* const found = strstr(text, " name_log=");
+            if (found == NULL || sscanf(found, " name_log=%u name_swaps=%llu", &entries, &swaps) != 2 || entries < 2u * n || swaps == 0u)
+            {
+                wf_fx_fail(fx, "distant calls: %u functions have %u entries in the log, and %llu exchanges of one", n, entries, swaps);
+            }
+            wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-no-pie", obj, "-o", exe), "linking distant calls");
+            wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, exe), "running distant calls");
+        }
+    }
+    return swaps;
+}
+
 static void wf_er_names(WfFx* fx)
 {
+    // That grows with the unit and not with its square, whoever reads the callee: B1 for a caller of its own, -O0's copy for a refused one.
+    for (uint32_t way = 0u; way < 4u && fx->extra[0] != '\0'; way += 1u)
+    {
+        const bool behind = (way & 1u) != 0u;
+        const bool refused = (way & 2u) != 0u;
+        const uint64_t small = wf_er_distant(fx, 128u, behind, refused);
+        const uint64_t large = wf_er_distant(fx, 512u, behind, refused);
+        if (large > small * 9u / 2u || large > 512u * 32u)
+        {
+            wf_fx_fail(fx, "distant calls%s%s: %llu exchanges for 128 functions and %llu for 512", behind ? ", callees behind" : "", refused ? ", refused callers" : "",
+                       (unsigned long long)small, (unsigned long long)large);
+        }
+    }
     wf_er_add_file(fx, "names", "names/names.txt", NULL);
     wf_er_run(fx, "names");
 }

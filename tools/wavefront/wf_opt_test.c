@@ -162,12 +162,12 @@ static bool test_opt1_capture_store(void)
             const WfOptFnDesc* const both[2] = { f_pack, f_after };
             for (uint32_t k = 0u; k < 2u; k += 1u)
             {
-                (void)wf_opt_names_at(&t_eng, both[k]->name_mark);
+                (void)wf_opt_names_for(&t_eng, both[k]->fn_index);
                 const uint32_t ty = t_opt.ident_meta[g_arr_id].opt_ty;
                 sizes[k] = ty != 0u ? t_opt.types[ty].aux : 999u;
                 sizes[k] += wf_type_byte_size(&t_eng, wf_val_type(t_eng.binds[g_arr_id])) << 16;
             }
-            (void)wf_opt_names_at(&t_eng, BUSTER_WF_OPT_NAMES_END);
+            (void)wf_opt_names_for(&t_eng, BUSTER_WF_OPT_NAMES_END);
             if (sizes[0] != 0u || sizes[1] != (16u << 16 | 4u))
             {
                 fprintf(stderr, "FAIL [capture_store]: g_arr's size and elements are %x before its definition and %x after\n", sizes[0], sizes[1]);
