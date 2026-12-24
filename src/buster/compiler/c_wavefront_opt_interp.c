@@ -753,14 +753,14 @@ static void wf_interp_set_real(WfInterpVal* dst, uint8_t ty, WfReal value)
 static WfF80 wf_interp_x87(WfRealOp op, WfF80 a, WfF80 b)
 {
     WfF80 result = wf_real_binary(WF_REAL_F80, op, (WfReal){ .f80 = a }, (WfReal){ .f80 = b }).f80;
-    if (wf_f80_ne(result, result))
+    if (wf_f80_is_nan(result))
     {
         const uint64_t quiet = UINT64_C(0x4000000000000000);
         uint64_t significand[2];
         uint16_t top[2];
         wf_ldouble_split(a, &significand[0], &top[0]);
         wf_ldouble_split(b, &significand[1], &top[1]);
-        const bool nan[2] = { wf_f80_ne(a, a), wf_f80_ne(b, b) };
+        const bool nan[2] = { wf_f80_is_nan(a), wf_f80_is_nan(b) };
         if (!nan[0] && !nan[1])
         {
             result = wf_ldouble_join(UINT64_C(0xc000000000000000), 0xffffu);
@@ -784,7 +784,7 @@ static WfF80 wf_interp_x87(WfRealOp op, WfF80 a, WfF80 b)
 static WfF80 wf_interp_fmal(WfF80 a, WfF80 b, WfF80 c)
 {
     const WfF80 result = wf_real_fma(WF_REAL_F80, (WfReal){ .f80 = a }, (WfReal){ .f80 = b }, (WfReal){ .f80 = c }).f80;
-    return wf_f80_ne(result, result) ? wf_interp_x87(WF_REAL_ADD, wf_interp_x87(WF_REAL_MUL, a, b), c) : result;
+    return wf_f80_is_nan(result) ? wf_interp_x87(WF_REAL_ADD, wf_interp_x87(WF_REAL_MUL, a, b), c) : result;
 }
 
 // Whether the FCMP predicate PRED holds for A and B of FORMAT.

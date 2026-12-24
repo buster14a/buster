@@ -121,13 +121,20 @@ static WfType wf_type_of_float_rank(WfFloatRank rank)
     };
 }
 
+// Whether T is an integer type of int's rank or a higher one, as the promotions give it: no other type, and no qualifiers.
+static inline bool wf_type_is_promoted(WfType t)
+{
+    const uint32_t size_log2 = t.word & BUSTER_WF_TY_SIZE_MASK;
+    return t.word == wf_ty_scalar(size_log2, (t.word & BUSTER_WF_TY_UNSIGNED) != 0u) && size_log2 >= 2u && (t.code == 0u || (size_log2 == 3u && t.code == BUSTER_WF_TYEX_BASE));
+}
+
 // The integer promotions (C17 6.3.1.1p2) of a value of type t. bit_width is the width of the bit-field that it is or keeps, or
 // 0: a field that int holds becomes int, also an unsigned one, and one of more than 32 bits keeps its type, as clang has it.
 static WfType wf_type_promote(const WfEngine* eng, WfType t, uint32_t bit_width)
 {
     BUSTER_UNUSED(eng);
     WfType result = t;
-    if (wf_type_is_int(t))
+    if (wf_type_is_int(t) && !(bit_width == 0u && wf_type_is_promoted(t)))
     {
         const bool is_unsigned = (t.word & BUSTER_WF_TY_UNSIGNED) != 0u;
         const WfRank rank = wf_type_rank(t);
@@ -148,27 +155,23 @@ static uint32_t wf_rank_size_log2(WfRank rank)
 BUSTER_WF_PRESERVE_TAIL_COLD
 static WfType wf_type_arithmetic(WfEngine* eng, WfType a, WfType b)
 {
-    const bool a_complex = wf_ty_is_complex(eng, a.word);
-    const bool b_complex = wf_ty_is_complex(eng, b.word);
-    const WfFloatRank fa = wf_type_float_rank(a_complex ? (WfType){ .word = wf_complex_elem_ty(eng, a.word), .code = 0u } : a);
-    const WfFloatRank fb = wf_type_float_rank(b_complex ? (WfType){ .word = wf_complex_elem_ty(eng, b.word), .code = 0u } : b);
-    const WfFloatRank rank = fa > fb ? fa : fb;
     WfType result;
-    if (rank != WF_FLOAT_RANK_NONE || a_complex || b_complex)
+    bool a_complex = false;
+    bool b_complex = false;
+    WfFloatRank rank = WF_FLOAT_RANK_NONE;
+    if (!(wf_type_is_int(a) && wf_type_is_int(b)))
     {
-        result = wf_type_of_float_rank(rank);
-        if (a_complex || b_complex)
-        {
-            if (BUSTER_UNLIKELY(rank == WF_FLOAT_RANK_FLOAT128))
-            {
-                // There is no complex binary128 type, so the operand is refused rather than rounded (#5600).
-                wf_fail_cold(eng, "complex arithmetic with a __float128 operand is not supported");
-                result = wf_type_of_float_rank(WF_FLOAT_RANK_LONG_DOUBLE);
-            }
-            result.word = wf_make_complex_type_cold(eng, result.word);
-        }
+        a_complex = wf_ty_is_complex(eng, a.word);
+        b_complex = wf_ty_is_complex(eng, b.word);
+        const WfFloatRank fa = wf_type_float_rank(a_complex ? (WfType){ .word = wf_complex_elem_ty(eng, a.word), .code = 0u } : a);
+        const WfFloatRank fb = wf_type_float_rank(b_complex ? (WfType){ .word = wf_complex_elem_ty(eng, b.word), .code = 0u } : b);
+        rank = fa > fb ? fa : fb;
     }
-    else
+    if (a.word == b.word && a.code == b.code && wf_type_is_promoted(a))
+    {
+        result = a;
+    }
+    else if (rank == WF_FLOAT_RANK_NONE && !a_complex && !b_complex)
     {
         a = wf_type_promote(eng, a, 0u);
         b = wf_type_promote(eng, b, 0u);
@@ -187,6 +190,20 @@ static WfType wf_type_arithmetic(WfEngine* eng, WfType a, WfType b)
             is_unsigned = rank_unsigned >= rank_signed || wf_rank_size_log2(rank_signed) == wf_rank_size_log2(rank_unsigned);
         }
         result = wf_type_int(higher, is_unsigned);
+    }
+    else
+    {
+        result = wf_type_of_float_rank(rank);
+        if (a_complex || b_complex)
+        {
+            if (BUSTER_UNLIKELY(rank == WF_FLOAT_RANK_FLOAT128))
+            {
+                // There is no complex binary128 type, so the operand is refused rather than rounded (#5600).
+                wf_fail_cold(eng, "complex arithmetic with a __float128 operand is not supported");
+                result = wf_type_of_float_rank(WF_FLOAT_RANK_LONG_DOUBLE);
+            }
+            result.word = wf_make_complex_type_cold(eng, result.word);
+        }
     }
     return result;
 }

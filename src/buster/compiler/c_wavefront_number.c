@@ -72,16 +72,19 @@ static inline uint32_t wf_real_value_bytes(WfRealFormat format)
 
 static inline unsigned __int128 wf_real_bits(WfRealFormat format, WfReal a)
 {
-    unsigned __int128 bits = 0u;
-    memcpy(&bits, &a, wf_real_value_bytes(format));
-    return bits;
+    const uint32_t width = 8u * wf_real_value_bytes(format);
+    unsigned __int128 bits;
+    memcpy(&bits, &a, sizeof(bits));
+    return width < 128u ? bits & (((unsigned __int128)1u << width) - 1u) : bits;
 }
 
 static inline WfReal wf_real_from_bits(WfRealFormat format, unsigned __int128 bits)
 {
+    // A fixed size, which isn't a call of memcpy.
+    const uint32_t width = 8u * wf_real_value_bytes(format);
+    const unsigned __int128 value = width < 128u ? bits & (((unsigned __int128)1u << width) - 1u) : bits;
     WfReal result;
-    memset(&result, 0, sizeof(result));
-    memcpy(&result, &bits, wf_real_value_bytes(format));
+    memcpy(&result, &value, sizeof(result));
     return result;
 }
 
@@ -447,7 +450,18 @@ BUSTER_WF_REAL_COLD BUSTER_MAYBE_UNUSED
 static void wf_real_store(WfRealFormat format, WfReal a, uint8_t* bytes)
 {
     const unsigned __int128 bits = wf_real_bits(format, a);
-    memcpy(bytes, &bits, format == WF_REAL_F32 ? 4u : (format == WF_REAL_F64 ? 8u : 16u));
+    if (format == WF_REAL_F32)
+    {
+        memcpy(bytes, &bits, 4u);
+    }
+    else if (format == WF_REAL_F64)
+    {
+        memcpy(bytes, &bits, 8u);
+    }
+    else
+    {
+        memcpy(bytes, &bits, 16u);
+    }
 }
 
 // ---------------------------------------------------------------------------

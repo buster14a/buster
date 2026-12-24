@@ -3409,15 +3409,14 @@ static uint32_t wf_req_align_check_cold(WfEngine* eng, int64_t av)
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_req_align_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uint32_t* out_next)
 {
-    uint8_t cls = 0u;
     uint32_t next = p;
-    const int64_t av = wf_eval_const_expr_typed_cold(eng, p, end, &next, &cls);
-    if (cls == BUSTER_WF_CONST_CLS_NONE || (next < end && eng->tile->kind[next] != WF_TOK_RPAREN))
+    const WfConst asked = wf_eval_const_expr_typed_cold(eng, p, end, &next);
+    if (wf_const_is_missing(&asked) || (next < end && eng->tile->kind[next] != WF_TOK_RPAREN))
     {
         wf_fail_cold(eng, "requested alignment is not an integer constant");
     }
     *out_next = next;
-    return wf_req_align_check_cold(eng, av);
+    return wf_req_align_check_cold(eng, (int64_t)asked.integer);
 }
 
 // `aligned` or `aligned(N)` at the attribute name token q, inside an attribute list ending at limit: records the
@@ -4782,21 +4781,19 @@ static bool wf_try_const_expr_cold(WfEngine* eng, uint32_t s, uint32_t e, int64_
     const bool was_failed = eng->failed;
     const char* const was_reason = eng->fail_reason;
     uint32_t next = s;
-    uint32_t name = 0u;
-    uint8_t cls = 0u;
-    const int64_t value = wf_eval_const_expr_named_cold(eng, s, e, &next, &cls, &name);
-    const bool result = eng->failed == was_failed && name == 0u && cls != BUSTER_WF_CONST_CLS_NONE && next == e;
+    const WfConst value = wf_eval_const_expr_named_cold(eng, s, e, &next);
+    const bool result = eng->failed == was_failed && wf_const_is_integer(&value) && next == e;
     eng->failed = was_failed;
     eng->fail_reason = was_reason;
-    *out_value = result ? value : 0;
+    *out_value = result ? (int64_t)value.integer : 0;
     return result;
 }
 
 // The offset that __builtin_offsetof at p names, without the subscripts that are not constant: those go to indexes (#6109),
-// or fail the unit where that is NULL.
+// or leave *constant without a value where that is NULL.
 BUSTER_WF_PRESERVE_COLD
 static int64_t wf_offsetof_walk_cold(
-    WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next, WfOffsetofIndex* indexes, uint32_t* count)
+    WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next, WfOffsetofIndex* indexes, uint32_t* count, WfConst* constant)
 {
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
@@ -4841,8 +4838,23 @@ static int64_t wf_offsetof_walk_cold(
                 int64_t idx = 0;
                 if (indexes == NULL)
                 {
-                    idx = wf_eval_const_expr_cold(eng, s, end_p, &p);
+                    const WfConst c = wf_eval_const_expr_named_cold(eng, s, end_p, &p);
                     wf_expect(eng, p == e, p);
+                    const uint8_t facts = constant->facts;
+                    if (wf_const_is_integer(&c))
+                    {
+                        idx = (int64_t)c.integer;
+                        constant->facts |= c.facts & BUSTER_WF_FACT_OVERFLOWED;
+                    }
+                    else if (wf_const_known(&c) || wf_const_is_missing(&c) || (c.name != 0u && eng->binds[c.name] == 0u))
+                    {
+                        // Refused wherever it stands: no integer, or a name that isn't declared.
+                        wf_const_refuse_cold(eng, &c);
+                    }
+                    else if ((facts & BUSTER_WF_FACT_KNOWN) != 0u)
+                    {
+                        *constant = c;
+                    }
                 }
                 else if (!wf_try_const_expr_cold(eng, s, e, &idx))
                 {
@@ -4878,10 +4890,16 @@ static int64_t wf_offsetof_walk_cold(
 }
 
 BUSTER_WF_PRESERVE_COLD
-static int64_t wf_eval_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next)
+static WfConst wf_eval_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next)
 {
     uint32_t count = 0u;
-    return wf_offsetof_walk_cold(eng, p, limit, out_next, NULL, &count);
+    WfConst operands = wf_const_truth_value(false);
+    const int64_t offset = wf_offsetof_walk_cold(eng, p, limit, out_next, NULL, &count, &operands);
+    const WfType type = BUSTER_WF_TARGET_SIZE_T;
+    WfConst result = operands;
+    result.type = type;
+    result.facts = 0u;
+    return wf_const_known(&operands) ? wf_const_builtin(offset, type, operands.facts) : result;
 }
 
 // __builtin_offsetof in an expression that is evaluated: clang and gcc take a subscript that is not constant there, as the RAD
@@ -4892,7 +4910,7 @@ static WfVal wf_lower_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
     WfOffsetofIndex indexes[BUSTER_WF_OFFSETOF_INDEXES];
     uint32_t count = 0u;
     const uint32_t size_ty = wf_ty_scalar(3u, true);
-    const int64_t off = wf_offsetof_walk_cold(eng, p, end, out_next, indexes, &count);
+    const int64_t off = wf_offsetof_walk_cold(eng, p, end, out_next, indexes, &count, NULL);
     WfVal result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, size_ty, (int32_t)off);
     if (count != 0u)
     {
@@ -7104,10 +7122,10 @@ static WfVal wf_emit_cx_unary_cold(WfEngine* eng, uint8_t kind, WfVal v, uint8_t
 }
 
 // Parses an imaginary constant's spelling (1.0i, 2.5iF, 1e3jL, 0x1p-3i, ...): its element kind (0 float with an f
-// suffix, 2 long double with l, else 1 double) and its value. An integer imaginary constant (GNU's complex int) is
+// suffix, 2 long double with l, else 1 double) and its value in that format. An integer imaginary constant (GNU's complex int) is
 // refused.
 BUSTER_WF_PRESERVE_COLD
-static bool wf_cx_parse_imag_cold(WfEngine* eng, uint32_t id, uint32_t* out_kind, WfF80* out_value)
+static bool wf_cx_parse_imag_cold(WfEngine* eng, uint32_t id, uint32_t* out_kind, WfReal* out_value)
 {
     bool ok = false;
     const uint8_t* const sp = wf_ident_ptr(eng, id);
@@ -7152,22 +7170,12 @@ static bool wf_cx_parse_imag_cold(WfEngine* eng, uint32_t id, uint32_t* out_kind
         else if (lit_kind == WF_FLOAT_LIT_LONG_DOUBLE)
         {
             *out_kind = 2u;
-            *out_value = wf_ldouble_join(bits, hi);
-        }
-        else if (lit_kind == WF_FLOAT_LIT_FLOAT)
-        {
-            float fv = 0.0f;
-            const uint32_t u = (uint32_t)bits;
-            memcpy(&fv, &u, 4u);
-            *out_kind = 0u;
-            *out_value = wf_f80_from_f32(fv);
+            *out_value = wf_real_from_bits(WF_REAL_F80, (unsigned __int128)hi << 64 | bits);
         }
         else
         {
-            double dv = 0.0;
-            memcpy(&dv, &bits, 8u);
-            *out_kind = 1u;
-            *out_value = wf_f80_from_f64(dv);
+            *out_kind = lit_kind == WF_FLOAT_LIT_FLOAT ? 0u : 1u;
+            *out_value = wf_real_from_bits(WF_REAL_F64, bits);
         }
         ok = true;
     }
@@ -7181,7 +7189,7 @@ static uint32_t wf_cx_imag_const_type_cold(WfEngine* eng, uint32_t id)
 {
     uint32_t result;
     uint32_t kind = 1u;
-    WfF80 value = wf_f80_from_f64(0.0);
+    WfReal value = wf_real_zero();
     if (wf_cx_parse_imag_cold(eng, id, &kind, &value))
     {
         result = wf_make_complex_type_cold(eng, wf_cx_kind_ty(kind));
@@ -7199,7 +7207,7 @@ static WfVal wf_emit_cx_imag_const_cold(WfEngine* eng, uint32_t id)
 {
     WfVal result;
     uint32_t kind = 1u;
-    WfF80 value = wf_f80_from_f64(0.0);
+    WfReal value = wf_real_zero();
     if (!wf_cx_parse_imag_cold(eng, id, &kind, &value))
     {
         result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
@@ -7210,30 +7218,20 @@ static WfVal wf_emit_cx_imag_const_cold(WfEngine* eng, uint32_t id)
         const uint32_t cty = wf_make_complex_type_cold(eng, wf_cx_kind_ty(kind));
         const int32_t slot = wf_vec_alloc_slot_cold(eng, (uint32_t)esz * 2u);
         wf_cx_part_zero_cold(eng, kind, WF_REG_RBP, slot);
+        const unsigned __int128 bits = wf_real_bits(kind == 0u ? WF_REAL_F32 : (kind == 1u ? WF_REAL_F64 : BUSTER_WF_TARGET_LONG_DOUBLE), value);
         if (kind == 0u)
         {
-            const float fv = wf_f80_to_f32(value);
-            uint32_t u = 0u;
-            memcpy(&u, &fv, 4u);
-            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, WF_REG_R11, 0u, 0u, 0u, (int32_t)u));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, WF_REG_R11, 0u, 0u, 0u, (int32_t)(uint32_t)bits));
             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 2u, WF_REG_R11, WF_REG_RBP, 0u, 0u, slot + esz));
-        }
-        else if (kind == 1u)
-        {
-            const double dv = wf_f80_to_f64(value);
-            uint64_t u = 0u;
-            memcpy(&u, &dv, 8u);
-            wf_emit_movabs_i64_cold(eng, WF_REG_R11, u);
-            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_R11, WF_REG_RBP, 0u, 0u, slot + esz));
         }
         else
         {
-            uint64_t lo = 0u;
-            uint16_t hi = 0u;
-            wf_ldouble_split(value, &lo, &hi);
-            wf_emit_movabs_i64_cold(eng, WF_REG_R11, lo);
+            wf_emit_movabs_i64_cold(eng, WF_REG_R11, (uint64_t)bits);
             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_R11, WF_REG_RBP, 0u, 0u, slot + esz));
-            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, WF_REG_R11, 0u, 0u, 0u, (int32_t)(uint32_t)hi));
+        }
+        if (kind == 2u)
+        {
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, WF_REG_R11, 0u, 0u, 0u, (int32_t)(uint32_t)(bits >> 64)));
             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_R11, WF_REG_RBP, 0u, 0u, slot + esz + 8));
         }
         result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, cty, slot);

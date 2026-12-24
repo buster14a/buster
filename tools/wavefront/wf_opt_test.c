@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Unit & negative test suite for Wavefront optimizing seam (#5520, #5522 Opt-1.1 through Opt-1.4), and the program of
-// wf_opt_ir_test.c's suite, so that the engine is compiled once for both (#5966).
+// wf_opt_ir_test.c's and wf_const_test.c's suites, so that the engine is compiled once for all (#5966).
 //   wf_opt_test [--opt1 | --ir]    one suite, or both without an argument
+//   wf_opt_test --const DIR        constant values (wf_const_test.c, which has more options)
 #define _GNU_SOURCE
 #define BUSTER_WF_ENABLE_TRACE 0
 #define BUSTER_WF_OPT 1
@@ -12,6 +13,7 @@
 #include "wf_cli.c"
 #include "wf_opt_cli.c"
 #include "wf_opt_ir_test.c"
+#include "wf_const_test.c"
 
 static WfEngine t_eng;
 static WfOptCtx t_opt;
@@ -1493,12 +1495,15 @@ static bool wf_opt1_test_run(void)
 
 int main(int argc, char** argv)
 {
-    int rc = 0;
+    int rc = wf_const_test_main(argc, argv);
     const bool opt1 = argc == 1 || (argc == 2 && strcmp(argv[1], "--opt1") == 0);
     const bool ir = argc == 1 || (argc == 2 && strcmp(argv[1], "--ir") == 0);
-    if (!opt1 && !ir)
+    if (rc >= 0)
     {
-        fprintf(stderr, "usage: wf_opt_test [--opt1 | --ir]\n");
+    }
+    else if (!opt1 && !ir)
+    {
+        fprintf(stderr, "usage: wf_opt_test [--opt1 | --ir | --const DIR | --const-random CLANG COUNT SEED | --const-refresh CLANG DIR | --const-row CLANG OP LEFT RIGHT]\n");
         rc = 2;
     }
     else
