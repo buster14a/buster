@@ -296,6 +296,29 @@ int waits(int x)
     return r + v + w;
 }
 
+// The only `return` stands behind a label that one way leads to, and the blocks that lead there come after it. It still has to be copied last.
+AI int ends_early(int x, int k)
+{
+    int r = x;
+    goto start;
+end:
+    r = r * 3 + 1;
+    goto out;
+out:
+    return r + x;
+start:
+    if (x > 3) { r -= k; goto end; }
+    r += 5;
+    if (k == 2) { r ^= x; goto end; }
+    r *= 7;
+    goto end;
+}
+int early(int x) { return ends_early(x, 2) + ends_early(x, x & 3) * 3 + ends_early(5, x) * 5 + ends_early(x, 1) * 7; }
+
+// Casts that keep a part of a pointer.
+AI long cuts(const char* p, int k) { const short s = (short)p; const unsigned char c = (unsigned char)p; const int i = (int)p; if (k > 2) { return s * 3L + c; } return i + (k & 1 ? s : c); }
+long cut(int x) { return cuts((const char*)0x123456789abcdefL, x) + cuts((const char*)0x123456789abcdefL, 3) * 3 + cuts((const char*)-2L, x & 3) * 5; }
+
 // A body that doesn't return with these arguments.
 AI int stops(int x, int k) { if (k == 3) { printf("stops %d\n", x); exit(0); } while (k == 4) { x += 1; if (x > 99) { exit(4); } } return x + k; }
 
@@ -304,7 +327,7 @@ int main(void)
     for (int x = -3; x < 14; x++)
     {
         printf("%d: %u %d %u %d %ld %d ", x, moves(x), loops(x), settles(x), joins(x), cases(x), conditions(x));
-        printf("%u %d %u %d %d\n", ends(x), functions(x), places(x), waits(x), stops(x, 1));
+        printf("%u %d %u %d %d %d %ld\n", ends(x), functions(x), places(x), waits(x), stops(x, 1), early(x), cut(x));
     }
     printf("%ld %u\n", cases(200), moves(250));
     return stops(5, 3) + 1;
