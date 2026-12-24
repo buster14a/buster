@@ -64,9 +64,10 @@ takes its qualifiers from the typer ([type extras](wavefront-language.md#type-ex
 - **Cost:** the hot expression loop has no code for it. A statement tests one bit of its value: two instructions, 0.1% of a
   compile. A comma goes through the cold `wf_expr_tern_push_cold` anyway. A cast to `void` has its operand's first token in its
   type word on the cast stack.
-- **Assignments and calls:** nearly all places that a statement leaves are what an assignment or a call of a struct or a
-  floating type left, 10,000 in the RAD Debugger. The question cost about 200 cycles for each, 0.9% of that compile. So
-  `wf_leaves_no_read` first looks at up to 64 tokens at once and answers for the plain ones. It never says so of anything else.
+- **Assignments and calls:** nearly all places that a statement or a part of a `for` leaves are what an assignment or a call of
+  a struct or a floating type left, 5,800 in the RAD Debugger. Asking about each took 0.9% of that compile. So
+  `wf_leaves_no_read` first looks at up to 64 tokens at once and answers for these, also in parentheses and behind a comma, as
+  RAD's macros write them. 32 are left to ask about. It never says so of anything else.
 - **`buster-wf-opt`** asks the same question (`wf_sink_discard`) and marks the load, so it doesn't depend on the optimizer's own
   type of the expression ([#6229](https://github.com/buster14a/buster/issues/6229)).
 - **Fixture:** `volatile_unused.c` ([value fixtures](wavefront-fixtures-code.md)). For a volatile anonymous struct's member

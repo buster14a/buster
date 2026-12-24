@@ -18671,26 +18671,47 @@ static void wf_discard_cold(WfEngine* eng, WfVal v, uint32_t s, uint32_t e, uint
     }
 }
 
-// Whether one look at the tokens [s, e), an expression, shows an assignment or the call of a name. Most places that nobody uses are what these
-// leave, a struct or a floating object: 10,000 in the RAD Debugger. They aren't read (wf_discard_access_cold). An assignment's first `=` stands
-// outside of parentheses, with no `?` or `{` and no open `[` before it, and there is no `,` out there. A call has only its name and its `)`
-// outside. False says nothing.
+// Whether one look at the tokens [s, e), an expression, shows an assignment or the call of a name, also in parentheses or behind a comma. Most
+// places that nobody uses are what these leave, a struct or a floating object. They aren't read (wf_discard_access_cold). An assignment's first
+// `=` stands outside of parentheses, with no `?` or `{` and no open `[` before it, and there is no `,` out there. A call has only its name and
+// its `)` outside. False says nothing.
 static inline __attribute__((always_inline)) bool wf_leaves_no_read(const WfTile* tile, uint32_t s, uint32_t e)
 {
     const uint32_t count = e - s;
-    const __mmask64 live = _bzhi_u64(UINT64_MAX, count < 64u ? count : 64u);
+    uint64_t live = _bzhi_u64(UINT64_MAX, count < 64u ? count : 64u);
+    uint64_t last = UINT64_C(1) << ((count - 1u) & 63u);
     const __m512i k = _mm512_maskz_loadu_epi8(live, tile->kind + s);
-    // A `)` has the depth behind it, any other token its own.
-    const __m512i depth = _mm512_set1_epi8((char)(tile->paren_depth[e] + (tile->kind[e] == WF_TOK_RPAREN ? 1u : 0u)));
-    const __mmask64 outside = _mm512_mask_cmpeq_epi8_mask(live, _mm512_maskz_loadu_epi8(live, tile->paren_depth + s), depth);
-    const uint64_t writes = _mm512_mask_cmple_epu8_mask(outside, _mm512_sub_epi8(k, _mm512_set1_epi8(WF_TOK_ASSIGN)), _mm512_set1_epi8(WF_TOK_SHR_ASSIGN - WF_TOK_ASSIGN));
-    const uint64_t commas = _mm512_mask_cmpeq_epi8_mask(outside, k, _mm512_set1_epi8(WF_TOK_COMMA));
+    const __m512i depths = _mm512_maskz_loadu_epi8(live, tile->paren_depth + s);
+    const uint64_t commas = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_COMMA));
     const uint64_t others = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_QUESTION)) | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_LBRACE));
+    // A `)` has the depth behind it, any other token its own.
+    uint32_t depth = tile->paren_depth[e] + (tile->kind[e] == WF_TOK_RPAREN ? 1u : 0u);
+    uint64_t outside;
+    bool inner;
+    // The value is that of a comma's last operand, and of what stands between a `(` and its `)` if nothing else is outside. A comma can also be in an
+    // operand of `?:` or in a statement expression, so not with a `?` or a `{`. One in brackets leaves a `]` without its `[`.
+    do
+    {
+        outside = _mm512_mask_cmpeq_epi8_mask(live, depths, _mm512_set1_epi8((char)depth));
+        live &= ~_bzhi_u64(UINT64_MAX, others == 0u ? 64u - (uint32_t)_lzcnt_u64(outside & commas) : 0u);
+        outside &= live;
+        inner = others == 0u && outside == last && live != last;
+        if (inner)
+        {
+            live = _blsr_u64(live) & ~last;
+            last >>= 1u;
+            depth += 1u;
+        }
+    } while (inner);
+    const uint64_t writes = _mm512_mask_cmple_epu8_mask(outside, _mm512_sub_epi8(k, _mm512_set1_epi8(WF_TOK_ASSIGN)), _mm512_set1_epi8(WF_TOK_SHR_ASSIGN - WF_TOK_ASSIGN));
     const uint64_t before = _blsmsk_u64(writes);
-    const uint64_t opens = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_LBRACKET)) & before;
-    const uint64_t closes = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_RBRACKET)) & before;
-    const bool assignment = writes != 0u && (commas | (others & before)) == 0u && _mm_popcnt_u64(opens) == _mm_popcnt_u64(closes);
-    const bool call = tile->kind[s] == WF_TOK_IDENT && tile->kind[e - 1u] == WF_TOK_RPAREN && outside == (UINT64_C(1) | (UINT64_C(1) << ((count - 1u) & 63u)));
+    const uint64_t opens = _mm512_mask_cmpeq_epi8_mask(live, k, _mm512_set1_epi8(WF_TOK_LBRACKET));
+    const uint64_t closes = _mm512_mask_cmpeq_epi8_mask(live, k, _mm512_set1_epi8(WF_TOK_RBRACKET));
+    const bool balanced = _mm_popcnt_u64(opens) == _mm_popcnt_u64(closes) && _mm_popcnt_u64(opens & before) == _mm_popcnt_u64(closes & before);
+    const bool assignment = writes != 0u && ((outside & commas) | (others & before)) == 0u && balanced;
+    const uint64_t name = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_IDENT)) & _blsi_u64(live);
+    const uint64_t close = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_RPAREN)) & last;
+    const bool call = name != 0u && close != 0u && outside == (name | close);
     return count - 1u < 64u && (assignment || call);
 }
 

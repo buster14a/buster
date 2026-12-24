@@ -107,6 +107,10 @@
     X(conditional_struct, i ? in : *pin; !i ? in2 : in; (void)(i ? in : in2); (i ? in : in2).b;)                     \
     X(conditional_wide, i ? ld : 1.0L; ld ?: 1.0L; !i ? 1.0L : ld;)                                                  \
     X(conditional_pointer, *(i ? p : pplain); *(i ? pplain : p), 1; (i ? ps : ps)->m;)                               \
+    X(conditional_middle, i ? v, pin2 = in2 : in2; ((i ? l, *pin = in2 : in)).b; ((i ? pin2 = in2 : in)).a, d;)      \
+    X(conditional_last, i ? c, in : pin2; (!i ? pin2 = in2 : (h, in)); ((!i ? 1, pin2 : in)).b;)                     \
+    X(behind_comma, (pin2 = in2, in); 1, (*pin = in2); (in, pin2 = in2); ((*pin = in2), (d));)                       \
+    X(behind_commas, ((v, (ld = 1))); (1, ((l, (pin2 = in2)))); ((1, (pin2 = in2)), in);)                            \
     X(selected_arm, 1 ? v : l; 0 ? (void)v : (void)d; 1 ? (void)c : (void)h; plain ? (void)0 : (void)v;)             \
     X(logical, i && v; i || v; v && 1; v || l; !v;)                                                                  \
     X(arithmetic, v + 1; v * 0; v & 0; v - v; +v; -d; ~l; 0 * v;)                                                    \
