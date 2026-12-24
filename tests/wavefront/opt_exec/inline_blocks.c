@@ -25,12 +25,19 @@ AI void move(void* a, const void* b, size_t n)
 #define MOVE(word, type) word (n >= sizeof(type)) { *(type*)a = *(const type*)b; a = (char*)a + sizeof(type); b = (const char*)b + sizeof(type); n -= sizeof(type); }
     MOVE(while, C64) MOVE(if, C32) MOVE(if, C16) MOVE(if, C8) MOVE(if, C4) MOVE(if, C2) MOVE(if, char)
 }
+// The same in ordinary C.
+AI void move_plainly(void* a, const void* b, size_t n)
+{
+#define COPY(word, size) word (n >= size) { memcpy(a, b, size); a = (char*)a + size; b = (const char*)b + size; n -= size; }
+    COPY(while, 64) COPY(if, 32) COPY(if, 16) COPY(if, 8) COPY(if, 4) COPY(if, 2) COPY(if, 1)
+}
 unsigned moves(int x)
 {
     unsigned char from[256], to[256];
     unsigned r = 0;
     for (int i = 0; i < 256; i++) { from[i] = (unsigned char)(i * 7 + x); }
-#define SIZE(n) memset(to, x, sizeof(to)); move(to + (x & 7), from + 3, n); for (int i = 0; i < 256; i++) { r = r * 31u + to[i]; }
+#define WITH(function, n) memset(to, x, sizeof(to)); function(to + (x & 7), from + 3, n); for (int i = 0; i < 256; i++) { r = r * 31u + to[i]; }
+#define SIZE(n) WITH(move, n) WITH(move_plainly, n)
     SIZE(0) SIZE(1) SIZE(2) SIZE(3) SIZE(7) SIZE(8) SIZE(12) SIZE(24) SIZE(31) SIZE(64) SIZE(65) SIZE(100) SIZE(127) SIZE(192) SIZE((size_t)(x & 255) % 240)
     return r;
 }
