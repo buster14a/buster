@@ -166,6 +166,14 @@ struct BnUnit
         const long before = (long)p->f++; \
         p->f ^= 1; \
         return before; \
+    } \
+    int bn_is_set_##NAME(const Bn##NAME##Anywhere* p) \
+    { \
+        if (p->f) \
+        { \
+            return 1; \
+        } \
+        return 0; \
     }
 
 BN_FUNCTIONS(Both)

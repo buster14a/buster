@@ -33,7 +33,8 @@
     long bn_get_##NAME(const void* p); \
     long bn_set_##NAME(void* p, long v); \
     void bn_set_constant_##NAME(void* p); \
-    long bn_update_##NAME(void* p, long v);
+    long bn_update_##NAME(void* p, long v); \
+    int bn_is_set_##NAME(const void* p);
 BN_CASES(BN_DECLARE)
 
 extern const unsigned char bn_both[], bn_short[], bn_seven[], bn_packed[], bn_ninth[];
@@ -61,6 +62,8 @@ static void bn_show(const char* name, long value, const unsigned char* bytes, si
         bn_set_constant_##NAME(p); \
         bn_show(#NAME, bn_get_##NAME(p), from, size); \
         bn_show(#NAME, bn_update_##NAME(p, 0x1fedcba987654321L), from, size); \
+        bn_set_##NAME(p, 1L << 35); \
+        bn_show(#NAME, bn_is_set_##NAME(p), from, size); \
     }
 
 #define BN_CASE(NAME, BEGIN, END) \
