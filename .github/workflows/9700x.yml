@@ -1554,6 +1554,17 @@ jobs:
           "$RUNNER_TEMP/style" self-test
           git ls-files -z | "$RUNNER_TEMP/style" check tools/ci/style-allowed.txt
 
+      # Every test, gate and check has an entry in tests/inventory.txt, and every entry names what there is (#6269): a new
+      # row, gate, suite, fixture or step fails here until it has one (docs/commands/ci.md, "The inventory").
+      - name: Check the inventory of tests and checks
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/inventory" tools/ci/inventory.c
+          "$RUNNER_TEMP/inventory" --self-test
+          "$RUNNER_TEMP/inventory" check
+
       # Informational: the pull request's own commits' sign-off trailers, pinned to its head, in the job summary
       # (tools/dco/dco.c audit, CONTRIBUTING.md's "Auditing sign-offs"). Missing trailers don't fail it; incomplete
       # history fails the step, which doesn't fail the job: no required check needs the audit.

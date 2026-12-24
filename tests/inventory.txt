@@ -1,748 +1,927 @@
-# Every test, gate and check of this repository, by a name that stays.
+# Every test, gate and check of this repository, by a name that stays (docs/structure.md, "The inventory").
 #
 # An entry is a name at the start of a line and its fields below it, two spaces in:
 #
-#   proves  the property that a pass shows
-#   owner   who runs it: build (CMake and Ninja), runner (the test runner), ci (buster-ci) or dev (buster-dev).
-#           Until those exist, `today` runs it
-#   today   how it runs now: a heading of tools/ci/correctness.tests, a gate or suite of wf_gates, a step or job of a
-#           workflow in .github/workflows, a fixture of 9700x.yml's glue or policy job, or a command
+#   proves   the property that a pass shows
+#   owner    who runs it: build (CMake and Ninja), runner (the test runner), ci (buster-ci) or dev (buster-dev). Until
+#            those exist, `today` says what does
+#   needs    what the machine has to have besides clang and the programs under test, if anything:
+#              x86-64   it runs x86-64 Linux programs that buster wrote. Elsewhere the test ends at the object
+#              avx512   it executes AVX-512 itself, whichever version buster's own programs are
+#              linux    the property is one of Linux
+#              9700x    it times or qualifies that machine
+#              github   it is a part of a workflow's run
+#   expects  the result, where a pass isn't all there is to say
+#   goes     the step that takes it away, and what comes in its place
+#   today    how it runs now, a line for each way:
+#              correctness.tests: HEADING             a row of tools/ci/correctness.tests
+#              wf_gates GATE [what in it]             a gate of tools/wavefront/wf_gates.c
+#              wf_gates --fixture SUITE               one of its fixture suites
+#              WORKFLOW.yml: NAME                     a step, or a job with all its steps
+#              9700x.yml, glue: NAME                  a fixture of the glue job, or of the policy job (`policy:`)
+#              PATH: TEXT                             a tool and the option that runs it
 #
-# Issues name entries, not commands. When a command is renamed, replaced or deleted, its entry's `today` changes and
-# the name doesn't. docs/structure.md has the design, and its step Mod 1 adds what an entry needs and expects, and the
-# check that no test is without an entry.
+# Issues name entries, not commands. When a command is renamed, replaced or deleted, its entry's `today` changes and the
+# name doesn't.
+#
+# `tools/ci/inventory.c` checks both directions: every way named here exists, and every row, gate, suite and fixture has an
+# entry. So has every step of a workflow, unless its first word says that it prepares or keeps something, or it stands in
+# the list at the end.
 
 base/lanes
-  proves  Arenas, lanes and their threads keep their contract
-  owner   runner
-  today   correctness.tests: Test the lanes
+  proves   Arenas, lanes and their threads keep their contract
+  owner    runner
+  needs    linux
+  today    correctness.tests: Test the lanes
 
 base/inflate
-  proves  zlib streams decompress to what gzip compressed
-  owner   runner
-  today   correctness.tests: Test zlib decompression of debug sections against gzip's streams
+  proves   zlib streams decompress to what gzip compressed
+  owner    runner
+  today    correctness.tests: Test zlib decompression of debug sections against gzip's streams
 
 base/zstd
-  proves  zstd frames decompress to what the reference encoder compressed
-  owner   runner
-  today   correctness.tests: Test zstd decompression of debug sections against the reference encoder's frames
+  proves   zstd frames decompress to what the reference encoder compressed
+  owner    runner
+  today    correctness.tests: Test zstd decompression of debug sections against the reference encoder's frames
 
 base/resource-failures
-  proves  A failed allocation, mapping, file or thread ends with a message, under sanitizers too
-  owner   runner
-  today   correctness.tests: Test compiler-owned resource failure boundaries
+  proves   A failed allocation, mapping, file or thread ends with a message, under sanitizers too
+  owner    runner
+  needs    linux
+  today    correctness.tests: Test compiler-owned resource failure boundaries
 
 base/constrained-arenas
-  proves  Arenas keep their reservation and commit contracts when the system refuses memory, and links are admitted under them
-  owner   runner
-  today   hosted-correctness.yml: Check constrained arenas
+  proves   Arenas keep their reservation and commit contracts when the system refuses memory, and links are admitted under them
+  owner    runner
+  needs    linux
+  today    hosted-correctness.yml: Check constrained arenas
 
 linker/representation
-  proves  The link representation, its names and its hashes give what they were built from
-  owner   runner
-  today   correctness.tests: Test the link representation
+  proves   The link representation, its names and its hashes give what they were built from
+  owner    runner
+  today    correctness.tests: Test the link representation
 
 linker/import
-  proves  Objects are imported as readelf and objdump describe them
-  owner   runner
-  today   correctness.tests: Test the import path
+  proves   Objects are imported as readelf and objdump describe them
+  owner    runner
+  today    correctness.tests: Test the import path
 
 linker/executable
-  proves  Executables have the layout, tables and unwind data that they should, and run
-  owner   runner
-  today   correctness.tests: Test the direct path's executables
+  proves   Executables have the layout, tables and unwind data that they should, and run
+  owner    runner
+  needs    x86-64
+  today    correctness.tests: Test the direct path's executables
 
 linker/inputs
-  proves  Archives, COMDAT groups and symbols resolve as with GNU ld and lld, on 1, 2, 3 and 8 lanes
-  owner   runner
-  today   correctness.tests: Test the foreign inputs
+  proves   Archives, COMDAT groups and symbols resolve as with GNU ld and lld, on 1, 2, 3 and 8 lanes
+  owner    runner
+  today    correctness.tests: Test the foreign inputs
 
 linker/corpus
-  proves  C and C++ programs that buster links run, and look, like those of lld and mold
-  owner   runner
-  today   correctness.tests: Test the foreign linker against lld and mold
+  proves   C and C++ programs that buster links run, and look, like those of lld and mold
+  owner    runner
+  needs    x86-64
+  today    correctness.tests: Test the foreign linker against lld and mold
 
 linker/floors-input
-  proves  The floors' input with the shared C library is what the benchmark expects
-  owner   runner
-  today   correctness.tests: Test the floors' shared-libc input
+  proves   The floors' input with the shared C library is what the benchmark expects
+  owner    runner
+  today    correctness.tests: Test the floors' shared-libc input
 
 linker/daemon
-  proves  A relink through buster-ld's daemon gives a fresh link's bytes
-  owner   runner
-  today   correctness.tests: Test buster-ld's daemon against fresh links
+  proves   A relink through buster-ld's daemon gives a fresh link's bytes
+  owner    runner
+  needs    linux
+  today    correctness.tests: Test buster-ld's daemon against fresh links
 
 linker/own-linker
-  proves  Programs that buster links pass the tests themselves, and the start order is kept
-  owner   runner
-  today   correctness.tests: Link the compiler and buster-ld with buster's own linker and run their checks
+  proves   Programs that buster links pass the tests themselves, and the start order is kept
+  owner    runner
+  needs    x86-64
+  today    correctness.tests: Link the compiler and buster-ld with buster's own linker and run their checks
 
 linker/fuzz
-  proves  No input makes the linker crash or a sanitizer report
-  owner   runner
-  today   drawn.yml: Fuzz the linker with retained seeds and deterministic mutation seed
+  proves   No input makes the linker crash or a sanitizer report
+  owner    runner
+  today    drawn.yml: Fuzz the linker with retained seeds and deterministic mutation seed
 
 linker/fuzz-override
-  proves  The same through the overriding entry
-  owner   runner
-  today   drawn.yml: Fuzz the linker override with retained seeds and deterministic mutation seed
+  proves   The same through the overriding entry
+  owner    runner
+  today    drawn.yml: Fuzz the linker override with retained seeds and deterministic mutation seed
 
 linker/fuzz-replay
-  proves  A crash that the fuzzer finds is kept and can be replayed
-  owner   runner
-  today   drawn.yml: Prove entry override, crash preservation and exact-input replay
+  proves   A crash that the fuzzer finds is kept and can be replayed
+  owner    runner
+  today    drawn.yml: Prove entry override, crash preservation and exact-input replay
+
+linker/fuzz-start
+  proves   Each of the fuzzer's three entries sends every kind of input to its reader before a campaign begins
+  owner    runner
+  today    drawn.yml: Build the linker fuzzer's entry and check ordinary dispatch
+  today    drawn.yml: Build the linker override's entry and check ordinary dispatch
+  today    drawn.yml: Build the crash-replay proof's planted entry and check ordinary dispatch
 
 compiler/build
-  proves  Every driver and test program builds with its own flags
-  owner   build
-  today   wf_gates build
+  proves   Every driver and test program builds with its own flags
+  owner    build
+  today    wf_gates build
 
 compiler/c-library-calls
-  proves  The drivers ask glibc only for the functions that the system layer gates
-  owner   build
-  today   wf_gates build, and 9700x.yml: Compile the wavefront drivers
+  proves   The drivers ask glibc only for the functions that the system layer gates
+  owner    build
+  needs    linux
+  today    wf_gates build
+  today    9700x.yml: Compile the wavefront drivers
 
 compiler/self-test
-  proves  The engine's own tests pass: literals against an oracle, limits, lines across tiles
-  owner   runner
-  today   wf_gates self: buster-wf --test
+  proves   The engine's own tests pass: literals against an oracle, limits, lines across tiles
+  owner    runner
+  today    wf_gates self: buster-wf --test
 
 compiler/includes
-  proves  #include, #include_next and __has_include find and miss files as clang does
-  owner   runner
-  today   wf_gates self: include fixtures
+  proves   #include, #include_next and __has_include find and miss files as clang does
+  owner    runner
+  today    wf_gates self: include fixtures
 
 compiler/optimizer-dispatch
-  proves  --wf-opt starts the optimizer beside the compiler, and what it doesn't support is refused
-  owner   runner
-  today   wf_gates self: --wf-opt sibling dispatch
+  proves   --wf-opt starts the optimizer beside the compiler, and what it doesn't support is refused
+  owner    runner
+  needs    x86-64
+  today    wf_gates self: --wf-opt sibling dispatch
 
 compiler/old-style-definitions
-  proves  Old-style functions call and are called by clang's, from both drivers
-  owner   runner
-  today   wf_gates self: old-style definition fixtures
+  proves   Old-style functions call and are called by clang's, from both drivers
+  owner    runner
+  needs    x86-64
+  today    wf_gates self: old-style definition fixtures
 
 compiler/optimized-programs
-  proves  Small programs give clang's output from the optimizer, linked with other compilers' objects
-  owner   runner
-  today   wf_gates self: tests/wavefront/opt_exec
+  proves   Small programs give clang's output from the optimizer, linked with other compilers' objects
+  owner    runner
+  needs    x86-64
+  today    wf_gates self: tests/wavefront/opt_exec
 
 compiler/thread-local-labels
-  proves  Many thread-local accesses and conditional expressions fit their tables or are diagnosed
-  owner   runner
-  today   wf_gates self: thread-local and label capacity
+  proves   Many thread-local accesses and conditional expressions fit their tables or are diagnosed
+  owner    runner
+  needs    x86-64
+  today    wf_gates self: thread-local and label capacity
 
 compiler/preamble
-  proves  A unit gives the same object with the preamble pool, in any order and alone
-  owner   runner
-  today   wf_gates --fixture preamble
+  proves   A unit gives the same object with the preamble pool, in any order and alone
+  owner    runner
+  today    wf_gates --fixture preamble
 
 compiler/values
-  proves  Expressions, calls, layouts and initializers have clang's values
-  owner   runner
-  today   wf_gates --fixture values
+  proves   Expressions, calls, layouts and initializers have clang's values
+  owner    runner
+  needs    x86-64
+  today    wf_gates --fixture values
 
 compiler/conditionals
-  proves  Conditional groups are read, and their errors reported, as by clang
-  owner   runner
-  today   wf_gates --fixture cond
+  proves   Conditional groups are read, and their errors reported, as by clang
+  owner    runner
+  today    wf_gates --fixture cond
 
 compiler/pragmas
-  proves  #pragma weak and visibility give clang's symbols, and others are refused
-  owner   runner
-  today   wf_gates --fixture pragma
+  proves   #pragma weak and visibility give clang's symbols, and others are refused
+  owner    runner
+  needs    x86-64
+  today    wf_gates --fixture pragma
 
 compiler/driver
-  proves  Depfiles, manifests, builds with ninja and make, byte order marks and line markers are as with clang
-  owner   runner
-  today   wf_gates --fixture driver
+  proves   Depfiles, manifests, builds with ninja and make, byte order marks and line markers are as with clang
+  owner    runner
+  needs    x86-64
+  today    wf_gates --fixture driver
 
 compiler/options
-  proves  Options are supported, ignored or refused as the guide says
-  owner   runner
-  today   wf_gates --fixture options
+  proves   Options are supported, ignored or refused as the guide says
+  owner    runner
+  today    wf_gates --fixture options
 
 compiler/diagnostics
-  proves  Invalid programs get their message at clang's line
-  owner   runner
-  today   wf_gates --fixture diag
+  proves   Invalid programs get their message at clang's line
+  owner    runner
+  today    wf_gates --fixture diag
 
 compiler/required-diagnostics
-  proves  What C17 requires to be diagnosed is
-  owner   runner
-  today   wf_gates --fixture required
+  proves   What C17 requires to be diagnosed is
+  owner    runner
+  today    wf_gates --fixture required
 
 compiler/attributes
-  proves  Attributes give clang's symbols, sections and alignment
-  owner   runner
-  today   wf_gates --fixture attributes
+  proves   Attributes give clang's symbols, sections and alignment
+  owner    runner
+  needs    x86-64
+  today    wf_gates --fixture attributes
 
 compiler/preprocessing-tokens
-  proves  100 spellings in 30 places give clang's and gcc's tokens
-  owner   runner
-  today   wf_gates --fixture pptok
+  proves   100 spellings in 30 places give clang's and gcc's tokens
+  owner    runner
+  expects  Known failures are listed by issue. A new one fails, and so does a listed one that passes
+  today    wf_gates --fixture pptok
 
 compiler/semantics
-  proves  C's types, constant expressions and conversions, each form in each place, agree with clang and gcc
-  owner   runner
-  today   wf_gates --fixture sema
+  proves   C's types, constant expressions and conversions, each form in each place, agree with clang and gcc
+  owner    runner
+  needs    x86-64
+  expects  Known failures are listed by issue. A new one fails, and so does a listed one that passes
+  today    wf_gates --fixture sema
 
 compiler/errors
-  proves  Both drivers refuse the same programs with the same message
-  owner   runner
-  today   wf_gates --fixture errors
+  proves   Both drivers refuse the same programs with the same message
+  owner    runner
+  expects  Known failures are listed by issue. A new one fails, and so does a listed one that passes
+  today    wf_gates --fixture errors
 
 compiler/names
-  proves  A name means what it means where a function stands, in both drivers
-  owner   runner
-  today   wf_gates --fixture names
+  proves   A name means what it means where a function stands, in both drivers
+  owner    runner
+  expects  Known failures are listed by issue. A new one fails, and so does a listed one that passes
+  today    wf_gates --fixture names
 
 compiler/references
-  proves  Each use of a held-back function makes both drivers read it
-  owner   runner
-  today   wf_gates --fixture references
+  proves   Each use of a held-back function makes both drivers read it
+  owner    runner
+  expects  Known failures are listed by issue. A new one fails, and so does a listed one that passes
+  today    wf_gates --fixture references
 
 compiler/tiles
-  proves  Every tile size gives the same object
-  owner   runner
-  today   wf_gates tile
+  proves   Every tile size gives the same object
+  owner    runner
+  today    wf_gates tile
 
 compiler/c-testsuite
-  proves  c-testsuite's 219 defined programs give their expected output, alone and in a batch, and so does 00144.c on x86-64, whose behaviour is undefined
-  owner   runner
-  today   wf_gates ctest
+  proves   c-testsuite's 220 programs give their expected output, alone and in a batch
+  owner    runner
+  needs    x86-64
+  expects  00144.c's behaviour is undefined. On a new target it only has to compile
+  today    wf_gates ctest
 
 compiler/sqlite
-  proves  SQLite compiles, and its shell gives clang's results
-  owner   runner
-  today   wf_gates sqlite
+  proves   SQLite compiles, and its shell gives clang's results
+  owner    runner
+  needs    x86-64
+  today    wf_gates sqlite
 
 compiler/lua
-  proves  Lua compiles, links in three orders, and its scripts give clang's results
-  owner   runner
-  today   wf_gates lua
+  proves   Lua compiles, links in three orders, and its scripts give clang's results
+  owner    runner
+  needs    x86-64
+  today    wf_gates lua
 
 compiler/musl
-  proves  musl's units compile alone and in a batch, and a set of them runs
-  owner   runner
-  today   wf_gates musl
+  proves   musl's units compile alone and in a batch, and a set of them runs
+  owner    runner
+  needs    x86-64
+  today    wf_gates musl
 
 compiler/rad
-  proves  The RAD Debugger's five programs compile, and its tests give clang's results
-  owner   runner
-  today   wf_gates rad
+  proves   The RAD Debugger's five programs compile, and its tests give clang's results
+  owner    runner
+  needs    x86-64
+  today    wf_gates rad
 
 compiler/skipped-tokens
-  proves  The tokens that the compiler steps over are the reviewed ones
-  owner   runner
-  today   wf_gates skip
+  proves   The tokens that the compiler steps over are the reviewed ones
+  owner    runner
+  today    wf_gates skip
 
 compiler/objects
-  proves  Every object is well formed, from its bytes alone
-  owner   runner
-  today   wf_gates objcheck
+  proves   Every object is well formed, from its bytes alone
+  owner    runner
+  today    wf_gates objcheck
 
 compiler/address-sanitizer
-  proves  The corpora and suites run without a report of ASan, UBSan or LeakSanitizer
-  owner   runner
-  today   wf_gates san
+  proves   The corpora and suites run without a report of ASan, UBSan or LeakSanitizer
+  owner    runner
+  today    wf_gates san
 
 compiler/memory-sanitizer
-  proves  The corpora and suites run without a report of MemorySanitizer
-  owner   runner
-  today   wf_gates msan
+  proves   The corpora and suites run without a report of MemorySanitizer
+  owner    runner
+  needs    linux
+  today    wf_gates msan
 
 compiler/thread-sanitizer
-  proves  The two-thread pipeline runs without a report of ThreadSanitizer and gives the same objects
-  owner   runner
-  today   wf_gates tsan
+  proves   The two-thread pipeline runs without a report of ThreadSanitizer and gives the same objects
+  owner    runner
+  today    wf_gates tsan
 
 compiler/csmith
-  proves  Csmith's programs give clang's results from both drivers
-  owner   runner
-  today   wf_gates csmith
+  proves   Csmith's programs give clang's results from both drivers
+  owner    runner
+  needs    x86-64
+  expects  Known failures are listed by issue. A new one fails, and so does a listed one that passes
+  today    wf_gates csmith
 
 compiler/generated
-  proves  Generated expressions and initializers have clang's and gcc's values
-  owner   runner
-  today   wf_gates gen
+  proves   Generated expressions and initializers have clang's and gcc's values
+  owner    runner
+  needs    x86-64
+  expects  Known failures are listed by issue. A new one fails, and so does a listed one that passes
+  today    wf_gates gen
 
 compiler/fuzz
-  proves  No input makes the compiler crash or a sanitizer report
-  owner   runner
-  today   drawn.yml: Seed and fuzz the Wavefront C17 compiler with deterministic mutation seed
+  proves   No input makes the compiler crash or a sanitizer report
+  owner    runner
+  today    drawn.yml: Seed and fuzz the Wavefront C17 compiler with deterministic mutation seed
 
 compiler/fuzz-replay
-  proves  A crash that the fuzzer finds is kept and can be replayed
-  owner   runner
-  today   drawn.yml: Prove Wavefront crash preservation and exact-input replay
+  proves   A crash that the fuzzer finds is kept and can be replayed
+  owner    runner
+  today    drawn.yml: Prove Wavefront crash preservation and exact-input replay
+
+compiler/fuzz-start
+  proves   The fuzzer reads its options and its seeds before a campaign begins
+  owner    runner
+  today    drawn.yml: Build the Wavefront C17 fuzzer and check its options
 
 optimizer/capture
-  proves  What the optimizer keeps of a unit's types and qualifiers is right
-  owner   runner
-  today   wf_gates opt: wf_opt_test --opt1
+  proves   What the optimizer keeps of a unit's types and qualifiers is right
+  owner    runner
+  today    wf_gates opt: wf_opt_test --opt1
 
 optimizer/ir
-  proves  The IR, its text and binary forms, its verifier and its interpreter keep their contract
-  owner   runner
-  today   wf_gates opt: wf_opt_test --ir
+  proves   The IR, its text and binary forms, its verifier and its interpreter keep their contract
+  owner    runner
+  today    wf_gates opt: wf_opt_test --ir
 
 optimizer/b1
-  proves  Each family of C's operations becomes IR that gives C's results
-  owner   runner
-  today   wf_gates opt: wf_opt_b1_test --op-families --run-b2 --t1-self-test
+  proves   Each family of C's operations becomes IR that gives C's results
+  owner    runner
+  today    wf_gates opt: wf_opt_b1_test --op-families --run-b2 --t1-self-test
 
 optimizer/c-testsuite
-  proves  c-testsuite's 220 programs become IR without a fallback, 219 give their output in the interpreter, and 00144.c is stopped for its undefined behaviour
-  owner   runner
-  today   wf_gates opt: wf_opt_b1_test --ctest --run-b2
+  proves   c-testsuite's 220 programs become IR without a fallback, and the IR does what C says
+  owner    runner
+  expects  219 programs give their output in the interpreter. 00144.c is stopped for its undefined behaviour
+  today    wf_gates opt: wf_opt_b1_test --ctest --run-b2
 
 optimizer/corpora
-  proves  sqlite3.c, lvm.c and raddbg_main.c pass the checkers of the IR, the allocator and the encoder
-  owner   runner
-  today   wf_gates opt: corpora
+  proves   sqlite3.c, lvm.c and raddbg_main.c pass the checkers of the IR, the allocator and the encoder
+  owner    runner
+  today    wf_gates opt: corpora
 
 optimizer/b2-dumps
-  proves  A dump of machine operations is written whole or refused
-  owner   runner
-  today   wf_gates opt: wf_opt_b2_test --dump-mop
+  proves   A dump of machine operations is written whole or refused
+  owner    runner
+  today    wf_gates opt: wf_opt_b2_test --dump-mop
 
 optimizer/b2-faults
-  proves  The allocator's checker finds every kind of planted fault
-  owner   runner
-  today   wf_gates opt: wf_opt_b2_test --faults
+  proves   The allocator's checker finds every kind of planted fault
+  owner    runner
+  today    wf_gates opt: wf_opt_b2_test --faults
 
 optimizer/native
-  proves  Generated functions give the IR's results as machine operations and as native code
-  owner   runner
-  today   wf_gates opt: wf_opt_b2_test --exec
+  proves   Generated functions give the IR's results as machine operations and as native code
+  owner    runner
+  needs    x86-64
+  today    wf_gates opt: wf_opt_b2_test --exec
 
 optimizer/encoder
-  proves  Each instruction's bytes, and each branch's length, equal LLVM's
-  owner   runner
-  today   wf_gates opt: wf_opt_enc_test --self-test
+  proves   Each instruction's bytes, and each branch's length, equal LLVM's
+  owner    runner
+  today    wf_gates opt: wf_opt_enc_test --self-test
 
 optimizer/encoder-wide
-  proves  The wide encoder's bytes equal LLVM's and run
-  owner   runner
-  today   wf_gates opt: wf_opt_enc_wide_test
+  proves   The wide encoder's bytes equal LLVM's and run
+  owner    runner
+  needs    avx512
+  today    wf_gates opt: wf_opt_enc_wide_test
 
 optimizer/encoder-corpus
-  proves  Two encodings of the same code compare equal, and other code doesn't
-  owner   runner
-  today   wf_gates opt: wf_opt_corpus_test --self-test
+  proves   Two encodings of the same code compare equal, and other code doesn't
+  owner    runner
+  today    wf_gates opt: wf_opt_corpus_test --self-test
 
 optimizer/scans
-  proves  Each early-exit loop gets its verdict from the recognizer
-  owner   runner
-  today   wf_gates opt: tests/wavefront/opt_t3
+  proves   Each early-exit loop gets its verdict from the recognizer
+  owner    runner
+  today    wf_gates opt: tests/wavefront/opt_t3
 
 optimizer/address-sanitizer
-  proves  The optimizer's suites run without a report of ASan, UBSan or LeakSanitizer
-  owner   runner
-  today   wf_gates san: wf_opt_*_san
+  proves   The optimizer's suites run without a report of ASan, UBSan or LeakSanitizer
+  owner    runner
+  needs    x86-64
+  today    wf_gates san: wf_opt_*_san
 
 cxx/facts
-  proves  Keywords, predefined macros and queries are clang's in 12 dialects
-  owner   runner
-  today   wf_gates cxx: wf_cxx_check --facts
+  proves   Keywords, predefined macros and queries are clang's in 12 dialects
+  owner    runner
+  today    wf_gates cxx: wf_cxx_check --facts
 
 cxx/places
-  proves  217 spellings in every place that a macro can put them give clang's tokens
-  owner   runner
-  today   wf_gates cxx: wf_cxx_check --places
+  proves   217 spellings in every place that a macro can put them give clang's tokens
+  owner    runner
+  today    wf_gates cxx: wf_cxx_check --places
 
 cxx/fixtures
-  proves  Declarations are the ones of clang's syntax tree
-  owner   runner
-  today   wf_gates cxx: wf_cxx_check --fixtures
+  proves   Declarations are the ones of clang's syntax tree
+  owner    runner
+  today    wf_gates cxx: wf_cxx_check --fixtures
 
 cxx/generated
-  proves  Random units give clang's tokens
-  owner   runner
-  today   wf_gates cxx: wf_cxx_check --generate
+  proves   Random units give clang's tokens
+  owner    runner
+  today    wf_gates cxx: wf_cxx_check --generate
 
 cxx/address-sanitizer
-  proves  The same without a report of ASan, UBSan or LeakSanitizer
-  owner   runner
-  today   wf_gates cxx: buster-wf-cxx-san
+  proves   The same without a report of ASan, UBSan or LeakSanitizer
+  owner    runner
+  today    wf_gates cxx: buster-wf-cxx-san
 
 hosts/start-code
-  proves  The code that asks the CPU is baseline x86-64 and calls nothing else
-  owner   build
-  today   wf_gates build: the start's code
+  proves   The code that asks the CPU is baseline x86-64 and calls nothing else
+  owner    build
+  today    wf_gates build: the start's code
 
 hosts/instructions
-  proves  A shipped program holds no instruction outside its version's set
-  owner   build
-  today   wf_gates build: the linked instructions
+  proves   A shipped program holds no instruction outside its version's set
+  owner    build
+  today    wf_gates build: the linked instructions
 
 hosts/refusals
-  proves  A CPU that no version fits is refused by name with exit status 1
-  owner   runner
-  today   wf_gates build: QEMU's Haswell and Nehalem
+  proves   A CPU that no version fits is refused by name with exit status 1
+  owner    runner
+  needs    linux
+  expects  The Zen 5 version alone is refused on Haswell and on Nehalem. The AVX2 version alone, and the file with both, run on Haswell
+  today    wf_gates build: QEMU's Haswell and Nehalem
 
 tools/runner
-  proves  The parallel runner reports failures, crashes, timeouts and skips, and keeps to its CPUs
-  owner   runner
-  today   correctness.tests: Test the runner
+  proves   The parallel runner reports failures, crashes, timeouts and skips, and keeps to its CPUs
+  owner    runner
+  needs    linux
+  today    correctness.tests: Test the runner
 
 tools/profiling
-  proves  The profiling commands read, compare and refuse samples as they should
-  owner   runner
-  today   correctness.tests: Test the profiling tools
+  proves   The profiling commands read, compare and refuse samples as they should
+  owner    runner
+  needs    linux
+  today    correctness.tests: Test the profiling tools
 
 tools/call-graph
-  proves  No function calls itself, but for the listed ones
-  owner   dev
-  today   correctness.tests: Check the no-recursion rule on the call graph
+  proves   No function calls itself, but for the listed ones
+  owner    dev
+  today    correctness.tests: Check the no-recursion rule on the call graph
 
 tools/performance-readers
-  proves  The readers of Arrow, protobuf, ELF and profile files read their fixtures, and frozen imports match
-  owner   runner
-  today   9700x.yml: Test first-party performance readers and frozen imports on Ubuntu 26.04
+  proves   The readers of Arrow, protobuf, ELF and profile files read their fixtures, and frozen imports match
+  owner    runner
+  today    9700x.yml: Test first-party performance readers and frozen imports on Ubuntu 26.04
 
 tools/paired
-  proves  The reader of paired timings gives its worked-out verdicts
-  owner   runner
-  today   9700x.yml, glue: paired
+  proves   The reader of paired timings gives its worked-out verdicts
+  owner    runner
+  today    9700x.yml, glue: paired
 
 tools/performance-dev
-  proves  dev.c's recorder keeps its log and its failures
-  owner   runner
-  today   9700x.yml, glue: performance-dev
+  proves   dev.c's recorder keeps its log and its failures
+  owner    runner
+  needs    linux
+  today    9700x.yml, glue: performance-dev
 
 tools/benchmark
-  proves  The compiler's benchmark and tracing tools judge made-up samples as they should
-  owner   runner
-  today   9700x.yml: Compile the wavefront drivers
+  proves   The compiler's benchmark and tracing tools judge made-up samples as they should
+  owner    runner
+  today    9700x.yml: Compile the wavefront drivers
 
 tools/same-code
-  proves  The comparison of two revisions' code finds each planted difference, and accepts renamed and moved code
-  owner   runner
-  today   9700x.yml, glue: same-code
+  proves   The comparison of two revisions' code finds each planted difference, and accepts renamed and moved code
+  owner    runner
+  today    9700x.yml, glue: same-code
 
 tools/source-checks
-  proves  The style and one-return checks fail promptly without input and find what they should
-  owner   runner
-  today   9700x.yml, glue: source-checks
+  proves   The style and one-return checks fail promptly without input and find what they should
+  owner    runner
+  today    9700x.yml, glue: source-checks
 
 rules/measurements
-  proves  Raw measurements aren't in this repository
-  owner   ci
-  today   9700x.yml: Keep measurement evidence in buster-performance
+  proves   Raw measurements aren't in this repository
+  owner    ci
+  today    9700x.yml: Keep measurement evidence in buster-performance
 
 rules/guide-size
-  proves  The guides that sessions load keep their size limits
-  owner   ci
-  today   9700x.yml: Keep automatically loaded instructions bounded
+  proves   The guides that sessions load keep their size limits
+  owner    ci
+  today    9700x.yml: Keep automatically loaded instructions bounded
+
+rules/inventory
+  proves   Every test, gate and check has an entry here, and every entry names what there is
+  owner    ci
+  today    9700x.yml: Check the inventory of tests and checks
 
 rules/one-return
-  proves  A function has one return
-  owner   ci
-  today   9700x.yml: Check one return per function
+  proves   A function has one return
+  owner    ci
+  today    9700x.yml: Check one return per function
 
 rules/style
-  proves  C sources keep the layout rules, and paths that comments and documents name exist
-  owner   ci
-  today   9700x.yml: Check the coding style's layout rules
+  proves   C sources keep the layout rules, and paths that comments and documents name exist
+  owner    ci
+  today    9700x.yml: Check the coding style's layout rules
 
 rules/sign-offs
-  proves  A pull request's commits carry their sign-offs
-  owner   ci
-  today   9700x.yml: Audit the head's commits that the base doesn't reach
+  proves   A pull request's commits carry their sign-offs
+  owner    ci
+  today    9700x.yml: Audit the head's commits that the base doesn't reach
 
 rules/sign-off-hooks
-  proves  The commit hook adds the trailer once, and only where it may
-  owner   ci
-  today   9700x.yml, policy: git-hooks
+  proves   The commit hook adds the trailer once, and only where it may
+  owner    ci
+  today    9700x.yml, policy: git-hooks
 
 rules/tailnet-hook
-  proves  The hook that joins the tailnet does so once and fails safely
-  owner   ci
-  today   9700x.yml, policy: tailnet-hook
+  proves   The hook that joins the tailnet does so once and fails safely
+  owner    ci
+  needs    linux
+  today    9700x.yml, policy: tailnet-hook
 
 rules/test-ownership
-  proves  Private fixtures stay in one unit
-  owner   ci
-  today   correctness.tests: Check unity fixture ownership without rebuilding
+  proves   Private fixtures stay in one unit
+  owner    ci
+  goes     Mod 4, when each test registers itself
+  today    correctness.tests: Check unity fixture ownership without rebuilding
+  today    hosted-correctness.yml: Check unity fixture ownership on the vector build's tree
 
 ci/workflows-parse
-  proves  Every workflow and action file parses
-  owner   ci
-  today   9700x.yml: Check that every workflow and action file parses
+  proves   Every workflow and action file parses
+  owner    ci
+  today    9700x.yml: Check that every workflow and action file parses
 
 ci/change-selection
-  proves  What a change can affect is selected, and the workflows' policies hold
-  owner   ci
-  today   9700x.yml: Build the selector and check it against this workflow and the sources
+  proves   What a change can affect is selected, and the workflows' policies hold
+  owner    ci
+  today    9700x.yml: Build the selector and check it against this workflow and the sources
 
 ci/costs
-  proves  Each hosted row has a table of its tests' costs that fits the workflow
-  owner   ci
-  today   9700x.yml: Build the selector and check it against this workflow and the sources
+  proves   Each hosted row has a table of its tests' costs that fits the workflow
+  owner    ci
+  today    9700x.yml: Build the selector and check it against this workflow and the sources
 
 ci/static-analyzer
-  proves  clang's analyzer reports nothing in the shipped sources
-  owner   ci
-  today   9700x.yml: Analyze each Release compiler translation unit, buster-ld and the wavefront drivers
+  proves   clang's analyzer reports nothing in the shipped sources
+  owner    ci
+  today    9700x.yml: Analyze each Release compiler translation unit, buster-ld and the wavefront drivers
 
 ci/qualification
-  proves  A run passes only with every result that it needs
-  owner   ci
-  today   9700x.yml: Require hosted and native correctness before successful qualification
+  proves   A run passes only with every result that it needs
+  owner    ci
+  needs    github
+  today    9700x.yml: Require hosted and native correctness before successful qualification
 
 ci/coverage
-  proves  A candidate of the queue ran every job that it must
-  owner   ci
-  today   9700x.yml: Check a merge-queue candidate's coverage job by job
+  proves   A candidate of the queue ran every job that it must
+  owner    ci
+  needs    github
+  today    9700x.yml: Check a merge-queue candidate's coverage job by job
 
 ci/build-regressions
-  proves  Fresh, incremental, failed and switched builds end in the right tree
-  owner   build
-  today   build.yml: Fresh, incremental, failed and switched builds
+  proves   Fresh, incremental, failed and switched builds end in the right tree
+  owner    build
+  today    build.yml: Fresh, incremental, failed and switched builds (Clang 23, native)
+  today    drawn.yml: Check the build's regressions
 
 ci/build-clock
-  proves  build.sh's clock works in locales with another decimal point
-  owner   build
-  today   build.yml: build.sh's now() under decimal points other than a period
+  proves   build.sh's clock works in locales with another decimal point
+  owner    build
+  today    build.yml: build.sh's now() under decimal points other than a period
 
 ci/build-scenarios
-  proves  The pinned build scenarios and their receipts are accepted or refused as they should be
-  owner   ci
-  today   9700x.yml, glue: build-scenarios
+  proves   The pinned build scenarios and their receipts are accepted or refused as they should be
+  owner    ci
+  today    9700x.yml, glue: build-scenarios
+  today    9700x.yml: Qualify pinned build scenarios and receipt controls
 
 ci/campaign-step
-  proves  The step supervisor ends, times out and reports steps
-  owner   ci
-  today   9700x.yml: Exercise the campaign step supervisor through a workflow shell
+  proves   The step supervisor ends, times out and reports steps
+  owner    ci
+  needs    linux
+  today    9700x.yml: Exercise the campaign step supervisor through a workflow shell
 
 ci/vector-probe
-  proves  A runner's CPU is judged by what it can do
-  owner   ci
-  today   hosted-correctness.yml: Probe this runner's CPU for the explicit vector target
+  proves   A runner's CPU is judged by what it can do
+  owner    ci
+  today    hosted-correctness.yml: Probe this runner's CPU for the explicit vector target
+  today    drawn.yml: Probe this runner's CPU for the explicit vector target
 
 ci/vector-kernels
-  proves  A drawn item runs vector code on its CPU
-  owner   ci
-  today   hosted-correctness.yml: Confirm the vector kernels run on this CPU
+  proves   A drawn item runs vector code on its CPU
+  owner    ci
+  needs    avx512
+  today    hosted-correctness.yml: Confirm the vector kernels run on this CPU
 
 ci/vector-kernels-control
-  proves  A failing or crashing kernel run rejects the item
-  owner   ci
-  today   hosted-correctness.yml: Prove that a failing or crashing kernel run rejects an assigned item
+  proves   A failing or crashing kernel run rejects the item
+  owner    ci
+  needs    avx512
+  expects  The planted failure and the planted crash reject the item
+  today    hosted-correctness.yml: Prove that a failing or crashing kernel run rejects an assigned item
 
 ci/vector-claim-race
-  proves  Each item goes to exactly one runner
-  owner   ci
-  today   vector-claim-race.yml: Each item to exactly one qualifying racer
+  proves   Each item goes to exactly one runner
+  owner    ci
+  needs    github
+  today    vector-claim-race.yml: Each item to exactly one qualifying racer
 
 ci/vector-draw
-  proves  Draws assign, redraw and give verdicts as they should
-  owner   ci
-  today   9700x.yml, glue: vector-draw
+  proves   Draws assign, redraw and give verdicts as they should
+  owner    ci
+  today    9700x.yml, glue: vector-draw
 
 ci/vector-runtime
-  proves  The draw's action talks to GitHub's results service as it should
-  owner   ci
-  today   9700x.yml, glue: vector-runtime
+  proves   The draw's action talks to GitHub's results service as it should
+  owner    ci
+  today    9700x.yml, glue: vector-runtime
+
+ci/vector-verdict
+  proves   Every item ran and passed once, on a runner whose CPU fits it
+  owner    ci
+  needs    github
+  today    drawn.yml: Require one passing qualified execution of each vector item
+  today    hosted-correctness.yml: Require one passing qualified execution of each vector item
 
 ci/sanitizer-detectors
-  proves  Every sanitizer that a job uses finds a planted fault first
-  owner   ci
-  today   hosted-correctness.yml: Set fatal sanitizer policy and verify every enabled detector
+  proves   Every sanitizer that a job uses finds a planted fault first
+  owner    ci
+  today    hosted-correctness.yml: Set fatal sanitizer policy and verify every enabled detector
 
 ci/sanitizer-reports
-  proves  A sanitizer's report fails the job, also from a process that was expected to fail
-  owner   ci
-  today   hosted-correctness.yml: Reject sanitizer reports even from expected-failure subprocesses
+  proves   A sanitizer's report fails the job, also from a process that was expected to fail
+  owner    ci
+  needs    github
+  today    hosted-correctness.yml: Reject sanitizer reports even from expected-failure subprocesses
+  today    drawn.yml: Reject every unexpected sanitizer diagnostic
+  today    drawn.yml: Reject every unexpected sanitizer diagnostic of the wavefront gates
+  today    hosted-correctness.yml: Reject sanitizer reports from the vector build and the ownership check
 
 ci/nightly
-  proves  The nightly's decisions and glue follow their rules
-  owner   ci
-  today   9700x.yml, glue: nightly, and nightly-backfill.yml: Nightly decisions and glue
+  proves   The nightly's decisions and glue follow their rules
+  owner    ci
+  today    9700x.yml, glue: nightly
+  today    nightly-backfill.yml: Nightly decisions and glue
 
 ci/nightly-observer
-  proves  The observer judges each night from what it can read
-  owner   ci
-  today   nightly-observe.yml: Nightly observer fixtures
+  proves   The observer judges each night from what it can read
+  owner    ci
+  today    nightly-observe.yml: Nightly observer fixtures
 
 ci/timings
-  proves  CI's own times are read and summed
-  owner   ci
-  today   ci-timings.yml: Test bounded statistics and API extraction without network calls
+  proves   CI's own times are read and summed
+  owner    ci
+  today    ci-timings.yml: Test bounded statistics and API extraction without network calls
 
 ci/bench-request
-  proves  Requests for benchmarks are checked and frozen
-  owner   ci
-  today   9700x.yml, glue: bench-request
+  proves   Requests for benchmarks are checked and frozen
+  owner    ci
+  today    9700x.yml, glue: bench-request
 
 ci/bench-run
-  proves  A requested benchmark runs the trusted recipe and keeps its evidence
-  owner   ci
-  today   9700x.yml, glue: bench-run
+  proves   A requested benchmark runs the trusted recipe and keeps its evidence
+  owner    ci
+  today    9700x.yml, glue: bench-run
 
 ci/campaign
-  proves  A measuring campaign's steps and evidence are sealed or refused
-  owner   ci
-  today   9700x.yml, glue: campaign
+  proves   A measuring campaign's steps and evidence are sealed or refused
+  owner    ci
+  today    9700x.yml, glue: campaign
 
 ci/campaign-transport
-  proves  A campaign's receipts travel unchanged
-  owner   ci
-  today   9700x.yml, glue: campaign-transport
+  proves   A campaign's receipts travel unchanged
+  owner    ci
+  today    9700x.yml, glue: campaign-transport
+
+ci/campaign-coverage
+  proves   A campaign's blocks together have every case, each measured once
+  owner    ci
+  needs    github
+  today    9700x.yml: Verify complete campaign coverage on the hosted runner
 
 ci/build-benchmarks
-  proves  A comparison builds base and head with their own flags
-  owner   ci
-  today   9700x.yml, glue: build-benchmarks
+  proves   A comparison builds base and head with their own flags
+  owner    ci
+  today    9700x.yml, glue: build-benchmarks
 
 ci/measurement-bundle
-  proves  A prepared bundle is complete and refused if it isn't
-  owner   ci
-  today   9700x.yml, glue: measurement-bundle
+  proves   A prepared bundle is complete and refused if it isn't
+  owner    ci
+  today    9700x.yml, glue: measurement-bundle
 
 ci/caches
-  proves  The 9700X's caches serve only verified files
-  owner   ci
-  today   9700x.yml, glue: caches
+  proves   The 9700X's caches serve only verified files
+  owner    ci
+  today    9700x.yml, glue: caches
 
 ci/parent-objects
-  proves  Objects of the parent commit are reused only if they are its own
-  owner   ci
-  today   9700x.yml, glue: parent-objects
+  proves   Objects of the parent commit are reused only if they are its own
+  owner    ci
+  today    9700x.yml, glue: parent-objects
 
 ci/hosted-tools
-  proves  The hosted jobs' tools are fetched, verified and installed
-  owner   ci
-  today   9700x.yml, glue: hosted-tools
+  proves   The hosted jobs' tools are fetched, verified and installed
+  owner    ci
+  today    9700x.yml, glue: hosted-tools
+  today    prepare-hosted-tools.yml: Check acquisition and installation failure fixtures
+  today    publish-hosted-inputs.yml: Check acquisition, mirror and installation fixtures
+
+ci/hosted-publication
+  proves   The published inputs can be read by anyone, without an account
+  owner    ci
+  needs    github
+  today    publish-hosted-inputs.yml: Check anonymous public reads of the publication
 
 ci/hosted-offline
-  proves  The hosted jobs can start without the network
-  owner   ci
-  today   9700x.yml, glue: hosted-offline
+  proves   The hosted jobs can start without the network
+  owner    ci
+  today    9700x.yml, glue: hosted-offline
 
 ci/hosted-product
-  proves  A shared product installs only as what it is
-  owner   ci
-  today   9700x.yml, glue: hosted-product
+  proves   A shared product installs only as what it is
+  owner    ci
+  today    9700x.yml, glue: hosted-product
 
 ci/hosted-outage
-  proves  A job survives one source of its inputs being down
-  owner   ci
-  today   hosted-inputs-drill.yml: Hosted inputs with one source down
+  proves   A job survives one source of its inputs being down
+  owner    ci
+  needs    github
+  today    hosted-inputs-drill.yml: Hosted inputs with one source down
 
 ci/hosted-same-tree
-  proves  Mirror and original give the same installed tree
-  owner   ci
-  today   hosted-inputs-drill.yml: Mirror and upstream install the same tree
+  proves   Mirror and original give the same installed tree
+  owner    ci
+  needs    github
+  today    hosted-inputs-drill.yml: Mirror and upstream install the same tree
 
 ci/hosted-reduced
-  proves  The reduced inputs install the same tree
-  owner   ci
-  today   hosted-inputs-drill.yml: The reduced inputs install the same tree
+  proves   The reduced inputs install the same tree
+  owner    ci
+  needs    github
+  today    hosted-inputs-drill.yml: The reduced inputs install the same tree
 
 ci/hosted-offline-shard
-  proves  A shard starts with every mirror down
-  owner   ci
-  today   hosted-inputs-drill.yml: A shard's setup with Ubuntu's mirrors and GitHub's sources down
+  proves   A shard starts with every mirror down
+  owner    ci
+  needs    github
+  today    hosted-inputs-drill.yml: A shard's setup with Ubuntu's mirrors and GitHub's sources down
 
 ci/hosted-offline-wavefront
-  proves  The compiler's gates start with every mirror down
-  owner   ci
-  today   hosted-inputs-drill.yml: The wavefront item's setup with Ubuntu's mirrors, Lua's host and GitHub's sources down
+  proves   The compiler's gates start with every mirror down
+  owner    ci
+  needs    github
+  today    hosted-inputs-drill.yml: The wavefront item's setup with Ubuntu's mirrors, Lua's host and GitHub's sources down
 
 ci/hosted-offline-warm
-  proves  A warm preparation needs no source at all
-  owner   ci
-  today   hosted-inputs-drill.yml: A warm preparation with every external source down
+  proves   A warm preparation needs no source at all
+  owner    ci
+  needs    github
+  today    hosted-inputs-drill.yml: A warm preparation with every external source down
 
 ci/zen5-capabilities
-  proves  The 9700X is admitted by its features
-  owner   ci
-  today   9700x.yml, glue: zen5-capabilities
+  proves   The 9700X is admitted by its features
+  owner    ci
+  today    9700x.yml, glue: zen5-capabilities
+  today    9700x.yml: Require the complete native vector feature set
 
 ci/zen5-qualify
-  proves  A bundle for the 9700X is qualified by its behaviour
-  owner   ci
-  today   9700x.yml, glue: zen5-qualify
+  proves   A bundle for the 9700X is qualified by its behaviour
+  owner    ci
+  today    9700x.yml, glue: zen5-qualify
+
+ci/native-linker
+  proves   The linker's tests pass on the 9700X itself, before anything is timed there
+  owner    ci
+  needs    9700x
+  today    9700x.yml: Run native vector correctness before benchmarks
+
+ci/native-compiler
+  proves   The compiler's gates pass on the 9700X itself, before anything is timed there
+  owner    ci
+  needs    9700x
+  today    9700x.yml: Run native wavefront gates before benchmarks
 
 ci/zen5-sysroot
-  proves  The bundle's build never falls back to its machine's headers
-  owner   ci
-  today   prepare-zen5-bundle.yml: Prove sysroot isolation and target flag propagation
+  proves   The bundle's build never falls back to its machine's headers
+  owner    ci
+  needs    github
+  today    prepare-zen5-bundle.yml: Prove sysroot isolation and target flag propagation
+
+ci/zen5-comparison
+  proves   The bundle behaves as the 9700X's own build does
+  owner    ci
+  needs    github
+  today    9700x.yml: Compare behavior and report preparation costs off the measurement host
 
 ci/rerun
-  proves  Only a run that stopped in setup is run again
-  owner   ci
-  today   9700x.yml, glue: rerun
+  proves   Only a run that stopped in setup is run again
+  owner    ci
+  today    9700x.yml, glue: rerun
+  today    rerun.yml: Build the classifier and check its allowlist against the workflows
 
 ci/feedback
-  proves  A failure is told from an interruption, and its record replays
-  owner   ci
-  today   9700x.yml, glue: feedback
+  proves   A failure is told from an interruption, and its record replays
+  owner    ci
+  today    9700x.yml, glue: feedback
 
 ci/glue-deadline
-  proves  The glue's fixtures end in time, whatever hangs
-  owner   ci
-  today   9700x.yml, glue: glue-deadline
+  proves   The glue's fixtures end in time, whatever hangs
+  owner    ci
+  today    9700x.yml, glue: glue-deadline
 
 speed/compiler
-  proves  What the compiler takes for each corpus, and how that changed
-  owner   dev
-  today   9700x.yml: Benchmark Wavefront throughput
+  proves   What the compiler takes for each corpus, and how that changed
+  owner    dev
+  needs    9700x
+  today    9700x.yml: Benchmark Wavefront throughput
 
 speed/compiler-change
-  proves  A change of the compiler stays within 1% on the 9700X
-  owner   dev
-  today   wf_bench --sweep
+  proves   A change of the compiler stays within 1% on the 9700X
+  owner    dev
+  needs    9700x
+  today    tools/wavefront/wf_bench.c: --sweep
 
 speed/placements
-  proves  A comparison's placements differ in fact
-  owner   dev
-  today   wf_bench --check-placements
+  proves   A comparison's placements differ in fact
+  owner    dev
+  today    tools/wavefront/wf_bench.c: --check-placements
 
 speed/lanes
-  proves  What lanes cost and gain
-  owner   dev
-  today   9700x.yml: Benchmark the lanes
+  proves   What lanes cost and gain
+  owner    dev
+  needs    9700x
+  today    9700x.yml: Benchmark the lanes
 
 speed/import
-  proves  What importing objects takes
-  owner   dev
-  today   9700x.yml: Benchmark the import path
+  proves   What importing objects takes
+  owner    dev
+  needs    9700x
+  today    9700x.yml: Benchmark the import path
 
 speed/executable
-  proves  What writing an executable takes
-  owner   dev
-  today   9700x.yml: Benchmark the executable writer
+  proves   What writing an executable takes
+  owner    dev
+  needs    9700x
+  today    9700x.yml: Benchmark the executable writer
 
 speed/inputs
-  proves  What resolving inputs takes
-  owner   dev
-  today   9700x.yml: Benchmark the foreign inputs
+  proves   What resolving inputs takes
+  owner    dev
+  needs    9700x
+  today    9700x.yml: Benchmark the foreign inputs
 
 speed/inputs-peers
-  proves  The same beside mold and wild
-  owner   dev
-  today   9700x.yml: Benchmark the foreign inputs against mold and wild
+  proves   The same beside mold and wild
+  owner    dev
+  needs    9700x
+  today    9700x.yml: Benchmark the foreign inputs against mold and wild
 
 speed/link
-  proves  What a whole link takes
-  owner   dev
-  today   9700x.yml: Benchmark the whole link by link-foreign
+  proves   What a whole link takes
+  owner    dev
+  needs    9700x
+  today    9700x.yml: Benchmark the whole link by link-foreign
 
 speed/link-peers
-  proves  The same beside GNU ld, lld, mold and wild
-  owner   dev
-  today   9700x.yml: Benchmark the whole link against GNU ld, lld, mold and wild
+  proves   The same beside GNU ld, lld, mold and wild
+  owner    dev
+  needs    9700x
+  today    9700x.yml: Benchmark the whole link against GNU ld, lld, mold and wild
 
 speed/floors
-  proves  What the machine itself takes for such work
-  owner   dev
-  today   9700x.yml: Benchmark the floors
+  proves   What the machine itself takes for such work
+  owner    dev
+  needs    9700x
+  today    9700x.yml: Benchmark the floors
 
 speed/generated-programs
-  proves  How fast generated programs run beside clang's and gcc's
-  owner   dev
-  today   9700x.yml: Compare generated programs with clang and gcc
+  proves   How fast generated programs run beside clang's and gcc's
+  owner    dev
+  needs    9700x
+  today    9700x.yml: Compare generated programs with clang and gcc
+
+# Steps of the workflows that sound like checks and need no entry. These run entries above:
+- hosted-correctness.yml: Run correctness tests within the hosted CPU budget
+- drawn.yml: Run the wavefront gates
+- drawn.yml: Run the wavefront gates under MemorySanitizer
+- drawn.yml: Run the wavefront gates under ThreadSanitizer on the two-thread pipeline
+- 9700x.yml: Test the nightly glue and the 9700X's caches against fixtures
+- 9700x.yml: Exercise Git hooks and tailnet hook fixtures
+
+# These guard one run, its host, its inputs or its permission, and prove nothing about this repository:
+- 9700x.yml: Verify benchmark host
+- 9700x.yml: Verify the bundle before executing any of its programs
+- 9700x.yml: Verify the prepared tree and begin only an incomplete block
+- 9700x.yml: Fail a nightly run that correctness blocked or a measurement failed
+- bench-report.yml: Validate evidence and update this request's result comment
+- bench-request.yml: Reject invalid or unauthorized commands before taking a pending slot
+- bench-request.yml: Validate the complete command and freeze its reviewed request
+- bench-run.yml: Verify the source run, bounded data artifact and current trust
+- bench-run.yml: Verify the native host before any preparation
+- bench-run.yml: Verify and activate the admitted runtime
+- bench-run.yml: Recheck trust, ownership, revision and nightly window under the lock
+- hosted-correctness.yml: Verify and install the vector configuration's product
+- hosted-correctness.yml: Check this product's compiler object records
+- prepare-hosted-tools.yml: Verify the restored cache as the consumers will
+- rerun.yml: Re-run the failed jobs if every job that stopped did so in setup
+- zen5-bundle.yml: Verify and relocate without executing target code

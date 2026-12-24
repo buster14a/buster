@@ -229,6 +229,32 @@ nothing, since the queue tested it before it landed.
 [The merge queue](../ci.md#the-merge-queue) has the details and the ruleset's
 settings.
 
+## The inventory
+
+[`tests/inventory.txt`](../../tests/inventory.txt) names every test, gate and
+check, with what it proves, who runs it and how. Issues and designs use these
+names ([why](../structure.md#the-inventory)). The policy job's `Check the
+inventory of tests and checks` holds the file to what there is.
+
+- **When you add** a row to `correctness.tests`, a gate or a fixture suite to
+  `wf_gates`, a fixture to the glue job, or a step to a workflow, add an entry,
+  or another `today` line to the entry whose property it proves. The file's
+  first lines have the format.
+- **A workflow's step needs no entry** if its first word says that it prepares,
+  keeps or reports something, as `Restore`, `Build` or `Publish` do. A step
+  that sounds like a check but only guards its run goes into the list at the
+  file's end.
+- **When you rename, replace or delete** one of them, change its `today` line.
+  The entry's name stays.
+
+```sh
+clang -std=c17 -O2 -Wall -Wextra -Werror -o build/inventory tools/ci/inventory.c
+build/inventory check
+```
+
+It also fails on a file in `tests/ci` that nothing runs, and on a test command
+of `build/compiler` without a row in `correctness.tests`.
+
 ## Buster linked by buster (#5848)
 
 The inventory's last heading, "Link the compiler and buster-ld with buster's own
