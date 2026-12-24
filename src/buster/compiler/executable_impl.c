@@ -9013,9 +9013,9 @@ static void executable_write_exports(const Link* link, ExecutableShared* shared,
         }
         else if (symbols->source[symbol] == BUSTER_LINK_SOURCE_LINKER)
         {
-            bool stop = false;
+            // In its section, not absolute: the loader adds the load address to the one and not to the other.
             uint64_t offset = 0;
-            if (link_bound_suffix(link, symbols->name[symbol], &stop).length != 0 && executable_linker_value(link, layout, symbol, &offset))
+            if (executable_linker_value(link, layout, symbol, &offset))
             {
                 shndx = executable_boundary_section(layout, offset);
                 address = offset;

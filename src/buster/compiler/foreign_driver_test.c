@@ -9214,6 +9214,44 @@ static void foreign_driver_test_default_version(ForeignTestTally* tally, const c
     }
 }
 
+// A library that refers to __data_start, as a garbage collector's does: the startup object defines the name and the linker
+// places it, so the program has to export it. Without that the program doesn't start.
+static void foreign_driver_test_data_start(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter)
+{
+    static const char* const flags[] = { "-O2", "-fPIC" };
+    // Its name has "crt1" in it, as a startup object's, whose definitions of the two names the linker places.
+    static const char* const names[] = { "fdriver_data_crt1", "fdriver_data_library", "fdriver_data_main" };
+    static const char* const texts[] = {
+        "int main(void);\nint __data_start;\nextern int data_start __attribute__((weak, alias(\"__data_start\")));\n"
+        "__asm__(\".globl _start\\n_start: call main\\nmov %eax,%edi\\nmov $60,%eax\\nsyscall\\n\");\n",
+        "extern char __data_start[];\nvoid* fdriver_data_where(void) { return __data_start; }\n",
+        "extern char __data_start[];\nvoid* fdriver_data_where(void);\nint fdriver_data_value = 7;\nint main(void) { return fdriver_data_where() == __data_start ? 42 : 1; }\n",
+    };
+    ForeignTestPath objects[3];
+    bool ready = true;
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(texts); i += 1)
+    {
+        ForeignTestPath source;
+        snprintf(source, sizeof(source), "%s/%s.c", directory, names[i]);
+        snprintf(objects[i], sizeof(objects[i]), "%s/%s.o", directory, names[i]);
+        ready = foreign_driver_test_compile_c(tally, "compile a library that refers to __data_start", source, objects[i], texts[i], flags, BUSTER_ARRAY_LENGTH(flags)) && ready;
+    }
+    ForeignTestPath library;
+    snprintf(library, sizeof(library), "%s/libfdriver_data.so", directory);
+    ready = ready && foreign_driver_test_link_shared(tally, directory, "data_start", library, (char*[]){ objects[1] }, 1);
+    static const char* const lanes[] = { "--lanes=1", "--lanes=3" };
+    for (uint32_t c = 0; ready && c < 4; c += 1)
+    {
+        char* arguments[] = {
+            (char*)"-pie", (char*)"-dynamic-linker", interpreter.pointer, (char*)lanes[c & 1], objects[0], objects[2], library, (char*)"-E",
+        };
+        const uint32_t count = BUSTER_ARRAY_LENGTH(arguments) - (c < 2 ? 1 : 0);
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, "data_start_program", "-o", arguments, count, true, 42, arena);
+        foreign_test_expect(tally, foreign_driver_test_dynamic_exported(bytes, "__data_start"), "a name that the linker places is exported for a library", lanes[c & 1]);
+        foreign_test_expect(tally, foreign_driver_test_dynamic_exported(bytes, "data_start") == (c >= 2), "-E exports it too", lanes[c & 1]);
+    }
+}
+
 // Covers issues #5553, #5554, #5555, #5581 and #5579 against ordinary compiled fixtures.
 static void foreign_driver_test_regressions_cases(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter, char* start_object)
 {
@@ -10274,6 +10312,7 @@ static void foreign_driver_test_regressions(ForeignTestTally* tally, const char*
         foreign_driver_test_map_members(tally, directory, arena, start_object);
         foreign_driver_test_map_sections(tally, directory, arena, interpreter, start_object);
         foreign_driver_test_default_version(tally, directory, arena, interpreter, start_object);
+        foreign_driver_test_data_start(tally, directory, arena, interpreter);
     }
     foreign_driver_test_script_bounds(tally, directory, arena);
     arena_pop_to(arena, saved);

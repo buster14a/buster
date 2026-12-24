@@ -793,7 +793,11 @@ static BUSTER_MAYBE_UNUSED bool foreign_link_object_vector(ForeignLink* output, 
 static bool foreign_link_linker_name(RuntimeKind kind, const uint8_t* bytes, uint32_t length)
 {
     const bool dynamic = runtime_kind_is_dynamic_executable(kind) || kind == RUNTIME_KIND_SHARED;
-    return runtime_linker_name(kind, bytes, length) || (dynamic && runtime_linker_name(RUNTIME_KIND_STATIC_PIE, bytes, length));
+    const bool known = runtime_linker_name(kind, bytes, length) || (dynamic && runtime_linker_name(RUNTIME_KIND_STATIC_PIE, bytes, length));
+    // The program's data begins at __data_start, which its startup object defines: a library's reference is to that one, not
+    // to the library's own data.
+    const bool data_start = known && ((length == 12 && memcmp(bytes, "__data_start", 12) == 0) || (length == 10 && memcmp(bytes, "data_start", 10) == 0));
+    return known && !(data_start && kind == RUNTIME_KIND_SHARED);
 }
 
 // The name the static kinds leave undefined for the writer: __tls_get_addr, which libc.a doesn't define, and whose
@@ -3369,8 +3373,9 @@ static uint32_t foreign_link_dynamic_collect_range(const ForeignLink* output, co
         if (marked[n] != 0)
         {
             const SymbolId symbol = output->names[n];
-            // A canonical PLT entry's symbol (#4950) is exported at its stub though it has no atom here.
-            const bool defined = symbol != 0 && (symbols->atom[symbol] != 0 || symbols->source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE ||
+            // A canonical PLT entry's symbol (#4950) is exported at its stub though it has no atom here, and so is a name that
+            // the linker places, as _end and __data_start, which a library may refer to.
+            const bool defined = symbol != 0 && (symbols->atom[symbol] != 0 || symbols->source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE || symbols->source[symbol] == BUSTER_LINK_SOURCE_LINKER ||
                                                  (canonical != 0 && (canonical[symbol / 64] >> (symbol % 64) & 1) != 0));
             const uint8_t visibility = symbols->flags[symbol] & BUSTER_LINK_SYMBOL_VISIBILITY;
             if (defined && (visibility == BUSTER_LINK_SYMBOL_DEFAULT || visibility == BUSTER_LINK_SYMBOL_PROTECTED))
