@@ -59,7 +59,8 @@ The owner's, of December 22 to 24, 2026:
    words its error. A new target has no such copy, so it gets a third set of hooks for the shared text, which make
    nothing and only check. Their tests plant refusals in return types, parameters and bodies, before and after an error,
    and in functions that are held back until something names them.
-5. **Existing linkers link new targets,** because `buster-ld` reads only x86-64 ELF. Headers come through `--sysroot`,
+5. **Existing linkers link new targets,** because `buster-ld` reads only x86-64 ELF. AArch64 output for it is
+   [a step of its own](linker-suite.md#aarch64), which starts when the owner says so. Headers come through `--sysroot`,
    which the driver refuses today, as it does `--target`. Until one of Host 7 and Target 4 has built it, tests pass
    `-nostdinc` and `-isystem`.
 
