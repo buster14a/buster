@@ -46,6 +46,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "wf_hot_functions.h"
+
 extern char** environ;
 
 typedef struct WfbRun WfbRun;
@@ -1942,19 +1944,10 @@ static int wfb_self_test_copies(void)
 #define BUSTER_WFB_HOT_SYM_REQUIRED (BUSTER_WFB_HOT_SYM_COUNT - 1u)
 #define BUSTER_WFB_MAX_ELF_BYTES (UINT64_C(256) << 20)
 
-// The functions whose page offsets a placement sweep must vary: five in the page-aligned hot sections, which
-// BUSTER_WF_HOT_PAD_BYTES moves, and two of the preprocessor's warm ones, which wf_pad.c's WF_PAD_BYTES moves. One
-// unpadded link of #5564 read 1.03 on sqlite3.c after only those two had moved by 16 bytes (#5237). The last is B1's, which
-// only buster-wf-opt has: its code comes after the hot sections, where none of the others speaks for it.
+// The functions whose page offsets a placement sweep must vary. The last is buster-wf-opt's alone.
 static const char* const wfb_hot_syms[BUSTER_WFB_HOT_SYM_COUNT] = {
-    "wf_eval_expr",
-    "wf_lower_function_body_fast",
-    "wf_lex_tile_core",
-    "wf_pp_expand_raw_to_tile",
-    "wf_encode_flush",
-    "wf_handle_directive",
-    "wf_warp_inactive_if",
-    "wf_opt_ssa_finalize",
+    BUSTER_WF_HOT_ENGINE,
+    BUSTER_WF_HOT_OPTIMIZER,
 };
 
 // Reads the virtual addresses of wfb_hot_syms[] from an in-memory ELF64 little-endian image, which must have the first
