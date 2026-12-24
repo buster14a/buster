@@ -111,7 +111,8 @@ struct WfVlUnit
 // narrow_cast.c initializes static objects, enumerators and case labels through narrowing integer casts, which
 // convert their operand to the cast type before the object's, integer or floating (#5449).
 // bitfield_promote.c checks ordinary integer promotions of unsigned bit-field values: widths 1, 3 and 31 promote
-// to signed int and width 32 stays unsigned int in unary, comparison, division and long/double widenings (#5582).
+// to signed int and width 32 stays unsigned int in unary, comparison, division and long/double widenings (#5582), and in
+// the types of operands that are not evaluated, for every width class (#6302, #6024).
 // packed_bitfield.c holds char, short, int and long bit-fields of packed structs whose bits cross the end of their
 // unit: each is read and written in full, never past its last byte, which its harness puts before a PROT_NONE page
 // (#5558).
