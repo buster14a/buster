@@ -915,9 +915,23 @@ static bool wf_opt_init_cold(WfEngine* eng, WfOptCtx* opt, const WfOptCfg* cfg)
     return ok;
 }
 
+#if BUSTER_WF_OPT_CODEGEN
+typedef struct WfOptCodegen WfOptCodegen;
+static WfOptCodegen wf_opt_cg;
+static bool wf_opt_codegen_try(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data, const char** why);
+static void wf_opt_codegen_check_left(WfOptCodegen* cg, WfEngine* eng, const WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data);
+static bool wf_opt_codegen_is_left(const WfOptCodegen* cg, const WfOptFnDesc* fn);
+static bool wf_opt_codegen_waits(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data);
+static void wf_opt_codegen_end(WfOptCodegen* cg);
+static void wf_opt_codegen_destroy(WfOptCodegen* cg);
+#endif
+
 BUSTER_WF_COLD
 static void wf_opt_destroy_cold(WfEngine* eng)
 {
+#if BUSTER_WF_OPT_CODEGEN
+    wf_opt_codegen_destroy(&wf_opt_cg);
+#endif
     WfOptCtx* const opt = eng->opt;
     if (opt != NULL)
     {
@@ -4940,16 +4954,6 @@ static void wf_opt_record_fallback_refs(WfEngine* eng, WfOptFnDesc* fn, uint32_t
     fn->fallback_ref_count = cnt;
     opt->stats.fallback_refs_total += cnt;
 }
-
-#if BUSTER_WF_OPT_CODEGEN
-typedef struct WfOptCodegen WfOptCodegen;
-static WfOptCodegen wf_opt_cg;
-static bool wf_opt_codegen_try(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data, const char** why);
-static void wf_opt_codegen_check_left(WfOptCodegen* cg, WfEngine* eng, const WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data);
-static bool wf_opt_codegen_is_left(const WfOptCodegen* cg, const WfOptFnDesc* fn);
-static bool wf_opt_codegen_waits(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data);
-static void wf_opt_codegen_end(WfOptCodegen* cg);
-#endif
 
 // -O0's lowering of FN, which the capture store holds, to the end of the object.
 static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data)
