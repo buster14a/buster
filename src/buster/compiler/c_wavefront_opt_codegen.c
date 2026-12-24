@@ -721,15 +721,18 @@ static void wf_opt_codegen_read(void* data, const uint32_t* fns, uint32_t at)
         // The initializer of a static local leaves the symbols that it names. A name with one would pass for declared.
         wf_opt_codegen_rewind(cg, eng, &mark);
     }
-    if (BUSTER_UNLIKELY(eng->failed && mc->last_refused == BUSTER_WF_B1_INVALID))
-    {
-        wf_opt_codegen_word_error(c, fns, at);
-    }
-    else if (BUSTER_UNLIKELY(!eng->failed && (!built || mc->last_unread || eng->opt->void_arrays)))
+    bool invalid = eng->failed && mc->last_refused == BUSTER_WF_B1_INVALID;
+    if (BUSTER_UNLIKELY(!eng->failed && (!built || mc->last_unread || eng->opt->void_arrays)))
     {
         // B1 stopped where it can't go on, stepped over tokens, or can't tell. Compiling the function with -O0's copy isn't enough: that expands calls of
         // always_inline functions, whose arguments it doesn't check, and leaves out a function that has no code but in its callers.
         wf_opt_codegen_check(cg, eng, fn, c->own_kind, c->own_data);
+        invalid = eng->failed;
+        eng->b1_error = WF_B1_ERROR_STANDS; // that copy has found it, and only the callers are left to ask
+    }
+    if (BUSTER_UNLIKELY(invalid))
+    {
+        wf_opt_codegen_word_error(c, fns, at);
     }
     eng->tile->kind = c->own_kind;
     eng->tile->data = c->own_data;
