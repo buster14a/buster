@@ -12,7 +12,11 @@
 #include <buster/compiler/c_wavefront_opt_codegen.c>
 #pragma clang diagnostic pop
 #define BUSTER_WF_CC_TOOL "buster-wf-opt"
+#if __has_feature(address_sanitizer)
+static int wf_cc_main(int argc, char** argv);
+#else
 #include "wf_cc_start.c"
+#endif
 #include "wf_cli.c"
 #include "wf_opt_cli.c"
 #include "wf_opt_record.c"
@@ -374,10 +378,25 @@ static int wf_cc_main(int argc, char** argv)
                     {
                         wf_pre_pool_report(&eng, stderr);
                     }
+#if __has_feature(address_sanitizer)
+                    result = 0;
+#else
                     _exit(0);
+#endif
                 }
+#if __has_feature(address_sanitizer)
+                wf_engine_destroy(&eng);
+#endif
             }
         }
     }
     return result;
 }
+
+#if __has_feature(address_sanitizer)
+// wf_cc_start.c's string functions read whole blocks of 64 bytes, so a build with ASan starts as any program does.
+int main(int argc, char** argv)
+{
+    return wf_cc_main(argc, argv);
+}
+#endif
