@@ -10,7 +10,8 @@
 // merged relocations written back per section, every one of them (the imported fixups for atom sections, the
 // inputs' own relocations for the rest, debug sections included), with a .note.gnu.build-id for --build-id. A compressed input section is decompressed into the
 // output. Clang's .llvm_addrsig is dropped (#5909): it names symbols by the input's indices, and a later link
-// without one takes every address as significant. Refused by name: any other SHF_EXCLUDE section, a merged section offered both atom and input
+// without one takes every address as significant. Refused by name: any other SHF_EXCLUDE section (the import gives
+// none an atom) but one discarded with its COMDAT group. Refused without a name: a merged section offered both atom and input
 // contributions, and an atom no walk places. A linker script places sections by the same first-match rule
 // as a final link (/DISCARD/ honored; SORT ordering is not). The driver's -r refuses --gc-sections,
 // --dedup-unwind, --merge-strings, stripping and an incremental link with it (foreign_driver.c). Global

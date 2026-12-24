@@ -1073,6 +1073,191 @@ static void foreign_debug_test_relink_exclude(ForeignTestTally* tally, const cha
     arena_pop_to(arena, mark);
 }
 
+// The symbol of an object named `name`: its index in .symtab, or 0 for none.
+static uint32_t foreign_debug_test_symbol_named(const ImportSymbols* symbols, const char* name)
+{
+    uint32_t result = 0;
+    for (uint32_t at = 1; result == 0 && at < symbols->count; at += 1)
+    {
+        const Elf64_Sym symbol = import_symbol(symbols, at);
+        result = symbol.st_name < symbols->names.length && strcmp(symbols->names.pointer + symbol.st_name, name) == 0 ? at : 0;
+    }
+    return result;
+}
+
+// An object's one .llvm_addrsig is valid and holds `name`: linked to .symtab, and ULEB128 indices within it to its end.
+static bool foreign_debug_test_addrsig_holds(String8 bytes, const char* name)
+{
+    ImportElf elf;
+    ImportSymbols symbols;
+    const bool parsed = bytes.pointer != 0 && import_elf(&elf, bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE && import_symbols(&elf, &symbols).error == IMPORT_ERROR_NONE;
+    const uint32_t wanted = parsed ? foreign_debug_test_symbol_named(&symbols, name) : 0;
+    uint32_t tables = 0;
+    bool valid = wanted != 0;
+    bool holds = false;
+    for (uint32_t s = 1; parsed && s < elf.section_count; s += 1)
+    {
+        const Elf64_Shdr header = import_section_header(&elf, s);
+        if (header.sh_type == BUSTER_IMPORT_SHT_LLVM_ADDRSIG)
+        {
+            const String8 table = import_section_bytes(&elf, &header);
+            tables += 1;
+            valid = valid && (header.sh_flags & SHF_EXCLUDE) != 0 && header.sh_link == symbols.section;
+            uint64_t index = 0;
+            uint32_t shift = 0;
+            for (uint64_t at = 0; valid && at < table.length; at += 1)
+            {
+                const uint8_t byte = (uint8_t)table.pointer[at];
+                index |= (uint64_t)(byte & 0x7f) << shift;
+                shift += 7;
+                valid = shift < 64;
+                if ((byte & 0x80) == 0)
+                {
+                    valid = valid && index != 0 && index < symbols.count;
+                    holds = holds || index == wanted;
+                    index = 0;
+                    shift = 0;
+                }
+            }
+            valid = valid && shift == 0;
+        }
+    }
+    return valid && holds && tables == 1;
+}
+
+// Two objects of clang's defaults, whose .llvm_addrsig names functions whose addresses they take, merged by -r (#5909):
+// the output has no table and every symbol, is buster-ld's bytes too where one is beside this executable, and links to a
+// program that prints what the unmerged objects' does, by link-foreign, GNU ld and (cross-checked) lld.
+static void foreign_debug_test_relink_addrsig(ForeignTestTally* tally, const char* directory, ForeignTestSystem* system, bool cross_check, Arena* arena)
+{
+    const uint64_t mark = arena->length;
+    static const char* const sources[] = {
+        "int printf(const char*, ...);\n"
+        "extern int values[4];\n"
+        "int twice(int);\n"
+        "int apply(int (*)(int), int);\n"
+        "int (*pick(void))(int);\n"
+        "static int add(int x) { return x + values[1]; }\n"
+        "int (*table[2])(int) = { add, twice };\n"
+        "int main(void)\n"
+        "{\n"
+        "    int sum = 0;\n"
+        "    for (int i = 0; i < 4; i += 1) sum += apply(table[i & 1], values[i]);\n"
+        "    printf(\"sum %d %d %d\\n\", sum, table[0] != table[1], pick() == table[1]);\n"
+        "    return 0;\n"
+        "}\n",
+        "int values[4] = { 1, 2, 3, 4 };\n"
+        "int twice(int x) { return x * 2; }\n"
+        "int apply(int (*function)(int), int x) { return function(x); }\n"
+        "int (*pick(void))(int) { return twice; }\n",
+    };
+    static const char* const taken[] = { "add", "twice" };
+    static const char* const names[] = { "add", "table", "main", "values", "twice", "apply", "pick", "printf" };
+    ForeignTestPath objects[2];
+    ForeignTestPath merged;
+    ForeignTestPath standalone;
+    ForeignTestPath errors;
+    snprintf(merged, sizeof(merged), "%s/relink_addrsig-r.o", directory);
+    snprintf(standalone, sizeof(standalone), "%s/relink_addrsig-standalone.o", directory);
+    snprintf(errors, sizeof(errors), "%s.err", merged);
+    bool ready = true;
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(sources); i += 1)
+    {
+        ForeignTestPath source;
+        snprintf(source, sizeof(source), "%s/relink_addrsig-%u.c", directory, i);
+        snprintf(objects[i], sizeof(objects[i]), "%s/relink_addrsig-%u.o", directory, i);
+        char* compile[] = { "clang", "-O2", "-c", source, "-o", objects[i], 0 };
+        ready = ready && foreign_test_write(source, sources[i], strlen(sources[i])) && test_run(compile, "/dev/null", errors) == 0;
+        foreign_test_expect(tally, ready && foreign_debug_test_addrsig_holds(foreign_test_read(arena, objects[i]), taken[i]),
+                            "clang's object has a valid .llvm_addrsig with the function whose address it takes", errors);
+    }
+    char* relink[] = { "/proc/self/exe", "link-foreign", "-r", "-o", merged, objects[0], objects[1], 0 };
+    ready = ready && test_run(relink, "/dev/null", errors) == 0;
+    const String8 bytes = ready ? foreign_test_read(arena, merged) : (String8){ 0 };
+    ImportElf elf;
+    ImportSymbols symbols;
+    bool kept = bytes.pointer != 0 && import_elf(&elf, bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE && import_symbols(&elf, &symbols).error == IMPORT_ERROR_NONE;
+    for (uint32_t s = 1; kept && s < elf.section_count; s += 1)
+    {
+        kept = import_section_header(&elf, s).sh_type != BUSTER_IMPORT_SHT_LLVM_ADDRSIG;
+    }
+    for (uint32_t i = 0; kept && i < BUSTER_ARRAY_LENGTH(names); i += 1)
+    {
+        kept = foreign_debug_test_symbol_named(&symbols, names[i]) != 0;
+    }
+    foreign_test_expect(tally, kept, "-r of clang's objects drops .llvm_addrsig and keeps every symbol", errors);
+    // The standalone linker of this configuration, which a Release build has beside the compiler.
+    ForeignTestPath linker;
+    const ssize_t self = readlink("/proc/self/exe", linker, sizeof(linker) - 1);
+    linker[self > 0 ? self : 0] = 0;
+    char* const slash = strrchr(linker, '/');
+    const uint64_t prefix = slash != 0 ? (uint64_t)(slash + 1 - linker) : 0;
+    if (prefix != 0 && prefix + sizeof("buster-ld") <= sizeof(linker))
+    {
+        memcpy(linker + prefix, "buster-ld", sizeof("buster-ld"));
+        if (access(linker, X_OK) == 0)
+        {
+            char* arguments[] = { linker, "-r", "-o", standalone, objects[0], objects[1], 0 };
+            const bool linked = ready && test_run(arguments, "/dev/null", errors) == 0;
+            foreign_test_expect(tally, linked && foreign_driver_test_same(bytes, foreign_test_read(arena, standalone)), "buster-ld -r writes link-foreign -r's bytes", errors);
+        }
+    }
+    // The unmerged objects by link-foreign, then the merged one by link-foreign, GNU ld (gcc) and lld.
+    static const char* const ways[] = {
+        "clang's objects link (link-foreign) and run",
+        "clang's objects merged by -r link (link-foreign) and run",
+        "clang's objects merged by -r link (GNU ld) and run",
+        "clang's objects merged by -r link (lld) and run",
+    };
+    for (uint32_t way = 0; ready && way < (cross_check ? 4 : 3); way += 1)
+    {
+        ForeignTestPath program;
+        ForeignTestPath printed_path;
+        snprintf(program, sizeof(program), "%s/relink_addrsig-%u", directory, way);
+        snprintf(printed_path, sizeof(printed_path), "%s.run", program);
+        char** arguments = BUSTER_ARENA_PUSH_ARRAY(arena, char*, BUSTER_FOREIGN_TEST_MAX_ARGUMENTS + 16);
+        ForeignTestLine* line = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignTestLine, 1);
+        const bool held = arguments != 0 && line != 0;
+        uint32_t count = 0;
+        if (held)
+        {
+            *line = (ForeignTestLine){ 0 };
+            foreign_test_pie_begin(line, system);
+            foreign_test_add(line, way == 0 ? objects[0] : merged, true, true);
+            if (way == 0)
+            {
+                foreign_test_add(line, objects[1], true, true);
+            }
+            foreign_test_pie_end(line, system);
+            static const char* const ours[] = { "/proc/self/exe", "link-foreign", "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2" };
+            const uint32_t head = way < 2 ? BUSTER_ARRAY_LENGTH(ours) : 1;
+            for (uint32_t i = 0; i < head; i += 1)
+            {
+                arguments[count++] = (char*)(way < 2 ? ours[i] : way == 2 ? "gcc" : "ld.lld");
+            }
+            arguments[count++] = "-o";
+            arguments[count++] = program;
+            char** const inputs = way < 2 ? line->ours : line->theirs;
+            const uint32_t input_count = way < 2 ? line->our_count : line->their_count;
+            for (uint32_t i = 0; way != 2 && i < input_count; i += 1)
+            {
+                arguments[count++] = inputs[i];
+            }
+            if (way == 2)
+            {
+                arguments[count++] = merged;
+            }
+            arguments[count] = 0;
+        }
+        const bool linked = held && test_run(arguments, "/dev/null", errors) == 0;
+        char* run[] = { program, 0 };
+        const bool ran = linked && test_run(run, printed_path, "/dev/null") == 0;
+        const String8 printed = ran ? foreign_test_read(arena, printed_path) : (String8){ 0 };
+        foreign_test_expect(tally, printed.pointer != 0 && strcmp(printed.pointer, "sum 20 1 1\n") == 0, ways[way], errors);
+    }
+    arena_pop_to(arena, mark);
+}
+
 // A zstd-compressed debug section (objcopy's, where binutils has it) that a link now decompresses, and a zlib
 // stream with a byte changed in its middle that a link refuses, naming it.
 static void foreign_debug_test_refusals(ForeignTestTally* tally, const char* directory, ForeignTestSystem* system, Arena* arena)
@@ -3477,6 +3662,7 @@ static bool foreign_debug_test(const char* directory, Arena* arena, bool cross_c
         foreign_debug_test_relink(&tally, directory, system, arena);
         foreign_debug_test_relink_fidelity(&tally, directory, system, arena);
         foreign_debug_test_relink_exclude(&tally, directory, arena);
+        foreign_debug_test_relink_addrsig(&tally, directory, system, cross_check, arena);
         foreign_debug_test_sections(&tally, directory, system, cross_check, arena);
         foreign_debug_test_names(&tally, directory, system, cross_check, arena);
         foreign_debug_test_offsets(&tally, directory, system, cross_check, arena);

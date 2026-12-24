@@ -131,8 +131,10 @@ requirements. [Command index](README.md).
   (#5841): `--no-merge-strings`, `--no-dedup-unwind` and
   `--no-merge-debug-strings` turn them off. `-r` does neither of the first two,
   and refuses `--merge-strings` and `--dedup-unwind`; it drops clang's
-  `.llvm_addrsig`, whose symbol indices it would make wrong, and refuses any
-  other `SHF_EXCLUDE` section by name (#5909). Section GC is off by default. Its process
+  `.llvm_addrsig`, whose symbol indices it would make wrong, and refuses an
+  object with any other `SHF_EXCLUDE` section, which the import gives no atom,
+  by its file and section, unless the section goes with a COMDAT group that
+  lost (#5909). Section GC is off by default. Its process
   leaves its inputs' mappings and its arenas to its exit, with the exit helper
   where it started no lane, but not its output's shared mapping, which would
   hold the output open for writing (`ETXTBSY`) until the address space's
