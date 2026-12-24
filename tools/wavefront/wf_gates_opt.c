@@ -194,7 +194,7 @@ static bool wf_opt_pool_run(WfOptPool* pool, WfOptItem* run)
     fflush(stdout);
     for (uint32_t w = 0u; w < workers; w += 1u)
     {
-        pids[w] = fork();
+        pids[w] = wf_fork_worker();
         if (pids[w] == 0)
         {
             static WfGateCfg own;

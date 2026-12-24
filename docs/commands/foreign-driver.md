@@ -126,11 +126,17 @@ requirements. [Command index](README.md).
   `.eh_frame` where it names only that, or after an orphan `.eh_frame`. Without
   `PHDRS` the header gets its own `PT_GNU_EH_FRAME`; with `PHDRS` the script
   declares it or goes without, as GNU ld does.
+  `-m elf_i386` writes ELF32 through a `-T` script's layout alone, and is refused
+  without one, as the fixed layout is ELF64 (#6016).
   Literals and constants are merged ([guide](foreign-literals.md)), CIEs pooled
   and the debug sections' strings merged by default, as the other linkers do
   (#5841): `--no-merge-strings`, `--no-dedup-unwind` and
   `--no-merge-debug-strings` turn them off. `-r` does neither of the first two,
-  and refuses `--merge-strings` and `--dedup-unwind`. Section GC is off by default. Its process
+  and refuses `--merge-strings` and `--dedup-unwind`; it drops clang's
+  `.llvm_addrsig`, whose symbol indices it would make wrong, and refuses an
+  object with any other `SHF_EXCLUDE` section, which the import gives no atom,
+  by its file and section, unless the section goes with a COMDAT group that
+  lost (#5909). Section GC is off by default. Its process
   leaves its inputs' mappings and its arenas to its exit, with the exit helper
   where it started no lane, but not its output's shared mapping, which would
   hold the output open for writing (`ETXTBSY`) until the address space's

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Ordinary, long-double and x86-64 target predefines (#5611): <float.h>'s DECIMAL_DIG and long-double constants use
 // the compiler predefines, and target/atomic/width macros match the x86-64 baseline. predefines_main.c prints every
-// value for comparison with clang -O0.
+// value for comparison with clang -O0. Macros of features that the engine lacks are wf_vl_features' (wf_gates_values.c).
 #include <float.h>
 
 _Static_assert(sizeof(__LDBL_MAX__) == sizeof(long double), "long double predefine size");
@@ -27,20 +27,12 @@ _Static_assert(sizeof(__LDBL_MAX__) == sizeof(long double), "long double predefi
     !defined(LDBL_DECIMAL_DIG) || !defined(DECIMAL_DIG)
 #error missing long-double <float.h> macros
 #endif
-#if !defined(__FLT16_MANT_DIG__) || !defined(__FLT16_DIG__) || !defined(__FLT16_MIN_EXP__) || \
-    !defined(__FLT16_MIN_10_EXP__) || !defined(__FLT16_MAX_EXP__) || !defined(__FLT16_MAX_10_EXP__) || \
-    !defined(__FLT16_DECIMAL_DIG__) || !defined(__FLT16_HAS_DENORM__) || !defined(__FLT16_HAS_INFINITY__) || \
-    !defined(__FLT16_HAS_QUIET_NAN__)
-#error missing __FLT16_* predefines
-#endif
 #if !defined(__SSE__) || !defined(__SSE2__) || !defined(__MMX__) || !defined(__SSE_MATH__) || \
     !defined(__SSE2_MATH__) || !defined(__FXSR__) || !defined(__k8__) || !defined(__k8)
 #error missing x86-64 baseline predefines
 #endif
-#if !defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1) || !defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_2) || \
-    !defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4) || !defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8) || \
-    !defined(__GCC_ATOMIC_CHAR16_T_LOCK_FREE) || !defined(__GCC_ATOMIC_CHAR32_T_LOCK_FREE) || \
-    !defined(__GCC_ATOMIC_WCHAR_T_LOCK_FREE) || !defined(__GCC_ATOMIC_TEST_AND_SET_TRUEVAL)
+#if !defined(__GCC_ATOMIC_CHAR16_T_LOCK_FREE) || !defined(__GCC_ATOMIC_CHAR32_T_LOCK_FREE) || \
+    !defined(__GCC_ATOMIC_WCHAR_T_LOCK_FREE)
 #error missing atomic predefines
 #endif
 #if !defined(__INT_LEAST8_WIDTH__) || !defined(__INT_LEAST16_WIDTH__) || !defined(__INT_LEAST32_WIDTH__) || \
@@ -65,17 +57,10 @@ _Static_assert(sizeof(__LDBL_MAX__) == sizeof(long double), "long double predefi
     __SIZEOF_LONG_DOUBLE__ != 16
 #error wrong long-double predefines
 #endif
-#if __FLT16_MANT_DIG__ != 11 || __FLT16_DIG__ != 3 || __FLT16_MIN_EXP__ != -13 || __FLT16_MIN_10_EXP__ != -4 || \
-    __FLT16_MAX_EXP__ != 16 || __FLT16_MAX_10_EXP__ != 4 || __FLT16_DECIMAL_DIG__ != 5 || \
-    __FLT16_HAS_DENORM__ != 1 || __FLT16_HAS_INFINITY__ != 1 || __FLT16_HAS_QUIET_NAN__ != 1
-#error wrong __FLT16_* predefines
-#endif
 #if __SSE__ != 1 || __SSE2__ != 1 || __MMX__ != 1 || __SSE_MATH__ != 1 || __SSE2_MATH__ != 1 || __FXSR__ != 1 || \
-    __k8__ != 1 || __k8 != 1 || __GCC_HAVE_SYNC_COMPARE_AND_SWAP_1 != 1 || \
-    __GCC_HAVE_SYNC_COMPARE_AND_SWAP_2 != 1 || __GCC_HAVE_SYNC_COMPARE_AND_SWAP_4 != 1 || \
-    __GCC_HAVE_SYNC_COMPARE_AND_SWAP_8 != 1 || __GCC_ATOMIC_CHAR16_T_LOCK_FREE != 2 || \
+    __k8__ != 1 || __k8 != 1 || __GCC_ATOMIC_CHAR16_T_LOCK_FREE != 2 || \
     __GCC_ATOMIC_CHAR32_T_LOCK_FREE != 2 || __GCC_ATOMIC_WCHAR_T_LOCK_FREE != 2 || \
-    __GCC_ATOMIC_TEST_AND_SET_TRUEVAL != 1 || __INT_LEAST8_WIDTH__ != 8 || __INT_LEAST16_WIDTH__ != 16 || \
+    __INT_LEAST8_WIDTH__ != 8 || __INT_LEAST16_WIDTH__ != 16 || \
     __INT_LEAST32_WIDTH__ != 32 || __INT_LEAST64_WIDTH__ != 64 || __INT_FAST8_WIDTH__ != 8 || \
     __INT_FAST64_WIDTH__ != 64
 #error wrong x86-64 target predefines
@@ -85,16 +70,6 @@ const int pd_values[] = {
     __FLT_DECIMAL_DIG__,
     __DBL_DECIMAL_DIG__,
     __LDBL_DECIMAL_DIG__,
-    __FLT16_MANT_DIG__,
-    __FLT16_DIG__,
-    __FLT16_MIN_EXP__,
-    __FLT16_MIN_10_EXP__,
-    __FLT16_MAX_EXP__,
-    __FLT16_MAX_10_EXP__,
-    __FLT16_DECIMAL_DIG__,
-    __FLT16_HAS_DENORM__,
-    __FLT16_HAS_INFINITY__,
-    __FLT16_HAS_QUIET_NAN__,
     __SSE__,
     __SSE2__,
     __MMX__,
@@ -103,14 +78,9 @@ const int pd_values[] = {
     __FXSR__,
     __k8__,
     __k8,
-    __GCC_HAVE_SYNC_COMPARE_AND_SWAP_1,
-    __GCC_HAVE_SYNC_COMPARE_AND_SWAP_2,
-    __GCC_HAVE_SYNC_COMPARE_AND_SWAP_4,
-    __GCC_HAVE_SYNC_COMPARE_AND_SWAP_8,
     __GCC_ATOMIC_CHAR16_T_LOCK_FREE,
     __GCC_ATOMIC_CHAR32_T_LOCK_FREE,
     __GCC_ATOMIC_WCHAR_T_LOCK_FREE,
-    __GCC_ATOMIC_TEST_AND_SET_TRUEVAL,
     __INT_LEAST8_WIDTH__,
     __INT_LEAST16_WIDTH__,
     __INT_LEAST32_WIDTH__,

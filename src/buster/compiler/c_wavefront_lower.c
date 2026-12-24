@@ -2291,24 +2291,28 @@ static inline bool wf_only_checking(const WfEngine* eng)
 #endif
 }
 
-// An undeclared `__builtin_*` name is a builtin the engine does not implement, never a user function; diagnose it
-// by name wherever an expression lowers or infers it, instead of emitting an undefined call or a silent 0 (#5565).
+// Whether a name is in one of the GNU and clang builtin families, whose undeclared names are never user functions.
+static bool wf_is_builtin_family(const char* name, uint32_t len)
+{
+    return (len > 10u && memcmp(name, "__builtin_", 10u) == 0) || (len > 7u && memcmp(name, "__sync_", 7u) == 0) ||
+           (len > 9u && memcmp(name, "__atomic_", 9u) == 0) || (len > 6u && memcmp(name, "__c11_", 6u) == 0);
+}
+
+// An undeclared name of a builtin family is a builtin the engine does not implement; diagnose it by name wherever an
+// expression lowers or infers it, instead of emitting an undefined call or a silent 0 (#5565, #5611).
 BUSTER_WF_PRESERVE_COLD
 static void wf_check_unknown_builtin_cold(WfEngine* eng, uint32_t id)
 {
     if (BUSTER_UNLIKELY(!wf_only_checking(eng) && !eng->failed && id != 0u && id <= eng->ident_count && eng->binds[id] == 0u))
     {
         const uint32_t flen = eng->ident_str_len[id];
-        if (BUSTER_UNLIKELY(flen >= 10u))
+        const char* const fname = (const char*)wf_ident_ptr(eng, id);
+        if (wf_is_builtin_family(fname, flen))
         {
-            const char* const fname = (const char*)wf_ident_ptr(eng, id);
-            if (memcmp(fname, "__builtin_", 10u) == 0)
-            {
-                const uint32_t keep = flen < 96u ? flen : 96u;
-                const int n = snprintf(eng->fail_text, sizeof(eng->fail_text),
-                                       "unknown builtin '%.*s' is not supported", (int)keep, fname);
-                wf_fail_cold(eng, n > 0 ? eng->fail_text : "unknown builtin is not supported");
-            }
+            const uint32_t keep = flen < 96u ? flen : 96u;
+            const int n = snprintf(eng->fail_text, sizeof(eng->fail_text),
+                                   "unknown builtin '%.*s' is not supported", (int)keep, fname);
+            wf_fail_cold(eng, n > 0 ? eng->fail_text : "unknown builtin is not supported");
         }
     }
 }
@@ -7234,8 +7238,8 @@ __asm__(
 );
 
 // An identifier used with no declaration in scope (C17 6.5.1p2; a call of an undeclared function is not an implicit
-// declaration after C90, and clang refuses it in C99 and later): fails the unit naming it (#5564). Names of GNU
-// builtin families (`__builtin_`, `__sync_`, `__atomic_`, `__c11_`) are left to their own lowering (#5565).
+// declaration after C90, and clang refuses it in C99 and later): fails the unit naming it (#5564). Names of builtin
+// families are left to wf_check_unknown_builtin_cold and to B1, which has some that this lowering lacks (#5565).
 BUSTER_WF_PRESERVE_COLD
 static void wf_fail_undeclared_cold(WfEngine* eng, uint32_t id, const char* what)
 {
@@ -7243,9 +7247,7 @@ static void wf_fail_undeclared_cold(WfEngine* eng, uint32_t id, const char* what
     {
         const uint32_t len = (uint32_t)eng->ident_str_len[id];
         const char* const name = (const char*)wf_ident_ptr(eng, id);
-        const bool builtin = (len > 10u && memcmp(name, "__builtin_", 10u) == 0) || (len > 7u && memcmp(name, "__sync_", 7u) == 0) ||
-                             (len > 9u && memcmp(name, "__atomic_", 9u) == 0) || (len > 6u && memcmp(name, "__c11_", 6u) == 0);
-        if (!builtin)
+        if (!wf_is_builtin_family(name, len))
         {
             const uint32_t cap = (uint32_t)sizeof(eng->fail_text) - 1u;
             const uint32_t wl = (uint32_t)strlen(what);
@@ -9899,7 +9901,8 @@ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs
             {
                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, rsz, dst_reg, val_reg, 0u, 0u, 0));
             }
-            result = wf_val_pack(dst_reg, 0u, lty, 0);
+            // A bit-field's assignment has the field's value, which is promoted where it is used (#6287).
+            result = wf_val_pack(dst_reg, 0u, BUSTER_UNLIKELY(wf_ty_is_bitfield(raw_lty)) ? wf_ty_promote_bitfield(raw_lty) : lty, 0);
         }
     }
     return result;
@@ -10653,7 +10656,7 @@ static uint32_t wf_intern_undef_sym_cold(WfEngine* eng, uint32_t fid)
     {
         const uint32_t flen = eng->ident_str_len[fid];
         const char* const fname = (const char*)wf_ident_ptr(eng, fid);
-        if (flen > 10u && memcmp(fname, "__builtin_", 10u) == 0)
+        if (wf_is_builtin_family(fname, flen))
         {
             const uint32_t keep = flen < 96u ? flen : 96u;
             const int n = snprintf(eng->opt->fallback_diag, sizeof(eng->opt->fallback_diag),
@@ -12459,7 +12462,9 @@ static WfVal wf_spill_vtop_cold(WfEngine* eng, WfVal v)
         uint32_t sty = ty;
         if (wf_ty_is_bitfield(ty))
         {
-            sty = wf_ty_strip_bitfield(ty);
+            // The slot holds the value that is loaded here, so it has the promoted type (C17 6.3.1.1p2), not the
+            // field's declared one (#6287).
+            sty = wf_ty_promote_bitfield(ty);
         }
         else if ((ty & BUSTER_WF_TY_ARRAY) != 0u)
         {

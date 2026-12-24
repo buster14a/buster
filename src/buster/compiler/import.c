@@ -93,6 +93,8 @@
 
 // SFrame's section type (binutils 2.40 and later), which older <elf.h> don't have.
 #define BUSTER_IMPORT_SHT_GNU_SFRAME 0x6ffffff4
+// Clang's .llvm_addrsig: the symbols whose addresses matter, by symbol index.
+#define BUSTER_IMPORT_SHT_LLVM_ADDRSIG 0x6fff4c03
 
 // The relocation each fixup kind names (the table in docs/object-writer-and-linker.md, "Representation").
 static const uint32_t import_relocation_types[BUSTER_LINK_FIXUP_KINDS] = {
