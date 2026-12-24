@@ -110,6 +110,20 @@ NOINLINE L many_objects(int k, L x)
     return s;
 }
 
+// A function that is lowered twice. Calls are only followed 64 deep (BUSTER_WF_INL_DEPTH), so for `deepest` this one is refused: it calls a
+// function that nothing defines but inline, and which hasn't been lowered. Its own code comes behind `between`, whose objects it must not use.
+inline __attribute__((always_inline)) L only_inline(L x) { L a[4] = { x, 1, 2, 3 }; return a[x & 3] * 7 + a[0]; }
+__attribute__((always_inline)) L lowered_twice(L x);
+#define LINK(n, next) static inline __attribute__((always_inline)) L link##n(L x) { return link##next(x) + n; }
+#define LINKS(a, b) LINK(a##9, b##0) LINK(a##8, a##9) LINK(a##7, a##8) LINK(a##6, a##7) LINK(a##5, a##6) LINK(a##4, a##5) LINK(a##3, a##4) LINK(a##2, a##3) LINK(a##1, a##2) LINK(a##0, a##1)
+static inline __attribute__((always_inline)) L link80(L x) { return lowered_twice(x) + 80; }
+LINK(70, 80)
+LINKS(6, 7) LINKS(5, 6) LINKS(4, 5) LINKS(3, 4) LINKS(2, 3) LINKS(1, 2)
+NOINLINE L deepest(L x) { return link10(x); }
+NOINLINE L between(L x) { L r = only_inline(x) * 2; return r + only_inline(x + 1) * 3 + only_inline(x + 2); }
+__attribute__((always_inline)) L lowered_twice(L x) { L b[2] = { x, 5 }; return only_inline(x) + b[x & 1] + only_inline(b[0]) * 5; }
+L (*volatile twice)(L) = lowered_twice;
+
 // The frame is full of other bytes before each function with initializers runs.
 NOINLINE void dirty(void) { volatile unsigned char b[1024]; for (size_t i = 0; i < sizeof(b); i++) { b[i] = 0xA5; } }
 NOINLINE L read(const void* p, size_t n) { L s = 0; for (size_t i = 0; i < n; i++) { s = s * 31 + ((const unsigned char*)p)[i]; } return s; }
@@ -186,7 +200,7 @@ NOINLINE L direct(L x) { return in_table(x) + returned(x) * 3 + compared(x) * 5 
 int main(void)
 {
 #define SHOW(call) printf("%s %ld\n", #call, (long)(call))
-    for (int k = 0; k < 4; k++) { SHOW(pending(k, 7, 40)); SHOW(variables(k, 12)); SHOW(chosen_object(k, 5)); SHOW(many_objects(k, 5)); }
+    for (int k = 0; k < 4; k++) { SHOW(pending(k, 7, 40)); SHOW(variables(k, 12)); SHOW(chosen_object(k, 5)); SHOW(many_objects(k, 5)); SHOW(deepest(k)); SHOW(between(k)); SHOW(twice(k)); }
 #define ALL(X) X(all_of_two) X(first_of_two) X(second_of_two) X(turned) X(given_twice) X(only_one_twice) X(all_of_array) X(three_of_array) X(last_of_array) X(range_of_array) \
     X(eight) X(seven_of_eight) X(nine) X(eight_of_nine) X(nested) X(nested_less) X(nested_text) X(nested_flat) X(whole_member) X(bits) X(bits_less) X(chosen) \
     X(chosen_first) X(called) X(called_first) X(volatile_one) X(literal) X(one_of_union)

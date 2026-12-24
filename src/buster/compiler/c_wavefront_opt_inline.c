@@ -1991,20 +1991,22 @@ static bool wf_inl_judge(WfB1ModuleCtx* mc, uint32_t fi, const WfOptFunc* g)
     return ok && returns != 0u && (always || bytes <= BUSTER_WF_INL_FRAME) && !wf_inl_returns_twice(mc, g);
 }
 
-// Begins the function that is lowered next.
-static void wf_inl_start(WfInline* inl)
-{
-    inl->fn_flags = 0u;
-    inl->grown = 0u;
-    inl->frame = 0u;
-    inl->used_count = 0u;
-    inl->left_count = 0u;
-}
-
 // The most rows that ordinary functions may bring one of so many TOKENS, which itself has about half as many rows.
 static inline uint32_t wf_inl_most(uint32_t tokens)
 {
     return tokens + 2000u;
+}
+
+// Begins a lowering of function FI, be it the first one or not: what the last function brought and left is nothing to this one.
+static inline void wf_inl_start(WfB1ModuleCtx* mc, uint32_t fi)
+{
+    WfInline* const inl = &mc->inl;
+    inl->fn_flags = 0u;
+    inl->grown = 0u;
+    inl->most = wf_inl_most(mc->eng->opt->store.fns[fi].tok_count);
+    inl->frame = 0u;
+    inl->used_count = 0u;
+    inl->left_count = 0u;
 }
 
 // Lowers function FI, whose callees have been, and says what its calls become. Its rows are kept either way.
@@ -2015,14 +2017,11 @@ static void wf_inl_lower(WfB1ModuleCtx* mc, uint32_t fi)
     const uint32_t lists = inl->list_count;
     const uint32_t lanes = inl->lane_count;
     const uint32_t funcs = mc->mod->func_count;
-    inl->most = wf_inl_most(mc->eng->opt->store.fns[fi].tok_count);
-    wf_inl_start(inl);
     bool built = wf_b1_sink_lower_fn(mc, fi);
     if (!built && mc->last_refused == WF_B1_REFUSE_CAP_EXCEEDED && !mc->eng->failed)
     {
         inl->list_count = lists;
         inl->lane_count = lanes;
-        wf_inl_start(inl);
         wf_b1_drop_rows(mc);
         mc->roomy = true;
         built = wf_b1_sink_lower_fn(mc, fi);
