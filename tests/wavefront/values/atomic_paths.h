@@ -79,3 +79,10 @@ TYPES(DECLARE_COPIED)
 ADDED(DECLARE_ADDED)
 LOOPED(DECLARE_LOOPED)
 INTEGERS(DECLARE_OR)
+
+#define DECLARE_ORDERS(T, n)                 \
+    T store_n_##n ARGUMENTS(T, n);           \
+    T store_n_any_##n ARGUMENTS(T, n);       \
+    T plain_n_release_##n ARGUMENTS(T, n);   \
+    T plain_n_relaxed_##n ARGUMENTS(T, n);
+INTEGERS(DECLARE_ORDERS)

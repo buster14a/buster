@@ -1242,8 +1242,8 @@ struct WfOptAccess
 
 static const WfOptAccess wf_opt_accesses[] = {
     { "update_", "an update has a lock", 222u, 222u, false, true, false },
-    { "store_", "a store has an xchg or an mfence", 84u, 84u, true, false, false },
-    { "plain_", "a load or an initializer has neither", 98u, 98u, false, false, false },
+    { "store_", "a store has an xchg or an mfence", 94u, 94u, true, false, false },
+    { "plain_", "a load, an initializer or a release store has neither", 108u, 108u, false, false, false },
     { "calls_", "an update in an inline function has a lock, or calls the function that has it", 6u, 6u, false, true, true },
     { "copied_update_", "an inline function that is called has a lock", 6u, 0u, false, true, false },
 };
@@ -1415,7 +1415,7 @@ static bool wf_opt_atomic(const WfGateCfg* cfg)
     if (ok)
     {
         printf("  [self] _Atomic scalars (#6229): reached by 11 kinds of expression and in inlined functions, %u updates have a lock or call the function that "
-               "has it, %u stores an xchg or an mfence, and %u loads and initializers neither, from buster-wf-opt -O1, -O2 and -O2 -fno-strict-aliasing and from "
+               "has it, %u stores an xchg or an mfence, and %u loads, initializers and release stores neither, from buster-wf-opt -O1, -O2 and -O2 -fno-strict-aliasing and from "
                "buster-wf-cc PASS\n",
                wf_opt_accesses[0].count + wf_opt_accesses[3].count, wf_opt_accesses[1].count, wf_opt_accesses[2].count);
     }

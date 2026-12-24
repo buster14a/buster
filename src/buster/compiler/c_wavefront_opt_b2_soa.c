@@ -2359,14 +2359,15 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, con
         if (op == WF_IR_OP_ATOMIC_LOAD || op == WF_IR_OP_ATOMIC_STORE || op == WF_IR_OP_ATOMIC_RMW ||
                  op == WF_IR_OP_ATOMIC_CAS)
         {
+            const bool exchanges = wf_ir_store_exchanges(op, sf->flags[i]);
             mop = op == WF_IR_OP_ATOMIC_LOAD
                       ? WF_MOP2_ATOMIC_LOAD
-                      : (op == WF_IR_OP_ATOMIC_STORE ? WF_MOP2_ATOMIC_STORE
-                                                     : (op == WF_IR_OP_ATOMIC_RMW ? WF_MOP2_ATOMIC_RMW : WF_MOP2_ATOMIC_CAS));
+                      : (op == WF_IR_OP_ATOMIC_STORE && !exchanges ? WF_MOP2_ATOMIC_STORE
+                                                                   : (op != WF_IR_OP_ATOMIC_CAS ? WF_MOP2_ATOMIC_RMW : WF_MOP2_ATOMIC_CAS));
             s0 = sf->op0[i];
             s1 = op != WF_IR_OP_ATOMIC_LOAD ? sf->op1[i] : ni;
             s2 = op == WF_IR_OP_ATOMIC_CAS ? sf->op2[i] : ni;
-            ma = wf_ir_aux_lo(sf->imm_u64[i]);
+            ma = exchanges ? (uint32_t)WF_IR_RMW_XCHG : wf_ir_aux_lo(sf->imm_u64[i]);
         }
         else if (op == WF_IR_OP_LOAD_ALIGNED_PAGE)
         {

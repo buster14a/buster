@@ -1347,7 +1347,7 @@ static void wf_ke_on_memory(WfEmit* e, uint8_t prefix, uint32_t opcode, uint32_t
     wf_ke_raw(e, bytes, (uint8_t)n);
 }
 
-// The same with a lock prefix (xchg locks by itself).
+// The same with a lock prefix.
 static void wf_ke_locked(WfEmit* e, uint32_t opcode, uint32_t opcode_bytes, uint8_t reg, uint8_t base, uint8_t width)
 {
     wf_ke_on_memory(e, 0xF0u, opcode, opcode_bytes, reg, base, width);
@@ -1701,7 +1701,7 @@ static void wf_ke_rmw(WfEmit* e, WfOptPhysMop m)
     wf_ke_copies(e, &c);
     if (kind == WF_IR_RMW_XCHG)
     {
-        wf_ke_locked(e, wf_ke_opcode(0u, 0x87u, w), 1u, value, at, w);
+        wf_ke_on_memory(e, 0u, wf_ke_opcode(0u, 0x87u, w), 1u, value, at, w); // xchg locks by itself
     }
     else if (kind == WF_IR_RMW_ADD || kind == WF_IR_RMW_SUB)
     {
@@ -2851,8 +2851,7 @@ static uint32_t wf_ke_one(WfEmit* e, const WfOptPhysMop* ops, uint32_t i, uint32
             wf_ke_load(e, m.width, m.dst_reg, m.src0_reg, 0);
             break;
         case WF_MOP2_ATOMIC_STORE:
-            wf_ke_store(e, m.width, m.src1_reg, m.src0_reg, 0);
-            wf_ke_raw(e, 0xF0AE0Fu, 3u); // mfence
+            wf_ke_store(e, m.width, m.src1_reg, m.src0_reg, 0); // every store of x86 is a release
             break;
         case WF_MOP2_ATOMIC_RMW:
             wf_ke_rmw(e, m);

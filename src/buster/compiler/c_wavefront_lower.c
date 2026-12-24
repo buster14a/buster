@@ -12869,9 +12869,18 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
                             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_R11, WF_REG_RBP, 0u, 0u, pslot));
                             uint32_t ssz = 2u;
                             const uint32_t sop = wf_store_op_for_type(val_ty, &ssz);
-                            wf_emit_mop_fast(eng, wf_mop_pack(sop, ssz, dst_reg, WF_REG_R11, 0u, 0u, 0));
-                            const uint8_t mfence[3] = { 0x0fu, 0xaeu, 0xf0u };
-                            wf_emit_raw_cold(eng, mfence, 3u);
+                            // Every store of x86 is a release. Only for seq_cst must no later load pass it: xchg, as clang and gcc
+                            // write (#6301). An order that isn't known counts as that.
+                            int64_t order = __ATOMIC_SEQ_CST;
+                            const bool known = comma2 < end_p && wf_try_const_expr_cold(eng, comma2 + 1u, end_p, &order);
+                            if (known && (order == __ATOMIC_RELAXED || order == __ATOMIC_RELEASE))
+                            {
+                                wf_emit_mop_fast(eng, wf_mop_pack(sop, ssz, dst_reg, WF_REG_R11, 0u, 0u, 0));
+                            }
+                            else
+                            {
+                                wf_emit_lock_mem_reg_cold(eng, WF_REG_R11, dst_reg, wf_ty_size_log2(val_ty), WF_ATOMIC_XCHG);
+                            }
                             result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, 0);
                         }
                         else

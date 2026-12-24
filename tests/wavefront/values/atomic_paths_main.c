@@ -101,6 +101,11 @@ static void note(const void* p, unsigned long n)
     RUN(T, n, "add " #n " copied", calls_add_##n##_copied)                         \
     RUN(T, n, "post " #n " copied", calls_post_##n##_copied)
 #define TEST_OR(T, n) RUN(T, n, "or " #n " copied", update_or_##n##_copied)
+#define TEST_ORDERS(T, n)                                                          \
+    RUN(T, n, "store " #n, store_n_##n)                                            \
+    RUN(T, n, "store " #n " any", store_n_any_##n)                                 \
+    RUN(T, n, "store " #n " release", plain_n_release_##n)                         \
+    RUN(T, n, "store " #n " relaxed", plain_n_relaxed_##n)
 TYPES(USE)
 
 int main(void)
@@ -111,5 +116,6 @@ int main(void)
     ADDED(TEST_ADDED)
     LOOPED(TEST_LOOPED)
     INTEGERS(TEST_OR)
+    INTEGERS(TEST_ORDERS)
     return 0;
 }

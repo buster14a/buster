@@ -1814,6 +1814,9 @@ static bool wf_b2v_direct_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m)
     {
         want.v_src2 = none;
     }
+    const bool exchanges = wf_ir_store_exchanges(ins->op, ins->flags);
+    want.op = exchanges ? WF_MOP2_ATOMIC_RMW : want.op;
+    want.aux = exchanges ? (uint32_t)WF_IR_RMW_XCHG : want.aux;
     want.op = ins->op == WF_IR_OP_X86_SYS && wf_ir_vec_what(want.aux) > WF_X86_LAST_FIXED ? WF_MOP2_X86 : want.op;
     want.op = ins->op == WF_IR_OP_BITCAST && ins->ty == wf_b2v_val_ty(c, ins->op0) ? WF_MOP2_MOV_RR : want.op;
     return f.mop != WF_MOP2_NOP && wf_b2v_same(c, m, want);
