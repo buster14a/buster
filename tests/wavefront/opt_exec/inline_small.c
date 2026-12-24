@@ -227,12 +227,15 @@ U frame_one(U x) { return sum_of_three(three(x)); }
 #define T x += sum_of_three(three(x));
 U frame_eight(U x) { T T T T T T T T return x; }
 
-// With PLANTED these two say the wrong thing, which the gate has to notice.
+// With PLANTED the first two say the wrong thing, and the third one is missing. The gate has to notice both.
 #ifdef PLANTED
 static __attribute__((noinline)) U f_planted_call BODY(S1)
 U bbcc_planted_call(U x) { return f_planted_call(x); }
 static U f_planted_body BODY(S1)
 U cccc_planted_body(U x) { return f_planted_body(x); }
+#else
+static __attribute__((noinline)) U f_left_out BODY(S1)
+U cccc_left_out(U x) { return f_left_out(x); }
 #endif
 
 int main(void)

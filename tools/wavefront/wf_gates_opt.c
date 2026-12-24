@@ -1097,8 +1097,26 @@ static bool wf_opt_inline_letters(const WfGateCfg* cfg, const char* obj, const c
     return ok && *callers != 0u;
 }
 
+// How many callers opt_exec/inline_small.c, which is SRC, defines, each at the start of a line. 0 if it can't be read.
+static uint32_t wf_opt_inline_callers(const char* src)
+{
+    FILE* const fp = fopen(src, "r");
+    char line[1024];
+    uint32_t count = 0u;
+    while (fp != NULL && fgets(line, sizeof(line), fp) != NULL)
+    {
+        count += strncmp(line, "U ", 2u) == 0 && strspn(line + 2u, "bc") == 4u && line[6] == '_' ? 1u : 0u;
+    }
+    if (fp != NULL)
+    {
+        fclose(fp);
+    }
+    return count;
+}
+
 // Which calls of ordinary functions take the body (#6090). The callers in opt_exec/inline_small.c say it in their names, with a letter for each
-// of the four groups of options here. With PLANTED two of them say the wrong thing, and these two must be found.
+// of the four groups of options here. With PLANTED two of them say the wrong thing, which must be found, and another one is missing. Without it
+// only these two are.
 static bool wf_opt_inline_small(const WfGateCfg* cfg)
 {
     static const struct
@@ -1106,21 +1124,23 @@ static bool wf_opt_inline_small(const WfGateCfg* cfg)
         const char* level;
         const char* option;
         uint32_t letter;
+        uint32_t missing;
         const char* wrong;
     } builds[8] = {
-        { "-O1", "-finline", 0u, "" },
-        { "-Os", "-finline", 0u, "" },
-        { "-Oz", "-finline", 0u, "" },
-        { "-O2", "-finline", 1u, "" },
-        { "-O3", "-finline", 1u, "" },
-        { "-O2", "-fno-inline", 2u, "" },
-        { "-O2", "-fno-inline-functions", 3u, "" },
-        { "-O2", "-DPLANTED", 1u, " bbcc_planted_call cccc_planted_body" },
+        { "-O1", "-finline", 0u, 2u, "" },
+        { "-Os", "-finline", 0u, 2u, "" },
+        { "-Oz", "-finline", 0u, 2u, "" },
+        { "-O2", "-finline", 1u, 2u, "" },
+        { "-O3", "-finline", 1u, 2u, "" },
+        { "-O2", "-fno-inline", 2u, 2u, "" },
+        { "-O2", "-fno-inline-functions", 3u, 2u, "" },
+        { "-O2", "-DPLANTED", 1u, 1u, " bbcc_planted_call cccc_planted_body" },
     };
     char src[PATH_MAX], obj[PATH_MAX], log[PATH_MAX];
     snprintf(src, sizeof(src), "%s/tests/wavefront/opt_exec/inline_small.c", cfg->repo);
     snprintf(obj, sizeof(obj), "%s/opt_inline_small.o", cfg->tmp_dir);
     snprintf(log, sizeof(log), "%s/opt_inline_small.log", cfg->tmp_dir);
+    const uint32_t defined = wf_opt_inline_callers(src);
     uint32_t callers = 0u;
     bool ok = true;
     for (uint32_t b = 0u; b < 8u && ok; b += 1u)
@@ -1132,17 +1152,18 @@ static bool wf_opt_inline_small(const WfGateCfg* cfg)
         ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_opt_inline_letters(cfg, obj, log, builds[b].letter, &callers, wrong, sizeof(wrong)) &&
              wf_opt_frame_use(cfg, obj, "frame_one", &stores, &wide, &one) && wf_opt_frame_use(cfg, obj, "frame_eight", &stores, &wide, &eight);
         const bool shared = builds[b].letter != 1u || (one != 0u && one == eight);
-        if (ok && (strcmp(wrong, builds[b].wrong) != 0 || !shared))
+        if (ok && (strcmp(wrong, builds[b].wrong) != 0 || !shared || callers + builds[b].missing != defined))
         {
             fprintf(stderr, "[self] FAIL: opt_exec/inline_small.c %s %s: the functions whose calls or code aren't what the names say are:%s; they should be:%s. The frames of one and of "
-                            "eight bodies have %u and %u bytes\n", builds[b].level, builds[b].option, wrong, builds[b].wrong, one, eight);
+                            "eight bodies have %u and %u bytes. The object has %u of the %u callers, and %u should be missing\n",
+                    builds[b].level, builds[b].option, wrong, builds[b].wrong, one, eight, callers, defined, builds[b].missing);
             ok = false;
         }
     }
     if (ok)
     {
         printf("  [self] which calls of ordinary functions take the body (#6090): %u callers in opt_exec/inline_small.c have the calls that they should with seven sets of options, "
-               "eight bodies need the frame of one, and two planted callers are found PASS\n", callers - 2u);
+               "eight bodies need the frame of one, and two planted callers and a missing one are found PASS\n", defined - 2u);
     }
     else
     {
