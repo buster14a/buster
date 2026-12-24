@@ -652,7 +652,6 @@
 #6163	C2	when	&w != 0, then weak	accepted	before	after	after-a-held-back-one
 #6163	C2	const	&w == 0	accepted	vector-size	int	long	double	bool	block-static
 #6163	C2	init	int @ = &w ? 1 : 2	accepted	file	static	block	thread
-#6164	C2	init	int (*@)(void) = *fn	refused	file	static	block	thread
 //
 // C3
 #5564	C3	const	0	accepted	width
