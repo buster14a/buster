@@ -22336,6 +22336,7 @@ static bool wf_expr_has_float_cold(WfEngine* eng, uint32_t p, uint32_t end)
 // Address constants in static initializers (#5577). A value is an integer (kind INT), a pointer (PTR) or an lvalue
 // designating an object or function (LV). An integer or a pointer with a nonzero sym is that symbol's address plus v
 // bytes; a pointer's ty is its type, which scales the integers added to it, and an lvalue's ty is its object's type.
+// A pointer to a function, like the function's lvalue, has is_fn set, and its `*` is the function again (#6164).
 // An integer keeps the class wf_const_class_wide() gives its type. Arithmetic on integers without a symbol is
 // wf_const_binop_wide_cold's; an address may be offset, cast to a pointer or a 64-bit integer, subtracted from an
 // address in the same symbol, compared with one or with a null pointer, and tested for truth.
@@ -22466,7 +22467,6 @@ static WfAcVal wf_ac_rvalue_cold(const WfEngine* eng, WfAcCtx* c, WfAcVal x)
 {
     WfAcVal r = x;
     if (x.kind == WF_AC_LV)
-        r.is_fn = false;
     {
         r.kind = WF_AC_PTR;
         const uint32_t size = UINT32_C(1) << (x.lit_ty & BUSTER_WF_TY_SIZE_MASK);
@@ -22543,6 +22543,7 @@ static WfAcVal wf_ac_cast_cold(WfAcCtx* c, WfAcVal x, uint32_t cty0)
         c->saw_addr = true;
         r.kind = WF_AC_PTR;
         r.ty = cty;
+        r.is_fn = wf_ty_is_fnptr(cty) && (cty & 3u) == 3u;
         r.v = (int64_t)x.v;
     }
     else if (wf_ty_is_i128(cty) && x.sym == 0u && x.kind != WF_AC_OTHER)
@@ -22677,7 +22678,6 @@ BUSTER_WF_COLD
 static WfAcVal wf_ac_addr_of_cold(WfAcCtx* c, WfAcVal x)
 {
     WfAcVal r = x;
-    r.is_fn = false;
     c->saw_addr = true;
     r.kind = WF_AC_PTR;
     r.ty = x.is_fn ? wf_ty_ptr(wf_ty_void(), 0u) : wf_ty_ptr(x.ty, 0u);
@@ -22771,6 +22771,7 @@ static WfAcVal wf_ac_subscript_cold(WfEngine* eng, WfAcCtx* c, WfAcVal base, WfA
     {
         x.kind = WF_AC_LV;
         x.ty = wf_ty_deref_ext(eng, x.ty);
+        x.is_fn = false; // a function has no elements
     }
     else
     {
@@ -22984,7 +22985,7 @@ static void wf_ac_reduce_cold(WfEngine* eng, WfAcCtx* c, WfAcStacks* s)
             const WfAcVal ptr = wf_ac_rvalue_cold(eng, c, x);
             r = ptr;
             r.kind = WF_AC_LV;
-            r.ty = wf_ty_deref_ext(eng, ptr.ty);
+            r.ty = ptr.is_fn ? 0u : wf_ty_deref_ext(eng, ptr.ty);
             if (ptr.kind != WF_AC_PTR)
             {
                 wf_ac_bad_cold(c, "initializer element is not a compile-time constant: '*' of a non-pointer");

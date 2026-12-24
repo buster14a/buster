@@ -79,6 +79,8 @@ Part of [the wavefront guide](wavefront.md).
   symbols) fails the unit with `initializer element is not a compile-time constant`, as clang does; the `values` suite
   keeps nine such refusals. An integer initializer it folds is stored the same way; one it cannot fold without an
   address (a floating operand) goes to the integer and floating paths, and `f` or `&x` alone skip the descent.
+  `*` of a function or of a pointer constant to one is the function again, so `*f`, `**f` and `&*f` are `f`'s address
+  ([#6164](https://github.com/buster14a/buster/issues/6164)); of a function pointer object it reads the object, which is refused.
   A string literal is an array lvalue in `.rodata`, so `&"XY"[1]`, `&*"XY"`, `&1["XY"]` and `L"XY" + 1` are
   relocations to it plus the scaled index ([#5860](https://github.com/buster14a/buster/issues/5860)). `"XY"[1]`
   folds to the element's value unless a pending `&` takes its address (`wf_ac_str_elem_addr_cold`); a pointer
