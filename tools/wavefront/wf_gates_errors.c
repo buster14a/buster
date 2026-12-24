@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // What buster-wf-cc and buster-wf-opt say of the same unit (#6089), which wf_gates_fixtures.c includes: `wf_gates --fixture
-// errors|names|references BUSTER_WF_CC CLANG BUSTER_WF_OPT`. buster-wf-opt finds most errors in a function's body because
-// -O0's lowering reads the body first, only for its checks. That reading is to go (docs/wavefront-one-front-end.md), and
-// these suites say what may not go with it.
+// errors|names|references BUSTER_WF_CC CLANG BUSTER_WF_OPT`. Each reads a function's body with a reader of its own, which share
+// their walks and some of their checks (docs/wavefront-one-front-end.md). These suites hold them to the same errors.
 //
 //   errors      every unit that another suite has buster-wf-cc refuse, those of diag/errors.txt, and each body of
 //               diag/error-bodies.txt in eight functions (wf_er_functions); the valid units beside them must compile
@@ -32,6 +31,7 @@ struct WfErUnit
     const char* strict;
     const char* text;
     bool ask_clang;
+    const char* standard; // an option, or NULL for -std=gnu17
 };
 
 #define BUSTER_WF_ER_UNITS 2048u
@@ -69,12 +69,22 @@ static const WfErFunction wf_er_functions[] = {
     { "with a large thread-local object", "", NULL, "", "static _Thread_local signed char c[(256 << 10) - 48] = { 1 }; a += c[b];", "", "", "no room for a constant" },
 };
 
-// buster-wf-cc refuses these for want of support. The optimizer writes the functions at the end of the file, when it knows
-// the alignment and the binding, and gets them right.
+// buster-wf-cc refuses these for want of support, and the optimizer gets them right. It writes the functions at the end of the file,
+// when it knows the alignment and the binding, it has these builtins, and it doesn't push values or find a local from rsp.
 static const char* const wf_er_optimizer_takes[] = {
     "int ar_late(void) __attribute__((aligned(256)))",
     "int ar_self(void) __attribute__((aligned(256)))",
     "#pragma weak pw_q\nreturn 0;",
+    "int f(int x) { return __builtin_constant_p(x); }",
+    "char *p = __builtin_alloca(x);",
+    "__builtin_memcpy(d, s, 4);",
+    "void f(void) { __atomic_thread_fence(5); }",
+    "void f(void) { __atomic_signal_fence(5); }",
+    "int r = id(1) + ({ goto *t[i]; in: 3; });",
+    "int k = id(2) + ({ goto *(i ? &&a : &&b); a: 3; });",
+    "int f(int n, ...) { _Alignas(32) char b[4];",
+    "int f(int n, ...) { struct L l = { n };",
+    "long f(struct B s) { _Alignas(32) char b[4];",
 };
 
 static void wf_er_add(WfFx* fx, WfErUnit unit)
@@ -173,7 +183,7 @@ static void wf_er_add_file(WfFx* fx, const char* set, const char* file, const ch
         else
         {
             const bool own = expected == NULL;
-            wf_er_add(fx, (WfErUnit){ set, columns[0], own ? columns[1] : expected, own ? columns[2] : "", NULL, columns[count - 1u], own });
+            wf_er_add(fx, (WfErUnit){ set, columns[0], own ? columns[1] : expected, own ? columns[2] : "", NULL, columns[count - 1u], own, NULL });
         }
     }
 }
@@ -197,7 +207,7 @@ static void wf_er_add_bodies(WfFx* fx)
     {
         const WfErFunction* const f = &wf_er_functions[i];
         const char* const strict = f->reason != NULL ? wf_er_format("--opt-strict: 'w' can't be optimized: %s", f->reason) : "ok";
-        wf_er_add(fx, (WfErUnit){ "a valid body", f->name, "ok", "", strict, wf_er_function(f, "", "int", "b += *p;"), true });
+        wf_er_add(fx, (WfErUnit){ "a valid body", f->name, "ok", "", strict, wf_er_function(f, "", "int", "b += *p;"), true, NULL });
     }
     for (char* line = text != NULL ? strtok_r(text, "\n", &rest) : NULL; line != NULL; line = strtok_r(NULL, "\n", &rest))
     {
@@ -218,11 +228,23 @@ static void wf_er_add_bodies(WfFx* fx)
                 // A function that returns a complex value can't be one that returns nothing.
                 if (f->result == NULL || strcmp(columns[2], "void") != 0)
                 {
-                    wf_er_add(fx, (WfErUnit){ columns[0], f->name, columns[1], "", "=", wf_er_function(f, columns[3], columns[2], columns[4]), i == 0u });
+                    wf_er_add(fx, (WfErUnit){ columns[0], f->name, columns[1], "", "=", wf_er_function(f, columns[3], columns[2], columns[4]), i == 0u, NULL });
                 }
             }
         }
     }
+}
+
+// Whether the optimizer compiles a unit with TEXT, which buster-wf-cc refuses. Counts it in TAKEN.
+static bool wf_er_optimizer_does(const char* text, uint32_t* taken)
+{
+    bool takes = false;
+    for (uint32_t t = 0u; t < BUSTER_WF_FX_COUNT(wf_er_optimizer_takes); t += 1u)
+    {
+        takes = takes || strstr(text, wf_er_optimizer_takes[t]) != NULL;
+    }
+    *taken += takes ? 1u : 0u;
+    return takes;
 }
 
 // Units of another suite's table that buster-wf-cc refuses, which that suite checks. clang takes some of them.
@@ -230,13 +252,25 @@ static void wf_er_add_refused(WfFx* fx, const char* set, const char* const* text
 {
     for (uint32_t i = 0u; i < count; i += 1u)
     {
-        bool takes = false;
-        for (uint32_t t = 0u; t < BUSTER_WF_FX_COUNT(wf_er_optimizer_takes); t += 1u)
+        wf_er_add(fx, (WfErUnit){ set, wf_er_format("%u", i + 1u), "*", wf_er_optimizer_does(texts[i], taken) ? "opt accepts" : "", NULL, texts[i], false, NULL });
+    }
+}
+
+// The rows of the values suite's tables: what buster-wf-cc must refuse, and what must compile beside it. That suite asks clang.
+static void wf_er_add_values(WfFx* fx, uint32_t* taken)
+{
+    for (uint32_t g = 0u; g < BUSTER_WF_FX_COUNT(wf_vl_groups); g += 1u)
+    {
+        const WfVlGroup* const group = &wf_vl_groups[g];
+        for (uint32_t i = 0u; i < group->count; i += 1u)
         {
-            takes = takes || strstr(texts[i], wf_er_optimizer_takes[t]) != NULL;
+            const WfVlRow* const row = &group->rows[i];
+            const bool takes = !row->compiles && wf_er_optimizer_does(row->text, taken);
+            const char* const expected = row->compiles ? "ok" : row->message != NULL ? row->message : "*";
+            const char* const known = takes ? "opt accepts" : "";
+            wf_er_add(fx, (WfErUnit){ group->name, wf_er_format("%u", i + 1u), expected, known, row->compiles || known[0] != '\0' ? NULL : "=",
+                                      wf_er_format("%s%s%s", group->prefix != NULL ? group->prefix : "", row->text, group->suffix != NULL ? group->suffix : "\n"), false, group->standard });
         }
-        *taken += takes ? 1u : 0u;
-        wf_er_add(fx, (WfErUnit){ set, wf_er_format("%u", i + 1u), "*", takes ? "opt accepts" : "", NULL, texts[i], false });
     }
 }
 
@@ -288,12 +322,12 @@ static enum WfErOutcome wf_er_outcome(int rc, bool object, const char* message)
 }
 
 // What DRIVER says of SRC. LEVEL and STRICT are options or NULL.
-static WfErSaid wf_er_ask(WfFx* fx, const char* driver, const char* level, const char* strict, const char* src, const char* obj)
+static WfErSaid wf_er_ask(WfFx* fx, const char* driver, const char* standard, const char* level, const char* strict, const char* src, const char* obj)
 {
     WfErSaid said = { .outcome = WF_ER_FAILS };
     char text[4096] = { 0 };
     (void)unlink(obj);
-    said.rc = BUSTER_WF_FX_RUN(NULL, fx->log, driver, "-c", src, "-o", obj, level, strict);
+    said.rc = BUSTER_WF_FX_RUN(NULL, fx->log, driver, standard != NULL ? standard : "-std=gnu17", "-c", src, "-o", obj, level, strict);
     FILE* const fp = fopen(fx->log, "r");
     if (fp != NULL)
     {
@@ -493,7 +527,7 @@ static void wf_er_worker(WfFx* fx, const void* data, uint32_t worker, uint32_t w
         }
         for (uint32_t d = 0u; d < 2u; d += 1u)
         {
-            said[d] = wf_er_ask(fx, drivers[d], d != 0u ? "-O2" : NULL, NULL, src, obj);
+            said[d] = wf_er_ask(fx, drivers[d], unit->standard, d != 0u ? "-O2" : NULL, NULL, src, obj);
             plain[d] = wf_er_judge(fx, unit, names[d], &said[d]);
             if (plain[d] && program && wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-no-pie", obj, "-o", exe), "linking a unit"))
             {
@@ -506,7 +540,7 @@ static void wf_er_worker(WfFx* fx, const void* data, uint32_t worker, uint32_t w
         }
         if (unit->strict != NULL)
         {
-            const WfErSaid strict = wf_er_ask(fx, fx->extra, "-O2", "--opt-strict", src, obj);
+            const WfErSaid strict = wf_er_ask(fx, fx->extra, unit->standard, "-O2", "--opt-strict", src, obj);
             const bool same = strcmp(unit->strict, "=") == 0;
             const bool right = strcmp(unit->strict, "ok") == 0 ? strict.outcome == WF_ER_ACCEPTS
                                : strict.outcome != WF_ER_REFUSES ? false
@@ -561,15 +595,9 @@ static void wf_er_errors(WfFx* fx)
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_fx_diagnostics); i += 1u)
     {
         const WfFxUnit* const unit = &wf_fx_diagnostics[i];
-        wf_er_add(fx, (WfErUnit){ "required", unit->name, unit->message != NULL ? unit->message : "ok", "", NULL, unit->text, false });
+        wf_er_add(fx, (WfErUnit){ "required", unit->name, unit->message != NULL ? unit->message : "ok", "", NULL, unit->text, false, NULL });
     }
-    // Named __int128 bit-fields, which clang has, and their valid neighbours (#6221).
-    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_vl_i128_bit_field); i += 1u)
-    {
-        const WfVlRow* const row = &wf_vl_i128_bit_field[i];
-        const char* const expected = row->compiles ? "ok" : "a named bit-field of type __int128 is not supported";
-        wf_er_add(fx, (WfErUnit){ "bf_int128", wf_er_format("%u", i + 1u), expected, "", row->compiles ? NULL : "=", row->text, false });
-    }
+    wf_er_add_values(fx, &taken);
     wf_er_add_refused(fx, "attributes", wf_fx_attribute_refused, BUSTER_WF_FX_COUNT(wf_fx_attribute_refused), &taken);
     wf_er_add_refused(fx, "pragma", wf_fx_pragma_refused, BUSTER_WF_FX_COUNT(wf_fx_pragma_refused), &taken);
     if (taken != BUSTER_WF_FX_COUNT(wf_er_optimizer_takes))

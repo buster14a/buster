@@ -2536,9 +2536,9 @@ static bool wf_gate_self_opt(const WfGateCfg* cfg)
         }
         btext[bn] = '\0';
         if (rc == 0 || wf_path_exists(builtin_obj) || strstr(btext, "__builtin_popcountg") == NULL ||
-            strstr(btext, "fallback") == NULL)
+            strstr(btext, "unknown builtin") == NULL)
         {
-            fprintf(stderr, "[self] FAIL: buster-wf-cc --wf-opt -O2 -march=znver5 must refuse unknown __builtin_* fallback (rc=%d):\n", rc);
+            fprintf(stderr, "[self] FAIL: buster-wf-cc --wf-opt -O2 -march=znver5 must refuse an unknown __builtin_* (rc=%d):\n", rc);
             wf_print_file_tail(log, 2048u);
             ok = false;
         }
