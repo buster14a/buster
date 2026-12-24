@@ -6067,13 +6067,14 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
                         if (kind == WF_FLOAT_LIT_LONG_DOUBLE)
                         {
                             // Keep the x87 type when the source spelling is absent (baked predefines, preamble snapshots).
-                            const long double lv = wf_f64_literal_ldouble(eng, t->data);
-                            w = snprintf((char*)dst, cap, "%#.21LgL", lv);
+                            char text[BUSTER_WF_REAL_SPELL_F80_MAX];
+                            w = (int)wf_real_spell_f80(wf_f64_literal_ldouble(eng, t->data), text);
+                            memcpy(dst, text, (uint32_t)w < cap ? (uint32_t)w : cap - 1u);
                         }
                         else if (kind == WF_FLOAT_LIT_FLOAT128)
                         {
                             // A binary128 constant spelled exactly as a hexadecimal one (#5600).
-                            const __float128 qv = wf_f64_literal_float128(eng, t->data);
+                            const WfF128 qv = wf_f64_literal_float128(eng, t->data);
                             uint64_t qw[2];
                             memcpy(qw, &qv, 16u);
                             const uint32_t qexp = (uint32_t)(qw[1] >> 48) & 0x7fffu;

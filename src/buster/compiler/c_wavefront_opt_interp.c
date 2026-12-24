@@ -18,6 +18,7 @@
 #include <immintrin.h>
 #include <math.h>
 #include <stdlib.h>
+#include <buster/compiler/c_wavefront_number.c>
 #include <buster/compiler/c_wavefront_opt_verify.c>
 
 #define BUSTER_WF_INTERP_VA_OBJ_BASE UINT64_C(0x0010000000000000)
@@ -52,7 +53,7 @@ struct WfInterpVal
         uint64_t u128[2];
         float f32;
         double f64;
-        long double f80;
+        WfF80 f80;
         uint8_t bytes[64];
     } v;
     // Definedness shadow (#5568): bit b of sh[k] set means bit b of v.bytes[k] is undefined. An aggregate over
@@ -723,6 +724,94 @@ static bool wf_interp_require_defined(WfInterpState* st, const WfInterpVal* v, c
     return defined;
 }
 
+// ---------------------------------------------------------------------------
+// Floating-point values. x87's format is computed in integer code (c_wavefront_number.c), so that every host agrees.
+// ---------------------------------------------------------------------------
+
+static WfRealFormat wf_interp_real_format(uint8_t ty)
+{
+    return ty == WF_IR_TY_F32 ? WF_REAL_F32 : (ty == WF_IR_TY_F64 ? WF_REAL_F64 : WF_REAL_F80);
+}
+
+static WfReal wf_interp_real(const WfInterpVal* v)
+{
+    WfReal value;
+    memcpy(&value, v->v.bytes, sizeof(value));
+    return value;
+}
+
+static void wf_interp_set_real(WfInterpVal* dst, uint8_t ty, WfReal value)
+{
+    memset(dst, 0, sizeof(*dst));
+    dst->ty = ty;
+    memcpy(dst->v.bytes, &value, ty == WF_IR_TY_F32 ? 4u : (ty == WF_IR_TY_F64 ? 8u : 10u));
+}
+
+// An x87 instruction on two long doubles, A op B. Its NaNs aren't the folded ones of wf_real_binary: an invalid operation
+// gives the negative quiet one, a quiet NaN goes before a signaling one, and of two alike the larger significand stays, or
+// the positive one (Intel SDM vol. 1, table 4-7).
+static WfF80 wf_interp_x87(WfRealOp op, WfF80 a, WfF80 b)
+{
+    WfF80 result = wf_real_binary(WF_REAL_F80, op, (WfReal){ .f80 = a }, (WfReal){ .f80 = b }).f80;
+    if (wf_f80_ne(result, result))
+    {
+        const uint64_t quiet = UINT64_C(0x4000000000000000);
+        uint64_t significand[2];
+        uint16_t top[2];
+        wf_ldouble_split(a, &significand[0], &top[0]);
+        wf_ldouble_split(b, &significand[1], &top[1]);
+        const bool nan[2] = { wf_f80_ne(a, a), wf_f80_ne(b, b) };
+        if (!nan[0] && !nan[1])
+        {
+            result = wf_ldouble_join(UINT64_C(0xc000000000000000), 0xffffu);
+        }
+        else
+        {
+            uint32_t kept = nan[1] ? 1u : 0u;
+            if (nan[0] && nan[1])
+            {
+                const bool calm[2] = { (significand[0] & quiet) != 0u, (significand[1] & quiet) != 0u };
+                kept = calm[0] != calm[1] ? (calm[1] ? 1u : 0u)
+                                          : (significand[0] != significand[1] ? (significand[1] > significand[0] ? 1u : 0u) : (top[1] < top[0] ? 1u : 0u));
+            }
+            result = wf_ldouble_join(significand[kept] | quiet, top[kept]);
+        }
+    }
+    return result;
+}
+
+// fmal, which the code calls: a * b + c rounded once, and its NaNs are those of the two x87 instructions.
+static WfF80 wf_interp_fmal(WfF80 a, WfF80 b, WfF80 c)
+{
+    const WfF80 result = wf_real_fma(WF_REAL_F80, (WfReal){ .f80 = a }, (WfReal){ .f80 = b }, (WfReal){ .f80 = c }).f80;
+    return wf_f80_ne(result, result) ? wf_interp_x87(WF_REAL_ADD, wf_interp_x87(WF_REAL_MUL, a, b), c) : result;
+}
+
+// Whether the FCMP predicate PRED holds for A and B of FORMAT.
+static bool wf_interp_fcmp(uint32_t pred, WfRealFormat format, WfReal a, WfReal b)
+{
+    uint32_t orders = 0u;
+    switch (pred)
+    {
+        case WF_IR_FCMP_OEQ: orders = WF_REAL_EQUAL; break;
+        case WF_IR_FCMP_ONE: orders = WF_REAL_LESS | WF_REAL_GREATER; break;
+        case WF_IR_FCMP_OLT: orders = WF_REAL_LESS; break;
+        case WF_IR_FCMP_OLE: orders = WF_REAL_LESS | WF_REAL_EQUAL; break;
+        case WF_IR_FCMP_OGT: orders = WF_REAL_GREATER; break;
+        case WF_IR_FCMP_OGE: orders = WF_REAL_GREATER | WF_REAL_EQUAL; break;
+        case WF_IR_FCMP_ORD: orders = WF_REAL_LESS | WF_REAL_EQUAL | WF_REAL_GREATER; break;
+        case WF_IR_FCMP_UNO: orders = WF_REAL_UNORDERED; break;
+        case WF_IR_FCMP_UEQ: orders = WF_REAL_UNORDERED | WF_REAL_EQUAL; break;
+        case WF_IR_FCMP_UNE: orders = WF_REAL_UNORDERED | WF_REAL_LESS | WF_REAL_GREATER; break;
+        case WF_IR_FCMP_ULT: orders = WF_REAL_UNORDERED | WF_REAL_LESS; break;
+        case WF_IR_FCMP_ULE: orders = WF_REAL_UNORDERED | WF_REAL_LESS | WF_REAL_EQUAL; break;
+        case WF_IR_FCMP_UGT: orders = WF_REAL_UNORDERED | WF_REAL_GREATER; break;
+        case WF_IR_FCMP_UGE: orders = WF_REAL_UNORDERED | WF_REAL_GREATER | WF_REAL_EQUAL; break;
+        default: break;
+    }
+    return ((uint32_t)wf_real_compare(format, a, b) & orders) != 0u;
+}
+
 // The last 6 of a long double's 16 bytes are padding (psABI 3.1.2): an x87 store writes the other 10, and a result in st0 has
 // no more.
 static void wf_interp_undefine_padding(uint8_t* sh)
@@ -1213,14 +1302,21 @@ static bool wf_interp_format_printf(WfInterpState* st, uint64_t fmt_addr, const 
         {
             if (len_mod == 5u || a->ty == WF_IR_TY_F80)
             {
-                const long double ld = a->ty == WF_IR_TY_F80 ? a->v.f80 :
-                                       (a->ty == WF_IR_TY_F64 ? (long double)a->v.f64 : (long double)a->v.f32);
+#if LDBL_MANT_DIG == 64
+                const WfReal value = wf_real_convert(wf_interp_real_format(a->ty), WF_REAL_F80, wf_interp_real(a));
+                long double ld = 0.0L;
+                memcpy(&ld, &value, 10u);
                 pn = snprintf(piece, sizeof(piece), spec, ld);
+#else
+                wf_interp_fail(st, WF_INTERP_ERR_BAD_VA, "printf of a long double, which this host's printf can't read");
+                ok = false;
+                break;
+#endif
             }
             else
             {
                 const double dv = a->ty == WF_IR_TY_F64 ? a->v.f64 :
-                                  (a->ty == WF_IR_TY_F32 ? (double)a->v.f32 : (double)a->v.f80);
+                                  (a->ty == WF_IR_TY_F32 ? (double)a->v.f32 : wf_f80_to_f64(a->v.f80));
                 pn = snprintf(piece, sizeof(piece), spec, dv);
             }
         }
@@ -2316,7 +2412,9 @@ static void wf_interp_set_result(WfOptInterpResult* res, const WfInterpVal* rval
     const bool wide = rval->ty == WF_IR_TY_I128 || rval->ty == WF_IR_TY_V128;
     res->ret_u64 = rval->ty == WF_IR_TY_I128 ? rval->v.u128[0] : rval->v.u64;
     res->ret_hi64 = wide ? rval->v.u128[1] : rval->ty == WF_IR_TY_F80 ? rval->v.u128[1] & 0xFFFFu : 0u;
-    res->ret_f64 = rval->ty == WF_IR_TY_F64 ? rval->v.f64 : (rval->ty == WF_IR_TY_F32 ? (double)rval->v.f32 : (double)rval->v.f80);
+    res->ret_f64 = rval->ty == WF_IR_TY_F64 || rval->ty == WF_IR_TY_F32 || rval->ty == WF_IR_TY_F80
+                       ? wf_real_convert(wf_interp_real_format(rval->ty), WF_REAL_F64, wf_interp_real(rval)).f64
+                       : 0.0;
     res->exit_code = (int32_t)wf_interp_sext_i64(rval->ty, rval->v.u64);
     memset(res->ret_vec, 0, sizeof(res->ret_vec));
     memcpy(res->ret_vec, rval->v.bytes, wf_ir_type_is_wide_vec(rval->ty) ? wf_ir_type_bytes(rval->ty) : 0u);
@@ -3918,32 +4016,34 @@ static void wf_interp_call(WfInterpState* stp, uint32_t esym, const WfInterpVal*
                 }
                 else
                 {
-                    const long double fa = a->v.f80;
-                    const long double fb = op == WF_IR_OP_FNEG ? 0.0L : vals[inst->op1].v.f80;
+                    const WfF80 fa = a->v.f80;
+                    const WfF80 fb = op == WF_IR_OP_FNEG ? fa : vals[inst->op1].v.f80;
+                    WfReal value = { .f80 = fa };
                     if (op == WF_IR_OP_FADD)
                     {
-                        dst->v.f80 = fa + fb;
+                        value.f80 = wf_interp_x87(WF_REAL_ADD, fa, fb);
                     }
                     else if (op == WF_IR_OP_FSUB)
                     {
-                        dst->v.f80 = fa - fb;
+                        value.f80 = wf_interp_x87(WF_REAL_SUB, fa, fb);
                     }
                     else if (op == WF_IR_OP_FMUL)
                     {
-                        dst->v.f80 = fa * fb;
+                        value.f80 = wf_interp_x87(WF_REAL_MUL, fa, fb);
                     }
                     else if (op == WF_IR_OP_FDIV)
                     {
-                        dst->v.f80 = fa / fb;
+                        value.f80 = wf_interp_x87(WF_REAL_DIV, fa, fb);
                     }
                     else if (op == WF_IR_OP_FNEG)
                     {
-                        dst->v.f80 = -fa;
+                        value = wf_real_negate(WF_REAL_F80, value);
                     }
                     else
                     {
-                        dst->v.f80 = fmal(fa, fb, vals[inst->op2].v.f80);
+                        value.f80 = wf_interp_fmal(fa, fb, vals[inst->op2].v.f80);
                     }
+                    wf_interp_set_real(dst, ty, value);
                 }
                 break;
             }
@@ -4005,30 +4105,7 @@ static void wf_interp_call(WfInterpState* stp, uint32_t esym, const WfInterpVal*
                 const WfInterpVal* const a = &vals[inst->op0];
                 const WfInterpVal* const b = &vals[inst->op1];
                 const uint32_t pred = wf_ir_aux_lo(aux->imm_u64);
-                const long double fa = a->ty == WF_IR_TY_F32 ? (long double)a->v.f32 :
-                                       (a->ty == WF_IR_TY_F64 ? (long double)a->v.f64 : a->v.f80);
-                const long double fb = b->ty == WF_IR_TY_F32 ? (long double)b->v.f32 :
-                                       (b->ty == WF_IR_TY_F64 ? (long double)b->v.f64 : b->v.f80);
-                const bool uno = isnan(fa) || isnan(fb);
-                bool r = false;
-                switch (pred)
-                {
-                    case WF_IR_FCMP_OEQ: r = !uno && (fa == fb); break;
-                    case WF_IR_FCMP_ONE: r = !uno && (fa != fb); break;
-                    case WF_IR_FCMP_OLT: r = !uno && (fa < fb); break;
-                    case WF_IR_FCMP_OLE: r = !uno && (fa <= fb); break;
-                    case WF_IR_FCMP_OGT: r = !uno && (fa > fb); break;
-                    case WF_IR_FCMP_OGE: r = !uno && (fa >= fb); break;
-                    case WF_IR_FCMP_ORD: r = !uno; break;
-                    case WF_IR_FCMP_UNO: r = uno; break;
-                    case WF_IR_FCMP_UEQ: r = uno || (fa == fb); break;
-                    case WF_IR_FCMP_UNE: r = uno || (fa != fb); break;
-                    case WF_IR_FCMP_ULT: r = uno || (fa < fb); break;
-                    case WF_IR_FCMP_ULE: r = uno || (fa <= fb); break;
-                    case WF_IR_FCMP_UGT: r = uno || (fa > fb); break;
-                    case WF_IR_FCMP_UGE: r = uno || (fa >= fb); break;
-                    default: break;
-                }
+                const bool r = wf_interp_fcmp(pred, wf_interp_real_format(a->ty), wf_interp_real(a), wf_interp_real(b));
                 memset(dst, 0, sizeof(*dst));
                 dst->ty = WF_IR_TY_I1;
                 dst->v.u64 = r ? 1u : 0u;
@@ -4079,71 +4156,47 @@ static void wf_interp_call(WfInterpState* stp, uint32_t esym, const WfInterpVal*
             case WF_IR_OP_FPEXT:
             {
                 const WfInterpVal* const a = &vals[inst->op0];
-                const long double ld = a->ty == WF_IR_TY_F32 ? (long double)a->v.f32 :
-                                       (a->ty == WF_IR_TY_F64 ? (long double)a->v.f64 : a->v.f80);
-                memset(dst, 0, sizeof(*dst));
-                dst->ty = ty;
-                if (ty == WF_IR_TY_F32)
-                {
-                    dst->v.f32 = (float)ld;
-                }
-                else if (ty == WF_IR_TY_F64)
-                {
-                    dst->v.f64 = (double)ld;
-                }
-                else
-                {
-                    dst->v.f80 = ld;
-                }
+                wf_interp_set_real(dst, ty, wf_real_convert(wf_interp_real_format(a->ty), wf_interp_real_format(ty), wf_interp_real(a)));
                 break;
             }
             case WF_IR_OP_SITOFP:
             case WF_IR_OP_UITOFP:
             {
                 const WfInterpVal* const a = &vals[inst->op0];
-                memset(dst, 0, sizeof(*dst));
-                dst->ty = ty;
-                long double ld = 0.0L;
+                __int128_t value;
                 if (a->ty == WF_IR_TY_I128)
                 {
-                    const __uint128_t ua = wf_interp_to_u128(a);
-                    ld = op == WF_IR_OP_SITOFP ? (long double)(__int128_t)ua : (long double)ua;
+                    value = (__int128_t)wf_interp_to_u128(a);
                 }
                 else
                 {
-                    ld = op == WF_IR_OP_SITOFP ? (long double)wf_interp_sext_i64(a->ty, a->v.u64)
-                                               : (long double)wf_interp_mask_u64(a->ty, a->v.u64);
+                    value = op == WF_IR_OP_SITOFP ? (__int128_t)wf_interp_sext_i64(a->ty, a->v.u64)
+                                                  : (__int128_t)wf_interp_mask_u64(a->ty, a->v.u64);
                 }
-                if (ty == WF_IR_TY_F32)
-                {
-                    dst->v.f32 = (float)ld;
-                }
-                else if (ty == WF_IR_TY_F64)
-                {
-                    dst->v.f64 = (double)ld;
-                }
-                else
-                {
-                    dst->v.f80 = ld;
-                }
+                wf_interp_set_real(dst, ty, wf_real_from_int(wf_interp_real_format(ty), value, op == WF_IR_OP_UITOFP));
                 break;
             }
             case WF_IR_OP_FPTOSI:
             case WF_IR_OP_FPTOUI:
             {
+                // C leaves a value undefined that the integer doesn't hold. Here it is what x86-64's instructions give for
+                // 64 bits, the least one.
                 const WfInterpVal* const a = &vals[inst->op0];
-                const long double ld = a->ty == WF_IR_TY_F32 ? (long double)a->v.f32 :
-                                       (a->ty == WF_IR_TY_F64 ? (long double)a->v.f64 : a->v.f80);
+                const uint32_t bits = ty == WF_IR_TY_I128 ? 128u : 64u;
+                __int128_t value = 0;
+                if (!wf_real_to_int(wf_interp_real_format(a->ty), wf_interp_real(a), bits, op == WF_IR_OP_FPTOUI, &value))
+                {
+                    value = (__int128_t)((__uint128_t)1u << (bits - 1u));
+                }
                 if (ty == WF_IR_TY_I128)
                 {
-                    wf_interp_from_u128(dst, op == WF_IR_OP_FPTOSI ? (__uint128_t)(__int128_t)ld : (__uint128_t)ld);
+                    wf_interp_from_u128(dst, (__uint128_t)value);
                 }
                 else
                 {
                     memset(dst, 0, sizeof(*dst));
                     dst->ty = ty;
-                    const uint64_t u = op == WF_IR_OP_FPTOSI ? (uint64_t)(int64_t)ld : (uint64_t)ld;
-                    dst->v.u64 = wf_interp_mask_u64(ty, u);
+                    dst->v.u64 = wf_interp_mask_u64(ty, (uint64_t)value);
                 }
                 break;
             }
