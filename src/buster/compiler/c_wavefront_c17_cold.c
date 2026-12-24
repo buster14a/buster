@@ -7410,27 +7410,51 @@ static void wf_emit_popcount_cold(WfEngine* eng, bool is64, uint8_t reg)
     }
 }
 
-// The type of the argument [as, ae), which isn't evaluated (#6088): the program jumps over its code. It is lowered, since that is
-// what finds the errors in it, and gives a builtin's type, which wf_infer_expr_type_cold doesn't. An argument without code, as a
-// local's name, has no jump either.
+// The type of the argument [as, ae), which isn't evaluated (#6088). A name alone has it from its declaration. Any other argument
+// is lowered, since that is what finds the errors in it and what knows a builtin's type, and the program jumps over its code.
+// That code keeps no relocation, and the object doesn't get the undefined symbols that only it named, as in clang.
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_unevaluated_arg_type_cold(WfEngine* eng, uint32_t as, uint32_t ae, uint32_t outer_live)
 {
-    wf_maybe_flush_mops(eng);
-    const uint32_t mark = eng->mop_count;
-    const uint32_t flushes = eng->flush_gen;
-    const uint32_t lbl_after = eng->label_count++;
-    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_after));
-    const WfVal v = wf_lower_expr_slice_ex(eng, as, ae, WF_REG_RAX, outer_live);
-    if (eng->flush_gen == flushes && eng->mop_count == mark + 1u)
+    uint32_t ty = 0u;
+    if (as + 1u == ae && eng->tile->kind[as] == WF_TOK_IDENT)
     {
-        eng->mop_count = mark;
+        WfTyEx ex = 0u;
+        ty = wf_infer_generic_type_cold(eng, as, ae, &ex);
     }
     else
     {
+        // The flushes put the relocations of the code before the argument in front of the marks, and its own behind them.
+        wf_encode_flush(eng);
+        wf_drain_raw_relocs_cold(eng);
+        const uint32_t relocs = eng->reloc_count;
+        const uint32_t tls_relocs = eng->tls_reloc_count;
+        const uint32_t syms = eng->sym_count;
+        const uint32_t data_relocs = eng->data_reloc_count + eng->init_other.reloc_count;
+        const uint32_t lbl_after = eng->label_count++;
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_after));
+        ty = wf_val_type(wf_lower_expr_slice_ex(eng, as, ae, WF_REG_RAX, outer_live));
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_after));
+        wf_encode_flush(eng);
+        wf_drain_raw_relocs_cold(eng);
+        eng->reloc_count = relocs;
+        eng->tls_reloc_count = tls_relocs;
+        // A static object in the argument may refer to a symbol: then all of them stay.
+        bool last = eng->data_reloc_count + eng->init_other.reloc_count == data_relocs;
+        while (last && eng->sym_count > syms)
+        {
+            const uint32_t si = eng->sym_count - 1u;
+            const WfObjSym* const sym = &eng->syms[si];
+            const uint32_t id = (sym->name_off & BUSTER_WF_IDENT_SRC_BIT) != 0u ? sym->name_off & ~BUSTER_WF_IDENT_SRC_BIT : 0u;
+            last = id != 0u && sym->shndx == SHN_UNDEF && eng->ident_sym_idx[id] == si;
+            if (last)
+            {
+                wf_set_ident_sym_idx(eng, id, 0u);
+                eng->sym_count = si;
+            }
+        }
     }
-    return wf_ty_strip_bitfield(wf_val_type(v));
+    return wf_ty_strip_bitfield(ty);
 }
 
 BUSTER_WF_PRESERVE_COLD

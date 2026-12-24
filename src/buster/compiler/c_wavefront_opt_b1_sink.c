@@ -553,6 +553,19 @@ static uint32_t wf_sink_unevaluated_type(WfB1SinkCtx* sink, uint32_t s, uint32_t
     return wf_ty_strip_bitfield(ty);
 }
 
+// Whether a builtin without a keyword is named in [s, e). wf_sink_unevaluated_type doesn't know its type (#6341); -O0's code does.
+BUSTER_WF_OPT_B1_COLD_OZ
+static bool wf_sink_calls_named_builtin(const WfEngine* eng, uint32_t s, uint32_t e)
+{
+    bool found = false;
+    for (uint32_t p = s; p < e && !found; p += 1u)
+    {
+        const uint32_t id = eng->tok_kind[p] == WF_TOK_IDENT ? eng->tok_data[p] : 0u;
+        found = id != 0u && eng->binds[id] == 0u && wf_is_builtin_family((const char*)wf_ident_ptr(eng, id), eng->ident_str_len[id]);
+    }
+    return found;
+}
+
 // A builtin on vectors, as wf_sink_named_builtin has the others. Their immediates are constant expressions.
 BUSTER_WF_OPT_B1_COLD_OZ
 static bool wf_sink_vector_builtin(WfB1SinkCtx* sink, const char* name, uint32_t len, uint32_t* p_io, WfB1Val* out)
@@ -619,7 +632,14 @@ static bool wf_sink_vector_builtin(WfB1SinkCtx* sink, const char* name, uint32_t
         if (any)
         {
             const uint32_t end = wf_sink_arg_end(kinds, p + 1u, limit);
-            any_ty = wf_sink_unevaluated_type(sink, p + 1u, end);
+            if (wf_sink_calls_named_builtin(fc->eng, p + 1u, end))
+            {
+                wf_b1_refuse(fc, WF_B1_REFUSE_VECTOR_OP, "a builtin in an argument that isn't evaluated");
+            }
+            else
+            {
+                any_ty = wf_sink_unevaluated_type(sink, p + 1u, end);
+            }
             fc->unread = fc->unread || p + 2u != end;
             p = end;
         }

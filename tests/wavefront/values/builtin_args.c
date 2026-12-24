@@ -249,6 +249,51 @@ struct ba_vecs
     ba_i4 v;
 };
 
+// Defined nowhere: only arguments that aren't evaluated name them, and the program links all the same.
+int ba_nowhere(int);
+double ba_nowhere_double(void);
+extern int ba_nowhere_object;
+extern __thread int ba_nowhere_thread;
+
+int ba_any_undefined(int n)
+{
+    int from_call = __builtin_nondeterministic_value(ba_nowhere(n++));
+    double from_double = __builtin_nondeterministic_value(ba_nowhere_double());
+    int from_object = __builtin_nondeterministic_value(ba_nowhere_object);
+    int from_sum = __builtin_nondeterministic_value(ba_nowhere_object + n++);
+    int from_thread = __builtin_nondeterministic_value(ba_nowhere_thread + 1);
+    int (*pointer)(int) = __builtin_nondeterministic_value((ba_nowhere(1), n)) ? ba_next : ba_next;
+    (void)from_call, (void)from_double, (void)from_object, (void)from_sum, (void)from_thread;
+    return pointer(n);
+}
+
+// The result has the argument's type: its size and sign show once its value is masked out.
+int ba_any_types(int n)
+{
+    unsigned u = 1;
+    unsigned short s = 2;
+    long l = 3;
+    ba_i4 v = { 4, 5, 6, 7 };
+    int unsigned_int = (__builtin_nondeterministic_value(u++) & 0) - 1 > 0;
+    int promoted = (__builtin_nondeterministic_value(s++) & 0) - 1 < 0;
+    int is_long = ((__builtin_nondeterministic_value(l++) & 0) + 1) << 40 != 0;
+    ba_i4 picked = __builtin_nondeterministic_value(_Generic(n++, int: v, default: n)) & 0;
+    long other = (__builtin_nondeterministic_value(_Generic(v[0]++, ba_i4: v, int: l)) & 0) + (1L << 40);
+    return unsigned_int + 10 * promoted + 100 * is_long + 1000 * (picked[3] == 0) + 10000 * (other >> 40 == 1) + 100000 * (int)(u + s + l + n);
+}
+
+// buster-wf-opt gives this function -O0's code: the types of these builtins are known only there (#6341).
+int ba_any_builtins(int n)
+{
+    ba_i4 v = { 1, 2, 3, 4 };
+    ba_calls = 0;
+    int from_count = __builtin_nondeterministic_value(__builtin_popcount(n++));
+    ba_i4 from_shuffle = __builtin_nondeterministic_value(__builtin_shufflevector((v[0]++, v), v, 0, 1, 2, 3));
+    ba_i4 from_same = __builtin_nondeterministic_value(__builtin_nondeterministic_value((ba_nowhere(n), v)));
+    (void)from_count, (void)from_shuffle, (void)from_same;
+    return n + 10 * v[0];
+}
+
 ba_i4 ba_next_vector(ba_i4 x)
 {
     ba_calls += 1;
@@ -316,7 +361,7 @@ int ba_any_fallback(int n)
     ba_i4 v = { 1, 2, 3, 4 };
     ba_calls = 0;
     int from_step = __builtin_nondeterministic_value(n++);
-    int from_call = __builtin_nondeterministic_value(ba_next(n));
+    int from_call = __builtin_nondeterministic_value(ba_next(n) + ba_nowhere(n));
     ba_i4 from_vector = __builtin_nondeterministic_value((v[1]++, v));
     (void)from_quad, (void)from_step, (void)from_call, (void)from_vector;
     return n + 10 * ba_calls + 100 * v[1] + 1000 * (int)(q + 1);
