@@ -295,7 +295,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_le64(WfOptB2Work* work, const WfOp
         if (!is_acyc)
         {
             depth_ok = wf_b2_compute_exact_loop_depth(&work->arena, fn, out->rpo_order, out->rpo_num, out->rpo_count,
-                                                      out->loop_depth, NULL);
+                                                      out->loop_depth, NULL, out->layout);
         }
         if (depth_ok && b_gen != NULL && b_kill != NULL && b_in != NULL &&
             (ctx->total_phi_count == 0u || phi_rpo != NULL))
@@ -1475,7 +1475,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_dce(WfOptB2Work* work, const WfOpt
     const size_t sz_hwl = nh > 0u ? wf_b2_soa_align64((size_t)fn->home_write_count + 1u) : 0u;
     const size_t sz_hwa = nh > 0u ? wf_b2_soa_align64(((size_t)fn->home_write_count + 2u * (size_t)(nval - ni - nh)) * sizeof(uint32_t)) : 0u;
     const size_t n_pw = use_multi_bits ? 8u : 4u;
-    const size_t total_slab = sz_live + sz_nb4 * 3u + sz_ibb + sz_use + sz_pw * n_pw + sz_hwl + sz_hwa;
+    const size_t total_slab = sz_live + sz_nb4 * 4u + sz_ibb + sz_use + sz_pw * n_pw + sz_hwl + sz_hwa;
     uint8_t* const slab = (uint8_t*)wf_b2_soa_alloc(&work->arena, total_slab);
 
     if (slab != NULL)
@@ -1489,6 +1489,10 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_dce(WfOptB2Work* work, const WfOpt
         off += sz_nb4;
         out->loop_depth = (uint32_t*)(slab + off);
         off += sz_nb4;
+        uint32_t* const layout = (uint32_t*)(slab + off);
+        layout[0] = 0u;
+        off += sz_nb4;
+        out->layout = (fn->flags & BUSTER_WF_IR_FN_ACYCLIC) == 0u && nb > 1u ? layout : out->rpo_order;
         ctx->inst_bb = (uint32_t*)(slab + off);
         off += sz_ibb;
         ctx->use_cnt = (uint32_t*)(slab + off);
@@ -1697,7 +1701,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_dce(WfOptB2Work* work, const WfOpt
             if (!is_acyc)
             {
                 depth_ok = wf_b2_compute_exact_loop_depth(&work->arena, fn, out->rpo_order, out->rpo_num,
-                                                          out->rpo_count, out->loop_depth, NULL);
+                                                          out->rpo_count, out->loop_depth, NULL, out->layout);
             }
 
             // 2. Fused Branchless Reverse-RPO DCE + Flat 64b Cross-BB Capture (NO second xbb pass!).

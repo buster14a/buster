@@ -88,18 +88,19 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
   ./build/wf_opt_b2_test --dump sqlite3.wfir --verify          # check K-LiveDCE, K-Match and K-RA on every function
   ./build/wf_opt_b2_test --dump sqlite3.wfir --faults          # seed faults in their output; --every-fault: each class
   ```
-  K-LiveDCE's block order, live set and live-in sets are checked against the CFG. Each group of K-Match's operations is
-  checked against the IR row it names: opcode, condition, width, address, symbol, immediate, branch and jump targets, ABI
-  argument registers and operands. Each of K-RA's is checked against the selected operation its certificate
+  K-LiveDCE's block order (loops together, #6298), layout, live set and live-in sets are checked against the CFG.
+  Each group of K-Match's operations is checked against the IR row it names: opcode, condition, width, address, symbol,
+  immediate, branch and jump targets, ABI argument registers and operands. Each of K-RA's is checked against the selected
+  operation its certificate
   (`WfOptPhysCert`) names, by simulating which value every register and spill slot holds, across every edge; offsets,
-  fixed registers and `callee_saved_mask` are checked too, and a selected operation without an allocated one fails. The
-  certificate only names things: the checker takes no value or opcode from it. The checker shares the layout header
+  fixed registers and `callee_saved_mask` are checked, and a selected operation without an allocated one fails. The checker takes
+  no value or opcode from the certificate. The checker shares the layout header
   (`c_wavefront_opt_b2_layout.h`) and the IR's reader with the producer and nothing else, and `wf_gates`' `build` gate
   compiles it alone and checks its includes. What an opcode does is not checked there but [by running
   it](#running-b2s-operations-5833), and the file's header lists the moves that K-RA leaves to the code generator. It
   works out for itself where System V puts every argument, parameter and result, which way a floating comparison must go
   to be right for a NaN, and which registers an operation clobbers. `--faults` (`tools/wavefront/wf_opt_b2_faults.c`)
-  changes one thing at a time in B2's finished output, 45 classes sampled across the module, and fails if the checker
+  changes one thing at a time in B2's finished output, 46 classes sampled across the module, and fails if the checker
   accepts one, unless the change did nothing: the location already held the right value, or a borrowed register's value
   was not read again, by the test's own walk over the unchanged stream. `wf_gates` runs it on `sqlite3.wfir`, `lvm.wfir`
   and `tests/wavefront/opt_b2/faults.c`, the last also under ASan+UBSan. Thirteen more classes need values of 32 or 64
@@ -362,7 +363,7 @@ full section say, has its constants, data, relocations and symbols taken back (`
 stack has another alignment than the register's class), inline assembly but for the forms below, atomic updates that need a
 compare-exchange loop, variably modified types but for the arrays that `wf_b1_lowers_vla` names, tables of label differences
 and thread-local ones of labels, `__builtin_signbit`, and calls of an `always_inline` function that nothing defines but inline
-and that [can't be inlined](#inlined-calls-in-optimized-code-6090). The report names the assembly's template and
+and that [can't be inlined](wavefront-inlining.md). The report names the assembly's template and
 the called function. c-testsuite, `sqlite3.c`, `shell.c`, Lua and RAD have none of these (#5994).
 `-g`, `-fPIC` and `-ffast-math` still refuse the unit. B1 reserves room for a function's IR by its tokens, and builds one that
 needs more again with eight times as much.
@@ -455,7 +456,7 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   `always_inline_scope.c`: functions that nothing defines but inline
   ([#6080](https://github.com/buster14a/buster/issues/6080)), at each level and, at `-O2`, with `--bisect-fn` ending after each
   function in turn. The first program calls its functions before it defines them.
-- `tests/wavefront/opt_exec/inline.c` and `inline_sizes.c`: [the inliner's programs](#inlined-calls-in-optimized-code-6090).
+- `tests/wavefront/opt_exec/inline.c` and `inline_sizes.c`: [the inliner's programs](wavefront-inlining.md).
 - `tests/wavefront/opt_exec/abi.c`: 21 aggregates, vectors of 1 to 64 bytes, narrow integers, `__int128`, `long double`, `va_arg` and calls without a
   prototype, between every two of clang `-O0`, clang `-O2`, `buster-wf-cc` and `buster-wf-opt`. Also the address in `rax` of an
   object that is returned in memory (#6145).
@@ -481,59 +482,6 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   Objects with functions that fall back are checked too, and `buster-wf-cc`'s object of every value fixture
   ([the generated-code guide](wavefront-codegen.md#instructions-outside-baseline-x86-64-5981)). `wf_opt_fallbacks` has the instructions outside it that a fixture's
   source asks for, by mnemonic and count, and how many of them are in functions that `--opt-report` doesn't name.
-
-## Inlined calls in optimized code (#6090)
-
-From `-O1` on, a call of an `always_inline` function takes the function's body. `c_wavefront_opt_inline.c`, which B1's sink includes,
-has all of it. No other call is inlined yet. The next steps are in [#6090](https://github.com/buster14a/buster/issues/6090).
-
-- **What is inlined:** every body of one block, whatever its size. clang and GCC have no limit for these functions either. Where nothing
-  defines the function but inline (C17 6.7.4p7), a call has nothing to call, so there a body with loops, `switch`, `goto` and early returns
-  is inlined too. The tables hold bodies of up to 131,072 rows.
-- **What stays a call:**
-  - a function with several blocks that has a definition;
-  - a function that is `noinline`, weak or variadic, returns twice or calls one that does, or calls itself. What returns twice says its
-    declaration or its name, as clang has them, and the symbol keeps it (`BUSTER_WF_IR_SYM_RETURNS_TWICE`): in a caller of such a function
-    B2 shares no spill slots either;
-  - a body with a `static` object, `__func__`, a stack that grows or the address of a label;
-  - a callee that B1 refuses or that `--bisect-fn` leaves out, and one with another `FENV_ACCESS` than its caller;
-  - a call whose arguments don't fit the parameters.
-
-  A function's `target` doesn't matter here, since it doesn't choose instructions. clang and GCC refuse a callee that needs more than its
-  caller has, and we don't yet ([#6252](https://github.com/buster14a/buster/issues/6252)).
-
-  A caller that needs such a body takes `-O0`'s code, which [expands the call](wavefront-codegen.md#calls-of-always_inline-functions-are-expanded-where-they-stand-5830)
-  within its own limits.
-- **Several blocks, where there is a definition to call,** wait for #6090's third step. clang and GCC inline these as well. Without the
-  cleanup that they do afterwards, it would make RAD's `radlink` 36% larger, mostly its sorting, hashing and compression.
-- **Size:** four of RAD's five programs have 0.3% to 6.6% less code than with calls, and `radlink` has 1.0% more. An operation on 16 bytes
-  has one to four rows. Vectors of 32 bytes live in memory still ([#6125](https://github.com/buster14a/buster/issues/6125)), so
-  `_mm256_xor_si256` has 21. B1 reads and writes them 16 bytes at a time, and aligns their objects to more than that only where the
-  program can see the address (`wf_b1_vec_ident_align`): it would take five instructions for each object.
-- **Order** (`wf_inl_prepare`): a function is lowered before the first one that it goes into, its own callees first. A vector scan of the
-  tokens finds each `name (`, and the name's binding says whether it is `always_inline`. A callee's check, `-O0`'s lowering, comes
-  just before and once. Its finished rows stay for its callers and for its own code, which is written only if something refers to it.
-- **Memory:** the rows of a function that goes into others stay for the unit. Any other function's make room for the next one's once its code
-  is written (`wf_b1_drop_rows`), so the module needs little more than its longest function does, and its huge pages are counted by that
-  (`tok_longest`). Compiles take 0.4% to 1.4% fewer cycles than with all rows kept.
-- **The copy** (`wf_inl_take`): names, labels, types and modes are resolved in the rows. What changes is where a value is, so four rows at a
-  time go over with their operands looked up in a table. A parameter's place is the argument. Calls, stack objects, branches, phis and
-  pooled constants have a bit in a mask and go through the builder's own functions, which keep its counts. So do rows that a
-  constant argument reaches, which fold again. A vector made of lanes is made anew, since B1 noted its lanes.
-- **Variables:** a block writes its homes together at its end, so all values are read before the first write. What waits on the expression
-  stack, and the arguments, are read before a body of several blocks begins.
-- **Structures:** the body copies an argument at its start, so `f(a, &a)` sees the old `a`. The value of a body's only `return`, at its end, is
-  the call's. Where there are several, each copies its value into an object of the caller's. A function whose end is reached without one has
-  no value, and no address to copy from.
-- **Why a copy:** lowering the callee's tokens again at each call was built too. It takes 2% to 6% more cycles for RAD's programs, and
-  12% to 20% more once small functions are inlined as well ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-inline-methods-6090-2026-12-23)).
-- **Programs, in `wf_gates`' `self` gate:** `opt_exec/inline.c` has what the caller's code must keep: arguments, structures, names, control flow, stack objects,
-  constants, calls, and the functions that stay calls. It runs at each level with `--opt-strict`, against clang's output. The object of
-  `opt_exec/inline_sizes.c` shows what a program's output can't: functions written with intrinsics have the same size as with the operators that they stand
-  for, no intrinsic has code of its own, and calls that must stay calls are among the instructions that `objdump` reads. In a build with two
-  planted ones that aren't, the check has to name exactly these.
-- **Random programs:** `wf_opt_diff csmith` and `yarpgen` with `--inline --allow-refusals` make each generated function `always_inline`. Its calls have to
-  take its body, or, with Csmith's odd seeds, may do either.
 
 ## Differential runs (`wf_opt_diff`, #5524)
 
