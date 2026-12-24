@@ -326,6 +326,7 @@ struct WfB1ModuleCtx
     uint32_t tdata_span_count;
     bool has_thread_locals; // some symbol is BUSTER_WF_IR_SYM_TLS
     bool has_returns_twice; // or BUSTER_WF_IR_SYM_RETURNS_TWICE
+    bool has_address_first; // or BUSTER_WF_IR_SYM_ADDRESS_FIRST
     char refusal[80];       // a refusal's message that names something
 
     // Persistent O(1) ident_id -> 16-byte local binding array (reset in O(touched) via loc_dirty[] per function!).
@@ -1246,10 +1247,32 @@ static bool wf_b1_ident_returns_twice(const WfEngine* eng, uint32_t ident_id)
     return result;
 }
 
+// Whether an attribute or a pragma makes the identifier's symbol weak.
+static bool wf_b1_ident_is_weak(const WfEngine* eng, uint32_t ident_id)
+{
+    bool weak = (eng->ident_ty_extra[ident_id] & BUSTER_WF_IDENT_WEAK_BIT) != 0u;
+    for (uint32_t i = 0u; i < eng->pragma_weak_count && !weak; i += 1u)
+    {
+        weak = eng->pragma_weak_ids[i] == ident_id;
+    }
+    return weak;
+}
+
+// Symbol SYM's address may come from the global offset table: wf_outside_addresses_cold decides, once the unit is read.
+static void wf_b1_mark_address_first(WfB1ModuleCtx* mc, uint32_t sym)
+{
+    mc->mod->syms[sym].flags |= BUSTER_WF_IR_SYM_ADDRESS_FIRST;
+    mc->has_address_first = true;
+}
+
 // Symbol SYM is the identifier's from here on.
 static void wf_b1_name_sym(WfB1ModuleCtx* mc, uint32_t ident_id, uint32_t sym)
 {
     mc->ident_to_sym[ident_id] = sym + 1u;
+    if (mc->mod->syms[sym].kind == WF_IR_SYM_GLOBAL_EXTERN && wf_b1_ident_is_weak(mc->eng, ident_id))
+    {
+        wf_b1_mark_address_first(mc, sym);
+    }
     if (wf_b1_ident_returns_twice(mc->eng, ident_id))
     {
         mc->mod->syms[sym].flags |= BUSTER_WF_IR_SYM_RETURNS_TWICE;
@@ -2957,6 +2980,8 @@ static uint32_t wf_b1_addr_of(WfB1FnCtx* fc, WfB1Val v)
         }
         else if (vk == WF_B1_V_FN_SYM)
         {
+            wf_b1_mark_address_first(fc->mc, vid);
+            fc->eng->outside_fns += 1u;
             ptr = wf_b1_emit_checked(fc, WF_IR_OP_SYMADDR, WF_IR_TY_PTR, 0u,
                                      BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
                                      wf_ir_aux_pack(vid, 0u), 0u, 0u);

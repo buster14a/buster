@@ -887,6 +887,7 @@ struct WfOptSymbol
 #define BUSTER_WF_IR_SYM_SIGNATURE_KNOWN UINT8_C(0x04) // ret_ty/param_* form a complete call signature (#5568).
 #define BUSTER_WF_IR_SYM_TLS UINT8_C(0x08) // thread storage duration; the initial bytes are each thread's (#5829)
 #define BUSTER_WF_IR_SYM_RETURNS_TWICE UINT8_C(0x10) // calls of the function can return twice, like setjmp's; not in the IR's text
+#define BUSTER_WF_IR_SYM_ADDRESS_FIRST UINT8_C(0x20) // no operand but an address names it: that may come from the global offset table (#6106); not in the text
 
 #define BUSTER_WF_IR_FN_VARIADIC (UINT32_C(1) << 0)
 #define BUSTER_WF_IR_FN_STATIC (UINT32_C(1) << 1)

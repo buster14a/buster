@@ -539,28 +539,31 @@ static bool wf_opt_abi(const WfGateCfg* cfg)
 // tests/wavefront/opt_exec/thread_local.c with nothing left to -O0's lowering: its accesses to thread-local objects of its own,
 // of another unit and of a shared library print in three threads what clang's do, linked by buster-ld and by clang's linker
 // with a fixed address and without one. So do they with most of its functions left to -O0's lowering, which shares the objects.
-static bool wf_opt_thread_local(const WfGateCfg* cfg)
+// With WEAK the objects are ordinary ones, those from outside weak, and no operand may name one of these (#6106).
+static bool wf_opt_thread_local(const WfGateCfg* cfg, bool weak)
 {
     char log[PATH_MAX], src[3][PATH_MAX], lib[PATH_MAX], main_o[PATH_MAX], obj[3][PATH_MAX], exe[5][PATH_MAX], out[2][PATH_MAX];
+    const char* const kind = weak ? "weak" : "thread";
+    char* const define = weak ? "-DWEAK" : "-DTHREAD";
     static const char* const unit[3] = { "thread_local.c", "thread_local_main.c", "thread_local_lib.c" };
     static const char* const how[5] = { "clang's object", "buster-ld", "clang's linker, -no-pie", "clang's linker, -pie", "buster-ld, mostly -O0's" };
-    snprintf(log, sizeof(log), "%s/opt_thread.log", cfg->tmp_dir);
-    snprintf(lib, sizeof(lib), "%s/libopt_thread.so", cfg->tmp_dir);
-    snprintf(main_o, sizeof(main_o), "%s/opt_thread_main.o", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/opt_%s.log", cfg->tmp_dir, kind);
+    snprintf(lib, sizeof(lib), "%s/libopt_%s.so", cfg->tmp_dir, kind);
+    snprintf(main_o, sizeof(main_o), "%s/opt_%s_main.o", cfg->tmp_dir, kind);
     for (uint32_t i = 0u; i < 3u; i += 1u)
     {
         snprintf(src[i], sizeof(src[i]), "%s/tests/wavefront/opt_exec/%s", cfg->repo, unit[i]);
     }
     for (uint32_t i = 0u; i < 3u; i += 1u)
     {
-        snprintf(obj[i], sizeof(obj[i]), "%s/opt_thread_%u.o", cfg->tmp_dir, i);
-        snprintf(out[i != 0u], sizeof(out[0]), "%s/opt_thread_%u.out", cfg->tmp_dir, i != 0u);
+        snprintf(obj[i], sizeof(obj[i]), "%s/opt_%s_%u.o", cfg->tmp_dir, kind, i);
+        snprintf(out[i != 0u], sizeof(out[0]), "%s/opt_%s_%u.out", cfg->tmp_dir, kind, i != 0u);
     }
-    char* cc_main[] = { (char*)cfg->clang_bin, "-w", "-c", src[1], "-o", main_o, NULL };
-    char* cc_lib[] = { (char*)cfg->clang_bin, "-w", "-shared", "-fPIC", src[2], "-o", lib, NULL };
-    char* cc_ref[] = { (char*)cfg->clang_bin, "-w", "-O2", "-c", src[0], "-o", obj[0], NULL };
-    char* cc_opt[] = { (char*)cfg->wf_opt_cc_bin, "-w", "-O2", "--opt-strict", "-c", src[0], "-o", obj[1], NULL };
-    char* cc_mixed[] = { (char*)cfg->wf_opt_cc_bin, "-w", "-O2", "--bisect-fn=0..100", "-DFALLBACK", "-c", src[0], "-o", obj[2], NULL };
+    char* cc_main[] = { (char*)cfg->clang_bin, "-w", define, "-c", src[1], "-o", main_o, NULL };
+    char* cc_lib[] = { (char*)cfg->clang_bin, "-w", define, "-shared", "-fPIC", src[2], "-o", lib, NULL };
+    char* cc_ref[] = { (char*)cfg->clang_bin, "-w", define, "-O2", "-c", src[0], "-o", obj[0], NULL };
+    char* cc_opt[] = { (char*)cfg->wf_opt_cc_bin, "-w", define, "-O2", "--opt-strict", "-c", src[0], "-o", obj[1], NULL };
+    char* cc_mixed[] = { (char*)cfg->wf_opt_cc_bin, "-w", define, "-O2", "--bisect-fn=0..100", "-DFALLBACK", "-c", src[0], "-o", obj[2], NULL };
     char* const* const cc[5] = { cc_main, cc_lib, cc_ref, cc_opt, cc_mixed };
     bool ok = true;
     for (uint32_t i = 0u; i < 5u && ok; i += 1u)
@@ -568,26 +571,42 @@ static bool wf_opt_thread_local(const WfGateCfg* cfg)
         ok = wf_run_proc(cc[i], cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
         if (!ok)
         {
-            fprintf(stderr, "[self] FAIL: opt_exec/%s doesn't compile:\n", unit[i < 2u ? i + 1u : 0u]);
+            fprintf(stderr, "[self] FAIL: opt_exec/%s %s doesn't compile:\n", unit[i < 2u ? i + 1u : 0u], define);
             wf_print_file_tail(log, 2048u);
         }
     }
+    for (uint32_t i = 1u; i < 3u && ok && weak; i += 1u)
+    {
+        static const char direct[] = ".rela.text 2 "; // R_X86_64_PC32
+        WfFxLines lines = wf_fx_view(obj[i], WF_FX_RELOCATIONS);
+        ok = lines.ok && lines.count != 0u;
+        for (uint32_t k = 0u; k < lines.count && ok; k += 1u)
+        {
+            const char* const symbol = lines.line[k] + sizeof(direct) - 1u;
+            ok = strncmp(lines.line[k], direct, sizeof(direct) - 1u) != 0 || (strncmp(symbol, "other_", 6u) != 0 && strncmp(symbol, "lib_", 4u) != 0);
+            if (!ok)
+            {
+                fprintf(stderr, "[self] FAIL: opt_exec/thread_local.c %s: code names a weak symbol from outside directly: %s\n", define, lines.line[k]);
+            }
+        }
+        wf_fx_free(&lines);
+    }
     for (uint32_t i = 0u; i < 5u && ok; i += 1u)
     {
-        snprintf(exe[i], sizeof(exe[i]), "%s/opt_thread_%u", cfg->tmp_dir, i);
+        snprintf(exe[i], sizeof(exe[i]), "%s/opt_%s_exe_%u", cfg->tmp_dir, kind, i);
         char* ld[] = { obj[i == 0u ? 0u : i == 4u ? 2u : 1u], main_o, lib, "-lpthread", "-o", exe[i], i == 3u ? "-pie" : NULL, NULL };
         ok = wf_link(cfg, ld, i != 1u && i != 4u, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe[i], cfg->tmp_dir, out[i != 0u]) == 0 &&
              (i == 0u || wf_files_equal(out[0], out[1]));
         if (!ok)
         {
-            fprintf(stderr, "[self] FAIL: opt_exec/thread_local.c, linked by %s, doesn't run or doesn't print what clang's does:\n", how[i]);
+            fprintf(stderr, "[self] FAIL: opt_exec/thread_local.c %s, linked by %s, doesn't run or doesn't print what clang's does:\n", define, how[i]);
             wf_print_file_tail(log, 2048u);
         }
     }
     if (ok)
     {
-        printf("  [self] thread-local objects from buster-wf-opt -O2 (#5994: this unit's, another's and a shared library's, in three threads; "
-               "buster-ld, -no-pie and -pie) PASS\n");
+        printf("  [self] %s from buster-wf-opt -O2 (%s: %s's and a shared library's, in three threads; buster-ld, -no-pie and -pie) PASS\n",
+               weak ? "weak objects" : "thread-local objects", weak ? "#6106" : "#5994", weak ? "another unit" : "this unit's, another");
     }
     return ok;
 }
@@ -688,19 +707,19 @@ static bool wf_opt_late_refusals(const WfGateCfg* cfg)
     return ok;
 }
 
-// The pragma fixtures (#5303, #6124) with the optimizing driver: the symbols of weak.c, visibility_negative.c and body.c.
-static bool wf_opt_pragmas(const WfGateCfg* cfg)
+// Fixture suite SUITE with the optimizing driver. PASS says what it shows.
+static bool wf_opt_suite(const WfGateCfg* cfg, const char* suite, const char* pass)
 {
     char log[PATH_MAX];
-    snprintf(log, sizeof(log), "%s/opt_pragma.log", cfg->tmp_dir);
-    const bool ok = wf_wait_proc(wf_fx_start(cfg, "pragma", cfg->wf_opt_cc_bin, "-O2", log, NULL, 0u, 120u)) == 0;
+    snprintf(log, sizeof(log), "%s/opt_%s.log", cfg->tmp_dir, suite);
+    const bool ok = wf_wait_proc(wf_fx_start(cfg, suite, cfg->wf_opt_cc_bin, "-O2", log, NULL, 0u, 120u)) == 0;
     if (ok)
     {
-        printf("  [self] pragma fixtures (#5303, #6124: weak and visibility, inside functions too) from buster-wf-opt -O2 against clang's symbols PASS\n");
+        printf("  [self] %s PASS\n", pass);
     }
     else
     {
-        fprintf(stderr, "[self] FAIL: wf_gates --fixture pragma with buster-wf-opt -O2:\n");
+        fprintf(stderr, "[self] FAIL: wf_gates --fixture %s with buster-wf-opt -O2:\n", suite);
         wf_print_file_tail(log, 4096u);
     }
     return ok;
@@ -1876,11 +1895,13 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool abi = wf_opt_abi(cfg);
     const bool wide_abi = wf_opt_wide_abi(cfg);
     const bool wide_local = wf_opt_wide_local(cfg);
-    const bool thread_local_objects = wf_opt_thread_local(cfg);
+    const bool thread_local_objects = wf_opt_thread_local(cfg, false);
+    const bool weak_objects = wf_opt_thread_local(cfg, true);
     const bool sema = wf_opt_sema(cfg);
-    const bool pragmas = wf_opt_pragmas(cfg);
+    const bool pragmas = wf_opt_suite(cfg, "pragma", "pragma fixtures (#5303, #6124: weak and visibility, inside functions too) from buster-wf-opt -O2 against clang's symbols");
+    const bool outside = wf_opt_suite(cfg, "outside", "addresses of functions and weak symbols from outside (#6106) from buster-wf-opt -O2 against clang's");
     const bool values = wf_opt_values(cfg);
-    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && isa && unseen && atomic && abi && wide_abi && wide_local && thread_local_objects && sema && pragmas && values;
+    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && isa && unseen && atomic && abi && wide_abi && wide_local && thread_local_objects && weak_objects && sema && pragmas && outside && values;
 }
 
 // ---------------------------------------------------------------------------
