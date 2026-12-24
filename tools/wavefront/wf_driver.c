@@ -813,13 +813,15 @@ static bool wf_test_reloc_index_text(char* dst, uint64_t cap, uint64_t* pos, uin
         { "int* v[] = {", "int* t[] = {", "int* w[] = {" },
         { "int* t[] = {", "int* v[] = {", "int* w[] = {" },
     };
-    bool ok = wf_test_medium_emit(dst, cap, pos, "int x[512], y[512];\n");
+    bool ok = wf_test_medium_emit(dst, cap, pos, "int x[513], y[512];\n");
     for (uint32_t a = 0u; a < 3u; a += 1u)
     {
         ok = ok && wf_test_medium_emit(dst, cap, pos, "%s\n", arrays[kind][a]);
         for (uint32_t i = 0u; ok && i < 512u; i += 1u)
         {
-            ok = wf_test_medium_emit(dst, cap, pos, "[%u] = &x[%u],\n", kind % 2u == 0u ? i : i * 5u % 512u, i);
+            // Every sixth has a number first, whose bytes the second text's 0 has to replace.
+            const uint32_t e = kind % 2u == 0u ? i : i * 5u % 512u;
+            ok = wf_test_medium_emit(dst, cap, pos, (e + 1u) % 6u == 0u ? "[%u] = (int*)0x%x,\n" : "[%u] = &x[%u],\n", e, i + 1u);
         }
         for (uint32_t i = 512u; ok && i > 0u; i -= 1u)
         {
@@ -894,6 +896,13 @@ static bool wf_test_reloc_index(void)
                 }
             }
             wrong += found == 342u ? 0u : 1u;
+            // The elements without an address are null pointers: their bytes are 0 too.
+            for (uint32_t e = 0u; e < 512u && base != UINT32_MAX; e += 1u)
+            {
+                uint64_t bytes = 0u;
+                memcpy(&bytes, (tls ? eng.tdata : eng.data_sec) + base + 8u * e, sizeof(bytes));
+                wrong += seen[e] != 0u || bytes == 0u ? 0u : 1u;
+            }
         }
         ok = ok && wrong == 0u;
         if (!ok)
