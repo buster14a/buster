@@ -211,7 +211,7 @@ inlined_struct_returns_pointer|a returned value's type is incompatible with the 
 struct_returns_pointer|a returned value's type is incompatible with the function's structure or vector type|cc accepts, #5564|typedef struct { char c[12]; } R; R f(R* p) { return p; }
 atomic_type_and_more|this parenthesized declarator of a local variable is not supported||int f(void) { _Atomic(int x) t = 1; return t; }
 vla_extent_and_more|unexpected 'static' after 'n'||int f(int n) { int a[n static]; a[0] = 1; return a[0]; }
-static_array_string_of_another_type|unexpected ',' after '"..."'||int f(void) { static long a[] = "t", b = 1; return a[0]; }
+static_array_string_of_another_type|array initialized from a string literal of another element type||int f(void) { static long a[] = "t", b = 1; return a[0]; }
 va_arg_without_comma|unexpected 'T' after 'ap'||typedef long T; long f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap T); }
 vector_function_name_index|a vector converts only to and from a vector or an integer of its size||typedef float V __attribute__((vector_size(32))); V r(int); float f(void) { return r[0]; }
 incomplete_assigned_from_int|a struct or union value cannot be converted to a scalar type||struct S; int f(struct S* s) { return *s = 0; }
