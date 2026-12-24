@@ -4,6 +4,7 @@
 // while width 32 remains unsigned int. The signed bit-field and ordinary unsigned object are controls.
 // The last ten keep the promoted type where the value waits in the frame under pending operands, and where it is
 // the value of an assignment to the field (#6287).
+// The type of an assignment in an unevaluated operand stays the field's declared one.
 // bitfield_promote_main.c prints every expression; the values suite compares them with clang.
 
 struct BpFields
@@ -102,4 +103,12 @@ void bp_values(long* longs, double* doubles)
     longs[54] = m3 / (w.thirty_one += a);
     longs[55] = m3 / (w.thirty_two = 7);
     longs[56] = e + (d + (c + (b + (m3 / (w.three -= b)))));
+
+    longs[57] = _Generic((w.three = 1), int: 1, unsigned: 2, default: 3);
+    longs[58] = _Generic((w.three += 1), int: 1, unsigned: 2, default: 3);
+    longs[59] = _Generic((w.sfour = 1), int: 1, unsigned: 2, default: 3);
+    longs[60] = _Generic((w.sfour -= 1), int: 1, unsigned: 2, default: 3);
+    longs[61] = _Generic((w.thirty_two = 1), int: 1, unsigned: 2, default: 3);
+    longs[62] = _Generic((w.thirty_two += 1), int: 1, unsigned: 2, default: 3);
+    longs[63] = (long)(sizeof(w.three = 1) * 10 + sizeof(w.thirty_two += 1));
 }
