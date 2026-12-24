@@ -853,7 +853,8 @@ static WfB1Val wf_sink_eval_undeclared_ident_cold(WfB1SinkCtx* sink, uint32_t id
         else if ((nl == 16u && (memcmp(nm, "__builtin_memcpy", 16u) == 0 || memcmp(nm, "__builtin_memset", 16u) == 0)) ||
                  (nl == 17u && memcmp(nm, "__builtin_memmove", 17u) == 0))
         {
-            const char* const std_nm = nm + 10;
+            // NM stands in the source, where nothing ends it.
+            const char* const std_nm = nl == 17u ? "memmove" : nm[13] == 's' ? "memset" : "memcpy";
             const uint32_t sym = wf_opt_mod_add_sym(fc->mc->mod, std_nm, WF_IR_SYM_FUNC_EXTERN, WF_IR_TY_PTR);
             iv = wf_b1_v_make_fn_sym(sym, 0u, wf_ty_ptr(wf_ty_void(), 0u), 0u);
         }
