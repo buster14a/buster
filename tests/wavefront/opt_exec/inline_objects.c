@@ -97,6 +97,19 @@ NOINLINE L variables(int k, L x)
 static L choose(int k, L x) { L a = x, b = x + 1, c[2] = { x + 2, x + 3 }; L* p = k ? &a : &b; if (k > 1) { p = k > 2 ? c + 1 : p; *p += 10; } return *p * 3 + a + b + c[0] + c[1]; }
 NOINLINE L chosen_object(int k, L x) { return choose(k, x) * 5 + choose(k + 1, x) * 7 + choose(3 - k, x + 1); }
 
+// More objects than a caller reserves places for: each body has two, too large for the ones before.
+#define TEN(X, n) X(n##0) X(n##1) X(n##2) X(n##3) X(n##4) X(n##5) X(n##6) X(n##7) X(n##8) X(n##9)
+#define MANY(X) TEN(X, 1) TEN(X, 2) TEN(X, 3) TEN(X, 4) TEN(X, 5) TEN(X, 6) TEN(X, 7) TEN(X, 8) TEN(X, 9) TEN(X, 10) TEN(X, 11) TEN(X, 12) TEN(X, 13) TEN(X, 14) TEN(X, 15)
+#define LARGER(n) static inline __attribute__((always_inline)) L larger##n(int k, L x) { L a[n], b[n]; a[0] = x; b[n - 1] = x + n; L* p = k & 1 ? a : b + n - 1; if (k & 2) { *p += 7; } return *p + a[0] + b[n - 1]; }
+MANY(LARGER)
+NOINLINE L many_objects(int k, L x)
+{
+    L s = 0;
+#define CALL(n) s = s * 3 + larger##n(k, x + s);
+    MANY(CALL)
+    return s;
+}
+
 // The frame is full of other bytes before each function with initializers runs.
 NOINLINE void dirty(void) { volatile unsigned char b[1024]; for (size_t i = 0; i < sizeof(b); i++) { b[i] = 0xA5; } }
 NOINLINE L read(const void* p, size_t n) { L s = 0; for (size_t i = 0; i < n; i++) { s = s * 31 + ((const unsigned char*)p)[i]; } return s; }
@@ -173,7 +186,7 @@ NOINLINE L direct(L x) { return in_table(x) + returned(x) * 3 + compared(x) * 5 
 int main(void)
 {
 #define SHOW(call) printf("%s %ld\n", #call, (long)(call))
-    for (int k = 0; k < 4; k++) { SHOW(pending(k, 7, 40)); SHOW(variables(k, 12)); SHOW(chosen_object(k, 5)); }
+    for (int k = 0; k < 4; k++) { SHOW(pending(k, 7, 40)); SHOW(variables(k, 12)); SHOW(chosen_object(k, 5)); SHOW(many_objects(k, 5)); }
 #define ALL(X) X(all_of_two) X(first_of_two) X(second_of_two) X(turned) X(given_twice) X(only_one_twice) X(all_of_array) X(three_of_array) X(last_of_array) X(range_of_array) \
     X(eight) X(seven_of_eight) X(nine) X(eight_of_nine) X(nested) X(nested_less) X(nested_text) X(nested_flat) X(whole_member) X(bits) X(bits_less) X(chosen) \
     X(chosen_first) X(called) X(called_first) X(volatile_one) X(literal) X(one_of_union)

@@ -130,7 +130,6 @@ struct WfInlFn
     uint32_t uses;    // the calls of it by its name that the unit has
     uint32_t calls;   // the functions of the unit that it calls by their names, in WfInline.calls
     uint32_t call_count;
-    uint64_t joined;  // the parameters that a two-way phi has as an operand, and the last bit for those behind the first 63
     uint16_t flags;   // enum WfInlFlag
     uint8_t state;    // enum WfInlState
 };
@@ -237,15 +236,16 @@ struct WfInlObject
     uint32_t align;
 };
 
-// Which ordinary functions go into their callers, by the rows that they have.
+// Which ordinary functions go into their callers, by their size: the rows that they have, and CALL more for each call that is left in them,
+// since that is where the time goes.
 typedef struct WfInlRule WfInlRule;
 struct WfInlRule
 {
+    uint32_t call;
     uint32_t rows; // everywhere
     uint32_t loop; // in a loop
     uint32_t few;  // where the unit's calls of it bring no more than COST rows together
     int32_t cost;
-    uint32_t once; // where a static function has only one call
 };
 
 typedef struct WfInline WfInline;
@@ -844,10 +844,11 @@ static bool wf_opt_mod_init_for_engine(WfOptModule* mod, const WfEngine* eng, si
         const size_t huge = (size_t)(UINT64_C(2) << 20);
         const size_t half = huge >> 1;
         const bool pop_wr = !eng->lazy_static_fns;
-        // What will be touched, as measured: the longest body has more rows for a token than the average one. In front are B1's tables
-        // for the unit, if they aren't behind the tokens, and B2's for one function.
+        // What will be touched, as measured: the longest body has more rows for a token than the average one, and the inliner keeps the rows of
+        // small functions. In front are B1's tables for the unit, if they aren't behind the tokens, and B2's for one function.
         const size_t longest = eng->opt != NULL ? eng->opt->store.tok_longest : 0u;
-        const size_t est_rows = all ? (size_t)tok_tot * 2u / 5u : longest * 4u / 5u;
+        const bool inlines = eng->opt != NULL && !eng->opt->cfg.no_inline;
+        const size_t est_rows = all ? (size_t)tok_tot * 2u / 5u : longest * 4u / 5u + (inlines ? tok_tot / 14u : 0u);
         const size_t est_tables = all ? (size_t)tok_tot * 5u : longest * 30u;
         const size_t est_inst = est_rows * sizeof(WfOptInst);
         const size_t huge_inst = est_inst >= half ? ((est_inst + half) & ~(huge - 1u)) : 0u;

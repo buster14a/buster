@@ -21,9 +21,6 @@ typedef unsigned U;
 #define S4 S2 S2
 #define S8 S4 S4
 #define S16 S8 S8
-#define S32 S16 S16
-#define S64 S32 S32
-#define S256 S64 S64 S64 S64
 #define BODY(steps) (U x) { steps return x; }
 
 // By the rows: 8 where the code may not grow, 24 anywhere. Each is called often enough not to be one of a few.
@@ -37,11 +34,11 @@ U cccc_five_steps(U x) { return CALLS(f_five_steps); }
 U f_external BODY(S4)
 U cbcc_external(U x) { return CALLS(f_external); }
 
-// In a loop: 48.
-static U f_nine_steps BODY(S8 S1)
-U cbcc_nine_steps(U x, int n) { for (int i = 0; i < n; i++) { x = CALLS(f_nine_steps); } return x; }
+// In a loop: 56.
 static U f_ten_steps BODY(S8 S2)
-U cccc_ten_steps(U x, int n) { while (n-- > 0) { x = CALLS(f_ten_steps); } return x; }
+U cbcc_ten_steps(U x, int n) { for (int i = 0; i < n; i++) { x = CALLS(f_ten_steps); } return x; }
+static U f_eleven_steps BODY(S8 S2 S1)
+U cccc_eleven_steps(U x, int n) { while (n-- > 0) { x = CALLS(f_eleven_steps); } return x; }
 static U f_condition BODY(S8)
 U cbcc_condition(U x) { int n = 0; while (f_condition(x) > 9u && n < 5) { x = x * 7u + f_condition(x) + f_condition(x + 1u) + f_condition(x + 2u) + f_condition(x + 3u) + f_condition(x + 4u); n++; } return x; }
 static U f_step BODY(S8)
@@ -58,6 +55,21 @@ static U f_behind_while BODY(S8)
 U cccc_behind_while(U x) { while (x < 3u) { x++; } return SIX(f_behind_while); }
 static U f_behind_do BODY(S8)
 U cccc_behind_do(U x) { do { x += 9u; } while (x < 5u); return SIX(f_behind_do); }
+
+// A call that is left in the body counts as 12 rows more. These have 13 rows with one, 12 without, and 10 with one, and so many calls that
+// they aren't a few.
+static __attribute__((noinline)) U far BODY(S1)
+static U f_call_after_two(U x) { S2 return far(x); }
+U cccc_call_after_two(U x) { x = CALLS(f_call_after_two); return CALLS(f_call_after_two); }
+static U f_two_steps BODY(S2)
+U cbcc_two_steps(U x) { x = CALLS(f_two_steps); return CALLS(f_two_steps); }
+static U f_call_after_one(U x) { S1 return far(x ^ 5u); }
+U cbcc_call_after_one(U x) { x = CALLS(f_call_after_one); return CALLS(f_call_after_one); }
+// In a loop: 29 rows with two calls, and 34.
+static U f_two_calls_inside(U x) { S4 x = far(x); S1 return far(x); }
+U cbcc_two_calls_inside(U x, int n) { while (n-- > 0) { x = CALLS(f_two_calls_inside); } return x; }
+static U f_two_calls_more(U x) { S4 x = far(x); S2 return far(x); }
+U cccc_two_calls_more(U x, int n) { while (n-- > 0) { x = CALLS(f_two_calls_more); } return x; }
 
 // By what all calls together add: 100 rows, less the function itself if it is static. So 27 rows fit five times, but not six.
 static U f_fits_five BODY(S4 S1)
@@ -76,22 +88,22 @@ U cccc_two_larger(U x) { return f_two_larger(f_two_larger(x)); }
 static U f_two_calls BODY(S2)
 U bbcc_two_calls(U x) { return f_two_calls(f_two_calls(x)); }
 
-// A static function's only call: 96 rows where the code may not grow, and 4,000 elsewhere. But the caller grows by no more than 2,000 rows and
-// one for each token of its own.
+// A static function's only call adds nothing, up to 96 rows. An external function has its own code as well.
 static U f_once BODY(S16 S2)
 U bbcc_once(U x) { return f_once(x); }
-static U f_once_more BODY(S16 S4)
-U cbcc_once_more(U x) { return f_once_more(x); }
-static U f_once_large BODY(S256 S64 S64 S8)
-U cbcc_once_large(U x) { return f_once_large(x); }
-static U f_once_too_large BODY(S256 S64 S64 S32)
-U cccc_once_too_large(U x) { return f_once_too_large(x); }
-U f_external_once BODY(S32)
-U cccc_external_once(U x) { return f_external_once(x); }
-// A table has its address, so its code stays whatever its only call does.
-static U f_in_table BODY(S16 S16)
+static U f_once_more BODY(S16 S2 S1)
+U cccc_once_more(U x) { return f_once_more(x); }
+U f_external_once BODY(S16 S2)
+U cbcc_external_once(U x) { return f_external_once(x); }
+// So has one that a table refers to.
+static U f_in_table BODY(S16)
 U (*const table[1])(U) = { f_in_table };
-U cccc_in_table(U x) { return f_in_table(x); }
+U cbcc_in_table(U x) { return f_in_table(x); }
+// Where the code gets no larger, a call that is left doesn't count: these have 89 rows and that call.
+static U f_once_calling(U x) { S16 S1 return far(x); }
+U bbcc_once_calling(U x) { return f_once_calling(x); }
+static U f_twice_calling(U x) { S16 S1 return far(x); }
+U cccc_twice_calling(U x) { return f_twice_calling(f_twice_calling(x)); }
 
 // `inline` counts for -fno-inline-functions.
 static inline U f_hinted BODY(S4)
@@ -155,6 +167,8 @@ static U f_static(U x) { static U n = 3; n += x; return n; }
 U cccc_static(U x) { return f_static(x); }
 static U f_name(U x) { return x + (U)__func__[2]; }
 U cccc_name(U x) { return f_name(x); }
+static U f_label(U x) { here:; return x + (U)(&&here != 0); }
+U cccc_label(U x) { return f_label(x); }
 static __attribute__((noipa)) U f_noipa BODY(S1)
 U cccc_noipa(U x) { return f_noipa(x); }
 static __attribute__((optnone)) U f_optnone BODY(S1)
@@ -220,12 +234,13 @@ int main(void)
 {
 #define SHOW(call) printf("%s %u\n", #call, call)
     U x = 12345;
-    SHOW(bbcc_one_step(x)); SHOW(cbcc_four_steps(x)); SHOW(cccc_five_steps(x)); SHOW(cbcc_external(x)); SHOW(cbcc_nine_steps(x, 7)); SHOW(cccc_ten_steps(x, 7));
+    SHOW(bbcc_one_step(x)); SHOW(cbcc_four_steps(x)); SHOW(cccc_five_steps(x)); SHOW(cbcc_external(x)); SHOW(cbcc_ten_steps(x, 7)); SHOW(cccc_eleven_steps(x, 7));
+    SHOW(cccc_call_after_two(x)); SHOW(cbcc_two_steps(x)); SHOW(cbcc_call_after_one(x)); SHOW(cbcc_two_calls_inside(x, 3)); SHOW(cccc_two_calls_more(x, 3));
     SHOW(cbcc_condition(x)); SHOW(cbcc_step(x)); SHOW(cbcc_do(x)); SHOW(cccc_before(x)); SHOW(cccc_behind_for(x)); SHOW(cccc_behind_while(x)); SHOW(cccc_behind_do(x)); SHOW(cbcc_fits_five(x)); SHOW(cccc_fits_not_six(x)); SHOW(cbcc_external_four(x));
-    SHOW(cccc_external_five(x)); SHOW(cbcc_two_large(x)); SHOW(cccc_two_larger(x)); SHOW(bbcc_two_calls(x)); SHOW(bbcc_once(x)); SHOW(cbcc_once_more(x)); SHOW(cbcc_once_large(x));
-    SHOW(cccc_once_too_large(x)); SHOW(cccc_external_once(x)); SHOW(cccc_in_table(x)); SHOW(table[0](x)); SHOW(cbcb_hinted(x)); SHOW(cccc_never_mind(x)); SHOW(bbbb_always(x));
+    SHOW(cccc_external_five(x)); SHOW(cbcc_two_large(x)); SHOW(cccc_two_larger(x)); SHOW(bbcc_two_calls(x)); SHOW(bbcc_once(x)); SHOW(cccc_once_more(x));
+    SHOW(cbcc_external_once(x)); SHOW(cbcc_in_table(x)); SHOW(table[0](x)); SHOW(bbcc_once_calling(x)); SHOW(cccc_twice_calling(x)); SHOW(cbcb_hinted(x)); SHOW(cccc_never_mind(x)); SHOW(bbbb_always(x));
     SHOW(cbcc_outer(x)); SHOW(cccc_inside(x)); SHOW(cbcc_passed(x)); SHOW(cccc_passed_large(x)); SHOW(cccc_passed_too(x)); SHOW(cccc_parentheses(x)); SHOW(cccc_weak(x)); SHOW(cccc_pragma(x)); SHOW(cccc_variable(x));
-    SHOW(cccc_dots(x)); SHOW(bbbb_leaf(x)); SHOW(cccc_mutual(x)); SHOW(larger_ones(x)); SHOW(bbcc_first_call(x)); SHOW(cccc_twice(x)); SHOW(cccc_target(x)); SHOW(cccc_static(x)); SHOW(cccc_static(x)); SHOW(cccc_name(x)); SHOW(cccc_noipa(x)); SHOW(cccc_optnone(x));
+    SHOW(cccc_dots(x)); SHOW(bbbb_leaf(x)); SHOW(cccc_mutual(x)); SHOW(larger_ones(x)); SHOW(bbcc_first_call(x)); SHOW(cccc_twice(x)); SHOW(cccc_target(x)); SHOW(cccc_static(x)); SHOW(cccc_static(x)); SHOW(cccc_name(x)); SHOW(cccc_label(x)); SHOW(cccc_noipa(x)); SHOW(cccc_optnone(x));
     SHOW(cccc_cold(x)); SHOW(bbcc_cold_small(x)); SHOW(bbcc_kilobyte(x)); SHOW(cccc_more_bytes(x)); SHOW(bbcc_fifth_larger(x)); SHOW(cccc_sixth_larger(x)); SHOW(bbcc_fifth_smaller(x)); SHOW(cccc_many(x)); SHOW(cbcc_fewer(x));
     SHOW(frame_one(x)); SHOW(frame_eight(x));
     return 0;

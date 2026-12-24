@@ -154,6 +154,18 @@ int written_off(const int* p, int n) { return p[1]; }
 static inline __attribute__((always_inline)) int sides(int x, int k) { return (k && x > 3) || k == 2 ? x + k : x - k; }
 int wrapped_sides(int x) { return sides(x, 0); }
 int written_sides(int x) { return x; }
+// Arguments that say nothing: the body's blocks follow each other as they would in a function of their own, and its variables have as many moves.
+#define STEPS_BACK { int r = a; while (r > b) { r -= b; if (r & 1) { b += 3; } } { const int c = r * 3; if (c > a) { r ^= c; } } return r + b; }
+static inline __attribute__((always_inline)) int steps_back(int a, int b) STEPS_BACK
+int wrapped_nothing_told(int a, int b) { return steps_back(a, b); }
+int written_nothing_told(int a, int b) STEPS_BACK
+#define LARGEST { if (a < b) { a = b; } if (a < c) { a = c; } return a; }
+static inline __attribute__((always_inline)) int largest(int a, int b, int c) LARGEST
+int wrapped_largest(int a, int b, int c) { return largest(a, b, c); }
+int written_largest(int a, int b, int c) LARGEST
+static inline __attribute__((always_inline)) int steps(int a, int b) { int r = a * 2; if (a > 3) { r += b; } if (b > a) { r ^= b; } return r; }
+int wrapped_both_ways(int a, int b) { int r = steps(a, b); int s = steps(b, a); return r + s; }
+int written_both_ways(int a, int b) { int r = a * 2; if (a > 3) { r += b; } if (b > a) { r ^= b; } int s = b * 2; if (b > 3) { s += a; } if (a > b) { s ^= a; } return r + s; }
 
 // Functions that are arguments: called directly or by a function that is one itself, chosen by a size, and defined later. The
 // condition of the choice is constant, so the other function needn't exist.
