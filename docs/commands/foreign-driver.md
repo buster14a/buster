@@ -126,6 +126,8 @@ requirements. [Command index](README.md).
   `.eh_frame` where it names only that, or after an orphan `.eh_frame`. Without
   `PHDRS` the header gets its own `PT_GNU_EH_FRAME`; with `PHDRS` the script
   declares it or goes without, as GNU ld does.
+  `-m elf_i386` writes ELF32 through a `-T` script's layout alone, and is refused
+  without one, as the fixed layout is ELF64 (#6016).
   Literals and constants are merged ([guide](foreign-literals.md)), CIEs pooled
   and the debug sections' strings merged by default, as the other linkers do
   (#5841): `--no-merge-strings`, `--no-dedup-unwind` and

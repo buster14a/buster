@@ -2003,6 +2003,13 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         driver->command.wrap_count = driver->wrap_count;
         driver->no_inputs = failure.error == FOREIGN_ERROR_NONE && driver->command.argument_count == 0;
         valid = failure.error == FOREIGN_ERROR_NONE && !driver->no_inputs && driver->entry.length <= UINT32_MAX;
+        // Only a script's layout is written as ELF32 (ExecutableOptions.elf32): the fixed one would put 32-bit code in an
+        // ELF64 file, which runs it in 64-bit mode (#6016). After the inputs, so that `-m elf_i386 -V` alone still answers.
+        if (valid && driver->elf32 && driver->script == NULL)
+        {
+            fprintf(stderr, "link-foreign: -m elf_i386 is taken only with a linker script that lays out the output (-T): the default layout is written as ELF64 alone\n");
+            valid = false;
+        }
         driver->command.elf32 = driver->elf32;
         if (valid && driver->refuse_shlib_undefined)
         {
