@@ -675,7 +675,7 @@ static void wf_vl_run(WfFx* fx, const char* stage, uint32_t count, WfVlJob* job)
         fflush(stdout);
         for (uint32_t w = 0u; w < workers; w += 1u)
         {
-            pids[w] = fork();
+            pids[w] = wf_fork_worker();
             if (pids[w] == 0)
             {
                 for (uint32_t i = __atomic_fetch_add(&board->next, 1u, __ATOMIC_RELAXED); i < count; i = __atomic_fetch_add(&board->next, 1u, __ATOMIC_RELAXED))
