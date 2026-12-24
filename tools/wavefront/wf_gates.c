@@ -229,17 +229,43 @@ struct WfProcLimit
     pid_t pid;
     uint32_t sec;
     double start;
+    bool reaped;
     char command[200];
 };
 static WfProcLimit wf_proc_limits[BUSTER_WF_LIMIT_SLOTS];
 
+// PID's entry, or else NULL: the first from its number's slot on, past the entries of other processes.
+static WfProcLimit* wf_limit_find(pid_t pid)
+{
+    WfProcLimit* result = NULL;
+    for (uint32_t i = 0u; i < BUSTER_WF_LIMIT_SLOTS && result == NULL; i += 1u)
+    {
+        WfProcLimit* const limit = &wf_proc_limits[((uint32_t)pid + i) % BUSTER_WF_LIMIT_SLOTS];
+        result = limit->pid == pid ? limit : NULL;
+    }
+    return result;
+}
+
+// A process that has not been waited for keeps its entry, however many start and end meanwhile: with every entry held by one,
+// the gates end here.
 static void wf_limit_note(pid_t pid, char* const* argv, uint32_t timeout_sec)
 {
     if (pid > 0)
     {
-        WfProcLimit* const limit = &wf_proc_limits[(uint32_t)pid % BUSTER_WF_LIMIT_SLOTS];
+        WfProcLimit* limit = NULL;
+        for (uint32_t i = 0u; i < BUSTER_WF_LIMIT_SLOTS && limit == NULL; i += 1u)
+        {
+            WfProcLimit* const slot = &wf_proc_limits[((uint32_t)pid + i) % BUSTER_WF_LIMIT_SLOTS];
+            limit = slot->pid == 0 || slot->pid == pid || slot->reaped ? slot : NULL;
+        }
+        if (limit == NULL)
+        {
+            fprintf(stderr, "[time] FAIL: %u commands have not been waited for: no room for another's time limit\n", BUSTER_WF_LIMIT_SLOTS);
+            exit(1);
+        }
         const char* const slash = strrchr(argv[0], '/');
         limit->pid = pid;
+        limit->reaped = false;
         limit->sec = timeout_sec;
         limit->start = wf_now_sec();
         size_t n = 0u;
@@ -254,22 +280,22 @@ static void wf_limit_note(pid_t pid, char* const* argv, uint32_t timeout_sec)
 // Whether PID, which SIGALRM has just ended, ran out of its time: not when it had no limit or had not reached it.
 static bool wf_limit_reached(pid_t pid)
 {
-    const WfProcLimit* const limit = &wf_proc_limits[(uint32_t)pid % BUSTER_WF_LIMIT_SLOTS];
-    return limit->pid == pid && limit->sec != 0u && wf_now_sec() - limit->start >= (double)limit->sec - 0.05;
+    const WfProcLimit* const limit = wf_limit_find(pid);
+    return limit != NULL && limit->sec != 0u && wf_now_sec() - limit->start >= (double)limit->sec - 0.05;
 }
 
 // Says that SIGALRM ended PID, TIMED_OUT if as its time limit: its log is often empty, and the caller's message reads as a failed
 // check.
 static void wf_limit_report(pid_t pid, bool timed_out)
 {
-    const WfProcLimit* const limit = &wf_proc_limits[(uint32_t)pid % BUSTER_WF_LIMIT_SLOTS];
+    const WfProcLimit* const limit = wf_limit_find(pid);
     if (timed_out)
     {
         fprintf(stderr, "[time] FAIL: ran out of time after %u s, before it could pass or fail: %s\n", limit->sec, limit->command);
     }
     else
     {
-        fprintf(stderr, "[time] FAIL: ended by a SIGALRM that is not known to be its time limit's: %s\n", limit->pid == pid ? limit->command : "an earlier command");
+        fprintf(stderr, "[time] FAIL: ended by a SIGALRM that is not known to be its time limit's: %s\n", limit != NULL ? limit->command : "an earlier command");
     }
 }
 
@@ -560,6 +586,8 @@ static int wf_wait_proc_end(pid_t pid, double* cpu_sec, bool* timed_out)
         {
             ended = wait4(pid, &status, 0, &usage);
         } while (ended < 0 && errno == EINTR);
+        // Another failure leaves the entry: the process may still run.
+        WfProcLimit* const limit = ended == pid || (ended < 0 && errno == ECHILD) ? wf_limit_find(pid) : NULL;
         if (ended == pid && WIFEXITED(status))
         {
             result = WEXITSTATUS(status);
@@ -574,6 +602,10 @@ static int wf_wait_proc_end(pid_t pid, double* cpu_sec, bool* timed_out)
             {
                 (void)nanosleep(&pause, NULL);
             }
+        }
+        if (limit != NULL)
+        {
+            limit->reaped = true;
         }
     }
     if (cpu_sec != NULL)
@@ -3239,6 +3271,33 @@ static bool wf_gate_self_limit(const WfGateCfg* cfg)
     char path[PATH_MAX];
     snprintf(path, sizeof(path), "%s/limit.pid", cfg->tmp_dir);
     bool ok = true;
+    // Two processes whose numbers share a slot, above any that Linux gives: each keeps its own limit.
+    char* noted[] = { "noted", NULL };
+    const pid_t first = (pid_t)(1u << 30);
+    const pid_t second = first + (pid_t)BUSTER_WF_LIMIT_SLOTS;
+    wf_limit_note(first, noted, 60u);
+    wf_limit_note(second, noted, 30u);
+    WfProcLimit* const a = wf_limit_find(first);
+    WfProcLimit* const b = wf_limit_find(second);
+    if (a == NULL || b == NULL || a->sec != 60u || b->sec != 30u)
+    {
+        fprintf(stderr, "[self] FAIL: a later process took the time limit of one that still runs\n");
+        ok = false;
+    }
+    if (a != NULL && b != NULL)
+    {
+        // A third one takes the entry of the one that was waited for, past the one that still runs.
+        const pid_t third = second + (pid_t)BUSTER_WF_LIMIT_SLOTS;
+        b->reaped = true;
+        wf_limit_note(third, noted, 10u);
+        if (wf_limit_find(third) != b || wf_limit_find(first) != a || a->sec != 60u)
+        {
+            fprintf(stderr, "[self] FAIL: the entry of a process that was waited for isn't reused past one that still runs\n");
+            ok = false;
+        }
+        a->reaped = true;
+        b->reaped = true;
+    }
     for (uint32_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); i += 1u)
     {
         char* av[] = { "bash", "-c", (char*)cases[i].script, NULL };
