@@ -2,6 +2,8 @@
 #
 #   flags NAME FLAG...            a set of flags, which a program names as @NAME
 #   program NAME FILE FLAG...     what is parsed: together the programs compile every file below
+#   like NAME OLD...              the program NAME is new in this table and may have the circles that OLD had in the one before:
+#                                 it has another name now, or is a variant
 #   area NAME [apart AREA...]     the areas in their order. An area may use those before it, but for the ones it is apart from
 #   module NAME FILE...           the modules of the area above, in their order. A module may use those before it
 #   outside FILE...               files that these rules leave out: tests, and what stands in for the C library

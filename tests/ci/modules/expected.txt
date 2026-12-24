@@ -74,7 +74,7 @@ use third state type State third.c:5 third one two
 use third second function second third.c:9 third one two
 use third second field State.late third.c:7 third one two
 use third second macro SECOND_OUTER third.c:7 third one two
-use entry state type State main.c:14 main one two
-use entry first function first main.c:15 main one two
-use entry second function second main.c:15 main one two
-use entry third function third main.c:15 main one two
+use entry state type State main.c:17 main one two
+use entry first function first main.c:18 main one two
+use entry second function second main.c:18 main one two
+use entry third function third main.c:18 main one two

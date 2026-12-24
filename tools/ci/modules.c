@@ -3,7 +3,8 @@
 //
 // Which module uses what of which other one (#6269, docs/modules.md):
 //
-//   modules check [PROGRAM...]            every use of another module's name is one that the table allows
+//   modules check [PROGRAM...]            every use of another module's name is one that the table allows. With
+//                                         --before TABLE also: no circle is new, and none is in more programs
 //   modules uses [PROGRAM...]             all of them, one line for each: user, owner, kind, name, programs, first place
 //   modules summary [PROGRAM...]          what each module offers and uses, as the tables of docs/modules.md
 //   modules plant COUNT SEED [PROGRAM...] plants forbidden and allowed uses in the real files, in memory, and checks that
@@ -47,6 +48,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -148,6 +150,7 @@ struct ModulesProgram
     const char* main; // its translation unit
     char* flags[BUSTER_MODULES_FLAGS];
     uint32_t flag_count;
+    char** like; // programs of the table before this one, up to a null: what this one was called there, or is a variant of
     bool wanted;
 };
 
@@ -170,6 +173,7 @@ struct ModulesFile
 {
     const char* path;
     uint32_t module; // BUSTER_MODULES_NONE for one that the rules leave out
+    bool included;   // some program that was read has it
 };
 
 // What belongs to another module than its file: a field, as `struct.field`, or a definition that shall move from FILE to one
@@ -255,21 +259,28 @@ static bool modules_fits(const char* pattern, const char* text)
                         : length >= before + after && memcmp(text, pattern, before) == 0 && memcmp(text + length - after, star + 1, after) == 0;
 }
 
+static uint32_t modules_program(const ModulesTable* table, const char* name)
+{
+    uint32_t found = BUSTER_MODULES_NONE;
+    for (uint32_t p = 0u; found == BUSTER_MODULES_NONE && p < table->program_count; p += 1u)
+    {
+        found = strcmp(table->programs[p].name, name) == 0 ? p : found;
+    }
+    return found;
+}
+
+// A mask of the programs that a line names.
 static uint32_t modules_programs(const ModulesTable* table, char** words, uint32_t count, uint32_t line)
 {
     uint32_t mask = 0u;
     for (uint32_t w = 0u; w < count; w += 1u)
     {
-        uint32_t p = 0u;
-        while (p < table->program_count && strcmp(table->programs[p].name, words[w]) != 0)
-        {
-            p += 1u;
-        }
-        if (p == table->program_count)
+        const uint32_t program = modules_program(table, words[w]);
+        if (program == BUSTER_MODULES_NONE)
         {
             modules_die("%s:%u: there is no program %s", table->path, line, words[w]);
         }
-        mask |= 1u << p;
+        mask |= 1u << program;
     }
     return mask;
 }
@@ -287,6 +298,10 @@ static void modules_table_line(ModulesTable* table, char** words, uint32_t count
     else if (strcmp(what, "program") == 0 && count >= 3u && table->program_count < BUSTER_MODULES_PROGRAMS)
     {
         ModulesProgram* const program = &table->programs[table->program_count];
+        if (modules_program(table, words[1]) != BUSTER_MODULES_NONE)
+        {
+            modules_die("%s:%u: the program %s is there twice", table->path, line, words[1]);
+        }
         *program = (ModulesProgram){ .name = words[1], .main = words[2], .wanted = true };
         for (uint32_t w = 3u; w < count; w += 1u)
         {
@@ -308,6 +323,16 @@ static void modules_table_line(ModulesTable* table, char** words, uint32_t count
             }
         }
         table->program_count += 1u;
+    }
+    else if (strcmp(what, "like") == 0 && count >= 3u)
+    {
+        const uint32_t program = modules_program(table, words[1]);
+        if (program == BUSTER_MODULES_NONE || table->programs[program].like != NULL)
+        {
+            modules_die("%s:%u: %s %s", table->path, line, program == BUSTER_MODULES_NONE ? "there is no program" : "there is such a line already for", words[1]);
+        }
+        table->programs[program].like = calloc(count, sizeof(char*));
+        memcpy(table->programs[program].like, words + 2, (count - 2u) * sizeof(char*));
     }
     else if (strcmp(what, "area") == 0 && (count == 2u || (count >= 4u && strcmp(words[2], "apart") == 0)) && table->area_count < 32u)
     {
@@ -473,6 +498,10 @@ static ModulesTable modules_table_text(const char* path, char* text)
             modules_table_line(&table, words, count, first);
         }
     }
+    if (table.program_count == 0u || table.module_count == 0u)
+    {
+        modules_die("%s has no %s, so there is nothing to check", path, table.program_count == 0u ? "program" : "module");
+    }
     return table;
 }
 
@@ -588,8 +617,9 @@ struct ModulesWalk
     ModulesTarget* targets; // open addressing
     uint32_t target_mask;
     uint32_t target_count;
-    const void* seen_files[2]; // the last file asked for, and
-    uint32_t seen_file;        // its place in the table
+    const void* last_file; // the last one asked for, and
+    uint32_t last_place;   // its place in the table
+    bool* included;        // for each file of the table: whether this program has it
     char** strangers;          // files of the tree that the table doesn't have
     uint32_t stranger_count;
     uint32_t stranger_capacity;
@@ -664,16 +694,12 @@ static char* modules_path(const ModulesWalk* walk, CXFile file)
 // The table's place of a file, or BUSTER_MODULES_NONE.
 static uint32_t modules_file(ModulesWalk* walk, CXFile file)
 {
-    if (file == NULL)
-    {
-        walk->seen_files[1] = NULL;
-    }
-    else if (file != walk->seen_files[0])
+    if (file != NULL && file != walk->last_file)
     {
         char* const path = modules_path(walk, file);
-        walk->seen_file = path != NULL ? modules_find_file(walk->table, path) : BUSTER_MODULES_NONE;
-        walk->seen_files[0] = file;
-        bool known = path == NULL || walk->seen_file != BUSTER_MODULES_NONE;
+        walk->last_place = path != NULL ? modules_find_file(walk->table, path) : BUSTER_MODULES_NONE;
+        walk->last_file = file;
+        bool known = path == NULL || walk->last_place != BUSTER_MODULES_NONE;
         for (uint32_t i = 0u; !known && i < walk->stranger_count; i += 1u)
         {
             known = strcmp(walk->strangers[i], path) == 0;
@@ -689,7 +715,20 @@ static uint32_t modules_file(ModulesWalk* walk, CXFile file)
             walk->stranger_count += 1u;
         }
     }
-    return file != NULL ? walk->seen_file : BUSTER_MODULES_NONE;
+    return file != NULL ? walk->last_place : BUSTER_MODULES_NONE;
+}
+
+// Each file of the program, also one that holds nothing but conditions.
+static void modules_included(CXFile file, CXSourceLocation* stack, unsigned depth, CXClientData data)
+{
+    (void)stack;
+    (void)depth;
+    ModulesWalk* const walk = data;
+    const uint32_t place = modules_file(walk, file);
+    if (place != BUSTER_MODULES_NONE)
+    {
+        walk->included[place] = true;
+    }
 }
 
 // Where a cursor's text stands: in the text of a macro for a name in it, and for a name that ## made, which has no file of
@@ -1072,6 +1111,26 @@ static uint32_t modules_first_line(CXCursor cursor)
     return line;
 }
 
+// What an assertion holds for, and goes with: the definition before it, or a macro between the two that it names. Clang visits
+// all macros and their uses first, so they are known.
+static uint32_t modules_asserted(const ModulesWalk* walk, uint32_t file, uint32_t first, uint32_t last)
+{
+    const uint32_t newest = walk->item_count - 1u;
+    uint32_t found = walk->item_count != 0u && walk->items[newest].file == file && walk->items[newest].kind != MODULES_MACRO ? newest : BUSTER_MODULES_NONE;
+    for (uint32_t r = 0u; r < walk->ref_count; r += 1u)
+    {
+        const ModulesRef* const ref = &walk->refs[r];
+        const bool named = ref->kind == MODULES_MACRO && ref->file == file && ref->line >= first && ref->line <= last && ref->target == file && ref->target_line < first;
+        for (uint32_t i = 0u; named && i < walk->item_count; i += 1u)
+        {
+            const ModulesItem* const item = &walk->items[i];
+            const bool macro = item->kind == MODULES_MACRO && item->file == file && item->place == ref->target_line;
+            found = macro && (found == BUSTER_MODULES_NONE || item->first > walk->items[found].last) ? i : found;
+        }
+    }
+    return found;
+}
+
 // Keeps a declaration at the top level as an item.
 static void modules_top(ModulesWalk* walk, CXCursor cursor, enum CXCursorKind cursor_kind)
 {
@@ -1079,18 +1138,19 @@ static void modules_top(ModulesWalk* walk, CXCursor cursor, enum CXCursorKind cu
     const uint32_t file = modules_place(walk, cursor, &line);
     const bool record = cursor_kind == CXCursor_StructDecl || cursor_kind == CXCursor_UnionDecl || cursor_kind == CXCursor_EnumDecl;
     const bool function = cursor_kind == CXCursor_FunctionDecl;
-    if (cursor_kind == CXCursor_StaticAssert && walk->item_count != 0u && walk->items[walk->item_count - 1u].file == file)
+    const uint32_t first = modules_first_line(cursor);
+    const uint32_t last = modules_last_line(cursor);
+    const uint32_t asserted = cursor_kind == CXCursor_StaticAssert && file != BUSTER_MODULES_NONE ? modules_asserted(walk, file, first, last) : BUSTER_MODULES_NONE;
+    if (asserted != BUSTER_MODULES_NONE)
     {
-        // It holds for the definition before it, and goes where that goes: another piece of the same name.
-        const ModulesItem* const before = &walk->items[walk->item_count - 1u];
-        modules_item(walk, strdup(before->name), before->kind, file, modules_first_line(cursor), modules_last_line(cursor), 0u);
+        modules_item(walk, strdup(walk->items[asserted].name), walk->items[asserted].kind, file, first, last, 0u); // another piece of the same name
     }
     else if (file != BUSTER_MODULES_NONE && (record || function || cursor_kind == CXCursor_VarDecl || cursor_kind == CXCursor_TypedefDecl))
     {
         const CXCursor definition = clang_getCursorDefinition(cursor);
         const bool inlined = function && clang_Cursor_isFunctionInlined(clang_Cursor_isNull(definition) ? cursor : definition);
         modules_item(walk, modules_word(modules_string(clang_getCursorSpelling(cursor))), inlined ? MODULES_INLINE : function ? MODULES_FUNCTION : cursor_kind == CXCursor_VarDecl ? MODULES_TABLE : MODULES_TYPE, file,
-                     modules_first_line(cursor), modules_last_line(cursor), line);
+                     first, last, line);
     }
 }
 
@@ -1449,8 +1509,8 @@ static int modules_ref_order(const void* a, const void* b)
     return order != 0 ? order : strcmp(x->name, y->name);
 }
 
-// Writes the files that no line of the table has, the definitions and declarations, the fields and enumerators, and each use
-// once: ModulesTree reads it.
+// Writes the files that no line of the table has, for each of the table's whether the program has it, the definitions and
+// declarations, the fields and enumerators, and each use once: ModulesTree reads it.
 static void modules_write(ModulesWalk* walk)
 {
     qsort(walk->items, walk->item_count, sizeof(ModulesItem), modules_item_order);
@@ -1459,6 +1519,10 @@ static void modules_write(ModulesWalk* walk)
     for (uint32_t i = 0u; i < walk->stranger_count; i += 1u)
     {
         fprintf(walk->out, "%s\n", walk->strangers[i]);
+    }
+    for (uint32_t f = 0u; f < walk->table->file_count; f += 1u)
+    {
+        fprintf(walk->out, "%u\n", walk->included[f] ? 1u : 0u);
     }
     for (uint32_t i = 0u; i < walk->item_count; i += 1u)
     {
@@ -1494,16 +1558,18 @@ static bool modules_walk(const ModulesTable* table, const char* root, const Modu
         .root = root,
         .root_length = strlen(root),
         .target_mask = (1u << 18) - 1u,
-        .seen_file = BUSTER_MODULES_NONE,
+        .last_place = BUSTER_MODULES_NONE,
+        .included = calloc((size_t)table->file_count + 1u, sizeof(bool)),
     };
     const bool good = modules_errors(walk.unit, program->name, modules_quiet) == 0u;
     walk.targets = calloc((size_t)walk.target_mask + 1u, sizeof(ModulesTarget));
-    if (walk.targets == NULL)
+    if (walk.targets == NULL || walk.included == NULL)
     {
         modules_die("out of memory");
     }
     if (good)
     {
+        clang_getInclusions(walk.unit, modules_included, &walk);
         clang_visitChildren(clang_getTranslationUnitCursor(walk.unit), modules_visit, &walk);
         modules_macro_words(&walk);
         modules_write(&walk);
@@ -1513,6 +1579,7 @@ static bool modules_walk(const ModulesTable* table, const char* root, const Modu
         free(walk.targets[i].name);
     }
     free(walk.targets);
+    free(walk.included);
     clang_disposeTranslationUnit(walk.unit);
     clang_disposeIndex(index);
     return good;
@@ -1541,6 +1608,7 @@ struct ModulesTree
 {
     char** strangers;
     uint32_t stranger_count;
+    bool* included; // for each file of the table
     ModulesItem* items;
     uint32_t item_count;
     ModulesPlace* members; // fields and enumerators, by what a use of one would say of its definition
@@ -1584,6 +1652,13 @@ static ModulesTree modules_tree(const ModulesTable* table, uint32_t program, FIL
     {
         good = fscanf(in, "%4095s", name) == 1;
         tree.strangers[i] = modules_keep(name);
+    }
+    tree.included = calloc((size_t)table->file_count + 1u, sizeof(bool));
+    for (uint32_t f = 0u; good && f < table->file_count; f += 1u)
+    {
+        uint32_t has = 0u;
+        good = fscanf(in, "%u", &has) == 1 && has <= 1u;
+        tree.included[f] = has != 0u;
     }
     for (uint32_t i = 0u; good && i < tree.item_count; i += 1u)
     {
@@ -1773,6 +1848,10 @@ static void modules_take(const ModulesTable* table, ModulesUses* uses, const Mod
     {
         modules_stranger(uses, tree->strangers[i]);
     }
+    for (uint32_t f = 0u; f < table->file_count; f += 1u)
+    {
+        table->files[f].included = table->files[f].included || tree->included[f];
+    }
     for (uint32_t i = 0u; i < tree->item_count; i += 1u)
     {
         if (!tree->items[i].inside)
@@ -1874,6 +1953,7 @@ static ModulesUses modules_uses(const ModulesTable* table, const char* root, Mod
             free(tree.members);
             free(tree.items);
             free(tree.strangers);
+            free(tree.included);
         }
         if (files[p] != NULL)
         {
@@ -1970,7 +2050,16 @@ static uint32_t modules_judge(const ModulesTable* table, const ModulesUses* uses
             }
         }
     }
-    for (uint32_t i = 0u; !quiet && wanted + 1u == 1u << table->program_count && i < table->owner_count; i += 1u)
+    const bool whole = !quiet && wanted + 1u == 1u << table->program_count;
+    for (uint32_t f = 0u; whole && f < table->file_count; f += 1u)
+    {
+        if (!table->files[f].included)
+        {
+            problems += 1u;
+            fprintf(modules_out, "%s: %s names this file, but no program there has it, so nothing checks it\n", table->files[f].path, table->path);
+        }
+    }
+    for (uint32_t i = 0u; whole && i < table->owner_count; i += 1u)
     {
         if (!table->owners[i].used && !(table->as_is && table->owners[i].file != BUSTER_MODULES_NONE))
         {
@@ -2000,7 +2089,9 @@ static const ModulesCircle* modules_listed(const ModulesTable* table, const char
     return found;
 }
 
-// The circles that the table has and the one before it hadn't: their list may only get shorter. Prints each.
+// The circles that the table has and the one before it hadn't, or not in that program: their list may only get shorter. Prints
+// each. Programs count by name, since the tables may have them in another order. One that the table before lacks may have the
+// circles of those that its `like` line names, and without such a line none.
 static uint32_t modules_longer(const ModulesTable* table, const ModulesTable* before)
 {
     uint32_t problems = 0u;
@@ -2009,10 +2100,26 @@ static uint32_t modules_longer(const ModulesTable* table, const ModulesTable* be
         const ModulesCircle* const circle = &table->circles[c];
         const char* const user = table->modules[circle->user].name;
         const char* const owner = table->modules[circle->owner].name;
-        if (!circle->hook && modules_listed(before, user, owner, circle->kind, circle->name) == NULL)
+        const ModulesCircle* const old = circle->hook ? NULL : modules_listed(before, user, owner, circle->kind, circle->name);
+        uint32_t spread = 0u;
+        for (uint32_t p = 0u; old != NULL && p < table->program_count; p += 1u)
+        {
+            const uint32_t same = modules_program(before, table->programs[p].name);
+            bool had = same != BUSTER_MODULES_NONE && ((old->programs >> same) & 1u) != 0u;
+            for (char** like = table->programs[p].like; same == BUSTER_MODULES_NONE && !had && like != NULL && *like != NULL; like += 1)
+            {
+                const uint32_t other = modules_program(before, *like);
+                had = other != BUSTER_MODULES_NONE && ((old->programs >> other) & 1u) != 0u;
+            }
+            spread |= ((circle->programs >> p) & 1u) != 0u && !had ? 1u << p : 0u;
+        }
+        if (!circle->hook && (old == NULL || spread != 0u))
         {
             problems += 1u;
-            fprintf(modules_out, "%s:%u: a new circle: %s uses the %s %s of %s, which it did not before\n", table->path, circle->line, user, modules_kinds[circle->kind], circle->name, owner);
+            fprintf(modules_out, "%s:%u: %s: %s uses the %s %s of %s, which it did not before in", table->path, circle->line, old == NULL ? "a new circle" : "a circle in more programs", user,
+                    modules_kinds[circle->kind], circle->name, owner);
+            modules_print_programs(table, old == NULL ? circle->programs : spread);
+            fprintf(modules_out, "\n");
         }
     }
     return problems;
@@ -2192,6 +2299,10 @@ static void modules_print_state(const ModulesTable* table, const ModulesUses* us
             count += 1u;
         }
     }
+    if (count == 0u)
+    {
+        modules_die("no program uses a field of a structure %s", record);
+    }
     qsort(fields, count, sizeof(ModulesUse), modules_field_order);
     for (uint32_t i = 0u; i < count;)
     {
@@ -2229,6 +2340,18 @@ static void modules_print_state(const ModulesTable* table, const ModulesUses* us
 // ---------------------------------------------------------------------------
 // Planted uses
 // ---------------------------------------------------------------------------
+
+// What the proofs of all programs tried, in memory that their processes share: a proof that tried nothing has no failure.
+typedef struct ModulesTried ModulesTried;
+struct ModulesTried
+{
+    uint32_t planted[2][MODULES_KINDS]; // against the order, and as allowed
+    uint32_t swapped;
+    uint32_t renamed[MODULES_KINDS];
+};
+
+static ModulesTried modules_tried_here;
+static ModulesTried* modules_tried = &modules_tried_here;
 
 // A changed file, in memory.
 typedef struct ModulesChange ModulesChange;
@@ -2389,7 +2512,7 @@ static uint32_t modules_plant_try(const ModulesTable* table, const char* root, u
     struct CXUnsavedFile* const unsaved = modules_unsaved(table, changes, change_count);
     const CXIndex index = clang_createIndex(0, 0);
     const CXTranslationUnit unit = modules_parse(index, &table->programs[program], unsaved, change_count);
-    ModulesWalk walk = { .table = table, .unit = unit, .root = root, .root_length = strlen(root), .seen_file = BUSTER_MODULES_NONE };
+    ModulesWalk walk = { .table = table, .unit = unit, .root = root, .root_length = strlen(root), .last_place = BUSTER_MODULES_NONE };
     uint32_t errors = 0u;
     for (unsigned d = 0u; d < clang_getNumDiagnostics(unit); d += 1u)
     {
@@ -2742,6 +2865,7 @@ static uint32_t modules_plant(const ModulesField* field, ModulesRandom* random, 
         if (!plant->broken)
         {
             planted[plant->forbidden ? 0u : 1u][plant->kind] += 1u;
+            __atomic_fetch_add(&modules_tried->planted[plant->forbidden ? 0u : 1u][plant->kind], 1u, __ATOMIC_RELAXED);
             if (!plant->found)
             {
                 failures += 1u;
@@ -2867,6 +2991,7 @@ static uint32_t modules_swap(const ModulesField* field, ModulesRandom* random, u
                 const uint32_t found = modules_unlisted(table, &after, field->program, &unlisted);
                 const bool good = found == 1u && unlisted[0].user == user && unlisted[0].kind == use->kind && strcmp(unlisted[0].name, tree->uses[chosen].name) == 0;
                 swapped += 1u;
+                __atomic_fetch_add(&modules_tried->swapped, 1u, __ATOMIC_RELAXED);
                 failures += good ? 0u : 1u;
                 printf("%s: %s: %s:%u has %s for %s in %s, %u refused\n", table->programs[field->program].name, good ? "found" : "NOT FOUND", table->files[use->file].path, use->line, tree->uses[chosen].name,
                        use->name, table->modules[user].name, found);
@@ -3064,7 +3189,7 @@ static uint32_t modules_rename(const ModulesField* field, uint32_t offer)
         program.flag_count += 1u;
     }
     const CXTranslationUnit unit = modules_parse(index, &program, unsaved, change_count);
-    ModulesWalk walk = { .table = table, .unit = unit, .root = field->root, .root_length = strlen(field->root), .seen_file = BUSTER_MODULES_NONE };
+    ModulesWalk walk = { .table = table, .unit = unit, .root = field->root, .root_length = strlen(field->root), .last_place = BUSTER_MODULES_NONE };
     char* const quoted = modules_text("'%s'", word);
     for (unsigned d = 0u; d < clang_getNumDiagnostics(unit); d += 1u)
     {
@@ -3188,6 +3313,7 @@ static uint32_t modules_oracle(const ModulesField* field, ModulesRandom* random,
             }
             if (chosen != BUSTER_MODULES_NONE)
             {
+                __atomic_fetch_add(&modules_tried->renamed[kind], 1u, __ATOMIC_RELAXED);
                 const uint32_t slot = cases % 4u;
                 failures += modules_answered(children[slot], answers[slot]) ? 0u : 1u;
                 answers[slot] = tmpfile();
@@ -3236,9 +3362,15 @@ static uint32_t modules_prove_program(const ModulesTable* table, const char* roo
     return failures;
 }
 
-// Plants and swaps in the wanted programs, four at once, or renames in one after another, four names at once.
+// Plants and swaps in the wanted programs, four at once, or renames in one after another, four names at once. A kind that
+// was tried in none of them is a failure too: nothing is known about it then.
 static uint32_t modules_prove(const ModulesTable* table, const char* root, bool renames, uint32_t count, uint64_t seed)
 {
+    modules_tried = mmap(NULL, sizeof(ModulesTried), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (modules_tried == MAP_FAILED)
+    {
+        modules_die("out of memory");
+    }
     uint32_t failures = 0u;
     uint32_t started = 0u;
     pid_t children[4] = { 0 };
@@ -3271,6 +3403,22 @@ static uint32_t modules_prove(const ModulesTable* table, const char* root, bool 
         const uint32_t slot = (started + i) % 4u;
         failures += modules_answered(children[slot], answers[slot]) ? 0u : 1u;
     }
+    for (uint32_t k = 0u; k < MODULES_KINDS; k += 1u)
+    {
+        const bool tried = renames ? modules_tried->renamed[k] != 0u : modules_tried->planted[0][k] != 0u && modules_tried->planted[1][k] != 0u;
+        failures += tried ? 0u : 1u;
+        if (!tried)
+        {
+            printf("nothing was %s for the kind %s, so this proves nothing about it\n", renames ? "renamed" : "planted both against the order and as allowed", modules_kinds[k]);
+        }
+    }
+    if (!renames && modules_tried->swapped == 0u)
+    {
+        failures += 1u;
+        printf("no use was swapped for another one\n");
+    }
+    munmap(modules_tried, sizeof(ModulesTried));
+    modules_tried = &modules_tried_here;
     printf("modules: %u failures\n", failures);
     return failures;
 }
@@ -3299,6 +3447,11 @@ struct ModulesCase
 #define BUSTER_MODULES_FIRST(use) { "first.c", "    // here\n", "    result += " use ";\n" }
 #define BUSTER_MODULES_THIRD(use) { "third.c", "    // here\n", "    result += " use ";\n" }
 #define BUSTER_MODULES_PASTE(text) { "first.c", "// top\n", "#define FIRST_PASTE(x) " text "\n" }
+// Lines of the fixture's table.
+#define BUSTER_MODULES_ONE "program one main.c -std=c17\n"
+#define BUSTER_MODULES_TWO "program two main.c -std=c17 -DEXTRA=1\n"
+#define BUSTER_MODULES_CIRCLE "circle first second function second_function one two\n"
+#define BUSTER_MODULES_HOOK "hook   hooks base   type     Base            one two\n"
 
 static const ModulesCase modules_cases[] = {
     { "the program as it is", { { 0 } }, 0u, "0 problems" },
@@ -3370,12 +3523,20 @@ static const ModulesCase modules_cases[] = {
     { "a definition that moves", { { "second.c", "    // moved\n", "    value += SECOND_VALUE;\n" } }, 1u, "base uses the macro SECOND_VALUE of second" },
     { "the same if it stays", { { "second.c", "    // moved\n", "    value += SECOND_VALUE;\n" }, { "modules.txt", "moves base    second.c moved_*\n", "" } }, 0u, NULL },
     { "an assertion behind it", { { "second.c", "    return value + BASE_MACRO;\n}\n", "    return value + BASE_MACRO;\n}\n_Static_assert(SECOND_VALUE == 4, \"\");\n" } }, 1u, "base uses the macro SECOND_VALUE of second" },
+    { "an assertion about a macro between them", { { "second.c", "    return value + BASE_MACRO;\n}\n", "    return value + BASE_MACRO;\n}\n#define SECOND_LATER SECOND_VALUE\n#define SECOND_LAST 1\n_Static_assert(SECOND_LATER == 4, \"\");\n" } }, 0u, NULL },
+    { "an assertion about two of them, which goes with the nearer one", { { "second.c", "    return value + BASE_MACRO;\n}\n", "    return value + BASE_MACRO;\n}\n#define SECOND_LATER 4\n#define moved_limit 5\n_Static_assert(SECOND_LATER < moved_limit, \"\");\n" } }, 1u, "base uses the macro SECOND_LATER of second" },
+    { "a macro between them that it doesn't name", { { "second.c", "    return value + BASE_MACRO;\n}\n", "    return value + BASE_MACRO;\n}\n#define SECOND_LATER 4\n_Static_assert(SECOND_VALUE == 4, \"\");\n#ifdef SECOND_LATER\n#endif\n" } }, 1u, "base uses the macro SECOND_VALUE of second" },
+    { "a macro of another file in the same line, 9, as the one between them", { { "second.c", "    return value + BASE_MACRO;\n}\n", "    return value + BASE_MACRO;\n}\n#define moved_limit 5\n_Static_assert(SECOND_VALUE < moved_limit, \"\");\n" }, { "first.c", "// top\n", "\n\n\n#define FIRST_LINE 9\n" } }, 1u, "base uses the macro SECOND_VALUE of second" },
+    { "an assertion about a macro before the definition", { { "second.c", "static int moved_function(int value)\n", "#define SECOND_EARLY 1\nstatic int moved_function(int value)\n" }, { "second.c", "    return value + BASE_MACRO;\n}\n", "    return value + BASE_MACRO;\n}\n_Static_assert(SECOND_EARLY != 0, \"\");\n" } }, 1u, "base uses the macro SECOND_EARLY of second" },
     { "a macro between it and its assertion", { { "second.c", "    return value + BASE_MACRO;\n}\n", "    return value + BASE_MACRO;\n}\n#define SECOND_LATER SECOND_VALUE\n_Static_assert(BASE_MACRO == 1, \"\");\n" } }, 0u, NULL },
     { "a macro in its middle", { { "second.c", "    // moved\n", "#define MOVED_VALUE SECOND_VALUE\n#undef MOVED_VALUE\n" } }, 1u, "base uses the macro SECOND_VALUE of second" },
     { "a line for a definition that isn't there", { { "modules.txt", "second.c moved_*", "second.c moved_* gone" } }, 1u, "the file has no gone" },
     { "a line for a macro in another definition's middle", { { "modules.txt", "second.c moved_*", "second.c moved_* MOVED_*" }, { "second.c", "    // moved\n", "#define MOVED_VALUE 1\n#undef MOVED_VALUE\n" } }, 1u, "the file has no MOVED_*" },
     { "a line for a field that nobody uses", { { "modules.txt", "State.late", "State.late State.gone" } }, 1u, "nobody uses a field State.gone" },
     { "a file without a line", { { "modules.txt", "outside stand_in.h\n", "" } }, 1u, "stand_in.h: no line of modules.txt has this file" },
+    { "a file of conditions alone without a line", { { "modules.txt", "state.h conditions.h", "state.h" } }, 1u, "conditions.h: no line of modules.txt has this file" },
+    { "a file that no program has", { { "modules.txt", "state.h conditions.h", "state.h conditions.h expected.txt" } }, 1u, "expected.txt: modules.txt names this file, but no program there has it" },
+    { "such a file outside the rules", { { "modules.txt", "outside stand_in.h\n", "outside stand_in.h expected.txt\n" } }, 1u, "expected.txt: modules.txt names this file, but no program there has it" },
     { "a function that stands outside the rules", { BUSTER_MODULES_FIRST("stand_in(1)") }, 0u, NULL },
     { "a switch, which the build gives", { BUSTER_MODULES_FIRST("MAIN_SWITCH") }, 0u, NULL },
     { "another macro of the entry file", { BUSTER_MODULES_FIRST("MAIN_OTHER") }, 1u, "first uses the macro MAIN_OTHER of entry" },
@@ -3447,6 +3608,92 @@ static const ModulesCase modules_tables[] = {
     { "a field without its structure", { { "modules.txt", "State.late", "late" } }, 0u, "late is no field of a structure" },
     { "a use twice", { { "modules.txt", "circle first second function second_function one two\n", "circle first second function second_function one\ncircle first second function second_function two\n" } }, 0u, "this use has a line already, 25" },
     { "a word that isn't there", { { "modules.txt", "area high apart part", "aera high apart part" } }, 0u, "can't read this line" },
+    { "a program twice", { { "modules.txt", BUSTER_MODULES_ONE BUSTER_MODULES_TWO, BUSTER_MODULES_ONE BUSTER_MODULES_TWO BUSTER_MODULES_ONE } }, 0u, "the program one is there twice" },
+    { "a line `like` for no program", { { "modules.txt", BUSTER_MODULES_TWO, BUSTER_MODULES_TWO "like three one\n" } }, 0u, "there is no program three" },
+    { "two lines `like` for one program", { { "modules.txt", BUSTER_MODULES_TWO, BUSTER_MODULES_TWO "like two one\nlike two one\n" } }, 0u, "there is such a line already for two" },
+    { "no program", { { "modules.txt", BUSTER_MODULES_ONE BUSTER_MODULES_TWO, "" }, { "modules.txt", BUSTER_MODULES_CIRCLE, "" }, { "modules.txt", BUSTER_MODULES_HOOK, "" } }, 0u, "modules.txt has no program, so there is nothing to check" },
+};
+
+// Two tables, each the fixture's own with some edits: the one before and the one now. A circle may only go, or leave a program.
+typedef struct ModulesStep ModulesStep;
+struct ModulesStep
+{
+    const char* what;
+    ModulesEdit before[3];
+    ModulesEdit now[3];
+    uint32_t problems;
+    const char* says;
+};
+
+static const ModulesStep modules_steps[] = {
+    { "nothing new", { { 0 } }, { { 0 } }, 0u, NULL },
+    { "a new circle", { { 0 } }, { { "modules.txt", BUSTER_MODULES_CIRCLE, BUSTER_MODULES_CIRCLE "circle first second function second_other one two\n" } }, 1u, "a new circle: first uses the function second_other of second, which it did not before in one two\n" },
+    { "a new hook", { { 0 } }, { { "modules.txt", BUSTER_MODULES_HOOK, BUSTER_MODULES_HOOK "hook   hooks base   function base_function   one two\n" } }, 0u, NULL },
+    { "a circle in one more program", { { "modules.txt", "second_function one two", "second_function one" } }, { { 0 } }, 1u, "a circle in more programs: first uses the function second_function of second, which it did not before in two\n" },
+    { "a circle in one program less", { { 0 } }, { { "modules.txt", "second_function one two", "second_function two" } }, 0u, NULL },
+    { "the programs in another order", { { "modules.txt", "second_function one two", "second_function one" } }, { { "modules.txt", BUSTER_MODULES_ONE BUSTER_MODULES_TWO, BUSTER_MODULES_TWO BUSTER_MODULES_ONE }, { "modules.txt", "second_function one two", "second_function one" } }, 0u, NULL },
+    { "the programs in another order, and the circle in the other one", { { "modules.txt", "second_function one two", "second_function one" } }, { { "modules.txt", BUSTER_MODULES_ONE BUSTER_MODULES_TWO, BUSTER_MODULES_TWO BUSTER_MODULES_ONE }, { "modules.txt", "second_function one two", "second_function two" } }, 1u, "which it did not before in two\n" },
+    { "a new program", { { "modules.txt", BUSTER_MODULES_TWO, "" }, { "modules.txt", "second_function one two", "second_function one" }, { "modules.txt", "Base            one two", "Base            one" } }, { { 0 } }, 1u, "which it did not before in two\n" },
+    { "a new program that is like an old one", { { "modules.txt", BUSTER_MODULES_TWO, "" }, { "modules.txt", "second_function one two", "second_function one" }, { "modules.txt", "Base            one two", "Base            one" } }, { { "modules.txt", BUSTER_MODULES_TWO, BUSTER_MODULES_TWO "like two one\n" } }, 0u, NULL },
+    { "a new program that is like one without the circle", { { "modules.txt", BUSTER_MODULES_TWO, "program three main.c -std=c17\n" }, { "modules.txt", "second_function one two", "second_function three" }, { "modules.txt", "Base            one two", "Base            one three" } }, { { "modules.txt", BUSTER_MODULES_TWO, BUSTER_MODULES_TWO "like two one\n" }, { "modules.txt", "second_function one two", "second_function two" } }, 1u, "which it did not before in two\n" },
+    { "an old program that is like another one", { { "modules.txt", "second_function one two", "second_function one" } }, { { "modules.txt", BUSTER_MODULES_TWO, BUSTER_MODULES_TWO "like two one\n" } }, 1u, "which it did not before in two\n" },
+};
+
+// The command line, as a process of its own: its words behind `--table modules.txt`, its exit status and a part of what it
+// writes. An @ stands for a table that isn't in the fixture.
+typedef struct ModulesLine ModulesLine;
+struct ModulesLine
+{
+    const char* words[6];
+    int status;
+    const char* says;
+};
+
+typedef enum ModulesOther
+{
+    MODULES_FEWER, // the circle is in one program less
+    MODULES_NONE,  // and in none
+    MODULES_BARE,  // there is no module
+    MODULES_EMPTY, // one file with nothing in it is all
+    MODULES_LOWER, // two modules, of which the later one uses a type of the earlier one, and that is all
+    MODULES_OTHERS,
+} ModulesOther;
+
+static const char* const modules_others[MODULES_OTHERS] = { "@fewer", "@none", "@bare", "@empty", "@lower" };
+
+static const ModulesLine modules_lines[] = {
+    { { "check" }, 0, " 0 problems\n" },
+    { { "check", "one" }, 0, " 0 problems\n" },
+    { { "check", "--table", "@fewer" }, 1, "first uses the function second_function of second, which comes later or stands apart, in two\n" },
+    { { "check", "--table", "@fewer", "one" }, 0, " 0 problems\n" },
+    { { "check", "--table", "@fewer", "two", "one" }, 1, "which comes later or stands apart, in two\n" },
+    { { "check", "--table", "@none" }, 1, "first uses the function second_function of second, which comes later or stands apart, in one two\n" },
+    { { "check", "--table", "@bare" }, 2, " has no module, so there is nothing to check\n" },
+    { { "check", "three" }, 2, "modules.txt has no program three\n" },
+    { { "check", "one", "three" }, 2, "modules.txt has no program three\n" },
+    { { "uses", "three" }, 2, "modules.txt has no program three\n" },
+    { { "circles", "three" }, 2, "modules.txt has no program three\n" },
+    { { "plant", "1", "1", "three" }, 2, "modules.txt has no program three\n" },
+    { { "oracle", "1", "1", "one", "three" }, 2, "modules.txt has no program three\n" },
+    { { "plant", "0", "1" }, 2, "0 is no number from 1 on\n" },
+    { { "oracle", "1x", "1" }, 2, "1x is no number from 1 on\n" },
+    { { "plant", "4294967296", "1" }, 2, "4294967296 is no number from 1 on\n" },
+    { { "plant", "1" }, 2, "usage: " },
+    { { "plant", "2", "1", "one" }, 0, "\nmodules: 0 failures\n" },
+    { { "oracle", "1", "1", "one" }, 0, "\nmodules: 0 failures\n" },
+    { { "plant", "2", "1", "--table", "@lower" }, 1, "nothing was planted both against the order and as allowed for the kind type, so this proves nothing about it\n" },
+    { { "plant", "2", "1", "--table", "@empty" }, 1, "no use was swapped for another one\nmodules: 8 failures\n" },
+    { { "oracle", "1", "1", "--table", "@empty" }, 1, "nothing was renamed for the kind table, so this proves nothing about it\nmodules: 7 failures\n" },
+    { { "check", "--before", "modules.txt" }, 0, " 0 problems\n" },
+    { { "check", "--before", "@fewer" }, 1, "a circle in more programs: first uses the function second_function of second, which it did not before in two\n" },
+    { { "check", "--before" }, 2, "usage: " },
+    { { "check", "--befor", "modules.txt" }, 2, "usage: " },
+    { { "uses", "--before", "modules.txt" }, 2, "usage: " },
+    { { "state", "State" }, 0, "State.early state writes: reads: first\n" },
+    { { "state", "State", "Nowhere" }, 2, "no program uses a field of a structure Nowhere\n" },
+    { { "state" }, 2, "usage: " },
+    { { "chek" }, 2, "usage: " },
+    { { NULL }, 2, "usage: " },
 };
 
 // How far the oracle's two explanations go that read a text: from an error in line 1, what of the lines behind it may have none.
@@ -3594,6 +3841,100 @@ static bool modules_test_proof(const ModulesTable* table, const char* root, Modu
     return good;
 }
 
+// A table that isn't in the fixture, as a file that a process started from here can read by its path.
+static FILE* modules_other(ModulesOther other)
+{
+    char* const text = modules_read("modules.txt");
+    FILE* const file = tmpfile();
+    const char* const circle = text != NULL ? strstr(text, BUSTER_MODULES_CIRCLE) : NULL;
+    bool good = file != NULL && circle != NULL;
+    if (good && other == MODULES_BARE)
+    {
+        good = fputs(BUSTER_MODULES_ONE, file) != EOF;
+    }
+    else if (good && other == MODULES_EMPTY)
+    {
+        good = fputs("program one conditions.h -std=c17\narea low\nmodule state conditions.h\n", file) != EOF;
+    }
+    else if (good && other == MODULES_LOWER)
+    {
+        good = fputs("program one state.h -std=c17\narea low\nmodule base base.h\nmodule state state.h\n", file) != EOF;
+    }
+    else if (good)
+    {
+        const char* const line = other == MODULES_FEWER ? "circle first second function second_function one\n" : "";
+        good = fprintf(file, "%.*s%s%s", (int)(circle - text), text, line, circle + strlen(BUSTER_MODULES_CIRCLE)) > 0;
+    }
+    if (!good || fflush(file) != 0)
+    {
+        modules_die("can't write a table for the self-test");
+    }
+    free(text);
+    return file;
+}
+
+// Runs this program for each of the lines.
+static uint32_t modules_test_lines(uint32_t* checks)
+{
+    uint32_t failures = 0u;
+    FILE* others[MODULES_OTHERS];
+    char* paths[MODULES_OTHERS];
+    for (uint32_t o = 0u; o < MODULES_OTHERS; o += 1u)
+    {
+        others[o] = modules_other((ModulesOther)o);
+        paths[o] = modules_text("/proc/self/fd/%d", fileno(others[o]));
+    }
+    for (uint32_t c = 0u; c < sizeof(modules_lines) / sizeof(modules_lines[0]); c += 1u)
+    {
+        const ModulesLine* const line = &modules_lines[c];
+        const char* words[12] = { "modules", "--table", "modules.txt" };
+        char message[8192] = "";
+        for (uint32_t w = 0u; w < 6u && line->words[w] != NULL; w += 1u)
+        {
+            words[3u + w] = line->words[w];
+            for (uint32_t o = 0u; o < MODULES_OTHERS; o += 1u)
+            {
+                words[3u + w] = strcmp(line->words[w], modules_others[o]) == 0 ? paths[o] : words[3u + w];
+            }
+        }
+        FILE* const said = tmpfile();
+        fflush(NULL);
+        const pid_t child = said != NULL ? fork() : -1;
+        if (child == 0)
+        {
+            dup2(fileno(said), STDOUT_FILENO);
+            dup2(fileno(said), STDERR_FILENO);
+            execv("/proc/self/exe", (char* const*)words);
+            _exit(127);
+        }
+        int status = 0;
+        const bool ended = child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status);
+        if (said != NULL)
+        {
+            rewind(said);
+            message[fread(message, 1u, sizeof(message) - 1u, said)] = '\0';
+            fclose(said);
+        }
+        *checks += 1u;
+        if (!ended || WEXITSTATUS(status) != line->status || strstr(message, line->says) == NULL)
+        {
+            failures += 1u;
+            printf("modules --self-test: FAIL: modules");
+            for (uint32_t w = 0u; w < 6u && line->words[w] != NULL; w += 1u)
+            {
+                printf(" %s", line->words[w]);
+            }
+            printf(": exit status %d for %d, and should say \"%s\":\n%s", ended ? WEXITSTATUS(status) : -1, line->status, line->says, message);
+        }
+    }
+    for (uint32_t o = 0u; o < MODULES_OTHERS; o += 1u)
+    {
+        fclose(others[o]);
+        free(paths[o]);
+    }
+    return failures;
+}
+
 static uint32_t modules_self_test(const char* directory)
 {
     const char* const path = "modules.txt";
@@ -3627,28 +3968,30 @@ static uint32_t modules_self_test(const char* directory)
         }
         free(said);
     }
-    // A longer list: a circle that the table before hadn't, and a hook that it hadn't.
-    static const ModulesEdit longer[2] = {
-        { "modules.txt", "circle first second function second_function one two\n", "circle first second function second_function one two\ncircle first second function second_other one two\n" },
-        { "modules.txt", "hook   hooks base   type     Base            one two\n", "hook   hooks base   type     Base            one two\nhook   hooks base   function base_function   one two\n" },
-    };
-    for (uint32_t i = 0u; i < 2u; i += 1u)
+    for (uint32_t c = 0u; c < sizeof(modules_steps) / sizeof(modules_steps[0]); c += 1u)
     {
+        const ModulesStep* const step = &modules_steps[c];
+        ModulesTable tables[2];
+        bool edited = true;
+        for (uint32_t now = 0u; now < 2u; now += 1u)
+        {
+            ModulesCase test = { 0 };
+            memcpy(test.edits, now == 0u ? step->before : step->now, sizeof(test.edits));
+            edited = modules_edit(&test) && edited;
+            tables[now] = modules_table_text(path, modules_memory_text(path));
+        }
         char* said = NULL;
         size_t length = 0u;
-        const ModulesTable before = modules_table(path);
-        const ModulesCase test = { .edits = { longer[i] } };
-        const bool edited = modules_edit(&test);
-        const ModulesTable table = modules_table_text(path, modules_memory_text(path));
         modules_out = open_memstream(&said, &length);
-        const uint32_t problems = modules_longer(&table, &before);
+        const uint32_t problems = modules_longer(&tables[1], &tables[0]);
         fclose(modules_out);
         modules_out = stdout;
         checks += 1u;
-        if (!edited || problems != 1u - i || (i == 0u && strstr(said, "a new circle: first uses the function second_other of second") == NULL))
+        if (!edited || problems != step->problems || (step->says != NULL && strstr(said, step->says) == NULL))
         {
             failures += 1u;
-            printf("modules --self-test: FAIL: a new %s: %u problems\n%s", i == 0u ? "circle" : "hook", problems, said);
+            printf("modules --self-test: FAIL: %s, after another table: %s%u problems for %u, and should say \"%s\":\n%s", step->what, edited ? "" : "the text to replace isn't there once; ", problems,
+                   step->problems, step->says != NULL ? step->says : "", said);
         }
         free(said);
     }
@@ -3718,6 +4061,7 @@ static uint32_t modules_self_test(const char* directory)
             printf("modules --self-test: FAIL: line %u is%s in one statement with line 1, and is%s skipped behind it:\n%s", span->last, one_statement ? "" : "n't", skipped ? "" : "n't", span->text);
         }
     }
+    failures += modules_test_lines(&checks);
     // The proofs on the fixture itself, and what the other commands print of it.
     modules_memory_count = 0u;
     const ModulesTable table = modules_table(path);
@@ -3768,114 +4112,160 @@ static uint32_t modules_self_test(const char* directory)
 // Main
 // ---------------------------------------------------------------------------
 
+typedef enum ModulesCommand
+{
+    MODULES_CHECK,
+    MODULES_PRINT_USES,
+    MODULES_OFFERS,
+    MODULES_SUMMARY,
+    MODULES_CIRCLES,
+    MODULES_PRINT_RAW,
+    MODULES_STATE,
+    MODULES_PLANT,
+    MODULES_ORACLE,
+    MODULES_SELF_TEST,
+    MODULES_COMMANDS,
+} ModulesCommand;
+
+static const char* const modules_commands[MODULES_COMMANDS] = { "check", "uses", "offers", "summary", "circles", "raw", "state", "plant", "oracle", "--self-test" };
+
+// A whole number of the command line, from 1 on.
+static uint32_t modules_number(const char* word)
+{
+    char* end = NULL;
+    errno = 0;
+    const unsigned long long number = strtoull(word, &end, 10);
+    if (!isdigit((unsigned char)word[0]) || *end != '\0' || errno != 0 || number == 0u || number > UINT32_MAX)
+    {
+        modules_die("%s is no number from 1 on", word);
+    }
+    return (uint32_t)number;
+}
+
+// Wants the programs that the command line names, or all of them if it names none.
+static void modules_want(ModulesTable* table, const char* const* names, uint32_t count)
+{
+    for (uint32_t p = 0u; count != 0u && p < table->program_count; p += 1u)
+    {
+        table->programs[p].wanted = false;
+    }
+    for (uint32_t n = 0u; n < count; n += 1u)
+    {
+        const uint32_t program = modules_program(table, names[n]);
+        if (program == BUSTER_MODULES_NONE)
+        {
+            modules_die("%s has no program %s", table->path, names[n]);
+        }
+        table->programs[program].wanted = true;
+    }
+}
+
+// Runs a command on the tree of the working directory. How many problems it found.
+static uint32_t modules_run(ModulesCommand command, const char* const* words, uint32_t count, const char* table_path, const char* before_path, bool as_is)
+{
+    char* const root = realpath(".", NULL);
+    ModulesTable table = modules_table(table_path);
+    table.as_is = as_is;
+    uint32_t problems = 0u;
+    if (command == MODULES_PLANT || command == MODULES_ORACLE)
+    {
+        modules_want(&table, words + 2, count - 2u);
+        problems = modules_prove(&table, root, command == MODULES_ORACLE, modules_number(words[0]), modules_number(words[1]));
+    }
+    else
+    {
+        if (command != MODULES_STATE)
+        {
+            modules_want(&table, words, count);
+        }
+        const ModulesUses uses = modules_uses(&table, root, command == MODULES_PRINT_RAW ? MODULES_RAW : command == MODULES_STATE ? MODULES_ALL : MODULES_ACROSS);
+        switch (command)
+        {
+            case MODULES_CHECK:
+                problems = modules_judge(&table, &uses, false);
+                if (before_path != NULL)
+                {
+                    const ModulesTable before = modules_table(before_path);
+                    problems += modules_longer(&table, &before);
+                }
+                break;
+            case MODULES_PRINT_USES:
+                modules_print_uses(&table, &uses);
+                break;
+            case MODULES_OFFERS:
+                modules_print_offers(&table, &uses);
+                break;
+            case MODULES_SUMMARY:
+                modules_print_summary(&table, &uses);
+                break;
+            case MODULES_CIRCLES:
+                modules_print_circles(&table, &uses);
+                break;
+            case MODULES_STATE:
+                for (uint32_t w = 0u; w < count; w += 1u)
+                {
+                    modules_print_state(&table, &uses, words[w]);
+                }
+                break;
+            default:
+                break; // `raw` has printed each program as it was read
+        }
+    }
+    free(root);
+    return problems;
+}
+
 int main(int argc, char** argv)
 {
     const char* table_path = "tools/ci/modules.txt";
     const char* before_path = NULL;
-    const char* words[64];
+    const char** const words = calloc((size_t)argc + 1u, sizeof(char*));
     uint32_t count = 0u;
+    ModulesCommand command = MODULES_COMMANDS;
     bool as_is = false;
-    int result = 2;
-    for (int i = 1; i < argc; i += 1)
+    bool good = words != NULL;
+    modules_out = stdout;
+    for (int i = 1; good && i < argc; i += 1)
     {
-        if (strcmp(argv[i], "--table") == 0 && i + 1 < argc)
+        const char* const word = argv[i];
+        const char* const value = i + 1 < argc ? argv[i + 1] : NULL;
+        const bool takes_value = strcmp(word, "--table") == 0 || strcmp(word, "--root") == 0 || strcmp(word, "--before") == 0;
+        if (takes_value)
         {
-            i += 1;
-            table_path = argv[i];
-        }
-        else if (strcmp(argv[i], "--root") == 0 && i + 1 < argc)
-        {
-            i += 1;
-            if (chdir(argv[i]) != 0)
+            good = value != NULL;
+            table_path = good && word[2] == 't' ? value : table_path;
+            before_path = good && word[2] == 'b' ? value : before_path;
+            if (good && word[2] == 'r' && chdir(value) != 0)
             {
-                modules_die("there is no directory %s", argv[i]);
+                modules_die("there is no directory %s", value);
             }
-        }
-        else if (strcmp(argv[i], "--before") == 0 && i + 1 < argc)
-        {
             i += 1;
-            before_path = argv[i];
         }
-        else if (strcmp(argv[i], "--as-is") == 0)
+        else if (strcmp(word, "--as-is") == 0)
         {
             as_is = true;
         }
-        else if (count < sizeof(words) / sizeof(words[0]))
+        else if (command == MODULES_COMMANDS)
         {
-            words[count] = argv[i];
+            command = MODULES_CHECK;
+            while (command < MODULES_COMMANDS && strcmp(modules_commands[command], word) != 0)
+            {
+                command += 1;
+            }
+            good = command != MODULES_COMMANDS;
+        }
+        else
+        {
+            // An option that doesn't exist is no name.
+            good = word[0] != '-';
+            words[count] = word;
             count += 1u;
         }
     }
-    modules_out = stdout;
-    char* const root = realpath(".", NULL);
-    const bool uses_wanted = count != 0u && strcmp(words[0], "uses") == 0;
-    const bool plants = count >= 3u && strcmp(words[0], "plant") == 0;
-    const bool renames = count >= 3u && strcmp(words[0], "oracle") == 0;
-    const bool summary = count != 0u && strcmp(words[0], "summary") == 0;
-    const bool state = count != 0u && strcmp(words[0], "state") == 0;
-    const bool raw = count != 0u && strcmp(words[0], "raw") == 0;
-    const bool circles = count != 0u && strcmp(words[0], "circles") == 0;
-    const bool offers = count != 0u && strcmp(words[0], "offers") == 0;
-    if (uses_wanted || summary || state || raw || circles || offers || plants || renames || (count != 0u && strcmp(words[0], "check") == 0))
-    {
-        ModulesTable table = modules_table(table_path);
-        table.as_is = as_is;
-        const uint32_t named = plants || renames ? 3u : 1u;
-        for (uint32_t p = 0u; count > named && !state && p < table.program_count; p += 1u)
-        {
-            table.programs[p].wanted = false;
-            for (uint32_t w = named; w < count; w += 1u)
-            {
-                table.programs[p].wanted = table.programs[p].wanted || strcmp(table.programs[p].name, words[w]) == 0;
-            }
-        }
-        const bool proves = plants || renames;
-        const uint32_t failures = proves ? modules_prove(&table, root, renames, (uint32_t)strtoul(words[1], NULL, 10), strtoull(words[2], NULL, 10)) : 0u;
-        ModulesUses uses = { 0 };
-        if (!proves)
-        {
-            uses = modules_uses(&table, root, raw ? MODULES_RAW : state ? MODULES_ALL : MODULES_ACROSS);
-        }
-        if (raw)
-        {
-        }
-        else if (circles)
-        {
-            modules_print_circles(&table, &uses);
-        }
-        else if (offers)
-        {
-            modules_print_offers(&table, &uses);
-        }
-        else if (uses_wanted)
-        {
-            modules_print_uses(&table, &uses);
-        }
-        else if (summary)
-        {
-            modules_print_summary(&table, &uses);
-        }
-        else if (state)
-        {
-            for (uint32_t w = 1u; w < count; w += 1u)
-            {
-                modules_print_state(&table, &uses, words[w]);
-            }
-        }
-        const bool printed = proves || uses_wanted || summary || state || raw || circles || offers;
-        uint32_t problems = printed ? failures : modules_judge(&table, &uses, false);
-        if (before_path != NULL && !printed)
-        {
-            const ModulesTable before = modules_table(before_path);
-            problems += modules_longer(&table, &before);
-        }
-        result = problems == 0u ? 0 : 1;
-    }
-    else if (count == 2u && strcmp(words[0], "--self-test") == 0)
-    {
-        result = modules_self_test(words[1]) == 0u ? 0 : 1;
-    }
-    else
+    const uint32_t least = command == MODULES_PLANT || command == MODULES_ORACLE ? 2u : command == MODULES_STATE || command == MODULES_SELF_TEST ? 1u : 0u;
+    good = good && command != MODULES_COMMANDS && count >= least && (command != MODULES_SELF_TEST || count == 1u) && (before_path == NULL || command == MODULES_CHECK);
+    int result = 2;
+    if (!good)
     {
         fputs("usage: modules check [--before TABLE] | uses | offers | summary | circles | raw [PROGRAM...]\n"
               "       modules state STRUCTURE...\n"
@@ -3884,6 +4274,11 @@ int main(int argc, char** argv)
               "each but the last with [--table FILE] [--root DIR] [--as-is]\n",
               stderr);
     }
-    free(root);
+    else
+    {
+        const uint32_t problems = command == MODULES_SELF_TEST ? modules_self_test(words[0]) : modules_run(command, words, count, table_path, before_path, as_is);
+        result = problems == 0u ? 0 : 1;
+    }
+    free(words);
     return result;
 }

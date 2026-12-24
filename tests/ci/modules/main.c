@@ -2,6 +2,9 @@
 #define MAIN_SWITCH 1
 #define MAIN_OTHER 2
 #include "stand_in.h"
+#ifndef EXTRA
+#include "conditions.h"
+#endif
 #include "base.h"
 #include "state.h"
 #include "hooks.h"
