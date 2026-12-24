@@ -327,6 +327,12 @@ leaving it is not, except as below. This holds in bug hunts too.
   Unrelated fixes share one second PR, from the branch `<session branch>-fixes`;
   the owner allows pushing that branch without asking. Finish your task first
   unless the bug blocks it, and don't hold up a PR that is ready for a new find.
+- **Test in batches:** any fix needs the area's full gate, the suites that CI
+  runs, so let one run check many: ten fixes take one run, not ten. Run each
+  fix's own test as you write it. Then, before pushing, run the gate, the
+  sanitizers and any 9700X comparison once over all the fixes together. If that
+  fails, find the commit at fault, and take it out if you can't fix it soon.
+  Batch the fixes that you have; don't wait for more.
 
 ## Sharing the 9700X
 
