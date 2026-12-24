@@ -3884,13 +3884,26 @@ static void wf_check_definition_cold(WfEngine* eng, uint32_t ret_ty, uint32_t np
     }
 }
 
+// The entry of object NAME_ID in late_objects, or late_object_count.
+static uint32_t wf_find_late_object(const WfEngine* eng, uint32_t name_id)
+{
+    uint32_t at = eng->late_object_count;
+    for (uint32_t i = 0u; i < eng->late_object_count; i += 1u)
+    {
+        at = eng->late_objects[i].name_id == name_id ? i : at;
+    }
+    return at;
+}
+
 // Notes NAME_ID, an object at file scope that has a symbol and no size yet.
 BUSTER_WF_PRESERVE_COLD
 static void wf_note_late_object_cold(WfEngine* eng, uint32_t name_id, uint32_t align)
 {
-    if (eng->late_object_count < BUSTER_WF_MAX_LATE_OBJECTS)
+    const uint32_t at = wf_find_late_object(eng, name_id);
+    if (at < BUSTER_WF_MAX_LATE_OBJECTS)
     {
-        eng->late_objects[eng->late_object_count++] = (WfLateObject){ .name_id = name_id, .align = align };
+        eng->late_objects[at] = (WfLateObject){ .name_id = name_id, .align = align, .has_no_size = true };
+        eng->late_object_count += at == eng->late_object_count ? 1u : 0u;
     }
     else
     {
@@ -3898,8 +3911,28 @@ static void wf_note_late_object_cold(WfEngine* eng, uint32_t name_id, uint32_t a
     }
 }
 
+// The strongest alignment that a declaration of object NAME_ID has asked for up to this one, which asks for REQUEST. In GNU C any of them can
+// ask, before or after the one that places the object. C17 6.7.5p7 wants the same alignment in each.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_noted_align_cold(WfEngine* eng, uint32_t name_id, uint32_t request)
+{
+    const uint32_t at = wf_find_late_object(eng, name_id);
+    uint32_t align = request;
+    if (at < eng->late_object_count)
+    {
+        align = eng->late_objects[at].align > request ? eng->late_objects[at].align : request;
+        eng->late_objects[at].align = align;
+    }
+    else if (request > 16u && at < BUSTER_WF_MAX_LATE_OBJECTS / 2u) // the other half is for objects that need theirs
+    {
+        eng->late_objects[at] = (WfLateObject){ .name_id = name_id, .align = request };
+        eng->late_object_count += 1u;
+    }
+    return align;
+}
+
 // The end of the unit: a tentative definition has the type that it has here (C17 6.9.2p2), and an array that still has no size gets
-// one element (p5).
+// one element (p5). An object also moves if a later declaration asked for a stronger alignment than it has.
 BUSTER_WF_COLD
 static void wf_place_late_objects_cold(WfEngine* eng)
 {
@@ -3912,12 +3945,18 @@ static void wf_place_late_objects_cold(WfEngine* eng)
         if (is_tls || sym->shndx == BUSTER_WF_SH_BSS)
         {
             uint32_t* const used = is_tls ? &eng->tbss_used : &eng->bss_used;
+            uint32_t* const sec_align = is_tls ? &eng->tbss_align : &eng->bss_align;
             const uint32_t arr = (ty & BUSTER_WF_TY_ARRAY) != 0u ? wf_ty_arr_id(ty) : 0u;
-            const uint32_t size = arr != 0u && eng->arr_info[arr].elem_count == 0u ? eng->arr_info[arr].elem_stride : wf_type_byte_size(eng, ty);
-            wf_check_object_type(eng, ty, BUSTER_WF_INCOMPLETE_OBJECT);
-            if (size > sym->size)
+            const uint32_t whole = arr != 0u && eng->arr_info[arr].elem_count == 0u ? eng->arr_info[arr].elem_stride : wf_type_byte_size(eng, ty);
+            const uint32_t size = late.has_no_size && whole > sym->size ? whole : sym->size;
+            const uint32_t align = late.align > 16u ? late.align : 16u;
+            if (late.has_no_size)
             {
-                const uint32_t off = wf_obj_offset(eng, *used, ty, late.align, is_tls ? &eng->tbss_align : &eng->bss_align);
+                wf_check_object_type(eng, ty, BUSTER_WF_INCOMPLETE_OBJECT);
+            }
+            if (size > sym->size || align > *sec_align || (sym->value & (align - 1u)) != 0u)
+            {
+                const uint32_t off = wf_obj_offset(eng, *used, ty, align, sec_align);
                 *used = wf_section_end(eng, off, size);
                 sym->value = off;
                 sym->size = size;
@@ -33000,7 +33039,11 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
         }
         uint32_t gty = nd > 0u || unsized_str ? wf_make_array_type_cold(eng, elem_ty, dims[0]) : cur_ty;
         uint32_t min_sz = wf_type_byte_size(eng, gty);
-        const uint32_t obj_req = wf_decl_req_align(eng, gty, spec_td);
+        uint32_t obj_req = wf_decl_req_align(eng, gty, spec_td);
+        if (BUSTER_UNLIKELY(obj_req > 16u || eng->late_object_count != 0u))
+        {
+            obj_req = wf_noted_align_cold(eng, cur_name, obj_req);
+        }
 
         if (alias_is_fn)
         {
@@ -33233,7 +33276,7 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
                     wf_set_ident_sym_idx(eng, cur_name, sym_idx);
                 }
                 wf_set_bind(eng, cur_name, wf_bind_sym(skind, gty));
-                if (BUSTER_UNLIKELY(min_sz == 0u))
+                if (BUSTER_UNLIKELY(min_sz == 0u) && (nd == 0u || unsized_arr)) // GNU C's `int a[0];` has its size
                 {
                     wf_note_late_object_cold(eng, cur_name, obj_req);
                 }
@@ -35026,7 +35069,11 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
                         }
                         const uint32_t gty = nd > 0u ? wf_make_array_type_cold(eng, elem_ty, dims[0]) : cur_ty;
                         const uint32_t min_sz = wf_type_byte_size(eng, gty);
-                        const uint32_t obj_req = wf_decl_req_align(eng, gty, eng->spec_td_align);
+                        uint32_t obj_req = wf_decl_req_align(eng, gty, eng->spec_td_align);
+                        if (BUSTER_UNLIKELY(eng->late_object_count != 0u))
+                        {
+                            obj_req = wf_noted_align_cold(eng, cur_name, obj_req);
+                        }
                         const uint32_t doff = wf_obj_offset(eng, eng->data_used, gty, obj_req, &eng->data_align);
                         if (doff + min_sz <= eng->data_cap)
                         {

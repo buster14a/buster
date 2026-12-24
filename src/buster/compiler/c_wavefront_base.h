@@ -1670,11 +1670,13 @@ struct WfObjReloc
     uint32_t type;
 };
 
+// An object at file scope that the end of the unit may have to place again (wf_place_late_objects_cold).
 typedef struct WfLateObject WfLateObject;
 struct WfLateObject
 {
     uint32_t name_id;
-    uint32_t align; // what its declaration asks for, or 0
+    uint32_t align;   // the strongest alignment that its declarations ask for, or 0
+    bool has_no_size; // when it was placed: its type was incomplete, or an array without a size
 };
 #define BUSTER_WF_MAX_LATE_OBJECTS 1024u
 
@@ -3214,8 +3216,7 @@ struct WfEngine
     uint32_t def_param_ids[BUSTER_WF_MAX_PARAMS];
     uint32_t def_param_types[BUSTER_WF_MAX_PARAMS];
     uint64_t cur_param_kr_float_mask;
-    // Objects at file scope that were declared before their type was complete, or an array without a size: the end of the unit gives them
-    // their place (wf_place_late_objects_cold).
+    // Objects that were declared before their type was complete, arrays without a size, and what asks for an alignment above 16.
     WfLateObject late_objects[BUSTER_WF_MAX_LATE_OBJECTS];
     uint32_t late_object_count;
 #if BUSTER_WF_OPT
