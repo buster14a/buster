@@ -237,23 +237,29 @@ names ([why](../structure.md#the-inventory)). The policy job's `Check the
 inventory of tests and checks` holds the file to what there is.
 
 - **When you add** a row to `correctness.tests`, a gate or a fixture suite to
-  `wf_gates`, a fixture to the glue job, or a step to a workflow, add an entry,
-  or another `today` line to the entry whose property it proves. The file's
-  first lines have the format.
-- **A workflow's step needs no entry** if its first word says that it prepares,
-  keeps or reports something, as `Restore`, `Build` or `Publish` do. A step
-  that sounds like a check but only guards its run goes into the list at the
-  file's end.
-- **When you rename, replace or delete** one of them, change its `today` line.
-  The entry's name stays.
+  `wf_gates`, a fixture to the glue job, or a step that runs a command to a
+  workflow or an action, add an entry, or another `today` line to the entry
+  whose property it proves. The file's first lines have the format.
+- **A step that checks nothing** goes into the list at the file's end instead.
+  Its name doesn't decide that, you do. Steps that only use an action to get,
+  keep or set up something need neither (`action_prepares` in `inventory.c`
+  has these actions).
+- **A step is its workflow, its job's id and its name,** so the same step in
+  another job is another line. A step without a name, two of one name in a job,
+  and a form of YAML that the tool can't read fail.
+- **When you rename, replace or delete** one of them, change its line. The
+  entry's name stays.
 
 ```sh
 clang -std=c17 -O2 -Wall -Wextra -Werror -o build/inventory tools/ci/inventory.c
 build/inventory check
 ```
 
-It also fails on a file in `tests/ci` that nothing runs, and on a test command
-of `build/compiler` without a row in `correctness.tests`.
+It also fails on what stands there unrun: a file in `tests/ci`, a test command
+of `build/compiler`, and a workflow that is only called. For the first two it
+reads the commands of the steps, the fixtures and the rows, and the sources of
+the programs that these run. Only a command, a compile call or an `#include`
+counts there, not a comment, a message or a longer name.
 
 ## Buster linked by buster (#5848)
 

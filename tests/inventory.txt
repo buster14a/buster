@@ -17,16 +17,17 @@
 #              correctness.tests: HEADING             a row of tools/ci/correctness.tests
 #              wf_gates GATE [what in it]             a gate of tools/wavefront/wf_gates.c
 #              wf_gates --fixture SUITE               one of its fixture suites
-#              WORKFLOW.yml: NAME                     a step, or a job with all its steps
-#              9700x.yml, glue: NAME                  a fixture of the glue job, or of the policy job (`policy:`)
-#              PATH: TEXT                             a tool and the option that runs it
+#              WORKFLOW.yml JOB: STEP                 a step, by its job's id and its name as they stand there
+#              WORKFLOW.yml JOB fixture: NAME         one of the commands that a step runs side by side
+#              WORKFLOW.yml JOB                       a job that calls another workflow
+#              ACTION/action.yml: STEP                a step of an action in .github/actions
+#              PATH: OPTION                           a tool and the option that runs it
 #
 # Issues name entries, not commands. When a command is renamed, replaced or deleted, its entry's `today` changes and the
 # name doesn't.
 #
-# `tools/ci/inventory.c` checks both directions: every way named here exists, and every row, gate, suite and fixture has an
-# entry. So has every step of a workflow, unless its first word says that it prepares or keeps something, or it stands in
-# the list at the end.
+# `tools/ci/inventory.c` checks both directions: every way named here exists, and every row, gate, suite, fixture and calling
+# job has an entry. So has every step that runs a command, or it stands in the list at the end.
 
 base/lanes
   proves   Arenas, lanes and their threads keep their contract
@@ -54,7 +55,7 @@ base/constrained-arenas
   proves   Arenas keep their reservation and commit contracts when the system refuses memory, and links are admitted under them
   owner    runner
   needs    linux
-  today    hosted-correctness.yml: Check constrained arenas
+  today    hosted-correctness.yml draw-1: Check constrained arenas
 
 linker/representation
   proves   The link representation, its names and its hashes give what they were built from
@@ -103,24 +104,24 @@ linker/own-linker
 linker/fuzz
   proves   No input makes the linker crash or a sanitizer report
   owner    runner
-  today    drawn.yml: Fuzz the linker with retained seeds and deterministic mutation seed
+  today    drawn.yml draw-1: Fuzz the linker with retained seeds and deterministic mutation seed
 
 linker/fuzz-override
   proves   The same through the overriding entry
   owner    runner
-  today    drawn.yml: Fuzz the linker override with retained seeds and deterministic mutation seed
+  today    drawn.yml draw-1: Fuzz the linker override with retained seeds and deterministic mutation seed
 
 linker/fuzz-replay
   proves   A crash that the fuzzer finds is kept and can be replayed
   owner    runner
-  today    drawn.yml: Prove entry override, crash preservation and exact-input replay
+  today    drawn.yml draw-1: Prove entry override, crash preservation and exact-input replay
 
 linker/fuzz-start
   proves   Each of the fuzzer's three entries sends every kind of input to its reader before a campaign begins
   owner    runner
-  today    drawn.yml: Build the linker fuzzer's entry and check ordinary dispatch
-  today    drawn.yml: Build the linker override's entry and check ordinary dispatch
-  today    drawn.yml: Build the crash-replay proof's planted entry and check ordinary dispatch
+  today    drawn.yml draw-1: Build the linker fuzzer's entry and check ordinary dispatch
+  today    drawn.yml draw-1: Build the linker override's entry and check ordinary dispatch
+  today    drawn.yml draw-1: Build the crash-replay proof's planted entry and check ordinary dispatch
 
 compiler/build
   proves   Every driver and test program builds with its own flags
@@ -132,7 +133,7 @@ compiler/c-library-calls
   owner    build
   needs    linux
   today    wf_gates build
-  today    9700x.yml: Compile the wavefront drivers
+  today    9700x.yml analyze: Compile the wavefront drivers
 
 compiler/self-test
   proves   The engine's own tests pass: literals against an oracle, limits, lines across tiles
@@ -327,17 +328,17 @@ compiler/generated
 compiler/fuzz
   proves   No input makes the compiler crash or a sanitizer report
   owner    runner
-  today    drawn.yml: Seed and fuzz the Wavefront C17 compiler with deterministic mutation seed
+  today    drawn.yml draw-1: Seed and fuzz the Wavefront C17 compiler with deterministic mutation seed
 
 compiler/fuzz-replay
   proves   A crash that the fuzzer finds is kept and can be replayed
   owner    runner
-  today    drawn.yml: Prove Wavefront crash preservation and exact-input replay
+  today    drawn.yml draw-1: Prove Wavefront crash preservation and exact-input replay
 
 compiler/fuzz-start
   proves   The fuzzer reads its options and its seeds before a campaign begins
   owner    runner
-  today    drawn.yml: Build the Wavefront C17 fuzzer and check its options
+  today    drawn.yml draw-1: Build the Wavefront C17 fuzzer and check its options
 
 optimizer/capture
   proves   What the optimizer keeps of a unit's types and qualifiers is right
@@ -470,370 +471,390 @@ tools/call-graph
 tools/performance-readers
   proves   The readers of Arrow, protobuf, ELF and profile files read their fixtures, and frozen imports match
   owner    runner
-  today    9700x.yml: Test first-party performance readers and frozen imports on Ubuntu 26.04
+  today    9700x.yml performance: Test first-party performance readers and frozen imports on Ubuntu 26.04
 
 tools/paired
   proves   The reader of paired timings gives its worked-out verdicts
   owner    runner
-  today    9700x.yml, glue: paired
+  today    9700x.yml glue fixture: paired
 
 tools/performance-dev
   proves   dev.c's recorder keeps its log and its failures
   owner    runner
   needs    linux
-  today    9700x.yml, glue: performance-dev
+  today    9700x.yml glue fixture: performance-dev
 
 tools/benchmark
   proves   The compiler's benchmark and tracing tools judge made-up samples as they should
   owner    runner
-  today    9700x.yml: Compile the wavefront drivers
+  today    9700x.yml analyze: Compile the wavefront drivers
 
 tools/same-code
   proves   The comparison of two revisions' code finds each planted difference, and accepts renamed and moved code
   owner    runner
-  today    9700x.yml, glue: same-code
+  today    9700x.yml glue fixture: same-code
 
 tools/source-checks
   proves   The style and one-return checks fail promptly without input and find what they should
   owner    runner
-  today    9700x.yml, glue: source-checks
+  today    9700x.yml glue fixture: source-checks
 
 rules/measurements
   proves   Raw measurements aren't in this repository
   owner    ci
-  today    9700x.yml: Keep measurement evidence in buster-performance
+  today    9700x.yml policy: Keep measurement evidence in buster-performance
 
 rules/guide-size
   proves   The guides that sessions load keep their size limits
   owner    ci
-  today    9700x.yml: Keep automatically loaded instructions bounded
+  today    9700x.yml policy: Keep automatically loaded instructions bounded
 
 rules/inventory
   proves   Every test, gate and check has an entry here, and every entry names what there is
   owner    ci
-  today    9700x.yml: Check the inventory of tests and checks
+  today    9700x.yml policy: Check the inventory of tests and checks
 
 rules/one-return
   proves   A function has one return
   owner    ci
-  today    9700x.yml: Check one return per function
+  today    9700x.yml policy: Check one return per function
 
 rules/style
   proves   C sources keep the layout rules, and paths that comments and documents name exist
   owner    ci
-  today    9700x.yml: Check the coding style's layout rules
+  today    9700x.yml policy: Check the coding style's layout rules
 
 rules/sign-offs
   proves   A pull request's commits carry their sign-offs
   owner    ci
-  today    9700x.yml: Audit the head's commits that the base doesn't reach
+  today    9700x.yml policy: Audit the head's commits that the base doesn't reach
 
 rules/sign-off-hooks
   proves   The commit hook adds the trailer once, and only where it may
   owner    ci
-  today    9700x.yml, policy: git-hooks
+  today    9700x.yml policy fixture: git-hooks
 
 rules/tailnet-hook
   proves   The hook that joins the tailnet does so once and fails safely
   owner    ci
   needs    linux
-  today    9700x.yml, policy: tailnet-hook
+  today    9700x.yml policy fixture: tailnet-hook
 
 rules/test-ownership
   proves   Private fixtures stay in one unit
   owner    ci
   goes     Mod 4, when each test registers itself
   today    correctness.tests: Check unity fixture ownership without rebuilding
-  today    hosted-correctness.yml: Check unity fixture ownership on the vector build's tree
+  today    hosted-correctness.yml draw-1: Check unity fixture ownership on the vector build's tree
 
 ci/workflows-parse
   proves   Every workflow and action file parses
   owner    ci
-  today    9700x.yml: Check that every workflow and action file parses
+  today    9700x.yml changes: Check that every workflow and action file parses
 
 ci/change-selection
   proves   What a change can affect is selected, and the workflows' policies hold
   owner    ci
-  today    9700x.yml: Build the selector and check it against this workflow and the sources
+  today    9700x.yml changes: Build the selector and check it against this workflow and the sources
 
 ci/costs
   proves   Each hosted row has a table of its tests' costs that fits the workflow
   owner    ci
-  today    9700x.yml: Build the selector and check it against this workflow and the sources
+  today    9700x.yml changes: Build the selector and check it against this workflow and the sources
 
 ci/static-analyzer
   proves   clang's analyzer reports nothing in the shipped sources
   owner    ci
-  today    9700x.yml: Analyze each Release compiler translation unit, buster-ld and the wavefront drivers
+  today    9700x.yml analyze: Analyze each Release compiler translation unit, buster-ld and the wavefront drivers
 
 ci/qualification
   proves   A run passes only with every result that it needs
   owner    ci
   needs    github
-  today    9700x.yml: Require hosted and native correctness before successful qualification
+  today    9700x.yml qualification: Require hosted and native correctness before successful qualification
 
 ci/coverage
   proves   A candidate of the queue ran every job that it must
   owner    ci
   needs    github
-  today    9700x.yml: Check a merge-queue candidate's coverage job by job
+  today    9700x.yml qualification: Check a merge-queue candidate's coverage job by job
 
 ci/build-regressions
   proves   Fresh, incremental, failed and switched builds end in the right tree
   owner    build
-  today    build.yml: Fresh, incremental, failed and switched builds (Clang 23, native)
-  today    drawn.yml: Check the build's regressions
+  today    build.yml regressions
+  today    drawn.yml draw-1: Check the build's regressions
 
 ci/build-clock
   proves   build.sh's clock works in locales with another decimal point
   owner    build
-  today    build.yml: build.sh's now() under decimal points other than a period
+  today    build.yml now: Run now() under C, es_ES and ps_AF
 
 ci/build-scenarios
   proves   The pinned build scenarios and their receipts are accepted or refused as they should be
   owner    ci
-  today    9700x.yml, glue: build-scenarios
-  today    9700x.yml: Qualify pinned build scenarios and receipt controls
+  today    9700x.yml glue fixture: build-scenarios
+  today    9700x.yml policy: Qualify pinned build scenarios and receipt controls
 
 ci/campaign-step
   proves   The step supervisor ends, times out and reports steps
   owner    ci
   needs    linux
-  today    9700x.yml: Exercise the campaign step supervisor through a workflow shell
+  today    9700x.yml policy: Exercise the campaign step supervisor through a workflow shell
 
 ci/vector-probe
   proves   A runner's CPU is judged by what it can do
   owner    ci
-  today    hosted-correctness.yml: Probe this runner's CPU for the explicit vector target
-  today    drawn.yml: Probe this runner's CPU for the explicit vector target
+  today    hosted-correctness.yml draw-1: Probe this runner's CPU for the explicit vector target
+  today    drawn.yml draw-1: Probe this runner's CPU for the explicit vector target
 
 ci/vector-kernels
   proves   A drawn item runs vector code on its CPU
   owner    ci
   needs    avx512
-  today    hosted-correctness.yml: Confirm the vector kernels run on this CPU
+  today    hosted-correctness.yml draw-1: Confirm the vector kernels run on this CPU
 
 ci/vector-kernels-control
   proves   A failing or crashing kernel run rejects the item
   owner    ci
   needs    avx512
   expects  The planted failure and the planted crash reject the item
-  today    hosted-correctness.yml: Prove that a failing or crashing kernel run rejects an assigned item
+  today    hosted-correctness.yml draw-1: Prove that a failing or crashing kernel run rejects an assigned item
 
 ci/vector-claim-race
   proves   Each item goes to exactly one runner
   owner    ci
   needs    github
-  today    vector-claim-race.yml: Each item to exactly one qualifying racer
+  today    vector-claim-race.yml judge: Require each assigned item taken by its one racer
 
 ci/vector-draw
   proves   Draws assign, redraw and give verdicts as they should
   owner    ci
-  today    9700x.yml, glue: vector-draw
+  today    9700x.yml glue fixture: vector-draw
 
 ci/vector-runtime
   proves   The draw's action talks to GitHub's results service as it should
   owner    ci
-  today    9700x.yml, glue: vector-runtime
+  today    9700x.yml glue fixture: vector-runtime
 
 ci/vector-verdict
   proves   Every item ran and passed once, on a runner whose CPU fits it
   owner    ci
   needs    github
-  today    drawn.yml: Require one passing qualified execution of each vector item
-  today    hosted-correctness.yml: Require one passing qualified execution of each vector item
+  today    drawn.yml verdict: Require one passing qualified execution of each vector item
+  today    hosted-correctness.yml verdict: Require one passing qualified execution of each vector item
 
 ci/sanitizer-detectors
   proves   Every sanitizer that a job uses finds a planted fault first
   owner    ci
-  today    hosted-correctness.yml: Set fatal sanitizer policy and verify every enabled detector
+  today    hosted-correctness.yml draw-1: Set fatal sanitizer policy and verify every enabled detector
+  today    drawn.yml draw-1: Set fatal sanitizer policy and verify detectors
+  today    drawn.yml draw-1: Set fatal sanitizer policy and verify the wavefront item's detector
 
 ci/sanitizer-reports
   proves   A sanitizer's report fails the job, also from a process that was expected to fail
   owner    ci
   needs    github
-  today    hosted-correctness.yml: Reject sanitizer reports even from expected-failure subprocesses
-  today    drawn.yml: Reject every unexpected sanitizer diagnostic
-  today    drawn.yml: Reject every unexpected sanitizer diagnostic of the wavefront gates
-  today    hosted-correctness.yml: Reject sanitizer reports from the vector build and the ownership check
+  today    hosted-correctness.yml draw-1: Reject sanitizer reports even from expected-failure subprocesses
+  today    drawn.yml draw-1: Reject every unexpected sanitizer diagnostic
+  today    drawn.yml draw-1: Reject every unexpected sanitizer diagnostic of the wavefront gates
+  today    hosted-correctness.yml draw-1: Reject sanitizer reports from the vector build and the ownership check
 
 ci/nightly
   proves   The nightly's decisions and glue follow their rules
   owner    ci
-  today    9700x.yml, glue: nightly
-  today    nightly-backfill.yml: Nightly decisions and glue
+  today    9700x.yml glue fixture: nightly
+  today    nightly-backfill.yml test: Test the decisions, and the glue against fixtures, without network access
+  today    nightly-backfill.yml dry-run: Harvest and plan without dispatching
 
 ci/nightly-observer
   proves   The observer judges each night from what it can read
   owner    ci
-  today    nightly-observe.yml: Nightly observer fixtures
+  today    nightly-observe.yml test: Test calendar decisions and bounded read-only collection
 
 ci/timings
   proves   CI's own times are read and summed
   owner    ci
-  today    ci-timings.yml: Test bounded statistics and API extraction without network calls
+  today    ci-timings.yml test: Test bounded statistics and API extraction without network calls
 
 ci/bench-request
   proves   Requests for benchmarks are checked and frozen
   owner    ci
-  today    9700x.yml, glue: bench-request
+  today    9700x.yml glue fixture: bench-request
 
 ci/bench-run
   proves   A requested benchmark runs the trusted recipe and keeps its evidence
   owner    ci
-  today    9700x.yml, glue: bench-run
+  today    9700x.yml glue fixture: bench-run
 
 ci/campaign
   proves   A measuring campaign's steps and evidence are sealed or refused
   owner    ci
-  today    9700x.yml, glue: campaign
+  today    9700x.yml glue fixture: campaign
 
 ci/campaign-transport
   proves   A campaign's receipts travel unchanged
   owner    ci
-  today    9700x.yml, glue: campaign-transport
+  today    9700x.yml glue fixture: campaign-transport
 
 ci/campaign-coverage
   proves   A campaign's blocks together have every case, each measured once
   owner    ci
   needs    github
-  today    9700x.yml: Verify complete campaign coverage on the hosted runner
+  today    9700x.yml benchmarks: Verify complete campaign coverage on the hosted runner
 
 ci/build-benchmarks
   proves   A comparison builds base and head with their own flags
   owner    ci
-  today    9700x.yml, glue: build-benchmarks
+  today    9700x.yml glue fixture: build-benchmarks
 
 ci/measurement-bundle
   proves   A prepared bundle is complete and refused if it isn't
   owner    ci
-  today    9700x.yml, glue: measurement-bundle
+  today    9700x.yml glue fixture: measurement-bundle
 
 ci/caches
   proves   The 9700X's caches serve only verified files
   owner    ci
-  today    9700x.yml, glue: caches
+  today    9700x.yml glue fixture: caches
 
 ci/parent-objects
   proves   Objects of the parent commit are reused only if they are its own
   owner    ci
-  today    9700x.yml, glue: parent-objects
+  today    9700x.yml glue fixture: parent-objects
 
 ci/hosted-tools
   proves   The hosted jobs' tools are fetched, verified and installed
   owner    ci
-  today    9700x.yml, glue: hosted-tools
-  today    prepare-hosted-tools.yml: Check acquisition and installation failure fixtures
-  today    publish-hosted-inputs.yml: Check acquisition, mirror and installation fixtures
+  today    9700x.yml glue fixture: hosted-tools
+  today    prepare-hosted-tools.yml prepare: Check acquisition and installation failure fixtures
+  today    publish-hosted-inputs.yml publish: Check acquisition, mirror and installation fixtures
+  today    prepare-hosted-tools.yml prepare: Acquire missing inputs once and verify the complete set
+  today    publish-hosted-inputs.yml publish: Acquire and verify the original inputs
+  today    hosted-tools/action.yml: Verify handoff before any tool is extracted or executed
+  today    release-inputs/action.yml: Verify the reduced inputs
+  today    release-inputs/action.yml: Verify cached inputs
 
 ci/hosted-publication
   proves   The published inputs can be read by anyone, without an account
   owner    ci
   needs    github
-  today    publish-hosted-inputs.yml: Check anonymous public reads of the publication
+  today    publish-hosted-inputs.yml publish: Check anonymous public reads of the publication
+  today    publish-hosted-inputs.yml publish: Publish blobs and manifest; read the manifest back by digest
 
 ci/hosted-offline
   proves   The hosted jobs can start without the network
   owner    ci
-  today    9700x.yml, glue: hosted-offline
+  today    9700x.yml glue fixture: hosted-offline
+  today    prepare-hosted-tools.yml prepare: Acquire missing offline inputs once and check each as the jobs read it
+  today    prepare-hosted-tools.yml prepare-wavefront: Acquire missing wavefront inputs once and check each as the item reads it
+  today    hosted-tools/action.yml: Verify the offline inputs before anything installs them
 
 ci/hosted-product
   proves   A shared product installs only as what it is
   owner    ci
-  today    9700x.yml, glue: hosted-product
+  today    9700x.yml glue fixture: hosted-product
 
 ci/hosted-outage
   proves   A job survives one source of its inputs being down
   owner    ci
   needs    github
-  today    hosted-inputs-drill.yml: Hosted inputs with one source down
+  today    hosted-inputs-drill.yml outage: Check the outcome and the sources used
+  today    hosted-inputs-drill.yml outage: Prepare the inputs with no cache
+  today    hosted-inputs-drill.yml outage: Install, probe and inventory the tree
 
 ci/hosted-same-tree
   proves   Mirror and original give the same installed tree
   owner    ci
   needs    github
-  today    hosted-inputs-drill.yml: Mirror and upstream install the same tree
+  today    hosted-inputs-drill.yml same-tree: Compare the inventories
 
 ci/hosted-reduced
   proves   The reduced inputs install the same tree
   owner    ci
   needs    github
-  today    hosted-inputs-drill.yml: The reduced inputs install the same tree
+  today    hosted-inputs-drill.yml reduced: Require the action to have chosen the full inputs
+  today    hosted-inputs-drill.yml reduced: Reduce them, install both and compare the trees
+  today    hosted-inputs-drill.yml reduced: Require the action to have chosen the reduced inputs
+  today    hosted-inputs-drill.yml reduced: Require the full cache to have replaced the damaged entry
 
 ci/hosted-offline-shard
   proves   A shard starts with every mirror down
   owner    ci
   needs    github
-  today    hosted-inputs-drill.yml: A shard's setup with Ubuntu's mirrors and GitHub's sources down
+  today    hosted-inputs-drill.yml offline-shard: Run the installed tools
+  today    hosted-inputs-drill.yml offline-shard: Install official Clang 23.1.4 and test tools
 
 ci/hosted-offline-wavefront
   proves   The compiler's gates start with every mirror down
   owner    ci
   needs    github
-  today    hosted-inputs-drill.yml: The wavefront item's setup with Ubuntu's mirrors, Lua's host and GitHub's sources down
+  today    hosted-inputs-drill.yml offline-wavefront: Install official Clang 23.1.4 and test tools
+  today    hosted-inputs-drill.yml offline-wavefront: Read the wavefront corpora from the offline bundle
 
 ci/hosted-offline-warm
   proves   A warm preparation needs no source at all
   owner    ci
   needs    github
-  today    hosted-inputs-drill.yml: A warm preparation with every external source down
+  today    hosted-inputs-drill.yml offline-warm: Prepare warm, as on a cache hit
 
 ci/zen5-capabilities
   proves   The 9700X is admitted by its features
   owner    ci
-  today    9700x.yml, glue: zen5-capabilities
-  today    9700x.yml: Require the complete native vector feature set
+  today    9700x.yml glue fixture: zen5-capabilities
+  today    9700x.yml benchmark-prepare: Require the complete native vector feature set
 
 ci/zen5-qualify
   proves   A bundle for the 9700X is qualified by its behaviour
   owner    ci
-  today    9700x.yml, glue: zen5-qualify
+  today    9700x.yml glue fixture: zen5-qualify
 
 ci/native-linker
   proves   The linker's tests pass on the 9700X itself, before anything is timed there
   owner    ci
   needs    9700x
-  today    9700x.yml: Run native vector correctness before benchmarks
+  today    9700x.yml benchmark-prepare: Run native vector correctness before benchmarks
 
 ci/native-compiler
   proves   The compiler's gates pass on the 9700X itself, before anything is timed there
   owner    ci
   needs    9700x
-  today    9700x.yml: Run native wavefront gates before benchmarks
+  today    9700x.yml benchmark-prepare: Run native wavefront gates before benchmarks
 
 ci/zen5-sysroot
   proves   The bundle's build never falls back to its machine's headers
   owner    ci
   needs    github
-  today    prepare-zen5-bundle.yml: Prove sysroot isolation and target flag propagation
+  today    prepare-zen5-bundle.yml prepare: Prove sysroot isolation and target flag propagation
 
 ci/zen5-comparison
   proves   The bundle behaves as the 9700X's own build does
   owner    ci
   needs    github
-  today    9700x.yml: Compare behavior and report preparation costs off the measurement host
+  today    9700x.yml zen5-bundle-report: Compare behavior and report preparation costs off the measurement host
+  today    9700x.yml benchmark-prepare: Capture hosted and host-built compiler behavior under the existing lock
 
 ci/rerun
   proves   Only a run that stopped in setup is run again
   owner    ci
-  today    9700x.yml, glue: rerun
-  today    rerun.yml: Build the classifier and check its allowlist against the workflows
+  today    9700x.yml glue fixture: rerun
+  today    rerun.yml rerun: Build the classifier and check its allowlist against the workflows
 
 ci/feedback
   proves   A failure is told from an interruption, and its record replays
   owner    ci
-  today    9700x.yml, glue: feedback
+  today    9700x.yml glue fixture: feedback
 
 ci/glue-deadline
   proves   The glue's fixtures end in time, whatever hangs
   owner    ci
-  today    9700x.yml, glue: glue-deadline
+  today    9700x.yml glue fixture: glue-deadline
 
 speed/compiler
   proves   What the compiler takes for each corpus, and how that changed
   owner    dev
   needs    9700x
-  today    9700x.yml: Benchmark Wavefront throughput
+  today    9700x.yml benchmark-blocks: Benchmark Wavefront throughput
 
 speed/compiler-change
   proves   A change of the compiler stays within 1% on the 9700X
@@ -850,78 +871,229 @@ speed/lanes
   proves   What lanes cost and gain
   owner    dev
   needs    9700x
-  today    9700x.yml: Benchmark the lanes
+  today    9700x.yml benchmark-blocks: Benchmark the lanes
 
 speed/import
   proves   What importing objects takes
   owner    dev
   needs    9700x
-  today    9700x.yml: Benchmark the import path
+  today    9700x.yml benchmark-blocks: Benchmark the import path
 
 speed/executable
   proves   What writing an executable takes
   owner    dev
   needs    9700x
-  today    9700x.yml: Benchmark the executable writer
+  today    9700x.yml benchmark-blocks: Benchmark the executable writer
 
 speed/inputs
   proves   What resolving inputs takes
   owner    dev
   needs    9700x
-  today    9700x.yml: Benchmark the foreign inputs
+  today    9700x.yml benchmark-blocks: Benchmark the foreign inputs
 
 speed/inputs-peers
   proves   The same beside mold and wild
   owner    dev
   needs    9700x
-  today    9700x.yml: Benchmark the foreign inputs against mold and wild
+  today    9700x.yml benchmark-blocks: Benchmark the foreign inputs against mold and wild
 
 speed/link
   proves   What a whole link takes
   owner    dev
   needs    9700x
-  today    9700x.yml: Benchmark the whole link by link-foreign
+  today    9700x.yml benchmark-blocks: Benchmark the whole link by link-foreign
 
 speed/link-peers
   proves   The same beside GNU ld, lld, mold and wild
   owner    dev
   needs    9700x
-  today    9700x.yml: Benchmark the whole link against GNU ld, lld, mold and wild
+  today    9700x.yml benchmark-blocks: Benchmark the whole link against GNU ld, lld, mold and wild
 
 speed/floors
   proves   What the machine itself takes for such work
   owner    dev
   needs    9700x
-  today    9700x.yml: Benchmark the floors
+  today    9700x.yml benchmark-blocks: Benchmark the floors
 
 speed/generated-programs
   proves   How fast generated programs run beside clang's and gcc's
   owner    dev
   needs    9700x
-  today    9700x.yml: Compare generated programs with clang and gcc
+  today    9700x.yml benchmark-blocks: Compare generated programs with clang and gcc
 
-# Steps of the workflows that sound like checks and need no entry. These run entries above:
-- hosted-correctness.yml: Run correctness tests within the hosted CPU budget
-- drawn.yml: Run the wavefront gates
-- drawn.yml: Run the wavefront gates under MemorySanitizer
-- drawn.yml: Run the wavefront gates under ThreadSanitizer on the two-thread pipeline
-- 9700x.yml: Test the nightly glue and the 9700X's caches against fixtures
-- 9700x.yml: Exercise Git hooks and tailnet hook fixtures
+# What checks nothing itself, so that each step's place is somebody's decision and not a guess from its name.
 
-# These guard one run, its host, its inputs or its permission, and prove nothing about this repository:
-- 9700x.yml: Verify benchmark host
-- 9700x.yml: Verify the bundle before executing any of its programs
-- 9700x.yml: Verify the prepared tree and begin only an incomplete block
-- 9700x.yml: Fail a nightly run that correctness blocked or a measurement failed
-- bench-report.yml: Validate evidence and update this request's result comment
-- bench-request.yml: Reject invalid or unauthorized commands before taking a pending slot
-- bench-request.yml: Validate the complete command and freeze its reviewed request
-- bench-run.yml: Verify the source run, bounded data artifact and current trust
-- bench-run.yml: Verify the native host before any preparation
-- bench-run.yml: Verify and activate the admitted runtime
-- bench-run.yml: Recheck trust, ownership, revision and nightly window under the lock
-- hosted-correctness.yml: Verify and install the vector configuration's product
-- hosted-correctness.yml: Check this product's compiler object records
-- prepare-hosted-tools.yml: Verify the restored cache as the consumers will
-- rerun.yml: Re-run the failed jobs if every job that stopped did so in setup
-- zen5-bundle.yml: Verify and relocate without executing target code
+# These run entries above, and these jobs call another workflow:
+- hosted-correctness.yml draw-1: Run correctness tests within the hosted CPU budget
+- drawn.yml draw-1: Run the wavefront gates
+- drawn.yml draw-1: Run the wavefront gates under MemorySanitizer
+- drawn.yml draw-1: Run the wavefront gates under ThreadSanitizer on the two-thread pipeline
+- 9700x.yml prepare-hosted-tools
+- 9700x.yml test
+- 9700x.yml fuzz
+- 9700x.yml wavefront
+- 9700x.yml prepare-zen5
+- 9700x.yml auxiliary-build
+- bench-run.yml prepare-zen5
+- hosted-inputs-drill.yml offline-prepare
+- zen5-bundle.yml tools
+- zen5-bundle.yml prepare
+
+# 9700x.yml
+- 9700x.yml changes: Pick the jobs that the changed files need
+- 9700x.yml evidence: Resolve the paired comparison before hardware admission
+- 9700x.yml evidence: Resolve the measurement preparation mode before admission
+- 9700x.yml evidence: Decide reuse and hardware admission
+- 9700x.yml glue: Test the nightly glue and the 9700X's caches against fixtures
+- 9700x.yml analyze: Stage the pinned compiler and build tools
+- 9700x.yml performance: Stage the pinned compiler
+- 9700x.yml benchmark-prepare: Verify benchmark host
+- 9700x.yml benchmark-prepare: Admit nightly work inside the Europe/Madrid window, holding the lock
+- 9700x.yml benchmark-prepare: Remove what earlier jobs left in /tmp
+- 9700x.yml benchmark-prepare: Use the runner's private cache for verified inputs
+- 9700x.yml benchmark-prepare: Record the host identity
+- 9700x.yml benchmark-prepare: Build the campaign step supervisor
+- 9700x.yml benchmark-prepare: Open or resume the immutable campaign preparation
+- 9700x.yml benchmark-prepare: Stage official Clang 23.1.4 in the private runner cache
+- 9700x.yml benchmark-prepare: Download the successfully prepared measurement bundle
+- 9700x.yml benchmark-prepare: Verify the bundle before executing any of its programs
+- 9700x.yml benchmark-prepare: Build the Zen 5 executable
+- 9700x.yml benchmark-prepare: Stage pinned Wavefront corpora for native gates and benchmark
+- 9700x.yml benchmark-prepare: Seal prepared executables and the complete case inventory
+- 9700x.yml benchmark-prepare: Remove this job's installed measurement bundle
+- 9700x.yml benchmark-blocks: Verify benchmark host
+- 9700x.yml benchmark-blocks: Admit nightly work inside the Europe/Madrid window, holding the lock
+- 9700x.yml benchmark-blocks: Remove what earlier jobs left in /tmp
+- 9700x.yml benchmark-blocks: Record the host identity
+- 9700x.yml benchmark-blocks: Build the campaign step supervisor
+- 9700x.yml benchmark-blocks: Use the runner's verified input cache for this block
+- 9700x.yml benchmark-blocks: Stage the pinned toolchain from its verified cache
+- 9700x.yml benchmark-blocks: Verify the prepared tree and begin only an incomplete block
+- 9700x.yml benchmark-blocks: Seal the block or retain its incomplete outcome
+- 9700x.yml benchmarks: Name the measures that moved past their band
+- 9700x.yml policy: Build the campaign step supervisor for PATH resolution
+- 9700x.yml policy: Exercise Git hooks and tailnet hook fixtures
+- 9700x.yml stale: Cancel the runs of candidates GitHub dropped or rebuilt
+- 9700x.yml stop-tests: Cancel this candidate's run
+- 9700x.yml stop-fuzz: Cancel this candidate's run
+- 9700x.yml stop-wavefront: Cancel this candidate's run
+- 9700x.yml stop-analyze: Cancel this candidate's run
+- 9700x.yml record: Write the coverage record
+- 9700x.yml record: Fail a nightly run that correctness blocked or a measurement failed
+
+# bench-report.yml
+- bench-report.yml report: Validate evidence and update this request's result comment
+
+# bench-request.yml
+- bench-request.yml probe: Reject invalid or unauthorized commands before taking a pending slot
+- bench-request.yml request: Validate the complete command and freeze its reviewed request
+
+# bench-run.yml
+- bench-run.yml resolve: Verify the source run, bounded data artifact and current trust
+- bench-run.yml claim: Bind one worker and supersede older optional work for this PR
+- bench-run.yml install-zen5: Verify the native host before any preparation
+- bench-run.yml install-zen5: Recheck trust, ownership, revision and nightly window under the lock
+- bench-run.yml install-zen5: Remove what earlier jobs left in /tmp
+- bench-run.yml install-zen5: Download the immutable product once for this request
+- bench-run.yml install-zen5: Verify and activate the admitted runtime
+- bench-run.yml native: Verify the native host before any preparation
+- bench-run.yml native: Recheck trust, ownership, revision and nightly window under the lock
+- bench-run.yml native: Remove what earlier jobs left in /tmp
+- bench-run.yml native: Prepare, qualify and measure the pinned block
+
+# cancel-destroyed-queue.yml
+- cancel-destroyed-queue.yml cancel: Cancel the runs of candidates GitHub dropped or rebuilt
+
+# ci-timings.yml
+- ci-timings.yml report: Account for CI phases and hosted capacity
+- ci-timings.yml report: Publish summary
+
+# drawn.yml
+- drawn.yml draw-1: Take the vector item the draw assigns, or end as a redraw
+- drawn.yml draw-1: Set the drawn job's settings
+- drawn.yml draw-1: Install official Clang 23.1.4 and test tools
+- drawn.yml draw-1: Report sanitizer host kernel, CPU, seccomp and ptrace state
+- drawn.yml draw-1: Set up verified first-parent compiler objects for the linker fuzzer
+- drawn.yml draw-1: Read the wavefront corpora from the offline bundle
+- drawn.yml draw-1: Build the wavefront gates' runner
+- drawn.yml draw-1: Report sanitizer host kernel, CPU, seccomp and ptrace state of the wavefront item
+- drawn.yml draw-1: Write the vector item's evidence
+- drawn.yml collect-1: Assign the draw's vector items to its qualifying candidates by rank
+- drawn.yml verdict: Wait until the run's listing names the request ledgers the verdict requires
+
+# hosted-correctness.yml
+- hosted-correctness.yml draw-1: Take the vector item the draw assigns, or end as a redraw
+- hosted-correctness.yml draw-1: Set the vector item's configuration
+- hosted-correctness.yml draw-1: Install official Clang 23.1.4 and test tools
+- hosted-correctness.yml draw-1: Report sanitizer host kernel, CPU, seccomp and ptrace state
+- hosted-correctness.yml draw-1: Report host CPU and selected compiler path
+- hosted-correctness.yml draw-1: Set up verified first-parent compiler objects
+- hosted-correctness.yml draw-1: Wait for the vector configuration's product
+- hosted-correctness.yml draw-1: Verify and install the vector configuration's product
+- hosted-correctness.yml draw-1: Build the compiler
+- hosted-correctness.yml draw-1: Pack the vector configuration's product with its identity
+- hosted-correctness.yml draw-1: Check this product's compiler object records
+- hosted-correctness.yml draw-1: Write the vector item's evidence
+- hosted-correctness.yml collect-1: Assign the draw's vector items to its qualifying candidates by rank
+- hosted-correctness.yml verdict: Wait until the run's listing names the request ledgers the verdict requires
+
+# hosted-inputs-drill.yml
+- hosted-inputs-drill.yml outage: Install the extraction tools
+- hosted-inputs-drill.yml outage: Take the ${{ matrix.down }} source down
+- hosted-inputs-drill.yml reduced: Set the next restore to an item without LLVM's static libraries
+- hosted-inputs-drill.yml reduced: Damage a copy of the reduced inputs and take the release and package hosts down
+- hosted-inputs-drill.yml offline-shard: Take Ubuntu's mirrors and GitHub's release and package hosts down
+- hosted-inputs-drill.yml offline-shard: Take github.com's git and release host down too
+- hosted-inputs-drill.yml offline-wavefront: Take Ubuntu's mirrors, Lua's host and GitHub's release and package hosts down
+- hosted-inputs-drill.yml offline-wavefront: Take github.com's git and release host down too
+- hosted-inputs-drill.yml offline-warm: Prepare cold, as on a cache miss
+- hosted-inputs-drill.yml offline-warm: Take every external source down
+
+# hotfix.yml
+- hotfix.yml hotfix: Leave the qualification to the merge queue
+
+# nightly-backfill.yml
+- nightly-backfill.yml prepare: Harvest, pin the snapshot and prepare hosted qualifications
+- nightly-backfill.yml window: Admit one hardware run at a time until 08:00 Europe/Madrid
+- nightly-backfill.yml window-continued: Admit one hardware run at a time until 08:00 Europe/Madrid, continued
+
+# nightly-observe.yml
+- nightly-observe.yml report: Read ledger, exact run attempts and coverage publications
+- nightly-observe.yml report: Publish independent cycle verdicts
+
+# prepare-hosted-tools.yml
+- prepare-hosted-tools.yml prepare: Name the immutable handoff
+- prepare-hosted-tools.yml prepare: Verify the restored cache as the consumers will
+- prepare-hosted-tools.yml prepare: Name the offline inputs' cache
+- prepare-hosted-tools.yml prepare: Prepare the queue's optional compiler object inputs
+- prepare-hosted-tools.yml prepare: Set up the reduced release inputs from the verified official archive
+- prepare-hosted-tools.yml prepare-wavefront: Name the immutable handoff
+- prepare-hosted-tools.yml prepare-wavefront: Name the wavefront bundle's caches
+
+# prepare-zen5-bundle.yml
+- prepare-zen5-bundle.yml prepare: Install verified hosted tools
+- prepare-zen5-bundle.yml prepare: Name this successful attempt's immutable bundle
+- prepare-zen5-bundle.yml prepare: Prepare both revisions and all requested resources without executing target code
+
+# rerun.yml
+- rerun.yml rerun: Re-run the failed jobs if every job that stopped did so in setup
+
+# vector-claim-race.yml
+- vector-claim-race.yml start: Set the race's instant
+- vector-claim-race.yml race: Wait for the race's instant
+- vector-claim-race.yml race: Take the item the collector assigns, or nothing
+- vector-claim-race.yml collect: Assign the race's items to its qualifying racers by rank
+
+# zen5-bundle.yml
+- zen5-bundle.yml verify: Verify and relocate without executing target code
+- zen5-bundle.yml verify: Report hosted preparation and offline verification separately
+
+# download-artifact-retry/action.yml
+- download-artifact-retry/action.yml: Clean partial download and wait 10s before retry (attempt 2)
+- download-artifact-retry/action.yml: Clean partial download and wait 30s before retry (attempt 3)
+
+# hosted-tools/action.yml
+- hosted-tools/action.yml: Acquire missing inputs once for this single-job workflow (mirror, then upstream)
+- hosted-tools/action.yml: Acquire missing offline inputs once for this single-job workflow
+- hosted-tools/action.yml: Name the offline inputs' cache for this single-job workflow
+- hosted-tools/action.yml: Set up every later wavefront input's offline read from the bundle

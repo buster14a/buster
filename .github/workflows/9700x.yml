@@ -167,7 +167,8 @@ jobs:
           "$RUNNER_TEMP/nightly" --self-test
           "$RUNNER_TEMP/rerun" --self-test --root .
 
-      - id: files
+      - name: Pick the jobs that the changed files need
+        id: files
         shell: bash
         env:
           NIGHTLY: ${{ vars.BUSTER_NIGHTLY }}
@@ -1555,7 +1556,8 @@ jobs:
           git ls-files -z | "$RUNNER_TEMP/style" check tools/ci/style-allowed.txt
 
       # Every test, gate and check has an entry in tests/inventory.txt, and every entry names what there is (#6269): a new
-      # row, gate, suite, fixture or step fails here until it has one (docs/commands/ci.md, "The inventory").
+      # row, gate, suite, fixture or step that runs a command fails here until it has one, or a line in the file's list of
+      # what checks nothing (docs/commands/ci.md, "The inventory").
       - name: Check the inventory of tests and checks
         if: ${{ !cancelled() }}
         shell: bash

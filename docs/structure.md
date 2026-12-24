@@ -163,7 +163,8 @@ linker/corpus
   (`expects`), and the step that takes the entry away (`goes`). An adapter, such as `build/compiler` after Mod 4, gets an
   entry with its callers.
 - **`tools/ci/inventory.c` holds the file to what there is,** in both directions ([guide](commands/ci.md#the-inventory)).
-  In CI an entry whose command is gone fails, and so does a test, gate or check without an entry.
+  In CI an entry whose command is gone fails, and so does a test, gate or check without an entry. A workflow's step is known
+  by its job and its name, and each one that runs a command is in an entry or in a list of those that check nothing.
 
 **An entry says what it expects at each stage,** because "refused" has several meanings. Anything else fails, so there
 are no unexpected refusals and no unexpected fallbacks:
