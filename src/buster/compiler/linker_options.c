@@ -145,10 +145,16 @@ static const char* linker_options_single_dash(const char* argument, Arena* arena
     return result;
 }
 
-// The options that print the version: --version, -v and -V. buster-ld's daemon reads the spellings too (#5844).
+// The options that print the version: --version, -v and -V.
 static bool linker_options_prints_version(const char* argument)
 {
     return strcmp(argument, "--version") == 0 || strcmp(argument, "-v") == 0 || strcmp(argument, "-V") == 0;
+}
+
+// The options that print to standard output, by their spellings, which buster-ld's daemon declines (#5844).
+static BUSTER_MAYBE_UNUSED bool linker_options_prints(const char* argument)
+{
+    return linker_options_prints_version(argument) || strcmp(argument, "--trace") == 0 || strcmp(argument, "-t") == 0 || strcmp(argument, "--print-map") == 0;
 }
 
 // A -z size value: a plain or 0x number, K/M/G scaling it by 1024 at each step, nothing left over.
@@ -634,15 +640,15 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
         // The writer always emits these. Its GOT is RELRO, its stack non-executable, and relocations into read-only
         // memory are refused: the -z keywords above (now recorded, for DT_BIND_NOW).
     }
-    else if (strcmp(argument, "--verbose") == 0 || strncmp(argument, "--verbose=", 10) == 0 || strcmp(argument, "--trace") == 0 ||
-             strcmp(argument, "-t") == 0 || strcmp(argument, "--print-gc-sections") == 0 || strcmp(argument, "--no-print-gc-sections") == 0 ||
+    else if (strcmp(argument, "--verbose") == 0 || strncmp(argument, "--verbose=", 10) == 0 ||
+             strcmp(argument, "--print-gc-sections") == 0 || strcmp(argument, "--no-print-gc-sections") == 0 ||
              strcmp(argument, "--stats") == 0 || strcmp(argument, "--no-stats") == 0 || strcmp(argument, "--demangle") == 0 ||
              strncmp(argument, "--demangle=", 11) == 0 || strcmp(argument, "--no-demangle") == 0 ||
              strcmp(argument, "--reduce-memory-overheads") == 0 || strcmp(argument, "--warn-common") == 0 ||
              strcmp(argument, "--no-warn-common") == 0 || strcmp(argument, "--warn-once") == 0 ||
              strcmp(argument, "--no-copy-dt-needed-entries") == 0)
     {
-        // Diagnostics only (#5034): GNU ld's verbose, trace, statistics and warning spellings. There is no
+        // Diagnostics only (#5034): GNU ld's verbose, statistics and warning spellings. There is no
         // demangler or warning machinery to drive, --no-copy-dt-needed-entries is already the loaded-libraries
         // behaviour, and the rest only ever printed reports. Accepted without effect until one is implemented.
     }

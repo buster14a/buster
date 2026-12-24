@@ -1905,9 +1905,10 @@ static void daemon_test_beside(DaemonTest* test)
     }
 }
 
-// One version option with the object that names no external symbol or without, on the line or in a response file: through the daemon
-// twice, as a kept link must not swallow the version line, and without it.
-static void daemon_test_version(DaemonTest* test, const char* option, bool input, bool response)
+// One option that prints to standard output, with the object that names no external symbol or without, on the line or in a
+// response file: through the daemon twice, as a kept link must not swallow what it prints, which has `needle` in it, and
+// without it.
+static void daemon_test_prints(DaemonTest* test, const char* option, const char* needle, bool input, bool response)
 {
     char what[256];
     char object[64];
@@ -1938,7 +1939,7 @@ static void daemon_test_version(DaemonTest* test, const char* option, bool input
     unlink(output);
     unlink(fresh_output);
     const int fresh_status = daemon_test_spawn(test, arguments, environ, fresh_log);
-    daemon_test_expect(test, fresh_status == 0 && (access(output, F_OK) == 0) == links, "the version option links or not without the daemon", what);
+    daemon_test_expect(test, fresh_status == 0 && (access(output, F_OK) == 0) == links, "the option links or not without the daemon", what);
     daemon_test_expect(test, !links || rename(output, fresh_output) == 0, "the fresh output is kept", what);
     for (uint32_t pass = 0; pass < 2; pass += 1)
     {
@@ -1946,9 +1947,9 @@ static void daemon_test_version(DaemonTest* test, const char* option, bool input
         const int status = daemon_test_spawn(test, arguments, test->client_environment, log);
         uint64_t length = 0;
         char* text = daemon_test_read(log, &length);
-        const bool printed = text != NULL && memmem(text, length, "GNU ld-compatible", 17) != NULL;
+        const bool printed = text != NULL && memmem(text, length, needle, strlen(needle)) != NULL;
         free(text);
-        daemon_test_expect(test, status == 0 && printed && daemon_test_same_bytes(log, fresh_log), "the client prints the version as without the daemon", what);
+        daemon_test_expect(test, status == 0 && printed && daemon_test_same_bytes(log, fresh_log), "the client prints the same as without the daemon", what);
         daemon_test_expect(test, links ? daemon_test_same_bytes(output, fresh_output) : access(output, F_OK) != 0, "the client's output is the fresh link's", what);
     }
 }
@@ -2095,7 +2096,15 @@ int main(int argc, char** argv)
         static const char* const version_options[] = { "-v", "-V", "--version" };
         for (uint32_t c = 0; version_started && c < 12; c += 1)
         {
-            daemon_test_version(&test, version_options[c / 4], (c & 1) != 0, (c & 2) != 0);
+            daemon_test_prints(&test, version_options[c / 4], "GNU ld-compatible", (c & 1) != 0, (c & 2) != 0);
+        }
+        // The files of the link and its map, which name the object.
+        static const char* const file_options[] = { "--trace", "-t", "--print-map" };
+        for (uint32_t c = 0; version_started && c < 6; c += 1)
+        {
+            char object[64];
+            snprintf(object, sizeof(object), "%s.o", daemon_test_programs[1].name);
+            daemon_test_prints(&test, file_options[c / 2], object, true, (c & 1) != 0);
         }
         daemon_test_expect(&test, !version_started || daemon_test_stop(&test), "the daemon for the version options stops with status 0", "after its requests");
         const bool full_started = daemon_test_start(&test, "1");

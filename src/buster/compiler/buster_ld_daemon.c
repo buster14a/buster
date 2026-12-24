@@ -6678,9 +6678,10 @@ static bool daemon_try_fast_entry(DaemonState* daemon, DaemonLinkEntry* entry, i
 // Request Execution, Server Loop & Lifecycle
 // ---------------------------------------------------------------------------------------------------------------------
 
-// `declined` is set for a line with -v, -V or --version: the version goes to standard output, which a response doesn't
-// carry, so the client runs the line itself, as it does where no daemon answers (#5844). The spelling alone decides, so
-// that no kept link is evicted for it: an option's operand spelled so (-soname -v) only costs that line the cache.
+// `declined` is set for a line with an option that prints to standard output (linker_options_prints), as -v prints its
+// version, --trace its files and --print-map its map: a response doesn't carry that, so the client runs the line itself,
+// as it does where no daemon answers (#5844). The spelling alone decides, so that no kept link is evicted for it: an
+// option's operand spelled so (-soname -v) only costs that line the cache.
 static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_t raw_argc, char** raw_argv, bool* declined)
 {
     int exit_code = 1;
@@ -6780,7 +6781,7 @@ static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_
     // No kept link has such a line, so only a miss looks for one, before it takes a slot.
     for (uint32_t i = 0; !done && hit == 0 && i < key_argc; i += 1)
     {
-        *declined = *declined || linker_options_prints_version(key_argv[i].pointer);
+        *declined = *declined || linker_options_prints(key_argv[i].pointer);
     }
     done = done || *declined;
 

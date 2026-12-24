@@ -115,6 +115,7 @@ requirements. [Command index](README.md).
   stands undefined (`required symbol 'SYM' not defined`, as GNU ld words
   it); `--undefined-version` is taken without effect and
   `--no-undefined-version` turns the needed libraries' check on (#5034).
+  `--trace` (`-t`) prints the objects and archive members that the link loads and the libraries that it needs,
   `-Map FILE`, `--print-map` and `--cref`
   write GNU ld's map after a successful link (#5034): memory configuration,
   output sections with their input sections, discarded input sections, and

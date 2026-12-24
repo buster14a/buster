@@ -9760,6 +9760,38 @@ static void foreign_driver_test_map_members(ForeignTestTally* tally, const char*
             snprintf(row, sizeof(row), "libfdriver_map.a(fdriver_map_%s.o)(.text) 0x%016llx ", names[m + 1], (unsigned long long)symbol.st_value);
             foreign_test_expect(tally, symbol.st_value != 0 && foreign_driver_test_contains(map, row), "the map names each archive member at its address", row);
         }
+        // --trace: what the link loads, a line each, and nothing else.
+        const char* const main_only[2] = { "int main(void) { return 42; }\n", "main_only" };
+        ForeignTestPath source;
+        ForeignTestPath alone;
+        snprintf(source, sizeof(source), "%s/fdriver_map_%s.c", directory, main_only[1]);
+        snprintf(alone, sizeof(alone), "%s/fdriver_map_%s.o", directory, main_only[1]);
+        const bool made = foreign_driver_test_compile_c(tally, "compile trace fixture", source, alone, main_only[0], 0, 0);
+        for (uint32_t t = 0; made && t < 4; t += 1)
+        {
+            const bool used = (t & 1) == 0;
+            ForeignTestPath program;
+            ForeignTestPath output;
+            ForeignTestPath errors;
+            snprintf(program, sizeof(program), "%s/fdriver_trace_%u", directory, t);
+            snprintf(output, sizeof(output), "%s.out", program);
+            snprintf(errors, sizeof(errors), "%s.err", program);
+            char* traced[] = {
+                (char*)"/proc/self/exe", (char*)"link-foreign", (char*)(t < 2 ? "--trace" : "-t"), (char*)(t < 2 ? "--lanes=1" : "--lanes=3"),
+                start_object, used ? objects[0] : alone, archive, (char*)"-o", program, 0,
+            };
+            char expected[5 * BUSTER_FOREIGN_TEST_PATH_BYTES];
+            snprintf(expected, sizeof(expected), "%s\n%s\n", start_object, used ? objects[0] : alone);
+            for (uint32_t m = 1; used && m < 4; m += 1)
+            {
+                const uint64_t length = strlen(expected);
+                snprintf(expected + length, sizeof(expected) - length, "%s(fdriver_map_%s.o)\n", archive, names[m]);
+            }
+            const bool linked = test_run(traced, output, errors) == 0;
+            const String8 trace = foreign_test_read(arena, output);
+            foreign_test_expect(tally, linked && trace.length == strlen(expected) && memcmp(trace.pointer, expected, trace.length) == 0, "--trace names what the link loads",
+                                trace.pointer);
+        }
     }
 }
 
