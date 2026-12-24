@@ -15214,8 +15214,9 @@ static void wf_emit_cond_slow_cold(WfEngine* eng, WfVal cv, uint32_t false_label
     {
         (void)wf_emit_i128_cast_cold(eng, cv, wf_ty_bool(), WF_REG_RAX);
     }
-    else if (wf_ty_is_ldouble(vty) || wf_ty_is_complex(eng, vty))
+    else if (wf_ty_is_ldouble(vty) || (vty & BUSTER_WF_TY_STRUCT) != 0u)
     {
+        // A complex value, or a struct, union or vector, which the cast refuses.
         const WfVal b = wf_emit_cast_cold(eng, cv, wf_ty_bool(), WF_REG_RAX);
         wf_emit_load_lval(eng, b, WF_REG_RAX);
     }
