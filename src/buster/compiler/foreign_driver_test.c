@@ -9254,8 +9254,8 @@ static void foreign_driver_test_data_start(ForeignTestTally* tally, const char* 
 
 // What the release links of mold's benchmark suite found (#6363): a version script makes an executable's names local in
 // .symtab too, garbage collection keeps a note outside a group, a shared library's own libraries may refer to a name that
-// nothing on the line defines, unless --no-allow-shlib-undefined is given, and __dso_handle is the image's start where no
-// startup object defines it.
+// nothing on the line defines, unless --no-allow-shlib-undefined is given, __dso_handle is the image's start where no
+// startup object defines it, and a 32-bit load of a GOT slot is relaxed as a 64-bit one is.
 static void foreign_driver_test_suite_links(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter, char* start_object)
 {
     static const char* const names[] = { "fdriver_links_main", "fdriver_links_library", "fdriver_links_user" };
@@ -9265,9 +9265,11 @@ static void foreign_driver_test_suite_links(ForeignTestTally* tally, const char*
         "int fdriver_links_global(void) { return 40; }\n"
         "int fdriver_links_local(void) { return 1; }\n"
         "__attribute__((weak)) int fdriver_links_weak(void) { return 1; }\n"
+        "__attribute__((section(\"fdriver_set\"), used)) int fdriver_links_item = 1;\nextern int __start_fdriver_set[];\nint* fdriver_links_items = __start_fdriver_set;\n"
         "extern char _end[];\nextern char __bss_start[];\nextern char __ehdr_start[];\nextern char __dso_handle[] __attribute__((visibility(\"hidden\")));\n"
         "char* fdriver_links_ends[] = { _end, __bss_start, __dso_handle, __ehdr_start };\n"
-        "int main(void) { return fdriver_links_global() + fdriver_links_local() + fdriver_links_weak() - (fdriver_links_ends[0] < fdriver_links_ends[1]) - (fdriver_links_ends[2] != fdriver_links_ends[3]); }\n",
+        "static unsigned fdriver_links_low(void) { unsigned low; __asm__(\"movl fdriver_links_global@GOTPCREL(%%rip), %%r11d\\n\\tmovl %%r11d, %0\" : \"=r\"(low) : : \"r11\"); return low; }\n"
+        "int main(void) { return fdriver_links_global() + fdriver_links_local() + fdriver_links_weak() * *fdriver_links_items - (fdriver_links_low() != (unsigned)(unsigned long)fdriver_links_global) - (fdriver_links_ends[0] < fdriver_links_ends[1]) - (fdriver_links_ends[2] != fdriver_links_ends[3]); }\n",
         "extern char __dso_handle[] __attribute__((visibility(\"hidden\")));\nvoid* fdriver_links_self = __dso_handle;\nint fdriver_links_nowhere(void);\nint fdriver_links_used(void) { return fdriver_links_nowhere(); }\n",
         "int fdriver_links_used(void);\nint fdriver_links_user(void) { return fdriver_links_used(); }\n",
     };
@@ -9300,7 +9302,13 @@ static void foreign_driver_test_suite_links(ForeignTestTally* tally, const char*
         foreign_test_expect(tally, global == STB_GLOBAL && local == STB_LOCAL && weak == STB_LOCAL, "a version script's local names are local in an executable", lanes[c & 1]);
         const uint32_t end = ELF64_ST_BIND(foreign_driver_test_symbol(bytes, "_end").st_info);
         const uint32_t bss_start = ELF64_ST_BIND(foreign_driver_test_symbol(bytes, "__bss_start").st_info);
-        foreign_test_expect(tally, end == STB_GLOBAL && bss_start == STB_LOCAL, "a version script's local names include those that the linker places", lanes[c & 1]);
+        const uint32_t set_start = ELF64_ST_BIND(foreign_driver_test_symbol(bytes, "__start_fdriver_set").st_info);
+        foreign_test_expect(tally, end == STB_GLOBAL && bss_start == STB_LOCAL && set_start == STB_LOCAL, "a version script's local names include those that the linker places", lanes[c & 1]);
+        // mov r11d, [rip + slot] and the lea that it becomes.
+        static const uint8_t loads[] = { 0x44, 0x8b, 0x1d };
+        static const uint8_t computes[] = { 0x44, 0x8d, 0x1d };
+        const bool relaxed = bytes.pointer != 0 && memmem(bytes.pointer, bytes.length, loads, sizeof(loads)) == 0 && memmem(bytes.pointer, bytes.length, computes, sizeof(computes)) != 0;
+        foreign_test_expect(tally, relaxed, "a load of a GOT slot's low half needs no slot", lanes[c & 1]);
         const bool kept = bytes.pointer != 0 && memmem(bytes.pointer, bytes.length, "FDRVKEPT", 8) != 0;
         const bool grouped = bytes.pointer != 0 && memmem(bytes.pointer, bytes.length, "FDRVGONE", 8) != 0;
         foreign_test_expect(tally, kept, "a note is in the output", lanes[c & 1]);

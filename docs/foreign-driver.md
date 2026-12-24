@@ -268,7 +268,8 @@ lld make of them, where the corpus test below compares it:
   sections become one atom of their class, in input order, each at its
   alignment, with their symbols and fixups moved into it, and the two names
   are defined at its ends, global and protected, of no size, as GNU ld and
-  lld define them. Each section is that atom to the passes after the
+  lld define them, or local where a version script says so, as with GNU ld and
+  mold. Each section is that atom to the passes after the
   conversion: GC roots a retained one's atom and keeps the FDEs of the code in
   it, and literal pooling leaves the atom's bytes as they are. Only an undefined name with one of the prefixes asks for
   this, so a link without one reads no section's name.

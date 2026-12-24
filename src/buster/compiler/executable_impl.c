@@ -182,7 +182,7 @@ static bool executable_got_jump(const uint8_t* bytes, uint32_t offset, uint8_t k
 // Rewrites a relaxing CALL_GOT's or LOAD_GOT's instruction (executable_relaxes), its field at `offset` of `bytes`, to
 // reach its target directly, with `field` the new form's rel32, as GNU ld and lld rewrite them: call [rip + slot]
 // (ff 15) to addr32 call (67 e8), the same field; jmp [rip + slot] (ff 25) to jmp (e9) a byte earlier, its rel32 S + A
-// - P + 1, and a nop after; mov r64, [rip + slot] (REX.W 8b) to lea (8d). The import and link_add_code_fixups give the
+// - P + 1, and a nop after; mov r64 or r32, [rip + slot] (REX 8b) to lea (8d). The import and link_add_code_fixups give the
 // kinds only these instructions, whose fields end them (executable_fixup_extent's bytes).
 static void executable_relax_got(uint8_t* bytes, uint32_t offset, uint8_t kind, bool jump, uint32_t field)
 {
