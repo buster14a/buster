@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // What buster-wf-cc and buster-wf-opt say of the same unit (#6089), which wf_gates_fixtures.c includes: `wf_gates --fixture
-// errors|names|references BUSTER_WF_CC CLANG BUSTER_WF_OPT`. buster-wf-opt finds most errors in a function's body because
-// -O0's lowering reads the body first, only for its checks. That reading is to go (docs/wavefront-one-front-end.md), and
-// these suites say what may not go with it.
+// errors|names|references BUSTER_WF_CC CLANG BUSTER_WF_OPT`. Each reads a function's body with a reader of its own, which share
+// their walks and some of their checks (docs/wavefront-one-front-end.md). These suites hold them to the same errors.
 //
 //   errors      every unit that another suite has buster-wf-cc refuse, those of diag/errors.txt, and each body of
 //               diag/error-bodies.txt in eight functions (wf_er_functions); the valid units beside them must compile
@@ -32,6 +31,8 @@ struct WfErUnit
     const char* strict;
     const char* text;
     bool ask_clang;
+    const char* standard; // an option, or NULL for -std=gnu17
+    const char* reported; // the functions that take -O0's code at -O2, each with a space behind it, or NULL if they aren't asked for
 };
 
 #define BUSTER_WF_ER_UNITS 2048u
@@ -69,12 +70,70 @@ static const WfErFunction wf_er_functions[] = {
     { "with a large thread-local object", "", NULL, "", "static _Thread_local signed char c[(256 << 10) - 48] = { 1 }; a += c[b];", "", "", "no room for a constant" },
 };
 
-// buster-wf-cc refuses these for want of support. The optimizer writes the functions at the end of the file, when it knows
-// the alignment and the binding, and gets them right.
+// buster-wf-cc refuses these for want of support, and the optimizer gets them right. It writes the functions at the end of the file,
+// when it knows the alignment and the binding, it has these builtins, and it doesn't push values or find a local from rsp.
 static const char* const wf_er_optimizer_takes[] = {
     "int ar_late(void) __attribute__((aligned(256)))",
     "int ar_self(void) __attribute__((aligned(256)))",
     "#pragma weak pw_q\nreturn 0;",
+    "int f(int x) { return __builtin_constant_p(x); }",
+    "char *p = __builtin_alloca(x);",
+    "__builtin_memcpy(d, s, 4);",
+    "void f(void) { __atomic_thread_fence(5); }",
+    "void f(void) { __atomic_signal_fence(5); }",
+    "int r = id(1) + ({ goto *t[i]; in: 3; });",
+    "int k = id(2) + ({ goto *(i ? &&a : &&b); a: 3; });",
+    "int f(int n, ...) { _Alignas(32) char b[4];",
+    "int f(int n, ...) { struct L l = { n };",
+    "long f(struct B s) { _Alignas(32) char b[4];",
+};
+
+// Errors in a function F and in the functions that go into it, and units where only some functions can be optimized (#6089). An error in a
+// caller comes first, wherever B1 stops (wf_opt_codegen_word_error). Each error is an undeclared name.
+typedef struct WfErOrder WfErOrder;
+struct WfErOrder
+{
+    const char* name;
+    const char* error; // what buster-wf-opt says, or NULL if the unit compiles
+    const char* cc;    // what buster-wf-cc says where it isn't the same, since it expands a call where it stands
+    const char* reported;
+    const char* text;
+};
+
+static const char wf_er_order_macros[] = "#define AI static inline __attribute__((always_inline))\n"
+                                         "#define ONLY inline __attribute__((always_inline))\n" // and nothing defines it but inline
+                                         "#define REFUSED _Complex double z = 1; (void)z;\n"     // B1 goes no further
+                                         "#define UNREAD(x) __builtin_constant_p(x)\n";          // B1 steps over it
+
+static const WfErOrder wf_er_orders[] = {
+    { "a caller and its callee", "'in_f'", "'in_g'", NULL, "AI int g(int k) { return in_g + k; }\nint f(int x) { return g(x) + in_f; }" },
+    { "a caller and its later callee", "'in_f'", NULL, NULL, "AI int g(int k);\nint f(int x) { return g(x) + in_f; }\nAI int g(int k) { return in_g + k; }" },
+    { "a later callee", "'in_g'", NULL, NULL, "AI int g(int k);\nint f(int x) { return g(x); }\nAI int g(int k) { return in_g + k; }" },
+    { "a callee and its own callee", "'in_g'", "'in_h'", NULL, "AI int h(int k) { return in_h + k; }\nAI int g(int k) { return h(k) + in_g; }\nint f(int x) { return g(x); }" },
+    { "the ends of a chain", "'in_f'", "'in_h'", NULL, "AI int h(int k) { return in_h + k; }\nAI int g(int k) { return h(k) + 1; }\nint f(int x) { return g(x) + in_f; }" },
+    { "a chain of later ones", "'in_g'", "'in_h'", NULL, "AI int g(int k);\nAI int h(int k);\nint f(int x) { return g(x); }\nAI int g(int k) { return h(k) + in_g; }\nAI int h(int k) { return in_h + k; }" },
+    { "two callees", "'in_g'", NULL, NULL, "AI int h(int k) { return in_h + k; }\nAI int g(int k) { return in_g + k; }\nint f(int x) { return g(x) + h(x); }" },
+    { "a refused callee", "'in_g'", NULL, NULL, "AI int g(int k) { REFUSED return in_g + k; }\nint f(int x) { return g(x); }" },
+    { "a caller and its refused callee", "'in_f'", NULL, NULL, "AI int g(int k) { REFUSED return in_g + k; }\nint f(int x) { return g(x) + in_f; }" },
+    { "a caller and its later refused callee", "'in_f'", NULL, NULL, "AI int g(int k);\nint f(int x) { return g(x) + in_f; }\nAI int g(int k) { REFUSED return in_g + k; }" },
+    { "a caller, its refused callee is valid", "'in_f'", NULL, NULL, "AI int g(int k) { REFUSED return k; }\nint f(int x) { return g(x) + in_f; }" },
+    { "a callee and its own refused callee", "'in_g'", NULL, NULL, "AI int h(int k) { REFUSED return in_h + k; }\nAI int g(int k) { return h(k) + in_g; }\nint f(int x) { return g(x); }" },
+    { "the ends of a chain, the last refused", "'in_f'", NULL, NULL, "AI int h(int k) { REFUSED return in_h + k; }\nAI int g(int k) { return h(k); }\nint f(int x) { return g(x) + in_f; }" },
+    { "a refused callee without code of its own", "'in_g'", NULL, NULL, "ONLY int g(int k) { REFUSED return in_g + k; }\nint f(int x) { return g(x); }" },
+    { "a caller and its refused callee without code of its own", "'in_f'", "'in_g'", NULL, "ONLY int g(int k) { REFUSED return in_g + k; }\nint f(int x) { return g(x) + in_f; }" },
+    { "a refused caller's callee", "'in_g'", NULL, NULL, "AI int g(int k) { return in_g + k; }\nint f(int x) { REFUSED return g(x); }" },
+    { "a refused caller and its callee", "'in_f'", "'in_g'", NULL, "AI int g(int k) { return in_g + k; }\nint f(int x) { REFUSED return g(x) + in_f; }" },
+    { "a callee with an unread error", "'in_g'", NULL, NULL, "AI int g(int k) { return UNREAD(in_g) + k; }\nint f(int x) { return g(x); }" },
+    { "a caller and its callee with an unread error", "'in_f'", "'in_g'", NULL, "AI int g(int k) { return UNREAD(in_g) + k; }\nint f(int x) { return g(x) + in_f; }" },
+    { "a caller and an error that only B1 finds", "'in_f'", NULL, NULL, "AI int g(int k) { return k * __builtin_va_end; }\nint f(int x) { return g(x) + in_f; }" },
+    { "a callee and a later function", "'in_g'", NULL, NULL, "AI int g(int k) { return in_g + k; }\nint f(int x) { return g(x); }\nint e(int x) { return in_e + x; }" },
+    { "a callee behind a later function", "'in_g'", "'in_e'", NULL, "AI int g(int k);\nint f(int x) { return g(x); }\nint e(int x) { return in_e + x; }\nAI int g(int k) { return in_g + k; }" },
+    { "a callee and an earlier function", "'in_e'", NULL, NULL, "AI int g(int k) { return in_g + k; }\nint e(int x) { return in_e + x; }\nint f(int x) { return g(x); }" },
+    { "a valid refused callee", NULL, NULL, "g ", "AI int h(int k) { return k * 3; }\nAI int g(int k) { REFUSED return h(k) + 1; }\nint f(int x) { return g(x) + h(x); }\nint e(int x) { return h(x) + 1; }" },
+    { "a valid later refused callee", NULL, NULL, "g ", "AI int g(int k);\nint f(int x) { return g(x); }\nint e(int x) { return x + 1; }\nAI int g(int k) { REFUSED return k; }" },
+    { "a valid refused callee without code of its own", NULL, NULL, "f ", "ONLY int g(int k) { REFUSED return k; }\nint f(int x) { return g(x); }\nint e(int x) { return x + 1; }" },
+    { "a valid refused caller", NULL, NULL, "f ", "AI int g(int k) { return k * 3; }\nint f(int x) { REFUSED return g(x); }\nint e(int x) { return g(x) + 1; }" },
+    { "a valid callee with an unread arm", NULL, NULL, "", "AI int g(int k) { return _Generic(k, long: k + 1, int: k); }\nint f(int x) { return g(x); }" },
 };
 
 static void wf_er_add(WfFx* fx, WfErUnit unit)
@@ -173,7 +232,7 @@ static void wf_er_add_file(WfFx* fx, const char* set, const char* file, const ch
         else
         {
             const bool own = expected == NULL;
-            wf_er_add(fx, (WfErUnit){ set, columns[0], own ? columns[1] : expected, own ? columns[2] : "", NULL, columns[count - 1u], own });
+            wf_er_add(fx, (WfErUnit){ set, columns[0], own ? columns[1] : expected, own ? columns[2] : "", NULL, columns[count - 1u], own, NULL, NULL });
         }
     }
 }
@@ -197,7 +256,7 @@ static void wf_er_add_bodies(WfFx* fx)
     {
         const WfErFunction* const f = &wf_er_functions[i];
         const char* const strict = f->reason != NULL ? wf_er_format("--opt-strict: 'w' can't be optimized: %s", f->reason) : "ok";
-        wf_er_add(fx, (WfErUnit){ "a valid body", f->name, "ok", "", strict, wf_er_function(f, "", "int", "b += *p;"), true });
+        wf_er_add(fx, (WfErUnit){ "a valid body", f->name, "ok", "", strict, wf_er_function(f, "", "int", "b += *p;"), true, NULL, NULL });
     }
     for (char* line = text != NULL ? strtok_r(text, "\n", &rest) : NULL; line != NULL; line = strtok_r(NULL, "\n", &rest))
     {
@@ -218,11 +277,36 @@ static void wf_er_add_bodies(WfFx* fx)
                 // A function that returns a complex value can't be one that returns nothing.
                 if (f->result == NULL || strcmp(columns[2], "void") != 0)
                 {
-                    wf_er_add(fx, (WfErUnit){ columns[0], f->name, columns[1], "", "=", wf_er_function(f, columns[3], columns[2], columns[4]), i == 0u });
+                    wf_er_add(fx, (WfErUnit){ columns[0], f->name, columns[1], "", "=", wf_er_function(f, columns[3], columns[2], columns[4]), i == 0u, NULL, NULL });
                 }
             }
         }
     }
+}
+
+static void wf_er_add_orders(WfFx* fx)
+{
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_er_orders); i += 1u)
+    {
+        const WfErOrder* const o = &wf_er_orders[i];
+        const char* const refused = o->reported != NULL && o->reported[0] != '\0'
+                                        ? wf_er_format("--opt-strict: '%.*s' can't be optimized", (int)strcspn(o->reported, " "), o->reported)
+                                        : "ok";
+        wf_er_add(fx, (WfErUnit){ "order of errors", o->name, o->error != NULL ? o->error : "ok", o->cc != NULL ? wf_er_format("cc refuses: %s", o->cc) : "",
+                                  o->error != NULL ? o->error : refused, wf_er_format("%s%s\n", wf_er_order_macros, o->text), true, NULL, o->reported });
+    }
+}
+
+// Whether the optimizer compiles a unit with TEXT, which buster-wf-cc refuses. Counts it in TAKEN.
+static bool wf_er_optimizer_does(const char* text, uint32_t* taken)
+{
+    bool takes = false;
+    for (uint32_t t = 0u; t < BUSTER_WF_FX_COUNT(wf_er_optimizer_takes); t += 1u)
+    {
+        takes = takes || strstr(text, wf_er_optimizer_takes[t]) != NULL;
+    }
+    *taken += takes ? 1u : 0u;
+    return takes;
 }
 
 // Units of another suite's table that buster-wf-cc refuses, which that suite checks. clang takes some of them.
@@ -230,13 +314,25 @@ static void wf_er_add_refused(WfFx* fx, const char* set, const char* const* text
 {
     for (uint32_t i = 0u; i < count; i += 1u)
     {
-        bool takes = false;
-        for (uint32_t t = 0u; t < BUSTER_WF_FX_COUNT(wf_er_optimizer_takes); t += 1u)
+        wf_er_add(fx, (WfErUnit){ set, wf_er_format("%u", i + 1u), "*", wf_er_optimizer_does(texts[i], taken) ? "opt accepts" : "", NULL, texts[i], false, NULL, NULL });
+    }
+}
+
+// The rows of the values suite's tables: what buster-wf-cc must refuse, and what must compile beside it. That suite asks clang.
+static void wf_er_add_values(WfFx* fx, uint32_t* taken)
+{
+    for (uint32_t g = 0u; g < BUSTER_WF_FX_COUNT(wf_vl_groups); g += 1u)
+    {
+        const WfVlGroup* const group = &wf_vl_groups[g];
+        for (uint32_t i = 0u; i < group->count; i += 1u)
         {
-            takes = takes || strstr(texts[i], wf_er_optimizer_takes[t]) != NULL;
+            const WfVlRow* const row = &group->rows[i];
+            const bool takes = !row->compiles && wf_er_optimizer_does(row->text, taken);
+            const char* const expected = row->compiles ? "ok" : row->message != NULL ? row->message : "*";
+            const char* const known = takes ? "opt accepts" : "";
+            wf_er_add(fx, (WfErUnit){ group->name, wf_er_format("%u", i + 1u), expected, known, row->compiles || known[0] != '\0' ? NULL : "=",
+                                      wf_er_format("%s%s%s", group->prefix != NULL ? group->prefix : "", row->text, group->suffix != NULL ? group->suffix : "\n"), false, group->standard, NULL });
         }
-        *taken += takes ? 1u : 0u;
-        wf_er_add(fx, (WfErUnit){ set, wf_er_format("%u", i + 1u), "*", takes ? "opt accepts" : "", NULL, texts[i], false });
     }
 }
 
@@ -288,12 +384,12 @@ static enum WfErOutcome wf_er_outcome(int rc, bool object, const char* message)
 }
 
 // What DRIVER says of SRC. LEVEL and STRICT are options or NULL.
-static WfErSaid wf_er_ask(WfFx* fx, const char* driver, const char* level, const char* strict, const char* src, const char* obj)
+static WfErSaid wf_er_ask(WfFx* fx, const char* driver, const char* standard, const char* level, const char* strict, const char* src, const char* obj)
 {
     WfErSaid said = { .outcome = WF_ER_FAILS };
     char text[4096] = { 0 };
     (void)unlink(obj);
-    said.rc = BUSTER_WF_FX_RUN(NULL, fx->log, driver, "-c", src, "-o", obj, level, strict);
+    said.rc = BUSTER_WF_FX_RUN(NULL, fx->log, driver, standard != NULL ? standard : "-std=gnu17", "-c", src, "-o", obj, level, strict);
     FILE* const fp = fopen(fx->log, "r");
     if (fp != NULL)
     {
@@ -411,6 +507,67 @@ static const WfErVerdictCase wf_er_verdict_cases[] = {
     { "*", "opt accepts or crashes, #1", 128 + SIGSEGV, false, "", WF_ER_WRONG },
 };
 
+// The functions that the report LOG gives -O0's code, each with a space behind it. False if the report can't be read to its end or there
+// is no room for them all: that is no empty report.
+static bool wf_er_fallbacks(const char* log, char* names, size_t size)
+{
+    static const char ending[] = "' takes -O0's code: ";
+    char text[8192];
+    FILE* const fp = fopen(log, "r");
+    const size_t n = fp != NULL ? fread(text, 1u, sizeof(text), fp) : sizeof(text);
+    bool whole = n < sizeof(text) && ferror(fp) == 0;
+    size_t used = 0u;
+    if (fp != NULL)
+    {
+        fclose(fp);
+    }
+    text[whole ? n : 0u] = '\0';
+    names[0] = '\0';
+    for (const char* end = strstr(text, ending); end != NULL && whole; end = strstr(end + 1, ending))
+    {
+        const char* start = end;
+        while (start > text && start[-1] != '\'')
+        {
+            start -= 1;
+        }
+        const int m = snprintf(names + used, size - used, "%.*s ", (int)(end - start), start);
+        whole = m > 0 && (size_t)m < size - used;
+        used += whole ? (size_t)m : 0u;
+    }
+    return whole;
+}
+
+// The reader of reports, on ones that it must take, and on ones that it must not: a missing one, one longer than its buffer, and more names
+// than there is room for.
+static void wf_er_test_reports(WfFx* fx)
+{
+    static const char line[] = "buster-wf-opt: 'g' takes -O0's code: a _Complex type\n";
+    char path[BUSTER_WF_FX_PATH];
+    char names[16];
+    char text[sizeof(line) * 160u] = { 0 };
+    wf_fx_out(fx, path, "report-control");
+    (void)unlink(path);
+    if (wf_er_fallbacks(path, names, sizeof(names)))
+    {
+        wf_fx_fail(fx, "the reader of reports takes a missing one for an empty one");
+    }
+    for (uint32_t lines = 0u; lines <= 160u; lines += lines < 9u ? 1u : 151u)
+    {
+        const bool fits = lines < 8u; // two bytes each, in 16 with the last one's zero
+        text[0] = '\0';
+        for (uint32_t i = 0u; i < lines; i += 1u)
+        {
+            memcpy(text + i * (sizeof(line) - 1u), line, sizeof(line));
+        }
+        wf_fx_need(fx, wf_write_text(path, text) ? 0 : 1, "writing a report");
+        const bool whole = wf_er_fallbacks(path, names, sizeof(names));
+        if (whole != fits || (whole && strlen(names) != lines * 2u))
+        {
+            wf_fx_fail(fx, "the reader of reports finds `%s` in one with %u functions, and says it is %s", names, lines, whole ? "whole" : "cut");
+        }
+    }
+}
+
 static void wf_er_test_verdicts(WfFx* fx)
 {
     static const char* const verdicts[] = { "wrong", "right", "known", "unqualified" };
@@ -460,6 +617,20 @@ static void wf_er_program(WfFx* fx, const WfErUnit* unit, const char* driver, co
     }
 }
 
+// Compares the functions that --opt-report gives -O0's code with the unit's. The object has to be a new one.
+static void wf_er_reported(WfFx* fx, const WfErUnit* unit, const char* src, const char* obj)
+{
+    char names[256];
+    (void)unlink(obj);
+    const int rc = BUSTER_WF_FX_RUN(NULL, fx->log, fx->extra, "-O2", "--opt-report", "-c", src, "-o", obj);
+    const bool read = wf_er_fallbacks(fx->log, names, sizeof(names));
+    if (rc != 0 || !read || !wf_path_exists(obj) || strcmp(names, unit->reported) != 0)
+    {
+        wf_fx_fail(fx, "%s: %s: opt --opt-report exits with %d, leaves %s object, and has -O0's code for `%s`%s, not `%s`:\n%s", unit->set, unit->name, rc, wf_path_exists(obj) ? "an" : "no",
+                   names, read ? "" : " in a report that can't be read whole", unit->reported, unit->text);
+    }
+}
+
 // Asks clang and both drivers of every WORKERS-th unit.
 static void wf_er_worker(WfFx* fx, const void* data, uint32_t worker, uint32_t workers)
 {
@@ -493,7 +664,7 @@ static void wf_er_worker(WfFx* fx, const void* data, uint32_t worker, uint32_t w
         }
         for (uint32_t d = 0u; d < 2u; d += 1u)
         {
-            said[d] = wf_er_ask(fx, drivers[d], d != 0u ? "-O2" : NULL, NULL, src, obj);
+            said[d] = wf_er_ask(fx, drivers[d], unit->standard, d != 0u ? "-O2" : NULL, NULL, src, obj);
             plain[d] = wf_er_judge(fx, unit, names[d], &said[d]);
             if (plain[d] && program && wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-no-pie", obj, "-o", exe), "linking a unit"))
             {
@@ -506,7 +677,7 @@ static void wf_er_worker(WfFx* fx, const void* data, uint32_t worker, uint32_t w
         }
         if (unit->strict != NULL)
         {
-            const WfErSaid strict = wf_er_ask(fx, fx->extra, "-O2", "--opt-strict", src, obj);
+            const WfErSaid strict = wf_er_ask(fx, fx->extra, unit->standard, "-O2", "--opt-strict", src, obj);
             const bool same = strcmp(unit->strict, "=") == 0;
             const bool right = strcmp(unit->strict, "ok") == 0 ? strict.outcome == WF_ER_ACCEPTS
                                : strict.outcome != WF_ER_REFUSES ? false
@@ -517,6 +688,10 @@ static void wf_er_worker(WfFx* fx, const void* data, uint32_t worker, uint32_t w
                 wf_fx_fail(fx, "%s: %s: opt --opt-strict exits with %d and says `%s`, not `%s`:\n%s", unit->set, unit->name, strict.rc, strict.message,
                            same ? said[0].message : unit->strict, unit->text);
             }
+        }
+        if (unit->reported != NULL)
+        {
+            wf_er_reported(fx, unit, src, obj);
         }
     }
 }
@@ -531,6 +706,7 @@ static void wf_er_run(WfFx* fx, const char* suite)
     uint32_t varies = 0u;
     uint32_t valid = 0u;
     wf_er_test_verdicts(fx);
+    wf_er_test_reports(fx);
     if (fx->extra[0] == '\0')
     {
         wf_fx_fail(fx, "--fixture %s compares BUSTER_WF_CC with a buster-wf-opt, the argument after clang", suite);
@@ -553,6 +729,58 @@ static void wf_er_run(WfFx* fx, const char* suite)
            wf_er_count - valid, valid, known, varies);
 }
 
+// What B1 notes of one unit may not reach the next that the same process compiles: the valid orders and an array of void, which has each function checked
+// again, one after the other and then backwards, give the objects that they give alone.
+static void wf_er_together(WfFx* fx)
+{
+    enum
+    {
+        UNITS = BUSTER_WF_FX_COUNT(wf_er_orders) + 1u,
+    };
+    char names[UNITS][32];
+    const char* command[UNITS + 4u] = { fx->extra, "-O2", "-c" };
+    uint32_t count = 0u;
+    for (uint32_t i = 0u; i < UNITS; i += 1u)
+    {
+        const bool order = i < BUSTER_WF_FX_COUNT(wf_er_orders);
+        const char* const body = order ? wf_er_orders[i].text : "union U { double v; void e[2]; };\ndouble f(union U* u) { return u->v; }";
+        if (!order || wf_er_orders[i].error == NULL)
+        {
+            char src[BUSTER_WF_FX_PATH], alone[BUSTER_WF_FX_PATH];
+            snprintf(names[count], sizeof(names[count]), "together-%u.c", count);
+            wf_fx_out(fx, src, "%s", names[count]);
+            wf_fx_out(fx, alone, "together-%u.alone", count);
+            (void)unlink(alone);
+            wf_fx_need(fx, wf_write_text(src, wf_er_format("%s%s\n", wf_er_order_macros, body)) ? 0 : 1, "writing a unit");
+            wf_fx_need(fx, BUSTER_WF_FX_RUN(fx->out, fx->log, fx->extra, "-O2", "-c", names[count], "-o", alone), "compiling a unit alone");
+            count += 1u;
+        }
+    }
+    for (uint32_t backwards = 0u; backwards < 2u; backwards += 1u)
+    {
+        for (uint32_t i = 0u; i < count; i += 1u)
+        {
+            char obj[BUSTER_WF_FX_PATH];
+            wf_fx_out(fx, obj, "together-%u.o", i);
+            (void)unlink(obj);
+            command[3u + i] = names[backwards != 0u ? count - 1u - i : i];
+        }
+        command[3u + count] = NULL;
+        const int rc = wf_run_proc((char* const*)command, fx->out, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT);
+        wf_fx_need(fx, rc, "compiling units together");
+        for (uint32_t i = 0u; i < count && rc == 0; i += 1u)
+        {
+            char obj[BUSTER_WF_FX_PATH], alone[BUSTER_WF_FX_PATH];
+            wf_fx_out(fx, obj, "together-%u.o", i);
+            wf_fx_out(fx, alone, "together-%u.alone", i);
+            if (!wf_files_equal(obj, alone))
+            {
+                wf_fx_fail(fx, "%s has another object alone than among %u units in one process%s", names[i], count, backwards != 0u ? ", backwards" : "");
+            }
+        }
+    }
+}
+
 static void wf_er_errors(WfFx* fx)
 {
     uint32_t taken = 0u;
@@ -561,15 +789,9 @@ static void wf_er_errors(WfFx* fx)
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_fx_diagnostics); i += 1u)
     {
         const WfFxUnit* const unit = &wf_fx_diagnostics[i];
-        wf_er_add(fx, (WfErUnit){ "required", unit->name, unit->message != NULL ? unit->message : "ok", "", NULL, unit->text, false });
+        wf_er_add(fx, (WfErUnit){ "required", unit->name, unit->message != NULL ? unit->message : "ok", "", NULL, unit->text, false, NULL, NULL });
     }
-    // Named __int128 bit-fields, which clang has, and their valid neighbours (#6221).
-    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_vl_i128_bit_field); i += 1u)
-    {
-        const WfVlRow* const row = &wf_vl_i128_bit_field[i];
-        const char* const expected = row->compiles ? "ok" : "a named bit-field of type __int128 is not supported";
-        wf_er_add(fx, (WfErUnit){ "bf_int128", wf_er_format("%u", i + 1u), expected, "", row->compiles ? NULL : "=", row->text, false });
-    }
+    wf_er_add_values(fx, &taken);
     wf_er_add_refused(fx, "attributes", wf_fx_attribute_refused, BUSTER_WF_FX_COUNT(wf_fx_attribute_refused), &taken);
     wf_er_add_refused(fx, "pragma", wf_fx_pragma_refused, BUSTER_WF_FX_COUNT(wf_fx_pragma_refused), &taken);
     if (taken != BUSTER_WF_FX_COUNT(wf_er_optimizer_takes))
@@ -578,6 +800,8 @@ static void wf_er_errors(WfFx* fx)
     }
     wf_er_add_file(fx, "diag/errors.txt", "diag/errors.txt", NULL);
     wf_er_add_bodies(fx);
+    wf_er_add_orders(fx);
+    wf_er_together(fx);
     wf_er_run(fx, "errors");
 }
 
