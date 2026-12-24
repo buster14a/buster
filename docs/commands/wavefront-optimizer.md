@@ -77,7 +77,7 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
     first to its last place, and a variable's has stretches in between in which nobody needs it.
   - **Back to SSA.** `wf_opt_homes_to_ssa` makes phis of homes again, which the loop passes T1 and T3 read.
   - **Binary dumps** (`wf_opt_b1_test --dump-bin`) have the format's version in them. `wf_opt_load_bin` reads version 3, the
-    first with [each function's features](#values-of-32-and-64-bytes-in-registers-6125), and refuses any other by its number. A
+    first with [each function's features](wavefront-wide.md#values-in-registers-6125), and refuses any other by its number. A
     stored structure that changes needs the next version. A static assertion has the structures' sizes, and `wf_opt_test --ir`
     a stored dump, which must stay the same function.
 
@@ -102,7 +102,7 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
   changes one thing at a time in B2's finished output, 45 classes sampled across the module, and fails if the checker
   accepts one, unless the change did nothing: the location already held the right value, or a borrowed register's value
   was not read again, by the test's own walk over the unchanged stream. `wf_gates` runs it on `sqlite3.wfir`, `lvm.wfir`
-  and `tests/wavefront/opt_b2/faults.c`, the last also under ASan+UBSan. Eight more classes need values of 32 or 64
+  and `tests/wavefront/opt_b2/faults.c`, the last also under ASan+UBSan. Thirteen more classes need values of 32 or 64
   bytes, which no C program has yet: `--exec` seeds them in its generated functions.
 
 - <a id="b2s-contract-5829"></a>**What B2 tells the code generator (#5829).** `c_wavefront_opt_b2_layout.h` has every
@@ -157,9 +157,9 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
     without, `__int128` and `long double`, switches with ranges and with enough cases for a jump table, calls through a
     spilled pointer, 200 random functions with more live values than registers, 60 with more live vectors, and 102 loops
     whose back edge borrows a register among doubles and a 16-byte value (#6100). Each runs over up to 1,000 combinations
-    of boundary values. Every one must match, and B2's checker must accept it. Ten kinds of fault are then seeded one at
-    a time, and some input must show each. With the ones below there are about 24,000 functions, and 1,105 with
-    [values of 32 and 64 bytes](#values-of-32-and-64-bytes-in-registers-6125) are among them.
+    of boundary values. Every one must match, and B2's checker must accept it. Fourteen kinds of fault are then seeded one
+    at a time, and some input must show each. With the ones below there are about 27,500 functions, and 5,000 of them have
+    [values of 32 and 64 bytes](wavefront-wide.md#arithmetic-6125).
   - **Loops (`tools/wavefront/wf_opt_b2_exec_loops.c`, #5601):** about 1,350 of these functions are loops. Most have one block
     that updates a variable with every operation, type and order of operands, reads its old or its new value again, or
     ends in a branch on what the block changes: a condition, a pointer or index that a load goes through, a switch's index.
@@ -167,7 +167,7 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
   - **Twins with homes (`tools/wavefront/wf_opt_b2_exec_homes.c`, #5601):** each function with phis has a twin, `X_homes`, in
     which [homes](#homes-5601) take their place and one more is written and never read. Every second one keeps about a
     quarter of its phis. `wf_opt_homes_to_ssa` makes another, `X_rebuilt`, of that one. Both must do what the function does,
-    about 4,200 of them.
+    about 5,500 of them.
   - **Twins beside wide values (`tools/wavefront/wf_opt_b2_exec_wide.c`, #6125):** every other function X, about 11,000 with
     those twins, has one more, `X_beside`, with 1 to 36 values of 32 or 64 bytes alive from the first row to each `ret`. Up to
     four change places in its loops. Whatever B2 does for X's own values must leave all their bytes alone.
@@ -180,7 +180,7 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
     give the IR's result and output, and every bit of the globals that the IR's run defines. It must write nothing beside
     them, and leave each register and mode that a call keeps as it was. A result narrower than 32 bits must come extended,
     as the IR's `ret` says. The stack pointer takes every multiple of 16 in turn, unless an argument in memory asks for more.
-    - **Other registers:** about 5,300 functions with nothing but wide values in vector registers run once more with `xmm1` to
+    - **Other registers:** about 6,500 functions with nothing but wide values in vector registers run once more with `xmm1` to
       `xmm15` exchanged for `xmm17` to `xmm31`. K-Emit then moves parameters and arguments that K-RA left in place.
     - Code, constants, stack and globals lie in one block of memory, and the interpreters use its addresses, so that a
       pointer is the same number in all three runs.
@@ -190,19 +190,21 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
       wide values must be refused exactly when its original is.
     - **Upper halves:** all 32 vector registers are filled whole before a call, and by every function outside after it. At
       each call of one and at the return, `xmm0` to `xmm15` must have theirs clear if the running function writes to one, and
-      as they were if neither it nor a function that it calls does.
+      as they were if neither it nor a function that it calls does. An AVX instruction on 16 bytes may clear its result's.
     - Six functions with `__m256i` or `__m512i` arguments are IR for the interpreters and compiled by clang here.
-    - Eight kinds of mistake are planted in the code of eight functions each, and must be found: a wrong operation, a
+    - Twelve kinds of mistake are planted in the code of eight functions each, and must be found: a wrong operation, a
       register that doesn't come back, a store right behind a global, one to the unreadable page behind it, a missing and a
-      needless `vzeroupper`, a wide value stored to the next slot, and 16 bytes of one stored. So must code that returns a
+      needless `vzeroupper`, a wide value stored to the next slot, 16 bytes of one stored, and [four in
+      arithmetic](wavefront-wide.md#arithmetic-6125). So must code that returns a
       `long double` whose exponent alone is wrong. That wide slots are aligned is read from the code.
     - A mistake that a caller and its callee share, such as which registers an aggregate is returned in, doesn't show
       here. `tests/wavefront/opt_exec/abi.c` finds those, with another compiler on the other side.
   - **Programs:** all 27 op-families match, and 219 of c-testsuite's 220; `00144.c` is stopped by the IR interpreter. An
     operation that names a thread-local object reads this thread's, and the interpreter has one thread.
   - `wf_gates`' `opt` gate runs all of these, the `--dump` form on `sqlite3.c`, and `san` runs `--exec --inputs 40` under
-    ASan+UBSan. With fewer inputs than usual only every fourth function has a twin beside wide values, nothing is planted, and
-    the operations run in a process per CPU (#6245: 59 s, not 118 s, on 4 CPUs).
+    ASan+UBSan. With fewer inputs than usual only every fourth function has a twin beside wide values or [with
+    constants](wavefront-wide.md#arithmetic-6125), nothing is planted, and the operations run in a process per CPU (#6245: 59 s, not
+    118 s, on 4 CPUs).
     A new K-Match pattern that SQLite uses fails the `opt` gate until a generated function runs it.
 
 - **Loop transform T1 recognizer, report-only (`wf_opt_b1_test --t1-*`, `src/buster/compiler/c_wavefront_opt_t1.c`,
@@ -350,7 +352,7 @@ code. The driver says so only when asked:
 
 Vector code for loops written in SPMD C, and for ISPC programs, has [a contract](../spmd.md) and isn't built yet. It needs wide
 vectors and masks in registers, which have [a design](../wavefront-vectors.md). The first part of that is there:
-[values of 32 and 64 bytes](#values-of-32-and-64-bytes-in-registers-6125).
+[values of 32 and 64 bytes](wavefront-wide.md) and arithmetic on them.
 
 A refused function leaves nothing in the object. Only the last step writes there, and a function that fails in it, at a
 full section say, has its constants, data, relocations and symbols taken back (`wf_opt_codegen_append`).
@@ -458,7 +460,7 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   prototype, between every two of clang `-O0`, clang `-O2`, `buster-wf-cc` and `buster-wf-opt`. Also the address in `rax` of an
   object that is returned in memory (#6145).
 - `tests/wavefront/opt_exec/wide_abi.c`: 32- and 64-byte vectors, and aggregates that hold them, between every two of clang,
-  gcc, `buster-wf-opt -O0` and `-O2`, for `x86-64-v3` and `x86-64-v4` ([below](#vectors-wider-than-16-bytes-with-an-avx-target-5849)).
+  gcc, `buster-wf-opt -O0` and `-O2`, for `x86-64-v3` and `x86-64-v4` ([their guide](wavefront-wide.md#vectors-wider-than-16-bytes-with-an-avx-target-5849)).
   The code of `-O2` must leave clear upper halves at each call that passes no such vector (`-DCLEAN`, #6125).
 - `tests/wavefront/opt_exec/wide_local.c`: the same by value within a unit against clang, at `-O0` and `-O2`.
 - `tests/wavefront/opt_exec/thread_local.c`: ten types of thread-local object, loaded, stored, stepped, compared, converted
@@ -532,67 +534,6 @@ has all of it. No other call is inlined yet. The next steps are in [#6090](https
   planted ones that aren't, the check has to name exactly these.
 - **Random programs:** `wf_opt_diff csmith` and `yarpgen` with `--inline --allow-refusals` make each generated function `always_inline`. Its calls have to
   take its body, or, with Csmith's odd seeds, may do either.
-
-## Values of 32 and 64 bytes in registers (#6125)
-
-The IR's `v256` and `v512` can be in registers: loaded, stored, copied, chosen by `select`, merged by phis and homes, passed and
-returned. [The design](../wavefront-vectors.md) has the reasons. There is no arithmetic on them, and **no C source makes one
-yet**: C's own vectors of these sizes stay in memory. The generated functions of `wf_opt_b2_test --exec` have them.
-
-- **Features:** a function has what its target allows (`WfOptFunc.isa`), which B1 takes from `-march` and `-m`. The text form has
-  it beside the other flags, `[auto, x86-64-v3]`, or as `isa=0x...` where no level is just that. Nothing is printed for baseline
-  x86-64. The IR's verifier refuses a value, a parameter or a home of 32 bytes without AVX2, and one of 64 without the AVX-512 of
-  `x86-64-v4` (F, BW, CD, DQ, VL). It also refuses a wide argument in a call that may be variadic: an unnamed one goes in
-  memory, and the row can't say which those are.
-- **Registers:** `zmm16` to `zmm31` are numbers 48 to 63. They are for wide values alone, which take one of them first if the
-  function has that AVX-512. Everything else keeps to `zmm0` to `zmm15`.
-- **Spill slots** have two sizes: 16 bytes, from `%rbp`, and 32 or 64, that of the function's widest value. B2 gives wide slot J the
-  displacement J times that size. K-Emit finds the place (`wf_ke_wide_needs`): right above the outgoing arguments, from
-  `%rsp`, which it rounds down to a multiple of the size, or below all else, from `%rbp` and unaligned, if an `alloca` moves
-  `%rsp`.
-- **A borrowed vector register** is saved whole, in a wide slot, in a function with wide values, whatever it is borrowed for.
-- **`vzeroupper`:** a function that writes more than 16 bytes to one of `zmm0` to `zmm15` has one before each call that passes
-  nothing wide in a register, also of a library function that K-Emit calls itself, and before each return of nothing wide
-  (`wf_ke_clean_uppers`). Its parameters, the results of its calls, borrowed registers and moves on edges count. C functions that
-  pass or take a 32- or 64-byte vector in a register get theirs by this rule too.
-- **`wf_opt_b2_test --dump-enc`** refuses a function with a wide value by name.
-
-## Vectors wider than 16 bytes with an AVX target (#5849)
-
-With an AVX `-march` or `-mavx`, `buster-wf-opt` passes and returns a 32-byte vector in a `ymm` register, and with AVX-512 a
-64-byte one in a `zmm`, as the x86-64 psABI says, and so too a struct or union whose value is one such vector
-(`WF_SYSV_WIDE`, `wf_opt_wide_class_cold` in `c_wavefront_opt.c`):
-
-- **The class** comes from every eightbyte of every member. The aggregate takes the register if a vector of its whole size is
-  at its start and any other member is `float` or `double` in the first eightbyte or a vector at the start. An integer, a
-  pointer, a bit-field or a second element that reaches further puts it in memory. An empty member or an array of no elements
-  counts for nothing. A vector of `__int128` is in memory.
-- **Arguments:** the first eight, together with the other floating-point ones. What is left over goes in memory at the type's
-  alignment. A variadic function's unnamed argument is always in memory, and so `va_arg` reads it from there. A function
-  without a prototype gets its arguments in registers.
-- **A parameter's address:** a parameter that came in a register gets a slot at a multiple of 16, and one at its type's
-  alignment if the function takes its address, by `&` or as an array member's value (`wf_align_wide_params_cold`). That
-  realigns the frame as an over-aligned local does, with the same two limits.
-- **Without AVX,** or for a 64-byte vector without AVX-512, all of these stay in memory, as with gcc.
-- **Optimized code** has the value in memory, as every vector but a 16-byte one (#5994), and moves it to and from the register
-  at a call, a parameter and a `ret` (the IR's classes `WF_IR_ABI_VEC32` and `WF_IR_ABI_VEC64`). A packed
-  structure of one as a named argument is the exception: a function that passes or takes it falls back.
-
-`buster-wf-cc` ignores `-march` and has none of this code.
-
-clang 23 and gcc 13 disagree with each other in five places. Wavefront does what the psABI says, so a call between its code
-and the other compiler's fails there, as one between clang's and gcc's does:
-
-| What | psABI and wavefront | Differs |
-| --- | --- | --- |
-| a union of a vector and an array of over 16 bytes (`int[8]`) | memory | clang: a register |
-| a struct of a vector and an empty member or an array of no elements | a register | clang: memory |
-| a variadic function's named vector | a register | clang: memory |
-| a 64-byte vector returned without AVX-512, or any wide one without AVX | memory | clang: two or more registers |
-| a variadic function's unnamed union of a vector and a shorter member | memory | gcc: a register, and its own `va_arg` crashes gcc |
-
-`opt_exec/wide_abi.c` passes 38 types between every two of clang, gcc and both of `buster-wf-opt`'s paths, and what the first
-three rows name between gcc and `buster-wf-opt` alone.
 
 ## Differential runs (`wf_opt_diff`, #5524)
 

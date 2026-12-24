@@ -592,6 +592,7 @@ static void b2x_input_open(B2xInput* in, const B2xSuite* s, const B2xCase* c, ui
     }
     const bool few = c->inputs == B2X_RANDOM || c->inputs == B2X_LOOP || c->inputs == B2X_FEW;
     cap = few && cap > BUSTER_B2X_RANDOM_CAP ? BUSTER_B2X_RANDOM_CAP : cap;
+    cap = c->most != 0u && cap > c->most ? c->most : cap;
     cap = c->beside != 0u && cap > BUSTER_B2X_BESIDE_CAP ? BUSTER_B2X_BESIDE_CAP : cap;
     in->argc = fn->param_count;
     in->count = all < cap ? (uint32_t)all : cap;
@@ -716,8 +717,8 @@ static bool b2x_parse(const B2xGen* g, WfOptModule* mod, char* err, size_t err_c
            wf_opt_parse_ir(g->text, strlen(g->text), mod, err, err_cap);
 }
 
-// Generates the module, checks its IR and compiles it. Every STEP-th function has a twin with wide values, or none does. False, with a
-// message, if anything fails.
+// Generates the module, checks its IR and compiles it. Every STEP-th function has a twin with wide values, or with constants for some
+// that it has, or none does. False, with a message, if anything fails.
 static bool b2x_suite_make(B2xSuite* s, uint32_t step)
 {
     char err[256] = "out of memory";
@@ -794,6 +795,10 @@ enum B2xFault
     B2X_FAULT_HOME_MOVE, // behind a block's rows, for a home that it writes
     B2X_FAULT_WIDE_HALF, // of a move of 64 bytes, or 16 bytes of a wide register or value spilled or reloaded
     B2X_FAULT_WIDE_RELOAD, // of more than 16 bytes, dropped
+    B2X_FAULT_VECTOR, // another operation with the same operands
+    B2X_FAULT_VECTOR_IMMEDIATE,
+    B2X_FAULT_THIRD_REGISTER, // a result in its first operand's
+    B2X_FAULT_CONSTANT, // of 32 or 64 bytes, with half its pieces
     B2X_FAULT_COUNT,
 };
 
@@ -865,6 +870,69 @@ static bool b2x_holds_reload(const WfOptB2FuncOut* out, uint32_t at)
     return holds;
 }
 
+// Another operation for WHAT: a shift the other way, or without the sign, in lanes of the same size, and else the one before it of its
+// shape that has an instruction for WIDTH bytes if WHAT has. That is one for smaller lanes as a rule, which shows in the lowest too.
+static uint32_t b2x_other_vec(uint32_t what, uint32_t width)
+{
+    const bool shifts = wf_ir_vec_shapes[what] == WF_VEC_SHAPE_SHIFT_BY;
+    uint32_t other = shifts ? WF_VEC_PSLLWI + (what - WF_VEC_PSLLWI + 6u) % 9u : what;
+    bool same = shifts;
+    while (!same)
+    {
+        other = (other + WF_VEC_COUNT - 1u) % WF_VEC_COUNT;
+        same = wf_ir_vec_shapes[other] == wf_ir_vec_shapes[what] && (width > 16u ? wf_vi_of_vec[other] != WF_VI_NONE : (wf_ir_vec_sse[other] == 0u) == (wf_ir_vec_sse[what] == 0u));
+    }
+    return other;
+}
+
+// Vector operation PM, which is number AT and writes to a register of its own.
+static void b2x_fault_vector(B2xFaults* f, WfOptPhysMop* pm, uint32_t at)
+{
+    const WfOptPhysMop was = *pm;
+    const uint32_t what = wf_ir_vec_what((uint32_t)was.imm32);
+    const uint32_t imm = wf_ir_vec_imm((uint32_t)was.imm32);
+    const uint32_t other = b2x_other_vec(what, was.width);
+    const bool shifts = wf_ir_vec_shapes[what] == WF_VEC_SHAPE_SHIFT_BY;
+    const bool still = shifts && imm == 0u; // it gives its operand, as in lanes of any other size
+    const bool zeros = shifts && imm >= 8u * wf_ir_vec_lanes[what] && what < WF_VEC_PSRAWI && other < WF_VEC_PSRAWI; // whichever way
+    if (other != what && !still && !zeros)
+    {
+        pm->imm32 = (int32_t)wf_ir_vec_pack(other, imm);
+        b2x_try_fault(f, B2X_FAULT_VECTOR, "operation", at);
+    }
+    // One more or less is the same for a count past the lane's end.
+    if (wf_ir_vec_last_imm(what) != 0u && (!shifts || imm < 8u * wf_ir_vec_lanes[what]))
+    {
+        pm->imm32 = (int32_t)wf_ir_vec_pack(what, imm ^ 1u);
+        b2x_try_fault(f, B2X_FAULT_VECTOR_IMMEDIATE, "operation", at);
+    }
+    *pm = was;
+    if (was.dst_reg != was.src0_reg && wf_b2_reg_rclass(was.dst_reg) == wf_b2_reg_rclass(was.src0_reg) && !still)
+    {
+        pm->dst_reg = was.src0_reg;
+        b2x_try_fault(f, B2X_FAULT_THIRD_REGISTER, "operation", at);
+        *pm = was;
+    }
+}
+
+// Operation PM, which is number AT among WHERE's, if it is a constant of 32 or 64 bytes whose two halves have pieces of their own.
+static void b2x_fault_constant(B2xFaults* f, WfOptPhysMop* pm, const char* where, uint32_t at)
+{
+    const WfOptPhysMop was = *pm;
+    const bool constant = was.op == WF_MOP2_MOV_FCONST || (was.op == WF_MOP2_ARG_MOV && (was.flags & BUSTER_WF_PMOP_F_HAS_IMM) != 0u);
+    if (constant && was.width > 16u && was.imm32 > 1)
+    {
+        const WfOptFunc* const fn = &f->suite->mod.funcs[f->suite->mod.syms[f->c->sym].func_idx];
+        const WfOptConst128* const pieces = &fn->const_pool[was.disp];
+        pm->imm32 = was.imm32 / 2;
+        if (memcmp(pieces, pieces + pm->imm32, (size_t)pm->imm32 * sizeof(*pieces)) != 0)
+        {
+            b2x_try_fault(f, B2X_FAULT_CONSTANT, where, at);
+        }
+        *pm = was;
+    }
+}
+
 static void b2x_fault_pmop(B2xFaults* f, WfOptB2FuncOut* out, uint32_t at)
 {
     WfOptPhysMop* const pm = &out->pmops[at];
@@ -925,6 +993,11 @@ static void b2x_fault_pmop(B2xFaults* f, WfOptB2FuncOut* out, uint32_t at)
         b2x_try_fault(f, B2X_FAULT_IMMEDIATE, "operation", at);
         *pm = was;
     }
+    if (was.op == WF_MOP2_VEC && (was.width > 16u || wf_ir_vec_sse[wf_ir_vec_what((uint32_t)was.imm32)] == 0u))
+    {
+        b2x_fault_vector(f, pm, at);
+    }
+    b2x_fault_constant(f, pm, "operation", at);
 }
 
 static void b2x_fault_func(B2xFaults* f)
@@ -943,6 +1016,7 @@ static void b2x_fault_func(B2xFaults* f)
         out->edge_mops[k].op = WF_MOP2_NOP;
         b2x_try_fault(f, B2X_FAULT_EDGE_MOVE, "edge move", k);
         out->edge_mops[k] = was;
+        b2x_fault_constant(f, &out->edge_mops[k], "edge move", k);
     }
     WfOptSoAFunc* const sf = &s->code.soa.funcs[fi];
     for (uint32_t i = 0u; i < fn->inst_count; i += 1u)
@@ -1327,6 +1401,10 @@ static bool b2x_run_suite(B2xSuite* s, const WfOptModule* covered, uint32_t inpu
             [B2X_FAULT_HOME_MOVE] = { .name = "dropped home move" },
             [B2X_FAULT_WIDE_HALF] = { .name = "part of a wide move" },
             [B2X_FAULT_WIDE_RELOAD] = { .name = "dropped wide reload" },
+            [B2X_FAULT_VECTOR] = { .name = "another vector operation" },
+            [B2X_FAULT_VECTOR_IMMEDIATE] = { .name = "another vector immediate" },
+            [B2X_FAULT_THIRD_REGISTER] = { .name = "result over an operand" },
+            [B2X_FAULT_CONSTANT] = { .name = "half of a wide constant" },
         },
     };
     B2xFaultTally controls[B2X_CONTROLS] = {

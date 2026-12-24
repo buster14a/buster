@@ -434,7 +434,7 @@ places in the code that it touches. In short:
 | Gather and scatter | Both clear their mask, so a record of its own moves it to `k7` right before. `k7` never holds a value otherwise, and the allocator has `k1` to `k6`. The result of a gather is cleared first, and is never the index's register |
 | Registers | `zmm16` to `zmm31` first for wide values, in functions with AVX-512. Masks need eviction, expiry and saves of 8 bytes. #5994's 64-byte builtins count as calls |
 | Stack | 16-byte slots stay where they are. Wide ones, all of the function's widest size, lie above the outgoing arguments, aligned. With `alloca` or a variable length array they lie below the 16-byte ones, unaligned |
-| Upper halves | A function that wrote a wide value to `zmm0` to `zmm15` runs `vzeroupper` before a call, unless it passes one in a register, and before its return, unless it returns one. Its scalar instructions take their VEX forms |
+| Upper halves | A function that wrote a wide value to `zmm0` to `zmm15` runs `vzeroupper` before a call, unless it passes one in a register, and before its return, unless it returns one. VEX forms for its scalar instructions [come last](wavefront-vectors.md#what-is-built), if a loop needs them |
 | Checkers | The IR verifier, both interpreters and B2's checker learn each row in the pull request that adds it |
 | Allowed instructions | The gate disassembles each object and assembles it again with GNU `as`, given exactly the target's features. GNU `as` refuses `vpermb` and `vpcompressb` for `x86-64-v4`; LLVM's assembler takes them |
 

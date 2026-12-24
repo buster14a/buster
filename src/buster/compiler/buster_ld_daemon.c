@@ -253,14 +253,15 @@ struct DaemonFileEntry
     uint64_t ino;
     uint64_t size;
     uint64_t capacity;
-    int64_t mtime_sec;
-    int64_t mtime_nsec;
+    ForeignFileTimes times;
     uint8_t* bytes;
     uint8_t* tile_hashes;
     uint32_t tile_hash_count;
     uint32_t pin_count;
     bool retired;
     uint64_t generation;
+    // The last full link that took its bytes (DaemonFileCache.link).
+    uint64_t link;
     DaemonFileEntry* hash_next;
     DaemonFileEntry* lru_prev;
     DaemonFileEntry* lru_next;
@@ -285,10 +286,24 @@ struct DaemonFileCache
     uint32_t entry_count;
     uint64_t total_bytes;
     uint64_t generation;
+    // The full links made so far, and the number of the one being made, or 0: its files' bytes are pinned only once it's done.
+    uint64_t links;
+    uint64_t link;
     DaemonPoolBuffer pool[BUSTER_LD_POOL_SLOTS];
     uint32_t pool_count;
     uint64_t pool_bytes;
 };
+
+static bool daemon_same_times(ForeignFileTimes a, ForeignFileTimes b)
+{
+    return a.modified == b.modified && a.changed == b.changed;
+}
+
+// Whether a file's times, which were `read` when it was read, show that it hasn't changed since.
+static bool daemon_times_hold(ForeignFileTimes read, const struct stat* status)
+{
+    return !read.young && daemon_same_times(read, foreign_file_times(status, INT64_MAX));
+}
 
 static uint64_t daemon_hash_identity(uint64_t dev, uint64_t ino)
 {
@@ -500,13 +515,19 @@ static DaemonFileEntry* daemon_file_cache_find_locked(DaemonFileCache* cache, ui
     return cur;
 }
 
+// Whether the link being made has taken the entry's bytes.
+static bool daemon_file_cache_linking(const DaemonFileCache* cache, const DaemonFileEntry* entry)
+{
+    return cache->link != 0 && entry->link == cache->link;
+}
+
 static void daemon_file_cache_evict_locked(DaemonFileCache* cache)
 {
     DaemonFileEntry* cur = cache->lru_tail;
     while (cur != 0 && (cache->total_bytes > BUSTER_LD_FILE_CACHE_BYTES || cache->entry_count > BUSTER_LD_FILE_CACHE_MAX_ENTRIES))
     {
         DaemonFileEntry* prev = cur->lru_prev;
-        if (cur->pin_count == 0)
+        if (cur->pin_count == 0 && !daemon_file_cache_linking(cache, cur))
         {
             daemon_file_cache_lru_remove(cache, cur);
             daemon_file_cache_hash_unlink(cache, cur);
@@ -518,10 +539,10 @@ static void daemon_file_cache_evict_locked(DaemonFileCache* cache)
     }
 }
 
-static DaemonFileEntry* daemon_file_cache_pin_locked(DaemonFileCache* cache, uint64_t dev, uint64_t ino, uint64_t size, int64_t mtime_sec, int64_t mtime_nsec)
+static DaemonFileEntry* daemon_file_cache_pin_locked(DaemonFileCache* cache, uint64_t dev, uint64_t ino, uint64_t size, ForeignFileTimes times)
 {
     DaemonFileEntry* entry = daemon_file_cache_find_locked(cache, dev, ino);
-    if (entry != 0 && entry->size == size && entry->mtime_sec == mtime_sec && entry->mtime_nsec == mtime_nsec)
+    if (entry != 0 && entry->size == size && daemon_same_times(entry->times, times))
     {
         entry->pin_count += 1;
     }
@@ -532,13 +553,13 @@ static DaemonFileEntry* daemon_file_cache_pin_locked(DaemonFileCache* cache, uin
     return entry;
 }
 
-static DaemonFileEntry* daemon_file_cache_pin(DaemonFileCache* cache, uint64_t dev, uint64_t ino, uint64_t size, int64_t mtime_sec, int64_t mtime_nsec)
+static DaemonFileEntry* daemon_file_cache_pin(DaemonFileCache* cache, uint64_t dev, uint64_t ino, uint64_t size, ForeignFileTimes times)
 {
     DaemonFileEntry* result = 0;
     if (size != 0 && cache->buckets != 0)
     {
         pthread_mutex_lock(&cache->mutex);
-        result = daemon_file_cache_pin_locked(cache, dev, ino, size, mtime_sec, mtime_nsec);
+        result = daemon_file_cache_pin_locked(cache, dev, ino, size, times);
         pthread_mutex_unlock(&cache->mutex);
     }
     return result;
@@ -576,15 +597,14 @@ static void daemon_file_cache_unpin(DaemonFileCache* cache, DaemonFileEntry* ent
     }
 }
 
-static void daemon_file_cache_refresh_mtime(DaemonFileCache* cache, DaemonFileEntry* entry, uint64_t dev, uint64_t ino, int64_t mtime_sec, int64_t mtime_nsec)
+static void daemon_file_cache_refresh_times(DaemonFileCache* cache, DaemonFileEntry* entry, uint64_t dev, uint64_t ino, ForeignFileTimes times)
 {
     if (entry != 0 && cache->buckets != 0)
     {
         pthread_mutex_lock(&cache->mutex);
         if (!entry->retired && entry->dev == dev && entry->ino == ino)
         {
-            entry->mtime_sec = mtime_sec;
-            entry->mtime_nsec = mtime_nsec;
+            entry->times = times;
         }
         pthread_mutex_unlock(&cache->mutex);
     }
@@ -602,7 +622,7 @@ static bool daemon_file_cache_entry_is_exclusive(DaemonFileCache* cache, const D
     return excl;
 }
 
-static void daemon_file_cache_update_in_place(DaemonFileCache* cache, DaemonFileEntry* entry, uint64_t fdev, uint64_t fino, int64_t fsec, int64_t fnsec)
+static void daemon_file_cache_update_in_place(DaemonFileCache* cache, DaemonFileEntry* entry, uint64_t fdev, uint64_t fino, ForeignFileTimes times)
 {
     if (entry != 0 && cache->buckets != 0)
     {
@@ -636,8 +656,7 @@ static void daemon_file_cache_update_in_place(DaemonFileCache* cache, DaemonFile
                 entry->hash_next = cache->buckets[slot];
                 cache->buckets[slot] = entry;
             }
-            entry->mtime_sec = fsec;
-            entry->mtime_nsec = fnsec;
+            entry->times = times;
             cache->generation += 1;
             entry->generation = cache->generation;
             daemon_file_cache_lru_remove(cache, entry);
@@ -724,10 +743,34 @@ static void daemon_file_cache_set_tile_hash(DaemonFileCache* cache, DaemonFileEn
     }
 }
 
-static DaemonFileEntry* daemon_file_cache_adopt(DaemonFileCache* cache, uint64_t fdev, uint64_t fino, uint64_t map_size, uint64_t cap, int64_t fsec, int64_t fnsec, uint8_t* buf, bool pin_ref)
+// The entry that the current link may take a file's bytes from, given its identity, size and times, or null. A young one is
+// the link's own only while that link runs: a later one reads the file again.
+static DaemonFileEntry* daemon_file_cache_take_locked(DaemonFileCache* cache, uint64_t dev, uint64_t ino, uint64_t size, ForeignFileTimes* times, bool pin_ref)
 {
-    DaemonFileEntry* result = 0;
+    DaemonFileEntry* found = daemon_file_cache_find_locked(cache, dev, ino);
+    if (found != 0 && found->size == size && daemon_same_times(found->times, *times) && (!found->times.young || daemon_file_cache_linking(cache, found)))
+    {
+        cache->generation += 1;
+        found->generation = cache->generation;
+        found->link = cache->link;
+        daemon_file_cache_lru_remove(cache, found);
+        daemon_file_cache_lru_push_front(cache, found);
+        found->pin_count += pin_ref ? 1u : 0u;
+        *times = found->times;
+    }
+    else
+    {
+        found = 0;
+    }
+    return found;
+}
+
+// Gives the cache a file's bytes that were just read, in `buf`: the new entry, or with `reuse` the one that another lane
+// made of the same file meanwhile, whose times then go to `times`.
+static DaemonFileEntry* daemon_file_cache_adopt(DaemonFileCache* cache, uint64_t fdev, uint64_t fino, uint64_t map_size, uint64_t cap, ForeignFileTimes* times, uint8_t* buf, bool pin_ref, bool reuse)
+{
     DaemonFileEntry* fresh = buf != 0 && map_size != 0 ? calloc(1, sizeof(*fresh)) : 0;
+    DaemonFileEntry* result = 0;
     if (fresh == 0)
     {
         daemon_file_cache_buf_recycle(cache, buf, cap);
@@ -735,44 +778,54 @@ static DaemonFileEntry* daemon_file_cache_adopt(DaemonFileCache* cache, uint64_t
     else
     {
         pthread_mutex_lock(&cache->mutex);
-        DaemonFileEntry* existing = daemon_file_cache_find_locked(cache, fdev, fino);
-        if (existing != 0)
+        result = reuse ? daemon_file_cache_take_locked(cache, fdev, fino, map_size, times, pin_ref) : 0;
+        if (result != 0)
         {
-            daemon_file_cache_lru_remove(cache, existing);
-            daemon_file_cache_hash_unlink(cache, existing);
-            cache->entry_count -= 1;
-            cache->total_bytes -= existing->size;
-            if (existing->pin_count == 0)
-            {
-                daemon_file_cache_destroy_entry(cache, existing, true);
-            }
-            else
-            {
-                existing->retired = true;
-                existing->hash_next = cache->retired_head;
-                cache->retired_head = existing;
-            }
+            daemon_file_cache_buf_recycle_locked(cache, buf, cap);
+            free(fresh);
         }
-        cache->generation += 1;
-        *fresh = (DaemonFileEntry){
-            .dev = fdev,
-            .ino = fino,
-            .size = map_size,
-            .capacity = cap,
-            .mtime_sec = fsec,
-            .mtime_nsec = fnsec,
-            .bytes = buf,
-            .pin_count = pin_ref ? 1u : 0u,
-            .generation = cache->generation,
-        };
-        const uint32_t slot = (uint32_t)(daemon_hash_identity(fdev, fino) & (cache->bucket_count - 1u));
-        fresh->hash_next = cache->buckets[slot];
-        cache->buckets[slot] = fresh;
-        daemon_file_cache_lru_push_front(cache, fresh);
-        cache->entry_count += 1;
-        cache->total_bytes += map_size;
-        daemon_file_cache_evict_locked(cache);
-        result = fresh;
+        else
+        {
+            DaemonFileEntry* existing = daemon_file_cache_find_locked(cache, fdev, fino);
+            if (existing != 0)
+            {
+                daemon_file_cache_lru_remove(cache, existing);
+                daemon_file_cache_hash_unlink(cache, existing);
+                cache->entry_count -= 1;
+                cache->total_bytes -= existing->size;
+                // One that this link has taken already, of a file rewritten since, stays until the daemon ends.
+                if (existing->pin_count == 0 && !daemon_file_cache_linking(cache, existing))
+                {
+                    daemon_file_cache_destroy_entry(cache, existing, true);
+                }
+                else
+                {
+                    existing->retired = true;
+                    existing->hash_next = cache->retired_head;
+                    cache->retired_head = existing;
+                }
+            }
+            cache->generation += 1;
+            *fresh = (DaemonFileEntry){
+                .dev = fdev,
+                .ino = fino,
+                .size = map_size,
+                .capacity = cap,
+                .times = *times,
+                .bytes = buf,
+                .pin_count = pin_ref ? 1u : 0u,
+                .generation = cache->generation,
+                .link = cache->link,
+            };
+            const uint32_t slot = (uint32_t)(daemon_hash_identity(fdev, fino) & (cache->bucket_count - 1u));
+            fresh->hash_next = cache->buckets[slot];
+            cache->buckets[slot] = fresh;
+            daemon_file_cache_lru_push_front(cache, fresh);
+            cache->entry_count += 1;
+            cache->total_bytes += map_size;
+            daemon_file_cache_evict_locked(cache);
+            result = fresh;
+        }
         pthread_mutex_unlock(&cache->mutex);
     }
     return result;
@@ -885,19 +938,12 @@ static bool daemon_avx_bytes_equal(const uint8_t* a, const uint8_t* b, uint64_t 
     return eq;
 }
 
-static DaemonFileEntry* daemon_file_cache_acquire(DaemonFileCache* cache, const char* path, int* error, ForeignFileIdentity* identity, int64_t* mtime_sec, int64_t* mtime_nsec, bool pin_ref, bool force_reload)
+static DaemonFileEntry* daemon_file_cache_acquire(DaemonFileCache* cache, const char* path, int* error, ForeignFileIdentity* identity, ForeignFileTimes* times, bool pin_ref, bool force_reload)
 {
     DaemonFileEntry* result_entry = 0;
     *error = 0;
     *identity = (ForeignFileIdentity){ 0 };
-    if (mtime_sec != 0)
-    {
-        *mtime_sec = 0;
-    }
-    if (mtime_nsec != 0)
-    {
-        *mtime_nsec = 0;
-    }
+    *times = (ForeignFileTimes){ 0 };
     struct stat st = { 0 };
     if (stat(path, &st) != 0)
     {
@@ -912,37 +958,16 @@ static DaemonFileEntry* daemon_file_cache_acquire(DaemonFileCache* cache, const 
         const uint64_t dev = (uint64_t)st.st_dev;
         const uint64_t ino = (uint64_t)st.st_ino;
         const uint64_t size = (uint64_t)st.st_size;
-        const int64_t sec = (int64_t)st.st_mtim.tv_sec;
-        const int64_t nsec = (int64_t)st.st_mtim.tv_nsec;
-        *identity = (ForeignFileIdentity){ .device = dev, .inode = ino };
-        if (mtime_sec != 0)
-        {
-            *mtime_sec = sec;
-        }
-        if (mtime_nsec != 0)
-        {
-            *mtime_nsec = nsec;
-        }
+        *identity = foreign_file_identity(&st);
+        *times = foreign_file_times(&st, INT64_MAX);
         if (size != 0)
         {
             pthread_mutex_lock(&cache->mutex);
-            DaemonFileEntry* found = daemon_file_cache_find_locked(cache, dev, ino);
-            if (!force_reload && found != 0 && found->size == size && found->mtime_sec == sec && found->mtime_nsec == nsec)
+            result_entry = force_reload ? 0 : daemon_file_cache_take_locked(cache, dev, ino, size, times, pin_ref);
+            pthread_mutex_unlock(&cache->mutex);
+            if (result_entry == 0)
             {
-                cache->generation += 1;
-                found->generation = cache->generation;
-                daemon_file_cache_lru_remove(cache, found);
-                daemon_file_cache_lru_push_front(cache, found);
-                if (pin_ref)
-                {
-                    found->pin_count += 1;
-                }
-                result_entry = found;
-                pthread_mutex_unlock(&cache->mutex);
-            }
-            else
-            {
-                pthread_mutex_unlock(&cache->mutex);
+                const int64_t tick = foreign_tick();
                 const int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
                 if (fd < 0)
                 {
@@ -956,8 +981,6 @@ static DaemonFileEntry* daemon_file_cache_acquire(DaemonFileCache* cache, const 
                     uint64_t map_size = 0;
                     uint64_t fdev = 0;
                     uint64_t fino = 0;
-                    int64_t fsec = 0;
-                    int64_t fnsec = 0;
                     if (fstat(fd, &fst) != 0)
                     {
                         *error = errno;
@@ -971,17 +994,8 @@ static DaemonFileEntry* daemon_file_cache_acquire(DaemonFileCache* cache, const 
                         fdev = (uint64_t)fst.st_dev;
                         fino = (uint64_t)fst.st_ino;
                         map_size = (uint64_t)fst.st_size;
-                        fsec = (int64_t)fst.st_mtim.tv_sec;
-                        fnsec = (int64_t)fst.st_mtim.tv_nsec;
-                        *identity = (ForeignFileIdentity){ .device = fdev, .inode = fino };
-                        if (mtime_sec != 0)
-                        {
-                            *mtime_sec = fsec;
-                        }
-                        if (mtime_nsec != 0)
-                        {
-                            *mtime_nsec = fnsec;
-                        }
+                        *identity = foreign_file_identity(&fst);
+                        *times = foreign_file_times(&fst, tick);
                         if (map_size != 0)
                         {
                             buf = daemon_file_cache_buf_checkout(cache, map_size, &buf_cap);
@@ -999,33 +1013,10 @@ static DaemonFileEntry* daemon_file_cache_acquire(DaemonFileCache* cache, const 
                     close(fd);
                     if (*error == 0 && map_size != 0)
                     {
-                        if (!force_reload)
+                        result_entry = daemon_file_cache_adopt(cache, fdev, fino, map_size, buf_cap, times, buf, pin_ref, !force_reload);
+                        if (result_entry == 0)
                         {
-                            pthread_mutex_lock(&cache->mutex);
-                            DaemonFileEntry* existing = daemon_file_cache_find_locked(cache, fdev, fino);
-                            if (existing != 0 && existing->size == map_size && existing->mtime_sec == fsec && existing->mtime_nsec == fnsec)
-                            {
-                                daemon_file_cache_buf_recycle_locked(cache, buf, buf_cap);
-                                cache->generation += 1;
-                                existing->generation = cache->generation;
-                                daemon_file_cache_lru_remove(cache, existing);
-                                daemon_file_cache_lru_push_front(cache, existing);
-                                if (pin_ref)
-                                {
-                                    existing->pin_count += 1;
-                                }
-                                result_entry = existing;
-                                buf = 0;
-                            }
-                            pthread_mutex_unlock(&cache->mutex);
-                        }
-                        if (buf != 0)
-                        {
-                            result_entry = daemon_file_cache_adopt(cache, fdev, fino, map_size, buf_cap, fsec, fnsec, buf, pin_ref);
-                            if (result_entry == 0)
-                            {
-                                *error = ENOMEM;
-                            }
+                            *error = ENOMEM;
                         }
                     }
                 }
@@ -1035,11 +1026,11 @@ static DaemonFileEntry* daemon_file_cache_acquire(DaemonFileCache* cache, const 
     return result_entry;
 }
 
-static String8 daemon_cache_map(void* cache_ptr, const char* path, int* error, ForeignFileIdentity* identity, int64_t* mtime_sec, int64_t* mtime_nsec)
+static String8 daemon_cache_map(void* cache_ptr, const char* path, int* error, ForeignFileIdentity* identity, ForeignFileTimes* times)
 {
     String8 result = { 0 };
     DaemonFileCache* cache = cache_ptr;
-    DaemonFileEntry* entry = daemon_file_cache_acquire(cache, path, error, identity, mtime_sec, mtime_nsec, false, false);
+    DaemonFileEntry* entry = daemon_file_cache_acquire(cache, path, error, identity, times, false, false);
     if (entry != 0)
     {
         result = (String8){ .pointer = (char*)entry->bytes, .length = entry->size };
@@ -1119,8 +1110,7 @@ struct DaemonCachedInput
     uint64_t dev;
     uint64_t ino;
     uint64_t size;
-    int64_t mtime_sec;
-    int64_t mtime_nsec;
+    ForeignFileTimes times;
     uint32_t object_id;
     DaemonFileEntry* pinned;
     bool overlay_active;
@@ -1191,6 +1181,9 @@ struct DaemonLinkEntry
 
     DaemonCachedInput* inputs;
     uint32_t input_count;
+    // What else decided the link (daemon_entry_take_asked), in the resolution's and the link's arenas.
+    const ForeignAsked** asked;
+    uint32_t asked_count;
 
     // Reverse reference CSR: target symbol -> unique referencing atoms in other objects (or any atom).
     uint32_t* rev_begin;
@@ -1213,27 +1206,59 @@ struct DaemonLinkEntry
     uint32_t extra_atom_capacity;
 };
 
+// The inputs, then the other places that decided the link.
 typedef struct DaemonStatTask DaemonStatTask;
 struct DaemonStatTask
 {
     const DaemonCachedInput* inputs;
+    const ForeignAsked* const* asked;
     uint32_t count;
+    uint32_t asked_count;
     uint8_t* changed;
     struct stat* stats;
+    // Whether one of `asked` answers another way than it did; any lane sets it.
+    uint32_t moved;
 };
+
+// Whether the place still answers as it did when the link looked there.
+static bool daemon_asked_same(const ForeignAsked* asked)
+{
+    struct stat st;
+    const bool there = stat(asked->path, &st) == 0;
+    bool same = false;
+    if (asked->answer == FOREIGN_ANSWER_READ)
+    {
+        same = there && (uint64_t)st.st_dev == asked->identity.device && (uint64_t)st.st_ino == asked->identity.inode &&
+               (uint64_t)st.st_size == asked->size && daemon_times_hold(asked->times, &st);
+    }
+    else
+    {
+        same = asked->answer == foreign_answer(there ? &st : 0);
+    }
+    return same;
+}
 
 static void daemon_stat_lane(void* argument)
 {
     DaemonStatTask* task = argument;
-    const Range64 range = lane_range(task->count);
-    for (uint64_t i = range.begin; i < range.end; i += 1)
+    const uint64_t count = task->count;
+    const Range64 range = lane_range(count + task->asked_count);
+    bool moved = false;
+    for (uint64_t i = range.begin > count ? range.begin : count; !moved && i < range.end; i += 1)
+    {
+        moved = !daemon_asked_same(task->asked[i - count]);
+    }
+    if (moved)
+    {
+        __atomic_store_n(&task->moved, 1, __ATOMIC_RELAXED);
+    }
+    for (uint64_t i = range.begin; i < range.end && i < count; i += 1)
     {
         const DaemonCachedInput* in = &task->inputs[i];
         struct stat st = { 0 };
         bool same = in->path.pointer != 0 && stat(in->path.pointer, &st) == 0 && S_ISREG(st.st_mode) &&
                     (uint64_t)st.st_dev == in->dev && (uint64_t)st.st_ino == in->ino &&
-                    (uint64_t)st.st_size == in->size && (int64_t)st.st_mtim.tv_sec == in->mtime_sec &&
-                    (int64_t)st.st_mtim.tv_nsec == in->mtime_nsec;
+                    (uint64_t)st.st_size == in->size && daemon_times_hold(in->times, &st);
         task->stats[i] = st;
         task->changed[i] = same ? 0u : 1u;
     }
@@ -1523,6 +1548,57 @@ static void daemon_entry_budget(DaemonState* daemon, DaemonLinkEntry* current, b
     }
 }
 
+// Lists what decided the entry's link beside its inputs' bytes (#6107), each place once: a search looks at the same ones
+// again for a library that the line names twice. False where one is unknown for want of memory: the link can't be kept.
+static bool daemon_entry_take_asked(DaemonLinkEntry* entry)
+{
+    const Foreign* foreign = &entry->foreign;
+    const uint32_t lanes = foreign->lane_states != 0 ? foreign->lanes : 0;
+    uint64_t total = entry->driver.asked.count;
+    bool result = !entry->driver.asked.lost;
+    for (uint32_t l = 0; l < lanes; l += 1)
+    {
+        total += foreign->lane_states[l].asked.count;
+        result = result && !foreign->lane_states[l].asked.lost;
+    }
+    if (result && total != 0)
+    {
+        Scratch scratch = scratch_begin(0);
+        const uint64_t slot_count = 1ull << (64 - __builtin_clzll(total * 2));
+        const ForeignAsked** slots = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, const ForeignAsked*, slot_count);
+        entry->asked = BUSTER_ARENA_PUSH_ARRAY(&entry->arena, const ForeignAsked*, total);
+        result = slots != 0 && entry->asked != 0;
+        if (result)
+        {
+            memset(slots, 0, slot_count * sizeof(*slots));
+        }
+        for (uint32_t l = 0; result && l <= lanes; l += 1)
+        {
+            const ForeignAskedList* list = l < lanes ? &foreign->lane_states[l].asked : &entry->driver.asked;
+            for (const ForeignAsked* asked = list->last; asked != 0; asked = asked->previous)
+            {
+                uint64_t slot = daemon_hash_bytes_fnv(asked->path, strlen(asked->path), 0xcbf29ce484222325ull) & (slot_count - 1);
+                bool known = false;
+                while (!known && slots[slot] != 0)
+                {
+                    const ForeignAsked* other = slots[slot];
+                    known = other->answer == asked->answer && other->identity.device == asked->identity.device && other->identity.inode == asked->identity.inode &&
+                            other->size == asked->size && daemon_same_times(other->times, asked->times) && strcmp(other->path, asked->path) == 0;
+                    slot = known ? slot : (slot + 1) & (slot_count - 1);
+                }
+                if (!known)
+                {
+                    slots[slot] = asked;
+                    entry->asked[entry->asked_count] = asked;
+                    entry->asked_count += 1;
+                }
+            }
+        }
+        scratch_end(scratch);
+    }
+    return result;
+}
+
 static void daemon_build_entry_indices(DaemonState* daemon, DaemonLinkEntry* entry)
 {
     Arena* arena = &entry->capture_arena;
@@ -1553,15 +1629,14 @@ static void daemon_build_entry_indices(DaemonState* daemon, DaemonLinkEntry* ent
             DaemonFileEntry* pinned = 0;
             if (src->borrowed && src->bytes.length != 0)
             {
-                pinned = daemon_file_cache_pin(&daemon->file_cache, src->identity.device, src->identity.inode, src->bytes.length, src->mtime_sec, src->mtime_nsec);
+                pinned = daemon_file_cache_pin(&daemon->file_cache, src->identity.device, src->identity.inode, src->bytes.length, src->times);
             }
             entry->inputs[i] = (DaemonCachedInput){
                 .path = path_copy,
                 .dev = src->identity.device,
                 .ino = src->identity.inode,
                 .size = src->bytes.length,
-                .mtime_sec = src->mtime_sec,
-                .mtime_nsec = src->mtime_nsec,
+                .times = src->times,
                 .pinned = pinned,
             };
         }
@@ -1691,10 +1766,26 @@ static void daemon_build_entry_indices(DaemonState* daemon, DaemonLinkEntry* ent
     }
 }
 
+// A full link or a patch has written this file: another kept link's output there, whose size and time the write may have
+// kept (foreign_tick), is gone.
+static void daemon_forget_output(DaemonState* daemon, const DaemonLinkEntry* writer, uint64_t dev, uint64_t ino)
+{
+    for (uint32_t i = 0; i < daemon->entry_count; i += 1)
+    {
+        DaemonLinkEntry* entry = &daemon->entries[i];
+        if (entry->valid && entry != writer && entry->out_dev == dev && entry->out_ino == ino)
+        {
+            entry->out_ino = 0;
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Tier 1 (warm0) & Tier 2 (touch1) — Single-Read Parallel Compare
 // ---------------------------------------------------------------------------------------------------------------------
 
+// The output's time of its last change (st_ctim) isn't compared, as the inputs' is: a build that hard-links each output
+// changes it, and would never have one patched.
 static bool daemon_check_output_intact(const DaemonLinkEntry* entry)
 {
     struct stat st = { 0 };
@@ -1725,8 +1816,7 @@ struct DaemonChangedInput
     uint32_t dirty_page_count;
     uint64_t new_dev;
     uint64_t new_ino;
-    int64_t new_mtime_sec;
-    int64_t new_mtime_nsec;
+    ForeignFileTimes new_times;
     bool overlay_mode;
     uint64_t new_size;
     Elf64_Ehdr new_ehdr;
@@ -1954,6 +2044,7 @@ static DaemonReadCmpOutcome daemon_read_and_compare(DaemonState* daemon, DaemonC
     *out = (DaemonChangedInput){ .input_index = saved_idx };
     if (cin->path.pointer != 0)
     {
+        const int64_t tick = foreign_tick();
         const int fd = open(cin->path.pointer, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
         if (fd >= 0)
         {
@@ -1963,16 +2054,14 @@ static DaemonReadCmpOutcome daemon_read_and_compare(DaemonState* daemon, DaemonC
                 const uint64_t new_size = (uint64_t)fst.st_size;
                 const uint64_t fdev = (uint64_t)fst.st_dev;
                 const uint64_t fino = (uint64_t)fst.st_ino;
-                const int64_t fsec = (int64_t)fst.st_mtim.tv_sec;
-                const int64_t fnsec = (int64_t)fst.st_mtim.tv_nsec;
+                ForeignFileTimes times = foreign_file_times(&fst, tick);
                 if (new_size == 0)
                 {
                     if (cin->size == 0)
                     {
                         cin->dev = fdev;
                         cin->ino = fino;
-                        cin->mtime_sec = fsec;
-                        cin->mtime_nsec = fnsec;
+                        cin->times = times;
                         outcome = DAEMON_RCMP_EQUAL;
                     }
                 }
@@ -2050,9 +2139,8 @@ static DaemonReadCmpOutcome daemon_read_and_compare(DaemonState* daemon, DaemonC
                                 {
                                     cin->dev = fdev;
                                     cin->ino = fino;
-                                    cin->mtime_sec = fsec;
-                                    cin->mtime_nsec = fnsec;
-                                    daemon_file_cache_refresh_mtime(&daemon->file_cache, cin->pinned, fdev, fino, fsec, fnsec);
+                                    cin->times = times;
+                                    daemon_file_cache_refresh_times(&daemon->file_cache, cin->pinned, fdev, fino, times);
                                     outcome = DAEMON_RCMP_EQUAL;
                                 }
                                 else
@@ -2094,8 +2182,7 @@ static DaemonReadCmpOutcome daemon_read_and_compare(DaemonState* daemon, DaemonC
                                             out->dirty_page_count = dcnt;
                                             out->new_dev = fdev;
                                             out->new_ino = fino;
-                                            out->new_mtime_sec = fsec;
-                                            out->new_mtime_nsec = fnsec;
+                                            out->new_times = times;
                                             outcome = DAEMON_RCMP_CHANGED;
                                             done_sparse = true;
                                         }
@@ -2130,7 +2217,7 @@ static DaemonReadCmpOutcome daemon_read_and_compare(DaemonState* daemon, DaemonC
                                             }
                                             else
                                             {
-                                                DaemonFileEntry* adopted = daemon_file_cache_adopt(&daemon->file_cache, fdev, fino, new_size, buf_cap, fsec, fnsec, buf, true);
+                                                DaemonFileEntry* adopted = daemon_file_cache_adopt(&daemon->file_cache, fdev, fino, new_size, buf_cap, &times, buf, true, false);
                                                 if (adopted != 0)
                                                 {
                                                     out->preloaded = adopted;
@@ -2574,8 +2661,7 @@ static DaemonReadCmpOutcome daemon_read_and_compare(DaemonState* daemon, DaemonC
                                                     {
                                                         cin->dev = fdev;
                                                         cin->ino = fino;
-                                                        cin->mtime_sec = fsec;
-                                                        cin->mtime_nsec = fnsec;
+                                                        cin->times = times;
                                                         outcome = DAEMON_RCMP_EQUAL;
                                                     }
                                                     else
@@ -2584,8 +2670,7 @@ static DaemonReadCmpOutcome daemon_read_and_compare(DaemonState* daemon, DaemonC
                                                         out->new_size = new_size;
                                                         out->new_dev = fdev;
                                                         out->new_ino = fino;
-                                                        out->new_mtime_sec = fsec;
-                                                        out->new_mtime_nsec = fnsec;
+                                                        out->new_times = times;
                                                         out->new_ehdr = eh;
                                                         out->new_shdrs = nsh;
                                                         out->new_shdr_count = base_scnt;
@@ -2642,7 +2727,7 @@ static DaemonReadCmpOutcome daemon_read_and_compare(DaemonState* daemon, DaemonC
                                 }
                                 else
                                 {
-                                    DaemonFileEntry* adopted = daemon_file_cache_adopt(&daemon->file_cache, fdev, fino, new_size, buf_cap, fsec, fnsec, buf, true);
+                                    DaemonFileEntry* adopted = daemon_file_cache_adopt(&daemon->file_cache, fdev, fino, new_size, buf_cap, &times, buf, true, false);
                                     if (adopted != 0)
                                     {
                                         out->preloaded = adopted;
@@ -3064,8 +3149,7 @@ struct DaemonPatchObjectPlan
     uint64_t new_size;
     uint64_t new_dev;
     uint64_t new_ino;
-    int64_t new_mtime_sec;
-    int64_t new_mtime_nsec;
+    ForeignFileTimes new_times;
     const uint8_t* old_shdrs_snap;
     String8 old_shstr_snap;
     ImportSymbols old_syms;
@@ -4222,8 +4306,7 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                             .new_size = pinned->size,
                             .new_dev = ch->new_dev,
                             .new_ino = ch->new_ino,
-                            .new_mtime_sec = ch->new_mtime_sec,
-                            .new_mtime_nsec = ch->new_mtime_nsec,
+                            .new_times = ch->new_times,
                             .shdr_clean = shdr_clean,
                             .old_shdrs_snap = old_shdrs_snap,
                             .old_shstr_snap = (String8){ .pointer = old_shstr_ptr, .length = shstr_len },
@@ -4352,8 +4435,7 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                                 .new_size = ch->new_size,
                                 .new_dev = ch->new_dev,
                                 .new_ino = ch->new_ino,
-                                .new_mtime_sec = ch->new_mtime_sec,
-                                .new_mtime_nsec = ch->new_mtime_nsec,
+                                .new_times = ch->new_times,
                                 .new_ehdr = ch->new_ehdr,
                                 .new_shdrs = ch->new_shdrs,
                                 .new_shdr_count = scnt,
@@ -4385,9 +4467,8 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                 {
                     int map_err = 0;
                     ForeignFileIdentity fid = { 0 };
-                    int64_t fsec = 0;
-                    int64_t fnsec = 0;
-                    nf = daemon_file_cache_acquire(&daemon->file_cache, cin->path.pointer, &map_err, &fid, &fsec, &fnsec, true, true);
+                    ForeignFileTimes times = { 0 };
+                    nf = daemon_file_cache_acquire(&daemon->file_cache, cin->path.pointer, &map_err, &fid, &times, true, true);
                     if (map_err != 0)
                     {
                         if (nf != 0)
@@ -6281,7 +6362,7 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                         ForeignObject* fobj = &entry->foreign.objects[plan->object_id];
                         if (plan->sparse_in_place)
                         {
-                            daemon_file_cache_update_in_place(&daemon->file_cache, cin->pinned, plan->new_dev, plan->new_ino, plan->new_mtime_sec, plan->new_mtime_nsec);
+                            daemon_file_cache_update_in_place(&daemon->file_cache, cin->pinned, plan->new_dev, plan->new_ino, plan->new_times);
                             const uint32_t th_cnt = daemon_file_cache_tile_hash_count(&daemon->file_cache, cin->pinned);
                             if (th_cnt != 0)
                             {
@@ -6303,8 +6384,7 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                             }
                             cin->dev = plan->new_dev;
                             cin->ino = plan->new_ino;
-                            cin->mtime_sec = plan->new_mtime_sec;
-                            cin->mtime_nsec = plan->new_mtime_nsec;
+                            cin->times = plan->new_times;
                             fobj->elf = plan->new_elf;
                             fobj->symbols = plan->new_syms;
                         }
@@ -6367,8 +6447,7 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                             cin->dev = plan->new_dev;
                             cin->ino = plan->new_ino;
                             cin->size = plan->new_size;
-                            cin->mtime_sec = plan->new_mtime_sec;
-                            cin->mtime_nsec = plan->new_mtime_nsec;
+                            cin->times = plan->new_times;
                             const uint8_t* sym_ptr = daemon_cin_persistent_sec_ptr(cin, plan->symtab_sec);
                             const uint8_t* str_ptr = daemon_cin_persistent_sec_ptr(cin, plan->strtab_sec);
                             const uint8_t* ext_ptr = plan->shndx_sec != 0 ? daemon_cin_persistent_sec_ptr(cin, plan->shndx_sec) : 0;
@@ -6414,8 +6493,7 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                             cin->dev = cin->pinned->dev;
                             cin->ino = cin->pinned->ino;
                             cin->size = cin->pinned->size;
-                            cin->mtime_sec = cin->pinned->mtime_sec;
-                            cin->mtime_nsec = cin->pinned->mtime_nsec;
+                            cin->times = cin->pinned->times;
                             fobj->bytes = (String8){ .pointer = (char*)cin->pinned->bytes, .length = cin->pinned->size };
                             fobj->elf = plan->new_elf;
                             fobj->symbols = plan->new_syms;
@@ -6505,12 +6583,14 @@ static bool daemon_try_fast_entry(DaemonState* daemon, DaemonLinkEntry* entry, i
         {
             DaemonStatTask task = {
                 .inputs = entry->inputs,
+                .asked = entry->asked,
                 .count = n,
+                .asked_count = entry->asked_count,
                 .changed = changed,
                 .stats = stats,
             };
             const uint32_t flow_lanes = lane_flow_lanes(&daemon->flow);
-            if (n >= BUSTER_LD_STAT_PARALLEL_THRESHOLD && flow_lanes > 1)
+            if (n + entry->asked_count >= BUSTER_LD_STAT_PARALLEL_THRESHOLD && flow_lanes > 1)
             {
                 const uint32_t use_lanes = flow_lanes < daemon->lane_count ? flow_lanes : daemon->lane_count;
                 lane_flow_round_begin(&daemon->flow, BUSTER_DAEMON_FLOW_STAT, &task, use_lanes);
@@ -6526,8 +6606,10 @@ static bool daemon_try_fast_entry(DaemonState* daemon, DaemonLinkEntry* entry, i
             uint32_t sparse_used = 0;
             DaemonChangedInput real_changed[BUSTER_LD_MAX_PATCH_OBJECTS];
             uint32_t real_count = 0;
-            bool too_many = false;
-            for (uint32_t i = 0; !too_many && i < n; i += 1)
+            // Another option's file or another place that has a library is another link, whatever the inputs hold; so are
+            // more changed inputs than a patch takes.
+            bool relink = task.moved != 0;
+            for (uint32_t i = 0; !relink && i < n; i += 1)
             {
                 if (changed[i] != 0)
                 {
@@ -6550,7 +6632,7 @@ static bool daemon_try_fast_entry(DaemonState* daemon, DaemonLinkEntry* entry, i
                             {
                                 daemon_file_cache_buf_recycle(&daemon->file_cache, cand.owned_sec_buf, cand.owned_sec_cap);
                             }
-                            too_many = true;
+                            relink = true;
                         }
                         else
                         {
@@ -6559,15 +6641,16 @@ static bool daemon_try_fast_entry(DaemonState* daemon, DaemonLinkEntry* entry, i
                     }
                 }
             }
-            if (!too_many && (changed_count == 0 || real_count == 0))
+            if (!relink && (changed_count == 0 || real_count == 0))
             {
                 handled = true;
                 *out_exit = 0;
             }
-            else if (!too_many && real_count > 0 && real_count <= BUSTER_LD_MAX_PATCH_OBJECTS)
+            else if (!relink && real_count > 0 && real_count <= BUSTER_LD_MAX_PATCH_OBJECTS)
             {
                 if (daemon_try_patch(daemon, entry, real_changed, real_count))
                 {
+                    daemon_forget_output(daemon, entry, entry->out_dev, entry->out_ino);
                     handled = true;
                     *out_exit = 0;
                 }
@@ -6799,8 +6882,15 @@ static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_
             bool thp_changed = false;
             int thp_previous = 0;
             foreign_driver_thp_begin(run.most, &thp_changed, &thp_previous);
+            daemon->file_cache.links += 1;
+            daemon->file_cache.link = daemon->file_cache.links;
             exit_code = foreign_driver_link(&run);
             foreign_driver_thp_end(thp_changed, thp_previous);
+            struct stat written = { 0 };
+            if (run.succeeded && stat(run.driver.output.pointer, &written) == 0)
+            {
+                daemon_forget_output(daemon, 0, (uint64_t)written.st_dev, (uint64_t)written.st_ino);
+            }
 
             if (run.out_driver.interpreter.length != 0 && daemon->cached_interpreter.length == 0 &&
                 runtime_kind_is_dynamic_executable(run.out_driver.kind) && run.out_driver.interpreter.length < sizeof(daemon->cached_interpreter_buf))
@@ -6849,8 +6939,15 @@ static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_
                         .out_mtime_sec = (int64_t)out_st.st_mtim.tv_sec,
                         .out_mtime_nsec = (int64_t)out_st.st_mtim.tv_nsec,
                     };
-                    daemon_build_entry_indices(daemon, slot_entry);
-                    slot_entry->dropped = daemon_drop_tables(&slot_entry->literals);
+                    if (daemon_entry_take_asked(slot_entry))
+                    {
+                        daemon_build_entry_indices(daemon, slot_entry);
+                        slot_entry->dropped = daemon_drop_tables(&slot_entry->literals);
+                    }
+                    else
+                    {
+                        daemon_entry_release(daemon, slot_entry);
+                    }
                 }
                 else
                 {
@@ -6872,6 +6969,7 @@ static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_
                 arena_release(&cap_arena);
                 arena_release(&key_arena);
             }
+            daemon->file_cache.link = 0;
         }
     }
     else

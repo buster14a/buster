@@ -13144,6 +13144,8 @@ static bool wf_pp_parse_computed_inc_cold(
     bool ok = true;
     uint8_t sbuf[1024 + 64];
     const uint32_t sl = wf_pp_copy_spliced_cold(src, p, next, sbuf, 1024u);
+    // A string's scan loads 64 bytes at a time (wf_scan_string): zeros follow the text (#6240).
+    _mm512_storeu_si512((void*)(sbuf + sl), _mm512_setzero_si512());
     WfPpTok raw[128];
     WfPpTok exp[128];
     const uint32_t nr = wf_pp_lex_buffer_cold(eng, sbuf, sl, (uint32_t)p, false, raw, 128u);
@@ -14482,6 +14484,8 @@ static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next)
     }
     uint8_t sbuf[1024 + 64];
     const uint32_t sl = wf_pp_copy_spliced_cold(eng->src, q, next, sbuf, 1024u);
+    // A string's scan loads 64 bytes at a time (wf_scan_string): zeros follow the text (#6240).
+    _mm512_storeu_si512((void*)(sbuf + sl), _mm512_setzero_si512());
     WfPpTok raw[64];
     WfPpTok exp[64];
     const uint32_t nr = wf_pp_lex_buffer_cold(eng, sbuf, sl, (uint32_t)q, false, raw, 64u);
@@ -14954,6 +14958,9 @@ static inline __attribute__((always_inline)) const WfPpTok* wf_pp_eval_if_lex(Wf
     if (raw_len > 0u && wf_pp_has_backslash_avx512(sptr, (uint32_t)raw_len))
     {
         sl = wf_pp_copy_spliced_cold(eng->src, p, end, b->sbuf, b->scap);
+        // A string's scan loads 64 bytes at a time (wf_scan_string): zeros follow the text, in the 64 bytes that
+        // sbuf has past scap (#6240).
+        _mm512_storeu_si512((void*)(b->sbuf + sl), _mm512_setzero_si512());
         sptr = b->sbuf;
     }
 
