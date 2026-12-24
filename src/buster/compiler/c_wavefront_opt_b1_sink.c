@@ -3749,10 +3749,10 @@ static bool wf_sink_try_str_arr_init(WfB1FnCtx* fc, const uint8_t* kinds, const 
                                      uint32_t limit, uint32_t dst_ptr, uint32_t arr_wty)
 {
     bool handled = false;
-    const uint32_t esz = (arr_wty & BUSTER_WF_TY_ARRAY) != 0u ? wf_init_str_elem_size(fc->eng, arr_wty) : 0u;
     uint32_t p = *p_io;
-    if (esz != 0u && wf_init_whole_str_cold(fc->eng, *p_io, limit, arr_wty, &p))
+    if ((arr_wty & BUSTER_WF_TY_ARRAY) != 0u && wf_init_whole_str(fc->eng, *p_io, limit, arr_wty, &p))
     {
+        const uint32_t esz = wf_init_str_elem_size(fc->eng, arr_wty);
         const uint32_t parens = p - *p_io;
         uint32_t slen = 0u;
         const uint32_t sym = wf_b1_decode_str_to_rodata(fc, kinds, datas, &p, limit, &slen, NULL);
@@ -4303,6 +4303,10 @@ static uint32_t wf_sink_lower_init(WfB1SinkCtx* sink, uint32_t ptr, uint32_t wty
     }
     else if (!wf_sink_try_str_arr_init(fc, kinds, fc->eng->tok_data, &p, limit, ptr, wty))
     {
+        if ((wty & BUSTER_WF_TY_ARRAY) != 0u)
+        {
+            (void)wf_init_str_pos(fc->eng, p, limit, wf_ty_deref_ext(fc->eng, wty), true); // refuses a literal that doesn't fit
+        }
         const WfB1Val v = wf_sink_eval_expr_val(sink, p, 0u, &p);
         if (wf_b1_ok(fc))
         {

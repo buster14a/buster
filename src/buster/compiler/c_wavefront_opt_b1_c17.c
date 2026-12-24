@@ -1299,7 +1299,7 @@ static uint32_t wf_b1d_unsized_count(WfB1FnCtx* fc, const uint8_t* kinds, uint32
 {
     const bool braced = p < limit && kinds[p] == WF_TOK_LBRACE;
     const uint32_t end = braced ? wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LBRACE, WF_TOK_RBRACE) : limit;
-    const uint32_t str = wf_init_str_pos(fc->eng, p, limit, ety, false);
+    const uint32_t str = wf_init_str_pos(fc->eng, p, limit, ety, true);
     uint32_t count = 1u;
     if (braced)
     {
