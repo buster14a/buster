@@ -508,6 +508,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "declarator_types", true },
     { "declared_scope", false },
     { "deep_operand", true },
+    { "deep_pointers", true },
     { "dense", true },
     { "digraph", true },
     { "directive_name", true },
