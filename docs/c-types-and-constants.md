@@ -442,7 +442,7 @@ The other properties:
   `sizeof(++s.x)` are fine, though both keep the width for promotion.
 - **Round trips.** `*&e` has e's type, qualifiers and category. `&*p` has the type of p's *value*, so an own `const` or
   `_Atomic` is gone. `*fp` is the function, and `&*fp` is `fp`'s value. Tests cover each level up to one past each
-  limit, `void *` (whose `*` gives `char` today, [#6157](https://github.com/buster14a/buster/issues/6157)), arrays,
+  limit, `void *` (whose `*` still gives a `char` in the code generator, [#6157](https://github.com/buster14a/buster/issues/6157)), arrays,
   records, enums, `_Bool`, `__int128`, `long double` and atomics.
 
 ### Limits
