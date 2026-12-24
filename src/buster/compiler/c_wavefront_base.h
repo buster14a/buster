@@ -4154,13 +4154,16 @@ static inline __attribute__((always_inline)) uint32_t wf_param_pack(uint32_t id,
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_param_word_row_cold(WfEngine* eng, WfType t);
 BUSTER_WF_PRESERVE_COLD static WfType wf_param_word_of_row_cold(const WfEngine* eng, uint32_t word);
 
+static inline __attribute__((always_inline)) uint32_t wf_param_word_in_place(WfType t)
+{
+    const uint32_t ident = (uint32_t)t.code << BUSTER_WF_PARAM_CODE_SHIFT;
+    return (t.word & BUSTER_WF_PARAM_WORD_TY_MASK) | (ident & BUSTER_WF_PARAM_WORD_KEPT) | ((ident << BUSTER_WF_PARAM_WORD_SHIFT) & BUSTER_WF_PARAM_WORD_MOVED);
+}
+
 // The word of a parameter of type t.
 static inline uint32_t wf_param_word(WfEngine* eng, WfType t)
 {
-    const uint32_t ident = (uint32_t)t.code << BUSTER_WF_PARAM_CODE_SHIFT;
-    return BUSTER_UNLIKELY((t.code & BUSTER_WF_TYPE_ROW) != 0u) ? wf_param_word_row_cold(eng, t)
-                                                                : (t.word & BUSTER_WF_PARAM_WORD_TY_MASK) | (ident & BUSTER_WF_PARAM_WORD_KEPT) |
-                                                                      ((ident << BUSTER_WF_PARAM_WORD_SHIFT) & BUSTER_WF_PARAM_WORD_MOVED);
+    return BUSTER_UNLIKELY((t.code & BUSTER_WF_TYPE_ROW) != 0u) ? wf_param_word_row_cold(eng, t) : wf_param_word_in_place(t);
 }
 
 // The type word of the parameter that word stands for.

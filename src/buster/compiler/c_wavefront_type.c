@@ -193,9 +193,10 @@ static void wf_enum_refresh_names_cold(WfEngine* eng, uint32_t sid, uint32_t wor
     const __m512i row = _mm512_set1_epi16((short)BUSTER_WF_TYPE_ROW);
     for (uint32_t from = 0u; from <= eng->ident_count; from += 32u)
     {
+        // ident_cap is a multiple of 32, and what lies behind the last identifier isn't looked at.
         const uint32_t left = eng->ident_count + 1u - from;
-        const __m512i codes = _mm512_maskz_loadu_epi16(_bzhi_u32(UINT32_MAX, left < 32u ? left : 32u), (const void*)(eng->ident_ty_extra + from));
-        for (uint32_t rows = _mm512_test_epi16_mask(codes, row); rows != 0u; rows &= rows - 1u)
+        const __m512i codes = _mm512_load_si512((const void*)(eng->ident_ty_extra + from));
+        for (uint32_t rows = _bzhi_u32(_mm512_test_epi16_mask(codes, row), left < 32u ? left : 32u); rows != 0u; rows &= rows - 1u)
         {
             const uint32_t id = from + _tzcnt_u32(rows);
             const WfBind bind = eng->binds[id];
@@ -284,8 +285,22 @@ static inline bool wf_type_is_pointer(WfType t)
 }
 
 static WfType wf_type_array_remake(WfEngine* eng, const WfTypeRow* array, WfType element);
+static WfType wf_type_array_rebuild(WfEngine* eng, WfType t, uint32_t arrays, WfType element);
 static uint32_t wf_type_alignment(WfEngine* eng, WfType t);
 static WfType wf_type_qualify(WfEngine* eng, WfType t, uint32_t quals);
+
+// What lies in t behind at most limit arrays that have rows. arrays is how many there were.
+static WfType wf_type_innermost(const WfEngine* eng, WfType t, uint32_t limit, uint32_t* arrays)
+{
+    uint32_t n = 0u;
+    while (n < limit && wf_type_kind(eng, t) == WF_ROW_ARRAY)
+    {
+        t = wf_type_row_part(eng, wf_type_row_of(eng, t.code));
+        n += 1u;
+    }
+    *arrays = n;
+    return t;
+}
 
 // The type without its own `const`, `volatile` and `restrict`: an array's elements without theirs.
 static WfType wf_type_plain(WfEngine* eng, WfType t)
@@ -297,9 +312,13 @@ static WfType wf_type_plain(WfEngine* eng, WfType t)
     }
     else if (wf_type_own_quals_cold(eng, t.code) != 0u)
     {
-        const WfTypeRow* const row = wf_type_row_of(eng, t.code);
-        result = row->kind == WF_ROW_ARRAY ? wf_type_array_remake(eng, row, wf_type_plain(eng, wf_type_row_part(eng, row))) : wf_type_row_part(eng, row);
-        result.word = t.word;
+        // An array's are its innermost elements'.
+        uint32_t arrays = 0u;
+        const WfType inner = wf_type_innermost(eng, t, UINT32_MAX, &arrays);
+        const bool in_row = (inner.code & BUSTER_WF_TYPE_ROW) != 0u;
+        WfType plain = in_row ? wf_type_row_part(eng, wf_type_row_of(eng, inner.code)) : wf_type_make(inner.word, inner.code & ~BUSTER_WF_TYPE_OWN);
+        plain.word = inner.word;
+        result = wf_type_array_rebuild(eng, t, arrays, plain);
     }
     return result;
 }
@@ -353,6 +372,14 @@ BUSTER_WF_PRESERVE_TAIL_COLD
 static WfType wf_type_target(WfEngine* eng, WfType t)
 {
     WfType result;
+    if (!wf_type_is_array(t) && (t.code & BUSTER_WF_TYPE_ROW) != 0u)
+    {
+        // The pointer behind its qualifiers, its alignment and `_Atomic`, which can be one in place.
+        while (wf_type_kind(eng, t) != WF_ROW_POINTER && (t.code & BUSTER_WF_TYPE_ROW) != 0u)
+        {
+            t = wf_type_row_part(eng, wf_type_row_of(eng, t.code));
+        }
+    }
     if (wf_type_is_array(t))
     {
         result = wf_type_element(eng, t);
@@ -366,17 +393,7 @@ static WfType wf_type_target(WfEngine* eng, WfType t)
     }
     else
     {
-        const WfTypeRow* row = wf_type_row_of(eng, t.code);
-        while (row->kind != WF_ROW_POINTER && (row->of_code & BUSTER_WF_TYPE_ROW) != 0u)
-        {
-            row = wf_type_row_of(eng, row->of_code);
-        }
-        result = wf_type_row_part(eng, row);
-        if (row->kind != WF_ROW_POINTER)
-        {
-            // A qualified, aligned or atomic pointer that is in place without that.
-            result = wf_type_target(eng, result);
-        }
+        result = wf_type_row_part(eng, wf_type_row_of(eng, t.code));
     }
     return result;
 }
@@ -472,6 +489,19 @@ static WfType wf_type_array_remake(WfEngine* eng, const WfTypeRow* array, WfType
     return result;
 }
 
+// t with element in place of what lies behind its outer arrays, as many as arrays says, which all have rows.
+static WfType wf_type_array_rebuild(WfEngine* eng, WfType t, uint32_t arrays, WfType element)
+{
+    WfType result = element;
+    for (uint32_t n = arrays; n > 0u; n -= 1u)
+    {
+        uint32_t outside;
+        const WfType array = wf_type_innermost(eng, t, n - 1u, &outside);
+        result = wf_type_array_remake(eng, wf_type_row_of(eng, array.code), result);
+    }
+    return result;
+}
+
 // An atomic t (C17 6.7.2.4, 6.7.3). A scalar's word says so; a pointer, a struct, a union and an enum have a row.
 BUSTER_WF_PRESERVE_COLD
 static WfType wf_type_atomic_of(WfEngine* eng, WfType t)
@@ -498,8 +528,11 @@ BUSTER_WF_PRESERVE_COLD
 static uint64_t wf_type_qualify_cold(WfEngine* eng, uint32_t word, uint32_t code, uint32_t quals)
 {
     const WfType t = wf_type_make(word, code);
-    WfType result = (quals & BUSTER_WF_TYPE_ATOMIC) != 0u ? wf_type_atomic_of(eng, t) : t;
+    const WfType whole = (quals & BUSTER_WF_TYPE_ATOMIC) != 0u ? wf_type_atomic_of(eng, t) : t;
     const uint32_t own = quals & BUSTER_WF_TYPE_OWN;
+    // An array's go to its innermost elements.
+    uint32_t arrays = 0u;
+    WfType result = wf_type_innermost(eng, whole, UINT32_MAX, &arrays);
     const WfTypeRowKind kind = wf_type_kind(eng, result);
     if (wf_ty_is_fn_type(result.word))
     {
@@ -508,11 +541,6 @@ static uint64_t wf_type_qualify_cold(WfEngine* eng, uint32_t word, uint32_t code
     else if (kind == WF_ROW_NONE)
     {
         result.code |= own;
-    }
-    else if (kind == WF_ROW_ARRAY)
-    {
-        const WfTypeRow* const row = wf_type_row_of(eng, result.code);
-        result = wf_type_array_remake(eng, row, wf_type_qualify(eng, wf_type_row_part(eng, row), own));
     }
     else if (own != 0u)
     {
@@ -526,7 +554,7 @@ static uint64_t wf_type_qualify_cold(WfEngine* eng, uint32_t word, uint32_t code
                                            .quals = (uint8_t)_pext_u32(all, BUSTER_WF_TYPE_OWN),
                                        });
     }
-    return wf_type_pack(result);
+    return wf_type_pack(wf_type_array_rebuild(eng, whole, arrays, result));
 }
 
 // t with quals too, BUSTER_WF_TYPE_*'s own ones and ATOMIC. An array's go to its elements (C17 6.7.3p9).
@@ -703,7 +731,7 @@ BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_param_word_row_cold(WfEngine* eng, WfType t)
 {
     const WfType plain = wf_type_plain(eng, t);
-    return (plain.code & BUSTER_WF_TYPE_ROW) == 0u ? wf_param_word(eng, plain)
+    return (plain.code & BUSTER_WF_TYPE_ROW) == 0u ? wf_param_word_in_place(plain)
                                                    : BUSTER_WF_TY_VOID | _pdep_u32(plain.code & BUSTER_WF_TYPE_NUMBER_MASK, ~BUSTER_WF_PARAM_WORD_KIND);
 }
 
@@ -836,11 +864,17 @@ static WfType wf_type_of_float_rank(WfFloatRank rank)
     return rank == WF_FLOAT_RANK_LONG_DOUBLE ? wf_type_long_double() : wf_type_make(words[rank], 0u);
 }
 
+// Whether the two are one type by their spelling: for types in place, and rows that are the same.
+static inline bool wf_type_is_one(WfType a, WfType b)
+{
+    return a.code == b.code && (a.word == b.word || (a.code & BUSTER_WF_TYPE_ROW) != 0u);
+}
+
 // The integer promotions (C17 6.3.1.1p2) of a value of type t. bit_width is the width of the bit-field that it is or keeps, or
 // 0: a field that int holds becomes int, also an unsigned one, and one of more than 32 bits keeps its type, as clang has it.
-static WfType wf_type_promote(const WfEngine* eng, WfType t, uint32_t bit_width)
+// A type that stays the same stays the variant that it is, as both compilers have it: `+x` is as aligned as x's typedef.
+static WfType wf_type_promote(WfEngine* eng, WfType t, uint32_t bit_width)
 {
-    BUSTER_UNUSED(eng);
     WfType result = t;
     if (wf_type_is_int(t))
     {
@@ -849,6 +883,7 @@ static WfType wf_type_promote(const WfEngine* eng, WfType t, uint32_t bit_width)
         const bool narrow = bit_width != 0u && bit_width <= 32u;
         result = narrow ? wf_type_int(WF_RANK_INT, is_unsigned && bit_width == 32u)
                         : wf_type_int(rank < WF_RANK_INT ? WF_RANK_INT : rank, is_unsigned && rank >= WF_RANK_INT);
+        result = wf_type_kind(eng, t) == WF_ROW_ALIGNED && wf_type_is_one(result, wf_type_canonical(eng, t)) ? t : result;
     }
     return result;
 }
@@ -863,6 +898,8 @@ static uint32_t wf_rank_size_log2(WfRank rank)
 BUSTER_WF_PRESERVE_TAIL_COLD
 static WfType wf_type_arithmetic(WfEngine* eng, WfType a, WfType b)
 {
+    a = wf_type_promote(eng, a, 0u);
+    b = wf_type_promote(eng, b, 0u);
     const bool a_complex = wf_ty_is_complex(eng, a.word);
     const bool b_complex = wf_ty_is_complex(eng, b.word);
     const WfFloatRank fa = wf_type_float_rank(a_complex ? (WfType){ .word = wf_complex_elem_ty(eng, a.word), .code = 0u } : a);
@@ -885,8 +922,6 @@ static WfType wf_type_arithmetic(WfEngine* eng, WfType a, WfType b)
     }
     else
     {
-        a = wf_type_promote(eng, a, 0u);
-        b = wf_type_promote(eng, b, 0u);
         const WfRank ra = wf_type_rank(a);
         const WfRank rb = wf_type_rank(b);
         const bool ua = (a.word & BUSTER_WF_TY_UNSIGNED) != 0u;
@@ -902,6 +937,14 @@ static WfType wf_type_arithmetic(WfEngine* eng, WfType a, WfType b)
             is_unsigned = rank_unsigned >= rank_signed || wf_rank_size_log2(rank_signed) == wf_rank_size_log2(rank_unsigned);
         }
         result = wf_type_int(higher, is_unsigned);
+    }
+    if (BUSTER_UNLIKELY(((a.code | b.code) & BUSTER_WF_TYPE_ROW) != 0u))
+    {
+        // The variant of the operand that has the type already, or of both if it is the same one.
+        const bool is_a = wf_type_is_one(result, wf_type_canonical(eng, a));
+        const bool is_b = wf_type_is_one(result, wf_type_canonical(eng, b));
+        const WfType variant = is_a ? a : b;
+        result = is_a != is_b || (is_a && a.code == b.code) ? variant : result;
     }
     return result;
 }
@@ -1049,7 +1092,7 @@ static bool wf_type_matches(WfEngine* eng, WfType a, WfType b, bool compatible, 
         b = wf_type_canonical(eng, b);
         const WfTypeRowKind ka = wf_type_kind(eng, a);
         const WfTypeRowKind kb = wf_type_kind(eng, b);
-        more = match && !(a.code == b.code && (a.word == b.word || (a.code & BUSTER_WF_TYPE_ROW) != 0u));
+        more = match && !wf_type_is_one(a, b);
         if (!more)
         {
             // Two that differ in their own qualifiers, or one type.
@@ -1148,8 +1191,7 @@ static WfType wf_type_composite_at(WfEngine* eng, WfType a, WfType b, uint32_t d
     const WfTypeCode quals = wf_type_own_quals(eng, a.code);
     const WfType ca = wf_type_canonical(eng, a);
     const WfType cb = wf_type_canonical(eng, b);
-    const bool one = ca.code == cb.code && (ca.word == cb.word || (ca.code & BUSTER_WF_TYPE_ROW) != 0u);
-    if (one || depth > BUSTER_WF_TYPE_NEST_MAX)
+    if (wf_type_is_one(ca, cb) || depth > BUSTER_WF_TYPE_NEST_MAX)
     {
         // Two that have one spelling are one type; wf_type_matches refused a deeper nesting.
     }
@@ -1158,7 +1200,7 @@ static WfType wf_type_composite_at(WfEngine* eng, WfType a, WfType b, uint32_t d
         // A constant count beats a variable one, and a variable one beats none.
         const uint32_t na = eng->arr_info[wf_ty_arr_id(ca.word)].elem_count;
         const uint32_t nb = eng->arr_info[wf_ty_arr_id(cb.word)].elem_count;
-        const bool from_b = nb != 0u && (na == 0u || (wf_count_varies(na) && !wf_count_varies(nb)));
+        const bool from_b = wf_type_array_is_counted(eng, cb) && (!wf_type_array_is_counted(eng, ca) || (wf_count_varies(na) && !wf_count_varies(nb)));
         const WfType element = wf_type_composite_at(eng, wf_type_element(eng, ca), wf_type_element(eng, cb), depth + 1u);
         const WfType counted = from_b ? cb : ca;
         const uint32_t count = from_b ? nb : na;
@@ -1229,8 +1271,7 @@ static bool wf_type_conditional(WfEngine* eng, const WfExprInfo* a, const WfExpr
         if (wf_type_compatible(eng, plain_a, plain_b))
         {
             // The variant that both have, as `aligned`, stays; one alone goes.
-            const bool one = plain_a.code == plain_b.code && (plain_a.word == plain_b.word || (plain_a.code & BUSTER_WF_TYPE_ROW) != 0u);
-            const WfType target = one ? plain_a : wf_type_composite(eng, wf_type_canonical(eng, plain_a), wf_type_canonical(eng, plain_b));
+            const WfType target = wf_type_is_one(plain_a, plain_b) ? plain_a : wf_type_composite(eng, wf_type_canonical(eng, plain_a), wf_type_canonical(eng, plain_b));
             *out = wf_type_pointer_to(eng, wf_type_qualify(eng, target, quals));
         }
         else if (plain_a.word == empty.word || plain_b.word == empty.word)

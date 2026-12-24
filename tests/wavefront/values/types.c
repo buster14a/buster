@@ -426,6 +426,37 @@ static int positions(long* out, int n)
     return n;
 }
 
+// `[0]`, which GNU C has, behind each kind of parameter, and beside `[]` and other counts in `?:`: each order gives the one
+// with a size (C17 6.2.7p3).
+static int none_kept(n)
+    int (*n)[0];
+{
+    return sizeof(*n);
+}
+static int none_deep(int (**n)[0], int rows[][0], int (*const c)[0][3], int (*list[2])[0], int (*f(void))[0])
+{
+    return sizeof(**n) * 1000 + sizeof(*rows) * 100 + sizeof(*c) * 10 + sizeof(**c) + sizeof(*list[1]) + sizeof(*f());
+}
+static int nones(long* out, int n, int one, int (*none)[0], int (*open)[], int (*three)[3], int (*none_rows)[0][2], int (*open_rows)[][2])
+{
+    __typeof__(none) copy = none;
+    PUT(sizeof(*none) + sizeof(none[one]) + sizeof(*copy));
+    PUT(AT(none + one, none));
+    PUT(none_kept(none));
+    PUT(none_deep(0, 0, 0, 0, 0));
+    PUT(sizeof(*(one ? open : none)));
+    PUT(sizeof(*(one ? none : open)));
+    PUT(AT((one ? open : none) + 1, open));
+    PUT(AT((one ? none : open) + 1, none));
+    PUT(_Generic(one ? open : none, int (*)[0]: 1, default: 2) * 10 + _Generic(one ? none : open, int (*)[0]: 1, default: 2));
+    PUT(sizeof(*(one ? open_rows : none_rows)) * 10 + sizeof(*(one ? none_rows : open_rows)));
+    PUT(_Generic(one ? open_rows : none_rows, int (*)[0][2]: 1, default: 2) * 10 + _Generic(one ? none_rows : open_rows, int (*)[0][2]: 1, default: 2));
+    PUT(sizeof(*(one ? open : three)) * 100 + sizeof(*(one ? three : open)));
+    PUT(_Generic(one ? open : three, int (*)[4]: 1, default: 2) * 10 + _Generic(one ? three : open, int (*)[4]: 1, default: 2));
+    PUT(sizeof(*(one ? none : three)) * 10 + sizeof(*(one ? three : none)));
+    return n;
+}
+
 int types_values(long* out)
 {
     static const unsigned char bytes[32] = { 9, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 8, 3, 0, 0, 0, 7, 7, 7, 7, 7, 7, 7 };
@@ -440,5 +471,6 @@ int types_values(long* out)
     n = conditionals(out, n, 1, numbers, numbers, 2.5, 1.5f);
     n = steps(out, n, 3, twice, empties, numbers);
     n = positions(out, n);
+    n = nones(out, n, 1, (void*)numbers, (void*)numbers, (void*)numbers, (void*)numbers, (void*)numbers);
     return selections(out, n, numbers, &first);
 }
