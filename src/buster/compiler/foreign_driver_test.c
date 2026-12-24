@@ -9336,7 +9336,7 @@ static void foreign_driver_test_regressions_cases(ForeignTestTally* tally, const
 }
 
 // -Map names an archive member's object by its own member (#5910): every member of a three-member archive is taken,
-// the first and the last included, and each is listed under its name.
+// the first and the last included, and each is listed under its name at its function's address.
 static void foreign_driver_test_map_members(ForeignTestTally* tally, const char* directory, Arena* arena, char* start_object)
 {
     static const char* const texts[4] = {
@@ -9365,13 +9365,16 @@ static void foreign_driver_test_map_members(ForeignTestTally* tally, const char*
     if (ready)
     {
         char* arguments[] = { (char*)"-static", start_object, objects[0], archive, (char*)"-Map", map_path };
-        foreign_driver_test_invoke(tally, directory, "map_members", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, "map_members", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
         const String8 map = foreign_test_read(arena, map_path);
-        foreign_test_expect(tally, foreign_driver_test_contains(map, "libfdriver_map.a(fdriver_map_first.o)(.text") &&
-                                         foreign_driver_test_contains(map, "libfdriver_map.a(fdriver_map_middle.o)(.text") &&
-                                         foreign_driver_test_contains(map, "libfdriver_map.a(fdriver_map_last.o)(.text") &&
-                                         !foreign_driver_test_contains(map, "libfdriver_map.a(.text"),
-                            "the map names each archive member", map.pointer);
+        static const char* const functions[3] = { "fdriver_map_f", "fdriver_map_g", "fdriver_map_h" };
+        for (uint32_t m = 0; bytes.pointer != 0 && m < 3; m += 1)
+        {
+            const Elf64_Sym symbol = foreign_driver_test_symbol(bytes, functions[m]);
+            char row[128];
+            snprintf(row, sizeof(row), "libfdriver_map.a(fdriver_map_%s.o)(.text) 0x%016llx ", names[m + 1], (unsigned long long)symbol.st_value);
+            foreign_test_expect(tally, symbol.st_value != 0 && foreign_driver_test_contains(map, row), "the map names each archive member at its address", row);
+        }
     }
 }
 
@@ -9388,6 +9391,7 @@ static void foreign_driver_test_map_sections(ForeignTestTally* tally, const char
     static char text[2 * NAME_LENGTH + 512];
     memset(name, 'n', NAME_LENGTH);
     snprintf(text, sizeof(text), "__thread int fdriver_map_tls[64];\n"
+                                 "__thread int fdriver_map_tdata = 7;\n"
                                  "__attribute__((used, section(\".init_array\"))) static void* fdriver_map_slot = 0;\n"
                                  "int %s = 42;\nint main(void) { return %s; }\n", name, name);
     ForeignTestPath source;
@@ -9409,13 +9413,15 @@ static void foreign_driver_test_map_sections(ForeignTestTally* tally, const char
             uint32_t loaded = 0;
             uint32_t unloaded = 0;
             uint32_t misplaced = 0;
+            static const char* const held[3] = { ".tdata", ".tbss", ".init_array" };
+            uint32_t rows[3] = { 0 };
+            char section_name[128] = { 0 };
             for (const char* line = map.pointer; line != 0 && *line != 0;)
             {
                 const char* end = strchr(line, '\n');
                 const size_t length = end != 0 ? (size_t)(end - line) : strlen(line);
                 if (line[0] == '.')
                 {
-                    char section_name[128];
                     snprintf(section_name, sizeof(section_name), "%.*s", (int)strcspn(line, " \n"), line);
                     section = executable_test_section(&image, section_name);
                 }
@@ -9426,6 +9432,12 @@ static void foreign_driver_test_map_sections(ForeignTestTally* tally, const char
                     loaded += (section->sh_flags & SHF_ALLOC) != 0;
                     unloaded += (section->sh_flags & SHF_ALLOC) == 0;
                     misplaced += tbss_input != tbss_section;
+                    for (uint32_t h = 0; h < 3; h += 1)
+                    {
+                        char input[64];
+                        snprintf(input, sizeof(input), "fdriver_map_sections.o(%s) ", held[h]);
+                        rows[h] += strcmp(section_name, held[h]) == 0 && memmem(line, length, input, strlen(input)) != 0;
+                    }
                 }
                 else
                 {
@@ -9438,6 +9450,7 @@ static void foreign_driver_test_map_sections(ForeignTestTally* tally, const char
                                 "the map section fixture has its sections", map_path);
             foreign_test_expect(tally, loaded != 0 && unloaded == 0, "the map lists no input under an unloaded section", map.pointer);
             foreign_test_expect(tally, misplaced == 0, "the map lists .tbss inputs under .tbss alone", map.pointer);
+            foreign_test_expect(tally, rows[0] == 1 && rows[1] == 1 && rows[2] == 1, "the map lists the fixture's .tdata, .tbss and .init_array once each", map.pointer);
         }
     }
 }
