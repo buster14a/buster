@@ -91,7 +91,11 @@ reservations failed, so `buster-ld` reserves 64 GiB for it instead
 daemon and checks every patched output against a fresh link: its bytes, or, where
 a section was patched at a new size, its runs, symbols and line tables. Its table
 of what else decides a link (`daemon_test_besides`) has a row for each of the
-above: an option that reads a file, or a new place to search, adds one.
+above: an option that reads a file, or a new place to search, adds one. Files
+rewritten right after a link run on a ramfs as well, whose times are the clock's
+ticks, since finer ones hide a daemon that trusts a tick. The test mounts it in a
+namespace of its own and says so where it can't; hosted CI gives `--coarse`,
+which then fails.
 
 The patches read the link's atoms by the objects' section maps. The writer may
 reorder the atoms (link order, `__start_`/`__stop_` runs); it reorders the slot

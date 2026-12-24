@@ -76,7 +76,15 @@ if [ ! -x "$ld" ] && [ -n "${BUSTER_PRODUCT:-}" ]; then
 fi
 test -x "$ld"
 clang -std=c17 -O2 -Wall -Wextra -Werror tests/foreign/daemon.c -o build/test-daemon
-./build/test-daemon "$ld"
+# Its ramfs, whose times are the clock's ticks, needs a mount in a user namespace, which Ubuntu's AppArmor refuses by default.
+coarse=()
+if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then
+    if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+        sudo -n sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
+    fi
+    coarse=(--coarse)
+fi
+./build/test-daemon "${coarse[@]}" "$ld"
 == Test the profiling tools
 "$BUSTER_COMPILER" test-profile
 == Link the compiler and buster-ld with buster's own linker and run their checks [8 CPUs]
