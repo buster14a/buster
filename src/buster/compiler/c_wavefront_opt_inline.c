@@ -684,10 +684,9 @@ static bool wf_inl_may_take(WfB1ModuleCtx* mc, uint32_t id)
     return fi != UINT32_MAX && (mc->inl.fns[fi].state == WF_INL_TAKEN || (mc->inl.fns[fi].flags & WF_INL_NEEDED) != 0u);
 }
 
-static void wf_inl_no_check(void* data, uint32_t fi)
+static void wf_inl_read_only(void* data, const uint32_t* fns, uint32_t at)
 {
-    BUSTER_UNUSED(data);
-    BUSTER_UNUSED(fi);
+    wf_inl_lower((WfB1ModuleCtx*)data, fns[at]);
 }
 
 // Adds what a call of function FI may bring to ROOM.
@@ -703,9 +702,8 @@ static inline void wf_inl_add_room(const WfB1ModuleCtx* mc, uint32_t fi, WfInlRo
     }
 }
 
-// Lowers function ROOT if it hasn't been, after every function that may go into it, each one's callees first. CHECK is called
-// for each of them before.
-static void wf_inl_prepare(WfB1ModuleCtx* mc, uint32_t root, WfInlCheck* check, void* data)
+// Lowers function ROOT with LOWER if it hasn't been, after every function that may go into it, each one's callees first.
+static void wf_inl_prepare(WfB1ModuleCtx* mc, uint32_t root, WfInlRead* lower, void* data)
 {
     WfInline* const inl = &mc->inl;
     uint32_t fns[BUSTER_WF_INL_DEPTH];
@@ -727,7 +725,7 @@ static void wf_inl_prepare(WfB1ModuleCtx* mc, uint32_t root, WfInlCheck* check, 
         {
             depth -= 1u;
             inl->room = rooms[depth];
-            wf_inl_lower(mc, fns[depth]);
+            lower(data, fns, depth);
             inl->room = (WfInlRoom){ 0 };
             if (depth != 0u)
             {
@@ -737,7 +735,6 @@ static void wf_inl_prepare(WfB1ModuleCtx* mc, uint32_t root, WfInlCheck* check, 
         else if (inl->fns[callee].state == WF_INL_NEW && depth < BUSTER_WF_INL_DEPTH)
         {
             inl->fns[callee].state = WF_INL_OPEN;
-            check(data, callee);
             fns[depth] = callee;
             ats[depth] = 0u;
             rooms[depth] = (WfInlRoom){ 0 };
