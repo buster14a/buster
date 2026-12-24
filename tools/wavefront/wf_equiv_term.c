@@ -146,6 +146,17 @@ struct EqTermNode
     bool open;     // it has a load after stores or a question in it, so what it is depends on the case
 };
 
+#define BUSTER_EQ_ELSEWHERE 4096u // a power of two
+
+// That clang's path uses BYTES bytes at ADDR when the locals OVER, a bit for each, are gone.
+typedef struct EqElsewhere EqElsewhere;
+struct EqElsewhere
+{
+    uint64_t over;
+    EqTerm addr;
+    uint32_t bytes;
+};
+
 typedef struct Eq Eq;
 struct Eq
 {
@@ -166,6 +177,9 @@ struct Eq
     uint32_t* word_bits;
     uint32_t* word_in;
     uint16_t* word_why;
+    EqElsewhere* elsewhere; // a table (eq_note_elsewhere), for our path
+    uint32_t elsewhere_count;
+    uint64_t over; // the locals that are gone now, for clang's
     uint32_t case_number;
     uint32_t node_count;
     uint32_t node_mask;
@@ -1520,11 +1534,71 @@ static bool eq_is_older(const Eq* q, EqTerm t, EqTerm local)
     return eq_is_local(q, local) && eq_at(q, t)->born <= eq_local_age(eq_at(q, local)->imm);
 }
 
-// Whether A and B, whose distance is not a constant, can't be the same object: nothing from before a local was given away is
-// its address.
-static bool eq_apart(const Eq* q, EqTerm a, EqTerm b)
+static void eq_forget_elsewhere(Eq* q)
 {
-    return eq_is_older(q, a, b) || eq_is_older(q, b, a);
+    if (q->elsewhere_count != 0u)
+    {
+        memset(q->elsewhere, 0, BUSTER_EQ_ELSEWHERE * sizeof(EqElsewhere));
+        q->elsewhere_count = 0u;
+    }
+}
+
+// Which local the address ADDR in one is of.
+static uint32_t eq_local_number(uint64_t addr)
+{
+    return (uint32_t)(addr >> 24) & 255u;
+}
+
+// Notes that clang's path uses the BYTES bytes at ADDR when the locals OVER are gone.
+static void eq_note_elsewhere(Eq* q, EqTerm addr, uint32_t bytes, uint64_t over)
+{
+    const uint32_t mask = BUSTER_EQ_ELSEWHERE - 1u;
+    uint32_t i = (addr * UINT32_C(0x9E3779B1)) >> 16 & mask;
+    while (q->elsewhere[i].addr != 0u && !(q->elsewhere[i].addr == addr && q->elsewhere[i].bytes == bytes))
+    {
+        i = (i + 1u) & mask;
+    }
+    // What doesn't fit isn't known.
+    if (q->elsewhere[i].addr != 0u || q->elsewhere_count < BUSTER_EQ_ELSEWHERE / 2u)
+    {
+        q->elsewhere_count += q->elsewhere[i].addr == 0u ? 1u : 0u;
+        q->elsewhere[i].addr = addr;
+        q->elsewhere[i].bytes = bytes;
+        q->elsewhere[i].over |= over;
+    }
+}
+
+// Whether the BYTES bytes at ADDR can't be in LOCAL, because clang's path uses them when that is gone.
+static bool eq_is_elsewhere(Eq* q, EqTerm addr, uint32_t bytes, EqTerm local)
+{
+    const uint32_t mask = BUSTER_EQ_ELSEWHERE - 1u;
+    const uint32_t number = eq_is_local(q, local) ? eq_local_number(eq_at(q, local)->imm) : 64u;
+    bool result = number < 64u && ((q->over >> number) & 1u) != 0u;
+    uint32_t known = 0u;
+    bool more = !result && number < 64u && q->elsewhere_count != 0u;
+    while (more)
+    {
+        const EqTerm at = eq_offset(q, addr, known);
+        uint32_t i = (at * UINT32_C(0x9E3779B1)) >> 16 & mask;
+        uint32_t found = 0u;
+        while (q->elsewhere[i].addr != 0u)
+        {
+            const bool here = q->elsewhere[i].addr == at && ((q->elsewhere[i].over >> number) & 1u) != 0u;
+            found = here && q->elsewhere[i].bytes > found ? q->elsewhere[i].bytes : found;
+            i = (i + 1u) & mask;
+        }
+        known += found;
+        result = known >= bytes;
+        more = found != 0u && !result;
+    }
+    return result;
+}
+
+// Whether ABYTES bytes at A and BBYTES at B, whose distance is not a constant, can't be the same object: nothing from before a
+// local was given away is its address, nor is what clang's path uses when it is gone.
+static bool eq_apart(Eq* q, EqTerm a, uint32_t abytes, EqTerm b, uint32_t bbytes)
+{
+    return eq_is_older(q, a, b) || eq_is_older(q, b, a) || eq_is_elsewhere(q, a, abytes, b) || eq_is_elsewhere(q, b, bbytes, a);
 }
 
 static EqTerm eq_memory(Eq* q, uint32_t version)
@@ -1570,7 +1644,7 @@ static EqTerm eq_store(Eq* q, EqTerm mem, EqTerm addr, EqTerm value)
         const bool covered = known && away >= 0 && away + size <= bytes;
         const bool covers = known && !covered && away <= 0 && away + size >= bytes;
         const bool partner = known && free && size == 4 && away == other;
-        const bool apart = known ? away >= bytes || away + size <= 0 : eq_apart(q, st.a, addr);
+        const bool apart = known ? away >= bytes || away + size <= 0 : eq_apart(q, st.a, (uint32_t)size, addr, (uint32_t)bytes);
         if (covers)
         {
             // Its bytes above and below stay.
@@ -1615,7 +1689,8 @@ static EqTerm eq_store(Eq* q, EqTerm mem, EqTerm addr, EqTerm value)
         const EqTermNode st = count != 0u ? *eq_at(q, above[count - 1u]) : (EqTermNode){ 0 };
         int64_t away = 0;
         const bool known = count != 0u && !placed && eq_distance(q, st.a, addr, &away);
-        const bool apart = known ? away >= bytes || away + (int64_t)(eq_at(q, st.b)->width / 8u) <= 0 : count != 0u && !placed && eq_apart(q, st.a, addr);
+        const uint32_t size = eq_at(q, st.b)->width / 8u;
+        const bool apart = known ? away >= bytes || away + (int64_t)size <= 0 : count != 0u && !placed && eq_apart(q, st.a, size, addr, (uint32_t)bytes);
         if (!placed && !(apart && st.a < addr))
         {
             mem = eq_store_term(q, mem, addr, value);
@@ -1655,7 +1730,7 @@ static EqTerm eq_load_whole(Eq* q, EqTerm mem, EqTerm addr, uint32_t bytes, EqSp
         const int64_t size = eq_at(q, st.b)->width / 8u;
         int64_t away = 0;
         const bool known = eq_distance(q, addr, st.a, &away);
-        const bool apart = known ? away >= size || away + (int64_t)bytes <= 0 : q->loose || eq_apart(q, addr, st.a);
+        const bool apart = known ? away >= size || away + (int64_t)bytes <= 0 : q->loose || eq_apart(q, addr, bytes, st.a, (uint32_t)size);
         covered = known && away >= 0 && away + (int64_t)bytes <= size;
         if (known && !apart && !covered)
         {
@@ -2426,7 +2501,7 @@ static EqTerm eq_resolve_load(Eq* q, EqCase* c, const EqTermNode* n, uint32_t* w
             {
                 apart = place >= size || place + bytes <= 0;
             }
-            else if (q->loose || eq_apart(q, addr, eq_in_case(q, st.a)))
+            else if (q->loose || eq_apart(q, addr, (uint32_t)bytes, eq_in_case(q, st.a), (uint32_t)size))
             {
                 apart = true;
             }
@@ -3051,6 +3126,7 @@ static void eq_open(Eq* q)
     q->word_bits = (uint32_t*)malloc(BUSTER_EQ_WORDS * sizeof(uint32_t));
     q->word_in = (uint32_t*)calloc(BUSTER_EQ_WORDS, sizeof(uint32_t));
     q->word_why = (uint16_t*)malloc(BUSTER_EQ_WORDS * sizeof(uint16_t));
+    q->elsewhere = (EqElsewhere*)calloc(BUSTER_EQ_ELSEWHERE, sizeof(EqElsewhere));
     q->resolved = (EqTerm*)malloc(BUSTER_EQ_TERMS * sizeof(EqTerm));
     q->resolved_in = (uint32_t*)calloc(BUSTER_EQ_TERMS, sizeof(uint32_t));
     q->resolved_why = (uint16_t*)malloc(BUSTER_EQ_TERMS * sizeof(uint16_t));
@@ -3059,7 +3135,7 @@ static void eq_open(Eq* q)
     q->node_table = eq_table_grow(NULL, &q->node_mask, 1u);
     q->term_table = eq_table_grow(NULL, &q->term_mask, 1u);
     const bool tables = q->nodes != NULL && q->memos != NULL && q->frames != NULL && q->terms != NULL && q->bits != NULL;
-    const bool words = q->word_flags != NULL && q->word_terms != NULL && q->word_places != NULL && q->word_bits != NULL && q->word_in != NULL && q->word_why != NULL;
+    const bool words = q->word_flags != NULL && q->word_terms != NULL && q->word_places != NULL && q->word_bits != NULL && q->word_in != NULL && q->word_why != NULL && q->elsewhere != NULL;
     if (!tables || !words || q->resolved == NULL || q->resolved_in == NULL || q->resolved_why == NULL)
     {
         fprintf(stderr, "wf_equiv: out of memory\n");

@@ -16,11 +16,11 @@
 sqlite	cc	-	at least	2027
 sqlite	cc	-	at least to 3 turns	2545
 sqlite	opt	-	at least	2012
-sqlite	opt	-	at least to 3 turns	2529
+sqlite	opt	-	at least to 3 turns	2496
 lua	cc	-	at least	849
 lua	cc	-	at least to 3 turns	1021
 lua	opt	-	at least	847
-lua	opt	-	at least to 3 turns	1018
+lua	opt	-	at least to 3 turns	1004
 musl	cc	-	at least	2451
 musl	cc	-	at least to 3 turns	2696
 musl	opt	-	at least	2454
@@ -32,11 +32,11 @@ ctest	opt	-	at least to 3 turns	405
 rad	cc	-	at least	1547
 rad	cc	-	at least to 3 turns	1870
 rad	opt	-	at least	1562
-rad	opt	-	at least to 3 turns	1900
+rad	opt	-	at least to 3 turns	1897
 values	cc	-	at least	4002
 values	cc	-	at least to 3 turns	4174
-values	opt	-	at least	4021
-values	opt	-	at least to 3 turns	4206
+values	opt	-	at least	3958
+values	opt	-	at least to 3 turns	4137
 values_c17	cc	-	at least	5
 values_c17	cc	-	at least to 3 turns	5
 values_c17	opt	-	at least	5
@@ -46,10 +46,10 @@ shapes	cc	-	at least to 3 turns	5
 shapes	opt	-	at least	4
 shapes	opt	-	at least to 3 turns	5
 sqlite/shell	opt	close_db	order	argument 1 of cli_printf: what is read around a call
+sqlite/shell	opt	doAutoDetectRestore	order	argument 1 of cli_printf: what is read around a call
 sqlite/shell	opt	do_meta_command	order	argument 1 of cli_printf: what is read around a call
 sqlite/shell	opt	dotCmdCheck	order	argument 1 of fprintf: what is read around a call
 sqlite/shell	opt	dotCmdOutput	order	argument 1 of fprintf: what is read around a call
-sqlite/shell	opt	endTimer	order	argument 1 of cli_printf: what is read around a call
 sqlite/shell	both	fsdirSetErrmsg	order	it writes 8 bytes that clang's code doesn't: what is read around a call
 sqlite/shell	both	idxGetTableInfo	order	memory at the call of memcpy: what is read around a call
 sqlite/shell	opt	lintFkeyIndexes	order	argument 1 of cli_printf: what is read around a call
@@ -65,55 +65,52 @@ sqlite/shell	opt	qrfWrite	order	the function called: what is read around a call
 sqlite/shell	opt	run_table_dump_query	order	argument 1 of cli_printf: what is read around a call
 sqlite/shell	both	sha1QueryFunc	order	argument 2 of sqlite3_mprintf: what is read around a call
 sqlite/shell	both	sha3QueryFunc	order	argument 2 of sqlite3_mprintf: what is read around a call
-sqlite/shell	opt	shellFinalize	order	argument 1 of cli_printf: what is read around a call
-sqlite/shell	opt	shellPrepare	order	argument 1 of cli_printf: what is read around a call
+sqlite/shell	opt	shellPreparePrintf	order	argument 1 of cli_printf: what is read around a call
 sqlite/shell	opt	shellPutsFunc	order	argument 1 of cli_printf: what is read around a call
 sqlite/shell	opt	shellReset	order	argument 1 of cli_printf: what is read around a call
 sqlite/shell	opt	shell_dbtotxt_command	order	argument 1 of cli_printf: what is read around a call
-sqlite/shell	opt	tryToClone	order	argument 1 of cli_printf: what is read around a call
 sqlite/shell	both	tryToCloneData	order	argument 1 of cli_printf: what is read around a call
 sqlite/shell	opt	tryToCloneSchema	order	argument 1 of cli_printf: what is read around a call
-sqlite/shell	opt	vfstraceLock	order	argument 3 of vfstrace_printf: what is read around a call
-sqlite/shell	opt	vfstraceUnlock	order	argument 3 of vfstrace_printf: what is read around a call
 sqlite/sqlite3	opt	alterFindCol	order	argument 3 of sqlite3AuthCheck: what is read around a call
 sqlite/sqlite3	opt	blobSeekToRow	order	argument 1 of sqlite3MPrintf: what is read around a call
 sqlite/sqlite3	cc	btreeCreateTable	order	pgnoRoot > btreePagecount(pBt): the operand is read before or after the call
 sqlite/sqlite3	both	computeCellSize	order	it reads 2 bytes that clang's code doesn't: what is read around a call
 sqlite/sqlite3	both	corruptSchema	order	it writes 8 bytes that clang's code doesn't: what is read around a call
-sqlite/sqlite3	both	jsonReturnFromBlob	order	the function called: what is read around a call
+sqlite/sqlite3	cc	jsonReturnFromBlob	order	the function called: what is read around a call
 sqlite/sqlite3	both	measureAllocationSize	order	it writes 4 bytes that clang's code doesn't: what is read around a call
-sqlite/sqlite3	both	osLocaltime	order	memory at the end: what is read around a call or store
+sqlite/sqlite3	cc	osLocaltime	order	memory at the end: what is read around a call or store
 sqlite/sqlite3	both	renameResolveTrigger	order	argument 3 of sqlite3FindTable: what is read around a call
-sqlite/sqlite3	opt	renderLogMsg	order	the function called: what is read around a call
-sqlite/sqlite3	opt	sqlite3AddCollateType	order	it writes 8 bytes that clang's code doesn't: what is read around a call
 sqlite/sqlite3	both	sqlite3ColumnType	order	the result: what is read around a call
 sqlite/sqlite3	opt	sqlite3EndTable	order	argument 3 of sqlite3ErrorMsg: what is read around a call
 sqlite/sqlite3	cc	sqlite3ExprListAppendVector	order	the function called: what is read around a call
-sqlite/sqlite3	opt	sqlite3PcacheSetCachesize	order	the function called: what is read around a call
-sqlite/sqlite3	opt	sqlite3PcacheSetPageSize	order	the function called: what is read around a call
-sqlite/sqlite3	opt	sqlite3Pragma	order	argument 4 of sqlite3VdbeMultiLoad: what is read around a call
+sqlite/sqlite3	opt	sqlite3ExprListAppendVector	order	memory at the call of sqlite3DbNNFreeNN: what is read around a call
 sqlite/sqlite3	cc	sqlite3RenameTokenMap	order	memory at the end: what is read around a call or store
 sqlite/sqlite3	cc	sqlite3StartTable	order	memory at the end: what is read around a call or store
 sqlite/sqlite3	both	sqlite3_config	order	memory at the end: what is read around a call or store
 sqlite/sqlite3	opt	sqlite3_errmsg16	order	argument 2 of sqlite3ErrorWithMsg: what is read around a call
-sqlite/sqlite3	both	sqlite3_open16	order	it writes 1 bytes that clang's code doesn't: what is read around a call or store
+sqlite/sqlite3	opt	sqlite3_log	order	the function called: what is read around a call
+sqlite/sqlite3	cc	sqlite3_open16	order	it writes 1 bytes that clang's code doesn't: what is read around a call or store
 sqlite/sqlite3	both	unixOpen	order	the function called: what is read around a call
-sqlite/sqlite3	both	vdbeColumnFromOverflow	order	it calls *, and clang's code calls nothing more: what is read around a call or store
+sqlite/sqlite3	cc	vdbeColumnFromOverflow	order	it calls *, and clang's code calls nothing more: what is read around a call or store
+sqlite/sqlite3	opt	whereLoopInsert	order	reads the whole unit of pIndex->idxType (#6255), whose address the two codes load after stores of another width
 lua/lcode	cc	luaK_exp2const	differs	reads (void)fs->ls->L, whose value isn't used
 lua/lcode	cc	stringK	differs	reads (void)fs->ls->L, whose value isn't used
 lua/ldblib	opt	db_debug	order	argument 1 of fprintf: what is read around a call
 lua/llex	opt	lexerror	order	argument 1 of luaO_pushfstring: what is read around a call
 lua/llex	both	luaX_setinput	order	it writes 8 bytes that clang's code doesn't: what is read around a call
-lua/loslib	both	os_date	order	memory at the call of luaL_pushresult: what is read around a call or store
+lua/loslib	cc	os_date	order	memory at the call of luaL_pushresult: what is read around a call or store
 lua/lparser	opt	check_match	order	argument 1 of luaO_pushfstring: what is read around a call
-lua/lparser	opt	error_expected	order	argument 1 of luaO_pushfstring: what is read around a call
-lua/lparser	both	localfunc	order	memory at the end: what is read around a call
+lua/lparser	opt	checknext	order	argument 1 of luaO_pushfstring: what is read around a call
+lua/lparser	cc	localfunc	order	memory at the end: what is read around a call
+lua/lparser	opt	mainfunc	order	argument 1 of luaO_pushfstring: what is read around a call
 lua/lparser	both	statement	order	it writes 4 bytes that clang's code doesn't: what is read around a call
-lua/lparser	both	undefgoto	order	argument 2 of luaO_pushfstring: what is read around a call
+lua/lparser	opt	str_checkname	order	argument 1 of luaO_pushfstring: what is read around a call
+lua/lparser	cc	undefgoto	order	argument 2 of luaO_pushfstring: what is read around a call
 lua/lstrlib	both	add_s	order	argument 3 of memchr: what is read around a call or store
 lua/ltable	both	mainpositionTV	order	the result: what is read around a call
 lua/ltm	both	luaT_init	order	argument 2 of luaC_fix: what is read around a call
-lua/luac	opt	cannot	order	argument 1 of fprintf: what is read around a call
+lua/luac	opt	pmain	order	argument 1 of fprintf: what is read around a call
+lua/lundump	opt	loadProtos	order	it calls luaS_createlngstrobj where clang's code calls luaC_barrier_: what is read around a call
 lua/lundump	both	symbol table	differs	#6319: a call that never runs
 lua/lundump	cc	loadProtos	order	argument 1 of luaC_barrier_: what is read around a call
 musl/__stack_chk_fail	both	__init_ssp	order	memory at the end: what is read around a call
@@ -134,16 +131,16 @@ musl/hsearch	both	resize	order	it writes 8 bytes that clang's code doesn't: what
 musl/inet_pton	cc	symbol table	differs	#6319: a call that never runs
 musl/isalnum	cc	symbol table	differs	#6319: a call that never runs
 musl/iswctype	cc	symbol table	differs	#6319: a call that never runs
-musl/lio_listio	both	notify_signal	order	memory at the call of syscall: what is read around a call
-musl/lite_malloc	opt	traverses_stack_p	differs	the result depends on where locals are
+musl/lio_listio	cc	notify_signal	order	memory at the call of syscall: what is read around a call
+musl/lio_listio	opt	wait_thread	order	memory at the call of syscall: what is read around a call
 musl/lockf	both	lockf	order	it calls ___errno_location, and clang's code calls nothing more: what is read around a call
 musl/mq_notify	both	mq_notify	order	memory at the end: what is read around a call
 musl/pthread_create	both	__do_cleanup_pop	order	memory at the end: what is read around a call
-musl/random	both	random	order	memory at the call of __unlock: what is read around a call
+musl/random	cc	random	order	memory at the call of __unlock: what is read around a call
 musl/setrlimit	both	setrlimit	order	memory at the end: what is read around a call
 musl/strfmon	cc	symbol table	differs	#6319: a call that never runs
-musl/vfscanf	both	arg_n	differs	reads the last va_arg, whose value isn't used
-musl/vfwscanf	both	arg_n	differs	reads the last va_arg, whose value isn't used
+musl/vfscanf	cc	arg_n	differs	reads the last va_arg, whose value isn't used
+musl/vfwscanf	cc	arg_n	differs	reads the last va_arg, whose value isn't used
 ctest/00189	opt	main	order	the function called: what is read around a call
 ctest/00204	cc	fr_s1	differs	#6257: the last bytes of a small struct are read 8 at a time
 ctest/00204	cc	fr_s10	differs	#6257: the last bytes of a small struct are read 8 at a time
@@ -166,24 +163,23 @@ ctest/00204	opt	fr_hfa33	order	overlap: return hfa33; only if the result's place
 ctest/00204	opt	fr_hfa34	order	overlap: return hfa34; only if the result's place partly overlaps it, which the ABI rules out
 ctest/00204	cc	fr_s17	order	overlap: return s17; only if the result's place partly overlaps it, which the ABI rules out
 ctest/00214	cc	chk	differs	it returns no value, and its caller doesn't use one
+rad/raddbg_main	opt	e_interpretation_from_bundle	order	argument 1 of arena_push: what is read around a call
 rad/raddbg_main	both	rd_cmd_list_menu_buttons	differs	evaluates an initializer that a later one overrides, which C allows
 rad/raddbg_main	both	rd_regs_fill_slot_from_string	differs	evaluates an initializer that a later one overrides, which C allows
 rad/raddbg_main	both	sock_session_open	differs	#6261: a pointer for a transparent union is read
+rad/raddbg_main	opt	stap_arg_array_copy	order	overlap: stap_arg_copy()'s return *src; only if the result's place partly overlaps it, which the ABI rules out
 rad/raddbg_main	both	symbol table	differs	#6319: a call that never runs
-rad/raddbg_main	both	XXH3_mix2Accs	order	the result: what is read around a call
+rad/raddbg_main	cc	XXH3_mix2Accs	order	the result: what is read around a call
 rad/raddbg_main	both	access_open	order	it writes 8 bytes that clang's code doesn't: what is read around a call
 rad/raddbg_main	both	async_thread_entry_point	order	argument 1 of pthread_cond_timedwait: what is read around a call
 rad/raddbg_main	both	cfg_target_rect_from_panel_node_child	order	the checker takes two locals for each other: their addresses are first used in another order
-rad/raddbg_main	opt	d_ctrl_thread__close_dump_process	order	arguments: ->base is read before or after r1u64(), both arguments of one file_map_view_close()
 rad/raddbg_main	both	d_lines_from_dbgi_key_path_voff	order	argument 1 of rdi_line_info_idx_from_voff: what is read around a call or store
-rad/raddbg_main	both	d_trap_net_from_thread__step_into_line	order	memory at the call of str8fv, which comes from uninitialized memory or a leftover register: what is read around a call
+rad/raddbg_main	cc	d_trap_net_from_thread__step_into_line	order	memory at the call of str8fv, which comes from uninitialized memory or a leftover register: what is read around a call
 rad/raddbg_main	cc	d_trap_net_from_thread__step_over_inst	order	memory at the call of str8fv, which comes from uninitialized memory or a leftover register: what is read around a call
-rad/raddbg_main	both	d_u2c_push_msgs	order	argument 1 of wrapped_write: what is read around a call
-rad/raddbg_main	opt	d_unwind_from_thread	order	lifetime: only if module_entity or module_info points to unwinder_module_info of the loop's last round, which has ended
+rad/raddbg_main	cc	d_u2c_push_msgs	order	argument 1 of wrapped_write: what is read around a call
 rad/raddbg_main	both	dasm_artifact_create	order	memory at the call of memcmp: what is read around a call
 rad/raddbg_main	cc	di_rdi_from_key	order	argument 1 of pthread_mutex_unlock: what is read around a call or store
 rad/raddbg_main	both	dmn_halt	order	argument 1 of kill: what is read around a call
-rad/raddbg_main	opt	dmn_thread_get_module_tls_vaddr	order	argument 1 of pread: what is read around a call
 rad/raddbg_main	both	dr_begin_frame	order	argument 1 of munmap: what is read around a call
 rad/raddbg_main	both	dw2_offset_table_list_from_data	order	memory at the end: what is read around a call
 rad/raddbg_main	both	e_type_access__default	order	it reads 4 bytes that clang's code doesn't: what is read around a call
@@ -205,7 +201,6 @@ rad/raddbg_main	cc	rd_view_scroll_pos	order	memory at the end: what is read arou
 rad/raddbg_main	both	rdim_bake_name_map_insert	order	memory at the call of arena_push: what is read around a call
 rad/raddbg_main	cc	rdim_bake_string_map_loose_insert	order	argument 1 of rdim_str8_match: what is read around a call
 rad/raddbg_main	both	sock_init	order	memory at the call of epoll_create: what is read around a call
-rad/raddbg_main	opt	stap_arg_copy	order	overlap: return *src; only if the result's place partly overlaps it, which the ABI rules out
 rad/raddbg_main	cc	ui_image_draw	order	memory at the call of memcmp: what is read around a call
 rad/raddbg_main	both	ui_scroll_list_begin	order	memory at the call of ui_pop_fixed_height: what is read around a call
 values/aligned_results_caller	both	ar_places	order	nests[ar_32(1).k].in[...].k += ar_32(n).k: which side's calls come first
@@ -224,21 +219,20 @@ values/attr_cleanup	both	ac_freep	differs	the order of a store and a read in one
 values/attr_cleanup	both	ac_later	order	memory at the end: what is read around a call or store
 values/attr_cleanup	both	ac_note	order	memory at the end: what is read around a call or store
 values/attr_cleanup	both	ac_note_big	order	memory at the end: what is read around a call or store
-values/builtin_args	opt	ba_expect_lvalues	order	the result: what is read around a call
 values/builtins	opt	bi_trap_unreachable	differs	the checker can't tell clang's ud2 for __builtin_unreachable from the one for __builtin_trap
-values/cl_elide	both	cl_put	order	it writes 8 bytes that clang's code doesn't: what is read around a call
-values/elide	both	ev_put	order	it writes 8 bytes that clang's code doesn't: what is read around a call
+values/cl_elide	cc	cl_put	order	it writes 8 bytes that clang's code doesn't: what is read around a call
+values/elide	cc	ev_put	order	it writes 8 bytes that clang's code doesn't: what is read around a call
 values/elvis_wide	cc	int_s_memory	order	memory at the end: what is read around a call or store
 values/elvis_wide	cc	s_s_memory	order	memory at the end: what is read around a call or store
 values/elvis_wide	cc	s_u_memory	order	memory at the end: what is read around a call or store
 values/elvis_wide	cc	u_s_memory	order	memory at the end: what is read around a call or store
-values/empty_asm	both	ea_keep_kept_int_alternatives	order	it writes 4 bytes that clang's code doesn't: what is read around a call
+values/empty_asm	cc	ea_keep_kept_int_alternatives	order	it writes 4 bytes that clang's code doesn't: what is read around a call
 values/expr_types	cc	fr	order	overlap: return st; only if the result's place partly overlaps it, which the ABI rules out
 values/float128_gnu	both	-	refused	clang has no _Float128 on this target
 values/fn_declarators	both	functions	order	memory at the call of variadic: what is read around a call
 values/fn_declarators	both	locals	order	the function called: what is read around a call
 values/fn_declarators	both	objects	order	the function called: what is read around a call
-values/fn_declarators	both	old_parameters	order	the result: what is read around a call
+values/fn_declarators	cc	old_parameters	order	the result: what is read around a call
 values/fnptr_result	both	through_members	order	the result: what is read around a call
 values/fold64	both	f_idx_side_effect	order	the result: what is read around a call
 values/init_range_gnu	both	-	refused	clang refuses GNU C that ours take

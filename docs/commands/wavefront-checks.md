@@ -151,6 +151,9 @@ clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -
 - **The frame.** The ABI promises a multiple of 16 for the stack and nothing more. Where code rounds an address in its frame,
   for a local aligned to 64 bytes, say, the functions are compared with the frame at every place that matters, up to a page.
   Our locals must have the alignment that their types ask for, and the stack the callee's at each call.
+  A function that ours has written out leaves its locals' places in our frame. They may serve again from the next call on, once
+  clang's code has returned from it. Until then a write to them counts, and only an address that clang's code uses after that
+  return is known to lead elsewhere.
 - **Static objects** must have the same first value, down to what their pointers lead to.
 - **Symbols.** Both objects must define the same for other files, each symbol of one kind. Ours may leave out a static function,
   but not if it still needs it. Its code may not name what clang's object doesn't, as a call that never runs does (#6319). What

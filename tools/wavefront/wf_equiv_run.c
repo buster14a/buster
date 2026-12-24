@@ -1516,10 +1516,139 @@ static uint64_t eq_give_away(EqRun* run, EqState* s, uint64_t c)
     return eq_given(s, c, true);
 }
 
+// Whether the function of clang's local NUMBER had returned when VERSION calls were made.
+static bool eq_is_over(const EqRun* run, uint32_t number, uint32_t version)
+{
+    const EqState* const theirs = &run->walk[0]->now;
+    return number < theirs->local_count && theirs->locals[number].gone && theirs->locals[number].until <= version;
+}
+
+// The local of S, which our code gave away, that the constant part of ADDR is in, or BUSTER_EQ_LOCAL_CAP.
+static uint32_t eq_given_local(const Eq* q, const EqState* s, EqTerm addr)
+{
+    const uint64_t at = eq_constant_part(q, addr);
+    const uint32_t number = at >= BUSTER_EQ_LOCALS && at < BUSTER_EQ_LOCALS_END ? (uint32_t)(at >> 24) & 255u : UINT32_MAX;
+    uint32_t found = BUSTER_EQ_LOCAL_CAP;
+    for (uint32_t i = 0u; i < s->local_count && number != UINT32_MAX; i += 1u)
+    {
+        found = s->locals[i].number == number ? i : found;
+    }
+    return found;
+}
+
+// Has our path know what clang's path, which A is the end of, says about addresses.
+static void eq_learn_elsewhere(EqRun* run, const EqState* a)
+{
+    Eq* const q = &run->q;
+    eq_forget_elsewhere(q);
+    for (EqTerm t = a->touched; t != 0u; t = eq_at(q, t)->b)
+    {
+        const EqTermNode n = *eq_at(q, t);
+        if (n.imm >> 16 != 0u)
+        {
+            eq_note_elsewhere(q, n.a, (uint32_t)n.imm & 255u, n.imm >> 16);
+        }
+    }
+}
+
+// The locals of S that are gone, a bit for each.
+static uint64_t eq_gone_locals(const EqState* s)
+{
+    uint64_t gone = 0u;
+    for (uint32_t i = 0u; i < s->local_count; i += 1u)
+    {
+        gone |= s->locals[i].gone ? UINT64_C(1) << i : 0u;
+    }
+    return gone;
+}
+
+// Whether only the function itself knows the frame address C. That is so again once its local is over.
+static bool eq_is_private(const EqRun* run, const EqState* s, uint64_t c)
+{
+    bool known = false;
+    for (uint32_t i = 0u; i < s->local_count; i += 1u)
+    {
+        const EqLocal* const l = &s->locals[i];
+        known = known || (!l->gone && c >= l->lo && c < l->hi && !eq_is_over(run, l->number, s->version));
+    }
+    return !known;
+}
+
+// V, or the place in the frame that it is the address of if that is in one of our locals OVER.
+static EqTerm eq_in_frame_again(EqRun* run, const EqState* s, uint64_t over, EqTerm v)
+{
+    const uint32_t i = eq_at(&run->q, v)->width == 64u ? eq_given_local(&run->q, s, v) : BUSTER_EQ_LOCAL_CAP;
+    const bool back = i < BUSTER_EQ_LOCAL_CAP && ((over >> i) & 1u) != 0u;
+    return back ? eq_offset(&run->q, v, s->locals[i].lo - eq_local_address(s, i, 0u)) : v;
+}
+
+// The body of a function that clang's code calls may be a part of ours. Its locals keep their places in our frame, but once the
+// function has returned in clang's code, nobody may use their addresses any more. So at the next call that both codes have they
+// are no longer given away: the places may serve another call of the function, or anything else. Of what they hold, only what our
+// code has stored since the last call counts.
+static void eq_take_back(EqRun* run, EqState* s)
+{
+    _Static_assert(BUSTER_EQ_LOCAL_CAP <= 64u, "a bit for each local");
+    Eq* const q = &run->q;
+    uint64_t over = 0u;
+    for (uint32_t i = 0u; i < s->local_count; i += 1u)
+    {
+        over |= !s->locals[i].gone && eq_is_over(run, s->locals[i].number, s->version) ? UINT64_C(1) << i : 0u;
+    }
+    uint64_t unsure = 0u; // of them, those that a store may have changed whose place isn't known
+    for (EqTerm m = s->memory; over != 0u && eq_at(q, m)->op == EQ_STORE; m = eq_at(q, m)->c)
+    {
+        const EqTerm addr = eq_at(q, m)->a;
+        const uint32_t i = eq_is_const(q, addr) ? eq_given_local(q, s, addr) : BUSTER_EQ_LOCAL_CAP;
+        for (uint32_t k = 0u; k < s->local_count && !eq_is_const(q, addr); k += 1u)
+        {
+            const EqTerm local = eq_const(q, eq_local_address(s, k, 0u), 64u);
+            const bool may = ((over >> k) & 1u) != 0u && !eq_apart(q, addr, eq_at(q, eq_at(q, m)->b)->width / 8u, local, 1u);
+            unsure |= may ? UINT64_C(1) << k : 0u;
+        }
+        if (i < BUSTER_EQ_LOCAL_CAP && ((unsure >> i) & 1u) != 0u)
+        {
+            eq_undecided(s, "a store that may be to a local's place that serves again");
+        }
+        else if (i < BUSTER_EQ_LOCAL_CAP && ((over >> i) & 1u) != 0u)
+        {
+            // The last store to a byte comes first.
+            const EqTerm v = eq_in_frame_again(run, s, over, eq_at(q, m)->b);
+            const uint64_t from = s->locals[i].lo + (eq_at(q, addr)->imm - eq_local_address(s, i, 0u)) - BUSTER_EQ_LOWEST;
+            for (uint32_t k = 0u; k < eq_at(q, v)->width / 8u && from + k < BUSTER_EQ_FRAME_BYTES; k += 1u)
+            {
+                s->part[from + k] = s->frame[from + k] == 0u ? (uint8_t)k : s->part[from + k];
+                s->frame[from + k] = s->frame[from + k] == 0u ? v : s->frame[from + k];
+                s->low = from < s->low ? (uint32_t)from : s->low;
+            }
+        }
+    }
+    for (uint32_t i = 0u; i < 16u && over != 0u; i += 1u)
+    {
+        s->r[i] = eq_in_frame_again(run, s, over, s->r[i]);
+    }
+    for (uint32_t i = 0u; i < s->local_count; i += 1u)
+    {
+        const bool ends = ((over >> i) & 1u) != 0u;
+        s->locals[i].until = ends ? s->version : s->locals[i].until;
+        s->locals[i].gone = s->locals[i].gone || ends;
+    }
+}
+
 // A value that leaves the frame: the address of a local becomes the one that both sides have for it.
 static EqTerm eq_leaving(EqRun* run, EqState* s, EqTerm v)
 {
     return eq_is_frame_term(&run->q, v) ? eq_const(&run->q, eq_give_away(run, s, eq_at(&run->q, v)->imm), 64u) : v;
+}
+
+// Our code may not use a local by the address that it had before it was gone.
+static void eq_check_gone(EqRun* run, EqState* s, EqTerm addr)
+{
+    const uint32_t i = s->side == 1u ? eq_given_local(&run->q, s, addr) : BUSTER_EQ_LOCAL_CAP;
+    if (i < BUSTER_EQ_LOCAL_CAP && s->locals[i].gone)
+    {
+        eq_undecided(s, "our code uses a local whose function has returned");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1530,7 +1659,7 @@ static void eq_touch(EqRun* run, EqState* s, EqTerm addr, uint32_t bytes, bool w
 {
     if (!eq_is_local(&run->q, addr))
     {
-        s->touched = eq_term(&run->q, EQ_TOUCH, 1u, addr, s->touched, 0u, bytes | (writes ? 256u : 0u), 0u);
+        s->touched = eq_term(&run->q, EQ_TOUCH, 1u, addr, s->touched, 0u, bytes | (writes ? 256u : 0u) | run->q.over << 16, 0u);
     }
 }
 
@@ -1604,6 +1733,7 @@ static EqTerm eq_read_piece(EqRun* run, EqState* s, EqTerm addr, uint32_t bytes)
     }
     if (result == 0u)
     {
+        eq_check_gone(run, s, addr);
         eq_touch(run, s, addr, bytes, false);
         result = eq_load(q, s->memory, addr, bytes);
     }
@@ -1646,6 +1776,7 @@ static void eq_write_piece(EqRun* run, EqState* s, EqTerm addr, EqTerm value)
     else
     {
         value = eq_leaving(run, s, value);
+        eq_check_gone(run, s, addr);
         eq_touch(run, s, addr, eq_at(q, value)->width / 8u, true);
         eq_store_pieces(run, s, addr, value);
     }
@@ -2196,13 +2327,19 @@ static bool eq_is_not_ours(const EqState* s, uint64_t at)
 
 // Whether the stores that THEIRS and OURS have made since the last call leave the same memory. That is always asked strictly: a
 // load may have come before or after a store in the same expression, but two stores that may be to one place keep their order.
-// At the END of the function its locals are gone.
+// At the END of the function its locals are gone, and those of a function that has returned were before. What they held doesn't
+// count, so a pointer that may lead there may as well lead elsewhere.
 static void eq_same_memory(EqRun* run, EqState* s, EqTerm theirs, EqTerm ours, bool end, const char* what, const char* of)
 {
     Eq* const q = &run->q;
     const EqState* const ref = &run->walk[0]->now;
     const EqTerm both[2] = { theirs, ours };
     const bool loose = q->loose;
+    uint64_t over = end ? UINT64_MAX : 0u;
+    for (uint32_t i = 0u; i < ref->local_count; i += 1u)
+    {
+        over |= eq_is_over(run, i, s->version) ? UINT64_C(1) << i : 0u;
+    }
     q->loose = false;
     for (uint32_t k = 0u; k < 2u && theirs != ours; k += 1u)
     {
@@ -2212,9 +2349,12 @@ static void eq_same_memory(EqRun* run, EqState* s, EqTerm theirs, EqTerm ours, b
             const uint32_t bytes = eq_at(q, eq_at(q, m)->b)->width / 8u;
             // What only one code has is its own business, as long as the address doesn't get out.
             const uint64_t base = eq_constant_part(q, addr);
-            const bool own = eq_is_own_local(q, addr) || eq_is_not_ours(s, base) || (end && base >= BUSTER_EQ_LOCALS && base < BUSTER_EQ_LOCALS_END);
+            const uint32_t number = base >= BUSTER_EQ_LOCALS && base < BUSTER_EQ_LOCALS_END ? eq_local_number(base) : UINT32_MAX;
+            const bool own = eq_is_own_local(q, addr) || eq_is_not_ours(s, base) || (number < 64u && ((over >> number) & 1u) != 0u);
+            q->over = over;
             const EqTerm x = own ? 0u : eq_load(q, theirs, addr, bytes);
             const EqTerm y = own ? 0u : eq_load(q, ours, addr, bytes);
+            q->over = 0u;
             // A local's byte that clang's code never set is undefined until a call may have set it.
             const uint64_t local = eq_is_local(q, addr) ? (eq_at(q, addr)->imm >> 24) & 255u : UINT64_MAX;
             const bool fresh = local < ref->local_count && ref->locals[local].version == s->version;
@@ -2769,6 +2909,18 @@ static EqTerm eq_result_place(EqRun* run, const EqState* s, EqTerm theirs)
     return hidden || (returns && ours == eq_word(q, 64u, EQ_W_REG, EQ_RDI, 0u, 0u)) ? theirs : ours;
 }
 
+// The function NAME, if it could be run where it is called and isn't yet, or NULL.
+static const char* eq_to_follow(const EqRun* run, const char* name)
+{
+    const uint32_t f = name != NULL ? eq_function_by_name(run->object[0], name) : UINT32_MAX;
+    const uint32_t own = name != NULL && f == UINT32_MAX ? eq_function_by_name(run->object[1], name) : UINT32_MAX;
+    const EqIrFunction* const fn = f != UINT32_MAX ? eq_facts_of(run, f) : NULL;
+    const bool plain = fn != NULL && !((const EqSignature*)run->facts->signatures.data)[fn->signature].variadic;
+    // One that clang's object doesn't have is always_inline, and clang has written it out everywhere.
+    const bool may = ((plain && f != run->function[0]) || own != UINT32_MAX) && !eq_is_inlined(run, name) && run->inlined_count < BUSTER_EQ_INLINED;
+    return !may ? NULL : own != UINT32_MAX ? run->object[1]->functions[own].name : run->object[0]->functions[f].name;
+}
+
 // Compares what our code does with what clang's code did at this point of the path.
 static void eq_compare_event(EqRun* run, EqState* s, const EqEvent* e, const EqHappening* h)
 {
@@ -2777,7 +2929,13 @@ static void eq_compare_event(EqRun* run, EqState* s, const EqEvent* e, const EqH
     const bool counts = e->sig->variadic && !(fn != NULL && ((const EqSignature*)run->facts->signatures.data)[fn->signature].unprototyped);
     run->suspects[0] = e->name;
     run->suspects[1] = h->name;
-    if (e->callee != h->callee && !(eq_is_const(q, e->callee) && eq_is_const(q, h->callee)))
+    if (e->callee != h->callee && (eq_to_follow(run, e->name) != NULL || eq_to_follow(run, h->name) != NULL))
+    {
+        // That is no verdict, only the reason to compare again (eq_inline_suspects).
+        eq_differ(run, "a call that the other code doesn't have");
+        run->unsure = true;
+    }
+    else if (e->callee != h->callee && !(eq_is_const(q, e->callee) && eq_is_const(q, h->callee)))
     {
         (void)eq_same_value(run, s, e->callee, h->callee, "the function called", "");
     }
@@ -2854,6 +3012,7 @@ static const EqEvent* eq_do_event(EqRun* run, EqState* s, const EqHappening* h)
     else
     {
         e = &run->events[run->ref_events[s->version]];
+        eq_take_back(run, s);
         eq_compare_event(run, s, e, h);
         never = s->version + 1u == run->ref_event_count && run->walk[0]->now.end == EQ_NEVER_RETURNS;
     }
@@ -2949,7 +3108,7 @@ static void eq_do_atomic(EqRun* run, EqState* s, const EqInsn* in)
         const EqTerm v = alone ? eq_const(q, 1u, width) : eq_value(run, s, in, other, width);
         const EqTerm expected = in->op == EQ_X_CMPXCHG ? eq_ext(q, s->r[EQ_RAX], 0u, width) : eq_const(q, 0u, width);
         const EqTerm added = minus ? eq_sub(q, eq_const(q, 0u, width), v) : v;
-        const bool own = eq_is_frame_term(q, addr) && eq_given(s, eq_at(q, addr)->imm, false) == 0u;
+        const bool own = eq_is_frame_term(q, addr) && eq_is_private(run, s, eq_at(q, addr)->imm);
         EqTerm old = 0u;
         bool goes_on = true;
         if (own)
@@ -3106,21 +3265,20 @@ static void eq_do_return(EqRun* run, EqState* s)
         const EqCall* const c = &s->calls[s->nest - 1u];
         for (uint32_t i = 0u; i < s->local_count; i += 1u)
         {
-            // Its arguments are above its frame.
-            s->locals[i].gone = s->locals[i].gone || (s->locals[i].argument && s->locals[i].nest == s->nest && s->locals[i].lo >= c->rsp);
+            // Its frame is gone and the locals in it, and its arguments, which are above it.
+            EqLocal* const l = &s->locals[i];
+            const bool ends = !l->gone && (l->hi <= c->rsp || (l->argument && l->nest == s->nest && l->lo >= c->rsp));
+            l->until = ends ? s->version : l->until;
+            l->gone = l->gone || ends;
         }
+        q->over = s->side == 0u ? eq_gone_locals(s) : 0u;
         s->nest -= 1u;
         s->r[EQ_RSP] = eq_const(q, c->rsp, 64u);
         s->function = c->function;
         s->at = c->at;
-        // Its frame is gone, and the locals in it.
         const uint32_t top = (uint32_t)(c->rsp - BUSTER_EQ_LOWEST);
         memset(&s->frame[s->low], 0, s->low < top ? (top - s->low) * sizeof(s->frame[0]) : 0u);
         s->low = s->low < top ? top : s->low;
-        for (uint32_t i = 0u; i < s->local_count; i += 1u)
-        {
-            s->locals[i].gone = s->locals[i].gone || s->locals[i].hi <= c->rsp;
-        }
         eq_clear_flags(s);
     }
 }
@@ -3478,6 +3636,7 @@ static bool eq_walk_on(EqRun* run, EqWalk* w)
         w->paths += 1u;
         eq_copy_state(&w->now, &w->waiting[w->count]);
         run->q.side = (uint8_t)(w->now.side + 1u);
+        run->q.over = w->now.side == 0u ? eq_gone_locals(&w->now) : 0u;
         run->event_count = w->now.side == 0u ? w->now.events + 1u : run->event_count; // the others are of paths that are over
         while (w->now.end == EQ_RUNNING && eq_goes_on(run, &w->now))
         {
@@ -3659,15 +3818,10 @@ static bool eq_inline_suspects(EqRun* run)
     const uint32_t before = run->inlined_count;
     for (uint32_t i = 0u; i < 2u; i += 1u)
     {
-        const char* const name = run->suspects[i];
-        const uint32_t f = name != NULL ? eq_function_by_name(run->object[0], name) : UINT32_MAX;
-        const uint32_t own = name != NULL && f == UINT32_MAX ? eq_function_by_name(run->object[1], name) : UINT32_MAX;
-        const EqIrFunction* const fn = f != UINT32_MAX ? eq_facts_of(run, f) : NULL;
-        const bool plain = fn != NULL && !((const EqSignature*)run->facts->signatures.data)[fn->signature].variadic;
-        // One that clang's object doesn't have is always_inline, and clang has written it out everywhere.
-        if (((plain && f != run->function[0]) || own != UINT32_MAX) && !eq_is_inlined(run, name) && run->inlined_count < BUSTER_EQ_INLINED)
+        const char* const name = eq_to_follow(run, run->suspects[i]);
+        if (name != NULL)
         {
-            run->inlined[run->inlined_count] = own != UINT32_MAX ? run->object[1]->functions[own].name : run->object[0]->functions[f].name;
+            run->inlined[run->inlined_count] = name;
             run->inlined_count += 1u;
         }
     }
@@ -3725,6 +3879,7 @@ static enum EqVerdict eq_compare(EqRun* run, uint8_t relaxed, uint64_t steps)
                     run->ref_events[i] = e;
                     e = run->events[e].before;
                 }
+                eq_learn_elsewhere(run, a);
                 eq_enter(run, run->walk[1], 1u, sig, &a->path);
                 while (eq_walk_on(run, run->walk[1]))
                 {
