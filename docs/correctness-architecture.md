@@ -303,6 +303,12 @@ Buster, goes into one of three bins, and only the first two close it:
 A reference compiler can be wrong on defined code, so agreement with one oracle against the other settles nothing by
 itself; the C17 text does. `-O0` against the optimizing path qualifies the middle and back end only.
 
+**Proved against clang.** *Built* in [#6249](https://github.com/buster14a/buster/issues/6249); [the
+guide](commands/wavefront-checks.md#the-machine-code-against-clangs-wf_equiv-6249) has its rules and limits. `wf_equiv` takes
+clang's `-O0` code of a function as its meaning and compares ours with it for every input, without running either. A
+generated program shows a wrong value only if some input reaches it, and this needs no input. It covers the steps that define
+the meaning, which have no certificate, as far as clang is right about them.
+
 **Generated programs, aimed.** Written in C under `tools/wavefront/`:
 
 | Generator | Space | Oracle | Class |
@@ -387,7 +393,7 @@ A check proves something only if it can disagree with what it checks.
 | --- | --- |
 | Every compile | Layer 0; layer 1 within its allowance |
 | Every pull request (`wf_gates`) | The existing gates; byte-stability relations on the corpora; the object validator on corpus objects; table enumerations when a table changed; S0 |
-| Merge queue | MSan, TSan and the fuzzers (exist); validators under `--opt-strict` |
+| Merge queue | MSan, TSan and the fuzzers (exist); the machine code against clang's (`wf_equiv`, exists); validators under `--opt-strict` |
 | Nightly | Bounded-exhaustive generators; Csmith; limit registry; alias-assumption build; project profiles |
 | Qualification of a release or a benchmark build | YARPGen, torture suites, S1 to S3, mutation of the checkers; a receipt naming the binary's hash, the tables' hashes, generator seeds and oracle versions |
 
