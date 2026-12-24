@@ -57,6 +57,10 @@ takes its qualifiers from the typer ([type extras](wavefront-language.md#type-ex
 - **Read:** scalars, bit-fields, structs, vectors and complex values, behind parentheses, casts, `__extension__`, `_Generic`,
   `__builtin_expect` and the last operand of a comma, from the arms of `?:`, and as a statement expression's last statement.
 - **Not read:** any other object, as with clang `-O0`; the object that an assignment wrote; what a call returned.
+- **Read whatever its type is:** an object for which the typer has none, though the emitters took the expression. That is so
+  behind a builtin that it doesn't know ([#6341](https://github.com/buster14a/buster/issues/6341)), as in
+  `*(int*)__builtin_memcpy(d, s, 4);`, or behind more than eight unary operators. `wf_fail_untyped_cold` marks these failures. Any
+  other error that the typer finds stands: `diag/errors.txt` has the `discard_*` units for it.
 - **Cost:** the hot expression loop has no code for it. A statement tests one bit of its value. A comma goes through the cold
   `wf_expr_tern_push_cold` anyway. A cast to `void` has its operand's first token in its type word on the cast stack.
 - **`buster-wf-opt`** asks the same question (`wf_sink_discard`) and marks the load, so it doesn't depend on the optimizer's own

@@ -114,6 +114,8 @@
     X(expect, __builtin_expect(v, 1); (void)__builtin_expect(*p, 0); __builtin_expect(l, 1), 1;)                     \
     X(prefetch, __builtin_prefetch(vp);)                                                                             \
     X(parts_of_real, __real__ v; __imag__ v; __imag__ ld;)                                                           \
+    /* The typer gives up on so many operators. The object is read then, and the compile goes on. */                 \
+    X(typer_limit, *&*&*&*&*&v; (void)*&*&*&*&*&l; ({ (void)(1, (*&*&*&*&*&d, 2)); 1; });)                           \
     /* Statement expressions: the last statement is the value, the others are statements like any. */                \
     X(block_value, ({ v; });)                                                                                        \
     X(block_first, ({ v; 1; }); ({ l; d; });)                                                                        \
