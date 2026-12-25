@@ -10199,6 +10199,66 @@ static void foreign_driver_test_refusals(ForeignTestTally* tally, const char* di
     }
 }
 
+// The names that a program and a needed library both define are the program's exports, whichever has fewer names and so
+// is asked for the other's (foreign_link_dynamic_mark_library): one library of three exports, and the same with 64 more.
+// One of the names is the library's at a version that isn't its default.
+static void foreign_driver_test_shared_names(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter)
+{
+    static const char library_text[] =
+        "#ifdef MORE\n"
+        "#define ONE(n) int fdriver_sn_more_##n(void) { return n; }\n"
+        "#define EIGHT(n) ONE(n##0) ONE(n##1) ONE(n##2) ONE(n##3) ONE(n##4) ONE(n##5) ONE(n##6) ONE(n##7)\n"
+        "EIGHT(1) EIGHT(2) EIGHT(3) EIGHT(4) EIGHT(5) EIGHT(6) EIGHT(7) EIGHT(8)\n"
+        "#endif\n"
+        "int fdriver_sn_old_1(void) { return 1; }\n"
+        "__asm__(\".symver fdriver_sn_old_1, fdriver_sn_old@V1\");\n"
+        "int fdriver_sn_both(void) { return 2; }\n"
+        "int fdriver_sn_used(void) { return 30; }\n";
+    static const char version_text[] = "V1 { global: fdriver_sn_old; fdriver_sn_both; fdriver_sn_used; fdriver_sn_more_*; local: *; };\n";
+    static const char main_text[] =
+        "int fdriver_sn_used(void);\n"
+        "int fdriver_sn_old(void) { return 3; }\n"
+        "int fdriver_sn_both(void) { return 4; }\n"
+        "int fdriver_sn_own(void) { return 5; }\n"
+        "void _start(void)\n"
+        "{\n"
+        "    int status = fdriver_sn_used() + fdriver_sn_old() + fdriver_sn_both() + fdriver_sn_own();\n"
+        "    __asm__ volatile(\"syscall\" : : \"a\"(231), \"D\"(status) : \"rcx\", \"r11\", \"memory\");\n"
+        "}\n";
+    static const char* const flags[] = { "-O2", "-fPIC", "-fno-stack-protector", "-DMORE" };
+    ForeignTestPath source;
+    ForeignTestPath object;
+    ForeignTestPath versions;
+    snprintf(source, sizeof(source), "%s/fdriver_sn_main.c", directory);
+    snprintf(object, sizeof(object), "%s/fdriver_sn_main.o", directory);
+    snprintf(versions, sizeof(versions), "%s/fdriver_sn.map", directory);
+    const bool made = foreign_driver_test_compile_c(tally, "compile the shared names' program", source, object, main_text, flags, 3) &&
+                      foreign_test_write(versions, version_text, strlen(version_text));
+    for (uint32_t more = 0; made && more < 2; more += 1)
+    {
+        const char* const name = more != 0 ? "sn_large" : "sn_small";
+        ForeignTestPath library_source;
+        ForeignTestPath library_object;
+        ForeignTestPath library;
+        snprintf(library_source, sizeof(library_source), "%s/fdriver_%s.c", directory, name);
+        snprintf(library_object, sizeof(library_object), "%s/fdriver_%s.o", directory, name);
+        snprintf(library, sizeof(library), "%s/libfdriver_%s.so", directory, name);
+        char* library_inputs[] = { (char*)"--version-script", versions, library_object };
+        const bool shared = foreign_driver_test_compile_c(tally, "compile the shared names' library", library_source, library_object, library_text, flags, 3 + more) &&
+                            foreign_driver_test_link_shared(tally, directory, name, library, library_inputs, BUSTER_ARRAY_LENGTH(library_inputs));
+        for (uint32_t lanes = 1; shared && lanes <= 3; lanes += 1)
+        {
+            char lane_option[] = "--lanes=1";
+            lane_option[sizeof(lane_option) - 2] = (char)('0' + lanes);
+            char* inputs[] = { lane_option, (char*)"-pie", (char*)"-dynamic-linker", interpreter.pointer, object, library };
+            const String8 output = foreign_driver_test_invoke(tally, directory, name, "-o", inputs, BUSTER_ARRAY_LENGTH(inputs), true, 42, arena);
+            foreign_test_expect(tally, foreign_driver_test_dynamic_exported(output, "fdriver_sn_both"), "export a name that the library defines", name);
+            foreign_test_expect(tally, foreign_driver_test_dynamic_exported(output, "fdriver_sn_old"), "export a name that the library defines at an old version", name);
+            foreign_test_expect(tally, !foreign_driver_test_dynamic_exported(output, "fdriver_sn_own"), "keep a name that the library doesn't have", name);
+        }
+    }
+}
+
 // Both dialects of TLS access in one link, to the same symbols and to others: __tls_get_addr's relax in an executable
 // whose descriptor for an import doesn't, a shared library gives a symbol that both reach a pair for each, and its
 // descriptor for a symbol that nothing preempts (hidden, or any with -Bsymbolic) has the symbol's offset. The dialects
@@ -10386,6 +10446,7 @@ static void foreign_driver_test_regressions(ForeignTestTally* tally, const char*
         foreign_driver_test_map_members(tally, directory, arena, start_object);
         foreign_driver_test_map_sections(tally, directory, arena, interpreter, start_object);
         foreign_driver_test_refusals(tally, directory, arena, interpreter, start_object);
+        foreign_driver_test_shared_names(tally, directory, arena, interpreter);
         foreign_driver_test_tls_dialects(tally, directory, arena, interpreter, start_object, system);
     }
     foreign_driver_test_script_bounds(tally, directory, arena);
