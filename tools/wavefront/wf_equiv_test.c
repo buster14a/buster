@@ -578,6 +578,18 @@ static const EqPair eq_pairs[] = {
       "long same_size_many(long v, long w) { long b; _Alignas(16) long a; a = v; b = w; ext_p((int*)&b); ext_p((int*)&a); return v / w + a * b; }" },
     { "same_size_many_bad", '!', "long same_size_many_bad(long v, long w) { _Alignas(16) long a; long b; a = v; b = w; ext_p((int*)&b); ext_p((int*)&a); return v / w + a * b; }",
       "long same_size_many_bad(long v, long w) { struct { long a, unused; } s; long b; s.a = v; b = w; ext_p((int*)&b); ext_p((int*)&s.a); return v / w + s.a * b; }" },
+    // clang aligns each of these arrays to 16. Ours has it at 8, which is right unless the source asks for more: for the variable, for a name of its type, or
+    // for a member of its elements. What a pointer in it leads to doesn't count.
+    { "array_usual", '=', "void array_usual(void) { char a[16]; a[0] = 1; ext_p((int*)a); }", BUSTER_EQ_ASM("array_usual", "subq $40, %rsp\\n movb $1, 8(%rsp)\\n leaq 8(%rsp), %rdi\\n callq ext_p\\n addq $40, %rsp\\n retq") },
+    { "array_asks_bad", '!', "void array_asks_bad(void) { _Alignas(16) char a[16]; a[0] = 1; ext_p((int*)a); }", BUSTER_EQ_ASM("array_asks_bad", "subq $40, %rsp\\n movb $1, 8(%rsp)\\n leaq 8(%rsp), %rdi\\n callq ext_p\\n addq $40, %rsp\\n retq") },
+    { "array_asks_less", '=', "void array_asks_less(void) { __attribute__((aligned(8))) char a[16]; a[0] = 1; ext_p((int*)a); }", BUSTER_EQ_ASM("array_asks_less", "subq $40, %rsp\\n movb $1, 8(%rsp)\\n leaq 8(%rsp), %rdi\\n callq ext_p\\n addq $40, %rsp\\n retq") },
+    { "array_name", '=', "typedef char AO[16] __attribute__((aligned(16))); void array_name(void) { AO a; a[0] = 1; ext_p((int*)a); }",
+      BUSTER_EQ_ASM("array_name", "subq $40, %rsp\\n movb $1, 16(%rsp)\\n leaq 16(%rsp), %rdi\\n callq ext_p\\n addq $40, %rsp\\n retq") },
+    { "array_name_bad", '?', "typedef char AN[16] __attribute__((aligned(16))); void array_name_bad(void) { AN a; a[0] = 1; ext_p((int*)a); }", BUSTER_EQ_ASM("array_name_bad", "subq $40, %rsp\\n movb $1, 8(%rsp)\\n leaq 8(%rsp), %rdi\\n callq ext_p\\n addq $40, %rsp\\n retq") },
+    { "array_member_bad", '?', "struct AM { _Alignas(16) char x; }; void array_member_bad(void) { struct AM a[1]; a[0].x = 1; ext_p((int*)a); }", BUSTER_EQ_ASM("array_member_bad", "subq $40, %rsp\\n movb $1, 8(%rsp)\\n leaq 8(%rsp), %rdi\\n callq ext_p\\n addq $40, %rsp\\n retq") },
+    { "array_literal_bad", '?', "typedef char AL[16] __attribute__((aligned(16))); void array_literal_bad(void) { ext_p((int*)(AL){ 1 }); }", // which has no name
+      BUSTER_EQ_ASM("array_literal_bad", "subq $40, %rsp\\n movq $1, 8(%rsp)\\n movq $0, 16(%rsp)\\n leaq 8(%rsp), %rdi\\n callq ext_p\\n addq $40, %rsp\\n retq") },
+    { "array_pointer", '=', "struct AP { _Alignas(16) char x; }; void array_pointer(void) { struct AP* a[2]; *(char*)a = 1; ext_p((int*)a); }", BUSTER_EQ_ASM("array_pointer", "subq $40, %rsp\\n movb $1, 8(%rsp)\\n leaq 8(%rsp), %rdi\\n callq ext_p\\n addq $40, %rsp\\n retq") },
     { "argument_aligned", '=', "int argument_aligned(struct T t) { ext_p((int*)&t); return (int)t.x[0]; }", "int argument_aligned(struct T t) { struct T u = t; ext_p((int*)&u); return (int)u.x[0]; }" },
     { "undefined_part", '=', "int undefined_part(int x) { int a; int m = -(x & 1); return (a & m) | (x & ~m); }", "int undefined_part(int x) { return (x & 1) != 0 ? 77 : x; }" },
     { "undefined_part_bad", '!', "int undefined_part_bad(int x) { int a; int m = -(x & 1); return (a & m) | (x & ~m); }", "int undefined_part_bad(int x) { return (x & 1) != 0 ? 77 : x + 2; }" },
@@ -1015,6 +1027,11 @@ static const EqPair eq_versions[] = {
       "int compare_signals(const D* a, const D* b) { return __builtin_ia32_movmskpd(__builtin_ia32_cmpsd(*a, *b, 16)) & 1; }" },
     { "compare_signals_bad", '!', "int compare_signals_bad(const D* a, const D* b) { return __builtin_ia32_movmskpd(__builtin_ia32_cmpsd(*a, *b, 0)) & 1; }",
       "int compare_signals_bad(const D* a, const D* b) { return __builtin_ia32_movmskpd(__builtin_ia32_cmpsd(*a, *b, 8)) & 1; }" },
+    // clang aligns both arrays of the first version to 16, and says in its debug information which one asks for that.
+    { "array_kernel", '=', "void ext_p(int*); void array_kernel(void) { char a[16]; a[0] = 1; ext_p((int*)a); }",
+      "void ext_p(int*); void array_kernel(void) { struct { _Alignas(16) char x[8]; char a[16]; } s; s.a[0] = 1; ext_p((int*)s.a); }" },
+    { "array_kernel_bad", '!', "void ext_p(int*); void array_kernel_bad(void) { _Alignas(16) char a[16]; a[0] = 1; ext_p((int*)a); }",
+      "void ext_p(int*); void array_kernel_bad(void) { struct { _Alignas(16) char x[8]; char a[16]; } s; s.a[0] = 1; ext_p((int*)s.a); }" },
     { "helper_pointer_bad", '!', "int hb_more(int x) { return x + 1; } int helper_pointer_bad(int x) { int (*f)(int) = hb_more; return f(x); }", "int hb_more(int x) { return x + 1; } int helper_pointer_bad(int x) { return x + 2; }" },
 };
 
@@ -1560,6 +1577,7 @@ typedef struct EqSlotCase EqSlotCase;
 struct EqSlotCase
 {
     const char* what;
+    bool asks; // the unit's text has the word
     const char* ir;
     const char* report;
     uint32_t least[BUSTER_EQ_SLOTS];
@@ -1568,24 +1586,39 @@ struct EqSlotCase
 
 #define BUSTER_EQ_TWO_LONGS "define dso_local void @f() #0 {\n  %1 = alloca i64, align 16\n  %2 = alloca i64, align 8\n}\n"
 
+// An array that clang aligns to 16 in any case, with what clang's debug information says of the variable and of the unit.
+#define BUSTER_EQ_ARRAY(says, variable, kind) \
+    "define dso_local void @f() #0 {\n  %a = alloca [16 x i8], align 16\n" says "}\n!0 = distinct !DICompileUnit(language: DW_LANG_C17, " kind ")\n" \
+    "!1 = !DIBasicType(name: \"char\", size: 8)\n!2 = !DILocalVariable(name: \"a\", type: !1" variable ")\n"
+#define BUSTER_EQ_SAYS "    #dbg_declare(ptr %a, !2, !DIExpression(), !0)\n"
+#define BUSTER_EQ_FULL "emissionKind: FullDebug"
+#define BUSTER_EQ_ARRAY_REPORT "Function: f\nOffset: [SP-8], Type: Spill, Align: 16, Size: 8\nOffset: [SP-32], Type: Variable, Align: 16, Size: 16\n"
+
 static const EqSlotCase eq_slot_cases[] = {
-    { "registers and temporaries as large as the locals", BUSTER_EQ_TWO_LONGS,
+    { "an array in a unit that asks for no alignment", false, BUSTER_EQ_ARRAY("", "", "emissionKind: NoDebug"), BUSTER_EQ_ARRAY_REPORT, { 1u, 1u }, { 1u, 1u } },
+    { "an array that asks for none", true, BUSTER_EQ_ARRAY(BUSTER_EQ_SAYS, "", BUSTER_EQ_FULL), BUSTER_EQ_ARRAY_REPORT, { 1u, 1u }, { 1u, 1u } },
+    { "an array that asks for 16", true, BUSTER_EQ_ARRAY(BUSTER_EQ_SAYS, ", align: 128", BUSTER_EQ_FULL), BUSTER_EQ_ARRAY_REPORT, { 1u, 16u }, { 1u, 16u } },
+    // Where clang should say and doesn't, for the unit or for the variable, the array may ask for 16.
+    { "an array without debug information", true, BUSTER_EQ_ARRAY("", "", "emissionKind: LineTablesOnly"), BUSTER_EQ_ARRAY_REPORT, { 1u, 1u }, { 1u, 16u } },
+    { "an array in debug information of another form", true, BUSTER_EQ_ARRAY(BUSTER_EQ_SAYS, "", "emissionKind: Full"), BUSTER_EQ_ARRAY_REPORT, { 1u, 1u }, { 1u, 16u } },
+    { "an array that isn't declared", true, BUSTER_EQ_ARRAY("", "", BUSTER_EQ_FULL), BUSTER_EQ_ARRAY_REPORT, { 1u, 1u }, { 1u, 16u } },
+    { "registers and temporaries as large as the locals", false, BUSTER_EQ_TWO_LONGS,
       "Function: f\nOffset: [SP-8], Type: Spill, Align: 16, Size: 8\nOffset: [SP-16], Type: Spill, Align: 16, Size: 8\nOffset: [SP-32], Type: Variable, Align: 16, Size: 8\n"
       "Offset: [SP-40], Type: Variable, Align: 8, Size: 8\nOffset: [SP-48], Type: Spill, Align: 8, Size: 8\n",
       { 1u, 1u, 16u, 8u, 1u }, { 1u, 1u, 16u, 8u, 1u } },
-    { "the same in a report with other names", BUSTER_EQ_TWO_LONGS,
+    { "the same in a report with other names", false, BUSTER_EQ_TWO_LONGS,
       "Function: f\nOffset: [SP-8], Type: S, Align: 16, Size: 8\nOffset: [SP-16], Type: S, Align: 16, Size: 8\nOffset: [SP-32], Type: V, Align: 16, Size: 8\n"
       "Offset: [SP-40], Type: V, Align: 8, Size: 8\nOffset: [SP-48], Type: S, Align: 8, Size: 8\n",
       { 1u, 1u, 1u, 1u, 1u }, { 1u, 16u, 16u, 16u, 8u } },
-    { "a local without a size", "%struct.E = type {}\ndefine dso_local void @f() #0 {\n  %1 = alloca %struct.E, align 1\n  %2 = alloca i64, align 16\n  %3 = alloca i64, align 8\n}\n",
+    { "a local without a size", false, "%struct.E = type {}\ndefine dso_local void @f() #0 {\n  %1 = alloca %struct.E, align 1\n  %2 = alloca i64, align 16\n  %3 = alloca i64, align 8\n}\n",
       "Function: f\nOffset: [SP-8], Type: Spill, Align: 16, Size: 8\nOffset: [SP-9], Type: Variable, Align: 1, Size: 1\nOffset: [SP-32], Type: Variable, Align: 16, Size: 8\n"
       "Offset: [SP-40], Type: Variable, Align: 8, Size: 8\n",
       { 1u, 1u, 16u, 8u }, { 1u, 1u, 16u, 8u } },
-    { "a slot that isn't in the IR", BUSTER_EQ_TWO_LONGS,
+    { "a slot that isn't in the IR", false, BUSTER_EQ_TWO_LONGS,
       "Function: f\nOffset: [SP-8], Type: Spill, Align: 16, Size: 8\nOffset: [SP-16], Type: Variable, Align: 16, Size: 8\nOffset: [SP-20], Type: Variable, Align: 4, Size: 4\n"
       "Offset: [SP-32], Type: Variable, Align: 8, Size: 8\n",
       { 8u, 8u, 1u, 8u }, { 16u, 16u, 1u, 16u } },
-    { "an argument on the stack", "%struct.T = type { [3 x i64] }\ndefine dso_local void @f(ptr noundef byval(%struct.T) align 8 %0) #0 {\n  %2 = alloca [3 x i64], align 16\n}\n",
+    { "an argument on the stack", false, "%struct.T = type { [3 x i64] }\ndefine dso_local void @f(ptr noundef byval(%struct.T) align 8 %0) #0 {\n  %2 = alloca [3 x i64], align 16\n}\n",
       "Function: f\nOffset: [SP+0], Type: Variable, Align: 16, Size: 24\nOffset: [SP-8], Type: Spill, Align: 16, Size: 8\nOffset: [SP-32], Type: Variable, Align: 16, Size: 24\n",
       { 8u, 1u, 8u }, { 8u, 1u, 8u } },
 };
@@ -1598,7 +1631,7 @@ static bool eq_test_slots(void)
     for (uint32_t i = 0u; i < count; i += 1u)
     {
         const EqSlotCase* const c = &eq_slot_cases[i];
-        EqFacts f = { 0 };
+        EqFacts f = { .asks = c->asks };
         eq_read_ir(&f, strdup(c->ir));
         eq_read_layout(&f, strdup(c->report));
         const EqIrFunction* const fn = eq_find_function(&f, "f", 1u);
@@ -1620,7 +1653,7 @@ static bool eq_test_slots(void)
         ok = ok && same;
         eq_free_facts(&f);
     }
-    printf("  slots      how far those of %u frames have to be aligned, one of which leaves it open where the locals are\n", count);
+    printf("  slots      how far those of %u frames have to be aligned, four of which leave that open\n", count);
     return ok;
 }
 
@@ -1650,8 +1683,14 @@ static bool eq_test_layout(const EqLoaded* l)
         }
     }
     ok = ok && found == 4u;
+    // The pairs' text has `_Alignas`, so the IR has to say what asks for it.
+    const bool says = l->facts.asks && l->facts.tells;
+    if (!says)
+    {
+        printf("wf_equiv: %s\n", l->facts.asks ? "clang's debug information isn't in the IR" : "nothing in the pairs' text asks for an alignment");
+    }
     printf(ok ? "  layout     clang's report has the four locals of a frame, each with its size where the code has it\n" : "wf_equiv: clang's report of the frame isn't as expected (%u of 4 locals)\n", found);
-    return ok;
+    return ok && says;
 }
 
 // The operands that vector instructions may have, for a test of every form. @ stands for the letter of the vectors' length, # for an

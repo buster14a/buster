@@ -804,6 +804,12 @@ static void eq_unit_path(const EqOptions* opt, uint32_t unit, const char* suffix
     snprintf(out, PATH_MAX, "%s/%u.%s", opt->dir, unit, suffix);
 }
 
+// Whether a unit with the preprocessed TEXT can ask for an alignment: with `_Alignas`, `alignas`, `aligned` or `__aligned__`.
+static bool eq_may_align(const char* text)
+{
+    return strstr(text, "lign") != NULL;
+}
+
 // Adds those of a unit's flags that are for a compiler and not for its preprocessor. Returns the count.
 static uint32_t eq_add_code_flags(const EqUnit* u, char** argv, uint32_t n)
 {
@@ -879,6 +885,7 @@ static bool eq_compile_with_clang(const EqOptions* opt, uint32_t number, const E
     // The IR first. Where it loads an _Atomic _Bool, clang makes the object from that IR with the calls that say so.
     char* const seen = ok ? eq_read_text(text) : NULL;
     const bool atomics = seen != NULL && (strstr(seen, "_Atomic") != NULL || strstr(seen, "__atomic_") != NULL);
+    const bool aligns = seen != NULL && eq_may_align(seen); // clang's debug information says what is aligned (eq_settle_locals)
     bool from_ir = false;
     free(seen);
     for (uint32_t pass = 0u; pass < 2u && ok; pass += 1u)
@@ -893,7 +900,7 @@ static bool eq_compile_with_clang(const EqOptions* opt, uint32_t number, const E
         n = eq_add_code_flags(u, argv, n);
         argv[n++] = last ? "-c" : "-S";
         argv[n++] = last ? "-Rpass-analysis=stack-frame-layout" : "-emit-llvm";
-        argv[n++] = last || atomics ? "-gline-tables-only" : "-g0";
+        argv[n++] = !last && aligns ? "-g" : last || atomics ? "-gline-tables-only" : "-g0";
         argv[n++] = "-fno-discard-value-names"; // of which those of bit-field accesses and of loads of a _Bool say something
         argv[n++] = from_ir ? marked : text;
         argv[n++] = "-o";
@@ -944,7 +951,7 @@ static void eq_compile_pair(const EqOptions* opt, uint32_t number, const EqUnit*
         }
         argv[n++] = pass == 1u ? "-S" : "-c";
         argv[n++] = pass == 1u ? "-emit-llvm" : "-Rpass-analysis=stack-frame-layout";
-        argv[n++] = pass == 1u ? "-g0" : "-gline-tables-only";
+        argv[n++] = pass == 1u ? "-g" : "-gline-tables-only"; // what asks for an alignment (eq_settle_locals)
         argv[n++] = version == 0u ? (char*)u->source : (char*)opt->second;
         argv[n++] = "-o";
         argv[n++] = pass == 1u ? ir : object;
@@ -1062,6 +1069,9 @@ static const char* eq_load_unit(const EqOptions* opt, EqLoaded* l, uint32_t unit
         eq_open_object(&l->clang, path);
         eq_unit_path(opt, unit, "ll", path);
         char* const ir = eq_read_text(path);
+        char* const text = eq_read_text(l->source.path);
+        l->facts.asks = text == NULL || eq_may_align(text);
+        free(text);
         eq_unit_path(opt, unit, "layout", path);
         char* const layout = eq_read_text(path);
         if (ir != NULL && layout != NULL)
