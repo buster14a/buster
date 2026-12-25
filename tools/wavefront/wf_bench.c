@@ -26,7 +26,8 @@
 //     (ET_EXEC/ET_DYN; rejects relocatable objects ET_REL) and fails unless every symbol of wfb_hot_syms has pairwise
 //     distinct (addr & 0xfff) within each arm and, given two arms, equal ones between them at each pad (#5237). The
 //     last symbol is buster-wf-opt's alone.
-//   - --corpora: the seven pinned corpora, a run of this tool each (wf_bench_corpora.c, #5992).
+//   - --corpora: the seven pinned corpora, a run of this tool each (wf_bench_corpora.c, #5992). `--corpora check` only compares
+//     them with wf_corpora.h.
 //   - --sweep: a change against its merge base on the 9700X at eight placements, for the 1% gate (wf_bench_sweep.c).
 #define _GNU_SOURCE
 #include <elf.h>
@@ -2666,9 +2667,9 @@ int main(int argc, char** argv)
             done = true;
             break;
         }
-        else if (strcmp(argv[i], "--corpora") == 0 && argc == 2)
+        else if (strcmp(argv[i], "--corpora") == 0 && (argc == 2 || (argc == 3 && strcmp(argv[2], "check") == 0)))
         {
-            result = wfb_corpora_main(argv[0]);
+            result = wfb_corpora_main(argv[0], argc == 3);
             done = true;
             break;
         }
@@ -2889,7 +2890,7 @@ int main(int argc, char** argv)
                             {
                                 if (cmd_idx < 0 || cmd_idx >= argc)
                                 {
-                                    fprintf(stderr, "usage: wf_bench [--self-test] [--corpora] [--sweep build DIR INPUTS [REV] | send DIR OWNER TITLE LINK | report DIR] [--check-placements BIN1 BIN2... [::: HEAD1 HEAD2...]] [--cpu N] [--reps N] [--perf-reps K] [--bytes B] [--label S] [-C dir] [--raw FILE] [--sibling-max PCT] [--perproc-list file | -- cmd... | --pair [--repeat N] [--copies N] [--copy-dir DIR] -- LABEL cmd... ::: LABEL cmd...]\n");
+                                    fprintf(stderr, "usage: wf_bench [--self-test] [--corpora [check]] [--sweep build DIR INPUTS [REV] | send DIR OWNER TITLE LINK | report DIR] [--check-placements BIN1 BIN2... [::: HEAD1 HEAD2...]] [--cpu N] [--reps N] [--perf-reps K] [--bytes B] [--label S] [-C dir] [--raw FILE] [--sibling-max PCT] [--perproc-list file | -- cmd... | --pair [--repeat N] [--copies N] [--copy-dir DIR] -- LABEL cmd... ::: LABEL cmd...]\n");
                                     result = 2;
                                     done = true;
                                 }

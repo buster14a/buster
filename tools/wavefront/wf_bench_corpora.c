@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // wf_bench --corpora, part of wf_bench.c: buster-wf-cc's throughput on the seven pinned corpora, 9700x.yml's "Benchmark
-// Wavefront throughput" and /bench's. From the repository root it runs wf_bench, this executable, once a corpus:
-// sqlite3.c, Lua's 33 units, musl's 1,336, c-testsuite's 220 and the RAD Debugger's raddbg, radbin and linker.
+// Wavefront throughput" and /bench's. From the repository root it runs wf_bench, this executable, once a corpus.
+// wf_corpora.h says what each corpus is: a run ends before it times anything if a file or a flag isn't the table's.
 //
 // The corpora are tools/ci/fetch-pinned.c's `wavefront` layout in $BUSTER_CAMPAIGN_DIRECTORY/wavefront-inputs, or
 // $BUSTER_WAVEFRONT_CORPUS, _LUA, _CTEST and _RAD. The compiler is build/buster-wf-cc, or with BENCH_HEAD_BINARY and
@@ -12,12 +12,15 @@
 // CPU it may use. --sweep (wf_bench_sweep.c) sets the rest: BENCH_WAVEFRONT_COPIES, the fresh copies an arm (1);
 // BENCH_WAVEFRONT_ONLY, the corpora to run, by label and separated by commas, where `shell` adds SQLite's shell.c;
 // BENCH_WAVEFRONT_RAW, a directory for each corpus's samples; and BENCH_WAVEFRONT_FLAGS, one more flag for the compiler.
-// Layout: wfb_words (arguments), wfb_corpora_units (the units' files), wfb_corpora_rad (the RAD Debugger's flags),
+//
+// `wf_bench --corpora check` times nothing: it prints what this machine's eight corpora have, and fails if one differs.
+// Layout: wfb_words (arguments), wfb_corpora_roots (where the corpora are, and the headers of the RAD Debugger's libraries),
 // wfb_corpora_run (one corpus), wfb_corpora_main.
 
-#include <dirent.h>
 #include <limits.h>
 #include <stdarg.h>
+
+#include "wf_corpora.h"
 
 typedef struct WfbWords WfbWords;
 struct WfbWords
@@ -87,72 +90,6 @@ static void wfb_words_all(WfbWords* words, const WfbWords* others)
     }
 }
 
-static int wfb_word_order(const void* left, const void* right)
-{
-    return strcmp(*(char* const*)left, *(char* const*)right);
-}
-
-// The directory's entries of `type` (S_IFREG, those whose names end in .c, or S_IFDIR), as paths in the bytes' order.
-static WfbWords wfb_corpora_entries(const char* directory, mode_t type)
-{
-    WfbWords paths = { 0 };
-    DIR* stream = opendir(directory);
-    for (struct dirent* entry = stream != NULL ? readdir(stream) : NULL; entry != NULL; entry = readdir(stream))
-    {
-        char* path = wfb_text("%s/%s", directory, entry->d_name);
-        const size_t length = strlen(entry->d_name);
-        const bool source = length > 2u && strcmp(entry->d_name + length - 2u, ".c") == 0;
-        const bool dots = strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0;
-        struct stat status;
-        if (!dots && lstat(path, &status) == 0 && (status.st_mode & S_IFMT) == type && (type != S_IFREG || source))
-        {
-            wfb_word(&paths, path);
-        }
-    }
-    if (stream != NULL)
-    {
-        closedir(stream);
-    }
-    if (paths.count != 0u)
-    {
-        qsort(paths.items, paths.count, sizeof(paths.items[0]), wfb_word_order);
-    }
-    return paths;
-}
-
-static const char* wfb_base_name(const char* path)
-{
-    const char* slash = strrchr(path, '/');
-    return slash != NULL ? slash + 1 : path;
-}
-
-// Adds the directory's C files, but `except` and, with `once`, those whose name one of the units has already.
-static void wfb_corpora_units(WfbWords* units, const char* directory, const char* except, bool once)
-{
-    const WfbWords files = wfb_corpora_entries(directory, S_IFREG);
-    for (size_t i = 0u; i < files.count; i += 1u)
-    {
-        const char* name = wfb_base_name(files.items[i]);
-        bool wanted = except == NULL || strcmp(name, except) != 0;
-        for (size_t k = 0u; once && wanted && k < units->count; k += 1u)
-        {
-            wanted = strcmp(wfb_base_name(units->items[k]), name) != 0;
-        }
-        if (wanted)
-        {
-            wfb_word(units, files.items[i]);
-        }
-    }
-}
-
-static void wfb_corpora_expect(const WfbWords* units, size_t count, const char* what)
-{
-    if (units->count != count)
-    {
-        wfb_corpora_die("expected %zu %s units, got %zu", count, what, units->count);
-    }
-}
-
 // What a shell command prints, without its last line end; an empty text where it fails.
 static char* wfb_corpora_ask(const char* command)
 {
@@ -165,13 +102,11 @@ static char* wfb_corpora_ask(const char* command)
     return wfb_text("%s", answered ? text : "");
 }
 
-// The RAD Debugger's flags, from its build directory: with the 9700X's frozen headers beside it, or this machine's.
-static WfbWords wfb_corpora_rad(const char* root)
+// The flags for the headers of the RAD Debugger's libraries and of the system, from its build directory: the 9700X's frozen
+// ones beside it, or this machine's.
+static WfbWords wfb_corpora_headers(const char* root)
 {
     WfbWords flags = { 0 };
-    wfb_words(&flags, "-c", "-w", "-O0", "-mcx16", "-DBUILD_DEBUG=1", "-D_GNU_SOURCE", "-D_USE_MATH_DEFINES", "-Dstrdup=_strdup", "-Dgnu_printf=printf",
-              "-DLNX_WM_ICON=1", "-DBUILD_GIT_HASH=\"5b0d5f6\"", "-DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103", "-nostdinc", "-I../src",
-              "-I../local", NULL);
     struct stat status;
     if (stat(wfb_text("%s/headers/gui", root), &status) == 0 && S_ISDIR(status.st_mode))
     {
@@ -267,6 +202,38 @@ static const char* wfb_corpora_setting(const char* name, const char* fallback)
     return value != NULL && value[0] != '\0' ? value : fallback;
 }
 
+// Where this machine has the corpora.
+static WfCorporaRoots wfb_corpora_roots(void)
+{
+    const char* inputs = wfb_text("%s/wavefront-inputs", wfb_corpora_setting("BUSTER_CAMPAIGN_DIRECTORY", ""));
+    const char* rad = wfb_corpora_setting("BUSTER_WAVEFRONT_RAD", inputs);
+    const char* nested = wfb_text("%s/raddebugger", rad);
+    const WfbWords headers = wfb_corpora_headers(rad);
+    struct stat status;
+    return (WfCorporaRoots){
+        .corpus = wfb_corpora_setting("BUSTER_WAVEFRONT_CORPUS", wfb_text("%s/corpus", inputs)),
+        .lua = wfb_corpora_setting("BUSTER_WAVEFRONT_LUA", wfb_text("%s/lua/src", inputs)),
+        .ctest = wfb_corpora_setting("BUSTER_WAVEFRONT_CTEST", wfb_text("%s/c-testsuite/tests/single-exec", inputs)),
+        .rad = stat(nested, &status) == 0 && S_ISDIR(status.st_mode) ? nested : rad,
+        .headers = headers.items,
+        .header_count = (uint32_t)headers.count,
+    };
+}
+
+// Prints what a corpus has. False, with what is wrong, if it isn't the table's.
+static bool wfb_corpora_is_right(const WfCorpus* corpus)
+{
+    char hash[17];
+    const char* wrong = wf_corpora_check(corpus, hash);
+    printf("inputs of %s: %u units, hash %s\n", corpus->kind->label, corpus->units.count, hash);
+    if (wrong != NULL)
+    {
+        fflush(stdout);
+        fprintf(stderr, "wavefront bench: %s\n", wrong);
+    }
+    return wrong == NULL;
+}
+
 // buster-wf-cc beside the executable that `name` names, or this tree's.
 static const char* wfb_corpora_compiler(const char* name, const char* own)
 {
@@ -287,8 +254,13 @@ static bool wfb_corpora_named(const char* only, const char* label)
     return named;
 }
 
-static int wfb_corpora_main(const char* self)
+// With CHECK it only says what the corpora have.
+static int wfb_corpora_main(const char* self, bool check)
 {
+    // The order that they are timed in.
+    static const WfCorpusId order[WF_CORPORA] = {
+        WF_CORPUS_SQLITE3, WF_CORPUS_LUA33, WF_CORPUS_MUSL1336, WF_CORPUS_CTEST220, WF_CORPUS_RADDBG, WF_CORPUS_RADBIN, WF_CORPUS_LNK, WF_CORPUS_SHELL,
+    };
     cpu_set_t allowed;
     CPU_ZERO(&allowed);
     int cpu = 0;
@@ -305,79 +277,24 @@ static int wfb_corpora_main(const char* self)
     {
         wfb_corpora_die("can't read the working directory");
     }
-    const char* inputs = wfb_text("%s/wavefront-inputs", wfb_corpora_setting("BUSTER_CAMPAIGN_DIRECTORY", ""));
-    const char* corpus = wfb_corpora_setting("BUSTER_WAVEFRONT_CORPUS", wfb_text("%s/corpus", inputs));
-    const char* rad_root = wfb_corpora_setting("BUSTER_WAVEFRONT_RAD", inputs);
     const char* own = wfb_text("%s/build/buster-wf-cc", here);
     const bool pair = wfb_corpora_setting("BENCH_HEAD_BINARY", "")[0] != '\0';
-
-    WfbWords lua = { 0 };
-    WfbWords musl = { 0 };
-    WfbWords ctest = { 0 };
-    wfb_corpora_units(&lua, wfb_corpora_setting("BUSTER_WAVEFRONT_LUA", wfb_text("%s/lua/src", inputs)), "luac.c", false);
-    wfb_corpora_expect(&lua, 33u, "Lua");
-    // musl's x86_64 sources stand in for the generic ones of the same name.
-    const WfbWords parts = wfb_corpora_entries(wfb_text("%s/libc/musl/src", corpus), S_IFDIR);
-    for (size_t pass = 0u; pass < 2u; pass += 1u)
+    const char* only = check ? "sqlite3,shell,lua33,musl1336,ctest220,raddbg,radbin,lnk" : wfb_corpora_setting("BENCH_WAVEFRONT_ONLY", "");
+    const char* flag = wfb_corpora_setting("BENCH_WAVEFRONT_FLAGS", "");
+    const WfCorporaRoots roots = wfb_corpora_roots();
+    WfCorpus corpora[WF_CORPORA];
+    bool right = true;
+    for (size_t i = 0u; i < WF_CORPORA; i += 1u)
     {
-        for (size_t i = 0u; i < parts.count; i += 1u)
-        {
-            wfb_corpora_units(&musl, wfb_text("%s%s", parts.items[i], pass == 0u ? "/x86_64" : ""), NULL, true);
-        }
-    }
-    wfb_corpora_expect(&musl, 1336u, "musl");
-    wfb_corpora_units(&ctest, wfb_corpora_setting("BUSTER_WAVEFRONT_CTEST", wfb_text("%s/c-testsuite/tests/single-exec", inputs)), NULL, false);
-    wfb_corpora_expect(&ctest, 220u, "c-testsuite");
-    struct stat status;
-    const char* nested = wfb_text("%s/raddebugger", rad_root);
-    const char* rad_build = wfb_text("%s/build", stat(nested, &status) == 0 && S_ISDIR(status.st_mode) ? nested : rad_root);
-    if (mkdir(rad_build, 0777) != 0 && errno != EEXIST)
-    {
-        wfb_corpora_die("can't make %s", rad_build);
+        corpora[i] = wf_corpora_load(&roots, order[i]);
+        right = (!wfb_corpora_named(only, corpora[i].kind->label) || wfb_corpora_is_right(&corpora[i])) && right;
     }
 
     char work[] = "/dev/shm/wavefront-bench.XXXXXX";
-    if (mkdtemp(work) == NULL)
+    if (right && !check && mkdtemp(work) == NULL)
     {
         wfb_corpora_die("can't make a directory in /dev/shm");
     }
-    static const char* const directories[] = { "sqlite", "lua", "musl", "ctest", "rad" };
-    char* made[5];
-    for (size_t i = 0u; i < 5u; i += 1u)
-    {
-        made[i] = wfb_text("%s/%s", work, directories[i]);
-        mkdir(made[i], 0777);
-    }
-    WfbWords sqlite = { 0 };
-    wfb_words(&sqlite, "-w", "-c", "-DSQLITE_THREADSAFE=0", "-DSQLITE_OMIT_LOAD_EXTENSION", wfb_text("-I%s/sqlite", corpus), wfb_text("%s/sqlite/sqlite3.c", corpus),
-              "-o", wfb_text("%s/sqlite3.o", made[0]), NULL);
-    WfbWords shell = { 0 };
-    wfb_words(&shell, "-w", "-c", wfb_text("-I%s/sqlite", corpus), wfb_text("%s/sqlite/shell.c", corpus), "-o", wfb_text("%s/shell.o", made[0]), NULL);
-    WfbWords lua_all = { 0 };
-    wfb_words(&lua_all, "-w", "-std=gnu99", "-DLUA_COMPAT_5_3", "-DLUA_USE_LINUX", "-c", NULL);
-    wfb_words_all(&lua_all, &lua);
-    WfbWords musl_all = { 0 };
-    wfb_words(&musl_all, "-w", "-std=c99", "-nostdinc", "-ffreestanding", "-D_XOPEN_SOURCE=700", wfb_text("-I%s/libc/musl/arch/x86_64", corpus),
-              wfb_text("-I%s/libc/musl/arch/generic", corpus), wfb_text("-I%s/musl-generated/obj/src/internal", corpus), wfb_text("-I%s/libc/musl/src/include", corpus),
-              wfb_text("-I%s/libc/musl/src/internal", corpus), wfb_text("-I%s/musl-generated/obj/include", corpus), wfb_text("-I%s/libc/musl/include", corpus), "-c",
-              NULL);
-    wfb_words_all(&musl_all, &musl);
-    WfbWords ctest_all = { 0 };
-    wfb_words(&ctest_all, "-w", "-c", NULL);
-    wfb_words_all(&ctest_all, &ctest);
-    const WfbWords rad_flags = wfb_corpora_rad(rad_root);
-    WfbWords rad[3] = { 0 };
-    static const char* const rad_units[][2] = {
-        { "../src/raddbg/raddbg_main.c", "raddbg.o" },
-        { "../src/radbin/radbin_main.c", "radbin.o" },
-        { "../src/linker/lnk.c", "lnk.o" },
-    };
-    for (size_t i = 0u; i < 3u; i += 1u)
-    {
-        wfb_words_all(&rad[i], &rad_flags);
-        wfb_words(&rad[i], rad_units[i][0], "-o", wfb_text("%s/%s", made[4], rad_units[i][1]), NULL);
-    }
-
     const WfbCorpora run = {
         .self = self,
         .cpu = wfb_text("%d", cpu),
@@ -389,40 +306,43 @@ static int wfb_corpora_main(const char* self)
         .copies = wfb_corpora_setting("BENCH_WAVEFRONT_COPIES", "1"),
         .raw = wfb_corpora_setting("BENCH_WAVEFRONT_RAW", ""),
     };
-    const struct
+    int result = right ? 0 : 1;
+    char* made[WF_CORPORA] = { NULL };
+    for (size_t i = 0u; result == 0 && !check && i < WF_CORPORA; i += 1u)
     {
-        const char* label;
-        const char* bytes;
-        const char* directory;
-        WfbWords* arguments;
-    } corpora[] = {
-        { "sqlite3", "9507037", made[0], &sqlite },
-        { "lua33", "0", made[1], &lua_all },
-        { "musl1336", "0", made[2], &musl_all },
-        { "ctest220", "0", made[3], &ctest_all },
-        { "raddbg", "0", rad_build, &rad[0] },
-        { "radbin", "0", rad_build, &rad[1] },
-        { "lnk", "0", rad_build, &rad[2] },
-        { "shell", "1182638", made[0], &shell },
-    };
-    const char* only = wfb_corpora_setting("BENCH_WAVEFRONT_ONLY", "");
-    const char* flag = wfb_corpora_setting("BENCH_WAVEFRONT_FLAGS", "");
-    int result = 0;
-    for (size_t i = 0u; result == 0 && i < sizeof(corpora) / sizeof(corpora[0]); i += 1u)
-    {
-        if (wfb_corpora_named(only, corpora[i].label))
+        const WfCorpus* const corpus = &corpora[i];
+        const char* label = corpus->kind->label;
+        if (wfb_corpora_named(only, label))
         {
+            made[i] = wfb_text("%s/%s", work, label);
+            if (mkdir(made[i], 0777) != 0 || (corpus->directory != NULL && mkdir(corpus->directory, 0777) != 0 && errno != EEXIST))
+            {
+                wfb_corpora_die("can't make the directories for %s", label);
+            }
+            WfbWords arguments = { 0 };
+            for (uint32_t k = 0u; k < corpus->flags.count; k += 1u)
+            {
+                wfb_word(&arguments, corpus->flags.items[k]);
+            }
+            for (uint32_t k = 0u; k < corpus->units.count; k += 1u)
+            {
+                wfb_word(&arguments, corpus->units.items[k]);
+            }
+            if (corpus->units.count == 1u)
+            {
+                wfb_words(&arguments, "-o", wfb_text("%s/%s.o", made[i], label), NULL);
+            }
             if (flag[0] != '\0')
             {
-                wfb_word(corpora[i].arguments, flag);
+                wfb_word(&arguments, flag);
             }
-            result = wfb_corpora_run(&run, corpora[i].label, corpora[i].bytes, corpora[i].directory, corpora[i].arguments);
+            result = wfb_corpora_run(&run, label, corpus->kind->bytes, corpus->directory != NULL ? corpus->directory : made[i], &arguments);
         }
     }
     // The compiles' objects, one level down.
-    for (size_t i = 0u; i < 5u; i += 1u)
+    for (size_t i = 0u; i < WF_CORPORA; i += 1u)
     {
-        DIR* stream = opendir(made[i]);
+        DIR* stream = made[i] != NULL ? opendir(made[i]) : NULL;
         for (struct dirent* entry = stream != NULL ? readdir(stream) : NULL; entry != NULL; entry = readdir(stream))
         {
             unlinkat(dirfd(stream), entry->d_name, 0);
@@ -430,10 +350,10 @@ static int wfb_corpora_main(const char* self)
         if (stream != NULL)
         {
             closedir(stream);
+            rmdir(made[i]);
         }
-        rmdir(made[i]);
     }
-    if (rmdir(work) != 0)
+    if (right && !check && rmdir(work) != 0)
     {
         fprintf(stderr, "wavefront bench: can't remove %s\n", work);
     }

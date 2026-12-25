@@ -1482,10 +1482,10 @@ static int same_revisions(const char* directory, const char* base, const char* h
     for (int arm = 0; arm < 2; arm += 1)
     {
         // Each tree has its own flags. The configured build says how it compiles the linker.
-        commands[count] = same_text("set -e; rm -rf '%s/%s' '%s/%s.out'; mkdir -p '%s/%s' '%s/%s.out'; git archive -o '%s/%s.tar' \"%s\"; tar -xf '%s/%s.tar' -C '%s/%s'; rm '%s/%s.tar'; cd '%s/%s'; "
+        commands[count] = same_text("set -e; rm -rf '%s/%s' '%s/%s.out'; mkdir -p '%s/%s' '%s/%s.out'; git archive -o '%s/%s.tar' \"%s\"; echo \"$(git rev-parse \"%s^{commit}\") $(git rev-parse \"%s^{tree}\")\" > '%s/%s.out/revision'; tar -xf '%s/%s.tar' -C '%s/%s'; rm '%s/%s.tar'; cd '%s/%s'; "
                                     "BUSTER_HOST_ARCH=${BUSTER_HOST_ARCH:-znver5} ./build.sh print-host-flags | tr '\\0' ' ' > ../%s.out/host; "
                                     "BUSTER_HOST_ARCH=${BUSTER_HOST_ARCH:-znver5} BUSTER_DEBUG_INFO=0 ./build.sh configure --config Release; ls -d build/cmake/*/ > ../%s.out/tree",
-                                    directory, arms[arm], directory, arms[arm], directory, arms[arm], directory, arms[arm], directory, arms[arm], revisions[arm], directory, arms[arm],
+                                    directory, arms[arm], directory, arms[arm], directory, arms[arm], directory, arms[arm], directory, arms[arm], revisions[arm], revisions[arm], revisions[arm], directory, arms[arm], directory, arms[arm],
                                     directory, arms[arm], directory, arms[arm], directory, arms[arm], arms[arm], arms[arm]);
         logs[count] = same_text("%s/%s.log", directory, arms[arm]);
         count += 1;
@@ -1552,6 +1552,15 @@ static int same_revisions(const char* directory, const char* base, const char* h
             same = compare_listings(program->name, same_text("%s.s", b), same_text("%s.s", h), rules, false) && same;
             same = compare_images(b, h, rules, program->hot, hot, same_file, false, &moves) && same;
         }
+    }
+    // What was compared, for a record: other tools print the same hashes of these programs.
+    fflush(stdout);
+    if (system(same_text("cd '%s' && for a in base head; do echo \"$a: commit $(cut -d' ' -f1 $a.out/revision), tree $(cut -d' ' -f2 $a.out/revision)\" && "
+                         "(cd $a.out && for p in *.s; do sha256sum \"${p%%.s}\" | cut -c1-16,65- | sed 's/^/  /'; done); done && "
+                         "echo \"clang: $(clang --version | head -n 1), $(sha256sum \"$(readlink -f \"$(command -v clang)\")\" | cut -c1-16)\"",
+                         directory)) != 0)
+    {
+        same_die("can't say which revisions these are");
     }
     printf(same ? "The programs have the same code.\n" : "The programs differ.\n");
     return same ? 0 : 1;

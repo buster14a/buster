@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// The gate of wf_objcheck (#5837), which wf_gates.c includes: both paths' objects for SQLite, Lua, musl, c-testsuite, RAD's
-// raddbg_main.c and the value fixtures, and clang -O0's for Lua and c-testsuite, are well formed but for what
+// The gate of wf_objcheck (#5837), which wf_gates.c includes: both paths' objects for the eight corpora (wf_corpora.h), Lua's
+// luac.c and the value fixtures, and clang -O0's for Lua and c-testsuite, are well formed but for what
 // tests/wavefront/objcheck/expected.tsv lists, and the checker rejects every fault seeded in shapes.c's objects. buster-wf-opt
 // also writes its own record of each object (#6014), and the two records of an object must have its hash and count the same
 // functions. With --parent-cc and --parent-opt the drivers of another revision compile the same units, and their objects must
 // be the same bytes (#6269).
+
+#include "wf_corpora.h"
 
 // ---------------------------------------------------------------------------
 // Gate 10: the objects (#5837)
@@ -19,20 +21,26 @@
 #define BUSTER_WF_OC_LEVELS 2u
 #define BUSTER_WF_OC_ALL_MODES (BUSTER_WF_OC_PARENT + BUSTER_WF_OC_LEVELS)
 
+// The corpora stand first, by their numbers in wf_corpora.h. The rest are this gate's own.
 enum WfOcGroup
 {
-    WF_OC_SHAPES,
+    WF_OC_CORPORA = WF_CORPORA,
+    WF_OC_SHAPES = WF_OC_CORPORA,
     WF_OC_VALUES,
     WF_OC_STRICT, // asm_ident.c, whose identifier is GNU C's keyword
-    WF_OC_CTEST,
-    WF_OC_LUA,
-    WF_OC_SQLITE,
-    WF_OC_MUSL,
-    WF_OC_RAD,
+    WF_OC_LUAC,   // Lua's other program
     WF_OC_GROUPS,
 };
-static const char* const wf_oc_groups[WF_OC_GROUPS] = { "shapes", "values", "values_c17", "ctest", "lua", "sqlite", "musl", "rad" };
+static const char* const wf_oc_own_groups[WF_OC_GROUPS - WF_OC_CORPORA] = { "shapes", "values", "values_c17", "luac" };
 static const char* const wf_oc_modes[BUSTER_WF_OC_ALL_MODES] = { "O0", "O2", "clang-O0", "parent-O0", "parent-O2" };
+
+// Filled before the pool's workers start.
+static WfCorpus wf_oc_corpora[WF_CORPORA];
+
+static const char* wf_oc_group(uint32_t group)
+{
+    return group < WF_OC_CORPORA ? wf_corpus_kinds[group].label : wf_oc_own_groups[group - WF_OC_CORPORA];
+}
 
 typedef struct WfOcUnit WfOcUnit;
 struct WfOcUnit
@@ -67,7 +75,7 @@ static void wf_oc_add(const char* source, enum WfOcGroup group, uint32_t modes)
 
 static void wf_oc_dir(const WfOptPool* pool, uint32_t mode, enum WfOcGroup group, char out[PATH_MAX])
 {
-    snprintf(out, PATH_MAX, "%.3000s/%s/%s", pool->dir, wf_oc_modes[mode], wf_oc_groups[group]);
+    snprintf(out, PATH_MAX, "%.3000s/%s/%s", pool->dir, wf_oc_modes[mode], wf_oc_group((uint32_t)group));
 }
 
 // The name that a compiler gives the object of SOURCE.
@@ -144,42 +152,24 @@ static void wf_oc_run_record(const WfOptPool* pool, uint32_t item, char out[PATH
     snprintf(out, PATH_MAX, "%.3000s/%s/%u.jsonl", pool->dir, wf_oc_modes[wf_oc_runs[item].mode], item);
 }
 
-// Adds the flags that GROUP's units need to AV, from K on. DIRS has the texts made for them. Returns the count.
-static uint32_t wf_oc_flags(const WfGateCfg* cfg, enum WfOcGroup group, char** av, uint32_t k, char dirs[7][PATH_MAX])
+// Where GROUP's units have to be compiled, or null for anywhere: the RAD Debugger's name their files from its build directory.
+// Those get their objects by name, one unit a run.
+static const char* wf_oc_place(enum WfOcGroup group)
 {
-    static const char* const lua[3] = { "-std=gnu99", "-DLUA_COMPAT_5_3", "-DLUA_USE_LINUX" };
-    static const char* const musl_flags[4] = { "-std=c99", "-nostdinc", "-ffreestanding", "-D_XOPEN_SOURCE=700" };
-    static const char* const musl_dirs[7] = {
-        "libc/musl/arch/x86_64", "libc/musl/arch/generic", "musl-generated/obj/src/internal", "libc/musl/src/include",
-        "libc/musl/src/internal", "musl-generated/obj/include", "libc/musl/include",
-    };
-    if (group == WF_OC_RAD)
+    return group < WF_OC_CORPORA ? wf_oc_corpora[group].directory : NULL;
+}
+
+// Adds the flags that GROUP's units need to AV, from K on. Returns the count.
+static uint32_t wf_oc_flags(enum WfOcGroup group, char** av, uint32_t k)
+{
+    const WfCorpus* const corpus = group < WF_OC_CORPORA ? &wf_oc_corpora[group] : group == WF_OC_LUAC ? &wf_oc_corpora[WF_CORPUS_LUA33] : NULL;
+    for (uint32_t i = 0u; corpus != NULL && i < corpus->flags.count; i += 1u)
     {
-        av[k++] = "-mcx16";
-        k = wf_rad_args(cfg, av, k, "", "") - 3u; // without the unit and its object
-    }
-    for (uint32_t i = 0u; i < 3u && group == WF_OC_LUA; i += 1u)
-    {
-        av[k++] = (char*)lua[i];
-    }
-    for (uint32_t i = 0u; i < 4u && group == WF_OC_MUSL; i += 1u)
-    {
-        av[k++] = (char*)musl_flags[i];
-    }
-    for (uint32_t i = 0u; i < 7u && group == WF_OC_MUSL; i += 1u)
-    {
-        snprintf(dirs[i], PATH_MAX, "-I%.3000s/%s", cfg->corpus, musl_dirs[i]);
-        av[k++] = dirs[i];
+        av[k++] = corpus->flags.items[i];
     }
     if (group == WF_OC_STRICT)
     {
         av[k++] = "-std=c17";
-    }
-    if (group == WF_OC_SQLITE)
-    {
-        snprintf(dirs[0], PATH_MAX, "-I%.3000s/sqlite", cfg->corpus);
-        av[k++] = dirs[0];
-        av[k++] = "-DSQLITE_THREADSAFE=0";
     }
     return k;
 }
@@ -189,10 +179,10 @@ static bool wf_oc_compile(const WfOptPool* pool, uint32_t item)
     const WfGateCfg* const cfg = pool->cfg;
     const WfOcRun* const r = &wf_oc_runs[item];
     const WfOcUnit* const u = &wf_oc_units[r->first];
-    char inc[7][PATH_MAX];
     char dir[PATH_MAX], log[PATH_MAX], object[PATH_MAX + 256], name[256], record[PATH_MAX], verify[PATH_MAX + 32];
-    char* av[96];
+    char* av[128];
     uint32_t k = 0u;
+    const char* const place = wf_oc_place(u->group);
     wf_oc_dir(pool, r->mode, u->group, dir);
     snprintf(log, sizeof(log), "%s/objcheck.log", cfg->tmp_dir); // the worker's own: wf_opt_pool_run gives it another tmp_dir
     const bool parent = r->mode >= BUSTER_WF_OC_PARENT;
@@ -200,7 +190,8 @@ static bool wf_oc_compile(const WfOptPool* pool, uint32_t item)
     av[k++] = (char*)(r->mode == 2u ? cfg->clang_bin : optimizing ? (parent ? cfg->parent_opt_bin : cfg->wf_opt_cc_bin) : parent ? cfg->parent_cc_bin : cfg->wf_cc_bin);
     av[k++] = "-w";
     av[k++] = "-c";
-    av[k++] = optimizing ? "-O2" : "-O0";
+    k = wf_oc_flags(u->group, av, k);
+    av[k++] = optimizing ? "-O2" : "-O0"; // behind the corpus's own
     if (optimizing)
     {
         wf_oc_run_record(pool, item, record);
@@ -211,12 +202,11 @@ static bool wf_oc_compile(const WfOptPool* pool, uint32_t item)
     {
         av[k++] = "-fno-pic";
     }
-    k = wf_oc_flags(cfg, u->group, av, k, inc);
     for (uint32_t i = 0u; i < r->count; i += 1u)
     {
         av[k++] = wf_oc_units[r->first + i].source;
     }
-    if (u->group == WF_OC_RAD)
+    if (place != NULL)
     {
         wf_oc_object(u->source, name);
         snprintf(object, sizeof(object), "%s/%s", dir, name);
@@ -224,7 +214,7 @@ static bool wf_oc_compile(const WfOptPool* pool, uint32_t item)
         av[k++] = object;
     }
     av[k] = NULL;
-    const bool ok = wf_run_proc(av, u->group == WF_OC_RAD ? cfg->rad_build : dir, NULL, log, log, NULL, 0u, 240u) == 0;
+    const bool ok = wf_run_proc(av, place != NULL ? place : dir, NULL, log, log, NULL, 0u, 240u) == 0;
     if (!ok)
     {
         fprintf(stderr, "[objcheck] FAIL: %s can't compile %s or one of the %u after it:\n", wf_oc_modes[r->mode], u->source, r->count - 1u);
@@ -349,7 +339,7 @@ static bool wf_oc_rows_fit(const WfOcRow* made, uint32_t made_count, const WfOcR
         {
             char name[256], place[320];
             wf_oc_object(wf_oc_units[i].source, name);
-            snprintf(place, sizeof(place), "%s/%s/%s", wf_oc_modes[1], wf_oc_groups[wf_oc_units[i].group], name);
+            snprintf(place, sizeof(place), "%s/%s/%s", wf_oc_modes[1], wf_oc_group((uint32_t)wf_oc_units[i].group), name);
             if (at >= made_count || !wf_oc_ends(made[at].object, name))
             {
                 snprintf(why, 512u, "%s has no record from buster-wf-opt in its place", place);
@@ -461,22 +451,18 @@ static uint32_t wf_oc_units_of(enum WfOcGroup group, const char* name)
     return count;
 }
 
-// Whether the units are the whole inventory, each once: the pinned corpora's counts, and every value fixture that
-// the values suite lists (wf_vl_units). A file of that directory that isn't a unit is one of
-// wf_oc_is_no_unit's. WHY says what is wrong.
+// Whether the units are the whole inventory, each once: wf_corpora.h's counts, and every value fixture that the values suite
+// lists (wf_vl_units). A file of that directory that isn't a unit is one of wf_oc_is_no_unit's. WHY says what is wrong.
 static bool wf_oc_reconcile(char why[256])
 {
-    // Lua's 33 units of its link and luac.c; musl's are wf_collect_musl_files', by name.
-    static const uint32_t pinned[WF_OC_GROUPS] = {
-        [WF_OC_SHAPES] = 1u, [WF_OC_STRICT] = 1u, [WF_OC_CTEST] = 220u, [WF_OC_LUA] = 34u, [WF_OC_SQLITE] = 1u, [WF_OC_MUSL] = 1336u, [WF_OC_RAD] = 1u,
-    };
     why[0] = '\0';
     for (uint32_t g = 0u; g < WF_OC_GROUPS; g += 1u)
     {
         const uint32_t have = wf_oc_units_of((enum WfOcGroup)g, NULL);
-        if (g != WF_OC_VALUES && have != pinned[g])
+        const uint32_t pinned = g < WF_OC_CORPORA ? wf_corpus_kinds[g].units : 1u;
+        if (g != WF_OC_VALUES && have != pinned)
         {
-            snprintf(why, 256u, "%s has %u units and not %u", wf_oc_groups[g], have, pinned[g]);
+            snprintf(why, 256u, "%s has %u units and not %u", wf_oc_group(g), have, pinned);
         }
     }
     // Two units of one name would have one object.
@@ -485,7 +471,7 @@ static bool wf_oc_reconcile(char why[256])
         const char* const name = strrchr(wf_oc_units[i].source, '/') + 1;
         if (wf_oc_units_of(wf_oc_units[i].group, name) != 1u)
         {
-            snprintf(why, 256u, "%s has %.100s more than once", wf_oc_groups[wf_oc_units[i].group], name);
+            snprintf(why, 256u, "%s has %.100s more than once", wf_oc_group((uint32_t)wf_oc_units[i].group), name);
         }
     }
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_vl_units); i += 1u)
@@ -540,29 +526,94 @@ static bool wf_oc_reconcile_control(void)
     return ok;
 }
 
+// Whether a corpus that isn't the table's is found: Lua's with the same files elsewhere passes, and with one byte of a unit or
+// of a header changed, another file in a unit's place, or a flag that is another one or gone, fails.
+static bool wf_oc_corpora_control(const WfOptPool* pool)
+{
+    static const char* const names[2] = { "lapi.c", "luaconf.h" };
+    char copy[PATH_MAX], hash[17];
+    snprintf(copy, sizeof(copy), "%.3000s/lua-copy", pool->dir);
+    WfCorporaRoots roots = *wf_oc_corpora[WF_CORPUS_LUA33].roots;
+    char* av[] = { "/bin/cp", "-r", (char*)roots.lua, copy, NULL };
+    bool ok = wf_run_proc(av, NULL, NULL, NULL, NULL, NULL, 0u, 60u) == 0;
+    roots.lua = copy;
+    WfCorpus corpus = wf_corpora_load(&roots, WF_CORPUS_LUA33);
+    ok = ok && wf_corpora_check(&corpus, hash) == NULL;
+    for (uint32_t i = 0u; ok && i < 2u; i += 1u)
+    {
+        FILE* const file = fopen(wf_corpora_text("%s/%s", copy, names[i]), "r+b");
+        const int byte = file != NULL && fseek(file, 100L, SEEK_SET) == 0 ? fgetc(file) : EOF;
+        ok = byte != EOF && fseek(file, 100L, SEEK_SET) == 0 && fputc(byte ^ 1, file) != EOF && fflush(file) == 0 && wf_corpora_check(&corpus, hash) != NULL;
+        ok = ok && fseek(file, 100L, SEEK_SET) == 0 && fputc(byte, file) != EOF;
+        ok = (file == NULL || fclose(file) == 0) && ok && wf_corpora_check(&corpus, hash) == NULL;
+    }
+    char* const unit = corpus.units.count != 0u ? corpus.units.items[0] : NULL;
+    if (ok)
+    {
+        corpus.units.items[0] = wf_corpora_text("%s/luac.c", copy);
+        ok = wf_corpora_check(&corpus, hash) != NULL;
+        corpus.units.items[0] = unit;
+    }
+    for (uint32_t i = 0u; ok && i < corpus.flags.count; i += 1u)
+    {
+        char* const flag = corpus.flags.items[i];
+        corpus.flags.items[i] = wf_corpora_text("%sX", flag);
+        ok = wf_corpora_check(&corpus, hash) != NULL;
+        corpus.flags.items[i] = flag;
+    }
+    corpus.flags.count -= ok ? 1u : 0u;
+    ok = ok && wf_corpora_check(&corpus, hash) != NULL;
+    if (!ok)
+    {
+        fprintf(stderr, "[objcheck] FAIL: the corpora's check misses another file, header or flag, or refuses a copy\n");
+    }
+    return ok;
+}
+
+// Loads the eight corpora from cfg's directories and compares each with the table.
+static bool wf_oc_load(const WfGateCfg* cfg, WfCorporaRoots* roots)
+{
+    // What wf_corpora.h has of the RAD Debugger's flags stands first in cfg's: -nostdinc, -I../src and -I../local.
+    *roots = (WfCorporaRoots){ .corpus = cfg->corpus, .lua = cfg->lua_src, .ctest = cfg->ctest, .rad = cfg->rad_tree, .headers = cfg->rad_inc + 3, .header_count = cfg->rad_inc_count - 3u };
+    bool ok = cfg->rad_inc_count > 3u && strcmp(cfg->rad_inc[2], "-I../local") == 0;
+    for (uint32_t c = 0u; c < WF_CORPORA; c += 1u)
+    {
+        char hash[17];
+        wf_oc_corpora[c] = wf_corpora_load(roots, (WfCorpusId)c);
+        const char* const wrong = wf_corpora_check(&wf_oc_corpora[c], hash);
+        if (wrong != NULL)
+        {
+            fprintf(stderr, "[corpora] FAIL: %s\n", wrong);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
 // Adds every group's units, the largest first, so that no worker ends with one of them.
 static bool wf_oc_collect(const WfGateCfg* cfg)
 {
+    static const WfCorpusId order[WF_CORPORA] = {
+        WF_CORPUS_RADDBG, WF_CORPUS_SQLITE3, WF_CORPUS_RADBIN, WF_CORPUS_LNK, WF_CORPUS_SHELL, WF_CORPUS_CTEST220, WF_CORPUS_LUA33, WF_CORPUS_MUSL1336,
+    };
     char path[PATH_MAX + 64], why[256];
-    char* musl[2048];
     wf_oc_count = 0u;
-    wf_oc_add("../src/raddbg/raddbg_main.c", WF_OC_RAD, 3u);
-    snprintf(path, sizeof(path), "%s/sqlite/sqlite3.c", cfg->corpus);
-    wf_oc_add(path, WF_OC_SQLITE, 3u);
+    for (uint32_t c = 0u; c < WF_CORPORA; c += 1u)
+    {
+        const WfTexts* const units = &wf_oc_corpora[order[c]].units;
+        for (uint32_t i = 0u; i < units->count; i += 1u)
+        {
+            wf_oc_add(units->items[i], (enum WfOcGroup)order[c], order[c] == WF_CORPUS_LUA33 || order[c] == WF_CORPUS_CTEST220 ? 7u : 3u);
+        }
+    }
     snprintf(path, sizeof(path), "%s/tests/wavefront/objcheck", cfg->repo);
     wf_oc_add_dir(path, WF_OC_SHAPES, 7u);
     snprintf(path, sizeof(path), "%s/tests/wavefront/values", cfg->repo);
     wf_oc_add_dir(path, WF_OC_VALUES, 3u);
     snprintf(path, sizeof(path), "%s/tests/wavefront/values/asm_ident.c", cfg->repo);
     wf_oc_add(path, WF_OC_STRICT, 3u);
-    wf_oc_add_dir(cfg->ctest, WF_OC_CTEST, 7u);
-    wf_oc_add_dir(cfg->lua_src, WF_OC_LUA, 7u);
-    const uint32_t count = wf_collect_musl_files(cfg->corpus, musl, 2048u);
-    for (uint32_t i = 0u; i < count; i += 1u)
-    {
-        wf_oc_add(musl[i], WF_OC_MUSL, 3u);
-        free(musl[i]);
-    }
+    snprintf(path, sizeof(path), "%s/luac.c", cfg->lua_src);
+    wf_oc_add(path, WF_OC_LUAC, 7u);
     bool ok = wf_oc_reconcile(why);
     if (!ok)
     {
@@ -618,7 +669,7 @@ static bool wf_oc_same_level(const WfOptPool* pool, uint32_t level, bool quiet, 
                 const bool same = there && wf_files_equal(paths[0], paths[1]);
                 if (!same && !quiet && wrong < 10u)
                 {
-                    fprintf(stderr, "[objcheck] FAIL: %s/%s/%s %s the other revision's\n", wf_oc_modes[level], wf_oc_groups[g], name, there ? "isn't" : "is missing, or");
+                    fprintf(stderr, "[objcheck] FAIL: %s/%s/%s %s the other revision's\n", wf_oc_modes[level], wf_oc_group(g), name, there ? "isn't" : "is missing, or");
                 }
                 wrong += same ? 0u : 1u;
                 units += 1u;
@@ -641,32 +692,93 @@ static bool wf_oc_same_level(const WfOptPool* pool, uint32_t level, bool quiet, 
     return wrong == 0u && *compared != 0u;
 }
 
-// Whether wf_oc_same_level finds what is wrong with one of the other revision's objects: a changed byte, a missing object, and
-// one that no unit has.
+// Changes one bit of a file, or changes it back.
+static bool wf_oc_flip(const char* path)
+{
+    FILE* const file = fopen(path, "r+b");
+    const int byte = file != NULL && fseek(file, 100L, SEEK_SET) == 0 ? fgetc(file) : EOF;
+    const bool ok = byte != EOF && fseek(file, 100L, SEEK_SET) == 0 && fputc(byte ^ 1, file) != EOF;
+    return (file == NULL || fclose(file) == 0) && ok;
+}
+
+// Whether wf_oc_same_level finds what is wrong with one of the other revision's objects: a changed bit, in each group in turn,
+// a missing object, and one that no unit has.
 static bool wf_oc_same_control(const WfOptPool* pool, uint32_t level)
 {
-    char dir[PATH_MAX], object[PATH_MAX + 32], elsewhere[PATH_MAX + 32], another[PATH_MAX + 32];
+    char dir[PATH_MAX], name[256], object[PATH_MAX + 260], elsewhere[PATH_MAX + 32], another[PATH_MAX + 32];
     uint32_t compared = 0u;
-    wf_oc_dir(pool, BUSTER_WF_OC_PARENT + level, WF_OC_SHAPES, dir);
-    snprintf(object, sizeof(object), "%s/shapes.o", dir);
-    snprintf(another, sizeof(another), "%s/another.o", dir);
+    bool ok = true;
+    for (uint32_t g = 0u; ok && g < WF_OC_GROUPS; g += 1u)
+    {
+        uint32_t i = 0u;
+        while (i + 1u < wf_oc_count && wf_oc_units[i].group != (enum WfOcGroup)g)
+        {
+            i += 1u;
+        }
+        wf_oc_dir(pool, BUSTER_WF_OC_PARENT + level, (enum WfOcGroup)g, dir);
+        wf_oc_object(wf_oc_units[i].source, name);
+        snprintf(object, sizeof(object), "%s/%s", dir, name);
+        ok = wf_oc_units[i].group == (enum WfOcGroup)g && wf_oc_flip(object) && !wf_oc_same_level(pool, level, true, &compared) && wf_oc_flip(object);
+        if (!ok)
+        {
+            fprintf(stderr, "[objcheck] FAIL: a changed bit in %s's %s isn't noticed\n", wf_oc_group(g), name);
+        }
+    }
     snprintf(elsewhere, sizeof(elsewhere), "%.3000s/kept.o", pool->dir);
-    bool ok = wf_copy_file(object, elsewhere);
-    FILE* const fp = fopen(object, "r+b");
-    const int first = fp != NULL ? fgetc(fp) : EOF;
-    ok = ok && first != EOF && fseek(fp, 100L, SEEK_SET) == 0;
-    const int byte = ok ? fgetc(fp) : EOF;
-    ok = ok && byte != EOF && fseek(fp, 100L, SEEK_SET) == 0 && fputc(byte ^ 1, fp) != EOF;
-    ok = (fp == NULL || fclose(fp) == 0) && ok;
-    ok = ok && !wf_oc_same_level(pool, level, true, &compared);
-    ok = ok && unlink(object) == 0 && !wf_oc_same_level(pool, level, true, &compared);
+    snprintf(another, sizeof(another), "%s/another.o", dir);
+    ok = ok && wf_copy_file(object, elsewhere) && unlink(object) == 0 && !wf_oc_same_level(pool, level, true, &compared);
     ok = ok && wf_copy_file(elsewhere, object) && wf_oc_same_level(pool, level, true, &compared);
     ok = ok && wf_copy_file(elsewhere, another) && !wf_oc_same_level(pool, level, true, &compared) && unlink(another) == 0;
     if (!ok)
     {
-        fprintf(stderr, "[objcheck] FAIL: the comparison with the other revision's objects misses a changed byte, a missing object or one too many at %s\n", wf_oc_modes[level]);
+        fprintf(stderr, "[objcheck] FAIL: the comparison with the other revision's objects misses a changed bit, a missing object or one too many at %s\n", wf_oc_modes[level]);
     }
     return ok;
+}
+
+// Says what was compared: the corpora with their hashes, and what the gate compiles besides.
+static void wf_oc_same_corpora(void)
+{
+    printf("  [objcheck]   corpora:");
+    for (uint32_t c = 0u; c < WF_CORPORA; c += 1u)
+    {
+        char hash[17];
+        wf_corpus_hash(&wf_oc_corpora[c], hash);
+        printf("%s %s (%u units, %s)", c != 0u ? "," : "", wf_corpus_kinds[c].label, wf_oc_corpora[c].units.count, hash);
+    }
+    printf("\n  [objcheck]   besides:");
+    for (uint32_t g = WF_OC_CORPORA; g < WF_OC_GROUPS; g += 1u)
+    {
+        printf("%s %s (%u units)", g != WF_OC_CORPORA ? "," : "", wf_oc_group(g), wf_oc_units_of((enum WfOcGroup)g, NULL));
+    }
+    printf("\n");
+}
+
+// Says which revisions' drivers were compared, with the first digits of their hashes. same-code leaves the other one's commit
+// and tree beside its drivers.
+static void wf_oc_same_drivers(const WfGateCfg* cfg)
+{
+    const char* const paths[2][2] = { { cfg->wf_cc_bin, cfg->wf_opt_cc_bin }, { cfg->parent_cc_bin, cfg->parent_opt_bin } };
+    char revisions[2][256] = { "no commit", "no known commit" };
+    char* av[] = { "/bin/sh", "-c", "cd \"$1\" && echo \"$(git rev-parse HEAD) $(git rev-parse 'HEAD^{tree}')$(git diff --quiet HEAD || echo ' and changes')\" | tr -d '\\n'", "sh", (char*)cfg->repo, NULL };
+    (void)wf_capture(cfg, av, NULL, 0u, revisions[0], sizeof(revisions[0]));
+    const char* const slash = strrchr(cfg->parent_cc_bin, '/');
+    FILE* const file = slash != NULL ? fopen(wf_corpora_text("%.*s/revision", (int)(slash - cfg->parent_cc_bin), cfg->parent_cc_bin), "r") : NULL;
+    if (file != NULL)
+    {
+        if (fgets(revisions[1], sizeof(revisions[1]), file) != NULL)
+        {
+            revisions[1][strcspn(revisions[1], "\n")] = '\0';
+        }
+        fclose(file);
+    }
+    for (uint32_t side = 0u; side < 2u; side += 1u)
+    {
+        char hash[2][65];
+        (void)wf_corpora_file(paths[side][0], hash[0]);
+        (void)wf_corpora_file(paths[side][1], hash[1]);
+        printf("  [objcheck]   %s (commit and tree): %s, buster-wf-cc %.16s, buster-wf-opt %.16s\n", side == 0u ? "this tree" : "the other revision", revisions[side], hash[0], hash[1]);
+    }
 }
 
 // The objects of both revisions' drivers, at both levels.
@@ -684,9 +796,11 @@ static bool wf_oc_same(const WfOptPool* pool)
     }
     if (ok)
     {
-        printf("  [objcheck] the other revision's drivers give the same objects, byte for byte: %u at -O0 and %u at -O2; a changed byte, a missing object and one too many "
-               "are rejected PASS\n",
+        printf("  [objcheck] the other revision's drivers give the same objects, byte for byte: %u at -O0 and %u at -O2, none refused and none different; a changed bit in any group, a "
+               "missing object and one too many are rejected PASS\n",
                compared[0], compared[1]);
+        wf_oc_same_corpora();
+        wf_oc_same_drivers(pool->cfg);
     }
     return ok;
 }
@@ -694,9 +808,10 @@ static bool wf_oc_same(const WfOptPool* pool)
 static bool wf_gate_objcheck(const WfGateCfg* cfg)
 {
     WfOptPool pool;
+    WfCorporaRoots roots;
     char clang[PATH_MAX], dir[PATH_MAX], log[BUSTER_WF_OC_MODES + 1u][PATH_MAX], shapes[2][PATH_MAX + 16];
     const bool parent = cfg->parent_cc_bin[0] != '\0';
-    bool ok = wf_opt_pool_open(&pool, cfg, "objcheck") && wf_build_wait(cfg, 19u) && wf_oc_collect(cfg);
+    bool ok = wf_opt_pool_open(&pool, cfg, "objcheck") && wf_build_wait(cfg, 19u) && wf_oc_load(cfg, &roots) && wf_oc_corpora_control(&pool) && wf_oc_collect(cfg);
     for (uint32_t m = 0u; m < BUSTER_WF_OC_ALL_MODES; m += 1u)
     {
         for (uint32_t g = 0u; g < WF_OC_GROUPS; g += 1u)
