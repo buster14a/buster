@@ -2173,13 +2173,13 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
         if (result.tls_definition)
         {
             fprintf(stderr, "link-foreign: %.*s: TLS definition in %.*s section %.*s mismatches non-TLS reference in %.*s\n",
-                    (int)foreign->names.length[name], foreign->names.bytes[name], (int)definition.length, definition.pointer,
+                    (int)foreign_name_text(&foreign->names, name).length, foreign->names.bytes[name], (int)definition.length, definition.pointer,
                     (int)result.definition_section.length, result.definition_section.pointer, (int)reference.length, reference.pointer);
         }
         else
         {
             fprintf(stderr, "link-foreign: %.*s: TLS reference in %.*s mismatches non-TLS definition in %.*s section %.*s\n",
-                    (int)foreign->names.length[name], foreign->names.bytes[name], (int)reference.length, reference.pointer,
+                    (int)foreign_name_text(&foreign->names, name).length, foreign->names.bytes[name], (int)reference.length, reference.pointer,
                     (int)definition.length, definition.pointer, (int)result.definition_section.length, result.definition_section.pointer);
         }
         reported = true;
@@ -2198,7 +2198,7 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
         if (result.name != 0 && result.name <= foreign->names.count)
         {
             const uint32_t name = result.name - 1;
-            fprintf(stderr, "%.*s: ", (int)foreign->names.length[name], foreign->names.bytes[name]);
+            fprintf(stderr, "%.*s: ", (int)foreign_name_text(&foreign->names, name).length, foreign->names.bytes[name]);
         }
         else if (result.symbol_name.length != 0)
         {
@@ -2234,7 +2234,7 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
         const uint32_t library = foreign->names.library[name];
         const String8 path = library < foreign->library_count ? foreign->inputs[foreign->libraries[library].input].path : (String8){ 0 };
         fprintf(stderr, "link-foreign: copy relocation against non-copyable protected symbol `%.*s' in `%.*s'\n",
-                (int)foreign->names.length[name], foreign->names.bytes[name], (int)path.length, path.pointer);
+                (int)foreign_name_text(&foreign->names, name).length, foreign->names.bytes[name], (int)path.length, path.pointer);
         reported = true;
     }
     // -r's refusal of an SHF_EXCLUDE section (#5909), naming the input and the section.
@@ -2330,7 +2330,7 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
             if (result.name != 0 && result.name <= foreign->names.count)
             {
                 const uint32_t name = result.name - 1;
-                fprintf(stderr, ": %.*s", (int)foreign->names.length[name], foreign->names.bytes[name]);
+                fprintf(stderr, ": %.*s", (int)foreign_name_text(&foreign->names, name).length, foreign->names.bytes[name]);
             }
             if (result.object != 0 && result.object < foreign->object_count)
             {
@@ -3188,7 +3188,7 @@ static void foreign_driver_write_map(FILE* out, const Foreign* foreign, const Fo
         for (uint32_t name = 0; name < foreign->names.count; name += 1)
         {
             const uint32_t definer = foreign->names.winner[name].object;
-            fprintf(out, "%-40.*s", (int)foreign->names.length[name], foreign->names.bytes[name]);
+            fprintf(out, "%-40.*s", (int)foreign_name_text(&foreign->names, name).length, foreign->names.bytes[name]);
             if (definer != 0 && definer < foreign->object_count)
             {
                 foreign_driver_map_object(out, foreign, definer);
@@ -3203,8 +3203,7 @@ static void foreign_driver_write_map(FILE* out, const Foreign* foreign, const Fo
                     const Elf64_Sym symbol = import_symbol(&object->symbols, sym);
                     String8 sym_name = { 0 };
                     refers = symbol.st_shndx == SHN_UNDEF && import_string(object->symbols.names, symbol.st_name, &sym_name) &&
-                             foreign_find_name(foreign, (const uint8_t*)sym_name.pointer, (uint32_t)sym_name.length,
-                                               link_hash((const uint8_t*)sym_name.pointer, sym_name.length)) == name + 1;
+                             foreign_link_text_is_name(&foreign->names, name, sym_name.pointer);
                 }
                 if (refers)
                 {

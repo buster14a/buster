@@ -868,6 +868,18 @@ struct ForeignFailure
 // need this round, and how long each phase took it, until it arrived at the phase's last sync. And how many of the
 // lanes' decisions to go on it has taken (foreign_proceed), and when it first failed: the decisions it had taken then,
 // or UINT32_MAX while it hasn't. Only its lane writes failed_at, once; the others read it (atomically) to decide.
+// A definition of a name's default version, name@@VERSION: the symbol, by its global id, and its object. The definition
+// stands for the bare name, and this has the text and hash of the versioned one, name@VERSION (foreign_versioned_hash).
+typedef struct ForeignDefault ForeignDefault;
+struct ForeignDefault
+{
+    const uint8_t* name;
+    uint64_t hash;
+    uint32_t length;
+    uint32_t symbol;
+    uint32_t object;
+};
+
 typedef struct ForeignLane ForeignLane;
 struct ForeignLane
 {
@@ -876,6 +888,10 @@ struct ForeignLane
     uint64_t* needs;
     uint32_t need_count;
     uint32_t need_capacity;
+    // The default versions (name@@VERSION) that the lane's objects define, which references to name@VERSION bind to.
+    ForeignDefault* defaults;
+    uint32_t default_count;
+    uint32_t default_capacity;
     // Whether a decision left a member for the settling (foreign_member_eclipsed, foreign_settle).
     bool deferred;
     uint64_t nanoseconds[FOREIGN_PHASES];
@@ -954,6 +970,9 @@ struct Foreign
     uint32_t partition_count;
     uint32_t* counts;
     ForeignTable* tables;
+    // Whether an object defines a name's default version (ForeignLane.defaults), and whether one refers to name@VERSION.
+    bool defaults;
+    bool version_references;
     // An implicit script's directives (#5036), gathered as each script is read in foreign_expand_scripts:
     // SEARCH_DIR directories (searched after the command's), EXTERN names (the command's references),
     // numeric assignments (absolute definitions foreign_link_decide_name reads), ENTRY's name when no
@@ -1045,6 +1064,61 @@ static BUSTER_MAYBE_UNUSED uint32_t foreign_find_name(const Foreign* foreign, co
 static bool foreign_defined_before(const Foreign* foreign, const ForeignLibrary* referrer, uint32_t reference, uint32_t provider);
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Versioned names (#6408)
+//
+// An object's name@VERSION (.symver) is a name of its own, which only a reference with that version finds: a hidden
+// version doesn't stand for the bare name, in another object or in an archive. name@@VERSION, the default version, is the
+// bare name's definition, and name@VERSION's too: the lanes list those (ForeignLane.defaults), and references to
+// name@VERSION are bound to them (foreign_bind_defaults). In the tables a versioned name has its whole text, with one '@',
+// and a hash that no lookup by text alone makes: the partition of its base's, whose owner then has both, and a mark, so
+// that the few names with it are the only ones that are looked at for an '@'. The names' columns
+// (ForeignNames) have the base name and its length, with the version behind it (foreign_name_versioned).
+
+#define BUSTER_FOREIGN_VERSION_MARK (0xffull << 44)
+#define BUSTER_FOREIGN_VERSION_PARTITION (~0ull << 52)
+#define BUSTER_FOREIGN_VERSION_REST ((1ull << 44) - 1)
+
+// `name` is name@VERSION, of which `base` bytes are the name.
+static uint64_t foreign_versioned_hash(const uint8_t* name, uint32_t base, uint32_t length)
+{
+    return (link_hash(name, base) & BUSTER_FOREIGN_VERSION_PARTITION) | BUSTER_FOREIGN_VERSION_MARK | (link_hash(name, length) & BUSTER_FOREIGN_VERSION_REST);
+}
+
+// name@@VERSION's text with one '@', of which `base` bytes are the name, in `arena`: 0 if that is full.
+static uint8_t* foreign_version_text(const uint8_t* name, uint32_t base, uint32_t length, Arena* arena)
+{
+    uint8_t* result = arena_push(arena, length, 1);
+    if (result != 0)
+    {
+        memcpy(result, name, base + 1);
+        memcpy(result + base + 1, name + base + 2, length - base - 2);
+        result[length - 1] = 0;
+    }
+    return result;
+}
+
+// The length of a table's name without its version: all of it for one that has none.
+static inline __attribute__((always_inline)) uint32_t foreign_base_length(const uint8_t* name, uint32_t length, uint64_t hash)
+{
+    const bool marked = (hash & BUSTER_FOREIGN_VERSION_MARK) == BUSTER_FOREIGN_VERSION_MARK;
+    const uint8_t* at = BUSTER_UNLIKELY(marked) && length != 0 ? memchr(name, '@', length) : 0;
+    return at != 0 && at != name ? (uint32_t)(at - name) : length;
+}
+
+// Whether a name of the names' columns has a version of its own, and its text with that.
+static bool foreign_name_versioned(const ForeignNames* names, uint32_t name)
+{
+    const uint8_t* suffix = names->bytes[name] + names->length[name];
+    return (names->hash[name] & BUSTER_FOREIGN_VERSION_MARK) == BUSTER_FOREIGN_VERSION_MARK && names->length[name] != 0 && suffix[0] == '@' && suffix[1] != '@';
+}
+
+static BUSTER_MAYBE_UNUSED String8 foreign_name_text(const ForeignNames* names, uint32_t name)
+{
+    const char* text = (const char*)names->bytes[name];
+    return (String8){ .pointer = (char*)text, .length = names->length[name] + (foreign_name_versioned(names, name) ? strlen(text + names->length[name]) : 0) };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Positions and failures
 //
 // A position orders everything the resolution compares: inputs in link order, and an archive's members at the
@@ -1058,15 +1132,15 @@ static bool foreign_defined_before(const Foreign* foreign, const ForeignLibrary*
 // A record's tag holds an object's id in its bits 8 up, its class in bits 0 to 3, its visibility in bits 4 and 5, and in
 // bit 6 whether its object is a shared library's object of references: those load archive members as an object's do,
 // but only a regular object's (or the command line's) references make a library under --as-needed needed or import a
-// name into the output, as lld takes them. Bit 7 is, on a definition, that its name was versioned (name@VER, cut to its
-// base: BUSTER_FOREIGN_OTHER_VERSIONED), and on a reference, that its type is STT_TLS: a partition's records come in no
+// name into the output, as lld takes them. Bit 7 is, on a definition, that its name has a version (name@VER or name@@VER:
+// BUSTER_FOREIGN_OTHER_VERSIONED), and on a reference, that its type is STT_TLS: a partition's records come in no
 // object's order, so a read of the round's columns for either misses the caches.
 #define BUSTER_FOREIGN_TAG_OBJECT_SHIFT 8
 #define BUSTER_FOREIGN_TAG_CLASS 0x0f
 #define BUSTER_FOREIGN_TAG_VISIBILITY_SHIFT 4
 #define BUSTER_FOREIGN_TAG_LIBRARY 0x40
 #define BUSTER_FOREIGN_TAG_MARK 0x80
-// ForeignSymbols.other's bit for a name cut to its base. The symbols pass clears st_other's own bit there.
+// ForeignSymbols.other's bit for a definition whose name has a version. The symbols pass clears st_other's own bit there.
 #define BUSTER_FOREIGN_OTHER_VERSIONED 0x80
 _Static_assert(BUSTER_FOREIGN_TAG_MARK == BUSTER_FOREIGN_OTHER_VERSIONED, "foreign_records_vector moves the bit as it is");
 #define BUSTER_FOREIGN_MAX_OBJECTS (1u << (32 - BUSTER_FOREIGN_TAG_OBJECT_SHIFT))
@@ -2525,6 +2599,61 @@ static __attribute__((noinline)) bool foreign_synthesize_index(ForeignArchive* a
     return result;
 }
 
+// How many of an archive's index's names have an '@' (name@VERSION, name@@VERSION). An index's names lie one behind the other
+// in the file, so one search over them all is nearly always enough; those of a synthesized index are searched one by one.
+static uint32_t foreign_index_versioned(const ForeignArchive* archive)
+{
+    const uint32_t count = archive->index.symbol_count;
+    const ImportArchiveSymbol* symbols = archive->index.symbols;
+    const char* first = count != 0 ? symbols[0].name.pointer : 0;
+    const char* last = count != 0 ? symbols[count - 1].name.pointer + symbols[count - 1].name.length : 0;
+    uint32_t result = 0;
+    if (count != 0 && (last < first || memchr(first, '@', (uint64_t)(last - first)) != 0))
+    {
+        for (uint32_t i = 0; i < count; i += 1)
+        {
+            result += memchr(symbols[i].name.pointer, '@', symbols[i].name.length) != 0 ? 1 : 0;
+        }
+    }
+    return result;
+}
+
+// The keys of an index's names with an '@', past those of all names: name@VERSION loads its member only for a reference with
+// that version. name@@VERSION loads it for the bare name and for name@VERSION, as with GNU ld, so it has two.
+__attribute__((cold, noinline)) static bool foreign_index_versions(ForeignArchive* archive, const uint8_t** names, uint32_t* lengths, uint32_t* holders, Arena* arena)
+{
+    const uint32_t count = archive->index.symbol_count;
+    uint32_t added = count;
+    bool result = true;
+    for (uint32_t i = 0; result && i < count; i += 1)
+    {
+        const uint8_t* name = names[i];
+        const uint32_t length = lengths[i];
+        const uint8_t* at = memchr(name, '@', length);
+        const uint32_t base = at != 0 ? (uint32_t)(at - name) : length;
+        const bool twice = base + 1 < length && name[base + 1] == '@';
+        if (at != 0)
+        {
+            // Without a version of its own a name keeps its key, and the second one is the same.
+            const bool versioned = base != 0 && base + (twice ? 2 : 1) < length;
+            const uint8_t* text = versioned && twice ? foreign_version_text(name, base, length, arena) : name;
+            const uint32_t whole = versioned && twice ? length - 1 : length;
+            result = text != 0;
+            names[added] = text;
+            lengths[added] = whole;
+            holders[added] = holders[i];
+            archive->hashes[added] = !versioned ? archive->hashes[i] : result ? foreign_versioned_hash(text, base, whole) : 0;
+            if (versioned)
+            {
+                lengths[i] = twice ? base : whole;
+                archive->hashes[i] = twice ? link_hash(name, base) : archive->hashes[added];
+            }
+            added += 1;
+        }
+    }
+    return result;
+}
+
 // Reads archive `a`: its index alone, or under --whole-archive every member; then its index's names hashed and
 // indexed.
 static void foreign_read_archive(Foreign* foreign, uint32_t a, ForeignLane* lane)
@@ -2573,7 +2702,9 @@ static void foreign_read_archive(Foreign* foreign, uint32_t a, ForeignLane* lane
             archive->members = BUSTER_ARENA_PUSH_ARRAY(&lane->arena, ImportMember, (uint64_t)archive->member_count + 1);
         }
     }
-    const uint32_t count = archive->index.symbol_count;
+    const uint32_t symbols = archive->index.symbol_count;
+    const uint32_t versioned = foreign_index_versioned(archive);
+    const uint32_t count = symbols + versioned;
     const uint32_t members = archive->member_count;
     // An archive with members but no index and no synthesized one (#4985): its synthesis above already
     // recorded why (a member it could not read, or memory), so nothing more is recorded here.
@@ -2604,17 +2735,23 @@ static void foreign_read_archive(Foreign* foreign, uint32_t a, ForeignLane* lane
         Scratch scratch = scratch_begin(&lane->arena);
         const uint8_t** names = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, const uint8_t*, (uint64_t)count + 1);
         uint32_t* lengths = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, (uint64_t)count + 1);
-        bool fits = names != 0 && lengths != 0;
-        for (uint32_t i = 0; fits && i < count; i += 1)
+        uint32_t* holders = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, (uint64_t)count + 1);
+        bool fits = names != 0 && lengths != 0 && holders != 0;
+        for (uint32_t i = 0; fits && i < symbols; i += 1)
         {
             const String8 name = archive->index.symbols[i].name;
             fits = name.length <= UINT32_MAX;
             names[i] = (const uint8_t*)name.pointer;
             lengths[i] = (uint32_t)name.length;
+            holders[i] = archive->index.symbols[i].member;
         }
         if (fits)
         {
-            link_hash_names(names, lengths, count, archive->hashes);
+            link_hash_names(names, lengths, symbols, archive->hashes);
+        }
+        if (fits && versioned != 0)
+        {
+            fits = foreign_index_versions(archive, names, lengths, holders, &lane->arena);
         }
         fits = fits && import_index_build(&archive->lookup, archive->hashes, count, &lane->arena);
         archive->lookup_names = fits ? BUSTER_ARENA_PUSH_ARRAY(&lane->arena, const uint8_t*, (uint64_t)count + 1) : 0;
@@ -2626,7 +2763,7 @@ static void foreign_read_archive(Foreign* foreign, uint32_t a, ForeignLane* lane
             const uint32_t i = archive->lookup.order[place];
             archive->lookup_names[place] = names[i];
             archive->lookup_lengths[place] = lengths[i];
-            archive->lookup_members[place] = archive->index.symbols[i].member;
+            archive->lookup_members[place] = holders[i];
         }
         if (!fits)
         {
@@ -4204,14 +4341,85 @@ static __attribute__((noinline)) ImportResult foreign_symbols_refusal(const Fore
     return result;
 }
 
+static bool foreign_list_default(Foreign* foreign, const ForeignDefault* definition, ForeignLane* lane)
+{
+    if (lane->default_count == lane->default_capacity)
+    {
+        const uint32_t capacity = lane->default_capacity == 0 ? 64 : lane->default_capacity * 2;
+        ForeignDefault* defaults = BUSTER_ARENA_PUSH_ARRAY(&lane->arena, ForeignDefault, capacity);
+        if (defaults != 0)
+        {
+            if (lane->default_count != 0)
+            {
+                memcpy(defaults, lane->defaults, (uint64_t)lane->default_count * sizeof(ForeignDefault));
+            }
+            lane->defaults = defaults;
+            lane->default_capacity = capacity;
+        }
+    }
+    const bool result = lane->default_count < lane->default_capacity;
+    if (result)
+    {
+        lane->defaults[lane->default_count] = *definition;
+        lane->default_count += 1;
+        __atomic_store_n(&foreign->defaults, true, __ATOMIC_RELAXED);
+    }
+    return result;
+}
+
+// A symbol whose name has an '@', `symbol` of its object and `at` in the round's columns: the definition of a default
+// version stands for the bare name, and is listed; any other is a name of its own, which the return says.
+__attribute__((cold, noinline)) static bool foreign_version_symbol(Foreign* foreign, const ForeignObject* object, ForeignSymbols* symbols, uint32_t at, uint32_t symbol, ForeignLane* lane)
+{
+    const uint8_t* name = symbols->name[at];
+    const uint32_t length = symbols->length[at];
+    const uint32_t base = (uint32_t)((const uint8_t*)memchr(name, '@', length) - name);
+    const bool twice = base + 1 < length && name[base + 1] == '@';
+    const bool versioned = base != 0 && base + (twice ? 2 : 1) < length;
+    const bool standing = twice && symbols->section[at] != SHN_UNDEF;
+    const uint32_t whole = twice ? length - 1 : length;
+    const uint8_t* text = versioned && twice ? foreign_version_text(name, base, length, &lane->arena) : name;
+    bool ready = text != 0;
+    if (ready && versioned)
+    {
+        const uint64_t hash = foreign_versioned_hash(text, base, whole);
+        if (standing)
+        {
+            const ForeignDefault definition = {
+                .name = text,
+                .hash = hash,
+                .length = whole,
+                .symbol = object->global_begin + (symbol - object->first_global),
+                .object = (uint32_t)(object - foreign->objects),
+            };
+            ready = foreign_list_default(foreign, &definition, lane);
+        }
+        symbols->name[at] = standing ? name : text;
+        symbols->length[at] = standing ? base : whole;
+        symbols->hash[at] = standing ? link_hash(name, base) : hash;
+        symbols->other[at] |= BUSTER_FOREIGN_OTHER_VERSIONED;
+        if (symbols->section[at] == SHN_UNDEF)
+        {
+            __atomic_store_n(&foreign->version_references, true, __ATOMIC_RELAXED);
+        }
+    }
+    if (!ready)
+    {
+        foreign_fail(lane, foreign_failure(FOREIGN_ERROR_MEMORY, object->position, object->input, object->member));
+    }
+    return versioned && !standing;
+}
+
 // The symbols pass over [first, first + count) of `object` (indices in its symbol table), stored in the round's
 // columns from `at`: eight at a time, the checks as masks, each name's length from a masked 64-byte load, the names
 // hashed eight at a time and copied, one push from `names_arena` per batch, each row's bytes with their NUL in one masked
 // store. False, with the refusal above (written then alone), at the first batch with a symbol
 // that is malformed or not linked here.
-static bool foreign_symbols_vector(const ForeignCommand* command, ForeignObject* object, uint32_t first, uint32_t count, uint32_t at, ForeignSymbols* symbols,
-                                   Arena* names_arena, ImportResult* failure)
+static bool foreign_symbols_vector(Foreign* foreign, ForeignObject* object, uint32_t first, uint32_t count, uint32_t at, ForeignSymbols* symbols, ForeignLane* lane,
+                                   ImportResult* failure)
 {
+    const ForeignCommand* command = foreign->command;
+    Arena* names_arena = &lane->arena;
     const ImportSymbols* table = &object->symbols;
     // A name is a string of the table up to its last NUL, which is all of a table that ends with one: an offset below
     // that starts a name, so borrowed pointers into the mapped input stay valid and NUL-terminated through release.
@@ -4516,23 +4724,14 @@ static bool foreign_symbols_vector(const ForeignCommand* command, ForeignObject*
             const uint32_t in_unallocated = defined & _mm512_cmpge_epu64_mask(section, unallocated_first) & _mm512_cmple_epu64_mask(section, unallocated_last);
             rare |= in_unallocated != 0 ? BUSTER_FOREIGN_RARE_UNALLOCATED : 0;
             rare |= (versioned & ~undefined) != 0 ? BUSTER_FOREIGN_RARE_VERSIONED : 0;
-            // A versioned name (foo@VER, foo@@VER) canonicalizes to its base (#4949), as the exact path's
-            // records do: the suffix stays in the borrowed string past the base length for the probe to read.
             // Only a name with an '@' and, under --wrap, an undefined one have anything to do here.
             for (uint32_t left = versioned | (command->wrap_count != 0 ? active & undefined : 0); result && left != 0; left &= left - 1)
             {
                 const uint32_t k = (uint32_t)__builtin_ctz(left);
-                const uint8_t* base = symbols->name[place + k];
-                const uint8_t* version_at = memchr(base, '@', symbols->length[place + k]);
-                if (version_at != 0 && version_at != base)
-                {
-                    symbols->length[place + k] = (uint32_t)(version_at - base);
-                    symbols->other[place + k] |= BUSTER_FOREIGN_OTHER_VERSIONED;
-                    symbols->hash[place + k] = link_hash(base, symbols->length[place + k]);
-                }
+                const bool own_version = (versioned >> k & 1) != 0 && foreign_version_symbol(foreign, object, symbols, place + k, index + k, lane);
                 // --wrap renames an undefined reference, as the exact path's does (#5034): a __wrap_ copy
                 // into the names arena, a __real_ suffix into the borrowed string.
-                if (symbols->section[place + k] == SHN_UNDEF && command->wrap_count != 0)
+                if (!own_version && symbols->section[place + k] == SHN_UNDEF && command->wrap_count != 0)
                 {
                     uint32_t effective_length = symbols->length[place + k];
                     const uint8_t* effective = foreign_wrap_name(command, object, symbols->name[place + k], effective_length, SHN_UNDEF, names_arena, &effective_length);
@@ -4626,7 +4825,7 @@ static void foreign_fill_symbols(Foreign* foreign, ForeignRound* round, uint64_t
             const uint32_t index = object->first_global + (uint32_t)(round->first_symbol + place - object->global_begin);
             const uint32_t count = (uint32_t)(stretch_end - place);
             ImportResult read;
-            failed = !foreign_symbols_vector(foreign->command, object, index, count, (uint32_t)place, &round->symbols, &lane->arena, &read);
+            failed = !foreign_symbols_vector(foreign, object, index, count, (uint32_t)place, &round->symbols, lane, &read);
             if (failed)
             {
                 foreign_fail(lane, foreign_import_failure(read, object->position, object->input, object->member));
@@ -4807,7 +5006,10 @@ static bool foreign_round_columns(Foreign* foreign, ForeignRound* round)
             copy[name.length] = 0;
             columns->name[u] = copy;
             columns->length[u] = (uint32_t)name.length;
-            columns->hash[u] = link_hash(copy, name.length);
+            const uint8_t* at = memchr(copy, '@', name.length);
+            const uint32_t base = at != 0 ? (uint32_t)(at - copy) : 0;
+            const bool versioned = base != 0 && base + 1 < name.length && copy[base + 1] != '@';
+            columns->hash[u] = versioned ? foreign_versioned_hash(copy, base, (uint32_t)name.length) : link_hash(copy, name.length);
             columns->section[u] = SHN_UNDEF;
             columns->info[u] = ELF64_ST_INFO(STB_GLOBAL, STT_NOTYPE);
             columns->other[u] = STV_DEFAULT;
@@ -6213,45 +6415,39 @@ __attribute__((cold, noinline)) static void foreign_probe_archives(const Foreign
     entry->flags |= BUSTER_FOREIGN_ENTRY_ARCHIVES_PROBED;
 }
 
-// One library's export for `entry`: by name, and at the version a versioned reference requires (#4949 --
-// foo@VER canonicalized to foo at the records, the suffix past its length). An unversioned reference takes
-// the name index's first match, as before; a versioned one only the export at its version, scanning the
-// name's bucket for other versions of it. 0 when the library exports neither.
-static uint32_t foreign_probe_library(const ForeignLibrary* library, const ForeignEntry* entry)
+// One library's export for a versioned name (name@VERSION, of which `base` bytes are the name): the one at that version, its
+// name's default or not, among the exports of the bare name. 0 when the library has none.
+__attribute__((cold, noinline)) static uint32_t foreign_library_version(const ImportLibrary* shared, const ForeignEntry* entry, uint32_t base)
 {
-    const ImportLibrary* shared = &library->library;
-    uint32_t result = import_library_find(shared, entry->name, entry->length, entry->hash);
-    const uint8_t* suffix = entry->name + entry->length;
-    if (*suffix == '@')
+    uint32_t result = 0;
+    const uint8_t* version = entry->name + base + 1;
+    const uint32_t version_length = entry->length - base - 1;
+    const uint64_t hash = link_hash(entry->name, base);
+    const ImportExports* exports = &shared->exports;
+    uint32_t begin = 0;
+    uint32_t end = 0;
+    import_index_bucket(&shared->index, hash, &begin, &end);
+    for (uint32_t place = begin; result == 0 && place < end; place += 1)
     {
-        result = 0;
-        const uint8_t* version = suffix + 1 + (suffix[1] == '@' ? 1 : 0);
-        const size_t version_length = strlen((const char*)version);
-        const ImportExports* exports = &shared->exports;
-        uint32_t begin = 0;
-        uint32_t end = 0;
-        import_index_bucket(&shared->index, entry->hash, &begin, &end);
-        for (uint32_t place = begin; result == 0 && place < end; place += 1)
+        const uint32_t e = shared->index.order[place];
+        const bool same = shared->index.hash[place] == hash && exports->length[e] == base && import_same_bytes(exports->name[e], entry->name, base);
+        const uint16_t wanted = same ? (uint16_t)(exports->version[e] & 0x7fff) : 0;
+        for (uint32_t v = 0; same && result == 0 && v < shared->version_count; v += 1)
         {
-            const uint32_t e = shared->index.order[place];
-            if (shared->index.hash[place] != entry->hash || exports->length[e] != entry->length ||
-                !import_same_bytes(exports->name[e], entry->name, entry->length))
-            {
-                continue;
-            }
-            const uint16_t wanted = (uint16_t)(exports->version[e] & 0x7fff);
-            for (uint32_t v = 0; result == 0 && v < shared->version_count; v += 1)
-            {
-                const ImportVersion* definition = &shared->versions[v];
-                if (definition->index == wanted && definition->name.length == version_length &&
-                    memcmp(definition->name.pointer, version, version_length) == 0)
-                {
-                    result = e + 1;
-                }
-            }
+            const ImportVersion* definition = &shared->versions[v];
+            const bool found = definition->index == wanted && definition->name.length == version_length && memcmp(definition->name.pointer, version, version_length) == 0;
+            result = found ? e + 1 : 0;
         }
     }
     return result;
+}
+
+// One library's export for `entry`, plus 1, or 0: by name, the name index's first match; for a versioned name, the
+// export at its version.
+static uint32_t foreign_probe_library(const ForeignLibrary* library, const ForeignEntry* entry)
+{
+    const uint32_t base = foreign_base_length(entry->name, entry->length, entry->hash);
+    return base != entry->length ? foreign_library_version(&library->library, entry, base) : import_library_find(&library->library, entry->name, entry->length, entry->hash);
 }
 
 // Looks a name up in the shared libraries' exports, in link order, those before `bound` but the shadowed ones: the
@@ -6378,7 +6574,7 @@ __attribute__((cold, noinline)) static uint32_t foreign_bound_library(const Fore
     for (uint32_t l = 0; result == 0 && l < foreign->library_count; l += 1)
     {
         const ForeignLibrary* library = &foreign->libraries[l];
-        const uint32_t found = library->needed ? import_library_find(&library->library, entry->name, entry->length, entry->hash) : 0;
+        const uint32_t found = library->needed ? foreign_probe_library(library, entry) : 0;
         result = found != 0 ? l + 1 : 0;
         *export = found != 0 ? found - 1 : *export;
     }
@@ -6461,7 +6657,7 @@ __attribute__((cold, noinline)) static bool foreign_member_eclipsed(const Foreig
     {
         const ForeignLibrary* library = &foreign->libraries[l];
         const uint64_t position = foreign_position(library->input, 0);
-        const bool exports = !library->shadowed && import_library_find(&library->library, entry->name, entry->length, entry->hash) != 0;
+        const bool exports = !library->shadowed && foreign_probe_library(library, entry) != 0;
         const bool dropped = foreign_library_dropped(library, entry);
         const bool passing = exports && !dropped && position > entry->reference && foreign_library_passed(foreign, l);
         if (passing && !scanned)
@@ -6509,7 +6705,7 @@ __attribute__((cold, noinline)) static uint32_t foreign_needed_library(const For
             scanned = true;
         }
         const bool counted = !library->shadowed && (needed || position > (deferred ? regular : entry->reference));
-        binds = counted && import_library_find(&library->library, entry->name, entry->length, entry->hash) != 0;
+        binds = counted && foreign_probe_library(library, entry) != 0;
         // A needed library that isn't a root, needed for a library's reference, becomes one for a regular reference
         // before it, as GNU ld needs it when it comes and lists its names (foreign_list_names).
         const bool rooting = binds && needed && foreign->listing && !library->root;
@@ -6631,6 +6827,39 @@ __attribute__((cold, noinline)) static void foreign_redecide(const Foreign* fore
     }
 }
 
+// The entry of `name` in a partition's table, or UINT32_MAX.
+static uint32_t foreign_table_find(const ForeignTable* table, const uint8_t* name, uint32_t length, uint64_t hash)
+{
+    uint32_t result = UINT32_MAX;
+    uint32_t slot = (uint32_t)hash & table->slot_mask;
+    while (result == UINT32_MAX && table->slots != 0 && table->slots[slot] != 0)
+    {
+        const ForeignEntry* entry = &table->entries[table->slots[slot] - 1];
+        result = entry->hash == hash && entry->length == length && import_same_bytes(entry->name, name, length) ? table->slots[slot] - 1 : UINT32_MAX;
+        slot = (slot + 1) & table->slot_mask;
+    }
+    return result;
+}
+
+// The default versions that objects define so far are definitions of name@VERSION too: a reference to it loads no member
+// after them, and needs no library.
+__attribute__((cold, noinline)) static void foreign_define_defaults(const Foreign* foreign, ForeignTable* table, uint32_t partition)
+{
+    for (uint32_t l = 0; l < foreign->lanes; l += 1)
+    {
+        const ForeignLane* lane = &foreign->lane_states[l];
+        for (uint32_t d = 0; d < lane->default_count; d += 1)
+        {
+            const ForeignDefault* definition = &lane->defaults[d];
+            const uint32_t e = foreign_partition(foreign, definition->hash) == partition ? foreign_table_find(table, definition->name, definition->length, definition->hash) : UINT32_MAX;
+            if (e != UINT32_MAX)
+            {
+                table->entries[e].defined = foreign_min(table->entries[e].defined, foreign->positions[definition->object]);
+            }
+        }
+    }
+}
+
 // The partition's records of the round into its tables, then each touched entry's decision, or every entry's after a
 // library was shadowed.
 static void foreign_resolve_partition(Foreign* foreign, uint32_t partition, uint32_t index, ForeignLane* lane)
@@ -6663,6 +6892,10 @@ static void foreign_resolve_partition(Foreign* foreign, uint32_t partition, uint
     if (result && count != 0)
     {
         result = foreign_resolve_records(foreign, round, index, table, round->records + first, count, &lane->arena);
+    }
+    if (BUSTER_UNLIKELY(foreign->defaults) && result && (count != 0 || foreign->redecide))
+    {
+        foreign_define_defaults(foreign, table, partition);
     }
     const bool every = foreign->redecide;
     const ForeignPlace place = {
@@ -8548,6 +8781,79 @@ static void foreign_name_order_lanes(Foreign* foreign, ForeignLane* lane)
     }
 }
 
+// Before a partition's winners: its references to name@VERSION become references to the bare name where an object defines
+// name@@VERSION, whose symbol stands for both. They take their place in the records, and what the rounds folded into their
+// winners. The entry of name@VERSION stays, without a record. Not where name@VERSION has a definition of its own too, which
+// the link refuses or, allowing several, keeps (foreign_link_version_conflicts).
+__attribute__((cold, noinline)) static void foreign_bind_defaults(const Foreign* foreign, uint32_t partition, ForeignLane* lane)
+{
+    ForeignTable* table = &foreign->tables[partition];
+    Scratch scratch = scratch_begin(&lane->arena);
+    // By entry, the bare name's plus 1, once one is bound.
+    uint32_t* bound = 0;
+    bool ready = true;
+    for (uint32_t l = 0; ready && l < foreign->lanes; l += 1)
+    {
+        const ForeignLane* other = &foreign->lane_states[l];
+        for (uint32_t d = 0; ready && d < other->default_count; d += 1)
+        {
+            const ForeignDefault* definition = &other->defaults[d];
+            const uint32_t e = foreign_partition(foreign, definition->hash) == partition ? foreign_table_find(table, definition->name, definition->length, definition->hash) : UINT32_MAX;
+            const ForeignObject* object = &foreign->objects[definition->object];
+            const ForeignRound* round = foreign_symbol_round(foreign, definition->symbol);
+            const uint32_t section = round->symbols.section[definition->symbol - round->first_symbol];
+            const bool discarded = foreign->discarding[definition->object] != 0 && section < object->elf.section_count && object->discarded[section] != 0;
+            const uint8_t defined = BUSTER_FOREIGN_ENTRY_STRONG_DEFINED | BUSTER_FOREIGN_ENTRY_WEAK_DEFINED | BUSTER_FOREIGN_ENTRY_COMMON;
+            if (e != UINT32_MAX && !discarded && (table->entries[e].flags & defined) == 0)
+            {
+                const uint32_t base = foreign_base_length(definition->name, definition->length, definition->hash);
+                const uint32_t bare = foreign_table_find(table, definition->name, base, link_hash(definition->name, base));
+                if (bound == 0)
+                {
+                    bound = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, table->count);
+                    ready = bound != 0;
+                    memset(bound, 0, ready ? (uint64_t)table->count * sizeof(uint32_t) : 0);
+                }
+                if (ready && bare != UINT32_MAX)
+                {
+                    bound[e] = bare + 1;
+                }
+            }
+        }
+    }
+    for (uint32_t e = 0; ready && bound != 0 && e < table->count; e += 1)
+    {
+        if (bound[e] != 0)
+        {
+            ForeignEntry* bare = &table->entries[bound[e] - 1];
+            bare->visibility = bare->visibility > table->entries[e].visibility ? bare->visibility : table->entries[e].visibility;
+            if (table->winners != 0)
+            {
+                ForeignWinner* from = &table->winners[e];
+                ForeignWinner* to = &table->winners[bound[e] - 1];
+                to->common_and_flags |= from->common_and_flags & 0xffu;
+                to->first = to->first == 0 || (from->first != 0 && from->first < to->first) ? from->first : to->first;
+                *from = (ForeignWinner){ 0 };
+            }
+        }
+    }
+    for (uint32_t r = 0; ready && bound != 0 && r < foreign->round_count; r += 1)
+    {
+        const ForeignRound* round = &foreign->rounds[r];
+        for (uint64_t i = round->partition_begin[partition]; i < round->partition_begin[partition + 1]; i += 1)
+        {
+            ForeignRecord* record = &round->records[i];
+            const bool symbol = (record->tag & BUSTER_FOREIGN_TAG_CLASS) != FOREIGN_CLASS_GROUP;
+            record->entry = symbol && bound[record->entry] != 0 ? bound[record->entry] - 1 : record->entry;
+        }
+    }
+    if (!ready)
+    {
+        foreign_fail(lane, foreign_failure(FOREIGN_ERROR_MEMORY, 0, 0, 0));
+    }
+    scratch_end(scratch);
+}
+
 typedef struct ForeignObjectSymtab ForeignObjectSymtab;
 struct ForeignObjectSymtab
 {
@@ -8599,6 +8905,10 @@ static void foreign_winners(Foreign* foreign, ForeignLane* lane)
     for (uint64_t p = mine.begin; symtabs != 0 && p < mine.end; p += 1)
     {
         ForeignTable* table = &foreign->tables[p];
+        if (BUSTER_UNLIKELY(foreign->defaults))
+        {
+            foreign_bind_defaults(foreign, (uint32_t)p, lane);
+        }
         const bool prefolded = !foreign->has_groups && !any_discarded && table->winners != 0 && !table->commons.failed;
         Scratch scratch = { 0 };
         ForeignWinner* winners = prefolded ? table->winners : 0;
@@ -8720,7 +9030,9 @@ static void foreign_winners(Foreign* foreign, ForeignLane* lane)
                 const ForeignWinner* winner = &winners[e];
                 const uint32_t id = table->name_base + e;
                 // Until foreign_name_order runs after the join, this column holds the first-record keys by ID.
-                names->order[id] = winner->first != 0 ? (((uint64_t)(winner->first >> 31) << 32) | (winner->first & 0x7fffffffu)) : 0;
+                // An entry whose records foreign_bind_defaults took has any place: nothing comes of its name.
+                const uint32_t first = winner->first != 0 || !foreign->defaults ? winner->first : 1;
+                names->order[id] = first != 0 ? (((uint64_t)(first >> 31) << 32) | (first & 0x7fffffffu)) : 0;
                 const uint32_t cidx = winner->common_and_flags >> 8;
                 const ForeignCommonWinner* cw = cidx != 0 ? &commons.entries[cidx - 1] : 0;
                 const uint8_t wflags = (uint8_t)(winner->common_and_flags & 0xffu);
@@ -8780,7 +9092,7 @@ static void foreign_winners(Foreign* foreign, ForeignLane* lane)
                     library = shared ? bound - 1 : 0;
                 }
                 names->bytes[id] = entry->name;
-                names->length[id] = entry->length;
+                names->length[id] = foreign_base_length(entry->name, entry->length, entry->hash);
                 names->hash[id] = entry->hash;
                 names->resolution[id] = (uint8_t)resolution;
                 names->symbol[id] = symbol;
@@ -8880,6 +9192,45 @@ static void foreign_lane_reserve(const Foreign* foreign, ForeignLane* lane)
     {
         lane->asked = (ForeignAskedList){ .begun = foreign_tick() };
     }
+}
+
+// Every lane, once the libraries are settled: references to name@VERSION and to the bare name that the same export of the
+// same library answers, its default version, become references to one name, the bare one. Two would be imported twice, and a
+// copy relocation of the one would leave the other at the library's.
+__attribute__((cold, noinline)) static void foreign_bind_shared(Foreign* foreign, ForeignLane* lane)
+{
+    ForeignNames* names = &foreign->names;
+    const Range64 partitions = lane_range(foreign->partition_count);
+    for (uint64_t p = partitions.begin; p < partitions.end; p += 1)
+    {
+        const ForeignTable* table = &foreign->tables[p];
+        for (uint32_t e = 0; e < table->count; e += 1)
+        {
+            const ForeignEntry* entry = &table->entries[e];
+            const uint32_t id = table->name_base + e;
+            const uint32_t base = names->length[id];
+            const uint32_t bare = base != entry->length && names->resolution[id] == FOREIGN_RESOLUTION_SHARED ? foreign_table_find(table, entry->name, base, link_hash(entry->name, base)) : UINT32_MAX;
+            const uint32_t to = bare != UINT32_MAX ? table->name_base + bare : id;
+            if (to != id && names->resolution[to] == FOREIGN_RESOLUTION_SHARED && names->library[to] == names->library[id] && names->symbol[to] == names->symbol[id])
+            {
+                names->flags[to] |= names->flags[id];
+                names->flags[id] = 0;
+                for (uint32_t r = 0; r < foreign->round_count; r += 1)
+                {
+                    const ForeignRound* round = &foreign->rounds[r];
+                    for (uint64_t i = round->partition_begin[p]; i < round->partition_begin[p + 1]; i += 1)
+                    {
+                        const ForeignRecord* record = &round->records[i];
+                        if (record->entry == e && (record->tag & BUSTER_FOREIGN_TAG_CLASS) != FOREIGN_CLASS_GROUP)
+                        {
+                            round->symbols.name_id[record->item] = to;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    BUSTER_UNUSED(lane);
 }
 
 static void foreign_lane_main(void* argument)
@@ -9000,6 +9351,11 @@ static void foreign_lane_main(void* argument)
         BUSTER_UNUSED(start);
     }
     lane_sync();
+    if (BUSTER_UNLIKELY(foreign->version_references) && foreign_proceed(foreign, lane))
+    {
+        foreign_bind_shared(foreign, lane);
+        lane_sync();
+    }
 }
 
 static bool foreign_begin(Foreign* foreign, const ForeignCommand* command, uint32_t capacity)
@@ -9234,6 +9590,13 @@ static const ForeignRound* foreign_symbol_round(const Foreign* foreign, uint32_t
         }
     }
     return &foreign->rounds[low];
+}
+
+// The same for a name as the names' columns and the link's have it, whose version, if any, is behind its length.
+static BUSTER_MAYBE_UNUSED uint32_t foreign_find_named(const Foreign* foreign, const uint8_t* name, uint32_t length, uint64_t hash)
+{
+    const bool versioned = (hash & BUSTER_FOREIGN_VERSION_MARK) == BUSTER_FOREIGN_VERSION_MARK && length != 0 && name[length] == '@' && name[length + 1] != '@';
+    return foreign_find_name(foreign, name, length + (versioned ? (uint32_t)strlen((const char*)name + length) : 0), hash);
 }
 
 static uint32_t foreign_find_name(const Foreign* foreign, const uint8_t* name, uint32_t length, uint64_t hash)

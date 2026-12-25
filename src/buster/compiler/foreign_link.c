@@ -309,7 +309,7 @@ struct ForeignSymver
     uint32_t second; // the object of the next strong definition of the same, or 0
 };
 
-static bool foreign_link_same_version(const String8* a, const String8* b)
+static bool foreign_link_same_text(const String8* a, const String8* b)
 {
     return a->length == b->length && memcmp(a->pointer, b->pointer, a->length) == 0;
 }
@@ -348,15 +348,18 @@ static uint32_t foreign_link_symver_scan(const Foreign* foreign, ForeignSymver* 
                 continue;
             }
             const String8 base = { .pointer = name.pointer, .length = (uint64_t)(at - name.pointer) };
-            const uint32_t named = foreign_find_name(foreign, (const uint8_t*)base.pointer, (uint32_t)base.length,
-                                                     link_hash((const uint8_t*)base.pointer, base.length));
+            // A hidden version is a name of its own, and the default one the bare name's definition.
+            const uint8_t* text = (const uint8_t*)name.pointer;
+            const uint32_t base_length = (uint32_t)base.length;
+            const uint32_t named = hidden ? foreign_find_name(foreign, text, (uint32_t)name.length, foreign_versioned_hash(text, base_length, (uint32_t)name.length)) :
+                                            foreign_find_name(foreign, text, base_length, link_hash(text, base_length));
             if (named == 0)
             {
                 continue;
             }
             const bool strong = ELF64_ST_BIND(symbol.st_info) == STB_GLOBAL;
             uint32_t same = 0;
-            while (records != 0 && same < count && !(records[same].name == named && records[same].hidden == hidden && foreign_link_same_version(&records[same].version, &version)))
+            while (records != 0 && same < count && !(records[same].name == named && records[same].hidden == hidden && foreign_link_same_text(&records[same].version, &version)))
             {
                 same += 1;
             }
@@ -384,7 +387,7 @@ static bool foreign_link_defines_plain(const ForeignObject* object, const String
         const Elf64_Sym symbol = import_symbol(&object->symbols, sym);
         String8 own = { 0 };
         result = symbol.st_shndx != SHN_UNDEF && ELF64_ST_BIND(symbol.st_info) == STB_GLOBAL && import_string(object->symbols.names, symbol.st_name, &own) &&
-                 foreign_link_same_version(&own, name);
+                 foreign_link_same_text(&own, name);
     }
     return result;
 }
@@ -410,8 +413,8 @@ static ForeignLinkResult foreign_link_version_conflicts(const Foreign* foreign, 
         uint32_t object = record->second != 0 ? record->second : beside ? record->object : 0;
         for (uint32_t e = 0; object == 0 && record->strong && e < r; e += 1)
         {
-            const bool both = records[e].name == record->name && records[e].strong;
-            object = both && ((!records[e].hidden && !record->hidden) || foreign_link_same_version(&records[e].version, &record->version)) ? record->object : 0;
+            const bool both = records[e].strong && foreign_link_same_text(&records[e].base, &record->base);
+            object = both && ((!records[e].hidden && !record->hidden) || foreign_link_same_text(&records[e].version, &record->version)) ? record->object : 0;
         }
         if (object != 0)
         {
@@ -1044,6 +1047,15 @@ static String8 foreign_link_section_name(const Foreign* foreign, uint32_t object
     return result;
 }
 
+// Whether a reference in an object, by its text there, is to `name`: the text's, or its default version's.
+static bool foreign_link_text_is_name(const ForeignNames* names, uint32_t name, const char* text)
+{
+    const String8 wanted = foreign_name_text(names, name);
+    const uint32_t base = names->length[name];
+    const bool same = strncmp(text, wanted.pointer, wanted.length) == 0 && (text[wanted.length] == 0 || (wanted.length == base && text[base] == '@' && text[base + 1] == '@'));
+    return same || (wanted.length != base && strncmp(text, wanted.pointer, base + 1) == 0 && text[base + 1] == '@' && strcmp(text + base + 2, wanted.pointer + base + 1) == 0);
+}
+
 // The first regular object with an undefined reference to `name` of the asked TLS-ness, or 0 (#5037's
 // mismatch report, cold like the undefined referrer scan): want_tls for a TLS reference, else a non-TLS one.
 static uint32_t foreign_link_tls_referrer(const Foreign* foreign, uint32_t name, bool want_tls)
@@ -1062,7 +1074,7 @@ static uint32_t foreign_link_tls_referrer(const Foreign* foreign, uint32_t name,
                     (ELF64_ST_TYPE(symbol.st_info) == STT_TLS) == want_tls)
                 {
                     const char* const text = holder->symbols.names.pointer + symbol.st_name;
-                    if (memcmp(text, names->bytes[name], names->length[name]) == 0 && (text[names->length[name]] == 0 || text[names->length[name]] == '@'))
+                    if (foreign_link_text_is_name(names, name, text))
                     {
                         result = o;
                     }
@@ -1114,7 +1126,7 @@ static uint32_t foreign_link_referrer(const Foreign* foreign, uint32_t name)
                 if (symbol.st_shndx == SHN_UNDEF && ELF64_ST_BIND(symbol.st_info) != STB_WEAK && symbol.st_name < holder->symbols.names.length)
                 {
                     const char* const text = holder->symbols.names.pointer + symbol.st_name;
-                    if (strlen(text) == names->length[name] && memcmp(text, names->bytes[name], names->length[name]) == 0)
+                    if (foreign_link_text_is_name(names, name, text))
                     {
                         result = o;
                     }
@@ -1164,8 +1176,10 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     bool relaxed = false;
     const LinkerScript* script = output->script;
     const String8 name_text = { .pointer = (char*)names->bytes[name], .length = names->length[name] };
-    const bool script_plain = script != NULL && resolution != FOREIGN_RESOLUTION_SHARED && linker_script_defines(script, name_text);
-    const bool script_provide = script != NULL && !script_plain && !defined && linker_script_provides(script, name_text);
+    // name@VERSION: only an object or a library defines it, not what defines the bare name for the link.
+    const bool versioned = foreign_name_versioned(names, name);
+    const bool script_plain = script != NULL && !versioned && resolution != FOREIGN_RESOLUTION_SHARED && linker_script_defines(script, name_text);
+    const bool script_provide = script != NULL && !versioned && !script_plain && !defined && linker_script_provides(script, name_text);
     // An implicit script's numeric assignment (#5036), the last of its name: a plain (or HIDDEN) one
     // defines the name absolutely, a PROVIDE only where nothing defines it (a shared library's
     // definition counts as defined, so a PROVIDE never shadows the loader's own definition).
@@ -1173,7 +1187,7 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     for (uint32_t a = 0; a < foreign->script_assignment_count; a += 1)
     {
         const ImportScriptAssignment* candidate = &foreign->script_assignments[a];
-        if (candidate->name.length == name_text.length && memcmp(candidate->name.pointer, name_text.pointer, name_text.length) == 0)
+        if (!versioned && candidate->name.length == name_text.length && memcmp(candidate->name.pointer, name_text.pointer, name_text.length) == 0)
         {
             script_assignment = candidate;
         }
@@ -1188,7 +1202,7 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     for (uint32_t d = output->defsym_count; d != 0 && !defsym_found; d -= 1)
     {
         const ForeignDefsym* defsym = &output->defsyms[d - 1];
-        defsym_found = defsym->name.length == names->length[name] && memcmp(defsym->name.pointer, names->bytes[name], defsym->name.length) == 0;
+        defsym_found = !versioned && defsym->name.length == names->length[name] && memcmp(defsym->name.pointer, names->bytes[name], defsym->name.length) == 0;
         defsym_value = defsym_found ? defsym->value : defsym_value;
     }
     if (names->definitions[name] > 1 && !output->allow_multiple)
@@ -1354,7 +1368,7 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
         }
         // A weak reference to an unneeded --as-needed DSO remains unversioned and undefined, retaining its type.
     }
-    else if (foreign_link_linker_name(kind, names->bytes[name], names->length[name]))
+    else if (!versioned && foreign_link_linker_name(kind, names->bytes[name], names->length[name]))
     {
         // With lld's visibility (foreign_link_linker_visibility). The gnu2 module base is a TLS symbol (#5579).
         source = BUSTER_LINK_SOURCE_LINKER;
@@ -1375,7 +1389,7 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
         source = BUSTER_LINK_SOURCE_LINKER;
         bounded = true;
     }
-    else if (resolution == FOREIGN_RESOLUTION_UNDEFINED && foreign_link_relaxed_name(kind, names->bytes[name], names->length[name]))
+    else if (resolution == FOREIGN_RESOLUTION_UNDEFINED && !versioned && foreign_link_relaxed_name(kind, names->bytes[name], names->length[name]))
     {
         // Undefined, for the writer's relaxation (ExecutableRuntime.tls_get_addr): kept whether or not the scan of the
         // retained relocations ran, since only its own calls refer to it.
@@ -1385,8 +1399,9 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     {
         // A shared library leaves a strong reference of default visibility to nothing for the loader to bind, as lld's
         // -shared does (its -z undefs), unless --no-undefined/-z defs refuses the link's own references (#5043);
-        // one of another visibility can't bind outside the library, and lld refuses it.
-        const bool loader = kind == RUNTIME_KIND_SHARED && names->visibility[name] == STV_DEFAULT && !output->no_undefined;
+        // one of another visibility can't bind outside the library, and lld refuses it. So do GNU ld and lld one to
+        // name@VERSION: without the library that has the version the loader can't be asked for it.
+        const bool loader = !versioned && kind == RUNTIME_KIND_SHARED && names->visibility[name] == STV_DEFAULT && !output->no_undefined;
         result.error = defer_undefined || loader ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_UNDEFINED;
         if (result.error == FOREIGN_LINK_ERROR_UNDEFINED)
         {
@@ -2148,6 +2163,36 @@ static bool foreign_link_copy_aliases(const ImportExports* exports, uint32_t lib
     return fits;
 }
 
+// The link's name, plus 1, that import `export` of a library answers, or 0: the bare name, unless another export answers
+// that and an object refers to the name at this one's version (foreign_bind_shared leaves two names only then).
+static uint32_t foreign_link_export_name(const Foreign* foreign, uint32_t library, uint32_t export)
+{
+    const ForeignNames* names = &foreign->names;
+    const ImportLibrary* imported = &foreign->libraries[library].library;
+    const ImportExports* exports = &imported->exports;
+    const uint32_t length = exports->length[export];
+    uint32_t result = foreign_find_name(foreign, exports->name[export], length, exports->hash[export]);
+    const bool answered = result != 0 && names->resolution[result - 1] == FOREIGN_RESOLUTION_SHARED && names->library[result - 1] == library && names->symbol[result - 1] == export;
+    const String8 version = foreign->version_references && !answered ? runtime_library_version_name(imported, (uint16_t)(exports->version[export] & 0x7fff)) : (String8){ 0 };
+    if (version.length != 0)
+    {
+        Scratch scratch = scratch_begin(0);
+        const uint32_t whole = length + 1 + (uint32_t)version.length;
+        uint8_t* text = arena_push(scratch.arena, (uint64_t)whole + 1, 1);
+        if (text != 0)
+        {
+            memcpy(text, exports->name[export], length);
+            text[length] = '@';
+            memcpy(text + length + 1, version.pointer, version.length);
+            text[whole] = 0;
+            const uint32_t versioned = foreign_find_name(foreign, text, whole, foreign_versioned_hash(text, length, whole));
+            result = versioned != 0 ? versioned : result;
+        }
+        scratch_end(scratch);
+    }
+    return result;
+}
+
 // Defines `symbol` (an import of the copy's library, or a new alias) at the copy's atom: a definition of the link's
 // from now on, exported at its version (the import's, mapped to the executable's numbering).
 static bool foreign_link_define_copy(Link* link, SymbolId symbol, AtomId atom, uint64_t size, uint16_t version)
@@ -2173,8 +2218,7 @@ static ForeignLinkResult foreign_link_copies_marked(ForeignLink* output, const F
             if ((copied[symbol / 32] >> (symbol % 32) & 1) != 0)
             {
                 const uint32_t copy_name = output->link.symbols.name[symbol];
-                result.name = foreign_find_name(foreign, output->link.names.bytes[copy_name], output->link.names.length[copy_name],
-                                                output->link.names.hash[copy_name]);
+                result.name = foreign_find_named(foreign, output->link.names.bytes[copy_name], output->link.names.length[copy_name], output->link.names.hash[copy_name]);
                 for (AtomId atom = 1; result.object == 0 && atom < output->link.atoms.count; atom += 1)
                 {
                     const uint32_t begin = output->link.atoms.fixup_begin[atom];
@@ -2308,7 +2352,7 @@ static ForeignLinkResult foreign_link_copies_marked(ForeignLink* output, const F
         for (const ForeignLinkCopyAlias* alias = copy->aliases; result.error == FOREIGN_LINK_ERROR_NONE && alias != NULL; alias = alias->next)
         {
             const uint32_t e = alias->export;
-            const uint32_t name = foreign_find_name(foreign, exports->name[e], exports->length[e], exports->hash[e]);
+            const uint32_t name = foreign_link_export_name(foreign, copy->library, e);
             const SymbolId existing = name != 0 ? output->names[name - 1] : 0;
             const uint16_t original = (uint16_t)(exports->version[e] & 0x7fff);
             const uint16_t version = original > VER_NDX_GLOBAL ? output->library_versions[copy->library][original] : 0;
@@ -3394,7 +3438,7 @@ static void foreign_link_dynamic_unmark_copies(const ForeignLink* output, const 
     for (uint32_t c = 0; c < output->copy_export_count; c += 1)
     {
         const NameId named = symbols->name[output->copy_exports[c]];
-        const uint32_t name = foreign_find_name(foreign, output->link.names.bytes[named], output->link.names.length[named], output->link.names.hash[named]);
+        const uint32_t name = foreign_find_named(foreign, output->link.names.bytes[named], output->link.names.length[named], output->link.names.hash[named]);
         if (name != 0 && output->names[name - 1] == output->copy_exports[c])
         {
             marked[name - 1] = 0;
@@ -5064,7 +5108,7 @@ static void foreign_link_version_aliases(ForeignLinkBuild* build)
                 bool beside = false;
                 for (uint32_t e = 0; records[r].hidden && !beside && e < count; e += 1)
                 {
-                    beside = records[e].name == records[r].name && !records[e].hidden && foreign_link_same_version(&records[e].version, &records[r].version);
+                    beside = !records[e].hidden && foreign_link_same_text(&records[e].base, &records[r].base) && foreign_link_same_text(&records[e].version, &records[r].version);
                 }
                 if (canonical == 0 || beside)
                 {
@@ -5088,14 +5132,15 @@ static void foreign_link_version_aliases(ForeignLinkBuild* build)
                 const AtomId alias_atom = defined.st_shndx != SHN_UNDEF && defined.st_shndx < definer->elf.section_count
                                               ? output->objects[records[r].object].section_atoms[defined.st_shndx]
                                               : 0;
-                // The default version's definition stands for the bare name (foreign_win_versioned), so the name's own
-                // symbol is its export: a reference to the name is then to an export, and .symtab has the name once.
-                // A name that is also defined without a version, and has another from the script, keeps both, as GNU ld has it.
+                // The default version's definition stands for the bare name (foreign_win_versioned), and a hidden one for a
+                // name of its own, so the name's own symbol is its export: a reference to the name is then to an export, and
+                // .symtab has the name once. A name that is also defined without a version, and has another from the script,
+                // keeps both, as GNU ld has it.
                 const bool versioned_only = (foreign->names.flags[records[r].name - 1] & BUSTER_FOREIGN_NAME_VERSIONED_ONLY) != 0;
-                const uint16_t scripted = versioned_only ? 0 : link->symbols.version[canonical];
-                // So is a plain definition's symbol the default version's beside it, and a hidden version's at its own place.
+                const uint16_t scripted = versioned_only || records[r].hidden ? 0 : link->symbols.version[canonical];
+                // So is a plain definition's symbol the default version's beside it.
                 const bool place = alias_atom == link->symbols.atom[canonical] && defined.st_value == link->symbols.value[canonical];
-                const bool stands = records[r].hidden ? !versioned_only && place : place || (!versioned_only && foreign->names.definitions[records[r].name - 1] != 0);
+                const bool stands = place || (!records[r].hidden && !versioned_only && foreign->names.definitions[records[r].name - 1] != 0);
                 if (stands && (scripted == 0 || scripted == ndx))
                 {
                     link->symbols.version[canonical] = (uint16_t)(ndx | (records[r].hidden ? 0x8000u : 0));
