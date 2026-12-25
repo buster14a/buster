@@ -119,7 +119,7 @@ module lex         src/buster/compiler/c_wavefront_lex.c
 module constant    src/buster/compiler/c_wavefront_constant.c
 module lower       src/buster/compiler/c_wavefront_lower.c src/buster/compiler/c_wavefront_c17_cold.c \
                    src/buster/compiler/c_wavefront_always_inline.c src/buster/compiler/c_wavefront_decl_phrase.c \
-                   src/buster/compiler/c_wavefront_token_pairs.c src/buster/compiler/c_wavefront_walk_expr.c \
+                   src/buster/compiler/c_wavefront_token_pairs.c src/buster/compiler/c_wavefront_dead_code.c src/buster/compiler/c_wavefront_walk_expr.c \
                    src/buster/compiler/c_wavefront_walk_body.c
 module unit        src/buster/compiler/c_wavefront.c
 module preamble
@@ -155,7 +155,7 @@ moves opt          src/buster/compiler/c_wavefront_opt.c wf_opt_finish_unit_cold
 
 # ---------------------------------------------------------------------------------------------------------------------
 area cxx apart linker opt_state optimizer
-module cxx_text    src/buster/compiler/cxx_source.c src/buster/compiler/cxx_macros.c src/buster/compiler/cxx_clang_facts.h
+module cxx_text    src/buster/compiler/cxx_source.c src/buster/compiler/cxx_macros.c src/buster/compiler/cxx_clang_facts.h src/buster/compiler/cxx_library.h
 module cxx_names   src/buster/compiler/cxx_names.c
 module cxx_tape    src/buster/compiler/cxx_tape.c
 module cxx_index   src/buster/compiler/cxx_index.c
@@ -199,7 +199,7 @@ moves pp           src/buster/compiler/c_wavefront_base.h wf_hdr_* wf_ino_hash w
                    WfHdrRecorder WfHdrReplayPool BUSTER_WF_HR_* WfCondItem WfCondGuard WfCondHeader WfBatchTok WfBatchDep \
                    WfBatchParsedMac WfBatchTmpl WfBaked*
 moves lex          src/buster/compiler/c_wavefront_base.h WfRawBytes
-moves lower        src/buster/compiler/c_wavefront_base.h wf_val_* BUSTER_WF_VAL_* wf_bind_local_* wf_bind_f* wf_bind_is_* wf_bind_sym_kind \
+moves lower        src/buster/compiler/c_wavefront_base.h wf_note_noreturn wf_val_* BUSTER_WF_VAL_* wf_bind_local_* wf_bind_f* wf_bind_is_* wf_bind_sym_kind \
                    wf_bind_enum_* BUSTER_WF_FUNC_* wf_ctrl_* BUSTER_WF_CTRL_* WfStmtExprScope WfOffsetofIndex \
                    BUSTER_WF_OFFSETOF_INDEXES BUSTER_WF_GOTO_LABEL_PLACED WfSwitchCase BUSTER_WF_LINK_* BUSTER_WF_ATTR_VIS_DEFAULT WfInitNote \
                    WfInitNotes BUSTER_WF_INIT_NOTE_BLOCK WfGlobalLit WfGInit* BUSTER_WF_GINIT_MAX_LEVELS WfFnJob WfLazyProto \
@@ -505,6 +505,10 @@ hook   lower      b1         macro      BUSTER_WF_B1_LOC_BIND_MASK buster-wf-opt
 hook   lower      b1         macro      BUSTER_WF_B1_LOC_TYPEDEF buster-wf-opt wf_opt_b1_test
 because -O0's lowering also runs for its checks alone, and B1 knows builtins that it doesn't
 hook   lower      codegen    field      WfOptCtx.checking buster-wf-opt wf_opt_b1_test
+because a call that doesn't return ends B1's block, and only the walk knows where its statement ends
+hook   lower      b1         function   wf_sink_end_no_return buster-wf-opt wf_opt_b1_test
+because code that can't run still names functions that are held back, whose errors count
+hook   lower      codegen    function   wf_opt_note_reference_cold buster-wf-opt
 because C's and C++'s tokens are numbered in one list
 hook   engine     cxx_token  enumerator CXX_TOK_KW_LAST buster-wf-cxx
 hook   pp         cxx_token  enumerator CXX_TOK_FALSE buster-wf-cxx
