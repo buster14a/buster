@@ -15,5 +15,5 @@ const char* u6(own_t* a)
 {
     own_t* b = a;
     (void)b;
-    return IF_ROWS(IF(own_6, own_t*, IF(own_f6, void (*)(own_t*, enum second (*)[3], enum late*), CHECK(_Generic(**own_6, volatile int* const volatile***: 1, default: 0) && sizeof(*late_f(0)) == 8, IF(late_e, enum late*, "rows right")))));
+    return IF_ROWS(IF(own_6, own_t*, IF(own_f6, void (*)(own_t*, enum second (*)[3], enum late*), CHECK(_Generic(**own_6, volatile int* const volatile***: 1, default: 0) && sizeof(*late_f(0)) == 8, IF(late_e, enum late*, CHECK(sizeof(*(1 ? bare_e : (int (*)[5])0)) == 20 && sizeof(*none_e) == 0, "rows right"))))));
 }

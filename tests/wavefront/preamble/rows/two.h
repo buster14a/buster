@@ -22,6 +22,14 @@ typedef struct pair
 } pair;
 typedef _Atomic(pair) shared_pair;
 typedef enum first row_fn(enum second, shared*, number*);
+// `[]` before `[0]`, unlike in one.h, so that they have each other's numbers.
+struct tail
+{
+    int count;
+    int bare[];
+};
+extern int (*bare_e)[];
+extern int (*none_e)[0];
 struct holder
 {
     char before;
@@ -38,7 +46,6 @@ extern enum second second_e;
 extern shared shared_e;
 extern number number_e;
 extern shared_pair* pair_e;
-extern int (*none_e)[0];
 extern loose loose_e;
 extern row_fn* fn_e;
 // More levels than a type's word counts.
@@ -72,6 +79,7 @@ struct late_s
     IF(*pair_e, pair, \
     CHECK(_Generic(pair_e, pair*: 0, default: 1), \
     CHECK(sizeof(*none_e) == 0, \
+    CHECK(sizeof(*(1 ? &((struct tail*)0)->bare : (int (*)[5])0)) == 20 && sizeof(((struct holder*)0)->none) == 0, \
     IF(loose_e, lanes, \
     CHECK(_Alignof(loose) == 8, \
     IF(first_f, enum first (*)(enum second*, number*), \
@@ -81,5 +89,5 @@ struct late_s
     IF(&deep_e, long *const *********, \
     CHECK(_Generic(deep_e, long*********: 0, char *const ********: 0, default: 1), \
     IF(***deep_fn_e, row_fn ***, \
-    IF(((struct holder*)0)->f, unsigned long (*)(int, char* _Atomic*, int*), NEXT))))))))))))))))))))))
+    IF(((struct holder*)0)->f, unsigned long (*)(int, char* _Atomic*, int*), NEXT)))))))))))))))))))))))
 #endif

@@ -2,6 +2,7 @@
 typedef int own_t[7];
 enum late { LATE_A = 1L << 33 };
 extern own_t* own_7;
+extern int (*bare_e)[7];
 void own_f7(own_t*, enum second (*)[3], late_t);
 int* link_7(int which)
 {
@@ -15,5 +16,5 @@ const char* u7(own_t* a)
 {
     own_t* b = a;
     (void)b;
-    return IF_ROWS(IF(own_7, own_t*, IF(own_f7, void (*)(own_t*, enum second (*)[3], enum late*), IF(late_e, unsigned long*, IF(((struct late_s*)0)->m, unsigned long*, IF(late_f(0), unsigned long*, CHECK(sizeof(*late_e) == 8, "rows right")))))));
+    return IF_ROWS(IF(own_7, own_t*, IF(own_f7, void (*)(own_t*, enum second (*)[3], enum late*), IF(late_e, unsigned long*, IF(((struct late_s*)0)->m, unsigned long*, IF(late_f(0), unsigned long*, CHECK(sizeof(*late_e) == 8, CHECK(sizeof(*bare_e) == 28 && sizeof(*none_e) == 0, "rows right"))))))));
 }

@@ -15,5 +15,5 @@ const char* u8(own_t* a)
 {
     own_t* b = a;
     (void)b;
-    return IF_ROWS(IF(own_8, own_t*, IF(own_f8, void (*)(own_t*, enum second (*)[3], enum late*), CHECK(_Generic(late_e, unsigned*: 0, unsigned long*: 0, int*: 0, default: 1), CHECK(_Generic(((struct late_s*)0)->m, unsigned*: 0, unsigned long*: 0, int*: 0, default: 1), CHECK(_Generic(late_f(0), unsigned*: 0, unsigned long*: 0, int*: 0, default: 1), "rows right"))))));
+    return IF_ROWS(IF(own_8, own_t*, IF(own_f8, void (*)(own_t*, enum second (*)[3], enum late*), CHECK(_Generic(late_e, unsigned*: 0, unsigned long*: 0, int*: 0, default: 1), CHECK(_Generic(((struct late_s*)0)->m, unsigned*: 0, unsigned long*: 0, int*: 0, default: 1), CHECK(_Generic(late_f(0), unsigned*: 0, unsigned long*: 0, int*: 0, default: 1), CHECK(sizeof(*(1 ? bare_e : (int (*)[5])0)) == 20 && sizeof(*none_e) == 0, "rows right")))))));
 }

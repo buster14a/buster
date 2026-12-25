@@ -3,8 +3,8 @@
 
 #ifndef ONE_H
 #define ONE_H
-// Types that have rows in the unit's table (#6202): enums, more alignment, `_Atomic` and what is made of them. And `[0]`, whose
-// array number says so.
+// Types that have rows in the unit's table (#6202): enums, more alignment, `_Atomic` and what is made of them. And `[0]` and
+// `[]`, whose array numbers say which they are.
 // two.h gives the same names types whose rows have the same numbers and mean something else.
 enum first
 {
@@ -41,6 +41,12 @@ extern shared shared_e;
 extern number number_e;
 extern shared_pair* pair_e;
 extern int (*none_e)[0];
+extern int (*bare_e)[];
+struct tail
+{
+    int count;
+    int bare[];
+};
 extern loose loose_e;
 extern row_fn* fn_e;
 // More levels than a type's word counts.
@@ -75,6 +81,7 @@ struct late_s
     IF(*pair_e, pair, \
     CHECK(_Generic(pair_e, pair*: 0, default: 1), \
     CHECK(sizeof(*none_e) == 0, \
+    CHECK(sizeof(*(1 ? &((struct tail*)0)->bare : (int (*)[5])0)) == 20 && sizeof(((struct holder*)0)->none) == 0, \
     IF(loose_e, lanes, \
     CHECK(_Alignof(loose) == 4, \
     IF(first_f, enum first (*)(enum second*, number*), \
@@ -84,5 +91,5 @@ struct late_s
     IF(&deep_e, char *const *********, \
     CHECK(_Generic(deep_e, char*********: 0, long *const ********: 0, default: 1), \
     IF(***deep_fn_e, row_fn ***, \
-    IF(((struct holder*)0)->f, unsigned (*)(long, int* _Atomic*, int*), NEXT))))))))))))))))))))))
+    IF(((struct holder*)0)->f, unsigned (*)(long, int* _Atomic*, int*), NEXT)))))))))))))))))))))))
 #endif
