@@ -701,9 +701,8 @@ static bool wf_b1d_extent_is_runtime(const WfB1FnCtx* fc, const uint8_t* kinds, 
             // selection when that one is constant.
             const uint32_t after = wf_group_end(kinds, t + 1u, e);
             uint32_t next = t;
-            uint8_t cls = 0u;
-            (void)wf_eval_const_expr_typed_cold(fc->eng, t, after, &next, &cls);
-            runtime = next != after || cls == BUSTER_WF_CONST_CLS_NONE;
+            const WfConst picked = wf_eval_const_expr_typed_cold(fc->eng, t, after, &next);
+            runtime = next != after || wf_const_is_missing(&picked);
             t = after - 1u;
         }
         else if (k == WF_TOK_IDENT)

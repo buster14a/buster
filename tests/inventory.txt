@@ -353,9 +353,9 @@ compiler/numbers
   today    wf_gates number: wf_number_test
 
 compiler/forced-numbers
-  proves   Both drivers write the same objects when integer code computes every constant
+  proves   Both drivers write the same objects when the host's long double has 64 bits
   owner    runner
-  today    wf_gates number: the corpora, forced
+  today    wf_gates number: the corpora, with a long double of 64 bits
 
 compiler/fuzz
   proves   No input makes the compiler crash or a sanitizer report
@@ -381,6 +381,12 @@ optimizer/ir
   proves   The IR, its text and binary forms, its verifier and its interpreter keep their contract
   owner    runner
   today    wf_gates opt: wf_opt_test --ir
+
+compiler/constant-values
+  proves   Constants have clang's values, types and facts for every operator and pair of types
+  owner    runner
+  today    wf_gates opt: wf_opt_test --const
+  today    wf_gates opt: wf_opt_test --const-random
 
 optimizer/b1
   proves   Each family of C's operations becomes IR that gives C's results

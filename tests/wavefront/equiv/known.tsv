@@ -211,6 +211,8 @@ values/attr_cleanup	both	ac_note	order	memory at the end: what is read around a 
 values/attr_cleanup	both	ac_note_big	order	memory at the end: what is read around a call or store
 values/builtins	opt	bi_trap_unreachable	differs	the checker can't tell clang's ud2 for __builtin_unreachable from the one for __builtin_trap
 values/cl_elide	cc	cl_put	order	it writes 8 bytes that clang's code doesn't: what is read around a call
+values/const_arith	both	data arith_empties	differs	an object without a size takes a byte here, so that its address is its own
+values/const_arith	both	data arith_empty_rows	differs	an object without a size takes a byte here, so that its address is its own
 values/elide	cc	ev_put	order	it writes 8 bytes that clang's code doesn't: what is read around a call
 values/elvis_wide	cc	int_s_memory	order	memory at the end: what is read around a call or store
 values/elvis_wide	cc	s_s_memory	order	memory at the end: what is read around a call or store
