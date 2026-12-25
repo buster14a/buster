@@ -72,7 +72,7 @@ static bool wf_gate_equiv(const WfGateCfg* cfg)
     char list[2][PATH_MAX], log[4][PATH_MAX], known[PATH_MAX + 64], kernels[2][PATH_MAX + 64], layer[2][PATH_MAX + 64];
     pid_t pid[4] = { -1, -1, -1, -1 };
     WfCorporaRoots roots;
-    bool ok = wf_build_wait(cfg, 1u) && wf_build_wait(cfg, 6u) && wf_build_wait(cfg, 23u) && wf_oc_load(cfg, &roots) && wf_oc_collect(cfg);
+    bool ok = wf_build_wait(cfg, 1u) && wf_build_wait(cfg, 6u) && wf_build_wait(cfg, 21u) && wf_oc_load(cfg, &roots) && wf_oc_collect(cfg);
     snprintf(known, sizeof(known), "%s/tests/wavefront/equiv/known.tsv", cfg->repo);
     snprintf(kernels[0], sizeof(kernels[0]), "%s/tests/wavefront/equiv/kernels.c", cfg->repo);
     snprintf(kernels[1], sizeof(kernels[1]), "%s/tests/wavefront/equiv/kernels.tsv", cfg->repo);

@@ -151,6 +151,10 @@ static const EncVec enc_vecs[WF_VI_COUNT] = {
     BUSTER_WF_EV_ONLY(TESTN_W, CMP, "vptestnmw", 0u),
     BUSTER_WF_EV_ONLY(TESTN_D, CMP, "vptestnmd", 4u),
     BUSTER_WF_EV_ONLY(TESTN_Q, CMP, "vptestnmq", 8u),
+    BUSTER_WF_EV_ONLY(EQ_B, CMP, "vpcmpeqb", 0u),
+    BUSTER_WF_EV_ONLY(EQ_D, CMP, "vpcmpeqd", 4u),
+    BUSTER_WF_EV_ONLY(EQ_Q, CMP, "vpcmpeqq", 8u),
+    BUSTER_WF_EV(CLMUL_Q, BIN, "vpclmulqdq", "vpclmulqdq", BUSTER_WF_EV_ALL, 0, 0u, 256u, BUSTER_WF_EV_UNMASKED | BUSTER_WF_EV_LAX),
     BUSTER_WF_EV(CMP_PS, CMP, "vcmpps", NULL, BUSTER_WF_EV_ALL, 0, 4u, 32u, 0u),
     BUSTER_WF_EV(CMP_PD, CMP, "vcmppd", NULL, BUSTER_WF_EV_ALL, 0, 8u, 32u, 0u),
     BUSTER_WF_EV_SAME(ADD_PS, BIN, "vaddps", 4u),
@@ -705,6 +709,8 @@ static const EncFeature enc_vec_features[] = {
     { BUSTER_WF_ISA_AVX512VL, "avx512vl" },
     { BUSTER_WF_ISA_AVX512VBMI, "avx512vbmi" },
     { BUSTER_WF_ISA_AVX512VBMI2, "avx512_vbmi2" },
+    { BUSTER_WF_ISA_PCLMUL, "pclmul" },
+    { BUSTER_WF_ISA_VPCLMULQDQ, "vpclmulqdq" },
 };
 #define BUSTER_WF_ENC_FEATURES ((uint32_t)(sizeof(enc_vec_features) / sizeof(enc_vec_features[0])))
 
@@ -844,8 +850,8 @@ static uint32_t enc_vec_other_features(uint64_t isa, const bool (*taken)[3])
     return others;
 }
 
-// Every combination of the features that some instruction needs: those before AVX512F with none of the ones after it, and the
-// two VBMI ones only with AVX512BW, which GNU as takes them to imply.
+// Every combination of the features that some instruction needs: those before AVX512F with none of the ones after it, the
+// two VBMI ones only with AVX512BW, and VPCLMULQDQ only with AVX2, which GNU as takes them to imply.
 static bool enc_vec_test_features(const EncTools* tools, WfOptEncWork* work, bool quiet)
 {
     EncStream s;
@@ -858,19 +864,27 @@ static bool enc_vec_test_features(const EncTools* tools, WfOptEncWork* work, boo
     uint64_t taken = 0u;
     uint64_t refused = 0u;
     uint32_t manual = 0u;
-    for (uint32_t set = 0u; set < 5u + 32u && ok; set += 1u)
+    static const uint64_t fixed_sets[] = {
+        0u,
+        BUSTER_WF_ISA_AVX,
+        BUSTER_WF_ISA_AVX | BUSTER_WF_ISA_AVX2,
+        BUSTER_WF_ISA_AVX | BUSTER_WF_ISA_FMA,
+        BUSTER_WF_ISA_AVX | BUSTER_WF_ISA_AVX2 | BUSTER_WF_ISA_FMA,
+        BUSTER_WF_ISA_AVX | BUSTER_WF_ISA_PCLMUL,
+        BUSTER_WF_ISA_AVX | BUSTER_WF_ISA_AVX2 | BUSTER_WF_ISA_PCLMUL,
+        BUSTER_WF_ISA_AVX | BUSTER_WF_ISA_AVX2 | BUSTER_WF_ISA_VPCLMULQDQ,
+        BUSTER_WF_ISA_AVX | BUSTER_WF_ISA_AVX2 | BUSTER_WF_ISA_FMA | BUSTER_WF_ISA_AVX512F | BUSTER_WF_ISA_VPCLMULQDQ,
+        BUSTER_WF_ISA_AVX | BUSTER_WF_ISA_AVX2 | BUSTER_WF_ISA_FMA | BUSTER_WF_ISA_AVX512F | BUSTER_WF_ISA_AVX512VL | BUSTER_WF_ISA_PCLMUL,
+        BUSTER_WF_ISA_AVX | BUSTER_WF_ISA_AVX2 | BUSTER_WF_ISA_FMA | BUSTER_WF_ISA_AVX512F | BUSTER_WF_ISA_AVX512VL | BUSTER_WF_ISA_VPCLMULQDQ,
+        BUSTER_WF_ENC_ISA_ALL,
+    };
+    const uint32_t n_fixed = (uint32_t)(sizeof(fixed_sets) / sizeof(fixed_sets[0]));
+    for (uint32_t set = 0u; set < n_fixed + 32u && ok; set += 1u)
     {
-        static const uint64_t early[5] = {
-            0u,
-            BUSTER_WF_ISA_AVX,
-            BUSTER_WF_ISA_AVX | BUSTER_WF_ISA_AVX2,
-            BUSTER_WF_ISA_AVX | BUSTER_WF_ISA_FMA,
-            BUSTER_WF_ISA_AVX | BUSTER_WF_ISA_AVX2 | BUSTER_WF_ISA_FMA,
-        };
-        uint64_t isa = set < 5u ? early[set] : vex | BUSTER_WF_ISA_AVX512F;
-        for (uint32_t k = 0u; k < 5u && set >= 5u; k += 1u)
+        uint64_t isa = set < n_fixed ? fixed_sets[set] : vex | BUSTER_WF_ISA_AVX512F;
+        for (uint32_t k = 0u; k < 5u && set >= n_fixed; k += 1u)
         {
-            isa |= (((set - 5u) >> k) & 1u) != 0u ? enc_vec_features[4u + k].isa : 0u;
+            isa |= (((set - n_fixed) >> k) & 1u) != 0u ? enc_vec_features[4u + k].isa : 0u;
         }
         if ((isa & (BUSTER_WF_ISA_AVX512VBMI | BUSTER_WF_ISA_AVX512VBMI2)) != 0u && (isa & BUSTER_WF_ISA_AVX512BW) == 0u)
         {
@@ -994,8 +1008,8 @@ static __attribute__((noinline)) void enc_vec_execute(const uint8_t* code, EncVe
                      : "rax", "rcx", "rdx", "rsi", "zmm0", "zmm1", "zmm2", "zmm3", "k1", "k2", "k3", "k4", "memory", "cc");
 }
 
-// Every vector instruction in enc_vecs[] uses up to the Zen 5 AVX-512 feature set; executing them on silicon
-// requires those features on the host CPU (AVX2 hosts still verify that every case encodes cleanly).
+// Every vector instruction in enc_vecs[] uses up to the Zen 5 AVX-512 + vpclmulqdq feature set; executing them on
+// silicon requires those features on the host CPU (AVX2 hosts still verify that every case encodes cleanly).
 static bool enc_vec_has_avx512_silicon(void)
 {
     __builtin_cpu_init();
@@ -1003,7 +1017,7 @@ static bool enc_vec_has_avx512_silicon(void)
            __builtin_cpu_supports("avx512dq") && __builtin_cpu_supports("avx512cd") && __builtin_cpu_supports("avx512vbmi") &&
            __builtin_cpu_supports("avx512vbmi2") && __builtin_cpu_supports("avx512vpopcntdq") &&
            __builtin_cpu_supports("avx512bitalg") && __builtin_cpu_supports("avx512vnni") && __builtin_cpu_supports("gfni") &&
-           __builtin_cpu_supports("vaes");
+           __builtin_cpu_supports("vaes") && __builtin_cpu_supports("vpclmulqdq");
 }
 
 #define BUSTER_WF_ENC_READ_DRAWS 16u

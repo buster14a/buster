@@ -29,9 +29,10 @@ static const char* const wf_opt_baseline[] = {
     "leave",     "mfence",    "mov",       "movabs",    "movaps",    "movb",      "movd",      "movdqa",    "movdqu",
     "movl",      "movq",      "movsb",     "movsbl",    "movsbq",    "movsbw",    "movsd",     "movslq",    "movss",
     "movswl",    "movswq",    "movupd",    "movups",    "movw",      "movzbl",    "movzwl",    "mul",       "mulpd",
-    "mulps",     "mulsd",     "mulss",     "neg",       "nop",       "not",       "or",        "orb",       "orl",
-    "orps",      "orq",       "orw",       "paddb",     "paddd",     "paddq",     "paddw",     "pand",      "pandn",     "pause",
-    "pcmpeqb",   "pcmpeqd",   "pcmpeqw",   "pcmpgtb",   "pcmpgtd",   "pcmpgtw",   "pmovmskb",  "pmullw",    "pmuludq",   "pop",
+    "mulps",     "mulsd",     "mulss",     "neg",       "nop",       "nopl",      "nopw",      "not",       "or",        "orb",
+    "orl",       "orps",      "orq",       "orw",       "paddb",     "paddd",     "paddq",     "paddw",     "pand",      "pandn",
+    "pause",     "pcmpeqb",   "pcmpeqd",   "pcmpeqw",   "pcmpgtb",   "pcmpgtd",   "pcmpgtw",   "pmovmskb",  "pmullw",    "pmuludq",
+    "pop",
     "por",       "prefetchnta", "prefetcht0", "prefetcht1", "prefetcht2", "pshufd",    "pslld",     "psllq",     "psllw",     "psrad",     "psraw",     "psrld",     "psrlq",
     "psrlw",     "psubb",     "psubd",     "psubq",     "psubw",     "punpcklbw", "punpckldq", "punpcklqdq", "push",      "pxor",
     "ret",       "rol",       "ror",       "sar",       "sbb",       "seta",      "setae",     "setb",      "setbe",
@@ -3297,7 +3298,7 @@ static bool wf_gate_csmith(const WfGateCfg* cfg)
     snprintf(known, sizeof(known), "%s/tests/wavefront/opt_exec/csmith_known.tsv", cfg->repo);
     snprintf(log, sizeof(log), "%s/csmith.log", cfg->tmp_dir);
     snprintf(dir, sizeof(dir), "%s/csmith", cfg->tmp_dir);
-    bool ok = wf_build_wait(cfg, 1u) && wf_build_wait(cfg, 6u) && wf_build_wait(cfg, 19u) && wf_opt_diff_build(cfg, bin, sizeof(bin));
+    bool ok = wf_build_wait(cfg, 1u) && wf_build_wait(cfg, 6u) && wf_build_wait(cfg, 17u) && wf_opt_diff_build(cfg, bin, sizeof(bin));
     if (ok)
     {
         char* av[] = {
