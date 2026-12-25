@@ -164,6 +164,8 @@ inlined_struct_from_pointer|an argument's type is incompatible with its structur
 union_from_member|an argument's type is incompatible with its structure, union or vector parameter||union U { int* p; long l; }; int f(union U u); int g(int* p) { return f(p); }
 union_from_member_inlined|an argument's type is incompatible with its structure, union or vector parameter||union U { int* p; long l; }; static inline __attribute__((always_inline)) long f(union U u) { return u.l; } long g(int* p) { return f(p); }
 union_from_member_by_pointer|an argument's type is incompatible with its structure, union or vector parameter||union U { int i; float f; }; int g(int (*f)(int, union U), int x) { return f(1, x); }
+vector_from_int128|an argument's type is incompatible with its structure, union or vector parameter||typedef int V __attribute__((vector_size(16))); void g(V v); void f(__int128 q) { g(q); }
+vector_from_long_double|an argument's type is incompatible with its structure, union or vector parameter||typedef int V __attribute__((vector_size(16))); void g(V v); void f(long double d) { g(d); }
 union_from_member_on_stack|an argument's type is incompatible with its structure, union or vector parameter||union U { int* p; long l; }; int f(int a, int b, int c, int d, int e, int g, union U u); int g(int* p) { return f(1, 2, 3, 4, 5, 6, p); }
 struct_from_member|an argument's type is incompatible with its structure, union or vector parameter||struct S { int* p; }; int f(struct S s); int g(int* p) { return f(p); }
 transparent_from_other_pointer|an argument's type is incompatible with its structure, union or vector parameter||typedef union { int* p; long* l; } U __attribute__((transparent_union)); int f(U u); int g(char* p) { return f(p); }

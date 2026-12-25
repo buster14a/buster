@@ -5149,19 +5149,19 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                 {
                     const uint32_t pty = wf_sig != NULL ? wf_fn_sig_param_type(fc->eng, wf_sig, i)
                                                         : wf_param_word_type(plain_words[i]);
-                    if (BUSTER_LIKELY((pty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != BUSTER_WF_TY_STRUCT ||
-                                      !wf_b1_wfty_is_agg_val(fc->eng, pty)))
+                    const bool scalar = (pty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != BUSTER_WF_TY_STRUCT;
+                    if (BUSTER_UNLIKELY(!scalar && wf_arg_is_member(fc->eng, pty, aty)))
+                    {
+                        av = wf_b1_transparent_union_cold(fc, av, aty, pty);
+                        passed_ty = av.wf_ty;
+                    }
+                    if (BUSTER_LIKELY(scalar || !wf_b1_wfty_is_agg_val(fc->eng, pty)))
                     {
                         aid = wf_b1_materialize_as(fc, av, pty);
                         passed_ty = pty;
                     }
                     else
                     {
-                        if (BUSTER_UNLIKELY(wf_arg_is_member(fc->eng, pty, aty)))
-                        {
-                            av = wf_b1_transparent_union_cold(fc, av, aty, pty);
-                            passed_ty = av.wf_ty;
-                        }
                         aid = wf_b1_materialize_rval(fc, av);
                         passed_ty = wf_ty_is_vector(fc->eng, pty) ? pty : passed_ty;
                     }
