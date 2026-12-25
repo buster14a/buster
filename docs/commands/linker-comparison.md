@@ -72,7 +72,7 @@ link (`synth_*`, `synthcpp_*` and `buster_self`) has fresh ones in every round. 
 each of the four sets of files once. What a block shares can favour a build in all of its rounds.
 
 The inputs are those of [the last linker record][record]. Earlier comparisons and earlier versions of this command went
-wrong in ten ways, and it is built around them:
+wrong in eleven ways, and it is built around them:
 
 | What went wrong | What it does |
 | --- | --- |
@@ -81,11 +81,12 @@ wrong in ten ways, and it is built around them:
 | An output file of its own favours a build by up to 6% ([#5841](https://github.com/buster14a/buster/issues/5841)) | The files are dealt by the order of the round, which is new each time |
 | Two copies of one executable read up to 1.5% apart ([#5789](https://github.com/buster14a/buster/issues/5789)) | Fresh copies, which trade places in memory, every ten rounds or in each one |
 | The waiting harness shared a CPU with a link on one lane ([#5897](https://github.com/buster14a/buster/issues/5897)) | It waits on another core |
-| Two holds of one row were 5% apart | Each row has two holds at least, and the table shows each |
+| Two holds of one row were 5% apart | Each row has four holds at least, and the table shows each |
 | A daemon has a speed of its own for as long as it lives, and 80 relinks of four daemons counted as 80 samples ([#6385](https://github.com/buster14a/buster/pull/6385)) | A daemon is one sample, and lives for one round |
 | Before a relink the harness slept. The idle cores' clock then made the daemons of one build [scatter by 16%][sampling] | It keeps asking the daemon whether it's there |
 | Each daemon had its own object and output for a whole hold. That favoured one of two equal builds by [up to 4%][sampling], and the interval didn't show it | Each round deals the four sets of files anew, and in four rounds each daemon has each set once |
-| Ten rounds with the same copies counted as ten samples, though they can depend on each other | The interval is the wider of the one by rounds and the one by blocks |
+| Ten rounds with the same copies counted as ten samples, though they can depend on each other | One interval counts blocks and not rounds |
+| One of two equal builds read [1.3% and 1.6% faster][sampling] in two holds, and no number of rounds in a hold shows that | One interval counts holds. The widest of the three is the row's |
 
 **Only whole samples count.** The last line of a cell's samples is its receipt. It names the comparison, what was linked
 and the count of the rounds, and each of them has to be there once, for every build at every place, or for each daemon.
@@ -112,8 +113,9 @@ behind them.
 ## Reading the report
 
 - **A row is within 1%** if the upper end of its 95% interval is at most 1.01, and *over* it if the lower end isn't.
-  Any other row is *open*, and so is one with fewer than eight blocks. It gets up to six more holds. One that is open after
-  eight is *undecided*.
+  Any other row is *open*, and so is one with fewer than eight blocks.
+- **It's looked at twice at most:** after four holds, and if it's open then, after four more. One that is open after eight is
+  *undecided*.
 - **Undecided is no pass.** The command then fails and names the rows. More exactness, a smaller change or the owner's
   decision about that pull request can settle it, not another run of the same.
 - **Links and relinks have the same limit,** and the report has a verdict for each of the two.
@@ -130,22 +132,19 @@ behind them.
 
 ## How exact it is
 
-A row's number is the mean of its rounds' ratios without the lowest and the highest fifth. Its interval comes from their
-winsorized variance, once with each round as a sample and once with each block, and the wider one counts. A round's ratio
-has two runs of each build. Any of the four could have traded places, so two equal builds read 0 also where the times have a
-long tail.
+A row's number is the mean of its rounds' ratios without the lowest and the highest fifth. Its interval is the widest of
+three: with each round as a sample and with each block, both by their winsorized variance, and with each hold, by Student's t.
+Mostly the last one is it, since four holds are few. A round's ratio has two runs of each build. Any of the four could have
+traded places, so two equal builds read 0 also where the times have a long tail.
 
-**It is the 95% interval of one look.** A row is looked at after each hold, and a look that decides ends it. At the look
-that ends a row the interval has the truth less often than in 95% of the cases, so only the pass rates below say how safe a
-verdict is.
+**It is the 95% interval of one look.** At the look that ends a row it has the truth less often than in 95% of the cases,
+since a row that is open gets a second one. So only the pass rates say how safe a verdict is.
 
 **How often a change passes is being measured for this sampling,** with fresh samples of two equal builds and of builds with a
 planted delay, for links and for relinks apart. Until those rates are here, [the earlier comparison][equal] gives an idea for the
 links: a single row that is 1% slower among 19 equal ones passed in 7% to 9% of the cases, one that is 1.5% slower in 0.1% at
 most, and one that is 2% slower never.
 
-- **A row is looked at after each hold** from the second to the eighth, and the first look that is good enough ends it. So a
-  change of exactly 1% passes more often than the 2.5% that one look at a 95% interval would give.
 - **An interval in the table is one row's.** All rows seldom have the truth at once, so a single row that reads 0.995
   [0.991, 0.999] is no finding. The gate asks each row one question: whether it is at most 1% slower.
 
