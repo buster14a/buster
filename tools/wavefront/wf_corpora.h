@@ -13,6 +13,7 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -21,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "wf_objrecord.h" // SHA-256
@@ -163,6 +165,7 @@ struct WfTexts
     char** items;
     uint32_t count;
     uint32_t capacity;
+    bool failed; // a directory's entries couldn't all be read
 };
 
 // A corpus as it is on this machine.
@@ -240,12 +243,22 @@ static inline char* wf_corpora_expand(const WfCorporaRoots* roots, const char* t
     return result != NULL ? result : wf_corpora_text("%s", text);
 }
 
+// The next entry of a directory, or null behind the last one. FAILED tells when it is null because of an error.
+static inline const struct dirent* wf_corpora_next(DIR* stream, bool* failed)
+{
+    errno = 0;
+    const struct dirent* const entry = stream != NULL ? readdir(stream) : NULL;
+    *failed = *failed || (stream != NULL && entry == NULL && errno != 0);
+    return entry;
+}
+
 // The entries of DIRECTORY that are of TYPE, as paths in the bytes' order: directories, files, or with SOURCES only C files.
 static inline WfTexts wf_corpora_entries(const char* directory, mode_t type, bool sources)
 {
     WfTexts paths = { 0 };
     DIR* const stream = opendir(directory);
-    for (const struct dirent* entry = stream != NULL ? readdir(stream) : NULL; entry != NULL; entry = readdir(stream))
+    paths.failed = stream == NULL && errno != ENOENT;
+    for (const struct dirent* entry = wf_corpora_next(stream, &paths.failed); entry != NULL; entry = wf_corpora_next(stream, &paths.failed))
     {
         const size_t length = strlen(entry->d_name);
         const bool dots = strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0;
@@ -381,6 +394,10 @@ static inline void wf_corpora_tree(const WfCorporaRoots* roots, const char* dire
         wf_corpora_tree(roots, below.items[i], out);
         free(below.items[i]);
     }
+    if (files.failed || below.failed)
+    {
+        fprintf(out, "unread %s\n", name); // no hash in the table has such a line
+    }
     free(files.items);
     free(below.items);
     free(name);
@@ -391,8 +408,9 @@ static inline void wf_corpora_tree(const WfCorporaRoots* roots, const char* dire
 static inline char* wf_corpora_unhashed(const char* directory)
 {
     DIR* const stream = opendir(directory);
-    char* found = stream == NULL && errno != ENOENT ? wf_corpora_text("%s", directory) : NULL;
-    for (const struct dirent* entry = stream != NULL ? readdir(stream) : NULL; found == NULL && entry != NULL; entry = readdir(stream))
+    bool failed = stream == NULL && errno != ENOENT;
+    char* found = NULL;
+    for (const struct dirent* entry = wf_corpora_next(stream, &failed); found == NULL && entry != NULL; entry = found == NULL ? wf_corpora_next(stream, &failed) : NULL)
     {
         char* const path = wf_corpora_text("%s/%s", directory, entry->d_name);
         const bool dots = strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0;
@@ -413,7 +431,7 @@ static inline char* wf_corpora_unhashed(const char* directory)
     {
         closedir(stream);
     }
-    return found;
+    return found == NULL && failed ? wf_corpora_text("%s", directory) : found;
 }
 
 // What CORPUS is, as text: the directory, the flags but for the machine's own, the units and the files of its trees.
@@ -496,58 +514,130 @@ static inline char* wf_corpora_check(const WfCorpus* corpus, char hash[17])
     return wrong;
 }
 
-// TEXT for the shell, in quotes. None of the names and flags here has a single one.
-static inline void wf_corpora_quote(FILE* out, const char* text)
+// Runs ARGV in DIRECTORY and gives what it writes to its standard error, or null if it can't be read or if ARGV fails.
+static inline char* wf_corpora_said(char* const* argv, const char* directory)
 {
-    fprintf(out, " '%s'", text);
+    int ends[2] = { -1, -1 };
+    const bool piped = pipe(ends) == 0;
+    fflush(NULL);
+    const pid_t child = piped ? fork() : -1;
+    if (child == 0)
+    {
+        const int nowhere = open("/dev/null", O_RDWR | O_CLOEXEC);
+        if (chdir(directory) == 0 && dup2(nowhere, 0) == 0 && dup2(nowhere, 1) == 1 && dup2(ends[1], 2) == 2)
+        {
+            close(ends[0]);
+            close(ends[1]);
+            execvp(argv[0], argv);
+        }
+        _exit(127);
+    }
+    if (piped)
+    {
+        close(ends[1]);
+    }
+    char* text = NULL;
+    size_t bytes = 0u;
+    FILE* const out = open_memstream(&text, &bytes);
+    char part[4096];
+    ssize_t got = child > 0 && out != NULL ? 1 : -1;
+    while (got > 0)
+    {
+        got = read(ends[0], part, sizeof(part));
+        got = got < 0 && errno == EINTR ? 1 : got > 0 && fwrite(part, 1u, (size_t)got, out) != (size_t)got ? -1 : got;
+    }
+    if (piped)
+    {
+        close(ends[0]);
+    }
+    int status = -1;
+    pid_t ended = -1;
+    do
+    {
+        ended = child > 0 ? waitpid(child, &status, 0) : -1;
+    }
+    while (child > 0 && ended < 0 && errno == EINTR);
+    const bool good = out != NULL && fclose(out) == 0 && got == 0 && ended == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    if (!good)
+    {
+        free(text);
+        text = NULL;
+    }
+    return text;
 }
 
-// The headers of this machine that CORPUS's units read, as CLANG lists them: how many, and the first digits of a hash of their
-// names and bytes. The corpus's own hash leaves them out, so an equal one alone doesn't say that two machines compile the same.
-// False if clang doesn't tell. A corpus that takes no header of the machine has none.
+// Whether the file at the resolved PATH stands in one of the trees that CORPUS's hash covers.
+static inline bool wf_corpora_covers(const WfCorpus* corpus, const char* path)
+{
+    bool covered = false;
+    for (uint32_t i = 0u; !covered && i < BUSTER_WF_CORPUS_TREES && corpus->kind->trees[i] != NULL; i += 1u)
+    {
+        char* const tree = realpath(wf_corpora_expand(corpus->roots, corpus->kind->trees[i], false), NULL);
+        const size_t length = tree != NULL ? strlen(tree) : 0u;
+        covered = tree != NULL && strncmp(path, tree, length) == 0 && path[length] == '/';
+        free(tree);
+    }
+    return covered;
+}
+
+// The headers that CORPUS's units read from outside of the trees that its hash covers, as CLANG lists them: how many, and the first
+// digits of a hash of their names and bytes. They belong to the machine, so an equal corpus alone doesn't say that two machines
+// compile the same. It is clang's view: another compiler can look for a header in other places. False if clang fails, says
+// something else than a list, or names a file that can't be read. A corpus that takes no header of the machine has none.
 static inline bool wf_corpora_machine(const WfCorpus* corpus, const char* clang, uint32_t* count, char hash[17])
 {
-    bool alone = corpus->own == 0u;
-    bool nothing = false;
-    char* command = NULL;
-    size_t length = 0u;
-    FILE* const line = open_memstream(&command, &length);
-    if (line == NULL)
-    {
-        abort();
-    }
-    fputs("cd", line);
-    wf_corpora_quote(line, corpus->directory != NULL ? corpus->directory : "/");
-    fputs(" &&", line);
-    wf_corpora_quote(line, clang);
-    fputs(" -M", line);
+    WfTexts argv = { 0 };
+    bool alone = false;
+    wf_texts_add(&argv, wf_corpora_text("%s", clang));
+    wf_texts_add(&argv, wf_corpora_text("-E"));
+    wf_texts_add(&argv, wf_corpora_text("-H")); // a line for each header: a dot for each level, a space, and its name as it is
     for (uint32_t i = 0u; i < corpus->flags.count; i += 1u)
     {
-        nothing = nothing || strcmp(corpus->flags.items[i], "-nostdinc") == 0;
-        // Behind -M, -c would only be a warning.
-        wf_corpora_quote(line, strcmp(corpus->flags.items[i], "-c") != 0 ? corpus->flags.items[i] : "-w");
+        alone = alone || (corpus->own == 0u && strcmp(corpus->flags.items[i], "-nostdinc") == 0);
+        if (strcmp(corpus->flags.items[i], "-c") != 0)
+        {
+            wf_texts_add(&argv, wf_corpora_text("%s", corpus->flags.items[i]));
+        }
     }
-    alone = alone && nothing;
     for (uint32_t i = 0u; i < corpus->units.count; i += 1u)
     {
-        wf_corpora_quote(line, corpus->units.items[i]);
+        wf_texts_add(&argv, wf_corpora_text("%s", corpus->units.items[i]));
     }
-    fputs(" 2> /dev/null", line);
-    fclose(line);
-    WfTexts names = { 0 };
-    FILE* const list = alone ? NULL : popen(command, "r");
-    char word[PATH_MAX];
-    while (list != NULL && fscanf(list, "%4095s", word) == 1)
+    const char* const directory = corpus->directory != NULL ? corpus->directory : "/";
+    char* const said = alone ? wf_corpora_text("%s", "") : wf_corpora_said(argv.items, directory);
+    bool good = said != NULL;
+    WfTexts paths = { 0 };
+    char* rest = said;
+    for (char* line = good ? strsep(&rest, "\n") : NULL; good && line != NULL; line = strsep(&rest, "\n"))
     {
-        char* const named = wf_corpora_expand(corpus->roots, word, true);
-        char digest[65];
-        if (word[0] == '/' && named[0] != '@' && wf_corpora_file(word, digest))
+        const size_t dots = strspn(line, ".");
+        const char* const name = line + dots + 1u;
+        const bool last = line[0] == '\0' && rest == NULL;
+        char* const path = !last && dots != 0u && line[dots] == ' ' ? realpath(name[0] == '/' ? wf_corpora_text("%s", name) : wf_corpora_text("%s/%s", directory, name), NULL) : NULL;
+        good = last || path != NULL;
+        if (path != NULL && !wf_corpora_covers(corpus, path))
         {
-            wf_texts_add(&names, wf_corpora_text("%s %s\n", wf_corpora_name(word), digest));
+            wf_texts_add(&paths, path);
         }
-        free(named);
     }
-    const bool told = alone || (list != NULL && pclose(list) == 0);
+    WfTexts files = { 0 };
+    if (paths.count != 0u)
+    {
+        qsort(paths.items, paths.count, sizeof(paths.items[0]), wf_texts_order);
+    }
+    for (uint32_t i = 0u; good && i < paths.count; i += 1u)
+    {
+        char digest[65];
+        if (i == 0u || strcmp(paths.items[i], paths.items[i - 1u]) != 0)
+        {
+            good = wf_corpora_file(paths.items[i], digest);
+            wf_texts_add(&files, wf_corpora_text("%s %s\n", wf_corpora_name(paths.items[i]), digest));
+        }
+    }
+    if (files.count != 0u)
+    {
+        qsort(files.items, files.count, sizeof(files.items[0]), wf_texts_order);
+    }
     char* text = NULL;
     size_t bytes = 0u;
     FILE* const out = open_memstream(&text, &bytes);
@@ -555,22 +645,14 @@ static inline bool wf_corpora_machine(const WfCorpus* corpus, const char* clang,
     {
         abort();
     }
-    if (names.count != 0u)
+    for (uint32_t i = 0u; i < files.count; i += 1u)
     {
-        qsort(names.items, names.count, sizeof(names.items[0]), wf_texts_order);
-    }
-    *count = 0u;
-    for (uint32_t i = 0u; i < names.count; i += 1u)
-    {
-        if (i == 0u || strcmp(names.items[i], names.items[i - 1u]) != 0)
-        {
-            fputs(names.items[i], out);
-            *count += 1u;
-        }
+        fputs(files.items[i], out);
     }
     fclose(out);
     wf_corpora_digits(text, bytes, hash);
+    *count = files.count;
     free(text);
-    free(command);
-    return told;
+    free(said);
+    return good;
 }

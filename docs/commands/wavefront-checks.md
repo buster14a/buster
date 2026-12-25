@@ -85,9 +85,10 @@ a hash of files can't cover it.
 - **`build/wf_bench --corpora check`** prints what a machine has, and fails if it differs. A corpus or a flag that changes on
   purpose gets its new hash from there.
 - **An equal hash means the same corpus, not the same compilation.** The headers of the system and of the RAD Debugger's
-  libraries belong to the machine. `--corpora check` and the comparison of two revisions print them apart, as clang lists them:
-  how many a corpus reads, and a hash of their names and bytes. Objects of two machines are comparable only if these agree too.
-  Both sides of one comparison have the same ones.
+  libraries belong to the machine. `--corpora check` and the comparison of two revisions print them apart, as clang lists them
+  (`-H`): how many a corpus reads, and a hash of their names and bytes. Objects of two machines are comparable only if these
+  agree too. That is clang's view. It doesn't prove that Buster's own search finds the same files, but on one machine it finds
+  the same ones for both sides of a comparison.
 - **`equiv` and `number` take the units from here too.** `equiv` leaves out `radbin` and `lnk`, and keeps SQLite's loader of
   extensions, whose functions its list counts.
 

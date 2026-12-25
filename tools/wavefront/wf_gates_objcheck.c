@@ -175,7 +175,7 @@ static uint32_t wf_oc_flags(enum WfOcGroup group, char** av, uint32_t k)
         av[k++] = "-std=c17";
     }
     av[k++] = "-D__TIME__=\"" BUSTER_WF_OC_TIME "\"";
-    av[k++] = "-D__DATE__=\"2026-12-24\"";
+    av[k++] = "-D__DATE__=\"Dec 24 2026\"";
     return k;
 }
 
@@ -531,6 +531,38 @@ static bool wf_oc_reconcile_control(void)
     return ok;
 }
 
+// Writes TEXT into the file at PATH.
+static bool wf_oc_write(const char* path, const char* text)
+{
+    FILE* const file = fopen(path, "w");
+    const bool written = file != NULL && fputs(text, file) != EOF;
+    return (file == NULL || fclose(file) == 0) && written;
+}
+
+// Whether the headers from outside of a corpus's trees are found: one more, whose name has a space, counts once though the unit
+// has it twice, and so do its bytes. If it isn't there, or if clang fails without a word, nothing is said of the headers.
+static bool wf_oc_machine_control(const WfOptPool* pool, WfCorpus* corpus)
+{
+    char* const unit = corpus->units.items[0];
+    char* const header = wf_corpora_text("%.3000s/one more.h", pool->dir);
+    const char* const clang = pool->cfg->clang_bin;
+    uint32_t count[3] = { 0u };
+    char hash[3][17];
+    bool ok = wf_corpora_machine(corpus, clang, &count[0], hash[0]) && count[0] != 0u;
+    corpus->units.items[0] = wf_corpora_text("%.3000s/more.c", pool->dir);
+    ok = ok && wf_oc_write(corpus->units.items[0], wf_corpora_text("#include \"%s\"\n#include \"one more.h\"\n#include \"one more.h\"\n", unit)) && wf_oc_write(header, "extern int one;\n");
+    ok = ok && wf_corpora_machine(corpus, clang, &count[1], hash[1]) && count[1] == count[0] + 1u && strcmp(hash[0], hash[1]) != 0;
+    ok = ok && wf_oc_write(header, "extern int two;\n") && wf_corpora_machine(corpus, clang, &count[2], hash[2]) && count[2] == count[1] && strcmp(hash[1], hash[2]) != 0;
+    ok = ok && remove(header) == 0 && !wf_corpora_machine(corpus, clang, &count[2], hash[2]);
+    corpus->units.items[0] = unit;
+    ok = ok && !wf_corpora_machine(corpus, "/bin/false", &count[2], hash[2]) && !wf_corpora_machine(corpus, "/no/clang", &count[2], hash[2]);
+    if (!ok)
+    {
+        fprintf(stderr, "[objcheck] FAIL: a header of the machine isn't counted, or its bytes aren't, or a missing one isn't noticed\n");
+    }
+    return ok;
+}
+
 // Whether a corpus that isn't the table's is found: Lua's with the same files elsewhere passes, also with an empty directory more.
 // It fails with a file in that, with a link, with a directory that can't be read, with one byte of a unit or of a header changed,
 // with another file in a unit's place, and with a flag that is another one or gone.
@@ -575,13 +607,14 @@ static bool wf_oc_corpora_control(const WfOptPool* pool)
         ok = wf_corpora_check(&corpus, hash) != NULL;
         corpus.flags.items[i] = flag;
     }
+    const bool machine = !ok || wf_oc_machine_control(pool, &corpus);
     corpus.flags.count -= ok ? 1u : 0u;
     ok = ok && wf_corpora_check(&corpus, hash) != NULL;
     if (!ok)
     {
         fprintf(stderr, "[objcheck] FAIL: the corpora's check misses another file, header or flag, or refuses a copy\n");
     }
-    return ok;
+    return ok && machine;
 }
 
 // Loads the eight corpora from cfg's directories and compares each with the table.

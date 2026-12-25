@@ -51,7 +51,7 @@ static bool wf_eq_list(const char* path, bool sqlite)
                     kept = kept && strcmp(av[k], left_out[l]) != 0;
                 }
                 fprintf(fp, "%s%s", kept ? between : "", kept ? av[k] : "");
-                between = kept ? " " : between;
+                between = kept ? "\t" : between; // the date has spaces
             }
             fprintf(fp, "\n");
         }
