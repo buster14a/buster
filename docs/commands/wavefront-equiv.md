@@ -1,7 +1,8 @@
 # Wavefront: the machine code against clang's (`wf_equiv`, #6249)
 
 Whether our compilers' machine code does what clang's does, for every input. Part of [the wavefront guide](wavefront.md), which has the
-tools, the builds and the gates. [The checks guide](wavefront-checks.md) has the other checkers.
+tools, the builds and the gates. [The checks guide](wavefront-checks.md) has the other checkers. `wf_equiv pair` and `wf_equiv layer`, which compare
+two versions of a vector kernel, have [a guide of their own](wavefront-kernels.md).
 
 `wf_equiv` compares our machine code for each function of a C file with clang's at `-O0`, for every input: the same result,
 the same calls with the same arguments, the same memory, and no byte read or written that clang's code leaves alone. Nothing
@@ -44,6 +45,9 @@ clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -
   call in a loop that never ends shows.
 - **Values.** Equal values mostly have one form. Where they don't, their bits are compared as decision diagrams. A product, a
   quotient or a floating-point result is a function of its operands, with a few exact rules.
+- **Floating point.** Results are compared, in the environment that C gives without `#pragma STDC FENV_ACCESS ON`: rounding to
+  nearest, no trap for any exception, and nobody who reads the status flags. So a proof doesn't say that both codes leave the same
+  flags, or trap alike where traps are on.
 - **Differences** need an example: numbers for the registers and for memory with which the two codes really differ. C leaves
   the sign and the fraction of a NaN that an operation gives open, so these bits show none. Infinity in its place shows one if
   the whole number is compared. If only a part is, as where code stores a number in halves, its bits don't say which of the two it

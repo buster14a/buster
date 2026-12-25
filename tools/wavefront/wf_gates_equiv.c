@@ -3,7 +3,8 @@
 // The gate of wf_equiv (#6249), which wf_gates.c includes: the code of buster-wf-cc and of buster-wf-opt -O2 does for every
 // input what clang -O0's does, but for what tests/wavefront/equiv/known.tsv lists. The units are the objcheck gate's but for
 // two of the RAD Debugger's programs. That file also says how many functions of each group must be proved, so that the
-// checker can't become weaker unnoticed.
+// checker can't become weaker unnoticed. The same goes for the two versions of each vector kernel in kernels.c, whose list is kernels.tsv, with every
+// verdict. And layer.tsv has each operation of the vector layer in host_isa.h (#6270), with what must be proved of it.
 
 // ---------------------------------------------------------------------------
 // Gate 14: the machine code (#6249)
@@ -62,30 +63,46 @@ static bool wf_eq_list(const char* path, bool sqlite)
 
 static bool wf_gate_equiv(const WfGateCfg* cfg)
 {
-    char list[2][PATH_MAX], log[2][PATH_MAX], known[PATH_MAX + 64];
-    pid_t pid[2] = { -1, -1 };
+    static const char* const parts[4] = {
+        "the self-test:",
+        "what tests/wavefront/equiv/known.tsv doesn't expect. A line of the form UNIT, compiler, FUNCTION, class and reason belongs there if our code is right (docs/commands/wavefront-equiv.md):",
+        "the vector kernels, which differ from tests/wavefront/equiv/kernels.tsv:",
+        "the vector layer of src/buster/compiler/host_isa.h, which isn't as tests/wavefront/equiv/layer.tsv has it (docs/commands/wavefront-kernels.md):",
+    };
+    char list[2][PATH_MAX], log[4][PATH_MAX], known[PATH_MAX + 64], kernels[2][PATH_MAX + 64], layer[2][PATH_MAX + 64];
+    pid_t pid[4] = { -1, -1, -1, -1 };
     WfCorporaRoots roots;
     bool ok = wf_build_wait(cfg, 1u) && wf_build_wait(cfg, 6u) && wf_build_wait(cfg, 23u) && wf_oc_load(cfg, &roots) && wf_oc_collect(cfg);
     snprintf(known, sizeof(known), "%s/tests/wavefront/equiv/known.tsv", cfg->repo);
+    snprintf(kernels[0], sizeof(kernels[0]), "%s/tests/wavefront/equiv/kernels.c", cfg->repo);
+    snprintf(kernels[1], sizeof(kernels[1]), "%s/tests/wavefront/equiv/kernels.tsv", cfg->repo);
+    snprintf(layer[0], sizeof(layer[0]), "%s/src/buster/compiler/host_isa.h", cfg->repo);
+    snprintf(layer[1], sizeof(layer[1]), "%s/tests/wavefront/equiv/layer.tsv", cfg->repo);
+    const uint32_t part_count = 4u;
     // The self-test compares what the tool says of SQLite's instructions with this processor, beside the comparison itself.
-    for (uint32_t i = 0u; i < 2u && ok; i += 1u)
+    for (uint32_t i = 0u; i < part_count && ok; i += 1u)
     {
-        snprintf(list[i], sizeof(list[i]), "%.3000s/equiv.%u.tsv", cfg->tmp_dir, i);
         snprintf(log[i], sizeof(log[i]), "%.3000s/equiv.%u.log", cfg->tmp_dir, i);
-        ok = wf_eq_list(list[i], i == 0u);
+        if (i < 2u)
+        {
+            snprintf(list[i], sizeof(list[i]), "%.3000s/equiv.%u.tsv", cfg->tmp_dir, i);
+            ok = wf_eq_list(list[i], i == 0u);
+        }
     }
     if (ok)
     {
-        char* av[2][20] = {
+        char* av[4][20] = {
             { (char*)cfg->wf_equiv_bin, "--self-test", "--clang", (char*)cfg->clang_bin, "--cc", (char*)cfg->wf_cc_bin, "--opt", (char*)cfg->wf_opt_cc_bin, "--list", list[0], NULL },
             { (char*)cfg->wf_equiv_bin, "--clang", (char*)cfg->clang_bin, "--cc", (char*)cfg->wf_cc_bin, "--opt", (char*)cfg->wf_opt_cc_bin, "--steps", BUSTER_WF_EQUIV_STEPS, "--known", known, "--list", list[1], NULL },
+            { (char*)cfg->wf_equiv_bin, "pair", "--clang", (char*)cfg->clang_bin, "--known", kernels[1], kernels[0], NULL },
+            { (char*)cfg->wf_equiv_bin, "layer", "--clang", (char*)cfg->clang_bin, "--known", layer[1], layer[0], NULL },
         };
-        for (uint32_t i = 0u; i < 2u; i += 1u)
+        for (uint32_t i = 0u; i < part_count; i += 1u)
         {
             // Where RAD's paths start.
             pid[i] = wf_spawn_proc(av[i], cfg->rad_build, NULL, log[i], log[i], NULL, 0u, 900u);
         }
-        for (uint32_t i = 0u; i < 2u; i += 1u)
+        for (uint32_t i = 0u; i < part_count; i += 1u)
         {
             const bool passed = pid[i] >= 0 && wf_wait_proc(pid[i]) == 0;
             if (passed)
@@ -94,7 +111,7 @@ static bool wf_gate_equiv(const WfGateCfg* cfg)
             }
             else
             {
-                fprintf(stderr, "[equiv] FAIL: %s\n", i == 0u ? "the self-test:" : "what tests/wavefront/equiv/known.tsv doesn't expect. A line of the form UNIT, compiler, FUNCTION, class and reason belongs there if our code is right (docs/commands/wavefront-equiv.md):");
+                fprintf(stderr, "[equiv] FAIL: %s\n", parts[i]);
                 wf_print_file_tail(log[i], 16384u);
             }
             ok = ok && passed;

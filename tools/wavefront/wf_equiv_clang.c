@@ -20,6 +20,7 @@ struct EqPlace
     uint8_t reg;
     uint8_t width;
     bool extends; // to 32 bits
+    bool is_signed; // if so
     bool truth;   // it is 0 or 1
 };
 
@@ -420,7 +421,7 @@ static void eq_place_argument(const EqFacts* f, EqSignature* sig, EqPlacing* p, 
     }
     else if ((type[0] == 'i' && bits <= 64u) || strncmp(type, "ptr", 3u) == 0)
     {
-        EqPlace place = { .kind = 'r', .width = (uint8_t)(bits == 1u ? 8u : bits), .extends = extends && bits < 32u, .truth = bits == 1u };
+        EqPlace place = { .kind = 'r', .width = (uint8_t)(bits == 1u ? 8u : bits), .extends = extends && bits < 32u, .is_signed = strstr(type, " signext") != NULL, .truth = bits == 1u };
         const char* const hidden = strstr(type, " sret(");
         if (hidden != NULL)
         {
