@@ -14927,151 +14927,140 @@ static uint32_t wf_pp_rewrite_if_queries_cold(WfEngine* eng, const WfPpTok* in, 
     return w;
 }
 
+// A value of `#if`: an intmax_t, or a uintmax_t (C17 6.10.1p4).
 typedef struct WfPpVal WfPpVal;
 struct WfPpVal
 {
     int64_t v;
     bool uns;
+    bool by_zero; // no value: it divides by zero, which is an error only where it is evaluated (#6226)
 };
 
-static inline void wf_pp_eval_apply_cold(WfPpVal* vs, uint32_t* vsp_io, uint8_t op)
+// The precedence of `#if`'s binary operators, 0 for any other token. `?:` is 2, the comma 1 and a prefix operator 13.
+#define BUSTER_WF_PP_PREC_PREFIX 13u
+static const uint8_t wf_pp_prec[WF_TOK_PERCENT + 1] = {
+    [WF_TOK_LOR] = 3u,
+    [WF_TOK_LAND] = 4u,
+    [WF_TOK_BITOR] = 5u,
+    [WF_TOK_BITXOR] = 6u,
+    [WF_TOK_AMP] = 7u,
+    [WF_TOK_EQ] = 8u,
+    [WF_TOK_NE] = 8u,
+    [WF_TOK_LT] = 9u,
+    [WF_TOK_LE] = 9u,
+    [WF_TOK_GT] = 9u,
+    [WF_TOK_GE] = 9u,
+    [WF_TOK_SHL] = 10u,
+    [WF_TOK_SHR] = 10u,
+    [WF_TOK_PLUS] = 11u,
+    [WF_TOK_MINUS] = 11u,
+    [WF_TOK_STAR] = 12u,
+    [WF_TOK_SLASH] = 12u,
+    [WF_TOK_PERCENT] = 12u,
+};
+
+static inline uint32_t wf_pp_binop_prec(uint8_t tok)
 {
-    uint32_t vsp = *vsp_io;
-    if (op >= 20u && op <= 23u)
+    return tok <= WF_TOK_PERCENT ? wf_pp_prec[tok] : 0u;
+}
+
+// The operator TOK on two values that are evaluated, by the operation that constants use too (wf_int_binary).
+BUSTER_WF_WARM_FE
+static WfPpVal wf_pp_arithmetic(uint8_t tok, WfPpVal a, WfPpVal b)
+{
+    const uint32_t bits = 8u << (BUSTER_WF_TARGET_UINTMAX_T.word & BUSTER_WF_TY_SIZE_MASK);
+    const bool shift = tok == WF_TOK_SHL || tok == WF_TOK_SHR;
+    const bool uns = a.uns || (!shift && b.uns);
+    const __int128 x = uns ? (__int128)(uint64_t)a.v : (__int128)a.v;
+    const __int128 y = b.uns || (uns && !shift) ? (__int128)(uint64_t)b.v : (__int128)b.v;
+    // Out of range, clang's preprocessor shifts everything out, by a negative count too, not as its constants do.
+    const bool out = shift && (y < 0 || y >= bits);
+    __int128 value = 0;
+    const WfIntOutcome outcome = wf_int_binary(tok, x, y, bits, uns, true, &value);
+    const bool compares = tok >= WF_TOK_EQ && tok <= WF_TOK_GE;
+    return (WfPpVal){
+        .v = out && tok == WF_TOK_SHL ? 0 : (int64_t)value,
+        .uns = uns && !compares,
+        .by_zero = a.by_zero || b.by_zero || outcome == WF_INT_BY_ZERO,
+    };
+}
+
+static inline WfPpVal wf_pp_binary(uint8_t tok, WfPpVal a, WfPpVal b)
+{
+    WfPpVal r;
+    if (tok == WF_TOK_LOR || tok == WF_TOK_LAND)
     {
-        if (vsp >= 1u)
-        {
-            WfPpVal a = vs[vsp - 1u];
-            if (op == 20u)
-            {
-                a.v = (a.v == 0) ? 1 : 0;
-                a.uns = false;
-            }
-            else if (op == 21u)
-            {
-                a.v = ~a.v;
-            }
-            else if (op == 22u)
-            {
-                a.v = (int64_t)(-(uint64_t)a.v);
-            }
-            vs[vsp - 1u] = a;
-        }
+        const bool either = tok == WF_TOK_LOR;
+        const bool decided = (a.v != 0) == either;
+        r.v = decided ? either : b.v != 0;
+        r.uns = false;
+        r.by_zero = a.by_zero || (!decided && b.by_zero);
+    }
+    else if (tok == WF_TOK_COMMA)
+    {
+        r = b;
+        r.by_zero = a.by_zero || b.by_zero;
     }
     else
     {
-        if (op == 18u || op == 24u)
+        r = wf_pp_arithmetic(tok, a, b);
+    }
+    return r;
+}
+
+static inline WfPpVal wf_pp_unary(uint8_t tok, WfPpVal a)
+{
+    WfPpVal r = a;
+    if (tok == WF_TOK_LNOT)
+    {
+        r.v = a.v == 0 ? 1 : 0;
+        r.uns = false;
+    }
+    else if (tok == WF_TOK_BITNOT)
+    {
+        r.v = ~a.v;
+    }
+    else if (tok == WF_TOK_MINUS)
+    {
+        r = wf_pp_arithmetic(WF_TOK_MINUS, (WfPpVal){ .v = 0 }, a);
+    }
+    return r;
+}
+
+static inline WfPpVal wf_pp_select(WfPpVal c, WfPpVal t, WfPpVal f)
+{
+    WfPpVal r = c.v != 0 ? t : f;
+    r.uns = t.uns || f.uns;
+    r.by_zero = c.by_zero || r.by_zero;
+    return r;
+}
+
+// Applies an operator of wf_pp_eval_if_stacks' stack: a binary operator's token, a prefix one's with BUSTER_WF_PP_OP_PREFIX,
+// or the `:` of `?:`.
+#define BUSTER_WF_PP_OP_PREFIX 0x80u
+_Static_assert(WF_TOK_LNOT < BUSTER_WF_PP_OP_PREFIX && WF_TOK_BITNOT < BUSTER_WF_PP_OP_PREFIX && WF_TOK_PERCENT < BUSTER_WF_PP_OP_PREFIX, "an operator's token has 7 bits");
+static inline void wf_pp_eval_apply_cold(WfPpVal* vs, uint32_t* vsp_io, uint8_t op)
+{
+    const uint32_t vsp = *vsp_io;
+    if ((op & BUSTER_WF_PP_OP_PREFIX) != 0u)
+    {
+        if (vsp >= 1u)
         {
-            // Ternary `cond ? t : f` -> 3 values on stack!
-            if (vsp >= 3u)
-            {
-                const WfPpVal cond = vs[vsp - 3u];
-                const WfPpVal tv = vs[vsp - 2u];
-                const WfPpVal fv = vs[vsp - 1u];
-                WfPpVal r = (cond.v != 0) ? tv : fv;
-                r.uns = tv.uns || fv.uns;
-                vs[vsp - 3u] = r;
-                *vsp_io = vsp - 2u;
-            }
+            vs[vsp - 1u] = wf_pp_unary(op & 0x7fu, vs[vsp - 1u]);
         }
-        else
+    }
+    else if (op == WF_TOK_QUESTION || op == WF_TOK_COLON)
+    {
+        if (vsp >= 3u)
         {
-            if (vsp >= 2u)
-            {
-                const WfPpVal b = vs[vsp - 1u];
-                const WfPpVal a = vs[vsp - 2u];
-                const bool u = a.uns || b.uns;
-                WfPpVal r = { .v = 0, .uns = u };
-                switch (op)
-                {
-                    case 1u:
-                        r.v = (a.v != 0 || b.v != 0) ? 1 : 0;
-                        r.uns = false;
-                        break;
-                    case 2u:
-                        r.v = (a.v != 0 && b.v != 0) ? 1 : 0;
-                        r.uns = false;
-                        break;
-                    case 3u:  r.v = a.v | b.v; break;
-                    case 4u:  r.v = a.v ^ b.v; break;
-                    case 5u:  r.v = a.v & b.v; break;
-                    case 6u:
-                        r.v = (a.v == b.v) ? 1 : 0;
-                        r.uns = false;
-                        break;
-                    case 7u:
-                        r.v = (a.v != b.v) ? 1 : 0;
-                        r.uns = false;
-                        break;
-                    case 8u:
-                        r.v = (u ? ((uint64_t)a.v < (uint64_t)b.v) : (a.v < b.v)) ? 1 : 0;
-                        r.uns = false;
-                        break;
-                    case 9u:
-                        r.v = (u ? ((uint64_t)a.v <= (uint64_t)b.v) : (a.v <= b.v)) ? 1 : 0;
-                        r.uns = false;
-                        break;
-                    case 10u:
-                        r.v = (u ? ((uint64_t)a.v > (uint64_t)b.v) : (a.v > b.v)) ? 1 : 0;
-                        r.uns = false;
-                        break;
-                    case 11u:
-                        r.v = (u ? ((uint64_t)a.v >= (uint64_t)b.v) : (a.v >= b.v)) ? 1 : 0;
-                        r.uns = false;
-                        break;
-                    case 12u:
-                        r.v = (int64_t)((uint64_t)a.v << ((uint32_t)b.v & 63u));
-                        r.uns = a.uns;
-                        break;
-                    case 13u:
-                        r.v = a.uns ? (int64_t)((uint64_t)a.v >> ((uint32_t)b.v & 63u)) : (a.v >> ((uint32_t)b.v & 63u));
-                        r.uns = a.uns;
-                        break;
-                    case 14u: r.v = (int64_t)((uint64_t)a.v + (uint64_t)b.v); break;
-                    case 15u: r.v = (int64_t)((uint64_t)a.v - (uint64_t)b.v); break;
-                    case 16u: r.v = (int64_t)((uint64_t)a.v * (uint64_t)b.v); break;
-                    case 17u:
-                        if (b.v == 0)
-                        {
-                            r.v = 0;
-                        }
-                        else if (u)
-                        {
-                            r.v = (int64_t)((uint64_t)a.v / (uint64_t)b.v);
-                        }
-                        else if (a.v == INT64_MIN && b.v == -1)
-                        {
-                            r.v = INT64_MIN;
-                        }
-                        else
-                        {
-                            r.v = a.v / b.v;
-                        }
-                        break;
-                    case 19u:
-                        if (b.v == 0)
-                        {
-                            r.v = 0;
-                        }
-                        else if (u)
-                        {
-                            r.v = (int64_t)((uint64_t)a.v % (uint64_t)b.v);
-                        }
-                        else if (a.v == INT64_MIN && b.v == -1)
-                        {
-                            r.v = 0;
-                        }
-                        else
-                        {
-                            r.v = a.v % b.v;
-                        }
-                        break;
-                    default: break;
-                }
-                vs[vsp - 2u] = r;
-                *vsp_io = vsp - 1u;
-            }
+            vs[vsp - 3u] = wf_pp_select(vs[vsp - 3u], vs[vsp - 2u], vs[vsp - 1u]);
+            *vsp_io = vsp - 2u;
         }
+    }
+    else if (vsp >= 2u)
+    {
+        vs[vsp - 2u] = wf_pp_binary(op, vs[vsp - 2u], vs[vsp - 1u]);
+        *vsp_io = vsp - 1u;
     }
 }
 
@@ -15209,14 +15198,13 @@ static inline __attribute__((always_inline)) int64_t wf_pp_eval_if_stacks(WfEngi
             }
             if (k == WF_TOK_LNOT || k == WF_TOK_BITNOT || k == WF_TOK_MINUS || k == WF_TOK_PLUS)
             {
-                const uint8_t uop = k == WF_TOK_LNOT ? 20u : (k == WF_TOK_BITNOT ? 21u : (k == WF_TOK_MINUS ? 22u : 23u));
                 if (osp < cap)
                 {
-                    ops[osp++] = (uint16_t)((13u << 8) | uop);
+                    ops[osp++] = (uint16_t)((BUSTER_WF_PP_PREC_PREFIX << 8) | BUSTER_WF_PP_OP_PREFIX | k);
                 }
                 continue;
             }
-            WfPpVal v = { .v = 0, .uns = false };
+            WfPpVal v = { .v = 0 };
             if (k == WF_TOK_INT)
             {
                 // An int: a negative character constant of a macro body is an INT token (#5451).
@@ -15289,117 +15277,26 @@ static inline __attribute__((always_inline)) int64_t wf_pp_eval_if_stacks(WfEngi
             }
             if (osp < cap)
             {
-                ops[osp++] = (uint16_t)((2u << 8) | 18u); // ternary '?' marker
+                ops[osp++] = (uint16_t)((2u << 8) | WF_TOK_QUESTION);
             }
             want_val = true;
             continue;
         }
         if (k == WF_TOK_COLON)
         {
-            while (osp > 0u && ((ops[osp - 1u] >> 8) > 2u || (ops[osp - 1u] & 0xffu) == 24u))
+            while (osp > 0u && ((ops[osp - 1u] >> 8) > 2u || (ops[osp - 1u] & 0xffu) == WF_TOK_COLON))
             {
                 wf_pp_eval_apply_cold(vs, &vsp, (uint8_t)(ops[--osp] & 0xffu));
             }
-            if (osp > 0u && (ops[osp - 1u] & 0xffu) == 18u)
+            if (osp > 0u && (ops[osp - 1u] & 0xffu) == WF_TOK_QUESTION)
             {
-                ops[osp - 1u] = (uint16_t)((2u << 8) | 24u);
+                ops[osp - 1u] = (uint16_t)((2u << 8) | WF_TOK_COLON);
             }
             want_val = true;
             continue;
         }
-        if (k == WF_TOK_COMMA)
-        {
-            while (osp > 0u && (ops[osp - 1u] >> 8) >= 1u)
-            {
-                wf_pp_eval_apply_cold(vs, &vsp, (uint8_t)(ops[--osp] & 0xffu));
-            }
-            if (vsp > 0u)
-            {
-                vsp -= 1u;
-            }
-            want_val = true;
-            continue;
-        }
-
-        uint8_t bop = 0u;
-        uint8_t prec = 0u;
-        switch (k)
-        {
-            case WF_TOK_LOR:
-                bop = 1u;
-                prec = 3u;
-                break;
-            case WF_TOK_LAND:
-                bop = 2u;
-                prec = 4u;
-                break;
-            case WF_TOK_BITOR:
-                bop = 3u;
-                prec = 5u;
-                break;
-            case WF_TOK_BITXOR:
-                bop = 4u;
-                prec = 6u;
-                break;
-            case WF_TOK_AMP:
-                bop = 5u;
-                prec = 7u;
-                break;
-            case WF_TOK_EQ:
-                bop = 6u;
-                prec = 8u;
-                break;
-            case WF_TOK_NE:
-                bop = 7u;
-                prec = 8u;
-                break;
-            case WF_TOK_LT:
-                bop = 8u;
-                prec = 9u;
-                break;
-            case WF_TOK_LE:
-                bop = 9u;
-                prec = 9u;
-                break;
-            case WF_TOK_GT:
-                bop = 10u;
-                prec = 9u;
-                break;
-            case WF_TOK_GE:
-                bop = 11u;
-                prec = 9u;
-                break;
-            case WF_TOK_SHL:
-                bop = 12u;
-                prec = 10u;
-                break;
-            case WF_TOK_SHR:
-                bop = 13u;
-                prec = 10u;
-                break;
-            case WF_TOK_PLUS:
-                bop = 14u;
-                prec = 11u;
-                break;
-            case WF_TOK_MINUS:
-                bop = 15u;
-                prec = 11u;
-                break;
-            case WF_TOK_STAR:
-                bop = 16u;
-                prec = 12u;
-                break;
-            case WF_TOK_SLASH:
-                bop = 17u;
-                prec = 12u;
-                break;
-            case WF_TOK_PERCENT:
-                bop = 19u;
-                prec = 12u;
-                break;
-            default: break;
-        }
-        if (bop == 0u)
+        const uint32_t prec = k == WF_TOK_COMMA ? 1u : wf_pp_binop_prec(k);
+        if (prec == 0u)
         {
             break;
         }
@@ -15409,7 +15306,7 @@ static inline __attribute__((always_inline)) int64_t wf_pp_eval_if_stacks(WfEngi
         }
         if (osp < cap)
         {
-            ops[osp++] = (uint16_t)((prec << 8) | bop);
+            ops[osp++] = (uint16_t)((prec << 8) | k);
         }
         want_val = true;
     }
@@ -15421,6 +15318,10 @@ static inline __attribute__((always_inline)) int64_t wf_pp_eval_if_stacks(WfEngi
         {
             wf_pp_eval_apply_cold(vs, &vsp, op);
         }
+    }
+    if (BUSTER_UNLIKELY(vsp > 0u && vs[0].by_zero))
+    {
+        wf_fail_cold(eng, "division by zero in preprocessor expression");
     }
     return vsp > 0u ? vs[0].v : 0;
 }
@@ -15623,7 +15524,7 @@ static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end)
 // #if/#elif evaluation without the general machinery (#4961, lever L-dir).
 // The line becomes tokens in one pass (comments and splices skipped); macros whose bodies are integer expressions
 // are expanded (object-like and function-like, with `##` between names), and the result is evaluated with
-// wf_pp_eval_apply_cold's arithmetic. What it cannot take returns false for wf_pp_eval_if_cold: `__has_*` queries,
+// wf_pp_binary's arithmetic. What it cannot take returns false for wf_pp_eval_if_cold: `__has_*` queries,
 // character and string literals, `U` suffixes and values past INT64_MAX, `#`, variadic, empty and dynamic macros,
 // a function-like name that ends an expansion, the comma operator. Dependencies are recorded as before: a name
 // written in the line as wf_is_macro_defined and the old line evaluator recorded it, a macro's own tokens as
@@ -16446,91 +16347,6 @@ static bool wf_ifx_tokenize(WfIfx* x, const uint8_t* s, uint32_t n, WfIfxTok* ou
     return ok;
 }
 
-// Binary operators: the general evaluator's code and precedence (0: not a binary operator).
-static inline uint32_t wf_ifx_binop(uint8_t tok, uint32_t* prec)
-{
-    uint32_t op = 0u;
-    uint32_t p = 0u;
-    switch (tok)
-    {
-        case WF_TOK_LOR:
-            op = 1u;
-            p = 3u;
-            break;
-        case WF_TOK_LAND:
-            op = 2u;
-            p = 4u;
-            break;
-        case WF_TOK_BITOR:
-            op = 3u;
-            p = 5u;
-            break;
-        case WF_TOK_BITXOR:
-            op = 4u;
-            p = 6u;
-            break;
-        case WF_TOK_AMP:
-            op = 5u;
-            p = 7u;
-            break;
-        case WF_TOK_EQ:
-            op = 6u;
-            p = 8u;
-            break;
-        case WF_TOK_NE:
-            op = 7u;
-            p = 8u;
-            break;
-        case WF_TOK_LT:
-            op = 8u;
-            p = 9u;
-            break;
-        case WF_TOK_LE:
-            op = 9u;
-            p = 9u;
-            break;
-        case WF_TOK_GT:
-            op = 10u;
-            p = 9u;
-            break;
-        case WF_TOK_GE:
-            op = 11u;
-            p = 9u;
-            break;
-        case WF_TOK_SHL:
-            op = 12u;
-            p = 10u;
-            break;
-        case WF_TOK_SHR:
-            op = 13u;
-            p = 10u;
-            break;
-        case WF_TOK_PLUS:
-            op = 14u;
-            p = 11u;
-            break;
-        case WF_TOK_MINUS:
-            op = 15u;
-            p = 11u;
-            break;
-        case WF_TOK_STAR:
-            op = 16u;
-            p = 12u;
-            break;
-        case WF_TOK_SLASH:
-            op = 17u;
-            p = 12u;
-            break;
-        case WF_TOK_PERCENT:
-            op = 19u;
-            p = 12u;
-            break;
-        default: break;
-    }
-    *prec = p;
-    return op;
-}
-
 typedef struct WfIfxParse WfIfxParse;
 struct WfIfxParse
 {
@@ -16546,7 +16362,7 @@ static WfPpVal wf_ifx_parse_expr(WfIfxParse* ps, uint32_t min_prec);
 // A unary expression over expanded tokens (numbers and operators).
 static WfPpVal wf_ifx_parse_unary(WfIfxParse* ps)
 {
-    WfPpVal v = { .v = 0, .uns = false };
+    WfPpVal v = { .v = 0 };
     ps->depth += 1u;
     ps->ok = ps->ok && ps->i < ps->n && ps->depth < 64u;
     if (ps->ok)
@@ -16560,12 +16376,7 @@ static WfPpVal wf_ifx_parse_unary(WfIfxParse* ps)
         }
         else if (t->kind == WF_IFX_OP && (t->tok == WF_TOK_LNOT || t->tok == WF_TOK_BITNOT || t->tok == WF_TOK_MINUS || t->tok == WF_TOK_PLUS))
         {
-            WfPpVal vs[2];
-            uint32_t vsp = 1u;
-            vs[0] = wf_ifx_parse_unary(ps);
-            const uint8_t uop = t->tok == WF_TOK_LNOT ? 20u : (t->tok == WF_TOK_BITNOT ? 21u : (t->tok == WF_TOK_MINUS ? 22u : 23u));
-            wf_pp_eval_apply_cold(vs, &vsp, uop);
-            v = vs[0];
+            v = wf_pp_unary(t->tok, wf_ifx_parse_unary(ps));
         }
         else if (t->kind == WF_IFX_OP && t->tok == WF_TOK_LPAREN)
         {
@@ -16582,7 +16393,7 @@ static WfPpVal wf_ifx_parse_unary(WfIfxParse* ps)
     return v;
 }
 
-// Precedence climbing over the general evaluator's levels: ?: is 2 (right to left), || 3 ... * / % 12.
+// Precedence climbing over the general evaluator's levels (wf_pp_prec); `?:` goes from right to left.
 static WfPpVal wf_ifx_parse_expr(WfIfxParse* ps, uint32_t min_prec)
 {
     WfPpVal lhs = wf_ifx_parse_unary(ps);
@@ -16590,17 +16401,11 @@ static WfPpVal wf_ifx_parse_expr(WfIfxParse* ps, uint32_t min_prec)
     while (ps->ok && more && ps->i < ps->n)
     {
         const WfIfxTok* const t = &ps->t[ps->i];
-        uint32_t prec = 0u;
-        const uint32_t op = t->kind == WF_IFX_OP ? wf_ifx_binop(t->tok, &prec) : 0u;
-        if (op != 0u && prec >= min_prec)
+        const uint32_t prec = t->kind == WF_IFX_OP ? wf_pp_binop_prec(t->tok) : 0u;
+        if (prec != 0u && prec >= min_prec)
         {
             ps->i += 1u;
-            WfPpVal vs[2];
-            uint32_t vsp = 2u;
-            vs[0] = lhs;
-            vs[1] = wf_ifx_parse_expr(ps, prec + 1u);
-            wf_pp_eval_apply_cold(vs, &vsp, (uint8_t)op);
-            lhs = vs[0];
+            lhs = wf_pp_binary(t->tok, lhs, wf_ifx_parse_expr(ps, prec + 1u));
         }
         else if (t->kind == WF_IFX_OP && t->tok == WF_TOK_QUESTION && min_prec <= 2u)
         {
@@ -16609,9 +16414,7 @@ static WfPpVal wf_ifx_parse_expr(WfIfxParse* ps, uint32_t min_prec)
             ps->ok = ps->ok && ps->i < ps->n && ps->t[ps->i].kind == WF_IFX_OP && ps->t[ps->i].tok == WF_TOK_COLON;
             ps->i += 1u;
             const WfPpVal fv = wf_ifx_parse_expr(ps, 2u);
-            WfPpVal r = (lhs.v != 0) ? tv : fv;
-            r.uns = tv.uns || fv.uns;
-            lhs = r;
+            lhs = wf_pp_select(lhs, tv, fv);
         }
         else
         {
@@ -16689,7 +16492,7 @@ static bool wf_pp_if_name_value(WfEngine* eng, const uint8_t* s, uint32_t ns, ui
         {
             WfIfxParse ps = { .t = fin, .n = nf, .i = 0u, .depth = 0u, .ok = true };
             const WfPpVal r = wf_ifx_parse_unary(&ps);
-            ok = ps.ok && ps.i == nf && !r.uns;
+            ok = ps.ok && ps.i == nf && !r.uns && !r.by_zero;
             if (ok)
             {
                 *out_val = r.v;

@@ -88,6 +88,8 @@ values/atomic_paths	both	update_post_b_*11	differs	clang writes an exchange for 
 values/attr_cleanup	both	ac_freep	differs	the order of a store and a read in one expression
 values/builtins	both	bi_atomic	differs	#6301: a barrier after a store that needs none
 values/builtins	opt	bi_trap_unreachable	differs	the checker can't tell clang's ud2 for __builtin_unreachable from the one for __builtin_trap
+values/const_arith	both	data arith_empties	differs	an object without a size takes a byte here, so that its address is its own
+values/const_arith	both	data arith_empty_rows	differs	an object without a size takes a byte here, so that its address is its own
 values/elvis_wide	cc	int_s_memory	order	undefined: only if out[i] overlaps an operand by a part, and both are aligned to their 16 bytes
 values/elvis_wide	cc	s_s_memory	order	undefined: only if out[i] overlaps an operand by a part, and both are aligned to their 16 bytes
 values/elvis_wide	cc	s_u_memory	order	undefined: only if out[i] overlaps an operand by a part, and both are aligned to their 16 bytes

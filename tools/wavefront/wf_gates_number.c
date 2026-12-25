@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // The gate of the engine's floating constants (#6274), which wf_gates.c includes: wf_number_test finds the integer code equal
-// to x87, SSE, libgcc and glibc, and both drivers write the same objects when they compute every constant with it. The units
+// to x87, SSE, libgcc and glibc, and both drivers write the same objects when the host's long double has 64 bits. The units
 // are the objcheck gate's, SQLite's shell and the RAD Debugger's other four programs.
 
 // ---------------------------------------------------------------------------
@@ -10,26 +10,30 @@
 
 static const char* const wf_num_names[2] = { "buster-wf-cc", "buster-wf-opt" };
 
-// Whether the forced driver's object asks for none of libgcc's routines for binary128 and x87's format, and PLAIN's, which has
-// the types, for some. So a forced build that still used one of them, or wasn't forced, doesn't pass.
-static bool wf_num_is_forced(const WfGateCfg* cfg, uint32_t which, const char* log)
+// Whether neither of a driver's objects, PLAIN's and the one of the other long double, asks for a libgcc routine for binary128
+// or x87's format: WfReal computes both, so that a host without the types writes the same bytes.
+static bool wf_num_is_integer(const WfGateCfg* cfg, uint32_t which, const char* log)
 {
-    // __addtf3, __floattixf and their like: `tf` is binary128 there and `xf` x87's format.
-    static const char script[] = "f=$(nm -u \"$1\" | grep -cE ' __[a-z]*[tx]f[a-z]*[0-9]*$'); p=$(nm -u \"$2\" | grep -cE ' __[a-z]*[tx]f[a-z]*[0-9]*$'); "
-                                 "echo \"forced $f, plain $p\"; test \"$f\" = 0 && test \"$p\" != 0";
+    // __addtf3, __floattixf and their like: `tf` is binary128 there and `xf` x87's format. The third object asks for one.
+    static const char script[] =
+        "count() { nm -u \"$1\" > \"$1.nm\" && grep -cE ' __[a-z]*[tx]f[a-z]*[0-9]*$' \"$1.nm\"; rm -f \"$1.nm\"; }; "
+        "echo '__float128 f(__float128 a) { return a + a; }' > \"$3.c\" && \"$4\" -c \"$3.c\" -o \"$3.o\" || exit 1; "
+        "f=$(count \"$1\"); p=$(count \"$2\"); c=$(count \"$3.o\"); echo \"other $f, plain $p, control $c\"; test \"$f\" = 0 && test \"$p\" = 0 && test \"$c\" = 1";
     char plain[PATH_MAX + 32];
+    char control[PATH_MAX + 32];
     snprintf(plain, sizeof(plain), "%s/%s", cfg->tmp_dir, which == 0u ? "wf_cc.o" : "wf_opt_cc.o");
-    char* av[] = { "/bin/sh", "-c", (char*)script, "sh", (char*)cfg->wf_forced_obj[which], plain, NULL };
+    snprintf(control, sizeof(control), "%s/number_routine_%u", cfg->tmp_dir, which);
+    char* av[] = { "/bin/sh", "-c", (char*)script, "sh", (char*)cfg->wf_other_obj[which], plain, control, (char*)cfg->clang_bin, NULL };
     const bool ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
     if (!ok)
     {
-        fprintf(stderr, "[number] FAIL: libgcc's routines for binary128 and x87's format in %s's objects (a forced one has none):\n", wf_num_names[which]);
+        fprintf(stderr, "[number] FAIL: libgcc's routines for binary128 and x87's format in %s's objects (0, 0, and the control's 1):\n", wf_num_names[which]);
         wf_print_file_tail(log, 1024u);
     }
     return ok;
 }
 
-// Whether neither of a driver's objects, PLAIN's and the forced one, has an instruction that loads MXCSR or x87's control
+// Whether neither of a driver's objects, PLAIN's and the other, has an instruction that loads MXCSR or x87's control
 // word. Linux starts each program with both at their defaults, and wf_cc_glibc.allow has neither setlocale nor fesetround,
 // so a compile runs in the default environment, whatever its caller's is.
 static bool wf_num_keeps_environment(const WfGateCfg* cfg, uint32_t which, const char* log)
@@ -38,12 +42,12 @@ static bool wf_num_keeps_environment(const WfGateCfg* cfg, uint32_t which, const
     static const char script[] =
         "count() { objdump -d --no-show-raw-insn \"$1\" > \"$1.dis\" && grep -cE '[[:space:]](v?ldmxcsr|fldcw|fldenv|frstor|f?xrstors?(64)?|fn?init)([[:space:]]|$)' \"$1.dis\"; rm -f \"$1.dis\"; }; "
         "echo 'void f(unsigned short* c, unsigned* m) { __asm__ volatile(\"fldcw %0; ldmxcsr %1\" : : \"m\"(*c), \"m\"(*m)); }' > \"$3.c\" && \"$4\" -c \"$3.c\" -o \"$3.o\" || exit 1; "
-        "f=$(count \"$1\"); p=$(count \"$2\"); c=$(count \"$3.o\"); echo \"forced $f, plain $p, control $c\"; test \"$f\" = 0 && test \"$p\" = 0 && test \"$c\" = 2";
+        "f=$(count \"$1\"); p=$(count \"$2\"); c=$(count \"$3.o\"); echo \"other $f, plain $p, control $c\"; test \"$f\" = 0 && test \"$p\" = 0 && test \"$c\" = 2";
     char plain[PATH_MAX + 32];
     char control[PATH_MAX + 32];
     snprintf(plain, sizeof(plain), "%s/%s", cfg->tmp_dir, which == 0u ? "wf_cc.o" : "wf_opt_cc.o");
     snprintf(control, sizeof(control), "%s/number_control_%u", cfg->tmp_dir, which);
-    char* av[] = { "/bin/sh", "-c", (char*)script, "sh", (char*)cfg->wf_forced_obj[which], plain, control, (char*)cfg->clang_bin, NULL };
+    char* av[] = { "/bin/sh", "-c", (char*)script, "sh", (char*)cfg->wf_other_obj[which], plain, control, (char*)cfg->clang_bin, NULL };
     const bool ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
     if (!ok)
     {
@@ -55,24 +59,24 @@ static bool wf_num_keeps_environment(const WfGateCfg* cfg, uint32_t which, const
 
 static bool wf_num_link(const WfGateCfg* cfg, uint32_t which, const char* log)
 {
-    char* av[8u + BUSTER_WF_DRIVER_FLAGS_MAX] = { (char*)cfg->clang_bin, (char*)cfg->wf_forced_obj[which], "-o", (char*)cfg->wf_forced_bin[which] };
+    char* av[8u + BUSTER_WF_DRIVER_FLAGS_MAX] = { (char*)cfg->clang_bin, (char*)cfg->wf_other_obj[which], "-o", (char*)cfg->wf_other_bin[which] };
     av[wf_flag_args(which == 0u ? &cfg->cc_flags.link : &cfg->opt_flags.link, av, 4u)] = NULL;
     const bool ok = wf_run_proc(av, cfg->repo, NULL, log, log, NULL, 0u, 180u) == 0;
     if (!ok)
     {
-        fprintf(stderr, "[number] FAIL: the forced %s doesn't link:\n", wf_num_names[which]);
+        fprintf(stderr, "[number] FAIL: %s with a long double of 64 bits doesn't link:\n", wf_num_names[which]);
         wf_print_file_tail(log, 4096u);
     }
     return ok;
 }
 
-// The directory of GROUP's objects from a mode's plain or FORCED driver.
-static void wf_num_dir(const WfOptPool* pool, uint32_t mode, bool forced, enum WfOcGroup group, char out[PATH_MAX])
+// The directory of GROUP's objects from a mode's plain or OTHER driver.
+static void wf_num_dir(const WfOptPool* pool, uint32_t mode, bool other, enum WfOcGroup group, char out[PATH_MAX])
 {
-    snprintf(out, PATH_MAX, "%.3000s/%s%s/%s", pool->dir, wf_oc_modes[mode], forced ? "-forced" : "", wf_oc_groups[group]);
+    snprintf(out, PATH_MAX, "%.3000s/%s%s/%s", pool->dir, wf_oc_modes[mode], other ? "-other" : "", wf_oc_groups[group]);
 }
 
-static bool wf_num_compile(const WfOptPool* pool, const WfOcRun* r, bool forced)
+static bool wf_num_compile(const WfOptPool* pool, const WfOcRun* r, bool other)
 {
     const WfGateCfg* const cfg = pool->cfg;
     const WfOcUnit* const u = &wf_oc_units[r->first];
@@ -80,9 +84,9 @@ static bool wf_num_compile(const WfOptPool* pool, const WfOcRun* r, bool forced)
     char dir[PATH_MAX], log[PATH_MAX], object[PATH_MAX + 256], name[256];
     char* av[96];
     uint32_t k = 0u;
-    wf_num_dir(pool, r->mode, forced, u->group, dir);
+    wf_num_dir(pool, r->mode, other, u->group, dir);
     snprintf(log, sizeof(log), "%s/number.log", cfg->tmp_dir); // the worker's own
-    av[k++] = (char*)(forced ? cfg->wf_forced_bin[r->mode] : (r->mode == 0u ? cfg->wf_cc_bin : cfg->wf_opt_cc_bin));
+    av[k++] = (char*)(other ? cfg->wf_other_bin[r->mode] : (r->mode == 0u ? cfg->wf_cc_bin : cfg->wf_opt_cc_bin));
     av[k++] = "-w";
     av[k++] = "-c";
     av[k++] = r->mode == 0u ? "-O0" : "-O2";
@@ -105,7 +109,7 @@ static bool wf_num_compile(const WfOptPool* pool, const WfOcRun* r, bool forced)
     const bool ok = wf_run_proc(av, u->group == WF_OC_RAD ? cfg->rad_build : dir, NULL, log, log, NULL, 0u, 240u) == 0;
     if (!ok)
     {
-        fprintf(stderr, "[number] FAIL: %s%s can't compile %s or one of the %u after it:\n", forced ? "the forced " : "", wf_num_names[r->mode], u->source,
+        fprintf(stderr, "[number] FAIL: %s%s can't compile %s or one of the %u after it:\n", other ? "with a long double of 64 bits, " : "", wf_num_names[r->mode], u->source,
                 r->count - 1u);
         wf_print_file_tail(log, 1024u);
     }
@@ -142,7 +146,7 @@ static bool wf_num_run(const WfOptPool* pool, uint32_t item)
     const uint32_t at = ok ? wf_num_compare(pool, r) : 0u;
     if (ok && at < r->count)
     {
-        fprintf(stderr, "[number] FAIL: %s writes another object for %s when it computes its constants in integer code\n", wf_num_names[r->mode],
+        fprintf(stderr, "[number] FAIL: %s writes another object for %s when its host has a long double of 64 bits\n", wf_num_names[r->mode],
                 wf_oc_units[r->first + at].source);
         ok = false;
     }
@@ -150,7 +154,7 @@ static bool wf_num_run(const WfOptPool* pool, uint32_t item)
     return ok;
 }
 
-// Whether the comparison finds the object it should: in the first run of each driver, the forced driver's object of the unit
+// Whether the comparison finds the object it should: in the first run of each driver, the other driver's object of the unit
 // in the middle gets another last byte, and then goes. The pool has compared all of them by now.
 static bool wf_num_control(const WfOptPool* pool)
 {
@@ -213,7 +217,7 @@ static bool wf_num_objects(const WfGateCfg* cfg)
     snprintf(log, sizeof(log), "%s/number_link.log", cfg->tmp_dir);
     for (uint32_t w = 0u; w < 2u; w += 1u)
     {
-        ok = ok && wf_num_is_forced(cfg, w, log) && wf_num_keeps_environment(cfg, w, log) && wf_num_link(cfg, w, log);
+        ok = ok && wf_num_is_integer(cfg, w, log) && wf_num_keeps_environment(cfg, w, log) && wf_num_link(cfg, w, log);
     }
     for (uint32_t i = 0u; i < 4u && ok; i += 1u)
     {
@@ -238,7 +242,7 @@ static bool wf_num_objects(const WfGateCfg* cfg)
     ok = ok && wf_num_control(&pool);
     if (ok)
     {
-        printf("  [number] the corpora's %u units: with every constant computed in integer code, and a long double of 64 bits, buster-wf-cc -O0 and buster-wf-opt "
+        printf("  [number] the corpora's %u units: built with a long double of 64 bits, buster-wf-cc -O0 and buster-wf-opt "
                "-O2 write the same %llu objects PASS\n",
                wf_oc_count, (unsigned long long)*pool.checked);
     }
@@ -252,8 +256,8 @@ static bool wf_num_objects(const WfGateCfg* cfg)
 
 static bool wf_gate_number(const WfGateCfg* cfg)
 {
-    // The named operations as the host's own and as integer code; the second runs under UBSan.
-    static const char* const what[2] = { "wf_number_test", "wf_number_test, forced, under UBSan" };
+    // WfReal's operations beside the host's own; the second runs under UBSan.
+    static const char* const what[2] = { "wf_number_test", "wf_number_test under UBSan" };
     char log[2][PATH_MAX];
     pid_t pid[2] = { -1, -1 };
     bool ok = true;
