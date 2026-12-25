@@ -2582,7 +2582,7 @@ static uint32_t wf_b1_emit_fconst(WfB1FnCtx* fc, uint8_t ir_ty, uint64_t bits_u6
     {
         double d = 0.0;
         memcpy(&d, &bits_u64, 8u);
-        const long double ld = (long double)d;
+        const WfF80 ld = wf_f80_from_f64(d);
         uint64_t lo = 0u;
         uint16_t hi = 0u;
         wf_ldouble_split(ld, &lo, &hi);

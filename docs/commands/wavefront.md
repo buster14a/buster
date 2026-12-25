@@ -55,7 +55,7 @@ Read the one for what you change; this file has what every change needs: the too
 | [Optimizer](wavefront-optimizer.md) | `buster-wf-opt`: its code and encoder, the checks on B1 and B2, whole-program differentials |
 | [Inlining](wavefront-inlining.md) | `buster-wf-opt`: which calls take the function's body, and how |
 | [Wide vectors and masks](wavefront-wide.md) | `buster-wf-opt`: vectors of 32 and 64 bytes and masks, in registers, in arithmetic and in calls |
-| [Checks](wavefront-checks.md) | `wf_objcheck`, `wf_equiv`, `wf_gen`, `wf_calls`, `wf_sema`, `wf_fuzz`, fixture suites, diagnostics |
+| [Checks](wavefront-checks.md) | `wf_objcheck`, `wf_equiv`, `wf_number_test`, `wf_gen`, `wf_calls`, `wf_sema`, `wf_fuzz`, fixture suites, diagnostics |
 | Value fixtures: [text](wavefront-fixtures-text.md), [values](wavefront-fixtures-values.md), [code](wavefront-fixtures-code.md) | what each program in `tests/wavefront/values/` tests |
 
 Each holds at most 60,000 bytes, which `tools/ci/guide-size.c` checks. When one is full, split it by subject, or move what a
@@ -80,6 +80,7 @@ fixture or a function does into its own comment.
 | `wf_opt_diff` | `tools/wavefront/wf_opt_diff.c` | Csmith's, YARPGen's and other whole programs from both drivers against clang, and a `--bisect-fn` search for the function that a wrong one is wrong in ([the optimizer guide](wavefront-optimizer.md#differential-runs-wf_opt_diff-5524)) |
 | `wf_objcheck` | `tools/wavefront/wf_objcheck.c`, `wf_objcheck_flow.c`, `wf_objcheck_faults.c`, `wf_objrecord.h` | Whether an object is well formed, from its bytes alone (#5837): sections, symbols, relocations, instructions, branch targets, stack, callee-saved registers and `.eh_frame`, and one JSON record for each object ([the checks guide](wavefront-checks.md#the-object-checker-wf_objcheck-5837)) |
 | `wf_equiv` | `tools/wavefront/wf_equiv.c`, `wf_equiv_*.c` | Whether our machine code does what clang `-O0`'s does, for every input of each function (#6249), without running it ([the checks guide](wavefront-checks.md#the-machine-code-against-clangs-wf_equiv-6249)) |
+| `wf_number_test` | `tools/wavefront/wf_number_test.c` | The integer code for floating constants (#6274, `src/buster/compiler/c_wavefront_number.c`) against x87, SSE, libgcc and glibc ([the checks guide](wavefront-checks.md#floating-constants-wf_number_test-6274)); run by `wf_gates`' `number` gate |
 | `wf_t3_trips` | `tools/wavefront/wf_t3_trips.c`, `tools/wavefront/wf_t3_trips_rt.c` | T3.1 (#4969) trip counts: rewrites the scans `wf_opt_b1_test --t3-report` found in a preprocessed unit so that a run records the bytes each scan execution examined; `report` prints the histogram |
 | `wf_gen` | `tools/wavefront/wf_gen.c` | Generated expressions and initializers against clang and gcc, each failure shrunk to a small program with a token that replays it ([the checks guide](wavefront-checks.md#generated-expressions-and-initializers-wf_gen-5638)); run by `wf_gates`' `gen` gate |
 | `wf_calls` | `tools/wavefront/wf_calls.c` | Generated signatures, every caller and callee among both drivers, clang and gcc linked and run ([the checks guide](wavefront-checks.md#generated-calls-wf_calls-6284)); run by `wf_gates`' `calls` gate |
@@ -237,9 +238,9 @@ failure statuses, depfiles through the manifest and the GNU Make `$(file >>manif
 
 ```sh
 mapfile -d '' -t zen5 < <(BUSTER_HOST_ARCH=znver5 ./build.sh print-host-flags)
-clang -g "${zen5[@]}" -O3 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -Isrc tools/wavefront/wf_driver.c -o build/buster-wf -no-pie -lm
-clang "${zen5[@]}" -O3 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -Isrc tools/wavefront/wf_cc.c -o build/buster-wf-cc -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start
-clang "${zen5[@]}" -O3 -fno-strict-aliasing -Wall -Wextra -Werror -fno-pie -Isrc tools/wavefront/wf_opt_cc.c -o build/buster-wf-opt -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start
+clang -g "${zen5[@]}" -O3 -fno-strict-aliasing -fsigned-char -ffp-contract=off -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -Isrc tools/wavefront/wf_driver.c -o build/buster-wf -no-pie -lm
+clang "${zen5[@]}" -O3 -fno-strict-aliasing -fsigned-char -ffp-contract=off -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -Isrc tools/wavefront/wf_cc.c -o build/buster-wf-cc -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start
+clang "${zen5[@]}" -O3 -fno-strict-aliasing -fsigned-char -ffp-contract=off -Wall -Wextra -Werror -fno-pie -Isrc tools/wavefront/wf_opt_cc.c -o build/buster-wf-opt -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o build/wf_gates
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_bench.c -o build/wf_bench -lm
 ```
@@ -333,11 +334,12 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   ./build/wf_gates --except opt,san --arch vector --inputs /tmp/wf-inputs     # CI's w1
   ./build/wf_gates --only build,opt,san --arch vector --inputs /tmp/wf-inputs # CI's w2
   ./build/wf_gates --only msan,equiv --arch vector --inputs /tmp/wf-inputs
-  ./build/wf_gates --only tsan,csmith,gen --arch vector --inputs /tmp/wf-inputs
+  ./build/wf_gates --only tsan,csmith,number,gen --arch vector --inputs /tmp/wf-inputs
   ```
   The default (`all`) runs the fourteen gates; `--only msan`, `--only tsan` (#5467), `--only csmith`
   ([the optimizer guide](wavefront-optimizer.md#differential-runs-wf_opt_diff-5524)), `--only equiv`
-  ([the checks guide](wavefront-checks.md#the-machine-code-against-clangs-wf_equiv-6249)) and `--only gen`
+  ([the checks guide](wavefront-checks.md#the-machine-code-against-clangs-wf_equiv-6249)), `--only number`
+  ([the checks guide](wavefront-checks.md#floating-constants-wf_number_test-6274)) and `--only gen`
   ([the checks guide](wavefront-checks.md#generated-expressions-and-initializers-wf_gen-5638)) run only when named and build only their own drivers (plus `buster-wf-cc`
   for `tsan`'s single-threaded object oracle):
   - `skip` runs the C3 skip census (`#5715`) of SQLite, Lua, musl and c-testsuite with the trace `buster-wf` under

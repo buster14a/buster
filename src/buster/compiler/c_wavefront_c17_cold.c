@@ -7107,16 +7107,16 @@ static WfVal wf_emit_cx_unary_cold(WfEngine* eng, uint8_t kind, WfVal v, uint8_t
 // suffix, 2 long double with l, else 1 double) and its value. An integer imaginary constant (GNU's complex int) is
 // refused.
 BUSTER_WF_PRESERVE_COLD
-static bool wf_cx_parse_imag_cold(WfEngine* eng, uint32_t id, uint32_t* out_kind, long double* out_value)
+static bool wf_cx_parse_imag_cold(WfEngine* eng, uint32_t id, uint32_t* out_kind, WfF80* out_value)
 {
     bool ok = false;
     const uint8_t* const sp = wf_ident_ptr(eng, id);
     const uint32_t len = (uint32_t)eng->ident_str_len[id];
-    char buf[96];
+    char buf[BUSTER_WF_FLOAT_SPELLING_MAX + 1u];
     uint32_t n = 0u;
     const bool is_hex = len > 1u && sp[0] == '0' && (sp[1] == 'x' || sp[1] == 'X');
     bool is_float = false;
-    for (uint32_t i = 0u; i < len && n + 1u < sizeof(buf); i += 1u)
+    for (uint32_t i = 0u; i < len && n < BUSTER_WF_FLOAT_SPELLING_MAX; i += 1u)
     {
         const uint8_t c = sp[i];
         if (c == '.' || (is_hex ? (c == 'p' || c == 'P') : (c == 'e' || c == 'E')))
@@ -7129,7 +7129,11 @@ static bool wf_cx_parse_imag_cold(WfEngine* eng, uint32_t id, uint32_t* out_kind
         }
     }
     buf[n] = '\0';
-    if (!is_float)
+    if (len > BUSTER_WF_FLOAT_SPELLING_MAX)
+    {
+        wf_fail_cold(eng, "imaginary constant is too long");
+    }
+    else if (!is_float)
     {
         wf_fail_cold(eng, "integer imaginary constants are not supported");
     }
@@ -7156,14 +7160,14 @@ static bool wf_cx_parse_imag_cold(WfEngine* eng, uint32_t id, uint32_t* out_kind
             const uint32_t u = (uint32_t)bits;
             memcpy(&fv, &u, 4u);
             *out_kind = 0u;
-            *out_value = (long double)fv;
+            *out_value = wf_f80_from_f32(fv);
         }
         else
         {
             double dv = 0.0;
             memcpy(&dv, &bits, 8u);
             *out_kind = 1u;
-            *out_value = (long double)dv;
+            *out_value = wf_f80_from_f64(dv);
         }
         ok = true;
     }
@@ -7177,7 +7181,7 @@ static uint32_t wf_cx_imag_const_type_cold(WfEngine* eng, uint32_t id)
 {
     uint32_t result;
     uint32_t kind = 1u;
-    long double value = 0.0L;
+    WfF80 value = wf_f80_from_f64(0.0);
     if (wf_cx_parse_imag_cold(eng, id, &kind, &value))
     {
         result = wf_make_complex_type_cold(eng, wf_cx_kind_ty(kind));
@@ -7195,7 +7199,7 @@ static WfVal wf_emit_cx_imag_const_cold(WfEngine* eng, uint32_t id)
 {
     WfVal result;
     uint32_t kind = 1u;
-    long double value = 0.0L;
+    WfF80 value = wf_f80_from_f64(0.0);
     if (!wf_cx_parse_imag_cold(eng, id, &kind, &value))
     {
         result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
@@ -7208,7 +7212,7 @@ static WfVal wf_emit_cx_imag_const_cold(WfEngine* eng, uint32_t id)
         wf_cx_part_zero_cold(eng, kind, WF_REG_RBP, slot);
         if (kind == 0u)
         {
-            const float fv = (float)value;
+            const float fv = wf_f80_to_f32(value);
             uint32_t u = 0u;
             memcpy(&u, &fv, 4u);
             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, WF_REG_R11, 0u, 0u, 0u, (int32_t)u));
@@ -7216,7 +7220,7 @@ static WfVal wf_emit_cx_imag_const_cold(WfEngine* eng, uint32_t id)
         }
         else if (kind == 1u)
         {
-            const double dv = (double)value;
+            const double dv = wf_f80_to_f64(value);
             uint64_t u = 0u;
             memcpy(&u, &dv, 8u);
             wf_emit_movabs_i64_cold(eng, WF_REG_R11, u);
