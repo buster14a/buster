@@ -48,7 +48,7 @@ the link would take without either (#5848). Without `--lanes`, a link runs on th
 objects pay for (#594, `foreign_driver_lanes`): one, and one more per 3 MB of
 its objects, a compressed section counted at its decompressed size
 (`foreign_object_weight`, #5847), and of the archives whose members it all
-reads; and at least six where its archives' indexes come to 200 KB
+reads; and the most where its archives' indexes come to 3 MiB
 (`BUSTER_FOREIGN_DRIVER_LANE_BYTES`, `foreign_index_weight`, #6429); at most 8 (`BUSTER_FOREIGN_DRIVER_LANES`:
 on the 9700X the whole link of synth's shape is fastest on 7 or 8 lanes, one
 per core, and slower on their SMT siblings, [linker
@@ -1013,36 +1013,40 @@ qualified by [the successful PR-head hardware job](https://github.com/buster14a/
 A link's archives count too, although their members are chosen only by the
 resolution, which runs on the lanes (#6429). What is known before is the size
 of each archive's symbol index. Every link reads all of that, and it goes with the
-code that a link may load. From 200 KB of indexes on, all archives together, a byte
-of them counts as 90 bytes of objects (`foreign_archive_weight`,
-`foreign_index_weight`), and below that as nothing. An archive under
+code that a link may load. From 3 MiB of indexes on, all archives together, a link
+gets the most lanes, and below that they count as nothing
+(`foreign_archive_weight`, `foreign_index_weight`). An archive under
 `--whole-archive` or without an index counts in full, as the link reads each of
 its members.
 
-It is a step because of links that load little of their archives. On the 9700X,
-a small program linked with a part of the Clang link's archives, of which it needs
-nothing, against the same link on one lane (medians of 220 rounds, with their 95%
-intervals):
+**What it gives.** Before, a link whose code is in archives ran on the lanes of its few
+objects. Three links of mold's benchmark suite on the 9700X, default lanes, medians:
 
-| Indexes | 2 lanes | 3 | 4 | 6 | 8 |
-| ---: | --- | --- | --- | --- | --- |
-| 99 KB | 1.054 [0.991, 1.112] | 1.100 [1.014, 1.154] | 1.106 [1.060, 1.143] | 0.987 [0.912, 1.059] | 1.035 [0.981, 1.095] |
-| 247 KB | 1.036 [0.993, 1.102] | 1.033 [0.980, 1.087] | 1.091 [1.041, 1.140] | 0.944 [0.908, 0.988] | 1.023 [0.960, 1.062] |
-| 497 KB | 1.106 [1.045, 1.170] | 1.046 [0.967, 1.100] | 1.014 [0.966, 1.054] | 0.901 [0.857, 0.938] | 0.934 [0.887, 0.980] |
-| 971 KB | 1.015 [0.962, 1.071] | 0.990 [0.938, 1.080] | 0.967 [0.912, 1.070] | 0.814 [0.773, 0.856] | 0.832 [0.771, 0.894] |
-| 1,964 KB | 0.997 [0.978, 1.038] | 0.925 [0.903, 0.983] | 0.902 [0.883, 0.936] | 0.742 [0.725, 0.773] | 0.777 [0.751, 0.803] |
+| Link | Objects | Archives | Indexes | Before | After |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Clang | 1 MB | 454 MB | 19.9 MB | 218 ms on one lane | 84 on eight |
+| Godot | 4 MB | 450 MB | 22.0 MB | 168 on two | 83 |
+| Blender | 1 MB | 608 MB | 43.1 MB | 503 on one | 182 |
 
-Two to four lanes are slower than one there, and six aren't. So the first
-indexes that count pay for six lanes at once. Links that load all of the same
-archives gain at every size: 6.4 ms on one lane and 4.0 on six with 99 KB of
-indexes, 28.0 and 14.0 with 971. A static C program has about 111 KB of indexes
-(glibc's and libgcc's), and stays on one lane.
+**Why a step, and why there.** Links that load little of their archives must not get
+slower. This is a small program linked with a part of the Clang link's archives, of
+which it needs nothing: a build that takes all lanes from 1.5 MiB of indexes on
+against one lane, 400 rounds in each of two holds.
 
-Before this, a link whose code is in archives ran on the lanes of its few
-objects. Clang's of mold's benchmark suite, 1 MB of objects and 454 MB of
-archives, took one, for 218 ms. On eight it takes 82. Godot's goes from 171 ms on
-its two lanes to 82, and Blender's from 513 on one to 187 ([the
-record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/linker-archive-lanes-6429-2026-12-25)).
+| Indexes, MB | 2.0 | 2.4 | 3.0 | 3.9 | 4.9 | 5.8 | 8.0 | 11.6 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| First hold | 1.057 | 1.006 | 0.965 | 0.912 | 0.843 | 0.815 | 0.719 | 0.606 |
+| Second hold | 1.001 | 0.947 | 0.902 | 0.869 | 0.803 | 0.777 | 0.695 | 0.585 |
+
+Two to four lanes are slower than one on such links under 1.5 ms, so all lanes come at once.
+With steps at 200 and 350 KB, links between the step and 1 MB got 5 to 27% slower.
+
+**What it leaves.** A static C++ `hello`, with 0.5 MB of indexes, takes 4.7 ms on its one
+lane and 3.5 on all, as it loads much of what it has. The size of an index can't tell it
+from a link that loads nothing. #6450 is about choosing the lanes when that is known.
+
+[The record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/linker-archive-lanes-6429-2026-12-25)
+has all measurements.
 
 ### Compressed inputs
 
