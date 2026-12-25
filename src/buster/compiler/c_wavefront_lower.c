@@ -13819,7 +13819,8 @@ static uint64_t wf_lower_cond_gnu_cold(WfEngine* eng, WfVal cond, uint8_t rreg)
     {
         const uint32_t csz = wf_ty_size_log2(cty) < 2u ? 2u : wf_ty_size_log2(cty);
         wf_emit_load_lval(eng, cond, rreg);
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_TEST_RR, csz, rreg, rreg, 0u, 0u, 0));
+        // Not a `test`: behind one, wf_is_only_tested takes the value to be done with.
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_OR_RR, csz, rreg, rreg, 0u, 0u, 0));
     }
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, WF_CC_NE, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_end));
     return ((uint64_t)lbl_end << 32) | ((uint64_t)(cty & BUSTER_WF_TY_MASK) << 8) | (uint64_t)rreg;

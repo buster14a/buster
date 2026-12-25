@@ -556,6 +556,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "func_name", true },
     { "function_name_sum", true },
     { "function_step", true },
+    { "function_truth", true },
     { "generic_arms", true },
     { "generic_const", true },
     { "gnu_field_designator", false },

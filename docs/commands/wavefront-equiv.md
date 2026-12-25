@@ -74,8 +74,8 @@ clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -
 - **Static objects** must have the same first value, down to what their pointers lead to. What clang puts into a constant section
   is constant in our code, too, wherever we put it.
 - **Symbols.** Both objects must define the same for other files, each symbol of one kind. Ours may leave out a static function,
-  but not if it still needs it. Its code may not name what clang's object doesn't, as a call that never runs would (#6319). The
-  name of a function that it doesn't need, as after `!f`, may stay in our symbol table (#6423).
+  but not if it still needs it. Its code may not name what clang's object doesn't, as a call that never runs would (#6319). A
+  name that stays open without a use is for `wf_objcheck` to refuse (#6318, #6423).
 - **What it can't see:** what clang gets wrong too, more turns of a loop than above, a read of a `volatile` object that is missing,
   a second return of `setjmp`, other threads, `.eh_frame`, functions outside `.text`, and everything `undecided`. Run-time
   functions such as `__divti3` count as functions of their operands. A proof takes the functions that are called as equal; each

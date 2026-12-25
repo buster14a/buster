@@ -1,0 +1,53 @@
+# A function whose address nothing needs has no symbol (#6423): NAME|STATUS|KNOWN|UNIT, where \n is a newline. Each unit is a program that ends with
+# STATUS. No `missing` is defined, so a program that still names it doesn't link: a linker would even take a member out of a static library for a symbol
+# that nothing uses. The weak ones have a symbol, whose value is 0. `wf_gates --fixture references` has clang, buster-wf-cc and buster-wf-opt -O2 compile
+# them. KNOWN is as in diag/errors.txt, or `unlinked` for a driver whose object still needs `missing`.
+not|0||int missing(int);\nint main(int x, char** argv) { return !missing; }
+not_not|1||int missing(int);\nint main(int x, char** argv) { return !!missing; }
+not_address|0||int missing(int);\nint main(int x, char** argv) { return !&missing; }
+not_deref|0||int missing(int);\nint main(int x, char** argv) { return !*missing; }
+not_parens|0||int missing(int);\nint main(int x, char** argv) { return !(missing); }
+equal_0|0||int missing(int);\nint main(int x, char** argv) { return missing == 0; }
+unequal_0|1||int missing(int);\nint main(int x, char** argv) { return missing != 0; }
+0_equal|0|cc unlinked, #6456|int missing(int);\nint main(int x, char** argv) { return (void*)0 == missing; }
+equal_itself|1|cc unlinked, opt unlinked, #6456|int missing(int);\nint main(int x, char** argv) { return missing == missing; }
+equal_other|0|cc unlinked, opt unlinked, #6456|int missing(int);\nint gone(int);\nint main(int x, char** argv) { return missing == gone; }
+and|1||int missing(int);\nint main(int x, char** argv) { return missing && x; }
+and_right|1||int missing(int);\nint main(int x, char** argv) { return x && missing; }
+or|1||int missing(int);\nint main(int x, char** argv) { return missing || x; }
+cond|6||int missing(int);\nint main(int x, char** argv) { return missing ? 6 : 7; }
+cond_nested|6||int missing(int);\nint main(int x, char** argv) { return x ? missing ? 6 : 7 : 8; }
+if|3||int missing(int);\nint main(int x, char** argv) { if (missing) return 3; return 4; }
+if_not|4||int missing(int);\nint main(int x, char** argv) { if (!missing) return 3; return 4; }
+if_else|3||int missing(int);\nint main(int x, char** argv) { if (missing) { x += 2; } else { x += 4; } return x; }
+while|5||int missing(int);\nint main(int x, char** argv) { while (missing) { return 5; } return 6; }
+for|5||int missing(int);\nint main(int x, char** argv) { for (; missing;) { return 5; } return 6; }
+do|2||int missing(int);\nint main(int x, char** argv) { do { x += 1; } while (!missing); return x; }
+bool_object|1||int missing(int);\n_Bool has = missing;\nint main(int x, char** argv) { return has; }
+bool_static|1||int missing(int);\nstatic const _Bool has = missing;\nint main(int x, char** argv) { return has; }
+bool_block_static|1||int missing(int);\nint main(int x, char** argv) { static _Bool has = missing; return has; }
+bool_local|1||int missing(int);\nint main(int x, char** argv) { _Bool has = missing; return has; }
+bool_cast|1||int missing(int);\nint main(int x, char** argv) { return (_Bool)missing; }
+cond_object|5||int missing(int);\nint has = missing ? 5 : 6;\nint main(int x, char** argv) { return has; }
+statement|1|cc unlinked, #6456|int missing(int);\nint main(int x, char** argv) { missing; (void)missing; return x; }
+comma|3|cc unlinked, #6456|int missing(int);\nint main(int x, char** argv) { return (missing, 3); }
+sizeof_call|4||int missing(int);\nint main(int x, char** argv) { return sizeof(missing(1)); }
+typeof|1||int missing(int);\nint main(int x, char** argv) { __typeof__(missing)* p = 0; return p == 0; }
+generic|3||int missing(int);\nint main(int x, char** argv) { return _Generic(missing, int (*)(int): 3, default: 4); }
+unused_function|1|cc unlinked, #6456|int missing(int);\nstatic int dead(int x) { return missing(x); }\nint main(int x, char** argv) { return x; }
+unused_chain|1|cc unlinked, #6456|int missing(int);\nstatic int dead(int x) { return missing(x); }\nstatic int also_dead(int x) { return dead(x) + missing(x); }\nint main(int x, char** argv) { return x; }
+unused_pointer|1|cc unlinked, opt unlinked, #6456|int missing(int);\nstatic int (*dead)(int) = missing;\nint main(int x, char** argv) { return x; }
+unused_table|1|cc unlinked, opt unlinked, #6456|int missing(int);\nstatic int (*const dead[])(int) = { missing, 0, missing };\nint main(int x, char** argv) { return x; }
+unused_struct|1|cc unlinked, opt unlinked, #6456|int missing(int);\nstatic struct { int a; int (*f)(int); } dead = { 1, missing };\nint main(int x, char** argv) { return x; }
+object_if|3|cc unlinked, #6456|extern int missing;\nint main(int x, char** argv) { if (&missing) return 3; return 4; }
+object_unequal|1|cc unlinked, #6456|extern int missing[];\nint main(int x, char** argv) { return missing != 0; }
+object_bool|1||extern int missing;\n_Bool has = &missing;\nint main(int x, char** argv) { return has; }
+cast_unequal|1|opt unlinked, #6456|int missing(int);\nint main(int x, char** argv) { return (void*)missing != 0; }
+complex|2|opt unlinked, #6456|int missing(int);\nint main(int x, char** argv) { _Complex double c = x; return (int)__real__ c + !!missing; }
+weak_not|1||extern int missing(int) __attribute__((weak));\nint main(int x, char** argv) { return !missing; }
+weak_if|4||extern int missing(int) __attribute__((weak));\nint main(int x, char** argv) { if (missing) return missing(x); return 4; }
+weak_bool|0||extern int missing(int) __attribute__((weak));\n_Bool has = 1;\nint main(int x, char** argv) { has = missing; return has; }
+weak_label|5||int missing(int) __asm__("gone") __attribute__((weak));\nint main(int x, char** argv) { return missing ? missing(x) : 5; }
+weak_label_object|7||extern int missing __asm__("gone") __attribute__((weak));\nint main(int x, char** argv) { return &missing ? missing : 7; }
+weak_in_body|6||int main(int x, char** argv) { extern int missing(int) __attribute__((weak)); return missing ? missing(x) : 6; }
+weak_in_front|8||int main(int x, char** argv) { __attribute__((weak)) extern int missing; return &missing ? missing : 8; }

@@ -533,8 +533,9 @@ static void oc_relocations(Oc* c)
     }
 }
 
-// An object that is only declared has no symbol: a linker would take a member out of a static library for it (#6318).
-static void oc_open_objects(Oc* c)
+// What another object would have to define has a symbol only if a relocation names it, since a linker takes a member out of a static library
+// for each: no object that is only declared (#6318), and no function whose address nothing needs (#6423).
+static void oc_open_symbols(Oc* c)
 {
     const WfObj* const o = &c->o;
     const OcRel* const rels = (const OcRel*)c->rels.data;
@@ -547,10 +548,9 @@ static void oc_open_objects(Oc* c)
     for (uint32_t i = 1u; i < o->sym_count && oc_ok(c); i += 1u)
     {
         const Elf64_Sym* const s = &o->syms[i];
-        const uint32_t type = ELF64_ST_TYPE(s->st_info);
-        if (s->st_shndx == SHN_UNDEF && (type == STT_OBJECT || type == STT_TLS) && !named[i])
+        if (s->st_shndx == SHN_UNDEF && !named[i])
         {
-            oc_fail(c, OC_RULE_SYMBOL, o->sym_names + s->st_name, o->sections[c->symtab].sh_offset + (uint64_t)i * sizeof(*s), "no relocation names the undefined object %u", i);
+            oc_fail(c, OC_RULE_SYMBOL, o->sym_names + s->st_name, o->sections[c->symtab].sh_offset + (uint64_t)i * sizeof(*s), "no relocation names the undefined symbol %u", i);
         }
     }
     free(named);
@@ -866,7 +866,7 @@ static void oc_begin(Oc* c, uint8_t* file, uint64_t bytes)
         if (oc_ok(c))
         {
             oc_relocations(c);
-            oc_open_objects(c);
+            oc_open_symbols(c);
         }
         if (oc_ok(c))
         {

@@ -7,8 +7,8 @@
 //   errors      every unit that another suite has buster-wf-cc refuse, those of diag/errors.txt, and each body of
 //               diag/error-bodies.txt in eight functions (wf_er_functions); the valid units beside them must compile
 //   names       names/names.txt: a function sees the names as they are where it stands
-//   references  references/references.txt: what makes a driver read a function that it holds back, and references/dead_code.txt:
-//               what code that can't run leaves in the object
+//   references  references/references.txt: what makes a driver read a function that it holds back, references/dead_code.txt: what
+//               code that can't run leaves in the object, and references/named.txt: what a function that is only named does
 //
 // To add a unit: a line of its file, which says what the columns are. What a driver gets wrong today is in the line's KNOWN
 // column (wf_er_verdict). The suite fails when that changes, so a fix deletes it there.
@@ -431,7 +431,8 @@ static bool wf_er_compiles(const char* expected)
 }
 
 // What DRIVER says of a unit, against its line. KNOWN has one word for each driver: `accepts`, `crashes` or `refuses: MESSAGE`
-// for a result that is always the same, and `varies` if it crashes in one run and accepts the unit in the next.
+// for a result that is always the same, and `varies` if it crashes in one run and accepts the unit in the next. A program that is
+// `unlinked` compiles, but needs a name that nobody has (wf_er_link).
 static enum WfErVerdict wf_er_verdict(const char* expected, const char* known, const char* driver, const WfErSaid* said)
 {
     static const char refuses[] = "refuses: ";
@@ -441,6 +442,10 @@ static enum WfErVerdict wf_er_verdict(const char* expected, const char* known, c
     {
         const bool refused = said->outcome == WF_ER_REFUSES && (strcmp(expected, "*") == 0 || strstr(said->message, expected) != NULL);
         verdict = (wf_er_compiles(expected) ? said->outcome == WF_ER_ACCEPTS : refused) ? WF_ER_RIGHT : WF_ER_WRONG;
+    }
+    else if (strcmp(word, "unlinked") == 0)
+    {
+        verdict = said->outcome == WF_ER_ACCEPTS ? WF_ER_RIGHT : WF_ER_WRONG;
     }
     else if (strcmp(word, "varies") == 0)
     {
@@ -500,6 +505,10 @@ static const WfErVerdictCase wf_er_verdict_cases[] = {
     { "7", "opt refuses: too few, #1", 1, false, "line 1: too many arguments", WF_ER_WRONG },
     { "7", "opt refuses: too few, #1", 128 + SIGSEGV, false, "", WF_ER_WRONG },
     { "7", "opt refuses: too few, #1", 0, true, "", WF_ER_WRONG },
+    // Known not to link, which says nothing against the driver's own run.
+    { "7", "opt unlinked, #1", 0, true, "", WF_ER_RIGHT },
+    { "7", "opt unlinked, #1", 1, false, "line 1: no name x", WF_ER_WRONG },
+    { "7", "opt unlinked, #1", 128 + SIGSEGV, false, "", WF_ER_WRONG },
     // Known to vary: neither result counts as right, and anything else fails.
     { "*", "cc accepts, opt varies, #1", 0, true, "", WF_ER_UNQUALIFIED },
     { "*", "cc accepts, opt varies, #1", 128 + SIGSEGV, false, "", WF_ER_UNQUALIFIED },
@@ -636,6 +645,20 @@ static void wf_er_reported(WfFx* fx, const WfErUnit* unit, const char* src, cons
     }
 }
 
+// Links UNIT's object OBJ, which DRIVER has made, to the program EXE. Returns whether it is there to be run. One that its line says is
+// `unlinked` must not link.
+static bool wf_er_link(WfFx* fx, const WfErUnit* unit, const char* driver, const char* obj, const char* exe)
+{
+    char word[256];
+    const bool unlinked = wf_er_known(unit->known, driver, word) && strcmp(word, "unlinked") == 0;
+    const int rc = BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-no-pie", obj, "-o", exe);
+    if (unlinked && rc == 0)
+    {
+        wf_fx_fail(fx, "%s: %s: %s's object links, and its line says that it doesn't:\n%s", unit->set, unit->name, driver, unit->text);
+    }
+    return !unlinked && wf_fx_need(fx, rc, "linking a unit");
+}
+
 // Asks clang and both drivers of every WORKERS-th unit.
 static void wf_er_worker(WfFx* fx, const void* data, uint32_t worker, uint32_t workers)
 {
@@ -671,7 +694,7 @@ static void wf_er_worker(WfFx* fx, const void* data, uint32_t worker, uint32_t w
         {
             said[d] = wf_er_ask(fx, drivers[d], unit->standard, d != 0u ? "-O2" : NULL, NULL, src, obj);
             plain[d] = wf_er_judge(fx, unit, names[d], &said[d]);
-            if (plain[d] && program && wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-no-pie", obj, "-o", exe), "linking a unit"))
+            if (plain[d] && program && wf_er_link(fx, unit, names[d], obj, exe))
             {
                 wf_er_program(fx, unit, names[d], exe);
             }
@@ -994,5 +1017,6 @@ static void wf_er_references(WfFx* fx)
     {
         wf_er_units[i].clang_level = "-O1";
     }
+    wf_er_add_file(fx, "named", "references/named.txt", NULL);
     wf_er_run(fx, "references");
 }

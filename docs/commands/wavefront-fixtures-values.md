@@ -323,6 +323,13 @@ Part of [the wavefront guide](wavefront.md).
 - `function_name_sum.c` ([#6169](https://github.com/buster14a/buster/issues/6169)): a function's name plus a count that is 0
   at run time is the function's address, for functions that return a `double` and an `int`. The `values` suite links it with
   `-pie`, too: below 4 GB a sum that was cut to 32 bits doesn't show.
+- `attr_front.c` ([#6423](https://github.com/buster14a/buster/issues/6423)): attributes in front of a declaration in a body
+  (`aligned`, `cleanup`, `unused`, several lists, static objects, typedefs, functions), at eight depths of the stack, and those
+  that belong to a statement or a label. `buster-wf-cc` once lost all but `cleanup`.
+- `function_truth.c` ([#6423](https://github.com/buster14a/buster/issues/6423)): whether a function is there, in 31 forms
+  (`!f`, `if (f)`, `f && x`, `_Bool b = f`, `f == 0`, `f ?: g` and so on) for a function of another unit, one that is weak and
+  missing, one that is weak and there, one of the unit, a weak one of the unit and a static one. The address of one that isn't
+  weak is never null, and both drivers know that. `references/named.txt` checks that their objects then don't need the name.
 - `generic_arms.c` ([#6288](https://github.com/buster14a/buster/issues/6288)): `_Generic` with compound literals,
   statement expressions and struct types in its operand and its arms. A comma or a colon inside of a group ends no arm,
   and what follows a compound literal belongs to it: `int: (int[]){ 8, 9 }[1]`.
