@@ -251,7 +251,8 @@ moves object       src/buster/compiler/c_wavefront.c wf_grow_relocs_cold wf_grow
 moves object       src/buster/compiler/c_wavefront_encode.c wf_elf_* wf_add_sym_id wf_data_reloc_* wf_add_data_reloc_cold wf_clear_data_reloc_cold \
                    wf_append_tls_relocs_cold wf_label_data_ahead wf_label_data_drop_cold wf_label_data_add_cold wf_fold_local_text_relocs \
                    wf_apply_*_weak_cold wf_eh_* WfEh* wf_extra_* WfExtra* wf_write_tdata_relas_cold wf_object_alias_target_cold \
-                   wf_check_fn_aligns_cold wf_fn_align_of_cold wf_outside_addresses_cold wf_find_unnamed_objects wf_mark_named_syms \
+                   wf_check_fn_aligns_cold wf_fn_align_of_cold wf_outside_addresses_cold wf_settle_null_tests wf_find_unnamed_symbols \
+                   wf_mark_named_syms wf_bind_weak_label* \
                    wf_build_elf BUSTER_WF_SH_* BUSTER_WF_DIRECT_SECTION_MIN \
                    BUSTER_WF_EH_* BUSTER_WF_EXTRA_* BUSTER_WF_MAX_EXTRA_SECS wf_name_has_prefix wf_sec_align
 moves encode       src/buster/compiler/c_wavefront.c wf_grow_patches_cold
