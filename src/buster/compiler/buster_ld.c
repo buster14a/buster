@@ -112,6 +112,11 @@ static int buster_ld_main(int argc, char** argv)
 
     for (int i = 1; mode_valid && i < argc; i += 1)
     {
+        // The words below have two dashes, which a compiler driver's few others share.
+        if (argv[i][0] != '-' || argv[i][1] != '-')
+        {
+            continue;
+        }
         if (strcmp(argv[i], "--daemon") == 0)
         {
             is_daemon = true;

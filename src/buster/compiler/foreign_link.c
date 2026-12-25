@@ -3333,53 +3333,56 @@ static SymbolId foreign_link_symbol(const ForeignLink* output, const Foreign* fo
     return name != 0 ? output->names[name - 1] : 0;
 }
 
-// A needed library may refer back to the executable, or define a name the executable interposes. Export those
-// visible definitions once in canonical name order. Borrowed version strings and note bytes live with Foreign.
-static void foreign_link_dynamic_mark_library(const Foreign* foreign, const ForeignLibrary* library, uint8_t* marked, bool atomic_set, uint64_t* out_marked_count,
-                                              uint32_t def_begin, uint32_t def_end, uint32_t ref_begin, uint32_t ref_end)
+// Marks a name of the link's for export, for `name` an id from 1, or 0 for none.
+static inline void foreign_link_dynamic_mark(uint8_t* marked, uint32_t name, bool atomic_set, uint64_t* marked_count)
 {
-    uint64_t marked_count = 0;
-    const ImportExports* definitions = &library->library.exports;
-    const ImportReferences* references = &library->library.references;
-    for (uint32_t d = def_begin; d < def_end; d += 1)
+    if (name != 0)
     {
-        const uint32_t name = foreign_find_name(foreign, definitions->name[d], definitions->length[d], definitions->hash[d]);
-        if (name != 0)
+        if (atomic_set)
         {
-            if (atomic_set)
+            if (__atomic_load_n(&marked[name - 1], __ATOMIC_RELAXED) == 0)
             {
-                if (__atomic_load_n(&marked[name - 1], __ATOMIC_RELAXED) == 0)
-                {
-                    __atomic_store_n(&marked[name - 1], 1, __ATOMIC_RELAXED);
-                }
-                marked_count = 1;
+                __atomic_store_n(&marked[name - 1], 1, __ATOMIC_RELAXED);
             }
-            else if (marked[name - 1] == 0)
-            {
-                marked[name - 1] = 1;
-                marked_count += 1;
-            }
+            *marked_count = 1;
+        }
+        else if (marked[name - 1] == 0)
+        {
+            marked[name - 1] = 1;
+            *marked_count += 1;
         }
     }
-    for (uint32_t r = ref_begin; r < ref_end; r += 1)
+}
+
+// A needed library may refer back to the executable, or define a name the executable interposes. Export those
+// visible definitions once in canonical name order. Borrowed version strings and note bytes live with Foreign.
+// The ranges are this lane's of the library's definitions, of its references and of the link's names. The names that both
+// have are found from the shorter side: a small program has a few dozen, and libc defines 3,100.
+static void foreign_link_dynamic_mark_library(const Foreign* foreign, const ForeignLibrary* library, uint8_t* marked, bool atomic_set, uint64_t* out_marked_count,
+                                              Range64 definition_range, Range64 reference_range, Range64 name_range)
+{
+    uint64_t marked_count = 0;
+    const ForeignNames* names = &foreign->names;
+    const ImportExports* definitions = &library->library.exports;
+    const ImportReferences* references = &library->library.references;
+    if (names->count < definitions->count)
     {
-        const uint32_t name = foreign_find_name(foreign, references->name[r], references->length[r], references->hash[r]);
-        if (name != 0)
+        for (uint64_t n = name_range.begin; n < name_range.end; n += 1)
         {
-            if (atomic_set)
-            {
-                if (__atomic_load_n(&marked[name - 1], __ATOMIC_RELAXED) == 0)
-                {
-                    __atomic_store_n(&marked[name - 1], 1, __ATOMIC_RELAXED);
-                }
-                marked_count = 1;
-            }
-            else if (marked[name - 1] == 0)
-            {
-                marked[name - 1] = 1;
-                marked_count += 1;
-            }
+            const bool defined = import_library_lookup(&library->library, names->bytes[n], names->length[n], names->hash[n], 0) != 0;
+            foreign_link_dynamic_mark(marked, defined ? (uint32_t)n + 1 : 0, atomic_set, &marked_count);
         }
+    }
+    else
+    {
+        for (uint64_t d = definition_range.begin; d < definition_range.end; d += 1)
+        {
+            foreign_link_dynamic_mark(marked, foreign_find_name(foreign, definitions->name[d], definitions->length[d], definitions->hash[d]), atomic_set, &marked_count);
+        }
+    }
+    for (uint64_t r = reference_range.begin; r < reference_range.end; r += 1)
+    {
+        foreign_link_dynamic_mark(marked, foreign_find_name(foreign, references->name[r], references->length[r], references->hash[r]), atomic_set, &marked_count);
     }
     *out_marked_count += marked_count;
 }
@@ -3678,8 +3681,9 @@ static ForeignLinkError foreign_link_dynamic_finish(ForeignLink* output, const F
             const ForeignLibrary* library = &foreign->libraries[l];
             if (library->needed)
             {
-                foreign_link_dynamic_mark_library(foreign, library, marked, false, &marked_count,
-                                                  0, library->library.exports.count, 0, library->library.references.count);
+                const Range64 definitions = { .end = library->library.exports.count };
+                const Range64 references = { .end = library->library.references.count };
+                foreign_link_dynamic_mark_library(foreign, library, marked, false, &marked_count, definitions, references, (Range64){ .end = foreign->names.count });
             }
         }
         // --dynamic-list's patterns are exported too, where the link defines them (collect filters the rest), #5038.
