@@ -4082,7 +4082,14 @@ static int32_t wf_vla_size_slot_cold(WfEngine* eng, uint32_t t)
 BUSTER_WF_COLD
 static int32_t wf_vla_step_slot_cold(WfEngine* eng, uint32_t t)
 {
-    return (t & BUSTER_WF_TY_PTR_MASK) != 0u ? wf_vla_size_slot_cold(eng, wf_ty_deref_ext(eng, t)) : 0;
+    int32_t result = 0;
+    if ((t & BUSTER_WF_TY_PTR_MASK) != 0u)
+    {
+        const uint32_t over = wf_ty_deref_ext(eng, t);
+        wf_check_complete_cold(eng, over, BUSTER_WF_INCOMPLETE_STEP);
+        result = wf_vla_size_slot_cold(eng, over);
+    }
+    return result;
 }
 
 // imul reg, [rbp + slot]
@@ -4245,12 +4252,7 @@ BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_make_array_type_cold(WfEngine* eng, uint32_t elem_ty, uint32_t elem_count)
 {
     uint32_t result;
-#if BUSTER_WF_OPT
-    if (BUSTER_UNLIKELY((elem_ty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_VOID) && eng->opt != NULL)
-    {
-        eng->opt->void_arrays = true;
-    }
-#endif
+    wf_check_object_type_cold(eng, elem_ty, "an array of elements of incomplete type");
     const uint32_t elem_sz = wf_type_byte_size(eng, elem_ty);
     if (BUSTER_UNLIKELY(wf_count_varies(elem_count) || (elem_sz == 0u && wf_ty_is_vla(eng, elem_ty))))
     {
@@ -5502,6 +5504,10 @@ static void wf_emit_vec_mem_cold(WfEngine* eng, bool is_store, uint32_t width_by
 BUSTER_WF_COLD_OZ
 static int32_t wf_copy_struct_to_slot_warm(WfEngine* eng, WfVal av, uint32_t ssz)
 {
+    if (BUSTER_UNLIKELY(wf_struct_is_late(eng, wf_val_struct_id(av))))
+    {
+        wf_check_complete_cold(eng, wf_val_type(av), BUSTER_WF_INCOMPLETE_VALUE);
+    }
     const uint32_t alloc_sz = (ssz + 7u) & ~7u;
     if (alloc_sz >= 16u)
     {
@@ -5538,6 +5544,10 @@ static int32_t wf_copy_struct_to_slot_warm(WfEngine* eng, WfVal av, uint32_t ssz
     else if (ssz > 0u)
     {
         wf_emit_rep_movsb_cold(eng, WF_REG_RBP, slot, sbase, sdisp, ssz);
+    }
+    else
+    {
+        wf_check_complete_cold(eng, wf_val_type(av), BUSTER_WF_INCOMPLETE_VALUE);
     }
     return slot;
 }

@@ -2,8 +2,8 @@
 
 **Status: being built, in [this order](#slices).** The design has `buster-wf-opt` read each function once instead of
 twice, and one piece of code decide what an expression or a statement means, for both paths. The tests, the shared
-walks, the single reading and the names as of the definition are done. The single reading takes 14% off the compile of
-`sqlite3.c`. Errors for incomplete types in `buster-wf-cc` come next.
+walks, the single reading, the names as of the definition and the errors for incomplete types are done. The single
+reading takes 14% off the compile of `sqlite3.c`. The typed operations come next.
 
 Part of [#5520](https://github.com/buster14a/buster/issues/5520), tracked in
 [#6089](https://github.com/buster14a/buster/issues/6089). Cycles are from the Ryzen 7 9700X. Every figure is marked
@@ -252,7 +252,8 @@ struct S { int a; };
 So a struct notes how many functions come before its body, and it is incomplete for those (`wf_opt_struct_is_late`). The
 tables and the cache of members always have the body, and every check asks. What needs the members or the size of an
 incomplete type is an error now, also if the type never gets a body: a member, a copy, pointer arithmetic, `sizeof *p`.
-`buster-wf-cc` accepts these until [#5564](https://github.com/buster14a/buster/issues/5564)'s next step.
+So are objects, members, elements, parameters and results of such a type, in both drivers. `buster-wf-cc` reads
+functions in batches and has no log, so there a type that gets its body in the same batch is complete.
 
 **What is parsed late** takes the names of the place where something needs it: struct bodies and prototypes that are
 stored as tokens. In `struct B* next;` the tag `B` may get its body later. If no `B` is declared at that place, the
@@ -425,8 +426,8 @@ User and kernel cycles together, in millions, the means of four code placements:
 **On `main` the single reading saves as much** ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-one-read-6089-2026-12-24),
 eight placements): 13.9% on `sqlite3.c`, 11.1% on `raddbg_main.c`, 12.1% on `lnk.c`, 9.5% on `radbin_main.c` and 8.4% on
 Lua.
-**The names as of the definition cost nothing that shows** ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-names-at-definition-6089-2026-12-24)):
-0.998 on `sqlite3.c`, 1.004 on Lua, 1.001 on `radbin_main.c` and 1.000 on `lnk.c`, with a slowest placement of 1.009.
+**The names as of the definition cost half a percent** ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-names-at-definition-6089-2026-12-24)):
+1.005 on `sqlite3.c`, `radbin_main.c` and `lnk.c` and 1.006 on Lua, with a slowest placement of 1.010.
 
 It writes the same objects as its base, and none of the 144 errors is lost. The owner chose this design for that on
 2026-12-24, with the faster compiles first. It would have failed on any of these, and they stay its limits:
@@ -449,7 +450,7 @@ They are numbered as they were designed, and built in the order of this table. E
 | 3, the walks | One walk over expressions and one over bodies | B1's own texts of `wf_sink_walk_expr` and `wf_sink_walk_body` | done |
 | 4, 5 and 6 | **Each function is read once.** The shared checks are on in B1, and its reader for declarations has the missing ones. The reader records references. `-O0`'s copy reads only what B1 refuses or steps over | the first lowering: its calls in `wf_opt_codegen_try`, and #6090's for a callee | done |
 | 2 | Names as of the definition, and errors for incomplete types in `buster-wf-opt` | names from later in the file | done |
-| part of #5564 | The same errors for incomplete types in `buster-wf-cc` | | next |
+| part of #5564 | The same errors for incomplete types in `buster-wf-cc`, and for objects, members and definitions in both | | done |
 | 3, the operations | The typed operations | most of what differs between the two copies of a walk, and B1's own readers of expressions and statements, about 4,000 lines | gets a plan of its own |
 | 7 | Run-time conversions from the types design's functions, in `-O0` too. Keeps [#5996](https://github.com/buster14a/buster/issues/5996)'s, which `builtin_convert.c` tests, and [#5853](https://github.com/buster14a/buster/issues/5853)'s rule, which `value_type.c` tests | the lowering's own copies of the conversions, with the fixes of #6060 and [#6181](https://github.com/buster14a/buster/issues/6181) | after the operations and the types design's T1 |
 
