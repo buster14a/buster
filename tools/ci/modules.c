@@ -2969,19 +2969,14 @@ static uint32_t modules_plant(const ModulesField* field, ModulesRandom* random, 
     const uint32_t unlisted_count = modules_unlisted(table, &after, program, &unlisted);
     for (uint32_t u = 0u; u < unlisted_count; u += 1u)
     {
-        // Where the text of a macro names one that several modules define, the use counts for each of them.
-        bool defines = false;
-        for (uint32_t i = 0u; !defines && unlisted[u].kind == MODULES_MACRO && i < tree->item_count; i += 1u)
-        {
-            defines = tree->items[i].kind == MODULES_MACRO && field->homes[i] == unlisted[u].owner && strcmp(tree->items[i].name, unlisted[u].name) == 0;
-        }
         bool expected = false;
         for (uint32_t i = 0u; i < plant_count; i += 1u)
         {
             const char* const name = tree->uses[plants[i].offer].name;
             const bool named = !plants[i].broken && plants[i].forbidden && plants[i].user == unlisted[u].user && plants[i].kind == unlisted[u].kind && strcmp(name, unlisted[u].name) == 0;
             const bool same = named && plants[i].owner == unlisted[u].owner;
-            const bool also = named && plants[i].text && defines;
+            // Where the text of a macro names one that several modules define, the use counts for each of them.
+            const bool also = named && plants[i].text;
             const bool structure = !plants[i].broken && plants[i].forbidden && plants[i].kind == MODULES_FIELD && plants[i].user == unlisted[u].user && unlisted[u].kind == MODULES_TYPE &&
                                    strlen(unlisted[u].name) == strcspn(name, ".") && strncmp(unlisted[u].name, name, strcspn(name, ".")) == 0;
             plants[i].found = plants[i].found || same;
@@ -3851,6 +3846,7 @@ static const ModulesLine modules_lines[] = {
     { { "check", "one", "three" }, 2, "modules.txt has no program three\n" },
     { { "uses", "three" }, 2, "modules.txt has no program three\n" },
     { { "circles", "three" }, 2, "modules.txt has no program three\n" },
+    { { "circles", "--table", "@none" }, 0, " Base one two\ncircle first      second     function   second_function one two\n" }, // behind those that have a line
     { { "plant", "1", "1", "three" }, 2, "modules.txt has no program three\n" },
     { { "oracle", "1", "1", "one", "three" }, 2, "modules.txt has no program three\n" },
     { { "plant", "0", "1" }, 2, "0 is no number from 1 on\n" },
