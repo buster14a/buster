@@ -825,6 +825,54 @@ struct EqPart
     uint8_t width;
 };
 
+// Whether constants decide all WIDTH bits of T from LO on, as they do the low byte of `(x << 8 | 1) ^ 1`. VALUE has them then.
+static bool eq_known_part(const Eq* q, EqTerm t, uint32_t lo, uint32_t width, uint64_t* value)
+{
+    uint64_t open = eq_mask(width); // the bits asked for are those of T here, else 0, and then those in FLIP inverted
+    uint64_t flip = 0u;
+    bool more = true;
+    while (more && open != 0u)
+    {
+        const EqTermNode* const n = eq_at(q, t);
+        const bool logic = n->op == EQ_AND || n->op == EQ_OR || n->op == EQ_XOR;
+        const uint32_t below = n->op == EQ_CAT ? eq_at(q, n->b)->width : n->op == EQ_ZEXT || n->op == EQ_SEXT ? eq_at(q, n->a)->width : 0u;
+        if (n->op == EQ_CONST)
+        {
+            flip ^= n->imm >> lo & open;
+            open = 0u;
+        }
+        else if (logic && (eq_is_const(q, n->a) || eq_is_const(q, n->b)))
+        {
+            const bool first = eq_is_const(q, n->a);
+            const uint64_t v = eq_at(q, first ? n->a : n->b)->imm >> lo;
+            flip ^= n->op == EQ_AND ? 0u : v & open;
+            open &= n->op == EQ_AND ? v : n->op == EQ_OR ? ~v : UINT64_MAX;
+            t = first ? n->b : n->a;
+        }
+        else if (n->op == EQ_EXT)
+        {
+            lo += (uint32_t)n->imm;
+            t = n->a;
+        }
+        else if (n->op == EQ_CAT && (lo >= below || lo + width <= below))
+        {
+            t = lo >= below ? n->a : n->b;
+            lo -= lo >= below ? below : 0u;
+        }
+        else if ((n->op == EQ_ZEXT || n->op == EQ_SEXT) && lo + width <= below)
+        {
+            t = n->a;
+        }
+        else
+        {
+            open = n->op == EQ_ZEXT && lo >= below ? 0u : open;
+            more = false;
+        }
+    }
+    *value = flip;
+    return open == 0u;
+}
+
 // The bits of T from LO on. A term that is made of others needs bits of those first, which wait in PARTS, the sums in SUMS.
 static EqTerm eq_ext(Eq* q, EqTerm t, uint32_t lo, uint32_t width)
 {
@@ -870,7 +918,9 @@ static EqTerm eq_ext(Eq* q, EqTerm t, uint32_t lo, uint32_t width)
         }
         else if (n.op != EQ_CAT && n.op != EQ_ZEXT && n.op != EQ_SEXT && (n.op != EQ_LIN || lo != 0u))
         {
-            result = eq_term(q, EQ_EXT, width, t, 0u, 0u, lo, n.flags);
+            uint64_t v = 0u;
+            const bool known = eq_known_part(q, t, lo, width, &v);
+            result = known ? eq_const(q, v, width) : eq_term(q, EQ_EXT, width, t, 0u, 0u, lo, n.flags);
         }
         else if (count == BUSTER_EQ_NESTED)
         {

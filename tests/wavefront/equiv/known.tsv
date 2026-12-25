@@ -57,7 +57,6 @@ rad/raddbg_main	cc	cfg_target_rect_from_panel_node_child	order	the checker takes
 rad/raddbg_main	cc	dasm_artifact_create	order	undefined: only if u32_from_u64_saturate() reads line of the loop's last round, which has ended
 rad/raddbg_main	cc	ui_scroll_list_begin	order	params->row_height_px is read before or after fmodf(), operands of one sum; the budget ends before the proof
 rad/raddbg_main	opt	rd_eval_space_write	differs	evaluates an initializer that a later one overrides, which C allows
-rad/raddbg_main	opt	rd_fstrs_from_code_string	differs	where it stops, the values are equal: ours passes size * (1 - 0 * 0.2f), and the checker can't tell that the low byte of 1 ^ 1, the 0 here, is zero
 rad/raddbg_main	opt	wm_get_events	order	XQueryPointer(lnx_wm_state->display, XDefaultRootWindow()): the first argument is read before or after the call in the second one
 values/aligned_results_caller	both	ar_places	order	nests[ar_32(1).k].in[...].k += ar_32(n).k: the calls of either side come first
 values/always_inline	cc	fact	differs	clang writes out one more level of a recursion
@@ -76,10 +75,6 @@ values/attr_cleanup	both	ac_freep	differs	the order of a store and a read in one
 values/builtins	opt	bi_trap_unreachable	differs	the checker can't tell clang's ud2 for __builtin_unreachable from the one for __builtin_trap
 values/const_arith	both	data arith_empties	differs	an object without a size takes a byte here, so that its address is its own
 values/const_arith	both	data arith_empty_rows	differs	an object without a size takes a byte here, so that its address is its own
-values/dead_code	cc	dc_function_static_around	differs	argument 1 of dc_text: static locals of two blocks with one name, which the checker takes for one
-values/dead_code	cc	dc_static_around	differs	argument 1 of dc_int: static locals of two blocks with one name, which the checker takes for one
-values/dead_code	both	dc_text_table_around	differs	argument 1 of dc_text: static locals of two blocks with one name, which the checker takes for one
-values/dead_code	cc	dc_threads_around	differs	argument 1 of dc_int: static locals of two blocks with one name, which the checker takes for one
 values/elvis_wide	cc	int_s_memory	order	undefined: only if out[i] overlaps an operand by a part, and both are aligned to their 16 bytes
 values/elvis_wide	cc	s_s_memory	order	undefined: only if out[i] overlaps an operand by a part, and both are aligned to their 16 bytes
 values/elvis_wide	cc	s_u_memory	order	undefined: only if out[i] overlaps an operand by a part, and both are aligned to their 16 bytes
@@ -95,6 +90,7 @@ values/narrow_call_callee	both	nc_kr_arg	differs	an old-style _Bool parameter is
 values/open_array_gnu	both	-	refused	clang refuses GNU C that ours take
 values/open_string	both	-	refused	clang refuses GNU C that ours take
 values/pointee_addr	both	pa_stack_inner_amp	order	p[pa_peek_ptr(&p, 1)]: p is read before or after the call
+values/prototypes	both	truth	differs	C converts the int that arrives to _Bool (6.9.1p10), and clang takes its low bit
 values/scalar_excess	cc	data lbb	differs	too many initializers: our object is larger than its type
 values/scalar_excess	both	data se_garr_elided	differs	too many initializers: our object is larger than its type
 values/scalar_excess	both	data se_gbb	differs	too many initializers: our object is larger than its type
@@ -104,6 +100,8 @@ values/scalar_excess	both	data se_gbbdbl	differs	too many initializers: our obje
 values/stmt_expr_goto	both	sg_assigned	differs	the order of two calls in one expression
 values/transparent_union	both	floats_inlined	differs	clang converts a number to a transparent union's first member, where gcc and ours pass its bits
 values/transparent_union	opt	floats	differs	clang converts a number to a transparent union's first member, where gcc and ours pass its bits
+values/types	both	vectors	differs	a packed structure of 17 bytes has the alignment 1 in clang's IR too, and the checker takes 16 from its size
+values/types	cc	selections	differs	#5754: a store to an _Atomic pointer is a plain one
 values/vector_cast	both	symbol table	differs	clang converts constants to binary128 when it compiles, and our code when it runs
 values/volatile_unused	cc	vu_address	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
 values/volatile_unused	cc	vu_array_name	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile

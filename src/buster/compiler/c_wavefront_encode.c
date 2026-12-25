@@ -2724,7 +2724,7 @@ static bool wf_extra_layout_cold(WfEngine* eng, WfExtraLayout* xl)
                 const uint32_t natural = (size | 16u) & (0u - (size | 16u));
                 const uint32_t align = so.align > natural ? so.align : natural;
                 const uint32_t dst = (s->size + align - 1u) & ~(align - 1u);
-                const bool is_const = so.by_sym == 0u && (eng->ident_ty_extra[so.id] & BUSTER_WF_TYEX_TOP_CONST) != 0u;
+                const bool is_const = so.by_sym == 0u && (wf_type_own_quals(eng, wf_ident_code(eng, so.id)) & BUSTER_WF_TYPE_CONST) != 0u;
                 s->write |= (is_const && !wf_name_has_prefix(sname, slen, ".bss") && !wf_name_has_prefix(sname, slen, ".data")) ? 0u : 1u;
                 s->align = align > s->align ? align : s->align;
                 s->size = dst + size;
@@ -2975,7 +2975,7 @@ static void wf_apply_attr_weak_cold(WfEngine* eng)
         if ((sym->name_off & BUSTER_WF_IDENT_SRC_BIT) != 0u)
         {
             const uint32_t id = sym->name_off & ~BUSTER_WF_IDENT_SRC_BIT;
-            if ((eng->ident_ty_extra[id] & BUSTER_WF_IDENT_WEAK_BIT) != 0u)
+            if ((wf_ident_link(eng, id) & BUSTER_WF_LINK_LOG_WEAK) != 0u)
             {
                 if (sym->bind == STB_GLOBAL)
                 {

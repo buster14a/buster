@@ -61,6 +61,12 @@ struct S
     } a;
 };
 
+typedef struct Link Link;
+struct Link
+{
+    int* _Atomic next;
+};
+
 typedef union U U;
 union U
 {
@@ -100,6 +106,8 @@ extern int (*volatile fp)(int);
 extern VInt td;
 extern VInt tds[2];
 extern _Atomic int at;
+extern int* _Atomic atp;
+extern Link chain;
 extern S s;
 extern U u;
 extern volatile int numbers[4];
@@ -112,6 +120,7 @@ extern S* ps;
 extern volatile S* pvs;
 extern volatile In* pin;
 extern _Atomic int* pat;
+extern Link* atps;
 extern int* pplain;
 extern void* at4;
 extern In in2;

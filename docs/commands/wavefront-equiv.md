@@ -45,9 +45,11 @@ clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -
   call in a loop that never ends shows.
 - **Values.** Equal values mostly have one form. Where they don't, their bits are compared as decision diagrams. A product, a
   quotient or a floating-point result is a function of its operands, with a few exact rules.
-- **Differences** need an example: numbers for the registers and for memory with which the two codes really differ. A
-  difference without one is `undecided`. So is one that may only be there because a function that our code inlined isn't
-  followed on clang's side: when 48 are followed already, or when the steps run out before the next look (#6396).
+- **Differences** need an example: numbers for the registers and for memory with which the two codes really differ. C leaves
+  the sign and the fraction of a NaN that an operation gives open, so these bits show none. Infinity in its place shows one if
+  the whole number is compared. If only a part is, as where code stores a number in halves, its bits don't say which of the two it
+  is. A difference without an example is `undecided`. So is one that may only be there because a function that our code inlined isn't followed on clang's side: when
+  48 are followed already, or when the steps run out before the next look (#6396).
 - **Order of evaluation.** In `x + f()` or `a[i] = f()`, C leaves open whether `x` or `i` is read before the call. Our code
   may then read it at another time than clang's, and the proof says `with reads in another order that C leaves open`. clang's
   line table gives the place of each instruction in the text, and the operator that joins two places orders them or doesn't
@@ -112,7 +114,7 @@ A budget of steps, not of time, ends a function (`--steps`), so every machine gi
 
 ## The self-test
 
-It checks every rule for values against numbers in random worlds, about 260 pairs of functions or static objects of which
+It checks every rule for values against numbers in random worlds, about 300 pairs of functions or static objects of which
 most must be refused, that no equal pair is called different with fewer steps, the rule for order on about 200 pairs of
 places in an expression, clang's report of a frame, pairs of symbol tables, what the tool says of each form of instruction
 against the processor, and that a run fails for each fault planted in its results and its input files. With C files, it tests

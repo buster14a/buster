@@ -3544,6 +3544,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         { "errors", "self-errors.log", 120u, "errors from buster-wf-opt -O2 as from buster-wf-cc (#6089: every invalid unit of the other suites and of diag/errors.txt, 38 errors in functions that it refuses, with --opt-strict too) PASS" },
         { "names", "self-names.log", 120u, "names as they are where a function stands, from both drivers (#6172: later and hidden ones, known failures by issue) PASS against clang" },
         { "references", "self-references.log", 120u, "what makes each driver read a function that it holds back (#6089: 26 uses, known failures by issue) PASS" },
+        { "target", "self-target.log", 120u, "the rules about types with Windows x64's constants (#6202) PASS against clang for that target" },
         { "tables", "self-tables.log", 120u, "units that fill the optimizer's tables (#6396: names, symbols, data and addresses, 65,535 functions, a preprocessed unit, no memory at all), all of it optimized or refused by both drivers" },
     };
     char log[BUSTER_WF_FX_COUNT(steps)][PATH_MAX];

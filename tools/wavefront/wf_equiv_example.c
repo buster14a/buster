@@ -528,6 +528,39 @@ static bool eq_gives_float(const Eq* q, EqTerm t)
     return (name >= EQ_N_FADD && name <= EQ_N_INT_F) || name == EQ_N_F_F || (name >= EQ_N_TI_D && name <= EQ_N_UTI_F) || (name >= EQ_N_MULDC && name < BUSTER_EQ_SECOND) || (name >= EQ_N_MULDC + BUSTER_EQ_SECOND && name <= EQ_N_DIVDC + BUSTER_EQ_SECOND);
 }
 
+// The bits of T that are open in the world: the sign and the fraction of each result of such an operation in it that isn't a number. If all of
+// that result is in T, OTHER, the value that T is compared with, has to be no number there either: infinity has the same exponent.
+static uint64_t eq_open_bits(const Eq* q, const EqWorld* w, EqTerm t, uint64_t other)
+{
+    const uint32_t width = eq_at(q, t)->width;
+    uint64_t open = 0u;
+    for (uint32_t at = 0u; at < width;)
+    {
+        EqTerm part = t; // has COUNT bits of T from AT on at most, which start at its bit FROM
+        uint32_t from = at;
+        uint32_t count = width - at;
+        bool more = true;
+        while (more)
+        {
+            const EqTermNode* const n = eq_at(q, part);
+            const uint32_t below = n->op == EQ_CAT ? eq_at(q, n->b)->width : n->op == EQ_ZEXT || n->op == EQ_SEXT ? eq_at(q, n->a)->width : 0u;
+            const bool above = n->op == EQ_CAT && from >= below;
+            more = n->op == EQ_CAT || n->op == EQ_EXT || n->op == EQ_ITE || from < below;
+            count = from < below && below - from < count ? below - from : count;
+            from = n->op == EQ_EXT ? from + (uint32_t)n->imm : above ? from - below : from;
+            const bool second = (n->op == EQ_CAT && !above) || (n->op == EQ_ITE && eq_bit_value(q, w, n->c) != BUSTER_EQ_TRUE);
+            part = !more ? part : second ? n->b : n->a;
+        }
+        const uint32_t whole = eq_at(q, part)->width;
+        const bool nan = (whole == 32u || whole == 64u) && eq_gives_float(q, part) && w->values[part] == eq_one_nan(whole, UINT64_MAX);
+        const bool both = count != whole || eq_one_nan(whole, other >> at & eq_mask(whole)) == eq_one_nan(whole, UINT64_MAX);
+        const uint64_t bits = !nan || !both ? 0u : whole == 32u ? 0x807FFFFFu : UINT64_C(0x800FFFFFFFFFFFFF);
+        open |= (bits >> from & eq_mask(count)) << at;
+        at += count;
+    }
+    return open;
+}
+
 // Whether THEIRS and OURS differ in the world. That both aren't a number is no difference where one of them is a computed one.
 static bool eq_differ_in(const Eq* q, const EqWorld* w, EqTerm theirs, EqTerm ours)
 {
@@ -535,7 +568,7 @@ static bool eq_differ_in(const Eq* q, const EqWorld* w, EqTerm theirs, EqTerm ou
     const bool floats = (width == 32u || width == 64u) && (eq_gives_float(q, theirs) || eq_gives_float(q, ours));
     const uint64_t a = w->values[theirs];
     const uint64_t b = w->values[ours];
-    return floats ? eq_one_nan(width, a) != eq_one_nan(width, b) : a != b;
+    return floats ? eq_one_nan(width, a) != eq_one_nan(width, b) : ((a ^ b) & ~(eq_open_bits(q, w, theirs, b) | eq_open_bits(q, w, ours, a))) != 0u;
 }
 
 // Looks for a world in which the facts of PATH hold and APART, from the case C, where they can. If there are values THEIRS and

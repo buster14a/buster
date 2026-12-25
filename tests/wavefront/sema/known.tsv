@@ -6,216 +6,25 @@
 // slice owns. A fix removes its lines: wf_sema fails on a listed cell that is right, or wrong in another way. A new wrong
 // cell needs a fix, or an issue and a line here. `wf_sema --list` prints the lines that are missing.
 //
-// T1
-#5564	T1	varies	(void)(r + 1);	accepted	body
-#5564	T1	varies	(void)(r - r);	accepted	body
-#5564	T1	varies	r++;	accepted	body
-#5564	T1	varies	(void)r[0];	accepted	body
-#5564	T1	names	void g(void) { int f(void); f(1); }	accepted	file
-#6148	T1	type	int @	condition	4	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	unsigned @	condition	4	int @	long @	long long @	char @	signed char @	_Bool @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	long @	condition	4	int @	unsigned @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	long @	condition	8	long long @
-#6148	T1	type	long long @	condition	4	int @	unsigned @	long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	char @	condition	4	int @	unsigned @	long @	long long @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	char @	condition	8	signed char @
-#6148	T1	type	signed char @	condition	4	int @	unsigned @	long @	long long @	char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	_Bool @	condition	4	int @	unsigned @	long @	long long @	char @	signed char @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	enum N @	condition	4	int @	long @	long long @	char @	signed char @	_Bool @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	enum N @	condition	12	enum M @
-#6148	T1	type	enum M @	condition	4	int @	long @	long long @	char @	signed char @	_Bool @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	enum M @	condition	12	enum N @
-#6148	T1	type	struct P @	condition	4	int @	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	struct Q @	condition	4	int @	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	_Atomic int @	condition	4	int @	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	L @	condition	4	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	const int @	condition	4	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	void *@	condition	4	int @	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	L @	const int @	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	int *@	condition	4	int @	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	const int **@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	int *@	condition	8	const int *@
-#6148	T1	type	const int *@	condition	4	int @	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	const int *@	condition	0	int *const @
-#6148	T1	type	int *const @	condition	4	int @	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	const int **@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	int *const @	condition	0	const int *@
-#6148	T1	type	const int **@	condition	4	int @	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	L *@	condition	4	int @	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	const int **@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	L *@	condition	8	const int *@
-#6148	T1	type	int @[3]	condition	4	int @	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[4]	int @[]	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	int @[3]	condition	8	const int @[3]
-#6148	T1	type	int @[4]	condition	4	int @	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	int @[]	condition	4	int @	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	const int @[3]	condition	4	int @	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	const A @	condition	4	int @	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[4]	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	int (*@)[3]	condition	4	int @	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	int (*@)[]	condition	4	int @	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	int @(void)	condition	4	int @	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(int)	int @(const int)	int @(float)	int @(int, ...)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	int @()	condition	4	int @	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(int)	int @(const int)	int @(float)	int @(int, ...)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	int @(int)	condition	4	int @	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	int @(const int)	condition	4	int @	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	int @(float)	condition	4	int @	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	int @(int, ...)	condition	4	int @	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	const int @(void)	condition	4	int @	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(int)	int @(const int)	int @(float)	int @(int, ...)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	int @(int *)	condition	4	int @	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(const int *)	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	int @(const int *)	condition	4	int @	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	int @(int [3])	condition	4	int @	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(const int *)	int (*@)(void)	int (*@)()	int (*@)(int)
-#6148	T1	type	int (*@)(void)	condition	4	int @	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(int)
-#6148	T1	type	int (*@)()	condition	4	int @	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(int)
-#6148	T1	type	int (*@)(int)	condition	4	int @	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()
-#6148	T1	varies	sizeof(*(c ? p : q))	refused	body
-#6148	T1	run	zero ? (void *)0 : ip	1	step
-#6148	T1	run	zero ? (void *)0 : ip	4	load
-#6148	T1	run	zero ? (void *)0 : ip	3	index
-#6148	T1	run	zero ? (void *)0 : ip	16909192 566265752454920 2.5	store
-#6148	T1	run	one ? ip : vp	4	step
-#6148	T1	run	zero ? ip : vp	4	step
-#6148	T1	run	zero ? (void *)(2 - 2) : ip	1	step
-#6148	T1	run	zero ? (void *)(2 - 2) : ip	4	load
-#6148	T1	run	zero ? (void *)(2 - 2) : ip	3	index
-#6148	T1	run	zero ? (void *)(2 - 2) : ip	16909192 566265752454920 2.5	store
-#6148	T1	run	zero ? (one ? (void *)0 : ip) : ip	1	step
-#6148	T1	run	zero ? (one ? (void *)0 : ip) : ip	4	load
-#6148	T1	run	zero ? (one ? (void *)0 : ip) : ip	3	index
-#6148	T1	run	zero ? (one ? (void *)0 : ip) : ip	16909192 566265752454920 2.5	store
-#6148	T1	run	one ? (zero ? (void *)0 : ip) : ip	1	step
-#6148	T1	run	one ? (zero ? (void *)0 : ip) : ip	4	load
-#6148	T1	run	one ? (zero ? (void *)0 : ip) : ip	3	index
-#6148	T1	run	one ? (zero ? (void *)0 : ip) : ip	16909192 566265752454920 2.5	store
-#6148	T1	run	zero ? (void *)0 : iv	1	step
-#6148	T1	run	zero ? (void *)0 : iv	4	load
-#6148	T1	run	zero ? (void *)0 : iv	3	index
-#6148	T1	run	zero ? (void *)0 : iv	16909192 566265752454920 2.5	store
-#6148	T1	run	zero ? (void *)0 : lp	1	step
-#6148	T1	run	zero ? (void *)0 : lp	8	load
-#6148	T1	run	zero ? (void *)0 : lp	7	index
-#6148	T1	run	zero ? (void *)0 : lp	16909060 566265752455048 2.5	store
-#6148	T1	run	zero ? (void *)0 : dp	1	step
-#6148	T1	run	zero ? (void *)0 : dp	0	load	index
-#6148	T1	run	zero ? (void *)0 : dp	16909060 566265752454920 2.5	store	increment
-#6148	T1	run	zero ? (void *)0 : sp	1	step
-#6148	T1	run	zero ? (void *)0 : sp	555885348	member
-#6148	T1	run	zero ? (void *)0 : row	1	step
-#6148	T1	run	zero ? (void *)0 : row	ends: signal 11	row-element
-#6148	T1	run	one ? nrow : (void *)0	1	step
-#6148	T1	run	one ? nrow : (void *)0	ends: signal 11	row-element
-#6148	T1	run	one ? srow : (void *)0	1	step
-#6148	T1	steps	one ? r : p	0	step	difference	size
-#6148	T1	steps	one ? r : p	3	element
-#6148	T1	steps	zero ? (void *)0 : p	1	step
-#6148	T1	steps	zero ? (void *)0 : p	ends: signal 11	element
-#6153	T1	aligned	typedef int T;	typedef	4	typedef int T __attribute__((aligned(1)));	typedef int T __attribute__((aligned(2)));	typedef A1 T;
-#6153	T1	aligned	typedef int T;	typedef	64	typedef A64 T __attribute__((aligned(1)));
-#6153	T1	aligned	typedef int T;	pointer	4	typedef int T __attribute__((aligned(1)));	typedef int T __attribute__((aligned(2)));	typedef int T __attribute__((aligned(32)));	typedef int T __attribute__((aligned(64)));	typedef A1 T;	typedef A64 T;	typedef A64 T __attribute__((aligned(1)));
-#6153	T1	aligned	typedef int T;	member	8	typedef int T __attribute__((aligned(1)));	typedef int T __attribute__((aligned(2)));	typedef A1 T;
-#6153	T1	aligned	typedef int T;	member	128	typedef A64 T __attribute__((aligned(1)));
-#6153	T1	aligned	typedef int T __attribute__((aligned(1)));	typedef	4	typedef int T;	typedef int T __attribute__((aligned(1)));	typedef int T __attribute__((aligned(2)));	typedef A1 T;
-#6153	T1	aligned	typedef int T __attribute__((aligned(1)));	typedef	64	typedef A64 T;	typedef A64 T __attribute__((aligned(1)));
-#6153	T1	aligned	typedef int T __attribute__((aligned(1)));	pointer	4	typedef int T;	typedef int T __attribute__((aligned(1)));	typedef int T __attribute__((aligned(2)));	typedef int T __attribute__((aligned(32)));	typedef int T __attribute__((aligned(64)));	typedef A1 T;	typedef A64 T;	typedef A64 T __attribute__((aligned(1)));
-#6153	T1	aligned	typedef int T __attribute__((aligned(1)));	member	8	typedef int T;	typedef int T __attribute__((aligned(1)));	typedef int T __attribute__((aligned(2)));	typedef A1 T;
-#6153	T1	aligned	typedef int T __attribute__((aligned(1)));	member	128	typedef A64 T;	typedef A64 T __attribute__((aligned(1)));
-#6153	T1	aligned	typedef int T __attribute__((aligned(2)));	typedef	4	typedef int T;	typedef int T __attribute__((aligned(1)));	typedef int T __attribute__((aligned(2)));	typedef A1 T;
-#6153	T1	aligned	typedef int T __attribute__((aligned(2)));	typedef	64	typedef A64 T;	typedef A64 T __attribute__((aligned(1)));
-#6153	T1	aligned	typedef int T __attribute__((aligned(2)));	pointer	4	typedef int T;	typedef int T __attribute__((aligned(1)));	typedef int T __attribute__((aligned(2)));	typedef int T __attribute__((aligned(32)));	typedef int T __attribute__((aligned(64)));	typedef A1 T;	typedef A64 T;	typedef A64 T __attribute__((aligned(1)));
-#6153	T1	aligned	typedef int T __attribute__((aligned(2)));	member	8	typedef int T;	typedef int T __attribute__((aligned(1)));	typedef int T __attribute__((aligned(2)));	typedef A1 T;
-#6153	T1	aligned	typedef int T __attribute__((aligned(2)));	member	128	typedef A64 T;	typedef A64 T __attribute__((aligned(1)));
-#6153	T1	aligned	typedef int T __attribute__((aligned(32)));	typedef	4	typedef int T;	typedef int T __attribute__((aligned(1)));	typedef int T __attribute__((aligned(2)));	typedef int T __attribute__((aligned(4)));	typedef A1 T;
-#6153	T1	aligned	typedef int T __attribute__((aligned(32)));	typedef	64	typedef A64 T;	typedef A64 T __attribute__((aligned(1)));
-#6153	T1	aligned	typedef int T __attribute__((aligned(32)));	pointer	4	typedef int T;	typedef int T __attribute__((aligned(1)));	typedef int T __attribute__((aligned(2)));	typedef int T __attribute__((aligned(32)));	typedef int T __attribute__((aligned(64)));	typedef int T __attribute__((aligned(4)));	typedef A1 T;	typedef A64 T;	typedef A64 T __attribute__((aligned(1)));
-#6153	T1	aligned	typedef int T __attribute__((aligned(32)));	member	8	typedef int T;	typedef int T __attribute__((aligned(1)));	typedef int T __attribute__((aligned(2)));	typedef int T __attribute__((aligned(4)));	typedef A1 T;
-#6153	T1	aligned	typedef int T __attribute__((aligned(32)));	member	128	typedef A64 T;	typedef A64 T __attribute__((aligned(1)));
-#6153	T1	aligned	typedef int T __attribute__((aligned(64)));	typedef	4	typedef int T;	typedef int T __attribute__((aligned(1)));	typedef int T __attribute__((aligned(2)));	typedef int T __attribute__((aligned(4)));	typedef A1 T;
-#6153	T1	aligned	typedef int T __attribute__((aligned(64)));	typedef	32	typedef int T __attribute__((aligned(32)));
-#6153	T1	aligned	typedef int T __attribute__((aligned(64)));	pointer	4	typedef int T;	typedef int T __attribute__((aligned(1)));	typedef int T __attribute__((aligned(2)));	typedef int T __attribute__((aligned(32)));	typedef int T __attribute__((aligned(64)));	typedef int T __attribute__((aligned(4)));	typedef A1 T;	typedef A64 T;	typedef A64 T __attribute__((aligned(1)));
-#6153	T1	aligned	typedef int T __attribute__((aligned(64)));	member	8	typedef int T;	typedef int T __attribute__((aligned(1)));	typedef int T __attribute__((aligned(2)));	typedef int T __attribute__((aligned(4)));	typedef A1 T;
-#6153	T1	aligned	typedef int T __attribute__((aligned(64)));	member	64	typedef int T __attribute__((aligned(32)));
-#6153	T1	aligned	typedef int T __attribute__((aligned(4)));	typedef	64	typedef A64 T;	typedef A64 T __attribute__((aligned(1)));
-#6153	T1	aligned	typedef int T __attribute__((aligned(4)));	pointer	4	typedef int T __attribute__((aligned(32)));	typedef int T __attribute__((aligned(64)));
-#6153	T1	aligned	typedef int T __attribute__((aligned(4)));	member	128	typedef A64 T;	typedef A64 T __attribute__((aligned(1)));
-#6153	T1	aligned	typedef A1 T;	typedef	4	typedef int T __attribute__((aligned(1)));	typedef int T __attribute__((aligned(2)));	typedef A1 T;
-#6153	T1	aligned	typedef A1 T;	typedef	64	typedef A64 T __attribute__((aligned(1)));
-#6153	T1	aligned	typedef A1 T;	pointer	4	typedef int T __attribute__((aligned(1)));	typedef int T __attribute__((aligned(2)));	typedef int T __attribute__((aligned(32)));	typedef int T __attribute__((aligned(64)));	typedef A1 T;	typedef A64 T;	typedef A64 T __attribute__((aligned(1)));
-#6153	T1	aligned	typedef A1 T;	member	8	typedef int T __attribute__((aligned(1)));	typedef int T __attribute__((aligned(2)));	typedef A1 T;
-#6153	T1	aligned	typedef A1 T;	member	128	typedef A64 T __attribute__((aligned(1)));
-#6153	T1	aligned	typedef A64 T;	typedef	4	typedef int T __attribute__((aligned(1)));	typedef int T __attribute__((aligned(2)));	typedef A1 T;
-#6153	T1	aligned	typedef A64 T;	typedef	64	typedef A64 T __attribute__((aligned(1)));
-#6153	T1	aligned	typedef A64 T;	pointer	4	typedef int T __attribute__((aligned(1)));	typedef int T __attribute__((aligned(2)));	typedef int T __attribute__((aligned(32)));	typedef int T __attribute__((aligned(64)));	typedef A1 T;	typedef A64 T;	typedef A64 T __attribute__((aligned(1)));
-#6153	T1	aligned	typedef A64 T;	member	8	typedef int T __attribute__((aligned(1)));	typedef int T __attribute__((aligned(2)));	typedef A1 T;
-#6153	T1	aligned	typedef A64 T;	member	128	typedef A64 T __attribute__((aligned(1)));
-#6153	T1	aligned	typedef A64 T __attribute__((aligned(1)));	typedef	4	typedef int T;	typedef int T __attribute__((aligned(1)));	typedef int T __attribute__((aligned(2)));	typedef A1 T;
-#6153	T1	aligned	typedef A64 T __attribute__((aligned(1)));	typedef	64	typedef A64 T;	typedef A64 T __attribute__((aligned(1)));
-#6153	T1	aligned	typedef A64 T __attribute__((aligned(1)));	pointer	4	typedef int T;	typedef int T __attribute__((aligned(1)));	typedef int T __attribute__((aligned(2)));	typedef int T __attribute__((aligned(32)));	typedef int T __attribute__((aligned(64)));	typedef A1 T;	typedef A64 T;	typedef A64 T __attribute__((aligned(1)));
-#6153	T1	aligned	typedef A64 T __attribute__((aligned(1)));	member	8	typedef int T;	typedef int T __attribute__((aligned(1)));	typedef int T __attribute__((aligned(2)));	typedef A1 T;
-#6153	T1	aligned	typedef A64 T __attribute__((aligned(1)));	member	128	typedef A64 T;	typedef A64 T __attribute__((aligned(1)));
-#6153	T1	vector	typedef int @ __attribute__((vector_size(16)))	repeated	16	typedef V @ __attribute__((aligned(1)))
-#6153	T1	vector	typedef int @ __attribute__((vector_size(16), aligned(16)))	repeated	1	typedef int @ __attribute__((vector_size(16), aligned(1)))
-#6153	T1	vector	typedef int @ __attribute__((vector_size(16), aligned(1)))	repeated	16	typedef int @ __attribute__((vector_size(16)))	typedef int @ __attribute__((vector_size(16), may_alias))	typedef V @ __attribute__((aligned(1)))
-#6153	T1	vector	typedef int @ __attribute__((vector_size(16), may_alias))	repeated	16	typedef V @ __attribute__((aligned(1)))
-#6153	T1	vector	typedef V @ __attribute__((aligned(1)))	repeated	16	typedef int @ __attribute__((vector_size(16)))	typedef int @ __attribute__((vector_size(16), may_alias))	typedef V @ __attribute__((aligned(1)))
-#6153	T1	expr	*pl	4	alignof
-#6153	T1	expr	pl[1]	4	alignof
-#6153	T1	expr	*(pl + 1)	4	alignof
-#6156	T1	type	enum N @	generic	1	enum M @
-#6156	T1	type	enum M @	generic	1	enum N @
-#6156	T1	type	int @[3]	generic	2	int @[]
-#6156	T1	type	int @[4]	generic	2	int @[]
-#6156	T1	type	int @[]	generic	2	int @[3]	int @[4]
-#6156	T1	type	int (*@)[3]	generic	2	int (*@)[]
-#6156	T1	type	int (*@)[]	generic	2	int (*@)[3]
-#6156	T1	type	int @()	generic	2	int @(int)	int @(const int)	int @(int *)	int @(const int *)	int @(int [3])
-#6156	T1	type	int @(int)	generic	2	int @()
-#6156	T1	type	int @(const int)	generic	2	int @()
-#6156	T1	type	int @(int *)	generic	2	int @()
-#6156	T1	type	int @(const int *)	generic	2	int @()
-#6156	T1	type	int @(int [3])	generic	2	int @()
-#6156	T1	type	int (*@)()	generic	2	int (*@)(int)
-#6156	T1	type	int (*@)(int)	generic	2	int (*@)()
-#6156	T1	varies	_Generic(p, int (*)[3]: 1, default: 2)	2	body
-#6156	T1	varies	_Generic(p, int (*)[]: 1, default: 2)	2	body
-#6156	T1	varies	_Generic(q, int (*)[]: 1, default: 2)	2	body
-#6156	T1	varies	_Generic(p, int (*)[3]: 1, int (*)[4]: 2, default: 3)	accepted	body
-#6156	T1	varies	_Generic(p, __typeof__(p): 1, default: 2)	accepted	body
-#6156	T1	varies	_Generic(&*p, int (*)[3]: 1, default: 2)	2	body
-#6156	T1	when	int (*q)(), then (*q)(int)	accepted	after	after-a-held-back-one
-#6157	T1	expr	*vp	accepted	promoted	assigned	null
-#6160	T1	decl	_Atomic int @	0	cast
-#6160	T1	decl	int *_Atomic @	1	association
-#6160	T1	expr	ap	16	address	typeof
-#6165	T1	arith	double	condition	18	_Complex float
-#6165	T1	arith	long double	condition	18	_Complex float
-#6165	T1	arith	long double	condition	19	_Complex double
-#6165	T1	arith	_Complex float	condition	18	double	long double	_Complex double
-#6165	T1	arith	_Complex double	condition	19	long double
-#6169	T1	run	fp	8	step
-#6193	T1	vector	typedef int @ __attribute__((vector_size(16)))	generic	2	typedef int @ __attribute__((vector_size(16), aligned(1)))
-#6193	T1	vector	typedef int @ __attribute__((vector_size(16)))	pointer	2	typedef int @ __attribute__((vector_size(16), aligned(1)))
-#6193	T1	vector	typedef int @ __attribute__((vector_size(16), aligned(16)))	generic	2	typedef int @ __attribute__((vector_size(16), aligned(1)))
-#6193	T1	vector	typedef int @ __attribute__((vector_size(16), aligned(16)))	pointer	2	typedef int @ __attribute__((vector_size(16), aligned(1)))
-#6193	T1	vector	typedef int @ __attribute__((vector_size(16), aligned(1)))	generic	2	typedef int @ __attribute__((vector_size(16)))	typedef int @ __attribute__((vector_size(16), aligned(16)))	typedef int @ __attribute__((vector_size(16), may_alias))	typedef V @ __attribute__((aligned(1)))
-#6193	T1	vector	typedef int @ __attribute__((vector_size(16), aligned(1)))	pointer	2	typedef int @ __attribute__((vector_size(16)))	typedef int @ __attribute__((vector_size(16), aligned(16)))	typedef int @ __attribute__((vector_size(16), may_alias))	typedef V @ __attribute__((aligned(1)))
-#6193	T1	vector	typedef int @ __attribute__((vector_size(16), may_alias))	generic	2	typedef int @ __attribute__((vector_size(16), aligned(1)))
-#6193	T1	vector	typedef int @ __attribute__((vector_size(16), may_alias))	pointer	2	typedef int @ __attribute__((vector_size(16), aligned(1)))
-#6193	T1	vector	typedef V @ __attribute__((aligned(1)))	generic	2	typedef int @ __attribute__((vector_size(16), aligned(1)))
-#6193	T1	vector	typedef V @ __attribute__((aligned(1)))	pointer	2	typedef int @ __attribute__((vector_size(16), aligned(1)))
-#6225	T1	when	enum E * and unsigned *, enum E completed	8	before
-//
 // T2
-#5564	T2	decl	int ((@))	accepted	cast	compound-literal	association	va-arg
-#5564	T2	decl	int *(@)	accepted	cast	compound-literal	association	va-arg
+#5564	T2	decl	int ((@))	accepted	cast	compound-literal	va-arg
+#5564	T2	decl	int *(@)	accepted	cast	compound-literal	va-arg
 #5564	T2	decl	int @[3]	accepted	cast
 #5564	T2	decl	int @[2][3]	accepted	cast
 #5564	T2	decl	int *@[3]	accepted	cast
 #5564	T2	decl	const int @[3]	accepted	cast
-#5564	T2	decl	int (*(@))[3]	accepted	cast	compound-literal	association	va-arg
+#5564	T2	decl	int (*(@))[3]	accepted	cast	compound-literal	va-arg
 #5564	T2	decl	int (*@[2])[3]	accepted	cast
-#5564	T2	decl	int @(void)	accepted	block-static	for	cast	compound-literal	association	va-arg
-#5564	T2	decl	int @()	accepted	block-static	for	cast	compound-literal	association	va-arg
-#5564	T2	decl	int @(int, char *)	accepted	block-static	for	cast	compound-literal	association	va-arg
+#5564	T2	decl	int @(void)	accepted	block-static	for	compound-literal
+#5564	T2	decl	int @()	accepted	block-static	for	compound-literal
+#5564	T2	decl	int @(int, char *)	accepted	block-static	for	compound-literal
 #5564	T2	decl	int (@)(int)	accepted	block-static	for	sizeof	alignof	typeof	association
 #5564	T2	decl	int (*@[3])(void)	accepted	cast
 #5564	T2	decl	int (*(*@[2])(int))(char)	accepted	cast
-#5564	T2	decl	int (*@(int))(char)	accepted	block-static	for	cast	compound-literal	association	va-arg
-#5564	T2	decl	int (*@(void))[3]	accepted	block-static	for	cast	compound-literal	association	va-arg
-#5564	T2	decl	void (*@(int, void (*)(int)))(int)	accepted	block-static	for	cast	compound-literal	association	va-arg
-#5564	T2	decl	F @	accepted	member	second-member	block-static	for	cast	compound-literal	association	va-arg
+#5564	T2	decl	int (*@(int))(char)	accepted	block-static	for	compound-literal
+#5564	T2	decl	int (*@(void))[3]	accepted	block-static	for	compound-literal
+#5564	T2	decl	void (*@(int, void (*)(int)))(int)	accepted	block-static	for	compound-literal
+#5564	T2	decl	F @	accepted	member	second-member	block-static	for	compound-literal
 #5564	T2	decl	F *@[2]	accepted	cast
 #5564	T2	decl	A @	accepted	returned	cast
 #5564	T2	decl	A @[2]	accepted	cast
@@ -226,8 +35,6 @@
 #5564	T2	decl	int *_Atomic @	accepted	va-arg
 #5564	T2	decl	int @[1][1][1][1][1][1][1][2]	accepted	cast
 #5564	T2	decl	int *(*(*(*(*(*@[2])(void))[2])(void))[2])(void)	accepted	cast
-#6156	T2	decl	int (*@)[]	8	file	static	extern	declared-twice	typedef	block	block-static	block-extern	block-list	for
-#6156	T2	decl	int @()	1	file	static	extern	in-parentheses	second-in-list	declared-twice
 #6223	T2	evaluates	__auto_type q = (int (*)[f()])p; v = sizeof(*q);	3 6 12	calls
 #6223	T2	evaluates	v = (int (*(*)(void))[f()])0 == 0;	0 0 1	calls
 #6223	T2	evaluates	void h(int k, ...) { __builtin_va_list ap; __builtin_va_start(ap, k); v = sizeof(*__builtin_va_arg(ap, int (*)[f()])); __builtin_va_end(ap); }	refused	calls
@@ -330,11 +137,11 @@
 #5564	T4	depth	int (****@)(void)	same	accepted	*
 #5564	T4	depth	int (*****@)(void)	same	accepted	*
 #5564	T4	depth	int (******@)(void)	same	accepted	*
-#5564	T4	vector	typedef int @ __attribute__((vector_size(16)))	repeated	accepted	*
-#5564	T4	vector	typedef int @ __attribute__((vector_size(16), aligned(16)))	repeated	accepted	*
-#5564	T4	vector	typedef int @ __attribute__((vector_size(16), aligned(1)))	repeated	accepted	*
-#5564	T4	vector	typedef int @ __attribute__((vector_size(16), may_alias))	repeated	accepted	*
-#5564	T4	vector	typedef V @ __attribute__((aligned(1)))	repeated	accepted	*
+#5564	T4	vector	typedef int @ __attribute__((vector_size(16)))	repeated	accepted	typedef unsigned @ __attribute__((vector_size(16)))
+#5564	T4	vector	typedef int @ __attribute__((vector_size(16), aligned(16)))	repeated	accepted	typedef unsigned @ __attribute__((vector_size(16)))
+#5564	T4	vector	typedef int @ __attribute__((vector_size(16), aligned(1)))	repeated	accepted	typedef unsigned @ __attribute__((vector_size(16)))
+#5564	T4	vector	typedef int @ __attribute__((vector_size(16), may_alias))	repeated	accepted	typedef unsigned @ __attribute__((vector_size(16)))
+#5564	T4	vector	typedef V @ __attribute__((aligned(1)))	repeated	accepted	typedef unsigned @ __attribute__((vector_size(16)))
 #5564	T4	vector	typedef unsigned @ __attribute__((vector_size(16)))	repeated	accepted	*
 #5564	T4	varies	typedef int T[n]; typedef int T[n];	accepted	body
 #5564	T4	varies	typedef int (*T)[n]; typedef int (*T)[n];	accepted	body
@@ -502,51 +309,15 @@
 #5564	T4	names	_Atomic int f(void); int f(void);	accepted	file
 #5564	T4	names	void f(_Atomic int a); void f(int a);	accepted	file
 #5564	T4	names	int f(); int f(void); int f(int);	accepted	file
-#5564	T4	names	int f(); int f(void); int g(void) { return f(1); }	accepted	file
-#5564	T4	names	int f(void); int f(); int g(void) { return f(1); }	accepted	file
 #5564	T4	names	int f(int n, int a[n][n]); int f(int, int (*)[3]); int f(int, int (*)[4]);	accepted	file
 #5564	T4	names	void f(int n) { typedef int T[n]; extern void g(T *); } void g(int (*)[3]); void g(int (*)[4]);	accepted	file
-#5564	T4	visible	x[] then x[3]	accepted	in-between	after-an-inner-block	at-file-after-the-block	at-file-block-first	in-the-next-function	block-then-the-next-function
-#5564	T4	visible	x[] then x[]	accepted	both-at-file	in-the-block	in-between	after-an-inner-block	at-file-after-the-block	at-file-block-first	in-the-next-function	block-then-the-next-function
-#5564	T4	when	int a[], then a[3]	accepted	after	after-a-held-back-one
-#5564	T4	when	int (*r)[], then (*r)[3]	accepted	after	after-a-held-back-one
+#5564	T4	visible	x[] then x[3]	accepted	at-file-block-first
+#5564	T4	visible	x[] then x[]	accepted	at-file-block-first
 #6154	T4	visible	x[3] then x[]	1	at-file-block-first
-#6154	T4	when	int (*r)[], then (*r)[3]	4	before
-#6154	T4	when	int (*q)(), then (*q)(int)	8	before
 //
 // T5
 #5607	T5	decl	int (*@)(65 int)	refused	file	static	extern	in-parentheses	second-in-list	declared-twice	member	second-member	typedef	block	block-static	block-extern	block-list	block-typedef	for	parameter	old-parameter	prototype	abstract-prototype	returned	sizeof	alignof	typeof	cast	compound-literal	association	va-arg
 #5607	T5	names	17 nested struct definitions	refused	file
-#6077	T5	decl	int *******@	0	association
-#6077	T5	decl	int ********@	0	association
-#6077	T5	decl	int ************@	0	association
-#6077	T5	decl	int (****@)(void)	0	association
-#6077	T5	decl	int (*****@)(void)	0	association
-#6077	T5	decl	int (******@)(void)	0	association
-#6077	T5	depth	int *******@	generic	1	int ********@	int *********@	int ************@	const int ********@
-#6077	T5	depth	int *******@	round-trip	9	int ******@
-#6077	T5	depth	int *******@	round-trip	6	int *******@	int ********@	int *********@	int ************@	const int ********@
-#6077	T5	depth	int ********@	generic	1	int *******@	int *********@	int ************@	const int ********@
-#6077	T5	depth	int ********@	round-trip	9	int ******@
-#6077	T5	depth	int ********@	round-trip	6	int *******@	int ********@	int *********@	int ************@	const int ********@
-#6077	T5	depth	int *********@	generic	1	int *******@	int ********@	int ************@	const int ********@
-#6077	T5	depth	int *********@	round-trip	9	int ******@
-#6077	T5	depth	int *********@	round-trip	6	int *******@	int ********@	int *********@	int ************@	const int ********@
-#6077	T5	depth	int ************@	generic	1	int *******@	int ********@	int *********@	const int ********@
-#6077	T5	depth	int ************@	round-trip	9	int ******@
-#6077	T5	depth	int ************@	round-trip	6	int *******@	int ********@	int *********@	int ************@	const int ********@
-#6077	T5	depth	const int ********@	generic	1	int *******@	int ********@	int *********@	int ************@
-#6077	T5	depth	const int ********@	round-trip	9	int ******@
-#6077	T5	depth	const int ********@	round-trip	6	int *******@	int ********@	int *********@	int ************@	const int ********@
-#6077	T5	depth	int (****@)(void)	generic	1	int (*****@)(void)	int (******@)(void)
-#6077	T5	depth	int (****@)(void)	round-trip	9	int (***@)(void)
-#6077	T5	depth	int (****@)(void)	round-trip	6	int (****@)(void)	int (*****@)(void)	int (******@)(void)
-#6077	T5	depth	int (*****@)(void)	generic	1	int (****@)(void)	int (******@)(void)
-#6077	T5	depth	int (*****@)(void)	round-trip	9	int (***@)(void)
-#6077	T5	depth	int (*****@)(void)	round-trip	6	int (****@)(void)	int (*****@)(void)	int (******@)(void)
-#6077	T5	depth	int (******@)(void)	generic	1	int (****@)(void)	int (*****@)(void)
-#6077	T5	depth	int (******@)(void)	round-trip	9	int (***@)(void)
-#6077	T5	depth	int (******@)(void)	round-trip	6	int (****@)(void)	int (*****@)(void)	int (******@)(void)
 #6078	T5	decl	int @[1][1][1][1][1][1][1][1][2]	4	file	static	extern	in-parentheses	declared-twice	member	second-member	typedef	block	block-static	block-extern	block-list	block-typedef	for
 #6078	T5	decl	int @[1][1][1][1][1][1][1][1][2]	refused	second-in-list	parameter	old-parameter	prototype	abstract-prototype	sizeof	alignof	typeof	compound-literal	association	va-arg
 #6078	T5	decl	int @[1][1][1][1][1][1][1][1][1][1][1][2]	4	file	static	extern	in-parentheses	declared-twice	member	second-member	typedef	block	block-static	block-extern	block-list	block-typedef	for
@@ -871,9 +642,6 @@
 #6123	C3	evaluates	(void)__builtin_constant_p(sizeof(int[f()]));	refused	calls
 #6123	C3	evaluates	(void)__builtin_constant_p((__typeof__(int (*)[f()]))0);	refused	calls
 #6158	C3	expr	2 - 2	2	null
-#6158	C3	expr	(void *)0	1	null
-#6158	C3	expr	(void *)(void *)0	1	null
-#6158	C3	expr	(const void *)0	1	null
 #6158	C3	expr	sizeof(int) - 4	2	null
 #6158	C3	const	2 - 2	2	null
 #6158	C3	const	'a' - 'a'	2	null
@@ -1071,8 +839,8 @@
 #5564	C4	expr	(c ? so : so).b	accepted	address	assigned
 #5564	C4	expr	so.u	accepted	address	sizeof	alignof	typeof
 #5564	C4	expr	(so.u)	accepted	address	sizeof	alignof	typeof
-#5564	C4	expr	__extension__ so.u	accepted	address	sizeof	alignof	typeof	auto
-#5564	C4	expr	_Generic(0, int: so.u)	accepted	address	sizeof	alignof	typeof	auto
+#5564	C4	expr	__extension__ so.u	accepted	address	sizeof	alignof	typeof
+#5564	C4	expr	_Generic(0, int: so.u)	accepted	address	sizeof	alignof	typeof
 #5564	C4	expr	(0, so.u)	accepted	address	assigned
 #5564	C4	expr	(so.u = 1)	accepted	address	assigned
 #5564	C4	expr	(so.u += 1)	accepted	address	assigned
@@ -1149,7 +917,6 @@
 #6063	C4	expr	(so).l	4	alignof
 #6063	C4	expr	sp->l	4	alignof
 #6063	C4	when	int x, then aligned	4	before
-#6159	C4	expr	(const int)x	11	typeof
 #6167	C4	expr	"abc"	99	address
 //
 // C5
@@ -1168,16 +935,16 @@
 #5564	-	vector	typedef V @ __attribute__((aligned(1)))	assigned	accepted	*
 #5564	-	vector	typedef unsigned @ __attribute__((vector_size(16)))	assigned	accepted	*
 #5564	-	run	ip	accepted	member	row-element	call
-#5564	-	run	vp	accepted	load	index	member	store	increment	row-element	call
+#5564	-	run	vp	accepted	index	member	increment	row-element	call
 #5564	-	run	fp	accepted	index	member	store	increment	row-element
 #5564	-	run	one ? ip : (void *)0	accepted	member	row-element	call
 #5564	-	run	zero ? (void *)0 : ip	accepted	member	row-element	call
 #5564	-	run	one ? ip : 0	accepted	member	row-element	call
 #5564	-	run	zero ? 0 : ip	accepted	member	row-element	call
-#5564	-	run	one ? ip : vp	accepted	load	index	member	store	increment	row-element	call
-#5564	-	run	zero ? ip : vp	accepted	load	index	member	store	increment	row-element	call
-#5564	-	run	one ? vp : ip	accepted	load	index	member	store	increment	row-element	call
-#5564	-	run	zero ? vp : ip	accepted	load	index	member	store	increment	row-element	call
+#5564	-	run	one ? ip : vp	accepted	index	member	increment	row-element	call
+#5564	-	run	zero ? ip : vp	accepted	index	member	increment	row-element	call
+#5564	-	run	one ? vp : ip	accepted	index	member	increment	row-element	call
+#5564	-	run	zero ? vp : ip	accepted	index	member	increment	row-element	call
 #5564	-	run	zero ? (void *)(2 - 2) : ip	accepted	member	row-element	call
 #5564	-	run	zero ? (one ? (void *)0 : ip) : ip	accepted	member	row-element	call
 #5564	-	run	one ? (zero ? (void *)0 : ip) : ip	accepted	member	row-element	call
@@ -1189,14 +956,26 @@
 #5564	-	run	zero ? (void *)0 : lp	accepted	member	row-element	call
 #5564	-	run	zero ? (void *)0 : dp	accepted	member	row-element	call
 #5564	-	run	one ? sp : (void *)0	accepted	store	increment
-#5564	-	run	zero ? (void *)0 : sp	accepted	load	index	store	increment	row-element	call
+#5564	-	run	zero ? (void *)0 : sp	accepted	store	increment
 #5564	-	run	one ? row : (void *)0	accepted	member	store	increment	call
-#5564	-	run	zero ? (void *)0 : row	accepted	load	index	member	store	increment	call
-#5564	-	run	one ? nrow : (void *)0	accepted	load	index	member	store	increment	call
-#5564	-	run	one ? srow : (void *)0	accepted	load	index	member	store	increment	row-element	call
-#5564	-	run	one ? srow : vp	accepted	load	index	member	store	increment	row-element	call
-#5564	-	run	one ? fp : (void *)0	accepted	load	index	member	store	increment	row-element
-#5564	-	run	zero ? (void *)0 : fp	accepted	load	index	member	store	increment	row-element
+#5564	-	run	zero ? (void *)0 : row	accepted	member	store	increment	call
+#5564	-	run	one ? nrow : (void *)0	accepted	member	store	increment	call
+#5564	-	run	one ? srow : (void *)0	accepted	member	store	increment	call
+#5564	-	run	one ? srow : vp	accepted	index	member	increment	row-element	call
+#5564	-	run	one ? fp : (void *)0	accepted	index	member	store	increment	row-element
+#5564	-	run	zero ? (void *)0 : fp	accepted	index	member	store	increment	row-element
+#5564	-	run	1 ? ip : (void *)0	accepted	member	row-element	call
+#5564	-	run	0 ? (void *)0 : ip	accepted	member	row-element	call
+#5564	-	run	1 ? ip : vp	accepted	index	member	increment	row-element	call
+#5564	-	run	0 ? vp : ip	accepted	index	member	increment	row-element	call
+#5564	-	run	one ? ip : (void *)(0 && zero)	accepted	index	member	increment	row-element	call
+#5564	-	run	zero ? (void *)(0 && zero) : ip	accepted	index	member	increment	row-element	call
+#5564	-	run	1 ? ip : (void *)(0 && zero)	accepted	index	member	increment	row-element	call
+#5564	-	run	0 ? (void *)(0 && zero) : ip	accepted	index	member	increment	row-element	call
+#5564	-	run	one ? ip : (void *)(zero, 0)	accepted	index	member	increment	row-element	call
+#5564	-	run	zero ? (void *)(zero, 0) : ip	accepted	index	member	increment	row-element	call
+#5564	-	run	one ? ip : (void *)(int)0.0	accepted	member	row-element	call
+#5564	-	run	zero ? (void *)(int)0.0 : ip	accepted	member	row-element	call
 #6172	-	names	int g(void) { return A; } enum { A = 3 };	accepted	file
 #6172	-	names	int g(void) { T a = 1; return a; } typedef int T;	accepted	file
 #6172	-	names	int g(void) { return f(); } int f(void);	accepted	file
@@ -1204,8 +983,8 @@
 #6172	-	when	p->b, struct S completed	accepted	after	after-a-held-back-one
 #6172	-	when	offsetof, struct S completed	accepted	after	after-a-held-back-one
 #6172	-	when	_Alignof, struct S completed	accepted	after	after-a-held-back-one
-#6172	-	when	sizeof(*e), enum E completed	accepted	after	after-a-held-back-one
-#6172	-	when	a prototype, enum E completed	8	before	after	after-a-held-back-one
+#6172	-	when	sizeof(*e), enum E completed	accepted	after-a-held-back-one
+#6172	-	when	a prototype, enum E completed	8	before
 #6172	-	when	typedef int T, then aligned	64	after-a-held-back-one
 #6172	-	when	a new enumerator	accepted	after	after-a-held-back-one
 #6172	-	when	a new typedef	accepted	after	after-a-held-back-one
