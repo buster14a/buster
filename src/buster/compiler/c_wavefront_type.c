@@ -1266,17 +1266,10 @@ static WfType wf_type_composite_at(WfEngine* eng, WfType a, WfType b, uint32_t d
         const WfType element = wf_type_composite_at(eng, wf_type_element(eng, ca), wf_type_element(eng, cb), depth + 1u);
         const WfType counted = from_b ? cb : ca;
         const uint32_t count = from_b ? nb : na;
-        // One of variable size stays as it is, so nothing has to compute it: two compatible ones have one size when they run
-        // (C17 6.7.6.2p6).
-        if (!wf_count_varies(count) && !wf_ty_is_vla(eng, element.word))
-        {
-            const uint32_t bytes = wf_type_byte_size(eng, element.word);
-            result = wf_type_array_with(eng, element, wf_array_word_cold(eng, element.word, bytes, count, wf_type_array_has_none(eng, counted)));
-        }
-        else
-        {
-            result = counted;
-        }
+        // A variable size is the one that this array has already: two compatible ones have one size when they run (C17 6.7.6.2p6),
+        // so nothing has to compute it. The element is the composite in any case, whose functions can have a prototype.
+        const uint32_t bytes = wf_type_byte_size(eng, element.word);
+        result = wf_type_array_with(eng, element, wf_array_word_cold(eng, element.word, bytes, count, wf_type_array_has_none(eng, counted)));
         result = wf_type_qualify(eng, result, quals);
     }
     else if (wf_ty_is_fn_type(ca.word) && wf_ty_is_fn_type(cb.word))
