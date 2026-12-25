@@ -144,14 +144,17 @@ gcc	evaluates	(void)__builtin_constant_p(sizeof(int[f()]));	calls	-	GNU C doesn'
 gcc	convert	ga_##s	used	-	C17 6.5.2.2p6: a float argument for `...` becomes a double; clang passes an _Atomic one as it is
 gcc	into	g_##s	atomic +=	-	C17 6.5.16.2p3: the sum is made in the common type; clang converts a floating operand to the object's type first
 gcc	into	*p_##s	atomic +=	-	C17 6.5.16.2p3: the sum is made in the common type; clang converts a floating operand to the object's type first
-clang	convert	gb.s	used	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
+gcc	into	v_##s	atomic +=	-	C17 6.5.16.2p3: the sum is made in the common type; clang converts a floating operand to the object's type first
+gcc	into	m->m_##s	atomic +=	-	C17 6.5.16.2p3: the sum is made in the common type; clang converts a floating operand to the object's type first
+clang	convert	gb.s	*	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
 clang	convert	-gb.s	*	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
 clang	convert	~gb.s	*	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
 clang	convert	gb.s << 1	*	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
-clang	convert	one ? gb.s : tb.s	used	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
-clang	convert	(one, gb.s)	used	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
-clang	convert	tb.s = g_i	used	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
-clang	convert	tb.s += 1	used	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
+clang	convert	one ? gb.s : tb.s	*	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
+clang	convert	(one, gb.s)	*	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
+clang	convert	tb.s = g_i	*	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
+clang	convert	tb.s += 1	*	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
 clang	convert	tb.s++	used	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
-clang	convert	++tb.s	used	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
+clang	convert	tb.s++	integer	-	the old value of `unsigned a : 3` is an unsigned int in clang and has the field's width in gcc, which makes it an int: C17 6.5.2.4p2 gives it no type
+clang	convert	++tb.s	*	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
 clang	into	gb.s	*	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
