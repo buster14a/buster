@@ -1205,13 +1205,152 @@ static void foreign_corpus_line(const char* folder, ForeignCorpusLoaded* loaded,
     }
 }
 
-// Whether two outputs have the same code: the bytes of their .text sections, at one address.
-static bool foreign_corpus_same_code(const DynamicTestImage* a, const DynamicTestImage* b)
+// A part of a file, [begin, end), in which a stripped output and its twin may differ.
+typedef struct ForeignCorpusExempt ForeignCorpusExempt;
+struct ForeignCorpusExempt
 {
-    const Elf64_Shdr* left = a->valid ? dynamic_test_section(a, ".text") : 0;
-    const Elf64_Shdr* right = b->valid ? dynamic_test_section(b, ".text") : 0;
-    return left != 0 && right != 0 && left->sh_addr == right->sh_addr && left->sh_size == right->sh_size &&
-           memcmp(dynamic_test_bytes(a, left), dynamic_test_bytes(b, right), left->sh_size) == 0;
+    uint64_t begin;
+    uint64_t end;
+};
+
+// Where an output has its build ID's bytes, in the first PT_NOTE with one; empty without.
+static ForeignCorpusExempt foreign_corpus_build_id(const DynamicTestImage* image)
+{
+    ForeignCorpusExempt result = { 0 };
+    for (uint32_t i = 0; i < image->header->e_phnum && result.end == 0; i += 1)
+    {
+        const Elf64_Phdr* segment = &image->program_headers[i];
+        const uint64_t align = segment->p_align == 8 ? 8 : 4;
+        const bool notes = segment->p_type == PT_NOTE && segment->p_offset <= image->file.length && segment->p_filesz <= image->file.length - segment->p_offset;
+        for (uint64_t at = 0; notes && result.end == 0 && at + sizeof(Elf64_Nhdr) <= segment->p_filesz;)
+        {
+            Elf64_Nhdr note;
+            const char* bytes = image->file.pointer + segment->p_offset + at;
+            memcpy(&note, bytes, sizeof(note));
+            const uint64_t name = sizeof(note);
+            const uint64_t description = (name + note.n_namesz + align - 1) & ~(align - 1);
+            const uint64_t next = (description + note.n_descsz + align - 1) & ~(align - 1);
+            if (note.n_type == NT_GNU_BUILD_ID && note.n_namesz == 4 && at + description + note.n_descsz <= segment->p_filesz && memcmp(bytes + name, "GNU", 4) == 0)
+            {
+                result = (ForeignCorpusExempt){ .begin = segment->p_offset + at + description, .end = segment->p_offset + at + description + note.n_descsz };
+            }
+            at += next;
+        }
+    }
+    return result;
+}
+
+// Where an output has its section table: nothing reads it at run time, but wild puts it into the first segment.
+static ForeignCorpusExempt foreign_corpus_section_table(const DynamicTestImage* image)
+{
+    return (ForeignCorpusExempt){ .begin = image->header->e_shoff, .end = image->header->e_shoff + (uint64_t)image->header->e_shnum * image->header->e_shentsize };
+}
+
+// Whether two outputs are the same program, one with -s and one without: every program header is, and every byte of every
+// segment, but for the section table, with its offset, count and names' index in the ELF header, and the build ID, which is a
+// hash of the file. `difference` gets what isn't.
+static bool foreign_corpus_same_image(const DynamicTestImage* a, const DynamicTestImage* b, char* difference, size_t room)
+{
+    const ForeignCorpusExempt id = a->valid ? foreign_corpus_build_id(a) : (ForeignCorpusExempt){ 0 };
+    const ForeignCorpusExempt other_id = b->valid ? foreign_corpus_build_id(b) : (ForeignCorpusExempt){ 0 };
+    const ForeignCorpusExempt table = a->valid ? foreign_corpus_section_table(a) : (ForeignCorpusExempt){ 0 };
+    const ForeignCorpusExempt other_table = b->valid ? foreign_corpus_section_table(b) : (ForeignCorpusExempt){ 0 };
+    const ForeignCorpusExempt exempt[] = {
+        { offsetof(Elf64_Ehdr, e_shoff), offsetof(Elf64_Ehdr, e_shoff) + sizeof(Elf64_Off) },
+        { offsetof(Elf64_Ehdr, e_shnum), sizeof(Elf64_Ehdr) },
+        id,
+        table,
+        other_table,
+    };
+    _Static_assert(offsetof(Elf64_Ehdr, e_shstrndx) + sizeof(Elf64_Half) == sizeof(Elf64_Ehdr) && offsetof(Elf64_Ehdr, e_shnum) + sizeof(Elf64_Half) == offsetof(Elf64_Ehdr, e_shstrndx), "the two last fields");
+    bool result = a->valid && b->valid && id.begin == other_id.begin && id.end == other_id.end;
+    snprintf(difference, room, "%s", result ? "" : "no image, or build IDs at two places");
+    if (result && (a->header->e_phnum != b->header->e_phnum || memcmp(a->program_headers, b->program_headers, a->header->e_phnum * sizeof(Elf64_Phdr)) != 0))
+    {
+        result = false;
+        snprintf(difference, room, "the program headers");
+    }
+    for (uint32_t i = 0; result && i < a->header->e_phnum; i += 1)
+    {
+        const Elf64_Phdr* segment = &a->program_headers[i];
+        const uint64_t end = segment->p_offset + segment->p_filesz;
+        result = segment->p_filesz == 0 || (end >= segment->p_offset && end <= a->file.length && end <= b->file.length);
+        // From one exempt part to the next.
+        for (uint64_t at = segment->p_offset; result && at < end;)
+        {
+            uint64_t stop = end;
+            uint64_t skip = end;
+            for (uint32_t e = 0; e < BUSTER_ARRAY_LENGTH(exempt); e += 1)
+            {
+                const bool ahead = exempt[e].end > at && exempt[e].begin < stop && exempt[e].begin != exempt[e].end;
+                skip = ahead ? exempt[e].end : skip;
+                stop = ahead ? (exempt[e].begin > at ? exempt[e].begin : at) : stop;
+            }
+            result = memcmp(a->file.pointer + at, b->file.pointer + at, stop - at) == 0;
+            if (!result)
+            {
+                snprintf(difference, room, "a byte in segment %u, from %#" PRIx64 " to %#" PRIx64 " of the file", i, at, stop);
+            }
+            at = skip > stop ? skip : end;
+        }
+    }
+    return result;
+}
+
+// What foreign_corpus_same_image has to see, planted one at a time into a copy of an output: a byte of a segment, another
+// permission, another address, and a build ID or a section table of another kind, which it has to let pass.
+static void foreign_corpus_planted_image(ForeignCorpus* corpus, String8 file, const char* detail)
+{
+    static const char* const names[] = { "nothing", "a byte of the last segment", "a permission", "an address", "a build ID", "a section table" };
+    Arena* arena = corpus->arena;
+    const DynamicTestImage image = foreign_corpus_image(file);
+    for (uint32_t fault = 0; image.valid && fault < BUSTER_ARRAY_LENGTH(names); fault += 1)
+    {
+        const uint64_t mark = arena->length;
+        char* copy = arena_push(arena, file.length, 64);
+        bool planted = copy != 0;
+        if (planted)
+        {
+            memcpy(copy, file.pointer, file.length);
+            Elf64_Ehdr* header = (Elf64_Ehdr*)copy;
+            Elf64_Phdr* segments = (Elf64_Phdr*)(copy + header->e_phoff);
+            const ForeignCorpusExempt id = foreign_corpus_build_id(&image);
+            uint32_t last = 0;
+            for (uint32_t i = 0; i < header->e_phnum; i += 1)
+            {
+                last = segments[i].p_type == PT_LOAD && segments[i].p_filesz != 0 ? i : last;
+            }
+            switch (fault)
+            {
+                case 1: copy[segments[last].p_offset + segments[last].p_filesz - 1] ^= 1; break;
+                case 2: segments[last].p_flags ^= PF_X; break;
+                case 3: segments[last].p_vaddr += 0x1000; break;
+                case 4:
+                    planted = id.end != 0;
+                    copy[planted ? id.begin : 0] ^= planted ? 1 : 0;
+                    break;
+                case 5:
+                    header->e_shoff += 8;
+                    header->e_shnum += 1;
+                    header->e_shstrndx += 1;
+                    break;
+                default: break;
+            }
+        }
+        // The section table of the copy isn't what is read here, so the image is made by hand.
+        DynamicTestImage changed = image;
+        changed.file.pointer = copy;
+        changed.header = (const Elf64_Ehdr*)copy;
+        changed.program_headers = copy != 0 ? (const Elf64_Phdr*)(copy + image.header->e_phoff) : 0;
+        char difference[128];
+        const bool same = planted && foreign_corpus_same_image(&image, &changed, difference, sizeof(difference));
+        const bool harmless = fault == 0 || fault >= 4;
+        char what[BUSTER_FOREIGN_TEST_PATH_BYTES + 64];
+        snprintf(what, sizeof(what), "%s, planted: %s", detail, names[fault]);
+        // The corpus's own links have a build ID only where the response file asks for one.
+        foreign_test_expect(&corpus->tally, same == harmless || (fault == 4 && !planted && copy != 0), "two outputs that differ only by -s are told from others", what);
+        arena_pop_to(arena, mark);
+    }
 }
 
 // The command of link-foreign for a response file: `linker` with "@FILE", or, where the build has no buster-ld (Develop and
@@ -1297,7 +1436,14 @@ static void foreign_corpus_suite_link(ForeignCorpus* corpus, const char* folder,
         {
             const DynamicTestImage before = foreign_corpus_image(ours);
             const DynamicTestImage after = foreign_corpus_image(file);
-            foreign_test_expect(&corpus->tally, !whole || foreign_corpus_same_code(&before, &after), "-s changes no code", what);
+            char difference[128] = "";
+            const bool same = !whole || foreign_corpus_same_image(&before, &after, difference, sizeof(difference));
+            snprintf(what + strlen(what), sizeof(what) - strlen(what), "%s%s", same ? "" : ": ", difference);
+            foreign_test_expect(&corpus->tally, same, "-s changes nothing that is loaded", what);
+            if (whole && corpus->system.found)
+            {
+                foreign_corpus_planted_image(corpus, file, what);
+            }
             foreign_corpus_unmap(ours);
             char trace[BUSTER_FOREIGN_TEST_PATH_BYTES + 112];
             snprintf(trace, sizeof(trace), "%s.out", log);
@@ -1406,6 +1552,33 @@ static bool foreign_corpus_suite(ForeignCorpus* corpus, const char* suite, char*
     return all;
 }
 
+// One output of a suite's link, whichever linker made it (#6364): `trace` names the files that the link loads, as buster-ld
+// prints them, and `twin` is the output of the same linker without -s, where the response file has it. `redirects` is for
+// the linkers that --wrap an object's references to its own definitions too, as lld does.
+static void foreign_corpus_check_output(ForeignCorpus* corpus, const char* folder, const char* output, const char* trace, const char* twin, bool redirects)
+{
+    Arena* arena = corpus->arena;
+    ForeignCorpusLoaded loaded = foreign_corpus_loaded(trace, folder, arena);
+    foreign_corpus_line(folder, &loaded, arena);
+    loaded.wraps_defined = redirects;
+    const String8 file = foreign_corpus_map(output);
+    const String8 whole = twin != 0 ? foreign_corpus_map(twin) : (String8){ 0 };
+    const DynamicTestImage image = foreign_corpus_image(file);
+    const DynamicTestImage other = foreign_corpus_image(twin != 0 ? whole : file);
+    foreign_test_expect(&corpus->tally, image.valid && other.valid && loaded.count != 0, "read the output, its twin and the files that it was made of", output);
+    if (image.valid && other.valid)
+    {
+        char difference[128] = "";
+        char what[BUSTER_FOREIGN_TEST_PATH_BYTES + 160];
+        const bool same = twin == 0 || foreign_corpus_same_image(&image, &other, difference, sizeof(difference));
+        snprintf(what, sizeof(what), "%.*s: %s", BUSTER_FOREIGN_TEST_PATH_BYTES, output, difference);
+        foreign_test_expect(&corpus->tally, same, "-s changes nothing that is loaded", what);
+        foreign_corpus_expect_contents(corpus, &other, &loaded, "the linker", foreign_corpus_base_name(folder));
+    }
+    foreign_corpus_unmap(file);
+    foreign_corpus_unmap(whole);
+}
+
 // A suite of one link made from the C program that clang compiled in `directory`: its response file has the objects by
 // paths relative to the folder, as mold's suite has them.
 static void foreign_corpus_own_suite(ForeignCorpus* corpus)
@@ -1461,6 +1634,9 @@ static int run_foreign_corpus_tests(int argc, char** argv)
     const char* compilers = "gcc,clang";
     const char* linkers = "ld.lld,mold";
     const char* suite = 0;
+    char* const* checked = 0;
+    const char* twin = 0;
+    bool redirects = false;
     char* links[64];
     uint32_t link_count = 0;
     for (int i = 0; valid && i < argc; i += 1)
@@ -1502,6 +1678,19 @@ static int run_foreign_corpus_tests(int argc, char** argv)
         {
             suite = argv[++i];
         }
+        else if (strcmp(argv[i], "--output") == 0 && i + 3 < argc)
+        {
+            checked = argv + i + 1;
+            i += 3;
+        }
+        else if (strcmp(argv[i], "--twin") == 0 && has_value)
+        {
+            twin = argv[++i];
+        }
+        else if (strcmp(argv[i], "--redirects") == 0)
+        {
+            redirects = true;
+        }
         else if (suite != 0 && argv[i][0] != '-' && link_count < BUSTER_ARRAY_LENGTH(links))
         {
             links[link_count] = argv[i];
@@ -1534,7 +1723,15 @@ static int run_foreign_corpus_tests(int argc, char** argv)
     bool passed = valid;
     if (!valid)
     {
-        printf("usage: test-foreign-corpus [--sqlite DIR] [--lua DIR] [--self DIR] [--llvm DIR] [--compilers LIST] [--linkers LIST] [--directory PATH] [--keep] [--suite DIR [LINK...]]\n");
+        printf("usage: test-foreign-corpus [--sqlite DIR] [--lua DIR] [--self DIR] [--llvm DIR] [--compilers LIST] [--linkers LIST] [--directory PATH] [--keep] [--suite DIR [LINK...]]\n"
+               "       test-foreign-corpus --output FOLDER FILE TRACE [--twin FILE] [--redirects]\n");
+    }
+    else if (checked != 0)
+    {
+        corpus->arena = &arena;
+        corpus->tally = (ForeignTestTally){ .check = "foreign corpus" };
+        foreign_corpus_check_output(corpus, checked[0], checked[1], checked[2], twin, redirects);
+        passed = foreign_test_report(&corpus->tally);
     }
     else if (suite != 0 && foreign_corpus_in_memory(base))
     {
@@ -1566,7 +1763,11 @@ static int run_foreign_corpus_tests(int argc, char** argv)
             passed = foreign_test_write(path, foreign_corpus_fixtures[f].text, strlen(foreign_corpus_fixtures[f].text));
         }
     }
-    if (passed && suite != 0)
+    if (checked != 0)
+    {
+        // It needs none of the corpus.
+    }
+    else if (passed && suite != 0)
     {
         foreign_corpus_suite(corpus, suite, links, link_count, corpus->directory, keep);
         passed = foreign_test_report(&corpus->tally);
