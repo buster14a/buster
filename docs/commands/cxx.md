@@ -28,11 +28,13 @@ build/buster-wf-cxx -std=c++20 --index unit.cpp && echo readable
 The other options are the C drivers' ([wavefront](wavefront.md#command-line-options-and-depfiles-5301-5324)). Without an
 `-I` or `-isystem` for it, the C++ library is the newest libstdc++ under `/usr/include/c++`, with
 its target directory where Debian and Ubuntu (`/usr/include/x86_64-linux-gnu/c++/N`) or Arch (`/usr/include/c++/N/x86_64-pc-linux-gnu`) has it.
+A version counts only with `vector` and the target's `bits/c++config.h`, so what a removed GCC left is passed over (`cxx_library.h`).
 
 ## Files
 
 | File | Has |
 | --- | --- |
+| `cxx_library.h` | where the C++ library is; `wf_cxx_check --self-test` tries it on made trees |
 | `cxx.h`, `cxx_token.h`, `cxx_words.h` | the unit's state, the token kinds, the keywords by dialect |
 | `cxx_clang_facts.h` | clang 23.1's predefined macros and its answers to feature queries, generated from its output |
 | `cxx_source.c` | a file's text before the lexer: raw strings, digit separators, suffixes |
