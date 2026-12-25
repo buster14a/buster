@@ -269,6 +269,8 @@ struct EqRun
     EqStatic pairs[BUSTER_EQ_STATICS]; // clang's static locals and ours without a name (eq_pair_static)
     uint32_t pair_count;
     const char* suspects[2]; // the functions called where the difference is
+    const char* lacks;       // what it would have taken to look closer at the difference, which may go away then, or NULL
+    bool doubts;      // the difference may go away once a function is followed (eq_inline_suspects)
     uint64_t limit;          // of the steps for one way to compare
     bool paired;      // the difference is two labels or locals that may be one, and are taken as one from now on
     bool moves;       // clang's code calls memmove for a copy of known size
@@ -3484,7 +3486,7 @@ static EqTerm eq_result_place(EqRun* run, const EqState* s, EqTerm theirs)
     return hidden || (returns && ours == eq_word(q, 64u, EQ_W_REG, EQ_RDI, 0u, 0u)) ? theirs : ours;
 }
 
-// The function NAME, if it could be run where it is called and isn't yet, or NULL.
+// The function NAME, if it could be run where it is called and isn't yet, or NULL. There may be no room for it in the list.
 static const char* eq_to_follow(const EqRun* run, const char* name)
 {
     const uint32_t f = name != NULL ? eq_function_by_name(run->object[0], name) : UINT32_MAX;
@@ -3492,7 +3494,7 @@ static const char* eq_to_follow(const EqRun* run, const char* name)
     const EqIrFunction* const fn = f != UINT32_MAX ? eq_facts_of(run, f) : NULL;
     const bool plain = fn != NULL && !((const EqSignature*)run->facts->signatures.data)[fn->signature].variadic;
     // One that clang's object doesn't have is always_inline, and clang has written it out everywhere.
-    const bool may = ((plain && f != run->function[0]) || own != UINT32_MAX) && !eq_is_inlined(run, name) && run->inlined_count < BUSTER_EQ_INLINED;
+    const bool may = ((plain && f != run->function[0]) || own != UINT32_MAX) && !eq_is_inlined(run, name);
     return !may ? NULL : own != UINT32_MAX ? run->object[1]->functions[own].name : run->object[0]->functions[f].name;
 }
 
@@ -3504,7 +3506,8 @@ static void eq_compare_event(EqRun* run, EqState* s, const EqEvent* e, const EqH
     const bool counts = e->sig->variadic && !(fn != NULL && ((const EqSignature*)run->facts->signatures.data)[fn->signature].unprototyped);
     run->suspects[0] = e->name;
     run->suspects[1] = h->name;
-    if (e->callee != h->callee && (eq_to_follow(run, e->name) != NULL || eq_to_follow(run, h->name) != NULL))
+    const bool room = run->inlined_count < BUSTER_EQ_INLINED;
+    if (e->callee != h->callee && room && (eq_to_follow(run, e->name) != NULL || eq_to_follow(run, h->name) != NULL))
     {
         // That is no verdict, only the reason to compare again (eq_inline_suspects).
         eq_differ(run, "a call that the other code doesn't have");
@@ -4486,14 +4489,31 @@ static void eq_find_inlined(EqRun* run)
     }
 }
 
-// Has the functions run whose calls differ. Returns whether there are any that weren't.
+// Whether our code has written out NAME somewhere, for clang's function or for one that is followed.
+static bool eq_is_written_out(const EqRun* run, const char* name)
+{
+    const EqObject* const a = run->object[0];
+    bool less = false;
+    for (uint32_t k = 0u; k <= run->inlined_count && !less; k += 1u)
+    {
+        const uint32_t from = k == 0u ? run->function[0] : eq_function_by_name(a, run->inlined[k - 1u]);
+        less = from != UINT32_MAX && eq_count_calls(a, from, name) != 0u && eq_calls_less(run, from, name);
+    }
+    return less;
+}
+
+// Has the functions run whose calls differ. Returns whether there are any that weren't and the list has room for. The run
+// DOUBTS the difference if only one code has the call or ours has written one out, so that its next call may be another one than
+// clang's. Where both codes have the call, following it only shows whether the difference matters to the function called.
 static bool eq_inline_suspects(EqRun* run)
 {
     const uint32_t before = run->inlined_count;
+    const bool both = run->suspects[0] != NULL && run->suspects[1] != NULL && strcmp(run->suspects[0], run->suspects[1]) == 0;
     for (uint32_t i = 0u; i < 2u; i += 1u)
     {
         const char* const name = eq_to_follow(run, run->suspects[i]);
-        if (name != NULL)
+        run->doubts = run->doubts || (name != NULL && (!both || eq_is_written_out(run, name)));
+        if (name != NULL && run->inlined_count < BUSTER_EQ_INLINED)
         {
             run->inlined[run->inlined_count] = name;
             run->inlined_count += 1u;
@@ -4793,6 +4813,7 @@ static enum EqVerdict eq_look(EqRun* run, enum EqStrictness how, uint32_t* runs)
     uint64_t steps = 0u;
     uint32_t paths = 0u;
     bool more = true;
+    const char* lacks = NULL;
     run->inlined_count = 0u;
     run->turns = 1u;
     run->reorders = 0u;
@@ -4820,9 +4841,18 @@ static enum EqVerdict eq_look(EqRun* run, enum EqStrictness how, uint32_t* runs)
             printf("run %u, mode %u, %u turns: %s %s; %llu steps, %u terms, %u paths, %u functions inlined\n", *runs, (uint32_t)how, run->turns, eq_verdict_names[v], run->why, (unsigned long long)run->q.steps, run->q.term_count, run->walk[0]->paths, run->inlined_count);
         }
         const bool room = steps < run->limit && paths < run->limit / BUSTER_EQ_STEPS_PER_PATH;
-        const bool closer = run->differs && run->q.stop == EQ_GO_ON && (run->paired || eq_inline_suspects(run) || eq_forget_guesses(run));
+        run->doubts = false;
+        const bool look = run->differs && run->q.stop == EQ_GO_ON;
+        const bool follows = look && !run->paired && eq_inline_suspects(run);
+        const bool closer = look && (run->paired || follows || eq_forget_guesses(run));
         const bool proved = eq_is_proof(v);
         const bool before = eq_is_proof(result); // with fewer turns
+        const bool open = run->doubts || (closer && !follows); // or with other pairs of locals or labels
+        run->lacks = !open || (closer && room) ? NULL : closer ? "out of steps at a difference" : "many functions to follow";
+        if (v == EQ_UNDECIDED && run->lacks != NULL)
+        {
+            snprintf(run->why, sizeof(run->why), "%s", run->lacks);
+        }
         if (closer && room)
         {
             more = true;
@@ -4832,6 +4862,7 @@ static enum EqVerdict eq_look(EqRun* run, enum EqStrictness how, uint32_t* runs)
             if (!proved || !before || v <= result)
             {
                 result = v;
+                lacks = run->lacks;
                 snprintf(why, sizeof(why), "%s", run->why);
             }
             // More turns, if the paths that were cut may show more or, in a loop with a fixed number of them, all.
@@ -4844,6 +4875,7 @@ static enum EqVerdict eq_look(EqRun* run, enum EqStrictness how, uint32_t* runs)
             run->turns = 2u;
         }
     }
+    run->lacks = lacks;
     snprintf(run->why, sizeof(run->why), "%s", why);
     return result;
 }
@@ -4873,7 +4905,8 @@ static bool eq_open_source(EqRun* run)
 
 // Compares two functions. If they differ, then again with our reads in any order that C leaves open. What still differs may be
 // equal as if calls, or calls and stores, left alone what is read around them. That proves nothing: only undefined behaviour may
-// show it, or C may order the two. WHY has what the strict comparison said, and HOW the number of runs.
+// show it, or C may order the two. A difference where a function is still to be followed, but the list of them is full or the
+// steps have run out, is none yet. WHY has what the strict comparison said, and HOW the number of runs.
 static enum EqVerdict eq_judge_here(EqRun* run, uint32_t* how)
 {
     char why[sizeof(run->why)];
@@ -4881,6 +4914,7 @@ static enum EqVerdict eq_judge_here(EqRun* run, uint32_t* how)
     uint8_t without = 0u;
     enum EqVerdict result = eq_look(run, EQ_STRICTLY, how);
     snprintf(why, sizeof(why), "%s", run->why);
+    const char* lacks = run->lacks; // of the difference in WHY
     const uint32_t paths = run->walk[0]->paths; // the difference is on the last of them
     const bool at_cut = run->at_cut;
     bool unsettled = false;
@@ -4899,6 +4933,7 @@ static enum EqVerdict eq_judge_here(EqRun* run, uint32_t* how)
         {
             // Of several differences, those that C allows are out of the way now.
             snprintf(why, sizeof(why), "%s", run->why);
+            lacks = run->lacks;
         }
         run->reordered = run->reordered || eq_is_proof(v);
         result = eq_is_proof(v) ? v : result;
@@ -4912,7 +4947,7 @@ static enum EqVerdict eq_judge_here(EqRun* run, uint32_t* how)
     {
         const enum EqVerdict v = eq_look(run, (enum EqStrictness)relaxed, how);
         const bool proved = eq_is_proof(v);
-        unsettled = unsettled || v == EQ_UNDECIDED;
+        unsettled = unsettled || v == EQ_UNDECIDED || (v == EQ_DIFFERS && run->lacks != NULL);
         if (proved || (v == EQ_UNDECIDED && without == 0u && !at_cut))
         {
             without = relaxed;
@@ -4925,6 +4960,11 @@ static enum EqVerdict eq_judge_here(EqRun* run, uint32_t* how)
         result = EQ_ORDER;
         snprintf(run->why, sizeof(run->why), "%.150s, unless %s leave alone what is read around them%s", why, without == EQ_CALLS_APART ? "calls" : "calls and stores", open);
         snprintf(why, sizeof(why), "%s", run->why);
+    }
+    else if (result == EQ_DIFFERS && lacks != NULL)
+    {
+        result = EQ_UNDECIDED;
+        snprintf(why, sizeof(why), "%s", lacks);
     }
     else if (result == EQ_DIFFERS && at_cut && unsettled)
     {

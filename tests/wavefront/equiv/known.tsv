@@ -57,6 +57,8 @@ rad/raddbg_main	cc	cfg_target_rect_from_panel_node_child	order	the checker takes
 rad/raddbg_main	cc	dasm_artifact_create	order	undefined: only if u32_from_u64_saturate() reads line of the loop's last round, which has ended
 rad/raddbg_main	cc	ui_scroll_list_begin	order	params->row_height_px is read before or after fmodf(), operands of one sum; the budget ends before the proof
 rad/raddbg_main	opt	rd_eval_space_write	differs	evaluates an initializer that a later one overrides, which C allows
+rad/raddbg_main	opt	rd_fstrs_from_code_string	differs	equal: ours passes size * (1 - 0 * 0.2f), and the checker doesn't see that the 0, the low byte of 1 ^ 1, is one
+rad/raddbg_main	opt	wm_get_events	order	XQueryPointer(lnx_wm_state->display, XDefaultRootWindow()): the first argument is read before or after the call in the second one
 values/aligned_results_caller	both	ar_places	order	nests[ar_32(1).k].in[...].k += ar_32(n).k: the calls of either side come first
 values/always_inline	cc	fact	differs	clang writes out one more level of a recursion
 values/always_inline	cc	odd	differs	clang writes out one more level of a recursion
