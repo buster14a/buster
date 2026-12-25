@@ -8,9 +8,10 @@ the spill slots, the calls and the encoding. Part of [#5520](https://github.com/
 - **Wide values in registers,** loaded, stored, copied, chosen, passed and returned, with their slots and `vzeroupper`.
 - **Arithmetic that works lane by lane without a mask,** and wide constants.
 - **Masks in registers,** with comparisons, blends and logic.
+- **Memory under a mask:** loads, stores, gathers and scatters, and compress and expand.
 
-[Their guide](commands/wavefront-wide.md) describes the last three, and [what is built](#what-is-built) says where they differ from
-the text here. Memory under a mask, gathers and scatters aren't there, and no C source makes a wide value or a mask yet.
+[Their guide](commands/wavefront-wide.md) describes all but the first, and [what is built](#what-is-built) says where they differ from
+the text here. No C source makes a wide value or a mask yet.
 Measurements are from the Ryzen 7 9700X.
 Those without a link are in [this design's
 record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-vector-design-2026-12-23).
@@ -91,23 +92,23 @@ already, and gets these columns:
 | Whether the result overwrites the first operand, and whether it must differ from another | K-Match, B2's checker |
 | How far an undefined lane spreads | Verifier, interpreters |
 
-**Six opcodes** join `vec.un` and `vec.bin`. They are appended after the last one on `main`, since opcode numbers never
+**Seven opcodes** join `vec.un` and `vec.bin`. They are appended after the last one on `main`, since opcode numbers never
 change. `load.aligned_page` and the three others without a C producer stay as they are.
 
 | Opcode | Operands | Gives |
 | --- | --- | --- |
-| `vec.un`, `vec.bin`, today's | One or two vectors, masks or integers | Arithmetic, shifts, conversions, permutes of one table, mask logic, moves between masks and integers, a test of a mask |
-| `vec.ter` | Three | Fused multiply-add, a blend by a mask, a permute of two tables, compress and expand |
+| `vec.un`, `vec.bin`, today's | One or two vectors, masks or integers | Arithmetic, shifts, conversions, permutes of one table, mask logic, moves between masks and integers, a test of a mask, compress and expand |
+| `vec.ter` | Three | Fused multiply-add, a blend by a mask, a permute of two tables |
 | `vec.cmp` | Two vectors and an active mask | A mask |
 | `vec.load` | Address, mask | A vector |
 | `vec.store` | Address, value, mask | Nothing |
 | `vec.gather` | Base, index, mask | A vector |
-| `vec.scatter` | Base, index, value, mask, in the `call_args` list | Nothing |
+| `vec.mask` | The mask of the scatter below it | Nothing |
+| `vec.scatter` | Base, index, value | Nothing |
 
-- **The operation** is in the low aux word: the operation, its immediate, then two bytes for the alignment and "every
-  lane is active". A scatter's list uses that word, so its operation is in `meta`.
-- **"Has an operand list" and "is a call" are two questions.** Every pass that asks by opcode today has to ask the right
-  one. When the experiment's checker asked only one, it checked a scatter by the rules for calls.
+- **The operation** is in the low aux word: the operation, then its immediate, which for a gather or a scatter is the scale of
+  its index.
+- **A scatter has four operands,** one more than a row, so [its mask has a row of its own](#gathers-and-scatters).
 - **An unmasked load or store** is the ordinary `load` or `store` at the type's width.
 - **A constant** is one row. A splat is stored once in `.rodata` and
   broadcast. 23% of the intrinsics in Buster's own source make a constant, and clang rematerializes them freely
@@ -181,21 +182,22 @@ has to be defined, for the verifier and both interpreters.
 | Permute by an index | The lane, if the element it takes is undefined or its index is |
 | Shift by one count | Every lane, if the count is |
 | Compress, reduction, move of a mask to an integer | All of it. A pass has to blend its input first |
+| Expand | The lane that takes an undefined element. All of it, if one of the mask's lane bits is undefined |
 
 ## Machine records
 
 B2 keeps its two records, `WfOptMop` and `WfOptPhysMop`, and **its numbers stay below 128.** All 128 are taken, and its
-tables have 128 entries. But 101 (`AGG_STORE`) is never selected:
+tables have 128 entries. 101 was `AGG_STORE`, which K-Match no longer selects since #5829. The version of a dump of machine operations
+(`wf_opt_b2_test --dump-mop`) says which of the two it means:
 
 | B2's number | Sources, in order | The rest |
 | --- | --- | --- |
-| 127 `VEC`, today's | One to three registers, a mask last | The operation and its immediate in `imm32` |
-| `VEC_MEM`, without a number yet | Load: base, index, mask. Store: base, value, mask. Gather: base, index. Scatter: base, index, value | The operation in `imm32`, the index's scale in `cc_scale`, the displacement in `disp` |
-| 101 `MASK_IN`, was `AGG_STORE` | A mask, its spill slot or a constant | Writes `k7` |
+| 127 `VEC` | One to three registers, a mask last | The operation and its immediate in `imm32` |
+| The same with `HAS_MEM`, for memory under a mask | Load: base, index, mask. Store: base, value, mask. Gather: base, index. Scatter: base, index, value | The operation in `imm32`, with the scale of a vector of indexes as its immediate. In `cc_scale` the scale of a load's index, or the size of that vector. The displacement in `disp` |
+| 101 `MASK_IN` | A mask, its spill slot or a constant | Writes `k7` |
 
-- **`VEC_MEM`'s number** was to be 100, which `HOME_MOV` has now ([homes](commands/wavefront-optimizer.md#homes-5601)). The stage
-  that adds `VEC_MEM` chooses another. 90 to 93 aren't free as they are: no C source makes their four rows, but B2 handles
-  them.
+- **Memory operations have no number of their own.** The operation says what it does, and the flag that every record with an
+  address has says the rest.
 - **At most three sources, the mask included.** So a masked store whose address has an index gets an `lea` first. A
   fused multiply-add under a mask is followed by a blend, except for `vec.masked`. A masked load reads its base, index
   and mask, and nothing else.
@@ -270,12 +272,48 @@ Both read their mask register and clear it.
 
 | Layer | A scatter |
 | --- | --- |
-| IR | One row with four operands in its list |
-| K-Match | `MASK_IN`, then `VEC_MEM` with base, index and value |
+| IR | `vec.mask`, then `vec.scatter` with base, index and value |
+| K-Match | `MASK_IN`, then `VEC` with base, index and value |
 | K-RA | Two records of at most three sources, at two positions |
 | Machine | `k7` is written, read and cleared |
 
-A gather is the same with a result. **It can't zero lanes itself:** `{z}` on a gather is an invalid instruction. So
+**Why two rows in the IR.** The list that calls have would hold four operands. But the passes find it by asking whether a row is a
+call, at about 80 places in 14 files, some of them in hot loops. No value links the two rows, so these are their rules:
+
+1. **They stand in one block,** and between them only constants, addresses and copies of values: what a pass makes where it is
+   needed. None of these can become a call or write `k7`. Everything else is refused, a gather, a second mask and a call
+   among it.
+2. **Both are roots, as a store is.** Liveness keeps both or, in a block that can't run, neither.
+3. **A pass that copies, moves or deletes one does so with both.** Today they are only copied, block by block and in order.
+4. **The IR's verifier checks the first rule** (`wf_ir_may_split_scatter`) and the mask's type: `k16` for 16 lanes, `k8` for fewer.
+   It can't check more, since a `k8` doesn't say how many lanes it was made for.
+5. **B2's checker follows `k7`,** by the mask that the IR's `vec.mask` names, and not by what K-Match made of it.
+
+**What each pass does with the two rows,** and the test that shows it:
+
+| Pass | The pair | Test |
+| --- | --- | --- |
+| B1's finish, `wf_opt_ssa_finalize` | Copied: each block's rows in their order | `inlined_scatter` |
+| The inliner | Copied with its block, or left out with it if an argument says that the block doesn't run. What it makes anew for the scatter stands between the two | `inlined_scatter` has all three |
+| Homes to SSA, `wf_opt_homes_to_ssa`, only for T1, T3 and tests | Copied in order, with other operands | The `_rebuilt` twins, 132 functions |
+| K-LiveDCE | Both live, or in a block that can't run neither | The functions with the pair around row 64, and `scatter_in_dead_block` |
+| K-Match | One operation each, in order. Constants, addresses and copies between them stay there or go into an address | All functions with a scatter |
+| K-RA | Reloads may come between the two, and nothing that writes `k7` | The forms with slots, and those with more values than registers |
+| Text and dump | Two rows like any others | `vector_operations` |
+| T1, T3 | They only look, and take no loop with such a row: T1 gives up at one, and T3's lists have them | `scan_effects`, for T3 |
+| `--dump-enc`, `wf_opt_finalize.c` | Refuses the function, as any with a mask | `wf_opt_b2_test --self-test` |
+
+**Lanes may overlap:** two at one index, or in part, where the scale is smaller than the element.
+
+- **A scatter writes them from the lowest lane to the highest.** A byte that several lanes write gets the highest one's. The processor
+  promises that order for lanes that overlap, in part too, and none for the others (Intel's manual, `VPSCATTERDD`). One thread can't see
+  the difference.
+- **A gather** reads its lanes in any order.
+- **A scalar access to the same bytes** comes wholly before or behind all lanes of a row, as the rows stand: stores and scatters are
+  barriers for loads, and B2 takes none past them. For another thread the lanes are separate accesses, and none is atomic.
+- **A lane that isn't there** has no place in the order.
+
+A gather is one row, and in B2 the same with a result. **It can't zero lanes itself:** `{z}` on a gather is an invalid instruction. So
 K-Emit clears the result first. The result must not be the index's register, or that would clear the index.
 
 The checker puts the mask's value in `k7` at `MASK_IN`, requires it at the gather or scatter, and then empties `k7`. So
@@ -511,8 +549,6 @@ Places on `main` that what is left of stage 1 has to change, by file (`c_wavefro
 
 | File | What |
 | --- | --- |
-| `b2_soa.c` | K-LiveDCE finds calls by a range of opcodes (`v_call_lo`) and in three more tests by name, so it would lose a scatter's operands |
-| `t1.c`, `t3.c` | They too find an operand list by the opcodes of calls |
 | `codegen.c` | `wf_opt_codegen_append` aligns a function's constants to 16 bytes, so a wide one that is loaded whole can cross a line |
 | `b2.h` | `wf_b2_type_is_wide` means `__int128` and `long double` |
 
@@ -540,8 +576,8 @@ Every stage keeps 1a's gate for code without wide values. Stage 1a has no other 
 | #6143, #6146 | The encoder, and the native runs of the generated functions |
 | #6262 | Stage 1a without masks, and from 1b the moves, the calls and `vzeroupper`. It computes nothing with wide values, so that a mistake in the allocator or the frame, which silently loses half of a value, is looked for alone |
 | #6324 | The table, one vector operation for each scalar one that works lane by lane without a mask, and wide constants |
-| The next | Masks as values, comparisons and blends. They come before memory under a mask because the two fail in different ways: a mistake in the allocator loses a mask, and one in a masked store writes where nothing may be written |
-| Then | Loads, stores, compress, expand, gathers and scatters under a mask |
+| #6351 | Masks as values, comparisons and blends. They come before memory under a mask because the two fail in different ways: a mistake in the allocator loses a mask, and one in a masked store writes where nothing may be written |
+| The next | Loads, stores, compress, expand, gathers and scatters under a mask |
 | Then | Fused multiply-add, shifts by a count for each lane, permutes, conversions, integer division |
 | Last | VEX forms, if a loop of stage 2 shows that it needs them. SPMD code is for AVX-512, where wide values go to `zmm16` to `zmm31` first |
 
@@ -559,6 +595,10 @@ Where it went another way than this text first said:
 - **Scalar operations on masks are gone from the IR,** which took `add` to `not` on them. One way to write each operation is enough, and
   nothing behind the IR knew them.
 - **A test of a mask** gives an `i1`, as `icmp` does. It is `vec.bin`'s, with no opcode of its own.
+- **A scatter was to be one row** with the operand list that calls have. It is [two rows](#gathers-and-scatters), and its two records
+  in B2 are as planned.
+- **Memory operations were to have a machine record of their own,** `VEC_MEM`. They are `VEC` with an address.
+- **What a mask must not have** is an undefined lane bit, for compress and expand as well, or all of their result is undefined.
 - **The mark for floating-point operations** (`F_FP_FENV`) comes with the first pass that widens one.
 - **K-Emit decides about `vzeroupper` alone,** without a report from B2 and without a bit in the records.
 - **A value of up to 8 bytes on an edge** goes from slot to slot through a register of its own class, as before, and not

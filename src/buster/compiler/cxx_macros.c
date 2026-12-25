@@ -520,7 +520,7 @@ static bool cxx_if_line_value(WfEngine* eng, const WfPpTok* toks, uint32_t n, in
     {
         WfIfxParse parse = { .t = expanded, .n = count, .i = 0u, .depth = 0u, .ok = true };
         const WfPpVal value = wf_ifx_parse_expr(&parse, 2u);
-        ok = parse.ok && parse.i == count;
+        ok = parse.ok && parse.i == count && !value.by_zero;
         *out_value = value.v;
     }
     return ok;

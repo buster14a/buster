@@ -33,37 +33,11 @@
 
 // After every system header: its macros carry glibc's names.
 #include <buster/compiler/c_wavefront_sys.h>
+#include <buster/compiler/c_wavefront_target.h>
 
-// x86-64's long double is the 80-bit extended format in a 16-byte object: the 64-bit significand in bytes 0..7, the
-// 16-bit sign and exponent in bytes 8..9, and six padding bytes. The floating literal pool stores the first ten bytes,
-// the significand in f64_pool and the sign and exponent in f64_ld_hi for a long double literal.
-_Static_assert(sizeof(long double) == 16u, "wavefront's host long double must be the 16-byte x86-64 format");
-_Static_assert(LDBL_MANT_DIG == 64 && LDBL_MAX_EXP == 16384, "wavefront's host long double must be x87 80-bit extended precision");
-_Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "wavefront's long double byte layout assumes a little-endian host");
-
-static inline void wf_ldouble_split(long double value, uint64_t* out_lo, uint16_t* out_hi)
-{
-    uint8_t raw[10];
-    memcpy(raw, &value, sizeof(raw));
-    memcpy(out_lo, raw, 8u);
-    memcpy(out_hi, raw + 8u, 2u);
-}
-
-static inline long double wf_ldouble_join(uint64_t lo, uint16_t hi)
-{
-    uint8_t raw[10];
-    memcpy(raw, &lo, 8u);
-    memcpy(raw + 8u, &hi, 2u);
-    long double value = 0.0L;
-    memcpy(&value, raw, sizeof(raw));
-    return value;
-}
-
-static inline void wf_ldouble_store_bytes(uint8_t* dst, long double value)
-{
-    memset(dst, 0, 16u);
-    memcpy(dst, &value, 10u);
-}
+// The floating literal pool stores the ten bytes of a long double literal: the significand in f64_pool and the sign and
+// exponent in f64_ld_hi.
+#include <buster/compiler/c_wavefront_number.h>
 
 // Gate aid, off by default (wf_gates' ASan+UBSan build turns it on): a branch to a label that is never placed fails
 // the compile, naming the function (wf_flush_and_patch_tile). Production builds pay nothing for it.
@@ -102,6 +76,9 @@ static inline void wf_ldouble_store_bytes(uint8_t* dst, long double value)
 #define BUSTER_WF_STACK_RAISED ((uintptr_t)64u << 20)
 #define BUSTER_WF_STACK_KEPT ((uintptr_t)4u << 20)
 #define BUSTER_WF_TILE_PAD 64u
+// The constants that can wait in nested constant expressions, and the bytes of one (WfConst).
+#define BUSTER_WF_CONST_POOL 1024u
+#define BUSTER_WF_CONST_BYTES 48u
 #ifndef BUSTER_WF_MADV_POPULATE_WRITE
 #define BUSTER_WF_MADV_POPULATE_WRITE 23
 #endif
@@ -767,39 +744,79 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_make_bitfield(uint32
     return (base_ty & (7u | BUSTER_WF_TY_PUNSIGNED)) | ((bit_off & 63u) << 8) | ((bw & 63u) << 14) | BUSTER_WF_TY_BITFIELD;
 }
 
-// A bit-field that packing places at a byte, with its bits in fewer bytes than its type's unit has: the record may end
-// with them, so an access covers those bytes alone (#6006). It is a pair of offset and width that no other field has:
-// the offset, at most 7, plus 56, and 65 less the width. Other pairs with an offset of 8 or more end inside a unit.
-static inline __attribute__((always_inline)) bool wf_ty_bf_is_short(uint32_t t)
+// A bit-field whose access covers fewer bytes than its type has, since the record may end with them (#6006) or another member
+// stand beside them (#6255). It is a pair of offset and width that no other field has: 65 less the width, and an offset of 8
+// or more that makes both together more than 64, where any other field's end inside a unit. The offset has the bytes, too:
+//
+//   1, 2 or 4      eight times as many, plus the field's first bit among them: 8 to 15, 16 to 31, 32 to 63
+//   3, 5, 6 or 7   56, plus the first bit, at most 7: they are the field's own bytes. A field of 4 bytes with such an offset
+//                  has too few bits to be taken for one, since it ends with the 32nd
+static inline __attribute__((always_inline)) bool wf_ty_bf_is_narrow(uint32_t t)
 {
     const uint32_t off = (t >> 8) & 63u;
-    return off >= 56u && off + ((t >> 14) & 63u) + 1u > 64u;
-}
-
-static inline __attribute__((always_inline)) uint32_t wf_ty_bf_off(uint32_t t)
-{
-    const uint32_t off = (t >> 8) & 63u;
-    return wf_ty_bf_is_short(t) ? off - 56u : off;
+    return off >= 8u && off + ((t >> 14) & 63u) + 1u > 64u;
 }
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_bf_width(uint32_t t)
 {
     const uint32_t width = ((t >> 14) & 63u) + 1u;
-    return wf_ty_bf_is_short(t) ? 65u - width : width;
+    return wf_ty_bf_is_narrow(t) ? 65u - width : width;
+}
+
+// What a narrow field's offset has besides the first bit: eight times its bytes, or 56.
+static inline __attribute__((always_inline)) uint32_t wf_ty_bf_narrow_base(uint32_t t)
+{
+    const uint32_t off = (t >> 8) & 63u;
+    return off + wf_ty_bf_width(t) > 64u ? 56u : 1u << (31u - (uint32_t)__builtin_clz(off));
+}
+
+// The field's first bit, counted from the byte that the member is stored at.
+static inline __attribute__((always_inline)) uint32_t wf_ty_bf_off(uint32_t t)
+{
+    const uint32_t off = (t >> 8) & 63u;
+    return wf_ty_bf_is_narrow(t) ? off - wf_ty_bf_narrow_base(t) : off;
+}
+
+// The type of a field of BIT_WIDTH bits from bit BIT_OFF on in BYTES bytes, fewer than BASE_TY has: 1, 2 or 4, or its own 3, 5,
+// 6 or 7.
+static inline __attribute__((always_inline)) uint32_t wf_ty_make_narrow_bitfield(uint32_t base_ty, uint32_t bytes, uint32_t bit_off, uint32_t bit_width)
+{
+    return wf_ty_make_bitfield(base_ty, ((bytes & (bytes - 1u)) == 0u ? 8u * bytes : 56u) + bit_off, 65u - bit_width);
 }
 
 // The type of a field that packing places BIT_OFF bits, at most 7, into its first byte.
 static inline __attribute__((always_inline)) uint32_t wf_ty_make_packed_bitfield(uint32_t base_ty, uint32_t bit_off, uint32_t bit_width)
 {
-    const bool is_short = ((bit_off + bit_width + 7u) >> 3) < (1u << (base_ty & 3u));
-    return is_short ? wf_ty_make_bitfield(base_ty, bit_off + 56u, 65u - bit_width) : wf_ty_make_bitfield(base_ty, bit_off, bit_width);
+    const uint32_t bytes = (bit_off + bit_width + 7u) >> 3;
+    return bytes < (1u << (base_ty & 3u)) ? wf_ty_make_narrow_bitfield(base_ty, bytes, bit_off, bit_width) : wf_ty_make_bitfield(base_ty, bit_off, bit_width);
 }
 
-// How many bytes an access of the field covers, one that crosses its unit's end (#5558) aside: its unit's, or a short
-// field's own, from 1 to 7.
+// How many bytes an access of the field covers, from 1 to 8, one that crosses its unit's end (#5558) aside.
 static inline __attribute__((always_inline)) uint32_t wf_ty_bf_bytes(uint32_t t)
 {
-    return wf_ty_bf_is_short(t) ? (wf_ty_bf_off(t) + wf_ty_bf_width(t) + 7u) >> 3 : 1u << (t & 3u);
+    uint32_t result = 1u << (t & 3u);
+    if (wf_ty_bf_is_narrow(t))
+    {
+        const uint32_t base = wf_ty_bf_narrow_base(t);
+        result = base == 56u ? (wf_ty_bf_off(t) + wf_ty_bf_width(t) + 7u) >> 3 : base >> 3;
+    }
+    return result;
+}
+
+// How many bytes from the one that the member is stored at on the field takes, from 1 to 9: its access's, with the byte behind
+// its unit that it may end in.
+static inline uint32_t wf_ty_bf_size(uint32_t t)
+{
+    const uint32_t bytes = wf_ty_bf_bytes(t);
+    const uint32_t own = (wf_ty_bf_off(t) + wf_ty_bf_width(t) + 7u) >> 3;
+    return own > bytes ? own : bytes;
+}
+
+// The first of the parts, of 4, 2 and 1 bytes, that LEFT bytes are cut into, and so on for the rest: 3 are 2 and 1, 7 are 4, 2
+// and 1.
+static inline uint32_t wf_bitfield_part_log2(uint32_t left)
+{
+    return left >= 4u ? 2u : (left >= 2u ? 1u : 0u);
 }
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_strip_bitfield(uint32_t t)
@@ -930,6 +947,81 @@ static inline __attribute__((always_inline)) bool wf_ty_is_ptr_wide(uint32_t t)
            (t & BUSTER_WF_TY_STRUCT) == 0u && ((t >> BUSTER_WF_TY_PELEM_SHIFT) & 3u) <= 1u;
 }
 
+
+// A type (docs/c-types-and-constants.md, "Contract 1"): how a value of it is held, and what the word leaves out.
+typedef struct WfType WfType;
+struct WfType
+{
+    uint32_t word; // BUSTER_WF_TY_*
+    uint16_t code; // BUSTER_WF_TYEX_*: the qualifiers of its levels, and whether it is the marked one of two types with one word
+};
+
+// The integer types by their conversion rank (C17 6.3.1.1p1), which isn't their size.
+typedef enum WfRank
+{
+    WF_RANK_BOOL,
+    WF_RANK_CHAR,
+    WF_RANK_SHORT,
+    WF_RANK_INT,
+    WF_RANK_LONG,
+    WF_RANK_LONG_LONG,
+    WF_RANK_INT128,
+} WfRank;
+
+// Of the two integer types that have one size, the one that BUSTER_WF_TYEX_BASE marks: `long long`, or `long` where that
+// has `int`'s size.
+#define BUSTER_WF_RANK_MARKED (BUSTER_WF_TARGET_LONG_BYTES == 8u ? WF_RANK_LONG_LONG : WF_RANK_LONG)
+
+// The integer type of a rank, unqualified. A `char` is `signed char` or `unsigned char`, whichever plain `char` has the
+// word of being plain `char`.
+static inline __attribute__((always_inline)) WfType wf_type_int(WfRank rank, bool is_unsigned)
+{
+    WfType result = {
+        .word = 0u,
+        .code = rank == BUSTER_WF_RANK_MARKED ? BUSTER_WF_TYEX_BASE : 0u,
+    };
+    if (rank == WF_RANK_BOOL)
+    {
+        result.word = wf_ty_bool();
+    }
+    else if (rank == WF_RANK_INT128)
+    {
+        result.word = wf_ty_i128(is_unsigned);
+    }
+    else
+    {
+        const uint32_t size_log2 = rank == WF_RANK_LONG ? (BUSTER_WF_TARGET_LONG_BYTES == 8u ? 3u : 2u) : rank < WF_RANK_LONG ? (uint32_t)rank - 1u : 3u;
+        result.word = wf_ty_scalar(size_log2, is_unsigned);
+    }
+    return result;
+}
+
+// Whether t's word is an integer type's: `_Bool` and __int128 among them, enums as their integer type, and no bit-field.
+static inline bool wf_type_is_int(WfType t)
+{
+    return (t.word & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID | BUSTER_WF_TY_BITFIELD)) == 0u;
+}
+
+// The rank of an integer type.
+static inline WfRank wf_type_rank(WfType t)
+{
+    const uint32_t size_log2 = t.word & BUSTER_WF_TY_SIZE_MASK;
+    const bool marked = (t.code & BUSTER_WF_TYEX_BASE) != 0u;
+    WfRank rank = size_log2 == 3u ? WF_RANK_LONG_LONG : (WfRank)(size_log2 + 1u);
+    if (wf_ty_is_bool(t.word))
+    {
+        rank = WF_RANK_BOOL;
+    }
+    else if (wf_ty_is_i128(t.word))
+    {
+        rank = WF_RANK_INT128;
+    }
+    else if (size_log2 == (BUSTER_WF_TARGET_LONG_BYTES == 8u ? 3u : 2u) && marked == (BUSTER_WF_RANK_MARKED == WF_RANK_LONG))
+    {
+        rank = WF_RANK_LONG;
+    }
+    return rank;
+}
 
 BUSTER_WF_COLD_OZ BUSTER_MAYBE_UNUSED
 static uint32_t wf_ty_ptr_slow_cold(uint32_t base)
@@ -1976,6 +2068,7 @@ struct WfTile
     bool saw_float;
     bool has_amp;
     bool exp_hole; // a signed exponent left WF_TOK_OTHER tokens (wf_parse_int_slow_ext) for wf_intern_tile to drop
+    bool body_pragmas; // a pragma stands inside braces: set by wf_lower_tile (#6139)
     uint32_t dyn_line_count;
     uint32_t dyn_line_idx[BUSTER_WF_MAX_DYN_LINE];
     uint32_t dyn_line_off[BUSTER_WF_MAX_DYN_LINE];
@@ -2782,6 +2875,7 @@ struct WfEngine
     uint8_t trace_on;
     // Fits in existing 4 B padding before fail_reason (#5488): zero field-offset shift.
     uint16_t raw_reloc_count;
+    bool fail_untyped; // the failure is only that the typer has no type for something, which may be right (wf_fail_untyped_cold)
     const char* fail_reason;
     WfTimings stats;
 
@@ -3227,7 +3321,7 @@ struct WfEngine
     uint32_t cur_fn_name_ty;
     // Values of binary128 literals, append-only so a literal's f64_pool index stays valid in every copy of its token
     // (macro expansions, preamble snapshots); grown on the first one (#5600).
-    __float128* f128_lit_pool;
+    WfF128* f128_lit_pool;
     uint32_t f128_lit_count;
     uint32_t f128_lit_cap;
     // The object whose static initializer is being evaluated in data_sec, which its own initializer may name before
@@ -3346,6 +3440,14 @@ struct WfEngine
     // when a deferred struct body is parsed (wf_stack_room_cold, #5443). At the tail so no hot field moves.
     uintptr_t stack_base;
     uintptr_t stack_room;
+    // How often the unit's code has taken the address of a function that it had not defined yet, or of any in the optimizer
+    // (#6106): 0 says that wf_outside_addresses_cold has nothing to do for functions. At the tail so no hot field moves.
+    uint32_t outside_fns;
+    // The operands that wait in the integer constants being read (wf_eval_const_expr_named_cold), WfConsts: one stack for an
+    // expression and those inside its types, `sizeof(int[sizeof(int[...` among them, whose readers call one another. At the
+    // tail so no hot field moves.
+    uint32_t const_waiting;
+    _Alignas(16) uint8_t const_stack[BUSTER_WF_CONST_POOL * BUSTER_WF_CONST_BYTES];
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
@@ -3375,9 +3477,9 @@ static inline uint32_t wf_f64_literal_type(const WfEngine* eng, uint32_t fid)
 }
 
 // The value of a binary128 literal.
-static inline __float128 wf_f64_literal_float128(const WfEngine* eng, uint32_t fid)
+static inline WfF128 wf_f64_literal_float128(const WfEngine* eng, uint32_t fid)
 {
-    __float128 result = 0;
+    WfF128 result = { 0 };
     if (fid < eng->f64_count && eng->f64_kind[fid] == WF_FLOAT_LIT_FLOAT128 && eng->f64_pool[fid] < eng->f128_lit_count)
     {
         result = eng->f128_lit_pool[eng->f64_pool[fid]];
@@ -3398,7 +3500,7 @@ static inline bool wf_f64_literal_is_zero(const WfEngine* eng, uint32_t fid)
         }
         else if (kind == WF_FLOAT_LIT_FLOAT128)
         {
-            const __float128 q = wf_f64_literal_float128(eng, fid);
+            const WfF128 q = wf_f64_literal_float128(eng, fid);
             uint64_t w[2];
             memcpy(w, &q, 16u);
             zero = (w[0] | w[1]) == 0u;
@@ -3415,9 +3517,9 @@ static inline bool wf_f64_literal_is_zero(const WfEngine* eng, uint32_t fid)
     return zero;
 }
 
-static inline long double wf_f64_literal_ldouble(const WfEngine* eng, uint32_t fid)
+static inline WfF80 wf_f64_literal_ldouble(const WfEngine* eng, uint32_t fid)
 {
-    long double result = 0.0L;
+    WfF80 result = { 0 };
     if (fid < eng->f64_count)
     {
         result = wf_ldouble_join(eng->f64_pool[fid], eng->f64_ld_hi[fid]);
@@ -3714,7 +3816,7 @@ BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED static void wf_pre_undo_struct_co
 BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED static void wf_pre_undo_fn_sig_cold(WfEngine* eng, uint32_t sig_idx);
 BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED static void wf_pre_undo_undef_cold(WfEngine* eng, uint32_t mid, uint32_t id);
 BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED static void wf_pre_undo_memb_cold(WfEngine* eng, uint32_t idx, uint32_t ins_w, bool ins_empty);
-BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED static void wf_pre_note_mat_macro_cold(WfEngine* eng, uint32_t saved_src_used, bool saved_has_line);
+BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED static void wf_pre_keep_macro_text_cold(WfEngine* eng, uint32_t saved_src_used, bool saved_has_line);
 
 static inline void wf_set_ident_sym_idx(WfEngine* eng, uint32_t id, uint32_t sym_idx)
 {
@@ -4836,6 +4938,9 @@ struct WfHdrReplayPool
     WfBatchDep tmpl_deps[BUSTER_WF_HR_MAX_TMPL_DEPS];
     WfHdrI64Lit tmpl_i64s[BUSTER_WF_HR_MAX_TMPL_I64S];
     WfHdrF64Lit tmpl_f64s[BUSTER_WF_HR_MAX_TMPL_F64S];
+    // Where those literals are spelled in the VFS arena, for `#` and `##` (#6326); 0 for one without a spelling.
+    uint32_t tmpl_i64_src[BUSTER_WF_HR_MAX_TMPL_I64S];
+    uint32_t tmpl_f64_src[BUSTER_WF_HR_MAX_TMPL_F64S];
     // A depfile's files a variant's recording listed without an hdr_cache entry that replay recreates (#5368): files
     // without a VFS entry (an #include_next'd header), __has_include hits and guard-skipped headers. Their paths are
     // in the VFS arena. Kept only under dep_track; a replay adds them to the unit's dep_extra.
@@ -5014,6 +5119,7 @@ struct WfPreSticky
     uint32_t hwm_asm_str_top;
     uint32_t hwm_hdr_ang;
     uint32_t sticky_src_hwm;
+    uint32_t sticky_i64_src_hwm;
     uint32_t sticky_f64_src_hwm;
     uint32_t sticky_bloom_adds;
     uint32_t undo_bind_cnt;
@@ -5227,13 +5333,18 @@ static void wf_pre_undo_proto_cold(WfEngine* eng, uint32_t id, uint16_t val)
     }
 }
 
+// A sticky reset keeps what a unit parsed or expanded of a preamble's macro: its body's tokens and its plan. So keep what
+// they name as well: the literals' spellings and the text written to the source arena since saved_src_used, such as the
+// string a # made, which the next unit would write over (#6326).
 BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED
-static void wf_pre_note_mat_macro_cold(WfEngine* eng, uint32_t saved_src_used, bool saved_has_line)
+static void wf_pre_keep_macro_text_cold(WfEngine* eng, uint32_t saved_src_used, bool saved_has_line)
 {
     WfPrePool* const pool = eng->pre_pool;
-    if (eng->last_pre_ent != NULL && pool != NULL && eng->f64_count > pool->sticky.sticky_f64_src_hwm)
+    if (eng->last_pre_ent != NULL && pool != NULL)
     {
-        pool->sticky.sticky_f64_src_hwm = eng->f64_count;
+        WfPreSticky* const st = &pool->sticky;
+        st->sticky_i64_src_hwm = eng->i64_count > st->sticky_i64_src_hwm ? eng->i64_count : st->sticky_i64_src_hwm;
+        st->sticky_f64_src_hwm = eng->f64_count > st->sticky_f64_src_hwm ? eng->f64_count : st->sticky_f64_src_hwm;
     }
     if ((!saved_has_line && eng->pp_has_line_macros) || eng->failed)
     {

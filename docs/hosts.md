@@ -5,8 +5,8 @@ This is a design. Buster's own programs run only on Linux x86-64, on CPUs with a
 targets](targets.md), and [#5672](https://github.com/buster14a/buster/issues/5672) the AVX2 version, whose first two
 steps are merged: the check at the start, and flags that match it.
 
-**Status.** Nothing of [the steps](#the-steps) is built yet. Each gets an issue that a session can start from, and
-the owner starts the sessions.
+**Status.** Of [the steps](#the-steps) Host 5 is built ([#6274](https://github.com/buster14a/buster/issues/6274)). Each of
+the others gets an issue that a session can start from, and the owner starts the sessions.
 
 **What is measured and what is planned.** Counts of the source are from `main` at `a4b4b48f`. Times are the Ryzen 7
 9700X's unless the text says otherwise, and each estimate says that it is one.
@@ -204,7 +204,7 @@ directory, addresses, padding or uninitialized bytes, hash seeds, or the C rules
 - **Line endings:** nothing stops Git on Windows from rewriting every sample with CRLF today. A `.gitattributes` rule in
   Mod 2 does.
 
-**Constants** are folded with the host's own number formats today, so other hosts would silently write other objects:
+**Constants** can't be folded with the host's own number formats, or other hosts would silently write other objects:
 
 | | Linux x86-64 | Linux on Arm | macOS on Arm | Windows |
 | --- | --- | --- | --- | --- |
@@ -213,19 +213,17 @@ directory, addresses, padding or uninitialized bytes, hash seeds, or the C rules
 | `long` | 64-bit | 64-bit | 64-bit | 32-bit |
 | plain `char` | signed | unsigned | signed | signed |
 
-- **[The types design](c-types-and-constants.md#what-the-target-and-the-host-decide) has the answer:** `WfF80` and
-  `WfF128`, functions for all arithmetic, and their rules. On Linux x86-64 they are the native types. Elsewhere they use
-  integer arithmetic, which is the real work.
-- **Host 5 completes the rules first:** hexadecimal and decimal parsing, conversions between the formats and integers,
-  comparisons, complex multiplication and division, and the bytes of both formats, x87's padding included. Then it
-  evaluates Berkeley SoftFloat and compiler-rt's binary128 routines, whose licenses fit, before writing any of its own.
-- **One arithmetic for everyone:** the lexer, the constants of
-  [#6202](https://github.com/buster14a/buster/issues/6202)'s slice C1, the IR and its interpreters, and later the C++
-  and Rust evaluators. C1, Host 5 and [Target 1](targets.md#the-steps) meet there. Whoever comes first builds the names
-  and functions on today's native types, and the others go on from there.
+- **[The types design](c-types-and-constants.md#what-the-target-and-the-host-decide) has the answer:** `WfReal`, functions
+  for all arithmetic in integer code, their rules, and why neither Berkeley SoftFloat nor compiler-rt was taken over. Host 5
+  built them, `c_wavefront_number.{h,c}`.
+- **One arithmetic for everyone:** the lexer, today's folding, the IR and both its interpreters have it. The constants of
+  [#6202](https://github.com/buster14a/buster/issues/6202)'s slice C1, [Target 1](targets.md#the-steps) and later the C++ and
+  Rust evaluators go on from there.
+- **The interpreters** compute `long double` as x87 does at run time, NaNs included, on every host (`wf_interp_x87`). Their
+  `float` and `double` are the host's, whose NaNs can have another sign on Arm. Host 7 has to look at that where it compares
+  results. And `printf` of a `long double` needs x87's format, or they refuse it by name.
 - **The compiler's modules build with `-fsigned-char -ffp-contract=off`** on every host. The linker keeps
-  `-funsigned-char`. On x86-64 the first is the default already, and the second changes one cold function,
-  `wf_float_val_cx_binop_cold`, which C1 deletes. Until then it is a listed exception.
+  `-funsigned-char`. On x86-64 the first is the default already, and neither changes a byte of the three programs.
 
 ## CI
 
@@ -266,7 +264,7 @@ fault. Issues name [entries of the inventory](structure.md#the-inventory), which
 | **Host 2** | Host 1 | The AVX2 version of `buster-ld`, and of the programs that hold the linker's tests | The linker's whole inventory and TSan pass at `v3`, and so does `wf_gates` with its own linker. Linked files match. Until then the linker's checks run on Zen 5 only |
 | **Host 3** | Host 1, Host 2, Mod 5 | One file with both programs, and `./build.sh dist`. **This ships AVX2** | The prototype's checks pass. It compiles and links under QEMU's Haswell and on a runner without AVX-512. Every CPU in [the table](#one-file-with-two-programs) gets its version or its refusal. Two comparisons of the Zen 5 program hold: before and after the loader's code the engine's *code* is the same and none of its functions moves, and with another AVX2 program everything that the kernel loads is byte-identical, but for the header's three fields about sections. One full comparison shows no loss |
 | **Host 4** | Host 2 | What AVX2 costs in each stage, the ceiling, and the ranked list | The list is posted, and the owner has picked. Each pick gets its own issue |
-| **Host 5** | – | 80- and 128-bit constants computed the same way on every host | They match x87, libgcc and glibc. Forced on x86-64, objects are identical. The Zen 5 version's *code* is the same, with one listed exception |
+| **Host 5** | – | 80- and 128-bit constants computed the same way on every host | They match x87, libgcc and glibc. Forced on x86-64, objects are identical. The Zen 5 version's *code* is the same, but for what replaced the C library's parser, and complex `*` and `/` |
 | **Host 6** | Mod 3, this document | The portable half of the system layer | The Zen 5 version's *code* is the same. A build that forces the portable paths passes every gate |
 | **Host 7** | Host 1, Host 5, Host 6, Mod 6 | Linux on Arm, and `SOURCE_DATE_EPOCH`. `--sysroot`, unless Target 4 has built it | The same objects, messages and exit statuses as on Linux x86-64. ASan and UBSan are clean. A CPU without AES or CRC32 is refused by name |
 | **Host 8** | Host 7 | macOS on Apple chips | The same objects, messages and exit statuses |
@@ -293,8 +291,6 @@ fault. Issues name [entries of the inventory](structure.md#the-inventory), which
   Today the start code takes `--host-tier=v3` out of the arguments, so it has to be handed on to `buster-opt`, and a Zen
   5 daemon may not serve an AVX2 client. Under `gdb` and `perf` the program runs to its end with the same result.
   Function names aren't required there, since Host 1's program with the AVX2 version alone has them.
-- **Host 5.** If it is done before Mod 1, it compares the code itself, and Mod 1 takes over its exception. Its parser
-  also replaces `strtod`, which the lexer calls for long and hexadecimal literals, because C libraries may differ there.
 
 ## Risks
 
@@ -302,7 +298,6 @@ fault. Issues name [entries of the inventory](structure.md#the-inventory), which
 | --- | --- | --- |
 | Whether the loader works, and costs Zen 5 nothing | Host 3's prototype, which can start at once | The `memfd` or another design, and that choice is the owner's. Nothing else waits for it |
 | The AVX2 version's speed | Host 1 | It ships anyway. Host 4 ranks what to write by hand |
-| How much work the number types are | Host 5's rules | An existing library instead of our own code |
 | Whether LLVM 23.1.4 has downloads for Linux on Arm and for macOS. Those for Windows [exist](https://github.com/llvm/llvm-project/releases) for both CPUs | The start of Host 7 and 8 | The images' own clang, without our hidden `-mllvm` flags. The checks compare what Buster writes, not how it was built |
 | Whether five hosts keep up on every pull request | Host 8, from the times and the waits | GitHub can raise the limit on request. Moving a host to the queue alone would change a decision, so the owner makes it |
 

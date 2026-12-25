@@ -25,5 +25,3 @@
 #6172	-	when	a new enumerator	right	after	after-a-held-back-one
 #6172	-	when	a new typedef	right	after	after-a-held-back-one
 #6172	-	when	a new struct	right	after	after-a-held-back-one
-#5996	-	into	g_##s	right	builtin
-#5996	-	into	*p_##s	right	builtin
