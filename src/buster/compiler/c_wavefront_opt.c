@@ -1070,6 +1070,7 @@ static void wf_opt_reset_unit_cold(WfEngine* eng)
         s->tok_longest = 0u;
         s->fn_count = 0u;
         s->always_inline = false;
+        s->weak_in_body = false;
         s->param_used = 0u;
         s->line_span_used = 0u;
         s->name_count = 0u;
@@ -4662,6 +4663,21 @@ static void wf_opt_capture_pragmas_cold(WfEngine* eng, uint32_t* datas, uint32_t
     wf_take_body_pragmas_cold(eng, datas, body_start, count);
 }
 
+// Whether one of a body's names is `weak`, as in `extern int x __attribute__((weak));`. The body has an attribute.
+BUSTER_WF_COLD
+static bool wf_opt_body_names_weak_cold(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t count)
+{
+    bool found = false;
+    for (uint32_t i = 0u; i < count && !found; i += 1u)
+    {
+        const uint32_t id = kinds[i] == WF_TOK_IDENT ? datas[i] : 0u;
+        const uint32_t len = id != 0u ? eng->ident_str_len[id] : 0u;
+        const char* const name = (const char*)wf_ident_ptr(eng, id);
+        found = (len == 4u && memcmp(name, "weak", 4u) == 0) || (len == 8u && memcmp(name, "__weak__", 8u) == 0);
+    }
+    return found;
+}
+
 // Capture a defined function persistently into WfOptUnitStore (Opt-1.2 + Opt-1.3).
 // Copies packed 5 B/tok body (64B-aligned with zero tail sentinel for in-place AVX-512 replay),
 // source-line spans, parameter WfOptTypes + symbol IDs, return WfOptType, attributes,
@@ -4737,10 +4753,18 @@ static bool wf_opt_capture_fn_cold(
             uint8_t fp_contract = opt->cur_fp_contract;
             uint8_t fenv_access = opt->cur_fenv_access;
             const __m512i v_pragma = _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK);
+            const __m512i v_attribute = _mm512_set1_epi8((char)WF_TOK_KW_ATTRIBUTE);
             __mmask64 pragmas = 0u; // or a stale byte past the body, in the store's padding
+            __mmask64 attributes = 0u; // the same
             for (uint32_t i = 0u; i < tok_count; i += 64u)
             {
-                pragmas |= _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(s->tok_kind + toff + i)), v_pragma);
+                const __m512i v = _mm512_loadu_si512((const void*)(s->tok_kind + toff + i));
+                pragmas |= _mm512_cmpeq_epi8_mask(v, v_pragma);
+                attributes |= _mm512_cmpeq_epi8_mask(v, v_attribute);
+            }
+            if (BUSTER_UNLIKELY(attributes != 0u))
+            {
+                s->weak_in_body = s->weak_in_body || wf_opt_body_names_weak_cold(eng, s->tok_kind + toff, s->tok_data + doff, tok_count);
             }
             if (BUSTER_UNLIKELY(pragmas != 0u))
             {

@@ -79,6 +79,7 @@ static bool b2x_compile(B2xCode* code, const WfOptModule* mod)
     const size_t cap = UINT64_C(256) << 20;
     code->soa_ok = wf_b2_soa_build_from_mod(mod, &code->soa, cap);
     code->work_ok = code->soa_ok && wf_b2_work_init(&code->work, cap);
+    code->work.syms = mod->syms;
     bool ok = code->work_ok && wf_opt_ir_arena_init(&code->arena, cap);
     code->outs = ok ? (WfOptB2FuncOut*)wf_opt_ir_arena_zalloc(&code->arena, ((size_t)mod->func_count + 1u) * sizeof(WfOptB2FuncOut), 64u) : NULL;
     ok = ok && code->outs != NULL;
