@@ -4786,6 +4786,34 @@ static bool wf_bind_fn_is_open(const WfEngine* eng, WfBind b)
            (sig != 0u && sig <= eng->fn_sig_count && eng->fn_sigs[sig].nparams == 0u && wf_fn_sig_is_variadic(&eng->fn_sigs[sig]));
 }
 
+// Whether the function id has a prototype. The composite type of its declarations has the one that any of them gives (C17
+// 6.2.7p3), so `long f();` behind `long f(long);` takes nothing back, and in the other order it is completed.
+BUSTER_WF_PRESERVE_COLD_OZ
+static bool wf_fn_has_prototype_cold(const WfEngine* eng, uint32_t id)
+{
+    const WfBind b = eng->binds[id];
+    const uint32_t waits = eng->fn_proto_idx[id];
+    return wf_bind_sym_kind(b) == WF_SYM_FUNC && (waits != 0u ? eng->lazy_protos[waits].tok_len != 0u : !wf_bind_fn_is_open(eng, b));
+}
+
+// Whether calls of the function id stay as they are behind one more declaration of it, with a prototype if GIVES_ONE.
+BUSTER_WF_PRESERVE_COLD_OZ
+static bool wf_fn_keeps_type_cold(WfEngine* eng, uint32_t id, bool gives_one)
+{
+    bool keeps = !gives_one;
+    if (gives_one && wf_fn_has_prototype_cold(eng, id))
+    {
+        const WfBind b = eng->binds[id];
+        keeps = eng->fn_proto_idx[id] == 0u && (eng->ident_sym_idx[id] != 0u || wf_bind_fn_sig(b) != 0u || wf_bind_fn_p64_mask(b) != 0u);
+    }
+    else if (gives_one)
+    {
+        // The functions that are waiting call it without one.
+        wf_flush_queued_fns(eng);
+    }
+    return keeps;
+}
+
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_ty_fnptr_fn_bind_cold(WfEngine* eng, uint32_t id, WfBind bind)
 {

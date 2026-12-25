@@ -265,6 +265,9 @@ Part of [the wavefront guide](wavefront.md).
   of real parts and of unsigned bit-fields.
 - `deep_pointers.c` ([#6077](https://github.com/buster14a/buster/issues/6077)): pointers of eight to twelve levels, and of five and
   six to a function, which a type's word can't count: read, written, stepped, passed and compared, and the qualifiers of each level.
+- `prototypes.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): functions that are declared more than once, with a
+  prototype, without one, by a typedef, in a list, in a block and by an old-style definition, in 52 orders: whether a call converts its
+  argument, and what `_Generic` says; then every kind of parameter, and `float` and `char` that an old-style definition gets as such.
 - `function_step.c` ([#6169](https://github.com/buster14a/buster/issues/6169)): steps over functions, which are of 1 byte, from a name, a pointer,
   a member, a `?:`, `+=`, `++` and a difference, and of 8 over a pointer to a function. It is linked with `-pie`, too.
 - `members.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 133 values about members of structs and unions, one after the other

@@ -28344,7 +28344,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                 const WfBind prev_fb = eng->binds[vid];
                 const uint32_t req = wf_decl_req_align(eng, wf_type_make(dty, dex));
                 wf_expect(eng, p >= stmt_semi || kinds[p] == WF_TOK_COMMA, p);
-                if (wf_bind_sym_kind(prev_fb) != WF_SYM_FUNC)
+                if (wf_bind_sym_kind(prev_fb) != WF_SYM_FUNC || !wf_fn_has_prototype_cold(eng, vid))
                 {
                     const WfBind fb = wf_bind_block_fn_type_cold(eng, vid, dty);
                     const WfTypeCode result_code = wf_type_result(eng, wf_type_make(dty, dex)).code;
@@ -28378,7 +28378,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                     const WfBind prev_fb = eng->binds[vid];
                     const uint32_t lead_req = eng->decl_req_align;
                     eng->vm_eval = false;
-                    if (wf_bind_sym_kind(prev_fb) != WF_SYM_FUNC)
+                    if (wf_bind_sym_kind(prev_fb) != WF_SYM_FUNC || !wf_fn_has_prototype_cold(eng, vid))
                     {
                         const WfBind fb = wf_bind_block_proto_cold(eng, vid, dty, params, stmt_semi);
                         if (prev_fb != 0u)
@@ -33637,15 +33637,14 @@ static uint32_t wf_try_defer_inline_lazy_cold(
             }
         }
         const bool already_final =
-            (prev_is_fn && prev_pidx == 0u && !prev_is_var &&
+            (prev_is_fn && prev_pidx == 0u && !prev_is_var && prev_sig != BUSTER_WF_FUNC_OPEN_SIG &&
              wf_val_type(prev_b) == base_ty &&
              (eng->ident_sym_idx[name_id] != 0u || prev_sig != 0u || wf_bind_fn_p64_mask(prev_b) != 0u));
         const bool ret_special = wf_ty_is_float(base_ty) || wf_ty_is_bool(base_ty) ||
                                  wf_ty_is_i128(base_ty) || wf_ty_is_ldouble(base_ty) ||
                                  ((base_ty & BUSTER_WF_TY_STRUCT) != 0u && (base_ty & BUSTER_WF_TY_PTR_MASK) == 0u);
         const bool no_params = (plen == 0u) || (plen == 1u && kinds[ps] == WF_TOK_KW_VOID);
-        // `f() {` gives no prototype, and keeps the one that an earlier `f(void);` gave (C17 6.2.7p3).
-        const bool open = plen == 0u && !(prev_pidx == 0u && wf_bind_fn_takes_none(prev_b));
+        const bool open = plen == 0u && !wf_fn_has_prototype_cold(eng, name_id);
 #if BUSTER_WF_OPT
         if (wf_opt_should_capture(eng))
         {
@@ -33662,7 +33661,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                     }
                     if (ret_special || prev_sig != 0u)
                     {
-                        wf_bind_func_sig_cold(eng, name_id, base_ty, NULL, NULL, 0u, false, kept_linkage);
+                        wf_bind_func_sig_cold(eng, name_id, base_ty, NULL, NULL, 0u, open, kept_linkage);
                     }
                     else
                     {
@@ -33724,7 +33723,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                 }
                 if (ret_special || prev_sig != 0u)
                 {
-                    wf_bind_func_sig_cold(eng, name_id, base_ty, NULL, NULL, 0u, false, kept_linkage);
+                    wf_bind_func_sig_cold(eng, name_id, base_ty, NULL, NULL, 0u, open, kept_linkage);
                 }
                 else
                 {
@@ -35128,6 +35127,34 @@ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
     }
 }
 
+// Around a declaration in a block that binds the function name_id: what is bound outside, which gets its binding back. If that
+// is the same function without a prototype, the block's declaration takes no signature from it, only its linkage.
+BUSTER_WF_COLD_OZ
+static WfBind wf_bind_block_begin_cold(WfEngine* eng, uint32_t name_id)
+{
+    if (wf_bind_sym_kind(eng->binds[name_id]) == WF_SYM_FUNC)
+    {
+        wf_materialize_fn_proto_cold(eng, name_id);
+    }
+    const WfBind prev = eng->binds[name_id];
+    if (wf_bind_sym_kind(prev) == WF_SYM_FUNC)
+    {
+        wf_set_bind(eng, name_id, 0u);
+    }
+    return prev;
+}
+
+BUSTER_WF_COLD_OZ
+static WfBind wf_bind_block_end_cold(WfEngine* eng, uint32_t name_id, WfBind prev)
+{
+    const WfBind result = eng->binds[name_id] | (wf_bind_sym_kind(prev) == WF_SYM_FUNC ? prev & BUSTER_WF_FUNC_LINKAGE_MASK : 0u);
+    if (prev != 0u)
+    {
+        wf_set_bind(eng, name_id, prev);
+    }
+    return result;
+}
+
 // A function first declared at block scope (`int g(signed char);` in a body) keeps its parameter list too, parsed where
 // it stands so that the block's typedefs and tags resolve, and its calls convert their arguments (#5557). Returns the
 // binding without leaving it in place when name_id names something else; an empty list stays unprototyped.
@@ -35148,13 +35175,9 @@ static WfBind wf_bind_block_proto_cold(WfEngine* eng, uint32_t name_id, uint32_t
         eng->last_type_code = prev_last_ex;
         if (!eng->failed)
         {
-            const WfBind prev = eng->binds[name_id];
+            const WfBind prev = wf_bind_block_begin_cold(eng, name_id);
             wf_bind_fn_proto_params_cold(eng, name_id, ret_type, &pr);
-            result = eng->binds[name_id];
-            if (prev != 0u)
-            {
-                wf_set_bind(eng, name_id, prev);
-            }
+            result = wf_bind_block_end_cold(eng, name_id, prev);
         }
     }
     return result;
@@ -35215,13 +35238,9 @@ static WfBind wf_bind_block_fn_type_cold(WfEngine* eng, uint32_t name_id, uint32
     }
     else
     {
-        const WfBind prev = eng->binds[name_id];
+        const WfBind prev = wf_bind_block_begin_cold(eng, name_id);
         wf_bind_func_sig_cold(eng, name_id, ret_type, ptys, idents, nparams, is_variadic, 0u);
-        result = eng->binds[name_id];
-        if (prev != 0u)
-        {
-            wf_set_bind(eng, name_id, prev);
-        }
+        result = wf_bind_block_end_cold(eng, name_id, prev);
     }
     return result;
 }
@@ -35236,6 +35255,28 @@ static uint64_t wf_kr_float_mask_cold(const uint32_t* ptys, uint32_t nparams)
         if (wf_ty_is_float(ptys[a]) && !wf_ty_is_f64(ptys[a]))
         {
             mask |= UINT64_C(1) << a;
+        }
+    }
+    return mask;
+}
+
+// Those of the function id that its prototype doesn't pass as float. Such a prototype and definition aren't compatible (C17
+// 6.7.6.3p15), but clang and gcc take them and let the prototype decide.
+BUSTER_WF_COLD_OZ
+static uint64_t wf_kr_promoted_mask_cold(WfEngine* eng, uint32_t id, uint64_t mask)
+{
+    if (mask != 0u)
+    {
+        wf_materialize_fn_proto_cold(eng, id);
+        const uint32_t sig_idx = wf_bind_fn_call_sig(eng->binds[id]);
+        if (sig_idx != 0u && sig_idx <= eng->fn_sig_count)
+        {
+            const WfFnSig* const sig = &eng->fn_sigs[sig_idx];
+            for (uint32_t a = 0u; a < sig->nparams && a < 64u; a += 1u)
+            {
+                const uint32_t pty = wf_fn_sig_param_type(eng, sig, a);
+                mask &= wf_ty_is_float(pty) && !wf_ty_is_f64(pty) ? ~(UINT64_C(1) << a) : ~UINT64_C(0);
+            }
         }
     }
     return mask;
@@ -35561,12 +35602,16 @@ static uint32_t wf_lower_global_fn_proto_cold(WfEngine* eng, uint32_t p, uint32_
         .dst_ptys = eng->param_types_ext,
     };
     (void)wf_parse_fn_params_cold(eng, item->fn_lparen + 1u, count, ret_ty, &pr);
-    const uint16_t prev_pidx = eng->fn_proto_idx[name];
-    if (BUSTER_UNLIKELY(prev_pidx != 0u))
+    const bool keeps = pr.nparams == 0u && pr.is_variadic && wf_fn_has_prototype_cold(eng, name);
+    if (BUSTER_UNLIKELY(eng->fn_proto_idx[name] != 0u && !keeps))
     {
         wf_set_fn_proto_idx(eng, name, 0u);
     }
-    if (BUSTER_UNLIKELY(pr.has_special || pr.record_sig || pr.is_variadic))
+    if (keeps)
+    {
+        wf_set_bind(eng, name, prev_b | keep_hi);
+    }
+    else if (BUSTER_UNLIKELY(pr.has_special || pr.record_sig || pr.is_variadic))
     {
         wf_bind_func_sig_cold(eng, name, ret_ty, eng->param_types_ext, eng->param_ids_ext, pr.nparams, pr.is_variadic, keep_hi);
     }
@@ -35707,7 +35752,7 @@ static void wf_bind_fn_typedef_decl_cold(WfEngine* eng, uint32_t name_id, uint32
             }
             wf_set_bind(eng, name_id, eng->binds[target]);
         }
-        else if (prev_is_fn)
+        else if (prev_is_fn && ((nparams == 0u && is_variadic) || wf_fn_has_prototype_cold(eng, name_id)))
         {
             if ((prev_b & BUSTER_WF_FUNC_LINKAGE_MASK) != keep_hi)
             {
@@ -35716,6 +35761,10 @@ static void wf_bind_fn_typedef_decl_cold(WfEngine* eng, uint32_t name_id, uint32
         }
         else
         {
+            if (eng->fn_proto_idx[name_id] != 0u)
+            {
+                wf_set_fn_proto_idx(eng, name_id, 0u);
+            }
             wf_bind_func_sig_cold(eng, name_id, ret_ty, ptys, idents, nparams, is_variadic, keep_hi);
         }
         if (BUSTER_UNLIKELY(eng->decl_alias_target_id != 0u))
@@ -36867,9 +36916,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                             wf_flush_queued_fns(eng);
                                         }
                                         const uint16_t prev_pidx = eng->fn_proto_idx[name_id];
-                                        const bool already_final =
-                                            (prev_is_fn && prev_pidx == 0u &&
-                                             (eng->ident_sym_idx[name_id] != 0u || wf_bind_fn_sig(prev_b) != 0u || wf_bind_fn_p64_mask(prev_b) != 0u));
+                                        const bool already_final = prev_is_fn && wf_fn_keeps_type_cold(eng, name_id, plen != 0u);
                                         bool deferred_ok = already_final;
                                         if (already_final)
                                         {
@@ -37097,23 +37144,29 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                         wf_opt_name_changes(eng, name_id);
                     }
 #endif
-                    if (BUSTER_UNLIKELY(prev_pidx != 0u))
+                    const bool open_definition = kr_definition || plen_def == 0u;
+                    const bool keeps_prototype = open_definition && wf_fn_has_prototype_cold(eng, name_id);
+                    if (BUSTER_UNLIKELY(prev_pidx != 0u && !(kr_definition && keeps_prototype)))
                     {
                         wf_set_fn_proto_idx(eng, name_id, 0u);
                     }
-                    if (BUSTER_UNLIKELY(kr_definition))
+                    if (BUSTER_UNLIKELY(kr_definition && keeps_prototype))
                     {
-                        // An old-style definition has no prototype: calls apply the default argument promotions,
-                        // while the body keeps the declared parameter types (and float receives promoted double).
+                        kr_float_mask = wf_kr_promoted_mask_cold(eng, name_id, kr_float_mask);
+                        wf_set_bind_inline(eng, name_id, eng->binds[name_id] | keep_hi);
+                    }
+                    else if (BUSTER_UNLIKELY(kr_definition || (open_definition && !keeps_prototype && has_special_param)))
+                    {
+                        // An old-style definition has no prototype, `double f() {` neither: calls apply the default argument
+                        // promotions, while the body keeps the declared parameter types (and float receives promoted double).
                         wf_bind_func_sig_cold(eng, name_id, base_ty, NULL, NULL, 0u, true, keep_hi);
                     }
                     else if (BUSTER_UNLIKELY(has_special_param || record_sig || is_variadic))
                     {
                         wf_bind_func_sig_cold(eng, name_id, base_ty, dst_ptys, dst_pids, nparams, is_variadic, keep_hi);
                     }
-                    else if (plen_def == 0u && !(prev_pidx == 0u && wf_bind_fn_takes_none(prev_fb)))
+                    else if (plen_def == 0u && !keeps_prototype)
                     {
-                        // `f() {` gives no prototype, and keeps the one that an earlier `f(void);` gave (C17 6.2.7p3).
                         wf_set_bind_inline(eng, name_id, wf_bind_func_open(base_ty) | keep_hi);
                     }
                     else if (nparams != 0u || (prev_fb_is_fn && wf_bind_fn_sig(prev_fb) != 0u))

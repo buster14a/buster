@@ -5044,6 +5044,10 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a local declaration of a function with no earlier one");
     }
+    else if (d->is_fn_proto && d->params != 0u && kinds[d->params + 1u] != WF_TOK_RPAREN && !wf_fn_has_prototype_cold(eng, v_id))
+    {
+        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a local declaration that gives a function its prototype");
+    }
     else if (ds->is_extern || d->is_fn_proto)
     {
         if (v_id != 0u && !d->is_fn_proto)
@@ -5887,8 +5891,9 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
                 wf_check_object_type(eng, pwty, BUSTER_WF_INCOMPLETE_PARAM);
                 const uint32_t cls = ir_ty == WF_IR_TY_AGG ? wf_b1_abi_class(&fc, pwty, WF_B1_ABI_ARGUMENT, &agg_sz) : 0u;
                 // An old-style definition's argument arrives after the default promotions (#5882, #5926), and is converted
-                // to the parameter's type as if by assignment (C17 6.9.1p10).
-                const uint32_t abi_wty = old_style ? wf_b1_default_arg_wty(pwty) : pwty;
+                // to the parameter's type as if by assignment (C17 6.9.1p10). An earlier prototype may pass a float as one.
+                const bool as_float = wf_ty_is_float(pwty) && !wf_ty_is_f64(pwty) && pi < 64u && (fn->kr_float_mask >> pi & 1u) == 0u;
+                const uint32_t abi_wty = old_style && !as_float ? wf_b1_default_arg_wty(pwty) : pwty;
                 const uint8_t abi_ty = wf_b1_ir_ty_from_wfty(eng, abi_wty);
                 p_irtys[pi] = abi_ty;
                 p_aggs[pi] = agg_sz;
