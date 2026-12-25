@@ -809,6 +809,11 @@ static const EqPair eq_pairs[] = {
     { "ordered_halves", 'o', "long ordered_halves(unsigned long* p) { return *p + ext_a(); }", "long ordered_halves(unsigned long* p) { unsigned long v = *(unsigned*)p; int b = ext_a(); return (v | (unsigned long)((unsigned*)p)[1] << 32) + b; }" },
     { "ordered_store", 'o', "int ordered_store(int* p, int* q) { *p = 1; return *q; }", "int ordered_store(int* p, int* q) { int v = *q; *p = 1; return v; }" },
     { "ordered_bad", '!', "void ordered_bad(int* p) { ext_two(*p, ext_a()); }", "void ordered_bad(int* p) { int b = ext_a(); ext_two(*p + 1, b); }" },
+    // A table of labels with null entries behind them, compared with null in memory and in a register.
+    { "labels_null", '=', "int labels_null(int i) { static void* const t[4] = { &&a, &&b }; if (t[i] == 0) return 3; goto *t[i]; a: return 1; b: return 2; }",
+      "int labels_null(int i) { static void* const t[4] = { &&a, &&b }; void* const p = t[i]; if (p == 0) return 3; goto *p; a: return 1; b: return 2; }" },
+    { "labels_null_bad", '!', "int labels_null_bad(int i) { static void* const t[4] = { &&a, &&b }; if (t[i] == 0) return 3; goto *t[i]; a: return 1; b: return 2; }",
+      "int labels_null_bad(int i) { static void* const t[4] = { &&a, &&b }; void* const p = t[i]; if (p == 0) return i; goto *p; a: return 1; b: return 2; }" },
     // And the first values of objects by themselves, with all that they lead to.
     { "data_literal", '=', "int* data_literal = (int[]){ 1, 2, 3 };", "int* data_literal = (int[]){ 1, 2, 3 };" },
     { "data_literal_bad", '!', "int* data_literal_bad = (int[]){ 1, 2, 3 };", "int* data_literal_bad = (int[]){ 1, 2, 4 };" },
