@@ -333,7 +333,6 @@ struct WfOptCaptureStats
     uint64_t capture_total_bytes;
 };
 
-#define BUSTER_WF_OPT_MAX_FNS BUSTER_WF_MAX_IDENTS // each has a name, and only pages that are written take memory (#6396)
 #define BUSTER_WF_OPT_MAX_PARAMS 262144u
 #define BUSTER_WF_OPT_MAX_LINE_SPANS 262144u
 #define BUSTER_WF_OPT_MAX_NAME_LOG 524288u

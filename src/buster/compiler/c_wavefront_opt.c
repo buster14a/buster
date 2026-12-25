@@ -780,7 +780,7 @@ static bool wf_opt_init_cold(WfEngine* eng, WfOptCtx* opt, const WfOptCfg* cfg)
     WfOptUnitStore* const s = &opt->store;
     s->tok_cap = BUSTER_WF_OPT_TOK_CAP_DEFAULT;
     s->tok_huge = use_huge;
-    s->fn_cap = BUSTER_WF_OPT_MAX_FNS;
+    s->fn_cap = BUSTER_WF_MAX_IDENTS; // each has a name, and only pages that are written take memory (#6396)
     s->param_cap = BUSTER_WF_OPT_MAX_PARAMS;
     s->line_span_cap = BUSTER_WF_OPT_MAX_LINE_SPANS;
     s->name_cap = BUSTER_WF_OPT_MAX_NAME_LOG;
