@@ -224,6 +224,8 @@ static void foreign_driver_test_version_nodes(ForeignTestTally* tally, const cha
         { "V1 { local: *; }; V2 { } V1;", "t", "" },
         // The script can't give a version that a definition has to the plain one, too.
         { "V1 { global: f; }; V2 { } V1;", "p 1", "f@V1 " },
+        // Two names, as there is no f@@V1. Which of them a program's f@V1 gets depends on the loader.
+        { "V1 { }; V2 { } V1;", "p 1", "f f@V1 " },
     };
     static const char* const lanes[] = { "--lanes=1", "--lanes=3" };
     static const char* const names[] = { "f" };
@@ -256,8 +258,6 @@ static void foreign_driver_test_version_places(ForeignTestTally* tally, const ch
         { "1 v", "f", 11 },   { "v 1", "f", 11 },   { "1 v", "f@V1", 11 }, { "o v", "f", 17 }, { "o v", "f@V1", 17 }, { "o d", "f@V1", 16 }, { "1 2", "f@V1", 11 }, { "1 2", "f", 12 },
         { "v 2", "f", 12 },   { "w t", "f", 15 },   { "w t", "f@V2", 15 }, { "p w", "f", 14 }, { "p v", "f@V1", 14 }, { "1 d", "f", 0 },     { "d 1", "f", 0 },     { "p 1 v", "f", 0 },
         { "v 1 p", "f", 0 },  { "p d", "f", 0 },
-        // The loader takes a name without a version for any version, and the plain f comes first, whichever linker made the two.
-        { "p 1", "f@V1", 14 },
     };
     static const char script[] = "V1 { }; V2 { } V1;\n";
     static const char* const flags[] = { "-O1", "-fPIC" };
