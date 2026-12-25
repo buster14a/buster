@@ -339,7 +339,8 @@ white space (C17 5.1.1.2, 6.10p2). `T((mov r0, #1))` has none, and `int t = 2; #
   `wf_pp_mac_arity` packs what a macro takes in a byte of its `WfMacFast`. A variadic macro may leave out its last argument. Where
   `, ##__VA_ARGS__` took the comma away, clang accepts one argument less and gcc doesn't; this engine refuses it.
 - **Fixtures:** `values/dollar_names.c` and `values/operand_blanks.c` at every tile target from 16 to 80, the `values` suite's
-  `macro arguments` rows, and `wf_pptok`'s spellings and its `live-operator`, `live-range` and `name` places.
+  `macro arguments` rows and its calls that end beside the 16th, 32nd, 48th and 64th token (`wf_vl_call_edge`, both drivers), and
+  `wf_pptok`'s spellings and its `live-operator`, `live-range` and `name` places.
 
 ## The form of a condition (#5916)
 

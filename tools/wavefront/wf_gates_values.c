@@ -3535,6 +3535,164 @@ static void wf_vl_braces(WfFx* fx)
     }
 }
 
+// count tokens of an argument: a group in parentheses with commas in it over all of them, groups side by side, or a group at the end.
+static void wf_vl_call_argument(FILE* fp, uint32_t count, uint32_t shape)
+{
+    const char* const groups = "((,))";
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        char c = '1';
+        if (shape == 0u && count >= 2u)
+        {
+            c = i == 0u ? '(' : (i == count - 1u ? ')' : ',');
+        }
+        else if (shape == 1u && i < count / 5u * 5u)
+        {
+            c = groups[i % 5u];
+        }
+        else if (shape == 2u && count >= 3u && i >= count - 3u)
+        {
+            c = "(,)"[i - (count - 3u)];
+        }
+        fprintf(fp, " %c", c);
+    }
+}
+
+// Macro calls whose `)`, last comma and inner parentheses are beside the edge-th token behind the `(` (#6198): the search for a call's
+// end reads 64 tokens at once in lanes of 16, and longer calls in a loop. Each has none, one or two commas outside inner parentheses,
+// also with nothing before or behind the last, and another call behind it, whose comma doesn't count. Each macro that takes as many
+// arguments must be replaced and leave the tokens behind the call, in both drivers. One that doesn't, in turn, must be refused by
+// both, as by clang.
+static void wf_vl_call_edge(WfFx* fx, uint32_t edge)
+{
+    // The commas that each macro's calls have: at least low and at most high. None of them uses its arguments.
+    static const struct
+    {
+        const char* parameters;
+        uint32_t low;
+        uint32_t high;
+    } macros[] = { { "a", 0u, 0u }, { "a, b", 1u, 1u }, { "a, b, c", 2u, 2u }, { "...", 0u, 9u }, { "a, ...", 0u, 9u }, { "a, b, ...", 1u, 9u }, { "", 9u, 0u } };
+    const uint32_t count = BUSTER_WF_FX_COUNT(macros);
+    char label[256], message[128], src[BUSTER_WF_FX_PATH], all[BUSTER_WF_FX_PATH], object[BUSTER_WF_FX_PATH], opt_driver[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, src, "call.c");
+    wf_fx_out(fx, all, "calls.c");
+    wf_fx_out(fx, object, "calls.o");
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-wf-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    WfFx opt = *fx;
+    opt.bad = 0u;
+    snprintf(opt.cc, sizeof(opt.cc), "%s", opt_driver);
+    WfFx* const drivers[2] = { fx, &opt };
+    FILE* const good = fopen(all, "w");
+    bool ok = wf_fx_need(fx, good != NULL ? 0 : 1, all);
+    if (ok)
+    {
+        fputs("#define NEXT(a, b) 0\n", good);
+    }
+    for (uint32_t m = 0u; m < count && ok; m += 1u)
+    {
+        fprintf(good, "#define M%u(%s) %u\n", m, macros[m].parameters, m + 1u);
+    }
+    uint32_t refused = 0u;
+    uint32_t turn = 0u;
+    // The call's `)` is token `close`; comma is its last comma, or close for none; lead puts one more behind the first token.
+    for (uint32_t close = edge - 1u; close <= edge + 3u && ok; close += 1u)
+    {
+        for (uint32_t kind = 0u; kind < 6u * 5u && ok; kind += 1u)
+        {
+            const uint32_t comma = kind / 6u == 4u ? close : edge - 2u + kind / 6u;
+            const uint32_t shape = kind % 3u;
+            const uint32_t lead = kind / 3u % 2u;
+            if (comma <= close)
+            {
+                const uint32_t commas = lead + (comma < close ? 1u : 0u);
+                char call[1024];
+                FILE* const fp = fmemopen(call, sizeof(call), "w");
+                ok = wf_fx_need(fx, fp != NULL ? 0 : 1, "a call's text");
+                if (ok)
+                {
+                    fputs(lead != 0u ? "( 1 ," : "(", fp);
+                    wf_vl_call_argument(fp, comma - lead * 2u, shape);
+                    if (comma < close)
+                    {
+                        fputs(" ,", fp);
+                        wf_vl_call_argument(fp, close - comma - 1u, shape);
+                    }
+                    fputs(" )", fp);
+                    fclose(fp);
+                    for (uint32_t m = 0u; m < count; m += 1u)
+                    {
+                        if (commas >= macros[m].low && commas <= macros[m].high)
+                        {
+                            fprintf(good, "_Static_assert(M%u%s == %u + NEXT(1, 2), \"\");\n", m, call, m + 1u);
+                        }
+                    }
+                    uint32_t wrong = turn;
+                    while (commas >= macros[wrong % count].low && commas <= macros[wrong % count].high)
+                    {
+                        wrong += 1u;
+                    }
+                    wrong %= count;
+                    turn = wrong + 1u;
+                    refused += 1u;
+                    snprintf(label, sizeof(label), "a call of M(%s) with %u commas, the last at %u, and its ) at %u, shape %u", macros[wrong].parameters, commas, comma, close, shape);
+                    // Clang calls it too many for the macro without parameters, whatever its high is.
+                    const bool few = macros[wrong].parameters[0] != '\0' && commas < macros[wrong].low;
+                    snprintf(message, sizeof(message), "too %s arguments provided", few ? "few" : "many");
+                    wf_dr_writef(fx, "call.c", "#define NEXT(a, b) 0\n#define M(%s) 1\nint a = M%s + NEXT(1, 2);\n", macros[wrong].parameters, call);
+                    const int rc = BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-w", "-fsyntax-only", src);
+                    if (!wf_fx_exited_refusing(rc) || !wf_file_has(fx->log, message))
+                    {
+                        wf_fx_fail(fx, "%s: clang doesn't refuse it with \"%s\"", label, message);
+                    }
+                    for (uint32_t d = 0u; d < 2u; d += 1u)
+                    {
+                        wf_vl_refuse(drivers[d], label, src, NULL, NULL, message, NULL, 0u);
+                    }
+                }
+            }
+        }
+    }
+    if (good != NULL)
+    {
+        fputs("int defined_last;\n", good);
+        ok = wf_fx_need(fx, fclose(good) == 0 && refused >= 100u ? 0 : 1, "the calls' unit") && ok;
+    }
+    snprintf(label, sizeof(label), "calls beside token %u", edge);
+    if (ok)
+    {
+        wf_vl_clang(fx, label, all, NULL, true);
+        for (uint32_t d = 0u; d < 2u; d += 1u)
+        {
+            (void)unlink(object);
+            if (wf_fx_need(drivers[d], BUSTER_WF_FX_RUN(NULL, fx->log, drivers[d]->cc, "-c", "-w", all, "-o", object), label))
+            {
+                wf_vl_need_symbols(drivers[d], label, object, "defined_last:B");
+            }
+        }
+    }
+    fx->bad += opt.bad;
+}
+
+static void wf_vl_call_edge_16(WfFx* fx)
+{
+    wf_vl_call_edge(fx, 16u);
+}
+
+static void wf_vl_call_edge_32(WfFx* fx)
+{
+    wf_vl_call_edge(fx, 32u);
+}
+
+static void wf_vl_call_edge_48(WfFx* fx)
+{
+    wf_vl_call_edge(fx, 48u);
+}
+
+static void wf_vl_call_edge_64(WfFx* fx)
+{
+    wf_vl_call_edge(fx, 64u);
+}
+
 // Tables that must grow, or must not be charged.
 static void wf_vl_growth(WfFx* fx)
 {
@@ -4810,6 +4968,10 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_splice_edges,
     wf_vl_unclosed_comments,
     wf_vl_growth,
+    wf_vl_call_edge_16,
+    wf_vl_call_edge_32,
+    wf_vl_call_edge_48,
+    wf_vl_call_edge_64,
     wf_vl_depths,
     wf_vl_braces,
     wf_vl_number_errors,
