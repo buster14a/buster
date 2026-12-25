@@ -1902,7 +1902,7 @@ static WfB1Val wf_b1d_eval_ident_fast(WfB1FnCtx* fc, uint32_t id)
     {
         const WfBind bv = eng->binds[id];
         const uint32_t bk = wf_bind_sym_kind(bv);
-        if (wf_val_is_imm(bv))
+        if (wf_bind_is_imm(bv))
         {
             out = wf_b1_make_imm_i(wf_bind_fast_imm_i64(bv), wf_val_type(bv));
         }

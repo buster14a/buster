@@ -5235,6 +5235,41 @@ static bool executable_test_bound_priorities(void)
     return executable_test_report(&tally);
 }
 
+// The walk that names a refused fixup, given lanes' counts that refuse some and a link whose only fixup, a call to its
+// own function, is good: the link fails without a name rather than going on (#5885). Without such a count it passes.
+static bool executable_test_unnamed_refusal(void)
+{
+    ExecutableTestTally tally = {
+        .check = "a refused count that no fixup explains",
+    };
+    ExecutableTestLink test;
+    bool built = executable_test_link_begin(&test, BUSTER_EXECUTABLE_PAGE_BYTES);
+    Link* link = &test.link;
+    const SymbolId function = built ? executable_test_symbol(link, "function", BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_FUNCTION) : 0;
+    ExecutableTestCode code = { 0 };
+    executable_test_exit(&code, 0);
+    const AtomId atom = function != 0 ? executable_test_code(&test, 32, &code, 1, function) : 0;
+    built = atom != 0 && link_add_fixup(link, atom, 0, BUSTER_LINK_FIXUP_CALL, function, -4) != 0;
+    executable_test_expect(&tally, built, "a link with one good fixup", 0);
+    for (uint32_t refused = 0; built && refused < 2; refused += 1)
+    {
+        ExecutableDynamicCounts counts[2] = { { 0 }, { .refused = refused } };
+        const ExecutableShared shared = {
+            .dynamic_counts = counts,
+            .scope = BUSTER_EXECUTABLE_SCOPE_SHARED,
+            .pie = true,
+        };
+        ExecutableLaneError error = { 0 };
+        executable_check_relocations(link, &shared, BUSTER_ARRAY_LENGTH(counts), &error);
+        executable_test_expect(&tally,
+                               refused == 0 ? error.error == EXECUTABLE_ERROR_NONE
+                                            : error.error == EXECUTABLE_ERROR_RELOCATION && error.cause == EXECUTABLE_CAUSE_RELOCATION_UNNAMED && error.value == 1,
+                               "the walk's result", refused);
+    }
+    executable_test_link_end(&test);
+    return executable_test_report(&tally);
+}
+
 // benchmark-executable keeps the core busy before its first row (#4481: on the 9700X a core runs a process's first
 // 0.1 to 0.8 ms at its base clock, and --only references' first row read 16.7 ns a block in 5 processes of 12, 11.4 in
 // the others). Runs `--only references` and checks that it exits with 0 and says so before its rows. Develop's and a
@@ -5331,6 +5366,7 @@ static int run_executable_tests(int argc, char** argv)
         passed = executable_test_slots(&directory) && passed;
         passed = executable_test_bound_conflict(&directory) && passed;
         passed = executable_test_bound_priorities() && passed;
+        passed = executable_test_unnamed_refusal() && passed;
         passed = executable_test_chunks(&directory) && passed;
         passed = executable_test_files(&directory, seed) && passed;
         passed = executable_test_limits(&directory, seed) && passed;
