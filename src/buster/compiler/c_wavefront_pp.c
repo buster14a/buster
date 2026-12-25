@@ -17133,9 +17133,10 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_skip_call_fast(const
         const uint64_t inside = _blsi_u64(mrp) - 1u;
         if (BUSTER_LIKELY(mrp != 0u && (mlp & inside) == 0u))
         {
-            // Exactly as many commas as the arity asks for. The slow function knows the other arities, and what is wrong.
+            // Exactly as many commas as the arity asks for, or else one of the other arities. glibc 2.43's assert is one: assert(...).
             const uint64_t separators = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_COMMA));
-            fast_hit = (uint32_t)_mm_popcnt_u64(separators & inside) == arity;
+            const uint32_t commas = (uint32_t)_mm_popcnt_u64(separators & inside);
+            fast_hit = commas == arity || wf_pp_arity_fits(arity, commas, inside != 0u);
             res = q + (uint32_t)_tzcnt_u64(mrp) + 1u;
         }
     }
