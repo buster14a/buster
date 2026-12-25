@@ -34,8 +34,9 @@
 //
 // A row is within 1% if the upper end of its 95% interval is, and over it if the lower end isn't. It is looked at after four holds,
 // and if it is open then, once more after eight, since each look is another chance for a slower build to pass. One that is open after
-// eight is undecided, which is no pass. The interval is the widest of three: by rounds, by blocks of rounds, both of a trimmed mean, and by
-// holds, with Student's t.
+// eight is undecided, which is no pass. The interval spans three: by rounds and by blocks of rounds, both of a trimmed mean, and by
+// holds, with Student's t. Each has 95% for one look. How often a row passes with both looks is another question, which only drawing
+// whole comparisons answers (docs/commands/linker-comparison.md, "How exact it is").
 //
 // A cell of samples counts only if it is whole: its receipt names the comparison, what was linked (raw/inputs) and the rounds,
 // and every one of them has to be there once. Otherwise it is timed again. What was linked is the objects, the link lines and
@@ -548,7 +549,6 @@ struct LinkerInterval
     double middle;
     double lower;
     double upper;
-    double reach;    // from the middle to each end, as logarithms
     uint32_t blocks; // of linker_rounds, how many independent ones it had
 };
 
@@ -557,7 +557,7 @@ struct LinkerInterval
 // and on the default lanes a quarter fewer rounds are as exact (#6322).
 static LinkerInterval linker_interval(double* values, uint32_t count)
 {
-    LinkerInterval interval = { .middle = exp(values[0]), .lower = 0.0, .upper = INFINITY, .reach = INFINITY };
+    LinkerInterval interval = { .middle = exp(values[0]), .lower = 0.0, .upper = INFINITY };
     if (count > 1u)
     {
         qsort(values, count, sizeof(double), wfb_cmp_double);
@@ -579,10 +579,10 @@ static LinkerInterval linker_interval(double* values, uint32_t count)
         }
         // Student's t for left - 1 degrees of freedom, within 0.5% from five on.
         const double freedom = (double)(left - 1u);
-        interval.reach = (1.96 + 2.4 / freedom + 3.0 / (freedom * freedom)) * sqrt(squares / (double)(count - 1u)) * sqrt((double)count) / (double)left;
+        const double reach = (1.96 + 2.4 / freedom + 3.0 / (freedom * freedom)) * sqrt(squares / (double)(count - 1u)) * sqrt((double)count) / (double)left;
         interval.middle = exp(sum / (double)left);
-        interval.lower = exp(sum / (double)left - interval.reach);
-        interval.upper = exp(sum / (double)left + interval.reach);
+        interval.lower = exp(sum / (double)left - reach);
+        interval.upper = exp(sum / (double)left + reach);
     }
     return interval;
 }
@@ -760,7 +760,16 @@ static uint32_t linker_block_end(const LinkerRow* row, uint32_t first, uint32_t 
     return hold - first >= 2u * row->block ? first + row->block : hold;
 }
 
-// The answer in the rounds from `first` to before `end`. Its interval is the wider of two: one takes each round for a sample, the
+// An interval that holds the other one too. Each stands around a middle of its own, that of the rounds, of the blocks or of the holds.
+// They differ, since holds have different numbers of rounds, and moving one to another's middle would make it say what it doesn't.
+static LinkerInterval linker_span(LinkerInterval interval, LinkerInterval other)
+{
+    interval.lower = fmin(interval.lower, other.lower);
+    interval.upper = fmax(interval.upper, other.upper);
+    return interval;
+}
+
+// The answer in the rounds from `first` to before `end`. Its interval spans two: one takes each round for a sample, the
 // other each block of rounds that share their files. Rounds that depend on each other look more exact than they are, and few
 // blocks alone say little about how they scatter. Both builds run twice in a round, so of two equal ones either could be
 // the head: their difference is spread evenly around none, and what the trimming takes away on one side it also takes on the
@@ -803,43 +812,53 @@ static LinkerInterval linker_rounds(const LinkerRow* row, LinkerAsk ask, uint32_
         blocks[count] = log(linker_interval(block, next - start).middle);
         start = next;
     }
-    LinkerInterval answer = linker_interval(values, end - first);
+    LinkerInterval answer = linker_span(linker_interval(values, end - first), linker_interval(blocks, count));
     answer.blocks = count;
-    answer.reach = fmax(answer.reach, linker_interval(blocks, count).reach);
-    answer.lower = answer.middle * exp(-answer.reach);
-    answer.upper = answer.middle * exp(answer.reach);
     return answer;
+}
+
+// The mean of the holds' own answers, each of which counts the same however many rounds it had, and its 95% interval by Student's t.
+static LinkerInterval linker_holds(const double* means, uint32_t holds)
+{
+    static const double student[] = { 12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365 }; // for 2 to 8 holds
+    _Static_assert(sizeof(student) / sizeof(student[0]) == BUSTER_LINKER_TRIES - 1u, "a t for each number of holds from two on");
+    double sum = 0.0;
+    for (uint32_t hold = 0u; hold < holds; hold += 1u)
+    {
+        sum += means[hold];
+    }
+    const double mean = holds != 0u ? sum / holds : 0.0;
+    LinkerInterval interval = { .middle = exp(mean), .lower = 0.0, .upper = INFINITY };
+    if (holds > 1u)
+    {
+        double squares = 0.0;
+        for (uint32_t hold = 0u; hold < holds; hold += 1u)
+        {
+            squares += (means[hold] - mean) * (means[hold] - mean);
+        }
+        const double reach = student[holds - 2u] * sqrt(squares / (holds - 1u) / holds);
+        interval.lower = exp(mean - reach);
+        interval.upper = exp(mean + reach);
+    }
+    return interval;
 }
 
 static LinkerInterval linker_ask(const LinkerRow* row, LinkerAsk ask)
 {
-    // Student's t for the 95% interval of the mean of 2 to 8 holds.
-    static const double student[] = { 12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365 };
-    _Static_assert(sizeof(student) / sizeof(student[0]) == BUSTER_LINKER_TRIES - 1u, "a t for each number of holds from two on");
-    LinkerInterval answer = linker_rounds(row, ask, 0u, row->rounds);
     double means[BUSTER_LINKER_TRIES];
     uint32_t holds = 0u;
     uint32_t first = 0u;
-    double sum = 0.0;
     for (uint32_t hold = 0u; hold < BUSTER_LINKER_TRIES; hold += 1u)
     {
         if (row->ends[hold] > first)
         {
             means[holds] = log(linker_rounds(row, ask, first, row->ends[hold]).middle);
-            sum += means[holds];
             holds += 1u;
             first = row->ends[hold];
         }
     }
-    double squares = 0.0;
-    for (uint32_t hold = 0u; hold < holds; hold += 1u)
-    {
-        squares += (means[hold] - sum / holds) * (means[hold] - sum / holds);
-    }
-    answer.reach = fmax(answer.reach, holds > 1u ? student[holds - 2u] * sqrt(squares / (holds - 1u) / holds) : INFINITY);
-    answer.lower = answer.middle * exp(-answer.reach);
-    answer.upper = answer.middle * exp(answer.reach);
-    return answer;
+    const LinkerInterval answer = linker_rounds(row, ask, 0u, row->rounds);
+    return linker_span(answer, linker_holds(means, holds));
 }
 
 static LinkerRow* linker_row_until(const char* directory, const LinkerSettings* settings, uint32_t which, uint32_t holds)
@@ -2322,7 +2341,7 @@ static int linker_print(const char* results, const LinkerSettings* settings)
     {
         const char* machine = wfb_corpora_ask(wfb_text("cat '%s/machine'", results));
         printf("`buster-ld`, head `%.9s` over its base `%.9s` on the %s (`wf_bench --linker`, `%s`). A round has both builds twice, a link's at four places of their code, a relink's as four "
-               "daemons that start with the round. Its ratio is that of the geometric means. Each cell is the mean of the rounds without their lowest and highest fifth, with its 95%% interval.\n\n",
+               "daemons that start with the round. Its ratio is that of the geometric means. Each cell is the mean of the rounds without their lowest and highest fifth, with the 95%% interval of a single look: the rounds', the blocks' and the holds' together.\n\n",
                settings->head, settings->base, machine[0] != '\0' ? machine : "machine that gave no name", settings->identity);
         const LinkerTable links[2] = {
             linker_print_rows(results, settings, "**Default lanes**", 0u, 2u, BUSTER_LINKER_LINKS),
@@ -2645,7 +2664,8 @@ static bool linker_test_holds(const char* work, const LinkerSettings* settings)
         good = linker_test_samples(work, settings, (LinkerCell){ .attempt = hold }, (LinkerTest){ .rounds = 200u, .head = heads[hold] });
         LinkerRow* const row = linker_row(work, settings, 0u);
         // The interval of 0, 8 and 4 thousandths of 1.07, whose deviation is 4: 4.303 * 4 / sqrt(3). Of all eight it is 3.703, and t 2.365.
-        const double reach = 1070.0 * linker_ask(row, LINKER_HEAD).reach;
+        const LinkerInterval head = linker_ask(row, LINKER_HEAD);
+        const double reach = 1070.0 * 0.5 * log(head.upper / head.lower);
         const bool near = fabs(reach / (hold == 2u ? 9.94 : 3.10) - 1.0) < 0.05 && linker_rounds(row, LINKER_HEAD, 0u, row->rounds).upper < BUSTER_LINKER_LIMIT;
         good = good && ((hold != 2u && hold != 7u) || (near && linker_verdict(row) == (hold == 2u ? LINKER_OPEN : LINKER_WITHIN)));
         free(row);
@@ -2653,6 +2673,41 @@ static bool linker_test_holds(const char* work, const LinkerSettings* settings)
     if (!good)
     {
         fputs("wf_bench --self-test FAIL: --linker, holds that differ by more than their rounds explain\n", stderr);
+    }
+    // A long hold and three short ones that disagree with it. Most rounds are the long one's, so their middle is too, and the holds'
+    // interval around it would be on one side of the limit. Around the holds' own middle it's on both.
+    static const struct
+    {
+        uint32_t longest;
+        uint32_t others;
+        LinkerVerdict moved; // the verdict with the holds' interval around the rounds' middle
+    } uneven[] = {
+        { 0u, 13u, LINKER_WITHIN },
+        { 24u, 11u, LINKER_OVER },
+    };
+    for (size_t i = 0u; good && i < sizeof(uneven) / sizeof(uneven[0]); i += 1u)
+    {
+        double means[BUSTER_LINKER_HOLDS];
+        for (uint32_t hold = 0u; good && hold < BUSTER_LINKER_HOLDS; hold += 1u)
+        {
+            const LinkerTest test = { .rounds = hold == 0u ? 1900u : 40u, .head = hold == 0u ? uneven[i].longest : uneven[i].others };
+            good = linker_test_samples(work, settings, (LinkerCell){ .attempt = hold }, test);
+            means[hold] = log1p((double)test.head / 1070.0);
+        }
+        LinkerRow* const row = linker_row_until(work, settings, 0u, BUSTER_LINKER_HOLDS);
+        const LinkerInterval head = linker_ask(row, LINKER_HEAD);
+        const LinkerInterval rounds = linker_rounds(row, LINKER_HEAD, 0u, row->rounds);
+        const LinkerInterval holds = linker_holds(means, BUSTER_LINKER_HOLDS);
+        const double reach = sqrt(holds.upper / holds.lower);
+        const LinkerInterval moved = linker_span(rounds, (LinkerInterval){ .lower = rounds.middle / reach, .upper = rounds.middle * reach });
+        good = good && linker_judge(false, true, moved) == uneven[i].moved && linker_verdict(row) == LINKER_OPEN && fabs(head.middle - rounds.middle) < 1e-12;
+        good = good && fabs(head.lower - fmin(rounds.lower, holds.lower)) < 0.0005 && fabs(head.upper - fmax(rounds.upper, holds.upper)) < 0.0005;
+        if (!good)
+        {
+            fprintf(stderr, "wf_bench --self-test FAIL: --linker, a long hold and three short ones: %.4f [%.4f, %.4f], the holds' [%.4f, %.4f], moved [%.4f, %.4f], verdict %d\n", head.middle, head.lower,
+                    head.upper, holds.lower, holds.upper, moved.lower, moved.upper, (int)linker_verdict(row));
+        }
+        free(row);
     }
     return good && wfs_shell("rm '%s'/raw/*.raw", work) == 0;
 }
@@ -2889,8 +2944,10 @@ static bool linker_test_blocks(void)
         const LinkerInterval each = linker_interval(rounds, row->rounds);
         const LinkerInterval alone = linker_interval(blocks, row->rounds / 10u);
         const LinkerInterval both = linker_rounds(row, LINKER_HEAD, 0u, row->rounds);
-        good = both.blocks == row->rounds / 10u && fabs(both.reach - alone.reach) < 1e-12 && each.reach < 0.5 * alone.reach && !linker_enough(row, wfb_now_ns());
-        good = good && (set == 0u ? each.upper <= BUSTER_LINKER_LIMIT && linker_verdict(row) == LINKER_OPEN : each.reach <= BUSTER_LINKER_NARROW);
+        const double reach = 0.5 * log(each.upper / each.lower);
+        good = both.blocks == row->rounds / 10u && fabs(both.lower - alone.lower) < 1e-12 && fabs(both.upper - alone.upper) < 1e-12 && reach < 0.25 * log(alone.upper / alone.lower);
+        good = good && !linker_enough(row, wfb_now_ns());
+        good = good && (set == 0u ? each.upper <= BUSTER_LINKER_LIMIT && linker_verdict(row) == LINKER_OPEN : reach <= BUSTER_LINKER_NARROW);
         // Each hold has its own blocks, and its last one takes what is left over: 47 rounds and 33 are four blocks and three.
         row->ends[0] = 47u;
         row->ends[1] = 80u;
@@ -2899,7 +2956,7 @@ static bool linker_test_blocks(void)
         *row->ends = 0u;
         row->ends[1] = 0u;
         row->block = 1u;
-        good = good && fabs(linker_rounds(row, LINKER_HEAD, 0u, row->rounds).reach - each.reach) < 1e-12;
+        good = good && fabs(linker_rounds(row, LINKER_HEAD, 0u, row->rounds).upper - each.upper) < 1e-12;
     }
     free(row);
     return good;
@@ -2919,6 +2976,11 @@ static bool linker_test_estimate(void)
         const LinkerInterval interval = linker_interval(values, 100u);
         good = good && fabs(interval.middle - known[set][0]) < 1e-8 && fabs(interval.lower - known[set][1]) < 1e-8 && fabs(interval.upper - known[set][2]) < 1e-8;
     }
+    // Of 0, 12, 12 and 12 thousandths the mean is 9, the deviation 6, and the interval reaches 3.182 * 6 / sqrt(4). One hold says nothing.
+    static const double means[4] = { 0.0, 0.012, 0.012, 0.012 };
+    const LinkerInterval holds = linker_holds(means, 4u);
+    good = good && fabs(log(holds.middle) - 0.009) < 1e-9 && fabs(log(holds.lower) + 0.000546) < 1e-9 && fabs(log(holds.upper) - 0.018546) < 1e-9;
+    good = good && linker_holds(means, 1u).upper == INFINITY && linker_holds(means, 0u).upper == INFINITY;
     LinkerRow* row = calloc(1u, sizeof(LinkerRow));
     if (row != NULL)
     {

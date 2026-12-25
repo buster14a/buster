@@ -86,7 +86,7 @@ wrong in eleven ways, and it is built around them:
 | Before a relink the harness slept. The idle cores' clock then made the daemons of one build [scatter by 16%][sampling] | It keeps asking the daemon whether it's there |
 | Each daemon had its own object and output for a whole hold. That favoured one of two equal builds by [up to 4%][sampling], and the interval didn't show it | Each round deals the four sets of files anew, and in four rounds each daemon has each set once |
 | Ten rounds with the same copies counted as ten samples, though they can depend on each other | One interval counts blocks and not rounds |
-| One of two equal builds read [1.3% and 1.6% faster][sampling] in two holds, and no number of rounds in a hold shows that | One interval counts holds. The widest of the three is the row's |
+| One of two equal builds read [1.3% and 1.6% faster][sampling] in two holds, and no number of rounds in a hold shows that | One interval counts holds. The row's spans all three |
 
 **Only whole samples count.** The last line of a cell's samples is its receipt. It names the comparison, what was linked
 and the count of the rounds, and each of them has to be there once, for every build at every place, or for each daemon.
@@ -132,13 +132,17 @@ behind them.
 
 ## How exact it is
 
-A row's number is the mean of its rounds' ratios without the lowest and the highest fifth. Its interval is the widest of
-three: with each round as a sample and with each block, both by their winsorized variance, and with each hold, by Student's t.
-Mostly the last one is it, since four holds are few. A round's ratio has two runs of each build. Any of the four could have
-traded places, so two equal builds read 0 also where the times have a long tail.
+A row's number is the mean of its rounds' ratios without the lowest and the highest fifth. Its interval spans three. One has
+each round as a sample and one each block, both by their winsorized variance, and one has each hold, by Student's t. Mostly
+the last one is the widest, since four holds are few.
 
-**It is the 95% interval of one look.** At the look that ends a row it has the truth less often than in 95% of the cases,
-since a row that is open gets a second one. So only the pass rates say how safe a verdict is.
+- **Each interval stands around its own middle,** and the row's goes from the lowest of the three ends to the highest. A hold
+  counts once however many rounds it had, so the holds' middle needn't be the rounds'.
+- **A round's ratio has two runs of each build.** Any of the four could have traded places, so two equal builds read 0 also
+  where the times have a long tail.
+- **The 95% are those of a single look.** A row that is open gets a second one, so at the look that ends a row the interval has
+  the truth less often. How often a row passes with both looks is a number of its own, and the only one that says how safe a
+  verdict is.
 
 **How often a change passes is being measured for this sampling,** with fresh samples of two equal builds and of builds with a
 planted delay, for links and for relinks apart. Until those rates are here, [the earlier comparison][equal] gives an idea for the
