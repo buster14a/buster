@@ -59,7 +59,7 @@
 #define BUSTER_DIFF_MAX_ARGS 64u
 #define BUSTER_DIFF_MAX_KNOWN 4096u
 #define BUSTER_DIFF_NAME_BYTES 128u
-#define BUSTER_DIFF_COMPILE_SECONDS 60u
+#define BUSTER_DIFF_COMPILE_SECONDS 60u // and a generator's: Csmith takes 12 for some seeds
 #define BUSTER_DIFF_NOTHING UINT32_C(1000000000) // a --bisect-fn index that no function has
 #define BUSTER_DIFF_TIMEOUT (128 + SIGALRM)
 #define BUSTER_DIFF_MARK UINT32_C(0x5a5a0000) // the self-test's functions have it, plus their index, as a constant
@@ -471,7 +471,7 @@ static bool diff_csmith(const DiffCfg* cfg, uint32_t seed, const char* path, con
     argv[n++] = "-o";
     argv[n++] = (char*)path;
     argv[n] = NULL;
-    return diff_exec(argv, dir, log, NULL, 10u) == 0;
+    return diff_exec(argv, dir, log, NULL, BUSTER_DIFF_COMPILE_SECONDS) == 0;
 }
 
 // YARPGen's program for SEED as the one unit PATH, in DIR. YARPGen writes func.c, with the code under test, driver.c, which
@@ -483,7 +483,7 @@ static bool diff_yarpgen(const DiffCfg* cfg, uint32_t seed, const char* path, co
     char number[32];
     snprintf(number, sizeof(number), "--seed=%u", seed);
     char* argv[] = { (char*)cfg->yarpgen, "--std=c", "--out-dir=.", "--check-algo=hash", number, NULL };
-    return diff_exec(argv, dir, log, NULL, 10u) == 0 && diff_write(path, unit, sizeof(unit) - 1u);
+    return diff_exec(argv, dir, log, NULL, BUSTER_DIFF_COMPILE_SECONDS) == 0 && diff_write(path, unit, sizeof(unit) - 1u);
 }
 
 // Makes the functions of the generated file PATH, but main, `always_inline`, and with NEEDED ones that nothing defines but inline (C17
