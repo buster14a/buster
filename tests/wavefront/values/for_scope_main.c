@@ -14,6 +14,7 @@ long fs_pointer_loop(void);
 long fs_nested_for(void);
 long fs_long_and_unsigned(void);
 long fs_after_loop_scope(void);
+long fs_extension(void);
 
 int main(void)
 {
@@ -27,5 +28,6 @@ int main(void)
     printf("nested_for %ld\n", fs_nested_for());
     printf("long_unsigned %ld\n", fs_long_and_unsigned());
     printf("after_loop %ld\n", fs_after_loop_scope());
+    printf("extension %ld\n", fs_extension());
     return 0;
 }

@@ -288,6 +288,10 @@ thread_local_automatic|a thread-local object in a function needs static or exter
 thread_local_automatic_not_constant|initializer element is not a compile-time constant||int f(int* p) { _Thread_local int k = *p; return k; }
 extension_behind_declarator|unexpected '__extension__' after ']'||int f(void) { int a[] __extension__ = { 1, 2 }; return a[0]; }
 extension_before_second_declarator|unexpected '__extension__' after ','||int f(void) { int a = 1, __extension__ b = 2; return a + b; }
+extension_for_empty|expected an expression after '__extension__'||int f(int i) { for (__extension__; i < 3; i++) { } return i; }
+extension_for_empty_twice|expected an expression after '__extension__'||int f(int i) { for (__extension__ __extension__; i < 3; i++) { } return i; }
+extension_for_empty_nested|expected an expression after '__extension__'||int f(int i) { if (i) for (__extension__; i < 3; i++) for (__extension__; i < 2; i++) ; return i; }
+extension_for_statement|expected an expression after '__extension__'||int f(int i) { for (__extension__ return 1; i < 3; i++) { } return i; }
 va_end_without_arguments|a builtin without its arguments|cc accepts, #5564|int f(int x) { return x * __builtin_va_end + 1; }
 fetch_add_without_arguments|a builtin without its arguments|cc accepts, #5564|int f(int x) { return x * __atomic_fetch_add + 1; }
 array_string_with_operator|unexpected '+' after '"..."'||int f(void) { char s[4] = "abc" + 1; return s[0]; }

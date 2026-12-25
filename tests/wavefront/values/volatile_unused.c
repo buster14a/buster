@@ -70,6 +70,7 @@
     X(for_last_void, for (int k = 0; k++ < 2; (void)v) { })                                                          \
     X(for_test, for (; v, 0; ) { })                                                                                  \
     X(for_struct, for (in; i--; *pin) l;)                                                                            \
+    X(for_extension, for (__extension__ v; 0;); for (__extension__ (l), d; 0;); if (i) for (__extension__ in; 0;);)  \
     /* The left operand of a comma. */                                                                               \
     X(comma, v, 1;)                                                                                                  \
     X(comma_right, 1, v;)                                                                                            \
