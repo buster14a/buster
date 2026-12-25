@@ -66,7 +66,11 @@ int take_either(either);
 #define EITHER(N) \
     int either_##N(int* p, deep* d, late_t e) \
     { \
-        return take_either(p) + take_either("") + take_plain((union plain){ .number = p }) + (d + 1 != 0) + (&e != 0); \
+        either first[2] = { { .number = p }, { .number = p } }; \
+        union plain second[2] = { { .number = p }, { .number = p } }; \
+        first[0] = first[1]; \
+        second[0] = second[1]; \
+        return take_either(p) + take_either("") + take_plain(second[0]) + take_either(first[0]) + (d + 1 != 0) + (&e != 0); \
     }
 // More levels than a type's word counts.
 typedef char *const ******** deep;
