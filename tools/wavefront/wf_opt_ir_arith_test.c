@@ -982,9 +982,38 @@ struct WfTestDivision
     uint32_t lane;
     bool with_sign;
     uint32_t filled;
+    uint32_t mode; // how to round: to nearest, down, up, towards 0
     uint64_t compared;
     uint64_t wrong;
 };
+
+// Has the host, and so the interpreter, round in MODE. The register as it was.
+static uint32_t wf_test_set_rounding(uint32_t mode)
+{
+    const uint32_t was = _mm_getcsr();
+    _mm_setcsr((was & ~UINT32_C(0x6000)) | mode << 13);
+    return was;
+}
+
+// Whether the interpreter rounds in MODE then: 5/3 and -5/3 tell the four apart.
+static bool wf_test_rounds(uint32_t mode)
+{
+    static const uint64_t want[4][2] = {
+        { UINT64_C(0x3FFAAAAAAAAAAAAB), UINT64_C(0xBFFAAAAAAAAAAAAB) },
+        { UINT64_C(0x3FFAAAAAAAAAAAAA), UINT64_C(0xBFFAAAAAAAAAAAAB) },
+        { UINT64_C(0x3FFAAAAAAAAAAAAB), UINT64_C(0xBFFAAAAAAAAAAAAA) },
+        { UINT64_C(0x3FFAAAAAAAAAAAAA), UINT64_C(0xBFFAAAAAAAAAAAAA) },
+    };
+    static const double numbers[2][2] = { { 5.0, -5.0 }, { 3.0, 3.0 } };
+    uint8_t in[6][64] = { 0 };
+    uint8_t out[2][64];
+    memcpy(in[0], numbers[0], sizeof(numbers[0]));
+    memcpy(in[2], numbers[1], sizeof(numbers[1]));
+    const uint32_t was = wf_test_set_rounding(mode);
+    wf_interp_vec_bytes(wf_ir_vec_pack(WF_VEC_DIVPD, 0u), 16u, 16u, in, out);
+    _mm_setcsr(was);
+    return memcmp(out[0], want[mode], sizeof(want[mode])) == 0;
+}
 
 // Runs the lanes that are there, and compares them with C's / and %, which nothing asks where C has no answer: those lanes only stand beside.
 static void wf_test_divide(WfTestDivision* d)
@@ -996,7 +1025,9 @@ static void wf_test_divide(WfTestDivision* d)
         wf_test_put_lane(d->room->data, i, d->lane, i);
         wf_test_put_lane(d->room->data + 64, i, d->lane, 0u);
     }
+    const uint32_t was = wf_test_set_rounding(d->mode);
     wf_interp_call(&d->st, wf_opt_mod_find_sym(&d->mod, "divide", 6u), NULL, 0u);
+    _mm_setcsr(was);
     for (uint32_t i = 0u; i < d->filled; i += 1u)
     {
         const uint64_t a = wf_test_lane_at(d->room->data, i, d->lane);
@@ -1027,8 +1058,9 @@ static void wf_test_division_pair(WfTestDivision* d, uint64_t a, uint64_t b)
 }
 
 // Divides pairs with integers of LANE bytes: all of them for bytes, and else those of numbers that are at most 3 away from a power of two, and with
-// RANDOM others. *COMPARED counts those with an answer. How many are wrong, or UINT64_MAX if the function doesn't run.
-static uint64_t wf_test_division(uint32_t lane, bool with_sign, enum WfDivisionMistake mistake, uint32_t random, uint64_t* compared)
+// RANDOM others, all with the host rounding in MODE. *COMPARED counts those with an answer. How many are wrong, or UINT64_MAX if the function
+// doesn't run.
+static uint64_t wf_test_division(uint32_t lane, bool with_sign, enum WfDivisionMistake mistake, uint32_t mode, uint32_t random, uint64_t* compared)
 {
     char text[8192];
     char err[256] = "no memory";
@@ -1052,6 +1084,7 @@ static uint64_t wf_test_division(uint32_t lane, bool with_sign, enum WfDivisionM
         d->room = wf_interp_find_obj_by_page(&d->st, d->st.sym_addr[0]);
         d->lane = lane;
         d->with_sign = with_sign;
+        d->mode = mode;
         uint64_t near[64u * 7u];
         uint32_t count = 0u;
         uint64_t seed = UINT64_C(0xE7037ED1A0B428DB);
@@ -1100,24 +1133,27 @@ static uint64_t wf_test_division(uint32_t lane, bool with_sign, enum WfDivisionM
     return wrong;
 }
 
+// Quotients are exact however the processor rounds, as the design shows.
 static bool wf_test_divisions(uint64_t* compared)
 {
     bool ok = true;
     uint64_t planted = 0u;
-    for (uint32_t k = 0u; k < 8u; k += 1u)
+    for (uint32_t k = 0u; k < 4u * 8u; k += 1u)
     {
-        const uint32_t lane = 1u << (k / 2u);
-        const uint64_t wrong = wf_test_division(lane, (k & 1u) != 0u, WF_DIVISION_RIGHT, 100000u, compared);
-        if (wrong != 0u)
+        const uint32_t mode = k / 8u;
+        const uint32_t lane = 1u << (k % 8u / 2u);
+        const uint64_t wrong = wf_test_division(lane, (k & 1u) != 0u, WF_DIVISION_RIGHT, mode, mode == 0u ? 100000u : 20000u, compared);
+        if (wrong != 0u || !wf_test_rounds(mode))
         {
-            fprintf(stderr, "FAIL [arithmetic]: %llu wrong quotients of %s integers of %u bytes\n", (unsigned long long)wrong, (k & 1u) != 0u ? "signed" : "unsigned", lane);
+            fprintf(stderr, "FAIL [arithmetic]: %llu wrong quotients of %s integers of %u bytes, rounding in mode %u%s\n", (unsigned long long)wrong, (k & 1u) != 0u ? "signed" : "unsigned", lane, mode,
+                    wf_test_rounds(mode) ? "" : ", which the interpreter doesn't do");
             ok = false;
         }
     }
     // The same pairs have to show each step that is left out.
     for (uint32_t m = WF_DIVISION_RIGHT + 1u; m < WF_DIVISION_MISTAKES; m += 1u)
     {
-        const uint64_t wrong = wf_test_division(8u, false, (enum WfDivisionMistake)m, 0u, &planted);
+        const uint64_t wrong = wf_test_division(8u, false, (enum WfDivisionMistake)m, 0u, 0u, &planted);
         if (wrong == 0u || wrong == UINT64_MAX)
         {
             fprintf(stderr, "FAIL [arithmetic]: a division with mistake %u goes unseen\n", m);
@@ -1142,7 +1178,7 @@ static bool test_vector_arithmetic(void)
     ok = wf_test_divisions(&compared) && ok;
     if (ok)
     {
-        printf("  [vector_arithmetic] PASS (%u operations on %u vectors, %u lanes against the processor, %u types and immediates refused, %u taken for a target, %llu quotients)\n",
+        printf("  [vector_arithmetic] PASS (%u operations on %u vectors, %u lanes against the processor, %u types and immediates refused, %u taken for a target, %llu quotients in four ways to round)\n",
                (uint32_t)(WF_VEC_COUNT - WF_VEC_SHLW), counts.vectors, counts.lanes, refused, accepted, (unsigned long long)compared);
     }
     return ok;

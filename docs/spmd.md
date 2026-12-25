@@ -404,10 +404,10 @@ Each row is of one of two kinds. The IR verifier knows which, and refuses a row 
 | Total | All others | It runs, and its result isn't used |
 
 **Integer division and remainder are no rows.** No instruction divides integers lane by lane, so they are
-[written with total rows](wavefront-vectors.md#integer-division), through floating point. A divisor of 0 gives some number there and
-no trap.
+[written with total rows](wavefront-vectors.md#integer-division), through floating point. A divisor of 0 gives some number there and, in
+the environment below, no trap.
 
-**A total row has a result for every input, and no effect but the floating-point status flags:**
+**A total row has a result for every input and, with every exception masked, no effect but the floating-point status flags:**
 
 - Integer arithmetic wraps, with no `nsw`, `nuw` or `exact`. A shift by the width or more gives 0 or the sign, for bytes
   too.
@@ -416,8 +416,8 @@ no trap.
   all ones if it is unsigned.
 
 **The floating-point environment** in a region is C's default: round to nearest, every exception masked, no flushing of
-subnormals. A region may raise flags that the serial loop wouldn't. C allows both while `FENV_ACCESS` is off, and makes
-running that code in another environment undefined (C17 7.6.1). So `FENV_ACCESS ON` at a region is an error. The
+subnormals. A region may raise flags that the serial loop wouldn't, by an integer division too. C allows both while
+`FENV_ACCESS` is off, and makes running that code in another environment undefined (C17 7.6.1). So `FENV_ACCESS ON` at a region is an error. The
 verifier also refuses [widened rows](wavefront-vectors.md#the-floating-point-environment) in a function that has it.
 Changing the environment inside a region is undefined, in a function that `_Ordered` calls too.
 

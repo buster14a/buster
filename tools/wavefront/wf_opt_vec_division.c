@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Division of integers in the lanes of 64 bytes as rows of the IR's text (#6125). There is no instruction for it, so it goes through floating
-// point: docs/wavefront-vectors.md, "Integer division", has the steps and why each quotient is exact. A divisor of 0 gives some number, and
-// nothing traps. The tests of the IR and of B2 include this file.
+// point: docs/wavefront-vectors.md, "Integer division", has the steps, why each quotient is exact and what environment that needs. With
+// exceptions masked a divisor of 0 gives some number, and nothing traps. The tests of the IR and of B2 include this file.
 #pragma once
 
 #include <stdarg.h>

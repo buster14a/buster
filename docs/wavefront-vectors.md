@@ -128,6 +128,9 @@ off: a program that reads the flags then is undefined (C17 7.6.1). Where it is o
 - **In such a function the verifier refuses a floating-point row without the mark,** at every width, comparisons that
   give a mask included. So `_mm256_add_ps` is fine there, and a row that a pass widened isn't.
 - **A pass that widens** looks at the bit before it starts. K-Gang makes `FENV_ACCESS ON` at a region an error already.
+- **Integer division counts as floating point here,** since it is [written with it](#integer-division). In a function with the bit it stays
+  scalar. Otherwise the program could read flags that its own division doesn't raise, and where it has unmasked an exception, a divisor in a lane
+  that isn't there could trap.
 - **A masked operation that the program wrote keeps its mask.** `_mm512_mask_fmadd_ps` raises nothing for a lane that
   isn't there, but an unmasked operation and a blend do: infinity times zero in such a lane raises "invalid". The mark
   doesn't show the difference, since the program did ask for the operation. So in such a function B1 makes one row,
@@ -196,8 +199,12 @@ defined.
 **It has no row, because no instruction divides integers lane by lane.** A pass writes it with other rows, through floating point:
 `tools/wavefront/wf_opt_vec_division.c` has them for each width, with and without a sign, and the remainder.
 
-- **Nothing can trap.** A divisor of 0 gives an infinity or a NaN, and those convert to some integer. So no divisor has to be replaced in a
-  lane that isn't there, and each quotient depends on its own two numbers alone.
+- **No divisor traps while every floating-point exception is masked,** as in C's default environment. A divisor of 0 gives an infinity or a NaN,
+  and those convert to some integer. So no divisor has to be replaced in a lane that isn't there, and each quotient depends on its own two
+  numbers alone.
+- **It raises flags** that a scalar integer division doesn't: "inexact" for most quotients, "divide by zero" or "invalid" for a divisor of 0. So a
+  pass may only use it [where nobody can see them](#the-floating-point-environment).
+- **How the processor rounds doesn't matter.** The quotients are exact in all four modes.
 - **It is 4 to 30 times as fast as a scalar division for each lane.** Cycles for each quotient, over arrays of 16 KB, by a prototype with
   intrinsics ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-vector-arithmetic-6125-2026-12-25)):
 
@@ -211,8 +218,8 @@ defined.
 exact because the significand is longer than the dividend: a quotient `a/b` that isn't whole lies at least `1/b` below the next whole number, and
 rounding moves it by less than that.
 
-**64 bits: two rounds as `f64`,** each with a quotient that is made slightly too small on purpose. `n` and `b` have no sign here, and each of
-the four steps of `estimate` rounds to nearest:
+**64 bits: two rounds as `f64`,** each with a quotient that is made slightly too small on purpose. `n` and `b` have no sign here. Each of the two
+conversions, the division and the product in `estimate` rounds once:
 
 ```text
 estimate(n) = truncate(double(n) / double(b) * (1 - 2^-50))
@@ -224,17 +231,24 @@ r1 >= b:  quotient q0 + q1 + 1, remainder r1 - b                   else: q0 + q1
 
 Signed numbers go through their magnitudes. The quotient is negated if the signs differ, and the remainder has the dividend's.
 
-**Why it is exact,** with `u = 2^-53`, the most that one rounding is off:
+**Why it is exact,** with `u = 2^-53`. A rounding is off by at most `u` to nearest, and by less than `2u` down, up or towards 0. `1 - 2^-50` is
+`1 - 8u`.
 
-1. **No estimate is too large.** Before it is truncated, it lies between `(1 - 12u) * n/b` and `(1 - 4u) * n/b`: four roundings of at most `u`
-   each, and `1 - 2^-50` is `1 - 8u`. This holds for any `n`, so in both rounds. What is left is never negative, and every estimate fits in
-   64 bits.
-2. **After the first round** `r0 < b + 12u * a < b + 24576`. Truncating takes less than 1 off the quotient, which leaves less than `b` more, and
+1. **No estimate is too large.** Before it is truncated, it lies between `(1 - 14u) * n/b` and `(1 - 2u) * n/b`:
+
+   | Rounding | More than | Less than | Since |
+   | --- | --- | --- | --- |
+   | To nearest | `1 - 12u` | `1 - 4u` | All four are off by `u` at most, either way |
+   | Up | `1 - 10u` | `1 - 2u` | Three make it larger by less than `2u`. The divisor's makes it smaller |
+   | Down, towards 0 | `1 - 14u` | `1 - 6u` | The other way round |
+
+   This holds for any `n`, so in both rounds. What is left is never negative, and every estimate fits in 64 bits.
+2. **After the first round** `r0 < b + 14u * a < b + 28672`. Truncating takes less than 1 off the quotient, which leaves less than `b` more, and
    `a < 2^64`.
-3. **After the second,** for the same reason, `r1 < b + 12u * r0 < 2b`. So at most 1 is missing, and the last step adds it.
+3. **After the second,** for the same reason, `r1 < b + 14u * r0 < 2b`. So at most 1 is missing, and the last step adds it.
 
-Without the factor in either round, with one round or without the last step, some quotients are wrong. The tests plant each of these four mistakes.
-Numbers next to powers of two find them.
+Without the factor in either round, with one round or without the last step, some quotients are wrong. The tests plant each of these four mistakes,
+which numbers next to powers of two show, and divide in all four modes.
 
 ## Machine records
 
