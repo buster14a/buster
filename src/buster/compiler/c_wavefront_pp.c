@@ -15439,7 +15439,7 @@ static inline __attribute__((always_inline)) bool wf_pp_if_is_plain(const uint8_
 // (C17 6.10.1p1, #5916): operands and operators in turn, the parentheses closed, and a `:` for each `?` within the same ones.
 // Precedence can't make such a sequence wrong, and what isn't evaluated has to have the form too. open[] holds n entries.
 // One pass over the tokens, whose state depends on every token before: conditions are a few tokens long.
-BUSTER_WF_WARM_FE
+BUSTER_WF_UNLIKELY_OZ
 static void wf_pp_if_form_cold(WfEngine* eng, const WfPpTok* toks, uint32_t n, WfPpVal* open)
 {
     uint32_t depth = 0u;
@@ -15447,7 +15447,8 @@ static void wf_pp_if_form_cold(WfEngine* eng, const WfPpTok* toks, uint32_t n, W
     bool want_operand = true;
     bool ok = true;
     uint8_t k = WF_TOK_EOF;
-    for (uint32_t i = 0u; i < n && ok; i += 1u)
+    const bool plain = wf_pp_if_is_plain(&toks->kind, sizeof(*toks), n);
+    for (uint32_t i = 0u; i < n && ok && !plain; i += 1u)
     {
         k = toks[i].kind;
 #if BUSTER_WF_CXX
@@ -15480,7 +15481,7 @@ static void wf_pp_if_form_cold(WfEngine* eng, const WfPpTok* toks, uint32_t n, W
             want_operand = ok ? class != BUSTER_WF_IF_OPERAND : want_operand;
         }
     }
-    if (BUSTER_UNLIKELY(!ok || want_operand || depth != 0u || questions != 0))
+    if (BUSTER_UNLIKELY(!plain && (!ok || want_operand || depth != 0u || questions != 0)))
     {
         wf_pp_if_form_fail_cold(eng, ok ? (uint8_t)WF_TOK_EOF : k, want_operand, depth, questions != 0);
     }
@@ -15555,10 +15556,7 @@ static inline __attribute__((always_inline)) int64_t wf_pp_eval_if_expanded(WfEn
         }
         else
         {
-            if (!wf_pp_if_is_plain(&fin->kind, sizeof(*fin), nf))
-            {
-                wf_pp_if_form_cold(eng, fin, nf, b->vs);
-            }
+            wf_pp_if_form_cold(eng, fin, nf, b->vs);
             result = wf_pp_eval_if_stacks(eng, fin, nf, b);
         }
     }
@@ -16689,7 +16687,7 @@ static WfPpVal wf_ifx_parse_expr(WfIfxParse* ps, uint32_t min_prec)
 // Records that the verdict on a condition depends on what the len bytes at name are now, a macro or not: a header that is replayed or
 // captured for another unit is read again when that differs. The walk over what doesn't count (wf_if_dead_end) calls this for every
 // name whose definition it looks at, those in macros' bodies included.
-BUSTER_WF_WARM_FE
+BUSTER_WF_UNLIKELY_OZ
 static void wf_pp_if_note_name_cold(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t id)
 {
     const uint32_t hash = len <= 24u ? wf_hash_24_u32(name, len) : wf_hash_long(name, len);
@@ -16715,7 +16713,7 @@ static inline bool wf_pp_if_notes_names(const WfEngine* eng)
 }
 
 // The ident of the len bytes at name, or 0, noted.
-BUSTER_WF_WARM_FE
+BUSTER_WF_UNLIKELY_OZ
 static uint32_t wf_pp_if_lookup(WfEngine* eng, const uint8_t* name, uint32_t len)
 {
     uint32_t hash = 0u;
@@ -16729,7 +16727,7 @@ static uint32_t wf_pp_if_lookup(WfEngine* eng, const uint8_t* name, uint32_t len
 
 // Whether ident id is an operand in a #if by itself: an integer's macro, a macro of such a name, or no macro and no name that the
 // engine gives a meaning there, such as a query's.
-BUSTER_WF_WARM_FE
+BUSTER_WF_UNLIKELY_OZ
 static bool wf_pp_if_id_is_operand(WfEngine* eng, uint32_t id)
 {
     bool ok = false;
@@ -16758,7 +16756,7 @@ static bool wf_pp_if_id_is_operand(WfEngine* eng, uint32_t id)
 }
 
 // The same for the len bytes at name. An argument's name may have a meaning, as `__builtin_expect` in a query, but no macro.
-BUSTER_WF_WARM_FE
+BUSTER_WF_UNLIKELY_OZ
 static bool wf_pp_if_name_is_operand(WfEngine* eng, const uint8_t* name, uint32_t len, bool argument)
 {
     const uint32_t id = wf_pp_if_lookup(eng, name, len);
@@ -16771,7 +16769,7 @@ static bool wf_pp_if_name_is_operand(WfEngine* eng, const uint8_t* name, uint32_
     return id != 0u && !word && ((argument && !macro) || wf_pp_if_id_is_operand(eng, id));
 }
 
-BUSTER_WF_WARM_FE
+BUSTER_WF_UNLIKELY_OZ
 static bool wf_pp_if_name_is_macro(WfEngine* eng, const uint8_t* name, uint32_t len)
 {
     const uint32_t id = wf_pp_if_lookup(eng, name, len);
@@ -16782,7 +16780,7 @@ static bool wf_pp_if_name_is_macro(WfEngine* eng, const uint8_t* name, uint32_t 
 // with every parameter an operand. Such a call has the form of an operand, whatever its arguments' values (#5916). So has a query of
 // its one parameter (glibc's `__glibc_has_attribute(attr)`), if that argument, last_len bytes at last, is a name without a macro, and
 // a name pasted before it (`__GLIBC_USE(F)`) that makes an operand. False where the body has anything else, or a macro that isn't an integer. One pass over a short body.
-BUSTER_WF_WARM_FE
+BUSTER_WF_UNLIKELY_OZ
 static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t args, const uint8_t* last, uint32_t last_len)
 {
     const uint32_t id = wf_pp_if_lookup(eng, name, len);
@@ -17168,10 +17166,10 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_skip_call_fast(const
         const uint64_t inside = _blsi_u64(mrp) - 1u;
         if (BUSTER_LIKELY(mrp != 0u && (mlp & inside) == 0u))
         {
+            // Exactly as many commas as the arity asks for. The slow function knows the other arities, and what is wrong.
             const uint64_t separators = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_COMMA));
-            const bool fits = wf_pp_arity_fits(arity, (uint32_t)_mm_popcnt_u64(separators & inside), inside != 0u);
-            res = BUSTER_LIKELY(fits) ? q + (uint32_t)_tzcnt_u64(mrp) + 1u : UINT32_MAX;
-            fast_hit = true;
+            fast_hit = (uint32_t)_mm_popcnt_u64(separators & inside) == arity;
+            res = q + (uint32_t)_tzcnt_u64(mrp) + 1u;
         }
     }
     if (!fast_hit)

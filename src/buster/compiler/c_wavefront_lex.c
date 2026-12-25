@@ -1556,9 +1556,9 @@ static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t na
 BUSTER_WF_WARM_FE static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t name_len, uint64_t after_name, uint64_t line_end);
 BUSTER_WF_WARM_FE static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end);
 BUSTER_WF_WARM_FE static bool wf_pp_if_name_value(WfEngine* eng, const uint8_t* s, uint32_t ns, uint32_t len, uint32_t* io_i, uint32_t n, int64_t* out_val);
-BUSTER_WF_WARM_FE static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t args, const uint8_t* last, uint32_t last_len);
-BUSTER_WF_WARM_FE static bool wf_pp_if_name_is_operand(WfEngine* eng, const uint8_t* name, uint32_t len, bool argument);
-BUSTER_WF_WARM_FE static bool wf_pp_if_name_is_macro(WfEngine* eng, const uint8_t* name, uint32_t len);
+BUSTER_WF_UNLIKELY_OZ static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t args, const uint8_t* last, uint32_t last_len);
+BUSTER_WF_UNLIKELY_OZ static bool wf_pp_if_name_is_operand(WfEngine* eng, const uint8_t* name, uint32_t len, bool argument);
+BUSTER_WF_UNLIKELY_OZ static bool wf_pp_if_name_is_macro(WfEngine* eng, const uint8_t* name, uint32_t len);
 BUSTER_WF_WARM_FE static uint64_t wf_pp_handle_include_cold(WfEngine* eng, uint64_t q, uint64_t next, bool is_next);
 BUSTER_WF_WARM_FE static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next);
 BUSTER_WF_WARM_FE static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next);
@@ -4350,7 +4350,7 @@ static const WfIfQuery wf_if_query_names[] = {
 #undef BUSTER_WF_IF_QUERY
 
 // The place of the len bytes at name in wf_if_query_names, or UINT32_MAX.
-BUSTER_WF_COLD
+BUSTER_WF_UNLIKELY_OZ
 static uint32_t wf_if_query_cold(const uint8_t* name, uint32_t len)
 {
     uint32_t result = UINT32_MAX;
@@ -4365,7 +4365,7 @@ static uint32_t wf_if_query_cold(const uint8_t* name, uint32_t len)
 // another form than NAME(name) without a macro, NAME(<header>) or NAME("header"), and for one of a header if the unit writes a depfile, which lists
 // what it finds whether or not the operand counts (#5301). clang's <stddef.h> has
 // `defined(__MVS__) && __has_include_next(<stddef.h>)`, and the search for the header costs more than the rest of the line.
-BUSTER_WF_COLD
+BUSTER_WF_UNLIKELY_OZ
 static uint32_t wf_if_dead_query_cold(WfEngine* eng, const uint8_t* s, uint32_t i, uint32_t n)
 {
     const uint32_t end = wf_if_ident_end(s, i, n);
@@ -4398,7 +4398,7 @@ static uint32_t wf_if_dead_query_cold(WfEngine* eng, const uint8_t* s, uint32_t 
 
 // Where a name or a decimal number without a point ends that starts at i, or 0 if it isn't a plain operand: another number, or a
 // macro that isn't an integer. A name that isn't a macro is 0 (C17 6.10.1p4). The argument of a call may be any such name.
-BUSTER_WF_WARM_FE
+BUSTER_WF_UNLIKELY_OZ
 static uint32_t wf_if_plain_operand(WfEngine* eng, const uint8_t* s, uint32_t i, uint32_t n, bool argument)
 {
     const uint32_t end = wf_if_ident_end(s, i, n);
@@ -4443,7 +4443,7 @@ static inline uint32_t wf_if_operator_len(const uint8_t* s, uint32_t i, uint32_t
 }
 
 // Where the call at i ends whose `(` is at open, or 0. Its arguments are plain operands, or it is a query (wf_if_dead_query_cold).
-BUSTER_WF_WARM_FE
+BUSTER_WF_UNLIKELY_OZ
 static uint32_t wf_if_dead_call_end(WfEngine* eng, const uint8_t* s, uint32_t i, uint32_t name_end, uint32_t open, uint32_t n)
 {
     // `__has_include_next(<stddef.h>)` is the most frequent of these: a name that starts as the queries do is looked up as one first.
@@ -4479,7 +4479,7 @@ static uint32_t wf_if_dead_call_end(WfEngine* eng, const uint8_t* s, uint32_t i,
 // Where the text at i ends that doesn't count, behind `0 &&` or `1 ||`: at a `)` that isn't its own, at a `||` outside parentheses
 // if stop_at_or, or at n. It has to have the form of an expression all the same (C17 6.10.1p1, #5916). This reads the form alone and
 // expands nothing. n + 1 where it can't tell, and wf_pp_eval_if_cold reads the line. One pass, for a few tokens.
-BUSTER_WF_WARM_FE
+BUSTER_WF_UNLIKELY_OZ
 static uint32_t wf_if_dead_end(WfEngine* eng, const uint8_t* s, uint32_t i, uint32_t n, bool stop_at_or)
 {
     uint32_t depth = 0u;
@@ -7239,6 +7239,30 @@ static void wf_lex_unclosed_comment_cold(WfEngine* eng)
     wf_fail_cold(eng, "unterminated comment");
 }
 
+// Pairs of operator characters that overlap, cut from the left with the longest token first (C17 6.4p4): m_all starts a pair that is
+// an operator, m_sh_eq also `<<=` or `>>=`. `<<=` is one, `<<==` is `<<=` `=`, and `<<<=` is `<<` `<=` (#6198).
+typedef struct WfLexOperators WfLexOperators;
+struct WfLexOperators
+{
+    uint64_t pairs;
+    uint64_t triples;
+};
+
+BUSTER_WF_PRESERVE_UNLIKELY
+static WfLexOperators wf_lex_operators_cold(uint64_t m_all, uint64_t m_sh_eq)
+{
+    WfLexOperators cut = { 0u, 0u };
+    while (m_all != 0u)
+    {
+        const uint64_t bit = _blsi_u64(m_all);
+        const uint64_t triple = bit & m_sh_eq;
+        cut.triples |= triple;
+        cut.pairs |= bit ^ triple;
+        m_all &= ~(bit | (bit << 1) | (triple << 2));
+    }
+    return cut;
+}
+
 // Stage 1 V12V57C: Fixed-stride 64B AVX-512 lexer + 128B escalated dual-load comment warp.
 BUSTER_WF_HOT_FE
 static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32_t start_count, uint32_t limit, bool* saw_char_io)
@@ -7529,25 +7553,9 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
                 const uint64_t m_dup = (uint64_t)_mm512_mask_cmpeq_epi8_mask((__mmask64)m_all, v_next, v);
                 uint64_t m_sh_eq = m_dup & (m_eq >> 1) & (uint64_t)_kor_mask64(
                     _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('<')), _mm512_cmpeq_epi8_mask(v, v_char_gt));
-                uint64_t rem_m = m_all;
-                m_all &= ~(m_sh_eq | (m_sh_eq << 1) | (m_sh_eq << 2));
-                // Pairs that overlap: the longest token from the left (C17 6.4p4). `<<==` is `<<=` `=`, and `<<<=` is `<<` `<=`
-                // (#6198), where the first `<` of the second pair starts no `<<=`.
-                if (((m_all & (m_all << 1)) | (m_sh_eq & (rem_m << 1))) != 0u)
-                {
-                    uint64_t pairs = 0;
-                    uint64_t triples = 0;
-                    while (rem_m != 0)
-                    {
-                        const uint64_t bit = _blsi_u64(rem_m);
-                        const uint64_t triple = bit & m_sh_eq;
-                        triples |= triple;
-                        pairs |= bit ^ triple;
-                        rem_m &= ~(bit | (bit << 1) | (triple << 2));
-                    }
-                    m_all = pairs;
-                    m_sh_eq = triples;
-                }
+                const WfLexOperators cut = wf_lex_operators_cold(m_all, m_sh_eq);
+                m_all = cut.pairs;
+                m_sh_eq = cut.triples;
                 cls = _mm512_mask_mov_epi8(cls_clean, (__mmask64)m_all, merged);
                 starts &= ~(m_all << 1);
                 ends &= ~m_all;
