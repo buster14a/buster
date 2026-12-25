@@ -135,10 +135,10 @@ and the rest.
 for both, `wf_infer_expr_type_cold`. B1's shortcuts beside it (`wf_b1d_expr_type_sizeof`) go.
 
 **The limits on code size stay.** `-O0`'s hot sections don't grow ([slices](#slices)). `.text.wf_opt_b1` stays within
-24 KiB and without `vzeroupper`, as [#5601](https://github.com/buster14a/buster/issues/5601) asks. It has 21.5 KiB with
-the first group of operations, and the messages of its checks are in cold code. Hot lines cost time even when they save
-instructions: the lowerer of [#5822](https://github.com/buster14a/buster/issues/5822) needed 163 hot cache lines where
-`wf_eval_expr` needs 75, and took 3.6% more cycles with 5% fewer instructions.
+24 KiB and without `vzeroupper`, as [#5601](https://github.com/buster14a/buster/issues/5601) asks. It has 22.0 KiB
+with the first group of operations, which took 1.8 KiB off it. The messages of its checks are in cold code. Hot lines
+cost time even when they save instructions: the lowerer of [#5822](https://github.com/buster14a/buster/issues/5822)
+needed 163 hot cache lines where `wf_eval_expr` needs 75, and took 3.6% more cycles with 5% fewer instructions.
 
 ## Typed operations
 
@@ -487,8 +487,8 @@ that and for a function that is refused in the last step.
   by one.
 - **`wf_cc.o`, the compiler's own object,** stays identical except in three slices, which take the 1% gate of
   [#4961](https://github.com/buster14a/buster/issues/4961): the errors for incomplete types, slice 7, and the first group
-  of operations. Their rule is in the shared text, so `-O0`'s lowering changes with it. `.text.wf_hot_be`,
-  `.text.wf_hot_enc` and `.text.wf_hot_fe` didn't grow there, and `.text.wf_warm_be` grew by 48 bytes.
+  of operations. Their rule is in the shared text, so `-O0`'s lowering changes with it. Only cold code grew there, by
+  1,440 bytes.
 
 **Slice 2 also needs this:** names, tags, array sizes, prototypes and completions that come later behave as in clang, in
 ordinary, held-back and recursive functions.
