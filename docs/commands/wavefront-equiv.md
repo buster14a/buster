@@ -44,9 +44,10 @@ clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -
   call in a loop that never ends shows.
 - **Values.** Equal values mostly have one form. Where they don't, their bits are compared as decision diagrams. A product, a
   quotient or a floating-point result is a function of its operands, with a few exact rules.
-- **Differences** need an example: numbers for the registers and for memory with which the two codes really differ. A
-  difference without one is `undecided`. So is one that may only be there because a function that our code inlined isn't
-  followed on clang's side: when 48 are followed already, or when the steps run out before the next look (#6396).
+- **Differences** need an example: numbers for the registers and for memory with which the two codes really differ. C leaves
+  the sign and the fraction of a NaN that an operation gives open, so these bits show none. A difference without an example is
+  `undecided`. So is one that may only be there because a function that our code inlined isn't followed on clang's side: when
+  48 are followed already, or when the steps run out before the next look (#6396).
 - **Order of evaluation.** In `x + f()` or `a[i] = f()`, C leaves open whether `x` or `i` is read before the call. Our code
   may then read it at another time than clang's, and the proof says `with reads in another order that C leaves open`. clang's
   line table gives the place of each instruction in the text, and the operator that joins two places orders them or doesn't
