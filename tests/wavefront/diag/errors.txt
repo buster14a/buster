@@ -21,6 +21,14 @@ cond_mismatch|a struct or union value cannot be converted to a scalar type||stru
 return_struct|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { return s; }
 neg_struct|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { return -s; }
 and_struct|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { return s && 1; }
+and_struct_behind_0|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { return 0 && s; }
+or_struct_behind_1|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { return 1 || s; }
+and_union_behind_null|a struct or union value cannot be converted to a scalar type||union U { int a; float b; }; int f(union U u) { return (void*)0 && u; }
+and_call_behind_0|a struct or union value cannot be converted to a scalar type||struct S { long a; }; struct S g(void); int f(void) { return 0 && g(); }
+and_vector_behind_0|a vector converts only to and from a vector or an integer of its size||typedef int V __attribute__((vector_size(16))); int f(V v) { return 0 && v; }
+and_struct_behind_0_in_if|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { if (0 && s) return 1; return 2; }
+or_struct_behind_1_in_or|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(int i, struct S s) { return i || 1 || s; }
+or_struct_behind_1_behind_0|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(int i, struct S s) { return 0 && (i || (1 || s)); }
 cond_struct|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { return s ? 1 : 2; }
 if_struct|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { if (s) return 1; return 2; }
 if_struct_call|a struct or union value cannot be converted to a scalar type||struct S { long a; }; struct S g(void); int f(void) { if (g()) return 1; return 2; }

@@ -1541,6 +1541,61 @@ static bool test_opt1_store_tokens(void)
     return why == NULL;
 }
 
+// ---------------------------------------------------------------------------
+// Test 12: BUSTER_WF_CHECK_LABELS' check of prologues (#6396): .eh_frame says of the optimizer's functions what it says of -O0's, though they have blocks
+// behind the `leave; ret`, no `sub` or no end. A function of -O0's with any of these is refused, in buster-wf-opt too, where some of the
+// unit's functions are the one and some the other.
+// ---------------------------------------------------------------------------
+static bool test_opt1_prologue_check(void)
+{
+    bool ok = true;
+#if BUSTER_WF_CHECK_LABELS
+    static const struct
+    {
+        const char* name;
+        uint8_t code[32];
+        uint8_t size;
+        uint8_t pushes;
+        bool base;      // -O0's may be so
+        bool optimized; // the optimizer's may
+    } cases[] = {
+        { "ordinary", { 0x40u, 0x55u, 0x48u, 0x89u, 0xe5u, 0x48u, 0x81u, 0xecu, 0x10u, 0u, 0u, 0u, 0xc9u, 0xc3u }, 14u, 0u, true, true },
+        { "two pushes", { 0x40u, 0x55u, 0x48u, 0x89u, 0xe5u, 0x40u, 0x53u, 0x41u, 0x55u, 0x48u, 0x83u, 0xecu, 0x10u, 0xc9u, 0xc3u }, 15u, 2u, true, true },
+        { "a block behind the end", { 0x40u, 0x55u, 0x48u, 0x89u, 0xe5u, 0x48u, 0x83u, 0xecu, 0x40u, 0xc9u, 0xc3u, 0xebu, 0xf0u }, 13u, 0u, false, true },
+        { "no frame", { 0x40u, 0x55u, 0x48u, 0x89u, 0xe5u, 0x31u, 0xc0u, 0xc9u, 0xc3u }, 9u, 0u, false, true },
+        { "no end", { 0x40u, 0x55u, 0x48u, 0x89u, 0xe5u, 0x48u, 0x83u, 0xecu, 0x10u, 0x0fu, 0x0bu }, 11u, 0u, false, true },
+        { "another prologue", { 0x55u, 0x48u, 0x89u, 0xe5u, 0x48u, 0x81u, 0xecu, 0x10u, 0u, 0u, 0u, 0xc9u, 0xc3u }, 13u, 0u, false, false },
+    };
+    const uint32_t count = (uint32_t)(sizeof(cases) / sizeof(cases[0]));
+    const __m128i pattern = _mm_load_si128((const __m128i*)(const void*)wf_eh_prologue_pattern);
+    // Functions at 0, 64, 128 and so on, of which every second one is the optimizer's: each case is once one and once the other.
+    wf_eh_optimized_count = 0u;
+    for (uint32_t i = 0u; i < 2u * count; i += 2u)
+    {
+        wf_eh_note_optimized(64u * i);
+    }
+    for (uint32_t i = 0u; i < 2u * count && ok; i += 1u)
+    {
+        uint32_t valid = 1u;
+        const uint32_t optimized = wf_eh_is_optimized(64u * i);
+        const uint32_t pushes = wf_eh_prologue_assigned(cases[i / 2u].code, cases[i / 2u].size, &valid, pattern, optimized);
+        const bool wanted = (i & 1u) == 0u ? cases[i / 2u].optimized : cases[i / 2u].base;
+        ok = optimized == ((i & 1u) ^ 1u) && (valid != 0u) == wanted && (!wanted || pushes == cases[i / 2u].pushes);
+        if (!ok)
+        {
+            fprintf(stderr, "FAIL [opt1_prologue_check]: %s as %s: valid %u, %u pushes\n", cases[i / 2u].name, (i & 1u) == 0u ? "the optimizer's" : "-O0's", valid, pushes);
+        }
+    }
+    ok = ok && wf_eh_is_optimized(64u * 2u * count) == 0u && wf_eh_is_optimized(16u) == 0u;
+    wf_eh_optimized_count = 0u;
+    if (ok)
+    {
+        printf("  [opt1_prologue_check] PASS (%u prologues and ends, each as -O0's and as the optimizer's)\n", count);
+    }
+#endif
+    return ok;
+}
+
 static bool wf_opt1_test_run(void)
 {
     printf("=== Wavefront Opt-1 (#5522) Unit & Negative Tests ===\n");
@@ -1556,10 +1611,11 @@ static bool wf_opt1_test_run(void)
     ok = test_opt1_pragma_and_batch_reset() && ok;
     ok = test_opt1_body_pragmas() && ok;
     ok = test_opt1_store_tokens() && ok;
+    ok = test_opt1_prologue_check() && ok;
     wf_engine_destroy(&t_eng);
     if (ok)
     {
-        printf("=== Wavefront Opt-1 (#5522): ALL 11 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront Opt-1 (#5522): ALL 12 TEST GROUPS PASS ===\n");
     }
     else
     {

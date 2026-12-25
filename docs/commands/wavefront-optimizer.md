@@ -93,6 +93,10 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
   ./build/wf_opt_b2_test --dump sqlite3.wfir --faults          # seed faults in their output; --every-fault: each class
   ```
   K-LiveDCE's block order (loops together, #6298), layout, live set and live-in sets are checked against the CFG.
+  One sweep over the reverse post-order, from the last block to the first, finds the loops (`wf_b2_sweep_loops`, #5620). A function
+  that has a cycle with two entries goes through the dominators instead (`wf_b2_loops_by_dominators`): B1 flags most of them, and in
+  the others the sweep finds a block in front of its loop's header. `--verify` compares the two on every function, and
+  `--self-test` on every graph of up to four blocks and 60,000 random ones (`tools/wavefront/wf_opt_b2_graphs.c`).
   Each group of K-Match's operations is checked against the IR row it names: opcode, condition, width, address, symbol,
   immediate, branch and jump targets, ABI argument registers and operands. Each of K-RA's is checked against the selected
   operation its certificate
@@ -377,6 +381,16 @@ the called function. c-testsuite, `sqlite3.c`, `shell.c`, Lua and RAD have none 
 `-g`, `-fPIC` and `-ffast-math` still refuse the unit. B1 reserves room for a function's IR by its tokens, and builds one that
 needs more again with eight times as much.
 
+**The unit's tables (#6396).** The module's symbols, their names, the data that functions bring, its relocations and its parameters are in tables that
+start with an estimate for the unit (`wf_opt_mod_set_caps_for_engine`). One that is full moves to one of twice the size at the top of the module's
+arena (`wf_opt_mod_grow_cold`), so keep an index and no pointer across a call that may add to a table. A better estimate isn't needed for that, and
+larger ones cost small units pages. A unit whose names, strings or addresses didn't fit took `-O0`'s code before without a word: preprocessed ones,
+since the engine counts the names from headers but not the main file's, and those with some 14,000 functions or a local table of 1,033 addresses.
+These limits stay, and both drivers have them: 65,535 symbols in an object (`symbol table capacity exceeded`) and 131,071 names in a unit. Where the
+kernel gives the optimizer no memory, under `ulimit -v` for example, the unit compiles with `-O0`'s code and one line on stderr says so:
+`warning: the optimizer had no memory for N functions, which have -O0's code (FILE)`. It is the only warning of the driver, which takes `-w` and
+the `-W` options and ignores them, so they don't change it. `--opt-strict` fails instead.
+
 **Code that can't run** (#6319) has no block that leads to it, and blocks without a predecessor are dropped when B1 finishes a
 function, so what only they name isn't in the object. For that B1 gives a condition that it knows, or a `switch` on a constant,
 a plain branch (`wf_b1_known_cond`), and ends the block behind a call that doesn't return (`wf_b1_end_no_return`). An `if` that
@@ -492,6 +506,11 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   each operator on values at the ends of a lane's range, lists, subscripts, casts, choices, calls, and more vectors than there
   are registers. The value fixtures `vector_*.c` have the operators on values in range.
 - A function whose IR needs more room than its tokens suggest.
+- Units that fill the tables above (`wf_gates --fixture tables BUSTER_WF_CC CLANG BUSTER_WF_OPT`, 4 s): programs against clang's, 1,012 to 1,043
+  addresses, 65,535 functions and one more, 70,535 that nothing calls, a unit before and after clang's preprocessor, and one without memory. The
+  numbers just around each table's size are in `wf_opt_test --ir`. The `rad` gate has `lnk.c` after clang's preprocessor. The `san` gate's driver is
+  built with `BUSTER_WF_OPT_SMALL_TABLES=1`: each table starts with one element, and is poisoned where it was once it has moved. It compiles
+  c-testsuite, SQLite and Lua, and `tests/wavefront/opt_exec/tables.c` with each growth refused in turn (`BUSTER_WF_OPT_FAIL_GROWTH`).
 - Every fixture of `tests/wavefront/values` against clang. `wf_opt_fallbacks` lists the fixtures with functions that fall back
   and how many each has, so a change either way is a change of that table.
 - `tests/wavefront/opt_exec/late_refusal.c`: functions refused in the last step, before and after functions that aren't,

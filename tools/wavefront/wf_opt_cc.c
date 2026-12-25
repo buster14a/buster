@@ -363,6 +363,11 @@ static int wf_cc_main(int argc, char** argv)
                         done = true;
                         break;
                     }
+                    if (eng.opt->stats.no_memory_fns != 0u)
+                    {
+                        // The one warning that the driver has (#6396). -w and the -W options, which it takes and ignores, don't change it.
+                        fprintf(stderr, "warning: the optimizer had no memory for %u functions, which have -O0's code (%s)\n", eng.opt->stats.no_memory_fns, in_files[fi]);
+                    }
                     if (cfg.capture_stats)
                     {
                         wf_opt_report_stats_cold(&eng, stderr);
