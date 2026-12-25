@@ -2004,10 +2004,10 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             valid = false;
         }
         driver->command.elf32 = driver->elf32;
+        driver->command.output_shared = driver->kind == RUNTIME_KIND_SHARED;
         if (valid && driver->refuse_shlib_undefined && (driver->kind != RUNTIME_KIND_SHARED || driver->refuse_shlib_undefined_asked))
         {
             driver->command.library_versions = true;
-            driver->command.output_shared = driver->kind == RUNTIME_KIND_SHARED;
             driver->command.refuse_shlib_undefined = true;
             driver->command.runpath = driver->linker.runpath;
             driver->command.rpath_link = driver->linker.rpath_link;

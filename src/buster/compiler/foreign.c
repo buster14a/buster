@@ -256,8 +256,9 @@ struct ForeignCommand
     // lld refuse it, as the source driver's mixed links ask: their -Bstatic is the user's -static. link-foreign starts
     // a static kind's inputs under -Bstatic for the -l search alone, and refuses only a needed library, at conversion.
     bool static_refuses_libraries;
-    // With library_versions: whether the output is a shared library (-shared), whose libraries' references GNU ld leaves
-    // to the loader where the link has a provider for them that it doesn't load (foreign_check_versions).
+    // Whether the output is a shared library (-shared): its libraries' references GNU ld leaves to the loader, with
+    // library_versions, where the link has a provider for them that it doesn't load (foreign_check_versions), and it has one
+    // name for name@VERSION and name@@VERSION (foreign_bind_defaults).
     bool output_shared;
     // With library_versions: --no-allow-shlib-undefined (#5043): needed libraries' references are checked even
     // for a shared output, as GNU ld checks them then.
@@ -734,6 +735,8 @@ struct ForeignTable
     ForeignEntryOwner* owners;
     ForeignWinner* winners;
     ForeignCommonPool commons;
+    // Whether foreign_bind_defaults has given records to other entries, so that `winners` is out of date.
+    bool rebound;
     uint32_t count;
     uint32_t capacity;
     uint32_t* group_slots;
@@ -8781,10 +8784,12 @@ static void foreign_name_order_lanes(Foreign* foreign, ForeignLane* lane)
     }
 }
 
-// Before a partition's winners: its references to name@VERSION become references to the bare name where an object defines
-// name@@VERSION, whose symbol stands for both. They take their place in the records, and what the rounds folded into their
-// winners. The entry of name@VERSION stays, without a record. Not where name@VERSION has a definition of its own too, which
-// the link refuses or, allowing several, keeps (foreign_link_version_conflicts).
+// Before a partition's winners: the references to name@VERSION become the bare name's where an object defines name@@VERSION,
+// whose symbol stands for both. Where name@VERSION has a definition of its own, too, a shared library has one name, as with
+// GNU ld and lld, since the loader finds one version: that definition becomes the bare name's as well. A strong one then wins
+// over a weak default one, for every reference. A weak one never does, whichever comes first, so it is taken as a reference. A
+// program keeps the two apart, as with lld and mold. Two strong ones fail the link (foreign_link_version_conflicts) unless it
+// allows several. The entry of name@VERSION stays, without a record.
 __attribute__((cold, noinline)) static void foreign_bind_defaults(const Foreign* foreign, uint32_t partition, ForeignLane* lane)
 {
     ForeignTable* table = &foreign->tables[partition];
@@ -8804,7 +8809,7 @@ __attribute__((cold, noinline)) static void foreign_bind_defaults(const Foreign*
             const uint32_t section = round->symbols.section[definition->symbol - round->first_symbol];
             const bool discarded = foreign->discarding[definition->object] != 0 && section < object->elf.section_count && object->discarded[section] != 0;
             const uint8_t defined = BUSTER_FOREIGN_ENTRY_STRONG_DEFINED | BUSTER_FOREIGN_ENTRY_WEAK_DEFINED | BUSTER_FOREIGN_ENTRY_COMMON;
-            if (e != UINT32_MAX && !discarded && (table->entries[e].flags & defined) == 0)
+            if (e != UINT32_MAX && !discarded && (foreign->command->output_shared || (table->entries[e].flags & defined) == 0))
             {
                 const uint32_t base = foreign_base_length(definition->name, definition->length, definition->hash);
                 const uint32_t bare = foreign_table_find(table, definition->name, base, link_hash(definition->name, base));
@@ -8827,14 +8832,7 @@ __attribute__((cold, noinline)) static void foreign_bind_defaults(const Foreign*
         {
             ForeignEntry* bare = &table->entries[bound[e] - 1];
             bare->visibility = bare->visibility > table->entries[e].visibility ? bare->visibility : table->entries[e].visibility;
-            if (table->winners != 0)
-            {
-                ForeignWinner* from = &table->winners[e];
-                ForeignWinner* to = &table->winners[bound[e] - 1];
-                to->common_and_flags |= from->common_and_flags & 0xffu;
-                to->first = to->first == 0 || (from->first != 0 && from->first < to->first) ? from->first : to->first;
-                *from = (ForeignWinner){ 0 };
-            }
+            table->rebound = true;
         }
     }
     for (uint32_t r = 0; ready && bound != 0 && r < foreign->round_count; r += 1)
@@ -8843,8 +8841,12 @@ __attribute__((cold, noinline)) static void foreign_bind_defaults(const Foreign*
         for (uint64_t i = round->partition_begin[partition]; i < round->partition_begin[partition + 1]; i += 1)
         {
             ForeignRecord* record = &round->records[i];
-            const bool symbol = (record->tag & BUSTER_FOREIGN_TAG_CLASS) != FOREIGN_CLASS_GROUP;
-            record->entry = symbol && bound[record->entry] != 0 ? bound[record->entry] - 1 : record->entry;
+            const uint32_t class = record->tag & BUSTER_FOREIGN_TAG_CLASS;
+            if (class != FOREIGN_CLASS_GROUP && bound[record->entry] != 0)
+            {
+                record->entry = bound[record->entry] - 1;
+                record->tag = class == FOREIGN_CLASS_WEAK ? (record->tag & ~BUSTER_FOREIGN_TAG_CLASS) | FOREIGN_CLASS_EXCLUDED_WEAK : record->tag;
+            }
         }
     }
     if (!ready)
@@ -8909,7 +8911,7 @@ static void foreign_winners(Foreign* foreign, ForeignLane* lane)
         {
             foreign_bind_defaults(foreign, (uint32_t)p, lane);
         }
-        const bool prefolded = !foreign->has_groups && !any_discarded && table->winners != 0 && !table->commons.failed;
+        const bool prefolded = !foreign->has_groups && !any_discarded && table->winners != 0 && !table->rebound && !table->commons.failed;
         Scratch scratch = { 0 };
         ForeignWinner* winners = prefolded ? table->winners : 0;
         ForeignCommonPool commons = prefolded ? table->commons : (ForeignCommonPool){ 0 };

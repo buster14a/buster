@@ -394,10 +394,31 @@ static bool foreign_link_defines_plain(const ForeignObject* object, const String
     return result;
 }
 
+// In a shared library name@VERSION is name@@VERSION where both are defined (foreign_bind_defaults), and the default version is
+// what is exported: at the place of the strong one of the two.
+static void foreign_link_symver_join(ForeignSymver* records, uint32_t count)
+{
+    for (uint32_t r = 0; r < count; r += 1)
+    {
+        for (uint32_t e = 0; records[r].hidden && records[r].strong && e < count; e += 1)
+        {
+            ForeignSymver* other = &records[e];
+            if (!other->hidden && !other->strong && foreign_link_same_text(&other->base, &records[r].base) && foreign_link_same_text(&other->version, &records[r].version))
+            {
+                other->object = records[r].object;
+                other->symbol = records[r].symbol;
+                other->strong = true;
+            }
+        }
+    }
+}
+
 // Two strong definitions of one name that the resolution let pass, as each has a version (foreign_win_versioned): of the
 // same version, name@VER or name@@VER, or both the bare name's, which a name@@VER is as well as a plain definition of
-// another object. GNU ld, lld and mold refuse them too, and GNU ld also a plain one of the same object. The failure has the name and the later object, or the versioned definition's beside a plain one.
-static ForeignLinkResult foreign_link_version_conflicts(const Foreign* foreign, Arena* arena)
+// another object, and in a shared library a name@VER that has a name@@VER beside it. GNU ld, lld and mold refuse them too, and
+// GNU ld also a plain one of the same object. The failure has the name and the later object, or the versioned definition's
+// beside a plain one.
+static ForeignLinkResult foreign_link_version_conflicts(const Foreign* foreign, RuntimeKind kind, Arena* arena)
 {
     ForeignLinkResult result = { 0 };
     const uint32_t total = foreign_link_symver_scan(foreign, 0);
@@ -405,6 +426,11 @@ static ForeignLinkResult foreign_link_version_conflicts(const Foreign* foreign, 
     ForeignSymver* records = total != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, ForeignSymver, total) : 0;
     result.error = total != 0 && records == 0 ? FOREIGN_LINK_ERROR_MEMORY : FOREIGN_LINK_ERROR_NONE;
     const uint32_t count = records != 0 ? foreign_link_symver_scan(foreign, records) : 0;
+    if (kind == RUNTIME_KIND_SHARED)
+    {
+        // A strong name@VERSION is a weak name@@VERSION's strong definition, and so the bare name's.
+        foreign_link_symver_join(records, count);
+    }
     for (uint32_t r = 0; result.error == FOREIGN_LINK_ERROR_NONE && r < count; r += 1)
     {
         const ForeignSymver* record = &records[r];
@@ -415,7 +441,8 @@ static ForeignLinkResult foreign_link_version_conflicts(const Foreign* foreign, 
         uint32_t object = record->second != 0 ? record->second : beside ? record->object : 0;
         for (uint32_t e = 0; object == 0 && record->strong && e < r; e += 1)
         {
-            const bool both = records[e].strong && foreign_link_same_text(&records[e].base, &record->base);
+            const bool same = records[e].object == record->object && records[e].symbol == record->symbol;
+            const bool both = records[e].strong && !same && foreign_link_same_text(&records[e].base, &record->base);
             object = both && ((!records[e].hidden && !record->hidden) || foreign_link_same_text(&records[e].version, &record->version)) ? record->object : 0;
         }
         if (object != 0)
@@ -3934,7 +3961,7 @@ static void foreign_link_build_start(ForeignLinkBuild* build)
     }
     if (result.error == FOREIGN_LINK_ERROR_NONE && !build->options.allow_multiple)
     {
-        result = foreign_link_version_conflicts(foreign, arena);
+        result = foreign_link_version_conflicts(foreign, kind, arena);
     }
     // A shared library's libraries and versions are a dynamic executable's, without the interpreter.
     if (result.error == FOREIGN_LINK_ERROR_NONE && (executable || kind == RUNTIME_KIND_SHARED))
@@ -5134,17 +5161,22 @@ static void foreign_link_version_alias(ForeignLinkBuild* build, const ForeignSym
     Link* link = &output->link;
     const uint32_t name = record->name - 1;
     const SymbolId canonical = output->names[name];
-    // The alias stands at the @ definition's own place, which may differ from the canonical winner's.
+    // The alias stands at the @ definition's own place, which may differ from the canonical winner's; but at that one's where
+    // the name's strong definition overrides a weak default version, so that all callers reach the same.
     const ForeignObject* definer = &foreign->objects[record->object];
     const Elf64_Sym defined = import_symbol(&definer->symbols, record->symbol);
-    const AtomId atom = defined.st_shndx != SHN_UNDEF && defined.st_shndx < definer->elf.section_count ? output->objects[record->object].section_atoms[defined.st_shndx] : 0;
+    const bool overridden = !record->hidden && !record->strong && names->resolution[name] == FOREIGN_RESOLUTION_STRONG;
+    const AtomId own = defined.st_shndx != SHN_UNDEF && defined.st_shndx < definer->elf.section_count ? output->objects[record->object].section_atoms[defined.st_shndx] : 0;
+    const AtomId atom = overridden ? link->symbols.atom[canonical] : own;
+    const uint64_t value = overridden ? link->symbols.value[canonical] : defined.st_value;
+    const uint64_t size = overridden ? link->symbols.size[canonical] : defined.st_size;
     // The default version's definition stands for the bare name (foreign_win_versioned), and a hidden one for a name of its
     // own, so the name's own symbol is its export: a reference to the name is then to an export, and .symtab has the name
     // once. A name that is also defined without a version, and has another from the script, keeps both, as GNU ld has it.
     const bool versioned_only = (names->flags[name] & BUSTER_FOREIGN_NAME_VERSIONED_ONLY) != 0;
     const uint16_t scripted = versioned_only || record->hidden ? 0 : link->symbols.version[canonical];
     // So is a plain definition's symbol the default version's beside it, and a hidden version's in the same place.
-    const bool place = atom == link->symbols.atom[canonical] && defined.st_value == link->symbols.value[canonical];
+    const bool place = atom == link->symbols.atom[canonical] && value == link->symbols.value[canonical];
     const bool stands = (place || (!record->hidden && !versioned_only)) && (scripted == 0 || scripted == (version & 0x7fff));
     const uint32_t twin = build->kind == RUNTIME_KIND_SHARED ? foreign_link_version_twin(foreign, records, count, record, &defined) : 0;
     const uint32_t shown = twin != 0 && output->names[twin - 1] != 0 ? twin - 1 : name;
@@ -5162,7 +5194,7 @@ static void foreign_link_version_alias(ForeignLinkBuild* build, const ForeignSym
     SymbolId symbol = holder;
     if (!stands && shown == name)
     {
-        symbol = link_add_symbol(link, link->symbols.name[canonical], atom, defined.st_value, defined.st_size, link->symbols.flags[canonical], link->symbols.source[canonical]);
+        symbol = link_add_symbol(link, link->symbols.name[canonical], atom, value, size, link->symbols.flags[canonical], link->symbols.source[canonical]);
         link->symbols.version[canonical] = !record->hidden && link->symbols.version[canonical] == 0 ? version : link->symbols.version[canonical];
     }
     else if (shown != name)
@@ -5211,17 +5243,23 @@ static void foreign_link_version_aliases(ForeignLinkBuild* build)
         else
         {
             const uint32_t count = foreign_link_symver_scan(foreign, records);
+            if (build->kind == RUNTIME_KIND_SHARED)
+            {
+                foreign_link_symver_join(records, count);
+            }
             memset(aliased, 0, words * sizeof(uint64_t));
             // The hidden versions first: a plain name that is one's is then not taken for the default version's.
             for (uint32_t turn = 0; turn < 2 * count && build->result.error == FOREIGN_LINK_ERROR_NONE; turn += 1)
             {
                 const ForeignSymver* record = &records[turn % count];
                 const bool now = record->hidden == (turn < count);
-                // A version is exported once, its default one before a hidden one where a link that allows several has both.
+                // A version is exported once, its default one before a hidden one. A weak default version gives way to another
+                // strong one, as with lld and mold: a name has one default version.
                 bool beside = false;
-                for (uint32_t e = 0; now && record->hidden && !beside && e < count; e += 1)
+                for (uint32_t e = 0; now && !beside && e < count; e += 1)
                 {
-                    beside = !records[e].hidden && foreign_link_same_text(&records[e].base, &record->base) && foreign_link_same_text(&records[e].version, &record->version);
+                    const bool rival = !records[e].hidden && foreign_link_same_text(&records[e].base, &record->base);
+                    beside = rival && (record->hidden ? foreign_link_same_text(&records[e].version, &record->version) : !record->strong && records[e].strong);
                 }
                 uint16_t version = 0;
                 for (uint32_t d = 0; now && d < output->dynamic.version_def_count; d += 1)
@@ -5229,15 +5267,11 @@ static void foreign_link_version_aliases(ForeignLinkBuild* build)
                     version = foreign_link_same_text(&output->dynamic.version_defs[d].name, &record->version) ? (uint16_t)(d + 1) : version;
                 }
                 const SymbolId symbol = output->names[record->name - 1];
-                // A weak default version gives way to another's strong definition of the name.
-                const ForeignWinnerMeta winner = foreign->names.winner[record->name - 1];
-                beside = beside || (!record->hidden && !record->strong && winner.object != record->object && foreign->names.resolution[record->name - 1] == FOREIGN_RESOLUTION_STRONG &&
-                                    (foreign->names.flags[record->name - 1] & BUSTER_FOREIGN_NAME_VERSIONED_ONLY) != 0);
                 if (now && symbol != 0 && !beside && version != 0)
                 {
                     foreign_link_version_alias(build, records, count, record, (uint16_t)(version | (record->hidden ? 0x8000u : 0)), aliases, alias_for);
                 }
-                else if (now && beside && record->hidden)
+                else if (now && beside && record->hidden && symbol != 0)
                 {
                     // Without an export of its own the hidden one's references bind here.
                     foreign_link_show_symbol(&output->link, symbol, STV_HIDDEN);

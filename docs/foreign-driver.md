@@ -216,12 +216,17 @@ lld make of them, where the corpus test below compares it:
   without the library's name. So is a weak one in a dynamic output, and in a
   static program it is 0, as with GNU ld. A library's export at a version is
   imported once, whether objects refer to it as `f`, `f@V2` or both.
+  Where objects define both `f@V1` and `f@@V1`, a shared library has one name, as
+  with GNU ld and lld: the strong definition wins, and the default one of two weak
+  ones. Two strong ones are refused, a plain `f` included. A program keeps the two
+  apart, as with lld and mold.
 - **Exports of `.symver` definitions:** each at its version, once. A version
   script's patterns decide about them by the definition's own node, as with
   GNU ld: `local: *` in another node doesn't hide them. The plain `f` that
   `.symver f,f@V1` leaves beside the hidden version isn't exported besides it,
   and a script can't give `V1` to another plain `f`. A weak default version
-  gives way to a strong one.
+  gives way to a strong one at another version, and stands at the place of a
+  strong plain `f`, which the library's own calls reach.
 - **Thread-locals' general- and local-dynamic accesses** (`-fPIC`'s objects',
   #2101) relax as GNU ld and lld relax them in an executable: the conversion
   names the link's `__tls_get_addr` (`ExecutableDynamic.tls_get_addr`), as
