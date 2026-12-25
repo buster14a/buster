@@ -858,6 +858,7 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
         const WfOptFunc* const ir = &cg->mod.funcs[built];
         const size_t mark = cg->mod.arena.used;
         cg->b2.unshared_slots = wf_inl_returns_twice(&cg->mc, ir);
+        cg->b2.syms = cg->mod.syms;
         wf_opt_codegen_advise_b2_huge(cg, (size_t)ir->inst_count * 640u);
         if (!wf_b2_soa_build_func(&cg->mod.arena, ir, &soa) ||
             !wf_b2_soa_run_func(&cg->b2, &soa, built, WF_B2_K_ALL, verify, &b2))
