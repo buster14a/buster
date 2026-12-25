@@ -4149,7 +4149,8 @@ static WfB1Val wf_b1_emit_incdec(WfB1FnCtx* fc, WfB1Val lhs, bool is_inc, bool i
             const WfB1Val old_v = wf_b1_make_rval(old_id, stable_lhs.wf_ty, loty);
             const WfB1Val next_v = wf_b1_emit_binop(fc, is_inc ? WF_TOK_PLUS : WF_TOK_MINUS, old_v, one_v);
             const WfB1Val stored = wf_b1_store_to_lval(fc, stable_lhs, next_v);
-            res = is_post ? old_v : stored;
+            // The old value of a bit-field isn't a bit-field: it has the declared type, as in clang.
+            res = is_post ? wf_b1_make_rval(old_id, wf_ty_strip_bitfield(stable_lhs.wf_ty), loty) : stored;
         }
     }
     return res;
