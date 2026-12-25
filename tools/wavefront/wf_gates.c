@@ -1862,9 +1862,9 @@ static bool wf_static_driver(const WfGateCfg* cfg, const char* name, const char*
 }
 
 // B1's hot code, the section .text.wf_opt_b1 of buster-wf-opt's object OBJ, has at most 24 KiB of the 32 that the L1 instruction cache
-// holds, and no vzeroupper (#5601). Four objects of known content go through the same steps first: one that is as large as the limit
-// allows, one a byte larger, one with a vzeroupper, and one without the section, as after a change of its name. The last three have to
-// be refused, each in its own words.
+// holds, and no vzeroupper (#5601). Five files of known content go through the same steps first: an object as large as the limit allows
+// with a symbol called vzeroupper, one a byte larger, one with the instruction, one without the section, as after a change of its name,
+// and a file that is no object. The last four have to be refused, each in its own words.
 #define BUSTER_WF_B1_HOT_LIMIT "24576"
 static bool wf_b1_hot_code(const WfGateCfg* cfg, const char* obj, const char* log)
 {
@@ -1875,15 +1875,13 @@ static bool wf_b1_hot_code(const WfGateCfg* cfg, const char* obj, const char* lo
         "export LC_ALL=C\n"
         "look()\n"
         "{\n"
-        "objdump -h \"$1\" > \"$2.sections\"\n"
-        "objdump -d --no-show-raw-insn -j .text.wf_opt_b1 \"$1\" > \"$2.dis\" 2> /dev/null\n"
-        "status=$?\n"
+        "objdump -h \"$1\" > \"$2.sections\" 2> /dev/null || { echo \"objdump can't read its sections\"; return; }\n"
         "bytes=0\n"
         "for size in $(awk '$2 == \".text.wf_opt_b1\" { print $3 }' \"$2.sections\"); do bytes=$((bytes + 0x$size)); done\n"
         "if test \"$bytes\" -eq 0; then echo 'there is no .text.wf_opt_b1'\n"
         "elif test \"$bytes\" -gt " BUSTER_WF_B1_HOT_LIMIT "; then echo \"it has $bytes bytes\"\n"
-        "elif test \"$status\" -ne 0; then echo \"objdump ended with $status\"\n"
-        "elif grep -q vzeroupper \"$2.dis\"; then echo 'it has a vzeroupper'\n"
+        "elif ! objdump -d --no-show-raw-insn -j .text.wf_opt_b1 \"$1\" > \"$2.dis\"; then echo \"objdump can't read its code\"\n"
+        "elif awk -F'\\t' '$2 ~ /^vzeroupper/ { found = 1 } END { exit !found }' \"$2.dis\"; then echo 'it has a vzeroupper'\n"
         "else echo \"$bytes\"; fi\n"
         "}\n"
         "probe()\n"
@@ -1891,9 +1889,10 @@ static bool wf_b1_hot_code(const WfGateCfg* cfg, const char* obj, const char* lo
         "printf '%s\\n' \"$1\" | as --64 -o \"$2.probe.o\" - && look \"$2.probe.o\" \"$2.probe\"\n"
         "}\n"
         "hot='.section .text.wf_opt_b1,\"ax\"'\n"
-        "found=$(probe \"$hot; .skip " BUSTER_WF_B1_HOT_LIMIT "\" \"$2\"; probe \"$hot; .skip " BUSTER_WF_B1_HOT_LIMIT " + 1\" \"$2\"; probe \"$hot; vzeroupper\" \"$2\"; probe '.text; ret' \"$2\")\n"
-        "want=\"" BUSTER_WF_B1_HOT_LIMIT "\nit has $((" BUSTER_WF_B1_HOT_LIMIT " + 1)) bytes\nit has a vzeroupper\nthere is no .text.wf_opt_b1\"\n"
-        "test \"$found\" = \"$want\" || { echo \"the four probes gave:\"; echo \"$found\"; } > \"$2\"\n"
+        "echo 'no object' > \"$2.probe\"\n"
+        "found=$(look \"$2.probe\" \"$2.probe\"; probe \"$hot; vzeroupper_: call vzeroupper_; .skip " BUSTER_WF_B1_HOT_LIMIT " - 5\" \"$2\"; probe \"$hot; .skip " BUSTER_WF_B1_HOT_LIMIT " + 1\" \"$2\"; probe \"$hot; vzeroupper\" \"$2\"; probe '.text; ret' \"$2\")\n"
+        "want=\"objdump can't read its sections\n" BUSTER_WF_B1_HOT_LIMIT "\nit has $((" BUSTER_WF_B1_HOT_LIMIT " + 1)) bytes\nit has a vzeroupper\nthere is no .text.wf_opt_b1\"\n"
+        "test \"$found\" = \"$want\" || { echo \"the five probes gave:\"; echo \"$found\"; } > \"$2\"\n"
         "test \"$found\" = \"$want\" || exit 1\n"
         "look \"$1\" \"$2\" > \"$2\"\n"
         "grep -qx '[0-9][0-9]*' \"$2\"",
