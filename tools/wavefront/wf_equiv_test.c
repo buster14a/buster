@@ -656,6 +656,10 @@ static const EqPair eq_pairs[] = {
     { "atomic_bool_changes", '=', "_Bool atomic_bool_changes(_Atomic _Bool* p, _Bool x) { return __c11_atomic_exchange(p, x, 5); }", "_Bool atomic_bool_changes(_Atomic unsigned char* p, _Bool x) { return __c11_atomic_exchange(p, x, 5) & 1; }" },
     { "atomic_char", '!', "int atomic_char(_Atomic unsigned char* p) { return *p ? 3 : 5; }", "int atomic_char(_Atomic unsigned char* p) { return *p & 1 ? 3 : 5; }" },
     { "atomic_char_one", '!', "int atomic_char_one(_Atomic unsigned char* p) { return *p == 1 ? 3 : 5; }", "int atomic_char_one(_Atomic unsigned char* p) { return *p & 1 ? 3 : 5; }" },
+    // A store that keeps some bits of a byte, clears some and sets some.
+    { "bits_set", '=', "void bits_set(unsigned* p) { *p = (*p & 0xFFFF0FFFu) | 0x5000u; }", "void bits_set(unsigned* p) { unsigned char* const q = (unsigned char*)p + 1; *q = (*q & 0x0F) | 0x50; }" },
+    { "bits_set_bad", '!', "void bits_set_bad(unsigned* p) { *p = (*p & 0xFFFF0FFFu) | 0x5000u; }", "void bits_set_bad(unsigned* p) { *p &= 0xFFFF0FFFu; }" },
+    { "bits_set_other", '!', "void bits_set_other(unsigned* p) { *p = (*p & 0xFFFF0FFFu) | 0x5000u; }", "void bits_set_other(unsigned* p) { *p = (*p & 0xFFFF0FFFu) | 0x4000u; }" },
     // At the operator, a _Bool is loaded and a byte that isn't one is used.
     { "atomic_or_bad", '!', "void atomic_or_bad(_Atomic _Bool* p, unsigned char v) { *p |= v; }", "void atomic_or_bad(_Atomic _Bool* p, unsigned char v) { *p |= v & 1; }" },
     { "atomic_char_bool", '!', "_Bool atomic_char_bool(_Atomic unsigned char* p) { return *p; }", "_Bool atomic_char_bool(_Atomic unsigned char* p) { return *p & 1; }" },
@@ -1174,6 +1178,7 @@ static const EqBoolCase eq_bool_cases[] = {
     { "  %loadedv = icmp ne i8 %0, 0, !dbg !7\n  %tobool = icmp ne i32 %or, 0, !dbg !7\n  %loadedv3 = icmp ne i8 %4, 0, !dbg !7\n", true },
     { "  %tobool = icmp ne i8 %1, 0, !dbg !8\n  %loadedv = icmp ne i8 %0, 0, !dbg !7\n", true },
     { "  %tobool = icmp ne i8 %loadedv, 0, !dbg !7\n", false }, // a byte in a variable of that name
+    { "  %loadedv = icmp ne i8 %0, 1, !dbg !7\n", false },
     { "  %loadedv = icmp ne i8 %0, 0, !dbg !7\n  %tobool = icmp ne i8 %1, 0, !dbg !7\n", false },
     { "  %cmp = icmp eq i8 %1, 1, !dbg !7\n  %loadedv = icmp ne i8 %0, 0, !dbg !7\n", false },
     { "  %loadedv = icmp ne i8 %0, 0, !dbg !7\n  %sub = sub i8 %1, 1, !dbg !7\n", false },
@@ -1201,7 +1206,7 @@ static bool eq_test_bools(void)
         }
         if (sure != eq_bool_cases[i].sure)
         {
-            printf("wf_equiv: a byte is %s taken for a _Bool: %s", sure ? "" : "not", eq_bool_cases[i].text);
+            printf("wf_equiv: a byte is %staken for a _Bool: %s", sure ? "" : "not ", eq_bool_cases[i].text);
             ok = false;
         }
         free(f.tests.data);

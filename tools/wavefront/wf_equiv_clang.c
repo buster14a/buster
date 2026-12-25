@@ -853,8 +853,8 @@ static int eq_by_test_number(const void* a, const void* b)
     return (x->number > y->number) - (x->number < y->number);
 }
 
-// Notes LINE if it compares, adds or subtracts a byte. clang gives the answer whether a byte isn't 0 the name loadedv at one place in its code
-// alone: where it has loaded a value whose type is _Bool. Anything else that is done with a byte at the same place in the text makes it
+// Notes LINE if it compares, adds or subtracts a byte. Where clang has loaded a value whose type is _Bool, it calls the answer whether the
+// byte isn't 0 loadedv (EmitFromMemory in its CGExpr.cpp). Anything else that is done with a byte at the same place in the text makes it
 // unclear which byte an instruction there has.
 static void eq_read_test(EqFacts* f, const char* line, const char* end)
 {
