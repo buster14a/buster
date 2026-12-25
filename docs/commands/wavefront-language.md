@@ -38,11 +38,13 @@ words to tell whether two types match.
   back, `eng->types->redeclared` keeps what it was, and a body that is read late has the type of its own place: at `-O0` by
   `wf_names_at_cold` and, for one that is expanded in its caller, `wf_ai_names_at`; in `buster-wf-opt` by its log of names.
   A function has the prototype that any of its declarations gives (`wf_fn_has_prototype_cold`): `f()` behind `f(long)`, an old-style
-  definition too, takes nothing back, and a later prototype completes it. A block's prototype holds in the block, or for the rest of the file if nothing
-  declared the function before. An old-style
+  definition too, takes nothing back, and a later prototype completes it. A block's prototype holds in the block. An old-style
   definition reads what its prototype passes (`wf_fn_passes_as_cold`), which in GNU C can be a `float` or a `char`.
 - **Not covered:** incompatible second declarations aren't refused ([#5564](https://github.com/buster14a/buster/issues/5564)). A
   qualifier behind the seventeenth star in a row or a later one is.
+  A function that nothing declares before a block does keeps the block's declaration for the rest of the file. In C its scope ends
+  with the block (C17 6.2.1p4), so a later call without a declaration has to be refused, and a later `f()` has no prototype
+  (`names/names.txt`, `block_*`; step T4).
   At `-O0` an inline function that is held back knows a prototype behind it, which `_Generic` can show (step T4 of
   [#6202](https://github.com/buster14a/buster/issues/6202)).
 - **Fixtures:** `tests/wavefront/values/type_quals.c` names 286 types from every kind of declaration, call and expression, functions
