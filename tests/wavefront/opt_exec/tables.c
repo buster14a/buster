@@ -5,6 +5,28 @@
 // brings is told from what every other one does: its strings, its table of addresses, its static object and its arguments.
 int printf(const char* format, ...);
 unsigned long strlen(const char* s);
+int strcmp(const char* a, const char* b);
+int strncmp(const char* a, const char* b, unsigned long n);
+int memcmp(const void* a, const void* b, unsigned long n);
+char* strchr(const char* s, int c);
+char* strrchr(const char* s, int c);
+char* strstr(const char* s, const char* t);
+unsigned long strspn(const char* s, const char* t);
+unsigned long strcspn(const char* s, const char* t);
+int atoi(const char* s);
+long atol(const char* s);
+int abs(int x);
+long labs(long x);
+int toupper(int c);
+int tolower(int c);
+int isalpha(int c);
+int isdigit(int c);
+int isspace(int c);
+int isupper(int c);
+int islower(int c);
+int isalnum(int c);
+int isxdigit(int c);
+int ispunct(int c);
 
 typedef struct Pair Pair;
 struct Pair
@@ -22,6 +44,17 @@ struct Big
 static const char* const shared[3] = { "shared zero", "shared one", "shared two" };
 static int counter = 17;
 int common_values[4];
+
+// Names more functions from outside than the unit has symbols before, so that the symbols grow for one of these.
+static __attribute__((noinline)) unsigned outside(unsigned h, const char* s, const char* t)
+{
+    h = h * 3u + (strcmp(s, t) < 0) + (strncmp(s, t, 3u) < 0) * 2 + (memcmp(s, t, 2u) == 0) * 4;
+    h = h * 5u + (strchr(s, 'e') != 0) + (strrchr(s, 'x') != 0) * 2 + (strstr(s, t) != 0) * 4;
+    h = h * 7u + (unsigned)strspn(s, t) + (unsigned)strcspn(s, t) + (unsigned)atoi(t) + (unsigned)atol(t) + (unsigned)abs(-(int)(h & 7u)) + (unsigned)labs(-5L);
+    h = h * 11u + (unsigned)toupper(s[0]) + (unsigned)tolower(s[1]) + (isalpha(s[0]) != 0) + (isdigit(t[0]) != 0) * 2 + (isspace(s[2]) != 0) * 4;
+    h = h * 13u + (isupper(s[0]) != 0) + (islower(s[0]) != 0) * 2 + (isalnum(s[1]) != 0) * 4 + (isxdigit(s[1]) != 0) * 8 + (ispunct(s[2]) != 0) * 16;
+    return h;
+}
 
 static unsigned mix(unsigned h, const char* s)
 {
@@ -83,6 +116,7 @@ int main(void)
         counter += (int)(h & 15u);
         printf("%d: %u\n", i, h);
     }
+    h = outside(h, "every one of them", "17 more");
     h = function_number_3(h, 2, 5L, (Pair){ 3, 4 }, (Big){ { 1 } });
     printf("%u %d %d %d %d %d\n", h, counter, common_values[0], common_values[1], common_values[2], common_values[3]);
     return 0;

@@ -85,19 +85,32 @@ static inline void wf_opt_metric_max_u64(uint64_t* dst, uint64_t val)
 #endif
 
 // In that build a table can be refused more room, as if the arena had none: BUSTER_WF_OPT_FAIL_GROWTH=once has unit K refused its K-th
-// growth, and =on that and all behind it.
+// growth, and =on that and all behind it. A line for each says which table it was, whose size CAP is.
 #if BUSTER_WF_OPT_SMALL_TABLES
 static uint32_t wf_opt_growth_unit;
 static uint32_t wf_opt_growth_count;
-static bool wf_opt_growth_fails(void)
+static bool wf_opt_growth_fails(const WfOptModule* mod, const uint32_t* cap)
 {
     const char* const how = getenv("BUSTER_WF_OPT_FAIL_GROWTH");
     wf_opt_growth_count += 1u;
-    return how != NULL && (wf_opt_growth_count == wf_opt_growth_unit || (wf_opt_growth_count > wf_opt_growth_unit && strcmp(how, "on") == 0));
+    const bool fails = how != NULL && (wf_opt_growth_count == wf_opt_growth_unit || (wf_opt_growth_count > wf_opt_growth_unit && strcmp(how, "on") == 0));
+    if (fails)
+    {
+        fprintf(stderr, "refused growth %u of unit %u: %s\n", wf_opt_growth_count, wf_opt_growth_unit,
+                cap == &mod->sym_cap     ? "symbols"
+                : cap == &mod->str_cap   ? "names"
+                : cap == &mod->data_cap  ? "data"
+                : cap == &mod->reloc_cap ? "relocations"
+                : cap == &mod->param_cap ? "parameters"
+                                         : "places");
+    }
+    return fails;
 }
 #else
-static inline bool wf_opt_growth_fails(void)
+static inline bool wf_opt_growth_fails(const WfOptModule* mod, const uint32_t* cap)
 {
+    (void)mod;
+    (void)cap;
     return false;
 }
 #endif
@@ -836,7 +849,7 @@ static uint8_t* wf_opt_mod_carve_cold(WfOptModule* mod, uint32_t* cap, uint64_t 
     const size_t room = arena->base != NULL && arena->cap > arena->used ? arena->cap - arena->used : 0u;
     const uint64_t twice = (uint64_t)*cap * 2u;
     const uint64_t want = need > twice ? need : twice;
-    if (want < (UINT64_C(1) << 31) && want * size + 128u <= room && !wf_opt_growth_fails())
+    if (want < (UINT64_C(1) << 31) && want * size + 128u <= room && !wf_opt_growth_fails(mod, cap))
     {
         const size_t off = (arena->cap - (size_t)want * size) & ~(size_t)63u;
         result = arena->base + off;
