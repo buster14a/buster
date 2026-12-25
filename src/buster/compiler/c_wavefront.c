@@ -5258,7 +5258,7 @@ struct WfPreHoist
 
 static inline bool wf_pre_ident_start(uint8_t c)
 {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$';
 }
 
 // Skip optional trailing spaces and inline comments up to '\n'. Returns offset of '\n', or lim on failure.
