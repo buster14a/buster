@@ -223,12 +223,14 @@ struct WfInlSpec
     WfInlLoopInst* loops;
     uint32_t loop_count;
     // Copy-out state order and duplicated cross-block/PHI2 SSA variable maps:
+    uint32_t cur_state;     // state currently being copied
     uint32_t* rpo;          // reachable head states in RPO order
     uint32_t rpo_count;
     uint32_t rpo_at;
     uint32_t* row_vars;     // caller SSA vars for cross-block rows of duplicated blocks and duplicated/multi-pred PHI2s
     uint64_t* row_vars_mask;
     uint64_t* phi_vars_mask;
+    uint64_t* bring_mask;   // left_out | row_vars_mask when unrolled
     uint64_t* base_todo;
     uint64_t* cross_block;
     bool unrolled;          // at least one reachable block has > 1 state
@@ -267,8 +269,7 @@ struct WfInlBody
     uint32_t mask_words;
     uint32_t fi;             // by its index in the capture store
     uint32_t mark;           // where its tables begin in WfInline.room
-    uint32_t state;          // the state that is being copied (== block when ahead.spec == NULL)
-    uint32_t block;          // the original block of STATE, its next row and its last
+    uint32_t block;          // the block that is being copied, its next row and its last
     uint32_t row;
     uint32_t last;
     uint32_t folds;          // how many constants have had their users looked for
@@ -286,7 +287,6 @@ struct WfInlBody
     uint32_t* map;           // where each row is in the caller, then each home as the caller's current block has it
     uint64_t* todo;          // the rows that need more than a copy
     uint64_t* left_out;      // rows that are constants and get no place until something needs one, or NULL
-    uint64_t* bring_mask;    // rows whose operands need wf_inl_bring: left_out, or left_out | row_vars_mask when unrolled
     const WfInlList* lists;  // its vectors made of lanes, and the next one
     const WfInlList* list;
     const WfInlList* lists_end;
