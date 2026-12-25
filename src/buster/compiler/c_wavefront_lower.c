@@ -185,7 +185,8 @@ static inline void wf_stars_add(WfStars* stars, uint8_t kind)
 }
 
 // The type that the stars make of t.
-static WfType wf_type_behind_stars(WfEngine* eng, WfType t, WfStars stars)
+BUSTER_WF_PRESERVE_COLD
+static WfType wf_type_behind_stars_cold(WfEngine* eng, WfType t, WfStars stars)
 {
     if (BUSTER_UNLIKELY(stars.more))
     {
@@ -197,6 +198,12 @@ static WfType wf_type_behind_stars(WfEngine* eng, WfType t, WfStars stars)
         t = wf_type_qualify(eng, wf_type_pointer_to(eng, t), _pdep_u32(quals, BUSTER_WF_STAR_QUALS));
     }
     return t;
+}
+
+static inline WfType wf_type_behind_stars(WfEngine* eng, WfType t, WfStars stars)
+{
+    const bool one = ((stars.count ^ 1u) | stars.quals) == 0u;
+    return BUSTER_LIKELY(one) ? wf_type_pointer_to(eng, t) : wf_type_behind_stars_cold(eng, t, stars);
 }
 
 // Reads the stars and qualifiers of a plain group's `(*` from the first star, p, on.
@@ -2052,7 +2059,8 @@ static WfType wf_type_of_typedef(WfEngine* eng, WfType t, uint32_t asked)
 BUSTER_WF_PRESERVE_COLD
 static WfBind wf_bind_typedef_cold(WfEngine* eng, WfType t, uint32_t asked)
 {
-    const bool aligned = (t.code & BUSTER_WF_TYPE_ROW) != 0u && wf_type_alignment(eng, t) != wf_type_align(eng, wf_type_canonical(eng, t).word);
+    const bool aligned = (t.code & BUSTER_WF_TYPE_ROW) != 0u && wf_type_row_is_layered(eng, t.code) &&
+                         wf_type_alignment(eng, t) != wf_type_align(eng, wf_type_canonical(eng, t).word);
     return wf_bind_sym(WF_SYM_TYPEDEF, t.word) | ((uint64_t)asked << 32) | (aligned ? BUSTER_WF_TYPEDEF_ALIGNED : 0u);
 }
 
@@ -5564,18 +5572,6 @@ static uint32_t wf_open_nested_cold(
     return body;
 }
 
-// A member that wf_fs_member read.
-typedef struct WfFsMember WfFsMember;
-struct WfFsMember
-{
-    WfType type;
-    uint32_t size;
-    uint32_t align;
-    uint32_t name;
-    uint32_t next; // the token behind its `;`
-};
-BUSTER_WF_WARM static bool wf_fs_member(WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t p, uint32_t limit, WfFsMember* out);
-
 BUSTER_WF_COLD
 static void wf_parse_struct_body_cold(
     WfEngine* eng, uint32_t sid, uint32_t* pos_io, uint32_t limit,
@@ -5609,14 +5605,6 @@ static void wf_parse_struct_body_cold(
     while (sp > 0u && p < limit)
     {
         WfStructFrame* const fr = &stk[sp - 1u];
-        WfFsMember plain;
-        if (!fr->packs && wf_fs_member(eng, kinds, datas, p, limit, &plain))
-        {
-            const uint32_t foff = wf_place_member(eng, fr, plain.align, plain.size);
-            wf_member_insert(eng, fr->sid, plain.name, foff, plain.type.word, plain.type.code);
-            p = plain.next;
-            continue;
-        }
         uint32_t lead_align = 0u;
         bool lead_packed = false;
         eng->decl_is_packed = false;
@@ -7730,7 +7718,10 @@ static void wf_fail_expected_semi_cold(WfEngine* eng)
 // Whether a type that has the size or alignment sz can be incomplete, or a function's.
 static inline bool wf_ty_may_be_incomplete(uint32_t ty, uint32_t sz)
 {
-    return sz == 0u || (ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
+    // A struct without a body has the size 0 and the alignment 1. A function that is optimized later can be in front of a body.
+    const bool record = (ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
+    const bool function = (ty & BUSTER_WF_TY_VOID) != 0u;
+    return sz == 0u || (record && (sz == 1u || function || BUSTER_WF_OPT));
 }
 
 // What `sizeof` or `_Alignof` gives for t: sz, for which a lazily kept body has just been parsed, or for a function's type
@@ -35374,7 +35365,8 @@ static uint32_t wf_parse_fn_params_cold(
                 pty = wf_val_type(tb);
                 // Without a branch on `const`, which half of the parameters have.
                 const WfTypeCode named = wf_ident_code(eng, datas[q]);
-                pex = BUSTER_LIKELY((named & BUSTER_WF_TYPE_ROW) == 0u && !wf_ty_is_fn_type(pty)) ? named | pex : (WfTypeCode)(wf_type_qualify_cold(eng, pty, named, pex) >> 32u);
+                const bool in_place = (named & BUSTER_WF_TYPE_ROW) == 0u && !wf_ty_is_fn_type(pty);
+                pex = BUSTER_LIKELY(in_place) || pex == 0u ? named | pex : (WfTypeCode)(wf_type_qualify_cold(eng, pty, named, pex) >> 32u);
                 q += 1u;
                 f_ok = true;
             }
@@ -35660,7 +35652,8 @@ static uint32_t wf_parse_fnptr_type_cold(
                     pty = wf_val_type(tb);
                     // Without a branch on `const`, which half of the parameters have.
                 const WfTypeCode named = wf_ident_code(eng, datas[q]);
-                pex = BUSTER_LIKELY((named & BUSTER_WF_TYPE_ROW) == 0u && !wf_ty_is_fn_type(pty)) ? named | pex : (WfTypeCode)(wf_type_qualify_cold(eng, pty, named, pex) >> 32u);
+                const bool in_place = (named & BUSTER_WF_TYPE_ROW) == 0u && !wf_ty_is_fn_type(pty);
+                pex = BUSTER_LIKELY(in_place) || pex == 0u ? named | pex : (WfTypeCode)(wf_type_qualify_cold(eng, pty, named, pex) >> 32u);
                     q += 1u;
                     f_ok = true;
                 }

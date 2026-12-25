@@ -260,7 +260,7 @@ Part of [the wavefront guide](wavefront.md).
 - `deep_pointers.c` ([#6077](https://github.com/buster14a/buster/issues/6077)): pointers of eight to twelve levels, and of five and
   six to a function, which a type's word can't count: read, written, stepped, passed and compared, and the qualifiers of each level.
 - `members.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 133 values about members of structs and unions, one after the other
-  with a `char` between them, for the plain ones that `wf_fs_member` reads at once and those that it has to leave alone: where
+  with a `char` between them, plain ones and those with qualifiers, several stars, attributes or a tag's first mention: where
   each lies, its size, its alignment and its type.
 - `offsetof_index.c` ([#6109](https://github.com/buster14a/buster/issues/6109)): `__builtin_offsetof` with subscripts that
   vary, which `wf_lower_offsetof_cold` and `wf_sink_offsetof_cold` compute. They were 0, as every name was that the

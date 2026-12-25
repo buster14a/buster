@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 
-// File-scope prototypes, simple typedefs, `extern` objects and inline functions, and the plain members of structs and
-// unions, read from their token kinds (#5928).
+// File-scope prototypes, simple typedefs, `extern` objects and inline functions, read from their token kinds (#5928).
 // Included by c_wavefront_lower.c.
 //
 // Headers are made of `extern int f (const char *, int) __attribute__ ((__nothrow__));`,
@@ -398,10 +397,6 @@ static const WfPhraseMemo* wf_fs_learn_phrase(uint64_t key, WfBind first_bind, u
                 e->name_at = UINT32_MAX;
                 e->use = WF_PHRASE_OBJECT;
             }
-            else if (f.ok && before && last == WF_TOK_SEMI && (f.words >> WF_FS_WORD_STORAGE) == 0u)
-            {
-                e->use = WF_PHRASE_MEMBER;
-            }
             e->ty = f.type.word;
             e->code = f.type.code;
             e->kinds = key;
@@ -424,63 +419,6 @@ static inline __attribute__((always_inline)) const WfPhraseMemo* wf_fs_phrase(Wf
         f = wf_fs_learn_phrase(key, first_bind, first_ex, slot);
     }
     return f;
-}
-
-// Reads the member that starts at p if it is a plain one: alone in its declaration, with a type that has its own word's
-// alignment, and without attributes. Most of a header's are.
-BUSTER_WF_WARM
-static bool wf_fs_member(WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t p, uint32_t limit, WfFsMember* out)
-{
-    const __m128i k = _mm_loadl_epi64((const void*)(kinds + p));
-    const uint32_t names = _mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_IDENT));
-    const uint32_t stop = _tzcnt_u32(_mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_SEMI)));
-    const uint32_t name = (1u << (stop & 31u)) >> 1;
-    bool ok = stop < 8u && (names & name & ~1u) != 0u && p + stop < limit;
-    if (ok)
-    {
-        const uint32_t before = names & (name - 1u);
-        const uint32_t stars = _mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_STAR));
-        const uint32_t tag = (_mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_KW_STRUCT)) | _mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_KW_UNION))) & 1u;
-        WfType type;
-        if (before != 0u)
-        {
-            // `T name;`, `T* name;` or `struct T* name;`: the type is what the name says, and a pointer to it for each star. A
-            // tag that has no struct yet declares one.
-            const uint32_t id = datas[p + _tzcnt_u32(before)];
-            const WfBind bind = eng->binds[id];
-            const uint32_t sid = eng->tag_struct_id[id] & 0x1fffu;
-            const uint32_t word = wf_val_type(bind);
-            type = tag != 0u ? wf_type_make(BUSTER_WF_TY_STRUCT | (sid << BUSTER_WF_TY_ID_SHIFT), 0u) :
-                               wf_type_make(word, eng->ident_ty_extra[id] & BUSTER_WF_TYPE_CODE_MASK);
-            ok = (tag != 0u ? sid != 0u : wf_bind_sym_kind(bind) == WF_SYM_TYPEDEF && !wf_bind_typedef_is_aligned(bind) && !wf_ty_is_fn_type(word) && word != BUSTER_WF_TY_AUTO_MARK) &&
-                 before == 1u << tag && (stars | before | tag) == name - 1u;
-            for (uint32_t left = stars; ok && left != 0u; left &= left - 1u)
-            {
-                ok = !wf_type_pointer_is_cold(type);
-                type = wf_type_make(wf_ty_ptr(type.word, 0u), wf_type_code_pointer(type.code));
-            }
-        }
-        else
-        {
-            const WfPhraseMemo* const f = wf_fs_phrase(eng, _bzhi_u64((uint64_t)_mm_cvtsi128_si64(k), 8u * stop + 8u), 0u, 0u);
-            type = wf_type_make(f->ty, f->code);
-            ok = f->use == WF_PHRASE_MEMBER;
-        }
-        const bool pointer = (type.word & BUSTER_WF_TY_PTR_MASK) != 0u;
-        ok = ok && (type.word & BUSTER_WF_TY_ARRAY) == 0u && (pointer || (type.word & BUSTER_WF_TY_VOID) == 0u);
-        const uint32_t align = pointer || !ok ? 8u : wf_type_align(eng, type.word);
-        const uint32_t size = pointer || !ok ? 8u : wf_type_byte_size_fast(eng, type.word);
-        // One without a size is empty or incomplete.
-        ok = ok && size != 0u;
-        *out = (WfFsMember){
-            .type = type,
-            .size = size,
-            .align = align,
-            .name = datas[p + stop - 1u],
-            .next = p + stop + 1u,
-        };
-    }
-    return ok;
 }
 
 // Reads the attribute lists from q up to end, a function's `;`, and remembers whether they are to be ignored.

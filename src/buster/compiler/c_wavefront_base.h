@@ -2781,7 +2781,6 @@ enum WfPhraseUse
     WF_PHRASE_FUNCTION = 1u,
     WF_PHRASE_TYPEDEF = 2u,
     WF_PHRASE_OBJECT = 3u, // an `extern` one
-    WF_PHRASE_MEMBER = 4u, // of a struct or union: `unsigned int n ;`, which at file scope is left to the general reading
 };
 
 // The tokens of a declaration up to its first `(` or its `;`, such as `extern const char * f (` or `typedef size_t n ;`,
@@ -4157,10 +4156,23 @@ static inline __attribute__((always_inline)) WfTypeCode wf_ident_code(const WfEn
 
 BUSTER_WF_PRESERVE_COLD static WfTypeCode wf_type_own_quals_cold(const WfEngine* eng, WfTypeCode code);
 
+// Whether the row of a type with this code can have qualifiers or an alignment that its word doesn't have. An enum's, the most
+// common, a pointer's, a function's and an atomic type's have neither.
+static inline __attribute__((always_inline)) bool wf_type_row_is_layered(const WfEngine* eng, uint32_t code)
+{
+    const uint32_t kind = eng->types->slots[code & BUSTER_WF_TYPE_NUMBER_MASK].row.kind;
+    return (((1u << WF_ROW_ARRAY) | (1u << WF_ROW_ALIGNED) | (1u << WF_ROW_QUALIFIED)) >> kind & 1u) != 0u;
+}
+
 // The own qualifiers of the type with this code, BUSTER_WF_TYPE_*: an array's are its elements'.
 static inline __attribute__((always_inline)) WfTypeCode wf_type_own_quals(const WfEngine* eng, uint32_t code)
 {
-    return BUSTER_LIKELY((code & BUSTER_WF_TYPE_ROW) == 0u) ? code & BUSTER_WF_TYPE_OWN : wf_type_own_quals_cold(eng, (WfTypeCode)code);
+    WfTypeCode quals = code & BUSTER_WF_TYPE_OWN;
+    if (BUSTER_UNLIKELY((code & BUSTER_WF_TYPE_ROW) != 0u))
+    {
+        quals = wf_type_row_is_layered(eng, code) ? wf_type_own_quals_cold(eng, (WfTypeCode)code) : 0u;
+    }
+    return quals;
 }
 
 // A parameter's identifier word: id, or 0, and its type's code.

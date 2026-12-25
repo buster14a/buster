@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Members of structs and unions whose declarations the phrase reader takes whole (wf_fs_member, #6202), and those beside
-// them that it has to leave alone: where each lies, its size, its alignment and its type. A `char` in front of each shows
-// the alignment. members_values() writes them; members_main.c prints them.
+// Members of structs and unions (#6202), plain ones and others: where each lies, its size, its alignment and its type. A `char`
+// in front of each shows the alignment. members_values() writes them; members_main.c prints them.
 
 typedef int number;
 typedef const volatile short quiet;

@@ -321,7 +321,7 @@ static inline bool wf_type_is_pointer(WfType t)
 
 static WfType wf_type_array_remake(WfEngine* eng, const WfTypeRow* array, WfType element);
 static WfType wf_type_array_rebuild(WfEngine* eng, WfType t, uint32_t arrays, WfType element);
-static uint32_t wf_type_alignment(WfEngine* eng, WfType t);
+static inline uint32_t wf_type_alignment(WfEngine* eng, WfType t);
 static WfType wf_type_qualify(WfEngine* eng, WfType t, uint32_t quals);
 
 // What lies in t behind at most limit arrays that have rows. arrays is how many there were.
@@ -345,7 +345,7 @@ static WfType wf_type_plain(WfEngine* eng, WfType t)
     {
         result.code = t.code & ~BUSTER_WF_TYPE_OWN;
     }
-    else if (wf_type_own_quals_cold(eng, t.code) != 0u)
+    else if (wf_type_own_quals(eng, t.code) != 0u)
     {
         // An array's are its innermost elements'.
         uint32_t arrays = 0u;
@@ -471,10 +471,12 @@ static inline __attribute__((always_inline)) bool wf_type_is_shallow(WfType t)
 // Whether a pointer to t, with this word, has a row.
 static inline __attribute__((always_inline)) bool wf_type_pointer_is_cold(WfType t)
 {
-    const bool deep = (t.code & (BUSTER_WF_TYPE_ROW | BUSTER_WF_TYPE_LAST)) != 0u || (t.word & BUSTER_WF_TY_PTR_MASK) == BUSTER_WF_TY_PTR_MASK ||
-                      (wf_ty_is_fnptr(t.word) && (t.word & BUSTER_WF_TY_SIZE_MASK) == 0u);
+    // In one go: header by header the answers differ, and the predictor has little to go by.
+    const uint32_t deep = (uint32_t)((t.code & (BUSTER_WF_TYPE_ROW | BUSTER_WF_TYPE_LAST)) != 0u) | (uint32_t)((t.word & BUSTER_WF_TY_PTR_MASK) == BUSTER_WF_TY_PTR_MASK) |
+                          ((uint32_t)wf_ty_is_fnptr(t.word) & (uint32_t)((t.word & BUSTER_WF_TY_SIZE_MASK) == 0u));
     // Nothing is qualified behind a pointer to an array or a function.
-    return !wf_type_is_shallow(t) && (deep || ((t.code & ~BUSTER_WF_TYPE_MARK) != 0u && (wf_type_is_array(t) || wf_ty_is_fn_type(t.word))));
+    const uint32_t qualified = (uint32_t)((t.code & ~BUSTER_WF_TYPE_MARK) != 0u) & ((uint32_t)wf_type_is_array(t) | (uint32_t)wf_ty_is_fn_type(t.word));
+    return (deep | qualified) != 0u;
 }
 
 // wf_type_pointer_to for the few types that aren't shallow.
@@ -679,7 +681,8 @@ static WfType wf_type_function_of(WfEngine* eng, WfType result, uint32_t fnptr)
 }
 
 // The alignment of a type: its own, or its elements'.
-static uint32_t wf_type_alignment(WfEngine* eng, WfType t)
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_type_alignment_cold(WfEngine* eng, WfType t)
 {
     uint32_t result = 0u;
     while (result == 0u && (t.code & BUSTER_WF_TYPE_ROW) != 0u)
@@ -690,6 +693,11 @@ static uint32_t wf_type_alignment(WfEngine* eng, WfType t)
         t = goes_on ? wf_type_row_part(eng, row) : t;
     }
     return result != 0u ? result : wf_type_align(eng, t.word);
+}
+
+static inline uint32_t wf_type_alignment(WfEngine* eng, WfType t)
+{
+    return BUSTER_LIKELY((t.code & BUSTER_WF_TYPE_ROW) == 0u) ? wf_type_align(eng, t.word) : wf_type_alignment_cold(eng, t);
 }
 
 // The variant of t that is aligned to align, in place of any alignment that t has. word is the variant's: t's own, but for
