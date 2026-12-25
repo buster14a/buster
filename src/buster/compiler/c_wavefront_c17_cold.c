@@ -6638,12 +6638,17 @@ static WfVal wf_emit_cx_part_cold(WfEngine* eng, bool imag, WfVal v)
         }
         else if (wf_ty_is_ldouble(ty) || wf_ty_is_i128(ty))
         {
-            const int32_t slot = wf_vec_alloc_slot_cold(eng, 16u);
+            const int32_t slot = wf_val_is_lval(v) ? wf_copy_struct_to_slot_warm(eng, v, 16u) : wf_vec_alloc_slot_cold(eng, 16u);
             wf_cx_part_zero_cold(eng, 2u, WF_REG_RBP, slot);
             result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, ty, slot);
         }
         else
         {
+            // Nothing is left of a real operand's value, but an object is read, as it may be volatile (#6230).
+            if (wf_val_is_lval(v))
+            {
+                wf_emit_load_lval(eng, v, WF_REG_R11);
+            }
             result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, ty, 0);
         }
     }
