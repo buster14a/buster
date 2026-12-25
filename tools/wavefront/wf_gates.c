@@ -6018,7 +6018,8 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                   wf_san_sweep(cfg, "san", "ASan+UBSan", cfg->wf_san_bin, san_env, 2u);
     if (result)
     {
-        result = wf_opt_arena_reuse(cfg, cfg->wf_opt_san_bin, "san", san_env, 2u, false) && wf_opt_small_tables(cfg, san_env, 2u);
+        result = wf_opt_arena_reuse(cfg, cfg->wf_opt_san_bin, "san", san_env, 2u, false) && wf_opt_small_tables(cfg, san_env, 2u) &&
+                 wf_opt_growth_refusals(cfg, san_env, 2u);
     }
     if (result)
     {

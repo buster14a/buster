@@ -379,7 +379,9 @@ arena (`wf_opt_mod_grow_cold`), so keep an index and no pointer across a call th
 larger ones cost small units pages. A unit whose names, strings or addresses didn't fit took `-O0`'s code before without a word: preprocessed ones,
 since the engine counts the names from headers but not the main file's, and those with some 14,000 functions or a local table of 1,033 addresses.
 These limits stay, and both drivers have them: 65,535 symbols in an object (`symbol table capacity exceeded`) and 131,071 names in a unit. Where the
-kernel gives the optimizer no memory, under `ulimit -v` for example, the unit takes `-O0`'s code, which `--opt-report` alone says.
+kernel gives the optimizer no memory, under `ulimit -v` for example, the unit compiles with `-O0`'s code and one line on stderr says so:
+`warning: the optimizer had no memory for N functions, which have -O0's code (FILE)`. It is the only warning of the driver, which takes `-w` and
+the `-W` options and ignores them, so they don't change it. `--opt-strict` fails instead.
 
 **Each function is read once** ([one front end](../wavefront-one-front-end.md)). B1 checks it while it builds the IR. Where
 it finds an error, `-O0`'s copy of the reader reads the function again and words it. If that copy finds none, it makes the
@@ -491,7 +493,8 @@ division by zero, one that overflows, and a shift past the width stay as they ar
 - Units that fill the tables above (`wf_gates --fixture tables BUSTER_WF_CC CLANG BUSTER_WF_OPT`, 4 s): programs against clang's, 1,012 to 1,043
   addresses, 65,535 functions and one more, 70,535 that nothing calls, a unit before and after clang's preprocessor, and one without memory. The
   numbers just around each table's size are in `wf_opt_test --ir`. The `rad` gate has `lnk.c` after clang's preprocessor. The `san` gate's driver is
-  built with `BUSTER_WF_OPT_SMALL_TABLES=1`: each table starts with one element, and is poisoned where it was once it has moved.
+  built with `BUSTER_WF_OPT_SMALL_TABLES=1`: each table starts with one element, and is poisoned where it was once it has moved. It compiles
+  c-testsuite, SQLite and Lua, and `tests/wavefront/opt_exec/tables.c` with each growth refused in turn (`BUSTER_WF_OPT_FAIL_GROWTH`).
 - Every fixture of `tests/wavefront/values` against clang. `wf_opt_fallbacks` lists the fixtures with functions that fall back
   and how many each has, so a change either way is a change of that table.
 - `tests/wavefront/opt_exec/late_refusal.c`: functions refused in the last step, before and after functions that aren't,

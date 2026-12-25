@@ -11,6 +11,7 @@
 
 #include <immintrin.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #ifndef MAP_ANONYMOUS
 #include <sys/mman.h>
@@ -83,13 +84,31 @@ static inline void wf_opt_metric_max_u64(uint64_t* dst, uint64_t val)
 #define BUSTER_WF_OPT_SMALL_TABLES 0
 #endif
 
+// In that build a table can be refused more room, as if the arena had none: BUSTER_WF_OPT_FAIL_GROWTH=once has unit K refused its K-th
+// growth, and =on that and all behind it.
+#if BUSTER_WF_OPT_SMALL_TABLES
+static uint32_t wf_opt_growth_unit;
+static uint32_t wf_opt_growth_count;
+static bool wf_opt_growth_fails(void)
+{
+    const char* const how = getenv("BUSTER_WF_OPT_FAIL_GROWTH");
+    wf_opt_growth_count += 1u;
+    return how != NULL && (wf_opt_growth_count == wf_opt_growth_unit || (wf_opt_growth_count > wf_opt_growth_unit && strcmp(how, "on") == 0));
+}
+#else
+static inline bool wf_opt_growth_fails(void)
+{
+    return false;
+}
+#endif
+
 // Under ASan nothing may touch a table that has moved, until its arena is used anew.
 #if defined(BUSTER_WF_HAS_ASAN) && BUSTER_WF_HAS_ASAN
 #define BUSTER_WF_OPT_POISON(at, bytes) __asan_poison_memory_region((at), (bytes))
 #define BUSTER_WF_OPT_UNPOISON(at, bytes) __asan_unpoison_memory_region((at), (bytes))
 #else
-#define BUSTER_WF_OPT_POISON(at, bytes) ((void)0)
-#define BUSTER_WF_OPT_UNPOISON(at, bytes) ((void)0)
+#define BUSTER_WF_OPT_POISON(at, bytes) ((void)(at), (void)(bytes))
+#define BUSTER_WF_OPT_UNPOISON(at, bytes) ((void)(at), (void)(bytes))
 #endif
 
 // ---------------------------------------------------------------------------
@@ -806,23 +825,21 @@ static uint32_t wf_opt_mod_find_sym(const WfOptModule* mod, const char* name, ui
     return found;
 }
 
-// TABLE, of which USED elements of SIZE bytes are taken, is too small for NEED: returns one with at least twice the room, and *CAP says how much.
-// It lies at the top of what the arena has free, since the rows of the function that is being lowered end at the bottom and go again. The old one
-// stays where it is, so a table that is never full, as in nearly every unit, costs nothing. Without the room the result is TABLE.
+// Room for a table that has CAP elements of SIZE bytes and needs NEED: for at least twice as many, and *CAP says how many. It lies at the top of
+// what the arena has free, since the rows of the function that is being lowered end at the bottom and go again. NULL without the room, and nothing
+// has changed. Tables that belong together are one, with SIZE for all of them, so that none grows without the others.
 BUSTER_WF_COLD
-static void* wf_opt_mod_grow_cold(WfOptModule* mod, void* table, uint32_t* cap, uint32_t used, uint64_t need, size_t size)
+static uint8_t* wf_opt_mod_carve_cold(WfOptModule* mod, uint32_t* cap, uint64_t need, size_t size)
 {
     WfOptIrArena* const arena = &mod->arena;
-    void* result = table;
+    uint8_t* result = NULL;
     const size_t room = arena->base != NULL && arena->cap > arena->used ? arena->cap - arena->used : 0u;
     const uint64_t twice = (uint64_t)*cap * 2u;
     const uint64_t want = need > twice ? need : twice;
-    if (want < (UINT64_C(1) << 31) && want * size + 128u <= room)
+    if (want < (UINT64_C(1) << 31) && want * size + 128u <= room && !wf_opt_growth_fails())
     {
         const size_t off = (arena->cap - (size_t)want * size) & ~(size_t)63u;
         result = arena->base + off;
-        memcpy(result, table, (size_t)used * size);
-        BUSTER_WF_OPT_POISON(table, (size_t)*cap * size);
         arena->cap = off;
         wf_opt_ir_arena_note_top(arena, off);
         *cap = (uint32_t)want;
@@ -830,17 +847,39 @@ static void* wf_opt_mod_grow_cold(WfOptModule* mod, void* table, uint32_t* cap, 
     return result;
 }
 
-// Room for COUNT more parameters. False without it.
+// TABLE, of which USED elements of SIZE bytes are taken, moves to a larger one with room for NEED. The old one stays where it is, so a table that
+// is never full, as in nearly every unit, costs nothing. Without the room the result is TABLE, and *CAP is as it was.
+BUSTER_WF_COLD
+static void* wf_opt_mod_grow_cold(WfOptModule* mod, void* table, uint32_t* cap, uint32_t used, uint64_t need, size_t size)
+{
+    const size_t before = (size_t)*cap * size;
+    uint8_t* const room = wf_opt_mod_carve_cold(mod, cap, need, size);
+    if (room != NULL)
+    {
+        memcpy(room, table, (size_t)used * size);
+        BUSTER_WF_OPT_POISON(table, before);
+    }
+    return room != NULL ? room : table;
+}
+
+// Room for COUNT more parameters, in both of their tables. False without it.
 BUSTER_WF_COLD
 static bool wf_opt_mod_grow_params_cold(WfOptModule* mod, uint32_t count)
 {
-    const uint64_t need = (uint64_t)mod->param_used + count;
-    uint32_t types = mod->param_cap;
-    uint32_t sizes = mod->param_cap;
-    mod->param_tys = (uint8_t*)wf_opt_mod_grow_cold(mod, mod->param_tys, &types, mod->param_used, need, sizeof(uint8_t));
-    mod->param_agg_sizes = (uint32_t*)wf_opt_mod_grow_cold(mod, mod->param_agg_sizes, &sizes, mod->param_used, need, sizeof(uint32_t));
-    mod->param_cap = types < sizes ? types : sizes;
-    return need <= mod->param_cap;
+    const uint32_t before = mod->param_cap;
+    uint8_t* const room = wf_opt_mod_carve_cold(mod, &mod->param_cap, (uint64_t)mod->param_used + count, sizeof(uint32_t) + sizeof(uint8_t));
+    if (room != NULL)
+    {
+        uint32_t* const sizes = (uint32_t*)(void*)room;
+        uint8_t* const types = room + (size_t)mod->param_cap * sizeof(uint32_t);
+        memcpy(sizes, mod->param_agg_sizes, (size_t)mod->param_used * sizeof(uint32_t));
+        memcpy(types, mod->param_tys, mod->param_used);
+        BUSTER_WF_OPT_POISON(mod->param_agg_sizes, (size_t)before * sizeof(uint32_t));
+        BUSTER_WF_OPT_POISON(mod->param_tys, before);
+        mod->param_agg_sizes = sizes;
+        mod->param_tys = types;
+    }
+    return room != NULL;
 }
 
 static uint32_t wf_opt_mod_intern_str(WfOptModule* mod, const char* s, uint32_t len)

@@ -2622,6 +2622,99 @@ static bool wf_opt_small_tables(const WfGateCfg* cfg, const char* const* env, ui
     return passed;
 }
 
+// How many copies of opt_exec/tables.c are compiled: more than any of its tables moves in, so that the last ones have what they need.
+#define BUSTER_WF_OPT_GROWTHS 96u
+
+// One program of opt_exec/tables.c, whose table was refused more room: what it prints.
+static bool wf_opt_growth_item(const WfOptPool* pool, uint32_t item)
+{
+    char obj[PATH_MAX + 160], exe[PATH_MAX + 160], out[PATH_MAX + 160], want[PATH_MAX + 32], log[PATH_MAX + 160];
+    snprintf(obj, sizeof(obj), "%s/%s.o", pool->dir, pool->names[item]);
+    snprintf(exe, sizeof(exe), "%s/%s.exe", pool->dir, pool->names[item]);
+    snprintf(out, sizeof(out), "%s/%s.out", pool->dir, pool->names[item]);
+    snprintf(log, sizeof(log), "%s/%s.log", pool->dir, pool->names[item]);
+    snprintf(want, sizeof(want), "%s/want", pool->dir);
+    char* ld[] = { (char*)pool->cfg->clang_bin, "-no-pie", obj, "-o", exe, NULL };
+    const bool ok = wf_run_proc(ld, pool->dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_opt_run_to(exe, pool->dir, out) == 0 && wf_files_equal(out, want);
+    if (!ok)
+    {
+        fprintf(stderr, "[san] FAIL: %s, one of whose tables got no more room, doesn't print what clang's program does\n", pool->names[item]);
+    }
+    return ok;
+}
+
+// A table is refused more room (#6396), at every place where one of opt_exec/tables.c grows: the batch's K-th unit at its K-th growth alone, and
+// then also at each behind it. The unit compiles, with a warning, and its program is right: what was in the tables is still there, and functions
+// that got no room have -O0's code. The last units, which aren't refused anything, have the object that the unit has alone.
+static bool wf_opt_growth_refusals(const WfGateCfg* cfg, const char* const* env, uint32_t env_count)
+{
+    static const char* const ways[2] = { "BUSTER_WF_OPT_FAIL_GROWTH=once", "BUSTER_WF_OPT_FAIL_GROWTH=on" };
+    static char src[BUSTER_WF_OPT_GROWTHS][PATH_MAX + 160];
+    const char* own[4];
+    char text[PATH_MAX], log[PATH_MAX + 32], exe[PATH_MAX + 32], want[PATH_MAX + 32], alone[PATH_MAX + 32], last[PATH_MAX + 160];
+    uint32_t warned[2] = { 0u, 0u };
+    bool ok = env_count < 4u;
+    snprintf(text, sizeof(text), "%s/tests/wavefront/opt_exec/tables.c", cfg->repo);
+    for (uint32_t w = 0u; w < 2u && ok; w += 1u)
+    {
+        WfOptPool pool;
+        ok = wf_opt_pool_open(&pool, cfg, w == 0u ? "growth_once" : "growth_on");
+        snprintf(log, sizeof(log), "%s/batch.log", pool.dir);
+        snprintf(exe, sizeof(exe), "%s/clang", pool.dir);
+        snprintf(want, sizeof(want), "%s/want", pool.dir);
+        snprintf(alone, sizeof(alone), "%s/alone.o", pool.dir);
+        char* av[BUSTER_WF_OPT_GROWTHS + 8u] = { (char*)cfg->wf_opt_san_bin, "-O2", "--opt-verify", "-c" };
+        for (uint32_t i = 0u; i < BUSTER_WF_OPT_GROWTHS && ok; i += 1u)
+        {
+            char* name = NULL;
+            ok = asprintf(&name, "growth_%02u", i + 1u) > 0;
+            pool.names[i] = name;
+            pool.count = i + 1u;
+            snprintf(src[i], sizeof(src[i]), "%s/growth_%02u.c", pool.dir, i + 1u);
+            ok = ok && wf_copy_file(text, src[i]);
+            av[4u + i] = src[i];
+        }
+        for (uint32_t i = 0u; i < env_count && ok; i += 1u)
+        {
+            own[i] = env[i];
+        }
+        own[env_count] = ways[w];
+        char* cc_ref[] = { (char*)cfg->clang_bin, "-O0", "-w", text, "-o", exe, NULL };
+        char* cc_alone[] = { (char*)cfg->wf_opt_san_bin, "-O2", "--opt-strict", "--opt-verify", "-c", text, "-o", alone, NULL };
+        ok = ok && wf_run_proc(cc_ref, pool.dir, NULL, log, log, NULL, 0u, 60u) == 0 && wf_opt_run_to(exe, pool.dir, want) == 0 &&
+             wf_run_proc(cc_alone, pool.dir, NULL, log, log, env, env_count, 60u) == 0 && wf_run_proc(av, pool.dir, NULL, log, log, own, env_count + 1u, 120u) == 0;
+        char line[1024];
+        FILE* const file = ok ? fopen(log, "r") : NULL;
+        while (file != NULL && fgets(line, sizeof(line), file) != NULL)
+        {
+            warned[w] += strncmp(line, "warning: the optimizer had no memory for ", 41u) == 0 ? 1u : 0u;
+        }
+        if (file != NULL)
+        {
+            fclose(file);
+        }
+        snprintf(last, sizeof(last), "%s/growth_%02u.o", pool.dir, BUSTER_WF_OPT_GROWTHS);
+        ok = ok && warned[w] >= 16u && warned[w] < BUSTER_WF_OPT_GROWTHS && wf_files_equal(alone, last);
+        if (!ok)
+        {
+            fprintf(stderr, "[san] FAIL: %u copies of opt_exec/tables.c with %s: %u warnings, and the last one must have the object of the unit alone:\n", BUSTER_WF_OPT_GROWTHS, ways[w], warned[w]);
+            wf_print_file_tail(log, 4096u);
+        }
+        ok = ok && wf_opt_pool_run(&pool, wf_opt_growth_item);
+        for (uint32_t i = 0u; i < pool.count; i += 1u)
+        {
+            free((void*)(uintptr_t)pool.names[i]);
+        }
+        wf_opt_pool_close(&pool);
+    }
+    if (ok)
+    {
+        printf("  [san] a table that gets no more room (#6396), at each of a unit's growths: %u and %u units with -O0's code for some functions and a warning, their programs right, and later units unchanged PASS\n",
+               warned[0], warned[1]);
+    }
+    return ok;
+}
+
 static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
 {
     const bool verifies = wf_opt_verifies(cfg);
@@ -2825,16 +2918,16 @@ static bool wf_opt_lua(const WfGateCfg* cfg, char* const* files, uint32_t count,
 }
 
 // lnk.c after clang's preprocessor has no function either that takes -O0's code (#6396). It has more than the file itself, which includes its .c
-// files, so that functions that nothing calls are left out. RAD asks which compiler it is, and buster-wf-opt isn't clang.
+// files, so that functions that nothing calls are left out. RAD and glibc ask which compiler it is, and buster-wf-opt isn't clang.
 static bool wf_opt_rad_preprocessed(const WfGateCfg* cfg)
 {
     char text[PATH_MAX], obj[PATH_MAX], log[PATH_MAX];
     snprintf(text, sizeof(text), "%s/rad_lnk_text.c", cfg->tmp_dir);
     snprintf(obj, sizeof(obj), "%s/rad_lnk_text.o", cfg->tmp_dir);
     snprintf(log, sizeof(log), "%s/rad_lnk_text.log", cfg->tmp_dir);
-    char* before[64] = { (char*)cfg->clang_bin, "-E", "-P", "-w", "-O2", "-mcx16", "-U__clang__", "-D__alignof=__alignof__" };
+    char* before[64] = { (char*)cfg->clang_bin, "-E", "-P", "-w", "-O2", "-mcx16", "-U__clang__", "-U__clang_major__", "-U__clang_minor__", "-D__alignof=__alignof__" };
     char* av[] = { (char*)cfg->wf_opt_cc_bin, "-c", "-w", "-O2", "-mcx16", "--opt-strict", text, "-o", obj, NULL };
-    (void)wf_rad_args(cfg, before, 8u, "../src/linker/lnk.c", text);
+    (void)wf_rad_args(cfg, before, 10u, "../src/linker/lnk.c", text);
     const bool ok = wf_run_proc(before, cfg->rad_build, NULL, log, log, NULL, 0u, 60u) == 0 && wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
     if (ok)
     {

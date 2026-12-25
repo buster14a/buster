@@ -64,6 +64,7 @@ struct WfOptCodegen
     uint32_t* own_data;
     bool ready;
     bool no_memory;         // the unit's state couldn't be made, and isn't tried again for each function (#6396)
+    bool lacks_memory;      // why the last function was refused
 };
 
 // What -O0's code of the functions that were optimized says of a name, which their own code may not say.
@@ -129,6 +130,7 @@ static void wf_opt_codegen_end(WfOptCodegen* cg)
     cg->own_data = NULL;
     cg->ready = false;
     cg->no_memory = false;
+    cg->lacks_memory = false;
 }
 
 static void wf_opt_codegen_destroy(WfOptCodegen* cg)
@@ -149,6 +151,10 @@ static bool wf_opt_codegen_begin(WfOptCodegen* cg, WfEngine* eng)
     const size_t ssa_sz = tok_tot > 800000u ? (UINT64_C(128) << 20) : (UINT64_C(64) << 20);
     const uint32_t names = wf_opt_names_for(eng, BUSTER_WF_OPT_NAMES_END); // the unit's symbols are those of its end
     wf_opt_codegen_end(cg);
+#if BUSTER_WF_OPT_SMALL_TABLES
+    wf_opt_growth_unit += 1u;
+    wf_opt_growth_count = 0u;
+#endif
     cg->isa = ((isa & BUSTER_WF_ISA_BMI) != 0u ? BUSTER_WF_B2_ISA_BMI1 : 0u) | ((isa & BUSTER_WF_ISA_BMI2) != 0u ? BUSTER_WF_B2_ISA_BMI2 : 0u);
     bool ok = wf_opt_mod_reuse_for_engine(&cg->mod, eng, mod_arena_sz, false) &&
               wf_opt_ssa_init_sub_top(&cg->ssa, &cg->mod, ssa_sz) &&
@@ -615,19 +621,19 @@ static WfObjReloc wf_opt_codegen_reloc(WfOptCodegen* cg, WfEngine* eng, const Wf
 BUSTER_WF_COLD
 static bool wf_opt_codegen_grow_homes_cold(WfOptCodegen* cg)
 {
-    WfOptModule* const mod = &cg->mod;
     const uint32_t before = cg->home_cap;
-    uint32_t homes = before;
-    uint32_t placing = 0u;
-    uint32_t homed = 0u;
-    // Between two functions the others hold nothing.
-    cg->homes = (WfOptHome*)wf_opt_mod_grow_cold(mod, cg->homes, &homes, before, mod->sym_cap, sizeof(WfOptHome));
-    cg->placing = (uint32_t*)wf_opt_mod_grow_cold(mod, cg->placing, &placing, 0u, mod->sym_cap, sizeof(uint32_t));
-    cg->homed = (uint32_t*)wf_opt_mod_grow_cold(mod, cg->homed, &homed, 0u, mod->sym_cap, sizeof(uint32_t));
-    memset(cg->homes + before, 0, (size_t)(homes - before) * sizeof(WfOptHome));
-    const bool ok = homes >= mod->sym_cap && placing >= mod->sym_cap && homed >= mod->sym_cap;
-    cg->home_cap = ok ? mod->sym_cap : before;
-    return ok;
+    uint8_t* const room = wf_opt_mod_carve_cold(&cg->mod, &cg->home_cap, cg->mod.sym_cap, sizeof(WfOptHome) + 2u * sizeof(uint32_t));
+    if (room != NULL)
+    {
+        WfOptHome* const homes = (WfOptHome*)(void*)room;
+        memcpy(homes, cg->homes, (size_t)before * sizeof(WfOptHome));
+        memset(homes + before, 0, (size_t)(cg->home_cap - before) * sizeof(WfOptHome));
+        cg->homes = homes;
+        // Between two functions the others hold nothing.
+        cg->placing = (uint32_t*)(void*)(homes + cg->home_cap);
+        cg->homed = cg->placing + cg->home_cap;
+    }
+    return room != NULL;
 }
 
 // Appends the encoded function, whose code already lies past .text's end, with its constants, relocations and symbol. All of
@@ -643,6 +649,7 @@ static void wf_opt_codegen_append(WfOptCodegen* cg, WfEngine* eng, const WfOptFn
     if (BUSTER_UNLIKELY(cg->home_cap < cg->mod.sym_cap) && !wf_opt_codegen_grow_homes_cold(cg))
     {
         cg->why = "no memory for the places of the module's symbols";
+        cg->lacks_memory = true;
     }
     else if (emit->const_count != 0u &&
         !wf_opt_codegen_place(eng, BUSTER_WF_SH_RODATA, (const uint8_t*)emit->consts, emit->const_count * 16u, 16u, &consts))
@@ -689,6 +696,9 @@ static void wf_opt_codegen_append(WfOptCodegen* cg, WfEngine* eng, const WfOptFn
         WfObjSym* const s = &eng->syms[eng->fn_fixups[eng->fn_fixup_count].sym_idx];
         s->value = start;
         s->size = bytes;
+#if BUSTER_WF_CHECK_LABELS
+        wf_eh_note_optimized(start);
+#endif
     }
 }
 
@@ -850,6 +860,7 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
     WfOptFnDesc* const fn = &eng->opt->store.fns[fi];
     const uint32_t funcs = cg->mod.func_count;
     cg->why = NULL;
+    cg->lacks_memory = false;
     if (eng->mop_count != 0u || eng->fn_fixup_count != 0u || eng->patch_count != 0u)
     {
         wf_flush_and_patch_tile(eng);
@@ -867,6 +878,7 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
     if (built == UINT32_MAX)
     {
         cg->why = cg->mc.last_refusal != NULL ? cg->mc.last_refusal : "B1 can't lower it";
+        cg->lacks_memory = cg->mc.last_refused == WF_B1_REFUSE_OOM;
     }
     const bool verify = eng->opt->cfg.opt_verify;
     if (verify && cg->why == NULL && !eng->failed)
@@ -889,6 +901,7 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
             !wf_b2_soa_run_func(&cg->b2, &soa, built, WF_B2_K_ALL, verify, &b2))
         {
             cg->why = "B2 ran out of memory";
+            cg->lacks_memory = true;
         }
         else if (!wf_opt_emit_func(&cg->b2.arena, &cg->mod, ir, &b2, cg->isa, cg->mc.has_thread_locals, &emit))
         {
@@ -977,6 +990,7 @@ static bool wf_opt_codegen_prepare(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc*
     if (ok && cg->no_memory)
     {
         *why = "the optimizing path has no memory for the unit";
+        cg->lacks_memory = true;
         ok = false;
     }
     if (ok)
@@ -1009,6 +1023,12 @@ static bool wf_opt_codegen_try(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn,
         *why = eng->failed ? NULL : cg->why;
     }
     return ok;
+}
+
+// Whether the function that was refused last was so for want of memory.
+static bool wf_opt_codegen_lacked_memory(const WfOptCodegen* cg)
+{
+    return cg->lacks_memory;
 }
 
 // Whether the code of FN, a static function that nothing in the object refers to yet, can wait until something does, because its calls take its

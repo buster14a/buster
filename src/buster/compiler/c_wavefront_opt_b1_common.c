@@ -6337,7 +6337,8 @@ static bool wf_b1_finalize_func(WfB1FnCtx* fc, uint32_t sym_id, const uint8_t* p
             if (!wf_opt_ssa_finalize(fc->ssa, fc->mc->mod, sym_id, fc->ret_ir_ty, fc->ret_agg_size, fn_flags,
                                      param_ir_tys, param_agg_sizes, nparams, out_fn_idx))
             {
-                wf_b1_refuse(fc, WF_B1_REFUSE_SSA_FINALIZE, "wf_opt_ssa_finalize failed");
+                const bool full = fc->mc->mod->param_used + nparams > fc->mc->mod->param_cap;
+                wf_b1_refuse(fc, full ? WF_B1_REFUSE_OOM : WF_B1_REFUSE_SSA_FINALIZE, full ? "no memory for the module's parameters" : "wf_opt_ssa_finalize failed");
             }
             else
             {

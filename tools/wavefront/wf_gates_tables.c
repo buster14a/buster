@@ -190,20 +190,22 @@ static uint32_t wf_tb_lines(const WfFx* fx, const char* text)
     return count;
 }
 
-// Where the kernel gives the optimizer no memory, the unit finds that out once and has -O0's code, all of it.
+// Where the kernel gives the optimizer no memory, the unit finds that out once and has -O0's code, all of it, and one warning says so.
 static void wf_tb_no_memory(WfFx* fx, const char* src, uint32_t functions)
 {
     char obj[2][BUSTER_WF_FX_PATH], command[5u * BUSTER_WF_FX_PATH];
     wf_fx_out(fx, obj[0], "no_memory.0.o");
     wf_fx_out(fx, obj[1], "no_memory.1.o");
     // K-RA alone reserves 2 GiB of addresses. The engine needs less than one.
-    snprintf(command, sizeof(command), "ulimit -v 2000000 && exec '%s' -w -O2 --opt-report -c '%s' -o '%s'", fx->extra, src, obj[0]);
+    snprintf(command, sizeof(command), "ulimit -v 2000000 && exec '%s' -w -O2 -c '%s' -o '%s'", fx->extra, src, obj[0]);
     char* const limited[] = { "/bin/sh", "-c", command, NULL };
     const int rc = wf_run_proc(limited, fx->out, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_TB_SECONDS);
-    const uint32_t reported = wf_tb_lines(fx, "takes -O0's code: the optimizing path has no memory for the unit");
-    if (wf_fx_need(fx, rc, "a unit without memory for the optimizer") && reported != functions)
+    char warning[128];
+    snprintf(warning, sizeof(warning), "warning: the optimizer had no memory for %u functions, which have -O0's code (", functions);
+    if (wf_fx_need(fx, rc, "a unit without memory for the optimizer") && (wf_tb_lines(fx, "") != 1u || wf_tb_lines(fx, warning) != 1u))
     {
-        wf_fx_fail(fx, "a unit without memory for the optimizer: %u functions of %u are reported", reported, functions);
+        wf_fx_fail(fx, "a unit without memory for the optimizer must print one line, \"%s...\":", warning);
+        wf_fx_print_file(fx->log);
     }
     else if (rc == 0 && wf_fx_need(fx, wf_tb_compile(fx, fx->extra, "-O0", NULL, src, obj[1]), "the same at -O0") && !wf_files_equal(obj[0], obj[1]))
     {

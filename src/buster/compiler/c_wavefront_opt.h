@@ -327,6 +327,7 @@ struct WfOptCaptureStats
     uint32_t fn_sig_count;
     uint32_t attr_count;
     uint32_t fallback_fns;
+    uint32_t no_memory_fns; // of these, the ones that the optimizer had no memory for
     uint32_t fallback_refs_total;
     uint64_t tok_bytes_used;
     uint64_t capture_total_bytes;

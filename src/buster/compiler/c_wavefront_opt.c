@@ -906,6 +906,7 @@ static bool wf_opt_codegen_is_left(const WfOptCodegen* cg, const WfOptFnDesc* fn
 static bool wf_opt_codegen_waits(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data);
 static void wf_opt_codegen_end(WfOptCodegen* cg);
 static void wf_opt_codegen_destroy(WfOptCodegen* cg);
+static bool wf_opt_codegen_lacked_memory(const WfOptCodegen* cg);
 #endif
 
 BUSTER_WF_COLD
@@ -5198,6 +5199,7 @@ static void wf_opt_lower_captured_fallback_fn(WfEngine* eng, WfOptFnDesc* fn, ui
         fn->flags |= BUSTER_WF_OPT_FN_EMITTED | BUSTER_WF_OPT_FN_FELL_BACK_O0;
         opt->stats.fallback_fns += 1u;
 #if BUSTER_WF_OPT_CODEGEN
+        opt->stats.no_memory_fns += why != NULL && wf_opt_codegen_lacked_memory(&wf_opt_cg) ? 1u : 0u;
         if (opt->fell_back != NULL)
         {
             opt->fell_back((const char*)wf_ident_ptr(eng, fn->name_id), eng->ident_str_len[fn->name_id], why);
@@ -5226,6 +5228,9 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
         opt->unit_finished = true;
         WfOptUnitStore* const s = &opt->store;
         s->name_max = 0u; // nothing is declared any more
+#if BUSTER_WF_CHECK_LABELS
+        wf_eh_optimized_count = 0u;
+#endif
         s->name_sid = 0u;
         WfTile* const tile = eng->tile;
         uint8_t* const own_kind = tile->kind;

@@ -1340,6 +1340,10 @@ static bool wf_b1d_static_target(WfB1FnCtx* fc, WfB1dStaticInit* st, WfObjReloc 
                 {
                     mc->mod->syms[st->own_ro].flags |= BUSTER_WF_IR_SYM_STATIC;
                 }
+                else
+                {
+                    wf_b1_refuse(fc, WF_B1_REFUSE_OOM, "no memory for the module's static objects");
+                }
             }
             sym = st->own_ro;
             add -= (int64_t)st->first_ro;
