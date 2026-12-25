@@ -1280,9 +1280,17 @@ static void modules_macro_text(ModulesWalk* walk, CXCursor cursor, uint32_t file
         tokens[i] = modules_string(clang_getTokenSpelling(walk->unit, raw[i]));
         kinds[i] = clang_getTokenKind(raw[i]);
     }
-    // The parameters are the words up to the first ), if the macro has any.
+    // The parameters are the words up to the first ), if a ( stands right behind the name. clang_Cursor_isMacroFunctionLike says
+    // no for a macro that is undefined later.
     uint32_t parameters_end = 1u;
-    if (clang_Cursor_isMacroFunctionLike(cursor))
+    unsigned name_end = 0u;
+    unsigned open = 1u;
+    if (count > 1u && strcmp(tokens[1], "(") == 0)
+    {
+        clang_getSpellingLocation(clang_getRangeEnd(clang_getTokenExtent(walk->unit, raw[0])), NULL, NULL, NULL, &name_end);
+        clang_getSpellingLocation(clang_getRangeStart(clang_getTokenExtent(walk->unit, raw[1])), NULL, NULL, NULL, &open);
+    }
+    if (open == name_end)
     {
         while (parameters_end < count && strcmp(tokens[parameters_end], ")") != 0)
         {
@@ -3605,6 +3613,8 @@ static const ModulesCase modules_cases[] = {
     { "an enumerator", { BUSTER_MODULES_FIRST("SECOND_ONE") }, 1u, "first uses the enumerator SECOND_ONE of second" },
     { "a macro, allowed", { BUSTER_MODULES_FIRST("BASE_OTHER_MACRO") }, 0u, NULL },
     { "a macro", { BUSTER_MODULES_FIRST("SECOND_VALUE") }, 1u, "first uses the macro SECOND_VALUE of second" },
+    { "a macro whose name ## makes in one that is undefined later", { BUSTER_MODULES_PASTE("SECOND_M##x\n#undef FIRST_PASTE") }, 1u, "first uses the macro SECOND_MACRO of second" },
+    { "a macro in brackets, in one without parameters", { { "first.c", "// top\n", "#define FIRST_BRACKETS (SECOND_MACRO)\n" } }, 1u, "first uses the macro SECOND_MACRO of second" },
     { "a macro in a condition", { { "first.c", "// top\n", "#ifdef SECOND_VALUE\n#endif\n" } }, 1u, "first uses the macro SECOND_VALUE of second" },
     { "an inline function, allowed", { BUSTER_MODULES_FIRST("base_inline(&state->base)") }, 0u, NULL },
     { "an inline function", { BUSTER_MODULES_FIRST("second_inline()") }, 1u, "first uses the inline second_inline of second" },
