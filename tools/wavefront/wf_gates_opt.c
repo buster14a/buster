@@ -18,26 +18,26 @@ static const char* const wf_opt_baseline[] = {
     "btc",       "bts",       "call",      "cltd",      "cmova",     "cmovae",    "cmovb",     "cmovbe",    "cmove",
     "cmovg",     "cmovge",    "cmovl",     "cmovle",    "cmovne",    "cmovns",    "cmovs",     "cmp",       "cmpb",
     "cmpeqpd",   "cmpeqps",   "cmpeqsd",   "cmpeqss",   "cmpl",      "cmplepd",   "cmpleps",   "cmpltpd",   "cmpltps",   "cmpltsd",
-    "cmpneqpd",  "cmpneqps",  "cmpneqsd",  "cmpneqss",  "cmpq",      "cmpw",      "cmpxchg",   "cpuid",     "cqto",      "cvtsd2ss",
-    "cvtsi2sd",  "cvtsi2sdl", "cvtsi2sdq", "cvtsi2ss",  "cvtsi2ssl", "cvtsi2ssq", "cvtss2sd",  "cvttsd2si", "cvttss2si",
-    "decq",      "div",       "divpd",     "divps",     "divsd",     "divss",     "fabs",      "faddp",     "fchs",
+    "cmpneqpd",  "cmpneqps",  "cmpneqsd",  "cmpneqss",  "cmpq",      "cmpw",      "cmpxchg",   "cpuid",     "cqto",      "cvtsd2si",  "cvtsd2ss",
+    "cvtsi2sd",  "cvtsi2sdl", "cvtsi2sdq", "cvtsi2ss",  "cvtsi2ssl", "cvtsi2ssq", "cvtss2sd",  "cvtss2si",  "cvttsd2si", "cvttss2si",
+    "decl",      "decq",      "div",       "divpd",     "divps",     "divsd",     "divss",     "fabs",      "faddp",     "fchs",
     "fcmovbe",   "fdivrp",    "fildl",     "fildll",    "fistpll",   "fldcw",     "fldl",      "flds",      "fldt",
     "fldz",      "fmulp",     "fnstcw",    "fnstsw",    "fprem",     "fprem1",    "frndint",   "fsqrt",     "fstp",
-    "fstpl",     "fstps",     "fstpt",     "fsubrp",    "fucomi",    "fucomip",   "idiv",      "imul",      "incl",
+    "fstpl",     "fstps",     "fstpt",     "fsubrp",    "fucomi",    "fucomip",   "hlt",       "idiv",      "imul",      "incl",
     "incq",      "int3",      "ja",        "jae",       "jb",        "jbe",       "je",        "jg",        "jge",
     "jl",        "jle",       "jmp",       "jne",       "jnp",       "jns",       "jp",        "js",        "lea",
     "leave",     "mfence",    "mov",       "movabs",    "movaps",    "movb",      "movd",      "movdqa",    "movdqu",
     "movl",      "movq",      "movsb",     "movsbl",    "movsbq",    "movsbw",    "movsd",     "movslq",    "movss",
     "movswl",    "movswq",    "movupd",    "movups",    "movw",      "movzbl",    "movzwl",    "mul",       "mulpd",
     "mulps",     "mulsd",     "mulss",     "neg",       "nop",       "not",       "or",        "orb",       "orl",
-    "orps",      "orq",       "orw",       "paddb",     "paddd",     "paddq",     "paddw",     "pand",      "pandn",
-    "pcmpeqb",   "pcmpeqd",   "pcmpeqw",   "pcmpgtb",   "pcmpgtd",   "pcmpgtw",   "pmullw",    "pmuludq",   "pop",
+    "orps",      "orq",       "orw",       "paddb",     "paddd",     "paddq",     "paddw",     "pand",      "pandn",     "pause",
+    "pcmpeqb",   "pcmpeqd",   "pcmpeqw",   "pcmpgtb",   "pcmpgtd",   "pcmpgtw",   "pmovmskb",  "pmullw",    "pmuludq",   "pop",
     "por",       "prefetchnta", "prefetcht0", "prefetcht1", "prefetcht2", "pshufd",    "pslld",     "psllq",     "psllw",     "psrad",     "psraw",     "psrld",     "psrlq",
-    "psrlw",     "psubb",     "psubd",     "psubq",     "psubw",     "punpckldq", "punpcklqdq", "push",      "pxor",
+    "psrlw",     "psubb",     "psubd",     "psubq",     "psubw",     "punpcklbw", "punpckldq", "punpcklqdq", "push",      "pxor",
     "ret",       "rol",       "ror",       "sar",       "sbb",       "seta",      "setae",     "setb",      "setbe",
     "sete",      "setg",      "setge",     "setl",      "setle",     "setne",     "setnp",     "setns",     "setp",
-    "sets",      "shl",       "shld",      "shr",       "shrd",      "sqrtsd",    "sqrtss",    "stos",      "sub",
-    "subb",      "subl",      "subpd",     "subps",     "subq",      "subsd",     "subss",     "subw",      "test",
+    "sets",      "shl",       "shld",      "shr",       "shrd",      "shufps",    "sqrtsd",    "sqrtss",    "stos",      "sub",
+    "subb",      "subl",      "subpd",     "subps",     "subq",      "subsd",     "subss",     "subw",      "syscall",   "test",
     "testb",     "testl",     "testq",     "testw",     "tzcnt",     "ucomisd",   "ucomiss",   "ud2",       "unpcklpd",  "xadd",
     "xchg",      "xor",       "xorb",      "xorl",      "xorpd",     "xorps",     "xorq",      "xorw",
 };
@@ -261,17 +261,21 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "always_inline_c99", 1u, "", 0u },
     { "always_inline_needed", 1u, "", 0u },
     { "always_inline_scope", 3u, "", 0u },
+    { "asm_atomics", 1u, "", 0u },
     { "atomic_paths", 72u, "", 0u },
     { "atomic_rmw", 4u, "", 0u },
     { "attr_cleanup", 17u, "", 0u },
     { "attr_init", 2u, "", 0u },
     { "auto_type", 3u, "", 0u },
     { "bitfield_promote", 1u, "", 0u },
-    { "builtin_args", 2u, "", 0u },
+    { "builtin_args", 1u, "", 0u },
+    { "builtin_convert", 69u, "bzhi 131", 113u },
+    { "builtin_types", 2u, "", 0u },
     { "builtins", 5u, "", 0u },
     { "callee_save", 0u, "cmpxchg16b 1", 1u },
     { "case_range", 2u, "", 0u },
     { "comma_inside", 2u, "", 0u },
+    { "compare_exchange", 0u, "cmpxchg16b 18", 18u },
     { "complex", 93u, "", 0u },
     { "deep_operand", 2u, "", 0u },
     { "dense", 1u, "", 0u },
@@ -282,7 +286,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "float128", 63u, "", 0u },
     { "fn_declarators", 1u, "", 0u },
     { "fn_typedef_decl", 4u, "", 0u },
-    { "gnu_asm", 13u, "", 0u },
+    { "gnu_asm", 6u, "", 0u },
     { "index_first", 1u, "", 0u },
     { "init_outer", 2u, "", 0u },
     { "init_walk", 61u, "", 0u },
@@ -290,6 +294,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "label_table", 7u, "", 0u },
     { "paren_str", 1u, "", 0u },
     { "pragma_in_body", 1u, "", 0u },
+    { "return_bounds", 38u, "", 0u },
     { "stmt_expr_goto", 3u, "", 0u },
     { "stmt_expr_return", 1u, "", 0u },
     { "stmt_expr_value", 1u, "", 0u },
@@ -301,6 +306,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "vla_align", 1u, "", 0u },
     { "vla_scope", 16u, "", 0u },
     { "vla_types", 35u, "", 0u },
+    { "volatile_unused", 2u, "", 0u },
     { "x86_builtins", 0u, "bzhi 30 xgetbv 2 cmpxchg16b 2", 34u },
 };
 
@@ -369,7 +375,7 @@ static bool wf_opt_value_item(const WfOptPool* pool, uint32_t item)
     }
     char* const log = path[LOG];
     char* const std = strcmp(name, "asm_ident") == 0 ? "-std=c17" : "-std=gnu17"; // its identifier is GNU C's keyword
-    char* cc_ref[] = { (char*)cfg->clang_bin, std, "-w", "-c", unit, "-o", path[REF], NULL };
+    char* cc_ref[] = { (char*)cfg->clang_bin, "-O0", std, "-w", "-c", unit, "-o", path[REF], NULL };
     char* cc_main[] = { (char*)cfg->clang_bin, std, "-w", "-c", harness, "-o", path[HARNESS], NULL };
     char* cc_opt[] = { (char*)cfg->wf_opt_cc_bin, std, "-w", "-O2", "--opt-verify", "--opt-report", "-c", unit, "-o", path[OPT], NULL };
     char* cc_plain[] = { (char*)cfg->wf_cc_bin, std, "-w", "-c", unit, "-o", path[PLAIN], NULL };
@@ -540,28 +546,31 @@ static bool wf_opt_abi(const WfGateCfg* cfg)
 // tests/wavefront/opt_exec/thread_local.c with nothing left to -O0's lowering: its accesses to thread-local objects of its own,
 // of another unit and of a shared library print in three threads what clang's do, linked by buster-ld and by clang's linker
 // with a fixed address and without one. So do they with most of its functions left to -O0's lowering, which shares the objects.
-static bool wf_opt_thread_local(const WfGateCfg* cfg)
+// With WEAK the objects are ordinary ones, those from outside weak, and no operand may name one of these (#6106).
+static bool wf_opt_thread_local(const WfGateCfg* cfg, bool weak)
 {
     char log[PATH_MAX], src[3][PATH_MAX], lib[PATH_MAX], main_o[PATH_MAX], obj[3][PATH_MAX], exe[5][PATH_MAX], out[2][PATH_MAX];
+    const char* const kind = weak ? "weak" : "thread";
+    char* const define = weak ? "-DWEAK" : "-DTHREAD";
     static const char* const unit[3] = { "thread_local.c", "thread_local_main.c", "thread_local_lib.c" };
     static const char* const how[5] = { "clang's object", "buster-ld", "clang's linker, -no-pie", "clang's linker, -pie", "buster-ld, mostly -O0's" };
-    snprintf(log, sizeof(log), "%s/opt_thread.log", cfg->tmp_dir);
-    snprintf(lib, sizeof(lib), "%s/libopt_thread.so", cfg->tmp_dir);
-    snprintf(main_o, sizeof(main_o), "%s/opt_thread_main.o", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/opt_%s.log", cfg->tmp_dir, kind);
+    snprintf(lib, sizeof(lib), "%s/libopt_%s.so", cfg->tmp_dir, kind);
+    snprintf(main_o, sizeof(main_o), "%s/opt_%s_main.o", cfg->tmp_dir, kind);
     for (uint32_t i = 0u; i < 3u; i += 1u)
     {
         snprintf(src[i], sizeof(src[i]), "%s/tests/wavefront/opt_exec/%s", cfg->repo, unit[i]);
     }
     for (uint32_t i = 0u; i < 3u; i += 1u)
     {
-        snprintf(obj[i], sizeof(obj[i]), "%s/opt_thread_%u.o", cfg->tmp_dir, i);
-        snprintf(out[i != 0u], sizeof(out[0]), "%s/opt_thread_%u.out", cfg->tmp_dir, i != 0u);
+        snprintf(obj[i], sizeof(obj[i]), "%s/opt_%s_%u.o", cfg->tmp_dir, kind, i);
+        snprintf(out[i != 0u], sizeof(out[0]), "%s/opt_%s_%u.out", cfg->tmp_dir, kind, i != 0u);
     }
-    char* cc_main[] = { (char*)cfg->clang_bin, "-w", "-c", src[1], "-o", main_o, NULL };
-    char* cc_lib[] = { (char*)cfg->clang_bin, "-w", "-shared", "-fPIC", src[2], "-o", lib, NULL };
-    char* cc_ref[] = { (char*)cfg->clang_bin, "-w", "-O2", "-c", src[0], "-o", obj[0], NULL };
-    char* cc_opt[] = { (char*)cfg->wf_opt_cc_bin, "-w", "-O2", "--opt-strict", "-c", src[0], "-o", obj[1], NULL };
-    char* cc_mixed[] = { (char*)cfg->wf_opt_cc_bin, "-w", "-O2", "--bisect-fn=0..100", "-DFALLBACK", "-c", src[0], "-o", obj[2], NULL };
+    char* cc_main[] = { (char*)cfg->clang_bin, "-w", define, "-c", src[1], "-o", main_o, NULL };
+    char* cc_lib[] = { (char*)cfg->clang_bin, "-w", define, "-shared", "-fPIC", src[2], "-o", lib, NULL };
+    char* cc_ref[] = { (char*)cfg->clang_bin, "-w", define, "-O2", "-c", src[0], "-o", obj[0], NULL };
+    char* cc_opt[] = { (char*)cfg->wf_opt_cc_bin, "-w", define, "-O2", "--opt-strict", "-c", src[0], "-o", obj[1], NULL };
+    char* cc_mixed[] = { (char*)cfg->wf_opt_cc_bin, "-w", define, "-O2", "--bisect-fn=0..100", "-DFALLBACK", "-c", src[0], "-o", obj[2], NULL };
     char* const* const cc[5] = { cc_main, cc_lib, cc_ref, cc_opt, cc_mixed };
     bool ok = true;
     for (uint32_t i = 0u; i < 5u && ok; i += 1u)
@@ -569,26 +578,95 @@ static bool wf_opt_thread_local(const WfGateCfg* cfg)
         ok = wf_run_proc(cc[i], cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
         if (!ok)
         {
-            fprintf(stderr, "[self] FAIL: opt_exec/%s doesn't compile:\n", unit[i < 2u ? i + 1u : 0u]);
+            fprintf(stderr, "[self] FAIL: opt_exec/%s %s doesn't compile:\n", unit[i < 2u ? i + 1u : 0u], define);
             wf_print_file_tail(log, 2048u);
         }
     }
+    for (uint32_t i = 1u; i < 3u && ok && weak; i += 1u)
+    {
+        static const char direct[] = ".rela.text 2 "; // R_X86_64_PC32
+        WfFxLines lines = wf_fx_view(obj[i], WF_FX_RELOCATIONS);
+        ok = lines.ok && lines.count != 0u;
+        for (uint32_t k = 0u; k < lines.count && ok; k += 1u)
+        {
+            const char* const symbol = lines.line[k] + sizeof(direct) - 1u;
+            ok = strncmp(lines.line[k], direct, sizeof(direct) - 1u) != 0 || (strncmp(symbol, "other_", 6u) != 0 && strncmp(symbol, "lib_", 4u) != 0);
+            if (!ok)
+            {
+                fprintf(stderr, "[self] FAIL: opt_exec/thread_local.c %s: code names a weak symbol from outside directly: %s\n", define, lines.line[k]);
+            }
+        }
+        wf_fx_free(&lines);
+    }
     for (uint32_t i = 0u; i < 5u && ok; i += 1u)
     {
-        snprintf(exe[i], sizeof(exe[i]), "%s/opt_thread_%u", cfg->tmp_dir, i);
+        snprintf(exe[i], sizeof(exe[i]), "%s/opt_%s_exe_%u", cfg->tmp_dir, kind, i);
         char* ld[] = { obj[i == 0u ? 0u : i == 4u ? 2u : 1u], main_o, lib, "-lpthread", "-o", exe[i], i == 3u ? "-pie" : NULL, NULL };
         ok = wf_link(cfg, ld, i != 1u && i != 4u, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe[i], cfg->tmp_dir, out[i != 0u]) == 0 &&
              (i == 0u || wf_files_equal(out[0], out[1]));
         if (!ok)
         {
-            fprintf(stderr, "[self] FAIL: opt_exec/thread_local.c, linked by %s, doesn't run or doesn't print what clang's does:\n", how[i]);
+            fprintf(stderr, "[self] FAIL: opt_exec/thread_local.c %s, linked by %s, doesn't run or doesn't print what clang's does:\n", define, how[i]);
             wf_print_file_tail(log, 2048u);
         }
     }
     if (ok)
     {
-        printf("  [self] thread-local objects from buster-wf-opt -O2 (#5994: this unit's, another's and a shared library's, in three threads; "
-               "buster-ld, -no-pie and -pie) PASS\n");
+        printf("  [self] %s from buster-wf-opt -O2 (%s: %s's and a shared library's, in three threads; buster-ld, -no-pie and -pie) PASS\n",
+               weak ? "weak objects" : "thread-local objects", weak ? "#6106" : "#5994", weak ? "another unit" : "this unit's, another");
+    }
+    return ok;
+}
+
+// A body that declares x weak has x reached through its address in the whole unit, before that body too, but in no other
+// unit of a batch: each has the object that it has alone, in either order, and names its data directly (#6106).
+static bool wf_opt_weak_units(const WfGateCfg* cfg)
+{
+    static const char* const unit[2] = { "weak", "plain" };
+    static const char* const text[2] = {
+        "extern int x; int a_get(void) { return x; } int a_is(void) { extern int x __attribute__((weak)); return &x != 0; }\n",
+        "extern int x; int b_get(void) { __attribute__((aligned(8))) int t = x; return t; } void b_set(int v) { x = v; }\n",
+    };
+    char log[PATH_MAX], dir[3][PATH_MAX], src[2][PATH_MAX], obj[3][2][PATH_MAX + 16];
+    snprintf(log, sizeof(log), "%s/opt_weak_units.log", cfg->tmp_dir);
+    bool ok = true;
+    for (uint32_t u = 0u; u < 2u; u += 1u)
+    {
+        snprintf(src[u], sizeof(src[u]), "%s/%s.c", cfg->tmp_dir, unit[u]);
+        ok = wf_write_text(src[u], text[u]) && ok;
+    }
+    for (uint32_t d = 0u; d < 3u && ok; d += 1u)
+    {
+        snprintf(dir[d], sizeof(dir[d]), "%s/opt_weak_units_%u", cfg->tmp_dir, d);
+        ok = mkdir(dir[d], 0755) == 0;
+        for (uint32_t u = 0u; u < 2u; u += 1u)
+        {
+            snprintf(obj[d][u], sizeof(obj[d][u]), "%s/%s.o", dir[d], unit[u]);
+        }
+        // Alone first, then as batches.
+        for (uint32_t u = 0u; u < 2u && ok; u += 1u)
+        {
+            char* const batch[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "-c", src[d == 2u ? 1u : u], d == 0u ? NULL : src[d == 2u ? 0u : 1u], NULL };
+            ok = (d != 0u && u != 0u) || wf_run_proc(batch, dir[d], NULL, log, log, NULL, 0u, 60u) == 0;
+        }
+        ok = ok && wf_files_equal(obj[0][0], obj[d][0]) && wf_files_equal(obj[0][1], obj[d][1]);
+    }
+    if (ok)
+    {
+        WfFxLines weak = wf_fx_view(obj[0][0], WF_FX_RELOCATIONS);
+        WfFxLines plain = wf_fx_view(obj[0][1], WF_FX_TABLE);
+        ok = weak.ok && plain.ok && !wf_fx_has_line(&weak, ".rela.text 2 x") && wf_fx_has_line(&weak, ".rela.text 42 x") && plain.count == 0u;
+        wf_fx_free(&weak);
+        wf_fx_free(&plain);
+    }
+    if (ok)
+    {
+        printf("  [self] a weak declaration in a body, from buster-wf-opt -O2 (#6106: for its whole unit, and no other one of a batch) PASS\n");
+    }
+    else
+    {
+        fprintf(stderr, "[self] FAIL: a unit with a weak declaration in a body, or one beside it in a batch, has other relocations than it should:\n");
+        wf_print_file_tail(log, 2048u);
     }
     return ok;
 }
@@ -689,19 +767,19 @@ static bool wf_opt_late_refusals(const WfGateCfg* cfg)
     return ok;
 }
 
-// The pragma fixtures (#5303, #6124) with the optimizing driver: the symbols of weak.c, visibility_negative.c and body.c.
-static bool wf_opt_pragmas(const WfGateCfg* cfg)
+// Fixture suite SUITE with the optimizing driver. PASS says what it shows.
+static bool wf_opt_suite(const WfGateCfg* cfg, const char* suite, const char* pass)
 {
     char log[PATH_MAX];
-    snprintf(log, sizeof(log), "%s/opt_pragma.log", cfg->tmp_dir);
-    const bool ok = wf_wait_proc(wf_fx_start(cfg, "pragma", cfg->wf_opt_cc_bin, "-O2", log, NULL, 0u, 120u)) == 0;
+    snprintf(log, sizeof(log), "%s/opt_%s.log", cfg->tmp_dir, suite);
+    const bool ok = wf_wait_proc(wf_fx_start(cfg, suite, cfg->wf_opt_cc_bin, "-O2", log, NULL, 0u, 120u)) == 0;
     if (ok)
     {
-        printf("  [self] pragma fixtures (#5303, #6124: weak and visibility, inside functions too) from buster-wf-opt -O2 against clang's symbols PASS\n");
+        printf("  [self] %s PASS\n", pass);
     }
     else
     {
-        fprintf(stderr, "[self] FAIL: wf_gates --fixture pragma with buster-wf-opt -O2:\n");
+        fprintf(stderr, "[self] FAIL: wf_gates --fixture %s with buster-wf-opt -O2:\n", suite);
         wf_print_file_tail(log, 4096u);
     }
     return ok;
@@ -710,6 +788,7 @@ static bool wf_opt_pragmas(const WfGateCfg* cfg)
 // Functions that nothing defines but inline need no other definition (#6080), whichever of a unit's functions are optimized.
 // opt_exec/inline_late.c calls its own before it defines them, which buster-wf-cc can't. An item is a program and a number:
 // the levels first, and then -O2 with --bisect-fn leaving out all functions after the first ones, one more with each number.
+// values/syscalls.c (#6094) has the same builds: its small functions go into others, stand alone, or take -O0's code beside optimized callers.
 // The inliner's programs (#6090), opt_exec/inline.c, inline_blocks.c, inline_small.c, inline_objects.c and inline_unity.c, have only the levels,
 // with --opt-strict: their bodies are also such that -O0's lowering can't expand. The last level is -O2 with ordinary functions left out.
 #define BUSTER_WF_OPT_INLINE_LEVELS 4u
@@ -763,15 +842,15 @@ static uint32_t wf_opt_listed(const WfGateCfg* cfg, const char* src, const char*
 
 static bool wf_opt_inline_only(const WfGateCfg* cfg)
 {
-    static const char* const fixtures[9] = { "always_inline_c99", "always_inline_needed", "always_inline_scope", "inline_late", "inline", "inline_blocks", "inline_small", "inline_objects",
-                                             "inline_unity" };
+    static const char* const fixtures[10] = { "always_inline_c99", "always_inline_needed", "always_inline_scope", "syscalls", "inline_late", "inline", "inline_blocks", "inline_small", "inline_objects",
+                                              "inline_unity" };
     static char found[BUSTER_WF_OPT_ITEMS][64];
     WfOptPool pool;
     bool ok = wf_opt_pool_open(&pool, cfg, "opt_inline");
-    for (uint32_t f = 0u; f < 9u && ok; f += 1u)
+    for (uint32_t f = 0u; f < 10u && ok; f += 1u)
     {
         char src[PATH_MAX], harness[PATH_MAX], main_o[PATH_MAX + 64], unit_o[PATH_MAX + 64], exe[PATH_MAX + 64], want[PATH_MAX + 64], log[PATH_MAX + 64];
-        const bool late = f >= 3u;
+        const bool late = f >= 4u;
         snprintf(src, sizeof(src), "%s/tests/wavefront/%s/%s.c", cfg->repo, late ? "opt_exec" : "values", fixtures[f]);
         snprintf(harness, sizeof(harness), "%s/tests/wavefront/values/%s_main.c", cfg->repo, fixtures[f]);
         snprintf(main_o, sizeof(main_o), "%s/%s.main.o", pool.dir, fixtures[f]);
@@ -784,8 +863,8 @@ static bool wf_opt_inline_only(const WfGateCfg* cfg)
         char* ld[] = { unit_o, late ? "-lm" : main_o, "-lm", "-o", exe, NULL };
         ok = wf_run_proc(cc, pool.dir, NULL, log, log, NULL, 0u, 30u) == 0 && (late || wf_run_proc(cc_main, pool.dir, NULL, log, log, NULL, 0u, 30u) == 0) &&
              wf_link(cfg, ld, true, pool.dir, log, 60u) && wf_opt_run_to(exe, pool.dir, want) == 0;
-        const uint32_t functions = ok && f < 4u ? wf_opt_listed(cfg, src, unit_o, log) : 0u;
-        ok = ok && (functions != 0u || f >= 4u) && pool.count + BUSTER_WF_OPT_INLINE_LEVELS + functions <= BUSTER_WF_OPT_ITEMS;
+        const uint32_t functions = ok && f < 5u ? wf_opt_listed(cfg, src, unit_o, log) : 0u;
+        ok = ok && (functions != 0u || f >= 5u) && pool.count + BUSTER_WF_OPT_INLINE_LEVELS + functions <= BUSTER_WF_OPT_ITEMS;
         for (uint32_t n = 0u; n < BUSTER_WF_OPT_INLINE_LEVELS + functions && ok; n += 1u)
         {
             snprintf(found[pool.count], sizeof(found[0]), "%s %u", fixtures[f], n);
@@ -801,8 +880,8 @@ static bool wf_opt_inline_only(const WfGateCfg* cfg)
     ok = ok && wf_opt_pool_run(&pool, wf_opt_inline_item);
     if (ok)
     {
-        printf("  [self] functions that nothing defines but inline (#6080: 4 programs, one with its definitions behind the calls), at -O1 to -O3, with -fno-inline and with "
-               "--bisect-fn after each function, and the inliner's five (#6090) at each level: %u builds link and print what clang's code does PASS\n", pool.count);
+        printf("  [self] functions that nothing defines but inline (#6080: 4 programs, one with its definitions behind the calls) and system calls (#6094), at -O1 to -O3, with -fno-inline "
+               "and with --bisect-fn after each function, and the inliner's five (#6090) at each level: %u builds link and print what clang's code does PASS\n", pool.count);
     }
     wf_opt_pool_close(&pool);
     return ok;
@@ -1228,27 +1307,124 @@ static bool wf_opt_unseen(const WfGateCfg* cfg)
     return seen == count;
 }
 
-// What a function of values/atomic_paths.c has to have, by the start of its name, and how many each driver makes.
+// A local without an initializer holds nothing when a loop comes back to its declaration (#6074): only its own case stores it to the
+// frame and loads it again, once each, however the loop is made. A volatile one has just the accesses that the program makes. When its
+// old value lived on, the case that only calls moved it too, which no output shows. lives_on is the control: its double is declared
+// before the loop and that case changes it, so it has to have more moves than the others may.
+static bool wf_opt_dead_locals(const WfGateCfg* cfg)
+{
+    enum
+    {
+        FUNCTIONS = 5,
+        VOLATILES = 2, // the first volatile one
+        CONTROL = 4,
+    };
+    static const char* const levels[3] = { "-O1", "-O2", "-O3" };
+    static const char* const functions[FUNCTIONS] = { "<in_for>:", "<by_goto>:", "<volatile_in_for>:", "<volatile_by_goto>:", "<lives_on>:" };
+    char src[PATH_MAX], obj[PATH_MAX], log[PATH_MAX], cmd[PATH_MAX + 64], line[256];
+    snprintf(src, sizeof(src), "%s/opt_dead_locals.c", cfg->tmp_dir);
+    snprintf(obj, sizeof(obj), "%s/opt_dead_locals.o", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/opt_dead_locals.log", cfg->tmp_dir);
+    snprintf(cmd, sizeof(cmd), "objdump -d --no-show-raw-insn '%s'", obj);
+    bool ok = wf_write_text(src, "void g(void); int h(double*, int); extern double out;\n"
+                                 "#define CASES(LOCAL, CALL) switch (code[i++]) { case 0: return i; case 1: { LOCAL if (h(v, i) ? (n = v[i], 1) : 0) out = n * 2.0; break; } case 2: g(); CALL break; }\n"
+                                 "int in_for(const int* code, double* v) { int i = 0; for (;;) { CASES(double n;, ) } }\n"
+                                 "int by_goto(const int* code, double* v) { int i = 0; again: CASES(double n;, ) goto again; }\n"
+                                 "int volatile_in_for(const int* code, double* v) { int i = 0; for (;;) { CASES(volatile double n;, ) } }\n"
+                                 "int volatile_by_goto(const int* code, double* v) { int i = 0; again: CASES(volatile double n;, ) goto again; }\n"
+                                 "int lives_on(const int* code, double* v) { int i = 0; double n = v[0]; for (;;) { CASES(, n += 1.0;) } }\n");
+    if (!ok)
+    {
+        fprintf(stderr, "[self] FAIL: can't write %s\n", src);
+    }
+    for (uint32_t l = 0u; l < 3u && ok; l += 1u)
+    {
+        char* av[] = { (char*)cfg->wf_opt_cc_bin, (char*)levels[l], "--opt-strict", "--opt-verify", "-c", src, "-o", obj, NULL };
+        uint32_t stores[FUNCTIONS] = { 0u };
+        uint32_t loads[FUNCTIONS] = { 0u };
+        uint32_t found = 0u;
+        uint32_t in = FUNCTIONS; // the function of this line, or none of them
+        (void)unlink(obj);
+        FILE* const fp = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 ? popen(cmd, "r") : NULL;
+        while (fp != NULL && fgets(line, sizeof(line), fp) != NULL)
+        {
+            const char* const frame = strstr(line, "(%rbp") != NULL ? strstr(line, "(%rbp") : strstr(line, "(%rsp");
+            const char* const xmm = strstr(line, "%xmm");
+            const char* const ymm = strstr(line, "%ymm");
+            const char* const vector = xmm != NULL ? xmm : ymm != NULL ? ymm : strstr(line, "%zmm");
+            if (strstr(line, ">:") != NULL)
+            {
+                in = 0u;
+                while (in < FUNCTIONS && strstr(line, functions[in]) == NULL)
+                {
+                    in += 1u;
+                }
+                found += in < FUNCTIONS ? 1u : 0u;
+            }
+            else if (in < FUNCTIONS && frame != NULL && vector != NULL)
+            {
+                // The destination comes last.
+                stores[in] += vector < frame ? 1u : 0u;
+                loads[in] += vector < frame ? 0u : 1u;
+            }
+        }
+        ok = fp != NULL && pclose(fp) == 0 && found == FUNCTIONS;
+        if (!ok)
+        {
+            fprintf(stderr, "[self] FAIL: buster-wf-opt %s on opt_dead_locals.c, or objdump on its object:\n", levels[l]);
+            wf_print_file_tail(log, 2048u);
+        }
+        for (uint32_t f = 0u; f < FUNCTIONS && ok; f += 1u)
+        {
+            const bool once = stores[f] == 1u && loads[f] == 1u;
+            const bool at_most_once = stores[f] <= 1u && loads[f] <= 1u;
+            ok = f == CONTROL ? !at_most_once : f >= VOLATILES ? once : at_most_once;
+            if (!ok)
+            {
+                fprintf(stderr, "[self] FAIL: buster-wf-opt %s: %s stores vector registers to the frame %u times and loads them from it %u times; it should be %s\n", levels[l],
+                        functions[f], stores[f], loads[f], f == CONTROL ? "more than once" : f >= VOLATILES ? "once each" : "at most once each");
+            }
+        }
+    }
+    if (ok)
+    {
+        printf("  [self] a local's value ends where its lifetime does (#6074): no case of a loop moves another case's double, a volatile one has the program's accesses alone, and "
+               "a double that lives on is seen to move, at -O1 to -O3 PASS\n");
+    }
+    return ok;
+}
+
+// What a function of values/atomic_paths.c and values/asm_atomics.c has to have, by the start of its name.
 typedef struct WfOptAccess WfOptAccess;
 struct WfOptAccess
 {
     const char* prefix;
     const char* what;
-    uint32_t count;    // from buster-wf-opt
-    uint32_t count_cc; // from buster-wf-cc
-    bool fence;        // an xchg with memory or an mfence
-    bool lock;         // an instruction with a lock, not on the stack's top, where it would be a fence
-    bool call;         // or a call: calls_X_copied calls copied_update_X
+    bool fence; // an xchg with memory or an mfence
+    bool lock;  // an instruction with a lock, not on the stack's top, where it would be a fence
+    bool call;  // or a call: calls_X_copied calls copied_update_X
 };
 
 static const WfOptAccess wf_opt_accesses[] = {
-    { "update_", "an update has a lock", 222u, 222u, false, true, false },
-    { "store_", "a store has an xchg or an mfence", 84u, 84u, true, false, false },
-    { "plain_", "a load or an initializer has neither", 98u, 98u, false, false, false },
-    { "calls_", "an update in an inline function has a lock, or calls the function that has it", 6u, 6u, false, true, true },
-    { "copied_update_", "an inline function that is called has a lock", 6u, 0u, false, true, false },
+    { "update_", "an update has a lock", false, true, false },
+    { "store_", "a store has an xchg or an mfence", true, false, false },
+    { "plain_", "a load or an initializer has neither", false, false, false },
+    { "calls_", "an update in an inline function has a lock, or calls the function that has it", false, true, true },
+    { "copied_update_", "an inline function that is called has a lock", false, true, false },
 };
 #define BUSTER_WF_OPT_ACCESSES (sizeof(wf_opt_accesses) / sizeof(wf_opt_accesses[0]))
+
+// How many of each kind a fixture has, from buster-wf-opt and, where it is BOTH, from buster-wf-cc. That one calls the static functions of
+// asm_atomics.c, which have the instructions, so the names there say nothing about its code.
+static const struct
+{
+    const char* name;
+    bool both;
+    uint32_t count[2][BUSTER_WF_OPT_ACCESSES];
+} wf_opt_access_fixtures[] = {
+    { "atomic_paths", true, { { 222u, 84u, 98u, 6u, 6u }, { 222u, 84u, 98u, 6u, 0u } } },
+    { "asm_atomics", false, { { 27u, 16u, 14u, 0u, 0u }, { 0u } } },
+};
 
 // What the functions of an object have, by the kinds of wf_opt_accesses.
 typedef struct WfOptAccesses WfOptAccesses;
@@ -1257,6 +1433,7 @@ struct WfOptAccesses
     uint32_t seen[BUSTER_WF_OPT_ACCESSES];
     uint32_t right[BUSTER_WF_OPT_ACCESSES];
     char wrong[BUSTER_WF_OPT_ACCESSES][128]; // the first that isn't right
+    uint32_t rounded;                        // instructions of plain_modes that round
     bool ok;                                 // the object could be read to its end
 };
 
@@ -1315,6 +1492,8 @@ static WfOptAccesses wf_opt_count_atomic(const WfGateCfg* cfg, const char* obj, 
         }
         else
         {
+            const bool rounds = strstr(line, "\tcvtsd2si ") != NULL || strstr(line, "\tcvtss2si ") != NULL || strstr(line, "\tsqrtsd ") != NULL || strstr(line, "\tsqrtss ") != NULL;
+            found.rounded += rounds && strcmp(fn, "plain_modes") == 0 ? 1u : 0u;
             const bool locked = strstr(line, "lock ") != NULL;
             lock = lock || (locked && strstr(line, "(%rsp)") == NULL);
             fence = fence || locked || strstr(line, "mfence") != NULL || (strstr(line, "xchg") != NULL && strchr(line, '(') != NULL);
@@ -1383,30 +1562,41 @@ static bool wf_opt_atomic_control(const WfGateCfg* cfg)
 }
 
 // An _Atomic scalar's accesses are atomic whatever expression leads to it (#6229). Threads miss a lock only by luck, so the
-// functions of values/atomic_paths.c say by their names what they have to have. At -O1 and without strict aliasing the
+// functions of values/atomic_paths.c say by their names what they have to have. So do those of values/asm_atomics.c, whose accesses are
+// musl's inline assembly (#6094). At -O1 and without strict aliasing the
 // optimizer knows less of a struct's members than at -O2.
 static bool wf_opt_atomic(const WfGateCfg* cfg)
 {
     static const char* const options[][2] = { { "-O1", NULL }, { "-O2", NULL }, { "-O2", "-fno-strict-aliasing" }, { NULL, NULL } };
+    const uint32_t runs = sizeof(options) / sizeof(options[0]);
+    // buster-wf-cc's run is the last one of each fixture.
+    const uint32_t all = runs + (wf_opt_access_fixtures[1].both ? runs : runs - 1u);
     char src[PATH_MAX + 64], obj[PATH_MAX], log[PATH_MAX];
-    snprintf(src, sizeof(src), "%s/tests/wavefront/values/atomic_paths.c", cfg->repo);
     snprintf(obj, sizeof(obj), "%s/opt_atomic.o", cfg->tmp_dir);
     snprintf(log, sizeof(log), "%s/opt_atomic.log", cfg->tmp_dir);
     bool ok = wf_opt_atomic_control(cfg);
-    for (uint32_t i = 0u; i < sizeof(options) / sizeof(options[0]); i += 1u)
+    for (uint32_t i = 0u; i < all; i += 1u)
     {
-        const char* const* const o = options[i];
+        const char* const* const o = options[i % runs];
+        const char* const name = wf_opt_access_fixtures[i / runs].name;
         const char* const driver = o[0] != NULL ? cfg->wf_opt_cc_bin : cfg->wf_cc_bin;
+        snprintf(src, sizeof(src), "%s/tests/wavefront/values/%s.c", cfg->repo, name);
         char* av[] = { (char*)driver, "-w", "-std=gnu17", "-c", src, "-o", obj, (char*)o[0], (char*)o[1], NULL };
         const WfOptAccesses found = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 ? wf_opt_count_atomic(cfg, obj, log) : (WfOptAccesses){ 0 };
+        // Its four calls of round_all are written out at -O2, with four instructions each, and none of them is another one's twin.
+        if (i >= runs && strcmp(o[0], "-O2") == 0 && found.rounded != 16u)
+        {
+            fprintf(stderr, "[self] FAIL: %s -O2 on values/%s.c: plain_modes has %u instructions that round, and 16 are expected\n", driver, name, found.rounded);
+            ok = false;
+        }
         for (uint32_t k = 0u; k < BUSTER_WF_OPT_ACCESSES; k += 1u)
         {
             const WfOptAccess* const a = &wf_opt_accesses[k];
-            const uint32_t count = o[0] != NULL ? a->count : a->count_cc;
+            const uint32_t count = wf_opt_access_fixtures[i / runs].count[o[0] == NULL ? 1u : 0u][k];
             if (!found.ok || found.seen[k] != count || found.right[k] != count)
             {
-                fprintf(stderr, "[self] FAIL: %s %s %s on values/atomic_paths.c: %s in %u of %u functions, and %u are expected%s; the first that is wrong is %s\n",
-                        driver, o[0] != NULL ? o[0] : "", o[1] != NULL ? o[1] : "", a->what, found.right[k], found.seen[k], count,
+                fprintf(stderr, "[self] FAIL: %s %s %s on values/%s.c: %s in %u of %u functions, and %u are expected%s; the first that is wrong is %s\n",
+                        driver, o[0] != NULL ? o[0] : "", o[1] != NULL ? o[1] : "", name, a->what, found.right[k], found.seen[k], count,
                         found.ok ? "" : ", but objdump's output can't be read", found.wrong[k]);
                 wf_print_file_tail(log, 2048u);
                 ok = false;
@@ -1415,10 +1605,102 @@ static bool wf_opt_atomic(const WfGateCfg* cfg)
     }
     if (ok)
     {
+        const uint32_t* const scalars = wf_opt_access_fixtures[0].count[0];
+        const uint32_t* const templates = wf_opt_access_fixtures[1].count[0];
         printf("  [self] _Atomic scalars (#6229): reached by 11 kinds of expression and in inlined functions, %u updates have a lock or call the function that "
                "has it, %u stores an xchg or an mfence, and %u loads and initializers neither, from buster-wf-opt -O1, -O2 and -O2 -fno-strict-aliasing and from "
-               "buster-wf-cc PASS\n",
-               wf_opt_accesses[0].count + wf_opt_accesses[3].count, wf_opt_accesses[1].count, wf_opt_accesses[2].count);
+               "buster-wf-cc; so do %u updates, %u stores and %u others by musl's inline assembly (#6094) PASS\n",
+               scalars[0] + scalars[3], scalars[1], scalars[2], templates[0], templates[1], templates[2]);
+    }
+    return ok;
+}
+
+// `mov %%fs:0,%0` is volatile or not (#6094). A volatile statement's instruction is there even if nobody reads its value, once for
+// each time, between the accesses and calls it stands between. An ordinary one without a reader is gone, and one with a reader is read
+// where the source has it, on either side of a call too. A thread-local object's address needs the thread's pointer as well, for its own reasons.
+static bool wf_opt_thread_pointer(const WfGateCfg* cfg)
+{
+    // What each function does, in the order of its code: F reads %fs:0, M is P's memory at %rdi, T a thread-local object's, and C a call.
+    static const struct
+    {
+        const char* name;
+        const char* want;
+        const char* body;
+    } fns[] = {
+        { "plain_unread", "MM", "void plain_unread(long* p) { p[0] = 1; TP(, t) p[2] = 2; }" },
+        { "volatile_unread", "MFM", "void volatile_unread(long* p) { p[0] = 1; TP(volatile, t) p[2] = 2; }" },
+        { "volatile_twice", "MFMFM", "void volatile_twice(long* p) { p[0] = 1; TP(volatile, t) p[2] = 2; TP(volatile, u) p[4] = 3; }" },
+        { "volatile_load", "MFM", "long volatile_load(long* p) { long a = p[0]; TP(volatile, t) p[2] = 2; return a; }" },
+        { "volatile_folded", "MF", "long volatile_folded(long* p, long b) { long a = p[0]; TP(volatile, t) return b - a; }" },
+        { "volatile_loop", "F", "void volatile_loop(long n) { for (long i = 0; i < n; i += 1) { TP(volatile, t) } }" },
+        { "plain_loop", "", "void plain_loop(long n) { for (long i = 0; i < n; i += 1) { TP(, t) } }" },
+        { "volatile_inlined", "MFM", "static inline void tp(void) { TP(volatile, t) }\nvoid volatile_inlined(long* p) { p[0] = 1; tp(); p[2] = 2; }" },
+        { "plain_call", "FCF", "long plain_call(void) { TP(, t) out(); TP(, u) return t - u; }" },
+        { "volatile_call", "CFC", "void volatile_call(void) { out(); TP(volatile, t) out(); }" },
+        { "volatile_own", "TFT", "void volatile_own(void) { own = 1; TP(volatile, t) own = 2; }" },
+        { "plain_own", "TT", "void plain_own(void) { own = 1; TP(, t) own = 2; }" },
+    };
+    char src[PATH_MAX], obj[PATH_MAX], log[PATH_MAX], out[PATH_MAX];
+    snprintf(src, sizeof(src), "%s/opt_fs0.c", cfg->tmp_dir);
+    snprintf(obj, sizeof(obj), "%s/opt_fs0.o", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/opt_fs0.log", cfg->tmp_dir);
+    snprintf(out, sizeof(out), "%s/opt_fs0.dis", cfg->tmp_dir);
+    const uint32_t count = sizeof(fns) / sizeof(fns[0]);
+    FILE* const fp = fopen(src, "w");
+    bool ok = fp != NULL && fputs("#define TP(how, to) long to; __asm__ how (\"mov %%fs:0,%0\" : \"=r\"(to));\nvoid out(void);\nextern _Thread_local volatile long own;\n", fp) >= 0;
+    for (uint32_t i = 0u; i < count && ok; i += 1u)
+    {
+        ok = fprintf(fp, "%s\n", fns[i].body) > 0;
+    }
+    ok = fp != NULL && fclose(fp) == 0 && ok;
+    static const char* const levels[] = { "-O1", "-O2", "-O3" };
+    for (uint32_t l = 0u; l < 3u && ok; l += 1u)
+    {
+        char* av[] = { (char*)cfg->wf_opt_cc_bin, (char*)levels[l], "--opt-strict", "-c", src, "-o", obj, NULL };
+        char* dis[] = { "objdump", "-dr", "--no-show-raw-insn", obj, NULL };
+        ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_run_proc(dis, cfg->tmp_dir, NULL, out, log, NULL, 0u, 30u) == 0;
+        FILE* const listing = ok ? fopen(out, "r") : NULL;
+        char line[1024], got[sizeof(fns) / sizeof(fns[0])][16] = { "" };
+        bool seen[sizeof(fns) / sizeof(fns[0])] = { false };
+        uint32_t at = count;
+        while (listing != NULL && fgets(line, sizeof(line), listing) != NULL)
+        {
+            const char* const name = line[0] != ' ' && line[0] != '\t' ? strchr(line, '<') : NULL;
+            if (name != NULL)
+            {
+                at = 0u;
+                while (at < count && (strncmp(name + 1, fns[at].name, strlen(fns[at].name)) != 0 || name[1u + strlen(fns[at].name)] != '>'))
+                {
+                    at += 1u;
+                }
+            }
+            const char* const what = strstr(line, "%fs:0x0") != NULL ? "F" : strstr(line, "%fs:") != NULL ? "T" : strstr(line, "(%rdi)") != NULL ? "M" : strstr(line, "\tcall ") != NULL ? "C" : "";
+            if (at < count)
+            {
+                const size_t length = strlen(got[at]);
+                seen[at] = true;
+                snprintf(got[at] + length, sizeof(got[at]) - length, "%s", what);
+            }
+        }
+        ok = listing != NULL && fclose(listing) == 0;
+        for (uint32_t i = 0u; i < count && listing != NULL; i += 1u)
+        {
+            if (!seen[i] || strcmp(got[i], fns[i].want) != 0)
+            {
+                fprintf(stderr, "[self] FAIL: buster-wf-opt %s on %s: its code is \"%s\" and must be \"%s\" (F reads %%fs:0, M is memory, T thread-local, C a call)\n",
+                        levels[l], fns[i].body, got[i], fns[i].want);
+                ok = false;
+            }
+        }
+    }
+    if (ok)
+    {
+        printf("  [self] %u functions that read %%fs:0 by a statement (#6094), at -O1, -O2 and -O3: a volatile one is there without a reader, and in its place PASS\n", count);
+    }
+    else
+    {
+        fprintf(stderr, "[self] FAIL: functions that read %%fs:0 by a statement (#6094)\n");
+        wf_print_file_tail(log, 2048u);
     }
     return ok;
 }
@@ -1859,6 +2141,394 @@ static bool wf_opt_diff_self_test(const WfGateCfg* cfg)
     return ok;
 }
 
+static bool wf_opt_write_text(const char* path, const char* text)
+{
+    bool ok = false;
+    FILE* const fp = fopen(path, "wb");
+    if (fp != NULL)
+    {
+        const size_t n = strlen(text);
+        ok = fwrite(text, 1u, n, fp) == n;
+        ok = fclose(fp) == 0 && ok;
+    }
+    return ok;
+}
+
+static bool wf_opt_write_large_arena_unit(const char* path)
+{
+    bool ok = false;
+    FILE* const fp = fopen(path, "wb");
+    if (fp != NULL)
+    {
+        // >800,000 tokens (unsigned arithmetic, zero UB) so wf_opt_codegen_begin exercises the 256 MiB -> 2 GiB mod.arena grow path (#6142).
+        fprintf(fp,
+                "static const unsigned char u2_tag[] = \"large-arena-unit-2\";\n"
+                "unsigned int u2_data[256] = { 3u, 5u, 7u, 11u, 13u, 17u, 19u, 23u };\n"
+                "unsigned int u2_bss[512];\n"
+                "static inline __attribute__((always_inline)) unsigned int u2_inl(unsigned int a, unsigned int b)\n"
+                "{\n"
+                "    return (a ^ b) + (a & 7u);\n"
+                "}\n");
+        for (uint32_t fi = 0u; fi < 420u; fi += 1u)
+        {
+            fprintf(fp, "static unsigned int u2_f%u(unsigned int x)\n{\n    unsigned int v = x + %u;\n", fi, fi + 1u);
+            for (uint32_t k = 0u; k < 115u; k += 1u)
+            {
+                fprintf(fp, "    v = (v * 3 + x + %u) ^ (v >> 2);\n", (fi + k) & 63u);
+            }
+            fprintf(fp, "    return u2_inl(v, %u);\n}\n", fi & 31u);
+        }
+        fprintf(fp, "unsigned int u2_run(unsigned int x)\n{\n    unsigned int s = (unsigned int)u2_tag[x & 7] + u2_data[x & 7] + u2_bss[x & 7];\n");
+        for (uint32_t fi = 0u; fi < 420u; fi += 1u)
+        {
+            fprintf(fp, "    s ^= u2_f%u(x + %u);\n", fi, fi & 15u);
+        }
+        fprintf(fp, "    u2_bss[x & 7] = s;\n    return s;\n}\n");
+        ok = !ferror(fp);
+        ok = fclose(fp) == 0 && ok;
+    }
+    return ok;
+}
+
+static bool wf_opt_parse_capture_toks(const char* log, uint32_t* toks, uint32_t want)
+{
+    uint32_t count = 0u;
+    FILE* const fp = fopen(log, "r");
+    if (fp != NULL)
+    {
+        char line[1024];
+        while (fgets(line, sizeof(line), fp) != NULL && count < want)
+        {
+            const char* const p = strstr(line, "body_toks=");
+            if (p != NULL)
+            {
+                unsigned long v = 0u;
+                if (sscanf(p + 10, "%lu", &v) == 1)
+                {
+                    toks[count] = (uint32_t)v;
+                    count += 1u;
+                }
+            }
+        }
+        fclose(fp);
+    }
+    return count == want;
+}
+
+static int wf_opt_run_minflt_nothp(char* const* av, const char* cwd, const char* log, uint32_t timeout_sec, long* out_minflt)
+{
+    int rc = -1;
+    const pid_t pid = fork();
+    if (pid == 0)
+    {
+        if (timeout_sec > 0u)
+        {
+            alarm(timeout_sec);
+        }
+        if (prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0) != 0 || prctl(PR_GET_THP_DISABLE, 0, 0, 0, 0) != 1)
+        {
+            _exit(125);
+        }
+        const int fd = open(log, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0)
+        {
+            (void)dup2(fd, STDOUT_FILENO);
+            (void)dup2(fd, STDERR_FILENO);
+            close(fd);
+        }
+        if (cwd != NULL && chdir(cwd) != 0)
+        {
+            _exit(126);
+        }
+        execv(av[0], av);
+        _exit(127);
+    }
+    if (pid > 0)
+    {
+        int status = 0;
+        struct rusage ru = { 0 };
+        pid_t got = -1;
+        do
+        {
+            got = wait4(pid, &status, 0, &ru);
+        } while (got < 0 && errno == EINTR);
+        if (got == pid)
+        {
+            if (WIFEXITED(status))
+            {
+                rc = WEXITSTATUS(status);
+                if (rc == 0)
+                {
+                    *out_minflt = ru.ru_minflt;
+                }
+            }
+            else if (WIFSIGNALED(status))
+            {
+                rc = 128 + WTERMSIG(status);
+            }
+        }
+    }
+    return rc;
+}
+
+// Durable arena-lifetime regression (#6142):
+// - Small -> no-always_inline -> large (>800K tokens, growing mod.arena) -> small -> no-always_inline batch vs standalone
+//   in both -O2 --opt-strict and -O2 --opt-strict --opt-verify, verifying >800K capture tokens on the large unit,
+//   byte-identical objects, and UBSan-qualified clang reference output.
+// - Repeatable non-THP (PR_SET_THP_DISABLE verified) minor-fault test distinguishing reused arenas from per-unit mapping.
+static bool wf_opt_arena_reuse(const WfGateCfg* cfg, const char* bin, const char* gate, const char* const* env, uint32_t env_count, bool check_faults)
+{
+    static const char* const names[5] = { "u0_small_inl", "u1_small_noinl", "u2_large", "u3_small_inl2", "u4_small_noinl2" };
+    static const char* const small_src[5] = {
+        "static const unsigned char s0_msg[] = \"alpha-unit-0\";\n"
+        "unsigned int s0_g = 7u;\n"
+        "unsigned int s0_z[8];\n"
+        "static inline __attribute__((always_inline)) unsigned int s0_step(unsigned int x, unsigned int y) { return (x * 5u + y) ^ 0x13u; }\n"
+        "unsigned int u0_run(unsigned int x)\n"
+        "{\n"
+        "    static unsigned int s0_acc = 11u;\n"
+        "    unsigned int r = s0_step(x + s0_g, s0_acc + (unsigned int)s0_msg[x & 7u]);\n"
+        "    s0_z[x & 7u] = r;\n"
+        "    s0_acc += r & 15u;\n"
+        "    return r + s0_z[x & 7u];\n"
+        "}\n",
+        "static const unsigned char s1_msg[] = \"beta-no-inline-1\";\n"
+        "static unsigned int s1_tbl[4] = { 19u, 23u, 29u, 31u };\n"
+        "unsigned int s1_bss[16];\n"
+        "static unsigned int s1_calc(unsigned int a, unsigned int b) { return (a + b * 3u) ^ (a >> 1u); }\n"
+        "unsigned int u1_run(unsigned int x)\n"
+        "{\n"
+        "    unsigned int r = s1_calc(x + s1_tbl[x & 3u], (unsigned int)s1_msg[x & 7u]);\n"
+        "    s1_bss[x & 15u] = r;\n"
+        "    return r + s1_bss[x & 15u];\n"
+        "}\n",
+        NULL,
+        "static const unsigned char s3_msg[] = \"gamma-post-grow-3\";\n"
+        "unsigned int s3_g = 41u;\n"
+        "unsigned int s3_z[12];\n"
+        "static inline __attribute__((always_inline)) unsigned int s3_mix(unsigned int a, unsigned int b) { return (a * 9u - b) ^ 0x5Au; }\n"
+        "unsigned int u3_run(unsigned int x)\n"
+        "{\n"
+        "    static unsigned int s3_acc = 27u;\n"
+        "    unsigned int r = s3_mix(x + s3_g, s3_acc + (unsigned int)s3_msg[x & 7u]);\n"
+        "    s3_z[x & 7u] = r;\n"
+        "    s3_acc ^= r & 31u;\n"
+        "    return r + s3_z[x & 7u];\n"
+        "}\n",
+        "static const unsigned char s4_msg[] = \"delta-no-inline-4\";\n"
+        "unsigned int s4_g = 53u;\n"
+        "unsigned int s4_z[10];\n"
+        "unsigned int u4_run(unsigned int x)\n"
+        "{\n"
+        "    unsigned int r = (x * 13u + s4_g) ^ (unsigned int)s4_msg[x & 7u];\n"
+        "    s4_z[x & 7u] = r;\n"
+        "    return r + s4_z[x & 7u];\n"
+        "}\n",
+    };
+    static const char* const driver_src =
+        "#include <stdio.h>\n"
+        "unsigned int u0_run(unsigned int); unsigned int u1_run(unsigned int); unsigned int u2_run(unsigned int);\n"
+        "unsigned int u3_run(unsigned int); unsigned int u4_run(unsigned int);\n"
+        "int main(void)\n"
+        "{\n"
+        "    printf(\"%u %u %u %u %u\\n\", u0_run(5u), u1_run(5u), u2_run(5u), u3_run(5u), u4_run(5u));\n"
+        "    return 0;\n"
+        "}\n";
+    char root[PATH_MAX], src[5][PATH_MAX + 64], drv[PATH_MAX + 64], log[PATH_MAX + 64];
+    char bdir[2][PATH_MAX + 64], sdir[2][PATH_MAX + 64];
+    snprintf(root, sizeof(root), "%s/opt_arena_%s", cfg->tmp_dir, gate);
+    snprintf(drv, sizeof(drv), "%s/driver.c", root);
+    snprintf(log, sizeof(log), "%s/run.log", root);
+    bool ok = wf_mkdir_p(root) && wf_opt_write_text(drv, driver_src);
+    for (uint32_t i = 0u; ok && i < 5u; i += 1u)
+    {
+        snprintf(src[i], sizeof(src[i]), "%s/%s.c", root, names[i]);
+        ok = small_src[i] != NULL ? wf_opt_write_text(src[i], small_src[i]) : wf_opt_write_large_arena_unit(src[i]);
+    }
+    uint32_t large_toks = 0u;
+    for (uint32_t mode = 0u; ok && mode < 2u; mode += 1u)
+    {
+        snprintf(bdir[mode], sizeof(bdir[mode]), "%s/batch_%u", root, mode);
+        snprintf(sdir[mode], sizeof(sdir[mode]), "%s/solo_%u", root, mode);
+        ok = wf_mkdir_p(bdir[mode]) && wf_mkdir_p(sdir[mode]);
+        if (ok)
+        {
+            char* av_b[13];
+            uint32_t k = 0u;
+            av_b[k++] = (char*)bin;
+            av_b[k++] = "-w";
+            av_b[k++] = "-O2";
+            av_b[k++] = "--opt-strict";
+            av_b[k++] = "--opt-capture-stats";
+            if (mode == 1u)
+            {
+                av_b[k++] = "--opt-verify";
+            }
+            av_b[k++] = "-c";
+            for (uint32_t i = 0u; i < 5u; i += 1u)
+            {
+                av_b[k++] = src[i];
+            }
+            av_b[k] = NULL;
+            ok = wf_run_proc(av_b, bdir[mode], NULL, log, log, env, env_count, 120u) == 0;
+            if (!ok)
+            {
+                fprintf(stderr, "[%s] FAIL: arena-reuse batch (mode=%u) failed:\n", gate, mode);
+                wf_print_file_tail(log, 4096u);
+            }
+            else if (mode == 0u)
+            {
+                uint32_t toks[5] = { 0 };
+                if (!wf_opt_parse_capture_toks(log, toks, 5u) || toks[0] >= 800000u || toks[2] <= 800000u || toks[3] >= 800000u)
+                {
+                    fprintf(stderr, "[%s] FAIL: arena-reuse fixture did not cross >800K grow threshold (u0=%u u2=%u u3=%u)\n",
+                            gate, toks[0], toks[2], toks[3]);
+                    ok = false;
+                }
+                else
+                {
+                    large_toks = toks[2];
+                }
+            }
+        }
+        for (uint32_t i = 0u; ok && i < 5u; i += 1u)
+        {
+            char b_obj[PATH_MAX + 96], s_obj[PATH_MAX + 96];
+            snprintf(b_obj, sizeof(b_obj), "%s/%s.o", bdir[mode], names[i]);
+            snprintf(s_obj, sizeof(s_obj), "%s/%s.o", sdir[mode], names[i]);
+            char* av_s[10];
+            uint32_t k = 0u;
+            av_s[k++] = (char*)bin;
+            av_s[k++] = "-w";
+            av_s[k++] = "-O2";
+            av_s[k++] = "--opt-strict";
+            if (mode == 1u)
+            {
+                av_s[k++] = "--opt-verify";
+            }
+            av_s[k++] = "-c";
+            av_s[k++] = src[i];
+            av_s[k++] = "-o";
+            av_s[k++] = s_obj;
+            av_s[k] = NULL;
+            ok = wf_run_proc(av_s, sdir[mode], NULL, log, log, env, env_count, 120u) == 0;
+            if (!ok)
+            {
+                fprintf(stderr, "[%s] FAIL: arena-reuse standalone %s (mode=%u) failed:\n", gate, names[i], mode);
+                wf_print_file_tail(log, 4096u);
+            }
+            else if (!wf_files_equal(b_obj, s_obj))
+            {
+                fprintf(stderr, "[%s] FAIL: arena-reuse batch != standalone on %s (mode=%u)\n", gate, names[i], mode);
+                ok = false;
+            }
+        }
+    }
+    if (ok && check_faults)
+    {
+        char ref_exe[PATH_MAX + 64], ref_out[PATH_MAX + 64], drv_o[PATH_MAX + 64];
+        snprintf(ref_exe, sizeof(ref_exe), "%s/ref_exe", root);
+        snprintf(ref_out, sizeof(ref_out), "%s/ref.out", root);
+        snprintf(drv_o, sizeof(drv_o), "%s/driver.o", root);
+        char* av_ref[] = {
+            (char*)cfg->clang_bin, "-w", "-O0", "-fsanitize=undefined", "-fno-sanitize-recover=undefined",
+            drv, src[0], src[1], src[2], src[3], src[4], "-o", ref_exe, NULL,
+        };
+        char* av_drv[] = { (char*)cfg->clang_bin, "-w", "-O0", "-c", drv, "-o", drv_o, NULL };
+        ok = wf_run_proc(av_ref, root, NULL, log, log, NULL, 0u, 60u) == 0 &&
+             wf_opt_run_to(ref_exe, root, ref_out) == 0 &&
+             wf_run_proc(av_drv, root, NULL, log, log, NULL, 0u, 60u) == 0;
+        for (uint32_t mode = 0u; ok && mode < 2u; mode += 1u)
+        {
+            char obj[5][PATH_MAX + 96], exe[PATH_MAX + 64], out[PATH_MAX + 64];
+            for (uint32_t i = 0u; i < 5u; i += 1u)
+            {
+                snprintf(obj[i], sizeof(obj[i]), "%s/%s.o", bdir[mode], names[i]);
+            }
+            snprintf(exe, sizeof(exe), "%s/opt_exe_%u", root, mode);
+            snprintf(out, sizeof(out), "%s/opt_%u.out", root, mode);
+            char* ld[] = { drv_o, obj[0], obj[1], obj[2], obj[3], obj[4], "-o", exe, NULL };
+            ok = wf_link(cfg, ld, false, root, log, 60u) && wf_opt_run_to(exe, root, out) == 0 && wf_files_equal(ref_out, out);
+            if (!ok)
+            {
+                fprintf(stderr, "[%s] FAIL: arena-reuse linked program (mode=%u) disagrees with clang UBSan reference:\n", gate, mode);
+                wf_print_file_tail(log, 2048u);
+            }
+        }
+    }
+    long flt_1 = 0, flt_32 = 0;
+    if (ok && check_faults)
+    {
+        char rep_dir[PATH_MAX + 64], rep_src[32][PATH_MAX + 96];
+        snprintf(rep_dir, sizeof(rep_dir), "%s/rep32", root);
+        ok = wf_mkdir_p(rep_dir);
+        for (uint32_t i = 0u; ok && i < 32u; i += 1u)
+        {
+            char body[512];
+            snprintf(rep_src[i], sizeof(rep_src[i]), "%s/rep_%02u.c", rep_dir, i);
+            snprintf(body, sizeof(body),
+                     "static const unsigned char m_%u[] = \"rep-%u\";\n"
+                     "static inline __attribute__((always_inline)) unsigned int h_%u(unsigned int x) { return (x * 3u + %uu) ^ 7u; }\n"
+                     "unsigned int f_%u(unsigned int x) { static unsigned int a = %uu; a += h_%u(x + (unsigned int)m_%u[x & 3u]); return a; }\n",
+                     i, i, i, i + 1u, i, i + 5u, i, i);
+            ok = wf_opt_write_text(rep_src[i], body);
+        }
+        if (ok)
+        {
+            char* av1[] = { (char*)bin, "-w", "-O2", "--opt-strict", "-c", rep_src[0], NULL };
+            char* av32[38];
+            av32[0] = (char*)bin;
+            av32[1] = "-w";
+            av32[2] = "-O2";
+            av32[3] = "--opt-strict";
+            av32[4] = "-c";
+            for (uint32_t i = 0u; i < 32u; i += 1u)
+            {
+                av32[5u + i] = rep_src[i];
+            }
+            av32[37] = NULL;
+            const int rc1 = wf_opt_run_minflt_nothp(av1, rep_dir, log, 60u, &flt_1);
+            const int rc32 = rc1 == 0 ? wf_opt_run_minflt_nothp(av32, rep_dir, log, 60u, &flt_32) : rc1;
+            if (rc1 == 125 || rc32 == 125)
+            {
+                fprintf(stderr, "[%s] FAIL: PR_SET_THP_DISABLE unsupported or refused by kernel\n", gate);
+                ok = false;
+            }
+            else if (rc1 == 128 + SIGALRM || rc32 == 128 + SIGALRM)
+            {
+                fprintf(stderr, "[%s] FAIL: non-THP arena-reuse fault probe timed out after 60s\n", gate);
+                ok = false;
+            }
+            else if (rc1 != 0 || rc32 != 0)
+            {
+                fprintf(stderr, "[%s] FAIL: non-THP arena-reuse fault probe failed (rc1=%d rc32=%d):\n", gate, rc1, rc32);
+                wf_print_file_tail(log, 2048u);
+                ok = false;
+            }
+            else if (flt_32 - flt_1 > 31L * 30L)
+            {
+                fprintf(stderr, "[%s] FAIL: arenas appear remapped per unit without THP (1u=%ld minflt, 32u=%ld minflt, delta=%ld > %ld)\n",
+                        gate, flt_1, flt_32, flt_32 - flt_1, 31L * 30L);
+                ok = false;
+            }
+        }
+    }
+    if (ok)
+    {
+        if (check_faults)
+        {
+            printf("  [%s] arena reuse (#6142: small->no-inline->large(%u body toks, grow)->small->no-inline, batch==standalone normal & --opt-verify, "
+                   "UBSan clang ref, non-THP minflt 1u=%ld 32u=%ld delta=%ld) PASS\n", gate, large_toks, flt_1, flt_32, flt_32 - flt_1);
+        }
+        else
+        {
+            printf("  [%s] buster-wf-opt-san arena reuse & teardown (#6142: small->no-inline->large(%u body toks, grow)->small->no-inline, "
+                   "batch==standalone normal & --opt-verify, ASan+UBSan+LSan) PASS\n", gate, large_toks);
+        }
+    }
+    return ok;
+}
+
 static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
 {
     const bool verifies = wf_opt_verifies(cfg);
@@ -1871,17 +2541,22 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool inline_sizes = wf_opt_inline_sizes(cfg);
     const bool inline_small = wf_opt_inline_small(cfg);
     const bool struct_copies = wf_opt_struct_copies(cfg);
+    const bool arena_reuse = wf_opt_arena_reuse(cfg, cfg->wf_opt_cc_bin, "self", NULL, 0u, true);
     const bool isa = wf_opt_isa_control(cfg);
     const bool unseen = wf_opt_unseen(cfg);
+    const bool dead_locals = wf_opt_dead_locals(cfg);
     const bool atomic = wf_opt_atomic(cfg);
+    const bool thread_pointer = wf_opt_thread_pointer(cfg);
     const bool abi = wf_opt_abi(cfg);
     const bool wide_abi = wf_opt_wide_abi(cfg);
     const bool wide_local = wf_opt_wide_local(cfg);
-    const bool thread_local_objects = wf_opt_thread_local(cfg);
+    const bool weak_objects = wf_opt_thread_local(cfg, true) && wf_opt_weak_units(cfg);
+    const bool thread_local_objects = wf_opt_thread_local(cfg, false) && weak_objects;
     const bool sema = wf_opt_sema(cfg);
-    const bool pragmas = wf_opt_pragmas(cfg);
+    const bool outside = wf_opt_suite(cfg, "outside", "addresses of functions and weak symbols from outside (#6106) from buster-wf-opt -O2 against clang's");
+    const bool pragmas = wf_opt_suite(cfg, "pragma", "pragma fixtures (#5303, #6124: weak and visibility, inside functions too) from buster-wf-opt -O2 against clang's symbols") && outside;
     const bool values = wf_opt_values(cfg);
-    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && isa && unseen && atomic && abi && wide_abi && wide_local && thread_local_objects && sema && pragmas && values;
+    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && arena_reuse && isa && unseen && dead_locals && atomic && thread_pointer && abi && wide_abi && wide_local && thread_local_objects && sema && pragmas && values;
 }
 
 // ---------------------------------------------------------------------------
@@ -2104,9 +2779,9 @@ static bool wf_opt_rad(const WfGateCfg* cfg, const char* const* units, const cha
         char cmd[PATH_MAX * 6];
         step = "T1 metagen";
         snprintf(cmd, sizeof(cmd),
-                 "mkdir -p '%s/mg_opt/build' && cp -a '%s/src' '%s/mg_opt/src' && find '%s/mg_opt/src' -type d -name generated -exec rm -r {} + && "
+                 "rm -rf '%s/mg_opt' && mkdir -p '%s/mg_opt/build' && cp -a '%s/src' '%s/mg_opt/src' && find '%s/mg_opt/src' -type d -name generated -exec rm -r {} + && "
                  "cp '%s' '%s/mg_opt/build/metagen' && (cd '%s/mg_opt/build' && ./metagen > /dev/null 2>&1) && diff -rq '%s/mg_c0/src' '%s/mg_opt/src'",
-                 cfg->tmp_dir, cfg->rad_tree, cfg->tmp_dir, cfg->tmp_dir, exe[0], cfg->tmp_dir, cfg->tmp_dir, cfg->tmp_dir, cfg->tmp_dir);
+                 cfg->tmp_dir, cfg->tmp_dir, cfg->rad_tree, cfg->tmp_dir, cfg->tmp_dir, exe[0], cfg->tmp_dir, cfg->tmp_dir, cfg->tmp_dir, cfg->tmp_dir);
         char* sh[] = { "bash", "-c", cmd, NULL };
         ok = wf_run_proc(sh, cfg->tmp_dir, "/dev/null", log, log, env, 1u, 60u) == 0;
     }
@@ -2182,7 +2857,7 @@ static bool wf_opt_rad(const WfGateCfg* cfg, const char* const* units, const cha
 
 // musl's units that have functions with inline assembly, complex values or a local declaration's attribute take -O0's code for
 // them: how many functions that is over the COUNT units of FILES. A change either way is a change of this number.
-#define BUSTER_WF_OPT_MUSL_FALLBACKS 601u
+#define BUSTER_WF_OPT_MUSL_FALLBACKS 95u
 
 // musl's units, checked by --opt-verify, and its run set: RUN_UNITS' objects with the gate's program DRIVER, whose clang build
 // printed REFERENCE. OPTIONS are the gate's compile options.

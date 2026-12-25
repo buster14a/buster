@@ -501,24 +501,27 @@ jobs:
           "$RUNNER_TEMP/sanitizers" configure "$RUNNER_TEMP/sanitizer-reports"
           "$RUNNER_TEMP/sanitizers" probe "$RUNNER_TEMP/sanitizer-probes"
 
-      # MemorySanitizer, with origins: the san gate's sweep (--test and every corpus) and the preamble pool's fixtures.
+      # MemorySanitizer, with origins: the san gate's sweep (--test and every corpus) and the preamble pool's fixtures. The
+      # equiv gate (#6249), the drivers' machine code against clang's, runs here because this item ends first of its row.
       - name: Run the wavefront gates under MemorySanitizer
         if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'memory'
         run: |
           set -euo pipefail
-          "$RUNNER_TEMP/wf_gates" --only msan --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
+          "$RUNNER_TEMP/wf_gates" --only msan,equiv --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
             --tmp /dev/shm/wf_gates 2>&1 | tee "$RUNNER_TEMP/wf_gates.log"
 
       # ThreadSanitizer on the two-thread pipeline (--wf-pipe, #5066): SQLite at four tile sizes, Lua's units and RAD's
       # raddbg_main.c, each object buster-wf-cc's byte for byte. The csmith gate (#5524), generated programs for fixed seeds
       # through the plain drivers against clang, runs here because this item ends long before the queue's last one. So does
       # the gen gate (#5638), wf_gen's fixed cases against clang and gcc: a fix of a listed failure removes its lines from
-      # tests/wavefront/gen/known.tsv in the same pull request, or the candidate fails here.
+      # tests/wavefront/gen/known.tsv in the same pull request, or the candidate fails here. And so does the number gate
+      # (#6274): the integer code for floating constants against the processor and the C library, and the corpora's objects
+      # with every constant computed by it.
       - name: Run the wavefront gates under ThreadSanitizer on the two-thread pipeline
         if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'thread'
         run: |
           set -euo pipefail
-          "$RUNNER_TEMP/wf_gates" --only tsan,csmith,gen --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
+          "$RUNNER_TEMP/wf_gates" --only tsan,csmith,number,gen --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
             --tmp /dev/shm/wf_gates 2>&1 | tee "$RUNNER_TEMP/wf_gates.log"
 
       - name: Reject every unexpected sanitizer diagnostic of the wavefront gates

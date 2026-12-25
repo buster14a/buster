@@ -915,9 +915,23 @@ static bool wf_opt_init_cold(WfEngine* eng, WfOptCtx* opt, const WfOptCfg* cfg)
     return ok;
 }
 
+#if BUSTER_WF_OPT_CODEGEN
+typedef struct WfOptCodegen WfOptCodegen;
+static WfOptCodegen wf_opt_cg;
+static bool wf_opt_codegen_try(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data, const char** why);
+static void wf_opt_codegen_check_left(WfOptCodegen* cg, WfEngine* eng, const WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data);
+static bool wf_opt_codegen_is_left(const WfOptCodegen* cg, const WfOptFnDesc* fn);
+static bool wf_opt_codegen_waits(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data);
+static void wf_opt_codegen_end(WfOptCodegen* cg);
+static void wf_opt_codegen_destroy(WfOptCodegen* cg);
+#endif
+
 BUSTER_WF_COLD
 static void wf_opt_destroy_cold(WfEngine* eng)
 {
+#if BUSTER_WF_OPT_CODEGEN
+    wf_opt_codegen_destroy(&wf_opt_cg);
+#endif
     WfOptCtx* const opt = eng->opt;
     if (opt != NULL)
     {
@@ -1056,6 +1070,7 @@ static void wf_opt_reset_unit_cold(WfEngine* eng)
         s->tok_longest = 0u;
         s->fn_count = 0u;
         s->always_inline = false;
+        s->weak_in_body = false;
         s->param_used = 0u;
         s->line_span_used = 0u;
         s->name_count = 0u;
@@ -4620,13 +4635,13 @@ static bool wf_opt_grow_tok_store_cold(WfOptUnitStore* s, uint64_t need_toks)
     return ok;
 }
 
-// The COUNT tokens at KINDS and DATAS, a body that is captured, have a pragma (#6124). Each takes effect here, in its place in
-// the file: a pack, visibility or weak one for what follows, past the function's end too, and a floating-point one for this whole
-// function alone, where it can only take a permission away. The copy is lowered later, more than once, and out of order, so a
-// pragma's token there only says which packing holds from it on.
+// The body at BODY_START, COUNT tokens whose copy at DATAS is captured, has a pragma (#6124). Each takes effect here, in its place in
+// the file: a pack, visibility or weak one as wf_take_body_pragmas_cold has it, and a floating-point one for this whole function
+// alone, where it can only take a permission away.
 BUSTER_WF_COLD
-static void wf_opt_capture_pragmas_cold(WfEngine* eng, const uint8_t* kinds, uint32_t* datas, uint32_t count, uint8_t* fp_contract, uint8_t* fenv_access)
+static void wf_opt_capture_pragmas_cold(WfEngine* eng, uint32_t* datas, uint32_t body_start, uint32_t count, uint8_t* fp_contract, uint8_t* fenv_access)
 {
+    const uint8_t* const kinds = eng->tile->kind + body_start;
     for (uint32_t i = 0u; i < count; i += 1u)
     {
         if (kinds[i] == WF_TOK_PRAGMA_PACK)
@@ -4635,21 +4650,32 @@ static void wf_opt_capture_pragmas_cold(WfEngine* eng, const uint8_t* kinds, uin
             const bool stdc = (code & (BUSTER_WF_PRAGMA_VIS_BIT | BUSTER_WF_PRAGMA_WEAK_BIT)) == 0u && (code & BUSTER_WF_PRAGMA_OPT_STDC_BIT) != 0u;
             const uint32_t which = code & 3u;
             const uint32_t val = (code >> 2) & 3u;
-            if (!stdc)
-            {
-                wf_apply_pragma_pack(eng, code);
-            }
-            else if (which == BUSTER_WF_OPT_STDC_FENV_ACCESS && val == BUSTER_WF_OPT_STDC_VAL_ON)
+            if (stdc && which == BUSTER_WF_OPT_STDC_FENV_ACCESS && val == BUSTER_WF_OPT_STDC_VAL_ON)
             {
                 *fenv_access = 1u;
             }
-            else if (which == BUSTER_WF_OPT_STDC_FP_CONTRACT && val == BUSTER_WF_OPT_STDC_VAL_OFF)
+            else if (stdc && which == BUSTER_WF_OPT_STDC_FP_CONTRACT && val == BUSTER_WF_OPT_STDC_VAL_OFF)
             {
                 *fp_contract = WF_OPT_FP_CONTRACT_OFF;
             }
-            datas[i] = eng->pragma_pack;
         }
     }
+    wf_take_body_pragmas_cold(eng, datas, body_start, count);
+}
+
+// Whether one of a body's names is `weak`, as in `extern int x __attribute__((weak));`. The body has an attribute.
+BUSTER_WF_COLD
+static bool wf_opt_body_names_weak_cold(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t count)
+{
+    bool found = false;
+    for (uint32_t i = 0u; i < count && !found; i += 1u)
+    {
+        const uint32_t id = kinds[i] == WF_TOK_IDENT ? datas[i] : 0u;
+        const uint32_t len = id != 0u ? eng->ident_str_len[id] : 0u;
+        const char* const name = (const char*)wf_ident_ptr(eng, id);
+        found = (len == 4u && memcmp(name, "weak", 4u) == 0) || (len == 8u && memcmp(name, "__weak__", 8u) == 0);
+    }
+    return found;
 }
 
 // Capture a defined function persistently into WfOptUnitStore (Opt-1.2 + Opt-1.3).
@@ -4727,14 +4753,22 @@ static bool wf_opt_capture_fn_cold(
             uint8_t fp_contract = opt->cur_fp_contract;
             uint8_t fenv_access = opt->cur_fenv_access;
             const __m512i v_pragma = _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK);
+            const __m512i v_attribute = _mm512_set1_epi8((char)WF_TOK_KW_ATTRIBUTE);
             __mmask64 pragmas = 0u; // or a stale byte past the body, in the store's padding
+            __mmask64 attributes = 0u; // the same
             for (uint32_t i = 0u; i < tok_count; i += 64u)
             {
-                pragmas |= _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(s->tok_kind + toff + i)), v_pragma);
+                const __m512i v = _mm512_loadu_si512((const void*)(s->tok_kind + toff + i));
+                pragmas |= _mm512_cmpeq_epi8_mask(v, v_pragma);
+                attributes |= _mm512_cmpeq_epi8_mask(v, v_attribute);
+            }
+            if (BUSTER_UNLIKELY(attributes != 0u))
+            {
+                s->weak_in_body = s->weak_in_body || wf_opt_body_names_weak_cold(eng, s->tok_kind + toff, s->tok_data + doff, tok_count);
             }
             if (BUSTER_UNLIKELY(pragmas != 0u))
             {
-                wf_opt_capture_pragmas_cold(eng, s->tok_kind + toff, s->tok_data + doff, tok_count, &fp_contract, &fenv_access);
+                wf_opt_capture_pragmas_cold(eng, s->tok_data + doff, body_start, tok_count, &fp_contract, &fenv_access);
             }
 
             // 3. Capture compact RLE source-line spans overlapping [body_start .. body_end].
@@ -4940,16 +4974,6 @@ static void wf_opt_record_fallback_refs(WfEngine* eng, WfOptFnDesc* fn, uint32_t
     fn->fallback_ref_count = cnt;
     opt->stats.fallback_refs_total += cnt;
 }
-
-#if BUSTER_WF_OPT_CODEGEN
-typedef struct WfOptCodegen WfOptCodegen;
-static WfOptCodegen wf_opt_cg;
-static bool wf_opt_codegen_try(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data, const char** why);
-static void wf_opt_codegen_check_left(WfOptCodegen* cg, WfEngine* eng, const WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data);
-static bool wf_opt_codegen_is_left(const WfOptCodegen* cg, const WfOptFnDesc* fn);
-static bool wf_opt_codegen_waits(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data);
-static void wf_opt_codegen_end(WfOptCodegen* cg);
-#endif
 
 // -O0's lowering of FN, which the capture store holds, to the end of the object.
 static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data)

@@ -59,6 +59,25 @@ enum B2FaultClass
     B2_FAULT_RA_MASK_FLAG,
     B2_FAULT_RA_MASK_ORDER,
     B2_FAULT_RA_MASK_SWAP,
+    // and for memory under one
+    B2_FAULT_RA_LANES_OTHER,
+    B2_FAULT_RA_LANES_NONE,
+    B2_FAULT_RA_LANES_SWAP,
+    B2_FAULT_RA_ACCESS_INDEX,
+    B2_FAULT_RA_ACCESS_PLACE,
+    B2_FAULT_RA_ACCESS_SCALE,
+    B2_FAULT_RA_ACCESS_SIZE,
+    // K-LiveDCE's and K-Match's output for that
+    B2_FAULT_LIVE_LANES,
+    B2_FAULT_MATCH_LANES_OTHER,
+    B2_FAULT_MATCH_LANES_NONE,
+    B2_FAULT_MATCH_LANES_SWAP,
+    B2_FAULT_MATCH_ACCESS_PLACE,
+    B2_FAULT_MATCH_ACCESS_SCALE,
+    B2_FAULT_MATCH_ACCESS_SIZE,
+    B2_FAULT_MATCH_ACCESS_TWICE,
+    B2_FAULT_MATCH_ACCESS_FOLD,
+    B2_FAULT_MATCH_ACCESS_LAND,
     // K-Match's output for both
     B2_FAULT_MATCH_MASK_NONE,
     B2_FAULT_MATCH_MASK_OTHER,
@@ -158,6 +177,23 @@ static const B2FaultRow b2_fault_rows[B2_FAULT_COUNT] = {
     [B2_FAULT_RA_MASK_FLAG] = { "K-RA: K-Emit told that there are no masks, or that there are", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_RA_MASK_ORDER] = { "K-RA: another order of a comparison", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_RA_MASK_SWAP] = { "K-RA: a test of masks the other way round", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_LANES_OTHER] = { "K-RA: a gather or a scatter by another mask", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_LANES_NONE] = { "K-RA: a gather or a scatter whose mask isn't moved to k7", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_LANES_SWAP] = { "K-RA: two gathers or scatters by each other's mask", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_ACCESS_INDEX] = { "K-RA: a gather into its index's register", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_ACCESS_PLACE] = { "K-RA: an access under a mask 8 bytes further on", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_ACCESS_SCALE] = { "K-RA: an access under a mask with another scale", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_ACCESS_SIZE] = { "K-RA: a gather or a scatter by an index of another size", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_LIVE_LANES] = { "K-LiveDCE: one row of a scatter marked dead", WF_B2_K_LIVE, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_MATCH_LANES_OTHER] = { "K-Match: a gather or a scatter by another mask", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_MATCH_LANES_NONE] = { "K-Match: a gather or a scatter whose mask isn't moved to k7", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_MATCH_LANES_SWAP] = { "K-Match: two gathers or scatters by each other's mask", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_MATCH_ACCESS_PLACE] = { "K-Match: an access under a mask 8 bytes further on", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_MATCH_ACCESS_SCALE] = { "K-Match: an access under a mask with another scale", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_MATCH_ACCESS_SIZE] = { "K-Match: a gather or a scatter by an index of another size", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_MATCH_ACCESS_TWICE] = { "K-Match: an access under a mask twice", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_MATCH_ACCESS_FOLD] = { "K-Match: a load taken past a store or a scatter under a mask", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_MATCH_ACCESS_LAND] = { "K-Match: a call's result in its variable before an access to that", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_MASK_NONE] = { "K-Match: a comparison or a blend by no mask", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_MASK_OTHER] = { "K-Match: a comparison or a blend by an earlier operation's value", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_MASK_QUESTION] = { "K-Match: whether every active lane is set for whether any is, or that for this", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
@@ -490,6 +526,97 @@ static uint8_t b2_fault_shape(uint8_t op, uint32_t word)
     return op == WF_MOP2_VEC ? wf_ir_vec_shapes[wf_ir_vec_what(word)] : (uint8_t)WF_VEC_SHAPE_HALF;
 }
 
+// Whether an operation of shape SHAPE has a vector of indexes.
+static bool b2_fault_is_indexed(uint8_t shape)
+{
+    return shape == WF_VEC_SHAPE_GATHER || shape == WF_VEC_SHAPE_SCATTER;
+}
+
+// The faults in allocated operation K of block B, whose state before it is ST, that only an access under a mask makes possible.
+static void b2_fault_access_pmop(B2Faults* f, uint32_t b, uint32_t k, const B2FaultState* st)
+{
+    WfOptB2FuncOut* const out = f->out;
+    WfOptPhysMop* const list = &out->pmops[out->bb_pmop_off[b]];
+    WfOptPhysCert* const certs = &out->pcerts[out->bb_pmop_off[b]];
+    uint32_t* const count = &out->bb_pmop_cnt[b];
+    WfOptPhysMop* const pm = &list[k];
+    const WfOptPhysMop pm0 = *pm;
+    const uint8_t shape = b2_fault_shape(pm0.op, (uint32_t)pm0.imm32);
+    const uint32_t word = (uint32_t)pm0.imm32;
+    if (pm0.op == WF_MOP2_MASK_IN)
+    {
+        const bool constant = (pm0.flags & BUSTER_WF_PMOP_F_HAS_IMM) != 0u;
+        const bool in_reg = pm0.src1_reg != BUSTER_WF_B2_REG_NONE;
+        if (b2_fault_take(f, B2_FAULT_RA_LANES_OTHER))
+        {
+            pm->src1_reg = !in_reg ? pm0.src1_reg : (uint8_t)(pm0.src1_reg == BUSTER_WF_B2_KMASK_BASE + 1u ? pm0.src1_reg + 1u : pm0.src1_reg - 1u);
+            pm->disp += constant ? 1 : in_reg ? 0 : 16;
+            b2_fault_try(f, B2_FAULT_RA_LANES_OTHER, b, k, in_reg && st->reg[pm->src1_reg] == st->reg[pm0.src1_reg]);
+            *pm = pm0;
+        }
+        if (b2_fault_take(f, B2_FAULT_RA_LANES_NONE))
+        {
+            // K-Match forgot it too, so that every operation it selected is there and only k7 lacks something.
+            WfOptMop* const m = &out->vmops[certs[k].vmop];
+            const WfOptMop m0 = *m;
+            *m = (WfOptMop){ .op = WF_MOP2_NOP, .ir_id = m0.ir_id, .v_dst = out->val_count, .v_src0 = out->val_count, .v_src1 = out->val_count, .v_src2 = out->val_count };
+            *pm = (WfOptPhysMop){ .op = WF_MOP2_NOP, .dst_reg = BUSTER_WF_B2_REG_NONE, .src0_reg = BUSTER_WF_B2_REG_NONE, .src1_reg = BUSTER_WF_B2_REG_NONE, .idx_reg = BUSTER_WF_B2_REG_NONE };
+            b2_fault_try(f, B2_FAULT_RA_LANES_NONE, b, k, false);
+            *m = m0;
+            *pm = pm0;
+        }
+        uint32_t next = k + 1u;
+        while (next < *count && (list[next].op != WF_MOP2_MASK_IN || memcmp(&list[next], &pm0, sizeof(pm0)) == 0))
+        {
+            next += 1u;
+        }
+        const WfOptMop* const m = &out->vmops[certs[k].vmop];
+        const WfOptMop* const n = &out->vmops[certs[next < *count ? next : k].vmop];
+        const bool same = m->v_src1 == n->v_src1 && m->disp == n->disp && m->aux == n->aux; // from another place
+        if (next < *count && !same && b2_fault_take(f, B2_FAULT_RA_LANES_SWAP))
+        {
+            const WfOptPhysMop second = list[next];
+            *pm = second;
+            list[next] = pm0;
+            const bool there = second.src1_reg != BUSTER_WF_B2_REG_NONE && in_reg && st->reg[second.src1_reg] == st->reg[pm0.src1_reg];
+            b2_fault_try(f, B2_FAULT_RA_LANES_SWAP, b, k, there);
+            *pm = pm0;
+            list[next] = second;
+        }
+    }
+    else if (pm0.op == WF_MOP2_VEC && wf_ir_vec_is_memory(wf_ir_vec_what(word)))
+    {
+        if (b2_fault_take(f, B2_FAULT_RA_ACCESS_PLACE))
+        {
+            pm->disp += 8;
+            b2_fault_try(f, B2_FAULT_RA_ACCESS_PLACE, b, k, false);
+            *pm = pm0;
+        }
+        if ((b2_fault_is_indexed(shape) || (shape == WF_VEC_SHAPE_LOAD && pm0.src1_reg != BUSTER_WF_B2_REG_NONE)) && b2_fault_take(f, B2_FAULT_RA_ACCESS_SCALE))
+        {
+            pm->imm32 = b2_fault_is_indexed(shape) ? (int32_t)wf_ir_vec_pack(wf_ir_vec_what(word), wf_ir_vec_imm(word) ^ 1u) : pm0.imm32;
+            pm->cc_scale = b2_fault_is_indexed(shape) ? pm0.cc_scale : wf_b2_pack_cc_scale(0u, wf_b2_unpack_scale(pm0.cc_scale) ^ 1u, false);
+            b2_fault_try(f, B2_FAULT_RA_ACCESS_SCALE, b, k, false);
+            *pm = pm0;
+        }
+        if (b2_fault_is_indexed(shape) && b2_fault_take(f, B2_FAULT_RA_ACCESS_SIZE))
+        {
+            pm->cc_scale = pm0.cc_scale == 16u ? 32u : pm0.cc_scale / 2u;
+            b2_fault_try(f, B2_FAULT_RA_ACCESS_SIZE, b, k, false);
+            *pm = pm0;
+        }
+        if (shape == WF_VEC_SHAPE_GATHER && out->rpo_count == 1u && b2_fault_take(f, B2_FAULT_RA_ACCESS_INDEX))
+        {
+            // The two registers change places in all that follows, so that nothing is lost of an index that dies here.
+            b2x_exchange_from(out, out->bb_pmop_off[b] + k + 1u, pm0.dst_reg, pm0.src1_reg);
+            pm->dst_reg = pm0.src1_reg;
+            b2_fault_try(f, B2_FAULT_RA_ACCESS_INDEX, b, k, false);
+            *pm = pm0;
+            b2x_exchange_from(out, out->bb_pmop_off[b] + k + 1u, pm0.dst_reg, pm0.src1_reg);
+        }
+    }
+}
+
 // The faults in allocated operation K of block B, whose state before it is ST, that only a mask makes possible.
 static void b2_fault_mask_pmop(B2Faults* f, uint32_t b, uint32_t k, const B2FaultState* st)
 {
@@ -629,9 +756,10 @@ static void b2_fault_wide_pmop(B2Faults* f, uint32_t b, uint32_t k, const B2Faul
 // Exchanges registers A and B in all of OUT.
 static void b2_fault_exchange(WfOptB2FuncOut* out, uint8_t a, uint8_t b)
 {
-    for (uint32_t k = 0u; k < out->pmop_count + out->edge_mop_count; k += 1u)
+    b2x_exchange_from(out, 0u, a, b);
+    for (uint32_t k = 0u; k < out->edge_mop_count; k += 1u)
     {
-        WfOptPhysMop* const pm = k < out->pmop_count ? &out->pmops[k] : &out->edge_mops[k - out->pmop_count];
+        WfOptPhysMop* const pm = &out->edge_mops[k];
         uint8_t* const fields[4] = { &pm->dst_reg, &pm->src0_reg, &pm->src1_reg, &pm->idx_reg };
         for (uint32_t r = 0u; r < 4u; r += 1u)
         {
@@ -751,6 +879,7 @@ static void b2_fault_pmop(B2Faults* f, uint32_t b, uint32_t k, B2FaultState* st)
     {
         b2_fault_wide_pmop(f, b, k, st);
         b2_fault_mask_pmop(f, b, k, st);
+        b2_fault_access_pmop(f, b, k, st);
     }
     if (selected)
     {
@@ -813,9 +942,9 @@ static void b2_fault_pmop(B2Faults* f, uint32_t b, uint32_t k, B2FaultState* st)
     }
     if (pm0.width >= 4u && pm0.width <= 8u && b2_fault_take(f, B2_FAULT_RA_WIDTH))
     {
-        // A register that is lent is saved whole, and half of that can be enough for a mask.
+        // A register that is lent is saved whole, and half of that can be enough for a mask or a narrow integer.
         const bool store = op == WF_MOP2_SPILL_STORE;
-        const bool lent = !selected && (store || op == WF_MOP2_RELOAD_LOAD) && b2_fault_is_mask(store ? pm0.src0_reg : pm0.dst_reg);
+        const bool lent = !selected && (store || op == WF_MOP2_RELOAD_LOAD);
         const uint32_t v = !lent ? BUSTER_WF_IR_VAL_NONE : store ? st->reg[pm0.src0_reg] : st->slot[certs[k].slot];
         pm->width = pm0.width / 2u;
         b2_fault_try(f, B2_FAULT_RA_WIDTH, b, k, lent && b2_fault_value_width(f, v) <= pm->width);
@@ -898,6 +1027,196 @@ static void b2_fault_pmop(B2Faults* f, uint32_t b, uint32_t k, B2FaultState* st)
     }
 }
 
+// Takes operation K out of block B's selected ones, or with M puts that there.
+static void b2_fault_shift(B2Faults* f, uint32_t b, uint32_t k, const WfOptMop* m)
+{
+    WfOptB2FuncOut* const out = f->out;
+    WfOptMop* const at = &out->vmops[out->bb_vmop_off[b] + k];
+    const size_t tail = (size_t)out->bb_vmop_cnt[b] - k - (m == NULL ? 1u : 0u);
+    if (m == NULL)
+    {
+        memmove(at, at + 1, tail * sizeof(*at));
+        out->bb_vmop_cnt[b] -= 1u;
+    }
+    else
+    {
+        memmove(at + 1, at, tail * sizeof(*at));
+        out->bb_vmop_cnt[b] += 1u;
+        *at = *m;
+    }
+}
+
+static bool b2_fault_is_access(const WfOptMop* m)
+{
+    return m->op == WF_MOP2_VEC && (m->flags & BUSTER_WF_VMOP_F_HAS_MEM) != 0u;
+}
+
+// A load that only operation K of block B reads, its second operand, moved into that past stores or scatters under a mask, one at least,
+// and past nothing else that changes memory. It is what K-Match does where there is none.
+static void b2_fault_fold(B2Faults* f, uint32_t b, uint32_t k)
+{
+    WfOptMop* const list = &f->out->vmops[f->out->bb_vmop_off[b]];
+    const WfOptMop m0 = list[k];
+    const WfB2vArith arith = wf_b2v_arith[m0.ir_id < f->fn->inst_count ? f->fn->insts[m0.ir_id].op : (uint8_t)WF_IR_OP_NOP];
+    const uint32_t v = m0.v_src1;
+    uint32_t at = k;
+    bool crosses = false;
+    bool other = arith.rr != m0.op || arith.rm == WF_MOP2_NOP || v >= f->fn->inst_count || v == m0.v_src0;
+    while (at > 0u && !other && (at == k || list[at].v_dst != v))
+    {
+        at -= 1u;
+        const bool changes = (list[at].flags & BUSTER_WF_VMOP_F_SIDE_EFFECT) != 0u;
+        crosses = crosses || (changes && b2_fault_is_access(&list[at]));
+        other = changes && !b2_fault_is_access(&list[at]) && list[at].op != WF_MOP2_MASK_IN;
+    }
+    const WfOptMop load = list[at];
+    if (!other && crosses && at < k && load.v_dst == v && load.op == WF_MOP2_LOAD && load.width == m0.width && b2_fault_take(f, B2_FAULT_MATCH_ACCESS_FOLD))
+    {
+        const bool rip = (load.flags & BUSTER_WF_VMOP_F_MEM_RIP) != 0u;
+        list[k].op = arith.rm;
+        list[k].flags = (uint8_t)(m0.flags | (load.flags & BUSTER_WF_PMOP_F_COPY_MASK));
+        list[k].cc_scale = load.cc_scale;
+        list[k].v_src1 = load.v_src0;
+        list[k].v_src2 = load.v_src1;
+        list[k].disp = load.disp;
+        list[k].aux = rip ? load.aux : v;
+        b2_fault_shift(f, b, at, NULL);
+        f->out->folded_away[load.ir_id] = 1u;
+        b2_fault_try(f, B2_FAULT_MATCH_ACCESS_FOLD, b, k, false);
+        f->out->folded_away[load.ir_id] = 0u;
+        b2_fault_shift(f, b, at, &load);
+        list[k] = m0;
+    }
+}
+
+// The aggregate that operation K of block B, a RESULT, puts into an object of its own, put into the variable that a copy stores it to instead,
+// past accesses under a mask, one at least, and nothing else that uses memory. It is what K-Match does where there is none.
+static void b2_fault_land(B2Faults* f, uint32_t b, uint32_t k)
+{
+    WfOptMop* const list = &f->out->vmops[f->out->bb_vmop_off[b]];
+    const uint32_t count = f->out->bb_vmop_cnt[b];
+    const WfOptMop m0 = list[k];
+    const bool apart = k + 1u < count && list[k + 1u].op == WF_MOP2_LEA_FRAME && list[k + 1u].disp == m0.disp;
+    const uint32_t v = apart ? list[k + 1u].v_dst : 0u;
+    uint32_t at = k + 2u;
+    bool crosses = false;
+    bool other = !apart;
+    while (at < count && !other && list[at].v_src1 != v)
+    {
+        const bool uses = (list[at].flags & (BUSTER_WF_VMOP_F_HAS_MEM | BUSTER_WF_VMOP_F_SIDE_EFFECT)) != 0u;
+        crosses = crosses || b2_fault_is_access(&list[at]);
+        other = uses && !b2_fault_is_access(&list[at]) && list[at].op != WF_MOP2_MASK_IN;
+        at += 1u;
+    }
+    if (!other && crosses && at < count && list[at].op == WF_MOP2_COPY && (list[at].flags & BUSTER_WF_VMOP_F_MEM_FRAME) != 0u && b2_fault_take(f, B2_FAULT_MATCH_ACCESS_LAND))
+    {
+        const WfOptMop copy = list[at];
+        const WfOptMop address = list[k + 1u];
+        list[k].disp = copy.disp;
+        b2_fault_shift(f, b, at, NULL);
+        b2_fault_shift(f, b, k + 1u, NULL);
+        f->out->folded_away[copy.ir_id] = 1u;
+        b2_fault_try(f, B2_FAULT_MATCH_ACCESS_LAND, b, k, false);
+        f->out->folded_away[copy.ir_id] = 0u;
+        b2_fault_shift(f, b, k + 1u, &address);
+        b2_fault_shift(f, b, at, &copy);
+        list[k] = m0;
+    }
+}
+
+// The faults in selected operation K of block B that only an access under a mask makes possible.
+static void b2_fault_access_vmop(B2Faults* f, uint32_t b, uint32_t k)
+{
+    WfOptB2FuncOut* const out = f->out;
+    WfOptMop* const list = &out->vmops[out->bb_vmop_off[b]];
+    WfOptMop* const m = &list[k];
+    const WfOptMop m0 = *m;
+    const uint8_t shape = b2_fault_shape(m0.op, m0.aux);
+    if (m0.op == WF_MOP2_MASK_IN)
+    {
+        const bool constant = (m0.flags & BUSTER_WF_VMOP_F_HAS_IMM) != 0u;
+        uint32_t other = f->fn->inst_count;
+        for (uint32_t q = 0u; q < k; q += 1u)
+        {
+            const uint32_t v = list[q].v_dst;
+            other = v < f->fn->inst_count && v != m0.v_src1 && wf_ir_type_is_mask(f->fn->insts[v].ty) ? v : other;
+        }
+        if ((constant || other < f->fn->inst_count) && b2_fault_take(f, B2_FAULT_MATCH_LANES_OTHER))
+        {
+            m->disp ^= constant ? 1 : 0;
+            m->v_src1 = constant ? m0.v_src1 : other;
+            b2_fault_try(f, B2_FAULT_MATCH_LANES_OTHER, b, k, false);
+            *m = m0;
+        }
+        if (b2_fault_take(f, B2_FAULT_MATCH_LANES_NONE))
+        {
+            b2_fault_shift(f, b, k, NULL);
+            b2_fault_try(f, B2_FAULT_MATCH_LANES_NONE, b, k, false);
+            b2_fault_shift(f, b, k, &m0);
+        }
+        uint32_t next = k + 1u;
+        while (next < out->bb_vmop_cnt[b] && (list[next].op != WF_MOP2_MASK_IN || (list[next].v_src1 == m0.v_src1 && list[next].disp == m0.disp && list[next].aux == m0.aux)))
+        {
+            next += 1u;
+        }
+        if (next < out->bb_vmop_cnt[b] && b2_fault_take(f, B2_FAULT_MATCH_LANES_SWAP))
+        {
+            // Each stays its own row's.
+            const WfOptMop second = list[next];
+            *m = second;
+            m->ir_id = m0.ir_id;
+            list[next] = m0;
+            list[next].ir_id = second.ir_id;
+            b2_fault_try(f, B2_FAULT_MATCH_LANES_SWAP, b, k, false);
+            *m = m0;
+            list[next] = second;
+        }
+    }
+    else if (b2_fault_is_access(&m0))
+    {
+        if (b2_fault_take(f, B2_FAULT_MATCH_ACCESS_PLACE))
+        {
+            m->disp += 8;
+            b2_fault_try(f, B2_FAULT_MATCH_ACCESS_PLACE, b, k, false);
+            *m = m0;
+        }
+        if ((b2_fault_is_indexed(shape) || (shape == WF_VEC_SHAPE_LOAD && m0.v_src1 < out->val_count)) && b2_fault_take(f, B2_FAULT_MATCH_ACCESS_SCALE))
+        {
+            m->aux = b2_fault_is_indexed(shape) ? wf_ir_vec_pack(wf_ir_vec_what(m0.aux), wf_ir_vec_imm(m0.aux) ^ 1u) : m0.aux;
+            m->cc_scale = b2_fault_is_indexed(shape) ? m0.cc_scale : wf_b2_pack_cc_scale(0u, wf_b2_unpack_scale(m0.cc_scale) ^ 1u, false);
+            b2_fault_try(f, B2_FAULT_MATCH_ACCESS_SCALE, b, k, false);
+            *m = m0;
+        }
+        if (b2_fault_is_indexed(shape) && b2_fault_take(f, B2_FAULT_MATCH_ACCESS_SIZE))
+        {
+            m->cc_scale = m0.cc_scale == 16u ? 32u : m0.cc_scale / 2u;
+            b2_fault_try(f, B2_FAULT_MATCH_ACCESS_SIZE, b, k, false);
+            *m = m0;
+        }
+        if (out->rpo_count == 1u && b2_fault_take(f, B2_FAULT_MATCH_ACCESS_TWICE))
+        {
+            // K-Match fills its list from the end, and has room for more operations than a function can have: 64 are left in front.
+            out->vmops -= 1;
+            memmove(out->vmops, out->vmops + 1, ((size_t)k + 1u) * sizeof(*m));
+            out->vmop_count += 1u;
+            out->bb_vmop_cnt[b] += 1u;
+            b2_fault_try(f, B2_FAULT_MATCH_ACCESS_TWICE, b, k, false);
+            out->bb_vmop_cnt[b] -= 1u;
+            out->vmop_count -= 1u;
+            memmove(out->vmops + 1, out->vmops, ((size_t)k + 1u) * sizeof(*m));
+            out->vmops += 1;
+        }
+    }
+    else if (m0.op == WF_MOP2_RESULT)
+    {
+        b2_fault_land(f, b, k);
+    }
+    else
+    {
+        b2_fault_fold(f, b, k);
+    }
+}
+
 // The faults in selected operation K of block B.
 static void b2_fault_vmop(B2Faults* f, uint32_t b, uint32_t k)
 {
@@ -908,6 +1227,10 @@ static void b2_fault_vmop(B2Faults* f, uint32_t b, uint32_t k)
     const uint32_t ni = f->fn->inst_count;
     const uint32_t before = k > 0u ? m[-1].v_dst : ni;
     uint32_t other = 0u;
+    if (out->has_masks)
+    {
+        b2_fault_access_vmop(f, b, k);
+    }
     if (op == WF_MOP2_VEC && b2_fault_other_vector(m0.aux, m0.width, &other) && b2_fault_take(f, B2_FAULT_MATCH_WIDE_VECTOR))
     {
         m->aux = other;
@@ -1169,6 +1492,13 @@ static void b2_fault_tables(B2Faults* f)
             b2_fault_try(f, B2_FAULT_LIVE_BIT, 0u, i, false);
             out->live_bits[i >> 6] ^= UINT64_C(1) << (i & 63u);
         }
+        const bool scatter = f->fn->insts[i].op == WF_IR_OP_VEC_MASK || f->fn->insts[i].op == WF_IR_OP_VEC_SCATTER;
+        if (scatter && wf_b2_bit_get(out->live_bits, i) && b2_fault_take(f, B2_FAULT_LIVE_LANES))
+        {
+            out->live_bits[i >> 6] ^= UINT64_C(1) << (i & 63u);
+            b2_fault_try(f, B2_FAULT_LIVE_LANES, 0u, i, false);
+            out->live_bits[i >> 6] ^= UINT64_C(1) << (i & 63u);
+        }
     }
     if (out->rpo_count > 1u && b2_fault_take(f, B2_FAULT_ORDER_COUNT))
     {
@@ -1237,9 +1567,9 @@ static void b2_fault_func(B2Faults* f, B2FaultState* st, B2FaultState* walk)
 
 // Seed every class of fault across the module, first counting the sites. EVERY_CLASS asks that each class has one that a C program
 // can have. With SKIPPED, a flag for each function, only the others get faults, few of the classes that C programs have, and each
-// class for wide values must have one.
+// class for wide values must have one. EVERY_SITE leaves none out.
 static bool b2_run_faults(const WfOptModule* mod, const WfOptSoAModule* smod, WfOptB2Work* work, WfOptIrArena* arena,
-                          const uint8_t* skipped, bool every_class, bool quiet)
+                          const uint8_t* skipped, bool every_class, bool every_site, bool quiet)
 {
     B2Faults f;
     memset(&f, 0, sizeof(f));
@@ -1254,7 +1584,7 @@ static bool b2_run_faults(const WfOptModule* mod, const WfOptSoAModule* smod, Wf
         for (uint32_t c = 0u; c < B2_FAULT_COUNT; c += 1u)
         {
             const uint32_t budget = skipped != NULL && !b2_fault_is_wide(c) ? BUSTER_B2_FAULT_WIDE_BUDGET : b2_fault_rows[c].budget;
-            f.tally[c].stride = f.tally[c].sites / budget + 1u;
+            f.tally[c].stride = every_site ? 1u : f.tally[c].sites / budget + 1u;
         }
         for (uint32_t fi = 0u; fi < mod->func_count && ran; fi += 1u)
         {

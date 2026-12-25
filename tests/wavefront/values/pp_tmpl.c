@@ -598,3 +598,55 @@ int pp_compose_soa(int v)
     r += PP_C_TRANS_OUTER(v + 4);
     return r;
 }
+
+// 17. A name that # or ## takes out of a macro's plan (#6326): the plan of PP_NAMED or PP_JOINED, made while PP_UNSET is no
+//     macro, must not outlive the definition of PP_UNSET, nor of the name it stands for. PP_DROPPED's parameter goes unused.
+#define PP_STR1(x) #x
+#define PP_STR(x) PP_STR1(x)
+#define PP_VIA PP_UNSET
+#define PP_NAMED PP_STR(PP_VIA)
+#define PP_JOINED PP_GLUE(PP_VIA, 7)
+#define PP_DROP(a, b) b
+#define PP_DROPPED PP_DROP(PP_VIA, PP_STR(PP_VIA))
+#define PP_NAMED_ARG(x) PP_STR(PP_VIA x)
+
+static int PP_UNSET7 = 1000;
+const char pp_plan_before[] = PP_NAMED "|" PP_DROPPED "|" PP_NAMED_ARG(1);
+
+int pp_joined_before(void)
+{
+    return PP_JOINED;
+}
+
+#define PP_UNSET 5
+const char pp_plan_after[] = PP_NAMED "|" PP_DROPPED "|" PP_NAMED_ARG(2);
+
+int pp_joined_after(void)
+{
+    return PP_JOINED;
+}
+
+#undef PP_UNSET
+#define PP_UNSET PP_NEXT
+const char pp_plan_next[] = PP_NAMED "|" PP_DROPPED "|" PP_NAMED_ARG(3);
+
+// 18. The blank before a macro's name or a parameter goes before the first token that replaces it, in a plan too (#6326):
+//     each PP_B* makes its string while its plan is made.
+#define PP_INNER ( 1 + 2 )
+#define PP_OUTER ( 3 + PP_INNER -PP_INNER )
+#define PP_CALL(x) ( x * 2 ) [x] (x )
+#define PP_ID(x) x
+#define PP_CALLS(x) - PP_ID(x) + PP_ID( x ) -PP_ID(x)
+#define PP_SIX PP_GLUE(6, L)
+#define PP_B1 PP_STR(PP_OUTER)
+#define PP_B2 PP_STR(PP_CALL(1) PP_CALL(PP_INNER))
+#define PP_B3 PP_STR(PP_CALLS(4))
+#define PP_B4 PP_STR(- PP_SIX -PP_SIX)
+#define PP_B5 PP_STR(a PP_CALL(b)PP_CALL(c) d)
+
+const char pp_plan_blanks[] = PP_B1 "|" PP_B2 "|" PP_B3 "|" PP_B4 "|" PP_B5;
+int pp_plan_sum(void)
+{
+    return PP_OUTER PP_CALLS(9);
+}
+const char pp_plan_blanks_again[] = PP_B1 "|" PP_STR(PP_OUTER) "|" PP_B3 "|" PP_STR(PP_CALLS(4));

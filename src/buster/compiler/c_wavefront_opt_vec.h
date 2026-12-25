@@ -490,15 +490,17 @@ static inline uint32_t wf_vi_repeat_low(uint32_t vi)
 }
 
 // Whether a processor with the features ISA has the instructions for vector operation WHAT with a result, or for a comparison operands, of
-// WIDTH bytes. Without AVX-512, an integer goes to a vector register before it is repeated. The baseline ones are the source's
-// business. Operations on masks alone are wherever a mask can be.
+// WIDTH bytes. A gather's or scatter's are those of the longer one of its two vectors. Without AVX-512, an integer goes to a vector
+// register before it is repeated. The baseline ones are the source's business. Operations on masks alone are wherever a mask can be, and
+// loads and stores need one, though without it AVX has them.
 static inline bool wf_vi_has_vec(uint32_t what, uint32_t width, uint64_t isa)
 {
     const uint32_t vi = what < WF_VEC_COUNT ? wf_vi_of_vec[what] : (uint32_t)WF_VI_NONE;
     const bool half = what == WF_VEC_HALF;
-    return wf_ir_vec_is_mask_logic(what) ? (wf_ir_type_isa(WF_IR_TY_K8) & ~isa) == 0u
+    const bool masks = (wf_ir_type_isa(WF_IR_TY_K8) & ~isa) == 0u;
+    return wf_ir_vec_is_mask_logic(what) ? masks
            : half                        ? wf_vi_has(width == 16u ? WF_VI_GET_16 : WF_VI_GET_32, 2u * width, isa)
-                                         : wf_vi_has(wf_vi_repeat_low(vi), width, isa);
+                                         : (masks || !wf_ir_vec_is_memory(what)) && wf_vi_has(wf_vi_repeat_low(vi), width, isa);
 }
 
 // The op and the bits of cc_scale that name instruction VI, and back.

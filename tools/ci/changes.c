@@ -4121,7 +4121,7 @@ static void changes_test_driver_flags_policy(ChangesTest* test, Text workflow, c
         { 0, NULL, "\nbuster-wf-cc link ", "\nbuster-wf-ld link ", "a driver without its link's list" },
         { 1, "\nclang -g ", " -enable-ipra", " -enable-ipra -funroll-loops", "a buster-wf flag only the guide has" },
         { 1, "\nclang \"${zen5[@]}\"", " -fno-pie", "", "a buster-wf-cc flag the guide dropped" },
-        { 1, "\nclang \"${zen5[@]}\" -O3 -fno-strict-aliasing -Wall -Wextra -Werror -fno-pie -Isrc tools/wavefront/wf_opt_cc.c", " -fno-pie", "", "a buster-wf-opt flag the guide dropped" },
+        { 1, "\nclang \"${zen5[@]}\" -O3 -fno-strict-aliasing -fsigned-char -ffp-contract=off -Wall -Wextra -Werror -fno-pie -Isrc tools/wavefront/wf_opt_cc.c", " -fno-pie", "", "a buster-wf-opt flag the guide dropped" },
         { 2, NULL, "./build.sh print-host-flags | ", "wf_compile=(-O3 -mllvm -enable-ipra); ./build.sh print-host-flags | ", "a workflow with flags of its own" },
     };
     for (uint32_t i = 0; readable && i < sizeof(mutants) / sizeof(mutants[0]); i += 1)
@@ -4338,7 +4338,8 @@ static bool changes_drawn_policy(Text drawn, Text script)
         NULL,
     };
     // The sanitizer items (#5467): a sanitizer item's settings name its sanitizer; the fatal policy and its detector's
-    // proof, then its gate, MSan's or TSan's on the pipeline with Csmith's programs beside it (#5524), and the audit of every
+    // proof, then its gate, MSan's with the comparison with clang's machine code beside it (#6249) or TSan's on the pipeline
+    // with Csmith's programs (#5524) and the integer code for floating constants (#6274) beside it, and the audit of every
     // report; a failed run keeps them.
     static const char* const wavefront_policy[] = {
         "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION != 'wavefront'\n",
@@ -4348,12 +4349,12 @@ static bool changes_drawn_policy(Text drawn, Text script)
     };
     static const char* const wavefront_msan[] = {
         "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'memory'\n",
-        "\n          \"$RUNNER_TEMP/wf_gates\" --only msan --arch vector --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
+        "\n          \"$RUNNER_TEMP/wf_gates\" --only msan,equiv --arch vector --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
         NULL,
     };
     static const char* const wavefront_tsan[] = {
         "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'thread'\n",
-        "\n          \"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,gen --arch vector --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
+        "\n          \"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen --arch vector --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
         NULL,
     };
     static const char* const wavefront_audit[] = {
@@ -4540,10 +4541,12 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         { 0, "inputs.configurations == 'wavefront memory thread' && '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]'", "inputs.configurations == 'wavefront memory thread' && '[1, 2, 3, 4, 5, 6, 7, 8, 9]'", "a draw of fewer than 3 candidates per wavefront item" },
         { 0, "  BUSTER_DRAW_CONFIGURATIONS: ${{ inputs.configurations }}\n", "", "the wavefront row blind to its caller's configurations" },
         { 0, "if [ \"$BUSTER_DRAW_CONFIGURATION\" != wavefront ]; then settings+=(\"BUSTER_SANITIZER=$BUSTER_DRAW_CONFIGURATION\"); fi", "true", "a wavefront sanitizer item without its sanitizer's settings" },
-        { 0, "\"$RUNNER_TEMP/wf_gates\" --only msan --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only build --arch vector", "the MemorySanitizer item running no MSan gate" },
-        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,gen --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only msan,csmith,gen --arch vector", "the ThreadSanitizer item running no TSan gate" },
-        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,gen --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only tsan,gen --arch vector", "Csmith's programs run by no item" },
-        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,gen --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith --arch vector", "wf_gen's programs run by no item" },
+        { 0, "\"$RUNNER_TEMP/wf_gates\" --only msan,equiv --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only equiv --arch vector", "the MemorySanitizer item running no MSan gate" },
+        { 0, "\"$RUNNER_TEMP/wf_gates\" --only msan,equiv --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only msan --arch vector", "the drivers' machine code compared with clang's by no item" },
+        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only msan,csmith,number,gen --arch vector", "the ThreadSanitizer item running no TSan gate" },
+        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only tsan,number,gen --arch vector", "Csmith's programs run by no item" },
+        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,gen --arch vector", "the integer code for floating constants run by no item" },
+        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number --arch vector", "wf_gen's programs run by no item" },
         { 0, "env.BUSTER_DRAW_CONFIGURATION == 'thread'\n", "env.BUSTER_DRAW_CONFIGURATION == 'memory'\n", "the TSan gate on the MSan item" },
         { 0, "          \"$RUNNER_TEMP/sanitizers\" audit \"$RUNNER_TEMP/sanitizer-reports\"\n\n      # A failed run keeps", "          true\n\n      # A failed run keeps", "the wavefront sanitizer items without their reports' audit" },
         { 0, "          \"$RUNNER_TEMP/sanitizers\" probe \"$RUNNER_TEMP/sanitizer-probes\"\n\n      # MemorySanitizer", "\n      # MemorySanitizer", "the wavefront sanitizer items without their detectors' proofs" },

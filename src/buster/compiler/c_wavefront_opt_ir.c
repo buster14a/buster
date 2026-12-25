@@ -118,6 +118,7 @@ static bool wf_opt_ir_arena_init_ex(WfOptIrArena* arena, size_t cap_bytes, bool 
             arena->base = (uint8_t*)aligned;
             arena->used = 0u;
             arena->high_water = 0u;
+            arena->dirty_top = sz;
             arena->cap = sz;
             arena->generation = 1u;
             arena->owned = true;
@@ -136,6 +137,7 @@ static bool wf_opt_ir_arena_init_ex(WfOptIrArena* arena, size_t cap_bytes, bool 
             arena->base = (uint8_t*)p;
             arena->used = 0u;
             arena->high_water = 0u;
+            arena->dirty_top = sz;
             arena->cap = sz;
             arena->generation = 1u;
             arena->owned = true;
@@ -156,7 +158,15 @@ static void wf_opt_ir_arena_reset(WfOptIrArena* arena)
     arena->generation += 1u;
     if (arena->generation == 0u)
     {
-        arena->generation = 1u;
+        arena->generation = 2u;
+    }
+}
+
+static inline void wf_opt_ir_arena_note_top(WfOptIrArena* arena, size_t off)
+{
+    if (off < arena->dirty_top)
+    {
+        arena->dirty_top = off;
     }
 }
 
@@ -196,11 +206,20 @@ static void* wf_opt_ir_arena_zalloc(WfOptIrArena* arena, size_t bytes, size_t al
     if (p != NULL && bytes != 0u)
     {
         const size_t off = (size_t)((uint8_t*)p - arena->base);
+        const size_t end = off + bytes;
         if (off < prev_hw)
         {
-            const size_t end = off + bytes;
             const size_t dirty = (end < prev_hw ? end : prev_hw) - off;
             memset(p, 0, dirty);
+        }
+        if (end > arena->dirty_top)
+        {
+            const size_t start = off > arena->dirty_top ? off : arena->dirty_top;
+            const size_t zero_start = start > prev_hw ? start : prev_hw;
+            if (end > zero_start)
+            {
+                memset((uint8_t*)p + (zero_start - off), 0, end - zero_start);
+            }
         }
     }
     return p;
@@ -218,10 +237,12 @@ static __attribute__((unused)) bool wf_opt_ir_arena_init_sub_top(WfOptIrArena* d
         if (off > parent->used)
         {
             const size_t actual = parent->cap - off;
+            const bool top_was_dirty = off + actual > parent->dirty_top;
             dst->base = parent->base + off;
             dst->used = 0u;
             dst->cap = actual;
-            dst->high_water = parent->generation > 1u
+            dst->dirty_top = actual;
+            dst->high_water = top_was_dirty
                                   ? actual
                                   : (off < parent->high_water
                                          ? (off + actual < parent->high_water ? actual : parent->high_water - off)
@@ -229,6 +250,7 @@ static __attribute__((unused)) bool wf_opt_ir_arena_init_sub_top(WfOptIrArena* d
             dst->generation = 1u;
             dst->owned = false;
             parent->cap = off;
+            wf_opt_ir_arena_note_top(parent, off);
             ok = true;
         }
     }
@@ -297,6 +319,10 @@ static inline uint8_t wf_ir_vec_op(uint32_t what)
     return what >= WF_VEC_COUNT                ? (uint8_t)WF_IR_OP_INVALID
            : shape == WF_VEC_SHAPE_CMP         ? (uint8_t)WF_IR_OP_VEC_CMP
            : shape == WF_VEC_SHAPE_BLEND       ? (uint8_t)WF_IR_OP_VEC_TER
+           : shape == WF_VEC_SHAPE_LOAD        ? (uint8_t)WF_IR_OP_VEC_LOAD
+           : shape == WF_VEC_SHAPE_STORE       ? (uint8_t)WF_IR_OP_VEC_STORE
+           : shape == WF_VEC_SHAPE_GATHER      ? (uint8_t)WF_IR_OP_VEC_GATHER
+           : shape == WF_VEC_SHAPE_SCATTER     ? (uint8_t)WF_IR_OP_VEC_SCATTER
            : wf_ir_vec_is_unary(what)          ? (uint8_t)WF_IR_OP_VEC_UN
                                                : (uint8_t)WF_IR_OP_VEC_BIN;
 }
@@ -304,7 +330,32 @@ static inline uint8_t wf_ir_vec_op(uint32_t what)
 // Whether operation WHAT works on masks alone, or on one and an integer.
 static inline bool wf_ir_vec_is_mask_logic(uint32_t what)
 {
-    return what < WF_VEC_COUNT && wf_ir_vec_shapes[what] >= WF_VEC_SHAPE_KBITS;
+    return what < WF_VEC_COUNT && wf_ir_vec_shapes[what] >= WF_VEC_SHAPE_KBITS && wf_ir_vec_shapes[what] <= WF_VEC_SHAPE_KTEST;
+}
+
+// Whether operation WHAT reads or writes memory.
+static inline bool wf_ir_vec_is_memory(uint32_t what)
+{
+    return what < WF_VEC_COUNT && wf_ir_vec_shapes[what] >= WF_VEC_SHAPE_LOAD && wf_ir_vec_shapes[what] <= WF_VEC_SHAPE_SCATTER;
+}
+
+// The bytes of an index of gather or scatter WHAT.
+static inline uint32_t wf_ir_vec_index_lane(uint32_t what)
+{
+    return what == WF_VEC_GATHERQD || what == WF_VEC_GATHERQQ || what == WF_VEC_SCATTERQD || what == WF_VEC_SCATTERQQ ? 8u : 4u;
+}
+
+// How many lanes gather or scatter WHAT has if its index has INDEX bytes and what it loads or stores DATA bytes, or 0 if they don't go
+// together. The vector with the larger elements is full. The other one has as many elements in its lower part, or for two lanes of 4 bytes in
+// the lower half of its 16.
+static inline uint32_t wf_ir_vec_gather_lanes(uint32_t what, uint32_t index, uint32_t data)
+{
+    const uint32_t index_lane = wf_ir_vec_index_lane(what);
+    const uint32_t data_lane = wf_ir_vec_lanes[what];
+    const bool by_index = index_lane >= data_lane;
+    const uint32_t lanes = by_index ? index / index_lane : data / data_lane;
+    const uint32_t least = lanes * (by_index ? data_lane : index_lane);
+    return (by_index ? data : index) == (least < 16u ? 16u : least) ? lanes : 0u;
 }
 
 // Whether operation WHAT on WIDTH bytes writes over its first operand: vec.bin's baseline instructions do.
@@ -318,6 +369,7 @@ static inline uint32_t wf_ir_vec_last_imm(uint32_t what)
 {
     const uint8_t shape = what < WF_VEC_COUNT ? wf_ir_vec_shapes[what] : 0u;
     uint32_t last = shape == WF_VEC_SHAPE_SHIFT_BY || shape == WF_VEC_SHAPE_KSHIFT ? 255u : shape == WF_VEC_SHAPE_CMP ? 7u : 0u;
+    last = shape == WF_VEC_SHAPE_GATHER || shape == WF_VEC_SHAPE_SCATTER ? 3u : last;
     switch (what)
     {
         case WF_VEC_PSHUFD:
@@ -464,6 +516,29 @@ static uint64_t wf_ir_type_isa(uint8_t ty)
     return ty == WF_IR_TY_V512 || wf_ir_type_is_mask(ty) ? whole : ty == WF_IR_TY_V256 ? half : 0u;
 }
 
+// A scatter has four operands, one more than a row, so its mask has a row of its own above it. No value links the two, and these are their rules:
+//   - They stand in one block, and between them only what a pass brings right before the row that uses it (wf_inl_bring): constants,
+//     addresses and copies. None of these becomes a call or writes k7, which has the mask from the first row to the second.
+//   - Both are roots, as a store is, so that liveness keeps both or, in a block that can't run, neither.
+//   - A pass that copies, moves or deletes one does so with both.
+// The verifier checks the first, and B2's checker what k7 has at the scatter.
+static bool wf_ir_may_split_scatter(uint8_t op)
+{
+    return op == WF_IR_OP_ICONST || op == WF_IR_OP_FCONST || op == WF_IR_OP_SYMADDR || op == WF_IR_OP_UNDEF || op == WF_IR_OP_PTRADD || op == WF_IR_OP_INTTOPTR ||
+           op == WF_IR_OP_BITCAST;
+}
+
+// The mask of scatter I of FN, or no value for one that has none.
+static uint32_t wf_ir_scatter_mask(const WfOptFunc* fn, uint32_t i)
+{
+    uint32_t at = i;
+    while (at != 0u && fn->insts[at].op != WF_IR_OP_VEC_MASK)
+    {
+        at -= 1u;
+    }
+    return fn->insts[at].op == WF_IR_OP_VEC_MASK ? fn->insts[at].op0 : BUSTER_WF_IR_VAL_NONE;
+}
+
 // The type of a mask with a bit for each of LANES lanes, or void for a number that no vector has.
 static uint8_t wf_ir_mask_type(uint32_t lanes)
 {
@@ -583,6 +658,7 @@ static bool wf_opt_mod_setup_pools(WfOptModule* mod)
                     mod->data_pool = mod->arena.base + pool_base + str_bytes + reloc_bytes + sym_bytes;
                 }
                 mod->arena.cap = pool_base;
+                wf_opt_ir_arena_note_top(&mod->arena, pool_base);
             }
         }
     }
@@ -607,6 +683,7 @@ static bool wf_opt_mod_setup_pools(WfOptModule* mod)
                 mod->aux_buf = (WfOptInstAux*)(mod->arena.base + aux_off);
                 mod->insts_cap = (uint32_t)(region / sizeof(WfOptInst));
                 mod->arena.cap = inst_off;
+                wf_opt_ir_arena_note_top(&mod->arena, inst_off);
             }
         }
     }
@@ -2277,19 +2354,27 @@ static BUSTER_WF_OPT_SSA_COLD_OZ bool wf_opt_ssa_init_sub_top(WfOptSsaBuilder* b
         const size_t off = (mod->arena.cap - sz) & ~(huge - 1u);
         if (off > mod->arena.used)
         {
+            const size_t actual = mod->arena.cap - off;
+            const bool top_was_dirty = off + actual > mod->arena.dirty_top;
             b->scratch.base = mod->arena.base + off;
             b->scratch.used = 0u;
-            b->scratch.cap = mod->arena.cap - off;
-            b->scratch.high_water = 0u;
+            b->scratch.cap = actual;
+            b->scratch.dirty_top = actual;
+            b->scratch.high_water = top_was_dirty
+                                        ? actual
+                                        : (off < mod->arena.high_water
+                                               ? (off + actual < mod->arena.high_water ? actual : mod->arena.high_water - off)
+                                               : 0u);
             b->scratch.generation = 1u;
             b->scratch.owned = false;
             mod->arena.cap = off;
+            wf_opt_ir_arena_note_top(&mod->arena, off);
             ok = true;
         }
     }
     if (!ok)
     {
-        ok = wf_opt_ir_arena_init(&b->scratch, scratch_bytes);
+        ok = wf_opt_ir_arena_init_ex(&b->scratch, scratch_bytes, false);
     }
     return ok;
 }
@@ -2982,7 +3067,7 @@ static BUSTER_WF_COLD void wf_opt_ssa_note_special_cold(WfOptSsaBuilder* b, uint
     if (((uint32_t)(op - WF_IR_OP_CALL) <= 3u) || ((flags & BUSTER_WF_IR_F_IMPLICIT_HELPER) != 0u))
     {
         b->call_site_count += 1u;
-        if (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_CALL_HELPER)
+        if (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_SYSCALL)
         {
             const uint32_t off = wf_ir_aux_lo(imm_u64);
             const uint32_t ac = wf_ir_aux_hi(imm_u64);
@@ -6422,11 +6507,15 @@ struct WfOptBinFuncHdr
     uint64_t isa;
 };
 
-// All that a dump stores as it is in memory. A structure that changes here makes another format: raise the version with it.
-_Static_assert(BUSTER_WF_IR_BIN_VERSION == 3u && sizeof(WfOptBinHdr) == 48u && sizeof(WfOptBinFuncHdr) == 88u && sizeof(WfOptSymbol) == 44u &&
+// All that a dump stores as it is in memory. A structure that changes here makes another format: raise the version with it. So does an
+// operation or an x86-64 instruction whose number means another one than before; new ones at the end of their list need no new version.
+_Static_assert(BUSTER_WF_IR_BIN_VERSION == 4u && sizeof(WfOptBinHdr) == 48u && sizeof(WfOptBinFuncHdr) == 88u && sizeof(WfOptSymbol) == 44u &&
                    sizeof(WfOptGlobalReloc) == 16u && sizeof(WfOptBlock) == 48u && sizeof(WfOptInst) == 16u && sizeof(WfOptInstAux) == 16u &&
                    sizeof(WfOptSwitchCase) == 16u && sizeof(WfOptIndTarget) == 8u && sizeof(WfOptConst128) == 16u && sizeof(WfOptHomeWrite) == 8u,
                "a structure of the binary IR has another size: raise BUSTER_WF_IR_BIN_VERSION");
+_Static_assert(BUSTER_WF_IR_BIN_VERSION == 4u && WF_IR_OP_SYSCALL == 69 && WF_IR_OP_X86_NUL == 94 && WF_X86_LAST_UN == 5 && WF_X86_LAST_BIN == 6 &&
+                   WF_X86_LAST_SYS == 18 && WF_X86_FS0 == 19,
+               "a number of the binary IR means something else: raise BUSTER_WF_IR_BIN_VERSION");
 
 static uint32_t wf_opt_crc32c(const uint8_t* data, size_t len)
 {
@@ -6759,7 +6848,7 @@ static BUSTER_WF_OPT_SSA_COLD_OZ void wf_hts_scan_inst_reads(const WfOptFunc* sr
             }
         }
     }
-    else if (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_CALL_HELPER)
+    else if (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_SYSCALL)
     {
         if (op == WF_IR_OP_CALL_IND && ins->op0 >= src_ni && ins->op0 < nvals)
         {
@@ -6797,7 +6886,7 @@ static BUSTER_WF_OPT_SSA_COLD_OZ void wf_hts_remap_inst(WfOptFunc* dst, uint32_t
 {
     WfOptInst* const ins = &dst->insts[di];
     const uint8_t op = ins->op;
-    if (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_CALL_HELPER)
+    if (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_SYSCALL)
     {
         if (op == WF_IR_OP_CALL_IND)
         {

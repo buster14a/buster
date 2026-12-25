@@ -252,7 +252,7 @@ static bool wf_t1_operands(const WfOptFunc* fn, uint32_t iid, uint32_t* out, uin
             break;
         case WF_IR_OP_PHI:
         case WF_IR_OP_CALL:
-        case WF_IR_OP_CALL_HELPER:
+        case WF_IR_OP_SYSCALL:
         case WF_IR_OP_CALL_IND:
         {
             const uint32_t off = wf_ir_aux_lo(aux->imm_u64);
@@ -863,7 +863,7 @@ static bool wf_t1_count_uses(WfT1Ctx* cx, uint32_t loop, bool* out_dirty, uint32
                 {
                     known = false;
                 }
-                if (in->op == WF_IR_OP_CALL || in->op == WF_IR_OP_CALL_IND || in->op == WF_IR_OP_CALL_HELPER ||
+                if (in->op == WF_IR_OP_CALL || in->op == WF_IR_OP_CALL_IND || in->op == WF_IR_OP_SYSCALL ||
                     in->op == WF_IR_OP_INLINE_ASM || in->op == WF_IR_OP_X86_SYS || (in->op >= WF_IR_OP_ATOMIC_LOAD && in->op <= WF_IR_OP_FENCE) ||
                     (in->op >= WF_IR_OP_MEMCPY && in->op <= WF_IR_OP_AGG_STORE) ||
                     (in->flags & BUSTER_WF_IR_F_VOLATILE) != 0u)

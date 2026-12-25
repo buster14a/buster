@@ -148,6 +148,7 @@ static bool wf_inl_begin(WfB1ModuleCtx* mc)
 {
     const WfOptCtx* const opt = mc->eng->opt;
     WfInline* const inl = &mc->inl;
+    WfOptIrArena reused = inl->arena;
     memset(inl, 0, sizeof(*inl));
     bool ok = true;
     const bool fast = opt != NULL && (opt->cfg.opt_level == WF_OPT_O2 || opt->cfg.opt_level == WF_OPT_O3);
@@ -162,7 +163,16 @@ static bool wf_inl_begin(WfB1ModuleCtx* mc)
         const size_t bytes = (size_t)count * sizeof(WfInlFn) + (size_t)inl->mask_cap * sizeof(uint64_t) + (size_t)inl->list_cap * sizeof(WfInlList) +
                              ((size_t)inl->lane_cap + mc->mod->sym_cap + inl->call_cap) * sizeof(uint32_t) + BUSTER_WF_INL_DEPTH * sizeof(WfInlBody) +
                              2u * BUSTER_WF_INL_KEPT * sizeof(WfInlObject) + (size_t)BUSTER_WF_INL_ROOM * sizeof(uint64_t) + 4096u;
-        ok = wf_opt_ir_arena_init_ex(&inl->arena, bytes, false);
+        if (reused.owned && reused.raw_base != NULL && reused.cap >= bytes)
+        {
+            inl->arena = reused;
+            wf_opt_ir_arena_reset(&inl->arena);
+        }
+        else
+        {
+            wf_opt_ir_arena_destroy(&reused);
+            ok = wf_opt_ir_arena_init_ex(&inl->arena, bytes, false);
+        }
         WfInlFn* const fns = ok ? (WfInlFn*)wf_opt_ir_arena_zalloc(&inl->arena, (size_t)count * sizeof(WfInlFn), 64u) : NULL;
         inl->masks = ok ? (uint64_t*)wf_opt_ir_arena_alloc(&inl->arena, (size_t)inl->mask_cap * sizeof(uint64_t), 64u) : NULL;
         inl->lists = ok ? (WfInlList*)wf_opt_ir_arena_alloc(&inl->arena, (size_t)inl->list_cap * sizeof(WfInlList), 64u) : NULL;
@@ -185,6 +195,10 @@ static bool wf_inl_begin(WfB1ModuleCtx* mc)
         {
             wf_inl_look(mc, fi);
         }
+    }
+    else
+    {
+        inl->arena = reused;
     }
     return ok;
 }
@@ -350,7 +364,7 @@ static const uint8_t wf_inl_ops[128] __attribute__((aligned(64))) = {
     [WF_IR_OP_PTRADD] = WF_INL_OP_FOLDS,
     [WF_IR_OP_CALL] = WF_INL_OP_LOOK | WF_INL_OP_MORE,
     [WF_IR_OP_CALL_IND] = WF_INL_OP_LOOK | WF_INL_OP_MORE,
-    [WF_IR_OP_CALL_HELPER] = WF_INL_OP_LOOK | WF_INL_OP_MORE,
+    [WF_IR_OP_SYSCALL] = WF_INL_OP_LOOK | WF_INL_OP_MORE,
     [WF_IR_OP_INDIRECT_BR] = WF_INL_OP_STAYS,
     [WF_IR_OP_RET] = WF_INL_OP_RET,
 };
@@ -1490,7 +1504,7 @@ static uint32_t wf_inl_copy_call(WfB1FnCtx* fc, WfInlBody* b, uint32_t i, uint32
         {
             callee = direct || !one ? callee : wf_inl_value(fc, b, in.op0);
             ssa->call_arg_count = at + count;
-            const uint32_t described = in.op != WF_IR_OP_CALL_HELPER ? ax.meta >> BUSTER_WF_IR_CALL_ABI_SHIFT : 0u;
+            const uint32_t described = in.op != WF_IR_OP_SYSCALL ? ax.meta >> BUSTER_WF_IR_CALL_ABI_SHIFT : 0u;
             if (described != 0u)
             {
                 const uint32_t pool = wf_inl_copy_pool(fc, g, described - 1u, aggregates);
@@ -1514,7 +1528,7 @@ static uint32_t wf_inl_copy_row(WfB1FnCtx* fc, WfInlBody* b, uint32_t i, uint32_
     uint64_t value = 0u;
     bool address = false;
     uint32_t id = BUSTER_WF_IR_VAL_NONE;
-    if (in.op == WF_IR_OP_CALL || in.op == WF_IR_OP_CALL_IND || in.op == WF_IR_OP_CALL_HELPER)
+    if (in.op == WF_IR_OP_CALL || in.op == WF_IR_OP_CALL_IND || in.op == WF_IR_OP_SYSCALL)
     {
         id = wf_inl_copy_call(fc, b, i, depth, inner);
     }
@@ -1976,7 +1990,7 @@ static bool wf_inl_judge(WfB1ModuleCtx* mc, uint32_t fi, const WfOptFunc* g)
             const uint32_t r = i + (uint32_t)_tzcnt_u32(look);
             const WfOptInst* const in = &g->insts[r];
             bytes += in->op == WF_IR_OP_ALLOCA ? wf_ir_aux_lo(g->aux[r].imm_u64) : 0u;
-            calls += in->op == WF_IR_OP_CALL || in->op == WF_IR_OP_CALL_IND || in->op == WF_IR_OP_CALL_HELPER ? 1u : 0u;
+            calls += in->op == WF_IR_OP_CALL || in->op == WF_IR_OP_CALL_IND ? 1u : 0u;
             // The code of one that calls itself stays, and that is where its calls are. A two-way phi has rows that B1 made for it in the blocks
             // before.
             ok = (in->op != WF_IR_OP_CALL || always || g->aux[r].alias_id != g->sym_id) && (in->op != WF_IR_OP_ALLOCA || in->op0 == BUSTER_WF_IR_VAL_NONE) &&

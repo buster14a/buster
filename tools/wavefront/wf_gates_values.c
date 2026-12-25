@@ -68,6 +68,8 @@ struct WfVlUnit
 // (#5761's merge-queue fuzz campaign).
 // line_marker.c checks GNU line markers `# N "file" [flags]` in the main file and in an included header against
 // clang (#5613).
+// directive_name.c has null directives, blanks and splices around macro names, the forms of a parameter list and names that
+// are no identifiers in skipped groups, beside the directive name refusal rows (#6340).
 // directive_text.c puts strings in #line, in #include through a macro and in spliced #if and #elif lines, whose text
 // is copied to a buffer before it is lexed (#6240).
 // numeric_literals.c holds valid C17 constants beside #5719's malformed shapes and malformed pp-numbers kept only in
@@ -116,11 +118,18 @@ struct WfVlUnit
 // packed_bitfield.c holds char, short, int and long bit-fields of packed structs whose bits cross the end of their
 // unit: each is read and written in full, never past its last byte, which its harness puts before a PROT_NONE page
 // (#5558).
+// return_bounds.c returns structures of 1 to 16 bytes in general registers from either end of a page between two PROT_NONE ones:
+// no load may leave the structure (#6257). The opt gate runs it through buster-wf-opt -O2, too. The check of its object below wants
+// each byte loaded once, as a volatile object's must be, and an _Atomic object of up to 8 bytes in one load.
 // record_layout.c holds structs and unions whose members are nested, anonymous or bit-fields, with packed, `aligned`
 // and `#pragma pack`: sizes, alignments, offsets, initializers and values passed to and from clang's main (#6117, #6118,
 // #6119); checked at every tile target too.
 // bitfield_bounds.c reads and writes bit-fields of packed structs and unions whose bits need one to seven bytes, fewer
 // than their type's unit has, right before a PROT_NONE page: no access may leave the record (#6006). Every tile target too.
+// bitfield_neighbours.c does the same with the member before a run of bit-fields, or behind it, on a page without access:
+// no access may leave the run (#6255). Every tile target too.
+// bitfield_cond.c has a bit-field of each width as the condition of `if`, `while`, `for` and `do`, with each of its bits
+// alone set (#6260). Every tile target too.
 // call_conversion.c checks ordinary function calls through function pointers convert each argument to the parameter
 // types of variables, struct members, array elements, callback parameters, typedefs, dereferences and address-of
 // expressions, including variadic, struct-returning and long double calls (#5586); checked at every tile target too.
@@ -221,6 +230,8 @@ struct WfVlUnit
 // constraints over the scalar, pointer, floating, struct and vector types and storage classes, crossed and named ties,
 // one evaluation of each operand in order, bit-fields, register variables and the Linux and benchmark idioms; at every
 // tile target too. The forms outside it are refused, below.
+// syscalls.c makes system calls as musl's headers write them, with zero to six arguments, and reads the thread pointer (#6094).
+// asm_atomics.c has musl's other templates (#6094): the atomics, in four threads too, bit scans, and the mathematics' SSE instructions.
 // memb_sat.c saturates the 32,768-slot eng->members table with 42,000 struct fields (600 x 70) and verifies exact
 // offsets after member_l1 eviction across pre-, boundary-, and post-saturation structs (#5487).
 // unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
@@ -238,6 +249,7 @@ struct WfVlUnit
 // lies outside them, also in initializers longer than a tile, whose objects are the same at every tile target.
 // open_array_types.c declares types inside an initializer that is read twice; its object must be that of the same arrays
 // with sizes, which are read once, and both units' objects must be the same from a batch.
+// for_extension_gnu.c, against gcc, has `__extension__` in front of the declaration that starts a `for`, which clang refuses.
 // open_array_gnu.c, compiled by wavefront and by gcc, has compound literals with a flexible array member, which gcc
 // accepts and clang refuses. Its block-scope static objects are wavefront's own extension, which neither accepts: their
 // values are the fixture's, and no evidence of conformance.
@@ -286,6 +298,9 @@ struct WfVlUnit
 // brace-enclosed strings for declared and unsized arrays (file-scope, static locals, automatic, nested members and rows
 // with trailing commas, and compound literals), the address of a string literal, and mixed floating/integer constant
 // expressions converted only after evaluation.
+// long_tokens.c has names that differ behind their 255th character only, and `#`, `##` and __FILE__ on both sides of the
+// preprocessor's buffers of 256, 1,024 and 4,096 bytes and far beyond them (#5971, #6175). Names of
+// 65,535 characters, whose length just fits its 16 bits, are written by wf_vl_long_names.
 // long_string.c initializes character arrays from literals of more than 4,096 characters (one long literal,
 // concatenated pieces, escapes, a universal character name cut by the array's end, wide), unsized, larger and
 // shorter, at file scope, as locals and as struct members (#5606).
@@ -310,7 +325,8 @@ struct WfVlUnit
 // declared_scope.c has variables that only their declaration defines, and labels that enter their scope behind it (#5601).
 // homes_start.c has loops with more variables than registers, which one block writes together: in pairs from one constant, as
 // copies, and with addresses of local arrays, and a switch on a constant among them (#5601).
-// pragma_in_body.c has `#pragma STDC` and `#pragma pack` inside functions (#6124), at every tile target too.
+// pragma_in_body.c has `#pragma STDC` and `#pragma pack` inside functions (#6124), and declarations after them (#6139), at every
+// tile target too.
 // omitted_init.c has `c ?: b` in floating and address initializers (#6101), at every tile target too.
 // case_conditional.c has case labels with a `?:` in them (#6079), at every tile target too, where the optimizer ended the
 // label at the first colon, and `c ?: b` in integer constants, which neither compiler read.
@@ -325,7 +341,7 @@ struct WfVlUnit
 // results of every kind of type, names the caller shares, and bodies that stay calls. always_inline_needed.c makes them C17
 // inline definitions without an external one, as always_inline_c99.c's are, which have loops and early returns: those
 // programs link only if every call is expanded, as does always_inline_scope.c, whose bodies close blocks in the scope of the
-// caller's cleanup variables and have arrays of variable length (#5560). All at every tile target.
+// caller's cleanup variables and tags (#6199) and have arrays of variable length (#5560). All at every tile target.
 // generic_const.c puts _Generic in constant expressions of every kind (#6052), at every tile target too; a selection whose
 // result expression is no constant, or that picks nothing, is refused.
 // sizeof_operand.c gives sizeof and _Alignof operands that go on after their parentheses, `sizeof (a)[i]` (#5989), in
@@ -365,7 +381,10 @@ struct WfVlUnit
 // forms, members, array elements, pointer dereferences and shared globals across four pthreads, floating operands on
 // integer objects, seq_cst stores, and a store-buffering litmus test that plain stores fail. atomic_paths.c reaches an
 // `_Atomic` scalar of each kind by eleven kinds of expression and in inlined functions; wf_opt_atomic reads the locks from its
-// object (#6229).
+// object (#6229). compare_exchange.c has __atomic_compare_exchange_n at every width, which writes `*expected` only when it
+// fails (#6259), with operands, arguments and stepped variables that wait for its value.
+// volatile_unused.c has volatile objects whose value nobody uses, in 131 functions (#6230): its main closes the objects' pages and prints every
+// access of each function in order.
 // narrow_call_callee.c and narrow_call_caller.c are the two sides of calls with _Bool, char and short parameters and
 // results (#5557, #5669): the caller extends each such argument to 32 bits by the parameter's type and each such result
 // from al or ax, direct, variadic and through pointers, in registers and on the stack. Each file is built by wavefront,
@@ -451,18 +470,24 @@ static const WfVlUnit wf_vl_units[] = {
     { "anon_member", false },
     { "array_param", true },
     { "array_typedef_ptr", false },
+    { "asm_atomics", true },
     { "assign_operand", true },
     { "attr_cleanup", true },
     { "attr_init", true },
     { "atomic_layout", true },
     { "atomic_paths", false },
     { "atomic_rmw", false },
+    { "compare_exchange", false },
     { "auto_type", true },
     { "baseline_isa", true },
     { "bitfield_bounds", true },
+    { "bitfield_neighbours", true },
+    { "bitfield_cond", true },
     { "bitfield_promote", true },
     { "bool_conversion", false },
     { "builtins", false },
+    { "builtin_convert", true },
+    { "builtin_types", true },
     { "brace_depth", true },
     { "enum_scope", true },
     { "enum_type", true },
@@ -473,6 +498,8 @@ static const WfVlUnit wf_vl_units[] = {
     { "case_range", false },
     { "comma_inside", true },
     { "complex", true },
+    { "complex_fold", true },
+    { "const_arith", true },
     { "const_fold", true },
     { "const_ptr", true },
     { "const_ptr_addr", true },
@@ -494,6 +521,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "deep_operand", true },
     { "dense", true },
     { "digraph", true },
+    { "directive_name", true },
     { "directive_text", true },
     { "edge_borrow", false },
     { "elide", true },
@@ -505,6 +533,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "expr_types", true },
     { "float128", true },
     { "float_init", true },
+    { "float_once", true },
     { "fn_declarators", true },
     { "fn_designator", true },
     { "fn_typedef", true },
@@ -544,6 +573,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "long_double", true },
     { "long_double_conv", true },
     { "long_string", false },
+    { "long_tokens", true },
     { "macro_nest", true },
     { "memb_sat", false },
     { "nan_fold", true },
@@ -567,6 +597,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "record_layout", true },
     { "request_align", false },
     { "returns_twice", true },
+    { "return_bounds", false },
     { "return_expressions", false },
     { "scalar_excess", true },
     { "sizeof_operand", true },
@@ -614,6 +645,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "stream_self", true },
     { "string_value", true },
     { "switch_table", true },
+    { "syscalls", true },
     { "t1l_pp", true },
     { "tag_scope", true },
     { "ternary_wide", false },
@@ -633,11 +665,13 @@ static const WfVlUnit wf_vl_units[] = {
     { "vector_div", true },
     { "vector_divmod", true },
     { "vector_mul", true },
+    { "x86_builtins", true },
     { "wide", false },
     { "zero_fill", true },
     { "vla_align", true },
     { "vla_scope", true },
     { "vla_types", true },
+    { "volatile_unused", true },
 };
 
 // ---------------------------------------------------------------------------
@@ -1544,7 +1578,6 @@ static const WfVlRow wf_vl_address[] = {
     { "int x = ({ 3; });", NULL, false },
     { "int g(int); int x = g(3);", NULL, false },
     { "double g(void); double x = 1 ? 1 : g();", NULL, false },
-    { "long x = 1 ? 1 : arr[1] * 0.5;", NULL, false },
     { "_Thread_local int t; _Thread_local int* p = &t;", NULL, false },
     { "_Thread_local int t[2]; _Thread_local int* p = t;", NULL, false },
     { "_Thread_local int t[2]; int* p = t + 1;", NULL, false },
@@ -1786,6 +1819,144 @@ static const WfVlRow wf_vl_stray[] = {
     { "#if 1 \032\n#endif", NULL, false },
 };
 
+static const WfVlRow wf_vl_directive_name[] = {
+    { "#@", NULL, false },
+    { "# @", NULL, false },
+    { "#/**/`", NULL, false },
+    { "#\\\n@", NULL, false },
+    { "  #!", NULL, false },
+    { "#\001", NULL, false },
+    { "#.", NULL, false },
+    { "#\"a\"", NULL, false },
+    { "#$", NULL, false },
+    { "#\303\251", NULL, false },
+    { "#\\u00e9", NULL, false },
+    { "int a;\n#@ define X 1", NULL, false },
+    { "#if 1\n#else\n#endif\n#-", NULL, false },
+    { "#define@Z 1", NULL, false },
+    { "#define @ 1", NULL, false },
+    { "#define\t\001 1", NULL, false },
+    { "#define 1X 1", NULL, false },
+    { "#define \"a\" 1", NULL, false },
+    { "#define (X) 1", NULL, false },
+    { "#define \\@ 1", NULL, false },
+    { "#define /**/ @ 1", NULL, false },
+    { "#define", NULL, false },
+    { "#define ", NULL, false },
+    { "#define // c", NULL, false },
+    { "#define /* c */", NULL, false },
+    { "#define @ /* a comment that carries the line past the 64 bytes that the fast path loads */ 1", NULL, false },
+    { "#define 1X /* a comment that carries the line past the 64 bytes that the fast path loads */ 1", NULL, false },
+    { "#define$Z 1", NULL, false },
+    { "#undef@Z", NULL, false },
+    { "#undef @", NULL, false },
+    { "#undef\t\001", NULL, false },
+    { "#undef 1X", NULL, false },
+    { "#undef \"a\"", NULL, false },
+    { "#undef (X)", NULL, false },
+    { "#undef \\@", NULL, false },
+    { "#undef /**/ @", NULL, false },
+    { "#undef", NULL, false },
+    { "#undef ", NULL, false },
+    { "#undef // c", NULL, false },
+    { "#undef /* c */", NULL, false },
+    { "#undef @ /* a comment that carries the line past the 64 bytes that the fast path loads */", NULL, false },
+    { "#undef 1X /* a comment that carries the line past the 64 bytes that the fast path loads */", NULL, false },
+    { "#undef$Z", NULL, false },
+    { "#ifdef@Z\n#endif", NULL, false },
+    { "#ifdef @\n#endif", NULL, false },
+    { "#ifdef\t\001\n#endif", NULL, false },
+    { "#ifdef 1X\n#endif", NULL, false },
+    { "#ifdef \"a\"\n#endif", NULL, false },
+    { "#ifdef (X)\n#endif", NULL, false },
+    { "#ifdef \\@\n#endif", NULL, false },
+    { "#ifdef /**/ @\n#endif", NULL, false },
+    { "#ifdef\n#endif", NULL, false },
+    { "#ifdef \n#endif", NULL, false },
+    { "#ifdef // c\n#endif", NULL, false },
+    { "#ifdef /* c */\n#endif", NULL, false },
+    { "#ifdef @ /* a comment that carries the line past the 64 bytes that the fast path loads */\n#endif", NULL, false },
+    { "#ifdef 1X /* a comment that carries the line past the 64 bytes that the fast path loads */\n#endif", NULL, false },
+    { "#ifdef$Z\n#endif", NULL, false },
+    { "#ifndef@Z\n#endif", NULL, false },
+    { "#ifndef @\n#endif", NULL, false },
+    { "#ifndef\t\001\n#endif", NULL, false },
+    { "#ifndef 1X\n#endif", NULL, false },
+    { "#ifndef \"a\"\n#endif", NULL, false },
+    { "#ifndef (X)\n#endif", NULL, false },
+    { "#ifndef \\@\n#endif", NULL, false },
+    { "#ifndef /**/ @\n#endif", NULL, false },
+    { "#ifndef\n#endif", NULL, false },
+    { "#ifndef \n#endif", NULL, false },
+    { "#ifndef // c\n#endif", NULL, false },
+    { "#ifndef /* c */\n#endif", NULL, false },
+    { "#ifndef @ /* a comment that carries the line past the 64 bytes that the fast path loads */\n#endif", NULL, false },
+    { "#ifndef 1X /* a comment that carries the line past the 64 bytes that the fast path loads */\n#endif", NULL, false },
+    { "#ifndef$Z\n#endif", NULL, false },
+    { "#define A 1\n#define B 2\n#define 1C 3\n#define D 4", NULL, false },
+    { "#define A 1\n#define B 2\n#define F(a b) 1\n#define D 4", NULL, false },
+    { "#define F(a@) 1", NULL, false },
+    { "#define F(@) 1", NULL, false },
+    { "#define F(1) 1", NULL, false },
+    { "#define F(1a) 1", NULL, false },
+    { "#define F(a b) 1", NULL, false },
+    { "#define F(a,) 1", NULL, false },
+    { "#define F(a,,b) 1", NULL, false },
+    { "#define F(,) 1", NULL, false },
+    { "#define F(a,@) 1", NULL, false },
+    { "#define F(\"a\") 1", NULL, false },
+    { "#define F(a(b)) 1", NULL, false },
+    { "#define F(a.b) 1", NULL, false },
+    { "#define F(..) 1", NULL, false },
+    { "#define F(a,..) 1", NULL, false },
+    { "#define F(...,a) 1", NULL, false },
+    { "#define F(... a) 1", NULL, false },
+    { "#define F(a...,b) 1", NULL, false },
+    { "#define F(a /* c */ b) 1", NULL, false },
+    { "#define F(a\\\n b) 1", NULL, false },
+    { "#define F(a,\\@) 1", NULL, false },
+    { "#define F(", NULL, false },
+    { "#define F(a", NULL, false },
+    { "#define F(a,", NULL, false },
+    { "#define F(a // )", NULL, false },
+    { "#define F(a\n)", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n)", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n)", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n)", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n)", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,@) 1", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,@) 1", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,@) 1", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,@) 1", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,) 1", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,) 1", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,) 1", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,) 1", NULL, false },
+    { "#define F(a,b\nint y = (1);", NULL, false },
+    { "#define F(\n)", NULL, false },
+    { "#define F(...", NULL, false },
+    { "#define F(p0,p1,p2,p3,p4,p5,p6,p7,p8,p9,p10,p11,p12,p13,p14,p15,p16,p17,p18,p19,p20,p21,p22,p23,p24,p25,p26,p27,p28,p29,@) 1", NULL, false },
+    { "#1x", NULL, false },
+    { "#line", NULL, false },
+    { "#line 1x", NULL, false },
+    { "#line X", NULL, false },
+    { "#line -1", NULL, false },
+};
+
+// No newline follows any of these: the file ends in the directive.
+static const WfVlRow wf_vl_directive_end[] = {
+    { "#@", NULL, false },
+    { "#define", NULL, false },
+    { "#ifdef", NULL, false },
+    { "#undef @", NULL, false },
+    { "#define F(", NULL, false },
+    { "#define F(a", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", NULL, false },
+};
+
 static const WfVlRow wf_vl_line_open[] = {
     { "#line 7 \"\\\\", NULL, false },
     { "#line 7 \"ab\nint x;\n", NULL, false },
@@ -1832,6 +2003,14 @@ static const WfVlRow wf_vl_asm[] = {
     { "void f(long *p) { __asm__ volatile(\"lock ; incl %0\" : \"=m\"(*p) : \"m\"(*p) : \"memory\"); }", "lock ; incl %0", false },
     { "short f(short x) { short r; __asm__(\"bsf %1,%0\" : \"=r\"(r) : \"r\"(x)); return r; }", "bsf %1,%0", false },
     { "long f(long n, long x) { long r; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(x) : \"rcx\", \"r11\", \"memory\"); return r; }", "syscall", false },
+    { "long f(long n, long x, long y) { long r; register long r10 __asm__(\"r10\") = x; register long r8 __asm__(\"r8\") = y; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r8), \"r\"(r10) : \"rcx\", \"r11\", \"memory\"); return r; }", "syscall", false },
+    { "long f(long n, long x) { long r; register long v __asm__(\"r12\") = x; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(v) : \"rcx\", \"r11\", \"memory\"); return r; }", "syscall", false },
+    { "long f(long n, long x) { long r; register long r10 __asm__(\"r10\") = x; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r10 + 1) : \"rcx\", \"r11\", \"memory\"); return r; }", "syscall", false },
+    { "long f(long n) { char b[8] = { 0 }; long r; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(b), \"d\"(8L) : \"rcx\", \"r11\", \"memory\"); return r; }", "syscall", false },
+    { "long f(long n) { __asm__ volatile(\"syscall\" : \"+a\"(n) : : \"rcx\", \"r11\", \"memory\"); return n; }", "syscall", false },
+    { "long f(long n) { __asm__ goto(\"syscall\" : : \"a\"(n) : \"rcx\", \"r11\", \"memory\" : done); n += 1; done: return n; }", "syscall", false },
+    { "int f(void) { int r; __asm__(\"mov %%fs:0,%0\" : \"=r\"(r)); return r; }", "mov %%fs:0,%0", false },
+    { "long f(long x) { long r; __asm__(\"mov %%fs:0,%0\" : \"=r\"(r) : \"r\"(x)); return r; }", "mov %%fs:0,%0", false },
     { "unsigned f(void) { unsigned a, b, c; __asm__ volatile(\"cpuid\" : \"=a\"(a), \"=b\"(b), \"=c\"(c) : \"a\"(0u) : \"rdx\"); return a ^ b ^ c; }", "cpuid", false },
     { "void f(int x) { __asm__ volatile(\"pause\" : : \"r\"(x)); }", "pause", false },
     { "void f(void) { __asm__ goto(\"pause\" : : : : done); done:; }", "pause", false },
@@ -2060,6 +2239,11 @@ static const WfVlGroup wf_vl_groups[] = {
     // '@', '`', '\\', a control byte (#5914), or a '#' or '%:' that starts no directive (#5912), in active code, a used macro's body, a macro argument
     // that survives, or a #if line (#5450). stray.c has the places where clang accepts them.
     { "stray", BUSTER_WF_VL_ROWS(wf_vl_stray), .pattern = "stray ('(.|%:)'|control character) in program" },
+    // A directive's name, macro name, parameter or line number that is missing or none (#6340). directive_name.c has the valid neighbours.
+    { "directive name", BUSTER_WF_VL_ROWS(wf_vl_directive_name),
+      .pattern = "invalid preprocessing directive|macro name (missing|must be an identifier)|macro parameter list|#line directive requires" },
+    { "directive name at the file's end", BUSTER_WF_VL_ROWS(wf_vl_directive_end),
+      .pattern = "invalid preprocessing directive|macro name (missing|must be an identifier)|macro parameter list", .suffix = "" },
     // A #line filename that does not close on its line (at the end of the file, before a newline, after an escaped backslash):
     // it was scanned to the source arena's capacity, and a batch or the fuzzer's reused engine then decoded it over its own
     // source (#5761's merge-queue fuzz campaign).
@@ -2195,7 +2379,7 @@ static void wf_vl_unit(WfFx* fx, uint32_t index)
     const char* const clang_exe = wf_dr_at(fx, "clang");
     const char* const wf_exe = wf_dr_at(fx, "wf");
     const char* const contract = strcmp(name, "float_init") == 0 ? "-ffp-contract=off" : NULL;
-    if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-w", "-c", src, "-o", clang_o, contract), name) &&
+    if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-O0", "-w", "-c", src, "-o", clang_o, contract), name) &&
         wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-w", "-c", main_c, "-o", main_o), name) &&
         wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-pthread", main_o, clang_o, "-lm", "-o", clang_exe), name) &&
         wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", "-w", src, "-o", wf_o), name) &&
@@ -2455,6 +2639,7 @@ static void wf_vl_differentials(WfFx* fx)
     wf_vl_differential(fx, "char_raw", wf_dr_at(fx, "char_raw.c"), BUSTER_WF_VL_SOURCE(fx, "extra/char_raw_main.c"), NULL, "-pthread", NULL);
     // IEEE binary128 spellings clang does not accept (#5600), and `++` and `--` on vectors, which it refuses in C (#6038).
     wf_vl_against_gcc(fx, "float128_gnu", BUSTER_WF_VL_SOURCE(fx, "float128_gnu.c"));
+    wf_vl_against_gcc(fx, "for_extension_gnu", BUSTER_WF_VL_SOURCE(fx, "for_extension_gnu.c"));
     wf_vl_against_gcc(fx, "init_range_gnu", BUSTER_WF_VL_SOURCE(fx, "init_range_gnu.c"));
     wf_vl_against_gcc(fx, "open_array_gnu", BUSTER_WF_VL_SOURCE(fx, "open_array_gnu.c"));
     wf_vl_against_gcc(fx, "vector_incdec", BUSTER_WF_VL_SOURCE(fx, "extra/vector_incdec.c"));
@@ -3222,6 +3407,138 @@ static void wf_vl_static_linkage(WfFx* fx)
     }
 }
 
+// A name of LENGTH characters that starts with PREFIX, which may be a `#define`, and ends in LAST.
+static void wf_vl_long_name(FILE* fp, const char* prefix, uint32_t length, char last)
+{
+    const size_t name = strlen(prefix) - (strrchr(prefix, ' ') != NULL ? (size_t)(strrchr(prefix, ' ') + 1 - prefix) : 0u);
+    fputs(prefix, fp);
+    wf_vl_repeat(fp, "n", length - (uint32_t)name - 1u);
+    fputc(last, fp);
+}
+
+// Names of 65,535 characters, the most that an identifier may have (#5971): two each of objects, static objects and macros that
+// differ in the last one only, written in the source and in a header that every unit includes twice, with a guard as long. A
+// unit alone, in a batch, in one without the preamble pool and in reverse gives one object. clang compiles the harness, so
+// the program links and prints the right values only if the symbols' names are whole.
+static void wf_vl_long_names(WfFx* fx)
+{
+    enum
+    {
+        BUSTER_WF_VL_LONGEST = 65535,
+    };
+    static const char* const names[3] = { "long_a", "long_b", "long_c" };
+    static const char* const files[5] = { "long_a.c", "long_b.c", "long_c.c", "long.h", "long_main.c" };
+    char where[BUSTER_WF_FX_PATH];
+    snprintf(where, sizeof(where), "%s", wf_dr_at(fx, "long"));
+    wf_dr_mkdir(fx, "long");
+    wf_dr_mkdir(fx, "cold");
+    wf_dr_mkdir(fx, "clang");
+    bool ok = true;
+    for (uint32_t file = 0u; file < 5u && ok; file += 1u)
+    {
+        FILE* const fp = fopen(wf_dr_at(fx, "long/%s", files[file]), "wb");
+        ok = wf_fx_need(fx, fp != NULL ? 0 : 1, "writing a unit of long names");
+        for (uint32_t pair = 0u; pair < 2u && ok; pair += 1u)
+        {
+            const char last = pair == 0u ? 'x' : 'y';
+            if (file == 3u)
+            {
+                wf_vl_long_name(fp, pair == 0u ? "#ifndef G" : "#define G", BUSTER_WF_VL_LONGEST, 'x');
+                wf_vl_long_name(fp, "\n#define M", BUSTER_WF_VL_LONGEST, last);
+                fprintf(fp, " %u\nstatic int ", 5u + pair);
+                wf_vl_long_name(fp, "s", BUSTER_WF_VL_LONGEST, last);
+                fprintf(fp, " = %u;\n", 7u + pair);
+            }
+            else
+            {
+                fputs(file == 0u ? "int " : "extern int ", fp);
+                wf_vl_long_name(fp, "e", BUSTER_WF_VL_LONGEST, last);
+                fprintf(fp, file == 0u ? " = %u;\n" : ";\n", 1u + pair);
+            }
+        }
+        if (ok && file == 3u)
+        {
+            // `#` of 6,000 characters, too.
+            fputs("#define TEXT(...) #__VA_ARGS__\nstatic const char text[] = TEXT(", fp);
+            for (uint32_t i = 0u; i < 4u; i += 1u)
+            {
+                fputs(" \"", fp);
+                wf_vl_repeat(fp, "q", 1500u);
+                fputs("\"", fp);
+            }
+            fputs(");\n#endif\n", fp);
+        }
+        else if (ok)
+        {
+            // Each name twice, so that the second is looked up.
+            static const char* const starts[3] = { "e", "s", "M" };
+            fprintf(fp, file < 3u ? "#include \"long.h\"\n#include \"long.h\"\nint f%u(int i)\n{\n    return i == 99 ? %u" : "int printf(const char*, ...);\nint f0(int), f1(int), f2(int);\nint main(void)\n{\n    printf(\"%%d %%d", file, file);
+            for (uint32_t use = 0u; use < 12u && file < 3u; use += 1u)
+            {
+                fprintf(fp, " : i == %u ? ", use);
+                wf_vl_long_name(fp, starts[use % 6u / 2u], BUSTER_WF_VL_LONGEST, use % 2u == 0u ? 'x' : 'y');
+            }
+            if (file < 3u)
+            {
+                fputs(" : (int)sizeof(text) + text[5000];\n}\n", fp);
+            }
+            else
+            {
+                fputs("\\n\", ", fp);
+                wf_vl_long_name(fp, "e", BUSTER_WF_VL_LONGEST, 'x');
+                fputs(", ", fp);
+                wf_vl_long_name(fp, "e", BUSTER_WF_VL_LONGEST, 'y');
+                fputs(");\n    for (int i = 0; i < 13; i++) printf(\"%d%d%d \", f0(i), f1(i), f2(i));\n    return 0;\n}\n", fp);
+            }
+        }
+        if (fp != NULL)
+        {
+            fclose(fp);
+        }
+    }
+    ok = ok && wf_vl_batch(fx, "long names, a batch", "pool", "", where, names, 3u, false) &&
+         wf_vl_batch(fx, "long names, a batch in reverse", "rev", "", where, names, 3u, true) &&
+         wf_vl_batch(fx, "long names, a batch without the pool", "nopool", "--no-preamble-pool", where, names, 3u, false);
+    for (uint32_t i = 0u; i < 3u && ok; i += 1u)
+    {
+        ok = wf_dr_need(fx, names[i], fx->cc, "", "-w -c long/%s.c -o cold/%s.o", names[i], names[i]) &&
+             wf_dr_need(fx, names[i], fx->clang, "", "-w -c long/%s.c -o clang/%s.o", names[i], names[i]);
+    }
+    if (ok)
+    {
+        wf_vl_same_as_cold(fx, "pool", "cold", names, 3u);
+        wf_vl_same_as_cold(fx, "rev", "cold", names, 3u);
+        wf_vl_same_as_cold(fx, "nopool", "cold", names, 3u);
+        if (wf_dr_need(fx, "long_main.c", fx->clang, "", "-w -c long/long_main.c -o main.o") &&
+            wf_dr_need(fx, "linking clang's long names", fx->clang, "", "main.o clang/long_a.o clang/long_b.o clang/long_c.o -o want") &&
+            wf_dr_need(fx, "linking long names", fx->clang, "", "main.o pool/long_a.o pool/long_b.o pool/long_c.o -o got"))
+        {
+            wf_vl_same_programs(fx, "long names", wf_dr_at(fx, "want"), wf_dr_at(fx, "got"),
+                                "1 2\n111 222 777 888 555 666 111 222 777 888 555 666 612561256125 ", NULL);
+        }
+    }
+    // One character more, from the source and from `##`, which doubles 16 characters twelve times.
+    FILE* const fp = fopen(wf_dr_at(fx, "too_long.c"), "wb");
+    if (wf_fx_need(fx, fp != NULL ? 0 : 1, "writing too_long.c"))
+    {
+        fputs("#define P_(a, b) a##b\n#define P(a, b) P_(a, b)\n#define A4 a123456789abcdef\n", fp);
+        for (uint32_t i = 5u; i < 17u; i += 1u)
+        {
+            fprintf(fp, "#define A%u P(A%u, A%u)\n", i, i - 1u, i - 1u);
+        }
+        fputs("#ifdef PASTED\nint A16 = 1;\n#else\n", fp);
+        wf_vl_long_name(fp, "int a", BUSTER_WF_VL_LONGEST + 1u, 'x');
+        fputs(" = 1;\n#endif\n", fp);
+        fclose(fp);
+        static const char* const options[2] = { "-UPASTED", "-DPASTED" };
+        for (uint32_t i = 0u; i < 2u; i += 1u)
+        {
+            wf_vl_clang(fx, "a name of 65,536 characters", wf_dr_at(fx, "too_long.c"), options[i], true);
+            wf_vl_refuse(fx, "a name of 65,536 characters", wf_dr_at(fx, "too_long.c"), options[i], NULL, "more than 65535 characters", NULL, 0u);
+        }
+    }
+}
+
 // C99 6.7.4p7 inline definitions in ordinary multi-TU fixtures (#5605).
 static void wf_vl_inline_linkage(WfFx* fx)
 {
@@ -3800,6 +4117,113 @@ static void wf_vl_instructions(WfFx* fx)
     wf_fx_free(&dis);
 }
 
+// The bytes that a load moves into REGISTER, by the instruction's name or the register's.
+static uint32_t wf_vl_load_size(const char* instruction, const char* reg)
+{
+    static const struct
+    {
+        const char* name;
+        uint32_t size;
+    } known[] = { { "movzb", 1u }, { "movzw", 2u }, { "movss", 4u }, { "movsd", 8u }, { "movups", 16u }, { "movdqu", 16u }, { "movaps", 16u }, { "movdqa", 16u } };
+    uint32_t size = 0u;
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(known) && size == 0u; i += 1u)
+    {
+        size = strncmp(instruction, known[i].name, strlen(known[i].name)) == 0 ? known[i].size : 0u;
+    }
+    const bool half = strncmp(reg, "%e", 2u) == 0 || reg[strlen(reg) - 1u] == 'd';
+    return size != 0u ? size : (half ? 4u : 8u);
+}
+
+// What FUNCTION loads after its last store, but for the registers that it gives back, must be SIZE bytes in a row, each once and
+// the first at AT unless that is negative, in one load where the object is ATOMIC (#6257).
+static void wf_vl_need_bytes(WfFx* fx, const WfFxLines* dis, const char* function, int32_t at, uint32_t size, bool atomic)
+{
+    uint32_t from;
+    uint32_t to;
+    if (wf_vl_function(fx, dis, function, &from, &to))
+    {
+        char place[64] = "";
+        long low = 0;
+        long high = 0;
+        uint32_t bytes = 0u;
+        uint32_t loads = 0u;
+        bool same = true;
+        for (uint32_t i = from; i < to; i += 1u)
+        {
+            const char* const tab = strrchr(dis->line[i], '\t');
+            const char* const code = tab != NULL ? tab + 1 : dis->line[i];
+            const char* const open = strchr(code, '(');
+            const char* const close = open != NULL ? strstr(open, "),%") : NULL;
+            if (open != NULL && (close == NULL || code[strlen(code) - 1u] == ')'))
+            {
+                bytes = 0u; // a store: what came before it was read for it
+                loads = 0u;
+            }
+            else if (open != NULL && strncmp(code, "lea", 3u) != 0 && !wf_vl_matches(close, "^\\),%(rbx|r1[2-5])$"))
+            {
+                const long disp = strtol(code + strcspn(code, " ") + strspn(code + strcspn(code, " "), " "), NULL, 16);
+                const uint32_t n = wf_vl_load_size(code, close + 2);
+                char base[64];
+                snprintf(base, sizeof(base), "%.*s", (int)(close - open), open);
+                same = loads == 0u || (same && strcmp(base, place) == 0);
+                snprintf(place, sizeof(place), "%s", base);
+                low = loads == 0u || disp < low ? disp : low;
+                high = loads == 0u || disp + (long)n > high ? disp + (long)n : high;
+                bytes += n;
+                loads += 1u;
+            }
+        }
+        // As many bytes as from the first to the last: none twice, if none is missing. A missing one would show in the value.
+        if (!same || bytes != size || high - low != (long)size || (at >= 0 && low != at) || (atomic && loads != 1u))
+        {
+            wf_fx_fail(fx, "%s loads %u bytes from %ld to %ld of an object in %u loads, not each of its %u once%s", function, bytes, low, high, loads, size, atomic ? " and at once" : "");
+        }
+    }
+}
+
+// return_bounds.c's returned values, by where they are.
+static void wf_vl_returned_bytes(WfFx* fx)
+{
+    static const struct
+    {
+        const char* type;
+        uint32_t size;
+        bool atomic;
+    } others[] = { { "Ints", 12u, false }, { "Shorts", 10u, false }, { "Mixed", 9u, false }, { "Tail", 12u, false }, { "Union", 7u, true }, { "Bits", 3u, true }, { "Vector2", 2u, false }, { "Vector4", 4u, false } };
+    static const char* const locals[4] = { "local", "constant_local", "volatile_local", "volatile_parameter" };
+    WfFxLines dis = wf_vl_disassemble(fx, BUSTER_WF_VL_SHARED("return_bounds-wf.o"), false);
+    for (uint32_t i = 0u; i < 30u + BUSTER_WF_FX_COUNT(others); i += 1u)
+    {
+        // RbChars1 to 16, RbDouble1 to 7, RbHole1 to 7 and the others.
+        const bool other = i >= 30u;
+        const uint32_t n = i < 16u ? i + 1u : (i - 16u) % 7u + 1u;
+        const uint32_t hole = i >= 23u && !other ? 8u : 0u;
+        const uint32_t size = other ? others[i - 30u].size : (i >= 16u && i < 23u ? 8u + n : n);
+        char type[32];
+        if (other)
+        {
+            snprintf(type, sizeof(type), "%s", others[i - 30u].type);
+        }
+        else
+        {
+            snprintf(type, sizeof(type), "%s%u", i < 16u ? "Chars" : (i < 23u ? "Double" : "Hole"), n);
+        }
+        wf_vl_need_bytes(fx, &dis, wf_vl_path("rb_pointer_Rb%s", type), (int32_t)hole, size, false);
+        wf_vl_need_bytes(fx, &dis, wf_vl_path("rb_volatile_Rb%s", type), (int32_t)hole, size, false);
+        for (uint32_t k = 0u; k < 4u; k += 1u)
+        {
+            wf_vl_need_bytes(fx, &dis, wf_vl_path("rb_%s_Rb%s", locals[k], type), -1, size, false);
+        }
+        if (i < 8u || (other && others[i - 30u].atomic))
+        {
+            const uint32_t whole = size > 4u ? 8u : (size > 2u ? 4u : size);
+            wf_vl_need_bytes(fx, &dis, wf_vl_path("rb_atomic_Rb%s", type), 0, whole, true);
+            wf_vl_need_bytes(fx, &dis, wf_vl_path("rb_atomic_local_Rb%s", type), -1, whole, true);
+        }
+    }
+    wf_fx_free(&dis);
+}
+
 // narrow_call (#5557, #5669), and access widths (#5747): narrow_width.c's char and short arguments read volatile and _Atomic objects
 // whole, so its nw_ functions have no byte or word load from memory.
 static void wf_vl_narrow_calls(WfFx* fx)
@@ -4055,6 +4479,7 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_unwinding,
     wf_vl_differentials,
     wf_vl_static_linkage,
+    wf_vl_long_names,
     wf_vl_open_array,
     wf_vl_version,
     wf_vl_always_inline,
@@ -4067,6 +4492,7 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_label_differences,
     wf_vl_saved_registers,
     wf_vl_instructions,
+    wf_vl_returned_bytes,
 };
 
 // Every job that comes after the units' own: the checks, the refusals and the tile targets.

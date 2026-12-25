@@ -27,6 +27,14 @@ Part of [the wavefront guide](wavefront.md).
   and gcc `-O0`/`-O2`, and all 25 pairings, linked with clang's `variadic_long_double_main.c`, must print what
   clang `-O0` with clang `-O0` prints; both files are checked at every tile target from 16 to 80 and compiled
   under ASan+UBSan in `san`.
+- `return_bounds.c` ([#6257](https://github.com/buster14a/buster/issues/6257)): structures, unions and vectors of 1 to 16
+  bytes that are returned in `rax`, or in `rax` and `rdx`, alone or after a `double` or a hole. `wf_emit_return_eightbyte_cold`
+  loads each byte of the object once and no other: 1, 2, 4 and 8 in one load, 3, 5, 6 and 7 in two or three that don't overlap.
+  An `_Atomic` object is as large as the power of two at or above its value, and up to 8 bytes are one load. The harness puts
+  each value at the start and at the end of a page between two `PROT_NONE` ones and returns it through a pointer, an element, a
+  member, `?:`, past a `cleanup` variable (which `buster-wf-opt` leaves to this lowering), from a local, from a parameter in
+  memory, out of an expanded body with seven operands waiting in registers, and from `const`, `volatile` and `_Atomic` objects.
+  Values can't show a byte that is read twice or an object read in parts, so `wf_vl_returned_bytes` counts them in the object code.
 - `aligned_args_callee.c`, `aligned_args_caller.c` ([#6029](https://github.com/buster14a/buster/issues/6029)):
   the two sides of calls with arguments aligned to 32, 64 and 4,096 bytes, by `_Alignas`, `aligned`, a nested member,
   a union and a 32-byte vector: named and variadic, after arguments that leave a gap, more than 255 eightbytes into the
@@ -65,6 +73,19 @@ Part of [the wavefront guide](wavefront.md).
   `__builtin_nondeterministic_value` takes only its argument's type and evaluates nothing
   ([#6088](https://github.com/buster14a/buster/issues/6088)): the argument is lowered for its errors and its type, and
   then its code is taken back, so the object doesn't refer to what only the argument names.
+- `volatile_unused.c` ([#6230](https://github.com/buster14a/buster/issues/6230)): 131 functions with `volatile` and
+  `_Atomic` objects whose value nobody uses, in every kind of statement, `for` part, comma operand and cast to `void`, beside
+  assignments, calls, `&` and `sizeof`, which read nothing. The objects are on pages that `volatile_unused_main.c` closes: each
+  access faults, is noted, and runs with the pages open for that one instruction. So it prints every access in order, and a
+  read that is missing, extra or out of order shows. A wide object's instructions count once. Checked at every tile target.
+  The `cutoff_*` and `beside_*` functions are for `wf_leaves_no_read`, which decides most cases from at most 64 tokens: both
+  sides of that limit, and a volatile object beside an assignment, a call, `?:`, brackets or a block that looks like one.
+- `builtin_types.c` ([#6341](https://github.com/buster14a/buster/issues/6341),
+  [#6083](https://github.com/buster14a/buster/issues/6083)): the type of each builtin where nothing evaluates it, in `sizeof`,
+  `_Generic`, `__typeof__` and `__auto_type`, and shuffles to 63, 64 and 128 lanes, `_mm512_unpacklo_epi8`'s among them.
+- `builtin_convert.c` ([#5996](https://github.com/buster14a/buster/issues/5996)): each scalar builtin with an operand of each
+  arithmetic type, `_Complex` ones and bit-fields too, as a value, from volatile memory and deep in an expression. A builtin
+  converts it to its parameter's type, and `__builtin_expect` is a `long`.
 - `two_phase.c`: two-phase tile lowering (`bdepth==0` `FILE_SCOPE` sweep then continuous `FUNC_BODY`
   sweep), C17 ordering flush guards (`#pragma pack`, forward struct completion, K&R prototypes, globals
   and weak functions), lazy `static inline` deferral (unused, direct, transitive, address-taken and
@@ -151,6 +172,10 @@ Part of [the wavefront guide](wavefront.md).
     other function with a variably modified type takes `-O0`'s code.
   - An `always_inline` body's scopes are above `cleanup_base`, so that its blocks don't end its caller's: they ran the
     caller's cleanup functions early.
+  - The caller's tags stay too ([#6199](https://github.com/buster14a/buster/issues/6199)). A block's end drops the tags of the deeper
+    blocks, and a body's depths start at 1 again, so `wf_ai_hide_caller` puts an entry at depth 0 above the caller's, where this
+    stops. Without it a `while` in the body dropped a tag of the caller's inner block, and the caller then read another
+    `struct`'s member. The control stack is the only other state with a depth in it, and `wf_ai_statements` keeps it.
 - `edge_borrow.c` ([#6100](https://github.com/buster14a/buster/issues/6100)): loops with sixteen doubles and a vector, an
   `__int128` or a `long double` alive. Moves between spill slots on the back edge borrow a vector register, and
   `wf_b2_borrowed_width` saves all 16 bytes of it, whatever moves. It was saved at the width of the value that moves.
@@ -384,6 +409,11 @@ Part of [the wavefront guide](wavefront.md).
   multi-return, variadic, hidden `sret`, indirect calls, `cmpxchg16b`, `cpuid`, `setjmp`/`longjmp`,
   borderline-mop unflushed functions, and large flushed functions; the `values` suite checks exact prologue push counts
   via `objdump -d` and tile invariance from 16 to 80, and `san` compiles `callee_save.c` under ASan+UBSan.
+- `compare_exchange.c` ([#6259](https://github.com/buster14a/buster/issues/6259)): `__atomic_compare_exchange_n` on 1 to 16
+  bytes writes `*expected` only when it fails. After a success that memory may be another thread's, which two threads show only
+  by luck, so `expected` is also the object itself: the exchange always succeeds, and a store after it undoes it. In
+  `buster-wf-opt` the store has a block of its own (`wf_b1_begin_failed`), so operands, arguments and variables read before
+  the exchange, and stepped before it (`a++`), are also used behind that block.
 - `returns_twice.c` ([#6090](https://github.com/buster14a/buster/issues/6090)): values that only the second return of `_setjmp` needs keep
   their places in the frame while the code behind the first one fills others. Once under that name and once under one that only its
   declaration, `returns_twice`, makes known. `returns_twice_main.c` has that function, which jumps to `_setjmp`.
