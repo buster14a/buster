@@ -323,6 +323,15 @@ Part of [the wavefront guide](wavefront.md).
 - `function_name_sum.c` ([#6169](https://github.com/buster14a/buster/issues/6169)): a function's name plus a count that is 0
   at run time is the function's address, for functions that return a `double` and an `int`. The `values` suite links it with
   `-pie`, too: below 4 GB a sum that was cut to 32 bits doesn't show.
+- `attr_front.c` ([#6423](https://github.com/buster14a/buster/issues/6423)): attributes in front of a declaration in a body
+  (`aligned`, `cleanup`, `unused`, several lists, static objects, typedefs, functions), at eight depths of the stack, and those
+  that belong to a statement or a label. `buster-wf-cc` once lost all but `cleanup`.
+- `function_truth.c` ([#6423](https://github.com/buster14a/buster/issues/6423)): whether a function is there, in 31 forms
+  (`!f`, `if (f)`, `f && x`, `_Bool b = f`, `f == 0`, `f ?: g` and so on) for a function of another unit, one that is weak and
+  missing, one that is weak and there, one of the unit, a weak one of the unit, a static one, and two that the unit defines below
+  their uses. The address of one that isn't weak is never null, and both drivers know that. `references/named.txt` checks that
+  their objects then don't need the name. In 16 more forms the address is needed after a test, or the test asks for something else:
+  it is returned, called, converted to `double`, compared with 1, or in a `switch`.
 - `generic_arms.c` ([#6288](https://github.com/buster14a/buster/issues/6288)): `_Generic` with compound literals,
   statement expressions and struct types in its operand and its arms. A comma or a colon inside of a group ends no arm,
   and what follows a compound literal belongs to it: `int: (int[]){ 8, 9 }[1]`.
@@ -392,8 +401,9 @@ Part of [the wavefront guide](wavefront.md).
   designators, with nested braces, strings, floating values, expressions and packed runs among the discarded values.
   `wf_init_global_step_cold` and `wf_init_local_mem_cold` used to put the second value in the next scalar and let the
   scalar's `}` end the enclosing object, dropping every later value; `wf_init_scalar_excess_end_cold` now moves the
-  walk to the scalar's closing brace. Wavefront prints no warning. Verified at every tile target from 16 to 80 and
-  under ASan+UBSan in `san`.
+  walk to the scalar's closing brace. Excess elements of a braced array inside an object are skipped, too, and once went over
+  the members behind it (locals #5501, static objects #6423). Wavefront prints no warning. Verified at every tile target
+  from 16 to 80 and under ASan+UBSan in `san`.
 - `local_init.c` ([#5275](https://github.com/buster14a/buster/issues/5275)): local aggregate initializers in
   `wf_init_local_mem_cold`: `{0}` / `{}` / `{0L}` / `{0u}` / `{'\0'}` / `{0.0}` / `{NULL}` fast exit on nested
   structs, unions, arrays and compound literals (preserving `-0.0` sign bits and empty-struct brace-elision

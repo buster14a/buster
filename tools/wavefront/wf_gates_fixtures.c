@@ -3,7 +3,7 @@
 // The fixture suites of tests/wavefront that compile units and judge the refusal, the object or the program's output
 // (#5992), which wf_gates.c includes. Run from the repository's root:
 //   wf_gates --fixture SUITE BUSTER_WF_CC [CLANG [EXTRA]]
-// SUITE is pragma, cond, attributes (EXTRA: a buster-ld), diag (EXTRA: the pairs' report), required, pptok, sema (EXTRA:
+// SUITE is pragma, cond, attributes (EXTRA: a buster-ld, or a level for linkage.c alone), diag (EXTRA: the pairs' report), required, pptok, sema (EXTRA:
 // the driver's level, -O2), errors, names, references or tables (EXTRA: a buster-wf-opt), preamble, options or driver (EXTRA: a
 // buster-wf), target, or values. The self gate starts each as a process of its own, so that they run at once and keep their logs.
 // Each works in a temporary directory, prints FAIL lines and a summary, and exits 1 after a failure.
@@ -1431,9 +1431,8 @@ static void wf_fx_priority_batch(WfFx* fx)
 }
 
 // linkage.c's weak, visibility and ifunc symbols equal clang's, and the program linked -no-pie with linkage_main.c (which
-// overrides the weak definitions) prints clang's values; sections.c adds clang's sections (name, type and flags of each
-// .init_array/.fini_array[.N], named section and its .rela).
-static void wf_fx_attributes(WfFx* fx)
+// overrides the weak definitions) prints clang's values. LEVEL is "" or the optimizer's.
+static void wf_fx_linkage(WfFx* fx, const char* level)
 {
     char src[BUSTER_WF_FX_PATH], main_c[BUSTER_WF_FX_PATH], clang_o[BUSTER_WF_FX_PATH], main_o[BUSTER_WF_FX_PATH], wf_o[BUSTER_WF_FX_PATH];
     wf_fx_out(fx, clang_o, "clang.o");
@@ -1443,12 +1442,22 @@ static void wf_fx_attributes(WfFx* fx)
     wf_fx_in(fx, src, "attributes/linkage.c");
     wf_fx_in(fx, main_c, "attributes/linkage_main.c");
     if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=c17", "-c", src, "-o", clang_o), "clang's linkage.c") &&
-        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", src, "-o", wf_o), "linkage.c") &&
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", src, "-o", wf_o, level[0] != '\0' ? level : NULL), "linkage.c") &&
         wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=c17", "-c", main_c, "-o", main_o), "linkage_main.c"))
     {
         wf_fx_same_view(fx, "linkage.c", clang_o, wf_o, WF_FX_SYMBOLS, "symbols");
         wf_fx_same_program(fx, "linkage.c", main_o, clang_o, wf_o);
     }
+}
+
+// linkage.c, and sections.c adds clang's sections (name, type and flags of each .init_array/.fini_array[.N], named section
+// and its .rela). EXTRA is buster-ld, or a level of the optimizer, for linkage.c alone.
+static void wf_fx_attributes(WfFx* fx)
+{
+    char src[BUSTER_WF_FX_PATH], clang_o[BUSTER_WF_FX_PATH], wf_o[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, clang_o, "clang.o");
+    wf_fx_out(fx, wf_o, "wf.o");
+    wf_fx_linkage(fx, "");
     wf_fx_in(fx, src, "attributes/sections.c");
     if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=c17", "-c", src, "-o", clang_o), "clang's sections.c") &&
         wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", src, "-o", wf_o), "sections.c"))
@@ -3000,7 +3009,17 @@ static int wf_fx_main(int argc, char** argv)
         {
             case 0u: wf_fx_pragma(&fx, fx.extra); break;
             case 1u: wf_fx_cond(&fx); break;
-            case 2u: wf_fx_attributes(&fx); break;
+            case 2u:
+                if (fx.extra[0] == '-')
+                {
+                    wf_fx_linkage(&fx, fx.extra);
+                    printf("attribute fixtures: %u failures (linkage.c against clang)\n", fx.bad);
+                }
+                else
+                {
+                    wf_fx_attributes(&fx);
+                }
+                break;
             case 3u: wf_fx_diag(&fx); break;
             case 4u: wf_fx_required(&fx); break;
             case 5u: wf_fx_pptok(&fx); break;

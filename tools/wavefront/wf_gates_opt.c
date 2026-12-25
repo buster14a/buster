@@ -266,6 +266,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "atomic_paths", 72u, "", 0u },
     { "atomic_rmw", 4u, "", 0u },
     { "attr_cleanup", 17u, "", 0u },
+    { "attr_front", 1u, "", 0u },
     { "attr_init", 2u, "", 0u },
     { "auto_type", 3u, "", 0u },
     { "bitfield_promote", 1u, "", 0u },
@@ -2901,7 +2902,8 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool thread_local_objects = wf_opt_thread_local(cfg, false) && weak_objects;
     const bool sema = wf_opt_sema(cfg);
     const bool outside = wf_opt_suite(cfg, "outside", "addresses of functions and weak symbols from outside (#6106) from buster-wf-opt -O2 against clang's");
-    const bool pragmas = wf_opt_suite(cfg, "pragma", "pragma fixtures (#5303, #6124: weak and visibility, inside functions too) from buster-wf-opt -O2 against clang's symbols") && outside;
+    const bool linkage = wf_opt_suite(cfg, "attributes", "weak and hidden names (#5572, #6423: with a label and in a body, too) from buster-wf-opt -O2 against clang's symbols") && outside;
+    const bool pragmas = wf_opt_suite(cfg, "pragma", "pragma fixtures (#5303, #6124: weak and visibility, inside functions too) from buster-wf-opt -O2 against clang's symbols") && linkage;
     const bool values = wf_opt_values(cfg);
     return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && arena_reuse && isa && unseen && dead_locals && atomic && thread_pointer && abi && wide_abi && old_style && wide_local && thread_local_objects && sema && pragmas && values;
 }

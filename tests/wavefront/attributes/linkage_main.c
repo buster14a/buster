@@ -28,8 +28,18 @@ FUNCTION(at_l1, 1) FUNCTION(at_l2, 2) FUNCTION(at_l3, 3) FUNCTION(at_l4, 4) FUNC
 FUNCTION(at_l10, 10) FUNCTION(at_l13, 13) FUNCTION(at_l14, 14) FUNCTION(at_l17, 17) FUNCTION(at_l18, 18) FUNCTION(at_l24, 24) FUNCTION(at_l25, 25) FUNCTION(at_l26, 26)
 int at_l11 = 11, at_l12 = 12, at_l15 = 15, at_l16 = 16, at_l23 = 23;
 
+// Every other weak one of at_labels' and of the bodies' is missing.
+int at_labels(void);
+int at_body_fn(void);
+int at_body_front(void);
+int at_body_other(void);
+int at_body_weak(void);
+FUNCTION(at_s2, 2) FUNCTION(at_s4, 4) FUNCTION(at_s8, 8) FUNCTION(at_b2, 20) FUNCTION(at_b3, 30) FUNCTION(at_b8, 80) FUNCTION(at_b10, 100) FUNCTION(at_t12, 120) FUNCTION(at_b13, 130)
+int at_s5 = 5, at_s6 = 6, at_b4 = 40, at_b7 = 70, at_b11 = 110;
+
 int main(void)
 {
     printf("%d %d %d %d %d %d %d\n", at_use(), at_use2(), at_use3(), at_later(), at_hook(), at_wdef, at_lists());
+    printf("%d %d %d %d %d\n", at_labels(), at_body_fn(), at_body_front(), at_body_other(), at_body_weak());
     return 0;
 }
