@@ -760,15 +760,6 @@ static void wf_b1_error(WfEngine* eng, const char* what)
     wf_b1_error_holds(eng, failed);
 }
 
-// Whether WTY is a struct or a union that has no body yet. buster-wf-cc has no check for most of what needs one (#5564).
-BUSTER_WF_COLD
-static bool wf_b1_is_incomplete(const WfEngine* eng, uint32_t wty)
-{
-    const uint32_t sid = (wty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
-    return (wty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) == BUSTER_WF_TY_STRUCT && sid != 0u && sid <= eng->struct_count &&
-           !eng->structs[sid].is_vector && (((eng->structs[sid].complete & 1u) == 0u && !eng->structs[sid].has_lazy) || wf_opt_struct_is_late(eng, sid));
-}
-
 static inline bool wf_b1_is_void(uint32_t wty)
 {
     return (wty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_VOID;
@@ -3461,9 +3452,9 @@ static uint32_t wf_b1_materialize_rval_cold(WfB1FnCtx* fc, WfB1Val v)
         const uint32_t ptr = wf_b1_addr_of(fc, v);
         if (ir_ty == WF_IR_TY_AGG)
         {
-            if (wf_b1_is_incomplete(fc->eng, wty))
+            if (wf_ty_is_incomplete(fc->eng, wty))
             {
-                wf_b1_error(fc->eng, "an incomplete struct or union has no value");
+                wf_b1_error(fc->eng, BUSTER_WF_INCOMPLETE_VALUE);
             }
             const uint16_t al = wf_b1_copy_align(fc, wty);
             out = wf_b1_emit_checked(fc, WF_IR_OP_AGG_LOAD, WF_IR_TY_AGG,
@@ -3997,9 +3988,9 @@ static WfB1Val wf_b1_store_agg_cold(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rhs, uin
     {
         wf_b1_invalid(fc->eng, "a struct or union assigned from something else");
     }
-    else if (wf_b1_is_incomplete(fc->eng, lty) || wf_b1_is_incomplete(fc->eng, rhs.wf_ty))
+    else if (wf_ty_is_incomplete(fc->eng, lty) || wf_ty_is_incomplete(fc->eng, rhs.wf_ty))
     {
-        wf_b1_error(fc->eng, "an incomplete struct or union has no value");
+        wf_b1_error(fc->eng, BUSTER_WF_INCOMPLETE_VALUE);
     }
     const uint32_t dptr = wf_b1_addr_of(fc, lhs);
     const uint32_t sz = wf_type_byte_size(fc->eng, lty);
@@ -4237,9 +4228,9 @@ BUSTER_WF_COLD
 static uint32_t wf_b1_step_size(WfB1FnCtx* fc, uint32_t pty)
 {
     const uint32_t size = wf_type_pointee_size(fc->eng, pty);
-    if ((pty & BUSTER_WF_TY_STRUCT) != 0u && wf_b1_is_incomplete(fc->eng, wf_ty_deref_ext(fc->eng, pty)))
+    if ((pty & BUSTER_WF_TY_STRUCT) != 0u && wf_ty_is_incomplete(fc->eng, wf_ty_deref_ext(fc->eng, pty)))
     {
-        wf_b1_error(fc->eng, "arithmetic on a pointer to an incomplete struct or union");
+        wf_b1_error(fc->eng, BUSTER_WF_INCOMPLETE_STEP);
     }
     return size;
 }

@@ -707,9 +707,9 @@ static void wf_opt_codegen_read(void* data, const uint32_t* fns, uint32_t at)
         wf_opt_codegen_rewind(eng, &mark);
     }
     bool invalid = eng->failed && mc->last_refused == BUSTER_WF_B1_INVALID;
-    if (BUSTER_UNLIKELY(!eng->failed && (!built || mc->last_unread || eng->opt->void_arrays)))
+    if (BUSTER_UNLIKELY(!eng->failed && (!built || mc->last_unread)))
     {
-        // B1 stopped where it can't go on, stepped over tokens, or can't tell. Compiling the function with -O0's copy isn't enough: that expands calls of
+        // B1 stopped where it can't go on, or stepped over tokens. Compiling the function with -O0's copy isn't enough: that expands calls of
         // always_inline functions, whose arguments it doesn't check, and leaves out a function that has no code but in its callers.
         wf_opt_codegen_check(eng, fn, c->own_kind, c->own_data);
         invalid = eng->failed;

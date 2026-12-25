@@ -108,28 +108,45 @@ struct LinkerOptions
 // options starting with 'o' need two, -o being a short option). These are the long names whose double-dash form
 // the drivers take; the single-dash spelling is rewritten into `buffer` (or the argument returned unchanged
 // when it is no such spelling, or would not fit).
-static const char* const linker_options_long_names[] = {
-    "allow-shlib-undefined", "as-needed", "build-id", "color-diagnostics", "dedup-unwind", "disable-new-dtags", "discard-none",
-    "dynamic-linker", "dynamic-list", "eh-frame-hdr", "enable-new-dtags", "end-group", "end-lib", "entry", "export-dynamic", "export-dynamic-symbol",
-    "export-dynamic-symbol-list", "fatal-warnings",
-    "gc-sections", "hash-style", "help", "incremental", "lanes", "merge-debug-strings", "merge-strings",
-    "no-allow-shlib-undefined", "no-as-needed", "no-color-diagnostics", "no-dedup-unwind", "no-dynamic-linker", "no-gc-sections",
-    "no-incremental", "no-merge-debug-strings", "no-merge-strings", "no-undefined", "no-warn-rwx-segments", "no-warn-symbol-ordering",
-    "no-whole-archive", "plugin", "plugin-opt", "pop-state", "push-state", "scalar", "script", "soname",
-    "start-group", "start-lib", "startup-applies-irelative", "strip-all", "strip-debug", "symbol-ordering-file", "sysroot", "threads", "time", "undefined",
-    "version-script", "warn-symbol-ordering", "whole-archive",
-};
+#define BUSTER_LINKER_LONG_NAMES(NAME) \
+    NAME("allow-shlib-undefined") NAME("as-needed") NAME("build-id") NAME("color-diagnostics") NAME("dedup-unwind") \
+    NAME("disable-new-dtags") NAME("discard-none") NAME("dynamic-linker") NAME("dynamic-list") NAME("eh-frame-hdr") \
+    NAME("enable-new-dtags") NAME("end-group") NAME("end-lib") NAME("entry") NAME("export-dynamic") \
+    NAME("export-dynamic-symbol") NAME("export-dynamic-symbol-list") NAME("fatal-warnings") NAME("gc-sections") \
+    NAME("hash-style") NAME("help") NAME("incremental") NAME("lanes") NAME("merge-debug-strings") NAME("merge-strings") \
+    NAME("no-allow-shlib-undefined") NAME("no-as-needed") NAME("no-color-diagnostics") NAME("no-dedup-unwind") \
+    NAME("no-dynamic-linker") NAME("no-gc-sections") NAME("no-incremental") NAME("no-merge-debug-strings") \
+    NAME("no-merge-strings") NAME("no-undefined") NAME("no-warn-rwx-segments") NAME("no-warn-symbol-ordering") \
+    NAME("no-whole-archive") NAME("plugin") NAME("plugin-opt") NAME("pop-state") NAME("push-state") NAME("scalar") \
+    NAME("script") NAME("soname") NAME("start-group") NAME("start-lib") NAME("startup-applies-irelative") NAME("strip-all") \
+    NAME("strip-debug") NAME("symbol-ordering-file") NAME("sysroot") NAME("threads") NAME("time") NAME("undefined") \
+    NAME("version-script") NAME("warn-symbol-ordering") NAME("whole-archive")
+
+#define BUSTER_LINKER_LONG_NAME(name) name,
+static const char* const linker_options_long_names[] = { BUSTER_LINKER_LONG_NAMES(BUSTER_LINKER_LONG_NAME) };
+#undef BUSTER_LINKER_LONG_NAME
+
+// Each name's length, a byte each, so that one compare finds the few names that a word can be.
+#define BUSTER_LINKER_LONG_NAME(name) sizeof(name) - 1,
+static const _Alignas(64) uint8_t linker_options_long_lengths[64] = { BUSTER_LINKER_LONG_NAMES(BUSTER_LINKER_LONG_NAME) };
+#undef BUSTER_LINKER_LONG_NAME
+
+_Static_assert(BUSTER_ARRAY_LENGTH(linker_options_long_names) <= sizeof(linker_options_long_lengths), "a mask has a bit for each long name");
 
 static const char* linker_options_single_dash(const char* argument, Arena* arena)
 {
     const char* result = argument;
     if (argument[0] == '-' && argument[1] != '-' && argument[1] != 0)
     {
-        const char* equals = strchr(argument, '=');
-        const uint32_t name_length = (uint32_t)((equals != 0 ? equals : argument + strlen(argument)) - (argument + 1));
-        for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(linker_options_long_names); i += 1)
+        const uint64_t name_length = strcspn(argument + 1, "=");
+        const __m512i lengths = _mm512_load_si512(linker_options_long_lengths);
+        // No name is empty, so that the room after the last name is no candidate's.
+        uint64_t candidates = name_length != 0 && name_length < 64 ? _mm512_cmpeq_epi8_mask(lengths, _mm512_set1_epi8((char)name_length)) : 0;
+        while (candidates != 0)
         {
-            if (strlen(linker_options_long_names[i]) == name_length && memcmp(argument + 1, linker_options_long_names[i], name_length) == 0)
+            const char* const name = linker_options_long_names[_tzcnt_u64(candidates)];
+            candidates = _blsr_u64(candidates);
+            if (memcmp(argument + 1, name, name_length) == 0)
             {
                 char* const copy = arena_push(arena, strlen(argument) + 2, 1);
                 if (copy != 0)
