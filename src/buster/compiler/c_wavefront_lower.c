@@ -3034,12 +3034,30 @@ static uint32_t wf_const_push_value_cold(WfEngine* eng, WfConst* vstack, uint32_
     return vsp;
 }
 
+// An evaluator keeps the word of a cast's type. This bit beside it says that the type points to a qualified `void`: its null pointer
+// is no null pointer constant (C17 6.3.2.3p3).
+#define BUSTER_WF_CAST_QUALIFIED_VOID (UINT32_C(1) << 31)
+
+// What an evaluator keeps of a cast's type TY, which it has just read.
+BUSTER_WF_COLD
+static uint32_t wf_const_cast_kept(WfEngine* eng, uint32_t ty)
+{
+    const bool qualified = wf_ty_is_void_pointer(ty) && wf_type_own_quals(eng, wf_type_target(eng, wf_type_make(ty, eng->last_type_code)).code) != 0u;
+    return qualified ? ty | BUSTER_WF_CAST_QUALIFIED_VOID : ty;
+}
+
 // The cast `(ty)a` of an evaluator. A static vector is read as the integer of its size (wf_vec_static_check_cold), so a cast to
 // one keeps the bits.
-static WfConst wf_const_cast_word(WfEngine* eng, WfConst a, uint32_t ty)
+static WfConst wf_const_cast_word(WfEngine* eng, WfConst a, uint32_t kept)
 {
+    const uint32_t ty = kept & ~BUSTER_WF_CAST_QUALIFIED_VOID;
     const uint32_t vec_int_ty = wf_vec_int_ty_cold(eng, ty);
-    return wf_const_cast(eng, a, wf_type_of_word(vec_int_ty != 0u ? vec_int_ty : ty));
+    WfConst r = wf_const_cast(eng, a, wf_type_of_word(vec_int_ty != 0u ? vec_int_ty : ty));
+    if (kept != ty && wf_const_known(&r) && r.kind == WF_CONST_ADDRESS)
+    {
+        r.address.null = false;
+    }
+    return r;
 }
 
 // The name ID, which isn't a constant, as an operand. The operator that it is an operand of may leave it unevaluated, as in
@@ -3242,7 +3260,7 @@ static WfConst wf_eval_const_expr_named_cold(WfEngine* eng, uint32_t p, uint32_t
                     wf_parse_type_flat(eng, &tp, limit, &cty) && tp < limit && kinds[tp] == WF_TOK_RPAREN)
                 {
                     p = tp + 1u;
-                    cstack[osp & (BUSTER_WF_CONST_STACK - 1u)] = cty;
+                    cstack[osp & (BUSTER_WF_CONST_STACK - 1u)] = wf_const_cast_kept(eng, cty);
                     osp = wf_const_push_op_cold(eng, ostack, osp, (depth << 20) | 0xd0100u | (uint32_t)WF_TOK_LPAREN);
                     continue;
                 }
@@ -21408,7 +21426,7 @@ static WfConst wf_float_init_cast_term_cold(WfEngine* eng, WfFloatStacks* stacks
             if (pre_n < 128u)
             {
                 pre_kind[pre_n] = kind;
-                pre_cast[pre_n] = cast_ty;
+                pre_cast[pre_n] = kind == WF_TOK_LPAREN ? wf_const_cast_kept(eng, cast_ty) : 0u;
                 pre_n += 1u;
             }
             else
@@ -21972,10 +21990,11 @@ static WfAcVal wf_ac_rvalue_cold(WfEngine* eng, WfAcVal x)
 BUSTER_WF_COLD
 static WfAcVal wf_ac_cast_cold(WfEngine* eng, WfAcCtx* c, WfAcVal x, uint32_t cty0)
 {
-    const uint32_t cty = wf_ty_strip_atomic(cty0);
+    const uint32_t mark = cty0 & BUSTER_WF_CAST_QUALIFIED_VOID;
+    const uint32_t cty = wf_ty_strip_atomic(cty0 ^ mark);
     const bool is_ptr = (cty & BUSTER_WF_TY_PTR_MASK) != 0u && (cty & BUSTER_WF_TY_ARRAY) == 0u;
     c->saw_addr = c->saw_addr || is_ptr;
-    WfAcVal r = wf_ac_value(wf_const_cast_word(eng, x.c, cty));
+    WfAcVal r = wf_ac_value(wf_const_cast_word(eng, x.c, cty | mark));
     r.is_fn = is_ptr && wf_ty_is_fnptr(cty) && (cty & 3u) == 3u;
     return r;
 }
@@ -22469,7 +22488,7 @@ static WfAcVal wf_ac_expr_cold(WfEngine* eng, WfAcCtx* c)
                 else
                 {
                     c->p = cn;
-                    wf_ac_push_op_cold(c, &s, WF_AC_OP_CAST, cty, BUSTER_WF_AC_PREC_UNARY, false);
+                    wf_ac_push_op_cold(c, &s, WF_AC_OP_CAST, wf_const_cast_kept(eng, cty), BUSTER_WF_AC_PREC_UNARY, false);
                 }
             }
             else if (k == WF_TOK_LPAREN)

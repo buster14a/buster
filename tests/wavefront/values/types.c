@@ -570,6 +570,8 @@ static int nones(long* out, int n, int one, int (*none)[0], int (*open)[], int (
 // The type of `?:` in an address constant: the one that both operands have in common, whichever is taken, where `(void*)0`
 // leaves it to the other one (C17 6.5.15p6). A step shows it.
 static int selected_object[8];
+typedef void* plain_pointer;
+typedef const void* const_pointer;
 static void* const selected[] = {
     (1 ? (int*)8 : (void*)4) + 1,
     (0 ? (void*)4 : (int*)8) + 1,
@@ -584,6 +586,24 @@ static void* const selected[] = {
     (1 ? (int (*)[])8 : (int (*)[3])4) + 1,
     (0 ? (int (*)[3])8 : (int (*)[])4) + 1,
     (1 ? (int*********)8 : (void*)0) + 1,
+    // Null pointer constants: an integer constant expression that is 0, cast to `void*` or not (C17 6.3.2.3p3) ...
+    (1 ? (void*)(1 ? 0 : 0) : (int*)8) + 1,
+    (1 ? (void*)(long)0 : (int*)8) + 1,
+    (1 ? (void*)(int)0.5 : (int*)8) + 1,
+    (1 ? (void*)!1 : (int*)8) + 1,
+    (1 ? (void*)'\0' : (int*)8) + 1,
+    (1 ? (void*)(sizeof(int) - 4) : (int*)8) + 1,
+    (1 ? (void* const)0 : (int*)8) + 1,
+    (1 ? (plain_pointer)0 : (int*)8) + 1,
+    (1 ? (const plain_pointer)0 : (int*)8) + 1,
+    // ... and null pointers that aren't.
+    (1 ? (void*)(int)(0.5 - 0.25) : (int*)8) + 1,
+    (1 ? (void*)(long)(int*)0 : (int*)8) + 1,
+    (1 ? (const void*)0 : (int*)8) + 1,
+    (1 ? (volatile void*)0 : (int*)8) + 1,
+    (1 ? (const_pointer)0 : (int*)8) + 1,
+    (1 ? (void*)(const void*)0 : (int*)8) + 1,
+    (1 ? (1 ? (void*)0 : (void*)0) : (int*)8) + 1,
 };
 static const char* const selected_places[] = {
     (const char*)((1 ? selected_object : (void*)0) + 1),
