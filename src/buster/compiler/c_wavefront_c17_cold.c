@@ -3514,6 +3514,7 @@ enum WfAttrKind
     WF_ATTR_PRESERVE_NONE,
     WF_ATTR_SECTION,
     WF_ATTR_TARGET_CLONES,
+    WF_ATTR_TRANSPARENT_UNION,
     WF_ATTR_USED,
     WF_ATTR_VECTOR_SIZE,
     WF_ATTR_VECTORCALL,
@@ -3612,9 +3613,13 @@ static inline uint32_t wf_attr_kind(const uint8_t* name, uint32_t len)
             kind = (name[2] == 'p' && memcmp(name, "__preserve_most__", 17u) == 0) ? (uint32_t)WF_ATTR_PRESERVE_MOST : kind;
             kind = (name[2] == 'p' && memcmp(name, "__preserve_none__", 17u) == 0) ? (uint32_t)WF_ATTR_PRESERVE_NONE : kind;
             kind = (name[2] == 't' && memcmp(name, "__target_clones__", 17u) == 0) ? (uint32_t)WF_ATTR_TARGET_CLONES : kind;
+            kind = (name[0] == 't' && memcmp(name, "transparent_union", 17u) == 0) ? (uint32_t)WF_ATTR_TRANSPARENT_UNION : kind;
             break;
         case 19u:
             kind = (name[2] == 'e' && memcmp(name, "__ext_vector_type__", 19u) == 0) ? (uint32_t)WF_ATTR_EXT_VECTOR_TYPE : kind;
+            break;
+        case 21u:
+            kind = (name[2] == 't' && memcmp(name, "__transparent_union__", 21u) == 0) ? (uint32_t)WF_ATTR_TRANSPARENT_UNION : kind;
             break;
         case 25u:
             kind = (name[0] == 'n' && memcmp(name, "no_caller_saved_registers", 25u) == 0) ? (uint32_t)WF_ATTR_NO_CALLER_SAVED_REGISTERS : kind;
@@ -3805,8 +3810,11 @@ static void wf_apply_attr_item_cold(WfEngine* eng, uint32_t kind, const uint8_t*
         }
         eng->decl_attr_mode = msz;
     }
-    // regparm, stdcall, fastcall and thiscall do nothing on x86-64, as clang has them; transparent_union (glibc's
-    // __SOCKADDR_ARG) is ignored, a union of pointers being passed as one pointer either way.
+    else if (kind == WF_ATTR_TRANSPARENT_UNION)
+    {
+        eng->decl_is_transparent = true;
+    }
+    // regparm, stdcall, fastcall and thiscall do nothing on x86-64, as clang has them.
     else if (kind == WF_ATTR_MS_ABI || kind == WF_ATTR_VECTORCALL || kind == WF_ATTR_NAKED ||
              kind == WF_ATTR_OVERLOADABLE || kind == WF_ATTR_WEAKREF ||
              kind == WF_ATTR_INTERRUPT || kind == WF_ATTR_MS_STRUCT ||
@@ -7820,6 +7828,124 @@ static bool wf_eval_named_builtin_cold(
     return known;
 }
 
+// GNU C's transparent_union, on a union's definition or on a typedef of it: an argument for a parameter of the type TY may be one of its
+// members, and all go where the first one would (#6261). gcc and clang ignore the attribute if the first member is a floating-point
+// number or a vector, or if the members' sizes differ, and on every other type. The members are read here, since that declares the tags in
+// them, too, such as sockaddr_in in glibc's __SOCKADDR_ARG. This and what follows for calls are in .text.wf_cold_end, past the hot sections, so
+// that the hot code keeps its place (as in #5747).
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static void wf_mark_transparent_cold(WfEngine* eng, uint32_t ty)
+{
+    const uint32_t sid = (ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+    eng->decl_is_transparent = false;
+    if ((ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT && sid != 0u && sid <= eng->struct_count)
+    {
+        wf_ensure_struct_parsed(eng, sid);
+        const uint32_t first = eng->structs[sid].first_field;
+        const uint32_t first_ty = eng->struct_fields[first].field_type;
+        const uint32_t flags = eng->structs[sid].overlap_flags;
+        const bool anonymous = (flags & BUSTER_WF_STRUCT_HAS_ANON) != 0u; // whose own members stand in its place
+        bool applies = (flags & BUSTER_WF_STRUCT_IS_UNION) != 0u && first != 0u && !wf_ty_is_float(first_ty) && !wf_ty_is_ldouble(first_ty) &&
+                       !wf_ty_is_vector(eng, first_ty) && !wf_ty_is_complex(eng, first_ty);
+        for (uint32_t f = first; f != 0u && applies && !anonymous; f = eng->struct_fields[f].next_field)
+        {
+            applies = wf_type_byte_size(eng, eng->struct_fields[f].field_type) == wf_type_byte_size(eng, first_ty);
+        }
+        if (applies)
+        {
+            const bool record = (first_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT;
+            if (anonymous || (first_ty & BUSTER_WF_TY_ARRAY) != 0u || (record && wf_sysv_struct_class(eng, first_ty) != wf_sysv_struct_class(eng, ty)))
+            {
+                wf_fail_cold(eng, "a transparent union with an unnamed member or an array, or whose first member alone goes in other registers, is not supported");
+            }
+            eng->pre_mut_mask |= sid <= eng->pre_hwm_struct ? BUSTER_WF_PMUT_STRUCTS : 0u;
+            eng->structs[sid].overlap_flags |= BUSTER_WF_STRUCT_TRANSPARENT;
+        }
+    }
+}
+
+// Whether T is an arithmetic type of a real number, __int128 and long double included. A bit-field isn't one.
+static bool wf_ty_is_number(uint32_t t)
+{
+    return (t & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == 0u && !wf_ty_is_bitfield(t);
+}
+
+// The type of the member that an argument of the type ATY is for a parameter of the union PTY, or UINT32_MAX if it is none, as always for a
+// type that isn't transparent. By gcc's manual the argument has a member's type. A pointer is also a member of the type `void*`, and a
+// `void*` or a null pointer constant is every pointer; IS_ZERO says that the argument is an integer constant of the value 0. Two function
+// pointers aren't told apart, nor two pointers to arrays. clang also takes a number of another type and converts it to the first member
+// that is one, so that is the last choice here.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static uint32_t wf_transparent_member_cold(WfEngine* eng, uint32_t pty, uint32_t aty, bool is_zero)
+{
+    const WfStructInfo* const si = &eng->structs[(pty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT];
+    uint32_t given = aty;
+    WfTyEx ex = 0u;
+    wf_expr_decay_value(eng, &given, &ex);
+    given = wf_ty_is_fn_type(given) ? wf_ty_ptr(given, 0u) : wf_ty_strip_atomic(given);
+    const bool pointer = (given & BUSTER_WF_TY_PTR_MASK) != 0u;
+    uint32_t exact = UINT32_MAX;
+    uint32_t number = UINT32_MAX;
+    for (uint32_t f = (si->overlap_flags & BUSTER_WF_STRUCT_TRANSPARENT) != 0u ? si->first_field : 0u; f != 0u && exact == UINT32_MAX; f = eng->struct_fields[f].next_field)
+    {
+        const uint32_t member = wf_ty_strip_atomic(eng->struct_fields[f].field_type);
+        const bool address = (member & BUSTER_WF_TY_PTR_MASK) != 0u && (member & BUSTER_WF_TY_ARRAY) == 0u;
+        const bool far = (member & given & BUSTER_WF_TY_VOID) != 0u && ((member ^ given) & (BUSTER_WF_TY_STRUCT | 3u)) == 0u; // to arrays or to functions
+        const bool any = pointer ? wf_ty_is_void_pointer(member) || wf_ty_is_void_pointer(given) || far : is_zero;
+        const bool numbers = wf_ty_is_number(given) && wf_ty_is_number(member);
+        exact = member == given || (address && any) ? member : exact;
+        number = number == UINT32_MAX && numbers ? member : number;
+    }
+    return exact != UINT32_MAX ? exact : number;
+}
+
+// Whether an argument of the type ATY for a parameter of the structure or vector type PTY has to be a member of a transparent union
+// (#6261). Another structure isn't refused for a parameter that is no such union (#6148).
+static inline bool wf_arg_is_member(const WfEngine* eng, uint32_t pty, uint32_t aty)
+{
+    const bool record = (aty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
+    return aty != pty && (!record || (eng->structs[(pty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT].overlap_flags & BUSTER_WF_STRUCT_TRANSPARENT) != 0u);
+}
+
+// AV, whose type isn't PTY, as the argument for a parameter of the structure or vector type PTY, which must be a transparent union with
+// such a member (#6261). Returns the union with AV in it: where AV is if it is a structure, or else in the frame.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static WfVal wf_transparent_union_cold(WfEngine* eng, WfVal av, uint32_t pty)
+{
+    const uint32_t aty = wf_ty_strip_bitfield(wf_val_type(av));
+    const uint32_t member = wf_transparent_member_cold(eng, pty, aty, wf_val_is_imm(av) && wf_val_disp(av) == 0);
+    WfVal result = av;
+    if (member == UINT32_MAX)
+    {
+        wf_fail_cold(eng, "an argument's type is incompatible with its structure, union or vector parameter");
+    }
+    else if ((member & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT)
+    {
+        const bool stack = wf_val_is_stack(av);
+        result = wf_val_pack(stack ? WF_REG_RBP : wf_val_reg(av), BUSTER_WF_VAL_LVAL | (stack ? BUSTER_WF_VAL_STACK : 0u), pty, wf_val_disp(av));
+    }
+    else
+    {
+        const bool wide = wf_ty_is_i128(member) || wf_ty_is_ldouble(member);
+        const int32_t slot = wf_i128_alloc_temp_cold(eng);
+        if (aty != member && wf_ty_is_number(member))
+        {
+            av = wf_emit_cast_cold(eng, av, member, WF_REG_RAX);
+        }
+        if (wide)
+        {
+            wf_emit_i128_copy_cold(eng, WF_REG_RBP, slot, wf_val_is_stack(av) ? WF_REG_RBP : wf_val_reg(av), wf_val_disp(av));
+        }
+        else
+        {
+            wf_load_widen_warm(eng, av, WF_REG_RAX, false); // a null pointer constant is 0 in all of the register
+            wf_em_d(eng, WF_MOP_STORE_DISP | (3u << 6), WF_REG_RAX, WF_REG_RBP, slot);
+        }
+        result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, pty, slot);
+    }
+    return result;
+}
+
 BUSTER_WF_COLD_OZ
 static uint32_t wf_sysv_struct_info_cold(WfEngine* eng, uint32_t ty, uint32_t* out_sz)
 {
@@ -7827,7 +7953,7 @@ static uint32_t wf_sysv_struct_info_cold(WfEngine* eng, uint32_t ty, uint32_t* o
     return wf_sysv_struct_class(eng, ty);
 }
 
-BUSTER_WF_COLD_OZ
+BUSTER_WF_COLD_END
 static WfVal wf_call_full_cast_arg_cold(
     WfEngine* eng, WfVal av, uint32_t aty, bool has_param_ty, uint32_t pty, bool known_nonvar_gp, uint32_t* out_aty)
 {
@@ -7835,7 +7961,12 @@ static WfVal wf_call_full_cast_arg_cold(
     {
         const bool p_st = (pty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
         const bool a_st = (aty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
-        if (BUSTER_UNLIKELY((p_st || a_st) && pty != aty && (wf_ty_is_complex(eng, pty) || wf_ty_is_complex(eng, aty))))
+        if (BUSTER_UNLIKELY(p_st && wf_arg_is_member(eng, pty, aty) && !wf_ty_is_complex(eng, pty)))
+        {
+            av = wf_transparent_union_cold(eng, av, pty);
+            aty = pty;
+        }
+        else if (BUSTER_UNLIKELY((p_st || a_st) && pty != aty && (wf_ty_is_complex(eng, pty) || wf_ty_is_complex(eng, aty))))
         {
             // A real argument for a complex parameter, a complex one for a real parameter, or another complex type.
             av = wf_emit_cast_cold(eng, av, pty, WF_REG_RAX);
