@@ -669,7 +669,7 @@ static void wf_opt_codegen_append(WfOptCodegen* cg, WfEngine* eng, const WfOptFn
 
 // The version of --opt-verify's rules, which its records have (#6014): c_wavefront_opt_verify.c's and
 // c_wavefront_opt_b2_verify.c's. Raise it when either accepts or rejects something else than before.
-#define BUSTER_WF_OPT_VERIFY_RULES "1"
+#define BUSTER_WF_OPT_VERIFY_RULES "2"
 
 // --opt-verify: a verifier found the step STAGE wrong in FN. That is a fault of this compiler and not of the function, so the
 // unit fails and nothing takes -O0's code instead.
@@ -858,6 +858,7 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
         const WfOptFunc* const ir = &cg->mod.funcs[built];
         const size_t mark = cg->mod.arena.used;
         cg->b2.unshared_slots = wf_inl_returns_twice(&cg->mc, ir);
+        cg->b2.syms = cg->mod.syms;
         wf_opt_codegen_advise_b2_huge(cg, (size_t)ir->inst_count * 640u);
         if (!wf_b2_soa_build_func(&cg->mod.arena, ir, &soa) ||
             !wf_b2_soa_run_func(&cg->b2, &soa, built, WF_B2_K_ALL, verify, &b2))

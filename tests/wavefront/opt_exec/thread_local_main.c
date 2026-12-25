@@ -17,6 +17,7 @@ _Thread_local long double other_f80 = -3.5L;
 _Thread_local __int128 other_i128 = ((__int128)-9 * ((__int128)1 << 66)) + 1;
 _Thread_local _Atomic long other_atomic = 0x21;
 _Thread_local int block_only = 900;
+_Thread_local int other_block = 5000000;
 extern _Thread_local int own_weak;
 
 void thread_local_run(void (*emit)(const char* what, long value), int k);

@@ -1,10 +1,6 @@
 // Cells of expected.tsv that buster-wf-cc is known to get wrong, with its answer: issue TAB spelling TAB places TAB
 // answer (tools/wavefront/wf_pptok.c). A fix removes its lines: wf_pptok fails on a listed cell that is right, or wrong
 // in another way. A new wrong cell needs a fix, or an issue here.
-// #5564: a C17 constraint that is not checked.
-#5564	0x1p+3f	live-case	1
-#5564	5e-3	live-case	1
-#5564	1.0L	live-case	1
 // #5913: 0x1e+1 is read as three tokens.
 #5913	0x1e+1	str,str-nested	"0x1e+1 +1"
 #5913	0x1e+1	str-variadic	"0x1e+1 +1, z"
