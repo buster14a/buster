@@ -2319,6 +2319,77 @@ static bool test_interp_fp_f32_f64_f80(void)
 // ---------------------------------------------------------------------------
 // Test 7: Jump Tables (br_table) & Computed Goto (blockaddr + indirect_br)
 // ---------------------------------------------------------------------------
+// The interpreters' long double against this processor's x87: + - * / and fmal on every pair of 40 values, NaNs of both kinds
+// and signs among them, with their bytes. Where the host's long double is another format there is nothing to compare.
+static bool test_interp_x87(void)
+{
+    bool ok = true;
+#if defined(__x86_64__) && LDBL_MANT_DIG == 64
+    static const struct
+    {
+        uint64_t significand;
+        uint16_t exponent;
+    } values[20] = {
+        { 0u, 0u },
+        { 1u, 0u },
+        { UINT64_C(0x7fffffffffffffff), 0u },
+        { UINT64_C(0x8000000000000000), 1u },
+        { UINT64_C(0x8000000000000001), 1u },
+        { UINT64_C(0xffffffffffffffff), 16382u },
+        { UINT64_C(0x8000000000000000), 16383u },
+        { UINT64_C(0x8000000000000001), 16383u },
+        { UINT64_C(0xcccccccccccccccd), 16380u },
+        { UINT64_C(0xaaaaaaaaaaaaaaab), 16381u },
+        { UINT64_C(0xc000000000000000), 16384u },
+        { UINT64_C(0x8000000000000000), 16447u },
+        { UINT64_C(0xffffffffffffffff), 32766u },
+        { UINT64_C(0x8000000000000000), 32767u }, // infinity
+        { UINT64_C(0xc000000000000000), 32767u }, // quiet NaNs
+        { UINT64_C(0xc000000000000001), 32767u },
+        { UINT64_C(0xffffffffffffffff), 32767u },
+        { UINT64_C(0x8000000000000001), 32767u }, // signaling ones
+        { UINT64_C(0xa000000000000000), 32767u },
+        { UINT64_C(0xbfffffffffffffff), 32767u },
+    };
+    static const char* const names[5] = { "a + b", "a - b", "a * b", "a / b", "fmal(a, b, c)" };
+    uint32_t checked = 0u;
+    for (uint32_t i = 0u; i < 40u * 40u * 40u; i += 1u)
+    {
+        const uint32_t at[3] = { i % 40u, i / 40u % 40u, i / 1600u };
+        WfF80 x[3];
+        volatile long double y[3];
+        for (uint32_t k = 0u; k < 3u; k += 1u)
+        {
+            x[k] = wf_ldouble_join(values[at[k] >> 1].significand, (uint16_t)(values[at[k] >> 1].exponent | (at[k] & 1u) << 15));
+            long double host = 0.0L;
+            memcpy(&host, &x[k], 10u);
+            y[k] = host;
+        }
+        // Two operands need one round of the third.
+        for (uint32_t op = at[2] == 0u ? 0u : 4u; op < 5u; op += 1u)
+        {
+            const WfF80 got = op == 4u ? wf_interp_fmal(x[0], x[1], x[2]) : wf_interp_x87((WfRealOp)op, x[0], x[1]);
+            const long double want = op == 0u ? y[0] + y[1] : (op == 1u ? y[0] - y[1] : (op == 2u ? y[0] * y[1] : (op == 3u ? y[0] / y[1] : fmal(y[0], y[1], y[2]))));
+            checked += 1u;
+            if (memcmp(&got, &want, 10u) != 0 && ok)
+            {
+                uint64_t bits[2] = { 0u, 0u };
+                memcpy(&bits[0], &got, 8u);
+                memcpy(&bits[1], &want, 8u);
+                fprintf(stderr, "  [interp_x87] FAIL: %s of values %u, %u and %u has the significand 0x%016llx and not 0x%016llx, or another exponent\n", names[op],
+                        at[0], at[1], at[2], (unsigned long long)bits[0], (unsigned long long)bits[1]);
+                ok = false;
+            }
+        }
+    }
+    if (ok)
+    {
+        printf("  [interp_x87] PASS (%u results of the interpreters' long double are x87's, their NaNs too)\n", checked);
+    }
+#endif
+    return ok;
+}
+
 static bool test_interp_jump_table_and_computed_goto(void)
 {
     bool ok = true;
@@ -4652,6 +4723,7 @@ static bool wf_opt_ir_test_run(void)
     ok = test_linear_complexity_guards() && ok;
     ok = test_interp_scalar_int_and_i128() && ok;
     ok = test_interp_fp_f32_f64_f80() && ok;
+    ok = test_interp_x87() && ok;
     ok = test_interp_jump_table_and_computed_goto() && ok;
     ok = test_interp_aggregates_and_variadics() && ok;
     ok = test_interp_volatile_and_atomics_trace() && ok;

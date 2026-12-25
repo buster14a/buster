@@ -1424,7 +1424,7 @@ static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, 
                             pool = eng->str_pool;
                         }
                     }
-                    if (new_id < eng->ident_cap && (zc_src || eng->str_pool_used + len + 64u <= eng->str_pool_cap))
+                    if (new_id < eng->ident_cap && len <= UINT16_MAX && (zc_src || eng->str_pool_used + len + 64u <= eng->str_pool_cap))
                     {
                         if (zc_src)
                         {
@@ -1480,8 +1480,8 @@ static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, 
                     }
                     else
                     {
-                        eng->failed = true;
-                        eng->fail_reason = "ident table exhausted";
+                        // Its length is kept in 16 bits.
+                        wf_fail_cold(eng, len <= UINT16_MAX ? "ident table exhausted" : "an identifier or a number has more than 65535 characters");
                         break;
                     }
                 }
@@ -3737,6 +3737,16 @@ static __attribute__((noinline)) void wf_intern_batch_t1_2w_mac(
     }
 }
 
+// The length of the name at SRC, whose tile length L is a byte: 255 there stands for any length from 255 on (#5971).
+static inline uint32_t wf_tile_name_length(const uint8_t* src, uint32_t l)
+{
+    while (BUSTER_UNLIKELY(l >= 255u) && wf_is_word_byte(src[l]))
+    {
+        l += 1u;
+    }
+    return l;
+}
+
 // Dedicated 512-bit ZMM Tier-1L batch interner for >24B identifiers (zero T1 pollution!).
 BUSTER_WF_WARM_FE
 static void wf_intern_batch_t1l(WfEngine* eng, uint32_t seg_base, const uint16_t* restrict idxs, uint32_t nm)
@@ -3775,7 +3785,7 @@ static void wf_intern_batch_t1l(WfEngine* eng, uint32_t seg_base, const uint16_t
         }
         else
         {
-            const uint32_t h = wf_hash_long(src + o, l);
+            const uint32_t h = wf_hash_long(src + o, wf_tile_name_length(src + o, l));
             __builtin_prefetch(eng->l2_idents + (h & BUSTER_WF_L2_MASK), 1, 3);
             _mm512_store_si512((void*)(m_key512 + j), vmiss_key);
             m_hash[j] = h;
@@ -3812,7 +3822,7 @@ static void wf_intern_batch_t1l(WfEngine* eng, uint32_t seg_base, const uint16_t
             }
             const uint32_t jq = l2_j[q];
             const uint32_t idx = idxs[jq];
-            const uint32_t l = lens[idx];
+            const uint32_t l = wf_tile_name_length(src + m_off[jq], lens[idx]);
             const uint32_t h = m_hash[jq];
             const uint64_t dk = wf_intern_l2(eng, src + m_off[jq], l, h, 1u);
             const uint32_t d = (uint32_t)dk;
@@ -4179,7 +4189,6 @@ static uint32_t wf_fixup_ppnum_start_cold(const WfEngine* eng, const WfTile* til
 {
     const uint8_t* const src = eng->src;
     const uint8_t* const kinds = tile->kind;
-    const uint8_t* const lens = tile->tok_len;
     const uint32_t* const datas = tile->data;
     bool moved = true;
     while (moved && first > 1u)
@@ -4198,8 +4207,7 @@ static uint32_t wf_fixup_ppnum_start_cold(const WfEngine* eng, const WfTile* til
                 {
                     const uint32_t prev = start - 1u;
                     const uint8_t pk = kinds[prev];
-                    if ((pk == WF_TOK_INT || pk == WF_TOK_IDENT || pk == WF_TOK_DOT) &&
-                        datas[prev] + (uint32_t)lens[prev] == datas[start])
+                    if ((pk == WF_TOK_INT || pk == WF_TOK_IDENT || pk == WF_TOK_DOT) && wf_tile_word_end(eng, tile, prev) == datas[start])
                     {
                         start = prev;
                     }
@@ -4235,8 +4243,7 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
     const uint32_t count = tile->count;
     const uint8_t k = kinds[i];
     bool is_fl = false;
-    if (k == WF_TOK_INT && i + 1u < count && kinds[i + 1u] == WF_TOK_DOT &&
-        datas[i] + (uint32_t)lens[i] == datas[i + 1u])
+    if (k == WF_TOK_INT && i + 1u < count && kinds[i + 1u] == WF_TOK_DOT && wf_tile_word_end(eng, tile, i) == datas[i + 1u])
     {
         is_fl = true;
     }
@@ -4268,7 +4275,7 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
         }
         const uint32_t off0 = datas[first];
         uint32_t last = i + 1u;
-        uint32_t end_pos = datas[last] + (uint32_t)lens[last];
+        uint32_t end_pos = wf_tile_word_end(eng, tile, last);
         if (k == WF_TOK_INT && last + 1u < count)
         {
             const uint8_t ck = kinds[last + 1u];
@@ -4276,8 +4283,8 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
             uint32_t joined_end = end_pos;
             if (ck == WF_TOK_INT || ck == WF_TOK_IDENT)
             {
-                joined = datas[last] + (uint32_t)lens[last] == datas[last + 1u];
-                joined_end = datas[last + 1u] + (uint32_t)lens[last + 1u];
+                joined = end_pos == datas[last + 1u];
+                joined_end = wf_tile_word_end(eng, tile, last + 1u);
             }
             else if (ck == WF_TOK_PP_NUMBER)
             {
@@ -4308,7 +4315,7 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
             if (prev_c == 'e' || prev_c == 'E' || prev_c == 'p' || prev_c == 'P')
             {
                 last += 2u;
-                end_pos = datas[last] + (uint32_t)lens[last];
+                end_pos = wf_tile_word_end(eng, tile, last);
             }
         }
         // A pp-number continues through adjacent word characters, dots, and a sign after e/E/p/P, which the lexer
@@ -4321,7 +4328,7 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
             bool take = false;
             if (nk == WF_TOK_DOT || nk == WF_TOK_INT || nk == WF_TOK_IDENT)
             {
-                elen = (uint32_t)lens[last + 1u];
+                elen = wf_tile_word_end(eng, tile, last + 1u) - datas[last + 1u];
                 take = true;
             }
             else if ((nk == WF_TOK_PLUS || nk == WF_TOK_MINUS) &&

@@ -127,13 +127,13 @@ about 2,100 cycles.
 - **glibc starts late and in place.** The first call of a gated glibc function saves the compile's callee-saved
   registers and stack pointer and jumps to crt1's `_start` with the kernel's stack pointer, as the kernel would
   have. glibc initialises (4.7 KiB of stack with glibc 2.39), calls `main`, and `main` returns into the saved
-  compile, which carries on. Diagnostics, `strtod`, the allocator, `__DATE__` and threads work as before.
+  compile, which carries on. Diagnostics, the allocator, `__DATE__` and threads work as before.
 - **Raw system calls.** `c_wavefront_sys.h` gives the engine and every driver inline `syscall` wrappers under
   glibc's names (function-like macros: `open`, `read`, `mmap`, `madvise`, `fstat`, ...). They return what glibc's
   do (-1 for an error) and do not set `errno`; the engine never read it. Under Clang's static analyzer,
   MemorySanitizer and ThreadSanitizer (`BUSTER_WF_LIBC_SYSCALLS`), which can't see what an inline `syscall` wrote,
   they call glibc's wrappers instead; every other build's code is unchanged (#5465).
-- **The gate.** `snprintf`, `fprintf`, `fwrite`, `strtod`, `strtold`, `strtoul`, `time`, `localtime_r`, `clock_gettime`,
+- **The gate.** `snprintf`, `fprintf`, `fwrite`, `strtoul`, `time`, `localtime_r`, `clock_gettime`,
   `malloc`, `realloc`, `free`, `pthread_create` and `pthread_join` are macros that call `wf_libc_need()` first.
   **A new glibc function needs a line in `c_wavefront_sys.h`**: before glibc has started there is no thread
   pointer, and glibc's string functions are unrelocated IFUNCs. `wf_gates`' build gate and the `Clang Static
@@ -143,9 +143,10 @@ about 2,100 cycles.
   the compiler emits calls to the first four by name. `buster-wf` and the sanitizer build keep glibc's.
 - **What no longer needs glibc.** Include paths and `-D` lines are joined with `wf_str_put`, not `snprintf`. A
   decimal floating constant whose digits make an integer below 2^53 with a power of ten within 10^22 is one exact
-  IEEE operation (`wf_parse_double`, equal to `strtod` on 20 million random constants); the rest go to `strtod`.
-  A constant with an `l`/`L` suffix goes to `strtold` for its 80-bit x87 value, stored in the floating literal pool's
-  significand and separate sign/exponent word (`f64_ld_hi`), and has type `long double`.
+  IEEE operation (`wf_parse_short_double`, equal to `strtod` on 20 million random constants); the rest go to
+  `wf_real_parse` ([#6274](https://github.com/buster14a/buster/issues/6274)), in integer code: 60 to 500 ns each, where
+  glibc's `strtod` takes 45 to 190 ns once glibc has started. A constant with an `l`/`L` suffix has its 80-bit x87 value in the
+  floating literal pool's significand and separate sign/exponent word (`f64_ld_hi`), and has type `long double`.
   The overflow array for prototypes of nine parameters or more is a 256 KiB reservation, all a signature's 16-bit
   offset can address, and a unit past it fails instead of reading the wrong types.
 - **Fewer pages.** The baked macro tables are copied in when a tile first names a macro

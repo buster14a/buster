@@ -61,6 +61,11 @@ struct WfGateCfg
     char wf_opt_enc_test_san_bin[PATH_MAX];
     char wf_objcheck_bin[PATH_MAX];
     char wf_equiv_bin[PATH_MAX];
+    // For the number gate (#6274): its test as the host computes and in integer code, and buster-wf-cc and buster-wf-opt
+    // with every constant computed in integer code, as objects and linked.
+    char wf_number_test_bin[2][PATH_MAX];
+    char wf_forced_obj[2][PATH_MAX];
+    char wf_forced_bin[2][PATH_MAX];
     char wf_san_bin[PATH_MAX];
     // The C++ driver, for the cxx gate (#6135): with its own flags, and with ASan+UBSan; and its checker.
     char wf_cxx_bin[PATH_MAX];
@@ -1040,12 +1045,12 @@ static bool wf_list_holds(const char* list, const char* name)
 }
 
 // Whether the gate runs: --only absent, `all`, or a list that holds it, and --except's list doesn't. The msan and tsan
-// gates (#5467), the csmith gate (#5524), the equiv gate (#6249) and the gen gate (#5638) run only where the list names them: `all` is
-// the fourteen gates every pull request runs, msan and tsan are the merge queue's items, csmith, which needs Csmith, and equiv run
-// beside tsan, and gen needs gcc.
+// gates (#5467), the csmith gate (#5524), the equiv gate (#6249), the number gate (#6274) and the gen gate (#5638) run only where the
+// list names them: `all` is the fourteen gates every pull request runs, msan and tsan are the merge queue's items, csmith, which needs
+// Csmith, equiv and number run beside them, and gen needs gcc.
 static bool wf_gate_selected(const WfGateCfg* cfg, const char* name)
 {
-    const bool explicit_only = strcmp(name, "msan") == 0 || strcmp(name, "tsan") == 0 || strcmp(name, "csmith") == 0 || strcmp(name, "equiv") == 0 || strcmp(name, "gen") == 0;
+    const bool explicit_only = strcmp(name, "msan") == 0 || strcmp(name, "tsan") == 0 || strcmp(name, "csmith") == 0 || strcmp(name, "equiv") == 0 || strcmp(name, "number") == 0 || strcmp(name, "gen") == 0;
     const bool every = cfg->only == NULL || strcmp(cfg->only, "all") == 0;
     return ((every && !explicit_only) || wf_list_holds(cfg->only, name)) && !wf_list_holds(cfg->except, name);
 }
@@ -1394,8 +1399,11 @@ static bool wf_host_start_emulated(const WfGateCfg* cfg, const char* name, const
 // ---------------------------------------------------------------------------
 // The build gate's compiles: buster-wf, buster-wf-cc's object, the ASan+UBSan driver, buster-ld, the MSan and
 // TSan drivers of the msan and tsan gates (#5467), the optimizing driver & unit test targets (#5522 Opt-1.1), the
-// C++ driver's three programs (#6135), the equiv gate's checker (#6249), and the ASan+UBSan optimizing driver (#6142).
-#define BUSTER_WF_BUILD_COUNT 25u
+// C++ driver's three programs (#6135), the equiv gate's checker (#6249), the ASan+UBSan optimizing driver (#6142), and the number
+// gate's two tests and two drivers (#6274).
+#define BUSTER_WF_BUILD_COUNT 29u
+// The number gate's four (wf_gates_number.c): its test as it is and forced, and the two forced drivers.
+#define BUSTER_WF_BUILD_NUMBER 25u
 static const char* const wf_build_names[BUSTER_WF_BUILD_COUNT] = {
     "buster-wf",
     "static buster-wf-cc (no -lm)",
@@ -1422,6 +1430,10 @@ static const char* const wf_build_names[BUSTER_WF_BUILD_COUNT] = {
     "wf_cxx_check",
     "wf_equiv",
     "ASan+UBSan buster-wf-opt-san",
+    "wf_number_test",
+    "UBSan wf_number_test, forced",
+    "buster-wf-cc, forced",
+    "buster-wf-opt, forced",
 };
 static const char* const wf_build_logs[BUSTER_WF_BUILD_COUNT] = {
     "build_wf.log",
@@ -1449,18 +1461,22 @@ static const char* const wf_build_logs[BUSTER_WF_BUILD_COUNT] = {
     "build_cxx_check.log",
     "build_equiv.log",
     "build_opt_san.log",
+    "build_number_test.log",
+    "build_number_test_forced.log",
+    "build_cc_forced.log",
+    "build_opt_cc_forced.log",
 };
 // The gates that use each build. A run compiles only what its selected gates use, and everything but the MSan and TSan
 // drivers when the build gate is selected alone (#5966).
 #define BUSTER_WF_PROGRAM_GATES "self,tile,ctest,sqlite,lua,musl,rad,skip"
 static const char* const wf_build_users[BUSTER_WF_BUILD_COUNT] = {
     BUSTER_WF_PROGRAM_GATES,
-    BUSTER_WF_PROGRAM_GATES ",objcheck,calls,tsan,csmith,equiv,gen",
+    BUSTER_WF_PROGRAM_GATES ",objcheck,calls,tsan,csmith,equiv,number,gen",
     "san",
     "self,ctest,sqlite,lua,musl,rad",
     "msan",
     "tsan",
-    "self,ctest,sqlite,lua,musl,rad,objcheck,calls,csmith,equiv",
+    "self,ctest,sqlite,lua,musl,rad,objcheck,calls,csmith,equiv,number",
     "opt",
     "san",
     "opt",
@@ -1479,9 +1495,13 @@ static const char* const wf_build_users[BUSTER_WF_BUILD_COUNT] = {
     "cxx",
     "equiv",
     "san",
+    "number",
+    "number",
+    "number",
+    "number",
 };
 static const char* const wf_gate_names[] = {
-    "all", "build", "self", "tile", "ctest", "sqlite", "lua", "musl", "rad", "skip", "objcheck", "opt", "san", "cxx", "calls", "msan", "tsan", "csmith", "equiv", "gen",
+    "all", "build", "self", "tile", "ctest", "sqlite", "lua", "musl", "rad", "skip", "objcheck", "opt", "san", "cxx", "calls", "msan", "tsan", "csmith", "equiv", "number", "gen",
 };
 #define BUSTER_WF_GATE_NAMES (sizeof(wf_gate_names) / sizeof(wf_gate_names[0]))
 
@@ -1531,6 +1551,10 @@ static const char* wf_build_output(const WfGateCfg* cfg, uint32_t i)
         cfg->wf_cxx_check_bin,
         cfg->wf_equiv_bin,
         cfg->wf_opt_san_bin,
+        cfg->wf_number_test_bin[0],
+        cfg->wf_number_test_bin[1],
+        cfg->wf_forced_obj[0],
+        cfg->wf_forced_obj[1],
     };
     return outputs[i];
 }
@@ -1777,18 +1801,19 @@ static bool wf_b2_includes(const WfGateCfg* cfg, const char* file, const char* c
 
 // B2's checker (#5834) and the interpreter that runs its operations (#5833) must not share code with what they check:
 // they compile from the IR, the IR's own interpreter and the B2 formats alone, and the producer includes neither. The IR's verifier,
-// which its interpreter comes with, reads in the encoder's list which target has an operation on vectors (c_wavefront_opt_vec.h).
+// which its interpreter comes with, reads in the encoder's list which target has an operation on vectors (c_wavefront_opt_vec.h),
+// and both interpreters compute long double as c_wavefront_number.c does.
 static bool wf_b2_checker_alone(const WfGateCfg* cfg)
 {
     static const char* const checker[5] = {
         "c_wavefront_opt_b2_verify.c", "c_wavefront_opt_b2_layout.h", "c_wavefront_opt_ir.c", "c_wavefront_opt_ir.h", "c_wavefront_opt_isa.h",
     };
-    static const char* const runner[8] = {
+    static const char* const runner[11] = {
         "c_wavefront_opt_b2_interp.c", "c_wavefront_opt_b2_layout.h", "c_wavefront_opt_interp.c", "c_wavefront_opt_verify.c", "c_wavefront_opt_ir.c", "c_wavefront_opt_ir.h", "c_wavefront_opt_isa.h",
-        "c_wavefront_opt_vec.h",
+        "c_wavefront_opt_vec.h", "c_wavefront_number.c", "c_wavefront_number.h", "base.h",
     };
     static const char* const never[2] = { "c_wavefront_opt_b2_verify.c", "c_wavefront_opt_b2_interp.c" };
-    return wf_b2_includes(cfg, checker[0], checker, 5u, NULL) && wf_b2_includes(cfg, runner[0], runner, 8u, NULL) &&
+    return wf_b2_includes(cfg, checker[0], checker, 5u, NULL) && wf_b2_includes(cfg, runner[0], runner, 11u, NULL) &&
            wf_b2_includes(cfg, "c_wavefront_opt_b2_soa.c", NULL, 0u, never);
 }
 
@@ -2246,6 +2271,52 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     av[24][k - 4u] = opt_cc_c;
     av[24][k - 2u] = (char*)cfg->wf_opt_san_bin;
 
+    // The number gate's (#6274). A forced driver takes its own flags and then three more: the integer code, a long double of
+    // 64 bits as on macOS and Windows, which the engine may not use then, and -O0, which builds in 5 s and not in 25 s.
+    char number_c[PATH_MAX];
+    snprintf(number_c, sizeof(number_c), "%.3000s/tools/wavefront/wf_number_test.c", cfg->repo);
+    for (uint32_t i = BUSTER_WF_BUILD_NUMBER; i < BUSTER_WF_BUILD_NUMBER + 2u; i += 1u)
+    {
+        k = 0u;
+        av[i][k++] = (char*)cfg->clang_bin;
+        av[i][k++] = "-std=c17";
+        av[i][k++] = "-O2";
+        av[i][k++] = "-fno-strict-aliasing";
+        av[i][k++] = "-fsigned-char";
+        av[i][k++] = "-ffp-contract=off";
+        av[i][k++] = "-Wall";
+        av[i][k++] = "-Wextra";
+        av[i][k++] = "-Werror";
+        if (i == BUSTER_WF_BUILD_NUMBER + 1u)
+        {
+            av[i][k++] = "-DBUSTER_WF_REAL_NATIVE=0";
+            av[i][k++] = "-fsanitize=undefined";
+            av[i][k++] = "-fno-sanitize-recover=undefined";
+        }
+        av[i][k++] = src_inc;
+        av[i][k++] = number_c;
+        av[i][k++] = "-o";
+        av[i][k++] = (char*)cfg->wf_number_test_bin[i - BUSTER_WF_BUILD_NUMBER];
+        av[i][k++] = "-lm";
+        av[i][k] = NULL;
+    }
+    for (uint32_t i = BUSTER_WF_BUILD_NUMBER + 2u; i < BUSTER_WF_BUILD_NUMBER + 4u; i += 1u)
+    {
+        k = 0u;
+        av[i][k++] = (char*)cfg->clang_bin;
+        k = wf_host_args(cfg, av[i], k);
+        k = wf_flag_args(i == BUSTER_WF_BUILD_NUMBER + 2u ? &cfg->cc_flags.compile : &cfg->opt_flags.compile, av[i], k);
+        av[i][k++] = "-DBUSTER_WF_REAL_NATIVE=0";
+        av[i][k++] = "-mlong-double-64";
+        av[i][k++] = "-O0";
+        av[i][k++] = src_inc;
+        av[i][k++] = "-c";
+        av[i][k++] = i == BUSTER_WF_BUILD_NUMBER + 2u ? cc_c : opt_cc_c;
+        av[i][k++] = "-o";
+        av[i][k++] = (char*)cfg->wf_forced_obj[i - BUSTER_WF_BUILD_NUMBER - 2u];
+        av[i][k] = NULL;
+    }
+
     // What the selected gates use (#5966): w2's opt and san gates need none of the programs, and w1's others none of the
     // suites but wf_opt_corpus_test.
     bool alone = false;
@@ -2666,7 +2737,7 @@ static bool wf_gate_self_opt(const WfGateCfg* cfg)
 #include "wf_gates_opt.c"
 
 // Old-style definitions' promoted float parameters on the optimizing driver's paths (#5882), folded NaNs (#6266) and the values of assignments and
-// unary operators (#5853). The value fixtures run buster-wf-cc alone, so each unit here is built by buster-wf-opt --wf-opt at -O0 and at -O2 too: every pairing of its
+// unary operators (#5853), folded complex values and floating literals (#6274). The value fixtures run buster-wf-cc alone, so each unit here is built by buster-wf-opt --wf-opt at -O0 and at -O2 too: every pairing of its
 // objects with clang's, linked with clang's harness, must print what clang's objects print.
 static bool wf_gate_self_opt_values(const WfGateCfg* cfg)
 {
@@ -2676,17 +2747,19 @@ static bool wf_gate_self_opt_values(const WfGateCfg* cfg)
         const char* harness;
         const char* units[2];
         uint32_t unit_count;
-    } sets[5] = {
+    } sets[7] = {
         { "kr_call_main", { "kr_call", NULL }, 1u },
         { "kr_declarator_main", { "kr_declarator_callee", "kr_declarator_caller" }, 2u },
         { "unity_main", { "unity", NULL }, 1u },
         { "nan_fold_main", { "nan_fold", NULL }, 1u },
         { "value_type_main", { "value_type", NULL }, 1u },
+        { "complex_fold_main", { "complex_fold", NULL }, 1u },
+        { "float_once_main", { "float_once", NULL }, 1u },
     };
     char log[PATH_MAX];
     snprintf(log, sizeof(log), "%s/self_opt_values.log", cfg->tmp_dir);
     bool ok = true;
-    for (uint32_t si = 0u; si < 5u; si += 1u)
+    for (uint32_t si = 0u; si < 7u; si += 1u)
     {
         // Objects of column 0 are clang's; column 1 + level holds buster-wf-opt's.
         char src[PATH_MAX];
@@ -5294,6 +5367,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "char_residual",
                                 "cl_elide",
                                 "compact_encode",
+                                "complex_fold",
                                 "cond",
                                 "decl_phrase",
                                 "def_burst",
@@ -5303,6 +5377,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "double_vector_callee",
                                 "double_vector_caller",
                                 "elide",
+                                "float_once",
                                 "fn_declarators",
                                 "fold64",
                                 "fold_reloc",
@@ -5794,6 +5869,7 @@ static bool wf_gate_opt_corpora(const WfGateCfg* cfg, pid_t* exec, const char* e
 
 #include "wf_gates_objcheck.c"
 #include "wf_gates_equiv.c"
+#include "wf_gates_number.c"
 #include "wf_gates_cxx.c"
 
 // ---------------------------------------------------------------------------
@@ -6361,7 +6437,7 @@ static bool wf_inputs_present(WfGateCfg* cfg, bool rad_system)
     const bool tsan = wf_gate_selected(cfg, "tsan");
     const bool skip = wf_gate_selected(cfg, "skip");
     const bool opt = wf_gate_selected(cfg, "opt");
-    const bool objects = wf_gate_selected(cfg, "objcheck") || wf_gate_selected(cfg, "equiv");
+    const bool objects = wf_gate_selected(cfg, "objcheck") || wf_gate_selected(cfg, "equiv") || wf_gate_selected(cfg, "number");
     const bool rad = wf_gate_selected(cfg, "rad") || tile || opt || san || tsan || objects;
     char path[PATH_MAX + 64];
     static const char* const scripts[5] = { "arithmetic", "calls", "closures", "strings", "tables" };
@@ -6633,6 +6709,12 @@ static int wf_gates_main(int argc, char** argv)
         snprintf(cfg.wf_opt_enc_test_san_bin, sizeof(cfg.wf_opt_enc_test_san_bin), "%s/wf_opt_enc_test_san", cfg.tmp_dir);
         snprintf(cfg.wf_objcheck_bin, sizeof(cfg.wf_objcheck_bin), "%s/wf_objcheck", cfg.tmp_dir);
         snprintf(cfg.wf_equiv_bin, sizeof(cfg.wf_equiv_bin), "%s/wf_equiv", cfg.tmp_dir);
+        for (uint32_t i = 0u; i < 2u; i += 1u)
+        {
+            snprintf(cfg.wf_number_test_bin[i], sizeof(cfg.wf_number_test_bin[i]), "%s/wf_number_test%s", cfg.tmp_dir, i == 0u ? "" : "_forced");
+            snprintf(cfg.wf_forced_obj[i], sizeof(cfg.wf_forced_obj[i]), "%s/%s_forced.o", cfg.tmp_dir, i == 0u ? "wf_cc" : "wf_opt_cc");
+            snprintf(cfg.wf_forced_bin[i], sizeof(cfg.wf_forced_bin[i]), "%s/%s-forced", cfg.tmp_dir, i == 0u ? "buster-wf-cc" : "buster-wf-opt");
+        }
         snprintf(cfg.wf_san_bin, sizeof(cfg.wf_san_bin), "%s/buster-wf-san", cfg.tmp_dir);
         snprintf(cfg.wf_cxx_bin, sizeof(cfg.wf_cxx_bin), "%s/buster-wf-cxx", cfg.tmp_dir);
         snprintf(cfg.wf_cxx_san_bin, sizeof(cfg.wf_cxx_san_bin), "%s/buster-wf-cxx-san", cfg.tmp_dir);
@@ -6665,6 +6747,7 @@ static int wf_gates_main(int argc, char** argv)
             { "tsan", wf_gate_tsan },
             { "csmith", wf_gate_csmith },
             { "equiv", wf_gate_equiv },
+            { "number", wf_gate_number },
             { "gen", wf_gate_gen },
         };
 

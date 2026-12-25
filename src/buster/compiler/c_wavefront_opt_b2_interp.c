@@ -2063,23 +2063,29 @@ static void wf_b2i_float_to_int_op(WfB2iMachine* m, const WfOptPhysMop* pm, uint
 
 // The IR's operations on __int128 and long double, which B2 leaves whole: one name, its predicate and its types in imm32.
 // K-Emit makes a few instructions or a library call of each, so every register that a call may change is gone after it.
-static long double wf_b2i_f80(WfB2iVal x)
+static WfF80 wf_b2i_f80(WfB2iVal x)
 {
-    long double f = 0.0L;
-    memcpy(&f, &x.v, 10u);
-    return f;
+    return wf_ldouble_join((uint64_t)x.v, (uint16_t)(x.v >> 64));
 }
 
-static WfB2iVal wf_b2i_from_f80(long double f, bool undef)
+static WfB2iVal wf_b2i_from_f80(WfF80 f, bool undef)
 {
     WfB2iVal x = wf_b2i_const(0u);
     memcpy(&x.v, &f, 10u);
     return undef ? wf_b2i_undef() : wf_b2i_x87(x);
 }
 
-static long double wf_b2i_real(WfB2iVal x, uint8_t ty)
+static WfReal wf_b2i_real(WfB2iVal x)
 {
-    return ty == WF_IR_TY_F80 ? wf_b2i_f80(x) : ty == WF_IR_TY_F64 ? (long double)wf_b2i_f64(x) : (long double)wf_b2i_f32(x);
+    WfReal value;
+    memcpy(&value, &x.v, sizeof(value));
+    return value;
+}
+
+static WfB2iVal wf_b2i_from_real(WfReal value, uint8_t ty)
+{
+    return ty == WF_IR_TY_F80 ? wf_b2i_from_f80(value.f80, false)
+                              : (ty == WF_IR_TY_F64 ? wf_b2i_from_f64(value.f64, false) : wf_b2i_from_f32(value.f32, false));
 }
 
 static bool wf_b2i_wide_compare(uint8_t op, uint8_t pred, WfB2iVal a, WfB2iVal b, uint8_t from)
@@ -2105,26 +2111,7 @@ static bool wf_b2i_wide_compare(uint8_t op, uint8_t pred, WfB2iVal a, WfB2iVal b
     }
     else
     {
-        const long double x = wf_b2i_real(a, from);
-        const long double y = wf_b2i_real(b, from);
-        const bool nan = x != x || y != y;
-        switch (pred)
-        {
-            case WF_IR_FCMP_OEQ: holds = x == y; break;
-            case WF_IR_FCMP_ONE: holds = !nan && x != y; break;
-            case WF_IR_FCMP_OLT: holds = x < y; break;
-            case WF_IR_FCMP_OLE: holds = x <= y; break;
-            case WF_IR_FCMP_OGT: holds = x > y; break;
-            case WF_IR_FCMP_OGE: holds = x >= y; break;
-            case WF_IR_FCMP_ORD: holds = !nan; break;
-            case WF_IR_FCMP_UNO: holds = nan; break;
-            case WF_IR_FCMP_UEQ: holds = nan || x == y; break;
-            case WF_IR_FCMP_UNE: holds = x != y; break;
-            case WF_IR_FCMP_ULT: holds = nan || x < y; break;
-            case WF_IR_FCMP_ULE: holds = nan || x <= y; break;
-            case WF_IR_FCMP_UGT: holds = nan || x > y; break;
-            default: holds = nan || x >= y; break;
-        }
+        holds = wf_interp_fcmp(pred, wf_interp_real_format(from), wf_b2i_real(a), wf_b2i_real(b));
     }
     return holds;
 }
@@ -2135,28 +2122,21 @@ static WfB2iVal wf_b2i_wide_convert(uint8_t op, WfB2iVal a, uint8_t from, uint8_
     WfB2iVal r = wf_b2i_undef();
     if (op == WF_IR_OP_SITOFP || op == WF_IR_OP_UITOFP)
     {
-        const __int128_t s = (__int128_t)wf_b2i_sext(a, wf_ir_type_bytes(from), 16u).v;
         const bool is_signed = op == WF_IR_OP_SITOFP;
-        r = to == WF_IR_TY_F80   ? wf_b2i_from_f80(is_signed ? (long double)s : (long double)a.v, false)
-            : to == WF_IR_TY_F64 ? wf_b2i_from_f64(is_signed ? (double)s : (double)a.v, false)
-                                 : wf_b2i_from_f32(is_signed ? (float)s : (float)a.v, false);
+        const __int128_t value = (__int128_t)(is_signed ? wf_b2i_sext(a, wf_ir_type_bytes(from), 16u).v : a.v);
+        r = wf_b2i_from_real(wf_real_from_int(wf_interp_real_format(to), value, !is_signed), to);
     }
     else if (op == WF_IR_OP_FPTOSI || op == WF_IR_OP_FPTOUI)
     {
-        const long double x = wf_b2i_real(a, from);
-        const int bits = (int)wf_ir_type_bits(to);
-        const bool is_signed = op == WF_IR_OP_FPTOSI;
-        const long double limit = ldexpl(1.0L, is_signed ? bits - 1 : bits);
-        const bool in_range = is_signed ? x > -limit - 1.0L && x < limit : x > -1.0L && x < limit;
-        if (in_range)
+        __int128_t value = 0;
+        if (wf_real_to_int(wf_interp_real_format(from), wf_b2i_real(a), wf_ir_type_bits(to), op == WF_IR_OP_FPTOUI, &value))
         {
-            r = wf_b2i_low(wf_b2i_const(is_signed ? (__uint128_t)(__int128_t)x : (__uint128_t)(x < 0.0L ? 0.0L : x)), wf_ir_type_bytes(to));
+            r = wf_b2i_low(wf_b2i_const((__uint128_t)value), wf_ir_type_bytes(to));
         }
     }
     else
     {
-        const long double x = wf_b2i_real(a, from);
-        r = to == WF_IR_TY_F80 ? wf_b2i_from_f80(x, false) : to == WF_IR_TY_F64 ? wf_b2i_from_f64((double)x, false) : wf_b2i_from_f32((float)x, false);
+        r = wf_b2i_from_real(wf_real_convert(wf_interp_real_format(from), wf_interp_real_format(to), wf_b2i_real(a)), to);
     }
     return r;
 }
@@ -2174,8 +2154,8 @@ static void wf_b2i_wide_op(WfB2iMachine* m, const WfOptPhysMop* pm)
     const __int128_t sa = (__int128_t)a.v;
     const __int128_t sb = (__int128_t)b.v;
     const bool undef = (a.undef | b.undef) != 0u;
-    const long double x = from == WF_IR_TY_F80 ? wf_b2i_f80(a) : 0.0L;
-    const long double y = from == WF_IR_TY_F80 ? wf_b2i_f80(b) : 0.0L;
+    const WfF80 x = wf_b2i_f80(a); // of a long double
+    const WfF80 y = wf_b2i_f80(b);
     WfB2iVal r = wf_b2i_undef();
     switch (op)
     {
@@ -2215,15 +2195,15 @@ static void wf_b2i_wide_op(WfB2iMachine* m, const WfOptPhysMop* pm)
         case WF_IR_OP_FCMP:
             r = undef ? wf_b2i_undef() : wf_b2i_const(wf_b2i_wide_compare(op, (uint8_t)(what >> 8), a, b, from) ? 1u : 0u);
             break;
-        case WF_IR_OP_FADD: r = wf_b2i_from_f80(x + y, undef); break;
-        case WF_IR_OP_FSUB: r = wf_b2i_from_f80(x - y, undef); break;
-        case WF_IR_OP_FMUL: r = wf_b2i_from_f80(x * y, undef); break;
-        case WF_IR_OP_FDIV: r = wf_b2i_from_f80(x / y, undef); break;
-        case WF_IR_OP_FNEG: r = wf_b2i_from_f80(-x, undef); break;
+        case WF_IR_OP_FADD: r = wf_b2i_from_f80(wf_interp_x87(WF_REAL_ADD, x, y), undef); break;
+        case WF_IR_OP_FSUB: r = wf_b2i_from_f80(wf_interp_x87(WF_REAL_SUB, x, y), undef); break;
+        case WF_IR_OP_FMUL: r = wf_b2i_from_f80(wf_interp_x87(WF_REAL_MUL, x, y), undef); break;
+        case WF_IR_OP_FDIV: r = wf_b2i_from_f80(wf_interp_x87(WF_REAL_DIV, x, y), undef); break;
+        case WF_IR_OP_FNEG: r = wf_b2i_from_f80(wf_f80_neg(x), undef); break;
         case WF_IR_OP_FMA:
         {
             const WfB2iVal c = wf_b2i_low(wf_b2i_reg(m, pm->idx_reg, bytes), read);
-            r = wf_b2i_from_f80(fmal(x, y, wf_b2i_f80(c)), undef || c.undef != 0u);
+            r = wf_b2i_from_f80(wf_interp_fmal(x, y, wf_b2i_f80(c)), undef || c.undef != 0u);
             break;
         }
         case WF_IR_OP_TRUNC:

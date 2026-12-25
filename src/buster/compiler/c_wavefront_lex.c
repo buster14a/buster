@@ -146,6 +146,12 @@ static inline __attribute__((always_inline)) __mmask64 wf_name_mark_mask(__m512i
     return _kor_mask64(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('_')), _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('$')));
 }
 
+// What the tile's words are made of.
+static inline bool wf_is_word_byte(uint8_t c)
+{
+    return wf_ident_char_lut[c] != 0u;
+}
+
 // The bytes that may stand before an escaped newline: a backslash, and the blanks clang and gcc accept behind it (#5980).
 static const uint8_t wf_nl_tail_lut[256] = {
     ['\\'] = 1,
@@ -282,13 +288,11 @@ static uint32_t wf_parse_int_slow(const uint8_t* p, uint32_t len)
 }
 
 // Full C17 integer / scientific-float literal parser (cold/warm path for U/L/LL/ULL, >INT32_MAX, 0x80000000+, 1e10).
-// strtod for a floating constant. A decimal one whose digits make an integer below 2^53, with a power of ten within
-// 10^22, is one IEEE operation on two exact doubles: it rounds once, to strtod's result (Clinger 1990). The rest,
-// hexadecimal constants and longer digit strings among them, go to strtod, which starts glibc (c_wavefront_sys.h):
-// of 220 c-testsuite units 5 started it for a constant before this, of Lua's 34 units 4. An `l`/`L` suffix instead
-// goes to strtold for its 80-bit x87 value: the significand in f64_pool and the sign and exponent in f64_ld_hi.
+// Reads a decimal constant whose digits make an integer below 2^53, with a power of ten within 10^22, into OUT: that is
+// one IEEE operation on two exact doubles, so it rounds once, to the nearest double (Clinger 1990). Returns whether it is
+// one. The rest, hexadecimal constants and longer digit strings among them, are wf_real_parse's (c_wavefront_number.c).
 BUSTER_WF_PRESERVE_FE_COLD
-static double wf_parse_double(const char* text, char** end)
+static bool wf_parse_short_double(const char* text, double* out, const char** end)
 {
     static const double powers[23] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
                                       1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
@@ -342,20 +346,12 @@ static double wf_parse_double(const char* text, char** end)
             p = q;
         }
     }
-    double result;
-    if (exact && seen != 0u && digits == 0u)
+    const bool zero = exact && seen != 0u && digits == 0u;
+    const bool result = zero || (exact && seen != 0u && digits < (UINT64_C(1) << 53) && scale >= -22 && scale <= 22);
+    if (result)
     {
-        result = 0.0;
-        *end = (char*)(uintptr_t)p;
-    }
-    else if (exact && seen != 0u && digits < (UINT64_C(1) << 53) && scale >= -22 && scale <= 22)
-    {
-        result = scale < 0 ? (double)digits / powers[-scale] : (double)digits * powers[scale];
-        *end = (char*)(uintptr_t)p;
-    }
-    else
-    {
-        result = strtod(text, end);
+        *out = zero ? 0.0 : (scale < 0 ? (double)digits / powers[-scale] : (double)digits * powers[scale]);
+        *end = (const char*)p;
     }
     return result;
 }
@@ -411,13 +407,13 @@ static inline bool wf_pp_number_is_imaginary(const uint8_t* text, uint32_t len)
 
 // Appends a binary128 literal's value to f128_lit_pool and returns its index (#5600).
 BUSTER_WF_COLD
-static uint64_t wf_f128_lit_put_cold(WfEngine* eng, __float128 value)
+static uint64_t wf_f128_lit_put_cold(WfEngine* eng, WfF128 value)
 {
     uint64_t result = 0u;
     if (eng->f128_lit_count == eng->f128_lit_cap)
     {
         const uint32_t cap = eng->f128_lit_cap == 0u ? 64u : eng->f128_lit_cap * 2u;
-        __float128* const grown = (__float128*)realloc(eng->f128_lit_pool, (size_t)cap * sizeof(__float128));
+        WfF128* const grown = (WfF128*)realloc(eng->f128_lit_pool, (size_t)cap * sizeof(WfF128));
         if (grown != NULL)
         {
             eng->f128_lit_pool = grown;
@@ -803,45 +799,49 @@ static void wf_parse_float_literal(WfEngine* eng, const char* text, uint32_t len
     const char last = len > 0u ? text[len - 1u] : '\0';
     const bool is_ld = last == 'l' || last == 'L';
     const bool is_f32 = last == 'f' || last == 'F';
-    char* endp = NULL;
+    const char* endp = text;
     uint64_t bits = 0u;
     uint16_t hi = 0u;
     uint8_t kind = WF_FLOAT_LIT_DOUBLE;
     if (BUSTER_UNLIKELY(wf_float_suffix_is_f128(text, len)))
     {
-        const __float128 qv = strtof128(text, &endp);
-        bits = wf_f128_lit_put_cold(eng, qv);
+        bits = wf_f128_lit_put_cold(eng, wf_real_parse(WF_REAL_F128, text, &endp).f128);
         kind = WF_FLOAT_LIT_FLOAT128;
         // The suffix is part of the constant when the number ends right before it.
         const uint32_t suffix_len = (last == 'q' || last == 'Q') ? 1u : 4u;
-        endp = endp == text + len - suffix_len ? (char*)text + len : endp;
+        endp = endp == text + len - suffix_len ? text + len : endp;
     }
     else if (is_ld)
     {
-        const long double lv = strtold(text, &endp);
-        wf_ldouble_split(lv, &bits, &hi);
+        wf_ldouble_split(wf_real_parse(WF_REAL_F80, text, &endp).f80, &bits, &hi);
         kind = WF_FLOAT_LIT_LONG_DOUBLE;
     }
     else
     {
-        const double dv = wf_parse_double(text, &endp);
+        double dv = 0.0;
+        const bool is_short = wf_parse_short_double(text, &dv, &endp);
+        memcpy(&bits, &dv, 8u);
         if (is_f32)
         {
-            const float fv = (float)dv;
+            // A double that lies in the middle of two floats was rounded there, so the float takes the digits again: a
+            // constant is rounded once (#6263). Below 2^-126 the middles lie elsewhere, but no short constant is so small.
+            const bool middle = (bits & UINT64_C(0x1fffffff)) == UINT64_C(0x10000000);
+            const float fv = is_short && !middle ? (float)dv : wf_real_parse(WF_REAL_F32, text, &endp).f32;
             uint32_t fb = 0u;
             memcpy(&fb, &fv, 4u);
             bits = (uint64_t)fb;
             kind = WF_FLOAT_LIT_FLOAT;
         }
-        else
+        else if (!is_short)
         {
+            dv = wf_real_parse(WF_REAL_F64, text, &endp).f64;
             memcpy(&bits, &dv, 8u);
         }
     }
     *out_bits = bits;
     *out_kind = kind;
     *out_hi = hi;
-    *out_end_off = endp != NULL ? (uint32_t)(endp - text) : 0u;
+    *out_end_off = (uint32_t)(endp - text);
 }
 
 // Decimal and hexadecimal floating constants longer than the hot prefix parse in a cold copy of their whole
@@ -867,6 +867,21 @@ static void wf_parse_float_spelling_cold(WfEngine* eng, const uint8_t* text, uin
         *out_hi = 0u;
         *out_end_off = 0u;
     }
+}
+
+// The source offset behind tile token I, a run of word characters. Its length is a byte, and 255 stands for any length from
+// there on, as the digits of the least double's exact value have.
+static inline uint32_t wf_tile_word_end(const WfEngine* eng, const WfTile* tile, uint32_t i)
+{
+    uint32_t end = tile->data[i] + (uint32_t)tile->tok_len[i];
+    if (BUSTER_UNLIKELY(tile->tok_len[i] == 255u))
+    {
+        while (wf_ident_char_lut[eng->src[end]] != 0u)
+        {
+            end += 1u;
+        }
+    }
+    return end;
 }
 
 // Whether c is a sign, which a pp-number takes behind an e, E, p or P.
@@ -950,6 +965,10 @@ static bool wf_num_head_cold(WfTile* tile, uint32_t idx, const uint8_t* p, uint3
 BUSTER_WF_PRESERVE_WARM_FE
 static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, const uint8_t* p, uint32_t len)
 {
+    while (BUSTER_UNLIKELY(len >= 255u) && wf_ident_char_lut[p[len]] != 0u)
+    {
+        len += 1u; // as wf_tile_word_end
+    }
     // The exponent of a literal merged below: it stays WF_TOK_OTHER for the compaction to drop.
     if (!BUSTER_UNLIKELY(tile->kind[idx] != WF_TOK_INT))
     {
@@ -1058,7 +1077,7 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
             uint32_t flen = len;
             if (split_exp)
             {
-                const uint32_t elen = tile->tok_len[idx + 2u];
+                const uint32_t elen = wf_tile_word_end(eng, tile, idx + 2u) - tile->data[idx + 2u];
                 flen = len + 1u + elen;
                 // The sign and the exponent leave the token stream: left in, they end the expression after the literal.
                 tile->kind[idx + 1u] = WF_TOK_OTHER;
@@ -7325,7 +7344,7 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
                 if (BUSTER_UNLIKELY(nl >= 192u))
                 {
                     pos += 64u;
-                    while (pos < len && wf_ident_char_lut[src[pos]] != 0u)
+                    while (pos < len && wf_is_word_byte(src[pos]))
                     {
                         pos += 1u;
                         nl += 1u;
