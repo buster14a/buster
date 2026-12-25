@@ -225,7 +225,7 @@ moves scan         src/buster/compiler/c_wavefront_lex.c wf_char3_mid_lut wf_iot
 moves type         src/buster/compiler/c_wavefront_constant.c wf_type_*
 moves number       src/buster/compiler/c_wavefront_constant.c wf_real_*
 moves type         src/buster/compiler/c_wavefront_lower.c wf_type_pointee_size
-moves type         src/buster/compiler/c_wavefront_c17_cold.c wf_ty_deref_ext
+moves type         src/buster/compiler/c_wavefront_c17_cold.c wf_ty_deref_ext wf_ty_fnptr_desc_get
 moves scan         src/buster/compiler/c_wavefront_lower.c wf_ucn_hex wf_utf8_put wf_esc_* wf_unescape_ucn_narrow_cold wf_unescape_str_cold \
                    wf_unescape_wide_cold BUSTER_WF_ESC_RANGE_*
 moves intern       src/buster/compiler/c_wavefront_lex.c wf_parse_int_slow_ext
