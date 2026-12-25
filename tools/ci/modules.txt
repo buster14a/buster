@@ -2,16 +2,18 @@
 #
 #   flags NAME FLAG...            a set of flags, which a program names as @NAME
 #   program NAME FILE FLAG...     what is parsed: together the programs compile every file below
-#   like NAME OLD...              the program NAME is new in this table and may have the circles that OLD had in the one before:
-#                                 it has another name now, or is a variant
+#   like NAME OLD...              the program NAME is new in this table and may have the circles and hooks that OLD had in the one
+#                                 before: it has another name now, or is a variant
 #   area NAME [apart AREA...]     the areas in their order. An area may use those before it, but for the ones it is apart from
 #   module NAME FILE...           the modules of the area above, in their order. A module may use those before it
 #   outside FILE...               files that these rules leave out: tests, and what stands in for the C library
 #   switch NAME...                macros that the build defines for a program. Today its entry file does
 #   moves MODULE FILE NAME...     definitions in FILE that shall stand in one of MODULE's files; a * stands for any characters
 #   owner MODULE STRUCT.FIELD...  fields that belong to another module than their structure
+#   hooks AREA TO...              the only areas that hooks may lead to from AREA. From an area without this line none may lead
 #   circle USER OWNER KIND NAME PROGRAM...   a use against the order inside an area, in these programs
 #   hook USER OWNER KIND NAME PROGRAM...     the same between two areas
+#   because TEXT                  why the circles and hooks right behind it are there. Each has a reason
 #
 # Of the lines `moves` and `owner` the last one that fits a name counts. A module's own file needs no line for what it keeps.
 
@@ -164,6 +166,9 @@ area app
 module cli         tools/wavefront/wf_cli.c tools/wavefront/wf_manifest.c
 module opt_cli     tools/wavefront/wf_objrecord.h tools/wavefront/wf_opt_cli.c tools/wavefront/wf_opt_record.c
 module entry       tools/wavefront/wf_cc.c tools/wavefront/wf_opt_cc.c tools/wavefront/wf_cxx.c src/buster/compiler/buster_ld.c src/buster/compiler/buster_ld_client.c
+
+# No other area may have hooks, and the base never.
+hooks compiler     opt_state cxx_state optimizer cxx
 
 # ---------------------------------------------------------------------------------------------------------------------
 # The compiler's definitions that stand in another module's file today. A line goes when they have moved.
@@ -326,14 +331,21 @@ owner cxx_index    CxxUnit.index_refused* CxxUnit.scope* CxxUnit.use*
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Circles: uses against the order inside an area. The list may only get shorter: the check compares it with its parent's.
+because the daemon keeps the inputs of earlier links mapped, and the reader asks it for one
 circle resolve    daemon     function   daemon_cache_map buster-ld
+because a structure's body is read when somebody first needs its size, and lower has the reader
+circle type       lower      inline     wf_ensure_struct_parsed buster-wf-cc buster-wf-opt buster-wf-cxx buster-wf wf_opt_b1_test
+because the tables of words keep whether a word is __LINE__ or a macro with it
+circle intern     pp         inline     wf_id_needs_dyn_line buster-wf-cc buster-wf-opt buster-wf-cxx buster-wf wf_opt_b1_test
+because the last code has to be out before the object is written
+circle object     encode     function   wf_flush_and_patch_tile buster-wf-cc buster-wf-opt buster-wf-cxx buster-wf wf_opt_b1_test
+because codegen keeps what a call needs to know of a function, which goes when its name gets another meaning
+circle capture    codegen    function   wf_opt_forget_function_cold buster-wf-opt
+because buster-wf records what the engine does, in the place where it happens
 circle engine     trace      function   wf_census_note_ind_jmp_cold buster-wf
 circle engine     trace      function   wf_census_note_switch_table_cold buster-wf
 circle engine     trace      function   wf_perf_switch_cold buster-wf
 circle engine     trace      function   wf_rec_event_cold buster-wf
-circle type       lower      inline     wf_ensure_struct_parsed buster-wf-cc buster-wf-opt buster-wf-cxx buster-wf wf_opt_b1_test
-circle intern     pp         inline     wf_id_needs_dyn_line buster-wf-cc buster-wf-opt buster-wf-cxx buster-wf wf_opt_b1_test
-circle object     encode     function   wf_flush_and_patch_tile buster-wf-cc buster-wf-opt buster-wf-cxx buster-wf wf_opt_b1_test
 circle encode     trace      function   wf_census_drain_mops_cold buster-wf
 circle lower      trace      function   wf_census_bind_local_cold buster-wf
 circle lower      trace      function   wf_census_call_args_cold buster-wf
@@ -343,71 +355,50 @@ circle lower      trace      function   wf_rec_event_cold buster-wf
 circle lower      trace      function   wf_rec_func_begin_cold buster-wf
 circle lower      trace      function   wf_rec_func_end_cold buster-wf
 circle unit       trace      function   wf_rec_unit_finalize_cold buster-wf
-circle capture    codegen    function   wf_opt_forget_function_cold buster-wf-opt
 
-# Hooks: where the compiler calls the optimizer or C++, or knows their state, in the programs that have them. A new one is
-# allowed, as a line here.
+# Hooks: where the compiler calls the optimizer or C++, or knows their state, in the programs that have them. A new one needs a
+# reason that the parent's table doesn't have, and leads where `hooks` allows it.
+because the engine holds the unit's state of the optimizer and of C++
 hook   engine     opt_state  type       WfOptCtx buster-wf-opt wf_opt_b1_test
-hook   engine     cxx_token  enumerator CXX_TOK_KW_LAST buster-wf-cxx
 hook   engine     cxx_state  type       CxxUnit buster-wf-cxx
-hook   scan       cxx_token  enumerator CXX_DIALECT_17 buster-wf-cxx
-hook   scan       cxx_text   function   cxx_literal_suffix buster-wf-cxx
-hook   scan       cxx_text   field      CxxUnit.dialect buster-wf-cxx
-hook   intern     cxx_words  macro      BUSTER_CXX_WORD_COUNT buster-wf-cxx
-hook   intern     cxx_state  type       CxxRun buster-wf-cxx
+because the optimizer's options also decide what the preprocessor defines, how -O0's code uses the CPU, and which \
+    units may share a preamble
+hook   pp         opt_state  field      WfOptCfg.opt_active buster-wf-opt wf_opt_b1_test
+hook   pp         opt_state  field      WfOptCtx.cfg buster-wf-opt wf_opt_b1_test
+hook   lower      opt_isa    macro      BUSTER_WF_ISA_POPCNT buster-wf-opt wf_opt_b1_test
+hook   lower      opt_isa    macro      BUSTER_WF_ISA_SSE4_1 buster-wf-opt wf_opt_b1_test
+hook   lower      opt_state  field      WfOptCfg.isa_mask buster-wf-opt wf_opt_b1_test
+hook   lower      opt_state  field      WfOptCtx.cfg buster-wf-opt wf_opt_b1_test
+hook   unit       opt_state  field      WfOptCfg.fast_math buster-wf-opt wf_opt_b1_test
+hook   unit       opt_state  field      WfOptCfg.isa_mask buster-wf-opt wf_opt_b1_test
+hook   unit       opt_state  field      WfOptCfg.no_math_errno buster-wf-opt wf_opt_b1_test
+hook   unit       opt_state  field      WfOptCfg.opt_active buster-wf-opt wf_opt_b1_test
+hook   unit       opt_state  field      WfOptCfg.opt_level buster-wf-opt wf_opt_b1_test
+hook   unit       opt_state  field      WfOptCtx.cfg buster-wf-opt wf_opt_b1_test
+hook   preamble   opt_state  field      WfOptCfg.force_capture buster-wf-opt wf_opt_b1_test
+hook   preamble   opt_state  field      WfOptCfg.opt_active buster-wf-opt wf_opt_b1_test
+hook   preamble   opt_state  field      WfOptCfg.opt_level buster-wf-opt wf_opt_b1_test
+hook   preamble   opt_state  field      WfOptCtx.cfg buster-wf-opt wf_opt_b1_test
+hook   preamble   opt_state  enumerator WF_OPT_O0 buster-wf-opt wf_opt_b1_test
+because the optimizer begins and ends with the unit
+hook   unit       capture    function   wf_opt_begin_unit_cold buster-wf-opt wf_opt_b1_test
+hook   unit       capture    function   wf_opt_reset_unit_cold buster-wf-opt wf_opt_b1_test
+hook   unit       capture    inline     wf_opt_should_capture buster-wf-opt wf_opt_b1_test
+hook   unit       opt        function   wf_opt_destroy_cold buster-wf-opt wf_opt_b1_test
+hook   unit       opt        function   wf_opt_finish_unit_cold buster-wf-opt wf_opt_b1_test
+because the optimizer defines macros of its own, and a pragma STDC goes into the captured tokens
+hook   pp         capture    function   wf_opt_pragma_stdc_code_cold buster-wf-opt wf_opt_b1_test
+hook   pp         capture    function   wf_opt_seed_predefs_cold buster-wf-opt wf_opt_b1_test
+because a name can get another meaning after a function that uses it has been captured
 hook   intern     capture    inline     wf_opt_bind_changes buster-wf-opt wf_opt_b1_test
 hook   intern     capture    inline     wf_opt_name_changes buster-wf-opt wf_opt_b1_test
 hook   intern     capture    inline     wf_opt_proto_changes buster-wf-opt wf_opt_b1_test
-hook   intern     cxx_text   field      CxxRun.token buster-wf-cxx
-hook   intern     cxx_text   field      CxxUnit.kind_of_word buster-wf-cxx
-hook   intern     cxx_text   field      CxxUnit.long_name_count buster-wf-cxx
-hook   intern     cxx_text   field      CxxUnit.long_name_mask buster-wf-cxx
-hook   intern     cxx_text   field      CxxUnit.run_count buster-wf-cxx
-hook   intern     cxx_text   field      CxxUnit.runs buster-wf-cxx
-hook   pp         opt_state  field      WfOptCfg.opt_active buster-wf-opt wf_opt_b1_test
-hook   pp         opt_state  field      WfOptCtx.cfg buster-wf-opt wf_opt_b1_test
-hook   pp         cxx_token  enumerator CXX_TOK_TRUE buster-wf-cxx
-hook   pp         cxx_state  field      CxxUnit.no_library_dirs buster-wf-cxx
-hook   pp         cxx_state  macro      BUSTER_CXX_DYNAMIC_FILE_NAME buster-wf-cxx
-hook   pp         cxx_state  macro      BUSTER_CXX_DYNAMIC_INCLUDE_LEVEL buster-wf-cxx
-hook   pp         cxx_state  macro      BUSTER_CXX_DYNAMIC_TIMESTAMP buster-wf-cxx
-hook   pp         cxx_state  macro      BUSTER_CXX_IF_WORD_BYTES buster-wf-cxx
-hook   pp         capture    function   wf_opt_pragma_stdc_code_cold buster-wf-opt wf_opt_b1_test
-hook   pp         capture    function   wf_opt_seed_predefs_cold buster-wf-opt wf_opt_b1_test
-hook   pp         cxx_text   function   cxx_answer buster-wf-cxx
-hook   pp         cxx_text   function   cxx_dynamic_macro buster-wf-cxx
-hook   pp         cxx_text   function   cxx_if_line_value buster-wf-cxx
-hook   pp         cxx_text   function   cxx_if_number buster-wf-cxx
-hook   pp         cxx_text   function   cxx_library_dirs buster-wf-cxx
-hook   pp         cxx_text   function   cxx_literal_suffix buster-wf-cxx
-hook   pp         cxx_text   function   cxx_normalise buster-wf-cxx
-hook   pp         cxx_text   function   cxx_number_restore buster-wf-cxx
-hook   pp         cxx_text   function   cxx_pasted_text buster-wf-cxx
-hook   pp         cxx_text   function   cxx_seed_queries buster-wf-cxx
-hook   pp         cxx_text   function   cxx_spell_for_string buster-wf-cxx
-hook   pp         cxx_text   function   cxx_text_if_word buster-wf-cxx
-hook   pp         cxx_text   inline     cxx_if_kind buster-wf-cxx
-hook   pp         cxx_text   inline     cxx_is_if_word buster-wf-cxx
-hook   pp         cxx_text   inline     cxx_is_query buster-wf-cxx
-hook   pp         cxx_text   inline     cxx_lt_stands_alone buster-wf-cxx
-hook   pp         cxx_text   inline     cxx_word_is_macro buster-wf-cxx
-hook   pp         cxx_text   field      CxxRun.place buster-wf-cxx
-hook   pp         cxx_text   field      CxxRun.token buster-wf-cxx
-hook   pp         cxx_text   field      CxxUnit.run_count buster-wf-cxx
-hook   pp         cxx_text   field      CxxUnit.runs buster-wf-cxx
-hook   lex        cxx_state  type       CxxRun buster-wf-cxx
-hook   lex        cxx_state  macro      BUSTER_CXX_MAX_RUNS buster-wf-cxx
-hook   lex        cxx_text   inline     cxx_lt_stands_alone buster-wf-cxx
-hook   lex        cxx_text   field      CxxRun.place buster-wf-cxx
-hook   lex        cxx_text   field      CxxRun.token buster-wf-cxx
-hook   lex        cxx_text   field      CxxUnit.run_count buster-wf-cxx
-hook   lex        cxx_text   field      CxxUnit.runs buster-wf-cxx
-hook   lower      opt_isa    macro      BUSTER_WF_ISA_POPCNT buster-wf-opt wf_opt_b1_test
-hook   lower      opt_isa    macro      BUSTER_WF_ISA_SSE4_1 buster-wf-opt wf_opt_b1_test
+hook   lower      capture    inline     wf_opt_bind_changes buster-wf-opt wf_opt_b1_test
+hook   lower      capture    inline     wf_opt_changes_later buster-wf-opt wf_opt_b1_test
+hook   lower      capture    inline     wf_opt_name_changes buster-wf-opt wf_opt_b1_test
+because lower captures each function's tokens, names and types as it reads them
 hook   lower      opt_state  type       WfOptFnDesc buster-wf-opt wf_opt_b1_test
 hook   lower      opt_state  type       WfOptUnitStore buster-wf-opt wf_opt_b1_test
-hook   lower      opt_state  field      WfOptCfg.isa_mask buster-wf-opt wf_opt_b1_test
-hook   lower      opt_state  field      WfOptCtx.cfg buster-wf-opt wf_opt_b1_test
 hook   lower      opt_state  macro      BUSTER_WF_OPT_FN_C99_INLINE buster-wf-opt wf_opt_b1_test
 hook   lower      opt_state  macro      BUSTER_WF_OPT_FN_DEFERRED_INLINE buster-wf-opt wf_opt_b1_test
 hook   lower      opt_state  macro      BUSTER_WF_OPT_FN_OLD_STYLE buster-wf-opt wf_opt_b1_test
@@ -429,14 +420,10 @@ hook   lower      capture    function   wf_opt_record_struct_fields_cold buster-
 hook   lower      capture    function   wf_opt_record_typedef_struct_cold buster-wf-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_store_names buster-wf-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_wide_class_cold buster-wf-opt wf_opt_b1_test
-hook   lower      capture    inline     wf_opt_bind_changes buster-wf-opt wf_opt_b1_test
-hook   lower      capture    inline     wf_opt_changes_later buster-wf-opt wf_opt_b1_test
 hook   lower      capture    inline     wf_opt_is_atomic_tok buster-wf-opt wf_opt_b1_test
-hook   lower      capture    inline     wf_opt_name_changes buster-wf-opt wf_opt_b1_test
 hook   lower      capture    inline     wf_opt_should_capture buster-wf-opt wf_opt_b1_test
 hook   lower      capture    inline     wf_opt_struct_completes buster-wf-opt wf_opt_b1_test
 hook   lower      capture    inline     wf_opt_struct_is_late buster-wf-opt wf_opt_b1_test
-hook   lower      b1         inline     wf_sink_stmt_value buster-wf-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptCtx.b1_lacks buster-wf-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptCtx.cur_decl_start buster-wf-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptCtx.id_atomic buster-wf-opt wf_opt_b1_test
@@ -458,6 +445,8 @@ hook   lower      capture    field      WfOptUnitStore.param_ids buster-wf-opt w
 hook   lower      capture    field      WfOptUnitStore.param_wf_tys buster-wf-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptUnitStore.tok_data buster-wf-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptUnitStore.tok_kind buster-wf-opt wf_opt_b1_test
+because the walk over expressions and statements is one text, and in buster-opt it also makes B1's functions
+hook   lower      b1         inline     wf_sink_stmt_value buster-wf-opt wf_opt_b1_test
 hook   lower      b1         function   wf_b1_emit_member buster-wf-opt wf_opt_b1_test
 hook   lower      b1         function   wf_b1_store_to_lval buster-wf-opt wf_opt_b1_test
 hook   lower      b1         function   wf_b1d_ensure_structured buster-wf-opt wf_opt_b1_test
@@ -513,26 +502,65 @@ hook   lower      b1         enumerator WF_B1_V_NONE buster-wf-opt wf_opt_b1_tes
 hook   lower      b1         macro      BUSTER_WF_B1_LOC_ANY_MASK buster-wf-opt wf_opt_b1_test
 hook   lower      b1         macro      BUSTER_WF_B1_LOC_BIND_MASK buster-wf-opt wf_opt_b1_test
 hook   lower      b1         macro      BUSTER_WF_B1_LOC_TYPEDEF buster-wf-opt wf_opt_b1_test
+because -O0's lowering also runs for its checks alone, and B1 knows builtins that it doesn't
 hook   lower      codegen    field      WfOptCtx.checking buster-wf-opt wf_opt_b1_test
-hook   unit       opt_state  field      WfOptCfg.fast_math buster-wf-opt wf_opt_b1_test
-hook   unit       opt_state  field      WfOptCfg.isa_mask buster-wf-opt wf_opt_b1_test
-hook   unit       opt_state  field      WfOptCfg.no_math_errno buster-wf-opt wf_opt_b1_test
-hook   unit       opt_state  field      WfOptCfg.opt_active buster-wf-opt wf_opt_b1_test
-hook   unit       opt_state  field      WfOptCfg.opt_level buster-wf-opt wf_opt_b1_test
-hook   unit       opt_state  field      WfOptCtx.cfg buster-wf-opt wf_opt_b1_test
-hook   unit       capture    function   wf_opt_begin_unit_cold buster-wf-opt wf_opt_b1_test
-hook   unit       capture    function   wf_opt_reset_unit_cold buster-wf-opt wf_opt_b1_test
-hook   unit       capture    inline     wf_opt_should_capture buster-wf-opt wf_opt_b1_test
-hook   unit       opt        function   wf_opt_destroy_cold buster-wf-opt wf_opt_b1_test
-hook   unit       opt        function   wf_opt_finish_unit_cold buster-wf-opt wf_opt_b1_test
-hook   unit       cxx_text   function   cxx_normalise buster-wf-cxx
-hook   unit       cxx_text   function   cxx_push_command_text buster-wf-cxx
+because C's and C++'s tokens are numbered in one list
+hook   engine     cxx_token  enumerator CXX_TOK_KW_LAST buster-wf-cxx
+hook   pp         cxx_token  enumerator CXX_TOK_TRUE buster-wf-cxx
+because C++ has suffixes of literals, a prefix and a digraph that C doesn't have
+hook   scan       cxx_token  enumerator CXX_DIALECT_17 buster-wf-cxx
+hook   scan       cxx_text   function   cxx_literal_suffix buster-wf-cxx
+hook   scan       cxx_text   field      CxxUnit.dialect buster-wf-cxx
+hook   pp         cxx_text   function   cxx_literal_suffix buster-wf-cxx
+hook   pp         cxx_text   inline     cxx_lt_stands_alone buster-wf-cxx
+hook   lex        cxx_text   inline     cxx_lt_stands_alone buster-wf-cxx
+because C++'s keywords have the first numbers of all names, and long names have a table of their own
+hook   intern     cxx_words  macro      BUSTER_CXX_WORD_COUNT buster-wf-cxx
+hook   intern     cxx_text   field      CxxUnit.kind_of_word buster-wf-cxx
+hook   intern     cxx_text   field      CxxUnit.long_name_count buster-wf-cxx
+hook   intern     cxx_text   field      CxxUnit.long_name_mask buster-wf-cxx
 hook   unit       cxx_text   function   cxx_seed_words buster-wf-cxx
 hook   unit       cxx_text   field      CxxUnit.long_name_mask buster-wf-cxx
+because the tape takes a tile's tokens in runs, each with its place in the text
+hook   intern     cxx_state  type       CxxRun buster-wf-cxx
+hook   intern     cxx_text   field      CxxRun.token buster-wf-cxx
+hook   intern     cxx_text   field      CxxUnit.run_count buster-wf-cxx
+hook   intern     cxx_text   field      CxxUnit.runs buster-wf-cxx
+hook   pp         cxx_text   field      CxxRun.place buster-wf-cxx
+hook   pp         cxx_text   field      CxxRun.token buster-wf-cxx
+hook   pp         cxx_text   field      CxxUnit.run_count buster-wf-cxx
+hook   pp         cxx_text   field      CxxUnit.runs buster-wf-cxx
+hook   lex        cxx_state  type       CxxRun buster-wf-cxx
+hook   lex        cxx_state  macro      BUSTER_CXX_MAX_RUNS buster-wf-cxx
+hook   lex        cxx_text   field      CxxRun.place buster-wf-cxx
+hook   lex        cxx_text   field      CxxRun.token buster-wf-cxx
+hook   lex        cxx_text   field      CxxUnit.run_count buster-wf-cxx
+hook   lex        cxx_text   field      CxxUnit.runs buster-wf-cxx
+because raw strings and digit separators are rewritten in the text, before C's stages read it
+hook   pp         cxx_text   function   cxx_normalise buster-wf-cxx
+hook   pp         cxx_text   function   cxx_number_restore buster-wf-cxx
+hook   pp         cxx_text   function   cxx_pasted_text buster-wf-cxx
+hook   pp         cxx_text   function   cxx_spell_for_string buster-wf-cxx
+hook   unit       cxx_text   function   cxx_normalise buster-wf-cxx
+because C++'s conditions have words, numbers and queries of their own, and its macros and directories are clang's and \
+    libstdc++'s
+hook   pp         cxx_state  field      CxxUnit.no_library_dirs buster-wf-cxx
+hook   pp         cxx_state  macro      BUSTER_CXX_DYNAMIC_FILE_NAME buster-wf-cxx
+hook   pp         cxx_state  macro      BUSTER_CXX_DYNAMIC_INCLUDE_LEVEL buster-wf-cxx
+hook   pp         cxx_state  macro      BUSTER_CXX_DYNAMIC_TIMESTAMP buster-wf-cxx
+hook   pp         cxx_state  macro      BUSTER_CXX_IF_WORD_BYTES buster-wf-cxx
+hook   pp         cxx_text   function   cxx_answer buster-wf-cxx
+hook   pp         cxx_text   function   cxx_dynamic_macro buster-wf-cxx
+hook   pp         cxx_text   function   cxx_if_line_value buster-wf-cxx
+hook   pp         cxx_text   function   cxx_if_number buster-wf-cxx
+hook   pp         cxx_text   function   cxx_library_dirs buster-wf-cxx
+hook   pp         cxx_text   function   cxx_seed_queries buster-wf-cxx
+hook   pp         cxx_text   function   cxx_text_if_word buster-wf-cxx
+hook   pp         cxx_text   inline     cxx_if_kind buster-wf-cxx
+hook   pp         cxx_text   inline     cxx_is_if_word buster-wf-cxx
+hook   pp         cxx_text   inline     cxx_is_query buster-wf-cxx
+hook   pp         cxx_text   inline     cxx_word_is_macro buster-wf-cxx
+hook   unit       cxx_text   function   cxx_push_command_text buster-wf-cxx
+because C++ keeps the tokens of the whole unit, which it takes tile by tile
 hook   unit       cxx_tape   function   cxx_end_tape buster-wf-cxx
 hook   unit       cxx_tape   function   cxx_take_tile buster-wf-cxx
-hook   preamble   opt_state  field      WfOptCfg.force_capture buster-wf-opt wf_opt_b1_test
-hook   preamble   opt_state  field      WfOptCfg.opt_active buster-wf-opt wf_opt_b1_test
-hook   preamble   opt_state  field      WfOptCfg.opt_level buster-wf-opt wf_opt_b1_test
-hook   preamble   opt_state  field      WfOptCtx.cfg buster-wf-opt wf_opt_b1_test
-hook   preamble   opt_state  enumerator WF_OPT_O0 buster-wf-opt wf_opt_b1_test

@@ -1,5 +1,7 @@
 == circles
+because second begins what first ends
 circle first      second     function   second_function one two
+because hooks takes a structure of the area that it is apart from
 hook   hooks      base       type       Base one two
 == offers
 
@@ -70,10 +72,10 @@ circle first second function second_function first.c:10 first one two
 use second base function moved_function second.c:12 second_function one two
 use second first function first second.c:25 second one two
 circle hooks base type Base hooks.h:5 hooks_value one two
-use third state type State third.c:5 third one two
-use third second function second third.c:9 third one two
-use third second field State.late third.c:7 third one two
-use third second macro SECOND_OUTER third.c:7 third one two
+use third state type State third.c:8 third one two
+use third second function second third.c:12 third one two
+use third second field State.late third.c:10 third one two
+use third second macro SECOND_OUTER third.c:10 third one two
 use entry state type State main.c:17 main one two
 use entry first function first main.c:18 main one two
 use entry second function second main.c:18 main one two

@@ -23,6 +23,11 @@ struct Second
 
 static const int second_table[2] = { SECOND_ONE, SECOND_TWO };
 
+// The macro of a list, which `third` defines for itself too: whose it is, only the place says where it is expanded.
+#define LATE_ROW(value) value,
+static const int second_rows[2] = { LATE_ROW(1) LATE_ROW(2) };
+#undef LATE_ROW
+
 static inline int second_inline(void)
 {
     return SECOND_VALUE;

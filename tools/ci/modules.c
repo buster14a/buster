@@ -4,7 +4,8 @@
 // Which module uses what of which other one (#6269, docs/modules.md):
 //
 //   modules check [PROGRAM...]            every use of another module's name is one that the table allows. With
-//                                         --before TABLE also: no circle is new, and none is in more programs
+//                                         --before TABLE also: no circle is new, and none is in more programs. A hook that
+//                                         is new or in more programs has a new reason, and hooks lead nowhere new
 //   modules uses [PROGRAM...]             all of them, one line for each: user, owner, kind, name, programs, first place
 //   modules summary [PROGRAM...]          what each module offers and uses, as the tables of docs/modules.md
 //   modules plant COUNT SEED [PROGRAM...] plants forbidden and allowed uses in the real files, in memory, and checks that
@@ -166,6 +167,8 @@ struct ModulesArea
 {
     const char* name;
     uint32_t apart; // a mask of earlier areas that it may not use
+    uint32_t hooks; // a mask of the areas that hooks may lead to from here, and
+    uint32_t line;  // the line that says so
 };
 
 typedef struct ModulesFile ModulesFile;
@@ -196,8 +199,18 @@ struct ModulesCircle
     ModulesKind kind;
     const char* name;
     uint32_t programs; // a mask
+    uint32_t reason;
     uint32_t line;
     bool hook;
+};
+
+// Why some uses against the order are there.
+typedef struct ModulesReason ModulesReason;
+struct ModulesReason
+{
+    const char* text;
+    uint32_t line;
+    uint32_t uses; // how many lines have it
 };
 
 typedef struct ModulesTable ModulesTable;
@@ -226,6 +239,10 @@ struct ModulesTable
     ModulesCircle* circles; // and hooks
     uint32_t circle_count;
     uint32_t circle_capacity;
+    ModulesReason* reasons;
+    uint32_t reason_count;
+    uint32_t reason_capacity;
+    uint32_t reason; // the one for the lines that come now, or BUSTER_MODULES_NONE
 };
 
 static uint32_t modules_find(const ModulesTable* table, const char* name)
@@ -259,6 +276,16 @@ static bool modules_fits(const char* pattern, const char* text)
                         : length >= before + after && memcmp(text, pattern, before) == 0 && memcmp(text + length - after, star + 1, after) == 0;
 }
 
+static uint32_t modules_area(const ModulesTable* table, const char* name)
+{
+    uint32_t found = BUSTER_MODULES_NONE;
+    for (uint32_t a = 0u; found == BUSTER_MODULES_NONE && a < table->area_count; a += 1u)
+    {
+        found = strcmp(table->areas[a].name, name) == 0 ? a : found;
+    }
+    return found;
+}
+
 static uint32_t modules_program(const ModulesTable* table, const char* name)
 {
     uint32_t found = BUSTER_MODULES_NONE;
@@ -288,6 +315,8 @@ static uint32_t modules_programs(const ModulesTable* table, char** words, uint32
 static void modules_table_line(ModulesTable* table, char** words, uint32_t count, uint32_t line)
 {
     const char* const what = words[0];
+    // A reason stands for the uses right behind it.
+    table->reason = strcmp(what, "circle") == 0 || strcmp(what, "hook") == 0 ? table->reason : BUSTER_MODULES_NONE;
     if (strcmp(what, "flags") == 0 && count >= 3u && table->set_count < 32u)
     {
         char** const set = calloc(count, sizeof(char*));
@@ -337,14 +366,14 @@ static void modules_table_line(ModulesTable* table, char** words, uint32_t count
     else if (strcmp(what, "area") == 0 && (count == 2u || (count >= 4u && strcmp(words[2], "apart") == 0)) && table->area_count < 32u)
     {
         ModulesArea area = { .name = words[1] };
+        if (modules_area(table, words[1]) != BUSTER_MODULES_NONE)
+        {
+            modules_die("%s:%u: the area %s is there twice", table->path, line, words[1]);
+        }
         for (uint32_t w = 3u; w < count; w += 1u)
         {
-            uint32_t earlier = 0u;
-            while (earlier < table->area_count && strcmp(table->areas[earlier].name, words[w]) != 0)
-            {
-                earlier += 1u;
-            }
-            if (earlier == table->area_count)
+            const uint32_t earlier = modules_area(table, words[w]);
+            if (earlier == BUSTER_MODULES_NONE)
             {
                 modules_die("%s:%u: there is no earlier area %s", table->path, line, words[w]);
             }
@@ -406,14 +435,62 @@ static void modules_table_line(ModulesTable* table, char** words, uint32_t count
             table->owner_count += 1u;
         }
     }
+    else if (strcmp(what, "hooks") == 0 && count >= 3u)
+    {
+        const uint32_t from = modules_area(table, words[1]);
+        if (from == BUSTER_MODULES_NONE || from == 0u || table->areas[from].hooks != 0u)
+        {
+            modules_die("%s:%u: %s %s", table->path, line, from == BUSTER_MODULES_NONE ? "there is no area" : from == 0u ? "nothing may lead out of the first area," : "there is such a line already for", words[1]);
+        }
+        for (uint32_t w = 2u; w < count; w += 1u)
+        {
+            const uint32_t to = modules_area(table, words[w]);
+            const bool free_to_use = to == from || (to < from && ((table->areas[from].apart >> to) & 1u) == 0u);
+            if (to == BUSTER_MODULES_NONE || free_to_use)
+            {
+                modules_die("%s:%u: %s %s", table->path, line, to == BUSTER_MODULES_NONE ? "there is no area" : "this area needs no hook to use", words[w]);
+            }
+            table->areas[from].hooks |= 1u << to;
+        }
+        table->areas[from].line = line;
+    }
+    else if (strcmp(what, "because") == 0 && count >= 2u)
+    {
+        char* text = words[1];
+        for (uint32_t w = 2u; w < count; w += 1u)
+        {
+            text = modules_text("%s %s", text, words[w]);
+        }
+        for (uint32_t r = 0u; r < table->reason_count; r += 1u)
+        {
+            if (strcmp(table->reasons[r].text, text) == 0)
+            {
+                modules_die("%s:%u: this reason is there already, in line %u", table->path, line, table->reasons[r].line);
+            }
+        }
+        table->reasons = modules_grow(table->reasons, &table->reason_capacity, table->reason_count + 1u, sizeof(ModulesReason));
+        table->reasons[table->reason_count] = (ModulesReason){ .text = text, .line = line };
+        table->reason = table->reason_count;
+        table->reason_count += 1u;
+    }
     else if ((strcmp(what, "circle") == 0 || strcmp(what, "hook") == 0) && count >= 6u && modules_find(table, words[1]) != BUSTER_MODULES_NONE && modules_find(table, words[2]) != BUSTER_MODULES_NONE)
     {
-        ModulesCircle circle = { .user = modules_find(table, words[1]), .owner = modules_find(table, words[2]), .name = words[4], .line = line, .hook = what[0] == 'h' };
-        const bool inside = table->modules[circle.user].area == table->modules[circle.owner].area;
-        if (inside == circle.hook)
+        ModulesCircle circle = { .user = modules_find(table, words[1]), .owner = modules_find(table, words[2]), .name = words[4], .reason = table->reason, .line = line, .hook = what[0] == 'h' };
+        const uint32_t from = table->modules[circle.user].area;
+        const uint32_t to = table->modules[circle.owner].area;
+        if ((from == to) == circle.hook)
         {
-            modules_die("%s:%u: %s and %s stand in %s, so this is a %s", table->path, line, words[1], words[2], inside ? "one area" : "two areas", inside ? "circle" : "hook");
+            modules_die("%s:%u: %s and %s stand in %s, so this is a %s", table->path, line, words[1], words[2], from == to ? "one area" : "two areas", from == to ? "circle" : "hook");
         }
+        if (circle.hook && ((table->areas[from].hooks >> to) & 1u) == 0u)
+        {
+            modules_die("%s:%u: no hook may lead from %s to %s", table->path, line, table->areas[from].name, table->areas[to].name);
+        }
+        if (circle.reason == BUSTER_MODULES_NONE)
+        {
+            modules_die("%s:%u: no line `because` in front of this one says why it is there", table->path, line);
+        }
+        table->reasons[circle.reason].uses += 1u;
         while (circle.kind < MODULES_KINDS && strcmp(modules_kinds[circle.kind], words[3]) != 0)
         {
             circle.kind += 1;
@@ -444,7 +521,7 @@ static void modules_table_line(ModulesTable* table, char** words, uint32_t count
 // Reads the table: a line's words, up to a #. A line that ends in a backslash goes on in the next one.
 static ModulesTable modules_table_text(const char* path, char* text)
 {
-    ModulesTable table = { .path = path };
+    ModulesTable table = { .path = path, .reason = BUSTER_MODULES_NONE };
     uint32_t line = 1u;
     for (char* at = text; *at != '\0';)
     {
@@ -501,6 +578,13 @@ static ModulesTable modules_table_text(const char* path, char* text)
     if (table.program_count == 0u || table.module_count == 0u)
     {
         modules_die("%s has no %s, so there is nothing to check", path, table.program_count == 0u ? "program" : "module");
+    }
+    for (uint32_t r = 0u; r < table.reason_count; r += 1u)
+    {
+        if (table.reasons[r].uses == 0u)
+        {
+            modules_die("%s:%u: this reason stands in front of no circle and no hook", path, table.reasons[r].line);
+        }
     }
     return table;
 }
@@ -2026,8 +2110,11 @@ static uint32_t modules_judge(const ModulesTable* table, const ModulesUses* uses
                 problems += 1u;
                 if (!quiet)
                 {
-                    fprintf(modules_out, "%s:%u: %s uses the %s %s of %s, which comes later or stands apart, in", table->files[use->user_file].path, use->line, table->modules[use->user].name,
-                           modules_kinds[use->kind], use->name, table->modules[use->owner].name);
+                    const uint32_t to = table->modules[use->owner].area;
+                    const ModulesArea* const from = &table->areas[table->modules[use->user].area];
+                    const bool closed = from != &table->areas[to] && ((from->hooks >> to) & 1u) == 0u;
+                    fprintf(modules_out, "%s:%u: %s uses the %s %s of %s, which comes later or stands apart%s, in", table->files[use->user_file].path, use->line, table->modules[use->user].name,
+                           modules_kinds[use->kind], use->name, table->modules[use->owner].name, closed ? ", and no hook may lead there" : "");
                     modules_print_programs(table, use->programs & ~allowed);
                     fprintf(modules_out, "\n");
                 }
@@ -2089,51 +2176,92 @@ static const ModulesCircle* modules_listed(const ModulesTable* table, const char
     return found;
 }
 
-// The circles that the table has and the one before it hadn't, or not in that program: their list may only get shorter. Prints
-// each. Programs count by name, since the tables may have them in another order. One that the table before lacks may have the
-// circles of those that its `like` line names, and without such a line none.
+// The programs, as a mask, that a line has and the one before it, OLD, hadn't. Programs count by name, since the tables may have
+// them in another order. One that the table before lacks may have what those have that its `like` line names, and without such a
+// line nothing.
+static uint32_t modules_spread(const ModulesTable* table, const ModulesCircle* circle, const ModulesTable* before, const ModulesCircle* old)
+{
+    uint32_t spread = 0u;
+    for (uint32_t p = 0u; p < table->program_count; p += 1u)
+    {
+        const uint32_t same = modules_program(before, table->programs[p].name);
+        bool had = same != BUSTER_MODULES_NONE && ((old->programs >> same) & 1u) != 0u;
+        for (char** like = table->programs[p].like; same == BUSTER_MODULES_NONE && !had && like != NULL && *like != NULL; like += 1)
+        {
+            const uint32_t other = modules_program(before, *like);
+            had = other != BUSTER_MODULES_NONE && ((old->programs >> other) & 1u) != 0u;
+        }
+        spread |= ((circle->programs >> p) & 1u) != 0u && !had ? 1u << p : 0u;
+    }
+    return spread;
+}
+
+static bool modules_reason_known(const ModulesTable* table, const char* text)
+{
+    bool found = false;
+    for (uint32_t r = 0u; !found && r < table->reason_count; r += 1u)
+    {
+        found = strcmp(table->reasons[r].text, text) == 0;
+    }
+    return found;
+}
+
+// What the table allows and the one before it didn't. The list of circles may only get shorter. A hook may be new, or in more
+// programs, for a reason that the table before doesn't have. Hooks may lead to or from an area that is new, but nowhere else
+// that they didn't. Prints each such line, and how many of them are wrong.
 static uint32_t modules_longer(const ModulesTable* table, const ModulesTable* before)
 {
     uint32_t problems = 0u;
+    for (uint32_t a = 0u; a < table->area_count * table->area_count; a += 1u)
+    {
+        const ModulesArea* const from = &table->areas[a / table->area_count];
+        const uint32_t to = a % table->area_count;
+        const uint32_t old_from = modules_area(before, from->name);
+        const uint32_t old_to = modules_area(before, table->areas[to].name);
+        const bool old = old_from != BUSTER_MODULES_NONE && old_to != BUSTER_MODULES_NONE;
+        if (((from->hooks >> to) & 1u) != 0u && !(old && ((before->areas[old_from].hooks >> old_to) & 1u) != 0u))
+        {
+            problems += old ? 1u : 0u;
+            fprintf(modules_out, "%s:%u: %s: hooks may lead from %s to %s\n", table->path, from->line, old ? "a new direction between areas that were there" : "a new area", from->name, table->areas[to].name);
+        }
+    }
     for (uint32_t c = 0u; c < table->circle_count; c += 1u)
     {
         const ModulesCircle* const circle = &table->circles[c];
         const char* const user = table->modules[circle->user].name;
         const char* const owner = table->modules[circle->owner].name;
-        const ModulesCircle* const old = circle->hook ? NULL : modules_listed(before, user, owner, circle->kind, circle->name);
-        uint32_t spread = 0u;
-        for (uint32_t p = 0u; old != NULL && p < table->program_count; p += 1u)
+        const char* const reason = table->reasons[circle->reason].text;
+        const ModulesCircle* const old = modules_listed(before, user, owner, circle->kind, circle->name);
+        const uint32_t more = old != NULL ? modules_spread(table, circle, before, old) : circle->programs;
+        if (more != 0u)
         {
-            const uint32_t same = modules_program(before, table->programs[p].name);
-            bool had = same != BUSTER_MODULES_NONE && ((old->programs >> same) & 1u) != 0u;
-            for (char** like = table->programs[p].like; same == BUSTER_MODULES_NONE && !had && like != NULL && *like != NULL; like += 1)
-            {
-                const uint32_t other = modules_program(before, *like);
-                had = other != BUSTER_MODULES_NONE && ((old->programs >> other) & 1u) != 0u;
-            }
-            spread |= ((circle->programs >> p) & 1u) != 0u && !had ? 1u << p : 0u;
-        }
-        if (!circle->hook && (old == NULL || spread != 0u))
-        {
-            problems += 1u;
-            fprintf(modules_out, "%s:%u: %s: %s uses the %s %s of %s, which it did not before in", table->path, circle->line, old == NULL ? "a new circle" : "a circle in more programs", user,
-                    modules_kinds[circle->kind], circle->name, owner);
-            modules_print_programs(table, old == NULL ? circle->programs : spread);
-            fprintf(modules_out, "\n");
+            const bool explained = circle->hook && !modules_reason_known(before, reason);
+            problems += explained ? 0u : 1u;
+            fprintf(modules_out, "%s:%u: %s %s%s%s: %s uses the %s %s of %s, which it did not before in", table->path, circle->line, old == NULL ? "a new" : "a", circle->hook ? "hook" : "circle",
+                    old == NULL ? "" : " in more programs", circle->hook && !explained ? " without a new reason" : "", user, modules_kinds[circle->kind], circle->name, owner);
+            modules_print_programs(table, more);
+            fprintf(modules_out, "%s%s\n", explained ? ", because " : "", explained ? reason : "");
         }
     }
     return problems;
 }
 
-// The uses against the order as lines of the table, circles before hooks.
+// The uses against the order as lines of the table, behind the reasons that it gives them. Those that it lacks come last, circles
+// before hooks.
 static void modules_print_circles(const ModulesTable* table, const ModulesUses* uses)
 {
-    for (uint32_t hook = 0u; hook < 2u; hook += 1u)
+    for (uint32_t pass = 0u; pass < 2u * (table->reason_count + 1u); pass += 1u)
     {
+        const uint32_t reason = pass / 2u;
+        const bool hook = pass % 2u != 0u;
+        bool begun = reason == table->reason_count;
         for (uint32_t i = 0u; i < uses->count;)
         {
             const ModulesUse* const use = &uses->items[i];
+            const char* const user = table->modules[use->user].name;
+            const char* const owner = table->modules[use->owner].name;
             const bool crosses = table->modules[use->user].area != table->modules[use->owner].area;
+            const ModulesCircle* const listed = modules_listed(table, user, owner, use->kind, use->name);
             uint32_t programs = 0u;
             uint32_t end = i;
             while (end < uses->count && modules_use_name(use, &uses->items[end]) == 0)
@@ -2141,9 +2269,14 @@ static void modules_print_circles(const ModulesTable* table, const ModulesUses* 
                 programs |= uses->items[end].programs;
                 end += 1u;
             }
-            if (!modules_ordered(table, use->user, use->owner) && crosses == (hook != 0u))
+            if (!modules_ordered(table, use->user, use->owner) && crosses == hook && (listed != NULL ? listed->reason : table->reason_count) == reason)
             {
-                fprintf(modules_out, "%-6s %-10s %-10s %-10s %s", hook != 0u ? "hook" : "circle", table->modules[use->user].name, table->modules[use->owner].name, modules_kinds[use->kind], use->name);
+                if (!begun)
+                {
+                    fprintf(modules_out, "because %s\n", table->reasons[reason].text);
+                    begun = true;
+                }
+                fprintf(modules_out, "%-6s %-10s %-10s %-10s %s", hook ? "hook" : "circle", user, owner, modules_kinds[use->kind], use->name);
                 modules_print_programs(table, programs);
                 fprintf(modules_out, "\n");
             }
@@ -2836,16 +2969,23 @@ static uint32_t modules_plant(const ModulesField* field, ModulesRandom* random, 
     const uint32_t unlisted_count = modules_unlisted(table, &after, program, &unlisted);
     for (uint32_t u = 0u; u < unlisted_count; u += 1u)
     {
+        // Where the text of a macro names one that several modules define, the use counts for each of them.
+        bool defines = false;
+        for (uint32_t i = 0u; !defines && unlisted[u].kind == MODULES_MACRO && i < tree->item_count; i += 1u)
+        {
+            defines = tree->items[i].kind == MODULES_MACRO && field->homes[i] == unlisted[u].owner && strcmp(tree->items[i].name, unlisted[u].name) == 0;
+        }
         bool expected = false;
         for (uint32_t i = 0u; i < plant_count; i += 1u)
         {
-            const bool same = !plants[i].broken && plants[i].forbidden && plants[i].user == unlisted[u].user && plants[i].owner == unlisted[u].owner && plants[i].kind == unlisted[u].kind &&
-                              strcmp(tree->uses[plants[i].offer].name, unlisted[u].name) == 0;
             const char* const name = tree->uses[plants[i].offer].name;
+            const bool named = !plants[i].broken && plants[i].forbidden && plants[i].user == unlisted[u].user && plants[i].kind == unlisted[u].kind && strcmp(name, unlisted[u].name) == 0;
+            const bool same = named && plants[i].owner == unlisted[u].owner;
+            const bool also = named && plants[i].text && defines;
             const bool structure = !plants[i].broken && plants[i].forbidden && plants[i].kind == MODULES_FIELD && plants[i].user == unlisted[u].user && unlisted[u].kind == MODULES_TYPE &&
                                    strlen(unlisted[u].name) == strcspn(name, ".") && strncmp(unlisted[u].name, name, strcspn(name, ".")) == 0;
             plants[i].found = plants[i].found || same;
-            expected = expected || same || structure;
+            expected = expected || same || also || structure;
         }
         if (!expected)
         {
@@ -3452,6 +3592,12 @@ struct ModulesCase
 #define BUSTER_MODULES_TWO "program two main.c -std=c17 -DEXTRA=1\n"
 #define BUSTER_MODULES_CIRCLE "circle first second function second_function one two\n"
 #define BUSTER_MODULES_HOOK "hook   hooks base   type     Base            one two\n"
+#define BUSTER_MODULES_HOOKS "hooks part low\n"
+#define BUSTER_MODULES_WHY "because second begins what first ends\n"
+#define BUSTER_MODULES_WHY_HOOK "because hooks takes a structure of the area that it is apart from\n"
+// Another use of the module `hooks`, and a line for it.
+#define BUSTER_MODULES_MORE { "hooks.h", "base != 0;", "base != 0 && base_function();" }
+#define BUSTER_MODULES_MORE_HOOK "hook   hooks base   function base_function   one two\n"
 
 static const ModulesCase modules_cases[] = {
     { "the program as it is", { { 0 } }, 0u, "0 problems" },
@@ -3483,15 +3629,18 @@ static const ModulesCase modules_cases[] = {
     { "an array of the structure", { { "first.c", "// top\n", "static Second first_keeps[2];\n" } }, 1u, "first uses the type Second of second" },
     { "a function that takes the structure", { { "first.c", "// top\n", "static int first_takes(Second a);\n" } }, 1u, "first uses the type Second of second" },
     { "a pointer to an enumeration, which can't be declared alone", { { "first.c", "// top\n", "static SecondKind* first_keeps;\n" } }, 1u, "first uses the type SecondKind of second" },
-    { "a pointer to a structure of another area", { { "modules.txt", "hook   hooks base   type     Base            one two\n", "" } }, 1u, "hooks uses the type Base of base" },
+    { "a pointer to a structure of another area", { { "modules.txt", BUSTER_MODULES_WHY_HOOK BUSTER_MODULES_HOOK, "" } }, 1u, "hooks uses the type Base of base" },
     // The list.
     { "one name for another, so that their number stays", { { "first.c", "second_function()", "second_other()" } }, 2u, "first uses the function second_other of second" },
     { "a line that nothing needs any more", { { "first.c", "second_function() + ", "" } }, 1u, "first no longer uses the function second_function of second in one two" },
     { "a use in one program alone, behind its switch", { { "first.c", "    // extra\n", "    result += second_inline();\n" } }, 1u, "stands apart, in two\n" },
     { "a line for one of the two programs", { { "modules.txt", "second_function one two", "second_function one" } }, 1u, "stands apart, in two\n" },
     { "a line of another kind", { { "modules.txt", "second function second_function", "second inline second_function" } }, 2u, "first uses the function second_function of second" },
-    { "a hook without a line", { { "hooks.h", "base != 0;", "base != 0 && base_function();" } }, 1u, "hooks uses the function base_function of base" },
-    { "an earlier area that is kept apart", { BUSTER_MODULES_THIRD("hooks_value(&state->base)") }, 1u, "third uses the inline hooks_value of hooks" },
+    { "a hook without a line", { BUSTER_MODULES_MORE }, 1u, "hooks uses the function base_function of base, which comes later or stands apart, in one two" },
+    { "a hook with a line", { BUSTER_MODULES_MORE, { "modules.txt", BUSTER_MODULES_HOOK, BUSTER_MODULES_HOOK BUSTER_MODULES_MORE_HOOK } }, 0u, NULL },
+    { "a hook with a line and a reason of its own", { BUSTER_MODULES_MORE, { "modules.txt", BUSTER_MODULES_HOOK, BUSTER_MODULES_HOOK "because it is new\n" BUSTER_MODULES_MORE_HOOK } }, 0u, NULL },
+    { "an earlier area that is kept apart", { BUSTER_MODULES_THIRD("hooks_value(&state->base)") }, 1u, "third uses the inline hooks_value of hooks, which comes later or stands apart, and no hook may lead there, in one two" },
+    { "the first area uses a later one", { { "second.c", "static int second_other(void)\n{\n    return second_inline()", "static int third(State* state);\nstatic int second_other(void)\n{\n    return second_inline() + third(0)" } }, 1u, "second uses the function third of third, which comes later or stands apart, and no hook may lead there, in one two" },
     // Who writes a name uses it.
     { "a macro that nobody expands", { { "first.c", "// top\n", "#define FIRST_CHAIN FIRST_LINK\n#define FIRST_LINK SECOND_MACRO\n" } }, 1u, "first uses the macro SECOND_MACRO of second" },
     { "an allowed macro that leads to another one through a third", { { "base.h", "#define BASE_OUTER BASE_MACRO", "#define BASE_LINK SECOND_MACRO\n#define BASE_OUTER BASE_LINK" }, BUSTER_MODULES_FIRST("BASE_OUTER") }, 1u, "base uses the macro SECOND_MACRO of second" },
@@ -3602,16 +3751,34 @@ static const ModulesCase modules_tables[] = {
     { "a file twice", { { "modules.txt", "module first  first.c", "module first  first.c base.h" } }, 0u, "base.h is there twice" },
     { "a hook inside an area", { { "modules.txt", "circle first second", "hook   first second" } }, 0u, "first and second stand in one area, so this is a circle" },
     { "a circle between two areas", { { "modules.txt", "hook   hooks base ", "circle hooks base " } }, 0u, "hooks and base stand in two areas, so this is a hook" },
+    { "a hook out of the first area", { { "modules.txt", BUSTER_MODULES_HOOK, BUSTER_MODULES_HOOK "hook base hooks inline hooks_value one\n" } }, 0u, "no hook may lead from low to part" },
+    { "a hook out of the first area into the last one", { { "modules.txt", BUSTER_MODULES_HOOK, BUSTER_MODULES_HOOK "hook second third function third one\n" } }, 0u, "no hook may lead from low to high" },
+    { "a hook into a later area without that direction", { { "modules.txt", BUSTER_MODULES_HOOK, BUSTER_MODULES_HOOK "hook hooks third function third one\n" } }, 0u, "no hook may lead from part to high" },
+    { "a hook into an area apart without that direction", { { "modules.txt", BUSTER_MODULES_HOOK, BUSTER_MODULES_HOOK "hook third hooks inline hooks_value one\n" } }, 0u, "no hook may lead from high to part" },
+    { "a hook in front of its direction", { { "modules.txt", BUSTER_MODULES_HOOKS, "" }, { "modules.txt", BUSTER_MODULES_HOOK, BUSTER_MODULES_HOOK BUSTER_MODULES_HOOKS } }, 0u, "no hook may lead from part to low" },
+    { "a direction out of the first area", { { "modules.txt", BUSTER_MODULES_HOOKS, "hooks low high\n" } }, 0u, "nothing may lead out of the first area, low" },
+    { "a direction from nowhere", { { "modules.txt", BUSTER_MODULES_HOOKS, "hooks parts low\n" } }, 0u, "there is no area parts" },
+    { "a direction to nowhere", { { "modules.txt", BUSTER_MODULES_HOOKS, "hooks part lower\n" } }, 0u, "there is no area lower" },
+    { "a direction that needs no hook", { { "modules.txt", BUSTER_MODULES_HOOKS, "hooks high low\n" } }, 0u, "this area needs no hook to use low" },
+    { "a direction into the area itself", { { "modules.txt", BUSTER_MODULES_HOOKS, "hooks part low part\n" } }, 0u, "this area needs no hook to use part" },
+    { "two lines of directions for one area", { { "modules.txt", BUSTER_MODULES_HOOKS, BUSTER_MODULES_HOOKS "hooks part high\n" } }, 0u, "there is such a line already for part" },
+    { "an area twice", { { "modules.txt", "area high apart part", "area part" } }, 0u, "the area part is there twice" },
+    { "a circle without a reason", { { "modules.txt", BUSTER_MODULES_WHY, "" } }, 0u, "no line `because` in front of this one says why it is there" },
+    { "a hook without a reason", { { "modules.txt", BUSTER_MODULES_WHY_HOOK, "hooks high part\n" } }, 0u, "no line `because` in front of this one says why it is there" },
+    { "a reason twice", { { "modules.txt", BUSTER_MODULES_WHY_HOOK, BUSTER_MODULES_WHY } }, 0u, "this reason is there already, in line 27" },
+    { "a reason for nothing", { { "modules.txt", BUSTER_MODULES_WHY, "because nobody uses it\n" BUSTER_MODULES_WHY } }, 0u, "modules.txt:27: this reason stands in front of no circle and no hook" },
+    { "a reason at the end", { { "modules.txt", BUSTER_MODULES_HOOK, BUSTER_MODULES_HOOK "because it is the last line\n" } }, 0u, "modules.txt:31: this reason stands in front of no circle and no hook" },
+    { "a reason without words", { { "modules.txt", BUSTER_MODULES_WHY, "because\n" } }, 0u, "can't read this line" },
     { "a kind that isn't there", { { "modules.txt", "second function second_function", "second functions second_function" } }, 0u, "there is no kind functions" },
     { "a program that isn't there", { { "modules.txt", "second_function one two", "second_function one three" } }, 0u, "there is no program three" },
     { "an area that isn't there", { { "modules.txt", "area high apart part", "area high apart parts" } }, 0u, "there is no earlier area parts" },
     { "a field without its structure", { { "modules.txt", "State.late", "late" } }, 0u, "late is no field of a structure" },
-    { "a use twice", { { "modules.txt", "circle first second function second_function one two\n", "circle first second function second_function one\ncircle first second function second_function two\n" } }, 0u, "this use has a line already, 25" },
+    { "a use twice", { { "modules.txt", "circle first second function second_function one two\n", "circle first second function second_function one\ncircle first second function second_function two\n" } }, 0u, "this use has a line already, 28" },
     { "a word that isn't there", { { "modules.txt", "area high apart part", "aera high apart part" } }, 0u, "can't read this line" },
     { "a program twice", { { "modules.txt", BUSTER_MODULES_ONE BUSTER_MODULES_TWO, BUSTER_MODULES_ONE BUSTER_MODULES_TWO BUSTER_MODULES_ONE } }, 0u, "the program one is there twice" },
     { "a line `like` for no program", { { "modules.txt", BUSTER_MODULES_TWO, BUSTER_MODULES_TWO "like three one\n" } }, 0u, "there is no program three" },
     { "two lines `like` for one program", { { "modules.txt", BUSTER_MODULES_TWO, BUSTER_MODULES_TWO "like two one\nlike two one\n" } }, 0u, "there is such a line already for two" },
-    { "no program", { { "modules.txt", BUSTER_MODULES_ONE BUSTER_MODULES_TWO, "" }, { "modules.txt", BUSTER_MODULES_CIRCLE, "" }, { "modules.txt", BUSTER_MODULES_HOOK, "" } }, 0u, "modules.txt has no program, so there is nothing to check" },
+    { "no program", { { "modules.txt", BUSTER_MODULES_ONE BUSTER_MODULES_TWO, "" }, { "modules.txt", BUSTER_MODULES_WHY BUSTER_MODULES_CIRCLE, "" }, { "modules.txt", BUSTER_MODULES_WHY_HOOK BUSTER_MODULES_HOOK, "" } }, 0u, "modules.txt has no program, so there is nothing to check" },
 };
 
 // Two tables, each the fixture's own with some edits: the one before and the one now. A circle may only go, or leave a program.
@@ -3628,12 +3795,23 @@ struct ModulesStep
 static const ModulesStep modules_steps[] = {
     { "nothing new", { { 0 } }, { { 0 } }, 0u, NULL },
     { "a new circle", { { 0 } }, { { "modules.txt", BUSTER_MODULES_CIRCLE, BUSTER_MODULES_CIRCLE "circle first second function second_other one two\n" } }, 1u, "a new circle: first uses the function second_other of second, which it did not before in one two\n" },
-    { "a new hook", { { 0 } }, { { "modules.txt", BUSTER_MODULES_HOOK, BUSTER_MODULES_HOOK "hook   hooks base   function base_function   one two\n" } }, 0u, NULL },
+    { "a new circle with a new reason", { { 0 } }, { { "modules.txt", BUSTER_MODULES_CIRCLE, BUSTER_MODULES_CIRCLE "because it is new\ncircle first second function second_other one two\n" } }, 1u, "a new circle: first uses the function second_other of second, which it did not before in one two\n" },
+    { "a new hook", { { 0 } }, { { "modules.txt", BUSTER_MODULES_HOOK, BUSTER_MODULES_HOOK "because it is new\n" BUSTER_MODULES_MORE_HOOK } }, 0u, "a new hook: hooks uses the function base_function of base, which it did not before in one two, because it is new\n" },
+    { "a new hook under an old reason", { { 0 } }, { { "modules.txt", BUSTER_MODULES_HOOK, BUSTER_MODULES_HOOK BUSTER_MODULES_MORE_HOOK } }, 1u, "a new hook without a new reason: hooks uses the function base_function of base, which it did not before in one two\n" },
+    { "a new hook under a circle's old reason", { { 0 } }, { { "modules.txt", BUSTER_MODULES_CIRCLE BUSTER_MODULES_WHY_HOOK, BUSTER_MODULES_CIRCLE BUSTER_MODULES_MORE_HOOK BUSTER_MODULES_WHY_HOOK } }, 1u, "a new hook without a new reason: " },
+    { "a hook in one more program", { { "modules.txt", "Base            one two", "Base            one" } }, { { 0 } }, 1u, "a hook in more programs without a new reason: hooks uses the type Base of base, which it did not before in two\n" },
+    { "a hook in one more program, with a new reason", { { "modules.txt", "Base            one two", "Base            one" } }, { { "modules.txt", BUSTER_MODULES_WHY_HOOK, "because two has it now\n" } }, 0u, "a hook in more programs: hooks uses the type Base of base, which it did not before in two, because two has it now\n" },
+    { "a hook with another reason", { { 0 } }, { { "modules.txt", BUSTER_MODULES_WHY_HOOK, "because somebody wrote it better\n" } }, 0u, NULL },
+    { "a hook less", { { 0 } }, { { "modules.txt", BUSTER_MODULES_WHY_HOOK BUSTER_MODULES_HOOK, "" } }, 0u, NULL },
+    { "a new direction for hooks", { { 0 } }, { { "modules.txt", BUSTER_MODULES_HOOKS, "hooks part low high\n" } }, 1u, "a new direction between areas that were there: hooks may lead from part to high\n" },
+    { "a direction less", { { "modules.txt", BUSTER_MODULES_HOOKS, "hooks part low high\n" } }, { { 0 } }, 0u, NULL },
+    { "a direction to a new area", { { 0 } }, { { "modules.txt", BUSTER_MODULES_HOOKS, "area new\nhooks part low new\n" } }, 0u, "a new area: hooks may lead from part to new\n" },
+    { "the areas under other names", { { "modules.txt", "area low\n", "area base\n" }, { "modules.txt", "area part apart low", "area part apart base" }, { "modules.txt", BUSTER_MODULES_HOOKS, "hooks part base\n" } }, { { 0 } }, 0u, "a new area: hooks may lead from part to low\n" },
     { "a circle in one more program", { { "modules.txt", "second_function one two", "second_function one" } }, { { 0 } }, 1u, "a circle in more programs: first uses the function second_function of second, which it did not before in two\n" },
     { "a circle in one program less", { { 0 } }, { { "modules.txt", "second_function one two", "second_function two" } }, 0u, NULL },
     { "the programs in another order", { { "modules.txt", "second_function one two", "second_function one" } }, { { "modules.txt", BUSTER_MODULES_ONE BUSTER_MODULES_TWO, BUSTER_MODULES_TWO BUSTER_MODULES_ONE }, { "modules.txt", "second_function one two", "second_function one" } }, 0u, NULL },
     { "the programs in another order, and the circle in the other one", { { "modules.txt", "second_function one two", "second_function one" } }, { { "modules.txt", BUSTER_MODULES_ONE BUSTER_MODULES_TWO, BUSTER_MODULES_TWO BUSTER_MODULES_ONE }, { "modules.txt", "second_function one two", "second_function two" } }, 1u, "which it did not before in two\n" },
-    { "a new program", { { "modules.txt", BUSTER_MODULES_TWO, "" }, { "modules.txt", "second_function one two", "second_function one" }, { "modules.txt", "Base            one two", "Base            one" } }, { { 0 } }, 1u, "which it did not before in two\n" },
+    { "a new program", { { "modules.txt", BUSTER_MODULES_TWO, "" }, { "modules.txt", "second_function one two", "second_function one" }, { "modules.txt", "Base            one two", "Base            one" } }, { { 0 } }, 2u, "which it did not before in two\nmodules.txt:30: a hook in more programs without a new reason: hooks uses the type Base of base, which it did not before in two\n" },
     { "a new program that is like an old one", { { "modules.txt", BUSTER_MODULES_TWO, "" }, { "modules.txt", "second_function one two", "second_function one" }, { "modules.txt", "Base            one two", "Base            one" } }, { { "modules.txt", BUSTER_MODULES_TWO, BUSTER_MODULES_TWO "like two one\n" } }, 0u, NULL },
     { "a new program that is like one without the circle", { { "modules.txt", BUSTER_MODULES_TWO, "program three main.c -std=c17\n" }, { "modules.txt", "second_function one two", "second_function three" }, { "modules.txt", "Base            one two", "Base            one three" } }, { { "modules.txt", BUSTER_MODULES_TWO, BUSTER_MODULES_TWO "like two one\n" }, { "modules.txt", "second_function one two", "second_function two" } }, 1u, "which it did not before in two\n" },
     { "an old program that is like another one", { { "modules.txt", "second_function one two", "second_function one" } }, { { "modules.txt", BUSTER_MODULES_TWO, BUSTER_MODULES_TWO "like two one\n" } }, 1u, "which it did not before in two\n" },
@@ -3680,6 +3858,7 @@ static const ModulesLine modules_lines[] = {
     { { "plant", "4294967296", "1" }, 2, "4294967296 is no number from 1 on\n" },
     { { "plant", "1" }, 2, "usage: " },
     { { "plant", "2", "1", "one" }, 0, "\nmodules: 0 failures\n" },
+    { { "plant", "8", "1", "one" }, 0, "\nmodules: 0 failures\n" }, // among them LATE_ROW, which two later modules define
     { { "oracle", "1", "1", "one" }, 0, "\nmodules: 0 failures\n" },
     { { "plant", "2", "1", "--table", "@lower" }, 1, "nothing was planted both against the order and as allowed for the kind type, so this proves nothing about it\n" },
     { { "plant", "2", "1", "--table", "@empty" }, 1, "no use was swapped for another one\nmodules: 8 failures\n" },
@@ -3846,7 +4025,7 @@ static FILE* modules_other(ModulesOther other)
 {
     char* const text = modules_read("modules.txt");
     FILE* const file = tmpfile();
-    const char* const circle = text != NULL ? strstr(text, BUSTER_MODULES_CIRCLE) : NULL;
+    const char* const circle = text != NULL ? strstr(text, BUSTER_MODULES_WHY BUSTER_MODULES_CIRCLE) : NULL;
     bool good = file != NULL && circle != NULL;
     if (good && other == MODULES_BARE)
     {
@@ -3862,8 +4041,8 @@ static FILE* modules_other(ModulesOther other)
     }
     else if (good)
     {
-        const char* const line = other == MODULES_FEWER ? "circle first second function second_function one\n" : "";
-        good = fprintf(file, "%.*s%s%s", (int)(circle - text), text, line, circle + strlen(BUSTER_MODULES_CIRCLE)) > 0;
+        const char* const line = other == MODULES_FEWER ? BUSTER_MODULES_WHY "circle first second function second_function one\n" : "";
+        good = fprintf(file, "%.*s%s%s", (int)(circle - text), text, line, circle + strlen(BUSTER_MODULES_WHY BUSTER_MODULES_CIRCLE)) > 0;
     }
     if (!good || fflush(file) != 0)
     {
