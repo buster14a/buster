@@ -7,10 +7,12 @@
 // Each corpus has a hash of all of that and of every file in the directories that its units come from and include from. Both
 // tools compare it, so neither can lose a file, take another one or drop a flag without failing.
 //
-// Layout: the table (wf_corpus_kinds); wf_corpora_load, which finds the files; wf_corpus_hash; wf_corpora_check.
+// Layout: the table (wf_corpus_kinds); wf_corpora_load, which finds the files; wf_corpus_hash; wf_corpora_check; and
+// wf_corpora_machine, for the headers that belong to the machine and not to a corpus.
 #pragma once
 
 #include <dirent.h>
+#include <errno.h>
 #include <limits.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -19,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "wf_objrecord.h" // SHA-256
 
@@ -383,6 +386,36 @@ static inline void wf_corpora_tree(const WfCorporaRoots* roots, const char* dire
     free(name);
 }
 
+// What stands in DIRECTORY or below it and isn't in the hash, or null: an entry that is neither a file nor a directory, such as a
+// link, whose target could be anything, and a file or a directory that can't be read. That DIRECTORY isn't there is no fault.
+static inline char* wf_corpora_unhashed(const char* directory)
+{
+    DIR* const stream = opendir(directory);
+    char* found = stream == NULL && errno != ENOENT ? wf_corpora_text("%s", directory) : NULL;
+    for (const struct dirent* entry = stream != NULL ? readdir(stream) : NULL; found == NULL && entry != NULL; entry = readdir(stream))
+    {
+        char* const path = wf_corpora_text("%s/%s", directory, entry->d_name);
+        const bool dots = strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0;
+        struct stat status = { 0 };
+        const bool known = dots || lstat(path, &status) == 0;
+        const bool below = known && !dots && S_ISDIR(status.st_mode);
+        if (below)
+        {
+            found = wf_corpora_unhashed(path);
+        }
+        else if (!known || (!dots && (!S_ISREG(status.st_mode) || access(path, R_OK) != 0)))
+        {
+            found = wf_corpora_text("%s", path);
+        }
+        free(path);
+    }
+    if (stream != NULL)
+    {
+        closedir(stream);
+    }
+    return found;
+}
+
 // What CORPUS is, as text: the directory, the flags but for the machine's own, the units and the files of its trees.
 static inline char* wf_corpus_text(const WfCorpus* corpus, size_t* bytes)
 {
@@ -419,25 +452,125 @@ static inline void wf_corpus_hash(const WfCorpus* corpus, char out[17])
     free(text);
 }
 
-// Only the test of /bench's recipe (tests/ci/bench-run.c) defines this for its own build of wf_bench: it has as many units as each
-// corpus, all of them empty.
+// Only the test of /bench's recipe (tests/ci/bench-run.c) defines this, for its own build of wf_bench: that takes a corpus with the
+// right count of units if each of them is an empty file or isn't there. Any other corpus needs its hash there too.
 #ifndef BUSTER_WF_CORPORA_EMPTY_UNITS
 #define BUSTER_WF_CORPORA_EMPTY_UNITS 0
 #endif
+
+// Whether no unit of CORPUS has a byte.
+static inline bool wf_corpora_is_empty(const WfCorpus* corpus)
+{
+    bool empty = true;
+    for (uint32_t i = 0u; empty && i < corpus->units.count; i += 1u)
+    {
+        struct stat status;
+        empty = stat(corpus->units.items[i], &status) != 0 || status.st_size == 0;
+    }
+    return empty;
+}
 
 // Null if CORPUS is the one of the table, or what is wrong. HASH is what it has.
 static inline char* wf_corpora_check(const WfCorpus* corpus, char hash[17])
 {
     const WfCorpusKind* const kind = corpus->kind;
     char* wrong = NULL;
+    char* unhashed = NULL;
     wf_corpus_hash(corpus, hash);
-    if (corpus->units.count != kind->units)
+    for (uint32_t i = 0u; unhashed == NULL && i < BUSTER_WF_CORPUS_TREES && kind->trees[i] != NULL; i += 1u)
+    {
+        unhashed = wf_corpora_unhashed(wf_corpora_expand(corpus->roots, kind->trees[i], false));
+    }
+    if (unhashed != NULL)
+    {
+        wrong = wf_corpora_text("%s has something that its hash can't cover, a link or what can't be read: %s", kind->label, unhashed);
+    }
+    else if (corpus->units.count != kind->units)
     {
         wrong = wf_corpora_text("%s has %u units and not %u", kind->label, corpus->units.count, kind->units);
     }
-    else if (!BUSTER_WF_CORPORA_EMPTY_UNITS && strcmp(hash, kind->hash) != 0)
+    else if (strcmp(hash, kind->hash) != 0 && !(BUSTER_WF_CORPORA_EMPTY_UNITS && wf_corpora_is_empty(corpus)))
     {
         wrong = wf_corpora_text("%s is another corpus than wf_corpora.h's: its files or its flags have the hash %s and not %s", kind->label, hash, kind->hash);
     }
     return wrong;
+}
+
+// TEXT for the shell, in quotes. None of the names and flags here has a single one.
+static inline void wf_corpora_quote(FILE* out, const char* text)
+{
+    fprintf(out, " '%s'", text);
+}
+
+// The headers of this machine that CORPUS's units read, as CLANG lists them: how many, and the first digits of a hash of their
+// names and bytes. The corpus's own hash leaves them out, so an equal one alone doesn't say that two machines compile the same.
+// False if clang doesn't tell. A corpus that takes no header of the machine has none.
+static inline bool wf_corpora_machine(const WfCorpus* corpus, const char* clang, uint32_t* count, char hash[17])
+{
+    bool alone = corpus->own == 0u;
+    bool nothing = false;
+    char* command = NULL;
+    size_t length = 0u;
+    FILE* const line = open_memstream(&command, &length);
+    if (line == NULL)
+    {
+        abort();
+    }
+    fputs("cd", line);
+    wf_corpora_quote(line, corpus->directory != NULL ? corpus->directory : "/");
+    fputs(" &&", line);
+    wf_corpora_quote(line, clang);
+    fputs(" -M", line);
+    for (uint32_t i = 0u; i < corpus->flags.count; i += 1u)
+    {
+        nothing = nothing || strcmp(corpus->flags.items[i], "-nostdinc") == 0;
+        // Behind -M, -c would only be a warning.
+        wf_corpora_quote(line, strcmp(corpus->flags.items[i], "-c") != 0 ? corpus->flags.items[i] : "-w");
+    }
+    alone = alone && nothing;
+    for (uint32_t i = 0u; i < corpus->units.count; i += 1u)
+    {
+        wf_corpora_quote(line, corpus->units.items[i]);
+    }
+    fputs(" 2> /dev/null", line);
+    fclose(line);
+    WfTexts names = { 0 };
+    FILE* const list = alone ? NULL : popen(command, "r");
+    char word[PATH_MAX];
+    while (list != NULL && fscanf(list, "%4095s", word) == 1)
+    {
+        char* const named = wf_corpora_expand(corpus->roots, word, true);
+        char digest[65];
+        if (word[0] == '/' && named[0] != '@' && wf_corpora_file(word, digest))
+        {
+            wf_texts_add(&names, wf_corpora_text("%s %s\n", wf_corpora_name(word), digest));
+        }
+        free(named);
+    }
+    const bool told = alone || (list != NULL && pclose(list) == 0);
+    char* text = NULL;
+    size_t bytes = 0u;
+    FILE* const out = open_memstream(&text, &bytes);
+    if (out == NULL)
+    {
+        abort();
+    }
+    if (names.count != 0u)
+    {
+        qsort(names.items, names.count, sizeof(names.items[0]), wf_texts_order);
+    }
+    *count = 0u;
+    for (uint32_t i = 0u; i < names.count; i += 1u)
+    {
+        if (i == 0u || strcmp(names.items[i], names.items[i - 1u]) != 0)
+        {
+            fputs(names.items[i], out);
+            *count += 1u;
+        }
+    }
+    fclose(out);
+    wf_corpora_digits(text, bytes, hash);
+    free(text);
+    free(command);
+    return told;
 }

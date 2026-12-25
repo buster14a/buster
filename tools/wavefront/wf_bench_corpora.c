@@ -220,12 +220,23 @@ static WfCorporaRoots wfb_corpora_roots(void)
     };
 }
 
-// Prints what a corpus has. False, with what is wrong, if it isn't the table's.
-static bool wfb_corpora_is_right(const WfCorpus* corpus)
+// Prints what a corpus has, and with MACHINE which headers of this machine its units read. False, with what is wrong, if it isn't
+// the table's.
+static bool wfb_corpora_is_right(const WfCorpus* corpus, bool machine)
 {
-    char hash[17];
+    char hash[17], own[17];
+    uint32_t headers = 0u;
     const char* wrong = wf_corpora_check(corpus, hash);
-    printf("inputs of %s: %u units, hash %s\n", corpus->kind->label, corpus->units.count, hash);
+    printf("inputs of %s: %u units, hash %s", corpus->kind->label, corpus->units.count, hash);
+    if (machine && !wf_corpora_machine(corpus, "clang", &headers, own))
+    {
+        printf("; clang doesn't say which headers of this machine they read");
+    }
+    else if (machine && headers != 0u)
+    {
+        printf("; %u headers of this machine, hash %s", headers, own);
+    }
+    printf("\n");
     if (wrong != NULL)
     {
         fflush(stdout);
@@ -287,7 +298,7 @@ static int wfb_corpora_main(const char* self, bool check)
     for (size_t i = 0u; i < WF_CORPORA; i += 1u)
     {
         corpora[i] = wf_corpora_load(&roots, order[i]);
-        right = (!wfb_corpora_named(only, corpora[i].kind->label) || wfb_corpora_is_right(&corpora[i])) && right;
+        right = (!wfb_corpora_named(only, corpora[i].kind->label) || wfb_corpora_is_right(&corpora[i], check)) && right;
     }
 
     char work[] = "/dev/shm/wavefront-bench.XXXXXX";

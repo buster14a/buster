@@ -1156,6 +1156,9 @@ on 2026-11-10). It works like this:
   `Measured-Base:` and `Measured-Tree:`. The job `changes` refuses a candidate
   that starts from another commit or has another tree, also if only the base
   differs (`changes --measured`, #6269). Any other candidate needs no such line.
+  That ties the evidence to the candidate. It doesn't prove the evidence: whether
+  the measurements were made, and what they say, is in the record that the pull
+  request names, and its review checks that.
 - **Selector.** `changes --event merge_group` sets `code`, every plain
   benchmark and the performance readers' gate, whatever the candidate changes.
   The 9700X job's other gates stay off. The `changes` job runs its self-tests

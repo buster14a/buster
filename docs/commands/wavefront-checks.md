@@ -67,25 +67,27 @@ build/same-code revisions build/same
 build/wf_gates --only build,objcheck --parent-cc build/same/base.out/buster-wf-cc --parent-opt build/same/base.out/buster-wf-opt
 ```
 
-**A unit that prints when it was compiled** (`__TIME__` in RAD's linker) gives another object a second later. If clang says that
-a unit which differs has a date or a time in it, the other revision's driver, this tree's and the other's again compile it, until
-both of the other's objects are the same. Then this tree's is from the same second, and has to be equal. Any other unit that
-differs is a failure at once.
+**The clock is fixed.** RAD's linker prints when it was compiled, so two of its objects would differ by the second. This gate,
+`equiv` and `number` give every unit the same `__TIME__` and `__DATE__`. The timings leave that out: asking for the time is a part
+of what they time.
 
 ### The corpora
 
 `tools/wavefront/wf_corpora.h` says what the eight corpora are, for the timings and for this gate: `sqlite3`, `shell`,
 `lua33`, `musl1336`, `ctest220`, `raddbg`, `radbin` and `lnk` (#6269). Each has its files, the directory that the compiler
 runs in, its defines, include paths and other flags, and a hash of all of that and of every file in the directories that its
-units come from and include from. An empty directory counts as none.
+units come from and include from. An empty directory counts as none. A link in there, or what can't be read, is refused, since
+a hash of files can't cover it.
 
 - **`wf_bench --corpora`, `--sweep` and this gate compare the hash first,** so none of them can lose a file, take another
-  one or drop a flag. The gate checks that: a changed byte in a unit or in a header, another file in a unit's place, and each
-  flag changed or gone.
+  one or drop a flag. The gate checks that: a changed byte in a unit or in a header, another file in a unit's place, a link, a
+  directory that can't be read, and each flag changed or gone.
 - **`build/wf_bench --corpora check`** prints what a machine has, and fails if it differs. A corpus or a flag that changes on
   purpose gets its new hash from there.
-- **The headers of the RAD Debugger's libraries and of the system** belong to the machine and are in no hash. So objects of
-  two machines aren't comparable, but both sides of a comparison have the same ones.
+- **An equal hash means the same corpus, not the same compilation.** The headers of the system and of the RAD Debugger's
+  libraries belong to the machine. `--corpora check` and the comparison of two revisions print them apart, as clang lists them:
+  how many a corpus reads, and a hash of their names and bytes. Objects of two machines are comparable only if these agree too.
+  Both sides of one comparison have the same ones.
 - **`equiv` and `number` take the units from here too.** `equiv` leaves out `radbin` and `lnk`, and keeps SQLite's loader of
   extensions, whose functions its list counts.
 

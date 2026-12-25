@@ -15,6 +15,7 @@
 
 #define BUSTER_WF_OC_UNITS 4096u
 #define BUSTER_WF_OC_CHUNK 32u
+#define BUSTER_WF_OC_TIME "12:34:56"
 #define BUSTER_WF_OC_MODES 3u
 // The other revision's two modes stand behind this tree's and clang's, in the order of this tree's.
 #define BUSTER_WF_OC_PARENT 3u
@@ -159,7 +160,9 @@ static const char* wf_oc_place(enum WfOcGroup group)
     return group < WF_OC_CORPORA ? wf_oc_corpora[group].directory : NULL;
 }
 
-// Adds the flags that GROUP's units need to AV, from K on. Returns the count.
+// Adds the flags that GROUP's units need to AV, from K on. Returns the count. Behind a corpus's own stand a time and a date, the
+// same for each compiler: RAD's linker prints when it was compiled, so its objects would differ by the second. The timings leave
+// that out, since asking for the time is a part of what they time.
 static uint32_t wf_oc_flags(enum WfOcGroup group, char** av, uint32_t k)
 {
     const WfCorpus* const corpus = group < WF_OC_CORPORA ? &wf_oc_corpora[group] : group == WF_OC_LUAC ? &wf_oc_corpora[WF_CORPUS_LUA33] : NULL;
@@ -171,6 +174,8 @@ static uint32_t wf_oc_flags(enum WfOcGroup group, char** av, uint32_t k)
     {
         av[k++] = "-std=c17";
     }
+    av[k++] = "-D__TIME__=\"" BUSTER_WF_OC_TIME "\"";
+    av[k++] = "-D__DATE__=\"2026-12-24\"";
     return k;
 }
 
@@ -526,9 +531,9 @@ static bool wf_oc_reconcile_control(void)
     return ok;
 }
 
-// Whether a corpus that isn't the table's is found: Lua's with the same files elsewhere passes, also with an empty directory more,
-// and with a file in that, one byte of a unit or of a header changed, another file in a unit's place, or a flag that is another
-// one or gone, fails.
+// Whether a corpus that isn't the table's is found: Lua's with the same files elsewhere passes, also with an empty directory more.
+// It fails with a file in that, with a link, with a directory that can't be read, with one byte of a unit or of a header changed,
+// with another file in a unit's place, and with a flag that is another one or gone.
 static bool wf_oc_corpora_control(const WfOptPool* pool)
 {
     static const char* const names[2] = { "lapi.c", "luaconf.h" };
@@ -545,6 +550,9 @@ static bool wf_oc_corpora_control(const WfOptPool* pool)
     ok = ok && mkdir(empty, 0755) == 0 && wf_corpora_check(&corpus, hash) == NULL;
     FILE* const added = ok ? fopen(more, "w") : NULL;
     ok = added != NULL && fclose(added) == 0 && wf_corpora_check(&corpus, hash) != NULL && remove(more) == 0;
+    ok = ok && symlink("../lapi.c", more) == 0 && wf_corpora_check(&corpus, hash) != NULL && remove(more) == 0 && wf_corpora_check(&corpus, hash) == NULL;
+    // Root reads that directory all the same.
+    ok = ok && chmod(empty, 0) == 0 && (geteuid() == 0u || wf_corpora_check(&corpus, hash) != NULL) && chmod(empty, 0755) == 0 && wf_corpora_check(&corpus, hash) == NULL;
     for (uint32_t i = 0u; ok && i < 2u; i += 1u)
     {
         FILE* const file = fopen(wf_corpora_text("%s/%s", copy, names[i]), "r+b");
@@ -663,76 +671,6 @@ static void wf_oc_pair(const WfOptPool* pool, uint32_t level, uint32_t unit, cha
     }
 }
 
-// Whether clang says that a unit has the date or the time of its compilation in it.
-static bool wf_oc_reads_clock(const WfOptPool* pool, uint32_t unit)
-{
-    const WfOcUnit* const u = &wf_oc_units[unit];
-    char* av[128];
-    uint32_t count = 0u;
-    av[count++] = (char*)pool->cfg->clang_bin;
-    av[count++] = "-E";
-    const uint32_t flags = count;
-    const uint32_t end = wf_oc_flags(u->group, av, count);
-    for (uint32_t i = flags; i < end; i += 1u)
-    {
-        // Without -w, which would silence this warning too.
-        av[count] = av[i];
-        count += strcmp(av[i], "-w") != 0 ? 1u : 0u;
-    }
-    av[count++] = u->source;
-    av[count++] = "-o";
-    av[count++] = "/dev/null";
-    av[count] = NULL;
-    const bool readable = wf_run_proc(av, wf_oc_place(u->group), NULL, "/dev/null", "/dev/null", NULL, 0u, 60u) == 0;
-    av[count++] = "-Werror=date-time";
-    av[count] = NULL;
-    return readable && wf_run_proc(av, wf_oc_place(u->group), NULL, "/dev/null", "/dev/null", NULL, 0u, 60u) != 0;
-}
-
-// Compiles the run again that has a unit's object at LEVEL, this tree's or the other revision's.
-static bool wf_oc_again(const WfOptPool* pool, uint32_t level, uint32_t unit, bool parent)
-{
-    const uint32_t mode = level + (parent ? BUSTER_WF_OC_PARENT : 0u);
-    uint32_t run = 0u;
-    while (run < pool->count && (wf_oc_runs[run].mode != mode || unit < wf_oc_runs[run].first || unit >= wf_oc_runs[run].first + wf_oc_runs[run].count))
-    {
-        run += 1u;
-    }
-    return run < pool->count && wf_oc_compile(pool, run);
-}
-
-// RAD's linker prints when it was compiled, so two of its objects differ if a second has gone by between them. Such a unit is
-// compiled again by the other revision's driver, by this tree's, and by the other's once more. When both of the other's objects
-// are the same, this tree's between them is from the same second too, and wf_oc_same_level can compare it. Any other unit stays
-// as it is. CLOCKS counts those that were compiled again.
-static bool wf_oc_same_second(const WfOptPool* pool, uint32_t level, uint32_t* clocks)
-{
-    char paths[2][PATH_MAX + 260], kept[PATH_MAX + 32];
-    bool ok = true;
-    snprintf(kept, sizeof(kept), "%.3000s/kept.o", pool->dir);
-    *clocks = 0u;
-    for (uint32_t i = 0u; ok && i < wf_oc_count; i += 1u)
-    {
-        wf_oc_pair(pool, level, i, paths);
-        if (((wf_oc_units[i].modes >> level) & 1u) != 0u && wf_path_exists(paths[0]) && wf_path_exists(paths[1]) && !wf_files_equal(paths[0], paths[1]) && wf_oc_reads_clock(pool, i))
-        {
-            bool settled = false;
-            for (uint32_t attempt = 0u; ok && !settled && attempt < 16u; attempt += 1u)
-            {
-                ok = wf_oc_again(pool, level, i, true) && wf_copy_file(paths[1], kept) && wf_oc_again(pool, level, i, false) && wf_oc_again(pool, level, i, true);
-                settled = ok && wf_files_equal(paths[1], kept);
-            }
-            if (!settled)
-            {
-                fprintf(stderr, "[objcheck] FAIL: the other revision's driver gives no two equal objects of %s\n", wf_oc_units[i].source);
-            }
-            ok = ok && settled;
-            *clocks += 1u;
-        }
-    }
-    return ok;
-}
-
 // The first unit of a group.
 static uint32_t wf_oc_first(enum WfOcGroup group)
 {
@@ -830,37 +768,43 @@ static bool wf_oc_same_control(const WfOptPool* pool, uint32_t level)
     return ok;
 }
 
-// Whether wf_oc_same_second takes the second out of a unit that has it, and nothing out of one that hasn't: RAD's linker is
-// compiled again by this tree's driver in a later second, and one of Lua's objects gets a changed bit.
-static bool wf_oc_same_clock_control(const WfOptPool* pool)
+// Whether the file at PATH has TEXT anywhere.
+static bool wf_oc_holds(const char* path, const char* text)
 {
-    const uint32_t with = wf_oc_first((enum WfOcGroup)WF_CORPUS_LNK);
-    const uint32_t without = wf_oc_first((enum WfOcGroup)WF_CORPUS_LUA33);
-    char paths[2][PATH_MAX + 260];
-    bool ok = true;
-    const time_t second = time(NULL);
-    while (time(NULL) == second)
+    struct stat status;
+    FILE* const file = fopen(path, "rb");
+    const size_t bytes = file != NULL && fstat(fileno(file), &status) == 0 ? (size_t)status.st_size : 0u;
+    char* const all = malloc(bytes + 1u);
+    const bool found = all != NULL && file != NULL && fread(all, 1u, bytes, file) == bytes && memmem(all, bytes, text, strlen(text)) != NULL;
+    free(all);
+    if (file != NULL)
     {
-        usleep(10000u);
+        fclose(file);
     }
-    for (uint32_t level = 0u; ok && level < BUSTER_WF_OC_LEVELS; level += 1u)
+    return found;
+}
+
+// Whether RAD's linker has the fixed time in all its objects. Without it two of them would differ by chance.
+static bool wf_oc_same_clock(const WfOptPool* pool)
+{
+    const uint32_t unit = wf_oc_first((enum WfOcGroup)WF_CORPUS_LNK);
+    bool ok = true;
+    for (uint32_t level = 0u; level < BUSTER_WF_OC_LEVELS; level += 1u)
     {
-        uint32_t clocks = 0u;
-        wf_oc_pair(pool, level, with, paths);
-        ok = wf_oc_again(pool, level, with, false) && !wf_files_equal(paths[0], paths[1]);
-        wf_oc_pair(pool, level, without, paths);
-        ok = ok && wf_oc_flip(paths[1]) && wf_oc_same_second(pool, level, &clocks) && clocks == 1u && !wf_files_equal(paths[0], paths[1]) && wf_oc_flip(paths[1]);
-        ok = ok && wf_oc_same_level(pool, level, true, &clocks);
+        char paths[2][PATH_MAX + 260];
+        wf_oc_pair(pool, level, unit, paths);
+        ok = ok && wf_oc_holds(paths[0], BUSTER_WF_OC_TIME) && wf_oc_holds(paths[1], BUSTER_WF_OC_TIME);
     }
     if (!ok)
     {
-        fprintf(stderr, "[objcheck] FAIL: a unit with the time of its compilation isn't compared within one second, or a changed bit in another one goes away\n");
+        fprintf(stderr, "[objcheck] FAIL: RAD's linker doesn't have the fixed time " BUSTER_WF_OC_TIME ", so its objects can differ by chance\n");
     }
     return ok;
 }
 
-// Says what was compared: the corpora with their hashes, and what the gate compiles besides.
-static void wf_oc_same_corpora(void)
+// Says what was compared: the corpora with their hashes, the headers of this machine that they read, which are in no corpus's
+// hash, and what the gate compiles besides.
+static void wf_oc_same_corpora(const WfGateCfg* cfg)
 {
     printf("  [objcheck]   corpora:");
     for (uint32_t c = 0u; c < WF_CORPORA; c += 1u)
@@ -868,6 +812,19 @@ static void wf_oc_same_corpora(void)
         char hash[17];
         wf_corpus_hash(&wf_oc_corpora[c], hash);
         printf("%s %s (%u units, %s)", c != 0u ? "," : "", wf_corpus_kinds[c].label, wf_oc_corpora[c].units.count, hash);
+    }
+    printf("\n  [objcheck]   this machine's headers in them, for both sides the same:");
+    const char* between = "";
+    for (uint32_t c = 0u; c < WF_CORPORA; c += 1u)
+    {
+        char hash[17];
+        uint32_t headers = 0u;
+        const bool told = wf_corpora_machine(&wf_oc_corpora[c], cfg->clang_bin, &headers, hash);
+        if (!told || headers != 0u)
+        {
+            printf("%s %s (%u, %s)", between, wf_corpus_kinds[c].label, headers, told ? hash : "clang doesn't say");
+            between = ",";
+        }
     }
     printf("\n  [objcheck]   besides:");
     for (uint32_t g = WF_OC_CORPORA; g < WF_OC_GROUPS; g += 1u)
@@ -902,29 +859,33 @@ static void wf_oc_same_drivers(const WfGateCfg* cfg)
         (void)wf_corpora_file(paths[side][1], hash[1]);
         printf("  [objcheck]   %s (commit and tree): %s, buster-wf-cc %.16s, buster-wf-opt %.16s\n", side == 0u ? "this tree" : "the other revision", revisions[side], hash[0], hash[1]);
     }
+    char version[256] = "";
+    char* const which[] = { "/bin/sh", "-c", "c=$(command -v \"$1\") && \"$c\" --version | head -n 1 | tr -d '\\n' && printf ', %.16s' \"$(sha256sum \"$(realpath \"$c\")\")\"", "sh", (char*)cfg->clang_bin, NULL };
+    if (wf_capture(cfg, which, NULL, 0u, version, sizeof(version)))
+    {
+        printf("  [objcheck]   %s\n", version);
+    }
 }
 
 // The objects of both revisions' drivers, at both levels.
 static bool wf_oc_same(const WfOptPool* pool)
 {
     uint32_t compared[BUSTER_WF_OC_LEVELS] = { 0u };
-    uint32_t clocks = 0u;
-    bool ok = true;
+    bool ok = wf_oc_same_clock(pool);
     for (uint32_t level = 0u; level < BUSTER_WF_OC_LEVELS; level += 1u)
     {
-        ok = wf_oc_same_second(pool, level, &clocks) && wf_oc_same_level(pool, level, false, &compared[level]) && ok;
+        ok = wf_oc_same_level(pool, level, false, &compared[level]) && ok;
     }
     for (uint32_t level = 0u; ok && level < BUSTER_WF_OC_LEVELS; level += 1u)
     {
         ok = wf_oc_same_control(pool, level);
     }
-    ok = ok && wf_oc_same_clock_control(pool);
     if (ok)
     {
         printf("  [objcheck] the other revision's drivers give the same objects, byte for byte: %u at -O0 and %u at -O2, none refused and none different; a changed bit in any group, a "
-               "missing object and one too many are rejected, and a unit with the time of its compilation is compared within one second PASS\n",
+               "missing object and one too many are rejected PASS\n",
                compared[0], compared[1]);
-        wf_oc_same_corpora();
+        wf_oc_same_corpora(pool->cfg);
         wf_oc_same_drivers(pool->cfg);
     }
     return ok;

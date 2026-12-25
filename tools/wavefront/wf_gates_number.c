@@ -91,9 +91,6 @@ static bool wf_num_compile(const WfOptPool* pool, const WfOcRun* r, bool other)
     av[k++] = "-c";
     k = wf_oc_flags(u->group, av, k);
     av[k++] = r->mode == 0u ? "-O0" : "-O2"; // behind the corpus's own
-    // The RAD Debugger's units have the time in them: the same one for both drivers.
-    av[k++] = "-D__DATE__=\"Dec 24 2026\"";
-    av[k++] = "-D__TIME__=\"12:34:56\"";
     for (uint32_t i = 0u; i < r->count; i += 1u)
     {
         av[k++] = wf_oc_units[r->first + i].source;
