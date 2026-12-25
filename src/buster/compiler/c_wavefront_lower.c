@@ -7710,7 +7710,7 @@ BUSTER_WF_PRESERVE_COLD
 static void wf_call_count_check_cold(WfEngine* eng, WfBind fb, uint32_t nargs)
 {
     uint32_t np = 0u;
-    bool known = wf_bind_fn_takes_none(fb);
+    bool known = false;
     bool variadic = false;
     if (wf_bind_fn_has_plain_sig(fb))
     {
@@ -7725,6 +7725,10 @@ static void wf_call_count_check_cold(WfEngine* eng, WfBind fb, uint32_t nargs)
             np = eng->fn_sigs[sig_idx].nparams;
             variadic = wf_fn_sig_is_variadic(&eng->fn_sigs[sig_idx]);
             known = true;
+        }
+        else
+        {
+            known = wf_bind_fn_takes_none(fb);
         }
     }
     if (known && wf_checks_on(eng) && (nargs < np || (nargs > np && !variadic)))
@@ -9944,12 +9948,13 @@ static WfVal wf_emit_assign_agg_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfV
     WfVal result;
     const bool lhs_stack = wf_val_is_stack(lhs);
     const uint8_t lhs_reg = wf_val_reg(lhs);
-    if ((lty & BUSTER_WF_TY_STRUCT) != 0u && (lty & BUSTER_WF_TY_PTR_MASK) == 0u && !wf_type_complete(eng, wf_type_make(lty, 0u)) && wf_checks_on(eng))
+    const bool record = (lty & BUSTER_WF_TY_STRUCT) != 0u && (lty & BUSTER_WF_TY_PTR_MASK) == 0u;
+    if (record && wf_ty_may_be_incomplete(lty, wf_type_byte_size_fast(eng, lty)) && !wf_type_complete(eng, wf_type_make(lty, 0u)) && wf_checks_on(eng))
     {
         wf_fail_cold(eng, "an assignment to an object of an incomplete type");
         result = wf_val_pack(0u, 0u, lty, 0);
     }
-    else if ((lty & BUSTER_WF_TY_STRUCT) != 0u && (lty & BUSTER_WF_TY_PTR_MASK) == 0u)
+    else if (record)
     {
         WfVal src = rhs;
         if (kind != WF_TOK_ASSIGN && wf_ty_is_vector(eng, lty))
@@ -36015,9 +36020,9 @@ static uint32_t wf_parse_fnptr_type_cold(
                 {
                     pty = wf_val_type(tb);
                     // Without a branch on `const`, which half of the parameters have.
-                const WfTypeCode named = wf_ident_code(eng, datas[q]);
-                const bool in_place = (named & BUSTER_WF_TYPE_ROW) == 0u && !wf_ty_is_fn_type(pty);
-                pex = BUSTER_LIKELY(in_place) || pex == 0u ? named | pex : (WfTypeCode)(wf_type_qualify_cold(eng, pty, named, pex) >> 32u);
+                    const WfTypeCode named = wf_ident_code(eng, datas[q]);
+                    const bool in_place = (named & BUSTER_WF_TYPE_ROW) == 0u && !wf_ty_is_fn_type(pty);
+                    pex = BUSTER_LIKELY(in_place) || pex == 0u ? named | pex : (WfTypeCode)(wf_type_qualify_cold(eng, pty, named, pex) >> 32u);
                     q += 1u;
                     f_ok = true;
                 }

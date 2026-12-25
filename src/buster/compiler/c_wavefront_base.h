@@ -1707,7 +1707,7 @@ static inline WfBind wf_bind_func_open(uint32_t ret_type)
 // Whether b is a function that takes no arguments, `f(void)`, whose return type needs no signature.
 static inline bool wf_bind_fn_takes_none(WfBind b)
 {
-    return (b & (UINT64_C(0xf) | BUSTER_WF_VAL_FAST_LOCAL)) == WF_SYM_FUNC && ((b >> 32) & 0x1ffffu) == 0u;
+    return (b & (UINT64_C(0xf) | BUSTER_WF_VAL_FAST_LOCAL | (UINT64_C(0x1ffff) << 32))) == WF_SYM_FUNC;
 }
 
 static inline uint32_t wf_bind_fn_call_sig(WfBind b)
