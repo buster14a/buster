@@ -166,6 +166,7 @@ void declares_held_back(void)
 {
     long held_back();
 }
+int a_list_ends(), the_queue_of_functions(); // so that the block has been read
 inline long held_back(long x)
 {
     return x * 6;
