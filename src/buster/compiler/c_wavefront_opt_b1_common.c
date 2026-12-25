@@ -5563,17 +5563,41 @@ static uint32_t wf_b1_call_abi_describe_cold(WfB1FnCtx* fc, uint8_t ret_irty, ui
 static uint32_t wf_inl_body(WfB1FnCtx* fc, uint32_t id, const uint32_t* args, const uint32_t* wtys, uint32_t nargs, uint8_t ret);
 static WfB1Val wf_inl_take(WfB1FnCtx* fc, uint32_t fi, const uint32_t* args, uint32_t nargs, uint32_t ret_wty, uint32_t ret_opt_ty);
 
-// A scalar argument for a parameter of the structure or vector type PTY. A union may be a transparent one, whose members' types are
-// allowed (bind and connect of _GNU_SOURCE).
-BUSTER_WF_COLD
-static void wf_b1_scalar_for_struct_cold(WfB1FnCtx* fc, uint32_t pty)
+// The argument AV, whose type ATY isn't PTY, for a parameter of the structure or vector type PTY, which must be a transparent union with
+// such a member (#6261), or a complex type. Returns the union with AV in it.
+BUSTER_WF_COLD_END
+static WfB1Val wf_b1_transparent_union_cold(WfB1FnCtx* fc, WfB1Val av, uint32_t aty, uint32_t pty)
 {
-    const uint32_t sid = (pty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
-    (void)wf_type_byte_size(fc->eng, pty); // its members are read
-    if (!wf_ty_is_complex(fc->eng, pty) && (fc->eng->structs[sid].overlap_flags & BUSTER_WF_STRUCT_HAS_UNION) == 0u)
+    WfEngine* const eng = fc->eng;
+    WfB1Val result = av;
+    if (!wf_ty_is_complex(eng, pty))
     {
-        wf_b1_invalid(fc->eng, "an argument's type is incompatible with its structure or vector parameter");
+        const uint32_t member = wf_transparent_member_cold(eng, pty, aty, wf_b1_v_kind(av) == WF_B1_V_IMM_I && av.u == 0u);
+        if (member == UINT32_MAX)
+        {
+            wf_b1_invalid(eng, "an argument's type is incompatible with its structure, union or vector parameter");
+        }
+        else if (wf_b1_wfty_is_agg_val(eng, member))
+        {
+            result.wf_ty = pty; // where the member is
+        }
+        else
+        {
+            const uint32_t v = wf_b1_materialize_as(fc, av, member);
+            const uint16_t align = (uint16_t)wf_b1_pow2_align(wf_type_align(eng, pty));
+            const uint32_t vid = wf_opt_ssa_decl_local(fc->ssa, wf_b1_ir_ty_from_wfty(eng, pty), true, false, wf_type_byte_size(eng, pty), align);
+            if (vid == UINT32_MAX)
+            {
+                wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "transparent union alloca cap");
+            }
+            else
+            {
+                (void)wf_b1_emit_store(fc, 0u, wf_opt_ssa_var_addr(fc->ssa, vid), v, 0u, wf_ir_meta_pack(align, 0u));
+                result = wf_b1_v_make_addr(WF_B1_V_VAR, vid, 0, pty, 0u, 0u);
+            }
+        }
     }
+    return result;
 }
 
 BUSTER_WF_OPT_B1_WARM
@@ -5706,9 +5730,10 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                     }
                     else
                     {
-                        if (BUSTER_UNLIKELY((aty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) != BUSTER_WF_TY_STRUCT))
+                        if (BUSTER_UNLIKELY(wf_arg_is_member(fc->eng, pty, aty)))
                         {
-                            wf_b1_scalar_for_struct_cold(fc, pty);
+                            av = wf_b1_transparent_union_cold(fc, av, aty, pty);
+                            passed_ty = av.wf_ty;
                         }
                         aid = wf_b1_materialize_rval(fc, av);
                         passed_ty = wf_ty_is_vector(fc->eng, pty) ? pty : passed_ty;

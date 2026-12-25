@@ -152,7 +152,6 @@ ctest/00214	cc	chk	differs	it returns no value, and its caller doesn't use one
 rad/raddbg_main	opt	e_interpretation_from_bundle	order	argument 1 of arena_push: what is read around a call
 rad/raddbg_main	both	rd_cmd_list_menu_buttons	differs	evaluates an initializer that a later one overrides, which C allows
 rad/raddbg_main	both	rd_regs_fill_slot_from_string	differs	evaluates an initializer that a later one overrides, which C allows
-rad/raddbg_main	both	sock_session_open	differs	#6261: a pointer for a transparent union is read
 rad/raddbg_main	opt	stap_arg_array_copy	order	overlap: stap_arg_copy()'s return *src; only if the result's place partly overlaps it, which the ABI rules out
 rad/raddbg_main	both	symbol table	differs	#6319: a call that never runs
 rad/raddbg_main	cc	XXH3_mix2Accs	order	the result: what is read around a call
@@ -245,6 +244,8 @@ values/scalar_excess	both	data se_gbbdbl	differs	too many initializers: our obje
 values/sizeof_operand	cc	fr	order	overlap: return st; only if the result's place partly overlaps it, which the ABI rules out
 values/splice_escape	both	-	refused	clang refuses GNU C that ours take
 values/stmt_expr_goto	both	sg_assigned	differs	the order of two calls in one expression
+values/transparent_union	both	floats_inlined	differs	clang converts a number to a transparent union's first member, where gcc and ours pass its bits
+values/transparent_union	opt	floats	differs	clang converts a number to a transparent union's first member, where gcc and ours pass its bits
 values/types	both	vectors	differs	a packed structure of 17 bytes has the alignment 1 in clang's IR too, and the checker takes 16 from its size
 values/types	cc	selections	differs	#5754: a store to an _Atomic pointer is a plain one
 values/value_type	both	atomic_bool_*69	order	a _Bool holds 0 or 1, which clang's code doesn't check for an _Atomic one
