@@ -80,11 +80,11 @@ again. If one of them has changed, the link starts over.
 
 ## A hold's end
 
-A hold may take two minutes with all that it does. It links and reads inputs for 100 s at most, from the moment it has the
-lock, and then only cleans up.
+A hold may take two minutes with all that it does, 15 s of them for the lock's script, which lets the machine settle. It
+links and reads inputs for 95 s at most, and then only cleans up.
 
 - **A link that is still running then** is stopped, with every process that came of it. If it was the hold's first, it gets
   one more hold for itself, and is listed as not run if it doesn't fit there either. If only the second link of a turn
   doesn't fit, the first one's times stand alone.
-- **`contain.sh`** gives the hold a control group of its own and 105 s. It returns once the kernel says that the group is
+- **`contain.sh`** gives the hold a control group of its own and 100 s. It returns once the kernel says that the group is
   empty, whatever session or user the processes have. Only then does the lock go. It needs a systemd of the user's.

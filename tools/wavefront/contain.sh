@@ -4,7 +4,7 @@
 # contain.sh SECONDS COMMAND...: runs a command and returns only when the kernel says that no process of it is left, whatever
 # session or user it has (#6367, docs/commands/linker-peers.md). It needs a control group of its own:
 #
-#   exclusive.sh systemd-run --user --scope --quiet -p Delegate=yes bash contain.sh 105 COMMAND...
+#   exclusive.sh systemd-run --user --scope --quiet -p Delegate=yes bash contain.sh 100 COMMAND...
 #
 # After SECONDS the command gets SIGTERM, five seconds later SIGKILL, and what is left of it then is killed through the
 # group. A signal to this script ends the command the same way, and its status isn't 0 then.

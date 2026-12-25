@@ -37,8 +37,8 @@
 // A sample counts only with what it was made of (peers_identity): each executable and the shared libraries that it loads,
 // the options, all of the link's inputs, the file system and this program. If one of them changes, the link starts over.
 //
-// A hold ends by itself, with all that it does, BUSTER_PEERS_HOLD_NS after its start. Links are stopped before that, with
-// every process that came of them, and tools/wavefront/contain.sh ends what is left, whatever it is, before the lock goes.
+// A hold links and reads for BUSTER_PEERS_STOP_NS from its start. A link that runs then is stopped, with every process that
+// came of it, and tools/wavefront/contain.sh ends what is left, whatever it is, before the lock goes.
 //
 // A row is the median over the rounds of the ratio to the first peer in the same round, with the smallest and the largest:
 // for six independent rounds and one look, they hold the true median in 97 of 100 cases. A peer is the fastest only if each
@@ -62,9 +62,10 @@
 #define BUSTER_PEERS_HOLDS 512u
 // The fewest rounds whose smallest and largest hold the median in 95 of 100 cases.
 #define BUSTER_PEERS_INTERVAL_ROUNDS 6u
-// From a hold's start: until when it links and reads, and what contain.sh gives it.
-#define BUSTER_PEERS_STOP_NS UINT64_C(100000000000)
-#define BUSTER_PEERS_CONTAIN_SECONDS "105"
+// From a hold's start: until when it links and reads, and what contain.sh gives it. The lock's script may take 15 s before
+// that to let the machine settle, and all of it has to stay within two minutes.
+#define BUSTER_PEERS_STOP_NS UINT64_C(95000000000)
+#define BUSTER_PEERS_CONTAIN_SECONDS "100"
 // What a turn of unknown length is taken for.
 #define BUSTER_PEERS_UNKNOWN_NS UINT64_C(20000000000)
 #define BUSTER_PEERS_SPARE_BYTES UINT64_C(50000000000)
