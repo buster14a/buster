@@ -91,12 +91,6 @@ values/open_array_gnu	both	-	refused	clang refuses GNU C that ours take
 values/open_string	both	-	refused	clang refuses GNU C that ours take
 values/pointee_addr	both	pa_stack_inner_amp	order	p[pa_peek_ptr(&p, 1)]: p is read before or after the call
 values/prototypes	both	truth	differs	C converts the int that arrives to _Bool (6.9.1p10), and clang takes its low bit
-values/scalar_excess	cc	data lbb	differs	too many initializers: our object is larger than its type
-values/scalar_excess	both	data se_garr_elided	differs	too many initializers: our object is larger than its type
-values/scalar_excess	both	data se_gbb	differs	too many initializers: our object is larger than its type
-values/scalar_excess	both	data se_gbb1	differs	too many initializers: our object is larger than its type
-values/scalar_excess	both	data se_gbb3	differs	too many initializers: our object is larger than its type
-values/scalar_excess	both	data se_gbbdbl	differs	too many initializers: our object is larger than its type
 values/stmt_expr_goto	both	sg_assigned	differs	the order of two calls in one expression
 values/transparent_union	both	floats_inlined	differs	clang converts a number to a transparent union's first member, where gcc and ours pass its bits
 values/transparent_union	opt	floats	differs	clang converts a number to a transparent union's first member, where gcc and ours pass its bits

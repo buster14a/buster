@@ -392,8 +392,9 @@ Part of [the wavefront guide](wavefront.md).
   designators, with nested braces, strings, floating values, expressions and packed runs among the discarded values.
   `wf_init_global_step_cold` and `wf_init_local_mem_cold` used to put the second value in the next scalar and let the
   scalar's `}` end the enclosing object, dropping every later value; `wf_init_scalar_excess_end_cold` now moves the
-  walk to the scalar's closing brace. Wavefront prints no warning. Verified at every tile target from 16 to 80 and
-  under ASan+UBSan in `san`.
+  walk to the scalar's closing brace. Excess elements of a braced array inside an object are skipped, too, and once went over
+  the members behind it (locals #5501, static objects #6423). Wavefront prints no warning. Verified at every tile target
+  from 16 to 80 and under ASan+UBSan in `san`.
 - `local_init.c` ([#5275](https://github.com/buster14a/buster/issues/5275)): local aggregate initializers in
   `wf_init_local_mem_cold`: `{0}` / `{}` / `{0L}` / `{0u}` / `{'\0'}` / `{0.0}` / `{NULL}` fast exit on nested
   structs, unions, arrays and compound literals (preserving `-0.0` sign bits and empty-struct brace-elision

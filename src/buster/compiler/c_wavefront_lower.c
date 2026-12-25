@@ -18965,6 +18965,21 @@ static uint32_t wf_init_find_elem_end_cold(
     return result;
 }
 
+// Skips the element at P that a braced array has no place for, as clang and gcc do. It would go over what follows the array (#5494, #6423). Returns
+// where the next one starts.
+BUSTER_WF_PRESERVE_END_COLD
+static uint32_t wf_init_skip_excess(WfEngine* eng, uint32_t p, uint32_t limit)
+{
+    const WfTile* const tile = eng->tile;
+    uint32_t next = wf_init_find_elem_end_cold(tile->kind, tile->brace_depth, tile->paren_depth, p, limit);
+    next += next < limit && tile->kind[next] == WF_TOK_COMMA ? 1u : 0u;
+    next += next == p ? 1u : 0u;
+#if BUSTER_WF_ENABLE_TRACE
+    wf_census_skip(eng, WF_CSKIP_INIT_EXCESS_ARRAY, next - p);
+#endif
+    return next;
+}
+
 // Find matching `}` at target_bd starting at `start` (used to verify end of non-matching compound literals).
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_init_find_rbrace_cold(
@@ -21029,23 +21044,7 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                         {
                             if (BUSTER_UNLIKELY(fr->count != 0u && fr->idx >= fr->count))
                             {
-                                // Excess initializer element inside a braced array: skip it, as clang does, instead of
-                                // storing it past the array's end (#5494).
-#if BUSTER_WF_ENABLE_TRACE
-                                const uint32_t skip_s = p;
-#endif
-                                p = wf_init_find_elem_end_cold(kinds, bdepths, pdepths, p, limit);
-                                if (p < limit && kinds[p] == WF_TOK_COMMA)
-                                {
-                                    p += 1u;
-                                }
-                                if (p == op)
-                                {
-                                    p += 1u;
-                                }
-#if BUSTER_WF_ENABLE_TRACE
-                                wf_census_skip(eng, WF_CSKIP_INIT_EXCESS_ARRAY, p - skip_s);
-#endif
+                                p = wf_init_skip_excess(eng, p, limit);
                                 continue;
                             }
                             target_off = fr->base_off + (int32_t)(fr->idx * fr->stride);
@@ -27508,6 +27507,11 @@ static uint32_t wf_init_global_step_cold(
                     p = np;
                     continue;
                 }
+            }
+            if (BUSTER_UNLIKELY(fr->count != 0u && fr->idx >= fr->count))
+            {
+                p = wf_init_skip_excess(eng, p, limit);
+                continue;
             }
             target_off = (uint32_t)fr->base_off + fr->idx * fr->stride;
             target_ty = fr->elem_ty;
