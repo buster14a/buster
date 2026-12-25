@@ -68,7 +68,7 @@ In the first revision with a layer it fails until that line is deleted. From the
 
 - **`tests/wavefront/equiv/kernels.c`** has 28 vector operations in both versions, and 15 with a mistake that such a version could have.
   `kernels.tsv` has the verdict of each: 28 proofs, two of them to 3 turns, and 15 differences. Any other verdict fails.
-- **The self-test** has 67 pairs of versions, 24 small layers and lists, and one in eight of 14,954 forms of vector instructions against the
+- **The self-test** has 71 pairs of versions, 24 small layers and lists, and one in eight of 14,954 forms of vector instructions against the
   processor. After a change to `wf_equiv_vector.c`, test all of them: `--self-test --every-form` takes about a minute more.
 - **56 of these forms are never tested,** and the tool leaves them undecided. clang doesn't make these for the engine: 36 expansions from memory,
   10 moves of one lane with a mask, and 9 `vpermilps` with a vector of indices. The last one is AVX10.2's `vmovd` between vector registers.
@@ -79,5 +79,5 @@ The `equiv` gate runs all of this.
 ## How it works
 
 A vector register is eight terms of 64 bits, a mask bit is a condition, and an index into a small table or buffer is a choice among
-its entries. The words that choose something, such as masks and indices, have to come first in the diagrams' order. Which ones
+its entries. A table may have up to 4,096 bytes: of a function that reads a larger one with an index, the tool says nothing. The words that choose something, such as masks and indices, have to come first in the diagrams' order. Which ones
 these are shows only when the code runs, so it runs a few times.

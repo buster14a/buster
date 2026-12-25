@@ -2312,31 +2312,39 @@ static void eq_check_red_zone(EqRun* run, EqState* s, EqTerm addr)
     }
 }
 
-#define BUSTER_EQ_TABLE_BYTES 4096u
+#define BUSTER_EQ_TABLE_BYTES 4096u // the largest table, a power of two
 
 // BYTES bytes at ADDR, an index away from the start of a constant object: one of its entries, bit by bit of the index. Returns 0 if ADDR
-// isn't in such an object. The first version of a kernel may have no table where the second has one, so what is in it counts.
+// isn't in such an object. The first version of a kernel may have no table where the second has one, so what is in it counts. Nothing is said
+// of a function that reads a larger table this way.
 static EqTerm eq_table_value(EqRun* run, EqState* s, EqTerm addr, uint32_t bytes)
 {
     static EqTerm left[BUSTER_EQ_TABLE_BYTES];
+    _Static_assert((BUSTER_EQ_TABLE_BYTES & (BUSTER_EQ_TABLE_BYTES - 1u)) == 0u, "an index has a whole number of bits");
     Eq* const q = &run->q;
     const uint64_t c = eq_is_const(q, addr) ? 0u : eq_constant_part(q, addr);
     const uint64_t thing = c >= BUSTER_EQ_THINGS ? (c - BUSTER_EQ_THINGS) >> BUSTER_EQ_THING_SHIFT : UINT64_MAX;
     const EqThing* const t = &run->things[thing < run->thing_count ? thing : 0u];
-    const bool table = thing < run->thing_count && t->section[s->side] != 0u && t->size >= bytes && t->size <= BUSTER_EQ_TABLE_BYTES;
+    const bool table = thing < run->thing_count && t->section[s->side] != 0u && t->size >= bytes;
+    const bool inside = table && eq_is_in_object(run, s, addr, bytes);
     EqTerm result = 0u;
-    if (table && eq_is_in_object(run, s, addr, bytes))
+    if (inside && t->size > BUSTER_EQ_TABLE_BYTES)
     {
-        const uint32_t digits = 32u - (uint32_t)__builtin_clz((uint32_t)t->size | 1u);
+        eq_undecided(s, "a table of more than 4096 bytes");
+    }
+    else if (inside)
+    {
+        // The least power of two that has a place for each byte. LEFT has room for it.
+        const uint32_t digits = 32u - (uint32_t)__builtin_clz(((uint32_t)t->size - 1u) | 1u);
         uint32_t count = 1u << digits;
         EqBit at[64];
         memcpy(at, eq_bits(q, eq_offset(q, addr, 0u - eq_thing_address((uint32_t)thing))), sizeof(at));
-        bool known = q->stop == EQ_GO_ON;
+        bool known = q->stop == EQ_GO_ON && count <= BUSTER_EQ_TABLE_BYTES;
         for (uint32_t i = 0u; i < count && known; i += 1u)
         {
-            const bool inside = i + bytes <= t->size;
-            left[i < BUSTER_EQ_TABLE_BYTES ? i : 0u] = inside ? eq_constant_value(run, s, t->section[s->side], t->at[s->side] + i, bytes) : eq_const(q, 0u, 8u * bytes);
-            known = left[i < BUSTER_EQ_TABLE_BYTES ? i : 0u] != 0u;
+            const bool whole = i + bytes <= t->size;
+            left[i] = whole ? eq_constant_value(run, s, t->section[s->side], t->at[s->side] + i, bytes) : eq_const(q, 0u, 8u * bytes);
+            known = left[i] != 0u;
         }
         for (uint32_t i = 0u; count != 1u && known; i += 1u)
         {

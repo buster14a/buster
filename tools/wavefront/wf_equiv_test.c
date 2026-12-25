@@ -848,7 +848,10 @@ static const EqPair eq_pairs[] = {
 static const char eq_version_head[] = "typedef unsigned long ul; typedef unsigned char V __attribute__((vector_size(32), aligned(1), may_alias));\n"
                                       "typedef int L __attribute__((vector_size(64))); typedef int U __attribute__((vector_size(64), aligned(4), may_alias));\n"
                                       "#define E4(i) (i) ^ (i) >> 1, (i) + 1 ^ (i) + 1 >> 1, (i) + 2 ^ (i) + 2 >> 1, (i) + 3 ^ (i) + 3 >> 1\n"
-                                      "#define E16(i) E4(i), E4(i + 4), E4(i + 8), E4(i + 12)\n#define E128 E16(0), E16(16), E16(32), E16(48), E16(64), E16(80), E16(96), E16(112)\n";
+                                      "#define E16(i) E4(i), E4(i + 4), E4(i + 8), E4(i + 12)\n#define E128 E16(0), E16(16), E16(32), E16(48), E16(64), E16(80), E16(96), E16(112)\n"
+                                      "#define E256(i) E16(i), E16(i + 16), E16(i + 32), E16(i + 48), E16(i + 64), E16(i + 80), E16(i + 96), E16(i + 112), E16(i + 128), E16(i + 144), E16(i + 160), "
+                                      "E16(i + 176), E16(i + 192), E16(i + 208), E16(i + 224), E16(i + 240)\n"
+                                      "#define E2048 E256(0), E256(256), E256(512), E256(768), E256(1024), E256(1280), E256(1536), E256(1792)\n";
 
 static const EqPair eq_versions[] = {
     // The second version may read another byte only from a page that the first one uses.
@@ -886,6 +889,11 @@ static const EqPair eq_versions[] = {
     { "table_beyond_bad", '!', "int table_beyond_bad(unsigned x) { return x & 8 ? 0 : (x & 7) + 1; }", "static const unsigned char te[8] = { 1, 2, 3, 4, 5, 6, 7, 8 }; static const unsigned char tf[24] = { 1 }; int table_beyond_bad(unsigned x) { int v = *(const volatile unsigned char*)&te[x & 15]; return x & 8 ? tf[x & 7 | 8] : v; }" },
     { "table_large", '=', "int table_large(unsigned x) { x &= 127; return x ^ x >> 1; }", "static const unsigned char tl[128] = { E128 }; int table_large(unsigned x) { return tl[x & 127]; }" },
     { "table_large_bad", '!', "int table_large_bad(unsigned x) { x &= 127; return x ^ x >> 1; }", "static const unsigned char tm[128] = { E128, [77] = 1 }; int table_large_bad(unsigned x) { return tm[x & 127]; }" },
+    // The largest table has 4,096 bytes, and of a larger one nothing is said.
+    { "table_largest", '=', "int table_largest(unsigned x) { x &= 2047; return (x ^ x >> 1) + 5; }", "static const unsigned short tlg[2048] = { E2048 }; int table_largest(unsigned x) { return tlg[x & 2047] + 5; }" },
+    { "table_largest_bad", '!', "int table_largest_bad(unsigned x) { x &= 2047; return x ^ x >> 1; }", "static const unsigned short tlb[2048] = { E2048, [0] = 9 }; int table_largest_bad(unsigned x) { return tlb[x & 2047]; }" },
+    { "table_too_large", 'n', "int table_too_large(unsigned x) { x &= 2047; return x ^ x >> 1; }", "static const unsigned short ttl[2049] = { E2048 }; int table_too_large(unsigned x) { return ttl[x & 2047]; }" },
+    { "table_of_one", '=', "int table_of_one(unsigned x) { return 6; }", "static const volatile unsigned char tone[1] = { 6 }; int table_of_one(unsigned x) { return tone[x & 0]; }" },
     { "table_unused", '=', "int table_unused(int x) { return x; }", "static const int tu[4] = { 1, 2, 3, 4 }; int table_unused(int x) { (void)*(const volatile int*)&tu[x & 3]; return x; }" },
     // A variable is one, even if the first version doesn't have it or has a constant in its place.
     { "variable_unused_bad", '!', "int variable_unused_bad(int x) { return x; }", "static int vu[4]; void vu_use(int i) { vu[i] += 1; } int variable_unused_bad(int x) { (void)*(volatile int*)&vu[x & 3]; return x; }" },
