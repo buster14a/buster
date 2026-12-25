@@ -15499,49 +15499,91 @@ static void wf_pp_if_form_fail_cold(WfEngine* eng, uint8_t k, bool want_operand,
     }
 }
 
-// The same for wf_pp_if_is_plain: 1 an operand, 2 a prefix, 3 a binary operator, 4 either, 5 `(`, 6 `)`, and 0 anything else.
-static const uint8_t wf_pp_if_code[256] = {
-    [WF_TOK_IDENT] = 1u,
-    [WF_TOK_INT] = 1u,
-    [WF_TOK_INT64] = 1u,
-    [WF_TOK_KW_FIRST ... WF_TOK_KW_LAST] = 1u,
-    [WF_TOK_MACRO_IDENT] = 1u,
-    [WF_TOK_PP_PARAM] = 1u, // in a macro's body (wf_pp_if_call_has_form)
-    [WF_TOK_LNOT] = 2u,
-    [WF_TOK_BITNOT] = 2u,
-    [WF_TOK_LOR ... WF_TOK_SHR] = 3u,
-    [WF_TOK_STAR] = 3u,
-    [WF_TOK_SLASH] = 3u,
-    [WF_TOK_PERCENT] = 3u,
-    [WF_TOK_PLUS] = 4u,
-    [WF_TOK_MINUS] = 4u,
-    [WF_TOK_LPAREN] = 5u,
-    [WF_TOK_RPAREN] = 6u,
+// The same for wf_pp_if_is_plain. A kind without any of these isn't plain.
+#define BUSTER_WF_IF_MAY_START 1u // may stand where an operand is due
+#define BUSTER_WF_IF_MAY_FOLLOW 2u // may stand behind an operand
+#define BUSTER_WF_IF_WANTS 4u // an operand is due behind it
+#define BUSTER_WF_IF_OPENS 8u
+#define BUSTER_WF_IF_CLOSES 16u
+#define BUSTER_WF_IF_IS_QUESTION 32u
+#define BUSTER_WF_IF_IS_COLON 64u
+#define BUSTER_WF_IF_BINARY_USE (BUSTER_WF_IF_MAY_FOLLOW | BUSTER_WF_IF_WANTS)
+static const uint8_t wf_pp_if_use[256] __attribute__((aligned(64))) = {
+    [WF_TOK_IDENT] = BUSTER_WF_IF_MAY_START,
+    [WF_TOK_INT] = BUSTER_WF_IF_MAY_START,
+    [WF_TOK_INT64] = BUSTER_WF_IF_MAY_START,
+    [WF_TOK_KW_FIRST ... WF_TOK_KW_LAST] = BUSTER_WF_IF_MAY_START,
+    [WF_TOK_MACRO_IDENT] = BUSTER_WF_IF_MAY_START,
+    [WF_TOK_PP_PARAM] = BUSTER_WF_IF_MAY_START, // in a macro's body (wf_pp_if_call_has_form)
+    [WF_TOK_LNOT] = BUSTER_WF_IF_MAY_START | BUSTER_WF_IF_WANTS,
+    [WF_TOK_BITNOT] = BUSTER_WF_IF_MAY_START | BUSTER_WF_IF_WANTS,
+    [WF_TOK_LOR ... WF_TOK_SHR] = BUSTER_WF_IF_BINARY_USE,
+    [WF_TOK_STAR] = BUSTER_WF_IF_BINARY_USE,
+    [WF_TOK_SLASH] = BUSTER_WF_IF_BINARY_USE,
+    [WF_TOK_PERCENT] = BUSTER_WF_IF_BINARY_USE,
+    [WF_TOK_PLUS] = BUSTER_WF_IF_MAY_START | BUSTER_WF_IF_BINARY_USE,
+    [WF_TOK_MINUS] = BUSTER_WF_IF_MAY_START | BUSTER_WF_IF_BINARY_USE,
+    [WF_TOK_QUESTION] = BUSTER_WF_IF_BINARY_USE | BUSTER_WF_IF_IS_QUESTION,
+    [WF_TOK_COLON] = BUSTER_WF_IF_BINARY_USE | BUSTER_WF_IF_IS_COLON,
+    [WF_TOK_LPAREN] = BUSTER_WF_IF_MAY_START | BUSTER_WF_IF_WANTS | BUSTER_WF_IF_OPENS,
+    [WF_TOK_RPAREN] = BUSTER_WF_IF_MAY_FOLLOW | BUSTER_WF_IF_CLOSES,
 };
 
-// Whether n tokens, whose kinds are stride bytes apart, are operands and operators in turn with their parentheses closed, and nothing
-// rarer. A step has no branch: which token comes next can't be predicted. Bit want * 8 + code of the two constants says whether
-// the token may stand there, and whether an operand has to follow.
-static inline __attribute__((always_inline)) bool wf_pp_if_is_plain(const uint8_t* kinds, uint32_t stride, uint32_t n)
+// Whether the first n of 64 token kinds, 1 to 64, are operands and operators in turn, with their parentheses closed and at most one
+// `?`, whose `:` is within the same ones. An operand is due at the first token and behind each that wants one, which is a shift of
+// one mask. The depth behind each token is a prefix sum. False isn't an error: wf_pp_if_form_cold's loop takes what is rarer.
+static inline __attribute__((always_inline)) bool wf_pp_if_is_plain(__m512i kinds, uint32_t n)
 {
-    uint32_t want = 1u;
-    uint32_t ok = 1u;
-    int32_t depth = 0;
-    int32_t below = 0; // negative once a parenthesis closes that isn't open
+    const uint64_t all = _bzhi_u64(~UINT64_C(0), n);
+    const __m512i low = _mm512_permutex2var_epi8(_mm512_load_si512((const void*)wf_pp_if_use), kinds, _mm512_load_si512((const void*)(wf_pp_if_use + 64)));
+    const __m512i high = _mm512_permutex2var_epi8(_mm512_load_si512((const void*)(wf_pp_if_use + 128)), kinds, _mm512_load_si512((const void*)(wf_pp_if_use + 192)));
+    const __m512i use = _mm512_mask_blend_epi8(_mm512_movepi8_mask(kinds), low, high);
+    const uint64_t starts = (uint64_t)_mm512_test_epi8_mask(use, _mm512_set1_epi8((char)BUSTER_WF_IF_MAY_START));
+    const uint64_t follows = (uint64_t)_mm512_test_epi8_mask(use, _mm512_set1_epi8((char)BUSTER_WF_IF_MAY_FOLLOW));
+    const uint64_t wants = (uint64_t)_mm512_test_epi8_mask(use, _mm512_set1_epi8((char)BUSTER_WF_IF_WANTS)) & all;
+    const uint64_t due = (wants << 1) | 1u;
+    const uint64_t misplaced = ((due & ~starts) | (~due & ~follows)) & all;
+    const __mmask64 opens = _mm512_test_epi8_mask(use, _mm512_set1_epi8((char)BUSTER_WF_IF_OPENS)) & (__mmask64)all;
+    const __mmask64 closes = _mm512_test_epi8_mask(use, _mm512_set1_epi8((char)BUSTER_WF_IF_CLOSES)) & (__mmask64)all;
+    __m512i depth = _mm512_sub_epi8(_mm512_movm_epi8(closes), _mm512_movm_epi8(opens));
+    depth = _mm512_add_epi8(depth, _mm512_bslli_epi128(depth, 1));
+    depth = _mm512_add_epi8(depth, _mm512_bslli_epi128(depth, 2));
+    depth = _mm512_add_epi8(depth, _mm512_bslli_epi128(depth, 4));
+    depth = _mm512_add_epi8(depth, _mm512_bslli_epi128(depth, 8));
+    const __m512i last = _mm512_shuffle_epi8(depth, _mm512_set1_epi8(15)); // each lane's sum, for the lanes behind it
+    const __m512i one = _mm512_maskz_shuffle_i64x2(0xfcu, last, last, 0x90);
+    const __m512i two = _mm512_maskz_shuffle_i64x2(0xf0u, last, last, 0x40);
+    const __m512i three = _mm512_maskz_shuffle_i64x2(0xc0u, last, last, 0x00);
+    depth = _mm512_add_epi8(_mm512_add_epi8(depth, one), _mm512_add_epi8(two, three));
+    const uint64_t below = (uint64_t)_mm512_movepi8_mask(depth) & all;
+    const uint64_t question = (uint64_t)_mm512_test_epi8_mask(use, _mm512_set1_epi8((char)BUSTER_WF_IF_IS_QUESTION)) & all;
+    const uint64_t colon = (uint64_t)_mm512_test_epi8_mask(use, _mm512_set1_epi8((char)BUSTER_WF_IF_IS_COLON)) & all;
+    // From the `?` to its `:` no token is less deep than the `?`, and the `:` is as deep.
+    const __m512i level = _mm512_permutexvar_epi8(_mm512_set1_epi8((char)_tzcnt_u64(question)), depth);
+    const uint64_t between = (colon - 1u) & ~(question - 1u);
+    const uint64_t shallow = (uint64_t)_mm512_cmplt_epi8_mask(depth, level) & between;
+    const uint64_t deep = (uint64_t)_mm512_cmpneq_epi8_mask(depth, level) & colon;
+    const bool paired = (question | colon) == 0u ||
+                        (_mm_popcnt_u64(question) == 1 && _mm_popcnt_u64(colon) == 1 && question < colon && (shallow | deep) == 0u);
+    const uint64_t end = UINT64_C(1) << (n - 1u);
+    const uint64_t open = (uint64_t)_mm512_test_epi8_mask(depth, depth);
+    return (misplaced | below | ((wants | open) & end)) == 0u && paired;
+}
+
+// The kinds of n tokens, 1 to 64, side by side.
+static inline __attribute__((always_inline)) __m512i wf_pp_if_kinds(const WfPpTok* toks, uint32_t n)
+{
+    uint8_t kinds[64 + 16] __attribute__((aligned(64)));
+    _mm512_store_si512((void*)kinds, _mm512_setzero_si512());
     for (uint32_t i = 0u; i < n; i += 1u)
     {
-        uint8_t k = kinds[i * stride];
+        uint8_t k = toks[i].kind;
 #if BUSTER_WF_CXX
         k = k == CXX_TOK_TRUE || k == CXX_TOK_FALSE ? (uint8_t)WF_TOK_INT : cxx_if_kind(k);
 #endif
-        const uint32_t code = wf_pp_if_code[k];
-        const uint32_t at = want * 8u + code;
-        ok &= 0x3658u >> at;
-        want = (0x3418u >> at) & 1u;
-        depth += (code == 5u ? 1 : 0) - (code == 6u ? 1 : 0);
-        below |= depth;
+        kinds[i] = k;
     }
-    return (ok & 1u) != 0u && want == 0u && depth == 0 && below >= 0;
+    return _mm512_load_si512((const void*)kinds);
 }
 
 // Fails the compile unless the n tokens of a condition, its macros expanded and its queries answered, are an expression
@@ -15556,7 +15598,7 @@ static void wf_pp_if_form_cold(WfEngine* eng, const WfPpTok* toks, uint32_t n, W
     bool want_operand = true;
     bool ok = true;
     uint8_t k = WF_TOK_EOF;
-    const bool plain = wf_pp_if_is_plain(&toks->kind, sizeof(*toks), n);
+    const bool plain = n - 1u < 64u && wf_pp_if_is_plain(wf_pp_if_kinds(toks, n), n);
     for (uint32_t i = 0u; i < n && ok && !plain; i += 1u)
     {
         k = toks[i].kind;
@@ -16923,7 +16965,7 @@ static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t 
         want_operand = false;
         count = 0u;
     }
-    if (ok && count - 1u < 64u && wf_pp_if_is_plain(eng->pp_tok_kind + m->tok_start, 1u, count))
+    if (ok && count - 1u < 64u && wf_pp_if_is_plain(_mm512_loadu_si512((const void*)(eng->pp_tok_kind + m->tok_start)), count))
     {
         // The usual body: only its names are left to look at, and that no parameter is `#`'s.
         const uint64_t all = _bzhi_u64(~UINT64_C(0), count);

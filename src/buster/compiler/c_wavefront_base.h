@@ -167,6 +167,7 @@ __asm__(
 #define BUSTER_WF_PRESERVE_UNLIKELY __attribute__((noinline, section(".text.unlikely.")))
 #endif
 #define BUSTER_WF_WARM __attribute__((noinline, section(".text.wf_warm_be")))
+#define BUSTER_WF_UNLIKELY __attribute__((noinline, section(".text.unlikely.")))
 #define BUSTER_WF_WARM_FE __attribute__((noinline, section(".text.wf_warm_fe")))
 #define BUSTER_WF_COLD __attribute__((noinline, cold))
 #define BUSTER_WF_COLD_END __attribute__((noinline, cold, section(".text.wf_cold_end")))

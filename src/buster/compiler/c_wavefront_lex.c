@@ -4079,6 +4079,8 @@ static uint32_t wf_if_splice_skip_cold(const uint8_t* s, uint32_t i, uint32_t n)
     return joins ? 0u : k;
 }
 
+static inline uint32_t wf_if_ws_run_end(const uint8_t* s, uint32_t i, uint32_t n);
+
 BUSTER_WF_PRESERVE_FE_COLD
 static uint32_t wf_if_skip_cmt_cold(const uint8_t* s, uint32_t i, uint32_t n)
 {
@@ -4087,7 +4089,12 @@ static uint32_t wf_if_skip_cmt_cold(const uint8_t* s, uint32_t i, uint32_t n)
     while (i < n)
     {
         const uint8_t c = s[i];
-        if (c == ' ' || c == '\t' || c == '\r' || c == '\n')
+        if (c == ' ' || c == '\t')
+        {
+            i = wf_if_ws_run_end(s, i + 1u, n);
+            continue;
+        }
+        if (c == '\r' || c == '\n')
         {
             i += 1u;
             continue;
@@ -4276,7 +4283,8 @@ static bool wf_if_parse_atom_val(WfEngine* eng, const uint8_t* s, uint32_t* io_i
         }
         else
         {
-            result = wf_pp_if_name_value(eng, s, ns, len, io_i, n, out_val);
+            // `1 + defined` has a value for no name (C17 6.10.1p1).
+            result = !(len == 7u && memcmp(s + ns, "defined", 7u) == 0) && wf_pp_if_name_value(eng, s, ns, len, io_i, n, out_val);
         }
     }
     return result;
@@ -4417,8 +4425,7 @@ static uint32_t wf_if_dead_query_cold(WfEngine* eng, const uint8_t* s, uint32_t 
 
 // Where a name or a decimal number without a point ends that starts at i, or 0 if it isn't a plain operand: another number, or a
 // macro that isn't an integer. A name that isn't a macro is 0 (C17 6.10.1p4). The argument of a call may be any such name.
-BUSTER_WF_UNLIKELY_OZ
-static uint32_t wf_if_plain_operand(WfEngine* eng, const uint8_t* s, uint32_t i, uint32_t n, bool argument)
+static inline uint32_t wf_if_plain_operand(WfEngine* eng, const uint8_t* s, uint32_t i, uint32_t n, bool argument)
 {
     const uint32_t end = wf_if_ident_end(s, i, n);
     bool ok = end != i;
@@ -4498,7 +4505,7 @@ static uint32_t wf_if_dead_call_end(WfEngine* eng, const uint8_t* s, uint32_t i,
 // Where the text at i ends that doesn't count, behind `0 &&` or `1 ||`: at a `)` that isn't its own, at a `||` outside parentheses
 // if stop_at_or, or at n. It has to have the form of an expression all the same (C17 6.10.1p1, #5916). This reads the form alone and
 // expands nothing. n + 1 where it can't tell, and wf_pp_eval_if_cold reads the line. One pass, for a few tokens.
-BUSTER_WF_UNLIKELY_OZ
+BUSTER_WF_UNLIKELY
 static uint32_t wf_if_dead_end(WfEngine* eng, const uint8_t* s, uint32_t i, uint32_t n, bool stop_at_or)
 {
     uint32_t depth = 0u;
