@@ -529,7 +529,8 @@ static const char eq_pair_head[] = "typedef unsigned long ul; struct S { char a;
                                    "extern int ext_n(const char*, ...); extern void ext_two(int, int); const char shared_text[5] = \"pair\"; struct P { long a; long b; }; extern void ext_pair(struct P, int); extern void ext_three(int, int, int); extern int ext_g, ext_h; extern void ext_stop(void) __attribute__((noreturn)); struct E { struct T* p; long n; };\n"
                                    "#define EQ_EIGHT(m, n) m(n##0) m(n##1) m(n##2) m(n##3) m(n##4) m(n##5) m(n##6) m(n##7)\n"
                                    "#define EQ_48(m, n) EQ_EIGHT(m, n##0) EQ_EIGHT(m, n##1) EQ_EIGHT(m, n##2) EQ_EIGHT(m, n##3) EQ_EIGHT(m, n##4) EQ_EIGHT(m, n##5)\n"
-                                   "#define EQ_STEP(n) static int n(int x) { return ext_i(x + 1); }\n#define EQ_CALL(n) x = n(x);\n#define EQ_INLINED(n) x = ext_i(x + 1);\n";
+                                   "#define EQ_STEP(n) static int n(int x) { return ext_i(x + 1); }\n#define EQ_CALL(n) x = n(x);\n#define EQ_INLINED(n) x = ext_i(x + 1);\n"
+                                   "#define EQ_OWN(n) static int n; n += x;\n";
 
 static const EqPair eq_pairs[] = {
     // Memory: which stores and loads may change places, and which bytes are touched.
@@ -656,6 +657,17 @@ static const EqPair eq_pairs[] = {
     { "float_bytes_bad", '!', "extern float fb_from[2], fb_to[2]; void float_bytes_bad(void) { fb_to[0] = (float)(double)fb_from[0]; fb_to[1] = (float)(double)fb_from[1]; }", "extern float fb_from[2], fb_to[2]; void float_bytes_bad(void) { *(long*)fb_to = *(long*)fb_from ^ 1; }" },
     { "float_bytes_nan", '!', "extern float fb_from[2], fb_to[2]; void float_bytes_nan(void) { float r = fb_from[0] + fb_from[1]; fb_to[0] = r; fb_to[1] = r; }", "extern float fb_from[2], fb_to[2]; void float_bytes_nan(void) { float r = fb_from[0] + fb_from[1]; union { float f[2]; long l; } u = { { r, r } }; if (r != r) { u.l = 0x3F8000003F800000; } *(long*)fb_to = u.l; }" },
     { "float_byte_nan", '!', "extern float fb_from[2]; void float_byte_nan(char* p) { float r = fb_from[0] + fb_from[1]; *p = ((char*)&r)[3]; }", "extern float fb_from[2]; void float_byte_nan(char* p) { float r = fb_from[0] + fb_from[1]; *p = r != r ? 0x3F : ((char*)&r)[3]; }" },
+    // Infinity has a NaN's exponent, and is a number that C knows.
+    { "float_lane_infinite", '!', "struct FLA { float a, b; }; struct FLA float_lane_infinite(float x, float y) { return (struct FLA){ x - y, 1 }; }",
+      "struct FLA { float a, b; }; struct FLA float_lane_infinite(float x, float y) { float t = x - y; return (struct FLA){ t != t ? __builtin_inff() : t, 1 }; }" },
+    { "float_lane_no_nan", '!', "struct FLB { float a, b; }; struct FLB float_lane_no_nan(float x, float y) { float t = x - y; return (struct FLB){ 1, t != t ? -__builtin_inff() : t }; }",
+      "struct FLB { float a, b; }; struct FLB float_lane_no_nan(float x, float y) { return (struct FLB){ 1, x - y }; }" },
+    { "float_lane_nan", 'n', "struct FLC { float a, b; }; struct FLC float_lane_nan(float x, float y) { return (struct FLC){ x - y, 1 }; }",
+      "struct FLC { float a, b; }; struct FLC float_lane_nan(float x, float y) { float t = x - y; return (struct FLC){ t != t ? __builtin_nanf(\"5\") : t, 1 }; }" },
+    { "float_half_nan", 'n', "int float_half_nan(double x, double y) { double t = x - y; return ((int*)&t)[1]; }",
+      "int float_half_nan(double x, double y) { double t = x - y; t = t != t ? __builtin_nan(\"0x500000000\") : t; return ((int*)&t)[1]; }" },
+    { "float_halves_infinite", '?', "void float_halves_infinite(double* p, double x, double y) { *p = x - y; }",
+      "void float_halves_infinite(double* p, double x, double y) { double t = x - y; t = t != t ? __builtin_inf() : t; long v = *(long*)&t; ((int*)p)[1] = (int)(v >> 32); ((int*)p)[0] = (int)v; }" },
     { "float_choice", 'n', "extern float fb_from[2], fb_to[2]; void float_choice(int c) { fb_to[0] = fb_from[0]; }", BUSTER_EQ_ASM("float_choice", "cvtss2sd fb_from(%rip), %xmm0\\n cvtsd2ss %xmm0, %xmm0\\n movd %xmm0, %eax\\n testl %edi, %edi\\n cmovel fb_from(%rip), %eax\\n movl %eax, fb_to(%rip)\\n retq") },
     // Constants decide the bits that are left of these, so that the number taken off is 0. In the last two it is 0 or 255, and 2.
     { "known_xor", '=', "float known_xor(int i, float x) { return x; }", BUSTER_EQ_ASM("known_xor", "movb $1, %dil\\n xorl $1, %edi\\n movzbl %dil, %eax\\n cvtsi2ssl %eax, %xmm1\\n subss %xmm1, %xmm0\\n retq") },
@@ -733,6 +745,27 @@ static const EqPair eq_pairs[] = {
       "int static_twice_one(int x) { static int n = 5; int r = n += x; n ^= x; return r + n * 3; }" },
     { "static_twice_crossed", '!', "void static_twice_crossed(int x) { int *p, *q; { static int n = 5; p = &n; } { static int n = 5; q = &n; } if (x > 3) { ext_i(*p += x); } else { ext_i(*p += 2); } *q += 1; }",
       "void static_twice_crossed(int x) { int *p, *q; { static int n = 5; p = &n; } { static int n = 5; q = &n; } if (x > 3) { ext_i(*p += x); *q += 1; } else { ext_i(*q += 2); *p += 1; } }" },
+    // Ours has one more than clang: each half of the function its own, or each use on one path. Of constants only the address tells.
+    { "static_split_bad", '!', "int* static_split_bad(int x) { static int n = 5; n += x; return &n; }",
+      "int* static_split_bad(int x) { if (x > 3) { static int n = 5; n += x; return &n; } else { static int n = 5; n += x; return &n; } }" },
+    { "static_split_path_bad", '!', "int static_split_path_bad(int x) { static int n = 5; n += x; n ^= 3; return n; }",
+      "int static_split_path_bad(int x) { int r; { static int n = 5; n += x; } { static int n = 5; r = n ^= 3; } return r; }" },
+    { "static_split_two_bad", '!', "int static_split_two_bad(int x) { int r; { static int n = 5; r = n += x; } { static int n = 5; r += n ^= x; } return r; }",
+      "int static_split_two_bad(int x) { int r; { static int n = 5; r = n += x; } if (x > 3) { static int n = 5; r += n ^= x; } else { static int n = 5; r += n ^= x; } return r; }" },
+    // 97 of them are more than the tool has room for, so which one ours is isn't known.
+    { "static_many_bad", 'n', "int static_many_bad(int x) { EQ_48(EQ_OWN, many_) EQ_48(EQ_OWN, more_) static int n = 5; n += x; n ^= 3; return n; }",
+      "int static_many_bad(int x) { int r; EQ_48(EQ_OWN, many_) EQ_48(EQ_OWN, more_) { static int n = 5; n += x; } { static int n = 5; r = n ^= 3; } return r; }" },
+    // Our code may load one that clang's code doesn't come to, but not change it.
+    { "static_ahead", '=', "int static_ahead(int x) { int r; { static int n = 5; r = n += x; } if (x > 3) { static int n = 5; r += n ^= x; } return r; }",
+      "int static_ahead(int x) { int r; { static int n = 5; r = n += x; } { static int n = 5; int v = *(volatile int*)&n; if (x > 3) { n = v ^ x; r += v ^ x; } } return r; }" },
+    { "static_ahead_bad", '!', "int static_ahead_bad(int x) { int r; { static int n = 5; r = n += x; } if (x > 3) { static int n = 5; r += n ^= x; } return r; }",
+      "int static_ahead_bad(int x) { int r; { static int n = 5; r = n += x; } { static int n = 5; int v = *(volatile int*)&n; n = v + 1; if (x > 3) { n = v ^ x; r += v ^ x; } } return r; }" },
+    { "static_split_table", '=', "int static_split_table(int x) { static const int t[2] = { 3, 7 }; return t[x & 1] + t[x >> 1 & 1]; }",
+      "int static_split_table(int x) { int r; { static const int t[2] = { 3, 7 }; r = t[x & 1]; } { static const int t[2] = { 3, 7 }; r += t[x >> 1 & 1]; } return r; }" },
+    { "static_split_table_bad", '!', "void static_split_table_bad(int** p) { static const int t[2] = { 3, 7 }; p[0] = (int*)t; p[1] = (int*)t; }",
+      "void static_split_table_bad(int** p) { { static const int t[2] = { 3, 7 }; p[0] = (int*)t; } { static const int t[2] = { 3, 7 }; p[1] = (int*)t; } }" },
+    { "static_first_second", '=', "int static_first_second(int x) { if (x > 3) { static int n = 5; return n += x; } else { static int n = 5; return n ^= x; } }",
+      "int static_first_second(int x) { if (x > 3) { static int n = 5; return n += x; } else { static int n = 5; return n ^= x; } }" },
     { "static_sections", '=', "int static_sections(int x) { int r; { static int n __attribute__((section(\"eq_one\"))) = 5; n += x; r = n; } { static int n __attribute__((section(\"eq_two\"))) = 5; n ^= x; r += n * 3; } return r; }",
       "int static_sections(int x) { int r; { static int n __attribute__((section(\"eq_one\"))) = 5; n += x; r = n; } { static int n __attribute__((section(\"eq_two\"))) = 5; n ^= x; r += n * 3; } return r; }" },
     { "static_tables", '=', "void static_tables(int x) { { static const int t[2] = { 3, 7 }; ext_i(t[x & 1]); } { static const int t[2] = { 3, 7 }; ext_i(t[x & 1]); } }", BUSTER_EQ_ASM("static_tables", BUSTER_EQ_TWO_TABLES("3, 7")) },

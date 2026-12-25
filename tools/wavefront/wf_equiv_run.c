@@ -944,6 +944,20 @@ static uint32_t eq_match_static(EqRun* run, uint32_t section, uint64_t at, uint6
     return best != 0u ? eq_clang_thing(run, best, true) : UINT32_MAX;
 }
 
+// Notes that our static object at AT of SECTION is clang's T, on all paths.
+static void eq_add_pair(EqRun* run, EqState* s, uint32_t t, uint32_t section, uint64_t at)
+{
+    if (run->pair_count < BUSTER_EQ_STATICS)
+    {
+        run->pairs[run->pair_count] = (EqStatic){ .thing = t, .first = at, .section = section };
+        run->pair_count += 1u;
+    }
+    else
+    {
+        eq_undecided(s, "more static objects than there is room for");
+    }
+}
+
 static bool eq_stands(EqRun* run, EqState* s, EqBit apart);
 
 // The address of what a relocation leads to: SYM's place AT bytes on, or the section INTO's if SYM is 0. The same for both
@@ -1015,10 +1029,14 @@ static uint64_t eq_link(EqRun* run, EqState* s, uint32_t sym, uint32_t into, int
             alike = alike || same;
             free = free || (same && !other);
         }
-        if (free && pair == run->pair_count && pair < BUSTER_EQ_STATICS)
+        if (alike && !free)
         {
-            run->pairs[pair] = (EqStatic){ .thing = t, .first = y->st_value, .section = into };
-            run->pair_count += 1u;
+            // Each of clang's stands for another one of ours, so nothing in clang's code is this object.
+            t = eq_thing(run, 'u', (const char*)y, 1u);
+        }
+        if (free && pair == run->pair_count)
+        {
+            eq_add_pair(run, s, t, into, y->st_value);
         }
         // The first values are compared by themselves (eq_judge_one), but not where several objects have the name. Distances
         // between labels are each compiler's own.
@@ -1092,10 +1110,9 @@ static uint64_t eq_link(EqRun* run, EqState* s, uint32_t sym, uint32_t into, int
                 t = eq_thing(run, 'u', (const char*)(ob->o.file + ob->o.sections[into].sh_offset + at), 1u);
             }
             const bool changes = t != UINT32_MAX && run->things[t].kind == 's' && run->things[t].section[0] == 0u;
-            if (changes && run->pair_count < BUSTER_EQ_STATICS)
+            if (changes)
             {
-                run->pairs[run->pair_count] = (EqStatic){ .thing = t, .first = (uint64_t)at - off, .section = into };
-                run->pair_count += 1u;
+                eq_add_pair(run, s, t, into, (uint64_t)at - off);
             }
             if (t != UINT32_MAX)
             {

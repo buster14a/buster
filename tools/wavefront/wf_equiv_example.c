@@ -514,8 +514,9 @@ static bool eq_gives_float(const Eq* q, EqTerm t)
     return (name >= EQ_N_FADD && name <= EQ_N_INT_F) || name == EQ_N_F_F || (name >= EQ_N_TI_D && name <= EQ_N_UTI_F) || (name >= EQ_N_MULDC && name < BUSTER_EQ_SECOND) || (name >= EQ_N_MULDC + BUSTER_EQ_SECOND && name <= EQ_N_DIVDC + BUSTER_EQ_SECOND);
 }
 
-// The bits of T that are open in the world: the sign and the fraction of each result of such an operation in it that isn't a number.
-static uint64_t eq_open_bits(const Eq* q, const EqWorld* w, EqTerm t)
+// The bits of T that are open in the world: the sign and the fraction of each result of such an operation in it that isn't a number. If all of
+// that result is in T, OTHER, the value that T is compared with, has to be no number there either: infinity has the same exponent.
+static uint64_t eq_open_bits(const Eq* q, const EqWorld* w, EqTerm t, uint64_t other)
 {
     const uint32_t width = eq_at(q, t)->width;
     uint64_t open = 0u;
@@ -538,7 +539,8 @@ static uint64_t eq_open_bits(const Eq* q, const EqWorld* w, EqTerm t)
         }
         const uint32_t whole = eq_at(q, part)->width;
         const bool nan = (whole == 32u || whole == 64u) && eq_gives_float(q, part) && w->values[part] == eq_one_nan(whole, UINT64_MAX);
-        const uint64_t bits = !nan ? 0u : whole == 32u ? 0x807FFFFFu : UINT64_C(0x800FFFFFFFFFFFFF);
+        const bool both = count != whole || eq_one_nan(whole, other >> at & eq_mask(whole)) == eq_one_nan(whole, UINT64_MAX);
+        const uint64_t bits = !nan || !both ? 0u : whole == 32u ? 0x807FFFFFu : UINT64_C(0x800FFFFFFFFFFFFF);
         open |= (bits >> from & eq_mask(count)) << at;
         at += count;
     }
@@ -552,7 +554,7 @@ static bool eq_differ_in(const Eq* q, const EqWorld* w, EqTerm theirs, EqTerm ou
     const bool floats = (width == 32u || width == 64u) && (eq_gives_float(q, theirs) || eq_gives_float(q, ours));
     const uint64_t a = w->values[theirs];
     const uint64_t b = w->values[ours];
-    return floats ? eq_one_nan(width, a) != eq_one_nan(width, b) : ((a ^ b) & ~(eq_open_bits(q, w, theirs) | eq_open_bits(q, w, ours))) != 0u;
+    return floats ? eq_one_nan(width, a) != eq_one_nan(width, b) : ((a ^ b) & ~(eq_open_bits(q, w, theirs, b) | eq_open_bits(q, w, ours, a))) != 0u;
 }
 
 // Looks for a world in which the facts of PATH hold and APART, from the case C, where they can. If there are values THEIRS and
