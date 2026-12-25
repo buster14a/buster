@@ -72,6 +72,26 @@ takes its qualifiers from the typer ([type extras](wavefront-language.md#type-ex
 - **Fixture:** `volatile_unused.c` ([value fixtures](wavefront-fixtures-code.md)). For a volatile anonymous struct's member
   clang and gcc disagree; it has clang's type, so nothing is read.
 
+## Addresses from outside the unit (#6106)
+
+The address of a function that the unit doesn't define is loaded from the global offset table, `mov f@GOTPCREL(%rip), %rax`
+with `R_X86_64_REX_GOTPCRELX`, as clang takes it. So is that of a weak function or object that the unit doesn't define. Both
+drivers do it. An `lea` with `PC32` would need a fixed distance to the symbol, which a PIE doesn't have to a shared library's
+function (GNU `ld` refuses the link) nor to address 0, where a weak symbol is that nothing defines (`lld` refuses too).
+
+- **When:** a function's address is lowered before the unit's end shows whether the unit defines it, so every address is
+  first an `lea`. `wf_build_elf` then turns those that need it into a `mov`, which is as long (`wf_outside_addresses_cold`).
+  It looks only at units that took the address of a function that they had not defined, or that have a weak symbol. A linker
+  turns the `mov` back into `lea` where the symbol is in the executable.
+- **Weak by a declaration in a later body:** `extern int x __attribute__((weak));` inside a function counts for the whole
+  unit, as in gcc; clang ignores it after a use of the name. `buster-wf-opt` may read that body after code that uses the
+  name. So a unit with `weak` in a body has all data from outside reached through its address (`weak_in_body`).
+- **Direct as before:** calls (`PLT32`); functions of hidden or protected visibility; and other data from outside, such as
+  `stdout` (`PC32`), of which the linker puts a copy into the executable, as for gcc's code.
+- **Fixture:** `wf_gates --fixture outside BUSTER_WF_CC [CLANG [LEVEL]]`, which the `self` gate runs for both drivers.
+  `tests/wavefront/attributes/outside.c` takes such addresses in each kind of expression. The symbols that it reads from the
+  table are clang's, and GNU `ld` links it as a PIE, at a fixed address and statically to programs that print clang's values.
+
 ## Calls of `always_inline` functions are expanded where they stand (#5830)
 
 clang and gcc expand these calls at `-O0` too, and headers count on it. The intrinsics are such functions, and a C17

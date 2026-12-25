@@ -193,6 +193,12 @@ compiler/pragmas
   needs    x86-64
   today    wf_gates --fixture pragma
 
+compiler/outside-addresses
+  proves   Addresses of functions and weak symbols that a unit doesn't define link into a PIE with GNU ld, as clang's do
+  owner    runner
+  needs    x86-64
+  today    wf_gates --fixture outside
+
 compiler/driver
   proves   Depfiles, manifests, builds with ninja and make, byte order marks and line markers are as with clang
   owner    runner

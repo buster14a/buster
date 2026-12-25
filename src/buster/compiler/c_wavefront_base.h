@@ -3388,6 +3388,9 @@ struct WfEngine
     // when a deferred struct body is parsed (wf_stack_room_cold, #5443). At the tail so no hot field moves.
     uintptr_t stack_base;
     uintptr_t stack_room;
+    // How often the unit's code has taken the address of a function that it had not defined yet, or of any in the optimizer
+    // (#6106): 0 says that wf_outside_addresses_cold has nothing to do for functions. At the tail so no hot field moves.
+    uint32_t outside_fns;
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
