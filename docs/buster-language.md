@@ -3,9 +3,9 @@
 This is a design. No compiler for it exists. It comes from the experimental language of
 [buster-legacy](https://github.com/buster14a/buster-legacy) (`.bbb` files), shaped anew around one goal: throughput.
 
-**Status.** L0 finds out whether the language is worth building. [#6430](https://github.com/buster14a/buster/issues/6430)
-has its steps, gates and state. Until L0's report, no code for it enters this repository, and the scope in `README.md`
-and `AGENTS.md` stays as it is.
+**Status.** L0 finds out whether the language is worth building.
+[#6430](https://github.com/buster14a/buster/issues/6430) has its steps, gates and state. Until L0's report, no code for
+it enters this repository, and the scope in `README.md` and `AGENTS.md` stays as it is.
 
 **Whose decisions these are.** The owner's, of 24 and 25 December 2026, unless a sentence says *proposed*.
 
@@ -109,8 +109,8 @@ rule against it here.
 | Why they lost on C (measured) | Rule that removes it | buster's C (counted) |
 | --- | --- | --- |
 | 83 to 188 instructions a token, to work out every meaning it could have ([M1](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-m1-2026-12-12)) | numbers never convert by themselves, one change a statement | 2.3 conversions in 100 operators, in five files |
-| 64-token windows only 23 to 47% full | at most 64 tokens a statement | 99.6% of 310,255 statements fit. Packed whole, function by function, they fill 80% of the windows |
-| operands fetched from L2, 57 to 130 cycles a node ([seven designs](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-4961-ceiling-2026-12-21)) | at most 256 names a function | all but 4 of 10,729 functions fit |
+| 64-token windows only 23 to 47% full | at most 64 tokens a statement | 99.6% of 255,417 statements fit, tables of data apart. Packed whole, function by function, statements fill 80% of the windows |
+| operands fetched from L2, 57 to 130 cycles a node ([seven designs](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-4961-ceiling-2026-12-21)) | at most 256 names, 256 fields and 256 literals a function | all but 16 of 10,729 functions fit |
 | scopes, control flow and calls left to a serial pass | one meaning for each name in a function | 419 names, in 273 functions, would need another name |
 
 ## Text
@@ -236,7 +236,9 @@ switch (token.kind)
 - **One change a statement.** It makes at most one assignment and at most one call with a `mut` argument. The right side
   is evaluated before the assignment. What the call changes may not appear anywhere else in the statement. So its parts
   can be evaluated in any order: `x = next(mut state) + 1;` is fine, and `x = state.at + next(mut state);` is an error.
-- **At most 64 tokens,** its end mark included. Tables of data are exempt (*proposed*).
+- **At most 64 tokens,** its end mark included. A header such as `if (...) {` is a statement of its own, up to its
+  brace. What stands in the block counts by itself. In a table of data, which is an array or struct literal given to
+  `data`, each element counts by itself (*proposed*).
 - **A name means one thing in a function.** It may be declared again in another block, but only with the same type.
   Nothing is shadowed.
 - **`switch`** covers every case of an enum or has an `else`, and doesn't fall through. **`defer { ... }`** runs at the
@@ -245,13 +247,18 @@ switch (token.kind)
 
 ## Functions
 
-- **Parameters can only be read,** unless they come in as `mut`. That includes files, arenas and output. A function
-  without `mut` therefore has no effects, and may run while compiling or on a GPU.
+- **Parameters can only be read,** unless they come in as `mut`. A function without `mut` therefore has no effects.
+- **What comes from outside** the program, such as files, a clock or a device, can only be passed as `mut`, also to read
+  it. So a function without `mut` gives the same results for the same arguments. An imported C function needs a `mut`
+  argument too, unless its declaration says `[pure]`, which is a promise that nobody checks (*proposed*).
+- **Running on a GPU asks for more:** no imported functions and no instructions of the CPU. The compiler follows the
+  calls to find out (*proposed*).
 - **The call says it too:** `next(mut state)`.
 - **Several results,** each used, or dropped with `_`. There is no error type: a status is an ordinary enum.
 - **`return` anywhere.** An option of the compiler insists on one exit.
-- **At most 8 arguments and 256 different names** a function. All size limits are hard errors for now and may be relaxed
-  later.
+- **At most 8 arguments, and in one function 256 names, 256 fields and 256 literals.** Its names are its locals and what
+  it uses of its module and imports: functions, types and constants. All size limits are hard errors for now and may be
+  relaxed later.
 - **Not in version 1:** generics, unions, recursion, function pointers. Handles, ranges, slices and the whole-array
   operations are built in for every type.
 
@@ -279,12 +286,23 @@ nothing that one iteration writes may be read or written by another.
 
 - An array that the body writes is used in one of two ways in that loop: at the iteration's own index, or at slots that
   `@claim` gives out from one counter. `a[i] = a[i - 1]` is an error.
-- `@claim(mut count, 1)` gives one index. `@claim(mut out, mut count, n)` gives a slice of exactly n slots. n is
-  unsigned, and 0 gives an empty slice. A counter that would pass its type's largest value stops the program. So claims
-  never overlap. They come in the order of the iterations, as in a serial loop.
-- Exempt are a claim's counter, sums and other reductions, a last value, and variables declared in the body.
-- A sum of floats takes the fastest order, so its last bits may differ between machines.
+- Exempt are a claim's counter, reductions, a last value, and variables declared in the body.
 - Anything else goes into `unchecked { ... }`, where fast mode tests reads and writes while running.
+
+**What crosses iterations gives the serial loop's result,** for any number of lanes, cores or work groups:
+
+- **A claim** returns the counter's first value plus what every earlier iteration claimed. An iteration that doesn't
+  reach it claims nothing. A shared atomic counter can't give that order. The compiler uses a prefix sum, over the lanes
+  and then over blocks. Where several cores or a GPU share a loop, it counts first and writes after. A body has one
+  claim for each counter, outside inner loops.
+- **Claims never overlap.** `@claim(mut count, 1)` gives one index. `@claim(mut out, mut count, n)` gives a slice of
+  exactly n slots. n is unsigned, and 0 gives an empty slice. A counter that would pass its type's largest value stops
+  the program.
+- **A reduction** is a sum, a product, `&`, `|`, `^`, a smallest or a largest value. For floats it takes the fastest
+  order, so its last bits may differ from the serial loop's and between machines.
+- **A last value** is that of the last iteration that sets it.
+- **If an iteration fails,** the program stops. With several cores, which one it names may differ from run to run, and
+  what others have written by then isn't defined (*proposed*).
 
 **Whole-array operations:** `@compress`, `@expand`, `@scan`, `@sort`, `@join`, grouped sums. Each has a tuned version
 for the CPU and for a GPU.
@@ -332,9 +350,9 @@ graph front_end
 
 **Compile time.** `#run` runs any code while the program is compiled, as in Jai. It may read files, and `add_source`
 gives the compiler more text. So a compile goes in waves: what `#run` needs is compiled and run first, on the CPU at
-full speed, then the rest. A build therefore depends on what that code reads. `when (condition) { ... }` picks code by
-target or setting. *It needs from the tables:* which functions a `#run` reaches, and a compile that can add declarations
-later.
+full speed, then the rest. Such code gets its files as `mut` like any other, so the compiler knows what a build has read
+(*proposed*). `when (condition) { ... }` picks code by target or setting. *It needs from the tables:* which functions a
+`#run` reaches, and a compile that can add declarations later.
 
 **Graphs.** A `graph` has named stages, and arrows where one stage's output is another's input. The compiler places
 buffers, copies and waits. *It needs:* a stage's inputs and outputs from its signature alone, which `mut` and the
@@ -365,7 +383,7 @@ second part answers the last question, if the owner says go.
 again. Each function gets a stable hash, so that a store can be added later if measurements ask for one.
 
 1. **Text.** 64 bytes a step to tokens, names and dictionaries. A function body becomes two bytes a token: its kind, and
-   which of the function's names, fields or literals it is.
+   its place in one of the function's three dictionaries, for names, fields and literals. The kind says which one.
 2. **Declarations.** Types, constants and signatures, in waves where one needs another.
 3. **Bodies.** Each on its own, in windows of up to 64 tokens.
 4. **Encoding,** and the executable.
@@ -373,9 +391,9 @@ again. Each function gets a stable hash, so that a store can be added later if m
 **A window holds whole statements** of one function. Bracket depth is a prefix sum, and the operands of the four levels
 come from bit masks. Then come the types, in rounds from the innermost brackets outwards:
 
-- **A name, a field, a literal** has its type in a dictionary of up to 256 entries. Looking up one property takes one
-  register for 64 entries, two for 128, and four with a selection step for 256. Functions with over 64 names hold a
-  quarter of the tokens (counted), so all three sizes matter.
+- **A name, a field, a literal** has its type in its dictionary, which has up to 256 entries. Looking up one property
+  takes one register for 64 entries, two for 128, and four with a selection step for 256. Functions with over 64 names
+  hold a third of the tokens (counted), so all three sizes matter.
 - **A field access, an index, a call, a conversion** gives a new type: the field's, the element's, the function's
   result, the named one. 89% of field accesses are one step deep (counted).
 - **An arithmetic chain** has the type of its first operand that isn't a literal, and the others must match it.
@@ -426,17 +444,28 @@ that part costs the same as in the C compiler.
 **What they are compared on.** buster's C can't be the yardstick as it is, because most of it touches stored pointers.
 At least 938 functions with 51,000 tokens keep their exact meaning. So a first script turns the C into Buster code of
 the same shape, whatever it then means, and a second one turns that into C again. The pair has one meaning by
-construction.
+specification, and that is checked.
 
+- **The reference is a small interpreter,** written from the specification alone, slow and plain. The compilers and the
+  generated C are each compared with it: results, refusals, failed bounds checks, arithmetic at its limits. So a mistake
+  that a compiler and a script share still shows.
 - **The generated C spells out Buster's arithmetic.** C computes `u8` and `u16` as `int`, so `(a + b) / 2` with two
   bytes of 200 is 200 there and 72 in Buster. The script narrows where a wider result could show, does signed `+`, `-`,
   `*` and `<<` on the unsigned type, and tests shift counts and divisors. It adds nothing where the result can't differ,
   and it doesn't rely on `-fwrapv`.
 - **Both sides write the same kind of output:** a relocatable object with the same functions, symbols and unwind
   entries, from one fresh process on one core.
-- **C counts with the faster of two forms,** the generated C and the original C of the same functions, over all the
-  code. Both are already preprocessed, have only the declarations they need, and no bounds checks. Buster's side keeps
-  its checks and leaves out every local type it may.
+- **The gate asks whether the language is worth it.** There C counts with the faster of two forms, over all the code:
+  the generated C, and the original C of the same functions. Both are already preprocessed, have only the declarations
+  they need, and no bounds checks. Buster's side keeps its checks and leaves out every local type it may. The original
+  doesn't always mean the same, because it has pointers where Buster has handles. Taking the faster form can only make
+  the gate harder for Buster, and longer code is a cost of the language.
+- **The matched pair asks what the compiler's design gives:** Buster against the generated C, one meaning, both with the
+  same bounds checks. It is reported beside the gate.
+- **Every `foreach` gives the serial loop's result:** in 1, 4, 16 and 64 lanes, and later on several cores, with claims
+  that some iterations skip, claims of 0 and of n slots, reductions, last values and failing iterations.
+- **Fixed by hash before the first timing:** the test code, both scripts, the compilers' revisions, and what an object
+  must contain.
 
 **The gates:**
 
