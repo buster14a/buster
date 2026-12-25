@@ -45,27 +45,14 @@ shapes	opt	-	at least	6
 shapes	opt	-	at least to 3 turns	7
 lua/lcode	cc	luaK_exp2const	differs	reads (void)fs->ls->L, whose value isn't used
 lua/lcode	cc	stringK	differs	reads (void)fs->ls->L, whose value isn't used
-lua/lundump	both	symbol table	differs	#6319: a call that never runs
 musl/aio	both	io_thread_func	order	undefined: ret has no value where op is none of the switch's cases
-musl/atoi	cc	symbol table	differs	#6319: a call that never runs
-musl/atol	cc	symbol table	differs	#6319: a call that never runs
-musl/atoll	cc	symbol table	differs	#6319: a call that never runs
-musl/cacosh	both	symbol table	differs	#6319: a call that never runs
-musl/cacoshf	both	symbol table	differs	#6319: a call that never runs
-musl/finite	cc	symbol table	differs	#6319: a call that never runs
-musl/finitef	cc	symbol table	differs	#6319: a call that never runs
-musl/inet_pton	cc	symbol table	differs	#6319: a call that never runs
-musl/isalnum	cc	symbol table	differs	#6319: a call that never runs
-musl/iswctype	cc	symbol table	differs	#6319: a call that never runs
 musl/lio_listio	cc	notify_signal	order	sev's fields are read before or after getpid(), all elements of one initializer, which come in any order
 musl/lio_listio	opt	wait_thread	order	as notify_signal, which is inlined
-musl/strfmon	cc	symbol table	differs	#6319: a call that never runs
 musl/vfscanf	cc	arg_n	differs	reads the last va_arg, whose value isn't used
 musl/vfwscanf	cc	arg_n	differs	reads the last va_arg, whose value isn't used
 ctest/00214	cc	chk	differs	it returns no value, and its caller doesn't use one
 musl/fma	opt	a_clz_64	differs	what bsf and bsr leave of a zero, which is open
 rad/raddbg_main	both	rd_regs_fill_slot_from_string	differs	evaluates an initializer that a later one overrides, which C allows
-rad/raddbg_main	both	symbol table	differs	#6319: a call that never runs
 rad/raddbg_main	both	cfg_target_rect_from_panel_node_child	order	the checker takes two locals for each other: their addresses are first used in another order
 rad/raddbg_main	both	dasm_artifact_create	order	undefined: only if u32_from_u64_saturate() reads line of the loop's last round, which has ended
 rad/raddbg_main	opt	stap_arg_array_copy	order	overlap: stap_arg_copy()'s return *src; only if the result's place partly overlaps it, which the ABI rules out
@@ -87,6 +74,10 @@ values/attr_cleanup	both	ac_freep	differs	the order of a store and a read in one
 values/builtins	opt	bi_trap_unreachable	differs	the checker can't tell clang's ud2 for __builtin_unreachable from the one for __builtin_trap
 values/const_arith	both	data arith_empties	differs	an object without a size takes a byte here, so that its address is its own
 values/const_arith	both	data arith_empty_rows	differs	an object without a size takes a byte here, so that its address is its own
+values/dead_code	cc	dc_function_static_around	differs	argument 1 of dc_text: static locals of two blocks with one name, which the checker takes for one
+values/dead_code	cc	dc_static_around	differs	argument 1 of dc_int: static locals of two blocks with one name, which the checker takes for one
+values/dead_code	both	dc_text_table_around	differs	argument 1 of dc_text: static locals of two blocks with one name, which the checker takes for one
+values/dead_code	cc	dc_threads_around	differs	argument 1 of dc_int: static locals of two blocks with one name, which the checker takes for one
 values/elvis_wide	cc	int_s_memory	order	undefined: only if out[i] overlaps an operand by a part, and both are aligned to their 16 bytes
 values/elvis_wide	cc	s_s_memory	order	undefined: only if out[i] overlaps an operand by a part, and both are aligned to their 16 bytes
 values/elvis_wide	cc	s_u_memory	order	undefined: only if out[i] overlaps an operand by a part, and both are aligned to their 16 bytes

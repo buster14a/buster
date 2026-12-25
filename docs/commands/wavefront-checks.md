@@ -137,8 +137,8 @@ clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -
 - **One text.** clang preprocesses the file with our compilers' values for the macros that differ, and compiles the result at
   `-O0` without builtins, jump tables and fused operations. Our compilers read the same text, so an error of our preprocessor
   only shows with `--own-preprocessor`. A file that clang refuses as our compilers see it gets a second try with clang's own
-  macros, for all of them, but not with `--own-preprocessor`. The summary names these units and the number of their proofs, since
-  that isn't the text that our compilers would make of the file.
+  macros, but not with `--own-preprocessor`. The summary names these units and counts their proofs, since our compilers would
+  make another text of the file.
 - **Paths.** Registers, memory and what each call leaves are unknown numbers. `wf_equiv` follows clang's code down one path
   after another, and at the end of each our code along every path that is possible there. Any two pointers may be equal. A
   function of the file that our code inlined is followed on clang's side too.
@@ -149,16 +149,15 @@ clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -
   quotient or a floating-point result is a function of its operands, with a few exact rules.
 - **Differences** need an example: numbers for the registers and for memory with which the two codes really differ. A
   difference without one is `undecided`.
-- **Order of evaluation.** In `x + f()` or `a[i] = f()`, C leaves open whether `x` or `i` is read before the call. Our code may
-  then read it at another time than clang's, and the proof says `with reads in another order that C leaves open`. clang's line
-  table gives the place of each instruction in the text, and the operator that joins two places orders them or doesn't (C17
-  6.5p3). Open are the arguments of a call and its function, the two sides of an assignment, the operands of an operator other
-  than `&&`, `||`, `?:` and the comma, and `p` and `f()` in `p[f()]`. A read must also keep its side of every other read that C
-  orders before or after it, and nothing comes between the two halves of `n++`. The body of a function that ours has written out
-  counts as one thing, which comes before or after the read as a whole. What a write leaves counts by its value: a wrong one that
-  is only there for a while is a write that C doesn't have. Where the text leaves a doubt, where C allows an order only as a whole
-  (the elements of an initializer), or where no code of ours has needed it yet, two things count as ordered. That gives an `order`
-  at worst, never a wrong proof.
+- **Order of evaluation.** In `x + f()` or `a[i] = f()`, C leaves open whether `x` or `i` is read before the call. Our code
+  may then read it at another time than clang's, and the proof says `with reads in another order that C leaves open`. clang's
+  line table gives the place of each instruction in the text, and the operator that joins two places orders them or doesn't
+  (C17 6.5p3). Open are the arguments of a call and its function, the two sides of an assignment, the operands of an operator
+  other than `&&`, `||`, `?:` and the comma, and `p` and `f()` in `p[f()]`. A read must also keep its side of every other read
+  that C orders before or after it, and nothing comes between the two halves of `n++`. The body of a function that ours has
+  written out counts as one thing, which comes before or after the read as a whole. What a write leaves counts by its value: a
+  wrong one that is only there for a while is a write that C doesn't have. Where there is a doubt, or C orders only wholes, as
+  the elements of an initializer, two things count as ordered. That gives an `order` at worst, never a wrong proof.
 - **Undefined behaviour** ends a path where clang's sanitizers trap: signed overflow, shift counts, division by zero, `bool`,
   array bounds, conversions of floating point, `__builtin_unreachable`. Alignment, null pointers and pointer overflow aren't
   among them, since programs rely on them. No sanitizer checks that an `_Atomic _Bool` is 0 or 1. clang's IR shows where one is
@@ -170,13 +169,12 @@ clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -
 - **The frame.** The ABI promises a multiple of 16 for the stack and nothing more. Where code rounds an address in its frame,
   for a local aligned to 64 bytes, say, the functions are compared with the frame at every place that matters, up to a page.
   Our locals must have the alignment that their types ask for, and the stack the callee's at each call.
-  A function that ours has written out leaves its locals' places in our frame. They may serve again from the next call on, once
-  clang's code has returned from it. Until then a write to them counts, and only an address that clang's code uses after that
-  return is known to lead elsewhere.
+  Where ours has written out a function, the places of its locals may serve again from the next call on, once clang's code has
+  returned from it. Until then a write to them counts.
 - **Static objects** must have the same first value, down to what their pointers lead to. What clang puts into a constant section
   is constant in our code, too, wherever we put it.
 - **Symbols.** Both objects must define the same for other files, each symbol of one kind. Ours may leave out a static function,
-  but not if it still needs it. Its code may not name what clang's object doesn't, as a call that never runs does (#6319). The
+  but not if it still needs it. Its code may not name what clang's object doesn't, as a call that never runs would (#6319). The
   name of a function that it doesn't need, as after `!f`, may stay in our symbol table (#6423).
 - **What it can't see:** what clang gets wrong too, more turns of a loop than above, a read of a `volatile` object that is missing,
   a second return of `setjmp`, other threads, `.eh_frame`, functions outside `.text`, and everything `undecided`. Run-time
@@ -184,7 +182,7 @@ clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -
   has a verdict of its own.
 
 **The gate.** `wf_gates --only equiv` compares both compilers with clang on the `objcheck` gate's units and SQLite's shell.
-Of 19,260 functions, 79% are proved for `buster-wf-cc` and 7% more to 3 turns; 10% are undecided. It takes 29 s on the 9700X and
+Of 20,000 functions, 79% are proved for `buster-wf-cc` and 7% more to 3 turns; 11% are undecided. It takes 29 s on the 9700X and
 127 s in a 4-CPU container, and runs in the merge queue and in full runs, on the item `m1`. What it may find is in
 `tests/wavefront/equiv/known.tsv`: each difference and `order` with its reason, the units that clang refuses, and how many
 functions of each group must be proved for every input (`at least`) and to 3 turns (`at least to 3 turns`), where one that our
@@ -201,9 +199,8 @@ clang's that can't be read (`unreadable`). When it fails:
   TMP/wf_equiv --cc TMP/buster-wf-cc --list one.tsv --function stringK
   ```
 
-  Each run in that output says its mode: 0 compares strictly, 1 to 5 let reads come at any time that C allows, with different
-  guesses which of clang's reads each of ours is, and 6 and 7 take calls, or calls and stores, to leave alone what is read
-  around them. Modes 1 to 5 print which read comes at another time, or what keeps it from that.
+  In that output, mode 0 compares strictly. Modes 1 to 5 let reads come at any time that C allows, and print which ones do, or
+  what keeps them from it. 6 and 7 take calls, or calls and stores, to leave alone what is read around them.
 
 - **A line that doesn't happen** any more has to go.
 - **Too few proved functions,** also when code has moved behind more turns of a loop (`proved in part`): compare `--all`'s output
@@ -211,10 +208,11 @@ clang's that can't be read (`unreadable`). When it fails:
 
 A budget of steps, not of time, ends a function (`--steps`), so every machine gives the same verdicts.
 
-**The self-test** checks every rule for values against numbers in random worlds, about 245 pairs of functions or static
+**The self-test** checks every rule for values against numbers in random worlds, about 260 pairs of functions or static
 objects of which most must be refused, the rule for order on about 200 pairs of places in an expression, clang's report of a
-frame, pairs of symbol tables, what the tool says of each form of instruction against the processor, and that a run fails for each planted fault in its results and its input files. With C
-files, it tests all forms of their code, too. A change to a rule needs a pair that only the old or the new rule gets wrong.
+frame, pairs of symbol tables, what the tool says of each form of instruction against the processor, and that a run fails for
+each fault planted in its results and its input files. With C files, it tests all forms of their code, too. A change to a rule
+needs a pair that only the old or the new rule gets wrong.
 
 ## Floating constants (`wf_number_test`, #6274)
 
@@ -368,6 +366,9 @@ build/wf_gates --fixture references build/buster-wf-cc clang build/buster-wf-opt
 - **`names`:** `names/names.txt` has units that need a name, a size or a member that only comes after the function (C17
   6.2.1p7, #6172), and programs that a later or an inner declaration must not change.
 - **`references`:** `references/references.txt` has a held-back function with an error in it, and 26 ways to name it or not to.
+  `references/dead_code.txt` has 133 programs with code that can't run (#6319). They name functions that don't exist there, so they
+  link only if the code left no reference, and end with a status that shows what did run: also what a `goto` or a `case` can get
+  to. `wf_er_pairs` compares the length of objects with and without such code, which would show data, strings and local symbols.
 
 A line of these files is `NAME|EXPECTED|KNOWN|UNIT`. What a driver gets wrong today is in its `KNOWN` column, with the issue,
 such as `cc accepts, opt accepts, #5564`. The suite fails when that changes, so a fix deletes it there.

@@ -1146,7 +1146,49 @@ struct WfOptCfgAnalysis
     bool has_addr_taken_bb;
 };
 
-// Strictly iterative Tarjan SCC over ALL blocks (zero recursion, O(V + E)).
+// How many blocks of a strongly connected component something leads to from outside. NODES has its N blocks, counted from block LO on,
+// where COUNT blocks have their component in SCC_ID. DEAD, if not NULL, says of which components nothing leads there.
+static BUSTER_WF_OPT_SSA_COLD_OZ uint32_t wf_opt_scc_entries(const WfOptFunc* fn, uint32_t lo, uint32_t count, const uint32_t* scc_id, const uint8_t* dead, const uint32_t* nodes, uint32_t n)
+{
+    const uint32_t cid = scc_id[nodes[0]];
+    uint32_t entries = 0u;
+    for (uint32_t k = 0u; k < n; k += 1u)
+    {
+        const WfOptBlock* const block = &fn->blocks[lo + nodes[k]];
+        bool entered = lo + nodes[k] == 0u;
+        for (uint32_t p = 0u; p < block->pred_count && !entered; p += 1u)
+        {
+            const uint32_t pred = fn->preds[block->pred_off + p];
+            const uint32_t from = pred - lo;
+            entered = pred < fn->block_count && (from >= count || (scc_id[from] != cid && (dead == NULL || dead[scc_id[from]] == 0u)));
+        }
+        entries += entered ? 1u : 0u;
+    }
+    return entries;
+}
+
+// Whether such a component, which blocks from outside lead to in more than one place, does so in earnest: a loop in code that can't
+// run leads nowhere, though its blocks are each other's predecessors and those of the loop around it (#6319). SCC_NODES has the COUNT
+// blocks by component, each behind those that it leads to, so from the last one on the predecessors come first.
+static BUSTER_WF_OPT_SSA_COLD_OZ bool wf_opt_scc_is_irreducible(WfOptIrArena* scratch, const WfOptFunc* fn, uint32_t lo, uint32_t count, const uint32_t* scc_id, const uint32_t* scc_nodes, const uint32_t* nodes,
+                                                                uint32_t n)
+{
+    const size_t used = scratch->used;
+    uint8_t* const dead = (uint8_t*)wf_opt_ir_arena_alloc(scratch, count, 64u);
+    if (dead != NULL)
+    {
+        memset(dead, 1, count);
+        for (uint32_t i = count; i-- > 0u;)
+        {
+            const uint32_t cid = scc_id[scc_nodes[i]];
+            dead[cid] = dead[cid] != 0u && wf_opt_scc_entries(fn, lo, count, scc_id, dead, &scc_nodes[i], 1u) == 0u ? 1u : 0u;
+        }
+    }
+    const bool result = wf_opt_scc_entries(fn, lo, count, scc_id, dead, nodes, n) >= 2u;
+    scratch->used = used;
+    return result;
+}
+
 static BUSTER_WF_OPT_SSA_COLD_OZ bool wf_opt_analyze_cfg_into_ex(WfOptIrArena* scratch, const WfOptFunc* fn, WfOptCfgAnalysis* out,
                                                                  uint8_t* out_bb_in_cycle, uint8_t* out_bb_irreducible, bool scan_insts)
 {
@@ -1292,28 +1334,7 @@ static BUSTER_WF_OPT_SSA_COLD_OZ bool wf_opt_analyze_cfg_into_ex(WfOptIrArena* s
                     {
                         continue;
                     }
-                    const uint32_t cid = scc_id[scc_nodes[start]];
-                    uint32_t entry_count = 0u;
-                    for (uint32_t k = 0u; k < cnt; k += 1u)
-                    {
-                        const uint32_t b = scc_nodes[start + k];
-                        bool is_entry = (b == 0u);
-                        const uint32_t po = fn->blocks[b].pred_off;
-                        const uint32_t pc = fn->blocks[b].pred_count;
-                        for (uint32_t p = 0u; !is_entry && p < pc; p += 1u)
-                        {
-                            const uint32_t pred = fn->preds[po + p];
-                            if (pred < nb && scc_id[pred] != cid)
-                            {
-                                is_entry = true;
-                            }
-                        }
-                        if (is_entry)
-                        {
-                            entry_count += 1u;
-                        }
-                    }
-                    if (entry_count >= 2u)
+                    if (wf_opt_scc_entries(fn, 0u, nb, scc_id, NULL, &scc_nodes[start], cnt) >= 2u && wf_opt_scc_is_irreducible(scratch, fn, 0u, nb, scc_id, scc_nodes, &scc_nodes[start], cnt))
                     {
                         out->irreducible_scc_count += 1u;
                         if (out_bb_irreducible != NULL)
@@ -1721,7 +1742,6 @@ static BUSTER_WF_COLD bool wf_opt_analyze_cfg_scc_interval(
 {
     bool ok = false;
     const size_t saved_used = scratch->used;
-    const uint32_t nb = fn->block_count;
     const uint32_t rnb = hi_bb - lo_bb + 1u;
     uint32_t* const disc = (uint32_t*)wf_opt_ir_arena_alloc(scratch, (size_t)rnb * sizeof(uint32_t) + 64u, 64u);
     uint32_t* const low = (uint32_t*)wf_opt_ir_arena_alloc(scratch, (size_t)rnb * sizeof(uint32_t), 64u);
@@ -1838,7 +1858,6 @@ static BUSTER_WF_COLD bool wf_opt_analyze_cfg_scc_interval(
             }
         }
 
-        const uint32_t* const preds = fn->preds;
         for (uint32_t c = 0u; c < cyc_rec_count; c += 1u)
         {
             const uint32_t start = cyc_off[c];
@@ -1847,29 +1866,7 @@ static BUSTER_WF_COLD bool wf_opt_analyze_cfg_scc_interval(
             {
                 continue;
             }
-            const uint32_t cid = scc_id[scc_nodes[start]];
-            uint32_t entry_count = 0u;
-            for (uint32_t k = 0u; k < cnt; k += 1u)
-            {
-                const uint32_t b = lo_bb + scc_nodes[start + k];
-                bool is_entry = (b == 0u);
-                const uint32_t po = blocks[b].pred_off;
-                const uint32_t pc = blocks[b].pred_count;
-                for (uint32_t p = 0u; !is_entry && p < pc; p += 1u)
-                {
-                    const uint32_t pred = preds[po + p];
-                    const uint32_t pi = pred - lo_bb;
-                    if (pred < nb && (pi >= rnb || scc_id[pi] != cid))
-                    {
-                        is_entry = true;
-                    }
-                }
-                if (is_entry)
-                {
-                    entry_count += 1u;
-                }
-            }
-            if (BUSTER_UNLIKELY(entry_count >= 2u))
+            if (wf_opt_scc_entries(fn, lo_bb, rnb, scc_id, NULL, &scc_nodes[start], cnt) >= 2u && wf_opt_scc_is_irreducible(scratch, fn, lo_bb, rnb, scc_id, scc_nodes, &scc_nodes[start], cnt))
             {
                 irred_cnt += 1u;
                 for (uint32_t k = 0u; k < cnt; k += 1u)
