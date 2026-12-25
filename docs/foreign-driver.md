@@ -369,6 +369,18 @@ isn't preemptible (local, hidden or protected) needs an `IRELATIVE`
 relocation, which the writer's shared mode doesn't write, and the first one a
 fixup reaches is refused, naming it.
 
+**Not supported in a shared library, though LLD and GNU ld link it** (#5885).
+Each is refused by the symbol's name and has no output, so none of them counts as
+a link that agrees with theirs:
+
+- **A `TLSGD` or TLS descriptor access to a hidden weak thread-local that nothing
+  defines.** The other linkers write a pair of the library's own module, whose
+  address is that of another thread-local or outside the library's: the reference
+  reads as defined. An executable takes both accesses, at the thread pointer, as they do.
+- **A `CALL` or `PLTOFF64` to a preemptible absolute symbol.** It would need a
+  stub, and the writer exports a symbol that has one at the stub's address, not at
+  the symbol's value.
+
 ## Transformation and ownership contract
 
 Conversion first resolves the selected objects and prunes discarded COMDAT
