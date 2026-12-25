@@ -176,6 +176,7 @@ struct WfInlLoopInst
     uint32_t kept_rows;
     uint32_t raw_rows;
     bool merged;
+    bool top_exit;
 };
 
 // State-specialization tables allocated in WfInline.room only when unrolling a body with reducible loops (#6293).

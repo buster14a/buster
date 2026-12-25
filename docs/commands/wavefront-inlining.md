@@ -34,9 +34,11 @@ From `-O1` on, a call of an `always_inline` function takes the function's body, 
     block and needs no variables.
   - **Variables** are known at each block's entry, and where ways meet, eight at a time are compared. So a size that counts down stays
     known: `while (n >= 64)` with 24 never runs, and in an `always_inline` body a reducible loop that runs a known number of times
-    unrolls up to 16 iterations and 128 kept rows ([#6293](https://github.com/buster14a/buster/issues/6293)), collapsing back to a single
-    merged header if it hits an unknown exit branch or the budget. A block whose entry changes is looked at again. This ends, since a
-    value only goes from known to unknown. A body that needs more than about eight looks for each block is copied as if nothing were known.
+    unrolls strictly within 16 iterations, 128 kept rows and 512 raw rows (checked on every state visit, including the final iteration,
+    with a 17th header visit allowed only for a top-tested exit; [#6293](https://github.com/buster14a/buster/issues/6293)), collapsing
+    back to a single merged header if it hits an unknown exit branch or a limit. A block whose entry changes is looked at again. This
+    ends, since a value only goes from known to unknown. A body that needs more than about eight looks for each block is copied as if
+    nothing were known.
   - **A call through a pointer** that is one function's address is a call of the function, if the number and the types fit, and takes its
     body like one by its name. The bodies being copied are a stack, and a function that is on it stays a call. One that is only
     passed by name is lowered before its user as well (`wf_inl_prepare`'s second scan).

@@ -33,9 +33,9 @@
 #define BUSTER_WF_INL_STATES (UINT32_C(1) << 18) // the most homes times blocks that a look ahead follows
 #define BUSTER_WF_INL_KEPT 64u // the most objects that wait for the next body
 #define BUSTER_WF_INL_FRAME 1024u // the most bytes of the frame that an ordinary function may bring, and a quarter of what all of them may
-#define BUSTER_WF_INL_UNROLL_ITERS 16u // max iterations unrolled for one loop instance (up to 17 header states incl. exit)
-#define BUSTER_WF_INL_UNROLL_ROWS 128u // max kept rows across iterations of one unrolled loop instance
-#define BUSTER_WF_INL_UNROLL_RAW 512u // max total rows evaluated across iterations of one unrolled loop instance
+#define BUSTER_WF_INL_UNROLL_ITERS 16u // max body iterations unrolled per loop instance (16 header visits for bottom-tested loops; 17th exit-only for top-tested)
+#define BUSTER_WF_INL_UNROLL_ROWS 128u // strict max kept rows across all visited states of one unrolled loop instance (including final iteration)
+#define BUSTER_WF_INL_UNROLL_RAW 512u // strict max raw rows across all visited states of one unrolled loop instance (including final iteration)
 #define BUSTER_WF_INL_UNROLL_EXTRA 1024u // max extra cloned states in one body beyond g->block_count
 #define BUSTER_WF_INL_UNROLL_CALL_WEIGHT 8u // extra kept-row weight per call inside an unrolled loop
 
@@ -1424,12 +1424,13 @@ static uint32_t wf_inl_resolve_target(WfInlAhead* s, WfInlSpec* sp, const WfOptF
                         match = v;
                     }
                 }
+                const uint32_t max_hdrs = L->top_exit ? BUSTER_WF_INL_UNROLL_ITERS + 1u : BUSTER_WF_INL_UNROLL_ITERS;
                 if (match != UINT32_MAX)
                 {
                     sp->gen_next_hdr[cur] = match;
                     dst = match;
                 }
-                else if (L->iters <= BUSTER_WF_INL_UNROLL_ITERS && L->kept_rows <= BUSTER_WF_INL_UNROLL_ROWS &&
+                else if (L->iters < max_hdrs && L->kept_rows <= BUSTER_WF_INL_UNROLL_ROWS &&
                          L->raw_rows <= BUSTER_WF_INL_UNROLL_RAW && sp->state_count < sp->state_cap && sp->gen_count < sp->state_cap)
                 {
                     const uint32_t g_new = sp->gen_count;
@@ -1477,6 +1478,11 @@ static uint32_t wf_inl_resolve_target(WfInlAhead* s, WfInlSpec* sp, const WfOptF
                 sp->gen_parent[g_new] = cur;
                 sp->gen_loop[g_new] = lid;
                 sp->gen_next_hdr[g_new] = UINT32_MAX;
+                bool self_loop = false;
+                for (uint32_t w = 0u; w < g->blocks[t].succ_count; w += 1u)
+                {
+                    self_loop = self_loop || g->succs[g->blocks[t].succ_off + w] == t;
+                }
                 const uint32_t v = wf_inl_new_state(s, sp, t, g_new);
                 sp->loops[lid] = (WfInlLoopInst){
                     .hdr = t,
@@ -1488,6 +1494,7 @@ static uint32_t wf_inl_resolve_target(WfInlAhead* s, WfInlSpec* sp, const WfOptF
                     .kept_rows = 0u,
                     .raw_rows = 0u,
                     .merged = false,
+                    .top_exit = !self_loop && wf_inl_has(sp->hdr_exits, t),
                 };
                 sp->block_loops[t] = lid;
                 dst = v;
@@ -1614,21 +1621,34 @@ static void wf_inl_look_at_spec(WfInlBody* b, uint32_t u)
             }
             const uint32_t raw = block->inst_count;
             const uint32_t kept = (raw > known_cnt ? raw - known_cnt : 0u) + call_w;
-            for (uint32_t gi = sp->state_gen[u]; gi != 0u; gi = sp->gen_parent[gi])
+            for (uint32_t gi = sp->state_gen[u]; gi != 0u && !wf_inl_has(sp->dead, u); gi = sp->gen_parent[gi])
             {
-                WfInlLoopInst* const L = &sp->loops[sp->gen_loop[gi]];
+                const uint32_t lid = sp->gen_loop[gi];
+                WfInlLoopInst* const L = &sp->loops[lid];
                 L->kept_rows += kept;
                 L->raw_rows += raw;
+                if (!L->merged && (L->kept_rows > BUSTER_WF_INL_UNROLL_ROWS || L->raw_rows > BUSTER_WF_INL_UNROLL_RAW))
+                {
+                    wf_inl_collapse(s, sp, g, lid, NULL, NULL, NULL);
+                }
             }
         }
         const bool is_ways = first ? next_bb == BUSTER_WF_INL_WAYS
                                    : s->next[u] == BUSTER_WF_INL_WAYS || (s->next[u] < BUSTER_WF_INL_STOP && next_bb != sp->state_block[s->next[u]]);
-        if (is_ways && sp->state_gen[u] != 0u && wf_inl_has(sp->hdr_exits, k))
+        if (!wf_inl_has(sp->dead, u) && sp->state_gen[u] != 0u)
         {
             const uint32_t lid = sp->gen_loop[sp->state_gen[u]];
-            if (!sp->loops[lid].merged)
+            const WfInlLoopInst* const L = &sp->loops[lid];
+            const bool over_iter = !L->merged && k == L->hdr && L->iters > BUSTER_WF_INL_UNROLL_ITERS &&
+                                   (is_ways || (next_bb < BUSTER_WF_INL_STOP && wf_inl_block_in_loop(sp, next_bb, k)));
+            const bool unknown_exit = is_ways && wf_inl_has(sp->hdr_exits, k) && !L->merged;
+            if (over_iter)
             {
-                const bool at_hdr = k == sp->loops[lid].hdr;
+                wf_inl_collapse(s, sp, g, lid, NULL, NULL, NULL);
+            }
+            else if (unknown_exit)
+            {
+                const bool at_hdr = k == L->hdr;
                 wf_inl_collapse(s, sp, g, lid, at_hdr ? NULL : known, at_hdr ? NULL : address, at_hdr ? NULL : values);
             }
         }
