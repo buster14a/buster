@@ -4446,11 +4446,14 @@ static inline uint32_t wf_if_operator_len(const uint8_t* s, uint32_t i, uint32_t
 BUSTER_WF_WARM_FE
 static uint32_t wf_if_dead_call_end(WfEngine* eng, const uint8_t* s, uint32_t i, uint32_t name_end, uint32_t open, uint32_t n)
 {
+    // `__has_include_next(<stddef.h>)` is the most frequent of these: a name that starts as the queries do is looked up as one first.
+    const bool query = name_end - i > 8u && s[i] == '_' && s[i + 2u] == 'h' && s[i + 5u] == '_';
+    uint32_t end = query ? wf_if_dead_query_cold(eng, s, i, n) : 0u;
     uint32_t args = 0u;
     uint32_t at = open;
     uint32_t arg = 0u;
     uint32_t arg_end = 0u;
-    bool more = true;
+    bool more = end == 0u;
     while (more)
     {
         arg = wf_if_skip_ws(s, at + 1u, n);
@@ -4459,12 +4462,14 @@ static uint32_t wf_if_dead_call_end(WfEngine* eng, const uint8_t* s, uint32_t i,
         args += 1u;
         more = at < n && s[at] == ',';
     }
-    uint32_t end = 0u;
-    if (at < n && s[at] == ')' && wf_pp_if_call_has_form(eng, s + i, name_end - i, args, s + arg, arg_end - arg))
+    if (end != 0u)
+    {
+    }
+    else if (at < n && s[at] == ')' && wf_pp_if_call_has_form(eng, s + i, name_end - i, args, s + arg, arg_end - arg))
     {
         end = at + 1u;
     }
-    else
+    else if (!query)
     {
         end = wf_if_dead_query_cold(eng, s, i, n);
     }
