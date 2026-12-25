@@ -57,7 +57,9 @@ build/sandbox --self-test
 It has namespaces of its own, a root with the paths that `--read` and `--write` name, `/proc`, a few devices and its own `/tmp`,
 no network, no capability, and only the variables of `--set`. All of its processes end with the command, after `--seconds`, or
 when they hold more than `--memory` MiB together. That is looked at 50 times a second, so a program can go over it for a
-moment. The self-test tries what it has to prevent. It needs user namespaces, which Ubuntu gives only to root.
+moment. It can't make a user namespace, in which it would have capabilities again: the kernel's limit for them is 0 in there. A
+program that tries is told "not permitted", by a filter of system calls, as the limit's own error stops Firefox's debug build.
+The self-test tries what it has to prevent, and the limit without the filter. It needs user namespaces, which Ubuntu gives only to root.
 Even root sees no more in there than any user may read, so another user's private folder can't be given.
 
 ## The packages

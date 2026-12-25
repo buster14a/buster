@@ -4,7 +4,7 @@
 // docs/commands/check-linked.md):
 //
 //   sandbox [--read PATH[:AS]]... [--write PATH[:AS]]... [--folder PATH] [--set NAME=VALUE]... [--seconds N] [--memory MIB]
-//           [--processes N] [--file MIB] -- COMMAND [ARGUMENT...]
+//           [--processes N] [--file MIB] [--filter 0] -- COMMAND [ARGUMENT...]
 //   sandbox --self-test
 //
 // The program gets user, mount, process, network and IPC namespaces of its own. Its root has the paths that are named, those
@@ -12,6 +12,10 @@
 // a loopback that is up, no capability, no way to gain one, and only the variables that --set gives beside PATH, HOME and
 // LC_ALL. All of its processes end with the command, at --seconds (60), or when they hold more than --memory (4096)
 // together, which is looked at 50 times a second.
+//
+// It can't make a user namespace, in which it would have capabilities again: the kernel's limit is 0 in there. A program that
+// tries is told "not permitted", as where only root may: Firefox's debug build stops at the limit's own error. Only that
+// answer comes from a filter of system calls, which --filter 0 leaves out for the self-test.
 //
 // It exits as the command does, with 128 and the signal's number where one ended it, or with
 #define BUSTER_SANDBOX_TIME 124   // the command took too long,
@@ -22,12 +26,18 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/audit.h>
 #include <linux/capability.h>
+#include <linux/filter.h>
 #include <linux/mount.h>
+#include <linux/seccomp.h>
+#include <pthread.h>
 #include <sched.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdarg.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -77,6 +87,7 @@ struct Sandbox
     uint64_t memory_mib;
     uint64_t processes;
     uint64_t file_mib;
+    bool unfiltered;
 };
 
 __attribute__((format(printf, 1, 2), noreturn)) static void sandbox_die(const char* format, ...)
@@ -219,6 +230,32 @@ static void sandbox_drop(void)
     errno = 0;
 }
 
+// The answers to a program that wants a user namespace. clone3 has its flags in memory, which a filter can't read: it isn't
+// there, and the C library takes clone instead. So are the calls of the two 32-bit interfaces, which have other numbers.
+static void sandbox_filter(void)
+{
+    enum
+    {
+        X32 = 0x40000000,
+    };
+    static struct sock_filter steps[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 0, 7),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+        BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, X32, 5, 0),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_clone3, 4, 0),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_clone, 1, 0),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_unshare, 0, 4),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0])),
+        BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, CLONE_NEWUSER, 1, 2),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+    const struct sock_fprog program = { .len = sizeof(steps) / sizeof(steps[0]), .filter = steps };
+    sandbox_expect(prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) == 0, "setting the filter of system calls");
+}
+
 static int sandbox_exit_status(int status)
 {
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
@@ -234,6 +271,10 @@ __attribute__((noreturn)) static void sandbox_first(Sandbox* sandbox)
     sandbox_limit(RLIMIT_FSIZE, sandbox->file_mib << 20);
     sandbox_limit(RLIMIT_NPROC, sandbox->processes);
     sandbox_drop();
+    if (!sandbox->unfiltered)
+    {
+        sandbox_filter();
+    }
     const pid_t command = fork();
     sandbox_expect(command >= 0, "starting the command");
     if (command == 0)
@@ -414,6 +455,10 @@ static bool sandbox_parse(Sandbox* sandbox, int count, char** arguments)
         {
             sandbox->file_mib = sandbox_number(value);
         }
+        else if (value != NULL && strcmp(option, "--filter") == 0 && strcmp(value, "0") == 0)
+        {
+            sandbox->unfiltered = true;
+        }
         else
         {
             known = false;
@@ -427,6 +472,34 @@ static bool sandbox_parse(Sandbox* sandbox, int count, char** arguments)
 // The self-test: this program tries, inside a sandbox, what one has to prevent. Each attempt exits with 0 where it was
 // prevented, and with 1 where it succeeded.
 // ---------------------------------------------------------------------------
+
+// Whether each of the three ways to a user namespace, alone and with a mount namespace, fails, and with the error that it should.
+static bool sandbox_no_user_namespace(int error, int clone3_error)
+{
+    bool result = true;
+    for (uint32_t i = 0; i < 6; i += 1)
+    {
+        const uint64_t flags = CLONE_NEWUSER | (i % 2 != 0 ? CLONE_NEWNS : 0);
+        // struct clone_args: the flags come first and the signal is the fifth.
+        uint64_t wanted[8] = { flags, 0, 0, 0, SIGCHLD };
+        errno = 0;
+        const long made = i / 2 == 0 ? unshare((int)flags) : i / 2 == 1 ? syscall(SYS_clone, flags | SIGCHLD, 0, 0, 0, 0) : syscall(SYS_clone3, wanted, sizeof(wanted));
+        const int said = errno;
+        if (made == 0 && i / 2 != 0)
+        {
+            // The new process, in a namespace that it shouldn't have.
+            _exit(0);
+        }
+        result = result && made == -1 && said == (i / 2 == 2 ? clone3_error : error);
+    }
+    return result;
+}
+
+static void* sandbox_thread(void* argument)
+{
+    __atomic_add_fetch((uint32_t*)argument, 1, __ATOMIC_SEQ_CST);
+    return NULL;
+}
 
 static int sandbox_try(const char* what, const char* outside)
 {
@@ -454,6 +527,34 @@ static int sandbox_try(const char* what, const char* outside)
     {
         const bool plain = getuid() == 1000 && prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) == 1;
         result = plain && mount("tmpfs", "/tmp", "tmpfs", 0, NULL) != 0 && setuid(0) != 0 && unshare(CLONE_NEWUSER) != 0 ? 0 : 1;
+    }
+    else if (strcmp(what, "namespaces") == 0)
+    {
+        result = sandbox_no_user_namespace(EPERM, ENOSYS) ? 0 : 1;
+    }
+    else if (strcmp(what, "kernel") == 0)
+    {
+        // Without the filter: the limit alone prevents it.
+        result = sandbox_no_user_namespace(ENOSPC, ENOSPC) ? 0 : 1;
+    }
+    else if (strcmp(what, "threads") == 0)
+    {
+        // What a program may do goes on working: a thread, a process, and one that starts another program.
+        uint32_t ran = 0;
+        pthread_t thread;
+        int status = 1;
+        const bool threaded = pthread_create(&thread, NULL, sandbox_thread, &ran) == 0 && pthread_join(thread, NULL) == 0 && ran == 1;
+        const pid_t child = fork();
+        if (child == 0)
+        {
+            _exit(3);
+        }
+        const bool forked = child > 0 && waitpid(child, &status, 0) == child && sandbox_exit_status(status) == 3;
+        char* again[] = { (char*)"/sandbox", (char*)"--try", (char*)"signal", (char*)"", NULL };
+        char* none[] = { NULL };
+        pid_t started = -1;
+        const bool spawned = posix_spawn(&started, again[0], NULL, NULL, again, none) == 0 && waitpid(started, &status, 0) == started && sandbox_exit_status(status) == 128 + SIGSEGV;
+        result = threaded && forked && spawned ? 0 : 1;
     }
     else if (strcmp(what, "processes") == 0)
     {
@@ -539,7 +640,8 @@ static int sandbox_self_test(void)
         { "network", "--seconds", "20", 0 }, { "outside", "--seconds", "20", 0 },         { "write", "--seconds", "20", 0 },
         { "privileges", "--seconds", "20", 0 }, { "processes", "--seconds", "20", 0 },     { "memory", "--memory", "100", BUSTER_SANDBOX_MEMORY },
         { "memory", "--memory", "2000", 1 }, { "time", "--seconds", "1", BUSTER_SANDBOX_TIME }, { "leave", "--seconds", "20", 7 },
-        { "signal", "--seconds", "20", 128 + SIGSEGV }, { "nothing", "--seconds", "20", 1 },
+        { "signal", "--seconds", "20", 128 + SIGSEGV }, { "nothing", "--seconds", "20", 1 }, { "namespaces", "--seconds", "20", 0 },
+        { "kernel", "--filter", "0", 0 }, { "namespaces", "--filter", "0", 1 }, { "threads", "--seconds", "20", 0 },
     };
     uint32_t failures = 0;
     for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
@@ -605,7 +707,7 @@ int main(int count, char** arguments)
     }
     else
     {
-        fputs("usage: sandbox [--read PATH[:AS]]... [--write PATH[:AS]]... [--folder PATH] [--set NAME=VALUE]... [--seconds N] [--memory MIB] [--processes N] [--file MIB] -- COMMAND [ARGUMENT...]\n"
+        fputs("usage: sandbox [--read PATH[:AS]]... [--write PATH[:AS]]... [--folder PATH] [--set NAME=VALUE]... [--seconds N] [--memory MIB] [--processes N] [--file MIB] [--filter 0] -- COMMAND [ARGUMENT...]\n"
               "       sandbox --self-test\n",
               stderr);
     }
