@@ -339,7 +339,7 @@ static __attribute__((noinline)) uint32_t wf_b2_loop_behind_many(const uint32_t*
 // Finds the loops of a function that has an edge, in one sweep over the reverse post-order from the last block to the first (#5620).
 // INNER gets the innermost loop of the block at each place, PARENT the loop around each loop and COUNT the number of its blocks
 // with those of the loops inside it. INNER has a place behind the last block's, for a successor that a block doesn't have, and the
-// other two have one more behind that. PARENT and COUNT are zero before.
+// other two have one more behind that. All three are zero before: a jump back reads its header's place in INNER ahead of time, and drops it.
 //
 // The blocks go one by one, not as vectors: a block's loop comes from its successors' loops, and 78% of the blocks of sqlite3.c's and
 // radlink's functions with loops have a successor right behind them.
@@ -353,7 +353,6 @@ static bool wf_b2_sweep_loops(const WfOptFunc* fn, const uint32_t* restrict rpo_
     const WfOptBlock* const restrict blocks = fn->blocks;
     const uint32_t* const restrict succs = fn->succs;
     bool ok = true;
-    inner[rpo_count] = 0u;
     BUSTER_B2_ORDER_NOVEC
     for (uint32_t ri = rpo_count; ri > 0u && ok;)
     {
@@ -439,7 +438,7 @@ static __attribute__((noinline)) bool wf_b2_compute_exact_loop_depth(WfOptIrAren
             uint32_t* const parent = slab;
             uint32_t* const count = slab + words;
             uint32_t* const inner = slab + words * 2u;
-            memset(slab, 0, words * 2u * sizeof(uint32_t));
+            memset(slab, 0, words * 3u * sizeof(uint32_t));
             swept = wf_b2_sweep_loops(fn, rpo_order, rpo_num, rpo_count, inner, parent, count);
             if (swept)
             {

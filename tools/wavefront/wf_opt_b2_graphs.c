@@ -123,7 +123,7 @@ static bool b2g_check(WfOptIrArena* scratch, const B2Graph* g, bool* loops, bool
     const uint32_t nb = g->fn.block_count;
     uint32_t order[BUSTER_B2G_BLOCKS];
     uint32_t place[BUSTER_B2G_BLOCKS];
-    uint32_t inner[BUSTER_B2G_BLOCKS + 1u];
+    uint32_t inner[BUSTER_B2G_BLOCKS + 1u] = { 0u };
     uint32_t parent[BUSTER_B2G_BLOCKS + 2u] = { 0u };
     uint32_t count[BUSTER_B2G_BLOCKS + 2u] = { 0u };
     uint32_t succs[BUSTER_B2G_BLOCKS] = { 0u };
