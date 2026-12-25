@@ -555,6 +555,17 @@ unless its size stands behind it, as in `5 (8 bytes)`: an object of the wrong si
   their ten values and the other side of every call are in `tests/wavefront/sema/convert.c`, so the driver sees no value to
   fold and no callee of its own. The answer has a checksum for each source, then one for each destination, so a wrong pair shows
   in both halves. `convert.c`'s first comment says how to print the values behind them.
+- **The binary operators** are in `into`, all 16 of them, with the operand on either side, and a variable or a literal on the
+  other. They take the place of the typed trace that #6089's design had at first. So the operands also stand as
+  `buster-wf-cc`'s shortcuts read them: a local variable, and a member behind a local pointer. What each result says about
+  its type (`O_INTEGER`, `O_FLOATING` and `O_TYPE` in `convert.h`):
+  - **An integer `r`** is taken in 128 bits, with `~r / 3u`, `~r / 3ul`, `r / 3u` and `r / 3ul`. Either `r` or `~r` is negative,
+    so the five numbers are different for each of the six promoted types, whatever `r` is. `convert` has the same numbers for
+    its expressions, each in a function of its own, because some of them have side effects.
+  - **A floating `r`** goes into a `long double`, which holds it exactly, with `(r * 0 + 1) / 3`. That is another number in
+    each floating type, but none if `r` is infinite or no number. So a program ends with 3 if one of its operations has no
+    finite result for any of its ten values.
+  - **`_Generic`** says which type the expression is declared to have.
 - **After a fix,** delete the lines of the cells that are right now. `wf_sema --list DRIVER EXPECTED PICKS KNOWN CLANG` prints them
   with `right` for an answer, and new wrong cells with `?` for the issue and the slice.
 - **A new wrong cell** needs a fix, or an issue and a line. No fix may turn an accepted, right cell into a refusal without one.
