@@ -23,7 +23,7 @@ The first failure is an object's verdict. In the order they are checked:
 | Rule | What it wants |
 | --- | --- |
 | `file`, `section` | A relocatable x86-64 ELF file; sections inside it that share no byte; whole table entries; one `.text`, executable and not writable; a `.note.GNU-stack` |
-| `symbol` | Names, sections and sizes inside what they refer to; local symbols first; one global symbol a name; thread-local ones in thread-local sections |
+| `symbol` | Names, sections and sizes inside what they refer to; local symbols first; one global symbol a name; thread-local ones in thread-local sections; no undefined object that no relocation names (#6318) |
 | `relocation` | A known type, an existing symbol, a field inside its section that no other one shares; a thread-local type for a thread-local symbol |
 | `function`, `decode` | Functions that don't overlap and hold whole instructions; every byte of `.text` in an instruction or a jump table; only filler between functions |
 | `reloc-field` | A relocation on an operand's field of its width, relative to `%rip` or not as its type says |
@@ -479,6 +479,15 @@ placements read 0.999 to 1.003 on SQLite and 0.999 to 1.005 on `lvm.c`.
   (`wf_fail_expected_semi_cold`); a block-scope object of a struct or union type with no body; `sizeof` or
   `_Alignof` of one (`wf_sizeof_struct_cold`); a function definition at block scope, prototype or old-style
   (`wf_local_fn_def_check_cold`, #5858): GNU C's nested functions aren't supported.
+- **Incomplete types** (`wf_ty_is_incomplete`, C17 6.2.5p22): a struct or union without a body can't be the type of a
+  member, an element, an object, a value that is copied, passed or returned, or of a definition's parameter or result,
+  and nothing steps over it, asks for its size or takes a member of it. `void` can't be the type of an object, a
+  member, an element or a parameter, but alone it says that there are none, also through a typedef. `buster-wf-cc`
+  compiles functions in batches, so a type that gets its body in the same batch counts as complete (#6172). An object
+  at file scope may get its type later: it has its place at the unit's end (`wf_place_late_objects_cold`, 6.9.2p2),
+  and an array that never gets a size has one element. Not refused yet: an incomplete `enum`, a call that returns an
+  incomplete type, and an array without a size in `sizeof`, as an element, or as a member that isn't last, since its
+  type is the same as `int a[0]`'s.
 
 The `;` check exposed #5794: a cast to a pointer to a function returning a function pointer (SQLite's `unixDlSym`)
 was not parsed, and the assignment stored an uninitialized register (`main`'s compiler segfaulted at `.load`).

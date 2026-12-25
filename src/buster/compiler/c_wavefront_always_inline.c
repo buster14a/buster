@@ -672,9 +672,9 @@ static WfBind wf_ai_argument(WfEngine* eng, const WfAlwaysInline* st, const WfAl
             wf_maybe_flush_mops(eng);
             if (is_struct)
             {
-                if ((vty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) != BUSTER_WF_TY_STRUCT && !wf_ty_is_complex(eng, pty))
+                if (!wf_ty_is_complex(eng, pty) && wf_arg_is_member(eng, pty, vty))
                 {
-                    wf_fail_cold(eng, "an argument's type is incompatible with its structure or vector parameter");
+                    v = wf_transparent_union_cold(eng, v, pty);
                 }
                 if (wf_ty_is_complex(eng, pty))
                 {

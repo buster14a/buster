@@ -135,6 +135,15 @@ which `link-foreign` applies to the section maps after a captured write (#5397:
 before that, `--incremental` gave `.text` atoms' slack to `.init_array` atoms,
 and the patches wrote other atoms' addresses).
 
+A reference that an edit brings is patched in place only if a full link would take
+it and the output has what it reads (`daemon_fixup_fits`, #5885): the writer's own
+rule says whether anything can relocate it (`executable_is_refused`), and the
+capture which symbols have a stub or a GOT slot. A TLS pair isn't known by its
+dialect, so an access that reads one is patched only in an atom that had it.
+Otherwise the daemon links in full, and refuses what a fresh link refuses. A new
+kind of fixup, or a new thing that a full link makes for one, needs its case there
+and a row in the test's `daemon_test_references`.
+
 **`--incremental`** leaves slack after the sections that may grow, so that the
 daemon patches an edit that changes their size instead of relinking. A slot is
 the section's size and a quarter of it, at least 256 bytes for `.text` and 64

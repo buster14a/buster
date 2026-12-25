@@ -156,7 +156,7 @@ static uint32_t cxx_spell_for_string(const WfEngine* eng, const WfPpTok* token, 
     {
         n = wf_pp_spell_tok_cold(eng, token, out, capacity);
     }
-    if (token->kind == WF_TOK_PP_NUMBER)
+    if (token->kind == WF_TOK_PP_NUMBER || (token->kind == WF_TOK_SPELL && out[0] == '.'))
     {
         cxx_number_restore(out, n);
     }
