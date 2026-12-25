@@ -41,8 +41,7 @@ outside tools/dco/dco.c tools/wavefront/wf_driver.c tools/wavefront/wf_mops.c to
         tools/wavefront/wf_opt_b2_exec_loops.c tools/wavefront/wf_opt_b2_exec_wide.c tools/wavefront/wf_opt_b2_exec_vec.c \
         tools/wavefront/wf_opt_b2_exec_mask.c tools/wavefront/wf_opt_b2_exec_mem.c tools/wavefront/wf_opt_b2_native_as.c tools/wavefront/wf_opt_b2_exec_homes.c tools/wavefront/wf_opt_b2_faults.c \
         tools/wavefront/wf_opt_b2_native.c tools/wavefront/wf_opt_finalize.c tools/wavefront/wf_opt_enc_test.c \
-        tools/wavefront/wf_opt_enc_vec_cases.c tools/wavefront/wf_opt_objsem.c tools/wavefront/wf_opt_b2_exec_arith.c \
-        tools/wavefront/wf_opt_vec_division.c
+        tools/wavefront/wf_opt_enc_vec_cases.c tools/wavefront/wf_opt_objsem.c
 
 # ---------------------------------------------------------------------------------------------------------------------
 area base
