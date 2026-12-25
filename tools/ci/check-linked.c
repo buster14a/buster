@@ -575,7 +575,7 @@ static void linked_check_fields(Linked* linked)
     }
     const char* log = linked_text("%s/fields.log", linked->work);
     const int status = made ? linked_run(&words, NULL, log, NULL) : 1;
-    const char* line = linked_ask(linked_text("grep -m 1 'contents:' '%s' | sed 's/^ *[^:]*: //; s/ (.*skipped/, skipped/; s/)$//'", log));
+    const char* line = linked_ask(linked_text("grep -m 1 'contents:' '%s' | sed 's/^ *[^:]*: //; s/ (\\([0-9]* debug sections with [0-9]* fields\\), .*skipped/, \\1, skipped/; s/ (.*skipped/, skipped/; s/)$//'", log));
     linked_say(linked, "fields", status == 0 && same && made, "%s%s%s", line, strips ? "; without -s the same program" : "", !same ? "; buster-ld wrote other bytes with --trace" : !made ? "; no link without -s" : "");
     if (status != 0)
     {

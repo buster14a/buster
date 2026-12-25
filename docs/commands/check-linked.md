@@ -31,13 +31,11 @@ Each has a line in what it prints. The first four have to pass.
 
 | | |
 | --- | --- |
-| **fields** | The relocated fields, by [`test-foreign-corpus --output`](foreign-corpus.md). With `-s` in the response file, the same linker makes a twin without it. Both have to have the same program headers and the same bytes in every segment, but for the section table with its three fields in the ELF header, and the build ID, which is a hash of the file. The twin's fields are checked then. wild has the section table inside the first segment, so its bytes don't count either |
+| **fields** | The relocated fields, those of debug sections included, by [`test-foreign-corpus --output`](foreign-corpus.md). With `-s` in the response file, the same linker makes a twin without it. Both have to have the same program headers and the same bytes in every segment, but for the section table with its three fields in the ELF header, and the build ID, which is a hash of the file. The twin's fields are checked then. wild has the section table inside the first segment, so its bytes don't count either |
 | **names** | Beside lld's output: the same needed libraries, and the exported names with their versions, of which one in 10,000 may be missing. Each linker keeps its own copy of a COMDAT group, with the vague names that only that copy brings. More exported names, and undefined ones that are missing, are counted |
 | **isolated** | The linker writes the same bytes in a sandbox with nothing but the link's folder, itself and its libraries |
 | **starts** | The program starts, or the library loads with all of its names (`RTLD_NOW`) |
 | **works** | A small piece of work where that needs no display: Clang compiles a function, Godot runs a script, ClickHouse answers a query, PyTorch and TensorFlow answer a call. Blender, Firefox and LibreOffice need more than the suite has, so nothing is asked of them |
-
-Debug information isn't among the checked fields.
 
 **What a program loads** comes from the link's own folder, but for the C and C++ libraries, which come from the packages, as they
 have to fit the loader. Names that neither has get stand-ins: functions that return 0, allocators that call `malloc`, and

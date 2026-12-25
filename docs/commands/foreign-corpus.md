@@ -100,6 +100,12 @@ from another library, a symbol of a name that no file defines, a longer data
 symbol, a relative relocation left out, a slot for another import, and a wrong
 value in the first checked field of each kind.
 
+**Debug sections** are checked in full, whatever order a linker gives them. An object's `.debug_info` is where the output has a
+unit of its size with the same bytes, and its fields say where the object's other parts are. Then an address has to reach
+its symbol, where that has a sure place, an offset the same object's part of the other section, and one into merged
+strings the same string. Nothing else may be in those sections. Of a COMDAT group's copies (`-g3`'s `.debug_macro`) lld,
+auld and `buster-ld` keep one and write 0 for the others, and mold, wild and bald keep all.
+
 **In the kinds that the contents check skips** a wrong value has to change what a program of the corpus does, in its status or
 what it prints: for a thread-local field, one to a merged string or constant, and one to a name without one definition.
 

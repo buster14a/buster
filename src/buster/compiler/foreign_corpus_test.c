@@ -447,6 +447,11 @@ static bool foreign_corpus_synthesized(const char* name)
     return result;
 }
 
+enum
+{
+    FOREIGN_CORPUS_NOTICED = 16,
+};
+
 typedef struct ForeignCorpus ForeignCorpus;
 struct ForeignCorpus
 {
@@ -463,7 +468,7 @@ struct ForeignCorpus
     char objects[FOREIGN_CORPUS_KINDS][RUNTIME_OBJECTS][BUSTER_FOREIGN_TEST_PATH_BYTES];
     ForeignTestTally tally;
     // By the kind of field, in how many programs a wrong value in a skipped one showed (foreign_corpus_planted_skips).
-    uint32_t noticed[8];
+    uint32_t noticed[FOREIGN_CORPUS_NOTICED];
     uint32_t jobs;
     Arena* arena;
 };
@@ -880,7 +885,7 @@ static bool foreign_corpus_build_library(ForeignCorpus* corpus, const ForeignCor
 // without a sure place, and those to names without one definition. For each kind that the program has, a wrong value in one
 // of its fields has to change what the program does, in its first run: its status, or what it prints. So a kind that no
 // program of the corpus would notice shows. `good` is link-foreign's program, whose fields `coverage` lists.
-_Static_assert(FOREIGN_CORPUS_FIELD_KINDS <= 8, "a count for each kind");
+_Static_assert(FOREIGN_CORPUS_FIELD_KINDS <= FOREIGN_CORPUS_NOTICED, "a count for each kind");
 
 static void foreign_corpus_planted_skips(ForeignCorpus* corpus, const ForeignCorpusProgram* program, const char* base, String8 good, const ForeignCorpusCoverage* coverage, const char* detail)
 {
@@ -890,7 +895,7 @@ static void foreign_corpus_planted_skips(ForeignCorpus* corpus, const ForeignCor
     snprintf(place, sizeof(place), "%s/planted", base);
     snprintf(path, sizeof(path), "%s/program", place);
     const bool made = mkdir(place, 0755) == 0;
-    for (uint32_t kind = FOREIGN_CORPUS_FIELDS; made && kind < FOREIGN_CORPUS_FIELD_KINDS; kind += 1)
+    for (uint32_t kind = FOREIGN_CORPUS_FIELDS; made && kind < FOREIGN_CORPUS_FIELD_DEBUG_SKIPPED; kind += 1)
     {
         const uint64_t mark = arena->length;
         const uint64_t count = coverage->kinds[kind] < FOREIGN_CORPUS_SKIPPED ? coverage->kinds[kind] : FOREIGN_CORPUS_SKIPPED;
@@ -1117,7 +1122,9 @@ static void foreign_corpus_kind(ForeignCorpus* corpus, const ForeignCorpusProgra
             const ForeignCorpusCoverage coverage = foreign_corpus_expect_contents(corpus, &image, inputs_loaded, linkers[l], what);
             if (l == 0)
             {
-                foreign_corpus_planted_contents(corpus, files[0], inputs_loaded, &coverage, 1u << FOREIGN_CORPUS_FIELD_DIRECT, what);
+                const bool debug = program->flags[0] != 0 && strncmp(program->flags[0], "-gdwarf", 7) == 0;
+                const uint32_t debug_kinds = 1u << FOREIGN_CORPUS_FIELD_DEBUG_ADDRESS | 1u << FOREIGN_CORPUS_FIELD_DEBUG_PLACE | 1u << FOREIGN_CORPUS_FIELD_DEBUG_STRING;
+                foreign_corpus_planted_contents(corpus, files[0], inputs_loaded, &coverage, 1u << FOREIGN_CORPUS_FIELD_DIRECT | (debug ? debug_kinds : 0), what);
                 if (runnable && kind == FOREIGN_CORPUS_PIE)
                 {
                     foreign_corpus_planted_skips(corpus, program, base, files[0], &coverage, what);
@@ -1541,6 +1548,8 @@ static void foreign_corpus_suite_link(ForeignCorpus* corpus, const char* folder,
         snprintf(log, sizeof(log), "%s.link", output);
         // Only lld's --trace is evidence of what it loaded, and wild takes the option for one with a value.
         const bool lld = strstr(corpus->linkers[l], "lld") != 0;
+        // lld's, and those of the linkers made from it, auld and bald.
+        const bool redirects = lld || strcmp(corpus->linkers[l], "auld") == 0 || strcmp(corpus->linkers[l], "bald") == 0;
         char* arguments[] = {
             (char*)corpus->linkers[l], response, (char*)"-o", output, lld ? (char*)"--trace" : 0, 0,
         };
@@ -1554,8 +1563,6 @@ static void foreign_corpus_suite_link(ForeignCorpus* corpus, const char* folder,
             const String8 file = foreign_corpus_map(output);
             ForeignCorpusLoaded files = lld ? foreign_corpus_loaded(trace, folder, arena) : (ForeignCorpusLoaded){ 0 };
             foreign_corpus_line(folder, &files, arena);
-            // lld's, and those of the linkers made from it, auld and bald.
-            const bool redirects = lld || strcmp(corpus->linkers[l], "auld") == 0 || strcmp(corpus->linkers[l], "bald") == 0;
             files.wraps_defined = redirects;
             our_files.wraps_defined = redirects;
             const DynamicTestImage theirs = foreign_corpus_image(file);
@@ -1850,6 +1857,7 @@ static int run_foreign_corpus_tests(int argc, char** argv)
             .name = "c-fixture",
             .sources = { "corpus_main.c", "corpus_counter.c" },
             .archived = { "corpus_names.c", "corpus_scale.c", "corpus_unused.c" },
+            .flags = { "-gdwarf-4" },
             .libraries = { "-lm" },
             .runs = {
                 { .input = "a line of input\n" },
@@ -1862,6 +1870,7 @@ static int run_foreign_corpus_tests(int argc, char** argv)
             .name = "cxx-fixture",
             .cxx = true,
             .sources = { "corpus_shapes.cpp", "corpus_throw.cpp" },
+            .flags = { "-gdwarf-5" },
             .runs = {
                 { .arguments = { 0 } },
                 { .arguments = { "x", "y" } },
