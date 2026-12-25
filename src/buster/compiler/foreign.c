@@ -9024,10 +9024,10 @@ static bool foreign_begin(Foreign* foreign, const ForeignCommand* command, uint3
 // The most a compressed section adds to its object's weight: DWARF32's reach, past which the link refuses it.
 #define BUSTER_FOREIGN_WEIGHT_SECTION_BYTES (1ull << 32)
 // The archives' symbol indexes, for the choice of the lanes (docs/foreign-driver.md, "The default lanes"): from how many bytes
-// of them on they count, all of a link's together, and what a byte counts then, in bytes of objects. The least pays for six
-// lanes at once, as two to four are slower than one for a link that loads little of its archives.
-#define BUSTER_FOREIGN_INDEX_LEAST (200ull << 10)
-#define BUSTER_FOREIGN_INDEX_WEIGHT 90
+// of them on they count, all of a link's together, and what a byte counts then, in bytes of objects. The least pays for all
+// lanes at once: a link that loads little of its archives is slower on a few lanes than on one.
+#define BUSTER_FOREIGN_INDEX_LEAST (3ull << 20)
+#define BUSTER_FOREIGN_INDEX_WEIGHT 7
 
 // An object's bytes with each SHF_COMPRESSED section at its decompressed size (its Elf64_Chdr's ch_size) where that is
 // the larger: what the link has to read, decompress and write (#5847). `bytes` are a FOREIGN_KIND_OBJECT's, of which

@@ -3098,9 +3098,9 @@ static void foreign_driver_test_archive_weight(ForeignTestTally* tally)
         { .name = "an index under --whole-archive", .headers = { "/", "a.o/" }, .sizes = { INDEX, MEMBER }, .flags = BUSTER_FOREIGN_INPUT_WHOLE_ARCHIVE, .all = true },
         { .name = "a lone object", .headers = { "/", "a.o/" }, .sizes = { INDEX, MEMBER }, .lone = true, .all = true },
     };
-    // Small indexes, as static hello's 111 KB, leave a link on one lane, and the first that count take it to six.
-    foreign_test_expect(tally, foreign_driver_lanes(foreign_index_weight(BUSTER_FOREIGN_INDEX_LEAST - 1), 8) == 1 && foreign_driver_lanes(foreign_index_weight(BUSTER_FOREIGN_INDEX_LEAST), 8) == 6,
-                        "archives' indexes pay for no lane or for six", "weight");
+    // Small indexes, as static hello's 111 KB, leave a link on one lane, and the first that count take it to all.
+    foreign_test_expect(tally, foreign_driver_lanes(foreign_index_weight(BUSTER_FOREIGN_INDEX_LEAST - 1), 8) == 1 && foreign_driver_lanes(foreign_index_weight(BUSTER_FOREIGN_INDEX_LEAST), BUSTER_FOREIGN_DRIVER_LANES) == BUSTER_FOREIGN_DRIVER_LANES,
+                        "archives' indexes pay for no lane or for all", "weight");
     char* const pages = mmap(0, 2 * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     const bool mapped = pages != MAP_FAILED && mprotect(pages + PAGE, PAGE, PROT_NONE) == 0;
     foreign_test_expect(tally, mapped, "map the weighed archive", "weight");
@@ -3142,6 +3142,9 @@ static void foreign_driver_test_archive_weight(ForeignTestTally* tally)
     }
 }
 
+// 40,000 names that begin so make an index of more than BUSTER_FOREIGN_INDEX_LEAST.
+#define BUSTER_FOREIGN_TEST_LONG_NAME "a_name_in_the_index_which_is_as_long_as_those_that_cxx_compilers_make_of_templates_"
+
 // The default lanes of a link whose code is all in one archive (#6429): one with an index that pays for lanes, over a
 // small member; and one without an index, whose member is large. Each links on the lanes that its weight pays for, more
 // than one, into its link on one lane's bytes, and runs.
@@ -3149,7 +3152,7 @@ static void foreign_driver_test_archive_lanes(ForeignTestTally* tally, const cha
 {
     static const char start[] = ".globl _start\n_start:\nmov $42,%edi\nmov $60,%eax\nsyscall\n";
     static const char* const more[2] = {
-        ".altmacro\n.macro named n\n.globl a_name_in_the_index_\\n\na_name_in_the_index_\\n:\n.byte 0\n.endm\n.data\n.set i,0\n.rept 40000\nnamed %i\n.set i,i+1\n.endr\n",
+        ".altmacro\n.macro named n\n.globl " BUSTER_FOREIGN_TEST_LONG_NAME "\\n\n" BUSTER_FOREIGN_TEST_LONG_NAME "\\n:\n.byte 0\n.endm\n.data\n.set i,0\n.rept 40000\nnamed %i\n.set i,i+1\n.endr\n",
         ".data\n.fill 3300000,1,1\n",
     };
     static const char* const names[2] = { "an index that pays for lanes", "a large archive without an index" };
