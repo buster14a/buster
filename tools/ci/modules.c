@@ -10,7 +10,8 @@
 //   modules summary [PROGRAM...]          what each module offers and uses, as the tables of docs/modules.md
 //   modules plant COUNT SEED [PROGRAM...] plants forbidden and allowed uses in the real files, in memory, and checks that
 //                                         the first are found and nothing else is
-//   modules oracle COUNT SEED [PROGRAM...] renames definitions, in memory, and compares clang's errors with the uses
+//   modules oracle COUNT SEED [PROGRAM...] renames definitions, in memory, and compares clang's errors with the uses: COUNT of
+//                                         each kind in a program, or each once if there are no more
 //   modules --self-test DIR               the same rules on a small program (tests/ci/modules), one planted case after another
 //
 //   --table FILE   another table than tools/ci/modules.txt
@@ -3395,7 +3396,6 @@ static uint32_t modules_rename(const ModulesField* field, uint32_t offer)
             {
                 const ModulesItem* const item = spots[s].item != BUSTER_MODULES_NONE ? &tree->items[spots[s].item] : NULL;
                 const bool same = item != NULL && item->kind == MODULES_MACRO && modules_expands(tree, file, line, line, item->name, 3u);
-                spots[s].matched = spots[s].matched || same;
                 matched = matched || same;
             }
             errors += inside ? 1u : 0u;
@@ -3459,7 +3459,7 @@ static bool modules_answered(pid_t child, FILE* answer)
     return good;
 }
 
-// COUNT names of each kind, renamed one at a time, four at once.
+// COUNT names of each kind, or all of them if there are no more, renamed one at a time, four at once.
 static uint32_t modules_oracle(const ModulesField* field, ModulesRandom* random, uint32_t count)
 {
     uint32_t failures = 0u;
@@ -3468,17 +3468,23 @@ static uint32_t modules_oracle(const ModulesField* field, ModulesRandom* random,
     FILE* answers[4] = { 0 };
     for (uint32_t kind = 0u; kind < MODULES_KINDS; kind += 1u)
     {
-        for (uint32_t n = 0u; n < count; n += 1u)
+        uint32_t names = 0u;
+        for (uint32_t o = 0u; o < field->name_count; o += 1u)
         {
+            names += field->names[o].kind == (ModulesKind)kind && strstr(field->names[o].name, "unnamed") == NULL ? 1u : 0u;
+        }
+        // Each once if as many are wanted, or some at random.
+        for (uint32_t n = 0u; n < (count < names ? count : names); n += 1u)
+        {
+            const uint32_t wanted = count < names ? modules_random(random, names) : n;
             uint32_t chosen = BUSTER_MODULES_NONE;
             uint32_t fitting = 0u;
             for (uint32_t o = 0u; o < field->name_count; o += 1u)
             {
-                const uint32_t offer = o;
                 if (field->names[o].kind == (ModulesKind)kind && strstr(field->names[o].name, "unnamed") == NULL)
                 {
+                    chosen = fitting == wanted ? o : chosen;
                     fitting += 1u;
-                    chosen = modules_random(random, fitting) == 0u ? offer : chosen;
                 }
             }
             if (chosen != BUSTER_MODULES_NONE)
@@ -4321,7 +4327,7 @@ static uint32_t modules_self_test(const char* directory)
     free(printed);
     fflush(stdout);
     failures += modules_prove(&table, root, false, 2u, 1u);
-    failures += modules_prove(&table, root, true, 16u, 1u);
+    failures += modules_prove(&table, root, true, UINT32_MAX, 1u); // every name
     for (uint32_t fault = 0u; fault < MODULES_FAULTS; fault += 1u)
     {
         for (uint32_t kind = 0u; kind < MODULES_KINDS; kind += 1u)
