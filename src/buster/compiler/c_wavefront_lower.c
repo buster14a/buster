@@ -29012,9 +29012,9 @@ static uint32_t wf_lower_local_decl_loop_cold(
     return stmt_semi < body_end ? stmt_semi + 1u : body_end;
 }
 
-// A local declaration; cleanup_fn is a `cleanup(fn)` attribute that began the statement (#5572), else 0.
+// A local declaration, whose specifiers may begin with attributes.
 BUSTER_WF_PRESERVE_COLD_OZ
-static uint32_t wf_lower_local_decl_attr_cold(WfEngine* eng, uint32_t p, uint32_t cleanup_fn)
+static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
 {
     uint32_t result;
     const WfTile* const tile = eng->tile;
@@ -29032,7 +29032,7 @@ static uint32_t wf_lower_local_decl_attr_cold(WfEngine* eng, uint32_t p, uint32_
     eng->decl_link_attrs = 0u;
     eng->decl_attr_mode = 0u;
     eng->decl_is_transparent = false;
-    eng->decl_cleanup_fn = cleanup_fn;
+    eng->decl_cleanup_fn = 0u;
     eng->vm_live = 0u;
     eng->vm_eval = true;
     const bool has_type = wf_parse_type_spec(eng, &dp, body_end, &base_ty, &is_static, &is_extern, &is_typedef);
@@ -29154,12 +29154,6 @@ static uint32_t wf_lower_local_decl_attr_cold(WfEngine* eng, uint32_t p, uint32_
         result = p + 1u;
     }
     return result;
-}
-
-BUSTER_WF_PRESERVE_COLD_OZ
-static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
-{
-    return wf_lower_local_decl_attr_cold(eng, p, 0u);
 }
 
 BUSTER_WF_WARM_OZ
@@ -29783,6 +29777,29 @@ static uint32_t wf_lower_break_cont_cold(WfEngine* eng, uint32_t p, uint32_t bod
     return p;
 }
 
+// Attributes that begin a statement. In front of a declaration they are among its specifiers. Returns where to go on.
+BUSTER_WF_PRESERVE_END_COLD
+static uint32_t wf_lower_stmt_attribute(WfEngine* eng, uint32_t p, uint32_t body_end)
+{
+    const WfTile* const tile = eng->tile;
+    const uint8_t* const kinds = tile->kind;
+    uint32_t behind = p;
+    while (behind + 1u < body_end && kinds[behind] == WF_TOK_KW_ATTRIBUTE && kinds[behind + 1u] == WF_TOK_LPAREN)
+    {
+        behind = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, behind + 2u, body_end, tile->paren_depth[behind + 1u]) + 1u;
+    }
+    if (behind < body_end && kinds[behind] != WF_TOK_KW_ATTRIBUTE && wf_can_start_type(eng, kinds[behind], tile->data[behind]))
+    {
+        p = wf_lower_local_decl_cold(eng, p);
+    }
+    else
+    {
+        wf_skip_attr_cold(eng, &p, body_end, NULL);
+    }
+    eng->decl_cleanup_fn = 0u;
+    return p;
+}
+
 // Outlined rare statement dispatcher (FOR/DO/SWITCH/CASE/DEFAULT/GOTO/BREAK/CONTINUE/general-decl/rare-expr-stmt).
 BUSTER_WF_PRESERVE_COLD_OZ
 static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctrl_sp)
@@ -30120,14 +30137,7 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                             {
                                 if (k == WF_TOK_KW_ATTRIBUTE)
                                 {
-                                    eng->decl_cleanup_fn = 0u;
-                                    wf_skip_attr_cold(eng, &p, body_end, NULL);
-                                    const uint32_t cleanup_fn = eng->decl_cleanup_fn;
-                                    if (BUSTER_UNLIKELY(cleanup_fn != 0u) && p < body_end && wf_can_start_type(eng, kinds[p], datas[p]))
-                                    {
-                                        p = wf_lower_local_decl_attr_cold(eng, p, cleanup_fn);
-                                    }
-                                    eng->decl_cleanup_fn = 0u;
+                                    p = wf_lower_stmt_attribute(eng, p, body_end);
                                     const uint32_t top_bd = ctrl_sp > 0u ? (uint32_t)ctrl[ctrl_sp - 1u].target_bdepth : 0u;
                                     result = ((uint64_t)((ctrl_sp << 8) | top_bd) << 32) | (uint64_t)p;
                                 }

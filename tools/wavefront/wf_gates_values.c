@@ -481,6 +481,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "asm_atomics", true },
     { "assign_operand", true },
     { "attr_cleanup", true },
+    { "attr_front", true },
     { "attr_init", true },
     { "atomic_layout", true },
     { "atomic_paths", false },

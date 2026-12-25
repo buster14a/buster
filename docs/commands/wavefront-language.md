@@ -253,6 +253,8 @@ clang's object or stop the compile with a diagnostic naming them:
   | "internal" | "protected" | "default")` goes through #5303's per-identifier visibility bits, the attribute taking
   precedence over `#pragma GCC visibility` (`wf_decl_vis`), so `visibility("default")` exports a declaration inside
   `push(hidden)`.
+- **In front of a declaration in a body** attributes are among its specifiers, as at file scope, so `aligned` and `weak` there
+  count for each declarator (`attr_front.c`). In front of a statement or behind a label they belong to that.
 - **`constructor` and `destructor`, with or without a priority**, register the function (`init_fns`); `wf_build_elf`
   writes one 8-byte `R_X86_64_64` entry per function to `.init_array`, `.fini_array` or `.init_array.N` /
   `.fini_array.N` (clang's names) with its `.rela` section; 65535 and above is the default priority, as in clang, and
