@@ -1486,6 +1486,54 @@ static int modules_macro_order(const void* a, const void* b)
     return name != 0 ? name : x->order < y->order ? -1 : x->order > y->order ? 1 : 0;
 }
 
+static int modules_item_order(const void* a, const void* b)
+{
+    const ModulesItem* const x = a;
+    const ModulesItem* const y = b;
+    const uint32_t p[3] = { x->file, x->first, UINT32_MAX - x->last };
+    const uint32_t q[3] = { y->file, y->first, UINT32_MAX - y->last };
+    int order = 0;
+    for (uint32_t i = 0u; order == 0 && i < 3u; i += 1u)
+    {
+        order = p[i] < q[i] ? -1 : p[i] > q[i] ? 1 : 0;
+    }
+    return order;
+}
+
+// The definition that a line stands in: the one around it, also for the text of a macro that is defined in a function's or a
+// structure's middle, and else the macro. BUSTER_MODULES_NONE for none.
+static uint32_t modules_item_at(const ModulesWalk* walk, uint32_t file, uint32_t line)
+{
+    uint32_t low = 0u;
+    uint32_t high = walk->item_count;
+    while (low < high)
+    {
+        const uint32_t middle = low + (high - low) / 2u;
+        const ModulesItem* const item = &walk->items[middle];
+        const bool before = item->file < file || (item->file == file && item->first <= line);
+        low = before ? middle + 1u : low;
+        high = before ? high : middle;
+    }
+    uint32_t found = BUSTER_MODULES_NONE;
+    bool more = true;
+    for (uint32_t back = 0u; more && back < 512u && back < low; back += 1u)
+    {
+        const ModulesItem* const item = &walk->items[low - 1u - back];
+        const bool around = item->file == file && item->first <= line && item->last >= line;
+        found = around && (found == BUSTER_MODULES_NONE || item->kind != MODULES_MACRO) ? low - 1u - back : found;
+        more = item->file == file && (!around || item->kind == MODULES_MACRO);
+    }
+    return found;
+}
+
+// The module of what stands in a line, by the definition around it.
+static uint32_t modules_line_module(const ModulesWalk* walk, uint32_t file, uint32_t line)
+{
+    const uint32_t item = modules_item_at(walk, file, line);
+    const uint32_t given = item != BUSTER_MODULES_NONE ? modules_given(walk->table, file, walk->items[item].name) : BUSTER_MODULES_NONE;
+    return given != BUSTER_MODULES_NONE ? given : walk->table->files[file].module;
+}
+
 // The definitions of the macro NAME among the sorted ones: the first, and behind the last one.
 static uint32_t modules_macro_range(const ModulesWalk* walk, const char* name, uint32_t* end)
 {
@@ -1568,7 +1616,7 @@ static void modules_macro_later(ModulesWalk* walk, const char* of, const Modules
 
 // The macros that the texts of macros name, and those that expansions hand over by their names. A name can have several
 // definitions. What an expansion hands over is the last one before it. What a text names is the last one before the text, whether
-// anybody expands the text or not, and any later one. But if the text's own file defines the name too, it is a parameter of the
+// anybody expands the text or not, and any later one. But if the text's own module defines the name too, it is a parameter of the
 // text by convention, as the macro of a list's rows: then a later one counts for the place that expands the text under it.
 static void modules_macro_words(ModulesWalk* walk)
 {
@@ -1594,7 +1642,7 @@ static void modules_macro_words(ModulesWalk* walk)
             while (end < stop && strcmp(walk->macros[end].name, walk->macros[i].name) == 0)
             {
                 before += walk->macros[end].order <= word->order ? 1u : 0u;
-                own = own || walk->macros[end].file == word->file;
+                own = own || (!word->handed && modules_line_module(walk, walk->macros[end].file, walk->macros[end].line) == modules_line_module(walk, word->file, word->line));
                 end += 1u;
             }
             const bool fits = !pattern || (strcmp(word->word, "*") != 0 && modules_fits(word->word, walk->macros[i].name));
@@ -1677,46 +1725,6 @@ static uint32_t modules_errors(CXTranslationUnit unit, const char* program, bool
     return errors;
 }
 
-static int modules_item_order(const void* a, const void* b)
-{
-    const ModulesItem* const x = a;
-    const ModulesItem* const y = b;
-    const uint32_t p[3] = { x->file, x->first, UINT32_MAX - x->last };
-    const uint32_t q[3] = { y->file, y->first, UINT32_MAX - y->last };
-    int order = 0;
-    for (uint32_t i = 0u; order == 0 && i < 3u; i += 1u)
-    {
-        order = p[i] < q[i] ? -1 : p[i] > q[i] ? 1 : 0;
-    }
-    return order;
-}
-
-// The definition that a line stands in: the one around it, also for the text of a macro that is defined in a function's or a
-// structure's middle, and else the macro. BUSTER_MODULES_NONE for none.
-static uint32_t modules_item_at(const ModulesWalk* walk, uint32_t file, uint32_t line)
-{
-    uint32_t low = 0u;
-    uint32_t high = walk->item_count;
-    while (low < high)
-    {
-        const uint32_t middle = low + (high - low) / 2u;
-        const ModulesItem* const item = &walk->items[middle];
-        const bool before = item->file < file || (item->file == file && item->first <= line);
-        low = before ? middle + 1u : low;
-        high = before ? high : middle;
-    }
-    uint32_t found = BUSTER_MODULES_NONE;
-    bool more = true;
-    for (uint32_t back = 0u; more && back < 512u && back < low; back += 1u)
-    {
-        const ModulesItem* const item = &walk->items[low - 1u - back];
-        const bool around = item->file == file && item->first <= line && item->last >= line;
-        found = around && (found == BUSTER_MODULES_NONE || item->kind != MODULES_MACRO) ? low - 1u - back : found;
-        more = item->file == file && (!around || item->kind == MODULES_MACRO);
-    }
-    return found;
-}
-
 static int modules_ref_order(const void* a, const void* b)
 {
     const ModulesRef* const x = a;
@@ -1735,7 +1743,6 @@ static int modules_ref_order(const void* a, const void* b)
 // declarations, the fields and enumerators, and each use once: ModulesTree reads it.
 static void modules_write(ModulesWalk* walk)
 {
-    qsort(walk->items, walk->item_count, sizeof(ModulesItem), modules_item_order);
     qsort(walk->refs, walk->ref_count, sizeof(ModulesRef), modules_ref_order);
     fprintf(walk->out, "%u %u %u\n", walk->stranger_count, walk->item_count, walk->member_count);
     for (uint32_t i = 0u; i < walk->stranger_count; i += 1u)
@@ -1793,6 +1800,7 @@ static bool modules_walk(const ModulesTable* table, const char* root, const Modu
     {
         clang_getInclusions(walk.unit, modules_included, &walk);
         clang_visitChildren(clang_getTranslationUnitCursor(walk.unit), modules_visit, &walk);
+        qsort(walk.items, walk.item_count, sizeof(ModulesItem), modules_item_order);
         modules_macro_words(&walk);
         modules_write(&walk);
     }
@@ -3799,6 +3807,8 @@ static const ModulesCase modules_cases[] = {
     { "a field behind a cast", { BUSTER_MODULES_FIRST("((Second*)state)->count") }, 1u, "first uses the field Second.count of second" },
     // A name with several definitions: which one a text means, and for whom it counts.
     { "a macro that its user defines too, but later", { { "first.c", "// top\n", "#define FIRST_ALIAS SECOND_VALUE\n" }, BUSTER_MODULES_FIRST("FIRST_ALIAS"), { "first.c", "base_inline(&state->base);\n}\n", "base_inline(&state->base);\n}\n#undef SECOND_VALUE\n#define SECOND_VALUE 99\n" } }, 1u, "first.c:6: first uses the macro SECOND_VALUE of second" },
+    { "a macro of the same file and another module that comes later", { { "modules.txt", "second.c moved_*", "second.c moved_* MOVED_*" }, { "second.c", "static int moved_function(int value)\n", "#define MOVED_ALIAS SECOND_LATE\n#define SECOND_LATE 1\nstatic int moved_function(int value)\n" } }, 1u, "base uses the macro SECOND_LATE of second" },
+    { "the same in a function that moves", { { "second.c", "    // moved\n", "#define MOVED_ALIAS SECOND_LATE\n#undef MOVED_ALIAS\n" }, { "second.c", "static int second_function(void)\n", "#define SECOND_LATE 1\nstatic int second_function(void)\n" } }, 1u, "base uses the macro SECOND_LATE of second" },
     { "a macro that its user defines before", { { "first.c", "// top\n", "#undef SECOND_VALUE\n#define SECOND_VALUE 99\n#define FIRST_ALIAS SECOND_VALUE\n" }, BUSTER_MODULES_FIRST("FIRST_ALIAS") }, 0u, NULL },
     { "a list whose rows the expanding file defines", { { "base.h", BUSTER_MODULES_BASE_END, BUSTER_MODULES_BASE_LIST BUSTER_MODULES_BASE_END }, { "first.c", "// top\n", "#define BASE_ROW(x) +(x)\n" }, BUSTER_MODULES_FIRST("BASE_LIST") }, 0u, NULL },
     { "a list whose rows another module defines", { { "base.h", BUSTER_MODULES_BASE_END, BUSTER_MODULES_BASE_LIST BUSTER_MODULES_BASE_END }, { "second.h", "#define SECOND_MACRO 3\n", "#define SECOND_MACRO 3\n#define BASE_ROW(x) +(x)\n" }, BUSTER_MODULES_FIRST("BASE_LIST") }, 1u, "first uses the macro BASE_ROW of second" },
