@@ -567,6 +567,42 @@ static int nones(long* out, int n, int one, int (*none)[0], int (*open)[], int (
     return n;
 }
 
+// The type of `?:` in an address constant: the one that both operands have in common, whichever is taken, where `(void*)0`
+// leaves it to the other one (C17 6.5.15p6). A step shows it.
+static int selected_object[8];
+static void* const selected[] = {
+    (1 ? (int*)8 : (void*)4) + 1,
+    (0 ? (void*)4 : (int*)8) + 1,
+    (1 ? (long*)8 : (char*)4) + 1,
+    (1 ? (void*)0 : (int*)8) + 1,
+    (0 ? (int*)8 : (void*)(2 - 2)) + 1,
+    (1 ? (void*)(void*)0 : (int*)8) + 1,
+    (1 ? (void*)(char*)0 : (int*)8) + 1,
+    (1 ? ((void*)0) + 0 : (int*)8) + 1,
+    (1 ? 0 : (int*)8) + 1,
+    (1 ? (int*)8 : 0) + 1,
+    (1 ? (int (*)[])8 : (int (*)[3])4) + 1,
+    (0 ? (int (*)[3])8 : (int (*)[])4) + 1,
+    (1 ? (int*********)8 : (void*)0) + 1,
+};
+static const char* const selected_places[] = {
+    (const char*)((1 ? selected_object : (void*)0) + 1),
+    (const char*)((1 ? selected_object : (void*)selected_object) + 1),
+    (const char*)((1 ? &selected_object[1] : (char*)selected_object) + 1),
+};
+static int constant_selections(long* out, int n)
+{
+    for (unsigned i = 0; i < sizeof(selected) / sizeof(selected[0]); i++)
+    {
+        PUT((long)selected[i]);
+    }
+    for (unsigned i = 0; i < sizeof(selected_places) / sizeof(selected_places[0]); i++)
+    {
+        PUT(selected_places[i] - (const char*)selected_object);
+    }
+    return n;
+}
+
 int types_values(long* out)
 {
     static const unsigned char bytes[32] = { 9, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 8, 3, 0, 0, 0, 7, 7, 7, 7, 7, 7, 7 };
@@ -584,5 +620,6 @@ int types_values(long* out)
     n = lanes_apart(out, n, (longs){ 1, 2 }, (wides){ 3, 4 }, 0, (chars){ 5 }, (signeds){ 6 });
     n = declared_again(out, n);
     n = nones(out, n, 1, (void*)numbers, (void*)numbers, (void*)numbers, (void*)numbers, (void*)numbers);
+    n = constant_selections(out, n);
     return selections(out, n, numbers, &first);
 }

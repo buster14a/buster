@@ -73,9 +73,8 @@ masking before one.
 In the arithmetic tiers bit 0 is unsigned, bit 1 is `long long` and bit 2 is complex. Poison is the class of an
 expression that already has a diagnostic; it absorbs later checks.
 
-The constant evaluator's two-bit class (`wf_const_class` and `wf_const_common` in `c_wavefront_lower.c`: bit 1 for 64
-bits, bit 0 for unsigned) is this byte restricted to tiers 1 and 2 without the `long long` bit, and its rule for a
-common class is the one [below](#usual-arithmetic-conversions).
+The engine's constants have types instead (`WfConst` in `c_wavefront_constant.c`), and `wf_type_arithmetic` has the rule for a
+common one, which is the one [below](#usual-arithmetic-conversions).
 
 ### Type table
 

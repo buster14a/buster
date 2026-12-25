@@ -76,6 +76,9 @@
 #define BUSTER_WF_STACK_RAISED ((uintptr_t)64u << 20)
 #define BUSTER_WF_STACK_KEPT ((uintptr_t)4u << 20)
 #define BUSTER_WF_TILE_PAD 64u
+// The constants that can wait in nested constant expressions, and the bytes of one (WfConst).
+#define BUSTER_WF_CONST_POOL 1024u
+#define BUSTER_WF_CONST_BYTES 48u
 #ifndef BUSTER_WF_MADV_POPULATE_WRITE
 #define BUSTER_WF_MADV_POPULATE_WRITE 23
 #endif
@@ -3572,6 +3575,11 @@ struct WfEngine
     // How often the unit's code has taken the address of a function that it had not defined yet, or of any in the optimizer
     // (#6106): 0 says that wf_outside_addresses_cold has nothing to do for functions. At the tail so no hot field moves.
     uint32_t outside_fns;
+    // The operands that wait in the integer constants being read (wf_eval_const_expr_named_cold), WfConsts: one stack for an
+    // expression and those inside its types, `sizeof(int[sizeof(int[...` among them, whose readers call one another. At the
+    // tail so no hot field moves.
+    uint32_t const_waiting;
+    _Alignas(16) uint8_t const_stack[BUSTER_WF_CONST_POOL * BUSTER_WF_CONST_BYTES];
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
@@ -3603,7 +3611,7 @@ static inline uint32_t wf_f64_literal_type(const WfEngine* eng, uint32_t fid)
 // The value of a binary128 literal.
 static inline WfF128 wf_f64_literal_float128(const WfEngine* eng, uint32_t fid)
 {
-    WfF128 result = wf_f128_from_f64(0.0);
+    WfF128 result = { 0 };
     if (fid < eng->f64_count && eng->f64_kind[fid] == WF_FLOAT_LIT_FLOAT128 && eng->f64_pool[fid] < eng->f128_lit_count)
     {
         result = eng->f128_lit_pool[eng->f64_pool[fid]];
@@ -3643,7 +3651,7 @@ static inline bool wf_f64_literal_is_zero(const WfEngine* eng, uint32_t fid)
 
 static inline WfF80 wf_f64_literal_ldouble(const WfEngine* eng, uint32_t fid)
 {
-    WfF80 result = wf_f80_from_f64(0.0);
+    WfF80 result = { 0 };
     if (fid < eng->f64_count)
     {
         result = wf_ldouble_join(eng->f64_pool[fid], eng->f64_ld_hi[fid]);

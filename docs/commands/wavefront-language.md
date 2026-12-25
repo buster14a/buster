@@ -78,7 +78,7 @@ real operand's conversion or a library call uses, which save and restore them). 
   Assignments, initializers, arguments, returns and conditional-operator arms convert this way.
 - **Constants:** an imaginary constant (`1.0i`, `2.5iF`, `1.0fi`, `0x1p-3j`, `1e3iL`) is a complex value with a +0
   real part, float with an `f` suffix and long double with `l`. Static initializers fold complex constant
-  expressions in `wf_float_init_group_cold` (`WfFloatVal`'s imaginary part); braces around a complex initializer give
+  expressions in `wf_float_init_group_cold` (`WfConst`'s imaginary part); braces around a complex initializer give
   its real and imaginary parts, as clang's extension does. `__builtin_complex(re, im)` (glibc's and musl's `CMPLX`)
   makes a value from two real floating operands of one type.
 
@@ -154,13 +154,12 @@ alone, and `wf_ty_ldouble_same` says two wide types need no conversion):
 - **Constants.** A `q`, `Q`, `f128` or `F128` suffix gives a `WF_FLOAT_LIT_FLOAT128` literal, read by
   `wf_real_parse`; its `f64_pool` entry indexes `f128_lit_pool`, which only grows, so every copy of
   the token (macro expansions, preamble snapshots) keeps a valid index. A stringized literal whose spelling was lost is
-  spelled as an exact hexadecimal constant. The constant evaluator has a binary128 class (`WF_FVAL_Q`, exact value in
-  `qv`) and folds file-scope and static initializers in binary128, so `1.0q / 3` and `0.1q` are gcc's bits. On an x86-64
-  host that is `__float128`'s own arithmetic (`WfF128`, `c_wavefront_number.h`), which links libgcc's routines into the drivers;
-  `tools/wavefront/wf_cc_glibc.allow` lists them, since they use no glibc state.
+  spelled as an exact hexadecimal constant. A constant holds a binary128 value in its own format (`WfReal`), and
+  initializers and integer constant expressions fold it with `c_wavefront_number.c`'s integer code, so `1.0q / 3` and
+  `0.1q` are gcc's bits.
 - **Complex.** There is no complex binary128 type: `_Complex __float128` (which gcc does not accept either), complex
-  arithmetic with a `__float128` operand (`wf_cx_real_kind` in a function, `wf_float_reduce_op` in a static
-  initializer's fold, `?:` arms included) and a binary128 imaginary constant (including in unevaluated `sizeof`,
+  arithmetic with a `__float128` operand (`wf_cx_real_kind` in a function, `wf_type_arithmetic` in a
+  constant, `?:` arms included) and a binary128 imaginary constant (including in unevaluated `sizeof`,
   `_Alignof`, `_Generic` and `__typeof__` operands) fail with a diagnostic and no object instead of computing as long
   double; the `values` suite pins each. Conversions between `__float128` and the complex types go through the real part, as
   `float128_gnu.c` checks against gcc.

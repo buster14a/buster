@@ -547,75 +547,17 @@ static void number_test_arithmetic(void)
     }
 }
 
-// The operations of wf_float_val_* by their names, which are these types' own or the integer code's.
+// What c_wavefront_number.h has for a value of 80 bits outside a constant.
 static void number_test_names(void)
 {
-#if BUSTER_NUMBER_ORACLE
-#define BUSTER_NUMBER_NAMED(format, type, to, of, stem, bytes)                                                                \
-    {                                                                                                                         \
-        const NumberBits a = number_value(format, 0u);                                                                        \
-        const NumberBits b = number_value(format, number_exponent(format, a));                                                \
-        type x;                                                                                                               \
-        type y;                                                                                                               \
-        memset(&x, 0, sizeof(x));                                                                                             \
-        memset(&y, 0, sizeof(y));                                                                                             \
-        memcpy(&x, &a, bytes);                                                                                                \
-        memcpy(&y, &b, bytes);                                                                                                \
-        const type results[5] = { stem##_add(x, y), stem##_sub(x, y), stem##_mul(x, y), stem##_div(x, y), stem##_neg(x) };    \
-        for (uint32_t op = 0u; op < 5u; op += 1u)                                                                             \
-        {                                                                                                                     \
-            NumberBits result = 0u;                                                                                           \
-            memcpy(&result, &results[op], bytes);                                                                             \
-            const NumberBits wanted = op < 4u ? number_host_binary(format, op, a, b) : of(-to(a));                            \
-            number_check("a named operation", number_names[format], number_is_nan(format, result) ? 0u : result,              \
-                         number_is_nan(format, wanted) ? 0u : wanted, a, b);                                                  \
-        }                                                                                                                     \
-        const uint32_t order = (stem##_eq(x, y) ? 1u : 0u) | (stem##_ne(x, y) ? 2u : 0u) | (stem##_lt(x, y) ? 4u : 0u) |      \
-                               (stem##_le(x, y) ? 8u : 0u) | (stem##_gt(x, y) ? 16u : 0u) | (stem##_ge(x, y) ? 32u : 0u);     \
-        const uint32_t wanted_order = (to(a) == to(b) ? 1u : 0u) | (to(a) != to(b) ? 2u : 0u) | (to(a) < to(b) ? 4u : 0u) |   \
-                                      (to(a) <= to(b) ? 8u : 0u) | (to(a) > to(b) ? 16u : 0u) | (to(a) >= to(b) ? 32u : 0u);  \
-        number_check("a named comparison", number_names[format], order, wanted_order, a, b);                                  \
-    }
-    for (uint32_t i = 0u; i < BUSTER_NUMBER_PAIRS / 4u; i += 1u)
-    {
-        BUSTER_NUMBER_NAMED(WF_REAL_F80, WfF80, number_to_f80, number_of_f80, wf_f80, 10u)
-        BUSTER_NUMBER_NAMED(WF_REAL_F128, WfF128, number_to_f128, number_of_f128, wf_f128, 16u)
-    }
-#endif
-    // Conversions, by a round trip through each: an integer of 64 bits is exact in both formats, and a float in all.
-    for (uint32_t i = 0u; i < BUSTER_NUMBER_PAIRS / 4u; i += 1u)
-    {
-        const uint64_t u = (uint64_t)number_fraction(64u);
-        const int64_t s = (int64_t)u;
-        number_check("int64 through x87", "int64", (uint64_t)wf_f80_to_i64(wf_f80_from_i64(s)), u, u, 0u);
-        number_check("uint64 through x87", "uint64", wf_f80_to_u64(wf_f80_from_u64(u)), u, u, 0u);
-        number_check("int64 through both", "int64", (uint64_t)wf_f80_to_i64(wf_f80_from_f128(wf_f128_from_i64(s))), u, u, 0u);
-        number_check("uint64 through both", "uint64", wf_f128_to_u64(wf_f128_from_f80(wf_f80_from_u64(u))), u, u, 0u);
-        const NumberBits wide = (NumberBits)(u >> number_below(64u)) << number_below(64u);
-        number_check("int128 through binary128", "int128", (NumberBits)wf_f128_to_i128(wf_f128_from_i128(-(__int128)wide)), 0u - wide, wide, 0u);
-        number_check("uint128 through binary128", "uint128", wf_f128_to_u128(wf_f128_from_u128(wide)), wide, wide, 0u);
-        number_check("int64 of binary128", "int64", (uint64_t)wf_f128_to_i64(wf_f128_from_i64(s)), u, u, 0u);
-        const uint32_t f = (uint32_t)number_value(WF_REAL_F32, 0u);
-        const uint32_t finite = (f & UINT32_C(0x7f800000)) == UINT32_C(0x7f800000) ? f & UINT32_C(0xff800000) : f;
-        float x = 0.0f;
-        memcpy(&x, &finite, 4u);
-        const float narrow[3] = { wf_f80_to_f32(wf_f80_from_f32(x)), wf_f128_to_f32(wf_f128_from_f80(wf_f80_from_f32(x))),
-                                  (float)wf_f80_to_f64(wf_f80_from_f64((double)x)) };
-        const double wider = wf_f128_to_f64(wf_f128_from_f64((double)x));
-        for (uint32_t k = 0u; k < 4u; k += 1u)
-        {
-            const float back = k < 3u ? narrow[k] : (float)wider;
-            uint32_t result = 0u;
-            memcpy(&result, &back, 4u);
-            number_check("a float through a wider format", "binary32", result, finite, finite, k);
-        }
-    }
     uint64_t low = 0u;
     uint16_t high = 0u;
-    wf_ldouble_split(wf_f80_nan(), &low, &high);
-    number_check("the NaN", "x87", (NumberBits)high << 64 | low, number_default_nan(WF_REAL_F80), 0u, 0u);
     wf_ldouble_split(wf_ldouble_join(UINT64_C(0x8123456789abcdef), 0xc123u), &low, &high);
     number_check("a value apart and together", "x87", (NumberBits)high << 64 | low, (NumberBits)0xc123u << 64 | UINT64_C(0x8123456789abcdef), 0u, 0u);
+    wf_ldouble_split(wf_f80_neg(wf_f80_from_f64(-1.5)), &low, &high);
+    number_check("1.5", "x87", (NumberBits)high << 64 | low, (NumberBits)0x3fffu << 64 | UINT64_C(0xc000000000000000), 0u, 0u);
+    const bool right = wf_f80_to_f64(wf_f80_from_f64(0.1)) == 0.1 && !wf_f80_is_nan(wf_f80_from_f64(0.1)) && wf_f80_is_nan(wf_ldouble_join(UINT64_C(0xc000000000000000), 0xffffu));
+    number_check("the names", "x87", right ? 1u : 0u, 1u, 0u, 0u);
 }
 
 // TEXT in each format, and where it ends.
