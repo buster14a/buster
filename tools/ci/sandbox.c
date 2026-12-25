@@ -36,6 +36,7 @@
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/sendfile.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -503,18 +504,30 @@ static int sandbox_try(const char* what, const char* outside)
 static int sandbox_self_test(void)
 {
     char work[] = "/tmp/sandbox-XXXXXX";
-    char self[BUSTER_SANDBOX_PATH_BYTES] = "";
-    sandbox_expect(mkdtemp(work) != NULL && readlink("/proc/self/exe", self, sizeof(self) - 1) > 0, "making the test's folder");
+    sandbox_expect(mkdtemp(work) != NULL, "making the test's folder");
+    // A copy of this program: in its namespaces not even root gets through another user's private folder, as a CI runner's is.
+    char self[64];
+    snprintf(self, sizeof(self), "%s/sandbox", work);
+    const int from = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
+    const int to = open(self, O_WRONLY | O_CREAT | O_CLOEXEC, 0755);
+    ssize_t copied = from >= 0 && to >= 0 ? 1 : -1;
+    while (copied > 0)
+    {
+        copied = sendfile(to, from, NULL, 1u << 20);
+    }
+    sandbox_expect(copied == 0 && close(from) == 0 && close(to) == 0, "copying the program");
     char given[64];
     char shown[64];
     char written[80];
     char read[80];
-    char program[BUSTER_SANDBOX_PATH_BYTES + 32];
+    char program[80];
+    char errors[80];
     snprintf(given, sizeof(given), "%s/given", work);
     snprintf(shown, sizeof(shown), "%s/shown", work);
     snprintf(written, sizeof(written), "%s:/given", given);
     snprintf(read, sizeof(read), "%s:%s", shown, shown);
     snprintf(program, sizeof(program), "%s:/sandbox", self);
+    snprintf(errors, sizeof(errors), "%s/errors", work);
     sandbox_expect(mkdir(given, 0755) == 0 && mkdir(shown, 0755) == 0 && setenv("SANDBOX_SECRET", "1", 1) == 0, given);
     static const struct
     {
@@ -540,8 +553,7 @@ static int sandbox_self_test(void)
                 self, (char*)"--read", program, (char*)"--read", (char*)"/usr", (char*)"--read", (char*)"/lib", (char*)"--read", (char*)"/lib64", (char*)"--read", read, (char*)"--write", written,
                 (char*)cases[i].option, (char*)cases[i].value, (char*)"--", (char*)"/sandbox", (char*)"--try", (char*)cases[i].what, outside ? given : shown, NULL,
             };
-            const int null = open("/dev/null", O_WRONLY);
-            dup2(null, 2);
+            dup2(open(errors, O_WRONLY | O_CREAT | O_TRUNC, 0644), 2);
             execv(self, arguments);
             _exit(BUSTER_SANDBOX_FAILED);
         }
@@ -550,6 +562,14 @@ static int sandbox_self_test(void)
         const bool right = sandbox_exit_status(status) == cases[i].status;
         printf("sandbox: %s, %s %s: %s (%d)\n", cases[i].what, cases[i].option, cases[i].value, right ? "PASS" : "FAIL", sandbox_exit_status(status));
         failures += right ? 0 : 1;
+        char said[512] = "";
+        FILE* file = right ? NULL : fopen(errors, "r");
+        if (file != NULL)
+        {
+            said[fread(said, 1, sizeof(said) - 1, file)] = '\0';
+            fputs(said, stdout);
+            fclose(file);
+        }
     }
     usleep(1200000);
     char left[96];
