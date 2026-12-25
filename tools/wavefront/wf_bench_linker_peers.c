@@ -1139,6 +1139,9 @@ static int peers_hold(const char* directory, bool checking)
     sigemptyset(&child_ends);
     sigaddset(&child_ends, SIGCHLD);
     PeersRoom room = { .folder = "", .file = -1 };
+    // A linker that crashes would be timed with its core dump, and fill the machine's store of them. For a limit of 1 the
+    // kernel makes none, also where it hands them to a program.
+    (void)setrlimit(RLIMIT_CORE, &(struct rlimit){ 1u, 1u });
     wfs_expect(wfs_shell("mkdir -p '%s/raw'", plan->directory), "making raw/");
     bool ready = linker_cpus(&all) && prctl(PR_SET_CHILD_SUBREAPER, 1) == 0 && sigprocmask(SIG_BLOCK, &child_ends, NULL) == 0 && peers_room(plan, &room);
     if (ready && checking && plan->checker.count == 0u)
