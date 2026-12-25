@@ -69,7 +69,7 @@ it is built around them:
 | The waiting harness shared a CPU with a link on one lane ([#5897](https://github.com/buster14a/buster/issues/5897)) | It waits on another core |
 | Two holds of one row were 5% apart | Each row has two holds at least, and the table shows each |
 | A daemon has a speed of its own for as long as it lives, and 80 relinks of four daemons counted as 80 samples ([#6385](https://github.com/buster14a/buster/pull/6385)) | A daemon is one sample, and lives for one round |
-| Before a relink the harness slept. The idle cores' clock then made two daemons of one build [differ by 16%][sampling] | It keeps asking the daemon whether it's there |
+| Before a relink the harness slept. The idle cores' clock then made the daemons of one build [scatter by 16%][sampling] | It keeps asking the daemon whether it's there |
 
 **Only whole samples count.** The last line of a cell's samples is its receipt. It names the comparison, what was linked
 and the count of the rounds, and each of them has to be there once, for every build at every place, or for each daemon.
@@ -110,41 +110,19 @@ behind them.
 
 ## How exact it is
 
-A row's number is the mean of its rounds without the lowest and the highest fifth, and its 95% interval comes from their
-winsorized variance. **The head is compared with each of main's two runs in a round,** and its number is the mean of
-both. Its ratio to main's mean would be unfair: link times have a long tail, of which one run has more than the mean of
-two. In some rows two equal builds then read 0.3% apart.
+A row's number is the mean of its rounds' ratios without the lowest and the highest fifth, and its 95% interval comes from
+their winsorized variance. A round's ratio has two runs of each build. Any of the four could have traded places, so two equal
+builds read 0 also where the times have a long tail.
 
-[Two equal builds][equal] on all ten inputs say how far a row can be trusted:
+**How often a change passes is being measured for this sampling,** with fresh samples of two equal builds and of builds with a
+planted delay, for links and for relinks apart. Until those rates are here, [the earlier comparison][equal] gives an idea for the
+links: a single row that is 1% slower among 19 equal ones passed in 7% to 9% of the cases, one that is 1.5% slower in 0.1% at
+most, and one that is 2% slower never.
 
-| | Default lanes | One lane |
-| --- | --- | --- |
-| Half the width of a row's interval | 0.4% to 0.7% | 0.1% to 0.5% |
-| Swing from hold to hold | 0.45% | 0.09% |
-| Error inside one hold | 0.44% | 0.20% |
-
-**Holds can be pooled,** since they swing no more than the rounds inside one explain. So the samples of that comparison
-also tell how often a change passes. Each line is 4,000 comparisons drawn from them, in which both builds are equal but
-for what the line says, and each is judged hold by hold as the tool does it:
-
-| Slower by | One row alone is slower: the gate passes | All 20 rows are slower: the gate passes |
-| ---: | --- | ---: |
-| 0 | in 99.7% | in 99.7% |
-| 0.5% | in 77% to 99.7%, by the row, on average 96% | in 45% |
-| 0.75% | in 35% to 99.7%, on average 75% | in 0.1% |
-| 1% | in 7% to 9% | never |
-| 1.25% | in 1.2% at most | never |
-| 1.5% | in 0.1% at most | never |
-| 2% | never | never |
-
-- **A row that is 1% slower among 19 equal ones** gets through in 7% to 9%, not in the 2.5% that one look at a 95%
-  interval would give. A row is looked at after each hold from the second to the eighth, and the first look that is good
-  enough ends it.
-- **An interval in the table is one row's.** When a row is decided, it has the truth in 94% to 96% of the cases. All 20
-  have it at once in 38%. So a single row that reads 0.995 [0.991, 0.999] is no finding. The gate asks each row one
-  question, whether it is at most 1% slower, and equal builds were never called slower.
-- **The relinks are less exact.** A patched one takes 0.3 ms, and one daemon stands for each build at each place, so
-  their intervals reach up to 15% to either side.
+- **A row is looked at after each hold** from the second to the eighth, and the first look that is good enough ends it. So a
+  change of exactly 1% passes more often than the 2.5% that one look at a 95% interval would give.
+- **An interval in the table is one row's.** All rows seldom have the truth at once, so a single row that reads 0.995
+  [0.991, 0.999] is no finding. The gate asks each row one question: whether it is at most 1% slower.
 
 ## Limits
 
