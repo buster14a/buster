@@ -237,13 +237,8 @@ static void wf_enum_refresh_names_cold(WfEngine* eng, uint32_t sid, uint32_t wor
             const WfBind bind = eng->binds[id];
             if ((bind & mask) == old)
             {
+                // An object that was placed without a size moves at the end of the unit (wf_place_late_objects_cold).
                 wf_set_bind(eng, id, (bind & ~mask) | ((uint64_t)word << 8));
-                WfObjSym* const sym = &eng->syms[eng->ident_sym_idx[id]];
-                if (wf_bind_sym_kind(bind) != WF_SYM_FUNC && (sym->shndx == BUSTER_WF_SH_BSS || sym->shndx == BUSTER_WF_SH_TBSS))
-                {
-                    // wf_tentative_size_cold gave it room for any enum.
-                    sym->size = UINT32_C(1) << (word & BUSTER_WF_TY_SIZE_MASK);
-                }
             }
         }
     }

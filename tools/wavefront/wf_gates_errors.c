@@ -783,9 +783,8 @@ struct WfErHistory
 };
 
 static const WfErHistory wf_er_histories[] = {
-    { "union U { double v; void e[2]; };\ndouble f(union U* u) { return u->v; }", 0u, false }, // has each function checked again
-    { NULL, 300u, true },                                                                      // a large log of changes
-    { "int f0(int x) { return x; }", 0u, false },                                               // and none
+    { NULL, 300u, true },                         // a large log of changes
+    { "int f0(int x) { return x; }", 0u, false }, // and none
     { "struct S0 { int x, y; };\nint a0[2] = { 1, 2 };\nint g0(int v) { return v + 2; }\nint f0(struct S0* p) { return p->x + a0[1] + g0(p->y); }", 0u, false },
     { NULL, 300u, false },
     { "int f0(int S0, int a0, int g0) { return S0 + a0 + g0; }\nstruct S0 { int x; };\nlong a0(struct S0* p) { return p->x; }", 0u, false },

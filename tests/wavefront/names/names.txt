@@ -61,7 +61,7 @@ always_inline_and_local_enum|9||enum { A = 2 };\nstatic inline __attribute__((al
 always_inline_defined_after|4||static inline __attribute__((always_inline)) int g(int);\nstatic int f(void) { return g(3); }\nstatic inline __attribute__((always_inline)) int g(int a) { return a + 1; }\nint main(void) { return f(); }
 # The struct has its size in the tables because the file lays it out, and the function still comes before its body.
 laid_out_later_member|a member of an incomplete struct or union|cc accepts, #6172 and #5564|struct S;\nint f(struct S* p) { return p->a; }\nstruct S { int a; };\nstruct S laid_out = { 1 };
-laid_out_later_element_member|a member of an incomplete struct or union|cc accepts, #6172 and #5564|struct S;\nint f(struct S* p, int i) { return p[i].a; }\nstruct S { int a; };\nstruct S laid_out = { 1 };
+laid_out_later_element_member|arithmetic on a pointer to an incomplete struct or union|cc accepts, #6172 and #5564|struct S;\nint f(struct S* p, int i) { return p[i].a; }\nstruct S { int a; };\nstruct S laid_out = { 1 };
 laid_out_later_step|arithmetic on a pointer to an incomplete struct or union|cc accepts, #6172 and #5564|struct S;\nstruct S* f(struct S* p) { return p + 1; }\nstruct S { int a; };\nstruct S laid_out = { 1 };
 laid_out_later_step_back|arithmetic on a pointer to an incomplete struct or union|cc accepts, #6172 and #5564|struct S;\nstruct S* f(struct S* p) { return p - 1; }\nstruct S { int a; };\nstruct S laid_out = { 1 };
 laid_out_later_element|arithmetic on a pointer to an incomplete struct or union|cc accepts, #6172 and #5564|struct S;\nstruct S* f(struct S* p) { return &p[1]; }\nstruct S { int a; };\nstruct S laid_out = { 1 };
@@ -69,12 +69,12 @@ laid_out_later_increment|arithmetic on a pointer to an incomplete struct or unio
 laid_out_later_step_in_place|arithmetic on a pointer to an incomplete struct or union|cc accepts, #6172 and #5564|struct S;\nvoid f(struct S* p) { p += 2; }\nstruct S { int a; };\nstruct S laid_out = { 1 };
 laid_out_later_distance|arithmetic on a pointer to an incomplete struct or union|cc accepts, #6172 and #5564|struct S;\nlong f(struct S* p, struct S* q) { return p - q; }\nstruct S { int a; };\nstruct S laid_out = { 1 };
 laid_out_later_size|sizeof or _Alignof of an incomplete struct or union type|cc accepts, #6172 and #5564|struct S;\nint f(struct S* p) { return sizeof(*p); }\nstruct S { int a; };\nstruct S laid_out = { 1 };
-laid_out_later_copy|an assignment to an object of an incomplete type|cc accepts, #6172 and #5564|struct S;\nvoid f(struct S* p, struct S* q) { *p = *q; }\nstruct S { int a; };\nstruct S laid_out = { 1 };
+laid_out_later_copy|an incomplete struct or union has no value|cc accepts, #6172 and #5564|struct S;\nvoid f(struct S* p, struct S* q) { *p = *q; }\nstruct S { int a; };\nstruct S laid_out = { 1 };
 laid_out_later_argument|an incomplete struct or union has no value|cc accepts, #6172 and #5564|struct S;\nint g(struct S);\nint f(struct S* p) { return g(*p); }\nstruct S { int a; };\nstruct S laid_out = { 1 };
 laid_out_later_type|sizeof or _Alignof of an incomplete struct or union type|cc accepts, #6172|struct S;\nint f(void) { return sizeof(struct S); }\nstruct S { int a; };\nstruct S laid_out = { 1 };
 laid_out_later_object|a variable has an incomplete struct or union type|cc accepts, #6172|struct S;\nvoid f(void) { struct S s; }\nstruct S { int a; };\nstruct S laid_out = { 1 };
-laid_out_later_object_with_a_value|a variable has an incomplete struct or union type|cc accepts, #6172|struct S;\nvoid f(void) { struct S s = { 1 }; }\nstruct S { int a; };\nstruct S laid_out = { 1 };
-later_object_with_a_value|a variable has an incomplete struct or union type|cc accepts, #6172|struct S;\nvoid f(void) { struct S s = { 1 }; }\nstruct S { int a; };
+laid_out_later_object_with_a_value|an object of incomplete type|cc accepts, #6172|struct S;\nvoid f(void) { struct S s = { 1 }; }\nstruct S { int a; };\nstruct S laid_out = { 1 };
+later_object_with_a_value|an object of incomplete type|cc accepts, #6172|struct S;\nvoid f(void) { struct S s = { 1 }; }\nstruct S { int a; };
 laid_out_later_pointers|3||struct S;\nint f(struct S* p, struct S* q) { return (p == q) + (&*p == p) + (sizeof p == 8); }\nstruct S { int a; };\nstruct S laid_out = { 1 };\nint main(void) { return f(&laid_out, &laid_out); }
 # An always_inline function goes into a caller that is on the other side of a declaration. Each is read with the names of its own place, and what one
 # of them has looked up may not reach the other: the members of a struct that only one of them knows, and names that only a struct's body or a prototype

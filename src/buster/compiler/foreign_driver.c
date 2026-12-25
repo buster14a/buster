@@ -1286,19 +1286,22 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         // spelling as given kept for diagnostics.
         const char* const given = argv[i];
         const char* argument = linker_options_single_dash(given, arena);
+        // Most of a compiler driver's line: an input's path, -lNAME, -LDIRECTORY and the two words between which it names
+        // its libraries. foreign_arguments reads them; no other option's spelling is compared with them.
+        const bool joined = argument[0] == '-' && (argument[1] == 'l' || argument[1] == 'L') && argument[2] != 0;
+        if (argument[0] != '-' || joined || strcmp(argument, "--as-needed") == 0 || strcmp(argument, "--no-as-needed") == 0)
+        {
+            inputs[count] = (char*)argument;
+            count += 1;
+            continue;
+        }
         const bool foreign_value = strcmp(argument, "-L") == 0 || strcmp(argument, "-l") == 0 || strcmp(argument, "-u") == 0 || strcmp(argument, "--undefined") == 0;
         const bool output = strcmp(argument, "-o") == 0 || strcmp(argument, "--output") == 0 || foreign_starts_with(argument, "--output=") ||
                             (foreign_starts_with(argument, "-o") && argument[2] != 0);
         const bool interpreter = strcmp(argument, "-dynamic-linker") == 0 || strcmp(argument, "--dynamic-linker") == 0 || foreign_starts_with(argument, "--dynamic-linker=");
         const bool threads = strcmp(argument, "--threads") == 0 || foreign_starts_with(argument, "--threads=");
         const bool lanes = threads || strcmp(argument, "--lanes") == 0 || foreign_starts_with(argument, "--lanes=");
-        if (argument[0] != '-')
-        {
-            // An input's path, as most of a long command line is: no option's spelling is compared with it.
-            inputs[count] = (char*)argument;
-            count += 1;
-        }
-        else if (linker_options_parse(&driver->linker, argc, argv, &i, arena))
+        if (linker_options_parse(&driver->linker, argc, argv, &i, arena))
         {
             if (driver->linker.shlib_undefined_given)
             {
@@ -2941,7 +2944,7 @@ static const char* foreign_driver_executable_cause_name(ExecutableCause cause)
         "image too large", "TLS block too large", "section names too large", "unwind atom too large", "unwind atom malformed", "unwind range",
         "entry undefined", "entry not code", "unsupported version", "debug information", "debug symbol", "symbol table", "TLS call", "TLS section",
         "string table", "bound section", "emit-relocs relocation", "text relocation", "absolute 32-bit relocation", "dynamic relocation", "relocation to address 0", "absolute relocation", "shared-library relocation",
-        "absolute 8/16-bit relocation",
+        "absolute 8/16-bit relocation", "refused relocation that no check names",
     };
     return (uint32_t)cause < BUSTER_ARRAY_LENGTH(names) ? names[cause] : "unknown cause";
 }
