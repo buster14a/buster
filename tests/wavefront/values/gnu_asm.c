@@ -148,7 +148,10 @@ long ga_inc_dec(int i, long l)
 }
 
 // The same on variables that aren't volatile, which -O0 may hold in registers: the operand is the variable and not what its value
-// points at, and it has the new value behind the instruction.
+// points at, and it has the new value behind the instruction. musl's spellings, which are the ones that are supported, say `=m` of an
+// operand that `and`, `or`, `xadd`, `cmpxchg` and `xchg` also read. For a variable that nothing else can reach, a compiler that optimizes
+// may then leave out the store before the instruction, as gcc does from -O1 on in ga_held_pointer. So clang's code is a reference at -O0
+// only, and gnu_asm_main.c compares with the results of the same steps in plain C.
 int ga_held_int(int v, int x, int s)
 {
     int t = v;
