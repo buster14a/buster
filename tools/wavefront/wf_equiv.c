@@ -850,8 +850,9 @@ static bool eq_compile_with_clang(const EqOptions* opt, uint32_t number, const E
 }
 
 // Compiles a unit with clang and with our compilers, which all get one text. WHY gets the reason for each compiler that has no
-// object to compare, or for clang in both. Objects and texts are files in the program's directory.
-static void eq_compile(const EqOptions* opt, uint32_t number, const EqUnit* u, char why[2][160])
+// object to compare, or for clang in both. Objects and texts are files in the program's directory. Returns whether the text is what clang's own
+// macros make of the file.
+static bool eq_compile(const EqOptions* opt, uint32_t number, const EqUnit* u, char why[2][160])
 {
     char text[PATH_MAX];
     char object[PATH_MAX];
@@ -863,8 +864,9 @@ static void eq_compile(const EqOptions* opt, uint32_t number, const EqUnit* u, c
     eq_unit_path(opt, number, "clang.o", object);
     eq_unit_path(opt, number, "layout", layout);
     eq_unit_path(opt, number, "messages", messages);
-    // A unit may have GNU C that clang refuses, and something else for clang.
-    const bool ok = eq_compile_with_clang(opt, number, u, true) || eq_compile_with_clang(opt, number, u, false);
+    // A unit may have GNU C that clang refuses, and something else for clang. Our compilers get that text, too, unless they read the file.
+    const bool as_ours = eq_compile_with_clang(opt, number, u, true);
+    const bool ok = as_ours || (!opt->own && eq_compile_with_clang(opt, number, u, false));
     char first[120];
     if (!ok)
     {
@@ -907,6 +909,7 @@ static void eq_compile(const EqOptions* opt, uint32_t number, const EqUnit* u, c
             }
         }
     }
+    return ok && !as_ours;
 }
 
 // Disassembles the objects of COUNT units, at most BUSTER_EQ_BATCH, that eq_compile left.
@@ -1028,6 +1031,7 @@ struct EqUnitState
     char why[2][160];
     uint32_t count;   // of clang's functions and objects of data, and 1 for the symbols
     uint32_t outside; // functions that aren't in .text, which are left out
+    bool other;       // the text is what clang's own macros make of the file
 };
 
 // Runs WORK in OPT's number of processes, each of which takes numbers from S until COUNT.
@@ -1089,7 +1093,7 @@ static void eq_work_compile(void* of, uint32_t batch)
     for (uint32_t unit = first; unit < end; unit += 1u)
     {
         EqUnitState* const s = &w->states[unit];
-        eq_compile(w->opt, unit, &w->units[unit], s->why);
+        s->other = eq_compile(w->opt, unit, &w->units[unit], s->why);
         EqObject ob;
         char path[PATH_MAX];
         eq_unit_path(w->opt, unit, "clang.o", path);
@@ -1460,6 +1464,32 @@ static uint32_t eq_check_known(const EqOptions* opt, const EqKnown* known, uint3
     return wrong;
 }
 
+// Prints which units were compared as clang's own macros have them, and how many of the proofs are theirs: about a text that our compilers
+// wouldn't make of the file.
+static void eq_report_others(const EqUnit* units, uint32_t unit_count, const EqUnitState* states, const EqResult* results, uint32_t count)
+{
+    uint32_t others = 0u;
+    uint32_t proved = 0u;
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        const EqResult* const r = &results[i];
+        proved += r->used && r->about == EQ_ABOUT_FUNCTION && states[r->unit].other && eq_is_proof((enum EqVerdict)r->verdict) ? 1u : 0u;
+    }
+    for (uint32_t u = 0u; u < unit_count; u += 1u)
+    {
+        others += states[u].other ? 1u : 0u;
+    }
+    if (others != 0u)
+    {
+        printf("  other macros %5u units, which clang takes with its own alone, with %u of the proofs:", others, proved);
+        for (uint32_t u = 0u; u < unit_count; u += 1u)
+        {
+            printf("%s%s", states[u].other ? " " : "", states[u].other ? units[u].name : "");
+        }
+        printf("\n");
+    }
+}
+
 // Prints the results and returns whether all is as expected.
 static bool eq_report(const EqOptions* opt, const EqUnit* units, uint32_t unit_count, const EqUnitState* states, const EqResult* results, uint32_t count)
 {
@@ -1528,6 +1558,7 @@ static bool eq_report(const EqOptions* opt, const EqUnit* units, uint32_t unit_c
     {
         printf("  not compared %5u: outside .text\n", outside);
     }
+    eq_report_others(units, unit_count, states, results, count);
     eq_report_reasons(results, count);
     free(known);
     return unexpected == 0u;

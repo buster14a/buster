@@ -137,7 +137,8 @@ clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -
 - **One text.** clang preprocesses the file with our compilers' values for the macros that differ, and compiles the result at
   `-O0` without builtins, jump tables and fused operations. Our compilers read the same text, so an error of our preprocessor
   only shows with `--own-preprocessor`. A file that clang refuses as our compilers see it gets a second try with clang's own
-  macros, for all of them.
+  macros, for all of them, but not with `--own-preprocessor`. The summary names these units and the number of their proofs, since
+  that isn't the text that our compilers would make of the file.
 - **Paths.** Registers, memory and what each call leaves are unknown numbers. `wf_equiv` follows clang's code down one path
   after another, and at the end of each our code along every path that is possible there. Any two pointers may be equal. A
   function of the file that our code inlined is followed on clang's side too.
@@ -161,7 +162,8 @@ clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -
 - **Undefined behaviour** ends a path where clang's sanitizers trap: signed overflow, shift counts, division by zero, `bool`,
   array bounds, conversions of floating point, `__builtin_unreachable`. Alignment, null pointers and pointer overflow aren't
   among them, since programs rely on them. No sanitizer checks the byte of an `_Atomic _Bool`. That it is 0 or 1 comes from the
-  name that clang's IR gives to such a load.
+  name that clang's IR gives to the test of such a byte, and counts only if clang does nothing else with a byte at that place in
+  the text.
 - **Uninitialized memory:** where clang's value comes from it, ours may be whatever clang's could be. The reverse is a
   difference.
 - **The frame.** The ABI promises a multiple of 16 for the stack and nothing more. Where code rounds an address in its frame,

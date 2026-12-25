@@ -6,6 +6,7 @@
 //                       variable has a value: no rule may say anything that is wrong there
 //   eq_test_pairs       pairs of functions or static objects that are equal, and pairs that aren't: one for each rule, which must
 //                       refuse it
+//   eq_test_bools       where clang's IR says that a byte is a _Bool
 //   eq_test_layout      clang's report of a frame
 //   eq_test_processor   what eq_step says that an instruction does, against the processor
 #pragma once
@@ -654,6 +655,9 @@ static const EqPair eq_pairs[] = {
     { "atomic_bool", '=', "int atomic_bool(_Atomic _Bool* p) { return *p ? 3 : 5; }", "int atomic_bool(_Atomic unsigned char* p) { return *p & 1 ? 3 : 5; }" },
     { "atomic_bool_changes", '=', "_Bool atomic_bool_changes(_Atomic _Bool* p, _Bool x) { return __c11_atomic_exchange(p, x, 5); }", "_Bool atomic_bool_changes(_Atomic unsigned char* p, _Bool x) { return __c11_atomic_exchange(p, x, 5) & 1; }" },
     { "atomic_char", '!', "int atomic_char(_Atomic unsigned char* p) { return *p ? 3 : 5; }", "int atomic_char(_Atomic unsigned char* p) { return *p & 1 ? 3 : 5; }" },
+    { "atomic_char_one", '!', "int atomic_char_one(_Atomic unsigned char* p) { return *p == 1 ? 3 : 5; }", "int atomic_char_one(_Atomic unsigned char* p) { return *p & 1 ? 3 : 5; }" },
+    // At the operator, a _Bool is loaded and a byte that isn't one is used.
+    { "atomic_or_bad", '!', "void atomic_or_bad(_Atomic _Bool* p, unsigned char v) { *p |= v; }", "void atomic_or_bad(_Atomic _Bool* p, unsigned char v) { *p |= v & 1; }" },
     { "atomic_char_bool", '!', "_Bool atomic_char_bool(_Atomic unsigned char* p) { return *p; }", "_Bool atomic_char_bool(_Atomic unsigned char* p) { return *p & 1; }" },
     // The stack.
     { "frame", '!', "long frame(long x) { long a[2] = { x, 1 }; ext_v(); return a[0]; }", BUSTER_EQ_ASM("frame", "pushq %rbp\\n movq %rsp, %rbp\\n movq %rdi, -8(%rbp)\\n callq ext_v\\n movq -8(%rbp), %rax\\n popq %rbp\\n retq") },
@@ -1108,7 +1112,7 @@ static bool eq_test_pairs(const EqOptions* opt, EqLoaded* l)
     bool ok = eq_write_text(opt, "c", false) && eq_write_text(opt, "ours.c", true) && eq_run_tool(argv, NULL, NULL);
     if (ok)
     {
-        eq_compile(&alone, 0u, &u, why);
+        (void)eq_compile(&alone, 0u, &u, why);
         eq_list_units(opt, 0u, 1u);
     }
     const char* const wrong = !ok ? "the pairs don't compile" : why[0][0] != '\0' ? why[0] : eq_load_unit(opt, l, 0u, 0u);
@@ -1157,6 +1161,55 @@ static bool eq_test_pairs(const EqOptions* opt, EqLoaded* l)
     return ok;
 }
 
+// Lines of clang's IR, and whether a byte that is compared at the place !7 is surely a _Bool that was loaded.
+typedef struct EqBoolCase EqBoolCase;
+struct EqBoolCase
+{
+    const char* text;
+    bool sure;
+};
+
+static const EqBoolCase eq_bool_cases[] = {
+    { "  %loadedv = icmp ne i8 %0, 0, !dbg !7\n", true },
+    { "  %loadedv = icmp ne i8 %0, 0, !dbg !7\n  %tobool = icmp ne i32 %or, 0, !dbg !7\n  %loadedv3 = icmp ne i8 %4, 0, !dbg !7\n", true },
+    { "  %tobool = icmp ne i8 %1, 0, !dbg !8\n  %loadedv = icmp ne i8 %0, 0, !dbg !7\n", true },
+    { "  %tobool = icmp ne i8 %loadedv, 0, !dbg !7\n", false }, // a byte in a variable of that name
+    { "  %loadedv = icmp ne i8 %0, 0, !dbg !7\n  %tobool = icmp ne i8 %1, 0, !dbg !7\n", false },
+    { "  %cmp = icmp eq i8 %1, 1, !dbg !7\n  %loadedv = icmp ne i8 %0, 0, !dbg !7\n", false },
+    { "  %loadedv = icmp ne i8 %0, 0, !dbg !7\n  %sub = sub i8 %1, 1, !dbg !7\n", false },
+};
+
+static bool eq_test_bools(void)
+{
+    const uint32_t count = (uint32_t)(sizeof(eq_bool_cases) / sizeof(eq_bool_cases[0]));
+    bool ok = true;
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        EqFacts f = { 0 };
+        for (const char* line = eq_bool_cases[i].text; *line != '\0';)
+        {
+            const char* const end = strchr(line, '\n');
+            eq_read_test(&f, line, end);
+            line = end + 1;
+        }
+        eq_join_tests(&f);
+        bool sure = false;
+        for (uint32_t k = 0u; k < f.tests.count; k += 1u)
+        {
+            const EqIrTest* const t = &((const EqIrTest*)f.tests.data)[k];
+            sure = sure || (t->number == 7u && t->loads && !t->other);
+        }
+        if (sure != eq_bool_cases[i].sure)
+        {
+            printf("wf_equiv: a byte is %s taken for a _Bool: %s", sure ? "" : "not", eq_bool_cases[i].text);
+            ok = false;
+        }
+        free(f.tests.data);
+    }
+    printf("  bools      %u places where clang compares bytes\n", count);
+    return ok;
+}
+
 // clang's report of a frame must have a slot of each local's size, apart from the others, where the code has the local.
 static bool eq_test_layout(const EqLoaded* l)
 {
@@ -1201,7 +1254,7 @@ static bool eq_test_processor(const EqOptions* opt, const EqLoaded* pairs, const
     for (uint32_t u = 0u; u < unit_count; u += 1u)
     {
         char why[2][160];
-        eq_compile(opt, u + 1u, &units[u], why);
+        (void)eq_compile(opt, u + 1u, &units[u], why);
         eq_list_units(opt, u + 1u, 1u);
         for (uint32_t k = 0u; k < 3u; k += 1u)
         {
@@ -1411,6 +1464,7 @@ static bool eq_self_test(const EqOptions* opt, const EqUnit* units, uint32_t uni
     static EqLoaded l;
     bool ok = eq_test_rules(opt->jobs);
     ok = eq_test_pairs(opt, &l) && ok;
+    ok = eq_test_bools() && ok;
     ok = eq_test_layout(&l) && ok;
     ok = eq_test_order() && ok;
     ok = eq_test_reports(opt) && ok;

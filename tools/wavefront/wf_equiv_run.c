@@ -4853,7 +4853,8 @@ static int eq_by_number(const void* a, const void* b)
     return (x > y) - (x < y);
 }
 
-// Finds the instructions that compare a byte which was loaded as a _Bool: those at the places that clang's IR has for that.
+// Finds the instructions that compare a byte which was loaded as a _Bool: those at the places where clang's IR does that and nothing else with
+// a byte. At -O0 each instruction has the place of the operation that it was made for.
 static void eq_find_bools(const EqRun* run, EqSource* source)
 {
     const EqIrTest* const tests = (const EqIrTest*)run->facts->tests.data;

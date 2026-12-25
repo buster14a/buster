@@ -853,17 +853,21 @@ static int eq_by_test_number(const void* a, const void* b)
     return (x->number > y->number) - (x->number < y->number);
 }
 
-// Notes LINE if it asks whether a byte is 0. The name of the answer says whether that is a _Bool that was loaded.
+// Notes LINE if it compares, adds or subtracts a byte. clang gives the answer whether a byte isn't 0 the name loadedv at one place in its code
+// alone: where it has loaded a value whose type is _Bool. Anything else that is done with a byte at the same place in the text makes it
+// unclear which byte an instruction there has.
 static void eq_read_test(EqFacts* f, const char* line, const char* end)
 {
-    const char* const test = (const char*)memmem(line, (size_t)(end - line), " = icmp ", 8u);
-    const char* const place = test != NULL ? (const char*)memmem(test, (size_t)(end - test), ", 0, !dbg !", 11u) : NULL;
-    const bool byte = place != NULL && memmem(test, (size_t)(place - test), " i8 ", 4u) != NULL;
+    const char* const is = (const char*)memmem(line, (size_t)(end - line), " = ", 3u);
+    const char* const place = is != NULL ? (const char*)memmem(is, (size_t)(end - is), ", !dbg !", 8u) : NULL;
+    const bool compares = place != NULL && strncmp(is + 3, "icmp ", 5u) == 0;
+    const bool sums = place != NULL && (strncmp(is + 3, "add ", 4u) == 0 || strncmp(is + 3, "sub ", 4u) == 0);
+    const bool byte = (compares || sums) && memmem(is, (size_t)(place - is), " i8 ", 4u) != NULL;
     EqIrTest* const t = byte ? (EqIrTest*)wf_corpus_vec_add(&f->tests, 1u, sizeof(*t)) : NULL;
     if (t != NULL)
     {
-        const bool loads = memmem(line, (size_t)(test - line), "%loadedv", 8u) != NULL;
-        *t = (EqIrTest){ .number = (uint32_t)strtoul(place + 11, NULL, 10), .loads = loads, .other = !loads };
+        const bool loads = compares && strncmp(place - 3, ", 0", 3u) == 0 && memmem(line, (size_t)(is - line), "%loadedv", 8u) != NULL;
+        *t = (EqIrTest){ .number = (uint32_t)strtoul(place + 8, NULL, 10), .loads = loads, .other = !loads };
     }
 }
 
