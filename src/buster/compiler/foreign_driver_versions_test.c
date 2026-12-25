@@ -224,6 +224,10 @@ static void foreign_driver_test_version_nodes(ForeignTestTally* tally, const cha
         { "V1 { local: *; }; V2 { } V1;", "t", "" },
         // The script can't give a version that a definition has to the plain one, too.
         { "V1 { global: f; }; V2 { } V1;", "p 1", "f@V1 " },
+        // A script that names f in two versions: the first one counts, as with lld and mold. GNU ld refuses it.
+        { "V1 { global: f; }; V2 { local: f; } V1;", "p", "f@@V1 " },
+        { "V1 { global: f; }; V2 { local: f; } V1;", "p 1", "f@V1 " },
+        { "V1 { local: f; }; V2 { global: f; } V1;", "p", "" },
         // Two names, as there is no f@@V1. Which of them a program's f@V1 gets depends on the loader.
         { "V1 { }; V2 { } V1;", "p 1", "f f@V1 " },
     };

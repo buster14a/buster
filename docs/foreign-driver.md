@@ -226,7 +226,9 @@ lld make of them, where the corpus test below compares it:
   `.symver f,f@V1` leaves beside the hidden version isn't exported besides it,
   and a script can't give `V1` to another plain `f`. A weak default version
   gives way to a strong one at another version, and stands at the place of a
-  strong plain `f`, which the library's own calls reach.
+  strong plain `f`, which the library's own calls reach. A script may name a
+  symbol in two versions, global in one and local in the other: the first one
+  counts, as with lld and mold. GNU ld refuses such a script.
 - **Thread-locals' general- and local-dynamic accesses** (`-fPIC`'s objects',
   #2101) relax as GNU ld and lld relax them in an executable: the conversion
   names the link's `__tls_get_addr` (`ExecutableDynamic.tls_get_addr`), as
