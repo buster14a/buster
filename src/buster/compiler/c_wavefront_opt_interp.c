@@ -4308,7 +4308,8 @@ static void wf_interp_call(WfInterpState* stp, uint32_t esym, const WfInterpVal*
                 uint32_t n = 0u;
                 bool ok = wf_interp_val_to_bytes(&st, &vals[inst->op0], in[0], in[1], &n);
                 const uint32_t from = n;
-                for (uint32_t k = 1u; k < wf_ir_op_operand_count_tbl[op] && ok; k += 1u)
+                const uint32_t nops = op == WF_IR_OP_VEC_UN ? 1u : op == WF_IR_OP_VEC_BIN ? 2u : 3u;
+                for (uint32_t k = 1u; k < nops && ok; k += 1u)
                 {
                     ok = wf_interp_val_to_bytes(&st, &vals[operands[k]], in[2u * k], in[2u * k + 1u], &n);
                 }
