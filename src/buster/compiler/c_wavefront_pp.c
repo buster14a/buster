@@ -15532,7 +15532,9 @@ static const uint8_t wf_pp_if_use[256] __attribute__((aligned(64))) = {
 // Whether the first n of 64 token kinds, 1 to 64, are operands and operators in turn, with their parentheses closed and at most one
 // `?`, whose `:` is within the same ones. An operand is due at the first token and behind each that wants one, which is a shift of
 // one mask. The depth behind each token is a prefix sum. False isn't an error: wf_pp_if_form_cold's loop takes what is rarer.
-static inline __attribute__((always_inline)) bool wf_pp_if_is_plain(__m512i kinds, uint32_t n)
+// *binds is whether they can stand for an operand where a macro's replacement does, which gets no parentheses: a `||`, a `?` or a `:`
+// outside theirs would take in the text around them. `0 && F(1)` is `(0 && 1) ? 2 : 3` if F(a) is `a ? 2 : 3`.
+static inline __attribute__((always_inline)) bool wf_pp_if_is_plain(__m512i kinds, uint32_t n, bool* binds)
 {
     const uint64_t all = _bzhi_u64(~UINT64_C(0), n);
     const __m512i low = _mm512_permutex2var_epi8(_mm512_load_si512((const void*)wf_pp_if_use), kinds, _mm512_load_si512((const void*)(wf_pp_if_use + 64)));
@@ -15550,23 +15552,27 @@ static inline __attribute__((always_inline)) bool wf_pp_if_is_plain(__m512i kind
     depth = _mm512_add_epi8(depth, _mm512_bslli_epi128(depth, 2));
     depth = _mm512_add_epi8(depth, _mm512_bslli_epi128(depth, 4));
     depth = _mm512_add_epi8(depth, _mm512_bslli_epi128(depth, 8));
-    const __m512i last = _mm512_shuffle_epi8(depth, _mm512_set1_epi8(15)); // each lane's sum, for the lanes behind it
-    const __m512i one = _mm512_maskz_shuffle_i64x2(0xfcu, last, last, 0x90);
-    const __m512i two = _mm512_maskz_shuffle_i64x2(0xf0u, last, last, 0x40);
-    const __m512i three = _mm512_maskz_shuffle_i64x2(0xc0u, last, last, 0x00);
-    depth = _mm512_add_epi8(_mm512_add_epi8(depth, one), _mm512_add_epi8(two, three));
+    // Each lane's sum, for the lanes behind it.
+    static const uint8_t ends[64] __attribute__((aligned(64))) = { 15u, 31u, 47u, 63u };
+    static const uint8_t lanes[64] __attribute__((aligned(64))) = { [16 ... 31] = 1u, [32 ... 47] = 2u, [48 ... 63] = 3u };
+    __m128i before = _mm_bslli_si128(_mm512_castsi512_si128(_mm512_permutexvar_epi8(_mm512_load_si512((const void*)ends), depth)), 1);
+    before = _mm_add_epi8(before, _mm_bslli_si128(before, 1));
+    before = _mm_add_epi8(before, _mm_bslli_si128(before, 2));
+    depth = _mm512_add_epi8(depth, _mm512_permutexvar_epi8(_mm512_load_si512((const void*)lanes), _mm512_zextsi128_si512(before)));
     const uint64_t below = (uint64_t)_mm512_movepi8_mask(depth) & all;
     const uint64_t question = (uint64_t)_mm512_test_epi8_mask(use, _mm512_set1_epi8((char)BUSTER_WF_IF_IS_QUESTION)) & all;
     const uint64_t colon = (uint64_t)_mm512_test_epi8_mask(use, _mm512_set1_epi8((char)BUSTER_WF_IF_IS_COLON)) & all;
     // From the `?` to its `:` no token is less deep than the `?`, and the `:` is as deep.
     const __m512i level = _mm512_permutexvar_epi8(_mm512_set1_epi8((char)_tzcnt_u64(question)), depth);
     const uint64_t between = (colon - 1u) & ~(question - 1u);
-    const uint64_t shallow = (uint64_t)_mm512_cmplt_epi8_mask(depth, level) & between;
+    const uint64_t shallow = (uint64_t)_mm512_movepi8_mask(_mm512_sub_epi8(depth, level)) & between;
     const uint64_t deep = (uint64_t)_mm512_cmpneq_epi8_mask(depth, level) & colon;
     const bool paired = (question | colon) == 0u ||
                         (_mm_popcnt_u64(question) == 1 && _mm_popcnt_u64(colon) == 1 && question < colon && (shallow | deep) == 0u);
     const uint64_t end = UINT64_C(1) << (n - 1u);
     const uint64_t open = (uint64_t)_mm512_test_epi8_mask(depth, depth);
+    const uint64_t weak = ((uint64_t)_mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8((char)WF_TOK_LOR)) & all) | question | colon;
+    *binds = (weak & ~open) == 0u;
     return (misplaced | below | ((wants | open) & end)) == 0u && paired;
 }
 
@@ -15598,7 +15604,8 @@ static void wf_pp_if_form_cold(WfEngine* eng, const WfPpTok* toks, uint32_t n, W
     bool want_operand = true;
     bool ok = true;
     uint8_t k = WF_TOK_EOF;
-    const bool plain = n - 1u < 64u && wf_pp_if_is_plain(wf_pp_if_kinds(toks, n), n);
+    bool binds = false;
+    const bool plain = n - 1u < 64u && wf_pp_if_is_plain(wf_pp_if_kinds(toks, n), n, &binds);
     for (uint32_t i = 0u; i < n && ok && !plain; i += 1u)
     {
         k = toks[i].kind;
@@ -16928,9 +16935,10 @@ static bool wf_pp_if_name_is_macro(WfEngine* eng, const uint8_t* name, uint32_t 
 }
 
 // Whether the function-like macro name takes args arguments and its body is operands and operators in turn, its parentheses closed,
-// with every parameter an operand. Such a call has the form of an operand, whatever its arguments' values (#5916). So has a query of
-// its one parameter (glibc's `__glibc_has_attribute(attr)`), if that argument, last_len bytes at last, is a name without a macro, and
-// a name pasted before it (`__GLIBC_USE(F)`) that makes an operand. False where the body has anything else, or a macro that isn't an integer. One pass over a short body.
+// with every parameter an operand, and no operator outside them that binds weaker than the `&&` or `||` before the call. Such a call
+// can be skipped like an operand, whatever its arguments' values (#5916). So can a query of its one parameter (glibc's
+// `__glibc_has_attribute(attr)`), if that argument, last_len bytes at last, is a name without a macro, and a name pasted before it
+// (`__GLIBC_USE(F)`) that makes an operand. False where the body has anything else, or a macro that isn't an integer.
 BUSTER_WF_UNLIKELY_OZ
 static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t args, const uint8_t* last, uint32_t last_len)
 {
@@ -16965,7 +16973,8 @@ static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t 
         want_operand = false;
         count = 0u;
     }
-    if (ok && count - 1u < 64u && wf_pp_if_is_plain(_mm512_loadu_si512((const void*)(eng->pp_tok_kind + m->tok_start)), count))
+    bool binds = false;
+    if (ok && count - 1u < 64u && wf_pp_if_is_plain(_mm512_loadu_si512((const void*)(eng->pp_tok_kind + m->tok_start)), count, &binds))
     {
         // The usual body: only its names are left to look at, and that no parameter is `#`'s.
         const uint64_t all = _bzhi_u64(~UINT64_C(0), count);
@@ -16976,7 +16985,7 @@ static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t 
         uint64_t names = (uint64_t)(_mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8((char)WF_TOK_IDENT)) | keyword) & all;
         const uint64_t odd = (uint64_t)(_mm512_test_epi8_mask(flags, _mm512_set1_epi8((char)(BUSTER_WF_PP_PARAM_STR | BUSTER_WF_PP_PARAM_RAW))) |
                                         _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8((char)WF_TOK_MACRO_IDENT))) & all;
-        ok = odd == 0u;
+        ok = odd == 0u && binds;
         while (names != 0u && ok)
         {
             ok = wf_pp_if_id_is_operand(eng, eng->pp_tok_data[m->tok_start + (uint32_t)_tzcnt_u64(names)]);
@@ -17027,7 +17036,8 @@ static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t 
         }
         else
         {
-            ok = (class & (want_operand ? BUSTER_WF_IF_PREFIX : BUSTER_WF_IF_BINARY)) != 0u && k != WF_TOK_COMMA;
+            // A `||` outside the body's parentheses would take in the text before the call.
+            ok = (class & (want_operand ? BUSTER_WF_IF_PREFIX : BUSTER_WF_IF_BINARY)) != 0u && k != WF_TOK_COMMA && (k != WF_TOK_LOR || depth != 0u);
             want_operand = true;
         }
     }

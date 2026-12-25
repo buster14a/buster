@@ -349,7 +349,8 @@ A `#if` or `#elif` that is evaluated has to be an integer constant expression (C
 - **`wf_try_eval_if_flat`** reads the text of a plain line, and refuses a line that it can't read to its end. It reports nothing.
 - **What doesn't count**, behind `0 &&` and `1 ||`, has its form checked and nothing expanded (`wf_if_dead_end`): names, decimal
   numbers, operators and parentheses. A call has the form of an operand if its macro's body has it with each parameter an operand
-  (`wf_pp_if_call_has_form`), which covers glibc's `__GNUC_PREREQ (4, 3)`, `__glibc_has_attribute (x)` and `__GLIBC_USE (X)`.
+  (`wf_pp_if_call_has_form`) and no `||` or `?:` outside its parentheses, which would take in the text before the call: `0 && F(1)`
+  is `(0 && 1) ? 2 : 3` if `F(a)` is `a ? 2 : 3`. That covers glibc's `__GNUC_PREREQ (4, 3)`, `__glibc_has_attribute (x)` and `__GLIBC_USE (X)`.
   A query of a header isn't looked up, unless the unit writes a depfile, which lists such a header. Anything else sends the
   line to `wf_pp_eval_if_cold`. The definition of every name that the walk looks at is recorded (`wf_pp_if_note_name_cold`), those
   in macros' bodies included, so that a batch reads a kept header again where one differs. Evaluating these operands made c-testsuite and Lua 1 to 2% slower on the 9700X.
@@ -360,7 +361,7 @@ A `#if` or `#elif` that is evaluated has to be an integer constant expression (C
   (`wf_if_query_names`) are 0, since headers ask `defined(__has_c_attribute) && __has_c_attribute(x)` on one line. The name of any
   other macro that isn't defined can't be called, as under clang and gcc.
 - A condition in a skipped group, or an `#elif` behind a group that was taken, isn't read.
-- **Fixtures:** the `values` suite's `condition` rows, the `driver` suite's batches with a shared header, `wf_pptok`'s `if` places and, for C++, `wf_cxx_check`'s conditions, which
+- **Fixtures:** `values/condition_groups.c` and the `values` suite's `condition` rows, the `driver` suite's batches with a shared header, `wf_pptok`'s `if` places and, for C++, `wf_cxx_check`'s conditions, which
   compare the group taken too.
 
 ## Preprocessing tokens by macro place (#5895)
