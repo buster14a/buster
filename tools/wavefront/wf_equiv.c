@@ -1080,7 +1080,7 @@ static const char* eq_load_unit(const EqOptions* opt, EqLoaded* l, uint32_t unit
         eq_open_object(&l->ours, path);
         if (l->clang.o.error[0] == '\0' && l->ours.o.error[0] == '\0')
         {
-            eq_settle(&l->clang, &l->ours);
+            eq_settle(&l->clang, &l->ours, opt->second != NULL);
         }
     }
     l->unit = unit + 1u;

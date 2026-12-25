@@ -34,6 +34,11 @@ function should take its vectors through pointers, since the two ABIs pass them 
   mask ends after as many turns as there are bits, so with those it is proved for every mask. `proved in part` says how many
   instructions of the first version, or else of the second, no compared input reached.
 
+**What a proof assumes:** ordinary memory. Reading a byte has no effect and gives what was written last, so no device's registers and no other
+thread that writes there meanwhile. Reads are compared by pages, since that is what decides whether they fault, and writes byte by byte. So
+a proof doesn't say that both versions read the same bytes. It says that the second faults nowhere where the first doesn't, writes the same
+bytes, and gives the same results. A variable of its own that only the second version reads is a difference, though it couldn't fault.
+
 What it can't do is `undecided`: a branch for each bit of a mask of 64, a byte compress whose mask comes from the same bytes, a
 vector passed by value, and a few instructions that clang doesn't make for either processor. A function may take ten seconds.
 
@@ -49,7 +54,7 @@ those with an immediate), and for a name that the header takes away from clang w
 | Class | Operations | |
 | --- | ---: | --- |
 | `every input` | 238 | Of `_mm512_castsi128_si512` and `_mm512_castsi256_si512` only the lower part is compared, since the upper one has no defined value |
-| `chosen masks` | 3 | `_mm512_maskz_loadu_epi8`, `_mm512_mask_storeu_epi8` and `_mm512_mask_storeu_epi16`: a loop over their masks has too many paths. They are proved with any half of a mask beside an empty and a full other half, and with masks that repeat 16 bits. A mistake that only shows if both halves are partly set isn't found |
+| `chosen masks` | 3 | `_mm512_maskz_loadu_epi8`, `_mm512_mask_storeu_epi8` and `_mm512_mask_storeu_epi16`: a loop over their masks has too many paths. They are proved with any half of a mask beside an empty and a full other half, and with masks that repeat 16 bits. A mistake that only shows if both halves are partly set and differ may not be found. The independent control for that is #6407's `wf_host_isa_test`, which runs each operation with 256 random masks and every contiguous one beside the real instruction, with guard pages. It notices such mistakes in all three, but it's a test and no proof |
 | `no defined result` | 1 | `_mm512_undefined_epi32` |
 
 **`tests/wavefront/equiv/layer.tsv` has a line for each operation:** its public name, its class and the exact immediates. The gate fails for a name
@@ -63,7 +68,7 @@ In the first revision with a layer it fails until that line is deleted. From the
 
 - **`tests/wavefront/equiv/kernels.c`** has 28 vector operations in both versions, and 15 with a mistake that such a version could have.
   `kernels.tsv` has the verdict of each: 28 proofs, two of them to 3 turns, and 15 differences. Any other verdict fails.
-- **The self-test** has 58 pairs of versions, 24 small layers and lists, and one in eight of 14,954 forms of vector instructions against the
+- **The self-test** has 67 pairs of versions, 24 small layers and lists, and one in eight of 14,954 forms of vector instructions against the
   processor. After a change to `wf_equiv_vector.c`, test all of them: `--self-test --every-form` takes about a minute more.
 - **56 of these forms are never tested,** and the tool leaves them undecided. clang doesn't make these for the engine: 36 expansions from memory,
   10 moves of one lane with a mask, and 9 `vpermilps` with a vector of indices. The last one is AVX10.2's `vmovd` between vector registers.

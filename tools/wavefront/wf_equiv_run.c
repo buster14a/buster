@@ -1026,7 +1026,7 @@ static uint64_t eq_link(EqRun* run, EqState* s, uint32_t sym, uint32_t into, int
         }
         t = t != UINT32_MAX ? t : eq_thing(run, 'n', own, inside ? short_length : (uint32_t)strlen(own));
         EqThing* const thing = &run->things[t];
-        const bool constant = inside && (thing->section[0] != 0u || ob->settled[sym] != 0u || eq_is_constant(ob, into));
+        const bool constant = inside && ((!run->pair && thing->section[0] != 0u) || ob->settled[sym] != 0u || eq_is_constant(ob, into));
         thing->section[1] = constant ? into : 0u;
         thing->size = inside && thing->size == 0u ? y->st_size : thing->size;
         thing->at[1] = y->st_value;
@@ -1055,7 +1055,7 @@ static uint64_t eq_link(EqRun* run, EqState* s, uint32_t sym, uint32_t into, int
         run->things[t].at[0] = (uint64_t)at;
         result = eq_thing_address(t);
     }
-    else if (!inside || side == 0u)
+    else if (!inside || side == 0u || run->pair)
     {
         eq_undecided(s, "a static object without a name");
     }
@@ -1171,7 +1171,9 @@ static bool eq_first_values_differ(EqRun* run, uint32_t section, uint64_t at, ui
 
 // Finds the objects of OURS that keep their first value, whatever section they are in: 1 is what clang has in a constant
 // section, and 2 a static one that clang left out because no code mentions it. Of several with one name, the first value tells.
-static void eq_settle(const EqObject* clang, EqObject* ours)
+// That is so because both compile the same source. Of two VERSIONS, the second may have any variable that the first doesn't, so there
+// only constant sections count.
+static void eq_settle(const EqObject* clang, EqObject* ours, bool versions)
 {
     ours->settled = (uint8_t*)calloc((size_t)ours->o.sym_count + 1u, 1u);
     for (uint32_t i = 0u; i < ours->data_count && ours->settled != NULL; i += 1u)
@@ -1197,7 +1199,8 @@ static void eq_settle(const EqObject* clang, EqObject* ours)
             alike_constant += is & like;
         }
         const bool settles = same != 0u && (same == constant || (alike != 0u && alike == alike_constant));
-        ours->settled[sym] = same == 0u && ELF64_ST_BIND(y->st_info) == STB_LOCAL ? 2u : settles ? 1u : 0u;
+        const bool can = !versions || eq_is_constant(ours, y->st_shndx);
+        ours->settled[sym] = !can ? 0u : same == 0u && ELF64_ST_BIND(y->st_info) == STB_LOCAL ? 2u : settles ? 1u : 0u;
     }
 }
 
@@ -3241,6 +3244,15 @@ static bool eq_is_in_object(EqRun* run, EqState* s, EqTerm addr, uint32_t bytes)
     return inside;
 }
 
+// Whether the byte at X is in a constant of our code's own object, such as a table. A variable isn't one, though it could be read as well: that
+// another version reads it is worth a look.
+static bool eq_is_in_constant(EqRun* run, EqState* s, EqTerm x)
+{
+    const uint64_t c = eq_constant_part(&run->q, x);
+    const uint64_t thing = c >= BUSTER_EQ_THINGS ? (c - BUSTER_EQ_THINGS) >> BUSTER_EQ_THING_SHIFT : UINT64_MAX;
+    return thing < run->thing_count && run->things[thing].section[s->side] != 0u && eq_is_in_object(run, s, x, 1u);
+}
+
 // Whether our path touched only bytes that clang's touched as well. With bit-fields around, the rest of 4 or 8 bytes that
 // clang's code touches a part of is WIDE; that our code writes back what was there is for eq_same_memory to say.
 static void eq_same_bytes_touched(EqRun* run, EqState* s)
@@ -3318,7 +3330,8 @@ static EqBit eq_is_at(EqRun* run, EqTerm x, EqTerm a, uint32_t size, bool pages)
 }
 
 // Whether the second version of a kernel writes only bytes that the first one writes, too, and reads only from pages that the first one
-// uses, or from a static object. So it can't fault where that doesn't.
+// uses, or from a constant of its own. So it can't fault where that doesn't. This is about ordinary memory, where reading has no effect:
+// the values that were read count where the results do. A page that the first version only writes can be read as well.
 static void eq_same_pages_touched(EqRun* run, EqState* s)
 {
     Eq* const q = &run->q;
@@ -3344,7 +3357,7 @@ static void eq_same_pages_touched(EqRun* run, EqState* s)
                     const EqBit there = now ? eq_is_at(run, x, m.a, (uint32_t)m.imm & 255u, !writes && pass != 0u) : BUSTER_EQ_FALSE;
                     missing = there != BUSTER_EQ_FALSE ? eq_and(q, missing, eq_not(eq_and(q, there, m.c != 0u ? m.c : BUSTER_EQ_TRUE))) : missing;
                 }
-                const bool possible = missing != BUSTER_EQ_FALSE && (writes || !eq_is_in_object(run, s, x, 1u)) && eq_stands(run, s, missing);
+                const bool possible = missing != BUSTER_EQ_FALSE && (writes || !eq_is_in_constant(run, s, x)) && eq_stands(run, s, missing);
                 missing = possible ? missing : BUSTER_EQ_FALSE;
             }
             if (missing != BUSTER_EQ_FALSE && q->stop == EQ_GO_ON)

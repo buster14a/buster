@@ -886,6 +886,14 @@ static const EqPair eq_versions[] = {
     { "table_beyond_bad", '!', "int table_beyond_bad(unsigned x) { return x & 8 ? 0 : (x & 7) + 1; }", "static const unsigned char te[8] = { 1, 2, 3, 4, 5, 6, 7, 8 }; static const unsigned char tf[24] = { 1 }; int table_beyond_bad(unsigned x) { int v = *(const volatile unsigned char*)&te[x & 15]; return x & 8 ? tf[x & 7 | 8] : v; }" },
     { "table_large", '=', "int table_large(unsigned x) { x &= 127; return x ^ x >> 1; }", "static const unsigned char tl[128] = { E128 }; int table_large(unsigned x) { return tl[x & 127]; }" },
     { "table_large_bad", '!', "int table_large_bad(unsigned x) { x &= 127; return x ^ x >> 1; }", "static const unsigned char tm[128] = { E128, [77] = 1 }; int table_large_bad(unsigned x) { return tm[x & 127]; }" },
+    { "table_unused", '=', "int table_unused(int x) { return x; }", "static const int tu[4] = { 1, 2, 3, 4 }; int table_unused(int x) { (void)*(const volatile int*)&tu[x & 3]; return x; }" },
+    // A variable is one, even if the first version doesn't have it or has a constant in its place.
+    { "variable_unused_bad", '!', "int variable_unused_bad(int x) { return x; }", "static int vu[4]; void vu_use(int i) { vu[i] += 1; } int variable_unused_bad(int x) { (void)*(volatile int*)&vu[x & 3]; return x; }" },
+    { "variable_own_bad", '!', "int variable_own_bad(int x) { return x; }", "static int vo; void vo_use(int i) { vo += i; } int variable_own_bad(int x) { return x + vo; }" },
+    { "variable_first_bad", '!', "int variable_first_bad(int x) { return x + 5; }", "static int vf = 5; void vf_use(int i) { vf += i; } int variable_first_bad(int x) { return x + vf; }" },
+    { "variable_constant_bad", '!', "static const int vc[2] = { 5, 6 }; int variable_constant_bad(int x) { return x + vc[x & 1]; }", "static int vc[2] = { 5, 6 }; void vc_use(int i) { vc[i] = i; } int variable_constant_bad(int x) { return x + vc[x & 1]; }" },
+    { "variable_nameless", 'n', "int variable_nameless(int x) { return x + 5; }", BUSTER_EQ_ASM("variable_nameless", "movl 1f(%rip), %eax\\n addl %edi, %eax\\n retq\\n .data\\n 1: .long 5\\n .text") },
+    { "variable_shared", '=', "static int vs; void vs_use(int i) { vs = i; } int variable_shared(int x) { return x + vs; }", "static int vs; void vs_use(int i) { vs = i; } int variable_shared(int x) { return vs + x; }" },
     { "table_past_bad", '!', "int table_past_bad(unsigned x) { x &= 255; return x < 128 ? x ^ x >> 1 : 5; }", "static const unsigned char tn[128] = { E128 }; static const unsigned char tp[128] = { E128, [3] = 9 }; int table_past_bad(unsigned x) { int v = *(const volatile unsigned char*)&tn[x & 255]; return x & 128 ? tp[x & 127] * 0 + 5 : v; }" },
     { "table_end_bad", '!', "int table_end_bad(void) { return 0x0807; }", "static const unsigned char tq[8] = { 1, 2, 3, 4, 5, 6, 7, 8 }; static const unsigned char tr[24] = { 1 }; int tr_use(int i) { return tr[i]; } int table_end_bad(void) { return *(const volatile unsigned __attribute__((aligned(1)))*)(tq + 6) & 0xFFFF; }" },
     // Loops that only one version has.
@@ -1339,7 +1347,7 @@ static bool eq_test_versions(const EqOptions* opt)
         eq_compile_pair(&alone, unit, &u, why);
         eq_list_units(opt, unit, 1u);
     }
-    const char* const wrong = !written ? "the versions can't be written" : why[0][0] != '\0' ? why[0] : eq_load_unit(opt, &l, unit, 0u);
+    const char* const wrong = !written ? "the versions can't be written" : why[0][0] != '\0' ? why[0] : eq_load_unit(&alone, &l, unit, 0u);
     if (wrong != NULL)
     {
         printf("wf_equiv: %s\n", wrong);
