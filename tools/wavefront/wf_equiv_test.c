@@ -520,6 +520,8 @@ struct EqPair
 #define BUSTER_EQ_DATA(name, size, body) "__asm__(\".data\\n.p2align 3\\n.globl " name "\\n.type " name ",@object\\n.size " name ", " size "\\n" name ":\\n" body "\\n.text\\n\");"
 
 // Passes the object shared_text to ext_s, and then a string literal with the same bytes.
+#define BUSTER_EQ_TWO_TABLES(second) \
+    "pushq %rbx\\n movl %edi, %ebx\\n andl $1, %ebx\\n leaq 1f(%rip), %rax\\n movl (%rax,%rbx,4), %edi\\n callq ext_i@PLT\\n leaq 2f(%rip), %rax\\n movl (%rax,%rbx,4), %edi\\n callq ext_i@PLT\\n popq %rbx\\n retq\\n .data\\n 1: .long 3, 7\\n 2: .long " second "\\n .text"
 #define BUSTER_EQ_TWO_TEXTS "pushq %rax\\n leaq shared_text(%rip), %rdi\\n callq ext_s@PLT\\n leaq 1f(%rip), %rdi\\n callq ext_s@PLT\\n popq %rax\\n retq\\n .section .rodata.str1.1,\\\"aMS\\\",@progbits,1\\n1: .asciz \\\"pair\\\"\\n.text"
 
 static const char eq_pair_head[] = "typedef unsigned long ul; struct S { char a; long b; int c; }; struct B { char a; unsigned b : 4; char c; }; struct T { long x[3]; };\n"
@@ -711,6 +713,17 @@ static const EqPair eq_pairs[] = {
     { "static_two", '=', "int static_two(int x) { static const int static_two_v = 6; return static_two_v + x; } int static_two_other(void) { static int static_two_v = 7; return static_two_v += 1; }", BUSTER_EQ_ASM("static_two", "movl static_two.static_two_v(%rip), %eax\\n addl %edi, %eax\\n retq\\n .data\\n .type static_two.static_two_v,@object\\n .size static_two.static_two_v, 4\\n static_two.static_two_v: .long 6\\n .p2align 4\\n .text") "int static_two_other(void) { static int static_two_v = 7; return static_two_v += 1; }" },
     { "static_two_bad", '!', "int static_two_bad(int x) { static const int static_two_bad_v = 6; return static_two_bad_v + x; } int static_two_bad_other(void) { static int static_two_bad_v = 7; return static_two_bad_v += 1; }", BUSTER_EQ_ASM("static_two_bad", "movl static_two_bad.static_two_bad_v(%rip), %eax\\n addl %edi, %eax\\n retq\\n .data\\n .type static_two_bad.static_two_bad_v,@object\\n .size static_two_bad.static_two_bad_v, 4\\n static_two_bad.static_two_bad_v: .long 5\\n .p2align 4\\n .text") "int static_two_bad_other(void) { static int static_two_bad_v = 7; return static_two_bad_v += 1; }" },
     { "static_alike", '!', "int static_alike(int x) { static const int static_alike_v = 6; return static_alike_v + x; } int static_alike_other(void) { static int static_alike_v = 6; return static_alike_v += 1; }", BUSTER_EQ_ASM("static_alike", "movl static_alike_other.static_alike_v(%rip), %eax\\n addl %edi, %eax\\n retq") "int static_alike_other(void) { static int static_alike_v = 6; return static_alike_v += 1; }" },
+    // Two static locals of one function have one name and one first value. Each of clang's stands for one of ours, on all paths.
+    { "static_twice", '=', "int static_twice(int x) { int r; { static int n = 5; n += x; r = n; } { static int n = 5; n ^= x; r += n * 3; } return r; }",
+      "int static_twice(int x) { int r; { static int n = 5; n += x; r = n; } { static int n = 5; n ^= x; r += n * 3; } return r; }" },
+    { "static_twice_one", '!', "int static_twice_one(int x) { int r; { static int n = 5; n += x; r = n; } { static int n = 5; n ^= x; r += n * 3; } return r; }",
+      "int static_twice_one(int x) { static int n = 5; int r = n += x; n ^= x; return r + n * 3; }" },
+    { "static_twice_crossed", '!', "void static_twice_crossed(int x) { int *p, *q; { static int n = 5; p = &n; } { static int n = 5; q = &n; } if (x > 3) { ext_i(*p += x); } else { ext_i(*p += 2); } *q += 1; }",
+      "void static_twice_crossed(int x) { int *p, *q; { static int n = 5; p = &n; } { static int n = 5; q = &n; } if (x > 3) { ext_i(*p += x); *q += 1; } else { ext_i(*q += 2); *p += 1; } }" },
+    { "static_sections", '=', "int static_sections(int x) { int r; { static int n __attribute__((section(\"eq_one\"))) = 5; n += x; r = n; } { static int n __attribute__((section(\"eq_two\"))) = 5; n ^= x; r += n * 3; } return r; }",
+      "int static_sections(int x) { int r; { static int n __attribute__((section(\"eq_one\"))) = 5; n += x; r = n; } { static int n __attribute__((section(\"eq_two\"))) = 5; n ^= x; r += n * 3; } return r; }" },
+    { "static_tables", '=', "void static_tables(int x) { { static const int t[2] = { 3, 7 }; ext_i(t[x & 1]); } { static const int t[2] = { 3, 7 }; ext_i(t[x & 1]); } }", BUSTER_EQ_ASM("static_tables", BUSTER_EQ_TWO_TABLES("3, 7")) },
+    { "static_tables_bad", '!', "void static_tables_bad(int x) { { static const int t[2] = { 3, 7 }; ext_i(t[x & 1]); } { static const int t[2] = { 3, 7 }; ext_i(t[x & 1]); } }", BUSTER_EQ_ASM("static_tables_bad", BUSTER_EQ_TWO_TABLES("3, 8")) },
     // Our compiler may have a literal that clang -O1 would take from an object with a name.
     { "shared_text_used", '=', "void shared_text_used(void) { ext_s(shared_text); ext_s(\"pair\"); }", BUSTER_EQ_ASM("shared_text_used", BUSTER_EQ_TWO_TEXTS) },
     { "shared_text_bad", '!', "void shared_text_bad(void) { ext_s(shared_text); ext_s(shared_text); }", BUSTER_EQ_ASM("shared_text_bad", BUSTER_EQ_TWO_TEXTS) },
