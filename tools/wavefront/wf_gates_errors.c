@@ -35,7 +35,7 @@ struct WfErUnit
     const char* reported; // the functions that take -O0's code at -O2, each with a space behind it, or NULL if they aren't asked for
 };
 
-#define BUSTER_WF_ER_UNITS 2048u
+#define BUSTER_WF_ER_UNITS 4096u
 static WfErUnit wf_er_units[BUSTER_WF_ER_UNITS];
 static uint32_t wf_er_count;
 
@@ -75,7 +75,6 @@ static const WfErFunction wf_er_functions[] = {
 static const char* const wf_er_optimizer_takes[] = {
     "int ar_late(void) __attribute__((aligned(256)))",
     "int ar_self(void) __attribute__((aligned(256)))",
-    "#pragma weak pw_q\nreturn 0;",
     "int f(int x) { return __builtin_constant_p(x); }",
     "char *p = __builtin_alloca(x);",
     "__builtin_memcpy(d, s, 4);",
@@ -784,9 +783,8 @@ struct WfErHistory
 };
 
 static const WfErHistory wf_er_histories[] = {
-    { "union U { double v; void e[2]; };\ndouble f(union U* u) { return u->v; }", 0u, false }, // has each function checked again
-    { NULL, 300u, true },                                                                      // a large log of changes
-    { "int f0(int x) { return x; }", 0u, false },                                               // and none
+    { NULL, 300u, true },                         // a large log of changes
+    { "int f0(int x) { return x; }", 0u, false }, // and none
     { "struct S0 { int x, y; };\nint a0[2] = { 1, 2 };\nint g0(int v) { return v + 2; }\nint f0(struct S0* p) { return p->x + a0[1] + g0(p->y); }", 0u, false },
     { NULL, 300u, false },
     { "int f0(int S0, int a0, int g0) { return S0 + a0 + g0; }\nstruct S0 { int x; };\nlong a0(struct S0* p) { return p->x; }", 0u, false },

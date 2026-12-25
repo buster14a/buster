@@ -6,7 +6,7 @@
 // Linked with -Wl,-e,wf_cc_start, the kernel enters wf_cc_start instead of crt1's _start. It moves the stack pointer
 // down and runs the driver there. The engine reaches the kernel by itself (c_wavefront_sys.h) and the memory and
 // string functions below need no start-up, so an ordinary compile ends in exit_group having run none of glibc. The
-// first call of a gated glibc function (a diagnostic, strtod, the allocator, threads) saves the compile's registers
+// first call of a gated glibc function (a diagnostic, the allocator, threads) saves the compile's registers
 // and jumps to crt1's _start with the kernel's stack pointer, exactly as the kernel would have: glibc initialises,
 // calls main, and main returns to the saved compile, which carries on with glibc ready. Without the linker flag the
 // program starts as any other does and main runs the driver.

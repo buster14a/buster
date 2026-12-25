@@ -775,6 +775,80 @@ static void wf_dr_depfiles(WfFx* fx)
     }
 }
 
+// A header with a condition whose macro call or name doesn't count (#5916), read by two units that define the macro otherwise. The
+// second unit has to take the header by its own definitions, whatever the batch keeps of the first's: refused where clang refuses
+// it, or with the object of a compile alone and clang's files in the depfile, q.h among them if a macro asks for it.
+static void wf_dr_dead_conditions(WfFx* fx)
+{
+    static const struct
+    {
+        const char* header;
+        const char* first;
+        const char* second;
+        const char* error; // the second unit's, or NULL
+    } rows[] = {
+        { "#if 0 && F(1)", "#define F(x) 1", "#define F(x) (x", "expected ')' in preprocessor expression" },
+        { "#if 0 && F(1)", "#define F(x) 1", "#define F 1", "function-like macro is not defined" },
+        { "#if 0 && F(1)", "#define F(x) 1", "", "function-like macro is not defined" },
+        { "#if 0 && F(1)", "#define F(x) 1", "#define F(x) __has_include(\"q.h\")", NULL },
+        { "#if 1 || F(1)\n#else", "#define F(x) 1", "#define F(x) x x", "token is not a valid binary operator" },
+        { "#if 0 && F", "#define T 1\n#define F T", "#define T \"s\"\n#define F T", "expected value in expression" },
+        { "#if 0 && F", "#define T 1\n#define F T", "#define T __has_include(\"q.h\")\n#define F T", NULL },
+        { "#if 0 && F", "", "#define F 1 1", "token is not a valid binary operator" },
+        { "#define G(x) (x + F)\n#if 0 && G(1)", "#define F 1", "#define F \"s\"", "expected value in expression" },
+        { "#define G(x) (x + F)\n#if 0 && G(1)", "#define F 1", "#define F __has_include(\"q.h\")", NULL },
+        { "#define G(x) (x)\n#if 0 && G(F)", "", "#define F )", "expected value in expression" },
+        { "#define G(x) (x)\n#if 0 && G(F)", "#define F 1", "#define F __has_include(\"q.h\")", NULL },
+        { "#define U(x) V_ ## x\n#if 0 && U(F)", "#define V_F 1", "#define V_F \"s\"", "expected value in expression" },
+        { "#define U(x) V_ ## x\n#if 0 && U(F)", "", "#define V_F __has_include(\"q.h\")", NULL },
+    };
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-wf-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[2] = { fx->cc, opt_driver };
+    for (uint32_t r = 0u; r < BUSTER_WF_FX_COUNT(rows); r += 1u)
+    {
+        wf_dr_fresh(fx, "dead");
+        wf_dr_write(fx, "dead/q.h", "\n");
+        wf_dr_writef(fx, "dead/h.h", "#ifndef H_H\n#define H_H\nextern int h;\n%s\n#endif\n#endif\n", rows[r].header);
+        wf_dr_writef(fx, "dead/a.c", "%s\n#include \"h.h\"\nint a;\n", rows[r].first);
+        wf_dr_writef(fx, "dead/b.c", "%s\n#include \"h.h\"\nint b;\n", rows[r].second);
+        wf_dr_need(fx, rows[r].header, fx->clang, "", "-w -c -MD dead/a.c -o dead/clang-a.o");
+        if (rows[r].error != NULL)
+        {
+            wf_dr_refuse(fx, "", fx->clang, "", "-w -c -MD dead/b.c -o dead/clang-b.o");
+        }
+        else
+        {
+            wf_dr_need(fx, rows[r].header, fx->clang, "", "-w -c -MD dead/b.c -o dead/clang-b.o");
+        }
+        for (uint32_t d = 0u; d < 2u; d += 1u)
+        {
+            for (uint32_t pool = 0u; pool < 2u; pool += 1u)
+            {
+                const char* const option = pool == 0u ? "" : "--no-preamble-pool";
+                if (rows[r].error != NULL)
+                {
+                    wf_dr_refuse(fx, rows[r].error, drivers[d], "dead", "-w -c b.c -o alone.o");
+                    wf_dr_refuse(fx, rows[r].error, drivers[d], "dead", "-w -c %s a.c b.c", option);
+                    wf_dr_refuse(fx, rows[r].error, drivers[d], "dead", "-w -c -MD %s a.c b.c", option);
+                }
+                else
+                {
+                    // In both orders: the first unit's depfile lists no q.h.
+                    for (uint32_t order = 0u; order < 2u; order += 1u)
+                    {
+                        wf_dr_need(fx, rows[r].header, drivers[d], "dead", "-w -c b.c -o alone.o");
+                        wf_dr_need(fx, rows[r].header, drivers[d], "dead", "-w -c -MD %s %s", option, order == 0u ? "a.c b.c" : "b.c a.c");
+                        wf_dr_same(fx, drivers[d], rows[r].header, "dead/alone.o", "dead/b.o");
+                        wf_dr_same_files(fx, drivers[d], rows[r].header, "dead/clang-a.d", "dead", "a.d");
+                        wf_dr_same_files(fx, drivers[d], rows[r].header, "dead/clang-b.d", "dead", "b.d");
+                    }
+                }
+            }
+        }
+    }
+}
+
 // -MT and -MQ with ' ', '$' and '#' give clang's bytes, with -MP and without; -MFFILE and the default name; where the compile
 // or the depfile fails, neither a depfile nor an object is left, new or old.
 static void wf_dr_depfile_names(WfFx* fx)
@@ -2106,6 +2180,7 @@ static void wf_dr_driver(WfFx* fx)
     if (wf_dr_start(fx) && wf_fx_build_checker(fx, "tests/wavefront/driver/manifest_tool.c", wf_dr_at(fx, "manifest_tool")))
     {
         wf_dr_depfiles(fx);
+        wf_dr_dead_conditions(fx);
         wf_dr_depfile_names(fx);
         wf_dr_depfile_inplace(fx);
         wf_dr_depfile_probes(fx);

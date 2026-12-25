@@ -38,5 +38,7 @@ break_outside|'break' statement not in loop or switch statement|int||break;
 for_with_two_parts|unexpected ';' after|int||for (a = 0; a < 1) { }
 statement_without_semicolon|expected ';' after an expression|int||if (a) { a++ }
 declaration_without_semicolon|expected ';' after an expression|int||if (a) { int x = 3 }
+asm_without_semicolon|expected ';' after an asm statement|int||if (a) { __asm__("" : "+r"(a)) }
+asm_instruction_without_semicolon|expected ';' after an asm statement|int||if (a) { __asm__ __volatile__("pause") a++; }
 incomplete_object|a variable has an incomplete struct or union type|int|struct T;|struct T t;
 duplicate_case|duplicate case value|int||switch (a) { case 1: a = 2; case 1: a = 3; }

@@ -11,7 +11,6 @@
 #5564	T1	varies	(void)(r - r);	accepted	body
 #5564	T1	varies	r++;	accepted	body
 #5564	T1	varies	(void)r[0];	accepted	body
-#5564	T1	varies	struct M; struct M *a = 0; (void)(a + 1);	accepted	body
 #5564	T1	names	void g(void) { int f(void); f(1); }	accepted	file
 #6148	T1	type	int @	condition	4	unsigned @	long @	long long @	char @	signed char @	_Bool @	enum N @	enum M @	struct P @	struct Q @	_Atomic int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
 #6148	T1	type	unsigned @	condition	4	int @	long @	long long @	char @	signed char @	_Bool @	struct P @	struct Q @	_Atomic int @	L @	const int @	void *@	int *@	const int *@	int *const @	const int **@	L *@	int @[3]	int @[4]	int @[]	const int @[3]	const A @	int (*@)[3]	int (*@)[]	int @(void)	int @()	int @(int)	int @(const int)	int @(float)	int @(int, ...)	const int @(void)	int @(int *)	int @(const int *)	int @(int [3])	int (*@)(void)	int (*@)()	int (*@)(int)
@@ -511,10 +510,7 @@
 #5564	T4	visible	x[] then x[]	accepted	both-at-file	in-the-block	in-between	after-an-inner-block	at-file-after-the-block	at-file-block-first	in-the-next-function	block-then-the-next-function
 #5564	T4	when	int a[], then a[3]	accepted	after	after-a-held-back-one
 #5564	T4	when	int (*r)[], then (*r)[3]	accepted	after	after-a-held-back-one
-#6154	T4	visible	x[] then x[3]	0	both-at-file
-#6154	T4	visible	x[3] then x[]	0	in-the-block
 #6154	T4	visible	x[3] then x[]	1	at-file-block-first
-#6154	T4	when	int a[], then a[3]	0	before
 #6154	T4	when	int (*r)[], then (*r)[3]	4	before
 #6154	T4	when	int (*q)(), then (*q)(int)	8	before
 //
@@ -648,7 +644,6 @@
 #6097	C2	init	int *@ = _Generic(x, int: &(int){ 5 }, default: 0)	refused	file	static	thread
 #6097	C2	init	int *@ = 1 ? &(int){ 5 } : 0	refused	file	static	thread
 #6110	C2	init	_Complex double @ = { 2.0i }	{ 0000000000000000 0000000000000000 }	file	static	block	thread
-#6112	C2	init	long @ = &arr[3] - &arr[0] ? 2 : 1.5	refused	file	static	block	thread
 #6163	C2	when	&w != 0, then weak	accepted	before	after	after-a-held-back-one
 #6163	C2	const	&w == 0	accepted	vector-size	int	long	double	bool	block-static
 #6163	C2	init	int @ = &w ? 1 : 2	accepted	file	static	block	thread
@@ -667,8 +662,8 @@
 #5564	C3	const	0 && (1 / 0)	accepted	width
 #5564	C3	const	1 || x	accepted	block-extent	pointer-extent	typedef-extent	alignas	aligned
 #5564	C3	const	0 * (1 << 99)	accepted	width
-#5564	C3	const	2.0	accepted	enum	case	width	extent	designator	null	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned
-#5564	C3	const	"a"	accepted	literal-extent	long
+#5564	C3	const	2.0	accepted	null
+#5564	C3	const	"a"	accepted	long
 #5564	C3	const	"abc"[1] - 'a'	accepted	block-extent	pointer-extent	typedef-extent	alignas	aligned
 #5564	C3	const	({ 4; })	accepted	null
 #5564	C3	const	(int)-2.9	accepted	width	block-extent	pointer-extent	typedef-extent	alignas	aligned
@@ -693,8 +688,6 @@
 #5573	C3	const	0 && x	accepted	vector-size
 #5573	C3	const	0 && fv()	accepted	vector-size
 #5573	C3	const	1 || x	accepted	vector-size
-#5573	C3	const	1 / 0	accepted	vector-size
-#5573	C3	const	2.0	accepted	vector-size
 #5573	C3	const	"a"	accepted	vector-size
 #5573	C3	const	"abc"[1] - 'a'	accepted	vector-size
 #5573	C3	const	(int){ 3 }	accepted	vector-size
@@ -877,32 +870,6 @@
 #6123	C3	const	_Generic(0, int: (int)(0.5 + 0.6))	refused	constant-p
 #6123	C3	evaluates	(void)__builtin_constant_p(sizeof(int[f()]));	refused	calls
 #6123	C3	evaluates	(void)__builtin_constant_p((__typeof__(int (*)[f()]))0);	refused	calls
-#6152	C3	const	(int)(0.5 + 0.6)	0	enum
-#6152	C3	const	(int)(0.5 + 0.6)	{ }	width
-#6152	C3	const	(int)(0.5 + 0.6)	100	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-#6152	C3	const	(int)(0.5 + 0.6)	256 (2 bytes)	designator
-#6152	C3	const	__INT_MAX__ + 1 < 0	0	enum
-#6152	C3	const	__INT_MAX__ + 1 < 0	{ }	width
-#6152	C3	const	__INT_MAX__ + 1 < 0	100	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
-#6152	C3	const	__INT_MAX__ + 1 < 0	256 (2 bytes)	designator
-#6152	C3	const	1 << 31 < 0	0	enum
-#6152	C3	const	1 << 31 < 0	{ }	width
-#6152	C3	const	1 << 31 < 0	100	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
-#6152	C3	const	1 << 31 < 0	256 (2 bytes)	designator
-#6152	C3	const	(-__INT_MAX__ - 1) / -1 < 0	0	enum
-#6152	C3	const	(-__INT_MAX__ - 1) / -1 < 0	{ }	width
-#6152	C3	const	(-__INT_MAX__ - 1) / -1 < 0	256 (2 bytes)	designator
-#6152	C3	const	__builtin_offsetof(struct S, a[(int)(0.5 + 0.6)])	0	enum	int	block-static
-#6152	C3	const	__builtin_offsetof(struct S, a[(int)(0.5 + 0.6)])	{ }	width
-#6152	C3	const	__builtin_offsetof(struct S, a[(int)(0.5 + 0.6)])	100	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent
-#6152	C3	const	__builtin_offsetof(struct S, a[(int)(0.5 + 0.6)])	256 (2 bytes)	designator
-#6152	C3	const	__builtin_offsetof(struct S, a[(int)(0.5 + 0.6)])	0 (8 bytes)	long	double
-#6152	C3	const	__builtin_offsetof(struct S, a[(int)(0.5 + 0.6)])	0 (1 byte)	bool
-#6152	C3	const	_Generic(0, int: (int)(0.5 + 0.6))	0	enum
-#6152	C3	const	_Generic(0, int: (int)(0.5 + 0.6))	{ }	width
-#6152	C3	const	_Generic(0, int: (int)(0.5 + 0.6))	100	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-#6152	C3	const	_Generic(0, int: (int)(0.5 + 0.6))	256 (2 bytes)	designator
-#6155	C3	const	1 / 0	accepted	enum	case	width	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	int	long	double	bool	block-static
 #6158	C3	expr	2 - 2	2	null
 #6158	C3	expr	(void *)0	1	null
 #6158	C3	expr	(void *)(void *)0	1	null
@@ -989,7 +956,7 @@
 #6162	C3	const	&cs.a[1] - &cs.a[0]	refused	enum	case	width	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
 #6162	C3	const	&cs.a[1] > &cs.a[0]	refused	enum	case	width	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
 #6162	C3	const	__builtin_strlen("abc")	refused	enum	case	width	assert	extent	designator	chosen	null	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
-#6162	C3	const	__builtin_popcount(7)	refused	enum	case	width	assert	extent	designator	chosen	null	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
+#6162	C3	const	__builtin_popcount(7)	refused	enum	case	width	assert	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
 #6162	C3	const	__builtin_expect(4, 1)	refused	enum	case	width	assert	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned
 #6162	C3	const	__builtin_types_compatible_p(int, const int)	refused	enum	case	width	assert	extent	designator	chosen	null	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
 #6162	C3	const	__extension__ 4	refused	chosen
@@ -1017,7 +984,7 @@
 #6162	C3	const	__builtin_offsetof(struct S, a[(0, 1)])	refused	enum	case	width	assert	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
 #6162	C3	const	__builtin_offsetof(struct S, a[(int)(0.5 + 0.6)])	refused	chosen
 #6162	C3	const	__builtin_abs(-3)	refused	enum	case	width	assert	extent	designator	chosen	null	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
-#6162	C3	const	__builtin_popcount(k4)	refused	enum	case	width	assert	extent	designator	chosen	null	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
+#6162	C3	const	__builtin_popcount(k4)	refused	enum	case	width	assert	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
 #6162	C3	automatic	const int n = 3;	refused	enum	static-extent
 #6162	C3	automatic	enum { K = 3 }; const int n = K;	refused	enum	static-extent
 #6162	C3	automatic	typedef short T; const int n = sizeof(T);	refused	enum	static-extent
@@ -1043,15 +1010,15 @@
 #6162	C3	automatic	const int n = (int)sizeof(enum { K = 7 }) + K;	refused	enum	static-extent
 #6162	C3	evaluates	v = __builtin_types_compatible_p(int[f()], int[3]);	refused	calls
 #6162	C3	evaluates	v = __builtin_choose_expr(1, 2, sizeof(int[f()]));	refused	calls
-#6195	C3	const	(1, 2)	0	literal-extent
-#6195	C3	const	1 ? 3 : (0, 0)	0	literal-extent
-#6195	C3	const	(int){ 3 }	0	literal-extent
-#6195	C3	const	((const int[]){ 1, 2 })[1]	0	literal-extent
-#6195	C3	const	((int[]){ 1, 2 })[1]	0	literal-extent
-#6195	C3	const	__builtin_expect(4, 1)	0	literal-extent
-#6195	C3	const	({ 4; })	0	literal-extent
-#6195	C3	const	0 && (1, 2)	0	literal-extent
-#6195	C3	const	1 ? 3 : ((1, 0) && (1 / 0))	0	literal-extent
+#6195	C3	const	(1, 2)	refused	literal-extent
+#6195	C3	const	1 ? 3 : (0, 0)	refused	literal-extent
+#6195	C3	const	(int){ 3 }	refused	literal-extent
+#6195	C3	const	((const int[]){ 1, 2 })[1]	refused	literal-extent
+#6195	C3	const	((int[]){ 1, 2 })[1]	refused	literal-extent
+#6195	C3	const	__builtin_expect(4, 1)	refused	literal-extent
+#6195	C3	const	({ 4; })	refused	literal-extent
+#6195	C3	const	0 && (1, 2)	refused	literal-extent
+#6195	C3	const	1 ? 3 : ((1, 0) && (1 / 0))	refused	literal-extent
 //
 // C4
 #5564	C4	arith	_Bool	shift	accepted	*
@@ -1183,7 +1150,6 @@
 #6063	C4	expr	sp->l	4	alignof
 #6063	C4	when	int x, then aligned	4	before
 #6159	C4	expr	(const int)x	11	typeof
-#6159	C4	expr	+tx	13	typeof
 #6167	C4	expr	"abc"	99	address
 //
 // C5
@@ -1244,7 +1210,5 @@
 #6172	-	when	a new enumerator	accepted	after	after-a-held-back-one
 #6172	-	when	a new typedef	accepted	after	after-a-held-back-one
 #6172	-	when	a new struct	accepted	after	after-a-held-back-one
-#5996	-	into	g_##s	b:a316ec58 c:3c34fb44 sc:3c34fb44 uc:c2672793 s:76fda768 us:f94c4124 i:30be16fe u:ec6819a4 l:626f38de ul:6385e972 x:9ce1e950 ux:9ce1e950 f:6b761f16 d:a11cef11 ld:8c444380 / popcount:4ff4911a popcountl:61792be3 popcountll:61792be3 clz:f1c01fed clzll:251609be ctz:938f4452 ctzll:8f5662f9 bswap16:dc666ea7 bswap32:443d2e96 bswap64:e5abd899	builtin
-#5996	-	into	*p_##s	b:a316ec58 c:3c34fb44 sc:3c34fb44 uc:c2672793 s:76fda768 us:f94c4124 i:30be16fe u:ec6819a4 l:626f38de ul:6385e972 x:9ce1e950 ux:9ce1e950 f:6b761f16 d:a11cef11 ld:8c444380 / popcount:4ff4911a popcountl:61792be3 popcountll:61792be3 clz:f1c01fed clzll:251609be ctz:938f4452 ctzll:8f5662f9 bswap16:dc666ea7 bswap32:443d2e96 bswap64:e5abd899	builtin
 #6239	-	into	g_##s	b:1b344459 c:7f68f5b0 sc:7f68f5b0 uc:7707b337 s:8a8016c6 us:6b227f56 i:8c489a43 u:c7b851ed l:8c489a43 ul:c7b851ed x:32556dc1 ux:f1696c53 / index:d8479e63 offset:7b12cfed back:85f454b6 step:7b12cfed length:1159bd51 switch:7340e078 shift:3b1ebbe3 shiftl:1f5aade3	integer
 #6239	-	into	*p_##s	b:1b344459 c:7f68f5b0 sc:7f68f5b0 uc:7707b337 s:8a8016c6 us:6b227f56 i:8c489a43 u:c7b851ed l:8c489a43 ul:c7b851ed x:32556dc1 ux:f1696c53 / index:d8479e63 offset:7b12cfed back:85f454b6 step:7b12cfed length:1159bd51 switch:7340e078 shift:3b1ebbe3 shiftl:1f5aade3	integer

@@ -277,6 +277,24 @@ conditional it opened (`unterminated conditional directive`). Before, such units
   one comment and 300,000 lines `#/**/define` must compile within 10 s. The suite writes the deep units, `good_skip.c`
   and `good_long.c` (`gen/`) at run time.
 
+## Names in directives (#6340)
+
+In active code a directive stops the compile with exit 1 and clang's message where its name, its macro's name, a parameter or
+a line number is missing or is none; before, each was skipped or read as something else, with exit 0.
+
+- **After `#`:** nothing but blanks and comments to the line's end is the null directive, a digit starts a line marker, and
+  anything else (`#@`, `#!`, `#define$X`) is an `invalid preprocessing directive` (`wf_pp_unknown_directive_cold`).
+- **After `#define`, `#undef`, `#ifdef`, `#ifndef`:** `wf_pp_macro_name_cold` refuses `macro name missing` and `macro name must be
+  an identifier`. The fast paths take only a name that starts with a letter or `_`, so every other one reaches it. VT, FF and
+  NUL before the name are blanks, as they are before the directive's name.
+- **`$`, UTF-8 and universal character names** begin identifiers to clang and gcc, so a directive with one is not
+  refused. The engine defines no such macro yet (#5915).
+- **Parameters:** the body parser reads them only when the macro is used, so `wf_pp_params_check` checks every function-like
+  `#define`. One load accepts a plain list by its masks, with the `)` looked for only before the logical line's end; comments, splices, `...`, `$`, long lists and errors go to
+  `wf_pp_params_check_cold`. It doesn't look for a name used twice.
+- **Line numbers:** `#line` or a line marker without a decimal number (`#1x`, `#line X`) is refused.
+- **Tests:** the `values` suite's `directive name` refusal rows and `directive_name.c`.
+
 ## Where a `#` starts a directive (#5912)
 
 A `#` or `%:` starts a directive only as the first token of its logical line, with splices and comments before it as
@@ -300,6 +318,53 @@ white space (C17 5.1.1.2, 6.10p2). `T((mov r0, #1))` has none, and `int t = 2; #
   includes again, for the recorded place across files, the stray refusal rows and batches of the `values` suite, and
   `wf_pptok`'s `#`, `##` and `%:` rows.
 
+## Names, long operators, blanks and argument counts (#6198)
+
+- **`$`** is a letter in a name, as in clang and gcc, wherever one is read: `wf_ident_char_lut` has it, and the readers that
+  classify 64 bytes at once take it from `wf_name_mark_mask`.
+- **Operators** are cut from the left, the longest first (C17 6.4p4). In the lexer's vectors two pairs that overlap take a rare
+  path, which knows `<<=` and `>>=`: `<<==` is `<<=` `=`, and `<<<=` is `<<` `<=`. Dots are joined later: `...5` is an ellipsis
+  and a 5, since every three dots from the left are one (`wf_fixup_float_at_cold`).
+- **The blanks that `#` writes** come from the places of the two tokens (`wf_pp_space_flag_at`). A digraph is a byte longer than
+  the bracket it stands for. Names and invalid numbers have no place, and the one pair of them that can touch is a name and a
+  number that starts with a dot (`a.5fx`): that number stays a `WF_TOK_SPELL` at its place until `wf_restore_spelled_ints`.
+- **In an expansion** a macro or an argument that leaves nothing passes its blank to the next token, also past the end of the
+  call, as in clang and gcc (`pending_space` and `last_space` in `wf_pp_expand_stream_run`). A plan has no place for such a blank:
+  one that left something empty out is marked (`BUSTER_WF_CF_BLANK`), and a `#` over its tokens goes to the general expander.
+- **A name isn't a call** if its next token was another macro, even one that leaves nothing or starts with `(` (C17 6.10.3p10).
+  While a plan is made, `BUSTER_WF_PP_APART` marks such a parenthesis, and a macro's name that ends up before it ends the plan.
+- **A macro call** needs as many arguments as its macro has parameters (6.10.3p4). The general expander
+  (`wf_pp_expand_stream_run`) refuses any other count. The faster ones leave such a call to it, also those that skip the call of a
+  macro without uses of its parameters: `wf_pp_skip_call_fast` counts the commas in the vectors that find the `)`, and
+  `wf_pp_mac_arity` packs what a macro takes in a byte of its `WfMacFast`. A variadic macro may leave out its last argument. Where
+  `, ##__VA_ARGS__` took the comma away, clang accepts one argument less and gcc doesn't; this engine refuses it.
+- **Fixtures:** `values/dollar_names.c` and `values/operand_blanks.c` at every tile target from 16 to 80, the `values` suite's
+  `macro arguments` rows and its calls that end beside the 16th, 32nd, 48th and 64th token (`wf_vl_call_edge`, both drivers), and
+  `wf_pptok`'s spellings and its `live-operator`, `live-range` and `name` places.
+
+## The form of a condition (#5916)
+
+A `#if` or `#elif` that is evaluated has to be an integer constant expression (C17 6.10.1p1), an operand that doesn't count
+(`0 && ...`) included. Its macros are expanded first, so what one puts there counts too.
+
+- **`wf_try_eval_if_flat`** reads the text of a plain line, and refuses a line that it can't read to its end. It reports nothing.
+- **What doesn't count**, behind `0 &&` and `1 ||`, has its form checked and nothing expanded (`wf_if_dead_end`): names, decimal
+  numbers, operators and parentheses. A call has the form of an operand if its macro's body has it with each parameter an operand
+  (`wf_pp_if_call_has_form`) and no `||` or `?:` outside its parentheses, which would take in the text before the call: `0 && F(1)`
+  is `(0 && 1) ? 2 : 3` if `F(a)` is `a ? 2 : 3`. That covers glibc's `__GNUC_PREREQ (4, 3)`, `__glibc_has_attribute (x)` and `__GLIBC_USE (X)`.
+  A query of a header isn't looked up, unless the unit writes a depfile, which lists such a header. Anything else sends the
+  line to `wf_pp_eval_if_cold`. The definition of every name that the walk looks at is recorded (`wf_pp_if_note_name_cold`), those
+  in macros' bodies included, so that a batch reads a kept header again where one differs. Evaluating these operands made c-testsuite and Lua 1 to 2% slower on the 9700X.
+- **`wf_pp_eval_if_cold`** takes the lines that the other refuses. `wf_pp_if_form_cold` checks the expanded tokens before the
+  arithmetic: operands and operators in turn, closed parentheses, and a `:` for each `?` within the same ones. The comma operator is
+  accepted, as gcc does.
+- **`defined`** needs a name, and a query its operand. Clang's and gcc's queries that this engine doesn't have
+  (`wf_if_query_names`) are 0, since headers ask `defined(__has_c_attribute) && __has_c_attribute(x)` on one line. The name of any
+  other macro that isn't defined can't be called, as under clang and gcc.
+- A condition in a skipped group, or an `#elif` behind a group that was taken, isn't read.
+- **Fixtures:** `values/condition_groups.c` and the `values` suite's `condition` rows, the `driver` suite's batches with a shared header, `wf_pptok`'s `if` places and, for C++, `wf_cxx_check`'s conditions, which
+  compare the group taken too.
+
 ## Preprocessing tokens by macro place (#5895)
 
 A constant has to be valid only if it survives macro expansion or stands in a `#if` (C17 5.1.1.2 phases 4 and 7).
@@ -316,12 +381,19 @@ after expansion refuses it.
   `wf_pp_reject_stray_tokens_cold` in a `#if`. The lexer doesn't ask whether it is inside a macro call: in `C(D)(@)`,
   with `C(x)` giving `x`, the call only exists after an expansion.
 - **Numbers:** a malformed one is a `WF_TOK_PP_NUMBER` or a `WF_TOK_SPELL`, refused by the same readers (#5719).
+- **Numbers behind an exponent's sign** (#5913): `0x1e+1` is one pp-number, whatever its radix (C17 6.4.8). The lexer makes a
+  token of each word, dot and sign, and the interner joins them. A number that ends in an e or a p with a sign behind it, and
+  isn't a constant such as `1e-5f`, becomes a `WF_TOK_NUMBER_HEAD`; the names behind it are interned with the rest of the
+  tile, and then `wf_number_tails_cold` drops the pieces and gives the head its spelling. Every such number is invalid. The hot
+  paths pay a test of one byte for each `0xHH` constant; the others already leave a number with a letter to the slow parser.
+  `values/pp_number.c` cuts these numbers at every tile target from 16 to 80 (`wf_lex_piece_joins` keeps them whole). A letter
+  in front of a quote is no prefix where it belongs to a number, as in `1.L"a"` (`wf_num_covers_cold`).
 
-`wf_pptok` checks the rule as a matrix, 107 spellings in 30 places, so that a class of tokens or a kind of place is
+`wf_pptok` checks the rule as a matrix, 223 spellings in 45 places, so that a class of tokens or a kind of place is
 tested whole. Each cell is a unit of its own, and its answer is the refusal or the value of its `s`.
 
-- **Run:** `wf_gates --fixture pptok BUSTER_WF_CC [CLANG]`, by `wf_gates`' `self` gate. It takes about a second
-  on four CPUs: 3,210 compiles by `buster-wf-cc` and none by clang or gcc, whose answers are in `expected.tsv`.
+- **Run:** `wf_gates --fixture pptok BUSTER_WF_CC [CLANG]`, by `wf_gates`' `self` gate. It takes about three
+  seconds on four CPUs: 10,035 compiles by `buster-wf-cc` and none by clang or gcc, whose answers are in `expected.tsv`.
 - **`known.tsv`** lists the cells that are known to be wrong, by issue, with the driver's wrong answer. An unlisted
   wrong cell fails. So does a listed one that is right, since a fix removes its lines, and one that is wrong in another
   way. A crash, a hang, a refusal without a message or an object left behind fails even when listed.
