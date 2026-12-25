@@ -2276,7 +2276,13 @@ static inline __attribute__((always_inline)) uint32_t wf_eh_prologue_assigned(co
     const uint32_t ok_sub = (uint32_t)((subword & 0x00ffffffu) == 0x00ec8148u) |
                             (uint32_t)((subword & 0x00ffffffu) == 0x00ec8348u) | realigned;
     const uint32_t ok_end = (uint32_t)(size >= 2u) & ((uint32_t)(endword == 0xc3c9u) | realigned);
+#if defined(BUSTER_WF_OPT_CODEGEN) && BUSTER_WF_OPT_CODEGEN
+    // The rest is so only in -O0's code. The optimizer's has blocks behind the `leave; ret`, or no end at all.
+    BUSTER_UNUSED(ok_len & ok_sub & ok_end);
+    *valid_io &= ok_prefix;
+#else
     *valid_io &= ok_prefix & ok_len & ok_sub & ok_end;
+#endif
 #else
     BUSTER_UNUSED(size);
     BUSTER_UNUSED(valid_io);

@@ -63,6 +63,7 @@ struct WfOptCodegen
     uint8_t* own_kind;      // the tile's own tokens, which the checks of a stored parameter list use
     uint32_t* own_data;
     bool ready;
+    bool no_memory;         // the unit's state couldn't be made, and isn't tried again for each function (#6396)
 };
 
 // What -O0's code of the functions that were optimized says of a name, which their own code may not say.
@@ -127,6 +128,7 @@ static void wf_opt_codegen_end(WfOptCodegen* cg)
     cg->own_kind = NULL;
     cg->own_data = NULL;
     cg->ready = false;
+    cg->no_memory = false;
 }
 
 static void wf_opt_codegen_destroy(WfOptCodegen* cg)
@@ -609,6 +611,25 @@ static WfObjReloc wf_opt_codegen_reloc(WfOptCodegen* cg, WfEngine* eng, const Wf
     };
 }
 
+// The module's symbols have grown past the tables that have a place for each: makes these as large. False without room.
+BUSTER_WF_COLD
+static bool wf_opt_codegen_grow_homes_cold(WfOptCodegen* cg)
+{
+    WfOptModule* const mod = &cg->mod;
+    const uint32_t before = cg->home_cap;
+    uint32_t homes = before;
+    uint32_t placing = 0u;
+    uint32_t homed = 0u;
+    // Between two functions the others hold nothing.
+    cg->homes = (WfOptHome*)wf_opt_mod_grow_cold(mod, cg->homes, &homes, before, mod->sym_cap, sizeof(WfOptHome));
+    cg->placing = (uint32_t*)wf_opt_mod_grow_cold(mod, cg->placing, &placing, 0u, mod->sym_cap, sizeof(uint32_t));
+    cg->homed = (uint32_t*)wf_opt_mod_grow_cold(mod, cg->homed, &homed, 0u, mod->sym_cap, sizeof(uint32_t));
+    memset(cg->homes + before, 0, (size_t)(homes - before) * sizeof(WfOptHome));
+    const bool ok = homes >= mod->sym_cap && placing >= mod->sym_cap && homed >= mod->sym_cap;
+    cg->home_cap = ok ? mod->sym_cap : before;
+    return ok;
+}
+
 // Appends the encoded function, whose code already lies past .text's end, with its constants, relocations and symbol. All of
 // it or nothing: a refusal takes back the data placed, its relocations, the symbols added, and what is known of their homes.
 static void wf_opt_codegen_append(WfOptCodegen* cg, WfEngine* eng, const WfOptFnDesc* fn, const WfOptEmitOut* emit,
@@ -619,7 +640,11 @@ static void wf_opt_codegen_append(WfOptCodegen* cg, WfEngine* eng, const WfOptFn
     memcpy(helpers, cg->helpers, sizeof(helpers));
     cg->homed_count = 0u;
     uint32_t consts = 0u;
-    if (emit->const_count != 0u &&
+    if (BUSTER_UNLIKELY(cg->home_cap < cg->mod.sym_cap) && !wf_opt_codegen_grow_homes_cold(cg))
+    {
+        cg->why = "no memory for the places of the module's symbols";
+    }
+    else if (emit->const_count != 0u &&
         !wf_opt_codegen_place(eng, BUSTER_WF_SH_RODATA, (const uint8_t*)emit->consts, emit->const_count * 16u, 16u, &consts))
     {
         cg->why = "no room for its constants";
@@ -944,9 +969,13 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
 static bool wf_opt_codegen_prepare(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data, const char** why)
 {
     bool ok = eng->opt->cfg.opt_level != WF_OPT_O0;
-    if (ok && !cg->ready && !wf_opt_codegen_begin(cg, eng))
+    if (ok && !cg->ready && !cg->no_memory && !wf_opt_codegen_begin(cg, eng))
     {
         wf_opt_codegen_destroy(cg);
+        cg->no_memory = true;
+    }
+    if (ok && cg->no_memory)
+    {
         *why = "the optimizing path has no memory for the unit";
         ok = false;
     }

@@ -199,6 +199,12 @@ compiler/outside-addresses
   needs    x86-64
   today    wf_gates --fixture outside
 
+compiler/optimizer-tables
+  proves   Units that fill the optimizer's tables are optimized and print what clang's do, and preprocessed ones have the file's code
+  owner    runner
+  needs    x86-64
+  today    wf_gates --fixture tables
+
 compiler/driver
   proves   Depfiles, manifests, builds with ninja and make, byte order marks and line markers are as with clang
   owner    runner

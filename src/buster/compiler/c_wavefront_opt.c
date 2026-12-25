@@ -4967,7 +4967,9 @@ static bool wf_opt_capture_fn_cold(
         }
         else
         {
-            wf_fail_cold(eng, "WfOptUnitStore capture capacity exceeded");
+            wf_fail_cold(eng, s->fn_count >= s->fn_cap                 ? "more than 131072 functions in one unit"
+                              : s->param_used + nparams > s->param_cap ? "the functions of one unit have more than 262144 parameters"
+                                                                       : "the functions of one unit have more than 134217728 tokens");
         }
     }
     return ok;

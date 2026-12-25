@@ -2529,6 +2529,99 @@ static bool wf_opt_arena_reuse(const WfGateCfg* cfg, const char* bin, const char
     return ok;
 }
 
+// Adds the C units of DIR but SKIP to the COUNT of FILES, of which the caller frees each. Their number.
+static uint32_t wf_opt_add_units(char** files, uint32_t count, uint32_t room, const char* dir, const char* skip)
+{
+    DIR* const d = opendir(dir);
+    struct dirent* entry = NULL;
+    while (d != NULL && (entry = readdir(d)) != NULL)
+    {
+        const size_t n = strlen(entry->d_name);
+        char path[PATH_MAX];
+        if (n > 2u && strcmp(entry->d_name + n - 2u, ".c") == 0 && strcmp(entry->d_name, skip) != 0 && count < room && snprintf(path, sizeof(path), "%s/%s", dir, entry->d_name) < (int)sizeof(path))
+        {
+            files[count] = strdup(path);
+            count += 1u;
+        }
+    }
+    if (d != NULL)
+    {
+        closedir(d);
+    }
+    return count;
+}
+
+// The sanitized driver's tables start with one element each and are poisoned where they were once they have moved (#6396), so that a pointer
+// into one that somebody kept is a report. The programs have thousands of moves, at other places in each.
+static bool wf_opt_small_tables(const WfGateCfg* cfg, const char* const* env, uint32_t env_count)
+{
+    static const char* const names[3] = { "c-testsuite", "SQLite", "Lua" };
+    char dir[PATH_MAX], include[PATH_MAX + 32], path[PATH_MAX], log[3][PATH_MAX + 32];
+    char* av[3][320];
+    char* files[256];
+    uint32_t count[3] = { 0u, 0u, 0u };
+    pid_t pid[3];
+    snprintf(dir, sizeof(dir), "%s/opt_small_tables", cfg->tmp_dir);
+    snprintf(include, sizeof(include), "-I%s/sqlite", cfg->corpus);
+    snprintf(path, sizeof(path), "%s/sqlite", cfg->corpus);
+    bool ok = wf_mkdir_p(dir);
+    count[0] = wf_opt_add_units(files, 0u, 224u, cfg->ctest, "");
+    count[1] = wf_opt_add_units(files, count[0], 226u, path, "") - count[0];
+    count[2] = wf_opt_add_units(files, count[0] + count[1], 256u, cfg->lua_src, "luac.c") - count[0] - count[1];
+    const uint32_t all = count[0] + count[1] + count[2];
+    ok = ok && count[0] == 220u && count[1] == 2u && count[2] >= 32u;
+    uint32_t next = 0u;
+    for (uint32_t i = 0u; i < 3u && ok; i += 1u)
+    {
+        static const char* const flags[3][5] = {
+            { "-w", "-w", "-w", "-w", "-w" },
+            { "-w", "-DSQLITE_THREADSAFE=0", "-DSQLITE_OMIT_LOAD_EXTENSION", "-DSQLITE_ENABLE_FTS5", NULL },
+            { "-w", "-std=gnu99", "-DLUA_COMPAT_5_3", "-DLUA_USE_LINUX", "-w" },
+        };
+        uint32_t k = 0u;
+        av[i][k++] = (char*)cfg->wf_opt_san_bin;
+        av[i][k++] = "-O2";
+        av[i][k++] = "--opt-strict";
+        av[i][k++] = "--opt-verify";
+        for (uint32_t f = 0u; f < 5u; f += 1u)
+        {
+            av[i][k++] = flags[i][f] != NULL ? (char*)flags[i][f] : include;
+        }
+        av[i][k++] = "-c";
+        for (uint32_t f = 0u; f < count[i]; f += 1u)
+        {
+            av[i][k++] = files[next + f];
+        }
+        av[i][k] = NULL;
+        next += count[i];
+        snprintf(log[i], sizeof(log[i]), "%s/log%u.txt", dir, i);
+        pid[i] = wf_spawn_proc(av[i], dir, NULL, log[i], log[i], env, env_count, 240u);
+    }
+    bool passed = ok;
+    for (uint32_t i = 0u; i < 3u && ok; i += 1u)
+    {
+        if (wf_wait_proc(pid[i]) != 0)
+        {
+            fprintf(stderr, "[san] FAIL: %s from buster-wf-opt-san -O2, whose tables start with one element (#6396):\n", names[i]);
+            wf_print_file_tail(log[i], 4096u);
+            passed = false;
+        }
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "[san] FAIL: %u, %u and %u units for buster-wf-opt-san\n", count[0], count[1], count[2]);
+    }
+    for (uint32_t i = 0u; i < all; i += 1u)
+    {
+        free(files[i]);
+    }
+    if (passed)
+    {
+        printf("  [san] buster-wf-opt-san -O2 --opt-strict --opt-verify, whose tables start with one element and are poisoned where they were (#6396): c-testsuite, SQLite and Lua PASS\n");
+    }
+    return passed;
+}
+
 static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
 {
     const bool verifies = wf_opt_verifies(cfg);
@@ -2731,6 +2824,30 @@ static bool wf_opt_lua(const WfGateCfg* cfg, char* const* files, uint32_t count,
     return ok;
 }
 
+// lnk.c after clang's preprocessor has no function either that takes -O0's code (#6396). It has more than the file itself, which includes its .c
+// files, so that functions that nothing calls are left out. RAD asks which compiler it is, and buster-wf-opt isn't clang.
+static bool wf_opt_rad_preprocessed(const WfGateCfg* cfg)
+{
+    char text[PATH_MAX], obj[PATH_MAX], log[PATH_MAX];
+    snprintf(text, sizeof(text), "%s/rad_lnk_text.c", cfg->tmp_dir);
+    snprintf(obj, sizeof(obj), "%s/rad_lnk_text.o", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/rad_lnk_text.log", cfg->tmp_dir);
+    char* before[64] = { (char*)cfg->clang_bin, "-E", "-P", "-w", "-O2", "-mcx16", "-U__clang__", "-D__alignof=__alignof__" };
+    char* av[] = { (char*)cfg->wf_opt_cc_bin, "-c", "-w", "-O2", "-mcx16", "--opt-strict", text, "-o", obj, NULL };
+    (void)wf_rad_args(cfg, before, 8u, "../src/linker/lnk.c", text);
+    const bool ok = wf_run_proc(before, cfg->rad_build, NULL, log, log, NULL, 0u, 60u) == 0 && wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
+    if (ok)
+    {
+        printf("  [rad] lnk.c, preprocessed by clang first: no function takes -O0's code (#6396) PASS\n");
+    }
+    else
+    {
+        fprintf(stderr, "[rad] FAIL: buster-wf-opt -O2 --opt-strict on lnk.c, preprocessed by clang first:\n");
+        wf_print_file_tail(log, 2048u);
+    }
+    return ok;
+}
+
 // RAD's metagen, radbin, radlink and raddbg from the optimizing driver, on the official tests 1 to 8, against the files that
 // clang's builds left in the gate's directory. It takes no -g. No function takes -O0's code.
 static bool wf_opt_rad(const WfGateCfg* cfg, const char* const* units, const char* const* names, char* const* win_objects)
@@ -2852,7 +2969,7 @@ static bool wf_opt_rad(const WfGateCfg* cfg, const char* const* units, const cha
         fprintf(stderr, "[rad] FAIL: buster-wf-opt -O2: %s:\n", step);
         wf_print_file_tail(log, 2048u);
     }
-    return ok;
+    return wf_opt_rad_preprocessed(cfg) && ok;
 }
 
 // musl's units that have functions with inline assembly, complex values or a local declaration's attribute take -O0's code for
