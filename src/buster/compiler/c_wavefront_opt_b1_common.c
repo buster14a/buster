@@ -270,7 +270,6 @@ struct WfInline
     uint32_t call_used;
     uint32_t call_cap;
     uint32_t* fn_of_sym; // by a symbol of the module, its function in FNS plus one, once that goes into its callers
-    uint32_t sym_cap;    // how many it has: the functions of the unit are among them, and symbols behind them aren't functions of it
     WfInlBody* bodies;   // those that are being copied, and room for their tables
     uint64_t* room;
     uint32_t room_used;
@@ -278,6 +277,7 @@ struct WfInline
     uint32_t grown;      // the rows that ordinary functions have brought it, and the most that they may
     uint32_t most;
     uint32_t frame;      // and the bytes of its frame
+    uint32_t sym_cap;    // how many symbols FN_OF_SYM has: the functions of the unit are among them, and symbols behind them aren't functions of it
     WfInlObject* used;   // the objects of the bodies on the stack
     uint32_t used_count;
     WfInlObject* left;   // those that ended bodies have left
@@ -305,11 +305,6 @@ struct WfB1ModuleCtx
     WfOptIrArena map_arena;
     WfOptIrArena saved_ssa_scratch;
     bool ssa_borrowed_tok_kind;
-
-    // The library functions that builtins have called, by the address of their name in B1, and their symbols (wf_b1_library_sym).
-    const char* library_names[BUSTER_WF_B1_LIBRARY];
-    uint32_t library_syms[BUSTER_WF_B1_LIBRARY];
-    uint32_t library_count;
 
     uint32_t* ident_to_sym;
     uint32_t ident_cap;
@@ -368,6 +363,12 @@ struct WfB1ModuleCtx
     bool skip_finalize;
     WfB1Stats stats;
     WfInline inl;
+
+    // The library functions that builtins have called, by the address of their name in B1, and their symbols (wf_b1_library_sym). Few units have
+    // any, so they are behind what every call reads.
+    const char* library_names[BUSTER_WF_B1_LIBRARY];
+    uint32_t library_syms[BUSTER_WF_B1_LIBRARY];
+    uint32_t library_count;
 };
 
 // ---------------------------------------------------------------------------
