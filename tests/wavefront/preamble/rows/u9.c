@@ -3,6 +3,10 @@ typedef int own_t[9];
 enum late { LATE_A = -1 };
 extern own_t* own_9;
 extern int (*bare_e)[9];
+static inline int own_after(void)
+{
+    return sizeof(*bare_e);
+}
 void own_f9(own_t*, enum second (*)[3], late_t);
 int* link_9(int which)
 {
@@ -10,7 +14,7 @@ int* link_9(int which)
 }
 int late_9(void)
 {
-    return bare_before() * 10000 + early_before() * 100 + early_after();
+    return own_after() * 1000000 + bare_before() * 10000 + early_before() * 100 + early_after();
 }
 long deep_9(deep* d, int i)
 {

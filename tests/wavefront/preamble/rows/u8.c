@@ -2,6 +2,13 @@
 typedef int own_t[8];
 
 extern own_t* own_8;
+// u9.c has these two the other way round, so what this unit leaves behind would reach into that one's function. It changes nothing
+// else of the header's, so the preamble stays in the engine and isn't copied back.
+static inline int own_before(void)
+{
+    return sizeof(*(1 ? bare_e : (int (*)[8])0));
+}
+extern int (*bare_e)[5];
 void own_f8(own_t*, enum second (*)[3], late_t);
 int* link_8(int which)
 {
@@ -9,7 +16,7 @@ int* link_8(int which)
 }
 int late_8(void)
 {
-    return bare_before() * 10000 + early_before() * 100 + early_after();
+    return own_before() * 1000000 + bare_before() * 10000 + early_before() * 100 + early_after();
 }
 long deep_8(deep* d, int i)
 {
