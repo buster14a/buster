@@ -545,8 +545,9 @@ build/wf_opt_diff self-test --wf-opt build/buster-wf-opt
 ```
 
 - **An answer** is a program's exit status and what it prints. clang's at `-O2` and `-O0` must agree, and come within one second and six,
-  or the program is left out and counted: about one in seven of Csmith's never ends. YARPGen's always end, and get 5 seconds and 10. Ours
-  get 20, since our `-O0` can be slower than clang's. A run that compares fewer than half of its programs fails.
+  or the program is left out and counted: about one in seven of Csmith's never ends. YARPGen's always end, and get 5 seconds and 20. Ours
+  gets 20, and one that takes longer is wrong. A program that is only too slow at `-O0` is left out by name, since ours could take
+  too long as well. A run that compares fewer than half of its programs fails.
 - **`buster-wf-opt`** has `--opt-strict` and `--opt-verify`, so a function that takes `-O0`'s code or that a verifier rejects is
   a failure too. A level whose object is another level's isn't run again.
 - **`--objcheck BIN`** also puts each object through [the object checker](wavefront-checks.md#the-object-checker-wf_objcheck-5837). Together with
