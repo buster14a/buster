@@ -154,7 +154,7 @@ and this is the list, as C needs it.
   paths don't take, B1 for all of them, and both for compound assignments. B1 had three copies of these rules.
 - **`c_wavefront_opt_ops.c` has the operations of the IR:** `wf_op_convert`, `wf_op_binary`, `wf_op_step` and
   `wf_op_distance`. They take a `WfOpKind` and values, and no type of C.
-- **It costs no time,** and 295 lines of code are gone
+- **It costs no time,** and the compiler is 261 lines shorter
   ([measured](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-typed-operations-6089-2026-12-24)).
 
 **Nine of the 21 rows below take no type of C now:** constants, variables and symbols, both steps, load and store,
