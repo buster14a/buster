@@ -6,7 +6,7 @@
 // displacements, up to the first op whose kind a table lookup marks; that one is expanded by itself.
 #pragma once
 
-#include <immintrin.h>
+#include <buster/compiler/host_isa.h>
 #include <string.h>
 
 #include <buster/compiler/c_wavefront_opt_emit.h>
