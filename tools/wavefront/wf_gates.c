@@ -5435,6 +5435,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "unwind",
                                 "variadic_long_double_callee",
                                 "variadic_long_double_caller",
+                                "volatile_unused",
                                 "wide",
                                 "zero_fill",
                             };

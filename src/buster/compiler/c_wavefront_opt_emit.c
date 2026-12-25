@@ -1429,6 +1429,13 @@ static void wf_ke_x86(WfEmit* e, WfOptPhysMop m)
             e->raw_regs |= UINT32_C(1) << m.dst_reg;
             wf_ke_thread_pointer(e, m.dst_reg);
             break;
+        case WF_X86_SQRT:
+            wf_ke_between(e, w == 4u ? 0xF3u : 0xF2u, 0x51u, 4u, m.dst_reg - BUSTER_WF_B2_XMM_BASE, m.src0_reg - BUSTER_WF_B2_XMM_BASE);
+            break;
+        case WF_X86_CVTSS2SI:
+        case WF_X86_CVTSD2SI:
+            wf_ke_between(e, m.imm32 == WF_X86_CVTSS2SI ? 0xF3u : 0xF2u, 0x2Du, 8u, m.dst_reg, m.src0_reg - BUSTER_WF_B2_XMM_BASE);
+            break;
         case WF_X86_CPUID:
         case WF_X86_XGETBV:
         case WF_X86_CMPXCHG16B:
@@ -1436,6 +1443,8 @@ static void wf_ke_x86(WfEmit* e, WfOptPhysMop m)
         case WF_X86_VPCMPUB:
         case WF_X86_VPERMI2B:
         case WF_X86_VMOVDQU8:
+        case WF_X86_PAUSE:
+        case WF_X86_HLT:
         case WF_X86_COUNT:
             wf_ke_refuse(e, "an instruction that the scalar path doesn't have");
             break;
@@ -1758,18 +1767,27 @@ static void wf_ke_rmw(WfEmit* e, WfOptPhysMop m)
         [WF_IR_RMW_AND] = WF_MOP2_AND_RR, [WF_IR_RMW_OR] = WF_MOP2_OR_RR,
         [WF_IR_RMW_XOR] = WF_MOP2_XOR_RR, [WF_IR_RMW_NAND] = WF_MOP2_AND_RR,
     };
+    // What `lock` takes with a register, for a result that nobody reads: the operands stay where they are.
+    static const uint8_t plain[WF_IR_RMW_COUNT] = {
+        [WF_IR_RMW_ADD] = 0x01u, [WF_IR_RMW_SUB] = 0x29u, [WF_IR_RMW_AND] = 0x21u, [WF_IR_RMW_OR] = 0x09u, [WF_IR_RMW_XOR] = 0x31u,
+    };
     const uint32_t kind = (uint32_t)m.imm32;
     const uint8_t w = m.width;
     const uint8_t at = BUSTER_WF_B2_GPR_R8;
     const uint8_t value = BUSTER_WF_B2_GPR_R9;
     const uint8_t next = BUSTER_WF_B2_GPR_R10;
+    const bool unread = m.dst_reg == BUSTER_WF_EMIT_NONE && kind < WF_IR_RMW_COUNT && plain[kind] != 0u;
     uint8_t old = value;
     WfEmitCopies c;
     wf_ke_copies_init(&c);
-    c.from[at] = m.src0_reg;
-    c.from[value] = m.src1_reg;
+    c.from[at] = unread ? (uint8_t)BUSTER_WF_EMIT_NONE : m.src0_reg;
+    c.from[value] = unread ? (uint8_t)BUSTER_WF_EMIT_NONE : m.src1_reg;
     wf_ke_copies(e, &c);
-    if (kind == WF_IR_RMW_XCHG)
+    if (unread)
+    {
+        wf_ke_locked(e, wf_ke_opcode(0u, plain[kind], w), 1u, m.src1_reg, m.src0_reg, w);
+    }
+    else if (kind == WF_IR_RMW_XCHG)
     {
         wf_ke_locked(e, wf_ke_opcode(0u, 0x87u, w), 1u, value, at, w);
     }
@@ -2822,7 +2840,13 @@ static uint32_t wf_ke_one(WfEmit* e, const WfOptPhysMop* ops, uint32_t i, uint32
         case WF_MOP2_NOP:
         case WF_MOP2_MOV_UNDEF:
         case WF_MOP2_VA_END:
-        case WF_MOP2_INLINE_ASM: // the empty template
+            break;
+        case WF_MOP2_INLINE_ASM:
+            if (m.imm32 != 0)
+            {
+                const bool pause = m.imm32 == WF_X86_PAUSE;
+                wf_ke_raw(e, pause ? 0x90F3u : 0xF4u, pause ? 2u : 1u);
+            }
             break;
         case WF_MOP2_MOV_RI32:
         case WF_MOP2_MOV_RI64:

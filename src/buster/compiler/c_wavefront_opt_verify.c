@@ -889,10 +889,15 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                     const uint32_t word = wf_ir_aux_lo(aux->imm_u64);
                     const uint32_t insn = wf_ir_vec_what(word);
                     const bool takes_two = insn > WF_X86_LAST_UN && insn <= WF_X86_LAST_BIN;
-                    const bool fits = op == WF_IR_OP_X86_UN    ? insn <= WF_X86_LAST_UN
+                    const bool floats = op == WF_IR_OP_X86_UN && insn > WF_X86_LAST_ASM && insn < WF_X86_COUNT;
+                    const uint8_t from = wf_verify_val_ty(fn, inst->op0);
+                    const bool fits = op == WF_IR_OP_X86_UN    ? insn <= WF_X86_LAST_UN || floats
                                       : op == WF_IR_OP_X86_BIN ? takes_two
                                                                : insn > WF_X86_LAST_BIN && insn <= WF_X86_LAST_SYS;
-                    const bool typed = op == WF_IR_OP_X86_SYS ? ty == WF_IR_TY_VOID : ty == WF_IR_TY_I32 || ty == WF_IR_TY_I64;
+                    const bool typed = op == WF_IR_OP_X86_SYS       ? ty == WF_IR_TY_VOID
+                                       : !floats                    ? (ty == WF_IR_TY_I32 || ty == WF_IR_TY_I64) && from == ty
+                                       : insn == WF_X86_SQRT ? (ty == WF_IR_TY_F32 || ty == WF_IR_TY_F64) && from == ty
+                                                                    : ty == WF_IR_TY_I64 && from == (insn == WF_X86_CVTSS2SI ? WF_IR_TY_F32 : WF_IR_TY_F64);
                     if (!fits || !typed || wf_ir_vec_imm(word) > (insn == WF_X86_VPCMPUB ? 7u : 0u))
                     {
                         wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "no such instruction on these types");
@@ -984,9 +989,15 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                 break;
             }
             case WF_IR_OP_X86_NUL:
-                if (res->ok && (aux->imm_u64 <= WF_X86_LAST_SYS || aux->imm_u64 >= WF_X86_COUNT))
+                if (res->ok && (aux->imm_u64 <= WF_X86_LAST_SYS || aux->imm_u64 > WF_X86_LAST_NUL))
                 {
                     wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "no such instruction without operands");
+                }
+                break;
+            case WF_IR_OP_INLINE_ASM:
+                if (res->ok && aux->imm_u64 != 0u && (aux->imm_u64 <= WF_X86_LAST_NUL || aux->imm_u64 > WF_X86_LAST_ASM))
+                {
+                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "a statement with an instruction that has operands or a value");
                 }
                 break;
             case WF_IR_OP_CALL:

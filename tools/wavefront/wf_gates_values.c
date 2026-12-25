@@ -231,6 +231,7 @@ struct WfVlUnit
 // one evaluation of each operand in order, bit-fields, register variables and the Linux and benchmark idioms; at every
 // tile target too. The forms outside it are refused, below.
 // syscalls.c makes system calls as musl's headers write them, with zero to six arguments, and reads the thread pointer (#6094).
+// asm_atomics.c has musl's other templates (#6094): the atomics, in four threads too, bit scans, and the mathematics' SSE instructions.
 // memb_sat.c saturates the 32,768-slot eng->members table with 42,000 struct fields (600 x 70) and verifies exact
 // offsets after member_l1 eviction across pre-, boundary-, and post-saturation structs (#5487).
 // unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
@@ -248,6 +249,7 @@ struct WfVlUnit
 // lies outside them, also in initializers longer than a tile, whose objects are the same at every tile target.
 // open_array_types.c declares types inside an initializer that is read twice; its object must be that of the same arrays
 // with sizes, which are read once, and both units' objects must be the same from a batch.
+// for_extension_gnu.c, against gcc, has `__extension__` in front of the declaration that starts a `for`, which clang refuses.
 // open_array_gnu.c, compiled by wavefront and by gcc, has compound literals with a flexible array member, which gcc
 // accepts and clang refuses. Its block-scope static objects are wavefront's own extension, which neither accepts: their
 // values are the fixture's, and no evidence of conformance.
@@ -381,6 +383,8 @@ struct WfVlUnit
 // `_Atomic` scalar of each kind by eleven kinds of expression and in inlined functions; wf_opt_atomic reads the locks from its
 // object (#6229). compare_exchange.c has __atomic_compare_exchange_n at every width, which writes `*expected` only when it
 // fails (#6259), with operands, arguments and stepped variables that wait for its value.
+// volatile_unused.c has volatile objects whose value nobody uses, in 131 functions (#6230): its main closes the objects' pages and prints every
+// access of each function in order.
 // narrow_call_callee.c and narrow_call_caller.c are the two sides of calls with _Bool, char and short parameters and
 // results (#5557, #5669): the caller extends each such argument to 32 bits by the parameter's type and each such result
 // from al or ax, direct, variadic and through pointers, in registers and on the stack. Each file is built by wavefront,
@@ -466,6 +470,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "anon_member", false },
     { "array_param", true },
     { "array_typedef_ptr", false },
+    { "asm_atomics", true },
     { "assign_operand", true },
     { "attr_cleanup", true },
     { "attr_init", true },
@@ -664,6 +669,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "vla_align", true },
     { "vla_scope", true },
     { "vla_types", true },
+    { "volatile_unused", true },
 };
 
 // ---------------------------------------------------------------------------
@@ -2371,7 +2377,7 @@ static void wf_vl_unit(WfFx* fx, uint32_t index)
     const char* const clang_exe = wf_dr_at(fx, "clang");
     const char* const wf_exe = wf_dr_at(fx, "wf");
     const char* const contract = strcmp(name, "float_init") == 0 ? "-ffp-contract=off" : NULL;
-    if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-w", "-c", src, "-o", clang_o, contract), name) &&
+    if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-O0", "-w", "-c", src, "-o", clang_o, contract), name) &&
         wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-w", "-c", main_c, "-o", main_o), name) &&
         wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-pthread", main_o, clang_o, "-lm", "-o", clang_exe), name) &&
         wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", "-w", src, "-o", wf_o), name) &&
@@ -2631,6 +2637,7 @@ static void wf_vl_differentials(WfFx* fx)
     wf_vl_differential(fx, "char_raw", wf_dr_at(fx, "char_raw.c"), BUSTER_WF_VL_SOURCE(fx, "extra/char_raw_main.c"), NULL, "-pthread", NULL);
     // IEEE binary128 spellings clang does not accept (#5600), and `++` and `--` on vectors, which it refuses in C (#6038).
     wf_vl_against_gcc(fx, "float128_gnu", BUSTER_WF_VL_SOURCE(fx, "float128_gnu.c"));
+    wf_vl_against_gcc(fx, "for_extension_gnu", BUSTER_WF_VL_SOURCE(fx, "for_extension_gnu.c"));
     wf_vl_against_gcc(fx, "init_range_gnu", BUSTER_WF_VL_SOURCE(fx, "init_range_gnu.c"));
     wf_vl_against_gcc(fx, "open_array_gnu", BUSTER_WF_VL_SOURCE(fx, "open_array_gnu.c"));
     wf_vl_against_gcc(fx, "vector_incdec", BUSTER_WF_VL_SOURCE(fx, "extra/vector_incdec.c"));

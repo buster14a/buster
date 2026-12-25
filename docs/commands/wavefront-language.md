@@ -34,7 +34,7 @@ that ask whether an object is `const` or `volatile`.
 - **Full tables:** `wf_test_qualified_type_tables` (`buster-wf --test`) fills `tyex_deep`, `tyex_far` and the function types'
   table, and goes one past each, which has to fail the compile.
 - **Not covered:** redeclarations aren't compared at all ([#5564](https://github.com/buster14a/buster/issues/5564)).
-- **Fixture:** `tests/wavefront/values/type_quals.c` names 280 types from every kind of declaration, call and
+- **Fixture:** `tests/wavefront/values/type_quals.c` names 286 types from every kind of declaration, call and
   expression, functions included, against clang, at every tile target.
 
 ## Complex types (#5562)

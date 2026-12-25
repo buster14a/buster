@@ -47,6 +47,31 @@ a type that asks for more it has room to spare, and `wf_call_align_ret_cold` rou
 frame isn't realigned for it, which a variadic function and one with over 96 bytes of stack arguments refuse. The value of
 such a call is an lvalue through the address that the callee returns in `rax`, as `*p` is, not a frame slot.
 
+## A value that nobody uses (#6230)
+
+The engine keeps the place of an object until something needs its value. Where nothing does, a `volatile` or `_Atomic` object
+still has to be read (C17 5.1.2.3p2). Four places have such a value: a statement, a part of a `for`, the left operand of a
+comma and a cast to `void`. If a place is left there, they ask `wf_discard_access_cold`, which finds what the tokens name and
+takes its qualifiers from the typer ([type extras](wavefront-language.md#type-extras-qualifiers-signed-char-and-long-long-5959-6008)).
+
+- **Read:** scalars, bit-fields, structs, vectors and complex values, behind parentheses, casts, `__extension__`, `_Generic`,
+  `__builtin_expect` and the last operand of a comma, from the arms of `?:`, and as a statement expression's last statement.
+- **Not read:** any other object, as with clang `-O0`; the object that an assignment wrote; what a call returned.
+- **Read whatever its type is:** an object for which the typer has none, though the emitters took the expression. That is so
+  behind more than eight unary operators. `wf_fail_untyped_cold` marks these failures. Any other error that the typer finds
+  stands: `diag/errors.txt` has the `discard_*` units for it.
+- **Cost:** the hot expression loop has no code for it. A statement tests one bit of its value: two instructions, 0.1% of a
+  compile. A comma goes through the cold `wf_expr_tern_push_cold` anyway. A cast to `void` has its operand's first token in its
+  type word on the cast stack.
+- **Assignments and calls:** nearly all places that a statement or a part of a `for` leaves are what an assignment or a call of
+  a struct or a floating type left, 5,800 in the RAD Debugger. Asking about each took 0.9% of that compile. So
+  `wf_leaves_no_read` first looks at up to 64 tokens at once and answers for these, also in parentheses and behind a comma, as
+  RAD's macros write them. 32 are left to ask about. It never says so of anything else.
+- **`buster-wf-opt`** asks the same question (`wf_sink_discard`) and marks the load, so it doesn't depend on the optimizer's own
+  type of the expression ([#6229](https://github.com/buster14a/buster/issues/6229)).
+- **Fixture:** `volatile_unused.c` ([value fixtures](wavefront-fixtures-code.md)). For a volatile anonymous struct's member
+  clang and gcc disagree; it has clang's type, so nothing is read.
+
 ## Addresses from outside the unit (#6106)
 
 The address of a function that the unit doesn't define is loaded from the global offset table, `mov f@GOTPCREL(%rip), %rax`
@@ -185,7 +210,7 @@ refused, and so are `asm goto` and a statement whose operand lists don't parse. 
 left the lock held, as did the lock releases in `pthread_barrier_wait`, `pthread_cond_timedwait` and
 `pthread_create`'s thread list (ordinary mutex unlock uses `a_swap` and was unaffected); 15 of musl's units changed,
 every other object is byte-identical. The musl gate's run set now also runs musl's normal-mutex and spin-lock fast
-paths (lock, trylock while held, unlock, reacquire) against clang's objects, which main's lowering fails. `tests/wavefront/values/gnu_asm.c` checks musl's atomics and both
+paths (lock, trylock while held, unlock, reacquire) against clang's objects, which main's lowering fails. `tests/wavefront/values/gnu_asm.c` and `asm_atomics.c` check musl's atomics, and the first both
 `cpuid` forms against clang, and the `values` suite refuses bswap, `xchgl`, `addl`, both file-scope
 spellings and near misses of musl's forms (`xaddl`, other `cmpxchg` operands, a `char` `cmpxchg`, `incl` on a
 `long`, a 16-bit `bsf`, a `syscall` `"r"` input that is no register variable, a three-output `cpuid`, `pause` with

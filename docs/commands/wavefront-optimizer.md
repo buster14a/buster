@@ -440,7 +440,18 @@ division by zero, one that overflows, and a shift past the width stay as they ar
 - **The thread pointer,** `mov %%fs:0,%0`, is `x86.nul fs0`, a value like any other: it goes if nobody reads it, and stays in its
   place, on its side of each call, if somebody does. A `volatile` one is `x86.nul.volatile fs0`, a root as a volatile load is, and nothing
   moves across it. `wf_opt_thread_pointer` in `wf_gates`' `self` reads both forms in the objects.
-- B1 checks all of these two statements itself, so `-O0`'s copy doesn't read such a function again.
+- **Atomics (#6094):** the `lock` templates, `xchg`, and the store with a `lock` behind it, as musl's `atomic_arch.h` has them
+  (`wf_sink_asm_forms`), are `atomic.cas`, `atomic.rmw` and `atomic.store` of the IR, all sequentially consistent, since that is what
+  a lock is to the processor. An update whose old value nobody reads is `lock add`, `sub`, `and`, `or` or `xor` on memory.
+- **Bit scans and mathematics:** `bsf`, `bsr`, `sqrtss`, `sqrtsd`, `cvtss2si` and `cvtsd2si` are `x86.un`, and `fabs`'s three
+  templates a constant mask and `vec.bin pand`. These are values, so a `volatile` one falls back. `pause` and `hlt` are `inline_asm`
+  with the instruction's number, and a barrier.
+- **Rounding and exceptions:** each of these rounds as `mxcsr` says where it stands. The optimizer merges no two of them and moves none
+  across a call, which clang and gcc may do and do at `-O2`, since the statements aren't `volatile`. An operation raises its exceptions if
+  somebody reads its value, and is gone with them if nobody does.
+- B1 checks all of these statements itself, so `-O0`'s copy doesn't read such a function again.
+- **What still falls back:** the x87 templates, for whose instructions the IR has no operations, and
+  `mov %1,%%rsp ; jmp *%0`, which leaves the function without an end that the IR has.
 - **Interpreters:** `x86.nul fs0` is the pointer of the thread that interprets. They ask the kernel for the few system calls that do
   nothing but give a result and write memory that they know of (`wf_interp_syscall`), and refuse any other by its number.
 - **Other inline assembly:** the empty template, `cpuid` and `xgetbv`, in the operands' forms that `-O0`'s lowering accepts

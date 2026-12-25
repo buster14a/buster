@@ -302,7 +302,7 @@ enum WfOptMopOp
                             // BUSTER_WF_B2_RESULT_* where the result comes in st(0) or two general registers; or
                             // BUSTER_WF_B2_CALL_KERNEL for the instruction syscall, which has no symbol
     WF_MOP2_CALL_IND = 108, // the same; the callee is in src0 or, with MEM_FRAME, in the spill slot [rbp + disp]
-    WF_MOP2_INLINE_ASM = 109,
+    WF_MOP2_INLINE_ASM = 109, // the instruction imm32 (enum WfOptX86) without operands, or none for 0
     WF_MOP2_VA_START = 110,
     WF_MOP2_VA_ARG = 111, // dst from the va_list at src0: a value, or with a class in cc_scale an aggregate's address, which
                           // may be that of the copy at [rbp + disp]
