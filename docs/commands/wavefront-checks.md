@@ -67,12 +67,17 @@ build/same-code revisions build/same
 build/wf_gates --only build,objcheck --parent-cc build/same/base.out/buster-wf-cc --parent-opt build/same/base.out/buster-wf-opt
 ```
 
+**A unit that prints when it was compiled** (`__TIME__` in RAD's linker) gives another object a second later. If clang says that
+a unit which differs has a date or a time in it, the other revision's driver, this tree's and the other's again compile it, until
+both of the other's objects are the same. Then this tree's is from the same second, and has to be equal. Any other unit that
+differs is a failure at once.
+
 ### The corpora
 
 `tools/wavefront/wf_corpora.h` says what the eight corpora are, for the timings and for this gate: `sqlite3`, `shell`,
 `lua33`, `musl1336`, `ctest220`, `raddbg`, `radbin` and `lnk` (#6269). Each has its files, the directory that the compiler
 runs in, its defines, include paths and other flags, and a hash of all of that and of every file in the directories that its
-units come from and include from.
+units come from and include from. An empty directory counts as none.
 
 - **`wf_bench --corpora`, `--sweep` and this gate compare the hash first,** so none of them can lose a file, take another
   one or drop a flag. The gate checks that: a changed byte in a unit or in a header, another file in a unit's place, and each

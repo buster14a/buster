@@ -75,7 +75,7 @@ struct WfCorpusKind
 static const WfCorpusKind wf_corpus_kinds[WF_CORPORA] = {
     [WF_CORPUS_SQLITE3] = {
         .label = "sqlite3",
-        .hash = "a8bb738e1114dc12",
+        .hash = "14a3058d7a4e2831",
         .units = 1u,
         .bytes = "9507037",
         .from = "@corpus/sqlite/sqlite3.c",
@@ -84,7 +84,7 @@ static const WfCorpusKind wf_corpus_kinds[WF_CORPORA] = {
     },
     [WF_CORPUS_SHELL] = {
         .label = "shell",
-        .hash = "feaa5a0b0b759176",
+        .hash = "3c93cce10b411fd2",
         .units = 1u,
         .bytes = "1182638",
         .from = "@corpus/sqlite/shell.c",
@@ -93,7 +93,7 @@ static const WfCorpusKind wf_corpus_kinds[WF_CORPORA] = {
     },
     [WF_CORPUS_LUA33] = {
         .label = "lua33",
-        .hash = "4e51f66579ec5252",
+        .hash = "ae759aa057977678",
         .units = 33u,
         .bytes = "0",
         .from = "@lua",
@@ -103,7 +103,7 @@ static const WfCorpusKind wf_corpus_kinds[WF_CORPORA] = {
     },
     [WF_CORPUS_MUSL1336] = {
         .label = "musl1336",
-        .hash = "23a40616c86e4705",
+        .hash = "704cedacf9b758d1",
         .units = 1336u,
         .bytes = "0",
         .from = "@corpus/libc/musl/src",
@@ -114,7 +114,7 @@ static const WfCorpusKind wf_corpus_kinds[WF_CORPORA] = {
     },
     [WF_CORPUS_CTEST220] = {
         .label = "ctest220",
-        .hash = "3f9a268b7a242c34",
+        .hash = "0b1828ccf6750458",
         .units = 220u,
         .bytes = "0",
         .from = "@ctest",
@@ -123,7 +123,7 @@ static const WfCorpusKind wf_corpus_kinds[WF_CORPORA] = {
     },
     [WF_CORPUS_RADDBG] = {
         .label = "raddbg",
-        .hash = "7ff470d1893e67c9",
+        .hash = "d2f96b15e8485a8f",
         .units = 1u,
         .bytes = "0",
         .directory = "@rad/build",
@@ -133,7 +133,7 @@ static const WfCorpusKind wf_corpus_kinds[WF_CORPORA] = {
     },
     [WF_CORPUS_RADBIN] = {
         .label = "radbin",
-        .hash = "4e63b89c5c2226b7",
+        .hash = "a214c91250be11b5",
         .units = 1u,
         .bytes = "0",
         .directory = "@rad/build",
@@ -143,7 +143,7 @@ static const WfCorpusKind wf_corpus_kinds[WF_CORPORA] = {
     },
     [WF_CORPUS_LNK] = {
         .label = "lnk",
-        .hash = "49f08f373c27fb06",
+        .hash = "cbbd8ebb0ad9d42b",
         .units = 1u,
         .bytes = "0",
         .directory = "@rad/build",
@@ -359,13 +359,11 @@ static inline bool wf_corpora_file(const char* path, char hex[65])
     return read;
 }
 
-// Writes the name and the hash of each file below DIRECTORY to OUT, in the bytes' order. A directory that isn't there has a
-// line too.
+// Writes the name and the hash of each file below DIRECTORY to OUT, in the bytes' order. A directory without files counts as one
+// that isn't there: a compiler can't tell them apart, and the sweep makes such a one.
 static inline void wf_corpora_tree(const WfCorporaRoots* roots, const char* directory, FILE* out)
 {
     char* const name = wf_corpora_expand(roots, directory, true);
-    struct stat there;
-    fprintf(out, "%s %s\n", stat(directory, &there) == 0 && S_ISDIR(there.st_mode) ? "tree" : "no tree", name);
     const WfTexts files = wf_corpora_entries(directory, S_IFREG, false);
     for (uint32_t i = 0u; i < files.count; i += 1u)
     {
