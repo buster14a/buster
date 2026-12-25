@@ -3177,13 +3177,14 @@ static void foreign_driver_test_default_lanes(ForeignTestTally* tally, const cha
     foreign_test_expect(tally, foreign_driver_test_same(written[0], written[1]), "an archive's link on its lanes writes its link on one lane's bytes", name);
 }
 
-// The most lanes that a link takes by default.
+// The most lanes that a link takes by default: one per core, and BUSTER_FOREIGN_DRIVER_LANES on a larger machine.
 static uint32_t foreign_driver_test_most_lanes(void)
 {
     const uint32_t cpus = foreign_driver_cpus();
     const uint32_t listed = lane_test_process_cores();
     const uint32_t cores = listed != 0 ? listed : lane_core_count();
-    return cpus < cores ? cpus : cores;
+    const uint32_t eligible = cpus < cores ? cpus : cores;
+    return eligible < BUSTER_FOREIGN_DRIVER_LANES ? eligible : BUSTER_FOREIGN_DRIVER_LANES;
 }
 
 // The default lanes of a link whose code is all in one archive (#6429): one with an index that pays for lanes, over a
