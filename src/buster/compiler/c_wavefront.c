@@ -2245,6 +2245,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->reloc_count = 0u;
     eng->outside_fns = 0u;
     eng->raw_reloc_count = 0u;
+    eng->late_object_count = 0u;
     eng->tls_reloc_count = 0u;
     eng->data_reloc_count = 0u;
     wf_data_reloc_index_cut(eng);
@@ -5003,6 +5004,11 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
         }
     }
 
+    if (BUSTER_UNLIKELY(eng->late_object_count != 0u) && !eng->failed)
+    {
+        wf_place_late_objects_cold(eng);
+    }
+
 #if BUSTER_WF_OPT
     if (!eng->failed && wf_opt_should_capture(eng))
     {
@@ -5246,7 +5252,7 @@ struct WfPreHoist
 
 static inline bool wf_pre_ident_start(uint8_t c)
 {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$';
 }
 
 // Skip optional trailing spaces and inline comments up to '\n'. Returns offset of '\n', or lim on failure.
@@ -7308,6 +7314,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->reloc_count = 0u;
     eng->outside_fns = 0u;
     eng->raw_reloc_count = 0u;
+    eng->late_object_count = 0u;
     eng->tls_reloc_count = 0u;
     eng->data_reloc_count = 0u;
     wf_data_reloc_index_cut(eng);

@@ -101,6 +101,31 @@ static void note(const void* p, unsigned long n)
     RUN(T, n, "add " #n " copied", calls_add_##n##_copied)                         \
     RUN(T, n, "post " #n " copied", calls_post_##n##_copied)
 #define TEST_OR(T, n) RUN(T, n, "or " #n " copied", update_or_##n##_copied)
+#define TEST_ORDERS(T, n)                                                          \
+    RUN(T, n, "store " #n, store_n_##n)                                            \
+    RUN(T, n, "store " #n " any", store_n_any_##n)                                 \
+    RUN(T, n, "store " #n " release", plain_n_release_##n)                         \
+    RUN(T, n, "store " #n " relaxed", plain_n_relaxed_##n)
+#define TEST_KEPT(T, n)                                                            \
+    for (long i = 0; i < 3; i++)                                                   \
+    {                                                                              \
+        _Atomic T p[3] = { 0 };                                                    \
+        T q[2] = { 0 };                                                            \
+        const long r = kept_##n(p, q, (T)(i + 1), (T)(5 - i), i * 7 - 3, 11 - i, i * 1000, 5 - i * i); \
+        hash = 2166136261u;                                                        \
+        note(p, sizeof(p)), note(q, sizeof(q));                                    \
+        printf("kept " #n " %ld %08x\n", r, hash);                                 \
+    }
+#define TEST_KEPT_ORDERS(T, n)                                                     \
+    for (long i = 0; i < 3; i++)                                                   \
+    {                                                                              \
+        T p[4] = { 0 };                                                            \
+        T q[2] = { 0 };                                                            \
+        const long r = kept_n_##n(p, q, (T)(i + 1), i * 7 - 3, 11 - i, i * 1000, 5 - i * i); \
+        hash = 2166136261u;                                                        \
+        note(p, sizeof(p)), note(q, sizeof(q));                                    \
+        printf("kept " #n " by orders %ld %08x\n", r, hash);                       \
+    }
 TYPES(USE)
 
 int main(void)
@@ -111,5 +136,8 @@ int main(void)
     ADDED(TEST_ADDED)
     LOOPED(TEST_LOOPED)
     INTEGERS(TEST_OR)
+    INTEGERS(TEST_ORDERS)
+    TYPES(TEST_KEPT)
+    INTEGERS(TEST_KEPT_ORDERS)
     return 0;
 }
