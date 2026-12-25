@@ -1498,20 +1498,6 @@ static const EqIrFunction* eq_facts_of(const EqRun* run, uint32_t function)
     return found;
 }
 
-// The alignment that the local of FN in SLOT asks for. Clang may have given it more, for copies of its own, but only up to 16.
-// There, the least that a local of that size asks for counts.
-static uint32_t eq_align_of(const EqRun* run, const EqIrFunction* fn, const EqSlot* slot)
-{
-    const EqIrLocal* const locals = (const EqIrLocal*)run->facts->locals.data;
-    uint32_t align = slot->align;
-    for (uint32_t i = 0u; i < fn->local_count && slot->align <= 16u; i += 1u)
-    {
-        const EqIrLocal* const l = &locals[fn->local_first + i];
-        align = l->bytes == slot->bytes && l->align < align ? l->align : align;
-    }
-    return align;
-}
-
 // Where the stack pointer was when the function of call NEST began, 0 being the one that is compared.
 static uint64_t eq_entry_of(const EqRun* run, const EqState* s, uint32_t nest)
 {
@@ -1552,7 +1538,7 @@ static bool eq_find_local(EqRun* run, EqState* s, uint64_t c, EqLocal* out)
                 const EqSlot* const slot = &slots[fn->slot_first + i];
                 const uint64_t lo = (slot->at < 0 && s->slots_from[k] != 0u ? s->slots_from[k] : entry) + (uint64_t)slot->at;
                 found = c - lo < slot->bytes;
-                *out = (EqLocal){ .lo = lo, .hi = lo + slot->bytes, .align = eq_align_of(run, fn, slot), .version = s->version, .nest = (uint8_t)k, .argument = slot->at >= 0 };
+                *out = (EqLocal){ .lo = lo, .hi = lo + slot->bytes, .align = slot->align, .most = slot->most, .version = s->version, .nest = (uint8_t)k, .argument = slot->at >= 0 };
             }
         }
     }
@@ -1568,9 +1554,16 @@ static bool eq_find_local(EqRun* run, EqState* s, uint64_t c, EqLocal* out)
         out->nest = (uint8_t)s->nest;
         out->argument = theirs->argument;
         found = true;
-        if ((out->lo & (theirs->align - 1u)) != 0u && theirs->align != 0u && eq_stands(run, s, BUSTER_EQ_TRUE))
+        if (theirs->most != 0u && (out->lo & (theirs->most - 1u)) != 0u && eq_stands(run, s, BUSTER_EQ_TRUE))
         {
-            eq_differ(run, "a local that isn't aligned to %u bytes", theirs->align);
+            if ((out->lo & (theirs->align - 1u)) != 0u)
+            {
+                eq_differ(run, "a local that isn't aligned to %u bytes", theirs->align);
+            }
+            else
+            {
+                eq_undecided(s, "how far a local has to be aligned");
+            }
         }
         for (uint32_t i = 0u; i < s->local_count; i += 1u)
         {
@@ -3069,13 +3062,18 @@ static enum EqAnswer eq_may_hold(EqRun* run, EqState* s, EqPath* unequal, EqBit 
 }
 
 // Both sides differ on S's path if APART holds there, which is TRUE if it is just the path that decides. Returns whether that
-// can be. A path that turns out to be impossible ends here.
+// can be. A path that turns out to be impossible ends here. Behind something that can't be decided, nothing is a difference.
 static bool eq_stands(EqRun* run, EqState* s, EqBit apart)
 {
-    const enum EqAnswer can = eq_may_hold(run, s, NULL, apart, 0u, 0u);
-    run->unsure = can == EQ_MAY;
-    s->end = can == EQ_CAN_NOT && apart == BUSTER_EQ_TRUE ? EQ_IS_UNDEFINED : s->end;
-    return can != EQ_CAN_NOT;
+    bool stands = false;
+    if (s->undecided == NULL)
+    {
+        const enum EqAnswer can = eq_may_hold(run, s, NULL, apart, 0u, 0u);
+        run->unsure = can == EQ_MAY;
+        s->end = can == EQ_CAN_NOT && apart == BUSTER_EQ_TRUE ? EQ_IS_UNDEFINED : s->end;
+        stands = can != EQ_CAN_NOT;
+    }
+    return stands;
 }
 
 // Whether A and B are what 0.0 / 0.0 is, with either sign: C doesn't say which one.
@@ -3098,7 +3096,7 @@ static bool eq_same_value(EqRun* run, EqState* s, EqTerm theirs, EqTerm ours, co
     const bool constants = eq_is_const(q, theirs) && eq_is_const(q, ours);
     const uint64_t a = eq_at(q, theirs)->imm;
     const uint64_t b = eq_at(q, ours)->imm;
-    bool same = theirs == ours || run->differs || (constants && (width == 64u ? eq_same_literal(run, a, b) || eq_same_nan(64u, a, b) : width == 32u && eq_same_nan(32u, a, b)));
+    bool same = theirs == ours || run->differs || s->undecided != NULL || (constants && (width == 64u ? eq_same_literal(run, a, b) || eq_same_nan(64u, a, b) : width == 32u && eq_same_nan(32u, a, b)));
     unequal.count = 0u;
     if (!same)
     {

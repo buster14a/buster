@@ -757,7 +757,8 @@ struct EqLocal
     uint64_t first; // the address that was given away
     uint32_t version; // the calls made before that
     uint32_t until;   // and those made when its function returned, if it is gone
-    uint32_t align;   // of clang's, if what it consists of needs that
+    uint32_t align;   // of clang's, that what it consists of needs at least,
+    uint32_t most;    // and at most, if that isn't known
     uint8_t number;   // the same as clang's for the same local
     uint8_t nest;     // the function that has it: 0 the one that is compared, 1 one that it called, and so on
     bool argument;    // of that function, on the stack

@@ -626,8 +626,7 @@ static uint32_t eq_next_name(const EqSite* sorted, uint32_t count, uint32_t i)
 }
 
 // Whether both objects have the same symbols for others, each of one kind, and ours needs none that clang's has itself or whose
-// name it doesn't have. A function's name that ours has open and doesn't use may stay: #6423. wf_objcheck refuses that for an object. WHY has the
-// first symbol that is wrong.
+// name it doesn't have. A name that ours has open and doesn't use is for wf_objcheck to refuse. WHY has the first symbol that is wrong.
 static bool eq_same_symbols(const EqObject* a, const EqObject* b, char* why, size_t cap)
 {
     static const EqSite none = { .order = EQ_HOLDS_NOT };

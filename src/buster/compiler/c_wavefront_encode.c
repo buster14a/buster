@@ -678,6 +678,57 @@ static void wf_append_tls_relocs_cold(WfEngine* eng)
     }
 }
 
+// Marks the loads of an outside function's address that are only compared with null, as for `!f`, `f == 0` or `if (f)`: the lowering loads the
+// address, may hand it on to another register once, and then has a test whose flags a je, jne, sete or setne reads. Nothing reads the register
+// again, since it holds an operand, which that test takes off the expression's stack. The exceptions look different:
+// - a variable's home, which is one of the registers that a function saves;
+// - GNU C's `a ?: b`, which gives the value that it tests, and has an `or` for that (wf_lower_cond_gnu_cold);
+// - a `switch`, which compares its value again and again, and loads it from the frame for that;
+// - code that comes as raw bytes, such as a conversion to double, which is no test here.
+// A later declaration may make the function weak, or the unit may define it, so wf_settle_null_tests decides at the unit's end. The mark is
+// REX.B, which the processor ignores in `lea sym(%rip), %reg`.
+BUSTER_WF_PRESERVE_END_COLD
+static void wf_mark_null_tests(WfEngine* eng)
+{
+    const uint32_t homes = 1u << WF_REG_RBX | 1u << WF_REG_R12 | 1u << WF_REG_R13 | 1u << WF_REG_R14 | 1u << WF_REG_R15;
+    const uint64_t to_any = ~(UINT64_C(15) << 8);
+    const __m512i v_what = _mm512_set1_epi64((long long)(to_any & UINT32_MAX)); // all but the register and the symbol
+    const __m512i v_load = _mm512_set1_epi64((long long)wf_mop_pack(WF_MOP_LEA_RIP, 3u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_RELOC, 0));
+    uint64_t* const mops = eng->mops;
+    const uint32_t total = eng->mop_count;
+    eng->outside_fns_seen = eng->outside_fns;
+    for (uint32_t i = 0u; i < total; i += 8u)
+    {
+        const __mmask8 lanes = (__mmask8)(total - i < 8u ? (1u << (total - i)) - 1u : 0xffu);
+        uint32_t left = _mm512_mask_cmpeq_epi64_mask(lanes, _mm512_and_si512(_mm512_maskz_loadu_epi64(lanes, mops + i), v_what), v_load);
+        while (left != 0u)
+        {
+            const uint32_t at = i + (uint32_t)__builtin_ctz(left);
+            const WfObjSym* const sym = &eng->syms[mops[at] >> 32];
+            uint32_t reg = (uint32_t)(mops[at] >> 8) & 15u;
+            uint32_t used = 1u << reg;
+            uint32_t next = at + 1u;
+            if (next < total && (mops[next] & to_any) == wf_mop_pack(WF_MOP_MOV_RR, 3u, 0u, reg, 0u, 0u, 0))
+            {
+                reg = (uint32_t)(mops[next] >> 8) & 15u;
+                used |= 1u << reg;
+                next += 1u;
+            }
+            if (next + 1u < total && (used & homes) == 0u && sym->shndx == SHN_UNDEF && (sym->type == STT_NOTYPE || sym->type == STT_FUNC))
+            {
+                const uint32_t user = (uint32_t)mops[next + 1u];
+                const uint32_t op = user & 0x3fu;
+                const uint32_t cc = user >> 16 & 15u;
+                const bool test = mops[next] == wf_mop_pack(WF_MOP_TEST_RR, 3u, reg, reg, 0u, 0u, 0) || mops[next] == wf_mop_pack(WF_MOP_CMP_RI, 3u, reg, 0u, 0u, 0u, 0);
+                const bool null = test && (op == WF_MOP_SETCC || op == WF_MOP_JCC_REL32) && (cc == WF_CC_E || cc == WF_CC_NE);
+                mops[at] |= null ? UINT64_C(8) << 12 : 0u;
+                eng->null_tests += null ? 1u : 0u;
+            }
+            left &= left - 1u;
+        }
+    }
+}
+
 BUSTER_WF_HOT_ENC
 static void wf_encode_flush(WfEngine* eng)
 {
@@ -699,6 +750,10 @@ static void wf_encode_flush(WfEngine* eng)
         eng->stats.total_mops += total;
         eng->flush_gen += 1u;
         eng->last_mop = eng->mops[total - 1u];
+        if (BUSTER_UNLIKELY(eng->outside_fns != eng->outside_fns_seen))
+        {
+            wf_mark_null_tests(eng);
+        }
 
         // Pad tail up to a multiple of 16 with WF_MOP_NOP (0 bytes emitted; masked ZMM stores = zero memset@plt!).
         const uint32_t padded = (total + 15u) & ~15u;
@@ -2054,6 +2109,35 @@ static void wf_fold_local_text_relocs(WfEngine* eng)
     }
 }
 
+// Settles the loads that wf_mark_null_tests marked, now that it is known which functions are weak and which ones the unit defines. The address
+// of an outside one that isn't weak is never null, so a 1 is as good there. It leaves no relocation, and the object no symbol (#6423), for which
+// a linker would take a file out of a static library. clang and gcc don't look at the address there either.
+BUSTER_WF_COLD_END
+static void wf_settle_null_tests(WfEngine* eng)
+{
+    WfObjReloc* const relocs = eng->relocs;
+    uint32_t kept = 0u;
+    for (uint32_t i = 0u; i < eng->reloc_count; i += 1u)
+    {
+        const WfObjReloc r = relocs[i];
+        uint8_t* const insn = eng->text + r.offset - 3u;
+        bool one = false;
+        if (r.type == R_X86_64_PC32 && r.sym_idx < eng->sym_count && (insn[0] & 0xFBu) == 0x49u && insn[1] == 0x8Du && (insn[2] & 0xC7u) == 0x05u)
+        {
+            one = eng->syms[r.sym_idx].shndx == SHN_UNDEF && eng->syms[r.sym_idx].bind != STB_WEAK;
+            insn[0] &= 0xFEu;
+            if (one)
+            {
+                const uint8_t load[7] = { (uint8_t)(0x48u | (insn[0] >> 2 & 1u)), 0xC7u, (uint8_t)(0xC0u | (insn[2] >> 3 & 7u)), 1u, 0u, 0u, 0u };
+                memcpy(insn, load, sizeof(load)); // mov $1, %reg
+            }
+        }
+        relocs[kept] = r;
+        kept += one ? 0u : 1u;
+    }
+    eng->reloc_count = kept;
+}
+
 // The addresses of functions and weak symbols that this unit doesn't define come from the global offset table (#6106), as
 // clang takes them. A PIE's code can't hold the distance to a shared library's function (GNU ld refuses it), nor to a weak
 // symbol that nothing defines, whose address is 0. Every address is lowered to `lea sym(%rip), reg`, since the unit may
@@ -2107,6 +2191,39 @@ static void wf_outside_addresses_cold(WfEngine* eng)
     }
 }
 
+// Binds the symbol of the weak name ID, if an asm label named it.
+BUSTER_WF_COLD_END
+static void wf_bind_weak_label(WfEngine* eng, uint32_t id)
+{
+    WfObjSym* const sym = &eng->syms[eng->ident_sym_idx[id]];
+    if (eng->ident_asm_off[id] != 0u && eng->ident_sym_idx[id] != 0u)
+    {
+        sym->bind = sym->bind == STB_GLOBAL ? STB_WEAK : sym->bind;
+        if (sym->bind == STB_LOCAL)
+        {
+            wf_fail_cold(eng, "weak declaration of a static function or object");
+        }
+    }
+}
+
+// A symbol that an asm label named doesn't say whose it is (#6423). So this goes over the names that a pragma or an attribute makes weak.
+BUSTER_WF_COLD_END
+static void wf_bind_weak_labels(WfEngine* eng)
+{
+    for (uint32_t i = 0u; i < eng->pragma_weak_count; i += 1u)
+    {
+        wf_bind_weak_label(eng, eng->pragma_weak_ids[i]);
+    }
+    for (uint32_t i = 0u; i < eng->link_log_count; i += 1u)
+    {
+        const uint32_t entry = eng->types->link_log[i];
+        if ((entry & BUSTER_WF_LINK_LOG_WEAK) != 0u)
+        {
+            wf_bind_weak_label(eng, entry & BUSTER_WF_LINK_LOG_ID_MASK);
+        }
+    }
+}
+
 // The file driver can supply .data directly from its slab at write time.
 // Memory consumers always get the contiguous SysV x86-64 ET_REL object.
 __attribute__((noinline))
@@ -2133,6 +2250,7 @@ static void wf_apply_pragma_weak_cold(WfEngine* eng)
             sym->bind = (weak && sym->bind == STB_GLOBAL) ? STB_WEAK : sym->bind;
         }
     }
+    wf_bind_weak_labels(eng);
 }
 
 // A data section's alignment: 16, or the largest alignment one of its objects asked for (#5571).
@@ -2349,13 +2467,13 @@ static inline __attribute__((always_inline)) void wf_mark_named_syms(const WfObj
     }
 }
 
-// Finds the `extern` objects that are only declared, which the object leaves out, as clang's and gcc's do: a linker takes a member
-// out of a static library for each name that is open, even if no relocation has it (#6318). Functions get their symbols where they
-// are used. Sets a bit in LEFT_OUT for each such symbol, and returns how many there are. The symbols themselves stay as they are,
-// since those of a preamble serve the next unit as well. sym_remap is free here. This runs once for a unit, so it is in .text.wf_cold_end, where
-// it moves no hot code.
+// Finds the undefined functions and objects that no relocation names, which the object leaves out, as clang's and gcc's do: a linker
+// takes a member out of a static library for each name that is open. An `extern` object gets its symbol where it is declared (#6318), and
+// a function where it is mentioned, which may need no address, as in `!f` or `_Bool b = f` (#6423). Sets a bit in LEFT_OUT for each such
+// symbol, and returns how many there are. The symbols themselves stay as they are, since those of a preamble serve the next unit as well.
+// sym_remap is free here. This runs once for a unit, so it is in .text.wf_cold_end, where it moves no hot code.
 BUSTER_WF_COLD_END
-static uint32_t wf_find_unnamed_objects(WfEngine* eng, uint64_t left_out[BUSTER_WF_MAX_SYMS / 64u])
+static uint32_t wf_find_unnamed_symbols(WfEngine* eng, uint64_t left_out[BUSTER_WF_MAX_SYMS / 64u])
 {
     _Static_assert(offsetof(WfObjSym, shndx) == 12u && offsetof(WfObjSym, type) == 15u, "the last word of a symbol");
     _Static_assert(offsetof(WfObjReloc, sym_idx) == 4u && sizeof(WfObjReloc) == 16u, "the second word of a relocation");
@@ -2371,10 +2489,13 @@ static uint32_t wf_find_unnamed_objects(WfEngine* eng, uint64_t left_out[BUSTER_
             const uint32_t left = sym_end - i - k;
             const __mmask16 lanes = (__mmask16)_bzhi_u32(0x8888u, left < 4u ? left * 4u : 16u);
             const __m512i what = _mm512_and_si512(_mm512_maskz_loadu_epi32(lanes, eng->syms + i + k), v_what);
-            const uint32_t m = _mm512_mask_cmpeq_epi32_mask(lanes, what, _mm512_set1_epi32(STT_OBJECT << 24)) |
+            _Static_assert(SHN_UNDEF == 0 && STT_NOTYPE == 0, "an undefined function has zeros there");
+            const uint32_t m = _mm512_mask_testn_epi32_mask(lanes, what, what) |
+                               _mm512_mask_cmpeq_epi32_mask(lanes, what, _mm512_set1_epi32(STT_OBJECT << 24)) |
                                _mm512_mask_cmpeq_epi32_mask(lanes, what, _mm512_set1_epi32(STT_TLS << 24));
             open |= (uint64_t)_pext_u32(m, 0x8888u) << k;
         }
+        open &= i == 0u ? ~UINT64_C(1) : ~UINT64_C(0); // symbol 0 is none
         left_out[i / 64u] = open;
         first = open != 0u && first == UINT32_MAX ? i + (uint32_t)_tzcnt_u64(open) : first;
         last = open != 0u ? i + 63u - (uint32_t)_lzcnt_u64(open) : last;
@@ -2988,6 +3109,7 @@ static void wf_apply_attr_weak_cold(WfEngine* eng)
             }
         }
     }
+    wf_bind_weak_labels(eng);
 }
 
 // The symbol an `alias` object names (#5855), through other aliases if its target is one. 0, with the compile failed,
@@ -3164,6 +3286,10 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         {
             wf_check_fn_aligns_cold(eng);
         }
+        if (BUSTER_UNLIKELY(eng->null_tests != 0u))
+        {
+            wf_settle_null_tests(eng);
+        }
         if (eng->reloc_count != 0u && eng->local_sym_count != 0u && eng->sym_count > 1u && eng->text_used >= 4u)
         {
             wf_fold_local_text_relocs(eng);
@@ -3177,7 +3303,7 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
             wf_append_tls_relocs_cold(eng);
         }
         uint64_t left_out[BUSTER_WF_MAX_SYMS / 64u]; // the symbols that the object doesn't have, if there are any
-        const uint32_t left_out_count = wf_find_unnamed_objects(eng, left_out);
+        const uint32_t left_out_count = wf_find_unnamed_symbols(eng, left_out);
         if (BUSTER_UNLIKELY(eng->sym_alias_count != 0u))
         {
             wf_eh_mark_aliases(eng);

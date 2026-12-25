@@ -3718,6 +3718,8 @@ struct WfEngine
     // How often the unit's code has taken the address of a function that it had not defined yet, or of any in the optimizer
     // (#6106): 0 says that wf_outside_addresses_cold has nothing to do for functions. At the tail so no hot field moves.
     uint32_t outside_fns;
+    uint32_t outside_fns_seen; // how many of those wf_mark_null_tests has looked at (#6423)
+    uint32_t null_tests;       // and marked, for wf_settle_null_tests
     // Code that can't run (c_wavefront_dead_code.c, #6319). At the tail so no hot field moves.
     WfDeadMark dead_mark;
     bool dead;               // the code from dead_mark on is taken back

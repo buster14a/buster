@@ -12,6 +12,7 @@
 //                       that: which proofs an operation needs, what is written for it, and which immediates there are
 //   eq_test_bools       where clang's IR says that a byte is a _Bool
 //   eq_test_layout      clang's report of a frame
+//   eq_test_slots       how far each slot of a frame has to be aligned
 //   eq_test_processor   what eq_step says that an instruction does, against the processor
 #pragma once
 
@@ -566,6 +567,17 @@ static const EqPair eq_pairs[] = {
     { "fewer_locals", '=', "int fewer_locals(int x, int y) { char a[4] = { 1, 2, 3, 4 }; char b[4] = { 5, 6, 7, 8 }; a[x & 3] = 9; b[y & 3] = 1; return b[x & 3]; }", "int fewer_locals(int x, int y) { char b[4] = { 5, 6, 7, 8 }; b[y & 3] = 1; return b[x & 3]; }" },
     { "fewer_at_call", '=', "int fewer_at_call(int x, int y) { char a[4] = { 1, 2, 3, 4 }; char b[4] = { 5, 6, 7, 8 }; a[x & 3] = 9; b[y & 3] = 1; ext_v(); return b[x & 3]; }", "int fewer_at_call(int x, int y) { char b[4] = { 5, 6, 7, 8 }; b[y & 3] = 1; ext_v(); return b[x & 3]; }" },
     { "fewer_locals_bad", '!', "int fewer_locals_bad(int x, int y) { char a[4] = { 1, 2, 3, 4 }; char b[4] = { 5, 6, 7, 8 }; a[x & 3] = 9; b[y & 3] = 1; return b[3]; }", "int fewer_locals_bad(int x, int y) { char b[4] = { 5, 6, 7, 9 }; b[y & 3] = 1; return b[3]; }" },
+    // Each local asks for what its declaration says, also beside others of its size, and clang's own copy of a vector for nothing.
+    { "local_lane", '=', "long local_lane(int i) { struct LV { char c; long v __attribute__((vector_size(16), aligned(1))); } m = { 1, { 2, 3 } }; return m.v[i & 1]; }",
+      BUSTER_EQ_ASM("local_lane", "andl $1, %edi\\n movq $2, -23(%rsp)\\n movq $3, -15(%rsp)\\n movq -23(%rsp,%rdi,8), %rax\\n retq") },
+    { "same_size", '=', "struct C16 { char x[16]; }; void same_size(void) { _Alignas(16) struct C16 a; struct C16 b; a.x[0] = 1; b.x[0] = 2; ext_p((int*)&a); ext_p((int*)&b); }",
+      BUSTER_EQ_ASM("same_size", "subq $40, %rsp\\n movb $1, (%rsp)\\n movb $2, 19(%rsp)\\n movq %rsp, %rdi\\n callq ext_p\\n leaq 19(%rsp), %rdi\\n callq ext_p\\n addq $40, %rsp\\n retq") },
+    { "same_size_bad", '!', "struct D16 { char x[16]; }; void same_size_bad(void) { _Alignas(16) struct D16 a; struct D16 b; a.x[0] = 1; b.x[0] = 2; ext_p((int*)&a); ext_p((int*)&b); }",
+      BUSTER_EQ_ASM("same_size_bad", "subq $40, %rsp\\n movb $1, 3(%rsp)\\n movb $2, 19(%rsp)\\n leaq 3(%rsp), %rdi\\n callq ext_p\\n leaq 19(%rsp), %rdi\\n callq ext_p\\n addq $40, %rsp\\n retq") },
+    { "same_size_many", '=', "long same_size_many(long v, long w) { _Alignas(16) long a; long b; a = v; b = w; ext_p((int*)&b); ext_p((int*)&a); return v / w + a * b; }",
+      "long same_size_many(long v, long w) { long b; _Alignas(16) long a; a = v; b = w; ext_p((int*)&b); ext_p((int*)&a); return v / w + a * b; }" },
+    { "same_size_many_bad", '!', "long same_size_many_bad(long v, long w) { _Alignas(16) long a; long b; a = v; b = w; ext_p((int*)&b); ext_p((int*)&a); return v / w + a * b; }",
+      "long same_size_many_bad(long v, long w) { struct { long a, unused; } s; long b; s.a = v; b = w; ext_p((int*)&b); ext_p((int*)&s.a); return v / w + s.a * b; }" },
     { "argument_aligned", '=', "int argument_aligned(struct T t) { ext_p((int*)&t); return (int)t.x[0]; }", "int argument_aligned(struct T t) { struct T u = t; ext_p((int*)&u); return (int)u.x[0]; }" },
     { "undefined_part", '=', "int undefined_part(int x) { int a; int m = -(x & 1); return (a & m) | (x & ~m); }", "int undefined_part(int x) { return (x & 1) != 0 ? 77 : x; }" },
     { "undefined_part_bad", '!', "int undefined_part_bad(int x) { int a; int m = -(x & 1); return (a & m) | (x & ~m); }", "int undefined_part_bad(int x) { return (x & 1) != 0 ? 77 : x + 2; }" },
@@ -1542,6 +1554,76 @@ static bool eq_test_bools(void)
     return ok;
 }
 
+// Reports of frames, and the least and the most that each slot has to be aligned to.
+#define BUSTER_EQ_SLOTS 6u
+typedef struct EqSlotCase EqSlotCase;
+struct EqSlotCase
+{
+    const char* what;
+    const char* ir;
+    const char* report;
+    uint32_t least[BUSTER_EQ_SLOTS];
+    uint32_t most[BUSTER_EQ_SLOTS];
+};
+
+#define BUSTER_EQ_TWO_LONGS "define dso_local void @f() #0 {\n  %1 = alloca i64, align 16\n  %2 = alloca i64, align 8\n}\n"
+
+static const EqSlotCase eq_slot_cases[] = {
+    { "registers and temporaries as large as the locals", BUSTER_EQ_TWO_LONGS,
+      "Function: f\nOffset: [SP-8], Type: Spill, Align: 16, Size: 8\nOffset: [SP-16], Type: Spill, Align: 16, Size: 8\nOffset: [SP-32], Type: Variable, Align: 16, Size: 8\n"
+      "Offset: [SP-40], Type: Variable, Align: 8, Size: 8\nOffset: [SP-48], Type: Spill, Align: 8, Size: 8\n",
+      { 1u, 1u, 16u, 8u, 1u }, { 1u, 1u, 16u, 8u, 1u } },
+    { "the same in a report with other names", BUSTER_EQ_TWO_LONGS,
+      "Function: f\nOffset: [SP-8], Type: S, Align: 16, Size: 8\nOffset: [SP-16], Type: S, Align: 16, Size: 8\nOffset: [SP-32], Type: V, Align: 16, Size: 8\n"
+      "Offset: [SP-40], Type: V, Align: 8, Size: 8\nOffset: [SP-48], Type: S, Align: 8, Size: 8\n",
+      { 1u, 1u, 1u, 1u, 1u }, { 1u, 16u, 16u, 16u, 8u } },
+    { "a local without a size", "%struct.E = type {}\ndefine dso_local void @f() #0 {\n  %1 = alloca %struct.E, align 1\n  %2 = alloca i64, align 16\n  %3 = alloca i64, align 8\n}\n",
+      "Function: f\nOffset: [SP-8], Type: Spill, Align: 16, Size: 8\nOffset: [SP-9], Type: Variable, Align: 1, Size: 1\nOffset: [SP-32], Type: Variable, Align: 16, Size: 8\n"
+      "Offset: [SP-40], Type: Variable, Align: 8, Size: 8\n",
+      { 1u, 1u, 16u, 8u }, { 1u, 1u, 16u, 8u } },
+    { "a slot that isn't in the IR", BUSTER_EQ_TWO_LONGS,
+      "Function: f\nOffset: [SP-8], Type: Spill, Align: 16, Size: 8\nOffset: [SP-16], Type: Variable, Align: 16, Size: 8\nOffset: [SP-20], Type: Variable, Align: 4, Size: 4\n"
+      "Offset: [SP-32], Type: Variable, Align: 8, Size: 8\n",
+      { 8u, 8u, 1u, 8u }, { 16u, 16u, 1u, 16u } },
+    { "an argument on the stack", "%struct.T = type { [3 x i64] }\ndefine dso_local void @f(ptr noundef byval(%struct.T) align 8 %0) #0 {\n  %2 = alloca [3 x i64], align 16\n}\n",
+      "Function: f\nOffset: [SP+0], Type: Variable, Align: 16, Size: 24\nOffset: [SP-8], Type: Spill, Align: 16, Size: 8\nOffset: [SP-32], Type: Variable, Align: 16, Size: 24\n",
+      { 8u, 1u, 8u }, { 8u, 1u, 8u } },
+};
+
+// Which local a slot is has to be found by its size, so it is open sometimes, and then the most that it can ask for has to be known as well.
+static bool eq_test_slots(void)
+{
+    const uint32_t count = (uint32_t)(sizeof(eq_slot_cases) / sizeof(eq_slot_cases[0]));
+    bool ok = true;
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        const EqSlotCase* const c = &eq_slot_cases[i];
+        EqFacts f = { 0 };
+        eq_read_ir(&f, strdup(c->ir));
+        eq_read_layout(&f, strdup(c->report));
+        const EqIrFunction* const fn = eq_find_function(&f, "f", 1u);
+        bool same = fn != NULL && fn->slot_count != 0u && fn->slot_count <= BUSTER_EQ_SLOTS;
+        for (uint32_t k = 0u; k < BUSTER_EQ_SLOTS && same; k += 1u)
+        {
+            const EqSlot* const slot = k < fn->slot_count ? &((const EqSlot*)f.slots.data)[fn->slot_first + k] : NULL;
+            same = (slot != NULL ? slot->align : 0u) == c->least[k] && (slot != NULL ? slot->most : 0u) == c->most[k];
+            if (!same)
+            {
+                printf("wf_equiv: %s: slot %u has to be aligned to %u at least and %u at most, not %u and %u\n", c->what, k, slot != NULL ? slot->align : 0u, slot != NULL ? slot->most : 0u,
+                       c->least[k], c->most[k]);
+            }
+        }
+        if (fn == NULL)
+        {
+            printf("wf_equiv: %s: the function isn't found\n", c->what);
+        }
+        ok = ok && same;
+        eq_free_facts(&f);
+    }
+    printf("  slots      how far those of %u frames have to be aligned, one of which leaves it open where the locals are\n", count);
+    return ok;
+}
+
 // clang's report of a frame must have a slot of each local's size, apart from the others, where the code has the local.
 static bool eq_test_layout(const EqLoaded* l)
 {
@@ -2398,6 +2480,7 @@ static bool eq_self_test(const EqOptions* opt, const EqUnit* units, uint32_t uni
     bool ok = eq_test_rules(opt->jobs);
     ok = eq_test_pairs(opt, &l) && ok;
     ok = eq_test_bools() && ok;
+    ok = eq_test_slots() && ok;
     ok = eq_test_layout(&l) && ok;
     ok = eq_test_versions(opt) && ok;
     ok = eq_test_signals() && ok;
