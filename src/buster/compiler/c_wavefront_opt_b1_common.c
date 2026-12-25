@@ -380,7 +380,7 @@ enum WfB1ValKind
     WF_B1_V_BF_SYM = 8,   // bitfield at global symbol (`u` lo32 = sym_id, hi32 = disp; off/w in `wf_ty`)
     WF_B1_V_BF_VAR = 9,   // bitfield at stack-homed local var (`u` lo32 = var_id, hi32 = disp; off/w in `wf_ty`)
     WF_B1_V_FN_SYM = 10,  // function symbol (`u` lo32 = mod sym_id, hi32 = ident_id for WfFnSig lookup)
-    WF_B1_V_SSA_I1 = 11,  // lazy i1 boolean comparison result (materializes zext i32 only when used as int rvalue!)
+    WF_B1_V_SSA_I1 = 11,  // lazy i1 boolean comparison result (materializes zext to its int, or long, only when used as a value)
     WF_B1_V_IMM_F80 = 12, // f64_pool index in `u` for an exact long double immediate
 };
 
@@ -450,6 +450,12 @@ static inline WfB1Val wf_b1_v_with_disp(WfB1Val v, int32_t disp)
 static inline WfB1Val wf_b1_make_cmp_i1(uint32_t i1_id)
 {
     return wf_b1_v_make_addr(WF_B1_V_SSA_I1, i1_id, 0, wf_ty_scalar(2u, false), 0u, 0u);
+}
+
+// The IR type of the comparison V as a value: i32, or i64 for one that is __builtin_expect's, a long.
+static inline uint8_t wf_b1_i1_value_ty(WfB1Val v)
+{
+    return (uint8_t)(WF_IR_TY_I8 + (v.wf_ty & 3u));
 }
 
 typedef struct WfB1LocUndo WfB1LocUndo;
@@ -1291,10 +1297,25 @@ static bool wf_b1_ident_returns_twice(const WfEngine* eng, uint32_t ident_id)
     return result;
 }
 
+// Whether an attribute or a pragma makes the identifier's symbol weak, or a function's body that isn't read yet may.
+static bool wf_b1_ident_may_be_weak(const WfEngine* eng, uint32_t ident_id)
+{
+    bool weak = (eng->ident_ty_extra[ident_id] & BUSTER_WF_IDENT_WEAK_BIT) != 0u || eng->opt->store.weak_in_body;
+    for (uint32_t i = 0u; i < eng->pragma_weak_count && !weak; i += 1u)
+    {
+        weak = eng->pragma_weak_ids[i] == ident_id;
+    }
+    return weak;
+}
+
 // Symbol SYM is the identifier's from here on.
 static void wf_b1_name_sym(WfB1ModuleCtx* mc, uint32_t ident_id, uint32_t sym)
 {
     mc->ident_to_sym[ident_id] = sym + 1u;
+    if (mc->mod->syms[sym].kind == WF_IR_SYM_GLOBAL_EXTERN && wf_b1_ident_may_be_weak(mc->eng, ident_id))
+    {
+        mc->mod->syms[sym].flags |= BUSTER_WF_IR_SYM_ADDRESS_FIRST;
+    }
     if (wf_b1_ident_returns_twice(mc->eng, ident_id))
     {
         mc->mod->syms[sym].flags |= BUSTER_WF_IR_SYM_RETURNS_TWICE;
@@ -3003,6 +3024,8 @@ static uint32_t wf_b1_addr_of(WfB1FnCtx* fc, WfB1Val v)
         }
         else if (vk == WF_B1_V_FN_SYM)
         {
+            fc->mc->mod->syms[vid].flags |= BUSTER_WF_IR_SYM_ADDRESS_FIRST;
+            fc->eng->outside_fns += 1u;
             ptr = wf_b1_emit_checked(fc, WF_IR_OP_SYMADDR, WF_IR_TY_PTR, 0u,
                                      BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
                                      wf_ir_aux_pack(vid, 0u), 0u, 0u);
@@ -3410,7 +3433,7 @@ static uint32_t wf_b1_materialize_rval_cold(WfB1FnCtx* fc, WfB1Val v)
     }
     else if (vk == WF_B1_V_SSA_I1)
     {
-        out = wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I32, wf_b1_v_id(v));
+        out = wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, wf_b1_i1_value_ty(v), wf_b1_v_id(v));
     }
     return out;
 }
@@ -3524,7 +3547,7 @@ static uint32_t wf_b1_materialize_rval_other(WfB1FnCtx* fc, WfB1Val v)
                 {
                     out = dc;
                     ssa->draft_count = dc + 1u;
-                    ssa->draft_inst[dc] = (WfOptInst){ WF_IR_OP_ZEXT, WF_IR_TY_I32, 0u, vid,
+                    ssa->draft_inst[dc] = (WfOptInst){ WF_IR_OP_ZEXT, wf_b1_i1_value_ty(v), 0u, vid,
                                                        BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE };
                     ssa->draft_aux[dc] = (WfOptInstAux){ 0u, 0u, 0u };
                 }
@@ -4867,15 +4890,7 @@ static WfB1Val wf_b1_emit_cast(WfB1FnCtx* fc, WfB1Val src, uint32_t dst_wty, uin
     WfB1Val res = wf_b1_v_none();
     if (wf_b1_ok(fc))
     {
-        if ((dst_wty & BUSTER_WF_TY_VOID) != 0u && (dst_wty & BUSTER_WF_TY_PTR_MASK) == 0u)
-        {
-            if (wf_b1_v_kind(src) != WF_B1_V_NONE && (wf_b1_v_mfl(src) & BUSTER_WF_IR_F_VOLATILE) != 0u)
-            {
-                (void)wf_b1_materialize_rval(fc, src);
-            }
-            res = wf_b1_make_imm_i(0, wf_ty_void());
-        }
-        else if (BUSTER_UNLIKELY(((dst_wty | src.wf_ty) & BUSTER_WF_TY_STRUCT) != 0u) &&
+        if (BUSTER_UNLIKELY(((dst_wty | src.wf_ty) & BUSTER_WF_TY_STRUCT) != 0u) &&
                  (wf_ty_is_vector(fc->eng, dst_wty) || wf_ty_is_vector(fc->eng, wf_ty_strip_bitfield(src.wf_ty))))
         {
             // A function's name has its result's type, and is a pointer.

@@ -33,6 +33,20 @@ struct_arg|a struct or union value cannot be converted to a scalar type||struct 
 incomplete_param_use|a struct or union value cannot be converted to a scalar type||struct T; int g(struct T*); int f(struct T* p) { return g(*p); }
 init_struct_in_int|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { int a = s; return a; }
 incomplete_local|a variable has an incomplete struct or union type||struct T; int f(void) { struct T t; return 0; }
+# Only wf_discard_access_cold finds these, which asks for the type of a value that nobody uses (#6230). It goes on without one where the typer just
+# doesn't know it, as volatile_unused.c's typer_limit has it, but an error stands.
+discard_no_member|no member named 'm'||typedef struct { int a; } I; typedef struct { int m; } S; void f(S* p) { ((I)p).m; }
+discard_no_member_comma|no member named 'm'||typedef struct { int a; } I; typedef struct { int m; } S; void f(S* p) { ((I)p).m, 1; }
+discard_no_member_cast|no member named 'm'||typedef struct { int a; } I; typedef struct { int m; } S; void f(S* p) { (void)((I)p).m; }
+discard_no_member_for|no member named 'm'||typedef struct { int a; } I; typedef struct { int m; } S; void f(S* p) { for (int i = 0; i < 2; ((I)p).m) { i++; } }
+discard_no_member_nested|no member named 'm'||typedef struct { int a; } I; typedef struct { int m; } S; void f(S* p) { ({ (void)(1, (2, ((I)p).m)); 1; }); }
+discard_va_arg|expected a type name in va_arg||void f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); __builtin_va_arg(ap, 3)[1]; }
+discard_va_arg_nested|expected a type name in va_arg||void f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); (void)(n, ({ (__builtin_va_arg(ap, 3)[1], 1), 2; })); }
+# Those that stand beside an assignment or a call, or more than 64 tokens behind one, for which wf_leaves_no_read answers.
+discard_beside_assignment|no member named 'm'||typedef struct { int a; } I; typedef struct { int m; } S; void f(S* p, S a, S b) { a = b, ((I)p).m; }
+discard_beside_call|no member named 'm'||typedef struct { int a; } I; typedef struct { int m; } S; S g(int); void f(S* p) { (g(1), (((I)p).m)); }
+discard_beside_conditional|no member named 's'||typedef struct { int a; } I; typedef struct { int m; } S; typedef struct { S s; } W; void f(W* p, int c, S a, S b) { c ? a = b : ((I)p).s; }
+discard_beside_long|no member named 'm'||typedef struct { int a; } I; typedef struct { int m; } S; void f(S* p, int c) { c = c + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1, ((I)p).m; }
 void_value|a void expression cannot be used as a value||void g(void); int f(void) { int a = g(); return a; }
 void_value_cast|a void expression cannot be used as a value||void g(void); int f(void) { return (int)g(); }
 vla_init|an array of variable length cannot be initialized||int f(int n) { int a[n] = { 1 }; return a[0]; }
@@ -162,9 +176,48 @@ va_arg_without_type_in_sizeof|expected a type name in va_arg||int f(int n, ...) 
 label_address_in_sizeof|the type of an expression that is not evaluated is not known||int f(int i) { return sizeof(&&(i)); }
 real_part_of_pointer_in_sizeof|invalid operand to __real__ or __imag__||int f(int* p) { return sizeof(__real__(p)); }
 complex_of_pointers|__builtin_complex takes two real floating arguments of the same type||_Complex double f(int* p) { return __builtin_complex(p, p); }
-complex_of_one|__builtin_complex takes two arguments||_Complex double f(void) { return __builtin_complex(1.0); }
+complex_of_one|too few arguments to function call||_Complex double f(void) { return __builtin_complex(1.0); }
 complex_remainder|invalid operands to a binary operator with a complex operand||_Complex double f(_Complex double z) { return z % z; }
 signbit_without_parentheses|floating point classification requires an argument||int f(void) { __builtin_signbit; return 0; }
+popcount_of_struct|a struct or union value cannot be converted to a scalar type||struct S { int a; } s; int f(void) { return __builtin_popcount(s); }
+clz_of_vector|a vector converts only to and from a vector or an integer of its size||typedef int V4 __attribute__((vector_size(16))); int f(V4 v) { return __builtin_clz(v); }
+bswap_of_void|a void expression cannot be used as a value||void g(void); unsigned f(void) { return __builtin_bswap32(g()); }
+popcount_of_two|too many arguments to function call||int f(int a) { return __builtin_popcount(a, a); }
+popcount_of_none|too few arguments to function call||int f(int a) { return a + __builtin_popcount(); }
+ctz_of_two|too many arguments to function call||int f(int a) { return __builtin_ctz(a, a); }
+rotate_of_one|too few arguments to function call||unsigned f(unsigned a) { return __builtin_rotateleft32(a); }
+expect_of_one|too few arguments to function call||long f(int a) { return __builtin_expect(a); }
+trap_of_one|too many arguments to function call||void f(int a) { __builtin_trap(a); }
+popcount_of_none_in_sizeof|too few arguments to function call||int f(void) { return sizeof(__builtin_popcount()); }
+clz_of_two_in_sizeof|too many arguments to function call||int f(int a) { return sizeof(__builtin_clz(a, a)); }
+undeclared_in_sizeof_popcount|use of undeclared identifier 'nowhere'||int f(void) { return sizeof(__builtin_popcount(nowhere)); }
+undeclared_in_sizeof_clz|use of undeclared identifier 'nowhere'||int f(void) { return sizeof(__builtin_clz(nowhere)); }
+undeclared_second_in_sizeof|use of undeclared identifier 'nowhere'||int f(int a) { return sizeof(__builtin_rotateleft32(a, nowhere)); }
+undeclared_in_sizeof_expect|use of undeclared identifier 'nowhere'||int f(int a) { return sizeof(__builtin_expect(a, nowhere) + 1); }
+struct_in_sizeof_popcount|a struct or union value cannot be converted to a scalar type||struct S { int a; } s; int f(void) { return sizeof(__builtin_popcount(s)); }
+struct_in_sizeof_bswap|a struct or union value cannot be converted to a scalar type||struct S { int a; } s; int f(void) { return sizeof(__builtin_bswap32(s)); }
+vector_in_typeof_popcount|a vector converts only to and from a vector or an integer of its size||typedef int V4 __attribute__((vector_size(16))); int f(V4 v) { __typeof__(__builtin_popcount(v)) x = 1; return x; }
+int_in_sizeof_pmovmskb|a builtin's argument is no vector of its parameter's size||int f(int a) { return sizeof(__builtin_ia32_pmovmskb128(a)); }
+variable_lane_in_sizeof|not a constant in an integer constant expression: 'n'||typedef int V4 __attribute__((vector_size(16))); int f(V4 v, int n) { return sizeof(__builtin_shufflevector(v, v, 0, n)); }
+lane_past_the_end_in_sizeof|a lane of __builtin_shufflevector is beyond both vectors||typedef int V4 __attribute__((vector_size(16))); int f(V4 v) { return sizeof(__builtin_shufflevector(v, v, 0, 8)); }
+two_types_in_sizeof_shuffle|__builtin_shufflevector takes two vectors of the same type||typedef int V4 __attribute__((vector_size(16))); typedef short V8 __attribute__((vector_size(16))); int f(V4 a, V8 b) { return sizeof(__builtin_shufflevector(a, b, 0)); }
+two_types_in_sizeof_complex|__builtin_complex takes two real floating arguments of the same type||int f(float a, double b) { return sizeof(__builtin_complex(a, b)); }
+clz_of_none_in_sizeof|too few arguments to function call||int f(void) { return sizeof(__builtin_clz()); }
+bswap_of_none|expected an expression after '('||unsigned f(void) { return __builtin_bswap32(); }
+expect_of_none|expected an expression after '('||long f(void) { return __builtin_expect(); }
+floor_of_none|expected an expression after '('||double f(void) { return __builtin_floor(); }
+memcpy_of_two|too few arguments to function call||void* f(char* p) { return __builtin_memcpy(p, p); }
+memset_of_four|too many arguments to function call||void* f(char* p) { return __builtin_memset(p, 1, 2, 3); }
+undeclared_in_sizeof_call|use of undeclared identifier 'nowhere'|cc accepts, opt accepts, #5564|int g(int); int f(void) { return sizeof(g(nowhere)); }
+undeclared_in_assume|use of undeclared identifier 'nowhere'|cc accepts, opt accepts, #5564|int f(int a) { __builtin_assume(nowhere); return a; }
+unknown_builtin_in_sizeof|unknown builtin '__builtin_nonesuch' is not supported||int f(int a) { return sizeof(__builtin_nonesuch(a)); }
+shuffle_of_ints_in_sizeof|__builtin_shufflevector takes two vectors of the same type||int f(int a) { return sizeof(__builtin_shufflevector(a, a, 0)); }
+shuffle_of_ints|__builtin_shufflevector takes two vectors of the same type||typedef int V4 __attribute__((vector_size(16))); V4 f(int a) { return __builtin_shufflevector(a, a, 0, 1, 2, 3); }
+shuffle_of_two_types|__builtin_shufflevector takes two vectors of the same type||typedef int V4 __attribute__((vector_size(16))); typedef short V8 __attribute__((vector_size(16))); V4 f(V4 a, V8 b) { return __builtin_shufflevector(a, b, 0, 1, 2, 3); }
+shuffle_past_the_end|a lane of __builtin_shufflevector is beyond both vectors||typedef int V4 __attribute__((vector_size(16))); V4 f(V4 a) { return __builtin_shufflevector(a, a, 0, 1, 2, 8); }
+shuffle_before_the_start|a lane of __builtin_shufflevector is beyond both vectors||typedef int V4 __attribute__((vector_size(16))); V4 f(V4 a) { return __builtin_shufflevector(a, a, 0, 1, 2, -2); }
+pmovmskb_of_int|a builtin's argument is no vector of its parameter's size||int f(int a) { return __builtin_ia32_pmovmskb128(a); }
+pshufb_of_half|a builtin's argument is no vector of its parameter's size||typedef char B16 __attribute__((vector_size(16))); typedef char B8 __attribute__((vector_size(8))); B16 f(B16 a, B8 b) { return __builtin_ia32_pshufb128(a, b); }
 signbit_of_int|floating point classification requires argument of floating point type||int f(int i) { return __builtin_signbit(i); }
 signbit_of_int_static|floating point classification requires argument of floating point type||int f(void) { static double x = __builtin_signbit(1); return x; }
 builtin_with_two_closers|unmatched closing ')'||int f(int* p) { return __atomic_load_n(p, 5, )); }

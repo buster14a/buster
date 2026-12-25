@@ -250,6 +250,7 @@ Part of [the wavefront guide](wavefront.md).
   operator's right side, `_Generic`'s associations (`wf_generic_pick_cold`, which the lowering and B1 use too), and
   the declarations of a statement expression, which it binds until the last statement's type is known. An expression
   that it cannot type, or one with too many operators for the stack, fails the compile; it is no longer an `int`.
+  The middle operand of `?:` is an expression of its own, so a `,` or `=` there isn't where the typer splits (#6230).
 - `offsetof_index.c` ([#6109](https://github.com/buster14a/buster/issues/6109)): `__builtin_offsetof` with subscripts that
   vary, which `wf_lower_offsetof_cold` and `wf_sink_offsetof_cold` compute. They were 0, as every name was that the
   evaluator of integer constants couldn't fold. `wf_eval_const_expr_named_cold` returns the name that keeps a value from

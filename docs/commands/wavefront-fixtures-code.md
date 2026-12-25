@@ -73,6 +73,19 @@ Part of [the wavefront guide](wavefront.md).
   `__builtin_nondeterministic_value` takes only its argument's type and evaluates nothing
   ([#6088](https://github.com/buster14a/buster/issues/6088)): the argument is lowered for its errors and its type, and
   then its code is taken back, so the object doesn't refer to what only the argument names.
+- `volatile_unused.c` ([#6230](https://github.com/buster14a/buster/issues/6230)): 130 functions with `volatile` and
+  `_Atomic` objects whose value nobody uses, in every kind of statement, `for` part, comma operand and cast to `void`, beside
+  assignments, calls, `&` and `sizeof`, which read nothing. The objects are on pages that `volatile_unused_main.c` closes: each
+  access faults, is noted, and runs with the pages open for that one instruction. So it prints every access in order, and a
+  read that is missing, extra or out of order shows. A wide object's instructions count once. Checked at every tile target.
+  The `cutoff_*` and `beside_*` functions are for `wf_leaves_no_read`, which decides most cases from at most 64 tokens: both
+  sides of that limit, and a volatile object beside an assignment, a call, `?:`, brackets or a block that looks like one.
+- `builtin_types.c` ([#6341](https://github.com/buster14a/buster/issues/6341),
+  [#6083](https://github.com/buster14a/buster/issues/6083)): the type of each builtin where nothing evaluates it, in `sizeof`,
+  `_Generic`, `__typeof__` and `__auto_type`, and shuffles to 63, 64 and 128 lanes, `_mm512_unpacklo_epi8`'s among them.
+- `builtin_convert.c` ([#5996](https://github.com/buster14a/buster/issues/5996)): each scalar builtin with an operand of each
+  arithmetic type, `_Complex` ones and bit-fields too, as a value, from volatile memory and deep in an expression. A builtin
+  converts it to its parameter's type, and `__builtin_expect` is a `long`.
 - `two_phase.c`: two-phase tile lowering (`bdepth==0` `FILE_SCOPE` sweep then continuous `FUNC_BODY`
   sweep), C17 ordering flush guards (`#pragma pack`, forward struct completion, K&R prototypes, globals
   and weak functions), lazy `static inline` deferral (unused, direct, transitive, address-taken and

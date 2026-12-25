@@ -4,7 +4,7 @@
 // hidden, which is static), another unit of the program (other, in thread_local_main.c) and a shared library (lib, in
 // thread_local_lib.c). Every type is loaded, stored, stepped, compared, converted and pointed to in each of them. Then come the
 // places where the instructions that an access needs could hurt what is around them. thread_local_main.c runs all of it in
-// three threads and prints every value.
+// three threads and prints every value. With WEAK, the objects from outside are weak ones instead (thread_local.h).
 
 #include "thread_local.h"
 
@@ -12,7 +12,7 @@ typedef void (*Emit)(const char* what, long value);
 
 #define DEFINE(T, name, value) _Thread_local T name = value;
 #define DEFINE_STATIC(T, name, value) static _Thread_local T name = value;
-#define DECLARE(T, name, value) extern _Thread_local T name;
+#define DECLARE(T, name, value) OUTSIDE T name;
 SCALARS(own, DEFINE)
 SCALARS(hidden, DEFINE_STATIC)
 SCALARS(other, DECLARE)
@@ -20,14 +20,14 @@ SCALARS(lib, DECLARE)
 
 _Thread_local struct Large own_large = { 1, { 2, 3, 4, 5, 6, 7 }, 8.5, "own" };
 static _Thread_local struct Large hidden_large; // .tbss
-extern _Thread_local struct Large other_large;
-extern _Thread_local struct Large lib_large;
+OUTSIDE struct Large other_large;
+OUTSIDE struct Large lib_large;
 _Thread_local long double own_f80 = 1.25L;
-extern _Thread_local long double other_f80;
+OUTSIDE long double other_f80;
 _Thread_local __int128 own_i128 = 3; // its upper half is set below (#6011)
-extern _Thread_local __int128 other_i128;
+OUTSIDE __int128 other_i128;
 _Thread_local _Atomic int own_atomic = 10;
-extern _Thread_local _Atomic long other_atomic;
+OUTSIDE _Atomic long other_atomic;
 _Thread_local int own_weak __attribute__((weak)) = 77;
 extern _Thread_local int own_alias __attribute__((alias("own_weak")));
 extern _Thread_local int own_later;
@@ -36,6 +36,16 @@ extern _Thread_local int own_later;
 static int alias_get(void)
 {
     return own_alias;
+}
+
+#ifdef FALLBACK
+extern _Thread_local int other_block; // with WEAK, weak only by a declaration in a body below, which is read after this one
+#else
+OUTSIDE int other_block;
+#endif
+static int block_get(void)
+{
+    return other_block;
 }
 
 // One function for each access, so that each is selected by itself.
@@ -330,6 +340,10 @@ static long more_locals(void)
 static long declarations(int k)
 {
     extern _Thread_local int block_only;
+#ifdef FALLBACK
+    OUTSIDE int other_block; // -O0's lowering takes a function with such an attribute
+#endif
+    other_block += k;
     block_only += k;
     own_alias += k;
     own_later -= k;
@@ -369,7 +383,7 @@ void thread_local_run(Emit emit, int k)
     emit("locals", locals(k));
     emit("locals", locals(k + 1) + more_locals() + more_locals());
     own_alias += 1;
-    emit("declarations", declarations(k) + declarations(1) + alias_get());
+    emit("declarations", declarations(k) + declarations(1) + alias_get() + block_get());
 #define LAST(T, name, value) emit(#name, (long)name);
     SCALARS(own, LAST)
     SCALARS(hidden, LAST)

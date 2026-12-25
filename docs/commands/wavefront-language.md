@@ -34,7 +34,7 @@ that ask whether an object is `const` or `volatile`.
 - **Full tables:** `wf_test_qualified_type_tables` (`buster-wf --test`) fills `tyex_deep`, `tyex_far` and the function types'
   table, and goes one past each, which has to fail the compile.
 - **Not covered:** redeclarations aren't compared at all ([#5564](https://github.com/buster14a/buster/issues/5564)).
-- **Fixture:** `tests/wavefront/values/type_quals.c` names 280 types from every kind of declaration, call and
+- **Fixture:** `tests/wavefront/values/type_quals.c` names 286 types from every kind of declaration, call and
   expression, functions included, against clang, at every tile target.
 
 ## Complex types (#5562)
@@ -84,6 +84,27 @@ expression fail with a diagnostic. Dormant macro bodies, skipped groups and stri
 still compile. The `values` suite runs `complex.c` against clang at every tile target and checks the
 refusals; musl's 68 `src/complex` units are back in `wf_gates`' 1,336-unit musl gate and in the `musl1336` benchmark
 series.
+
+## Builtins
+
+What a builtin takes and gives is one row of a table in `c_wavefront_lower.c`: `wf_named_builtins` for the ones without a
+keyword and `wf_keyword_builtins` for the others. The typer (`wf_infer_expr_type_cold`), `-O0`'s emitter
+(`wf_eval_named_builtin_cold`) and B1 (`wf_sink_named_builtin`) read the same row, so a builtin has one type in `sizeof` and
+where it is called, and one count of arguments.
+
+- **To add one,** write its row. The two emitters then don't compile until their switches over `WfNamedBuiltin` have a case for it.
+- **Arguments are converted** to the row's parameter types as if by assignment. `__builtin_expect` takes and gives a `long`. In
+  B1 a comparison in it stays one, for the branch that tests it.
+- **Where nothing evaluates the call,** the typer reads its arguments all the same and refuses what the emitters would: an undeclared
+  name, a wrong operand, a lane that isn't constant. It doesn't look at an ordinary function's arguments there
+  ([#5564](https://github.com/buster14a/buster/issues/5564)).
+- **`memcpy`, `memmove` and `memset`** are the library's functions, called with the row's types (`buster-wf-opt` alone).
+- **`__builtin_shufflevector`** has as many lanes as it is given, which aren't counted as a call's arguments. B1 takes 64, and a
+  function with more gets `-O0`'s code.
+- **`__builtin_constant_p`** has no type for the typer: its value decides whether a cast of it is a null pointer constant
+  ([#6123](https://github.com/buster14a/buster/issues/6123)).
+- **Refused:** too many or too few arguments, an operand that can't convert, a vector of another size, two different vectors in a
+  shuffle, and a lane that neither has. A pointer for an integer parameter is accepted, as in any call.
 
 ## GNU `__auto_type` (#5576)
 

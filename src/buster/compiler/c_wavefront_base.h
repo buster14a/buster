@@ -2823,6 +2823,7 @@ struct WfEngine
     uint8_t trace_on;
     // Fits in existing 4 B padding before fail_reason (#5488): zero field-offset shift.
     uint16_t raw_reloc_count;
+    bool fail_untyped; // the failure is only that the typer has no type for something, which may be right (wf_fail_untyped_cold)
     const char* fail_reason;
     WfTimings stats;
 
@@ -3387,6 +3388,9 @@ struct WfEngine
     // when a deferred struct body is parsed (wf_stack_room_cold, #5443). At the tail so no hot field moves.
     uintptr_t stack_base;
     uintptr_t stack_room;
+    // How often the unit's code has taken the address of a function that it had not defined yet, or of any in the optimizer
+    // (#6106): 0 says that wf_outside_addresses_cold has nothing to do for functions. At the tail so no hot field moves.
+    uint32_t outside_fns;
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif

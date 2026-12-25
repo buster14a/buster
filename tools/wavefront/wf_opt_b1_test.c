@@ -1801,9 +1801,25 @@ static const B1QualifierCase b1_qualifier_cases[] = {
     { "compound_literal", "int @(int i) { return (volatile int[]){ 1, 2 }[i]; }", "store i32 volatile, store i32 volatile, load i32 volatile", "store i32, store i32, load i32" },
     { "struct_copy_from", "void @(volatile struct P* p, struct P* q) { *q = *p; }", "memcpy volatile", "memcpy" },
     { "builtin_volatile", "int @(volatile int* p) { return __atomic_load_n(p, __ATOMIC_RELAXED); }", "atomic.load i32 volatile relaxed", "atomic.load i32 relaxed" },
-    // #6230: an object that is a whole statement isn't read.
-    { "statement", "void @(void) { vi; }", "load i32 volatile", "" },
-    { "atomic_statement", "void @(void) { ai; }", "atomic.load i32 seq_cst", "" },
+    // #6230: an object is read where nobody uses its value. The qualifiers are the engine's own there, also where the rows above lose them.
+    { "statement", "void @(void) { vi; }", "load i32 volatile", NULL },
+    { "atomic_statement", "void @(void) { ai; }", "atomic.load i32 seq_cst", NULL },
+    { "volatile_atomic_statement", "void @(void) { va; }", "atomic.load i32 volatile seq_cst", NULL },
+    { "plain_statement", "void @(void) { pi; (void)pi; pi, 1; }", "", NULL },
+    { "nested_member_statement", "void @(struct C* p) { p->s.m; }", "load i32 volatile", NULL },
+    { "arm_statement", "void @(int c) { *(c ? &pi : &vi); }", "load i32 volatile", NULL },
+    { "comma_left", "int @(void) { return vi, pi; }", "load i32 volatile, load i32", NULL },
+    { "for_parts", "void @(void) { for (vi; ai; vs[1]) { } }", "load i32 volatile, atomic.load i32 seq_cst, load i16 volatile", NULL },
+    { "void_cast_back", "void @(void) { (void)*&vi; }", "load i32 volatile", NULL },
+    { "void_cast_assignment", "void @(volatile struct P* p, struct P* q) { (void)(*p = *q); }", "memcpy volatile", NULL },
+    { "block_statements", "void @(void) { ({ vi; vb; }); }", "load i32 volatile, load i8 volatile", NULL },
+    { "mixed_commas", "int @(int i) { return pi, vi, pi, vs[i], i; }", "load i32 volatile, load i16 volatile", NULL },
+    { "mixed_members", "void @(struct M* p, volatile struct M* q) { p->m; q->m; p->v; (void)p->m; }", "load i32 volatile, load i8 volatile", NULL },
+    { "mixed_arms", "void @(int c) { *(c ? &pi : &pi); c ? (void)vi : (void)pi; }", "load i32 volatile", NULL },
+    { "array_names", "void @(int i) { vr; vm.a; vs + i; &vs[i]; }", "", NULL },
+    { "elements", "void @(int i) { vs[i]; vm.a[i]; aa[i]; }", "load i16 volatile, load i32 volatile, atomic.load i32 seq_cst", NULL },
+    // The typer has no type for this builtin, which B1 knows. The compile goes on, and what the pointer names is read.
+    { "untyped_builtin", "void @(int* d, int* s) { ((volatile int*)__builtin_memcpy(d, s, 8))[1]; }", "load i32 volatile", NULL },
 };
 
 // The memory operations of FN: the operation, the type of what it moves, volatile and the memory order. A memset isn't among
@@ -2184,6 +2200,58 @@ static bool b1_run_builtin_symbols(void)
         else
         {
             fprintf(stderr, "FAIL [builtin_symbols]: a symbol isn't named memcpy, memmove or memset\n");
+        }
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
+// Suite 1e3: a call of the library through a builtin has the builtin's parameter types (#6341): a size of any integer type is a size_t and
+// memset's value an int. Nothing declares the function, so the call itself can't know.
+static bool b1_run_builtin_library_types(void)
+{
+    static const char* const src =
+        "void f(long* d, const int* s, int n, short k, unsigned u, double v)\n"
+        "{\n"
+        "    __builtin_memcpy(d, s, n);\n"
+        "    __builtin_memmove(d, s, k);\n"
+        "    __builtin_memset(d, v, u);\n"
+        "}\n";
+    static const uint8_t second[3] = { WF_IR_TY_PTR, WF_IR_TY_PTR, WF_IR_TY_I32 };
+    static const uint8_t extension[3] = { WF_IR_OP_SEXT, WF_IR_OP_SEXT, WF_IR_OP_ZEXT };
+    bool ok = false;
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    if (!wf_opt_mod_init(&mod, UINT64_C(8) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20))
+    {
+        fprintf(stderr, "FAIL [builtin_library_types]: allocation failed\n");
+    }
+    else
+    {
+        WfB1Stats st;
+        memset(&st, 0, sizeof(st));
+        ok = b1_compile_and_build_mem("builtin_library_types", src, &mod, &ssa, &st) && st.refused_fns == 0u && mod.func_count == 1u;
+        const WfOptFunc* const fn = &mod.funcs[0];
+        uint32_t calls = 0u;
+        for (uint32_t i = 0u; ok && i < fn->inst_count; i += 1u)
+        {
+            if (fn->insts[i].op == WF_IR_OP_CALL)
+            {
+                const uint32_t* const args = fn->call_args + wf_ir_aux_lo(fn->aux[i].imm_u64);
+                ok = calls < 3u && wf_ir_aux_hi(fn->aux[i].imm_u64) == 3u && fn->insts[args[0]].ty == WF_IR_TY_PTR && fn->insts[args[1]].ty == second[calls] &&
+                     fn->insts[args[2]].ty == WF_IR_TY_I64 && fn->insts[args[2]].op == extension[calls];
+                calls += 1u;
+            }
+        }
+        ok = ok && calls == 3u;
+        if (ok)
+        {
+            printf("[builtin_library_types] PASS (memcpy, memmove and memset get a size of 64 bits and memset an int)\n");
+        }
+        else
+        {
+            fprintf(stderr, "FAIL [builtin_library_types]: a call of the library doesn't have its builtin's parameter types\n");
         }
         wf_opt_ssa_destroy(&ssa);
         wf_opt_mod_destroy(&mod);
@@ -3557,6 +3625,10 @@ int main(int argc, char** argv)
             all_ok = false;
         }
         if (!b1_run_builtin_symbols())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_builtin_library_types())
         {
             all_ok = false;
         }

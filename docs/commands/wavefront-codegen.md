@@ -47,6 +47,51 @@ a type that asks for more it has room to spare, and `wf_call_align_ret_cold` rou
 frame isn't realigned for it, which a variadic function and one with over 96 bytes of stack arguments refuse. The value of
 such a call is an lvalue through the address that the callee returns in `rax`, as `*p` is, not a frame slot.
 
+## A value that nobody uses (#6230)
+
+The engine keeps the place of an object until something needs its value. Where nothing does, a `volatile` or `_Atomic` object
+still has to be read (C17 5.1.2.3p2). Four places have such a value: a statement, a part of a `for`, the left operand of a
+comma and a cast to `void`. If a place is left there, they ask `wf_discard_access_cold`, which finds what the tokens name and
+takes its qualifiers from the typer ([type extras](wavefront-language.md#type-extras-qualifiers-signed-char-and-long-long-5959-6008)).
+
+- **Read:** scalars, bit-fields, structs, vectors and complex values, behind parentheses, casts, `__extension__`, `_Generic`,
+  `__builtin_expect` and the last operand of a comma, from the arms of `?:`, and as a statement expression's last statement.
+- **Not read:** any other object, as with clang `-O0`; the object that an assignment wrote; what a call returned.
+- **Read whatever its type is:** an object for which the typer has none, though the emitters took the expression. That is so
+  behind more than eight unary operators. `wf_fail_untyped_cold` marks these failures. Any other error that the typer finds
+  stands: `diag/errors.txt` has the `discard_*` units for it.
+- **Cost:** the hot expression loop has no code for it. A statement tests one bit of its value: two instructions, 0.1% of a
+  compile. A comma goes through the cold `wf_expr_tern_push_cold` anyway. A cast to `void` has its operand's first token in its
+  type word on the cast stack.
+- **Assignments and calls:** nearly all places that a statement or a part of a `for` leaves are what an assignment or a call of
+  a struct or a floating type left, 5,800 in the RAD Debugger. Asking about each took 0.9% of that compile. So
+  `wf_leaves_no_read` first looks at up to 64 tokens at once and answers for these, also in parentheses and behind a comma, as
+  RAD's macros write them. 32 are left to ask about. It never says so of anything else.
+- **`buster-wf-opt`** asks the same question (`wf_sink_discard`) and marks the load, so it doesn't depend on the optimizer's own
+  type of the expression ([#6229](https://github.com/buster14a/buster/issues/6229)).
+- **Fixture:** `volatile_unused.c` ([value fixtures](wavefront-fixtures-code.md)). For a volatile anonymous struct's member
+  clang and gcc disagree; it has clang's type, so nothing is read.
+
+## Addresses from outside the unit (#6106)
+
+The address of a function that the unit doesn't define is loaded from the global offset table, `mov f@GOTPCREL(%rip), %rax`
+with `R_X86_64_REX_GOTPCRELX`, as clang takes it. So is that of a weak function or object that the unit doesn't define. Both
+drivers do it. An `lea` with `PC32` would need a fixed distance to the symbol, which a PIE doesn't have to a shared library's
+function (GNU `ld` refuses the link) nor to address 0, where a weak symbol is that nothing defines (`lld` refuses too).
+
+- **When:** a function's address is lowered before the unit's end shows whether the unit defines it, so every address is
+  first an `lea`. `wf_build_elf` then turns those that need it into a `mov`, which is as long (`wf_outside_addresses_cold`).
+  It looks only at units that took the address of a function that they had not defined, or that have a weak symbol. A linker
+  turns the `mov` back into `lea` where the symbol is in the executable.
+- **Weak by a declaration in a later body:** `extern int x __attribute__((weak));` inside a function counts for the whole
+  unit, as in gcc; clang ignores it after a use of the name. `buster-wf-opt` may read that body after code that uses the
+  name. So a unit with `weak` in a body has all data from outside reached through its address (`weak_in_body`).
+- **Direct as before:** calls (`PLT32`); functions of hidden or protected visibility; and other data from outside, such as
+  `stdout` (`PC32`), of which the linker puts a copy into the executable, as for gcc's code.
+- **Fixture:** `wf_gates --fixture outside BUSTER_WF_CC [CLANG [LEVEL]]`, which the `self` gate runs for both drivers.
+  `tests/wavefront/attributes/outside.c` takes such addresses in each kind of expression. The symbols that it reads from the
+  table are clang's, and GNU `ld` links it as a PIE, at a fixed address and statically to programs that print clang's values.
+
 ## Calls of `always_inline` functions are expanded where they stand (#5830)
 
 clang and gcc expand these calls at `-O0` too, and headers count on it. The intrinsics are such functions, and a C17
