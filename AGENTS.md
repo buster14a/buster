@@ -453,6 +453,7 @@ index](docs/commands/README.md#detailed-sections).
 - `fetch-suite` (mold's benchmark suite, link by link) — `tools/ci/fetch-suite.c` — [guide](docs/commands/fetch-suite.md).
 - `single_return list, check` (one return per function) — `tools/ci/single_return.c` — [guide](docs/commands/ci.md).
 - `style list, show, lines, check, self-test` (layout rules, allowlist) — `tools/ci/style.c` — [guide](docs/commands/ci.md).
+- `receipt` (whether a change that only moves code has shown everything) — `tools/ci/receipt.c` — [guide](docs/commands/receipt.md).
 - `same-code` (whether two revisions have the same machine code) — `tools/ci/same-code.c` — [guide](docs/commands/same-code.md).
 - `inventory check` (`tests/inventory.txt` names every test and check) — `tools/ci/inventory.c` — [guide](docs/commands/ci.md#the-inventory).
 - `modules check` (what each module may use of the others) — `tools/ci/modules.c` — [guide](docs/modules.md#the-check).

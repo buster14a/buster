@@ -21,7 +21,7 @@
 // that wf_bench makes them. Otherwise it is timed again there, and `report` calls the sweep unfinished.
 //
 // BUSTER_SWEEP_CORPORA names the corpora (sqlite3,shell; wf_bench_corpora.c has the others), BUSTER_SWEEP_DRIVER the driver
-// (buster-wf-cc, or buster-wf-opt, at -O2) and BUSTER_SWEEP_BASE another base. BUSTER_SWEEP_HOST, BUSTER_SWEEP_LOCK and
+// (buster-wf-cc, buster-wf-opt, at -O2, or buster-wf-cxx, whose one corpus is a unit with libstdc++'s headers) and BUSTER_SWEEP_BASE another base. BUSTER_SWEEP_HOST, BUSTER_SWEEP_LOCK and
 // BUSTER_SWEEP_PAUSE stand for the 9700X, its lock script and the pause in a trial elsewhere.
 // Layout: wfs_shell and wfs_plain; what the linker's comparison shares (wfs_change to wfs_take_hold: the revisions, the owner,
 // the way there and back, the lock); wfs_settings (the manifest), wfs_read (a cell's ratio from its samples), wfs_next (what is
@@ -141,6 +141,16 @@ static void wfs_print_revisions(const char* directory, const char* identity)
     {
         fclose(file);
     }
+}
+
+// What tools/ci/receipt.c wants to know of a comparison besides its results: the revisions, and the hash of each program at each
+// place from the manifest, whose files every hold has checked. PROGRAM is null where the comparison has none.
+static void wfs_print_evidence(const char* directory, const char* program)
+{
+    const int status = wfs_shell("cd '%s' && read -r a b c d < revisions && echo \"evidence base $a $b\" && echo \"evidence head $c $d\" && "
+                                 "sed -nE 's#^([0-9a-f]{16})[0-9a-f]{48}  (base|head)/p([0-9]+)/.*#evidence program \\2 %s+\\3 \\1#p' manifest && echo evidence end",
+                                 directory, program);
+    wfs_expect(status, "printing the evidence");
 }
 
 // DIR/owner: who holds the 9700X's lock, for what, and a link to it.
@@ -347,9 +357,26 @@ static WfsCell wfs_next(const char* directory, const WfsSettings* settings, uint
 }
 
 // Ends the build on a name that --corpora doesn't know, before anything is built or timed.
+typedef enum WfsDriver
+{
+    WFS_DRIVER_CC,
+    WFS_DRIVER_OPT,
+    WFS_DRIVER_CXX,
+    WFS_DRIVERS,
+} WfsDriver;
+
+static const char* const wfs_driver_names[WFS_DRIVERS] = { "buster-wf-cc", "buster-wf-opt", "buster-wf-cxx" };
+static const char* const wfs_driver_units[WFS_DRIVERS] = { "wf_cc.c", "wf_opt_cc.c", "wf_cxx.c" };
+
+// The driver of a sweep: only C++'s has its own corpus.
+static WfsDriver wfs_driver_of(const WfsSettings* settings)
+{
+    return strcmp(settings->only, BUSTER_WFB_HEADERS) == 0 ? WFS_DRIVER_CXX : settings->flag[0] != '\0' ? WFS_DRIVER_OPT : WFS_DRIVER_CC;
+}
+
 static const char* wfs_corpora(const char* names)
 {
-    static const char* const known[] = { "sqlite3", "shell", "lua33", "musl1336", "ctest220", "raddbg", "radbin", "lnk" };
+    static const char* const known[] = { "sqlite3", "shell", "lua33", "musl1336", "ctest220", "raddbg", "radbin", "lnk", BUSTER_WFB_HEADERS };
     char* list = wfb_text("%s", names);
     char* rest = NULL;
     uint32_t count = 0u;
@@ -411,9 +438,9 @@ struct WfsFlags
 
 // Each side has the flags of its own drivers.flags. buster-wf-opt's came into it with #5965, so wf_driver_flags_resolve
 // knows those that it had before.
-static WfsFlags wfs_flags(const char* directory, const char* side, bool optimizing)
+static WfsFlags wfs_flags(const char* directory, const char* side, WfsDriver which)
 {
-    const char* const driver = optimizing ? "buster-wf-opt" : "buster-wf-cc";
+    const char* const driver = wfs_driver_names[which];
     const char* const path = wfb_text("%s/src-%s/" BUSTER_WF_DRIVER_FLAGS_PATH, directory, side);
     WfsFlags flags;
     bool legacy = false;
@@ -425,14 +452,17 @@ static WfsFlags wfs_flags(const char* directory, const char* side, bool optimizi
     return flags;
 }
 
-// The command that builds a driver of a side's tree at a pad, as DIR/SIDE/pPAD/NAME.
-static char* wfs_driver(const char* directory, const char* side, bool optimizing, const WfsFlags* flags, const char* pad, const char* name)
+// The command that builds a driver of a side's tree at a pad, as DIR/SIDE/pPAD/NAME. Two of the functions that C++'s driver spends its
+// time in are marked cold, and stand in front of all that wf_pad.c moves. So its padding goes in front of the cold code.
+static char* wfs_driver(const char* directory, const char* side, WfsDriver which, const WfsFlags* flags, const char* pad, const char* name)
 {
+    const char* const padding = which == WFS_DRIVER_CXX ? wfb_text("printf '.section .text.unlikely,\"ax\",@progbits\\n.space %s, 0xcc\\n' | clang -x assembler -c -", pad)
+                                                        : wfb_text("clang -DWF_PAD_BYTES=%s -c tools/wavefront/wf_pad.c", pad);
     return wfb_text("cd '%s/src-%s' && PATH=\"$(cat ../%s.path):$PATH\" && o=../%s/p%s && mkdir -p $o && "
                     "clang $(cat ../%s.host) %s -DBUSTER_WF_HOT_PAD_BYTES=%s -Isrc -c tools/wavefront/%s -o $o/%s.o && "
-                    "clang -DWF_PAD_BYTES=%s -c tools/wavefront/wf_pad.c -o $o/%s-pad.o && "
+                    "%s -o $o/%s-pad.o && "
                     "clang $o/%s-pad.o $o/%s.o -o $o/%s %s && rm $o/%s.o $o/%s-pad.o",
-                    directory, side, side, side, pad, side, flags->compile, pad, optimizing ? "wf_opt_cc.c" : "wf_cc.c", name, pad, name, name, name, name, flags->link, name, name);
+                    directory, side, side, side, pad, side, flags->compile, pad, wfs_driver_units[which], name, padding, name, name, name, name, flags->link, name, name);
 }
 
 // Runs the shell's commands, as many at once as there are CPUs: whether all end well. After a failure no other one starts.
@@ -505,12 +535,20 @@ static void wfs_places(const char* directory, WfsPlaces places)
 
 static int wfs_build(const char* directory, const char* inputs, const char* revision)
 {
-    const char* corpora = wfs_corpora(wfb_corpora_setting("BUSTER_SWEEP_CORPORA", "sqlite3,shell"));
-    const char* driver = wfb_corpora_setting("BUSTER_SWEEP_DRIVER", "buster-wf-cc");
-    const bool optimizing = strcmp(driver, "buster-wf-opt") == 0;
-    if (!optimizing && strcmp(driver, "buster-wf-cc") != 0)
+    const char* driver = wfb_corpora_setting("BUSTER_SWEEP_DRIVER", wfs_driver_names[WFS_DRIVER_CC]);
+    WfsDriver which = WFS_DRIVERS;
+    for (uint32_t i = 0u; i < WFS_DRIVERS; i += 1u)
+    {
+        which = strcmp(driver, wfs_driver_names[i]) == 0 ? (WfsDriver)i : which;
+    }
+    if (which == WFS_DRIVERS)
     {
         wfb_corpora_die("no driver %s", driver);
+    }
+    const char* corpora = wfs_corpora(wfb_corpora_setting("BUSTER_SWEEP_CORPORA", which == WFS_DRIVER_CXX ? BUSTER_WFB_HEADERS : "sqlite3,shell"));
+    if ((which == WFS_DRIVER_CXX) != (strcmp(corpora, BUSTER_WFB_HEADERS) == 0))
+    {
+        wfb_corpora_die("%s is the corpus of buster-wf-cxx, and its only one", BUSTER_WFB_HEADERS);
     }
     char* head = NULL;
     char* base = NULL;
@@ -524,18 +562,18 @@ static int wfs_build(const char* directory, const char* inputs, const char* revi
                "finding the inputs");
     wfs_tree(directory, wfs_sides[0], base);
     wfs_tree(directory, wfs_sides[1], head);
-    const WfsFlags flags[2] = { wfs_flags(directory, wfs_sides[0], optimizing), wfs_flags(directory, wfs_sides[1], optimizing) };
+    const WfsFlags flags[2] = { wfs_flags(directory, wfs_sides[0], which), wfs_flags(directory, wfs_sides[1], which) };
     // Either driver has the name that --corpora looks for.
     char* commands[2u * BUSTER_WFS_PADS];
     for (uint32_t job = 0u; job < 2u * BUSTER_WFS_PADS; job += 1u)
     {
-        commands[job] = wfs_driver(directory, wfs_sides[job % 2u], optimizing, &flags[job % 2u], wfs_pads[job / 2u], "buster-wf-cc");
+        commands[job] = wfs_driver(directory, wfs_sides[job % 2u], which, &flags[job % 2u], wfs_pads[job / 2u], "buster-wf-cc");
     }
     wfs_expect(wfs_commands(commands, 2u * BUSTER_WFS_PADS) ? 0 : 1, "building the drivers");
     // A buster-wf-opt without the function that stands for B1's code ends it too.
-    wfs_places(directory, (WfsPlaces){ .program = "buster-wf-cc", .names = wfs_pads, .count = BUSTER_WFS_PADS, .set = optimizing ? &wfb_hot_optimizer : &wfb_hot_driver });
+    wfs_places(directory, (WfsPlaces){ .program = "buster-wf-cc", .names = wfs_pads, .count = BUSTER_WFS_PADS, .set = which == WFS_DRIVER_OPT ? &wfb_hot_optimizer : which == WFS_DRIVER_CXX ? &wfb_hot_cxx : &wfb_hot_driver });
     wfs_expect(wfs_shell("cp /proc/%ld/exe '%s/wf_bench'", (long)getpid(), directory), "copying wf_bench");
-    wfs_expect(wfs_shell("cd '%s' && { echo '%s %s %s %s' && %s; } > manifest", directory, corpora, optimizing ? "-O2" : "-", base, head, wfs_hashes(corpora)), "writing the manifest");
+    wfs_expect(wfs_shell("cd '%s' && { echo '%s %s %s %s' && %s; } > manifest", directory, corpora, which == WFS_DRIVER_OPT ? "-O2" : "-", base, head, wfs_hashes(corpora)), "writing the manifest");
     wfs_keep_revisions(directory, base, head);
     printf("sweep: built 16 drivers in %s; next: wf_bench --sweep send %s OWNER TITLE LINK\n", directory, directory);
     return 0;
@@ -643,7 +681,8 @@ static int wfs_run(const char* directory, const char* self)
     return failures < 3 ? 0 : 1;
 }
 
-static void wfs_print_row(const char* corpus, const WfsRatio* first, const WfsRatio* again, bool* over, double* worst)
+// Prints a corpus's row, and gives its slowest placement.
+static double wfs_print_row(const char* corpus, const WfsRatio* first, const WfsRatio* again, bool* over, double* worst)
 {
     double sum = 0.0;
     double control = 0.0;
@@ -667,6 +706,7 @@ static void wfs_print_row(const char* corpus, const WfsRatio* first, const WfsRa
     printf(" **%.4f** | %.4f | %.4f | %.2f%% |\n", sum / BUSTER_WFS_PADS, slowest, control / BUSTER_WFS_PADS, 100.0 * spread);
     *over = *over || slowest > BUSTER_WFS_LIMIT;
     *worst = slowest > *worst ? slowest : *worst;
+    return slowest;
 }
 
 // The table of `results`' samples, read as the sweep of `settings`.
@@ -687,11 +727,12 @@ static int wfs_print(const char* results, const WfsSettings* settings)
         const char* machine = wfb_corpora_ask(wfb_text("cat '%s/machine'", results));
         printf("`%s%s`, head `%.9s` over its base `%.9s` on the %s (`wf_bench --sweep`, `%s`): after-itself medians in the order main, head, head, main, "
                "%d fresh copies a build, %d rounds.\n\n",
-               settings->flag[0] != '\0' ? "buster-wf-opt " : "buster-wf-cc", settings->flag, settings->head, settings->base, machine[0] != '\0' ? machine : "machine that gave no name",
+               settings->flag[0] != '\0' ? "buster-wf-opt " : wfs_driver_names[wfs_driver_of(settings)], settings->flag, settings->head, settings->base, machine[0] != '\0' ? machine : "machine that gave no name",
                settings->identity, 2 * BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS);
         printf("| corpus | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | mean | slowest | main again | main copies' spread |\n"
                "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n");
         WfsRatio again[BUSTER_WFS_CORPORA][BUSTER_WFS_PADS] = { 0 };
+        double slowest[BUSTER_WFS_CORPORA] = { 0.0 };
         for (uint32_t corpus = 0u; corpus < settings->corpus_count; corpus += 1u)
         {
             WfsRatio first[BUSTER_WFS_PADS];
@@ -703,7 +744,7 @@ static int wfs_print(const char* results, const WfsSettings* settings)
                     again[corpus][pad] = wfs_ratio(results, settings, (WfsCell){ .pad = pad, .corpus = corpus, .again = true });
                 }
             }
-            wfs_print_row(settings->corpora[corpus], first, again[corpus], &over, &worst);
+            slowest[corpus] = wfs_print_row(settings->corpora[corpus], first, again[corpus], &over, &worst);
         }
         const char* before = "\nTimed again with twice the copies:\n\n| cell | ratio | main again | main copies' spread |\n| --- | --- | --- | --- |\n";
         for (uint32_t i = 0u; i < BUSTER_WFS_PADS * settings->corpus_count; i += 1u)
@@ -716,6 +757,18 @@ static int wfs_print(const char* results, const WfsSettings* settings)
             }
         }
         printf("\n%s: the slowest placement reads %.4f.\n", over ? "**Over the 1% gate**" : "Within the 1% gate", worst);
+        // For tools/ci/receipt.c, whose other lines wfs_print_evidence has. Each hold has checked the corpora's hashes.
+        for (uint32_t corpus = 0u; corpus < settings->corpus_count; corpus += 1u)
+        {
+            printf("evidence result speed %s %s %s %.4f\n", wfs_driver_names[wfs_driver_of(settings)], settings->corpora[corpus], slowest[corpus] > BUSTER_WFS_LIMIT ? "over" : "within", slowest[corpus]);
+            for (uint32_t c = 0u; c < WF_CORPORA; c += 1u)
+            {
+                if (strcmp(settings->corpora[corpus], wf_corpus_kinds[c].label) == 0)
+                {
+                    printf("evidence input %s %s\n", wf_corpus_kinds[c].label, wf_corpus_kinds[c].hash);
+                }
+            }
+        }
         result = over ? 1 : 0;
     }
     return result;
@@ -733,6 +786,7 @@ static int wfs_report(const char* directory)
     else
     {
         wfs_print_revisions(directory, settings.identity);
+        wfs_print_evidence(directory, wfs_driver_names[wfs_driver_of(&settings)]);
     }
     return result;
 }

@@ -557,6 +557,16 @@ static int times_print(const char* results, const TimesSettings* settings)
                 counts[verdict] += 1u;
             }
         }
+        // For tools/ci/receipt.c, whose other lines wfs_print_evidence has.
+        static const char* const words[] = { "within", "undecided", "slower" };
+        for (uint32_t scenario = 0u; scenario < BUSTER_TIMES_SCENARIOS; scenario += 1u)
+        {
+            if (times_wanted(settings, scenario))
+            {
+                printf("evidence result times %s %s\n", times_scenarios[scenario].name, words[times_judge(results, settings, scenario, times_rounds(results, settings, scenario))]);
+            }
+        }
+        printf("evidence toolchain builds-on-the-9700X %s\n", settings->tools);
         status = counts[TIMES_UNDECIDED] == 0u && counts[TIMES_SLOWER] == 0u ? 0 : 1;
         printf("\n%s: %u pass, %u undecided, %u slower.\n", status == 0 ? "No build is slower by more than 1%" : "**Not every build passes**", counts[TIMES_PASSES], counts[TIMES_UNDECIDED], counts[TIMES_SLOWER]);
     }
@@ -576,6 +586,7 @@ static int times_report(const char* directory)
     else
     {
         wfs_print_revisions(directory, settings.identity);
+        wfs_print_evidence(directory, "");
     }
     return result;
 }

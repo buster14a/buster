@@ -1,0 +1,104 @@
+# receipt
+
+Whether everything that a change which only moves code has to show was shown, for one base and one tree, and with a good
+result. [The design](../structure.md#the-move) says what that is. It holds for each change of `restructure.map`, so for Mod
+2, 4, 5 and 8.
+
+Run commands from the repository root. Follow the [shared agent rules](../../AGENTS.md). [Command index](README.md).
+
+## Use
+
+```sh
+clang -O2 -o build/receipt tools/ci/receipt.c
+build/receipt make RECORD BASE RENAMED names.patch HEAD       # writes RECORD/receipt.txt for its *.report files
+build/receipt check RECORD --base-commit COMMIT --base-tree TREE --tree TREE
+```
+
+- **A record** is a directory of `buster-performance/docs/measurements/`, with a report from each command
+  [below](#the-reports). `make` hashes them and names the revisions.
+- **BASE** is the commit of `main` that the candidate starts from. **RENAMED** is the same commit with `names.patch`, the
+  few lines of shipped files that hold a program's name, and nothing else.
+- **HEAD** is the candidate. Its tree counts and not its commit, since the commit's message names the receipt.
+- **Then the candidate's last commit gets three lines,** and is pushed:
+
+```text
+Measured-Base: COMMIT
+Measured-Tree: TREE
+Measured-Receipt: COMMIT-OF-BUSTER-PERFORMANCE docs/measurements/RECORD
+```
+
+**The merge queue checks all of it.** Its job `changes` refuses another base or tree, and a receipt that isn't on `main` of
+`buster-performance` or that `check` refuses. The job that qualifies the candidate then holds its steps to the inventory
+([below](#the-queues-part)). If `main` moves first, both parents are made anew and everything is shown again.
+
+## What has to be there
+
+The list is the tool's own, from its tables, the corpora's one definition, the hot functions of each program and the
+candidate's tree. It doesn't come from the reports.
+
+| Evidence | Each exactly once | Compared with |
+| --- | --- | --- |
+| `move` | Nothing is left to move, and a second run changes nothing | |
+| `code` | The machine code of five programs | the *renamed* parent |
+| `hot` | Each hot function of each program, with its address in both | the *unchanged* parent |
+| `objects` | Eight corpora at `-O0` and at `-O2`, with as many units as they have | the unchanged parent |
+| `linked` | Ten inputs, linked by `buster-ld`, by `buster-ldc` that has only the daemon, and by its fallback | the unchanged parent |
+| `cxx` | Tokens and declarations of each C++ fixture, and what is said of those that are refused | the unchanged parent |
+| `times` | Two clean builds and four edits | the unchanged parent |
+| `speed` | The full comparison of a program, if one of its hot functions isn't shown to stay where it is | the unchanged parent |
+| `test` | Each check that is run by hand and that no timing shows | |
+
+**The pairs matter.** If the renamed parent and the candidate both lie 64 bytes away from the unchanged parent, their code is
+the same, and still nobody has timed it. So `hot` takes the unchanged parent, and a function that has moved asks for the
+timings.
+
+**It refuses** what is missing, there twice or not on the list. Also a report that has changed or was cut short, one of
+another base or tree, a patch that does more than the renamed parent has, a program or corpus whose hash is missing or
+differs between two reports, and a result that isn't good: other code, a row that is over or undecided, a slower build.
+
+**An exception by the owner** is a line in `receipt.txt` with a link to the comment that accepts it, for a row of `speed` or
+`times` alone. `check` prints it as *not good*:
+
+```text
+exception speed buster-ld letter-synth_o https://github.com/buster14a/buster/pull/NUMBER#issuecomment-ID
+```
+
+**What it can't show** is that the reports are genuine. Whoever reviews the pull request looks at that.
+
+## The reports
+
+Each tool ends its report with lines that begin with `evidence`: the revisions, the programs and corpora with their hashes,
+and the results. The rest is for people.
+
+| Report | Command |
+| --- | --- |
+| `code` | `same-code --strict revisions DIR RENAMED HEAD` ([guide](same-code.md)). With `--strict` it says whether the code is the same |
+| `hot` | `same-code revisions BUILT BASE HEAD`. Without `--strict` it says where the hot functions are. The next three read `BUILT` |
+| `objects` | `wf_gates --only build,objcheck --parent-cc BUILT/base.out/buster-wf-cc --parent-opt BUILT/base.out/buster-wf-opt` ([guide](wavefront-checks.md#the-object-checker-wf_objcheck-5837)) |
+| `linked` | `wf_bench --linker outputs BUILT COMPARISON` ([guide](linker-comparison.md)) |
+| `cxx` | `wf_cxx_check --same BUILT tests/wavefront/cxx` ([guide](cxx.md)) |
+| `times` | `wf_bench --build-times report DIR` ([guide](build.md#comparing-build-times)) |
+| `speed` | `wf_bench --linker report DIR` for the linker, `wf_bench --sweep report DIR` for a driver ([guide](wavefront-timing.md)) |
+| `move`, `test` | `receipt run REPORT KIND ITEM COMMAND...`, for any command whose exit status says it |
+
+## The queue's part
+
+Most checks run in the merge queue, so no report can hold them. `receipt queue STEPS.tsv` reads the list of the run's steps
+and compares it with [the inventory](ci.md#the-inventory). Each entry has one category:
+
+| Category | Entries | What shows it |
+| --- | --- | --- |
+| In the queue | Those with a step of the queue's run | One of its steps succeeded, and none failed. A job that succeeded and skipped the step shows nothing |
+| Before | Tools that are run by hand | A report, or the timings |
+| Only under a condition | The 9700X's jobs, and workflows that the queue doesn't start | The reason, which the tool names. That the 9700X's jobs didn't run is checked too |
+
+- **An entry without a category is refused.** A new way to run a check needs a line in the table `ways`, unless its workflow
+  is one that the queue never starts.
+- **`ci/qualification`, `ci/coverage` and `ci/receipt`** are the job that asks. Its success can't be asked for while it runs.
+- **Every candidate gets the list.** Only one that changes `restructure.map` is refused by it.
+
+## Tests
+
+`build/receipt --self-test` makes a small repository and a good record, and then one fault after another: each has to be
+refused in its own words. Taking any single refusal out of the tool makes the self-test fail. CI runs it with the glue's
+fixtures in `9700x.yml`.

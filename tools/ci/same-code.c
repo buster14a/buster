@@ -29,7 +29,10 @@
 // comparison on the 9700X belongs to the change.
 //
 // Exit status: 0 the same, 1 different, 2 a wrong command or an input that can't be read or built. A hot function that has
-// moved is reported and doesn't change it.
+// moved is reported and doesn't change it, but one that isn't in both programs exactly once does.
+//
+// `revisions` ends with lines of evidence for tools/ci/receipt.c: with --strict whether the code is the same, which is asked of the
+// parent with the new names, and without it where the hot functions are, which is asked of the parent as it is.
 //
 // Layout: Listing (an assembly text: listing_names finds its symbols, listing_pieces cuts it into functions and objects);
 // Comparison (compare_name, compare_text, compare_line, compare_listings); Image (a linked program, compare_images);
@@ -1099,7 +1102,55 @@ struct Moves
     size_t in_line;
     size_t in_page;
     size_t hot;
+    size_t unseen; // hot functions that aren't in both programs, each exactly once
 };
+
+static size_t image_count(const Image* image, const char* name)
+{
+    size_t count = 0;
+    for (size_t i = 0; i < image->function_count; i += 1)
+    {
+        count += strcmp(image->functions[i].name, name) == 0 ? 1 : 0;
+    }
+    return count;
+}
+
+// Where a hot function is in both programs. It has to be in each exactly once, under its name or the new one that the texts have
+// proved: of one that isn't there, nobody could say that it didn't move. PROGRAM, if there is one, is for its line of evidence.
+static bool image_hot(const Image* a, const Image* b, Function* const* partners, const char* name, const char* program, bool quiet, Moves* moves)
+{
+    size_t at = 0;
+    while (at < a->function_count && strcmp(a->functions[at].name, name) != 0)
+    {
+        at += 1;
+    }
+    const size_t before = image_count(a, name);
+    const Function* p = before != 0 ? a->functions + at : NULL;
+    const Function* q = before != 0 ? partners[at] : NULL;
+    const size_t after = image_count(b, q != NULL ? q->name : name);
+    const bool found = before == 1 && after == 1 && q != NULL;
+    if (found)
+    {
+        const bool in_line = p->address % 64 != q->address % 64;
+        const bool in_page = p->address % 4096 != q->address % 4096;
+        moves->hot += in_line || in_page ? 1 : 0;
+        if (!quiet)
+        {
+            printf("    hot function %s: %#lx became %#lx, %s\n", name, (unsigned long)p->address, (unsigned long)q->address,
+                   in_line ? "at another place of its line" : in_page ? "at another place of its page" : "at the same place of line and page");
+        }
+        if (program != NULL)
+        {
+            printf("evidence result hot %s %s %s %#lx %#lx\n", program, name, in_line || in_page ? "moved" : "stays", (unsigned long)p->address, (unsigned long)q->address);
+        }
+    }
+    else
+    {
+        moves->unseen += 1;
+        image_differs(quiet, true, "hot function %s is in the base %zu times and in the head %zu times, not once in each", name, before, after);
+    }
+    return found;
+}
 
 static Function* image_function(const Image* image, uint64_t address)
 {
@@ -1227,7 +1278,8 @@ static Target image_target(const Image* image, uint64_t address)
     return target;
 }
 
-static bool compare_images(const char* base_path, const char* head_path, const Rules* rules, const char* const* hot, size_t hot_count, bool same_file, bool quiet, Moves* moves)
+// EVIDENCE is the program's name for lines of evidence, or null.
+static bool compare_images(const char* base_path, const char* head_path, const Rules* rules, const char* const* hot, size_t hot_count, const char* evidence, bool same_file, bool quiet, Moves* moves)
 {
     Image a = image_of(base_path);
     Image b = image_of(head_path);
@@ -1262,7 +1314,9 @@ static bool compare_images(const char* base_path, const char* head_path, const R
                                (unsigned long)p->sh_addralign, other, q->sh_type, (unsigned long)q->sh_flags, (unsigned long)q->sh_addralign) ||
                  differ;
         const bool calls = p->sh_type == SHT_INIT_ARRAY || p->sh_type == SHT_FINI_ARRAY || p->sh_type == SHT_PREINIT_ARRAY;
-        const bool resized = (calls || p->sh_type == SHT_NOBITS) && p->sh_size != q->sh_size;
+        // What lld puts behind the relocated data up to the page's end has no contents: it says where the page ends.
+        const bool padding = strcmp(name, ".relro_padding") == 0;
+        const bool resized = (calls || p->sh_type == SHT_NOBITS) && !padding && p->sh_size != q->sh_size;
         differ = image_differs(quiet, resized, "section %s: %lu bytes became %lu", name, (unsigned long)p->sh_size, (unsigned long)q->sh_size) || differ;
         for (uint64_t at = 0; calls && !resized && at + 8 <= p->sh_size; at += 8)
         {
@@ -1310,15 +1364,6 @@ static bool compare_images(const char* base_path, const char* head_path, const R
         moves->moved += !p->another && p->address != address ? 1 : 0;
         moves->in_line += !p->another && in_line ? 1 : 0;
         moves->in_page += !p->another && in_page ? 1 : 0;
-        for (size_t n = 0; n < hot_count; n += 1)
-        {
-            if ((in_line || in_page) && strcmp(hot[n], p->name) == 0)
-            {
-                moves->hot += 1;
-                image_differs(quiet, true, "hot function %s moved: byte %lu of its line became %lu, byte %lu of its page %lu", p->name, (unsigned long)(p->address % 64),
-                              (unsigned long)(address % 64), (unsigned long)(p->address % 4096), (unsigned long)(address % 4096));
-            }
-        }
     }
     for (size_t f = 0; f < b.function_count; f += 1)
     {
@@ -1329,6 +1374,10 @@ static bool compare_images(const char* base_path, const char* head_path, const R
     if (shown > BUSTER_SAME_SHOWN && !quiet)
     {
         printf("    and %zu more functions that differ\n", shown - BUSTER_SAME_SHOWN);
+    }
+    for (size_t n = 0; n < hot_count; n += 1)
+    {
+        differ = !image_hot(&a, &b, partners, hot[n], evidence, quiet, moves) || differ;
     }
     const bool file = a.bytes.length == b.bytes.length && memcmp(a.bytes.bytes, b.bytes.bytes, a.bytes.length) == 0;
     differ = image_differs(quiet, same_file && !file, "the two files aren't the same") || differ;
@@ -1361,9 +1410,9 @@ struct Program
 static const Program same_programs[] = {
     { "buster-wf-cc", "tools/wavefront/wf_cc.c", true, { BUSTER_WF_HOT_ENGINE } },
     { "buster-wf-opt", "tools/wavefront/wf_opt_cc.c", true, { BUSTER_WF_HOT_ENGINE, BUSTER_WF_HOT_OPTIMIZER } },
-    { "buster-wf-cxx", "tools/wavefront/wf_cxx.c", true, { BUSTER_WF_HOT_ENGINE } },
+    { "buster-wf-cxx", "tools/wavefront/wf_cxx.c", true, { BUSTER_WF_HOT_CXX } },
     { "buster-ld", "src/buster/compiler/buster_ld.c", false, { BUSTER_WF_HOT_LINKER } },
-    { "buster-ldc", "src/buster/compiler/buster_ld_client.c", false, { NULL } },
+    { "buster-ldc", "src/buster/compiler/buster_ld_client.c", false, { BUSTER_WF_HOT_CLIENT } },
 };
 
 #define BUSTER_SAME_PROGRAMS (sizeof(same_programs) / sizeof(same_programs[0]))
@@ -1549,8 +1598,13 @@ static int same_revisions(const char* directory, const char* base, const char* h
             const char* b = same_text("%s/base.out/%s", directory, program->name);
             const char* h = same_text("%s/head.out/%s", directory, program->name);
             Moves moves;
-            same = compare_listings(program->name, same_text("%s.s", b), same_text("%s.s", h), rules, false) && same;
-            same = compare_images(b, h, rules, program->hot, hot, same_file, false, &moves) && same;
+            const bool same_text_too = compare_listings(program->name, same_text("%s.s", b), same_text("%s.s", h), rules, false);
+            if (rules->strict)
+            {
+                printf("evidence result code %s %s\n", program->name, same_text_too ? "same" : "different");
+            }
+            same = same_text_too && same;
+            same = compare_images(b, h, rules, program->hot, hot, rules->strict ? NULL : program->name, same_file, false, &moves) && same;
         }
     }
     // What was compared, for a record: other tools print the same hashes of these programs.
@@ -1561,6 +1615,14 @@ static int same_revisions(const char* directory, const char* base, const char* h
                          directory)) != 0)
     {
         same_die("can't say which revisions these are");
+    }
+    // The same for tools/ci/receipt.c.
+    if (system(same_text("cd '%s' && for a in base head; do echo \"evidence $a $(cat $a.out/revision)\" && "
+                         "(cd $a.out && for p in *.s; do echo \"evidence program $a ${p%%.s} $(sha256sum \"${p%%.s}\" | cut -c1-16)\"; done); done && "
+                         "echo \"evidence toolchain clang $(sha256sum \"$(readlink -f \"$(command -v clang)\")\" | cut -c1-16)\" && echo evidence end",
+                         directory)) != 0)
+    {
+        same_die("can't print the evidence");
     }
     printf(same ? "The programs have the same code.\n" : "The programs differ.\n");
     return same ? 0 : 1;
@@ -1756,7 +1818,7 @@ static bool same_self_test(const char* fixture)
     {
         Moves moves;
         const bool same =
-            compare_images(same_text("%s/program%zu", work, links[i].base), same_text("%s/program%zu", work, i), links[i].learned ? &learned : &none, hot, 1, false, true, &moves);
+            compare_images(same_text("%s/program%zu", work, links[i].base), same_text("%s/program%zu", work, i), links[i].learned ? &learned : &none, hot, 1, NULL, false, true, &moves);
         const bool right = same == links[i].same &&
                            (!same || ((moves.moved != 0) == links[i].moved && (moves.in_line != 0) == links[i].in_line && (moves.in_page != 0) == links[i].in_page &&
                                       moves.hot == (links[i].in_line || links[i].in_page ? 1u : 0u)));
@@ -1768,8 +1830,26 @@ static bool same_self_test(const char* fixture)
         }
     }
     Moves unmoved;
-    const bool files = compare_images(same_text("%s/program0", work), same_text("%s/program0", work), &none, hot, 1, true, true, &unmoved) &&
-                       !compare_images(same_text("%s/program0", work), same_text("%s/program1", work), &none, hot, 1, true, true, &unmoved);
+    const bool files = compare_images(same_text("%s/program0", work), same_text("%s/program0", work), &none, hot, 1, NULL, true, true, &unmoved) &&
+                       !compare_images(same_text("%s/program0", work), same_text("%s/program1", work), &none, hot, 1, NULL, true, true, &unmoved);
+    // A hot function that is nowhere, one that is there twice, and one that only one of the two programs has.
+    static const char* const nowhere[] = { "visible", "nowhere" };
+    static const char* const twice[] = { "twice" };
+    static const char* const once[] = { "once" };
+    const bool made = system(same_text("cd %s && echo 'static __attribute__((noinline, used)) int twice(void) { return 1; } int other(void) { return twice(); }' > two.c && "
+                                       "echo 'int other(void); static __attribute__((noinline, used)) int twice(void) { return 2; } __attribute__((noinline)) int once(void) { return 3; } void _start(void) { twice(); once(); other(); }' > one.c && "
+                                       "sed 's/once/only/g' one.c > three.c && clang -O1 -nostdlib -static one.c two.c -o twice && clang -O1 -nostdlib -static three.c two.c -o only",
+                                       work)) == 0;
+    Moves unseen[4];
+    const bool looked = made && !compare_images(same_text("%s/program0", work), same_text("%s/program0", work), &none, nowhere, 2, NULL, false, true, &unseen[0]) && unseen[0].unseen == 1 &&
+                        !compare_images(same_text("%s/twice", work), same_text("%s/twice", work), &none, twice, 1, NULL, false, true, &unseen[1]) && unseen[1].unseen == 1 &&
+                        compare_images(same_text("%s/twice", work), same_text("%s/twice", work), &none, once, 1, NULL, false, true, &unseen[2]) && unseen[2].unseen == 0 &&
+                        !compare_images(same_text("%s/twice", work), same_text("%s/only", work), &none, once, 1, NULL, false, true, &unseen[3]) && unseen[3].unseen == 1;
+    if (!looked)
+    {
+        printf("::error::same-code's self-test: a hot function that isn't there once in each program isn't noticed.\n");
+        ok = false;
+    }
     // The text says all that the object has: assembled, it is the object of a direct compile, with AVX-512's encodings too.
     char* const direct = same_text("cd %s && clang -O2 -march=x86-64-v4 -mprefer-vector-width=512 -fno-pie -c '%s' -o direct.o && clang -O2 -march=x86-64-v4 -mprefer-vector-width=512 -fno-pie -fno-verbose-asm -S '%s' -o text.s && "
                                    "clang -march=x86-64-v4 -c text.s -o text.o && grep -q zmm text.s && cmp direct.o text.o",
@@ -1784,7 +1864,7 @@ static bool same_self_test(const char* fixture)
     ok = system(remove) == 0 && ok;
     if (ok)
     {
-        printf("same-code --self-test: %zu texts and %zu programs judged as planted, and --strict takes no exception\n", count, link_count);
+        printf("same-code --self-test: %zu texts and %zu programs judged as planted, hot functions missed that aren't there or are there twice, and --strict takes no exception\n", count, link_count);
     }
     return ok;
 }
@@ -1846,7 +1926,7 @@ int main(int argc, char** argv)
     else if (strcmp(count > 0 ? words[0] : "", "programs") == 0 && (count == 3 || (hot == 3 && count > 4)))
     {
         Moves moves;
-        result = compare_images(words[1], words[2], &rules, (const char* const*)words + 4, hot == 3 ? count - 4 : 0, same_file, false, &moves) ? 0 : 1;
+        result = compare_images(words[1], words[2], &rules, (const char* const*)words + 4, hot == 3 ? count - 4 : 0, NULL, same_file, false, &moves) ? 0 : 1;
     }
     else if (count == 2 && strcmp(words[0], "--self-test") == 0)
     {

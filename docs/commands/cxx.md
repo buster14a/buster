@@ -112,6 +112,7 @@ build/wf_cxx_check --facts build/buster-wf-cxx clang        # keywords, predefin
 build/wf_cxx_check --places build/buster-wf-cxx clang       # 264 spellings in every place a macro can put them, and #if
 build/wf_cxx_check --generate build/buster-wf-cxx clang 1 1000   # random units from a seed, with macro calls over lines
 build/wf_cxx_check --fixtures build/buster-wf-cxx clang tests/wavefront/cxx
+build/wf_cxx_check --same BUILT tests/wavefront/cxx   # two revisions' drivers, as same-code has built them ([guide](receipt.md))
 build/wf_cxx_check --unit build/buster-wf-cxx clang FLAGS... unit.cpp    # any unit, against `clang -E -P`
 ```
 

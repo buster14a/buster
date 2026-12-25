@@ -978,7 +978,7 @@ static int check_by_path(const void* a, const void* b)
 // Every .cpp file of the directory, in the dialects that its first line names behind `// std:`: its tokens, and when its name
 // starts with `decls-` its declarations. Both compilers have to refuse the ones whose names start with `refused-`.
 // Both search the directory's include-first and include-second, in this order.
-static int check_fixtures(const CheckContext* context)
+static uint32_t check_read_fixtures(const CheckContext* context)
 {
     uint32_t count = 0u;
     DIR* const directory = opendir(context->directory);
@@ -1022,6 +1022,12 @@ static int check_fixtures(const CheckContext* context)
         (void)closedir(directory);
     }
     qsort(check_fixture_list, count, sizeof(check_fixture_list[0]), check_by_path);
+    return count;
+}
+
+static int check_fixtures(const CheckContext* context)
+{
+    const uint32_t count = check_read_fixtures(context);
     const CheckTotals totals = check_all(context, count, check_fixture);
     printf("cxx fixtures: %u units, %u of them refused by both, %u failed\n", count, totals.refused, totals.failed);
     return totals.failed == 0u && count != 0u ? 0 : 1;
@@ -1753,6 +1759,85 @@ static int check_self_test(void)
     return ok ? 0 : 1;
 }
 
+// What one driver makes of a fixture: its output, its messages without the name that it calls itself, and its exit status.
+static void check_said(const char* directory, const CheckFixture* fixture, const char* cxx, const char* mode, CheckText* said)
+{
+    char standard[32];
+    char first[1100];
+    char second[1100];
+    (void)snprintf(standard, sizeof(standard), "-std=%s", check_dialects[fixture->dialect]);
+    (void)snprintf(first, sizeof(first), "-I%s/include-first", directory);
+    (void)snprintf(second, sizeof(second), "-I%s/include-second", directory);
+    const char* const args[] = { cxx, standard, first, second, mode, fixture->path, NULL };
+    CheckText messages = { 0 };
+    const int status = check_run(args, said, false);
+    (void)check_run(args, &messages, true);
+    const char* rest = messages.count != 0u ? messages.bytes : "";
+    for (const char* at = strstr(rest, "buster-wf-"); at != NULL; at = strstr(rest, "buster-wf-"))
+    {
+        check_put(said, rest, (size_t)(at - rest));
+        check_put(said, "buster-", 7u);
+        rest = at + 10;
+    }
+    check_put(said, rest, strlen(rest));
+    check_printf(said, "exit %d\n", status);
+    free(messages.bytes);
+}
+
+// Two revisions' drivers, in the directory where same-code has built them, on every fixture: whether they print the same tokens and
+// the same declarations, refuse the same ones and say the same about it. Its lines of evidence are for tools/ci/receipt.c.
+static int check_revisions(CheckContext* context, const char* built)
+{
+    char paths[2][1100];
+    char command[4096];
+    const char* const sides[2] = { "base", "head" };
+    for (uint32_t side = 0u; side < 2u; side += 1u)
+    {
+        (void)snprintf(paths[side], sizeof(paths[side]), "%s/%s.out/buster-wf-cxx", built, sides[side]);
+        if (access(paths[side], X_OK) != 0)
+        {
+            (void)snprintf(paths[side], sizeof(paths[side]), "%s/%s.out/buster-cxx", built, sides[side]);
+        }
+    }
+    const uint32_t count = check_read_fixtures(context);
+    uint32_t files = 0u;
+    uint32_t different = 0u;
+    for (uint32_t from = 0u, end = 0u; from < count; from = end)
+    {
+        while (end < count && strcmp(check_fixture_list[end].path, check_fixture_list[from].path) == 0)
+        {
+            end += 1u;
+        }
+        const char* const name = strrchr(check_fixture_list[from].path, '/') + 1;
+        files += 1u;
+        for (uint32_t mode = 0u; mode < 2u; mode += 1u)
+        {
+            bool same = true;
+            for (uint32_t i = from; i < end; i += 1u)
+            {
+                CheckText said[2] = { { 0 }, { 0 } };
+                check_said(context->directory, &check_fixture_list[i], paths[0], mode == 0u ? "--tokens" : "--declarations", &said[0]);
+                check_said(context->directory, &check_fixture_list[i], paths[1], mode == 0u ? "--tokens" : "--declarations", &said[1]);
+                const bool equal = said[0].count == said[1].count && said[0].count > 7u && memcmp(said[0].bytes, said[1].bytes, said[0].count) == 0;
+                if (!equal)
+                {
+                    printf("%s in %s: the two drivers' %s differ\n", name, check_dialects[check_fixture_list[i].dialect], mode == 0u ? "tokens" : "declarations");
+                }
+                same = same && equal;
+                free(said[0].bytes);
+                free(said[1].bytes);
+            }
+            printf("evidence result cxx %.*s %s %s\n", (int)(strlen(name) - 4u), name, mode == 0u ? "tokens" : "declarations", same ? "same" : "different");
+            different += same ? 0u : 1u;
+        }
+    }
+    printf("cxx same: %u fixtures in %u dialects of theirs, %u outputs differ\n", files, count, different);
+    fflush(stdout);
+    (void)snprintf(command, sizeof(command), "cd '%s' && for a in base head; do echo \"evidence $a $(cat $a.out/revision)\"; for p in buster-wf-cxx buster-cxx; do [ ! -e $a.out/$p ] || "
+                                             "echo \"evidence program $a $p $(sha256sum < $a.out/$p | cut -c1-16)\"; done; done && echo evidence end", built);
+    return system(command) == 0 && files != 0u && different == 0u ? 0 : 1;
+}
+
 int main(int argc, char** argv)
 {
     int result = 2;
@@ -1790,6 +1875,11 @@ int main(int argc, char** argv)
         context.directory = argv[4];
         result = check_fixtures(&context);
     }
+    else if (strcmp(mode, "--same") == 0 && argc == 4 && strchr(argv[2], '\'') == NULL)
+    {
+        context.directory = argv[3];
+        result = check_revisions(&context, argv[2]);
+    }
     else if ((strcmp(mode, "--places") == 0 || strcmp(mode, "--facts") == 0) && argc == 4 && mkdtemp(directory) != NULL)
     {
         context.directory = directory;
@@ -1817,7 +1907,7 @@ int main(int argc, char** argv)
     }
     else
     {
-        fprintf(stderr, "usage: wf_cxx_check --unit CXX CLANG [FLAG...] FILE | --fixtures CXX CLANG DIR | --places CXX CLANG | --generate CXX CLANG SEED COUNT | --facts CXX CLANG | --self-test\n");
+        fprintf(stderr, "usage: wf_cxx_check --unit CXX CLANG [FLAG...] FILE | --fixtures CXX CLANG DIR | --places CXX CLANG | --generate CXX CLANG SEED COUNT | --facts CXX CLANG | --same BUILT DIR | --self-test\n");
     }
     return result;
 }
