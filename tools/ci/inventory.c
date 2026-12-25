@@ -876,6 +876,16 @@ static void option_seen(void* context, Literal literal)
     option->found = option->found || (slice_same(literal.text, option->name) && slice_same(literal.call, slice_of("strcmp")));
 }
 
+// Takes apart what stands behind the colon of `PATH: OPTION [FILE]`, a tool that is run by hand. False if there are more words: a
+// tool would refuse them.
+static bool tool_words(Slice words, Slice* option, Slice* file)
+{
+    const size_t space = slice_find(words, " ");
+    *option = (Slice){ .bytes = words.bytes, .length = space != SIZE_MAX ? space : words.length };
+    *file = space != SIZE_MAX ? slice_from(words, space + 1) : (Slice){ 0 };
+    return option->length != 0 && (space == SIZE_MAX || (file->length != 0 && slice_find(*file, " ") == SIZE_MAX));
+}
+
 // Marks what a way names; false when there is nothing of the kind. The forms are in the inventory's first lines.
 static bool way_find(Facts* facts, const Way* way)
 {
@@ -916,10 +926,10 @@ static bool way_find(Facts* facts, const Way* way)
     {
         char path[PATH_MAX];
         snprintf(path, sizeof(path), "%s/%.*s", facts->root, (int)before.length, before.bytes);
-        // Behind the option may stand what the tool then reads: check_runs looks at that.
-        const char* const words = memchr(name.bytes, ' ', name.length);
-        Option option = { .name = { .bytes = name.bytes, .length = words != NULL ? (size_t)(words - name.bytes) : name.length } };
-        if (name.length != 0 && access(path, R_OK) == 0)
+        // Behind the option may stand the one file that the tool then reads: check_runs looks at that.
+        Slice file = { 0 };
+        Option option = { 0 };
+        if (tool_words(name, &option.name, &file) && access(path, R_OK) == 0)
         {
             snprintf(path, sizeof(path), "%.*s", (int)before.length, before.bytes);
             source_scan_c(facts_file(facts, path), option_seen, &option);
@@ -1103,11 +1113,15 @@ static void check_runs(Facts* facts, const Inventory* inventory, Problems* probl
     for (size_t i = 0; i < inventory->way_count; i += 1)
     {
         const Way* way = inventory->ways + i;
-        const size_t file = slice_find(way->text, ": --") != SIZE_MAX ? slice_find(way->text, " tests/ci/") : SIZE_MAX;
-        bool known = file == SIZE_MAX;
+        const size_t colon = slice_find(way->text, ".c: --");
+        Slice option = { 0 };
+        Slice file = { 0 };
+        // One with more words is no command: way_find has said so.
+        const bool tool = colon != SIZE_MAX && tool_words(slice_from(way->text, colon + 4), &option, &file);
+        bool known = !tool || file.length == 0;
         for (size_t k = 0; !known && k < reach.count; k += 1)
         {
-            known = slice_same(slice_from(way->text, file + 1), slice_of(reach.files[k].path));
+            known = slice_same(file, slice_of(reach.files[k].path));
             reach.files[k].reached = reach.files[k].reached || known;
         }
         if (!known)
@@ -1392,6 +1406,11 @@ static bool self_test(void)
         { { "tests/inventory.txt", BUSTER_INVENTORY_TEXT("--four") }, "tests/ci/by-hand: this tool finds nothing" },
         { { "tests/inventory.txt", BUSTER_INVENTORY_TEXT("--four tests/ci/by-foot") }, "'tools/ci/tool.c: --four tests/ci/by-foot', but there is no such file" },
         { { "tests/inventory.txt", BUSTER_INVENTORY_TEXT("--six tests/ci/by-hand") }, "names nothing that there is: 'tools/ci/tool.c: --six tests/ci/by-hand'" },
+        // Words that such a tool would refuse.
+        { { "tests/inventory.txt", BUSTER_INVENTORY_TEXT("--four --six tests/ci/by-hand") }, "names nothing that there is: 'tools/ci/tool.c: --four --six tests/ci/by-hand'" },
+        { { "tests/inventory.txt", BUSTER_INVENTORY_TEXT("--four tests/ci/by-hand --six") }, "names nothing that there is: 'tools/ci/tool.c: --four tests/ci/by-hand --six'" },
+        { { "tests/inventory.txt", BUSTER_INVENTORY_TEXT("--four --six") }, "'tools/ci/tool.c: --four --six', but there is no such file" },
+        { { "tests/inventory.txt", BUSTER_INVENTORY_TEXT("--four  tests/ci/by-hand") }, "names nothing that there is: 'tools/ci/tool.c: --four  tests/ci/by-hand'" },
         // Commands and options, the same way.
         { { "tools/ci/correctness.tests", "== Link one\nnothing\n" }, "test-one: no row" },
         { { "tools/ci/correctness.tests", "== Link one\n# \"$C\" test-one\necho test-one\n\"$C\" test-one-more\n\"$C\" my-test-one\n" }, "test-one: no row" },

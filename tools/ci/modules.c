@@ -647,6 +647,7 @@ struct ModulesMacro
     char* name;
     uint32_t file;
     uint32_t line;
+    uint32_t order; // in the preprocessor's record, which goes through the program as clang reads it
 };
 
 // A definition or declaration at a file's top level, with the lines that it takes: what a use stands in.
@@ -683,13 +684,16 @@ struct ModulesRef
     ModulesHow how;
 };
 
-// A word that a macro's text has: a macro's name, or with a * a pattern of names that ## makes.
+// A word that a macro's text has, or that an expansion hands over: a macro's name, or with a * a pattern of names that ## makes.
 typedef struct ModulesWord ModulesWord;
 struct ModulesWord
 {
     char* word;
     uint32_t file;
     uint32_t line;
+    uint32_t order; // of the macro whose text has it, or of the expansion
+    bool handed;    // by an expansion
+    char* of;       // the macro whose text has it, or that is expanded
 };
 
 typedef struct ModulesWalk ModulesWalk;
@@ -709,9 +713,13 @@ struct ModulesWalk
     char** strangers;          // files of the tree that the table doesn't have
     uint32_t stranger_count;
     uint32_t stranger_capacity;
+    uint32_t order; // how many definitions and expansions of macros it has seen
     ModulesMacro* macros;
     uint32_t macro_count;
     uint32_t macro_capacity;
+    ModulesMacro* expansions; // of the macros of the table's files, outside of other expansions
+    uint32_t expansion_count;
+    uint32_t expansion_capacity;
     ModulesWord* words;
     uint32_t word_count;
     uint32_t word_capacity;
@@ -1300,7 +1308,7 @@ static void modules_macro_text(ModulesWalk* walk, CXCursor cursor, uint32_t file
         }
     }
     walk->macros = modules_grow(walk->macros, &walk->macro_capacity, walk->macro_count + 1u, sizeof(ModulesMacro));
-    walk->macros[walk->macro_count] = (ModulesMacro){ .name = strdup(count != 0u ? tokens[0] : ""), .file = file, .line = line };
+    walk->macros[walk->macro_count] = (ModulesMacro){ .name = strdup(count != 0u ? tokens[0] : ""), .file = file, .line = line, .order = walk->order };
     walk->macro_count += 1u;
     modules_item(walk, modules_word(strdup(count != 0u ? tokens[0] : "")), MODULES_MACRO, file, line, modules_last_line(cursor), line);
     for (uint32_t i = parameters_end; i < count; i += 1u)
@@ -1319,7 +1327,7 @@ static void modules_macro_text(ModulesWalk* walk, CXCursor cursor, uint32_t file
             unsigned own_line = line;
             clang_getSpellingLocation(clang_getTokenLocation(walk->unit, raw[i]), NULL, &own_line, NULL, NULL);
             walk->words = modules_grow(walk->words, &walk->word_capacity, walk->word_count + 1u, sizeof(ModulesWord));
-            walk->words[walk->word_count] = (ModulesWord){ .word = strdup(kept), .file = file, .line = own_line };
+            walk->words[walk->word_count] = (ModulesWord){ .word = strdup(kept), .file = file, .line = own_line, .order = walk->order, .of = strdup(tokens[0]) };
             walk->word_count += 1u;
         }
         i = end != i ? end : i;
@@ -1359,7 +1367,7 @@ static void modules_handed_over(ModulesWalk* walk, CXCursor cursor)
                 if (place != BUSTER_MODULES_NONE)
                 {
                     walk->words = modules_grow(walk->words, &walk->word_capacity, walk->word_count + 1u, sizeof(ModulesWord));
-                    walk->words[walk->word_count] = (ModulesWord){ .word = modules_string(clang_getTokenSpelling(walk->unit, raw[i])), .file = place, .line = line };
+                    walk->words[walk->word_count] = (ModulesWord){ .word = modules_string(clang_getTokenSpelling(walk->unit, raw[i])), .file = place, .line = line, .order = walk->order, .handed = true, .of = strdup(name) };
                     walk->word_count += 1u;
                 }
             }
@@ -1369,19 +1377,45 @@ static void modules_handed_over(ModulesWalk* walk, CXCursor cursor)
     free(name);
 }
 
+// Whether TYPE, or what it leads to by pointers, results and parameters, has RECORD as an array's element or as an atomic value.
+// Both need the structure's definition, also behind a pointer: `Second (*rows)[2]`.
+static bool modules_holds(CXType type, CXType record)
+{
+    const CXType element = type.kind == CXType_Atomic ? clang_Type_getValueType(type) : clang_getArrayElementType(type);
+    const bool array = type.kind == CXType_ConstantArray || type.kind == CXType_IncompleteArray || type.kind == CXType_VariableArray;
+    bool holds = false;
+    if (array || type.kind == CXType_Atomic)
+    {
+        holds = clang_equalTypes(element, record) != 0 || modules_holds(element, record);
+    }
+    else if (type.kind == CXType_Pointer)
+    {
+        holds = modules_holds(clang_getPointeeType(type), record);
+    }
+    else if (type.kind == CXType_FunctionProto || type.kind == CXType_FunctionNoProto)
+    {
+        holds = modules_holds(clang_getResultType(type), record);
+        for (int i = 0; !holds && i < clang_getNumArgTypes(type); i += 1)
+        {
+            holds = modules_holds(clang_getArgType(type, (unsigned)i), record);
+        }
+    }
+    return holds;
+}
+
 // Whether a declaration or a cast names a structure only behind a pointer. C needs its name alone for that, which any file can
 // declare for itself, and nobody can do anything with such a pointer but hand it on.
 static bool modules_points(CXCursor declaration, CXCursor named)
 {
     const enum CXCursorKind kind = clang_getCursorKind(declaration);
-    const enum CXTypeKind record = clang_getCanonicalType(clang_getCursorType(named)).kind;
+    const CXType record = clang_getCanonicalType(clang_getCursorType(named));
     const bool declares = kind == CXCursor_FieldDecl || kind == CXCursor_VarDecl || kind == CXCursor_ParmDecl || kind == CXCursor_FunctionDecl || kind == CXCursor_CStyleCastExpr;
     CXType type = clang_getCanonicalType(kind == CXCursor_FunctionDecl ? clang_getCursorResultType(declaration) : clang_getCursorType(declaration));
     while (type.kind == CXType_ConstantArray || type.kind == CXType_IncompleteArray || type.kind == CXType_VariableArray)
     {
         type = clang_getArrayElementType(type);
     }
-    return declares && record == CXType_Record && type.kind == CXType_Pointer;
+    return declares && record.kind == CXType_Record && type.kind == CXType_Pointer && !modules_holds(type, record);
 }
 
 static enum CXChildVisitResult modules_visit(CXCursor cursor, CXCursor parent, CXClientData data)
@@ -1394,6 +1428,7 @@ static enum CXChildVisitResult modules_visit(CXCursor cursor, CXCursor parent, C
         modules_top(walk, cursor, kind);
     }
     modules_writes(walk, cursor, kind, clang_getCursorKind(parent));
+    walk->order += kind == CXCursor_MacroDefinition || kind == CXCursor_MacroExpansion ? 1u : 0u;
     if (kind == CXCursor_MacroDefinition)
     {
         const uint32_t file = modules_place(walk, cursor, &line);
@@ -1419,6 +1454,13 @@ static enum CXChildVisitResult modules_visit(CXCursor cursor, CXCursor parent, C
         if (kind == CXCursor_MacroExpansion)
         {
             modules_handed_over(walk, cursor);
+            const uint32_t place = target != NULL && target->name != NULL ? modules_place(walk, cursor, &line) : BUSTER_MODULES_NONE;
+            if (place != BUSTER_MODULES_NONE)
+            {
+                walk->expansions = modules_grow(walk->expansions, &walk->expansion_capacity, walk->expansion_count + 1u, sizeof(ModulesMacro));
+                walk->expansions[walk->expansion_count] = (ModulesMacro){ .name = target->name, .file = place, .line = line, .order = walk->order };
+                walk->expansion_count += 1u;
+            }
         }
         if (target != NULL && target->name != NULL)
         {
@@ -1441,15 +1483,99 @@ static int modules_macro_order(const void* a, const void* b)
     const ModulesMacro* const x = a;
     const ModulesMacro* const y = b;
     const int name = strcmp(x->name, y->name);
-    return name != 0 ? name : x->file < y->file ? -1 : x->file > y->file ? 1 : 0;
+    return name != 0 ? name : x->order < y->order ? -1 : x->order > y->order ? 1 : 0;
 }
 
-// The macros that the texts of macros name. One that the text's own file defines too is that one: a list of rows is
-// expanded with a macro that each user of the list defines for itself.
+// The definitions of the macro NAME among the sorted ones: the first, and behind the last one.
+static uint32_t modules_macro_range(const ModulesWalk* walk, const char* name, uint32_t* end)
+{
+    uint32_t low = 0u;
+    uint32_t high = walk->macro_count;
+    while (low < high)
+    {
+        const uint32_t middle = low + (high - low) / 2u;
+        const bool before = strcmp(walk->macros[middle].name, name) < 0;
+        low = before ? middle + 1u : low;
+        high = before ? high : middle;
+    }
+    *end = low;
+    while (*end < walk->macro_count && strcmp(walk->macros[*end].name, name) == 0)
+    {
+        *end += 1u;
+    }
+    return low;
+}
+
+// Marks in REACHES, by the first definition of each name, the macros whose text leads to that of the macro OF: OF itself, those
+// whose text names it, those whose text names these, and so on.
+static void modules_macro_reach(const ModulesWalk* walk, const char* of, bool* reaches)
+{
+    uint32_t end = 0u;
+    memset(reaches, 0, walk->macro_count * sizeof(bool));
+    reaches[modules_macro_range(walk, of, &end)] = true;
+    for (bool more = true; more;)
+    {
+        more = false;
+        for (uint32_t w = 0u; w < walk->word_count; w += 1u)
+        {
+            const ModulesWord* const word = &walk->words[w];
+            const uint32_t from = word->handed ? BUSTER_MODULES_NONE : modules_macro_range(walk, word->of, &end);
+            if (from != BUSTER_MODULES_NONE && !reaches[from])
+            {
+                const bool pattern = strchr(word->word, '*') != NULL;
+                const uint32_t first = pattern ? 0u : modules_macro_range(walk, word->word, &end);
+                bool leads = !pattern && first != end && reaches[first];
+                for (uint32_t i = 0u; pattern && !leads && i < walk->macro_count; i += 1u)
+                {
+                    leads = reaches[i] && modules_fits(word->word, walk->macros[i].name);
+                }
+                reaches[from] = leads;
+                more = more || leads;
+            }
+        }
+    }
+}
+
+// Notes a definition that comes after the text of the macro OF, which names it: whoever expands that text while this definition
+// is the active one uses it, and not who wrote the text. So a list whose rows are expanded with a macro of each user's own is no
+// use of the users' by the list.
+static void modules_macro_later(ModulesWalk* walk, const char* of, const ModulesMacro* macro, uint32_t until, bool* reaches)
+{
+    modules_macro_reach(walk, of, reaches);
+    for (uint32_t e = 0u; e < walk->expansion_count; e += 1u)
+    {
+        const ModulesMacro* const expansion = &walk->expansions[e];
+        uint32_t end = 0u;
+        bool leads = expansion->order > macro->order && expansion->order < until;
+        const uint32_t first = leads ? modules_macro_range(walk, expansion->name, &end) : 0u;
+        leads = leads && first != end && reaches[first];
+        if (leads)
+        {
+            modules_note(walk, expansion->file, expansion->line, MODULES_MACRO, macro->name, macro->file, macro->line, MODULES_NAMES);
+        }
+    }
+    for (uint32_t w = 0u; w < walk->word_count; w += 1u)
+    {
+        const ModulesWord* const word = &walk->words[w];
+        uint32_t end = 0u;
+        const uint32_t first = word->handed && word->order > macro->order && word->order < until ? modules_macro_range(walk, word->word, &end) : 0u;
+        if (first != end && reaches[first])
+        {
+            modules_note(walk, word->file, word->line, MODULES_MACRO, macro->name, macro->file, macro->line, MODULES_NAMES);
+        }
+    }
+}
+
+// The macros that the texts of macros name, and those that expansions hand over by their names. A name can have several
+// definitions. What an expansion hands over is the last one before it. What a text names is the last one before the text, whether
+// anybody expands the text or not, and any later one. But if the text's own file defines the name too, it is a parameter of the
+// text by convention, as the macro of a list's rows: then a later one counts for the place that expands the text under it.
 static void modules_macro_words(ModulesWalk* walk)
 {
     qsort(walk->macros, walk->macro_count, sizeof(ModulesMacro), modules_macro_order);
-    for (uint32_t w = 0u; w < walk->word_count; w += 1u)
+    bool* const reaches = calloc((size_t)walk->macro_count + 1u, sizeof(bool));
+    const uint32_t word_count = walk->word_count;
+    for (uint32_t w = 0u; w < word_count; w += 1u)
     {
         const ModulesWord* const word = &walk->words[w];
         const bool pattern = strchr(word->word, '*') != NULL;
@@ -1459,35 +1585,37 @@ static void modules_macro_words(ModulesWalk* walk)
             walk->strangers[walk->stranger_count] = modules_text("%s:%u", walk->table->files[word->file].path, word->line);
             walk->stranger_count += 1u;
         }
-        uint32_t low = 0u;
-        uint32_t high = walk->macro_count;
-        while (!pattern && low < high)
-        {
-            const uint32_t middle = low + (high - low) / 2u;
-            const bool before = strcmp(walk->macros[middle].name, word->word) < 0;
-            low = before ? middle + 1u : low;
-            high = before ? high : middle;
-        }
-        for (uint32_t i = low; i < walk->macro_count && (pattern || strcmp(walk->macros[i].name, word->word) == 0);)
+        uint32_t stop = walk->macro_count;
+        for (uint32_t i = pattern ? 0u : modules_macro_range(walk, word->word, &stop); i < stop;)
         {
             uint32_t end = i;
+            uint32_t before = 0u; // definitions before the word
             bool own = false;
-            while (end < walk->macro_count && strcmp(walk->macros[end].name, walk->macros[i].name) == 0)
+            while (end < stop && strcmp(walk->macros[end].name, walk->macros[i].name) == 0)
             {
+                before += walk->macros[end].order <= word->order ? 1u : 0u;
                 own = own || walk->macros[end].file == word->file;
                 end += 1u;
             }
             const bool fits = !pattern || (strcmp(word->word, "*") != 0 && modules_fits(word->word, walk->macros[i].name));
-            for (uint32_t k = modules_last_alone ? end - 1u : i; fits && k < end; k += 1u)
+            for (uint32_t k = i; fits && k < end; k += 1u)
             {
-                if (walk->table->files[walk->macros[k].file].module != BUSTER_MODULES_NONE && (!own || walk->macros[k].file == word->file))
+                const ModulesMacro* const macro = &walk->macros[k];
+                const bool counts = walk->table->files[macro->file].module != BUSTER_MODULES_NONE && (!modules_last_alone || k + 1u == end);
+                const bool later = !word->handed && k >= i + before;
+                if (counts && (k + 1u == i + before || modules_last_alone || (later && !own)))
                 {
-                    modules_note(walk, word->file, word->line, MODULES_MACRO, walk->macros[k].name, walk->macros[k].file, walk->macros[k].line, MODULES_NAMES);
+                    modules_note(walk, word->file, word->line, MODULES_MACRO, macro->name, macro->file, macro->line, MODULES_NAMES);
+                }
+                else if (counts && later)
+                {
+                    modules_macro_later(walk, word->of, macro, k + 1u < end ? walk->macros[k + 1u].order : UINT32_MAX, reaches);
                 }
             }
             i = end;
         }
     }
+    free(reaches);
 }
 
 // The directory of clang's own headers, which the library can't find by itself.
@@ -2241,14 +2369,17 @@ static uint32_t modules_longer(const ModulesTable* table, const ModulesTable* be
         const char* const user = table->modules[circle->user].name;
         const char* const owner = table->modules[circle->owner].name;
         const char* const reason = table->reasons[circle->reason].text;
-        const ModulesCircle* const old = modules_listed(before, user, owner, circle->kind, circle->name);
+        // A hook that became a circle, or the reverse, is a new one: its modules' areas have changed, and with them the rule.
+        const ModulesCircle* const line = modules_listed(before, user, owner, circle->kind, circle->name);
+        const ModulesCircle* const old = line != NULL && line->hook == circle->hook ? line : NULL;
         const uint32_t more = old != NULL ? modules_spread(table, circle, before, old) : circle->programs;
         if (more != 0u)
         {
             const bool explained = circle->hook && !modules_reason_known(before, reason);
             problems += explained ? 0u : 1u;
             fprintf(modules_out, "%s:%u: %s %s%s%s: %s uses the %s %s of %s, which it did not before in", table->path, circle->line, old == NULL ? "a new" : "a", circle->hook ? "hook" : "circle",
-                    old == NULL ? "" : " in more programs", circle->hook && !explained ? " without a new reason" : "", user, modules_kinds[circle->kind], circle->name, owner);
+                    old != NULL ? " in more programs" : line == NULL ? "" : circle->hook ? " that was a circle" : " that was a hook", circle->hook && !explained ? " without a new reason" : "", user,
+                    modules_kinds[circle->kind], circle->name, owner);
             modules_print_programs(table, more);
             fprintf(modules_out, "%s%s\n", explained ? ", because " : "", explained ? reason : "");
         }
@@ -3620,6 +3751,9 @@ struct ModulesCase
     const char* says; // a part of the judge's answer
 };
 
+#define BUSTER_MODULES_BASE_END "#define BASE_PLAIN _Pragma(\"clang loop unroll(disable)\")\n"
+// A list in base.h whose rows are a macro of whoever expands it. The file itself expands it once, for an enumeration.
+#define BUSTER_MODULES_BASE_LIST "#define BASE_LIST BASE_ROW(1) BASE_ROW(2)\n#define BASE_ROW(x) BASE_ROW_##x,\nenum { BASE_LIST };\n#undef BASE_ROW\n"
 #define BUSTER_MODULES_FIRST(use) { "first.c", "    // here\n", "    result += " use ";\n" }
 #define BUSTER_MODULES_THIRD(use) { "third.c", "    // here\n", "    result += " use ";\n" }
 #define BUSTER_MODULES_PASTE(text) { "first.c", "// top\n", "#define FIRST_PASTE(x) " text "\n" }
@@ -3629,6 +3763,10 @@ struct ModulesCase
 #define BUSTER_MODULES_CIRCLE "circle first second function second_function one two\n"
 #define BUSTER_MODULES_HOOK "hook   hooks base   type     Base            one two\n"
 #define BUSTER_MODULES_HOOKS "hooks part low\n"
+// The module `hooks` inside of the area `low`, where its hook is a circle.
+#define BUSTER_MODULES_INSIDE \
+    { "modules.txt", "area part apart low\nmodule hooks  hooks.h\n", "area part apart low\n" }, { "modules.txt", "module base   base.h\n", "module hooks  hooks.h\nmodule base   base.h\n" }, \
+        { "modules.txt", BUSTER_MODULES_HOOK, "circle hooks base   type     Base            one two\n" }
 #define BUSTER_MODULES_WHY "because second begins what first ends\n"
 #define BUSTER_MODULES_WHY_HOOK "because hooks takes a structure of the area that it is apart from\n"
 // Another use of the module `hooks`, and a line for it.
@@ -3659,9 +3797,24 @@ static const ModulesCase modules_cases[] = {
     { "a field, allowed", { BUSTER_MODULES_FIRST("state->base.other") }, 0u, NULL },
     { "a field of a shared structure, which an owner line gives to another module", { BUSTER_MODULES_FIRST("state->late") }, 1u, "first uses the field State.late of second" },
     { "a field behind a cast", { BUSTER_MODULES_FIRST("((Second*)state)->count") }, 1u, "first uses the field Second.count of second" },
+    // A name with several definitions: which one a text means, and for whom it counts.
+    { "a macro that its user defines too, but later", { { "first.c", "// top\n", "#define FIRST_ALIAS SECOND_VALUE\n" }, BUSTER_MODULES_FIRST("FIRST_ALIAS"), { "first.c", "base_inline(&state->base);\n}\n", "base_inline(&state->base);\n}\n#undef SECOND_VALUE\n#define SECOND_VALUE 99\n" } }, 1u, "first.c:6: first uses the macro SECOND_VALUE of second" },
+    { "a macro that its user defines before", { { "first.c", "// top\n", "#undef SECOND_VALUE\n#define SECOND_VALUE 99\n#define FIRST_ALIAS SECOND_VALUE\n" }, BUSTER_MODULES_FIRST("FIRST_ALIAS") }, 0u, NULL },
+    { "a list whose rows the expanding file defines", { { "base.h", BUSTER_MODULES_BASE_END, BUSTER_MODULES_BASE_LIST BUSTER_MODULES_BASE_END }, { "first.c", "// top\n", "#define BASE_ROW(x) +(x)\n" }, BUSTER_MODULES_FIRST("BASE_LIST") }, 0u, NULL },
+    { "a list whose rows another module defines", { { "base.h", BUSTER_MODULES_BASE_END, BUSTER_MODULES_BASE_LIST BUSTER_MODULES_BASE_END }, { "second.h", "#define SECOND_MACRO 3\n", "#define SECOND_MACRO 3\n#define BASE_ROW(x) +(x)\n" }, BUSTER_MODULES_FIRST("BASE_LIST") }, 1u, "first uses the macro BASE_ROW of second" },
+    { "the same by another macro's text", { { "base.h", BUSTER_MODULES_BASE_END, BUSTER_MODULES_BASE_LIST "#define BASE_MORE 1 BASE_LIST\n" BUSTER_MODULES_BASE_END }, { "second.h", "#define SECOND_MACRO 3\n", "#define SECOND_MACRO 3\n#define BASE_ROW(x) +(x)\n" }, BUSTER_MODULES_FIRST("BASE_MORE") }, 1u, "first uses the macro BASE_ROW of second" },
+    { "the same, but the expanding file has its own again", { { "base.h", BUSTER_MODULES_BASE_END, BUSTER_MODULES_BASE_LIST BUSTER_MODULES_BASE_END }, { "second.h", "#define SECOND_MACRO 3\n", "#define SECOND_MACRO 3\n#define BASE_ROW(x) +(x)\n" }, { "first.c", "    // here\n", "#undef BASE_ROW\n#define BASE_ROW(x) -(x)\n    result += BASE_LIST;\n" } }, 0u, NULL },
+    { "a word handed over before it is a macro", { { "base.h", BUSTER_MODULES_BASE_END, "#define BASE_LEFT(x, y) x\nenum { BASE_TAKEN = BASE_LEFT(1, SECOND_VALUE) };\n" BUSTER_MODULES_BASE_END } }, 0u, NULL },
+    { "the same, but nobody expands it there", { { "base.h", BUSTER_MODULES_BASE_END, BUSTER_MODULES_BASE_LIST BUSTER_MODULES_BASE_END }, { "second.h", "#define SECOND_MACRO 3\n", "#define SECOND_MACRO 3\n#define BASE_ROW(x) +(x)\n" } }, 0u, NULL },
     // A structure behind a pointer, whose name any file can declare for itself.
     { "a pointer to a structure", { { "first.c", "// top\n", "static Second* first_keeps;\n" } }, 0u, NULL },
     { "an array of such pointers", { { "first.c", "// top\n", "static const Second* const* first_keeps[2];\n" } }, 0u, NULL },
+    { "a pointer to an array of it", { { "first.c", "// top\n", "static Second (*first_rows)[2];\n" } }, 1u, "first uses the type Second of second" },
+    { "a function's result that leads to such an array", { { "first.c", "// top\n", "static const Second (*(*first_rows)(void))[2][3];\n" } }, 1u, "first uses the type Second of second" },
+    { "a parameter that is one", { { "first.c", "// top\n", "static void (*first_takes)(int, Second (*)[2]);\n" } }, 1u, "first uses the type Second of second" },
+    { "a pointer to it as an atomic value", { { "first.c", "// top\n", "static _Atomic(Second)* first_value;\n" } }, 1u, "first uses the type Second of second" },
+    { "a pointer to an array of pointers", { { "first.c", "// top\n", "static Second* (*first_rows)[2];\n" } }, 0u, NULL },
+    { "a pointer to a function that returns it", { { "first.c", "// top\n", "static Second (*first_calls)(void);\n" } }, 0u, NULL },
     { "functions that take and return them", { { "first.c", "// top\n", "static Second* first_passes(struct Second* a, int (*b)(Second*));\n" } }, 0u, NULL },
     { "the structure itself", { { "first.c", "// top\n", "static Second first_keeps;\n" } }, 1u, "first uses the type Second of second" },
     { "an array of the structure", { { "first.c", "// top\n", "static Second first_keeps[2];\n" } }, 1u, "first uses the type Second of second" },
@@ -3842,6 +3995,9 @@ static const ModulesStep modules_steps[] = {
     { "a hook in one more program, with a new reason", { { "modules.txt", "Base            one two", "Base            one" } }, { { "modules.txt", BUSTER_MODULES_WHY_HOOK, "because two has it now\n" } }, 0u, "a hook in more programs: hooks uses the type Base of base, which it did not before in two, because two has it now\n" },
     { "a hook with another reason", { { 0 } }, { { "modules.txt", BUSTER_MODULES_WHY_HOOK, "because somebody wrote it better\n" } }, 0u, NULL },
     { "a hook less", { { 0 } }, { { "modules.txt", BUSTER_MODULES_WHY_HOOK BUSTER_MODULES_HOOK, "" } }, 0u, NULL },
+    { "a hook that becomes a circle", { { 0 } }, { BUSTER_MODULES_INSIDE }, 1u, "a new circle that was a hook: hooks uses the type Base of base, which it did not before in one two\n" },
+    { "a circle that becomes a hook", { BUSTER_MODULES_INSIDE }, { { 0 } }, 1u, "a new hook that was a circle without a new reason: hooks uses the type Base of base, which it did not before in one two\n" },
+    { "a circle that becomes a hook, with a new reason", { BUSTER_MODULES_INSIDE }, { { "modules.txt", BUSTER_MODULES_WHY_HOOK, "because it stands apart now\n" } }, 0u, "a new hook that was a circle: hooks uses the type Base of base, which it did not before in one two, because it stands apart now\n" },
     { "a new direction for hooks", { { 0 } }, { { "modules.txt", BUSTER_MODULES_HOOKS, "hooks part low high\n" } }, 1u, "a new direction between areas that were there: hooks may lead from part to high\n" },
     { "a direction less", { { "modules.txt", BUSTER_MODULES_HOOKS, "hooks part low high\n" } }, { { 0 } }, 0u, NULL },
     { "a direction to a new area", { { 0 } }, { { "modules.txt", BUSTER_MODULES_HOOKS, "area new\nhooks part low new\n" } }, 0u, "a new area: hooks may lead from part to new\n" },
