@@ -61,7 +61,9 @@ struct EqSlot
 {
     int64_t at; // from the stack pointer at entry, or from where eq_round_address says
     uint64_t bytes;
-    uint32_t align; // what clang gave it, and then what it asks for (eq_settle_slots)
+    uint32_t align; // that it asks for, at least,
+    uint32_t most;  // and at most, if clang's report leaves it open (eq_settle_slots)
+    bool spill;     // it's for a register, and no local
 };
 
 // What the type and the declaration of a local, or of an argument on the stack, ask for.
@@ -987,9 +989,22 @@ static void eq_read_ir(EqFacts* f, char* ir)
     }
 }
 
-// Finds what each slot of FN asks for. The code of -O0 has the locals of the IR in its frame in their order, behind the registers that it
-// saves and before temporaries of its own, which ask for nothing. Clang may have given a local more, for copies of its own. Where the
-// sizes don't fit, and for arguments, the least counts that one of that size asks for, unless that is more than 16.
+// Whether the COUNT locals of the IR can be the slots from FROM on: they are as large, as far as that is known.
+static bool eq_locals_fit(const EqSlot* slots, uint32_t from, const EqIrLocal* locals, uint32_t count)
+{
+    uint32_t i = 0u;
+    while (i < count && slots[from + i].at < 0 && !slots[from + i].spill && (locals[i].bytes == 0u || slots[from + i].bytes == locals[i].bytes))
+    {
+        i += 1u;
+    }
+    return i == count;
+}
+
+// Finds what each slot of FN asks for, which isn't what clang gave it: a local gets more than it asks for if clang's code copies it with
+// aligned moves, say. -O0's frame has the registers that the function saves, then the locals of the IR in their order, and then temporaries of
+// clang's own, which ask for nothing. So the locals are where slots of their sizes follow each other. If that is so at several places, each slot
+// gets the least and the most that it asks for at any of them. If it is nowhere, and for arguments, which the caller has put there, all of a slot's
+// size count.
 static void eq_settle_slots(const EqFacts* f, const EqIrFunction* fn)
 {
     EqSlot* const slots = (EqSlot*)f->slots.data + fn->slot_first;
@@ -1001,32 +1016,42 @@ static void eq_settle_slots(const EqFacts* f, const EqIrFunction* fn)
     }
     const EqIrLocal* const locals = all + arguments;
     const uint32_t count = fn->local_count - arguments;
-    uint32_t first = fn->slot_count != 0u && slots[0].at == -8 ? 1u : 0u; // that is where rbp is
-    bool fits = false;
-    while (!fits && first + count <= fn->slot_count)
+    const uint32_t first = fn->slot_count != 0u && slots[0].at == -8 ? 1u : 0u; // that is where rbp is
+    uint32_t fits = 0u;
+    for (uint32_t k = 0u; k < fn->slot_count; k += 1u)
     {
-        uint32_t i = 0u;
-        while (i < count && slots[first + i].at < 0 && slots[first + i].bytes == locals[i].bytes)
+        slots[k].most = 0u;
+    }
+    for (uint32_t from = first; from + count <= fn->slot_count; from += 1u)
+    {
+        const bool fit = eq_locals_fit(slots, from, locals, count);
+        fits += fit ? 1u : 0u;
+        for (uint32_t k = 0u; k < fn->slot_count && fit; k += 1u)
         {
-            i += 1u;
+            const uint32_t align = k - from < count ? locals[k - from].align : 1u;
+            slots[k].align = fits == 1u || align < slots[k].align ? align : slots[k].align;
+            slots[k].most = align > slots[k].most ? align : slots[k].most;
         }
-        fits = i == count;
-        first += fits ? 0u : 1u;
     }
     for (uint32_t k = 0u; k < fn->slot_count; k += 1u)
     {
-        uint32_t align = slots[k].align;
-        for (uint32_t i = 0u; i < fn->local_count && slots[k].align <= 16u; i += 1u)
+        EqSlot* const slot = &slots[k];
+        const bool open = fits == 0u || slot->at >= 0;
+        uint32_t least = 0u;
+        uint32_t most = 0u;
+        for (uint32_t i = 0u; i < fn->local_count && open; i += 1u)
         {
-            align = all[i].bytes == slots[k].bytes && all[i].align < align ? all[i].align : align;
+            const bool same = all[i].bytes == slot->bytes;
+            least = same && (least == 0u || all[i].align < least) ? all[i].align : least;
+            most = same && all[i].align > most ? all[i].align : most;
         }
-        const bool local = k >= first && k - first < count;
-        slots[k].align = !fits || slots[k].at >= 0 ? align : local ? locals[k - first].align : 1u;
+        slot->align = !open ? slot->align : least != 0u ? least : 1u;
+        slot->most = !open ? slot->most : most != 0u ? most : 1u;
     }
 }
 
-// Reads the report of where clang put each function's locals, which becomes F's own. Goes by the numbers and not by the kinds
-// of slots, whose names have changed between clang's versions.
+// Reads the report of where clang put each function's locals, which becomes F's own. The names of the kinds of slots have changed between clang's
+// versions, so nothing goes by them but which slots are no locals. Without that, more of them could be one, and less gets proved.
 static void eq_read_layout(EqFacts* f, char* layout)
 {
     f->layout = layout;
@@ -1048,13 +1073,13 @@ static void eq_read_layout(EqFacts* f, char* layout)
         else if (fn != NULL && strncmp(line, "Offset: [SP", 11u) == 0)
         {
             const char* const size = (const char*)memmem(line, (size_t)(end - line), "Size: ", 6u);
-            const char* const align = (const char*)memmem(line, (size_t)(end - line), "Align: ", 7u);
             const int64_t at = strtoll(line + 11, NULL, 10);
             const uint64_t bytes = size != NULL ? strtoull(size + 6, NULL, 10) : 0u;
+            const bool spill = memmem(line, (size_t)(end - line), "Type: Spill", 11u) != NULL;
             EqSlot* const s = bytes != 0u ? (EqSlot*)wf_corpus_vec_add(&f->slots, 1u, sizeof(*s)) : NULL;
             if (s != NULL)
             {
-                *s = (EqSlot){ .at = at, .bytes = bytes, .align = align != NULL ? (uint32_t)strtoul(align + 7, NULL, 10) : 1u };
+                *s = (EqSlot){ .at = at, .bytes = bytes, .spill = spill };
                 fn->slot_count += 1u;
             }
         }

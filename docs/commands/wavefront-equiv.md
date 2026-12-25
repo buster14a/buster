@@ -68,7 +68,9 @@ clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -
   difference.
 - **The frame.** The ABI promises a multiple of 16 for the stack and nothing more. Where code rounds an address in its frame,
   for a local aligned to 64 bytes, say, the functions are compared with the frame at every place that matters, up to a page.
-  Our locals must have the alignment that their types ask for, and the stack the callee's at each call.
+  Our locals must have the alignment that their types ask for, and the stack the callee's at each call. clang's report of its frame
+  doesn't name the locals. They are the slots whose sizes follow each other as the locals do in clang's IR (`eq_settle_slots`).
+  Where that fits at several places and it matters, the function is `undecided`.
   Where ours has written out a function, the places of its locals may serve again from the next call on, once clang's code has
   returned from it. Until then a write to them counts.
 - **Static objects** must have the same first value, down to what their pointers lead to. What clang puts into a constant section
