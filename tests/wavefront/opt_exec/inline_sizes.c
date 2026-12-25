@@ -121,6 +121,7 @@ typedef struct { char c[64]; } C64;
 typedef struct { char c[32]; } C32;
 typedef struct { char c[16]; } C16;
 typedef struct { char c[8]; } C8;
+typedef struct { char c[4]; } C4;
 static inline __attribute__((always_inline)) void move(void* a, const void* b, size_t n)
 {
 #define MOVE(word, type) word (n >= sizeof(type)) { *(type*)a = *(const type*)b; a = (char*)a + sizeof(type); b = (const char*)b + sizeof(type); n -= sizeof(type); }
@@ -128,6 +129,61 @@ static inline __attribute__((always_inline)) void move(void* a, const void* b, s
 }
 void wrapped_move(void* a, const void* b) { move(a, b, 24); }
 void written_move(void* a, const void* b) { *(C16*)a = *(const C16*)b; *(C8*)((char*)a + 16) = *(const C8*)((const char*)b + 16); }
+void wrapped_move152(void* a, const void* b) { move(a, b, 152); }
+void written_move152(void* a, const void* b)
+{
+    char* t = a;
+    const char* f = b;
+    *(C64*)t = *(const C64*)f; t += 64; f += 64;
+    *(C64*)t = *(const C64*)f; t += 64; f += 64;
+    *(C16*)t = *(const C16*)f; t += 16; f += 16;
+    *(C8*)t = *(const C8*)f;
+}
+// Loops that run a known number of times unroll into straight-line code (#6293), including inline_sort's copy, while large loops stay loops.
+static inline __attribute__((always_inline)) void copy_loop(void* to, const void* from, size_t size)
+{
+    char* t = to;
+    const char* f = from;
+    while (size >= 16u) { *(C16*)t = *(const C16*)f; t += 16; f += 16; size -= 16u; }
+    if (size >= 8u) { *(C8*)t = *(const C8*)f; t += 8; f += 8; size -= 8u; }
+    if (size >= 4u) { *(C4*)t = *(const C4*)f; t += 4; f += 4; size -= 4u; }
+    while (size != 0u) { *t++ = *f++; size -= 1u; }
+}
+void wrapped_copy24(void* a, const void* b) { copy_loop(a, b, 24u); }
+void written_copy24(void* a, const void* b)
+{
+    char* t = a;
+    const char* f = b;
+    *(C16*)t = *(const C16*)f; t += 16; f += 16;
+    *(C8*)t = *(const C8*)f;
+}
+void wrapped_copy48(void* a, const void* b) { copy_loop(a, b, 48u); }
+void written_copy48(void* a, const void* b)
+{
+    char* t = a;
+    const char* f = b;
+    *(C16*)t = *(const C16*)f; t += 16; f += 16;
+    *(C16*)t = *(const C16*)f; t += 16; f += 16;
+    *(C16*)t = *(const C16*)f;
+}
+void wrapped_copy27(void* a, const void* b) { copy_loop(a, b, 27u); }
+void written_copy27(void* a, const void* b)
+{
+    char* t = a;
+    const char* f = b;
+    *(C16*)t = *(const C16*)f; t += 16; f += 16;
+    *(C8*)t = *(const C8*)f; t += 8; f += 8;
+    *t++ = *f++; *t++ = *f++; *t++ = *f++;
+}
+#define BIG_TURN { unsigned r = x; for (unsigned i = 0u; i < n; i++) { r = r * 3u + i; } return r; }
+static inline __attribute__((always_inline)) unsigned big_turn(unsigned x, unsigned n) BIG_TURN
+unsigned wrapped_unroll_for(unsigned x) { return big_turn(x, 4u); }
+unsigned written_unroll_for(unsigned x) { unsigned r = x; r = r * 3u + 0u; r = r * 3u + 1u; r = r * 3u + 2u; r = r * 3u + 3u; return r; }
+unsigned wrapped_unroll_cap(unsigned x) { return big_turn(x, 50u); }
+unsigned written_unroll_cap(unsigned x) { const unsigned n = 50u; BIG_TURN }
+static inline __attribute__((always_inline)) unsigned do_steps(unsigned x, unsigned n) { do { x = x * 3u + n; n -= 1u; } while (n != 0u); return x; }
+unsigned wrapped_unroll_do(unsigned x) { return do_steps(x, 3u); }
+unsigned written_unroll_do(unsigned x) { x = x * 3u + 3u; x = x * 3u + 2u; x = x * 3u + 1u; return x; }
 // One case of a `switch`, one of several returns, a loop that never runs, and the side of `&&`, `||` and `?:` that is left.
 static inline __attribute__((always_inline)) unsigned choose(unsigned x, int k)
 {

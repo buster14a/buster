@@ -372,6 +372,177 @@ int passed(int x)
     return r + v + w;
 }
 
+// Loops that run a known number of times (#6293): inline_sort's copy, cross-block raw SSA values, PHI2s, in-loop diamonds and
+// continue, nested loops (including small-inside-unknown and large-inside-small), early returns, do-while, switch, variables that
+// become known inside a loop, an irreducible goto loop wrapping a reducible inner loop, and advancing places in the frame.
+AI void copy_sort(void* to, const void* from, size_t size)
+{
+    char* t = to;
+    const char* f = from;
+    while (size >= 16u) { *(C16*)t = *(const C16*)f; t += 16; f += 16; size -= 16u; }
+    if (size >= 8u) { *(C8*)t = *(const C8*)f; t += 8; f += 8; size -= 8u; }
+    if (size >= 4u) { *(C4*)t = *(const C4*)f; t += 4; f += 4; size -= 4u; }
+    while (size != 0u) { *t++ = *f++; size -= 1u; }
+}
+AI unsigned unroll_cross_ssa(int x, int n)
+{
+    unsigned r = 0u;
+    for (int i = 0; i < n; i++)
+    {
+        const unsigned d = (unsigned)x * (unsigned)(i + 1) + 7u;
+        if ((x + i) & 1) { r += d * 3u; } else { r ^= d + (unsigned)i; }
+    }
+    return r;
+}
+AI unsigned unroll_cross_break(int x, int n)
+{
+    unsigned r = 0u;
+    for (int i = 0; i < n; i++)
+    {
+        const unsigned d = (unsigned)x * (unsigned)(i + 1) + 7u;
+        if (((x + i) & 3) == 1) { return r + d; }
+        r = r * 3u + d;
+    }
+    return r;
+}
+AI unsigned unroll_phi(int x, int n)
+{
+    unsigned r = 1u;
+    for (int i = 0; i < n; i++)
+    {
+        const int v = (x > i && (x + i) != 5) ? (x + i * 2) : (x - i);
+        r = r * 3u + (unsigned)((v > 0 || i == 2) ? v : -v);
+    }
+    return r;
+}
+AI unsigned unroll_diamond(int x, int n)
+{
+    unsigned a = 1u, b = 2u, r = 0u;
+    for (int i = 0; i < n; i++)
+    {
+        if ((x >> (i & 7)) & 1) { r += a * 3u + (unsigned)i; a += 1u; continue; }
+        r ^= b * 5u + (unsigned)i;
+        b += 2u;
+    }
+    return r + a * 100u + b * 10u;
+}
+AI unsigned unroll_nested(int x, int outer_n, int inner_n)
+{
+    unsigned r = 1u;
+    for (int i = 0; i < outer_n; i++)
+    {
+        for (int j = 0; j < inner_n; j++)
+        {
+            r = r * 31u + (unsigned)(x + i * 7 + j);
+            if ((x + i + j) == 19) { break; }
+        }
+    }
+    for (int i = 0; i < (outer_n < 5 ? outer_n : 4); i++)
+    {
+        for (int j = 0; j < i; j++) { r ^= (unsigned)((x + i) * (j + 3)); }
+    }
+    return r;
+}
+AI Rec unroll_early_ret(int x, int n)
+{
+    Rec r = { x, n, "unr" };
+    for (int i = 0; i < n; i++)
+    {
+        r.a += i * 3 + 1;
+        if (i == 2 && (x & 1)) { r.c[0] = 'e'; return r; }
+        if (i == 5) { r.b = 99; return r; }
+    }
+    return r;
+}
+AI unsigned unroll_do(int x, int n)
+{
+    unsigned r = (unsigned)x;
+    do
+    {
+        if (r & 1u) { r += (unsigned)n * 3u; } else { r ^= (unsigned)n * 5u; }
+        n -= 1;
+    } while (n > 0);
+    return r;
+}
+AI unsigned unroll_switch(int x, int n)
+{
+    unsigned r = 0u;
+    for (int i = 0; i < n; i++)
+    {
+        switch (i & 3)
+        {
+        case 0: r += (unsigned)x + 1u; break;
+        case 1: r ^= (unsigned)x * 3u; break;
+        case 2: r -= (unsigned)i + 2u; break;
+        default: r = r * 5u + (unsigned)x; break;
+        }
+        switch ((x + i) & 3)
+        {
+        case 0: r += 11u; break;
+        case 1: case 2: r ^= 23u; break;
+        default: r -= 7u; break;
+        }
+    }
+    return r;
+}
+AI unsigned unroll_becomes_known(int a, int n)
+{
+    unsigned r = 0u;
+    for (int i = 0; i < n; i++)
+    {
+        r = r * 7u + (unsigned)a + (unsigned)i;
+        if (a == 5) { r += 13u; }
+        a = 5;
+    }
+    return r + (unsigned)a;
+}
+AI unsigned unroll_irred(int x, int k)
+{
+    unsigned r = (unsigned)x;
+    int trips = 0;
+    if (k & 1) { goto mid; }
+top:
+    for (int i = 0; i < 3; i++) { r = r * 3u + (unsigned)i + (unsigned)trips; }
+    trips += 1;
+    if (trips < 2) { goto mid; }
+    return r;
+mid:
+    r ^= (unsigned)k + (unsigned)trips * 5u;
+    trips += 1;
+    if (trips < 3) { goto top; }
+    return r + 1u;
+}
+AI unsigned unroll_place(int x, int n)
+{
+    unsigned buf[8] = { 0 };
+    unsigned* p = buf;
+    for (int i = 0; i < n; i++) { *p = (unsigned)(x + i * 11); p += 1; }
+    unsigned r = 0u;
+    for (int i = 0; i < n; i++) { r = r * 17u + buf[i]; }
+    return r;
+}
+unsigned unrolls(int x)
+{
+    unsigned char from[528], to[528];
+    for (int i = 0; i < 528; i++) { from[i] = (unsigned char)(i * 13 + x); }
+    unsigned r = 0u;
+#define CSZ(n) memset(to, x ^ 0x5a, sizeof(to)); copy_sort(to + (x & 7), from + 5, (n)); for (int i = 0; i < 528; i += 7) { r = r * 31u + to[i]; }
+    CSZ(0u) CSZ(1u) CSZ(2u) CSZ(3u) CSZ(4u) CSZ(7u) CSZ(8u) CSZ(12u) CSZ(16u) CSZ(24u) CSZ(27u) CSZ(31u) CSZ(48u) CSZ(64u) CSZ(127u) CSZ(256u) CSZ(512u) CSZ((size_t)((x * 37) & 511))
+    r = r * 31u + unroll_cross_ssa(x, 0) + unroll_cross_ssa(x, 4) * 3u + unroll_cross_ssa(x, 30) * 5u + unroll_cross_ssa(x, x & 7) * 7u;
+    r = r * 31u + unroll_cross_break(x, 0) + unroll_cross_break(x, 4) * 3u + unroll_cross_break(x, 30) * 5u + unroll_cross_break(x, x & 7) * 7u;
+    r = r * 31u + unroll_phi(x, 5) + unroll_phi(x, 25) * 3u + unroll_phi(x, x & 7) * 5u;
+    r = r * 31u + unroll_diamond(x, 6) + unroll_diamond(x, 12) * 3u + unroll_diamond(x, 30) * 5u + unroll_diamond(x, x & 7) * 7u;
+    r = r * 31u + unroll_nested(x, 3, 4) + unroll_nested(x, (x & 3) + 1, 3) * 3u + unroll_nested(x, 3, 30) * 5u + unroll_nested(x, 20, 2) * 7u;
+    const Rec ra = unroll_early_ret(x, 4), rb = unroll_early_ret(x, 8), rc = unroll_early_ret(x, x & 7);
+    r = r * 31u + (unsigned)ra.a + (unsigned)ra.b * 3u + (unsigned)ra.c[0] + (unsigned)rb.a * 5u + (unsigned)rb.b * 7u + (unsigned)rc.a * 11u + (unsigned)rc.b * 13u;
+    r = r * 31u + unroll_do(x, 3) + unroll_do(x, 25) * 3u + unroll_do(x, (x & 7) + 1) * 5u;
+    r = r * 31u + unroll_switch(x, 5) + unroll_switch(x, 24) * 3u + unroll_switch(x, x & 7) * 5u;
+    r = r * 31u + unroll_becomes_known(x, 4) + unroll_becomes_known(x, 25) * 3u + unroll_becomes_known(x, x & 7) * 5u;
+    r = r * 31u + unroll_irred(x, 0) + unroll_irred(x, 1) * 3u + unroll_irred(x, x) * 5u;
+    r = r * 31u + unroll_place(x, 6) + unroll_place(x, x & 7) * 3u;
+    return r;
+}
+
 // A body that doesn't return with these arguments.
 AI int stops(int x, int k) { if (k == 3) { printf("stops %d\n", x); exit(0); } while (k == 4) { x += 1; if (x > 99) { exit(4); } } return x + k; }
 
@@ -381,7 +552,7 @@ int main(void)
     {
         printf("%d: %u %d %u %d %ld %d ", x, moves(x), loops(x), settles(x), joins(x), cases(x), conditions(x));
         printf("%u %d %u %d %d %d\n", ends(x), functions(x), places(x), waits(x), passed(x), stops(x, 1));
-        printf("   %d %ld %lx\n", early(x), cut(x), wide(x));
+        printf("   %d %ld %lx %u\n", early(x), cut(x), wide(x), unrolls(x));
     }
     printf("%ld %u\n", cases(200), moves(250));
     return stops(5, 3) + 1;

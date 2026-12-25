@@ -33,8 +33,10 @@ From `-O1` on, a call of an `always_inline` function takes the function's body, 
     `switch` on a known value is a jump. A block with one way in goes on where the one before it ends, so a body with one way left is one
     block and needs no variables.
   - **Variables** are known at each block's entry, and where ways meet, eight at a time are compared. So a size that counts down stays
-    known: `while (n >= 64)` with 24 never runs. A block whose entry changes is looked at again. This ends, since a value only goes from
-    known to unknown. A body that needs more than about eight looks for each block is copied as if nothing were known.
+    known: `while (n >= 64)` with 24 never runs, and in an `always_inline` body a reducible loop that runs a known number of times
+    unrolls up to 16 iterations and 128 kept rows ([#6293](https://github.com/buster14a/buster/issues/6293)), collapsing back to a single
+    merged header if it hits an unknown exit branch or the budget. A block whose entry changes is looked at again. This ends, since a
+    value only goes from known to unknown. A body that needs more than about eight looks for each block is copied as if nothing were known.
   - **A call through a pointer** that is one function's address is a call of the function, if the number and the types fit, and takes its
     body like one by its name. The bodies being copied are a stack, and a function that is on it stays a call. One that is only
     passed by name is lowered before its user as well (`wf_inl_prepare`'s second scan).
@@ -112,8 +114,8 @@ A function's size is the number of its lowered rows, each of which is an operati
 - **Sizes:** the object of `opt_exec/inline_sizes.c` shows what a program's output can't: functions with calls have the same size as with what is left of the bodies,
   no intrinsic and no function that is only passed on has code of its own, and calls that must stay calls are among the instructions that
   `objdump` reads. In a build with two planted ones that aren't, the check has to name exactly these.
-- **A sort to time:** `opt_bench/inline_sort.c` sorts 8-byte integers or 24-byte structures with one body for both. It takes 1.2
-  and 1.35 times the cycles of clang's code, where calls took 1.7 times as many.
+- **A sort to time:** `opt_bench/inline_sort.c` sorts 8-byte integers or 24-byte structures with one body for both. It takes about 1.2
+  times the cycles of clang's code for both, where calls took 1.7 times as many (`#6293` unrolled `copy`'s loops for 24-byte structures).
 
   ```sh
   buster-wf-opt -O2 -c tests/wavefront/opt_bench/inline_sort.c -o sort.o && clang sort.o -o sort
