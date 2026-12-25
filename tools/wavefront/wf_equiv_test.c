@@ -504,7 +504,7 @@ static bool eq_test_rules(uint32_t jobs)
 // Two functions of one name, the second compiled as ours are. EXPECTED: '=' equal, '3' as far as 3 turns of its loops go, 'p' in
 // part, '!' different, '?' at least not proved, 'c' equal with reads in another order that C leaves open, 'o' equal only if stores
 // or calls leave alone what is read around them, 'w' equal but for the rest of a bit-field's unit, 'd' but for the first value of a
-// static object, and 'u' undefined on every path.
+// static object, 'u' undefined on every path, and 'n' not known: neither equal nor different.
 typedef struct EqPair EqPair;
 struct EqPair
 {
@@ -524,7 +524,10 @@ struct EqPair
 
 static const char eq_pair_head[] = "typedef unsigned long ul; struct S { char a; long b; int c; }; struct B { char a; unsigned b : 4; char c; }; struct T { long x[3]; };\n"
                                    "extern int ext_i(int); extern void ext_v(void); extern int ext_a(void); extern void ext_c(signed char); extern void ext_p(int*); extern void ext_s(const char*);\n"
-                                   "extern int ext_n(const char*, ...); extern void ext_two(int, int); const char shared_text[5] = \"pair\"; struct P { long a; long b; }; extern void ext_pair(struct P, int); extern void ext_three(int, int, int); extern int ext_g, ext_h; extern void ext_stop(void) __attribute__((noreturn)); struct E { struct T* p; long n; };\n";
+                                   "extern int ext_n(const char*, ...); extern void ext_two(int, int); const char shared_text[5] = \"pair\"; struct P { long a; long b; }; extern void ext_pair(struct P, int); extern void ext_three(int, int, int); extern int ext_g, ext_h; extern void ext_stop(void) __attribute__((noreturn)); struct E { struct T* p; long n; };\n"
+                                   "#define EQ_EIGHT(m, n) m(n##0) m(n##1) m(n##2) m(n##3) m(n##4) m(n##5) m(n##6) m(n##7)\n"
+                                   "#define EQ_48(m, n) EQ_EIGHT(m, n##0) EQ_EIGHT(m, n##1) EQ_EIGHT(m, n##2) EQ_EIGHT(m, n##3) EQ_EIGHT(m, n##4) EQ_EIGHT(m, n##5)\n"
+                                   "#define EQ_STEP(n) static int n(int x) { return ext_i(x + 1); }\n#define EQ_CALL(n) x = n(x);\n#define EQ_INLINED(n) x = ext_i(x + 1);\n";
 
 static const EqPair eq_pairs[] = {
     // Memory: which stores and loads may change places, and which bytes are touched.
@@ -594,6 +597,13 @@ static const EqPair eq_pairs[] = {
     { "call_memory", 'o', "int call_memory(int* p) { int a = *p; ext_v(); return a + *p; }", "int call_memory(int* p) { int a = *p; ext_v(); return a + a; }" },
     { "call_order", 'c', "int call_order(void) { return ext_g + ext_a(); }", "int call_order(void) { int a = ext_a(); return ext_g + a; }" },
     { "call_inline", '=', "static int twice(int x) { return ext_i(x) + ext_i(x); } int call_inline(int x) { return twice(x + 1); }", "int call_inline(int x) { x += 1; int a = ext_i(x); return a + ext_i(x); }" },
+    // As many functions as the list of those to follow has room for, and one more. A difference before that still counts.
+    { "many", '=', "EQ_48(EQ_STEP, many_) int many(int x) { EQ_48(EQ_CALL, many_) return x; }", "int many(int x) { EQ_48(EQ_INLINED, many_) return x; }" },
+    { "too_many", 'n', "EQ_48(EQ_STEP, more_) EQ_STEP(more_x) int too_many(int x) { EQ_48(EQ_CALL, more_) EQ_CALL(more_x) return x; }", "int too_many(int x) { EQ_48(EQ_INLINED, more_) EQ_INLINED(more_x) return x; }" },
+    { "too_many_bad", '!', "EQ_48(EQ_STEP, bad_) EQ_STEP(bad_x) int too_many_bad(int x) { EQ_48(EQ_CALL, bad_) EQ_CALL(bad_x) return x; }", "int too_many_bad(int x) { x++; EQ_48(EQ_INLINED, bad_) EQ_INLINED(bad_x) return x; }" },
+    // The same where one is called in both codes, and gets another argument, or in ours less often.
+    { "many_argument", '!', "EQ_48(EQ_STEP, argument_) __attribute__((noinline)) EQ_STEP(argument_x) int many_argument(int x) { EQ_48(EQ_CALL, argument_) EQ_CALL(argument_x) return x; }", "__attribute__((noinline)) EQ_STEP(argument_x) int many_argument(int x) { EQ_48(EQ_INLINED, argument_) return argument_x(x + 1); }" },
+    { "many_calls", 'n', "EQ_48(EQ_STEP, calls_) __attribute__((noinline)) EQ_STEP(calls_x) int many_calls(int x) { EQ_48(EQ_CALL, calls_) EQ_CALL(calls_x) x *= 3; EQ_CALL(calls_x) return x; }", "__attribute__((noinline)) EQ_STEP(calls_x) int many_calls(int x) { EQ_48(EQ_INLINED, calls_) EQ_INLINED(calls_x) x *= 3; return calls_x(x); }" },
     { "call_either", '=', "static int ce1(int x) { return x + 1; } static int ce2(int x) { return x - 1; } int call_either(int c, int x) { return (c ? ce1 : ce2)(x); }", "int call_either(int c, int x) { return c ? x + 1 : x - 1; }" },
     { "call_either_bad", '!', "static int cb1(int x) { return x + 1; } static int cb2(int x) { return x - 1; } int call_either_bad(int c, int x) { return (c ? cb1 : cb2)(x); }", "int call_either_bad(int c, int x) { return c ? x - 1 : x + 1; }" },
     { "call_stop", '=', "int call_stop(int x) { if (x) { ext_stop(); } return 5; }", "int call_stop(int x) { if (x) { ext_stop(); } return 5; }" },
@@ -1141,6 +1151,7 @@ static bool eq_test_pairs(const EqOptions* opt, EqLoaded* l)
     }
     eq_open_run(&run);
     uint32_t refused = 0u;
+    uint32_t unsettled = 0u;
     ok = wrong == NULL;
     for (uint32_t i = 0u; i < BUSTER_EQ_PAIRS && wrong == NULL; i += 1u)
     {
@@ -1166,7 +1177,7 @@ static bool eq_test_pairs(const EqOptions* opt, EqLoaded* l)
                 data += d.verdict == EQ_DIFFERS ? 1u : 0u;
             }
         }
-        static const enum EqVerdict verdicts[128] = { ['='] = EQ_PROVED, ['3'] = EQ_PROVED_TURNS, ['p'] = EQ_PROVED_PART, ['!'] = EQ_DIFFERS, ['o'] = EQ_ORDER, ['w'] = EQ_WIDE, ['u'] = EQ_UNDEFINED };
+        static const enum EqVerdict verdicts[128] = { ['='] = EQ_PROVED, ['3'] = EQ_PROVED_TURNS, ['p'] = EQ_PROVED_PART, ['!'] = EQ_DIFFERS, ['o'] = EQ_ORDER, ['w'] = EQ_WIDE, ['u'] = EQ_UNDEFINED, ['n'] = EQ_UNDECIDED };
         const char e = p->expected;
         const bool right = e == 'd' ? proved && data == 1u : data != 0u ? false : e == '?' ? !eq_is_proof(v) : e == 'c' ? proved && r.reordered : e == 'W' ? v == EQ_WIDE && r.reordered : v == verdicts[(uint8_t)e] && !r.reordered;
         refused += e != '=' && e != '3' && e != 'p' && e != 'c' && e != 'W' && right ? 1u : 0u;
@@ -1175,8 +1186,22 @@ static bool eq_test_pairs(const EqOptions* opt, EqLoaded* l)
             printf("wf_equiv: the pair %s is '%s', %s\n", p->name, eq_verdict_names[v], r.why);
             ok = false;
         }
+        // However few steps there are, two functions that are equal aren't different.
+        for (uint64_t limit = 32u; limit <= 65536u && e == '=' && a < l->clang.function_count; limit += limit / 2u)
+        {
+            EqResult few = { 0 };
+            run.limit = limit;
+            eq_judge_one(&run, l, a, NULL, &few);
+            unsettled += few.verdict == EQ_UNDECIDED ? 1u : 0u;
+            if (few.verdict == EQ_DIFFERS || few.verdict == EQ_ORDER)
+            {
+                printf("wf_equiv: the pair %s with %llu steps is '%s', %s\n", p->name, (unsigned long long)limit, eq_verdict_names[few.verdict], few.why);
+                ok = false;
+            }
+        }
+        run.limit = BUSTER_EQ_TOTAL_STEPS;
     }
-    printf("  pairs      %u pairs of functions or objects, %u of them refused\n", (uint32_t)BUSTER_EQ_PAIRS, refused);
+    printf("  pairs      %u pairs of functions or objects, %u of them refused, %u verdicts left open with too few steps\n", (uint32_t)BUSTER_EQ_PAIRS, refused, unsettled);
     return ok;
 }
 

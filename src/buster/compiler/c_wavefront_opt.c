@@ -780,7 +780,7 @@ static bool wf_opt_init_cold(WfEngine* eng, WfOptCtx* opt, const WfOptCfg* cfg)
     WfOptUnitStore* const s = &opt->store;
     s->tok_cap = BUSTER_WF_OPT_TOK_CAP_DEFAULT;
     s->tok_huge = use_huge;
-    s->fn_cap = BUSTER_WF_OPT_MAX_FNS;
+    s->fn_cap = BUSTER_WF_MAX_IDENTS; // each has a name, and only pages that are written take memory (#6396)
     s->param_cap = BUSTER_WF_OPT_MAX_PARAMS;
     s->line_span_cap = BUSTER_WF_OPT_MAX_LINE_SPANS;
     s->name_cap = BUSTER_WF_OPT_MAX_NAME_LOG;
@@ -906,6 +906,7 @@ static bool wf_opt_codegen_is_left(const WfOptCodegen* cg, const WfOptFnDesc* fn
 static bool wf_opt_codegen_waits(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data);
 static void wf_opt_codegen_end(WfOptCodegen* cg);
 static void wf_opt_codegen_destroy(WfOptCodegen* cg);
+static bool wf_opt_codegen_lacked_memory(const WfOptCodegen* cg);
 #endif
 
 BUSTER_WF_COLD
@@ -4962,7 +4963,9 @@ static bool wf_opt_capture_fn_cold(
         }
         else
         {
-            wf_fail_cold(eng, "WfOptUnitStore capture capacity exceeded");
+            wf_fail_cold(eng, s->fn_count >= s->fn_cap                 ? "more than 131072 functions in one unit"
+                              : s->param_used + nparams > s->param_cap ? "the functions of one unit have more than 262144 parameters"
+                                                                       : "the functions of one unit have more than 134217728 tokens");
         }
     }
     return ok;
@@ -5191,6 +5194,7 @@ static void wf_opt_lower_captured_fallback_fn(WfEngine* eng, WfOptFnDesc* fn, ui
         fn->flags |= BUSTER_WF_OPT_FN_EMITTED | BUSTER_WF_OPT_FN_FELL_BACK_O0;
         opt->stats.fallback_fns += 1u;
 #if BUSTER_WF_OPT_CODEGEN
+        opt->stats.no_memory_fns += why != NULL && wf_opt_codegen_lacked_memory(&wf_opt_cg) ? 1u : 0u;
         if (opt->fell_back != NULL)
         {
             opt->fell_back((const char*)wf_ident_ptr(eng, fn->name_id), eng->ident_str_len[fn->name_id], why);
@@ -5219,6 +5223,9 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
         opt->unit_finished = true;
         WfOptUnitStore* const s = &opt->store;
         s->name_max = 0u; // nothing is declared any more
+#if BUSTER_WF_CHECK_LABELS
+        wf_eh_optimized_count = 0u;
+#endif
         s->name_sid = 0u;
         WfTile* const tile = eng->tile;
         uint8_t* const own_kind = tile->kind;

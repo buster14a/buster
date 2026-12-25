@@ -277,6 +277,7 @@ struct WfInline
     uint32_t grown;      // the rows that ordinary functions have brought it, and the most that they may
     uint32_t most;
     uint32_t frame;      // and the bytes of its frame
+    uint32_t sym_cap;    // how many symbols FN_OF_SYM has: the functions of the unit are among them, and symbols behind them aren't functions of it
     WfInlObject* used;   // the objects of the bodies on the stack
     uint32_t used_count;
     WfInlObject* left;   // those that ended bodies have left
@@ -292,6 +293,8 @@ enum
     WF_B1_STRUCT_OPT_TYPES = 1u, // the optimizer's types of them
     WF_B1_STRUCT_LATE = 2u,      // to ask whether its body comes behind the function that is being read
 };
+
+#define BUSTER_WF_B1_LIBRARY 8u
 
 typedef struct WfB1ModuleCtx WfB1ModuleCtx;
 struct WfB1ModuleCtx
@@ -360,6 +363,12 @@ struct WfB1ModuleCtx
     bool skip_finalize;
     WfB1Stats stats;
     WfInline inl;
+
+    // The library functions that builtins have called, by the address of their name in B1, and their symbols (wf_b1_library_sym). Few units have
+    // any, so they are behind what every call reads.
+    const char* library_names[BUSTER_WF_B1_LIBRARY];
+    uint32_t library_syms[BUSTER_WF_B1_LIBRARY];
+    uint32_t library_count;
 };
 
 // ---------------------------------------------------------------------------
@@ -921,21 +930,38 @@ static inline __attribute__((always_inline)) bool wf_b1_ok(const WfB1FnCtx* fc)
 // 4. Module Importer: WfEngine Globals, Rodata, BSS, Externs & Relocs -> WfOptModule
 // ---------------------------------------------------------------------------
 
-// ALL: the module keeps the rows of all functions. Else it has room for one at a time (wf_b1_drop_rows).
+// The sizes that the module's tables start with for the unit. They are estimates, on which nothing but memory depends: a table that turns out
+// too small grows (wf_opt_mod_grow_cold). The names are the least certain, since str_pool_used counts those that headers brought but not the main
+// file's (#6396). Larger ones would move the tables apart, which costs a small unit pages (#6142).
 BUSTER_WF_OPT_B1_COLD_OZ
-static bool wf_opt_mod_init_for_engine(WfOptModule* mod, const WfEngine* eng, size_t arena_bytes, bool all)
+static void wf_opt_mod_set_caps_for_engine(WfOptModule* mod, const WfEngine* eng)
 {
     const uint32_t fn_cnt = eng->opt != NULL ? eng->opt->store.fn_count : 0u;
     const uint32_t tok_tot = eng->opt != NULL ? eng->opt->store.tok_kind_used : 0u;
     const uint32_t param_tot = eng->opt != NULL ? (eng->opt->store.param_used + eng->opt->fn_sig_param_used) : 0u;
-    const uint32_t sym_cap = fn_cnt + eng->sym_count * 2u + (tok_tot >> 7) + 3584u;
-    const uint32_t func_cap = fn_cnt + 32u;
-    const uint32_t param_cap = param_tot + fn_cnt * 2u + 512u;
-    const uint32_t str_cap = eng->str_pool_used + eng->sym_count * 24u + (tok_tot >> 5) + 98304u;
-    const uint32_t data_cap = eng->rodata_used * 2u + eng->data_used * 2u + eng->tdata_used + (eng->src_arena_used >> 1) + 524288u;
-    const uint32_t reloc_cap = eng->data_reloc_count + eng->init_other.reloc_count + eng->tls_reloc_count + (tok_tot >> 8) + 1024u;
-    const bool ok =
-        wf_opt_mod_init_ex_opts(mod, arena_bytes, sym_cap, func_cap, param_cap, str_cap, data_cap, reloc_cap, false);
+    wf_opt_mod_set_caps(mod, fn_cnt + eng->sym_count * 2u + (tok_tot >> 7) + 3584u, fn_cnt + 32u, param_tot + fn_cnt * 2u + 512u,
+                        eng->str_pool_used + eng->sym_count * 24u + (tok_tot >> 5) + 98304u,
+                        eng->rodata_used * 2u + eng->data_used * 2u + eng->tdata_used + (eng->src_arena_used >> 1) + 524288u,
+                        eng->data_reloc_count + eng->init_other.reloc_count + eng->tls_reloc_count + (tok_tot >> 8) + 1024u);
+}
+
+// ALL: the module keeps the rows of all functions. Else it has room for one at a time (wf_b1_drop_rows).
+BUSTER_WF_OPT_B1_COLD_OZ
+static bool wf_opt_mod_init_for_engine(WfOptModule* mod, const WfEngine* eng, size_t arena_bytes, bool all)
+{
+    const uint32_t tok_tot = eng->opt != NULL ? eng->opt->store.tok_kind_used : 0u;
+    memset(mod, 0, sizeof(*mod));
+    bool ok = wf_opt_ir_arena_init_ex(&mod->arena, arena_bytes, false);
+    if (ok)
+    {
+        mod->arena_orig_cap = mod->arena.cap;
+        wf_opt_mod_set_caps_for_engine(mod, eng);
+        ok = wf_opt_mod_setup_pools(mod);
+        if (!ok)
+        {
+            wf_opt_ir_arena_destroy(&mod->arena);
+        }
+    }
 #ifdef MADV_HUGEPAGE
 #ifndef BUSTER_WF_MADV_POPULATE_WRITE
 #define BUSTER_WF_MADV_POPULATE_WRITE 23
@@ -995,15 +1021,6 @@ static __attribute__((unused)) bool wf_opt_mod_reuse_for_engine(WfOptModule* mod
     bool ok = false;
     if (mod->arena.owned && mod->arena.raw_base != NULL && mod->arena_orig_cap >= arena_bytes)
     {
-        const uint32_t fn_cnt = eng->opt != NULL ? eng->opt->store.fn_count : 0u;
-        const uint32_t tok_tot = eng->opt != NULL ? eng->opt->store.tok_kind_used : 0u;
-        const uint32_t param_tot = eng->opt != NULL ? (eng->opt->store.param_used + eng->opt->fn_sig_param_used) : 0u;
-        const uint32_t sym_cap = fn_cnt + eng->sym_count * 2u + (tok_tot >> 7) + 3584u;
-        const uint32_t func_cap = fn_cnt + 32u;
-        const uint32_t param_cap = param_tot + fn_cnt * 2u + 512u;
-        const uint32_t str_cap = eng->str_pool_used + eng->sym_count * 24u + (tok_tot >> 5) + 98304u;
-        const uint32_t data_cap = eng->rodata_used * 2u + eng->data_used * 2u + eng->tdata_used + (eng->src_arena_used >> 1) + 524288u;
-        const uint32_t reloc_cap = eng->data_reloc_count + eng->init_other.reloc_count + eng->tls_reloc_count + (tok_tot >> 8) + 1024u;
         const WfOptIrArena saved_arena = mod->arena;
         const size_t saved_orig_cap = mod->arena_orig_cap;
         memset(mod, 0, sizeof(*mod));
@@ -1011,12 +1028,7 @@ static __attribute__((unused)) bool wf_opt_mod_reuse_for_engine(WfOptModule* mod
         mod->arena_orig_cap = saved_orig_cap;
         mod->arena.cap = saved_orig_cap;
         wf_opt_ir_arena_reset(&mod->arena);
-        mod->sym_cap = sym_cap < 64u ? 64u : sym_cap;
-        mod->param_cap = param_cap < 256u ? 256u : param_cap;
-        mod->str_cap = str_cap < 4096u ? 4096u : str_cap;
-        mod->data_cap = data_cap < 4096u ? 4096u : data_cap;
-        mod->reloc_cap = reloc_cap < 64u ? 64u : reloc_cap;
-        mod->func_cap = func_cap < 64u ? 64u : func_cap;
+        wf_opt_mod_set_caps_for_engine(mod, eng);
         ok = wf_opt_mod_setup_pools(mod);
     }
     else
@@ -1379,6 +1391,26 @@ static inline __attribute__((always_inline)) uint32_t wf_b1_get_or_add_ident_sym
     return sym;
 }
 
+// The symbol of the library function NAME, which returns RET, for a builtin that calls it. The module is searched for it once: a search looks at
+// every symbol, and each of a unit's functions may ask (#6396).
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint32_t wf_b1_library_sym(WfB1ModuleCtx* mc, const char* name, uint8_t ret)
+{
+    uint32_t at = 0u;
+    while (at < mc->library_count && mc->library_names[at] != name)
+    {
+        at += 1u;
+    }
+    const uint32_t sym = at < mc->library_count ? mc->library_syms[at] : wf_opt_mod_add_sym(mc->mod, name, WF_IR_SYM_FUNC_EXTERN, ret);
+    if (at == mc->library_count && at < BUSTER_WF_B1_LIBRARY && sym != BUSTER_WF_IR_SYM_NONE)
+    {
+        mc->library_names[at] = name;
+        mc->library_syms[at] = sym;
+        mc->library_count = at + 1u;
+    }
+    return sym;
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
 {
@@ -1711,7 +1743,7 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
                     r_owner[i] = BUSTER_WF_IR_SYM_NONE;
                 }
             }
-            if (mod->reloc_count + valid_rels <= mod->reloc_cap)
+            if (wf_opt_mod_fit_relocs(mod, valid_rels))
             {
                 uint32_t base_r = mod->reloc_count;
                 for (uint32_t si = 0u; si < mod->sym_count && si < sc; si += 1u)
@@ -4755,7 +4787,7 @@ static uint32_t wf_b1_decode_str_to_rodata(WfB1FnCtx* fc, const uint8_t* kinds, 
                                               WF_IR_SYM_GLOBAL_RODATA, width, buf, used + width);
         if (sym_id == BUSTER_WF_IR_SYM_NONE)
         {
-            wf_b1_refuse(fc, WF_B1_REFUSE_OOM, "module data/sym pool exhausted on string literal");
+            wf_b1_refuse(fc, WF_B1_REFUSE_OOM, "no memory for the module's string literals");
         }
         if (out_len != NULL)
         {
@@ -5121,7 +5153,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
             callee_sym = wf_b1_v_id(callee);
             if (BUSTER_UNLIKELY(callee_sym == BUSTER_WF_IR_SYM_NONE))
             {
-                wf_b1_refuse(fc, WF_B1_REFUSE_OOM, "module symbol pool exhausted on call callee");
+                wf_b1_refuse(fc, WF_B1_REFUSE_OOM, "no memory for the module's symbols");
             }
             ret_wty = callee.wf_ty & ~BUSTER_WF_B1_TY_FUNCTION_NAME;
             const uint32_t fid = wf_b1_v_fn_ident(callee);
@@ -5819,7 +5851,8 @@ static bool wf_b1_finalize_func(WfB1FnCtx* fc, uint32_t sym_id, const uint8_t* p
             if (!wf_opt_ssa_finalize(fc->ssa, fc->mc->mod, sym_id, fc->ret_ir_ty, fc->ret_agg_size, fn_flags,
                                      param_ir_tys, param_agg_sizes, nparams, out_fn_idx))
             {
-                wf_b1_refuse(fc, WF_B1_REFUSE_SSA_FINALIZE, "wf_opt_ssa_finalize failed");
+                const bool full = fc->mc->mod->param_used + nparams > fc->mc->mod->param_cap;
+                wf_b1_refuse(fc, full ? WF_B1_REFUSE_OOM : WF_B1_REFUSE_SSA_FINALIZE, full ? "no memory for the module's parameters" : "wf_opt_ssa_finalize failed");
             }
             else
             {

@@ -2264,14 +2264,15 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     av[23][k - 1u] = (char*)cfg->wf_equiv_bin;
     av[23][k] = "-lm";
     av[23][k + 1u] = NULL;
-    // ASan+UBSan+LSan optimizing driver for arena-reuse and teardown checks (#6142).
+    // ASan+UBSan+LSan optimizing driver for arena-reuse and teardown checks (#6142), and for tables that grow.
     k = 0u;
     while (av[2][k] != NULL)
     {
         av[24][k] = av[2][k];
         k += 1u;
     }
-    av[24][k] = NULL;
+    av[24][k] = "-DBUSTER_WF_OPT_SMALL_TABLES=1"; // each of the module's tables moves again and again (#6396)
+    av[24][k + 1u] = NULL;
     av[24][k - 4u] = opt_cc_c;
     av[24][k - 2u] = (char*)cfg->wf_opt_san_bin;
 
@@ -3489,6 +3490,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         { "names", "self-names.log", 120u, "names as they are where a function stands, from both drivers (#6172: later and hidden ones, known failures by issue) PASS against clang" },
         { "references", "self-references.log", 120u, "what makes each driver read a function that it holds back (#6089: 26 uses, known failures by issue) PASS" },
         { "target", "self-target.log", 120u, "the rules about types with Windows x64's constants (#6202) PASS against clang for that target" },
+        { "tables", "self-tables.log", 120u, "units that fill the optimizer's tables (#6396: names, symbols, data and addresses, 65,535 functions, a preprocessed unit, no memory at all), all of it optimized or refused by both drivers" },
     };
     char log[BUSTER_WF_FX_COUNT(steps)][PATH_MAX];
     pid_t pid[BUSTER_WF_FX_COUNT(steps)];
@@ -3519,7 +3521,8 @@ static bool wf_gate_self(const WfGateCfg* cfg)
                 // The aligned functions are linked with buster-ld as well (#5861).
                 extra = cfg->ld_bin;
             }
-            else if (strcmp(steps[i].suite, "errors") == 0 || strcmp(steps[i].suite, "names") == 0 || strcmp(steps[i].suite, "references") == 0)
+            else if (strcmp(steps[i].suite, "errors") == 0 || strcmp(steps[i].suite, "names") == 0 || strcmp(steps[i].suite, "references") == 0 ||
+                     strcmp(steps[i].suite, "tables") == 0)
             {
                 // The build gate has waited for it.
                 extra = cfg->wf_opt_cc_bin;
@@ -6020,7 +6023,8 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                   wf_san_sweep(cfg, "san", "ASan+UBSan", cfg->wf_san_bin, san_env, 2u);
     if (result)
     {
-        result = wf_opt_arena_reuse(cfg, cfg->wf_opt_san_bin, "san", san_env, 2u, false);
+        result = wf_opt_arena_reuse(cfg, cfg->wf_opt_san_bin, "san", san_env, 2u, false) && wf_opt_small_tables(cfg, san_env, 2u) &&
+                 wf_opt_growth_refusals(cfg, san_env, 2u);
     }
     if (result)
     {
