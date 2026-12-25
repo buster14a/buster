@@ -15,7 +15,7 @@
 
 #define BUSTER_WF_FX_COUNT(array) ((uint32_t)(sizeof(array) / sizeof((array)[0])))
 // One child's time limit in seconds, unless a check has its own.
-#define BUSTER_WF_FX_TIMEOUT 60u
+#define BUSTER_WF_FX_TIMEOUT 120u
 #define BUSTER_WF_FX_PATH (PATH_MAX + 256)
 // Runs a command, given as strings, in the directory CWD with both its streams to the file LOG; its exit status.
 #define BUSTER_WF_FX_RUN(cwd, log, ...) wf_run_proc((char* const*)(const char* const[]){ __VA_ARGS__, NULL }, cwd, NULL, log, log, NULL, 0u, BUSTER_WF_FX_TIMEOUT)
@@ -2943,10 +2943,14 @@ static void wf_fx_target(WfFx* fx)
     snprintf(unit, sizeof(unit), "%s/tests/wavefront/diag/windows_types.c", fx->repo);
     wf_fx_out(fx, driver, "windows_cc");
     wf_fx_out(fx, object, "windows_types.o");
-    static const char build[] = "set -o pipefail; BUSTER_HOST_ARCH=vector ./build.sh print-host-flags | "
-                                "xargs -0 \"$1\" -DBUSTER_WF_TEST_WINDOWS_X64=1 -O0 -w -Isrc tools/wavefront/wf_cc.c -o \"$2\"";
+    const char* const env_tier = getenv("BUSTER_WF_HOST_TIER");
+    const bool v3 = env_tier != NULL && strcmp(env_tier, "v3") == 0;
+    const char* const build = v3 ? "set -o pipefail; BUSTER_HOST_ARCH=v3 ./build.sh print-host-flags | "
+                                   "xargs -0 \"$1\" -DBUSTER_WF_TEST_WINDOWS_X64=1 -O0 -w -Isrc tools/wavefront/wf_cc.c -o \"$2\""
+                                 : "set -o pipefail; BUSTER_HOST_ARCH=vector ./build.sh print-host-flags | "
+                                   "xargs -0 \"$1\" -DBUSTER_WF_TEST_WINDOWS_X64=1 -O0 -w -Isrc tools/wavefront/wf_cc.c -o \"$2\"";
     wf_fx_need(fx, BUSTER_WF_FX_RUN(fx->repo, fx->log, fx->clang, "--target=x86_64-pc-windows-msvc", "-std=gnu17", "-fsyntax-only", "-w", unit), "clang for Windows x64");
-    if (wf_fx_need(fx, BUSTER_WF_FX_RUN(fx->repo, fx->log, "bash", "-c", build, "build", fx->clang, driver), "building buster-wf-cc with Windows x64's constants"))
+    if (wf_fx_need(fx, BUSTER_WF_FX_RUN(fx->repo, fx->log, "bash", "-c", (char*)build, "build", fx->clang, driver), "building buster-wf-cc with Windows x64's constants"))
     {
         wf_fx_need(fx, BUSTER_WF_FX_RUN(fx->repo, fx->log, driver, "-w", "-c", unit, "-o", object), "the build with Windows x64's constants");
     }

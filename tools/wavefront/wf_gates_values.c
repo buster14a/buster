@@ -4946,6 +4946,7 @@ static void wf_vl_feature(WfFx* fx, uint32_t index)
     snprintf(text, sizeof(text), "int printf(const char *, ...);\n%s\n", feature->program);
     wf_fx_need(fx, wf_write_text(wf_dr_at(fx, "use.c"), text) ? 0 : 1, "use.c");
     snprintf(arguments, sizeof(arguments), "-w %s use.c -o want -lm", feature->option != NULL ? feature->option : "");
+    const bool v4_runs = __builtin_cpu_supports("x86-64-v4") != 0;
     if (wf_vl_produce(fx, feature->macro, fx->clang, arguments, "want"))
     {
         for (uint32_t t = 0u; t < BUSTER_WF_FX_COUNT(targets); t += 1u)
@@ -4962,7 +4963,8 @@ static void wf_vl_feature(WfFx* fx, uint32_t index)
             else if (defined != feature->absence)
             {
                 snprintf(arguments, sizeof(arguments), "%s -c -w use.c -o use.o", targets[t]);
-                if (wf_vl_produce(fx, label, fx->cc, arguments, "use.o") && wf_vl_produce(fx, label, fx->clang, "use.o -o got -lm", "got"))
+                if (wf_vl_produce(fx, label, fx->cc, arguments, "use.o") && wf_vl_produce(fx, label, fx->clang, "use.o -o got -lm", "got") &&
+                    (v4_runs || t < 5u))
                 {
                     wf_vl_same_programs(fx, label, wf_dr_at(fx, "want"), wf_dr_at(fx, "got"), NULL, NULL);
                 }

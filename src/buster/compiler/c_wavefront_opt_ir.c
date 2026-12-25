@@ -9,7 +9,7 @@
 // Zero recursion, single return per function, zero goto, zero extra glibc calls.
 #pragma once
 
-#include <immintrin.h>
+#include <buster/compiler/host_isa.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

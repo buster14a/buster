@@ -14,7 +14,6 @@
 #include <fcntl.h>
 #include <float.h>
 #include <linux/futex.h>
-#include <nmmintrin.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stddef.h>

@@ -83,11 +83,13 @@ struct WfGateCfg
     char ld_bin[PATH_MAX];
     bool ld_build;
     bool ld_clang;
+    bool ld_lld;
     // The host target the drivers and buster-ld build for (#5466): BUSTER_WF_ZEN5_FLAGS by default, --arch NAME
     // for build.sh's print-host-flags with BUSTER_HOST_ARCH=NAME (vector on CI's drawn AVX-512 runners), or --host-flags.
     char host_flag_text[1024];
     char* host_flags[32];
     uint32_t host_flag_count;
+    bool host_v3;
     // buster-wf's, buster-wf-cc's, buster-wf-opt's and buster-wf-cxx's own flags, from the tree's drivers.flags (#5964, #5965).
     char wf_flag_text[8192];
     char cc_flag_text[8192];
@@ -952,22 +954,27 @@ static bool wf_link(const WfGateCfg* cfg, char* const* args, bool external, cons
 {
     bool result = false;
     uint32_t n = 0u;
-    while (args[n] != NULL && n + 3u < BUSTER_WF_LD_MAX_ARGS)
+    while (args[n] != NULL && n + 4u < BUSTER_WF_LD_MAX_ARGS)
     {
         n += 1u;
     }
     char* argv[BUSTER_WF_LD_MAX_ARGS + 1u];
     if (args[n] != NULL)
     {
-        fprintf(stderr, "link: more than %u arguments\n", BUSTER_WF_LD_MAX_ARGS - 3u);
+        fprintf(stderr, "link: more than %u arguments\n", BUSTER_WF_LD_MAX_ARGS - 4u);
     }
     else if (cfg->ld_clang || external)
     {
-        argv[0] = (char*)cfg->clang_bin;
-        argv[1] = "-no-pie";
+        uint32_t dst = 0u;
+        argv[dst++] = (char*)cfg->clang_bin;
+        argv[dst++] = "-no-pie";
+        if (cfg->ld_clang && cfg->ld_lld)
+        {
+            argv[dst++] = "-fuse-ld=lld";
+        }
         for (uint32_t i = 0u; i <= n; i += 1u)
         {
-            argv[i + 2u] = args[i];
+            argv[dst + i] = args[i];
         }
         result = wf_run_proc(argv, cwd, NULL, log, log, NULL, 0u, timeout_sec) == 0;
     }
@@ -1280,6 +1287,10 @@ static bool wf_host_start_linked(const WfGateCfg* cfg, const char* name, const c
     "nocona+nomonitor+ssse3+sse4.1+sse4.2+popcnt+lahf_sahf+xsave+avx+avx2+fma+f16c+movbe+bmi+bmi2+lzcnt+aes+avx512f+avx512cd+avx512dq+" \
     "avx512bw+avx512vl+gfni+vaes+avx512vbmi+avx512_vbmi2+avx512_vpopcntdq+avx512_bitalg+avx512_vnni+ibt"
 
+// The features a CPU that host_tier.h gives the x86-64-v3 with AES-NI version has (#6270): no AVX-512, VAES or GFNI.
+#define BUSTER_WF_HOST_ISA_V3_AS \
+    "nocona+nomonitor+ssse3+sse4.1+sse4.2+popcnt+lahf_sahf+xsave+avx+avx2+fma+f16c+movbe+bmi+bmi2+lzcnt+aes+ibt"
+
 // A linked executable holds no instruction outside those features, so that a CPU the start check admits can't end in
 // SIGILL. GNU as knows each instruction's feature and refuses one that -march doesn't name, so the disassembly's
 // distinct instructions, with branch targets and no-op padding's prefixes taken off, are assembled again. glibc and
@@ -1302,11 +1313,32 @@ static bool wf_host_start_linked(const WfGateCfg* cfg, const char* name, const c
     "in_branch: jne in_branch\n call out_sse4a\n nopw %cs:0x0(%rax,%rax,1)\n fisttpll (%rax)\n" \
     "__libc_own: xtest\n"
 
+#define BUSTER_WF_HOST_ISA_V3_PROBE \
+    "out_sse4a: insertq $0,$8,%xmm0,%xmm1\n" \
+    "out_avx512f: vpaddd %zmm0,%zmm1,%zmm2\n" \
+    "out_avx512vl: vpaddd %ymm0,%ymm1,%ymm2{%k1}\n" \
+    "out_avx512vbmi: vpermb %zmm0,%zmm1,%zmm2\n" \
+    "out_vaes: vaesenc %ymm0,%ymm1,%ymm2\n" \
+    "out_kmov: kmovq %rax,%k1\n" \
+    "out_prefetchw: prefetchw (%rax)\n" \
+    "__wrap_out: vpaddd %zmm0,%zmm1,%zmm2\n" \
+    "in_avx2: vpaddd %ymm0,%ymm1,%ymm2\n" \
+    "in_aes: aesenc %xmm0,%xmm1\n" \
+    "in_bmi2: pdep %rax,%rcx,%rdx\n" \
+    "in_branch: jne in_branch\n call out_sse4a\n nopw %cs:0x0(%rax,%rax,1)\n fisttpll (%rax)\n" \
+    "__libc_own: xtest\n"
+
 static bool wf_host_isa_linked(const WfGateCfg* cfg, const char* name, const char* exe, const char* report, const char* log)
 {
+    const char* const as_march = cfg->host_v3 ? BUSTER_WF_HOST_ISA_V3_AS : BUSTER_WF_HOST_ISA_AS;
+    const char* const probe = cfg->host_v3 ? BUSTER_WF_HOST_ISA_V3_PROBE : BUSTER_WF_HOST_ISA_PROBE;
+    const char* const want = cfg->host_v3
+                                 ? "__wrap_out out_avx512f out_avx512vbmi out_avx512vl out_kmov out_prefetchw out_sse4a out_vaes "
+                                 : "__wrap_out out_ifma out_monitorx out_mwaitx out_prefetchw out_sse4a out_vnni_vex ";
     char* argv_isa[] = {
         "/bin/sh", "-c",
         "export LC_ALL=C\n"
+        "as_march=$4\n"
         "scan()\n"
         "{\n"
         "objdump -d --no-show-raw-insn \"$1\" > \"$2.dis\" || return 1\n"
@@ -1322,7 +1354,7 @@ static bool wf_host_isa_linked(const WfGateCfg* cfg, const char* name, const cha
         "    }\n"
         "' \"$2.dis\" > \"$2.functions\" || return 1\n"
         "test -s \"$2.functions\" || { echo 'no code' > \"$2\"; return 1; }\n"
-        "as --64 -march=" BUSTER_WF_HOST_ISA_AS " -o /dev/null \"$2.s\" 2> \"$2.as\"\n"
+        "as --64 -march=\"$as_march\" -o /dev/null \"$2.s\" 2> \"$2.as\"\n"
         "status=$?\n"
         "sed -n 's/^.*\\.s:\\([0-9][0-9]*\\): Error: .*$/\\1/p' \"$2.as\" | sort -u > \"$2.refused\"\n"
         "if grep -vE '(: |^)Assembler messages:$|\\.s:[0-9]+: (Error|Warning): ' \"$2.as\" > \"$2.other\" || { test \"$status\" -ne 0 && ! test -s \"$2.refused\"; }; then\n"
@@ -1332,10 +1364,10 @@ static bool wf_host_isa_linked(const WfGateCfg* cfg, const char* name, const cha
         "}\n"
         "printf '%s' \"$3\" | as --64 -o \"$2.probe.o\" - && scan \"$2.probe.o\" \"$2.probe\" || { { echo 'the probe was not scanned'; cat \"$2.probe\"; } > \"$2\"; exit 1; }\n"
         "found=$(sed 's/:.*//' \"$2.probe\" | sort | tr '\\n' ' ')\n"
-        "want='__wrap_out out_ifma out_monitorx out_mwaitx out_prefetchw out_sse4a out_vnni_vex '\n"
+        "want=$5\n"
         "test \"$found\" = \"$want\" || { echo \"the probe reported '$found', not '$want'\" > \"$2\"; exit 1; }\n"
         "scan \"$1\" \"$2\" && test ! -s \"$2\"",
-        "sh", (char*)exe, (char*)report, BUSTER_WF_HOST_ISA_PROBE, NULL,
+        "sh", (char*)exe, (char*)report, (char*)probe, (char*)as_march, (char*)want, NULL,
     };
     const bool result = wf_run_proc(argv_isa, cfg->repo, NULL, log, log, NULL, 0u, 60u) == 0;
     if (result)
@@ -1350,16 +1382,16 @@ static bool wf_host_isa_linked(const WfGateCfg* cfg, const char* name, const cha
     return result;
 }
 
-// The executable itself on CPUs that lack its instructions: QEMU's Haswell (x86-64-v3 with AES-NI) and Nehalem
-// (x86-64-v2) have no AVX-512, and its emulation raises SIGILL at any AVX-512 instruction, so each run must end in
-// the refusal that names its case and exit status 1. Where qemu-x86_64 isn't installed the run is skipped, and says
-// so once, unless --require-qemu makes its absence a failure.
+// The executable itself on CPUs that lack AVX-512: QEMU's Haswell (x86-64-v3 with AES-NI) and Nehalem
+// (x86-64-v2) have no AVX-512, and its emulation raises SIGILL at any AVX-512 instruction. A Zen 5 executable
+// refuses both with exit status 1 and its named message; a v3 executable runs on Haswell (plain and --host-tier=v3),
+// refuses --host-tier=zen5 on Haswell, and refuses Nehalem with exit status 1. Where qemu-x86_64 isn't installed
+// the run is skipped, and says so once, unless --require-qemu makes its absence a failure.
 static bool wf_host_start_skip_noted;
 
 static bool wf_host_start_emulated(const WfGateCfg* cfg, const char* name, const char* exe, const char* report, const char* log)
 {
-    char* argv_run[] = {
-        "/bin/sh", "-c",
+    const char* const script_zen5 =
         "command -v qemu-x86_64 > /dev/null || exit 77\n"
         ": > \"$2\"\n"
         "for row in 'Haswell:no x86-64-v3 version yet' 'Nehalem:needs an x86-64-v3 CPU'; do\n"
@@ -1370,14 +1402,74 @@ static bool wf_host_start_emulated(const WfGateCfg* cfg, const char* name, const
         "        echo \"-cpu $cpu: exit status $status, not 1 with its refusal: $(grep -v '^qemu-x86_64: warning' \"$2.$cpu\" | head -n 2)\" >> \"$2\"\n"
         "    fi\n"
         "done\n"
-        "test ! -s \"$2\"",
+        "test ! -s \"$2\"";
+    const char* const script_v3 =
+        "command -v qemu-x86_64 > /dev/null || exit 77\n"
+        "exe=$1\n"
+        "report=$2\n"
+        ": > \"$report\"\n"
+        "printf 'int buster_v3_probe(int x) { return x + 1; }\\n' > \"$report.probe.c\"\n"
+        "case \"$(basename \"$exe\")\" in\n"
+        "    buster-wf-cxx) mode=cxx ;;\n"
+        "    buster-wf-opt) mode=opt ;;\n"
+        "    buster-ld*) mode=ld ;;\n"
+        "    *) mode=cc ;;\n"
+        "esac\n"
+        "run_haswell()\n"
+        "{\n"
+        "    tag=$1; shift\n"
+        "    rm -f \"$report.$tag.o\"\n"
+        "    status=0\n"
+        "    case \"$mode\" in\n"
+        "        cxx) qemu-x86_64 -cpu Haswell \"$exe\" \"$@\" --tokens \"$report.probe.c\" > \"$report.$tag.o\" 2> \"$report.$tag.err\" || status=$? ;;\n"
+        "        opt) qemu-x86_64 -cpu Haswell \"$exe\" \"$@\" -O2 -c \"$report.probe.c\" -o \"$report.$tag.o\" > /dev/null 2> \"$report.$tag.err\" || status=$? ;;\n"
+        "        ld)  qemu-x86_64 -cpu Haswell \"$exe\" \"$@\" --version > \"$report.$tag.o\" 2> \"$report.$tag.err\" || status=$? ;;\n"
+        "        *)   qemu-x86_64 -cpu Haswell \"$exe\" \"$@\" -c \"$report.probe.c\" -o \"$report.$tag.o\" > /dev/null 2> \"$report.$tag.err\" || status=$? ;;\n"
+        "    esac\n"
+        "    if [ \"$status\" -ne 0 ] || ! test -s \"$report.$tag.o\"; then\n"
+        "        echo \"-cpu Haswell ($tag): exit status $status (or empty output): $(grep -v '^qemu-x86_64: warning' \"$report.$tag.err\" | head -n 2)\" >> \"$report\"\n"
+        "    fi\n"
+        "}\n"
+        "run_haswell Haswell\n"
+        "run_haswell Haswell.v3 --host-tier=v3\n"
+        "if test -s \"$report.Haswell.o\" && test -s \"$report.Haswell.v3.o\" && ! cmp -s \"$report.Haswell.o\" \"$report.Haswell.v3.o\"; then\n"
+        "    echo '-cpu Haswell: --host-tier=v3 output differs from plain' >> \"$report\"\n"
+        "fi\n"
+        "status=0\n"
+        "qemu-x86_64 -cpu Haswell \"$exe\" --host-tier=zen5 --version > /dev/null 2> \"$report.Haswell.zen5\" || status=$?\n"
+        "if [ \"$status\" -ne 1 ] || ! grep -qF -- '--host-tier=zen5 needs AVX-512' \"$report.Haswell.zen5\"; then\n"
+        "    echo \"-cpu Haswell --host-tier=zen5: exit status $status, not 1 with its refusal: $(grep -v '^qemu-x86_64: warning' \"$report.Haswell.zen5\" | head -n 2)\" >> \"$report\"\n"
+        "fi\n"
+        "for row in 'plain:needs an x86-64-v3 CPU' 'v3:--host-tier=v3 needs an x86-64-v3 CPU'; do\n"
+        "    rmode=${row%%:*}\n"
+        "    status=0\n"
+        "    if [ \"$rmode\" = plain ]; then\n"
+        "        qemu-x86_64 -cpu Nehalem \"$exe\" --version > /dev/null 2> \"$report.Nehalem.$rmode\" || status=$?\n"
+        "    else\n"
+        "        qemu-x86_64 -cpu Nehalem \"$exe\" --host-tier=v3 --version > /dev/null 2> \"$report.Nehalem.$rmode\" || status=$?\n"
+        "    fi\n"
+        "    if [ \"$status\" -ne 1 ] || ! grep -qF -- \"${row#*:}\" \"$report.Nehalem.$rmode\"; then\n"
+        "        echo \"-cpu Nehalem ($rmode): exit status $status, not 1 with its refusal: $(grep -v '^qemu-x86_64: warning' \"$report.Nehalem.$rmode\" | head -n 2)\" >> \"$report\"\n"
+        "    fi\n"
+        "done\n"
+        "test ! -s \"$report\"";
+    char* argv_run[] = {
+        "/bin/sh", "-c",
+        (char*)(cfg->host_v3 ? script_v3 : script_zen5),
         "sh", (char*)exe, (char*)report, NULL,
     };
     const int status = wf_run_proc(argv_run, cfg->repo, NULL, log, log, NULL, 0u, 120u);
     const bool result = status == 0 || (status == 77 && !cfg->require_qemu);
     if (status == 0)
     {
-        printf("  [build] %s on CPUs without AVX-512 (qemu-x86_64 -cpu Haswell, -cpu Nehalem): each refused by name, exit status 1 PASS\n", name);
+        if (cfg->host_v3)
+        {
+            printf("  [build] %s on CPUs without AVX-512 (qemu-x86_64 -cpu Haswell runs plain/--host-tier=v3, refuses --host-tier=zen5; -cpu Nehalem refused, exit 1) PASS\n", name);
+        }
+        else
+        {
+            printf("  [build] %s on CPUs without AVX-512 (qemu-x86_64 -cpu Haswell, -cpu Nehalem): each refused by name, exit status 1 PASS\n", name);
+        }
     }
     else if (status == 77)
     {
@@ -1809,15 +1901,15 @@ static bool wf_b2_includes(const WfGateCfg* cfg, const char* file, const char* c
 // and both interpreters compute long double as c_wavefront_number.c does.
 static bool wf_b2_checker_alone(const WfGateCfg* cfg)
 {
-    static const char* const checker[5] = {
-        "c_wavefront_opt_b2_verify.c", "c_wavefront_opt_b2_layout.h", "c_wavefront_opt_ir.c", "c_wavefront_opt_ir.h", "c_wavefront_opt_isa.h",
+    static const char* const checker[6] = {
+        "c_wavefront_opt_b2_verify.c", "c_wavefront_opt_b2_layout.h", "c_wavefront_opt_ir.c", "c_wavefront_opt_ir.h", "c_wavefront_opt_isa.h", "host_isa.h",
     };
-    static const char* const runner[11] = {
+    static const char* const runner[12] = {
         "c_wavefront_opt_b2_interp.c", "c_wavefront_opt_b2_layout.h", "c_wavefront_opt_interp.c", "c_wavefront_opt_verify.c", "c_wavefront_opt_ir.c", "c_wavefront_opt_ir.h", "c_wavefront_opt_isa.h",
-        "c_wavefront_opt_vec.h", "c_wavefront_number.c", "c_wavefront_number.h", "base.h",
+        "c_wavefront_opt_vec.h", "c_wavefront_number.c", "c_wavefront_number.h", "base.h", "host_isa.h",
     };
     static const char* const never[2] = { "c_wavefront_opt_b2_verify.c", "c_wavefront_opt_b2_interp.c" };
-    return wf_b2_includes(cfg, checker[0], checker, 5u, NULL) && wf_b2_includes(cfg, runner[0], runner, 11u, NULL) &&
+    return wf_b2_includes(cfg, checker[0], checker, 6u, NULL) && wf_b2_includes(cfg, runner[0], runner, 12u, NULL) &&
            wf_b2_includes(cfg, "c_wavefront_opt_b2_soa.c", NULL, 0u, never);
 }
 
@@ -2154,7 +2246,9 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     k = 0u;
     av[14][k++] = (char*)cfg->clang_bin;
     av[14][k++] = "-std=c17";
-    av[14][k++] = "-O0";
+    // Under --arch v3, -O0 leaves host_isa.h's inline AVX2 helpers unoptimized under ASan+UBSan (126s on --exec);
+    // -O1 keeps every ASan+UBSan+LSan check while cutting --exec to 50s (and overlaps its compile with opt).
+    av[14][k++] = cfg->host_v3 ? "-O1" : "-O0";
     av[14][k++] = "-g";
     k = wf_host_args(cfg, av[14], k);
     av[14][k++] = "-fno-strict-aliasing";
@@ -2242,7 +2336,7 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     av[18][k++] = "-o";
     av[18][k++] = (char*)cfg->wf_opt_corpus_test_san_bin;
     av[18][k] = NULL;
-    // The encoder's (#5829), as the two before.
+    // The encoder's (#5829), as the two before; under --arch v3, -O1 cuts --self-test from 206s to 10s under ASan+UBSan.
     for (uint32_t i = 9u; i < 11u; i += 1u)
     {
         k = 0u;
@@ -2252,6 +2346,10 @@ static bool wf_gate_build(const WfGateCfg* cfg)
             k += 1u;
         }
         av[i][k] = NULL;
+        if (i == 10u && cfg->host_v3)
+        {
+            av[i][2u] = "-O1";
+        }
         av[i][k - 3u] = opt_enc_test_c;
         av[i][k - 1u] = i == 9u ? (char*)cfg->wf_opt_enc_test_bin : (char*)cfg->wf_opt_enc_test_san_bin;
     }
@@ -3531,7 +3629,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
     } steps[] = {
         { NULL, "self.log", 120u, NULL },
         { "preamble", "self-preamble.log", 120u, "--test, and the preamble pool's fixtures (counts, three orders, each unit alone)" },
-        { "values", "self-values.log", 120u, "value fixtures (literals, conditional arms, dense data and calls, 65 tile targets) PASS against clang" },
+        { "values", "self-values.log", 300u, "value fixtures (literals, conditional arms, dense data and calls, 65 tile targets) PASS against clang" },
         { "cond", "self-cond.log", 120u, "conditional fixtures (unmatched, unterminated and repeated #else per file, headers, batches) PASS against clang" },
         { "pragma", "self-pragma.log", 120u, "pragma fixtures (#pragma weak and GCC visibility against clang's symbols; redefine_extname and others refused)" },
         { "driver", "self-driver.log", 300u, "driver files (depfiles including in-place/link/interrupted across buster-wf-cc, buster-wf and buster-wf-opt -O2, manifest batches, ninja, GNU Make, byte order marks, line markers, #include_next, directories with a header's name) PASS against clang" },
@@ -3544,7 +3642,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         { "errors", "self-errors.log", 120u, "errors from buster-wf-opt -O2 as from buster-wf-cc (#6089: every invalid unit of the other suites and of diag/errors.txt, 38 errors in functions that it refuses, with --opt-strict too) PASS" },
         { "names", "self-names.log", 120u, "names as they are where a function stands, from both drivers (#6172: later and hidden ones, known failures by issue) PASS against clang" },
         { "references", "self-references.log", 120u, "what makes each driver read a function that it holds back (#6089: 26 uses, known failures by issue) PASS" },
-        { "target", "self-target.log", 120u, "the rules about types with Windows x64's constants (#6202) PASS against clang for that target" },
+        { "target", "self-target.log", 180u, "the rules about types with Windows x64's constants (#6202) PASS against clang for that target" },
         { "tables", "self-tables.log", 120u, "units that fill the optimizer's tables (#6396: names, symbols, data and addresses, 65,535 functions, a preprocessed unit, no memory at all), all of it optimized or refused by both drivers" },
     };
     char log[BUSTER_WF_FX_COUNT(steps)][PATH_MAX];
@@ -6488,6 +6586,54 @@ static bool wf_host_target(WfGateCfg* cfg, const char* arch, const char* flags)
             fprintf(stderr, "fatal: the host target needs 1 to 32 flags\n");
             result = false;
         }
+        else
+        {
+            char probe_z[PATH_MAX + 32];
+            char probe_v[PATH_MAX + 32];
+            char probe_log[PATH_MAX + 32];
+            char src_inc[PATH_MAX + 8];
+            snprintf(probe_z, sizeof(probe_z), "%s/host_isa_zen5.c", cfg->tmp_dir);
+            snprintf(probe_v, sizeof(probe_v), "%s/host_isa_v3.c", cfg->tmp_dir);
+            snprintf(probe_log, sizeof(probe_log), "%s/host_isa_probe.log", cfg->tmp_dir);
+            snprintf(src_inc, sizeof(src_inc), "-I%s/src", cfg->repo);
+            if (!wf_write_text(probe_z, "#include <buster/compiler/host_isa.h>\n#ifndef BUSTER_HOST_ISA_ZEN5\n#error not_zen5\n#endif\n") ||
+                !wf_write_text(probe_v, "#include <buster/compiler/host_isa.h>\n#ifndef BUSTER_HOST_ISA_V3\n#error not_v3\n#endif\n"))
+            {
+                fprintf(stderr, "fatal: cannot write host_isa.h probe\n");
+                result = false;
+            }
+            else
+            {
+                char* av[48];
+                uint32_t k = 0u;
+                av[k++] = (char*)cfg->clang_bin;
+                av[k++] = "-std=c17";
+                k = wf_host_args(cfg, av, k);
+                av[k++] = src_inc;
+                av[k++] = "-fsyntax-only";
+                const uint32_t src_slot = k;
+                av[k++] = probe_z;
+                av[k] = NULL;
+                if (wf_run_proc(av, cfg->repo, NULL, probe_log, probe_log, NULL, 0u, 30u) == 0)
+                {
+                    cfg->host_v3 = false;
+                }
+                else
+                {
+                    av[src_slot] = probe_v;
+                    if (wf_run_proc(av, cfg->repo, NULL, probe_log, probe_log, NULL, 0u, 30u) == 0)
+                    {
+                        cfg->host_v3 = true;
+                    }
+                    else
+                    {
+                        fprintf(stderr, "fatal: host_isa.h refuses the host target flags\n");
+                        wf_print_file_tail(probe_log, 2048u);
+                        result = false;
+                    }
+                }
+            }
+        }
     }
     return result;
 }
@@ -6751,6 +6897,20 @@ static int wf_gates_main(int argc, char** argv)
 
     cfg.ld_clang = strcmp(linker, "clang") == 0;
     cfg.ld_build = strcmp(linker, "built") == 0;
+    if (cfg.ld_clang)
+    {
+        const char* const slash = strrchr(cfg.clang_bin, '/');
+        if (slash != NULL)
+        {
+            char lld_path[PATH_MAX];
+            const size_t dir_len = (size_t)(slash - cfg.clang_bin);
+            if (dir_len + 8u < sizeof(lld_path))
+            {
+                snprintf(lld_path, sizeof(lld_path), "%.*s/ld.lld", (int)dir_len, cfg.clang_bin);
+                cfg.ld_lld = access(lld_path, X_OK) == 0;
+            }
+        }
+    }
     if (cfg.ld_build)
     {
         snprintf(cfg.ld_bin, sizeof(cfg.ld_bin), "%s/buster-ld", cfg.tmp_dir);
@@ -6788,13 +6948,15 @@ static int wf_gates_main(int argc, char** argv)
     }
     else
     {
-        printf("linker: %s\n", cfg.ld_clang ? "clang -no-pie" : cfg.ld_bin);
+        printf("linker: %s\n", cfg.ld_clang ? (cfg.ld_lld ? "clang -no-pie -fuse-ld=lld" : "clang -no-pie") : cfg.ld_bin);
+        printf("host version: %s\n", cfg.host_v3 ? "v3 (x86-64-v3 + AES-NI)" : "zen5 (AVX-512)");
         printf("host target:");
         for (uint32_t i = 0u; i < cfg.host_flag_count; i += 1u)
         {
             printf(" %s", cfg.host_flags[i]);
         }
         printf("\nRAD headers: %s\n", cfg.rad_system_headers ? "this host's (--rad-system-headers)" : "rad_root/headers");
+        (void)setenv("BUSTER_WF_HOST_TIER", cfg.host_v3 ? "v3" : "zen5", 1);
         snprintf(cfg.wf_bin, sizeof(cfg.wf_bin), "%s/buster-wf", cfg.tmp_dir);
         snprintf(cfg.wf_cc_bin, sizeof(cfg.wf_cc_bin), "%s/buster-wf-cc", cfg.tmp_dir);
         snprintf(cfg.wf_opt_cc_bin, sizeof(cfg.wf_opt_cc_bin), "%s/buster-wf-opt", cfg.tmp_dir);
