@@ -15,7 +15,7 @@
 //   disk NAME GIGABYTES                   a disk of /sys/block, and the most that the holds may write to it
 //   memory GIBIBYTES                      a link is stopped when the machine has less left than this (4)
 //   checker COMMAND [ARGUMENT...]         checks an output: gets the link's folder, the output, and the linker with its options, and
-//                                         ends with 0 if it is right (tools/ci/check-linked.c)
+//                                         ends with 0 if it is right
 //   peer NAME PATH [OPTION...]            a linker. The first one is what the others are compared with
 //   link NAME MODES ROUNDS both|fresh
 //
