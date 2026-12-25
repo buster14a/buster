@@ -606,6 +606,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "predefines", false },
     { "prefetch", false },
     { "prototypes", true },
+    { "prototypes_gnu", true },
     { "builtin_args", false },
     { "paren_declarators", false },
     { "record_layout", true },

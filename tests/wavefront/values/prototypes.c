@@ -3,9 +3,9 @@
 // A function that is declared more than once has the prototype that any of its declarations gives (C17 6.2.7p3): an argument
 // takes the parameter's type whichever declaration came last, an old-style definition included (#6202). The first part has
 // the orders of two and three declarations, for a parameter whose conversion shows in the value; the second blocks, functions
-// that wait for a later declaration, every kind of parameter, and old-style definitions whose prototype passes a narrow type
-// as such. Those aren't compatible (C17 6.7.6.3p15), but clang takes them and lets the prototype decide. prototypes_values()
-// writes the values; prototypes_main.c prints them.
+// that wait for a later declaration, and every kind of parameter. All of it is C17 but for gnu_inline: an old-style definition's
+// prototype has the promoted types (6.7.6.3p15). prototypes_gnu.c has the others. prototypes_values() writes the values;
+// prototypes_main.c prints them.
 
 #define PUT(e) (out[n] = (long)(e), n += 1)
 
@@ -141,6 +141,10 @@ static long call_before(long m)
 {
     return waits(m);
 }
+int kind_before(void)
+{
+    return _Generic(&waits, long (*)(int): 1, default: 2) + (0 && waits(1, 2));
+}
 long waits(long);
 static long call_behind(int m)
 {
@@ -157,8 +161,23 @@ static double defined_later(x)
     return x + 1;
 }
 
+// Its inline definition is held back, and knows a parameter that the block's declaration left out.
+void declares_held_back(void)
+{
+    long held_back();
+}
+inline long held_back(long x)
+{
+    return x * 6;
+}
+long call_held_back(int m)
+{
+    return held_back(m);
+}
+extern inline long held_back(long);
+
 // Ten parameters, more than there are registers.
-long ten(char, short, unsigned char, long, double, void*, long, long, short, signed char);
+long ten(int, int, int, long, double, void*, long, long, int, int);
 long ten(a, b, c, d, e, p, f, g, h, i)
     char a;
     short b;
@@ -177,21 +196,8 @@ static long call_ten(int m)
     return ten(m + 300, m + 70000, m, m, m, 0, m, m, m + 70000, m + 300);
 }
 
-// The only prototype that is compatible with this definition passes a double. clang's code for the definition reads a float, which its
-// own calls in other files don't pass, and gcc's reads the double.
-double promoted(double);
-double promoted(x)
-    float x;
-{
-    return x;
-}
-static double call_promoted(int m)
-{
-    return promoted(m);
-}
-
-// float, as the prototype passes it.
-float eleven(float, float, float, float, float, float, float, float, float, double, float);
+// Its prototype passes doubles, and the last three come on the stack.
+float eleven(double, double, double, double, double, double, double, double, double, double, double);
 float eleven(a, b, c, d, e, f, g, h, i, j, k)
     float a, b, c, d, e, f, g, h, i, k;
     double j;
@@ -206,21 +212,19 @@ static float call_eleven(int m)
 #define N __attribute__((noinline))
 #define A __attribute__((always_inline)) inline
 #define OLD_STYLE(f, S) \
-    S int f##_char(char); \
+    S int f##_char(int); \
     S int f##_char(x) char x; { return x + 1; } \
-    S int f##_int(int); \
-    S int f##_int(x) char x; { return x + 1; } \
     S int f##_none(x) char x; { return x + 1; } \
-    S long f##_three(short, _Bool, unsigned char); \
+    S long f##_three(int, int, int); \
     S long f##_three(x, b, y) short x; _Bool b; unsigned char y; { return x * 3 + b + y; } \
-    S float f##_both(float, double); \
+    S float f##_both(double, double); \
     S float f##_both(x, y) float x; double y; { return x + (float)y; } \
-    S double f##_float(float); \
+    S double f##_float(double); \
     S double f##_float(x) float x; { return x; } \
     S float f##_floats(x, c) float x; char c; { return x * c; } \
     static long f##_call(int m) \
     { \
-        return f##_char(m) * 3L + f##_int(m) * 5L + f##_none(m) * 7L + f##_three(m, m, m) * 11L + (long)f##_both(m, m) * 13L + \
+        return f##_char(m) * 3L + f##_none(m) * 7L + f##_three(m, m != 0, m) * 11L + (long)f##_both(m, m) * 13L + \
                ((long)f##_float(16777217 + m) - 16777216) * 17L + (long)f##_floats((double)m, 3) * 19L; \
     }
 OLD_STYLE(plain, )
@@ -229,7 +233,7 @@ OLD_STYLE(apart, static N)
 OLD_STYLE(always, static A)
 OLD_STYLE(maybe, static inline)
 
-int truth(_Bool);
+int truth(int);
 int truth(x)
     _Bool x;
 {
@@ -325,13 +329,13 @@ int prototypes_values(long* out)
         long items[4] = { 1, 2, 3, 4 };
         struct three s = { m, 2, 3 };
         PUT(block_completes(m)), PUT(block_inside(m)), PUT(block_between(m)), PUT(block_keeps(m)), PUT(block_type(m)), PUT(block_type_is_over(m));
-        PUT(call_before(m)), PUT(call_behind(m)), PUT(open_call(m)), PUT(call_ten(m)), PUT(call_eleven(m)), PUT(call_promoted(m));
+        PUT(call_before(m)), PUT(call_behind(m)), PUT(open_call(m)), PUT(call_held_back(m)), PUT(call_ten(m)), PUT(call_eleven(m));
         PUT(plain_call(m)), PUT(internal_call(m)), PUT(apart_call(m)), PUT(always_call(m)), PUT(maybe_call(m));
-        PUT(truth(m)), PUT(truth(256)), PUT(wide(m) >> 64), PUT(extended(m)), PUT(whole(s, &m).a + whole(s, &m).c);
+        PUT(truth(m != 0)), PUT(truth(0)), PUT(wide(m) >> 64), PUT(extended(m)), PUT(whole(s, &m).a + whole(s, &m).c);
         PUT(many("%", m, 2.5, 3L)), PUT((long)as_pointer(m)), PUT(in_parentheses(m)), PUT(*moved(items + 3, (char)m % 4)), PUT(chosen(m)(m));
         PUT(thrice(m)), PUT(always(m)), PUT(open_kinds(m));
     }
-    PUT(block_is_over()), PUT(nothing_kind());
+    PUT(block_is_over()), PUT(nothing_kind()), PUT(kind_before());
     return n;
 }
 
