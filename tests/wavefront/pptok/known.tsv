@@ -2,14 +2,8 @@
 // answer (tools/wavefront/wf_pptok.c). A fix removes its lines: wf_pptok fails on a listed cell that is right, or wrong
 // in another way. A new wrong cell needs a fix, or an issue here.
 // #5564: a C17 constraint that is not checked.
-#5564	0x1p+3f	live-case	1
-#5564	5e-3	live-case	1
-#5564	1.0L	live-case	1
-#5564	0x1ep+1	live-case	1
 #5564	...	live-operator,live-operator-body	1
 #5564	1 ...5	live-function,live-static	1
-#5564	....5	live-range,live-range-body	1
-#5564	...5.5	live-range,live-range-body	1
 #5564	a<:1:>	name,name-body	1
 #5564	a <: 1 :>	name,name-body	1
 #5564	++=	live-operator,live-operator-body	1

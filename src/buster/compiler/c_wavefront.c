@@ -713,6 +713,7 @@ static inline bool wf_ensure_struct_cap(WfEngine* eng)
 // identifier, so preprocessing and lowering never guess whether its data is an identifier or a source offset (#5562).
 static inline uint32_t wf_intern_one(WfEngine* eng, const uint8_t* p, uint32_t len, uint32_t* out_hash);
 #include <buster/compiler/c_wavefront_number.c>
+#include <buster/compiler/c_wavefront_integer.c>
 #include <buster/compiler/c_wavefront_lex.c>
 #include <buster/compiler/c_wavefront_intern.c>
 #include <buster/compiler/c_wavefront_pp.c>
@@ -721,6 +722,8 @@ static inline uint32_t wf_intern_one(WfEngine* eng, const uint8_t* p, uint32_t l
 #include <buster/compiler/cxx_macros.c>
 #endif
 #include <buster/compiler/c_wavefront_encode.c>
+#include <buster/compiler/c_wavefront_type.c>
+#include <buster/compiler/c_wavefront_constant.c>
 #include <buster/compiler/c_wavefront_lower.c>
 #if BUSTER_WF_CXX
 #include <buster/compiler/cxx_tape.c>

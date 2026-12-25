@@ -325,3 +325,23 @@ member_int|*|cc accepts, opt accepts, #5564|int f(int a) { return a.b; }
 dot_on_ptr_local|*|cc accepts, opt accepts, #5564|struct S { int a; }; int f(struct S s) { struct S* p = &s; return p.a; }
 dot_on_ptr_store|*|cc accepts, opt accepts, #5564|struct S { int a; }; void f(struct S* p) { p.a = 1; }
 member_int_store|*|cc accepts, opt accepts, #5564|void f(int a) { a.b = 1; }
+# A division by zero where it is evaluated has no value, and an integer constant is of an integer type (#6202, #6226).
+if_divides_by_zero|division by zero in preprocessor expression||#if 1 / 0\n#endif\nint f(void) { return 0; }
+if_remainder_by_zero|division by zero in preprocessor expression||#if (1 % 0) || 1\n#endif\nint f(void) { return 0; }
+if_macro_divides_by_zero|division by zero in preprocessor expression||#define Z 0\n#define D(a) ((a) / Z)\n#if 0 ? 1 : D(3u)\n#endif\nint f(void) { return 0; }
+if_macro_atom_divides_by_zero|division by zero in preprocessor expression||#define Z 0\n#define D (4 / Z)\n#if D == 0\n#endif\nint f(void) { return 0; }
+if_macro_and_divides_by_zero|division by zero in preprocessor expression||#define Z 0\n#define D(a) ((a) / Z)\n#define BOTH(a, b) ((a) && (b))\n#if BOTH(1, D(3))\n#endif\nint f(void) { return 0; }
+if_condition_divides_by_zero|division by zero in preprocessor expression||#if (1 / 0) ? 1 : 1\n#endif\nint f(void) { return 0; }
+if_comma_divides_by_zero|division by zero in preprocessor expression||#if (1 / 0, 1)\n#endif\nint f(void) { return 0; }
+enumerator_divides_by_zero|division by zero in a constant expression||int f(void) { enum { A = 1 / 0 }; return A; }
+case_divides_by_zero|division by zero in a constant expression||int f(int a) { switch (a) { case 1 % 0: return 1; } return 0; }
+static_divides_by_zero|division by zero in a constant expression||int f(void) { static int a = 1 / 0; return a; }
+case_floating|not an integer constant expression||int f(int a) { switch (a) { case 2.0: return 1; } return 0; }
+extent_floating|not an integer constant expression||int f(void) { static int a[2.0]; return a[0]; }
+static_string_element_retyped|initializer element is not a compile-time constant||int f(void) { static int a = *(char*)(void*)"abc"; return a; }
+static_complement_floating|initializer element is not a compile-time constant||double f(void) { static double a = ~1.5; return a; }
+static_string_index_of_two_objects|initializer element is not a compile-time constant||extern int p, q; double f(void) { static double a = 1.5 * "abc"[&p - &q]; return a; }
+static_distance_of_empty_structs|initializer element is not a compile-time constant||struct E { }; struct E b[4]; int f(void) { static int a = &b[3] - &b[1]; return a; }
+static_string_index_of_two_functions|initializer element is not a compile-time constant||int p(void), q(void); double f(void) { static double a = 1.5 * "abc"[(char*)&p - (char*)&q]; return a; }
+offsetof_undeclared_index|use of undeclared identifier||struct S { int a[8]; }; int f(void) { enum { A = 1 ? 3 : __builtin_offsetof(struct S, a[nope]) }; return A; }
+offsetof_floating_index|not an integer constant expression||struct S { int a[8]; }; int f(void) { enum { A = __builtin_offsetof(struct S, a[1.5]) }; return A; }

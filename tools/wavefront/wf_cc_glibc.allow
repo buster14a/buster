@@ -20,29 +20,8 @@ realloc
 free
 pthread_create
 pthread_join
-# libgcc's binary128 soft-float routines, which fold and convert __float128 constants (#5600). They are libgcc's, not
-# glibc's, and use no glibc state, so they need no gate.
-__addtf3
-__subtf3
-__multf3
-__divtf3
-__eqtf2
-__netf2
-__lttf2
-__letf2
-__gttf2
-__getf2
-__unordtf2
-__extendxftf2
-__trunctfxf2
-__trunctfdf2
-__trunctfsf2
-__floatsitf
-__floatditf
-__floatunditf
-__fixtfdi
-__fixunstfdi
-# libgcc's __int128 routines, which fold and convert 128-bit constants (#6011). They use no glibc state either.
+# libgcc's __int128 routines, which divide and shift constants and significands (#6011, #6202). They use no glibc state, so
+# they need no gate. None for binary128 or x87's format: WfReal computes those (c_wavefront_number.c).
 __ashlti3
 __ashrti3
 __lshrti3
@@ -50,13 +29,3 @@ __divti3
 __modti3
 __udivti3
 __umodti3
-__fixtfti
-__fixunstfti
-__floattisf
-__floattidf
-__floattixf
-__floattitf
-__floatuntisf
-__floatuntidf
-__floatuntixf
-__floatuntitf
