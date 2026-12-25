@@ -834,22 +834,25 @@ static uint64_t eq_link_code(EqRun* run, EqState* s, uint64_t at)
     return result;
 }
 
-// A constant of ours without a name: the thing of clang's with the same bytes, the longest if there are several. Not one that
-// other files can use, since our object has its name.
+// A constant of ours without a name: the thing of clang's with the same bytes, the longest if there are several, and of those the first that
+// stands for no place of ours yet. Not one that other files can use, since our object has its name.
 static uint32_t eq_match_constant(const EqRun* run, uint32_t section, uint64_t at)
 {
     uint32_t best = UINT32_MAX;
     uint64_t length = 0u;
+    bool free = false;
     for (uint32_t i = 0u; i < run->thing_count; i += 1u)
     {
         const EqThing* const t = &run->things[i];
         const uint64_t bytes = t->kind == 'l' ? t->length : t->bytes;
         const bool shared = t->kind == 'n' && ELF64_ST_BIND(run->object[0]->o.syms[t->sym].st_info) != STB_LOCAL;
+        const bool better = bytes > length || (bytes == length && bytes != 0u && !free && t->section[1] == 0u);
         char why[64];
-        if (t->section[0] != 0u && !shared && bytes > length && eq_same_bytes(run->object[0], t->section[0], t->at[0], run->object[1], section, at, bytes, why, sizeof(why)))
+        if (t->section[0] != 0u && !shared && better && eq_same_bytes(run->object[0], t->section[0], t->at[0], run->object[1], section, at, bytes, why, sizeof(why)))
         {
             best = i;
             length = bytes;
+            free = t->section[1] == 0u;
         }
     }
     return best;
@@ -941,6 +944,20 @@ static uint32_t eq_match_static(EqRun* run, uint32_t section, uint64_t at, uint6
     return best != 0u ? eq_clang_thing(run, best, true) : UINT32_MAX;
 }
 
+// Notes that our static object at AT of SECTION is clang's T, on all paths.
+static void eq_add_pair(EqRun* run, EqState* s, uint32_t t, uint32_t section, uint64_t at)
+{
+    if (run->pair_count < BUSTER_EQ_STATICS)
+    {
+        run->pairs[run->pair_count] = (EqStatic){ .thing = t, .first = at, .section = section };
+        run->pair_count += 1u;
+    }
+    else
+    {
+        eq_undecided(s, "more static objects than there is room for");
+    }
+}
+
 static bool eq_stands(EqRun* run, EqState* s, EqBit apart);
 
 // The address of what a relocation leads to: SYM's place AT bytes on, or the section INTO's if SYM is 0. The same for both
@@ -987,9 +1004,16 @@ static uint64_t eq_link(EqRun* run, EqState* s, uint32_t sym, uint32_t into, int
     }
     else if (sym != 0u)
     {
-        // One of clang's static locals with this name, if the path has come to it. Of several, the first with the same first value.
+        // One of clang's static locals with this name, if the path has come to it. Of several, the first with the same first value that no other one of
+        // ours stands for. A pair is one on all paths.
         uint32_t t = UINT32_MAX;
         bool alike = false;
+        bool free = false;
+        uint32_t pair = 0u;
+        while (pair < run->pair_count && (run->pairs[pair].section != into || run->pairs[pair].first != y->st_value))
+        {
+            pair += 1u;
+        }
         for (uint32_t i = 0u; i < run->thing_count && inside; i += 1u)
         {
             const EqThing* const thing = &run->things[i];
@@ -998,9 +1022,21 @@ static uint64_t eq_link(EqRun* run, EqState* s, uint32_t sym, uint32_t into, int
             const bool named = length == short_length && length != 0u && memcmp(theirs, own, length) == 0 && thing->bytes == y->st_size;
             const Elf64_Sym* const x = &run->object[0]->o.syms[thing->sym];
             char why[80];
-            const bool same = named && !alike && eq_same_bytes(run->object[0], x->st_shndx, x->st_value, ob, into, y->st_value, y->st_size, why, sizeof(why));
-            t = same || (named && t == UINT32_MAX) ? i : t;
+            const bool same = named && !free && eq_same_bytes(run->object[0], x->st_shndx, x->st_value, ob, into, y->st_value, y->st_size, why, sizeof(why));
+            const bool other = pair < run->pair_count ? run->pairs[pair].thing != i : named && eq_static_pair(run, thing->sym) != run->pair_count;
+            const bool better = (same && (!alike || !other)) || (named && t == UINT32_MAX);
+            t = better ? i : t;
             alike = alike || same;
+            free = free || (same && !other);
+        }
+        if (alike && !free)
+        {
+            // Each of clang's stands for another one of ours, so nothing in clang's code is this object.
+            t = eq_thing(run, 'u', (const char*)y, 1u);
+        }
+        if (free && pair == run->pair_count)
+        {
+            eq_add_pair(run, s, t, into, y->st_value);
         }
         // The first values are compared by themselves (eq_judge_one), but not where several objects have the name. Distances
         // between labels are each compiler's own.
@@ -1074,10 +1110,9 @@ static uint64_t eq_link(EqRun* run, EqState* s, uint32_t sym, uint32_t into, int
                 t = eq_thing(run, 'u', (const char*)(ob->o.file + ob->o.sections[into].sh_offset + at), 1u);
             }
             const bool changes = t != UINT32_MAX && run->things[t].kind == 's' && run->things[t].section[0] == 0u;
-            if (changes && run->pair_count < BUSTER_EQ_STATICS)
+            if (changes)
             {
-                run->pairs[run->pair_count] = (EqStatic){ .thing = t, .first = (uint64_t)at - off, .section = into };
-                run->pair_count += 1u;
+                eq_add_pair(run, s, t, into, (uint64_t)at - off);
             }
             if (t != UINT32_MAX)
             {
