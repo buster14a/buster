@@ -13,7 +13,7 @@ Run commands from the repository root. Follow the [shared agent rules](../../AGE
 clang -O2 tools/wavefront/wf_bench.c -o build/wf_bench -lm
 build/wf_bench --linker build build/linker-6269 /tmp/wf-inputs   # inputs: fetch-pinned wavefront /tmp/wf-inputs
 build/wf_bench --linker send build/linker-6269 claude-6269 "Linker: base modules (#6269)" https://github.com/buster14a/buster/issues/6269
-build/wf_bench --linker report build/linker-6269                 # 0 within 1%, 1 not, 3 not finished
+build/wf_bench --linker report build/linker-6269                 # 0 every row within 1%, 1 not, 3 not finished
 ```
 
 - **`build DIR INPUTS [REV]`** builds `buster-ld` of `REV` (`HEAD`) and of its merge base with `origin/main`, each at
@@ -21,8 +21,10 @@ build/wf_bench --linker report build/linker-6269                 # 0 within 1%, 
 - **`send DIR OWNER TITLE LINK`** copies all that to the 9700X, checks it there and starts the timing. That takes the
   lock for one hold after another, each under two minutes, with a pause between them.
 - **`report DIR`** fetches the samples and prints the tables, ready for the pull request.
-- **`BUSTER_LINKER_ONLY`** names some of the inputs for `build`, and `daemon` for the relinks. **`BUSTER_LINKER_BASE`**
-  is another base.
+- **`BUSTER_LINKER_ONLY`** names what `build` prepares: inputs for their two links (`hello_pie,raddbg`), `daemon` for all
+  relinks, or single rows (`hello_pie-one`, `letter-synth_o`). **`BUSTER_LINKER_BASE`** is another base.
+- **`BUSTER_LINKER_SPIN`** plants a delay in the head, to see what the comparison makes of it: `6000` for that many
+  nanoseconds at the start of each link, or `daemon:6000` in the daemon, for each request.
 
 ## What it times
 
@@ -39,8 +41,11 @@ build/wf_bench --linker report build/linker-6269                 # 0 within 1%, 
 
 **Relinks through the daemon** after an edit of one object of `synth_o`, `buster_self` and `synthcpp_g`: a function's
 byte, an unwind record, a letter of a string of its own, a letter of a string that another object has, a byte of a
-constant, and a string that grows, with `--incremental`. For each it also says whether the daemon patched the output or
-linked it in full, and whether the result is a fresh link's, byte for byte.
+constant, and a string that grows, with `--incremental`. An edit goes there and back again. For both directions the report
+says whether the daemon patched the output or linked it in full, and whether the result is a fresh link's, byte for byte.
+
+**Leave the relinks out only if the change can't touch them.** The report then says that they weren't timed, and the pull
+request has to say why. A change to the daemon, to patching, the writer, memory or threads may not leave them out.
 
 The 9700X's clang compiles the inputs in the first holds, for its C library. They stay in
 `~/buster-fast-bench/linker-inputs` for later comparisons, about 2 GB for each version of the sources, the commands,
@@ -48,20 +53,27 @@ clang or glibc. Old ones can be deleted.
 
 ## How it times
 
-The inputs and the method are those of [the last linker record][record] and the ones before it. Those went wrong in five
-ways, and the command is built around them:
+**A round has both builds twice:** main, the head, and both again. For a link each is there at four places of its code. The
+round's ratio is that of the geometric means, and a build's second run is its control. For a relink a round starts four
+fresh daemons, two of each build, and a daemon's time is the middle of its five relinks'.
+
+The inputs are those of [the last linker record][record]. The comparisons before this command went wrong in eight ways, and
+it is built around them:
 
 | What went wrong | What it does |
 | --- | --- |
-| One place of the code read up to 3.8% ([#5955](https://github.com/buster14a/buster/issues/5955)) | It links each build at four 16-byte places in the 64-byte line, of its code and of its constants. A round's ratio is that of their geometric means, the head's to both of main's runs |
+| One place of the code read up to 3.8% ([#5955](https://github.com/buster14a/buster/issues/5955)) | It links each build at four 16-byte places in the 64-byte line, of its code and of its constants |
+| Main ran twice in a round and the head once. A build that runs twice is faster, so the smallest program read [1.3% slower than it was][sampling] ([#6385](https://github.com/buster14a/buster/pull/6385)). Two equal builds don't show that | Both run twice |
 | An output file of its own favours a build by up to 6% ([#5841](https://github.com/buster14a/buster/issues/5841)) | The files are dealt by the order of the round, which is new each time |
-| Two copies of one executable read up to 1.5% apart ([#5789](https://github.com/buster14a/buster/issues/5789)) | Every ten rounds run from fresh copies, which trade places in memory. *Main again* is copies of main's executables |
+| Two copies of one executable read up to 1.5% apart ([#5789](https://github.com/buster14a/buster/issues/5789)) | Every ten rounds run from fresh copies, which trade places in memory |
 | The waiting harness shared a CPU with a link on one lane ([#5897](https://github.com/buster14a/buster/issues/5897)) | It waits on another core |
 | Two holds of one row were 5% apart | Each row has two holds at least, and the table shows each |
+| A daemon has a speed of its own for as long as it lives, and 80 relinks of four daemons counted as 80 samples ([#6385](https://github.com/buster14a/buster/pull/6385)) | A daemon is one sample, and lives for one round |
+| Before a relink the harness slept. The idle cores' clock then made two daemons of one build [differ by 16%][sampling] | It keeps asking the daemon whether it's there |
 
 **Only whole samples count.** The last line of a cell's samples is its receipt. It names the comparison, what was linked
-and the count of the rounds, and each of them has to be there once, for every build at every place. For the relinks it
-is every edit of every input. Anything else is timed again, and a comparison without it isn't finished.
+and the count of the rounds, and each of them has to be there once, for every build at every place, or for each daemon.
+Anything else is timed again, and a comparison without it isn't finished.
 
 - **What is linked** is hashed in each hold: the objects, the link lines, the system's objects in them, and the C and
   C++ libraries. If that changes after the first hold that times, the comparison ends and has to start over.
@@ -83,14 +95,18 @@ behind them.
 ## Reading the report
 
 - **A row is within 1%** if the upper end of its 95% interval is at most 1.01, and *over* it if the lower end isn't.
-  Any other row is *open*. It gets up to six more holds, and one that is still open then counts against the change.
-- **A row whose *main again* isn't level with main is open too,** whatever the head reads: then the machine wasn't quiet
-  enough to say anything.
+  Any other row is *open*. It gets up to six more holds. One that is open after eight is *undecided*.
+- **Undecided is no pass.** The command then fails and names the rows. More exactness, a smaller change or the owner's
+  decision about that pull request can settle it, not another run of the same.
+- **Links and relinks have the same limit,** and the report has a verdict for each of the two.
+- **Main again / main** and **head again / head** are each build against itself. If one isn't level, the row is open whatever
+  the head reads: then the machine wasn't quiet enough to say anything.
 - **Output** says whether both builds wrote the same file. If they didn't, the programs are run, and a program that then
   behaves differently is a wrong one. One hold that says so is enough.
-- **An edit counts against the change** if its path is another one than main's, if its result isn't a fresh link's, if a
-  hold found no object for it that should be there, or if its lower end is above 1.01 and above what main has against
-  itself. The times of patched edits vary by several percent, so a small loss there needs a look at `--time`.
+- **Path** says what the daemons did for the edit there, and for the one back where that differs. **The row is at fault** if not
+  all daemons of both builds did the same in each direction: then the times are of different work, even if both builds patched
+  equally often. It is at fault too if a result isn't a fresh link's, or if no object in the input is treated as the edit wants
+  it. More holds don't change that.
 
 ## How exact it is
 
@@ -138,4 +154,5 @@ for what the line says, and each is judged hold by hold as the tool does it:
   ([guide](link-benchmark.md)).
 
 [equal]: https://github.com/buster14a/buster-performance/tree/main/docs/measurements/linker-comparison-equal-builds-6269-2026-12-24
+[sampling]: https://github.com/buster14a/buster-performance/tree/main/docs/measurements/linker-sampling-6269-2026-12-25
 [record]: https://github.com/buster14a/buster-performance/tree/main/docs/measurements/linker-merge-default-5841-2026-12-23

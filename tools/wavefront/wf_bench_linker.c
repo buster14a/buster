@@ -46,6 +46,7 @@
 
 #include <ctype.h>
 #include <signal.h>
+#include <sys/prctl.h>
 
 #define BUSTER_LINKER_PLACES 4u
 #define BUSTER_LINKER_ARMS 4u // main, the head, and both again
@@ -56,7 +57,7 @@
 #define BUSTER_LINKER_LEAST 10u
 #define BUSTER_LINKER_FRESH 10
 #define BUSTER_LINKER_RELINKS 5u // that count, of one daemon
-#define BUSTER_LINKER_CHECKS 2u // of its path, before those and after them
+#define BUSTER_LINKER_WAYS 3u // how often it relinks for the edit there, and for the one back, counting one before those
 #define BUSTER_LINKER_WARM_NS UINT64_C(2000000)
 #define BUSTER_LINKER_HOLDS 2u
 #define BUSTER_LINKER_TRIES 8u
@@ -608,7 +609,7 @@ static double linker_daemon_time(const unsigned long long wall_ns[BUSTER_LINKER_
     return linker_interval(logs, BUSTER_LINKER_RELINKS).middle;
 }
 
-_Static_assert(BUSTER_LINKER_RELINKS == 5u, "linker_read_line reads five times of a daemon");
+_Static_assert(BUSTER_LINKER_RELINKS == 5u && BUSTER_LINKER_RELINKS == 2u * BUSTER_LINKER_WAYS - 1u, "linker_read_line reads five times of a daemon, and one relink more says its path");
 
 // One line of a cell's samples and the round after it: false if it isn't one that may stand there. A relink's daemon has all its
 // relinks in one line, and then its path.
@@ -626,7 +627,7 @@ static bool linker_read_line(LinkerRow* row, const char* line, uint32_t* seen, u
     if (link || daemon)
     {
         *mask = *seen % runs == 0u ? 0u : *mask;
-        good = *outputs == 0u && run < runs && (*mask & (1u << run)) == 0u && patched[0] <= BUSTER_LINKER_CHECKS && patched[1] <= BUSTER_LINKER_CHECKS && round == *seen / runs && row->rounds + round < BUSTER_LINKER_SAMPLES;
+        good = *outputs == 0u && run < runs && (*mask & (1u << run)) == 0u && patched[0] <= BUSTER_LINKER_WAYS && patched[1] <= BUSTER_LINKER_WAYS && round == *seen / runs && row->rounds + round < BUSTER_LINKER_SAMPLES;
         for (uint32_t i = 0u; good && i < (relink ? BUSTER_LINKER_RELINKS : 1u); i += 1u)
         {
             good = wall_ns[i] != 0u;
@@ -784,7 +785,7 @@ static bool linker_level(LinkerInterval interval)
     return interval.lower <= 1.0 + BUSTER_LINKER_CONTROL && interval.upper >= 1.0 - BUSTER_LINKER_CONTROL;
 }
 
-// What the daemons did for an edit in one direction: every one of them, each time that it was looked at.
+// What the daemons did for an edit in one direction: every one of them, at every relink.
 typedef enum LinkerPath
 {
     LINKER_FULL,
@@ -795,7 +796,7 @@ typedef enum LinkerPath
 static LinkerPath linker_path(const LinkerRow* row, uint32_t arm, uint32_t direction)
 {
     const uint32_t patched = row->patched[arm][direction];
-    return patched == 0u ? LINKER_FULL : patched == BUSTER_LINKER_CHECKS * row->rounds ? LINKER_PATCHED : LINKER_MIXED;
+    return patched == 0u ? LINKER_FULL : patched == BUSTER_LINKER_WAYS * row->rounds ? LINKER_PATCHED : LINKER_MIXED;
 }
 
 // Whether all daemons of both builds did the same for the edit there, and all did the same for the one back.
@@ -852,10 +853,10 @@ static bool linker_cpus(cpu_set_t* all)
     return whole;
 }
 
-// Runs a link from the inputs' directory without its messages, and gives its wall time from just before the spawn to its end;
-// 0 when it fails, and then its messages follow from a second run. A link on one lane has CPU 2 for itself: meanwhile this
+// Runs a link from the inputs' directory, with its messages in the file LOG or nowhere, and gives its wall time from just before
+// the spawn to its end; 0 when it fails, and then its messages follow from a second run. A link on one lane has CPU 2 for itself: meanwhile this
 // process waits on another core.
-static uint64_t linker_link(char* const* command, char* const* environment, const cpu_set_t* all, bool pinned)
+static uint64_t linker_link(char* const* command, char* const* environment, const cpu_set_t* all, bool pinned, const char* log)
 {
     cpu_set_t here = *all;
     cpu_set_t others = *all;
@@ -868,8 +869,8 @@ static uint64_t linker_link(char* const* command, char* const* environment, cons
     }
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
-    posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
-    posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addopen(&actions, 1, log != NULL ? log : "/dev/null", O_WRONLY | (log != NULL ? O_CREAT | O_TRUNC : 0), 0644);
+    posix_spawn_file_actions_adddup2(&actions, 1, 2);
     bool placed = linker_pin(&here);
     pid_t child = -1;
     const uint64_t begin = wfb_now_ns();
@@ -938,7 +939,7 @@ static WfbWords linker_command(const char* binary, const WfbWords* line, const c
 // A new directory in memory for a cell's outputs, sockets and executables.
 static const char* linker_room(const LinkerSettings* settings)
 {
-    const char* room = wfb_corpora_ask(wfb_text("mkdir -p '/dev/shm/linker-%s' && mktemp -d '/dev/shm/linker-%s/XXXXXX'", settings->identity, settings->identity));
+    const char* room = wfb_corpora_ask(wfb_text("d='/dev/shm/linker-%s' && rm -rf \"$d\" && mkdir -p \"$d\" && mktemp -d \"$d/XXXXXX\"", settings->identity));
     if (room[0] == '\0')
     {
         wfb_corpora_die("no room in /dev/shm");
@@ -1033,7 +1034,7 @@ static int linker_time(const char* here, const char* inputs, const LinkerSetting
             const uint32_t run = order[slot];
             commands[run].items[outputs[run]] = files[slot % BUSTER_LINKER_FILES];
             linker_pause(input->pause_ms);
-            const uint64_t wall_ns = linker_link(commands[run].items, environ, &all, one_lane);
+            const uint64_t wall_ns = linker_link(commands[run].items, environ, &all, one_lane, NULL);
             good = wall_ns != 0u;
             if (!good)
             {
@@ -1053,7 +1054,7 @@ static int linker_time(const char* here, const char* inputs, const LinkerSetting
     {
         const uint32_t run = arm * BUSTER_LINKER_PLACES;
         commands[run].items[outputs[run]] = files[arm];
-        good = linker_link(commands[run].items, environ, &all, one_lane) != 0u;
+        good = linker_link(commands[run].items, environ, &all, one_lane, NULL) != 0u;
     }
     if (good)
     {
@@ -1343,6 +1344,7 @@ struct LinkerDaemon
     char* socket;
     char* object;
     char* output;
+    char* log; // what the last relink said
     WfbWords command;
     char** environment;
 };
@@ -1354,16 +1356,27 @@ static bool linker_daemon_start(LinkerDaemon* daemon, const LinkerRelink* relink
     daemon->socket = wfb_text("%s/%u.socket", relink->room, arm);
     daemon->object = wfb_text("%s/%u.o", relink->room, arm);
     daemon->output = wfb_text("%s/%u.out", relink->room, arm);
+    daemon->log = wfb_text("%s/%u.log", relink->room, arm);
     (void)unlink(daemon->binary);
     const bool copied = wfb_copy_file(wfb_text("%s/%s/p%u/buster-ld", relink->here, linker_arms[arm], place), daemon->binary);
     char* const arguments[] = { (char*)daemon->binary, "--daemon", "--socket", daemon->socket, NULL };
-    posix_spawn_file_actions_t actions;
-    posix_spawn_file_actions_init(&actions);
-    posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
-    posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
-    const bool started = copied && posix_spawn(&daemon->process, daemon->binary, &actions, NULL, arguments, environ) == 0;
-    posix_spawn_file_actions_destroy(&actions);
+    const pid_t self = getpid();
+    daemon->process = copied ? fork() : -1;
+    if (daemon->process == 0)
+    {
+        // It ends with this process, however that ends.
+        const int nowhere = open("/dev/null", O_WRONLY | O_CLOEXEC);
+        if (prctl(PR_SET_PDEATHSIG, SIGKILL) == 0 && getppid() == self && dup2(nowhere, 1) == 1 && dup2(nowhere, 2) == 2)
+        {
+            execv(arguments[0], arguments);
+        }
+        _exit(127);
+    }
+    const bool started = daemon->process > 0;
+    // With --time a link in full says so. It is part of the line by which a daemon knows an earlier link again, so all of a daemon's
+    // links have it. A patch says nothing, and costs the same with it.
     WfbWords edited = { 0 };
+    wfb_word(&edited, "--time");
     for (size_t i = 0u; i < relink->line->count; i += 1u)
     {
         wfb_word(&edited, i == relink->where ? daemon->object : relink->line->items[i]);
@@ -1425,7 +1438,7 @@ static bool linker_daemon_warm(const LinkerDaemon* daemon, const cpu_set_t* all)
     bool good = true;
     while (good && wfb_now_ns() < until)
     {
-        good = linker_link(ping, environ, all, false) != 0u;
+        good = linker_link(ping, environ, all, false, NULL) != 0u;
     }
     return good;
 }
@@ -1439,63 +1452,52 @@ static bool linker_daemon_edit(const LinkerDaemon* daemon, const LinkerObject* v
 }
 
 // Relinks through the daemon and tells by --time, whose "write" line only a full link has, whether it patched the output.
-static bool linker_daemon_patches(const LinkerDaemon* daemon, const char* room, bool* patched)
+// Whether the last relink patched the output, by what it said. A link in full says how long each stage took, writing among them, and
+// a patch says nothing. False for anything else.
+static bool linker_daemon_patched(const LinkerDaemon* daemon, bool* patched)
 {
-    WfbWords timed = { 0 };
-    wfb_words(&timed, daemon->command.items[0], "--time", NULL);
-    for (size_t i = 1u; i < daemon->command.count; i += 1u)
-    {
-        wfb_word(&timed, daemon->command.items[i]);
-    }
-    const char* log = wfb_text("%s/time", room);
-    posix_spawn_file_actions_t actions;
-    posix_spawn_file_actions_init(&actions);
-    posix_spawn_file_actions_addopen(&actions, 1, log, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    posix_spawn_file_actions_adddup2(&actions, 1, 2);
-    pid_t child = -1;
-    int status = -1;
-    const bool ran = posix_spawn(&child, timed.items[0], &actions, NULL, timed.items, daemon->environment) == 0 && waitpid(child, &status, 0) == child && status == 0;
-    posix_spawn_file_actions_destroy(&actions);
-    FILE* const file = ran ? fopen(log, "r") : NULL;
+    FILE* const file = fopen(daemon->log, "r");
     char line[512];
     bool written = false;
-    while (file != NULL && !written && fgets(line, sizeof(line), file) != NULL)
+    bool said = false;
+    while (file != NULL && fgets(line, sizeof(line), file) != NULL)
     {
-        written = strstr(line, "write") != NULL;
+        said = true;
+        written = written || strstr(line, "write") != NULL;
     }
+    const bool good = file != NULL && ferror(file) == 0 && said == written;
     if (file != NULL)
     {
         fclose(file);
     }
-    free(timed.items);
-    *patched = file != NULL && !written;
-    return file != NULL;
+    *patched = !said;
+    return good;
 }
 
-// Relinks for the edit there and for the one back, and counts in PATCHED which of them the daemon patches. With FRESH also whether
-// each output is a fresh link's: that has the same name in another directory, since a file's name can be in its bytes.
-static bool linker_daemon_check(const LinkerDaemon* daemon, const LinkerRelink* relink, uint32_t patched[2], bool* fresh)
+// Relinks after an edit, puts the time into WALL_NS and counts in PATCHED whether the daemon patched the output.
+static bool linker_daemon_relink(const LinkerDaemon* daemon, const LinkerObject* version, const cpu_set_t* all, unsigned long long* wall_ns, uint32_t* patched)
 {
-    bool good = true;
-    for (uint32_t direction = 0u; good && direction < 2u; direction += 1u)
+    bool one = false;
+    bool good = linker_daemon_edit(daemon, version) && linker_daemon_warm(daemon, all);
+    *wall_ns = good ? linker_link(daemon->command.items, daemon->environment, all, false, daemon->log) : 0u;
+    good = *wall_ns != 0u && linker_daemon_patched(daemon, &one);
+    *patched += one ? 1u : 0u;
+    return good;
+}
+
+// Whether the daemon's output is a fresh link's. That one has the same name in another directory, since a file's name can be in its
+// bytes.
+static bool linker_daemon_fresh(const LinkerDaemon* daemon, const LinkerRelink* relink, const cpu_set_t* all, bool* fresh)
+{
+    const char* const other = wfb_text("%s/fresh/%s", relink->room, wfb_base_name(daemon->output));
+    WfbWords command = { 0 };
+    for (size_t i = 0u; i < daemon->command.count; i += 1u)
     {
-        bool one = false;
-        good = linker_daemon_edit(daemon, &relink->versions[1u - direction]) && linker_daemon_patches(daemon, relink->room, &one);
-        patched[direction] += one ? 1u : 0u;
-        if (good && fresh != NULL && !relink->grown)
-        {
-            const char* const other = wfb_text("%s/fresh/%s", relink->room, wfb_base_name(daemon->output));
-            WfbWords command = { 0 };
-            for (size_t i = 0u; i < daemon->command.count; i += 1u)
-            {
-                wfb_word(&command, daemon->command.items[i] == daemon->output ? other : daemon->command.items[i]);
-            }
-            cpu_set_t all;
-            good = wfs_shell("mkdir -p '%s/fresh'", relink->room) == 0 && linker_cpus(&all) && linker_link(command.items, environ, &all, false) != 0u;
-            *fresh = *fresh && good && wfs_shell("cmp -s '%s' '%s'", daemon->output, other) == 0;
-            free(command.items);
-        }
+        wfb_word(&command, daemon->command.items[i] == daemon->output ? other : daemon->command.items[i]);
     }
+    const bool good = wfs_shell("mkdir -p '%s/fresh'", relink->room) == 0 && linker_link(command.items, environ, all, false, NULL) != 0u;
+    *fresh = *fresh && good && wfs_shell("cmp -s '%s' '%s'", daemon->output, other) == 0;
+    free(command.items);
     return good;
 }
 
@@ -1504,11 +1506,12 @@ typedef struct LinkerRound LinkerRound;
 struct LinkerRound
 {
     unsigned long long wall_ns[BUSTER_LINKER_ARMS][BUSTER_LINKER_RELINKS];
-    uint32_t patched[BUSTER_LINKER_ARMS][2]; // of BUSTER_LINKER_CHECKS, for the edit there and the one back
+    uint32_t patched[BUSTER_LINKER_ARMS][2]; // of BUSTER_LINKER_WAYS, for the edit there and for the one back
 };
 
 // One round of a relink: a fresh daemon for each arm, started in a new order, and then the arms' relinks by turns, in a new order
-// each time. Before those and after them each daemon says which path it takes, in both directions.
+// each time. The edit goes there and back in turn, first once without counting its time. With FRESH it also says whether the output
+// is a fresh link's in both directions.
 static bool linker_relink_round(const LinkerRelink* relink, uint32_t place, uint64_t* random, LinkerRound* result, bool* fresh)
 {
     LinkerDaemon daemons[BUSTER_LINKER_ARMS] = { 0 };
@@ -1521,26 +1524,23 @@ static bool linker_relink_round(const LinkerRelink* relink, uint32_t place, uint
     {
         const uint32_t arm = order[slot];
         good = linker_daemon_start(&daemons[arm], relink, arm, place) && linker_daemon_edit(&daemons[arm], &relink->versions[0]) &&
-               linker_link(daemons[arm].command.items, daemons[arm].environment, &all, false) != 0u && linker_daemon_check(&daemons[arm], relink, result->patched[arm], fresh);
+               linker_link(daemons[arm].command.items, daemons[arm].environment, &all, false, NULL) != 0u;
     }
-    for (int k = -1; good && k < (int)BUSTER_LINKER_RELINKS; k += 1)
+    for (uint32_t k = 0u; good && k < 2u * BUSTER_LINKER_WAYS; k += 1u)
     {
         linker_shuffle(order, BUSTER_LINKER_ARMS, random);
         for (uint32_t slot = 0u; good && slot < BUSTER_LINKER_ARMS; slot += 1u)
         {
             const uint32_t arm = order[slot];
-            good = linker_daemon_edit(&daemons[arm], &relink->versions[(uint32_t)(k + 2) % 2u]) && linker_daemon_warm(&daemons[arm], &all);
-            const uint64_t wall_ns = good ? linker_link(daemons[arm].command.items, daemons[arm].environment, &all, false) : 0u;
-            good = wall_ns != 0u;
-            if (k >= 0)
+            const uint32_t back = k % 2u;
+            unsigned long long wall_ns = 0u;
+            good = linker_daemon_relink(&daemons[arm], &relink->versions[1u - back], &all, &wall_ns, &result->patched[arm][back]);
+            if (k != 0u)
             {
-                result->wall_ns[arm][k] = wall_ns;
+                result->wall_ns[arm][k - 1u] = wall_ns;
             }
+            good = good && (fresh == NULL || relink->grown || k < 2u * BUSTER_LINKER_WAYS - 2u || linker_daemon_fresh(&daemons[arm], relink, &all, fresh));
         }
-    }
-    for (uint32_t arm = 0u; good && arm < BUSTER_LINKER_ARMS; arm += 1u)
-    {
-        good = linker_daemon_check(&daemons[arm], relink, result->patched[arm], fresh);
     }
     linker_daemons_stop(daemons);
     return good;
@@ -1567,7 +1567,7 @@ static int linker_relinks(const char* here, const char* inputs, const LinkerSett
         fresh = true;
         good = linker_object(wfb_text("%s/versions/a.o", relink.room), &relink.versions[0]) && linker_object(wfb_text("%s/versions/b.o", relink.room), &relink.versions[1]) &&
                linker_relink_round(&relink, 0u, &random, &result, &fresh);
-        settled = good && (!edit->patched || (result.patched[0][0] == BUSTER_LINKER_CHECKS && result.patched[0][1] == BUSTER_LINKER_CHECKS));
+        settled = good && (!edit->patched || (result.patched[0][0] == BUSTER_LINKER_WAYS && result.patched[0][1] == BUSTER_LINKER_WAYS));
     }
     const uint64_t start = wfb_now_ns();
     if (row != NULL)
@@ -2011,10 +2011,10 @@ struct LinkerTest
     uint32_t outputs; // their kind
     // One thing that is wrong: a run stands twice in a round ('r'), the last round is missing ('m') or there is one more than the
     // receipt says ('x'), what the builds wrote is missing ('o') or told twice ('O'), or the receipt is another comparison's
-    // ('c') or of other inputs ('i'). Of a relink a daemon has only four times ('4') or was looked at once too often ('3'), there
+    // ('c') or of other inputs ('i'). Of a relink a daemon has only four times ('4') or patched more often than it relinked ('3'), there
     // is no object ('n'), or there is none but samples all the same ('N'). Or the path is another one: one of the head's daemons
     // links in full once ('p'), all of them do for the edit back ('b'), main's daemons patch in one direction and the head's in
-    // the other ('d'), or each daemon patches the edit back once and links it in full once ('h'). All of both builds link the
+    // the other ('d'), or each daemon links the edit back in full once ('h'). All of both builds link the
     // edit back in full ('f'): that is no fault.
     char fault;
 };
@@ -2046,14 +2046,14 @@ static void linker_test_relink_round(FILE* file, LinkerTest test, uint32_t round
         const uint32_t arm = test.fault == 'r' && round == 7u && slot == 3u ? 2u : slot;
         const uint32_t own = 1000u - test.spread + linker_below(random, 2u * test.spread + 1u);
         // How often the arm's daemon patched the output for the edit there, and for the one back.
-        uint32_t patched[2] = { BUSTER_LINKER_CHECKS, test.fault == 'f' || (test.fault == 'b' && arm % 2u == 1u) ? 0u : BUSTER_LINKER_CHECKS };
+        uint32_t patched[2] = { BUSTER_LINKER_WAYS, test.fault == 'f' || (test.fault == 'b' && arm % 2u == 1u) ? 0u : BUSTER_LINKER_WAYS };
         patched[0] -= test.fault == 'p' && round == 7u && arm == 1u ? 1u : 0u;
         // Both builds patch as often as each other, main for the edit there and the head for the one back.
-        patched[0] = test.fault == 'd' ? (arm % 2u == 0u ? BUSTER_LINKER_CHECKS : 0u) : patched[0];
-        patched[1] = test.fault == 'd' ? (arm % 2u == 0u ? 0u : BUSTER_LINKER_CHECKS) : patched[1];
+        patched[0] = test.fault == 'd' ? (arm % 2u == 0u ? BUSTER_LINKER_WAYS : 0u) : patched[0];
+        patched[1] = test.fault == 'd' ? (arm % 2u == 0u ? 0u : BUSTER_LINKER_WAYS) : patched[1];
         // And here every daemon of both does once the one and once the other.
-        patched[1] = test.fault == 'h' ? BUSTER_LINKER_CHECKS / 2u : patched[1];
-        patched[0] = test.fault == '3' && round == 7u ? BUSTER_LINKER_CHECKS + 1u : patched[0];
+        patched[1] = test.fault == 'h' ? BUSTER_LINKER_WAYS - 1u : patched[1];
+        patched[0] = test.fault == '3' && round == 7u ? BUSTER_LINKER_WAYS + 1u : patched[0];
         fprintf(file, "daemon round=%u run=%u there=%u back=%u wall_ns=", round, arm, patched[0], patched[1]);
         for (uint32_t i = 0u; i < BUSTER_LINKER_RELINKS - (test.fault == '4' && round == 7u ? 1u : 0u); i += 1u)
         {
@@ -2154,7 +2154,7 @@ static bool linker_test_sets(const char* work, const LinkerSettings* settings, u
         { "a head that patches as often, but the other edit", { .rounds = 200u, .fault = 'd' }, true, true, LINKER_FAULT },
         { "daemons that do now the one and now the other", { .rounds = 200u, .fault = 'h' }, true, true, LINKER_FAULT },
         { "daemons of both that link the edit back in full", { .rounds = 200u, .fault = 'f' }, true, true, LINKER_WITHIN },
-        { "a daemon that was looked at three times", { .rounds = 200u, .fault = '3' }, true, false, LINKER_WITHIN },
+        { "a daemon that patched more often than it relinked", { .rounds = 200u, .fault = '3' }, true, false, LINKER_WITHIN },
         { "an edit without an object", { .rounds = 200u, .fault = 'n' }, true, true, LINKER_FAULT },
         { "an edit without an object and with samples", { .rounds = 200u, .fault = 'N' }, true, false, LINKER_WITHIN },
         { "a daemon twice", { .rounds = 200u, .fault = 'r' }, true, false, LINKER_WITHIN },
