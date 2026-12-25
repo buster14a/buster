@@ -2053,6 +2053,59 @@ static void wf_fold_local_text_relocs(WfEngine* eng)
     }
 }
 
+// The addresses of functions and weak symbols that this unit doesn't define come from the global offset table (#6106), as
+// clang takes them. A PIE's code can't hold the distance to a shared library's function (GNU ld refuses it), nor to a weak
+// symbol that nothing defines, whose address is 0. Every address is lowered to `lea sym(%rip), reg`, since the unit may
+// define the symbol later. Here, with all definitions known, those `lea`s become `mov sym@GOTPCREL(%rip), reg`, which is
+// as long and which a linker turns back into `lea` for a symbol that the executable has. Only calls name such a symbol
+// otherwise (BUSTER_WF_IR_SYM_ADDRESS_FIRST in the optimizer). A function of hidden or protected visibility is in the
+// executable, so it keeps its `lea`. So does an object that isn't weak, since the linker puts a copy of a library's there.
+BUSTER_WF_COLD
+static void wf_outside_addresses_cold(WfEngine* eng)
+{
+    WfObjReloc* const relocs = eng->relocs;
+    uint8_t* const text = eng->text;
+    const uint32_t nrel = eng->reloc_count;
+    const __m512i idx_01 = _mm512_setr_epi32(0, 4, 8, 12, 16, 20, 24, 28, 1, 5, 9, 13, 17, 21, 25, 29);
+    const __m512i idx_23 = _mm512_setr_epi32(2, 6, 10, 14, 18, 22, 26, 30, 3, 7, 11, 15, 19, 23, 27, 31);
+    // shndx, bind and type of a WfObjSym, in one dword: SHN_UNDEF with STB_WEAK; SHN_UNDEF with default visibility and
+    // STT_NOTYPE or STT_FUNC, where an undefined object has STT_OBJECT.
+    const __m512i v_bound = _mm512_set1_epi32(0x00ffffff);
+    const __m512i v_weak = _mm512_set1_epi32((int)((uint32_t)STB_WEAK << 16));
+    const __m512i v_not_fn = _mm512_set1_epi32((int)(0x0000ffffu | (0xffu & ~(uint32_t)STT_FUNC) << 24));
+    for (uint32_t i = 0u; i < nrel; i += 16u)
+    {
+        const uint32_t rem = nrel - i < 16u ? nrel - i : 16u;
+        const uint32_t m_valid = (1u << rem) - 1u;
+        const uint64_t m_qwords = (UINT64_C(1) << (2u * rem)) - 1u;
+        const __m512i r0 = _mm512_maskz_loadu_epi64((__mmask8)m_qwords, (const void*)(relocs + i));
+        const __m512i r1 = _mm512_maskz_loadu_epi64((__mmask8)(m_qwords >> 8), (const void*)(relocs + i + 4u));
+        const __m512i r2 = _mm512_maskz_loadu_epi64((__mmask8)(m_qwords >> 16), (const void*)(relocs + i + 8u));
+        const __m512i r3 = _mm512_maskz_loadu_epi64((__mmask8)(m_qwords >> 24), (const void*)(relocs + i + 12u));
+        const __m512i v_sym = _mm512_shuffle_i32x4(_mm512_permutex2var_epi32(r0, idx_01, r1), _mm512_permutex2var_epi32(r2, idx_01, r3), 0xEE);
+        const __m512i u01 = _mm512_permutex2var_epi32(r0, idx_23, r1);
+        const __m512i u23 = _mm512_permutex2var_epi32(r2, idx_23, r3);
+        const __mmask16 m_pc32 = _mm512_mask_cmpeq_epi32_mask((__mmask16)m_valid, _mm512_shuffle_i32x4(u01, u23, 0xEE), _mm512_set1_epi32((int)R_X86_64_PC32));
+        const __mmask16 m_start = _mm512_mask_cmpeq_epi32_mask(m_pc32, _mm512_shuffle_i32x4(u01, u23, 0x44), _mm512_set1_epi32(-4));
+        const __mmask16 m_named = _mm512_mask_cmplt_epu32_mask(m_start, v_sym, _mm512_set1_epi32((int)eng->sym_count)); // and not a section
+        const __m512i v_meta = _mm512_mask_i32gather_epi32(_mm512_set1_epi32(-1), m_named, _mm512_add_epi32(v_sym, v_sym),
+                                                           (const uint8_t*)eng->syms + offsetof(WfObjSym, shndx), 8);
+        uint32_t left = _mm512_mask_cmpeq_epi32_mask(m_named, _mm512_and_si512(v_meta, v_bound), v_weak) |
+                        _mm512_mask_testn_epi32_mask(m_named, v_meta, v_not_fn);
+        while (left != 0u)
+        {
+            WfObjReloc* const r = relocs + i + (uint32_t)__builtin_ctz(left);
+            uint8_t* const insn = text + r->offset - 3u;
+            if ((insn[0] & 0xFBu) == 0x48u && insn[1] == 0x8Du && (insn[2] & 0xC7u) == 0x05u)
+            {
+                insn[1] = 0x8Bu;
+                r->type = R_X86_64_REX_GOTPCRELX;
+            }
+            left &= left - 1u;
+        }
+    }
+}
+
 // The file driver can supply .data directly from its slab at write time.
 // Memory consumers always get the contiguous SysV x86-64 ET_REL object.
 __attribute__((noinline))
@@ -3072,6 +3125,10 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         if (eng->reloc_count != 0u && eng->local_sym_count != 0u && eng->sym_count > 1u && eng->text_used >= 4u)
         {
             wf_fold_local_text_relocs(eng);
+        }
+        if (BUSTER_UNLIKELY((eng->outside_fns | eng->attr_weak_count | eng->pragma_weak_count) != 0u))
+        {
+            wf_outside_addresses_cold(eng);
         }
         if (BUSTER_UNLIKELY(eng->tls_reloc_count != 0u))
         {

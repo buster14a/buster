@@ -105,12 +105,12 @@ static bool wf_b2v_is_phi(uint8_t op)
 
 static bool wf_b2v_is_call(uint8_t op)
 {
-    return op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_CALL_HELPER;
+    return op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_SYSCALL;
 }
 
-static bool wf_b2v_is_volatile_load(const WfOptInst* ins)
+static bool wf_b2v_is_volatile_read(const WfOptInst* ins)
 {
-    return (ins->op == WF_IR_OP_LOAD || ins->op == WF_IR_OP_AGG_LOAD) &&
+    return (ins->op == WF_IR_OP_LOAD || ins->op == WF_IR_OP_AGG_LOAD || ins->op == WF_IR_OP_X86_NUL) &&
            (ins->flags & BUSTER_WF_IR_F_VOLATILE) != 0u;
 }
 
@@ -119,7 +119,7 @@ static bool wf_b2v_is_barrier(const WfOptInst* ins)
     const uint8_t op = ins->op;
     return op == WF_IR_OP_STORE || op == WF_IR_OP_MEMCPY || op == WF_IR_OP_MEMMOVE || op == WF_IR_OP_MEMSET ||
            op == WF_IR_OP_AGG_STORE || (op >= WF_IR_OP_ATOMIC_LOAD && op <= WF_IR_OP_FENCE) ||
-           (op >= WF_IR_OP_CALL && op <= WF_IR_OP_VA_END) || op == WF_IR_OP_X86_SYS || wf_b2v_is_volatile_load(ins);
+           (op >= WF_IR_OP_CALL && op <= WF_IR_OP_VA_END) || op == WF_IR_OP_X86_SYS || op == WF_IR_OP_VEC_STORE || op == WF_IR_OP_VEC_SCATTER || wf_b2v_is_volatile_read(ins);
 }
 
 // A row that runs whether or not its value is used.
@@ -127,7 +127,7 @@ static bool wf_b2v_is_root(const WfOptInst* ins)
 {
     const uint8_t op = ins->op;
     return wf_b2v_is_barrier(ins) || (op >= WF_IR_OP_BR && op <= WF_IR_OP_UNREACHABLE) ||
-           (op >= WF_IR_OP_SDIV && op <= WF_IR_OP_UREM) ||
+           (op >= WF_IR_OP_SDIV && op <= WF_IR_OP_UREM) || op == WF_IR_OP_VEC_MASK ||
            (op == WF_IR_OP_ALLOCA && ins->op0 != BUSTER_WF_IR_VAL_NONE);
 }
 
@@ -772,7 +772,7 @@ static const WfB2vForm wf_b2v_direct[WF_IR_OP_COUNT] = {
     [WF_IR_OP_VBROADCAST] = { WF_MOP2_VBROADCAST, 1u, 1u, 0u },
     [WF_IR_OP_VEXTRACT_LANE] = { WF_MOP2_VEXTRACT, 1u, 1u, 0u },
     [WF_IR_OP_VINSERT_LANE] = { WF_MOP2_VINSERT, 2u, 1u, 0u },
-    [WF_IR_OP_INLINE_ASM] = { WF_MOP2_INLINE_ASM, 0u, 0u, 0u },
+    [WF_IR_OP_INLINE_ASM] = { WF_MOP2_INLINE_ASM, 0u, 1u, 0u },
     [WF_IR_OP_VA_START] = { WF_MOP2_VA_START, 1u, 0u, 0u },
     [WF_IR_OP_VA_COPY] = { WF_MOP2_VA_COPY, 2u, 0u, 0u },
     [WF_IR_OP_VA_END] = { WF_MOP2_VA_END, 1u, 0u, 0u },
@@ -780,6 +780,7 @@ static const WfB2vForm wf_b2v_direct[WF_IR_OP_COUNT] = {
     [WF_IR_OP_X86_UN] = { WF_MOP2_X86, 1u, 1u, 0u },
     [WF_IR_OP_X86_BIN] = { WF_MOP2_X86, 2u, 1u, 0u },
     [WF_IR_OP_X86_SYS] = { WF_MOP2_X86_SYS, 1u, 1u, 0u },
+    [WF_IR_OP_X86_NUL] = { WF_MOP2_X86, 0u, 1u, 0u },
     [WF_IR_OP_VEC_UN] = { WF_MOP2_VEC, 1u, 1u, 1u },
     [WF_IR_OP_VEC_BIN] = { WF_MOP2_VEC, 2u, 1u, 0u },
     [WF_IR_OP_VEC_CMP] = { WF_MOP2_VEC, 3u, 1u, 1u },
@@ -1170,7 +1171,7 @@ static bool wf_b2v_address(const WfB2vCtx* c, const WfOptMop* m, uint32_t ptr, u
 static bool wf_b2v_absorbs_load(const WfB2vCtx* c, uint32_t b, uint32_t i, uint32_t load)
 {
     const WfOptFunc* const fn = c->fn;
-    return load < fn->inst_count && fn->insts[load].op == WF_IR_OP_LOAD && !wf_b2v_is_volatile_load(&fn->insts[load]) &&
+    return load < fn->inst_count && fn->insts[load].op == WF_IR_OP_LOAD && !wf_b2v_is_volatile_read(&fn->insts[load]) &&
            c->inst_bb[load] == b && load < i && c->use_cnt[load] == 1u && c->mem_epoch[load] == c->mem_epoch[i];
 }
 
@@ -1314,6 +1315,62 @@ static bool wf_b2v_tests_mask(const WfB2vCtx* c, const WfOptMop* m, uint32_t t, 
     want.v_src1 = wf_b2v_val(c, m->v_src1) == none && wf_b2v_every_lane(c, ins->op1, 8u * w) ? none : want.v_src1;
     *cc = wf_ir_vec_what(want.aux) == WF_VEC_KANY ? BUSTER_WF_B2V_CC_NE : BUSTER_WF_B2V_CC_B;
     return wf_b2v_same(c, m, want);
+}
+
+// The mask of row I, a gather, a scatter or a scatter's vec.mask: the gather's own, or that of the last vec.mask up to I in I's block.
+static uint32_t wf_b2v_lanes_of(const WfB2vCtx* c, uint32_t i)
+{
+    const WfOptFunc* const fn = c->fn;
+    const bool gathers = fn->insts[i].op == WF_IR_OP_VEC_GATHER;
+    uint32_t at = i;
+    while (!gathers && at > fn->blocks[c->inst_bb[i]].inst_off && fn->insts[at].op != WF_IR_OP_VEC_MASK)
+    {
+        at -= 1u;
+    }
+    return gathers ? fn->insts[i].op2 : fn->insts[at].op == WF_IR_OP_VEC_MASK ? fn->insts[at].op0 : BUSTER_WF_IR_VAL_NONE;
+}
+
+// Whether M moves MASK to k7: from its register, or as the constant that it is.
+static bool wf_b2v_is_mask_in(const WfB2vCtx* c, const WfOptMop* m, uint32_t mask)
+{
+    const uint32_t none = BUSTER_WF_IR_VAL_NONE;
+    const bool constant = mask < c->fn->inst_count && c->fn->insts[mask].op == WF_IR_OP_ICONST;
+    WfOptMop want = wf_b2v_want(WF_MOP2_MASK_IN, wf_b2_type_width(wf_b2v_val_ty(c, mask)), none, none, constant ? none : mask, none);
+    if (constant)
+    {
+        want.flags = BUSTER_WF_VMOP_F_HAS_IMM;
+        want.disp = (int32_t)wf_ir_aux_lo(c->fn->aux[mask].imm_u64);
+        want.aux = wf_ir_aux_hi(c->fn->aux[mask].imm_u64);
+    }
+    return wf_b2v_same(c, m, want);
+}
+
+// Whether the N operations at M are row I, a load, store, gather or scatter. A gather has its mask's move to k7 before it, and a load or store
+// may be without a mask that has every lane. No symbol is ever in the address, since the operation is where that would be.
+static bool wf_b2v_vec_access_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m, uint32_t n)
+{
+    const WfOptInst* const ins = &c->fn->insts[i];
+    const uint32_t none = BUSTER_WF_IR_VAL_NONE;
+    const bool loads = ins->op == WF_IR_OP_VEC_LOAD;
+    const bool stores = ins->op == WF_IR_OP_VEC_STORE;
+    const bool gathers = ins->op == WF_IR_OP_VEC_GATHER;
+    const uint32_t mask = loads ? ins->op1 : stores ? ins->op2 : none;
+    const uint8_t w = wf_b2_type_width(loads || gathers ? ins->ty : wf_b2v_val_ty(c, stores ? ins->op1 : ins->op2));
+    WfOptMop at = m[n - 1u];
+    const uint32_t base = wf_b2v_val(c, at.v_src0);
+    const uint32_t index = loads ? wf_b2v_val(c, at.v_src1) : none;
+    WfOptMop want = wf_b2v_want(WF_MOP2_VEC, w, loads || gathers ? i : none, base, loads ? index : ins->op1, mask != none || gathers ? mask : ins->op2);
+    want.flags = BUSTER_WF_VMOP_F_HAS_MEM | (at.flags & BUSTER_WF_VMOP_F_MEM_FRAME);
+    want.disp = at.disp;
+    want.aux = wf_ir_aux_lo(c->fn->aux[i].imm_u64);
+    want.cc_scale = loads ? wf_b2_pack_cc_scale(0u, wf_b2_unpack_scale(at.cc_scale), false) : stores ? 0u : wf_b2_type_width(wf_b2v_val_ty(c, ins->op1));
+    if (mask != none && wf_b2v_val(c, at.v_src2) == none && wf_b2v_every_lane(c, mask, w / wf_ir_vec_lanes[wf_ir_vec_what(want.aux)]))
+    {
+        want.v_src2 = none;
+    }
+    const bool same = n == (gathers ? 2u : 1u) && wf_b2v_same(c, &at, want);
+    at.cc_scale = loads ? at.cc_scale : 0u;
+    return same && wf_b2v_address(c, &at, ins->op0, base, index) && (!gathers || wf_b2v_is_mask_in(c, m, ins->op2));
 }
 
 // Whether M sets the flags for condition row COND, and the condition code *CC under which COND holds after it. COND in a
@@ -1476,7 +1533,7 @@ static bool wf_b2v_frame_address(const WfB2vCtx* c, uint32_t ptr, int32_t* disp)
 static bool wf_b2v_absorbs_aggregate(const WfB2vCtx* c, uint32_t b, uint32_t i, uint32_t v)
 {
     const WfOptFunc* const fn = c->fn;
-    return v < fn->inst_count && fn->insts[v].op == WF_IR_OP_AGG_LOAD && !wf_b2v_is_volatile_load(&fn->insts[v]) && c->inst_bb[v] == b && v < i &&
+    return v < fn->inst_count && fn->insts[v].op == WF_IR_OP_AGG_LOAD && !wf_b2v_is_volatile_read(&fn->insts[v]) && c->inst_bb[v] == b && v < i &&
            c->use_cnt[v] == 1u && c->mem_epoch[v] == c->mem_epoch[i];
 }
 
@@ -1508,7 +1565,7 @@ static uint32_t wf_b2v_landing(const WfB2vCtx* c, uint32_t b, uint32_t v, uint8_
     {
         const WfOptInst* const row = &fn->insts[j];
         uint32_t operand = BUSTER_WF_IR_VAL_NONE;
-        const bool reads = row->op == WF_IR_OP_LOAD || row->op == WF_IR_OP_AGG_LOAD || row->op == WF_IR_OP_LOAD_ALIGNED_PAGE;
+        const bool reads = row->op == WF_IR_OP_LOAD || row->op == WF_IR_OP_AGG_LOAD || row->op == WF_IR_OP_LOAD_ALIGNED_PAGE || row->op == WF_IR_OP_VEC_LOAD || row->op == WF_IR_OP_VEC_GATHER;
         ok = param || !(reads || wf_b2v_is_barrier(row));
         for (uint32_t k = 0u; param && ok && wf_b2v_operand(fn, j, k, &operand); k += 1u)
         {
@@ -1674,6 +1731,33 @@ static bool wf_b2v_call_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfO
     return ok;
 }
 
+// The N operations of a system call's row: its number and arguments in order, in the registers that the kernel reads them from (Linux,
+// syscall(2)), and the instruction, which has its result in rax.
+static bool wf_b2v_syscall_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m, uint32_t n)
+{
+    static const uint8_t regs[7] = { BUSTER_WF_B2_GPR_RAX, BUSTER_WF_B2_GPR_RDI, BUSTER_WF_B2_GPR_RSI, BUSTER_WF_B2_GPR_RDX,
+                                     BUSTER_WF_B2_GPR_R10, BUSTER_WF_B2_GPR_R8,  BUSTER_WF_B2_GPR_R9 };
+    const WfOptFunc* const fn = c->fn;
+    const uint32_t none = BUSTER_WF_IR_VAL_NONE;
+    const uint32_t off = wf_ir_aux_lo(fn->aux[i].imm_u64);
+    const uint32_t args = wf_ir_aux_hi(fn->aux[i].imm_u64);
+    bool ok = args <= 7u && n == args + 1u;
+    for (uint32_t k = 0u; k < args && ok; k += 1u)
+    {
+        const uint32_t v = fn->call_args[off + k];
+        WfOptMop want = wf_b2v_want(WF_MOP2_ARG_MOV, 8u, none, v, none, none);
+        want.cc_scale = regs[k];
+        ok = wf_b2v_val_ty(c, v) == WF_IR_TY_I64 && wf_b2v_same(c, &m[k], want);
+    }
+    if (ok)
+    {
+        WfOptMop want = wf_b2v_want(WF_MOP2_CALL_REL, 8u, i, none, none, none);
+        want.cc_scale = BUSTER_WF_B2_CALL_KERNEL;
+        ok = wf_b2v_same(c, &m[args], want);
+    }
+    return ok;
+}
+
 // A copy or a fill of memory. An aggregate's value is the address of a copy in the frame; a load that only a store reads,
 // with no write to memory between the two, may copy straight to where the store does. A store may have its place in the frame.
 static bool wf_b2v_memory_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfOptMop* m, uint32_t n)
@@ -1805,11 +1889,14 @@ static bool wf_b2v_direct_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m)
     const uint32_t s0 = f.operands > 0u ? ins->op0 : none;
     const uint32_t s1 = f.operands > 1u ? ins->op1 : none;
     const uint32_t s2 = f.operands > 2u ? ins->op2 : none;
-    WfOptMop want = wf_b2v_want(f.mop, wf_b2_type_width(ins->ty), ins->ty != WF_IR_TY_VOID ? i : none, s0, s1, s2);
+    // An update has its old value for a result only where a row reads it.
+    const bool result = ins->ty != WF_IR_TY_VOID && (ins->op != WF_IR_OP_ATOMIC_RMW || c->use_cnt[i] != 0u);
+    WfOptMop want = wf_b2v_want(f.mop, wf_b2_type_width(ins->ty), result ? i : none, s0, s1, s2);
     want.width = ins->op == WF_IR_OP_ATOMIC_STORE ? wf_b2_type_width(wf_b2v_val_ty(c, ins->op1)) : want.width; // it has no result
     want.aux = f.takes_aux != 0u ? wf_ir_aux_lo(c->fn->aux[i].imm_u64) : 0u;
     const uint8_t from = f.operands > 0u ? wf_b2v_val_ty(c, ins->op0) : (uint8_t)WF_IR_TY_VOID;
-    want.cc_scale = f.takes_from != 0u || (ins->op == WF_IR_OP_VEC_BIN && wf_ir_type_is_mask(from)) ? wf_b2_type_width(from) : 0u;
+    const bool by_mask = ins->op == WF_IR_OP_VEC_BIN && wf_ir_type_is_mask(wf_b2v_val_ty(c, ins->op1)); // mask logic, compress and expand
+    want.cc_scale = f.takes_from != 0u || by_mask ? wf_b2_type_width(from) : 0u;
     if (ins->op == WF_IR_OP_VEC_CMP && wf_b2v_val(c, m->v_src2) == none && wf_b2v_every_lane(c, s2, wf_b2_type_width(from) / wf_ir_vec_lanes[wf_ir_vec_what(want.aux)]))
     {
         want.v_src2 = none;
@@ -1834,7 +1921,11 @@ static bool wf_b2v_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfOptMop
     const WfOptMop* const last = &m[n - 1u];
     uint8_t cc = 0u;
     bool ok = false;
-    if (wf_b2v_is_call(op))
+    if (op == WF_IR_OP_SYSCALL)
+    {
+        ok = wf_b2v_syscall_row(c, i, m, n);
+    }
+    else if (wf_b2v_is_call(op))
     {
         ok = wf_b2v_call_row(c, b, i, m, n);
     }
@@ -1874,9 +1965,17 @@ static bool wf_b2v_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfOptMop
         want.cc_scale = cc;
         ok = ok && wf_b2v_same(c, last, want);
     }
+    else if (op == WF_IR_OP_VEC_LOAD || op == WF_IR_OP_VEC_STORE || op == WF_IR_OP_VEC_GATHER || op == WF_IR_OP_VEC_SCATTER)
+    {
+        ok = wf_b2v_vec_access_row(c, i, m, n);
+    }
     else if (n != 1u)
     {
         ok = false;
+    }
+    else if (op == WF_IR_OP_VEC_MASK)
+    {
+        ok = wf_b2v_is_mask_in(c, m, ins->op0);
     }
     else if (wf_b2v_is_remat(fn, i))
     {
@@ -2306,7 +2405,7 @@ struct WfB2vState
 static bool wf_b2v_allocatable(uint8_t r)
 {
     return wf_b2_reg_rclass(r) != WF_B2_RC_NONE && r != BUSTER_WF_B2_GPR_RSP && r != BUSTER_WF_B2_GPR_RBP &&
-           r != BUSTER_WF_B2_KMASK_BASE && r != BUSTER_WF_B2_KMASK_BASE + 7u;
+           r != BUSTER_WF_B2_KMASK_BASE && r != BUSTER_WF_B2_KMASK_IN;
 }
 
 // Whether a move of WIDTH bytes may name register R. Only instructions on more than 16 bytes are encoded with xmm16 to xmm31.
@@ -2381,7 +2480,7 @@ static bool wf_b2v_mop_commutes(uint8_t op)
 static bool wf_b2v_folds_slot(uint8_t op)
 {
     return wf_b2v_mop_commutes(op) || op == WF_MOP2_SUB_RR || op == WF_MOP2_FSUB_RR || op == WF_MOP2_FDIV_RR ||
-           op == WF_MOP2_CMP_RR || op == WF_MOP2_UCOMIS_RR || op == WF_MOP2_CMOVCC;
+           op == WF_MOP2_CMP_RR || op == WF_MOP2_UCOMIS_RR || op == WF_MOP2_CMOVCC || op == WF_MOP2_MASK_IN;
 }
 
 static bool wf_b2v_is_div(uint8_t op)
@@ -2571,6 +2670,32 @@ static const char* wf_b2v_arg_source(const WfB2vCtx* c, const WfOptMop* m, const
     return bad;
 }
 
+// Follows k7 through M. A MASK_IN leaves the mask there that the IR gives M's row; a gather or scatter asks for its own and clears it. No
+// other operation can name k7. A gather clears its result first, so that must not be in its index's register.
+static const char* wf_b2v_follow_k7(const WfB2vCtx* c, const WfOptMop* m, const WfOptPhysMop* pm, WfB2vState* st)
+{
+    const uint8_t shape = m->op == WF_MOP2_VEC ? wf_ir_vec_shapes[wf_ir_vec_what(m->aux)] : (uint8_t)WF_VEC_SHAPE_COUNT;
+    const char* bad = NULL;
+    if (m->op == WF_MOP2_MASK_IN)
+    {
+        st->reg[BUSTER_WF_B2_KMASK_IN] = wf_b2v_lanes_of(c, m->ir_id);
+    }
+    else if (shape == WF_VEC_SHAPE_GATHER || shape == WF_VEC_SHAPE_SCATTER)
+    {
+        const uint32_t mask = wf_b2v_lanes_of(c, m->ir_id);
+        if (mask == BUSTER_WF_IR_VAL_NONE || st->reg[BUSTER_WF_B2_KMASK_IN] != mask)
+        {
+            bad = "gather or scatter without its mask in k7";
+        }
+        else if (shape == WF_VEC_SHAPE_GATHER && pm->dst_reg == pm->src1_reg)
+        {
+            bad = "gather into its index's register";
+        }
+        st->reg[BUSTER_WF_B2_KMASK_IN] = BUSTER_WF_IR_VAL_NONE;
+    }
+    return bad;
+}
+
 // Whether M may stand in for the address a selected operation reads from its spill slot: a call's or a jump's target or
 // a switch's index, when no register was free to reload it.
 static bool wf_b2v_reads_slot(uint8_t op)
@@ -2651,6 +2776,10 @@ static const char* wf_b2v_step_selected(const WfB2vCtx* c, const WfOptMop* m, co
     if (bad == NULL)
     {
         bad = wf_b2v_fixed_regs(c, m, pm);
+    }
+    if (bad == NULL)
+    {
+        bad = wf_b2v_follow_k7(c, m, pm, st);
     }
     if (bad == NULL)
     {

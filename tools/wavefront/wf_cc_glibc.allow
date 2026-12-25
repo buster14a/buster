@@ -11,8 +11,6 @@ stderr
 snprintf
 fprintf
 fwrite
-strtod
-strtold
 strtoul
 time
 localtime_r
@@ -22,7 +20,6 @@ realloc
 free
 pthread_create
 pthread_join
-strtof128
 # libgcc's binary128 soft-float routines, which fold and convert __float128 constants (#5600). They are libgcc's, not
 # glibc's, and use no glibc state, so they need no gate.
 __addtf3

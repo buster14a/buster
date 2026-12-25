@@ -1384,6 +1384,8 @@ static void wf_ke_bzhi(WfEmit* e, uint8_t width, uint8_t dst, uint8_t src, uint8
     wf_ke_raw(e, 0xC4u | (first << 8) | (second << 16) | (UINT64_C(0xF5) << 24) | (modrm << 32), 5u);
 }
 
+static void wf_ke_thread_pointer(WfEmit* e, uint8_t dst);
+
 // An instruction that C has no operator for.
 static void wf_ke_x86(WfEmit* e, WfOptPhysMop m)
 {
@@ -1423,6 +1425,17 @@ static void wf_ke_x86(WfEmit* e, WfOptPhysMop m)
         }
         case WF_X86_KEEP:
             break;
+        case WF_X86_FS0:
+            e->raw_regs |= UINT32_C(1) << m.dst_reg;
+            wf_ke_thread_pointer(e, m.dst_reg);
+            break;
+        case WF_X86_SQRT:
+            wf_ke_between(e, w == 4u ? 0xF3u : 0xF2u, 0x51u, 4u, m.dst_reg - BUSTER_WF_B2_XMM_BASE, m.src0_reg - BUSTER_WF_B2_XMM_BASE);
+            break;
+        case WF_X86_CVTSS2SI:
+        case WF_X86_CVTSD2SI:
+            wf_ke_between(e, m.imm32 == WF_X86_CVTSS2SI ? 0xF3u : 0xF2u, 0x2Du, 8u, m.dst_reg, m.src0_reg - BUSTER_WF_B2_XMM_BASE);
+            break;
         case WF_X86_CPUID:
         case WF_X86_XGETBV:
         case WF_X86_CMPXCHG16B:
@@ -1430,6 +1443,8 @@ static void wf_ke_x86(WfEmit* e, WfOptPhysMop m)
         case WF_X86_VPCMPUB:
         case WF_X86_VPERMI2B:
         case WF_X86_VMOVDQU8:
+        case WF_X86_PAUSE:
+        case WF_X86_HLT:
         case WF_X86_COUNT:
             wf_ke_refuse(e, "an instruction that the scalar path doesn't have");
             break;
@@ -1490,13 +1505,73 @@ static BUSTER_B2_OUTLINE void wf_ke_mask_const(WfEmit* e, uint8_t reg, uint64_t 
     }
 }
 
+// k7 = the mask of the gather or scatter behind it: a constant, one in its spill slot, or a register.
+static BUSTER_B2_OUTLINE void wf_ke_mask_in(WfEmit* e, WfOptPhysMop m)
+{
+    const uint8_t k7 = BUSTER_WF_B2_KMASK_IN;
+    if ((m.flags & BUSTER_WF_PMOP_F_HAS_IMM) != 0u)
+    {
+        wf_ke_mask_const(e, k7, wf_ir_aux_pack((uint32_t)m.disp, (uint32_t)m.imm32), m.width);
+    }
+    else if ((m.flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u)
+    {
+        const WfEmitAt slot = wf_ke_slot(e, m.disp);
+        wf_ke_load(e, m.width, k7, slot.base, slot.disp);
+    }
+    else
+    {
+        wf_ke_move(e, k7, m.src1_reg, m.width);
+    }
+}
+
+// The bits of cc_scale for lane mask REG, or none for no mask.
+static uint8_t wf_ke_lanes(WfEmit* e, uint8_t reg)
+{
+    if (reg != BUSTER_WF_EMIT_NONE && (!wf_ke_is_mask(reg) || reg == BUSTER_WF_B2_KMASK_BASE))
+    {
+        wf_ke_refuse(e, "a lane mask in a register that can't be one");
+    }
+    return reg != BUSTER_WF_EMIT_NONE ? (uint8_t)((reg - BUSTER_WF_B2_KMASK_BASE) & BUSTER_WF_VI_CS_MASK) : 0u;
+}
+
+// Vector operation WHAT on memory: one instruction, and for a gather the zeros that it leaves in the other lanes. Its length is that of the longer
+// one of the index and the data. A place in the frame gets rbp as its base, since an index can stand beside a register alone.
+static BUSTER_B2_OUTLINE void wf_ke_vec_access(WfEmit* e, uint32_t what, WfOptPhysMop m)
+{
+    const uint8_t shape = wf_ir_vec_shapes[what];
+    const uint32_t vi = wf_vi_of_vec[what];
+    const bool indexed = shape == WF_VEC_SHAPE_GATHER || shape == WF_VEC_SHAPE_SCATTER;
+    const bool frame = (m.flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u;
+    const uint8_t mask = indexed ? (uint8_t)BUSTER_WF_B2_KMASK_IN : m.idx_reg;
+    const uint8_t scale = indexed ? (uint8_t)(wf_ir_vec_imm((uint32_t)m.imm32) << 4) : (uint8_t)(m.cc_scale & BUSTER_WF_VI_CS_SCALE);
+    if (shape == WF_VEC_SHAPE_GATHER)
+    {
+        if (m.dst_reg == m.src1_reg)
+        {
+            wf_ke_refuse(e, "a gather into its index's register");
+        }
+        wf_ke_vector(e, WF_VI_XOR_D, 16u, m.dst_reg, m.dst_reg, m.dst_reg);
+    }
+    m.op = wf_vi_op(vi);
+    m.width = indexed && m.cc_scale > m.width ? m.cc_scale : m.width;
+    m.cc_scale = (uint8_t)(wf_vi_cs(vi) | scale | wf_ke_lanes(e, mask) | (shape == WF_VEC_SHAPE_LOAD && mask != BUSTER_WF_EMIT_NONE ? BUSTER_WF_VI_CS_ZERO : 0u));
+    m.src0_reg = frame ? (uint8_t)BUSTER_WF_EMIT_RBP : m.src0_reg;
+    m.disp = frame ? m.disp - e->bias : m.disp;
+    m.idx_reg = shape == WF_VEC_SHAPE_STORE ? m.src1_reg : shape == WF_VEC_SHAPE_SCATTER ? m.idx_reg : (uint8_t)BUSTER_WF_EMIT_NONE;
+    m.src1_reg = shape == WF_VEC_SHAPE_STORE ? (uint8_t)BUSTER_WF_EMIT_NONE : m.src1_reg;
+    m.flags = BUSTER_WF_PMOP_F_HAS_MEM;
+    m.imm32 = 0;
+    wf_ke_push(e, m);
+}
+
 // Vector operation WHAT with a mask, one instruction. cc_scale has the first operand's bytes. A mask gets another size by a move of that:
 // whatever writes a mask register clears the bits above, so those above a smaller mask are 0 already.
 static BUSTER_B2_OUTLINE void wf_ke_vec_mask(WfEmit* e, uint32_t what, WfOptPhysMop m)
 {
     const uint8_t shape = wf_ir_vec_shapes[what];
     const uint8_t from = m.cc_scale;
-    const uint8_t mask = m.idx_reg;
+    const bool packs = shape == WF_VEC_SHAPE_PACK;
+    const uint8_t mask = packs ? m.src1_reg : m.idx_reg;
     uint32_t vi = wf_vi_of_vec[what];
     if (shape == WF_VEC_SHAPE_CMP)
     {
@@ -1508,12 +1583,12 @@ static BUSTER_B2_OUTLINE void wf_ke_vec_mask(WfEmit* e, uint32_t what, WfOptPhys
         vi = WF_VI_K_ORTEST;
         m.src1_reg = m.src0_reg;
     }
-    if (mask != BUSTER_WF_EMIT_NONE && (!wf_ke_is_mask(mask) || mask == BUSTER_WF_B2_KMASK_BASE))
+    else if (packs)
     {
-        wf_ke_refuse(e, "a lane mask in a register that can't be one");
+        m.src1_reg = BUSTER_WF_EMIT_NONE;
     }
     m.op = wf_vi_op(vi);
-    m.cc_scale = (uint8_t)(wf_vi_cs(vi) | (mask != BUSTER_WF_EMIT_NONE ? mask - BUSTER_WF_B2_KMASK_BASE : 0u));
+    m.cc_scale = (uint8_t)(wf_vi_cs(vi) | wf_ke_lanes(e, mask) | (packs ? BUSTER_WF_VI_CS_ZERO : 0u));
     m.idx_reg = BUSTER_WF_EMIT_NONE;
     m.flags = 0u;
     m.disp = wf_ir_vec_last_imm(what) != 0u ? (int32_t)wf_ir_vec_imm((uint32_t)m.imm32) : 0;
@@ -1532,6 +1607,10 @@ static void wf_ke_vec(WfEmit* e, WfOptPhysMop m)
     if (what >= WF_VEC_COUNT)
     {
         wf_ke_refuse(e, "an unknown vector operation");
+    }
+    else if (wf_ir_vec_is_memory(what))
+    {
+        wf_ke_vec_access(e, what, m);
     }
     else if (sse == 0u && wf_ir_vec_shapes[what] >= WF_VEC_SHAPE_CMP)
     {
@@ -1688,18 +1767,27 @@ static void wf_ke_rmw(WfEmit* e, WfOptPhysMop m)
         [WF_IR_RMW_AND] = WF_MOP2_AND_RR, [WF_IR_RMW_OR] = WF_MOP2_OR_RR,
         [WF_IR_RMW_XOR] = WF_MOP2_XOR_RR, [WF_IR_RMW_NAND] = WF_MOP2_AND_RR,
     };
+    // What `lock` takes with a register, for a result that nobody reads: the operands stay where they are.
+    static const uint8_t plain[WF_IR_RMW_COUNT] = {
+        [WF_IR_RMW_ADD] = 0x01u, [WF_IR_RMW_SUB] = 0x29u, [WF_IR_RMW_AND] = 0x21u, [WF_IR_RMW_OR] = 0x09u, [WF_IR_RMW_XOR] = 0x31u,
+    };
     const uint32_t kind = (uint32_t)m.imm32;
     const uint8_t w = m.width;
     const uint8_t at = BUSTER_WF_B2_GPR_R8;
     const uint8_t value = BUSTER_WF_B2_GPR_R9;
     const uint8_t next = BUSTER_WF_B2_GPR_R10;
+    const bool unread = m.dst_reg == BUSTER_WF_EMIT_NONE && kind < WF_IR_RMW_COUNT && plain[kind] != 0u;
     uint8_t old = value;
     WfEmitCopies c;
     wf_ke_copies_init(&c);
-    c.from[at] = m.src0_reg;
-    c.from[value] = m.src1_reg;
+    c.from[at] = unread ? (uint8_t)BUSTER_WF_EMIT_NONE : m.src0_reg;
+    c.from[value] = unread ? (uint8_t)BUSTER_WF_EMIT_NONE : m.src1_reg;
     wf_ke_copies(e, &c);
-    if (kind == WF_IR_RMW_XCHG)
+    if (unread)
+    {
+        wf_ke_locked(e, wf_ke_opcode(0u, plain[kind], w), 1u, m.src1_reg, m.src0_reg, w);
+    }
+    else if (kind == WF_IR_RMW_XCHG)
     {
         wf_ke_on_memory(e, 0u, wf_ke_opcode(0u, 0x87u, w), 1u, value, at, w); // xchg locks by itself
     }
@@ -2683,7 +2771,7 @@ static const uint8_t wf_ke_special[128] __attribute__((aligned(64))) = {
     [WF_MOP2_VEXTRACT] = BUSTER_WF_EMIT_X,     [WF_MOP2_VINSERT] = BUSTER_WF_EMIT_X,
     [WF_MOP2_MEMCPY] = BUSTER_WF_EMIT_X,       [WF_MOP2_MEMMOVE] = BUSTER_WF_EMIT_X,
     [WF_MOP2_MEMSET] = BUSTER_WF_EMIT_X,
-    [WF_MOP2_AGG_STORE] = BUSTER_WF_EMIT_X,    [WF_MOP2_ATOMIC_LOAD] = BUSTER_WF_EMIT_X,
+    [WF_MOP2_MASK_IN] = BUSTER_WF_EMIT_X,      [WF_MOP2_ATOMIC_LOAD] = BUSTER_WF_EMIT_X,
     [WF_MOP2_ATOMIC_STORE] = BUSTER_WF_EMIT_X, [WF_MOP2_ATOMIC_RMW] = BUSTER_WF_EMIT_X,
     [WF_MOP2_ATOMIC_CAS] = BUSTER_WF_EMIT_X,   [WF_MOP2_FENCE] = BUSTER_WF_EMIT_X,
     [WF_MOP2_CALL_REL] = BUSTER_WF_EMIT_X,     [WF_MOP2_CALL_IND] = BUSTER_WF_EMIT_X,
@@ -2752,7 +2840,13 @@ static uint32_t wf_ke_one(WfEmit* e, const WfOptPhysMop* ops, uint32_t i, uint32
         case WF_MOP2_NOP:
         case WF_MOP2_MOV_UNDEF:
         case WF_MOP2_VA_END:
-        case WF_MOP2_INLINE_ASM: // the empty template
+            break;
+        case WF_MOP2_INLINE_ASM:
+            if (m.imm32 != 0)
+            {
+                const bool pause = m.imm32 == WF_X86_PAUSE;
+                wf_ke_raw(e, pause ? 0x90F3u : 0xF4u, pause ? 2u : 1u);
+            }
             break;
         case WF_MOP2_MOV_RI32:
         case WF_MOP2_MOV_RI64:
@@ -2877,6 +2971,9 @@ static uint32_t wf_ke_one(WfEmit* e, const WfOptPhysMop* ops, uint32_t i, uint32
         case WF_MOP2_VEC:
             wf_ke_vec(e, m);
             break;
+        case WF_MOP2_MASK_IN:
+            wf_ke_mask_in(e, m);
+            break;
         case WF_MOP2_I128_MAKE:
             wf_ke_join(e, m.dst_reg, m.src0_reg, m.src1_reg, -(int32_t)e->scratch);
             break;
@@ -2902,7 +2999,15 @@ static uint32_t wf_ke_one(WfEmit* e, const WfOptPhysMop* ops, uint32_t i, uint32
                 wf_ke_move(e, BUSTER_WF_B2_GPR_R11, m.src0_reg, 8u);
                 e->callee = BUSTER_WF_B2_GPR_R11;
             }
-            wf_ke_call_op(e, m);
+            if ((m.cc_scale & BUSTER_WF_B2_CALL_KERNEL) != 0u)
+            {
+                // Its operands are in their registers, and K-RA has the result in rax. The kernel keeps the vector registers whole.
+                wf_ke_raw(e, 0x050Fu, 2u);
+            }
+            else
+            {
+                wf_ke_call_op(e, m);
+            }
             break;
         case WF_MOP2_RET:
             wf_ke_return(e, m);

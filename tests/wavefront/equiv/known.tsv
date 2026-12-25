@@ -112,7 +112,7 @@ lua/luac	opt	pmain	order	argument 1 of fprintf: what is read around a call
 lua/lundump	opt	loadProtos	order	it calls luaS_createlngstrobj where clang's code calls luaC_barrier_: what is read around a call
 lua/lundump	both	symbol table	differs	#6319: a call that never runs
 lua/lundump	cc	loadProtos	order	argument 1 of luaC_barrier_: what is read around a call
-musl/__stack_chk_fail	both	__init_ssp	order	memory at the end: what is read around a call
+musl/__stack_chk_fail	cc	__init_ssp	order	memory at the end: what is read around a call
 musl/__tz	both	do_tzset	order	argument 2 of strcmp: what is read around a call
 musl/aio	both	io_thread_func	order	it calls _pthread_cleanup_pop where clang's code calls ___errno_location: what is read around a call
 musl/atoi	cc	symbol table	differs	#6319: a call that never runs
@@ -124,8 +124,9 @@ musl/duplocale	both	__duplocale	order	memory at the end: what is read around a c
 musl/duplocale	both	duplocale	order	memory at the end: what is read around a call or store
 musl/finite	cc	symbol table	differs	#6319: a call that never runs
 musl/finitef	cc	symbol table	differs	#6319: a call that never runs
+musl/fma	opt	a_clz_64	differs	what bsf and bsr leave of a zero, which is open
 musl/forkpty	both	forkpty	order	argument 1 of close: what is read around a call
-musl/ftrylockfile	both	__unlist_locked_file	order	memory at the end: what is read around a call
+musl/ftrylockfile	cc	__unlist_locked_file	order	memory at the end: what is read around a call
 musl/hsearch	both	resize	order	it writes 8 bytes that clang's code doesn't: what is read around a call
 musl/inet_pton	cc	symbol table	differs	#6319: a call that never runs
 musl/isalnum	cc	symbol table	differs	#6319: a call that never runs
@@ -134,7 +135,7 @@ musl/lio_listio	cc	notify_signal	order	memory at the call of syscall: what is re
 musl/lio_listio	opt	wait_thread	order	memory at the call of syscall: what is read around a call
 musl/lockf	both	lockf	order	it calls ___errno_location, and clang's code calls nothing more: what is read around a call
 musl/mq_notify	both	mq_notify	order	memory at the end: what is read around a call
-musl/pthread_create	both	__do_cleanup_pop	order	memory at the end: what is read around a call
+musl/pthread_create	cc	__do_cleanup_pop	order	memory at the end: what is read around a call
 musl/random	cc	random	order	memory at the call of __unlock: what is read around a call
 musl/setrlimit	both	setrlimit	order	memory at the end: what is read around a call
 musl/strfmon	cc	symbol table	differs	#6319: a call that never runs
@@ -194,6 +195,10 @@ values/always_inline	cc	ai_borrowed	order	the result: what is read around a call
 values/always_inline_needed	cc	fact	differs	clang writes out one more level of a recursion
 values/always_inline_needed	cc	odd	differs	clang writes out one more level of a recursion
 values/always_inline_needed	cc	ai_borrowed	order	the result: what is read around a call
+values/asm_atomics	opt	plain_ctz	differs	what bsf and bsr leave of a zero, which is open
+values/asm_atomics	opt	plain_ctz_int	differs	what bsf and bsr leave of a zero, which is open
+values/asm_atomics	opt	plain_clz	differs	what bsf and bsr leave of a zero, which is open
+values/asm_atomics	opt	plain_log2	differs	what bsf and bsr leave of a zero, which is open
 values/atomic_paths	both	calls_add_b_copied	differs	clang makes 1 of a byte that is neither 0 nor 1 before it compares, but a _Bool has no such byte
 values/atomic_paths	both	calls_post_b_copied	differs	clang writes an exchange for ++ of a _Bool, and ours a compare and exchange that is tried until it works
 values/atomic_paths	both	update_add_b_*11	differs	clang makes 1 of a byte that is neither 0 nor 1 before it compares, but a _Bool has no such byte
@@ -213,6 +218,7 @@ values/elvis_wide	cc	u_s_memory	order	memory at the end: what is read around a c
 values/empty_asm	cc	ea_keep_kept_int_alternatives	order	it writes 4 bytes that clang's code doesn't: what is read around a call
 values/expr_types	cc	fr	order	overlap: return st; only if the result's place partly overlaps it, which the ABI rules out
 values/float128_gnu	both	-	refused	clang has no _Float128 on this target
+values/for_extension_gnu	both	-	refused	clang refuses GNU C that ours take
 values/fn_declarators	both	functions	order	memory at the call of variadic: what is read around a call
 values/fn_declarators	both	locals	order	the function called: what is read around a call
 values/fn_declarators	both	objects	order	the function called: what is read around a call
@@ -241,4 +247,10 @@ values/transparent_union	opt	floats	differs	clang converts a number to a transpa
 values/value_type	both	atomic_bool_*69	order	a _Bool holds 0 or 1, which clang's code doesn't check for an _Atomic one
 values/value_type	both	atomic_bool_updated_*26	differs	clang makes 1 of a byte that is neither 0 nor 1 before it compares, but a _Bool has no such byte
 values/vector_cast	both	symbol table	differs	clang converts constants to binary128 when it compiles, and our code when it runs
-values/x86_builtins	cc	xb_converted	differs	#5996: __builtin_popcountll takes a short as 32 bits
+values/volatile_unused	cc	vu_address	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
+values/volatile_unused	cc	vu_array_name	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
+values/volatile_unused	cc	vu_cast_plain_members	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
+values/volatile_unused	cc	vu_cast_pointer_away	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
+values/volatile_unused	cc	vu_cast_pointer_void	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
+values/volatile_unused	cc	vu_member_plain	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
+values/volatile_unused	cc	vu_plain	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile

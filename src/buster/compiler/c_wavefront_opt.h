@@ -366,6 +366,7 @@ struct WfOptUnitStore
     bool tok_owned;
     bool tok_tail_dirty;
     bool always_inline; // a function of the unit is: there is something to inline (c_wavefront_opt_inline.c)
+    bool weak_in_body;  // a body may have a declaration that makes its symbol weak, which is read after code that uses it (#6106)
 
     WfOptFnDesc* fns;
     uint32_t fn_count;
