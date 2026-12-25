@@ -553,6 +553,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "fold_reloc", true },
     { "for_scope", true },
     { "func_name", true },
+    { "function_name_sum", true },
     { "function_step", true },
     { "generic_arms", true },
     { "generic_const", true },
@@ -1345,7 +1346,7 @@ static const WfVlRow wf_vl_atomic[] = {
     { "_Atomic long atm_a; void atm_f(void) { atm_a /= (long double)2; }", NULL, false },
     { "_Atomic double atm_a; void atm_f(void) { atm_a += (long double)2; }", NULL, false },
     { "_Atomic float atm_a; void atm_f(void) { atm_a *= (__int128)2; }", NULL, false },
-    { "_Atomic double atm_a; void atm_f(void) { atm_a %= 2; }", NULL, false },
+    { "_Atomic double atm_a; void atm_f(void) { atm_a %= 2; }", "'%', a shift or a bitwise operator on a floating value", false },
 };
 
 static const char* const wf_vl_splices[] = {
@@ -2557,10 +2558,10 @@ static const WfVlGroup wf_vl_groups[] = {
     { "vector_div", BUSTER_WF_VL_ROWS(wf_vl_vector), .clang = WF_VL_CLANG_ACCEPTS },
     { "vector_div, invalid", BUSTER_WF_VL_ROWS(wf_vl_vector_invalid), .clang = WF_VL_CLANG_UNASKED },
     // Atomic compound assignment computes in an integer of at most 64 bits, float or double: a long double or
-    // wider-than-64-bit operand, and an operator C does not allow on a floating operand, is refused instead of silently
-    // running through the other emitters.
+    // wider-than-64-bit operand is refused instead of silently running through the other emitters. C has no `%=` for a
+    // floating operand.
     { "atomic_rmw", BUSTER_WF_VL_ROWS(wf_vl_atomic), .clang = WF_VL_CLANG_UNASKED,
-      .pattern = "atomic compound assignment with a long double, wider-than-64-bit or invalid operand is not supported" },
+      .pattern = "atomic compound assignment with a long double, wider-than-64-bit or invalid operand is not supported|on a floating value" },
     // A bit-field wider than its type (C17 6.7.2.1p4): the packed split load and store paths of #5558 shifted past 31 bits on
     // such a field (#5790, a libFuzzer finding).
     { "bf_wide", BUSTER_WF_VL_ROWS(wf_vl_bit_field), .pattern = "width of bit-field exceeds the width of its type" },
@@ -2992,6 +2993,8 @@ static void wf_vl_differentials(WfFx* fx)
     wf_vl_differential(fx, "align_edge", BUSTER_WF_VL_SOURCE(fx, "extra/align_edge.c"), BUSTER_WF_VL_SOURCE(fx, "extra/align_edge_main.c"), NULL, "-no-pie", "38\n");
     // Above 4 GB a function's address that was cut to 32 bits shows (#6169).
     wf_vl_differential(fx, "function_step", BUSTER_WF_VL_SOURCE(fx, "function_step.c"), BUSTER_WF_VL_SOURCE(fx, "function_step_main.c"), NULL, "-pie", NULL);
+    // Loaded above 4 GB, a function's address that was computed in 32 bits is wrong (#6169).
+    wf_vl_differential(fx, "function_name_sum, -pie", BUSTER_WF_VL_SOURCE(fx, "function_name_sum.c"), BUSTER_WF_VL_SOURCE(fx, "function_name_sum_main.c"), NULL, "-pie", "1 1 1\n");
     // The GNU alternate keyword is mode-sensitive (#5588): strict C17 keeps `asm` an identifier while __asm__ stays available, and
     // GNU modes still accept `asm` barriers and renames.
     wf_vl_differential(fx, "asm_ident", BUSTER_WF_VL_SOURCE(fx, "asm_ident.c"), BUSTER_WF_VL_SOURCE(fx, "asm_ident_main.c"), "-std=c17", "-pthread", NULL);

@@ -319,6 +319,9 @@ Part of [the wavefront guide](wavefront.md).
   `f` is a `float`. An integer initializer must be read whole, and so must an enumerator's value begin with
   something the evaluator reads (`wf_const_is_missing`). So `(int){3}`, `__builtin_nanf("")` and the value of
   a `const` object, which clang and gcc fold there, are refused, not 0.
+- `function_name_sum.c` ([#6169](https://github.com/buster14a/buster/issues/6169)): a function's name plus a count that is 0
+  at run time is the function's address, for functions that return a `double` and an `int`. The `values` suite links it with
+  `-pie`, too: below 4 GB a sum that was cut to 32 bits doesn't show.
 - `generic_arms.c` ([#6288](https://github.com/buster14a/buster/issues/6288)): `_Generic` with compound literals,
   statement expressions and struct types in its operand and its arms. A comma or a colon inside of a group ends no arm,
   and what follows a compound literal belongs to it: `int: (int[]){ 8, 9 }[1]`.

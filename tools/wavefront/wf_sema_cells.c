@@ -1397,13 +1397,15 @@ static const SemaPlace sema_evaluates_places[] = {
 // values and the rest of the program. `convert` has every form in the places where most conversions stand, and `into`
 // the forms that are plain objects in the others.
 
-#define BUSTER_SEMA_CONVERT_HEAD "#include \"convert.h\"\n#define E(s) %R{}\n%1\n"
+#define BUSTER_SEMA_CONVERT_HEAD "#include \"convert.h\"\n#define E(s) %R{}\n%1\n#ifndef BEFORE\n#define BEFORE(s)\n#endif\n"
 #define BUSTER_SEMA_CONVERSION(destinations, body, rule)                                                                                                       \
-    "#define DESTINATIONS " destinations "\n#define F(s, d) static void s##_##d(void) { " body " }\nUNIT(" rule ")\n"
+    "#define DESTINATIONS " destinations "\n#define F(s, d) static void s##_##d(void) { BEFORE(s) " body " }\nUNIT(" rule ")\n"
 
-#define BUSTER_SEMA_SCALARS(e, values) { e, "#define SOURCES TYPES\n#define VALUES " values, NULL, NULL }
-#define BUSTER_SEMA_INTEGERS(e, values) { e, "#define SOURCES INTEGERS\n#define VALUES " values, NULL, NULL }
-#define BUSTER_SEMA_FIELDS(e, values) { e, "#define SOURCES FIELDS\n#define VALUES " values, NULL, NULL }
+// WHOLE is what of SOURCES is no floating type.
+#define BUSTER_SEMA_SCALARS(e, values) { e, "#define SOURCES TYPES\n#define WHOLE INTEGERS\n#define VALUES " values, NULL, NULL }
+#define BUSTER_SEMA_INTEGERS(e, values) { e, "#define SOURCES INTEGERS\n#define WHOLE INTEGERS\n#define VALUES " values, NULL, NULL }
+#define BUSTER_SEMA_FIELDS(e, values) { e, "#define SOURCES FIELDS\n#define WHOLE FIELDS\n#define VALUES " values, NULL, NULL }
+#define BUSTER_SEMA_OF_WHOLE "#undef SOURCES\n#define SOURCES WHOLE\n"
 
 static const SemaRow sema_convert_rows[] = {
     BUSTER_SEMA_SCALARS("g_##s", "ALL"),
@@ -1433,7 +1435,7 @@ static const SemaRow sema_convert_rows[] = {
     BUSTER_SEMA_INTEGERS("g_##s & t_##s", "ALL"),
     BUSTER_SEMA_INTEGERS("t_##s |= g_##s", "ALL"),
     BUSTER_SEMA_FIELDS("gb.s", "ALL"),
-    BUSTER_SEMA_FIELDS("-gb.s", "ALL"),
+    BUSTER_SEMA_FIELDS("-gb.s", "SUMS"),
     BUSTER_SEMA_FIELDS("~gb.s", "ALL"),
     BUSTER_SEMA_FIELDS("gb.s << 1", "DOUBLES"),
     BUSTER_SEMA_FIELDS("one ? gb.s : tb.s", "ALL"),
@@ -1446,22 +1448,58 @@ static const SemaRow sema_convert_rows[] = {
 
 static const SemaPlace sema_convert_places[] = {
     { "initializer", BUSTER_SEMA_CONVERSION("EACH", "d##_t v = E(s); O(&v, d##_z);", "CONVERTS") },
-    { "cast", BUSTER_SEMA_CONVERSION("EACH", "long double v = (d##_t)(E(s)); O(&v, 10);", "CONVERTS") },
+    { "cast", BUSTER_SEMA_CONVERSION("EACH_INTEGER", "ux_t v = (d##_t)(E(s)); O(&v, 16);", "CONVERTS") },
+    { "floating-cast", BUSTER_SEMA_CONVERSION("EACH_FLOATING", "long double v = (d##_t)(E(s)); O(&v, 10);", "CONVERTS") },
     { "argument", BUSTER_SEMA_CONVERSION("EACH", "take_##d(E(s));", "CONVERTS") },
-    { "returned", "#define DESTINATIONS EACH\n#define F(s, d) static d##_t s##_##d##_f(void) { return E(s); } static void s##_##d(void) { returned_##d(s##_##d##_f); }\nUNIT(CONVERTS)\n" },
+    { "returned", "#define DESTINATIONS EACH\n#define F(s, d) static d##_t s##_##d##_f(void) { BEFORE(s) return E(s); } static void s##_##d(void) { returned_##d(s##_##d##_f); }\nUNIT(CONVERTS)\n" },
     { "used", BUSTER_SEMA_CONVERSION("EACH_USE", "USE_##d(E(s))", "ANY") },
+    { "integer", BUSTER_SEMA_OF_WHOLE BUSTER_SEMA_CONVERSION("EACH_WHOLE_USE", "USE_##d(E(s))", "ANY") },
 };
 
 #define BUSTER_SEMA_INTO(sources, values, destinations, body, rule)                                                                                            \
     "#define SOURCES " sources "\n#define VALUES " values "\n" BUSTER_SEMA_CONVERSION(destinations, body, rule)
 #define BUSTER_SEMA_ASSIGNS(sources, values, destinations, operator, rule)                                                                                     \
     { operator, BUSTER_SEMA_INTO(sources, values, destinations, "d##_t v = h_##d; v " operator " E(s); O(&v, d##_z);", rule) }
-#define BUSTER_SEMA_OPERATES(values, operator) { operator, BUSTER_SEMA_INTO("SCALARS", values, "EACH", "long double v = E(s) " operator " h_##d; O(&v, 10);", "OPERATES") }
+// The operand on either side of an operator, whose OTHER side is h or its value as a literal. LOOK takes the result.
+#define BUSTER_SEMA_SIDES(look, operator, other) look "(E(s) " operator " " other ") " look "(" other " " operator " E(s)) "
+#define BUSTER_SEMA_SUMS(look, other) BUSTER_SEMA_SIDES(look, "+", other) BUSTER_SEMA_SIDES(look, "-", other)
+#define BUSTER_SEMA_PRODUCTS(look, other) BUSTER_SEMA_SIDES(look, "*", other) BUSTER_SEMA_SIDES(look, "/", other)
+#define BUSTER_SEMA_BITS(look, other) BUSTER_SEMA_SIDES(look, "&", other) BUSTER_SEMA_SIDES(look, "|", other) BUSTER_SEMA_SIDES(look, "^", other)
+#define BUSTER_SEMA_SHIFTS(look, other) BUSTER_SEMA_SIDES(look, "<<", other) BUSTER_SEMA_SIDES(look, ">>", other)
+#define BUSTER_SEMA_LESS(look, other) BUSTER_SEMA_SIDES(look, "<", other) BUSTER_SEMA_SIDES(look, ">", other)
+#define BUSTER_SEMA_NOT_MORE(look, other) BUSTER_SEMA_SIDES(look, "<=", other) BUSTER_SEMA_SIDES(look, ">=", other)
+#define BUSTER_SEMA_EQUAL(look, other) BUSTER_SEMA_SIDES(look, "==", other) BUSTER_SEMA_SIDES(look, "!=", other)
 
+// All 16 binary operators, in groups with one rule for the values, and small enough for one macro expansion of buster-wf-cc. The floating
+// groups take the pairs of integers along.
+#define BUSTER_SEMA_OPERATORS(kind, other)                                                                                                                     \
+    { "sums" kind, BUSTER_SEMA_INTO("WHOLE", "SUMS", "EACH_INTEGER", BUSTER_SEMA_SUMS("O_INTEGER", other), "ANY") },                                          \
+    { "products" kind,                                                                                                                                         \
+      BUSTER_SEMA_INTO("WHOLE", "PRODUCTS", "EACH_INTEGER", BUSTER_SEMA_PRODUCTS("O_INTEGER", other) BUSTER_SEMA_SIDES("O_INTEGER", "%%", other), "REMAINDERS") }, \
+    { "bits" kind, BUSTER_SEMA_INTO("WHOLE", "ALL", "EACH_INTEGER", BUSTER_SEMA_BITS("O_INTEGER", other), "ANY") },                                            \
+    { "shifts" kind, BUSTER_SEMA_INTO("WHOLE", "ALL", "EACH_INTEGER", BUSTER_SEMA_SHIFTS("O_INTEGER", other), "SHIFTS") },                                     \
+    { "shifted-right" kind, BUSTER_SEMA_INTO("WHOLE", "ALL", "EACH_INTEGER", "O_INTEGER(E(s) >> " other ")", "ANY") },                                       \
+    { "floating-sums" kind, BUSTER_SEMA_INTO("SCALARS", "SUMS", "EACH", BUSTER_SEMA_SUMS("O_FLOATING", other), "OPERATES") },                                  \
+    { "floating-products" kind, BUSTER_SEMA_INTO("SCALARS", "PRODUCTS", "EACH", BUSTER_SEMA_PRODUCTS("O_FLOATING", other), "QUOTIENTS") },                     \
+    { "less" kind, BUSTER_SEMA_INTO("SCALARS", "ALL", "EACH", BUSTER_SEMA_LESS("O_INTEGER", other), "OPERATES") },                                             \
+    { "not-more" kind, BUSTER_SEMA_INTO("SCALARS", "ALL", "EACH", BUSTER_SEMA_NOT_MORE("O_INTEGER", other), "OPERATES") },                                     \
+    { "equal" kind, BUSTER_SEMA_INTO("SCALARS", "ALL", "EACH", BUSTER_SEMA_EQUAL("O_INTEGER", other), "OPERATES") },                                           \
+    { "declared-sums" kind, BUSTER_SEMA_INTO("SCALARS", "ALL", "EACH", BUSTER_SEMA_SUMS("O_TYPE", other), "ANY") },                                            \
+    { "declared-products" kind, BUSTER_SEMA_INTO("SCALARS", "ALL", "EACH", BUSTER_SEMA_PRODUCTS("O_TYPE", other), "ANY") },                                    \
+    { "declared-comparisons" kind,                                                                                                                             \
+      BUSTER_SEMA_INTO("SCALARS", "ALL", "EACH", BUSTER_SEMA_LESS("O_INT", other) BUSTER_SEMA_NOT_MORE("O_INT", other) BUSTER_SEMA_EQUAL("O_INT", other), "ANY") }, \
+    { "declared-integers" kind,                                                                                                                                \
+      BUSTER_SEMA_INTO("WHOLE", "ALL", "EACH_INTEGER",                                                                                                         \
+                       BUSTER_SEMA_BITS("O_TYPE", other) BUSTER_SEMA_SHIFTS("O_TYPE", other) BUSTER_SEMA_SIDES("O_TYPE", "%%", other), "ANY") }
+
+#define BUSTER_SEMA_OF_TYPES "#define SCALARS TYPES\n#define WHOLE INTEGERS\n#define NARROW UP_TO_64_BITS"
 static const SemaRow sema_into_rows[] = {
-    { "g_##s", "#define SCALARS TYPES\n#define WHOLE INTEGERS\n#define NARROW UP_TO_64_BITS", NULL, NULL },
-    { "*p_##s", "#define SCALARS TYPES\n#define WHOLE INTEGERS\n#define NARROW UP_TO_64_BITS", NULL, NULL },
+    { "g_##s", BUSTER_SEMA_OF_TYPES, NULL, NULL },
+    { "*p_##s", BUSTER_SEMA_OF_TYPES, NULL, NULL },
     { "gb.s", "#define SCALARS FIELDS\n#define WHOLE FIELDS\n#define NARROW FIELDS", NULL, NULL },
+    // What buster-wf-cc's shortcuts read: a local variable, and a member behind a local pointer.
+    { "v_##s", BUSTER_SEMA_OF_TYPES "\n#define BEFORE(s) s##_t v_##s = g_##s;", NULL, NULL },
+    { "m->m_##s", BUSTER_SEMA_OF_TYPES "\n#define BEFORE(s) struct Members* m = &gm;", NULL, NULL },
 };
 
 static const SemaPlace sema_into_places[] = {
@@ -1473,8 +1511,9 @@ static const SemaPlace sema_into_places[] = {
     { "element", BUSTER_SEMA_INTO("SCALARS", "ALL", "EACH", "d##_t v[2] = { 0, E(s) }, w[2]; w[one] = E(s); O(&v[1], d##_z); O(&w[1], d##_z);", "CONVERTS") },
     { "literal", BUSTER_SEMA_INTO("SCALARS", "ALL", "EACH", "O(&(d##_t){ E(s) }, d##_z);", "CONVERTS") },
     { "atomic", BUSTER_SEMA_INTO("SCALARS", "ALL", "EACH", "_Atomic d##_t a = E(s), b; b = E(s); d##_t v = a, w = b; O(&v, d##_z); O(&w, d##_z);", "CONVERTS") },
-    { "first-arm", BUSTER_SEMA_INTO("SCALARS", "ALL", "EACH", "long double v = one ? E(s) : h_##d; O(&v, 10);", "OPERATES") },
-    { "second-arm", BUSTER_SEMA_INTO("SCALARS", "ALL", "EACH", "long double v = !one ? h_##d : E(s); O(&v, 10);", "OPERATES") },
+    { "first-arm", BUSTER_SEMA_INTO("WHOLE", "ALL", "EACH_INTEGER", "O_INTEGER(one ? E(s) : h_##d)", "ANY") },
+    { "second-arm", BUSTER_SEMA_INTO("WHOLE", "ALL", "EACH_INTEGER", "O_INTEGER(!one ? h_##d : E(s))", "ANY") },
+    { "floating-arms", BUSTER_SEMA_INTO("SCALARS", "ALL", "EACH", "O_FLOATING(one ? E(s) : h_##d) O_FLOATING(!one ? h_##d : E(s))", "OPERATES") },
     BUSTER_SEMA_ASSIGNS("SCALARS", "SUMS", "EACH", "+=", "ADDS"),
     BUSTER_SEMA_ASSIGNS("SCALARS", "SUMS", "EACH", "-=", "SUBTRACTS"),
     BUSTER_SEMA_ASSIGNS("SCALARS", "SUMS", "EACH", "*=", "MULTIPLIES"),
@@ -1487,11 +1526,8 @@ static const SemaPlace sema_into_places[] = {
     BUSTER_SEMA_ASSIGNS("WHOLE", "ALL", "EACH_INTEGER", ">>=", "SHIFTS"),
     // Both drivers refuse an operand of more than 64 bits here, on purpose.
     { "atomic +=", BUSTER_SEMA_INTO("NARROW", "SUMS", "EACH", "_Atomic d##_t a = h_##d; a += E(s); d##_t v = a; O(&v, d##_z);", "ADDS_ATOMICALLY") },
-    BUSTER_SEMA_OPERATES("SUMS", "+"),
-    BUSTER_SEMA_OPERATES("SUMS", "-"),
-    BUSTER_SEMA_OPERATES("SUMS", "*"),
-    BUSTER_SEMA_OPERATES("ALL", "<"),
-    BUSTER_SEMA_OPERATES("ALL", "=="),
+    BUSTER_SEMA_OPERATORS("", "h_##d"),
+    BUSTER_SEMA_OPERATORS("-literal", "K_##d"),
     { "field", BUSTER_SEMA_INTO("SCALARS", "ALL", "EACH_FIELD", "struct Fields v = gb; v.d = E(s); long double w = v.d; O(&w, 10);", "CONVERTS") },
     { "field-initializer", BUSTER_SEMA_INTO("SCALARS", "ALL", "EACH_FIELD", "struct { unsigned long a : 7; d##_t f : d##_w; } v = { 1, E(s) }; long double w = v.f; O(&w, 10);", "CONVERTS") },
     { "builtin", BUSTER_SEMA_INTO("SCALARS", "ALL", "EACH_BUILTIN", "long v = __builtin_##d(E(s)); O(&v, 8);", "CALLS_BUILTIN") },

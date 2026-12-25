@@ -1,7 +1,8 @@
 # Wavefront: checkers, generators and diagnostics
 
-What finds a wrong object or a missing diagnostic: `wf_objcheck`, `wf_equiv`, `wf_number_test`, `wf_gen`, `wf_calls`, `wf_sema`, `wf_fuzz`, the fixture
-suites and the diagnostic pairs. Part of [the wavefront guide](wavefront.md), which has the tools, the builds and the gates.
+What finds a wrong object or a missing diagnostic: `wf_objcheck`, `wf_number_test`, `wf_gen`, `wf_calls`, `wf_sema`, `wf_fuzz`, the fixture
+suites and the diagnostic pairs. Part of [the wavefront guide](wavefront.md), which has the tools, the builds and the gates. `wf_equiv`,
+which compares the machine code with clang's, has [a guide of its own](wavefront-equiv.md).
 
 ## The object checker (`wf_objcheck`, #5837)
 
@@ -143,91 +144,6 @@ does and writes the same line for each object it writes, a batch's in order (`wf
 `wf_gates --only objcheck` compiles its `-O2` objects so, and reads the two lists of records side by side in the units' order:
 each object has its own record in both, with the same hash and count of functions, each of them checked or with a reason.
 
-## The machine code against clang's (`wf_equiv`, #6249)
-
-`wf_equiv` compares our machine code for each function of a C file with clang's at `-O0`, for every input: the same result,
-the same calls with the same arguments, the same memory, and no byte read or written that clang's code leaves alone. Nothing
-runs, so any C file is a test. The idea is that of Rui Ueyama's [sail-x86](https://arxiv.org/abs/2611.40606), which proves
-that a rewritten block of instructions does what the original does. Here the original is clang's code. The tool is written
-from scratch and needs clang and `llvm-objdump`, but no solver.
-
-```sh
-clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -Wno-unused-function \
-    tools/wavefront/wf_equiv.c -lm -o build/wf_equiv
-./build/wf_equiv --cc build/buster-wf-cc --opt build/buster-wf-opt --all a.c -- -Iinclude -DNAME=1
-./build/wf_equiv --cc build/buster-wf-cc --function f a.c   # why f's codes differ, and the code of both
-./build/wf_equiv --self-test                                # the test of the checker
-```
-
-| Verdict | Meaning |
-| --- | --- |
-| `proved` | Equal for every input |
-| `proved to 3 turns`, `proved to fewer turns` | Equal for every input that goes round each loop at most 3 times, or fewer where the steps didn't suffice |
-| `wide` | Proved, but the code also reads what is in a bit-field's unit beside the bytes that clang's code takes, and writes it back. That is allowed for padding and for fields of the same run, but not for other members, which it doesn't tell apart (`bitfield_neighbours.c` does, #6255) |
-| `order` | Equal, as far as the comparison gets, if calls, or calls and stores, leave alone what is read around them. In `x + f()` or `a[i] = f()`, C leaves open what comes first. Where a sequence point decides it, `order` is a bug |
-| `undefined` | Every path of clang's code ends in undefined behaviour |
-| `differs` | There are inputs that show it. The report says what differs |
-| `undecided` | With the reason, such as `long double` or too many paths |
-| `unreadable` | An object, clang's IR or its report of the frames is missing or broken. Never expected |
-
-- **One text.** clang preprocesses the file with our compilers' values for the macros that differ, and compiles the result at
-  `-O0` without builtins, jump tables and fused operations. Our compilers read the same text, so an error of our preprocessor
-  only shows with `--own-preprocessor`.
-- **Paths.** Registers, memory and what each call leaves are unknown numbers. `wf_equiv` follows clang's code down one path
-  after another, and at the end of each our code along every path that is possible there. Any two pointers may be equal. A
-  function of the file that our code inlined is followed on clang's side too.
-- **Values.** Equal values mostly have one form. Where they don't, their bits are compared as decision diagrams. A product, a
-  quotient or a floating-point result is a function of its operands, with a few exact rules.
-- **Differences** need an example: numbers for the registers and for memory with which the two codes really differ. A
-  difference without one is `undecided`.
-- **Undefined behaviour** ends a path where clang's sanitizers trap: signed overflow, shift counts, division by zero, `bool`,
-  array bounds, conversions of floating point, `__builtin_unreachable`. Alignment, null pointers and pointer overflow aren't
-  among them, since programs rely on them.
-- **Uninitialized memory:** where clang's value comes from it, ours may be whatever clang's could be. The reverse is a
-  difference.
-- **The frame.** The ABI promises a multiple of 16 for the stack and nothing more. Where code rounds an address in its frame,
-  for a local aligned to 64 bytes, say, the functions are compared with the frame at every place that matters, up to a page.
-  Our locals must have the alignment that their types ask for, and the stack the callee's at each call.
-  A function that ours has written out leaves its locals' places in our frame. They may serve again from the next call on, once
-  clang's code has returned from it. Until then a write to them counts, and only an address that clang's code uses after that
-  return is known to lead elsewhere.
-- **Static objects** must have the same first value, down to what their pointers lead to.
-- **Symbols.** Both objects must define the same for other files, each symbol of one kind. Ours may leave out a static function,
-  but not if it still needs it. Its code may not name what clang's object doesn't, as a call that never runs would (#6319). What
-  a file only declares is in our symbol tables, too (#6318), and isn't looked at.
-- **What it can't see:** what clang gets wrong too, more than 3 turns of a loop, a read of a `volatile` object that is missing,
-  a second return of `setjmp`, other threads, `.eh_frame`, functions outside `.text`, and everything `undecided`. Run-time
-  functions such as `__divti3` count as functions of their operands. A proof takes the functions that are called as equal; each
-  has a verdict of its own.
-
-**The gate.** `wf_gates --only equiv` compares both compilers with clang on the `objcheck` gate's units and SQLite's shell.
-Of 18,001 functions, 78% are proved for `buster-wf-cc` and 8% more to 3 turns; 10% are undecided. It takes 23 s on the 9700X and
-113 s in a 4-CPU container, and runs in the merge queue and in full runs, on the item `m1`. What it may find is in
-`tests/wavefront/equiv/known.tsv`: each difference and `order` with its reason, the units that clang refuses, and how many
-functions of each group must be proved for every input (`at least`) and to 3 turns (`at least to 3 turns`), where one that our
-object leaves out counts as proved. Anything else fails: a line that no longer happens, too, and an object or a report of
-clang's that can't be read (`unreadable`). When it fails:
-
-- **A new line** has the file's form. If our code is wrong, fix it or file it. If C allows it, add the line with the reason.
-  A new fixture may need some. A name that ends in `*` and a number, `update_or_b_*12`, is that many functions that begin so.
-  The failed run's directory `TMP` has what shows why (RAD's paths start in its `build/`):
-
-  ```sh
-  grep -P '^lua/lcode\t' TMP/equiv.1.tsv > one.tsv
-  TMP/wf_equiv --cc TMP/buster-wf-cc --list one.tsv --function stringK
-  ```
-
-- **A line that doesn't happen** any more has to go.
-- **Too few proved functions:** compare `--all`'s output with the one before the change. Lower the number only with a reason
-  in the pull request.
-
-A budget of steps, not of time, ends a function (`--steps`), so every machine gives the same verdicts.
-
-**The self-test** checks every rule for values against numbers in random worlds, about a hundred pairs of functions or static
-objects of which most must be refused, clang's report of a frame, pairs of symbol tables, what the tool says of each form of
-instruction against the processor, and that a run fails for each planted fault in its results and its input files. With C
-files, it tests all forms of their code, too. A change to a rule needs a pair that only the old or the new rule gets wrong.
-
 ## Floating constants (`wf_number_test`, #6274)
 
 `c_wavefront_number.c` computes the engine's floating constants in integer code, so that every host writes the same object
@@ -365,15 +281,12 @@ errors. They take about 7 s together:
 
 ```sh
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o build/wf_gates
-build/wf_gates --fixture errors build/buster-wf-cc clang build/buster-wf-opt
-build/wf_gates --fixture names build/buster-wf-cc clang build/buster-wf-opt
-build/wf_gates --fixture references build/buster-wf-cc clang build/buster-wf-opt
+build/wf_gates --fixture errors build/buster-wf-cc clang build/buster-wf-opt # or names, or references
 ```
 
 - **`errors`:** both drivers refuse the same units with the same message, exit 1 and no object. The units are those that the
   `diag`, `attributes`, `pragma` and `values` suites have `buster-wf-cc` refuse, and `tests/wavefront/diag/errors.txt`. The valid
-  units beside them must compile. They reach 295 of the 810 places where `buster-wf-cc` raises an error. Of the others, most aren't
-  in bodies or are capacities.
+  units beside them must compile.
 - **Errors beside refusals:** `diag/error-bodies.txt` has 38 bodies, one for each place in `-O0`'s lowering of a body whose
   error `buster-wf-opt` lost when nothing but B1 read it. Each goes into eight functions (`wf_er_functions`): alone, held back until
   something names it, and in six that B1, K-Emit or the last step refuse. The error comes first, with `--opt-strict` too. A valid
@@ -573,11 +486,11 @@ are read only for the attributes that change the object.
 
 The rules about C's types have one copy each, but not yet their readers: of declarators and specifiers for each kind of
 place, of each kind of constant and of initializer. A fix in one leaves the others. So `wf_sema` crosses forms with places,
-22,924 cells in 21 matrices. A cell is a unit of its own, and its answer is the refusal, the value of its `s`, or what the
+23,176 cells in 21 matrices. A cell is a unit of its own, and its answer is the refusal, the value of its `s`, or what the
 program prints. A number is an `int`'s unless its size stands behind it, as in `5 (8 bytes)`.
 
 - **Run:** `wf_gates --fixture sema BUSTER_WF_CC [CLANG]`, or with `-O2` behind it for `buster-wf-opt`. The `self` gate runs
-  both. They take 11 and 23 seconds on four CPUs. clang links the 760 programs, and compiles only `convert.c` for them.
+  both. They take 11 and 23 seconds on four CPUs. clang links the 1,012 programs, and compiles only `convert.c` for them.
 - **The files** are in `tests/wavefront/sema/`:
 
 | File | Holds | Written by |
@@ -590,17 +503,19 @@ program prints. A number is an `int`'s unless its size stands behind it, as in `
 - **Five kinds of failure** are counted: a wrong value, a missing refusal, a false one, an abnormal end, and a driver that
   breaks: a crash, a hang, a refusal without a message, or one that leaves an object. A broken cell always fails. So does a
   wrong cell that isn't listed, and a listed one that is right or wrong in another way.
-- **Conversions at run time** (#6089) are the matrices `convert` and `into`. A cell is a program for one form of expression in
-  one place, which converts it from each of 15 arithmetic types, or of 7 bit-fields, to each destination. The operands with
-  their ten values and the other side of every call are in `tests/wavefront/sema/convert.c`, so the driver sees no value to
-  fold and no callee of its own. The answer has a checksum for each source, then one for each destination, so a wrong pair shows
-  in both halves. `convert.c`'s first comment says how to print the values behind them.
+- **Conversions at run time** (#6089) are the matrices `convert` and `into`. A cell is a program that converts one form of
+  expression in one place, from each of 15 arithmetic types or of 7 bit-fields to each destination. `convert.c` has the
+  operands' ten values and the other side of every call, so the driver has nothing to fold or to inline. The answer has a
+  checksum for each source and one for each destination. `convert.c`'s first comment says how to print the values.
+- **The 16 binary operators** are in `into`, with the operand on either side of a variable or a literal, and in the forms
+  that `buster-wf-cc` has shortcuts for. `O_INTEGER`, `O_FLOATING` and `O_TYPE` in `convert.h` say how a result shows its
+  type.
 - **After a fix,** delete the lines of the cells that are right now. `wf_sema --list DRIVER EXPECTED PICKS KNOWN CLANG` prints them
   with `right` for an answer, and new wrong cells with `?` for the issue and the slice.
 - **A new wrong cell** needs a fix, or an issue and a line. No fix may turn an accepted, right cell into a refusal without one.
 - **`wf_sema --unit MATRIX ROW PLACE [OTHER_ROW]`** prints a cell's unit, with the names that a report gives.
 - **To add a form or a place,** edit the tables in `wf_sema_cells.c` and run
-  `wf_sema --refresh clang gcc tests/wavefront/sema/expected.tsv tests/wavefront/sema/picks.tsv`, which takes about four and a half minutes. It
+  `wf_sema --refresh clang gcc tests/wavefront/sema/expected.tsv tests/wavefront/sema/picks.tsv`, which takes about seven minutes. It
   fails on a difference between the compilers that no line of `picks.tsv` decides. For the programs it also needs both to agree
   at `-O0` and `-O2` and with `-fsanitize=undefined`. Leave out units whose behaviour is undefined.
 - **Every program runs twice,** with its stack in another place the second time. If the answers differ, as an address does, the

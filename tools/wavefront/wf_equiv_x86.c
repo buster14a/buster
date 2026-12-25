@@ -684,7 +684,7 @@ struct EqFlags
 #define BUSTER_EQ_FRAME_ABOVE 1024u
 #define BUSTER_EQ_LOCAL_CAP 48u
 #define BUSTER_EQ_NEST 7u
-#define BUSTER_EQ_FORKS 64u
+#define BUSTER_EQ_FORKS 128u
 
 // A local whose address the function gave away. It is no longer in the frame but in memory, at an address that both compilers'
 // codes have for it.
@@ -732,6 +732,12 @@ struct EqState
     EqTerm touched; // the bytes read and written, a list of terms
     uint32_t version; // the calls made
     uint32_t events;  // the last of them, a number in the run's list
+    uint32_t acts;    // the last thing that the path did, in the run's list, if that is kept
+    uint32_t caller;  // and there the call of the function that it is in, or 0
+    uint32_t span;    // of clang's: its last span in the run's list and 1 more, or 0,
+    uint32_t called;  // and the one that its last call is in
+    uint32_t moment;  // a number for each time that a full expression is evaluated
+    uint32_t full;    // and where the one now starts in the text
     uint32_t function;
     uint32_t at;
     uint32_t steps;
@@ -740,6 +746,7 @@ struct EqState
     uint32_t shared_count; // of our locals: those that clang's code gave away as well
     uint32_t nest;
     uint32_t fork_count;
+    uint32_t decided; // the branches so far that could go one way only, whatever the input is
     uint32_t static_count;
     uint32_t exact_count;
     uint8_t side; // 0 clang's, 1 ours

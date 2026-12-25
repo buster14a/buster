@@ -1,244 +1,109 @@
 # What wf_gates' equiv gate (#6249) expects of wf_equiv beside proofs: the unit, cc, opt or both, the function, the class and
-# the reason, with a tab between (docs/commands/wavefront-checks.md#the-machine-code-against-clangs-wf_equiv-6249).
+# the reason, with a tab between (docs/commands/wavefront-equiv.md).
 #
 #   at least             how many functions of a group must be proved for every input. One that our object leaves out, because
 #                        all its calls are inlined, counts as well
 #   at least to 3 turns  how many for every input that goes round each loop at most 3 times, the former among them
 #   refused              clang doesn't compile the unit
 #   differs              a difference that is no fault of ours, or the issue that has it
-#   order                equal but for whether something is read before or after a call or a store. The reason says why C allows
-#                        that: the order of a call's `arguments` is open, or only undefined behaviour shows the difference, an
-#                        `overlap` of two objects or a pointer to one whose `lifetime` has ended. Lines with the checker's own
-#                        words were confirmed as open, too: gcc's code differs from clang's there, or the source shows it
+#   order                equal but for whether something is read before or after a call or a store, and the checker can't tell that C
+#                        leaves that open. The reason does
 #
 # A name that ends in * and a number is that many functions that begin so. Any other difference fails the gate, and so does a
 # line that no longer happens.
-sqlite	cc	-	at least	2027
-sqlite	cc	-	at least to 3 turns	2545
-sqlite	opt	-	at least	2141
-sqlite	opt	-	at least to 3 turns	2471
-lua	cc	-	at least	849
-lua	cc	-	at least to 3 turns	1021
-lua	opt	-	at least	868
-lua	opt	-	at least to 3 turns	993
-musl	cc	-	at least	2451
-musl	cc	-	at least to 3 turns	2696
-musl	opt	-	at least	2513
-musl	opt	-	at least to 3 turns	2719
-ctest	cc	-	at least	399
-ctest	cc	-	at least to 3 turns	404
-ctest	opt	-	at least	398
-ctest	opt	-	at least to 3 turns	405
-rad	cc	-	at least	1547
-rad	cc	-	at least to 3 turns	1870
-rad	opt	-	at least	1566
-rad	opt	-	at least to 3 turns	1878
-values	cc	-	at least	7051
-values	cc	-	at least to 3 turns	7223
-values	opt	-	at least	6991
-values	opt	-	at least to 3 turns	7169
+sqlite	cc	-	at least	2082
+sqlite	cc	-	at least to 3 turns	2575
+sqlite	opt	-	at least	2188
+sqlite	opt	-	at least to 3 turns	2492
+lua	cc	-	at least	855
+lua	cc	-	at least to 3 turns	995
+lua	opt	-	at least	875
+lua	opt	-	at least to 3 turns	988
+musl	cc	-	at least	2467
+musl	cc	-	at least to 3 turns	2686
+musl	opt	-	at least	2528
+musl	opt	-	at least to 3 turns	2707
+ctest	cc	-	at least	403
+ctest	cc	-	at least to 3 turns	408
+ctest	opt	-	at least	402
+ctest	opt	-	at least to 3 turns	407
+rad	cc	-	at least	1571
+rad	cc	-	at least to 3 turns	1881
+rad	opt	-	at least	1589
+rad	opt	-	at least to 3 turns	1877
+values	cc	-	at least	7756
+values	cc	-	at least to 3 turns	7952
+values	opt	-	at least	7719
+values	opt	-	at least to 3 turns	7931
 values_c17	cc	-	at least	5
 values_c17	cc	-	at least to 3 turns	5
 values_c17	opt	-	at least	5
 values_c17	opt	-	at least to 3 turns	5
-shapes	cc	-	at least	4
-shapes	cc	-	at least to 3 turns	5
-shapes	opt	-	at least	4
-shapes	opt	-	at least to 3 turns	5
-sqlite/shell	opt	close_db	order	argument 1 of cli_printf: what is read around a call
-sqlite/shell	opt	doAutoDetectRestore	order	argument 1 of cli_printf: what is read around a call
-sqlite/shell	opt	do_meta_command	order	argument 1 of cli_printf: what is read around a call
-sqlite/shell	opt	dotCmdCheck	order	argument 1 of fprintf: what is read around a call
-sqlite/shell	opt	dotCmdOutput	order	argument 1 of fprintf: what is read around a call
-sqlite/shell	both	fsdirSetErrmsg	order	it writes 8 bytes that clang's code doesn't: what is read around a call
-sqlite/shell	both	idxGetTableInfo	order	memory at the call of memcpy: what is read around a call
-sqlite/shell	opt	lintFkeyIndexes	order	argument 1 of cli_printf: what is read around a call
-sqlite/shell	opt	main	order	argument 1 of cli_printf: what is read around a call
-sqlite/shell	opt	memtraceFree	order	argument 1 of fprintf: what is read around a call
-sqlite/shell	opt	memtraceMalloc	order	argument 1 of fprintf: what is read around a call
-sqlite/shell	opt	memtraceRealloc	order	argument 1 of fprintf: what is read around a call
-sqlite/shell	opt	open_db	order	argument 1 of cli_printf: what is read around a call or store
-sqlite/shell	opt	progress_handler	order	argument 1 of cli_printf: what is read around a call
-sqlite/shell	both	qrfError	order	it writes 8 bytes that clang's code doesn't: what is read around a call
-sqlite/shell	both	qrfFinalize	order	argument 1 of sqlite3_stmt_explain: what is read around a call
-sqlite/shell	opt	qrfWrite	order	the function called: what is read around a call
-sqlite/shell	opt	run_table_dump_query	order	argument 1 of cli_printf: what is read around a call
-sqlite/shell	both	sha1QueryFunc	order	argument 2 of sqlite3_mprintf: what is read around a call
-sqlite/shell	both	sha3QueryFunc	order	argument 2 of sqlite3_mprintf: what is read around a call
-sqlite/shell	opt	shellPreparePrintf	order	argument 1 of cli_printf: what is read around a call
-sqlite/shell	opt	shellPutsFunc	order	argument 1 of cli_printf: what is read around a call
-sqlite/shell	opt	shellReset	order	argument 1 of cli_printf: what is read around a call
-sqlite/shell	opt	shell_dbtotxt_command	order	argument 1 of cli_printf: what is read around a call
-sqlite/shell	both	tryToCloneData	order	argument 1 of cli_printf: what is read around a call
-sqlite/shell	opt	tryToCloneSchema	order	argument 1 of cli_printf: what is read around a call
-sqlite/sqlite3	opt	alterFindCol	order	argument 3 of sqlite3AuthCheck: what is read around a call
-sqlite/sqlite3	opt	blobSeekToRow	order	argument 1 of sqlite3MPrintf: what is read around a call
-sqlite/sqlite3	cc	btreeCreateTable	order	pgnoRoot > btreePagecount(pBt): the operand is read before or after the call
-sqlite/sqlite3	both	computeCellSize	order	it reads 2 bytes that clang's code doesn't: what is read around a call
-sqlite/sqlite3	both	corruptSchema	order	it writes 8 bytes that clang's code doesn't: what is read around a call
-sqlite/sqlite3	cc	jsonReturnFromBlob	order	the function called: what is read around a call
-sqlite/sqlite3	both	measureAllocationSize	order	it writes 4 bytes that clang's code doesn't: what is read around a call
-sqlite/sqlite3	cc	osLocaltime	order	memory at the end: what is read around a call or store
-sqlite/sqlite3	both	renameResolveTrigger	order	argument 3 of sqlite3FindTable: what is read around a call
-sqlite/sqlite3	both	sqlite3ColumnType	order	the result: what is read around a call
-sqlite/sqlite3	opt	sqlite3EndTable	order	argument 3 of sqlite3ErrorMsg: what is read around a call
-sqlite/sqlite3	cc	sqlite3ExprListAppendVector	order	the function called: what is read around a call
-sqlite/sqlite3	opt	sqlite3ExprListAppendVector	order	memory at the call of sqlite3DbNNFreeNN: what is read around a call
-sqlite/sqlite3	cc	sqlite3RenameTokenMap	order	memory at the end: what is read around a call or store
-sqlite/sqlite3	cc	sqlite3StartTable	order	memory at the end: what is read around a call or store
-sqlite/sqlite3	both	sqlite3_config	order	memory at the end: what is read around a call or store
-sqlite/sqlite3	opt	sqlite3_errmsg16	order	argument 2 of sqlite3ErrorWithMsg: what is read around a call
-sqlite/sqlite3	opt	sqlite3_log	order	the function called: what is read around a call
-sqlite/sqlite3	cc	sqlite3_open16	order	it writes 1 bytes that clang's code doesn't: what is read around a call or store
-sqlite/sqlite3	both	unixOpen	order	the function called: what is read around a call
-sqlite/sqlite3	both	vdbeColumnFromOverflow	order	it calls *, and clang's code calls nothing more: what is read around a call or store
+shapes	cc	-	at least	6
+shapes	cc	-	at least to 3 turns	7
+shapes	opt	-	at least	6
+shapes	opt	-	at least to 3 turns	7
 lua/lcode	cc	luaK_exp2const	differs	reads (void)fs->ls->L, whose value isn't used
 lua/lcode	cc	stringK	differs	reads (void)fs->ls->L, whose value isn't used
-lua/ldblib	opt	db_debug	order	argument 1 of fprintf: what is read around a call
-lua/llex	opt	lexerror	order	argument 1 of luaO_pushfstring: what is read around a call
-lua/llex	both	luaX_setinput	order	it writes 8 bytes that clang's code doesn't: what is read around a call
-lua/loslib	cc	os_date	order	memory at the call of luaL_pushresult: what is read around a call or store
-lua/lparser	opt	check_match	order	argument 1 of luaO_pushfstring: what is read around a call
-lua/lparser	opt	error_expected	order	argument 1 of luaO_pushfstring: what is read around a call
-lua/lparser	cc	localfunc	order	memory at the end: what is read around a call
-lua/lparser	both	statement	order	it writes 4 bytes that clang's code doesn't: what is read around a call
-lua/lparser	both	undefgoto	order	argument 2 of luaO_pushfstring: what is read around a call
-lua/lstrlib	both	add_s	order	argument 3 of memchr: what is read around a call or store
-lua/ltable	both	mainpositionTV	order	the result: what is read around a call
-lua/ltm	both	luaT_init	order	argument 2 of luaC_fix: what is read around a call
-lua/luac	opt	cannot	order	argument 1 of fprintf: what is read around a call
-lua/lundump	opt	loadProtos	order	it calls luaS_createlngstrobj where clang's code calls luaC_barrier_: what is read around a call
-lua/lundump	cc	loadProtos	order	argument 1 of luaC_barrier_: what is read around a call
-musl/__stack_chk_fail	cc	__init_ssp	order	memory at the end: what is read around a call
-musl/__tz	both	do_tzset	order	argument 2 of strcmp: what is read around a call
-musl/aio	both	io_thread_func	order	it calls _pthread_cleanup_pop where clang's code calls ___errno_location: what is read around a call
-musl/duplocale	both	__duplocale	order	memory at the end: what is read around a call or store
-musl/duplocale	both	duplocale	order	memory at the end: what is read around a call or store
-musl/fma	opt	a_clz_64	differs	what bsf and bsr leave of a zero, which is open
-musl/forkpty	both	forkpty	order	argument 1 of close: what is read around a call
-musl/ftrylockfile	cc	__unlist_locked_file	order	memory at the end: what is read around a call
-musl/hsearch	both	resize	order	it writes 8 bytes that clang's code doesn't: what is read around a call
-musl/lio_listio	cc	notify_signal	order	memory at the call of syscall: what is read around a call
-musl/lio_listio	opt	wait_thread	order	memory at the call of syscall: what is read around a call
-musl/lockf	both	lockf	order	it calls ___errno_location, and clang's code calls nothing more: what is read around a call
-musl/mq_notify	both	mq_notify	order	memory at the end: what is read around a call
-musl/pthread_create	cc	__do_cleanup_pop	order	memory at the end: what is read around a call
-musl/random	cc	random	order	memory at the call of __unlock: what is read around a call
-musl/setrlimit	both	setrlimit	order	memory at the end: what is read around a call
+musl/aio	both	io_thread_func	order	undefined: ret has no value where op is none of the switch's cases
+musl/lio_listio	cc	notify_signal	order	sev's fields are read before or after getpid(), all elements of one initializer, which come in any order
+musl/lio_listio	opt	wait_thread	order	as notify_signal, which is inlined
 musl/vfscanf	cc	arg_n	differs	reads the last va_arg, whose value isn't used
 musl/vfwscanf	cc	arg_n	differs	reads the last va_arg, whose value isn't used
-ctest/00189	opt	main	order	the function called: what is read around a call
-ctest/00204	cc	fr_hfa23	order	overlap: return hfa23; only if the result's place partly overlaps it, which the ABI rules out
-ctest/00204	cc	fr_hfa24	order	overlap: return hfa24; only if the result's place partly overlaps it, which the ABI rules out
-ctest/00204	both	fr_hfa32	order	overlap: return hfa32; only if the result's place partly overlaps it, which the ABI rules out
-ctest/00204	opt	fr_hfa33	order	overlap: return hfa33; only if the result's place partly overlaps it, which the ABI rules out
-ctest/00204	opt	fr_hfa34	order	overlap: return hfa34; only if the result's place partly overlaps it, which the ABI rules out
-ctest/00204	cc	fr_s17	order	overlap: return s17; only if the result's place partly overlaps it, which the ABI rules out
 ctest/00214	cc	chk	differs	it returns no value, and its caller doesn't use one
-rad/raddbg_main	opt	e_interpretation_from_bundle	order	argument 1 of arena_push: what is read around a call
-rad/raddbg_main	both	rd_cmd_list_menu_buttons	differs	evaluates an initializer that a later one overrides, which C allows
+musl/fma	opt	a_clz_64	differs	what bsf and bsr leave of a zero, which is open
 rad/raddbg_main	both	rd_regs_fill_slot_from_string	differs	evaluates an initializer that a later one overrides, which C allows
-rad/raddbg_main	opt	stap_arg_array_copy	order	overlap: stap_arg_copy()'s return *src; only if the result's place partly overlaps it, which the ABI rules out
-rad/raddbg_main	cc	XXH3_mix2Accs	order	the result: what is read around a call
-rad/raddbg_main	both	access_open	order	it writes 8 bytes that clang's code doesn't: what is read around a call
-rad/raddbg_main	both	async_thread_entry_point	order	argument 1 of pthread_cond_timedwait: what is read around a call
 rad/raddbg_main	both	cfg_target_rect_from_panel_node_child	order	the checker takes two locals for each other: their addresses are first used in another order
-rad/raddbg_main	both	d_lines_from_dbgi_key_path_voff	order	argument 1 of rdi_line_info_idx_from_voff: what is read around a call or store
-rad/raddbg_main	cc	d_trap_net_from_thread__step_into_line	order	memory at the call of str8fv, which comes from uninitialized memory or a leftover register: what is read around a call
-rad/raddbg_main	cc	d_trap_net_from_thread__step_over_inst	order	memory at the call of str8fv, which comes from uninitialized memory or a leftover register: what is read around a call
-rad/raddbg_main	cc	d_u2c_push_msgs	order	argument 1 of wrapped_write: what is read around a call
-rad/raddbg_main	both	dasm_artifact_create	order	memory at the call of memcmp: what is read around a call
-rad/raddbg_main	cc	di_rdi_from_key	order	argument 1 of pthread_mutex_unlock: what is read around a call or store
-rad/raddbg_main	both	dmn_halt	order	argument 1 of kill: what is read around a call
-rad/raddbg_main	both	dr_begin_frame	order	argument 1 of munmap: what is read around a call
-rad/raddbg_main	both	dw2_offset_table_list_from_data	order	memory at the end: what is read around a call
-rad/raddbg_main	both	e_type_access__default	order	it reads 4 bytes that clang's code doesn't: what is read around a call
-rad/raddbg_main	cc	e_value_eval_from_eval	order	memory at the end: what is read around a call or store
-rad/raddbg_main	both	lnx_dispatch_memory_read_fault	order	it calls __errno_location, and clang's code calls nothing more: what is read around a call
-rad/raddbg_main	opt	lnx_dmn_machine_op_mem_read	order	argument 1 of pread: what is read around a call
-rad/raddbg_main	cc	lnx_dmn_set_trap	order	argument 1 of lnx_dmn_read: what is read around a call
-rad/raddbg_main	opt	lnx_dmn_stap_memory_read	order	argument 1 of pread: what is read around a call
-rad/raddbg_main	cc	pdb_info_from_data	order	memory at the call of str8_deserial_read: what is read around a call or store
-rad/raddbg_main	both	process_launch	order	memory at the call of memcmp: what is read around a call
-rad/raddbg_main	both	r_end_frame	order	it writes 8 bytes that clang's code doesn't: what is read around a call or store
-rad/raddbg_main	both	r_ogl_instance_buffer_from_size	order	it writes 8 bytes that clang's code doesn't: what is read around a call or store
-rad/raddbg_main	cc	radsortmover16	order	memory at the end: what is read around a call or store
-rad/raddbg_main	cc	radsortswapper16	order	memory at the end: what is read around a call or store
-rad/raddbg_main	both	rd_drag_begin	order	it writes 4 bytes that clang's code doesn't: what is read around a call
-rad/raddbg_main	both	rd_geo3d_box_draw	order	argument 1 of sqrtf: what is read around a call
-rad/raddbg_main	both	rd_set_hover_regs	order	it writes 4 bytes that clang's code doesn't: what is read around a call
-rad/raddbg_main	cc	rd_view_scroll_pos	order	memory at the end: what is read around a call or store
-rad/raddbg_main	both	rdim_bake_name_map_insert	order	memory at the call of arena_push: what is read around a call
-rad/raddbg_main	cc	rdim_bake_string_map_loose_insert	order	argument 1 of rdim_str8_match: what is read around a call
-rad/raddbg_main	both	sock_init	order	memory at the call of epoll_create: what is read around a call
-rad/raddbg_main	cc	ui_image_draw	order	memory at the call of memcmp: what is read around a call
-rad/raddbg_main	both	ui_scroll_list_begin	order	memory at the call of ui_pop_fixed_height: what is read around a call
-values/aligned_results_caller	both	ar_places	order	nests[ar_32(1).k].in[...].k += ar_32(n).k: which side's calls come first
+rad/raddbg_main	both	dasm_artifact_create	order	undefined: only if u32_from_u64_saturate() reads line of the loop's last round, which has ended
+rad/raddbg_main	opt	stap_arg_array_copy	order	overlap: stap_arg_copy()'s return *src; only if the result's place partly overlaps it, which the ABI rules out
+rad/raddbg_main	both	ui_scroll_list_begin	order	params->row_height_px is read before or after fmodf(), operands of one sum; the budget ends before the proof
+values/aligned_results_caller	both	ar_places	order	nests[ar_32(1).k].in[...].k += ar_32(n).k: the calls of either side come first
 values/always_inline	cc	fact	differs	clang writes out one more level of a recursion
 values/always_inline	cc	odd	differs	clang writes out one more level of a recursion
-values/always_inline	cc	ai_borrowed	order	the result: what is read around a call
+values/always_inline	cc	ai_borrowed	order	vsame(v) + ai_change(&v): v is read before or after the call
 values/always_inline_needed	cc	fact	differs	clang writes out one more level of a recursion
 values/always_inline_needed	cc	odd	differs	clang writes out one more level of a recursion
-values/always_inline_needed	cc	ai_borrowed	order	the result: what is read around a call
+values/always_inline_needed	cc	ai_borrowed	order	vsame(v) + ai_change(&v): v is read before or after the call
 values/asm_atomics	opt	plain_ctz	differs	what bsf and bsr leave of a zero, which is open
 values/asm_atomics	opt	plain_ctz_int	differs	what bsf and bsr leave of a zero, which is open
 values/asm_atomics	opt	plain_clz	differs	what bsf and bsr leave of a zero, which is open
 values/asm_atomics	opt	plain_log2	differs	what bsf and bsr leave of a zero, which is open
-values/atomic_paths	both	calls_add_b_copied	differs	clang makes 1 of a byte that is neither 0 nor 1 before it compares, but a _Bool has no such byte
 values/atomic_paths	both	calls_post_b_copied	differs	clang writes an exchange for ++ of a _Bool, and ours a compare and exchange that is tried until it works
-values/atomic_paths	both	update_add_b_*11	differs	clang makes 1 of a byte that is neither 0 nor 1 before it compares, but a _Bool has no such byte
-values/atomic_paths	both	update_or_b_*12	differs	clang makes 1 of a byte that is neither 0 nor 1 before it compares, but a _Bool has no such byte
 values/atomic_paths	both	update_post_b_*11	differs	clang writes an exchange for ++ of a _Bool, and ours a compare and exchange that is tried until it works
 values/attr_cleanup	both	ac_freep	differs	the order of a store and a read in one expression
-values/attr_cleanup	both	ac_later	order	memory at the end: what is read around a call or store
-values/attr_cleanup	both	ac_note	order	memory at the end: what is read around a call or store
-values/attr_cleanup	both	ac_note_big	order	memory at the end: what is read around a call or store
 values/builtins	opt	bi_trap_unreachable	differs	the checker can't tell clang's ud2 for __builtin_unreachable from the one for __builtin_trap
-values/cl_elide	cc	cl_put	order	it writes 8 bytes that clang's code doesn't: what is read around a call
 values/const_arith	both	data arith_empties	differs	an object without a size takes a byte here, so that its address is its own
 values/const_arith	both	data arith_empty_rows	differs	an object without a size takes a byte here, so that its address is its own
 values/dead_code	cc	dc_function_static_around	differs	argument 1 of dc_text: static locals of two blocks with one name, which the checker takes for one
 values/dead_code	cc	dc_static_around	differs	argument 1 of dc_int: static locals of two blocks with one name, which the checker takes for one
 values/dead_code	both	dc_text_table_around	differs	argument 1 of dc_text: static locals of two blocks with one name, which the checker takes for one
 values/dead_code	cc	dc_threads_around	differs	argument 1 of dc_int: static locals of two blocks with one name, which the checker takes for one
-values/elide	cc	ev_put	order	it writes 8 bytes that clang's code doesn't: what is read around a call
-values/elvis_wide	cc	int_s_memory	order	memory at the end: what is read around a call or store
-values/elvis_wide	cc	s_s_memory	order	memory at the end: what is read around a call or store
-values/elvis_wide	cc	s_u_memory	order	memory at the end: what is read around a call or store
-values/elvis_wide	cc	u_s_memory	order	memory at the end: what is read around a call or store
-values/empty_asm	cc	ea_keep_kept_int_alternatives	order	it writes 4 bytes that clang's code doesn't: what is read around a call
-values/expr_types	cc	fr	order	overlap: return st; only if the result's place partly overlaps it, which the ABI rules out
+values/elvis_wide	cc	int_s_memory	order	undefined: only if out[i] overlaps an operand by a part, and both are aligned to their 16 bytes
+values/elvis_wide	cc	s_s_memory	order	undefined: only if out[i] overlaps an operand by a part, and both are aligned to their 16 bytes
+values/elvis_wide	cc	s_u_memory	order	undefined: only if out[i] overlaps an operand by a part, and both are aligned to their 16 bytes
+values/elvis_wide	cc	u_s_memory	order	undefined: only if out[i] overlaps an operand by a part, and both are aligned to their 16 bytes
+values/empty_asm	opt	ea_evaluation	differs	an asm says that it writes a register and doesn't, so the value is whatever was there
+values/empty_asm	cc	ea_keep_kept_int_alternatives	differs	the asm takes its operand from a register or from memory, and ours stores the register again
 values/float128_gnu	both	-	refused	clang has no _Float128 on this target
+values/fn_declarators	opt	functions	order	(*rowfn(1)(1))[0] + (*rowfn(0)(0))[0]: the first row is read before or after the calls of the second operand; the budget ends before the proof
 values/for_extension_gnu	both	-	refused	clang refuses GNU C that ours take
-values/fn_declarators	both	functions	order	memory at the call of variadic: what is read around a call
-values/fn_declarators	both	locals	order	the function called: what is read around a call
-values/fn_declarators	both	objects	order	the function called: what is read around a call
-values/fn_declarators	cc	old_parameters	order	the result: what is read around a call
-values/fnptr_result	both	through_members	order	the result: what is read around a call
-values/fold64	both	f_idx_side_effect	order	the result: what is read around a call
 values/init_range_gnu	both	-	refused	clang refuses GNU C that ours take
-values/init_walk	both	-	refused	clang has no ranges in the braces of a function's object that leave some members out (#6334)
-values/line_sat	both	-	refused	clang refuses GNU C that ours take
+values/line_sat	both	-	refused	clang refuses a #line number that ours take
 values/narrow_call_callee	both	nc_kr_arg	differs	an old-style _Bool parameter is an int that is 0 or 1, which the checker doesn't know
-values/narrow_call_caller	opt	nc_run_ptrs	order	the function called: what is read around a call or store
 values/open_array_gnu	both	-	refused	clang refuses GNU C that ours take
 values/open_string	both	-	refused	clang refuses GNU C that ours take
-values/pointee_addr	both	pa_stack_inner_amp	order	the result: what is read around a call
+values/pointee_addr	both	pa_stack_inner_amp	order	p[pa_peek_ptr(&p, 1)]: p is read before or after the call
 values/scalar_excess	cc	data lbb	differs	too many initializers: our object is larger than its type
 values/scalar_excess	both	data se_garr_elided	differs	too many initializers: our object is larger than its type
 values/scalar_excess	both	data se_gbb	differs	too many initializers: our object is larger than its type
 values/scalar_excess	both	data se_gbb1	differs	too many initializers: our object is larger than its type
 values/scalar_excess	both	data se_gbb3	differs	too many initializers: our object is larger than its type
 values/scalar_excess	both	data se_gbbdbl	differs	too many initializers: our object is larger than its type
-values/sizeof_operand	cc	fr	order	overlap: return st; only if the result's place partly overlaps it, which the ABI rules out
-values/splice_escape	both	-	refused	clang refuses GNU C that ours take
 values/stmt_expr_goto	both	sg_assigned	differs	the order of two calls in one expression
 values/transparent_union	both	floats_inlined	differs	clang converts a number to a transparent union's first member, where gcc and ours pass its bits
 values/transparent_union	opt	floats	differs	clang converts a number to a transparent union's first member, where gcc and ours pass its bits
 values/types	both	vectors	differs	a packed structure of 17 bytes has the alignment 1 in clang's IR too, and the checker takes 16 from its size
 values/types	cc	selections	differs	#5754: a store to an _Atomic pointer is a plain one
-values/value_type	both	atomic_bool_*69	order	a _Bool holds 0 or 1, which clang's code doesn't check for an _Atomic one
-values/value_type	both	atomic_bool_updated_*26	differs	clang makes 1 of a byte that is neither 0 nor 1 before it compares, but a _Bool has no such byte
 values/vector_cast	both	symbol table	differs	clang converts constants to binary128 when it compiles, and our code when it runs
 values/volatile_unused	cc	vu_address	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
 values/volatile_unused	cc	vu_array_name	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
