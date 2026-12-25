@@ -780,9 +780,9 @@ static WfVal wf_ai_returned(WfEngine* eng, WfVal v, uint32_t ty, uint8_t dst)
         {
             v = wf_emit_cast_cold(eng, v, ty, dst);
         }
-        else if ((vty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) != BUSTER_WF_TY_STRUCT || !wf_val_is_lval(v))
+        else if (wf_return_invalid_cold(eng, vty, ty) || !wf_val_is_lval(v))
         {
-            wf_fail_cold(eng, "a returned value's type is incompatible with the function's structure or vector type");
+            wf_fail_cold(eng, BUSTER_WF_WRONG_RETURN);
         }
         int32_t slot = wf_val_disp(v);
         if (!wf_val_is_stack(v))
@@ -810,15 +810,27 @@ static void wf_ai_statements(WfEngine* eng, uint32_t s, uint32_t e)
 {
     WfCtrlFrame saved_ctrl[BUSTER_WF_MAX_CONTROL];
     uint32_t saved_cont[BUSTER_WF_MAX_CONTROL];
+    uint8_t saved_leaves[BUSTER_WF_MAX_CONTROL];
     const uint32_t frames = e - s + 2u < BUSTER_WF_MAX_CONTROL ? e - s + 2u : BUSTER_WF_MAX_CONTROL;
     memcpy(saved_ctrl, eng->ctrl, (size_t)frames * sizeof(saved_ctrl[0]));
     memcpy(saved_cont, eng->ctrl_cont_lbl, (size_t)frames * sizeof(saved_cont[0]));
+    memcpy(saved_leaves, eng->ctrl_leaves, (size_t)frames * sizeof(saved_leaves[0]));
     const uint32_t saved_body_end = eng->fn_body_end;
+    const uint32_t saved_stmt = eng->stmt_p;
+    const uint32_t saved_no_return = eng->no_return_p;
+    const uint32_t saved_base = eng->walk_base;
     eng->fn_body_end = e;
+    eng->stmt_p = UINT32_MAX;
+    eng->no_return_p = 0u;
+    eng->walk_base = 1u;
     wf_lower_function_body_fast(eng, eng->tile, s, e);
     eng->fn_body_end = saved_body_end;
+    eng->stmt_p = saved_stmt;
+    eng->no_return_p = saved_no_return;
+    eng->walk_base = saved_base;
     memcpy(eng->ctrl, saved_ctrl, (size_t)frames * sizeof(saved_ctrl[0]));
     memcpy(eng->ctrl_cont_lbl, saved_cont, (size_t)frames * sizeof(saved_cont[0]));
+    memcpy(eng->ctrl_leaves, saved_leaves, (size_t)frames * sizeof(saved_leaves[0]));
 }
 
 // A body that returns early: its returns leave their value as a called function's do and jump behind the body, where

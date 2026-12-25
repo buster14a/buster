@@ -833,6 +833,44 @@ static void eq_read_body_line(EqFacts* f, EqIrFunction* fn, const char* line, co
     }
 }
 
+#define BUSTER_EQ_IS_BOOL "eq.is.bool" // no name of C's
+
+// Where clang loads a _Bool, its IR asks whether the byte isn't 0, and calls the answer loadedv (EmitFromMemory in its CGExpr.cpp). A byte
+// other than 0 or 1 is no value of the type (C17 6.2.6.1p5). Its sanitizer checks that, but not for an _Atomic one. So OUT gets the IR with
+// a call behind each such test, which is given the byte, and clang compiles that. The call does nothing. Where the walk comes to it in
+// clang's code, it learns that the byte is 0 or 1 (eq_learn_bool). Returns the number of calls.
+static uint32_t eq_mark_bools(const char* ir, FILE* out)
+{
+    static const char name[] = "  %loadedv"; // and a number, and .i with a number for each function that was written out around it
+    static const char test[] = " = icmp ne i8 ";
+    static const char digits[] = "0123456789";
+    uint32_t count = 0u;
+    for (const char* line = ir; *line != '\0';)
+    {
+        const size_t length = strcspn(line, "\n");
+        const char* const end = line + length;
+        const bool named = strncmp(line, name, sizeof(name) - 1u) == 0;
+        const char* is = named ? line + sizeof(name) - 1u : line;
+        is += named ? strspn(is, digits) : 0u;
+        while (named && strncmp(is, ".i", 2u) == 0)
+        {
+            is += 2u + strspn(is + 2, digits);
+        }
+        const char* const byte = named && strncmp(is, test, sizeof(test) - 1u) == 0 ? is + sizeof(test) - 1u : NULL;
+        const char* const rest = byte != NULL ? (const char*)memmem(byte, (size_t)(end - byte), ", 0", 3u) : NULL;
+        fwrite(line, 1u, length, out);
+        fputc('\n', out);
+        if (rest != NULL && (rest + 3 == end || rest[3] == ','))
+        {
+            fprintf(out, "  call void @" BUSTER_EQ_IS_BOOL "(i8 zeroext %.*s)%.*s\n", (int)(rest - byte), byte, (int)(end - rest) - 3, rest + 3);
+            count += 1u;
+        }
+        line = *end == '\n' ? end + 1 : end;
+    }
+    fprintf(out, "declare void @" BUSTER_EQ_IS_BOOL "(i8 zeroext)\n");
+    return count;
+}
+
 // Reads clang's IR, which becomes F's own.
 static void eq_read_ir(EqFacts* f, char* ir)
 {

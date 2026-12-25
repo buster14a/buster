@@ -208,7 +208,7 @@ static void b2x_gen_loop_updates(B2xGen* g)
         }
         snprintf(row, sizeof(row), "  %%1$c:i1 = icmp ult %%63, %%41\n  %%$c:%s = select %%1$c, $a, $b\n", t->name);
         b2x_loop_updates(g, type, "select", "", row, t->b, 27u);
-        for (uint32_t what = 0u; what < WF_VEC_COUNT && type == B2X_LOOP_V128; what += 1u)
+        for (uint32_t what = 0u; what < WF_VEC_SHLW && type == B2X_LOOP_V128; what += 1u)
         {
             if (wf_ir_vec_ties(what, 16u))
             {

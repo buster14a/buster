@@ -186,6 +186,10 @@ jobs:
                       git show "HEAD^1:$path" > "$RUNNER_TEMP/base/$path"
                   fi
               done < "$RUNNER_TEMP/files"
+              # A change of the restructuring's map has been measured from one base to one tree (docs/structure.md, "The
+              # move"). The pull request's last commit names both, and this candidate has to be them.
+              git log -1 --format=%B "$(git rev-parse --quiet --verify HEAD^2 || git rev-parse HEAD)" > "$RUNNER_TEMP/message"
+              "$RUNNER_TEMP/changes" --measured "$RUNNER_TEMP/message" --files "$RUNNER_TEMP/files" --base-commit "$(git rev-parse HEAD^1)" --tree "$(git rev-parse 'HEAD^{tree}')"
               "$RUNNER_TEMP/changes" --event merge_group --files "$RUNNER_TEMP/files" --base-root "$RUNNER_TEMP/base" --workflow "$workflow" --output "$GITHUB_OUTPUT"
           elif [ "$GITHUB_EVENT_NAME" = push ] && [ "$NIGHTLY" != on ]; then
               "$RUNNER_TEMP/changes" --event push --workflow "$workflow" --output "$GITHUB_OUTPUT"

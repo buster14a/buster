@@ -6,6 +6,7 @@
 //                       variable has a value: no rule may say anything that is wrong there
 //   eq_test_pairs       pairs of functions or static objects that are equal, and pairs that aren't: one for each rule, which must
 //                       refuse it
+//   eq_test_bools       where clang's IR says that a byte is a _Bool
 //   eq_test_layout      clang's report of a frame
 //   eq_test_processor   what eq_step says that an instruction does, against the processor
 #pragma once
@@ -152,6 +153,33 @@ static EqBit eq_random_condition(Eq* q, EqTestWorld* w, bool* holds)
     return eq_test(q, what, x.term, y.term);
 }
 
+static uint64_t eq_bytes_there(const EqTestWorld* w, uint64_t at, uint32_t bytes)
+{
+    uint64_t v = 0u;
+    for (uint32_t i = 0u; i < bytes; i += 1u)
+    {
+        v |= (uint64_t)w->memory[at + i - BUSTER_EQ_TEST_AT] << (8u * i);
+    }
+    return v;
+}
+
+// Some bits of OLD, which is in memory, and the others of V or of a constant: what code for a bit-field stores.
+static EqMade eq_change_bits(Eq* q, EqMade old, EqMade v)
+{
+    const uint32_t width = eq_at(q, old.term)->width;
+    uint64_t keep = 0u;
+    for (uint32_t i = 0u; i < width; i += 8u)
+    {
+        const uint32_t kind = eq_below(4u);
+        keep |= (kind < 2u ? UINT64_C(0xFF) : kind == 2u ? 0u : eq_random_number() & 0xFFu) << i;
+    }
+    const uint64_t rest = ~keep & eq_mask(width);
+    const uint64_t number = eq_random_number() & rest;
+    const bool constant = eq_below(2u) != 0u;
+    const EqTerm put = constant ? eq_const(q, number, width) : eq_logic(q, EQ_AND, v.term, eq_const(q, rest, width));
+    return eq_made(eq_logic(q, EQ_OR, eq_logic(q, EQ_AND, old.term, eq_const(q, keep, width)), put), (old.value & keep) | (constant ? number : v.value & rest));
+}
+
 // Makes one more value, stores one, or learns what a condition says. Returns false if a rule gives a wrong one.
 static bool eq_random_step(Eq* q, EqTestWorld* w, EqStep* s)
 {
@@ -222,11 +250,14 @@ static bool eq_random_step(Eq* q, EqTestWorld* w, EqStep* s)
             const uint32_t pieces = 1u + eq_below(2u);
             const uint32_t turn = eq_below(2u);
             const bool pointer = eq_below(4u) == 0u;
+            const bool changes = !pointer && eq_below(3u) == 0u;
             for (uint32_t part = 0u; part < pieces; part += 1u)
             {
                 const uint64_t at = pieces == 1u ? 0u : (uint64_t)((part + turn) & 1u) * (width / 8u);
-                const EqMade v = pointer ? eq_fit(q, w->pool[eq_below(4u)], width) : part == 0u ? x : eq_fit(q, eq_pick(q, w, width), width);
-                s->memory = eq_store(q, s->memory, eq_offset(q, to.term, at), v.term);
+                const EqMade put = pointer ? eq_fit(q, w->pool[eq_below(4u)], width) : part == 0u ? x : eq_fit(q, eq_pick(q, w, width), width);
+                const EqTerm place = eq_offset(q, to.term, at);
+                const EqMade v = changes ? eq_change_bits(q, eq_made(eq_load(q, s->memory, place, width / 8u), eq_bytes_there(w, to.value + at, width / 8u)), put) : put;
+                s->memory = eq_store(q, s->memory, place, v.term);
                 for (uint32_t i = 0u; i < width / 8u; i += 1u)
                 {
                     w->memory[to.value + at + i - BUSTER_EQ_TEST_AT] = (uint8_t)(v.value >> (8u * i));
@@ -237,12 +268,7 @@ static bool eq_random_step(Eq* q, EqTestWorld* w, EqStep* s)
         case 14:
         {
             const EqMade from = eq_random_address(q, w);
-            uint64_t v = 0u;
-            for (uint32_t i = 0u; i < width / 8u; i += 1u)
-            {
-                v |= (uint64_t)w->memory[from.value + i - BUSTER_EQ_TEST_AT] << (8u * i);
-            }
-            r = eq_made(eq_load(q, s->memory, from.term, width / 8u), v);
+            r = eq_made(eq_load(q, s->memory, from.term, width / 8u), eq_bytes_there(w, from.value, width / 8u));
             break;
         }
         default:
@@ -475,9 +501,10 @@ static bool eq_test_rules(uint32_t jobs)
 // Pairs
 // ---------------------------------------------------------------------------
 
-// Two functions of one name, the second compiled as ours are. EXPECTED: '=' equal, '!' different, '?' at least not proved,
-// 'o' equal but for the order of evaluation, 'w' but for the rest of a bit-field's unit, 'd' but for the first value of a static
-// object, and 'u' undefined on every path.
+// Two functions of one name, the second compiled as ours are. EXPECTED: '=' equal, '3' as far as 3 turns of its loops go, 'p' in
+// part, '!' different, '?' at least not proved, 'c' equal with reads in another order that C leaves open, 'o' equal only if stores
+// or calls leave alone what is read around them, 'w' equal but for the rest of a bit-field's unit, 'd' but for the first value of a
+// static object, and 'u' undefined on every path.
 typedef struct EqPair EqPair;
 struct EqPair
 {
@@ -492,9 +519,12 @@ struct EqPair
 // The object NAME with SIZE bytes, and what comes after it.
 #define BUSTER_EQ_DATA(name, size, body) "__asm__(\".data\\n.p2align 3\\n.globl " name "\\n.type " name ",@object\\n.size " name ", " size "\\n" name ":\\n" body "\\n.text\\n\");"
 
+// Passes the object shared_text to ext_s, and then a string literal with the same bytes.
+#define BUSTER_EQ_TWO_TEXTS "pushq %rax\\n leaq shared_text(%rip), %rdi\\n callq ext_s@PLT\\n leaq 1f(%rip), %rdi\\n callq ext_s@PLT\\n popq %rax\\n retq\\n .section .rodata.str1.1,\\\"aMS\\\",@progbits,1\\n1: .asciz \\\"pair\\\"\\n.text"
+
 static const char eq_pair_head[] = "typedef unsigned long ul; struct S { char a; long b; int c; }; struct B { char a; unsigned b : 4; char c; }; struct T { long x[3]; };\n"
                                    "extern int ext_i(int); extern void ext_v(void); extern int ext_a(void); extern void ext_c(signed char); extern void ext_p(int*); extern void ext_s(const char*);\n"
-                                   "extern int ext_n(const char*, ...); extern int ext_g; extern void ext_stop(void) __attribute__((noreturn)); struct E { struct T* p; long n; };\n";
+                                   "extern int ext_n(const char*, ...); extern void ext_two(int, int); const char shared_text[5] = \"pair\"; struct P { long a; long b; }; extern void ext_pair(struct P, int); extern void ext_three(int, int, int); extern int ext_g, ext_h; extern void ext_stop(void) __attribute__((noreturn)); struct E { struct T* p; long n; };\n";
 
 static const EqPair eq_pairs[] = {
     // Memory: which stores and loads may change places, and which bytes are touched.
@@ -507,7 +537,7 @@ static const EqPair eq_pairs[] = {
     { "early_read", '!', "int early_read(int* p) { return p ? *p : 0; }", BUSTER_EQ_ASM("early_read", "xorl %eax, %eax\\n testq %rdi, %rdi\\n cmovnel (%rdi), %eax\\n retq") },
     { "wrong_store", '!', "void wrong_store(int* p, int x) { p[3] = x; }", "void wrong_store(int* p, int x) { p[4] = x; }" },
     { "copy", '=', "void copy(struct S* a) { struct S b = *a; ext_p((int*)&b); }", "void copy(struct S* a) { struct S b; __builtin_memcpy(&b, a, sizeof(b)); ext_p((int*)&b); }" },
-    { "copy_pieces", 'o', "void copy_pieces(struct S* a, struct S* b) { *a = *b; }", "void copy_pieces(struct S* a, struct S* b) { __builtin_memmove(a, b, sizeof(*a)); }" },
+    { "copy_pieces", 'c', "void copy_pieces(struct S* a, struct S* b) { *a = *b; }", "void copy_pieces(struct S* a, struct S* b) { __builtin_memmove(a, b, sizeof(*a)); }" },
     { "copy_short", '!', "void copy_short(struct S* a, struct S* b) { *a = *b; }", "void copy_short(struct S* a, struct S* b) { a->a = b->a; a->b = b->b; }" },
     { "bit_field", 'w', "void bit_field(struct B* p, unsigned v) { p->b = v; }", BUSTER_EQ_ASM("bit_field", "movl (%rdi), %eax\\n andl $0xfffff0ff, %eax\\n andl $15, %esi\\n shll $8, %esi\\n orl %esi, %eax\\n movl %eax, (%rdi)\\n retq") },
     { "bit_field_bad", '!', "void bit_field_bad(struct B* p, unsigned v) { p->b = v; }", BUSTER_EQ_ASM("bit_field_bad", "movl (%rdi), %eax\\n andl $0xff0ff, %eax\\n andl $15, %esi\\n shll $8, %esi\\n orl %esi, %eax\\n movl %eax, (%rdi)\\n retq") },
@@ -545,7 +575,7 @@ static const EqPair eq_pairs[] = {
     { "reused_held", '=', "extern void ext_w2(int*, int*); static int in_held(int x) { int a = x; int* volatile p = &a; ext_w2((int*)&p, p); return a; } int reused_held(int x) { return in_held(x) * 3 + in_held(x + 1); }", "extern void ext_w2(int*, int*); int reused_held(int x) { int a = x; int* volatile p = &a; ext_w2((int*)&p, p); int b = a * 3; a = x + 1; p = &a; ext_w2((int*)&p, p); return b + a; }" },
     { "reused_index", '=', "static int in_index(int x, int i) { int a[4] = { x, 1, 2, 3 }; ext_p(a); return a[i & 3]; } int reused_index(int x, int i) { return in_index(x, i) * 3 + in_index(x + 1, i); }", "int reused_index(int x, int i) { int a[4] = { x, 1, 2, 3 }; int* p = &a[i & 3]; ext_p(a); int b = *p * 3; a[0] = x + 1; a[1] = 1; a[2] = 2; a[3] = 3; ext_p(a); return b + *p; }" },
     // What is read or written through a pointer isn't in a local that was gone by then, but it may be in any other.
-    { "elsewhere", '=', "struct N { struct N* next; struct E s; }; static long in_elsewhere(struct E a) { ext_p((int*)&a); return a.n; } long elsewhere(struct N* n) { long r = 0; for (; n; n = n->next) { r += in_elsewhere(n->s); } return r; }", "struct N { struct N* next; struct E s; }; long elsewhere(struct N* n) { long r = 0; for (; n; n = n->next) { volatile struct E a; a.p = *(struct T* volatile*)&n->s.p; a.n = *(volatile long*)&n->s.n; ext_p((int*)&a); r += a.n; } return r; }" },
+    { "elsewhere", '3', "struct N { struct N* next; struct E s; }; static long in_elsewhere(struct E a) { ext_p((int*)&a); return a.n; } long elsewhere(struct N* n) { long r = 0; for (; n; n = n->next) { r += in_elsewhere(n->s); } return r; }", "struct N { struct N* next; struct E s; }; long elsewhere(struct N* n) { long r = 0; for (; n; n = n->next) { volatile struct E a; a.p = *(struct T* volatile*)&n->s.p; a.n = *(volatile long*)&n->s.n; ext_p((int*)&a); r += a.n; } return r; }" },
     { "elsewhere_early", 'o', "extern int* ext_w(int*); static int in_early(int x) { int a = x; int* p = ext_w(&a); return *p; } int elsewhere_early(int x) { int b = in_early(x); return b * 3 + in_early(5); }", "extern int* ext_w(int*); int elsewhere_early(int x) { int a = x; int* p = ext_w(&a); a = 5; int b = *(volatile int*)p; p = ext_w(&a); return b * 3 + *p; }" },
     { "elsewhere_late", '?', "extern int* ext_w(int*); static void in_late(int x) { int a = x; int* p = ext_w(&a); *p = 7; } void elsewhere_late(int x) { in_late(x); in_late(5); }", "extern int* ext_w(int*); void elsewhere_late(int x) { int a = x; int* p = ext_w(&a); a = 5; *(volatile int*)p = 7; p = ext_w(&a); *p = 7; }" },
     { "elsewhere_part", 'o', "extern int* ext_w(int*); static int in_part(int x, int** q) { int a = x; *q = ext_w(&a); return (*q)[1]; } int elsewhere_part(int x) { int* q; int b = in_part(x, &q); int c = q[0]; in_part(5, &q); return b ^ c; }", "extern int* ext_w(int*); int elsewhere_part(int x) { int a = x; int* q = ext_w(&a); a = 5; long b = *(volatile long*)q; q = ext_w(&a); *(volatile int*)(q + 1); return (int)(b >> 32) ^ (int)b; }" },
@@ -562,7 +592,7 @@ static const EqPair eq_pairs[] = {
     { "call_extend", '!', "void call_extend(int x) { ext_c(x); }", BUSTER_EQ_ASM("call_extend", "pushq %rax\\n callq ext_c\\n popq %rcx\\n retq") },
     { "call_vectors", '!', "int call_vectors(double x) { return ext_n(\"%g\", x); }", BUSTER_EQ_ASM("call_vectors", "pushq %rax\\n leaq 2f(%rip), %rdi\\n xorl %eax, %eax\\n callq ext_n\\n popq %rcx\\n retq\\n .section .rodata.str1.1,\\\"aMS\\\",@progbits,1\\n 2: .asciz \\\"%g\\\"\\n .text") },
     { "call_memory", 'o', "int call_memory(int* p) { int a = *p; ext_v(); return a + *p; }", "int call_memory(int* p) { int a = *p; ext_v(); return a + a; }" },
-    { "call_order", 'o', "int call_order(void) { return ext_g + ext_a(); }", "int call_order(void) { int a = ext_a(); return ext_g + a; }" },
+    { "call_order", 'c', "int call_order(void) { return ext_g + ext_a(); }", "int call_order(void) { int a = ext_a(); return ext_g + a; }" },
     { "call_inline", '=', "static int twice(int x) { return ext_i(x) + ext_i(x); } int call_inline(int x) { return twice(x + 1); }", "int call_inline(int x) { x += 1; int a = ext_i(x); return a + ext_i(x); }" },
     { "call_either", '=', "static int ce1(int x) { return x + 1; } static int ce2(int x) { return x - 1; } int call_either(int c, int x) { return (c ? ce1 : ce2)(x); }", "int call_either(int c, int x) { return c ? x + 1 : x - 1; }" },
     { "call_either_bad", '!', "static int cb1(int x) { return x + 1; } static int cb2(int x) { return x - 1; } int call_either_bad(int c, int x) { return (c ? cb1 : cb2)(x); }", "int call_either_bad(int c, int x) { return c ? x - 1 : x + 1; }" },
@@ -571,7 +601,7 @@ static const EqPair eq_pairs[] = {
     { "inexact_bad", '!', "long inexact_bad(struct T* a, struct T* b, long c) { return b - a + c / 24; }", "long inexact_bad(struct T* a, struct T* b, long c) { return b - a + (struct T*)c - (struct T*)0; }" },
     { "exact_mixed_bad", '?', "struct E exact_mixed_bad(struct T* a, struct T* b, long c) { struct E e = { a, b - a + c / 24 }; return e; }", "struct E exact_mixed_bad(struct T* a, struct T* b, long c) { struct E e = { a, b - a + ((struct T*)c - (struct T*)0) }; return e; }" },
     { "divide_late_bad", '!', "int divide_late_bad(struct B* p, int a, int b, int c, int d) { return d + (c + (b + (a / (p->b - 1)))); }", "int divide_late_bad(struct B* p, int a, int b, int c, int d) { return d + (c + (b + (int)((unsigned)a / (p->b - 1u)))); }" },
-    { "try_again", '=', "int try_again(int* p, int x) { int e = *p; while (!__atomic_compare_exchange_n(p, &e, e ^ x, 0, 5, 5)) { } return e; }", "int try_again(int* p, int x) { int e; do { e = *p; } while (!__sync_bool_compare_and_swap(p, e, e ^ x)); return e; }" },
+    { "try_again", '3', "int try_again(int* p, int x) { int e = *p; while (!__atomic_compare_exchange_n(p, &e, e ^ x, 0, 5, 5)) { } return e; }", "int try_again(int* p, int x) { int e; do { e = *p; } while (!__sync_bool_compare_and_swap(p, e, e ^ x)); return e; }" },
     { "read_again_bad", '!', "int read_again_bad(int* p, int x) { int e = 5; return __atomic_compare_exchange_n(p, &e, x, 0, 5, 5) ? 1 : e; }", "int read_again_bad(int* p, int x) { return __sync_bool_compare_and_swap(p, 5, x) ? 1 : *p; }" },
     // Only a failure stores to `*expected` (#6259).
     { "exchanged", '=', "long exchanged(long* p, long* e, long d, long x) { long a = x; long r = a++ * 3 + __atomic_compare_exchange_n(p, e++, d, 0, 5, 5); return r + a + *e; }", "long exchanged(long* p, long* e, long d, long x) { long was = *e; long old = __sync_val_compare_and_swap(p, was, d); if (old != was) { *e = old; } return x * 3 + (old == was) + x + 1 + e[1]; }" },
@@ -611,12 +641,38 @@ static const EqPair eq_pairs[] = {
     { "float_zero", '!', "double float_zero(double a) { return a + 0.0; }", "double float_zero(double a) { return a; }" },
     { "flags", '?', "int flags(unsigned a, unsigned b) { return a * b == 0; }", BUSTER_EQ_ASM("flags", "xorl %eax, %eax\\n imull %esi, %edi\\n sete %al\\n retq") },
     // Paths.
-    { "loop", '=', "int loop(int* p, int n) { int s = 0; for (int i = 0; i < n; i += 1) { s += p[i]; } return s; }", "int loop(int* p, int n) { int s = 0; for (int* q = p; n > 0; n -= 1) { s += *q++; } return s; }" },
+    { "loop", '3', "int loop(int* p, int n) { int s = 0; for (int i = 0; i < n; i += 1) { s += p[i]; } return s; }", "int loop(int* p, int n) { int s = 0; for (int* q = p; n > 0; n -= 1) { s += *q++; } return s; }" },
     { "loop_long", '!', "int loop_long(int* p, int n) { int s = 0; for (int i = 0; i < n; i += 1) { s += p[i]; } return s; }", "int loop_long(int* p, int n) { int s = 0; for (int i = 0; i <= n; i += 1) { s += p[i]; } return s; }" },
+    { "loop_fixed", '=', "int loop_fixed(int* p) { int s = 0; for (int i = 0; i < 20; i += 1) { s += p[i]; } return s; }", "int loop_fixed(int* p) { int s = 0; for (int* q = p; q != p + 20; q += 1) { s += *q; } return s; }" },
+    { "loop_fixed_bad", '!', "int loop_fixed_bad(int* p) { int s = 0; for (int i = 0; i < 20; i += 1) { s += p[i]; } return s; }", "int loop_fixed_bad(int* p) { int s = p[19]; for (int* q = p + 1; q != p + 20; q += 1) { s += *q; } return s; }" },
+    { "loop_choices", '=', "int loop_choices(int* p, int n) { int s = 0; for (int i = 0; i < 7; i += 1) { if (p[i] == n) { s ^= i; } } return s; }", "int loop_choices(int* p, int n) { int s = 0; for (int i = 6; i >= 0; i -= 1) { s ^= p[i] == n ? i : 0; } return s; }" },
+    { "loop_part", 'p', "int loop_part(int* p, int n) { int s = 0; if (n != 0) { for (int i = 0; i < 99; i += 1) { if (p[i] == n) { s += i; } } s *= 3; } return s; }", "int loop_part(int* p, int n) { int s = 0; if (n != 0) { for (int i = 0; i < 99; i += 1) { if (p[i] == n) { s += i; } } s *= 5; } return s; }" },
+    { "loop_late", 'p', "int loop_late(int* p) { int i = 0; while (p[i] != 0) { i += 1; if (i == 13) { p[99] = 5; } } return i; }", "int loop_late(int* p) { int i = 0; while (p[i] != 0) { i += 1; if (i == 13) { p[99] = 6; } } return i; }" },
+    { "loop_later", 'p', "int loop_later(int* p) { int i = 0; while (p[i] != 0) { i += 1; if (i == 20) { p[99] = 5; } } return i; }", "int loop_later(int* p) { int i = 0; while (p[i] != 0) { i += 1; if (i == 20) { p[99] = 6; } } return i; }" },
+    { "loop_endless", '?', "void loop_endless(int* p) { for (;;) { ext_i(*p); } }", "void loop_endless(int* p) { for (;;) { ext_i(*p); } }" },
+    { "loop_endless_bad", '!', "void loop_endless_bad(int* p) { for (;;) { ext_i(*p); } }", "void loop_endless_bad(int* p) { for (;;) { ext_i(*p + 1); } }" },
+    { "loop_calls", 'p', "void loop_calls(int n) { if (n) { for (;;) { ext_v(); } } }", "void loop_calls(int n) { if (n) { for (;;) { ext_v(); } } }" },
+    { "loop_always_bad", '!', "void loop_always_bad(int n) { for (int i = 0; i < 9; i += 1) { if (ext_i(i) > n) { ext_v(); } } }", "void loop_always_bad(int n) { for (int i = 0; i < 9; i += 1) { if (ext_i(i ^ 1) > n) { ext_v(); } } }" },
     { "loop_wraps", '?', "int loop_wraps(int* p, int n) { int s = 0; for (int i = 0; i < n; i += 1) { s += p[i]; } return s; }", BUSTER_EQ_ASM("loop_wraps", "xorl %eax, %eax\\n 1: subl $1, %esi\\n js 2f\\n movslq %esi, %rcx\\n addl (%rdi,%rcx,4), %eax\\n jmp 1b\\n 2: retq") },
     { "choice", '!', "int choice(int c) { switch (c) { case 1: return 5; case 2: return 7; case 9: return 11; default: return c & 3; } }", "int choice(int c) { switch (c) { case 1: return 5; case 2: return 7; case 8: return 11; default: return c & 3; } }" },
     { "trap", '!', "int trap(int x) { return x; }", "int trap(int x) { if (x == 77) { __builtin_trap(); } return x; }" },
     { "trap_missing", '!', "int trap_missing(int x) { if (x == 77) { __builtin_trap(); } return x; }", "int trap_missing(int x) { return x; }" },
+    // A _Bool is 0 or 1, but a char that becomes one can be anything.
+    { "atomic_bool", '=', "int atomic_bool(_Atomic _Bool* p) { return *p ? 3 : 5; }", "int atomic_bool(_Atomic unsigned char* p) { return *p & 1 ? 3 : 5; }" },
+    { "atomic_bool_changes", '=', "_Bool atomic_bool_changes(_Atomic _Bool* p, _Bool x) { return __c11_atomic_exchange(p, x, 5); }", "_Bool atomic_bool_changes(_Atomic unsigned char* p, _Bool x) { return __c11_atomic_exchange(p, x, 5) & 1; }" },
+    { "atomic_char", '!', "int atomic_char(_Atomic unsigned char* p) { return *p ? 3 : 5; }", "int atomic_char(_Atomic unsigned char* p) { return *p & 1 ? 3 : 5; }" },
+    // An ordinary byte in a variable with the name that clang's IR has for the test of a _Bool, and one that is loaded beside a _Bool.
+    { "atomic_char_named", '!', "int atomic_char_named(_Atomic unsigned char* p) { unsigned char loadedv = *p; return loadedv ? 3 : 5; }", "int atomic_char_named(_Atomic unsigned char* p) { unsigned char loadedv = *p; return loadedv & 1 ? 3 : 5; }" },
+    { "atomic_both", '=', "int atomic_both(_Atomic _Bool* p, _Atomic unsigned char* q) { return (*p ? 1 : 0) + (*q ? 2 : 0); }", "int atomic_both(_Atomic unsigned char* p, _Atomic unsigned char* q) { int a = *p & 1; return a + (*q ? 2 : 0); }" },
+    { "atomic_both_bad", '!', "int atomic_both_bad(_Atomic _Bool* p, _Atomic unsigned char* q) { return (*p ? 1 : 0) + (*q ? 2 : 0); }", "int atomic_both_bad(_Atomic _Bool* p, _Atomic unsigned char* q) { return (*p ? 1 : 0) + (*q & 1 ? 2 : 0); }" },
+    { "atomic_char_one", '!', "int atomic_char_one(_Atomic unsigned char* p) { return *p == 1 ? 3 : 5; }", "int atomic_char_one(_Atomic unsigned char* p) { return *p & 1 ? 3 : 5; }" },
+    // A store that keeps some bits of a byte, clears some and sets some.
+    { "bits_set", '=', "void bits_set(unsigned* p) { *p = (*p & 0xFFFF0FFFu) | 0x5000u; }", "void bits_set(unsigned* p) { unsigned char* const q = (unsigned char*)p + 1; *q = (*q & 0x0F) | 0x50; }" },
+    { "bits_set_bad", '!', "void bits_set_bad(unsigned* p) { *p = (*p & 0xFFFF0FFFu) | 0x5000u; }", "void bits_set_bad(unsigned* p) { *p &= 0xFFFF0FFFu; }" },
+    { "bits_set_other", '!', "void bits_set_other(unsigned* p) { *p = (*p & 0xFFFF0FFFu) | 0x5000u; }", "void bits_set_other(unsigned* p) { *p = (*p & 0xFFFF0FFFu) | 0x4000u; }" },
+    // At the operator, a _Bool is loaded and a byte that isn't one is used.
+    { "atomic_or_bad", '!', "void atomic_or_bad(_Atomic _Bool* p, unsigned char v) { *p |= v; }", "void atomic_or_bad(_Atomic _Bool* p, unsigned char v) { *p |= v & 1; }" },
+    { "atomic_char_bool", '!', "_Bool atomic_char_bool(_Atomic unsigned char* p) { return *p; }", "_Bool atomic_char_bool(_Atomic unsigned char* p) { return *p & 1; }" },
     // The stack.
     { "frame", '!', "long frame(long x) { long a[2] = { x, 1 }; ext_v(); return a[0]; }", BUSTER_EQ_ASM("frame", "pushq %rbp\\n movq %rsp, %rbp\\n movq %rdi, -8(%rbp)\\n callq ext_v\\n movq -8(%rbp), %rax\\n popq %rbp\\n retq") },
     { "red_zone", '=', "long red_zone(long x) { long a[2] = { x, 1 }; return a[0] + a[1]; }", BUSTER_EQ_ASM("red_zone", "movq %rdi, -8(%rsp)\\n movq $1, -120(%rsp)\\n movq -8(%rsp), %rax\\n addq -120(%rsp), %rax\\n retq") },
@@ -641,6 +697,118 @@ static const EqPair eq_pairs[] = {
     { "static_inner", '=', "long static_inner(void) { static long v[3] = { 1, 2, 3 }; v[0] += 1; return v[0] * v[2]; }", BUSTER_EQ_ASM("static_inner", "movq 1f+16(%rip), %rax\\n incq 1f(%rip)\\n imulq 1f(%rip), %rax\\n retq\\n .data\\n .quad 1\\n 1: .quad 1, 2, 3\\n .text") },
     { "static_known", '=', "int static_known(int x) { static const int known = 6; static int own = 6; own += x; return own * 2 + known; }", BUSTER_EQ_ASM("static_known", "addl %edi, 2f(%rip)\\n movl 2f(%rip), %eax\\n addl %eax, %eax\\n addl 1f(%rip), %eax\\n retq\\n .data\\n 1: .long 6\\n 2: .long 6\\n .text") },
     { "static_changed", '!', "int static_changed(int x) { static const int fixed = 6; return fixed + x; }", BUSTER_EQ_ASM("static_changed", "movl 1f(%rip), %eax\\n addl %edi, %eax\\n movl %eax, 1f(%rip)\\n retq\\n .data\\n 1: .long 6\\n .text") },
+    // Two objects have one name, and ours has the constant one in a section that isn't.
+    { "static_two", '=', "int static_two(int x) { static const int static_two_v = 6; return static_two_v + x; } int static_two_other(void) { static int static_two_v = 7; return static_two_v += 1; }", BUSTER_EQ_ASM("static_two", "movl static_two.static_two_v(%rip), %eax\\n addl %edi, %eax\\n retq\\n .data\\n .type static_two.static_two_v,@object\\n .size static_two.static_two_v, 4\\n static_two.static_two_v: .long 6\\n .p2align 4\\n .text") "int static_two_other(void) { static int static_two_v = 7; return static_two_v += 1; }" },
+    { "static_two_bad", '!', "int static_two_bad(int x) { static const int static_two_bad_v = 6; return static_two_bad_v + x; } int static_two_bad_other(void) { static int static_two_bad_v = 7; return static_two_bad_v += 1; }", BUSTER_EQ_ASM("static_two_bad", "movl static_two_bad.static_two_bad_v(%rip), %eax\\n addl %edi, %eax\\n retq\\n .data\\n .type static_two_bad.static_two_bad_v,@object\\n .size static_two_bad.static_two_bad_v, 4\\n static_two_bad.static_two_bad_v: .long 5\\n .p2align 4\\n .text") "int static_two_bad_other(void) { static int static_two_bad_v = 7; return static_two_bad_v += 1; }" },
+    { "static_alike", '!', "int static_alike(int x) { static const int static_alike_v = 6; return static_alike_v + x; } int static_alike_other(void) { static int static_alike_v = 6; return static_alike_v += 1; }", BUSTER_EQ_ASM("static_alike", "movl static_alike_other.static_alike_v(%rip), %eax\\n addl %edi, %eax\\n retq") "int static_alike_other(void) { static int static_alike_v = 6; return static_alike_v += 1; }" },
+    // Our compiler may have a literal that clang -O1 would take from an object with a name.
+    { "shared_text_used", '=', "void shared_text_used(void) { ext_s(shared_text); ext_s(\"pair\"); }", BUSTER_EQ_ASM("shared_text_used", BUSTER_EQ_TWO_TEXTS) },
+    { "shared_text_bad", '!', "void shared_text_bad(void) { ext_s(shared_text); ext_s(shared_text); }", BUSTER_EQ_ASM("shared_text_bad", BUSTER_EQ_TWO_TEXTS) },
+    // The order of evaluation. What C leaves open...
+    { "open_argument", 'c', "void open_argument(int* p) { ext_two(*p, ext_a()); }", "void open_argument(int* p) { int b = ext_a(); ext_two(*p, b); }" },
+    { "open_operand", 'c', "int open_operand(void) { return ext_g - ext_a(); }", "int open_operand(void) { int b = ext_a(); return ext_g - b; }" },
+    { "unneeded_operand_back", 'o', "int unneeded_operand_back(void) { return ext_a() - ext_g; }", "int unneeded_operand_back(void) { int b = ext_g; return ext_a() - b; }" },
+    { "open_side", 'c', "void open_side(struct E* e) { e->p->x[0] = ext_a(); }", "void open_side(struct E* e) { struct T* p = e->p; p->x[0] = ext_a(); }" },
+    { "unneeded_index", 'o', "int unneeded_index(int** p) { return (*p)[ext_a()]; }", "int unneeded_index(int** p) { int i = ext_a(); return (*p)[i]; }" },
+    { "open_callee", 'c', "void open_callee(void (**f)(int)) { (*f)(ext_a()); }", "void open_callee(void (**f)(int)) { int b = ext_a(); (*f)(b); }" },
+    { "unneeded_list", 'o', "void unneeded_list(int* p) { int a[2] = { *p, ext_a() }; ext_p(a); }", "void unneeded_list(int* p) { int a[2]; a[1] = ext_a(); a[0] = *p; ext_p(a); }" },
+    { "open_two_calls", 'c', "int open_two_calls(void) { return ext_g + ext_a() * ext_i(3); }", "int open_two_calls(void) { int b = ext_a(); int c = ext_i(3); return ext_g + b * c; }" },
+    { "open_choice", 'c', "int open_choice(int x) { return ext_g + (x ? ext_a() : 0); }", "int open_choice(int x) { int b = x ? ext_a() : 0; return ext_g + b; }" },
+    // The body of a function that ours has written out comes as a whole.
+    { "open_inside", 'c', "static int in_open(int x) { ext_v(); return ext_i(x); } int open_inside(int x) { return ext_g + in_open(x); }", "int open_inside(int x) { ext_v(); int b = ext_i(x); return ext_g + b; }" },
+    { "ordered_amid", 'o', "static int in_inside(int x) { ext_v(); return ext_i(x); } int ordered_amid(int x) { return ext_g + in_inside(x); }", "int ordered_amid(int x) { ext_v(); int g = *(volatile int*)&ext_g; int b = ext_i(x); return g + b; }" },
+    { "open_bodies", 'c', "static int in_bodies(int* p) { p[0] += 1; p[1] += 2; return 9; } int open_bodies(int* p, int* q) { return q[(in_bodies(p), 4)] ^ q[(in_bodies(p), 1)]; }", "int open_bodies(int* p, int* q) { p[0] += 1; p[1] += 2; p[0] += 1; p[1] += 2; int a = *(volatile int*)(q + 4); return a ^ q[1]; }" },
+    { "ordered_bodies", 'o', "static int in_mixed(int* p) { p[0] += 1; p[1] += 2; return 9; } int ordered_bodies(int* p, int* q) { return q[(in_mixed(p), 4)] ^ q[(in_mixed(p), 1)]; }", "int ordered_bodies(int* p, int* q) { p[0] += 1; p[1] += 2; *(volatile int*)p += 1; int a = *(volatile int*)(q + 4); *(volatile int*)(p + 1) += 2; return a ^ q[1]; }" },
+    { "open_again_around", 'c', "static int in_around(int* p) { *p += 1; return 9; } int open_again_around(int* p, signed char* q) { return (*q + in_around(p)) ^ *q; }", "int open_again_around(int* p, signed char* q) { int a = *(volatile signed char*)q; *p += 1; return (a + 9) ^ a; }" },
+    // Our code may leave out a write that another one follows, and then the first one's time is over.
+    { "open_left_out", 'c', "static int in_left(int* q) { *q = 1; *q = 2; return 7; } int open_left_out(int* p, int* q) { return *p + in_left(q); }", "int open_left_out(int* p, int* q) { *(volatile int*)q = 2; return *p + 7; }" },
+    { "ordered_left_out", 'o', "int ordered_left_out(int* p, int* q) { int r; r = (ext_g = 1, *p) + (*q = 5), ext_g = 2; return r; }", "int ordered_left_out(int* p, int* q) { *(volatile int*)q = 5; ext_g = 2; return *(volatile int*)p + 5; }" },
+    { "open_loop", 'c', "void open_loop(int n) { while (n-- > 0) { ext_two(ext_g, ext_a()); } }", "void open_loop(int n) { while (n-- > 0) { int b = ext_a(); ext_two(ext_g, b); } }" },
+    { "open_store", 'c', "void open_store(int* t, int* n, int* p) { t[(*n)++] = *p; }", "void open_store(int* t, int* n, int* p) { int i = *n; *n = i + 1; int v = *p; t[i] = v; }" },
+    { "unneeded_compare", 'o', "int unneeded_compare(int* p) { return ext_a() < *p; }", "int unneeded_compare(int* p) { int v = *p; return ext_a() < v; }" },
+    { "open_twice", 'c', "void open_twice(void) { ext_three(ext_g, ext_a(), ext_g); }", "void open_twice(void) { int b = ext_a(); int g = ext_g; ext_three(g, b, g); }" },
+    { "open_result", 'c', "struct T open_result(struct T* p) { return *p; }", "struct T open_result(struct T* p) { struct T t; __builtin_memcpy(&t, p, sizeof(t)); return t; }" },
+    { "open_once", 'c', "void open_once(struct E* e) { e->p->x[0] = ext_i((int)e->p->x[1]); }", "void open_once(struct E* e) { struct T* p = e->p; p->x[0] = ext_i((int)p->x[1]); }" },
+    { "open_before", 'c', "void open_before(struct E* e) { if (e->p) { e->p->x[0] = ext_a(); } }", "void open_before(struct E* e) { struct T* p = e->p; if (p) { p->x[0] = ext_a(); } }" },
+    { "open_structure", 'c', "void open_structure(struct P* p) { ext_pair(*p, ext_a() + 1); }", "void open_structure(struct P* p) { struct P v = *p; ext_pair(v, ext_a() + 1); }" },
+    { "open_pieces", 'c', "void open_pieces(struct E* e, int* n, int* p) { e->p->x[(*n)++] = *p; }", "void open_pieces(struct E* e, int* n, int* p) { int i = *n; *(unsigned short*)n = (unsigned short)(i + 1); ((unsigned short*)n)[1] = (unsigned short)((unsigned)(i + 1) >> 16); e->p->x[i] = *p; }" },
+    { "open_part", 'c', "int open_part(long* p) { return (int)*p + ext_a(); }", "int open_part(long* p) { int b = ext_a(); return *(int*)p + b; }" },
+    { "unneeded_which", 'o', "int unneeded_which(int* p) { return ext_a() + *p > 3 ? *p : 0; }", "int unneeded_which(int* p) { int v = *p; int b = ext_a(); return b + v > 3 ? *p : 0; }" },
+    { "open_chain", 'c', "void open_chain(struct E** h) { (*h)->p->x[0] = (*h)->p->x[1] = (*h)->p->x[2] = ext_a(); }", "void open_chain(struct E** h) { struct E* volatile* v = h; struct T* a = *(struct T* volatile*)&(*v)->p; struct T* b = *(struct T* volatile*)&(*v)->p; struct T* c = *(struct T* volatile*)&(*v)->p; long r = ext_a(); *(volatile long*)&c->x[2] = r; *(volatile long*)&b->x[1] = r; *(volatile long*)&a->x[0] = r; }" },
+    // Two reads at one place that aren't parts of a structure, and one of a value that was stored where the code reads later.
+    { "open_through_call", 'c', "struct F { int* (*f)(int); }; int open_through_call(struct F* s) { return s->f(1)[0] ^ ext_a(); }", "struct F { int* (*f)(int); }; int open_through_call(struct F* s) { int* p = s->f(1); int b = ext_a(); return p[0] ^ b; }" },
+    { "open_stored", 'c', "long open_stored(struct T* to, struct T* from) { *to = *from; ext_i((int)to->x[1]); return to->x[2]; }", "long open_stored(struct T* to, struct T* from) { struct T t = *from; *to = t; ext_i((int)to->x[1]); return to->x[2]; }" },
+    { "open_first_late", 'c', "int open_first_late(int* p) { return *p ^ ext_i(*p); }", "int open_first_late(int* p) { int b = ext_i(*p); return *p ^ b; }" },
+    { "open_between", 'c', "void open_between(int* p, int* t, int* n, int* s) { *p = 1; t[(*n)++] = *s; *p = 2; }", "void open_between(int* p, int* t, int* n, int* s) { *(volatile int*)p = 1; int i = *n; *n = i + 1; int v = *s; t[i] = v; *p = 2; }" },
+    { "open_swapped", 'c', "int open_swapped(void) { return (ext_h ? ext_g : 5) ^ ext_a(); }", "int open_swapped(void) { int b = ext_a(); int g = *(volatile int*)&ext_g; int h = *(volatile int*)&ext_h; return (h ? g : 5) ^ b; }" },
+    { "open_all_early", 'c', "int open_all_early(void) { return ext_a() ^ (ext_g & 7) ^ (ext_g ? ext_h : 5); }", "int open_all_early(void) { int h = *(volatile int*)&ext_h; int g = *(volatile int*)&ext_g; int b = ext_a(); return b ^ (g & 7) ^ (g ? h : 5); }" },
+    { "open_again", 'c', "int open_again(void) { return (ext_g & 7) * 3 ^ ext_a(); }", "int open_again(void) { int b = ext_a(); int g = *(volatile int*)&ext_g & 7; return (*(volatile int*)&ext_g & 7) + g * 2 ^ b; }" },
+    { "open_in_turn", 'c', "int open_in_turn(void) { int x = ext_g; return x ^ (ext_g & 1) ^ (ext_g & 2) ^ ((ext_g & 4) ^ ext_a()); }", "int open_in_turn(void) { volatile int* p = &ext_g; int x = *p; int g = *p; int h = *p; int b = ext_a(); return x ^ (g & 1) ^ (h & 2) ^ ((*p & 4) ^ b); }" },
+    { "open_which_late", 'c', "void open_which_late(int* p) { if (*p == ext_a()) { ext_i(*p); } }", "void open_which_late(int* p) { int b = ext_a(); int v = *(volatile int*)p; if (v == b) { ext_i(*(volatile int*)p); } }" },
+    // ... and what it doesn't
+    { "ordered_structure", 'o', "void ordered_structure(struct P* p) { ext_pair(p[(ext_a(), 1)], 2); }", "void ordered_structure(struct P* p) { struct P v = p[1]; ext_a(); ext_pair(v, 2); }" },
+    { "ordered_after", 'o', "void ordered_after(struct E* e) { e->p->x[0] = ext_a(); e->p->x[1] = 5; }", "void ordered_after(struct E* e) { struct T* p = e->p; p->x[0] = ext_a(); p->x[1] = 5; }" },
+    { "ordered_and", 'o', "int ordered_and(void) { return ext_a() && ext_g; }", "int ordered_and(void) { int g = ext_g; return ext_a() && g; }" },
+    { "ordered_element", '!', "static int in_element(int* p) { p[1] = 5; return 0; } int ordered_element(int* p) { return p[in_element(p + 1) + 2]; }", "int ordered_element(int* p) { int v = p[2]; p[2] = 5; return v; }" },
+    { "ordered_index", 'o', "int ordered_index(int* p) { return p[(ext_a(), 1)]; }", "int ordered_index(int* p) { int v = p[1]; ext_a(); return v; }" },
+    { "ordered_choice", 'o', "int ordered_choice(void) { return ext_a() ? ext_g : 0; }", "int ordered_choice(void) { int g = ext_g; return ext_a() ? g : 0; }" },
+    { "ordered_comma", 'o', "int ordered_comma(void) { return (ext_a(), ext_g); }", "int ordered_comma(void) { int g = ext_g; ext_a(); return g; }" },
+    { "ordered_statement", 'o', "int ordered_statement(void) { int x = ext_a(); return x + ext_g; }", "int ordered_statement(void) { int g = ext_g; return ext_a() + g; }" },
+    { "ordered_declarator", 'o', "int ordered_declarator(void) { int x = ext_a(), y = ext_g; return x + y; }", "int ordered_declarator(void) { int g = ext_g; return ext_a() + g; }" },
+    { "ordered_argument", 'o', "void ordered_argument(int* p) { ext_two(ext_a() + 1, 2); ext_two(*p, 3); }", "void ordered_argument(int* p) { int v = *p; ext_two(ext_a() + 1, 2); ext_two(v, 3); }" },
+    { "ordered_test", 'o', "void ordered_test(void) { if (ext_g) { ext_v(); } ext_i(ext_g); }", "void ordered_test(void) { int g = ext_g; if (g) { ext_v(); } ext_i(g); }" },
+    { "ordered_loop", 'o', "void ordered_loop(int n) { while (n-- > 0) { ext_two(ext_g, ext_a()); } }", "void ordered_loop(int n) { int g = ext_g; while (n-- > 0) { ext_two(g, ext_a()); } }" },
+    { "ordered_turns", 'o', "int ordered_turns(void) { int x = 0; for (int i = 0; i < 2; i += 1) { x ^= ext_g ^ ext_a(); } return x; }", "int ordered_turns(void) { int x = 0; int g = ext_g; for (int i = 0; i < 2; i += 1) { x ^= g ^ ext_a(); } return x; }" },
+    { "ordered_twice", 'o', "void ordered_twice(int** p) { **p += ext_a(); }", "void ordered_twice(int** p) { int v = **p; int b = ext_a(); **p = v + b; }" },
+    { "ordered_again", 'o', "void ordered_again(void) { ext_three(ext_g, ext_a(), 1); }", "void ordered_again(void) { int g = ext_g; int b = ext_a(); ext_three(g == 5 ? 5 : ext_g, b, 1); }" },
+    { "ordered_inside", 'o', "static int in_ordered(void) { return ext_g + ext_g * 2; } int ordered_inside(void) { return in_ordered() + ext_a(); }", "int ordered_inside(void) { int g = ext_g; int b = ext_a(); return g + *(volatile int*)&ext_g * 2 + b; }" },
+    // One read for that of an expression and that of the next statement, which can't come as early.
+    { "ordered_next", 'o', "void ordered_next(void) { int x = ext_a() ^ (ext_g & 7); ext_two(ext_g, x); }", "void ordered_next(void) { int g = ext_g; int x = ext_a() ^ (g & 7); ext_two(g, x); }" },
+    // What is read at another time may be the address of a local that the call before has.
+    { "ordered_local", 'o', "static int* in_local(int* p, int x) { return p; } int ordered_local(int** s) { int a; ext_p(&a); int* p = in_local(*s, ext_a()); a = 1; *p = 7; return a; }", "int ordered_local(int** s) { int a; ext_p(&a); ext_a(); int* p = *s; a = 1; *p = 7; return 1; }" },
+    { "ordered_chain", 'o', "void ordered_chain(void) { int x = ext_i(ext_g & 2) ^ (ext_g & 5); ext_two(ext_g, x); }", "void ordered_chain(void) { int g = ext_g; int x = ext_i(g & 2) ^ (g & 5); ext_two(g, x); }" },
+    // C puts no call between the read and the write of ++ and +=, nor anything between what a function does.
+    // What our code wrote last tells how far it is: one place gets two and three values here, the first one again at the end.
+    { "open_rewrite", 'c', "static int in_rewrite(int* p, int v) { int r = ext_a(); *p = 1; *p = v; return r; } int open_rewrite(int* p, int* q, int v) { return *q + in_rewrite(p, v); }", "int open_rewrite(int* p, int* q, int v) { int b = ext_a(); *(volatile int*)p = 1; *(volatile int*)p = v; return *q + b; }" },
+    { "open_thrice", 'c', "static int in_thrice(int* p, int v) { int r = ext_a(); *p = 1; *p = v; *p = 1; return r; } int open_thrice(int* p, int* q, int v) { return *q + in_thrice(p, v); }", "int open_thrice(int* p, int* q, int v) { int b = ext_a(); *(volatile int*)p = 1; *(volatile int*)p = v; *(volatile int*)p = 1; return *q + b; }" },
+    { "ordered_thrice", 'o', "static int in_third(int* p, int v) { int r = ext_a(); *p = 1; *p = v; *p = 1; return r; } int ordered_thrice(int* p, int* q, int v) { return *q + in_third(p, v); }", "int ordered_thrice(int* p, int* q, int v) { int b = ext_a(); *(volatile int*)p = 1; int g = *(volatile int*)q; *(volatile int*)p = v; *(volatile int*)p = 1; return g + b; }" },
+    { "ordered_between", 'o', "static int in_between(int* p, int v) { int r = ext_a(); *p = v; return r; } int ordered_between(int* p, int* q, int v) { return *q + in_between(p, v); }", "int ordered_between(int* p, int* q, int v) { int b = ext_a(); int g = *(volatile int*)q; *(volatile int*)p = v; return g + b; }" },
+    { "ordered_midway", 'o', "static int in_midway(int* p, int v) { int r = ext_a(); *p = v; return r; } void ordered_midway(int* p, int* q, int v) { ext_three(in_midway(p, v), *q, 0); }", "void ordered_midway(int* p, int* q, int v) { int b = ext_a(); int g = *(volatile int*)q; *(volatile int*)p = v; ext_three(b, g, 0); }" },
+    { "open_nested", 'c', "static int in_inner(int* p, int v) { int r = ext_a(); *p = v; return r; } static int in_outer(int* p, int* q, int v) { return *q + in_inner(p, v); } int open_nested(int* p, int* q, int v) { return in_outer(p, q, v) ^ 1; }", "int open_nested(int* p, int* q, int v) { int b = ext_a(); *(volatile int*)p = v; return (*q + b) ^ 1; }" },
+    // Our code writes back the whole unit of the bit-field, of which clang's writes one byte.
+    { "ordered_field", 'W', "static int in_field(struct B* p, unsigned v) { int r = ext_a(); p->b = v; return r; } int ordered_field(struct B* p, int* q, unsigned v) { return *q + in_field(p, v); }", "int ordered_field(struct B* p, int* q, unsigned v) { int b = ext_a(); unsigned* u = (unsigned*)p; *u = (*u & ~0xf00u) | (v & 15) << 8; return *q + b; }" },
+    { "ordered_step", 'o', "int ordered_step(void) { return ext_a() + (ext_g++ & 7); }", "int ordered_step(void) { int g = ext_g; int b = ext_a(); ext_g = g + 1; return b + (g & 7); }" },
+    { "ordered_step_first", '!', "int ordered_step_first(void) { return (--ext_g & 7) + ext_a(); }", "int ordered_step_first(void) { int g = ext_g; int b = ext_a(); ext_g = g - 1; return (g - 1 & 7) + b; }" },
+    { "ordered_sum", 'o', "int ordered_sum(void) { return ext_a() ^ (ext_g += 3); }", "int ordered_sum(void) { int g = ext_g; int b = ext_a(); ext_g = g + 3; return b ^ g + 3; }" },
+    { "ordered_body", 'o', "static int in_body(int x) { int u = ext_a(); return ext_i(x) ^ u; } int ordered_body(int x) { return ext_g ^ in_body(x); }", "int ordered_body(int x) { int u = ext_a(); int g = ext_g; return ext_i(x) ^ u ^ g; }" },
+    { "ordered_elements", 'o', "void ordered_elements(int* p) { int a[2] = { ext_g ^ *p, ext_a() }; ext_p(a); }", "void ordered_elements(int* p) { int g = ext_g; int b = ext_a(); int a[2] = { g ^ *p, b }; ext_p(a); }" },
+    { "ordered_body_write", 'o', "static int in_write(int* p, int x) { *p = x; return ext_i(x); } int ordered_body_write(int* p, int* q) { return *q ^ in_write(p, 5); }", "int ordered_body_write(int* p, int* q) { *p = 5; int v = *q; return ext_i(5) ^ v; }" },
+    // A read that C lets move, but not so far.
+    { "ordered_earlier", 'o', "int ordered_earlier(void) { ext_v(); return ext_g ^ ext_a(); }", "int ordered_earlier(void) { int g = ext_g; ext_v(); return g ^ ext_a(); }" },
+    { "ordered_later", 'o', "int ordered_later(void) { int x = ext_g ^ ext_a(); ext_v(); return x; }", "int ordered_later(void) { int b = ext_a(); ext_v(); return ext_g ^ b; }" },
+    // The old value of a va_list is read and changed at one place, which isn't a structure's copy.
+    { "ordered_va_arg", '!', "int ordered_va_arg(__builtin_va_list* v) { return __builtin_va_arg(*v, int); }", "struct V { unsigned gp, fp; char* over; char* save; }; int ordered_va_arg(struct V* v) { if (v->gp <= 40) { v->gp += 8; return *(int*)(v->save + *(volatile unsigned*)&v->gp); } int* p = (int*)v->over; v->over += 8; return *p; }" },
+    // Our code writes something there for a while that a pointer could lead to.
+    { "ordered_scratch", 'o', "int ordered_scratch(int* p, int* s) { int x = *s ^ ext_a(); *p = 5; return x; }", "int ordered_scratch(int* p, int* s) { int old = *p; *(volatile int*)p = 7; int v = *s; *(volatile int*)p = old; int x = v ^ ext_a(); *p = 5; return x; }" },
+    { "ordered_while", 'o', "int ordered_while(int* p, int* q, int* s) { return (*q = 2, *p) + (*s = 5); }", "int ordered_while(int* p, int* q, int* s) { *(volatile int*)q = 99; int v = *(volatile int*)p; *(volatile int*)q = 2; *s = 5; return v + 5; }" },
+    // Reads that C orders among themselves, on two sides of a call.
+    { "ordered_reads", 'o', "int ordered_reads(int* p) { return (*p ? ext_g : 5) ^ ext_a(); }", "int ordered_reads(int* p) { int g = ext_g; int b = ext_a(); return (*p ? g : 5) ^ b; }" },
+    { "ordered_reads_early", 'o', "int ordered_reads_early(int* p) { return ext_a() ^ (*p ? ext_g : 5); }", "int ordered_reads_early(int* p) { int g = ext_g; int b = ext_a(); return b ^ (*p ? g : 5); }" },
+    { "ordered_reads_body", 'o', "static int in_reads(int* p) { return *p; } int ordered_reads_body(int* p) { return ext_a() ^ (in_reads(p) ? ext_g : 5); }", "int ordered_reads_body(int* p) { int g = ext_g; int b = ext_a(); return b ^ (*p ? g : 5); }" },
+    { "ordered_reads_shared", 'o', "static int in_shared(int* p) { return *p; } int ordered_reads_shared(int* p) { return ext_g ^ ext_a() ^ (in_shared(p) ? ext_g : 5); }", "int ordered_reads_shared(int* p) { int g = ext_g; int b = ext_a(); return g ^ b ^ (*p ? g : 5); }" },
+    { "ordered_reads_and", 'o', "int ordered_reads_and(int* p) { return (*p ^ ext_i(1) && ext_g) ^ ext_a(); }", "int ordered_reads_and(int* p) { int c = ext_i(1); int g = ext_g; int b = ext_a(); return ((*p ^ c) != 0 & g != 0) ^ b; }" },
+    // Clang's instruction for the value of a comma has the comma's place.
+    { "ordered_at_comma", 'o', "int ordered_at_comma(int* p) { if (ext_a() ^ 3, *p) { return 5; } return 6; }", "int ordered_at_comma(int* p) { int v = *p; ext_a(); return v ? 5 : 6; }" },
+    // Clang's code has one instruction for both reads of ext_g, with the place of the first, where a switch follows.
+    { "ordered_merged", 'o', "int ordered_merged(void) { int x = (ext_a() != ext_g, 1, ext_g); switch (ext_i(3)) { case 0: x += 5; break; case 1: x ^= 9; break; default: x -= 2; } return x; }", "int ordered_merged(void) { int x = ext_g; ext_a(); switch (ext_i(3)) { case 0: x += 5; break; case 1: x ^= 9; break; default: x -= 2; } return x; }" },
+    // After a bracket that may be a cast, * is no product.
+    { "ordered_cast", 'o', "long ordered_cast(int* p) { return (long)*(ext_a(), p); }", "long ordered_cast(int* p) { long v = *p; ext_a(); return v; }" },
+    { "ordered_product", 'o', "int ordered_product(int* p, int* s) { ext_v(); return ((ext_g != ext_a()) == (ext_g != 7)) * (*s < *p); }", "int ordered_product(int* p, int* s) { int v = *p; ext_v(); int g = ext_g; int b = ext_a(); int h = ext_g; return ((h != b) == (g != 7)) * (*s < v); }" },
+    { "ordered_twice_read", 'o', "int ordered_twice_read(int* p) { ext_v(); return (ext_g - ext_g + ext_a() * 0) * *p; }", "int ordered_twice_read(int* p) { int v = *p; ext_v(); int g = ext_g; ext_a(); return (ext_g - g) * v; }" },
+    { "ordered_parts", 'o', "void ordered_parts(struct P* p) { ext_pair(*p, ext_a()); }", "void ordered_parts(struct P* p) { struct P v; v.a = p->a; int b = ext_a(); v.b = p->b; ext_pair(v, b); }" },
+    { "ordered_halves", 'o', "long ordered_halves(unsigned long* p) { return *p + ext_a(); }", "long ordered_halves(unsigned long* p) { unsigned long v = *(unsigned*)p; int b = ext_a(); return (v | (unsigned long)((unsigned*)p)[1] << 32) + b; }" },
+    { "ordered_store", 'o', "int ordered_store(int* p, int* q) { *p = 1; return *q; }", "int ordered_store(int* p, int* q) { int v = *q; *p = 1; return v; }" },
+    { "ordered_bad", '!', "void ordered_bad(int* p) { ext_two(*p, ext_a()); }", "void ordered_bad(int* p) { int b = ext_a(); ext_two(*p + 1, b); }" },
     // A table of labels with null entries behind them, compared with null in memory and in a register.
     { "labels_null", '=', "int labels_null(int i) { static void* const t[4] = { &&a, &&b }; if (t[i] == 0) return 3; goto *t[i]; a: return 1; b: return 2; }",
       "int labels_null(int i) { static void* const t[4] = { &&a, &&b }; void* const p = t[i]; if (p == 0) return 3; goto *p; a: return 1; b: return 2; }" },
@@ -660,6 +828,269 @@ static const EqPair eq_pairs[] = {
 };
 
 #define BUSTER_EQ_PAIRS (sizeof(eq_pairs) / sizeof(eq_pairs[0]))
+
+// Which order C leaves open, for the rule by itself: @ stands before the read, # before a call or another read, ` before a store,
+// and ^ first where clang's code reads later though the read's place is first.
+typedef struct EqOrderCase EqOrderCase;
+struct EqOrderCase
+{
+    const char* text;
+    bool open;
+};
+
+static const EqOrderCase eq_orders[] = {
+    // Operands.
+    { "x = @g + #f();", true },
+    { "x = #f() + @g;", true },
+    { "x = @g - 1 < #f() * 2;", true },
+    { "x = (@g + 1) * (2 - #f());", true },
+    { "x = -@g & ~#f();", true },
+    { "x = #f() + -@g;", true },
+    { "x = (long)@g | (long)#f();", true },
+    { "x = (@g) * #f();", true },
+    { "x = (T)@*p * #f();", true },
+    { "x = (struct S){ @g + #f(), 1 }.x;", true },
+    { "x = #f() + (T)@*p;", true },
+    { "x = a.@g / b->ops->#f(1);", true },
+    { "x = 1e+5 * @g + #f();", true },
+    { "x = @g * 0x1p-3 + #f();", true },
+    { "x = @g\n  +\n  #f();", true },
+    { "x = @g + (c ? #f() : 0);", true },
+    { "x = @g + (a && #f());", true },
+    { "x = @g >= #f();", true },
+    { "x = @g != #f() && b;", true },
+    { "x = \";\"[@g] + #f();", true },
+    { "x = ({ int y = @g + #f(); y; });", true },
+    { "for (x = @g + #f(); ; ) {}", true },
+    { "while (@g < #f()) {}", true },
+    { "if (a) return @g + #f();", true },
+    { "if (a) { b = 1; } return @g + #f();", true },
+    { "do x = @g + #f(); while (c);", true },
+    { "x = a ? (@g + #f()) : 0;", true },
+    { "x = a && @g + #f();", true },
+    { "x = b || @g == #f();", true },
+    { "x = @g + #f() ? 1 : 0;", true },
+    // Read by the operator's instruction. It is the right operand, but no code needs f() @- g.
+    { "x = #f() * 2 @- g;", true },
+    { "x = #f() < 1 @- g;", true },
+    { "x = a @- g + #f();", true },
+    { "x = a @== b + #f();", true },
+    { "x = #f() @- g;", false },
+    { "x = (#f(), g) @- 5;", false },
+    { "x = #f() && a @- g;", false },
+    { "x = a @- g && #f();", false },
+    { "x = #f() ? a @- g : 0;", false },
+    { "^x = g @- a[#f()];", false },
+    { "^x = g @- h(#f());", false },
+    { "^x = a @== (#f(), g);", false },
+    { "^x = a @<= (#f(), g);", false },
+    { "^x = a @<< (#f(), g);", false },
+    { "^x = a @>= *#f();", false },
+    { "x = #f() @&& g;", false },
+    { "x = #f() + 1 @&& g;", false },
+    { "x = 1 + (#f() @&& g);", false },
+    { "if (#f() << 3@, *p) x = 1;", false },
+    // Arguments and the function.
+    { "h(@g, #f());", true },
+    { "h(#f(), @g);", true },
+    { "h((@g), (#f()));", true },
+    { "h(1, @p->x, \"a,b\", #f(2), ',');", true },
+    { "o->@h(#f());", true },
+    { "o.h[3](@g, #f());", true },
+    { "(*o->h)(@g, #f());", true },
+    { "h(1)(@g, #f());", true },
+    { "h(a, k(@g), k(#f()));", true },
+    { "h(@g && a, #f());", true },
+    { "if (h(@g, #f())) { q = 1; }", true },
+    { "x = @g + #(*o->h)(1);", true },
+    { "h((struct S){ @g, 1 }, #f());", true },
+    { "h(#f(@g));", false },
+    { "#h(@g, f());", false },
+    { "#o->h(1, @g);", false },
+    { "h(#f(1, k(@g)), 2);", false },
+    { "x = 1 + #(f)(@g);", false },
+    // A structure that is an argument, which clang's code reads at the call.
+    { "^@h(s, #f());", true },
+    { "^@h(s, 1 + #f(), 2);", true },
+    { "^@h(s, #f(), 2);", true },
+    { "^@h(s, k(#f()));", true },
+    { "^@o->h(s, #f() < 2);", true },
+    { "^@h(s, *k(#f()));", false },
+    { "^@h(s, #f()->x);", false },
+    { "^@h(s, a[#f()]);", false },
+    { "^@h(s, (T)(#f()));", false },
+    { "^@h(*#f(), s);", false },
+    { "^@h((#f(), s), 1);", false },
+    { "^@h(r = *#f(), 1);", false },
+    { "^@h(#f() + 1 ? s : r, 1);", false },
+    { "^@__builtin_memcpy(d + #f(), p, 8);", false },
+    // The two sides of an assignment, and subscripts.
+    { "a[@i] = #f();", true },
+    { "@p->x = #f();", true },
+    { "*@p += #f();", true },
+    { "@p->x = q = #f();", true },
+    { "a[#f()] = @g;", true },
+    { "^x = a[@i] = #f();", true },
+    { "^@a[i] = #f();", true },
+    { "x = a[@g >= 2] >>= #f();", true },
+    { "x = @p[#f()];", true },
+    { "x = c ? @g : #f();", false },
+    { "^x = @a[#f()];", false },
+    { "^x = @a[i][#f()];", false },
+    { "^x = @*(p + #f());", false },
+    { "^x = @*p[#f()];", false },
+    { "^x = @(long)a[#f()];", false },
+    { "^x = @(#f(), g) ? 1 : 0;", false },
+    { "^x = a[@b[#f()]];", false },
+    { "^@p->x[#f()] = 1;", false },
+    { "x = a[#f()].@x;", false },
+    { "x = #f()->@x;", false },
+    { "x = (T)@*#f();", false },
+    { "^x = @(T)*(#f(), p);", false },
+    { "^x = @(struct S*)-*(#f(), p);", false },
+    { "^x = @(__typeof__(a + b))&p[(#f(), 1)];", false },
+    { "^x = @(T)__real__ *(#f(), p);", false },
+    // The old value that is changed.
+    { "*p @+= #f();", false },
+    { "*p @<<= #f() + 1;", false },
+    { "h(x @+= 1, #f());", false },
+    { "x = n@++ + #f();", false },
+    { "x = #f() + n@--;", false },
+    { "x = #f() + @++n;", false },
+    { "x = (n @^= 1) + #f();", false },
+    { "x = #f() + (s.b @= 1);", false },
+    // What is ordered.
+    { "x = @g && #f();", false },
+    { "x = @g || #f();", false },
+    { "x = #f() && @g;", false },
+    { "x = @g + 1 > 2 || #f();", false },
+    { "x = @g <= 1 || #f();", false },
+    { "x = @g == 1 || b == #f() + 1;", false },
+    { "x = @g ? #f() : 0;", false },
+    { "x = @g ?: #f();", false },
+    { "x = #f() ? @g : 1;", false },
+    { "x = #f() ? 1 : @g;", false },
+    { "x = @g ? a : b + #f();", false },
+    { "x += @g ? #f() : 0;", false },
+    { "c ? x = @g : #f();", false },
+    { "x = @g ? y = #f() : 0;", false },
+    { "x = (#f(), @g);", false },
+    { "h((@g, #f()));", false },
+    { "return (T)(#f(), @g);", false },
+    { "x = sizeof(T) + (#f(), @g);", false },
+    { "x = __real__ (#f(), @g);", false },
+    { "@g, #f();", false },
+    { "x = @g; #f();", false },
+    { "#f(); x = @g;", false },
+    { "if (@g) #f();", false },
+    { "if (#f()) x = @g;", false },
+    { "if (c) (@g); else (#f());", false },
+    { "while (@g) #f();", false },
+    { "do #f(); while (@g);", false },
+    { "for (x = @g; #f(); ) {}", false },
+    { "for (x = 0; x < @g; x += #f()) {}", false },
+    { "for (;; #f()) { x = @g; }", false },
+    { "switch (@g) { case 1: #f(); }", false },
+    { "{ x = @g; } { #f(); }", false },
+    { "if (c) { x = @g; } else { #f(); }", false },
+    { "x = ({ int y = @g; #f(); y; });", false },
+    { "x = (@g + f() #&& h) + k();", false },
+    { "x = (@g + f()#, h) * k();", false },
+    { "x = ({ @g; }) + #f();", false },
+    { "int a = @g, b = #f();", false },
+    { "int a[] = { @g }, b = #f();", false },
+    // Where one instruction may stand for two reads.
+    { "x = (#f() != @g, g);", false },
+    { "x = @g + (n = g, #f());", false },
+    { "h(@g, (n = g, #f()));", false },
+    { "#f() != @g; h(g);", false },
+    { "n = 1, #f() != @g; h(g);", false },
+    { "(void)(#f() < @g); h(g);", false },
+    { "x = (n = @g + #f(), g);", true },
+    { "x = (h(@g, #f()), g);", true },
+    { "int a = @g + #f(), b = g;", true },
+    { "int a = 1, b = @g + #f();", true },
+    { "x = @g + (k(), #f());", true },
+    { "x = @g + _Generic((y), T: 1, default: 0) + #f();", true },
+    // What C leaves open, but no code needs, or only as a whole.
+    { "(*@h)(#f());", false },
+    { "c ? a[@i] = #f() : 0;", false },
+    { "x[#f()] = a @&& g;", false },
+    { "h(#f(), a @&& g);", false },
+    { "x = a[@i][#f()];", false },
+    { "x = a[n`++].@x;", false },
+    { "int a[2] = { @g, #f() };", false },
+    { "struct S s = { .a = @g, .b = { 1, #f() } };", false },
+    { "h(&(struct S){ @g, #f() });", false },
+    // Stores.
+    { "t[n`++] = @g;", true },
+    { "t[(*n)`++] = *@p;", true },
+    { "x = @g + n`++;", true },
+    { "x = `--*n * @g;", true },
+    { "x = (T)`--*@p;", false },
+    { "h(@g, n`++);", true },
+    { "h(n `= 5, @g);", true },
+    { "x = @p[n`++];", true },
+    { "x = (n `= 5) + @g;", true },
+    { "x = a[@i] = b `= 5;", true },
+    { "*p `= @g;", false },
+    { "*p `= @g + 1;", false },
+    { "*p `<<= @g;", false },
+    { "a[@i] `= 5;", false },
+    { "@p->n`++;", false },
+    { "`++n[@p];", false },
+    { "x = @g ? n`++ : 0;", false },
+    { "x = c ? n `= 1 : @g;", false },
+    { "x = (n`++, @g);", false },
+    { "x = n`++ && @g;", false },
+    { "x `= @g, n = 2;", false },
+    { "int `x = @g;", false },
+    { "int `x = 1, y = @g;", false },
+};
+
+static bool eq_test_order(void)
+{
+    uint32_t open = 0u;
+    bool ok = true;
+    for (size_t i = 0u; i < sizeof(eq_orders) / sizeof(eq_orders[0]); i += 1u)
+    {
+        static const char before[] = "void before(int a)\n{\n    if (a) { b[2] = 1; }\n}\n\nint f(int x)\n{\n    int q = 0;\n    ";
+        const char* const text = eq_orders[i].text;
+        char* const clean = (char*)malloc(sizeof(before) + strlen(text) + 32u);
+        uint32_t length = (uint32_t)sizeof(before) - 1u;
+        uint32_t read = 0u;
+        uint32_t other = 0u;
+        bool call = true;
+        bool later = false;
+        EqText t = { 0 };
+        if (clean != NULL)
+        {
+            memcpy(clean, before, length);
+            for (const char* c = text; *c != '\0'; c += 1)
+            {
+                const bool marks = strchr("^@#`", *c) != NULL;
+                later = later || *c == '^';
+                call = call && *c != '`';
+                read = *c == '@' ? length : read;
+                other = *c == '#' || *c == '`' ? length : other;
+                clean[length] = *c;
+                length += marks ? 0u : 1u;
+            }
+            memcpy(&clean[length], "\n    return 0;\n}\n", 18u);
+            eq_mark_text(&t, clean);
+        }
+        const bool is_open = t.mark_count != 0u && eq_is_unordered(&t, read, other, call, later || read > other);
+        open += is_open ? 1u : 0u;
+        if (t.mark_count == 0u || is_open != eq_orders[i].open)
+        {
+            printf("wf_equiv: the order in '%s' is %s\n", text, t.mark_count == 0u ? "unreadable" : is_open ? "open" : "fixed");
+            ok = false;
+        }
+        eq_free_text(&t);
+    }
+    printf("  order      %zu places in an expression, %u where C leaves the order open\n", sizeof(eq_orders) / sizeof(eq_orders[0]), open);
+    return ok;
+}
 
 static const char eq_layout_text[] = "extern void ext_l(void*, void*, void*, void*); struct L { int x; char y; };\n"
                                      "long eq_layout(int n) { char a[10]; long b = n; struct L c; int d[7]; ext_l(a, &b, &c, d); return b; }\n";
@@ -700,7 +1131,7 @@ static bool eq_test_pairs(const EqOptions* opt, EqLoaded* l)
     bool ok = eq_write_text(opt, "c", false) && eq_write_text(opt, "ours.c", true) && eq_run_tool(argv, NULL, NULL);
     if (ok)
     {
-        eq_compile(&alone, 0u, &u, why);
+        (void)eq_compile(&alone, 0u, &u, why);
         eq_list_units(opt, 0u, 1u);
     }
     const char* const wrong = !ok ? "the pairs don't compile" : why[0][0] != '\0' ? why[0] : eq_load_unit(opt, l, 0u, 0u);
@@ -735,8 +1166,10 @@ static bool eq_test_pairs(const EqOptions* opt, EqLoaded* l)
                 data += d.verdict == EQ_DIFFERS ? 1u : 0u;
             }
         }
-        const bool right = p->expected == 'd' ? proved && data == 1u : data != 0u ? false : p->expected == '=' ? proved : p->expected == '!' ? v == EQ_DIFFERS : p->expected == 'o' ? v == EQ_ORDER : p->expected == 'w' ? v == EQ_WIDE : p->expected == 'u' ? v == EQ_UNDEFINED : !eq_is_proof(v);
-        refused += p->expected != '=' && right ? 1u : 0u;
+        static const enum EqVerdict verdicts[128] = { ['='] = EQ_PROVED, ['3'] = EQ_PROVED_TURNS, ['p'] = EQ_PROVED_PART, ['!'] = EQ_DIFFERS, ['o'] = EQ_ORDER, ['w'] = EQ_WIDE, ['u'] = EQ_UNDEFINED };
+        const char e = p->expected;
+        const bool right = e == 'd' ? proved && data == 1u : data != 0u ? false : e == '?' ? !eq_is_proof(v) : e == 'c' ? proved && r.reordered : e == 'W' ? v == EQ_WIDE && r.reordered : v == verdicts[(uint8_t)e] && !r.reordered;
+        refused += e != '=' && e != '3' && e != 'p' && e != 'c' && e != 'W' && right ? 1u : 0u;
         if (!right)
         {
             printf("wf_equiv: the pair %s is '%s', %s\n", p->name, eq_verdict_names[v], r.why);
@@ -744,6 +1177,53 @@ static bool eq_test_pairs(const EqOptions* opt, EqLoaded* l)
         }
     }
     printf("  pairs      %u pairs of functions or objects, %u of them refused\n", (uint32_t)BUSTER_EQ_PAIRS, refused);
+    return ok;
+}
+
+// Lines of clang's IR, and the call that must follow, if any.
+typedef struct EqBoolCase EqBoolCase;
+struct EqBoolCase
+{
+    const char* line;
+    const char* call;
+};
+
+static const EqBoolCase eq_bool_cases[] = {
+    { "  %loadedv = icmp ne i8 %0, 0, !dbg !7\n", "  call void @eq.is.bool(i8 zeroext %0), !dbg !7\n" },
+    { "  %loadedv12 = icmp ne i8 %atomic-load3, 0\n", "  call void @eq.is.bool(i8 zeroext %atomic-load3)\n" },
+    { "  %loadedv1.i.i7 = icmp ne i8 %12, 0, !dbg !7\n", "  call void @eq.is.bool(i8 zeroext %12), !dbg !7\n" }, // in an inlined function
+    { "  %tobool = icmp ne i8 %0, 0, !dbg !7\n", "" },
+    { "  %tobool = icmp ne i8 %loadedv, 0, !dbg !7\n", "" }, // a byte in a variable of that name
+    { "  %loadedv.addr = icmp ne i8 %0, 0, !dbg !7\n", "" },
+    { "  %loadedv = icmp ne i8 %0, 1, !dbg !7\n", "" },
+    { "  %loadedv = icmp eq i8 %0, 0, !dbg !7\n", "" },
+    { "  %loadedv = icmp ne i32 %0, 0, !dbg !7\n", "" },
+    { "  %loadedv = trunc i8 %0 to i1, !dbg !7\n", "" }, // also of a _BitInt(1)
+};
+
+static bool eq_test_bools(void)
+{
+    static const char last[] = "declare void @eq.is.bool(i8 zeroext)\n";
+    const uint32_t count = (uint32_t)(sizeof(eq_bool_cases) / sizeof(eq_bool_cases[0]));
+    bool ok = true;
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        const EqBoolCase* const c = &eq_bool_cases[i];
+        char wanted[256];
+        char* marked = NULL;
+        size_t length = 0u;
+        FILE* const out = open_memstream(&marked, &length);
+        const uint32_t calls = out != NULL ? eq_mark_bools(c->line, out) : 0u;
+        const bool written = out != NULL && fclose(out) == 0;
+        snprintf(wanted, sizeof(wanted), "%s%s%s", c->line, c->call, last);
+        if (!written || strcmp(marked, wanted) != 0 || calls != (c->call[0] != '\0' ? 1u : 0u))
+        {
+            printf("wf_equiv: the IR with calls that tell the _Bools is %s", written ? marked : "missing\n");
+            ok = false;
+        }
+        free(marked);
+    }
+    printf("  bools      %u lines of clang's IR, 3 of which load a _Bool\n", count);
     return ok;
 }
 
@@ -791,7 +1271,7 @@ static bool eq_test_processor(const EqOptions* opt, const EqLoaded* pairs, const
     for (uint32_t u = 0u; u < unit_count; u += 1u)
     {
         char why[2][160];
-        eq_compile(opt, u + 1u, &units[u], why);
+        (void)eq_compile(opt, u + 1u, &units[u], why);
         eq_list_units(opt, u + 1u, 1u);
         for (uint32_t k = 0u; k < 3u; k += 1u)
         {
@@ -1001,7 +1481,9 @@ static bool eq_self_test(const EqOptions* opt, const EqUnit* units, uint32_t uni
     static EqLoaded l;
     bool ok = eq_test_rules(opt->jobs);
     ok = eq_test_pairs(opt, &l) && ok;
+    ok = eq_test_bools() && ok;
     ok = eq_test_layout(&l) && ok;
+    ok = eq_test_order() && ok;
     ok = eq_test_reports(opt) && ok;
     ok = eq_test_symbols(opt) && ok;
     ok = eq_test_processor(opt, &l, units, unit_count) && ok;

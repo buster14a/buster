@@ -304,7 +304,7 @@ A reference compiler can be wrong on defined code, so agreement with one oracle 
 itself; the C17 text does. `-O0` against the optimizing path qualifies the middle and back end only.
 
 **Proved against clang.** *Built* in [#6249](https://github.com/buster14a/buster/issues/6249); [the
-guide](commands/wavefront-checks.md#the-machine-code-against-clangs-wf_equiv-6249) has its rules and limits. `wf_equiv` takes
+guide](commands/wavefront-equiv.md) has its rules and limits. `wf_equiv` takes
 clang's `-O0` code of a function as its meaning and compares ours with it for every input, without running either. A
 generated program shows a wrong value only if some input reaches it, and this needs no input. It covers the steps that define
 the meaning, which have no certificate, as far as clang is right about them.

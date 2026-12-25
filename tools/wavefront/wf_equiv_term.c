@@ -94,6 +94,7 @@ enum EqWordKind
     EQ_W_CUT,       // stands for a term
     EQ_W_FUNC,      // the result of an EQ_FUNC or EQ_LOW
     EQ_W_BYTE,      // a byte of memory
+    EQ_W_READ,      // what a read of clang's found that C lets come at several times (eq_take_read)
     EQ_W_TEST,      // any value, for the CPU test
 };
 
@@ -522,7 +523,7 @@ static uint8_t eq_birth(const Eq* q, const EqTermNode* t)
     }
     else if (t->op == EQ_WORD)
     {
-        born = t->a == EQ_W_RESULT || t->a == EQ_W_VRESULT ? t->b : t->a == EQ_W_CLOBBER ? t->b / 64u : 0u;
+        born = t->a == EQ_W_RESULT || t->a == EQ_W_VRESULT ? t->b : t->a == EQ_W_CLOBBER ? t->b / 64u : t->a == EQ_W_READ ? 255u : 0u;
     }
     return (uint8_t)(born < 255u ? born : 255u);
 }
@@ -1626,7 +1627,7 @@ static uint64_t eq_constant_part(const Eq* q, EqTerm addr)
 // MEM with VALUE, of 1, 2, 4 or 8 bytes, at ADDR. There is one form for most orders and sizes in which code can make the same
 // stores: a store that this one covers goes away, one that covers it gets its bytes, two that make 8 aligned bytes are one,
 // and those that don't touch each other are in the order of their addresses' numbers.
-static EqTerm eq_store(Eq* q, EqTerm mem, EqTerm addr, EqTerm value)
+static EqTerm eq_store_all(Eq* q, EqTerm mem, EqTerm addr, EqTerm value)
 {
     EqTerm above[BUSTER_EQ_STORES];
     int64_t bytes = eq_at(q, value)->width / 8u;
@@ -1802,6 +1803,57 @@ static EqTerm eq_load(Eq* q, EqTerm mem, EqTerm addr, uint32_t bytes)
         result = next ? 0u : result;
     }
     return result;
+}
+
+// MEM with VALUE at ADDR, but without the first and the last bytes that are there already. Code for a bit-field writes back more or
+// less of what is around it, and then reads through other pointers. If all other bits of a part are constant, it has one form, too.
+static EqTerm eq_store(Eq* q, EqTerm mem, EqTerm addr, EqTerm value)
+{
+    const uint8_t op = eq_at(q, value)->op;
+    const uint32_t bytes = eq_at(q, value)->width / 8u;
+    const bool some = op == EQ_AND || op == EQ_OR || op == EQ_XOR || op == EQ_LOAD;
+    uint64_t kept = 0u; // the bits that are there already
+    uint64_t ones = 0u;
+    uint64_t zeros = 0u;
+    if (some)
+    {
+        EqBit is[64];
+        memcpy(is, eq_bits(q, eq_load(q, mem, addr, bytes)), 8u * bytes * sizeof(EqBit));
+        const EqBit* const will = eq_bits(q, value);
+        for (uint32_t i = 0u; i < 8u * bytes; i += 1u)
+        {
+            kept |= (uint64_t)(will[i] == is[i]) << i;
+            ones |= (uint64_t)(will[i] == BUSTER_EQ_TRUE) << i;
+            zeros |= (uint64_t)(will[i] == BUSTER_EQ_FALSE) << i;
+        }
+    }
+    uint32_t from = 0u;
+    uint32_t end = bytes;
+    while (from < end && ((kept >> (8u * from)) & 0xFFu) == 0xFFu)
+    {
+        from += 1u;
+    }
+    while (from < end && ((kept >> (8u * end - 8u)) & 0xFFu) == 0xFFu)
+    {
+        end -= 1u;
+    }
+    const EqTerm before = mem;
+    while (from < end)
+    {
+        const uint32_t left = end - from;
+        const uint32_t size = left >= 8u ? 8u : left >= 4u ? 4u : left >= 2u ? 2u : 1u;
+        const uint64_t all = eq_mask(8u * size);
+        const EqTerm at = eq_offset(q, addr, from);
+        EqTerm part = size == bytes ? value : eq_ext(q, value, 8u * from, 8u * size);
+        if (some && (((kept | ones | zeros) >> (8u * from)) & all) == all)
+        {
+            const EqTerm rest = eq_logic(q, EQ_AND, eq_load(q, before, at, size), eq_const(q, kept >> (8u * from), 8u * size));
+            part = eq_logic(q, EQ_OR, rest, eq_const(q, (ones & ~kept) >> (8u * from), 8u * size));
+        }
+        mem = eq_store_all(q, mem, at, part);
+        from += size;
+    }
+    return mem;
 }
 
 // ---------------------------------------------------------------------------

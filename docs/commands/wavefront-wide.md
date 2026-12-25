@@ -32,16 +32,15 @@ The IR's `v256` and `v512` are loaded, stored, copied, chosen by `select`, merge
 
 ## Arithmetic (#6125)
 
-`BUSTER_WF_VEC_LIST` (`c_wavefront_opt_ir.h`) has 133 operations. 31 are for [masks](#masks-6125), and 24 for [memory under one and what
-packs vectors by one](#memory-under-a-mask-6125). The other 78 are those of `vec.un` and `vec.bin` on vectors, each with one instruction or
-two:
+`BUSTER_WF_VEC_LIST` (`c_wavefront_opt_ir.h`) has 220 operations. 31 are for [masks](#masks-6125), and 24 for [memory under one and what
+packs vectors by one](#memory-under-a-mask-6125). The other 165 are arithmetic on vectors, each with one instruction or two:
 
 | For | Instruction | Its result |
 | --- | --- | --- |
 | `v128`, in 60 of them | A baseline one, for [#5994's builtins](wavefront-optimizer.md#optimized-code-buster-wf-opt--o1-and-up-5829) | Overwrites its first operand |
-| `v256` and `v512`, in 38, and `v128` in the 18 without a baseline one | The encoder's, from `BUSTER_WF_VI_LIST` (`c_wavefront_opt_vec.h`) | Has a register of its own |
+| `v256` and `v512`, in 125, and `v128` in most of the 105 without a baseline one | The encoder's, from `BUSTER_WF_VI_LIST` (`c_wavefront_opt_vec.h`) | Has a register of its own, but for [twelve](#which-operand-is-written-over) |
 
-The 38 are what works lane by lane without a mask:
+38 of these work on lanes of one size with one instruction for all widths:
 
 | Operations | Lanes |
 | --- | --- |
@@ -53,22 +52,58 @@ The 38 are what works lane by lane without a mask:
 | `splat.b` to `splat.q`, `splat.ss`, `splat.sd`: one number in every lane | 8 to 64, `f32`, `f64` |
 | `half`: the lower half of a vector of twice the size, or with the immediate 1 the upper one | |
 
-- **What a target has** stands in the encoder's list, and `wf_vi_has` reads it there. `pmullq` and `psraqi` need AVX-512, for
-  example. The IR's verifier refuses the rest: "a vector operation that the target lacks". `wf_opt_finalize.c`, which writes
+The other 87:
+
+| Operation | In the IR | Its instruction | Lanes |
+| --- | --- | --- | --- |
+| Shift by a count for each lane. A count of the width or more gives 0, or the sign in every bit | `%3:v512 = vec.bin shl.d %1, %2 imm 0`, `shr`, `sar` | `vpsllvd`, `vpsrlvd`, `vpsravd` | 16, 32 and 64 bits |
+| An integer as a wider one, with zeros or with its sign, or as a narrower one | `%2:v512 = vec.un zext.bd %1 imm 0`, `sext.bd`, `trunc.db` | `vpmovzxbd`, `vpmovsxbd`, `vpmovdb` | 8 to 64 |
+| Between integers and floating point, and between `f32` and `f64`. To an integer it goes towards 0 | `vec.un cvt.i32.f32`, `cvt.f64.u32`, `cvt.f32.f64` | `vcvtdq2ps`, `vcvttpd2udq`, `vcvtps2pd` | 32, 64 |
+| The smaller or the larger one | `vec.bin min.u8`, `max.i32`, `min.f64` | `vpminub`, `vpmaxsd`, `vminpd` | `i` and `u` 8 to 64, `f32`, `f64` |
+| `%1 * %2 + %3`, rounded once | `%4:v512 = vec.ter madd.f32 %1, %2, %3 imm 0`; `msub` takes `%3` off, `nmadd` and `nmsub` negate the product | `vfmadd213ps` or `231` | `f32`, `f64` |
+| Square root, and rounding to a whole number: 8 to nearest and ties to even, 9 down, 10 up, 11 towards 0 | `vec.un sqrt.f64 %1 imm 0`, `vec.un round.f32 %1 imm 9` | `vsqrtpd`, `vrndscaleps` | `f32`, `f64` |
+| The lanes of `%2` that those of `%1` number | `vec.bin perm.d %1, %2 imm 0` | `vpermd` | 8 to 64 |
+| The lanes of `%1` and then `%3` that those of `%2` number | `vec.ter perm2.d %1, %2, %3 imm 0` | `vpermt2d` or `vpermi2d` | 8 to 64 |
+| `%2` above `%1`, each half as large as the result | `%3:v512 = vec.bin join %1, %2 imm 0` | `vinserti64x4` | |
+| 16 bytes of 64, by their number | `%2:v128 = vec.un quarter %1 imm 3` | `vextracti32x4` | |
+
+- **What a target has** stands in the encoder's list, and `wf_vi_has` reads it there, by the length of the operation's longest vector.
+  `x86-64-v3` has 51 of the 87. It lacks 16-bit shifts and `sar.q`, integers made narrower, conversions of `u32` and of 64-bit integers, 64-bit
+  minima and maxima, roundings, `quarter`, and all permutes but `perm.d`. `perm.b` and `perm2.b` need AVX512-VBMI, which `x86-64-v4` lacks too.
+  The IR's verifier refuses the rest: "a vector operation that the target lacks". `wf_opt_finalize.c`, which writes
   baseline objects, refuses all without a baseline instruction. Without AVX-512, K-Emit puts an integer in a vector register
   before it repeats it.
-- **Registers:** nothing is copied to save the first operand. If no register is free, the result takes that of an operand
+- **Lanes of two sizes** are counted in the vector with the larger ones (`wf_ir_vec_two_sizes`), as in a gather. The other vector has as many in
+  its lower part: `trunc.qb` makes 8 bytes of a `v512`, in a `v128`. What lies above isn't read, and is 0 in a result.
+- **A minimum is `a < b ? a : b`,** and a maximum `a > b ? a : b`, for NaNs and for -0 too: then it gives `b`.
+- **A number that an integer type can't hold** converts to `0x80...0`, or to all ones if the type is unsigned. So does a NaN.
+- **Integer division** is [written with these](../wavefront-vectors.md#integer-division), and has no operation of its own.
+- **Registers:** but for the twelve below nothing is copied to save an operand. If no register is free, the result takes that of an operand
   that dies in the operation (`wf_b2_soa_dying_lane`).
-- **Of two NaNs** either may come out of a wide sum or product, since the encoder swaps the operands where that saves a byte. Both
-  interpreters leave the sign and the payload undefined then.
+- **Of several NaNs** any may come out of a wide sum, a product or a fused multiply-add, since the encoder swaps the operands where that saves a
+  byte. Both interpreters leave the sign and the payload undefined then.
 - **Constants** are 1, 2 or 4 pieces of 16 bytes, repeated until the value is full: `%4:v512 = fconst 0x1 0x2`. K-Emit makes zeros,
   and all ones with AVX-512, without memory, repeats 8 bytes if that is enough, and loads the rest whole from `.rodata`, where it lies
   at a multiple of 16. K-RA weighs such a constant by its uses, so that a loop keeps it in a register. Every other constant
   weighs nothing: it is the first to go, and made again at each use.
-- **Not there yet:** integer division; shifts by a count for each lane, permutes, conversions and fused multiply-add; memory operands,
-  so that each load or constant is an instruction of its own.
+- **Not there yet:** memory operands, so that each load or constant is an instruction of its own; arithmetic under a mask, for which a blend
+  follows; counting bits, rotations, and the upper halves of products.
 
 The inliner copies wide constants with all their pieces.
+
+### Which operand is written over
+
+The eight fused operations and the four permutes of two tables have no register of their own for the result. It takes that of one operand:
+
+| | Can be written over | Never |
+| --- | --- | --- |
+| Fused | The third with `vfmadd231`, the first two with `213` | |
+| Two tables | The index with `vpermi2`, the first table with `vpermt2` | The second table |
+
+K-Match takes one that ends there, then a constant that nothing else needs, and else one that is copied first
+([the order](../wavefront-vectors.md#machine-records)). So a loop's `s += x[i] * y[i]` is one instruction on each turn, as is `r = r * x + k`, with
+a phi and with a variable that has a register. The machine operation has that operand first and says in its immediate which one it is. B2's
+checker takes each order that means the same.
 
 ## Masks (#6125)
 
@@ -153,7 +188,10 @@ multiplied by 1, 2, 4 or 8, for the immediates 0 to 3. `wf_ir_vec_gather_lanes` 
 - **`wf_opt_test --ir`** runs each operation at each width on 4,000 random and extreme inputs, undefined bits among them, and compares with
   plain C that works lane by lane, and every order of a comparison with the processor. `wf_opt_ir_mem_test.c` does so with 4,000 accesses of
   each form that has a mask: in a room of one page with nothing around it, with indexes that lead anywhere, empty masks and undefined bits. In
-  3,600 scatters two lanes are for one place, and in 3,700 two overlap in part. Text and dump must come back, and 485 malformed rows are
+  3,600 scatters two lanes are for one place, and in 3,700 two overlap in part. `wf_opt_ir_arith_test.c` has the 87 operations of the second
+  table: 512,000 vectors against a reference that uses integers alone, that against the processor's scalar instructions, and roundings, sums that
+  nearly cancel and undefined elements by name. It also divides: every pair of 8 bits, and for the other widths random pairs and every pair of
+  numbers next to powers of two. Text and dump must come back, and 485 malformed rows are
   refused, every wrong pair of a scatter's rows and every wrong combination of types among them, as is every wrong place and number of a
   constant's pieces.
 - **`wf_opt_b1_test`** (suite `inlined_constants`) inlines a function whose finished rows got constants of 16, 32 and 64 bytes with 1, 2 and 4
@@ -176,12 +214,18 @@ multiplied by 1, 2, 4 or 8, for the immediates 0 to 3. `wf_ir_vec_gather_lanes` 
   scatter's rows at rows 61 to 66 of a function, since the passes take 64 at a time, with operands that nothing else uses, in registers or in
   slots; and accesses between a call that returns an aggregate and its store. 120 random ones mix them with scalar loads and stores of the
   same bytes.
+- **`tools/wavefront/wf_opt_b2_exec_arith.c`** has 3,730 functions with the 87 operations: each one at every length that `x86-64-v3` or `v4` has
+  it at, with operands in the same places as above. Those with three operands also have each of them as a loop's variable that the result goes
+  to, and four of them every choice of the operands that live on and of the constants. Then division at each width,
+  `if (s[i] < 32) out[i] = 1u << s[i];`, and 120 random functions with lanes of all sizes, among calls, stores and loads of what was stored.
 - **GNU `as`** gets the code of all functions with wide values or masks back from `objdump`, for each target with exactly its features
-  (`wf_opt_b2_native_as.c`): 223,000 different instructions. It has to refuse a `vpcompressb` among those for `x86-64-v4` and a load under a
-  mask among those for `x86-64-v3`.
+  (`wf_opt_b2_native_as.c`): 255,000 different instructions. It has to refuse a `vpcompressb` and a `vpermb` among those for `x86-64-v4` and a load
+  under a mask among those for `x86-64-v3`.
 - **Planted mistakes:** another operation, another immediate, a result in its first operand's register, half of a constant, another mask, none,
   and a test with its operands the other way round. For accesses also no mask in `k7`, another one or that of the next scatter; a gather into
-  its index's register or over an old value; another scale, displacement or size of the index. They are planted in what the interpreter runs,
+  its index's register or over an old value; another scale, displacement or size of the index. For fused operations and permutes also the other
+  form for the same registers, two operands exchanged, and a result outside the register that it is written over. In the division the four mistakes
+  of [its proof](../wavefront-vectors.md#integer-division). They are planted in what the interpreter runs,
   in what B2's checker reads and in the native code. The checker also gets half of a mask spilled, masks in `k0` and `k7`, one row of a
   scatter marked dead, a load folded past a store or a scatter under a mask, and a call's result in its variable before a load or a gather has
   read that.
@@ -189,7 +233,7 @@ multiplied by 1, 2, 4 or 8, for the immediates 0 to 3. `wf_ir_vec_gather_lanes` 
   loop, a constant that the loop uses keeps its register, and one that is needed once behind it gives way. No operand is copied to
   save it. K-Emit writes a constant down once, and a number goes from a general register to every lane at once. Of eight masks the one that
   a loop uses keeps its register, "all lanes" takes none, and an edge saves none to move masks between slots. An access has its address in it,
-  and a gather's mask goes from its slot straight to `k7`.
+  and a gather's mask goes from its slot straight to `k7`. A sum of products and a polynomial are one instruction on each turn of a loop.
 
 ## Vectors wider than 16 bytes with an AVX target (#5849)
 
