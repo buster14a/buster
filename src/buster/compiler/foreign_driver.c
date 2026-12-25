@@ -2741,10 +2741,10 @@ static uint32_t foreign_driver_asked_lanes(const ForeignDriver* driver)
     return driver->lanes != 0 ? driver->lanes : most;
 }
 
-// The lanes a link takes without --lanes, from its objects' bytes (foreign_open_first's, compressed sections counted
-// decompressed, #5847): one, and one more per BUSTER_FOREIGN_DRIVER_LANE_BYTES, at most `most`. A lane costs its
-// thread's start and stop, its stack's and arenas' first pages and the waits of every sync, which its share of the link
-// must pay for (#594).
+// The lanes a link takes without --lanes, from its objects' bytes (foreign_open_first's, with its archives by their symbol
+// indexes, #6429, and compressed sections decompressed, #5847): one, and one more per BUSTER_FOREIGN_DRIVER_LANE_BYTES, at
+// most `most`. A lane costs its thread's start and stop, its stack's and arenas' first pages and the waits of every sync,
+// which its share of the link must pay for (#594).
 static uint32_t foreign_driver_lanes(uint64_t bytes, uint32_t most)
 {
     const uint64_t paid = 1 + bytes / BUSTER_FOREIGN_DRIVER_LANE_BYTES;

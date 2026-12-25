@@ -9023,9 +9023,11 @@ static bool foreign_begin(Foreign* foreign, const ForeignCommand* command, uint3
 
 // The most a compressed section adds to its object's weight: DWARF32's reach, past which the link refuses it.
 #define BUSTER_FOREIGN_WEIGHT_SECTION_BYTES (1ull << 32)
-// A byte of an archive's symbol index in bytes of objects, for the choice of the lanes (docs/foreign-driver.md, "The
-// default lanes").
-#define BUSTER_FOREIGN_INDEX_WEIGHT 8
+// The archives' symbol indexes, for the choice of the lanes (docs/foreign-driver.md, "The default lanes"): from how many bytes
+// of them on they count, all of a link's together, and what a byte counts then, in bytes of objects. The least pays for six
+// lanes at once, as two to four are slower than one for a link that loads little of its archives.
+#define BUSTER_FOREIGN_INDEX_LEAST (200ull << 10)
+#define BUSTER_FOREIGN_INDEX_WEIGHT 90
 
 // An object's bytes with each SHF_COMPRESSED section at its decompressed size (its Elf64_Chdr's ch_size) where that is
 // the larger: what the link has to read, decompress and write (#5847). `bytes` are a FOREIGN_KIND_OBJECT's, of which
@@ -9072,18 +9074,25 @@ static uint64_t foreign_object_weight(String8 bytes)
     return result;
 }
 
-// What an archive adds to the bytes that choose a link's lanes, before any member is chosen (#6429). Every link reads all
-// of an archive's symbol index, and the larger that is, the more of the archive's code it tends to load: the index counts
-// BUSTER_FOREIGN_INDEX_WEIGHT times. The whole archive counts where the link reads each of its members, under
-// --whole-archive and where it has no index, and so does a lone object of --start-lib's. One that is empty or whose first
-// headers don't read counts nothing: the link itself reports it.
-static uint64_t foreign_archive_weight(const ForeignInput* input)
+// What an archive adds to the bytes that choose a link's lanes, before any member is chosen (#6429): the size of its symbol
+// index, to `indexes`, as every link reads all of that, and the larger it is, the more of the archive's code a link tends to
+// load. Or as an object's, the return: all of an archive whose members the link reads, under --whole-archive and where it has
+// no index, and of a lone object of --start-lib's. One that is empty or whose first headers don't read adds nothing: the link
+// itself reports it.
+static uint64_t foreign_archive_weight(const ForeignInput* input, uint64_t* indexes)
 {
     ImportArchiveIndex index = { 0 };
     ImportArchiveSpecials specials = { 0 };
     const bool all = input->lone || (input->flags & BUSTER_FOREIGN_INPUT_WHOLE_ARCHIVE) != 0;
     const bool read = !all && import_archive_specials(&index, input->bytes, &specials).error == IMPORT_ERROR_NONE;
-    return all || (read && !index.indexed && index.members) ? input->bytes.length : read ? specials.table.length * BUSTER_FOREIGN_INDEX_WEIGHT : 0;
+    *indexes += read && index.indexed ? specials.table.length : 0;
+    return all || (read && !index.indexed && index.members) ? input->bytes.length : 0;
+}
+
+// What a link's `indexes` count in bytes of objects.
+static uint64_t foreign_index_weight(uint64_t indexes)
+{
+    return indexes >= BUSTER_FOREIGN_INDEX_LEAST ? indexes * BUSTER_FOREIGN_INDEX_WEIGHT : 0;
 }
 
 static uint64_t foreign_open_first(Foreign* foreign, uint64_t enough)
@@ -9096,18 +9105,20 @@ static uint64_t foreign_open_first(Foreign* foreign, uint64_t enough)
     // Without its arena, lane 0 fails in foreign_lane_main, which reserves it again.
     bool going = lane != 0 && lane->arena.base != 0 && lane->failed_at == UINT32_MAX;
     uint64_t bytes = 0;
+    uint64_t indexes = 0;
     uint32_t opened = 0;
-    for (uint32_t i = 0; going && i < foreign->input_count && bytes < enough; i += 1)
+    for (uint32_t i = 0; going && i < foreign->input_count && bytes + foreign_index_weight(indexes) < enough; i += 1)
     {
         const ForeignInput* input = &foreign->inputs[i];
         if (!foreign_input_opened(input))
         {
             foreign_open_input(foreign, i, lane);
         }
-        bytes += input->kind == FOREIGN_KIND_OBJECT ? input->bytes.length : input->kind == FOREIGN_KIND_ARCHIVE ? foreign_archive_weight(input) : 0;
+        bytes += input->kind == FOREIGN_KIND_OBJECT ? input->bytes.length : input->kind == FOREIGN_KIND_ARCHIVE ? foreign_archive_weight(input, &indexes) : 0;
         going = lane->failed_at == UINT32_MAX;
         opened = i + 1;
     }
+    bytes += foreign_index_weight(indexes);
     // Only where the stored bytes don't come to `enough` does what compression hides matter: a larger link's section
     // headers, which its lanes read, are not read here.
     for (uint32_t i = 0; going && i < opened && bytes < enough; i += 1)

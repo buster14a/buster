@@ -3098,6 +3098,9 @@ static void foreign_driver_test_archive_weight(ForeignTestTally* tally)
         { .name = "an index under --whole-archive", .headers = { "/", "a.o/" }, .sizes = { INDEX, MEMBER }, .flags = BUSTER_FOREIGN_INPUT_WHOLE_ARCHIVE, .all = true },
         { .name = "a lone object", .headers = { "/", "a.o/" }, .sizes = { INDEX, MEMBER }, .lone = true, .all = true },
     };
+    // Small indexes, as static hello's 111 KB, leave a link on one lane, and the first that count take it to six.
+    foreign_test_expect(tally, foreign_driver_lanes(foreign_index_weight(BUSTER_FOREIGN_INDEX_LEAST - 1), 8) == 1 && foreign_driver_lanes(foreign_index_weight(BUSTER_FOREIGN_INDEX_LEAST), 8) == 6,
+                        "archives' indexes pay for no lane or for six", "weight");
     char* const pages = mmap(0, 2 * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     const bool mapped = pages != MAP_FAILED && mprotect(pages + PAGE, PAGE, PROT_NONE) == 0;
     foreign_test_expect(tally, mapped, "map the weighed archive", "weight");
@@ -3129,7 +3132,9 @@ static void foreign_driver_test_archive_weight(ForeignTestTally* tally)
             },
         };
         memcpy(input.bytes.pointer, whole, length);
-        foreign_test_expect(tally, foreign_archive_weight(&input) == (c->all ? length : c->index * BUSTER_FOREIGN_INDEX_WEIGHT), "an archive's weight is what the link reads of it", c->name);
+        uint64_t indexes = 0;
+        const uint64_t weight = foreign_archive_weight(&input, &indexes);
+        foreign_test_expect(tally, weight == (c->all ? length : 0) && indexes == c->index, "an archive's weight is what the link reads of it", c->name);
     }
     if (pages != MAP_FAILED)
     {
@@ -3191,7 +3196,9 @@ static void foreign_driver_test_archive_lanes(ForeignTestTally* tally, const cha
             .kind = FOREIGN_KIND_ARCHIVE,
             .bytes = ready ? foreign_test_read(arena, archive) : (String8){ 0 },
         };
-        const uint32_t lanes = ready && input.bytes.pointer != 0 ? foreign_driver_lanes(foreign_archive_weight(&input), most) : 0;
+        uint64_t indexes = 0;
+        const uint64_t weight = ready && input.bytes.pointer != 0 ? foreign_archive_weight(&input, &indexes) : 0;
+        const uint32_t lanes = ready && input.bytes.pointer != 0 ? foreign_driver_lanes(weight + foreign_index_weight(indexes), most) : 0;
         foreign_test_expect(tally, lanes > 1 || (lanes == 1 && most == 1), "make an archive that pays for lanes", names[which]);
         String8 written[2] = { 0 };
         String8 said[2] = { 0 };
