@@ -228,3 +228,64 @@ int dc_long_behind(int x)
     }
     return x;
 }
+
+// A `?:` has the type and value with a condition that is known that it has with one that isn't, whatever the types of its operands. Returns how
+// many times it has not. A pointer's type shows in its step. The operand that is chosen isn't null, which has none, and is the second one, then
+// the third.
+#define SAME(known, unknown) wrong += (known) != (unknown);
+#define TWIN(a, b) SAME((long double)(1 ? a : b), (long double)(yes ? a : b)) SAME((1 ? a : b) - 2 < 0, (yes ? a : b) - 2 < 0) \
+    SAME((long double)((1 ? a : b) / 2), (long double)((yes ? a : b) / 2)) SAME(sizeof(1 ? a : b), sizeof(yes ? a : b)) \
+    SAME((long double)(0 ? b : a), (long double)(no ? b : a)) SAME((0 ? b : a) - 2 < 0, (no ? b : a) - 2 < 0) \
+    SAME((long double)((0 ? b : a) / 2), (long double)((no ? b : a) / 2))
+#define TWINS(a) TWIN(a, c) TWIN(a, uc) TWIN(a, s) TWIN(a, i) TWIN(a, u) TWIN(a, l) TWIN(a, ul) TWIN(a, f) TWIN(a, d) TWIN(a, ld) \
+    TWIN(a, bits.narrow) TWIN(a, bits.wide) TWIN(a, 3) TWIN(a, 3u) TWIN(a, (char)3) TWIN(a, 2.5f)
+#define STEP(p) ((char*)((p) + 1) - (char*)(p))
+#define POINTER(p, q) SAME(STEP(1 ? p : q), STEP(yes ? p : q)) SAME((void*)(1 ? p : q), (void*)(yes ? p : q)) \
+    SAME(STEP(0 ? q : p), STEP(no ? q : p)) SAME((void*)(0 ? q : p), (void*)(no ? q : p))
+#define POINTERS(p) POINTER(p, 0) POINTER(p, (void*)0) POINTER(p, vp) POINTER(p, (void*)ip) POINTER(p, (const void*)0) POINTER(p, (1 ? 0 : 5)) \
+    SAME(STEP(1 ? p : (1 ? (void*)0 : (void*)0)), STEP(yes ? p : (yes ? (void*)0 : (void*)0))) \
+    SAME(STEP(0 ? (0 ? vp : (void*)0) : p), STEP(no ? (no ? vp : (void*)0) : p))
+
+int dc_twins_scalars(int x)
+{
+    const int yes = x >= 0, no = x < 0;
+    int wrong = 0;
+    signed char c = (signed char)(-3 - x);
+    unsigned char uc = (unsigned char)(250 + x);
+    short s = (short)(-300 + x);
+    int i = -70001;
+    unsigned u = 4000000001u;
+    long l = -5000000001;
+    unsigned long ul = 18000000000000000001u;
+    float f = 1.5f;
+    double d = -2.25;
+    long double ld = 3.5L;
+    struct
+    {
+        int narrow : 5;
+        unsigned long wide : 40;
+    } bits = { -7, 1000000000001 };
+    TWINS(c) TWINS(uc) TWINS(s) TWINS(i) TWINS(u) TWINS(l) TWINS(ul) TWINS(f) TWINS(d) TWINS(ld) TWINS(bits.narrow) TWINS(bits.wide) TWINS(7)
+    return wrong * 10 + x;
+}
+
+int dc_twins_pointers(int x)
+{
+    const int yes = x >= 0, no = x < 0;
+    int wrong = 0;
+    int ints[4];
+    char chars[4];
+    struct Big bigs[2];
+    int* ip = ints + 1;
+    const int* cip = ints;
+    char* cp = chars;
+    struct Big* bp = bigs;
+    int** ipp = &ip;
+    void* vp = ints + 2;
+    int* names[2][3];
+    int*(*rows)[3] = names;
+    struct Big(*groups)[2] = &bigs;
+    POINTERS(ip) POINTERS(cip) POINTERS(cp) POINTERS(bp) POINTERS(ipp) POINTERS(vp) POINTERS(ints) POINTERS((&ints[1]))
+    POINTERS(rows) POINTERS(groups)
+    return wrong * 10 + x;
+}

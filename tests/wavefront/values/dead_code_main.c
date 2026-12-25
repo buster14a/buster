@@ -57,7 +57,8 @@ struct Pair dc_make_pair(int x)
 
 #define BOTH(F) F(dc_strings) F(dc_function) F(dc_function_static) F(dc_text_table) F(dc_doubles) F(dc_long_doubles) F(dc_wide) F(dc_static) F(dc_threads) F(dc_objects) \
     F(dc_arrays) F(dc_structures) F(dc_variable_length) F(dc_cleanup) F(dc_switches) F(dc_loops) F(dc_calls) F(dc_operators) F(dc_vectors) F(dc_types) F(dc_bits) F(dc_nested)
-#define ALONE(F) F(dc_labels) F(dc_pragmas) F(dc_waiting) F(dc_long_if) F(dc_long_returns) F(dc_long_waiting) F(dc_long_behind)
+#define ALONE(F) F(dc_labels) F(dc_pragmas) F(dc_waiting) F(dc_long_if) F(dc_long_returns) F(dc_long_waiting) F(dc_long_behind) F(dc_twins_scalars) \
+    F(dc_twins_pointers)
 #define DECLARE_BOTH(name) int name##_first(int x); int name##_around(int x);
 #define DECLARE(name) int name(int x);
 BOTH(DECLARE_BOTH)
