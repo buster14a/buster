@@ -650,6 +650,13 @@ static inline uint8_t wf_ir_get_mo(uint16_t flags)
     return (uint8_t)((flags & BUSTER_WF_IR_F_MO_MASK) >> BUSTER_WF_IR_F_MO_SHIFT);
 }
 
+// Whether an atomic store is an exchange whose result nobody reads, as clang and gcc write it: a seq_cst store, which no later load
+// may pass. x86 needs nothing for the other orders (#6301).
+static inline bool wf_ir_store_exchanges(uint8_t op, uint16_t flags)
+{
+    return op == WF_IR_OP_ATOMIC_STORE && wf_ir_get_mo(flags) == WF_IR_MO_SEQ_CST;
+}
+
 static inline uint8_t wf_ir_get_fp_contract(uint16_t flags)
 {
     return (uint8_t)((flags & BUSTER_WF_IR_F_FP_CONTRACT_MASK) >> BUSTER_WF_IR_F_FP_CONTRACT_SHIFT);

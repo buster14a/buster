@@ -1791,6 +1791,9 @@ struct WfFnSymFixup
 // A field starts at the bit where one before it does, or earlier: the struct is a union or has an anonymous one.
 #define BUSTER_WF_STRUCT_HAS_UNION 0x80u
 #define BUSTER_WF_STRUCT_MEMBERS_INDEXED 0x04u
+// GNU C's transparent_union applies to it: an argument for it may be one of its members (#6261).
+#define BUSTER_WF_STRUCT_TRANSPARENT 0x08u
+#define BUSTER_WF_STRUCT_IS_UNION 0x10u
 
 typedef struct WfStructInfo WfStructInfo;
 struct WfStructInfo
@@ -3366,6 +3369,7 @@ struct WfEngine
     uint8_t decl_link_attrs;
     uint8_t decl_attr_vis;
     uint8_t decl_attr_mode;
+    bool decl_is_transparent;
     uint32_t decl_section_id;
     uint32_t decl_ctor_prio;
     uint32_t decl_dtor_prio;
@@ -4178,6 +4182,7 @@ static inline void wf_reset_decl_link_attrs(WfEngine* eng)
     eng->decl_link_attrs = 0u;
     eng->decl_attr_vis = 0u;
     eng->decl_attr_mode = 0u;
+    eng->decl_is_transparent = false;
     eng->decl_section_id = 0u;
     eng->decl_ctor_prio = 0u;
     eng->decl_dtor_prio = 0u;

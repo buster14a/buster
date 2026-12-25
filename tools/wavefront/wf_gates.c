@@ -5425,6 +5425,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "stream_self",
                                 "t1l_pp",
                                 "tiles",
+                                "transparent_union",
                                 "two_phase",
                                 "type_quals",
                                 "uint_fold",
