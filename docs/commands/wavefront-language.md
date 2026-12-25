@@ -249,10 +249,14 @@ clang's object or stop the compile with a diagnostic naming them:
   trailing attributes are known (`wf_note_decl_link`, one predicted test of `decl_link_attrs` for every other
   declaration). `weak` sets bit 15 of `ident_ty_extra` (`BUSTER_WF_IDENT_WEAK_BIT`); `wf_build_elf` then binds every
   global symbol of the name `STB_WEAK`, defined or undefined, as clang does when any declaration is weak
-  (`wf_apply_attr_weak_cold`, run only when a unit had one); a weak static fails, as in clang. `visibility("hidden"
+  (`wf_apply_attr_weak_cold`, run only when a unit had one); a weak static fails, as in clang. That holds for a name with an
+  asm label, whose symbol has the label's name, and for a declaration in a body, whose attributes say nothing of the function
+  around it (#6423). `visibility("hidden"
   | "internal" | "protected" | "default")` goes through #5303's per-identifier visibility bits, the attribute taking
   precedence over `#pragma GCC visibility` (`wf_decl_vis`), so `visibility("default")` exports a declaration inside
   `push(hidden)`.
+- **In front of a declaration in a body** attributes are among its specifiers, as at file scope, so `aligned` and `weak` there
+  count for each declarator (`attr_front.c`). In front of a statement or behind a label they belong to that.
 - **`constructor` and `destructor`, with or without a priority**, register the function (`init_fns`); `wf_build_elf`
   writes one 8-byte `R_X86_64_64` entry per function to `.init_array`, `.fini_array` or `.init_array.N` /
   `.fini_array.N` (clang's names) with its `.rela` section; 65535 and above is the default priority, as in clang, and
