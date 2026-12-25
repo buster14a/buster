@@ -11,7 +11,7 @@
 #include <sys/syscall.h>
 #include <sys/un.h>
 
-#define BUSTER_LD_MAGIC 0x36444C42u // "BLD6"
+#define BUSTER_LD_MAGIC 0x37444C42u // "BLD7"
 #define BUSTER_LD_MAX_PAYLOAD (32u << 20)
 #define BUSTER_LD_MAX_ARGC 131072u
 #define BUSTER_LD_FILE_CACHE_BYTES (2ull << 30)
@@ -60,6 +60,29 @@ typedef enum DaemonRequestKind
     DAEMON_REQ_PING = 2,
 } DaemonRequestKind;
 
+// What decides a client's link beside its arguments (#6312): its working directory and the two variables that GNU ld's
+// search for the DT_NEEDED names off the line reads (foreign_search_offline), empty for one that isn't set. A request has
+// them in this order, before its arguments, each as an argument is: its length, its bytes and a NUL. Its umask, which the
+// output's mode follows, is in the request's header, and so is which directory its working directory is: the path may lead
+// to another one for the daemon, or by the time that the daemon goes there.
+typedef enum DaemonClientString
+{
+    DAEMON_CLIENT_DIRECTORY,
+    DAEMON_CLIENT_RUN_PATH,
+    DAEMON_CLIENT_LIBRARY_PATH,
+    DAEMON_CLIENT_STRINGS,
+} DaemonClientString;
+
+typedef struct DaemonClient DaemonClient;
+struct DaemonClient
+{
+    // Each with a NUL after it.
+    String8 strings[DAEMON_CLIENT_STRINGS];
+    uint64_t device;
+    uint64_t inode;
+    uint32_t mask;
+};
+
 typedef struct DaemonWireRequest DaemonWireRequest;
 struct DaemonWireRequest
 {
@@ -67,6 +90,10 @@ struct DaemonWireRequest
     uint32_t kind;
     uint32_t argc;
     uint32_t payload_bytes;
+    uint32_t mask;
+    uint32_t reserved;
+    uint64_t device;
+    uint64_t inode;
 };
 
 typedef struct DaemonWireResponse DaemonWireResponse;
@@ -152,6 +179,35 @@ static int daemon_connect_socket(const char* socket_path)
     return result;
 }
 
+// Writes a string of a request at `cursor`: where the next one starts.
+static size_t daemon_wire_put(uint8_t* wire, size_t cursor, const char* text)
+{
+    const uint32_t length = (uint32_t)strlen(text);
+    memcpy(wire + cursor, &length, sizeof(length));
+    memcpy(wire + cursor + sizeof(length), text, (size_t)length + 1);
+    return cursor + sizeof(length) + length + 1;
+}
+
+// Reads the string of a request at `cursor`, which moves to the next one: false, with the cursor as it was, for one that
+// doesn't end in the payload with its NUL.
+static bool daemon_wire_take(uint8_t* payload, size_t bytes, size_t* cursor, String8* out)
+{
+    uint32_t length = 0;
+    bool result = *cursor + sizeof(length) <= bytes;
+    if (result)
+    {
+        memcpy(&length, payload + *cursor, sizeof(length));
+        const size_t begin = *cursor + sizeof(length);
+        result = begin + (size_t)length + 1 <= bytes && payload[begin + length] == 0;
+        if (result)
+        {
+            *out = (String8){ .pointer = (char*)(payload + begin), .length = length };
+            *cursor = begin + length + 1;
+        }
+    }
+    return result;
+}
+
 static bool buster_ld_client_request(const char* socket_path, DaemonRequestKind kind, int argc, char** argv, int* out_exit)
 {
     bool handled = false;
@@ -161,14 +217,23 @@ static bool buster_ld_client_request(const char* socket_path, DaemonRequestKind 
     {
         char cwd_buf[PATH_MAX];
         const char* cwd = getcwd(cwd_buf, sizeof(cwd_buf));
-        if (cwd == 0)
+        const char* const run_path = getenv("LD_RUN_PATH");
+        const char* const library_path = getenv("LD_LIBRARY_PATH");
+        const char* const strings[DAEMON_CLIENT_STRINGS] = {
+            [DAEMON_CLIENT_DIRECTORY] = cwd != 0 ? cwd : "",
+            [DAEMON_CLIENT_RUN_PATH] = run_path != 0 ? run_path : "",
+            [DAEMON_CLIENT_LIBRARY_PATH] = library_path != 0 ? library_path : "",
+        };
+        uint64_t total_payload = 0;
+        for (uint32_t s = 0; s < DAEMON_CLIENT_STRINGS; s += 1)
         {
-            cwd = ".";
+            total_payload += 4ull + strlen(strings[s]) + 1ull;
         }
-        const uint32_t cwd_len = (uint32_t)strlen(cwd);
-        uint64_t total_payload = 4ull + cwd_len + 1ull;
         const uint32_t u_argc = argc > 0 ? (uint32_t)argc : 0u;
-        bool valid = u_argc <= BUSTER_LD_MAX_ARGC;
+        // A client whose working directory has no path, as a deleted one, links by itself.
+        struct stat directory = { 0 };
+        const bool placed = cwd != 0 && stat(".", &directory) == 0;
+        bool valid = (placed || kind != DAEMON_REQ_LINK) && u_argc <= BUSTER_LD_MAX_ARGC && total_payload <= BUSTER_LD_MAX_PAYLOAD;
         for (uint32_t i = 0; valid && i < u_argc; i += 1)
         {
             const size_t alen = strlen(argv[i]);
@@ -184,25 +249,27 @@ static bool buster_ld_client_request(const char* socket_path, DaemonRequestKind 
             uint8_t* wire = malloc(total_wire);
             if (wire != 0)
             {
+                // A process reads its umask by setting it.
+                const mode_t mask = umask(0);
+                umask(mask);
                 const DaemonWireRequest hdr = {
                     .magic = BUSTER_LD_MAGIC,
                     .kind = (uint32_t)kind,
                     .argc = u_argc,
                     .payload_bytes = (uint32_t)total_payload,
+                    .mask = (uint32_t)mask,
+                    .device = (uint64_t)directory.st_dev,
+                    .inode = (uint64_t)directory.st_ino,
                 };
                 memcpy(wire, &hdr, sizeof(hdr));
                 size_t cursor = sizeof(hdr);
-                memcpy(wire + cursor, &cwd_len, 4);
-                cursor += 4;
-                memcpy(wire + cursor, cwd, cwd_len + 1);
-                cursor += cwd_len + 1;
+                for (uint32_t s = 0; s < DAEMON_CLIENT_STRINGS; s += 1)
+                {
+                    cursor = daemon_wire_put(wire, cursor, strings[s]);
+                }
                 for (uint32_t i = 0; i < u_argc; i += 1)
                 {
-                    const uint32_t alen = (uint32_t)strlen(argv[i]);
-                    memcpy(wire + cursor, &alen, 4);
-                    cursor += 4;
-                    memcpy(wire + cursor, argv[i], alen + 1);
-                    cursor += alen + 1;
+                    cursor = daemon_wire_put(wire, cursor, argv[i]);
                 }
                 if (daemon_write_exact(fd, wire, total_wire, true))
                 {
@@ -1153,7 +1220,7 @@ struct DaemonLinkEntry
     // went back since (daemon_drop_tables).
     uint64_t bytes;
     uint64_t dropped;
-    String8 cwd;
+    DaemonClient client;
     uint32_t argc;
     String8* argv;
     Arena key_arena;
@@ -1289,7 +1356,6 @@ struct DaemonState
     int listen_fd;
     int orig_stderr;
     int err_fd;
-    char current_cwd[PATH_MAX];
     char cached_interpreter_buf[PATH_MAX];
     String8 cached_interpreter;
     uint64_t lru_clock;
@@ -1390,11 +1456,22 @@ static uint64_t daemon_hash_bytes_fnv(const void* data, size_t len, uint64_t see
     return h;
 }
 
-static uint64_t daemon_compute_request_key(String8 cwd, uint32_t argc, const String8* argv)
+static bool daemon_same_string(String8 a, String8 b)
+{
+    return a.length == b.length && (a.length == 0 || memcmp(a.pointer, b.pointer, a.length) == 0);
+}
+
+static uint64_t daemon_compute_request_key(const DaemonClient* client, uint32_t argc, const String8* argv)
 {
     uint64_t h = 0xcbf29ce484222325ull;
-    h = daemon_hash_bytes_fnv(cwd.pointer, cwd.length, h);
-    h = daemon_hash_bytes_fnv("\xff", 1, h);
+    for (uint32_t s = 0; s < DAEMON_CLIENT_STRINGS; s += 1)
+    {
+        h = daemon_hash_bytes_fnv(client->strings[s].pointer, client->strings[s].length, h);
+        h = daemon_hash_bytes_fnv("\xff", 1, h);
+    }
+    h = daemon_hash_bytes_fnv(&client->device, sizeof(client->device), h);
+    h = daemon_hash_bytes_fnv(&client->inode, sizeof(client->inode), h);
+    h = daemon_hash_bytes_fnv(&client->mask, sizeof(client->mask), h);
     for (uint32_t i = 0; i < argc; i += 1)
     {
         h = daemon_hash_bytes_fnv(argv[i].pointer, argv[i].length, h);
@@ -1403,14 +1480,17 @@ static uint64_t daemon_compute_request_key(String8 cwd, uint32_t argc, const Str
     return h;
 }
 
-static bool daemon_entry_matches_key(const DaemonLinkEntry* entry, uint64_t key_hash, String8 cwd, uint32_t argc, const String8* argv)
+static bool daemon_entry_matches_key(const DaemonLinkEntry* entry, uint64_t key_hash, const DaemonClient* client, uint32_t argc, const String8* argv)
 {
-    bool match = entry->valid && entry->key_hash == key_hash && entry->argc == argc && entry->cwd.length == cwd.length &&
-                 (cwd.length == 0 || memcmp(entry->cwd.pointer, cwd.pointer, cwd.length) == 0);
+    bool match = entry->valid && entry->key_hash == key_hash && entry->argc == argc && entry->client.mask == client->mask &&
+                 entry->client.device == client->device && entry->client.inode == client->inode;
+    for (uint32_t s = 0; match && s < DAEMON_CLIENT_STRINGS; s += 1)
+    {
+        match = daemon_same_string(entry->client.strings[s], client->strings[s]);
+    }
     for (uint32_t i = 0; match && i < argc; i += 1)
     {
-        match = entry->argv[i].length == argv[i].length &&
-                (argv[i].length == 0 || memcmp(entry->argv[i].pointer, argv[i].pointer, argv[i].length) == 0);
+        match = daemon_same_string(entry->argv[i], argv[i]);
     }
     return match;
 }
@@ -6678,30 +6758,26 @@ static bool daemon_try_fast_entry(DaemonState* daemon, DaemonLinkEntry* entry, i
 // Request Execution, Server Loop & Lifecycle
 // ---------------------------------------------------------------------------------------------------------------------
 
-// `declined` is set for a line with -v, -V or --version: the version goes to standard output, which a response doesn't
-// carry, so the client runs the line itself, as it does where no daemon answers (#5844). The spelling alone decides, so
+// Goes to the client's working directory, for each request: a build directory that was deleted or moved and made again has the
+// path of the old one, in which the daemon would stay (#6312). False where the path doesn't lead the daemon to the
+// directory that the client is in: another took its place meanwhile, or the client sees other file systems.
+static bool daemon_enter(const DaemonClient* client)
+{
+    struct stat directory = { 0 };
+    return chdir(client->strings[DAEMON_CLIENT_DIRECTORY].pointer) == 0 && stat(".", &directory) == 0 && (uint64_t)directory.st_dev == client->device &&
+           (uint64_t)directory.st_ino == client->inode;
+}
+
+// `declined` is set for a client in a directory that the daemon can't enter (daemon_enter), which runs the line itself, as it
+// does where no daemon answers, and for a line with -v, -V or --version: the version goes to standard output, which a response doesn't
+// carry (#5844). The spelling alone decides, so
 // that no kept link is evicted for it: an option's operand spelled so (-soname -v) only costs that line the cache.
-static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_t raw_argc, char** raw_argv, bool* declined)
+static int daemon_execute_link(DaemonState* daemon, const DaemonClient* client, uint32_t raw_argc, char** raw_argv, bool* declined)
 {
     int exit_code = 1;
-    bool prep_valid = true;
-    // Update cwd only when changed.
-    if (strcmp(daemon->current_cwd, req_cwd) != 0)
-    {
-        if (chdir(req_cwd) == 0)
-        {
-            const size_t len = strlen(req_cwd);
-            if (len < sizeof(daemon->current_cwd))
-            {
-                memcpy(daemon->current_cwd, req_cwd, len + 1);
-            }
-        }
-        else
-        {
-            fprintf(stderr, "link-foreign: cannot chdir to %s: %s\n", req_cwd, strerror(errno));
-            prep_valid = false;
-        }
-    }
+    bool prep_valid = daemon_enter(client);
+    *declined = !prep_valid;
+    umask((mode_t)client->mask);
 
     // Build argv[0]="buster-ld" followed by normalized link args, then expand @response files safely.
     Scratch req_scratch = scratch_begin(0);
@@ -6755,13 +6831,12 @@ static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_
         key_argv[i] = (String8){ .pointer = exp_argv[1 + i], .length = strlen(exp_argv[1 + i]) };
     }
 
-    const String8 cwd_str = { .pointer = (char*)req_cwd, .length = strlen(req_cwd) };
-    const uint64_t key_hash = prep_valid ? daemon_compute_request_key(cwd_str, key_argc, key_argv) : 0;
+    const uint64_t key_hash = prep_valid ? daemon_compute_request_key(client, key_argc, key_argv) : 0;
 
     DaemonLinkEntry* hit = 0;
     for (uint32_t i = 0; prep_valid && i < daemon->entry_count; i += 1)
     {
-        if (daemon_entry_matches_key(&daemon->entries[i], key_hash, cwd_str, key_argc, key_argv))
+        if (daemon_entry_matches_key(&daemon->entries[i], key_hash, client, key_argc, key_argv))
         {
             hit = &daemon->entries[i];
             break;
@@ -6814,11 +6889,21 @@ static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_
 
         char** persisted_argv = prep_ok ? BUSTER_ARENA_PUSH_ARRAY(&key_arena, char*, (uint64_t)key_argc + 1) : 0;
         String8* persisted_key = prep_ok && key_argc != 0 ? BUSTER_ARENA_PUSH_ARRAY(&key_arena, String8, key_argc) : 0;
-        char* persisted_cwd = prep_ok ? arena_push(&key_arena, cwd_str.length + 1, 1) : 0;
-        prep_ok = prep_ok && persisted_argv != 0 && (key_argc == 0 || persisted_key != 0) && persisted_cwd != 0;
+        DaemonClient persisted_client = *client;
+        prep_ok = prep_ok && persisted_argv != 0 && (key_argc == 0 || persisted_key != 0);
         if (prep_ok)
         {
-            memcpy(persisted_cwd, cwd_str.pointer, cwd_str.length + 1);
+            for (uint32_t c = 0; prep_ok && c < DAEMON_CLIENT_STRINGS; c += 1)
+            {
+                const String8 string = client->strings[c];
+                char* s = arena_push(&key_arena, string.length + 1, 1);
+                prep_ok = s != 0;
+                if (prep_ok)
+                {
+                    memcpy(s, string.pointer, string.length + 1);
+                    persisted_client.strings[c] = (String8){ .pointer = s, .length = string.length };
+                }
+            }
             for (uint32_t i = 0; prep_ok && i < key_argc; i += 1)
             {
                 char* s = arena_push(&key_arena, key_argv[i].length + 1, 1);
@@ -6862,6 +6947,8 @@ static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_
                 .result = 1,
             };
             run.succeeded = foreign_driver_arguments(&run.driver, (int)key_argc, persisted_argv, &run.arena);
+            run.driver.command.run_path_variable = persisted_client.strings[DAEMON_CLIENT_RUN_PATH];
+            run.driver.command.library_path_variable = persisted_client.strings[DAEMON_CLIENT_LIBRARY_PATH];
             if (!run.succeeded || run.driver.help)
             {
                 foreign_driver_usage();
@@ -6892,7 +6979,8 @@ static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_
                 daemon_forget_output(daemon, 0, (uint64_t)written.st_dev, (uint64_t)written.st_ino);
             }
 
-            if (run.out_driver.interpreter.length != 0 && daemon->cached_interpreter.length == 0 &&
+            // Only the host's own, which the link looked up: one that the line gave is that line's alone (#6312).
+            if (run.driver.interpreter.length == 0 && run.out_driver.interpreter.length != 0 && daemon->cached_interpreter.length == 0 &&
                 runtime_kind_is_dynamic_executable(run.out_driver.kind) && run.out_driver.interpreter.length < sizeof(daemon->cached_interpreter_buf))
             {
                 memcpy(daemon->cached_interpreter_buf, run.out_driver.interpreter.pointer, run.out_driver.interpreter.length);
@@ -6916,7 +7004,7 @@ static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_
                         .valid = true,
                         .key_hash = key_hash,
                         .lru_stamp = daemon->lru_clock,
-                        .cwd = (String8){ .pointer = persisted_cwd, .length = cwd_str.length },
+                        .client = persisted_client,
                         .argc = key_argc,
                         .argv = persisted_key,
                         .key_arena = key_arena,
@@ -7047,7 +7135,7 @@ static void daemon_serve_loop(DaemonState* daemon)
                 const DaemonWireResponse resp = { .magic = BUSTER_LD_MAGIC, .exit_code = 0, .stderr_bytes = 0 };
                 daemon_write_exact(client, &resp, sizeof(resp), true);
             }
-            else if (req.kind == DAEMON_REQ_LINK && req.payload_bytes >= 5)
+            else if (req.kind == DAEMON_REQ_LINK)
             {
                 Scratch wire_scratch = scratch_begin(0);
                 uint8_t* payload = BUSTER_ARENA_PUSH_ARRAY(wire_scratch.arena, uint8_t, req.payload_bytes);
@@ -7055,27 +7143,17 @@ static void daemon_serve_loop(DaemonState* daemon)
                 if (payload != 0 && raw_argv != 0 && daemon_read_exact(client, payload, req.payload_bytes))
                 {
                     size_t cursor = 0;
-                    uint32_t cwd_len = 0;
-                    memcpy(&cwd_len, payload, 4);
-                    cursor += 4;
-                    bool parse_ok = cursor + (size_t)cwd_len + 1 <= req.payload_bytes && payload[cursor + cwd_len] == 0;
-                    const char* req_cwd = parse_ok ? (const char*)(payload + cursor) : "";
-                    cursor += (size_t)cwd_len + 1;
+                    bool parse_ok = true;
+                    DaemonClient asked_by = { .device = req.device, .inode = req.inode, .mask = req.mask };
+                    for (uint32_t s = 0; parse_ok && s < DAEMON_CLIENT_STRINGS; s += 1)
+                    {
+                        parse_ok = daemon_wire_take(payload, req.payload_bytes, &cursor, &asked_by.strings[s]);
+                    }
                     for (uint32_t i = 0; parse_ok && i < req.argc; i += 1)
                     {
-                        parse_ok = cursor + 4 <= req.payload_bytes;
-                        if (parse_ok)
-                        {
-                            uint32_t alen = 0;
-                            memcpy(&alen, payload + cursor, 4);
-                            cursor += 4;
-                            parse_ok = cursor + (size_t)alen + 1 <= req.payload_bytes && payload[cursor + alen] == 0;
-                            if (parse_ok)
-                            {
-                                raw_argv[i] = (char*)(payload + cursor);
-                                cursor += (size_t)alen + 1;
-                            }
-                        }
+                        String8 argument = { 0 };
+                        parse_ok = daemon_wire_take(payload, req.payload_bytes, &cursor, &argument);
+                        raw_argv[i] = argument.pointer;
                     }
                     raw_argv[req.argc] = 0;
 
@@ -7085,7 +7163,7 @@ static void daemon_serve_loop(DaemonState* daemon)
                     uint8_t* err_bytes = 0;
                     if (parse_ok)
                     {
-                        exit_code = daemon_execute_link(daemon, req_cwd, req.argc, raw_argv, &declined);
+                        exit_code = daemon_execute_link(daemon, &asked_by, req.argc, raw_argv, &declined);
                         if (daemon->err_fd >= 0)
                         {
                             fflush(stderr);
@@ -7176,6 +7254,8 @@ static int buster_ld_daemon_run(const char* socket_path, uint32_t requested_lane
             const int lfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
             if (lfd >= 0)
             {
+                // Where a relative socket_path is from, since the daemon goes to its clients' directories.
+                const int start = open(".", O_PATH | O_DIRECTORY | O_CLOEXEC);
                 unlink(socket_path);
                 addr.sun_family = AF_UNIX;
                 memcpy(addr.sun_path, socket_path, plen + 1);
@@ -7191,10 +7271,6 @@ static int buster_ld_daemon_run(const char* socket_path, uint32_t requested_lane
                         .entries = calloc(entry_count != 0 ? entry_count : BUSTER_LD_LINK_LRU_CAPACITY, sizeof(DaemonLinkEntry)),
                         .entry_count = entry_count != 0 ? entry_count : BUSTER_LD_LINK_LRU_CAPACITY,
                     };
-                    if (getcwd(daemon.current_cwd, sizeof(daemon.current_cwd)) == 0)
-                    {
-                        daemon.current_cwd[0] = 0;
-                    }
                     if (daemon.entries == 0)
                     {
                         fprintf(stderr, "buster-ld: out of memory\n");
@@ -7242,7 +7318,11 @@ static int buster_ld_daemon_run(const char* socket_path, uint32_t requested_lane
                     fprintf(stderr, "buster-ld: cannot bind/listen on %s: %s\n", socket_path, strerror(errno));
                 }
                 close(lfd);
-                unlink(socket_path);
+                unlinkat(start, socket_path, 0);
+                if (start >= 0)
+                {
+                    close(start);
+                }
             }
         }
     }
