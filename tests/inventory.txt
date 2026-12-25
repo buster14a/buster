@@ -98,6 +98,12 @@ linker/daemon
   needs    linux
   today    correctness.tests: Test buster-ld's daemon against fresh links
 
+linker/client
+  proves   buster-ldc and buster-ld end as a link without a daemon does: through one, and by themselves where it doesn't serve
+  owner    runner
+  needs    linux
+  today    correctness.tests: Test buster-ld's clients with and without its daemon
+
 linker/own-linker
   proves   Programs that buster links pass the tests themselves, and the start order is kept
   owner    runner
