@@ -122,6 +122,11 @@ Part of [the wavefront guide](wavefront.md).
   it, so 20 functions with 100 labels each failed. The values are compared with clang's, also at every tile target.
   The `values` suite also checks the relocations, a batch's objects against cold ones, and each refusal. B1 refuses a
   static initializer that computes with labels (`wf_opt_b1_test`'s `label_diff_refusal`).
+- `label_table.c` ([#6065](https://github.com/buster14a/buster/issues/6065)): static tables of label addresses. One is
+  changed by a call that the next call has to see, one leaves its function as threaded interpreters do, and others have
+  the address of an entry taken, an entry read, entries without a label or volatile ones. The optimizer keeps a table in
+  the frame only if nothing can tell (`wf_b1d_table_may_move`): a `const` one that is only subscripted, or one that only
+  `goto *table[i];` uses. The `opt` gate counts the seven functions with `-O0`'s code.
 - `array_typedef_ptr.c` ([#5589](https://github.com/buster14a/buster/issues/5589)): `T*` where `T` is an array
   typedef points to the whole array, as `elem (*)[N]` does: `sizeof *p`, its stride, `*p` decaying, a row pointer
   `r[i][j]`, a `va_list*` helper, `va_start(*p, n)` on a heap `va_list` and `longjmp(*j, v)` through a `jmp_buf*`.
@@ -297,6 +302,9 @@ Part of [the wavefront guide](wavefront.md).
   `f` is a `float`. An integer initializer must be read whole, and so must an enumerator's value begin with
   something the evaluator reads (`wf_const_is_missing`). So `(int){3}`, `__builtin_nanf("")` and the value of
   a `const` object, which clang and gcc fold there, are refused, not 0.
+- `generic_arms.c` ([#6288](https://github.com/buster14a/buster/issues/6288)): `_Generic` with compound literals,
+  statement expressions and struct types in its operand and its arms. A comma or a colon inside of a group ends no arm,
+  and what follows a compound literal belongs to it: `int: (int[]){ 8, 9 }[1]`.
 - `generic_const.c` ([#6052](https://github.com/buster14a/buster/issues/6052)): `_Generic` in constant expressions:
   static assertions, enumerators, array sizes, bit-field widths, case labels, alignments, designators and static
   initializers. `wf_generic_const_pick_cold` finds the association; the integer and address evaluators then read its

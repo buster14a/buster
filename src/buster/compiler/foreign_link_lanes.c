@@ -1925,8 +1925,7 @@ static void foreign_link_lane(void* argument)
             {
                 const Range64 dr = lane_range(library->library.exports.count);
                 const Range64 rr = lane_range(library->library.references.count);
-                foreign_link_dynamic_mark_library(foreign, library, state->export_marked, true, &marked_any,
-                                                  (uint32_t)dr.begin, (uint32_t)dr.end, (uint32_t)rr.begin, (uint32_t)rr.end);
+                foreign_link_dynamic_mark_library(foreign, library, state->export_marked, true, &marked_any, dr, rr, mr);
             }
         }
         // --dynamic-list's names, as the exact finish marks them.

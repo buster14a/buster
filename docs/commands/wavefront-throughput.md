@@ -381,7 +381,10 @@ written back for later units with the same block (`wf_compile_unit_pooled` in `c
     - `quals` ([#6008](https://github.com/buster14a/buster/issues/6008)): two headers in turn give the same names
       different qualifiers behind more than three pointers, and each unit adds its own, so the numbers that a
       restored preamble and a remembered phrase keep must still name the right extras (clearing `tyex_deep` and
-      `tyex_far` between units makes `u5.c` and `u6.c` wrong).
+      `tyex_far` between units makes `u5.c` and `u6.c` wrong);
+    - `dead` ([#6319](https://github.com/buster14a/buster/issues/6319)): code that can't run names symbols which are
+      taken back. The objects are right either way, so the group counts `sticky=4`: putting a name's symbol number back
+      through `wf_set_ident_sym_idx` made it 0, and cost musl's batch 99 restores and 0.4% of its instructions.
   - **Not reached by a fixture:** relocations and aliases, left function or preprocessor state, and
     a full store. `-include` turns the pool off.
 

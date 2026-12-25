@@ -58,7 +58,8 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   nothing: 77 s on four CPUs. `comparison-builds.yml` runs it on pull requests that change what the comparisons read. A step
   of [the restructuring](../structure.md) that changes how a revision is built adds the last one before it.
 - **`wf_bench --corpora`** (`tools/wavefront/wf_bench_corpora.c`) runs it once for each of the seven pinned corpora, as
-  the nightly campaign and `/bench wavefront` do; the file's comment has the environment it reads.
+  the nightly campaign and `/bench wavefront` do; the file's comment has the environment it reads. What a corpus is stands in
+  [one table](wavefront-checks.md#the-corpora). It prints each corpus's hash and times nothing if one differs.
 - **`wf_bench`** (`tools/wavefront/wf_bench.c`) pins itself once to `--cpu N` (default 2). It times
   fresh processes with `posix_spawn` and `wait4`, so no launcher sits inside the timer.
   - It reports the SMT sibling's busy share over the timed window and fails above `--sibling-max`

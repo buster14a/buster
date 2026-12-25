@@ -9,7 +9,7 @@
 #if BUSTER_WF_WALK_IR
 static inline __attribute__((always_inline)) uint32_t wf_sink_stmt_expr(WfEngine* eng, WfB1SinkCtx* sink, const uint8_t* restrict kinds, uint32_t start, uint32_t p, uint32_t body_end)
 #else
-static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine* eng, const uint8_t* restrict kinds, uint32_t p)
+static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine* eng, const uint8_t* restrict kinds, uint32_t p, uint32_t ctrl_st)
 #endif
 {
 #if BUSTER_WF_WALK_IR
@@ -17,6 +17,7 @@ static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine
     const WfB1Val ev = wf_sink_walk_expr(eng, p, 0x40u);
     uint32_t result = sink->expr_next_p;
     wf_sink_stmt_value(sink, kinds, ev, start, result, body_end);
+    wf_sink_end_no_return(sink);
     if (BUSTER_LIKELY(kinds[result] == WF_TOK_SEMI))
     {
         result += 1u;
@@ -34,11 +35,12 @@ static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine
     }
 #else
     // A place that nobody uses may have to be read (#6230). Two tests, since one of both takes three instructions more.
+    eng->stmt_p = p;
     const WfExprOut er = wf_eval_expr(eng, p, BUSTER_WF_EXPR_UNUSED);
     uint32_t result = er.next_p + 1u;
     if (BUSTER_UNLIKELY(wf_val_is_lval(er.v)) || BUSTER_UNLIKELY(kinds[er.next_p] != WF_TOK_SEMI))
     {
-        result = wf_stmt_end_rare(eng, er.v, p, er.next_p);
+        result = wf_stmt_end_rare(eng, er.v, p, er.next_p, ctrl_st);
     }
 #endif
     return result;
@@ -57,7 +59,7 @@ static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine
     } while (0)
 #define BUSTER_WF_WALK_FULL() wf_sink_refuse_cap(sink, "control stack capacity exceeded")
 #else
-#define BUSTER_WF_WALK_STMT_EXPR() wf_stmt_expr_warm(eng, kinds, p)
+#define BUSTER_WF_WALK_STMT_EXPR() wf_stmt_expr_warm(eng, kinds, p, ctrl_st)
 #define BUSTER_WF_WALK_OPEN()
 #define BUSTER_WF_WALK_FULL() wf_fail_cold(eng, "control stack capacity exceeded")
 #endif
@@ -85,9 +87,9 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
 
     while (p < body_end && BUSTER_LIKELY(*refused_ptr == 0u))
 #else
-    eng->ctrl[0].target_bdepth = 0u;
-    eng->ctrl[0].kind = 0u;
-    uint32_t ctrl_st = UINT32_C(1) << 8; // (ctrl_sp << 8) | top_ctrl_bd; sentinel ctrl[0] eliminates csp>0 branches!
+    // Statements that can't run are read inside the frames around them, which a `break` in them needs (#6319).
+    const uint32_t cbase = eng->walk_base;
+    uint32_t ctrl_st = cbase << 8; // (ctrl_sp << 8) | top_ctrl_bd; the sentinel frame below eliminates csp>0 branches!
 
     while (p < body_end)
 #endif
@@ -159,6 +161,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                     {
                         sink->stmt_last_val = ev;
                     }
+                    wf_sink_end_no_return(sink);
                     p += 1u;
                 }
                 else if (BUSTER_LIKELY(*refused_ptr == 0u))
@@ -184,10 +187,11 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
             }
 #else
             const WfBind lb = eng->binds[datas[p]];
+            uint32_t next = 0u; // behind the statement, unless it is an expression that is still to be read
             if (BUSTER_UNLIKELY(wf_bind_sym_kind(lb) == WF_SYM_TYPEDEF))
             {
                 // `F f;` through a function typedef declares a function: the cold path binds it (#5740).
-                p = BUSTER_UNLIKELY(wf_ty_is_fn_type(wf_val_type(lb)) && k1 == WF_TOK_IDENT) ? wf_lower_local_decl_cold(eng, p)
+                next = BUSTER_UNLIKELY(wf_ty_is_fn_type(wf_val_type(lb)) && k1 == WF_TOK_IDENT) ? wf_lower_local_decl_cold(eng, p)
                                                                                     : wf_stmt_local_decl_warm(eng, p);
             }
             else if (k1 == WF_TOK_ASSIGN && kinds[p + 3u] == WF_TOK_SEMI &&
@@ -227,22 +231,11 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                             wf_store_mop32(eng, mc++, st_op_sz | ((uint32_t)dst_r << 8) | ((lv_lo & 15u) << 12), (uint32_t)(lb >> 32));
                         }
                         eng->mop_count = mc;
-                        p += 4u;
-                    }
-                    else
-                    {
-                        p = wf_stmt_expr_warm(eng, kinds, p);
+                        next = p + 4u;
                     }
                 }
-                else
-                {
-                    p = wf_stmt_expr_warm(eng, kinds, p);
-                }
             }
-            else
-            {
-                p = wf_stmt_expr_warm(eng, kinds, p);
-            }
+            p = BUSTER_LIKELY(next == 0u) ? wf_stmt_expr_warm(eng, kinds, p, ctrl_st) : next;
 #endif
         }
         // #2 hottest: closing brace `}` (if/else/while/{} and `} else`, loops and switch out of line)
@@ -287,18 +280,9 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                 }
                 if (BUSTER_UNLIKELY(((uint32_t)(fr.kind ^ 1u) | (uint32_t)(kinds[p] ^ WF_TOK_KW_ELSE)) == 0u))
                 {
-                    const uint32_t lbl_after = eng->label_count++;
-                    uint32_t smc = eng->mop_count;
-                    wf_mop_put(eng, smc++, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_after));
-                    wf_mop_put(eng, smc++, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)fr.lbl_end));
-                    eng->mop_count = smc;
-                    p += 1u;
-                    const uint32_t is_lb = (uint32_t)(kinds[p] == WF_TOK_LBRACE);
-                    const uint32_t lm = 0u - is_lb;
-                    const uint8_t nbd = (uint8_t)((bdepths[p] & lm) | (255u & ~lm));
-                    p += is_lb;
-                    wf_ctrl_push(&eng->ctrl[csp++], 2u, nbd, 0u, lbl_after, 0u, 0u, eng->undo_count);
-                    ctrl_st = (csp << 8) | (uint32_t)nbd;
+                    const uint64_t cr = wf_open_else_warm(eng, p, csp, fr.lbl_end);
+                    p = (uint32_t)cr;
+                    ctrl_st = (uint32_t)(cr >> 32);
                     break;
                 }
                 const uint32_t nbd = (uint32_t)eng->ctrl[csp - 1u].target_bdepth;
@@ -312,6 +296,11 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                 if (fr.kind != 5u)
                 {
                     wf_mop_put(eng, smc++, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)fr.lbl_end));
+                }
+                else if (BUSTER_UNLIKELY(nbd < closed_d && wf_unreached(eng)))
+                {
+                    p = wf_behind_jump_cold(eng, p, csp);
+                    smc = eng->mop_count;
                 }
                 eng->mop_count = smc;
             }
@@ -338,7 +327,8 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                 eng->mop_count = mc0 + w_u;
                 const uint32_t lbl_end = lbl0 + w_u;
                 eng->label_count = lbl_end + 1u;
-                p = wf_emit_cond(eng, p, lbl_end);
+                const uint64_t cond = wf_emit_cond(eng, p, lbl_end);
+                p = (uint32_t)cond;
                 if (BUSTER_LIKELY(kinds[p] == WF_TOK_RPAREN))
                 {
                     p += 1u;
@@ -346,6 +336,13 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                 else
                 {
                     wf_expect(eng, false, p);
+                }
+                if (BUSTER_UNLIKELY(cond > UINT32_MAX))
+                {
+                    const uint64_t cr = wf_known_if_cold(eng, p, ctrl_st, lbl_end, is_while, cond);
+                    p = (uint32_t)cr;
+                    ctrl_st = (uint32_t)(cr >> 32);
+                    continue;
                 }
                 const uint8_t ckind = (uint8_t)(1u + (w_u << 1));
                 uint32_t csp = ctrl_st >> 8;
@@ -467,6 +464,10 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                 }
                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)eng->fn_epilogue_label));
             }
+            if (BUSTER_UNLIKELY((uint8_t)ctrl_st != 255u && kinds[p] != WF_TOK_RBRACE && kinds[p] != WF_TOK_KW_CASE))
+            {
+                p = wf_behind_jump_cold(eng, p, ctrl_st >> 8);
+            }
 #endif
         }
         // #6: warm local declaration
@@ -562,9 +563,6 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
         }
 #endif
     }
-#if !BUSTER_WF_WALK_IR
-    const uint32_t cbase = 1u;
-#endif
     // The body's tokens are all read, the last statement ended, and every block and controlled statement was closed.
     wf_expect(eng, p == body_end && wf_stmt_can_start(kinds, p) && (ctrl_st >> 8) == cbase, p);
 }

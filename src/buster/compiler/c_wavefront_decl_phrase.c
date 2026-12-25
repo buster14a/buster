@@ -18,7 +18,9 @@ enum WfAttrMemoEffect
     WF_AMEMO_GNU_INLINE = 2u,
     WF_AMEMO_VIS = 4u,
     WF_AMEMO_REFUSE = 8u,
+    WF_AMEMO_NORETURN = 32u, // the bit of a function's binding
 };
+_Static_assert(WF_AMEMO_NORETURN == BUSTER_WF_FUNC_NORETURN_BIT, "the effect goes into a binding as it is");
 
 // Whether e still holds.
 static inline __attribute__((always_inline)) bool wf_attr_memo_holds(const WfEngine* eng, const WfAttrMemo* e)
@@ -83,6 +85,10 @@ static void wf_attr_memo_learn_cold(WfEngine* eng, uint32_t q, uint32_t count, W
                     else if (kind == WF_ATTR_GNU_INLINE)
                     {
                         effect |= WF_AMEMO_GNU_INLINE;
+                    }
+                    else if (kind == WF_ATTR_NORETURN)
+                    {
+                        effect |= WF_AMEMO_NORETURN;
                     }
                     else if (kind == WF_ATTR_VISIBILITY && kinds[i + 1u] == WF_TOK_LPAREN)
                     {
@@ -235,6 +241,7 @@ enum WfFsWord
     WF_FS_WORD_LONG2 = 6u,
     WF_FS_WORD_STORAGE = 12u,
     WF_FS_WORD_TYPEDEF = 15u,
+    WF_FS_WORD_NORETURN = 17u,
 };
 
 // One bit for each keyword in front of a name but the qualifiers, and bit 0 for a token that is none of them.
@@ -370,8 +377,9 @@ static const WfPhraseMemo* wf_fs_learn_phrase(uint64_t key, WfBind first_bind, u
                 // wait for wf_materialize_fn_proto_cold.
                 const bool special = wf_ty_is_float(f.ty) || wf_ty_is_bool(f.ty) || wf_ty_is_i128(f.ty) || wf_ty_is_ldouble(f.ty) ||
                                      ((f.ty & BUSTER_WF_TY_STRUCT) != 0u && (f.ty & BUSTER_WF_TY_PTR_MASK) == 0u);
-                e->bind[0] = wf_bind_func(f.ty, 0u, true, 0u) | wf_fs_linkage[storage];
-                e->bind[1] = special ? e->bind[0] : (wf_bind_func(f.ty, 0u, false, 0u) | wf_fs_linkage[storage]);
+                const uint64_t link = wf_fs_linkage[storage] | (((f.words >> WF_FS_WORD_NORETURN) & 1u) != 0u ? BUSTER_WF_FUNC_NORETURN_BIT : 0u);
+                e->bind[0] = wf_bind_func(f.ty, 0u, true, 0u) | link;
+                e->bind[1] = special ? e->bind[0] : (wf_bind_func(f.ty, 0u, false, 0u) | link);
                 e->kept[0] = UINT16_MAX;
                 e->kept[1] = special ? UINT16_MAX : 0u;
                 e->around = paren ? WF_FS_PAREN_NAME : 0u;
@@ -422,7 +430,7 @@ static inline __attribute__((always_inline)) const WfPhraseMemo* wf_fs_phrase(Wf
     return f;
 }
 
-// Reads the attribute lists from q up to end, a function's `;`, and remembers whether they are to be ignored.
+// Reads the attribute lists from q up to end, a function's `;`, and remembers what they do.
 BUSTER_WF_COLD
 static void wf_fs_learn_tail_cold(WfEngine* eng, uint32_t q, uint32_t end, uint32_t count, WfAttrMemo* e)
 {
@@ -430,23 +438,25 @@ static void wf_fs_learn_tail_cold(WfEngine* eng, uint32_t q, uint32_t end, uint3
     const uint32_t* const datas = eng->tile->data;
     const uint32_t len = end - q;
     bool ok = true;
+    uint32_t effect = 0u;
     uint32_t at = q;
     while (ok && at < end)
     {
         const WfAttrMemo* const m = kinds[at] == WF_TOK_KW_ATTRIBUTE ? wf_attr_memo(eng, kinds, datas, at, count) : NULL;
-        ok = m != NULL && m->effect == 0u;
+        ok = m != NULL && (m->effect & ~(uint32_t)WF_AMEMO_NORETURN) == 0u;
+        effect |= ok ? m->effect : 0u;
         at += ok ? m->len : 0u;
     }
-    wf_attr_memo_keep(eng, q, len, ok && at == end ? 0u : WF_AMEMO_REFUSE, e);
+    wf_attr_memo_keep(eng, q, len, ok && at == end ? effect : WF_AMEMO_REFUSE, e);
 }
 
-// Whether the 1 to 31 tokens from q to end, a function's `;`, are attribute lists to ignore. Queued bodies come first, as
-// in wf_lower_tile: they don't know the function's name.
-static inline __attribute__((always_inline)) bool wf_fs_tail_ignored(WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t q,
-                                                                      uint32_t end, uint32_t count)
+// What the 1 to 31 tokens from q to end, a function's `;`, do: 0 or WF_AMEMO_NORETURN for attribute lists that need nothing else.
+// Queued bodies come first, as in wf_lower_tile: they don't know the function's name.
+static inline __attribute__((always_inline)) uint32_t wf_fs_tail_effect(WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t q,
+                                                                        uint32_t end, uint32_t count)
 {
     static const uint32_t turns[16] __attribute__((aligned(64))) = { 0u, 5u, 10u, 15u, 20u, 25u, 30u, 3u, 8u, 13u, 18u, 23u, 28u, 1u, 6u, 11u };
-    bool result = false;
+    uint32_t result = WF_AMEMO_REFUSE;
     // `__asm__` renames the function.
     if (kinds[q] == WF_TOK_KW_ATTRIBUTE && eng->qfn_count == 0u)
     {
@@ -467,7 +477,7 @@ static inline __attribute__((always_inline)) bool wf_fs_tail_ignored(WfEngine* e
         {
             wf_fs_learn_tail_cold(eng, q, end, count, e);
         }
-        result = e->effect == 0u;
+        result = e->effect;
     }
     return result;
 }
@@ -633,7 +643,7 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count)
             q += n;
         }
     }
-    if (ok && (effect & ~(uint32_t)(WF_AMEMO_VIS | WF_AMEMO_INLINE)) == 0u)
+    if (ok && (effect & ~(uint32_t)(WF_AMEMO_VIS | WF_AMEMO_INLINE | WF_AMEMO_NORETURN)) == 0u)
     {
         const WfPhraseMemo* const f = wf_fs_phrase(eng, key, first_bind, first_ex);
         // No list may stand behind the name.
@@ -644,9 +654,10 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count)
         const bool is_new = id != 0u && eng->binds[id] == 0u && eng->ident_ty_extra[id] == 0u;
         // The attribute is the keyword, which only a definition that has the keyword too can do without.
         const bool made_inline = (effect & WF_AMEMO_INLINE) != 0u;
+        uint32_t link = effect & WF_AMEMO_NORETURN;
         if (is_new && f->use == WF_PHRASE_OBJECT)
         {
-            next = !made_inline ? wf_fs_extern_object(eng, f, id, q, count, vis) : 0u;
+            next = !made_inline && link == 0u ? wf_fs_extern_object(eng, f, id, q, count, vis) : 0u;
         }
         else if (is_new && f->use == WF_PHRASE_FUNCTION && ((around ^ f->around) & f->around_mask) == 0u)
         {
@@ -660,9 +671,10 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count)
             {
                 if (kinds[end] == WF_TOK_SEMI)
                 {
-                    if (!made_inline && (tail == end || (end - tail < 32u && wf_fs_tail_ignored(eng, kinds, datas, tail, end, count))))
+                    link |= tail == end ? 0u : end - tail < 32u ? wf_fs_tail_effect(eng, kinds, datas, tail, end, count) : (uint32_t)WF_AMEMO_REFUSE;
+                    if (!made_inline && (link & ~(uint32_t)WF_AMEMO_NORETURN) == 0u)
                     {
-                        wf_fs_bind_params(eng, f, id, kinds, datas, ps, np, vis << BUSTER_WF_IDENT_VIS_SHIFT, 0u);
+                        wf_fs_bind_params(eng, f, id, kinds, datas, ps, np, vis << BUSTER_WF_IDENT_VIS_SHIFT, link);
                         next = end + 1u;
                     }
                 }
@@ -691,7 +703,7 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count)
                     };
                     eng->inl_def_count += 1u;
                     wf_fs_bind_params(eng, f, id, kinds, datas, ps, np, 0u,
-                                      made_inline ? BUSTER_WF_FUNC_ALWAYS_INLINE_BIT : 0u);
+                                      (made_inline ? BUSTER_WF_FUNC_ALWAYS_INLINE_BIT : 0u) | link);
                     next = end + 1u;
                 }
             }
@@ -756,8 +768,9 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
                     const uint32_t np = close & f->fn_mask;
                     const uint32_t tail = ps + close + 1u;
                     const uint32_t tail_len = (end - tail) & f->fn_mask;
+                    // `noreturn` in a list behind it goes the longer way, too.
                     if (BUSTER_LIKELY((np | tail_len) < 32u && eng->binds[id] == 0u && eng->ident_ty_extra[id] == 0u &&
-                                      (tail_len == 0u || wf_fs_tail_ignored(eng, kinds, datas, tail, end, count))))
+                                      (tail_len == 0u || wf_fs_tail_effect(eng, kinds, datas, tail, end, count) == 0u)))
                     {
                         wf_fs_bind_params(eng, f, id, kinds, datas, ps, np, vis, 0u);
                         room -= 1u;

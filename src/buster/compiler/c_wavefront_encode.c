@@ -698,6 +698,7 @@ static void wf_encode_flush(WfEngine* eng)
         const uint32_t prev_stg = wf_perf_push(eng, WF_STG_ENCODE);
         eng->stats.total_mops += total;
         eng->flush_gen += 1u;
+        eng->last_mop = eng->mops[total - 1u];
 
         // Pad tail up to a multiple of 16 with WF_MOP_NOP (0 bytes emitted; masked ZMM stores = zero memset@plt!).
         const uint32_t padded = (total + 15u) & ~15u;
@@ -2284,6 +2285,84 @@ static inline __attribute__((always_inline)) uint32_t wf_eh_prologue_assigned(co
     return assigned;
 }
 
+// Marks the symbols FIRST to LAST that the COUNT relocations name, in MARKS. All others mark the one before FIRST, which nobody reads:
+// which relocations name one of them is as good as random, so a branch on that would be mispredicted.
+static inline __attribute__((always_inline)) void wf_mark_named_syms(const WfObjReloc* relocs, uint32_t count, uint32_t first, uint32_t last, uint32_t* marks)
+{
+    const uint32_t* const words = (const uint32_t*)relocs;
+    const __m512i v_last = _mm512_set1_epi32((int)last);
+    const __m512i v_over = _mm512_set1_epi32((int)(last - first + 1u));
+    const __m512i v_pick = _mm512_setr_epi32(1, 5, 9, 13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    for (uint32_t i = 0u; i < count; i += 4u)
+    {
+        const uint32_t left = count - i;
+        const __mmask16 lanes = (__mmask16)_bzhi_u32(0x2222u, left < 4u ? left * 4u : 16u);
+        const __m512i r = _mm512_maskz_loadu_epi32(lanes, words + (size_t)i * 4u);
+        const __m512i below = _mm512_min_epu32(_mm512_sub_epi32(v_last, r), v_over);
+        const __m128i named = _mm512_castsi512_si128(_mm512_permutexvar_epi32(v_pick, _mm512_sub_epi32(v_last, below)));
+        const uint64_t low = (uint64_t)_mm_cvtsi128_si64(named);
+        const uint64_t high = (uint64_t)_mm_extract_epi64(named, 1);
+        marks[(uint32_t)low] = 1u;
+        marks[low >> 32u] = 1u;
+        marks[(uint32_t)high] = 1u;
+        marks[high >> 32u] = 1u;
+    }
+}
+
+// Finds the `extern` objects that are only declared, which the object leaves out, as clang's and gcc's do: a linker takes a member
+// out of a static library for each name that is open, even if no relocation has it (#6318). Functions get their symbols where they
+// are used. Sets a bit in LEFT_OUT for each such symbol, and returns how many there are. The symbols themselves stay as they are,
+// since those of a preamble serve the next unit as well. sym_remap is free here. This runs once for a unit, so it is in .text.wf_cold_end, where
+// it moves no hot code.
+BUSTER_WF_COLD_END
+static uint32_t wf_find_unnamed_objects(WfEngine* eng, uint64_t left_out[BUSTER_WF_MAX_SYMS / 64u])
+{
+    _Static_assert(offsetof(WfObjSym, shndx) == 12u && offsetof(WfObjSym, type) == 15u, "the last word of a symbol");
+    _Static_assert(offsetof(WfObjReloc, sym_idx) == 4u && sizeof(WfObjReloc) == 16u, "the second word of a relocation");
+    const uint32_t sym_end = eng->sym_count;
+    const __m512i v_what = _mm512_set1_epi32((int)((uint32_t)BUSTER_WF_SYM_TYPE_MASK << 24 | UINT32_C(0xffff)));
+    uint32_t first = UINT32_MAX;
+    uint32_t last = 0u;
+    for (uint32_t i = 0u; i < sym_end; i += 64u)
+    {
+        uint64_t open = 0u;
+        for (uint32_t k = 0u; k < 64u && i + k < sym_end; k += 4u)
+        {
+            const uint32_t left = sym_end - i - k;
+            const __mmask16 lanes = (__mmask16)_bzhi_u32(0x8888u, left < 4u ? left * 4u : 16u);
+            const __m512i what = _mm512_and_si512(_mm512_maskz_loadu_epi32(lanes, eng->syms + i + k), v_what);
+            const uint32_t m = _mm512_mask_cmpeq_epi32_mask(lanes, what, _mm512_set1_epi32(STT_OBJECT << 24)) |
+                               _mm512_mask_cmpeq_epi32_mask(lanes, what, _mm512_set1_epi32(STT_TLS << 24));
+            open |= (uint64_t)_pext_u32(m, 0x8888u) << k;
+        }
+        left_out[i / 64u] = open;
+        first = open != 0u && first == UINT32_MAX ? i + (uint32_t)_tzcnt_u64(open) : first;
+        last = open != 0u ? i + 63u - (uint32_t)_lzcnt_u64(open) : last;
+    }
+    uint32_t count = 0u;
+    if (first <= last)
+    {
+        uint32_t* const marks = eng->sym_remap;
+        memset(marks + first, 0, (size_t)(last - first + 1u) * sizeof(marks[0]));
+        wf_mark_named_syms(eng->relocs, eng->reloc_count, first, last, marks);
+        wf_mark_named_syms(eng->data_relocs, eng->data_reloc_count, first, last, marks);
+        wf_mark_named_syms(eng->init_other.relocs, eng->init_other.reloc_count, first, last, marks);
+        for (uint32_t w = first / 64u; w <= last / 64u; w += 1u)
+        {
+            // The marks before FIRST and after LAST are old ones, but no symbol there is open.
+            uint64_t unnamed = 0u;
+            for (uint32_t k = 0u; k < 64u; k += 16u)
+            {
+                const __m512i m = _mm512_loadu_si512(marks + (size_t)w * 64u + k);
+                unnamed |= (uint64_t)_mm512_testn_epi32_mask(m, m) << k;
+            }
+            left_out[w] &= unnamed;
+            count += (uint32_t)_mm_popcnt_u64(left_out[w]);
+        }
+    }
+    return count;
+}
+
 __attribute__((noinline, cold, section(".text.wf_eh")))
 static void wf_eh_mark_aliases(WfEngine* eng)
 {
@@ -3057,6 +3136,8 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         {
             wf_append_tls_relocs_cold(eng);
         }
+        uint64_t left_out[BUSTER_WF_MAX_SYMS / 64u]; // the symbols that the object doesn't have, if there are any
+        const uint32_t left_out_count = wf_find_unnamed_objects(eng, left_out);
         if (BUSTER_UNLIKELY(eng->sym_alias_count != 0u))
         {
             wf_eh_mark_aliases(eng);
@@ -3081,7 +3162,7 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         // Sym 0 = NULL; Sym 1..4 = section symbols (.text, .rodata, .data, .bss).
         // eng->syms[0] is reserved so valid sym_idx is always >= 1 (never colliding with ident_sym_idx == 0!).
         const uint32_t sym_end = eng->sym_count;
-        const uint32_t nuser = sym_end > 1u ? (sym_end - 1u) : 0u;
+        const uint32_t nuser = (sym_end > 1u ? (sym_end - 1u) : 0u) - left_out_count;
         const uint32_t local_count = 5u + eng->local_sym_count;
         const uint32_t total_syms = 5u + nuser;
         const uint32_t kept_drel = eng->data_reloc_count - (xl != NULL ? xl->moved_drel : 0u);
@@ -3240,6 +3321,11 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                     }
                 }
                 const WfObjSym* const s = eng->syms + i;
+                if (BUSTER_UNLIKELY(left_out_count != 0u && ((left_out[i / 64u] >> (i % 64u)) & 1u) != 0u))
+                {
+                    remap[i] = 0u;
+                    continue;
+                }
                 const uint32_t dst_idx = (s->bind == STB_LOCAL) ? lpos++ : gpos++;
                 remap[i] = dst_idx;
                 uint32_t st_name = 0u;

@@ -1,51 +1,23 @@
 // Cells of expected.tsv that buster-wf-cc is known to get wrong, with its answer: issue TAB spelling TAB places TAB
 // answer (tools/wavefront/wf_pptok.c). A fix removes its lines: wf_pptok fails on a listed cell that is right, or wrong
 // in another way. A new wrong cell needs a fix, or an issue here.
-// #5913: 0x1e+1 is read as three tokens.
-#5913	0x1e+1	str,str-nested	"0x1e+1 +1"
-#5913	0x1e+1	str-variadic	"0x1e+1 +1, z"
-#5913	0x1e+1	str-neighbours	"( 0x1e+1 +1 )"
-#5913	0x1e+1	live,live-argument,live-list	31
-#5913	0x1e+1	live-twice	62
-#5913	0x1e+1	live-function,live-static,live-case,if	1
+// #5564: a C17 constraint that is not checked.
+#5564	...	live-operator,live-operator-body	1
+#5564	1 ...5	live-function,live-static	1
+#5564	a<:1:>	name,name-body	1
+#5564	a <: 1 :>	name,name-body	1
+#5564	++=	live-operator,live-operator-body	1
+#5564	&&&	live-operator,live-operator-body	1
 // #5915: universal character names and UTF-8 in identifiers.
-#5915	\xc3\xa9	if,if-argument,if-body	refused
+#5915	\xc3\xa9	name,name-body,if,if-argument,if-body,if-elif,if-parentheses,if-and,if-or,if-or-body,if-choice,if-defined,if-defined-bare	refused
 #5915	\\u00e9	str,str-nested,str-body	"\\u00e9"
 #5915	\\u00e9	str-variadic	"\\u00e9, z"
 #5915	\\u00e9	str-neighbours	"( \\u00e9 )"
-#5915	\\u00e9	if,if-argument,if-body	refused
+#5915	\\u00e9	name,name-body,if,if-argument,if-body,if-elif,if-parentheses,if-and,if-or,if-or-body,if-choice,if-defined,if-defined-bare	refused
 #5915	\\ud800x	str,str-nested,str-body	"\\ud800x"
 #5915	\\ud800x	str-variadic	"\\ud800x, z"
 #5915	\\ud800x	str-neighbours	"( \\ud800x )"
 #5915	\\ud800x	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-// #5916: a malformed #if expression.
-#5916	0x1p+3f	if,if-argument,if-body	1
-#5916	5e-3	if,if-argument,if-body	1
-#5916	1.0L	if,if-argument,if-body	1
-#5916	""	if,if-argument,if-body	1
-#5916	"a\\"b"	if,if-argument,if-body	1
-#5916	"\\\\"	if,if-argument,if-body	1
-#5916	"\\q"	if,if-argument,if-body	1
-#5916	"\\x"	if,if-argument,if-body	1
-#5916	"\\xfff"	if,if-argument,if-body	1
-#5916	"\\400"	if,if-argument,if-body	1
-#5916	"\\u12"	if,if-argument,if-body	1
-#5916	"\\ud800"	if,if-argument,if-body	1
-#5916	"\\u0041"	if,if-argument,if-body	1
-#5916	"\\U00110000"	if,if-argument,if-body	1
-#5916	"\xc3\xa9"	if,if-argument,if-body	1
-#5916	u"\\x"	if,if-argument,if-body	1
-#5916	L"\\x"	if,if-argument,if-body	1
-#5916	U"\\ud800"	if,if-argument,if-body	1
-#5916	u8"\\xfff"	if,if-argument,if-body	1
-#5916	L"a" u"b"	if,if-argument,if-body	1
-#5916	"a\\\x0ab"	if,if-argument,if-body	1
-#5916	#	if,if-argument	1
-#5916	##	if,if-argument,if-body	1
-#5916	%:	if,if-argument	1
-#5916	...	if,if-argument,if-body	1
-#5916	+ +	if,if-argument,if-body	1
-#5916	a . b	if,if-argument,if-body	1
 // #5917: a malformed escape in a string literal.
 #5917	"\\x"	live,live-argument,live-body	0
 #5917	"\\x"	live-function,live-static	1
@@ -70,3 +42,9 @@
 #5921	##	drop-body,drop-if-body,unused-object,unused-function	1
 #5921	%:	str-body	"#"
 #5921	%:	unused-function	1
+#5921	%:%:	str-body	""
+#5921	%:%:	drop-body,drop-if-body,unused-object,unused-function	1
+#5921	x%:	unused-function	1
+// #6388: an empty initializer for a scalar in a static aggregate.
+#6388	<%%>	live-list	refused
+#6388	<% %>	live-list	refused

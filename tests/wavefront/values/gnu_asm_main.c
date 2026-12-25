@@ -22,6 +22,9 @@ extern int ga_swap(int, int);
 extern int ga_fetch_add(int, int);
 extern int ga_and_or(int, int, int);
 extern long ga_inc_dec(int, long);
+extern int ga_held_int(int, int, int);
+extern long ga_held_long(long, unsigned);
+extern int* ga_held_pointer(int*, int*);
 extern unsigned ga_cpuid_plus(void);
 extern unsigned ga_cpuid_header(void);
 extern unsigned ga_cpuid_header_dialects(void);
@@ -29,6 +32,26 @@ extern unsigned ga_cpuid_header_dialects(void);
 int ga_real_impl(int v)
 {
     return v + 17;
+}
+
+// What ga_held_int does, without inline assembly.
+static int held_int(int v, int x, int s)
+{
+    v += 1;
+    const int before = v;
+    v += x;
+    x = before;
+    v = (v & -3) | s;
+    const int t = v - 1; // cmpxchg found the value that it compares with, and left it in t
+    v -= 100;
+    return v * 10000 + x * 100 + t;
+}
+
+// And ga_held_long: cmpxchg finds l one less than old, leaves it alone and loads it.
+static long held_long(long l, unsigned u)
+{
+    l -= 1;
+    return l * 3 + l * 5 + (long)(u + 1u);
 }
 
 int main(void)
@@ -57,6 +80,16 @@ int main(void)
            ga_fetch_add(5, 9),
            ga_and_or(0x3c, 0x0f, 0x40),
            ga_inc_dec(5, 7));
+    int two[2] = { 0, 0 };
+    const int held[5] = {
+        ga_held_int(5, 9, 0x40) == held_int(5, 9, 0x40),
+        ga_held_int(-7, 2, 1) == held_int(-7, 2, 1),
+        ga_held_long(7, 0xffffffffu) == held_long(7, 0xffffffffu),
+        ga_held_long(0x100000000L, 5u) == held_long(0x100000000L, 5u),
+        ga_held_pointer(&two[1], &two[0]) == &two[1],
+    };
+    printf("%d %d %d %d %d\n", held[0], held[1], held[2], held[3], held[4]);
     printf("%u %u %u\n", ga_cpuid_plus(), ga_cpuid_header(), ga_cpuid_header_dialects());
-    return 0;
+    // All five have to be right, whatever the reference prints.
+    return held[0] && held[1] && held[2] && held[3] && held[4] ? 0 : 1;
 }

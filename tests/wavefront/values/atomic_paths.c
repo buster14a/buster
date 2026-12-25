@@ -4,7 +4,8 @@
 // struct, of a union or of a struct that a body declares, an arm of `?:`, `*&x` or a cast to `__typeof__(x)*`. Threads show a
 // missing lock only by luck, so wf_gates reads them from the object (wf_opt_atomic). A function update_* has an instruction
 // with a `lock`, for which a load and a store don't stand in, fenced or not. A function store_* has an `xchg` with memory or an
-// `mfence`. A function plain_* has none of them, neither for a load nor for an initializer.
+// `mfence`. A function plain_* has none of them, neither for a load nor for an initializer, nor for a release or relaxed store of
+// __atomic_store_n, which x86 does without one (#6301).
 // The harness prints what each function returns and leaves behind. On a `_Bool`, `+=` and `++` have to store 0 or 1 (#6186).
 // The functions *_copied reach the object in an always_inline function, whose body goes into them (#6090). buster-wf-opt doesn't
 // compile the updates that need a loop, so it calls the copied_update_* functions that have them, with -O0's code. A function
@@ -55,3 +56,35 @@ TYPES(DEFINE_COPIED)
 ADDED(DEFINE_ADDED)
 LOOPED(DEFINE_LOOPED)
 INTEGERS(DEFINE_OR)
+
+// __atomic_store_n with each order for a store, and with one that isn't constant.
+#define DEFINE_ORDERS(T, n)                                                                                                       \
+    T store_n_##n ARGUMENTS(T, n) { UNUSED; __atomic_store_n((T*)p, x, __ATOMIC_SEQ_CST); return x; }                             \
+    T store_n_any_##n ARGUMENTS(T, n) { UNUSED; __atomic_store_n((T*)p, x, one ? __ATOMIC_SEQ_CST : __ATOMIC_RELEASE); return x; } \
+    T plain_n_release_##n ARGUMENTS(T, n) { UNUSED; __atomic_store_n((T*)p, x, __ATOMIC_RELEASE); return x; }                     \
+    T plain_n_relaxed_##n ARGUMENTS(T, n) { UNUSED; __atomic_store_n((T*)p, x, __ATOMIC_RELAXED); return x; }
+INTEGERS(DEFINE_ORDERS)
+
+// A seq_cst store is an exchange, which leaves the old value in a register. What the function still needs must be somewhere else,
+// also where it needs more than there are registers.
+#define KEEP const long e = a * b, f = c - d, g = a ^ c, h = b + d, i = a + 7, j = b ^ 5, k = c * 3, l = d - 9
+#define KEPT (e + f * 2 + g * 3 + h * 5 + i * 7 + j * 11 + k * 13 + l * 17)
+#define DEFINE_KEPT(T, n)                                                                       \
+    long kept_##n(_Atomic T* p, T* q, T v, T w, long a, long b, long c, long d)                 \
+    {                                                                                           \
+        KEEP;                                                                                   \
+        p[0] = v, p[1] = w, q[0] = v, p[2] = v, q[1] = w;                                       \
+        return KEPT;                                                                            \
+    }
+#define DEFINE_KEPT_ORDERS(T, n)                                                                \
+    long kept_n_##n(T* p, T* q, T v, long a, long b, long c, long d)                            \
+    {                                                                                           \
+        KEEP;                                                                                   \
+        __atomic_store_n(p, v, __ATOMIC_SEQ_CST), __atomic_store_n(p + 1, v, __ATOMIC_RELEASE); \
+        q[0] = v;                                                                               \
+        __atomic_store_n(p + 2, v, __ATOMIC_SEQ_CST), __atomic_store_n(p + 3, v, __ATOMIC_RELAXED); \
+        q[1] = v;                                                                               \
+        return KEPT;                                                                            \
+    }
+TYPES(DEFINE_KEPT)
+INTEGERS(DEFINE_KEPT_ORDERS)

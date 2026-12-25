@@ -50,7 +50,7 @@ static int builds_check(const char* directory, const char* revision)
         wfs_expect(wfs_commands(commands, BUSTER_BUILDS_COMMANDS) ? 0 : 1, "building both sides");
         for (uint32_t side = 0u; side < 2u; side += 1u)
         {
-            linker_build_places(directory, wfs_sides[side], "0");
+            linker_build_places(directory, wfs_sides[side], "0", false);
             wfs_side_places(directory, wfs_sides[side], (WfsPlaces){ .program = "buster-wf-cc", .names = wfs_pads, .count = BUSTER_BUILDS_PADS, .set = &wfb_hot_driver });
             wfs_side_places(directory, wfs_sides[side], (WfsPlaces){ .program = "buster-wf-opt", .names = wfs_pads, .count = BUSTER_BUILDS_PADS, .set = &wfb_hot_optimizer });
             wfs_side_places(directory, wfs_sides[side], linker_places);

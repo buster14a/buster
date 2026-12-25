@@ -23,7 +23,7 @@ The first failure is an object's verdict. In the order they are checked:
 | Rule | What it wants |
 | --- | --- |
 | `file`, `section` | A relocatable x86-64 ELF file; sections inside it that share no byte; whole table entries; one `.text`, executable and not writable; a `.note.GNU-stack` |
-| `symbol` | Names, sections and sizes inside what they refer to; local symbols first; one global symbol a name; thread-local ones in thread-local sections |
+| `symbol` | Names, sections and sizes inside what they refer to; local symbols first; one global symbol a name; thread-local ones in thread-local sections; no undefined object that no relocation names (#6318) |
 | `relocation` | A known type, an existing symbol, a field inside its section that no other one shares; a thread-local type for a thread-local symbol |
 | `function`, `decode` | Functions that don't overlap and hold whole instructions; every byte of `.text` in an instruction or a jump table; only filler between functions |
 | `reloc-field` | A relocation on an operand's field of its width, relative to `%rip` or not as its type says |
@@ -47,13 +47,50 @@ The first failure is an object's verdict. In the order they are checked:
 - **Not followed.** A function whose flow it can't follow, such as one that loads another stack pointer, passes every
   other rule and is counted with the reason (`fallbacks`). Functions in other sections than `.text` are too.
 
-**The gate.** `wf_gates --only objcheck` compiles SQLite, Lua, musl, c-testsuite, RAD's `raddbg_main.c` and the value
-fixtures with `buster-wf-cc` and with `buster-wf-opt -O2`, and Lua and c-testsuite with clang `-O0`: 1,736 objects and
-12,300 functions a path. The inventory is exact (`wf_oc_reconcile`): the pinned corpora's counts, and every C file of
-`tests/wavefront/values` but the harnesses and `unity.c`'s three parts, each fixture that the `values` suite lists among them.
+**The gate.** `wf_gates --only objcheck` compiles [the eight corpora](#the-corpora), Lua's `luac.c` and the value fixtures
+with `buster-wf-cc` and with `buster-wf-opt -O2`, and Lua and c-testsuite with clang `-O0`: 1,816 objects a path. The
+inventory is exact (`wf_oc_reconcile`): the corpora's units, and every C file of `tests/wavefront/values` but the
+harnesses and `unity.c`'s three parts, each fixture that the `values` suite lists among them.
 The gate also checks that a missing or doubled unit is rejected. What doesn't pass must be `tests/wavefront/objcheck/expected.tsv`'s lines, each with its rule,
 function and reason: another failure fails the gate, and so does a line that no longer happens. It took 13 s in a 4-CPU
 container, 5 s of them in the checker ([record](https://github.com/buster14a/buster-performance/tree/29d2c0bbff/docs/measurements/wavefront-objcheck-5837-2026-12-22)).
+
+**Two revisions.** `--parent-cc PATH --parent-opt PATH` name another revision's `buster-wf-cc` and `buster-wf-opt`, for a
+change that must leave every object alone (#6269). They compile the same units with the same options, and each unit must
+have one object from either side with the same bytes, at `-O0` and at `-O2`. The gate also checks that it finds a changed
+bit in each corpus, a missing object and one too many. It adds 4 s. It says what it compared: each corpus with its hash,
+this tree's commit and tree, the other revision's, and the hash of each driver, which `same-code` prints too.
+[`same-code`](same-code.md) leaves the drivers of a base behind:
+
+```sh
+build/same-code revisions build/same
+build/wf_gates --only build,objcheck --parent-cc build/same/base.out/buster-wf-cc --parent-opt build/same/base.out/buster-wf-opt
+```
+
+**The clock is fixed.** RAD's linker prints when it was compiled, so two of its objects would differ by the second. This gate,
+`equiv` and `number` give every unit the same `__TIME__` and `__DATE__`. The timings leave that out: asking for the time is a part
+of what they time.
+
+### The corpora
+
+`tools/wavefront/wf_corpora.h` says what the eight corpora are, for the timings and for this gate: `sqlite3`, `shell`,
+`lua33`, `musl1336`, `ctest220`, `raddbg`, `radbin` and `lnk` (#6269). Each has its files, the directory that the compiler
+runs in, its defines, include paths and other flags, and a hash of all of that and of every file in the directories that its
+units come from and include from. An empty directory counts as none. A link in there, or what can't be read, is refused, since
+a hash of files can't cover it.
+
+- **`wf_bench --corpora`, `--sweep` and this gate compare the hash first,** so none of them can lose a file, take another
+  one or drop a flag. The gate checks that: a changed byte in a unit or in a header, another file in a unit's place, a link, a
+  directory that can't be read, and each flag changed or gone.
+- **`build/wf_bench --corpora check`** prints what a machine has, and fails if it differs. A corpus or a flag that changes on
+  purpose gets its new hash from there.
+- **An equal hash means the same corpus, not the same compilation.** The headers of the system and of the RAD Debugger's
+  libraries belong to the machine. `--corpora check` and the comparison of two revisions print them apart, as clang lists them
+  (`-H`): how many a corpus reads, and a hash of their names and bytes. Objects of two machines are comparable only if these
+  agree too. That is clang's view. It doesn't prove that Buster's own search finds the same files, but on one machine it finds
+  the same ones for both sides of a comparison.
+- **`equiv` and `number` take the units from here too.** `equiv` leaves out `radbin` and `lnk`, and keeps SQLite's loader of
+  extensions, whose functions its list counts.
 
 **Faults.** `--faults` seeds 39 faults, at least one for each rule, at up to four places each in the bytes of an object
 that passes, and each must be rejected by its rule. `tests/wavefront/objcheck/shapes.c` has a place for every one, and a
@@ -156,7 +193,7 @@ clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -
   return is known to lead elsewhere.
 - **Static objects** must have the same first value, down to what their pointers lead to.
 - **Symbols.** Both objects must define the same for other files, each symbol of one kind. Ours may leave out a static function,
-  but not if it still needs it. Its code may not name what clang's object doesn't, as a call that never runs does (#6319). What
+  but not if it still needs it. Its code may not name what clang's object doesn't, as a call that never runs would (#6319). What
   a file only declares is in our symbol tables, too (#6318), and isn't looked at.
 - **What it can't see:** what clang gets wrong too, more than 3 turns of a loop, a read of a `volatile` object that is missing,
   a second return of `setjmp`, other threads, `.eh_frame`, functions outside `.text`, and everything `undecided`. Run-time
@@ -343,6 +380,9 @@ build/wf_gates --fixture references build/buster-wf-cc clang build/buster-wf-opt
 - **`names`:** `names/names.txt` has units that need a name, a size or a member that only comes after the function (C17
   6.2.1p7, #6172), and programs that a later or an inner declaration must not change.
 - **`references`:** `references/references.txt` has a held-back function with an error in it, and 26 ways to name it or not to.
+  `references/dead_code.txt` has 133 programs with code that can't run (#6319). They name functions that don't exist there, so they
+  link only if the code left no reference, and end with a status that shows what did run: also what a `goto` or a `case` can get
+  to. `wf_er_pairs` compares the length of objects with and without such code, which would show data, strings and local symbols.
 
 A line of these files is `NAME|EXPECTED|KNOWN|UNIT`. What a driver gets wrong today is in its `KNOWN` column, with the issue,
 such as `cc accepts, opt accepts, #5564`. The suite fails when that changes, so a fix deletes it there.
@@ -450,6 +490,15 @@ placements read 0.999 to 1.003 on SQLite and 0.999 to 1.005 on `lvm.c`.
   (`wf_fail_expected_semi_cold`); a block-scope object of a struct or union type with no body; `sizeof` or
   `_Alignof` of one (`wf_sizeof_struct_cold`); a function definition at block scope, prototype or old-style
   (`wf_local_fn_def_check_cold`, #5858): GNU C's nested functions aren't supported.
+- **Incomplete types** (`wf_ty_is_incomplete`, C17 6.2.5p22): a struct or union without a body can't be the type of a
+  member, an element, an object, a value that is copied, passed or returned, or of a definition's parameter or result,
+  and nothing steps over it, asks for its size or takes a member of it. `void` can't be the type of an object, a
+  member, an element or a parameter, but alone it says that there are none, also through a typedef. `buster-wf-cc`
+  compiles functions in batches, so a type that gets its body in the same batch counts as complete (#6172). An object
+  at file scope may get its type later: it has its place at the unit's end (`wf_place_late_objects_cold`, 6.9.2p2),
+  and an array that never gets a size has one element. Not refused yet: an incomplete `enum`, a call that returns an
+  incomplete type, and an array without a size in `sizeof`, as an element, or as a member that isn't last, since its
+  type is the same as `int a[0]`'s.
 
 The `;` check exposed #5794: a cast to a pointer to a function returning a function pointer (SQLite's `unixDlSym`)
 was not parsed, and the assignment stored an uninitialized register (`main`'s compiler segfaulted at `.load`).

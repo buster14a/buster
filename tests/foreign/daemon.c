@@ -12,7 +12,9 @@
 // daemon of two entries (--entries 2) links the three programs in turn, so that each link evicts another, and every
 // edit after must still match a fresh link. Links keep a literal of two objects once through the daemon as well, also when it keeps an unchanged output, whatever refers to it (#5845). An edit of a unit's unwind
 // records, some of which the link drops, must match a fresh link too (#5987). And one or two units of a program are edited
-// before one relink, whose output must be a fresh link's, patched or not as the edit asks (#5873). Last, -v, -V and
+// before one relink, whose output must be a fresh link's, patched or not as the edit asks (#5873). An edit of what one
+// place refers to is patched only if the output has the stub, the GOT slot or the pair that the new reference reads, in
+// both dialects of thread-local access, and refused as by a fresh link where nothing can relocate it (#5885). Last, -v, -V and
 // --version, on the line and in a response file, must print through a daemon's client what they print without a daemon,
 // and link or not alike (#5844).
 //
@@ -67,6 +69,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <buster/compiler/buster_ld_wire.h>
+
 extern char** environ;
 
 #define DAEMON_TEST_PATH_BYTES 512
@@ -78,8 +82,7 @@ extern char** environ;
 // pause twice as long as the last, up to 10 ms.
 #define DAEMON_TEST_START_TIMEOUT 30000000000LL
 // BUSTER_LD_MAGIC, the first word of a request and of its response, and an older version's.
-#define DAEMON_TEST_MAGIC 0x37444C42u
-#define DAEMON_TEST_OLD_MAGIC 0x36444C42u
+#define DAEMON_TEST_OLD_MAGIC (BUSTER_LD_MAGIC - (1u << 24)) // the version is its last byte
 // The turns that two files take (daemon_test_beside_turns): this many at least, and on coarse times on until as many were
 // hidden, at most the second number.
 #define DAEMON_TEST_TURNS 20
@@ -1287,6 +1290,176 @@ static void daemon_test_edits(DaemonTest* test)
     }
 }
 
+// An edit of what one place refers to (#5885), in an object that names every symbol whichever it uses, so that its symbol
+// table stays. The daemon may patch it only if the output has what the new reference reads, and must refuse it where a
+// fresh link does.
+typedef enum DaemonTestReferenceResult
+{
+    DAEMON_TEST_REFERENCE_PATCHED,
+    DAEMON_TEST_REFERENCE_FULL,
+    DAEMON_TEST_REFERENCE_REFUSED,
+} DaemonTestReferenceResult;
+
+typedef struct DaemonTestReference DaemonTestReference;
+struct DaemonTestReference
+{
+    const char* what;
+    const char* kind;
+    const char* before;
+    const char* after;
+    DaemonTestReferenceResult result;
+    // An option of the first link alone, or null.
+    const char* option;
+};
+
+// What `pick` does with a symbol: calls it, loads it, loads it through the GOT (by a load that relaxes, and by one that
+// doesn't), or loads a thread-local by a descriptor, with a number to add. Each of a use's texts has one size.
+#define DAEMON_TEST_CALL(name) "call " name "@PLT\n"
+#define DAEMON_TEST_LOAD(name) "leaq " name "(%rip), %rax\nmovl (%rax), %eax\n"
+#define DAEMON_TEST_GOT(name) "movq " name "@GOTPCREL(%rip), %rax\nmovl (%rax), %eax\n"
+#define DAEMON_TEST_PUSH(name) "pushq " name "@GOTPCREL(%rip)\npopq %rax\nmovl (%rax), %eax\n"
+#define DAEMON_TEST_DESCRIPTOR(name, number) \
+    "leaq " name "@tlsdesc(%rip), %rax\ncall *" name "@tlscall(%rax)\naddq %fs:0, %rax\nmovl (%rax), %eax\naddl $" number ", %eax\n"
+
+static const DaemonTestReference daemon_test_references[] = {
+    // A descriptor's pair is made by a full link, whatever other pair or slot the symbol has. `own_general` has the other
+    // dialect's, which reference-uses.c gives it, and `own_both` has it beside the one that the edit keeps.
+    { "a descriptor of another symbol", "-shared", DAEMON_TEST_DESCRIPTOR("own_one", "0"), DAEMON_TEST_DESCRIPTOR("own_two", "0"), DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "a descriptor of another hidden symbol", "-shared", DAEMON_TEST_DESCRIPTOR("hidden_one", "0"), DAEMON_TEST_DESCRIPTOR("hidden_two", "0"), DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "a descriptor of another import", "-shared", DAEMON_TEST_DESCRIPTOR("import_one", "0"), DAEMON_TEST_DESCRIPTOR("import_two", "0"), DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "a descriptor of another import", "-pie", DAEMON_TEST_DESCRIPTOR("import_one", "0"), DAEMON_TEST_DESCRIPTOR("import_two", "0"), DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "a descriptor of another import", "-no-pie", DAEMON_TEST_DESCRIPTOR("import_one", "0"), DAEMON_TEST_DESCRIPTOR("import_two", "0"), DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "a descriptor of a symbol with the other pair", "-shared", DAEMON_TEST_DESCRIPTOR("own_one", "0"), DAEMON_TEST_DESCRIPTOR("own_general", "0"), DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "a descriptor that relaxes", "-pie", DAEMON_TEST_DESCRIPTOR("own_one", "0"), DAEMON_TEST_DESCRIPTOR("own_two", "0"), DAEMON_TEST_REFERENCE_PATCHED, NULL },
+    { "a number beside a descriptor", "-shared", DAEMON_TEST_DESCRIPTOR("own_one", "1"), DAEMON_TEST_DESCRIPTOR("own_one", "2"), DAEMON_TEST_REFERENCE_PATCHED, NULL },
+    { "a number beside a descriptor of two pairs", "-shared", DAEMON_TEST_DESCRIPTOR("own_both", "1"), DAEMON_TEST_DESCRIPTOR("own_both", "2"), DAEMON_TEST_REFERENCE_PATCHED, NULL },
+    { "a number beside an import's descriptor", "-pie", DAEMON_TEST_DESCRIPTOR("import_one", "1"), DAEMON_TEST_DESCRIPTOR("import_one", "2"), DAEMON_TEST_REFERENCE_PATCHED, NULL },
+    // A call to a function that the loader binds needs its stub, which `import_used` has.
+    { "a call of a preemptible function", "-shared", DAEMON_TEST_CALL("hidden_call"), DAEMON_TEST_CALL("own_call"), DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "a call of an import without a stub", "-pie", DAEMON_TEST_CALL("hidden_call"), DAEMON_TEST_CALL("import_unused"), DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "a call of an import with a stub", "-pie", DAEMON_TEST_CALL("hidden_call"), DAEMON_TEST_CALL("import_used"), DAEMON_TEST_REFERENCE_PATCHED, NULL },
+    { "a call of a function of its own", "-pie", DAEMON_TEST_CALL("hidden_call"), DAEMON_TEST_CALL("own_call"), DAEMON_TEST_REFERENCE_PATCHED, NULL },
+    // A load through the GOT needs its slot, unless it relaxes.
+    { "a slot of another variable", "-pie", DAEMON_TEST_PUSH("data_one"), DAEMON_TEST_PUSH("data_two"), DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "a load that relaxes", "-pie", DAEMON_TEST_GOT("data_one"), DAEMON_TEST_GOT("data_two"), DAEMON_TEST_REFERENCE_PATCHED, NULL },
+    // What a fresh link refuses.
+    { "a direct load of a preemptible variable", "-shared", DAEMON_TEST_GOT("data_one"), DAEMON_TEST_LOAD("data_one"), DAEMON_TEST_REFERENCE_REFUSED, NULL },
+    { "a direct load of address 0", "-pie", DAEMON_TEST_LOAD("data_one"), DAEMON_TEST_LOAD("absent"), DAEMON_TEST_REFERENCE_REFUSED, NULL },
+    { "a direct load of address 0", "-shared", DAEMON_TEST_LOAD("data_hidden"), DAEMON_TEST_LOAD("absent"), DAEMON_TEST_REFERENCE_REFUSED, NULL },
+    // The atom had the very same reference, but what the first link decided for it doesn't stand: the symbol is preemptible
+    // now, by the object or by the line. The daemon patches a reference that the atom had only for the same symbol and line.
+    { "the same load of a variable that isn't hidden now", "-shared", ".hidden data_one\n" DAEMON_TEST_LOAD("data_one"), DAEMON_TEST_LOAD("data_one"), DAEMON_TEST_REFERENCE_REFUSED, NULL },
+    { "the same descriptor of a variable that isn't hidden now", "-shared", ".hidden own_one\n" DAEMON_TEST_DESCRIPTOR("own_one", "1"), DAEMON_TEST_DESCRIPTOR("own_one", "2"), DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "the same load without -Bsymbolic", "-shared", DAEMON_TEST_LOAD("data_one"), DAEMON_TEST_LOAD("data_one"), DAEMON_TEST_REFERENCE_REFUSED, "-Bsymbolic" },
+    { "the same descriptor without -Bsymbolic", "-shared", DAEMON_TEST_DESCRIPTOR("own_one", "1"), DAEMON_TEST_DESCRIPTOR("own_one", "2"), DAEMON_TEST_REFERENCE_FULL, "-Bsymbolic" },
+};
+
+#define DAEMON_TEST_REFERENCES (sizeof(daemon_test_references) / sizeof(daemon_test_references[0]))
+
+static const char daemon_test_reference_uses[] =
+    "#include <stdio.h>\n"
+    "#define HIDDEN __attribute__((visibility(\"hidden\")))\n"
+    "__thread int own_one = 11, own_two = 12, own_general = 13, own_both = 14;\n"
+    "HIDDEN __thread int hidden_one = 15, hidden_two = 16;\n"
+    "int data_one = 21, data_two = 22;\n"
+    "HIDDEN int data_hidden = 23;\n"
+    "int own_call(void) { return 31; }\n"
+    "HIDDEN int hidden_call(void) { return 32; }\n"
+    "HIDDEN int pick(void);\n"
+    "int import_used(void);\n"
+    "__attribute__((noinline)) int* general(void) { return &own_general; }\n"
+    "__attribute__((noinline)) int* both(void) { return &own_both; }\n"
+    "int entry(void) { printf(\"%d %d %d %d\\n\", import_used(), *general(), *both(), pick()); return 0; }\n"
+    "int main(void) { return entry(); }\n";
+
+static const char daemon_test_reference_library[] =
+    "__thread int import_one = 41, import_two = 42;\n"
+    "int import_used(void) { return 43; }\n"
+    "int import_unused(void) { return 44; }\n";
+
+// Assembles the object whose `pick` is `use`.
+static bool daemon_test_reference_unit(const DaemonTest* test, const char* use)
+{
+    static const char* const options[] = { "-c", NULL };
+    char text[2048];
+    char path[DAEMON_TEST_PATH_BYTES + 64];
+    snprintf(path, sizeof(path), "%s/reference.s", test->directory);
+    const int length = snprintf(text, sizeof(text),
+                                ".section .note.names,\"\",@progbits\n"
+                                ".quad own_one@dtpoff, own_two@dtpoff, own_general@dtpoff, own_both@dtpoff, hidden_one@dtpoff, hidden_two@dtpoff, import_one@dtpoff, import_two@dtpoff\n"
+                                ".quad data_one, data_two, data_hidden, own_call, hidden_call, import_used, import_unused, absent\n"
+                                ".hidden hidden_one, hidden_two, data_hidden, hidden_call, absent\n.weak absent\n"
+                                ".text\n.globl pick\n.hidden pick\n.type pick, @function\npick: subq $8, %%rsp\n%saddq $8, %%rsp\nret\n.size pick, . - pick\n"
+                                ".section .note.GNU-stack,\"\",@progbits\n",
+                                use);
+    return length > 0 && (size_t)length < sizeof(text) && daemon_test_write(path, text, (uint64_t)length) && daemon_test_build(test, "reference.s", "reference.o", options);
+}
+
+// Links the program of the references into `output`, with --time, whose lines only a full link prints.
+static bool daemon_test_reference_link(DaemonTest* test, const char* kind, const char* option, bool daemon, const char* output, bool* full)
+{
+    char ld_path[PATH_MAX + 16];
+    char options[128];
+    char log[DAEMON_TEST_PATH_BYTES + 64];
+    snprintf(options, sizeof(options), "-Wl,--time,-rpath,$ORIGIN%s%s", option != NULL ? "," : "", option != NULL ? option : "");
+    snprintf(ld_path, sizeof(ld_path), "--ld-path=%s", test->ld);
+    snprintf(log, sizeof(log), "%s/reference.link", test->directory);
+    char* arguments[] = { (char*)test->clang, (char*)kind, ld_path, options, "reference.o", "reference-uses.o", "libreference.so", "-o", (char*)output, NULL };
+    const bool result = daemon_test_spawn(test, arguments, daemon ? test->client_environment : environ, log) == 0;
+    uint64_t length = 0;
+    char* text = daemon_test_read(log, &length);
+    *full = text != NULL && memmem(text, length, "write", 5) != NULL;
+    free(text);
+    return result;
+}
+
+static void daemon_test_references_run(DaemonTest* test)
+{
+    static const char* const general[] = { "-O1", "-fPIC", "-mtls-dialect=gnu", "-c", NULL };
+    static const char* const library[] = { "-O1", "-fPIC", "-shared", NULL };
+    char path[DAEMON_TEST_PATH_BYTES + 64];
+    snprintf(path, sizeof(path), "%s/reference-uses.c", test->directory);
+    bool ready = daemon_test_write(path, daemon_test_reference_uses, sizeof(daemon_test_reference_uses) - 1) && daemon_test_build(test, "reference-uses.c", "reference-uses.o", general);
+    snprintf(path, sizeof(path), "%s/reference-library.c", test->directory);
+    ready = ready && daemon_test_write(path, daemon_test_reference_library, sizeof(daemon_test_reference_library) - 1) && daemon_test_build(test, "reference-library.c", "libreference.so", library);
+    daemon_test_expect(test, ready, "the program of the edited references compiles", test->directory);
+    for (uint32_t i = 0; ready && i < DAEMON_TEST_REFERENCES; i += 1)
+    {
+        const DaemonTestReference* reference = &daemon_test_references[i];
+        const bool shared = strcmp(reference->kind, "-shared") == 0;
+        const bool refused = reference->result == DAEMON_TEST_REFERENCE_REFUSED;
+        char what[256];
+        char output[64];
+        char kept[DAEMON_TEST_PATH_BYTES + 64];
+        char fresh[DAEMON_TEST_PATH_BYTES + 64];
+        snprintf(what, sizeof(what), "%s, %s", reference->what, reference->kind);
+        snprintf(output, sizeof(output), "reference-%u", i);
+        snprintf(kept, sizeof(kept), "%s/%s", test->directory, output);
+        snprintf(fresh, sizeof(fresh), "%s/reference-fresh", test->directory);
+        bool full = false;
+        DaemonTestRun before = { 0 };
+        const bool seeded = daemon_test_reference_unit(test, reference->before) && daemon_test_reference_link(test, reference->kind, reference->option, true, output, &full);
+        daemon_test_expect(test, seeded && full, "the reference links through the daemon in full", what);
+        daemon_test_resize_run(test, output, shared, &before);
+        const bool linked = daemon_test_reference_unit(test, reference->after) && daemon_test_reference_link(test, reference->kind, NULL, true, output, &full);
+        daemon_test_expect(test, linked != refused, refused ? "the daemon refuses the edited reference" : "the edited reference links through the daemon", what);
+        daemon_test_expect(test, refused || full == (reference->result == DAEMON_TEST_REFERENCE_FULL),
+                           full ? "the daemon patches the edited reference" : "the daemon links the edited reference in full", what);
+        const bool relinked = daemon_test_reference_link(test, reference->kind, NULL, false, "reference-fresh", &full);
+        daemon_test_expect(test, relinked != refused, refused ? "a fresh link refuses the edited reference" : "the edited reference links without the daemon", what);
+        if (linked && relinked)
+        {
+            DaemonTestRun after = { 0 };
+            DaemonTestRun expected = { 0 };
+            daemon_test_resize_run(test, output, shared, &after);
+            daemon_test_resize_run(test, "reference-fresh", shared, &expected);
+            daemon_test_expect(test, daemon_test_same_bytes(kept, fresh), "the edited reference's output is the fresh link's bytes", what);
+            daemon_test_expect(test, expected.status == 0 && daemon_test_same_run(&after, &expected), "the edited reference's output runs as the fresh link's", what);
+            daemon_test_expect(test, before.status == 0 && !daemon_test_same_run(&before, &after), "the reference's edit shows in the run", what);
+        }
+    }
+}
+
 // A program of two units that have constants and strings of every kind of pool, some in both, whose edits follow one
 // another, each in another pool.
 #define DAEMON_TEST_POOL_ENTRIES 3
@@ -1636,26 +1809,13 @@ static int daemon_test_beside_link(const DaemonTest* test, const DaemonTestBesid
     return result;
 }
 
-typedef struct DaemonTestHeader DaemonTestHeader;
-struct DaemonTestHeader
-{
-    uint32_t magic;
-    uint32_t kind;
-    uint32_t count;
-    uint32_t bytes;
-    uint32_t mask;
-    uint32_t reserved;
-    uint64_t device;
-    uint64_t inode;
-};
-
 // The line's link into `output` by a request on the daemon's socket itself (buster_ld_client_request in
 // buster_ld_daemon.c): without a client's start, two links fit in one tick of the clock. It is from a client of version
 // `magic` in the directory `directory`, by the path of the test's. The exit status, or -1 without an answer.
 static int daemon_test_request(const DaemonTest* test, const DaemonTestBeside* beside, const char* output, uint32_t magic, const struct stat* directory)
 {
     char wire[4096];
-    // The client's directory, its LD_RUN_PATH and LD_LIBRARY_PATH, then the arguments.
+    // The strings of DaemonClientString, then the arguments.
     const char* words[13] = { test->directory, "", "", "-o", output };
     uint32_t count = 5;
     for (uint32_t i = 0; i < 8 && beside->line[i] != NULL; i += 1)
@@ -1663,7 +1823,7 @@ static int daemon_test_request(const DaemonTest* test, const DaemonTestBeside* b
         words[count] = beside->line[i];
         count += 1;
     }
-    size_t length = sizeof(DaemonTestHeader);
+    size_t length = sizeof(DaemonWireRequest);
     for (uint32_t i = 0; i < count; i += 1)
     {
         const uint32_t bytes = (uint32_t)strlen(words[i]);
@@ -1674,10 +1834,10 @@ static int daemon_test_request(const DaemonTest* test, const DaemonTestBeside* b
         }
         length += sizeof(bytes) + bytes + 1;
     }
-    const DaemonTestHeader header = {
+    const DaemonWireRequest header = {
         .magic = magic,
-        .count = count - 3,
-        .bytes = (uint32_t)(length - sizeof(header)),
+        .argc = count - DAEMON_CLIENT_STRINGS,
+        .payload_bytes = (uint32_t)(length - sizeof(header)),
         .mask = 022,
         .device = (uint64_t)directory->st_dev,
         .inode = (uint64_t)directory->st_ino,
@@ -1685,22 +1845,22 @@ static int daemon_test_request(const DaemonTest* test, const DaemonTestBeside* b
     memcpy(wire, &header, sizeof(header));
     struct sockaddr_un address = { .sun_family = AF_UNIX };
     snprintf(address.sun_path, sizeof(address.sun_path), "%s", test->socket);
-    uint32_t response[3] = { 0 };
+    DaemonWireResponse response = { 0 };
     const int descriptor = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     const bool answered = descriptor >= 0 && length <= sizeof(wire) && connect(descriptor, (const struct sockaddr*)&address, sizeof(address)) == 0 &&
                           send(descriptor, wire, length, MSG_NOSIGNAL) == (ssize_t)length &&
-                          recv(descriptor, response, sizeof(response), MSG_WAITALL) == (ssize_t)sizeof(response) && response[0] == DAEMON_TEST_MAGIC;
+                          recv(descriptor, &response, sizeof(response), MSG_WAITALL) == (ssize_t)sizeof(response) && response.magic == BUSTER_LD_MAGIC;
     if (descriptor >= 0)
     {
         close(descriptor);
     }
-    return answered ? (int)response[1] : -1;
+    return answered ? response.exit_code : -1;
 }
 
 static int daemon_test_beside_request(const DaemonTest* test, const DaemonTestBeside* beside, const char* output)
 {
     struct stat directory = { 0 };
-    return stat(test->directory, &directory) == 0 ? daemon_test_request(test, beside, output, DAEMON_TEST_MAGIC, &directory) : -1;
+    return stat(test->directory, &directory) == 0 ? daemon_test_request(test, beside, output, BUSTER_LD_MAGIC, &directory) : -1;
 }
 
 // Whether a file kept its identity, size and times: no look at them shows that it was written in between.
@@ -2014,12 +2174,12 @@ static void daemon_test_client_versions(DaemonTest* test, const DaemonTestBeside
         const pid_t child = listening ? fork() : -1;
         while (child == 0)
         {
-            const uint32_t response[3] = { DAEMON_TEST_OLD_MAGIC, 0, 0 };
+            const DaemonWireResponse response = { .magic = DAEMON_TEST_OLD_MAGIC };
             char request[4096];
             const int descriptor = accept(listener, NULL, NULL);
             if (recv(descriptor, request, sizeof(request), 0) > 0 && i == 0)
             {
-                send(descriptor, response, sizeof(response), MSG_NOSIGNAL);
+                send(descriptor, &response, sizeof(response), MSG_NOSIGNAL);
             }
             close(descriptor);
         }
@@ -2143,9 +2303,9 @@ static void daemon_test_client(DaemonTest* test)
     struct stat here = { 0 };
     struct stat elsewhere = { 0 };
     const bool known = stat(test->directory, &here) == 0 && stat("/", &elsewhere) == 0;
-    daemon_test_expect(test, known && daemon_test_request(test, &none, "client", DAEMON_TEST_MAGIC, &here) == 0, "the daemon links for a client", "in the path's directory");
+    daemon_test_expect(test, known && daemon_test_request(test, &none, "client", BUSTER_LD_MAGIC, &here) == 0, "the daemon links for a client", "in the path's directory");
     unlink(path);
-    daemon_test_expect(test, known && daemon_test_request(test, &none, "client", DAEMON_TEST_MAGIC, &elsewhere) == -1 && access(path, F_OK) != 0, "the daemon doesn't link for a client",
+    daemon_test_expect(test, known && daemon_test_request(test, &none, "client", BUSTER_LD_MAGIC, &elsewhere) == -1 && access(path, F_OK) != 0, "the daemon doesn't link for a client",
                        "in another directory than the path's");
     daemon_test_expect(test, known && daemon_test_request(test, &none, "client", DAEMON_TEST_OLD_MAGIC, &here) == -1 && access(path, F_OK) != 0, "the daemon doesn't link for a client",
                        "of another version");
@@ -2310,6 +2470,7 @@ int main(int argc, char** argv)
         if (resizing)
         {
             daemon_test_edits(&test);
+            daemon_test_references_run(&test);
             daemon_test_pools(&test);
         }
         daemon_test_expect(&test, !resizing || daemon_test_stop(&test), "the daemon stops with status 0", "after the edits of a size of their own");
