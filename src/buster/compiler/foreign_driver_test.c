@@ -3685,6 +3685,8 @@ static void foreign_driver_test_single_dash(ForeignTestTally* tally, const char*
         { "sd_strip_all", "-strip-all" },
         { "sd_strip_debug", "-strip-debug" },
         { "sd_entry_eq", "-entry=_start" },
+        // Not -l with the name anes=2.
+        { "sd_lanes", "-lanes=2" },
     };
     for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(pairs); i += 1)
     {
