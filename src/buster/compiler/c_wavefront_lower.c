@@ -3517,6 +3517,8 @@ static inline bool wf_checks_on(const WfEngine* eng)
     return result;
 }
 
+#define BUSTER_WF_NO_LABEL_NAME "expected a label's name after '&&'"
+#define BUSTER_WF_WRONG_RETURN "a returned value's type is incompatible with the function's structure or vector type"
 #define BUSTER_WF_INCOMPLETE_VALUE "an incomplete struct or union has no value"
 #define BUSTER_WF_INCOMPLETE_STEP "arithmetic on a pointer to an incomplete struct or union"
 #define BUSTER_WF_INCOMPLETE_SIZE "sizeof or _Alignof of an incomplete struct or union type"
@@ -7301,6 +7303,13 @@ static inline bool wf_ty_is_vector(const WfEngine* eng, uint32_t ty)
     return result;
 }
 
+// Whether a value of type FROM can't be the result of a function that returns TY, a structure or a vector.
+BUSTER_WF_COLD
+static bool wf_return_invalid_cold(const WfEngine* eng, uint32_t from, uint32_t ty)
+{
+    return (from & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) != BUSTER_WF_TY_STRUCT || wf_ty_is_vector(eng, from) != wf_ty_is_vector(eng, ty);
+}
+
 static inline uint32_t wf_vec_elem_ty(const WfEngine* eng, uint32_t ty)
 {
     const uint32_t sid = (ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
@@ -9919,6 +9928,137 @@ static inline bool wf_cassign_needs_i128(uint8_t kind, uint32_t lty)
            (divides || (wf_ty_is_bool(lty) && kind != WF_TOK_ASSIGN && !shifts));
 }
 
+// The operators from `|` to `%` that a pointer can be an operand of: a comparison, `p + i`, `i + p`, `p - i` and `p - q`.
+static inline __attribute__((always_inline)) bool wf_arith_takes_pointer(uint8_t tok, bool left, bool right)
+{
+    return (uint32_t)(tok - WF_TOK_EQ) < 6u || (tok == WF_TOK_PLUS && left != right) || (tok == WF_TOK_MINUS && left);
+}
+
+// Whether TY is void itself. A function's type has the flag as well.
+static inline bool wf_arith_void(uint32_t ty)
+{
+    return (ty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_VOID;
+}
+
+// Whether C has no `a KIND b` for operands of these types (C17 6.5.5 to 6.5.12). That fails the unit.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_binop_operands_invalid_cold(WfEngine* eng, uint8_t kind, uint32_t lty, uint32_t rty)
+{
+    const uint32_t agg = BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY;
+    const bool is_void = wf_arith_void(lty) || wf_arith_void(rty);
+    const bool aggregate = (lty & agg) == BUSTER_WF_TY_STRUCT || (rty & agg) == BUSTER_WF_TY_STRUCT;
+    const bool integer_op = kind == WF_TOK_PERCENT || kind == WF_TOK_SHL || kind == WF_TOK_SHR || kind == WF_TOK_AMP ||
+                            kind == WF_TOK_BITOR || kind == WF_TOK_BITXOR;
+    const bool floating = wf_ty_is_float(lty) || wf_ty_is_float(rty) || wf_ty_is_ldouble(lty) || wf_ty_is_ldouble(rty);
+    const bool lp = (lty & BUSTER_WF_TY_PTR_MASK) != 0u;
+    const bool rp = (rty & BUSTER_WF_TY_PTR_MASK) != 0u;
+    const bool points = kind >= WF_TOK_BITOR && (lp || rp);
+    const bool pointer = points && !wf_arith_takes_pointer(kind, lp, rp);
+    const char* const what = is_void                  ? "a void expression cannot be used as a value"
+                             : aggregate              ? "invalid operands to a binary operator: a struct or union value"
+                             : integer_op && floating ? "invalid operands to a binary operator: '%', a shift or a bitwise operator on a floating value"
+                             : pointer                ? "invalid operands to a binary operator: a pointer"
+                             : points && floating     ? "a floating value and a pointer cannot be converted to each other"
+                                                      : NULL;
+    if (what != NULL && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, what);
+    }
+    return what != NULL;
+}
+
+// What `a TOK b` means in C (C17 6.5.5 to 6.5.12), for operands of types LTY and RTY after the promotion of bit-fields and the decay of
+// arrays and functions. Both emitters work from it.
+enum
+{
+    WF_ARITH_SCALAR,   // both operands are converted to `in`
+    WF_ARITH_STEP,     // a pointer and an integer that counts elements
+    WF_ARITH_DISTANCE, // two pointers
+    WF_ARITH_VECTOR,
+    WF_ARITH_COMPLEX,
+    WF_ARITH_NONE,     // nothing: C has no such operation
+};
+
+typedef struct WfArith WfArith;
+struct WfArith
+{
+    uint32_t how;
+    uint32_t in;  // the pointer's type for WF_ARITH_STEP
+    uint32_t out; // the result's type
+};
+
+// The type that two plain integers are converted to, and for a shift the left one's.
+static inline __attribute__((always_inline)) uint32_t wf_arith_plain(uint8_t tok, uint32_t lty, uint32_t rty)
+{
+    const bool shifts = tok == WF_TOK_SHL || tok == WF_TOK_SHR;
+    const uint32_t l = (lty & 3u) < 2u ? 2u : lty;
+    const uint32_t r = (rty & 3u) < 2u || shifts ? 2u : rty;
+    const uint32_t wide = (l & 3u) > (r & 3u) ? l : (l & 3u) < (r & 3u) ? r : l | r;
+    return shifts ? l : wide;
+}
+
+// The answer for every pair of types. WF_ARITH_NONE has failed the unit, if the checks are on.
+BUSTER_WF_PRESERVE_COLD_OZ
+static WfArith wf_arith_odd_cold(WfEngine* eng, uint8_t tok, uint32_t lty, uint32_t rty)
+{
+    const bool lp = (lty & BUSTER_WF_TY_PTR_MASK) != 0u;
+    const bool rp = (rty & BUSTER_WF_TY_PTR_MASK) != 0u;
+    const bool compares = tok >= WF_TOK_EQ && tok <= WF_TOK_GE;
+    const bool shifts = tok == WF_TOK_SHL || tok == WF_TOK_SHR;
+    const bool steps = (lp || rp) && !compares;
+    const uint32_t promoted = !wf_ty_is_i128(lty) && wf_ty_size_log2(lty) < 2u ? wf_ty_scalar(2u, false) : lty;
+    const bool vector = wf_ty_is_vector(eng, lty) || wf_ty_is_vector(eng, rty);
+    const bool complex = wf_ty_is_complex(eng, lty) || wf_ty_is_complex(eng, rty);
+    const bool scalar = !vector && !complex;
+    const bool none = (scalar || wf_arith_void(lty) || wf_arith_void(rty)) && wf_binop_operands_invalid_cold(eng, tok, lty, rty);
+    WfArith a = { WF_ARITH_SCALAR, steps ? (lp ? lty : rty) : shifts ? promoted : wf_ty_common(lty, rty), 0u };
+    a.how = none       ? WF_ARITH_NONE
+            : vector   ? WF_ARITH_VECTOR
+            : complex  ? WF_ARITH_COMPLEX
+            : !steps   ? WF_ARITH_SCALAR
+            : lp && rp ? WF_ARITH_DISTANCE
+                       : WF_ARITH_STEP;
+    a.out = compares ? wf_ty_scalar(2u, false) : a.how == WF_ARITH_DISTANCE ? wf_ty_scalar(3u, false) : a.in;
+    return a;
+}
+
+// The operator in each compound assignment from `+=` to `>>=`.
+static const uint8_t wf_arith_of_assign[WF_TOK_SHR_ASSIGN - WF_TOK_ADD_ASSIGN + 1u] = {
+    WF_TOK_PLUS, WF_TOK_MINUS, WF_TOK_STAR, WF_TOK_SLASH, WF_TOK_PERCENT, WF_TOK_AMP, WF_TOK_BITOR, WF_TOK_BITXOR, WF_TOK_SHL, WF_TOK_SHR,
+};
+
+// Integers of up to 64 bits and pointers need no closer look.
+static inline __attribute__((always_inline)) WfArith wf_arith(WfEngine* eng, uint8_t tok, uint32_t lty, uint32_t rty)
+{
+    const bool lp = (lty & BUSTER_WF_TY_PTR_MASK) != 0u;
+    const bool rp = (rty & BUSTER_WF_TY_PTR_MASK) != 0u;
+    const uint32_t odd = ((lp ? 0u : lty) | (rp ? 0u : rty)) & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_I128);
+    const bool compares = (uint32_t)(tok - WF_TOK_EQ) < 6u;
+    WfArith a;
+    if (BUSTER_LIKELY(odd == 0u && (!(lp || rp) || wf_arith_takes_pointer(tok, lp, rp))))
+    {
+        a.how = compares || !(lp || rp) ? WF_ARITH_SCALAR : lp && rp ? WF_ARITH_DISTANCE : WF_ARITH_STEP;
+        a.in = lp ? lty : rp ? rty : wf_arith_plain(tok, lty & 7u, rty & 7u);
+        a.out = compares ? 2u : a.how == WF_ARITH_DISTANCE ? 3u : a.in;
+    }
+    else
+    {
+        a = wf_arith_odd_cold(eng, tok, lty, rty);
+    }
+    return a;
+}
+
+// Whether C has no `a KIND b` for a compound assignment to an object of type LTY (C17 6.5.16.2). That fails the unit.
+static inline bool wf_compound_invalid(WfEngine* eng, uint8_t kind, uint32_t lty, uint32_t rty)
+{
+    const WfArith a = wf_arith(eng, wf_arith_of_assign[kind - WF_TOK_ADD_ASSIGN], lty, rty);
+    if (BUSTER_UNLIKELY(a.how == WF_ARITH_STEP && (lty & BUSTER_WF_TY_PTR_MASK) == 0u))
+    {
+        wf_check_complete_cold(eng, wf_ty_deref_ext(eng, rty), BUSTER_WF_INCOMPLETE_STEP);
+    }
+    return a.how == WF_ARITH_NONE;
+}
+
 BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs, uint8_t dst_reg)
 {
@@ -9938,6 +10078,12 @@ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs
     }
 #endif
 
+    // `a OP= b` is `a = a OP b` with one reading of a (C17 6.5.16.2p3).
+    if (kind != WF_TOK_ASSIGN && wf_compound_invalid(eng, kind, lty, wf_ty_promote_bitfield(wf_val_type(rhs))))
+    {
+        kind = WF_TOK_ASSIGN;
+        rhs = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
+    }
     if (BUSTER_UNLIKELY((wf_val_type(rhs) & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT &&
                         (lty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) != BUSTER_WF_TY_STRUCT))
     {
@@ -10210,26 +10356,6 @@ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs
         }
     }
     return result;
-}
-
-// Operands a binary operator does not take (C17 6.5.5p2, 6.5.6p2-3, 6.5.7p2, 6.5.8p2, 6.5.9p2, 6.5.10-12p2, #5564):
-// a struct or union value (a vector or complex value is lowered before this), or a floating operand of `%`, a shift
-// or a bitwise operator. Fails the unit; the caller stands an int in for the result.
-BUSTER_WF_PRESERVE_COLD
-static bool wf_binop_operands_invalid_cold(WfEngine* eng, uint8_t kind, uint32_t lty, uint32_t rty)
-{
-    const uint32_t agg = BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY;
-    const bool aggregate = (lty & agg) == BUSTER_WF_TY_STRUCT || (rty & agg) == BUSTER_WF_TY_STRUCT;
-    const bool integer_op = kind == WF_TOK_PERCENT || kind == WF_TOK_SHL || kind == WF_TOK_SHR || kind == WF_TOK_AMP ||
-                            kind == WF_TOK_BITOR || kind == WF_TOK_BITXOR;
-    const bool floating = wf_ty_is_float(lty) || wf_ty_is_float(rty) || wf_ty_is_ldouble(lty) || wf_ty_is_ldouble(rty);
-    const bool invalid = wf_checks_on(eng) && (aggregate || (integer_op && floating));
-    if (invalid)
-    {
-        wf_fail_cold(eng, aggregate ? "invalid operands to a binary operator: a struct or union value"
-                                    : "invalid operands to a binary operator: '%', a shift or a bitwise operator on a floating value");
-    }
-    return invalid;
 }
 
 BUSTER_WF_PRESERVE_COLD_OZ
@@ -10538,17 +10664,18 @@ static bool wf_emit_binop_special_cold(
     WfVal rhs = *rhs_io;
     uint32_t lty = *lty_io;
     uint32_t rty = *rty_io;
-    if (wf_ty_is_vector(eng, lty) || wf_ty_is_vector(eng, rty))
+    const uint32_t how = wf_arith_odd_cold(eng, kind, lty, rty).how;
+    if (how == WF_ARITH_VECTOR)
     {
         *out_v = wf_emit_vec_binop_cold(eng, kind, lhs, rhs);
         result = true;
     }
-    else if (wf_ty_is_complex(eng, lty) || wf_ty_is_complex(eng, rty))
+    else if (how == WF_ARITH_COMPLEX)
     {
         *out_v = wf_emit_cx_binop_cold(eng, kind, lhs, rhs, dst_reg);
         result = true;
     }
-    else if (BUSTER_UNLIKELY(wf_binop_operands_invalid_cold(eng, kind, lty, rty)))
+    else if (BUSTER_UNLIKELY(how == WF_ARITH_NONE))
     {
         *out_v = wf_val_pack(dst_reg, 0u, wf_ty_scalar(2u, false), 0);
         result = true;
@@ -10649,9 +10776,13 @@ static WfVal wf_emit_binop_slow(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rh
 #endif
 
         // Single combined rare-type / const-fold guard (replaces 10 sequential checks -> shrinks hot code & L1I!).
-        const uint32_t l_sp = (lty & BUSTER_WF_TY_PTR_MASK) != 0u ? 0u : (lty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_I128));
-        const uint32_t r_sp = (rty & BUSTER_WF_TY_PTR_MASK) != 0u ? 0u : (rty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_I128));
-        if (BUSTER_UNLIKELY((l_sp | r_sp) != 0u || ((lhs & rhs) & BUSTER_WF_VAL_IMM) != 0u))
+        const uint32_t special = BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_I128 | BUSTER_WF_TY_VOID;
+        const bool lp = (lty & BUSTER_WF_TY_PTR_MASK) != 0u;
+        const bool rp = (rty & BUSTER_WF_TY_PTR_MASK) != 0u;
+        const uint32_t l_sp = lp ? 0u : lty & special;
+        const uint32_t r_sp = rp ? 0u : rty & special;
+        const bool odd = (lp | rp) && kind >= WF_TOK_BITOR && !wf_arith_takes_pointer(kind, lp, rp);
+        if (BUSTER_UNLIKELY((l_sp | r_sp) != 0u || odd || ((lhs & rhs) & BUSTER_WF_VAL_IMM) != 0u))
         {
             WfVal sp_v = 0u;
             if (wf_emit_binop_special_cold(eng, kind, &lhs, &rhs, &lty, &rty, dst_reg, &sp_v))
@@ -14012,7 +14143,12 @@ static WfVal wf_expr_rare_atom_io_cold(WfEngine* eng)
         np = p + 2u;
         res = wf_val_pack(sreg_v, 0u, wf_ty_ptr(0u, 0u), 0);
     }
-    else if ((uint32_t)(k - WF_TOK_STR) > WF_TOK_FLOAT - WF_TOK_STR && k < WF_TOK_KW_SIZEOF && k != WF_TOK_LAND)
+    else if (k == WF_TOK_LAND)
+    {
+        wf_fail_cold(eng, BUSTER_WF_NO_LABEL_NAME);
+        res = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, 0);
+    }
+    else if ((uint32_t)(k - WF_TOK_STR) > WF_TOK_FLOAT - WF_TOK_STR && k < WF_TOK_KW_SIZEOF)
     {
         wf_fail_no_operand_cold(eng, p);
         np = p;
@@ -31144,6 +31280,10 @@ static void wf_emit_return_special_cold(WfEngine* eng, WfVal rv, uint32_t fty)
                 if (BUSTER_UNLIKELY(wf_ty_is_complex(eng, fty)))
                 {
                     rv = wf_emit_cast_cold(eng, rv, fty, WF_REG_RAX);
+                }
+                else if (wf_return_invalid_cold(eng, wf_val_type(rv), fty) || !wf_val_is_lval(rv))
+                {
+                    wf_fail_cold(eng, BUSTER_WF_WRONG_RETURN);
                 }
                 const uint32_t sz = wf_type_byte_size(eng, fty);
                 const uint32_t cls = wf_sysv_struct_class(eng, fty);
