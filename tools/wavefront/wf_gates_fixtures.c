@@ -2158,6 +2158,7 @@ static const WfFxBatch wf_fx_batches[] = {
     // that the preamble which stays in the engine has to lose the enum's body. The names' visibility and `weak` stand in a
     // table beside the rows. The headers declare `[0]` and `[]` in opposite orders, and some units complete the header's `[]`,
     // which has to be open again in the next one, and in the header's own functions.
+    // Unions and transparent unions change places between the headers, too, since their flags stand beside those of such enums.
     {
         .name = "rows",
         .no_pool = true,

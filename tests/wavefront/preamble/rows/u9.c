@@ -20,6 +20,7 @@ long deep_9(deep* d, int i)
 {
     return ********d[0][i];
 }
+EITHER(9)
 const char* u9(own_t* a)
 {
     own_t* b = a;

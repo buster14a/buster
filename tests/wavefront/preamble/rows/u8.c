@@ -22,6 +22,7 @@ long deep_8(deep* d, int i)
 {
     return ********d[0][i];
 }
+EITHER(8)
 const char* u8(own_t* a)
 {
     own_t* b = a;

@@ -40,7 +40,7 @@ words to tell whether two types match.
 - **Not covered:** incompatible second declarations aren't refused ([#5564](https://github.com/buster14a/buster/issues/5564)). A
   qualifier behind the seventeenth star in a row or a later one is.
 - **Fixtures:** `tests/wavefront/values/type_quals.c` names 286 types from every kind of declaration, call and expression, functions
-  included; `types.c` computes 154 values with types that have rows, and `deep_pointers.c` reads through up to twelve levels; both against clang, at every tile target. The preamble
+  included; `types.c` computes 170 values with types that have rows, and `deep_pointers.c` reads through up to twelve levels; both against clang, at every tile target. The preamble
   suite's `rows`, `bodies`, `neighbours`, `siblings` and `links` hold the tables' life, and `wf_sema` the rules.
 
 ## Complex types (#5562)

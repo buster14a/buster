@@ -549,6 +549,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "fold_reloc", true },
     { "for_scope", true },
     { "func_name", true },
+    { "function_step", true },
     { "generic_arms", true },
     { "generic_const", true },
     { "gnu_field_designator", false },
@@ -2984,6 +2985,8 @@ static void wf_vl_differentials(WfFx* fx)
 {
     // The largest supported alignments: 4096, and 96 bytes of stack arguments beside a 64-byte-aligned local (#5571).
     wf_vl_differential(fx, "align_edge", BUSTER_WF_VL_SOURCE(fx, "extra/align_edge.c"), BUSTER_WF_VL_SOURCE(fx, "extra/align_edge_main.c"), NULL, "-no-pie", "38\n");
+    // Above 4 GB a function's address that was cut to 32 bits shows (#6169).
+    wf_vl_differential(fx, "function_step", BUSTER_WF_VL_SOURCE(fx, "function_step.c"), BUSTER_WF_VL_SOURCE(fx, "function_step_main.c"), NULL, "-pie", NULL);
     // The GNU alternate keyword is mode-sensitive (#5588): strict C17 keeps `asm` an identifier while __asm__ stays available, and
     // GNU modes still accept `asm` barriers and renames.
     wf_vl_differential(fx, "asm_ident", BUSTER_WF_VL_SOURCE(fx, "asm_ident.c"), BUSTER_WF_VL_SOURCE(fx, "asm_ident_main.c"), "-std=c17", "-pthread", NULL);

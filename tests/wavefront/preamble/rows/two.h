@@ -48,6 +48,24 @@ extern number number_e;
 extern shared_pair* pair_e;
 extern loose loose_e;
 extern row_fn* fn_e;
+// one.h's unions the other way round: the first is transparent here.
+union plain
+{
+    long* number;
+    const char* text;
+} __attribute__((transparent_union));
+typedef union
+{
+    long* number;
+    const char* text;
+} either;
+int take_plain(union plain);
+int take_either(either);
+#define EITHER(N) \
+    int either_##N(long* p, deep* d, late_t e) \
+    { \
+        return take_plain(p) + take_plain("") + take_either((either){ .number = p }) + (d + 1 != 0) + (&e != 0); \
+    }
 // More levels than a type's word counts.
 typedef long *const ******** deep;
 extern deep deep_e;

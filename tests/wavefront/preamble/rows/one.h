@@ -49,6 +49,25 @@ struct tail
 };
 extern loose loose_e;
 extern row_fn* fn_e;
+// Struct numbers that a flag tells apart: a union, a transparent one, and with the pointers and the enum below those of deep pointers and of an
+// enum without a body. two.h has the two unions the other way round.
+union plain
+{
+    int* number;
+    const char* text;
+};
+typedef union
+{
+    int* number;
+    const char* text;
+} either __attribute__((transparent_union));
+int take_plain(union plain);
+int take_either(either);
+#define EITHER(N) \
+    int either_##N(int* p, deep* d, late_t e) \
+    { \
+        return take_either(p) + take_either("") + take_plain((union plain){ .number = p }) + (d + 1 != 0) + (&e != 0); \
+    }
 // More levels than a type's word counts.
 typedef char *const ******** deep;
 extern deep deep_e;

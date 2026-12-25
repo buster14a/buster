@@ -16,6 +16,7 @@ long deep_1(deep* d, int i)
 {
     return ********d[0][i];
 }
+EITHER(1)
 const char* u1(own_t* a)
 {
     own_t* b = a;
