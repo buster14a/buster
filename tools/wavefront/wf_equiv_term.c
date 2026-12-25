@@ -76,7 +76,7 @@ enum EqOp
     EQ_LOAD, // the bytes at a, after the stores b
     EQ_MEM,  // all memory after the call imm; not a value
     EQ_STORE, // the memory c with a's bytes replaced by the value b; not a value
-    EQ_LOW,  // the product of a and b, and c is that of their lower halves (eq_product)
+    EQ_LOW,  // of a product: the bits that the bits below imm of a and b decide
     EQ_TEST, // not a value: remembers a bit, which is what the comparison imm says of a and b
     EQ_TOUCH, // not a value: imm bytes at a were read, or written with 256 more, and before them what b says
 };
@@ -93,7 +93,7 @@ enum EqWordKind
     EQ_W_CLOBBER,   // any other register after a call
     EQ_W_UNINIT,    // memory of the function's own that nothing was stored in
     EQ_W_CUT,       // stands for a term
-    EQ_W_FUNC,      // the result of b, an EQ_FUNC or EQ_LOW
+    EQ_W_FUNC,      // the result of an EQ_FUNC or EQ_LOW
     EQ_W_BYTE,      // a byte of memory
     EQ_W_READ,      // what a read of clang's found that C lets come at several times (eq_take_read)
     EQ_W_TEST,      // any value, for the CPU test
@@ -756,6 +756,7 @@ static EqTerm eq_lin_of(Eq* q, EqTerm x, uint64_t times_x, EqTerm y, uint64_t ti
     return result;
 }
 
+// The same for any X and Y.
 static EqTerm eq_lin(Eq* q, EqTerm x, uint64_t times_x, EqTerm y, uint64_t times_y, uint64_t constant)
 {
     return eq_lin_of(q, eq_in_one_form(q, x), times_x, eq_in_one_form(q, y), times_y, constant);
@@ -781,7 +782,34 @@ static EqTerm eq_invert(Eq* q, EqTerm x)
     return eq_lin(q, x, UINT64_MAX, eq_const(q, 0u, eq_at(q, x)->width), 0u, UINT64_MAX);
 }
 
-static EqTerm eq_zext(Eq* q, EqTerm t, uint32_t width);
+// T with zeros above it. A sum stays one of its own width: whether something in it overflows takes its bits to say (eq_zext), and this is for
+// where bits are worked out or put together.
+static EqTerm eq_zext_part(Eq* q, EqTerm t, uint32_t width)
+{
+    const EqTermNode n = *eq_at(q, t);
+    EqTerm result = t;
+    if (n.width != width)
+    {
+        if (n.op == EQ_CONST)
+        {
+            result = eq_const(q, n.imm, width);
+        }
+        else if (n.op == EQ_ZEXT)
+        {
+            result = eq_term(q, EQ_ZEXT, width, n.a, 0u, 0u, 0u, n.flags);
+        }
+        else if (eq_const_arms(q, t))
+        {
+            const EqTerm a = eq_const(q, eq_at(q, n.a)->imm, width);
+            result = eq_choose(q, n.c, a, eq_const(q, eq_at(q, n.b)->imm, width));
+        }
+        else
+        {
+            result = eq_term(q, EQ_ZEXT, width, t, 0u, 0u, 0u, n.flags);
+        }
+    }
+    return result;
+}
 
 #define BUSTER_EQ_NESTED 256u
 
@@ -889,7 +917,7 @@ static EqTerm eq_ext(Eq* q, EqTerm t, uint32_t lo, uint32_t width)
             else
             {
                 result = p->op == EQ_CAT    ? eq_term(q, EQ_CAT, p->width, p->above, result, 0u, 0u, eq_flags(q, p->above, result))
-                         : p->op == EQ_ZEXT ? eq_zext(q, result, p->width)
+                         : p->op == EQ_ZEXT ? eq_zext_part(q, result, p->width)
                                             : eq_term(q, EQ_SEXT, p->width, result, 0u, 0u, 0u, eq_at(q, result)->flags);
                 count -= 1u;
             }
@@ -928,34 +956,6 @@ static bool eq_is_small_sum(Eq* q, EqTerm t, uint64_t limit)
         most += (unsigned __int128)(more ? n.imm : 1u) * eq_most(q, more ? n.a : t);
     }
     return most < limit;
-}
-
-// T, which is no sum, with zeros above it.
-static EqTerm eq_zext_part(Eq* q, EqTerm t, uint32_t width)
-{
-    const EqTermNode n = *eq_at(q, t);
-    EqTerm result = t;
-    if (n.width != width)
-    {
-        if (n.op == EQ_CONST)
-        {
-            result = eq_const(q, n.imm, width);
-        }
-        else if (n.op == EQ_ZEXT)
-        {
-            result = eq_term(q, EQ_ZEXT, width, n.a, 0u, 0u, 0u, n.flags);
-        }
-        else if (eq_const_arms(q, t))
-        {
-            const EqTerm a = eq_const(q, eq_at(q, n.a)->imm, width);
-            result = eq_choose(q, n.c, a, eq_const(q, eq_at(q, n.b)->imm, width));
-        }
-        else
-        {
-            result = eq_term(q, EQ_ZEXT, width, t, 0u, 0u, 0u, n.flags);
-        }
-    }
-    return result;
 }
 
 // Such a sum with more bits. Only for kernels: in other code it would hide what an extended number is, which a division needs.
@@ -1153,21 +1153,6 @@ static EqTerm eq_func(Eq* q, uint32_t width, uint64_t name, EqTerm a, EqTerm b, 
     return eq_term(q, EQ_FUNC, width, a, b, c, name, eq_flags(q, a, b) | eq_at(q, c)->flags);
 }
 
-// The product of A and B, which aren't constants. Its bits below 8 depend on the operands' bits below 8 alone, those below 16 on theirs, and so
-// on, so it has the product of the lower parts for them. That is made here and not in eq_bits_fill, which may make no term that needs bits.
-static EqTerm eq_product(Eq* q, EqTerm a, EqTerm b, uint8_t flags)
-{
-    const uint32_t width = eq_at(q, a)->width;
-    EqTerm lower = 0u;
-    for (uint32_t end = 8u; end < width; end *= 2u)
-    {
-        const EqTerm x = eq_ext(q, a, 0u, end);
-        const EqTerm y = eq_ext(q, b, 0u, end);
-        lower = eq_term(q, EQ_LOW, end, x < y ? x : y, x < y ? y : x, lower, 0u, eq_flags(q, x, y));
-    }
-    return eq_term(q, EQ_LOW, width, a < b ? a : b, a < b ? b : a, lower, 0u, flags);
-}
-
 static EqTerm eq_mul(Eq* q, EqTerm x, EqTerm y)
 {
     const uint32_t width = eq_at(q, x)->width;
@@ -1187,7 +1172,7 @@ static EqTerm eq_mul(Eq* q, EqTerm x, EqTerm y)
     }
     else
     {
-        result = eq_product(q, a, b, eq_flags(q, a, b));
+        result = eq_term(q, EQ_LOW, width, a < b ? a : b, a < b ? b : a, 0u, width, eq_flags(q, a, b));
     }
     return result;
 }
@@ -1437,9 +1422,17 @@ static void eq_bits_fill(Eq* q, EqTerm t, bool exact, uint32_t place)
     }
     else if (n.op == EQ_LOW)
     {
-        const uint32_t from = n.c != 0u ? eq_at(q, n.c)->width : 0u;
-        memcpy(out, &q->bits[exact ? eq_at(q, n.c)->exact : eq_at(q, n.c)->bits], from * sizeof(EqBit));
-        memcpy(out + from, eq_word_bits(q, eq_word(q, width, EQ_W_FUNC, t, 0u, n.flags), 0u) + from, (width - from) * sizeof(EqBit));
+        // The bits below 8 depend on the operands' bits below 8 alone, those below 16 on theirs, and so on.
+        uint32_t from = 0u;
+        for (uint32_t to = 8u; from < width; to *= 2u)
+        {
+            const uint32_t end = to < width ? to : width;
+            const EqTerm x = eq_ext(q, n.a, 0u, end);
+            const EqTerm y = eq_ext(q, n.b, 0u, end);
+            const EqBit* const v = eq_word_bits(q, eq_word(q, end, EQ_W_FUNC, x < y ? x : y, x < y ? y : x, n.flags), 0u);
+            memcpy(out + from, v + from, (end - from) * sizeof(EqBit));
+            from = end;
+        }
     }
     else
     {
@@ -1493,7 +1486,7 @@ static const EqBit* eq_bits_at(Eq* q, EqTerm t, bool exact, uint32_t from)
         else
         {
             const bool leaf = n.op == EQ_CONST || n.op == EQ_LOAD || n.op == EQ_FUNC || n.op == EQ_LOW || (!exact && eq_is_cut(q, &n));
-            const EqTerm needs[2] = { n.op == EQ_LOW ? n.c : leaf ? 0u : n.a, leaf ? 0u : n.b };
+            const EqTerm needs[2] = { leaf ? 0u : n.a, leaf ? 0u : n.b };
             uint32_t missing = 0u;
             for (uint32_t i = 0u; i < 2u; i += 1u)
             {
@@ -2113,8 +2106,8 @@ static uint32_t eq_word_of(const Eq* q, EqBit f)
     return q->nodes[f >> 1].level & (BUSTER_EQ_WORDS - 1u);
 }
 
-// The term that WORD, a word's term, stands for: a sum or a shift, or a byte of memory, a function or a product, if that depends on
-// the case. Or 0.
+// The term that WORD, a word's term, stands for: a sum or a shift, or a byte of memory, a function or a part of a product, if
+// that depends on the case. Or 0.
 static EqTerm eq_word_stands_for(Eq* q, EqTerm word)
 {
     const EqTermNode n = *eq_at(q, word);
@@ -2123,9 +2116,13 @@ static EqTerm eq_word_stands_for(Eq* q, EqTerm word)
     {
         result = eq_term(q, EQ_LOAD, 8u, n.c, n.b, 0u, 0u, n.flags); // the address of a word has its one form
     }
-    else if (n.a == EQ_W_FUNC && eq_at(q, n.b)->open)
+    else if (n.a == EQ_W_FUNC && n.c == 0u && eq_at(q, n.b)->open)
     {
         result = n.b;
+    }
+    else if (n.a == EQ_W_FUNC && n.c != 0u && (eq_at(q, n.b)->open || eq_at(q, n.c)->open))
+    {
+        result = eq_term(q, EQ_LOW, n.width, n.b, n.c, 0u, n.width, n.flags);
     }
     return result;
 }
@@ -3130,19 +3127,16 @@ static bool eq_same_function(Eq* q, EqCase* c, EqTerm s, EqTerm t, uint32_t* why
     {
         same = x.b == y.b && eq_equal_in(q, c, x.c, y.c, why);
     }
-    else if (alike && x.a == EQ_W_FUNC)
+    else if (alike && x.a == EQ_W_FUNC && x.c == 0u && y.c == 0u)
     {
         const EqTermNode f = *eq_at(q, x.b);
         const EqTermNode g = *eq_at(q, y.b);
-        if (f.op == EQ_FUNC && g.op == EQ_FUNC)
-        {
-            same = f.imm == g.imm && eq_equal_in(q, c, f.a, g.a, why) && eq_equal_in(q, c, f.b, g.b, why) && eq_equal_in(q, c, f.c, g.c, why);
-        }
-        else if (f.op == EQ_LOW && g.op == EQ_LOW)
-        {
-            same = eq_equal_in(q, c, f.a, g.a, why) && eq_equal_in(q, c, f.b, g.b, why);
-            same = same || (eq_equal_in(q, c, f.a, g.b, why) && eq_equal_in(q, c, f.b, g.a, why));
-        }
+        same = f.imm == g.imm && eq_equal_in(q, c, f.a, g.a, why) && eq_equal_in(q, c, f.b, g.b, why) && eq_equal_in(q, c, f.c, g.c, why);
+    }
+    else if (alike && x.a == EQ_W_FUNC && x.c != 0u && y.c != 0u)
+    {
+        same = eq_equal_in(q, c, x.b, y.b, why) && eq_equal_in(q, c, x.c, y.c, why);
+        same = same || (eq_equal_in(q, c, x.b, y.c, why) && eq_equal_in(q, c, x.c, y.b, why));
     }
     return same;
 }

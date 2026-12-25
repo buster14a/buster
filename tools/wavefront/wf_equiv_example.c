@@ -192,9 +192,13 @@ static uint64_t eq_word_value(const Eq* q, EqWorld* w, EqTerm t)
     const EqTermNode* const n = eq_at(q, t);
     const uint64_t* const v = w->values;
     uint64_t result = 0u;
-    if (n->a == EQ_W_CUT || n->a == EQ_W_FUNC)
+    if (n->a == EQ_W_CUT)
     {
         result = v[n->b];
+    }
+    else if (n->a == EQ_W_FUNC)
+    {
+        result = n->c == 0u ? v[n->b] : v[n->b] * v[n->c];
     }
     else
     {
