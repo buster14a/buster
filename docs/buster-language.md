@@ -3,8 +3,9 @@
 This is a design. No compiler for it exists. It comes from the experimental language of
 [buster-legacy](https://github.com/buster14a/buster-legacy) (`.bbb` files), shaped anew around one goal: throughput.
 
-**Status.** Step L0 finds out whether the language is worth building. TRACKER has its steps, gates and state. Until L0's
-report, no code for it enters this repository, and the scope in `README.md` and `AGENTS.md` stays as it is.
+**Status.** L0 finds out whether the language is worth building. [#6430](https://github.com/buster14a/buster/issues/6430)
+has its steps, gates and state. Until L0's report, no code for it enters this repository, and the scope in `README.md`
+and `AGENTS.md` stays as it is.
 
 **Whose decisions these are.** The owner's, of 24 and 25 December 2026, unless a sentence says *proposed*.
 
