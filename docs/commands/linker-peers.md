@@ -16,7 +16,7 @@ On the machine that times, with the links that [`fetch-suite`](fetch-suite.md) u
 ```text
 suite /home/david/buster-fast-bench/6363-claude/suite
 room /dev/shm/peers tmpfs
-checker /home/david/linkers/check-output
+checker /home/david/linkers/check-linked check /home/david/linked
 peer buster /home/david/linkers/buster-ld
 peer mold /home/david/linkers/mold
 peer wild /home/david/linkers/wild
@@ -50,8 +50,8 @@ build/wf_bench --linker peers report DIR     # the tables: 0 finished, 3 not yet
 ## Which outputs rank
 
 **`validate` makes each output as `run` does:** the same command, name, options, environment and lanes, once with no output
-there and once over it. It gives each to `checker COMMAND`, which gets the link's folder and the output, and ends with 0 if
-that is right. What it said is a line in `raw/receipts`, with the output's hash.
+there and once over it. It gives each to `checker COMMAND`, which gets the link's folder, the output, and the linker with its
+options, and ends with 0 if the output is right. For mold's suite that is `check-linked` in `tools/ci`. What it said is a line in `raw/receipts`, with the output's hash.
 
 **`run` hashes every output,** after the link's time. A linker ranks in a row only if each of its outputs there has a receipt
 for the same bytes, linker, libraries, options, inputs, lanes, state and file system. The others are shown, with what is

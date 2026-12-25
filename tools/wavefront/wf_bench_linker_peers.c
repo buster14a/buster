@@ -14,7 +14,8 @@
 //   room FOLDER TYPE                      where the output goes, and the type of its file system: tmpfs, ext4, ...
 //   disk NAME GIGABYTES                   a disk of /sys/block, and the most that the holds may write to it
 //   memory GIBIBYTES                      a link is stopped when the machine has less left than this (4)
-//   checker COMMAND [ARGUMENT...]         checks an output: gets the link's folder and the output, and ends with 0 if it is right
+//   checker COMMAND [ARGUMENT...]         checks an output: gets the link's folder, the output, and the linker with its options, and
+//                                         ends with 0 if it is right (tools/ci/check-linked.c)
 //   peer NAME PATH [OPTION...]            a linker. The first one is what the others are compared with
 //   link NAME MODES ROUNDS both|fresh
 //
@@ -1045,8 +1046,14 @@ static void peers_check(const PeersPlan* plan, const PeersReceipts* receipts, Pe
         {
             command = wfb_text("%s '%s'", command, plan->checker.items[i]);
         }
+        command = wfb_text("%s '%s' '%s'", command, link->folder, room->output);
+        for (size_t i = 0u; i < peer->command.count; i += 1u)
+        {
+            command = wfb_text("%s '%s'", command, peer->command.items[i]);
+        }
+        command = next.mode != 0u ? wfb_text("%s --threads=1", command) : command;
         const bool before = peers_passed_before(receipts, next.link, sample->hash);
-        const int status = before ? 0 : wfs_shell("%s '%s' '%s' > '%s/raw/check-%s-%s.log' 2>&1 < /dev/null", command, link->folder, room->output, plan->directory, link->name, peer->name);
+        const int status = before ? 0 : wfs_shell("%s > '%s/raw/check-%s-%s.log' 2>&1 < /dev/null", command, plan->directory, link->name, peer->name);
         // Whatever it left behind would count for the next link.
         for (pid_t ended = 0; ended >= 0;)
         {
@@ -1607,7 +1614,7 @@ static int peers_self_test(void)
     ok = ok && peers_script(work, "varies", "if [ -e \"$3\" ]; then { echo out; date +%%N; } > \"$3\"; else echo out > \"$3\"; fi");
     ok = ok && peers_script(work, "stubborn", wfb_text("if [ -e \"$3\" ]; then trap \"\" TERM HUP INT; setsid sh -c \"trap : TERM HUP INT; sleep 31; : %s\" & sleep 31; else echo out > \"$3\"; fi", work));
     // The checker: an output's first line is `out`, and the link's folder has its response file.
-    ok = ok && peers_script(work, "checker", "test -f \"$1/rsp\" && test \"$(head -n 1 \"$2\")\" = out");
+    ok = ok && peers_script(work, "checker", "test -f \"$1/rsp\" && test \"$(head -n 1 \"$2\")\" = out && test -x \"$3\"");
     const char* checker = wfb_text("checker %s/checker\\n", work);
     char* peers = wfb_text("%s", "");
     static const char* const names[] = { "plain", "again", "slow", "fails", "hangs", "leaves", "notes", "asks", "varies", "wrong" };
