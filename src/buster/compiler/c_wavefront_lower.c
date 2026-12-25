@@ -37082,7 +37082,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                                 {
                                                     wf_set_fn_proto_idx(eng, name_id, 0u);
                                                 }
-                                                if (!prev_is_fn || ((prev_b >> 32) & 1u) != 0u || (prev_b & BUSTER_WF_FUNC_LINKAGE_MASK) != keep_hi)
+                                                if (!wf_bind_fn_takes_none(prev_b) || (prev_b & BUSTER_WF_FUNC_LINKAGE_MASK) != keep_hi)
                                                 {
                                                     wf_set_bind_inline(eng, name_id, wf_bind_func(base_ty, 0u, false, 0u) | keep_hi);
                                                 }

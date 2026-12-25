@@ -536,6 +536,7 @@ none_behind_a_prototype_in_a_list|too few arguments to function call||int g(int,
 prototype_behind_old_style|too few arguments to function call||int g(a, b) int a, b; { return a + b; } int g(int, int); int f(void) { return g(1); }
 prototype_by_a_typedef|too many arguments to function call||typedef int T(int); int g(); T g; int f(void) { return g(1, 2); }
 prototype_in_a_block|too many arguments to function call||int g(); int f(void) { int g(int); return g(1, 2); }
+void_list_behind_a_definition|too many arguments to function call||int g() { return 1; } int g(void); int f(void) { return g(1); }
 void_list_behind_an_open_definition|ok||int g() { return 1; } int f(void) { return 0 && g(1, 2); } int g(void);
 prototype_behind_a_call|ok||int g(); int f(void) { return 0 && g(1, 2); } int g(int);
 prototype_of_another_block|ok||int g(); int f(void) { { int g(int); g(1); } return 0 && g(1, 2); }

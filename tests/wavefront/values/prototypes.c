@@ -291,6 +291,19 @@ int nothing()
 {
     return 3;
 }
+int closed_later()
+{
+    return 4;
+}
+int kind_while_open(void)
+{
+    return _Generic(&closed_later, int (*)(int): 1, default: 2) + (0 && closed_later(1, 2));
+}
+int closed_later(void);
+int kind_when_closed(void)
+{
+    return _Generic(&closed_later, int (*)(int): 1, default: 2) + closed_later();
+}
 double open_d()
 {
     return 2.5;
@@ -336,7 +349,7 @@ int prototypes_values(long* out)
         PUT(many("%", m, 2.5, 3L)), PUT((long)as_pointer(m)), PUT(in_parentheses(m)), PUT(*moved(items + 3, (char)m % 4)), PUT(chosen(m)(m));
         PUT(thrice(m)), PUT(always(m)), PUT(open_kinds(m));
     }
-    PUT(block_is_over()), PUT(nothing_kind()), PUT(kind_before());
+    PUT(block_is_over()), PUT(nothing_kind()), PUT(kind_before()), PUT(kind_while_open()), PUT(kind_when_closed());
     return n;
 }
 
