@@ -45,6 +45,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `test-link` | `link.c` | [link](link.md) |
 | `benchmark-link` | `link_benchmark.c` | [link-benchmark](link-benchmark.md) |
 | `fetch-suite` (the inputs of mold's benchmark suite) | `tools/ci/fetch-suite.c` | [fetch-suite](fetch-suite.md) |
+| `check-linked` (whether an output of that suite is right) | `tools/ci/check-linked.c`, `tools/ci/sandbox.c` | [check-linked](check-linked.md) |
 | mold's benchmark suite (a design) | `tools/ci/fetch-suite.c` | [linker-suite](../linker-suite.md) |
 | `dev.c build, asm` | `tools/performance/dev.c` | [hand-edit measurements](profiling.md#measuring-a-hand-edit) |
 | `parallel, test-parallel` | `parallel.c` | [parallel](parallel.md) |
