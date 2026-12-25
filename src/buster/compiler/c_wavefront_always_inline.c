@@ -780,9 +780,9 @@ static WfVal wf_ai_returned(WfEngine* eng, WfVal v, uint32_t ty, uint8_t dst)
         {
             v = wf_emit_cast_cold(eng, v, ty, dst);
         }
-        else if ((vty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) != BUSTER_WF_TY_STRUCT || !wf_val_is_lval(v))
+        else if (wf_return_invalid_cold(eng, vty, ty) || !wf_val_is_lval(v))
         {
-            wf_fail_cold(eng, "a returned value's type is incompatible with the function's structure or vector type");
+            wf_fail_cold(eng, BUSTER_WF_WRONG_RETURN);
         }
         int32_t slot = wf_val_disp(v);
         if (!wf_val_is_stack(v))

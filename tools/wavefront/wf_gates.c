@@ -1050,8 +1050,8 @@ static bool wf_list_holds(const char* list, const char* name)
 
 // Whether the gate runs: --only absent, `all`, or a list that holds it, and --except's list doesn't. The msan and tsan
 // gates (#5467), the csmith gate (#5524), the equiv gate (#6249), the number gate (#6274) and the gen gate (#5638) run only where the
-// list names them: `all` is the fourteen gates every pull request runs, msan and tsan are the merge queue's items, csmith, which needs
-// Csmith, equiv and number run beside them, and gen needs gcc.
+// list names them: `all` is the fourteen gates every pull request runs, msan and tsan are the merge queue's items, equiv runs beside
+// msan, and csmith, which needs Csmith, number, and gen, which needs gcc, beside tsan.
 static bool wf_gate_selected(const WfGateCfg* cfg, const char* name)
 {
     const bool explicit_only = strcmp(name, "msan") == 0 || strcmp(name, "tsan") == 0 || strcmp(name, "csmith") == 0 || strcmp(name, "equiv") == 0 || strcmp(name, "number") == 0 || strcmp(name, "gen") == 0;

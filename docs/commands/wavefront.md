@@ -55,7 +55,8 @@ Read the one for what you change; this file has what every change needs: the too
 | [Optimizer](wavefront-optimizer.md) | `buster-wf-opt`: its code and encoder, the checks on B1 and B2, whole-program differentials |
 | [Inlining](wavefront-inlining.md) | `buster-wf-opt`: which calls take the function's body, and how |
 | [Wide vectors and masks](wavefront-wide.md) | `buster-wf-opt`: vectors of 32 and 64 bytes and masks, in registers, in arithmetic and in calls |
-| [Checks](wavefront-checks.md) | `wf_objcheck`, `wf_equiv`, `wf_number_test`, `wf_gen`, `wf_calls`, `wf_sema`, `wf_fuzz`, fixture suites, diagnostics |
+| [The machine code against clang's](wavefront-equiv.md) | `wf_equiv`: whether our code does what clang's does for every input, and what the gate `equiv` expects |
+| [Checks](wavefront-checks.md) | `wf_objcheck`, `wf_number_test`, `wf_gen`, `wf_calls`, `wf_sema`, `wf_fuzz`, fixture suites, diagnostics |
 | Value fixtures: [text](wavefront-fixtures-text.md), [values](wavefront-fixtures-values.md), [code](wavefront-fixtures-code.md) | what each program in `tests/wavefront/values/` tests |
 
 Each holds at most 60,000 bytes, which `tools/ci/guide-size.c` checks. When one is full, split it by subject, or move what a
@@ -80,7 +81,7 @@ fixture or a function does into its own comment.
 | `wf_opt_enc_test` | `tools/wavefront/wf_opt_enc_test.c`, `wf_opt_enc_vec_cases.c` | The optimizing path's encoder, its vector instructions and branch relaxation (#5829, #6125, `src/buster/compiler/c_wavefront_opt_enc.c`) against LLVM and GNU `as` ([the optimizer guide](wavefront-optimizer.md#the-encoder-wf_opt_enc_test-5829)) |
 | `wf_opt_diff` | `tools/wavefront/wf_opt_diff.c` | Csmith's, YARPGen's and other whole programs from both drivers against clang, and a `--bisect-fn` search for the function that a wrong one is wrong in ([the optimizer guide](wavefront-optimizer.md#differential-runs-wf_opt_diff-5524)) |
 | `wf_objcheck` | `tools/wavefront/wf_objcheck.c`, `wf_objcheck_flow.c`, `wf_objcheck_faults.c`, `wf_objrecord.h` | Whether an object is well formed, from its bytes alone (#5837): sections, symbols, relocations, instructions, branch targets, stack, callee-saved registers and `.eh_frame`, and one JSON record for each object ([the checks guide](wavefront-checks.md#the-object-checker-wf_objcheck-5837)) |
-| `wf_equiv` | `tools/wavefront/wf_equiv.c`, `wf_equiv_*.c` | Whether our machine code does what clang `-O0`'s does, for every input of each function (#6249), without running it ([the checks guide](wavefront-checks.md#the-machine-code-against-clangs-wf_equiv-6249)) |
+| `wf_equiv` | `tools/wavefront/wf_equiv.c`, `wf_equiv_*.c` | Whether our machine code does what clang `-O0`'s does, for every input of each function (#6249), without running it ([its guide](wavefront-equiv.md)) |
 | `wf_number_test` | `tools/wavefront/wf_number_test.c` | The integer code for floating constants (#6274, `src/buster/compiler/c_wavefront_number.c`) against x87, SSE, libgcc and glibc ([the checks guide](wavefront-checks.md#floating-constants-wf_number_test-6274)); run by `wf_gates`' `number` gate |
 | `wf_t3_trips` | `tools/wavefront/wf_t3_trips.c`, `tools/wavefront/wf_t3_trips_rt.c` | T3.1 (#4969) trip counts: rewrites the scans `wf_opt_b1_test --t3-report` found in a preprocessed unit so that a run records the bytes each scan execution examined; `report` prints the histogram |
 | `wf_gen` | `tools/wavefront/wf_gen.c` | Generated expressions and initializers against clang and gcc, each failure shrunk to a small program with a token that replays it ([the checks guide](wavefront-checks.md#generated-expressions-and-initializers-wf_gen-5638)); run by `wf_gates`' `gen` gate |
@@ -337,7 +338,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   ```
   The default (`all`) runs the fourteen gates; `--only msan`, `--only tsan` (#5467), `--only csmith`
   ([the optimizer guide](wavefront-optimizer.md#differential-runs-wf_opt_diff-5524)), `--only equiv`
-  ([the checks guide](wavefront-checks.md#the-machine-code-against-clangs-wf_equiv-6249)), `--only number`
+  ([its guide](wavefront-equiv.md)), `--only number`
   ([the checks guide](wavefront-checks.md#floating-constants-wf_number_test-6274)) and `--only gen`
   ([the checks guide](wavefront-checks.md#generated-expressions-and-initializers-wf_gen-5638)) run only when named and build only their own drivers (plus `buster-wf-cc`
   for `tsan`'s single-threaded object oracle):
