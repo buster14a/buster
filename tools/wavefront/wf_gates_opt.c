@@ -18,19 +18,19 @@ static const char* const wf_opt_baseline[] = {
     "btc",       "bts",       "call",      "cltd",      "cmova",     "cmovae",    "cmovb",     "cmovbe",    "cmove",
     "cmovg",     "cmovge",    "cmovl",     "cmovle",    "cmovne",    "cmovns",    "cmovs",     "cmp",       "cmpb",
     "cmpeqpd",   "cmpeqps",   "cmpeqsd",   "cmpeqss",   "cmpl",      "cmplepd",   "cmpleps",   "cmpltpd",   "cmpltps",   "cmpltsd",
-    "cmpneqpd",  "cmpneqps",  "cmpneqsd",  "cmpneqss",  "cmpq",      "cmpw",      "cmpxchg",   "cpuid",     "cqto",      "cvtsd2ss",
-    "cvtsi2sd",  "cvtsi2sdl", "cvtsi2sdq", "cvtsi2ss",  "cvtsi2ssl", "cvtsi2ssq", "cvtss2sd",  "cvttsd2si", "cvttss2si",
-    "decq",      "div",       "divpd",     "divps",     "divsd",     "divss",     "fabs",      "faddp",     "fchs",
+    "cmpneqpd",  "cmpneqps",  "cmpneqsd",  "cmpneqss",  "cmpq",      "cmpw",      "cmpxchg",   "cpuid",     "cqto",      "cvtsd2si",  "cvtsd2ss",
+    "cvtsi2sd",  "cvtsi2sdl", "cvtsi2sdq", "cvtsi2ss",  "cvtsi2ssl", "cvtsi2ssq", "cvtss2sd",  "cvtss2si",  "cvttsd2si", "cvttss2si",
+    "decl",      "decq",      "div",       "divpd",     "divps",     "divsd",     "divss",     "fabs",      "faddp",     "fchs",
     "fcmovbe",   "fdivrp",    "fildl",     "fildll",    "fistpll",   "fldcw",     "fldl",      "flds",      "fldt",
     "fldz",      "fmulp",     "fnstcw",    "fnstsw",    "fprem",     "fprem1",    "frndint",   "fsqrt",     "fstp",
-    "fstpl",     "fstps",     "fstpt",     "fsubrp",    "fucomi",    "fucomip",   "idiv",      "imul",      "incl",
+    "fstpl",     "fstps",     "fstpt",     "fsubrp",    "fucomi",    "fucomip",   "hlt",       "idiv",      "imul",      "incl",
     "incq",      "int3",      "ja",        "jae",       "jb",        "jbe",       "je",        "jg",        "jge",
     "jl",        "jle",       "jmp",       "jne",       "jnp",       "jns",       "jp",        "js",        "lea",
     "leave",     "mfence",    "mov",       "movabs",    "movaps",    "movb",      "movd",      "movdqa",    "movdqu",
     "movl",      "movq",      "movsb",     "movsbl",    "movsbq",    "movsbw",    "movsd",     "movslq",    "movss",
     "movswl",    "movswq",    "movupd",    "movups",    "movw",      "movzbl",    "movzwl",    "mul",       "mulpd",
     "mulps",     "mulsd",     "mulss",     "neg",       "nop",       "not",       "or",        "orb",       "orl",
-    "orps",      "orq",       "orw",       "paddb",     "paddd",     "paddq",     "paddw",     "pand",      "pandn",
+    "orps",      "orq",       "orw",       "paddb",     "paddd",     "paddq",     "paddw",     "pand",      "pandn",     "pause",
     "pcmpeqb",   "pcmpeqd",   "pcmpeqw",   "pcmpgtb",   "pcmpgtd",   "pcmpgtw",   "pmovmskb",  "pmullw",    "pmuludq",   "pop",
     "por",       "prefetchnta", "prefetcht0", "prefetcht1", "prefetcht2", "pshufd",    "pslld",     "psllq",     "psllw",     "psrad",     "psraw",     "psrld",     "psrlq",
     "psrlw",     "psubb",     "psubd",     "psubq",     "psubw",     "punpcklbw", "punpckldq", "punpcklqdq", "push",      "pxor",
@@ -261,6 +261,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "always_inline_c99", 1u, "", 0u },
     { "always_inline_needed", 1u, "", 0u },
     { "always_inline_scope", 3u, "", 0u },
+    { "asm_atomics", 1u, "", 0u },
     { "atomic_paths", 72u, "", 0u },
     { "atomic_rmw", 4u, "", 0u },
     { "attr_cleanup", 17u, "", 0u },
@@ -285,7 +286,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "float128", 63u, "", 0u },
     { "fn_declarators", 1u, "", 0u },
     { "fn_typedef_decl", 4u, "", 0u },
-    { "gnu_asm", 13u, "", 0u },
+    { "gnu_asm", 6u, "", 0u },
     { "index_first", 1u, "", 0u },
     { "init_outer", 2u, "", 0u },
     { "init_walk", 61u, "", 0u },
@@ -304,6 +305,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "vla_align", 1u, "", 0u },
     { "vla_scope", 16u, "", 0u },
     { "vla_types", 35u, "", 0u },
+    { "volatile_unused", 2u, "", 0u },
     { "x86_builtins", 0u, "bzhi 30 xgetbv 2 cmpxchg16b 2", 34u },
 };
 
@@ -372,7 +374,7 @@ static bool wf_opt_value_item(const WfOptPool* pool, uint32_t item)
     }
     char* const log = path[LOG];
     char* const std = strcmp(name, "asm_ident") == 0 ? "-std=c17" : "-std=gnu17"; // its identifier is GNU C's keyword
-    char* cc_ref[] = { (char*)cfg->clang_bin, std, "-w", "-c", unit, "-o", path[REF], NULL };
+    char* cc_ref[] = { (char*)cfg->clang_bin, "-O0", std, "-w", "-c", unit, "-o", path[REF], NULL };
     char* cc_main[] = { (char*)cfg->clang_bin, std, "-w", "-c", harness, "-o", path[HARNESS], NULL };
     char* cc_opt[] = { (char*)cfg->wf_opt_cc_bin, std, "-w", "-O2", "--opt-verify", "--opt-report", "-c", unit, "-o", path[OPT], NULL };
     char* cc_plain[] = { (char*)cfg->wf_cc_bin, std, "-w", "-c", unit, "-o", path[PLAIN], NULL };
@@ -1391,27 +1393,37 @@ static bool wf_opt_dead_locals(const WfGateCfg* cfg)
     return ok;
 }
 
-// What a function of values/atomic_paths.c has to have, by the start of its name, and how many each driver makes.
+// What a function of values/atomic_paths.c and values/asm_atomics.c has to have, by the start of its name.
 typedef struct WfOptAccess WfOptAccess;
 struct WfOptAccess
 {
     const char* prefix;
     const char* what;
-    uint32_t count;    // from buster-wf-opt
-    uint32_t count_cc; // from buster-wf-cc
-    bool fence;        // an xchg with memory or an mfence
-    bool lock;         // an instruction with a lock, not on the stack's top, where it would be a fence
-    bool call;         // or a call: calls_X_copied calls copied_update_X
+    bool fence; // an xchg with memory or an mfence
+    bool lock;  // an instruction with a lock, not on the stack's top, where it would be a fence
+    bool call;  // or a call: calls_X_copied calls copied_update_X
 };
 
 static const WfOptAccess wf_opt_accesses[] = {
-    { "update_", "an update has a lock", 222u, 222u, false, true, false },
-    { "store_", "a store has an xchg or an mfence", 84u, 84u, true, false, false },
-    { "plain_", "a load or an initializer has neither", 98u, 98u, false, false, false },
-    { "calls_", "an update in an inline function has a lock, or calls the function that has it", 6u, 6u, false, true, true },
-    { "copied_update_", "an inline function that is called has a lock", 6u, 0u, false, true, false },
+    { "update_", "an update has a lock", false, true, false },
+    { "store_", "a store has an xchg or an mfence", true, false, false },
+    { "plain_", "a load or an initializer has neither", false, false, false },
+    { "calls_", "an update in an inline function has a lock, or calls the function that has it", false, true, true },
+    { "copied_update_", "an inline function that is called has a lock", false, true, false },
 };
 #define BUSTER_WF_OPT_ACCESSES (sizeof(wf_opt_accesses) / sizeof(wf_opt_accesses[0]))
+
+// How many of each kind a fixture has, from buster-wf-opt and, where it is BOTH, from buster-wf-cc. That one calls the static functions of
+// asm_atomics.c, which have the instructions, so the names there say nothing about its code.
+static const struct
+{
+    const char* name;
+    bool both;
+    uint32_t count[2][BUSTER_WF_OPT_ACCESSES];
+} wf_opt_access_fixtures[] = {
+    { "atomic_paths", true, { { 222u, 84u, 98u, 6u, 6u }, { 222u, 84u, 98u, 6u, 0u } } },
+    { "asm_atomics", false, { { 27u, 16u, 14u, 0u, 0u }, { 0u } } },
+};
 
 // What the functions of an object have, by the kinds of wf_opt_accesses.
 typedef struct WfOptAccesses WfOptAccesses;
@@ -1420,6 +1432,7 @@ struct WfOptAccesses
     uint32_t seen[BUSTER_WF_OPT_ACCESSES];
     uint32_t right[BUSTER_WF_OPT_ACCESSES];
     char wrong[BUSTER_WF_OPT_ACCESSES][128]; // the first that isn't right
+    uint32_t rounded;                        // instructions of plain_modes that round
     bool ok;                                 // the object could be read to its end
 };
 
@@ -1478,6 +1491,8 @@ static WfOptAccesses wf_opt_count_atomic(const WfGateCfg* cfg, const char* obj, 
         }
         else
         {
+            const bool rounds = strstr(line, "\tcvtsd2si ") != NULL || strstr(line, "\tcvtss2si ") != NULL || strstr(line, "\tsqrtsd ") != NULL || strstr(line, "\tsqrtss ") != NULL;
+            found.rounded += rounds && strcmp(fn, "plain_modes") == 0 ? 1u : 0u;
             const bool locked = strstr(line, "lock ") != NULL;
             lock = lock || (locked && strstr(line, "(%rsp)") == NULL);
             fence = fence || locked || strstr(line, "mfence") != NULL || (strstr(line, "xchg") != NULL && strchr(line, '(') != NULL);
@@ -1546,30 +1561,41 @@ static bool wf_opt_atomic_control(const WfGateCfg* cfg)
 }
 
 // An _Atomic scalar's accesses are atomic whatever expression leads to it (#6229). Threads miss a lock only by luck, so the
-// functions of values/atomic_paths.c say by their names what they have to have. At -O1 and without strict aliasing the
+// functions of values/atomic_paths.c say by their names what they have to have. So do those of values/asm_atomics.c, whose accesses are
+// musl's inline assembly (#6094). At -O1 and without strict aliasing the
 // optimizer knows less of a struct's members than at -O2.
 static bool wf_opt_atomic(const WfGateCfg* cfg)
 {
     static const char* const options[][2] = { { "-O1", NULL }, { "-O2", NULL }, { "-O2", "-fno-strict-aliasing" }, { NULL, NULL } };
+    const uint32_t runs = sizeof(options) / sizeof(options[0]);
+    // buster-wf-cc's run is the last one of each fixture.
+    const uint32_t all = runs + (wf_opt_access_fixtures[1].both ? runs : runs - 1u);
     char src[PATH_MAX + 64], obj[PATH_MAX], log[PATH_MAX];
-    snprintf(src, sizeof(src), "%s/tests/wavefront/values/atomic_paths.c", cfg->repo);
     snprintf(obj, sizeof(obj), "%s/opt_atomic.o", cfg->tmp_dir);
     snprintf(log, sizeof(log), "%s/opt_atomic.log", cfg->tmp_dir);
     bool ok = wf_opt_atomic_control(cfg);
-    for (uint32_t i = 0u; i < sizeof(options) / sizeof(options[0]); i += 1u)
+    for (uint32_t i = 0u; i < all; i += 1u)
     {
-        const char* const* const o = options[i];
+        const char* const* const o = options[i % runs];
+        const char* const name = wf_opt_access_fixtures[i / runs].name;
         const char* const driver = o[0] != NULL ? cfg->wf_opt_cc_bin : cfg->wf_cc_bin;
+        snprintf(src, sizeof(src), "%s/tests/wavefront/values/%s.c", cfg->repo, name);
         char* av[] = { (char*)driver, "-w", "-std=gnu17", "-c", src, "-o", obj, (char*)o[0], (char*)o[1], NULL };
         const WfOptAccesses found = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 ? wf_opt_count_atomic(cfg, obj, log) : (WfOptAccesses){ 0 };
+        // Its four calls of round_all are written out at -O2, with four instructions each, and none of them is another one's twin.
+        if (i >= runs && strcmp(o[0], "-O2") == 0 && found.rounded != 16u)
+        {
+            fprintf(stderr, "[self] FAIL: %s -O2 on values/%s.c: plain_modes has %u instructions that round, and 16 are expected\n", driver, name, found.rounded);
+            ok = false;
+        }
         for (uint32_t k = 0u; k < BUSTER_WF_OPT_ACCESSES; k += 1u)
         {
             const WfOptAccess* const a = &wf_opt_accesses[k];
-            const uint32_t count = o[0] != NULL ? a->count : a->count_cc;
+            const uint32_t count = wf_opt_access_fixtures[i / runs].count[o[0] == NULL ? 1u : 0u][k];
             if (!found.ok || found.seen[k] != count || found.right[k] != count)
             {
-                fprintf(stderr, "[self] FAIL: %s %s %s on values/atomic_paths.c: %s in %u of %u functions, and %u are expected%s; the first that is wrong is %s\n",
-                        driver, o[0] != NULL ? o[0] : "", o[1] != NULL ? o[1] : "", a->what, found.right[k], found.seen[k], count,
+                fprintf(stderr, "[self] FAIL: %s %s %s on values/%s.c: %s in %u of %u functions, and %u are expected%s; the first that is wrong is %s\n",
+                        driver, o[0] != NULL ? o[0] : "", o[1] != NULL ? o[1] : "", name, a->what, found.right[k], found.seen[k], count,
                         found.ok ? "" : ", but objdump's output can't be read", found.wrong[k]);
                 wf_print_file_tail(log, 2048u);
                 ok = false;
@@ -1578,10 +1604,12 @@ static bool wf_opt_atomic(const WfGateCfg* cfg)
     }
     if (ok)
     {
+        const uint32_t* const scalars = wf_opt_access_fixtures[0].count[0];
+        const uint32_t* const templates = wf_opt_access_fixtures[1].count[0];
         printf("  [self] _Atomic scalars (#6229): reached by 11 kinds of expression and in inlined functions, %u updates have a lock or call the function that "
                "has it, %u stores an xchg or an mfence, and %u loads and initializers neither, from buster-wf-opt -O1, -O2 and -O2 -fno-strict-aliasing and from "
-               "buster-wf-cc PASS\n",
-               wf_opt_accesses[0].count + wf_opt_accesses[3].count, wf_opt_accesses[1].count, wf_opt_accesses[2].count);
+               "buster-wf-cc; so do %u updates, %u stores and %u others by musl's inline assembly (#6094) PASS\n",
+               scalars[0] + scalars[3], scalars[1], scalars[2], templates[0], templates[1], templates[2]);
     }
     return ok;
 }
@@ -2828,7 +2856,7 @@ static bool wf_opt_rad(const WfGateCfg* cfg, const char* const* units, const cha
 
 // musl's units that have functions with inline assembly, complex values or a local declaration's attribute take -O0's code for
 // them: how many functions that is over the COUNT units of FILES. A change either way is a change of this number.
-#define BUSTER_WF_OPT_MUSL_FALLBACKS 213u
+#define BUSTER_WF_OPT_MUSL_FALLBACKS 95u
 
 // musl's units, checked by --opt-verify, and its run set: RUN_UNITS' objects with the gate's program DRIVER, whose clang build
 // printed REFERENCE. OPTIONS are the gate's compile options.

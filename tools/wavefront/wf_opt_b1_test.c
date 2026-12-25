@@ -1801,9 +1801,25 @@ static const B1QualifierCase b1_qualifier_cases[] = {
     { "compound_literal", "int @(int i) { return (volatile int[]){ 1, 2 }[i]; }", "store i32 volatile, store i32 volatile, load i32 volatile", "store i32, store i32, load i32" },
     { "struct_copy_from", "void @(volatile struct P* p, struct P* q) { *q = *p; }", "memcpy volatile", "memcpy" },
     { "builtin_volatile", "int @(volatile int* p) { return __atomic_load_n(p, __ATOMIC_RELAXED); }", "atomic.load i32 volatile relaxed", "atomic.load i32 relaxed" },
-    // #6230: an object that is a whole statement isn't read.
-    { "statement", "void @(void) { vi; }", "load i32 volatile", "" },
-    { "atomic_statement", "void @(void) { ai; }", "atomic.load i32 seq_cst", "" },
+    // #6230: an object is read where nobody uses its value. The qualifiers are the engine's own there, also where the rows above lose them.
+    { "statement", "void @(void) { vi; }", "load i32 volatile", NULL },
+    { "atomic_statement", "void @(void) { ai; }", "atomic.load i32 seq_cst", NULL },
+    { "volatile_atomic_statement", "void @(void) { va; }", "atomic.load i32 volatile seq_cst", NULL },
+    { "plain_statement", "void @(void) { pi; (void)pi; pi, 1; }", "", NULL },
+    { "nested_member_statement", "void @(struct C* p) { p->s.m; }", "load i32 volatile", NULL },
+    { "arm_statement", "void @(int c) { *(c ? &pi : &vi); }", "load i32 volatile", NULL },
+    { "comma_left", "int @(void) { return vi, pi; }", "load i32 volatile, load i32", NULL },
+    { "for_parts", "void @(void) { for (vi; ai; vs[1]) { } }", "load i32 volatile, atomic.load i32 seq_cst, load i16 volatile", NULL },
+    { "void_cast_back", "void @(void) { (void)*&vi; }", "load i32 volatile", NULL },
+    { "void_cast_assignment", "void @(volatile struct P* p, struct P* q) { (void)(*p = *q); }", "memcpy volatile", NULL },
+    { "block_statements", "void @(void) { ({ vi; vb; }); }", "load i32 volatile, load i8 volatile", NULL },
+    { "mixed_commas", "int @(int i) { return pi, vi, pi, vs[i], i; }", "load i32 volatile, load i16 volatile", NULL },
+    { "mixed_members", "void @(struct M* p, volatile struct M* q) { p->m; q->m; p->v; (void)p->m; }", "load i32 volatile, load i8 volatile", NULL },
+    { "mixed_arms", "void @(int c) { *(c ? &pi : &pi); c ? (void)vi : (void)pi; }", "load i32 volatile", NULL },
+    { "array_names", "void @(int i) { vr; vm.a; vs + i; &vs[i]; }", "", NULL },
+    { "elements", "void @(int i) { vs[i]; vm.a[i]; aa[i]; }", "load i16 volatile, load i32 volatile, atomic.load i32 seq_cst", NULL },
+    // The typer has no type for this builtin, which B1 knows. The compile goes on, and what the pointer names is read.
+    { "untyped_builtin", "void @(int* d, int* s) { ((volatile int*)__builtin_memcpy(d, s, 8))[1]; }", "load i32 volatile", NULL },
 };
 
 // The memory operations of FN: the operation, the type of what it moves, volatile and the memory order. A memset isn't among

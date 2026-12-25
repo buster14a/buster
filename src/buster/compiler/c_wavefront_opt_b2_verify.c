@@ -772,7 +772,7 @@ static const WfB2vForm wf_b2v_direct[WF_IR_OP_COUNT] = {
     [WF_IR_OP_VBROADCAST] = { WF_MOP2_VBROADCAST, 1u, 1u, 0u },
     [WF_IR_OP_VEXTRACT_LANE] = { WF_MOP2_VEXTRACT, 1u, 1u, 0u },
     [WF_IR_OP_VINSERT_LANE] = { WF_MOP2_VINSERT, 2u, 1u, 0u },
-    [WF_IR_OP_INLINE_ASM] = { WF_MOP2_INLINE_ASM, 0u, 0u, 0u },
+    [WF_IR_OP_INLINE_ASM] = { WF_MOP2_INLINE_ASM, 0u, 1u, 0u },
     [WF_IR_OP_VA_START] = { WF_MOP2_VA_START, 1u, 0u, 0u },
     [WF_IR_OP_VA_COPY] = { WF_MOP2_VA_COPY, 2u, 0u, 0u },
     [WF_IR_OP_VA_END] = { WF_MOP2_VA_END, 1u, 0u, 0u },
@@ -1889,7 +1889,9 @@ static bool wf_b2v_direct_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m)
     const uint32_t s0 = f.operands > 0u ? ins->op0 : none;
     const uint32_t s1 = f.operands > 1u ? ins->op1 : none;
     const uint32_t s2 = f.operands > 2u ? ins->op2 : none;
-    WfOptMop want = wf_b2v_want(f.mop, wf_b2_type_width(ins->ty), ins->ty != WF_IR_TY_VOID ? i : none, s0, s1, s2);
+    // An update has its old value for a result only where a row reads it.
+    const bool result = ins->ty != WF_IR_TY_VOID && (ins->op != WF_IR_OP_ATOMIC_RMW || c->use_cnt[i] != 0u);
+    WfOptMop want = wf_b2v_want(f.mop, wf_b2_type_width(ins->ty), result ? i : none, s0, s1, s2);
     want.width = ins->op == WF_IR_OP_ATOMIC_STORE ? wf_b2_type_width(wf_b2v_val_ty(c, ins->op1)) : want.width; // it has no result
     want.aux = f.takes_aux != 0u ? wf_ir_aux_lo(c->fn->aux[i].imm_u64) : 0u;
     const uint8_t from = f.operands > 0u ? wf_b2v_val_ty(c, ins->op0) : (uint8_t)WF_IR_TY_VOID;

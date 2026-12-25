@@ -184,6 +184,18 @@ void et_scopes(int i, char c)
 }
 
 // What a function designator's size and alignment are differs between clang and gcc; its type does not.
+// The middle operand of `?:` is an expression, with its own `,`, `=` and `?:` (#6230).
+void et_conditional(int i, char c)
+{
+    float f = 1;
+    S lst = st;
+    P((i ? st = lst : lst)); P((i ? 1, st : lst)); P((i ? 1, 2, da[0] : 1)); P((i ? da[0] = 1 : 1)); P((i ? vs = 1 : vs));
+    P((vs = i ? da[0] : 1)); P((i ? f += 1, vs : c)); P((i ? i ? 1, f : 2 : c)); P((i ? i ? 1 : 2, da[0] : c));
+    P((c = i ? 1, da[0] : f)); P((c, i ? 1, c : c)); P((i ? 1, c : 2, st)); P((i ? da[0] = 1, i ? f, c : vs : 3L));
+    P((i ? c = 1 : c ? da[0] = 2, f : f)); P((i ? : (da[0], vs))); P((i ? st = lst : lst).h); P(((i ? 1, st : lst)).d);
+    P((i ? fp = fr0 : fr0)(1)); P(((i ? 1, da : da2))[1]); P(*(i ? pc = "a" : pc)); P((i ? st = lst : lst).h[i ? i = 1, 2 : 3]);
+}
+
 void et_functions(int i)
 {
     et_report("function", 0, 0, TYPE(fr0) + 100 * TYPE(*fr0) + 10000 * TYPE(*fp) + 1000000 * TYPE((i, fr0)));
@@ -211,6 +223,7 @@ void et_run(void)
     et_statements(1, 2);
     et_builtins(1, 2);
     et_scopes(1, 2);
+    et_conditional(1, 2);
     et_functions(1);
     et_auto(1, 2);
 }

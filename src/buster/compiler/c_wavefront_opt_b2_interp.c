@@ -2859,7 +2859,8 @@ static void wf_b2i_move_op(WfB2iMachine* m, const WfOptPhysMop* pm)
 
 static void wf_b2i_x86_op(WfB2iMachine* m, const WfOptPhysMop* pm)
 {
-    const WfB2iVal a = pm->src0_reg != BUSTER_WF_B2_REG_NONE ? wf_b2i_reg(m, pm->src0_reg, pm->dst_reg == BUSTER_WF_B2_REG_NONE ? 8u : pm->width) : wf_b2i_const(0u);
+    const uint32_t from = pm->imm32 == WF_X86_CVTSS2SI ? 4u : pm->dst_reg == BUSTER_WF_B2_REG_NONE ? 8u : pm->width;
+    const WfB2iVal a = pm->src0_reg != BUSTER_WF_B2_REG_NONE ? wf_b2i_reg(m, pm->src0_reg, from) : wf_b2i_const(0u);
     const WfB2iVal b = pm->src1_reg != BUSTER_WF_B2_REG_NONE ? wf_b2i_reg(m, pm->src1_reg, pm->width) : wf_b2i_const(0u);
     if (pm->dst_reg != BUSTER_WF_B2_REG_NONE)
     {
@@ -3226,7 +3227,11 @@ static void wf_b2i_step(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t row)
         case WF_MOP2_RET: wf_b2i_ret_op(m, pm); break;
         case WF_MOP2_UD2: wf_b2i_fail(m, WF_INTERP_ERR_UNREACHABLE, "undefined instruction"); break;
         case WF_MOP2_INLINE_ASM:
-            break; // the empty template
+            if (pm->imm32 == WF_X86_HLT)
+            {
+                wf_b2i_fail(m, WF_INTERP_ERR_ABORT, "executed hlt");
+            }
+            break;
         case WF_MOP2_VEC: wf_b2i_vec_op(m, pm); break;
         case WF_MOP2_MASK_IN: wf_b2i_mask_in(m, pm); break;
         // K-RA turns the first into moves. No B1 unit makes the others.
