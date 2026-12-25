@@ -509,7 +509,7 @@ ordinary, held-back and recursive functions.
 
 ## Tests
 
-Slice 1 brings all of them but the typed trace, and changes nothing under `src/`. What is wrong today is listed by name
+Slice 1 brings all of them but the values, and changes nothing under `src/`. What is wrong today is listed by name
 and cause, and a test fails when any of it changes.
 
 - **Lost errors** (`wf_gates --fixture errors`): the 495 errors that `buster-wf-cc` finds in the record's units, through
@@ -534,6 +534,12 @@ and cause, and a test fails when any of it changes.
   result is looked at in 128 bits, together with what a division by an `unsigned` and an `unsigned long` makes of it, so a
   wrong type shows for every value ([how](commands/wavefront-checks.md#types-and-constant-expressions-wf_sema-4961)). For
   whole programs, the objects stay the same from slice to slice, and `equiv` compares each function with clang's code.
+- **The IR's operations without a front end:** `wf_opt_b2_test --exec` generates functions in the IR, and compares their
+  operations and their native code with the IR's interpreter
+  ([how](commands/wavefront-optimizer.md#running-b2s-operations-5833)). The functions of `c_wavefront_opt_ops.c` stand
+  between that and the reader, and only the values above check them. C promotes integers of 8 and 16 bits, so it never asks
+  them for arithmetic below 32 bits, and the IR's verifier refuses some of that. A front end that has such arithmetic
+  widens it, and brings tests for it.
 - **Conversions,** in [`wf_sema`](https://github.com/buster14a/buster/pull/6200): every scalar type in every place where
   C converts a value at run time, against frozen answers of clang and gcc. The record's matrix has 43,474 such cells. At
   `9dd989d` `buster-wf-cc` got 436 of them wrong, 124 of those by #6060 and #6181, which are fixed since.
