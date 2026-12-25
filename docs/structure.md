@@ -5,9 +5,11 @@ This is a design. [#6265](https://github.com/buster14a/buster/issues/6265) track
 [the CI guide](ci.md) and [the wavefront guide](commands/wavefront.md) describe what there is today, and each step
 changes the guides about its subject.
 
-**Status.** Of the first step, two parts are built: `same-code` ([guide](commands/same-code.md)) and the inventory's
-check ([guide](commands/ci.md#the-inventory)). [Modules](modules.md) says which modules there will be, and what each has
-and may use. [The steps](#the-steps) come one at a time, one pull request each, and the first in several.
+**Status.** The first step, Mod 1, is built: `same-code` ([guide](commands/same-code.md)), the inventory and its check
+([guide](commands/ci.md#the-inventory)), the linker's comparison ([guide](commands/linker-comparison.md)), the check
+that the comparisons can build an old revision ([guide](commands/wavefront-timing.md)), and the comparison of build
+times ([guide](commands/build.md#comparing-build-times)). [Modules](modules.md) says which modules there will be, and
+what each has and may use. [The steps](#the-steps) come one at a time, one pull request each.
 
 **What is measured and what is planned.** Counts of files are from `main` at `a4b4b48f`. Counts of copied helpers and
 all build times are from December 23, 2026, the times on a container with 4 CPUs ([Evidence](#evidence)). What a step
@@ -428,14 +430,19 @@ Each of these runs the whole inventory that applies to it.
 Clean Develop, clean Release and four edits are timed on the 9700X with one toolchain. **Each step is compared with its
 own parent,** so that other people's changes don't count.
 
-- **The edits are the same on both sides.** Mod 1 stores each as a patch for today's tree, and Mod 2's map says where it
-  goes later: a new declaration in `src/buster/base.h`, which compiler and linker share (later in `system.h`, which is
-  precompiled, so nearly everything follows), one beside the arena's in `lane.c` (later `arena.h`), and a changed
-  function in `import.c` and in `c_wavefront_lower.c`.
-- **Five rounds of base, head, head, base.** A round's ratio is head's two times over base's two, and its noise is the
-  difference of base's two times over their mean. Head is slower if the median ratio is above 1 by more than the median
-  noise, in wall time or CPU time. With noise above 2%, ten rounds run, and a result that stays that noisy counts as
-  slower.
+- **`wf_bench --build-times` does it** ([guide](commands/build.md#comparing-build-times)), with the C compiler's
+  hand-written commands beside `build.sh` until Mod 5.
+- **The edits are the same on both sides.** The command has each as a text of today's tree and what replaces it, and Mod
+  2's map says where it goes later: a new declaration in `src/buster/base.h`, which compiler and linker share (later in
+  `system.h`, which is precompiled, so nearly everything follows), one beside the arena's in `lane.c` (later `arena.h`),
+  and a changed function in `import.c` and in `c_wavefront_lower.c`.
+- **Rounds of base, head, head, base,** and every other one the other way around. A round's ratio is head's two times over
+  base's two. A build passes if the 95% interval of the rounds' mean ratio ends at +1% or below, in wall time and in CPU
+  time, and is slower if it begins above that. Anything else gets five more rounds, up to 15. What is undecided then
+  doesn't pass, and goes to the owner with its numbers.
+- **The first rule was another one:** slower by more than the median noise of five rounds. It called two equal trees
+  slower ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/build-times-baseline-6269-2026-12-25)).
+  With twelve times in each comparison it would have done so in more than half of them.
 - **Small losses that hide in each step's noise could still add up:** eleven of 0.5% make 5.6%. So there are two
   checkpoints, after Mod 5 and after Mod 10, each on one day with one toolchain. They time the current tree and the
   tree from just before Mod 2 on the same programs, and each step's commit beside its parent.
