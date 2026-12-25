@@ -8647,6 +8647,7 @@ static WfVal wf_leaf_slow(WfEngine* eng, uint32_t tok_i, uint8_t scratch_reg)
                                 sym_idx = wf_add_sym_id(eng, d, SHN_UNDEF, 0u, 0u, STB_GLOBAL, STT_NOTYPE);
                                 wf_set_ident_sym_idx(eng, d, sym_idx);
                             }
+                            eng->outside_fns += eng->syms[sym_idx].shndx == SHN_UNDEF ? 1u : 0u;
                             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_RIP, 3u, scratch_reg, 0u, 0u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)sym_idx));
                             result = wf_val_pack(scratch_reg, 0u, wf_ty_fnptr_fn_bind_cold(eng, d, b), 0);
                             done = true;
@@ -14394,6 +14395,7 @@ static WfVal wf_leaf_warm(WfEngine* eng, uint32_t p, uint8_t sv)
         wf_em_raw(eng, WF_MOP_LEA_RIP | (3u << 6) | ((uint32_t)sv << 8) | (BUSTER_WF_MOP_FLAG_RELOC << 20), sym_idx);
         if (bk == WF_SYM_FUNC)
         {
+            eng->outside_fns += eng->syms[sym_idx].shndx == SHN_UNDEF ? 1u : 0u;
             result = wf_val_pack(sv, 0u, wf_ty_fnptr_fn_bind_cold(eng, id, bv), 0);
         }
         else

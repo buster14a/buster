@@ -400,6 +400,10 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   (local-exec). Another's distance from the thread pointer is read from the global offset table (`@gottpoff`, initial-exec)
   into the register that the operation fills, one that the function doesn't use, or one that is pushed and popped around it.
   Nothing it adds changes a flag. A unit without thread-local objects skips the pass.
+- **Functions and weak objects from outside (#6106):** no memory operand names one (`BUSTER_WF_IR_SYM_ADDRESS_FIRST`,
+  `wf_b2_soa_may_name`). K-Match leaves the address in a register, by an `lea` that the object writer can turn into a load
+  ([addresses from outside](wavefront-codegen.md#addresses-from-outside-the-unit-6106)). `WfOptB2Work.syms` has the module's
+  symbols for that; without them any symbol may be in an operand. A binary dump keeps the flag, the IR's text doesn't.
 - **Instructions that C has no operator for (#5994)** are three IR operations, `x86.un`, `x86.bin` and `x86.sys`, whose
   `enum WfOptX86` says which. The scans, counts and swaps, `bzhi` and the prefetches are one machine operation with registers
   like any other (`WF_MOP2_X86`). `cpuid`, `xgetbv` and `cmpxchg16b`, whose registers are fixed, have their operands and
@@ -486,7 +490,8 @@ division by zero, one that overflows, and a shift past the width stay as they ar
 - `tests/wavefront/opt_exec/thread_local.c`: ten types of thread-local object, loaded, stored, stepped, compared, converted
   and pointed to in this unit, another one and a shared library, and the places where an access has no spare register or lies
   beside a comparison, a jump table, stack arguments or `alloca`. It runs in three threads, linked by `buster-ld` and by
-  clang's linker with `-no-pie` and `-pie`.
+  clang's linker with `-no-pie` and `-pie`. With `-DWEAK` the objects are ordinary ones and those from outside weak (#6106),
+  which puts each of these accesses through a register that holds the address.
 - The value fixture `x86_builtins.c` (#5994) runs its operations with more values alive than there are registers.
   `__builtin_prefetch`'s four hints and the lock of `cmpxchg16b`, which output can't show or shows by luck, are read back from
   the object.
