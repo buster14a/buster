@@ -122,7 +122,7 @@ static void b2x_twin_operands(B2xTwin* t, uint32_t i, WfOptInst* to, uint32_t* c
     else
     {
         const bool optional = from->op == WF_IR_OP_RET || from->op == WF_IR_OP_ALLOCA || from->op == WF_IR_OP_CALL_IND;
-        const bool calls = from->op == WF_IR_OP_CALL || from->op == WF_IR_OP_CALL_IND || from->op == WF_IR_OP_CALL_HELPER;
+        const bool calls = from->op == WF_IR_OP_CALL || from->op == WF_IR_OP_CALL_IND || from->op == WF_IR_OP_SYSCALL;
         const uint32_t count = optional ? 1u : calls ? 0u : wf_b2_ir_std_op_count(from->op);
         to->op0 = count > 0u ? b2x_twin_value(t, from->op0, b, i * 4u) : from->op0;
         to->op1 = count > 1u ? b2x_twin_value(t, from->op1, b, i * 4u + 1u) : from->op1;

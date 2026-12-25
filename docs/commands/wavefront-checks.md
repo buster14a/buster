@@ -1,6 +1,6 @@
 # Wavefront: checkers, generators and diagnostics
 
-What finds a wrong object or a missing diagnostic: `wf_objcheck`, `wf_equiv`, `wf_gen`, `wf_calls`, `wf_sema`, `wf_fuzz`, the fixture
+What finds a wrong object or a missing diagnostic: `wf_objcheck`, `wf_equiv`, `wf_number_test`, `wf_gen`, `wf_calls`, `wf_sema`, `wf_fuzz`, the fixture
 suites and the diagnostic pairs. Part of [the wavefront guide](wavefront.md), which has the tools, the builds and the gates.
 
 ## The object checker (`wf_objcheck`, #5837)
@@ -191,6 +191,39 @@ objects of which most must be refused, clang's report of a frame, pairs of symbo
 instruction against the processor, and that a run fails for each planted fault in its results and its input files. With C
 files, it tests all forms of their code, too. A change to a rule needs a pair that only the old or the new rule gets wrong.
 
+## Floating constants (`wf_number_test`, #6274)
+
+`c_wavefront_number.c` computes the engine's floating constants in integer code, so that every host writes the same object
+([the rules](../c-types-and-constants.md#what-the-target-and-the-host-decide)). `wf_number_test` compares it with the
+processor, libgcc and glibc:
+
+```sh
+clang -O2 -Wall -Wextra -Werror -Isrc tools/wavefront/wf_number_test.c -lm -o build/wf_number_test
+./build/wf_number_test           # 21 million results in 5 s; --print shows their hash
+```
+
+- **What it compares, bit for bit:** `+ - * /`, fused multiply-add, comparisons, conversions between the four formats and with
+  integers of 8 to 128 bits, literals and where they end, the spelling of a `long double`, complex `*` and `/`, and an object's
+  bytes. The inputs come from a fixed seed: each edge of a format with every other, random values close enough to cancel or to
+  tie, and the exact decimal digits of the middle between two values.
+- **NaNs** follow the design's rules, since x86's own are negative.
+- **The environment doesn't count:** the integer code gives the same results in the other rounding modes, with FTZ and DAZ,
+  and with x87 at 53 bits. Each environment first has to show in the host's own arithmetic.
+- **On another host** nothing there computes x87's format, so the results only need the frozen hash. A change to it is a
+  change of what the compiler writes.
+- **glibc isn't always right:** 2.39's `strtof("0x1.000001p-150")` is 0, where clang and gcc have the least `float`.
+
+**The gate.** `wf_gates --only number` runs it as it is, and once under UBSan. Then it builds
+both drivers with a `long double` of 64 bits, and checks that their objects ask for none of libgcc's routines for
+the wide formats, and that no driver's object has an instruction that loads MXCSR or x87's control word. They have to write the
+same objects as the drivers do for the `objcheck` gate's units, SQLite's shell and the RAD Debugger's five programs, all compiled
+with one fixed `__DATE__` and `__TIME__`. Every unit's two objects must be there and be equal, and the gate then changes one
+object and removes it, which the comparison has to notice. It takes 11 s in a 4-CPU container beside the builds, and runs in the
+merge queue and in full runs, on the item `t1`.
+
+The interpreters' `long double`, which is x87's at run time with x87's NaNs, is compared with the processor by
+`wf_opt_test --ir`. What clang folds is the value fixtures' part: `float_once.c`, `complex_fold.c`, `nan_fold.c`.
+
 ## Generated expressions and initializers (`wf_gen`, #5638)
 
 `tools/wavefront/wf_gen.c` draws small C programs in the lowerer's own problem areas and compares `buster-wf-cc`, or any other
@@ -279,7 +312,7 @@ Not covered: `_Float16`, which buster doesn't have, types whose `typedef` change
 
 `wf_gates --fixture SUITE BUSTER_WF_CC [CLANG [EXTRA]]`, from the repository's root, runs one suite of
 `tests/wavefront` alone: `pragma`, `cond`, `attributes` (EXTRA: a `buster-ld`), `diag` (EXTRA: the pairs' report),
-`required`, `pptok`, `sema` (EXTRA: the driver's level), `values`, `errors`, `names` or `references` (EXTRA: a `buster-wf-opt`), or `preamble`, `options` or `driver`
+`required`, `pptok`, `sema` (EXTRA: the driver's level), `values`, `errors`, `names` or `references` (EXTRA: a `buster-wf-opt`), `outside` (EXTRA: the driver's level), or `preamble`, `options` or `driver`
 (EXTRA: a `buster-wf`). They are in C, in `tools/wavefront/wf_gates_fixtures.c`, `wf_gates_errors.c` and `wf_gates_driver.c` ([#5992](https://github.com/buster14a/buster/issues/5992)); the `self` gate starts each as a process of its own. A suite
 reads symbols and sections from the ELF files itself, takes a crash or a timeout as a failure, never as a refusal, and goes on
 after a failed step, so that one run reports every failure. A one-line unit is an entry in the suite's table there.
@@ -318,8 +351,8 @@ such as `cc accepts, opt accepts, #5564`. The suite fails when that changes, so 
 Such a unit isn't qualified: the suite prints what each run did, and the `self` gate repeats it. It still fails if a driver
 refuses one or runs out of time. The judge (`wf_er_verdict`) has a test of its own, which every run does first.
 
-**Qualifiers** are in `wf_opt_b1_test`'s `[qualifiers]` suite: 100 accesses to `volatile` and `_Atomic` objects, by the width,
-`volatile` and memory order that B1 gives them. 20 rows say what it makes instead today (#6229, #6230).
+**Qualifiers** are in `wf_opt_b1_test`'s `[qualifiers]` suite: 115 accesses to `volatile` and `_Atomic` objects, by the width,
+`volatile` and memory order that B1 gives them. 18 rows say what it makes instead today (#6229).
 
 ## C17 fuzzer (`tools/wavefront/wf_fuzz.c`)
 
@@ -524,6 +557,27 @@ unless its size stands behind it, as in `5 (8 bytes)`: an object of the wrong si
 - **Every program runs twice,** with its stack in another place the second time. If the answers differ, as an address does or
   what was left in memory, the answer is `unsteady`, also where the first one was right. `--refresh` runs the compilers'
   programs twice too, and freezes no such answer.
+
+## Constant values (`wf_opt_test --const`, #6202)
+
+`wf_sema` asks whether a driver gives a form's value in a place. `tools/wavefront/wf_const_test.c`, a part of `wf_opt_test`,
+asks the functions of `c_wavefront_constant.c` themselves, without a reader of C in front of them. What they compute floating
+values with has [a test of its own](#floating-constants-wf_number_test-6274).
+
+- **`wf_opt_test --const tests/wavefront/constants`** takes a tenth of a second. The `opt` gate runs it, and the `san` gate runs
+  its sanitizer build:
+  - `operators.tsv` has a checksum of clang's results, their type and every bit, for each operator, left type and right type:
+    6,962 cells, each over all pairs of up to 11 values: 0, 1, -1 and the extremes, a count out of range, the least subnormal
+    value, infinity, and NaNs of either sign with a payload. The 21 types are `_Bool` to `unsigned __int128`, the four floating and the three
+    complex ones. `--const-row CLANG OP LEFT RIGHT` prints a cell's pairs with both answers, and `--const-refresh CLANG DIR`
+    writes the file again (6 s).
+  - `forms.tsv` has 101 forms with the three facts that [the design](../c-types-and-constants.md#three-facts-about-a-constant)
+    gives them, beside clang's and gcc's answers, from its
+    [record](https://github.com/buster14a/buster-performance/tree/a3784fd26373068cbdfa66bbdc15c5c215d80855/docs/measurements/wavefront-type-constant-contracts-2026-12-23).
+  - Addresses: which subobject one designates after steps, members and casts, weak symbols, and label differences.
+- **`wf_opt_test --const-random CLANG COUNT SEED`** makes random expressions and asks clang whether each has a value, is accepted
+  and is ISO C, and for its value and type. The `opt` gate runs 10,000. It doesn't compare what C17 decides against clang, and
+  fails if clang gives one answer to everything.
 
 ## C17 diagnostic pairs (#5636)
 

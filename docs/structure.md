@@ -133,7 +133,7 @@ runs again on the newest `main` just before a merge, and an open branch runs it 
 **The file of a one-file build**, in this order:
 
 1. What clang refuses inside the pragma: `system.h`, the vector headers behind `isa.h`, `<cpuid.h>`, the sanitizers'
-   headers, and each declaration of something that the program doesn't define, such as `strtof128` and the link script's
+   headers, and each declaration of something that the program doesn't define, such as the link script's
    `buster_start_probe`. What is declared weak goes away or stands here too, as `inflate_zlib` does with its file.
 2. The modules' headers, under
    `#pragma clang attribute push(__attribute__((internal_linkage)), apply_to = any(function, variable(is_global)))`.

@@ -37,7 +37,7 @@ outside tools/wavefront/wf_cc_start.c
 outside tools/dco/dco.c tools/wavefront/wf_driver.c tools/wavefront/wf_mops.c tools/wavefront/wf_opt_corpus.h tools/wavefront/wf_opt_b1_test.c \
         tools/wavefront/wf_opt_b2_test.c tools/wavefront/wf_opt_b2_exec.c tools/wavefront/wf_opt_b2_exec_cases.c \
         tools/wavefront/wf_opt_b2_exec_loops.c tools/wavefront/wf_opt_b2_exec_wide.c tools/wavefront/wf_opt_b2_exec_vec.c \
-        tools/wavefront/wf_opt_b2_exec_mask.c tools/wavefront/wf_opt_b2_exec_homes.c tools/wavefront/wf_opt_b2_faults.c \
+        tools/wavefront/wf_opt_b2_exec_mask.c tools/wavefront/wf_opt_b2_exec_mem.c tools/wavefront/wf_opt_b2_native_as.c tools/wavefront/wf_opt_b2_exec_homes.c tools/wavefront/wf_opt_b2_faults.c \
         tools/wavefront/wf_opt_b2_native.c tools/wavefront/wf_opt_finalize.c tools/wavefront/wf_opt_enc_test.c \
         tools/wavefront/wf_opt_enc_vec_cases.c tools/wavefront/wf_opt_objsem.c
 
@@ -102,8 +102,10 @@ module cxx_state   src/buster/compiler/cxx.h
 
 # ---------------------------------------------------------------------------------------------------------------------
 area compiler apart linker opt_state cxx_state
+module number      src/buster/compiler/c_wavefront_number.h src/buster/compiler/c_wavefront_number.c
 module engine      src/buster/compiler/c_wavefront_base.h
-module type
+module integer     src/buster/compiler/c_wavefront_integer.c
+module type        src/buster/compiler/c_wavefront_target.h src/buster/compiler/c_wavefront_type.c
 module predefs     src/buster/compiler/c_wavefront_predefs_baked.h
 module numeral
 module scan
@@ -112,6 +114,7 @@ module object
 module encode      src/buster/compiler/c_wavefront_encode.c
 module pp          src/buster/compiler/c_wavefront_pp.c
 module lex         src/buster/compiler/c_wavefront_lex.c
+module constant    src/buster/compiler/c_wavefront_constant.c
 module lower       src/buster/compiler/c_wavefront_lower.c src/buster/compiler/c_wavefront_c17_cold.c \
                    src/buster/compiler/c_wavefront_always_inline.c src/buster/compiler/c_wavefront_decl_phrase.c \
                    src/buster/compiler/c_wavefront_token_pairs.c src/buster/compiler/c_wavefront_walk_expr.c \
@@ -166,12 +169,12 @@ module entry       tools/wavefront/wf_cc.c tools/wavefront/wf_opt_cc.c tools/wav
 # The compiler's definitions that stand in another module's file today. A line goes when they have moved.
 # What stands in the shared header today and belongs to one module. What WfEngine holds by value has to stay in front of it, with
 # fields that belong to their owner.
-moves type         src/buster/compiler/c_wavefront_base.h wf_ty_* BUSTER_WF_TY_* BUSTER_WF_TYEX_* wf_tyex_* wf_param_* \
+moves type         src/buster/compiler/c_wavefront_base.h wf_ty_* BUSTER_WF_TY_* BUSTER_WF_TYEX_* wf_tyex_* WfType wf_type_* WfRank BUSTER_WF_RANK_MARKED wf_param_* \
                    BUSTER_WF_PARAM_* wf_count_* BUSTER_WF_FN_TYPE_MARK BUSTER_WF_VLA_UNKNOWN BUSTER_WF_FN_VM_LIST_SHIFT WfStructField WfLazyStruct \
                    BUSTER_WF_STRUCT_* BUSTER_WF_FIELD_EX_SHIFT BUSTER_WF_SIG_* BUSTER_WF_FN_SIG_EXT_CAP \
                    wf_fn_sig_* WfMemberCache WfMemberSet BUSTER_WF_MEMB_SHIFT BUSTER_WF_MEMB_SETS BUSTER_WF_MEMB_MASK wf_checked_size \
                    wf_array_dim BUSTER_WF_IDENT_TY_MASK BUSTER_WF_OBJ_LIMIT wf_pre_undo_fn_sig_cold wf_pre_undo_struct_cold wf_pre_undo_memb_cold
-moves numeral      src/buster/compiler/c_wavefront_base.h wf_ldouble_* wf_f64_literal_* WfFloatLitKind BUSTER_WF_MAX_I64_POOL BUSTER_WF_MAX_F64_POOL
+moves numeral      src/buster/compiler/c_wavefront_base.h wf_f64_literal_* WfFloatLitKind BUSTER_WF_MAX_I64_POOL BUSTER_WF_MAX_F64_POOL
 moves scan         src/buster/compiler/c_wavefront_base.h wf_lit_src_* wf_source_bom_len wf_tok_is_stray wf_is_control_stray wf_stray_reason
 moves intern       src/buster/compiler/c_wavefront_base.h WfSymKind wf_bind_sym WfT1* BUSTER_WF_T1* WfL2Set BUSTER_WF_L2_* \
                    BUSTER_WF_KW_COUNT BUSTER_WF_*_KW_ID BUSTER_WF_IDENT_VIS_SHIFT BUSTER_WF_IDENT_WEAK_BIT BUSTER_WF_IDENT_SRC_BIT wf_ident_* wf_tag_* \
@@ -185,7 +188,7 @@ moves encode       src/buster/compiler/c_wavefront_base.h WfReg WfCond WfMopOp B
                    wf_mop_pack WfBranchPatch BUSTER_WF_RAW_RELOC_LBL_BASE BUSTER_WF_LABEL_OFF_CAP BUSTER_WF_MAX_LABELS BUSTER_WF_MAX_PATCHES \
                    BUSTER_WF_FN_LABEL_ROOM
 moves pp           src/buster/compiler/c_wavefront_base.h wf_hdr_* wf_ino_hash wf_vfs_* wf_pp_bump_macro_ver wf_pp_set_mac_fast wf_pp_sync_mac_fast* \
-                   wf_pre_note_mat_macro_cold wf_pre_undo_undef_cold wf_note_snap_* wf_note_mac_* WfPpTok WfFlatTok WfCurDirBloom WfVfsEntry \
+                   wf_pre_keep_macro_text_cold wf_pre_undo_undef_cold wf_note_snap_* wf_note_mac_* WfPpTok WfFlatTok WfCurDirBloom WfVfsEntry \
                    BUSTER_WF_VFS_* BUSTER_WF_CUR_DIR_* BUSTER_WF_CF_* WfPpTmpl WfPlanDep BUSTER_WF_TMPL_* BUSTER_WF_BC_* wf_bc_make \
                    WfHdrCacheEntry WfHdrIncPoint WfHdrDep WfHdrSym WfHdrMacEff WfHdrGuardEff WfHdrI64Lit WfHdrF64Lit WfHdrVariant WfHdrInoSlot \
                    WfHdrRecorder WfHdrReplayPool BUSTER_WF_HR_* WfCondItem WfCondGuard WfCondHeader WfBatchTok WfBatchDep \
@@ -209,16 +212,20 @@ moves trace        src/buster/compiler/c_wavefront_base.h WfRecFileHeader WfRecS
 moves engine       src/buster/compiler/c_wavefront_base.h BUSTER_WF_TYEX_DEEP_CAP BUSTER_WF_TYEX_FAR_CAP BUSTER_WF_SIG_INLINE_PARAMS \
                    BUSTER_WF_SIG_PLAN_MAX_PARAMS BUSTER_WF_CTRL_STEP_BITS
 
-moves numeral      src/buster/compiler/c_wavefront_lex.c wf_parse_int_* wf_parse_double wf_parse_float_* wf_imaginary_suffix wf_pp_number_is_imaginary \
+moves numeral      src/buster/compiler/c_wavefront_lex.c wf_parse_int_* wf_parse_short_double wf_parse_float_* wf_imaginary_suffix wf_pp_number_is_imaginary \
                    wf_f128_lit_put_cold wf_float_suffix_is_f128 wf_num_* WfNum* wf_diagnose_numeric_cold wf_hex_lut BUSTER_WF_FLOAT_SPELLING_MAX
 moves scan         src/buster/compiler/c_wavefront_lex.c wf_char3_mid_lut wf_iota64 wf_ident_char_lut wf_nl_tail_lut wf_newline_maybe_escaped \
                    wf_newline_escaped wf_after_splices wf_lex_to_hash_cold wf_skip_hash_after_splice_cold wf_skip_hash_class wf_skip_hash_line_start \
                    wf_spl_cls wf_spl_len wf_spl_has_blank wf_spl_skip wf_spl_skip_back wf_spl_literal wf_star_or_newline wf_comment_spliced_star_cold \
                    wf_escaped_mask_fast wf_pp_skip_ws wf_skip_events wf_pp_tail_is_ws_or_comment wf_if_ws_run_end wf_if_ident_end \
                    wf_pp_line_ends wf_pp_name_starts_cold wf_pp_params_check_cold wf_skip_hash_gap_cold \
-                   wf_line_has_unclosed_bc* wf_tail_mask_* wf_skip_htab_simd16 wf_num_is_lazy_non_int_slow wf_classify_define_le64 \
+                   wf_line_has_unclosed_bc* wf_tile_word_end wf_is_word_byte wf_tail_mask_* wf_skip_htab_simd16 wf_num_is_lazy_non_int_slow wf_classify_define_le64 \
                    wf_scan_string* wf_punct_tok_len wf_char_* wf_scan_char* WfSkipLine WfSplLiteral WfCharConst \
                    BUSTER_WF_SKIP_LINE_AT BUSTER_WF_DEF_* BUSTER_WF_SPL_* BUSTER_WF_CHAR_*
+moves type         src/buster/compiler/c_wavefront_constant.c wf_type_*
+moves number       src/buster/compiler/c_wavefront_constant.c wf_real_*
+moves type         src/buster/compiler/c_wavefront_lower.c wf_type_pointee_size
+moves type         src/buster/compiler/c_wavefront_c17_cold.c wf_ty_deref_ext
 moves scan         src/buster/compiler/c_wavefront_lower.c wf_ucn_hex wf_utf8_put wf_esc_* wf_unescape_ucn_narrow_cold wf_unescape_str_cold \
                    wf_unescape_wide_cold BUSTER_WF_ESC_RANGE_*
 moves intern       src/buster/compiler/c_wavefront_lex.c wf_parse_int_slow_ext
@@ -226,12 +233,12 @@ moves intern       src/buster/compiler/c_wavefront.c wf_grow_ident_tables_cold w
 moves pp           src/buster/compiler/c_wavefront.c wf_grow_macro_tables_cold wf_grow_pp_* wf_materialize_baked_pp_cold
 moves pp           src/buster/compiler/c_wavefront_intern.c wf_id_needs_dyn_line wf_lookup_ident_bloom_hit* wf_pre_note_* wf_is_macro_defined* wf_try_get_macro_int_exact \
                    wf_define_* wf_def_* wf_register_define* wf_unregister_define
-moves pp           src/buster/compiler/c_wavefront_lex.c wf_hdr_guard_note_cold
+moves pp           src/buster/compiler/c_wavefront_lex.c wf_hdr_guard_note_cold wf_pp_params_check_cold
 moves object       src/buster/compiler/c_wavefront.c wf_grow_relocs_cold wf_grow_data_relocs_cold wf_grow_syms_cold
 moves object       src/buster/compiler/c_wavefront_encode.c wf_elf_* wf_add_sym_id wf_data_reloc_* wf_add_data_reloc_cold wf_clear_data_reloc_cold \
                    wf_append_tls_relocs_cold wf_label_data_ahead wf_label_data_drop_cold wf_label_data_add_cold wf_fold_local_text_relocs \
                    wf_apply_*_weak_cold wf_eh_* WfEh* wf_extra_* WfExtra* wf_write_tdata_relas_cold wf_object_alias_target_cold \
-                   wf_check_fn_aligns_cold wf_fn_align_of_cold wf_build_elf BUSTER_WF_SH_* BUSTER_WF_DIRECT_SECTION_MIN \
+                   wf_check_fn_aligns_cold wf_fn_align_of_cold wf_outside_addresses_cold wf_build_elf BUSTER_WF_SH_* BUSTER_WF_DIRECT_SECTION_MIN \
                    BUSTER_WF_EH_* BUSTER_WF_EXTRA_* BUSTER_WF_MAX_EXTRA_SECS wf_name_has_prefix wf_sec_align
 moves encode       src/buster/compiler/c_wavefront.c wf_grow_patches_cold
 moves type         src/buster/compiler/c_wavefront.c wf_grow_fn_sigs_cold wf_grow_struct* wf_ensure_struct_cap
@@ -324,6 +331,7 @@ circle engine     trace      function   wf_census_note_ind_jmp_cold buster-wf
 circle engine     trace      function   wf_census_note_switch_table_cold buster-wf
 circle engine     trace      function   wf_perf_switch_cold buster-wf
 circle engine     trace      function   wf_rec_event_cold buster-wf
+circle type       lower      inline     wf_ensure_struct_parsed buster-wf-cc buster-wf-opt buster-wf-cxx buster-wf wf_opt_b1_test
 circle intern     pp         inline     wf_id_needs_dyn_line buster-wf-cc buster-wf-opt buster-wf-cxx buster-wf wf_opt_b1_test
 circle object     encode     function   wf_flush_and_patch_tile buster-wf-cc buster-wf-opt buster-wf-cxx buster-wf wf_opt_b1_test
 circle encode     trace      function   wf_census_drain_mops_cold buster-wf
@@ -428,6 +436,7 @@ hook   lower      capture    inline     wf_opt_name_changes buster-wf-opt wf_opt
 hook   lower      capture    inline     wf_opt_should_capture buster-wf-opt wf_opt_b1_test
 hook   lower      capture    inline     wf_opt_struct_completes buster-wf-opt wf_opt_b1_test
 hook   lower      capture    inline     wf_opt_struct_is_late buster-wf-opt wf_opt_b1_test
+hook   lower      b1         inline     wf_sink_stmt_value buster-wf-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptCtx.b1_lacks buster-wf-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptCtx.cur_decl_start buster-wf-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptCtx.id_atomic buster-wf-opt wf_opt_b1_test

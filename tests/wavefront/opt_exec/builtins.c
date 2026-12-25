@@ -208,6 +208,24 @@ static __attribute__((noinline)) void unevaluated(const void* p)
     printf("unevaluated %d %d %d %d %d %g %g %g %d %d %d %d %d %d\n", n, calls, c, s, (int)u, f, g, (double)h, b, v[1], (int)w[3], small[0], at == &w, half[1] == (*(const I16*)p)[1]);
 }
 
+// The builtins that call the library's memset, memcpy and memmove, which nothing declares here. The sizes aren't constants, and the memmove's
+// objects overlap.
+static __attribute__((noinline)) void memory(U8* to, const U8* from, unsigned long size)
+{
+    __builtin_memset(to, 0x5a, size + 9);
+    __builtin_memcpy(to + 1, from, size);
+    __builtin_memmove(to + 4, to + 1, size);
+}
+
+// The same with pointers, sizes and a value that have to be converted. The upper half of each size's register is no part of it.
+static __attribute__((noinline)) void converted(I16* to, const int* from, int size, short more, unsigned back, double value, int unused)
+{
+    __builtin_memset(to, value, more);
+    __builtin_memcpy(to, from, size);
+    __builtin_memmove((U8*)to + 3, to, back);
+    mix(&unused, 4);
+}
+
 static __attribute__((noinline)) void baseline(const void* p, const void* q, int count)
 {
     const I16 a = *(const I16*)p, b = *(const I16*)q;
@@ -346,6 +364,17 @@ int main(void)
         unevaluated(y);
         baseline(x, i % 5 == 0 ? x : y, counts[i & 7]);
         line(" baseline");
+        U8 copies[96];
+        fill(copies, 96, 0);
+        memory(copies, x, (unsigned long)i);
+        mix(copies, 96);
+        line("memory");
+        I16 lanes[6];
+        fill(lanes, 96, 0);
+        const U64 junk = state | 1ull << 63;
+        converted(lanes, (const int*)(const void*)x, (int)(junk << 32 | (U64)i), (short)(i + 11), (unsigned)(junk << 32 | (U64)i), 65.75 + i, i);
+        mix(lanes, 96);
+        line("converted");
         if (has_ssse3)
         {
             ssse3(x, y);
