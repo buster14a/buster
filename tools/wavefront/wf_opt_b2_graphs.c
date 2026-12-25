@@ -1,0 +1,462 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// B2's loops on control-flow graphs alone (#5620). wf_b2_sweep_loops finds a function's loops in one sweep over the block order, and
+// wf_b2_loops_by_dominators, which was there before, does it for any function. Included by wf_opt_b2_test.c.
+//   - b2g_agree: K-LiveDCE's block order, layout and depths are the ones that the dominators give, for a graph or a whole function.
+//   - b2g_check: the sweep's loops are what the definition of a loop gives, worked out here with sets of blocks as bits, and it refuses the
+//     graphs that have a cycle with two entries and no others.
+//   - The graphs: some by hand with the answers, every one of up to four blocks with up to two successors each, and larger ones at random.
+#pragma once
+
+#define BUSTER_B2G_BLOCKS 16u
+#define BUSTER_B2G_SUCCS 4u
+#define BUSTER_B2G_RANDOM 60000u
+
+// A function that is only blocks and edges, which is all that the block order reads.
+typedef struct B2Graph B2Graph;
+struct B2Graph
+{
+    WfOptFunc fn;
+    WfOptBlock blocks[BUSTER_B2G_BLOCKS];
+    uint32_t succs[BUSTER_B2G_BLOCKS * BUSTER_B2G_SUCCS];
+    uint32_t preds[BUSTER_B2G_BLOCKS * BUSTER_B2G_SUCCS];
+};
+
+// The successors of each block of a graph before it is made one.
+typedef struct B2GraphEdges B2GraphEdges;
+struct B2GraphEdges
+{
+    uint32_t blocks;
+    uint8_t count[BUSTER_B2G_BLOCKS];
+    uint8_t to[BUSTER_B2G_BLOCKS][BUSTER_B2G_SUCCS];
+};
+
+// How many graphs with a loop took each way.
+typedef struct B2GraphTally B2GraphTally;
+struct B2GraphTally
+{
+    uint32_t swept;
+    uint32_t flagged; // B1 calls the cycle irreducible, though the sweep would take it: a block that can't run leads into it
+    uint32_t refused; // B1 doesn't, but the sweep does: a cycle with two entries inside another one
+};
+
+// Makes G the graph of EDGES, with the flags that B1's analysis gives it.
+static bool b2g_make(WfOptIrArena* scratch, B2Graph* g, const B2GraphEdges* edges)
+{
+    memset(g, 0, sizeof(*g));
+    g->fn.blocks = g->blocks;
+    g->fn.succs = g->succs;
+    g->fn.preds = g->preds;
+    g->fn.block_count = edges->blocks;
+    for (uint32_t b = 0u; b < edges->blocks; b += 1u)
+    {
+        g->blocks[b].succ_off = g->fn.succ_count;
+        g->blocks[b].succ_count = edges->count[b];
+        g->blocks[b].dom_parent = UINT32_MAX;
+        for (uint32_t s = 0u; s < edges->count[b]; s += 1u)
+        {
+            g->succs[g->fn.succ_count] = edges->to[b][s];
+            g->fn.succ_count += 1u;
+        }
+    }
+    for (uint32_t b = 0u; b < edges->blocks; b += 1u)
+    {
+        g->blocks[b].pred_off = g->fn.pred_count;
+        for (uint32_t from = 0u; from < edges->blocks; from += 1u)
+        {
+            for (uint32_t s = 0u; s < edges->count[from]; s += 1u)
+            {
+                if (edges->to[from][s] == b)
+                {
+                    g->preds[g->fn.pred_count] = from;
+                    g->fn.pred_count += 1u;
+                }
+            }
+        }
+        g->blocks[b].pred_count = g->fn.pred_count - g->blocks[b].pred_off;
+    }
+    return wf_opt_analyze_cfg_fastpath(scratch, &g->fn);
+}
+
+// Whether FN's blocks get the order, places, depths and layout from wf_b2_compute_exact_loop_depth that the dominators give them.
+static bool b2g_agree(WfOptIrArena* scratch, const WfOptFunc* fn)
+{
+    const size_t saved = scratch->used;
+    const size_t nb = fn->block_count;
+    uint32_t* const slab = (uint32_t*)wf_opt_ir_arena_alloc(scratch, (nb + 1u) * 8u * sizeof(uint32_t), 64u);
+    uint32_t count = 0u;
+    bool ok = slab != NULL && wf_b2_compute_rpo(scratch, fn, slab, slab + nb, &count);
+    if (ok)
+    {
+        // Four columns for each: order, places, depths, layout. Dead blocks have a place that is none, and no depth.
+        uint32_t* const ours = slab;
+        uint32_t* const theirs = slab + nb * 4u;
+        memcpy(theirs, ours, nb * 2u * sizeof(uint32_t));
+        memset(ours + nb * 2u, 0xAA, nb * 2u * sizeof(uint32_t));
+        memset(theirs + nb * 2u, 0xAA, nb * 2u * sizeof(uint32_t));
+        ok = wf_b2_compute_exact_loop_depth(scratch, fn, ours, ours + nb, count, ours + nb * 2u, ours + nb * 3u) &&
+             wf_b2_loops_by_dominators(scratch, fn, theirs, theirs + nb, count, theirs + nb * 2u, theirs + nb * 3u) &&
+             memcmp(ours, theirs, count * sizeof(uint32_t)) == 0 && memcmp(ours + nb, theirs + nb, nb * 2u * sizeof(uint32_t)) == 0 &&
+             memcmp(ours + nb * 3u, theirs + nb * 3u, count * sizeof(uint32_t)) == 0;
+    }
+    scratch->used = saved;
+    return ok;
+}
+
+// The blocks that can run if none may go through block WITHOUT.
+static uint32_t b2g_reach(const uint32_t* succs, uint32_t without)
+{
+    const uint32_t closed = UINT32_C(1) << without;
+    uint32_t seen = 1u & ~closed;
+    for (uint32_t todo = seen; todo != 0u;)
+    {
+        const uint32_t next = succs[__builtin_ctz(todo)] & ~(seen | closed);
+        todo = (todo & (todo - 1u)) | next;
+        seen |= next;
+    }
+    return seen;
+}
+
+// Whether the sweep finds in G the loops that G has. *LOOPS is whether there are any, and *ENTRIES whether each has one entry.
+static bool b2g_check(WfOptIrArena* scratch, const B2Graph* g, bool* loops, bool* entries)
+{
+    const uint32_t nb = g->fn.block_count;
+    uint32_t order[BUSTER_B2G_BLOCKS];
+    uint32_t place[BUSTER_B2G_BLOCKS];
+    uint32_t inner[BUSTER_B2G_BLOCKS + 1u];
+    uint32_t parent[BUSTER_B2G_BLOCKS + 2u] = { 0u };
+    uint32_t count[BUSTER_B2G_BLOCKS + 2u] = { 0u };
+    uint32_t succs[BUSTER_B2G_BLOCKS] = { 0u };
+    uint32_t preds[BUSTER_B2G_BLOCKS] = { 0u };
+    uint32_t loop[BUSTER_B2G_BLOCKS] = { 0u }; // the blocks of each header's loop, 0 for any other block
+    uint32_t live = 0u;
+    bool ok = wf_b2_compute_rpo(scratch, &g->fn, order, place, &live);
+    for (uint32_t ri = 0u; ri < live && ok; ri += 1u)
+    {
+        const WfOptBlock* const blk = &g->blocks[order[ri]];
+        for (uint32_t s = 0u; s < blk->succ_count; s += 1u)
+        {
+            const uint32_t to = g->succs[blk->succ_off + s];
+            succs[order[ri]] |= UINT32_C(1) << to;
+            preds[to] |= UINT32_C(1) << order[ri];
+        }
+    }
+    *loops = false;
+    *entries = true;
+    for (uint32_t h = 0u; h < nb && ok; h += 1u)
+    {
+        uint32_t latches = 0u;
+        for (uint32_t from = preds[h]; from != 0u; from &= from - 1u)
+        {
+            const uint32_t b = (uint32_t)__builtin_ctz(from);
+            latches |= place[h] <= place[b] ? UINT32_C(1) << b : 0u;
+        }
+        *loops = *loops || latches != 0u;
+        *entries = *entries && (latches & b2g_reach(succs, h)) == 0u;
+        loop[h] = latches != 0u ? latches | UINT32_C(1) << h : 0u;
+        for (uint32_t todo = latches & ~(UINT32_C(1) << h); todo != 0u;)
+        {
+            const uint32_t next = preds[__builtin_ctz(todo)] & ~loop[h];
+            todo = (todo & (todo - 1u)) | next;
+            loop[h] |= next;
+        }
+    }
+    if (ok && g->fn.succ_count != 0u)
+    {
+        ok = wf_b2_sweep_loops(&g->fn, order, place, live, inner, parent, count) == *entries;
+    }
+    for (uint32_t ri = 0u; ri < live && ok && *entries && g->fn.succ_count != 0u; ri += 1u)
+    {
+        uint32_t deepest = 0u;
+        uint32_t around = 0u;
+        for (uint32_t h = 0u; h < nb; h += 1u)
+        {
+            const uint32_t number = (loop[h] >> order[ri] & 1u) != 0u ? place[h] + 1u : 0u;
+            deepest = number > deepest ? number : deepest;
+            around = number > around && h != order[ri] ? number : around;
+        }
+        ok = inner[ri] == deepest;
+        if (ok && loop[order[ri]] != 0u)
+        {
+            ok = parent[ri + 1u] == around && count[ri + 1u] == (uint32_t)__builtin_popcount(loop[order[ri]]);
+        }
+    }
+    return ok;
+}
+
+// Checks the graph of EDGES both ways, counts it, and prints it if one fails.
+static bool b2g_try(WfOptIrArena* scratch, const B2GraphEdges* edges, B2GraphTally* tally)
+{
+    B2Graph g;
+    bool loops = false;
+    bool entries = false;
+    const bool made = b2g_make(scratch, &g, edges);
+    const bool agree = made && ((g.fn.flags & BUSTER_WF_IR_FN_ACYCLIC) != 0u || b2g_agree(scratch, &g.fn));
+    const bool ok = agree && b2g_check(scratch, &g, &loops, &entries);
+    if (ok && loops)
+    {
+        const bool flagged = (g.fn.flags & BUSTER_WF_IR_FN_HAS_IRREDUCIBLE) != 0u;
+        tally->swept += !flagged && entries ? 1u : 0u;
+        tally->flagged += flagged && entries ? 1u : 0u;
+        tally->refused += !flagged && !entries ? 1u : 0u;
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [loops of graphs]: %s:", !made ? "no memory" : !agree ? "another order or depth than by dominators" : "other loops than there are");
+        for (uint32_t b = 0u; b < edges->blocks; b += 1u)
+        {
+            fprintf(stderr, " bb%u ->", b);
+            for (uint32_t s = 0u; s < edges->count[b]; s += 1u)
+            {
+                fprintf(stderr, " %u", edges->to[b][s]);
+            }
+        }
+        fprintf(stderr, "\n");
+    }
+    return ok;
+}
+
+static uint32_t b2g_random(uint64_t* state, uint32_t below)
+{
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    return (uint32_t)((*state >> 32) % below);
+}
+
+// A graph of up to 12 blocks whose loops have one entry each: every such graph comes of a single block by giving a block an edge to
+// itself and by splitting one in two, where the second part gets some of the edges out. Then the blocks change their numbers, and some
+// graphs get one more edge, which may be a second entry, or a block that can't run.
+static void b2g_grow(uint64_t* state, B2GraphEdges* edges)
+{
+    B2GraphEdges e;
+    memset(&e, 0, sizeof(e));
+    e.blocks = 1u;
+    const uint32_t wanted = 5u + b2g_random(state, 7u);
+    while (e.blocks < wanted)
+    {
+        const uint32_t b = b2g_random(state, e.blocks);
+        if (b2g_random(state, 3u) == 0u)
+        {
+            if (e.count[b] < BUSTER_B2G_SUCCS)
+            {
+                e.to[b][e.count[b]] = (uint8_t)b;
+                e.count[b] = (uint8_t)(e.count[b] + 1u);
+            }
+        }
+        else
+        {
+            const uint32_t half = e.blocks;
+            uint32_t kept = 0u;
+            for (uint32_t s = 0u; s < e.count[b]; s += 1u)
+            {
+                const uint8_t to = e.to[b][s];
+                const uint32_t way = b2g_random(state, 4u);
+                const bool keep = (way == 0u || way == 3u) && kept + 1u < BUSTER_B2G_SUCCS;
+                if (!keep || way == 3u)
+                {
+                    e.to[half][e.count[half]] = to;
+                    e.count[half] = (uint8_t)(e.count[half] + 1u);
+                }
+                if (keep)
+                {
+                    e.to[b][kept] = to;
+                    kept += 1u;
+                }
+            }
+            e.to[b][kept] = (uint8_t)half;
+            e.count[b] = (uint8_t)(kept + 1u);
+            e.blocks += 1u;
+        }
+    }
+    if (b2g_random(state, 2u) == 0u)
+    {
+        const uint32_t b = b2g_random(state, e.blocks);
+        if (e.count[b] < BUSTER_B2G_SUCCS)
+        {
+            e.to[b][e.count[b]] = (uint8_t)b2g_random(state, e.blocks);
+            e.count[b] = (uint8_t)(e.count[b] + 1u);
+        }
+    }
+    if (b2g_random(state, 4u) == 0u)
+    {
+        e.count[e.blocks] = (uint8_t)(1u + b2g_random(state, 2u));
+        e.to[e.blocks][0] = (uint8_t)b2g_random(state, e.blocks);
+        e.to[e.blocks][1] = (uint8_t)b2g_random(state, e.blocks);
+        e.blocks += 1u;
+    }
+    uint8_t number[BUSTER_B2G_BLOCKS];
+    for (uint32_t b = 0u; b < e.blocks; b += 1u)
+    {
+        const uint32_t other = b > 1u ? 1u + b2g_random(state, b) : b;
+        number[b] = number[other];
+        number[other] = (uint8_t)b;
+    }
+    memset(edges, 0, sizeof(*edges));
+    edges->blocks = e.blocks;
+    for (uint32_t b = 0u; b < e.blocks; b += 1u)
+    {
+        edges->count[number[b]] = e.count[b];
+        for (uint32_t s = 0u; s < e.count[b]; s += 1u)
+        {
+            edges->to[number[b]][s] = number[e.to[b][s]];
+        }
+    }
+}
+
+// The graphs by hand. EDGES has each block's successors as digits, a slash between two blocks. ORDER and DEPTHS are K-RA's order and the
+// depth of each block, a digit for each, and WAY is 's' if the sweep finds the loops, 'f' if B1's flag keeps it from trying and 'r' if it refuses.
+typedef struct B2GraphCase B2GraphCase;
+struct B2GraphCase
+{
+    const char* what;
+    const char* edges;
+    const char* order;
+    const char* depths;
+    char way;
+};
+
+static const B2GraphCase b2g_cases[] = {
+    { "two loops in a row", "1/23/1/45/3/", "012345", "011110", 's' },
+    { "a loop straight in front of another's header", "1/12/23/", "0123", "0110", 's' },
+    { "a loop in a loop, with a block in front of its header", "1/2/3/34/15/", "012345", "011210", 's' },
+    { "a loop in a loop, both with their headers next to each other", "1/2/23/14/", "01234", "01210", 's' },
+    { "a jump to itself", "1/12/", "012", "010", 's' },
+    { "three jumps back to one header", "1/25/34/1/16/1/", "0152436", "0111110", 's' },
+    { "a way out of two loops at once", "1/25/34/25/1/", "012345", "012210", 's' },
+    { "a loop without an end", "1/2/1", "012", "011", 's' },
+    { "a loop at the entry", "1/02/", "012", "110", 's' },
+    { "the entry jumps to itself", "01/", "01", "10", 's' },
+    { "a switch in a loop", "1/2345/1/1/1/", "014325", "011110", 's' },
+    { "a switch from which each way is a loop's", "1/2/3/4123/", "01234", "01230", 's' },
+    { "the inner loop tells of both around it, the outer one last", "1/2/3/45/31/32", "012354", "012333", 's' },
+    { "the inner loop tells of both around it, the outer one first", "1/2/3/54/31/32", "012345", "012333", 's' },
+    { "one block that jumps back to three headers", "1/2/3/4/3125/", "012345", "012330", 's' },
+    { "a cycle with two entries", "12/2/13/", "0123", "0110", 'f' },
+    { "a jump into a loop", "13/2/3/14/", "01234", "01110", 'f' },
+    { "a loop around a cycle with two entries", "1/26/34/4/35/1/", "0123456", "0111110", 'r' },
+    { "a loop that a dead block jumps into", "1/23/1//2", "0132", "01100", 'f' },
+};
+
+// The graph and what B2 makes of it against the row, and whether it takes the way that the row says.
+static bool b2g_try_case(WfOptIrArena* scratch, const B2GraphCase* c, B2GraphTally* tally)
+{
+    B2GraphEdges edges;
+    B2Graph g;
+    uint32_t order[BUSTER_B2G_BLOCKS];
+    uint32_t place[BUSTER_B2G_BLOCKS];
+    uint32_t depths[BUSTER_B2G_BLOCKS];
+    uint32_t layout[BUSTER_B2G_BLOCKS];
+    uint32_t live = 0u;
+    bool loops = false;
+    bool entries = false;
+    memset(&edges, 0, sizeof(edges));
+    edges.blocks = 1u;
+    for (const char* p = c->edges; *p != '\0'; p += 1)
+    {
+        const uint32_t b = edges.blocks - 1u;
+        if (*p == '/')
+        {
+            edges.blocks += 1u;
+        }
+        else
+        {
+            edges.to[b][edges.count[b]] = (uint8_t)(*p - '0');
+            edges.count[b] = (uint8_t)(edges.count[b] + 1u);
+        }
+    }
+    bool ok = b2g_try(scratch, &edges, tally) && b2g_make(scratch, &g, &edges) && b2g_check(scratch, &g, &loops, &entries) &&
+              wf_b2_compute_rpo(scratch, &g.fn, order, place, &live) && wf_b2_compute_exact_loop_depth(scratch, &g.fn, order, place, live, depths, layout);
+    const char way = (g.fn.flags & BUSTER_WF_IR_FN_HAS_IRREDUCIBLE) != 0u ? 'f' : entries ? 's' : 'r';
+    ok = ok && way == c->way && live == strlen(c->order) && edges.blocks == strlen(c->depths);
+    for (uint32_t k = 0u; k < edges.blocks && ok; k += 1u)
+    {
+        ok = depths[k] == (uint32_t)(c->depths[k] - '0') && (k >= live || order[k] == (uint32_t)(c->order[k] - '0'));
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [loops of graphs]: %s: way '%c', order", c->what, way);
+        for (uint32_t k = 0u; k < live; k += 1u)
+        {
+            fprintf(stderr, " %u", order[k]);
+        }
+        fprintf(stderr, ", depths");
+        for (uint32_t k = 0u; k < edges.blocks; k += 1u)
+        {
+            fprintf(stderr, " %u", depths[k]);
+        }
+        fprintf(stderr, "\n");
+    }
+    return ok;
+}
+
+// Every graph of BLOCKS blocks with up to two successors each, whose numbers are FIRST, FIRST + STEP and so on.
+static bool b2g_try_all(WfOptIrArena* scratch, uint32_t blocks, uint64_t first, uint64_t step, B2GraphTally* tally, uint64_t* tried)
+{
+    const uint32_t ways = 1u + blocks + blocks * blocks;
+    uint64_t graphs = 1u;
+    for (uint32_t b = 0u; b < blocks; b += 1u)
+    {
+        graphs *= ways;
+    }
+    bool ok = true;
+    for (uint64_t number = first; number < graphs && ok; number += step)
+    {
+        B2GraphEdges edges;
+        uint64_t rest = number;
+        memset(&edges, 0, sizeof(edges));
+        edges.blocks = blocks;
+        for (uint32_t b = 0u; b < blocks; b += 1u)
+        {
+            const uint32_t way = (uint32_t)(rest % ways);
+            const uint32_t pair = way - 1u - blocks;
+            rest /= ways;
+            edges.count[b] = way == 0u ? 0u : way <= blocks ? 1u : 2u;
+            edges.to[b][0] = (uint8_t)(way == 0u ? 0u : way <= blocks ? way - 1u : pair / blocks);
+            edges.to[b][1] = (uint8_t)(way <= blocks ? 0u : pair % blocks);
+        }
+        ok = b2g_try(scratch, &edges, tally);
+        *tried += 1u;
+    }
+    return ok;
+}
+
+static bool b2_run_graphs(bool quiet)
+{
+    WfOptIrArena scratch;
+    B2GraphTally tally;
+    memset(&scratch, 0, sizeof(scratch));
+    memset(&tally, 0, sizeof(tally));
+    uint64_t tried = 0u;
+    bool ok = wf_opt_ir_arena_init(&scratch, UINT64_C(1) << 20);
+    for (uint32_t c = 0u; c < sizeof(b2g_cases) / sizeof(b2g_cases[0]) && ok; c += 1u)
+    {
+        ok = b2g_try_case(&scratch, &b2g_cases[c], &tally);
+        tried += 1u;
+    }
+    for (uint32_t blocks = 1u; blocks <= 4u && ok; blocks += 1u)
+    {
+        ok = b2g_try_all(&scratch, blocks, 0u, 1u, &tally, &tried);
+    }
+    uint64_t state = UINT64_C(0x5620562056205620);
+    for (uint32_t k = 0u; k < BUSTER_B2G_RANDOM && ok; k += 1u)
+    {
+        B2GraphEdges edges;
+        b2g_grow(&state, &edges);
+        ok = b2g_try(&scratch, &edges, &tally);
+        tried += 1u;
+    }
+    // Without graphs of each kind the comparison would show nothing.
+    if (ok && (tally.swept < 50000u || tally.flagged < 1000u || tally.refused < 1000u))
+    {
+        fprintf(stderr, "SELF-TEST FAIL [loops of graphs]: only %u graphs were swept, %u only flagged and %u only refused\n", tally.swept, tally.flagged, tally.refused);
+        ok = false;
+    }
+    wf_opt_ir_arena_destroy(&scratch);
+    if (ok && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: the loops of %lu graphs: %u found in one sweep, %u that only B1's flag and %u that only the sweep keeps from it\n",
+               (unsigned long)tried, tally.swept, tally.flagged, tally.refused);
+    }
+    return ok;
+}

@@ -2,8 +2,9 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Wavefront optimizing path B2 block order (#5520, #5523 Opt-2.3): the reverse post-order that the producer's kernels run
 // in (wf_b2_compute_rpo), the natural-loop depth its weights use (wf_b2_compute_exact_loop_depth), and each loop's blocks
-// together in that order (wf_b2_place_loops, #6298), which the code's layout doesn't follow. The checker does not include this file: it finds the reachable blocks
-// itself and checks the order it is given (#5834).
+// together in that order (#6298), which the code's layout doesn't follow. One sweep over the order finds the loops
+// (wf_b2_sweep_loops, #5620). A function that has a cycle with two entries goes through wf_b2_loops_by_dominators instead. The
+// checker does not include this file: it finds the reachable blocks itself and checks the order it is given (#5834).
 // Zero recursion, single return per function, zero goto.
 #pragma once
 
@@ -115,14 +116,11 @@ static __attribute__((noinline)) void wf_b2_place_loops(uint32_t* restrict rpo_o
     }
 }
 
-// Compute exact natural-loop nesting depth per reachable block (used by K-RA & the quality scorer). With LAYOUT the
-// order is changed so that each loop's blocks are together, and LAYOUT gets the one before. The code is laid out in that one:
-// a loop that turns no time, such as Lua's for missing arguments, then falls through to what follows it.
-static __attribute__((noinline)) bool wf_b2_compute_exact_loop_depth(WfOptIrArena* scratch, const WfOptFunc* fn,
-                                                                     uint32_t* restrict rpo_order,
-                                                                     uint32_t* restrict rpo_num,
-                                                                     uint32_t rpo_count, uint32_t* restrict out_depth,
-                                                                     uint8_t* restrict out_is_hdr, uint32_t* restrict layout)
+// wf_b2_compute_exact_loop_depth for any function, with dominators and a search from each jump back. In a function with a cycle
+// that has two entries they tell which jumps back are loops'. sqlite3VdbeExec is one, so this isn't cold there.
+static __attribute__((noinline, section(".text.unlikely."))) bool wf_b2_loops_by_dominators(
+    WfOptIrArena* scratch, const WfOptFunc* fn, uint32_t* restrict rpo_order, uint32_t* restrict rpo_num,
+    uint32_t rpo_count, uint32_t* restrict out_depth, uint32_t* restrict layout)
 {
     bool ok = true;
     const uint32_t nb = fn->block_count;
@@ -131,10 +129,6 @@ static __attribute__((noinline)) bool wf_b2_compute_exact_loop_depth(WfOptIrAren
     if (layout != NULL)
     {
         memcpy(layout, rpo_order, (size_t)rpo_count * sizeof(uint32_t));
-    }
-    if (out_is_hdr != NULL)
-    {
-        memset(out_is_hdr, 0, (size_t)nb);
     }
     if ((fn->flags & BUSTER_WF_IR_FN_ACYCLIC) == 0u && nb > 0u)
     {
@@ -219,10 +213,6 @@ static __attribute__((noinline)) bool wf_b2_compute_exact_loop_depth(WfOptIrAren
                     const uint32_t b = rpo_order[ri];
                     hdrs[found] = b;
                     found += hdr_head[b] != UINT32_MAX ? 1u : 0u;
-                    if (out_is_hdr != NULL)
-                    {
-                        out_is_hdr[b] = hdr_head[b] != UINT32_MAX ? 1u : 0u;
-                    }
                 }
                 memset(mark, 0, (size_t)nb * sizeof(uint32_t));
                 memset(inner, 0, (size_t)nb * sizeof(uint32_t));
@@ -292,6 +282,182 @@ static __attribute__((noinline)) bool wf_b2_compute_exact_loop_depth(WfOptIrAren
         }
     }
     scratch->used = saved;
+    return ok;
+}
+
+// The sweep's number for a loop is its header's place in the order and one more. So of two loops around a block the inner one has the
+// larger number, and 0 is the function.
+//
+// The innermost loop of the block at place RI as far as its successor at place TO knows it. A jump back is a loop's, so the block
+// is in the loop that it leads to. A way into a header from in front of it enters that loop, so the block is in the one around it. Any
+// other successor is in the same loops as the block.
+static inline uint32_t wf_b2_loop_behind(const uint32_t* restrict inner, const uint32_t* restrict parent, uint32_t ri, uint32_t to)
+{
+    const uint32_t there = inner[to];
+    const uint32_t ahead = there == to + 1u ? parent[to + 1u] : there;
+    return to <= ri ? to + 1u : ahead;
+}
+
+// Notes that loop AROUND is around LOOP. The loops around a loop are a chain by PARENT, from the inside out. AROUND goes where its
+// number belongs in it, whatever was found first, and brings the loops around itself along.
+static __attribute__((noinline)) void wf_b2_nest_loop(uint32_t* restrict parent, uint32_t loop, uint32_t around)
+{
+    while (around != 0u && parent[loop] != around)
+    {
+        const uint32_t next = parent[loop];
+        if (next < around)
+        {
+            parent[loop] = around;
+            loop = around;
+            around = next;
+        }
+        else
+        {
+            loop = next;
+        }
+    }
+}
+
+// The innermost loop of the block at place RI, whose third and later successors begin at SUCCS and whose first two say DEEPEST.
+static __attribute__((noinline)) uint32_t wf_b2_loop_behind_many(const uint32_t* restrict inner, uint32_t* restrict parent, const uint32_t* restrict rpo_num,
+                                                                 const uint32_t* restrict succs, uint32_t count, uint32_t ri, uint32_t deepest)
+{
+    BUSTER_B2_ORDER_NOVEC
+    for (uint32_t s = 0u; s < count; s += 1u)
+    {
+        const uint32_t loop = wf_b2_loop_behind(inner, parent, ri, rpo_num[succs[s]]);
+        const uint32_t around = loop < deepest ? loop : deepest;
+        deepest = loop < deepest ? deepest : loop;
+        if (around != deepest)
+        {
+            wf_b2_nest_loop(parent, deepest, around);
+        }
+    }
+    return deepest;
+}
+
+// Finds the loops of a function that has an edge, in one sweep over the reverse post-order from the last block to the first (#5620).
+// INNER gets the innermost loop of the block at each place, PARENT the loop around each loop and COUNT the number of its blocks
+// with those of the loops inside it. INNER has a place behind the last block's, for a successor that a block doesn't have, and the
+// other two have one more behind that. PARENT and COUNT are zero before.
+//
+// The blocks go one by one, not as vectors: a block's loop comes from its successors' loops, and 78% of the blocks of sqlite3.c's and
+// radlink's functions with loops have a successor right behind them.
+//
+// Returns false if a loop would have a block in front of its header. That is the only sign of a second entry, and it is enough: from
+// an edge past the header into the loop, every block on the way back to the function's entry is taken into the loop as well, until one
+// stands in front of the header.
+static bool wf_b2_sweep_loops(const WfOptFunc* fn, const uint32_t* restrict rpo_order, const uint32_t* restrict rpo_num, uint32_t rpo_count,
+                              uint32_t* restrict inner, uint32_t* restrict parent, uint32_t* restrict count)
+{
+    const WfOptBlock* const restrict blocks = fn->blocks;
+    const uint32_t* const restrict succs = fn->succs;
+    bool ok = true;
+    inner[rpo_count] = 0u;
+    BUSTER_B2_ORDER_NOVEC
+    for (uint32_t ri = rpo_count; ri > 0u && ok;)
+    {
+        ri -= 1u;
+        const WfOptBlock* const blk = &blocks[rpo_order[ri]];
+        const uint32_t so = blk->succ_off;
+        const uint32_t sc = blk->succ_count;
+        // Most blocks have one successor or two, in no order that a branch could learn.
+        const uint32_t has0 = 0u - (uint32_t)(sc != 0u);
+        const uint32_t has1 = 0u - (uint32_t)(sc > 1u);
+        const uint32_t to0 = (rpo_num[succs[so & has0]] & has0) | (rpo_count & ~has0);
+        const uint32_t to1 = (rpo_num[succs[(so + 1u) & has1]] & has1) | (rpo_count & ~has1);
+        const uint32_t loop0 = wf_b2_loop_behind(inner, parent, ri, to0);
+        const uint32_t loop1 = wf_b2_loop_behind(inner, parent, ri, to1);
+        const uint32_t around = loop0 < loop1 ? loop0 : loop1;
+        uint32_t deepest = loop0 < loop1 ? loop1 : loop0;
+        if (around != 0u && around != deepest && parent[deepest] != around)
+        {
+            wf_b2_nest_loop(parent, deepest, around);
+        }
+        if (sc > 2u)
+        {
+            deepest = wf_b2_loop_behind_many(inner, parent, rpo_num, succs + so + 2u, sc - 2u, ri, deepest);
+        }
+        ok = deepest <= ri + 1u;
+        inner[ri] = deepest;
+        count[deepest] += 1u;
+        // A header's loop is complete at its turn, since the loop's other blocks all stand behind it.
+        const uint32_t up = deepest == ri + 1u ? parent[deepest] : rpo_count + 1u;
+        count[up] += count[deepest];
+    }
+    return ok;
+}
+
+// Puts each loop's blocks together as wf_b2_place_loops does, and writes each block's depth. NEXT is the sweep's COUNT, DEPTH has room for
+// one number for each loop, and OLD has the order before.
+static void wf_b2_place_swept_loops(uint32_t* restrict rpo_order, uint32_t* restrict rpo_num, uint32_t rpo_count, const uint32_t* restrict inner,
+                                    const uint32_t* restrict parent, uint32_t* restrict next, uint32_t* restrict depth, uint32_t* restrict out_depth,
+                                    const uint32_t* restrict old)
+{
+    next[0] = 0u;
+    depth[0] = 0u;
+    BUSTER_B2_ORDER_NOVEC
+    for (uint32_t ri = 0u; ri < rpo_count; ri += 1u)
+    {
+        const uint32_t b = old[ri];
+        const uint32_t loop = inner[ri];
+        if (loop == ri + 1u)
+        {
+            const uint32_t around = parent[loop];
+            const uint32_t blocks = next[loop];
+            next[loop] = next[around];
+            next[around] += blocks;
+            depth[loop] = depth[around] + 1u;
+        }
+        const uint32_t place = next[loop];
+        next[loop] = place + 1u;
+        rpo_order[place] = b;
+        rpo_num[b] = place;
+        out_depth[b] = depth[loop];
+    }
+}
+
+// Compute exact natural-loop nesting depth per reachable block (used by K-RA & the quality scorer). With LAYOUT the
+// order is changed so that each loop's blocks are together, and LAYOUT gets the one before. The code is laid out in that one:
+// a loop that turns no time, such as Lua's for missing arguments, then falls through to what follows it.
+//
+// B1 also counts an entry from a block that can't run. Such a cycle isn't placed, so its functions stay with
+// wf_b2_loops_by_dominators too.
+static __attribute__((noinline)) bool wf_b2_compute_exact_loop_depth(WfOptIrArena* scratch, const WfOptFunc* fn, uint32_t* restrict rpo_order,
+                                                                     uint32_t* restrict rpo_num, uint32_t rpo_count, uint32_t* restrict out_depth,
+                                                                     uint32_t* restrict layout)
+{
+    bool ok = true;
+    bool swept = false;
+    if (layout != NULL && (fn->flags & (BUSTER_WF_IR_FN_ACYCLIC | BUSTER_WF_IR_FN_HAS_IRREDUCIBLE)) == 0u && fn->succ_count != 0u)
+    {
+        const size_t saved = scratch->used;
+        const size_t words = (wf_b2_order_align64(((size_t)rpo_count + 2u) * sizeof(uint32_t))) / sizeof(uint32_t);
+        uint32_t* const slab = (uint32_t*)wf_opt_ir_arena_alloc(scratch, words * 4u * sizeof(uint32_t), 64u);
+        ok = slab != NULL;
+        if (ok)
+        {
+            uint32_t* const parent = slab;
+            uint32_t* const count = slab + words;
+            uint32_t* const inner = slab + words * 2u;
+            memset(slab, 0, words * 2u * sizeof(uint32_t));
+            swept = wf_b2_sweep_loops(fn, rpo_order, rpo_num, rpo_count, inner, parent, count);
+            if (swept)
+            {
+                if (rpo_count < fn->block_count)
+                {
+                    memset(out_depth, 0, (size_t)fn->block_count * sizeof(uint32_t));
+                }
+                memcpy(layout, rpo_order, (size_t)rpo_count * sizeof(uint32_t));
+                wf_b2_place_swept_loops(rpo_order, rpo_num, rpo_count, inner, parent, count, slab + words * 3u, out_depth, layout);
+            }
+        }
+        scratch->used = saved;
+    }
+    if (ok && !swept)
+    {
+        ok = wf_b2_loops_by_dominators(scratch, fn, rpo_order, rpo_num, rpo_count, out_depth, layout);
+    }
     return ok;
 }
 
