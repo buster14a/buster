@@ -641,6 +641,11 @@ static const EqPair eq_pairs[] = {
     { "static_inner", '=', "long static_inner(void) { static long v[3] = { 1, 2, 3 }; v[0] += 1; return v[0] * v[2]; }", BUSTER_EQ_ASM("static_inner", "movq 1f+16(%rip), %rax\\n incq 1f(%rip)\\n imulq 1f(%rip), %rax\\n retq\\n .data\\n .quad 1\\n 1: .quad 1, 2, 3\\n .text") },
     { "static_known", '=', "int static_known(int x) { static const int known = 6; static int own = 6; own += x; return own * 2 + known; }", BUSTER_EQ_ASM("static_known", "addl %edi, 2f(%rip)\\n movl 2f(%rip), %eax\\n addl %eax, %eax\\n addl 1f(%rip), %eax\\n retq\\n .data\\n 1: .long 6\\n 2: .long 6\\n .text") },
     { "static_changed", '!', "int static_changed(int x) { static const int fixed = 6; return fixed + x; }", BUSTER_EQ_ASM("static_changed", "movl 1f(%rip), %eax\\n addl %edi, %eax\\n movl %eax, 1f(%rip)\\n retq\\n .data\\n 1: .long 6\\n .text") },
+    // A table of labels with null entries behind them, compared with null in memory and in a register.
+    { "labels_null", '=', "int labels_null(int i) { static void* const t[4] = { &&a, &&b }; if (t[i] == 0) return 3; goto *t[i]; a: return 1; b: return 2; }",
+      "int labels_null(int i) { static void* const t[4] = { &&a, &&b }; void* const p = t[i]; if (p == 0) return 3; goto *p; a: return 1; b: return 2; }" },
+    { "labels_null_bad", '!', "int labels_null_bad(int i) { static void* const t[4] = { &&a, &&b }; if (t[i] == 0) return 3; goto *t[i]; a: return 1; b: return 2; }",
+      "int labels_null_bad(int i) { static void* const t[4] = { &&a, &&b }; void* const p = t[i]; if (p == 0) return i; goto *p; a: return 1; b: return 2; }" },
     // And the first values of objects by themselves, with all that they lead to.
     { "data_literal", '=', "int* data_literal = (int[]){ 1, 2, 3 };", "int* data_literal = (int[]){ 1, 2, 3 };" },
     { "data_literal_bad", '!', "int* data_literal_bad = (int[]){ 1, 2, 3 };", "int* data_literal_bad = (int[]){ 1, 2, 4 };" },
