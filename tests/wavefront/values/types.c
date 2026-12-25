@@ -276,6 +276,16 @@ static inline __attribute__((always_inline)) int late_inner(void)
 {
     return sizeof(late_count) * 100 + late_open();
 }
+extern int late_list[];
+extern char late_text[];
+extern struct shared_pair_of_ints { int a, b; } late_pairs[];
+static inline int late_listed(void)
+{
+    return sizeof(*(1 ? &late_list : (int (*)[5])0)) + sizeof(*(1 ? &late_text : (char (*)[6])0)) * 100 + sizeof(*(1 ? &late_pairs : (struct shared_pair_of_ints (*)[7])0)) * 10000;
+}
+int late_list[] = { 1, [6] = 2, 3 };
+char late_text[] = "three";
+struct shared_pair_of_ints late_pairs[] = { { 1, 2 }, { 3 }, 4, 5 };
 extern int (*fixed_row)[3];
 int (*fixed_row)[];
 extern int fixed_count[3];
@@ -297,6 +307,8 @@ static int declared_again(long* out, int n)
         PUT(late_open() + late_inner() * 100 + late_count);
     }
     PUT(sizeof(*fixed_row) + sizeof(fixed_count) * 100 + sizeof(*open_row) * 10000 + sizeof(fixed_values) * 1000000);
+    PUT(late_listed());
+    PUT(sizeof(late_list) + sizeof(late_text) * 100 + sizeof(late_pairs) * 10000 + late_list[7] + late_pairs[2].b);
     fixed_count[2] = 7;
     PUT(fixed_count[2] + late_count[2]);
     return n;

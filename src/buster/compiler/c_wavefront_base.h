@@ -1780,6 +1780,12 @@ static inline bool wf_bind_is_local_stack(WfBind b)
 {
     return (b & (BUSTER_WF_VAL_FAST_LOCAL | BUSTER_WF_VAL_STACK)) == (BUSTER_WF_VAL_FAST_LOCAL | BUSTER_WF_VAL_STACK);
 }
+// The binding with another type word.
+static inline WfBind wf_bind_retyped(WfBind b, uint32_t word)
+{
+    return (b & ~((uint64_t)BUSTER_WF_TY_MASK << 8)) | ((uint64_t)(word & BUSTER_WF_TY_MASK) << 8);
+}
+
 static inline uint32_t wf_bind_sym_kind(WfBind b)
 {
     return (uint32_t)(b & 0x8fu);
@@ -2587,6 +2593,7 @@ struct WfStreamInit
     bool active;
     bool root_unbounded;
     bool unsized_brace;
+    bool known; // an earlier declaration has bound cur_name
     uint8_t sbind;
     uint32_t cur_name;
     uint32_t gty;

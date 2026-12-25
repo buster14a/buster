@@ -392,6 +392,15 @@ late_prototype|*||extern int (*q)(); static inline int* f(void) { static int s =
 late_inlined|sizeof or _Alignof of an array whose size is not known||extern int a[]; static inline __attribute__((always_inline)) int f(void) { return sizeof(a); } extern int a[3]; int g(void) { return f(); }
 late_inlined_twice|sizeof or _Alignof of an array whose size is not known||extern int a[]; static inline __attribute__((always_inline)) int h(void) { return sizeof(a); } extern int a[3]; static inline int f(void) { return h() + sizeof(a); } int g(void) { return f(); }
 late_first_of_two|sizeof or _Alignof of an array whose size is not known||extern int (*a[])[]; static inline int f(void) { return sizeof(a); } extern int (*a[2])[]; extern int (*a[])[3]; int g(void) { return f(); }
+late_initializer|sizeof or _Alignof of an array whose size is not known||extern int a[]; static inline int f(void) { return sizeof(a); } int a[] = { 1, 2, 3 }; int g(void) { return f(); }
+late_initializer_index|sizeof or _Alignof of an array whose size is not known||extern int a[]; static inline int f(void) { return sizeof(a); } int a[] = { [7] = 1, [2] = 3 }; int g(void) { return f(); }
+late_initializer_string|sizeof or _Alignof of an array whose size is not known||extern char a[]; static inline int f(void) { return sizeof(a); } char a[] = "ab"; int g(void) { return f(); }
+late_initializer_struct|sizeof or _Alignof of an array whose size is not known||struct S { int x; char c; }; extern struct S a[]; static inline int f(void) { return sizeof(a); } struct S a[] = { { 1, 2 }, { 3 } }; int g(void) { return f(); }
+late_initializer_thread|sizeof or _Alignof of an array whose size is not known||extern _Thread_local int a[]; static inline int f(void) { return sizeof(a); } _Thread_local int a[] = { 1, 2, 3 }; int g(void) { return f(); }
+late_initializer_inlined|sizeof or _Alignof of an array whose size is not known||extern int a[]; static inline __attribute__((always_inline)) int f(void) { return sizeof(a); } int a[] = { 1, 2, 3 }; int g(void) { return f(); }
+# The same with an initializer longer than a tile, which another reader takes.
+late_long_initializer|sizeof or _Alignof of an array whose size is not known||#define A(x) x, x, x, x, x, x, x, x\nextern int a[];\nstatic inline int f(void) { return sizeof(a); }\nint a[] = { A(A(A(A(A(1))))) };\nint g(void) { return f(); }
+late_long_initializer_sized|sizeof or _Alignof of an array whose size is not known||#define A(x) x, x, x, x, x, x, x, x\nextern int a[];\nstatic inline int f(void) { return sizeof(a); }\nint a[32768] = { A(A(A(A(A(1))))) };\nint g(void) { return f(); }
 sizeof_step|arithmetic on a pointer to an incomplete struct or union||struct T; int f(struct T* o) { return sizeof(o + 1); }
 sizeof_step_back|arithmetic on a pointer to an incomplete struct or union||struct T; int f(struct T* o) { return sizeof(1 + o); }
 sizeof_difference|arithmetic on a pointer to an incomplete struct or union||struct T; int f(struct T* o) { return sizeof(o - o); }

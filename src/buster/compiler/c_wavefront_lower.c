@@ -33148,12 +33148,45 @@ static void wf_bind_before_init_cold(WfEngine* eng, uint32_t name_id, uint8_t ki
     }
 }
 
-// The type word of the file-scope array name_id, now that its initializer has given it count elements.
+// Notes that the type of the object id, which a declaration has bound already, changes from before to after. The functions that are
+// held back by now are read with the first one.
+BUSTER_WF_PRESERVE_COLD
+static void wf_note_redeclared_cold(WfEngine* eng, uint32_t id, WfType before, WfType after)
+{
+    if (eng->inl_def_count != 0u && !wf_type_is_one(before, after))
+    {
+        if (eng->redeclared_count < BUSTER_WF_MAX_REDECLARED)
+        {
+            const WfBind known = eng->binds[id];
+            eng->types->redeclared[eng->redeclared_count] = (WfRedeclared){
+                .before = known,
+                .after = wf_bind_retyped(known, after.word),
+                .id = id,
+                .held_back = eng->inl_def_count,
+                .before_code = before.code,
+                .after_code = after.code,
+            };
+            eng->redeclared_count += 1u;
+        }
+        else
+        {
+            wf_fail_cold(eng, "too many objects that a second declaration completes");
+        }
+    }
+}
+
+// The type word of the file-scope array name_id, now that its initializer has given it count elements. known: an earlier declaration
+// has bound it.
 BUSTER_WF_COLD
-static uint32_t wf_counted_global_cold(WfEngine* eng, uint32_t name_id, WfType element, uint32_t count)
+static uint32_t wf_counted_global_cold(WfEngine* eng, uint32_t name_id, WfType element, uint32_t count, bool known)
 {
     const WfType array = wf_type_array_of(eng, element, count);
-    if (BUSTER_UNLIKELY(array.code != wf_ident_code(eng, name_id)))
+    const WfTypeCode code = wf_ident_code(eng, name_id);
+    if (BUSTER_UNLIKELY(known))
+    {
+        wf_note_redeclared_cold(eng, name_id, wf_type_make(wf_val_type(eng->binds[name_id]), code), array);
+    }
+    if (BUSTER_UNLIKELY(array.code != code))
     {
         wf_set_ty_extra(eng, name_id, array.code);
     }
@@ -33183,29 +33216,17 @@ static WfType wf_declare_again_cold(WfEngine* eng, uint32_t id, WfType now, bool
     const WfType before = wf_type_make(wf_val_type(known), eng->code_before);
     const WfType other = is_extern ? before : now;
     const WfType both = wf_type_compatible(eng, before, now) ? wf_type_composite(eng, before, now) : other;
-    const WfBind after = (known & ~((uint64_t)BUSTER_WF_TY_MASK << 8)) | ((uint64_t)(both.word & BUSTER_WF_TY_MASK) << 8);
-    if (eng->inl_def_count != 0u && !wf_type_is_one(before, both))
-    {
-        if (eng->redeclared_count < BUSTER_WF_MAX_REDECLARED)
-        {
-            eng->types->redeclared[eng->redeclared_count] = (WfRedeclared){
-                .before = known,
-                .after = after,
-                .id = id,
-                .held_back = eng->inl_def_count,
-                .before_code = before.code,
-                .after_code = both.code,
-            };
-            eng->redeclared_count += 1u;
-        }
-        else
-        {
-            wf_fail_cold(eng, "too many objects that a second declaration completes");
-        }
-    }
-    wf_set_bind(eng, id, after);
+    wf_note_redeclared_cold(eng, id, before, both);
+    wf_set_bind(eng, id, wf_bind_retyped(known, both.word));
     wf_set_ty_extra(eng, id, both.code);
     return both;
+}
+
+// Whether a declaration has bound the name id to a file-scope object.
+static inline bool wf_is_known_object(const WfEngine* eng, uint32_t id)
+{
+    const uint32_t kind = wf_bind_sym_kind(eng->binds[id]);
+    return (kind >= WF_SYM_GLOBAL_DATA && kind <= WF_SYM_GLOBAL_BSS) || kind == WF_SYM_TLS;
 }
 
 // Cold global variable path (tentative defs, multi-dim/unsized arrays, .rela.data, struct/designated/string/float inits, .bss, extern, multi-decl) -> out of OpCache!
@@ -33329,8 +33350,7 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
         {
             wf_set_ty_extra(eng, cur_name, declared.code);
         }
-        const uint32_t known_kind = wf_bind_sym_kind(eng->binds[cur_name]);
-        const bool known = (known_kind >= WF_SYM_GLOBAL_DATA && known_kind <= WF_SYM_GLOBAL_BSS) || known_kind == WF_SYM_TLS;
+        const bool known = wf_is_known_object(eng, cur_name);
         if (BUSTER_UNLIKELY(known && wf_val_type(eng->binds[cur_name]) != declared.word))
         {
             declared = wf_declare_again_cold(eng, cur_name, declared, is_extern);
@@ -33385,7 +33405,7 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
                 {
                     const uint32_t esz = wf_type_byte_size(eng, elem_ty);
                     const uint32_t final_cnt = esz > 0u ? ((written + esz - 1u) / esz) : 0u;
-                    gty = wf_counted_global_cold(eng, cur_name, element, final_cnt);
+                    gty = wf_counted_global_cold(eng, cur_name, element, final_cnt, known);
                     min_sz = wf_type_byte_size(eng, gty);
                     if (min_sz > written)
                     {
@@ -33456,7 +33476,7 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
                 {
                     const uint32_t esz = wf_type_byte_size(eng, elem_ty);
                     const uint32_t final_cnt = esz > 0u ? ((written + esz - 1u) / esz) : 0u;
-                    gty = wf_counted_global_cold(eng, cur_name, element, final_cnt);
+                    gty = wf_counted_global_cold(eng, cur_name, element, final_cnt, known);
                     min_sz = wf_type_byte_size(eng, gty);
                     if (min_sz > written)
                     {
@@ -33846,7 +33866,7 @@ static uint32_t wf_lower_global_decl(WfEngine* eng, uint32_t p, uint32_t count, 
                 const uint8_t sbind = (flags & 1u) != 0u ? STB_LOCAL : (eng->decl_is_weak ? STB_WEAK : STB_GLOBAL);
                 const uint32_t sym_idx = wf_add_sym_id(eng, name_id, BUSTER_WF_SH_DATA, doff, written, sbind, STT_OBJECT);
                 wf_set_ident_sym_idx(eng, name_id, sym_idx);
-                const uint32_t aty = wf_counted_global_cold(eng, name_id, wf_type_make(base_ty, wf_ident_code(eng, name_id)), final_n);
+                const uint32_t aty = wf_counted_global_cold(eng, name_id, wf_type_make(base_ty, wf_ident_code(eng, name_id)), final_n, false);
                 wf_set_bind(eng, name_id, wf_bind_sym(WF_SYM_GLOBAL_DATA, aty));
                 if (p < count && kinds[p] == WF_TOK_SEMI)
                 {
@@ -35081,7 +35101,7 @@ static uint32_t wf_stream_init_continue_cold(WfEngine* eng, uint32_t p, bool is_
         {
             const uint32_t esz = wf_type_byte_size(eng, si->element.word);
             const uint32_t final_cnt = esz > 0u ? ((written + esz - 1u) / esz) : 0u;
-            gty = wf_counted_global_cold(eng, si->cur_name, si->element, final_cnt);
+            gty = wf_counted_global_cold(eng, si->cur_name, si->element, final_cnt, si->known);
             min_sz = wf_type_byte_size(eng, gty);
         }
         if (min_sz > written)
@@ -35339,8 +35359,13 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
                         {
                             element = wf_type_array_of(eng, element, wf_count_of_dim(dims[di]));
                         }
-                        const WfType declared = nd > 0u ? wf_type_array_of(eng, element, unsized_arr ? dims[0] : wf_count_of_dim(dims[0])) : declarator;
-                        wf_set_ty_extra(eng, cur_name, declared.code);
+                        WfType declared = nd > 0u ? wf_type_array_of(eng, element, unsized_arr ? dims[0] : wf_count_of_dim(dims[0])) : declarator;
+                        wf_declare_ty_extra(eng, cur_name, declared.code);
+                        const bool known = wf_is_known_object(eng, cur_name);
+                        if (BUSTER_UNLIKELY(known && wf_val_type(eng->binds[cur_name]) != declared.word))
+                        {
+                            declared = wf_declare_again_cold(eng, cur_name, declared, false);
+                        }
                         const uint32_t gty = declared.word;
                         const uint32_t min_sz = wf_type_byte_size(eng, gty);
                         const uint32_t obj_req = wf_decl_req_align(eng, declared);
@@ -35364,6 +35389,7 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
                         WfStreamInit* const si = &eng->stream_init;
                         si->active = true;
                         si->unsized_brace = unsized_brace;
+                        si->known = known;
                         si->sbind = pt_st ? STB_LOCAL : (eng->decl_is_weak ? STB_WEAK : STB_GLOBAL);
                         si->cur_name = cur_name;
                         si->gty = gty;
