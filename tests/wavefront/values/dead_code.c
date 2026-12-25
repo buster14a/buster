@@ -230,17 +230,21 @@ int dc_long_behind(int x)
 }
 
 // A `?:` has the type and value with a condition that is known that it has with one that isn't, whatever the types of its operands. Returns how
-// many times it has not. A pointer's type shows in its step. The operand that is chosen isn't null, which has none, and is the second one, then
-// the third.
+// many times it has not. KIND is the type that `_Generic` finds, and a value's size and a pointer's step show the one that its code has. The
+// operand that is chosen isn't null, which has no step, and is the second one, then the third.
 #define SAME(known, unknown) wrong += (known) != (unknown);
-#define TWIN(a, b) SAME((long double)(1 ? a : b), (long double)(yes ? a : b)) SAME((1 ? a : b) - 2 < 0, (yes ? a : b) - 2 < 0) \
+#define KIND(e) _Generic((e), char: 1, signed char: 2, unsigned char: 3, short: 4, unsigned short: 5, int: 6, unsigned: 7, long: 8, unsigned long: 9, \
+    float: 10, double: 11, long double: 12, void*: 13, const void*: 14, int*: 15, const int*: 16, char*: 17, struct Big*: 18, int**: 19, int*(*)[3]: 20, \
+    struct Big(*)[2]: 21, default: 0)
+#define TWIN(a, b) kinds = kinds * 31u + KIND(1 ? a : b); SAME(KIND(1 ? a : b), KIND(yes ? a : b)) SAME(KIND(0 ? b : a), KIND(no ? b : a)) \
+    SAME((long double)(1 ? a : b), (long double)(yes ? a : b)) SAME((1 ? a : b) - 2 < 0, (yes ? a : b) - 2 < 0) \
     SAME((long double)((1 ? a : b) / 2), (long double)((yes ? a : b) / 2)) SAME(sizeof(1 ? a : b), sizeof(yes ? a : b)) \
     SAME((long double)(0 ? b : a), (long double)(no ? b : a)) SAME((0 ? b : a) - 2 < 0, (no ? b : a) - 2 < 0) \
     SAME((long double)((0 ? b : a) / 2), (long double)((no ? b : a) / 2))
 #define TWINS(a) TWIN(a, c) TWIN(a, uc) TWIN(a, s) TWIN(a, i) TWIN(a, u) TWIN(a, l) TWIN(a, ul) TWIN(a, f) TWIN(a, d) TWIN(a, ld) \
     TWIN(a, bits.narrow) TWIN(a, bits.wide) TWIN(a, 3) TWIN(a, 3u) TWIN(a, (char)3) TWIN(a, 2.5f)
 #define STEP(p) ((char*)((p) + 1) - (char*)(p))
-#define POINTER(p, q) SAME(STEP(1 ? p : q), STEP(yes ? p : q)) SAME((void*)(1 ? p : q), (void*)(yes ? p : q)) \
+#define POINTER(p, q) SAME(KIND(1 ? p : q), KIND(yes ? p : q)) SAME(KIND(0 ? q : p), KIND(no ? q : p)) SAME(STEP(1 ? p : q), STEP(yes ? p : q)) SAME((void*)(1 ? p : q), (void*)(yes ? p : q)) \
     SAME(STEP(0 ? q : p), STEP(no ? q : p)) SAME((void*)(0 ? q : p), (void*)(no ? q : p))
 #define POINTERS(p) POINTER(p, 0) POINTER(p, (void*)0) POINTER(p, vp) POINTER(p, (void*)ip) POINTER(p, (const void*)0) POINTER(p, (1 ? 0 : 5)) \
     SAME(STEP(1 ? p : (1 ? (void*)0 : (void*)0)), STEP(yes ? p : (yes ? (void*)0 : (void*)0))) \
@@ -250,6 +254,7 @@ int dc_twins_scalars(int x)
 {
     const int yes = x >= 0, no = x < 0;
     int wrong = 0;
+    unsigned kinds = 0u; // of all pairs, as clang has them: gcc gives bits.wide a type of its own
     signed char c = (signed char)(-3 - x);
     unsigned char uc = (unsigned char)(250 + x);
     short s = (short)(-300 + x);
@@ -266,6 +271,7 @@ int dc_twins_scalars(int x)
         unsigned long wide : 40;
     } bits = { -7, 1000000000001 };
     TWINS(c) TWINS(uc) TWINS(s) TWINS(i) TWINS(u) TWINS(l) TWINS(ul) TWINS(f) TWINS(d) TWINS(ld) TWINS(bits.narrow) TWINS(bits.wide) TWINS(7)
+    dc_int(kinds);
     return wrong * 10 + x;
 }
 
