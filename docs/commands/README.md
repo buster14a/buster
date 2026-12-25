@@ -46,7 +46,8 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `benchmark-link` | `link_benchmark.c` | [link-benchmark](link-benchmark.md) |
 | `wf_bench --linker` (a linker change against its base) | `tools/wavefront/wf_bench_linker.c` | [linker-comparison](linker-comparison.md) |
 | `wf_bench --linker peers` (`buster-ld` beside other linkers) | `tools/wavefront/wf_bench_linker_peers.c` | [linker-peers](linker-peers.md) |
-| mold's benchmark suite (a design) | none yet | [linker-suite](../linker-suite.md) |
+| `fetch-suite` (the inputs of mold's benchmark suite) | `tools/ci/fetch-suite.c` | [fetch-suite](fetch-suite.md) |
+| mold's benchmark suite (a design) | `tools/ci/fetch-suite.c` | [linker-suite](../linker-suite.md) |
 | `dev.c build, asm` | `tools/performance/dev.c` | [hand-edit measurements](profiling.md#measuring-a-hand-edit) |
 | `parallel, test-parallel` | `parallel.c` | [parallel](parallel.md) |
 | `ab, time-runs, start-order, start-trace, test-profile` | `profile.c` | [profiling](profiling.md) |

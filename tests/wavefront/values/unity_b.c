@@ -128,3 +128,47 @@ int n;
 }
 
 static float un_b_kr_unnamed(x) float x; { return un_never_defined((int)x); }
+
+// Pragmas in the bodies of functions that nothing names, which hold for what follows them, and in one that is kept back until
+// un_check_body_pragmas names it (#6139).
+static int un_b_pack_opens(int x)
+{
+#pragma pack(push, 1)
+    return un_never_defined(x);
+}
+struct UnBOpened
+{
+    char c;
+    double d;
+};
+static unsigned un_b_pack_live(void)
+{
+    struct Before
+    {
+        char c;
+        double d;
+    };
+#pragma pack(push, 2)
+    struct After
+    {
+        char c;
+        double d;
+    };
+    return (unsigned)(sizeof(struct Before) * 100u + sizeof(struct After));
+}
+struct UnBTwo
+{
+    char c;
+    double d;
+};
+static int un_b_pack_shuts(int x)
+{
+#pragma pack(pop)
+#pragma pack(pop)
+    return un_never_defined(x);
+}
+struct UnBShut
+{
+    char c;
+    double d;
+};

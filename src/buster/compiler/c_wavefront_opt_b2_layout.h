@@ -18,7 +18,7 @@
 
 #define BUSTER_WF_MOP_BIN_MAGIC0 UINT32_C(0x4F4D4657) // "WFMO"
 #define BUSTER_WF_MOP_BIN_MAGIC1 UINT32_C(0x31504F4D) // "MOP1"
-#define BUSTER_WF_MOP_BIN_VERSION 1u
+#define BUSTER_WF_MOP_BIN_VERSION 2u // in version 1 the operations 100 and 101 were an aggregate's load and store
 
 #define BUSTER_WF_B2_REG_NONE UINT8_C(0xFF)
 #define BUSTER_WF_B2_SLOT_NONE UINT16_C(0xFFFF)
@@ -58,6 +58,7 @@ static inline uint32_t wf_b2_frame_add(uint32_t off, uint32_t size, uint32_t ali
 
 #define BUSTER_WF_B2_XMM_BASE 16u
 #define BUSTER_WF_B2_KMASK_BASE 32u
+#define BUSTER_WF_B2_KMASK_IN (BUSTER_WF_B2_KMASK_BASE + 7u) // k7: from a MASK_IN to the gather or scatter behind it, which clears it
 #define BUSTER_WF_B2_XMM_HIGH_BASE 48u
 #define BUSTER_WF_B2_PHYS_REG_COUNT 64u
 
@@ -288,7 +289,8 @@ enum WfOptMopOp
     WF_MOP2_MEMMOVE = 98, // what a call does, as the next two, ATOMIC_RMW, VA_START, VA_ARG, VA_COPY and WIDE do
     WF_MOP2_MEMSET = 99,
     WF_MOP2_HOME_MOV = 100, // virtual block-exit parallel home assignment (v_dst = home, v_src0 = value); lowered by K-RA
-    WF_MOP2_AGG_STORE = 101,
+    WF_MOP2_MASK_IN = 101, // k7 = the mask src1, one in its spill slot, or with HAS_IMM the constant in disp and imm32, for the next gather or
+                           // scatter. Reloads may stand between the two
     WF_MOP2_ATOMIC_LOAD = 102,
     WF_MOP2_ATOMIC_STORE = 103,
     WF_MOP2_ATOMIC_RMW = 104,
@@ -297,9 +299,10 @@ enum WfOptMopOp
 
     // Calls, inline asm, variadics
     WF_MOP2_CALL_REL = 107, // cc_scale: 0, or 1 + the vector registers used when the callee may be variadic (al); and
-                            // BUSTER_WF_B2_RESULT_* where the result comes in st(0) or two general registers
+                            // BUSTER_WF_B2_RESULT_* where the result comes in st(0) or two general registers; or
+                            // BUSTER_WF_B2_CALL_KERNEL for the instruction syscall, which has no symbol
     WF_MOP2_CALL_IND = 108, // the same; the callee is in src0 or, with MEM_FRAME, in the spill slot [rbp + disp]
-    WF_MOP2_INLINE_ASM = 109,
+    WF_MOP2_INLINE_ASM = 109, // the instruction imm32 (enum WfOptX86) without operands, or none for 0
     WF_MOP2_VA_START = 110,
     WF_MOP2_VA_ARG = 111, // dst from the va_list at src0: a value, or with a class in cc_scale an aggregate's address, which
                           // may be that of the copy at [rbp + disp]
@@ -325,12 +328,16 @@ enum WfOptMopOp
     WF_MOP2_RESULT = 124,   // the aggregate the call just before returned in registers, of class cc_scale, to [rbp + disp]
 
     WF_MOP2_X86 = 125,      // dst = the instruction imm32 (enum WfOptX86) of src0 and, for one of two operands, src1; no dst
-                            // for a prefetch or pause
+                            // for a prefetch or pause, and no src0 for one of x86.nul's
     WF_MOP2_X86_SYS = 126,  // an instruction with fixed registers, in imm32, with its operands at [src0]; clobbers what a call does
     WF_MOP2_VEC = 127,      // dst = the vector operation imm32 (wf_ir_vec_pack) of src0 and, by its opcode, src1 and the third,
                             // a mask; cc_scale is src0's width for vec.un and where there is a mask, else 0. A comparison
                             // without its mask is one of all lanes. mask.any and mask.all have no dst: they set the flags for
-                            // the operation behind them (wf_b2_mask_cc). Without src1 their active mask has every bit of its type
+                            // the operation behind them (wf_b2_mask_cc). Without src1 their active mask has every bit of its type.
+                            // Loads, stores, gathers and scatters have their memory at [src0 + disp] or, with MEM_FRAME, [rbp + disp]. A
+                            // load has a scaled index in src1 beside it and its mask in the third, a store the value in src1 and its
+                            // mask in the third, or none for all lanes. The other two have their index's vector in src1, scaled by
+                            // the immediate, and its width in cc_scale; a scatter's value is the third, and their mask is in k7
 
     WF_MOP2_OP_COUNT = 128,
 };
@@ -362,6 +369,7 @@ enum WfOptMopOp
 #define BUSTER_WF_B2_ARG_AT 1
 #define BUSTER_WF_B2_ARG_HALF 2
 #define BUSTER_WF_B2_OUTGOING UINT8_C(1)      // cc_scale of COPY and MEMCPY: to [rsp + disp]
+#define BUSTER_WF_B2_CALL_KERNEL UINT8_C(0x20) // cc_scale of CALL_REL: its ARG_MOVs go to the kernel's registers, and it clobbers what a call does
 #define BUSTER_WF_B2_RESULT_X87 UINT8_C(0x40)  // cc_scale of a call and RET: long double
 #define BUSTER_WF_B2_RESULT_PAIR UINT8_C(0x80) // __int128
 
@@ -553,6 +561,9 @@ struct WfOptB2VerifyErr
 // ---------------------------------------------------------------------------
 // 4. WFMOP1 Binary Dump Header (the allocator's output; tools/wavefront/wf_opt_finalize.c makes #5525's encoder input)
 // ---------------------------------------------------------------------------
+
+// A dump has the operations by their numbers.
+_Static_assert(BUSTER_WF_MOP_BIN_VERSION == 2u && WF_MOP2_HOME_MOV == 100 && WF_MOP2_MASK_IN == 101, "a number of a machine operation means something else: raise BUSTER_WF_MOP_BIN_VERSION");
 
 typedef struct WfOptMopBinHdr WfOptMopBinHdr;
 struct WfOptMopBinHdr

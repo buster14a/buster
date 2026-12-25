@@ -95,27 +95,38 @@ behind them.
 ## How exact it is
 
 A row's number is the mean of its rounds without the lowest and the highest fifth, and its 95% interval comes from their
-winsorized variance. [Two equal builds][equal] on all ten inputs say how far that can be trusted:
+winsorized variance. **The head is compared with each of main's two runs in a round,** and its number is the mean of
+both. Its ratio to main's mean would be unfair: link times have a long tail, of which one run has more than the mean of
+two. In some rows two equal builds then read 0.3% apart.
+
+[Two equal builds][equal] on all ten inputs say how far a row can be trusted:
 
 | | Default lanes | One lane |
 | --- | --- | --- |
 | Half the width of a row's interval | 0.4% to 0.7% | 0.1% to 0.5% |
-| Swing from hold to hold | 0.47% | 0.08% |
-| Error inside one hold | 0.45% | 0.20% |
+| Swing from hold to hold | 0.45% | 0.09% |
+| Error inside one hold | 0.44% | 0.20% |
 
 **Holds can be pooled,** since they swing no more than the rounds inside one explain. So the samples of that comparison
-also tell, drawn anew 400 times for each line, how often a change passes:
+also tell how often a change passes. Each line is 4,000 comparisons drawn from them, in which both builds are equal but
+for what the line says, and each is judged hold by hold as the tool does it:
 
-| Every row is slower by | A row passes | All 20 rows pass |
-| --- | --- | --- |
-| 0 | Always | Always |
-| 0.5% | In 48% to 100% | In 33% |
-| 1% | In 0% to 88% | Never |
-| 1.5% | In 0% to 15% | Never |
-| 2% | Never | Never |
+| Slower by | One row alone is slower: the gate passes | All 20 rows are slower: the gate passes |
+| ---: | --- | ---: |
+| 0 | in 99.7% | in 99.7% |
+| 0.5% | in 77% to 99.7%, by the row, on average 96% | in 45% |
+| 0.75% | in 35% to 99.7%, on average 75% | in 0.1% |
+| 1% | in 7% to 9% | never |
+| 1.25% | in 1.2% at most | never |
+| 1.5% | in 0.1% at most | never |
+| 2% | never | never |
 
-- **A change that slows one input alone** is sure to be found from 2% on. At 1% it is at the gate's limit, and the noisy
-  rows let it pass more often than not.
+- **A row that is 1% slower among 19 equal ones** gets through in 7% to 9%, not in the 2.5% that one look at a 95%
+  interval would give. A row is looked at after each hold from the second to the eighth, and the first look that is good
+  enough ends it.
+- **An interval in the table is one row's.** When a row is decided, it has the truth in 94% to 96% of the cases. All 20
+  have it at once in 38%. So a single row that reads 0.995 [0.991, 0.999] is no finding. The gate asks each row one
+  question, whether it is at most 1% slower, and equal builds were never called slower.
 - **The relinks are less exact.** A patched one takes 0.3 ms, and one daemon stands for each build at each place, so
   their intervals reach up to 15% to either side.
 
