@@ -21,6 +21,8 @@
 #define BUSTER_FOREIGN_CORPUS_DEBUG_NONE UINT64_MAX
 // Between two parts at most this many bytes of zeros, for the second one's alignment.
 #define BUSTER_FOREIGN_CORPUS_DEBUG_PADDING 64
+// The most units of the same bytes that are tried for one object.
+#define BUSTER_FOREIGN_CORPUS_DEBUG_CHOICES 64
 
 // A unit or a set of an output's section: by its size, or by the unit that it refers to.
 typedef struct ForeignCorpusDebugUnit ForeignCorpusDebugUnit;
@@ -51,6 +53,13 @@ struct ForeignCorpusDebugSection
     uint64_t span_capacity;
 };
 
+typedef struct ForeignCorpusDebugFile ForeignCorpusDebugFile;
+struct ForeignCorpusDebugFile
+{
+    char* path;
+    bool there;
+};
+
 typedef struct ForeignCorpusDebug ForeignCorpusDebug;
 struct ForeignCorpusDebug
 {
@@ -58,6 +67,11 @@ struct ForeignCorpusDebug
     uint32_t section_count;
     // The files whose debug information isn't there, none of which has anything else in the output.
     uint64_t absent;
+    // The files whose debug information is or should be there: --trace doesn't say which of an archive's members of one name is
+    // loaded, so that one of them is there is enough.
+    ForeignCorpusDebugFile* files;
+    uint64_t file_count;
+    uint64_t file_capacity;
     // The lists, which grow while the arena of the checks is popped.
     Arena arena;
 };
@@ -187,7 +201,10 @@ static void foreign_corpus_debug_span(ForeignCorpusDebug* debug, ForeignCorpusDe
         ForeignCorpusDebugSpan* spans = BUSTER_ARENA_PUSH_ARRAY(&debug->arena, ForeignCorpusDebugSpan, capacity);
         if (spans != 0)
         {
-            memcpy(spans, section->spans, section->span_count * sizeof(ForeignCorpusDebugSpan));
+            if (section->span_count != 0)
+            {
+                memcpy(spans, section->spans, section->span_count * sizeof(ForeignCorpusDebugSpan));
+            }
             section->spans = spans;
             section->span_capacity = capacity;
         }
@@ -256,24 +273,10 @@ static uint64_t foreign_corpus_debug_value(const ForeignCorpusDebugPart* part, u
     return result;
 }
 
-// Where the object's .debug_info and .debug_frame are, and from their fields, and the fields of what is found by them, its other
-// debug sections.
-static void foreign_corpus_debug_places(const ForeignCorpusObject* object, ForeignCorpusDebugPart* parts, Arena* arena)
+// From the places of an object's parts that are known, those of its others: first by their fields, and by the fields of what is
+// found, and then of those that refer to a unit.
+static void foreign_corpus_debug_follow(const ForeignCorpusObject* object, ForeignCorpusDebugPart* parts, Arena* arena)
 {
-    for (uint64_t s = 1; s < object->section_count; s += 1)
-    {
-        const ForeignCorpusSection* section = &object->sections[s];
-        const ForeignCorpusDebugSection* info = parts[s].section;
-        const uint64_t size = info != 0 && info->taken != 0 ? foreign_corpus_debug_unit_size((const uint8_t*)object->file.pointer + section->sh_offset, section->sh_size, 0) : 0;
-        for (uint64_t u = size != 0 ? foreign_corpus_debug_find(info, size) : UINT64_MAX; size != 0 && parts[s].place == BUSTER_FOREIGN_CORPUS_DEBUG_NONE && u < info->unit_count && info->units[u].key == size; u += 1)
-        {
-            if (info->taken[u] == 0 && foreign_corpus_debug_same(object, s, &parts[s], info->units[u].place, arena))
-            {
-                info->taken[u] = 1;
-                parts[s].place = info->units[u].place;
-            }
-        }
-    }
     for (bool more = true; more;)
     {
         more = false;
@@ -388,6 +391,100 @@ static void foreign_corpus_check_debug_part(const DynamicTestImage* image, Forei
     }
 }
 
+// How many fields of an object's parts are wrong with the places that they have, and how many parts have none, but for those that
+// are looked for by their sizes.
+static uint64_t foreign_corpus_debug_wrong(const DynamicTestImage* image, ForeignCorpusDebug* debug, const ForeignCorpusObject* object, const ForeignCorpusDebugPart* parts, const ForeignCorpusTarget* targets)
+{
+    ForeignCorpusCoverage coverage = { 0 };
+    for (uint64_t s = 1; s < object->section_count; s += 1)
+    {
+        if (parts[s].section != 0 && parts[s].place != BUSTER_FOREIGN_CORPUS_DEBUG_NONE)
+        {
+            foreign_corpus_check_debug_part(image, debug, object, parts, s, "", targets, &coverage, true);
+        }
+        else if (parts[s].section != 0 && parts[s].section->taken == 0 && (object->sections[s].sh_flags & SHF_GROUP) == 0)
+        {
+            coverage.wrong += 1;
+        }
+    }
+    return coverage.wrong;
+}
+
+// Where the object's .debug_info and .debug_frame are, and from those its other debug sections. More than one unit may have the
+// object's bytes, as another object may but for the fields: only one with which no field is wrong is taken then, and for an
+// object of which the output has nothing else (not `live`).
+static void foreign_corpus_debug_places(const DynamicTestImage* image, ForeignCorpusDebug* debug, const ForeignCorpusObject* object, ForeignCorpusDebugPart* parts, bool live, const ForeignCorpusTarget* targets, Arena* arena)
+{
+    for (uint64_t s = 1; s < object->section_count; s += 1)
+    {
+        const ForeignCorpusSection* section = &object->sections[s];
+        const ForeignCorpusDebugSection* info = parts[s].section;
+        const uint64_t size = info != 0 && info->taken != 0 ? foreign_corpus_debug_unit_size((const uint8_t*)object->file.pointer + section->sh_offset, section->sh_size, 0) : 0;
+        const uint64_t first = size != 0 ? foreign_corpus_debug_find(info, size) : 0;
+        uint64_t found[BUSTER_FOREIGN_CORPUS_DEBUG_CHOICES];
+        uint32_t count = 0;
+        for (uint64_t u = first; size != 0 && count < BUSTER_FOREIGN_CORPUS_DEBUG_CHOICES && u < info->unit_count && info->units[u].key == size; u += 1)
+        {
+            if (info->taken[u] == 0 && foreign_corpus_debug_same(object, s, &parts[s], info->units[u].place, arena))
+            {
+                found[count] = u;
+                count += 1;
+            }
+        }
+        uint64_t taken = count == 1 && live ? found[0] : UINT64_MAX;
+        for (uint32_t c = 0; taken == UINT64_MAX && c < count; c += 1)
+        {
+            const uint64_t mark = arena->length;
+            ForeignCorpusDebugPart* tried = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignCorpusDebugPart, object->section_count + 1);
+            if (tried != 0)
+            {
+                memcpy(tried, parts, object->section_count * sizeof(ForeignCorpusDebugPart));
+                tried[s].place = info->units[found[c]].place;
+                foreign_corpus_debug_follow(object, tried, arena);
+                taken = foreign_corpus_debug_wrong(image, debug, object, tried, targets) == 0 ? found[c] : taken;
+            }
+            arena_pop_to(arena, mark);
+        }
+        if (taken != UINT64_MAX)
+        {
+            info->taken[taken] = 1;
+            parts[s].place = info->units[taken].place;
+        }
+    }
+    foreign_corpus_debug_follow(object, parts, arena);
+}
+
+static void foreign_corpus_debug_file(ForeignCorpusDebug* debug, const char* path, bool there)
+{
+    if (debug->file_count == debug->file_capacity)
+    {
+        const uint64_t capacity = debug->file_capacity == 0 ? 256 : 2 * debug->file_capacity;
+        ForeignCorpusDebugFile* files = BUSTER_ARENA_PUSH_ARRAY(&debug->arena, ForeignCorpusDebugFile, capacity);
+        if (files != 0 && debug->file_count != 0)
+        {
+            memcpy(files, debug->files, debug->file_count * sizeof(ForeignCorpusDebugFile));
+        }
+        debug->files = files != 0 ? files : debug->files;
+        debug->file_capacity = files != 0 ? capacity : debug->file_capacity;
+    }
+    char* copy = debug->file_count < debug->file_capacity ? arena_push(&debug->arena, strlen(path) + 1, 1) : 0;
+    if (copy != 0)
+    {
+        memcpy(copy, path, strlen(path) + 1);
+        debug->files[debug->file_count] = (ForeignCorpusDebugFile){ .path = copy, .there = there };
+        debug->file_count += 1;
+    }
+}
+
+// By name, those that are there first.
+static int foreign_corpus_debug_compare_files(const void* a, const void* b)
+{
+    const ForeignCorpusDebugFile* first = a;
+    const ForeignCorpusDebugFile* second = b;
+    const int names = strcmp(first->path, second->path);
+    return names != 0 ? names : (int)second->there - (int)first->there;
+}
+
 // The debug sections of one file, against the output's. `live` says that something else of the file has a sure place there.
 static void foreign_corpus_check_debug(const DynamicTestImage* image, ForeignCorpusDebug* debug, const ForeignCorpusObject* object, const char* path, bool live, const ForeignCorpusTarget* targets, ForeignCorpusCoverage* coverage,
                                        bool quiet, Arena* arena)
@@ -417,15 +514,19 @@ static void foreign_corpus_check_debug(const DynamicTestImage* image, ForeignCor
     }
     if (wanted != 0)
     {
-        foreign_corpus_debug_places(object, parts, arena);
+        foreign_corpus_debug_places(image, debug, object, parts, live, targets, arena);
     }
     bool there = false;
     for (uint64_t s = 1; wanted != 0 && s < object->section_count; s += 1)
     {
         there = there || (parts[s].section != 0 && parts[s].place != BUSTER_FOREIGN_CORPUS_DEBUG_NONE);
     }
+    if (there || (wanted != 0 && live))
+    {
+        foreign_corpus_debug_file(debug, path, there);
+    }
     debug->absent += wanted != 0 && !there && !live ? 1 : 0;
-    for (uint64_t s = 1; wanted != 0 && (there || live) && s < object->section_count; s += 1)
+    for (uint64_t s = 1; there && s < object->section_count; s += 1)
     {
         const bool placed = parts[s].section != 0 && parts[s].place != BUSTER_FOREIGN_CORPUS_DEBUG_NONE;
         if (placed)
@@ -461,6 +562,20 @@ static void foreign_corpus_check_debug(const DynamicTestImage* image, ForeignCor
 // What the parts leave of the output's sections: only zeros between them, for their alignment.
 static void foreign_corpus_check_debug_rest(ForeignCorpusDebug* debug, ForeignCorpusCoverage* coverage, bool quiet)
 {
+    if (debug->file_count != 0)
+    {
+        qsort(debug->files, debug->file_count, sizeof(ForeignCorpusDebugFile), foreign_corpus_debug_compare_files);
+    }
+    for (uint64_t f = 0; f < debug->file_count; f += 1)
+    {
+        const bool again = f != 0 && strcmp(debug->files[f - 1].path, debug->files[f].path) == 0;
+        const bool lost = !debug->files[f].there && !again;
+        coverage->wrong += lost ? 1 : 0;
+        if (lost && !quiet && coverage->wrong <= 8)
+        {
+            printf("    %s: its debug information isn't in the output\n", debug->files[f].path);
+        }
+    }
     for (uint32_t s = 0; s < debug->section_count; s += 1)
     {
         ForeignCorpusDebugSection* section = &debug->sections[s];
