@@ -94,7 +94,7 @@ static bool wf_gate_equiv(const WfGateCfg* cfg)
             }
             else
             {
-                fprintf(stderr, "[equiv] FAIL: %s\n", i == 0u ? "the self-test:" : "what tests/wavefront/equiv/known.tsv doesn't expect. A line of the form UNIT, compiler, FUNCTION, class and reason belongs there if our code is right (docs/commands/wavefront-checks.md#wf_equiv):");
+                fprintf(stderr, "[equiv] FAIL: %s\n", i == 0u ? "the self-test:" : "what tests/wavefront/equiv/known.tsv doesn't expect. A line of the form UNIT, compiler, FUNCTION, class and reason belongs there if our code is right (docs/commands/wavefront-equiv.md):");
                 wf_print_file_tail(log[i], 16384u);
             }
             ok = ok && passed;

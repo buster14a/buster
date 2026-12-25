@@ -1,5 +1,5 @@
 # What wf_gates' equiv gate (#6249) expects of wf_equiv beside proofs: the unit, cc, opt or both, the function, the class and
-# the reason, with a tab between (docs/commands/wavefront-checks.md#the-machine-code-against-clangs-wf_equiv-6249).
+# the reason, with a tab between (docs/commands/wavefront-equiv.md).
 #
 #   at least             how many functions of a group must be proved for every input. One that our object leaves out, because
 #                        all its calls are inlined, counts as well
