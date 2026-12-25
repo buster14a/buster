@@ -20,6 +20,8 @@ build/same-code revisions build/same BASE HEAD buster-ld        # other revision
   look.
 - **Only what is committed counts.** Commit the change first.
 - **The exit status** is 0 for the same code, 1 for different code and 2 for a wrong use or a build that fails.
+- **`--strict`** takes no exception: it refuses `--names` and `--allow`, and doesn't read the list of the tree that it
+  builds ([below](#what-may-differ)).
 - **`--file`** asks for more: the linked programs have to be the same files, byte for byte.
 
 `text PROGRAM BASE.s HEAD.s` and `programs BASE HEAD [--hot NAME...]` compare what is built already.
@@ -39,6 +41,7 @@ buster-ld: the same code: 421 functions and 971 other pieces
 | *hot function … moved* | Its code is the same, but not its place in the cache line or the page. That alone can cost up to 1%, so the change needs one full comparison on the 9700X. It doesn't change the exit status |
 | *different code: 3 of 1392 …* | The first difference in each function or object, base above head |
 | *by name: 158 … changed* | The revisions don't have the same functions, so each is compared with the one of its name |
+| *base: commit … tree …* | What was compared, last: both commits with their trees, each program with the first 16 digits of its SHA-256, and clang. Other tools print the same hashes of these programs, so a record can show that all of them saw the same ones |
 
 The hot functions are in `tools/wavefront/wf_hot_functions.h`, which `wf_bench --check-placements` reads too.
 
@@ -66,6 +69,22 @@ The hot functions are in `tools/wavefront/wf_hot_functions.h`, which `wf_bench -
 - **A function that has to change** although nothing else does stands in `tools/ci/same-code-allowed.txt`, with the
   reason and what removes the entry. `revisions` reads the head's file, and `--allow FILE` names another.
 
+**An exception proves nothing about its function,** since that isn't compared at all. The report names each one as *not
+compared*, and something else has to show that it is right. Take a message whose length is written as a number: it is
+right for a program's old name and wrong for the new one. Compared with the old revision, the function that has it must
+be an exception, which hides the fault. So a change of names is proved in another way:
+
+1. Give the base the new names in a small commit of its own, made by hand and not by the tool that changes the head.
+2. Compare the head with that commit, with `--strict`.
+
+For everything else, such as where the hot functions lie and all timings, the base stays the unchanged one: new names can
+move code too.
+
+## The objects that the drivers write
+
+`wf_gates` compares those of two revisions, for every corpus and at both levels
+([guide](wavefront-checks.md#the-object-checker-wf_objcheck-5837)). `revisions` leaves the base's drivers in `base.out/`.
+
 ## What it doesn't see
 
 - A difference that comes from the compiler, the linker or the C library: both revisions are built with the ones here.
@@ -84,8 +103,8 @@ byte, a pointer in a table, two swapped functions, a binding, a visibility, an a
 thread-local storage, a section's flag, two start functions in another order, a visible name and a text. Then it links
 the fixture as programs and shared libraries: at other addresses, with two functions of one size swapped, with an alias
 made a function, with the start functions swapped, bound at link time and by the loader, with a larger visible object,
-and with other names, once with what the texts prove and once without. CI runs it with the glue's fixtures in
-`9700x.yml`.
+and with other names, once with what the texts prove and once without. A message with the wrong length passes where its
+function is an exception, and `--strict` finds it. CI runs it with the glue's fixtures in `9700x.yml`.
 
 Beyond the fixture, at `98cfd653`: with all 30,759 internal names of `buster-wf-cc`'s text changed it said *the same
 code*, and it found each of 400 random single changes in that text. A commit that renamed a file and a family of

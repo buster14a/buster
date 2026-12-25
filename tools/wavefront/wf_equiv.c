@@ -13,7 +13,8 @@
 //
 //   --clang P, --cc P, --opt P   the compilers. Without --cc or --opt, that one is left out
 //   --llvm-objdump P             the decoder
-//   --list F                     more units, one a line: NAME, a tab, the C file, and after another tab its flags
+//   --list F                     more units, one a line: NAME, a tab, the C file, and after another tab its flags, with tabs
+//                                between them if there is one, and else with spaces
 //   --known F                    what is expected: UNIT, cc, opt or both, FUNCTION, a class and a reason, with a tab between
 //                                them. The classes are `differs` and `order`, for functions, for static objects as `data NAME`
 //                                and for the `symbol table`, and `refused` for units that don't compile, whose function is `-`.
@@ -1666,7 +1667,7 @@ static void eq_remove_directory(const char* path)
     (void)rmdir(path);
 }
 
-// Adds a unit. FLAGS, if any, are split at spaces and become the unit's own.
+// Adds a unit. FLAGS, if any, are split at tabs if there is one, or at spaces, and become the unit's own.
 static void eq_add_unit(EqUnit** units, uint32_t* count, const char* name, size_t name_length, const char* source, size_t source_length, char* flags)
 {
     if (*count % 256u == 0u)
@@ -1678,7 +1679,8 @@ static void eq_add_unit(EqUnit** units, uint32_t* count, const char* name, size_
     snprintf(u->name, sizeof(u->name), "%.*s", (int)name_length, name);
     snprintf(u->source, sizeof(u->source), "%.*s", (int)source_length, source);
     char* save = NULL;
-    for (char* f = flags != NULL ? strtok_r(flags, " ", &save) : NULL; f != NULL && u->flag_count < BUSTER_EQ_FLAGS; f = strtok_r(NULL, " ", &save))
+    const char* const between = flags != NULL && strchr(flags, '\t') != NULL ? "\t" : " ";
+    for (char* f = flags != NULL ? strtok_r(flags, between, &save) : NULL; f != NULL && u->flag_count < BUSTER_EQ_FLAGS; f = strtok_r(NULL, between, &save))
     {
         u->flags[u->flag_count] = f;
         u->flag_count += 1u;
