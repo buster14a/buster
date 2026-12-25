@@ -47,13 +47,50 @@ The first failure is an object's verdict. In the order they are checked:
 - **Not followed.** A function whose flow it can't follow, such as one that loads another stack pointer, passes every
   other rule and is counted with the reason (`fallbacks`). Functions in other sections than `.text` are too.
 
-**The gate.** `wf_gates --only objcheck` compiles SQLite, Lua, musl, c-testsuite, RAD's `raddbg_main.c` and the value
-fixtures with `buster-wf-cc` and with `buster-wf-opt -O2`, and Lua and c-testsuite with clang `-O0`: 1,736 objects and
-12,300 functions a path. The inventory is exact (`wf_oc_reconcile`): the pinned corpora's counts, and every C file of
-`tests/wavefront/values` but the harnesses and `unity.c`'s three parts, each fixture that the `values` suite lists among them.
+**The gate.** `wf_gates --only objcheck` compiles [the eight corpora](#the-corpora), Lua's `luac.c` and the value fixtures
+with `buster-wf-cc` and with `buster-wf-opt -O2`, and Lua and c-testsuite with clang `-O0`: 1,816 objects a path. The
+inventory is exact (`wf_oc_reconcile`): the corpora's units, and every C file of `tests/wavefront/values` but the
+harnesses and `unity.c`'s three parts, each fixture that the `values` suite lists among them.
 The gate also checks that a missing or doubled unit is rejected. What doesn't pass must be `tests/wavefront/objcheck/expected.tsv`'s lines, each with its rule,
 function and reason: another failure fails the gate, and so does a line that no longer happens. It took 13 s in a 4-CPU
 container, 5 s of them in the checker ([record](https://github.com/buster14a/buster-performance/tree/29d2c0bbff/docs/measurements/wavefront-objcheck-5837-2026-12-22)).
+
+**Two revisions.** `--parent-cc PATH --parent-opt PATH` name another revision's `buster-wf-cc` and `buster-wf-opt`, for a
+change that must leave every object alone (#6269). They compile the same units with the same options, and each unit must
+have one object from either side with the same bytes, at `-O0` and at `-O2`. The gate also checks that it finds a changed
+bit in each corpus, a missing object and one too many. It adds 4 s. It says what it compared: each corpus with its hash,
+this tree's commit and tree, the other revision's, and the hash of each driver, which `same-code` prints too.
+[`same-code`](same-code.md) leaves the drivers of a base behind:
+
+```sh
+build/same-code revisions build/same
+build/wf_gates --only build,objcheck --parent-cc build/same/base.out/buster-wf-cc --parent-opt build/same/base.out/buster-wf-opt
+```
+
+**The clock is fixed.** RAD's linker prints when it was compiled, so two of its objects would differ by the second. This gate,
+`equiv` and `number` give every unit the same `__TIME__` and `__DATE__`. The timings leave that out: asking for the time is a part
+of what they time.
+
+### The corpora
+
+`tools/wavefront/wf_corpora.h` says what the eight corpora are, for the timings and for this gate: `sqlite3`, `shell`,
+`lua33`, `musl1336`, `ctest220`, `raddbg`, `radbin` and `lnk` (#6269). Each has its files, the directory that the compiler
+runs in, its defines, include paths and other flags, and a hash of all of that and of every file in the directories that its
+units come from and include from. An empty directory counts as none. A link in there, or what can't be read, is refused, since
+a hash of files can't cover it.
+
+- **`wf_bench --corpora`, `--sweep` and this gate compare the hash first,** so none of them can lose a file, take another
+  one or drop a flag. The gate checks that: a changed byte in a unit or in a header, another file in a unit's place, a link, a
+  directory that can't be read, and each flag changed or gone.
+- **`build/wf_bench --corpora check`** prints what a machine has, and fails if it differs. A corpus or a flag that changes on
+  purpose gets its new hash from there.
+- **An equal hash means the same corpus, not the same compilation.** The headers of the system and of the RAD Debugger's
+  libraries belong to the machine. `--corpora check` and the comparison of two revisions print them apart, as clang lists them
+  (`-H`): how many a corpus reads, and a hash of their names and bytes. Objects of two machines are comparable only if these
+  agree too. That is clang's view. It doesn't prove that Buster's own search finds the same files, but on one machine it finds
+  the same ones for both sides of a comparison.
+- **`equiv` and `number` take the units from here too.** `equiv` leaves out `radbin` and `lnk`, and keeps SQLite's loader of
+  extensions, whose functions its list counts.
 
 **Faults.** `--faults` seeds 39 faults, at least one for each rule, at up to four places each in the bytes of an object
 that passes, and each must be rejected by its rule. `tests/wavefront/objcheck/shapes.c` has a place for every one, and a

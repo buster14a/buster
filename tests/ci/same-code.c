@@ -298,6 +298,7 @@ __attribute__((noreturn)) void other_start(void)
 int library_one(int x);
 int library_two(int x);
 int print(const char* text);
+int write_text(const char* text, int length);
 __attribute__((noreturn)) void failed(const char* file, int line);
 
 KEPT int library(int x)
@@ -316,6 +317,24 @@ KEPT int prints(void)
 #else
     return print("buster-old: error");
 #endif
+}
+
+// A message with the program's name, and its length. With the new name the old one's length is wrong, which only a base
+// that has the new name too shows for certain (--strict).
+#if defined(NEW_NAME) || defined(NEW_NAME_WITH_THE_OLD_LENGTH)
+#define MESSAGE "buster-new: error"
+#else
+#define MESSAGE "buster-older: error"
+#endif
+#if defined(THE_OLD_LENGTH) || defined(NEW_NAME_WITH_THE_OLD_LENGTH)
+#define MESSAGE_LENGTH 19
+#else
+#define MESSAGE_LENGTH ((int)sizeof(MESSAGE) - 1)
+#endif
+
+KEPT int says(void)
+{
+    return write_text(MESSAGE, MESSAGE_LENGTH);
 }
 
 KEPT int checks(int x)
