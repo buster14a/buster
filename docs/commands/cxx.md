@@ -26,7 +26,8 @@ build/buster-wf-cxx -std=c++20 --index unit.cpp && echo readable
 | `--tile-target N` | tokens a tile, for tests |
 
 The other options are the C drivers' ([wavefront](wavefront.md#command-line-options-and-depfiles-5301-5324)). Without an
-`-I` or `-isystem` for it, the C++ library is the newest libstdc++ under `/usr/include/c++`.
+`-I` or `-isystem` for it, the C++ library is the newest libstdc++ under `/usr/include/c++`, with
+its target directory where Debian and Ubuntu (`/usr/include/x86_64-linux-gnu/c++/N`) or Arch (`/usr/include/c++/N/x86_64-pc-linux-gnu`) has it.
 
 ## Files
 

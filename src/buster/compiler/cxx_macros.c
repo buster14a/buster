@@ -314,17 +314,22 @@ static void cxx_push_command_text(WfEngine* eng)
 // ---------------------------------------------------------------------------
 
 // libstdc++'s directories, in front of C's: those of the highest GCC that has its headers, as clang picks it. Returns how
-// many it wrote to dirs, whose text is static.
+// many it wrote to dirs, whose text is static. The target's own directory is where Debian and Ubuntu have it, or inside the
+// library's, as GCC installs it and Arch keeps it (#6428).
 BUSTER_WF_COLD
 static uint32_t cxx_library_dirs(const char* dirs[3])
 {
     static char text[3][64];
-    static const char* const parts[3][2] = { { "/usr/include/c++/", "" }, { "/usr/include/x86_64-linux-gnu/c++/", "" }, { "/usr/include/c++/", "/backward" } };
+    static const char* const layouts[2][3][2] = {
+        { { "/usr/include/c++/", "" }, { "/usr/include/x86_64-linux-gnu/c++/", "" }, { "/usr/include/c++/", "/backward" } },
+        { { "/usr/include/c++/", "" }, { "/usr/include/c++/", "/x86_64-pc-linux-gnu" }, { "/usr/include/c++/", "/backward" } },
+    };
     uint32_t found = 0u;
-    for (uint32_t version = 30u; version >= 5u && found == 0u; version -= 1u)
+    for (uint32_t choice = 0u; choice < 2u * 26u && found == 0u; choice += 1u) // GCC 30 to 5, each in both layouts
     {
+        const char* const(*const parts)[2] = layouts[choice & 1u];
         char digits[10];
-        const uint32_t digit_count = wf_str_u32(digits, version);
+        const uint32_t digit_count = wf_str_u32(digits, 30u - choice / 2u);
         for (uint32_t i = 0u; i < 3u; i += 1u)
         {
             uint32_t used = wf_str_put(text[i], (uint32_t)sizeof(text[i]), 0u, parts[i][0], (uint32_t)strlen(parts[i][0]));
