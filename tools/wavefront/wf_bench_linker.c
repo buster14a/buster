@@ -1646,6 +1646,14 @@ static LinkerCell linker_next(const char* directory, const LinkerSettings* setti
 
 static const char linker_hashes[] = "export LC_ALL=C && sha256sum wf_bench base/p?/buster-ld head/p?/buster-ld sources.sha256";
 
+_Static_assert(BUSTER_LINKER_ROWS <= 64u, "a hold keeps its rows in 64 bits");
+
+// Whether a hold that has timed ROWS, a bit each, and has lasted HELD_NS takes the row WHICH too.
+static bool linker_fits(uint64_t rows, uint32_t which, uint64_t held_ns)
+{
+    return rows == 0u || (((rows >> which) & 1u) == 0u && held_ns + BUSTER_LINKER_CELL_NS + BUSTER_LINKER_CELL_NS / 4u < BUSTER_LINKER_HOLD_NS);
+}
+
 static int linker_hold(const char* directory)
 {
     const uint64_t start = wfb_now_ns();
@@ -1675,8 +1683,11 @@ static int linker_hold(const char* directory)
             wfb_corpora_die("what is linked has changed since the first hold (%s, now %s): start this comparison over", settings.linked, linked);
         }
         LinkerCell cell = linker_next(here, &settings);
-        for (bool first = true; status == 0 && cell.left && (first || wfb_now_ns() - start + BUSTER_LINKER_CELL_NS + BUSTER_LINKER_CELL_NS / 4u < BUSTER_LINKER_HOLD_NS); first = false)
+        // A row's cells come from different holds, since the machine's state lasts for one.
+        uint64_t rows = 0u;
+        while (status == 0 && cell.left && linker_fits(rows, cell.row, wfb_now_ns() - start))
         {
+            rows |= UINT64_C(1) << cell.row;
             const uint64_t before = wfb_now_ns();
             const char* name = linker_cell_name(cell);
             const char* part = wfb_text("%s/raw/%s.part", here, name);
@@ -2327,11 +2338,13 @@ static int wfb_self_test_linker(void)
     pinned = pinned && linker_pin(&some) && (sysconf(_SC_NPROCESSORS_ONLN) == 1 || !linker_cpus(&some)) && linker_pin(&before);
     wfb_restore_stderr(saved);
     const bool exact = linker_test_estimate();
-    if (!bound || !pinned || !exact)
+    // A hold takes its first row in any case, another one while there is time, and none twice.
+    const bool fits = linker_fits(0u, 5u, BUSTER_LINKER_HOLD_NS) && linker_fits(1u, 5u, 0u) && !linker_fits(1u, 5u, BUSTER_LINKER_HOLD_NS) && !linker_fits(UINT64_C(1) << 5, 5u, 0u);
+    if (!bound || !pinned || !exact || !fits)
     {
-        fprintf(stderr, "wf_bench --self-test FAIL: --linker: what is linked %d, the CPUs %d, the estimate %d\n", (int)bound, (int)pinned, (int)exact);
+        fprintf(stderr, "wf_bench --self-test FAIL: --linker: what is linked %d, the CPUs %d, the estimate %d, a hold's rows %d\n", (int)bound, (int)pinned, (int)exact, (int)fits);
     }
-    ok = ok && ordered && bound && pinned && exact;
+    ok = ok && ordered && bound && pinned && exact && fits;
     (void)wfs_shell("rm -rf '%s'", work);
     printf("wf_bench --self-test: --linker %s (%zu sets of samples: the places' own times and a twin's cancel, a build that isn't level with itself decides nothing, a daemon is one sample, and samples that "
            "aren't whole or have another receipt don't count; a wrong program stays one; the order of work, and an undecided row that ends it; other inputs, and a part of them that is missing; a missing "
