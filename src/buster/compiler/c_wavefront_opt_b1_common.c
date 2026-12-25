@@ -76,7 +76,8 @@ struct WfB1DirectFn
     uint8_t ret_ir_ty;
     uint8_t fast_ok; // 1 = direct prototyped non-variadic <= 8 non-agg params & non-agg ret; 2 = slow
     bool may_take;   // a call may take the function's body (wf_inl_body)
-    uint8_t pad[11];
+    bool no_return;  // a call doesn't come back
+    uint8_t pad[10];
 };
 _Static_assert(sizeof(WfB1DirectFn) == 64u, "WfB1DirectFn must fit in one 64-byte cache line");
 
@@ -526,6 +527,10 @@ struct WfB1FnCtx
 
     // Current block terminator tracking (prevents emitting instructions after terminator in a block)
     bool cur_terminated;
+
+    // The next row's number behind a call that doesn't come back or a __builtin_unreachable (#6319): control doesn't get to the end
+    // of a statement or an arm that has no row after it.
+    uint32_t no_return_at;
 
     // Module symbol for this function's lazily created __func__ array object.
     uint32_t func_name_mod_sym;
@@ -1848,6 +1853,7 @@ static bool wf_b1_fn_ctx_begin(WfB1FnCtx* fc, WfB1ModuleCtx* mc, const WfOptFnDe
     fc->decl_align = 0u;
     fc->bound_count = 0u;
     fc->cur_terminated = false;
+    fc->no_return_at = UINT32_MAX;
     fc->func_name_mod_sym = BUSTER_WF_IR_SYM_NONE;
     fc->refused = WF_B1_OK;
     fc->unread = false;
@@ -2689,6 +2695,58 @@ static uint32_t wf_b1_emit_cond_br_id(WfB1FnCtx* fc, uint32_t cond_i1, uint32_t 
 static inline void wf_b1_emit_cond_br(WfB1FnCtx* fc, uint32_t cond_i1, uint32_t true_bb, uint32_t false_bb)
 {
     (void)wf_b1_emit_cond_br_id(fc, cond_i1, true_bb, false_bb);
+}
+
+// What the condition of a branch is known to be. The blocks that nothing leads to then have no code (#6319).
+typedef enum WfB1Known WfB1Known;
+enum WfB1Known
+{
+    WF_B1_UNKNOWN,
+    WF_B1_NEVER,
+    WF_B1_ALWAYS,
+};
+
+// Makes the conditional branch ID, whose condition is KNOWN, a jump.
+BUSTER_WF_COLD
+static void wf_b1_decide_br_cold(WfB1FnCtx* fc, uint32_t id, WfB1Known known)
+{
+    WfOptSsaBuilder* const ssa = fc->ssa;
+    if (id < ssa->draft_count && ssa->draft_inst[id].op == WF_IR_OP_COND_BR)
+    {
+        const uint32_t target = known == WF_B1_ALWAYS ? ssa->draft_inst[id].op1 : ssa->draft_inst[id].op2;
+        ssa->draft_inst[id] = (WfOptInst){ WF_IR_OP_BR, WF_IR_TY_VOID, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE };
+        ssa->draft_aux[id] = (WfOptInstAux){ wf_ir_aux_pack(target, 0u), 0u, 0u };
+    }
+}
+
+static inline WfB1Known wf_b1_known_cond(const WfB1FnCtx* fc, uint32_t cond_i1)
+{
+    uint64_t holds = 0u;
+    return !wf_b1_const_int(fc->ssa, cond_i1, &holds) ? WF_B1_UNKNOWN : holds != 0u ? WF_B1_ALWAYS : WF_B1_NEVER;
+}
+
+// A branch on COND_I1, or a jump if that is known.
+static inline void wf_b1_emit_known_br(WfB1FnCtx* fc, uint32_t cond_i1, uint32_t true_bb, uint32_t false_bb)
+{
+    const WfB1Known known = wf_b1_known_cond(fc, cond_i1);
+    if (BUSTER_UNLIKELY(known != WF_B1_UNKNOWN))
+    {
+        wf_b1_emit_br(fc, known == WF_B1_ALWAYS ? true_bb : false_bb);
+    }
+    else
+    {
+        wf_b1_emit_cond_br(fc, cond_i1, true_bb, false_bb);
+    }
+}
+
+// The end of a statement or of an arm: control doesn't get there behind a call that doesn't come back.
+static inline void wf_b1_end_no_return(WfB1FnCtx* fc)
+{
+    if (BUSTER_UNLIKELY(fc->no_return_at == fc->ssa->draft_count) && !fc->cur_terminated && wf_b1_ok(fc))
+    {
+        (void)wf_b1_emit_imm(fc, WF_IR_OP_UNREACHABLE, WF_IR_TY_VOID, 0u);
+        fc->cur_terminated = true;
+    }
 }
 
 static inline void wf_b1_switch_bb(WfB1FnCtx* fc, uint32_t next_bb)
@@ -4869,7 +4927,12 @@ static WfB1Val wf_b1_emit_unary(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val rhs)
         }
         else if (tok_op == WF_TOK_LNOT)
         {
-            if (rk == WF_B1_V_SSA_I1)
+            uint64_t bit = 0u;
+            if (rk == WF_B1_V_SSA_I1 && wf_b1_const_int(fc->ssa, wf_b1_v_id(rhs), &bit))
+            {
+                res = wf_b1_make_imm_i(bit == 0u ? 1 : 0, wf_ty_scalar(2u, false));
+            }
+            else if (rk == WF_B1_V_SSA_I1)
             {
                 const uint32_t one1 = wf_b1_emit_iconst(fc, WF_IR_TY_I1, 1u);
                 const uint32_t inv1 = wf_b1_emit_op2(fc, WF_IR_OP_XOR, WF_IR_TY_I1, wf_b1_v_id(rhs), one1);
