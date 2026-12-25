@@ -3142,7 +3142,7 @@ static void foreign_driver_test_archive_weight(ForeignTestTally* tally)
     }
 }
 
-// 40,000 names that begin so make an index of more than BUSTER_FOREIGN_INDEX_LEAST.
+// 60,000 names that begin so make an index of more than BUSTER_FOREIGN_INDEX_LEAST.
 #define BUSTER_FOREIGN_TEST_LONG_NAME "a_name_in_the_index_which_is_as_long_as_those_that_cxx_compilers_make_of_templates_"
 
 // The default lanes of a link whose code is all in one archive (#6429): one with an index that pays for lanes, over a
@@ -3152,7 +3152,7 @@ static void foreign_driver_test_archive_lanes(ForeignTestTally* tally, const cha
 {
     static const char start[] = ".globl _start\n_start:\nmov $42,%edi\nmov $60,%eax\nsyscall\n";
     static const char* const more[2] = {
-        ".altmacro\n.macro named n\n.globl " BUSTER_FOREIGN_TEST_LONG_NAME "\\n\n" BUSTER_FOREIGN_TEST_LONG_NAME "\\n:\n.byte 0\n.endm\n.data\n.set i,0\n.rept 40000\nnamed %i\n.set i,i+1\n.endr\n",
+        ".altmacro\n.macro named n\n.globl " BUSTER_FOREIGN_TEST_LONG_NAME "\\n\n" BUSTER_FOREIGN_TEST_LONG_NAME "\\n:\n.byte 0\n.endm\n.data\n.set i,0\n.rept 60000\nnamed %i\n.set i,i+1\n.endr\n",
         ".data\n.fill 3300000,1,1\n",
     };
     static const char* const names[2] = { "an index that pays for lanes", "a large archive without an index" };
