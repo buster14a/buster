@@ -156,7 +156,7 @@ clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -
   return is known to lead elsewhere.
 - **Static objects** must have the same first value, down to what their pointers lead to.
 - **Symbols.** Both objects must define the same for other files, each symbol of one kind. Ours may leave out a static function,
-  but not if it still needs it. Its code may not name what clang's object doesn't, as a call that never runs does (#6319). What
+  but not if it still needs it. Its code may not name what clang's object doesn't, as a call that never runs would (#6319). What
   a file only declares is in our symbol tables, too (#6318), and isn't looked at.
 - **What it can't see:** what clang gets wrong too, more than 3 turns of a loop, a read of a `volatile` object that is missing,
   a second return of `setjmp`, other threads, `.eh_frame`, functions outside `.text`, and everything `undecided`. Run-time
@@ -344,6 +344,9 @@ build/wf_gates --fixture references build/buster-wf-cc clang build/buster-wf-opt
 - **`names`:** `names/names.txt` has units that need a name, a size or a member that only comes after the function (C17
   6.2.1p7, #6172), and programs that a later or an inner declaration must not change.
 - **`references`:** `references/references.txt` has a held-back function with an error in it, and 26 ways to name it or not to.
+  `references/dead_code.txt` has 133 programs with code that can't run (#6319). They name functions that don't exist there, so they
+  link only if the code left no reference, and end with a status that shows what did run: also what a `goto` or a `case` can get
+  to. `wf_er_pairs` compares the length of objects with and without such code, which would show data, strings and local symbols.
 
 A line of these files is `NAME|EXPECTED|KNOWN|UNIT`. What a driver gets wrong today is in its `KNOWN` column, with the issue,
 such as `cc accepts, opt accepts, #5564`. The suite fails when that changes, so a fix deletes it there.
@@ -533,12 +536,12 @@ are read only for the attributes that change the object.
 
 One rule about C's types or constants has several copies in the engine: a reader of declarators or specifiers for each kind
 of place, an evaluator for each kind of constant, a walk for each kind of initializer. A fix in one leaves the others.
-`wf_sema` therefore crosses forms with places, 22,828 cells in 21 matrices, and judges each cell for itself. A cell is a
+`wf_sema` therefore crosses forms with places, 22,892 cells in 21 matrices, and judges each cell for itself. A cell is a
 unit of its own, and its answer is the refusal, the value of its `s`, or what the program prints. A number is an `int`'s
 unless its size stands behind it, as in `5 (8 bytes)`: an object of the wrong size is wrong even if its value is right.
 
 - **Run:** `wf_gates --fixture sema BUSTER_WF_CC [CLANG]`, or with `-O2` behind it for `buster-wf-opt`. The `self` gate runs
-  both. They take 11 and 23 seconds on four CPUs. clang links the 664 programs, and compiles only `convert.c` for them.
+  both. They take 11 and 23 seconds on four CPUs. clang links the 728 programs, and compiles only `convert.c` for them.
 - **The files** are in `tests/wavefront/sema/`:
 
 | File | Holds | Written by |

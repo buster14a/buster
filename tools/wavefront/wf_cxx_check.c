@@ -7,7 +7,7 @@
 //   wf_cxx_check --places CXX CLANG                 every spelling of cxx_spellings in every place of cxx_places
 //   wf_cxx_check --generate CXX CLANG SEED COUNT     random units of literals, comments, macros and skipped groups
 //   wf_cxx_check --facts CXX CLANG                  the tables of keywords, predefined macros and feature answers
-//   wf_cxx_check --self-test                        planted differences must be found
+//   wf_cxx_check --self-test                        planted differences must be found, and the C++ library in every layout
 //
 // CLANG is a clang that takes --driver-mode=g++. Its side of a small unit is the list of tokens that -dump-tokens writes;
 // that takes 9 s for one of LLVM's sources, so --unit reads the text of `clang -E -P` instead. (That text isn't exact: it has
@@ -19,6 +19,7 @@
 // Layout: text; processes; the lexer of clang's text; comparing a unit; the modes; main.
 #define _GNU_SOURCE
 #include <buster/compiler/cxx_clang_facts.h>
+#include <buster/compiler/cxx_library.h>
 #include <buster/compiler/cxx_words.h>
 #include <dirent.h>
 #include <errno.h>
@@ -29,6 +30,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -1621,6 +1623,97 @@ static bool check_references(void)
     return ok;
 }
 
+// The C++ library's directories in trees made for the test (cxx_library_find, #6428), each by its files under /usr/include and with the
+// directories that must be found under it, or NULL for none.
+#define BUSTER_CHECK_LAYOUT_FILES 4u
+
+typedef struct CheckLayout CheckLayout;
+struct CheckLayout
+{
+    const char* what;
+    const char* files[BUSTER_CHECK_LAYOUT_FILES];
+    const char* library;
+    const char* target;
+};
+
+static const CheckLayout check_layouts[] = {
+    { "Debian's layout", { "c++/13/vector", "x86_64-linux-gnu/c++/13/bits/c++config.h" }, "c++/13", "x86_64-linux-gnu/c++/13" },
+    { "Arch's layout", { "c++/16/vector", "c++/16/x86_64-pc-linux-gnu/bits/c++config.h" }, "c++/16", "c++/16/x86_64-pc-linux-gnu" },
+    { "a version of one digit", { "c++/9/vector", "x86_64-linux-gnu/c++/9/bits/c++config.h" }, "c++/9", "x86_64-linux-gnu/c++/9" },
+    { "a newer version in Arch's layout", { "c++/14/vector", "x86_64-linux-gnu/c++/14/bits/c++config.h", "c++/15/vector", "c++/15/x86_64-pc-linux-gnu/bits/c++config.h" }, "c++/15", "c++/15/x86_64-pc-linux-gnu" },
+    { "a newer version in Debian's layout", { "c++/9/vector", "c++/9/x86_64-pc-linux-gnu/bits/c++config.h", "c++/14/vector", "x86_64-linux-gnu/c++/14/bits/c++config.h" }, "c++/14", "x86_64-linux-gnu/c++/14" },
+    { "one version in both layouts", { "c++/15/vector", "x86_64-linux-gnu/c++/15/bits/c++config.h", "c++/15/x86_64-pc-linux-gnu/bits/c++config.h" }, "c++/15", "x86_64-linux-gnu/c++/15" },
+    { "a newer version without its target's directory", { "c++/13/vector", "x86_64-linux-gnu/c++/13/bits/c++config.h", "c++/16/vector" }, "c++/13", "x86_64-linux-gnu/c++/13" },
+    { "a newer version whose target's directory has no c++config.h", { "c++/13/vector", "x86_64-linux-gnu/c++/13/bits/c++config.h", "c++/16/vector", "x86_64-linux-gnu/c++/16/bits/other.h" }, "c++/13", "x86_64-linux-gnu/c++/13" },
+    { "a newer version without the library's headers", { "c++/13/vector", "x86_64-linux-gnu/c++/13/bits/c++config.h", "x86_64-linux-gnu/c++/16/bits/c++config.h", "c++/16/backward/hash_map" }, "c++/13", "x86_64-linux-gnu/c++/13" },
+    { "no C++ library", { "stdio.h" }, NULL, NULL },
+};
+
+// Makes the file NAME under ROOT with its directories, or removes it and those that it leaves empty.
+static bool check_layout_file(const char* root, const char* name, bool make)
+{
+    char path[512];
+    const size_t top = strlen(root);
+    bool ok = snprintf(path, sizeof(path), "%s/usr/include/%s", root, name) < (int)sizeof(path);
+    if (ok && make)
+    {
+        for (char* slash = strchr(path + top + 1u, '/'); slash != NULL && ok; slash = strchr(slash + 1, '/'))
+        {
+            *slash = '\0';
+            ok = mkdir(path, 0755) == 0 || errno == EEXIST;
+            *slash = '/';
+        }
+        const int fd = ok ? open(path, O_WRONLY | O_CREAT, 0644) : -1;
+        ok = fd >= 0 && close(fd) == 0;
+    }
+    else if (ok)
+    {
+        (void)unlink(path);
+        for (char* slash = strrchr(path, '/'); slash > path + top; slash = strrchr(path, '/'))
+        {
+            *slash = '\0';
+            (void)rmdir(path); // it stays while another file is in it
+        }
+    }
+    return ok;
+}
+
+static bool check_library_layouts(void)
+{
+    char root[] = "/tmp/wf_cxx_layout.XXXXXX";
+    bool ok = check_expect(mkdtemp(root) != NULL, "a directory for the library's layouts");
+    const bool made = ok;
+    for (size_t i = 0u; made && i < sizeof(check_layouts) / sizeof(check_layouts[0]); i += 1u)
+    {
+        const CheckLayout* const layout = &check_layouts[i];
+        CxxLibraryDirs found = { 0 };
+        bool written = true;
+        for (uint32_t f = 0u; f < BUSTER_CHECK_LAYOUT_FILES && layout->files[f] != NULL; f += 1u)
+        {
+            written = check_layout_file(root, layout->files[f], true) && written;
+        }
+        bool same = cxx_library_find(root, &found) == (layout->library != NULL);
+        if (same && layout->library != NULL)
+        {
+            char want[3][512];
+            (void)snprintf(want[0], sizeof(want[0]), "%s/usr/include/%s", root, layout->library);
+            (void)snprintf(want[1], sizeof(want[1]), "%s/usr/include/%s", root, layout->target);
+            (void)snprintf(want[2], sizeof(want[2]), "%s/usr/include/%s/backward", root, layout->library);
+            same = strcmp(found.text[0], want[0]) == 0 && strcmp(found.text[1], want[1]) == 0 && strcmp(found.text[2], want[2]) == 0;
+        }
+        for (uint32_t f = 0u; f < BUSTER_CHECK_LAYOUT_FILES && layout->files[f] != NULL; f += 1u)
+        {
+            (void)check_layout_file(root, layout->files[f], false);
+        }
+        ok = check_expect(written && same, layout->what) && ok;
+    }
+    if (made)
+    {
+        ok = check_expect(rmdir(root) == 0, "the layouts' files must be gone") && ok;
+    }
+    return ok;
+}
+
 static int check_self_test(void)
 {
     bool ok = true;
@@ -1655,6 +1748,7 @@ static int check_self_test(void)
     ok = check_expect(!check_lex(&open, CXX_DIALECT_17, &out), "crossed brackets must be found") && ok;
     free(open.bytes);
     free(out.bytes);
+    ok = check_library_layouts() && ok;
     printf("cxx check: self-test %s\n", ok ? "passed" : "FAILED");
     return ok ? 0 : 1;
 }

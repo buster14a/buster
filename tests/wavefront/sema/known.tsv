@@ -965,6 +965,14 @@
 #5564	-	run	one ? srow : vp	accepted	index	member	increment	row-element	call
 #5564	-	run	one ? fp : (void *)0	accepted	index	member	store	increment	row-element
 #5564	-	run	zero ? (void *)0 : fp	accepted	index	member	store	increment	row-element
+#5564	-	run	1 ? ip : (void *)0	accepted	member	row-element	call
+#5564	-	run	0 ? (void *)0 : ip	accepted	member	row-element	call
+#5564	-	run	1 ? ip : vp	accepted	index	member	increment	row-element	call
+#5564	-	run	0 ? vp : ip	accepted	index	member	increment	row-element	call
+#5564	-	run	one ? ip : (void *)(0 && zero)	accepted	index	member	increment	row-element	call
+#5564	-	run	zero ? (void *)(0 && zero) : ip	accepted	index	member	increment	row-element	call
+#5564	-	run	1 ? ip : (void *)(0 && zero)	accepted	index	member	increment	row-element	call
+#5564	-	run	0 ? (void *)(0 && zero) : ip	accepted	index	member	increment	row-element	call
 #6172	-	names	int g(void) { return A; } enum { A = 3 };	accepted	file
 #6172	-	names	int g(void) { T a = 1; return a; } typedef int T;	accepted	file
 #6172	-	names	int g(void) { return f(); } int f(void);	accepted	file

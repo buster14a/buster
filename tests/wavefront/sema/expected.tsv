@@ -3,7 +3,7 @@
 // gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
 // MATRIX ROW ANSWER PLACE..., or MATRIX ROW PLACE ANSWER OTHER_ROW... where rows are crossed, `*` for the other rows not
 // named. `CLANG || GCC`: they differ, and picks.tsv says which is right.
-// tables 5f19102d513a7770
+// tables 08d0ce66cac54513
 decl	int @	1004	file	static	extern	in-parentheses	second-in-list	declared-twice	member	second-member	typedef	block	block-static	block-extern	block-list	block-typedef	for	parameter	old-parameter	typeof	compound-literal
 decl	int @	1	prototype	abstract-prototype	returned	cast	association	va-arg
 decl	int @	4	sizeof	alignof
@@ -4485,6 +4485,30 @@ run	one ? fp : (void *)0	8	call
 run	zero ? (void *)0 : fp	1	step
 run	zero ? (void *)0 : fp	refused	load	index	member	store	increment	row-element
 run	zero ? (void *)0 : fp	8	call
+run	1 ? ip : (void *)0	4	step
+run	1 ? ip : (void *)0	16909060	load
+run	1 ? ip : (void *)0	286397204	index
+run	1 ? ip : (void *)0	refused	member	row-element	call
+run	1 ? ip : (void *)0	1432778632 566265752454920 2.5	store
+run	1 ? ip : (void *)0	16909061 566265752454920 2.5	increment
+run	0 ? (void *)0 : ip	4	step
+run	0 ? (void *)0 : ip	16909060	load
+run	0 ? (void *)0 : ip	286397204	index
+run	0 ? (void *)0 : ip	refused	member	row-element	call
+run	0 ? (void *)0 : ip	1432778632 566265752454920 2.5	store
+run	0 ? (void *)0 : ip	16909061 566265752454920 2.5	increment
+run	1 ? ip : vp	1	step
+run	1 ? ip : vp	refused	load	index	member	store	increment	row-element	call
+run	0 ? vp : ip	1	step
+run	0 ? vp : ip	refused	load	index	member	store	increment	row-element	call
+run	one ? ip : (void *)(0 && zero)	1	step
+run	one ? ip : (void *)(0 && zero)	refused	load	index	member	store	increment	row-element	call
+run	zero ? (void *)(0 && zero) : ip	1	step
+run	zero ? (void *)(0 && zero) : ip	refused	load	index	member	store	increment	row-element	call
+run	1 ? ip : (void *)(0 && zero)	1	step
+run	1 ? ip : (void *)(0 && zero)	refused	load	index	member	store	increment	row-element	call
+run	0 ? (void *)(0 && zero) : ip	1	step
+run	0 ? (void *)(0 && zero) : ip	refused	load	index	member	store	increment	row-element	call
 steps	p	20	step	size
 steps	p	2	difference
 steps	p	8	element

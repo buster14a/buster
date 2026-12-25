@@ -190,6 +190,12 @@ Part of [the wavefront guide](wavefront.md).
   value's reader decides where the label's `:` is, in both compilers: `wf_eval_const_expr_typed_cold` takes a `:` only
   for an open `?`. It also reads GNU C's `c ?: b`, and refuses an expression with more than `BUSTER_WF_CONST_STACK`
   operands or operators waiting.
+- `dead_code.c` ([#6319](https://github.com/buster14a/buster/issues/6319)): code that can't run, before and between code
+  that uses the same strings, constants, `__func__`, static and thread-local objects and tables. Both take their places in the
+  object when they are first read, so what the first one put there must not be missed when it is taken back. Also values
+  waiting around such code, labels in it whose addresses a table has, and regions longer than the buffer of micro-ops.
+  `dc_twins_*` count where a `?:` whose condition is known has another type, value or pointer step than the same one with a
+  variable condition, for pairs of arithmetic and of pointer types in both orders: the two have a rule for the type each.
 - `stmt_expr_goto.c` ([#6051](https://github.com/buster14a/buster/issues/6051)): a `goto` out of a statement expression
   with values live around it. Those are pushed, by the statement expression or by a call or compound literal that it is
   an operand of; `push_bytes` counts them, each statement expression being lowered has its extent and its count in a

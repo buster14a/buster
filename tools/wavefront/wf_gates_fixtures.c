@@ -2168,6 +2168,16 @@ static const WfFxBatch wf_fx_batches[] = {
         .unit_count = 10u,
         .units = { "u1.c", "u2.c", "u3.c", "u4.c", "u5.c", "u6.c", "u7.c", "u8.c", "u9.c", "u10.c" },
     },
+    // Code that can't run (#6319): a symbol that it alone names is taken back, and that alone mustn't keep the next unit from
+    // taking over the headers' state.
+    {
+        .name = "dead",
+        .no_pool = true,
+        .reverse = true,
+        .stats = { "sticky=4 " },
+        .unit_count = 6u,
+        .units = { "d1.c", "d2.c", "d3.c", "d4.c", "d5.c", "d6.c" },
+    },
 };
 
 // Trivial partial-prefix admission filter (#5216): a tiny Lua-like 1-header prefix (<=15 macros, 0 binds, 0 structs) followed by

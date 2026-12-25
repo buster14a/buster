@@ -389,6 +389,9 @@ written back for later units with the same block (`wf_compile_unit_pooled` in `c
     - `neighbours`, `siblings` and `links`, written at run time, whose units couldn't share one table: 9,000 enums each, 8,000
       deeply qualified types ([#6194](https://github.com/buster14a/buster/issues/6194)), and 2,000 weak and hidden names in each
       of 72. The siblings also have a preamble in common, and no room for a second row of each of its types.
+    - `dead` ([#6319](https://github.com/buster14a/buster/issues/6319)): code that can't run names symbols which are
+      taken back. The objects are right either way, so the group counts `sticky=4`: putting a name's symbol number back
+      through `wf_set_ident_sym_idx` made it 0, and cost musl's batch 99 restores and 0.4% of its instructions.
   - **Not reached by a fixture:** relocations and aliases, left function or preprocessor state, and
     a full store. `-include` turns the pool off.
 

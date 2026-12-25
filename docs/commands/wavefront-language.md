@@ -38,7 +38,8 @@ words to tell whether two types match.
   back, `eng->types->redeclared` keeps what it was, and a body that is read late has the type of its own place: at `-O0` by
   `wf_names_at_cold` and, for one that is expanded in its caller, `wf_ai_names_at`; in `buster-wf-opt` by its log of names.
 - **Not covered:** incompatible second declarations aren't refused ([#5564](https://github.com/buster14a/buster/issues/5564)). A
-  qualifier behind the seventeenth star in a row or a later one is.
+  qualifier behind the seventeenth star in a row or a later one is. In evaluated code `(void *)(int)0.0` isn't taken for a null
+  pointer constant, and `(void *)(x, 0)` is, so `?:` gives them the other type.
 - **Fixtures:** `tests/wavefront/values/type_quals.c` names 286 types from every kind of declaration, call and expression, functions
   included; `types.c` computes 186 values with types that have rows, and `deep_pointers.c` reads through up to twelve levels; both against clang, at every tile target. The preamble
   suite's `rows`, `bodies`, `neighbours`, `siblings` and `links` hold the tables' life, and `wf_sema` the rules.

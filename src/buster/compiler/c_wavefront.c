@@ -892,6 +892,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
     {
         memset(eng, 0, sizeof(*eng));
     }
+    eng->walk_base = 1u;
     eng->stack_base = (uintptr_t)__builtin_frame_address(0);
     eng->stack_room = BUSTER_WF_STACK_ROOM;
     // Header replay is compositional by default: a recording keeps its header's includes as include points (#4961).
@@ -2184,6 +2185,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->decl_keep_fn = false;
     eng->keep_fn_count = 0u;
     eng->emitting_deferred = false;
+    wf_reset_dead_code(eng);
     eng->decl_vec_size = 0u;
     eng->decl_attr_align = 0u;
     eng->decl_req_align = 0u;
@@ -7448,6 +7450,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->sym_alias_count = 0u;
     eng->decl_keep_fn = false;
     eng->emitting_deferred = false;
+    wf_reset_dead_code(eng);
     wf_reset_decl_link_attrs(eng);
     eng->cleanup_count = 0u;
     eng->push_bytes = 0u;
@@ -8054,6 +8057,7 @@ static bool wf_compile_unit_pooled_ex(WfEngine* eng, const char* path, bool time
                         eng->lex_in_raw_init = false;
                         eng->lex_raw_need_comma = false;
                         eng->emitting_deferred = false;
+                        wf_reset_dead_code(eng);
                         eng->failed = false;
                         eng->fail_reason = NULL;
                         eng->elf_out_size = 0u;
@@ -9056,7 +9060,7 @@ static void wf_rec_unit_finalize_cold(WfEngine* eng)
             const uint32_t ty = wf_val_type(b);
             const uint32_t sig = wf_bind_fn_call_sig(b);
             const uint32_t aux = kind == WF_SYM_FUNC ? (sig != BUSTER_WF_FUNC_OPEN_SIG ? sig : 0u) : eng->ident_sym_idx[id];
-            const int64_t val = (b & BUSTER_WF_VAL_IMM) != 0u ? (int64_t)wf_val_disp(b) : 0;
+            const int64_t val = wf_bind_is_imm(b) ? (int64_t)wf_val_disp(b) : 0;
             rec->syms[rec->sym_count++] = (WfRecSym){
                 .unit_id = uid,
                 .ident_id = id,
@@ -9247,7 +9251,7 @@ static void wf_census_call_args_cold(WfEngine* eng, const uint32_t* arg_s, const
                     {
                         form = WF_CFORM_FRAME;
                     }
-                    else if (wf_val_is_imm(b))
+                    else if (wf_bind_is_imm(b))
                     {
                         form = WF_CFORM_IMM;
                     }

@@ -1237,6 +1237,15 @@ static const SemaRow sema_run_rows[] = {
     BUSTER_SEMA_FORM("one ? srow : vp"),
     BUSTER_SEMA_FORM("one ? fp : (void *)0"),
     BUSTER_SEMA_FORM("zero ? (void *)0 : fp"),
+    // Conditions that are known (#6319), and a zero that is no integer constant expression, so that its `void *` is no null pointer constant.
+    BUSTER_SEMA_FORM("1 ? ip : (void *)0"),
+    BUSTER_SEMA_FORM("0 ? (void *)0 : ip"),
+    BUSTER_SEMA_FORM("1 ? ip : vp"),
+    BUSTER_SEMA_FORM("0 ? vp : ip"),
+    BUSTER_SEMA_FORM("one ? ip : (void *)(0 && zero)"),
+    BUSTER_SEMA_FORM("zero ? (void *)(0 && zero) : ip"),
+    BUSTER_SEMA_FORM("1 ? ip : (void *)(0 && zero)"),
+    BUSTER_SEMA_FORM("0 ? (void *)(0 && zero) : ip"),
 };
 
 static const SemaPlace sema_run_places[] = {
