@@ -729,7 +729,12 @@ BUSTER_WF_PRESERVE_TAIL_COLD
 static WfType wf_type_value(WfEngine* eng, WfType t)
 {
     WfType result;
-    if (wf_type_is_array(t))
+    const bool row = (t.code & BUSTER_WF_TYPE_ROW) != 0u;
+    if (BUSTER_LIKELY(!row && !wf_type_is_array(t) && !wf_ty_is_fn_type(t.word) && !wf_ty_is_atomic(t.word)))
+    {
+        result = wf_type_make(t.word, t.code & ~BUSTER_WF_TYPE_OWN);
+    }
+    else if (wf_type_is_array(t))
     {
         result = wf_type_pointer_to(eng, wf_type_element(eng, t));
     }
@@ -943,9 +948,8 @@ static uint32_t wf_rank_size_log2(WfRank rank)
     return rank == WF_RANK_INT128 ? 4u : wf_type_int(rank, false).word & BUSTER_WF_TY_SIZE_MASK;
 }
 
-// The usual arithmetic conversions (C17 6.3.1.8) of two values of arithmetic types: the type that an operator computes in.
 BUSTER_WF_PRESERVE_TAIL_COLD
-static WfType wf_type_arithmetic(WfEngine* eng, WfType a, WfType b)
+static WfType wf_type_arithmetic_of_two(WfEngine* eng, WfType a, WfType b)
 {
     WfType result;
     bool a_complex = false;
@@ -959,11 +963,7 @@ static WfType wf_type_arithmetic(WfEngine* eng, WfType a, WfType b)
         const WfFloatRank fb = wf_type_float_rank(b_complex ? (WfType){ .word = wf_complex_elem_ty(eng, b.word), .code = 0u } : b);
         rank = fa > fb ? fa : fb;
     }
-    if (a.word == b.word && a.code == b.code && wf_type_is_promoted(a))
-    {
-        result = a;
-    }
-    else if (rank == WF_FLOAT_RANK_NONE && !a_complex && !b_complex)
+    if (rank == WF_FLOAT_RANK_NONE && !a_complex && !b_complex)
     {
         a = wf_type_promote(eng, a, 0u);
         b = wf_type_promote(eng, b, 0u);
@@ -1006,6 +1006,14 @@ static WfType wf_type_arithmetic(WfEngine* eng, WfType a, WfType b)
         result = is_a != is_b || (is_a && a.code == b.code) ? variant : result;
     }
     return result;
+}
+
+// The usual arithmetic conversions (C17 6.3.1.8) of two values of arithmetic types: the type that an operator computes in.
+BUSTER_WF_PRESERVE_TAIL_COLD
+static WfType wf_type_arithmetic(WfEngine* eng, WfType a, WfType b)
+{
+    const bool one = wf_type_is_one(a, b) && wf_type_is_promoted(a);
+    return one ? a : wf_type_arithmetic_of_two(eng, a, b);
 }
 
 // ---------------------------------------------------------------------------
@@ -1300,7 +1308,11 @@ static bool wf_type_conditional(WfEngine* eng, const WfExprInfo* a, const WfExpr
     const bool record_a = !pa && (ta.word & BUSTER_WF_TY_STRUCT) != 0u && !wf_ty_is_complex(eng, ta.word);
     const bool record_b = !pb && (tb.word & BUSTER_WF_TY_STRUCT) != 0u && !wf_ty_is_complex(eng, tb.word);
     bool ok = true;
-    if (void_a || void_b)
+    if (pa && wf_type_is_one(ta, tb) && (ta.code & BUSTER_WF_TYPE_ROW) == 0u)
+    {
+        *out = ta;
+    }
+    else if (void_a || void_b)
     {
         *out = wf_type_make(wf_ty_void(), 0u);
     }

@@ -203,7 +203,7 @@ static WfType wf_type_behind_stars_cold(WfEngine* eng, WfType t, WfStars stars)
 static inline WfType wf_type_behind_stars(WfEngine* eng, WfType t, WfStars stars)
 {
     const bool one = ((stars.count ^ 1u) | stars.quals) == 0u;
-    return BUSTER_LIKELY(one) ? wf_type_pointer_to(eng, t) : wf_type_behind_stars_cold(eng, t, stars);
+    return BUSTER_LIKELY(one) ? wf_type_pointer_to(eng, t) : stars.count == 0u ? t : wf_type_behind_stars_cold(eng, t, stars);
 }
 
 // Reads the stars and qualifiers of a plain group's `(*` from the first star, p, on.
@@ -2033,23 +2033,24 @@ static inline __attribute__((always_inline)) void wf_local_align_slot(WfEngine* 
     }
 }
 
+BUSTER_WF_PRESERVE_COLD
+static WfType wf_type_of_aligned_typedef_cold(WfEngine* eng, WfType t, uint32_t asked)
+{
+    const WfType base = wf_type_canonical(eng, t);
+    uint32_t word = base.word;
+    if (wf_ty_is_vector(eng, base.word) && asked != wf_type_align(eng, base.word))
+    {
+        const WfStructInfo* const vector = &eng->structs[(base.word & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT];
+        word = wf_make_vector_type_cold(eng, vector->vec_elem_ty, vector->size, asked);
+    }
+    return wf_type_aligned_to(eng, t, asked, word);
+}
+
 // The type that a typedef names. Its own declarations' `aligned`, asked, overrides the alignment of the type that it is
 // made of, larger or smaller (#6153).
-static WfType wf_type_of_typedef(WfEngine* eng, WfType t, uint32_t asked)
+static inline __attribute__((always_inline)) WfType wf_type_of_typedef(WfEngine* eng, WfType t, uint32_t asked)
 {
-    WfType result = t;
-    if (BUSTER_UNLIKELY(asked != 0u))
-    {
-        const WfType base = wf_type_canonical(eng, t);
-        uint32_t word = base.word;
-        if (wf_ty_is_vector(eng, base.word) && asked != wf_type_align(eng, base.word))
-        {
-            const WfStructInfo* const vector = &eng->structs[(base.word & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT];
-            word = wf_make_vector_type_cold(eng, vector->vec_elem_ty, vector->size, asked);
-        }
-        result = wf_type_aligned_to(eng, t, asked, word);
-    }
-    return result;
+    return BUSTER_LIKELY(asked == 0u) ? t : wf_type_of_aligned_typedef_cold(eng, t, asked);
 }
 
 // A typedef's binding: the alignment that its own declarations asked for, 0 for none, is in the upper half, which no other
@@ -2057,10 +2058,14 @@ static WfType wf_type_of_typedef(WfEngine* eng, WfType t, uint32_t asked)
 // type has another alignment than its word: the fast paths, which know words, leave it to the others.
 #define BUSTER_WF_TYPEDEF_ALIGNED (UINT64_C(1) << 63)
 BUSTER_WF_PRESERVE_COLD
-static WfBind wf_bind_typedef_cold(WfEngine* eng, WfType t, uint32_t asked)
+static bool wf_type_has_own_alignment_cold(WfEngine* eng, WfType t)
 {
-    const bool aligned = (t.code & BUSTER_WF_TYPE_ROW) != 0u && wf_type_row_is_layered(eng, t.code) &&
-                         wf_type_alignment(eng, t) != wf_type_align(eng, wf_type_canonical(eng, t).word);
+    return wf_type_row_is_layered(eng, t.code) && wf_type_alignment(eng, t) != wf_type_align(eng, wf_type_canonical(eng, t).word);
+}
+
+static inline __attribute__((always_inline)) WfBind wf_bind_typedef(WfEngine* eng, WfType t, uint32_t asked)
+{
+    const bool aligned = BUSTER_UNLIKELY((t.code & BUSTER_WF_TYPE_ROW) != 0u) && wf_type_has_own_alignment_cold(eng, t);
     return wf_bind_sym(WF_SYM_TYPEDEF, t.word) | ((uint64_t)asked << 32) | (aligned ? BUSTER_WF_TYPEDEF_ALIGNED : 0u);
 }
 
@@ -5687,7 +5692,9 @@ static uint64_t wf_type_of_marked_specs_cold(uint32_t word, uint32_t code, uint3
 static inline __attribute__((always_inline)) WfType wf_type_of_specs(WfEngine* eng, WfType named, uint32_t size_log2, bool is_signed, uint32_t long_count, uint32_t quals)
 {
     WfType t = named;
-    if (BUSTER_UNLIKELY(is_signed || long_count != 0u))
+    // One `long` needs the mark or another word only where it has `int`'s size, or a `long double` that has `double`'s.
+    const uint32_t plain_longs = BUSTER_WF_LONG_IS_MARKED || BUSTER_WF_TARGET_LONG_DOUBLE_BYTES == 8u ? 0u : 1u;
+    if (BUSTER_UNLIKELY((is_signed && size_log2 == 0u) || long_count > plain_longs))
     {
         t = wf_type_unpack(wf_type_of_marked_specs_cold(named.word, named.code, size_log2, is_signed, long_count));
     }
@@ -16743,7 +16750,7 @@ static void wf_stmt_expr_declare_cold(WfEngine* eng, uint32_t p, uint32_t end)
                 else
                 {
                     t = is_typedef ? wf_type_of_typedef(eng, t, eng->decl_req_align) : t;
-                    wf_bind_push(eng, name_id, is_typedef ? wf_bind_typedef_cold(eng, t, eng->decl_req_align) : wf_bind_local_stack(0, t.word), t.code);
+                    wf_bind_push(eng, name_id, is_typedef ? wf_bind_typedef(eng, t, eng->decl_req_align) : wf_bind_local_stack(0, t.word), t.code);
                 }
             }
             dp = wf_find_comma(kinds, dp, end) + 1u;
@@ -21725,39 +21732,44 @@ static void wf_ac_syntax_cold(WfAcCtx* c, WfConstReason why)
     }
 }
 
-// An lvalue used as a value: an array decays to a pointer to its first element and a function to a pointer to it. Reading an
+// The lvalue x as a value: an array decays to a pointer to its first element and a function to a pointer to it. Reading an
 // object is not a constant, except a string literal's element.
+BUSTER_WF_COLD
+static void wf_ac_read_cold(WfEngine* eng, WfAcVal* x)
+{
+    const WfConst c = x->c;
+    const bool in_string = c.kind == WF_CONST_ADDRESS && wf_const_known(&c) && c.address.storage == WF_BASE_STRING;
+    x->lvalue = false;
+    if (x->is_fn)
+    {
+        x->c.type = wf_type_of_word(wf_ty_ptr(wf_ty_void(), 0u));
+    }
+    else if ((c.type.word & BUSTER_WF_TY_ARRAY) != 0u)
+    {
+        x->c = wf_const_decay(eng, c);
+    }
+    else if (in_string && wf_const_readable(eng, &c) && wf_type_is_int(c.type))
+    {
+        uint32_t unit = 0u;
+        memcpy(&unit, eng->rodata + c.address.offset, 1u << (c.type.word & BUSTER_WF_TY_SIZE_MASK));
+        x->c = wf_const_folded(wf_const_integer(unit, c.type));
+    }
+    else
+    {
+        // The value keeps its type, which can be that of the whole expression.
+        const WfType type = wf_type_of_word(wf_ty_strip_atomic(wf_ty_promote_bitfield(c.type.word)));
+        x->c = wf_const_lose(c, type, in_string ? WF_REASON_STRING_END : WF_REASON_OBJECT);
+    }
+}
+
 BUSTER_WF_COLD
 static WfAcVal wf_ac_rvalue_cold(WfEngine* eng, WfAcVal x)
 {
-    WfAcVal r = x;
-    r.lvalue = false;
     if (x.lvalue)
     {
-        const WfConst* const c = &x.c;
-        const bool in_string = c->kind == WF_CONST_ADDRESS && wf_const_known(c) && c->address.storage == WF_BASE_STRING;
-        if (x.is_fn)
-        {
-            r.c.type = wf_type_of_word(wf_ty_ptr(wf_ty_void(), 0u));
-        }
-        else if ((c->type.word & BUSTER_WF_TY_ARRAY) != 0u)
-        {
-            r.c = wf_const_decay(eng, *c);
-        }
-        else if (in_string && wf_const_readable(eng, c) && wf_type_is_int(c->type))
-        {
-            uint32_t unit = 0u;
-            memcpy(&unit, eng->rodata + c->address.offset, 1u << (c->type.word & BUSTER_WF_TY_SIZE_MASK));
-            r.c = wf_const_folded(wf_const_integer(unit, c->type));
-        }
-        else
-        {
-            // The value keeps its type, which can be that of the whole expression.
-            const WfType type = wf_type_of_word(wf_ty_strip_atomic(wf_ty_promote_bitfield(c->type.word)));
-            r.c = wf_const_lose(*c, type, in_string ? WF_REASON_STRING_END : WF_REASON_OBJECT);
-        }
+        wf_ac_read_cold(eng, &x);
     }
-    return r;
+    return x;
 }
 
 // The cast `(cty)x` of an rvalue.
@@ -28499,7 +28511,7 @@ static uint32_t wf_lower_local_decl_attr_cold(WfEngine* eng, uint32_t p, uint32_
                         wf_check_jumps_into_cold(eng, old_p, stmt_semi);
                     }
                     t = wf_type_of_typedef(eng, t, eng->decl_req_align);
-                    wf_bind_push(eng, tid, wf_bind_typedef_cold(eng, t, eng->decl_req_align), t.code);
+                    wf_bind_push(eng, tid, wf_bind_typedef(eng, t, eng->decl_req_align), t.code);
                 }
                 if (p < stmt_semi && kinds[p] == WF_TOK_COMMA)
                 {
@@ -32278,7 +32290,7 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
             const uint32_t earlier = wf_bind_sym_kind(before) == WF_SYM_TYPEDEF ? wf_bind_typedef_asked(before) : 0u;
             const uint32_t asked = eng->decl_req_align > earlier ? eng->decl_req_align : earlier;
             t = wf_type_of_typedef(eng, t, asked);
-            wf_set_bind(eng, tid, wf_bind_typedef_cold(eng, t, asked));
+            wf_set_bind(eng, tid, wf_bind_typedef(eng, t, asked));
             wf_set_ty_extra(eng, tid, t.code);
 #if BUSTER_WF_ENABLE_TRACE
             if (BUSTER_UNLIKELY(eng->census != NULL))

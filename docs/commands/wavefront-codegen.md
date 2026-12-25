@@ -19,7 +19,7 @@ callback (call-site unwinding, not asynchronous).
 **Requested alignment** (#5571): `_Alignas` and `aligned` (bare `aligned` asks for 16) raise a member's offset, not
 only its struct's alignment, also on a nested struct member and inside the specifiers; `#pragma pack` caps an
 explicit member alignment as clang does. An `aligned` typedef keeps its alignment in its binding's upper half
-(`wf_bind_typedef_cold`), so members, objects and `_Alignof` of the name honour it (a pointer declarator drops it).
+(`wf_bind_typedef`), so members, objects and `_Alignof` of the name honour it (a pointer declarator drops it).
 Globals, static and thread-local objects go to `max(16, type alignment, request)` and raise their section's
 `sh_addralign` (`wf_obj_offset`). A local's slot is moved to its alignment; a function with a local aligned above 16
 realigns its frame when it ends (`wf_realign_frame_cold`): the prologue's 7-byte `sub rsp, imm32` becomes `jmp` to a

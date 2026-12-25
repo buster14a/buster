@@ -4942,7 +4942,7 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
         {
             const WfType declared = wf_type_make(v_wty, d->code);
             const WfType named = d->is_fn_proto ? wf_type_function_of(eng, declared, d->fnptr_ty) : wf_type_of_typedef(eng, declared, fc->decl_align);
-            wf_b1_loc_push(fc, v_id, wf_bind_typedef_cold(eng, named, fc->decl_align), named.code, UINT32_MAX, UINT32_MAX, named.word,
+            wf_b1_loc_push(fc, v_id, wf_bind_typedef(eng, named, fc->decl_align), named.code, UINT32_MAX, UINT32_MAX, named.word,
                            d->is_fn_proto ? 0u : v_oty, BUSTER_WF_B1_LOC_TYPEDEF);
         }
     }

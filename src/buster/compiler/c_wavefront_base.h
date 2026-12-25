@@ -4281,28 +4281,22 @@ static inline uint8_t wf_ident_vis_get(const WfEngine* eng, uint32_t id)
     return (uint8_t)((wf_ident_link(eng, id) >> BUSTER_WF_LINK_LOG_VIS_SHIFT) & 3u);
 }
 
-// Appends an entry with bits, BUSTER_WF_LINK_LOG_WEAK or a visibility, and those that id has. ident_ty_extra's bit is the
-// caller's.
+// Appends an entry with bits, BUSTER_WF_LINK_LOG_WEAK or a visibility, and those that id has.
 BUSTER_WF_PRESERVE_COLD
-static void wf_link_log_add_cold(WfEngine* eng, uint32_t id, uint32_t bits)
+static void wf_note_ident_link(WfEngine* eng, uint32_t id, uint32_t bits)
 {
-    const uint32_t old = wf_ident_link(eng, id);
+    const uint32_t all = wf_ident_link(eng, id) | bits;
     if (BUSTER_LIKELY(eng->link_log_count < BUSTER_WF_LINK_LOG_CAP))
     {
-        eng->types->link_log[eng->link_log_count] = id | old | bits;
+        eng->types->link_log[eng->link_log_count] = id | all;
         eng->link_log_count += 1u;
-        eng->types->ident_link[id] = (uint8_t)((old | bits) >> BUSTER_WF_LINK_LOG_VIS_SHIFT);
+        eng->types->ident_link[id] = (uint8_t)(all >> BUSTER_WF_LINK_LOG_VIS_SHIFT);
+        wf_set_ty_extra_full(eng, id, (uint16_t)(eng->ident_ty_extra[id] | BUSTER_WF_IDENT_LINK_BIT));
     }
     else
     {
         wf_fail_cold(eng, "too many names with a visibility or the weak attribute");
     }
-}
-
-static inline void wf_note_ident_link(WfEngine* eng, uint32_t id, uint32_t bits)
-{
-    wf_link_log_add_cold(eng, id, bits);
-    wf_set_ty_extra_full(eng, id, (uint16_t)(eng->ident_ty_extra[id] | BUSTER_WF_IDENT_LINK_BIT));
 }
 
 // The first visibility but the default that a declaration gives an identifier stays its own (#5303).
