@@ -129,6 +129,7 @@ static uint32_t modules_memory_count;
 // first line of the table's first file.
 static uint32_t modules_blind = BUSTER_MODULES_NONE;
 static uint32_t modules_invents = BUSTER_MODULES_NONE;
+static bool modules_last_alone; // of a macro's definitions that a macro's text can mean, the walk takes only the last one
 
 typedef enum ModulesKind
 {
@@ -1476,7 +1477,7 @@ static void modules_macro_words(ModulesWalk* walk)
                 end += 1u;
             }
             const bool fits = !pattern || (strcmp(word->word, "*") != 0 && modules_fits(word->word, walk->macros[i].name));
-            for (uint32_t k = i; fits && k < end; k += 1u)
+            for (uint32_t k = modules_last_alone ? end - 1u : i; fits && k < end; k += 1u)
             {
                 if (walk->table->files[walk->macros[k].file].module != BUSTER_MODULES_NONE && (!own || walk->macros[k].file == word->file))
                 {
@@ -3253,8 +3254,25 @@ static enum CXChildVisitResult modules_look(CXCursor cursor, CXCursor parent, CX
     return look->found ? CXChildVisit_Break : kind == CXCursor_EnumDecl ? CXChildVisit_Recurse : CXChildVisit_Continue;
 }
 
+// Whether a line of the lines FIRST to LAST of FILE expands MACRO: names it, or another one whose text does, DEPTH times over.
+static bool modules_expands(const ModulesTree* tree, uint32_t file, uint32_t first, uint32_t last, const char* macro, uint32_t depth)
+{
+    bool found = false;
+    for (uint32_t u = 0u; !found && u < tree->use_count; u += 1u)
+    {
+        const ModulesPlace* const use = &tree->uses[u];
+        if (use->kind == MODULES_MACRO && use->file == file && use->line >= first && use->line <= last)
+        {
+            const ModulesItem* const item = use->target_item != BUSTER_MODULES_NONE ? &tree->items[use->target_item] : NULL;
+            found = strcmp(use->name, macro) == 0 || (depth != 0u && item != NULL && modules_expands(tree, item->file, item->first, item->last, macro, depth - 1u));
+        }
+    }
+    return found;
+}
+
 // Renames one name where it is declared and compares the places of clang's errors about it with the uses that the walk found.
-// Each error must be at a use, but for those that only say that a type has no definition, which its tag gets elsewhere. A use
+// Each error must be at a use, but for those that only say that a type has no definition, which its tag gets elsewhere. Where ##
+// makes a macro's name in the text of another macro, the use is in that text and the error where that macro is expanded. A use
 // without an error is explained if it stands in a directive or names a type by its tag; behind another error in the same
 // statement or table, or where clang skips after it; if the name is a macro and something else takes its place, a function of
 // the C library or the enumerator that the name becomes in an enumeration; or if ## makes the name where it is declared.
@@ -3343,6 +3361,7 @@ static uint32_t modules_rename(const ModulesField* field, uint32_t offer)
             const CXSourceLocation location = clang_getDiagnosticLocation(diagnostic);
             bool matched = false;
             bool inside = false;
+            bool made = false; // by ##: such a name stands in no file
             uint32_t file = BUSTER_MODULES_NONE;
             unsigned line = 0u;
             for (uint32_t way = 0u; way < 2u; way += 1u)
@@ -3352,6 +3371,7 @@ static uint32_t modules_rename(const ModulesField* field, uint32_t offer)
                 if (way == 0u)
                 {
                     clang_getSpellingLocation(location, &from, &at, NULL, NULL);
+                    made = from == NULL && name->kind == MODULES_MACRO;
                 }
                 else
                 {
@@ -3370,6 +3390,13 @@ static uint32_t modules_rename(const ModulesField* field, uint32_t offer)
                     spots[s].matched = spots[s].matched || same;
                     matched = matched || same;
                 }
+            }
+            for (uint32_t s = 0u; made && inside && s < spot_count; s += 1u)
+            {
+                const ModulesItem* const item = spots[s].item != BUSTER_MODULES_NONE ? &tree->items[spots[s].item] : NULL;
+                const bool same = item != NULL && item->kind == MODULES_MACRO && modules_expands(tree, file, line, line, item->name, 3u);
+                spots[s].matched = spots[s].matched || same;
+                matched = matched || same;
             }
             errors += inside ? 1u : 0u;
             if (inside && !matched)
@@ -3659,7 +3686,7 @@ static const ModulesCase modules_cases[] = {
     // Names made with ##.
     { "a macro made with ##, allowed", { BUSTER_MODULES_PASTE("x##_OTHER_MACRO"), BUSTER_MODULES_FIRST("FIRST_PASTE(BASE)") }, 0u, NULL },
     { "a macro made with ##", { BUSTER_MODULES_PASTE("x##_VALUE"), BUSTER_MODULES_FIRST("FIRST_PASTE(SECOND)") }, 1u, "first uses the macro SECOND_VALUE of second" },
-    { "a macro that ## could make", { BUSTER_MODULES_PASTE("SECOND_##x") }, 5u, "first uses the macro SECOND_INNER of second" },
+    { "a macro that ## could make", { BUSTER_MODULES_PASTE("SECOND_##x") }, 8u, "first uses the macro SECOND_INNER of second" },
     { "an enumerator made with ##, allowed", { BUSTER_MODULES_PASTE("x##_TWO"), BUSTER_MODULES_FIRST("FIRST_PASTE(BASE)") }, 0u, NULL },
     { "an enumerator made with ##", { BUSTER_MODULES_PASTE("x##_TWO"), BUSTER_MODULES_FIRST("FIRST_PASTE(SECOND)") }, 1u, "first uses the enumerator SECOND_TWO of second" },
     { "a function made with ##, allowed", { BUSTER_MODULES_PASTE("x##_function"), BUSTER_MODULES_FIRST("FIRST_PASTE(base)()") }, 0u, NULL },
@@ -3811,6 +3838,7 @@ static const ModulesStep modules_steps[] = {
     { "a new direction for hooks", { { 0 } }, { { "modules.txt", BUSTER_MODULES_HOOKS, "hooks part low high\n" } }, 1u, "a new direction between areas that were there: hooks may lead from part to high\n" },
     { "a direction less", { { "modules.txt", BUSTER_MODULES_HOOKS, "hooks part low high\n" } }, { { 0 } }, 0u, NULL },
     { "a direction to a new area", { { 0 } }, { { "modules.txt", BUSTER_MODULES_HOOKS, "area new\nhooks part low new\n" } }, 0u, "a new area: hooks may lead from part to new\n" },
+    { "an area less before the others", { { "modules.txt", "area part apart low\n", "area gone\narea part apart low\n" } }, { { 0 } }, 0u, NULL },
     { "the areas under other names", { { "modules.txt", "area low\n", "area base\n" }, { "modules.txt", "area part apart low", "area part apart base" }, { "modules.txt", BUSTER_MODULES_HOOKS, "hooks part base\n" } }, { { 0 } }, 0u, "a new area: hooks may lead from part to low\n" },
     { "a circle in one more program", { { "modules.txt", "second_function one two", "second_function one" } }, { { 0 } }, 1u, "a circle in more programs: first uses the function second_function of second, which it did not before in two\n" },
     { "a circle in one program less", { { 0 } }, { { "modules.txt", "second_function one two", "second_function two" } }, 0u, NULL },
@@ -3839,10 +3867,11 @@ typedef enum ModulesOther
     MODULES_BARE,  // there is no module
     MODULES_EMPTY, // one file with nothing in it is all
     MODULES_LOWER, // two modules, of which the later one uses a type of the earlier one, and that is all
+    MODULES_ROUND, // the first module calls the other, with one reason for all of it
     MODULES_OTHERS,
 } ModulesOther;
 
-static const char* const modules_others[MODULES_OTHERS] = { "@fewer", "@none", "@bare", "@empty", "@lower" };
+static const char* const modules_others[MODULES_OTHERS] = { "@fewer", "@none", "@bare", "@empty", "@lower", "@round" };
 
 static const ModulesLine modules_lines[] = {
     { { "check" }, 0, " 0 problems\n" },
@@ -3856,6 +3885,9 @@ static const ModulesLine modules_lines[] = {
     { { "check", "one", "three" }, 2, "modules.txt has no program three\n" },
     { { "uses", "three" }, 2, "modules.txt has no program three\n" },
     { { "circles", "three" }, 2, "modules.txt has no program three\n" },
+    { { "circles", "--table", "@round" }, 0,
+      "because it calls all\ncircle entry      rest       function   first one\ncircle entry      rest       function   second one\ncircle entry      rest       function   third one\ncircle entry      rest       type       State one\n" },
+    { { "check", "--table", "@round" }, 0, " 0 problems\n" },
     { { "circles", "--table", "@none" }, 0, " Base one two\ncircle first      second     function   second_function one two\n" }, // behind those that have a line
     { { "plant", "1", "1", "three" }, 2, "modules.txt has no program three\n" },
     { { "oracle", "1", "1", "one", "three" }, 2, "modules.txt has no program three\n" },
@@ -3949,6 +3981,7 @@ enum ModulesFault
     MODULES_PLANT_BLIND,
     MODULES_SWAP_BLIND,
     MODULES_PLANT_INVENTS,
+    MODULES_PLANT_LAST,
     MODULES_RENAME_BLIND,
     MODULES_RENAME_INVENTS,
     MODULES_FAULTS,
@@ -3960,8 +3993,9 @@ static uint32_t modules_faulty(const ModulesTable* table, const char* root, Modu
     const bool blind = fault == MODULES_PLANT_BLIND || fault == MODULES_SWAP_BLIND || fault == MODULES_RENAME_BLIND;
     const bool renames = fault == MODULES_RENAME_BLIND || fault == MODULES_RENAME_INVENTS;
     uint32_t failures = 0u;
-    modules_invents = blind ? BUSTER_MODULES_NONE : (uint32_t)kind;
+    modules_invents = blind || fault == MODULES_PLANT_LAST ? BUSTER_MODULES_NONE : (uint32_t)kind;
     modules_blind = fault == MODULES_RENAME_BLIND ? (uint32_t)kind : BUSTER_MODULES_NONE;
+    modules_last_alone = fault == MODULES_PLANT_LAST;
     if (blind)
     {
         // What is planted or swapped is drawn from the names in use, so the walk before that sees them all.
@@ -3978,7 +4012,7 @@ static uint32_t modules_faulty(const ModulesTable* table, const char* root, Modu
     }
     else
     {
-        failures = modules_prove(table, root, renames, renames ? 8u : 1u, 1u);
+        failures = modules_prove(table, root, renames, renames || fault == MODULES_PLANT_LAST ? 8u : 1u, 1u);
     }
     return failures;
 }
@@ -3989,12 +4023,13 @@ static bool modules_test_proof(const ModulesTable* table, const char* root, Modu
         [MODULES_PLANT_BLIND] = { ": not found: ", ": allowed, but not seen: " },
         [MODULES_SWAP_BLIND] = { ": NOT FOUND: ", ": NOT FOUND: " },
         [MODULES_PLANT_INVENTS] = { ": refused, but not planted: base uses ", "" },
+        [MODULES_PLANT_LAST] = { ": not found: ", " uses the macro LATE_ROW of second, " },
         [MODULES_RENAME_BLIND] = { "  MISSED: ", "" },
         [MODULES_RENAME_INVENTS] = { "  NO ERROR: ", " at base.h:1\n" },
     };
-    // A name can be swapped for another one only among fields, enumerators and macros.
+    // A name can be swapped for another one only among fields, enumerators and macros, and only macros have two definitions.
     const bool swaps = kind == MODULES_FIELD || kind == MODULES_ENUMERATOR || kind == MODULES_MACRO;
-    bool good = fault == MODULES_SWAP_BLIND && !swaps;
+    bool good = (fault == MODULES_SWAP_BLIND && !swaps) || (fault == MODULES_PLANT_LAST && kind != MODULES_MACRO);
     FILE* const answer = tmpfile();
     fflush(NULL);
     const pid_t child = answer != NULL && !good ? fork() : -1;
@@ -4014,7 +4049,7 @@ static bool modules_test_proof(const ModulesTable* table, const char* root, Modu
         good = noticed && fread(text, 1u, size, answer) == size && strstr(text, says[fault][0]) != NULL && strstr(text, says[fault][1]) != NULL;
         if (!good)
         {
-            printf("modules --self-test: FAIL: a walk that %s the kind %s: %s, and should say \"%s\" and \"%s\":\n%s", fault == MODULES_PLANT_INVENTS || fault == MODULES_RENAME_INVENTS ? "invents uses of" : "is blind for",
+            printf("modules --self-test: FAIL: a walk that %s the kind %s: %s, and should say \"%s\" and \"%s\":\n%s", fault == MODULES_PLANT_INVENTS || fault == MODULES_RENAME_INVENTS ? "invents uses of" : fault == MODULES_PLANT_LAST ? "takes the last definition of" : "is blind for",
                    modules_kinds[kind], noticed ? "is noticed" : "isn't noticed", says[fault][0], says[fault][1], text);
         }
         free(text);
@@ -4044,6 +4079,13 @@ static FILE* modules_other(ModulesOther other)
     else if (good && other == MODULES_LOWER)
     {
         good = fputs("program one state.h -std=c17\narea low\nmodule base base.h\nmodule state state.h\n", file) != EOF;
+    }
+    else if (good && other == MODULES_ROUND)
+    {
+        good = fputs("program one main.c -std=c17\narea low\nmodule entry main.c stand_in.h\n"
+                     "module rest conditions.h base.h state.h hooks.h first.c second.h second.c third.c\n"
+                     "because it calls all\ncircle entry rest function second one\ncircle entry rest function first one\ncircle entry rest function third one\ncircle entry rest type State one\n",
+                     file) != EOF;
     }
     else if (good)
     {
