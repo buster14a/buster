@@ -652,6 +652,14 @@ static bool oc_is_filler(const WfObjInsn* in)
     return in->padding || wf_obj_is(in, "int3", "") || wf_obj_is(in, "addb", "%al, (%rax)") || (strstr(in->mnemonic, "nop") != NULL);
 }
 
+// Whether IN takes an address from the place it is at, with a REX.B, which does nothing there. buster-wf-cc marks some of these while it compiles
+// a unit, and takes the marks out at its end (#6423).
+static bool oc_is_marked(const Oc* c, const WfObjInsn* in)
+{
+    const uint8_t rex = c->image[c->o.sections[c->o.text_section].sh_offset + in->addr];
+    return (rex & 0xF1u) == 0x41u && strncmp(in->mnemonic, "lea", 3u) == 0 && strstr(in->operands, "(%rip)") != NULL;
+}
+
 // Every byte of .text is in an instruction, functions start and end with one, and nothing but filler is outside them.
 static void oc_layout(Oc* c)
 {
@@ -679,6 +687,10 @@ static void oc_layout(Oc* c)
         else if (f != NULL && (f->start > in->addr || f->end < in->addr + in->size))
         {
             oc_fail(c, OC_RULE_FUNCTION, f->name, at, "it starts or ends inside an instruction");
+        }
+        else if (f != NULL && oc_is_marked(c, in))
+        {
+            oc_fail(c, OC_RULE_DECODE, f->name, at, "a REX.B that does nothing: %s %s", in->mnemonic, in->operands);
         }
         at = in->addr + in->size;
     }

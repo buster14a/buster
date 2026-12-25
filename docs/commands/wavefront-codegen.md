@@ -88,8 +88,11 @@ function (GNU `ld` refuses the link) nor to address 0, where a weak symbol is th
   name. So a unit with `weak` in a body has all data from outside reached through its address (`weak_in_body`).
 - **Only asked whether it's there (#6423):** the address of a function that isn't weak is never null, so `!f`, `if (f)`, `f && x`,
   `_Bool b = f` and `f == 0` don't need it. clang's object has no symbol for such a function either, and a linker takes a member
-  out of a static library for each name that is open. In `buster-wf-cc`'s code the address is loaded for one `test` or `cmp`, and
-  `wf_outside_addresses_cold` makes that a load of 1 (`wf_is_only_tested`). `buster-wf-opt` knows the comparison when it lowers it
+  out of a static library for each name that is open. `-O0`'s code loads the address for one `test` or `cmp`. `wf_mark_null_tests`
+  finds such loads among the lowering's micro-ops, before a batch is encoded, and marks them with a REX.B, which does nothing in
+  `lea f(%rip), %reg`. Raw bytes are no micro-ops, so `(double)(unsigned long)f`, which tests the sign and goes on to use the value,
+  can't be taken for such a test. At the unit's end it is known which functions are weak, also by a later declaration, and
+  `wf_settle_null_tests` makes the marked loads of the others `mov $1, %reg`. The optimizer knows the comparison when it lowers it
   (`wf_b1_emit_icmp_name`). `wf_find_unnamed_symbols` then leaves out each open symbol that no relocation names.
   [#6456](https://github.com/buster14a/buster/issues/6456) has the forms that are left.
 - **Direct as before:** calls (`PLT32`); functions of hidden or protected visibility; and other data from outside, such as

@@ -328,8 +328,10 @@ Part of [the wavefront guide](wavefront.md).
   that belong to a statement or a label. `buster-wf-cc` once lost all but `cleanup`.
 - `function_truth.c` ([#6423](https://github.com/buster14a/buster/issues/6423)): whether a function is there, in 31 forms
   (`!f`, `if (f)`, `f && x`, `_Bool b = f`, `f == 0`, `f ?: g` and so on) for a function of another unit, one that is weak and
-  missing, one that is weak and there, one of the unit, a weak one of the unit and a static one. The address of one that isn't
-  weak is never null, and both drivers know that. `references/named.txt` checks that their objects then don't need the name.
+  missing, one that is weak and there, one of the unit, a weak one of the unit, a static one, and two that the unit defines below
+  their uses. The address of one that isn't weak is never null, and both drivers know that. `references/named.txt` checks that
+  their objects then don't need the name. In 16 more forms the address is needed after a test, or the test asks for something else:
+  it is returned, called, converted to `double`, compared with 1, or in a `switch`.
 - `generic_arms.c` ([#6288](https://github.com/buster14a/buster/issues/6288)): `_Generic` with compound literals,
   statement expressions and struct types in its operand and its arms. A comma or a colon inside of a group ends no arm,
   and what follows a compound literal belongs to it: `int: (int[]){ 8, 9 }[1]`.

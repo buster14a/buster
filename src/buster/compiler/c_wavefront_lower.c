@@ -13819,7 +13819,7 @@ static uint64_t wf_lower_cond_gnu_cold(WfEngine* eng, WfVal cond, uint8_t rreg)
     {
         const uint32_t csz = wf_ty_size_log2(cty) < 2u ? 2u : wf_ty_size_log2(cty);
         wf_emit_load_lval(eng, cond, rreg);
-        // Not a `test`: behind one, wf_is_only_tested takes the value to be done with.
+        // Not a `test`: behind one, wf_mark_null_tests takes the value to be done with.
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_OR_RR, csz, rreg, rreg, 0u, 0u, 0));
     }
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, WF_CC_NE, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_end));
@@ -28340,7 +28340,7 @@ static void wf_note_local_fn(WfEngine* eng, uint32_t id, uint32_t req)
 }
 
 // The attributes and the asm label behind the declarator of VID, up to END. Returns where they end.
-BUSTER_WF_PRESERVE_END_COLD
+BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_skip_declarator_attrs(WfEngine* eng, uint32_t p, uint32_t end, uint32_t vid)
 {
     const uint8_t* const kinds = eng->tile->kind;

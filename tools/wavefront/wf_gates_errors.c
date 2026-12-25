@@ -410,7 +410,7 @@ static WfErSaid wf_er_ask(WfFx* fx, const char* driver, const char* standard, co
     return said;
 }
 
-// What KNOWN says of DRIVER, "cc" or "opt": copies it to WHAT, without its name. The items end at a comma.
+// What KNOWN says of DRIVER, "cc", "opt" or "clang": copies it to WHAT, without its name. The items end at a comma.
 static bool wf_er_known(const char* known, const char* driver, char what[static 256])
 {
     const size_t n = strlen(driver);
@@ -676,8 +676,9 @@ static void wf_er_worker(WfFx* fx, const void* data, uint32_t worker, uint32_t w
         const bool compiles = wf_er_compiles(unit->expected);
         WfErSaid said[2];
         bool plain[2];
+        char other[256];
         wf_fx_need(fx, wf_write_text(src, unit->text) ? 0 : 1, "writing a unit");
-        if (unit->ask_clang)
+        if (unit->ask_clang && !wf_er_known(unit->known, "clang", other))
         {
             const int rc = program ? BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=gnu17", "-w", src, "-o", exe, unit->clang_level)
                                    : BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=gnu17", "-w", "-fsyntax-only", src);

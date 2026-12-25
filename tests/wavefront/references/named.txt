@@ -1,7 +1,7 @@
 # A function whose address nothing needs has no symbol (#6423): NAME|STATUS|KNOWN|UNIT, where \n is a newline. Each unit is a program that ends with
 # STATUS. No `missing` is defined, so a program that still names it doesn't link: a linker would even take a member out of a static library for a symbol
 # that nothing uses. The weak ones have a symbol, whose value is 0. `wf_gates --fixture references` has clang, buster-wf-cc and buster-wf-opt -O2 compile
-# them. KNOWN is as in diag/errors.txt, or `unlinked` for a driver whose object still needs `missing`.
+# them. KNOWN is as in diag/errors.txt, or `unlinked` for a driver whose object still needs `missing`. With `clang` and a reason, clang isn't asked.
 not|0||int missing(int);\nint main(int x, char** argv) { return !missing; }
 not_not|1||int missing(int);\nint main(int x, char** argv) { return !!missing; }
 not_address|0||int missing(int);\nint main(int x, char** argv) { return !&missing; }
@@ -43,7 +43,7 @@ object_if|3|cc unlinked, #6456|extern int missing;\nint main(int x, char** argv)
 object_unequal|1|cc unlinked, #6456|extern int missing[];\nint main(int x, char** argv) { return missing != 0; }
 object_bool|1||extern int missing;\n_Bool has = &missing;\nint main(int x, char** argv) { return has; }
 cast_unequal|1|opt unlinked, #6456|int missing(int);\nint main(int x, char** argv) { return (void*)missing != 0; }
-complex|2|opt unlinked, #6456|int missing(int);\nint main(int x, char** argv) { _Complex double c = x; return (int)__real__ c + !!missing; }
+complex|2||int missing(int);\nint main(int x, char** argv) { _Complex double c = x; return (int)__real__ c + !!missing; }
 weak_not|1||extern int missing(int) __attribute__((weak));\nint main(int x, char** argv) { return !missing; }
 weak_if|4||extern int missing(int) __attribute__((weak));\nint main(int x, char** argv) { if (missing) return missing(x); return 4; }
 weak_bool|0||extern int missing(int) __attribute__((weak));\n_Bool has = 1;\nint main(int x, char** argv) { has = missing; return has; }
@@ -51,3 +51,7 @@ weak_label|5||int missing(int) __asm__("gone") __attribute__((weak));\nint main(
 weak_label_object|7||extern int missing __asm__("gone") __attribute__((weak));\nint main(int x, char** argv) { return &missing ? missing : 7; }
 weak_in_body|6||int main(int x, char** argv) { extern int missing(int) __attribute__((weak)); return missing ? missing(x) : 6; }
 weak_in_front|8||int main(int x, char** argv) { __attribute__((weak)) extern int missing; return &missing ? missing : 8; }
+late_weak_not|1|clang goes by what it knew then|int missing(int);\nint main(int x, char** argv) { return !missing; }\nint missing(int) __attribute__((weak));
+late_weak_called|7|clang goes by what it knew then|int missing(int);\nint main(int x, char** argv) { return missing ? missing(x) : 7; }\nint missing(int) __attribute__((weak));
+late_weak_label|7|clang goes by what it knew then|int missing(int) __asm__("gone");\nint main(int x, char** argv) { if (missing) return missing(x); return 7; }\nint missing(int) __attribute__((weak));
+late_weak_in_body|1|clang goes by what it knew then|int missing(int);\nint main(int x, char** argv) { return missing == 0; }\nint other(void) { extern int missing(int) __attribute__((weak)); return missing != 0; }
