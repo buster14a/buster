@@ -392,7 +392,7 @@ doesn't count.
 - **The queue enforces both.** The candidate's commit has the lines `Measured-Base` and `Measured-Tree`. A check in the
   queue refuses a candidate that starts from another commit or has another tree, also if only the base differs. If
   another pull request got in first, this one drops out and repeats.
-- **What needs these lines** is each change of `tools/ci/restructure.map`, the map that the tool works from. So it is
+- **What needs these lines** is each change of `restructure.map`, the map that the tool works from. So it is
   every one of Mod 2, 4, 5 and 8, also a step that only renames.
 - **It happens in a quiet hour.** On December 24 no pull request merged between 01:00 and 05:00 UTC.
 
