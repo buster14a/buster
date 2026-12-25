@@ -3739,9 +3739,9 @@ static bool wf_test_mask_form(uint32_t what, uint32_t n, uint32_t* from, uint32_
     uint32_t count = 4u;
     *from = size;
     *width = size;
-    if (wf_ir_vec_is_memory(what))
+    if (wf_ir_vec_is_memory(what) || what >= WF_VEC_SHLW)
     {
-        count = 0u; // wf_opt_ir_mem_test.c
+        count = 0u; // wf_opt_ir_mem_test.c and wf_opt_ir_arith_test.c
     }
     else if (shape == WF_VEC_SHAPE_CMP || shape == WF_VEC_SHAPE_BLEND || shape == WF_VEC_SHAPE_KLANES || shape == WF_VEC_SHAPE_PACK)
     {
@@ -4186,6 +4186,9 @@ static bool test_wide_instructions(bool sha)
     return ok;
 }
 
+#include "wf_opt_ir_mem_test.c"
+#include "wf_opt_ir_arith_test.c"
+
 // Every operation at every width, and wide constants of each number of pieces, come back from text and from the binary dump as they were.
 static bool test_vector_text(void)
 {
@@ -4252,6 +4255,21 @@ static bool test_vector_text(void)
         {
             used += (size_t)snprintf(text + used, ROOM - used, "  %%%u:%s = vec.%s %s %s%s%s imm %u\n", row, type, two ? "bin" : "un", wf_ir_vec_names[what], one ? scalar : operands[half ? w + 1u : w],
                                      two ? ", " : "", two ? operands[w] : "", 179u & wf_ir_vec_last_imm(what));
+            row += 1u;
+        }
+    }
+    for (uint32_t c = 0u; c < 3u * (WF_VEC_COUNT - WF_VEC_SHLW) && used != 0u; c += 1u)
+    {
+        const WfTestArith t = wf_test_arith_of(WF_VEC_SHLW + c / 3u);
+        uint32_t from = 0u;
+        uint32_t width = 0u;
+        if (wf_test_arith_form(&t, 16u << (c % 3u), &from, &width))
+        {
+            const char* const x = operands[__builtin_ctz(from) - 4];
+            const uint32_t count = wf_test_arith_operands(&t);
+            used += (size_t)snprintf(text + used, ROOM - used, "  %%%u:%s = vec.%s %s %s%s%s%s%s imm %u\n", row, vectors[__builtin_ctz(width) - 4], count == 1u ? "un" : count == 2u ? "bin" : "ter",
+                                     wf_ir_vec_names[t.what], x, count > 1u ? ", " : "", count > 1u ? x : "", count > 2u ? ", " : "", count > 2u ? x : "",
+                                     t.kind == WF_TEST_ROUND ? 11u : t.kind == WF_TEST_QUARTER ? 3u : 0u);
             row += 1u;
         }
     }
@@ -4329,7 +4347,8 @@ static bool test_vector_constants(void)
 }
 
 // The verifier takes each operation at each width on a target that has it, and on no other: today's on 16 bytes everywhere, and the rest
-// where AVX, AVX2 or the part of AVX-512 is there that the manual names. A load or store under a mask needs all that a mask does.
+// where AVX, AVX2 or the part of AVX-512 is there that the manual names. A load or store under a mask needs all that a mask does. Those from shl.w
+// on are in wf_opt_ir_arith_test.c.
 static bool test_vector_targets(uint32_t* accepted)
 {
     static const uint64_t bw = BUSTER_WF_ISA_AVX512BW;
@@ -4346,12 +4365,13 @@ static bool test_vector_targets(uint32_t* accepted)
         BUSTER_WF_ISA_MASK_ZNVER5,
     };
     bool ok = true;
-    for (uint32_t c = 0u; c < 3u * WF_VEC_COUNT; c += 1u)
+    for (uint32_t c = 0u; c < 3u * WF_VEC_SHLW; c += 1u)
     {
         const uint32_t what = c / 3u;
         const uint32_t width = 16u << (c % 3u);
         const char* const name = wf_ir_vec_names[what];
         const uint8_t ty = width == 16u ? WF_IR_TY_V128 : width == 32u ? WF_IR_TY_V256 : WF_IR_TY_V512;
+        const uint8_t from = what != WF_VEC_HALF ? ty : width == 16u ? WF_IR_TY_V256 : WF_IR_TY_V512;
         const bool old = what <= WF_VEC_SHA256MSG2;
         const bool there = !(old && width > 16u && wf_vi_of_vec[what] == WF_VI_NONE) && !(what == WF_VEC_HALF && width == 64u);
         // An instruction on vectors of integers takes AVX for 16 bytes and AVX2 for 32, one on floating point AVX. Repeating an element takes
@@ -4373,7 +4393,7 @@ static bool test_vector_targets(uint32_t* accepted)
         {
             const bool vex = width <= 32u && !only512 && !(what == WF_VEC_HALF && width == 32u) && (targets[k] & avx2) == avx2;
             const bool want = (old && width == 16u) || vex || (targets[k] & avx512) == avx512;
-            const bool got = wf_verify_vec_target(wf_ir_vec_pack(what, 0u), ty, ty, targets[k]);
+            const bool got = wf_verify_vec_target(wf_ir_vec_pack(what, 0u), ty, from, targets[k]);
             *accepted += got ? 1u : 0u;
             if (got != want)
             {
@@ -4384,8 +4404,6 @@ static bool test_vector_targets(uint32_t* accepted)
     }
     return ok;
 }
-
-#include "wf_opt_ir_mem_test.c"
 
 static bool test_vector_operations(void)
 {
@@ -4899,12 +4917,13 @@ static bool wf_opt_ir_test_run(void)
     ok = test_interp_libc_allowlist_and_refusal() && ok;
     ok = test_interp_definedness_5568() && ok;
     ok = test_vector_operations() && ok;
+    ok = test_vector_arithmetic() && ok;
     ok = test_c_op_family_opt1_integration() && ok;
     ok = test_arena_dirty_top_and_reuse() && ok;
     ok = test_table_growth() && ok;
     if (ok)
     {
-        printf("=== Wavefront M1a (#5523 Opt-2.1 + #5524 Opt-3.1/3.2): ALL 23 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront M1a (#5523 Opt-2.1 + #5524 Opt-3.1/3.2): ALL 24 TEST GROUPS PASS ===\n");
     }
     else
     {

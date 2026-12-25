@@ -919,7 +919,9 @@ static void b2x_beside_put(B2xGen* g, const WfOptModule* mod, uint32_t fi, uint3
         uint32_t loops = 0u;
         bool loaded = false;
         g->temp = phis + BUSTER_B2X_BESIDE_PHIS * fn->block_count;
-        b2x_put(g, "fn @%s%.*s [auto%s] {\n", twin->name, (int)(flags - signature), signature, w->isa);
+        // What the function needs for itself it keeps.
+        const uint64_t isa = fn->isa | (strstr(w->isa, "v3") != NULL ? BUSTER_WF_ISA_MASK_V3 : BUSTER_WF_ISA_MASK_V4);
+        b2x_put(g, "fn @%s%.*s [auto, isa=0x%llx] {\n", twin->name, (int)(flags - signature), signature, (unsigned long long)isa);
         for (const char* line = strchr(flags, '\n') + 1; *line != '\0';)
         {
             const char* const next = strchr(line, '\n') + 1;
@@ -976,11 +978,9 @@ static bool b2x_add_beside(B2xGen* g, const WfOptModule* mod, uint32_t fi, uint3
     const bool ok = seen != NULL && work != NULL && g->count < BUSTER_B2X_CASE_CAP;
     if (ok && wanted)
     {
-        // A function that needs AVX-512 for itself keeps it.
         const uint64_t dice = (g->count + 1u) * UINT64_C(0x9E3779B97F4A7C15);
-        const uint32_t kind = (uint32_t)(dice >> 62);
         text[len] = '\0';
-        b2x_beside_put(g, mod, fi, c, &b2x_wides[kind == 0u && (fn->isa & BUSTER_WF_ISA_AVX512F) != 0u ? 1u : kind], 1u + (uint32_t)((dice >> 32) % BUSTER_B2X_BESIDE), text, seen, work);
+        b2x_beside_put(g, mod, fi, c, &b2x_wides[dice >> 62], 1u + (uint32_t)((dice >> 32) % BUSTER_B2X_BESIDE), text, seen, work);
     }
     free(seen);
     free(work);

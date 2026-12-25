@@ -43,7 +43,7 @@
 #include <buster/compiler/c_wavefront_opt_emit.c>
 
 #define BUSTER_B2N_PAGE UINT32_C(4096)
-#define BUSTER_B2N_TEXT_CAP (UINT32_C(64) << 20)
+#define BUSTER_B2N_TEXT_CAP (UINT32_C(96) << 20)
 #define BUSTER_B2N_CONST_CAP (UINT32_C(4) << 20)
 #define BUSTER_B2N_STACK_CAP (UINT32_C(1) << 20)
 #define BUSTER_B2N_GLOBAL_CAP (UINT32_C(1) << 20)
@@ -53,7 +53,7 @@
 #define BUSTER_B2N_BLOCK (BUSTER_B2N_GLOBALS_AT + BUSTER_B2N_GLOBAL_CAP)
 #define BUSTER_B2N_WAY_BYTES 32u
 #define BUSTER_B2N_OP_CAP (UINT32_C(1) << 18)
-#define BUSTER_B2N_RELOC_CAP (UINT32_C(1) << 21)
+#define BUSTER_B2N_RELOC_CAP (UINT32_C(3) << 20)
 #define BUSTER_B2N_SECONDS 2   // of processor time for one function, which takes milliseconds: a wrong branch may never end
 #define BUSTER_B2N_CRASHES 8u  // after so many a run stops: they cost seconds, and say the same
 #define BUSTER_B2N_DIRTY 4096u // bytes under the stack pointer that hold garbage at a call
@@ -508,6 +508,10 @@ enum B2nPlant
     B2N_PLANT_LANES,     // no move of a gather's or a scatter's mask to k7
     B2N_PLANT_ZEROS,     // a gather over what its register had
     B2N_PLANT_SCALE,     // another scale of a gather's or a scatter's index
+    B2N_PLANT_FORM,      // vfmadd231 for 213, vpermi2 for vpermt2, and the other way round
+    B2N_PLANT_SIGN,      // a conversion for the other kind of integers
+    B2N_PLANT_APART,     // a fused operation's or a permute's result outside the register that it is written over, which K-Emit refuses
+    B2N_PLANT_NUMBER,    // or such an operation over an operand that no instruction writes over
     B2N_PLANTS,
 };
 
@@ -609,6 +613,22 @@ static bool b2n_returns_soon(const WfOptEmitOut* emit, uint32_t at)
     return next < emit->op_count && emit->ops[next].op == WF_MACH_LEAVE;
 }
 
+// Gives the first operation of B2 that writes over an operand another register for its result or, with NUMBER, an operand that no instruction for it
+// writes over, as K-Emit gets it. False if there is none.
+static bool b2n_plant_apart(WfOptB2FuncOut* b2, bool number)
+{
+    bool planted = false;
+    for (uint32_t i = 0u; i < b2->pmop_count && !planted; i += 1u)
+    {
+        WfOptPhysMop* const m = &b2->pmops[i];
+        const uint32_t what = wf_ir_vec_what((uint32_t)m->imm32);
+        planted = m->op == WF_MOP2_VEC && wf_ir_vec_overwrites(what);
+        m->dst_reg = planted && !number ? m->dst_reg ^ 1u : m->dst_reg;
+        m->imm32 = planted && number ? (int32_t)wf_ir_vec_pack(what, wf_ir_vec_shapes[what] == WF_VEC_SHAPE_FUSED ? 3u : 2u) : m->imm32;
+    }
+    return planted;
+}
+
 // Plants PLANT at the first op of EMIT that it fits, or at every return, since the inputs may reach only one. False if there is none.
 static bool b2n_plant(const B2nNative* n, const WfOptB2FuncOut* b2, WfOptEmitOut* emit, enum B2nPlant plant)
 {
@@ -657,9 +677,29 @@ static bool b2n_plant(const B2nNative* n, const WfOptB2FuncOut* b2, WfOptEmitOut
             m->cc_scale = wf_vi_cs(vi);
             planted = true;
         }
-        else if (plant == B2N_PLANT_LOWER && (b2n_is_vector(m, WF_VI_GET_16) || b2n_is_vector(m, WF_VI_GET_32)) && m->disp == 1)
+        else if (plant == B2N_PLANT_LOWER && (b2n_is_vector(m, WF_VI_GET_16) || b2n_is_vector(m, WF_VI_GET_32) || b2n_is_vector(m, WF_VI_PUT_16) || b2n_is_vector(m, WF_VI_PUT_32)) && m->disp == 1)
         {
             m->disp = 0;
+            planted = true;
+        }
+        else if (plant == B2N_PLANT_FORM)
+        {
+            for (uint32_t vi = WF_VI_MADD213_PS; vi <= WF_VI_PERM2I_Q && !planted; vi += 1u)
+            {
+                const uint32_t apart = vi <= WF_VI_NMSUB231_PD ? WF_VI_MADD231_PS - WF_VI_MADD213_PS : WF_VI_PERM2I_B - WF_VI_PERM2T_B;
+                const uint32_t start = vi <= WF_VI_NMSUB231_PD ? (uint32_t)WF_VI_MADD213_PS : (uint32_t)WF_VI_PERM2T_B;
+                const bool there = vi <= WF_VI_NMSUB231_PD || vi >= WF_VI_PERM2T_B;
+                const uint32_t other = vi - start < apart ? vi + apart : vi - apart;
+                planted = there && b2n_is_vector(m, vi);
+                m->op = planted ? wf_vi_op(other) : m->op;
+                m->cc_scale = planted ? (uint8_t)((m->cc_scale & ~BUSTER_WF_VI_CS_LIST) | wf_vi_cs(other)) : m->cc_scale;
+            }
+        }
+        else if (plant == B2N_PLANT_SIGN && b2n_vec_of(m, WF_VEC_CVTI32F32, WF_VEC_CVTF64U64) != WF_VEC_COUNT)
+        {
+            const uint32_t other = wf_vi_of_vec[((b2n_vec_of(m, WF_VEC_CVTI32F32, WF_VEC_CVTF64U64) - WF_VEC_CVTI32F32) ^ 1u) + WF_VEC_CVTI32F32];
+            m->op = wf_vi_op(other);
+            m->cc_scale = (uint8_t)((m->cc_scale & ~BUSTER_WF_VI_CS_LIST) | wf_vi_cs(other));
             planted = true;
         }
         else if (plant == B2N_PLANT_THIRD && b2n_vec_of(m, WF_VEC_PAND, WF_VEC_PSRAQI) != WF_VEC_COUNT && m->dst_reg != m->src0_reg)
@@ -879,6 +919,10 @@ static const char* b2n_compile(B2nNative* n, uint32_t target, uint32_t fi, enum 
     {
         f->first = true;
         f->same = true;
+    }
+    else if ((plant == B2N_PLANT_APART || plant == B2N_PLANT_NUMBER) && !b2n_plant_apart(&b2, plant == B2N_PLANT_NUMBER))
+    {
+        why = "there is no place for the mistake";
     }
     else if (!wf_opt_emit_func(&work->arena, &s->mod, &s->mod.funcs[fi], &b2, work->isa, true, &emit))
     {
@@ -1751,6 +1795,7 @@ static bool b2n_shows(const B2nNative* n, const B2xCase* c, uint32_t fi, uint32_
             case B2N_PLANT_CONSTANT: shows = in->op != WF_IR_OP_ALLOCA; break; // what stays in the frame isn't compared
             case B2N_PLANT_MASK: shows = !pairs; break; // with two lanes, two masks are often one
             case B2N_PLANT_ZEROS: shows = in->op != WF_IR_OP_VEC_GATHER || fn->insts[in->op2].op != WF_IR_OP_ICONST; break; // of every lane: no old value stays
+            case B2N_PLANT_FORM: shows = in->op != WF_IR_OP_VEC_TER || (in->op0 != in->op1 && in->op0 != in->op2 && in->op1 != in->op2); break; // else the two are one
             default: break;
         }
     }
@@ -1782,6 +1827,10 @@ static bool b2n_faults(B2nNative* n, uint32_t inputs, bool every)
         [B2N_PLANT_LANES] = "no mask moved to k7",
         [B2N_PLANT_ZEROS] = "a gather over an old value",
         [B2N_PLANT_SCALE] = "another scale of an index",
+        [B2N_PLANT_FORM] = "another operand written over",
+        [B2N_PLANT_SIGN] = "the other kind of integers",
+        [B2N_PLANT_APART] = "a result elsewhere, for K-Emit",
+        [B2N_PLANT_NUMBER] = "a wrong operand, for K-Emit",
     };
     static const enum B2nVerdict wanted[B2N_PLANTS] = {
         [B2N_PLANT_OPERATION] = B2N_DIFFERS,
@@ -1803,6 +1852,8 @@ static bool b2n_faults(B2nNative* n, uint32_t inputs, bool every)
         [B2N_PLANT_LANES] = B2N_DIFFERS,
         [B2N_PLANT_ZEROS] = B2N_DIFFERS,
         [B2N_PLANT_SCALE] = B2N_DIFFERS,
+        [B2N_PLANT_FORM] = B2N_DIFFERS,
+        [B2N_PLANT_SIGN] = B2N_DIFFERS,
     };
     bool ok = true;
     for (uint32_t plant = B2N_PLANT_NONE + 1u; plant < B2N_PLANTS; plant += 1u)
@@ -1820,7 +1871,14 @@ static bool b2n_faults(B2nNative* n, uint32_t inputs, bool every)
             const uint32_t reloc_count = n->reloc_count;
             if (b2n_shows(n, &n->suite.gen.cases[i], fi, plant) && b2n_protect(n, true))
             {
-                if (b2n_compile(n, 0u, fi, (enum B2nPlant)plant) == NULL && b2n_link(n, reloc_count) && b2n_protect(n, false))
+                const char* const why = b2n_compile(n, 0u, fi, (enum B2nPlant)plant);
+                if (plant == B2N_PLANT_APART || plant == B2N_PLANT_NUMBER)
+                {
+                    const bool refused = why != NULL && strcmp(why, "a vector operation that does not write over its first operand") == 0;
+                    planted += why == NULL || refused ? 1u : 0u;
+                    seen += refused ? 1u : 0u;
+                }
+                else if (why == NULL && b2n_link(n, reloc_count) && b2n_protect(n, false))
                 {
                     // What its callees do to upper halves was found with the whole module.
                     n->funcs[0][fi].may_clear = was.may_clear;

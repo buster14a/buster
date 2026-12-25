@@ -1429,6 +1429,142 @@ static bool b2_run_access_choices(bool quiet)
     return bad == NULL;
 }
 
+// How many operations of block B of function IR name a vector register, with the moves on the edges out of it, or UINT32_MAX without code. *WORD gets
+// the last vector operation's, with the operand that it is written over.
+static uint32_t b2_arith_operations(const char* ir, uint32_t b, uint32_t* word)
+{
+    B2xSuite s;
+    const WfOptB2FuncOut* const out = b2_mask_compile(&s, ir, strlen(ir), NULL);
+    const WfOptBlock* const blk = out != NULL ? &s.mod.funcs[0].blocks[b] : NULL;
+    uint32_t count = 0u;
+    *word = 0u;
+    for (uint32_t list = 0u; out != NULL && list <= blk->succ_count; list += 1u)
+    {
+        const uint32_t e = blk->succ_off + list - 1u;
+        const WfOptPhysMop* const ops = list == 0u ? &out->pmops[out->bb_pmop_off[b]] : &out->edge_mops[out->edge_mop_off[e]];
+        const uint32_t n = list == 0u ? out->bb_pmop_cnt[b] : out->edge_mop_cnt[e];
+        for (uint32_t k = 0u; k < n; k += 1u)
+        {
+            const uint8_t regs[4] = { ops[k].dst_reg, ops[k].src0_reg, ops[k].src1_reg, ops[k].idx_reg };
+            bool vector = false;
+            for (uint32_t r = 0u; r < 4u; r += 1u)
+            {
+                vector = vector || (regs[r] < BUSTER_WF_B2_PHYS_REG_COUNT && wf_b2_reg_rclass(regs[r]) == WF_B2_RC_XMM);
+            }
+            count += vector ? 1u : 0u;
+            *word = ops[k].op == WF_MOP2_VEC ? (uint32_t)ops[k].imm32 : *word;
+        }
+    }
+    b2_mask_close(&s);
+    return out != NULL ? count : UINT32_MAX;
+}
+
+// How many operations on vectors a loop takes on each turn that only computes H = WHAT of H, its operand OWN, and two vectors from in front of it.
+// H is a phi or, with HOME, a variable. *WORD as above.
+static uint32_t b2_arith_turn(uint32_t what, uint32_t own, bool home, uint32_t* word)
+{
+    char ir[2048];
+    const char* const name = home ? "%h0" : "%8";
+    const char* const operands[3] = { own == 0u ? name : "%30", own == 1u ? name : "%31", own == 2u ? name : own == 0u ? "%30" : "%31" };
+    snprintf(ir, sizeof(ir), "fn @turn(ptr, i64) -> void [auto, x86-64-v4] {\n%sbb0:\n  %%0:ptr = param 0\n  %%2:i64 = param 1\n  %%3:i64 = iconst 0\n  %%4:i64 = iconst 1\n"
+             "  %%5:v512 = load %%0 align 1 alias 0\n  %%30:v512 = load %%0 align 1 alias 0\n  %%31:v512 = load %%0 align 1 alias 0\n%s  br bb1\nbb1:\n  %%6:i64 = phi2 %%3, %%7\n%s"
+             "  %%12:v512 = vec.ter %s %s, %s, %s imm 0\n  %%7:i64 = add %%6, %%4\n  %%13:i1 = icmp ult %%7, %%2\n%s  cond_br %%13, bb1, bb2\nbb2:\n  store %%0, %s align 1 alias 0\n  ret\n}\n",
+             home ? "homes [v512]\n" : "", home ? "  home_write %h0 = %5\n" : "", home ? "" : "  %8:v512 = phi2 %5, %12\n", wf_ir_vec_names[what], operands[0], operands[1], operands[2],
+             home ? "  home_write %h0 = %12\n" : "", home ? "%h0" : "%12");
+    return b2_arith_operations(ir, 1u, word);
+}
+
+// Whether a fused operation and a permute of two tables write over the operand that costs nothing, where a run only shows that they are right. A
+// loop's sum and a polynomial are one instruction on every turn, without a copy, as a phi and in a variable's register, and wherever the
+// polynomial's other operands come from. No permute writes over its second table: with constants for the other operands it takes a copy of one if
+// both are needed again, and in a loop another move, for the variable that the second table is.
+static bool b2_run_arith_choices(bool quiet)
+{
+#define BUSTER_B2_LOOP_START "  %0:ptr = param 0\n  %1:ptr = param 1\n  %2:i64 = param 2\n  %3:i64 = iconst 0\n  %4:i64 = iconst 64\n  %5:v512 = load %1 align 1 alias 0\n"
+#define BUSTER_B2_LOOP_LOADS "  %9:ptr = ptradd %0, %6\n  %10:v512 = load %9 align 1 alias 0\n  %20:ptr = ptradd %1, %6\n  %11:v512 = load %20 align 1 alias 0\n"
+#define BUSTER_B2_LOOP_END "  %7:i64 = add %6, %4\n  %13:i1 = icmp ult %7, %2\n"
+#define BUSTER_B2_LOOP_REST(value) "  cond_br %13, bb1, bb2\nbb2:\n  store %0, " value " align 1 alias 0\n  ret\n}\n"
+#define BUSTER_B2_LOOP(before, inside) \
+    "fn @loop(ptr, ptr, i64) -> void [auto, x86-64-v4] {\nbb0:\n" BUSTER_B2_LOOP_START before "  br bb1\nbb1:\n  %6:i64 = phi2 %3, %7\n  %8:v512 = phi2 %5, %12\n" \
+    inside BUSTER_B2_LOOP_END BUSTER_B2_LOOP_REST("%12")
+    static const struct
+    {
+        const char* name;
+        const char* ir;
+        uint32_t block;
+        uint32_t operations;
+        uint8_t what;
+        uint8_t over; // the operand that it is written over
+    } cases[] = {
+        { "a loop's sum of products", BUSTER_B2_LOOP("", BUSTER_B2_LOOP_LOADS "  %12:v512 = vec.ter madd.f32 %10, %11, %8 imm 0\n"), 1u, 3u, WF_VEC_MADDF32, 2u },
+        { "one in a variable",
+          "fn @loop(ptr, ptr, i64) -> void [auto, x86-64-v4] {\nhomes [v512]\nbb0:\n" BUSTER_B2_LOOP_START "  home_write %h0 = %5\n  br bb1\nbb1:\n  %6:i64 = phi2 %3, %7\n" BUSTER_B2_LOOP_LOADS
+          "  %12:v512 = vec.ter madd.f32 %10, %11, %h0 imm 0\n" BUSTER_B2_LOOP_END "  home_write %h0 = %12\n" BUSTER_B2_LOOP_REST("%h0"),
+          1u, 3u, WF_VEC_MADDF32, 2u },
+        { "a polynomial with a number from memory", BUSTER_B2_LOOP("", BUSTER_B2_LOOP_LOADS "  %12:v512 = vec.ter madd.f64 %8, %5, %11 imm 0\n  store %0, %10 align 1 alias 0\n  store %0, %11 align 1 alias 0\n"), 1u, 5u,
+          WF_VEC_MADDF64, 0u },
+        { "one with numbers from in front of the loop", BUSTER_B2_LOOP("  %30:v512 = load %0 align 1 alias 0\n  %31:v512 = load %0 align 1 alias 0\n", "  %12:v512 = vec.ter madd.f64 %30, %8, %31 imm 0\n"), 1u, 1u,
+          WF_VEC_MADDF64, 1u },
+        { "one with a number from a variable",
+          "fn @loop(ptr, ptr, i64) -> void [auto, x86-64-v4] {\nhomes [v512]\nbb0:\n" BUSTER_B2_LOOP_START "  %30:v512 = load %0 align 1 alias 0\n  home_write %h0 = %30\n  br bb1\nbb1:\n"
+          "  %6:i64 = phi2 %3, %7\n  %8:v512 = phi2 %5, %12\n  %12:v512 = vec.ter madd.f64 %8, %30, %h0 imm 0\n" BUSTER_B2_LOOP_END BUSTER_B2_LOOP_REST("%12"),
+          1u, 1u, WF_VEC_MADDF64, 0u },
+        { "one with a constant", BUSTER_B2_LOOP("  %30:v512 = load %0 align 1 alias 0\n  %31:v512 = fconst 1 2 3 4\n", "  %12:v512 = vec.ter madd.f64 %8, %30, %31 imm 0\n"), 1u, 1u, WF_VEC_MADDF64, 0u },
+        { "a product by a constant whose other operands are needed again",
+          "fn @once(ptr) -> void [auto, x86-64-v4] {\nbb0:\n  %0:ptr = param 0\n  %1:v512 = load %0 align 1 alias 0\n  %2:v512 = load %0 align 1 alias 0\n  %3:v512 = fconst 1 2 3 4\n"
+          "  %4:v512 = vec.ter madd.f64 %1, %3, %2 imm 0\n  store %0, %4 align 1 alias 0\n  store %0, %1 align 1 alias 0\n  store %0, %2 align 1 alias 0\n  ret\n}\n",
+          0u, 7u, WF_VEC_MADDF64, 1u },
+        { "a permute in a loop", BUSTER_B2_LOOP("  %30:v512 = load %0 align 1 alias 0\n  %31:v512 = fconst 1 2 3 4\n", "  %12:v512 = vec.ter perm2.d %8, %31, %30 imm 0\n"), 1u, 1u, WF_VEC_PERM2D, 0u },
+        { "a permute of a constant and a variable by a constant in a loop", BUSTER_B2_LOOP("  %30:v512 = fconst 5 6 7 8\n  %31:v512 = fconst 1 2 3 4\n", "  %12:v512 = vec.ter perm2.d %30, %31, %8 imm 0\n"), 1u, 3u,
+          WF_VEC_PERM2D, 1u },
+        { "one behind which nothing needs the constants",
+          "fn @once(ptr) -> void [auto, x86-64-v4] {\nbb0:\n  %0:ptr = param 0\n  %1:v512 = load %0 align 1 alias 0\n  %2:v512 = fconst 5 6 7 8\n  %3:v512 = fconst 1 2 3 4\n"
+          "  %4:v512 = vec.ter perm2.d %2, %3, %1 imm 0\n  store %0, %4 align 1 alias 0\n  ret\n}\n",
+          0u, 5u, WF_VEC_PERM2D, 1u },
+        { "one behind which both are needed",
+          "fn @again(ptr) -> void [auto, x86-64-v4] {\nbb0:\n  %0:ptr = param 0\n  %1:v512 = load %0 align 1 alias 0\n  %2:v512 = fconst 5 6 7 8\n  %3:v512 = fconst 1 2 3 4\n"
+          "  %4:v512 = vec.ter perm2.d %2, %3, %1 imm 0\n  store %0, %4 align 1 alias 0\n  store %0, %2 align 1 alias 0\n  store %0, %3 align 1 alias 0\n  ret\n}\n",
+          0u, 8u, WF_VEC_PERM2D, 1u },
+    };
+#undef BUSTER_B2_LOOP
+#undef BUSTER_B2_LOOP_REST
+#undef BUSTER_B2_LOOP_END
+#undef BUSTER_B2_LOOP_LOADS
+#undef BUSTER_B2_LOOP_START
+    bool ok = true;
+    for (uint32_t k = 0u; k < 12u; k += 1u)
+    {
+        // The second table is the only one that a loop's value can't be written over: a copy of the index is, and what comes out moves back.
+        const uint32_t what = k < 6u ? WF_VEC_MADDF32 : WF_VEC_PERM2D;
+        const uint32_t own = k / 2u % 3u;
+        const bool table = k >= 10u;
+        uint32_t word = 0u;
+        const uint32_t count = b2_arith_turn(what, own, k % 2u != 0u, &word);
+        if (count != (table ? 3u : 1u) || word != wf_ir_vec_pack(what, table ? 1u : own))
+        {
+            fprintf(stderr, "SELF-TEST FAIL [arithmetic]: a loop's %s whose operand %u is its own result, %s, takes %u operations a turn and writes over operand %u\n", wf_ir_vec_names[what], own,
+                    k % 2u != 0u ? "a variable" : "a phi", count, wf_ir_vec_imm(word));
+            ok = false;
+        }
+    }
+    for (uint32_t k = 0u; k < sizeof(cases) / sizeof(cases[0]); k += 1u)
+    {
+        uint32_t word = 0u;
+        const uint32_t count = b2_arith_operations(cases[k].ir, cases[k].block, &word);
+        if (count != cases[k].operations || word != wf_ir_vec_pack(cases[k].what, cases[k].over))
+        {
+            fprintf(stderr, "SELF-TEST FAIL [arithmetic]: %s takes %u operations on vectors, not %u, and writes over operand %u, not %u\n", cases[k].name, count, cases[k].operations,
+                    wf_ir_vec_imm(word), cases[k].over);
+            ok = false;
+        }
+    }
+    if (ok && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: a loop's sum of products and a polynomial are one instruction a turn, and a permute by a constant copies it only if it is needed again\n");
+    }
+    return ok;
+}
+
 // How many operands of OUT name symbol SYM, and in *ADDRESSES how often its address goes into a register.
 static uint32_t b2_names_symbol(const WfOptB2FuncOut* out, uint32_t sym, uint32_t* addresses)
 {
@@ -2075,7 +2211,7 @@ int main(int argc, char** argv)
     if (arg_ok && do_self_test)
     {
         rc = (b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_run_float_conditions(quiet) && b2_run_described(quiet) && b2_run_loop_order(quiet) && b2_run_register_numbers(quiet) &&
-              b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) && b2_run_access_choices(quiet) && b2_run_operand_symbols(quiet) && b2_run_wide_refusals(quiet)) ? 0 : 1;
+              b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) && b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_operand_symbols(quiet) && b2_run_wide_refusals(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
     {

@@ -1452,16 +1452,27 @@ static void wf_ke_x86(WfEmit* e, WfOptPhysMop m)
 }
 
 // Vector operation WHAT as the encoder's own instruction, which writes to any register: on more than 16 bytes, or where baseline x86-64
-// has none. An integer that is repeated goes to the result's register first if the target can't do both at once.
+// has none. It has the length of its longest vector. An integer that is repeated goes to the result's register first if the target can't do both
+// at once. Those that write over an operand have a form for each that comes first (wf_ir_vec_place), and take the others in their order.
 static BUSTER_B2_OUTLINE void wf_ke_vec_own(WfEmit* e, uint32_t what, WfOptPhysMop m)
 {
+    _Static_assert(WF_VI_MADD231_PS - WF_VI_MADD213_PS == 8 && WF_VI_NMSUB231_PD - WF_VI_NMSUB213_PD == 8, "the fused forms have one order");
+    _Static_assert(WF_VI_PERM2I_B - WF_VI_PERM2T_B == 4 && WF_VI_PERM2I_Q - WF_VI_PERM2T_Q == 4, "and so have the permutes'");
     const int32_t imm = (int32_t)wf_ir_vec_imm((uint32_t)m.imm32);
     const uint64_t isa = e->fn->isa;
-    const bool half = what == WF_VEC_HALF;
-    uint32_t vi = !half ? wf_vi_of_vec[what] : m.width == 16u ? (uint32_t)WF_VI_GET_16 : (uint32_t)WF_VI_GET_32;
+    const uint8_t shape = wf_ir_vec_shapes[what];
+    const bool half = shape == WF_VEC_SHAPE_HALF;
+    const bool over = wf_ir_vec_overwrites(what);
+    const uint8_t longest = m.cc_scale > m.width ? m.cc_scale : m.width;
+    uint32_t vi = wf_vi_for_vec(what, longest);
+    vi += shape == WF_VEC_SHAPE_FUSED && imm == 2 ? 8u : shape == WF_VEC_SHAPE_PERM2 && imm == 1 ? 4u : 0u;
     if (vi == WF_VI_NONE)
     {
         wf_ke_refuse(e, "a vector operation that has no form of this width");
+    }
+    else if (over && (m.dst_reg != m.src0_reg || imm > (shape == WF_VEC_SHAPE_FUSED ? 2 : 1)))
+    {
+        wf_ke_refuse(e, "a vector operation that does not write over its first operand");
     }
     else if (half && imm == 0)
     {
@@ -1477,9 +1488,9 @@ static BUSTER_B2_OUTLINE void wf_ke_vec_own(WfEmit* e, uint32_t what, WfOptPhysM
         }
         m.op = wf_vi_op(vi);
         m.cc_scale = wf_vi_cs(vi);
-        m.width = half ? (uint8_t)(2u * m.width) : m.width;
+        m.width = longest;
         m.flags = 0u;
-        m.disp = wf_ir_vec_last_imm(what) != 0u ? imm : 0;
+        m.disp = shape == WF_VEC_SHAPE_JOIN ? 1 : wf_ir_vec_last_imm(what) != 0u ? imm : 0; // a second half goes to the upper one
         m.imm32 = 0;
         wf_ke_push(e, m);
     }
