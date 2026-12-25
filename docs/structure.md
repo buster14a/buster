@@ -53,6 +53,8 @@ The owner's, of December 23, 2026:
 | CI | Wall time first, runner minutes later, no test removed |
 | The modules' interfaces | Designed before any file moves ([Modules](modules.md)). Of December 24 |
 | Files that use each other in circles | Allowed inside an area, through headers. A list names each use, and it may only get shorter. Of December 24 |
+| Functions that change their file | Allowed, under [three conditions](modules.md#what-the-owner-has-decided). Of December 25 |
+| Uses between areas against their order | Only from the compiler into the optimizer, C++ and the state of both, each with a reason. Of December 25 |
 | Deleted | Guides about deleted code, the ownership checks, `link-foreign`, the performance web viewer, 26 dead functions |
 | Kept for now | [Every other candidate](#editor-and-prune) |
 
@@ -104,8 +106,10 @@ code to it. The rules for every file:
 - **When size is a problem:** clang needs over 1 s to parse a file on the 9700X (0.4 to 0.9 s here today), or the
   file's compile takes over 40% of a clean Develop build's wall time. Then it is split.
 
-**How files move.** A tool, `restructure.c` in `tools/ci/`, applies a committed map from old to new to a checkout. It
-runs again on the newest `main` just before a merge, and an open branch runs it on itself and then merges `main`.
+**How files move.** A tool, `restructure.c` in `tools/ci/`, applies a committed map from old to new, `restructure.map`,
+to a checkout. It runs again on the newest `main` just before a merge. An open branch runs it on itself and then merges
+`main`. In Mod 3, 4 and 5 the same goes for definitions that change their file: a branch that has changed one brings its
+change along, or the tool stops at that place.
 
 ## Build
 
@@ -273,9 +277,9 @@ Each step changes its guides in the same pull request. Every new check first fai
 | --- | --- | --- | --- |
 | **Mod 1** | This document | `same-code`, with its levels and its list of allowed differences. The complete inventory and its check. Placement checks for the linker too. The linker's full comparison as a command. A test that `wf_bench --sweep` can build an old and a new revision. Baselines of clean and one-edit builds. [What Mod 2's proof needs](#the-move). [The design of the modules](modules.md) with its check | `same-code` finds a changed constant, branch target, relocation and data byte, two swapped functions, a hot function that moved, a changed binding, visibility, size of thread-local storage and section flag, and two start functions in another order. Placements that differ in the page but not in the cache line are found too. A check without an entry or an owner fails CI. The baselines are recorded |
 | **Mod 2** | Mod 1, and the owner's OK to the modules' design | Files, directories and programs move, C++'s sources, driver, checker and fixtures among them. `.clangd`. A `.gitattributes` rule that keeps every sample's bytes | [All of this](#the-move) holds. Workflows, hooks, `changes.c`, `build_regression.c`, guides and notices use the new paths. A check refuses new files in old places |
-| **Mod 3** | Mod 2 | The base modules, from `lane.c`, `c_wavefront_sys.h` and `tools/performance`. CI checks what they use, and that they compile for plain x86-64 | The compiler's *code* is the same. `wf_libc_late` and `wf_libc_late_init` exist once. `buster-ld` on `os.h` loses nothing in a full comparison |
-| **Mod 4** | Mod 3 | The linker as modules, the build table with both builds, `test.h`, the test programs for base and linker, the editor's database. CI checks what the linker's modules use. The ownership checks go, and `link-foreign` goes once its callers run `buster-ld` | *Code* is the same. [Every build](#which-builds-are-tested) passes the inventory. A planted crash costs one test while the rest still run |
-| **Mod 5** | Mod 4 | Compiler, optimizer and C++ driver as modules in the same build, with their test programs. CI checks what all modules use. `wf_gates` runs the build's programs instead of building its own | The same as Mod 4, with `wf_gates` |
+| **Mod 3** | Mod 2 | The base modules, from `lane.c`, `c_wavefront_sys.h` and `tools/performance`. The tool that moves definitions. CI checks what the modules use, and that they compile for plain x86-64 | [The three conditions](#modules-that-stand-alone) hold for the base. The compiler's *code* is the same. `wf_libc_late` and `wf_libc_late_init` exist once. `buster-ld` on `os.h` loses nothing in a full comparison |
+| **Mod 4** | Mod 3 | The linker as modules, the build table with both builds, `test.h`, the test programs for base and linker, the editor's database. CI checks what the linker's modules use. The ownership checks go, and `link-foreign` goes once its callers run `buster-ld` | [The three conditions](#modules-that-stand-alone) hold for the linker. [Every build](#which-builds-are-tested) passes the inventory. A planted crash costs one test while the rest still run |
+| **Mod 5** | Mod 4 | Compiler, optimizer and C++ driver as modules in the same build, with their test programs. CI checks what all modules use. `wf_gates` runs the build's programs instead of building its own | The same as Mod 4 for their modules, with `wf_gates` |
 | **Mod 6** | Mod 5 | The runner, and the tools' test program | Every entry that the runner owns runs through it, and every other one still runs under its owner. A planted failure, crash and hang are reported in every area, and the run finishes |
 | **Mod 7** | Mod 6 | `buster-ci`, `buster-dev`, the smaller workflows and the editor check. `start-order` and `start-trace` move to `buster-dev`. The old entry points go: `build/compiler`, `wf_gates`, `correctness.tests`. Benchmarks keep their rows' names, so the nightly's history still compares | Nothing that was deleted has a caller left. `buster-ld` is the same *file*. Median and 95th percentile of wall time, and runner minutes, over 20 runs before and after |
 | **Mod 8** | Mod 7 | Functions and types renamed with the same tool and map, `cmake/BusterLdStartOrder.txt` included | *Code* is the same. No name clashes in any program |
@@ -336,12 +340,29 @@ program starts or links without changing an instruction:
 
 The names of all other functions and variables don't count, because the steps rename them and make them internal.
 
+### Modules that stand alone
+
+Mod 3, 4 and 5 move definitions from file to file. Each of them is done only when, for the modules that it makes:
+
+1. **The shipped programs have the same *code*,** with no allowed difference (`same-code --strict`).
+2. **Each module that has code compiles alone and has a test of its own.** The test is linked with only the modules that
+   this one may use. For the uses against the order that [the table](modules.md#uses-against-the-order) lists, the test
+   brings a stand-in. A program that links everything proves neither.
+3. **The tool that moves definitions converts an open branch,** also one with changes inside a definition that moves.
+   Its tests make the same change before the move and after it, and both have to give the same tree. Where a change
+   can't be carried over, the tool stops and names the place.
+
 ### The same output
 
 Whether the objects that Buster writes stay the same is shown by the parent's drivers and the new ones side by side, in
-every step that promises it. Both compile each unit of all eight corpora at `-O0` and at `-O2`, the same file with the
-same flags. Then each unit must have exactly one object from each side, with the same hash. A missing, an extra and a
-double object fail, and so does an empty corpus.
+every step that promises it. Both compile each unit of all eight corpora at `-O0` and at `-O2`, in the same directory
+with the same flags. Then each unit must have exactly one object from each side, with the same hash, or be refused by
+both with the same message. A missing, an extra and a double object fail, and so does an empty corpus. Equal objects,
+units that both refuse and differences are counted apart.
+
+**The corpora have one definition,** which the timings and the checks of objects share: for each corpus its files, their
+hash, the directory, defines, include paths and flags. A check that has a file less or another define proves something
+else, and nobody sees it. What a check compiles besides is counted apart.
 
 ### The move
 
@@ -359,13 +380,21 @@ stands in the pull request. All of this holds on the revision that merges:
 5. **All tests pass.** Each message that holds a program's name is compared as a whole by a test, so a length that is
    wrong in both builds of point 2 shows here.
 6. **No hot function has moved.** If one has, a full comparison on the 9700X shows no loss against the unchanged parent.
-   A timing counts only for the places that it timed.
-7. **Build times** stand beside the unchanged parent's.
+7. **Build times** stand beside the unchanged parent's, and none is worse.
 
-**Just before the merge,** in a quiet hour, the tool runs again on the newest `main`, and points 1 to 4, the inventory,
-and the check for hot functions that moved are repeated with both parents made anew. The queue's candidate must start
-from the `main` that was checked, and have exactly the tree that was checked. If another pull request got in first, this
-one leaves the queue and repeats.
+**All seven are shown for one pair of revisions:** the `main` that the candidate starts from, and the candidate. If
+`main` moves before the merge, both parents are made anew and all seven are shown again. An older timing or build time
+doesn't count.
+
+- **A receipt** goes into the record and the pull request: the base commit, the candidate's tree, the toolchain, the
+  hashes of each executable that was compared or timed and of the corpora, and each result. Every report names the base
+  and the tree that it saw, and all have to name the same.
+- **The queue enforces both.** The candidate's commit has the lines `Measured-Base` and `Measured-Tree`. A check in the
+  queue refuses a candidate that starts from another commit or has another tree, also if only the base differs. If
+  another pull request got in first, this one drops out and repeats.
+- **What needs these lines** is each change of `tools/ci/restructure.map`, the map that the tool works from. So it is
+  every one of Mod 2, 4, 5 and 8, also a step that only renames.
+- **It happens in a quiet hour.** On December 24 no pull request merged between 01:00 and 05:00 UTC.
 
 ### A full comparison on the 9700X
 
