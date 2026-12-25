@@ -42,7 +42,7 @@
 //
 // BUSTER_LINKER_ONLY names some of the inputs, `daemon` for all relinks, or single rows (hello_pie-one, letter-synth_o);
 // BUSTER_LINKER_BASE another base; BUSTER_LINKER_SPIN a delay of known size in the head, to see what the
-// comparison makes of it: nanoseconds at the start of each link, or with `daemon:` in front in the daemon for each request; BUSTER_LINKER_INPUTS another
+// comparison makes of it: nanoseconds at the end of each link, or with `daemon:` in front before each answer of the daemon; BUSTER_LINKER_INPUTS another
 // place for the inputs. BUSTER_SWEEP_HOST, BUSTER_SWEEP_LOCK and BUSTER_SWEEP_PAUSE are the sweep's.
 // Layout: the table of inputs, the settings; the generated programs; making the inputs (linker_ready); the rows and their samples;
 // the timing of links (linker_link, linker_time); the edits of an object (linker_edit) and their timing (linker_relinks);
@@ -632,6 +632,8 @@ static double linker_daemon_time(const unsigned long long wall_ns[BUSTER_LINKER_
 
 _Static_assert(BUSTER_LINKER_RELINKS == 5u && BUSTER_LINKER_RELINKS == 2u * BUSTER_LINKER_WAYS - 1u, "linker_read_line reads five times of a daemon, and one relink more says its path");
 
+_Static_assert(BUSTER_LINKER_ARMS == 4u, "linker_read_line's mask has room for four daemons and their sets of files");
+
 // One line of a cell's samples and the round after it: false if it isn't one that may stand there. A relink's daemon has all its
 // relinks in one line, and then its path.
 static bool linker_read_line(LinkerRow* row, const char* line, uint32_t* seen, uint32_t* mask, uint32_t* outputs)
@@ -648,10 +650,13 @@ static bool linker_read_line(LinkerRow* row, const char* line, uint32_t* seen, u
     const bool daemon = relink && sscanf(line, "daemon round=%u run=%u files=%u there=%u back=%u wall_ns=%llu,%llu,%llu,%llu,%llu", &round, &run, &files, &patched[0], &patched[1], &wall_ns[0], &wall_ns[1], &wall_ns[2], &wall_ns[3], &wall_ns[4]) == 10;
     if (link || daemon)
     {
-        *mask = *seen % runs == 0u ? 0u : *mask;
+        // The low bits have the round's runs and sets of files. Those above have which daemon had which set in this block of rounds.
+        const uint32_t dealt = relink && *seen % (runs * BUSTER_LINKER_ARMS) != 0u ? *mask >> 8 << 8 : 0u;
+        *mask = *seen % runs == 0u ? dealt : *mask;
         good = *outputs == 0u && run < runs && (*mask & (1u << run)) == 0u && patched[0] <= BUSTER_LINKER_WAYS && patched[1] <= BUSTER_LINKER_WAYS && round == *seen / runs && row->rounds + round < BUSTER_LINKER_SAMPLES;
-        // Each daemon of a round has a set of files of its own.
-        const uint32_t set = relink && files < BUSTER_LINKER_ARMS ? 1u << (runs + files) : 0u;
+        // Each daemon of a round has a set of files of its own, and in a block of four rounds each has each set once. One that kept its
+        // set would favour a build, which the interval doesn't show.
+        const uint32_t set = relink && files < BUSTER_LINKER_ARMS && run < runs ? 1u << (runs + files) | 1u << (8u + BUSTER_LINKER_ARMS * run + files) : 0u;
         good = good && (!relink || (set != 0u && (*mask & set) == 0u));
         for (uint32_t i = 0u; good && i < (relink ? BUSTER_LINKER_RELINKS : 1u); i += 1u)
         {
@@ -703,7 +708,8 @@ static bool linker_read(LinkerRow* row, const char* directory, const LinkerSetti
     }
     const uint32_t rounds = seen / runs;
     const bool nothing = row->nothing == nothing_before + 1u && seen == 0u && outputs == 0u;
-    whole = whole && (nothing || (row->nothing == nothing_before && seen % runs == 0u && rounds >= BUSTER_LINKER_LEAST && outputs == 1u)) && strcmp(line, linker_receipt(settings, cell, rounds)) == 0;
+    const bool dealt = !linker_is_relink(cell.row) || rounds % BUSTER_LINKER_ARMS == 0u;
+    whole = whole && (nothing || (row->nothing == nothing_before && seen % runs == 0u && dealt && rounds >= BUSTER_LINKER_LEAST && outputs == 1u)) && strcmp(line, linker_receipt(settings, cell, rounds)) == 0;
     if (whole)
     {
         row->rounds += rounds;
@@ -2040,9 +2046,9 @@ static char* linker_builder(const char* directory, const char* side)
 // Links a build's buster-ld at the four places: 0, 16, 32 and 48 bytes more in front of its code, and 65 times that in front
 // of its constants, whose place counts too (#5923). The order of the start has the padding first, and more of it last: it
 // ends with the C library's functions, whose alignment to 64 bytes would put the rest of the code back in its place. With `spin`
-// other than 0 a build that WAITS does so for that many nanoseconds at each start, or with `daemon:` in front of the number each
+// other than 0 a build that WAITS does so for that many nanoseconds behind each link's main, or with `daemon:` in front of the number each
 // time a daemon answers: in the first send() behind an accept(), which only the daemon calls. Right behind accept() a short wait
-// wouldn't show, since the client is still sending its request then. A build that doesn't wait has the same code and waits 0 ns, so
+// wouldn't show, since the client is still sending its request then, and one at a link's start changes how the rest runs. A build that doesn't wait has the same code and waits 0 ns, so
 // that nothing else in the two differs, not even a place.
 static void linker_build_places(const char* directory, const char* arm, const char* spin, bool waits)
 {
@@ -2074,7 +2080,7 @@ static void linker_build_places(const char* directory, const char* arm, const ch
                     waits ? nanoseconds : 0ul);
             fputs(daemon ? ".globl __wrap_accept\n__wrap_accept:\nmovl $1,wf_asked(%rip)\njmp __real_accept\n"
                            ".globl __wrap_send\n__wrap_send:\ncmpl $0,wf_asked(%rip)\nje __real_send\nmovl $0,wf_asked(%rip)\npush %rdi\npush %rsi\npush %rdx\npush %rcx\nsub $8,%rsp\ncall wf_spin\nadd $8,%rsp\n"
-                           "pop %rcx\npop %rdx\npop %rsi\npop %rdi\njmp __real_send\n.local wf_asked\n.comm wf_asked,4,4\n" : ".section .init_array,\"aw\"\n.quad wf_spin\n", file);
+                           "pop %rcx\npop %rdx\npop %rsi\npop %rdi\njmp __real_send\n.local wf_asked\n.comm wf_asked,4,4\n" : ".section .fini_array,\"aw\"\n.quad wf_spin\n", file);
         }
         fputs(".section .note.GNU-stack,\"\",@progbits\n", file);
         linker_close(file, path);
@@ -2385,7 +2391,7 @@ struct LinkerTest
     // is no object ('n'), or there is none but samples all the same ('N'). Or the path is another one: one of the head's daemons
     // links in full once ('p'), all of them do for the edit back ('b'), main's daemons patch in one direction and the head's in
     // the other ('d'), or each daemon links the edit back in full once ('h'). Or two daemons of a round have the same set of files
-    // ('s') or one has a fifth ('S'). All of both builds link the edit back in full ('f'): that is no fault.
+    // ('s'), one has a fifth ('S'), or each keeps its set through the rounds of a block ('D'). All of both builds link the edit back in full ('f'): that is no fault.
     char fault;
 };
 
@@ -2427,7 +2433,7 @@ static void linker_test_relink_round(FILE* file, LinkerTest test, uint32_t round
         // And here every daemon of both does once the one and once the other.
         patched[1] = test.fault == 'h' ? BUSTER_LINKER_WAYS - 1u : patched[1];
         patched[0] = test.fault == '3' && round == 7u ? BUSTER_LINKER_WAYS + 1u : patched[0];
-        const uint32_t set = test.fault == 's' && round == 7u ? sets[0] : test.fault == 'S' && round == 7u ? BUSTER_LINKER_ARMS : sets[arm];
+        const uint32_t set = test.fault == 's' && round == 7u ? sets[0] : test.fault == 'S' && round == 7u ? BUSTER_LINKER_ARMS : test.fault == 'D' ? deal[arm] : sets[arm];
         fprintf(file, "daemon round=%u run=%u files=%u there=%u back=%u wall_ns=", round, arm, set, patched[0], patched[1]);
         for (uint32_t i = 0u; i < BUSTER_LINKER_RELINKS - (test.fault == '4' && round == 7u ? 1u : 0u); i += 1u)
         {
@@ -2523,7 +2529,7 @@ static bool linker_test_sets(const char* work, const LinkerSettings* settings, u
         { "samples of other inputs", { .rounds = 200u, .fault = 'i' }, false, false, LINKER_WITHIN },
         { "a link without an object", { .rounds = 200u, .fault = 'n' }, false, false, LINKER_WITHIN },
         { "relinks of equal daemons", { .rounds = 200u }, true, true, LINKER_WITHIN },
-        { "relinks of equal daemons in seven blocks of four rounds", { .rounds = 31u }, true, true, LINKER_OPEN },
+        { "relinks of equal daemons in seven blocks of four rounds", { .rounds = 28u }, true, true, LINKER_OPEN },
         { "a relink that wasn't checked", { .rounds = 200u, .outputs = LINKER_UNCHECKED }, true, true, LINKER_FAULT },
         { "a relink of which only the string was checked", { .rounds = 200u, .outputs = LINKER_STRING_ALONE }, true, true, LINKER_WITHIN },
         { "relinks of a head 3% slower", { .rounds = 200u, .head = 30u }, true, true, LINKER_OVER },
@@ -2540,6 +2546,8 @@ static bool linker_test_sets(const char* work, const LinkerSettings* settings, u
         { "an edit without an object and with samples", { .rounds = 200u, .fault = 'N' }, true, false, LINKER_WITHIN },
         { "a daemon twice", { .rounds = 200u, .fault = 'r' }, true, false, LINKER_WITHIN },
         { "two daemons with one set of files", { .rounds = 200u, .fault = 's' }, true, false, LINKER_WITHIN },
+        { "daemons that keep their sets of files", { .rounds = 200u, .fault = 'D' }, true, false, LINKER_WITHIN },
+        { "relinks that end within a block of rounds", { .rounds = 202u }, true, false, LINKER_WITHIN },
         { "a daemon with a set of files that isn't there", { .rounds = 200u, .fault = 'S' }, true, false, LINKER_WITHIN },
         { "a daemon with four relinks", { .rounds = 200u, .fault = '4' }, true, false, LINKER_WITHIN },
         { "a missing round of relinks", { .rounds = 200u, .fault = 'm' }, true, false, LINKER_WITHIN },
