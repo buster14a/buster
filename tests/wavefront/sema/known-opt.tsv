@@ -15,15 +15,11 @@
 #6172	-	names	int g(void) { return A; } enum { A = 3 };	right	file
 #6172	-	names	int g(void) { T a = 1; return a; } typedef int T;	right	file
 #6172	-	names	int g(void) { return f(); } int f(void);	right	file
-#6154	T4	visible	x[] then x[3]	right	both-at-file
 #6172	-	when	sizeof(*p), struct S completed	right	after	after-a-held-back-one
 #6172	-	when	p->b, struct S completed	right	after	after-a-held-back-one
 #6172	-	when	offsetof, struct S completed	right	after	after-a-held-back-one
 #6172	-	when	_Alignof, struct S completed	right	after	after-a-held-back-one
-#6154	T4	when	int a[], then a[3]	right	before
 #6172	-	when	typedef int T, then aligned	right	after-a-held-back-one
 #6172	-	when	a new enumerator	right	after	after-a-held-back-one
 #6172	-	when	a new typedef	right	after	after-a-held-back-one
 #6172	-	when	a new struct	right	after	after-a-held-back-one
-#5996	-	into	g_##s	right	builtin
-#5996	-	into	*p_##s	right	builtin

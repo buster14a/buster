@@ -127,13 +127,13 @@ about 2,100 cycles.
 - **glibc starts late and in place.** The first call of a gated glibc function saves the compile's callee-saved
   registers and stack pointer and jumps to crt1's `_start` with the kernel's stack pointer, as the kernel would
   have. glibc initialises (4.7 KiB of stack with glibc 2.39), calls `main`, and `main` returns into the saved
-  compile, which carries on. Diagnostics, `strtod`, the allocator, `__DATE__` and threads work as before.
+  compile, which carries on. Diagnostics, the allocator, `__DATE__` and threads work as before.
 - **Raw system calls.** `c_wavefront_sys.h` gives the engine and every driver inline `syscall` wrappers under
   glibc's names (function-like macros: `open`, `read`, `mmap`, `madvise`, `fstat`, ...). They return what glibc's
   do (-1 for an error) and do not set `errno`; the engine never read it. Under Clang's static analyzer,
   MemorySanitizer and ThreadSanitizer (`BUSTER_WF_LIBC_SYSCALLS`), which can't see what an inline `syscall` wrote,
   they call glibc's wrappers instead; every other build's code is unchanged (#5465).
-- **The gate.** `snprintf`, `fprintf`, `fwrite`, `strtod`, `strtold`, `strtoul`, `time`, `localtime_r`, `clock_gettime`,
+- **The gate.** `snprintf`, `fprintf`, `fwrite`, `strtoul`, `time`, `localtime_r`, `clock_gettime`,
   `malloc`, `realloc`, `free`, `pthread_create` and `pthread_join` are macros that call `wf_libc_need()` first.
   **A new glibc function needs a line in `c_wavefront_sys.h`**: before glibc has started there is no thread
   pointer, and glibc's string functions are unrelocated IFUNCs. `wf_gates`' build gate and the `Clang Static
@@ -143,9 +143,10 @@ about 2,100 cycles.
   the compiler emits calls to the first four by name. `buster-wf` and the sanitizer build keep glibc's.
 - **What no longer needs glibc.** Include paths and `-D` lines are joined with `wf_str_put`, not `snprintf`. A
   decimal floating constant whose digits make an integer below 2^53 with a power of ten within 10^22 is one exact
-  IEEE operation (`wf_parse_double`, equal to `strtod` on 20 million random constants); the rest go to `strtod`.
-  A constant with an `l`/`L` suffix goes to `strtold` for its 80-bit x87 value, stored in the floating literal pool's
-  significand and separate sign/exponent word (`f64_ld_hi`), and has type `long double`.
+  IEEE operation (`wf_parse_short_double`, equal to `strtod` on 20 million random constants); the rest go to
+  `wf_real_parse` ([#6274](https://github.com/buster14a/buster/issues/6274)), in integer code: 60 to 500 ns each, where
+  glibc's `strtod` takes 45 to 190 ns once glibc has started. A constant with an `l`/`L` suffix has its 80-bit x87 value in the
+  floating literal pool's significand and separate sign/exponent word (`f64_ld_hi`), and has type `long double`.
   The overflow array for prototypes of nine parameters or more is a 256 KiB reservation, all a signature's 16-bit
   offset can address, and a unit past it fails instead of reading the wrong types.
 - **Fewer pages.** The baked macro tables are copied in when a tile first names a macro
@@ -297,11 +298,20 @@ written back for later units with the same block (`wf_compile_unit_pooled` in `c
   - The `#define` bloom is diffed against the snapshot's. The array dedup table is rebuilt from the
     arrays' slots, since reset leaves only array 1 in it. A conditional header's state is recorded
     only for the rows `cond_ran_mask` sets.
+  - A 64-bit or floating constant's spelling is an offset in the VFS arena or the source arena, tagged with the unit
+    that may read it (`i64_src`, `f64_src`). Both are recorded, and a restore and a sticky reset tag the kept entries
+    for the next unit, eight at a time ([#6326](https://github.com/buster14a/buster/issues/6326)).
   - A sparse list that would not be smaller than its table is written dense.
   - musl's most used entry fell from 85,968 bytes to 58,400 with these, and `syn_headers_200`'s from
     207,776 to 182,272. On the 9700X musl's batch ran 0.25% to 1.0% faster than with the old records and
     `syn_headers_200` 2.2% to 3.5%. User cycles stayed flat; the kernel zeroed fewer store pages
     ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-4961-records-2026-12-13)).
+- **What a sticky reset keeps** of a preamble's macros is what the last units parsed (bodies) and expanded (plans) of
+  them. `wf_pre_keep_macro_text_cold` reserves the text that those wrote to the source arena, such as the string a `#`
+  made; code that caches anything else for a preamble's macro has to call it too, or the next unit writes over that
+  text (#6326). A restored unit's own text starts at `BUSTER_WF_PRE_SRC_BASE` or later, so that it can be kept.
+- **The batch's templates and parsed bodies** (`wf_pp_batch_*`, without the pool as well) hold only what later units can
+  read: text in the VFS arena, and constants with their offsets there. A plan that names the unit's own text is made again.
 - **Refused**, and compiled as before:
   - a block that emits bytes, relocations or aliases;
   - one that leaves function or preprocessor state, or ends inside an item;
@@ -364,6 +374,10 @@ written back for later units with the same block (`wf_compile_unit_pooled` in `c
       so a missed row changes no object;
     - the `ldstr` check: a header macro written as `1.2500L` keeps that spelling when stringized in a
       fresh, restored or sticky preamble unit, matching the unit compiled alone;
+    - `spell` (#6326), by both drivers: `#` and `##` on every kind of constant, from a header that is replayed and one that
+      isn't, in units whose own strings differ in length, so that one written over a kept plan's text shows; one value in
+      five spellings, and empty arguments. Batches run with and without the pool, in both orders, and each unit alone must
+      spell its string as clang does. The 260 units of the grouped batch (#6333) spell a constant too;
     - `quals` ([#6008](https://github.com/buster14a/buster/issues/6008)): two headers in turn give the same names
       different qualifiers behind more than three pointers, and each unit adds its own, so the numbers that a
       restored preamble and a remembered phrase keep must still name the right extras (clearing `tyex_deep` and

@@ -578,6 +578,12 @@ static const EqPair eq_pairs[] = {
     { "exchanged_late_bad", '!', "long exchanged_late_bad(long* p, long* e, long d, long x) { long a = x; long r = a++ * 3 + __atomic_compare_exchange_n(p, e++, d, 0, 5, 5); return r + a + *e; }", "long exchanged_late_bad(long* p, long* e, long d, long x) { long was = *e; long old = __sync_val_compare_and_swap(p, was, d); *e = old; return x * 3 + (old == was) + x + 1 + e[1]; }" },
     { "added_again_bad", '!', "int added_again_bad(int* p, int x) { return __atomic_fetch_add(p, x, 5); }", "int added_again_bad(int* p, int x) { __atomic_fetch_add(p, x, 5); return *p - x; }" },
     { "fence", '!', "void fence(int* p) { p[0] = 1; __sync_synchronize(); p[1] = 1; }", "void fence(int* p) { p[0] = 1; p[1] = 1; }" },
+    { "fence_own", '=', "long fence_own(long* p, long x) { volatile long v = x; *p = x; __sync_synchronize(); return v + *p; }", "long fence_own(long* p, long x) { volatile long v; *p = x; __atomic_store_n(&v, x, 5); return v + *p; }" },
+    { "fence_own_bad", '!', "long fence_own_bad(long* p, long x) { volatile long v = x; *p = x; __sync_synchronize(); return v + *p; }", "long fence_own_bad(long* p, long x) { volatile long v; __atomic_store_n(&v, x, 5); *p = x; return v + *p; }" },
+    { "fence_of_own", '=', "long fence_of_own(long* p, long x) { volatile long v; *p = x; __atomic_store_n(&v, x, 5); return v + *p; }", "long fence_of_own(long* p, long x) { volatile long v = x; *p = x; __sync_synchronize(); return v + *p; }" },
+    { "fence_of_own_bad", '!', "long fence_of_own_bad(long* p, long x) { volatile long v; *p = x; __atomic_store_n(&v, x, 5); return v + *p; }", "long fence_of_own_bad(long* p, long x) { volatile long v = x; __sync_synchronize(); *p = x; return v + *p; }" },
+    { "fence_of_own_lost_bad", '!', "long fence_of_own_lost_bad(long* p, long x) { volatile long v; *p = x; __atomic_store_n(&v, x, 5); p[1] = x; return v; }", "long fence_of_own_lost_bad(long* p, long x) { *p = x; p[1] = x; return x; }" },
+    { "fence_more", '=', "long fence_more(long* p, long x) { volatile long v = x; *p = x; return v; }", "long fence_more(long* p, long x) { volatile long v; *p = x; __atomic_store_n(&v, x, 5); return v; }" },
     // The calling convention.
     { "kept", '!', "int kept(int x) { return x; }", BUSTER_EQ_ASM("kept", "xorl %ebx, %ebx\\n movl %edi, %eax\\n retq") },
     { "result_upper", '!', "long result_upper(int x) { return x; }", BUSTER_EQ_ASM("result_upper", "movl %edi, %eax\\n retq") },
@@ -635,6 +641,11 @@ static const EqPair eq_pairs[] = {
     { "static_inner", '=', "long static_inner(void) { static long v[3] = { 1, 2, 3 }; v[0] += 1; return v[0] * v[2]; }", BUSTER_EQ_ASM("static_inner", "movq 1f+16(%rip), %rax\\n incq 1f(%rip)\\n imulq 1f(%rip), %rax\\n retq\\n .data\\n .quad 1\\n 1: .quad 1, 2, 3\\n .text") },
     { "static_known", '=', "int static_known(int x) { static const int known = 6; static int own = 6; own += x; return own * 2 + known; }", BUSTER_EQ_ASM("static_known", "addl %edi, 2f(%rip)\\n movl 2f(%rip), %eax\\n addl %eax, %eax\\n addl 1f(%rip), %eax\\n retq\\n .data\\n 1: .long 6\\n 2: .long 6\\n .text") },
     { "static_changed", '!', "int static_changed(int x) { static const int fixed = 6; return fixed + x; }", BUSTER_EQ_ASM("static_changed", "movl 1f(%rip), %eax\\n addl %edi, %eax\\n movl %eax, 1f(%rip)\\n retq\\n .data\\n 1: .long 6\\n .text") },
+    // A table of labels with null entries behind them, compared with null in memory and in a register.
+    { "labels_null", '=', "int labels_null(int i) { static void* const t[4] = { &&a, &&b }; if (t[i] == 0) return 3; goto *t[i]; a: return 1; b: return 2; }",
+      "int labels_null(int i) { static void* const t[4] = { &&a, &&b }; void* const p = t[i]; if (p == 0) return 3; goto *p; a: return 1; b: return 2; }" },
+    { "labels_null_bad", '!', "int labels_null_bad(int i) { static void* const t[4] = { &&a, &&b }; if (t[i] == 0) return 3; goto *t[i]; a: return 1; b: return 2; }",
+      "int labels_null_bad(int i) { static void* const t[4] = { &&a, &&b }; void* const p = t[i]; if (p == 0) return i; goto *p; a: return 1; b: return 2; }" },
     // And the first values of objects by themselves, with all that they lead to.
     { "data_literal", '=', "int* data_literal = (int[]){ 1, 2, 3 };", "int* data_literal = (int[]){ 1, 2, 3 };" },
     { "data_literal_bad", '!', "int* data_literal_bad = (int[]){ 1, 2, 3 };", "int* data_literal_bad = (int[]){ 1, 2, 4 };" },

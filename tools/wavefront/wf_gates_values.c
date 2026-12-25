@@ -68,6 +68,8 @@ struct WfVlUnit
 // (#5761's merge-queue fuzz campaign).
 // line_marker.c checks GNU line markers `# N "file" [flags]` in the main file and in an included header against
 // clang (#5613).
+// directive_name.c has null directives, blanks and splices around macro names, the forms of a parameter list and names that
+// are no identifiers in skipped groups, beside the directive name refusal rows (#6340).
 // directive_text.c puts strings in #line, in #include through a macro and in spliced #if and #elif lines, whose text
 // is copied to a buffer before it is lexed (#6240).
 // numeric_literals.c holds valid C17 constants beside #5719's malformed shapes and malformed pp-numbers kept only in
@@ -171,6 +173,8 @@ struct WfVlUnit
 // enum_scope.c checks block-scoped enumeration constants (#5595) and for_scope.c checks that each loop body opens its
 // own scope, so a body declaration can shadow the loop variable (#5596). tag_scope.c checks scoped struct, union and
 // enum tags, including lazy file-scope layouts and pointers declared before a shadowing local definition (#5597).
+// late_type.c has objects at file scope whose type is complete only after them, and arrays that a second declaration gives a
+// size or that never get one (#6154).
 // enum_type.c checks GCC/clang enumeration type selection and enumerator values outside int, 64-bit values included
 // (#5602).
 // expr_depth.c (#5437) nests conditional operators, GNU ?:, && and ||, assignments and unary operators 63 deep and
@@ -228,6 +232,8 @@ struct WfVlUnit
 // constraints over the scalar, pointer, floating, struct and vector types and storage classes, crossed and named ties,
 // one evaluation of each operand in order, bit-fields, register variables and the Linux and benchmark idioms; at every
 // tile target too. The forms outside it are refused, below.
+// syscalls.c makes system calls as musl's headers write them, with zero to six arguments, and reads the thread pointer (#6094).
+// asm_atomics.c has musl's other templates (#6094): the atomics, in four threads too, bit scans, and the mathematics' SSE instructions.
 // memb_sat.c saturates the 32,768-slot eng->members table with 42,000 struct fields (600 x 70) and verifies exact
 // offsets after member_l1 eviction across pre-, boundary-, and post-saturation structs (#5487).
 // unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
@@ -245,6 +251,7 @@ struct WfVlUnit
 // lies outside them, also in initializers longer than a tile, whose objects are the same at every tile target.
 // open_array_types.c declares types inside an initializer that is read twice; its object must be that of the same arrays
 // with sizes, which are read once, and both units' objects must be the same from a batch.
+// for_extension_gnu.c, against gcc, has `__extension__` in front of the declaration that starts a `for`, which clang refuses.
 // open_array_gnu.c, compiled by wavefront and by gcc, has compound literals with a flexible array member, which gcc
 // accepts and clang refuses. Its block-scope static objects are wavefront's own extension, which neither accepts: their
 // values are the fixture's, and no evidence of conformance.
@@ -293,6 +300,9 @@ struct WfVlUnit
 // brace-enclosed strings for declared and unsized arrays (file-scope, static locals, automatic, nested members and rows
 // with trailing commas, and compound literals), the address of a string literal, and mixed floating/integer constant
 // expressions converted only after evaluation.
+// long_tokens.c has names that differ behind their 255th character only, and `#`, `##` and __FILE__ on both sides of the
+// preprocessor's buffers of 256, 1,024 and 4,096 bytes and far beyond them (#5971, #6175). Names of
+// 65,535 characters, whose length just fits its 16 bits, are written by wf_vl_long_names.
 // long_string.c initializes character arrays from literals of more than 4,096 characters (one long literal,
 // concatenated pieces, escapes, a universal character name cut by the array's end, wide), unsized, larger and
 // shorter, at file scope, as locals and as struct members (#5606).
@@ -317,7 +327,8 @@ struct WfVlUnit
 // declared_scope.c has variables that only their declaration defines, and labels that enter their scope behind it (#5601).
 // homes_start.c has loops with more variables than registers, which one block writes together: in pairs from one constant, as
 // copies, and with addresses of local arrays, and a switch on a constant among them (#5601).
-// pragma_in_body.c has `#pragma STDC` and `#pragma pack` inside functions (#6124), at every tile target too.
+// pragma_in_body.c has `#pragma STDC` and `#pragma pack` inside functions (#6124), and declarations after them (#6139), at every
+// tile target too.
 // omitted_init.c has `c ?: b` in floating and address initializers (#6101), at every tile target too.
 // case_conditional.c has case labels with a `?:` in them (#6079), at every tile target too, where the optimizer ended the
 // label at the first colon, and `c ?: b` in integer constants, which neither compiler read.
@@ -332,7 +343,7 @@ struct WfVlUnit
 // results of every kind of type, names the caller shares, and bodies that stay calls. always_inline_needed.c makes them C17
 // inline definitions without an external one, as always_inline_c99.c's are, which have loops and early returns: those
 // programs link only if every call is expanded, as does always_inline_scope.c, whose bodies close blocks in the scope of the
-// caller's cleanup variables and have arrays of variable length (#5560). All at every tile target.
+// caller's cleanup variables and tags (#6199) and have arrays of variable length (#5560). All at every tile target.
 // generic_const.c puts _Generic in constant expressions of every kind (#6052), at every tile target too; a selection whose
 // result expression is no constant, or that picks nothing, is refused.
 // sizeof_operand.c gives sizeof and _Alignof operands that go on after their parentheses, `sizeof (a)[i]` (#5989), in
@@ -343,6 +354,7 @@ struct WfVlUnit
 // (#5751), with every arithmetic right side and up to three operands waiting to their left; at every tile target too.
 // comma_inside.c has commas and colons in the braces and brackets of a _Generic's associations and of arguments; at every tile target too.
 // init_again.c runs initializer lists again with a goto, which read what their objects have from the last time (#6323); at every tile target too.
+// transparent_union.c passes pointers and numbers for parameters of a transparent union, as bind and accept have (#6261); at every tile target too.
 // value_type.c uses the value of an assignment to a narrow object, and of unary +, - and ~ on a _Bool or an atomic object, in each
 // context that takes one (#5741, #5839, #5853); at every tile target too.
 // compound_wide.c has every compound assignment operator with a right operand wider than the object (#6060).
@@ -374,6 +386,8 @@ struct WfVlUnit
 // `_Atomic` scalar of each kind by eleven kinds of expression and in inlined functions; wf_opt_atomic reads the locks from its
 // object (#6229). compare_exchange.c has __atomic_compare_exchange_n at every width, which writes `*expected` only when it
 // fails (#6259), with operands, arguments and stepped variables that wait for its value.
+// volatile_unused.c has volatile objects whose value nobody uses, in 131 functions (#6230): its main closes the objects' pages and prints every
+// access of each function in order.
 // narrow_call_callee.c and narrow_call_caller.c are the two sides of calls with _Bool, char and short parameters and
 // results (#5557, #5669): the caller extends each such argument to 32 bits by the parameter's type and each such result
 // from al or ax, direct, variadic and through pointers, in registers and on the stack. Each file is built by wavefront,
@@ -459,6 +473,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "anon_member", false },
     { "array_param", true },
     { "array_typedef_ptr", false },
+    { "asm_atomics", true },
     { "assign_operand", true },
     { "attr_cleanup", true },
     { "attr_init", true },
@@ -474,6 +489,8 @@ static const WfVlUnit wf_vl_units[] = {
     { "bitfield_promote", true },
     { "bool_conversion", false },
     { "builtins", false },
+    { "builtin_convert", true },
+    { "builtin_types", true },
     { "brace_depth", true },
     { "enum_scope", true },
     { "enum_type", true },
@@ -484,6 +501,8 @@ static const WfVlUnit wf_vl_units[] = {
     { "case_range", false },
     { "comma_inside", true },
     { "complex", true },
+    { "complex_fold", true },
+    { "const_arith", true },
     { "const_fold", true },
     { "const_ptr", true },
     { "const_ptr_addr", true },
@@ -505,6 +524,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "deep_operand", true },
     { "dense", true },
     { "digraph", true },
+    { "directive_name", true },
     { "directive_text", true },
     { "edge_borrow", false },
     { "elide", true },
@@ -516,6 +536,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "expr_types", true },
     { "float128", true },
     { "float_init", true },
+    { "float_once", true },
     { "fn_declarators", true },
     { "fn_designator", true },
     { "fn_typedef", true },
@@ -525,6 +546,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "fold_reloc", true },
     { "for_scope", true },
     { "func_name", true },
+    { "generic_arms", true },
     { "generic_const", true },
     { "gnu_field_designator", false },
     { "gnu_asm", true },
@@ -542,7 +564,9 @@ static const WfVlUnit wf_vl_units[] = {
     { "init_string", true },
     { "init_walk", true },
     { "kr_call", true },
+    { "label_table", true },
     { "label_diff", true },
+    { "late_type", true },
     { "lazy_member", true },
     { "line", true },
     { "line_marker", true },
@@ -553,6 +577,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "long_double", true },
     { "long_double_conv", true },
     { "long_string", false },
+    { "long_tokens", true },
     { "macro_nest", true },
     { "memb_sat", false },
     { "nan_fold", true },
@@ -589,6 +614,10 @@ static const WfVlUnit wf_vl_units[] = {
     { "open_string", true },
     { "open_string_crlf", true },
     { "open_string_blank", true },
+    { "dollar_names", true },
+    { "condition_groups", true },
+    { "operand_blanks", true },
+    { "pp_number", true },
     { "splice_comment", true },
     { "splice_comment_crlf", true },
     { "splice_comment_blank", true },
@@ -624,12 +653,14 @@ static const WfVlUnit wf_vl_units[] = {
     { "stream_self", true },
     { "string_value", true },
     { "switch_table", true },
+    { "syscalls", true },
     { "t1l_pp", true },
     { "tag_scope", true },
     { "ternary_wide", false },
     { "tiles", true },
     { "tls_addr", true },
     { "tls_label", true },
+    { "transparent_union", true },
     { "two_phase", true },
     { "type_quals", true },
     { "ucn", false },
@@ -643,11 +674,13 @@ static const WfVlUnit wf_vl_units[] = {
     { "vector_div", true },
     { "vector_divmod", true },
     { "vector_mul", true },
+    { "x86_builtins", true },
     { "wide", false },
     { "zero_fill", true },
     { "vla_align", true },
     { "vla_scope", true },
     { "vla_types", true },
+    { "volatile_unused", true },
 };
 
 // ---------------------------------------------------------------------------
@@ -1554,7 +1587,6 @@ static const WfVlRow wf_vl_address[] = {
     { "int x = ({ 3; });", NULL, false },
     { "int g(int); int x = g(3);", NULL, false },
     { "double g(void); double x = 1 ? 1 : g();", NULL, false },
-    { "long x = 1 ? 1 : arr[1] * 0.5;", NULL, false },
     { "_Thread_local int t; _Thread_local int* p = &t;", NULL, false },
     { "_Thread_local int t[2]; _Thread_local int* p = t;", NULL, false },
     { "_Thread_local int t[2]; int* p = t + 1;", NULL, false },
@@ -1660,6 +1692,317 @@ static const WfVlRow wf_vl_character[] = {
     { "#define B 'a\nint x = B;", NULL, false },
 };
 
+// The number of arguments of a macro call (#6198, C17 6.10.3p4): through every expander, in macros that use their parameters and
+// ones that don't, whose calls are skipped 64 tokens at a time.
+static const WfVlRow wf_vl_macro_arguments[] = {
+    { "int a = ONE(1, 2);", "too many arguments", false },
+    { "int a = ZERO(2);", "too many arguments", false },
+    { "int a = ZERO(NOTHING);", "too many arguments", false },
+    { "int a = ZERO(());", "too many arguments", false },
+    { "int a = TWO(1, 2, 3);", "too many arguments", false },
+    { "int a = UNUSED(1, 2);", "too many arguments", false },
+    { "int a = UNUSED((1, 2), (3, 4));", "too many arguments", false },
+    { "int a = UNUSED_TWO(1, 2, 3);", "too many arguments", false },
+    { "int a = 1 EMPTY(1, 2);", "too many arguments", false },
+    { "int a = 1 EMPTY((1), 2);", "too many arguments", false },
+    { "int a = 1 EMPTY_ZERO(2);", "too many arguments", false },
+    { "int a = 1 EMPTY_TWO(1, 2, 3);", "too many arguments", false },
+    { "int a = PASTE(1, 2, 3);", "too many arguments", false },
+    { "char a[] = SPELL(1, 2);", "too many arguments", false },
+    { "int a = ONE(ONE(1, 2));", "too many arguments", false },
+    { "int a = ONE(\n1,\n2);", "too many arguments", false },
+    { "int a[] = { ONE(1), ONE(1, 2) };", "too many arguments", false },
+    { "int a = APPLY(ZERO)(2);", "too many arguments", false },
+    { "#define USE(x) ONE(x)\nint a = USE(PAIR);", "too many arguments", false },
+    { "#define USE ONE(1, 2)\nint a = USE;", "too many arguments", false },
+    { "#define USE(x) EMPTY(x, x)\nint a = 1 USE(2);", "too many arguments", false },
+    { "#define LIST(m) m(1) m(2, 3)\n#define ITEM(x) int v##x;\nLIST(ITEM)", "too many arguments", false },
+    { "#define LIST(m) m(1) m(2, 3)\nLIST(EMPTY)", "too many arguments", false },
+    { "#if ONE(1, 2)\n#endif", "too many arguments", false },
+    { "#if 0\n#elif UNUSED(1, 2)\n#endif", "too many arguments", false },
+    { "int a = UNUSED(1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1, 2);", "too many arguments", false },
+    { "int a = TWO(1);", "too few arguments", false },
+    { "int a = TWO();", "too few arguments", false },
+    { "int a = UNUSED_TWO(1);", "too few arguments", false },
+    { "int a = UNUSED_TWO((1, 2));", "too few arguments", false },
+    { "int a = LAST(1);", "too few arguments", false },
+    { "int a = 1 EMPTY_TWO(2);", "too few arguments", false },
+    { "int a = 1 EMPTY_LAST(2);", "too few arguments", false },
+    { "int a = 1 EMPTY_LAST((2, 3));", "too few arguments", false },
+    { "int a = PASTE(1);", "too few arguments", false },
+    { "int a = APPLY(TWO)(1);", "too few arguments", false },
+    { "#define USE(x) TWO x\nint a = USE((1));", "too few arguments", false },
+    { "#define USE TWO(1)\nint a = USE;", "too few arguments", false },
+    { "#if TWO(1)\n#endif", "too few arguments", false },
+    { "int a = TWO(\n1\n);", "too few arguments", false },
+    { "int a = ZERO() + ZERO( ) + ZERO(/* */) + ZERO(\n);", NULL, true },
+    { "int a = 1 ONE() ONE( );", NULL, true },
+    { "int a = 1 TWO(,) TWO(,+ 1);", NULL, true },
+    { "int a = ANY(1) + ANY(1, 2) + ANY(1, 2, 3); int b = 1 ANY();", NULL, true },
+    { "int a = LAST(1, 2) + LAST(1, 2, 3) + LAST(1, 2, 3, 4);", NULL, true },
+    { "int a = FEW() + FEW(1) + FEW(1, 2);", NULL, true },
+    { "int a = UNUSED() + UNUSED(1) + UNUSED((1, 2)) + UNUSED({[]}) + UNUSED(((1, 2), 3)(4, 5));", NULL, true },
+    { "int a = UNUSED_TWO(,) + UNUSED_TWO(1, (2, 3)) + UNUSED_TWO((1, 2), 3) + UNUSED_TWO(((1, 2), 3), (4)(5, 6));", NULL, true },
+    { "int a = 1 EMPTY() EMPTY(1) EMPTY((1, 2)) EMPTY_ZERO() EMPTY_TWO(,) EMPTY_TWO((1, 2), 3) EMPTY_LAST(1, 2) EMPTY_LAST(1, 2, 3, (4, 5));", NULL, true },
+    { "#define USE(x) ZERO(x)\nint a = USE() + USE(NOTHING);", NULL, true },
+    { "#define USE(x) UNUSED_TWO(x)\nint a = USE(PAIR);", NULL, true },
+    { "#define USE(x, ...) ZERO(__VA_ARGS__)\nint a = USE(1);", NULL, true },
+    { "int a = UNUSED(ONE(1, 2)); char b[] = SPELL(TWO(1));", NULL, true },
+    { "#define USE ONE(1, 2)\nint a;", NULL, true },
+    { "#if 0\nONE(1, 2)\n#elif 1\n#elif TWO(1)\n#endif\n#pragma whatever ONE(1, 2)\nint a;", NULL, true },
+    { "#warning ONE(1, 2)\nint ONE; int a;", NULL, true },
+    { "int a = UNUSED(1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + (1, 2));", NULL, true },
+};
+
+// Conditions (#5916, C17 6.10.1p1): ones without the form of an expression, also where they aren't evaluated, and valid ones like them.
+// The suite's other checks of #if, wf_pptok and wf_cxx_check have more operands and compare the groups that are taken.
+static const WfVlRow wf_vl_condition[] = {
+    { "#if \n#endif", NULL, false },
+    { "#if +\n#endif", NULL, false },
+    { "#if 1 +\n#endif", NULL, false },
+    { "#if 1 + defined\n#endif", NULL, false },
+    { "#if 0 > defined\n#endif", NULL, false },
+    { "#if 1 == defined \\\n\n#endif", NULL, false },
+    { "#if 1 == defined X\n#endif", NULL, true },
+    { "#if 1 ? (0 ? 1 : 2) : 3\n#endif", NULL, true },
+    { "#if (1 ? 2) : (3)\n#endif", NULL, false },
+    { "#if 1 ? (2) : 3 ? 4 : 5\n#endif", NULL, true },
+    { "#if 1 2\n#endif", NULL, false },
+    { "#if 1.0\n#endif", NULL, false },
+    { "#if 1.5 == 1\n#endif", NULL, false },
+    { "#if a . b\n#endif", NULL, false },
+    { "#if ...\n#endif", NULL, false },
+    { "#if 1 = 1\n#endif", NULL, false },
+    { "#if ()\n#endif", NULL, false },
+    { "#if (1\n#endif", NULL, false },
+    { "#if 1)\n#endif", NULL, false },
+    { "#if ((1)\n#endif", NULL, false },
+    { "#if (1))\n#endif", NULL, false },
+    { "#if (1)(2)\n#endif", NULL, false },
+    { "#if 1 (2)\n#endif", NULL, false },
+    { "#if (1) 2\n#endif", NULL, false },
+    { "#if , 1\n#endif", NULL, false },
+    { "#if 1,\n#endif", NULL, false },
+    { "#if (1,)\n#endif", NULL, false },
+    { "#if 1 ? 2\n#endif", NULL, false },
+    { "#if 1 ? : 3\n#endif", NULL, false },
+    { "#if 1 ? 2 :\n#endif", NULL, false },
+    { "#if 1 ? 2 : 3 : 4\n#endif", NULL, false },
+    { "#if 1 : 2\n#endif", NULL, false },
+    { "#if ? 1 : 2\n#endif", NULL, false },
+    { "#if (1 ? 2) : 3\n#endif", NULL, false },
+    { "#if 1 ? (2 : 3)\n#endif", NULL, false },
+    { "#if !\n#endif", NULL, false },
+    { "#if 1 ! 1\n#endif", NULL, false },
+    { "#if 1 ~ 1\n#endif", NULL, false },
+    { "#if && 1\n#endif", NULL, false },
+    { "#if 1 && && 1\n#endif", NULL, false },
+    { "#if 1 ||\n#endif", NULL, false },
+    { "#if 0 && 1.0\n#endif", NULL, false },
+    { "#if 0 &&\n#endif", NULL, false },
+    { "#if 0 && +\n#endif", NULL, false },
+    { "#if 0 && 1 2\n#endif", NULL, false },
+    { "#if 0 && (1\n#endif", NULL, false },
+    { "#if 0 && 1)\n#endif", NULL, false },
+    { "#if 0 && ()\n#endif", NULL, false },
+    { "#if 0 && 1 +\n#endif", NULL, false },
+    { "#if 0 && 1 = 1\n#endif", NULL, false },
+    { "#if 0 && a . b\n#endif", NULL, false },
+    { "#if 0 && 1 ? 2\n#endif", NULL, false },
+    { "#if 1 || +\n#endif", NULL, false },
+    { "#if 1 || 1 2\n#endif", NULL, false },
+    { "#if 1 || (1\n#endif", NULL, false },
+    { "#if 1 || ()\n#endif", NULL, false },
+    { "#if 1 || [1]\n#endif", NULL, false },
+    { "#if (0 && 1 2)\n#endif", NULL, false },
+    { "#if (1 || 1 2) && 1\n#endif", NULL, false },
+    { "#if 0 && 1 2 || 1\n#endif", NULL, false },
+    { "#if 0 && 1 + || 1\n#endif", NULL, false },
+    { "#if 0 && ((1)\n#endif", NULL, false },
+    { "#if 0 ? 1.0 : 1\n#endif", NULL, false },
+    { "#if 0 && x y\n#endif", NULL, false },
+    { "#if 0 && x(1)\n#endif", NULL, false },
+    { "#if STR\n#endif", NULL, false },
+    { "#if FLT\n#endif", NULL, false },
+    { "#if EMPTY\n#endif", NULL, false },
+    { "#if TWO\n#endif", NULL, false },
+    { "#if 1 PLUS\n#endif", NULL, false },
+    { "#if 0 && STR\n#endif", NULL, false },
+    { "#if 0 && FLT\n#endif", NULL, false },
+    { "#if 0 && EMPTY\n#endif", NULL, false },
+    { "#if 0 && TWO\n#endif", NULL, false },
+    { "#if 0 && 1 PLUS\n#endif", NULL, false },
+    { "#if 0 && OPEN 1\n#endif", NULL, false },
+    { "#if 1 || STR\n#endif", NULL, false },
+    { "#if 1 || TWO\n#endif", NULL, false },
+    { "#if 1 || EMPTY\n#endif", NULL, false },
+    { "#if 0 && f 1\n#endif", NULL, false },
+    { "#if 0 && f()\n#endif", NULL, false },
+    { "#if 0 && f(1, 2)\n#endif", NULL, false },
+    { "#if 0 && f(1 2)\n#endif", NULL, false },
+    { "#if 1 || f(1 +)\n#endif", NULL, false },
+    { "#if x()\n#endif", NULL, false },
+    { "#if sizeof(int)\n#endif", NULL, false },
+    { "#if (int)1\n#endif", NULL, false },
+    { "#if defined\n#endif", NULL, false },
+    { "#if defined()\n#endif", NULL, false },
+    { "#if defined(\n#endif", NULL, false },
+    { "#if defined(X\n#endif", NULL, false },
+    { "#if defined X)\n#endif", NULL, false },
+    { "#if defined(1)\n#endif", NULL, false },
+    { "#if defined 1\n#endif", NULL, false },
+    { "#if defined(X Y)\n#endif", NULL, false },
+    { "#if defined X Y\n#endif", NULL, false },
+    { "#if defined (X) Y\n#endif", NULL, false },
+    { "#if 0 && defined\n#endif", NULL, false },
+    { "#if 0 && defined()\n#endif", NULL, false },
+    { "#if 0 && defined(1)\n#endif", NULL, false },
+    { "#if 0 && defined(X\n#endif", NULL, false },
+    { "#if 1 || defined X Y\n#endif", NULL, false },
+    { "#if !defined\n#endif", NULL, false },
+    { "#if defined + 1\n#endif", NULL, false },
+    { "#if defined f(1)\n#endif", NULL, false },
+    { "#if 1 ++ 2\n#endif", NULL, false },
+    { "#if ++1\n#endif", NULL, false },
+    { "#if 1 += 1\n#endif", NULL, false },
+    { "#if 1 -> 1\n#endif", NULL, false },
+    { "#if 1 == = 1\n#endif", NULL, false },
+    { "#if 1 <<\n#endif", NULL, false },
+    { "#if 1 & & 1\n#endif", NULL, false },
+    { "#if 1 | | 1\n#endif", NULL, false },
+    { "#if 1 [1]\n#endif", NULL, false },
+    { "#if 1 ;\n#endif", NULL, false },
+    { "#if /* c */\n#endif", NULL, false },
+    { "#if 1 /* c */ + // d\n#endif", NULL, false },
+    { "#if 1 <: 2 :>\n#endif", NULL, false },
+    { "#if __has_include\n#endif", NULL, false },
+    { "#if __has_include()\n#endif", NULL, false },
+    { "#if __has_include(<stdio.h>\n#endif", NULL, false },
+    { "#if __has_include(<stdio.h> x)\n#endif", NULL, false },
+    { "#if __has_include(1)\n#endif", NULL, false },
+    { "#if 0 && __has_include()\n#endif", NULL, false },
+    { "#if 0 && __has_attribute\n#endif", NULL, false },
+    { "#if __has_attribute()\n#endif", NULL, false },
+    { "#if __has_attribute(a b)\n#endif", NULL, false },
+    { "#if 0 && __has_builtin(1)\n#endif", NULL, false },
+    { "#if defined(__has_foo) && __has_foo(foo)\n#endif", NULL, false },
+    { "#if __has_include(<stdio.h>) 1\n#endif", NULL, false },
+    { "#if 0\n#elif 1 2\n#endif", NULL, false },
+    { "#if 0\n#elif 0 && \"a\"\n#endif", NULL, false },
+    { "#if 0\n#elif \n#endif", NULL, false },
+    { "#if 0\n#elif 1 || defined\n#endif", NULL, false },
+    { "#if 1\n#endif", NULL, true },
+    { "#if (1)\n#endif", NULL, true },
+    { "#if ((((1))))\n#endif", NULL, true },
+    { "#if - - 1\n#endif", NULL, true },
+    { "#if -+!~1\n#endif", NULL, true },
+    { "#if 1 - -1\n#endif", NULL, true },
+    { "#if (1, 2)\n#endif", NULL, true },
+    { "#if 1 ? 2, 3 : 4\n#endif", NULL, true },
+    { "#if 1 ? (2, 3) : 4\n#endif", NULL, true },
+    { "#if 1 ? 2 ? 3 : 4 : 5\n#endif", NULL, true },
+    { "#if 1 ? 2 : 3 ? 4 : 5\n#endif", NULL, true },
+    { "#if (1 ? 2 : 3) ? 4 : 5\n#endif", NULL, true },
+    { "#if 0 && 1 / 0\n#endif", NULL, true },
+    { "#if 1 || 1 / 0\n#endif", NULL, true },
+    { "#if 0 ? 1 / 0 : 2\n#endif", NULL, true },
+    { "#if 0 && x\n#endif", NULL, true },
+    { "#if x || y\n#endif", NULL, true },
+    { "#if 0 && (1 && 2) || 1\n#endif", NULL, true },
+    { "#if 0 && f(1)\n#endif", NULL, true },
+    { "#if f((1)) + f(2) * 3\n#endif", NULL, true },
+    { "#if PLUS 1\n#endif", NULL, true },
+    { "#if 1 PLUS 1\n#endif", NULL, true },
+    { "#if OPEN 1)\n#endif", NULL, true },
+    { "#if 0 && PLUS 1\n#endif", NULL, true },
+    { "#if EMPTY 1 EMPTY\n#endif", NULL, true },
+    { "#if f(EMPTY 1)\n#endif", NULL, true },
+    { "#if 1 EMPTY + EMPTY 1\n#endif", NULL, true },
+    { "#if CAT(1, 2) == 12\n#endif", NULL, true },
+    { "#if CAT(, 1)\n#endif", NULL, true },
+    { "#if int\n#endif", NULL, true },
+    { "#if int + 1\n#endif", NULL, true },
+    { "#if f\n#endif", NULL, true },
+    { "#if f(1 +) 2\n#endif", NULL, true },
+    { "#if defined X\n#endif", NULL, true },
+    { "#if defined ( X ) + 1\n#endif", NULL, true },
+    { "#if defined(f)\n#endif", NULL, true },
+    { "#if !defined defined\n#endif", NULL, true },
+    { "#if 1 // c\n#endif", NULL, true },
+    { "#if 1 == 1 == 1\n#endif", NULL, true },
+    { "#if 'a' == 97\n#endif", NULL, true },
+    { "#if 10000000000000000000u > 1\n#endif", NULL, true },
+    { "#if __has_include(<stdio.h>)\n#endif", NULL, true },
+    { "#if __has_include(\"stdio.h\")\n#endif", NULL, true },
+    { "#if 0 && __has_include(<no.h>)\n#endif", NULL, true },
+    { "#if defined __has_include && __has_include(<stdio.h>)\n#endif", NULL, true },
+    { "#if __has_attribute(noreturn) == 0\n#endif", NULL, true },
+    { "#if defined(__has_c_attribute) && __has_c_attribute(nodiscard)\n#endif", NULL, true },
+    { "#if defined(__has_c_attribute) && __has_c_attribute(gnu::nodiscard)\n#endif", NULL, true },
+    { "#if 1\n#elif 1 2\n#endif", NULL, true },
+    { "#if 0\n#if 1 2\n#endif\n#endif", NULL, true },
+    { "#if 1\n#elif \"a\"\n#endif", NULL, true },
+    { "#if 0\n#if \"a\"\n#endif\n#endif", NULL, true },
+    { "#if 1\n#elif \n#endif", NULL, true },
+    { "#if 0\n#if \n#endif\n#endif", NULL, true },
+    { "#if 1\n#elif defined\n#endif", NULL, true },
+    { "#if 0\n#if defined\n#endif\n#endif", NULL, true },
+    // Broken near the 16th, 32nd, 48th and 64th token (wf_pp_if_is_plain).
+    { "#define ID(x) x\n#if ID(1) == 1 && ((!((1 < !0)) & !1) ?\n#endif", NULL, false },
+    { "#define ID(x) x\n#if ID(1) == 1 && ((0)) && (() !1)) + (1)\n#endif", NULL, false },
+    { "#define ID(x) x\n#if ID(1) == 1 && (((((0) && (!1)))) :\n#endif", NULL, false },
+    { "#define ID(x) x\n#if ID(1) == 1 && ((1 & (1))) ? 0 : !0 == !(1\n#endif", NULL, false },
+    { "#define ID(x) x\n#if ID(1) == 1 && (!0 < 0) + () == (0 == !0)\n#endif", NULL, false },
+    { "#define ID(x) x\n#if ID(1) == 1 && 1 + ((0 == !0) || !0 ? 0 : ?)\n#endif", NULL, false },
+    { "#define ID(x) x\n#if ID(1) == 1 && ((((!(!1))) + 0) + (0 == 1) && 0) || (0 || 0 || !0\n#endif", NULL, false },
+    { "#define ID(x) x\n#if ID(1) == 1 && 0 ? 0 : 1 ? !0 ? 0 : !0 ? 1 +) 0 && ((!1)) : (0) : !!1\n#endif", NULL, false },
+    { "#define ID(x) x\n#if ID(1) == 1 && (1 == (((0 == 1)) ? !1 :)) && !0 ? !0 : 1 ? 0 < 0 : 1\n#endif", NULL, false },
+    { "#define ID(x) x\n#if ID(1) == 1 && ((1 ? !0 : 0) ? (!1 && 0) || ((1) & !1 == 0) : (!0)\n#endif", NULL, false },
+    { "#define ID(x) x\n#if ID(1) == 1 && !(((((((((1 == 1) < 0)) && (!1 < 1) + 1)))))))\n#endif", NULL, false },
+    { "#define ID(x) x\n#if ID(1) == 1 && ((1 || (0) && 1 == !1 == 1 & : 0)) & (0)) & (1 & 1 || !0)\n#endif", NULL, false },
+    { "#define ID(x) x\n#if ID(1) == 1 && ((!!((!!0 & 0) == 1)) == ((!0) + (!((0) && (!0) ? !0 : 1 < 1 || !0)))))\n#endif", NULL, false },
+    { "#define ID(x) x\n#if ID(1) == 1 && !(((!1 ? 1 : !0)) == !0) & ((((!1 !1 || (!1)) & 1)) && (0 || 1) ? 1 : 0)\n#endif", NULL, false },
+    { "#define ID(x) x\n#if ID(1) == 1 && ((!0 == 0) == 0 && (((((0) ? (0 + 0) + 0 : (1)))))) ? 0 : !(0)) < (!0)\n#endif", NULL, false },
+    { "#define ID(x) x\n#if ID(1) == 1 && !((!1 + !1) & (!1)) == (((1 & 0 ? !0 : (0))) || ((!0) & (!!0) || (0))\n#endif", NULL, false },
+    { "#define ID(x) x\n#if ID(1) == 1 && (!(!0) == (0) + !((1) && ((!0))))) && (((((!1) || ((0 < (!1)))))))\n#endif", NULL, false },
+    { "#define ID(x) x\n#if ID(1) == 1 && ((((0 || (((!1)) || !) 1 == 0)) && (!!0) ? 0 : (1) ? 1 : 0) ? 0 ? !0 : !1 : 0))\n#endif", NULL, false },
+    { "#define ID(x) x\n#if ID(1) == 1 && (((!1 == 0 < 0 == ((0 & 1) && ((0))))) < ((((!!0 + 1) ? 1 : 0 + !1) ? 1 ? !0 : (1 && (0)) : !!0))\n#endif", NULL, false },
+    { "#define ID(x) x\n#if ID(1) == 1 && ((1 || 0) + ((0)) + (0)) & ((0 + !1) ? !1 : 1) ?) ((1)) : (!1 == (1 == (!0 && 0 ? !0 : 1))) || 1 < (0)\n#endif", NULL, false },
+    { "#define ID(x) x\n#if ID(1) == 1 && (((((1 < 0 || (!0) ? ((1) && (1) : 0 == 1) == ((((1)) + 0) && 0)) ? 0 && ((!1 < 0)) : !0 || 0 & (1))))\n#endif", NULL, false },
+    { "#define ID(x) x\n#if ID(1) == 1 && (((0 + !1 == (!1))) < (((!1)) ? 1 + 0 : 1 == 0)) || ((!((((!0 ? 0 : 1) ? (!1 && 1) : !0) & !0)))))\n#endif", NULL, false },
+    { "#define ID(x) x\n#if ID(1) == 1 && ((!(!((1 & (!1))) + (!1 & !1)))) ? !1 : ((((1) < ((!1 || 0))) < ((!0 & 0 || 1) ? !!0 : (1)))\n#endif", NULL, false },
+    { "#define ID(x) x\n#if ID(1) == 1 && 1 ? !!0 && 0 : !0 + ((((: (((!1) + (1) && !0 & ((!1)))) ? !0 && !0 : !0 || 0))))) == (0 < (1 + !1))\n#endif", NULL, false },
+    // A macro called where the value doesn't count (wf_pp_if_call_has_form): its body has the form of an operand, or it hasn't.
+    { "#define F(a, b) ((N << 16) + 2 >= ((a) << 16) + (b))\n#define N 1\n#define T \"s\"\n#if 0 && F(4, 3)\n#elif 1 || F(N, UNKNOWN)\n#endif", NULL, true },
+    { "#define F(a, b) a + b\n#define N 1\n#define T \"s\"\n#if 0 && F(4, 3)\n#elif 1 || F(N, UNKNOWN)\n#endif", NULL, true },
+    { "#define F(a, b) 0\n#define N 1\n#define T \"s\"\n#if 0 && F(4, 3)\n#elif 1 || F(N, UNKNOWN)\n#endif", NULL, true },
+    { "#define F(a, b) -a\n#define N 1\n#define T \"s\"\n#if 0 && F(4, 3)\n#elif 1 || F(N, UNKNOWN)\n#endif", NULL, true },
+    { "#define F(a, b) (a ? b : 0)\n#define N 1\n#define T \"s\"\n#if 0 && F(4, 3)\n#elif 1 || F(N, UNKNOWN)\n#endif", NULL, true },
+    { "#define F(a, b) ((a)\n#define N 1\n#define T \"s\"\n#if 0 && F(4, 3)\n#elif 1 || F(N, UNKNOWN)\n#endif", NULL, false },
+    { "#define F(a, b) a +\n#define N 1\n#define T \"s\"\n#if 0 && F(4, 3)\n#elif 1 || F(N, UNKNOWN)\n#endif", NULL, false },
+    { "#define F(a, b) a b\n#define N 1\n#define T \"s\"\n#if 0 && F(4, 3)\n#elif 1 || F(N, UNKNOWN)\n#endif", NULL, false },
+    { "#define F(a, b) (a) (b)\n#define N 1\n#define T \"s\"\n#if 0 && F(4, 3)\n#elif 1 || F(N, UNKNOWN)\n#endif", NULL, false },
+    { "#define F(a, b) \n#define N 1\n#define T \"s\"\n#if 0 && F(4, 3)\n#elif 1 || F(N, UNKNOWN)\n#endif", NULL, false },
+    { "#define F(a, b) (a + T)\n#define N 1\n#define T \"s\"\n#if 0 && F(4, 3)\n#elif 1 || F(N, UNKNOWN)\n#endif", NULL, false },
+    { "#define F(a, b) (a + 1.0)\n#define N 1\n#define T \"s\"\n#if 0 && F(4, 3)\n#elif 1 || F(N, UNKNOWN)\n#endif", NULL, false },
+    { "#define F(a, b) #a\n#define N 1\n#define T \"s\"\n#if 0 && F(4, 3)\n#elif 1 || F(N, UNKNOWN)\n#endif", NULL, false },
+    { "#define F(a, b) (a + b))\n#define N 1\n#define T \"s\"\n#if 0 && F(4, 3)\n#elif 1 || F(N, UNKNOWN)\n#endif", NULL, false },
+    { "#define F(a) U_ ## a\n#define U_A 1\n#define U_B \"s\"\n#define M(a) __has_attribute (a)\n#if 0 && F(A)\n#endif", NULL, true },
+    { "#define F(a) U_ ## a\n#define U_A 1\n#define U_B \"s\"\n#define M(a) __has_attribute (a)\n#if 0 && F(B)\n#endif", NULL, false },
+    { "#define F(a) U_ ## a\n#define U_A 1\n#define U_B \"s\"\n#define M(a) __has_attribute (a)\n#if 0 && F(C)\n#endif", NULL, true },
+    { "#define F(a) a ## 1\n#define U_A 1\n#define U_B \"s\"\n#define M(a) __has_attribute (a)\n#if 0 && F(2)\n#endif", NULL, true },
+    { "#define F(a) a\n#define U_A 1\n#define U_B \"s\"\n#define M(a) __has_attribute (a)\n#if 0 && M(noreturn)\n#endif", NULL, true },
+    { "#define F(a) a\n#define U_A 1\n#define U_B \"s\"\n#define M(a) __has_attribute (a)\n#if 0 && M(U_A)\n#endif", NULL, false },
+    { "#define F(a) a\n#define U_A 1\n#define U_B \"s\"\n#define M(a) __has_attribute (a)\n#if 0 && M()\n#endif", NULL, false },
+    { "#define F(a) a\n#define U_A 1\n#define U_B \"s\"\n#define M(a) __has_attribute (a)\n#if 0 && F(1, 2)\n#endif", NULL, false },
+    { "#define F(a) a\n#define U_A 1\n#define U_B \"s\"\n#define M(a) __has_attribute (a)\n#if 0 && F(U_B)\n#endif", NULL, false },
+    { "#define F(a) a\n#define U_A 1\n#define U_B \"s\"\n#define M(a) __has_attribute (a)\n#if 0 && F\n#endif", NULL, true },
+    { "#define F(a) a\n#define U_A 1\n#define U_B \"s\"\n#define M(a) __has_attribute (a)\n#if 0 && F()\n#endif", NULL, false },
+    { "#define F(a) a\n#define U_A 1\n#define U_B \"s\"\n#define M(a) __has_attribute (a)\n#if 0 && F(F(1))\n#endif", NULL, true },
+    { "#define F(a) (a)\n#define U_A 1\n#define U_B \"s\"\n#define M(a) __has_attribute (a)\n#if 0 && F((1))\n#endif", NULL, true },
+    { "#define F(a) (a)\n#define U_A 1\n#define U_B \"s\"\n#define M(a) __has_attribute (a)\n#if 0 && F(1\n#endif", NULL, false },
+};
+
 static const WfVlRow wf_vl_number[] = {
     { "int x = 0x;", NULL, false },
     { "int x = 0b;", NULL, false },
@@ -1672,6 +2015,26 @@ static const WfVlRow wf_vl_number[] = {
 };
 
 static const WfVlRow wf_vl_number_error[] = {
+    // A sign behind an exponent's letter belongs to the number (#5913): alone, behind a macro, in #if, and in the runs of 0xHH
+    // constants that are read 4, 8 and 16 at a time.
+    { "int x = 0x1e+1;", NULL, false },
+    { "int x = 0XE-1+2;", NULL, false },
+    { "int x = 0x1e+0x2;", NULL, false },
+    { "int x = 0x1e++1;", NULL, false },
+    { "int y; int x = 0x1e+y;", NULL, false },
+    { "int x = 1ue+1;", NULL, false },
+    { "double x = 1e+5e+5;", NULL, false },
+    { "double x = 1.5e+x;", NULL, false },
+    { "double x = 1e+__LINE__;", NULL, false },
+    { "#define I(x) x\nint x = I(0x1e+1);", NULL, false },
+    { "#define B 0x1e+1\nint x = B;", NULL, false },
+    { "#if 0x1e+1\n#endif\nint x;", NULL, false },
+    { "#if 0x1e+1 == 31\n#endif\nint x;", NULL, false },
+    { "int x[] = {0x1e+1,0x1e,0x1e,0x1e};", NULL, false },
+    { "int x[] = {0x1e,0x1e,0x1e,0x1e-1};", NULL, false },
+    { "int x[] = {0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e+1,0x1e};", NULL, false },
+    { "int x[] = {0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e-1,0x1e};", NULL, false },
+    { "int x[] = {0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e+1,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e,0x1e};", NULL, false },
     { "int x = 0x1g;", NULL, false },
     { "int x = 0xg1;", NULL, false },
     { "int x = 0x1_;", NULL, false },
@@ -1796,6 +2159,144 @@ static const WfVlRow wf_vl_stray[] = {
     { "#if 1 \032\n#endif", NULL, false },
 };
 
+static const WfVlRow wf_vl_directive_name[] = {
+    { "#@", NULL, false },
+    { "# @", NULL, false },
+    { "#/**/`", NULL, false },
+    { "#\\\n@", NULL, false },
+    { "  #!", NULL, false },
+    { "#\001", NULL, false },
+    { "#.", NULL, false },
+    { "#\"a\"", NULL, false },
+    { "#$", NULL, false },
+    { "#\303\251", NULL, false },
+    { "#\\u00e9", NULL, false },
+    { "int a;\n#@ define X 1", NULL, false },
+    { "#if 1\n#else\n#endif\n#-", NULL, false },
+    { "#define@Z 1", NULL, false },
+    { "#define @ 1", NULL, false },
+    { "#define\t\001 1", NULL, false },
+    { "#define 1X 1", NULL, false },
+    { "#define \"a\" 1", NULL, false },
+    { "#define (X) 1", NULL, false },
+    { "#define \\@ 1", NULL, false },
+    { "#define /**/ @ 1", NULL, false },
+    { "#define", NULL, false },
+    { "#define ", NULL, false },
+    { "#define // c", NULL, false },
+    { "#define /* c */", NULL, false },
+    { "#define @ /* a comment that carries the line past the 64 bytes that the fast path loads */ 1", NULL, false },
+    { "#define 1X /* a comment that carries the line past the 64 bytes that the fast path loads */ 1", NULL, false },
+    { "#define$Z 1", NULL, false },
+    { "#undef@Z", NULL, false },
+    { "#undef @", NULL, false },
+    { "#undef\t\001", NULL, false },
+    { "#undef 1X", NULL, false },
+    { "#undef \"a\"", NULL, false },
+    { "#undef (X)", NULL, false },
+    { "#undef \\@", NULL, false },
+    { "#undef /**/ @", NULL, false },
+    { "#undef", NULL, false },
+    { "#undef ", NULL, false },
+    { "#undef // c", NULL, false },
+    { "#undef /* c */", NULL, false },
+    { "#undef @ /* a comment that carries the line past the 64 bytes that the fast path loads */", NULL, false },
+    { "#undef 1X /* a comment that carries the line past the 64 bytes that the fast path loads */", NULL, false },
+    { "#undef$Z", NULL, false },
+    { "#ifdef@Z\n#endif", NULL, false },
+    { "#ifdef @\n#endif", NULL, false },
+    { "#ifdef\t\001\n#endif", NULL, false },
+    { "#ifdef 1X\n#endif", NULL, false },
+    { "#ifdef \"a\"\n#endif", NULL, false },
+    { "#ifdef (X)\n#endif", NULL, false },
+    { "#ifdef \\@\n#endif", NULL, false },
+    { "#ifdef /**/ @\n#endif", NULL, false },
+    { "#ifdef\n#endif", NULL, false },
+    { "#ifdef \n#endif", NULL, false },
+    { "#ifdef // c\n#endif", NULL, false },
+    { "#ifdef /* c */\n#endif", NULL, false },
+    { "#ifdef @ /* a comment that carries the line past the 64 bytes that the fast path loads */\n#endif", NULL, false },
+    { "#ifdef 1X /* a comment that carries the line past the 64 bytes that the fast path loads */\n#endif", NULL, false },
+    { "#ifdef$Z\n#endif", NULL, false },
+    { "#ifndef@Z\n#endif", NULL, false },
+    { "#ifndef @\n#endif", NULL, false },
+    { "#ifndef\t\001\n#endif", NULL, false },
+    { "#ifndef 1X\n#endif", NULL, false },
+    { "#ifndef \"a\"\n#endif", NULL, false },
+    { "#ifndef (X)\n#endif", NULL, false },
+    { "#ifndef \\@\n#endif", NULL, false },
+    { "#ifndef /**/ @\n#endif", NULL, false },
+    { "#ifndef\n#endif", NULL, false },
+    { "#ifndef \n#endif", NULL, false },
+    { "#ifndef // c\n#endif", NULL, false },
+    { "#ifndef /* c */\n#endif", NULL, false },
+    { "#ifndef @ /* a comment that carries the line past the 64 bytes that the fast path loads */\n#endif", NULL, false },
+    { "#ifndef 1X /* a comment that carries the line past the 64 bytes that the fast path loads */\n#endif", NULL, false },
+    { "#ifndef$Z\n#endif", NULL, false },
+    { "#define A 1\n#define B 2\n#define 1C 3\n#define D 4", NULL, false },
+    { "#define A 1\n#define B 2\n#define F(a b) 1\n#define D 4", NULL, false },
+    { "#define F(a@) 1", NULL, false },
+    { "#define F(@) 1", NULL, false },
+    { "#define F(1) 1", NULL, false },
+    { "#define F(1a) 1", NULL, false },
+    { "#define F(a b) 1", NULL, false },
+    { "#define F(a,) 1", NULL, false },
+    { "#define F(a,,b) 1", NULL, false },
+    { "#define F(,) 1", NULL, false },
+    { "#define F(a,@) 1", NULL, false },
+    { "#define F(\"a\") 1", NULL, false },
+    { "#define F(a(b)) 1", NULL, false },
+    { "#define F(a.b) 1", NULL, false },
+    { "#define F(..) 1", NULL, false },
+    { "#define F(a,..) 1", NULL, false },
+    { "#define F(...,a) 1", NULL, false },
+    { "#define F(... a) 1", NULL, false },
+    { "#define F(a...,b) 1", NULL, false },
+    { "#define F(a /* c */ b) 1", NULL, false },
+    { "#define F(a\\\n b) 1", NULL, false },
+    { "#define F(a,\\@) 1", NULL, false },
+    { "#define F(", NULL, false },
+    { "#define F(a", NULL, false },
+    { "#define F(a,", NULL, false },
+    { "#define F(a // )", NULL, false },
+    { "#define F(a\n)", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n)", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n)", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n)", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n)", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,@) 1", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,@) 1", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,@) 1", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,@) 1", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,) 1", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,) 1", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,) 1", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,) 1", NULL, false },
+    { "#define F(a,b\nint y = (1);", NULL, false },
+    { "#define F(\n)", NULL, false },
+    { "#define F(...", NULL, false },
+    { "#define F(p0,p1,p2,p3,p4,p5,p6,p7,p8,p9,p10,p11,p12,p13,p14,p15,p16,p17,p18,p19,p20,p21,p22,p23,p24,p25,p26,p27,p28,p29,@) 1", NULL, false },
+    { "#1x", NULL, false },
+    { "#line", NULL, false },
+    { "#line 1x", NULL, false },
+    { "#line X", NULL, false },
+    { "#line -1", NULL, false },
+};
+
+// No newline follows any of these: the file ends in the directive.
+static const WfVlRow wf_vl_directive_end[] = {
+    { "#@", NULL, false },
+    { "#define", NULL, false },
+    { "#ifdef", NULL, false },
+    { "#undef @", NULL, false },
+    { "#define F(", NULL, false },
+    { "#define F(a", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", NULL, false },
+    { "#define F(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", NULL, false },
+};
+
 static const WfVlRow wf_vl_line_open[] = {
     { "#line 7 \"\\\\", NULL, false },
     { "#line 7 \"ab\nint x;\n", NULL, false },
@@ -1842,6 +2343,14 @@ static const WfVlRow wf_vl_asm[] = {
     { "void f(long *p) { __asm__ volatile(\"lock ; incl %0\" : \"=m\"(*p) : \"m\"(*p) : \"memory\"); }", "lock ; incl %0", false },
     { "short f(short x) { short r; __asm__(\"bsf %1,%0\" : \"=r\"(r) : \"r\"(x)); return r; }", "bsf %1,%0", false },
     { "long f(long n, long x) { long r; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(x) : \"rcx\", \"r11\", \"memory\"); return r; }", "syscall", false },
+    { "long f(long n, long x, long y) { long r; register long r10 __asm__(\"r10\") = x; register long r8 __asm__(\"r8\") = y; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r8), \"r\"(r10) : \"rcx\", \"r11\", \"memory\"); return r; }", "syscall", false },
+    { "long f(long n, long x) { long r; register long v __asm__(\"r12\") = x; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(v) : \"rcx\", \"r11\", \"memory\"); return r; }", "syscall", false },
+    { "long f(long n, long x) { long r; register long r10 __asm__(\"r10\") = x; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(2L), \"d\"(3L), \"r\"(r10 + 1) : \"rcx\", \"r11\", \"memory\"); return r; }", "syscall", false },
+    { "long f(long n) { char b[8] = { 0 }; long r; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(1L), \"S\"(b), \"d\"(8L) : \"rcx\", \"r11\", \"memory\"); return r; }", "syscall", false },
+    { "long f(long n) { __asm__ volatile(\"syscall\" : \"+a\"(n) : : \"rcx\", \"r11\", \"memory\"); return n; }", "syscall", false },
+    { "long f(long n) { __asm__ goto(\"syscall\" : : \"a\"(n) : \"rcx\", \"r11\", \"memory\" : done); n += 1; done: return n; }", "syscall", false },
+    { "int f(void) { int r; __asm__(\"mov %%fs:0,%0\" : \"=r\"(r)); return r; }", "mov %%fs:0,%0", false },
+    { "long f(long x) { long r; __asm__(\"mov %%fs:0,%0\" : \"=r\"(r) : \"r\"(x)); return r; }", "mov %%fs:0,%0", false },
     { "unsigned f(void) { unsigned a, b, c; __asm__ volatile(\"cpuid\" : \"=a\"(a), \"=b\"(b), \"=c\"(c) : \"a\"(0u) : \"rdx\"); return a ^ b ^ c; }", "cpuid", false },
     { "void f(int x) { __asm__ volatile(\"pause\" : : \"r\"(x)); }", "pause", false },
     { "void f(void) { __asm__ goto(\"pause\" : : : : done); done:; }", "pause", false },
@@ -2070,10 +2579,20 @@ static const WfVlGroup wf_vl_groups[] = {
     // '@', '`', '\\', a control byte (#5914), or a '#' or '%:' that starts no directive (#5912), in active code, a used macro's body, a macro argument
     // that survives, or a #if line (#5450). stray.c has the places where clang accepts them.
     { "stray", BUSTER_WF_VL_ROWS(wf_vl_stray), .pattern = "stray ('(.|%:)'|control character) in program" },
+    // A directive's name, macro name, parameter or line number that is missing or none (#6340). directive_name.c has the valid neighbours.
+    { "directive name", BUSTER_WF_VL_ROWS(wf_vl_directive_name),
+      .pattern = "invalid preprocessing directive|macro name (missing|must be an identifier)|macro parameter list|#line directive requires" },
+    { "directive name at the file's end", BUSTER_WF_VL_ROWS(wf_vl_directive_end),
+      .pattern = "invalid preprocessing directive|macro name (missing|must be an identifier)|macro parameter list", .suffix = "" },
     // A #line filename that does not close on its line (at the end of the file, before a newline, after an escaped backslash):
     // it was scanned to the source arena's capacity, and a batch or the fuzzer's reused engine then decoded it over its own
     // source (#5761's merge-queue fuzz campaign).
     { "line_open", BUSTER_WF_VL_ROWS(wf_vl_line_open), .pattern = "invalid filename for #line directive", .suffix = "", .limit = 10u },
+    { "condition", BUSTER_WF_VL_ROWS(wf_vl_condition),
+      .pattern = "in (a )?preprocessor (sub)?expression|expected value in expression|function-like macro|missing '\\)' after 'defined'",
+      .prefix = "#define STR \"a\"\n#define FLT 1.0\n#define EMPTY\n#define TWO 1 2\n#define PLUS +\n#define OPEN (\n#define f(x) x\n#define X 1\n#define CAT(a, b) a##b\n" },
+    { "macro arguments", BUSTER_WF_VL_ROWS(wf_vl_macro_arguments), .pattern = "arguments provided to function-like macro invocation",
+      .prefix = "#define ZERO() 1\n#define ONE(x) x\n#define TWO(x, y) x y\n#define ANY(x, ...) x\n#define LAST(x, y, ...) x\n#define FEW(...) 1\n#define UNUSED(x) 1\n#define UNUSED_TWO(x, y) 1\n#define EMPTY(x)\n#define EMPTY_ZERO()\n#define EMPTY_TWO(x, y)\n#define EMPTY_LAST(x, y, ...)\n#define PASTE(x, y) x##y\n#define SPELL(x) #x\n#define APPLY(m) m\n#define NOTHING\n#define PAIR 1, 2\n" },
     // Malformed `__VA_OPT__` replacement lists (#5599).
     { "va_opt", BUSTER_WF_VL_ROWS(wf_vl_va_opt),
       .pattern = "missing '\\(' following __VA_OPT__|missing '\\)' after|nested within|cannot appear at (start|end) of __VA_OPT__|not followed by a macro parameter" },
@@ -2205,7 +2724,7 @@ static void wf_vl_unit(WfFx* fx, uint32_t index)
     const char* const clang_exe = wf_dr_at(fx, "clang");
     const char* const wf_exe = wf_dr_at(fx, "wf");
     const char* const contract = strcmp(name, "float_init") == 0 ? "-ffp-contract=off" : NULL;
-    if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-w", "-c", src, "-o", clang_o, contract), name) &&
+    if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-O0", "-w", "-c", src, "-o", clang_o, contract), name) &&
         wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-w", "-c", main_c, "-o", main_o), name) &&
         wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-pthread", main_o, clang_o, "-lm", "-o", clang_exe), name) &&
         wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", "-w", src, "-o", wf_o), name) &&
@@ -2465,6 +2984,7 @@ static void wf_vl_differentials(WfFx* fx)
     wf_vl_differential(fx, "char_raw", wf_dr_at(fx, "char_raw.c"), BUSTER_WF_VL_SOURCE(fx, "extra/char_raw_main.c"), NULL, "-pthread", NULL);
     // IEEE binary128 spellings clang does not accept (#5600), and `++` and `--` on vectors, which it refuses in C (#6038).
     wf_vl_against_gcc(fx, "float128_gnu", BUSTER_WF_VL_SOURCE(fx, "float128_gnu.c"));
+    wf_vl_against_gcc(fx, "for_extension_gnu", BUSTER_WF_VL_SOURCE(fx, "for_extension_gnu.c"));
     wf_vl_against_gcc(fx, "init_range_gnu", BUSTER_WF_VL_SOURCE(fx, "init_range_gnu.c"));
     wf_vl_against_gcc(fx, "open_array_gnu", BUSTER_WF_VL_SOURCE(fx, "open_array_gnu.c"));
     wf_vl_against_gcc(fx, "vector_incdec", BUSTER_WF_VL_SOURCE(fx, "extra/vector_incdec.c"));
@@ -3022,6 +3542,164 @@ static void wf_vl_braces(WfFx* fx)
     }
 }
 
+// count tokens of an argument: a group in parentheses with commas in it over all of them, groups side by side, or a group at the end.
+static void wf_vl_call_argument(FILE* fp, uint32_t count, uint32_t shape)
+{
+    const char* const groups = "((,))";
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        char c = '1';
+        if (shape == 0u && count >= 2u)
+        {
+            c = i == 0u ? '(' : (i == count - 1u ? ')' : ',');
+        }
+        else if (shape == 1u && i < count / 5u * 5u)
+        {
+            c = groups[i % 5u];
+        }
+        else if (shape == 2u && count >= 3u && i >= count - 3u)
+        {
+            c = "(,)"[i - (count - 3u)];
+        }
+        fprintf(fp, " %c", c);
+    }
+}
+
+// Macro calls whose `)`, last comma and inner parentheses are beside the edge-th token behind the `(` (#6198): the search for a call's
+// end reads 64 tokens at once in lanes of 16, and longer calls in a loop. Each has none, one or two commas outside inner parentheses,
+// also with nothing before or behind the last, and another call behind it, whose comma doesn't count. Each macro that takes as many
+// arguments must be replaced and leave the tokens behind the call, in both drivers. One that doesn't, in turn, must be refused by
+// both, as by clang.
+static void wf_vl_call_edge(WfFx* fx, uint32_t edge)
+{
+    // The commas that each macro's calls have: at least low and at most high. None of them uses its arguments.
+    static const struct
+    {
+        const char* parameters;
+        uint32_t low;
+        uint32_t high;
+    } macros[] = { { "a", 0u, 0u }, { "a, b", 1u, 1u }, { "a, b, c", 2u, 2u }, { "...", 0u, 9u }, { "a, ...", 0u, 9u }, { "a, b, ...", 1u, 9u }, { "", 9u, 0u } };
+    const uint32_t count = BUSTER_WF_FX_COUNT(macros);
+    char label[256], message[128], src[BUSTER_WF_FX_PATH], all[BUSTER_WF_FX_PATH], object[BUSTER_WF_FX_PATH], opt_driver[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, src, "call.c");
+    wf_fx_out(fx, all, "calls.c");
+    wf_fx_out(fx, object, "calls.o");
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-wf-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    WfFx opt = *fx;
+    opt.bad = 0u;
+    snprintf(opt.cc, sizeof(opt.cc), "%s", opt_driver);
+    WfFx* const drivers[2] = { fx, &opt };
+    FILE* const good = fopen(all, "w");
+    bool ok = wf_fx_need(fx, good != NULL ? 0 : 1, all);
+    if (ok)
+    {
+        fputs("#define NEXT(a, b) 0\n", good);
+    }
+    for (uint32_t m = 0u; m < count && ok; m += 1u)
+    {
+        fprintf(good, "#define M%u(%s) %u\n", m, macros[m].parameters, m + 1u);
+    }
+    uint32_t refused = 0u;
+    uint32_t turn = 0u;
+    // The call's `)` is token `close`; comma is its last comma, or close for none; lead puts one more behind the first token.
+    for (uint32_t close = edge - 1u; close <= edge + 3u && ok; close += 1u)
+    {
+        for (uint32_t kind = 0u; kind < 6u * 5u && ok; kind += 1u)
+        {
+            const uint32_t comma = kind / 6u == 4u ? close : edge - 2u + kind / 6u;
+            const uint32_t shape = kind % 3u;
+            const uint32_t lead = kind / 3u % 2u;
+            if (comma <= close)
+            {
+                const uint32_t commas = lead + (comma < close ? 1u : 0u);
+                char call[1024];
+                FILE* const fp = fmemopen(call, sizeof(call), "w");
+                ok = wf_fx_need(fx, fp != NULL ? 0 : 1, "a call's text");
+                if (ok)
+                {
+                    fputs(lead != 0u ? "( 1 ," : "(", fp);
+                    wf_vl_call_argument(fp, comma - lead * 2u, shape);
+                    if (comma < close)
+                    {
+                        fputs(" ,", fp);
+                        wf_vl_call_argument(fp, close - comma - 1u, shape);
+                    }
+                    fputs(" )", fp);
+                    fclose(fp);
+                    for (uint32_t m = 0u; m < count; m += 1u)
+                    {
+                        if (commas >= macros[m].low && commas <= macros[m].high)
+                        {
+                            fprintf(good, "_Static_assert(M%u%s == %u + NEXT(1, 2), \"\");\n", m, call, m + 1u);
+                        }
+                    }
+                    uint32_t wrong = turn;
+                    while (commas >= macros[wrong % count].low && commas <= macros[wrong % count].high)
+                    {
+                        wrong += 1u;
+                    }
+                    wrong %= count;
+                    turn = wrong + 1u;
+                    refused += 1u;
+                    snprintf(label, sizeof(label), "a call of M(%s) with %u commas, the last at %u, and its ) at %u, shape %u", macros[wrong].parameters, commas, comma, close, shape);
+                    // Clang calls it too many for the macro without parameters, whatever its high is.
+                    const bool few = macros[wrong].parameters[0] != '\0' && commas < macros[wrong].low;
+                    snprintf(message, sizeof(message), "too %s arguments provided", few ? "few" : "many");
+                    wf_dr_writef(fx, "call.c", "#define NEXT(a, b) 0\n#define M(%s) 1\nint a = M%s + NEXT(1, 2);\n", macros[wrong].parameters, call);
+                    const int rc = BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-w", "-fsyntax-only", src);
+                    if (!wf_fx_exited_refusing(rc) || !wf_file_has(fx->log, message))
+                    {
+                        wf_fx_fail(fx, "%s: clang doesn't refuse it with \"%s\"", label, message);
+                    }
+                    for (uint32_t d = 0u; d < 2u; d += 1u)
+                    {
+                        wf_vl_refuse(drivers[d], label, src, NULL, NULL, message, NULL, 0u);
+                    }
+                }
+            }
+        }
+    }
+    if (good != NULL)
+    {
+        fputs("int defined_last;\n", good);
+        ok = wf_fx_need(fx, fclose(good) == 0 && refused >= 100u ? 0 : 1, "the calls' unit") && ok;
+    }
+    snprintf(label, sizeof(label), "calls beside token %u", edge);
+    if (ok)
+    {
+        wf_vl_clang(fx, label, all, NULL, true);
+        for (uint32_t d = 0u; d < 2u; d += 1u)
+        {
+            (void)unlink(object);
+            if (wf_fx_need(drivers[d], BUSTER_WF_FX_RUN(NULL, fx->log, drivers[d]->cc, "-c", "-w", all, "-o", object), label))
+            {
+                wf_vl_need_symbols(drivers[d], label, object, "defined_last:B");
+            }
+        }
+    }
+    fx->bad += opt.bad;
+}
+
+static void wf_vl_call_edge_16(WfFx* fx)
+{
+    wf_vl_call_edge(fx, 16u);
+}
+
+static void wf_vl_call_edge_32(WfFx* fx)
+{
+    wf_vl_call_edge(fx, 32u);
+}
+
+static void wf_vl_call_edge_48(WfFx* fx)
+{
+    wf_vl_call_edge(fx, 48u);
+}
+
+static void wf_vl_call_edge_64(WfFx* fx)
+{
+    wf_vl_call_edge(fx, 64u);
+}
+
 // Tables that must grow, or must not be charged.
 static void wf_vl_growth(WfFx* fx)
 {
@@ -3228,6 +3906,138 @@ static void wf_vl_static_linkage(WfFx* fx)
             wf_dr_need(fx, "linking sl_iso", fx->clang, "", "main.o pool/sl_iso_1.o pool/sl_iso_2.o pool/sl_iso_3.o pool/sl_iso_4.o -o got"))
         {
             wf_vl_same_programs(fx, "sl_iso", wf_dr_at(fx, "want"), wf_dr_at(fx, "got"), NULL, NULL);
+        }
+    }
+}
+
+// A name of LENGTH characters that starts with PREFIX, which may be a `#define`, and ends in LAST.
+static void wf_vl_long_name(FILE* fp, const char* prefix, uint32_t length, char last)
+{
+    const size_t name = strlen(prefix) - (strrchr(prefix, ' ') != NULL ? (size_t)(strrchr(prefix, ' ') + 1 - prefix) : 0u);
+    fputs(prefix, fp);
+    wf_vl_repeat(fp, "n", length - (uint32_t)name - 1u);
+    fputc(last, fp);
+}
+
+// Names of 65,535 characters, the most that an identifier may have (#5971): two each of objects, static objects and macros that
+// differ in the last one only, written in the source and in a header that every unit includes twice, with a guard as long. A
+// unit alone, in a batch, in one without the preamble pool and in reverse gives one object. clang compiles the harness, so
+// the program links and prints the right values only if the symbols' names are whole.
+static void wf_vl_long_names(WfFx* fx)
+{
+    enum
+    {
+        BUSTER_WF_VL_LONGEST = 65535,
+    };
+    static const char* const names[3] = { "long_a", "long_b", "long_c" };
+    static const char* const files[5] = { "long_a.c", "long_b.c", "long_c.c", "long.h", "long_main.c" };
+    char where[BUSTER_WF_FX_PATH];
+    snprintf(where, sizeof(where), "%s", wf_dr_at(fx, "long"));
+    wf_dr_mkdir(fx, "long");
+    wf_dr_mkdir(fx, "cold");
+    wf_dr_mkdir(fx, "clang");
+    bool ok = true;
+    for (uint32_t file = 0u; file < 5u && ok; file += 1u)
+    {
+        FILE* const fp = fopen(wf_dr_at(fx, "long/%s", files[file]), "wb");
+        ok = wf_fx_need(fx, fp != NULL ? 0 : 1, "writing a unit of long names");
+        for (uint32_t pair = 0u; pair < 2u && ok; pair += 1u)
+        {
+            const char last = pair == 0u ? 'x' : 'y';
+            if (file == 3u)
+            {
+                wf_vl_long_name(fp, pair == 0u ? "#ifndef G" : "#define G", BUSTER_WF_VL_LONGEST, 'x');
+                wf_vl_long_name(fp, "\n#define M", BUSTER_WF_VL_LONGEST, last);
+                fprintf(fp, " %u\nstatic int ", 5u + pair);
+                wf_vl_long_name(fp, "s", BUSTER_WF_VL_LONGEST, last);
+                fprintf(fp, " = %u;\n", 7u + pair);
+            }
+            else
+            {
+                fputs(file == 0u ? "int " : "extern int ", fp);
+                wf_vl_long_name(fp, "e", BUSTER_WF_VL_LONGEST, last);
+                fprintf(fp, file == 0u ? " = %u;\n" : ";\n", 1u + pair);
+            }
+        }
+        if (ok && file == 3u)
+        {
+            // `#` of 6,000 characters, too.
+            fputs("#define TEXT(...) #__VA_ARGS__\nstatic const char text[] = TEXT(", fp);
+            for (uint32_t i = 0u; i < 4u; i += 1u)
+            {
+                fputs(" \"", fp);
+                wf_vl_repeat(fp, "q", 1500u);
+                fputs("\"", fp);
+            }
+            fputs(");\n#endif\n", fp);
+        }
+        else if (ok)
+        {
+            // Each name twice, so that the second is looked up.
+            static const char* const starts[3] = { "e", "s", "M" };
+            fprintf(fp, file < 3u ? "#include \"long.h\"\n#include \"long.h\"\nint f%u(int i)\n{\n    return i == 99 ? %u" : "int printf(const char*, ...);\nint f0(int), f1(int), f2(int);\nint main(void)\n{\n    printf(\"%%d %%d", file, file);
+            for (uint32_t use = 0u; use < 12u && file < 3u; use += 1u)
+            {
+                fprintf(fp, " : i == %u ? ", use);
+                wf_vl_long_name(fp, starts[use % 6u / 2u], BUSTER_WF_VL_LONGEST, use % 2u == 0u ? 'x' : 'y');
+            }
+            if (file < 3u)
+            {
+                fputs(" : (int)sizeof(text) + text[5000];\n}\n", fp);
+            }
+            else
+            {
+                fputs("\\n\", ", fp);
+                wf_vl_long_name(fp, "e", BUSTER_WF_VL_LONGEST, 'x');
+                fputs(", ", fp);
+                wf_vl_long_name(fp, "e", BUSTER_WF_VL_LONGEST, 'y');
+                fputs(");\n    for (int i = 0; i < 13; i++) printf(\"%d%d%d \", f0(i), f1(i), f2(i));\n    return 0;\n}\n", fp);
+            }
+        }
+        if (fp != NULL)
+        {
+            fclose(fp);
+        }
+    }
+    ok = ok && wf_vl_batch(fx, "long names, a batch", "pool", "", where, names, 3u, false) &&
+         wf_vl_batch(fx, "long names, a batch in reverse", "rev", "", where, names, 3u, true) &&
+         wf_vl_batch(fx, "long names, a batch without the pool", "nopool", "--no-preamble-pool", where, names, 3u, false);
+    for (uint32_t i = 0u; i < 3u && ok; i += 1u)
+    {
+        ok = wf_dr_need(fx, names[i], fx->cc, "", "-w -c long/%s.c -o cold/%s.o", names[i], names[i]) &&
+             wf_dr_need(fx, names[i], fx->clang, "", "-w -c long/%s.c -o clang/%s.o", names[i], names[i]);
+    }
+    if (ok)
+    {
+        wf_vl_same_as_cold(fx, "pool", "cold", names, 3u);
+        wf_vl_same_as_cold(fx, "rev", "cold", names, 3u);
+        wf_vl_same_as_cold(fx, "nopool", "cold", names, 3u);
+        if (wf_dr_need(fx, "long_main.c", fx->clang, "", "-w -c long/long_main.c -o main.o") &&
+            wf_dr_need(fx, "linking clang's long names", fx->clang, "", "main.o clang/long_a.o clang/long_b.o clang/long_c.o -o want") &&
+            wf_dr_need(fx, "linking long names", fx->clang, "", "main.o pool/long_a.o pool/long_b.o pool/long_c.o -o got"))
+        {
+            wf_vl_same_programs(fx, "long names", wf_dr_at(fx, "want"), wf_dr_at(fx, "got"),
+                                "1 2\n111 222 777 888 555 666 111 222 777 888 555 666 612561256125 ", NULL);
+        }
+    }
+    // One character more, from the source and from `##`, which doubles 16 characters twelve times.
+    FILE* const fp = fopen(wf_dr_at(fx, "too_long.c"), "wb");
+    if (wf_fx_need(fx, fp != NULL ? 0 : 1, "writing too_long.c"))
+    {
+        fputs("#define P_(a, b) a##b\n#define P(a, b) P_(a, b)\n#define A4 a123456789abcdef\n", fp);
+        for (uint32_t i = 5u; i < 17u; i += 1u)
+        {
+            fprintf(fp, "#define A%u P(A%u, A%u)\n", i, i - 1u, i - 1u);
+        }
+        fputs("#ifdef PASTED\nint A16 = 1;\n#else\n", fp);
+        wf_vl_long_name(fp, "int a", BUSTER_WF_VL_LONGEST + 1u, 'x');
+        fputs(" = 1;\n#endif\n", fp);
+        fclose(fp);
+        static const char* const options[2] = { "-UPASTED", "-DPASTED" };
+        for (uint32_t i = 0u; i < 2u; i += 1u)
+        {
+            wf_vl_clang(fx, "a name of 65,536 characters", wf_dr_at(fx, "too_long.c"), options[i], true);
+            wf_vl_refuse(fx, "a name of 65,536 characters", wf_dr_at(fx, "too_long.c"), options[i], NULL, "more than 65535 characters", NULL, 0u);
         }
     }
 }
@@ -4165,6 +4975,10 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_splice_edges,
     wf_vl_unclosed_comments,
     wf_vl_growth,
+    wf_vl_call_edge_16,
+    wf_vl_call_edge_32,
+    wf_vl_call_edge_48,
+    wf_vl_call_edge_64,
     wf_vl_depths,
     wf_vl_braces,
     wf_vl_number_errors,
@@ -4172,6 +4986,7 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_unwinding,
     wf_vl_differentials,
     wf_vl_static_linkage,
+    wf_vl_long_names,
     wf_vl_open_array,
     wf_vl_version,
     wf_vl_always_inline,

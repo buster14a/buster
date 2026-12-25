@@ -81,7 +81,7 @@ A function's size is the number of its lowered rows, each of which is an operati
 
 - **What the calls add:** the body for each, less the call. If the function is `static` and no table refers to it, its own code goes away. So a
   `static` function's only call adds nothing.
-- **A call that is left in a body** counts as 12 rows at `-O2`, except where the code gets no larger. Such a function spends its time in the
+- **A call that is left in a body** counts as 12 rows at `-O2`, except where the code gets no larger. A system call by `syscall` counts as one. Such a function spends its time in the
   other one, so taking its body saves a smaller share. This brings the same speed for a third less added code.
 - **What it brings:** RAD's `radlink` takes 13% fewer cycles, `radbin` 18%, SQLite's speedtest1 10% and Lua's scripts 7%, for 5% to 14% more code.
   At `-O1` no program's code grows by more than 0.1%.

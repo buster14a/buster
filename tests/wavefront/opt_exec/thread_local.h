@@ -1,8 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // The thread-local objects that thread_local.c reaches (#5994), one of each type in every place. OBJECTS(P, DECL) has DECL(type,
-// P_name, value) for each.
+// P_name, value) for each. With WEAK, every object is an ordinary one instead, and those from outside are weak where
+// thread_local.c declares them (#6106): the same operands then take their address from the global offset table.
 #pragma once
+
+#ifdef WEAK
+#define _Thread_local
+#define OUTSIDE extern __attribute__((weak))
+#else
+#define OUTSIDE extern _Thread_local
+#endif
 
 struct Large
 {

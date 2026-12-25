@@ -156,7 +156,7 @@ static uint32_t cxx_spell_for_string(const WfEngine* eng, const WfPpTok* token, 
     {
         n = wf_pp_spell_tok_cold(eng, token, out, capacity);
     }
-    if (token->kind == WF_TOK_PP_NUMBER)
+    if (token->kind == WF_TOK_PP_NUMBER || (token->kind == WF_TOK_SPELL && out[0] == '.'))
     {
         cxx_number_restore(out, n);
     }
@@ -520,7 +520,7 @@ static bool cxx_if_line_value(WfEngine* eng, const WfPpTok* toks, uint32_t n, in
     {
         WfIfxParse parse = { .t = expanded, .n = count, .i = 0u, .depth = 0u, .ok = true };
         const WfPpVal value = wf_ifx_parse_expr(&parse, 2u);
-        ok = parse.ok && parse.i == count;
+        ok = parse.ok && parse.i == count && !value.by_zero;
         *out_value = value.v;
     }
     return ok;

@@ -307,6 +307,7 @@ static bool wf_mop_replay(const char* path, WfEngine* e)
                 {
                     wf_fold_local_text_relocs(e);
                 }
+                wf_outside_addresses_cold(e);
                 if (e->tls_reloc_count != 0u)
                 {
                     wf_append_tls_relocs_cold(e);
