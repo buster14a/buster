@@ -1149,6 +1149,13 @@ on 2026-11-10). It works like this:
 
   A documentation-only candidate runs all of it too. SQLite's full Tcl suite
   and the frozen SQLite object guard went with the C compile path (#5156).
+- **What was measured is what merges.** A pull request that changes the
+  restructuring's map, `restructure.map` in `tools/ci/`, has its evidence for one
+  commit of main and one tree
+  ([the design](structure.md)). Its last commit names both, in the lines
+  `Measured-Base:` and `Measured-Tree:`. The job `changes` refuses a candidate
+  that starts from another commit or has another tree, also if only the base
+  differs (`changes --measured`, #6269). Any other candidate needs no such line.
 - **Selector.** `changes --event merge_group` sets `code`, every plain
   benchmark and the performance readers' gate, whatever the candidate changes.
   The 9700X job's other gates stay off. The `changes` job runs its self-tests

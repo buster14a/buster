@@ -41,6 +41,7 @@ buster-ld: the same code: 421 functions and 971 other pieces
 | *hot function … moved* | Its code is the same, but not its place in the cache line or the page. That alone can cost up to 1%, so the change needs one full comparison on the 9700X. It doesn't change the exit status |
 | *different code: 3 of 1392 …* | The first difference in each function or object, base above head |
 | *by name: 158 … changed* | The revisions don't have the same functions, so each is compared with the one of its name |
+| *base: commit … tree …* | What was compared, last: both commits with their trees, each program with the first 16 digits of its SHA-256, and clang. Other tools print the same hashes of these programs, so a record can show that all of them saw the same ones |
 
 The hot functions are in `tools/wavefront/wf_hot_functions.h`, which `wf_bench --check-placements` reads too.
 
