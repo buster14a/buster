@@ -73,6 +73,7 @@ clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -
   Where that fits at several places and it matters, the function is `undecided`.
   clang aligns every array of 16 bytes or more to 16, so its IR doesn't tell `_Alignas(16) char a[16]` from `char a[16]`. Its debug
   information does (`eq_settle_locals`). The IR has that if the unit's text has the word `align`, which about doubles the IR's size.
+  If it's missing then, or doesn't have the array, both are possible.
   Where ours has written out a function, the places of its locals may serve again from the next call on, once clang's code has
   returned from it. Until then a write to them counts.
 - **Static objects** must have the same first value, down to what their pointers lead to. What clang puts into a constant section

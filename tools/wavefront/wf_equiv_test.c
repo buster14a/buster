@@ -1341,6 +1341,7 @@ typedef struct EqSlotCase EqSlotCase;
 struct EqSlotCase
 {
     const char* what;
+    bool asks; // the unit's text has the word
     const char* ir;
     const char* report;
     uint32_t least[BUSTER_EQ_SLOTS];
@@ -1349,24 +1350,39 @@ struct EqSlotCase
 
 #define BUSTER_EQ_TWO_LONGS "define dso_local void @f() #0 {\n  %1 = alloca i64, align 16\n  %2 = alloca i64, align 8\n}\n"
 
+// An array that clang aligns to 16 in any case, with what clang's debug information says of the variable and of the unit.
+#define BUSTER_EQ_ARRAY(says, variable, kind) \
+    "define dso_local void @f() #0 {\n  %a = alloca [16 x i8], align 16\n" says "}\n!0 = distinct !DICompileUnit(language: DW_LANG_C17, " kind ")\n" \
+    "!1 = !DIBasicType(name: \"char\", size: 8)\n!2 = !DILocalVariable(name: \"a\", type: !1" variable ")\n"
+#define BUSTER_EQ_SAYS "    #dbg_declare(ptr %a, !2, !DIExpression(), !0)\n"
+#define BUSTER_EQ_FULL "emissionKind: FullDebug"
+#define BUSTER_EQ_ARRAY_REPORT "Function: f\nOffset: [SP-8], Type: Spill, Align: 16, Size: 8\nOffset: [SP-32], Type: Variable, Align: 16, Size: 16\n"
+
 static const EqSlotCase eq_slot_cases[] = {
-    { "registers and temporaries as large as the locals", BUSTER_EQ_TWO_LONGS,
+    { "an array in a unit that asks for no alignment", false, BUSTER_EQ_ARRAY("", "", "emissionKind: NoDebug"), BUSTER_EQ_ARRAY_REPORT, { 1u, 1u }, { 1u, 1u } },
+    { "an array that asks for none", true, BUSTER_EQ_ARRAY(BUSTER_EQ_SAYS, "", BUSTER_EQ_FULL), BUSTER_EQ_ARRAY_REPORT, { 1u, 1u }, { 1u, 1u } },
+    { "an array that asks for 16", true, BUSTER_EQ_ARRAY(BUSTER_EQ_SAYS, ", align: 128", BUSTER_EQ_FULL), BUSTER_EQ_ARRAY_REPORT, { 1u, 16u }, { 1u, 16u } },
+    // Where clang should say and doesn't, for the unit or for the variable, the array may ask for 16.
+    { "an array without debug information", true, BUSTER_EQ_ARRAY("", "", "emissionKind: LineTablesOnly"), BUSTER_EQ_ARRAY_REPORT, { 1u, 1u }, { 1u, 16u } },
+    { "an array in debug information of another form", true, BUSTER_EQ_ARRAY(BUSTER_EQ_SAYS, "", "emissionKind: Full"), BUSTER_EQ_ARRAY_REPORT, { 1u, 1u }, { 1u, 16u } },
+    { "an array that isn't declared", true, BUSTER_EQ_ARRAY("", "", BUSTER_EQ_FULL), BUSTER_EQ_ARRAY_REPORT, { 1u, 1u }, { 1u, 16u } },
+    { "registers and temporaries as large as the locals", false, BUSTER_EQ_TWO_LONGS,
       "Function: f\nOffset: [SP-8], Type: Spill, Align: 16, Size: 8\nOffset: [SP-16], Type: Spill, Align: 16, Size: 8\nOffset: [SP-32], Type: Variable, Align: 16, Size: 8\n"
       "Offset: [SP-40], Type: Variable, Align: 8, Size: 8\nOffset: [SP-48], Type: Spill, Align: 8, Size: 8\n",
       { 1u, 1u, 16u, 8u, 1u }, { 1u, 1u, 16u, 8u, 1u } },
-    { "the same in a report with other names", BUSTER_EQ_TWO_LONGS,
+    { "the same in a report with other names", false, BUSTER_EQ_TWO_LONGS,
       "Function: f\nOffset: [SP-8], Type: S, Align: 16, Size: 8\nOffset: [SP-16], Type: S, Align: 16, Size: 8\nOffset: [SP-32], Type: V, Align: 16, Size: 8\n"
       "Offset: [SP-40], Type: V, Align: 8, Size: 8\nOffset: [SP-48], Type: S, Align: 8, Size: 8\n",
       { 1u, 1u, 1u, 1u, 1u }, { 1u, 16u, 16u, 16u, 8u } },
-    { "a local without a size", "%struct.E = type {}\ndefine dso_local void @f() #0 {\n  %1 = alloca %struct.E, align 1\n  %2 = alloca i64, align 16\n  %3 = alloca i64, align 8\n}\n",
+    { "a local without a size", false, "%struct.E = type {}\ndefine dso_local void @f() #0 {\n  %1 = alloca %struct.E, align 1\n  %2 = alloca i64, align 16\n  %3 = alloca i64, align 8\n}\n",
       "Function: f\nOffset: [SP-8], Type: Spill, Align: 16, Size: 8\nOffset: [SP-9], Type: Variable, Align: 1, Size: 1\nOffset: [SP-32], Type: Variable, Align: 16, Size: 8\n"
       "Offset: [SP-40], Type: Variable, Align: 8, Size: 8\n",
       { 1u, 1u, 16u, 8u }, { 1u, 1u, 16u, 8u } },
-    { "a slot that isn't in the IR", BUSTER_EQ_TWO_LONGS,
+    { "a slot that isn't in the IR", false, BUSTER_EQ_TWO_LONGS,
       "Function: f\nOffset: [SP-8], Type: Spill, Align: 16, Size: 8\nOffset: [SP-16], Type: Variable, Align: 16, Size: 8\nOffset: [SP-20], Type: Variable, Align: 4, Size: 4\n"
       "Offset: [SP-32], Type: Variable, Align: 8, Size: 8\n",
       { 8u, 8u, 1u, 8u }, { 16u, 16u, 1u, 16u } },
-    { "an argument on the stack", "%struct.T = type { [3 x i64] }\ndefine dso_local void @f(ptr noundef byval(%struct.T) align 8 %0) #0 {\n  %2 = alloca [3 x i64], align 16\n}\n",
+    { "an argument on the stack", false, "%struct.T = type { [3 x i64] }\ndefine dso_local void @f(ptr noundef byval(%struct.T) align 8 %0) #0 {\n  %2 = alloca [3 x i64], align 16\n}\n",
       "Function: f\nOffset: [SP+0], Type: Variable, Align: 16, Size: 24\nOffset: [SP-8], Type: Spill, Align: 16, Size: 8\nOffset: [SP-32], Type: Variable, Align: 16, Size: 24\n",
       { 8u, 1u, 8u }, { 8u, 1u, 8u } },
 };
@@ -1379,7 +1395,7 @@ static bool eq_test_slots(void)
     for (uint32_t i = 0u; i < count; i += 1u)
     {
         const EqSlotCase* const c = &eq_slot_cases[i];
-        EqFacts f = { 0 };
+        EqFacts f = { .asks = c->asks };
         eq_read_ir(&f, strdup(c->ir));
         eq_read_layout(&f, strdup(c->report));
         const EqIrFunction* const fn = eq_find_function(&f, "f", 1u);
@@ -1401,7 +1417,7 @@ static bool eq_test_slots(void)
         ok = ok && same;
         eq_free_facts(&f);
     }
-    printf("  slots      how far those of %u frames have to be aligned, one of which leaves it open where the locals are\n", count);
+    printf("  slots      how far those of %u frames have to be aligned, four of which leave that open\n", count);
     return ok;
 }
 
@@ -1431,8 +1447,14 @@ static bool eq_test_layout(const EqLoaded* l)
         }
     }
     ok = ok && found == 4u;
+    // The pairs' text has `_Alignas`, so the IR has to say what asks for it.
+    const bool says = l->facts.asks && l->facts.tells;
+    if (!says)
+    {
+        printf("wf_equiv: %s\n", l->facts.asks ? "clang's debug information isn't in the IR" : "nothing in the pairs' text asks for an alignment");
+    }
     printf(ok ? "  layout     clang's report has the four locals of a frame, each with its size where the code has it\n" : "wf_equiv: clang's report of the frame isn't as expected (%u of 4 locals)\n", found);
-    return ok;
+    return ok && says;
 }
 
 // The instructions of the pairs' two objects, and of those that UNITS give, on this processor.

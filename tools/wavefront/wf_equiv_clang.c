@@ -144,6 +144,7 @@ struct EqFacts
     WfCorpusVec objects;
     bool noreturn[BUSTER_EQ_GROUPS]; // which attribute groups say so
     bool traps;                      // the unit has a __builtin_trap
+    bool asks;                       // the source may ask for an alignment somewhere, as far as its text says
     bool tells;                      // the nodes have the variables and their types
     uint32_t searches;               // in the nodes
     char error[128];
@@ -966,18 +967,18 @@ static uint32_t eq_type_asks(EqFacts* f, uint32_t variable)
 }
 
 // Finds which of the arrays that clang aligns to 16 in any case ask for that. The IR has the variables and types if the unit's text says
-// `align` or `Align` anywhere, without which none can.
+// `align` or `Align` anywhere, without which none can. If the IR should have them and hasn't, all of these arrays may ask for it.
 static void eq_settle_locals(EqFacts* f)
 {
     EqIrLocal* const locals = (EqIrLocal*)f->locals.data;
-    for (uint32_t i = 0u; i < f->locals.count && f->tells; i += 1u)
+    for (uint32_t i = 0u; i < f->locals.count && (f->asks || f->tells); i += 1u)
     {
         EqIrLocal* const l = &locals[i];
         if (l->usual)
         {
             const char* const line = l->variable < f->nodes.count ? ((const EqIrNode*)f->nodes.data)[l->variable].line : "";
             const uint32_t own = l->variable != 0u ? eq_node_field(line, line + strcspn(line, "\n"), ", align: ") / 8u : 0u;
-            const uint32_t type = eq_type_asks(f, l->variable);
+            const uint32_t type = f->tells ? eq_type_asks(f, l->variable) : UINT32_MAX;
             l->align = own > l->align ? own : l->align;
             l->most = type == UINT32_MAX ? 16u : type > l->align ? type : l->align;
         }

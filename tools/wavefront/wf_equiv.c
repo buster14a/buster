@@ -772,6 +772,12 @@ static void eq_unit_path(const EqOptions* opt, uint32_t unit, const char* suffix
     snprintf(out, PATH_MAX, "%s/%u.%s", opt->dir, unit, suffix);
 }
 
+// Whether a unit with the preprocessed TEXT can ask for an alignment: with `_Alignas`, `alignas`, `aligned` or `__aligned__`.
+static bool eq_may_align(const char* text)
+{
+    return strstr(text, "lign") != NULL;
+}
+
 // Adds those of a unit's flags that are for a compiler and not for its preprocessor. Returns the count.
 static uint32_t eq_add_code_flags(const EqUnit* u, char** argv, uint32_t n)
 {
@@ -847,7 +853,7 @@ static bool eq_compile_with_clang(const EqOptions* opt, uint32_t number, const E
     // The IR first. Where it loads an _Atomic _Bool, clang makes the object from that IR with the calls that say so.
     char* const seen = ok ? eq_read_text(text) : NULL;
     const bool atomics = seen != NULL && (strstr(seen, "_Atomic") != NULL || strstr(seen, "__atomic_") != NULL);
-    const bool aligns = seen != NULL && strstr(seen, "lign") != NULL; // `_Alignas` or `aligned`: clang's debug information says of what (eq_settle_locals)
+    const bool aligns = seen != NULL && eq_may_align(seen); // clang's debug information says what is aligned (eq_settle_locals)
     bool from_ir = false;
     free(seen);
     for (uint32_t pass = 0u; pass < 2u && ok; pass += 1u)
@@ -978,6 +984,9 @@ static const char* eq_load_unit(const EqOptions* opt, EqLoaded* l, uint32_t unit
         eq_open_object(&l->clang, path);
         eq_unit_path(opt, unit, "ll", path);
         char* const ir = eq_read_text(path);
+        char* const text = eq_read_text(l->source.path);
+        l->facts.asks = text == NULL || eq_may_align(text);
+        free(text);
         eq_unit_path(opt, unit, "layout", path);
         char* const layout = eq_read_text(path);
         if (ir != NULL && layout != NULL)
