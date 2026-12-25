@@ -286,7 +286,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "float128", 63u, "", 0u },
     { "fn_declarators", 1u, "", 0u },
     { "fn_typedef_decl", 4u, "", 0u },
-    { "gnu_asm", 6u, "", 0u },
+    { "gnu_asm", 9u, "", 0u },
     { "index_first", 1u, "", 0u },
     { "init_outer", 2u, "", 0u },
     { "init_walk", 61u, "", 0u },

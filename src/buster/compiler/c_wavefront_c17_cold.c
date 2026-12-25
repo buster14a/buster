@@ -8944,15 +8944,25 @@ static void wf_asm_store_op_cold(WfEngine* eng, uint32_t es, uint32_t ee, uint8_
     }
 }
 
-BUSTER_WF_PRESERVE_COLD
-static uint32_t wf_asm_load_mem_addr_cold(WfEngine* eng, uint32_t es, uint32_t ee, uint8_t dst_reg)
+// The object that an `m` operand names, whose address is in a register. A variable that is held in REG is in SLOT for the
+// instruction, and in memory otherwise, where SLOT is 0.
+typedef struct WfAsmObject WfAsmObject;
+struct WfAsmObject
 {
-    uint32_t result;
-    if (es >= ee)
-    {
-        result = wf_ty_scalar(2u, false);
-    }
-    else
+    uint32_t ty;
+    int32_t slot;
+    uint8_t reg;
+};
+
+BUSTER_WF_PRESERVE_COLD
+static WfAsmObject wf_asm_load_mem_addr_cold(WfEngine* eng, uint32_t es, uint32_t ee, uint8_t dst_reg)
+{
+    WfAsmObject result = {
+        .ty = wf_ty_scalar(2u, false),
+        .slot = 0,
+        .reg = 0u,
+    };
+    if (es < ee)
     {
         const WfVal lv = wf_lower_expr_slice_ex(eng, es, ee, dst_reg, 0u);
         const uint32_t lty = wf_ty_strip_bitfield(wf_val_type(lv));
@@ -8967,11 +8977,27 @@ static uint32_t wf_asm_load_mem_addr_cold(WfEngine* eng, uint32_t es, uint32_t e
         }
         else
         {
-            wf_emit_load_lval(eng, lv, dst_reg);
+            eng->fn_next_slot -= 8;
+            result.slot = eng->fn_next_slot;
+            result.reg = wf_val_reg(lv);
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, result.reg, WF_REG_RBP, 0u, 0u, result.slot));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_DISP, 3u, dst_reg, WF_REG_RBP, 0u, 0u, result.slot));
         }
-        result = lty;
+        result.ty = lty;
     }
     return result;
+}
+
+// Behind the instruction: a variable that is held in a register gets its value back.
+BUSTER_WF_PRESERVE_COLD
+static void wf_asm_reload_object_cold(WfEngine* eng, WfAsmObject object)
+{
+    if (object.slot != 0)
+    {
+        uint32_t lsz = 2u;
+        const uint32_t lop = wf_load_op_for_type(object.ty, &lsz);
+        wf_emit_mop_fast(eng, wf_mop_pack(lop, lsz, object.reg, WF_REG_RBP, 0u, 0u, object.slot));
+    }
 }
 
 BUSTER_WF_PRESERVE_COLD
@@ -9960,10 +9986,10 @@ static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t bod
             eng->fn_next_slot -= 8;
             const int32_t sslot = eng->fn_next_slot;
             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, sslot));
-            const uint32_t mty = wf_asm_load_mem_addr_cold(eng, ops[1].expr_s, ops[1].expr_e, WF_REG_R11);
+            const WfAsmObject object = wf_asm_load_mem_addr_cold(eng, ops[1].expr_s, ops[1].expr_e, WF_REG_R11);
             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, tslot));
             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RCX, WF_REG_RBP, 0u, 0u, sslot));
-            const uint32_t sz = wf_ty_size_log2(mty);
+            const uint32_t sz = wf_ty_size_log2(object.ty);
             static const uint8_t cx2[5] = { 0xF0u, 0x41u, 0x0Fu, 0xB1u, 0x0Bu };
             static const uint8_t cx3[5] = { 0xF0u, 0x49u, 0x0Fu, 0xB1u, 0x0Bu };
             if (sz == 3u)
@@ -9974,6 +10000,7 @@ static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t bod
             {
                 wf_emit_raw_cold(eng, cx2, 5u);
             }
+            wf_asm_reload_object_cold(eng, object);
             wf_asm_store_op_cold(eng, ops[0].expr_s, ops[0].expr_e, WF_REG_RAX);
         }
         else if ((strcmp(tmpl, "xchg %0, %1") == 0 || strcmp(tmpl, "lock ; xadd %0, %1") == 0) && wf_asm_shape_cold(ops, n_outs, n_ops, 2u, "=r =m 0") &&
@@ -9984,9 +10011,9 @@ static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t bod
             eng->fn_next_slot -= 8;
             const int32_t vslot = eng->fn_next_slot;
             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, vslot));
-            const uint32_t mty = wf_asm_load_mem_addr_cold(eng, ops[1].expr_s, ops[1].expr_e, WF_REG_R11);
+            const WfAsmObject object = wf_asm_load_mem_addr_cold(eng, ops[1].expr_s, ops[1].expr_e, WF_REG_R11);
             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, vslot));
-            const uint32_t sz = wf_ty_size_log2(mty);
+            const uint32_t sz = wf_ty_size_log2(object.ty);
             if (tmpl[0] == 'x')
             {
                 static const uint8_t x2[3] = { 0x41u, 0x87u, 0x03u };
@@ -10013,6 +10040,7 @@ static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t bod
                     wf_emit_raw_cold(eng, xa2, 5u);
                 }
             }
+            wf_asm_reload_object_cold(eng, object);
             wf_asm_store_op_cold(eng, ops[0].expr_s, ops[0].expr_e, WF_REG_RAX);
         }
         else if ((strcmp(tmpl, "lock ; and %1, %0") == 0 || strcmp(tmpl, "lock ; or %1, %0") == 0) && wf_asm_shape_cold(ops, n_outs, n_ops, 1u, "=m r") &&
@@ -10023,21 +10051,23 @@ static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t bod
             eng->fn_next_slot -= 8;
             const int32_t vslot = eng->fn_next_slot;
             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, vslot));
-            const uint32_t mty = wf_asm_load_mem_addr_cold(eng, ops[0].expr_s, ops[0].expr_e, WF_REG_R11);
+            const WfAsmObject object = wf_asm_load_mem_addr_cold(eng, ops[0].expr_s, ops[0].expr_e, WF_REG_R11);
             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, vslot));
-            const uint32_t sz = wf_ty_size_log2(mty);
+            const uint32_t sz = wf_ty_size_log2(object.ty);
             const uint8_t opb = tmpl[7] == 'a' ? 0x21u : 0x09u;
             const uint8_t b[4] = { 0xF0u, sz == 3u ? 0x49u : 0x41u, opb, 0x03u };
             wf_emit_raw_cold(eng, b, 4u);
+            wf_asm_reload_object_cold(eng, object);
         }
         else if ((strcmp(tmpl, "lock ; incl %0") == 0 || strcmp(tmpl, "lock ; decl %0") == 0 || strcmp(tmpl, "lock ; incq %0") == 0 ||
                   strcmp(tmpl, "lock ; decq %0") == 0) &&
                  wf_asm_shape_cold(ops, n_outs, n_ops, 1u, "=m m") && wf_asm_same_word_cold(eng, ops, 0u, 2u) &&
                  wf_asm_op_class_cold(eng, &ops[0]) == (tmpl[10] == 'q' ? 3u : 2u))
         {
-            wf_asm_load_mem_addr_cold(eng, ops[0].expr_s, ops[0].expr_e, WF_REG_R11);
+            const WfAsmObject object = wf_asm_load_mem_addr_cold(eng, ops[0].expr_s, ops[0].expr_e, WF_REG_R11);
             const uint8_t b[4] = { 0xF0u, tmpl[10] == 'q' ? 0x49u : 0x41u, 0xFFu, tmpl[7] == 'i' ? 0x03u : 0x0Bu }; // lock inc/dec [r11]
             wf_emit_raw_cold(eng, b, 4u);
+            wf_asm_reload_object_cold(eng, object);
         }
         else if (strcmp(tmpl, "mov %%fs:0,%0") == 0 && wf_asm_shape_cold(ops, n_outs, n_ops, 1u, "=r") && wf_asm_op_class_cold(eng, &ops[0]) == 3u)
         {
