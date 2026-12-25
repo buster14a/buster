@@ -482,8 +482,8 @@ change.
   an instruction's last four bytes. So K-Emit doesn't fold a constant into an operation with an immediate.
 - **VEX forms of SSE instructions** are chosen once for a function, see [above](#calls-and-upper-halves). The extra
   operand is the result's own register where the SSE form reads it, and none for a load, a store or a copy.
-- **`c_wavefront_opt_enc_wide.c` goes.** Only tests use it. Its tables and its comparison with LLVM move to K-Enc
-  ([#2924](https://github.com/buster14a/buster/issues/2924)).
+- **`c_wavefront_opt_enc_wide.c` is gone (#5525).** Its tables, silicon checks and LLVM MC comparison live in K-Enc
+  (`c_wavefront_opt_enc.c`, `wf_opt_enc_test.c`, [#2924](https://github.com/buster14a/buster/issues/2924)).
 
 ## Worked cases
 
@@ -631,8 +631,7 @@ Places on `main` that what is left of stage 1 has to change, by file (`c_wavefro
 | `codegen.c` | `wf_opt_codegen_append` aligns a function's constants to 16 bytes, so a wide one that is loaded whole can cross a line |
 | `b2.h` | `wf_b2_type_is_wide` means `__int128` and `long double` |
 
-Removing `enc_wide.c` also touches `wf_opt_enc_test.c`, `wf_opt_enc_wide_test.c`, `wf_gates.c`, `CMakeLists.txt` and
-`tools/codegen/build_step.c`.
+`enc_wide.c` and `wf_opt_enc_wide_test.c` were removed in #5525 once Bake-Off B4 selected K-Enc (`c_wavefront_opt_enc.c`).
 
 ## Stages
 

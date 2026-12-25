@@ -108,7 +108,7 @@ static uint32_t wf_op_convert_cold(WfB1FnCtx* fc, uint32_t id, uint8_t from, boo
         const uint32_t zero = from == WF_IR_TY_I1 ? none : fp ? wf_b1_emit_fconst(fc, from, 0u) : wf_b1_emit_iconst(fc, from, 0u);
         const uint32_t truth = from == WF_IR_TY_I1 ? id
                                : fp                ? wf_b1_emit_checked(fc, WF_IR_OP_FCMP, WF_IR_TY_I1, fc->fp_flags, id, zero, none, WF_IR_FCMP_UNE, 0u, 0u)
-                                                   : wf_b1_emit_icmp(fc, WF_IR_ICMP_NE, id, zero);
+                                                   : wf_b1_emit_icmp_name(fc, WF_IR_ICMP_NE, id, zero);
         out = wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I8, truth);
     }
     else if (wf_ir_type_is_fp(from) && wf_ir_type_is_fp(ty))
@@ -209,6 +209,10 @@ static uint32_t wf_op_binary_cold(WfB1FnCtx* fc, uint8_t tok, WfOpKind kind, uin
     else if (kind.ir_ty == WF_IR_TY_I128 && (tok == WF_TOK_SLASH || tok == WF_TOK_PERCENT))
     {
         out = wf_b1_emit_int(fc, wf_op_rows[kind.is_unsigned][tok - WF_TOK_BITOR], kind.ir_ty, BUSTER_WF_IR_F_IMPLICIT_HELPER, l, r);
+    }
+    else if (wf_op_compares(tok))
+    {
+        out = wf_b1_emit_icmp_name(fc, wf_op_rows[kind.is_unsigned][tok - WF_TOK_BITOR], l, r);
     }
     else
     {

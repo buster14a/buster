@@ -3663,7 +3663,7 @@ static void wf_apply_attr_item_cold(WfEngine* eng, uint32_t kind, const uint8_t*
     const bool has_args = args < args_end;
     if (kind == WF_ATTR_WEAK)
     {
-        eng->decl_is_weak = true;
+        eng->decl_is_weak = eng->decl_is_weak || eng->local_scope_depth == 0u; // in a body it is still the function's own
         eng->decl_link_attrs |= BUSTER_WF_LINK_WEAK;
     }
     else if (kind == WF_ATTR_USED)

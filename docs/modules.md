@@ -191,7 +191,7 @@ Today's files begin with `c_wavefront_opt_`, but for `c_wavefront_opt.c`.
 | `capture` | Keeps each function's tokens and names for B1 | `c_wavefront_opt.c` | `capture.{h,c}` |
 | `b1` | C to IR, and inlining | `b1_sink_hdr.h`, `b1_common.c`, `b1_vec.c`, `b1_c17.c`, `b1_sink.c`, `inline.c`, `ops.c` | `b1.{h,c}`, `b1_vec.c`, `b1_c17.c`, `b1_sink.c`, `b1_inline.c`, `b1_ops.c` |
 | `b2` | IR to machine operations in registers | `b2.h`, `b2_order.c`, `b2_score.c`, `b2_edge.c`, `b2_soa.c` | the same |
-| `enc`, `enc_wide` | Machine operations to bytes, one or sixteen at a time | `enc.{h,c}`, `enc_wide.{h,c}` | the same, in `x86_64/` |
+| `enc` | Machine operations to bytes, 64 at a time | `enc.{h,c}` | the same, in `x86_64/` |
 | `emit` | B2's operations to those that `enc` takes | `emit.{h,c}` | the same, in `x86_64/` |
 | `codegen` | A captured function to code in the object | `codegen.c`, part of `c_wavefront_opt.c` | `codegen.{h,c}` |
 | `opt` | The end of a unit | part of `c_wavefront_opt.c` | `opt.{h,c}` |

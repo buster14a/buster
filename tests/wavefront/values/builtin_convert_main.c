@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Calls builtin_convert.c's functions and prints a checksum for each builtin and type. No operand is one whose conversion or bit scan C
-// leaves undefined. The units need BMI, BMI2 and AVX-512 BW, as the compiler itself does.
+// leaves undefined. The units need BMI and BMI2, as the compiler itself does, and what calls ia32_kmovq or ia32_kortestzdi needs AVX-512 BW. A CPU
+// without that, which the compiler's AVX2 build is for (#6270), leaves it out.
 #include "builtin_convert.h"
 #include <stdio.h>
 #include <string.h>
@@ -39,18 +40,20 @@ static int put(const char* type, int group, int k, void* operand)
 
 int main(void)
 {
+    const int masks = __builtin_cpu_supports("avx512bw") != 0;
     for (const BcCase* c = bc_cases; c->call != 0; c += 1)
     {
         _Alignas(32) char operand[32] = { 0 };
         unsigned long long sum = 0;
-        for (int k = 0; put(c->type, c->group, k, operand); k += 1)
+        const int runs = masks || strncmp(c->builtin, "ia32_k", 6) != 0;
+        for (int k = 0; runs && put(c->type, c->group, k, operand); k += 1)
         {
             sum = sum * 1099511628211u + (unsigned long long)c->call(operand);
         }
         printf("%s %s %llx\n", c->builtin, c->type, sum);
     }
     const BcFields fields = { 5, -3, 1, -77777, 0x9000000001 };
-    printf("%llx\n", (unsigned long long)bc_fields(&fields));
+    printf("%llx\n", masks ? (unsigned long long)bc_fields(&fields) : 0);
     static const int is[4] = { -1, 0, 2, 7 };
     for (int k = 0; k < 4; k += 1)
     {
@@ -67,7 +70,7 @@ int main(void)
     for (int k = 0; k < 3; k += 1)
     {
         printf("%llx\n", (unsigned long long)bc_shifts(a + 16 * k, (1L << 32) | (k * 20), 2.9 + k));
-        printf("%llx\n", (unsigned long long)bc_deep(is[k] * 12345L, 987654321L * k + 1, (double)ds[k] + 0.5, a + 16 * k));
+        printf("%llx\n", masks ? (unsigned long long)bc_deep(is[k] * 12345L, 987654321L * k + 1, (double)ds[k] + 0.5, a + 16 * k) : 0);
     }
     return 0;
 }

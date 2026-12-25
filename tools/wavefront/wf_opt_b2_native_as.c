@@ -183,6 +183,13 @@ static bool b2n_has_no_builtin(const WfOptFunc* fn)
     return none;
 }
 
+static bool b2n_host_has_isa(const B2nNative* n, uint64_t isa)
+{
+    return ((isa & BUSTER_WF_ISA_AVX512F) == 0u || n->has_avx512) &&
+           ((isa & BUSTER_WF_ISA_AVX512VBMI) == 0u || n->has_avx512vbmi) &&
+           ((isa & BUSTER_WF_ISA_AVX512VBMI2) == 0u || n->has_avx512vbmi2);
+}
+
 // Every target of a function with wide vectors or masks, and what code for one must not have.
 static bool b2n_check_features(const B2nNative* n)
 {
@@ -195,11 +202,12 @@ static bool b2n_check_features(const B2nNative* n)
     {
         const char* name;
         uint64_t isa;
+        uint64_t needs;
         const char* refused;
     } planted[PLANTED] = {
-        { "compress_b_64_live", BUSTER_WF_ISA_MASK_V4, "vpcompressb" },
-        { "load_d_16_live", BUSTER_WF_ISA_MASK_V3, "vmovdqu32" },
-        { "perm.b_v128x_lives", BUSTER_WF_ISA_MASK_V4, "vpermb" },
+        { "compress_b_64_live", BUSTER_WF_ISA_MASK_V4, BUSTER_WF_ISA_AVX512F | BUSTER_WF_ISA_AVX512VBMI2, "vpcompressb" },
+        { "load_d_16_live", BUSTER_WF_ISA_MASK_V3, BUSTER_WF_ISA_AVX512F, "vmovdqu32" },
+        { "perm.b_v128x_lives", BUSTER_WF_ISA_MASK_V4, BUSTER_WF_ISA_AVX512F | BUSTER_WF_ISA_AVX512VBMI, "vpermb" },
     };
     const uint64_t targets[TARGETS] = {
         BUSTER_WF_ISA_MASK_V3,
@@ -242,6 +250,13 @@ static bool b2n_check_features(const B2nNative* n)
         const bool plants = k >= TARGETS;
         const uint32_t plant = plants ? k - TARGETS : 0u;
         const uint64_t isa = plants ? planted[plant].isa : targets[k];
+        const uint64_t needs = plants ? planted[plant].needs : targets[k];
+        if (!b2n_host_has_isa(n, needs))
+        {
+            printf("[exec] GNU as SKIP %s for %#llx (processor lacks required AVX-512 feature)\n",
+                   plants ? planted[plant].refused : "target", (unsigned long long)isa);
+            continue;
+        }
         uint32_t lines = 0u;
         char* const said = code[k].used != 0u ? b2n_ask_as(dir, &code[k], isa, &lines) : NULL;
         const bool taken = said != NULL && said[0] == '\0';

@@ -584,7 +584,7 @@ static inline void* wf_inl_alloc(WfInline* inl, size_t bytes)
 static inline void wf_inl_fill(void* table, size_t bytes, int value)
 {
     __m512i v = _mm512_set1_epi32(value);
-    __asm__("" : "+v"(v)); // or clang makes that call of it
+    BUSTER_HOST_ISA_BARRIER_512(v); // or clang makes that call of it
     size_t i = 0u;
     do
     {

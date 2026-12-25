@@ -22,7 +22,7 @@
 #include <buster/compiler/c_wavefront_opt_b2.h>
 #include <buster/compiler/c_wavefront_opt_b2_edge.c>
 #include <buster/compiler/c_wavefront_opt_b2_order.c>
-#include <immintrin.h>
+#include <buster/compiler/host_isa.h>
 
 #define BUSTER_B2_NOINLINE __attribute__((noinline))
 #define BUSTER_B2_COLD __attribute__((noinline, cold))

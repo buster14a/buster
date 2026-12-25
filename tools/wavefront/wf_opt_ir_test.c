@@ -4893,6 +4893,2608 @@ static bool test_table_growth(void)
     return ok;
 }
 
+// ---------------------------------------------------------------------------
+// Test 25: Check each generated opcode trait against wf_opt_interp (#5679)
+// ---------------------------------------------------------------------------
+
+typedef struct WfTraitOutcome WfTraitOutcome;
+struct WfTraitOutcome
+{
+    bool ok;
+    uint8_t err;
+    uint8_t val_ty;
+    uint16_t agg_size;
+    uint8_t val_bytes[64];
+    uint8_t val_sh[64];
+    uint64_t ret_u64;
+    uint32_t trace_count;
+    uint8_t trace_kinds[8];
+    uint64_t trace_v0[8];
+    uint32_t stdout_len;
+    uint32_t stderr_len;
+    uint32_t obj_delta;
+    uint8_t rw0[64];
+    uint8_t rw1[64];
+};
+
+typedef struct WfTraitObs WfTraitObs;
+struct WfTraitObs
+{
+    bool observed;
+    bool invalid_ir;
+    bool frame_dep;
+    bool is_cfg_op12;
+    bool is_special_uses;
+    bool slot_optional0;
+    bool slot_affects[3];
+    bool reads_mem;
+    bool writes_mem;
+    bool may_trap;
+    bool pure;
+    bool commutative;
+    bool volatile_allowed;
+    bool verified;
+};
+
+typedef struct WfTraitEnv WfTraitEnv;
+struct WfTraitEnv
+{
+    WfOptModule mod;
+    WfOptIrArena vscratch;
+    WfInterpState st;
+    WfOptInterpResult res;
+    uint32_t sym_rw0;
+    uint32_t sym_rw1;
+    uint32_t sym_ro0;
+    uint32_t sym_callee_rw;
+    uint32_t sym_callee_alt;
+    uint32_t sym_probe;
+    uint32_t probe_fi;
+    uint32_t obj_rw0;
+    uint32_t obj_rw1;
+    uint32_t obj_ro0;
+    uint32_t base_objs;
+    uint64_t base_next_va;
+    WfOptInst insts[64];
+    WfOptInstAux aux[64];
+    WfOptBlock blocks[8];
+    uint32_t preds[16];
+    uint32_t succs[16];
+    uint32_t call_args[16];
+    WfOptSwitchCase switch_cases[8];
+    WfOptIndTarget ind_targets[8];
+    uint32_t phi_args[8];
+    WfOptConst128 const_pool[16];
+};
+
+static bool wf_trait_env_open(WfTraitEnv* env)
+{
+    static const char base_ir[] =
+        "global @g_rw0 bss align 64 size 64\n"
+        "global @g_rw1 bss align 64 size 64\n"
+        "global @g_ro0 rodata align 64 size 64 = hex \""
+        "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+        "2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40\"\n"
+        "fn @callee_rw(i64) -> i64 [auto] {\n"
+        "bb0:\n"
+        "  %0:i64 = param 0\n"
+        "  %1:ptr = symaddr @g_rw0\n"
+        "  %2:i64 = load %1 align 8 alias 0\n"
+        "  %3:i64 = add %2, %0\n"
+        "  store %1, %3 align 8 alias 0\n"
+        "  ret %2\n"
+        "}\n"
+        "fn @callee_alt(i64) -> i64 [auto] {\n"
+        "bb0:\n"
+        "  %0:i64 = param 0\n"
+        "  %1:i64 = iconst 0x0000000000000064\n"
+        "  %2:i64 = add %0, %1\n"
+        "  ret %2\n"
+        "}\n"
+        "fn @probe(i64) -> void [auto, znver5] {\n"
+        "bb0:\n"
+        "  ret\n"
+        "}\n";
+    memset(env, 0, sizeof(*env));
+    bool ok = wf_opt_mod_init(&env->mod, UINT64_C(4) << 20) && wf_opt_ir_arena_init(&env->vscratch, UINT64_C(2) << 20);
+    char perr[256];
+    if (ok && !wf_opt_parse_ir(base_ir, strlen(base_ir), &env->mod, perr, sizeof(perr)))
+    {
+        fprintf(stderr, "FAIL [traits]: base IR parse failed: %s\n", perr);
+        ok = false;
+    }
+    if (ok)
+    {
+        env->sym_rw0 = wf_opt_mod_find_sym(&env->mod, "g_rw0", 5u);
+        env->sym_rw1 = wf_opt_mod_find_sym(&env->mod, "g_rw1", 5u);
+        env->sym_ro0 = wf_opt_mod_find_sym(&env->mod, "g_ro0", 5u);
+        env->sym_callee_rw = wf_opt_mod_find_sym(&env->mod, "callee_rw", 9u);
+        env->sym_callee_alt = wf_opt_mod_find_sym(&env->mod, "callee_alt", 10u);
+        env->sym_probe = wf_opt_mod_find_sym(&env->mod, "probe", 5u);
+        ok = env->sym_rw0 != BUSTER_WF_IR_SYM_NONE && env->sym_rw1 != BUSTER_WF_IR_SYM_NONE &&
+             env->sym_ro0 != BUSTER_WF_IR_SYM_NONE && env->sym_callee_rw != BUSTER_WF_IR_SYM_NONE &&
+             env->sym_callee_alt != BUSTER_WF_IR_SYM_NONE && env->sym_probe != BUSTER_WF_IR_SYM_NONE;
+    }
+    if (ok)
+    {
+        env->probe_fi = env->mod.syms[env->sym_probe].func_idx;
+        wf_interp_open(&env->st, &env->mod, BUSTER_WF_INTERP_VA_OBJ_BASE, 100000u, &env->res);
+        ok = env->res.ok;
+    }
+    if (ok)
+    {
+        env->base_objs = env->st.obj_count;
+        env->base_next_va = env->st.next_page_va;
+        env->obj_rw0 = UINT32_MAX;
+        env->obj_rw1 = UINT32_MAX;
+        env->obj_ro0 = UINT32_MAX;
+        for (uint32_t i = 0u; i < env->base_objs; i += 1u)
+        {
+            if (env->st.objs[i].base == env->st.sym_addr[env->sym_rw0])
+            {
+                env->obj_rw0 = i;
+            }
+            else if (env->st.objs[i].base == env->st.sym_addr[env->sym_rw1])
+            {
+                env->obj_rw1 = i;
+            }
+            else if (env->st.objs[i].base == env->st.sym_addr[env->sym_ro0])
+            {
+                env->obj_ro0 = i;
+            }
+        }
+        ok = env->obj_rw0 != UINT32_MAX && env->obj_rw1 != UINT32_MAX && env->obj_ro0 != UINT32_MAX;
+    }
+    return ok;
+}
+
+static void wf_trait_env_close(WfTraitEnv* env)
+{
+    wf_interp_close(&env->st);
+    wf_opt_interp_result_destroy(&env->res);
+    wf_opt_ir_arena_destroy(&env->vscratch);
+    wf_opt_mod_destroy(&env->mod);
+}
+
+static void wf_trait_probe_begin(WfTraitEnv* env, uint8_t ret_ty, bool variadic, bool leaf)
+{
+    WfOptFunc* const fn = &env->mod.funcs[env->probe_fi];
+    WfOptSymbol* const sym = &env->mod.syms[env->sym_probe];
+    memset(env->insts, 0, sizeof(env->insts));
+    memset(env->aux, 0, sizeof(env->aux));
+    memset(env->blocks, 0, sizeof(env->blocks));
+    memset(env->preds, 0, sizeof(env->preds));
+    memset(env->succs, 0, sizeof(env->succs));
+    memset(env->call_args, 0, sizeof(env->call_args));
+    memset(env->switch_cases, 0, sizeof(env->switch_cases));
+    memset(env->ind_targets, 0, sizeof(env->ind_targets));
+    memset(env->phi_args, 0, sizeof(env->phi_args));
+    memset(env->const_pool, 0, sizeof(env->const_pool));
+    fn->ret_ty = ret_ty;
+    fn->ret_agg_size = 0u;
+    fn->flags = BUSTER_WF_IR_FN_ACYCLIC | (leaf ? BUSTER_WF_IR_FN_LEAF : 0u) | (variadic ? BUSTER_WF_IR_FN_VARIADIC : 0u);
+    fn->isa = BUSTER_WF_ISA_MASK_ZNVER5;
+    fn->loop_count = 0u;
+    fn->irreducible_scc_count = 0u;
+    fn->call_site_count = 0u;
+    fn->blocks = env->blocks;
+    fn->block_count = 1u;
+    fn->block_cap = 8u;
+    fn->insts = env->insts;
+    fn->aux = env->aux;
+    fn->inst_count = 0u;
+    fn->inst_cap = 64u;
+    fn->preds = env->preds;
+    fn->pred_count = 0u;
+    fn->pred_cap = 16u;
+    fn->succs = env->succs;
+    fn->succ_count = 0u;
+    fn->succ_cap = 16u;
+    fn->phi_args = env->phi_args;
+    fn->phi_arg_count = 0u;
+    fn->phi_arg_cap = 8u;
+    fn->call_args = env->call_args;
+    fn->call_arg_count = 0u;
+    fn->call_arg_cap = 16u;
+    fn->switch_cases = env->switch_cases;
+    fn->switch_case_count = 0u;
+    fn->switch_case_cap = 8u;
+    fn->ind_targets = env->ind_targets;
+    fn->ind_target_count = 0u;
+    fn->ind_target_cap = 8u;
+    fn->const_pool = env->const_pool;
+    fn->const_pool_count = 0u;
+    fn->const_pool_cap = 16u;
+    fn->home_tys = NULL;
+    fn->home_count = 0u;
+    fn->home_cap = 0u;
+    fn->home_writes = NULL;
+    fn->home_write_count = 0u;
+    fn->home_write_cap = 0u;
+    sym->ret_ty = ret_ty;
+    sym->is_variadic = variadic ? 1u : 0u;
+}
+
+static uint32_t wf_trait_emit(WfTraitEnv* env, uint8_t op, uint8_t ty, uint16_t flags, uint32_t op0, uint32_t op1,
+                              uint32_t op2, uint64_t imm, uint32_t meta, uint32_t alias_id)
+{
+    WfOptFunc* const fn = &env->mod.funcs[env->probe_fi];
+    const uint32_t id = fn->inst_count++;
+    fn->insts[id].op = op;
+    fn->insts[id].ty = ty;
+    fn->insts[id].flags = flags;
+    fn->insts[id].op0 = op0;
+    fn->insts[id].op1 = op1;
+    fn->insts[id].op2 = op2;
+    fn->aux[id].imm_u64 = imm;
+    fn->aux[id].meta = meta;
+    fn->aux[id].alias_id = alias_id;
+    return id;
+}
+
+static uint32_t wf_trait_emit_iconst(WfTraitEnv* env, uint8_t ty, uint64_t val)
+{
+    return wf_trait_emit(env, WF_IR_OP_ICONST, ty, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                         BUSTER_WF_IR_VAL_NONE, val, 0u, 0u);
+}
+
+static uint32_t wf_trait_emit_fconst_bits(WfTraitEnv* env, uint8_t ty, uint64_t bits)
+{
+    return wf_trait_emit(env, WF_IR_OP_FCONST, ty, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                         BUSTER_WF_IR_VAL_NONE, bits, 0u, 0u);
+}
+
+static uint32_t wf_trait_emit_v128(WfTraitEnv* env, uint64_t lo, uint64_t hi)
+{
+    WfOptFunc* const fn = &env->mod.funcs[env->probe_fi];
+    const uint32_t idx = fn->const_pool_count++;
+    fn->const_pool[idx].lo = lo;
+    fn->const_pool[idx].hi = hi;
+    return wf_trait_emit(env, WF_IR_OP_FCONST, WF_IR_TY_V128, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                         BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(idx, 1u), 0u, 0u);
+}
+
+static uint32_t wf_trait_emit_symaddr(WfTraitEnv* env, uint32_t sym_id)
+{
+    return wf_trait_emit(env, WF_IR_OP_SYMADDR, WF_IR_TY_PTR, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                         BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(sym_id, 0u), 0u, 0u);
+}
+
+static uint32_t wf_trait_emit_ret(WfTraitEnv* env, uint32_t val)
+{
+    return wf_trait_emit(env, WF_IR_OP_RET, WF_IR_TY_VOID, 0u, val, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u,
+                         0u);
+}
+
+static void wf_trait_finish_single_bb(WfTraitEnv* env)
+{
+    WfOptFunc* const fn = &env->mod.funcs[env->probe_fi];
+    fn->blocks[0].inst_off = 0u;
+    fn->blocks[0].inst_count = fn->inst_count;
+}
+
+static void wf_trait_run(WfTraitEnv* env, uint32_t target_iid, const WfInterpVal* args, uint32_t argc,
+                         const uint8_t* rw0_init, const uint8_t* rw1_init, const uint8_t* ro0_init, WfTraitOutcome* out)
+{
+    WfInterpState* const st = &env->st;
+    WfOptInterpResult* const res = &env->res;
+    for (uint32_t i = env->base_objs; i < st->obj_count; i += 1u)
+    {
+        free(st->objs[i].data);
+        free(st->objs[i].sh);
+        memset(&st->objs[i], 0, sizeof(st->objs[i]));
+    }
+    st->obj_count = env->base_objs;
+    st->next_page_va = env->base_next_va;
+    st->depth = 0u;
+    st->val_used = 0u;
+    st->arg_used = 0u;
+    st->agg_used = 0u;
+    res->ok = true;
+    res->exited = false;
+    res->err = WF_INTERP_OK;
+    res->exit_code = 0;
+    res->ret_u64 = 0u;
+    res->ret_hi64 = 0u;
+    res->ret_f64 = 0.0;
+    memset(res->ret_vec, 0, sizeof(res->ret_vec));
+    res->steps = 0u;
+    res->stdout_len = 0u;
+    res->stderr_len = 0u;
+    res->trace_count = 0u;
+    res->msg[0] = '\0';
+
+    WfInterpObj* const o0 = &st->objs[env->obj_rw0];
+    WfInterpObj* const o1 = &st->objs[env->obj_rw1];
+    WfInterpObj* const oro = &st->objs[env->obj_ro0];
+    free(o0->sh);
+    o0->sh = NULL;
+    free(o1->sh);
+    o1->sh = NULL;
+    free(oro->sh);
+    oro->sh = NULL;
+    uint8_t* const p0 = o0->data + (size_t)(o0->base - o0->page_base);
+    uint8_t* const p1 = o1->data + (size_t)(o1->base - o1->page_base);
+    uint8_t* const pro = oro->data + (size_t)(oro->base - oro->page_base);
+    if (rw0_init != NULL)
+    {
+        memcpy(p0, rw0_init, 64u);
+    }
+    else
+    {
+        memset(p0, 0, 64u);
+    }
+    if (rw1_init != NULL)
+    {
+        memcpy(p1, rw1_init, 64u);
+    }
+    else
+    {
+        memset(p1, 0, 64u);
+    }
+    if (ro0_init != NULL)
+    {
+        memcpy(pro, ro0_init, 64u);
+    }
+
+    wf_interp_call(st, env->sym_probe, args, argc);
+
+    memset(out, 0, sizeof(*out));
+    out->ok = res->ok;
+    out->err = res->err;
+    out->ret_u64 = res->ret_u64;
+    out->trace_count = res->trace_count;
+    out->stdout_len = res->stdout_len;
+    out->stderr_len = res->stderr_len;
+    out->obj_delta = st->obj_count - env->base_objs;
+    const uint32_t tn = res->trace_count < 8u ? res->trace_count : 8u;
+    for (uint32_t i = 0u; i < tn; i += 1u)
+    {
+        out->trace_kinds[i] = res->trace[i].kind;
+        out->trace_v0[i] = res->trace[i].val0;
+    }
+    if (target_iid != BUSTER_WF_IR_VAL_NONE && out->ok)
+    {
+        const WfInterpVal* const v = &st->val_stack[target_iid];
+        out->val_ty = v->ty;
+        out->agg_size = v->agg_size;
+        memcpy(out->val_bytes, v->v.bytes, 64u);
+        memcpy(out->val_sh, v->sh, 64u);
+    }
+    memcpy(out->rw0, p0, 64u);
+    memcpy(out->rw1, p1, 64u);
+}
+
+static bool wf_trait_val_eq(uint8_t ty, uint16_t agg_size, const uint8_t* ba, const uint8_t* sha, const uint8_t* bb,
+                            const uint8_t* shb)
+{
+    bool eq = true;
+    uint32_t sz = ty == WF_IR_TY_AGG ? (uint32_t)agg_size : wf_ir_type_bytes(ty);
+    if (sz > 64u)
+    {
+        sz = 64u;
+    }
+    if (sz != 0u && memcmp(sha, shb, sz) != 0)
+    {
+        eq = false;
+    }
+    else if (ty == WF_IR_TY_F32)
+    {
+        float fa = 0.0f;
+        float fb = 0.0f;
+        memcpy(&fa, ba, 4u);
+        memcpy(&fb, bb, 4u);
+        eq = (isnan(fa) && isnan(fb)) || memcmp(ba, bb, 4u) == 0;
+    }
+    else if (ty == WF_IR_TY_F64)
+    {
+        double da = 0.0;
+        double db = 0.0;
+        memcpy(&da, ba, 8u);
+        memcpy(&db, bb, 8u);
+        eq = (isnan(da) && isnan(db)) || memcmp(ba, bb, 8u) == 0;
+    }
+    else if (ty == WF_IR_TY_F80)
+    {
+        WfF80 fa;
+        WfF80 fb;
+        memcpy(&fa, ba, 10u);
+        memcpy(&fb, bb, 10u);
+        eq = (wf_f80_is_nan(fa) && wf_f80_is_nan(fb)) || memcmp(ba, bb, 10u) == 0;
+    }
+    else if (sz != 0u)
+    {
+        eq = memcmp(ba, bb, sz) == 0;
+    }
+    return eq;
+}
+
+static bool wf_trait_outcome_eq(const WfTraitOutcome* a, const WfTraitOutcome* b)
+{
+    bool eq = a->ok == b->ok && a->err == b->err && a->ret_u64 == b->ret_u64 && a->trace_count == b->trace_count &&
+              a->stdout_len == b->stdout_len && a->stderr_len == b->stderr_len && a->obj_delta == b->obj_delta &&
+              a->val_ty == b->val_ty && a->agg_size == b->agg_size &&
+              memcmp(a->trace_kinds, b->trace_kinds, sizeof(a->trace_kinds)) == 0 &&
+              memcmp(a->trace_v0, b->trace_v0, sizeof(a->trace_v0)) == 0 && memcmp(a->rw0, b->rw0, 64u) == 0 &&
+              memcmp(a->rw1, b->rw1, 64u) == 0;
+    if (eq && a->ok)
+    {
+        eq = wf_trait_val_eq(a->val_ty, a->agg_size, a->val_bytes, a->val_sh, b->val_bytes, b->val_sh);
+    }
+    return eq;
+}
+
+static bool wf_trait_verify_current(WfTraitEnv* env, const char* label)
+{
+    const WfOptVerifyResult vr = wf_opt_verify_module(&env->vscratch, &env->mod);
+    if (!vr.ok)
+    {
+        fprintf(stderr, "FAIL [traits/%s]: base probe failed verifier (err=%u): %s\n", label, (unsigned)vr.err, vr.msg);
+    }
+    return vr.ok;
+}
+
+static void wf_trait_fill_pat(uint8_t* dst, uint8_t seed)
+{
+    for (uint32_t i = 0u; i < 64u; i += 1u)
+    {
+        dst[i] = (uint8_t)(seed + i * 7u);
+    }
+}
+
+static void wf_trait_fill_va(uint8_t* dst, uint32_t next_arg)
+{
+    WfInterpVaState vs;
+    vs.magic = BUSTER_WF_INTERP_VA_MAGIC;
+    vs.frame_idx = 0u;
+    vs.next_arg = next_arg;
+    vs.active = 1u;
+    memset(dst, 0x5Au, 64u);
+    memcpy(dst, &vs, sizeof(vs));
+}
+
+// Helper for probing whether varying unused operand slots k in [start_k..2] changes the outcome of target_iid.
+static void wf_trait_probe_tail_slots(WfTraitEnv* env, uint32_t target_iid, uint32_t start_k, uint32_t alt0,
+                                      uint32_t alt1, const WfInterpVal* args, uint32_t argc, const uint8_t* rw0,
+                                      const uint8_t* rw1, const uint8_t* ro0, WfTraitObs* obs)
+{
+    WfOptInst* const inst = &env->mod.funcs[env->probe_fi].insts[target_iid];
+    const uint32_t orig[3] = { inst->op0, inst->op1, inst->op2 };
+    WfTraitOutcome base;
+    wf_trait_run(env, target_iid, args, argc, rw0, rw1, ro0, &base);
+    for (uint32_t k = start_k; k < 3u; k += 1u)
+    {
+        uint32_t* const slot = k == 0u ? &inst->op0 : k == 1u ? &inst->op1 : &inst->op2;
+        const uint32_t probes[2] = { alt0, alt1 };
+        for (uint32_t p = 0u; p < 2u; p += 1u)
+        {
+            *slot = probes[p];
+            WfTraitOutcome cur;
+            wf_trait_run(env, target_iid, args, argc, rw0, rw1, ro0, &cur);
+            if (!wf_trait_outcome_eq(&base, &cur))
+            {
+                obs->slot_affects[k] = true;
+            }
+        }
+        *slot = orig[k];
+    }
+}
+
+// Emit a probe value of type TY for input index IDX (0..7). Returns the SSA value ID.
+// fp_kind: 0 = full IEEE-754 set (incl. +/-Inf, qNaN), 1 = in-range i32 signed doubles, 2 = in-range i32 unsigned doubles.
+// small_len: for integer types picks 4 or 8; for V128 emits in-bounds 4x i32 byte offsets in [0..48] for gather/scatter.
+static uint32_t wf_trait_emit_sample(WfTraitEnv* env, uint8_t ty, uint32_t idx, bool shift_rhs, bool small_len,
+                                     uint8_t fp_kind)
+{
+    static const uint64_t i32_vals[8] = { 0u, 1u, UINT64_C(0xFFFFFFFF), 2u, 7u, 13u, UINT64_C(0x80000000),
+                                          UINT64_C(0x7FFFFFFF) };
+    static const uint64_t sh32_vals[8] = { 0u, 1u, 2u, 3u, 7u, 15u, 31u, 4u };
+    static const uint64_t i64_vals[8] = { 0u,
+                                          1u,
+                                          UINT64_MAX,
+                                          2u,
+                                          7u,
+                                          UINT64_C(0x123456789ABCDEF0),
+                                          UINT64_C(0x8000000000000000),
+                                          UINT64_C(0x7FFFFFFFFFFFFFFF) };
+    static const uint64_t f64_vals[8] = {
+        UINT64_C(0x0000000000000000), // +0.0
+        UINT64_C(0x8000000000000000), // -0.0
+        UINT64_C(0x3FF0000000000000), // 1.0
+        UINT64_C(0xC004000000000000), // -2.5
+        UINT64_C(0x404559999999999A), // 42.7
+        UINT64_C(0x46293E5939A08CEA), // 1e30
+        UINT64_C(0x7FF0000000000000), // +Inf
+        UINT64_C(0x7FF8000000000000), // qNaN
+    };
+    static const double f64_si32_vals[8] = { 0.0, -0.0, 1.0, -2.5, 42.7, -100.25, 2147483647.0, -2147483648.0 };
+    static const double f64_ui32_vals[8] = { 0.0, 0.5, 1.0, 2.5, 42.7, 100.25, 65535.0, 4294967295.0 };
+    static const uint64_t f32_vals[8] = {
+        UINT64_C(0x00000000), UINT64_C(0x80000000), UINT64_C(0x3F800000), UINT64_C(0xC0200000),
+        UINT64_C(0x40500000), UINT64_C(0x7F800000), UINT64_C(0xFF800000), UINT64_C(0x7FC00000),
+    };
+    uint32_t vid = BUSTER_WF_IR_VAL_NONE;
+    const uint32_t j = idx & 7u;
+    if (ty == WF_IR_TY_I1)
+    {
+        vid = wf_trait_emit_iconst(env, WF_IR_TY_I1, j & 1u);
+    }
+    else if (ty == WF_IR_TY_I32)
+    {
+        const uint64_t v = small_len ? (j & 1u ? 8u : 4u) : (shift_rhs ? sh32_vals[j] : i32_vals[j]);
+        vid = wf_trait_emit_iconst(env, WF_IR_TY_I32, v);
+    }
+    else if (ty == WF_IR_TY_I64)
+    {
+        const uint64_t v = small_len ? (j & 1u ? 8u : 4u) : i64_vals[j];
+        vid = wf_trait_emit_iconst(env, WF_IR_TY_I64, v);
+    }
+    else if (ty == WF_IR_TY_I128)
+    {
+        const uint32_t lo = wf_trait_emit_iconst(env, WF_IR_TY_I64, i64_vals[j]);
+        const uint32_t hi = wf_trait_emit_iconst(env, WF_IR_TY_I64, i64_vals[(j + 3u) & 7u]);
+        vid = wf_trait_emit(env, WF_IR_OP_I128_MAKE, WF_IR_TY_I128, 0u, lo, hi, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+    }
+    else if (ty == WF_IR_TY_F32)
+    {
+        vid = wf_trait_emit_fconst_bits(env, WF_IR_TY_F32, f32_vals[j]);
+    }
+    else if (ty == WF_IR_TY_F64)
+    {
+        uint64_t bits = f64_vals[j];
+        if (fp_kind == 1u)
+        {
+            memcpy(&bits, &f64_si32_vals[j], 8u);
+        }
+        else if (fp_kind == 2u)
+        {
+            memcpy(&bits, &f64_ui32_vals[j], 8u);
+        }
+        vid = wf_trait_emit_fconst_bits(env, WF_IR_TY_F64, bits);
+    }
+    else if (ty == WF_IR_TY_PTR)
+    {
+        vid = wf_trait_emit_symaddr(env, (j & 1u) == 0u ? env->sym_rw0 : env->sym_rw1);
+    }
+    else if (ty == WF_IR_TY_V128)
+    {
+        uint64_t lo = UINT64_C(0x0102030405060708) + (uint64_t)j * UINT64_C(0x0001000200030005);
+        uint64_t hi = UINT64_C(0x1112131415161718) + (uint64_t)j * UINT64_C(0x0007000B000D0011);
+        if (small_len)
+        {
+            const uint32_t base = (j & 3u) * 8u;
+            lo = (uint64_t)base | ((uint64_t)(base + 4u) << 32);
+            hi = (uint64_t)(base + 8u) | ((uint64_t)(base + 12u) << 32);
+        }
+        vid = wf_trait_emit_v128(env, lo, hi);
+    }
+    else if (ty == WF_IR_TY_K8)
+    {
+        static const uint64_t k8_vals[8] = { 0u, 15u, 5u, 10u, 1u, 14u, 3u, 12u };
+        vid = wf_trait_emit_iconst(env, WF_IR_TY_K8, k8_vals[j]);
+    }
+    else if (ty == WF_IR_TY_AGG)
+    {
+        // Load two distinct 16-byte aggregates from @g_ro0 so setup never touches @g_rw0/@g_rw1.
+        const uint32_t ro = wf_trait_emit_symaddr(env, env->sym_ro0);
+        const uint32_t off = wf_trait_emit_iconst(env, WF_IR_TY_I64, (j & 1u) == 0u ? 0u : 16u);
+        const uint32_t ptr = wf_trait_emit(env, WF_IR_OP_PTRADD, WF_IR_TY_PTR, 0u, ro, off, BUSTER_WF_IR_VAL_NONE, 0u,
+                                           0u, 0u);
+        vid = wf_trait_emit(env, WF_IR_OP_AGG_LOAD, WF_IR_TY_AGG, 0u, ptr, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                            wf_ir_aux_pack(16u, 0u), wf_ir_meta_pack(8u, 0u), 0u);
+    }
+    return vid;
+}
+
+typedef struct WfTraitAluSpec WfTraitAluSpec;
+struct WfTraitAluSpec
+{
+    uint8_t nops;
+    uint8_t res_ty;
+    uint8_t op_ty[3];
+    uint8_t fp_kind;
+    uint16_t flags;
+    uint64_t imm;
+    uint32_t meta;
+    bool shift_rhs;
+    bool small_len;
+    bool small_idx1;
+    bool mem_ptr0;
+    bool mem_ptr1;
+    bool is_x86_sys;
+};
+
+static bool wf_trait_get_alu_spec(uint8_t op, WfTraitAluSpec* s)
+{
+    memset(s, 0, sizeof(*s));
+    bool found = true;
+    switch (op)
+    {
+        case WF_IR_OP_ADD:
+        case WF_IR_OP_SUB:
+        case WF_IR_OP_MUL:
+        case WF_IR_OP_SDIV:
+        case WF_IR_OP_UDIV:
+        case WF_IR_OP_SREM:
+        case WF_IR_OP_UREM:
+        case WF_IR_OP_AND:
+        case WF_IR_OP_OR:
+        case WF_IR_OP_XOR:
+            s->nops = 2u;
+            s->res_ty = WF_IR_TY_I32;
+            s->op_ty[0] = WF_IR_TY_I32;
+            s->op_ty[1] = WF_IR_TY_I32;
+            break;
+        case WF_IR_OP_SHL:
+        case WF_IR_OP_LSHR:
+        case WF_IR_OP_ASHR:
+            s->nops = 2u;
+            s->res_ty = WF_IR_TY_I32;
+            s->op_ty[0] = WF_IR_TY_I32;
+            s->op_ty[1] = WF_IR_TY_I32;
+            s->shift_rhs = true;
+            break;
+        case WF_IR_OP_NEG:
+        case WF_IR_OP_NOT:
+            s->nops = 1u;
+            s->res_ty = WF_IR_TY_I32;
+            s->op_ty[0] = WF_IR_TY_I32;
+            break;
+        case WF_IR_OP_I128_MAKE:
+            s->nops = 2u;
+            s->res_ty = WF_IR_TY_I128;
+            s->op_ty[0] = WF_IR_TY_I64;
+            s->op_ty[1] = WF_IR_TY_I64;
+            break;
+        case WF_IR_OP_I128_LO:
+        case WF_IR_OP_I128_HI:
+            s->nops = 1u;
+            s->res_ty = WF_IR_TY_I64;
+            s->op_ty[0] = WF_IR_TY_I128;
+            break;
+        case WF_IR_OP_FADD:
+        case WF_IR_OP_FSUB:
+        case WF_IR_OP_FMUL:
+        case WF_IR_OP_FDIV:
+            s->nops = 2u;
+            s->res_ty = WF_IR_TY_F64;
+            s->op_ty[0] = WF_IR_TY_F64;
+            s->op_ty[1] = WF_IR_TY_F64;
+            break;
+        case WF_IR_OP_FNEG:
+            s->nops = 1u;
+            s->res_ty = WF_IR_TY_F64;
+            s->op_ty[0] = WF_IR_TY_F64;
+            break;
+        case WF_IR_OP_FMA:
+            s->nops = 3u;
+            s->res_ty = WF_IR_TY_F64;
+            s->op_ty[0] = WF_IR_TY_F64;
+            s->op_ty[1] = WF_IR_TY_F64;
+            s->op_ty[2] = WF_IR_TY_F64;
+            break;
+        case WF_IR_OP_ICMP:
+            s->nops = 2u;
+            s->res_ty = WF_IR_TY_I1;
+            s->op_ty[0] = WF_IR_TY_I32;
+            s->op_ty[1] = WF_IR_TY_I32;
+            s->imm = WF_IR_ICMP_SLT;
+            break;
+        case WF_IR_OP_FCMP:
+            s->nops = 2u;
+            s->res_ty = WF_IR_TY_I1;
+            s->op_ty[0] = WF_IR_TY_F64;
+            s->op_ty[1] = WF_IR_TY_F64;
+            s->imm = WF_IR_FCMP_OLT;
+            break;
+        case WF_IR_OP_SELECT:
+            s->nops = 3u;
+            s->res_ty = WF_IR_TY_I64;
+            s->op_ty[0] = WF_IR_TY_I1;
+            s->op_ty[1] = WF_IR_TY_I64;
+            s->op_ty[2] = WF_IR_TY_I64;
+            break;
+        case WF_IR_OP_TRUNC:
+            s->nops = 1u;
+            s->res_ty = WF_IR_TY_I32;
+            s->op_ty[0] = WF_IR_TY_I64;
+            break;
+        case WF_IR_OP_ZEXT:
+        case WF_IR_OP_SEXT:
+            s->nops = 1u;
+            s->res_ty = WF_IR_TY_I64;
+            s->op_ty[0] = WF_IR_TY_I32;
+            break;
+        case WF_IR_OP_FPTRUNC:
+            s->nops = 1u;
+            s->res_ty = WF_IR_TY_F32;
+            s->op_ty[0] = WF_IR_TY_F64;
+            break;
+        case WF_IR_OP_FPEXT:
+            s->nops = 1u;
+            s->res_ty = WF_IR_TY_F64;
+            s->op_ty[0] = WF_IR_TY_F32;
+            break;
+        case WF_IR_OP_SITOFP:
+        case WF_IR_OP_UITOFP:
+            s->nops = 1u;
+            s->res_ty = WF_IR_TY_F64;
+            s->op_ty[0] = WF_IR_TY_I32;
+            break;
+        case WF_IR_OP_FPTOSI:
+            s->nops = 1u;
+            s->res_ty = WF_IR_TY_I32;
+            s->op_ty[0] = WF_IR_TY_F64;
+            s->fp_kind = 1u;
+            break;
+        case WF_IR_OP_FPTOUI:
+            s->nops = 1u;
+            s->res_ty = WF_IR_TY_I32;
+            s->op_ty[0] = WF_IR_TY_F64;
+            s->fp_kind = 2u;
+            break;
+        case WF_IR_OP_PTRTOINT:
+            s->nops = 1u;
+            s->res_ty = WF_IR_TY_I64;
+            s->op_ty[0] = WF_IR_TY_PTR;
+            break;
+        case WF_IR_OP_INTTOPTR:
+            s->nops = 1u;
+            s->res_ty = WF_IR_TY_PTR;
+            s->op_ty[0] = WF_IR_TY_I64;
+            break;
+        case WF_IR_OP_BITCAST:
+            s->nops = 1u;
+            s->res_ty = WF_IR_TY_F64;
+            s->op_ty[0] = WF_IR_TY_I64;
+            break;
+        case WF_IR_OP_PTRADD:
+            s->nops = 2u;
+            s->res_ty = WF_IR_TY_PTR;
+            s->op_ty[0] = WF_IR_TY_PTR;
+            s->op_ty[1] = WF_IR_TY_I64;
+            break;
+        case WF_IR_OP_LOAD:
+            s->nops = 1u;
+            s->res_ty = WF_IR_TY_I64;
+            s->op_ty[0] = WF_IR_TY_PTR;
+            s->meta = wf_ir_meta_pack(8u, 0u);
+            s->mem_ptr0 = true;
+            break;
+        case WF_IR_OP_STORE:
+            s->nops = 2u;
+            s->res_ty = WF_IR_TY_VOID;
+            s->op_ty[0] = WF_IR_TY_PTR;
+            s->op_ty[1] = WF_IR_TY_I64;
+            s->meta = wf_ir_meta_pack(8u, 0u);
+            s->mem_ptr0 = true;
+            break;
+        case WF_IR_OP_MEMCPY:
+        case WF_IR_OP_MEMMOVE:
+            s->nops = 3u;
+            s->res_ty = WF_IR_TY_VOID;
+            s->op_ty[0] = WF_IR_TY_PTR;
+            s->op_ty[1] = WF_IR_TY_PTR;
+            s->op_ty[2] = WF_IR_TY_I64;
+            s->small_len = true;
+            s->mem_ptr0 = true;
+            s->mem_ptr1 = true;
+            break;
+        case WF_IR_OP_MEMSET:
+            s->nops = 3u;
+            s->res_ty = WF_IR_TY_VOID;
+            s->op_ty[0] = WF_IR_TY_PTR;
+            s->op_ty[1] = WF_IR_TY_I32;
+            s->op_ty[2] = WF_IR_TY_I64;
+            s->small_len = true;
+            s->mem_ptr0 = true;
+            break;
+        case WF_IR_OP_AGG_LOAD:
+            s->nops = 1u;
+            s->res_ty = WF_IR_TY_AGG;
+            s->op_ty[0] = WF_IR_TY_PTR;
+            s->imm = wf_ir_aux_pack(16u, 0u);
+            s->meta = wf_ir_meta_pack(8u, 0u);
+            s->mem_ptr0 = true;
+            break;
+        case WF_IR_OP_AGG_STORE:
+            s->nops = 2u;
+            s->res_ty = WF_IR_TY_VOID;
+            s->op_ty[0] = WF_IR_TY_PTR;
+            s->op_ty[1] = WF_IR_TY_AGG;
+            s->imm = wf_ir_aux_pack(16u, 0u);
+            s->meta = wf_ir_meta_pack(8u, 0u);
+            s->mem_ptr0 = true;
+            break;
+        case WF_IR_OP_ATOMIC_LOAD:
+            s->nops = 1u;
+            s->res_ty = WF_IR_TY_I64;
+            s->op_ty[0] = WF_IR_TY_PTR;
+            s->flags = wf_ir_pack_mo(WF_IR_MO_SEQ_CST);
+            s->meta = wf_ir_meta_pack(8u, 0u);
+            s->mem_ptr0 = true;
+            break;
+        case WF_IR_OP_ATOMIC_STORE:
+            s->nops = 2u;
+            s->res_ty = WF_IR_TY_VOID;
+            s->op_ty[0] = WF_IR_TY_PTR;
+            s->op_ty[1] = WF_IR_TY_I64;
+            s->flags = wf_ir_pack_mo(WF_IR_MO_SEQ_CST);
+            s->meta = wf_ir_meta_pack(8u, 0u);
+            s->mem_ptr0 = true;
+            break;
+        case WF_IR_OP_ATOMIC_RMW:
+            s->nops = 2u;
+            s->res_ty = WF_IR_TY_I64;
+            s->op_ty[0] = WF_IR_TY_PTR;
+            s->op_ty[1] = WF_IR_TY_I64;
+            s->flags = wf_ir_pack_mo(WF_IR_MO_SEQ_CST);
+            s->imm = WF_IR_RMW_ADD;
+            s->meta = wf_ir_meta_pack(8u, 0u);
+            s->mem_ptr0 = true;
+            break;
+        case WF_IR_OP_ATOMIC_CAS:
+            s->nops = 3u;
+            s->res_ty = WF_IR_TY_I64;
+            s->op_ty[0] = WF_IR_TY_PTR;
+            s->op_ty[1] = WF_IR_TY_I64;
+            s->op_ty[2] = WF_IR_TY_I64;
+            s->flags = wf_ir_pack_mo(WF_IR_MO_SEQ_CST);
+            s->meta = wf_ir_meta_pack(8u, 0u);
+            s->mem_ptr0 = true;
+            break;
+        case WF_IR_OP_LOAD_ALIGNED_PAGE:
+            s->nops = 3u;
+            s->res_ty = WF_IR_TY_V128;
+            s->op_ty[0] = WF_IR_TY_PTR;
+            s->op_ty[1] = WF_IR_TY_I64;
+            s->op_ty[2] = WF_IR_TY_V128;
+            s->imm = wf_ir_aux_pack(16u, 4u);
+            s->mem_ptr0 = true;
+            break;
+        case WF_IR_OP_VBROADCAST:
+            s->nops = 1u;
+            s->res_ty = WF_IR_TY_V128;
+            s->op_ty[0] = WF_IR_TY_I32;
+            break;
+        case WF_IR_OP_VEXTRACT_LANE:
+            s->nops = 1u;
+            s->res_ty = WF_IR_TY_I32;
+            s->op_ty[0] = WF_IR_TY_V128;
+            s->imm = wf_ir_aux_pack(1u, 4u);
+            break;
+        case WF_IR_OP_VINSERT_LANE:
+            s->nops = 2u;
+            s->res_ty = WF_IR_TY_V128;
+            s->op_ty[0] = WF_IR_TY_V128;
+            s->op_ty[1] = WF_IR_TY_I32;
+            s->imm = wf_ir_aux_pack(1u, 4u);
+            break;
+        case WF_IR_OP_X86_UN:
+            s->nops = 1u;
+            s->res_ty = WF_IR_TY_I64;
+            s->op_ty[0] = WF_IR_TY_I64;
+            s->imm = wf_ir_vec_pack(WF_X86_POPCNT, 0u);
+            break;
+        case WF_IR_OP_X86_BIN:
+            s->nops = 2u;
+            s->res_ty = WF_IR_TY_I64;
+            s->op_ty[0] = WF_IR_TY_I64;
+            s->op_ty[1] = WF_IR_TY_I64;
+            s->imm = wf_ir_vec_pack(WF_X86_BZHI, 0u);
+            break;
+        case WF_IR_OP_X86_SYS:
+            s->nops = 1u;
+            s->res_ty = WF_IR_TY_VOID;
+            s->op_ty[0] = WF_IR_TY_PTR;
+            s->imm = wf_ir_vec_pack(WF_X86_SHA256RNDS2, 0u);
+            s->mem_ptr0 = true;
+            s->is_x86_sys = true;
+            break;
+        case WF_IR_OP_VEC_UN:
+            s->nops = 1u;
+            s->res_ty = WF_IR_TY_V128;
+            s->op_ty[0] = WF_IR_TY_V128;
+            s->imm = wf_ir_vec_pack(WF_VEC_PSHUFD, 0x1Bu);
+            break;
+        case WF_IR_OP_VEC_BIN:
+            s->nops = 2u;
+            s->res_ty = WF_IR_TY_V128;
+            s->op_ty[0] = WF_IR_TY_V128;
+            s->op_ty[1] = WF_IR_TY_V128;
+            s->imm = wf_ir_vec_pack(WF_VEC_PSUBD, 0u);
+            break;
+        case WF_IR_OP_VEC_CMP:
+            s->nops = 3u;
+            s->res_ty = WF_IR_TY_K8;
+            s->op_ty[0] = WF_IR_TY_V128;
+            s->op_ty[1] = WF_IR_TY_V128;
+            s->op_ty[2] = WF_IR_TY_K8;
+            s->imm = wf_ir_vec_pack(WF_VEC_CMPI32, 0u);
+            break;
+        case WF_IR_OP_VEC_TER:
+            s->nops = 3u;
+            s->res_ty = WF_IR_TY_V128;
+            s->op_ty[0] = WF_IR_TY_V128;
+            s->op_ty[1] = WF_IR_TY_V128;
+            s->op_ty[2] = WF_IR_TY_K8;
+            s->imm = wf_ir_vec_pack(WF_VEC_BLENDD, 0u);
+            break;
+        case WF_IR_OP_VEC_LOAD:
+            s->nops = 2u;
+            s->res_ty = WF_IR_TY_V128;
+            s->op_ty[0] = WF_IR_TY_PTR;
+            s->op_ty[1] = WF_IR_TY_K8;
+            s->imm = wf_ir_vec_pack(WF_VEC_LOADD, 0u);
+            s->mem_ptr0 = true;
+            break;
+        case WF_IR_OP_VEC_STORE:
+            s->nops = 3u;
+            s->res_ty = WF_IR_TY_VOID;
+            s->op_ty[0] = WF_IR_TY_PTR;
+            s->op_ty[1] = WF_IR_TY_V128;
+            s->op_ty[2] = WF_IR_TY_K8;
+            s->imm = wf_ir_vec_pack(WF_VEC_STORED, 0u);
+            s->mem_ptr0 = true;
+            break;
+        case WF_IR_OP_VEC_GATHER:
+            s->nops = 3u;
+            s->res_ty = WF_IR_TY_V128;
+            s->op_ty[0] = WF_IR_TY_PTR;
+            s->op_ty[1] = WF_IR_TY_V128;
+            s->op_ty[2] = WF_IR_TY_K8;
+            s->imm = wf_ir_vec_pack(WF_VEC_GATHERDD, 0u);
+            s->small_idx1 = true;
+            s->mem_ptr0 = true;
+            break;
+        default:
+            found = false;
+            break;
+    }
+    return found;
+}
+
+static void wf_trait_observe_alu(WfTraitEnv* env, uint8_t op, const WfTraitAluSpec* s, WfTraitObs* obs)
+{
+    uint8_t pat_a[64];
+    uint8_t pat_b[64];
+    uint8_t pat_r1[64];
+    uint8_t pat_ro[64];
+    wf_trait_fill_pat(pat_a, 0x11u);
+    wf_trait_fill_pat(pat_b, 0x77u);
+    wf_trait_fill_pat(pat_r1, 0x33u);
+    wf_trait_fill_pat(pat_ro, 0x99u);
+    if (s->is_x86_sys)
+    {
+        // Keep output region [0..15] identical initially, vary input region [16..47] so read dependence is unambiguous.
+        memcpy(pat_b, pat_a, 16u);
+    }
+    if (op == WF_IR_OP_ATOMIC_CAS)
+    {
+        // Put 1 (sample index 1) in rw0[0..7] and 2 (sample index 3) in rw1[0..7] so exp=1 matches rw0 and misses rw1.
+        uint64_t v0 = 1u;
+        uint64_t v1 = 2u;
+        memcpy(pat_a, &v0, 8u);
+        memcpy(pat_b, &v1, 8u);
+        memcpy(pat_r1, &v1, 8u);
+        memcpy(pat_ro, &v0, 8u);
+    }
+
+    // 1. Build a verified base probe, then enumerate small inputs to observe traps, memory writes, traces, and slot effects.
+    bool saw_ok = false;
+    bool saw_trace = false;
+    bool saw_alloc = false;
+    bool saw_non_idemp = false;
+    uint32_t good_idx[3] = { 0u, 0u, 0u };
+    const uint32_t n0 = s->nops >= 1u ? (s->op_ty[0] == WF_IR_TY_I1 || s->op_ty[0] == WF_IR_TY_PTR ? 2u : 8u) : 1u;
+    const uint32_t n1 = s->nops >= 2u ? (s->op_ty[1] == WF_IR_TY_PTR || s->op_ty[1] == WF_IR_TY_AGG ? 2u : 8u) : 1u;
+    const uint32_t n2 = s->nops >= 3u ? (s->small_len ? 2u : 4u) : 1u;
+
+    // Limit total combinations per op while always covering all edges (0, -1, INT_MIN, NaN, Inf, etc.).
+    for (uint32_t i0 = 0u; i0 < n0; i0 += 1u)
+    {
+        for (uint32_t i1 = 0u; i1 < n1; i1 += 1u)
+        {
+            for (uint32_t i2 = 0u; i2 < n2; i2 += 1u)
+            {
+                if (s->nops == 3u && i0 > 2u && i1 > 2u)
+                {
+                    continue;
+                }
+                wf_trait_probe_begin(env, WF_IR_TY_VOID, false, true);
+                const uint32_t alt0 = wf_trait_emit_iconst(env, WF_IR_TY_I64, UINT64_C(0x1111));
+                const uint32_t alt1 = wf_trait_emit_iconst(env, WF_IR_TY_I64, UINT64_C(0x2222));
+                (void)alt0;
+                (void)alt1;
+                uint32_t ops[3] = { BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE };
+                if (s->nops >= 1u)
+                {
+                    ops[0] = wf_trait_emit_sample(env, s->op_ty[0], i0, false, false, s->fp_kind);
+                }
+                if (s->nops >= 2u)
+                {
+                    // For memcpy/memmove, avoid copying rw0->rw0 on the base case by picking i1^1 when both are ptr.
+                    const uint32_t j1 = (s->mem_ptr0 && s->mem_ptr1) ? (i1 ^ 1u) : i1;
+                    ops[1] = wf_trait_emit_sample(env, s->op_ty[1], j1, s->shift_rhs, s->small_idx1, 0u);
+                }
+                if (s->nops >= 3u)
+                {
+                    ops[2] = wf_trait_emit_sample(env, s->op_ty[2], i2, false, s->small_len, 0u);
+                }
+                const uint32_t tid = wf_trait_emit(env, op, s->res_ty, s->flags, ops[0], ops[1], ops[2], s->imm,
+                                                   s->meta, 0u);
+                (void)wf_trait_emit_ret(env, BUSTER_WF_IR_VAL_NONE);
+                wf_trait_finish_single_bb(env);
+
+                if (!obs->verified)
+                {
+                    obs->verified = wf_trait_verify_current(env, wf_ir_op_names[op]);
+                }
+
+                WfTraitOutcome out;
+                wf_trait_run(env, tid, NULL, 0u, pat_a, pat_r1, pat_ro, &out);
+                if (!out.ok)
+                {
+                    obs->may_trap = true;
+                }
+                else
+                {
+                    if (!saw_ok)
+                    {
+                        saw_ok = true;
+                        good_idx[0] = i0;
+                        good_idx[1] = i1;
+                        good_idx[2] = i2;
+                    }
+                    if (out.trace_count != 0u || out.stdout_len != 0u || out.stderr_len != 0u)
+                    {
+                        saw_trace = true;
+                    }
+                    if (out.obj_delta != 0u)
+                    {
+                        saw_alloc = true;
+                    }
+                    if (memcmp(out.rw0, pat_a, 64u) != 0 || memcmp(out.rw1, pat_r1, 64u) != 0)
+                    {
+                        obs->writes_mem = true;
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Operand slot sensitivity: verify each k < s->nops can change outcome, and each k >= s->nops never does.
+    for (uint32_t k = 0u; k < s->nops; k += 1u)
+    {
+        // Choose a base tuple where slot k is actively exercised (e.g. cond=1 for select op1, cond=0 for select op2,
+        // matching exp=1 for atomic.cas op2, active mask=0x1 for load.aligned_page op2, blend mask=0/15 for vec.ter).
+        uint32_t base_i[3] = { good_idx[0], good_idx[1], good_idx[2] };
+        if (op == WF_IR_OP_FMA)
+        {
+            base_i[0] = 2u;
+            base_i[1] = 3u;
+            base_i[2] = 2u;
+        }
+        else if (op == WF_IR_OP_SELECT)
+        {
+            base_i[0] = (k == 2u) ? 0u : 1u;
+            base_i[1] = 2u;
+            base_i[2] = 3u;
+        }
+        else if (op == WF_IR_OP_ATOMIC_CAS)
+        {
+            base_i[0] = 0u;
+            base_i[1] = 1u;
+            base_i[2] = 3u;
+        }
+        else if (op == WF_IR_OP_LOAD_ALIGNED_PAGE)
+        {
+            base_i[0] = 0u;
+            base_i[1] = (k == 2u) ? 1u : 4u;
+            base_i[2] = 0u;
+        }
+        else if (op == WF_IR_OP_VEC_CMP)
+        {
+            base_i[0] = 0u;
+            base_i[1] = 0u;
+            base_i[2] = 1u;
+        }
+        else if (op == WF_IR_OP_VEC_TER)
+        {
+            base_i[0] = 0u;
+            base_i[1] = 1u;
+            base_i[2] = (k == 0u) ? 0u : 1u;
+        }
+        else if (op == WF_IR_OP_VEC_STORE || op == WF_IR_OP_VEC_GATHER)
+        {
+            base_i[0] = 0u;
+            base_i[1] = 0u;
+            base_i[2] = 1u;
+        }
+        else if (op == WF_IR_OP_MEMCPY || op == WF_IR_OP_MEMMOVE)
+        {
+            base_i[0] = 0u;
+            base_i[1] = 0u;
+            base_i[2] = 0u;
+        }
+        else if (op == WF_IR_OP_MEMSET)
+        {
+            base_i[0] = 0u;
+            base_i[1] = 4u;
+            base_i[2] = 0u;
+        }
+        else if (s->nops == 2u)
+        {
+            base_i[0] = (s->op_ty[0] == WF_IR_TY_PTR) ? 0u : 4u;
+            base_i[1] = (s->op_ty[1] == WF_IR_TY_PTR) ? 1u
+                        : (op == WF_IR_OP_VEC_LOAD)   ? 1u
+                                                      : (s->shift_rhs || op == WF_IR_OP_FCMP ? 2u : 3u);
+        }
+
+        const uint32_t lim = k == 0u ? n0 : k == 1u ? n1 : n2;
+        WfTraitOutcome first;
+        bool have_first = false;
+        for (uint32_t v = 0u; v < lim; v += 1u)
+        {
+            uint32_t cur_i[3] = { base_i[0], base_i[1], base_i[2] };
+            cur_i[k] = v;
+            wf_trait_probe_begin(env, WF_IR_TY_VOID, false, true);
+            uint32_t ops[3] = { BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE };
+            if (s->nops >= 1u)
+            {
+                ops[0] = wf_trait_emit_sample(env, s->op_ty[0], cur_i[0], false, false, s->fp_kind);
+            }
+            if (s->nops >= 2u)
+            {
+                const uint32_t j1 = (s->mem_ptr0 && s->mem_ptr1) ? (cur_i[1] ^ 1u) : cur_i[1];
+                ops[1] = wf_trait_emit_sample(env, s->op_ty[1], j1, s->shift_rhs, s->small_idx1, 0u);
+            }
+            if (s->nops >= 3u)
+            {
+                ops[2] = wf_trait_emit_sample(env, s->op_ty[2], cur_i[2], false, s->small_len, 0u);
+            }
+            const uint32_t tid = wf_trait_emit(env, op, s->res_ty, s->flags, ops[0], ops[1], ops[2], s->imm, s->meta, 0u);
+            (void)wf_trait_emit_ret(env, BUSTER_WF_IR_VAL_NONE);
+            wf_trait_finish_single_bb(env);
+
+            WfTraitOutcome cur;
+            wf_trait_run(env, tid, NULL, 0u, pat_a, pat_r1, pat_ro, &cur);
+            if (!have_first)
+            {
+                first = cur;
+                have_first = true;
+            }
+            else if (!wf_trait_outcome_eq(&first, &cur))
+            {
+                obs->slot_affects[k] = true;
+            }
+        }
+    }
+    // Probe unused tail slots k in [s->nops .. 2].
+    if (s->nops < 3u)
+    {
+        wf_trait_probe_begin(env, WF_IR_TY_VOID, false, true);
+        const uint32_t alt0 = wf_trait_emit_iconst(env, WF_IR_TY_I64, UINT64_C(0x1111));
+        const uint32_t alt1 = wf_trait_emit_iconst(env, WF_IR_TY_I64, UINT64_C(0x2222));
+        uint32_t ops[3] = { BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE };
+        if (s->nops >= 1u)
+        {
+            ops[0] = wf_trait_emit_sample(env, s->op_ty[0], good_idx[0], false, false, s->fp_kind);
+        }
+        if (s->nops >= 2u)
+        {
+            const uint32_t j1 = (s->mem_ptr0 && s->mem_ptr1) ? (good_idx[1] ^ 1u) : good_idx[1];
+            ops[1] = wf_trait_emit_sample(env, s->op_ty[1], j1, s->shift_rhs, s->small_idx1, 0u);
+        }
+        const uint32_t tid = wf_trait_emit(env, op, s->res_ty, s->flags, ops[0], ops[1], ops[2], s->imm, s->meta, 0u);
+        (void)wf_trait_emit_ret(env, BUSTER_WF_IR_VAL_NONE);
+        wf_trait_finish_single_bb(env);
+        wf_trait_probe_tail_slots(env, tid, s->nops, alt0, alt1, NULL, 0u, pat_a, pat_r1, pat_ro, obs);
+    }
+
+    // 3. Memory-read detection: run with pat_a vs pat_b in memory (same SSA inputs) and compare result/dst/trace.
+    {
+        wf_trait_probe_begin(env, WF_IR_TY_VOID, false, true);
+        uint32_t ops[3] = { BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE };
+        if (s->nops >= 1u)
+        {
+            const uint32_t i0 = (s->mem_ptr0 && s->mem_ptr1) ? 1u : (s->mem_ptr0 ? 0u : good_idx[0]);
+            ops[0] = wf_trait_emit_sample(env, s->op_ty[0], i0, false, false, s->fp_kind);
+        }
+        if (s->nops >= 2u)
+        {
+            const uint32_t i1 = s->mem_ptr1 ? 0u
+                                : (op == WF_IR_OP_LOAD_ALIGNED_PAGE ? 4u
+                                   : op == WF_IR_OP_VEC_LOAD        ? 1u
+                                                                    : good_idx[1]);
+            ops[1] = wf_trait_emit_sample(env, s->op_ty[1], i1, s->shift_rhs, s->small_idx1, 0u);
+        }
+        if (s->nops >= 3u)
+        {
+            const uint32_t i2 = (op == WF_IR_OP_VEC_STORE || op == WF_IR_OP_VEC_GATHER) ? 1u : good_idx[2];
+            ops[2] = wf_trait_emit_sample(env, s->op_ty[2], i2, false, s->small_len, 0u);
+        }
+        const uint32_t tid = wf_trait_emit(env, op, s->res_ty, s->flags, ops[0], ops[1], ops[2], s->imm, s->meta, 0u);
+        (void)wf_trait_emit_ret(env, BUSTER_WF_IR_VAL_NONE);
+        wf_trait_finish_single_bb(env);
+
+        WfTraitOutcome oa;
+        WfTraitOutcome ob;
+        wf_trait_run(env, tid, NULL, 0u, pat_a, pat_r1, pat_ro, &oa);
+        wf_trait_run(env, tid, NULL, 0u, pat_b, pat_r1, pat_ro, &ob);
+        const bool val_diff = oa.ok != ob.ok || oa.err != ob.err || oa.trace_count != ob.trace_count ||
+                              memcmp(oa.trace_v0, ob.trace_v0, sizeof(oa.trace_v0)) != 0 ||
+                              !wf_trait_val_eq(oa.val_ty, oa.agg_size, oa.val_bytes, oa.val_sh, ob.val_bytes, ob.val_sh);
+        const bool dst1_diff = memcmp(oa.rw1, ob.rw1, 64u) != 0;
+        const uint32_t wr_len = op == WF_IR_OP_STORE || op == WF_IR_OP_ATOMIC_STORE               ? 8u
+                                : op == WF_IR_OP_MEMSET                                           ? 4u
+                                : op == WF_IR_OP_AGG_STORE || op == WF_IR_OP_VEC_STORE || s->is_x86_sys ? 16u
+                                                                                                        : 0u;
+        const bool wr_out_diff = wr_len != 0u && memcmp(oa.rw0, ob.rw0, wr_len) != 0;
+        if (val_diff || dst1_diff || wr_out_diff)
+        {
+            obs->reads_mem = true;
+        }
+    }
+    // Also verify RODATA write trap for direct-pointer ops (op0 == &g_ro0).
+    if (s->mem_ptr0)
+    {
+        wf_trait_probe_begin(env, WF_IR_TY_VOID, false, true);
+        uint32_t ops[3] = { BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE };
+        ops[0] = wf_trait_emit_symaddr(env, env->sym_ro0);
+        if (s->nops >= 2u)
+        {
+            const uint32_t r1 = (op == WF_IR_OP_ATOMIC_CAS || op == WF_IR_OP_VEC_LOAD) ? 1u : 0u;
+            ops[1] = wf_trait_emit_sample(env, s->op_ty[1], r1, s->shift_rhs, s->small_idx1, 0u);
+        }
+        if (s->nops >= 3u)
+        {
+            const uint32_t r2 = op == WF_IR_OP_ATOMIC_CAS                                ? 3u
+                                : (op == WF_IR_OP_VEC_STORE || op == WF_IR_OP_VEC_GATHER) ? 1u
+                                                                                          : 0u;
+            ops[2] = wf_trait_emit_sample(env, s->op_ty[2], r2, false, s->small_len, 0u);
+        }
+        const uint32_t tid = wf_trait_emit(env, op, s->res_ty, s->flags, ops[0], ops[1], ops[2], s->imm, s->meta, 0u);
+        (void)wf_trait_emit_ret(env, BUSTER_WF_IR_VAL_NONE);
+        wf_trait_finish_single_bb(env);
+
+        WfTraitOutcome oro;
+        wf_trait_run(env, tid, NULL, 0u, pat_a, pat_r1, pat_ro, &oro);
+        if (!oro.ok && oro.err == WF_INTERP_ERR_RO_WRITE)
+        {
+            obs->writes_mem = true;
+        }
+    }
+
+    // 4. Back-to-back idempotency check for purity.
+    if (saw_ok && !obs->reads_mem && !obs->writes_mem && !saw_trace && !saw_alloc)
+    {
+        wf_trait_probe_begin(env, WF_IR_TY_VOID, false, true);
+        uint32_t ops[3] = { BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE };
+        if (s->nops >= 1u)
+        {
+            ops[0] = wf_trait_emit_sample(env, s->op_ty[0], good_idx[0], false, false, s->fp_kind);
+        }
+        if (s->nops >= 2u)
+        {
+            ops[1] = wf_trait_emit_sample(env, s->op_ty[1], good_idx[1], s->shift_rhs, s->small_idx1, 0u);
+        }
+        if (s->nops >= 3u)
+        {
+            ops[2] = wf_trait_emit_sample(env, s->op_ty[2], good_idx[2], false, s->small_len, 0u);
+        }
+        const uint32_t t0 = wf_trait_emit(env, op, s->res_ty, s->flags, ops[0], ops[1], ops[2], s->imm, s->meta, 0u);
+        const uint32_t t1 = wf_trait_emit(env, op, s->res_ty, s->flags, ops[0], ops[1], ops[2], s->imm, s->meta, 0u);
+        (void)wf_trait_emit_ret(env, BUSTER_WF_IR_VAL_NONE);
+        wf_trait_finish_single_bb(env);
+
+        WfTraitOutcome o;
+        wf_trait_run(env, t0, NULL, 0u, pat_a, pat_r1, pat_ro, &o);
+        const WfInterpVal* const v0 = &env->st.val_stack[t0];
+        const WfInterpVal* const v1 = &env->st.val_stack[t1];
+        if (!o.ok || o.obj_delta != 0u ||
+            !wf_trait_val_eq(v0->ty, v0->agg_size, v0->v.bytes, v0->sh, v1->v.bytes, v1->sh))
+        {
+            saw_non_idemp = true;
+        }
+    }
+    obs->pure = !obs->reads_mem && !obs->writes_mem && !saw_trace && !saw_alloc && !saw_non_idemp;
+
+    // 5. Commutativity check: only possible when 2 operands share a symmetric type, and op(a, b) == op(b, a) for all pairs.
+    if (s->nops == 2u && s->op_ty[0] == s->op_ty[1])
+    {
+        bool all_comm = true;
+        for (uint32_t i0 = 0u; i0 < n0 && all_comm; i0 += 1u)
+        {
+            for (uint32_t i1 = i0 + 1u; i1 < n1 && all_comm; i1 += 1u)
+            {
+                wf_trait_probe_begin(env, WF_IR_TY_VOID, false, true);
+                const uint32_t va = wf_trait_emit_sample(env, s->op_ty[0], i0, s->shift_rhs, false, s->fp_kind);
+                const uint32_t vb = wf_trait_emit_sample(env, s->op_ty[1], i1, s->shift_rhs, false, s->fp_kind);
+                const uint32_t tid = wf_trait_emit(env, op, s->res_ty, s->flags, va, vb, BUSTER_WF_IR_VAL_NONE, s->imm,
+                                                   s->meta, 0u);
+                (void)wf_trait_emit_ret(env, BUSTER_WF_IR_VAL_NONE);
+                wf_trait_finish_single_bb(env);
+
+                WfTraitOutcome oab;
+                wf_trait_run(env, tid, NULL, 0u, pat_a, pat_r1, pat_ro, &oab);
+                env->mod.funcs[env->probe_fi].insts[tid].op0 = vb;
+                env->mod.funcs[env->probe_fi].insts[tid].op1 = va;
+                WfTraitOutcome oba;
+                wf_trait_run(env, tid, NULL, 0u, pat_a, pat_r1, pat_ro, &oba);
+                if (!wf_trait_outcome_eq(&oab, &oba))
+                {
+                    all_comm = false;
+                }
+            }
+        }
+        obs->commutative = all_comm;
+    }
+    obs->observed = true;
+}
+
+static void wf_trait_observe_special(WfTraitEnv* env, uint8_t op, WfTraitObs* obs)
+{
+    uint8_t pat_a[64];
+    uint8_t pat_b[64];
+    uint8_t pat_r1[64];
+    uint8_t pat_ro[64];
+    wf_trait_fill_pat(pat_a, 0x11u);
+    wf_trait_fill_pat(pat_b, 0x77u);
+    wf_trait_fill_pat(pat_r1, 0x33u);
+    wf_trait_fill_pat(pat_ro, 0x99u);
+
+    if (op == WF_IR_OP_INVALID || op == WF_IR_OP_SSA_READ)
+    {
+        wf_trait_probe_begin(env, WF_IR_TY_VOID, false, true);
+        const uint32_t tid = wf_trait_emit(env, op, WF_IR_TY_VOID, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                           BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+        (void)wf_trait_emit_ret(env, BUSTER_WF_IR_VAL_NONE);
+        wf_trait_finish_single_bb(env);
+        WfTraitOutcome o;
+        wf_trait_run(env, tid, NULL, 0u, pat_a, pat_r1, pat_ro, &o);
+        obs->invalid_ir = !o.ok && o.err == WF_INTERP_ERR_INVALID_IR;
+        obs->verified = true;
+        obs->observed = true;
+    }
+    else if (op == WF_IR_OP_NOP || op == WF_IR_OP_ICONST || op == WF_IR_OP_FCONST || op == WF_IR_OP_SYMADDR ||
+             op == WF_IR_OP_BLOCKADDR || op == WF_IR_OP_UNDEF || op == WF_IR_OP_FENCE || op == WF_IR_OP_INLINE_ASM ||
+             op == WF_IR_OP_X86_NUL)
+    {
+        const uint8_t rty = op == WF_IR_OP_ICONST || op == WF_IR_OP_X86_NUL ? WF_IR_TY_I64
+                            : op == WF_IR_OP_FCONST ? WF_IR_TY_F64
+                            : op == WF_IR_OP_SYMADDR || op == WF_IR_OP_BLOCKADDR ? WF_IR_TY_PTR
+                            : op == WF_IR_OP_UNDEF ? WF_IR_TY_I64
+                                                   : WF_IR_TY_VOID;
+        const uint16_t fl = op == WF_IR_OP_FENCE ? wf_ir_pack_mo(WF_IR_MO_SEQ_CST)
+                            : op == WF_IR_OP_INLINE_ASM ? BUSTER_WF_IR_F_VOLATILE
+                                                        : 0u;
+        const uint64_t imm = op == WF_IR_OP_ICONST ? UINT64_C(42)
+                             : op == WF_IR_OP_FCONST ? UINT64_C(0x3FF0000000000000)
+                             : op == WF_IR_OP_SYMADDR ? wf_ir_aux_pack(env->sym_rw0, 0u)
+                             : op == WF_IR_OP_BLOCKADDR ? wf_ir_aux_pack(1u, 0u)
+                             : op == WF_IR_OP_X86_NUL ? (uint64_t)WF_X86_FS0
+                                                      : 0u;
+        wf_trait_probe_begin(env, WF_IR_TY_VOID, false, true);
+        WfOptFunc* const fn = &env->mod.funcs[env->probe_fi];
+        const uint32_t alt0 = wf_trait_emit_iconst(env, WF_IR_TY_I64, UINT64_C(0x1111));
+        const uint32_t alt1 = wf_trait_emit_iconst(env, WF_IR_TY_I64, UINT64_C(0x2222));
+        const uint32_t tid = wf_trait_emit(env, op, rty, fl, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                           BUSTER_WF_IR_VAL_NONE, imm, 0u, 0u);
+        const uint32_t tid2 = wf_trait_emit(env, op, rty, fl, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                            BUSTER_WF_IR_VAL_NONE, imm, 0u, 0u);
+        if (op == WF_IR_OP_BLOCKADDR)
+        {
+            (void)wf_trait_emit(env, WF_IR_OP_BR, WF_IR_TY_VOID, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(1u, 0u), 0u, 0u);
+            fn->blocks[0].inst_off = 0u;
+            fn->blocks[0].inst_count = fn->inst_count;
+            fn->blocks[0].succ_off = 0u;
+            fn->blocks[0].succ_count = 1u;
+            fn->succs[0] = 1u;
+            fn->succ_count = 1u;
+            fn->blocks[1].inst_off = fn->inst_count;
+            (void)wf_trait_emit_ret(env, BUSTER_WF_IR_VAL_NONE);
+            fn->blocks[1].inst_count = 1u;
+            fn->blocks[1].pred_off = 0u;
+            fn->blocks[1].pred_count = 1u;
+            fn->blocks[1].flags = BUSTER_WF_BB_ADDR_TAKEN;
+            fn->preds[0] = 0u;
+            fn->pred_count = 1u;
+            fn->block_count = 2u;
+            fn->flags |= BUSTER_WF_IR_FN_HAS_ADDR_TAKEN_BB;
+        }
+        else
+        {
+            (void)wf_trait_emit_ret(env, BUSTER_WF_IR_VAL_NONE);
+            wf_trait_finish_single_bb(env);
+        }
+        obs->verified = wf_trait_verify_current(env, wf_ir_op_names[op]);
+        WfTraitOutcome oa;
+        WfTraitOutcome ob;
+        wf_trait_run(env, tid, NULL, 0u, pat_a, pat_r1, pat_ro, &oa);
+        const WfInterpVal v0 = env->st.val_stack[tid];
+        const WfInterpVal v1 = env->st.val_stack[tid2];
+        wf_trait_run(env, tid, NULL, 0u, pat_b, pat_r1, pat_ro, &ob);
+        obs->may_trap = !oa.ok;
+        obs->writes_mem = memcmp(oa.rw0, pat_a, 64u) != 0 || memcmp(oa.rw1, pat_r1, 64u) != 0;
+        obs->reads_mem = !wf_trait_val_eq(oa.val_ty, oa.agg_size, oa.val_bytes, oa.val_sh, ob.val_bytes, ob.val_sh) ||
+                         oa.trace_count != ob.trace_count;
+        const bool idemp = wf_trait_val_eq(v0.ty, v0.agg_size, v0.v.bytes, v0.sh, v1.v.bytes, v1.sh);
+        obs->pure = oa.ok && oa.trace_count == 0u && oa.obj_delta == 0u && !obs->reads_mem && !obs->writes_mem && idemp;
+        wf_trait_probe_tail_slots(env, tid, 0u, alt0, alt1, NULL, 0u, pat_a, pat_r1, pat_ro, obs);
+        if (op == WF_IR_OP_X86_NUL)
+        {
+            // Qualify x86.nul's WF_IR_TR_VOLATILE contract (#6400): wf_opt_interp computes the exact same %fs:0 value
+            // with zero trace events regardless of BUSTER_WF_IR_F_VOLATILE (volatile here is a verifier flag-legality
+            // and B2 root-retention contract, not an interpreter trace side effect). Confirm the verifier accepts the
+            // volatile flag on x86.nul and rejects it on a non-volatile opcode (iconst).
+            fn->insts[tid].flags = BUSTER_WF_IR_F_VOLATILE;
+            fn->insts[tid2].flags = BUSTER_WF_IR_F_VOLATILE;
+            const bool vol_ok = wf_trait_verify_current(env, "x86.nul.volatile");
+            WfTraitOutcome ov;
+            wf_trait_run(env, tid, NULL, 0u, pat_a, pat_r1, pat_ro, &ov);
+            fn->insts[tid].flags = 0u;
+            fn->insts[tid2].flags = 0u;
+            fn->insts[alt0].flags = BUSTER_WF_IR_F_VOLATILE;
+            const WfOptVerifyResult neg_vr = wf_opt_verify_module(&env->vscratch, &env->mod);
+            fn->insts[alt0].flags = 0u;
+            obs->verified = obs->verified && vol_ok;
+            obs->may_trap = obs->may_trap || !ov.ok;
+            obs->volatile_allowed = vol_ok && ov.ok && ov.trace_count == 0u && wf_trait_outcome_eq(&oa, &ov) &&
+                                    !neg_vr.ok && neg_vr.err == WF_VERIFY_ERR_FLAGS;
+        }
+        obs->observed = true;
+    }
+    else if (op == WF_IR_OP_PARAM)
+    {
+        wf_trait_probe_begin(env, WF_IR_TY_VOID, false, true);
+        const uint32_t tid = wf_trait_emit(env, WF_IR_OP_PARAM, WF_IR_TY_I64, 0u, BUSTER_WF_IR_VAL_NONE,
+                                           BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+        (void)wf_trait_emit_ret(env, BUSTER_WF_IR_VAL_NONE);
+        wf_trait_finish_single_bb(env);
+        obs->verified = wf_trait_verify_current(env, "param");
+        WfInterpVal a0 = { 0 };
+        WfInterpVal a1 = { 0 };
+        a0.ty = WF_IR_TY_I64;
+        a0.v.u64 = 10u;
+        a1.ty = WF_IR_TY_I64;
+        a1.v.u64 = 20u;
+        WfTraitOutcome o0;
+        WfTraitOutcome o1;
+        WfTraitOutcome om;
+        wf_trait_run(env, tid, &a0, 1u, pat_a, pat_r1, pat_ro, &o0);
+        wf_trait_run(env, tid, &a1, 1u, pat_a, pat_r1, pat_ro, &o1);
+        wf_trait_run(env, tid, &a0, 1u, pat_b, pat_r1, pat_ro, &om);
+        obs->may_trap = !o0.ok || !o1.ok;
+        obs->writes_mem = memcmp(o0.rw0, pat_a, 64u) != 0;
+        obs->reads_mem = !wf_trait_val_eq(o0.val_ty, 0u, o0.val_bytes, o0.val_sh, om.val_bytes, om.val_sh);
+        // PARAM depends on caller frame entry args even with 0 SSA operands, so it is not pure.
+        obs->frame_dep = !wf_trait_val_eq(o0.val_ty, 0u, o0.val_bytes, o0.val_sh, o1.val_bytes, o1.val_sh);
+        obs->pure = !obs->frame_dep && !obs->reads_mem && !obs->writes_mem;
+        // Probe op0/op1/op2 slots directly in interp.
+        wf_trait_probe_begin(env, WF_IR_TY_VOID, false, true);
+        const uint32_t alt0 = wf_trait_emit_iconst(env, WF_IR_TY_I64, UINT64_C(0x1111));
+        const uint32_t alt1 = wf_trait_emit_iconst(env, WF_IR_TY_I64, UINT64_C(0x2222));
+        const uint32_t pid = wf_trait_emit(env, WF_IR_OP_PARAM, WF_IR_TY_I64, 0u, BUSTER_WF_IR_VAL_NONE,
+                                           BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+        (void)wf_trait_emit_ret(env, BUSTER_WF_IR_VAL_NONE);
+        wf_trait_finish_single_bb(env);
+        wf_trait_probe_tail_slots(env, pid, 0u, alt0, alt1, &a0, 1u, pat_a, pat_r1, pat_ro, obs);
+        obs->observed = true;
+    }
+    else if (op == WF_IR_OP_ALLOCA)
+    {
+        // Static alloca (op0 == VAL_NONE): check allocation side effect & non-idempotency (two allocas give p0 != p1).
+        wf_trait_probe_begin(env, WF_IR_TY_VOID, false, true);
+        const uint32_t alt0 = wf_trait_emit_iconst(env, WF_IR_TY_I64, UINT64_C(8));
+        const uint32_t alt1 = wf_trait_emit_iconst(env, WF_IR_TY_I64, UINT64_C(16));
+        const uint32_t a0 = wf_trait_emit(env, WF_IR_OP_ALLOCA, WF_IR_TY_PTR, 0u, BUSTER_WF_IR_VAL_NONE,
+                                          BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(16u, 8u), 0u, 0u);
+        const uint32_t a1 = wf_trait_emit(env, WF_IR_OP_ALLOCA, WF_IR_TY_PTR, 0u, BUSTER_WF_IR_VAL_NONE,
+                                          BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(16u, 8u), 0u, 0u);
+        (void)wf_trait_emit_ret(env, BUSTER_WF_IR_VAL_NONE);
+        wf_trait_finish_single_bb(env);
+        obs->verified = wf_trait_verify_current(env, "alloca");
+        WfTraitOutcome o;
+        wf_trait_run(env, a0, NULL, 0u, pat_a, pat_r1, pat_ro, &o);
+        const bool distinct = env->st.val_stack[a0].v.u64 != env->st.val_stack[a1].v.u64;
+        obs->slot_optional0 = o.ok;
+        obs->may_trap = !o.ok;
+        obs->writes_mem = memcmp(o.rw0, pat_a, 64u) != 0;
+        obs->pure = o.obj_delta == 0u && !distinct;
+        wf_trait_probe_tail_slots(env, a0, 1u, alt0, alt1, NULL, 0u, pat_a, pat_r1, pat_ro, obs);
+        // Dynamic alloca (op0 = 8 vs 16): accessing byte [8..15] traps OOB for size=8 and succeeds for size=16.
+        wf_trait_probe_begin(env, WF_IR_TY_VOID, false, true);
+        const uint32_t sz8 = wf_trait_emit_iconst(env, WF_IR_TY_I64, 8u);
+        const uint32_t sz16 = wf_trait_emit_iconst(env, WF_IR_TY_I64, 16u);
+        const uint32_t da = wf_trait_emit(env, WF_IR_OP_ALLOCA, WF_IR_TY_PTR, 0u, sz8, BUSTER_WF_IR_VAL_NONE,
+                                          BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(0u, 8u), 0u, 0u);
+        const uint32_t p8 = wf_trait_emit(env, WF_IR_OP_PTRADD, WF_IR_TY_PTR, 0u, da, sz8, BUSTER_WF_IR_VAL_NONE, 0u,
+                                          0u, 0u);
+        (void)wf_trait_emit(env, WF_IR_OP_STORE, WF_IR_TY_VOID, 0u, p8, sz8, BUSTER_WF_IR_VAL_NONE, 0u,
+                            wf_ir_meta_pack(8u, 0u), 0u);
+        (void)wf_trait_emit_ret(env, BUSTER_WF_IR_VAL_NONE);
+        wf_trait_finish_single_bb(env);
+        WfTraitOutcome d8;
+        WfTraitOutcome d16;
+        wf_trait_run(env, da, NULL, 0u, pat_a, pat_r1, pat_ro, &d8);
+        env->mod.funcs[env->probe_fi].insts[da].op0 = sz16;
+        wf_trait_run(env, da, NULL, 0u, pat_a, pat_r1, pat_ro, &d16);
+        obs->slot_affects[0] = !d8.ok && d8.err == WF_INTERP_ERR_OOB && d16.ok;
+        obs->observed = true;
+    }
+    else if (op == WF_IR_OP_PHI2 || op == WF_IR_OP_PHI)
+    {
+        wf_trait_probe_begin(env, WF_IR_TY_VOID, false, true);
+        WfOptFunc* const fn = &env->mod.funcs[env->probe_fi];
+        // bb0: param 0, cmp == 0, cond_br bb1#0, bb2#0
+        const uint32_t p0 = wf_trait_emit(env, WF_IR_OP_PARAM, WF_IR_TY_I64, 0u, BUSTER_WF_IR_VAL_NONE,
+                                          BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+        const uint32_t z = wf_trait_emit_iconst(env, WF_IR_TY_I64, 0u);
+        const uint32_t alt0 = wf_trait_emit_iconst(env, WF_IR_TY_I64, UINT64_C(111));
+        const uint32_t alt1 = wf_trait_emit_iconst(env, WF_IR_TY_I64, UINT64_C(222));
+        const uint32_t cmp = wf_trait_emit(env, WF_IR_OP_ICMP, WF_IR_TY_I1, 0u, p0, z, BUSTER_WF_IR_VAL_NONE,
+                                           WF_IR_ICMP_EQ, 0u, 0u);
+        (void)wf_trait_emit(env, WF_IR_OP_COND_BR, WF_IR_TY_VOID, 0u, cmp, 1u, 2u, wf_ir_aux_pack(0u, 0u), 0u, 0u);
+        fn->blocks[0].inst_off = 0u;
+        fn->blocks[0].inst_count = fn->inst_count;
+        fn->blocks[0].succ_off = 0u;
+        fn->blocks[0].succ_count = 2u;
+        fn->succs[0] = 1u;
+        fn->succs[1] = 2u;
+        // bb1: br bb3#0
+        fn->blocks[1].inst_off = fn->inst_count;
+        (void)wf_trait_emit(env, WF_IR_OP_BR, WF_IR_TY_VOID, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                            BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(3u, 0u), 0u, 0u);
+        fn->blocks[1].inst_count = 1u;
+        fn->blocks[1].pred_off = 0u;
+        fn->blocks[1].pred_count = 1u;
+        fn->preds[0] = 0u;
+        fn->blocks[1].succ_off = 2u;
+        fn->blocks[1].succ_count = 1u;
+        fn->succs[2] = 3u;
+        // bb2: br bb3#1
+        fn->blocks[2].inst_off = fn->inst_count;
+        (void)wf_trait_emit(env, WF_IR_OP_BR, WF_IR_TY_VOID, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                            BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(3u, 1u), 0u, 0u);
+        fn->blocks[2].inst_count = 1u;
+        fn->blocks[2].pred_off = 1u;
+        fn->blocks[2].pred_count = 1u;
+        fn->preds[1] = 0u;
+        fn->blocks[2].succ_off = 3u;
+        fn->blocks[2].succ_count = 1u;
+        fn->succs[3] = 3u;
+        // bb3: phi2/phi, ret
+        fn->blocks[3].inst_off = fn->inst_count;
+        fn->blocks[3].phi_count = 1u;
+        uint32_t phi_id = 0u;
+        if (op == WF_IR_OP_PHI2)
+        {
+            phi_id = wf_trait_emit(env, WF_IR_OP_PHI2, WF_IR_TY_I64, 0u, alt0, alt1, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+        }
+        else
+        {
+            fn->phi_args[0] = alt0;
+            fn->phi_args[1] = alt1;
+            fn->phi_arg_count = 2u;
+            phi_id = wf_trait_emit(env, WF_IR_OP_PHI, WF_IR_TY_I64, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                   BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(0u, 2u), 0u, 0u);
+        }
+        (void)wf_trait_emit_ret(env, BUSTER_WF_IR_VAL_NONE);
+        fn->blocks[3].inst_count = 2u;
+        fn->blocks[3].pred_off = 2u;
+        fn->blocks[3].pred_count = 2u;
+        fn->preds[2] = 1u;
+        fn->preds[3] = 2u;
+        fn->pred_count = 4u;
+        fn->succ_count = 4u;
+        fn->block_count = 4u;
+        obs->verified = wf_trait_verify_current(env, wf_ir_op_names[op]);
+        obs->is_special_uses = true;
+        WfInterpVal a0 = { 0 };
+        WfInterpVal a1 = { 0 };
+        a0.ty = WF_IR_TY_I64;
+        a0.v.u64 = 0u;
+        a1.ty = WF_IR_TY_I64;
+        a1.v.u64 = 1u;
+        WfTraitOutcome o0;
+        WfTraitOutcome o1;
+        WfTraitOutcome om;
+        wf_trait_run(env, phi_id, &a0, 1u, pat_a, pat_r1, pat_ro, &o0);
+        wf_trait_run(env, phi_id, &a1, 1u, pat_a, pat_r1, pat_ro, &o1);
+        wf_trait_run(env, phi_id, &a0, 1u, pat_b, pat_r1, pat_ro, &om);
+        obs->may_trap = !o0.ok || !o1.ok;
+        obs->writes_mem = memcmp(o0.rw0, pat_a, 64u) != 0;
+        obs->reads_mem = !wf_trait_val_eq(o0.val_ty, 0u, o0.val_bytes, o0.val_sh, om.val_bytes, om.val_sh);
+        obs->pure = o0.ok && o1.ok && o0.trace_count == 0u && o0.obj_delta == 0u && !obs->reads_mem && !obs->writes_mem;
+        wf_trait_probe_tail_slots(env, phi_id, op == WF_IR_OP_PHI2 ? 2u : 0u, alt0, alt1, &a0, 1u, pat_a, pat_r1,
+                                  pat_ro, obs);
+        obs->observed = true;
+    }
+    else if (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND)
+    {
+        wf_trait_probe_begin(env, WF_IR_TY_VOID, false, false);
+        WfOptFunc* const fn = &env->mod.funcs[env->probe_fi];
+        const uint32_t arg = wf_trait_emit_iconst(env, WF_IR_TY_I64, 7u);
+        const uint32_t fn_rw = wf_trait_emit_symaddr(env, env->sym_callee_rw);
+        const uint32_t fn_alt = wf_trait_emit_symaddr(env, env->sym_callee_alt);
+        fn->call_args[0] = arg;
+        fn->call_arg_count = 1u;
+        fn->call_site_count = 1u;
+        const uint32_t op0 = op == WF_IR_OP_CALL_IND ? fn_rw : BUSTER_WF_IR_VAL_NONE;
+        const uint32_t alias_id = op == WF_IR_OP_CALL_IND ? 0u : env->sym_callee_rw;
+        const uint32_t tid = wf_trait_emit(env, op, WF_IR_TY_I64, 0u, op0, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                           wf_ir_aux_pack(0u, 1u), 0u, alias_id);
+        (void)wf_trait_emit_ret(env, BUSTER_WF_IR_VAL_NONE);
+        wf_trait_finish_single_bb(env);
+        obs->verified = wf_trait_verify_current(env, wf_ir_op_names[op]);
+        obs->is_special_uses = true;
+        WfTraitOutcome oa;
+        WfTraitOutcome ob;
+        wf_trait_run(env, tid, NULL, 0u, pat_a, pat_r1, pat_ro, &oa);
+        wf_trait_run(env, tid, NULL, 0u, pat_b, pat_r1, pat_ro, &ob);
+        obs->may_trap = !oa.ok || !ob.ok;
+        obs->writes_mem = memcmp(oa.rw0, pat_a, 64u) != 0;
+        obs->reads_mem = !wf_trait_val_eq(oa.val_ty, 0u, oa.val_bytes, oa.val_sh, ob.val_bytes, ob.val_sh);
+        obs->pure = !obs->reads_mem && !obs->writes_mem && oa.trace_count == 0u;
+        if (op == WF_IR_OP_CALL_IND)
+        {
+            fn->insts[tid].op0 = fn_alt;
+            WfTraitOutcome oalt;
+            wf_trait_run(env, tid, NULL, 0u, pat_a, pat_r1, pat_ro, &oalt);
+            obs->slot_affects[0] = !wf_trait_outcome_eq(&oa, &oalt);
+            fn->insts[tid].op0 = fn_rw;
+            wf_trait_probe_tail_slots(env, tid, 1u, fn_rw, fn_alt, NULL, 0u, pat_a, pat_r1, pat_ro, obs);
+        }
+        else
+        {
+            wf_trait_probe_tail_slots(env, tid, 0u, fn_rw, fn_alt, NULL, 0u, pat_a, pat_r1, pat_ro, obs);
+        }
+        obs->observed = true;
+    }
+    else if (op == WF_IR_OP_SYSCALL)
+    {
+        // Linux FUTEX (202) WAKE_OP_PRIVATE (5 | 128) with FUTEX_OP_ADD 1 on uaddr2 (&g_rw0): reads &g_rw0,
+        // increments its first 32-bit word, writes it back, and emits WF_TRACE_SYSCALL.
+        wf_trait_probe_begin(env, WF_IR_TY_VOID, false, false);
+        WfOptFunc* const fn = &env->mod.funcs[env->probe_fi];
+        const uint32_t s_num = wf_trait_emit_iconst(env, WF_IR_TY_I64, UINT64_C(202));
+        const uint32_t p_u1 = wf_trait_emit_symaddr(env, env->sym_rw1);
+        const uint32_t a_u1 = wf_trait_emit(env, WF_IR_OP_PTRTOINT, WF_IR_TY_I64, 0u, p_u1, BUSTER_WF_IR_VAL_NONE,
+                                            BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+        const uint32_t s_op = wf_trait_emit_iconst(env, WF_IR_TY_I64, UINT64_C(5 | 128));
+        const uint32_t s_z = wf_trait_emit_iconst(env, WF_IR_TY_I64, UINT64_C(0));
+        const uint32_t p_u2 = wf_trait_emit_symaddr(env, env->sym_rw0);
+        const uint32_t a_u2 = wf_trait_emit(env, WF_IR_OP_PTRTOINT, WF_IR_TY_I64, 0u, p_u2, BUSTER_WF_IR_VAL_NONE,
+                                            BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+        const uint32_t p_ro = wf_trait_emit_symaddr(env, env->sym_ro0);
+        const uint32_t a_ro = wf_trait_emit(env, WF_IR_OP_PTRTOINT, WF_IR_TY_I64, 0u, p_ro, BUSTER_WF_IR_VAL_NONE,
+                                            BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+        const uint32_t s_val3 = wf_trait_emit_iconst(env, WF_IR_TY_I64, (UINT64_C(1) << 28) | (UINT64_C(1) << 12));
+        fn->call_args[0] = s_num;
+        fn->call_args[1] = a_u1;
+        fn->call_args[2] = s_op;
+        fn->call_args[3] = s_z;
+        fn->call_args[4] = s_z;
+        fn->call_args[5] = a_u2;
+        fn->call_args[6] = s_val3;
+        fn->call_arg_count = 7u;
+        fn->call_site_count = 1u;
+        const uint32_t tid = wf_trait_emit(env, WF_IR_OP_SYSCALL, WF_IR_TY_I64, 0u, BUSTER_WF_IR_VAL_NONE,
+                                           BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(0u, 7u), 0u,
+                                           0u);
+        (void)wf_trait_emit_ret(env, BUSTER_WF_IR_VAL_NONE);
+        wf_trait_finish_single_bb(env);
+        obs->verified = wf_trait_verify_current(env, "syscall");
+        obs->is_special_uses = true;
+        WfTraitOutcome oa;
+        WfTraitOutcome ob;
+        wf_trait_run(env, tid, NULL, 0u, pat_a, pat_r1, pat_ro, &oa);
+        wf_trait_run(env, tid, NULL, 0u, pat_b, pat_r1, pat_ro, &ob);
+        uint32_t in_a = 0u;
+        uint32_t in_b = 0u;
+        uint32_t out_a = 0u;
+        uint32_t out_b = 0u;
+        memcpy(&in_a, pat_a, 4u);
+        memcpy(&in_b, pat_b, 4u);
+        memcpy(&out_a, oa.rw0, 4u);
+        memcpy(&out_b, ob.rw0, 4u);
+        const bool tail_ok = memcmp(oa.rw0 + 4u, pat_a + 4u, 60u) == 0 && memcmp(ob.rw0 + 4u, pat_b + 4u, 60u) == 0;
+        // Also confirm writing uaddr2 into RODATA (&g_ro0) traps WF_INTERP_ERR_RO_WRITE.
+        fn->call_args[5] = a_ro;
+        WfTraitOutcome oro;
+        wf_trait_run(env, tid, NULL, 0u, pat_a, pat_r1, pat_ro, &oro);
+        fn->call_args[5] = a_u2;
+        obs->may_trap = !oa.ok || !ob.ok;
+        obs->writes_mem = oa.ok && ob.ok && out_a != in_a && out_b != in_b && tail_ok && !oro.ok &&
+                          oro.err == WF_INTERP_ERR_RO_WRITE;
+        obs->reads_mem = oa.ok && ob.ok && out_a == in_a + 1u && out_b == in_b + 1u && out_a != out_b && tail_ok;
+        obs->pure = !obs->reads_mem && !obs->writes_mem && oa.trace_count == 0u;
+        wf_trait_probe_tail_slots(env, tid, 0u, s_num, s_z, NULL, 0u, pat_a, pat_r1, pat_ro, obs);
+        obs->observed = true;
+    }
+    else if (op == WF_IR_OP_VA_START || op == WF_IR_OP_VA_ARG || op == WF_IR_OP_VA_COPY || op == WF_IR_OP_VA_END)
+    {
+        uint8_t va_a[64];
+        uint8_t va_b[64];
+        uint8_t va_ro[64];
+        wf_trait_fill_va(va_a, 1u);
+        wf_trait_fill_va(va_b, 2u);
+        wf_trait_fill_va(va_ro, 1u);
+        WfInterpVal vargs[3];
+        memset(vargs, 0, sizeof(vargs));
+        for (uint32_t i = 0u; i < 3u; i += 1u)
+        {
+            vargs[i].ty = WF_IR_TY_I64;
+            vargs[i].v.u64 = 100u * (i + 1u);
+        }
+        const uint8_t rty = op == WF_IR_OP_VA_ARG ? WF_IR_TY_I64 : WF_IR_TY_VOID;
+        const uint64_t imm = op == WF_IR_OP_VA_ARG ? wf_ir_aux_pack(8u, 8u) : 0u;
+        wf_trait_probe_begin(env, WF_IR_TY_VOID, true, true);
+        const uint32_t p0 = wf_trait_emit_symaddr(env, env->sym_rw0);
+        const uint32_t p1 = wf_trait_emit_symaddr(env, env->sym_rw1);
+        const uint32_t pro = wf_trait_emit_symaddr(env, env->sym_ro0);
+        const uint32_t op1 = op == WF_IR_OP_VA_COPY ? p1 : BUSTER_WF_IR_VAL_NONE;
+        const uint32_t tid = wf_trait_emit(env, op, rty, 0u, p0, op1, BUSTER_WF_IR_VAL_NONE, imm, 0u, 0u);
+        (void)wf_trait_emit_ret(env, BUSTER_WF_IR_VAL_NONE);
+        wf_trait_finish_single_bb(env);
+        obs->verified = wf_trait_verify_current(env, wf_ir_op_names[op]);
+
+        WfTraitOutcome oa;
+        WfTraitOutcome ob;
+        if (op == WF_IR_OP_VA_COPY)
+        {
+            wf_trait_run(env, tid, vargs, 3u, pat_a, va_a, va_b, &oa);
+            wf_trait_run(env, tid, vargs, 3u, pat_a, va_b, va_b, &ob);
+            obs->writes_mem = memcmp(oa.rw0, pat_a, 64u) != 0;
+            obs->reads_mem = memcmp(oa.rw0, ob.rw0, 64u) != 0;
+            // Probe op0 (dst: p0 vs p1), op1 (src: p1 holding va_a vs pro holding va_b), RODATA write trap, and swap.
+            env->mod.funcs[env->probe_fi].insts[tid].op0 = p1;
+            WfTraitOutcome odst;
+            wf_trait_run(env, tid, vargs, 3u, pat_a, va_a, va_b, &odst);
+            obs->slot_affects[0] = !wf_trait_outcome_eq(&oa, &odst);
+            env->mod.funcs[env->probe_fi].insts[tid].op0 = pro;
+            WfTraitOutcome oro;
+            wf_trait_run(env, tid, vargs, 3u, pat_a, va_a, va_b, &oro);
+            if (!oro.ok && oro.err == WF_INTERP_ERR_RO_WRITE)
+            {
+                obs->writes_mem = true;
+            }
+            env->mod.funcs[env->probe_fi].insts[tid].op0 = p0;
+            env->mod.funcs[env->probe_fi].insts[tid].op1 = pro;
+            WfTraitOutcome osrc;
+            wf_trait_run(env, tid, vargs, 3u, pat_a, va_a, va_b, &osrc);
+            obs->slot_affects[1] = !wf_trait_outcome_eq(&oa, &osrc);
+            env->mod.funcs[env->probe_fi].insts[tid].op0 = p1;
+            env->mod.funcs[env->probe_fi].insts[tid].op1 = p0;
+            WfTraitOutcome osw;
+            wf_trait_run(env, tid, vargs, 3u, pat_a, va_a, va_b, &osw);
+            obs->commutative = wf_trait_outcome_eq(&oa, &osw);
+            env->mod.funcs[env->probe_fi].insts[tid].op0 = p0;
+            env->mod.funcs[env->probe_fi].insts[tid].op1 = p1;
+            wf_trait_probe_tail_slots(env, tid, 2u, p0, p1, vargs, 3u, pat_a, va_a, va_b, obs);
+        }
+        else
+        {
+            wf_trait_run(env, tid, vargs, 3u, va_a, va_b, va_ro, &oa);
+            wf_trait_run(env, tid, vargs, 3u, va_b, va_b, va_ro, &ob);
+            obs->writes_mem = memcmp(oa.rw0, va_a, 64u) != 0;
+            if (op == WF_IR_OP_VA_ARG)
+            {
+                obs->reads_mem = !wf_trait_val_eq(oa.val_ty, 0u, oa.val_bytes, oa.val_sh, ob.val_bytes, ob.val_sh);
+            }
+            else if (op == WF_IR_OP_VA_START)
+            {
+                // Observe VA_START's implicit frame dependency directly: changing the current frame's fixed
+                // parameter count alters the initialized va_list state written to op0 with identical SSA operands.
+                WfOptFunc* const fn = &env->mod.funcs[env->probe_fi];
+                const uint32_t saved_pc = fn->param_count;
+                fn->param_count = saved_pc == 0u ? 1u : 0u;
+                WfTraitOutcome ofrm;
+                wf_trait_run(env, tid, vargs, 3u, va_a, va_b, va_ro, &ofrm);
+                fn->param_count = saved_pc;
+                obs->frame_dep = oa.ok && ofrm.ok && memcmp(oa.rw0, ofrm.rw0, 64u) != 0;
+            }
+            // Probe op0 (&g_rw0 vs &g_rw1).
+            env->mod.funcs[env->probe_fi].insts[tid].op0 = p1;
+            WfTraitOutcome o1;
+            wf_trait_run(env, tid, vargs, 3u, va_a, va_b, va_ro, &o1);
+            obs->slot_affects[0] = !wf_trait_outcome_eq(&oa, &o1);
+            // Probe RODATA write trap.
+            env->mod.funcs[env->probe_fi].insts[tid].op0 = pro;
+            WfTraitOutcome oro;
+            wf_trait_run(env, tid, vargs, 3u, va_a, va_b, va_ro, &oro);
+            if (!oro.ok && oro.err == WF_INTERP_ERR_RO_WRITE)
+            {
+                obs->writes_mem = true;
+            }
+            env->mod.funcs[env->probe_fi].insts[tid].op0 = p0;
+            wf_trait_probe_tail_slots(env, tid, 1u, p0, p1, vargs, 3u, va_a, va_b, va_ro, obs);
+            // Uninitialized alloca check: VA_END and VA_ARG read va_list (trapping UNDEF_USE); VA_START only writes.
+            wf_trait_probe_begin(env, WF_IR_TY_VOID, true, true);
+            const uint32_t ua = wf_trait_emit(env, WF_IR_OP_ALLOCA, WF_IR_TY_PTR, 0u, BUSTER_WF_IR_VAL_NONE,
+                                              BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(32u, 8u), 0u,
+                                              0u);
+            const uint32_t ut = wf_trait_emit(env, op, rty, 0u, ua, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, imm,
+                                              0u, 0u);
+            (void)wf_trait_emit_ret(env, BUSTER_WF_IR_VAL_NONE);
+            wf_trait_finish_single_bb(env);
+            WfTraitOutcome ou;
+            wf_trait_run(env, ut, vargs, 3u, va_a, va_b, va_ro, &ou);
+            if (!ou.ok && ou.err == WF_INTERP_ERR_UNDEF_USE)
+            {
+                obs->reads_mem = true;
+            }
+        }
+        obs->may_trap = !oa.ok;
+        obs->pure = !obs->reads_mem && !obs->writes_mem && !obs->frame_dep;
+        obs->observed = true;
+    }
+    else if (op == WF_IR_OP_BR || op == WF_IR_OP_COND_BR || op == WF_IR_OP_BR_TABLE || op == WF_IR_OP_INDIRECT_BR ||
+             op == WF_IR_OP_RET || op == WF_IR_OP_UNREACHABLE)
+    {
+        wf_trait_probe_begin(env, WF_IR_TY_I64, false, true);
+        WfOptFunc* const fn = &env->mod.funcs[env->probe_fi];
+        const uint32_t alt0 = wf_trait_emit_iconst(env, WF_IR_TY_I64, 11u);
+        const uint32_t alt1 = wf_trait_emit_iconst(env, WF_IR_TY_I64, 22u);
+        uint32_t tid = 0u;
+        if (op == WF_IR_OP_RET)
+        {
+            tid = wf_trait_emit_ret(env, alt0);
+            wf_trait_finish_single_bb(env);
+            obs->verified = wf_trait_verify_current(env, "ret");
+            WfTraitOutcome o0;
+            WfTraitOutcome o1;
+            wf_trait_run(env, BUSTER_WF_IR_VAL_NONE, NULL, 0u, pat_a, pat_r1, pat_ro, &o0);
+            fn->insts[tid].op0 = alt1;
+            wf_trait_run(env, BUSTER_WF_IR_VAL_NONE, NULL, 0u, pat_a, pat_r1, pat_ro, &o1);
+            obs->slot_affects[0] = o0.ok && o1.ok && o0.ret_u64 != o1.ret_u64;
+            fn->insts[tid].op0 = alt0;
+            wf_trait_probe_tail_slots(env, tid, 1u, alt0, alt1, NULL, 0u, pat_a, pat_r1, pat_ro, obs);
+            // Void ret with op0 = VAL_NONE confirms optional op0.
+            wf_trait_probe_begin(env, WF_IR_TY_VOID, false, true);
+            (void)wf_trait_emit_ret(env, BUSTER_WF_IR_VAL_NONE);
+            wf_trait_finish_single_bb(env);
+            WfTraitOutcome ov;
+            wf_trait_run(env, BUSTER_WF_IR_VAL_NONE, NULL, 0u, pat_a, pat_r1, pat_ro, &ov);
+            obs->slot_optional0 = ov.ok;
+            obs->may_trap = !o0.ok || !ov.ok;
+        }
+        else if (op == WF_IR_OP_UNREACHABLE)
+        {
+            tid = wf_trait_emit(env, WF_IR_OP_UNREACHABLE, WF_IR_TY_VOID, 0u, BUSTER_WF_IR_VAL_NONE,
+                                BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+            wf_trait_finish_single_bb(env);
+            obs->verified = wf_trait_verify_current(env, "unreachable");
+            WfTraitOutcome o;
+            wf_trait_run(env, BUSTER_WF_IR_VAL_NONE, NULL, 0u, pat_a, pat_r1, pat_ro, &o);
+            obs->may_trap = !o.ok && o.err != WF_INTERP_ERR_UNREACHABLE;
+            wf_trait_probe_tail_slots(env, tid, 0u, alt0, alt1, NULL, 0u, pat_a, pat_r1, pat_ro, obs);
+        }
+        else if (op == WF_IR_OP_BR)
+        {
+            tid = wf_trait_emit(env, WF_IR_OP_BR, WF_IR_TY_VOID, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(1u, 0u), 0u, 0u);
+            fn->blocks[0].inst_off = 0u;
+            fn->blocks[0].inst_count = fn->inst_count;
+            fn->blocks[0].succ_off = 0u;
+            fn->blocks[0].succ_count = 1u;
+            fn->succs[0] = 1u;
+            fn->succ_count = 1u;
+            fn->blocks[1].inst_off = fn->inst_count;
+            const uint32_t c1 = wf_trait_emit_iconst(env, WF_IR_TY_I64, 101u);
+            (void)wf_trait_emit_ret(env, c1);
+            fn->blocks[1].inst_count = 2u;
+            fn->blocks[1].pred_off = 0u;
+            fn->blocks[1].pred_count = 1u;
+            fn->preds[0] = 0u;
+            fn->pred_count = 1u;
+            fn->block_count = 2u;
+            obs->verified = wf_trait_verify_current(env, "br");
+            WfTraitOutcome o;
+            wf_trait_run(env, BUSTER_WF_IR_VAL_NONE, NULL, 0u, pat_a, pat_r1, pat_ro, &o);
+            obs->may_trap = !o.ok;
+            wf_trait_probe_tail_slots(env, tid, 0u, alt0, alt1, NULL, 0u, pat_a, pat_r1, pat_ro, obs);
+        }
+        else
+        {
+            // COND_BR, BR_TABLE, INDIRECT_BR: 3-block fanout to bb1 (returns 101) and bb2 (returns 202).
+            uint32_t v0 = 0u;
+            uint32_t v1 = 0u;
+            if (op == WF_IR_OP_COND_BR)
+            {
+                v0 = wf_trait_emit_iconst(env, WF_IR_TY_I1, 0u);
+                v1 = wf_trait_emit_iconst(env, WF_IR_TY_I1, 1u);
+                tid = wf_trait_emit(env, WF_IR_OP_COND_BR, WF_IR_TY_VOID, 0u, v0, 1u, 2u, wf_ir_aux_pack(0u, 0u), 0u,
+                                    0u);
+                obs->is_cfg_op12 = true;
+            }
+            else if (op == WF_IR_OP_BR_TABLE)
+            {
+                v0 = wf_trait_emit_iconst(env, WF_IR_TY_I32, 0u);
+                v1 = wf_trait_emit_iconst(env, WF_IR_TY_I32, 1u);
+                fn->switch_cases[0].value = 0;
+                fn->switch_cases[0].target_bb = 1u;
+                fn->switch_cases[0].edge_ord = 0u;
+                fn->switch_case_count = 1u;
+                tid = wf_trait_emit(env, WF_IR_OP_BR_TABLE, WF_IR_TY_VOID, 0u, v0, 2u, 0u, wf_ir_aux_pack(0u, 1u), 0u,
+                                    0u);
+                obs->is_cfg_op12 = true;
+            }
+            else
+            {
+                v0 = wf_trait_emit(env, WF_IR_OP_BLOCKADDR, WF_IR_TY_PTR, 0u, BUSTER_WF_IR_VAL_NONE,
+                                   BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(1u, 0u), 0u, 0u);
+                v1 = wf_trait_emit(env, WF_IR_OP_BLOCKADDR, WF_IR_TY_PTR, 0u, BUSTER_WF_IR_VAL_NONE,
+                                   BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(2u, 0u), 0u, 0u);
+                fn->ind_targets[0].target_bb = 1u;
+                fn->ind_targets[0].edge_ord = 0u;
+                fn->ind_targets[1].target_bb = 2u;
+                fn->ind_targets[1].edge_ord = 0u;
+                fn->ind_target_count = 2u;
+                tid = wf_trait_emit(env, WF_IR_OP_INDIRECT_BR, WF_IR_TY_VOID, 0u, v0, BUSTER_WF_IR_VAL_NONE,
+                                    BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(0u, 2u), 0u, 0u);
+                fn->flags |= BUSTER_WF_IR_FN_HAS_INDIRECT_BR | BUSTER_WF_IR_FN_HAS_ADDR_TAKEN_BB;
+            }
+            fn->blocks[0].inst_off = 0u;
+            fn->blocks[0].inst_count = fn->inst_count;
+            fn->blocks[0].succ_off = 0u;
+            fn->blocks[0].succ_count = 2u;
+            fn->succs[0] = op == WF_IR_OP_BR_TABLE ? 2u : 1u;
+            fn->succs[1] = op == WF_IR_OP_BR_TABLE ? 1u : 2u;
+            fn->succ_count = 2u;
+            fn->blocks[1].inst_off = fn->inst_count;
+            const uint32_t c1 = wf_trait_emit_iconst(env, WF_IR_TY_I64, 101u);
+            (void)wf_trait_emit_ret(env, c1);
+            fn->blocks[1].inst_count = 2u;
+            fn->blocks[1].pred_off = 0u;
+            fn->blocks[1].pred_count = 1u;
+            fn->blocks[1].flags = op == WF_IR_OP_INDIRECT_BR ? BUSTER_WF_BB_ADDR_TAKEN : 0u;
+            fn->preds[0] = 0u;
+            fn->blocks[2].inst_off = fn->inst_count;
+            const uint32_t c2 = wf_trait_emit_iconst(env, WF_IR_TY_I64, 202u);
+            (void)wf_trait_emit_ret(env, c2);
+            fn->blocks[2].inst_count = 2u;
+            fn->blocks[2].pred_off = 1u;
+            fn->blocks[2].pred_count = 1u;
+            fn->blocks[2].flags = op == WF_IR_OP_INDIRECT_BR ? BUSTER_WF_BB_ADDR_TAKEN : 0u;
+            fn->preds[1] = 0u;
+            fn->pred_count = 2u;
+            fn->block_count = 3u;
+            obs->verified = wf_trait_verify_current(env, wf_ir_op_names[op]);
+            WfTraitOutcome o0;
+            WfTraitOutcome o1;
+            wf_trait_run(env, BUSTER_WF_IR_VAL_NONE, NULL, 0u, pat_a, pat_r1, pat_ro, &o0);
+            fn->insts[tid].op0 = v1;
+            wf_trait_run(env, BUSTER_WF_IR_VAL_NONE, NULL, 0u, pat_a, pat_r1, pat_ro, &o1);
+            obs->may_trap = !o0.ok || !o1.ok;
+            obs->slot_affects[0] = o0.ok && o1.ok && o0.ret_u64 != o1.ret_u64;
+            fn->insts[tid].op0 = v0;
+            if (!obs->is_cfg_op12)
+            {
+                wf_trait_probe_tail_slots(env, tid, 1u, alt0, alt1, NULL, 0u, pat_a, pat_r1, pat_ro, obs);
+            }
+        }
+        // Control-flow terminators are never pure.
+        obs->pure = false;
+        obs->observed = true;
+    }
+    else if (op == WF_IR_OP_VEC_MASK || op == WF_IR_OP_VEC_SCATTER)
+    {
+        // vec.mask must immediately precede vec.scatter (WF_VERIFY_ERR_SCATTER_PAIR).
+        wf_trait_probe_begin(env, WF_IR_TY_VOID, false, true);
+        WfOptFunc* const fn = &env->mod.funcs[env->probe_fi];
+        const uint32_t p0 = wf_trait_emit_symaddr(env, env->sym_rw0);
+        const uint32_t p1 = wf_trait_emit_symaddr(env, env->sym_rw1);
+        const uint32_t pro = wf_trait_emit_symaddr(env, env->sym_ro0);
+        const uint32_t idx0 = wf_trait_emit_sample(env, WF_IR_TY_V128, 0u, false, true, 0u);
+        const uint32_t idx1 = wf_trait_emit_sample(env, WF_IR_TY_V128, 2u, false, true, 0u);
+        const uint32_t d0 = wf_trait_emit_sample(env, WF_IR_TY_V128, 0u, false, false, 0u);
+        const uint32_t d1 = wf_trait_emit_sample(env, WF_IR_TY_V128, 1u, false, false, 0u);
+        const uint32_t m0 = wf_trait_emit_iconst(env, WF_IR_TY_K8, 0u);
+        const uint32_t m15 = wf_trait_emit_iconst(env, WF_IR_TY_K8, 15u);
+        const uint32_t alt0 = wf_trait_emit_iconst(env, WF_IR_TY_I64, UINT64_C(0x1111));
+        const uint32_t alt1 = wf_trait_emit_iconst(env, WF_IR_TY_I64, UINT64_C(0x2222));
+        const uint32_t mid = wf_trait_emit(env, WF_IR_OP_VEC_MASK, WF_IR_TY_VOID, 0u, m15, BUSTER_WF_IR_VAL_NONE,
+                                           BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+        const uint32_t sid = wf_trait_emit(env, WF_IR_OP_VEC_SCATTER, WF_IR_TY_VOID, 0u, p0, idx0, d0,
+                                           wf_ir_vec_pack(WF_VEC_SCATTERDD, 0u), 0u, 0u);
+        (void)wf_trait_emit_ret(env, BUSTER_WF_IR_VAL_NONE);
+        wf_trait_finish_single_bb(env);
+        obs->verified = wf_trait_verify_current(env, wf_ir_op_names[op]);
+
+        if (op == WF_IR_OP_VEC_MASK)
+        {
+            WfTraitOutcome o15;
+            WfTraitOutcome o0a;
+            WfTraitOutcome o0b;
+            wf_trait_run(env, mid, NULL, 0u, pat_a, pat_r1, pat_ro, &o15);
+            fn->insts[mid].op0 = m0;
+            wf_trait_run(env, mid, NULL, 0u, pat_a, pat_r1, pat_ro, &o0a);
+            wf_trait_run(env, mid, NULL, 0u, pat_b, pat_r1, pat_ro, &o0b);
+            obs->may_trap = !o15.ok || !o0a.ok || !o0b.ok;
+            // Varying vec.mask's op0 changes the paired scatter's output despite vec.mask having no SSA result/users,
+            // directly observing both op0 sensitivity and implicit state dependence (!PURE).
+            obs->slot_affects[0] = !wf_trait_outcome_eq(&o15, &o0a);
+            obs->frame_dep = obs->slot_affects[0];
+            obs->writes_mem = memcmp(o0a.rw0, pat_a, 64u) != 0 || memcmp(o0a.rw1, pat_r1, 64u) != 0;
+            obs->reads_mem = o0a.ok != o0b.ok || o0a.err != o0b.err || o0a.trace_count != o0b.trace_count;
+            obs->pure = !obs->reads_mem && !obs->writes_mem && !obs->frame_dep;
+            fn->insts[mid].op0 = m15;
+            wf_trait_probe_tail_slots(env, mid, 1u, alt0, alt1, NULL, 0u, pat_a, pat_r1, pat_ro, obs);
+        }
+        else
+        {
+            WfTraitOutcome oa;
+            WfTraitOutcome ob;
+            wf_trait_run(env, sid, NULL, 0u, pat_a, pat_r1, pat_ro, &oa);
+            wf_trait_run(env, sid, NULL, 0u, pat_b, pat_r1, pat_ro, &ob);
+            obs->may_trap = !oa.ok || !ob.ok;
+            obs->writes_mem = memcmp(oa.rw0, pat_a, 64u) != 0;
+            obs->reads_mem = memcmp(oa.rw0, ob.rw0, 16u) != 0 || oa.ok != ob.ok;
+            // Probe op0 (ptr: p0 vs p1), op1 (indices: idx0 vs idx1), op2 (data: d0 vs d1), and RODATA write trap.
+            fn->insts[sid].op0 = p1;
+            WfTraitOutcome op0_alt;
+            wf_trait_run(env, sid, NULL, 0u, pat_a, pat_r1, pat_ro, &op0_alt);
+            obs->slot_affects[0] = !wf_trait_outcome_eq(&oa, &op0_alt);
+            fn->insts[sid].op0 = pro;
+            WfTraitOutcome oro;
+            wf_trait_run(env, sid, NULL, 0u, pat_a, pat_r1, pat_ro, &oro);
+            if (!oro.ok && oro.err == WF_INTERP_ERR_RO_WRITE)
+            {
+                obs->writes_mem = true;
+            }
+            fn->insts[sid].op0 = p0;
+            fn->insts[sid].op1 = idx1;
+            WfTraitOutcome op1_alt;
+            wf_trait_run(env, sid, NULL, 0u, pat_a, pat_r1, pat_ro, &op1_alt);
+            obs->slot_affects[1] = !wf_trait_outcome_eq(&oa, &op1_alt);
+            fn->insts[sid].op1 = idx0;
+            fn->insts[sid].op2 = d1;
+            WfTraitOutcome op2_alt;
+            wf_trait_run(env, sid, NULL, 0u, pat_a, pat_r1, pat_ro, &op2_alt);
+            obs->slot_affects[2] = !wf_trait_outcome_eq(&oa, &op2_alt);
+            fn->insts[sid].op2 = d0;
+            obs->pure = !obs->reads_mem && !obs->writes_mem;
+        }
+        obs->observed = true;
+    }
+}
+
+// Conservative abstract IR contract traits that intentionally exceed what wf_opt_interp observes on bounded
+// single-threaded, default-FENV inputs:
+//   - FPTOSI / FPTOUI: WF_IR_TR_MAY_TRAP. C17 6.3.1.4p1 makes out-of-range/NaN float-to-int conversion undefined, and
+//     unmasked FP environments or non-x86 targets may trap; under default masked x86-64 FENV (and host-independent
+//     WfReal conversion), valid in-range conversions do not trap in wf_opt_interp.
+//   - VA_START: WF_IR_TR_READS_MEMORY. Binds to the caller's variadic argument frame (System V register-save and
+//     overflow-arg areas in memory); wf_opt_interp tracks varargs via frame metadata, so only WRITES_MEMORY and
+//     implicit frame_dep are directly observed in the interpreter.
+//   - INLINE_ASM: WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY. Empty-template compiler memory barrier; wf_opt_interp
+//     models it as a no-op, so its memory-barrier traits (and resulting !PURE) are an abstract IR contract.
+static uint32_t wf_trait_conservative_mask(uint8_t op)
+{
+    uint32_t mask = 0u;
+    if (op == WF_IR_OP_FPTOSI || op == WF_IR_OP_FPTOUI)
+    {
+        mask = WF_IR_TR_MAY_TRAP;
+    }
+    else if (op == WF_IR_OP_VA_START)
+    {
+        mask = WF_IR_TR_READS_MEMORY;
+    }
+    else if (op == WF_IR_OP_INLINE_ASM)
+    {
+        mask = WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY;
+    }
+    return mask;
+}
+
+// Exhaustive dispatch over enum WfOptIrOp with no default: adding or renaming any opcode row triggers -Wswitch -Werror,
+// and any unhandled opcode leaves obs->observed == false so wf_trait_match fails closed at runtime.
+static void wf_trait_observe_op(WfTraitEnv* env, enum WfOptIrOp op, WfTraitObs* obs)
+{
+    switch (op)
+    {
+        case WF_IR_OP_ADD:
+        case WF_IR_OP_SUB:
+        case WF_IR_OP_MUL:
+        case WF_IR_OP_SDIV:
+        case WF_IR_OP_UDIV:
+        case WF_IR_OP_SREM:
+        case WF_IR_OP_UREM:
+        case WF_IR_OP_AND:
+        case WF_IR_OP_OR:
+        case WF_IR_OP_XOR:
+        case WF_IR_OP_SHL:
+        case WF_IR_OP_LSHR:
+        case WF_IR_OP_ASHR:
+        case WF_IR_OP_NEG:
+        case WF_IR_OP_NOT:
+        case WF_IR_OP_I128_MAKE:
+        case WF_IR_OP_I128_LO:
+        case WF_IR_OP_I128_HI:
+        case WF_IR_OP_FADD:
+        case WF_IR_OP_FSUB:
+        case WF_IR_OP_FMUL:
+        case WF_IR_OP_FDIV:
+        case WF_IR_OP_FNEG:
+        case WF_IR_OP_FMA:
+        case WF_IR_OP_ICMP:
+        case WF_IR_OP_FCMP:
+        case WF_IR_OP_SELECT:
+        case WF_IR_OP_TRUNC:
+        case WF_IR_OP_ZEXT:
+        case WF_IR_OP_SEXT:
+        case WF_IR_OP_FPTRUNC:
+        case WF_IR_OP_FPEXT:
+        case WF_IR_OP_SITOFP:
+        case WF_IR_OP_UITOFP:
+        case WF_IR_OP_FPTOSI:
+        case WF_IR_OP_FPTOUI:
+        case WF_IR_OP_PTRTOINT:
+        case WF_IR_OP_INTTOPTR:
+        case WF_IR_OP_BITCAST:
+        case WF_IR_OP_PTRADD:
+        case WF_IR_OP_LOAD:
+        case WF_IR_OP_STORE:
+        case WF_IR_OP_MEMCPY:
+        case WF_IR_OP_MEMMOVE:
+        case WF_IR_OP_MEMSET:
+        case WF_IR_OP_AGG_LOAD:
+        case WF_IR_OP_AGG_STORE:
+        case WF_IR_OP_ATOMIC_LOAD:
+        case WF_IR_OP_ATOMIC_STORE:
+        case WF_IR_OP_ATOMIC_RMW:
+        case WF_IR_OP_ATOMIC_CAS:
+        case WF_IR_OP_LOAD_ALIGNED_PAGE:
+        case WF_IR_OP_VBROADCAST:
+        case WF_IR_OP_VEXTRACT_LANE:
+        case WF_IR_OP_VINSERT_LANE:
+        case WF_IR_OP_X86_UN:
+        case WF_IR_OP_X86_BIN:
+        case WF_IR_OP_X86_SYS:
+        case WF_IR_OP_VEC_UN:
+        case WF_IR_OP_VEC_BIN:
+        case WF_IR_OP_VEC_CMP:
+        case WF_IR_OP_VEC_TER:
+        case WF_IR_OP_VEC_LOAD:
+        case WF_IR_OP_VEC_STORE:
+        case WF_IR_OP_VEC_GATHER:
+        {
+            WfTraitAluSpec spec;
+            if (wf_trait_get_alu_spec((uint8_t)op, &spec))
+            {
+                wf_trait_observe_alu(env, (uint8_t)op, &spec, obs);
+            }
+            break;
+        }
+        case WF_IR_OP_INVALID:
+        case WF_IR_OP_NOP:
+        case WF_IR_OP_PARAM:
+        case WF_IR_OP_ICONST:
+        case WF_IR_OP_FCONST:
+        case WF_IR_OP_SYMADDR:
+        case WF_IR_OP_BLOCKADDR:
+        case WF_IR_OP_ALLOCA:
+        case WF_IR_OP_UNDEF:
+        case WF_IR_OP_PHI2:
+        case WF_IR_OP_PHI:
+        case WF_IR_OP_FENCE:
+        case WF_IR_OP_CALL:
+        case WF_IR_OP_CALL_IND:
+        case WF_IR_OP_SYSCALL:
+        case WF_IR_OP_INLINE_ASM:
+        case WF_IR_OP_VA_START:
+        case WF_IR_OP_VA_ARG:
+        case WF_IR_OP_VA_COPY:
+        case WF_IR_OP_VA_END:
+        case WF_IR_OP_BR:
+        case WF_IR_OP_COND_BR:
+        case WF_IR_OP_BR_TABLE:
+        case WF_IR_OP_INDIRECT_BR:
+        case WF_IR_OP_RET:
+        case WF_IR_OP_UNREACHABLE:
+        case WF_IR_OP_SSA_READ:
+        case WF_IR_OP_VEC_MASK:
+        case WF_IR_OP_VEC_SCATTER:
+        case WF_IR_OP_X86_NUL:
+            wf_trait_observe_special(env, (uint8_t)op, obs);
+            break;
+        case WF_IR_OP_COUNT:
+            break;
+    }
+}
+
+static bool wf_trait_match(uint8_t op, const WfTraitObs* obs, uint8_t claimed_nops, uint32_t claimed_traits,
+                           bool verbose)
+{
+    bool ok = true;
+    const char* reason = NULL;
+    const uint32_t cons = wf_trait_conservative_mask(op);
+    const bool tr_pure = (claimed_traits & WF_IR_TR_PURE) != 0u;
+    const bool tr_comm = (claimed_traits & WF_IR_TR_COMMUTATIVE) != 0u;
+    const bool tr_trap = (claimed_traits & WF_IR_TR_MAY_TRAP) != 0u;
+    const bool tr_read = (claimed_traits & WF_IR_TR_READS_MEMORY) != 0u;
+    const bool tr_write = (claimed_traits & WF_IR_TR_WRITES_MEMORY) != 0u;
+    const bool tr_use0 = (claimed_traits & WF_IR_TR_B2_USE0_EXTRA) != 0u;
+    const bool tr_spec = (claimed_traits & WF_IR_TR_B2_SPECIAL_USES) != 0u;
+
+    if (!obs->observed)
+    {
+        ok = false;
+        reason = "opcode was not observed by trait harness (fail-closed)";
+    }
+    else if (!obs->verified)
+    {
+        ok = false;
+        reason = "base probe did not verify";
+    }
+    else if (claimed_nops > 3u)
+    {
+        ok = false;
+        reason = "operand count exceeds 3";
+    }
+    else if (obs->invalid_ir)
+    {
+        if (cons != 0u || claimed_nops != 0u || tr_pure || tr_comm || tr_trap || tr_read || tr_write)
+        {
+            ok = false;
+            reason = "invalid/unfinalized opcode must have nops=0 and no execution traits";
+        }
+    }
+    else if (((cons & WF_IR_TR_READS_MEMORY) != 0u && obs->reads_mem) ||
+             ((cons & WF_IR_TR_WRITES_MEMORY) != 0u && obs->writes_mem) ||
+             ((cons & WF_IR_TR_MAY_TRAP) != 0u && obs->may_trap))
+    {
+        ok = false;
+        reason = "conservative contract duplicates directly observed interpreter behavior";
+    }
+    else if (op == WF_IR_OP_VA_START && !obs->frame_dep)
+    {
+        ok = false;
+        reason = "va_start implicit frame dependency was not observed";
+    }
+    else if (op == WF_IR_OP_X86_NUL && (!obs->volatile_allowed || (claimed_traits & WF_IR_TR_VOLATILE) == 0u))
+    {
+        ok = false;
+        reason = !obs->volatile_allowed ? "x86.nul volatile verifier/interp contract probe failed"
+                                        : "x86.nul missing WF_IR_TR_VOLATILE trait";
+    }
+    else
+    {
+        // 1. Operand count against observed slot sensitivity.
+        if (tr_use0)
+        {
+            if (claimed_nops != 0u || !obs->slot_optional0 || !obs->slot_affects[0] || obs->slot_affects[1] ||
+                obs->slot_affects[2])
+            {
+                ok = false;
+                reason = "optional-op0 operand count mismatch";
+            }
+        }
+        else if (tr_spec)
+        {
+            if (claimed_nops != 0u || !obs->is_special_uses || obs->slot_affects[2])
+            {
+                ok = false;
+                reason = "special-uses operand count mismatch";
+            }
+        }
+        else
+        {
+            if (obs->slot_optional0 || obs->is_special_uses)
+            {
+                ok = false;
+                reason = "special/optional operand encoding missing trait";
+            }
+            else if (obs->is_cfg_op12 && claimed_nops >= 2u)
+            {
+                ok = false;
+                reason = "cfg-target op1/op2 counted as SSA operands";
+            }
+            for (uint32_t k = 0u; k < 3u && ok; k += 1u)
+            {
+                if (obs->is_cfg_op12 && k >= 1u)
+                {
+                    continue;
+                }
+                if (k < claimed_nops && !obs->slot_affects[k])
+                {
+                    ok = false;
+                    reason = "operand inside claimed count never affected outcome";
+                }
+                else if (k >= claimed_nops && obs->slot_affects[k])
+                {
+                    ok = false;
+                    reason = "operand past claimed count changed outcome";
+                }
+            }
+        }
+        // 2. Purity, memory reads/writes, may-trap, commutativity:
+        //    Interpreter observations on bounded inputs are a soundness lower bound; any stricter trait must be
+        //    declared explicitly in wf_trait_conservative_mask(op).
+        const bool exp_read = obs->reads_mem || (cons & WF_IR_TR_READS_MEMORY) != 0u;
+        const bool exp_write = obs->writes_mem || (cons & WF_IR_TR_WRITES_MEMORY) != 0u;
+        const bool exp_trap = obs->may_trap || (cons & WF_IR_TR_MAY_TRAP) != 0u;
+        const bool exp_pure = obs->pure && (cons & (WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY)) == 0u;
+        const bool exp_comm = obs->commutative && claimed_nops == 2u;
+        if (ok && tr_read != exp_read)
+        {
+            ok = false;
+            reason = tr_read ? "READS_MEMORY set without interp observation or conservative contract"
+                             : (obs->reads_mem ? "READS_MEMORY clear but interp read memory"
+                                               : "READS_MEMORY clear against conservative contract");
+        }
+        if (ok && tr_write != exp_write)
+        {
+            ok = false;
+            reason = tr_write ? "WRITES_MEMORY set without interp observation or conservative contract"
+                              : (obs->writes_mem ? "WRITES_MEMORY clear but interp wrote memory"
+                                                 : "WRITES_MEMORY clear against conservative contract");
+        }
+        if (ok && tr_trap != exp_trap)
+        {
+            ok = false;
+            reason = tr_trap ? "MAY_TRAP set without interp trap or conservative contract"
+                             : (obs->may_trap ? "MAY_TRAP clear but interp trapped"
+                                              : "MAY_TRAP clear against conservative contract");
+        }
+        if (ok && tr_pure != exp_pure)
+        {
+            ok = false;
+            reason = tr_pure ? "PURE set but interp/contract indicates side effect or frame dependence"
+                             : "PURE clear without observed side effect, frame dependence, or contract";
+        }
+        if (ok && tr_comm != exp_comm)
+        {
+            ok = false;
+            reason = tr_comm ? "COMMUTATIVE set but swapping operands changed outcome"
+                             : "COMMUTATIVE clear but swapping operands never changed outcome";
+        }
+    }
+    if (!ok && verbose)
+    {
+        fprintf(stderr, "FAIL [traits/%s]: %s (nops=%u traits=0x%x cons=0x%x)\n", wf_ir_op_names[op],
+                reason != NULL ? reason : "mismatch", (unsigned)claimed_nops, (unsigned)claimed_traits, (unsigned)cons);
+    }
+    return ok;
+}
+
+static bool wf_trait_check_trace_events(WfTraitEnv* env)
+{
+    uint8_t pat_a[64];
+    uint8_t pat_r1[64];
+    uint8_t pat_ro[64];
+    wf_trait_fill_pat(pat_a, 0x11u);
+    wf_trait_fill_pat(pat_r1, 0x33u);
+    wf_trait_fill_pat(pat_ro, 0x99u);
+    static const struct
+    {
+        uint8_t op;
+        uint8_t expected_kind;
+    } cases[8] = {
+        { WF_IR_OP_LOAD, WF_TRACE_VOLATILE_LOAD },
+        { WF_IR_OP_STORE, WF_TRACE_VOLATILE_STORE },
+        { WF_IR_OP_ATOMIC_LOAD, WF_TRACE_ATOMIC_LOAD },
+        { WF_IR_OP_ATOMIC_STORE, WF_TRACE_ATOMIC_STORE },
+        { WF_IR_OP_ATOMIC_RMW, WF_TRACE_ATOMIC_RMW },
+        { WF_IR_OP_ATOMIC_CAS, WF_TRACE_ATOMIC_CAS },
+        { WF_IR_OP_FENCE, WF_TRACE_FENCE },
+        { WF_IR_OP_SYSCALL, WF_TRACE_SYSCALL },
+    };
+    bool ok = true;
+    for (uint32_t i = 0u; i < 8u; i += 1u)
+    {
+        const uint8_t op = cases[i].op;
+        wf_trait_probe_begin(env, WF_IR_TY_VOID, false, op != WF_IR_OP_SYSCALL);
+        const uint32_t p = wf_trait_emit_symaddr(env, env->sym_rw0);
+        const uint32_t v = wf_trait_emit_iconst(env, WF_IR_TY_I64, 5u);
+        const uint32_t v2 = wf_trait_emit_iconst(env, WF_IR_TY_I64, 9u);
+        uint32_t tid = 0u;
+        if (op == WF_IR_OP_LOAD)
+        {
+            tid = wf_trait_emit(env, op, WF_IR_TY_I64, BUSTER_WF_IR_F_VOLATILE, p, BUSTER_WF_IR_VAL_NONE,
+                                BUSTER_WF_IR_VAL_NONE, 0u, wf_ir_meta_pack(8u, 0u), 0u);
+        }
+        else if (op == WF_IR_OP_STORE)
+        {
+            tid = wf_trait_emit(env, op, WF_IR_TY_VOID, BUSTER_WF_IR_F_VOLATILE, p, v, BUSTER_WF_IR_VAL_NONE, 0u,
+                                wf_ir_meta_pack(8u, 0u), 0u);
+        }
+        else if (op == WF_IR_OP_ATOMIC_LOAD)
+        {
+            tid = wf_trait_emit(env, op, WF_IR_TY_I64, wf_ir_pack_mo(WF_IR_MO_SEQ_CST), p, BUSTER_WF_IR_VAL_NONE,
+                                BUSTER_WF_IR_VAL_NONE, 0u, wf_ir_meta_pack(8u, 0u), 0u);
+        }
+        else if (op == WF_IR_OP_ATOMIC_STORE)
+        {
+            tid = wf_trait_emit(env, op, WF_IR_TY_VOID, wf_ir_pack_mo(WF_IR_MO_SEQ_CST), p, v, BUSTER_WF_IR_VAL_NONE,
+                                0u, wf_ir_meta_pack(8u, 0u), 0u);
+        }
+        else if (op == WF_IR_OP_ATOMIC_RMW)
+        {
+            tid = wf_trait_emit(env, op, WF_IR_TY_I64, wf_ir_pack_mo(WF_IR_MO_SEQ_CST), p, v, BUSTER_WF_IR_VAL_NONE,
+                                WF_IR_RMW_ADD, wf_ir_meta_pack(8u, 0u), 0u);
+        }
+        else if (op == WF_IR_OP_ATOMIC_CAS)
+        {
+            tid = wf_trait_emit(env, op, WF_IR_TY_I64, wf_ir_pack_mo(WF_IR_MO_SEQ_CST), p, v, v2, 0u,
+                                wf_ir_meta_pack(8u, 0u), 0u);
+        }
+        else if (op == WF_IR_OP_SYSCALL)
+        {
+            WfOptFunc* const fn = &env->mod.funcs[env->probe_fi];
+            const uint32_t snum = wf_trait_emit_iconst(env, WF_IR_TY_I64, UINT64_C(4096));
+            fn->call_args[0] = snum;
+            fn->call_arg_count = 1u;
+            fn->call_site_count = 1u;
+            tid = wf_trait_emit(env, op, WF_IR_TY_I64, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(0u, 1u), 0u, 0u);
+        }
+        else
+        {
+            tid = wf_trait_emit(env, op, WF_IR_TY_VOID, wf_ir_pack_mo(WF_IR_MO_SEQ_CST), BUSTER_WF_IR_VAL_NONE,
+                                BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+        }
+        (void)wf_trait_emit_ret(env, BUSTER_WF_IR_VAL_NONE);
+        wf_trait_finish_single_bb(env);
+        WfTraitOutcome o;
+        wf_trait_run(env, tid, NULL, 0u, pat_a, pat_r1, pat_ro, &o);
+        if (!o.ok || o.trace_count != 1u || o.trace_kinds[0] != cases[i].expected_kind)
+        {
+            fprintf(stderr, "FAIL [traits/trace/%s]: expected trace kind %u, got ok=%d count=%u kind=%u\n",
+                    wf_ir_op_names[op], (unsigned)cases[i].expected_kind, o.ok ? 1 : 0, (unsigned)o.trace_count,
+                    (unsigned)o.trace_kinds[0]);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+static bool test_opcode_traits_against_interp(void)
+{
+    printf("  [25/25] Generated opcode traits vs wf_opt_interp + planted wrong traits (#5679)...\n");
+    bool ok = false;
+    WfTraitEnv* const env = (WfTraitEnv*)calloc(1u, sizeof(WfTraitEnv));
+    if (env != NULL && wf_trait_env_open(env))
+    {
+        ok = true;
+        WfTraitObs obs_tbl[WF_IR_OP_COUNT];
+        memset(obs_tbl, 0, sizeof(obs_tbl));
+        uint32_t observed_cnt = 0u;
+        uint32_t exact_obs_cnt = 0u;
+        uint32_t conservative_cnt = 0u;
+        for (uint32_t op = 0u; op < (uint32_t)WF_IR_OP_COUNT; op += 1u)
+        {
+            wf_trait_observe_op(env, (enum WfOptIrOp)op, &obs_tbl[op]);
+            if (obs_tbl[op].observed)
+            {
+                observed_cnt += 1u;
+            }
+            if (wf_trait_conservative_mask((uint8_t)op) != 0u)
+            {
+                conservative_cnt += 1u;
+            }
+            else
+            {
+                exact_obs_cnt += 1u;
+            }
+            if (!wf_trait_match((uint8_t)op, &obs_tbl[op], wf_ir_op_operand_count_tbl[op], wf_ir_op_traits[op], true))
+            {
+                ok = false;
+            }
+        }
+        if (observed_cnt != (uint32_t)WF_IR_OP_COUNT)
+        {
+            fprintf(stderr, "FAIL [traits]: only %u/%u opcodes observed (fail-closed)\n", observed_cnt,
+                    (unsigned)WF_IR_OP_COUNT);
+            ok = false;
+        }
+        ok = wf_trait_check_trace_events(env) && ok;
+
+        // Negative self-test 1: unobserved opcodes must fail closed for every opcode row.
+        WfTraitObs unobserved;
+        memset(&unobserved, 0, sizeof(unobserved));
+        uint32_t unobs_caught = 0u;
+        for (uint32_t op = 0u; op < (uint32_t)WF_IR_OP_COUNT; op += 1u)
+        {
+            if (!wf_trait_match((uint8_t)op, &unobserved, wf_ir_op_operand_count_tbl[op], wf_ir_op_traits[op], false))
+            {
+                unobs_caught += 1u;
+            }
+            else
+            {
+                fprintf(stderr, "FAIL [traits/fail_closed/%s]: unobserved opcode was not rejected\n",
+                        wf_ir_op_names[op]);
+                ok = false;
+            }
+        }
+
+        // Negative self-test 2: every single planted wrong trait or operand count across all opcodes must fail.
+        static const uint32_t mut_bits[5] = {
+            WF_IR_TR_PURE,
+            WF_IR_TR_READS_MEMORY,
+            WF_IR_TR_WRITES_MEMORY,
+            WF_IR_TR_MAY_TRAP,
+            WF_IR_TR_COMMUTATIVE,
+        };
+        uint32_t planted = 0u;
+        uint32_t caught = 0u;
+        for (uint32_t op = 0u; op < (uint32_t)WF_IR_OP_COUNT; op += 1u)
+        {
+            const uint8_t nops = wf_ir_op_operand_count_tbl[op];
+            const uint32_t tr = wf_ir_op_traits[op];
+            if (nops > 0u)
+            {
+                planted += 1u;
+                if (!wf_trait_match((uint8_t)op, &obs_tbl[op], (uint8_t)(nops - 1u), tr, false))
+                {
+                    caught += 1u;
+                }
+                else
+                {
+                    fprintf(stderr, "FAIL [traits/planted/%s]: nops-1 (%u) was not caught\n", wf_ir_op_names[op],
+                            (unsigned)(nops - 1u));
+                    ok = false;
+                }
+            }
+            if (nops < 3u)
+            {
+                planted += 1u;
+                if (!wf_trait_match((uint8_t)op, &obs_tbl[op], (uint8_t)(nops + 1u), tr, false))
+                {
+                    caught += 1u;
+                }
+                else
+                {
+                    fprintf(stderr, "FAIL [traits/planted/%s]: nops+1 (%u) was not caught\n", wf_ir_op_names[op],
+                            (unsigned)(nops + 1u));
+                    ok = false;
+                }
+            }
+            for (uint32_t b = 0u; b < 5u; b += 1u)
+            {
+                planted += 1u;
+                if (!wf_trait_match((uint8_t)op, &obs_tbl[op], nops, tr ^ mut_bits[b], false))
+                {
+                    caught += 1u;
+                }
+                else
+                {
+                    fprintf(stderr, "FAIL [traits/planted/%s]: toggled trait bit 0x%x was not caught\n",
+                            wf_ir_op_names[op], (unsigned)mut_bits[b]);
+                    ok = false;
+                }
+            }
+            if (op == WF_IR_OP_X86_NUL)
+            {
+                planted += 1u;
+                if (!wf_trait_match((uint8_t)op, &obs_tbl[op], nops, tr ^ WF_IR_TR_VOLATILE, false))
+                {
+                    caught += 1u;
+                }
+                else
+                {
+                    fprintf(stderr, "FAIL [traits/planted/%s]: toggled WF_IR_TR_VOLATILE was not caught\n",
+                            wf_ir_op_names[op]);
+                    ok = false;
+                }
+            }
+        }
+        if (ok)
+        {
+            printf("  [opcode_traits_interp] PASS (%u/%u opcodes observed: %u direct-interp + %u conservative-contract, "
+                   "%u/%u planted wrong traits caught, %u/%u fail-closed unobserved caught)\n",
+                   observed_cnt, (unsigned)WF_IR_OP_COUNT, exact_obs_cnt, conservative_cnt, caught, planted,
+                   unobs_caught, (unsigned)WF_IR_OP_COUNT);
+        }
+        wf_trait_env_close(env);
+    }
+    free(env);
+    return ok;
+}
+
 static bool wf_opt_ir_test_run(void)
 {
     printf("=== Wavefront M1a Opt-2.1 (#5523) & Opt-3 (#5524) Test Suite ===\n");
@@ -4921,9 +7523,10 @@ static bool wf_opt_ir_test_run(void)
     ok = test_c_op_family_opt1_integration() && ok;
     ok = test_arena_dirty_top_and_reuse() && ok;
     ok = test_table_growth() && ok;
+    ok = test_opcode_traits_against_interp() && ok;
     if (ok)
     {
-        printf("=== Wavefront M1a (#5523 Opt-2.1 + #5524 Opt-3.1/3.2): ALL 24 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront M1a (#5523 Opt-2.1 + #5524 Opt-3.1/3.2): ALL 25 TEST GROUPS PASS ===\n");
     }
     else
     {
