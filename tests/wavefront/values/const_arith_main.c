@@ -2,6 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Prints the bytes of every value of const_arith.c; the values suite builds this with clang.
 
+#include <stdint.h>
 #include <stdio.h>
 
 struct Empty
@@ -20,10 +21,10 @@ extern double arith_complex[], arith_mixed[];
 extern long double arith_complex_long[];
 extern long arith_address[];
 extern const unsigned arith_counts[];
-extern struct Empty arith_empties[], arith_empty_rows[];
-extern struct Holder arith_holders[];
+extern struct Empty arith_empties[4], arith_empty_rows[2][3];
+extern struct Holder arith_holders[2];
 extern void* arith_steps[];
-void arith_returns_empty(void);
+struct Empty arith_returns_empty(void);
 int arith_switch(int i);
 float arith_automatic(void);
 int arith_widths(void);
@@ -59,8 +60,8 @@ int main(void)
     print_values("automatic", &f, 1, 4, 4);
     for (int i = 0; i < 16; i += 1)
     {
-        void* const base = i < 5 ? (void*)arith_empties : (i < 8 ? (void*)arith_empty_rows : (i == 10 ? (void*)arith_returns_empty : (void*)arith_holders));
-        printf("step %d %d\n", i, (int)((char*)arith_steps[i] - (char*)base));
+        const uintptr_t base = i < 5 ? (uintptr_t)arith_empties : (i < 8 ? (uintptr_t)arith_empty_rows : (i == 10 ? (uintptr_t)arith_returns_empty : (uintptr_t)arith_holders));
+        printf("step %d %d\n", i, (int)((uintptr_t)arith_steps[i] - base));
     }
     for (int i = 0; i < 14; i += 1)
     {
