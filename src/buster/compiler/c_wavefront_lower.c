@@ -35400,26 +35400,19 @@ static uint64_t wf_kr_float_mask_cold(const uint32_t* ptys, uint32_t nparams)
     return mask;
 }
 
-// Those of the function id that its prototype doesn't pass as float. Such a prototype and definition aren't compatible (C17
-// 6.7.6.3p15), but clang and gcc take them and let the prototype decide.
+// Whether the function id has a prototype that passes parameter a as TY, a type that the default promotions change. An old-style
+// definition with that parameter isn't compatible with it (C17 6.7.6.3p15), but clang and gcc take both, and the prototype decides.
 BUSTER_WF_COLD_OZ
-static uint64_t wf_kr_promoted_mask_cold(WfEngine* eng, uint32_t id, uint64_t mask)
+static bool wf_fn_passes_as_cold(WfEngine* eng, uint32_t id, uint32_t a, uint32_t ty)
 {
-    if (mask != 0u)
+    if (wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC)
     {
         wf_materialize_fn_proto_cold(eng, id);
-        const uint32_t sig_idx = wf_bind_fn_call_sig(eng->binds[id]);
-        if (sig_idx != 0u && sig_idx <= eng->fn_sig_count)
-        {
-            const WfFnSig* const sig = &eng->fn_sigs[sig_idx];
-            for (uint32_t a = 0u; a < sig->nparams && a < 64u; a += 1u)
-            {
-                const uint32_t pty = wf_fn_sig_param_type(eng, sig, a);
-                mask &= wf_ty_is_float(pty) && !wf_ty_is_f64(pty) ? ~(UINT64_C(1) << a) : ~UINT64_C(0);
-            }
-        }
     }
-    return mask;
+    const WfBind b = eng->binds[id];
+    const uint32_t sig_idx = wf_bind_sym_kind(b) == WF_SYM_FUNC ? wf_bind_fn_call_sig(b) : 0u;
+    const WfFnSig* const sig = &eng->fn_sigs[sig_idx <= eng->fn_sig_count ? sig_idx : 0u];
+    return sig_idx != 0u && sig_idx <= eng->fn_sig_count && a < sig->nparams && wf_fn_sig_param_type(eng, sig, a) == ty;
 }
 
 BUSTER_WF_COLD_OZ
@@ -37292,7 +37285,11 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                     }
                     if (BUSTER_UNLIKELY(kr_definition && keeps_prototype))
                     {
-                        kr_float_mask = wf_kr_promoted_mask_cold(eng, name_id, kr_float_mask);
+                        for (uint64_t left = kr_float_mask; left != 0u; left &= left - 1u)
+                        {
+                            const uint32_t a = (uint32_t)_tzcnt_u64(left);
+                            kr_float_mask &= ~((uint64_t)wf_fn_passes_as_cold(eng, name_id, a, dst_ptys[a]) << a);
+                        }
                         wf_set_bind_inline(eng, name_id, eng->binds[name_id] | keep_hi);
                     }
                     else if (BUSTER_UNLIKELY(kr_definition || (open_definition && !keeps_prototype && has_special_param)))

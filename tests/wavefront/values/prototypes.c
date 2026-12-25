@@ -177,12 +177,26 @@ static long call_ten(int m)
     return ten(m + 300, m + 70000, m, m, m, 0, m, m, m + 70000, m + 300);
 }
 
-// float, as the prototype says: itself, double, or double without one.
+// The only prototype that is compatible with this definition passes a double. clang's code for the definition reads a float, which its
+// own calls in other files don't pass, and gcc's reads the double.
+double promoted(double);
+double promoted(x)
+    float x;
+{
+    return x;
+}
+static double call_promoted(int m)
+{
+    return promoted(m);
+}
+
+// float, as the prototype passes it.
 float eleven(float, float, float, float, float, float, float, float, float, double, float);
 float eleven(a, b, c, d, e, f, g, h, i, j, k)
-    float a, b, c, d, e, f, g, h, i, j, k;
+    float a, b, c, d, e, f, g, h, i, k;
+    double j;
 {
-    return a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + g * 7 + h * 8 + i * 9 + j * 10 + k * 11;
+    return a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + g * 7 + h * 8 + i * 9 + (float)j * 10 + k * 11;
 }
 static float call_eleven(int m)
 {
@@ -199,8 +213,8 @@ static float call_eleven(int m)
     S int f##_none(x) char x; { return x + 1; } \
     S long f##_three(short, _Bool, unsigned char); \
     S long f##_three(x, b, y) short x; _Bool b; unsigned char y; { return x * 3 + b + y; } \
-    S float f##_both(double, float); \
-    S float f##_both(x, y) float x; float y; { return x + y; } \
+    S float f##_both(float, double); \
+    S float f##_both(x, y) float x; double y; { return x + (float)y; } \
     S double f##_float(float); \
     S double f##_float(x) float x; { return x; } \
     S float f##_floats(x, c) float x; char c; { return x * c; } \
@@ -311,7 +325,7 @@ int prototypes_values(long* out)
         long items[4] = { 1, 2, 3, 4 };
         struct three s = { m, 2, 3 };
         PUT(block_completes(m)), PUT(block_inside(m)), PUT(block_between(m)), PUT(block_keeps(m)), PUT(block_type(m)), PUT(block_type_is_over(m));
-        PUT(call_before(m)), PUT(call_behind(m)), PUT(open_call(m)), PUT(call_ten(m)), PUT(call_eleven(m));
+        PUT(call_before(m)), PUT(call_behind(m)), PUT(open_call(m)), PUT(call_ten(m)), PUT(call_eleven(m)), PUT(call_promoted(m));
         PUT(plain_call(m)), PUT(internal_call(m)), PUT(apart_call(m)), PUT(always_call(m)), PUT(maybe_call(m));
         PUT(truth(m)), PUT(truth(256)), PUT(wide(m) >> 64), PUT(extended(m)), PUT(whole(s, &m).a + whole(s, &m).c);
         PUT(many("%", m, 2.5, 3L)), PUT((long)as_pointer(m)), PUT(in_parentheses(m)), PUT(*moved(items + 3, (char)m % 4)), PUT(chosen(m)(m));
