@@ -2225,7 +2225,7 @@ static int64_t wf_opt_eval_const_leaf(const WfEngine* eng, uint32_t start, uint3
                 v = idx < eng->enum_const_count ? (int64_t)eng->enum_const_pool[idx] : 0;
                 has_v = true;
             }
-            else if (wf_val_is_imm(b))
+            else if (wf_bind_is_imm(b))
             {
                 v = wf_bind_fast_imm_i64(b);
                 has_v = true;
