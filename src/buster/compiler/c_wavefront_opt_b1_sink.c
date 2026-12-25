@@ -1648,6 +1648,7 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
             {
                 p += 1u;
             }
+            wf_check_object_type(eng, vw, BUSTER_WF_INCOMPLETE_ARGUMENT);
             const uint32_t ap_ptr = wf_b1_materialize_rval(fc, apv);
             const uint8_t ir_ty = wf_b1_ir_ty_from_wfty(eng, vw);
             uint32_t sz = 0u;
@@ -1864,6 +1865,7 @@ static uint32_t wf_sink_eval_lparen_type(WfB1SinkCtx* sink, uint32_t* p_io, uint
                     const uint32_t cnt = wf_b1d_unsized_count(fc, kinds, ety, q, limit);
                     tw = wf_make_array_type_cold(eng, ety, cnt == 0u ? 1u : cnt);
                 }
+                wf_check_object_type(eng, tw, BUSTER_WF_INCOMPLETE_OBJECT);
                 const uint32_t sz = wf_type_byte_size(eng, tw);
                 const uint16_t al = (uint16_t)wf_b1_pow2_align(wf_type_align(eng, tw));
                 const uint8_t ir_ty = wf_b1_ir_ty_from_wfty(eng, tw);
@@ -4972,11 +4974,21 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
             {
                 wf_b1_mark_thread_local(fc->mc, sym);
             }
-            wf_b1_loc_bind(fc, v_id, UINT32_MAX, sym, v_wty, d->ex, v_oty, 2u);
+            // A block around this one may have declared it, too, and with a size.
+            const WfB1LocFast outer = fc->mc->loc_fast[v_id];
+            const bool again = wf_b1d_is_local_ident(fc->mc, v_id) && (outer.aux & BUSTER_WF_B1_LOC_STATIC) != 0u && (v_wty & BUSTER_WF_TY_ARRAY) != 0u &&
+                               wf_type_byte_size(eng, v_wty) == 0u;
+            const uint32_t ty = again ? wf_composite_array_cold(eng, outer.wf_ty, v_wty) : wf_composite_array_ty(eng, v_id, v_wty);
+            wf_b1_loc_bind(fc, v_id, UINT32_MAX, sym, ty, d->ex, v_oty, 2u);
         }
     }
     else if (ds->is_static)
     {
+        wf_check_object_type(eng, v_wty, BUSTER_WF_INCOMPLETE_OBJECT);
+        if (d->no_size && !has_init)
+        {
+            wf_fail_cold(eng, BUSTER_WF_INCOMPLETE_OBJECT);
+        }
         uint32_t init_s = p;
         uint32_t init_e = p;
         if (has_init)
@@ -5186,9 +5198,16 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
         }
         else
         {
-            if (BUSTER_UNLIKELY(d.is_unsized_arr && has_init))
+            if (BUSTER_UNLIKELY(d.is_unsized_arr))
             {
-                v_wty = wf_sink_local_decl_unsized_cold(sink, v_wty, p, body_end);
+                if (has_init)
+                {
+                    v_wty = wf_sink_local_decl_unsized_cold(sink, v_wty, p, body_end);
+                }
+                else if (d.no_size)
+                {
+                    wf_fail_cold(eng, BUSTER_WF_INCOMPLETE_OBJECT);
+                }
             }
             uint16_t mfl = 0u;
             uint32_t alias = 0u;
@@ -5201,9 +5220,13 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
             const bool vol_at = (mfl & (BUSTER_WF_IR_F_VOLATILE | BUSTER_WF_IR_F_MO_MASK)) != 0u || wf_b1_is_atomic(v_wty);
             const uint32_t sz = wf_type_byte_size(eng, v_wty);
             if (BUSTER_UNLIKELY((v_wty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT &&
-                                wf_b1_is_incomplete(eng, v_wty)))
+                                wf_ty_is_incomplete(eng, v_wty)))
             {
                 wf_b1_error(eng, "a variable has an incomplete struct or union type");
+            }
+            if (BUSTER_UNLIKELY((v_wty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_VOID))
+            {
+                wf_check_object_type(eng, v_wty, BUSTER_WF_INCOMPLETE_OBJECT);
             }
             const uint32_t own_align = wf_b1_pow2_align(wf_type_align(eng, v_wty));
             uint16_t al = (uint16_t)(req_align > own_align ? req_align : own_align);
@@ -5730,6 +5753,10 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         const uint32_t np = nparams > 64u ? 64u : nparams;
         const bool old_style = (fn->flags & BUSTER_WF_OPT_FN_OLD_STYLE) != 0u;
         (void)wf_b1_refuse_type(&fc, fc.ret_wf_ty);
+        if (BUSTER_UNLIKELY((fc.ret_wf_ty & BUSTER_WF_TY_STRUCT) != 0u))
+        {
+            wf_check_complete_cold(eng, fc.ret_wf_ty, BUSTER_WF_INCOMPLETE_RESULT);
+        }
         if (BUSTER_UNLIKELY(vm_params))
         {
             wf_b1_refuse(&fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a variably modified parameter");
@@ -5748,6 +5775,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
                 const uint8_t ir_ty = wf_b1_ir_ty_from_wfty(eng, pwty);
                 uint32_t agg_sz = 0u;
                 (void)wf_b1_refuse_type(&fc, pwty);
+                wf_check_object_type(eng, pwty, BUSTER_WF_INCOMPLETE_PARAM);
                 const uint32_t cls = BUSTER_UNLIKELY(ir_ty == WF_IR_TY_AGG)
                                          ? wf_b1_abi_class(&fc, pwty, WF_B1_ABI_ARGUMENT, &agg_sz)
                                          : 0u;
@@ -5777,6 +5805,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
                 const uint8_t ir_ty = wf_b1_ir_ty_from_wfty(eng, pwty);
                 uint32_t agg_sz = 0u;
                 (void)wf_b1_refuse_type(&fc, pwty);
+                wf_check_object_type(eng, pwty, BUSTER_WF_INCOMPLETE_PARAM);
                 const uint32_t cls = ir_ty == WF_IR_TY_AGG ? wf_b1_abi_class(&fc, pwty, WF_B1_ABI_ARGUMENT, &agg_sz) : 0u;
                 // An old-style definition's argument arrives after the default promotions (#5882, #5926), and is converted
                 // to the parameter's type as if by assignment (C17 6.9.1p10).

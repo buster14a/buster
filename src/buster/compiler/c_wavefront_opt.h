@@ -393,9 +393,8 @@ struct WfOptUnitStore
     uint32_t name_max;    // the highest identifier that a stored function names. Only a change of one up to it can matter
     uint32_t name_top;    // the highest one that the last function names, until wf_opt_store_names
     uint32_t name_most;   // the highest one that any names
-    uint8_t* name_is;     // 1 for each identifier above name_floor that a stored function names, once it isn't in name_late any more
-    uint32_t* name_late;  // the ones that were noted last, BUSTER_WF_OPT_NAME_LATE at most
-    uint32_t name_late_count;
+    uint8_t* name_is;     // 1 for each identifier above name_floor that the first name_marked functions name
+    uint32_t name_marked;
     uint32_t name_floor;  // up to here, a stored function may name any
     uint32_t name_seen[2]; // how many identifiers there were in the last batch of tokens with a stored function, and in the one before
     uint32_t name_sid;    // the number of structs when the last function was stored
@@ -480,7 +479,6 @@ struct WfOptCtx
     bool unit_finished;
     bool emitting_fallback;
     bool checking; // -O0's lowering runs for its checks alone, and B1 knows builtins that it doesn't
-    bool void_arrays; // the unit has an array of elements of type void, which B1 takes for char
     uint32_t b1_lacks; // the identifier of a builtin that B1 has just refused, or 0
     char fallback_diag[160];
     // The driver's, or NULL: called for each function that takes -O0's code. WHY is NULL when --bisect-fn left it out.
