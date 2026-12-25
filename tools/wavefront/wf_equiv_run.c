@@ -3244,15 +3244,6 @@ static bool eq_is_in_object(EqRun* run, EqState* s, EqTerm addr, uint32_t bytes)
     return inside;
 }
 
-// Whether the byte at X is in a constant of our code's own object, such as a table. A variable isn't one, though it could be read as well: that
-// another version reads it is worth a look.
-static bool eq_is_in_constant(EqRun* run, EqState* s, EqTerm x)
-{
-    const uint64_t c = eq_constant_part(&run->q, x);
-    const uint64_t thing = c >= BUSTER_EQ_THINGS ? (c - BUSTER_EQ_THINGS) >> BUSTER_EQ_THING_SHIFT : UINT64_MAX;
-    return thing < run->thing_count && run->things[thing].section[s->side] != 0u && eq_is_in_object(run, s, x, 1u);
-}
-
 // Whether our path touched only bytes that clang's touched as well. With bit-fields around, the rest of 4 or 8 bytes that
 // clang's code touches a part of is WIDE; that our code writes back what was there is for eq_same_memory to say.
 static void eq_same_bytes_touched(EqRun* run, EqState* s)
@@ -3330,8 +3321,9 @@ static EqBit eq_is_at(EqRun* run, EqTerm x, EqTerm a, uint32_t size, bool pages)
 }
 
 // Whether the second version of a kernel writes only bytes that the first one writes, too, and reads only from pages that the first one
-// uses, or from a constant of its own. So it can't fault where that doesn't. This is about ordinary memory, where reading has no effect:
-// the values that were read count where the results do. A page that the first version only writes can be read as well.
+// uses. So it can't fault where that doesn't. A read inside a constant of its own isn't among these (eq_read_piece). This is about ordinary
+// memory, where reading has no effect: the values that were read count where the results do. A page that the first version only writes can be
+// read as well.
 static void eq_same_pages_touched(EqRun* run, EqState* s)
 {
     Eq* const q = &run->q;
@@ -3357,7 +3349,7 @@ static void eq_same_pages_touched(EqRun* run, EqState* s)
                     const EqBit there = now ? eq_is_at(run, x, m.a, (uint32_t)m.imm & 255u, !writes && pass != 0u) : BUSTER_EQ_FALSE;
                     missing = there != BUSTER_EQ_FALSE ? eq_and(q, missing, eq_not(eq_and(q, there, m.c != 0u ? m.c : BUSTER_EQ_TRUE))) : missing;
                 }
-                const bool possible = missing != BUSTER_EQ_FALSE && (writes || !eq_is_in_constant(run, s, x)) && eq_stands(run, s, missing);
+                const bool possible = missing != BUSTER_EQ_FALSE && eq_stands(run, s, missing);
                 missing = possible ? missing : BUSTER_EQ_FALSE;
             }
             if (missing != BUSTER_EQ_FALSE && q->stop == EQ_GO_ON)
@@ -4720,9 +4712,13 @@ static void eq_compare_ends(EqRun* run, const EqSignature* sig)
             eq_differ(run, b->end == EQ_TRAPS ? "it traps" : a->end == EQ_TRAPS ? "it doesn't trap" : "it returns another way");
         }
     }
-    if (same)
+    if (same && run->pair)
     {
-        (run->pair ? eq_same_pages_touched : eq_same_bytes_touched)(run, b);
+        eq_same_pages_touched(run, b);
+    }
+    else if (same)
+    {
+        eq_same_bytes_touched(run, b);
     }
     if (same && !run->differs && b->end == EQ_RETURNS)
     {
@@ -5381,13 +5377,13 @@ static enum EqVerdict eq_judge(EqRun* run, uint32_t* how)
     run->reordered = false;
     run->every = apart;
     run->entry = BUSTER_EQ_ENTRY;
-    enum EqVerdict result = (run->pair ? eq_judge_pair : eq_judge_here)(run, how);
+    enum EqVerdict result = run->pair ? eq_judge_pair(run, how) : eq_judge_here(run, how);
     for (uint32_t i = apart; eq_is_proof(result) && i < run->every && i < BUSTER_EQ_PAGE && run->spent < run->limit; i += apart)
     {
         char why[sizeof(run->why)];
         snprintf(why, sizeof(why), "%s", run->why);
         run->entry = BUSTER_EQ_ENTRY - i;
-        const enum EqVerdict v = (run->pair ? eq_judge_pair : eq_judge_here)(run, how);
+        const enum EqVerdict v = run->pair ? eq_judge_pair(run, how) : eq_judge_here(run, how);
         if (v == result || v == EQ_PROVED)
         {
             snprintf(run->why, sizeof(run->why), "%s", why);

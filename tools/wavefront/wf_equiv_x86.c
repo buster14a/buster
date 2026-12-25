@@ -2187,7 +2187,16 @@ static void eq_step(EqRun* run, EqState* s, const EqInsn* in)
         case EQ_X_FSUB:
         case EQ_X_FMUL:
         case EQ_X_FDIV:
-        case EQ_X_FMASK: (in->from == 128u ? eq_step_packed_float : eq_step_float)(run, s, in); break;
+        case EQ_X_FMASK:
+            if (in->from == 128u)
+            {
+                eq_step_packed_float(run, s, in);
+            }
+            else
+            {
+                eq_step_float(run, s, in);
+            }
+            break;
         case EQ_X_FSQRT:
         case EQ_X_FCMP:
         case EQ_X_CVT_INT_F:
