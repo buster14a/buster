@@ -6082,8 +6082,9 @@ static bool import_library_index(ImportLibrary* library, Arena* arena)
     return import_index_build(&library->index, library->exports.hash, library->exports.count, arena);
 }
 
-// The bucket's places in order, each hash compared, then the bytes of an equal one: a bucket holds about one export.
-static uint32_t import_library_find(const ImportLibrary* library, const uint8_t* name, uint64_t length, uint64_t hash)
+// The bucket's places in order, each hash compared, then the bytes of an equal one: a bucket holds about one export. One
+// whose version has a bit of `skipped` is passed over.
+static inline uint32_t import_library_lookup(const ImportLibrary* library, const uint8_t* name, uint64_t length, uint64_t hash, uint16_t skipped)
 {
     const ImportExports* exports = &library->exports;
     const ImportNameIndex* index = &library->index;
@@ -6094,13 +6095,18 @@ static uint32_t import_library_find(const ImportLibrary* library, const uint8_t*
     for (uint32_t place = begin; result == 0 && place < end; place += 1)
     {
         const uint32_t export = index->order[place];
-        // A non-default-version export (the versym hidden bit in its version, #4949) does not satisfy an
-        // unversioned lookup; the versioned probe scans the bucket itself.
-        const bool same = (exports->version[export] & 0x8000) == 0 && index->hash[place] == hash && exports->length[export] == length &&
+        const bool same = (exports->version[export] & skipped) == 0 && index->hash[place] == hash && exports->length[export] == length &&
                           import_same_bytes(exports->name[export], name, length);
         result = same ? export + 1 : 0;
     }
     return result;
+}
+
+// The export that an unversioned reference finds. A non-default-version one (the versym hidden bit in its version, #4949)
+// does not satisfy it; the versioned probe scans the bucket itself.
+static uint32_t import_library_find(const ImportLibrary* library, const uint8_t* name, uint64_t length, uint64_t hash)
+{
+    return import_library_lookup(library, name, length, hash, 0x8000);
 }
 
 // The bytes one entry takes in the exports', references' and hidden exports' columns together: seven columns of 8

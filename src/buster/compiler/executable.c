@@ -621,6 +621,8 @@ typedef enum ExecutableCause
     EXECUTABLE_CAUSE_RELOCATION_SHARED,
     // An 8/16-bit absolute field against a symbol that moves at load time (#5030), which no dynamic relocation can patch.
     EXECUTABLE_CAUSE_RELOCATION_ABSOLUTE_SMALL,
+    // Fixups that the lanes' counts refuse (ExecutableResult.value, how many) and the walk that names them doesn't find.
+    EXECUTABLE_CAUSE_RELOCATION_UNNAMED,
 } ExecutableCause;
 
 // How the output was written.
@@ -931,6 +933,7 @@ struct ExecutableCapture
     uint32_t lane_count;
     uint32_t words_per_lane;
     uint32_t relaxed_symbol;
+    uint32_t symbolic_mode;
     uint64_t file_size;
     uint64_t header_bytes;
     uint64_t image_base;
@@ -968,6 +971,8 @@ struct ExecutableCapture
     uint64_t* dynamic_bits;
     uint64_t* canonical_bits;
     uint64_t* relaxable_bits;
+    // The symbols that have stubs, or null in an image without any.
+    uint64_t* stub_bits;
     uint32_t* selected_symbol_ids;
     uint32_t* symbol_symtab_index;
 };
