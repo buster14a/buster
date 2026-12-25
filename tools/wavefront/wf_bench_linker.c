@@ -12,7 +12,7 @@
 // object through the daemon. `send` starts `--linker run DIR` there, which takes the lock for one `--linker hold DIR` after
 // another. The first holds make the inputs that aren't there yet, and later comparisons use them again.
 //
-// Nine things that earlier comparisons got wrong decide how a link is timed:
+// Ten things that earlier comparisons got wrong decide how a link is timed:
 // - Each build is linked at four 16-byte places of its code and its constants, and a round's ratio is that of their geometric
 //   means. One place alone read up to 3.8% (#5955).
 // - Both builds run twice in a round. Main twice and the head once read a small link 1.4% slower than it was, since a build
@@ -26,6 +26,8 @@
 //   sample, however many relinks it does (#6385).
 // - The four sets of files of a round's daemons are dealt anew each round. While a daemon had the same set for a whole hold, the
 //   head of two equal builds read up to 4% faster in `synthcpp_g`, and the interval didn't show it (#6269).
+// - Rounds that share their files, the copies or the sets of a relink's daemons, are a block, since they may depend on each other. The
+//   interval is the wider of the one by rounds and the one by blocks, and a row needs eight blocks.
 // - Before a relink the harness doesn't sleep but keeps asking the daemon whether it's there. Behind a sleep a relink of 0.3 ms ran
 //   at whatever clock the idle cores had, and two daemons of one build differed by 20%; so they differ by 7%.
 //
@@ -1368,9 +1370,84 @@ static bool linker_write_file(const char* path, const uint8_t* bytes, size_t siz
     return file != NULL && fclose(file) == 0 && written;
 }
 
-// Two versions of one object of a link, DIRECTORY/a.o and b.o, and its place in the link line; false where no object has what
-// the edit changes. Both versions of a string that grows go through objcopy, so that only the string differs.
-static bool linker_edit(const char* inputs, const WfbWords* line, const LinkerStrings* strings, const char* edit, uint32_t skip, const char* directory, size_t* where)
+// The section of an object that has its strings, or 0.
+static uint32_t linker_string_section(const LinkerObject* object)
+{
+    uint32_t section = 0u;
+    for (uint32_t s = 0u; section == 0u && s < object->section_count; s += 1u)
+    {
+        section = linker_strings(object, s) ? s : 0u;
+    }
+    return section;
+}
+
+// Where in the section of its strings a reference leads: what the symbol and the addend say, and 4 more for one that counts from
+// its own end.
+static uint64_t linker_leads(const Elf64_Sym* symbol, const Elf64_Rela* rela)
+{
+    return symbol->st_value + (uint64_t)rela->r_addend + (ELF64_R_TYPE(rela->r_info) == R_X86_64_PC32 ? 4u : 0u);
+}
+
+// DIRECTORY/b.o from a.o, in which the string at START is an x longer, as if its source had grown: the strings behind it stand one
+// byte further, and so does what leads to them.
+static bool linker_grow(const char* directory, uint64_t start)
+{
+    LinkerObject object = { 0 };
+    const char* const longer = wfb_text("%s/longer", directory);
+    const char* const path = wfb_text("%s/b.o", directory);
+    bool good = linker_object(wfb_text("%s/a.o", directory), &object);
+    const uint32_t from = good ? linker_string_section(&object) : 0u;
+    good = good && from != 0u && start < object.sections[from].sh_size;
+    if (good)
+    {
+        const uint64_t size = object.sections[from].sh_size;
+        const uint8_t* const strings = object.bytes + object.sections[from].sh_offset;
+        const uint64_t end = start + strnlen((const char*)strings + start, size - start);
+        uint8_t* const grown = malloc(size + 1u);
+        good = grown != NULL && end < size;
+        if (good)
+        {
+            memcpy(grown, strings, end);
+            grown[end] = 'x';
+            memcpy(grown + end + 1u, strings + end, size - end);
+            good = linker_write_file(longer, grown, size + 1u) && wfs_shell("objcopy --update-section .rodata.str1.1='%s' '%s/a.o' '%s'", longer, directory, path) == 0;
+        }
+        free(grown);
+    }
+    free(object.bytes);
+    object = (LinkerObject){ 0 };
+    good = good && linker_object(path, &object);
+    const uint32_t section = good ? linker_string_section(&object) : 0u;
+    for (uint32_t s = 0u; good && s < object.section_count; s += 1u)
+    {
+        // First the addends of references by the section's own symbol, then the values of the strings' symbols.
+        const Elf64_Shdr* const table = &object.sections[s];
+        const Elf64_Sym* const symbols = table->sh_type == SHT_RELA ? (const Elf64_Sym*)(const void*)(object.bytes + object.sections[table->sh_link].sh_offset) : NULL;
+        Elf64_Rela* const relas = (Elf64_Rela*)(void*)(object.bytes + table->sh_offset);
+        for (uint64_t i = 0u; symbols != NULL && i < table->sh_size / sizeof(Elf64_Rela); i += 1u)
+        {
+            const Elf64_Sym* const symbol = &symbols[ELF64_R_SYM(relas[i].r_info)];
+            relas[i].r_addend += symbol->st_shndx == section && ELF64_ST_TYPE(symbol->st_info) == STT_SECTION && linker_leads(symbol, &relas[i]) > start ? 1 : 0;
+        }
+    }
+    for (uint32_t s = 0u; good && s < object.section_count; s += 1u)
+    {
+        const Elf64_Shdr* const table = &object.sections[s];
+        Elf64_Sym* const symbols = (Elf64_Sym*)(void*)(object.bytes + table->sh_offset);
+        for (uint64_t i = 0u; table->sh_type == SHT_SYMTAB && i < table->sh_size / sizeof(Elf64_Sym); i += 1u)
+        {
+            symbols[i].st_value += symbols[i].st_shndx == section && ELF64_ST_TYPE(symbols[i].st_info) != STT_SECTION && symbols[i].st_value > start ? 1u : 0u;
+        }
+    }
+    good = good && linker_write_file(path, object.bytes, object.size);
+    free(object.bytes);
+    return good && unlink(longer) == 0;
+}
+
+// Two versions of one object of a link, DIRECTORY/a.o and b.o, its place in the link line, and where the string starts whose letter
+// changes or which grows; false where no object has what the edit changes. Both versions of a string that grows go through objcopy,
+// so that only that differs.
+static bool linker_edit(const char* inputs, const WfbWords* line, const LinkerStrings* strings, const char* edit, uint32_t skip, const char* directory, size_t* where, uint64_t* string)
 {
     bool made = false;
     uint32_t skipped = 0u;
@@ -1398,9 +1475,13 @@ static bool linker_edit(const char* inputs, const WfbWords* line, const LinkerSt
                 }
                 else
                 {
-                    made = made && wfs_shell("cd '%s' && objcopy -O binary --only-section=.rodata.str1.1 --set-section-flags .rodata.str1.1=alloc a.o strings && head -c -1 strings > longer && printf 'x\\0' >> longer && "
-                                             "objcopy --update-section .rodata.str1.1=longer a.o b.o && objcopy a.o c.o && mv c.o a.o && rm strings longer",
-                                             directory) == 0;
+                    const uint32_t section = linker_string_section(&object);
+                    *string = place - object.sections[section].sh_offset;
+                    while (*string != 0u && object.bytes[object.sections[section].sh_offset + *string - 1u] != '\0')
+                    {
+                        *string -= 1u;
+                    }
+                    made = made && wfs_shell("cd '%s' && objcopy a.o c.o && mv c.o a.o", directory) == 0 && linker_grow(directory, *string);
                 }
                 *where = i;
             }
@@ -1408,35 +1489,6 @@ static bool linker_edit(const char* inputs, const WfbWords* line, const LinkerSt
         }
     }
     return made;
-}
-
-// The last string of an object's .rodata.str1.1, the one that an edit lets grow.
-typedef struct LinkerText LinkerText;
-struct LinkerText
-{
-    uint32_t section;
-    uint64_t start;
-    const char* text;
-};
-
-static bool linker_last_string(const LinkerObject* object, LinkerText* last)
-{
-    bool found = false;
-    for (uint32_t s = 0u; !found && s < object->section_count; s += 1u)
-    {
-        if (linker_strings(object, s))
-        {
-            const char* const text = (const char*)object->bytes + object->sections[s].sh_offset;
-            uint64_t start = object->sections[s].sh_size - 1u;
-            found = text[start] == '\0' && start != 0u;
-            while (found && start != 0u && text[start - 1u] != '\0')
-            {
-                start -= 1u;
-            }
-            *last = (LinkerText){ .section = s, .start = start, .text = text + start };
-        }
-    }
-    return found;
 }
 
 // The LENGTH bytes that a program has at an address, or NULL.
@@ -1473,15 +1525,16 @@ static bool linker_symbol(const LinkerObject* program, const char* name, uint64_
     return found == 1u;
 }
 
-// Follows each reference of an object's code to its last string into a program that has the object linked, and counts those that
+// Follows each reference of an object's code to its string at START into a program that has the object linked, and counts those that
 // it finds there. RIGHT becomes false if one leads to another text. A reference is found by the function that it stands in, which
 // has to be the only one of its name. One in a section of a group may be another object's in the program, so it doesn't count.
-static uint32_t linker_string_references(const LinkerObject* object, const LinkerObject* program, bool* right)
+static uint32_t linker_string_references(const LinkerObject* object, uint64_t start, const LinkerObject* program, bool* right)
 {
-    LinkerText last = { 0 };
     uint32_t found = 0u;
-    const bool any = linker_last_string(object, &last);
-    for (uint32_t s = 0u; any && s < object->section_count; s += 1u)
+    const uint32_t strings = linker_string_section(object);
+    const char* const wanted_text = (const char*)object->bytes + object->sections[strings].sh_offset + start;
+    const size_t length = strlen(wanted_text) + 1u;
+    for (uint32_t s = 0u; strings != 0u && s < object->section_count; s += 1u)
     {
         const Elf64_Shdr* const table = &object->sections[s];
         const Elf64_Shdr* const code = &object->sections[table->sh_type == SHT_RELA ? table->sh_info : 0u];
@@ -1494,8 +1547,7 @@ static uint32_t linker_string_references(const LinkerObject* object, const Linke
             const uint64_t type = ELF64_R_TYPE(relas[i].r_info);
             const Elf64_Sym* const to = &symbols[ELF64_R_SYM(relas[i].r_info)];
             const bool relative = type == R_X86_64_PC32;
-            const bool leads = (relative || type == R_X86_64_32 || type == R_X86_64_32S) && to->st_shndx == last.section &&
-                               to->st_value + (uint64_t)relas[i].r_addend + (relative ? 4u : 0u) == last.start;
+            const bool leads = (relative || type == R_X86_64_32 || type == R_X86_64_32S) && to->st_shndx == strings && linker_leads(to, &relas[i]) == start;
             uint64_t place = 0u;
             bool known = false;
             for (uint64_t k = 0u; leads && !known && k < names->sh_size / sizeof(Elf64_Sym); k += 1u)
@@ -1513,9 +1565,8 @@ static uint32_t linker_string_references(const LinkerObject* object, const Linke
                 int32_t value = 0;
                 memcpy(&value, field != NULL ? field : (const uint8_t*)&value, sizeof(value));
                 const uint64_t address = relative ? place + 4u + (uint64_t)(int64_t)value : type == R_X86_64_32 ? (uint32_t)value : (uint64_t)(int64_t)value;
-                const size_t length = strlen(last.text) + 1u;
                 const uint8_t* const text = field != NULL ? linker_loaded(program, address, length) : NULL;
-                *right = *right && text != NULL && memcmp(text, last.text, length) == 0;
+                *right = *right && text != NULL && memcmp(text, wanted_text, length) == 0;
                 found += 1u;
             }
         }
@@ -1531,7 +1582,8 @@ struct LinkerRelink
     const char* room;
     const WfbWords* line;
     size_t where;
-    bool grown; // with --incremental, which leaves room for more
+    bool grown;      // with --incremental, which leaves room for more
+    uint64_t string; // where the string that grows starts in the object's .rodata.str1.1, in both versions
     LinkerObject versions[2];
 };
 
@@ -1716,7 +1768,7 @@ static bool linker_daemon_check(const LinkerDaemon* daemon, const LinkerRelink* 
     LinkerObject program = { 0 };
     if (good && relink->grown && linker_object(daemon->output, &program))
     {
-        check->strings += linker_string_references(version, &program, &check->right) != 0u ? 1u : 0u;
+        check->strings += linker_string_references(version, relink->string, &program, &check->right) != 0u ? 1u : 0u;
     }
     free(program.bytes);
     free(command.items);
@@ -1808,7 +1860,7 @@ static int linker_relinks(const char* here, const char* inputs, const LinkerSett
     LinkerRound result = { 0 };
     LinkerCheck check = { 0 };
     bool settled = false;
-    for (uint32_t skip = 0u; good && !settled && skip < 12u && linker_edit(inputs, &line, &strings, edit->name, skip, wfb_text("%s/versions", relink.room), &relink.where); skip += 1u)
+    for (uint32_t skip = 0u; good && !settled && skip < 12u && linker_edit(inputs, &line, &strings, edit->name, skip, wfb_text("%s/versions", relink.room), &relink.where, &relink.string); skip += 1u)
     {
         free(relink.versions[0].bytes);
         free(relink.versions[1].bytes);
@@ -2572,20 +2624,31 @@ static bool linker_test_order(const char* work, const LinkerSettings* settings, 
 // The interval against numpy's numbers, of 0 to 99 thousandths and of small values of which every eighth is 0.5 too long. And two
 // equal builds read level: five times four runs with a long tail, each in all 24 orders, so that every run was the head's as
 // often as main's.
-// A program whose last string grows, though no run of it reads the string: the output is right for the edit there and for the one
+// A program whose first string grows, though no run of it reads the string: the output is right for the edit there and for the one
 // back, and wrong once the old text stands there, or once the code leads to another string. Neither changes what the program does.
+// The string behind it moves, and what leads there too.
 static bool linker_test_string(const char* work)
 {
     // Two more references that can't be followed: from a function whose name another one has too, and from a section of a group.
     static const char main_text[] = "const char* first(void);\nconst char* last(void);\n__attribute__((noinline)) static int twice(int count)\n{\n    return count * 3;\n}\n"
                                     "int main(int count, char** arguments)\n{\n    (void)arguments;\n    return count > 9 ? last()[0] + first()[0] + twice(count) : 0;\n}\n";
-    static const char text[] = "extern \"C\" const char* first(void)\n{\n    return \"the first text\";\n}\n__attribute__((noinline)) inline const char* grouped(void)\n{\n    return \"the last text\";\n}\n"
-                               "extern \"C\" __attribute__((noinline)) const char* last(void)\n{\n    return \"the last text\";\n}\nextern \"C\"\n{\nstatic const char* twice(int count) __asm__(\"twice\");\n__attribute__((noinline, used)) static const char* twice(int count)\n{\n"
-                               "    return &\"the last text\"[count & 0];\n}\n}\nextern const char* (*const all[3])(void);\nconst char* (*const all[3])(void) = { first, grouped, last };\n";
+    static const char text[] = "__attribute__((noinline)) inline const char* grouped(void)\n{\n    return \"the own text\";\n}\n"
+                               "extern \"C\" __attribute__((noinline)) const char* last(void)\n{\n    return \"the own text\";\n}\nextern \"C\"\n{\nstatic const char* twice(int count) __asm__(\"twice\");\n__attribute__((noinline, used)) static const char* twice(int count)\n{\n"
+                               "    return &\"the own text\"[count & 0];\n}\n}\nextern \"C\" const char* first(void)\n{\n    return \"the other text\";\n}\nextern const char* (*const all[3])(void);\nconst char* (*const all[3])(void) = { first, grouped, last };\n";
     const char* const directory = wfb_text("%s/string", work);
     bool good = wfs_shell("mkdir -p '%s'", directory) == 0 && linker_write_file(wfb_text("%s/main.c", directory), (const uint8_t*)main_text, sizeof(main_text) - 1u) &&
                 linker_write_file(wfb_text("%s/a.cc", directory), (const uint8_t*)text, sizeof(text) - 1u) &&
-                wfs_shell("cd '%s' && sed 's/last text/last textx/' a.cc > b.cc && clang -O2 -c main.c a.cc b.cc && clang main.o a.o -o a && clang main.o b.o -o b && ./a && ./b", directory) == 0;
+                wfs_shell("cd '%s' && clang -O2 -c main.c a.cc", directory) == 0;
+    LinkerObject before = { 0 };
+    good = good && linker_object(wfb_text("%s/a.o", directory), &before);
+    const uint8_t* const strings = good ? before.bytes + before.sections[linker_string_section(&before)].sh_offset : NULL;
+    const uint8_t* const own = good ? memmem(before.bytes, before.size, "the own text", 13u) : NULL;
+    const uint8_t* const other = good ? memmem(before.bytes, before.size, "the other text", 15u) : NULL;
+    good = own != NULL && other > own;
+    const uint64_t start = good ? (uint64_t)(own - strings) : 0u;
+    const uint64_t behind = good ? (uint64_t)(other - strings) : 0u;
+    good = good && linker_grow(directory, start) && wfs_shell("cd '%s' && clang main.o a.o -o a && clang main.o b.o -o b && ./a && ./b", directory) == 0;
+    free(before.bytes);
     LinkerObject objects[2] = { { 0 } };
     LinkerObject programs[2] = { { 0 } };
     for (uint32_t i = 0u; i < 2u; i += 1u)
@@ -2595,23 +2658,23 @@ static bool linker_test_string(const char* work)
     for (uint32_t i = 0u; good && i < 2u; i += 1u)
     {
         bool right = true;
-        good = linker_string_references(&objects[i], &programs[i], &right) == 1u && right;
+        good = linker_string_references(&objects[i], start, &programs[i], &right) == 1u && right;
+        good = good && linker_string_references(&objects[i], behind + i, &programs[i], &right) == 1u && right;
         // The other version's text, where this one's belongs.
-        good = good && linker_string_references(&objects[i], &programs[1u - i], &right) == 1u && !right;
+        good = good && linker_string_references(&objects[i], start, &programs[1u - i], &right) == 1u && !right;
     }
-    LinkerText last = { 0 };
     uint64_t place = 0u;
-    good = good && linker_last_string(&objects[1], &last) && strcmp(last.text, "the last textx") == 0 && linker_symbol(&programs[1], "last", &place);
-    uint8_t* const grown = good ? memmem(programs[1].bytes, programs[1].size, "the last textx", 15u) : NULL;
+    good = good && linker_symbol(&programs[1], "last", &place);
+    uint8_t* const grown = good ? memmem(programs[1].bytes, programs[1].size, "the own textx", 14u) : NULL;
     good = grown != NULL;
     if (good)
     {
         bool right = true;
-        grown[13] = '\0';
-        good = linker_string_references(&objects[1], &programs[1], &right) == 1u && !right;
-        grown[13] = 'x';
+        grown[12] = '\0';
+        good = linker_string_references(&objects[1], start, &programs[1], &right) == 1u && !right;
+        grown[12] = 'x';
         right = true;
-        good = good && linker_string_references(&objects[1], &programs[1], &right) == 1u && right;
+        good = good && linker_string_references(&objects[1], start, &programs[1], &right) == 1u && right;
         // The code's reference, four of the seven bytes of its first instruction, leads somewhere else.
         uint32_t stale = 0u;
         const uint8_t* const first = linker_loaded(&programs[1], place, 7u);
@@ -2620,7 +2683,7 @@ static bool linker_test_string(const char* work)
         {
             code[i] ^= 2u;
             right = true;
-            stale += linker_string_references(&objects[1], &programs[1], &right) == 1u && !right ? 1u : 0u;
+            stale += linker_string_references(&objects[1], start, &programs[1], &right) == 1u && !right ? 1u : 0u;
             code[i] ^= 2u;
         }
         good = good && stale == 4u;

@@ -21,6 +21,10 @@ build/wf_bench --linker report build/linker-6269                 # 0 every row w
 - **`send DIR OWNER TITLE LINK`** copies all that to the 9700X, checks it there and starts the timing. That takes the
   lock for one hold after another, each under two minutes, with a pause between them.
 - **`report DIR`** fetches the samples and prints the tables, ready for the pull request.
+- **`qualify equal DIR...`** and **`qualify delayed DIR...`** say what comparisons show whose difference is known, a line for
+  each row. They are for a change to this command itself. Two equal builds have to lie within 1% on *both* sides: one that
+  reads 4% faster is as wrong as one that reads 4% slower. A file `equal` in the directory lets their rows go on until they
+  do. A delay of more than 1% is found, or not found, or missed, which is the one that fails.
 - **`BUSTER_LINKER_ONLY`** names what `build` prepares: inputs for their two links (`hello_pie,raddbg`), `daemon` for all
   relinks, or single rows (`hello_pie-one`, `letter-synth_o`). **`BUSTER_LINKER_BASE`** is another base.
 - **`BUSTER_LINKER_SPIN`** plants a delay in the head, to see what the comparison makes of it: `6000` for that many
@@ -41,8 +45,14 @@ build/wf_bench --linker report build/linker-6269                 # 0 every row w
 
 **Relinks through the daemon** after an edit of one object of `synth_o`, `buster_self` and `synthcpp_g`: a function's
 byte, an unwind record, a letter of a string of its own, a letter of a string that another object has, a byte of a
-constant, and a string that grows, with `--incremental`. An edit goes there and back again. For both directions the report
-says whether the daemon patched the output or linked it in full, and whether the result is a fresh link's, byte for byte.
+constant, and a string that grows, with `--incremental`: 15 rows, since not every input has each. An edit goes there and
+back again. For both directions the report says whether the daemon patched the output or linked it in full, and whether the
+result is a fresh link's, byte for byte.
+
+**A string that grows is also looked up in the output.** No run of these programs has to read it, so a stale one wouldn't show
+by running them. The tool follows the edited object's references to it into the linked program, which has to have the new
+text there, and the old one after the edit back. If a daemon patches such a string into the room that `--incremental`
+leaves, only that is checked, and the report says so. What wasn't checked is a fault.
 
 **Leave the relinks out only if the change can't touch them.** The report then says that they weren't timed, and the pull
 request has to say why. A change to the daemon, to patching, the writer, memory or threads may not leave them out.
@@ -57,20 +67,25 @@ clang or glibc. Old ones can be deleted.
 round's ratio is that of the geometric means, and a build's second run is its control. For a relink a round starts four
 fresh daemons, two of each build, and a daemon's time is the middle of its five relinks'.
 
+**Rounds that share files are a block.** Ten rounds of a quick link run from the same copies of the executables. A slow
+link (`synth_*`, `synthcpp_*` and `buster_self`) has fresh ones in every round. In four rounds of a relink each daemon has
+each of the four sets of files once. What a block shares can favour a build in all of its rounds.
+
 The inputs are those of [the last linker record][record]. Earlier comparisons and earlier versions of this command went
-wrong in nine ways, and it is built around them:
+wrong in ten ways, and it is built around them:
 
 | What went wrong | What it does |
 | --- | --- |
 | One place of the code read up to 3.8% ([#5955](https://github.com/buster14a/buster/issues/5955)) | It links each build at four 16-byte places in the 64-byte line, of its code and of its constants |
 | Main ran twice in a round and the head once. A build that runs twice is faster, so the smallest program read [1.3% slower than it was][sampling] ([#6385](https://github.com/buster14a/buster/pull/6385)). Two equal builds don't show that | Both run twice |
 | An output file of its own favours a build by up to 6% ([#5841](https://github.com/buster14a/buster/issues/5841)) | The files are dealt by the order of the round, which is new each time |
-| Two copies of one executable read up to 1.5% apart ([#5789](https://github.com/buster14a/buster/issues/5789)) | Every ten rounds run from fresh copies, which trade places in memory |
+| Two copies of one executable read up to 1.5% apart ([#5789](https://github.com/buster14a/buster/issues/5789)) | Fresh copies, which trade places in memory, every ten rounds or in each one |
 | The waiting harness shared a CPU with a link on one lane ([#5897](https://github.com/buster14a/buster/issues/5897)) | It waits on another core |
 | Two holds of one row were 5% apart | Each row has two holds at least, and the table shows each |
 | A daemon has a speed of its own for as long as it lives, and 80 relinks of four daemons counted as 80 samples ([#6385](https://github.com/buster14a/buster/pull/6385)) | A daemon is one sample, and lives for one round |
 | Before a relink the harness slept. The idle cores' clock then made the daemons of one build [scatter by 16%][sampling] | It keeps asking the daemon whether it's there |
 | Each daemon had its own object and output for a whole hold. That favoured one of two equal builds by [up to 4%][sampling], and the interval didn't show it | Each round deals the four sets of files anew, and in four rounds each daemon has each set once |
+| Ten rounds with the same copies counted as ten samples, though they can depend on each other | The interval is the wider of the one by rounds and the one by blocks |
 
 **Only whole samples count.** The last line of a cell's samples is its receipt. It names the comparison, what was linked
 and the count of the rounds, and each of them has to be there once, for every build at every place, or for each daemon.
@@ -96,7 +111,8 @@ behind them.
 ## Reading the report
 
 - **A row is within 1%** if the upper end of its 95% interval is at most 1.01, and *over* it if the lower end isn't.
-  Any other row is *open*. It gets up to six more holds. One that is open after eight is *undecided*.
+  Any other row is *open*, and so is one with fewer than eight blocks. It gets up to six more holds. One that is open after
+  eight is *undecided*.
 - **Undecided is no pass.** The command then fails and names the rows. More exactness, a smaller change or the owner's
   decision about that pull request can settle it, not another run of the same.
 - **Links and relinks have the same limit,** and the report has a verdict for each of the two.
@@ -106,14 +122,21 @@ behind them.
   behaves differently is a wrong one. One hold that says so is enough.
 - **Path** says what the daemons did for the edit there, and for the one back where that differs. **The row is at fault** if not
   all daemons of both builds did the same in each direction: then the times are of different work, even if both builds patched
-  equally often. It is at fault too if a result isn't a fresh link's, or if no object in the input is treated as the edit wants
-  it. More holds don't change that.
+  equally often. It is at fault too if a result isn't a fresh link's or wasn't checked, or if no object in the input is treated
+  as the edit wants it. More holds don't change that.
+- **The first that applies counts:** a fault, then a control that isn't level or too few blocks, and only then the head's
+  interval.
 
 ## How exact it is
 
-A row's number is the mean of its rounds' ratios without the lowest and the highest fifth, and its 95% interval comes from
-their winsorized variance. A round's ratio has two runs of each build. Any of the four could have traded places, so two equal
-builds read 0 also where the times have a long tail.
+A row's number is the mean of its rounds' ratios without the lowest and the highest fifth. Its interval comes from their
+winsorized variance, once with each round as a sample and once with each block, and the wider one counts. A round's ratio
+has two runs of each build. Any of the four could have traded places, so two equal builds read 0 also where the times have a
+long tail.
+
+**It is the 95% interval of one look.** A row is looked at after each hold, and a look that decides ends it. At the look
+that ends a row the interval has the truth less often than in 95% of the cases, so only the pass rates below say how safe a
+verdict is.
 
 **How often a change passes is being measured for this sampling,** with fresh samples of two equal builds and of builds with a
 planted delay, for links and for relinks apart. Until those rates are here, [the earlier comparison][equal] gives an idea for the
