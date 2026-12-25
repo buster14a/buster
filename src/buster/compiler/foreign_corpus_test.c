@@ -462,6 +462,8 @@ struct ForeignCorpus
     // crtend.o beside crtbeginS.o).
     char objects[FOREIGN_CORPUS_KINDS][RUNTIME_OBJECTS][BUSTER_FOREIGN_TEST_PATH_BYTES];
     ForeignTestTally tally;
+    // By the kind of field, in how many programs a wrong value in a skipped one showed (foreign_corpus_planted_skips).
+    uint32_t noticed[8];
     uint32_t jobs;
     Arena* arena;
 };
@@ -874,6 +876,70 @@ static bool foreign_corpus_build_library(ForeignCorpus* corpus, const ForeignCor
 #include <buster/compiler/foreign_corpus_compare_test.c>
 #include <buster/compiler/foreign_corpus_contents_test.c>
 
+// The kinds of field that the contents check skips: thread-local ones, those to merged strings, constants and other sections
+// without a sure place, and those to names without one definition. For each kind that the program has, a wrong value in one
+// of its fields has to change what the program does, in its first run: its status, or what it prints. So a kind that no
+// program of the corpus would notice shows. `good` is link-foreign's program, whose fields `coverage` lists.
+_Static_assert(FOREIGN_CORPUS_FIELD_KINDS <= 8, "a count for each kind");
+
+static void foreign_corpus_planted_skips(ForeignCorpus* corpus, const ForeignCorpusProgram* program, const char* base, String8 good, const ForeignCorpusCoverage* coverage, const char* detail)
+{
+    Arena* arena = corpus->arena;
+    char place[BUSTER_FOREIGN_TEST_PATH_BYTES + 64];
+    char path[BUSTER_FOREIGN_TEST_PATH_BYTES + 96];
+    snprintf(place, sizeof(place), "%s/planted", base);
+    snprintf(path, sizeof(path), "%s/program", place);
+    const bool made = mkdir(place, 0755) == 0;
+    for (uint32_t kind = FOREIGN_CORPUS_FIELDS; made && kind < FOREIGN_CORPUS_FIELD_KINDS; kind += 1)
+    {
+        const uint64_t mark = arena->length;
+        const uint64_t count = coverage->kinds[kind] < FOREIGN_CORPUS_SKIPPED ? coverage->kinds[kind] : FOREIGN_CORPUS_SKIPPED;
+        char* copy = count != 0 ? arena_push(arena, good.length, 64) : 0;
+        String8 right[2] = { 0 };
+        int right_status = 0;
+        uint64_t noticed = 0;
+        uint64_t tried = 0;
+        // First the program as it is, then with one wrong field after another until one shows.
+        for (uint64_t i = 0; copy != 0 && noticed == 0 && i <= count; i += 1)
+        {
+            memcpy(copy, good.pointer, good.length);
+            if (i != 0)
+            {
+                uint32_t value = 0;
+                memcpy(&value, copy + coverage->skipped[kind][i - 1], sizeof(value));
+                value += 8;
+                memcpy(copy + coverage->skipped[kind][i - 1], &value, sizeof(value));
+                tried += 1;
+            }
+            unlink(path);
+            const bool written = foreign_test_write(path, copy, good.length) && chmod(path, 0755) == 0;
+            const int status = written ? foreign_corpus_execute(place, &program->runs[0], "planted", false) : -1;
+            char printed[BUSTER_FOREIGN_TEST_PATH_BYTES + 96];
+            snprintf(printed, sizeof(printed), "%s/planted.out", place);
+            const String8 output = foreign_test_read(arena, printed);
+            snprintf(printed, sizeof(printed), "%s/planted.err", place);
+            const String8 errors = foreign_test_read(arena, printed);
+            if (i == 0)
+            {
+                right[0] = output;
+                right[1] = errors;
+                right_status = status;
+            }
+            const bool same = status == right_status && output.length == right[0].length && errors.length == right[1].length && memcmp(output.pointer, right[0].pointer, output.length) == 0 &&
+                              memcmp(errors.pointer, right[1].pointer, errors.length) == 0;
+            noticed = same ? 0 : i;
+        }
+        char what[BUSTER_FOREIGN_TEST_PATH_BYTES + 160];
+        snprintf(what, sizeof(what), "%s: %s, %" PRIu64 " of %" PRIu64 " tried", detail, foreign_corpus_field_names[kind], tried, coverage->kinds[kind]);
+        if (count != 0)
+        {
+            corpus->noticed[kind] += noticed != 0 ? 1 : 0;
+            printf("    planted in a skipped field, %s: %s\n", what, noticed != 0 ? "the program notices" : "nothing shows");
+        }
+        arena_pop_to(arena, mark);
+    }
+}
+
 // One kind of one program's output, built by one compiler: linked by every linker in <directory>/<kind>/<linker>, run
 // and compared. `inputs` are the program's objects and archive; for the shared kind, `library` is its library part
 // compiled with -fPIC, which each linker links into libcorpus.so, and `executable` the rest, which the first reference
@@ -1052,6 +1118,10 @@ static void foreign_corpus_kind(ForeignCorpus* corpus, const ForeignCorpusProgra
             if (l == 0)
             {
                 foreign_corpus_planted_contents(corpus, files[0], inputs_loaded, &coverage, 1u << FOREIGN_CORPUS_FIELD_DIRECT, what);
+                if (runnable && kind == FOREIGN_CORPUS_PIE)
+                {
+                    foreign_corpus_planted_skips(corpus, program, base, files[0], &coverage, what);
+                }
             }
         }
     }
@@ -1938,6 +2008,10 @@ static int run_foreign_corpus_tests(int argc, char** argv)
             }
         }
         foreign_corpus_own_suite(corpus);
+        for (uint32_t kind = FOREIGN_CORPUS_FIELDS; kind < FOREIGN_CORPUS_FIELD_OTHER; kind += 1)
+        {
+            foreign_test_expect(&corpus->tally, corpus->noticed[kind] != 0, "a program of the corpus notices a wrong value in each kind of field that the contents check skips", foreign_corpus_field_names[kind]);
+        }
         passed = foreign_test_report(&corpus->tally);
         free(programs);
     }

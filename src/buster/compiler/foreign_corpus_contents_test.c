@@ -34,6 +34,11 @@ static const char* const foreign_corpus_field_names[FOREIGN_CORPUS_FIELD_KINDS] 
     "direct", "64-bit addresses", "GOT slots", "GOT loads and calls rewritten", "thread-local", "to sections without a sure place", "to names without one sure definition", "others",
 };
 
+enum
+{
+    FOREIGN_CORPUS_SKIPPED = 64,
+};
+
 typedef struct ForeignCorpusCoverage ForeignCorpusCoverage;
 struct ForeignCorpusCoverage
 {
@@ -46,6 +51,8 @@ struct ForeignCorpusCoverage
     uint64_t wrong;
     // Where the file has the value of the first field checked of each kind, for the planted faults, 0 for none.
     uint64_t first[FOREIGN_CORPUS_FIELDS];
+    // Where the file has the first fields of each skipped kind, whose faults the programs themselves have to notice.
+    uint64_t skipped[FOREIGN_CORPUS_FIELD_KINDS][FOREIGN_CORPUS_SKIPPED];
 };
 
 // A dynamic relocation of an output, by the place that it writes: its type and symbol, its addend, and where the file has
@@ -507,6 +514,10 @@ static void foreign_corpus_check_object(const ForeignCorpusOutput* output, Strin
                     bool right = true;
                     uint64_t at = 0;
                     const ForeignCorpusField kind = foreign_corpus_check_field(output, &field, &right, &at);
+                    if (kind >= FOREIGN_CORPUS_FIELDS && coverage->kinds[kind] < FOREIGN_CORPUS_SKIPPED)
+                    {
+                        coverage->skipped[kind][coverage->kinds[kind]] = (uint64_t)((const char*)actual + offset - image->file.pointer);
+                    }
                     coverage->kinds[kind] += 1;
                     if (kind < FOREIGN_CORPUS_FIELDS && coverage->first[kind] == 0)
                     {
