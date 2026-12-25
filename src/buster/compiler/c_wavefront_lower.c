@@ -2227,6 +2227,7 @@ static bool wf_parse_atomic_type_spec_cold(WfEngine* eng, uint32_t* pos_io, uint
 }
 BUSTER_WF_PRESERVE_COLD static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t* out_align);
 BUSTER_WF_PRESERVE_COLD static bool wf_attr_is_packed_cold(const WfEngine* eng, uint32_t id);
+BUSTER_WF_PRESERVE_END_COLD_OZ static void wf_mark_transparent_cold(WfEngine* eng, uint32_t ty);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, WfTyEx* out_ex);
 BUSTER_WF_PRESERVE_TAIL_COLD static uint32_t wf_parse_auto_type_cold(WfEngine* eng, uint32_t p, uint32_t limit, WfTyEx* out_ex);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_count_unsized_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32_t lbrace_pos, uint32_t limit);
@@ -4691,6 +4692,7 @@ struct WfStructFrame
     bool is_packed;
     bool member_packed;
     bool is_tagged;
+    bool is_transparent; // by an attribute in front of its tag (#6261)
     uint8_t pack;
     // `is_packed` or `pack`: its members don't simply take their type's alignment.
     bool packs;
@@ -4974,6 +4976,7 @@ BUSTER_WF_COLD
 static uint32_t wf_close_struct_body_cold(WfEngine* eng, WfStructFrame* fr, uint32_t p, uint32_t limit, uint32_t post_align)
 {
     const uint8_t* const kinds = eng->tile->kind;
+    eng->decl_is_transparent = fr->is_transparent; // a member's isn't the type's
     if (BUSTER_UNLIKELY(p < limit && wf_is_attr_tok(kinds[p])))
     {
         wf_skip_attr_cold(eng, &p, limit, &post_align);
@@ -4992,6 +4995,7 @@ static uint32_t wf_close_struct_body_cold(WfEngine* eng, WfStructFrame* fr, uint
     }
     eng->structs[fr->sid].size = total;
     eng->structs[fr->sid].align = fr->max_align;
+    eng->structs[fr->sid].overlap_flags |= fr->is_union ? BUSTER_WF_STRUCT_IS_UNION : 0u;
     uint8_t cbits = 1u;
     if (BUSTER_UNLIKELY(total == 16u && eng->structs[fr->sid].first_field != 0u))
     {
@@ -5015,6 +5019,10 @@ static uint32_t wf_close_struct_body_cold(WfEngine* eng, WfStructFrame* fr, uint
         }
     }
     eng->structs[fr->sid].complete = cbits;
+    if (BUSTER_UNLIKELY(eng->decl_is_transparent))
+    {
+        wf_mark_transparent_cold(eng, BUSTER_WF_TY_STRUCT | (fr->sid << BUSTER_WF_TY_ID_SHIFT));
+    }
     return p;
 }
 
@@ -5149,10 +5157,13 @@ static uint32_t wf_open_nested_cold(
     uint32_t tag_tok = 0u;
     uint32_t nested_align = 0u;
     bool nested_packed = false;
+    bool nested_transparent = false;
     if (BUSTER_UNLIKELY(after_kw < limit && wf_is_attr_tok(kinds[after_kw])))
     {
+        eng->decl_is_transparent = false;
         wf_skip_attr_cold(eng, &after_kw, limit, &nested_align);
         nested_packed = eng->decl_is_packed;
+        nested_transparent = eng->decl_is_transparent;
         eng->decl_is_packed = false;
     }
     if (after_kw < limit && kinds[after_kw] == WF_TOK_IDENT)
@@ -5215,6 +5226,7 @@ static uint32_t wf_open_nested_cold(
             .is_packed = nested_packed,
             .member_packed = lead_packed,
             .is_tagged = tag_tok != 0u,
+            .is_transparent = nested_transparent,
             .pack = eng->pragma_pack,
             .packs = nested_packed || eng->pragma_pack != 0u,
         };
@@ -5552,6 +5564,7 @@ static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
         const uint32_t prev_lused = eng->lazy_tile_used;
         const WfTyEx prev_last_ex = eng->last_ty_extra;
         const bool prev_decl_packed = eng->decl_is_packed;
+        const bool prev_decl_transparent = eng->decl_is_transparent;
         const uint32_t prev_mat_sid = eng->pre_mat_active_sid;
         const uint32_t base = wf_lazy_prepare_tile_slice_cold(eng, ls.tok_off, ls.tok_len);
         if (!eng->failed)
@@ -5571,6 +5584,7 @@ static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
         }
         eng->pre_mat_active_sid = prev_mat_sid;
         eng->decl_is_packed = prev_decl_packed;
+        eng->decl_is_transparent = prev_decl_transparent;
         eng->last_ty_extra = prev_last_ex;
         eng->pragma_pack = prev_pack;
         eng->tile = prev_tile;
@@ -5599,6 +5613,8 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
     // The type's own `packed` is not the member's that this specifier declares (#6117).
     bool decl_packed = eng->decl_is_packed;
     eng->decl_is_packed = false;
+    const bool decl_transparent = eng->decl_is_transparent;
+    eng->decl_is_transparent = false;
     const uint32_t decl_tok = p;
     // The tag's attributes align the type, not the object the enclosing declaration declares (#5571).
     if (BUSTER_UNLIKELY(p < limit && wf_is_attr_tok(kinds[p])))
@@ -5632,6 +5648,8 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
     }
     const bool top_packed = eng->decl_is_packed;
     const bool has_body = p < limit && kinds[p] == WF_TOK_LBRACE;
+    const bool transparent = eng->decl_is_transparent;
+    eng->decl_is_transparent = false;
     wf_expect(eng, tid != 0u || has_body, p);
     uint32_t body_tag_scope = 0u;
     if (tid != 0u)
@@ -5821,6 +5839,11 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
             result = sid;
         }
     }
+    if (BUSTER_UNLIKELY(transparent || eng->decl_is_transparent))
+    {
+        wf_mark_transparent_cold(eng, BUSTER_WF_TY_STRUCT | (result << BUSTER_WF_TY_ID_SHIFT));
+    }
+    eng->decl_is_transparent = decl_transparent;
     eng->decl_is_packed = decl_packed;
     return result;
 }
@@ -11419,6 +11442,10 @@ static uint32_t wf_call_reg_eval_non_gp_cold(
     {
         av = wf_emit_cast_cold(eng, av, pty, WF_REG_RAX); // a real or other complex argument for a complex parameter
     }
+    else if (BUSTER_UNLIKELY(pk <= 12u && wf_arg_is_member(eng, pty, aty)))
+    {
+        av = wf_transparent_union_cold(eng, av, pty);
+    }
     if (pk >= 14u)
     {
         if (pty != aty)
@@ -13094,9 +13121,18 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
                             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_R11, WF_REG_RBP, 0u, 0u, pslot));
                             uint32_t ssz = 2u;
                             const uint32_t sop = wf_store_op_for_type(val_ty, &ssz);
-                            wf_emit_mop_fast(eng, wf_mop_pack(sop, ssz, dst_reg, WF_REG_R11, 0u, 0u, 0));
-                            const uint8_t mfence[3] = { 0x0fu, 0xaeu, 0xf0u };
-                            wf_emit_raw_cold(eng, mfence, 3u);
+                            // Every store of x86 is a release. Only for seq_cst must no later load pass it: xchg, as clang and gcc
+                            // write (#6301). An order that isn't known counts as that.
+                            int64_t order = __ATOMIC_SEQ_CST;
+                            const bool known = comma2 < end_p && wf_try_const_expr_cold(eng, comma2 + 1u, end_p, &order);
+                            if (known && (order == __ATOMIC_RELAXED || order == __ATOMIC_RELEASE))
+                            {
+                                wf_emit_mop_fast(eng, wf_mop_pack(sop, ssz, dst_reg, WF_REG_R11, 0u, 0u, 0));
+                            }
+                            else
+                            {
+                                wf_emit_lock_mem_reg_cold(eng, WF_REG_R11, dst_reg, wf_ty_size_log2(val_ty), WF_ATOMIC_XCHG);
+                            }
                             result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, 0);
                         }
                         else
@@ -29015,6 +29051,7 @@ static uint32_t wf_lower_local_decl_attr_cold(WfEngine* eng, uint32_t p, uint32_
     // under decl_link_attrs' bits.
     eng->decl_link_attrs = 0u;
     eng->decl_attr_mode = 0u;
+    eng->decl_is_transparent = false;
     eng->decl_cleanup_fn = cleanup_fn;
     eng->vm_live = 0u;
     eng->vm_eval = true;
@@ -29105,6 +29142,10 @@ static uint32_t wf_lower_local_decl_attr_cold(WfEngine* eng, uint32_t p, uint32_
                     if (BUSTER_UNLIKELY(eng->decl_attr_mode != 0u))
                     {
                         ty = wf_ty_mode_cold(eng, ty);
+                    }
+                    if (BUSTER_UNLIKELY(eng->decl_is_transparent))
+                    {
+                        wf_mark_transparent_cold(eng, ty);
                     }
                     if (BUSTER_UNLIKELY(wf_ty_varies_cold(eng, ty, false)))
                     {
@@ -32867,6 +32908,10 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
         if (BUSTER_UNLIKELY(eng->decl_attr_mode != 0u))
         {
             ty = wf_ty_mode_cold(eng, ty);
+        }
+        if (BUSTER_UNLIKELY(eng->decl_is_transparent))
+        {
+            wf_mark_transparent_cold(eng, ty);
         }
         if (tid != 0u)
         {

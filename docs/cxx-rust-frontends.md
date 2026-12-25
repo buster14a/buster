@@ -389,9 +389,9 @@ to wrong values without a message. They are filed as [#6197](https://github.com/
 [#6198](https://github.com/buster14a/buster/issues/6198), [#6207](https://github.com/buster14a/buster/issues/6207),
 [#6208](https://github.com/buster14a/buster/issues/6208), [#6212](https://github.com/buster14a/buster/issues/6212),
 [#6213](https://github.com/buster14a/buster/issues/6213), [#6217](https://github.com/buster14a/buster/issues/6217) and
-[#6237](https://github.com/buster14a/buster/issues/6237). The C++ mode gets eight of them right. It shares the other five, those
-of #6198, and the open #5913 and #5916 with C. Some of them accept invalid code, so X2 needs them fixed before it can refuse
-what clang refuses.
+[#6237](https://github.com/buster14a/buster/issues/6237). The C++ mode gets eight of them right. It shared the other five, those
+of #6198, and #5913 and #5916 with C. Some of them accepted invalid code, so X2 needed them fixed before it can refuse what
+clang refuses ([#6247](https://github.com/buster14a/buster/issues/6247)).
 
 **What it leaves out.** libc++ is refused, because its headers use `_Pragma("push_macro")`. The guide lists the other
 differences from clang.

@@ -2655,7 +2655,7 @@ static uint64_t wf_define_streak_batch(WfEngine* restrict eng, uint64_t pos0, ui
                 _mm512_sub_epi8(_mm512_or_si512(v, _mm512_set1_epi8(0x20)), _mm512_set1_epi8('a')),
                 _mm512_set1_epi8(26));
             const __mmask64 is_d = _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, _mm512_set1_epi8('0')), _mm512_set1_epi8(10));
-            const __mmask64 is_u = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('_'));
+            const __mmask64 is_u = wf_name_mark_mask(v);
             const uint64_t is_id_start = (uint64_t)(is_a | is_u);
             const uint64_t stop = ~(is_id_start | (uint64_t)is_d);
             const uint32_t nlen = (uint32_t)_tzcnt_u64(stop);
@@ -3845,6 +3845,12 @@ static void wf_intern_batch_t1l(WfEngine* eng, uint32_t seg_base, const uint16_t
     }
 }
 
+// Whether src[at], behind a 0xHH literal, is a sign, which the literal may take (`0x1e+1`, #5913): 1 or 0.
+static inline uint32_t wf_hex4_signed(const uint8_t* src, uint32_t at)
+{
+    return wf_num_is_sign(src[at + 4u]) ? 1u : 0u;
+}
+
 // Marks a run of 4-byte 0xHH hex literals as WF_TOK_SPELL, keeping their source offset in data so `#` spells them
 // as written and `wf_restore_spelled_ints` decodes their value later (#5448); invalid hex falls back per token.
 BUSTER_WF_WARM_FE
@@ -3860,7 +3866,7 @@ static uint32_t wf_parse_hex16_burst(const uint8_t* restrict src, const uint8_t*
             const uint32_t idx = idxs[k4 + j];
             const uint8_t* const p = src + datas[idx];
             ok = lens[idx] == 4u && p[0] == '0' && (p[1] | 0x20u) == 'x' &&
-                 wf_hex_lut[p[2]] != 0u && wf_hex_lut[p[3]] != 0u;
+                 wf_hex_lut[p[2]] != 0u && wf_hex_lut[p[3]] != 0u && !wf_num_is_sign(p[4]);
         }
         if (!ok)
         {
@@ -3889,7 +3895,7 @@ static uint32_t wf_parse_hex8_burst(const uint8_t* restrict src, const uint8_t* 
             const uint32_t idx = idxs[k4 + j];
             const uint8_t* const p = src + datas[idx];
             ok = lens[idx] == 4u && p[0] == '0' && (p[1] | 0x20u) == 'x' &&
-                 wf_hex_lut[p[2]] != 0u && wf_hex_lut[p[3]] != 0u;
+                 wf_hex_lut[p[2]] != 0u && wf_hex_lut[p[3]] != 0u && !wf_num_is_sign(p[4]);
         }
         if (!ok)
         {
@@ -4139,7 +4145,9 @@ static void wf_parse_ints_batch(WfEngine* eng, uint32_t seg_base, uint32_t nint1
                 memcpy(&r2, src + datas[idx2], 4u);
                 memcpy(&r3, src + datas[idx3], 4u);
                 if ((((r0 & 0xdfffu) ^ 0x5830u) | ((r1 & 0xdfffu) ^ 0x5830u) |
-                     ((r2 & 0xdfffu) ^ 0x5830u) | ((r3 & 0xdfffu) ^ 0x5830u)) == 0u)
+                     ((r2 & 0xdfffu) ^ 0x5830u) | ((r3 & 0xdfffu) ^ 0x5830u) |
+                     wf_hex4_signed(src, datas[idx]) | wf_hex4_signed(src, datas[idx1]) |
+                     wf_hex4_signed(src, datas[idx2]) | wf_hex4_signed(src, datas[idx3])) == 0u)
                 {
                     const uint64_t h8 = (uint64_t)(r0 >> 16) | ((uint64_t)(r1 >> 16) << 16) |
                                         ((uint64_t)(r2 >> 16) << 32) | ((uint64_t)(r3 >> 16) << 48);
@@ -4242,7 +4250,13 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
     else if (k == WF_TOK_DOT && i + 1u < count && kinds[i + 1u] == WF_TOK_INT &&
              datas[i] + 1u == datas[i + 1u])
     {
-        is_fl = true;
+        // Each three dots from the left are an ellipsis (#6198): `A...5` has none left for a `.5`.
+        uint32_t dots = 1u;
+        while (dots <= datas[i] && src[datas[i] - dots] == '.')
+        {
+            dots += 1u;
+        }
+        is_fl = dots % 3u != 0u;
     }
     if (!is_fl)
     {
@@ -4386,8 +4400,13 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
         }
         if (BUSTER_UNLIKELY(imaginary || !valid))
         {
-            kinds[first] = WF_TOK_PP_NUMBER;
-            datas[first] = wf_intern_one(eng, spelling, flen, NULL);
+            // Neither a name nor a WF_TOK_PP_NUMBER has a place, so `#` parts them with a blank. The one pair of them that can
+            // touch is a name and a number that starts with a dot (`a.5fx`, #6198): that number keeps its place as a
+            // WF_TOK_SPELL until wf_spell_number_cold.
+            const uint64_t before = wf_spl_skip_back(src, off0, eng->cur_src_start);
+            const bool touches = spelling[0] == '.' && before > eng->cur_src_start && wf_ident_char_lut[src[before - 1u]] != 0u;
+            kinds[first] = touches ? WF_TOK_SPELL : WF_TOK_PP_NUMBER;
+            datas[first] = touches ? off0 : wf_intern_one(eng, spelling, flen, NULL);
             lens[first] = (uint8_t)(flen < 255u ? flen : 255u);
             for (uint32_t j = first + 1u; j <= last; j += 1u)
             {
@@ -4418,6 +4437,73 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
         }
     }
     return result;
+}
+
+// Drops what belongs to each WF_TOK_NUMBER_HEAD of the tile's tokens from start_count on (#5913), and gives it its whole spelling
+// as a WF_TOK_PP_NUMBER. The lexer made one token of each word, dot and sign behind the head, whatever became of it since. A sign
+// may be the first byte of an operator: `0x1e+=1` is `0x1e+`, `=` and `1`. An operator is not joined again with the token behind
+// it, as in `0x1e+==1`: such a number is invalid wherever the difference could matter.
+BUSTER_WF_PRESERVE_END_COLD
+static void wf_number_tails_cold(WfEngine* eng, uint32_t start_count)
+{
+    WfTile* const tile = eng->tile;
+    const uint8_t* const src = eng->src;
+    uint8_t* const kinds = tile->kind;
+    const uint32_t count = tile->count;
+    uint32_t i = start_count;
+    while (i < count)
+    {
+        const __m512i group = _mm512_loadu_si512((const void*)(kinds + i));
+        const uint64_t heads = (uint64_t)_mm512_cmpeq_epi8_mask(group, _mm512_set1_epi8((char)WF_TOK_NUMBER_HEAD));
+        const uint32_t head = i + (uint32_t)_tzcnt_u64(heads);
+        i = head;
+        if (heads != 0u && head < count)
+        {
+            const uint64_t start = tile->data[head];
+            uint64_t p = start;
+            const uint64_t end = wf_num_end(src, start + 1u);
+            while (i < count && p < end)
+            {
+                const uint64_t from = p;
+                p += 1u;
+                while (wf_ident_char_lut[src[from]] != 0u && wf_ident_char_lut[src[p]] != 0u)
+                {
+                    p += 1u;
+                }
+                const uint8_t kind = kinds[i];
+                uint8_t rest = WF_TOK_OTHER;
+                if (kind == WF_TOK_INC || kind == WF_TOK_DEC)
+                {
+                    rest = kind == WF_TOK_INC ? WF_TOK_PLUS : WF_TOK_MINUS;
+                }
+                else if (kind == WF_TOK_ADD_ASSIGN || kind == WF_TOK_SUB_ASSIGN || kind == WF_TOK_ARROW)
+                {
+                    rest = kind == WF_TOK_ARROW ? WF_TOK_GT : WF_TOK_ASSIGN;
+                }
+                if (rest != WF_TOK_OTHER)
+                {
+                    tile->data[i] += 1u;
+                    tile->tok_len[i] = 1u;
+                }
+                kinds[i] = rest;
+                i += 1u;
+            }
+            const uint32_t len = (uint32_t)(end - start);
+            kinds[head] = WF_TOK_PP_NUMBER;
+            tile->data[head] = wf_intern_one(eng, src + start, len, NULL);
+            tile->tok_len[head] = (uint8_t)(len < 255u ? len : 255u);
+        }
+    }
+    // A __LINE__ among the dropped tokens has no line to give.
+    uint32_t kept = 0u;
+    for (uint32_t k = 0u; k < tile->dyn_line_count; k += 1u)
+    {
+        const uint32_t token = tile->dyn_line_idx[k];
+        tile->dyn_line_idx[kept] = token;
+        tile->dyn_line_off[kept] = tile->dyn_line_off[k];
+        kept += token >= start_count && token < count && kinds[token] == WF_TOK_OTHER ? 0u : 1u;
+    }
+    tile->dyn_line_count = kept;
 }
 
 #if BUSTER_WF_CXX
@@ -4880,9 +4966,13 @@ static __attribute__((noinline)) void wf_intern_tile_batch_mac_cold(WfEngine* en
     {
         wf_intern_drain_t1l_mac_cold(eng, long_seg, nxlong);
     }
-    if (BUSTER_UNLIKELY(saw_float_hole || tile->exp_hole))
+    if (BUSTER_UNLIKELY(saw_float_hole || tile->exp_hole != 0u))
     {
-        tile->exp_hole = false;
+        if ((tile->exp_hole & 2u) != 0u)
+        {
+            wf_number_tails_cold(eng, start_count);
+        }
+        tile->exp_hole = 0u;
 #if BUSTER_WF_CXX
         cxx_move_runs(eng, start_count);
 #endif
@@ -4952,9 +5042,13 @@ static void wf_intern_tile(WfEngine* eng, uint32_t start_count)
                 wf_intern_batch_t1l(eng, long_seg, tile->intern_xlong_idxs + b, bcnt);
             }
         }
-        if (BUSTER_UNLIKELY(saw_float_hole || tile->exp_hole))
+        if (BUSTER_UNLIKELY(saw_float_hole || tile->exp_hole != 0u))
         {
-            tile->exp_hole = false;
+            if ((tile->exp_hole & 2u) != 0u)
+            {
+                wf_number_tails_cold(eng, start_count);
+            }
+            tile->exp_hole = 0u;
 #if BUSTER_WF_CXX
             cxx_move_runs(eng, start_count);
 #endif
