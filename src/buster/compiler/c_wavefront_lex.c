@@ -139,6 +139,11 @@ static const uint8_t wf_ident_char_lut[256] __attribute__((aligned(64))) = {
     ['u'] = 1, ['v'] = 1, ['w'] = 1, ['x'] = 1, ['y'] = 1, ['z'] = 1,
 };
 
+// What the tile's words are made of: these and GNU's `$`.
+static inline bool wf_is_word_byte(uint8_t c)
+{
+    return wf_ident_char_lut[c] != 0u || c == '$';
+}
 
 
 // The bytes that may stand before an escaped newline: a backslash, and the blanks clang and gcc accept behind it (#5980).
@@ -7167,7 +7172,7 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
                 if (BUSTER_UNLIKELY(nl >= 192u))
                 {
                     pos += 64u;
-                    while (pos < len && wf_ident_char_lut[src[pos]] != 0u)
+                    while (pos < len && wf_is_word_byte(src[pos]))
                     {
                         pos += 1u;
                         nl += 1u;

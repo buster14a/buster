@@ -1424,7 +1424,7 @@ static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, 
                             pool = eng->str_pool;
                         }
                     }
-                    if (new_id < eng->ident_cap && (zc_src || eng->str_pool_used + len + 64u <= eng->str_pool_cap))
+                    if (new_id < eng->ident_cap && len <= UINT16_MAX && (zc_src || eng->str_pool_used + len + 64u <= eng->str_pool_cap))
                     {
                         if (zc_src)
                         {
@@ -1480,8 +1480,8 @@ static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, 
                     }
                     else
                     {
-                        eng->failed = true;
-                        eng->fail_reason = "ident table exhausted";
+                        // Its length is kept in 16 bits.
+                        wf_fail_cold(eng, len <= UINT16_MAX ? "ident table exhausted" : "an identifier or a number has more than 65535 characters");
                         break;
                     }
                 }
@@ -3737,6 +3737,16 @@ static __attribute__((noinline)) void wf_intern_batch_t1_2w_mac(
     }
 }
 
+// The length of the name at SRC, whose tile length L is a byte: 255 there stands for any length from 255 on (#5971).
+static inline uint32_t wf_tile_name_length(const uint8_t* src, uint32_t l)
+{
+    while (BUSTER_UNLIKELY(l >= 255u) && wf_is_word_byte(src[l]))
+    {
+        l += 1u;
+    }
+    return l;
+}
+
 // Dedicated 512-bit ZMM Tier-1L batch interner for >24B identifiers (zero T1 pollution!).
 BUSTER_WF_WARM_FE
 static void wf_intern_batch_t1l(WfEngine* eng, uint32_t seg_base, const uint16_t* restrict idxs, uint32_t nm)
@@ -3775,7 +3785,7 @@ static void wf_intern_batch_t1l(WfEngine* eng, uint32_t seg_base, const uint16_t
         }
         else
         {
-            const uint32_t h = wf_hash_long(src + o, l);
+            const uint32_t h = wf_hash_long(src + o, wf_tile_name_length(src + o, l));
             __builtin_prefetch(eng->l2_idents + (h & BUSTER_WF_L2_MASK), 1, 3);
             _mm512_store_si512((void*)(m_key512 + j), vmiss_key);
             m_hash[j] = h;
@@ -3812,7 +3822,7 @@ static void wf_intern_batch_t1l(WfEngine* eng, uint32_t seg_base, const uint16_t
             }
             const uint32_t jq = l2_j[q];
             const uint32_t idx = idxs[jq];
-            const uint32_t l = lens[idx];
+            const uint32_t l = wf_tile_name_length(src + m_off[jq], lens[idx]);
             const uint32_t h = m_hash[jq];
             const uint64_t dk = wf_intern_l2(eng, src + m_off[jq], l, h, 1u);
             const uint32_t d = (uint32_t)dk;
