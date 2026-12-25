@@ -3054,6 +3054,165 @@ static void foreign_driver_test_compressed(ForeignTestTally* tally, const char* 
     arena_pop_to(arena, mark);
 }
 
+// What an archive adds to the bytes that choose the default lanes (foreign_archive_weight, #6429): its symbol index's
+// bytes, wherever ar put the index and whatever the width of its numbers; all of it where the link reads every member;
+// and nothing where its first headers don't read. The bytes end a page before one that can't be read.
+static void foreign_driver_test_archive_weight(ForeignTestTally* tally)
+{
+    enum
+    {
+        HEADER = BUSTER_IMPORT_ARCHIVE_HEADER_BYTES,
+        INDEX = 96,
+        NAMES = 32,
+        MEMBER = 200,
+        PAGE = 4096,
+    };
+    typedef struct ArchiveCase ArchiveCase;
+    struct ArchiveCase
+    {
+        const char* name;
+        // The headers' names in their order, each with its size below, or null.
+        const char* headers[3];
+        uint64_t sizes[3];
+        uint32_t cut; // bytes that are missing at the end
+        uint32_t flags;
+        uint64_t index;
+        bool thin;
+        bool lone;
+        bool all;
+    };
+    static const ArchiveCase cases[] = {
+        { .name = "an empty archive" },
+        { .name = "an empty thin archive", .thin = true },
+        { .name = "a member and no index", .headers = { "a.o/" }, .sizes = { MEMBER }, .all = true },
+        { .name = "long names, a member and no index", .headers = { "//", "a.o/" }, .sizes = { NAMES, MEMBER }, .all = true },
+        { .name = "an index and a member", .headers = { "/", "a.o/" }, .sizes = { INDEX, MEMBER }, .index = INDEX },
+        { .name = "an index alone", .headers = { "/" }, .sizes = { INDEX }, .index = INDEX },
+        { .name = "an index before the long names", .headers = { "/", "//", "a.o/" }, .sizes = { INDEX, NAMES, MEMBER }, .index = INDEX },
+        { .name = "an index behind the long names", .headers = { "//", "/", "a.o/" }, .sizes = { NAMES, INDEX, MEMBER }, .index = INDEX },
+        { .name = "an index of 64-bit numbers", .headers = { "/SYM64/", "a.o/" }, .sizes = { INDEX, MEMBER }, .index = INDEX },
+        { .name = "a thin archive with an index", .headers = { "/", "//" }, .sizes = { INDEX, NAMES }, .index = INDEX, .thin = true },
+        { .name = "an index that ends past the file", .headers = { "/" }, .sizes = { INDEX }, .cut = 1 },
+        { .name = "an index's header that the file cuts short", .headers = { "/" }, .sizes = { 0 }, .cut = 2 },
+        { .name = "long names that end past the file", .headers = { "/", "//" }, .sizes = { INDEX, NAMES }, .cut = 1 },
+        { .name = "an index under --whole-archive", .headers = { "/", "a.o/" }, .sizes = { INDEX, MEMBER }, .flags = BUSTER_FOREIGN_INPUT_WHOLE_ARCHIVE, .all = true },
+        { .name = "a lone object", .headers = { "/", "a.o/" }, .sizes = { INDEX, MEMBER }, .lone = true, .all = true },
+    };
+    char* const pages = mmap(0, 2 * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    const bool mapped = pages != MAP_FAILED && mprotect(pages + PAGE, PAGE, PROT_NONE) == 0;
+    foreign_test_expect(tally, mapped, "map the weighed archive", "weight");
+    for (uint32_t which = 0; mapped && which < BUSTER_ARRAY_LENGTH(cases); which += 1)
+    {
+        const ArchiveCase* const c = &cases[which];
+        uint64_t length = sizeof(BUSTER_IMPORT_ARCHIVE_MAGIC) - 1;
+        for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(c->headers) && c->headers[i] != 0; i += 1)
+        {
+            length += HEADER + c->sizes[i];
+        }
+        length -= c->cut;
+        char whole[PAGE];
+        memset(whole, 0, sizeof(whole));
+        memcpy(whole, c->thin ? BUSTER_IMPORT_THIN_ARCHIVE_MAGIC : BUSTER_IMPORT_ARCHIVE_MAGIC, sizeof(BUSTER_IMPORT_ARCHIVE_MAGIC) - 1);
+        uint64_t at = sizeof(BUSTER_IMPORT_ARCHIVE_MAGIC) - 1;
+        for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(c->headers) && c->headers[i] != 0; i += 1)
+        {
+            foreign_test_header(whole + at, c->headers[i], c->sizes[i]);
+            at += HEADER + c->sizes[i];
+        }
+        const ForeignInput input = {
+            .kind = FOREIGN_KIND_ARCHIVE,
+            .flags = c->flags,
+            .lone = c->lone,
+            .bytes = {
+                .pointer = pages + PAGE - length,
+                .length = length,
+            },
+        };
+        memcpy(input.bytes.pointer, whole, length);
+        foreign_test_expect(tally, foreign_archive_weight(&input) == (c->all ? length : c->index * BUSTER_FOREIGN_INDEX_WEIGHT), "an archive's weight is what the link reads of it", c->name);
+    }
+    if (pages != MAP_FAILED)
+    {
+        munmap(pages, 2 * PAGE);
+    }
+}
+
+// The default lanes of a link whose code is all in one archive (#6429): one with an index that pays for lanes, over a
+// small member; and one without an index, whose member is large. Each links on the lanes that its weight pays for, more
+// than one, into its link on one lane's bytes, and runs.
+static void foreign_driver_test_archive_lanes(ForeignTestTally* tally, const char* directory, Arena* arena)
+{
+    static const char start[] = ".globl _start\n_start:\nmov $42,%edi\nmov $60,%eax\nsyscall\n";
+    static const char* const more[2] = {
+        ".altmacro\n.macro named n\n.globl a_name_in_the_index_\\n\na_name_in_the_index_\\n:\n.byte 0\n.endm\n.data\n.set i,0\n.rept 40000\nnamed %i\n.set i,i+1\n.endr\n",
+        ".data\n.fill 3300000,1,1\n",
+    };
+    static const char* const names[2] = { "an index that pays for lanes", "a large archive without an index" };
+    const uint32_t cpus = foreign_driver_cpus();
+    const uint32_t listed = lane_test_process_cores();
+    const uint32_t cores = listed != 0 ? listed : lane_core_count();
+    const uint32_t most = cpus < cores ? cpus : cores;
+    ForeignTestPath output;
+    ForeignTestPath errors;
+    snprintf(output, sizeof(output), "%s/fdriver_archive_lanes.out", directory);
+    snprintf(errors, sizeof(errors), "%s/fdriver_archive_lanes.err", directory);
+    for (uint32_t which = 0; which < 2; which += 1)
+    {
+        const uint64_t mark = arena->length;
+        ForeignTestPath sources[2];
+        ForeignTestPath object;
+        ForeignTestPath archive;
+        snprintf(sources[0], sizeof(sources[0]), "%s/fdriver_archive_lanes_start.s", directory);
+        snprintf(sources[1], sizeof(sources[1]), "%s/fdriver_archive_lanes_%u.s", directory, which);
+        snprintf(object, sizeof(object), "%s/fdriver_archive_lanes_%u.o", directory, which);
+        snprintf(archive, sizeof(archive), "%s/fdriver_archive_lanes_%u.a", directory, which);
+        char* assemble[] = { (char*)"as", sources[0], sources[1], (char*)"-o", object, 0 };
+        bool ready = foreign_test_write(sources[0], start, sizeof(start) - 1) && foreign_test_write(sources[1], more[which], strlen(more[which])) && test_run(assemble, output, errors) == 0;
+        if (ready && which == 0)
+        {
+            char* const members[] = { object };
+            ready = foreign_test_write_archive(archive, members, 1, false, arena);
+        }
+        else if (ready)
+        {
+            const String8 member = foreign_test_read(arena, object);
+            const uint64_t magic = sizeof(BUSTER_IMPORT_ARCHIVE_MAGIC) - 1;
+            char* const bytes = arena_push(arena, magic + BUSTER_IMPORT_ARCHIVE_HEADER_BYTES + member.length, 1);
+            ready = member.pointer != 0 && bytes != 0;
+            if (ready)
+            {
+                memcpy(bytes, BUSTER_IMPORT_ARCHIVE_MAGIC, magic);
+                foreign_test_header(bytes + magic, "large.o/", member.length);
+                memcpy(bytes + magic + BUSTER_IMPORT_ARCHIVE_HEADER_BYTES, member.pointer, member.length);
+                ready = foreign_test_write(archive, bytes, magic + BUSTER_IMPORT_ARCHIVE_HEADER_BYTES + member.length);
+            }
+        }
+        const ForeignInput input = {
+            .kind = FOREIGN_KIND_ARCHIVE,
+            .bytes = ready ? foreign_test_read(arena, archive) : (String8){ 0 },
+        };
+        const uint32_t lanes = ready && input.bytes.pointer != 0 ? foreign_driver_lanes(foreign_archive_weight(&input), most) : 0;
+        foreign_test_expect(tally, lanes > 1 || (lanes == 1 && most == 1), "make an archive that pays for lanes", names[which]);
+        String8 written[2] = { 0 };
+        String8 said[2] = { 0 };
+        for (uint32_t way = 0; lanes != 0 && way < 2; way += 1)
+        {
+            ForeignTestPath executable;
+            snprintf(executable, sizeof(executable), "%s/fdriver_archive_lanes_%u_%u", directory, which, way);
+            char* arguments[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"--time", way == 0 ? (char*)"--lanes=1" : (char*)"--eh-frame-hdr", (char*)"-u", (char*)"_start", (char*)"-o", executable, archive, 0 };
+            const int status = test_run(arguments, output, errors);
+            said[way] = foreign_test_read(arena, errors);
+            foreign_driver_test_expect_runs(tally, status == 0, "a link from an archive runs", executable, directory, executable, output, errors, arena);
+            written[way] = foreign_test_read(arena, executable);
+        }
+        char header[64];
+        snprintf(header, sizeof(header), " ms on %u lane%s\n", lanes, lanes == 1 ? "" : "s");
+        foreign_test_expect(tally, said[1].pointer != 0 && memmem(said[1].pointer, said[1].length, header, strlen(header)) != 0, "an archive pays for lanes", names[which]);
+        foreign_test_expect(tally, foreign_driver_test_same(written[0], written[1]), "an archive's link on its lanes writes its link on one lane's bytes", names[which]);
+        arena_pop_to(arena, mark);
+    }
+}
+
 // A link whose threads can't start (#501, #905): in a child limited to the processes it has, link-foreign on 3 lanes
 // must run on one lane (its session's fallback, which no later stage retries) and link, as on one lane, which starts no
 // thread; and by default (#594), the large object, whose bytes pay for lanes, link on one lane, and a small one, which
@@ -10092,6 +10251,8 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_shared(&tally, directory, &files, arena, runtime.loader_path);
         foreign_driver_test_time(&tally, directory, &files, arena);
         foreign_driver_test_weight(&tally);
+        foreign_driver_test_archive_weight(&tally);
+        foreign_driver_test_archive_lanes(&tally, directory, arena);
         foreign_driver_test_compressed(&tally, directory, arena);
         foreign_driver_test_unstarted(&tally, directory, &files, arena, large);
         foreign_driver_test_threads(&tally, directory, &files, arena, runtime.loader_path, large);
