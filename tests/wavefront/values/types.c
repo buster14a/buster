@@ -226,6 +226,32 @@ static int lanes_apart(long* out, int n, longs a, wides b, wides_apart* c, chars
     PUT(LANES(a + a) * 10000 + LANES(b + b) * 1000 + LANE((b + b)[1]) * 100 + LANES(-e) * 10 + LANES(&b == 0 ? b : *(wides*)c));
     return n;
 }
+// An object that is declared again has the composite of both types from there on (#6154).
+extern int again[];
+extern int again[3];
+extern int again[];
+extern int (*again_row)[];
+extern int (*again_row)[5];
+extern int (*again_rows[])[];
+extern int (*again_rows[2])[];
+extern int (*again_rows[])[7];
+enum again_tag { AGAIN_A };
+extern enum again_tag (*again_enum)[9];
+extern enum again_tag (*again_enum)[];
+extern enum again_tag again_enums[];
+extern enum again_tag again_enums[11], (*again_enum)[];
+extern int (*again_fn)();
+extern int (*again_fn)(long);
+extern volatile int *const (*again_deep)[];
+extern volatile int *const (*again_deep)[13];
+static int declared_again(long* out, int n)
+{
+    PUT(sizeof(again));
+    PUT(sizeof(*again_row) * 1000 + sizeof(again_rows) + sizeof(*again_rows[1]));
+    PUT(sizeof(*again_enum) * 1000 + sizeof(again_enums));
+    PUT(_Generic(again_fn, int (*)(long): 1, default: 2) + sizeof(*again_deep) * 10);
+    return n;
+}
 static int conditionals(long* out, int n, int one, int* ip, void* vp, double d, _Complex float z)
 {
     int (*row)[5] = grid;
@@ -495,6 +521,7 @@ int types_values(long* out)
     n = steps(out, n, 3, twice, empties, numbers);
     n = positions(out, n);
     n = lanes_apart(out, n, (longs){ 1, 2 }, (wides){ 3, 4 }, 0, (chars){ 5 }, (signeds){ 6 });
+    n = declared_again(out, n);
     n = nones(out, n, 1, (void*)numbers, (void*)numbers, (void*)numbers, (void*)numbers, (void*)numbers);
     return selections(out, n, numbers, &first);
 }

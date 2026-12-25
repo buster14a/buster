@@ -3551,6 +3551,7 @@ struct WfEngine
     uint32_t stand_in_count; // the struct numbers that stand for another type: BUSTER_WF_STRUCT_IS_ENUM, BUSTER_WF_STRUCT_IS_POINTER
     uint32_t late_enum_clock; // while the body of held-back function n is read, n + 1, if the unit has a late enum; else 0
     uint32_t link_log_count;
+    WfTypeCode code_before; // the code that wf_declare_ty_extra replaced
     WfPhraseMemo phrase_memos[BUSTER_WF_PHRASE_MEMOS]; // what the tokens before a declared name mean, in any unit
     // The last '#' that wf_hash_starts_line_cold lexed up to: a place outside comments and literals, from which its next
     // look goes on (#5912). A source arena offset, 0 for none; reset with each unit. At the tail so no hot field moves.
@@ -4224,6 +4225,17 @@ static inline void wf_param_words(WfEngine* eng, uint32_t* words, const uint32_t
 static inline void wf_set_ty_extra(WfEngine* eng, uint32_t id, WfTypeCode code)
 {
     wf_set_ty_extra_full(eng, id, (uint16_t)((eng->ident_ty_extra[id] & BUSTER_WF_IDENT_LINK_BIT) | code));
+}
+
+// Gives the object id, which is declared at file scope, its declarator's code and keeps the one it had for wf_extern_again_cold.
+static inline void wf_declare_ty_extra(WfEngine* eng, uint32_t id, WfTypeCode code)
+{
+    const WfTypeCode before = wf_ident_code(eng, id);
+    eng->code_before = before;
+    if (BUSTER_UNLIKELY((before | code) != 0u))
+    {
+        wf_set_ty_extra(eng, id, code);
+    }
 }
 
 // What an identifier's declarations gave it, with an entry's bits.

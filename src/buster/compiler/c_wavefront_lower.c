@@ -32867,6 +32867,19 @@ static uint32_t wf_tentative_size_cold(WfEngine* eng, WfType t)
     return is_enum ? 8u : 0u;
 }
 
+// Declares the object id, which the caller gave its new code, again as `extern` with another word: from here on it has the composite
+// type (C17 6.2.7p4, #6154), as `extern int x[3];` completes `extern int x[];`. Incompatible types keep the first one; T4 refuses them.
+BUSTER_WF_PRESERVE_COLD
+static void wf_extern_again_cold(WfEngine* eng, uint32_t id, uint32_t word)
+{
+    const WfBind known = eng->binds[id];
+    const WfType before = wf_type_make(wf_val_type(known), eng->code_before);
+    const WfType now = wf_type_make(word, wf_ident_code(eng, id));
+    const WfType both = wf_type_compatible(eng, before, now) ? wf_type_composite(eng, before, now) : before;
+    wf_set_bind(eng, id, (known & ~((uint64_t)BUSTER_WF_TY_MASK << 8)) | ((uint64_t)(both.word & BUSTER_WF_TY_MASK) << 8));
+    wf_set_ty_extra(eng, id, both.code);
+}
+
 // Cold global variable path (tentative defs, multi-dim/unsized arrays, .rela.data, struct/designated/string/float inits, .bss, extern, multi-decl) -> out of OpCache!
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t count, uint32_t name_id, uint32_t first_ty, uint32_t spec_ty, uint32_t flags)
@@ -33254,16 +33267,11 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
             {
                 eng->syms[sym_idx].name_off = eng->ident_asm_off[cur_name];
             }
-#if BUSTER_WF_OPT
-            // `extern int x[]; extern int x[3];` has the size from here on (C17 6.2.7p4, #6154). Without it a function between here and
-            // the definition would find none.
-            const WfBind known = eng->binds[cur_name];
-            const uint32_t known_ty = wf_val_type(known);
-            if (known != 0u && min_sz != 0u && (known_ty & gty & BUSTER_WF_TY_ARRAY) != 0u && wf_type_byte_size(eng, known_ty) == 0u)
+            const uint32_t known_ty = wf_val_type(eng->binds[cur_name]);
+            if (BUSTER_UNLIKELY(eng->binds[cur_name] != 0u && known_ty != gty))
             {
-                wf_set_bind(eng, cur_name, (known & ~((uint64_t)BUSTER_WF_TY_MASK << 8)) | ((uint64_t)(gty & BUSTER_WF_TY_MASK) << 8));
+                wf_extern_again_cold(eng, cur_name, gty);
             }
-#endif
         }
         if (eng->ident_sym_idx[cur_name] != 0u)
         {
@@ -33296,7 +33304,7 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
                 }
                 else
                 {
-                    wf_set_ty_extra(eng, item.name_id, item.code);
+                    wf_declare_ty_extra(eng, item.name_id, item.code);
                     if (item.is_function)
                     {
                         p = wf_lower_global_fn_proto_cold(eng, item.p, count, &item, flags);
@@ -36357,7 +36365,7 @@ static uint32_t wf_lower_global_decl_tail_cold(WfEngine* eng, uint32_t p, uint32
             }
             else
             {
-                wf_set_ty_extra(eng, item.name_id, item.code);
+                wf_declare_ty_extra(eng, item.name_id, item.code);
                 if (eng->qfn_count != 0u)
                 {
                     wf_flush_queued_fns(eng);
@@ -36919,7 +36927,7 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
                 }
                 declared = wf_type_behind_stars(eng, declared, stars);
                 eng->last_type_code = pt_base_ex;
-                wf_set_ty_extra(eng, fp_id, declared.code);
+                wf_declare_ty_extra(eng, fp_id, declared.code);
                 if (eng->qfn_count != 0u)
                 {
                     wf_flush_queued_fns(eng);
@@ -36974,7 +36982,7 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
                 {
                     p = pitem.fn_lparen;
                     eng->last_type_code = pt_base_ex;
-                    wf_set_ty_extra(eng, pitem.name_id, pitem.code);
+                    wf_declare_ty_extra(eng, pitem.name_id, pitem.code);
                     io->name_id = pitem.name_id;
                     io->base_ty = pitem.ty;
                     io->spec_ty = pt_spec;
@@ -36985,7 +36993,7 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
                 else if (pitem.ok)
                 {
                     eng->last_type_code = pt_base_ex;
-                    wf_set_ty_extra(eng, pitem.name_id, pitem.code);
+                    wf_declare_ty_extra(eng, pitem.name_id, pitem.code);
                     if (eng->qfn_count != 0u)
                     {
                         wf_flush_queued_fns(eng);
@@ -37015,7 +37023,7 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
                     const uint32_t nid = datas[p++];
                     p += decl_parens;
                     eng->last_type_code = pt_base_ex;
-                    wf_set_ty_extra(eng, nid, pt_decl_ex);
+                    wf_declare_ty_extra(eng, nid, pt_decl_ex);
                     io->base_ty = pt_ty;
                     io->spec_ty = pt_spec;
                     io->decl_flags = (pt_st ? 1u : 0u) | (pt_ex ? 2u : 0u) | wf_decl_inline_flag(eng, pt_st, pt_inl) |
@@ -37415,10 +37423,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                         p = q + 1u;
                         eng->last_type_code = base_ex;
                         decl_spec_ex = base_ex;
-                        if (BUSTER_UNLIKELY((decl_ex | wf_ident_code(eng, name_id)) != 0u))
-                        {
-                            wf_set_ty_extra(eng, name_id, decl_ex);
-                        }
+                        wf_declare_ty_extra(eng, name_id, decl_ex);
                     }
                     else
                     {
