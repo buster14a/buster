@@ -905,7 +905,7 @@ static uint64_t wf_num_end(const uint8_t* src, uint64_t p)
 
 // Whether src[at] goes on a pp-number that starts before it. What a number holds may stand in front of one too (`a.5`), so the text
 // is read from behind the last byte that a number can't hold.
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static bool wf_num_covers_cold(const uint8_t* src, uint64_t at)
 {
     uint64_t p = at;
@@ -945,7 +945,7 @@ static bool wf_num_covers_cold(const uint8_t* src, uint64_t at)
 // radix (#5913): `0x1e+1` is one invalid pp-number. Unless it is the first of the three tokens of a constant such as `1e-5f`
 // (split_exp), which the caller joins, it becomes a WF_TOK_NUMBER_HEAD at its place, and true is returned. The tokens behind it
 // can't be dropped yet, since the names among them wait to be interned: wf_number_tails_cold does that.
-BUSTER_WF_PRESERVE_FE_COLD
+BUSTER_WF_PRESERVE_END_COLD
 static bool wf_num_head_cold(WfTile* tile, uint32_t idx, const uint8_t* p, uint32_t len, bool split_exp)
 {
     uint64_t word = len + 1u;
@@ -1575,9 +1575,9 @@ static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t na
 BUSTER_WF_WARM_FE static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t name_len, uint64_t after_name, uint64_t line_end);
 BUSTER_WF_WARM_FE static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end);
 BUSTER_WF_WARM_FE static bool wf_pp_if_name_value(WfEngine* eng, const uint8_t* s, uint32_t ns, uint32_t len, uint32_t* io_i, uint32_t n, int64_t* out_val);
-BUSTER_WF_UNLIKELY_OZ static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t args, const uint8_t* last, uint32_t last_len);
-BUSTER_WF_UNLIKELY_OZ static bool wf_pp_if_name_is_operand(WfEngine* eng, const uint8_t* name, uint32_t len, bool argument);
-BUSTER_WF_UNLIKELY_OZ static bool wf_pp_if_name_is_macro(WfEngine* eng, const uint8_t* name, uint32_t len);
+BUSTER_WF_END_OZ static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t args, const uint8_t* last, uint32_t last_len);
+BUSTER_WF_END_OZ static bool wf_pp_if_name_is_operand(WfEngine* eng, const uint8_t* name, uint32_t len, bool argument);
+BUSTER_WF_END_OZ static bool wf_pp_if_name_is_macro(WfEngine* eng, const uint8_t* name, uint32_t len);
 BUSTER_WF_WARM_FE static uint64_t wf_pp_handle_include_cold(WfEngine* eng, uint64_t q, uint64_t next, bool is_next);
 BUSTER_WF_WARM_FE static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next);
 BUSTER_WF_WARM_FE static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next);
@@ -4377,7 +4377,7 @@ static const WfIfQuery wf_if_query_names[] = {
 #undef BUSTER_WF_IF_QUERY
 
 // The place of the len bytes at name in wf_if_query_names, or UINT32_MAX.
-BUSTER_WF_UNLIKELY_OZ
+BUSTER_WF_END_OZ
 static uint32_t wf_if_query_cold(const uint8_t* name, uint32_t len)
 {
     uint32_t result = UINT32_MAX;
@@ -4392,7 +4392,7 @@ static uint32_t wf_if_query_cold(const uint8_t* name, uint32_t len)
 // another form than NAME(name) without a macro, NAME(<header>) or NAME("header"), and for one of a header if the unit writes a depfile, which lists
 // what it finds whether or not the operand counts (#5301). clang's <stddef.h> has
 // `defined(__MVS__) && __has_include_next(<stddef.h>)`, and the search for the header costs more than the rest of the line.
-BUSTER_WF_UNLIKELY_OZ
+BUSTER_WF_END_OZ
 static uint32_t wf_if_dead_query_cold(WfEngine* eng, const uint8_t* s, uint32_t i, uint32_t n)
 {
     const uint32_t end = wf_if_ident_end(s, i, n);
@@ -4469,7 +4469,7 @@ static inline uint32_t wf_if_operator_len(const uint8_t* s, uint32_t i, uint32_t
 }
 
 // Where the call at i ends whose `(` is at open, or 0. Its arguments are plain operands, or it is a query (wf_if_dead_query_cold).
-BUSTER_WF_UNLIKELY_OZ
+BUSTER_WF_END_OZ
 static uint32_t wf_if_dead_call_end(WfEngine* eng, const uint8_t* s, uint32_t i, uint32_t name_end, uint32_t open, uint32_t n)
 {
     // `__has_include_next(<stddef.h>)` is the most frequent of these: a name that starts as the queries do is looked up as one first.
@@ -4505,7 +4505,7 @@ static uint32_t wf_if_dead_call_end(WfEngine* eng, const uint8_t* s, uint32_t i,
 // Where the text at i ends that doesn't count, behind `0 &&` or `1 ||`: at a `)` that isn't its own, at a `||` outside parentheses
 // if stop_at_or, or at n. It has to have the form of an expression all the same (C17 6.10.1p1, #5916). This reads the form alone and
 // expands nothing. n + 1 where it can't tell, and wf_pp_eval_if_cold reads the line. One pass, for a few tokens.
-BUSTER_WF_UNLIKELY
+BUSTER_WF_END
 static uint32_t wf_if_dead_end(WfEngine* eng, const uint8_t* s, uint32_t i, uint32_t n, bool stop_at_or)
 {
     uint32_t depth = 0u;
@@ -7274,7 +7274,7 @@ struct WfLexOperators
     uint64_t triples;
 };
 
-BUSTER_WF_PRESERVE_UNLIKELY
+BUSTER_WF_PRESERVE_END_COLD
 static WfLexOperators wf_lex_operators_cold(uint64_t m_all, uint64_t m_sh_eq)
 {
     WfLexOperators cut = { 0u, 0u };

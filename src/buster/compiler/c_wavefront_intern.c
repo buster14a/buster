@@ -4443,7 +4443,7 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
 // as a WF_TOK_PP_NUMBER. The lexer made one token of each word, dot and sign behind the head, whatever became of it since. A sign
 // may be the first byte of an operator: `0x1e+=1` is `0x1e+`, `=` and `1`. An operator is not joined again with the token behind
 // it, as in `0x1e+==1`: such a number is invalid wherever the difference could matter.
-BUSTER_WF_PRESERVE_FE_COLD
+BUSTER_WF_PRESERVE_END_COLD
 static void wf_number_tails_cold(WfEngine* eng, uint32_t start_count)
 {
     WfTile* const tile = eng->tile;

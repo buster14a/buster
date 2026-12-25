@@ -214,7 +214,7 @@ static int64_t wf_pp_spell_lit_value_cold(WfEngine* eng, uint32_t off)
 
 // The WF_TOK_PP_NUMBER of a WF_TOK_SPELL whose literal at eng->src[off] starts with a dot (wf_fixup_float_at_cold): stores its
 // kind and returns its datum.
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static uint32_t wf_spell_number_cold(WfEngine* eng, uint32_t off, uint8_t* out_kind)
 {
     *out_kind = WF_TOK_PP_NUMBER;
@@ -14792,7 +14792,7 @@ static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPp
 
 // A query of a #if (`__has_include`, `__has_attribute` and the like) whose operand is missing or malformed (#5916). Returns true, so
 // that the caller reads on.
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static bool wf_pp_if_query_fail_cold(WfEngine* eng)
 {
     if (!eng->failed)
@@ -14811,7 +14811,7 @@ static inline bool wf_pp_if_name(uint8_t k)
 #if !BUSTER_WF_CXX
 // Whether toks[start, end) are an operand of the query qid: a header's name for __has_include and __has_include_next, or a macro
 // that may give one (#6208), and for the others a name, or two of them with `::` between.
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static bool wf_pp_if_query_operand(const WfEngine* eng, uint32_t qid, const WfPpTok* toks, uint32_t start, uint32_t end)
 {
     const uint32_t n = end - start;
@@ -14838,7 +14838,7 @@ static bool wf_pp_if_query_operand(const WfEngine* eng, uint32_t qid, const WfPp
 }
 
 // Whether the name id is a query that this engine doesn't have (wf_if_query_names).
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static bool wf_pp_if_unknown_query(const WfEngine* eng, uint32_t id)
 {
     const uint32_t query = id < BUSTER_WF_MAX_IDENTS ? wf_if_query_cold(wf_ident_ptr(eng, id), (uint32_t)eng->ident_str_len[id]) : UINT32_MAX;
@@ -15469,7 +15469,7 @@ static const uint8_t wf_pp_if_class[256] = {
 };
 
 // What is wrong with a condition, from wf_pp_if_form_cold: token k can't stand where it does, or the line ends (WF_TOK_EOF).
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static void wf_pp_if_form_fail_cold(WfEngine* eng, uint8_t k, bool want_operand, uint32_t depth, bool question)
 {
     const char* error = "token is not a valid binary operator in a preprocessor subexpression";
@@ -15596,7 +15596,7 @@ static inline __attribute__((always_inline)) __m512i wf_pp_if_kinds(const WfPpTo
 // (C17 6.10.1p1, #5916): operands and operators in turn, the parentheses closed, and a `:` for each `?` within the same ones.
 // Precedence can't make such a sequence wrong, and what isn't evaluated has to have the form too. open[] holds n entries.
 // One pass over the tokens, whose state depends on every token before: conditions are a few tokens long.
-BUSTER_WF_UNLIKELY_OZ
+BUSTER_WF_END_OZ
 static void wf_pp_if_form_cold(WfEngine* eng, const WfPpTok* toks, uint32_t n, WfPpVal* open)
 {
     uint32_t depth = 0u;
@@ -16845,7 +16845,7 @@ static WfPpVal wf_ifx_parse_expr(WfIfxParse* ps, uint32_t min_prec)
 // Records that the verdict on a condition depends on what the len bytes at name are now, a macro or not: a header that is replayed or
 // captured for another unit is read again when that differs. The walk over what doesn't count (wf_if_dead_end) calls this for every
 // name whose definition it looks at, those in macros' bodies included.
-BUSTER_WF_UNLIKELY_OZ
+BUSTER_WF_END_OZ
 static void wf_pp_if_note_name_cold(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t id)
 {
     const uint32_t hash = len <= 24u ? wf_hash_24_u32(name, len) : wf_hash_long(name, len);
@@ -16871,7 +16871,7 @@ static inline bool wf_pp_if_notes_names(const WfEngine* eng)
 }
 
 // The ident of the len bytes at name, or 0, noted.
-BUSTER_WF_UNLIKELY_OZ
+BUSTER_WF_END_OZ
 static uint32_t wf_pp_if_lookup(WfEngine* eng, const uint8_t* name, uint32_t len)
 {
     uint32_t hash = 0u;
@@ -16885,7 +16885,7 @@ static uint32_t wf_pp_if_lookup(WfEngine* eng, const uint8_t* name, uint32_t len
 
 // Whether ident id is an operand in a #if by itself: an integer's macro, a macro of such a name, or no macro and no name that the
 // engine gives a meaning there, such as a query's.
-BUSTER_WF_UNLIKELY_OZ
+BUSTER_WF_END_OZ
 static bool wf_pp_if_id_is_operand(WfEngine* eng, uint32_t id)
 {
     bool ok = false;
@@ -16914,7 +16914,7 @@ static bool wf_pp_if_id_is_operand(WfEngine* eng, uint32_t id)
 }
 
 // The same for the len bytes at name. An argument's name may have a meaning, as `__builtin_expect` in a query, but no macro.
-BUSTER_WF_UNLIKELY_OZ
+BUSTER_WF_END_OZ
 static bool wf_pp_if_name_is_operand(WfEngine* eng, const uint8_t* name, uint32_t len, bool argument)
 {
     const uint32_t id = wf_pp_if_lookup(eng, name, len);
@@ -16927,7 +16927,7 @@ static bool wf_pp_if_name_is_operand(WfEngine* eng, const uint8_t* name, uint32_
     return id != 0u && !word && ((argument && !macro) || wf_pp_if_id_is_operand(eng, id));
 }
 
-BUSTER_WF_UNLIKELY_OZ
+BUSTER_WF_END_OZ
 static bool wf_pp_if_name_is_macro(WfEngine* eng, const uint8_t* name, uint32_t len)
 {
     const uint32_t id = wf_pp_if_lookup(eng, name, len);
@@ -16939,7 +16939,7 @@ static bool wf_pp_if_name_is_macro(WfEngine* eng, const uint8_t* name, uint32_t 
 // can be skipped like an operand, whatever its arguments' values (#5916). So can a query of its one parameter (glibc's
 // `__glibc_has_attribute(attr)`), if that argument, last_len bytes at last, is a name without a macro, and a name pasted before it
 // (`__GLIBC_USE(F)`) that makes an operand. False where the body has anything else, or a macro that isn't an integer.
-BUSTER_WF_UNLIKELY_OZ
+BUSTER_WF_END_OZ
 static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t args, const uint8_t* last, uint32_t last_len)
 {
     const uint32_t id = wf_pp_if_lookup(eng, name, len);
@@ -17261,7 +17261,7 @@ static inline __attribute__((always_inline)) bool wf_pp_arity_fits(uint32_t arit
 }
 
 // wf_pp_skip_call_slow for a call with a comma in it, at any depth.
-BUSTER_WF_WARM_FE
+BUSTER_WF_END
 static uint32_t wf_pp_skip_call_commas(const uint8_t* kinds, uint32_t lparen_pos, uint32_t count, uint32_t arity)
 {
     const __m512i v_lp = _mm512_set1_epi8((char)WF_TOK_LPAREN);
@@ -17295,7 +17295,7 @@ static uint32_t wf_pp_skip_call_commas(const uint8_t* kinds, uint32_t lparen_pos
 
 // wf_pp_skip_call_fast for a call with parentheses in it, or one of more than 64 tokens. Without a comma at any depth there is one
 // argument at most, and only the end is looked for.
-BUSTER_WF_PRESERVE_WARM_FE
+BUSTER_WF_PRESERVE_END
 static uint32_t wf_pp_skip_call_slow(const uint8_t* kinds, uint32_t lparen_pos, uint32_t count, uint32_t arity)
 {
     uint32_t res = wf_pp_skip_balanced_parens(kinds, lparen_pos, count);

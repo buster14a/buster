@@ -167,10 +167,18 @@ __asm__(
 #define BUSTER_WF_PRESERVE_UNLIKELY __attribute__((noinline, section(".text.unlikely.")))
 #endif
 #define BUSTER_WF_WARM __attribute__((noinline, section(".text.wf_warm_be")))
-#define BUSTER_WF_UNLIKELY __attribute__((noinline, section(".text.unlikely.")))
 #define BUSTER_WF_WARM_FE __attribute__((noinline, section(".text.wf_warm_fe")))
 #define BUSTER_WF_COLD __attribute__((noinline, cold))
 #define BUSTER_WF_COLD_END __attribute__((noinline, cold, section(".text.wf_cold_end")))
+// Past the hot sections, so that they keep their places, but compiled as code that runs: for size, for speed, or preserving registers.
+#define BUSTER_WF_END __attribute__((noinline, section(".text.wf_cold_end")))
+#if defined(__clang__) && defined(__x86_64__)
+#define BUSTER_WF_END_OZ __attribute__((noinline, minsize, section(".text.wf_cold_end")))
+#define BUSTER_WF_PRESERVE_END __attribute__((noinline, preserve_most, section(".text.wf_cold_end")))
+#else
+#define BUSTER_WF_END_OZ BUSTER_WF_END
+#define BUSTER_WF_PRESERVE_END BUSTER_WF_END
+#endif
 #define BUSTER_WF_HOT_FE __attribute__((noinline, aligned(64), section(".text.wf_hot_fe"))) BUSTER_WF_HOT_SUBLINE
 #define BUSTER_WF_HOT_BE __attribute__((noinline, minsize, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
 #define BUSTER_WF_HOT_BE_HEAD __attribute__((noinline, minsize, aligned(BUSTER_WF_HOT_HEAD_ALIGN), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
