@@ -101,8 +101,16 @@ owner's tailnet; a cloud session doesn't need a CI job or the owner to measure.
   that day); remove what a run put in `/tmp` when it ends; and on `No space
   left on device` read `df -i /tmp` as well as `df -h /tmp`. Each job on the
   runner first removes what its earlier jobs left there (the runner user's
-  entries, its own socket and pipes aside); nothing removes a session's files
-  but the session.
+  entries, its own socket and pipes aside).
+- A daily sweep at 22:30 UTC (`buster-bench-sweep.timer`, log
+  `~/buster-fast-bench-sweep.log`) is the backstop for what sessions leave
+  behind, not a reason to leave it. It removes `david`'s directories in
+  `~/buster-fast-bench` and `/var/tmp` in which no file changed for a day, and
+  his files and directories in `/dev/shm` and `/tmp` that nothing changed for
+  three days. It skips what a live process has open, works in or names on its
+  command line, but can't see a path that only a waiting job's script names:
+  `touch` a file in what you still need, and keep the only copy of a result
+  elsewhere. It doesn't clean the home folder: put nothing there.
 - Start a run longer than a tool call's timeout detached, and poll it:
   `tailscale ssh david@benchpress 'cd DIR && (setsid nohup ./run.sh > run.log 2>&1 < /dev/null &)'`.
   Copy a script there through standard input
