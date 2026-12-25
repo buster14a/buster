@@ -63,6 +63,7 @@ musl/strfmon	cc	symbol table	differs	#6319: a call that never runs
 musl/vfscanf	cc	arg_n	differs	reads the last va_arg, whose value isn't used
 musl/vfwscanf	cc	arg_n	differs	reads the last va_arg, whose value isn't used
 ctest/00214	cc	chk	differs	it returns no value, and its caller doesn't use one
+musl/fma	opt	a_clz_64	differs	what bsf and bsr leave of a zero, which is open
 rad/raddbg_main	both	lnx_sock_listen_thread_entry_point	differs	#6261: a pointer for a transparent union is read
 rad/raddbg_main	both	rd_regs_fill_slot_from_string	differs	evaluates an initializer that a later one overrides, which C allows
 rad/raddbg_main	both	sock_session_open	differs	#6261: a pointer for a transparent union is read
@@ -78,6 +79,10 @@ values/always_inline	cc	ai_borrowed	order	vsame(v) + ai_change(&v): v is read be
 values/always_inline_needed	cc	fact	differs	clang writes out one more level of a recursion
 values/always_inline_needed	cc	odd	differs	clang writes out one more level of a recursion
 values/always_inline_needed	cc	ai_borrowed	order	vsame(v) + ai_change(&v): v is read before or after the call
+values/asm_atomics	opt	plain_ctz	differs	what bsf and bsr leave of a zero, which is open
+values/asm_atomics	opt	plain_ctz_int	differs	what bsf and bsr leave of a zero, which is open
+values/asm_atomics	opt	plain_clz	differs	what bsf and bsr leave of a zero, which is open
+values/asm_atomics	opt	plain_log2	differs	what bsf and bsr leave of a zero, which is open
 values/atomic_paths	both	calls_post_b_copied	differs	clang writes an exchange for ++ of a _Bool, and ours a compare and exchange that is tried until it works
 values/atomic_paths	both	update_post_b_*11	differs	clang writes an exchange for ++ of a _Bool, and ours a compare and exchange that is tried until it works
 values/attr_cleanup	both	ac_freep	differs	the order of a store and a read in one expression
@@ -91,6 +96,7 @@ values/empty_asm	opt	ea_evaluation	differs	an asm says that it writes a register
 values/empty_asm	cc	ea_keep_kept_int_alternatives	differs	the asm takes its operand from a register or from memory, and ours stores the register again
 values/float128_gnu	both	-	refused	clang has no _Float128 on this target
 values/fn_declarators	opt	functions	order	(*rowfn(1)(1))[0] + (*rowfn(0)(0))[0]: the first row is read before or after the calls of the second operand; the budget ends before the proof
+values/for_extension_gnu	both	-	refused	clang refuses GNU C that ours take
 values/init_range_gnu	both	-	refused	clang refuses GNU C that ours take
 values/line_sat	both	-	refused	clang refuses a #line number that ours take
 values/narrow_call_callee	both	nc_kr_arg	differs	an old-style _Bool parameter is an int that is 0 or 1, which the checker doesn't know

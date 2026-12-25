@@ -2479,6 +2479,7 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, con
         else if (op == WF_IR_OP_INLINE_ASM)
         {
             mop = WF_MOP2_INLINE_ASM;
+            ma = wf_ir_aux_lo(sf->imm_u64[i]);
         }
         else if ((op >= WF_IR_OP_X86_UN && op <= WF_IR_OP_X86_SYS) || op == WF_IR_OP_X86_NUL)
         {
@@ -2513,7 +2514,9 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, con
             s1 = op == WF_IR_OP_VA_COPY ? sf->op1[i] : ni;
         }
         const uint8_t mw = op == WF_IR_OP_ATOMIC_STORE ? wf_b2_type_width(sf->ty[s1]) : w; // its row has no result
-        cur_m = wf_b2_soa_push_m(cur_m, mop, mw, from, fl, i, vd, s0, s1, s2, 0, ma);
+        // An update whose old value nobody reads has no result either, so that K-Emit can make one instruction of it.
+        const uint32_t to = op == WF_IR_OP_ATOMIC_RMW && ctx->use_cnt[i] == 0u ? ni : vd;
+        cur_m = wf_b2_soa_push_m(cur_m, mop, mw, from, fl, i, to, s0, s1, s2, 0, ma);
     }
     return cur_m;
 }

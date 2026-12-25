@@ -3698,6 +3698,12 @@ static void eq_do_atomic(EqRun* run, EqState* s, const EqInsn* in)
         if (own)
         {
             old = eq_read_memory(run, s, addr, width / 8u); // nobody else can see it
+            if (exchange)
+            {
+                // It is a fence for everything else all the same.
+                eq_write_memory(run, s, addr, v);
+                goes_on = eq_do_fence(run, s);
+            }
         }
         else if (exchange)
         {

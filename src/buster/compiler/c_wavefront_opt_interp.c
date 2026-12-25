@@ -2503,6 +2503,24 @@ static uint64_t wf_interp_x86(uint32_t insn, uint32_t bits, uint64_t a, uint64_t
         case WF_X86_FS0:
             __asm__("mov %%fs:0, %0" : "=r"(r)); // the interpreter's own thread's, which the code it is compared with has, too
             break;
+        case WF_X86_SQRT:
+            if (bits == 32u)
+            {
+                const __m128 x = _mm_castsi128_ps(_mm_cvtsi32_si128((int)(uint32_t)a));
+                r = (uint32_t)_mm_cvtsi128_si32(_mm_castps_si128(_mm_sqrt_ss(x)));
+            }
+            else
+            {
+                const __m128d x = _mm_castsi128_pd(_mm_cvtsi64_si128((long long)a));
+                r = (uint64_t)_mm_cvtsi128_si64(_mm_castpd_si128(_mm_sqrt_sd(x, x)));
+            }
+            break;
+        case WF_X86_CVTSS2SI:
+            r = (uint64_t)_mm_cvtss_si64(_mm_castsi128_ps(_mm_cvtsi32_si128((int)(uint32_t)a)));
+            break;
+        case WF_X86_CVTSD2SI:
+            r = (uint64_t)_mm_cvtsd_si64(_mm_castsi128_pd(_mm_cvtsi64_si128((long long)a)));
+            break;
         case WF_X86_BZHI:
             r = (b & 0xFFu) < bits ? a & ((UINT64_C(1) << (b & 0xFFu)) - 1u) : a;
             break;
@@ -4049,7 +4067,7 @@ static void wf_interp_call(WfInterpState* stp, uint32_t esym, const WfInterpVal*
             case WF_IR_OP_X86_BIN:
             {
                 const bool two = op == WF_IR_OP_X86_BIN;
-                const uint64_t a = wf_interp_mask_u64(ty, vals[inst->op0].v.u64);
+                const uint64_t a = wf_interp_mask_u64(vals[inst->op0].ty, vals[inst->op0].v.u64);
                 const uint64_t b = two ? wf_interp_mask_u64(ty, vals[inst->op1].v.u64) : 0u;
                 bool defined = false;
                 memset(dst, 0, sizeof(*dst));
@@ -4868,7 +4886,11 @@ static void wf_interp_call(WfInterpState* stp, uint32_t esym, const WfInterpVal*
                 }
                 break;
             }
-            case WF_IR_OP_INLINE_ASM: // B1 makes it for an empty template alone
+            case WF_IR_OP_INLINE_ASM:
+                if (wf_ir_aux_lo(aux->imm_u64) == WF_X86_HLT)
+                {
+                    wf_interp_fail(&st, WF_INTERP_ERR_ABORT, "executed hlt");
+                }
                 break;
             case WF_IR_OP_VA_START:
             {

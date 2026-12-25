@@ -331,6 +331,10 @@ static void b2x_gen_x86(B2xGen* g)
             b2x_def(g, B2X_ANY, "$a_$b", "$b", "$b", "  %1:$b = iconst $c\n  %2:$b = or %0, %1\n  %3:$b = x86.un $a %2\n  %4:$b = sub %3, %0\n  ret %4\n",
                     BUSTER_B2X_ARGS(some[i], ty, set[i]));
         }
+        // The square root of a float or double, and each as an integer in the rounding mode that there is.
+        const char* const real[3] = { b2x_reals[t], t == 0u ? "cvtss2si" : "cvtsd2si", NULL };
+        b2x_def(g, B2X_ANY, "sqrt_$a", "$a, $a", "$a", "  %2:$a = x86.un sqrt %0\n  %3:$a = fsub %2, %1\n  ret %3\n", BUSTER_B2X_ARGS(real[0]));
+        b2x_def(g, B2X_ANY, "$b", "$a, i64", "i64", "  %2:i64 = x86.un $b %0\n  %3:i64 = xor %2, %1\n  ret %3\n", BUSTER_B2X_ARGS(real[0], real[1]));
         b2x_def(g, B2X_ANY, "bzhi_$a", "$a, $a", "$a", "  %2:$a = x86.bin bzhi %0, %1\n  ret %2\n", BUSTER_B2X_ARGS(ty));
         b2x_def(g, B2X_ANY, "bzhi_$a_live", "$a, $a", "$a", "  %2:$a = x86.bin bzhi %1, %0\n  %3:$a = sub %2, %0\n  %4:$a = xor %3, %1\n  ret %4\n", BUSTER_B2X_ARGS(ty));
     }
@@ -339,7 +343,7 @@ static void b2x_gen_x86(B2xGen* g)
     {
         b2x_def(g, B2X_MEMORY, "$a_load", "ptr, i64", "i64", "  x86.sys $a %0\n  %2:i64 = load %0 align 1 alias 0\n  %3:i64 = xor %2, %1\n  ret %3\n", BUSTER_B2X_ARGS(lines[i]));
     }
-    b2x_def(g, B2X_MEMORY, "keep_store", "ptr, i64", "i64", "  store %0, %1 align 1 alias 0\n  x86.sys keep %0\n  inline_asm\n  %2:i64 = load %0 align 1 alias 0\n  %3:i64 = add %2, %1\n  ret %3\n",
+    b2x_def(g, B2X_MEMORY, "keep_store", "ptr, i64", "i64", "  store %0, %1 align 1 alias 0\n  x86.sys keep %0\n  inline_asm\n  inline_asm pause\n  %2:i64 = load %0 align 1 alias 0\n  %3:i64 = add %2, %1\n  ret %3\n",
             BUSTER_B2X_ARGS(""));
 }
 
@@ -676,6 +680,12 @@ static void b2x_gen_memory(B2xGen* g)
         for (uint32_t s = 0u; s < 7u; s += 1u)
         {
             b2x_def(g, B2X_MEMORY, "atomic_$a_$b", "ptr, $b", "$b", "  %2:$b = atomic.rmw.seq_cst $a %0, %1 align 8 alias 0\n  %3:$b = add %2, %1\n  ret %3\n", BUSTER_B2X_ARGS(subs[s], ty));
+        }
+        // Without a reader of the old value, some are one instruction on the operands where they are, which live on.
+        for (uint32_t s = 0u; s < BUSTER_B2X_COUNT(subs); s += 1u)
+        {
+            b2x_def(g, B2X_MEMORY, "atomic_$a_$b_unread", "ptr, $b", "$b", "  %2:$b = atomic.rmw.seq_cst $a %0, %1 align 8 alias 0\n  %3:$b = load %0 align 8 alias 0\n  %4:$b = xor %3, %1\n  ret %4\n",
+                    BUSTER_B2X_ARGS(subs[s], ty));
         }
         b2x_def(g, B2X_MEMORY, "atomic_cas_$a", "ptr, $a, $a", "$a", "  %3:$a = atomic.cas.seq_cst %0, %1, %2 align 8 alias 0\n  %4:$a = xor %3, %1\n  ret %4\n", BUSTER_B2X_ARGS(ty));
         b2x_def(g, B2X_MEMORY, "atomic_cas_$a_hit", "ptr, $a", "$a",

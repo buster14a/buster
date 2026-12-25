@@ -608,6 +608,12 @@ static const EqPair eq_pairs[] = {
     { "exchanged_late_bad", '!', "long exchanged_late_bad(long* p, long* e, long d, long x) { long a = x; long r = a++ * 3 + __atomic_compare_exchange_n(p, e++, d, 0, 5, 5); return r + a + *e; }", "long exchanged_late_bad(long* p, long* e, long d, long x) { long was = *e; long old = __sync_val_compare_and_swap(p, was, d); *e = old; return x * 3 + (old == was) + x + 1 + e[1]; }" },
     { "added_again_bad", '!', "int added_again_bad(int* p, int x) { return __atomic_fetch_add(p, x, 5); }", "int added_again_bad(int* p, int x) { __atomic_fetch_add(p, x, 5); return *p - x; }" },
     { "fence", '!', "void fence(int* p) { p[0] = 1; __sync_synchronize(); p[1] = 1; }", "void fence(int* p) { p[0] = 1; p[1] = 1; }" },
+    { "fence_own", '=', "long fence_own(long* p, long x) { volatile long v = x; *p = x; __sync_synchronize(); return v + *p; }", "long fence_own(long* p, long x) { volatile long v; *p = x; __atomic_store_n(&v, x, 5); return v + *p; }" },
+    { "fence_own_bad", '!', "long fence_own_bad(long* p, long x) { volatile long v = x; *p = x; __sync_synchronize(); return v + *p; }", "long fence_own_bad(long* p, long x) { volatile long v; __atomic_store_n(&v, x, 5); *p = x; return v + *p; }" },
+    { "fence_of_own", '=', "long fence_of_own(long* p, long x) { volatile long v; *p = x; __atomic_store_n(&v, x, 5); return v + *p; }", "long fence_of_own(long* p, long x) { volatile long v = x; *p = x; __sync_synchronize(); return v + *p; }" },
+    { "fence_of_own_bad", '!', "long fence_of_own_bad(long* p, long x) { volatile long v; *p = x; __atomic_store_n(&v, x, 5); return v + *p; }", "long fence_of_own_bad(long* p, long x) { volatile long v = x; __sync_synchronize(); *p = x; return v + *p; }" },
+    { "fence_of_own_lost_bad", '!', "long fence_of_own_lost_bad(long* p, long x) { volatile long v; *p = x; __atomic_store_n(&v, x, 5); p[1] = x; return v; }", "long fence_of_own_lost_bad(long* p, long x) { *p = x; p[1] = x; return x; }" },
+    { "fence_more", '=', "long fence_more(long* p, long x) { volatile long v = x; *p = x; return v; }", "long fence_more(long* p, long x) { volatile long v; *p = x; __atomic_store_n(&v, x, 5); return v; }" },
     // The calling convention.
     { "kept", '!', "int kept(int x) { return x; }", BUSTER_EQ_ASM("kept", "xorl %ebx, %ebx\\n movl %edi, %eax\\n retq") },
     { "result_upper", '!', "long result_upper(int x) { return x; }", BUSTER_EQ_ASM("result_upper", "movl %edi, %eax\\n retq") },
