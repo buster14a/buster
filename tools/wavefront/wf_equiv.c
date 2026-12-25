@@ -847,6 +847,7 @@ static bool eq_compile_with_clang(const EqOptions* opt, uint32_t number, const E
     // The IR first. Where it loads an _Atomic _Bool, clang makes the object from that IR with the calls that say so.
     char* const seen = ok ? eq_read_text(text) : NULL;
     const bool atomics = seen != NULL && (strstr(seen, "_Atomic") != NULL || strstr(seen, "__atomic_") != NULL);
+    const bool aligns = seen != NULL && strstr(seen, "lign") != NULL; // `_Alignas` or `aligned`: clang's debug information says of what (eq_settle_locals)
     bool from_ir = false;
     free(seen);
     for (uint32_t pass = 0u; pass < 2u && ok; pass += 1u)
@@ -861,7 +862,7 @@ static bool eq_compile_with_clang(const EqOptions* opt, uint32_t number, const E
         n = eq_add_code_flags(u, argv, n);
         argv[n++] = last ? "-c" : "-S";
         argv[n++] = last ? "-Rpass-analysis=stack-frame-layout" : "-emit-llvm";
-        argv[n++] = last || atomics ? "-gline-tables-only" : "-g0";
+        argv[n++] = !last && aligns ? "-g" : last || atomics ? "-gline-tables-only" : "-g0";
         argv[n++] = "-fno-discard-value-names"; // of which those of bit-field accesses and of loads of a _Bool say something
         argv[n++] = from_ir ? marked : text;
         argv[n++] = "-o";

@@ -572,6 +572,18 @@ static const EqPair eq_pairs[] = {
       "long same_size_many(long v, long w) { long b; _Alignas(16) long a; a = v; b = w; ext_p((int*)&b); ext_p((int*)&a); return v / w + a * b; }" },
     { "same_size_many_bad", '!', "long same_size_many_bad(long v, long w) { _Alignas(16) long a; long b; a = v; b = w; ext_p((int*)&b); ext_p((int*)&a); return v / w + a * b; }",
       "long same_size_many_bad(long v, long w) { struct { long a, unused; } s; long b; s.a = v; b = w; ext_p((int*)&b); ext_p((int*)&s.a); return v / w + s.a * b; }" },
+    // clang aligns each of these arrays to 16. Ours has it at 8, which is right unless the source asks for more: for the variable, for a name of its type, or
+    // for a member of its elements. What a pointer in it leads to doesn't count.
+    { "array_usual", '=', "void array_usual(void) { char a[16]; a[0] = 1; ext_p((int*)a); }", BUSTER_EQ_ASM("array_usual", "subq $40, %rsp\\n movb $1, 8(%rsp)\\n leaq 8(%rsp), %rdi\\n callq ext_p\\n addq $40, %rsp\\n retq") },
+    { "array_asks_bad", '!', "void array_asks_bad(void) { _Alignas(16) char a[16]; a[0] = 1; ext_p((int*)a); }", BUSTER_EQ_ASM("array_asks_bad", "subq $40, %rsp\\n movb $1, 8(%rsp)\\n leaq 8(%rsp), %rdi\\n callq ext_p\\n addq $40, %rsp\\n retq") },
+    { "array_asks_less", '=', "void array_asks_less(void) { __attribute__((aligned(8))) char a[16]; a[0] = 1; ext_p((int*)a); }", BUSTER_EQ_ASM("array_asks_less", "subq $40, %rsp\\n movb $1, 8(%rsp)\\n leaq 8(%rsp), %rdi\\n callq ext_p\\n addq $40, %rsp\\n retq") },
+    { "array_name", '=', "typedef char AO[16] __attribute__((aligned(16))); void array_name(void) { AO a; a[0] = 1; ext_p((int*)a); }",
+      BUSTER_EQ_ASM("array_name", "subq $40, %rsp\\n movb $1, 16(%rsp)\\n leaq 16(%rsp), %rdi\\n callq ext_p\\n addq $40, %rsp\\n retq") },
+    { "array_name_bad", '?', "typedef char AN[16] __attribute__((aligned(16))); void array_name_bad(void) { AN a; a[0] = 1; ext_p((int*)a); }", BUSTER_EQ_ASM("array_name_bad", "subq $40, %rsp\\n movb $1, 8(%rsp)\\n leaq 8(%rsp), %rdi\\n callq ext_p\\n addq $40, %rsp\\n retq") },
+    { "array_member_bad", '?', "struct AM { _Alignas(16) char x; }; void array_member_bad(void) { struct AM a[1]; a[0].x = 1; ext_p((int*)a); }", BUSTER_EQ_ASM("array_member_bad", "subq $40, %rsp\\n movb $1, 8(%rsp)\\n leaq 8(%rsp), %rdi\\n callq ext_p\\n addq $40, %rsp\\n retq") },
+    { "array_literal_bad", '?', "typedef char AL[16] __attribute__((aligned(16))); void array_literal_bad(void) { ext_p((int*)(AL){ 1 }); }", // which has no name
+      BUSTER_EQ_ASM("array_literal_bad", "subq $40, %rsp\\n movq $1, 8(%rsp)\\n movq $0, 16(%rsp)\\n leaq 8(%rsp), %rdi\\n callq ext_p\\n addq $40, %rsp\\n retq") },
+    { "array_pointer", '=', "struct AP { _Alignas(16) char x; }; void array_pointer(void) { struct AP* a[2]; *(char*)a = 1; ext_p((int*)a); }", BUSTER_EQ_ASM("array_pointer", "subq $40, %rsp\\n movb $1, 8(%rsp)\\n leaq 8(%rsp), %rdi\\n callq ext_p\\n addq $40, %rsp\\n retq") },
     { "argument_aligned", '=', "int argument_aligned(struct T t) { ext_p((int*)&t); return (int)t.x[0]; }", "int argument_aligned(struct T t) { struct T u = t; ext_p((int*)&u); return (int)u.x[0]; }" },
     { "undefined_part", '=', "int undefined_part(int x) { int a; int m = -(x & 1); return (a & m) | (x & ~m); }", "int undefined_part(int x) { return (x & 1) != 0 ? 77 : x; }" },
     { "undefined_part_bad", '!', "int undefined_part_bad(int x) { int a; int m = -(x & 1); return (a & m) | (x & ~m); }", "int undefined_part_bad(int x) { return (x & 1) != 0 ? 77 : x + 2; }" },
