@@ -295,6 +295,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "label_table", 7u, "", 0u },
     { "paren_str", 1u, "", 0u },
     { "pragma_in_body", 1u, "", 0u },
+    { "prototypes", 4u, "", 0u },
     { "return_bounds", 38u, "", 0u },
     { "stmt_expr_goto", 3u, "", 0u },
     { "stmt_expr_return", 1u, "", 0u },
@@ -302,6 +303,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "tls_addr", 1u, "", 0u },
     { "tls_label", 3u, "", 0u },
     { "type_quals", 1u, "", 0u },
+    { "types", 2u, "", 0u }, // `[0]` beside `[]` in `?:` until the optimizer has the shared types (#6202, O1)
     { "value_type", 28u, "", 0u },
     { "vector_cast", 3u, "", 0u },
     { "vla_align", 1u, "", 0u },
@@ -2024,6 +2026,83 @@ static bool wf_opt_wide_abi(const WfGateCfg* cfg)
     return ok;
 }
 
+// tests/wavefront/opt_exec/old_style.c: old-style definitions and their callers in another file, from every two of clang, gcc and both
+// drivers (#6202). The program compares with numbers that follow from C, so no compiler is the reference. GNU C's prototypes, which aren't
+// compatible with the definition, are a set of their own, in which clang only calls, and so are numbers other than 0 and 1 for a _Bool,
+// where neither clang nor gcc does what C says.
+static bool wf_opt_old_style(const WfGateCfg* cfg)
+{
+    static const char* const set_flags[3] = { "-DC17", "-DGNU", "-DBOOL" };
+    static const uint32_t set_callees[3] = { 0u, 1u, 3u }; // the first compiler whose definitions count
+    static const char* const set_names[3] = { "C17's prototypes", "GNU C's", "an int for a _Bool" };
+    const struct
+    {
+        const char* name;
+        const char* bin;
+        const char* level;
+    } cc[5] = {
+        { "clang", cfg->clang_bin, "-O1" },
+        { "gcc -O0", "gcc", "-O0" },
+        { "gcc -O2", "gcc", "-O2" },
+        { "buster-wf-cc", cfg->wf_cc_bin, "-O0" },
+        { "buster-wf-opt -O2", cfg->wf_opt_cc_bin, "-O2" },
+    };
+    char log[PATH_MAX], src[PATH_MAX], obj[5][2][PATH_MAX];
+    snprintf(log, sizeof(log), "%s/opt_old_style.log", cfg->tmp_dir);
+    snprintf(src, sizeof(src), "%s/tests/wavefront/opt_exec/old_style.c", cfg->repo);
+    char* gcc_version[] = { "gcc", "--version", NULL };
+    const bool has_gcc = wf_run_proc(gcc_version, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
+    const bool use[5] = { true, has_gcc, has_gcc, true, true };
+    uint32_t pairs[3] = { 0u, 0u, 0u };
+    bool ok = true;
+    for (uint32_t set = 0u; set < 3u; set += 1u)
+    {
+        bool built = true;
+        for (uint32_t i = 0u; i < 10u && built; i += 1u)
+        {
+            const uint32_t c = i / 2u;
+            const bool caller = (i & 1u) != 0u;
+            snprintf(obj[c][caller], sizeof(obj[c][caller]), "%s/opt_old_style_%u%u.o", cfg->tmp_dir, c, caller ? 1u : 0u);
+            char* av[] = {
+                (char*)cc[c].bin, (char*)cc[c].level, "-std=c17", "-w", (char*)set_flags[set], caller ? "-DCALLER" : "-DCALLEE", "-c", src, "-o", obj[c][caller], NULL,
+            };
+            built = !use[c] || wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
+            if (!built)
+            {
+                fprintf(stderr, "[self] FAIL: opt_exec/old_style.c: %s can't compile the %s for %s:\n", cc[c].name, caller ? "calls" : "definitions", set_names[set]);
+                wf_print_file_tail(log, 2048u);
+            }
+        }
+        ok = ok && built;
+        for (uint32_t i = 0u; i < 25u && built; i += 1u)
+        {
+            const uint32_t x = i / 5u;
+            const uint32_t y = i % 5u;
+            if (use[x] && use[y] && y >= set_callees[set])
+            {
+                char exe[PATH_MAX];
+                snprintf(exe, sizeof(exe), "%s/opt_old_style_%u_%u", cfg->tmp_dir, x, y);
+                char* ld[] = { obj[x][1], obj[y][0], "-o", exe, NULL };
+                const bool agrees = wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe, cfg->tmp_dir, log) == 0;
+                pairs[set] += 1u;
+                if (!agrees)
+                {
+                    fprintf(stderr, "[self] FAIL: opt_exec/old_style.c, %s: calls from %s, definitions from %s:\n", set_names[set], cc[x].name, cc[y].name);
+                    wf_print_file_tail(log, 2048u);
+                }
+                ok = ok && agrees;
+            }
+        }
+    }
+    if (ok)
+    {
+        printf("  [self] old-style definitions behind a prototype, called from another file (#6202): opt_exec/old_style.c, %u pairings of clang%s, buster-wf-cc and "
+               "buster-wf-opt -O2 for C17's prototypes, %u for GNU C's, and %u with an int for a _Bool%s PASS\n",
+               pairs[0], has_gcc ? ", gcc" : "", pairs[1], pairs[2], has_gcc ? "" : "; NOT CHECKED against gcc, which isn't installed");
+    }
+    return ok;
+}
+
 // The same vectors by value within a unit: opt_exec/wide_local.c prints what clang's code does, from -O0's lowering and beside
 // optimized callers. A CPU without AVX-512 builds the x86-64-v4 programs and doesn't run them.
 static bool wf_opt_wide_local(const WfGateCfg* cfg)
@@ -2815,6 +2894,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool thread_pointer = wf_opt_thread_pointer(cfg);
     const bool abi = wf_opt_abi(cfg);
     const bool wide_abi = wf_opt_wide_abi(cfg);
+    const bool old_style = wf_opt_old_style(cfg);
     const bool wide_local = wf_opt_wide_local(cfg);
     const bool weak_objects = wf_opt_thread_local(cfg, true) && wf_opt_weak_units(cfg);
     const bool thread_local_objects = wf_opt_thread_local(cfg, false) && weak_objects;
@@ -2822,7 +2902,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool outside = wf_opt_suite(cfg, "outside", "addresses of functions and weak symbols from outside (#6106) from buster-wf-opt -O2 against clang's");
     const bool pragmas = wf_opt_suite(cfg, "pragma", "pragma fixtures (#5303, #6124: weak and visibility, inside functions too) from buster-wf-opt -O2 against clang's symbols") && outside;
     const bool values = wf_opt_values(cfg);
-    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && arena_reuse && isa && unseen && dead_locals && atomic && thread_pointer && abi && wide_abi && wide_local && thread_local_objects && sema && pragmas && values;
+    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && arena_reuse && isa && unseen && dead_locals && atomic && thread_pointer && abi && wide_abi && old_style && wide_local && thread_local_objects && sema && pragmas && values;
 }
 
 // ---------------------------------------------------------------------------

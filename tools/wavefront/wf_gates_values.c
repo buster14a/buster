@@ -296,6 +296,8 @@ struct WfVlUnit
 // comparisons, conditionals, comma, calls, member access and string literals. declarator_types.c checks function
 // definitions and prototypes returning pointers to arrays, multi-dimensional and struct arrays, static and typedef
 // array returns, pointer-to-array objects and function-returning-function-pointer controls (#5594).
+// types.c computes with types that have a row in the unit's table, and by the rules that are written once (#6202): enums that
+// a pointer names before their bodies, typedefs' alignments, vectors, `_Atomic` pointers, `?:` and pointer steps.
 // init_string.c and init_arith.c cover the short string initializer and constant arithmetic slices of #5578:
 // brace-enclosed strings for declared and unsized arrays (file-scope, static locals, automatic, nested members and rows
 // with trailing commas, and compound literals), the address of a string literal, and mixed floating/integer constant
@@ -389,7 +391,7 @@ struct WfVlUnit
 // `_Atomic` scalar of each kind by eleven kinds of expression and in inlined functions; wf_opt_atomic reads the locks from its
 // object (#6229). compare_exchange.c has __atomic_compare_exchange_n at every width, which writes `*expected` only when it
 // fails (#6259), with operands, arguments and stepped variables that wait for its value.
-// volatile_unused.c has volatile objects whose value nobody uses, in 131 functions (#6230): its main closes the objects' pages and prints every
+// volatile_unused.c has volatile objects whose value nobody uses, in 133 functions (#6230): its main closes the objects' pages and prints every
 // access of each function in order.
 // narrow_call_callee.c and narrow_call_caller.c are the two sides of calls with _Bool, char and short parameters and
 // results (#5557, #5669): the caller extends each such argument to 32 bits by the parameter's type and each such result
@@ -526,6 +528,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "declarator_types", true },
     { "declared_scope", false },
     { "deep_operand", true },
+    { "deep_pointers", true },
     { "dense", true },
     { "digraph", true },
     { "directive_name", true },
@@ -551,6 +554,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "for_scope", true },
     { "func_name", true },
     { "function_name_sum", true },
+    { "function_step", true },
     { "generic_arms", true },
     { "generic_const", true },
     { "gnu_field_designator", false },
@@ -601,6 +605,8 @@ static const WfVlUnit wf_vl_units[] = {
     { "pragma_pack_body", false },
     { "predefines", false },
     { "prefetch", false },
+    { "prototypes", true },
+    { "prototypes_gnu", true },
     { "builtin_args", false },
     { "paren_declarators", false },
     { "record_layout", true },
@@ -638,6 +644,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "hash_line", true },
     { "hash_line_crlf", true },
     { "hash_line_blank", true },
+    { "members", true },
     { "splice_token", true },
     { "splice_token_crlf", true },
     { "splice_token_blank", true },
@@ -668,6 +675,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "transparent_union", true },
     { "two_phase", true },
     { "type_quals", true },
+    { "types", true },
     { "ucn", false },
     { "uint_fold", false },
     { "unity", true },
@@ -2483,6 +2491,11 @@ static const WfVlRow wf_vl_declarator[] = {
     { "int f(void) { int (*(*p)(void))[2][1][1][1][1][1][1][1][3] = 0; return p != 0; }", "more than eight array dimensions", false },
     { "int (*(*(*(*(*(*(*p)(void))(void))(void))(void))(void))(void))(void);", NULL, true },
     { "int (*(*(*(*(*(*(*(*p)(void))(void))(void))(void))(void))(void))(void))(void);", "unexpected '('", false },
+    // Up to sixteen stars in a row have qualifiers (#6077).
+    { "struct S { int (*************** const x)[2]; } s; _Static_assert(_Generic(&s.x, int (*************** const *)[2]: 1, default: 0), \"\");", NULL, true },
+    { "struct S { int (**************** const x)[2]; } s; _Static_assert(_Generic(&s.x, int (****************)[2]: 0, int (*****************)[2]: 0, default: 1), \"\");", NULL, true },
+    { "struct S { int (***************** const x)[2]; } s;", "a qualifier behind more than sixteen pointers in a row", false },
+    { "int f(x) int ***************** volatile x; { return x != 0; }", "a qualifier behind more than sixteen pointers in a row", false },
 };
 
 static const char wf_vl_char_raw[] = "int cr_raw(int i)\n{\n    int r = 0;\n    switch (i)\n    {\n    case 0: r = '\351'; break;\n    case 1: r = '\200' + 1; break;\n    case 2: r='\377'; break;\n    case 3: r = ('\351' < 0); break;\n    case 4: r = 'a\351'; break;\n    default: r = -1000; break;\n    }\n    return r;\n}\nint cr_raw_case(int v)\n{\n    int r = 0;\n    switch (v)\n    {\n    case '\351': r = 1; break;\n    case '\200': r = 2; break;\n    default: r = -1; break;\n    }\n    return r;\n}\nconst long cr_raw_long[] = { '\351', '\200', 1 };\nconst int cr_raw_int[] = { '\351', '\377' };\nconst signed char cr_raw_schar = '\351';\nunsigned cr_raw_pp(void)\n{\n    unsigned r = 0;\n#if '\351' == -23\n    r |= 1u;\n#endif\n#if '\200' < 0\n    r |= 2u;\n#endif\n    return r;\n}\n";
@@ -2979,6 +2992,8 @@ static void wf_vl_differentials(WfFx* fx)
 {
     // The largest supported alignments: 4096, and 96 bytes of stack arguments beside a 64-byte-aligned local (#5571).
     wf_vl_differential(fx, "align_edge", BUSTER_WF_VL_SOURCE(fx, "extra/align_edge.c"), BUSTER_WF_VL_SOURCE(fx, "extra/align_edge_main.c"), NULL, "-no-pie", "38\n");
+    // Above 4 GB a function's address that was cut to 32 bits shows (#6169).
+    wf_vl_differential(fx, "function_step", BUSTER_WF_VL_SOURCE(fx, "function_step.c"), BUSTER_WF_VL_SOURCE(fx, "function_step_main.c"), NULL, "-pie", NULL);
     // Loaded above 4 GB, a function's address that was computed in 32 bits is wrong (#6169).
     wf_vl_differential(fx, "function_name_sum, -pie", BUSTER_WF_VL_SOURCE(fx, "function_name_sum.c"), BUSTER_WF_VL_SOURCE(fx, "function_name_sum_main.c"), NULL, "-pie", "1 1 1\n");
     // The GNU alternate keyword is mode-sensitive (#5588): strict C17 keeps `asm` an identifier while __asm__ stays available, and

@@ -310,7 +310,7 @@ struct WfOptFnDesc
     uint8_t fp_contract;
     uint8_t fenv_access;
     uint8_t pad0[3];
-    uint64_t kr_float_mask; // WfFnJob's: K&R float parameters whose incoming ABI value is promoted double (#5882)
+    uint64_t kr_promoted_mask; // WfFnJob's (#5882)
 };
 
 typedef struct WfOptCaptureStats WfOptCaptureStats;

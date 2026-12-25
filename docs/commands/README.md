@@ -52,6 +52,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `parallel, test-parallel` | `parallel.c` | [parallel](parallel.md) |
 | `ab, time-runs, start-order, start-trace, test-profile` | `profile.c` | [profiling](profiling.md) |
 | `buster-wf, buster-wf-cc, wf_gates, wf_bench, wf_memtrace` | `c_wavefront.c`, `tools/wavefront/` | [wavefront](wavefront.md), which lists its guides by subject |
+| register allocation in `buster-wf-opt` (a design) | `c_wavefront_opt_b2_soa.c` | [registers](../wavefront-registers.md) |
 | `buster-wf-cxx, wf_cxx_check` (C++) | `cxx.h`, `cxx_*.c`, `tools/wavefront/` | [cxx](cxx.md) |
 
 ## Detailed sections

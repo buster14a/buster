@@ -1720,7 +1720,7 @@ static void wf_opt_log_name_cold(WfEngine* eng, uint32_t id)
             .opt_ty = m->opt_ty,
             .bind = eng->binds[id],
             .tag = eng->tag_struct_id[id],
-            .ex = (uint16_t)(eng->ident_ty_extra[id] & BUSTER_WF_IDENT_TY_MASK),
+            .ex = (uint16_t)(eng->ident_ty_extra[id] & BUSTER_WF_TYPE_CODE_MASK),
             .proto = eng->fn_proto_idx[id],
             .before = m->latest_name_log,
         };
@@ -1729,13 +1729,6 @@ static void wf_opt_log_name_cold(WfEngine* eng, uint32_t id)
         s->name_mark = s->name_count;
         m->latest_name_log = s->name_count;
     }
-}
-
-// Whether the binding B of a function declares it without a prototype, `int f();` or an old-style definition.
-static bool wf_opt_is_unprototyped(const WfEngine* eng, WfBind b)
-{
-    const uint32_t sig = wf_bind_fn_call_sig(b);
-    return sig != 0u && sig <= eng->fn_sig_count && eng->fn_sigs[sig].nparams == 0u && wf_fn_sig_is_variadic(&eng->fn_sigs[sig]);
 }
 
 // The bits of A name's binding that are the end of the file's in every function: a function's linkage, whether an external definition is
@@ -1756,7 +1749,7 @@ static void wf_opt_bind_changes_cold(WfEngine* eng, uint32_t id, WfBind val)
 {
     const WfBind old = eng->binds[id];
     const bool functions = wf_bind_sym_kind(old) == WF_SYM_FUNC && wf_bind_sym_kind(val) == WF_SYM_FUNC;
-    const bool same = functions ? wf_val_type(old) == wf_val_type(val) && (!wf_opt_is_unprototyped(eng, old) || wf_opt_is_unprototyped(eng, val))
+    const bool same = functions ? wf_val_type(old) == wf_val_type(val) && (!wf_bind_fn_is_open(eng, old) || wf_bind_fn_is_open(eng, val))
                                 : ((old ^ val) & ~wf_opt_bind_kept(old, val)) == 0u;
     if (!same)
     {
@@ -1801,7 +1794,7 @@ static void wf_opt_proto_changes_cold(WfEngine* eng, uint32_t id, uint16_t val)
     const uint16_t old = eng->fn_proto_idx[id];
     const bool none = val != 0u && eng->lazy_protos[val].tok_len == 0u; // `int f();`
     if (old != 0u ? eng->lazy_protos[old].tok_len == 0u && !none
-                  : val != 0u && (eng->binds[id] == 0u || (wf_opt_is_unprototyped(eng, eng->binds[id]) && !none)))
+                  : val != 0u && (eng->binds[id] == 0u || (wf_bind_fn_is_open(eng, eng->binds[id]) && !none)))
     {
         wf_opt_log_name_cold(eng, id);
     }
@@ -1861,16 +1854,18 @@ static void wf_opt_swap_name_cold(WfEngine* eng, WfOptNameLog* e)
         .opt_ty = m->opt_ty,
         .bind = eng->binds[e->id],
         .tag = eng->tag_struct_id[e->id],
-        .ex = (uint16_t)(eng->ident_ty_extra[e->id] & BUSTER_WF_IDENT_TY_MASK),
+        .ex = (uint16_t)(eng->ident_ty_extra[e->id] & BUSTER_WF_TYPE_CODE_MASK),
         .proto = eng->fn_proto_idx[e->id],
         .before = e->before,
         .under = e->under,
     };
     const uint64_t kept = wf_opt_bind_kept(now.bind, e->bind);
     m->opt_ty = e->opt_ty;
-    eng->binds[e->id] = (e->bind & ~kept) | (now.bind & kept);
+    // A function's linkage only grows, and a block that declares it before the file does knows none of it.
+    const uint64_t linkage = wf_bind_sym_kind(e->bind) == WF_SYM_FUNC ? e->bind & kept : 0u;
+    eng->binds[e->id] = (e->bind & ~kept) | (now.bind & kept) | linkage;
     eng->tag_struct_id[e->id] = e->tag;
-    eng->ident_ty_extra[e->id] = (uint16_t)((eng->ident_ty_extra[e->id] & ~BUSTER_WF_IDENT_TY_MASK) | e->ex);
+    eng->ident_ty_extra[e->id] = (uint16_t)((eng->ident_ty_extra[e->id] & ~BUSTER_WF_TYPE_CODE_MASK) | e->ex);
     eng->fn_proto_idx[e->id] = e->proto;
     wf_opt_forget_function_cold(e->id);
     *e = now;
@@ -2444,7 +2439,7 @@ static uint32_t wf_opt_parse_atomic_wf_ty_cold(const WfEngine* eng, uint32_t sta
     {
         if (kinds[p] == WF_TOK_STAR)
         {
-            ty = wf_ty_ptr(ty, 0u);
+            ty = wf_ty_pointer_to((WfEngine*)eng, ty);
         }
         p += 1u;
     }
@@ -4759,7 +4754,7 @@ static bool wf_opt_capture_fn_cold(
     const uint32_t* pids, const uint32_t* ptys, uint32_t nparams, bool is_variadic,
     bool is_weak, uint32_t decl_flags, bool keep_fn, uint32_t body_start, uint32_t body_end,
     bool is_deferred_inline, bool params_lazy, uint32_t lazy_param_off, uint32_t lazy_param_len,
-    bool c99_inline_only, bool kr_definition, uint64_t kr_float_mask)
+    bool c99_inline_only, bool kr_definition, uint64_t kr_promoted_mask)
 {
     bool ok = false;
     WfOptCtx* const opt = eng->opt;
@@ -4941,7 +4936,7 @@ static bool wf_opt_capture_fn_cold(
                 .fp_contract = fp_contract,
                 .fenv_access = fenv_access,
                 .pad0 = { 0u, 0u, 0u },
-                .kr_float_mask = kr_float_mask,
+                .kr_promoted_mask = kr_promoted_mask,
             };
 
             opt->stats.captured_fns += 1u;
@@ -5130,9 +5125,9 @@ static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t
     eng->pragma_pack = fn->pragma_pack;
     eng->decl_is_weak = (fn->flags & BUSTER_WF_OPT_FN_WEAK) != 0u;
     opt->emitting_fallback = true;
-    eng->cur_param_kr_float_mask = fn->kr_float_mask;
+    eng->cur_param_kr_promoted_mask = fn->kr_promoted_mask;
     wf_lower_function(eng, fn->name_id, fn->wf_ret_ty, fn_flags, 0u, fn->tok_count - 1u);
-    eng->cur_param_kr_float_mask = 0u;
+    eng->cur_param_kr_promoted_mask = 0u;
     opt->emitting_fallback = false;
     if (eng->mop_count != 0u || eng->fn_fixup_count != 0u || eng->patch_count != 0u)
     {

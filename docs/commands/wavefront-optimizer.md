@@ -15,6 +15,9 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
   ```
   Covers the restored 28-kernel array/numeric loop suite (`tests/wavefront/opt_bench/array_loops.c`, `tests/wavefront/opt_bench/array_loops_harness.c`), Track-2 plain + legality + guard-page + C17 `[static N]` + AVX-512 hand ceilings (`tests/wavefront/opt_bench/track2_plain.c`, `tests/wavefront/opt_bench/track2_legality.c`, `tests/wavefront/opt_bench/track2_c17_static.c`, `tests/wavefront/opt_bench/track2_hand.c`, `tests/wavefront/opt_bench/track2_harness.c`), Lua 5.4.8 (33 units x 3 link orders x 5 scripts), and `speedtest1` (`--verify`).
 
+- **The run time of one build says little on Zen 5.** With one store more or less in it, a small loop can take 8% longer. So compare two
+  versions of generated code over many builds, as [the register design](../wavefront-registers.md#timing-generated-code-on-zen-5) does.
+
 - **T3.1 early-exit scan census (`--t3-report`, `--t3-expect`, `wf_t3_trips`, #4969):**
   `src/buster/compiler/c_wavefront_opt_t3.c` is a report-only recognizer over B1's `WfOptIr`: an innermost natural
   loop with one entry and one back edge whose header carries affine IVs only (one is the scan's: an index stepping
@@ -74,7 +77,8 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
     front of the terminator, which K-RA turns into moves as it does an edge's. A terminator that reads a home of which its
     block changes the value gets a copy of the old one.
   - **A call counts only where a value is alive** (`wf_b2_soa_ra_exact_hazards`). K-RA gives a value one interval from its
-    first to its last place, and a variable's has stretches in between in which nobody needs it.
+    first to its last place, and a variable's has stretches in between in which nobody needs it. [A design with measured
+    prototypes](../wavefront-registers.md) says what better rules would save (#5620).
   - **Back to SSA.** `wf_opt_homes_to_ssa` makes phis of homes again, which the loop passes T1 and T3 read.
   - **Binary dumps** (`wf_opt_b1_test --dump-bin`) have the format's version in them. `wf_opt_load_bin` reads version 4, the
     first in which `syscall` has the number that was `call.helper`'s, and refuses any other by its number. A stored structure that
@@ -524,7 +528,11 @@ division by zero, one that overflows, and a shift past the width stay as they ar
 - `tests/wavefront/opt_exec/wide_abi.c`: 32- and 64-byte vectors, and aggregates that hold them, between every two of clang,
   gcc, `buster-wf-opt -O0` and `-O2`, for `x86-64-v3` and `x86-64-v4` ([their guide](wavefront-wide.md#vectors-wider-than-16-bytes-with-an-avx-target-5849)).
   The code of `-O2` must leave clear upper halves at each call that passes no such vector (`-DCLEAN`, #6125).
-- `tests/wavefront/opt_exec/wide_local.c`: the same by value within a unit against clang, at `-O0` and `-O2`.
+- `tests/wavefront/opt_exec/old_style.c`: old-style definitions with `float`, `char`, `short` and `_Bool` parameters behind a prototype,
+  called from another file, between every two of clang, gcc and both drivers, against numbers that follow from C (#6202). GNU C's
+  prototypes, which pass such types unpromoted, are a set of their own, and so is an `int` such as 256 for a `_Bool`, which clang and gcc
+  don't make 1.
+- `tests/wavefront/opt_exec/wide_local.c`: the wide vectors by value within a unit against clang, at `-O0` and `-O2`.
 - `tests/wavefront/opt_exec/thread_local.c`: ten types of thread-local object, loaded, stored, stepped, compared, converted
   and pointed to in this unit, another one and a shared library, and the places where an access has no spare register or lies
   beside a comparison, a jump table, stack arguments or `alloca`. It runs in three threads, linked by `buster-ld` and by
@@ -563,9 +571,11 @@ build/wf_opt_diff bisect --wf-opt build/buster-wf-opt --test './check.sh "$OBJEC
 build/wf_opt_diff self-test --wf-opt build/buster-wf-opt
 ```
 
-- **An answer** is a program's exit status and what it prints. clang's at `-O2` and `-O0` must agree and come within a second,
-  or the program is left out and counted: about one in seven of Csmith's never ends. YARPGen's always end, and get 5 seconds. A run that compares fewer than half of
-  its programs fails.
+- **An answer** is a program's exit status and what it prints. clang's at `-O2` and `-O0` must agree, and come within one second and six,
+  or the program is left out and counted: about one in seven of Csmith's never ends. YARPGen's always end, and get 5 seconds and 20. Ours
+  gets 20, and one that takes longer is wrong. A program that is only too slow at `-O0` is left out, since ours could take
+  too long as well. A run names each program that it leaves out, except those that never end. One that compares fewer than half of its
+  programs fails.
 - **`buster-wf-opt`** has `--opt-strict` and `--opt-verify`, so a function that takes `-O0`'s code or that a verifier rejects is
   a failure too. A level whose object is another level's isn't run again.
 - **`--objcheck BIN`** also puts each object through [the object checker](wavefront-checks.md#the-object-checker-wf_objcheck-5837). Together with
