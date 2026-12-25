@@ -120,6 +120,29 @@ static void wfs_change(const char* revision, const char* other, char** base, cha
     }
 }
 
+// Keeps both revisions with their trees beside a comparison, for its report.
+static void wfs_keep_revisions(const char* directory, const char* base, const char* head)
+{
+    wfs_expect(wfs_shell("for r in %s %s; do echo \"$(git rev-parse \"$r^{commit}\") $(git rev-parse \"$r^{tree}\")\" || exit 1; done > '%s/revisions'", base, head, directory), "naming both revisions");
+}
+
+// Says which commits and trees a finished comparison is about. A record needs them: the change that merges has to have this tree
+// and to start from this base (docs/structure.md). IDENTITY is the manifest's hash, and that has the executables' hashes.
+static void wfs_print_revisions(const char* directory, const char* identity)
+{
+    char commits[2][64] = { "", "" };
+    char trees[2][64] = { "", "" };
+    FILE* const file = fopen(wfb_text("%s/revisions", directory), "r");
+    if (file != NULL && fscanf(file, "%63s %63s %63s %63s", commits[0], trees[0], commits[1], trees[1]) == 4)
+    {
+        printf("\nCompared: base `%s` with the tree `%s`, head `%s` with the tree `%s`. The manifest `%s` has the hashes of the executables.\n", commits[0], trees[0], commits[1], trees[1], identity);
+    }
+    if (file != NULL)
+    {
+        fclose(file);
+    }
+}
+
 // DIR/owner: who holds the 9700X's lock, for what, and a link to it.
 static void wfs_write_owner(const char* directory, const char* owner, const char* title, const char* link)
 {
@@ -513,6 +536,7 @@ static int wfs_build(const char* directory, const char* inputs, const char* revi
     wfs_places(directory, (WfsPlaces){ .program = "buster-wf-cc", .names = wfs_pads, .count = BUSTER_WFS_PADS, .set = optimizing ? &wfb_hot_optimizer : &wfb_hot_driver });
     wfs_expect(wfs_shell("cp /proc/%ld/exe '%s/wf_bench'", (long)getpid(), directory), "copying wf_bench");
     wfs_expect(wfs_shell("cd '%s' && { echo '%s %s %s %s' && %s; } > manifest", directory, corpora, optimizing ? "-O2" : "-", base, head, wfs_hashes(corpora)), "writing the manifest");
+    wfs_keep_revisions(directory, base, head);
     printf("sweep: built 16 drivers in %s; next: wf_bench --sweep send %s OWNER TITLE LINK\n", directory, directory);
     return 0;
 }
@@ -705,6 +729,10 @@ static int wfs_report(const char* directory)
     if (result == 3)
     {
         (void)wfs_shell("tail -n 3 '%s/run.log'", results);
+    }
+    else
+    {
+        wfs_print_revisions(directory, settings.identity);
     }
     return result;
 }

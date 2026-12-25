@@ -1808,6 +1808,7 @@ static int linker_build(const char* directory, const char* inputs, const char* r
     wfs_places(directory, linker_places);
     wfs_expect(wfs_shell("cp /proc/%ld/exe '%s/wf_bench'", (long)getpid(), directory), "copying wf_bench");
     wfs_expect(wfs_shell("cd '%s' && { echo '%s %s %s' && %s; } > manifest", directory, only, base, head, linker_hashes), "writing the manifest");
+    wfs_keep_revisions(directory, base, head);
     printf("linker: built both at four places in %s; next: wf_bench --linker send %s OWNER TITLE LINK\n", directory, directory);
     return 0;
 }
@@ -1986,6 +1987,10 @@ static int linker_report(const char* directory)
     if (result == 3)
     {
         (void)wfs_shell("tail -n 3 '%s/run.log'", results);
+    }
+    else
+    {
+        wfs_print_revisions(directory, settings.identity);
     }
     return result;
 }
