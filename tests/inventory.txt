@@ -21,7 +21,8 @@
 #              WORKFLOW.yml JOB fixture: NAME         one of the commands that a step runs side by side
 #              WORKFLOW.yml JOB                       a job that calls another workflow
 #              ACTION/action.yml: STEP                a step of an action in .github/actions
-#              PATH: OPTION                           a tool and the option that runs it
+#              PATH: OPTION [FILE]                    a tool that is run by hand and the option for it, and the file of
+#                                                     tests/ci that it then reads
 #              PROGRAM: FILE                          a program and a file of tests/ci that it runs or reads by a path that
 #                                                     it puts together, which `tools/ci/inventory.c` can't see by itself
 #
@@ -537,6 +538,11 @@ tools/same-code
   proves   The comparison of two revisions' code finds each planted difference, and accepts renamed and moved code
   owner    runner
   today    9700x.yml glue fixture: same-code
+
+tools/modules
+  proves   The check of what a module may use of the others finds each planted use, and names nothing else (Mod 3 puts it into CI)
+  owner    ci
+  today    tools/ci/modules.c: --self-test tests/ci/modules
 
 tools/fetch-suite
   proves   A link of mold's suite unpacked from the middle of the archive is what the whole has, and a changed or unsafe one is refused
