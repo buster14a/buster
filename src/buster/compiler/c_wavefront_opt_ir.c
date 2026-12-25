@@ -291,8 +291,16 @@ static const uint8_t wf_ir_vec_shapes[WF_VEC_COUNT] = {
 #undef BUSTER_WF_VEC
 };
 
+// The bytes of a lane, of the result's for one that changes them.
 static const uint8_t wf_ir_vec_lanes[WF_VEC_COUNT] = {
-#define BUSTER_WF_VEC(name, text, shape, lane, sse, wide) [WF_VEC_##name] = lane,
+#define BUSTER_WF_VEC(name, text, shape, lane, sse, wide) [WF_VEC_##name] = (lane) & 15u,
+    BUSTER_WF_VEC_LIST(BUSTER_WF_VEC)
+#undef BUSTER_WF_VEC
+};
+
+// Those of an operand's lane for operations of the shape CONVERT, else 0.
+static const uint8_t wf_ir_vec_from_lanes[WF_VEC_COUNT] = {
+#define BUSTER_WF_VEC(name, text, shape, lane, sse, wide) [WF_VEC_##name] = (lane) >> 4,
     BUSTER_WF_VEC_LIST(BUSTER_WF_VEC)
 #undef BUSTER_WF_VEC
 };
@@ -306,10 +314,17 @@ static const uint32_t wf_ir_vec_sse[WF_VEC_COUNT] = {
 // Whether operation WHAT has one operand, so that it is vec.un's.
 static inline bool wf_ir_vec_is_unary(uint32_t what)
 {
-    const uint32_t unary = (1u << WF_VEC_SHAPE_FROM) | (1u << WF_VEC_SHAPE_TO) | (1u << WF_VEC_SHAPE_SHUFFLE) | (1u << WF_VEC_SHAPE_MASK) |
-                           (1u << WF_VEC_SHAPE_SHIFT_BY) | (1u << WF_VEC_SHAPE_SPLAT) | (1u << WF_VEC_SHAPE_HALF) | (1u << WF_VEC_SHAPE_KLANES) |
-                           (1u << WF_VEC_SHAPE_KNOT) | (1u << WF_VEC_SHAPE_KSHIFT) | (1u << WF_VEC_SHAPE_KFROM) | (1u << WF_VEC_SHAPE_KTO) | (1u << WF_VEC_SHAPE_KSIZE);
+    const uint64_t one = 1u;
+    const uint64_t unary = (one << WF_VEC_SHAPE_FROM) | (one << WF_VEC_SHAPE_TO) | (one << WF_VEC_SHAPE_SHUFFLE) | (one << WF_VEC_SHAPE_MASK) |
+                           (one << WF_VEC_SHAPE_SHIFT_BY) | (one << WF_VEC_SHAPE_SPLAT) | (one << WF_VEC_SHAPE_HALF) | (one << WF_VEC_SHAPE_CONVERT) | (one << WF_VEC_SHAPE_KLANES) |
+                           (one << WF_VEC_SHAPE_KNOT) | (one << WF_VEC_SHAPE_KSHIFT) | (one << WF_VEC_SHAPE_KFROM) | (one << WF_VEC_SHAPE_KTO) | (one << WF_VEC_SHAPE_KSIZE);
     return what < WF_VEC_COUNT && ((unary >> wf_ir_vec_shapes[what]) & 1u) != 0u;
+}
+
+// Whether operation WHAT has three vectors and writes over one of them: a fused one or a permute of two tables.
+static inline bool wf_ir_vec_overwrites(uint32_t what)
+{
+    return what < WF_VEC_COUNT && (wf_ir_vec_shapes[what] == WF_VEC_SHAPE_FUSED || wf_ir_vec_shapes[what] == WF_VEC_SHAPE_PERM2);
 }
 
 // The opcode that has operation WHAT, or WF_IR_OP_INVALID for a number that is none.
@@ -319,6 +334,7 @@ static inline uint8_t wf_ir_vec_op(uint32_t what)
     return what >= WF_VEC_COUNT                ? (uint8_t)WF_IR_OP_INVALID
            : shape == WF_VEC_SHAPE_CMP         ? (uint8_t)WF_IR_OP_VEC_CMP
            : shape == WF_VEC_SHAPE_BLEND       ? (uint8_t)WF_IR_OP_VEC_TER
+           : wf_ir_vec_overwrites(what)        ? (uint8_t)WF_IR_OP_VEC_TER
            : shape == WF_VEC_SHAPE_LOAD        ? (uint8_t)WF_IR_OP_VEC_LOAD
            : shape == WF_VEC_SHAPE_STORE       ? (uint8_t)WF_IR_OP_VEC_STORE
            : shape == WF_VEC_SHAPE_GATHER      ? (uint8_t)WF_IR_OP_VEC_GATHER
@@ -345,23 +361,42 @@ static inline uint32_t wf_ir_vec_index_lane(uint32_t what)
     return what == WF_VEC_GATHERQD || what == WF_VEC_GATHERQQ || what == WF_VEC_SCATTERQD || what == WF_VEC_SCATTERQQ ? 8u : 4u;
 }
 
-// How many lanes gather or scatter WHAT has if its index has INDEX bytes and what it loads or stores DATA bytes, or 0 if they don't go
-// together. The vector with the larger elements is full. The other one has as many elements in its lower part, or for two lanes of 4 bytes in
-// the lower half of its 16.
-static inline uint32_t wf_ir_vec_gather_lanes(uint32_t what, uint32_t index, uint32_t data)
+// How many lanes an operation has whose one vector has FIRST bytes in lanes of FIRST_LANE and its other one SECOND in lanes of SECOND_LANE, or 0 if
+// the two don't go together. The vector with the larger lanes is full. The other one has as many in its lower part: in the smallest vector that
+// holds them, and none has less than 16 bytes.
+static inline uint32_t wf_ir_vec_two_sizes(uint32_t first_lane, uint32_t first, uint32_t second_lane, uint32_t second)
 {
-    const uint32_t index_lane = wf_ir_vec_index_lane(what);
-    const uint32_t data_lane = wf_ir_vec_lanes[what];
-    const bool by_index = index_lane >= data_lane;
-    const uint32_t lanes = by_index ? index / index_lane : data / data_lane;
-    const uint32_t least = lanes * (by_index ? data_lane : index_lane);
-    return (by_index ? data : index) == (least < 16u ? 16u : least) ? lanes : 0u;
+    const bool by_first = first_lane >= second_lane;
+    const uint32_t lanes = by_first ? first / first_lane : second / second_lane;
+    const uint32_t least = lanes * (by_first ? second_lane : first_lane);
+    return (by_first ? second : first) == (least < 16u ? 16u : least) ? lanes : 0u;
 }
 
-// Whether operation WHAT on WIDTH bytes writes over its first operand: vec.bin's baseline instructions do.
+// The same for gather or scatter WHAT, if its index has INDEX bytes and what it loads or stores DATA bytes.
+static inline uint32_t wf_ir_vec_gather_lanes(uint32_t what, uint32_t index, uint32_t data)
+{
+    return wf_ir_vec_two_sizes(wf_ir_vec_index_lane(what), index, wf_ir_vec_lanes[what], data);
+}
+
+// Whether operation WHAT on WIDTH bytes writes over an operand, which a machine operation has first: vec.bin's baseline instructions do, over their
+// first one, and at any width those with three vectors, over the one that K-Match chose.
 static inline bool wf_ir_vec_ties(uint32_t what, uint32_t width)
 {
-    return what < WF_VEC_COUNT && width == 16u && wf_ir_vec_sse[what] != 0u && !wf_ir_vec_is_unary(what);
+    return wf_ir_vec_overwrites(what) || (what < WF_VEC_COUNT && width == 16u && wf_ir_vec_sse[what] != 0u && !wf_ir_vec_is_unary(what));
+}
+
+// Where a machine operation that writes over operand FIRST of the three has operand K: that one comes first and the others keep their order.
+static inline uint32_t wf_ir_vec_place(uint32_t first, uint32_t k)
+{
+    return k == first ? 0u : k < first ? k + 1u : k;
+}
+
+// Whether a machine operation for WHAT says in cc_scale how many bytes its first operand has: where the result may have another size, and for the
+// opcodes with three operands.
+static inline bool wf_ir_vec_says_size(uint32_t what)
+{
+    const uint8_t shape = what < WF_VEC_COUNT ? wf_ir_vec_shapes[what] : 0u;
+    return wf_ir_vec_is_unary(what) || shape == WF_VEC_SHAPE_JOIN || wf_ir_vec_overwrites(what) || shape >= WF_VEC_SHAPE_CMP;
 }
 
 // The largest immediate of operation WHAT: 0 for an instruction that has none.
@@ -381,6 +416,9 @@ static inline uint32_t wf_ir_vec_last_imm(uint32_t what)
         case WF_VEC_CMPF64: last = 31u; break;
         case WF_VEC_SHA1RNDS4: last = 3u; break;
         case WF_VEC_HALF: last = 1u; break;
+        case WF_VEC_QUARTER: last = 3u; break;
+        case WF_VEC_ROUNDF32:
+        case WF_VEC_ROUNDF64: last = 11u; break;
         default: break;
     }
     return last;

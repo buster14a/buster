@@ -35,6 +35,7 @@ static const B2nFeature b2n_features[] = {
     { BUSTER_WF_ISA_AVX512CD, "avx512cd" },
     { BUSTER_WF_ISA_AVX512DQ, "avx512dq" },
     { BUSTER_WF_ISA_AVX512VL, "avx512vl" },
+    { BUSTER_WF_ISA_AVX512VBMI, "avx512vbmi" },
     { BUSTER_WF_ISA_AVX512VBMI2, "avx512_vbmi2" },
 };
 
@@ -185,23 +186,34 @@ static bool b2n_has_no_builtin(const WfOptFunc* fn)
 // Every target of a function with wide vectors or masks, and what code for one must not have.
 static bool b2n_check_features(const B2nNative* n)
 {
+    enum
+    {
+        TARGETS = 4,
+        PLANTED = 3,
+    };
     static const struct
     {
         const char* name;
         uint64_t isa;
         const char* refused;
-    } planted[2] = {
+    } planted[PLANTED] = {
         { "compress_b_64_live", BUSTER_WF_ISA_MASK_V4, "vpcompressb" },
         { "load_d_16_live", BUSTER_WF_ISA_MASK_V3, "vmovdqu32" },
+        { "perm.b_v128x_lives", BUSTER_WF_ISA_MASK_V4, "vpermb" },
     };
-    const uint64_t targets[3] = { BUSTER_WF_ISA_MASK_V3, BUSTER_WF_ISA_MASK_V4, BUSTER_WF_ISA_MASK_V4 | BUSTER_WF_ISA_AVX512VBMI2 };
+    const uint64_t targets[TARGETS] = {
+        BUSTER_WF_ISA_MASK_V3,
+        BUSTER_WF_ISA_MASK_V4,
+        BUSTER_WF_ISA_MASK_V4 | BUSTER_WF_ISA_AVX512VBMI2,
+        BUSTER_WF_ISA_MASK_V4 | BUSTER_WF_ISA_AVX512VBMI,
+    };
     const uint64_t t0 = b2x_now_ns();
     const char* const tmp = getenv("TMPDIR");
     char dir[160];
     const int named = snprintf(dir, sizeof(dir), "%s/wf_opt_b2_as.XXXXXX", tmp != NULL && tmp[0] != '\0' ? tmp : "/tmp");
     bool ok = named > 0 && (size_t)named < sizeof(dir) && mkdtemp(dir) != NULL;
     uint32_t others = 0u;
-    B2nCode code[3 + 2];
+    B2nCode code[TARGETS + PLANTED];
     memset(code, 0, sizeof(code));
     for (uint32_t c = 0u; c < n->suite.gen.count && ok; c += 1u)
     {
@@ -212,31 +224,32 @@ static bool b2n_check_features(const B2nNative* n)
         if ((fn->isa & BUSTER_WF_ISA_AVX) != 0u && f->refused == NULL && n->beside[fi] == 0u && b2n_has_no_builtin(fn))
         {
             uint32_t t = 0u;
-            while (t < 3u && targets[t] != fn->isa)
+            while (t < TARGETS && targets[t] != fn->isa)
             {
                 t += 1u;
             }
-            others += t == 3u ? 1u : 0u;
-            ok = t == 3u || b2n_append(&code[t], n->block + f->at, f->code);
-            for (uint32_t k = 0u; k < 2u && ok; k += 1u)
+            others += t == TARGETS ? 1u : 0u;
+            ok = t == TARGETS || b2n_append(&code[t], n->block + f->at, f->code);
+            for (uint32_t k = 0u; k < PLANTED && ok; k += 1u)
             {
-                ok = strcmp(n->suite.gen.cases[c].name, planted[k].name) != 0 || b2n_append(&code[3u + k], n->block + f->at, f->code);
+                ok = strcmp(n->suite.gen.cases[c].name, planted[k].name) != 0 || b2n_append(&code[TARGETS + k], n->block + f->at, f->code);
             }
         }
     }
     ok = ok && others == 0u;
-    for (uint32_t k = 0u; k < 3u + 2u && ok; k += 1u)
+    for (uint32_t k = 0u; k < TARGETS + PLANTED && ok; k += 1u)
     {
-        const bool plants = k >= 3u;
-        const uint64_t isa = plants ? planted[k - 3u].isa : targets[k];
+        const bool plants = k >= TARGETS;
+        const uint32_t plant = plants ? k - TARGETS : 0u;
+        const uint64_t isa = plants ? planted[plant].isa : targets[k];
         uint32_t lines = 0u;
         char* const said = code[k].used != 0u ? b2n_ask_as(dir, &code[k], isa, &lines) : NULL;
         const bool taken = said != NULL && said[0] == '\0';
         const bool refused = said != NULL && !taken;
-        ok = plants ? refused && strstr(said, planted[k - 3u].refused) != NULL : taken;
+        ok = plants ? refused && strstr(said, planted[plant].refused) != NULL : taken;
         if (plants)
         {
-            printf("[exec]   planted for %#llx: %s, which GNU as %s\n", (unsigned long long)isa, planted[k - 3u].refused, refused ? "refuses" : "takes");
+            printf("[exec]   planted for %#llx: %s, which GNU as %s\n", (unsigned long long)isa, planted[plant].refused, refused ? "refuses" : "takes");
         }
         else
         {
@@ -248,7 +261,7 @@ static bool b2n_check_features(const B2nNative* n)
         }
         free(said);
     }
-    for (uint32_t k = 0u; k < 3u + 2u; k += 1u)
+    for (uint32_t k = 0u; k < TARGETS + PLANTED; k += 1u)
     {
         free(code[k].bytes);
     }
