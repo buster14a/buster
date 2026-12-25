@@ -437,7 +437,7 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
     const bool needed = (d->inl_flags & BUSTER_WF_INL_C99_ONLY) != 0u;
     const bool scalar_or_struct = !wf_ty_is_i128(ret) && !wf_ty_is_ldouble(ret) && !wf_ty_is_float128(ret);
     uint32_t flags = WF_AI_REFUSE;
-    if (scalar_or_struct && (needed || d->tok_count <= BUSTER_WF_AI_MAX_TOKENS) && (d->inl_flags & (BUSTER_WF_INL_VARIADIC | BUSTER_WF_INL_KR_FLOAT)) == 0u && !eng->failed &&
+    if (scalar_or_struct && (needed || d->tok_count <= BUSTER_WF_AI_MAX_TOKENS) && (d->inl_flags & (BUSTER_WF_INL_VARIADIC | BUSTER_WF_INL_KR_PROMOTED)) == 0u && !eng->failed &&
         d->fn_flags >> BUSTER_WF_FN_VM_LIST_SHIFT == 0u &&
         wf_ai_room(eng, d->tok_count + list + 128u) && st->param_used + BUSTER_WF_MAX_PARAMS + 16u <= BUSTER_WF_AI_MAX_PARAMS)
     {

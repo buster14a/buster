@@ -2027,12 +2027,14 @@ static bool wf_opt_wide_abi(const WfGateCfg* cfg)
 }
 
 // tests/wavefront/opt_exec/old_style.c: old-style definitions and their callers in another file, from every two of clang, gcc and both
-// drivers (#6202). The program compares with numbers that follow from C, so no compiler is the reference. What GNU C adds, prototypes that
-// aren't compatible with the definition, is a set of its own, in which clang only calls.
+// drivers (#6202). The program compares with numbers that follow from C, so no compiler is the reference. GNU C's prototypes, which aren't
+// compatible with the definition, are a set of their own, in which clang only calls, and so are numbers other than 0 and 1 for a _Bool,
+// where neither clang nor gcc does what C says.
 static bool wf_opt_old_style(const WfGateCfg* cfg)
 {
-    static const char* const set_flags[2] = { "-DC17", "-DGNU" };
-    static const char* const set_names[2] = { "C17's prototypes", "GNU C's" };
+    static const char* const set_flags[3] = { "-DC17", "-DGNU", "-DBOOL" };
+    static const uint32_t set_callees[3] = { 0u, 1u, 3u }; // the first compiler whose definitions count
+    static const char* const set_names[3] = { "C17's prototypes", "GNU C's", "an int for a _Bool" };
     const struct
     {
         const char* name;
@@ -2051,9 +2053,9 @@ static bool wf_opt_old_style(const WfGateCfg* cfg)
     char* gcc_version[] = { "gcc", "--version", NULL };
     const bool has_gcc = wf_run_proc(gcc_version, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
     const bool use[5] = { true, has_gcc, has_gcc, true, true };
-    uint32_t pairs[2] = { 0u, 0u };
+    uint32_t pairs[3] = { 0u, 0u, 0u };
     bool ok = true;
-    for (uint32_t set = 0u; set < 2u; set += 1u)
+    for (uint32_t set = 0u; set < 3u; set += 1u)
     {
         bool built = true;
         for (uint32_t i = 0u; i < 10u && built; i += 1u)
@@ -2076,7 +2078,7 @@ static bool wf_opt_old_style(const WfGateCfg* cfg)
         {
             const uint32_t x = i / 5u;
             const uint32_t y = i % 5u;
-            if (use[x] && use[y] && (set == 0u || y != 0u))
+            if (use[x] && use[y] && y >= set_callees[set])
             {
                 char exe[PATH_MAX];
                 snprintf(exe, sizeof(exe), "%s/opt_old_style_%u_%u", cfg->tmp_dir, x, y);
@@ -2095,8 +2097,8 @@ static bool wf_opt_old_style(const WfGateCfg* cfg)
     if (ok)
     {
         printf("  [self] old-style definitions behind a prototype, called from another file (#6202): opt_exec/old_style.c, %u pairings of clang%s, buster-wf-cc and "
-               "buster-wf-opt -O2 for C17's prototypes, and %u for GNU C's%s PASS\n",
-               pairs[0], has_gcc ? ", gcc" : "", pairs[1], has_gcc ? "" : "; NOT CHECKED against gcc, which isn't installed");
+               "buster-wf-opt -O2 for C17's prototypes, %u for GNU C's, and %u with an int for a _Bool%s PASS\n",
+               pairs[0], has_gcc ? ", gcc" : "", pairs[1], pairs[2], has_gcc ? "" : "; NOT CHECKED against gcc, which isn't installed");
     }
     return ok;
 }

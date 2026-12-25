@@ -507,7 +507,8 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   The code of `-O2` must leave clear upper halves at each call that passes no such vector (`-DCLEAN`, #6125).
 - `tests/wavefront/opt_exec/old_style.c`: old-style definitions with `float`, `char`, `short` and `_Bool` parameters behind a prototype,
   called from another file, between every two of clang, gcc and both drivers, against numbers that follow from C (#6202). GNU C's
-  prototypes, which pass such types unpromoted, are a set of their own.
+  prototypes, which pass such types unpromoted, are a set of their own, and so is an `int` such as 256 for a `_Bool`, which clang and gcc
+  don't make 1.
 - `tests/wavefront/opt_exec/wide_local.c`: the wide vectors by value within a unit against clang, at `-O0` and `-O2`.
 - `tests/wavefront/opt_exec/thread_local.c`: ten types of thread-local object, loaded, stored, stepped, compared, converted
   and pointed to in this unit, another one and a shared library, and the places where an access has no spare register or lies

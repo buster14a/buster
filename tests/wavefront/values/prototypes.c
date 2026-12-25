@@ -216,7 +216,7 @@ static float call_eleven(int m)
     S int f##_char(x) char x; { return x + 1; } \
     S int f##_none(x) char x; { return x + 1; } \
     S long f##_three(int, int, int); \
-    S long f##_three(x, b, y) short x; _Bool b; unsigned char y; { return x * 3 + b + y; } \
+    S long f##_three(x, c, y) short x; char c; unsigned char y; { return x * 3 + c + y; } \
     S float f##_both(double, double); \
     S float f##_both(x, y) float x; double y; { return x + (float)y; } \
     S double f##_float(double); \
@@ -224,7 +224,7 @@ static float call_eleven(int m)
     S float f##_floats(x, c) float x; char c; { return x * c; } \
     static long f##_call(int m) \
     { \
-        return f##_char(m) * 3L + f##_none(m) * 7L + f##_three(m, m != 0, m) * 11L + (long)f##_both(m, m) * 13L + \
+        return f##_char(m) * 3L + f##_none(m) * 7L + f##_three(m, m, m) * 11L + (long)f##_both(m, m) * 13L + \
                ((long)f##_float(16777217 + m) - 16777216) * 17L + (long)f##_floats((double)m, 3) * 19L; \
     }
 OLD_STYLE(plain, )

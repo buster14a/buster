@@ -42,7 +42,6 @@ words to tell whether two types match.
   definition reads what its prototype passes (`wf_fn_passes_as_cold`), which in GNU C can be a `float` or a `char`.
 - **Not covered:** incompatible second declarations aren't refused ([#5564](https://github.com/buster14a/buster/issues/5564)). A
   qualifier behind the seventeenth star in a row or a later one is.
-  An old-style definition's `_Bool` takes the low byte of an `int` argument at `-O0`, as gcc's code and clang's do, where C has 1 for 256.
   At `-O0` an inline function that is held back knows a prototype behind it, which `_Generic` can show (step T4 of
   [#6202](https://github.com/buster14a/buster/issues/6202)).
 - **Fixtures:** `tests/wavefront/values/type_quals.c` names 286 types from every kind of declaration, call and expression, functions

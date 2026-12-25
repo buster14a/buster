@@ -2843,7 +2843,7 @@ struct WfFnJob
     uint8_t is_variadic;
     uint8_t is_weak;
     uint32_t keep; // `used`, `constructor` or `destructor`: lowered where it stands in a unity unit too
-    uint64_t kr_float_mask; // K&R float parameters whose incoming ABI value is promoted double
+    uint64_t kr_promoted_mask; // an old-style definition's float parameters that arrive as double, and _Bool ones that arrive as int
 };
 
 #define BUSTER_WF_ATTR_MEMOS 32u
@@ -3569,7 +3569,7 @@ struct WfEngine
     // #5614) or returns a function pointer: a flush of queued functions cannot clobber it.
     uint32_t def_param_ids[BUSTER_WF_MAX_PARAMS];
     uint32_t def_param_types[BUSTER_WF_MAX_PARAMS];
-    uint64_t cur_param_kr_float_mask;
+    uint64_t cur_param_kr_promoted_mask;
     // Objects that were declared before their type was complete, arrays without a size, and what asks for an alignment above 16.
     WfLateObject late_objects[BUSTER_WF_MAX_LATE_OBJECTS];
     uint32_t late_object_count;
@@ -3855,7 +3855,7 @@ static bool wf_opt_capture_fn_cold(
     const uint32_t* pids, const uint32_t* ptys, uint32_t nparams, bool is_variadic,
     bool is_weak, uint32_t decl_flags, bool keep_fn, uint32_t body_start, uint32_t body_end,
     bool is_deferred_inline, bool params_lazy, uint32_t lazy_param_off, uint32_t lazy_param_len,
-    bool c99_inline_only, bool kr_definition, uint64_t kr_float_mask);
+    bool c99_inline_only, bool kr_definition, uint64_t kr_promoted_mask);
 #endif
 
 // Records that pool entry id of arr (eng->i64_src or eng->f64_src) is spelled at eng->src[off] (#5448).
@@ -5777,7 +5777,7 @@ static void wf_pre_undo_memb_cold(WfEngine* eng, uint32_t idx, uint32_t ins_w, b
 #define BUSTER_WF_INL_PARAMS_LAZY 0x02u
 #define BUSTER_WF_INL_DATA_PACKED 0x04u
 #define BUSTER_WF_INL_C99_ONLY 0x08u
-#define BUSTER_WF_INL_KR_FLOAT 0x10u // an old-style definition with float parameters, which arrive as promoted doubles (#5882)
+#define BUSTER_WF_INL_KR_PROMOTED 0x10u // an old-style definition with a float or _Bool parameter that arrives promoted (#5882)
 #define BUSTER_WF_INL_ALWAYS 0x20u   // `always_inline` (#5830)
 
 typedef struct WfDeferredInline WfDeferredInline;

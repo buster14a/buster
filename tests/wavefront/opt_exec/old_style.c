@@ -4,13 +4,75 @@
 // if it has the parameters' types after the default promotions, so the caller passes a double where the definition says float,
 // and an int where it says char, short or _Bool. The definition converts what arrives (6.9.1p10). This file is compiled twice,
 // with -DCALLER and without, by any two compilers, and both know the prototypes, as from a header. The expected numbers follow
-// from C and are written out. A _Bool gets 0 or 1 here: of another int, gcc, clang and buster-wf-cc take the low byte alone.
+// from C and are written out.
+//
+// With -DBOOL an int other than 0 and 1 arrives for a _Bool, which C converts to 1. gcc's code takes the low byte, and clang's the
+// low bit, so both can only be callers, and the other set has 0 and 1.
 //
 // With -DGNU the prototypes pass float, char, short and _Bool as such. C17 doesn't have that. gcc and clang take it, and the
 // prototype decides what is passed. If only some parameters are like that, clang's definition still reads each by its own
 // type, and not what its callers pass, so clang is no callee then.
 
-#ifndef GNU
+#ifdef BOOL
+
+long two(int, int);
+long nine(int, int, int, int, int, int, int, int, int);
+float beside_floats(double, double, int, int);
+
+#ifndef CALLER
+
+long two(a, b)
+    _Bool a, b;
+{
+    _Bool* p = &b;
+    return a + *p * 10 + (a == 1) * 100;
+}
+
+// The last three come on the stack.
+long nine(a, b, c, d, e, f, g, h, i)
+    _Bool a, b, c, d, e, f, g, h;
+    int i;
+{
+    return a + b * 10 + c * 100 + d * 1000 + e * 10000 + f * 100000 + g * 1000000 + h * 10000000 + i * 100000000L;
+}
+
+float beside_floats(x, y, b, c)
+    float x, y;
+    _Bool b, c;
+{
+    return x + y * 10 + b * 100 + c * 1000;
+}
+
+#else
+
+int printf(const char*, ...);
+
+int main(void)
+{
+    const long n[6] = {
+        two(256, 2),
+        two(0, 512),
+        two(-1, 0),
+        nine(256, 2, 65536, 0, -2147483647 - 1, 512, 256, 1024, 7),
+        nine(0, 0, 0, 5, 0, 0, 0, 0, 1),
+        (long)(beside_floats(1.5, 2.25, 256, 0) * 2),
+    };
+    static const long right[6] = { 111, 10, 101, 711110111, 100001000, 248 };
+    int wrong = 0;
+    for (int i = 0; i < 6; i += 1)
+    {
+        if (n[i] != right[i])
+        {
+            printf("_Bool %d: %ld, not %ld\n", i, n[i], right[i]);
+            wrong = 1;
+        }
+    }
+    return wrong;
+}
+
+#endif
+
+#elif !defined(GNU)
 
 double as_float(double);
 double behind_a_double(double, double);

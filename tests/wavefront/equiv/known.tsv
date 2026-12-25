@@ -93,6 +93,7 @@ values/narrow_call_callee	both	nc_kr_arg	differs	an old-style _Bool parameter is
 values/open_array_gnu	both	-	refused	clang refuses GNU C that ours take
 values/open_string	both	-	refused	clang refuses GNU C that ours take
 values/pointee_addr	both	pa_stack_inner_amp	order	p[pa_peek_ptr(&p, 1)]: p is read before or after the call
+values/prototypes	both	truth	differs	C converts the int that arrives to _Bool (6.9.1p10), and clang takes its low bit
 values/scalar_excess	cc	data lbb	differs	too many initializers: our object is larger than its type
 values/scalar_excess	both	data se_garr_elided	differs	too many initializers: our object is larger than its type
 values/scalar_excess	both	data se_gbb	differs	too many initializers: our object is larger than its type
