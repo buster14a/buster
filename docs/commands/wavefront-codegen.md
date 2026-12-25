@@ -210,7 +210,7 @@ refused, and so are `asm goto` and a statement whose operand lists don't parse. 
 left the lock held, as did the lock releases in `pthread_barrier_wait`, `pthread_cond_timedwait` and
 `pthread_create`'s thread list (ordinary mutex unlock uses `a_swap` and was unaffected); 15 of musl's units changed,
 every other object is byte-identical. The musl gate's run set now also runs musl's normal-mutex and spin-lock fast
-paths (lock, trylock while held, unlock, reacquire) against clang's objects, which main's lowering fails. `tests/wavefront/values/gnu_asm.c` checks musl's atomics and both
+paths (lock, trylock while held, unlock, reacquire) against clang's objects, which main's lowering fails. `tests/wavefront/values/gnu_asm.c` and `asm_atomics.c` check musl's atomics, and the first both
 `cpuid` forms against clang, and the `values` suite refuses bswap, `xchgl`, `addl`, both file-scope
 spellings and near misses of musl's forms (`xaddl`, other `cmpxchg` operands, a `char` `cmpxchg`, `incl` on a
 `long`, a 16-bit `bsf`, a `syscall` `"r"` input that is no register variable, a three-output `cpuid`, `pause` with

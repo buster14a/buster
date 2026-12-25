@@ -124,6 +124,7 @@ musl/duplocale	both	__duplocale	order	memory at the end: what is read around a c
 musl/duplocale	both	duplocale	order	memory at the end: what is read around a call or store
 musl/finite	cc	symbol table	differs	#6319: a call that never runs
 musl/finitef	cc	symbol table	differs	#6319: a call that never runs
+musl/fma	opt	a_clz_64	differs	what bsf and bsr leave of a zero, which is open
 musl/forkpty	both	forkpty	order	argument 1 of close: what is read around a call
 musl/ftrylockfile	cc	__unlist_locked_file	order	memory at the end: what is read around a call
 musl/hsearch	both	resize	order	it writes 8 bytes that clang's code doesn't: what is read around a call
@@ -195,6 +196,10 @@ values/always_inline	cc	ai_borrowed	order	the result: what is read around a call
 values/always_inline_needed	cc	fact	differs	clang writes out one more level of a recursion
 values/always_inline_needed	cc	odd	differs	clang writes out one more level of a recursion
 values/always_inline_needed	cc	ai_borrowed	order	the result: what is read around a call
+values/asm_atomics	opt	plain_ctz	differs	what bsf and bsr leave of a zero, which is open
+values/asm_atomics	opt	plain_ctz_int	differs	what bsf and bsr leave of a zero, which is open
+values/asm_atomics	opt	plain_clz	differs	what bsf and bsr leave of a zero, which is open
+values/asm_atomics	opt	plain_log2	differs	what bsf and bsr leave of a zero, which is open
 values/atomic_paths	both	calls_add_b_copied	differs	clang makes 1 of a byte that is neither 0 nor 1 before it compares, but a _Bool has no such byte
 values/atomic_paths	both	calls_post_b_copied	differs	clang writes an exchange for ++ of a _Bool, and ours a compare and exchange that is tried until it works
 values/atomic_paths	both	update_add_b_*11	differs	clang makes 1 of a byte that is neither 0 nor 1 before it compares, but a _Bool has no such byte
