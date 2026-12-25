@@ -5558,7 +5558,7 @@ static WfB1Val wf_inl_take(WfB1FnCtx* fc, uint32_t fi, const uint32_t* args, uin
 
 // The argument AV, whose type ATY isn't PTY, for a parameter of the structure or vector type PTY, which must be a transparent union with
 // such a member (#6261), or a complex type. Returns the union with AV in it.
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static WfB1Val wf_b1_transparent_union_cold(WfB1FnCtx* fc, WfB1Val av, uint32_t aty, uint32_t pty)
 {
     WfEngine* const eng = fc->eng;

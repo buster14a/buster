@@ -7823,8 +7823,9 @@ static bool wf_eval_named_builtin_cold(
 // GNU C's transparent_union, on a union's definition or on a typedef of it: an argument for a parameter of the type TY may be one of its
 // members, and all go where the first one would (#6261). gcc and clang ignore the attribute if the first member is a floating-point
 // number or a vector, or if the members' sizes differ, and on every other type. The members are read here, since that declares the tags in
-// them, too, such as sockaddr_in in glibc's __SOCKADDR_ARG.
-BUSTER_WF_PRESERVE_COLD
+// them, too, such as sockaddr_in in glibc's __SOCKADDR_ARG. This and what follows for calls are in .text.wf_cold_end, past the hot sections, so
+// that the hot code keeps its place (as in #5747).
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static void wf_mark_transparent_cold(WfEngine* eng, uint32_t ty)
 {
     const uint32_t sid = (ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
@@ -7866,7 +7867,7 @@ static bool wf_ty_is_number(uint32_t t)
 // `void*` or a null pointer constant is every pointer; IS_ZERO says that the argument is an integer constant of the value 0. Two function
 // pointers aren't told apart, nor two pointers to arrays. clang also takes a number of another type and converts it to the first member
 // that is one, so that is the last choice here.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static uint32_t wf_transparent_member_cold(WfEngine* eng, uint32_t pty, uint32_t aty, bool is_zero)
 {
     const WfStructInfo* const si = &eng->structs[(pty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT];
@@ -7900,7 +7901,7 @@ static inline bool wf_arg_is_member(const WfEngine* eng, uint32_t pty, uint32_t 
 
 // AV, whose type isn't PTY, as the argument for a parameter of the structure or vector type PTY, which must be a transparent union with
 // such a member (#6261). Returns the union with AV in it: where AV is if it is a structure, or else in the frame.
-BUSTER_WF_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static WfVal wf_transparent_union_cold(WfEngine* eng, WfVal av, uint32_t pty)
 {
     const uint32_t aty = wf_ty_strip_bitfield(wf_val_type(av));
@@ -7944,7 +7945,7 @@ static uint32_t wf_sysv_struct_info_cold(WfEngine* eng, uint32_t ty, uint32_t* o
     return wf_sysv_struct_class(eng, ty);
 }
 
-BUSTER_WF_COLD_OZ
+BUSTER_WF_COLD_END
 static WfVal wf_call_full_cast_arg_cold(
     WfEngine* eng, WfVal av, uint32_t aty, bool has_param_ty, uint32_t pty, bool known_nonvar_gp, uint32_t* out_aty)
 {
