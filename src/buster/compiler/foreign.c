@@ -268,6 +268,10 @@ struct ForeignCommand
     // With library_versions: -rpath-link's directories, joined by ':', searched first for a DT_NEEDED name as
     // GNU ld searches them (#4958); empty for none, an empty element the working directory.
     String8 rpath_link;
+    // The LD_RUN_PATH and LD_LIBRARY_PATH of that search where another process asked for the link (buster-ld's daemon,
+    // #6312), empty for one that it hasn't; without a pointer, this process's own.
+    String8 run_path_variable;
+    String8 library_path_variable;
     // --sysroot's directory (#4983): a linker script's absolute member paths resolve under it, as GNU ld
     // prepends the sysroot to them; empty for none (the paths are the host's, as written).
     String8 sysroot;
@@ -7798,6 +7802,13 @@ static uint32_t foreign_search_list(Foreign* foreign, ForeignSearch* search, Str
     return result;
 }
 
+// The variable `name` as the search reads it: `given`, or this process's own without one. Empty is as good as not set.
+static String8 foreign_search_variable(String8 given, const char* name)
+{
+    const char* const own = given.pointer == 0 ? getenv(name) : 0;
+    return own != 0 ? foreign_string(own) : given;
+}
+
 // Lane 0, for an executable with ForeignCommand.library_versions: GNU ld's DT_NEEDED search for the names of the
 // libraries the program loads (`loaded`) that no file on the line has, and of the libraries it finds, into
 // Foreign.searched. Only where there is such a name.
@@ -7849,8 +7860,8 @@ __attribute__((cold, noinline)) static void foreign_search_offline(Foreign* fore
                 }
             }
         }
-        const char* run_path = foreign->command->runpath.length == 0 ? getenv("LD_RUN_PATH") : 0;
-        const char* library_path = getenv("LD_LIBRARY_PATH");
+        const String8 run_path = foreign->command->runpath.length == 0 ? foreign_search_variable(foreign->command->run_path_variable, "LD_RUN_PATH") : (String8){ 0 };
+        const String8 library_path = foreign_search_variable(foreign->command->library_path_variable, "LD_LIBRARY_PATH");
         // The names found off the line add theirs as they are found (foreign_search_try).
         for (uint32_t q = 0; q < search->count && !foreign_failed(foreign); q += 1)
         {
@@ -7870,8 +7881,8 @@ __attribute__((cold, noinline)) static void foreign_search_offline(Foreign* fore
             }
             uint32_t found = foreign_search_list(foreign, search, foreign->command->rpath_link, origin, name, lane);
             found = found == UINT32_MAX ? foreign_search_list(foreign, search, foreign->command->runpath, origin, name, lane) : found;
-            found = found == UINT32_MAX && run_path != 0 ? foreign_search_list(foreign, search, foreign_string(run_path), origin, name, lane) : found;
-            found = found == UINT32_MAX && library_path != 0 ? foreign_search_list(foreign, search, foreign_string(library_path), origin, name, lane) : found;
+            found = found == UINT32_MAX ? foreign_search_list(foreign, search, run_path, origin, name, lane) : found;
+            found = found == UINT32_MAX ? foreign_search_list(foreign, search, library_path, origin, name, lane) : found;
             found = found == UINT32_MAX ? foreign_search_list(foreign, search, by_versions->search_path, origin, name, lane) : found;
             if (found == UINT32_MAX && !search->conf_read)
             {

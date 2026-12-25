@@ -701,9 +701,8 @@ static bool wf_b1d_extent_is_runtime(const WfB1FnCtx* fc, const uint8_t* kinds, 
             // selection when that one is constant.
             const uint32_t after = wf_group_end(kinds, t + 1u, e);
             uint32_t next = t;
-            uint8_t cls = 0u;
-            (void)wf_eval_const_expr_typed_cold(fc->eng, t, after, &next, &cls);
-            runtime = next != after || cls == BUSTER_WF_CONST_CLS_NONE;
+            const WfConst picked = wf_eval_const_expr_typed_cold(fc->eng, t, after, &next);
+            runtime = next != after || wf_const_is_missing(&picked);
             t = after - 1u;
         }
         else if (k == WF_TOK_IDENT)
@@ -878,6 +877,7 @@ struct WfB1dDeclarator
     uint32_t fnptr_ty; // of a function: the type of a pointer to it
     uint32_t params;   // and the `(` of its parameters
     bool is_unsized_arr;
+    bool no_size; // its first `[]` is empty, not a `[0]`
     bool is_fn_proto;
     bool ok;
 };
@@ -1040,6 +1040,7 @@ static WfB1dDeclarator wf_b1d_parse_plain_declarator(WfB1FnCtx* fc, const uint8_
                 if (nd == 0u)
                 {
                     d.is_unsized_arr = true;
+                    d.no_size = true;
                 }
                 nd = wf_b1d_add_dim(fc->eng, dims, nd, 0);
             }
@@ -1128,27 +1129,66 @@ static bool wf_b1d_init_has_blockaddr(const uint8_t* kinds, uint32_t s, uint32_t
     return found;
 }
 
+// Whether the function can't tell that NAME_ID, a static table of labels, is written into its frame at each call (#6065). That holds
+// if no use between tokens FROM and END changes the table or takes an address in it: in a const one each is `NAME[...]` without a `&`,
+// and in any other one `goto *NAME[...];`.
+BUSTER_WF_COLD
+static bool wf_b1d_table_may_move(const uint8_t* kinds, const uint32_t* datas, uint32_t name_id, bool is_const, uint32_t from, uint32_t end)
+{
+    const __m512i name = _mm512_set1_epi32((int)name_id);
+    const __m128i ident = _mm_set1_epi8((char)WF_TOK_IDENT);
+    bool result = true;
+    for (uint32_t i = from; i < end && result; i += 16u)
+    {
+        const __mmask16 live = (__mmask16)_bzhi_u32(0xffffu, end - i < 16u ? end - i : 16u);
+        const __mmask16 idents = _mm_mask_cmpeq_epi8_mask(live, _mm_maskz_loadu_epi8(live, kinds + i), ident);
+        for (uint32_t uses = _mm512_mask_cmpeq_epi32_mask(idents, _mm512_maskz_loadu_epi32(live, datas + i), name); uses != 0u && result; uses &= uses - 1u)
+        {
+            const uint32_t q = i + _tzcnt_u32(uses);
+            uint32_t before = q - 1u;
+            while (kinds[before] == WF_TOK_LPAREN)
+            {
+                before -= 1u;
+            }
+            const bool member = kinds[q - 1u] == WF_TOK_DOT || kinds[q - 1u] == WF_TOK_ARROW;
+            const bool element = kinds[q + 1u] == WF_TOK_LBRACKET;
+            const bool jump = kinds[q - 1u] == WF_TOK_STAR && kinds[q - 2u] == WF_TOK_KW_GOTO && element && kinds[wf_group_end(kinds, q + 1u, end)] == WF_TOK_SEMI;
+            result = member || jump || (is_const && element && kinds[before] != WF_TOK_AMP);
+        }
+    }
+    return result;
+}
+
 BUSTER_WF_COLD
 static bool wf_b1d_emit_blockaddr_table_local(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas,
                                               uint32_t name_id, uint32_t var_wty, WfTyEx var_ex, uint32_t var_oty,
-                                              uint32_t init_s, uint32_t init_e)
+                                              uint32_t init_s, uint32_t init_e, uint32_t body_end)
 {
     // Handles `static const void *const disptab[N] = { &&L_0, &&L_1, ... };` (luaV_execute)!
     // Its elements are the pointers `&&label` alone. -O0's code has the rest: a difference, an offset or a cast (#5857), another value,
-    // a designator, and an object that is no array (#6065).
+    // a designator, an object that is no array, and elements without a label, which are null pointers (#6065).
     bool ok = false;
     uint32_t cnt = 0u;
     uint32_t q = init_s;
     bool plain = q < init_e && kinds[q] == WF_TOK_LBRACE && (var_wty & BUSTER_WF_TY_ARRAY) != 0u &&
                  (wf_ty_deref_ext(fc->eng, var_wty) & BUSTER_WF_TY_PTR_MASK) != 0u;
     q += plain ? 1u : 0u;
+    uint32_t labels = 0u;
     for (uint32_t t = q; t + 1u < init_e && plain; t += 3u)
     {
         plain = t + 2u < init_e && kinds[t] == WF_TOK_LAND && kinds[t + 1u] == WF_TOK_IDENT && (kinds[t + 2u] == WF_TOK_COMMA || t + 3u == init_e);
+        labels += 1u;
     }
+    plain = plain && wf_type_byte_size(fc->eng, var_wty) <= labels * 8u;
     if (!plain)
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a static initializer with more than the addresses of labels");
+        q = init_e;
+    }
+    else if ((var_ex & BUSTER_WF_TYEX_TOP_VOLATILE) != 0u ||
+             !wf_b1d_table_may_move(kinds, datas, name_id, (var_ex & BUSTER_WF_TYEX_TOP_CONST) != 0u, init_e, body_end))
+    {
+        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a static table of labels that changes or whose address is used");
         q = init_e;
     }
     for (uint32_t t = q; t + 1u < init_e && kinds[t] != WF_TOK_RBRACE; t += 1u)
@@ -1771,9 +1811,9 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                     {
                         wf_b1_error(fc->eng, "sizeof an array whose size is declared later");
                     }
-                    if (BUSTER_UNLIKELY(wf_b1_is_incomplete(fc->eng, wty)))
+                    if (BUSTER_UNLIKELY(wf_ty_is_incomplete(fc->eng, wty)))
                     {
-                        wf_b1_error(fc->eng, "sizeof or _Alignof of an incomplete struct or union type");
+                        wf_b1_error(fc->eng, BUSTER_WF_INCOMPLETE_SIZE);
                     }
                 }
                 sz = is_alignof ? wf_type_align(fc->eng, wty) : wf_type_byte_size(fc->eng, wty);
@@ -1805,9 +1845,9 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                 }
                 const uint32_t dty = wf_ty_deref_ext(fc->eng, (wty & BUSTER_WF_TY_ARRAY) != 0u ? wf_ty_decay_array(fc->eng, wty) : wty);
                 sz = is_alignof ? wf_type_align(fc->eng, dty) : wf_type_byte_size(fc->eng, dty);
-                if (BUSTER_UNLIKELY(wf_b1_is_incomplete(fc->eng, dty)))
+                if (BUSTER_UNLIKELY(wf_ty_is_incomplete(fc->eng, dty)))
                 {
-                    wf_b1_error(fc->eng, "sizeof or _Alignof of an incomplete struct or union type");
+                    wf_b1_error(fc->eng, BUSTER_WF_INCOMPLETE_SIZE);
                 }
             }
             else

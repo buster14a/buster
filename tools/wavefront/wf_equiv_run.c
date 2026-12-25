@@ -3114,6 +3114,12 @@ static void eq_do_atomic(EqRun* run, EqState* s, const EqInsn* in)
         if (own)
         {
             old = eq_read_memory(run, s, addr, width / 8u); // nobody else can see it
+            if (exchange)
+            {
+                // It is a fence for everything else all the same.
+                eq_write_memory(run, s, addr, v);
+                goes_on = eq_do_fence(run, s);
+            }
         }
         else if (exchange)
         {
@@ -3422,14 +3428,15 @@ static uint32_t eq_label_entries(const EqRun* run, uint32_t side, const EqFuncti
     return entries;
 }
 
-// If IN loads from a table of labels or from a jump table by an unknown index: a path for each entry, where the index is known.
-// They come to this instruction again.
+// If IN loads from a table of labels or from a jump table by an unknown index, or compares an entry in memory: a path for each entry,
+// where the index is known. They come to this instruction again.
 static bool eq_choose_entry(EqRun* run, EqWalk* w, EqState* s, const EqInsn* in)
 {
     Eq* const q = &run->q;
     const EqObject* const ob = run->object[s->side];
-    const EqOperand* const o = &in->v[0];
-    const bool loads = (in->op == EQ_X_MOV || in->op == EQ_X_MOVSX || in->op == EQ_X_JMP) && in->count != 0u && o->kind == 'm' && !o->fs && o->base != BUSTER_EQ_RIP;
+    const bool compares = in->op == EQ_X_CMP && in->count == 2u && in->width == 64u;
+    const EqOperand* const o = compares && in->v[1].kind == 'm' ? &in->v[1] : &in->v[0];
+    const bool loads = (in->op == EQ_X_MOV || in->op == EQ_X_MOVSX || in->op == EQ_X_JMP || compares) && in->count != 0u && o->kind == 'm' && !o->fs && o->base != BUSTER_EQ_RIP;
     const bool based = loads && o->base < BUSTER_EQ_NO_REG;
     const bool indexed = loads && o->index < BUSTER_EQ_NO_REG;
     const EqTerm base = based ? s->r[o->base] : 0u;

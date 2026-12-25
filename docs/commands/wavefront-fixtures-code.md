@@ -73,6 +73,19 @@ Part of [the wavefront guide](wavefront.md).
   `__builtin_nondeterministic_value` takes only its argument's type and evaluates nothing
   ([#6088](https://github.com/buster14a/buster/issues/6088)): the argument is lowered for its errors and its type, and
   then its code is taken back, so the object doesn't refer to what only the argument names.
+- `volatile_unused.c` ([#6230](https://github.com/buster14a/buster/issues/6230)): 131 functions with `volatile` and
+  `_Atomic` objects whose value nobody uses, in every kind of statement, `for` part, comma operand and cast to `void`, beside
+  assignments, calls, `&` and `sizeof`, which read nothing. The objects are on pages that `volatile_unused_main.c` closes: each
+  access faults, is noted, and runs with the pages open for that one instruction. So it prints every access in order, and a
+  read that is missing, extra or out of order shows. A wide object's instructions count once. Checked at every tile target.
+  The `cutoff_*` and `beside_*` functions are for `wf_leaves_no_read`, which decides most cases from at most 64 tokens: both
+  sides of that limit, and a volatile object beside an assignment, a call, `?:`, brackets or a block that looks like one.
+- `builtin_types.c` ([#6341](https://github.com/buster14a/buster/issues/6341),
+  [#6083](https://github.com/buster14a/buster/issues/6083)): the type of each builtin where nothing evaluates it, in `sizeof`,
+  `_Generic`, `__typeof__` and `__auto_type`, and shuffles to 63, 64 and 128 lanes, `_mm512_unpacklo_epi8`'s among them.
+- `builtin_convert.c` ([#5996](https://github.com/buster14a/buster/issues/5996)): each scalar builtin with an operand of each
+  arithmetic type, `_Complex` ones and bit-fields too, as a value, from volatile memory and deep in an expression. A builtin
+  converts it to its parameter's type, and `__builtin_expect` is a `long`.
 - `two_phase.c`: two-phase tile lowering (`bdepth==0` `FILE_SCOPE` sweep then continuous `FUNC_BODY`
   sweep), C17 ordering flush guards (`#pragma pack`, forward struct completion, K&R prototypes, globals
   and weak functions), lazy `static inline` deferral (unused, direct, transitive, address-taken and
@@ -159,6 +172,10 @@ Part of [the wavefront guide](wavefront.md).
     other function with a variably modified type takes `-O0`'s code.
   - An `always_inline` body's scopes are above `cleanup_base`, so that its blocks don't end its caller's: they ran the
     caller's cleanup functions early.
+  - The caller's tags stay too ([#6199](https://github.com/buster14a/buster/issues/6199)). A block's end drops the tags of the deeper
+    blocks, and a body's depths start at 1 again, so `wf_ai_hide_caller` puts an entry at depth 0 above the caller's, where this
+    stops. Without it a `while` in the body dropped a tag of the caller's inner block, and the caller then read another
+    `struct`'s member. The control stack is the only other state with a depth in it, and `wf_ai_statements` keeps it.
 - `edge_borrow.c` ([#6100](https://github.com/buster14a/buster/issues/6100)): loops with sixteen doubles and a vector, an
   `__int128` or a `long double` alive. Moves between spill slots on the back edge borrow a vector register, and
   `wf_b2_borrowed_width` saves all 16 bytes of it, whatever moves. It was saved at the width of the value that moves.
@@ -268,6 +285,11 @@ Part of [the wavefront guide](wavefront.md).
   ([#5740](https://github.com/buster14a/buster/issues/5740)). `__typeof__(f)` and the type name `int(int)` give the same
   type ([#6042](https://github.com/buster14a/buster/issues/6042)). Verified against clang and at every tile target from
   16 to 80.
+- `transparent_union.c` ([#6261](https://github.com/buster14a/buster/issues/6261)): arguments for parameters of a transparent
+  union, which `bind`, `connect` and `accept` have under `_GNU_SOURCE`: pointers, null, strings, integers and floats, in
+  registers and on the stack, through pointers, variadic, and to functions that are inlined. The argument goes where the
+  union would. A float for a union that also has an integer passes its bits in a general register, as from gcc; clang
+  converts it to the first member, so it gets those unions written out.
 - `narrow_call_callee.c`, `narrow_call_caller.c` ([#5557](https://github.com/buster14a/buster/issues/5557),
   [#5669](https://github.com/buster14a/buster/issues/5669)): who converts `_Bool`, `char` and `short` values at a
   call, under C17 6.5.2.2p7 and the SysV x86-64 ABI as clang and gcc implement it.
