@@ -3083,7 +3083,7 @@ static uint64_t wf_sink_close_single(WfB1SinkCtx* sink, uint32_t p, uint32_t bod
 }
 
 // ---------------------------------------------------------------------------
-// Inline assembly: the empty template, cpuid, xgetbv, syscall and mov %%fs:0
+// Inline assembly: the empty template, system calls, and the instructions that musl's headers and <cpuid.h> have
 // ---------------------------------------------------------------------------
 
 // Reads the `asm` statement in the parentheses from P to END: its template into TMPL, with one space for any white space, and
@@ -3460,6 +3460,190 @@ static bool wf_sink_thread_pointer_cold(WfB1SinkCtx* sink, const WfAsmOp* ops, u
     return fits;
 }
 
+// The other templates of musl's (arch/x86_64 and src/math/x86_64), by the operands that -O0's lowering takes them with: constraints with a
+// space between, and the class of each operand's type (wf_asm_type_class), or WORDS for one of 2 and 3 that all have.
+enum WfSinkAsm
+{
+    WF_SINK_ASM_CAS,
+    WF_SINK_ASM_UPDATE,  // WHAT is an enum WfOptRmw. Its result goes to the first of two outputs, or nowhere
+    WF_SINK_ASM_STEP,    // the same by 1
+    WF_SINK_ASM_STORE,
+    WF_SINK_ASM_BARE,    // WHAT is an enum WfOptX86, as in the next ones
+    WF_SINK_ASM_VALUE,   // of an input, for the output
+    WF_SINK_ASM_FIRST,   // the leading zeros of 64 bits
+    WF_SINK_ASM_ONES,    // every bit of a floating output
+    WF_SINK_ASM_HALVE,   // one, as a number, shifted by one
+    WF_SINK_ASM_AND,     // two of them
+};
+
+typedef struct WfSinkAsmForm WfSinkAsmForm;
+struct WfSinkAsmForm
+{
+    const char* tmpl;
+    const char* operands;
+    uint8_t outs;
+    uint8_t how; // enum WfSinkAsm
+    uint8_t what;
+    uint8_t cls[2]; // the first operand's and the others'
+};
+
+#define BUSTER_WF_SINK_WORDS 7u
+
+static const WfSinkAsmForm wf_sink_asm_forms[] = {
+    { "lock ; cmpxchg %3, %1", "=a =m a r", 2u, WF_SINK_ASM_CAS, 0u, { BUSTER_WF_SINK_WORDS, BUSTER_WF_SINK_WORDS } },
+    { "xchg %0, %1", "=r =m 0", 2u, WF_SINK_ASM_UPDATE, WF_IR_RMW_XCHG, { BUSTER_WF_SINK_WORDS, BUSTER_WF_SINK_WORDS } },
+    { "lock ; xadd %0, %1", "=r =m 0", 2u, WF_SINK_ASM_UPDATE, WF_IR_RMW_ADD, { BUSTER_WF_SINK_WORDS, BUSTER_WF_SINK_WORDS } },
+    { "lock ; and %1, %0", "=m r", 1u, WF_SINK_ASM_UPDATE, WF_IR_RMW_AND, { BUSTER_WF_SINK_WORDS, BUSTER_WF_SINK_WORDS } },
+    { "lock ; or %1, %0", "=m r", 1u, WF_SINK_ASM_UPDATE, WF_IR_RMW_OR, { BUSTER_WF_SINK_WORDS, BUSTER_WF_SINK_WORDS } },
+    { "lock ; incl %0", "=m m", 1u, WF_SINK_ASM_STEP, WF_IR_RMW_ADD, { 2u, 2u } },
+    { "lock ; decl %0", "=m m", 1u, WF_SINK_ASM_STEP, WF_IR_RMW_SUB, { 2u, 2u } },
+    { "lock ; incq %0", "=m m", 1u, WF_SINK_ASM_STEP, WF_IR_RMW_ADD, { 3u, 3u } },
+    { "lock ; decq %0", "=m m", 1u, WF_SINK_ASM_STEP, WF_IR_RMW_SUB, { 3u, 3u } },
+    { "mov %1, %0 ; lock ; orl $0,(%%rsp)", "=m r", 1u, WF_SINK_ASM_STORE, 0u, { BUSTER_WF_SINK_WORDS, BUSTER_WF_SINK_WORDS } },
+    { "pause", "", 0u, WF_SINK_ASM_BARE, WF_X86_PAUSE, { 0u, 0u } },
+    { "hlt", "", 0u, WF_SINK_ASM_BARE, WF_X86_HLT, { 0u, 0u } },
+    { "bsf %1,%0", "=r r", 1u, WF_SINK_ASM_VALUE, WF_X86_BSF, { BUSTER_WF_SINK_WORDS, BUSTER_WF_SINK_WORDS } },
+    { "bsr %1,%0", "=r r", 1u, WF_SINK_ASM_VALUE, WF_X86_BSR, { 3u, 3u } },
+    { "bsr %1,%0 ; xor $63,%0", "=r r", 1u, WF_SINK_ASM_FIRST, WF_X86_BSR, { 3u, 3u } },
+    { "sqrtsd %1, %0", "=x x", 1u, WF_SINK_ASM_VALUE, WF_X86_SQRT, { BUSTER_WF_ASM_F64, BUSTER_WF_ASM_F64 } },
+    { "sqrtss %1, %0", "=x x", 1u, WF_SINK_ASM_VALUE, WF_X86_SQRT, { BUSTER_WF_ASM_F32, BUSTER_WF_ASM_F32 } },
+    { "cvtsd2si %1, %0", "=r x", 1u, WF_SINK_ASM_VALUE, WF_X86_CVTSD2SI, { 3u, BUSTER_WF_ASM_F64 } },
+    { "cvtss2si %1, %0", "=r x", 1u, WF_SINK_ASM_VALUE, WF_X86_CVTSS2SI, { 3u, BUSTER_WF_ASM_F32 } },
+    { "pcmpeqd %0, %0", "=x", 1u, WF_SINK_ASM_ONES, 0u, { BUSTER_WF_ASM_F64, BUSTER_WF_ASM_F64 } },
+    { "pcmpeqd %0, %0", "=x", 1u, WF_SINK_ASM_ONES, 0u, { BUSTER_WF_ASM_F32, BUSTER_WF_ASM_F32 } },
+    { "psrlq $1, %0", "+x", 1u, WF_SINK_ASM_HALVE, WF_VEC_PSRLQ, { BUSTER_WF_ASM_F64, BUSTER_WF_ASM_F64 } },
+    { "psrld $1, %0", "+x", 1u, WF_SINK_ASM_HALVE, WF_VEC_PSRLD, { BUSTER_WF_ASM_F32, BUSTER_WF_ASM_F32 } },
+    { "andps %1, %0", "+x x", 1u, WF_SINK_ASM_AND, WF_VEC_PAND, { BUSTER_WF_ASM_F64, BUSTER_WF_ASM_F64 } },
+    { "andps %1, %0", "+x x", 1u, WF_SINK_ASM_AND, WF_VEC_PAND, { BUSTER_WF_ASM_F32, BUSTER_WF_ASM_F32 } },
+};
+
+// Whether the N operands V have the types that FORM asks for. A word is an int, a long, a pointer or their like, and all of a statement are
+// of one size, *CLS.
+BUSTER_WF_OPT_B1_COLD_OZ
+static bool wf_sink_asm_types_cold(const WfSinkAsmForm* form, const WfB1Val* v, uint32_t n, uint32_t* cls)
+{
+    bool fits = true;
+    *cls = n != 0u ? wf_asm_type_class(wf_ty_strip_bitfield(v[0].wf_ty)) : 0u;
+    for (uint32_t i = 0u; i < n; i += 1u)
+    {
+        const uint32_t c = wf_asm_type_class(wf_ty_strip_bitfield(v[i].wf_ty));
+        const uint32_t want = form->cls[i != 0u ? 1u : 0u];
+        fits = fits && (want == BUSTER_WF_SINK_WORDS ? c == *cls && (c == 2u || c == 3u) : c == want);
+    }
+    return fits;
+}
+
+// The address of V, an operand in memory; NONE for one that isn't there, as a variable that only the function's values have, or a bit-field.
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint32_t wf_sink_asm_address_cold(WfB1FnCtx* fc, WfB1Val v)
+{
+    const uint8_t kind = wf_b1_v_kind(v);
+    const bool there = kind == WF_B1_V_ADDR || kind == WF_B1_V_SYM || (kind == WF_B1_V_VAR && fc->ssa->vars[wf_b1_v_id(v)].is_stack_homed != 0u);
+    return there && !wf_ty_is_bitfield(v.wf_ty) ? wf_b1_addr_of(fc, v) : BUSTER_WF_IR_VAL_NONE;
+}
+
+// The statement with template TMPL and operands OPS, if it is one of wf_sink_asm_forms. The outputs' objects are evaluated first, then the
+// inputs, each once and in order.
+//   - The locked ones, xchg and the store with a lock behind it are the IR's atomic operations, all sequentially consistent, which is what a
+//     lock is to the processor. To the optimizer they are a barrier for memory, whether "memory" is among the clobbers or not.
+//   - pause and hlt are a barrier, too. The rest are values, which go if nobody reads them. So a volatile one of those isn't taken.
+BUSTER_WF_OPT_B1_COLD_OZ
+static bool wf_sink_asm_form_cold(WfB1SinkCtx* sink, const char* tmpl, const WfAsmOp* ops, uint32_t n_outs, uint32_t n_ops, bool is_volatile)
+{
+    WfB1FnCtx* const fc = wf_sink_fc(sink);
+    const uint32_t none = BUSTER_WF_IR_VAL_NONE;
+    const uint32_t count = sizeof(wf_sink_asm_forms) / sizeof(wf_sink_asm_forms[0]);
+    WfB1Val v[4] = { wf_b1_v_none(), wf_b1_v_none(), wf_b1_v_none(), wf_b1_v_none() };
+    uint32_t in[4] = { none, none, none, none };
+    uint32_t k = 0u;
+    uint32_t cls = 0u;
+    while (k < count && !(strcmp(tmpl, wf_sink_asm_forms[k].tmpl) == 0 && wf_asm_shape_cold(ops, n_outs, n_ops, wf_sink_asm_forms[k].outs, wf_sink_asm_forms[k].operands)))
+    {
+        k += 1u;
+    }
+    bool fits = k < count && (!is_volatile || wf_sink_asm_forms[k].how <= WF_SINK_ASM_BARE);
+    for (uint32_t i = 0u; i < n_ops && fits && wf_b1_ok(fc); i += 1u)
+    {
+        v[i] = wf_sink_asm_expr_cold(sink, &ops[i]);
+        const bool reads = ops[i].is_rw || (i >= n_outs && ops[i].constr[0] != 'm');
+        in[i] = reads ? wf_b1_materialize_rval(fc, v[i]) : none;
+    }
+    // Two rows have one template, for a float and for a double.
+    k += fits && k + 1u < count && strcmp(wf_sink_asm_forms[k + 1u].tmpl, tmpl) == 0 && !wf_sink_asm_types_cold(&wf_sink_asm_forms[k], v, n_ops, &cls) ? 1u : 0u;
+    const WfSinkAsmForm* const form = &wf_sink_asm_forms[fits ? k : 0u];
+    fits = fits && wf_b1_ok(fc) && wf_sink_asm_types_cold(form, v, n_ops, &cls);
+    const uint8_t word = cls == 2u ? WF_IR_TY_I32 : WF_IR_TY_I64;
+    const uint32_t word_ty = wf_ty_scalar(cls == 2u ? 2u : 3u, true);
+    const uint16_t seq_cst = wf_ir_pack_mo(WF_IR_MO_SEQ_CST);
+    const uint32_t meta = wf_ir_meta_pack(cls == 2u ? 4u : 8u, 0u);
+    const bool atomic = form->how <= WF_SINK_ASM_STORE;
+    const uint32_t at = fits && atomic ? wf_sink_asm_address_cold(fc, v[form->outs - 1u]) : none;
+    fits = fits && (!atomic || at != none);
+    for (uint32_t i = 0u; i < n_ops && fits && atomic; i += 1u)
+    {
+        in[i] = in[i] != none ? wf_b1_materialize_rval(fc, wf_sink_asm_moved_cold(fc, wf_b1_make_rval(in[i], v[i].wf_ty, 0u), word_ty)) : none;
+    }
+    uint32_t result = none;
+    uint32_t result_ty = word_ty;
+    if (fits && form->how == WF_SINK_ASM_CAS)
+    {
+        result = wf_b1_emit_checked(fc, WF_IR_OP_ATOMIC_CAS, word, seq_cst, at, in[2], in[3], 0u, 0u, meta);
+    }
+    else if (fits && (form->how == WF_SINK_ASM_UPDATE || form->how == WF_SINK_ASM_STEP))
+    {
+        const uint32_t by = form->how == WF_SINK_ASM_STEP ? wf_b1_emit_iconst(fc, word, 1u) : in[n_ops - 1u];
+        const uint32_t old = wf_b1_emit_checked(fc, WF_IR_OP_ATOMIC_RMW, word, seq_cst, at, by, none, wf_ir_aux_pack(form->what, 0u), 0u, meta);
+        result = form->outs == 2u ? old : none;
+    }
+    else if (fits && form->how == WF_SINK_ASM_STORE)
+    {
+        (void)wf_b1_emit_checked(fc, WF_IR_OP_ATOMIC_STORE, WF_IR_TY_VOID, seq_cst, at, in[1], none, 0u, 0u, meta);
+    }
+    else if (fits && form->how == WF_SINK_ASM_BARE)
+    {
+        (void)wf_b1_emit_checked(fc, WF_IR_OP_INLINE_ASM, WF_IR_TY_VOID, BUSTER_WF_IR_F_VOLATILE, none, none, none, form->what, 0u, 0u);
+    }
+    else if (fits)
+    {
+        // An integer's operand has its output's size, and a cvt's output 8 bytes.
+        const bool real = form->cls[0] == BUSTER_WF_ASM_F32 || form->cls[0] == BUSTER_WF_ASM_F64;
+        const uint32_t ty = wf_ty_strip_atomic(wf_ty_strip_bitfield(v[0].wf_ty));
+        const uint8_t to = real ? wf_b1_ir_ty_from_wfty(fc->eng, ty) : word;
+        result_ty = real ? ty : word_ty;
+        if (form->how == WF_SINK_ASM_VALUE || form->how == WF_SINK_ASM_FIRST)
+        {
+            const bool of_word = form->what == WF_X86_BSF || form->what == WF_X86_BSR;
+            const uint32_t from = of_word ? wf_b1_materialize_rval(fc, wf_sink_asm_moved_cold(fc, wf_b1_make_rval(in[1], v[1].wf_ty, 0u), word_ty)) : in[1];
+            result = wf_b1_emit_checked(fc, WF_IR_OP_X86_UN, to, 0u, from, none, none, wf_ir_aux_pack(form->what, 0u), 0u, 0u);
+            result = form->how == WF_SINK_ASM_FIRST ? wf_b1_emit_op2(fc, WF_IR_OP_XOR, word, result, wf_b1_emit_iconst(fc, word, 63u)) : result;
+        }
+        else
+        {
+            // musl's fabs makes its mask of these: every bit, then all but the sign, which is one constant.
+            const uint32_t from = form->how == WF_SINK_ASM_ONES ? none : in[0];
+            const bool constant = from < fc->ssa->draft_count && fc->ssa->draft_inst[from].op == WF_IR_OP_FCONST;
+            const uint64_t ones = to == WF_IR_TY_F32 ? UINT32_MAX : UINT64_MAX;
+            if (form->how == WF_SINK_ASM_ONES || (form->how == WF_SINK_ASM_HALVE && constant))
+            {
+                result = wf_b1_emit_imm(fc, WF_IR_OP_FCONST, to, constant ? (fc->ssa->draft_aux[from].imm_u64 & ones) >> 1 : ones);
+            }
+            else
+            {
+                const uint32_t a = wf_b1_vec1(fc, WF_VEC_FROM_FP, 0u, WF_IR_TY_V128, from);
+                const uint32_t b = form->how == WF_SINK_ASM_HALVE ? wf_b1_vec_const(fc, 1u, 0u) : wf_b1_vec1(fc, WF_VEC_FROM_FP, 0u, WF_IR_TY_V128, in[1]);
+                result = wf_b1_vec1(fc, WF_VEC_TO_FP, 0u, to, wf_b1_vec2(fc, form->what, a, b));
+            }
+        }
+    }
+    if (result != none && wf_b1_ok(fc))
+    {
+        const uint32_t ty = wf_ty_strip_atomic(wf_ty_strip_bitfield(v[0].wf_ty));
+        const WfB1Val made = wf_b1_make_rval(result, result_ty, 0u);
+        (void)wf_b1_store_to_lval(fc, v[0], result_ty == ty ? made : wf_sink_asm_moved_cold(fc, made, ty));
+    }
+    return fits;
+}
+
 // The `asm` statement whose keyword is before P. Returns the place after it.
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_sink_asm_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t body_end)
@@ -3487,9 +3671,10 @@ static uint32_t wf_sink_asm_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t body_en
     whole = whole && !is_goto && end < body_end && kinds[end] == WF_TOK_SEMI;
     const bool cpuid = strcmp(tmpl, "cpuid") == 0 || strcmp(tmpl, "xchg{q|} {%%|}rbx,%q1 cpuid xchg{q|} {%%|}rbx,%q1") == 0 ||
                        strcmp(tmpl, "xchgq %%rbx,%q1 cpuid xchgq %%rbx,%q1") == 0;
-    // The first two check their operands. The others only look for the forms that they know.
+    // These check their operands. The others only look for the forms that they know.
     bool done = whole && strcmp(tmpl, "syscall") == 0 && wf_sink_syscall_cold(sink, ops, n_outs, n_ops);
     done = done || (whole && strcmp(tmpl, "mov %%fs:0,%0") == 0 && wf_sink_thread_pointer_cold(sink, ops, n_outs, n_ops, is_volatile));
+    done = done || (whole && tmpl[0] != 0 && !cpuid && wf_sink_asm_form_cold(sink, tmpl, ops, n_outs, n_ops, is_volatile));
     fc->unread = fc->unread || !done;
     if (done)
     {
@@ -3507,7 +3692,12 @@ static uint32_t wf_sink_asm_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t body_en
     {
         wf_b1_refuse_text(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "inline assembly,", tmpl);
     }
-    return end < body_end && kinds[end] == WF_TOK_SEMI ? end + 1u : end;
+    const bool ends = end < body_end && kinds[end] == WF_TOK_SEMI;
+    if (!ends)
+    {
+        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "an asm without a ';'");
+    }
+    return ends ? end + 1u : end;
 }
 
 BUSTER_WF_OPT_B1_COLD_OZ
