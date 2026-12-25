@@ -353,7 +353,7 @@ Not covered: `_Float16`, which buster doesn't have, types whose `typedef` change
 (EXTRA: a `buster-wf`). They are in C, in `tools/wavefront/wf_gates_fixtures.c`, `wf_gates_errors.c` and `wf_gates_driver.c` ([#5992](https://github.com/buster14a/buster/issues/5992)); the `self` gate starts each as a process of its own. A suite
 reads symbols and sections from the ELF files itself, takes a crash or a timeout as a failure, never as a refusal, and goes on
 after a failed step, so that one run reports every failure. A one-line unit is an entry in the suite's table there.
-`target` builds a `buster-wf-cc` of its own, with Windows x64's constants ([types](wavefront-language.md#types-the-word-the-code-and-the-rows-6202)).
+`target` builds its own driver, with Windows x64's constants ([types](wavefront-language.md#types-the-word-the-code-and-the-rows-6202)).
 `values` is in `wf_gates_values.c`: a new unit is `NAME.c` and `NAME_main.c` in `tests/wavefront/values` and a line of
 `wf_vl_units`, which `wf_objcheck`'s inventory reads too, and a refusal is a row of its table.
 
@@ -571,14 +571,13 @@ are read only for the attributes that change the object.
 
 ## Types and constant expressions (`wf_sema`, #4961)
 
-One rule about C's types or constants has several copies in the engine: a reader of declarators or specifiers for each kind
-of place, an evaluator for each kind of constant, a walk for each kind of initializer. A fix in one leaves the others.
-`wf_sema` therefore crosses forms with places, 22,892 cells in 21 matrices, and judges each cell for itself. A cell is a
-unit of its own, and its answer is the refusal, the value of its `s`, or what the program prints. A number is an `int`'s
-unless its size stands behind it, as in `5 (8 bytes)`: an object of the wrong size is wrong even if its value is right.
+The rules about C's types have one copy each, but not yet their readers: of declarators and specifiers for each kind of
+place, of each kind of constant and of initializer. A fix in one leaves the others. So `wf_sema` crosses forms with places,
+22,924 cells in 21 matrices. A cell is a unit of its own, and its answer is the refusal, the value of its `s`, or what the
+program prints. A number is an `int`'s unless its size stands behind it, as in `5 (8 bytes)`.
 
 - **Run:** `wf_gates --fixture sema BUSTER_WF_CC [CLANG]`, or with `-O2` behind it for `buster-wf-opt`. The `self` gate runs
-  both. They take 11 and 23 seconds on four CPUs. clang links the 728 programs, and compiles only `convert.c` for them.
+  both. They take 11 and 23 seconds on four CPUs. clang links the 760 programs, and compiles only `convert.c` for them.
 - **The files** are in `tests/wavefront/sema/`:
 
 | File | Holds | Written by |
@@ -588,9 +587,9 @@ unless its size stands behind it, as in `5 (8 bytes)`: an object of the wrong si
 | `known.tsv` | the cells that `buster-wf-cc` gets wrong, by issue and by the slice of work that owns the fix (T1 to O2, which the design for shared types and constants defines), with its wrong answer | hand, from `--list` |
 | `known-opt.tsv` | only where `buster-wf-opt -O2` differs from that | hand, from `--list` |
 
-- **The check counts five kinds of failure apart:** a wrong value, a missing refusal, a false refusal, an abnormal end, and a
-  driver that breaks: a crash, a hang, a refusal without a message, or one that leaves an object. A broken cell always fails.
-  So does a wrong cell that isn't listed, and a listed one that is right or wrong in another way.
+- **Five kinds of failure** are counted: a wrong value, a missing refusal, a false one, an abnormal end, and a driver that
+  breaks: a crash, a hang, a refusal without a message, or one that leaves an object. A broken cell always fails. So does a
+  wrong cell that isn't listed, and a listed one that is right or wrong in another way.
 - **Conversions at run time** (#6089) are the matrices `convert` and `into`. A cell is a program for one form of expression in
   one place, which converts it from each of 15 arithmetic types, or of 7 bit-fields, to each destination. The operands with
   their ten values and the other side of every call are in `tests/wavefront/sema/convert.c`, so the driver sees no value to
@@ -604,9 +603,8 @@ unless its size stands behind it, as in `5 (8 bytes)`: an object of the wrong si
   `wf_sema --refresh clang gcc tests/wavefront/sema/expected.tsv tests/wavefront/sema/picks.tsv`, which takes about four and a half minutes. It
   fails on a difference between the compilers that no line of `picks.tsv` decides. For the programs it also needs both to agree
   at `-O0` and `-O2` and with `-fsanitize=undefined`. Leave out units whose behaviour is undefined.
-- **Every program runs twice,** with its stack in another place the second time. If the answers differ, as an address does or
-  what was left in memory, the answer is `unsteady`, also where the first one was right. `--refresh` runs the compilers'
-  programs twice too, and freezes no such answer.
+- **Every program runs twice,** with its stack in another place the second time. If the answers differ, as an address does, the
+  answer is `unsteady`. `--refresh` does the same, and freezes no such answer.
 
 ## Constant values (`wf_opt_test --const`, #6202)
 

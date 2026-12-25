@@ -247,7 +247,7 @@ int dc_long_behind(int x)
 #define POINTER(p, q) SAME(KIND(1 ? p : q), KIND(yes ? p : q)) SAME(KIND(0 ? q : p), KIND(no ? q : p)) SAME(STEP(1 ? p : q), STEP(yes ? p : q)) SAME((void*)(1 ? p : q), (void*)(yes ? p : q)) \
     SAME(STEP(0 ? q : p), STEP(no ? q : p)) SAME((void*)(0 ? q : p), (void*)(no ? q : p))
 #define POINTERS(p) POINTER(p, 0) POINTER(p, (void*)0) POINTER(p, vp) POINTER(p, (void*)ip) POINTER(p, (const void*)0) POINTER(p, (1 ? 0 : 5)) \
-    POINTER(p, (void*)(0 && x)) POINTER(p, (void*)!(1 || x)) POINTER(p, (void*)(1 ? 0 : x)) POINTER(p, (void*)(0 ? 1 : 0)) \
+    POINTER(p, (void*)(0 && x)) POINTER(p, (void*)!(1 || x)) POINTER(p, (void*)(1 ? 0 : x)) POINTER(p, (void*)(0 ? 1 : 0)) POINTER(p, (void*)(int)0.0) POINTER(p, (void*)(x, 0)) \
     SAME(STEP(1 ? p : (1 ? (void*)0 : (void*)0)), STEP(yes ? p : (yes ? (void*)0 : (void*)0))) \
     SAME(STEP(0 ? (0 ? vp : (void*)0) : p), STEP(no ? (no ? vp : (void*)0) : p))
 

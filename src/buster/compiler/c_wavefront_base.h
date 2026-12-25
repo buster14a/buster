@@ -2299,12 +2299,9 @@ struct WfTimings
 #define BUSTER_WF_SC_BRANCHES (UINT64_C(1) << 16)  // an operand so far is no constant
 #define BUSTER_WF_SC_DECIDED (UINT64_C(1) << 17)   // a constant operand decides the value: the ones behind it can't run (#6319)
 #define BUSTER_WF_SC_OUTERMOST (UINT64_C(1) << 18) // and wf_dead_begin_cold began there
-#define BUSTER_WF_SC_NO_CONSTANT (UINT64_C(1) << 19) // a left operand is known, but no integer constant expression
 // That of a `?:` behind the `:` says whether the second operand is a null pointer constant.
 #define BUSTER_WF_COND_NULL UINT64_C(0x20)
-// That of a `?:` whose condition is known. Below bit 32 it is as any other's behind the `:`, and says whether the operands so far are
-// integer constant expressions.
-#define BUSTER_WF_COND_CONSTANT UINT64_C(0x40)
+// That of a `?:` whose condition is known. Below bit 32 it is as any other's behind the `:`.
 #define BUSTER_WF_COND_KNOWN (UINT64_C(1) << 63)
 #define BUSTER_WF_COND_HOLDS (UINT64_C(1) << 62)
 #define BUSTER_WF_COND_OUTERMOST (UINT64_C(1) << 61)

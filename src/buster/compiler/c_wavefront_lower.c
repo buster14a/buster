@@ -13585,23 +13585,8 @@ static inline bool wf_cond_arm_converts(uint32_t src, uint32_t dst)
     return converts;
 }
 
-// In a type of expr_cast_tys: `void *` with a qualified `void`.
-#define BUSTER_WF_CAST_QUALIFIED (UINT32_C(1) << 24)
-// The register of an immediate that C doesn't count as the constant that its value is: a `void *` that is 0 but no null pointer
-// constant, as `(const void *)0`, or an integer that is no integer constant expression, as `0 && x`. Any other's is 0.
+// The register of an immediate `void *` that is 0 but no null pointer constant, as `(const void *)0` is. Any other's is 0.
 #define BUSTER_WF_NOT_NULL_CONSTANT WF_REG_RSP
-
-// V, if it is an immediate, with the mark that A, an immediate that it was computed from, may have.
-static inline WfVal wf_imm_marked_as(WfVal v, WfVal a)
-{
-    return wf_val_is_imm(v) ? v | (a & 15u) : v;
-}
-
-// Whether v is an integer constant expression (C17 6.6p6).
-static inline bool wf_val_is_constant_expression(WfVal v)
-{
-    return wf_val_is_imm(v) && wf_val_reg(v) != BUSTER_WF_NOT_NULL_CONSTANT && wf_type_is_int(wf_type_make(wf_val_type(v), 0u));
-}
 
 // Whether v is `(void *)0`. Between a pointer and an integer 0 it doesn't matter to a `?:`.
 static inline bool wf_val_is_null_constant(WfVal v)
@@ -14566,7 +14551,6 @@ static WfVal wf_expr_binop_io_cold(WfEngine* eng)
     {
         if (wf_fold_int_binop_impl(eng, tok, lv, rv, lv_ty, rv_ty, dst, &result))
         {
-            result = wf_imm_marked_as(result, lv | rv);
             done = true;
         }
     }
@@ -14690,6 +14674,39 @@ static WfVal wf_expr_unary_imm_negnot_cold(WfEngine* eng, uint8_t uop, WfVal vto
 
 // A cast to void on the cast stack: this bit, which no type word has, with its operand's first token (#6230).
 #define BUSTER_WF_CAST_VOID UINT32_C(0x80000000)
+// A cast to `void *`: the same with this bit, and with the next one if the `void` is qualified.
+#define BUSTER_WF_CAST_TO_VOID_POINTER (UINT32_C(1) << 30)
+#define BUSTER_WF_CAST_QUALIFIED (UINT32_C(1) << 29)
+
+// V, an integer that has been cast to `void *`: a null pointer constant if the operand is an integer constant expression with the
+// value 0 (C17 6.3.2.3p3). C says that of its tokens, and not of the value that has been folded: `0 && x` and `(x, 0)` are none, and
+// `(int)0.0`, which code has converted, is one.
+BUSTER_WF_PRESERVE_COLD_OZ
+static WfVal wf_integer_to_void_pointer_cold(WfEngine* eng, WfVal v, uint32_t entry)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t first = entry & (BUSTER_WF_CAST_QUALIFIED - 1u);
+    const bool plain = (entry & BUSTER_WF_CAST_QUALIFIED) == 0u;
+    const bool zero = wf_val_is_imm(v) && wf_val_disp(v) == 0;
+    const bool literal = kinds[first] == WF_TOK_INT;
+    bool null = plain && zero && literal;
+    if (BUSTER_UNLIKELY(plain && !literal && (zero || (!wf_val_is_imm(v) && kinds[first] == WF_TOK_LPAREN))))
+    {
+        const uint32_t end = wf_cast_operand_end_cold(eng, first, eng->expr_end);
+        uint32_t last = end - 1u;
+        while (last > first && kinds[last] == WF_TOK_RPAREN)
+        {
+            last -= 1u;
+        }
+        if (zero || kinds[last] == WF_TOK_FLOAT)
+        {
+            uint32_t next = first;
+            const WfConst c = wf_eval_const_expr_named_cold(eng, first, end, &next);
+            null = next >= end && wf_const_known(&c) && c.kind == WF_CONST_INT && c.integer == 0 && wf_facts_iso(c.facts) == WF_ANSWER_YES;
+        }
+    }
+    return null || zero ? wf_val_pack(null ? 0u : BUSTER_WF_NOT_NULL_CONSTANT, BUSTER_WF_VAL_IMM, wf_ty_ptr(wf_ty_void(), 0u), 0) : v;
+}
 
 BUSTER_WF_WARM_OZ
 static WfVal wf_expr_unary_io_cold(WfEngine* eng)
@@ -14711,12 +14728,13 @@ static WfVal wf_expr_unary_io_cold(WfEngine* eng)
     }
     else if (uop == 0xfeu)
     {
-        const uint32_t cty = (uint32_t)(info >> 16);
-        if ((cty & BUSTER_WF_CAST_VOID) != 0u)
+        const uint32_t entry = (uint32_t)(info >> 16);
+        const uint32_t cty = (entry & BUSTER_WF_CAST_TO_VOID_POINTER) != 0u ? wf_ty_ptr(wf_ty_void(), 0u) : entry;
+        if ((entry & BUSTER_WF_CAST_VOID) != 0u)
         {
             if (BUSTER_UNLIKELY(wf_val_is_lval(vtop)))
             {
-                wf_discard_cast_cold(eng, vtop, cty & ~BUSTER_WF_CAST_VOID, dst);
+                wf_discard_cast_cold(eng, vtop, entry & ~BUSTER_WF_CAST_VOID, dst);
             }
             result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, BUSTER_WF_TY_VOID, 0);
         }
@@ -14738,11 +14756,7 @@ static WfVal wf_expr_unary_io_cold(WfEngine* eng)
                 const uint32_t dsz = c_ptr ? 3u : (cty & 3u);
                 if (r_int && wf_val_is_imm(vtop))
                 {
-                    result = wf_imm_marked_as(wf_expr_unary_imm_cast_cold(eng, vtop, cty, rty, dsz, dst), vtop);
-                    if (BUSTER_UNLIKELY(((info >> 16) & BUSTER_WF_CAST_QUALIFIED) != 0u) && wf_val_is_null_constant(result))
-                    {
-                        result = wf_val_pack(BUSTER_WF_NOT_NULL_CONSTANT, BUSTER_WF_VAL_IMM, cty, 0);
-                    }
+                    result = wf_expr_unary_imm_cast_cold(eng, vtop, cty, rty, dsz, dst);
                 }
                 else
                 {
@@ -14752,6 +14766,10 @@ static WfVal wf_expr_unary_io_cold(WfEngine* eng)
                         wf_emit_narrow_warm(eng, cty, dst);
                     }
                     result = wf_val_pack(dst, 0u, cty, 0);
+                }
+                if ((entry & BUSTER_WF_CAST_TO_VOID_POINTER) != 0u && r_int)
+                {
+                    result = wf_integer_to_void_pointer_cold(eng, result, entry);
                 }
             }
             else
@@ -14775,7 +14793,7 @@ static WfVal wf_expr_unary_io_cold(WfEngine* eng)
     {
         if (wf_val_is_imm(vtop))
         {
-            result = wf_imm_marked_as(wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, wf_val_disp(vtop) == 0 ? 1 : 0), vtop);
+            result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, wf_val_disp(vtop) == 0 ? 1 : 0);
         }
         else
         {
@@ -14795,7 +14813,7 @@ static WfVal wf_expr_unary_io_cold(WfEngine* eng)
     {
         if (wf_val_is_imm(vtop))
         {
-            result = wf_imm_marked_as(wf_expr_unary_imm_negnot_cold(eng, uop, vtop, rty, dst), vtop);
+            result = wf_expr_unary_imm_negnot_cold(eng, uop, vtop, rty, dst);
         }
         else
         {
@@ -15412,8 +15430,8 @@ static uint32_t wf_expr_lparen_type_io_cold(WfEngine* eng)
         }
         if (cp < end && kinds[cp] == WF_TOK_RPAREN && !(cp + 1u < end && kinds[cp + 1u] == WF_TOK_LBRACE))
         {
-            // More than `void *` in front of a constant is read again for its qualifiers.
-            if (BUSTER_UNLIKELY(cp > p + 3u) && kinds[cp + 1u] == WF_TOK_INT && wf_ty_is_void_pointer(fty))
+            // More than `void *` in front of what can be a constant is read again for its qualifiers.
+            if (BUSTER_UNLIKELY(cp > p + 3u) && (kinds[cp + 1u] == WF_TOK_INT || kinds[cp + 1u] == WF_TOK_LPAREN) && wf_ty_is_void_pointer(fty))
             {
                 uint32_t named = 0u;
                 (void)wf_parse_type_name_cold(eng, p + 1u, end, &named);
@@ -15437,7 +15455,11 @@ static uint32_t wf_expr_lparen_type_io_cold(WfEngine* eng)
         if (BUSTER_LIKELY(cidx < 15u && eng->expr_cast_top + cidx < BUSTER_WF_CAST_STACK_CAP && (cur_otop == 0u || (d_osp & 0x3fu) < BUSTER_WF_EXPR_OSP_LIMIT)))
         {
             const uint32_t cty = (uint32_t)eng->expr_io[1];
-            eng->expr_cast_tys[eng->expr_cast_top + cidx] = cty == BUSTER_WF_TY_VOID ? (BUSTER_WF_CAST_VOID | (uint32_t)eng->expr_io[0]) : cty;
+            const uint32_t first = (uint32_t)eng->expr_io[0];
+            const bool to_void_pointer = wf_ty_is_void_pointer(cty & ~BUSTER_WF_CAST_QUALIFIED);
+            eng->expr_cast_tys[eng->expr_cast_top + cidx] = cty == BUSTER_WF_TY_VOID ? (BUSTER_WF_CAST_VOID | first)
+                                                            : to_void_pointer        ? (BUSTER_WF_CAST_TO_VOID_POINTER | (cty & BUSTER_WF_CAST_QUALIFIED) | first)
+                                                                                     : cty;
             uint32_t nd = d_osp + 0x100000u;
             if (cur_otop != 0u)
             {

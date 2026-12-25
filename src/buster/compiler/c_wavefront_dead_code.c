@@ -762,7 +762,6 @@ static bool wf_sc_push_known_cold(WfEngine* eng)
             const uint64_t first = ((uint64_t)(eng->flush_gen & 0xffffu) << 48) | ((uint64_t)(eng->mop_count & 0xffffu) << 32) | (uint64_t)lbl;
             wf_push_known(eng, first, wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, 0));
         }
-        *meta |= wf_val_is_constant_expression(eng->expr_io[4]) ? 0u : BUSTER_WF_SC_NO_CONSTANT;
         if ((*meta & BUSTER_WF_SC_DECIDED) == 0u && ((push_op & 7u) == 1u) != holds)
         {
             *meta |= BUSTER_WF_SC_DECIDED | (wf_dead_begin_cold(eng) ? BUSTER_WF_SC_OUTERMOST : 0u);
@@ -792,9 +791,7 @@ static bool wf_sc_reduce_known_cold(WfEngine* eng, uint64_t saved, uint32_t sc, 
             // The operands before the one that decides are still evaluated, up to one that decides by itself.
             wf_em_raw(eng, WF_MOP_LABEL | (BUSTER_WF_MOP_FLAG_LABEL << 20), (uint32_t)saved & BUSTER_WF_SC_LABEL_MASK);
         }
-        // C counts the operands that can't run, too: `0 && x` is no integer constant expression.
-        const bool constant = (saved & (BUSTER_WF_SC_BRANCHES | BUSTER_WF_SC_NO_CONSTANT)) == 0u && last_known && wf_val_is_constant_expression(v);
-        eng->expr_io[1] = wf_val_pack(constant ? 0u : BUSTER_WF_NOT_NULL_CONSTANT, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), decides == (sc == 2u) ? 1 : 0);
+        eng->expr_io[1] = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), decides == (sc == 2u) ? 1 : 0);
     }
     return known;
 }
@@ -853,8 +850,7 @@ static WfVal wf_cond_chosen_cold(WfEngine* eng, WfVal v, uint32_t other, bool se
         if ((cv & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_LVAL)) == BUSTER_WF_VAL_IMM && !wf_ty_is_float(rty))
         {
             // A `void *` that `?:` gives is no null pointer constant.
-            const bool constant = (saved & BUSTER_WF_COND_CONSTANT) != 0u && !wf_ty_is_void_pointer(rty);
-            result = wf_val_pack(constant ? 0u : BUSTER_WF_NOT_NULL_CONSTANT, BUSTER_WF_VAL_IMM, rty, wf_val_disp(cv));
+            result = wf_val_pack(wf_ty_is_void_pointer(rty) ? BUSTER_WF_NOT_NULL_CONSTANT : 0u, BUSTER_WF_VAL_IMM, rty, wf_val_disp(cv));
         }
         else
         {
@@ -872,7 +868,6 @@ static uint64_t wf_cond_colon_known_cold(WfEngine* eng, uint64_t saved, WfVal v,
 {
     const uint32_t ty = wf_val_type(v);
     uint64_t kept = (saved & (BUSTER_WF_COND_KNOWN | BUSTER_WF_COND_HOLDS)) | ((uint64_t)(ty & BUSTER_WF_TY_MASK) << 8) | (uint64_t)treg;
-    kept |= wf_val_is_constant_expression(v) ? saved & BUSTER_WF_COND_CONSTANT : 0u;
     kept |= wf_val_is_null_constant(v) ? BUSTER_WF_COND_NULL : 0u;
     if ((saved & BUSTER_WF_COND_HOLDS) != 0u)
     {
@@ -910,13 +905,12 @@ static bool wf_cond_push_known_cold(WfEngine* eng)
     const uint32_t vsp = (uint32_t)eng->expr_io[1];
     const uint32_t d_osp = (uint32_t)eng->expr_io[2];
     const bool done = wf_push_is_known(eng, &holds) && wf_expr_push_room(eng, vsp, d_osp);
-    const uint64_t constant = wf_val_is_constant_expression(eng->expr_io[4]) ? BUSTER_WF_COND_CONSTANT : 0u;
     if (done && p < eng->expr_end && eng->tile->kind[p] == WF_TOK_COLON)
     {
         const bool alone = (uint32_t)eng->expr_io[3] == 0u && (d_osp & 0xff000000u) == 0u;
         const uint8_t treg = alone ? (uint8_t)((d_osp >> 8) & 15u) : wf_sreg[((d_osp >> 16) & 7u) + vsp];
         WfVal waits = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, 0);
-        const uint64_t meta = wf_cond_colon_known_cold(eng, BUSTER_WF_COND_KNOWN | constant | (holds ? BUSTER_WF_COND_HOLDS : 0u), eng->expr_io[4], &waits, treg);
+        const uint64_t meta = wf_cond_colon_known_cold(eng, BUSTER_WF_COND_KNOWN | (holds ? BUSTER_WF_COND_HOLDS : 0u), eng->expr_io[4], &waits, treg);
         wf_push_known(eng, meta, waits);
         eng->expr_io[0] = p + 1u;
         eng->expr_io[3] = (eng->expr_io[2] & 0xff000000u) | (3u << 16) | 0x84u;
@@ -924,7 +918,7 @@ static bool wf_cond_push_known_cold(WfEngine* eng)
     else if (done)
     {
         // The second operand can't run, or the third, behind the `:`.
-        const uint64_t meta = BUSTER_WF_COND_KNOWN | constant | (holds ? BUSTER_WF_COND_HOLDS : wf_dead_begin_cold(eng) ? BUSTER_WF_COND_OUTERMOST : 0u);
+        const uint64_t meta = BUSTER_WF_COND_KNOWN | (holds ? BUSTER_WF_COND_HOLDS : wf_dead_begin_cold(eng) ? BUSTER_WF_COND_OUTERMOST : 0u);
         wf_push_known(eng, meta, wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, 0));
         eng->expr_io[2] = (uint32_t)eng->expr_io[2] + 0x01000000u;
     }
@@ -938,7 +932,6 @@ static WfVal wf_cond_reduce_known_cold(WfEngine* eng, uint64_t saved, WfVal wait
     const bool holds = (saved & BUSTER_WF_COND_HOLDS) != 0u;
     const bool f_null = wf_val_is_null_constant(v);
     wf_dead_end_cold(eng, (saved & BUSTER_WF_COND_OUTERMOST) != 0u, false);
-    saved &= wf_val_is_constant_expression(v) ? ~UINT64_C(0) : ~BUSTER_WF_COND_CONSTANT;
     return holds ? wf_cond_chosen_cold(eng, waits, wf_val_type(v), true, saved, f_null)
                  : wf_cond_chosen_cold(eng, v, (uint32_t)(saved >> 8) & BUSTER_WF_TY_MASK, false, saved, f_null);
 }
