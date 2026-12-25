@@ -421,6 +421,12 @@ static inline void wf_corpus_hash(const WfCorpus* corpus, char out[17])
     free(text);
 }
 
+// Only the test of /bench's recipe (tests/ci/bench-run.c) defines this for its own build of wf_bench: it has as many units as each
+// corpus, all of them empty.
+#ifndef BUSTER_WF_CORPORA_EMPTY_UNITS
+#define BUSTER_WF_CORPORA_EMPTY_UNITS 0
+#endif
+
 // Null if CORPUS is the one of the table, or what is wrong. HASH is what it has.
 static inline char* wf_corpora_check(const WfCorpus* corpus, char hash[17])
 {
@@ -431,7 +437,7 @@ static inline char* wf_corpora_check(const WfCorpus* corpus, char hash[17])
     {
         wrong = wf_corpora_text("%s has %u units and not %u", kind->label, corpus->units.count, kind->units);
     }
-    else if (strcmp(hash, kind->hash) != 0)
+    else if (!BUSTER_WF_CORPORA_EMPTY_UNITS && strcmp(hash, kind->hash) != 0)
     {
         wrong = wf_corpora_text("%s is another corpus than wf_corpora.h's: its files or its flags have the hash %s and not %s", kind->label, hash, kind->hash);
     }
