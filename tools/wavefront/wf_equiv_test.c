@@ -661,6 +661,10 @@ static const EqPair eq_pairs[] = {
     { "atomic_bool", '=', "int atomic_bool(_Atomic _Bool* p) { return *p ? 3 : 5; }", "int atomic_bool(_Atomic unsigned char* p) { return *p & 1 ? 3 : 5; }" },
     { "atomic_bool_changes", '=', "_Bool atomic_bool_changes(_Atomic _Bool* p, _Bool x) { return __c11_atomic_exchange(p, x, 5); }", "_Bool atomic_bool_changes(_Atomic unsigned char* p, _Bool x) { return __c11_atomic_exchange(p, x, 5) & 1; }" },
     { "atomic_char", '!', "int atomic_char(_Atomic unsigned char* p) { return *p ? 3 : 5; }", "int atomic_char(_Atomic unsigned char* p) { return *p & 1 ? 3 : 5; }" },
+    // An ordinary byte in a variable with the name that clang's IR has for the test of a _Bool, and one that is loaded beside a _Bool.
+    { "atomic_char_named", '!', "int atomic_char_named(_Atomic unsigned char* p) { unsigned char loadedv = *p; return loadedv ? 3 : 5; }", "int atomic_char_named(_Atomic unsigned char* p) { unsigned char loadedv = *p; return loadedv & 1 ? 3 : 5; }" },
+    { "atomic_both", '=', "int atomic_both(_Atomic _Bool* p, _Atomic unsigned char* q) { return (*p ? 1 : 0) + (*q ? 2 : 0); }", "int atomic_both(_Atomic unsigned char* p, _Atomic unsigned char* q) { int a = *p & 1; return a + (*q ? 2 : 0); }" },
+    { "atomic_both_bad", '!', "int atomic_both_bad(_Atomic _Bool* p, _Atomic unsigned char* q) { return (*p ? 1 : 0) + (*q ? 2 : 0); }", "int atomic_both_bad(_Atomic _Bool* p, _Atomic unsigned char* q) { return (*p ? 1 : 0) + (*q & 1 ? 2 : 0); }" },
     { "atomic_char_one", '!', "int atomic_char_one(_Atomic unsigned char* p) { return *p == 1 ? 3 : 5; }", "int atomic_char_one(_Atomic unsigned char* p) { return *p & 1 ? 3 : 5; }" },
     // A store that keeps some bits of a byte, clears some and sets some.
     { "bits_set", '=', "void bits_set(unsigned* p) { *p = (*p & 0xFFFF0FFFu) | 0x5000u; }", "void bits_set(unsigned* p) { unsigned char* const q = (unsigned char*)p + 1; *q = (*q & 0x0F) | 0x50; }" },
