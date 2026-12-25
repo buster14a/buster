@@ -106,3 +106,10 @@ values/scalar_excess	both	data se_gbbdbl	differs	too many initializers: our obje
 values/stmt_expr_goto	both	sg_assigned	differs	the order of two calls in one expression
 values/value_type	both	atomic_bool_inverted_switch	order	a _Bool holds 0 or 1, and clang's compare has another place in the text than the read
 values/vector_cast	both	symbol table	differs	clang converts constants to binary128 when it compiles, and our code when it runs
+values/volatile_unused	cc	vu_address	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
+values/volatile_unused	cc	vu_array_name	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
+values/volatile_unused	cc	vu_cast_plain_members	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
+values/volatile_unused	cc	vu_cast_pointer_away	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
+values/volatile_unused	cc	vu_cast_pointer_void	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
+values/volatile_unused	cc	vu_member_plain	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
+values/volatile_unused	cc	vu_plain	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile

@@ -232,6 +232,19 @@ Part of [the wavefront guide](wavefront.md).
   of five fast and cold lanes whose final literal is the last byte of `spell_batch_tail.h` (no newline follows it),
   so the decode reads into the zero padding after the file. The `values` suite compares values with clang and checks every
   tile target from 16 to 80, where the walks' last chunks hold every number of lanes from one to eight.
+- `long_tokens.c` ([#5971](https://github.com/buster14a/buster/issues/5971),
+  [#6175](https://github.com/buster14a/buster/issues/6175)): names of 254 to 300 characters that differ in the last one
+  only, and `#`, `##` and `__FILE__` on both sides of the preprocessor's stack buffers (256, 1,024 and 4,096 bytes) and up
+  to 51,000 bytes. No spelling is cut. A stack buffer that is too small makes the same function run again on the heap:
+  `wf_pp_stringify_long_cold` for operands that a macro gives, `wf_pp_stringify_soa_long_cold` for those straight from the
+  source, `wf_pp_paste_long_cold` for `##`. The unit has rows for each. Where the tile's length of a name is its byte's
+  largest value, 255, the source gives the rest (`wf_tile_name_length`).
+  - **The limits,** both refused by name: a name has at most 65,535 characters, since its length has 16 bits, and a string
+    that `#` makes has to fit in the source arena.
+  - **`wf_vl_long_names`** writes units with names of 65,535 characters in the source and in a header that each includes
+    twice. Alone, in a batch, in reverse and without the preamble pool they give the same objects, which link with clang's
+    harness.
+  - **C++:** `tests/wavefront/cxx/text-long.cpp` has raw strings and prefixes of those lengths.
 - `str_lit.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a literal the engine keeps in its
   pools (a suffixed or wide integer, a floating constant, a u, U or negative character constant, and a plain
   integer or character constant from a replacement list) keeps its exact spelling at every macro level, including a

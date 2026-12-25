@@ -2582,7 +2582,7 @@ static uint32_t wf_b1_emit_fconst(WfB1FnCtx* fc, uint8_t ir_ty, uint64_t bits_u6
     {
         double d = 0.0;
         memcpy(&d, &bits_u64, 8u);
-        const long double ld = (long double)d;
+        const WfF80 ld = wf_f80_from_f64(d);
         uint64_t lo = 0u;
         uint16_t hi = 0u;
         wf_ldouble_split(ld, &lo, &hi);
@@ -4890,15 +4890,7 @@ static WfB1Val wf_b1_emit_cast(WfB1FnCtx* fc, WfB1Val src, uint32_t dst_wty, uin
     WfB1Val res = wf_b1_v_none();
     if (wf_b1_ok(fc))
     {
-        if ((dst_wty & BUSTER_WF_TY_VOID) != 0u && (dst_wty & BUSTER_WF_TY_PTR_MASK) == 0u)
-        {
-            if (wf_b1_v_kind(src) != WF_B1_V_NONE && (wf_b1_v_mfl(src) & BUSTER_WF_IR_F_VOLATILE) != 0u)
-            {
-                (void)wf_b1_materialize_rval(fc, src);
-            }
-            res = wf_b1_make_imm_i(0, wf_ty_void());
-        }
-        else if (BUSTER_UNLIKELY(((dst_wty | src.wf_ty) & BUSTER_WF_TY_STRUCT) != 0u) &&
+        if (BUSTER_UNLIKELY(((dst_wty | src.wf_ty) & BUSTER_WF_TY_STRUCT) != 0u) &&
                  (wf_ty_is_vector(fc->eng, dst_wty) || wf_ty_is_vector(fc->eng, wf_ty_strip_bitfield(src.wf_ty))))
         {
             // A function's name has its result's type, and is a pointer.
