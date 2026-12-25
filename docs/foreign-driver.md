@@ -48,7 +48,7 @@ the link would take without either (#5848). Without `--lanes`, a link runs on th
 objects pay for (#594, `foreign_driver_lanes`): one, and one more per 3 MB of
 its objects, a compressed section counted at its decompressed size
 (`foreign_object_weight`, #5847), and of the archives whose members it all
-reads; and the most where its archives' indexes come to 3 MiB
+reads; and the most where its archives' indexes come to 5 MiB
 (`BUSTER_FOREIGN_DRIVER_LANE_BYTES`, `foreign_index_weight`, #6429); at most 8 (`BUSTER_FOREIGN_DRIVER_LANES`:
 on the 9700X the whole link of synth's shape is fastest on 7 or 8 lanes, one
 per core, and slower on their SMT siblings, [linker
@@ -1013,7 +1013,7 @@ qualified by [the successful PR-head hardware job](https://github.com/buster14a/
 A link's archives count too, although their members are chosen only by the
 resolution, which runs on the lanes (#6429). What is known before is the size
 of each archive's symbol index. Every link reads all of that, and it goes with the
-code that a link may load. From 3 MiB of indexes on, all archives together, a link
+code that a link may load. From 5 MiB of indexes on, all archives together, a link
 gets the most lanes, and below that they count as nothing
 (`foreign_archive_weight`, `foreign_index_weight`). An archive under
 `--whole-archive` or without an index counts in full, as the link reads each of
@@ -1030,13 +1030,13 @@ objects. Three links of mold's benchmark suite on the 9700X, default lanes, medi
 
 **Why a step, and why there.** Links that load little of their archives must not get
 slower. This is a small program linked with a part of the Clang link's archives, of
-which it needs nothing: a build that takes all lanes from 1.5 MiB of indexes on
-against one lane, 400 rounds in each of two holds.
+which it needs nothing: a build that takes all lanes from 3 MiB of indexes on
+against one lane, both at four places of their code, 170 rounds in each of two holds.
 
-| Indexes, MB | 2.0 | 2.4 | 3.0 | 3.9 | 4.9 | 5.8 | 8.0 | 11.6 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| First hold | 1.057 | 1.006 | 0.965 | 0.912 | 0.843 | 0.815 | 0.719 | 0.606 |
-| Second hold | 1.001 | 0.947 | 0.902 | 0.869 | 0.803 | 0.777 | 0.695 | 0.585 |
+| Indexes, MB | 3.4 or 3.5 | 3.9 or 4.0 | 4.4 or 4.5 | 4.9 or 5.0 | 5.8 or 6.0 | 8.0 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Many small archives, 151 to 172 | 0.962, 0.982 | 0.883, 0.879 | 0.839, 0.868 | 0.871, 0.869 | 0.818, 0.819 | 0.733, 0.742 |
+| Few large ones, 4 to 10 | **1.061, 1.055** | 1.020, 1.012 | 0.978, 1.028 | 0.919, 0.975 | 0.838, 0.875 | 0.709, 0.713 |
 
 Two to four lanes are slower than one on such links under 1.5 ms, so all lanes come at once.
 With steps at 200 and 350 KB, links between the step and 1 MB got 5 to 27% slower.

@@ -170,7 +170,7 @@ requirements. [Command index](README.md).
   signal, a timeout, and the program's first line of standard error.
   It runs on the lanes its objects pay for (#594, `foreign_driver_lanes`): one,
   and one more per 3 MB of its objects, their compressed sections counted at
-  their decompressed size (#5847), and the most where its archives have 3 MiB
+  their decompressed size (#5847), and the most where its archives have 5 MiB
   of symbol indexes (#6429); at most 8 and one per core of the CPUs
   it may run on, which lane 0 decides by opening the command line's first inputs
   (`foreign_open_first`) before starting session threads, so that a link of a
