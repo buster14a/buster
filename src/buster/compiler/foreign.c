@@ -9077,8 +9077,9 @@ static uint64_t foreign_object_weight(String8 bytes)
 // What an archive adds to the bytes that choose a link's lanes, before any member is chosen (#6429): the size of its symbol
 // index, to `indexes`, as every link reads all of that, and the larger it is, the more of the archive's code a link tends to
 // load. Or as an object's, the return: all of an archive whose members the link reads, under --whole-archive and where it has
-// no index, and of a lone object of --start-lib's. One that is empty or whose first headers don't read adds nothing: the link
-// itself reports it.
+// no index, and of a lone object of --start-lib's. Of a thin archive that is the container, with its members' names and not
+// their bytes, which lie in files that aren't open yet. One that is empty or whose first headers don't read adds nothing: the
+// link itself reports it.
 static uint64_t foreign_archive_weight(const ForeignInput* input, uint64_t* indexes)
 {
     ImportArchiveIndex index = { 0 };

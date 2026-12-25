@@ -1016,8 +1016,11 @@ of each archive's symbol index. Every link reads all of that, and it goes with t
 code that a link may load. From 5 MiB of indexes on, all archives together, a link
 gets the most lanes, and below that they count as nothing
 (`foreign_archive_weight`, `foreign_index_weight`). An archive under
-`--whole-archive` or without an index counts in full, as the link reads each of
-its members.
+`--whole-archive` or without an index counts with all its bytes, as the link reads
+each of its members. A thin archive has an index like any other, which counts the same. But
+its bytes are only the container's: under `--whole-archive` or without an index, its
+members' own files, which aren't open yet, don't count, so that such a link may
+run on fewer lanes than its members would pay for.
 
 **What it gives.** Before, a link whose code is in archives ran on the lanes of its few
 objects. Three links of mold's benchmark suite on the 9700X, default lanes, medians:
