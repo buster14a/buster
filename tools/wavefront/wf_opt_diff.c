@@ -937,6 +937,11 @@ static void diff_report_case(const DiffCfg* cfg, uint32_t i, const DiffCase* c, 
     {
         printf("  %s is left out: clang -O0's program takes more than %u seconds\n", name, cfg->limits->unoptimized);
     }
+    else if (c->left_out != DIFF_USED && c->left_out != DIFF_NO_END)
+    {
+        // Few programs are left out like this. The generator may have been too slow, or clang refuses what it wrote.
+        printf("  %s is left out: %s\n", name, diff_left_out_names[c->left_out]);
+    }
     if (c->left_out == DIFF_USED && (c->culprit.found || c->culprit.why[0] != '\0'))
     {
         printf("       %s: ", name);
@@ -1230,7 +1235,7 @@ static const DiffCheck diff_checks[] = {
       "3 known failures, 0 new, 0 listed that didn't happen" },
     { "a known wrong answer whose object is rejected now", NULL, NULL, 0u, BUSTER_DIFF_PLAIN, BUSTER_DIFF_LISTED("wrong: it prints something else"), 3,
       "O2 is malformed: the object checker says nothing, and " },
-    { "a program that isn't C", NULL, NULL, 0u, "int main(void) { return x; }\n", NULL, 1, "1 left out: no program" },
+    { "a program that isn't C", NULL, NULL, 0u, "int main(void) { return x; }\n", NULL, 1, "  unit.c is left out: no program\n" },
     { "a wrong program that is undefined", "f0", "0", 0u,
       BUSTER_DIFF_PRELUDE "int main(int argc, char** argv)\n{\n    int big = 2147483647;\n    volatile int sum = big + argc;\n    (void)argv;\n"
                           "    (void)sum;\n    printf(\"%d\\n\", f0(1));\n    return 0;\n}\n",
@@ -1249,7 +1254,7 @@ static const DiffCheck diff_yarpgen_checks[] = {
     { "a fault in a function that has no code of its own with --inline", "f0", "0", 0u, BUSTER_DIFF_FUNC, NULL, 5, "O2 is refused: faulty-cc: " },
     { "a wrong program of YARPGen's with --inline: main alone can't take f0's body, and has -O0's code", "main", "1", 0u, BUSTER_DIFF_FUNC, NULL, 5,
       "function 1 of 2, 'main', in 1 steps; right when it alone is optimized" },
-    { "a YARPGen that fails", NULL, NULL, 0u, NULL, NULL, 1, "1 programs, 0 compared with clang's answers, 1 left out: no program" },
+    { "a YARPGen that fails", NULL, NULL, 0u, NULL, NULL, 1, "  7 is left out: no program\n" },
     { "a YARPGen that succeeds without func.c, which an earlier run left", NULL, NULL, 0u, "", NULL, 1, "1 programs, 0 compared with clang's answers, 1 left out: no program" },
 };
 
