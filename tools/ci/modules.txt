@@ -85,6 +85,7 @@ module gc          src/buster/compiler/foreign_gc.c src/buster/compiler/foreign_
 module place       src/buster/compiler/foreign_place.c
 module relink      src/buster/compiler/foreign_relink.c
 module driver      src/buster/compiler/foreign_driver.c
+module wire        src/buster/compiler/buster_ld_wire.h
 module daemon      src/buster/compiler/buster_ld_daemon.c src/buster/compiler/buster_ld_merged.c
 
 moves resolve      src/buster/compiler/foreign_order.c foreign_name_order
