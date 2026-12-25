@@ -23386,8 +23386,13 @@ static WfAcVal wf_ac_binop_cold(WfEngine* eng, WfAcCtx* c, uint8_t bk, WfAcVal l
     }
     else if (bk == WF_TOK_MINUS && l.kind == WF_AC_PTR && r.kind == WF_AC_PTR && l.sym == r.sym)
     {
-        // ptrdiff_t: the byte distance in elements of the left operand's pointee (C17 6.5.6p9).
-        res = wf_ac_int((int64_t)((uint64_t)l.v - (uint64_t)r.v) / wf_ac_scale_cold(eng, l.ty), 2u);
+        // ptrdiff_t: the byte distance in elements of the left operand's pointee (C17 6.5.6p9), of which an empty type has none.
+        const int64_t scale = wf_ac_scale_cold(eng, l.ty);
+        res = wf_ac_int((int64_t)((uint64_t)l.v - (uint64_t)r.v) / (scale != 0 ? scale : 1), 2u);
+        if (scale == 0)
+        {
+            wf_ac_bad_cold(c, "initializer element is not a compile-time constant: a difference of pointers to an empty type");
+        }
     }
     else if (bk == WF_TOK_MINUS && l.kind == WF_AC_INT && r.kind == WF_AC_INT && l.sym == r.sym)
     {
