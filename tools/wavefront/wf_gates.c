@@ -1050,8 +1050,8 @@ static bool wf_list_holds(const char* list, const char* name)
 
 // Whether the gate runs: --only absent, `all`, or a list that holds it, and --except's list doesn't. The msan and tsan
 // gates (#5467), the csmith gate (#5524), the equiv gate (#6249), the number gate (#6274) and the gen gate (#5638) run only where the
-// list names them: `all` is the fourteen gates every pull request runs, msan and tsan are the merge queue's items, csmith, which needs
-// Csmith, equiv and number run beside them, and gen needs gcc.
+// list names them: `all` is the fourteen gates every pull request runs, msan and tsan are the merge queue's items, equiv runs beside
+// msan, and csmith, which needs Csmith, number, and gen, which needs gcc, beside tsan.
 static bool wf_gate_selected(const WfGateCfg* cfg, const char* name)
 {
     const bool explicit_only = strcmp(name, "msan") == 0 || strcmp(name, "tsan") == 0 || strcmp(name, "csmith") == 0 || strcmp(name, "equiv") == 0 || strcmp(name, "number") == 0 || strcmp(name, "gen") == 0;
@@ -2264,14 +2264,15 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     av[23][k - 1u] = (char*)cfg->wf_equiv_bin;
     av[23][k] = "-lm";
     av[23][k + 1u] = NULL;
-    // ASan+UBSan+LSan optimizing driver for arena-reuse and teardown checks (#6142).
+    // ASan+UBSan+LSan optimizing driver for arena-reuse and teardown checks (#6142), and for tables that grow.
     k = 0u;
     while (av[2][k] != NULL)
     {
         av[24][k] = av[2][k];
         k += 1u;
     }
-    av[24][k] = NULL;
+    av[24][k] = "-DBUSTER_WF_OPT_SMALL_TABLES=1"; // each of the module's tables moves again and again (#6396)
+    av[24][k + 1u] = NULL;
     av[24][k - 4u] = opt_cc_c;
     av[24][k - 2u] = (char*)cfg->wf_opt_san_bin;
 
@@ -3488,6 +3489,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         { "errors", "self-errors.log", 120u, "errors from buster-wf-opt -O2 as from buster-wf-cc (#6089: every invalid unit of the other suites and of diag/errors.txt, 38 errors in functions that it refuses, with --opt-strict too) PASS" },
         { "names", "self-names.log", 120u, "names as they are where a function stands, from both drivers (#6172: later and hidden ones, known failures by issue) PASS against clang" },
         { "references", "self-references.log", 120u, "what makes each driver read a function that it holds back (#6089: 26 uses, known failures by issue) PASS" },
+        { "tables", "self-tables.log", 120u, "units that fill the optimizer's tables (#6396: names, symbols, data and addresses, 65,535 functions, a preprocessed unit, no memory at all), all of it optimized or refused by both drivers" },
     };
     char log[BUSTER_WF_FX_COUNT(steps)][PATH_MAX];
     pid_t pid[BUSTER_WF_FX_COUNT(steps)];
@@ -3518,7 +3520,8 @@ static bool wf_gate_self(const WfGateCfg* cfg)
                 // The aligned functions are linked with buster-ld as well (#5861).
                 extra = cfg->ld_bin;
             }
-            else if (strcmp(steps[i].suite, "errors") == 0 || strcmp(steps[i].suite, "names") == 0 || strcmp(steps[i].suite, "references") == 0)
+            else if (strcmp(steps[i].suite, "errors") == 0 || strcmp(steps[i].suite, "names") == 0 || strcmp(steps[i].suite, "references") == 0 ||
+                     strcmp(steps[i].suite, "tables") == 0)
             {
                 // The build gate has waited for it.
                 extra = cfg->wf_opt_cc_bin;
@@ -6019,7 +6022,8 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                   wf_san_sweep(cfg, "san", "ASan+UBSan", cfg->wf_san_bin, san_env, 2u);
     if (result)
     {
-        result = wf_opt_arena_reuse(cfg, cfg->wf_opt_san_bin, "san", san_env, 2u, false);
+        result = wf_opt_arena_reuse(cfg, cfg->wf_opt_san_bin, "san", san_env, 2u, false) && wf_opt_small_tables(cfg, san_env, 2u) &&
+                 wf_opt_growth_refusals(cfg, san_env, 2u);
     }
     if (result)
     {
