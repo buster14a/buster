@@ -141,7 +141,8 @@ module b2_interp   src/buster/compiler/c_wavefront_opt_b2_interp.c
 module capture     src/buster/compiler/c_wavefront_opt.c
 module b1          src/buster/compiler/c_wavefront_opt_b1_sink_hdr.h src/buster/compiler/c_wavefront_opt_b1_common.c \
                    src/buster/compiler/c_wavefront_opt_b1_vec.c src/buster/compiler/c_wavefront_opt_b1_c17.c \
-                   src/buster/compiler/c_wavefront_opt_b1_sink.c src/buster/compiler/c_wavefront_opt_inline.c
+                   src/buster/compiler/c_wavefront_opt_b1_sink.c src/buster/compiler/c_wavefront_opt_inline.c \
+                   src/buster/compiler/c_wavefront_opt_ops.c
 module b2          src/buster/compiler/c_wavefront_opt_b2.h src/buster/compiler/c_wavefront_opt_b2_order.c \
                    src/buster/compiler/c_wavefront_opt_b2_score.c src/buster/compiler/c_wavefront_opt_b2_edge.c \
                    src/buster/compiler/c_wavefront_opt_b2_soa.c
@@ -456,7 +457,6 @@ hook   lower      b1         function   wf_b1d_ensure_structured buster-wf-opt w
 hook   lower      b1         function   wf_sink_close_brace buster-wf-opt wf_opt_b1_test
 hook   lower      b1         function   wf_sink_close_single buster-wf-opt wf_opt_b1_test
 hook   lower      b1         function   wf_sink_ensure_open_bb buster-wf-opt wf_opt_b1_test
-hook   lower      b1         function   wf_sink_eval_binop_or_assign buster-wf-opt wf_opt_b1_test
 hook   lower      b1         function   wf_sink_eval_direct_call buster-wf-opt wf_opt_b1_test
 hook   lower      b1         function   wf_sink_eval_ident buster-wf-opt wf_opt_b1_test
 hook   lower      b1         function   wf_sink_eval_lparen_type buster-wf-opt wf_opt_b1_test
@@ -505,6 +505,9 @@ hook   lower      b1         enumerator WF_B1_V_NONE buster-wf-opt wf_opt_b1_tes
 hook   lower      b1         macro      BUSTER_WF_B1_LOC_ANY_MASK buster-wf-opt wf_opt_b1_test
 hook   lower      b1         macro      BUSTER_WF_B1_LOC_BIND_MASK buster-wf-opt wf_opt_b1_test
 hook   lower      b1         macro      BUSTER_WF_B1_LOC_TYPEDEF buster-wf-opt wf_opt_b1_test
+because the walk has a binary operator with both of its operands, and in buster-opt B1 makes the operation
+hook   lower      b1         function   wf_b1_emit_assign buster-wf-opt wf_opt_b1_test
+hook   lower      b1         function   wf_b1_emit_binop buster-wf-opt wf_opt_b1_test
 because -O0's lowering also runs for its checks alone, and B1 knows builtins that it doesn't
 hook   lower      codegen    field      WfOptCtx.checking buster-wf-opt wf_opt_b1_test
 because a call that doesn't return ends B1's block, and only the walk knows where its statement ends
