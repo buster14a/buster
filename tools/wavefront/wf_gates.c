@@ -1861,6 +1861,60 @@ static bool wf_static_driver(const WfGateCfg* cfg, const char* name, const char*
     return result;
 }
 
+// B1's hot code, the section .text.wf_opt_b1 of buster-wf-opt's object OBJ, has at most 24 KiB of the 32 that the L1 instruction cache
+// holds, and no vzeroupper (#5601). Five files of known content go through the same steps first: an object as large as the limit allows
+// with a symbol called vzeroupper, one a byte larger, one with the instruction, one without the section, as after a change of its name,
+// and a file that is no object. The last four have to be refused, each in its own words.
+#define BUSTER_WF_B1_HOT_LIMIT "24576"
+static bool wf_b1_hot_code(const WfGateCfg* cfg, const char* obj, const char* log)
+{
+    char report[PATH_MAX + 32];
+    snprintf(report, sizeof(report), "%s/wf_opt_cc.hot", cfg->tmp_dir);
+    char* argv_hot[] = {
+        "/bin/sh", "-c",
+        "export LC_ALL=C\n"
+        "look()\n"
+        "{\n"
+        "objdump -h \"$1\" > \"$2.sections\" 2> /dev/null || { echo \"objdump can't read its sections\"; return; }\n"
+        "bytes=0\n"
+        "for size in $(awk '$2 == \".text.wf_opt_b1\" { print $3 }' \"$2.sections\"); do bytes=$((bytes + 0x$size)); done\n"
+        "if test \"$bytes\" -eq 0; then echo 'there is no .text.wf_opt_b1'\n"
+        "elif test \"$bytes\" -gt " BUSTER_WF_B1_HOT_LIMIT "; then echo \"it has $bytes bytes\"\n"
+        "elif ! objdump -d --no-show-raw-insn -j .text.wf_opt_b1 \"$1\" > \"$2.dis\"; then echo \"objdump can't read its code\"\n"
+        "elif awk -F'\\t' '$2 ~ /^vzeroupper/ { found = 1 } END { exit !found }' \"$2.dis\"; then echo 'it has a vzeroupper'\n"
+        "else echo \"$bytes\"; fi\n"
+        "}\n"
+        "probe()\n"
+        "{\n"
+        "printf '%s\\n' \"$1\" | as --64 -o \"$2.probe.o\" - && look \"$2.probe.o\" \"$2.probe\"\n"
+        "}\n"
+        "hot='.section .text.wf_opt_b1,\"ax\"'\n"
+        "echo 'no object' > \"$2.probe\"\n"
+        "found=$(look \"$2.probe\" \"$2.probe\"; probe \"$hot; vzeroupper_: call vzeroupper_; .skip " BUSTER_WF_B1_HOT_LIMIT " - 5\" \"$2\"; probe \"$hot; .skip " BUSTER_WF_B1_HOT_LIMIT " + 1\" \"$2\"; probe \"$hot; vzeroupper\" \"$2\"; probe '.text; ret' \"$2\")\n"
+        "want=\"objdump can't read its sections\n" BUSTER_WF_B1_HOT_LIMIT "\nit has $((" BUSTER_WF_B1_HOT_LIMIT " + 1)) bytes\nit has a vzeroupper\nthere is no .text.wf_opt_b1\"\n"
+        "test \"$found\" = \"$want\" || { echo \"the five probes gave:\"; echo \"$found\"; } > \"$2\"\n"
+        "test \"$found\" = \"$want\" || exit 1\n"
+        "look \"$1\" \"$2\" > \"$2\"\n"
+        "grep -qx '[0-9][0-9]*' \"$2\"",
+        "sh", (char*)obj, report, NULL,
+    };
+    const bool result = wf_run_proc(argv_hot, cfg->repo, NULL, log, log, NULL, 0u, 60u) == 0;
+    char bytes[32] = { 0 };
+    FILE* const f = result ? fopen(report, "r") : NULL;
+    if (f != NULL)
+    {
+        bytes[fread(bytes, 1u, sizeof(bytes) - 1u, f)] = '\0';
+        fclose(f);
+        printf("  [build] B1's hot code has %lu of its " BUSTER_WF_B1_HOT_LIMIT " bytes and no vzeroupper PASS\n", strtoul(bytes, NULL, 10));
+    }
+    else
+    {
+        fprintf(stderr, "[build] FAIL: B1's hot code (.text.wf_opt_b1 of buster-wf-opt) may have " BUSTER_WF_B1_HOT_LIMIT " bytes and no vzeroupper:\n");
+        wf_print_file_tail(report, 4096u);
+    }
+    return f != NULL;
+}
+
 static bool wf_gate_build(const WfGateCfg* cfg)
 {
     bool result = true;
@@ -2264,14 +2318,15 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     av[23][k - 1u] = (char*)cfg->wf_equiv_bin;
     av[23][k] = "-lm";
     av[23][k + 1u] = NULL;
-    // ASan+UBSan+LSan optimizing driver for arena-reuse and teardown checks (#6142).
+    // ASan+UBSan+LSan optimizing driver for arena-reuse and teardown checks (#6142), and for tables that grow.
     k = 0u;
     while (av[2][k] != NULL)
     {
         av[24][k] = av[2][k];
         k += 1u;
     }
-    av[24][k] = NULL;
+    av[24][k] = "-DBUSTER_WF_OPT_SMALL_TABLES=1"; // each of the module's tables moves again and again (#6396)
+    av[24][k + 1u] = NULL;
     av[24][k - 4u] = opt_cc_c;
     av[24][k - 2u] = (char*)cfg->wf_opt_san_bin;
 
@@ -2381,6 +2436,7 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     cxx_link[wf_flag_args(&cfg->cxx_flags.link, cxx_link, 4u)] = NULL;
     result = result && (!want[1] || wf_static_driver(cfg, "buster-wf-cc", "wf_cc", cc_obj, cc_link, cfg->wf_cc_bin, log[1]));
     result = result && (!want[6] || wf_static_driver(cfg, "buster-wf-opt", "wf_opt_cc", opt_cc_obj, opt_link, cfg->wf_opt_cc_bin, log[6])); // #5522 Opt-1.1
+    result = result && (!want[6] || wf_b1_hot_code(cfg, opt_cc_obj, log[6]));
     result = result && (!want[20] || wf_static_driver(cfg, "buster-wf-cxx", "wf_cxx", cxx_obj, cxx_link, cfg->wf_cxx_bin, log[20]));
     return result;
 }
@@ -3488,6 +3544,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         { "errors", "self-errors.log", 120u, "errors from buster-wf-opt -O2 as from buster-wf-cc (#6089: every invalid unit of the other suites and of diag/errors.txt, 38 errors in functions that it refuses, with --opt-strict too) PASS" },
         { "names", "self-names.log", 120u, "names as they are where a function stands, from both drivers (#6172: later and hidden ones, known failures by issue) PASS against clang" },
         { "references", "self-references.log", 120u, "what makes each driver read a function that it holds back (#6089: 26 uses, known failures by issue) PASS" },
+        { "tables", "self-tables.log", 120u, "units that fill the optimizer's tables (#6396: names, symbols, data and addresses, 65,535 functions, a preprocessed unit, no memory at all), all of it optimized or refused by both drivers" },
     };
     char log[BUSTER_WF_FX_COUNT(steps)][PATH_MAX];
     pid_t pid[BUSTER_WF_FX_COUNT(steps)];
@@ -3518,7 +3575,8 @@ static bool wf_gate_self(const WfGateCfg* cfg)
                 // The aligned functions are linked with buster-ld as well (#5861).
                 extra = cfg->ld_bin;
             }
-            else if (strcmp(steps[i].suite, "errors") == 0 || strcmp(steps[i].suite, "names") == 0 || strcmp(steps[i].suite, "references") == 0)
+            else if (strcmp(steps[i].suite, "errors") == 0 || strcmp(steps[i].suite, "names") == 0 || strcmp(steps[i].suite, "references") == 0 ||
+                     strcmp(steps[i].suite, "tables") == 0)
             {
                 // The build gate has waited for it.
                 extra = cfg->wf_opt_cc_bin;
@@ -6019,7 +6077,8 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                   wf_san_sweep(cfg, "san", "ASan+UBSan", cfg->wf_san_bin, san_env, 2u);
     if (result)
     {
-        result = wf_opt_arena_reuse(cfg, cfg->wf_opt_san_bin, "san", san_env, 2u, false);
+        result = wf_opt_arena_reuse(cfg, cfg->wf_opt_san_bin, "san", san_env, 2u, false) && wf_opt_small_tables(cfg, san_env, 2u) &&
+                 wf_opt_growth_refusals(cfg, san_env, 2u);
     }
     if (result)
     {

@@ -387,7 +387,8 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   oracle is a staged toolchain without a system clang N, link it there first, as CI's items do, or the driver
   fixtures' depfiles miss clang 23's `endian.h` wrapper (#5466). The `build` gate compiles at once what the selected gates use (all but the MSan and TSan
   drivers when it runs alone) and waits for `buster-wf`, `buster-wf-cc` and `buster-wf-opt` alone: the ASan+UBSan driver runs on until the `san` gate, its only user, and
-  `buster-ld` until the first link (the `ctest` gate). That gate first runs what ships on this CPU:
+  `buster-ld` until the first link (the `ctest` gate). The `build` gate also prints the size of B1's hot code, `buster-wf-opt`'s
+  section `.text.wf_opt_b1`, and fails if it has more than 24 KiB or a `vzeroupper` (#5601). The `ctest` gate first runs what ships on this CPU:
   `buster-wf-opt --wf-opt -O2` on one unit, then 12 static links of it by `buster-ld --lanes=4` (#5827). The sanitizer driver builds at `-O0` (7.5 s, not `-O1`'s 49 s;
   its detectors miss nothing an optimized build would catch, and its first run at `-O0` caught `--test` handing the lexer
   an unpadded buffer). A step that reaches its time limit is reported as `[time] FAIL: ran out of time after N s`, with its command, before the

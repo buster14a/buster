@@ -2252,12 +2252,49 @@ static inline uint32_t wf_eh_realigned(const uint8_t* fn, uint32_t assigned)
     return (uint32_t)(sub[0] == 0xE9u) & (uint32_t)(sub[5] == 0x66u) & (uint32_t)(sub[6] == 0x90u);
 }
 
+#if BUSTER_WF_CHECK_LABELS
+// Where the unit's functions from the optimizer's code generator start in .text, in order (#6396). The others are -O0's, in buster-wf-opt too,
+// and the check holds them to all of that code's rules.
+static uint32_t wf_eh_optimized[BUSTER_WF_MAX_SYMS];
+static uint32_t wf_eh_optimized_count;
+
+BUSTER_WF_COLD
+__attribute__((unused)) static void wf_eh_note_optimized(uint32_t start)
+{
+    if (wf_eh_optimized_count < BUSTER_WF_MAX_SYMS)
+    {
+        wf_eh_optimized[wf_eh_optimized_count] = start;
+        wf_eh_optimized_count += 1u;
+    }
+}
+#endif
+
+// 1 for a function that starts at VALUE in .text and is the optimizer's. Only the check asks.
+static inline __attribute__((always_inline)) uint32_t wf_eh_is_optimized(uint32_t value)
+{
+    uint32_t found = 0u;
+#if BUSTER_WF_CHECK_LABELS
+    uint32_t lo = 0u;
+    uint32_t hi = wf_eh_optimized_count;
+    while (lo < hi)
+    {
+        const uint32_t mid = lo + (hi - lo) / 2u;
+        lo = wf_eh_optimized[mid] < value ? mid + 1u : lo;
+        hi = wf_eh_optimized[mid] < value ? hi : mid;
+    }
+    found = lo < wf_eh_optimized_count && wf_eh_optimized[lo] == value ? 1u : 0u;
+#else
+    BUSTER_UNUSED(value);
+#endif
+    return found;
+}
+
 // Returns the number of callee-saved pushes from the function's prologue bytes, and ANDs whether the prologue and
 // epilogue bytes match the encoder's ordinary frame contract into `valid_io`. The caller guarantees 16 readable bytes
 // at `fn` (the text buffer keeps 64 bytes of headroom past text_used); the validation stays branchless so one unit only
 // fails once after the scan.
 static inline __attribute__((always_inline)) uint32_t wf_eh_prologue_assigned(const uint8_t* fn, uint32_t size, uint32_t* valid_io,
-                                                                              __m128i pattern)
+                                                                              __m128i pattern, uint32_t optimized)
 {
     const __m128i bytes = _mm_loadu_si128((const __m128i*)fn);
     const uint32_t match = (uint32_t)_mm_cmpeq_epi8_mask(bytes, pattern);
@@ -2277,8 +2314,11 @@ static inline __attribute__((always_inline)) uint32_t wf_eh_prologue_assigned(co
     const uint32_t ok_sub = (uint32_t)((subword & 0x00ffffffu) == 0x00ec8148u) |
                             (uint32_t)((subword & 0x00ffffffu) == 0x00ec8348u) | realigned;
     const uint32_t ok_end = (uint32_t)(size >= 2u) & ((uint32_t)(endword == 0xc3c9u) | realigned);
-    *valid_io &= ok_prefix & ok_len & ok_sub & ok_end;
+    // K-Emit's functions have the same pushes, which is all that .eh_frame says of them, but no `sub` where the frame is empty, and blocks behind
+    // the `leave; ret`, or no end at all.
+    *valid_io &= ok_prefix & (optimized | (ok_len & ok_sub & ok_end));
 #else
+    BUSTER_UNUSED(optimized);
     BUSTER_UNUSED(size);
     BUSTER_UNUSED(valid_io);
 #endif
@@ -2429,7 +2469,7 @@ static bool wf_eh_frame_measure(WfEngine* eng, uint32_t* total_out, uint32_t* co
                 const uint32_t size = (uint32_t)meta;
                 uint32_t value = 0u;
                 memcpy(&value, syms + so + 4u, sizeof(value));
-                const uint32_t assigned = wf_eh_prologue_assigned(text + value, size, &all_valid, pattern);
+                const uint32_t assigned = wf_eh_prologue_assigned(text + value, size, &all_valid, pattern, wf_eh_is_optimized(value));
                 total += wf_eh_fde_size[assigned];
                 *out = so | (assigned << 20u);
                 out += 1;
@@ -2449,7 +2489,7 @@ static bool wf_eh_frame_measure(WfEngine* eng, uint32_t* total_out, uint32_t* co
                 const uint32_t size = (uint32_t)meta;
                 uint32_t value = 0u;
                 memcpy(&value, syms + so + 4u, sizeof(value));
-                const uint32_t assigned = wf_eh_prologue_assigned(text + value, size, &all_valid, pattern);
+                const uint32_t assigned = wf_eh_prologue_assigned(text + value, size, &all_valid, pattern, wf_eh_is_optimized(value));
                 total += wf_eh_fde_size[assigned];
                 *out = so | (assigned << 20u);
                 out += 1;
