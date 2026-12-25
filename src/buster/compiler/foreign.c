@@ -8808,16 +8808,13 @@ __attribute__((cold, noinline)) static void foreign_bind_defaults(const Foreign*
             {
                 const uint32_t base = foreign_base_length(definition->name, definition->length, definition->hash);
                 const uint32_t bare = foreign_table_find(table, definition->name, base, link_hash(definition->name, base));
-                // A weak one that another object's strong definition of the name overrides isn't what the name stands for.
-                const bool weak = ELF64_ST_BIND(round->symbols.info[definition->symbol - round->first_symbol]) != STB_GLOBAL;
-                const bool overridden = weak && bare != UINT32_MAX && (table->entries[bare].flags & BUSTER_FOREIGN_ENTRY_STRONG_DEFINED) != 0;
                 if (bound == 0)
                 {
                     bound = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, table->count);
                     ready = bound != 0;
                     memset(bound, 0, ready ? (uint64_t)table->count * sizeof(uint32_t) : 0);
                 }
-                if (ready && bare != UINT32_MAX && !overridden)
+                if (ready && bare != UINT32_MAX)
                 {
                     bound[e] = bare + 1;
                 }

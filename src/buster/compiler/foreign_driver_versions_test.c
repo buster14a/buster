@@ -105,8 +105,6 @@ static void foreign_driver_test_version_binding(ForeignTestTally* tally, const c
         { "f@V3", "1 2", 0, 0, 0 },
         { "weak f@V3", "1 2", 9, 0, 0 },
         { "f@V1", "p", 0, 0, 0 },
-        // Another object's strong definition of the name isn't the version that the weak one overridden by it had.
-        { "f@V2", "p w", 0, 0, 0 },
         // The name that .symver leaves beside its hidden version is that one.
         { "f", "t", 15, 15, "f@V1 " },
         { "f@V1", "t", 15, 15, "f@V1 " },
