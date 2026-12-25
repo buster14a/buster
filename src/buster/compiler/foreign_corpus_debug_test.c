@@ -7,7 +7,9 @@
 //   - an object's .debug_info is where the output has a unit of the same size, and the same bytes outside the relocated fields.
 //     So is .debug_frame, by its first record, to which others in it refer;
 //   - its fields, which are offsets into the object's other debug sections, say where those are, and so on from there;
-//   - .debug_aranges and the sections with the names for a debugger refer to .debug_info: they are found by that offset.
+//   - .debug_aranges and the sections with the names for a debugger refer to .debug_info: they are found by that offset;
+//   - a file of data alone may have a .debug_line and no .debug_info, as clang makes it of an assembler file: that is found as
+//     .debug_info is.
 // Then every byte of every part and every field are checked:
 //   - an address reaches its symbol, where that has a sure place;
 //   - an offset into another debug section reaches the same object's part of it, or an equal one where the linker keeps one
@@ -48,6 +50,7 @@ struct ForeignCorpusDebugSection
     ForeignCorpusDebugUnit* units;
     uint64_t unit_count;
     uint8_t* taken; // the units that are an object's already, where they are looked for by their sizes
+    bool leads;     // whether those of every object are, or only those of objects without a .debug_info
     ForeignCorpusDebugSpan* spans; // of the parts that are found
     uint64_t span_count;
     uint64_t span_capacity;
@@ -159,9 +162,11 @@ static ForeignCorpusDebug foreign_corpus_debug(const DynamicTestImage* image)
             };
             result.section_count += 1;
             const bool info = strcmp(name, ".debug_info") == 0 || strcmp(name, ".debug_frame") == 0;
+            const bool sized = info || strcmp(name, ".debug_line") == 0;
             const bool refers = foreign_corpus_debug_refers(name);
+            section->leads = info;
             // Counted first, then kept.
-            for (uint32_t turn = 0; (info || refers) && turn < 2; turn += 1)
+            for (uint32_t turn = 0; (sized || refers) && turn < 2; turn += 1)
             {
                 uint64_t count = 0;
                 for (uint64_t at = 0; at < section->size;)
@@ -171,7 +176,7 @@ static ForeignCorpusDebug foreign_corpus_debug(const DynamicTestImage* image)
                     {
                         uint32_t unit = 0;
                         memcpy(&unit, bytes + at + 6, size >= 10 ? sizeof(unit) : 0);
-                        section->units[count] = (ForeignCorpusDebugUnit){ .key = info ? size : unit, .place = at };
+                        section->units[count] = (ForeignCorpusDebugUnit){ .key = sized ? size : unit, .place = at };
                     }
                     count += size != 0 ? 1 : 0;
                     at += size != 0 ? size : 1;
@@ -183,7 +188,7 @@ static ForeignCorpusDebug foreign_corpus_debug(const DynamicTestImage* image)
             {
                 qsort(section->units, section->unit_count, sizeof(ForeignCorpusDebugUnit), foreign_corpus_debug_compare_units);
             }
-            if (info)
+            if (sized)
             {
                 section->taken = BUSTER_ARENA_PUSH_ARRAY(&result.arena, uint8_t, section->unit_count + 1);
                 memset(section->taken, 0, section->taken != 0 ? section->unit_count + 1 : 0);
@@ -224,6 +229,7 @@ struct ForeignCorpusDebugPart
     ForeignCorpusDebugSection* section;
     uint64_t relocated;
     uint64_t place;
+    bool leads; // found by its units' sizes, not by another part's fields
 };
 
 static uint32_t foreign_corpus_debug_width(uint32_t type)
@@ -402,7 +408,7 @@ static uint64_t foreign_corpus_debug_wrong(const DynamicTestImage* image, Foreig
         {
             foreign_corpus_check_debug_part(image, debug, object, parts, s, "", targets, &coverage, true);
         }
-        else if (parts[s].section != 0 && parts[s].section->taken == 0 && (object->sections[s].sh_flags & SHF_GROUP) == 0)
+        else if (parts[s].section != 0 && !parts[s].leads && (object->sections[s].sh_flags & SHF_GROUP) == 0)
         {
             coverage.wrong += 1;
         }
@@ -419,7 +425,7 @@ static void foreign_corpus_debug_places(const DynamicTestImage* image, ForeignCo
     {
         const ForeignCorpusSection* section = &object->sections[s];
         const ForeignCorpusDebugSection* info = parts[s].section;
-        const uint64_t size = info != 0 && info->taken != 0 ? foreign_corpus_debug_unit_size((const uint8_t*)object->file.pointer + section->sh_offset, section->sh_size, 0) : 0;
+        const uint64_t size = info != 0 && parts[s].leads && info->taken != 0 ? foreign_corpus_debug_unit_size((const uint8_t*)object->file.pointer + section->sh_offset, section->sh_size, 0) : 0;
         const uint64_t first = size != 0 ? foreign_corpus_debug_find(info, size) : 0;
         uint64_t found[BUSTER_FOREIGN_CORPUS_DEBUG_CHOICES];
         uint32_t count = 0;
@@ -492,6 +498,8 @@ static void foreign_corpus_check_debug(const DynamicTestImage* image, ForeignCor
     const uint64_t mark = arena->length;
     ForeignCorpusDebugPart* parts = debug->section_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, ForeignCorpusDebugPart, object->section_count + 1) : 0;
     uint64_t wanted = 0;
+    // Its .debug_line, which counts where there is no .debug_info.
+    uint64_t lines = 0;
     for (uint64_t s = 0; parts != 0 && s < object->section_count; s += 1)
     {
         const ForeignCorpusSection* section = &object->sections[s];
@@ -502,7 +510,15 @@ static void foreign_corpus_check_debug(const DynamicTestImage* image, ForeignCor
             .section = part ? foreign_corpus_debug_section(debug, name) : 0,
             .place = BUSTER_FOREIGN_CORPUS_DEBUG_NONE,
         };
+        parts[s].leads = parts[s].section != 0 && parts[s].section->leads;
         wanted += part && strcmp(name, ".debug_info") == 0 ? 1 : 0;
+        lines = parts[s].section != 0 && strcmp(name, ".debug_line") == 0 ? s : lines;
+    }
+    const bool alone = wanted == 0 && lines != 0;
+    if (alone)
+    {
+        parts[lines].leads = true;
+        wanted = 1;
     }
     for (uint64_t r = 1; parts != 0 && r < object->section_count; r += 1)
     {
@@ -534,6 +550,7 @@ static void foreign_corpus_check_debug(const DynamicTestImage* image, ForeignCor
             // What is found by an offset alone has other bytes if the offset is wrong.
             const bool same = foreign_corpus_debug_same(object, s, &parts[s], parts[s].place, arena);
             coverage->debug_parts += 1;
+            coverage->table = alone && coverage->table == 0 ? (uint64_t)(parts[s].section->bytes - (const uint8_t*)image->file.pointer) + parts[s].place : coverage->table;
             coverage->wrong += same ? 0 : 1;
             if (!same && !quiet && coverage->wrong <= 8)
             {

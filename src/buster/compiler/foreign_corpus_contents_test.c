@@ -60,6 +60,8 @@ struct ForeignCorpusCoverage
     uint64_t first[FOREIGN_CORPUS_FIELDS];
     // Where the file has the first fields of each skipped kind, whose faults the programs themselves have to notice.
     uint64_t skipped[FOREIGN_CORPUS_FIELD_KINDS][FOREIGN_CORPUS_SKIPPED];
+    // Where the file has the first line table that stands alone, of an object without a .debug_info, 0 for none.
+    uint64_t table;
 };
 
 // A dynamic relocation of an output, by the place that it writes: its type and symbol, its addend, and where the file has
@@ -670,4 +672,16 @@ static void foreign_corpus_planted_contents(ForeignCorpus* corpus, String8 file,
         foreign_test_expect(&corpus->tally, copy != 0 ? wrong != 0 : (needed >> kind & 1) == 0, "the contents check sees a field that reaches something else", what);
         arena_pop_to(arena, mark);
     }
+    // And another version in a line table that stands alone: nothing else in the file refers to that.
+    const uint64_t mark = arena->length;
+    char* copy = coverage->table != 0 ? arena_push(arena, file.length, 64) : 0;
+    if (copy != 0)
+    {
+        memcpy(copy, file.pointer, file.length);
+        copy[coverage->table + 4] ^= 1;
+        const DynamicTestImage changed = foreign_corpus_image((String8){ .pointer = copy, .length = file.length });
+        foreign_test_expect(&corpus->tally, foreign_corpus_contents(&changed, loaded, true, arena).wrong != 0, "the contents check sees a changed line table of a file of data alone", detail);
+        corpus->tables += 1;
+    }
+    arena_pop_to(arena, mark);
 }

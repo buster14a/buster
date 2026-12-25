@@ -194,6 +194,12 @@ static const ForeignCorpusFixture foreign_corpus_fixtures[] = {
                 "__attribute__((target_clones(\"default\", \"avx2\"))) int corpus_clone(int x) { return x * 3; }\n",
     },
     {
+        // Data alone: clang writes a line table for it and no other debug information, and GNU as neither.
+        .file = "corpus_table.S",
+        .text = ".section .rodata\n.globl corpus_table\n.type corpus_table, @object\n.size corpus_table, 24\n.balign 8\ncorpus_table:\n.quad 1, 2, 3\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    {
         .file = "corpus_scale.c",
         // In the library, which alone is compiled as position-independent code that isn't a PIE's, a name at two versions.
         .text = "#include <math.h>\ndouble corpus_scale(double x) { return pow(x, 1.5) + sin(x) + cbrt(x * 4.0); }\n"
@@ -469,6 +475,8 @@ struct ForeignCorpus
     ForeignTestTally tally;
     // By the kind of field, in how many programs a wrong value in a skipped one showed (foreign_corpus_planted_skips).
     uint32_t noticed[FOREIGN_CORPUS_NOTICED];
+    // How many outputs had a line table that stands alone (foreign_corpus_planted_contents).
+    uint32_t tables;
     uint32_t jobs;
     Arena* arena;
 };
@@ -1855,7 +1863,7 @@ static int run_foreign_corpus_tests(int argc, char** argv)
         uint32_t count = 0;
         programs[count++] = (ForeignCorpusProgram){
             .name = "c-fixture",
-            .sources = { "corpus_main.c", "corpus_counter.c" },
+            .sources = { "corpus_main.c", "corpus_counter.c", "corpus_table.S" },
             .archived = { "corpus_names.c", "corpus_scale.c", "corpus_unused.c" },
             .flags = { "-gdwarf-4" },
             .libraries = { "-lm" },
@@ -1869,7 +1877,7 @@ static int run_foreign_corpus_tests(int argc, char** argv)
         programs[count++] = (ForeignCorpusProgram){
             .name = "cxx-fixture",
             .cxx = true,
-            .sources = { "corpus_shapes.cpp", "corpus_throw.cpp" },
+            .sources = { "corpus_shapes.cpp", "corpus_throw.cpp", "corpus_table.S" },
             .flags = { "-gdwarf-5" },
             .runs = {
                 { .arguments = { 0 } },
@@ -2021,6 +2029,12 @@ static int run_foreign_corpus_tests(int argc, char** argv)
         {
             foreign_test_expect(&corpus->tally, corpus->noticed[kind] != 0, "a program of the corpus notices a wrong value in each kind of field that the contents check skips", foreign_corpus_field_names[kind]);
         }
+        bool clang = false;
+        for (uint32_t c = 0; c < corpus->compiler_count; c += 1)
+        {
+            clang = clang || strcmp(corpus->compilers[c], "clang") == 0;
+        }
+        foreign_test_expect(&corpus->tally, !clang || corpus->tables != 0, "a program of the corpus has a line table that stands alone", "clang");
         passed = foreign_test_report(&corpus->tally);
         free(programs);
     }

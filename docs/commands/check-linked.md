@@ -21,6 +21,8 @@ build/check-linked check ~/linked ~/suite/clang-release /tmp/output /usr/bin/mol
 
 - **`prepare DIR LOCK`** fetches the Ubuntu 24.04 packages of the lock file, 40 MB, checks their hashes and
   unpacks them into `DIR/root`. Nothing of a package is run.
+- **How long a check takes:** on the 9700X 8 to 55 s for the debug links of Blender, Clang, Firefox, Godot and PyTorch. ClickHouse debug
+  needs more than the 100 s of one hold of its lock, so it can't be checked there.
 - **`check DIR FOLDER OUTPUT LINKER [OPTION...]`** takes an output that `LINKER @rsp -o OUTPUT OPTION...` made in
   `FOLDER`, and exits with 0 if it is right. What it learns of a link once, from `buster-ld --trace` and from lld, it keeps in
   `DIR/links`.
