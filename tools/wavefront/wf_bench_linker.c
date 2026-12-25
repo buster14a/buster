@@ -1736,9 +1736,10 @@ static char* linker_builder(const char* directory, const char* side)
 // Links a build's buster-ld at the four places: 0, 16, 32 and 48 bytes more in front of its code, and 65 times that in front
 // of its constants, whose place counts too (#5923). The order of the start has the padding first, and more of it last: it
 // ends with the C library's functions, whose alignment to 64 bytes would put the rest of the code back in its place. With `spin`
-// other than 0 a build that WAITS does so for that many nanoseconds at each start, or with `daemon:` in front of the number in
-// accept(), which only the daemon calls, once a request. One that doesn't has the same code and waits 0 ns, so that nothing else
-// in the two differs, not even a place.
+// other than 0 a build that WAITS does so for that many nanoseconds at each start, or with `daemon:` in front of the number each
+// time a daemon answers: in the first send() behind an accept(), which only the daemon calls. Right behind accept() a short wait
+// wouldn't show, since the client is still sending its request then. A build that doesn't wait has the same code and waits 0 ns, so
+// that nothing else in the two differs, not even a place.
 static void linker_build_places(const char* directory, const char* arm, const char* spin, bool waits)
 {
     const bool daemon = strncmp(spin, "daemon:", 7u) == 0;
@@ -1767,7 +1768,9 @@ static void linker_build_places(const char* directory, const char* arm, const ch
             fprintf(file, ".section .text.wf_spin,\"ax\",@progbits\nwf_spin:\npush %%rbx\npush %%rbp\nsub $24,%%rsp\nmov $1,%%edi\nmov %%rsp,%%rsi\ncall clock_gettime\nimul $1000000000,(%%rsp),%%rbx\nadd 8(%%rsp),%%rbx\n"
                           "add $%lu,%%rbx\n1:\nmov $1,%%edi\nmov %%rsp,%%rsi\ncall clock_gettime\nimul $1000000000,(%%rsp),%%rbp\nadd 8(%%rsp),%%rbp\ncmp %%rbx,%%rbp\njl 1b\nadd $24,%%rsp\npop %%rbp\npop %%rbx\nret\n",
                     waits ? nanoseconds : 0ul);
-            fputs(daemon ? ".globl __wrap_accept\n__wrap_accept:\npush %rbx\ncall __real_accept\nmov %eax,%ebx\ncall wf_spin\nmov %ebx,%eax\npop %rbx\nret\n" : ".section .init_array,\"aw\"\n.quad wf_spin\n", file);
+            fputs(daemon ? ".globl __wrap_accept\n__wrap_accept:\nmovl $1,wf_asked(%rip)\njmp __real_accept\n"
+                           ".globl __wrap_send\n__wrap_send:\ncmpl $0,wf_asked(%rip)\nje __real_send\nmovl $0,wf_asked(%rip)\npush %rdi\npush %rsi\npush %rdx\npush %rcx\nsub $8,%rsp\ncall wf_spin\nadd $8,%rsp\n"
+                           "pop %rcx\npop %rdx\npop %rsi\npop %rdi\njmp __real_send\n.local wf_asked\n.comm wf_asked,4,4\n" : ".section .init_array,\"aw\"\n.quad wf_spin\n", file);
         }
         fputs(".section .note.GNU-stack,\"\",@progbits\n", file);
         linker_close(file, path);
@@ -1777,7 +1780,7 @@ static void linker_build_places(const char* directory, const char* arm, const ch
                          "for p in 0 1 2 3; do mkdir -p \"$a/p$p\" && { printf 'wf_text_pad\\nwf_rodata_pad\\n'; cat \"$f\"; echo wf_rest_pad; } > \"$a/order$p\" && "
                          "\"$c\" -Wno-unused-command-line-argument -c \"$a/pad$p.s\" -o \"$a/pad$p.o\" && "
                          "eval \"$(printf '%%s' \"$l\" | sed \"s|$o|$a/pad$p.o &|; s|$f|$a/order$p|; s| -o [^ ]*| -Wno-unused-command-line-argument%s -o $a/p$p/buster-ld|\")\" || exit 1; done && rm \"$a\"/pad* \"$a\"/order*",
-                         directory, arm, daemon && planted ? " -Wl,--wrap=accept" : ""),
+                         directory, arm, daemon && planted ? " -Wl,--wrap=accept -Wl,--wrap=send" : ""),
                wfb_text("linking the %s at four places", arm));
 }
 

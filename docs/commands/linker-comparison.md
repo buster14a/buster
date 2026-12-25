@@ -24,7 +24,7 @@ build/wf_bench --linker report build/linker-6269                 # 0 every row w
 - **`BUSTER_LINKER_ONLY`** names what `build` prepares: inputs for their two links (`hello_pie,raddbg`), `daemon` for all
   relinks, or single rows (`hello_pie-one`, `letter-synth_o`). **`BUSTER_LINKER_BASE`** is another base.
 - **`BUSTER_LINKER_SPIN`** plants a delay in the head, to see what the comparison makes of it: `6000` for that many
-  nanoseconds at the start of each link, or `daemon:6000` in the daemon, for each request.
+  nanoseconds at the start of each link, or `daemon:6000` in the daemon, in front of each answer.
 
 ## What it times
 
