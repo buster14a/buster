@@ -8,43 +8,44 @@ it may use, and who is responsible for the state that they share.
 The table describes today's files, and says of each definition that is to move where it goes. So the design is held
 against the code that there is.
 
-**Numbers** are from `main` at `6453e1db8` (December 24, 2026). The check ran with the pinned clang 23.1.4, and the
+**Numbers** are from `main` at `68e3e9cb4` (December 25, 2026). The check ran with the pinned clang 23.1.4, and the
 trial's builds are clang 23.1.8's. [The record](#evidence) has every name behind the numbers.
 
 ## In brief
 
-- **74 modules in eight areas.** A module may use those before it, so hardly anything goes round in circles.
-- **Each name stands with its owner.** 1,026 of 8,523 definitions change their file for that. The machine code stays the
+- **77 modules in eight areas.** A module may use those before it, so hardly anything goes round in circles.
+- **Each name stands with its owner.** 1,068 of 8,912 definitions change their file for that. The machine code stays the
   same.
-- **State has owners too:** the 602 fields of `WfEngine` belong to nine modules.
-- **205 names are used against the order,** and each has a line in the table: 17 inside an area, which may only get
-  fewer, and 188 where the compiler calls the optimizer or C++.
-- **It was tried.** A script made these modules from today's code. Each file compiles alone, the programs pass a quick
-  test, and built as one file they have today's machine code.
+- **State has owners too:** the 609 fields of `WfEngine` belong to nine modules.
+- **207 names are used against the order,** and each has a line and a reason in the table: 18 inside an area, which may
+  only get fewer, and 189 where the compiler calls the optimizer or C++.
+- **It was tried.** A script made these modules from today's code. Each file compiles alone, all four programs do the
+  same work as today's, and built as one file they have today's machine code.
 
-## For the owner to decide
+## What the owner has decided
 
-**May functions change their file?** On December 24 the answer was no, "so the machine code stays the same". But it
-stays the same either way: [the trial](#the-trial) moves them, and all four one-file builds have today's code. So the
-question is open again:
+**Functions may change their file** (December 25). The day before the answer was no, "so the machine code stays the
+same". But it stays the same either way: [the trial](#the-trial) moves them, and all four one-file builds have today's
+code.
 
 | | Uses against the order inside an area | Functions that change their file |
 | --- | ---: | ---: |
-| Every definition stays where it is | 223 | 0 |
-| What stands in headers moves between them, as decided | 157 | 0 |
-| **Functions move too: recommended, and what this document describes** | **17** | **285 of 4,302** |
+| Every definition stays where it is | 243 | 0 |
+| What stands in headers moves between them | 174 | 0 |
+| **Functions move too** | **18** | **299 of 4,507** |
 
-- **For it:** lexer, interner, preprocessor and lowering then stand in one order. Each can be read, tested and changed
-  with only what comes before it.
-- **Against it:** an open branch that changes one of these functions doesn't merge by itself in the step that moves it.
-  The tool that moves files learns to move definitions, and such a branch runs it on itself, as for Mod 2.
-- **If the answer stays no,** the `moves` lines of `.c` files leave the table, and the list gets 157 lines. `type`,
-  `numeral`, `scan` and `object` are then headers without a `.c` file, and what is cut out of a `.c` file stays there:
-  `preamble`, `trace`, `opt`, `arena`, `exit_helper`, `converted`, `sha256` and `file`.
+**Three conditions** hold for each step that moves definitions, Mod 3, 4 and 5. They are part of its "done":
 
-**One rule is mine:** the list of circles may only get shorter, as decided. A new use *between* areas, a hook, is
-allowed if it gets a line, because C++ and the reader that `-O0` and the optimizer share
-([#6089](https://github.com/buster14a/buster/issues/6089)) will need more of them.
+1. **The shipped programs keep their exact machine code,** by `same-code --strict`.
+2. **Each module that has code has a test of its own.** It is linked with only the modules that this one may use. The
+   circles and hooks of its lines get a stand-in in the test. So the test shows that the module stands alone, which a
+   build of the whole program can't.
+3. **The tool that moves definitions also converts an open branch,** one that has changed a definition that moves among
+   them. The tool's tests make such a change before the move and after it, and both ways have to give the same tree. A
+   change that can't be carried over stops the tool, with the place.
+
+**Circles and hooks:** a circle may only go. A hook may come, with a line and a reason of its own, but only where the
+table lets hooks lead: [the rules](#uses-against-the-order).
 
 ## The rules
 
@@ -55,7 +56,7 @@ allowed if it gets a line, because C++ and the reader that `-O0` and the optimiz
 - **A field, a constant or an enumerator goes with its type,** except for the fields of the structures that all share.
   These have [owners](#the-shared-state).
 - **A header that only points to a structure declares its name** (`typedef struct WfHdrRecorder WfHdrRecorder;`). The
-  owner defines it. So 62 of the 111 structures in today's `c_wavefront_base.h` leave the shared header, and 37 of them
+  owner defines it. So 63 of the 113 structures in today's `c_wavefront_base.h` leave the shared header, and 37 of them
   are private to their module.
 - **What a header of the compiler calls in the optimizer or in C++ stands in a header of hooks:** `opt/capture_hooks.h`
   and `cxx/text_hooks.h`. `capture.h` and `text.h` themselves come after the compiler's headers. The compiler's `.c`
@@ -154,8 +155,10 @@ Today's files begin with `c_wavefront_`, but for `c_wavefront.c`.
 
 | Module | Is for | Today | Then, in `compiler/` |
 | --- | --- | --- | --- |
+| `number` | The arithmetic of floating constants, the same on every host | `number.{h,c}`, part of `constant.c` | `number.{h,c}` |
 | `engine` | `WfEngine`, the tile, C's token kinds, failures, counters | `base.h`, part of `c_wavefront.c` | `engine.{h,c}` |
-| `type` | C's types: the type word, structures, arrays, signatures | parts of `base.h` and `c_wavefront.c` | `type.{h,c}` |
+| `integer` | One operation on two integers of a size and a sign | `integer.c` | `integer.{h,c}` |
+| `type` | C's types: the type word, structures, arrays, signatures, and what the target says of them | `type.c`, `target.h`, parts of `base.h`, `constant.c`, `c17_cold.c`, `lower.c` and `c_wavefront.c` | `type.{h,c}`, `type_target.h` |
 | `predefs` | The predefined macros, made ready (generated) | `predefs_baked.h` | `predefs.{h,c}` |
 | `numeral` | Numbers as they are written, and their pools | parts of `lex.c` and `base.h` | `numeral.{h,c}` |
 | `scan` | Finds words, literals, comments and line ends in source bytes | parts of `lex.c`, `lower.c` and `base.h` | `scan.{h,c}` |
@@ -164,6 +167,7 @@ Today's files begin with `c_wavefront_`, but for `c_wavefront.c`.
 | `encode` | Micro-operations to machine code | `encode.c`, part of `base.h` | `encode.{h,c}` |
 | `pp` | The preprocessor | `pp.c`, parts of `intern.c` and `base.h` | `pp.{h,c}` |
 | `lex` | Source bytes to tokens | `lex.c` | `lex.{h,c}` |
+| `constant` | Constant values, what is known of them, and the operations on them | `constant.c` | `constant.{h,c}` |
 | `lower` | Tokens to micro-operations | `lower.c`, `c17_cold.c`, `always_inline.c`, `decl_phrase.c`, `token_pairs.c`, `walk_expr.c`, `walk_body.c`, part of `base.h` | `lower.{h,c}`, `lower_c17.c`, and the others with `lower_` in front |
 | `unit` | Compiles one file, stage by stage | `c_wavefront.c` | `unit.{h,c}` |
 | `preamble` | Compiles many files, and keeps what their beginnings share | part of `c_wavefront.c` | `preamble.{h,c}` |
@@ -215,13 +219,31 @@ Today's files are in `tools/wavefront/`, the linker's two in `src/buster/compile
 
 **A new module gets a line at its place in the order.** Open work brings these:
 
-| Module | Place | From |
+| What | Place | From |
 | --- | --- | --- |
-| `number`, the arithmetic of floating constants | before `engine` | [#6398](https://github.com/buster14a/buster/pull/6398) |
-| `target`, the target's constants | before `engine` | [#6202](https://github.com/buster14a/buster/issues/6202), whose type table goes into `type` |
+| The rules about C's types | in `type`, but for those that need more of the lowering than a structure's body | [#6409](https://github.com/buster14a/buster/pull/6409) |
+| The other hosts' vectors | in `isa` | [#6407](https://github.com/buster14a/buster/pull/6407) |
 | C++'s and Rust's meaning of programs | an area of its own after the compiler's | [#6135](https://github.com/buster14a/buster/issues/6135) |
 | `icf` and `gdb_index` | after `gc` and after `debug` | [the linker suite](linker-suite.md#later-steps) |
 | `wire`, what the daemon and its clients send | before `daemon` | [#6391](https://github.com/buster14a/buster/pull/6391) |
+
+The target's constants, `target.h`, go with `type`, since they name its functions. [Target 2](targets.md) gives the
+target's description a place of its own.
+
+**The table was tried on the open work.** On December 24 each of the 25 other open pull requests was merged into this
+one, and the check run:
+
+- **15 need no line.** Host 1's is among them, with 2,662 new lines in `host_isa.h`.
+- **Seven need one to three lines,** for a new file, for a new function in a file that several modules share, or for a
+  hook.
+- **#6398 and #6409** need more. #6357, which deletes `enc_wide`, conflicts with `main` itself and wasn't tried.
+
+**All nine but #6409 have merged since,** and two that opened later: #6424, the types' first slice about constants, and
+#6417, with 1,200 new lines in the lexer and the preprocessor. Their lines are in the table: three modules more
+(`number`, `integer`, `constant`), a place for ten new names, and one circle. The size of a pointer's target can need a
+structure whose body nobody has read yet, and `lower` has the reader.
+
+Mod 2 moves the first file only when the check passes on the `main` of that day.
 
 ## The shared state
 
@@ -231,17 +253,17 @@ some module uses:
 
 | Owner | Fields | What they are | Modules that write them besides, with how many | Modules that only read some |
 | --- | ---: | --- | --- | --- |
-| `engine` | 110 | The source text, the tile, the failure, the command line, counters, and what is kept for the preamble pool | unit 77, preamble 31, pp 24, cli 22, lower 15, entry 10, intern 8, lex 8, b1 6, cxx_text 5, encode 4, type 3, object 3, trace 3, codegen 3, capture 2, opt 2, cxx_tape 2, numeral 1, cxx_names 1, cxx_index 1 | scan, cxx_print, opt_cli |
-| `type` | 30 | Tables of structures, members, arrays and signatures, and the numbers of long type extras | unit 23, lower 21, preamble 20 | trace, capture, b1 |
-| `numeral` | 13 | The pools of integers and floating values | unit 12, intern 10, pp 10, preamble 9, scan 5 | lower, trace, capture, b1, cxx_print |
+| `engine` | 116 | The source text, the tile, the failure, the command line, counters, and what is kept for the preamble pool | unit 79, preamble 33, pp 24, lower 22, cli 22, entry 10, b1 7, intern 6, lex 6, cxx_text 5, encode 4, type 3, object 3, trace 3, codegen 3, capture 2, opt 2, cxx_tape 2, numeral 1, cxx_names 1, cxx_index 1 | scan, cxx_print, opt_cli |
+| `type` | 30 | Tables of structures, members, arrays and signatures, and the numbers of long type extras | unit 23, lower 21, preamble 20 | constant, trace, capture, b1 |
+| `numeral` | 13 | The pools of integers and floating values | unit 12, intern 10, pp 10, preamble 10, scan 5 | constant, lower, trace, capture, b1, cxx_print |
 | `intern` | 53 | The tables that find a name, and by its number its spelling, binding, tag, visibility and assembler name | unit 51, preamble 21, pp 13, lower 13, capture 4, b1 1, codegen 1 | object, trace, opt, cxx_tape, cxx_index, cxx_print |
 | `object` | 73 | Section contents, symbols, relocations, aliases and start functions | unit 59, lower 41, preamble 33, codegen 27, encode 13, b1 9, lex 1, entry 1 | capture, opt, cli |
 | `encode` | 12 | Micro-operations, labels and jumps to patch | unit 9, lower 6, preamble 6, codegen 2 | trace, capture |
 | `pp` | 143 | Macros, conditions, included files, and what is replayed of a header | unit 116, preamble 57, lex 7, cxx_text 6 | lower, cxx_tape, cli |
 | `lex` | 12 | Raw literals, and where a skipped group stands | unit 9, preamble 4, entry 1 | lower |
-| `lower` | 156 | Expressions, statements, the function at hand, initializers, and bodies that wait | unit 81, preamble 66, b1 28, capture 12, codegen 2, opt 1 |  |
+| `lower` | 157 | Expressions, statements, the function at hand, initializers, and bodies that wait | unit 81, preamble 66, b1 28, capture 12, codegen 2, opt 1 |  |
 
-- **`unit` writes 437 of them,** because it sets them up and clears them for the next file. **`preamble`** saves and
+- **`unit` writes 439 of them,** because it sets them up and clears them for the next file. **`preamble`** saves and
   restores many.
 - **"Writes" includes handing out an address or a pointer** through which the receiver can write.
   `modules state WfEngine` prints writers and readers of each field.
@@ -259,51 +281,82 @@ The other shared structures:
 
 ## Uses against the order
 
-**The 17 circles:**
+**A circle** is inside an area. The list may only get shorter, and none may spread to another program.
 
-| User | Uses | Why, and when it goes |
-| --- | --- | --- |
-| `resolve` | `daemon_cache_map` of `daemon` | A daemon keeps mapped inputs, and `resolve` asks it for one. `resolve` could be handed the function instead |
-| `intern` | `wf_id_needs_dyn_line` of `pp` | Whether a word is `__LINE__`, or a macro with it, which the tables of words keep |
-| `object` | `wf_flush_and_patch_tile` of `encode` | The last code has to be out before the object is written |
-| `capture` | `wf_opt_forget_function_cold` of `codegen` | A function's name got another meaning, and `codegen` keeps what a call needs |
-| `engine`, `encode`, `lower`, `unit` | 13 uses of `trace`'s functions, in `buster-wf` alone | They go with that program |
+**A hook** leads from one area to another. The table's line `hooks` says where that may be:
 
-**The 188 hooks,** by user and owner:
+- **Only the compiler has hooks,** into the optimizer, C++ and the state of both.
+- **The base can never have one,** and no other area has any today.
+- **A new hook needs a reason that is new.** The check lists it, so a review sees it. To put it under a reason that is
+  there already is refused.
+- **A new direction between areas that exist is refused.** That changes the design, so it is the owner's decision. A new
+  area, such as Rust's, comes with its own.
+
+**The 18 circles** and why they are there:
+
+| User | Uses | Reason | When it goes |
+| --- | --- | --- | --- |
+| `resolve` | `daemon_cache_map` of `daemon` | A daemon keeps the inputs of earlier links mapped, and the reader asks it for one | `resolve` could be handed the function instead |
+| `type` | `wf_ensure_struct_parsed` of `lower` | A structure's body is read when somebody first needs its size, and `lower` has the reader | `type` could be handed the reader |
+| `intern` | `wf_id_needs_dyn_line` of `pp` | The tables of words keep whether a word is `__LINE__` or a macro with it | |
+| `object` | `wf_flush_and_patch_tile` of `encode` | The last code has to be out before the object is written | |
+| `capture` | `wf_opt_forget_function_cold` of `codegen` | `codegen` keeps what a call needs to know of a function, which goes when its name gets another meaning | |
+| `engine`, `encode`, `lower`, `unit` | 13 of `trace`'s functions, in `buster-wf` alone | It records what the engine does, in the place where it happens | With that program |
+
+**The 189 hooks** by reason:
+
+| Reason | From | To | Hooks |
+| --- | --- | --- | ---: |
+| The engine holds the unit's state of the optimizer and of C++ | `engine` | `opt_state`, `cxx_state` | 2 |
+| The optimizer's options also decide what the preprocessor defines, how `-O0`'s code uses the CPU, and which units may share a preamble | `pp`, `lower`, `unit`, `preamble` | `opt_isa`, `opt_state` | 17 |
+| The optimizer begins and ends with the unit | `unit` | `capture`, `opt` | 5 |
+| The optimizer defines macros of its own, and a `#pragma STDC` goes into the captured tokens | `pp` | `capture` | 2 |
+| A name can get another meaning after a function that uses it has been captured | `intern`, `lower` | `capture` | 6 |
+| `lower` captures each function's tokens, names and types as it reads them | `lower` | `opt_state`, `capture` | 47 |
+| The walk over expressions and statements is one text, and in `buster-opt` it also makes B1's functions | `lower` | `b1` | 56 |
+| `-O0`'s lowering also runs for its checks alone, and B1 knows builtins that it doesn't | `lower` | `codegen` | 1 |
+| C's and C++'s tokens are numbered in one list | `engine`, `pp` | `cxx_token` | 3 |
+| C++ has suffixes of literals, a prefix and a digraph that C doesn't have | `scan`, `pp`, `lex` | `cxx_token`, `cxx_text` | 6 |
+| C++'s keywords have the first numbers of all names, and long names have a table of their own | `intern`, `unit` | `cxx_words`, `cxx_text` | 6 |
+| The tape takes a tile's tokens in runs, each with its place in the text | `intern`, `pp`, `lex` | `cxx_state`, `cxx_text` | 14 |
+| Raw strings and digit separators are rewritten in the text, before C's stages read it | `pp`, `unit` | `cxx_text` | 5 |
+| C++'s conditions have words, numbers and queries of their own, and its macros and directories are clang's and libstdc++'s | `pp`, `unit` | `cxx_state`, `cxx_text` | 17 |
+| C++ keeps the tokens of the whole unit, which it takes tile by tile | `unit` | `cxx_tape` | 2 |
+
+**By user and owner:**
 
 | User | The optimizer's state | The optimizer | C++'s state | C++ |
 | --- | --- | --- | --- | --- |
 | `engine` | opt_state 1 | | cxx_token 1, cxx_state 1 | |
 | `scan` | | | cxx_token 1 | cxx_text 2 |
 | `intern` | | capture 3 | cxx_words 1, cxx_state 1 | cxx_text 6 |
-| `pp` | opt_state 2 | capture 2 | cxx_token 1, cxx_state 5 | cxx_text 21 |
+| `pp` | opt_state 2 | capture 2 | cxx_token 2, cxx_state 5 | cxx_text 21 |
 | `lex` | | | cxx_state 2 | cxx_text 5 |
-| `lower` | opt_isa 2, opt_state 12 | capture 41, b1 55, codegen 1 | | |
+| `lower` | opt_isa 2, opt_state 12 | capture 40, b1 56, codegen 1 | | |
 | `unit` | opt_state 6 | capture 3, opt 2 | | cxx_text 4, cxx_tape 2 |
 | `preamble` | opt_state 5 | | | |
 
-Nearly all of `lower`'s 55 uses of `b1` are in the walk over expressions and statements that both paths share: the text
-is `lower`'s, and in `buster-opt` it also makes B1's functions.
-
 ## What moves
 
-1,026 of 8,523 definitions with a name: 285 functions, 229 inline functions, 352 macros, 119 types and 41 tables. The
+1,068 of 8,912 definitions with a name: 299 functions, 248 inline functions, 357 macros, 122 types and 42 tables. The
 rest keep their file, under its new name.
 
 | From | To |
 | --- | --- |
-| `c_wavefront_base.h` | `type` 137, `pp` 126, `lower` 91, `intern` 52, `object` 23, `encode` 16, `preamble` 14, `trace` 11, `numeral` 10, `unit` 10, `scan` 7, `lex` 1 |
+| `c_wavefront_base.h` | `type` 145, `pp` 126, `lower` 91, `intern` 52, `object` 23, `encode` 16, `preamble` 14, `trace` 11, `unit` 10, `numeral` 7, `scan` 7, `lex` 1 |
 | `lane.c` | `arena` 126, `exit_helper` 50, `base` 1 |
-| `c_wavefront.c` | `preamble` 40, `trace` 28, `pp` 6, `type` 4, `object` 3, `lower` 3, `intern` 2, `engine` 1, `encode` 1 |
-| `c_wavefront_lex.c` | `scan` 57, `numeral` 27, `intern` 1, `pp` 1 |
-| `c_wavefront_encode.c` | `object` 83 |
+| `c_wavefront_lex.c` | `scan` 66, `numeral` 28, `pp` 7, `intern` 1 |
+| `c_wavefront.c` | `preamble` 41, `trace` 28, `pp` 6, `type` 4, `object` 3, `lower` 3, `intern` 2, `engine` 1, `encode` 1 |
+| `c_wavefront_encode.c` | `object` 86 |
 | `c_wavefront_intern.c` | `pp` 25, `unit` 1 |
 | `cxx.h` | `cxx_text` 16 |
+| `c_wavefront_constant.c` | `type` 9, `number` 5 |
 | `c_wavefront_opt.c` | `codegen` 8, `opt` 6 |
 | `c_wavefront_always_inline.c` | `engine` 11 |
-| `c_wavefront_lower.c` | `scan` 9 |
+| `c_wavefront_lower.c` | `scan` 9, `type` 1 |
 | `tools/performance/core.c` | `sha256` 7, `file` 1 |
 | `foreign_link.c` | `converted` 7 |
+| `c_wavefront_c17_cold.c` | `type` 2 |
 | `foreign_order.c` | `resolve` 1 |
 | `foreign_unwind_link.c` | `converted` 1 |
 | `c_wavefront_pp.c` | `engine` 1 |
@@ -321,10 +374,18 @@ rest keep their file, under its new name.
   every macro that fits the text's fixed part counts as used.
 
 **The user of a name is who wrote it.** What a macro or an inline function uses counts for the module that defines it,
-not for one that expands or calls it.
+not for one that expands or calls it. An assertion counts for the definition before it, or for a macro between the two
+that it names.
 
-**It fails** on a use against the order that has no line, on a line that nothing needs any more, and on a file that no
-line has. With the parent's table it also fails on a circle that wasn't there before.
+**It fails** on a use against the order that has no line, on a line that nothing needs any more, on a file that no line
+has, and on one that no program has. A line without a reason isn't read, and neither is a hook where none may lead.
+
+**With the parent's table it also fails** on a circle that is new or in one more program, on such a hook without a new
+reason, and on a new direction between areas that were there. Programs count by their names. One that the parent's table
+lacks may have the circles and hooks of those that its line `like` names, and without such a line none.
+
+**It refuses to check nothing:** a program, an option or a structure that there isn't, a table without programs, and a
+proof that found nothing to try for some kind of name.
 
 ```sh
 llvm=PATH                         # with include/clang-c and lib/libclang.so
@@ -333,7 +394,7 @@ build/modules check               # about 3 s
 build/modules check --before /tmp/parents-modules.txt
 build/modules offers buster-wf-cc # what each module offers, by name, with its users and programs
 build/modules state WfEngine      # each field with its owner, writers and readers
-build/modules circles             # the lines that the table has to have
+build/modules circles             # the circles and hooks behind their reasons, last those that lack a line
 build/modules --self-test tests/ci/modules
 ```
 
@@ -360,14 +421,14 @@ files.
 
 | Program | Files | Each compiles alone | Tests with the program made of modules | As one file: today's machine code |
 | --- | ---: | --- | --- | --- |
-| `buster-wf-cc` | 47 | yes | the objects, messages and exit status of 1,035 units are the same | yes, 1,308 functions and 1,488 other pieces |
-| `buster-wf-opt` | 62 | yes | the same at `-O2` and at `-O0` | yes, 1,954 functions and 2,192 other pieces |
-| `buster-wf-cxx` | 47 | yes | `wf_cxx_check` | yes, 535 functions and 2,324 other pieces |
-| `buster-ld` | 33 | yes | the suites of its clients and its daemon | yes, 429 functions and 977 other pieces |
-| `buster-wf` | 46 | yes | not run: a test program itself, which includes the engine | not compared |
+| `buster-wf-cc` | 54 | yes | 815 units give the same object, and 257 are refused by both, with the same messages. None differs | yes, 1,402 functions and 1,494 other pieces |
+| `buster-wf-opt` | 69 | yes | the same, at `-O2` and at `-O0` | yes, 2,079 functions and 2,202 other pieces |
+| `buster-wf-cxx` | 54 | yes | `wf_cxx_check`: its four groups have 0 failures | yes, 1,309 functions and 2,920 other pieces |
+| `buster-ld` | 33 | yes | the suites of its clients and its daemon: 2,094 checks, 0 failures | yes, 432 functions and 977 other pieces |
+| `buster-wf` | 53 | yes | not run: a test program itself, which includes the engine | not compared |
 
-The units are SQLite, its shell, Lua, c-testsuite, `tests/wavefront`, 400 files of musl and the main files of RAD's
-programs.
+The 1,072 units are SQLite, its shell, Lua, c-testsuite, `tests/wavefront`, 400 files of musl and the main files of
+RAD's programs. Most of what is refused are samples in `tests/wavefront` that have to be.
 
 **It also corrected [the recipe of the one-file build](structure.md#build).** Clang's pragma mustn't cover variables
 inside functions, or the program doesn't link. The document has the new form.
@@ -376,18 +437,20 @@ inside functions, or the program doesn't link. The document has the new form.
 
 | | Result |
 | --- | --- |
-| Forbidden uses, two of each kind for each module in each program | 1,541 planted, all found. No permitted one of 1,994 was refused |
+| Forbidden uses, two of each kind for each module in each program | 1,796 planted, all found. No permitted one of 2,186 was refused |
 | One use swapped for another, so that no count changes | 16, all found |
-| The oracle: a name is changed where it is defined, and clang's errors have to be at the uses | 990 names of all kinds in ten programs, no difference unexplained |
-| `--self-test` | 170 cases, among them names made with `##`, nested macros and `offsetof`. Two walks with a planted fault, which both proofs have to notice |
-| Faults planted in the tool itself | 79. The self-test finds all but one, which changes nothing |
+| The oracle: a name is changed where it is defined, and clang's errors have to be at the uses | 948 names of all kinds in ten programs, no difference unexplained |
+| `--self-test` | 270 cases, among them names made with `##`, nested macros, `offsetof`, a hook in each forbidden direction, one without a reason, a new one under an old reason, a circle that spreads to another program, and commands that would check nothing. Two walks with a planted fault, which both proofs have to notice |
+| Faults planted in the tool itself | 152. The self-test finds all but one, which changes nothing |
 
 ### Open
 
 - **The step's own pull requests** prove the same again, on the code of their day, and run the whole inventory.
 - **Speed is not timed.** The machine code is the same, and so is its order in the file.
 - **Build times are not measured** for the modules. Mod 4 and 5 compare them with their parents.
-- **The trial's script** is no tool of this repository. Mod 3 to 5 need one that moves definitions, written in C.
+- **The trial's script** is no tool of this repository. Mod 3 to 5 need one that moves definitions, written in C, and
+  that converts branches.
+- **No module has a test of its own yet.** In the trial each compiles alone, but it is only linked with all others.
 
 ## Evidence
 
