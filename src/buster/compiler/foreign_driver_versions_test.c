@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+//
+// Names with versions in the objects (.symver, #6408): what a reference to a name, or to a version of it, binds to and which
+// member of an archive it loads, which versions a library exports under a script, and data copied from a library that has
+// two versions of it. A part of foreign_driver_test.c, which includes this file.
+//
+// What each case expects is what GNU ld 2.42 does. lld 23 agrees, but refuses a reference to the default version's name@VERSION
+// where only name@@VERSION is defined. mold 3.0 does too, and imports a name's version that nothing defines as the bare name.
+
+// The programs and libraries have no libc: the reference's object has use(), and another starts with it, whose result is the
+// status.
+static const char foreign_versions_start_text[] =
+    ".text\n.globl _start\n.type _start,@function\n_start:\nxor %ebp, %ebp\ncall use@PLT\nmov %eax, %edi\nmov $60, %eax\nsyscall\n.section .note.GNU-stack,\"\",@progbits\n";
+
+// Each definition of f by a letter, which returns its own number.
+static const struct
+{
+    char letter;
+    const char* text;
+} foreign_versions_definitions[] = {
+    { '1', "int old(void) { return 11; }\n__asm__(\".symver old,f@V1\");\n" },
+    { '2', "int new(void) { return 12; }\n__asm__(\".symver new,f@@V2\");\n" },
+    { 'w', "__attribute__((weak)) int new(void) { return 13; }\n__asm__(\".symver new,f@@V2\");\n" },
+    { 'p', "int f(void) { return 14; }\n" },
+    // The plain f stays in the object beside its hidden version.
+    { 't', "int f(void) { return 15; }\n__asm__(\".symver f,f@V1\");\n" },
+};
+
+typedef struct ForeignVersionsFiles ForeignVersionsFiles;
+struct ForeignVersionsFiles
+{
+    ForeignTestPath objects[BUSTER_ARRAY_LENGTH(foreign_versions_definitions)];
+    // One of each object, and one of the first two.
+    ForeignTestPath archives[BUSTER_ARRAY_LENGTH(foreign_versions_definitions)];
+    ForeignTestPath both;
+    ForeignTestPath start;
+    ForeignTestPath script;
+};
+
+static bool foreign_versions_make(ForeignTestTally* tally, const char* directory, ForeignVersionsFiles* files, Arena* arena)
+{
+    static const char* const flags[] = { "-O1", "-fPIC" };
+    ForeignTestPath source;
+    bool ready = true;
+    for (uint32_t d = 0; d < BUSTER_ARRAY_LENGTH(foreign_versions_definitions); d += 1)
+    {
+        snprintf(source, sizeof(source), "%s/fversions_%u.c", directory, d);
+        snprintf(files->objects[d], sizeof(files->objects[d]), "%s/fversions_%u.o", directory, d);
+        snprintf(files->archives[d], sizeof(files->archives[d]), "%s/libfversions_%u.a", directory, d);
+        ready = foreign_driver_test_compile_c(tally, "compile a definition at a version", source, files->objects[d], foreign_versions_definitions[d].text, flags, BUSTER_ARRAY_LENGTH(flags)) &&
+                foreign_test_write_archive(files->archives[d], (char*[]){ files->objects[d] }, 1, false, arena) && ready;
+    }
+    snprintf(files->both, sizeof(files->both), "%s/libfversions_both.a", directory);
+    ready = ready && foreign_test_write_archive(files->both, (char*[]){ files->objects[0], files->objects[1] }, 2, false, arena);
+    snprintf(source, sizeof(source), "%s/fversions_start.s", directory);
+    snprintf(files->start, sizeof(files->start), "%s/fversions_start.o", directory);
+    ready = foreign_driver_test_compile_c(tally, "assemble a start", source, files->start, foreign_versions_start_text, 0, 0) && ready;
+    snprintf(files->script, sizeof(files->script), "%s/fversions.map", directory);
+    return ready;
+}
+
+// The files that `names` stands for, as "1 a2 b": a definition's object, its archive, or the archive of the first two.
+static uint32_t foreign_versions_inputs(ForeignVersionsFiles* files, const char* names, char** inputs)
+{
+    uint32_t count = 0;
+    for (const char* at = names; *at != 0; at += *at == ' ' ? 1 : 0)
+    {
+        const bool archived = *at == 'a';
+        at += archived ? 1 : 0;
+        char* input = files->both;
+        for (uint32_t d = 0; d < BUSTER_ARRAY_LENGTH(foreign_versions_definitions); d += 1)
+        {
+            input = foreign_versions_definitions[d].letter == *at ? (archived ? files->archives[d] : files->objects[d]) : input;
+        }
+        inputs[count] = input;
+        count += 1;
+        at += 1;
+    }
+    return count;
+}
+
+static void foreign_driver_test_version_binding(ForeignTestTally* tally, const char* directory, ForeignVersionsFiles* files, String8 interpreter, Arena* arena)
+{
+    static const struct
+    {
+        const char* reference;
+        const char* definitions;
+        // The program's status, or 0 where it is refused for the reference.
+        int program;
+        // The same of a program that calls a library with both, or -1 where the library links, but no program with it, as it
+        // leaves f undefined; and the library's exports. A weak one the loader binds to the only version that there is.
+        int library;
+        const char* exports;
+    } cases[] = {
+        { "f", "1", 0, -1, "f@V1 " },
+        { "weak f", "1", 9, 11, "f@V1 " },
+        { "f@V1", "1", 11, 11, "f@V1 " },
+        { "f@V1", "1 2", 11, 11, "f@V1 f@@V2 " },
+        { "f@V1", "2 1", 11, 11, "f@V1 f@@V2 " },
+        { "f", "1 2", 12, 12, "f@@V2 f@V1 " },
+        { "f@V2", "1 2", 12, 12, "f@@V2 f@V1 " },
+        { "weak f@V2", "2", 12, 12, "f@@V2 " },
+        { "f@V2", "w", 13, 13, "f@@V2 " },
+        { "f@V3", "1 2", 0, 0, 0 },
+        { "weak f@V3", "1 2", 9, 0, 0 },
+        { "f@V1", "p", 0, 0, 0 },
+        // Another object's strong definition of the name isn't the version that the weak one overridden by it had.
+        { "f@V2", "p w", 0, 0, 0 },
+        // The name that .symver leaves beside its hidden version is that one.
+        { "f", "t", 15, 15, "f@V1 " },
+        { "f@V1", "t", 15, 15, "f@V1 " },
+        // Archives: which members load.
+        { "f", "a1", 0, -1, "" },
+        { "f", "a2", 12, 12, "f@@V2 " },
+        { "f@V1", "a1", 11, 11, "f@V1 " },
+        { "f@V1", "a2", 0, 0, 0 },
+        { "f@V2", "a1", 0, 0, 0 },
+        { "f@V2", "a2", 12, 12, "f@@V2 " },
+        { "f@V1", "b", 11, 11, "f@V1 " },
+        { "f@V2", "b", 12, 12, "f@@V2 " },
+        { "f@V2", "2 a2", 12, 12, "f@@V2 " },
+        { "weak f", "a2", 9, 9, "" },
+    };
+    static const char script[] = "V1 { }; V2 { } V1;\n";
+    static const char* const flags[] = { "-O1", "-fPIC" };
+    static const char* const lanes[] = { "--lanes=1", "--lanes=3" };
+    bool ready = foreign_test_write(files->script, script, sizeof(script) - 1);
+    for (uint32_t c = 0; ready && c < BUSTER_ARRAY_LENGTH(cases); c += 1)
+    {
+        const bool weak = strncmp(cases[c].reference, "weak ", 5) == 0;
+        const char* name = cases[c].reference + (weak ? 5 : 0);
+        const bool versioned = strchr(name, '@') != 0;
+        const char* called = versioned ? "g" : "f";
+        char text[256];
+        snprintf(text, sizeof(text), "%sint %s(void);\n%s%s%sint use(void) { return %s%s%s(); }\n", weak ? "__attribute__((weak)) " : "", called, versioned ? "__asm__(\".symver g," : "",
+                 versioned ? name : "", versioned ? "\");\n" : "", weak ? called : "", weak ? " == 0 ? 9 : " : "", called);
+        ForeignTestPath source;
+        ForeignTestPath object;
+        snprintf(source, sizeof(source), "%s/fversions_reference_%u.c", directory, c);
+        snprintf(object, sizeof(object), "%s/fversions_reference_%u.o", directory, c);
+        ready = foreign_driver_test_compile_c(tally, "compile a reference to a version", source, object, text, flags, BUSTER_ARRAY_LENGTH(flags));
+        for (uint32_t run = 0; ready && run < 4; run += 1)
+        {
+            const bool shared = run >= 2;
+            char detail[256];
+            snprintf(detail, sizeof(detail), "%s with %s, %s, %s", cases[c].reference, cases[c].definitions, shared ? "a library" : "a program", lanes[run & 1]);
+            char* inputs[12] = { (char*)lanes[run & 1], shared ? (char*)"--version-script" : files->start, shared ? files->script : object };
+            uint32_t count = 3;
+            if (shared)
+            {
+                inputs[count] = object;
+                count += 1;
+            }
+            count += foreign_versions_inputs(files, cases[c].definitions, inputs + count);
+            const int expected = shared ? cases[c].library : cases[c].program;
+            if (expected == 0)
+            {
+                char message[64];
+                snprintf(message, sizeof(message), "undefined symbol: %s in ", name);
+                inputs[count] = (char*)"-shared";
+                const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "versions_refused", inputs, count + (shared ? 1 : 0), arena);
+                foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, message), "a reference to a version that isn't defined is refused by its name", detail);
+            }
+            else if (!shared)
+            {
+                foreign_driver_test_invoke(tally, directory, "versions_program", "-o", inputs, count, true, expected, arena);
+            }
+            else
+            {
+                static const char* const names[] = { "f" };
+                ForeignTestPath library;
+                snprintf(library, sizeof(library), "%s/libfversions_%u_%u.so", directory, c, run);
+                const bool linked = foreign_driver_test_link_shared(tally, directory, "versions_library", library, inputs, count);
+                char exports[256];
+                foreign_driver_test_exports(linked ? foreign_test_read(arena, library) : (String8){ 0 }, names, BUSTER_ARRAY_LENGTH(names), false, exports, sizeof(exports));
+                char what[640];
+                snprintf(what, sizeof(what), "%s: %s, expected %s", detail, exports, cases[c].exports);
+                foreign_test_expect(tally, strcmp(exports, cases[c].exports) == 0, "a library exports each version of its definitions", what);
+                char* program[] = { (char*)"-pie", (char*)"-dynamic-linker", interpreter.pointer, files->start, library };
+                if (linked && expected > 0)
+                {
+                    foreign_driver_test_invoke(tally, directory, "versions_caller", "-o", program, BUSTER_ARRAY_LENGTH(program), true, expected, arena);
+                }
+            }
+        }
+    }
+}
+
+// Which versions a script lets a library export: a definition with a version is governed by the patterns of its own node.
+static void foreign_driver_test_version_nodes(ForeignTestTally* tally, const char* directory, ForeignVersionsFiles* files, Arena* arena)
+{
+    static const struct
+    {
+        const char* script;
+        const char* definitions;
+        const char* exports;
+    } cases[] = {
+        { "V1 { local: *; }; V2 { } V1;", "1 2", "f@@V2 " },
+        { "V1 { }; V2 { local: *; } V1;", "1 2", "f@V1 " },
+        { "V1 { global: f; local: *; }; V2 { } V1;", "1 2", "f@V1 f@@V2 " },
+        { "V1 { local: *; }; V2 { global: f; } V1;", "1 2", "f@@V2 " },
+        { "V1 { local: f; }; V2 { } V1;", "1 2", "f@@V2 " },
+        { "V1 { }; V2 { local: f; } V1;", "1 2", "f@V1 " },
+        { "V1 { global: f; }; V2 { global: f; } V1;", "w", "f@@V2 " },
+        { "V1 { global: f; }; V2 { global: f; } V1;", "1 w", "f@V1 f@@V2 " },
+        { "V1 { }; V2 { } V1;", "t", "f@V1 " },
+        { "V1 { global: f; local: *; }; V2 { } V1;", "t", "f@V1 " },
+        { "V1 { local: *; }; V2 { } V1;", "t", "" },
+        // The script can't give a version that a definition has to the plain one, too.
+        { "V1 { global: f; }; V2 { } V1;", "p 1", "f@V1 " },
+    };
+    static const char* const lanes[] = { "--lanes=1", "--lanes=3" };
+    static const char* const names[] = { "f" };
+    for (uint32_t run = 0; run < 2 * BUSTER_ARRAY_LENGTH(cases); run += 1)
+    {
+        const uint32_t c = run / 2;
+        ForeignTestPath library;
+        snprintf(library, sizeof(library), "%s/libfversions_node_%u.so", directory, run);
+        char* inputs[8] = { (char*)lanes[run & 1], (char*)"--version-script", files->script };
+        const uint32_t count = 3 + foreign_versions_inputs(files, cases[c].definitions, inputs + 3);
+        const bool linked = foreign_test_write(files->script, cases[c].script, strlen(cases[c].script)) && foreign_driver_test_link_shared(tally, directory, "versions_node", library, inputs, count);
+        char exports[256];
+        foreign_driver_test_exports(linked ? foreign_test_read(arena, library) : (String8){ 0 }, names, BUSTER_ARRAY_LENGTH(names), false, exports, sizeof(exports));
+        char detail[640];
+        snprintf(detail, sizeof(detail), "%s with %s, %s: %s, expected %s", cases[c].script, cases[c].definitions, lanes[run & 1], exports, cases[c].exports);
+        foreign_test_expect(tally, linked && strcmp(exports, cases[c].exports) == 0, "a definition's version is exported as its own node says", detail);
+    }
+}
+
+// Data of a library that a program at a fixed address reads at both of its versions, by name and by version: each one is
+// copied once, and the library writes to the copies. A function at two versions beside it.
+static void foreign_driver_test_version_copies(ForeignTestTally* tally, const char* directory, ForeignVersionsFiles* files, String8 interpreter, Arena* arena)
+{
+    static const char script[] = "V1 { global: v; h; set; }; V2 { global: v; h; } V1;\n";
+    static const char library_text[] =
+        "int one[4] = { 1 };\nint two[8] = { 2 };\n__asm__(\".symver one,v@V1\\n.symver two,v@@V2\");\nint h1(void) { return 1; }\nint h2(void) { return 2; }\n"
+        "__asm__(\".symver h1,h@V1\\n.symver h2,h@@V2\");\nvoid set(void) { one[0] = 3; two[0] = 4; }\n";
+    // 3 * 10 + 4 + (4 == 4) * 4 + 1 * 2 + 2, or 42.
+    static const char program_text[] =
+        "void set(void);\nextern int v[];\nextern int old[];\nextern int new[];\nint h(void);\nint oldh(void);\nint newh(void);\n"
+        "__asm__(\".symver old,v@V1\\n.symver new,v@V2\\n.symver oldh,h@V1\\n.symver newh,h@V2\");\n"
+        "int use(void) { set(); return old[0] * 10 + v[0] + (v[0] == new[0]) * 4 + oldh() * 2 + (h() == newh()) * h(); }\n";
+    static const char* const library_flags[] = { "-O1", "-fPIC" };
+    static const char* const program_flags[] = { "-O1", "-fno-pic", "-fno-pie", "-mcmodel=small" };
+    ForeignTestPath sources[2];
+    ForeignTestPath objects[2];
+    ForeignTestPath library;
+    for (uint32_t i = 0; i < 2; i += 1)
+    {
+        snprintf(sources[i], sizeof(sources[i]), "%s/fversions_copy_%u.c", directory, i);
+        snprintf(objects[i], sizeof(objects[i]), "%s/fversions_copy_%u.o", directory, i);
+    }
+    snprintf(library, sizeof(library), "%s/libfversions_copy.so", directory);
+    char* library_inputs[] = { (char*)"--version-script", files->script, objects[0] };
+    const bool ready = foreign_test_write(files->script, script, sizeof(script) - 1) &&
+                       foreign_driver_test_compile_c(tally, "compile data with two versions", sources[0], objects[0], library_text, library_flags, BUSTER_ARRAY_LENGTH(library_flags)) &&
+                       foreign_driver_test_compile_c(tally, "compile a program that reads both", sources[1], objects[1], program_text, program_flags, BUSTER_ARRAY_LENGTH(program_flags)) &&
+                       foreign_driver_test_link_shared(tally, directory, "versions_copy_library", library, library_inputs, BUSTER_ARRAY_LENGTH(library_inputs));
+    static const char* const options[] = { "--lanes=1", "--lanes=3", "--gc-sections" };
+    for (uint32_t o = 0; ready && o < BUSTER_ARRAY_LENGTH(options); o += 1)
+    {
+        char* inputs[] = { (char*)"-no-pie", (char*)"-dynamic-linker", interpreter.pointer, (char*)options[o], files->start, objects[1], library };
+        foreign_driver_test_invoke(tally, directory, "versions_copy", "-o", inputs, BUSTER_ARRAY_LENGTH(inputs), true, 42, arena);
+    }
+}
+
+static void foreign_driver_test_versions(ForeignTestTally* tally, const char* directory, String8 interpreter, Arena* arena)
+{
+    static ForeignVersionsFiles files;
+    if (foreign_versions_make(tally, directory, &files, arena))
+    {
+        foreign_driver_test_version_binding(tally, directory, &files, interpreter, arena);
+        foreign_driver_test_version_nodes(tally, directory, &files, arena);
+        foreign_driver_test_version_copies(tally, directory, &files, interpreter, arena);
+    }
+}

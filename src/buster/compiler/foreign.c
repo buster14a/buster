@@ -795,8 +795,8 @@ struct ForeignNames
 #define BUSTER_FOREIGN_NAME_REGULAR_WEAK_REFERENCED 0x08
 // A reference whose symbol is STT_TLS (#5037): the conversion's TLS-mismatch refusal reads it.
 #define BUSTER_FOREIGN_NAME_TLS_REFERENCED 0x10
-// The name's only strong definitions are versioned .symver aliases (#5554): its canonical base symbol is not
-// exported; the aliases are.
+// The name's winning definition has a version, and no strong one is plain (.symver, #5554): its canonical base symbol is
+// not exported; the aliases are.
 #define BUSTER_FOREIGN_NAME_VERSIONED_ONLY 0x20
 // A regular object refers to the name with a type other than STT_TLS (foreign_link_tls_referrer finds which).
 #define BUSTER_FOREIGN_NAME_PLAIN_REFERENCED 0x40
@@ -8808,13 +8808,16 @@ __attribute__((cold, noinline)) static void foreign_bind_defaults(const Foreign*
             {
                 const uint32_t base = foreign_base_length(definition->name, definition->length, definition->hash);
                 const uint32_t bare = foreign_table_find(table, definition->name, base, link_hash(definition->name, base));
+                // A weak one that another object's strong definition of the name overrides isn't what the name stands for.
+                const bool weak = ELF64_ST_BIND(round->symbols.info[definition->symbol - round->first_symbol]) != STB_GLOBAL;
+                const bool overridden = weak && bare != UINT32_MAX && (table->entries[bare].flags & BUSTER_FOREIGN_ENTRY_STRONG_DEFINED) != 0;
                 if (bound == 0)
                 {
                     bound = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, table->count);
                     ready = bound != 0;
                     memset(bound, 0, ready ? (uint64_t)table->count * sizeof(uint32_t) : 0);
                 }
-                if (ready && bare != UINT32_MAX)
+                if (ready && bare != UINT32_MAX && !overridden)
                 {
                     bound[e] = bare + 1;
                 }
@@ -9041,6 +9044,7 @@ static void foreign_winners(Foreign* foreign, ForeignLane* lane)
                 uint32_t library = 0;
                 uint32_t winner_object = 0;
                 uint32_t winner_section = 0;
+                bool versioned = (winner->strong_count & BUSTER_FOREIGN_STRONG_VERSIONED) != 0;
                 uint64_t winner_value = 0;
                 uint64_t winner_size = 0;
                 uint8_t winner_info = 0;
@@ -9067,6 +9071,11 @@ static void foreign_winners(Foreign* foreign, ForeignLane* lane)
                     winner_size = raw.st_size;
                     winner_info = raw.st_info;
                     winner_other = raw.st_other;
+                    if (resolution == FOREIGN_RESOLUTION_WEAK && BUSTER_UNLIKELY((foreign->objects[winner_object].rare & BUSTER_FOREIGN_RARE_VERSIONED) != 0))
+                    {
+                        const ForeignRound* round = foreign_symbol_round(foreign, symbol);
+                        versioned = (round->symbols.other[symbol - round->first_symbol] & BUSTER_FOREIGN_OTHER_VERSIONED) != 0;
+                    }
                 }
                 else
                 {
@@ -9110,7 +9119,7 @@ static void foreign_winners(Foreign* foreign, ForeignLane* lane)
                 names->common_size[id] = cw != 0 ? cw->size : 0;
                 names->common_alignment[id] = cw != 0 ? cw->alignment : 0;
                 names->visibility[id] = foreign_rank_visibilities[entry->visibility];
-                names->flags[id] = (uint8_t)(wflags | ((winner->strong_count & BUSTER_FOREIGN_STRONG_VERSIONED) != 0 ? BUSTER_FOREIGN_NAME_VERSIONED_ONLY : 0));
+                names->flags[id] = (uint8_t)(wflags | (versioned ? BUSTER_FOREIGN_NAME_VERSIONED_ONLY : 0));
             }
         }
         if (scratch.arena != 0)

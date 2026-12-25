@@ -207,6 +207,21 @@ lld make of them, where the corpus test below compares it:
   imported function reached by address takes a canonical PLT stub, exported
   as an undefined symbol with the stub's value and size 0 and a `JUMP_SLOT`
   slot (#5553, #5555).
+- **Names with versions in the objects** (`.symver`, #6408): `f@V1`, a hidden
+  version, is a name of its own, in the resolution, in the archives and in
+  the output. Only a reference to `f@V1` binds to it or loads its member.
+  `f@@V2`, the default version, is the definition of `f` and of `f@V2`. A
+  strong reference to a version that no object or library on the line has is
+  refused, in a shared library too, as the loader couldn't be asked for it
+  without the library's name. So is a weak one in a dynamic output, and in a
+  static program it is 0, as with GNU ld. A library's export at a version is
+  imported once, whether objects refer to it as `f`, `f@V2` or both.
+- **Exports of `.symver` definitions:** each at its version, once. A version
+  script's patterns decide about them by the definition's own node, as with
+  GNU ld: `local: *` in another node doesn't hide them. The plain `f` that
+  `.symver f,f@V1` leaves beside the hidden version isn't exported besides it,
+  and a script can't give `V1` to another plain `f`. A weak default version
+  gives way to a strong one.
 - **Thread-locals' general- and local-dynamic accesses** (`-fPIC`'s objects',
   #2101) relax as GNU ld and lld relax them in an executable: the conversion
   names the link's `__tls_get_addr` (`ExecutableDynamic.tls_get_addr`), as

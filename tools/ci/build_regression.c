@@ -1719,6 +1719,7 @@ static void check_incremental(void)
         { "src/buster/compiler/foreign_test.c", "main_unit_executable.c " },
         { "src/buster/compiler/foreign_unwind_runtime_test.c", "main_unit_executable.c " },
         { "src/buster/compiler/foreign_driver_symbols_test.c", "main_unit_executable.c " },
+        { "src/buster/compiler/foreign_driver_versions_test.c", "main_unit_executable.c " },
         { "src/buster/compiler/foreign_literals.c", "main_unit_executable.c " },
         { "src/buster/compiler/foreign_literals_test.c", "main_unit_executable.c " },
         { "src/buster/compiler/executable_symbols_test.c", "main_unit_executable.c " },
