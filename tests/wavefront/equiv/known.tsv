@@ -94,7 +94,6 @@ values/prototypes	both	truth	differs	C converts the int that arrives to _Bool (6
 values/stmt_expr_goto	both	sg_assigned	differs	the order of two calls in one expression
 values/transparent_union	both	floats_inlined	differs	clang converts a number to a transparent union's first member, where gcc and ours pass its bits
 values/transparent_union	opt	floats	differs	clang converts a number to a transparent union's first member, where gcc and ours pass its bits
-values/types	both	vectors	differs	a packed structure of 17 bytes has the alignment 1 in clang's IR too, and the checker takes 16 from its size
 values/types	cc	selections	differs	#5754: a store to an _Atomic pointer is a plain one
 values/vector_cast	both	symbol table	differs	clang converts constants to binary128 when it compiles, and our code when it runs
 values/volatile_unused	cc	vu_address	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile

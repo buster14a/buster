@@ -560,6 +560,13 @@ static const EqPair eq_pairs[] = {
     { "fewer_locals", '=', "int fewer_locals(int x, int y) { char a[4] = { 1, 2, 3, 4 }; char b[4] = { 5, 6, 7, 8 }; a[x & 3] = 9; b[y & 3] = 1; return b[x & 3]; }", "int fewer_locals(int x, int y) { char b[4] = { 5, 6, 7, 8 }; b[y & 3] = 1; return b[x & 3]; }" },
     { "fewer_at_call", '=', "int fewer_at_call(int x, int y) { char a[4] = { 1, 2, 3, 4 }; char b[4] = { 5, 6, 7, 8 }; a[x & 3] = 9; b[y & 3] = 1; ext_v(); return b[x & 3]; }", "int fewer_at_call(int x, int y) { char b[4] = { 5, 6, 7, 8 }; b[y & 3] = 1; ext_v(); return b[x & 3]; }" },
     { "fewer_locals_bad", '!', "int fewer_locals_bad(int x, int y) { char a[4] = { 1, 2, 3, 4 }; char b[4] = { 5, 6, 7, 8 }; a[x & 3] = 9; b[y & 3] = 1; return b[3]; }", "int fewer_locals_bad(int x, int y) { char b[4] = { 5, 6, 7, 9 }; b[y & 3] = 1; return b[3]; }" },
+    // Each local asks for what its declaration says, also beside others of its size, and clang's own copy of a vector for nothing.
+    { "local_lane", '=', "long local_lane(int i) { struct LV { char c; long v __attribute__((vector_size(16), aligned(1))); } m = { 1, { 2, 3 } }; return m.v[i & 1]; }",
+      BUSTER_EQ_ASM("local_lane", "andl $1, %edi\\n movq $2, -23(%rsp)\\n movq $3, -15(%rsp)\\n movq -23(%rsp,%rdi,8), %rax\\n retq") },
+    { "same_size", '=', "struct C16 { char x[16]; }; void same_size(void) { _Alignas(16) struct C16 a; struct C16 b; a.x[0] = 1; b.x[0] = 2; ext_p((int*)&a); ext_p((int*)&b); }",
+      BUSTER_EQ_ASM("same_size", "subq $40, %rsp\\n movb $1, (%rsp)\\n movb $2, 19(%rsp)\\n movq %rsp, %rdi\\n callq ext_p\\n leaq 19(%rsp), %rdi\\n callq ext_p\\n addq $40, %rsp\\n retq") },
+    { "same_size_bad", '!', "struct D16 { char x[16]; }; void same_size_bad(void) { _Alignas(16) struct D16 a; struct D16 b; a.x[0] = 1; b.x[0] = 2; ext_p((int*)&a); ext_p((int*)&b); }",
+      BUSTER_EQ_ASM("same_size_bad", "subq $40, %rsp\\n movb $1, 3(%rsp)\\n movb $2, 19(%rsp)\\n leaq 3(%rsp), %rdi\\n callq ext_p\\n leaq 19(%rsp), %rdi\\n callq ext_p\\n addq $40, %rsp\\n retq") },
     { "argument_aligned", '=', "int argument_aligned(struct T t) { ext_p((int*)&t); return (int)t.x[0]; }", "int argument_aligned(struct T t) { struct T u = t; ext_p((int*)&u); return (int)u.x[0]; }" },
     { "undefined_part", '=', "int undefined_part(int x) { int a; int m = -(x & 1); return (a & m) | (x & ~m); }", "int undefined_part(int x) { return (x & 1) != 0 ? 77 : x; }" },
     { "undefined_part_bad", '!', "int undefined_part_bad(int x) { int a; int m = -(x & 1); return (a & m) | (x & ~m); }", "int undefined_part_bad(int x) { return (x & 1) != 0 ? 77 : x + 2; }" },

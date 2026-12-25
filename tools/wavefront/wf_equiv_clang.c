@@ -61,7 +61,7 @@ struct EqSlot
 {
     int64_t at; // from the stack pointer at entry, or from where eq_round_address says
     uint64_t bytes;
-    uint32_t align;
+    uint32_t align; // what clang gave it, and then what it asks for (eq_settle_slots)
 };
 
 // What the type and the declaration of a local, or of an argument on the stack, ask for.
@@ -70,6 +70,7 @@ struct EqIrLocal
 {
     uint64_t bytes;
     uint32_t align;
+    bool argument;
 };
 
 typedef struct EqIrFunction EqIrFunction;
@@ -732,18 +733,20 @@ static EqSignature eq_read_syscall(const char* at)
     return sig;
 }
 
-// Notes what the local or argument of the type at TYPE asks for: the alignment that the line up to END gives it. That is no more
-// than the type's own where it is only USUAL, or less.
-static void eq_add_local(EqFacts* f, EqIrFunction* fn, const char* type, const char* end, uint32_t usual)
+// Notes what the local or ARGUMENT of the type at TYPE asks for: the alignment that the line up to END gives it. That is no more
+// than the type's own where it is only the usual one, or less. A local whose size the code works out has no place in the frame.
+static void eq_add_local(EqFacts* f, EqIrFunction* fn, const char* type, const char* end, bool argument)
 {
+    const uint32_t usual = argument ? 8u : type[0] == '[' ? 16u : 0u; // clang aligns an array of 16 bytes or more to 16, whatever it consists of
     const char* const aligned = (const char*)memmem(type, (size_t)(end - type), " align ", 7u);
-    EqIrLocal* const kept = aligned != NULL ? (EqIrLocal*)wf_corpus_vec_add(&f->locals, 1u, sizeof(*kept)) : NULL;
+    const bool fixed = aligned != NULL && memmem(type, (size_t)(aligned - type), ", i64 %", 7u) == NULL && memmem(type, (size_t)(aligned - type), ", i32 %", 7u) == NULL;
+    EqIrLocal* const kept = fixed ? (EqIrLocal*)wf_corpus_vec_add(&f->locals, 1u, sizeof(*kept)) : NULL;
     if (kept != NULL)
     {
         uint32_t natural = 1u;
         const uint64_t bytes = eq_type_size(f, type, &natural);
         const uint32_t align = (uint32_t)strtoul(aligned + 7, NULL, 10);
-        *kept = (EqIrLocal){ .bytes = bytes, .align = align > usual ? align : natural };
+        *kept = (EqIrLocal){ .bytes = bytes, .align = align > usual ? align : natural, .argument = argument };
         fn->local_count += 1u;
     }
 }
@@ -764,8 +767,7 @@ static void eq_read_body_line(EqFacts* f, EqIrFunction* fn, const char* line, co
     const char* const local = (const char*)memmem(line, (size_t)(end - line), " = alloca ", 10u);
     if (local != NULL)
     {
-        // clang aligns an array of 16 bytes or more to 16, whatever it consists of.
-        eq_add_local(f, fn, local + 10, end, local[10] == '[' ? 16u : 0u);
+        eq_add_local(f, fn, local + 10, end, false);
     }
     fn->grows = fn->grows || memmem(line, (size_t)(end - line), "@llvm.stacksave", 15u) != NULL || (memmem(line, (size_t)(end - line), " = alloca ", 10u) != NULL && memmem(line, (size_t)(end - line), ", i64 %", 7u) != NULL);
     for (const char* at = list; at != NULL && at < end; at += strcspn(at, ",]") + 1u)
@@ -950,7 +952,7 @@ static void eq_read_ir(EqFacts* f, char* ir)
                     at = at != NULL ? at + 7 : NULL;
                     if (at != NULL)
                     {
-                        eq_add_local(f, &fn, at, close, 8u);
+                        eq_add_local(f, &fn, at, close, true);
                     }
                 }
                 inside = defines;
@@ -982,6 +984,44 @@ static void eq_read_ir(EqFacts* f, char* ir)
     if (f->functions.failed || f->signatures.failed || f->calls.failed || f->divisions.failed || f->types.failed || f->objects.failed)
     {
         snprintf(f->error, sizeof(f->error), "out of memory");
+    }
+}
+
+// Finds what each slot of FN asks for. The code of -O0 has the locals of the IR in its frame in their order, behind the registers that it
+// saves and before temporaries of its own, which ask for nothing. Clang may have given a local more, for copies of its own. Where the
+// sizes don't fit, and for arguments, the least counts that one of that size asks for, unless that is more than 16.
+static void eq_settle_slots(const EqFacts* f, const EqIrFunction* fn)
+{
+    EqSlot* const slots = (EqSlot*)f->slots.data + fn->slot_first;
+    const EqIrLocal* const all = (const EqIrLocal*)f->locals.data + fn->local_first;
+    uint32_t arguments = 0u;
+    while (arguments < fn->local_count && all[arguments].argument)
+    {
+        arguments += 1u;
+    }
+    const EqIrLocal* const locals = all + arguments;
+    const uint32_t count = fn->local_count - arguments;
+    uint32_t first = fn->slot_count != 0u && slots[0].at == -8 ? 1u : 0u; // that is where rbp is
+    bool fits = false;
+    while (!fits && first + count <= fn->slot_count)
+    {
+        uint32_t i = 0u;
+        while (i < count && slots[first + i].at < 0 && slots[first + i].bytes == locals[i].bytes)
+        {
+            i += 1u;
+        }
+        fits = i == count;
+        first += fits ? 0u : 1u;
+    }
+    for (uint32_t k = 0u; k < fn->slot_count; k += 1u)
+    {
+        uint32_t align = slots[k].align;
+        for (uint32_t i = 0u; i < fn->local_count && slots[k].align <= 16u; i += 1u)
+        {
+            align = all[i].bytes == slots[k].bytes && all[i].align < align ? all[i].align : align;
+        }
+        const bool local = k >= first && k - first < count;
+        slots[k].align = !fits || slots[k].at >= 0 ? align : local ? locals[k - first].align : 1u;
     }
 }
 
@@ -1019,6 +1059,14 @@ static void eq_read_layout(EqFacts* f, char* layout)
             }
         }
         line = newline != NULL ? newline + 1 : NULL;
+    }
+    for (uint32_t i = 0u; i < f->functions.count; i += 1u)
+    {
+        const EqIrFunction* const one = &((const EqIrFunction*)f->functions.data)[i];
+        if (one->slot_count != 0u)
+        {
+            eq_settle_slots(f, one);
+        }
     }
 }
 

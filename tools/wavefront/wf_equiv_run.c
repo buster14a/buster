@@ -1470,20 +1470,6 @@ static const EqIrFunction* eq_facts_of(const EqRun* run, uint32_t function)
     return found;
 }
 
-// The alignment that the local of FN in SLOT asks for. Clang may have given it more, for copies of its own, but only up to 16.
-// There, the least that a local of that size asks for counts.
-static uint32_t eq_align_of(const EqRun* run, const EqIrFunction* fn, const EqSlot* slot)
-{
-    const EqIrLocal* const locals = (const EqIrLocal*)run->facts->locals.data;
-    uint32_t align = slot->align;
-    for (uint32_t i = 0u; i < fn->local_count && slot->align <= 16u; i += 1u)
-    {
-        const EqIrLocal* const l = &locals[fn->local_first + i];
-        align = l->bytes == slot->bytes && l->align < align ? l->align : align;
-    }
-    return align;
-}
-
 // Where the stack pointer was when the function of call NEST began, 0 being the one that is compared.
 static uint64_t eq_entry_of(const EqRun* run, const EqState* s, uint32_t nest)
 {
@@ -1523,7 +1509,7 @@ static bool eq_find_local(EqRun* run, EqState* s, uint64_t c, EqLocal* out)
                 const EqSlot* const slot = &slots[fn->slot_first + i];
                 const uint64_t lo = (slot->at < 0 && s->slots_from[k] != 0u ? s->slots_from[k] : entry) + (uint64_t)slot->at;
                 found = c - lo < slot->bytes;
-                *out = (EqLocal){ .lo = lo, .hi = lo + slot->bytes, .align = eq_align_of(run, fn, slot), .version = s->version, .nest = (uint8_t)k, .argument = slot->at >= 0 };
+                *out = (EqLocal){ .lo = lo, .hi = lo + slot->bytes, .align = slot->align, .version = s->version, .nest = (uint8_t)k, .argument = slot->at >= 0 };
             }
         }
     }
