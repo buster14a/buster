@@ -1730,13 +1730,6 @@ static void wf_opt_log_name_cold(WfEngine* eng, uint32_t id)
     }
 }
 
-// Whether the binding B of a function declares it without a prototype, `int f();` or an old-style definition.
-static bool wf_opt_is_unprototyped(const WfEngine* eng, WfBind b)
-{
-    const uint32_t sig = wf_bind_fn_call_sig(b);
-    return sig != 0u && sig <= eng->fn_sig_count && eng->fn_sigs[sig].nparams == 0u && wf_fn_sig_is_variadic(&eng->fn_sigs[sig]);
-}
-
 // The bits of A name's binding that are the end of the file's in every function: a function's linkage, whether an external definition is
 // needed, and where an object is.
 static uint64_t wf_opt_bind_kept(WfBind a, WfBind b)
@@ -1755,7 +1748,7 @@ static void wf_opt_bind_changes_cold(WfEngine* eng, uint32_t id, WfBind val)
 {
     const WfBind old = eng->binds[id];
     const bool functions = wf_bind_sym_kind(old) == WF_SYM_FUNC && wf_bind_sym_kind(val) == WF_SYM_FUNC;
-    const bool same = functions ? wf_val_type(old) == wf_val_type(val) && (!wf_opt_is_unprototyped(eng, old) || wf_opt_is_unprototyped(eng, val))
+    const bool same = functions ? wf_val_type(old) == wf_val_type(val) && (!wf_bind_fn_is_open(eng, old) || wf_bind_fn_is_open(eng, val))
                                 : ((old ^ val) & ~wf_opt_bind_kept(old, val)) == 0u;
     if (!same)
     {
@@ -1800,7 +1793,7 @@ static void wf_opt_proto_changes_cold(WfEngine* eng, uint32_t id, uint16_t val)
     const uint16_t old = eng->fn_proto_idx[id];
     const bool none = val != 0u && eng->lazy_protos[val].tok_len == 0u; // `int f();`
     if (old != 0u ? eng->lazy_protos[old].tok_len == 0u && !none
-                  : val != 0u && (eng->binds[id] == 0u || (wf_opt_is_unprototyped(eng, eng->binds[id]) && !none)))
+                  : val != 0u && (eng->binds[id] == 0u || (wf_bind_fn_is_open(eng, eng->binds[id]) && !none)))
     {
         wf_opt_log_name_cold(eng, id);
     }
@@ -1867,7 +1860,9 @@ static void wf_opt_swap_name_cold(WfEngine* eng, WfOptNameLog* e)
     };
     const uint64_t kept = wf_opt_bind_kept(now.bind, e->bind);
     m->opt_ty = e->opt_ty;
-    eng->binds[e->id] = (e->bind & ~kept) | (now.bind & kept);
+    // A function's linkage only grows, and a block that declares it before the file does knows none of it.
+    const uint64_t linkage = wf_bind_sym_kind(e->bind) == WF_SYM_FUNC ? e->bind & kept : 0u;
+    eng->binds[e->id] = (e->bind & ~kept) | (now.bind & kept) | linkage;
     eng->tag_struct_id[e->id] = e->tag;
     eng->ident_ty_extra[e->id] = (uint16_t)((eng->ident_ty_extra[e->id] & ~BUSTER_WF_TYPE_CODE_MASK) | e->ex);
     eng->fn_proto_idx[e->id] = e->proto;
