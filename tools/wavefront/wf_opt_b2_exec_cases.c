@@ -42,7 +42,7 @@ struct B2xCase
 };
 
 #define BUSTER_B2X_TEXT_CAP (UINT32_C(192) << 20)
-#define BUSTER_B2X_CASE_CAP 32768u
+#define BUSTER_B2X_CASE_CAP 49152u
 #define BUSTER_B2X_TEMPS 40000u // the numbers of a function's rows that the generator counts itself (B2xGen.temp) start here
 
 typedef struct B2xGen B2xGen;
@@ -1520,11 +1520,11 @@ static void b2x_gen_vectors(B2xGen* g)
     static const char* const bytes[8] = { "1", "3", "5", "7", "8", "10", "13", "15" }; // palignr's that take some of each
     static const char* const shuffles[8] = { "0", "8", "27", "57", "68", "177", "238", "245" };
     static const char* const scalars[2] = { "i32", "i64" };
-    // The operations that write over their first operand. The others are wf_opt_b2_exec_vec.c's.
+    // The operations that write over their first operand. The others are wf_opt_b2_exec_vec.c's and wf_opt_b2_exec_arith.c's.
     for (uint32_t what = 0u; what < WF_VEC_COUNT; what += 1u)
     {
         const uint32_t last = wf_ir_vec_last_imm(what);
-        for (uint32_t p = 0u; p <= (last < 7u ? last : 7u) && wf_ir_vec_ties(what, 16u); p += 1u)
+        for (uint32_t p = 0u; p <= (last < 7u ? last : 7u) && what < WF_VEC_SHLW && wf_ir_vec_ties(what, 16u); p += 1u)
         {
             const char* const* const args = BUSTER_B2X_ARGS(wf_ir_vec_names[what], what == WF_VEC_PALIGNR ? bytes[p] : last > 7u ? lanes[p] : small[p]);
             b2x_def(g, B2X_ANY, "$a_$b", "i64, i64, i64, i64", "void", BUSTER_B2X_VECTORS "  %60:v128 = vec.bin $a %50, %51 imm $b\n" BUSTER_B2X_WIDE_OUT("60"), args);
@@ -1699,6 +1699,7 @@ static void b2x_gen_borrowed_edges(B2xGen* g)
 #include "wf_opt_b2_exec_vec.c"
 #include "wf_opt_b2_exec_mask.c"
 #include "wf_opt_b2_exec_mem.c"
+#include "wf_opt_b2_exec_arith.c"
 
 #define BUSTER_B2X_RANDOM_FUNCS 200u
 #define BUSTER_B2X_RANDOM_VECTORS 60u
@@ -1751,6 +1752,7 @@ static void b2x_generate(B2xGen* g)
     b2x_gen_masks(g);
     b2x_gen_mask_twins(g, first_wide, wide_text, end_wide, wide_end);
     b2x_gen_mem(g);
+    b2x_gen_lane_arith(g);
     for (uint32_t n = 0u; n < BUSTER_B2X_RANDOM_FUNCS; n += 1u)
     {
         b2x_gen_random(g, n);
