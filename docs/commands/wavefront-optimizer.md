@@ -305,7 +305,10 @@ none is left, then one compress per four ops. `c_wavefront_opt_enc.h` has the op
 interface and the memory contract. Give a job several small functions, so that batches are full. An op the encoder
 can't express exactly (a pseudo-op, a register of the wrong class, a missing operand, an untied two-address op, a width
 without a form) is refused with its index; nothing falls back or is guessed. K-Emit makes its jobs
-([below](#optimized-code-buster-wf-opt--o1-and-up-5829)).
+([below](#optimized-code-buster-wf-opt--o1-and-up-5829)). The encoder also supports coupled `rel8`/`rel32` relaxation
+with Zen 5 canonical multi-byte NOP alignment directives (`WfOptEncAlign`, unconditional and conditional nested spans,
+verified standalone in `wf_opt_enc_test.c`); shipped `-O2` codegen leaves `align_count == 0`, with automatic loop
+alignment tracked separately in #6228.
 
 **Vector and mask instructions** ([#6125](https://github.com/buster14a/buster/issues/6125)) are the ops from 192 on.
 `c_wavefront_opt_vec.h` has their record and the one list of them, 248 so far. K-Emit makes the moves of 32 and 64 bytes,
