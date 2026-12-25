@@ -514,12 +514,14 @@ jobs:
       # raddbg_main.c, each object buster-wf-cc's byte for byte. The csmith gate (#5524), generated programs for fixed seeds
       # through the plain drivers against clang, runs here because this item ends long before the queue's last one. So does
       # the gen gate (#5638), wf_gen's fixed cases against clang and gcc: a fix of a listed failure removes its lines from
-      # tests/wavefront/gen/known.tsv in the same pull request, or the candidate fails here.
+      # tests/wavefront/gen/known.tsv in the same pull request, or the candidate fails here. And so does the number gate
+      # (#6274): the integer code for floating constants against the processor and the C library, and the corpora's objects
+      # with every constant computed by it.
       - name: Run the wavefront gates under ThreadSanitizer on the two-thread pipeline
         if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'thread'
         run: |
           set -euo pipefail
-          "$RUNNER_TEMP/wf_gates" --only tsan,csmith,gen --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
+          "$RUNNER_TEMP/wf_gates" --only tsan,csmith,number,gen --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
             --tmp /dev/shm/wf_gates 2>&1 | tee "$RUNNER_TEMP/wf_gates.log"
 
       - name: Reject every unexpected sanitizer diagnostic of the wavefront gates

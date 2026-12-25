@@ -364,7 +364,7 @@ static const uint8_t wf_inl_ops[128] __attribute__((aligned(64))) = {
     [WF_IR_OP_PTRADD] = WF_INL_OP_FOLDS,
     [WF_IR_OP_CALL] = WF_INL_OP_LOOK | WF_INL_OP_MORE,
     [WF_IR_OP_CALL_IND] = WF_INL_OP_LOOK | WF_INL_OP_MORE,
-    [WF_IR_OP_CALL_HELPER] = WF_INL_OP_LOOK | WF_INL_OP_MORE,
+    [WF_IR_OP_SYSCALL] = WF_INL_OP_LOOK | WF_INL_OP_MORE,
     [WF_IR_OP_INDIRECT_BR] = WF_INL_OP_STAYS,
     [WF_IR_OP_RET] = WF_INL_OP_RET,
 };
@@ -1504,7 +1504,7 @@ static uint32_t wf_inl_copy_call(WfB1FnCtx* fc, WfInlBody* b, uint32_t i, uint32
         {
             callee = direct || !one ? callee : wf_inl_value(fc, b, in.op0);
             ssa->call_arg_count = at + count;
-            const uint32_t described = in.op != WF_IR_OP_CALL_HELPER ? ax.meta >> BUSTER_WF_IR_CALL_ABI_SHIFT : 0u;
+            const uint32_t described = in.op != WF_IR_OP_SYSCALL ? ax.meta >> BUSTER_WF_IR_CALL_ABI_SHIFT : 0u;
             if (described != 0u)
             {
                 const uint32_t pool = wf_inl_copy_pool(fc, g, described - 1u, aggregates);
@@ -1528,7 +1528,7 @@ static uint32_t wf_inl_copy_row(WfB1FnCtx* fc, WfInlBody* b, uint32_t i, uint32_
     uint64_t value = 0u;
     bool address = false;
     uint32_t id = BUSTER_WF_IR_VAL_NONE;
-    if (in.op == WF_IR_OP_CALL || in.op == WF_IR_OP_CALL_IND || in.op == WF_IR_OP_CALL_HELPER)
+    if (in.op == WF_IR_OP_CALL || in.op == WF_IR_OP_CALL_IND || in.op == WF_IR_OP_SYSCALL)
     {
         id = wf_inl_copy_call(fc, b, i, depth, inner);
     }
@@ -1990,7 +1990,7 @@ static bool wf_inl_judge(WfB1ModuleCtx* mc, uint32_t fi, const WfOptFunc* g)
             const uint32_t r = i + (uint32_t)_tzcnt_u32(look);
             const WfOptInst* const in = &g->insts[r];
             bytes += in->op == WF_IR_OP_ALLOCA ? wf_ir_aux_lo(g->aux[r].imm_u64) : 0u;
-            calls += in->op == WF_IR_OP_CALL || in->op == WF_IR_OP_CALL_IND || in->op == WF_IR_OP_CALL_HELPER ? 1u : 0u;
+            calls += in->op == WF_IR_OP_CALL || in->op == WF_IR_OP_CALL_IND ? 1u : 0u;
             // The code of one that calls itself stays, and that is where its calls are. A two-way phi has rows that B1 made for it in the blocks
             // before.
             ok = (in->op != WF_IR_OP_CALL || always || g->aux[r].alias_id != g->sym_id) && (in->op != WF_IR_OP_ALLOCA || in->op0 == BUSTER_WF_IR_VAL_NONE) &&

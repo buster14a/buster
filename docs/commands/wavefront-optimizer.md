@@ -76,10 +76,10 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
   - **A call counts only where a value is alive** (`wf_b2_soa_ra_exact_hazards`). K-RA gives a value one interval from its
     first to its last place, and a variable's has stretches in between in which nobody needs it.
   - **Back to SSA.** `wf_opt_homes_to_ssa` makes phis of homes again, which the loop passes T1 and T3 read.
-  - **Binary dumps** (`wf_opt_b1_test --dump-bin`) have the format's version in them. `wf_opt_load_bin` reads version 3, the
-    first with [each function's features](wavefront-wide.md#values-in-registers-6125), and refuses any other by its number. A
-    stored structure that changes needs the next version. A static assertion has the structures' sizes, and `wf_opt_test --ir`
-    a stored dump, which must stay the same function.
+  - **Binary dumps** (`wf_opt_b1_test --dump-bin`) have the format's version in them. `wf_opt_load_bin` reads version 4, the
+    first in which `syscall` has the number that was `call.helper`'s, and refuses any other by its number. A stored structure that
+    changes, or a number that comes to mean another operation or instruction, needs the next version. Static assertions have the
+    structures' sizes and those numbers, and `wf_opt_test --ir` a stored dump, which must keep its two functions.
 
 - <a id="b2s-checker-5834"></a>**B2's checker (`wf_opt_b2_test --verify`, `src/buster/compiler/c_wavefront_opt_b2_verify.c`, #5834):**
   ```sh
@@ -137,8 +137,9 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
 - <a id="running-b2s-operations-5833"></a>**Running B2's operations (`src/buster/compiler/c_wavefront_opt_b2_interp.c`,
   `tools/wavefront/wf_opt_b2_exec.c`, #5833):**
   ```sh
-  ./build/wf_opt_b2_test --exec                       # generated functions, as operations and as native code (15 s)
-  ./build/wf_opt_b2_test --exec --dump sqlite3.wfir   # the functions, and whether they run every shape of operation in it
+  ./build/wf_opt_b2_test --exec                       # generated functions, as operations and as native code (15 s on 4 CPUs)
+  ./build/wf_opt_b2_test --exec --every-fault         # and each planted mistake wherever it shows, after new functions (6 minutes)
+  ./build/wf_opt_b2_test --exec --dump sqlite3.wfir   # the same, and whether the functions run every shape of operation in it
   ./build/wf_opt_b2_test --exec --only-fn fcmp_olt_f64_jcc   # one function: its IR, operations, native code
   ./build/wf_opt_b1_test --op-families --run-b2
   ./build/wf_opt_b1_test --ctest "$C/c-testsuite/tests/single-exec" --run-b2
@@ -152,7 +153,7 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
     the parameters, a conversion's source type, a switch's cases and which accesses are volatile. A fault in those is the
     checker's to find.
   - **`--exec`** generates about 6,800 functions as IR text (`tools/wavefront/wf_opt_b2_exec_cases.c`): each selection
-    pattern by type and address form, each instruction of `x86.un` and `x86.bin`, each operation of `vec.un` and
+    pattern by type and address form, each instruction of `x86.un`, `x86.bin` and `x86.nul`, system calls, each operation of `vec.un` and
     `vec.bin` with operands that end there and that live on, all 14 floating predicates with NaN and both zeros, 21
     sizes and classes of aggregates and 16-byte vectors passed, returned and read by `va_arg` with registers left and
     without, `__int128` and `long double`, switches with ranges and with enough cases for a jump table, calls through a
@@ -160,7 +161,7 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
     whose back edge borrows a register among doubles and a 16-byte value (#6100). Each runs over up to 1,000 combinations
     of boundary values. Every one must match, and B2's checker must accept it. Seventeen kinds of fault are then seeded one
     at a time, and some input must show each. With the ones below there are about 30,000 functions, and 7,200 of them have
-    [values of 32 and 64 bytes or masks](wavefront-wide.md#tests-of-both).
+    [values of 32 and 64 bytes or masks](wavefront-wide.md#tests-of-all-these).
   - **Loops (`tools/wavefront/wf_opt_b2_exec_loops.c`, #5601):** about 1,350 of these functions are loops. Most have one block
     that updates a variable with every operation, type and order of operands, reads its old or its new value again, or
     ends in a branch on what the block changes: a condition, a pointer or index that a load goes through, a switch's index.
@@ -193,19 +194,22 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
       each call of one and at the return, `xmm0` to `xmm15` must have theirs clear if the running function writes to one, and
       as they were if neither it nor a function that it calls does. An AVX instruction on 16 bytes may clear its result's.
     - Six functions with `__m256i` or `__m512i` arguments are IR for the interpreters and compiled by clang here.
-    - Sixteen kinds of mistake are planted in the code of eight functions each, and must be found: a wrong operation, a
+    - Nineteen kinds of mistake are planted in the code of eight functions each, and must be found: a wrong operation, a
       register that doesn't come back, a store right behind a global, one to the unreadable page behind it, a missing and a
-      needless `vzeroupper`, a wide value stored to the next slot, 16 bytes of one stored, and [eight in operations on vectors
-      and masks](wavefront-wide.md#tests-of-both). So must code that returns a
+      needless `vzeroupper`, a wide value stored to the next slot, 16 bytes of one stored, and [eleven in operations on vectors
+      and masks](wavefront-wide.md#tests-of-all-these). So must code that returns a
       `long double` whose exponent alone is wrong. That wide slots are aligned is read from the code.
     - A mistake that a caller and its callee share, such as which registers an aggregate is returned in, doesn't show
       here. `tests/wavefront/opt_exec/abi.c` finds those, with another compiler on the other side.
   - **Programs:** all 27 op-families match, and 219 of c-testsuite's 220; `00144.c` is stopped by the IR interpreter. An
     operation that names a thread-local object reads this thread's, and the interpreter has one thread.
-  - `wf_gates`' `opt` gate runs all of these, the `--dump` form on `sqlite3.c`, and `san` runs `--exec --inputs 40` under
+  - `wf_gates`' `opt` gate runs all of these at once, with `--dump` on `sqlite3.c`, and `san` runs `--exec --inputs 40` under
     ASan+UBSan. With fewer inputs than usual only every fourth function has a twin beside wide values, [with
-    constants or with masks](wavefront-wide.md#tests-of-both), nothing is planted, and the operations run in a process per CPU (#6245: 59 s, not
-    118 s, on 4 CPUs).
+    constants or with masks](wavefront-wide.md#tests-of-all-these), and nothing is planted. The operations and the native code run in a process
+    for each CPU, and the planted mistakes beside them.
+  - **After adding generated functions,** run `--exec --every-fault` once. A new function moves the others' numbers, so that the planted mistakes
+    go to other places than before. `b2n_shows` and the faults' own conditions say where one shows, and this tries all of these: 44,000 as
+    native code and 8.4 million for the checker. One that isn't found needs a better condition, or the next change of a number fails the gate.
     A new K-Match pattern that SQLite uses fails the `opt` gate until a generated function runs it.
 
 - **Loop transform T1 recognizer, report-only (`wf_opt_b1_test --t1-*`, `src/buster/compiler/c_wavefront_opt_t1.c`,
@@ -396,6 +400,10 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   (local-exec). Another's distance from the thread pointer is read from the global offset table (`@gottpoff`, initial-exec)
   into the register that the operation fills, one that the function doesn't use, or one that is pushed and popped around it.
   Nothing it adds changes a flag. A unit without thread-local objects skips the pass.
+- **Functions and weak objects from outside (#6106):** no memory operand names one (`BUSTER_WF_IR_SYM_ADDRESS_FIRST`,
+  `wf_b2_soa_may_name`). K-Match leaves the address in a register, by an `lea` that the object writer can turn into a load
+  ([addresses from outside](wavefront-codegen.md#addresses-from-outside-the-unit-6106)). `WfOptB2Work.syms` has the module's
+  symbols for that; without them any symbol may be in an operand. A binary dump keeps the flag, the IR's text doesn't.
 - **Instructions that C has no operator for (#5994)** are three IR operations, `x86.un`, `x86.bin` and `x86.sys`, whose
   `enum WfOptX86` says which. The scans, counts and swaps, `bzhi` and the prefetches are one machine operation with registers
   like any other (`WF_MOP2_X86`). `cpuid`, `xgetbv` and `cmpxchg16b`, whose registers are fixed, have their operands and
@@ -415,7 +423,7 @@ division by zero, one that overflows, and a shift past the width stay as they ar
     an object, in parentheses or not, and so has one whose address is taken. A lane that a `_Generic` list with a comma after
     it chooses, `_Generic(0, int: v[0], default: w[0]) = x`, isn't recognized: that function falls back.
   - A cast between a vector and a scalar of its size keeps the bits. `-O0`'s code gets that wrong (#6038).
-  - **Builtins:** every one that `-O0`'s lowering knows. One of 16 bytes is an operation of `vec.un` or `vec.bin`, which names an
+  - **Builtins:** every one that `-O0`'s lowering knows, from [the same table](wavefront-language.md#builtins). One of 16 bytes is an operation of `vec.un` or `vec.bin`, which names an
     instruction outside baseline x86-64 only when the source does (`pshufb128`, `palignr128`, the `sha` ones). One of 32 bytes
     is made of two halves. `sha256rnds2`, whose third operand is `xmm0`, and the ones of 64 bytes are `x86.sys`, on a block
     in memory that has the operands or their addresses. The latter are AVX-512 instructions on `zmm16` to `zmm18` and `k1`,
@@ -424,7 +432,29 @@ division by zero, one that overflows, and a shift past the width stay as they ar
     doesn't touch the bytes that its mask leaves out.
   - `__builtin_shufflevector` makes each piece of 16 bytes by one load, unpack, `pshufd` or `shufps` where one does, and else
     lane by lane. A lane that may be anything is zero there.
-- **Inline assembly:** the empty template, `cpuid` and `xgetbv`, in the operands' forms that `-O0`'s lowering accepts
+- **System calls (#6094),** as musl's `syscall_arch.h` writes them (`wf_sink_syscall_cold`): one row of the IR, `syscall`, with the
+  number and up to six arguments as a call has them. K-Match moves them to `rax`, `rdi`, `rsi`, `rdx`, `r10`, `r8` and `r9`, and K-RA
+  keeps nothing in a register that a call may change, though the kernel changes only `rcx` and `r11`. A call can read and write any
+  memory, with `"memory"` among the clobbers or not. No constraint names the last three registers, so a local is bound to each
+  (`register long r10 __asm__("r10")`), and is like any other variable elsewhere. Any other assembler name of a local falls back.
+- **The thread pointer,** `mov %%fs:0,%0`, is `x86.nul fs0`, a value like any other: it goes if nobody reads it, and stays in its
+  place, on its side of each call, if somebody does. A `volatile` one is `x86.nul.volatile fs0`, a root as a volatile load is, and nothing
+  moves across it. `wf_opt_thread_pointer` in `wf_gates`' `self` reads both forms in the objects.
+- **Atomics (#6094):** the `lock` templates, `xchg`, and the store with a `lock` behind it, as musl's `atomic_arch.h` has them
+  (`wf_sink_asm_forms`), are `atomic.cas`, `atomic.rmw` and `atomic.store` of the IR, all sequentially consistent, since that is what
+  a lock is to the processor. An update whose old value nobody reads is `lock add`, `sub`, `and`, `or` or `xor` on memory.
+- **Bit scans and mathematics:** `bsf`, `bsr`, `sqrtss`, `sqrtsd`, `cvtss2si` and `cvtsd2si` are `x86.un`, and `fabs`'s three
+  templates a constant mask and `vec.bin pand`. These are values, so a `volatile` one falls back. `pause` and `hlt` are `inline_asm`
+  with the instruction's number, and a barrier.
+- **Rounding and exceptions:** each of these rounds as `mxcsr` says where it stands. The optimizer merges no two of them and moves none
+  across a call, which clang and gcc may do and do at `-O2`, since the statements aren't `volatile`. An operation raises its exceptions if
+  somebody reads its value, and is gone with them if nobody does.
+- B1 checks all of these statements itself, so `-O0`'s copy doesn't read such a function again.
+- **What still falls back:** the x87 templates, for whose instructions the IR has no operations, and
+  `mov %1,%%rsp ; jmp *%0`, which leaves the function without an end that the IR has.
+- **Interpreters:** `x86.nul fs0` is the pointer of the thread that interprets. They ask the kernel for the few system calls that do
+  nothing but give a result and write memory that they know of (`wf_interp_syscall`), and refuse any other by its number.
+- **Other inline assembly:** the empty template, `cpuid` and `xgetbv`, in the operands' forms that `-O0`'s lowering accepts
   (`wf_sink_asm_cold`). An empty template evaluates its operands in order, ties outputs to inputs and emits no instruction.
   `keep` operations say that it has their values and may use memory, so that nothing is moved across it or left out.
 - **Alignment above 16 bytes,** asked for by `aligned`, `_Alignas`, a typedef or a type: the frame stays aligned to 16, and
@@ -440,10 +470,11 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   that are another level's byte for byte aren't run again.
 - RAD's five programs with `--opt-strict`, so that no function takes `-O0`'s code, on the eight official tests, whose files must
   be those of clang's build.
-- musl's 1,336 units, and its run set against clang's build. About 600 of their functions take `-O0`'s code, mostly for inline
-  assembly, and `BUSTER_WF_OPT_MUSL_FALLBACKS` has the number.
+- musl's 1,336 units, and its run set against clang's build. About 200 of their functions take `-O0`'s code, mostly for atomic
+  operations by inline assembly and for complex values, and `BUSTER_WF_OPT_MUSL_FALLBACKS` has the number.
 - `tests/wavefront/opt_exec/verified.c`: valid functions that a verifier once rejected.
-- `tests/wavefront/opt_exec/builtins.c`: every vector builtin and shuffles of each kind, at `-march=x86-64` and `-v4`. A part whose
+- `tests/wavefront/opt_exec/builtins.c`: every vector builtin and shuffles of each kind, at `-march=x86-64` and `-v4`, and
+  `__builtin_memset`, `__builtin_memcpy` and `__builtin_memmove` with sizes that aren't constant. A part whose
   instructions the processor lacks is left out and named on the last line. A masked load ends at a page that can't be read.
 - `tests/wavefront/opt_exec/vectors.c`: vectors of 4 to 64 bytes with every type of lane, at `-march=x86-64`, `-v3` and `-v4`:
   each operator on values at the ends of a lane's range, lists, subscripts, casts, choices, calls, and more vectors than there
@@ -470,9 +501,9 @@ division by zero, one that overflows, and a shift past the width stay as they ar
 - `tests/wavefront/opt_exec/thread_local.c`: ten types of thread-local object, loaded, stored, stepped, compared, converted
   and pointed to in this unit, another one and a shared library, and the places where an access has no spare register or lies
   beside a comparison, a jump table, stack arguments or `alloca`. It runs in three threads, linked by `buster-ld` and by
-  clang's linker with `-no-pie` and `-pie`.
-- One of the value fixtures is for this path alone and not in `wf_vl_units`, since `buster-wf-cc` gets what it tests wrong:
-  `x86_builtins.c` (#5996), whose operations run with more values alive than there are registers.
+  clang's linker with `-no-pie` and `-pie`. With `-DWEAK` the objects are ordinary ones and those from outside weak (#6106),
+  which puts each of these accesses through a register that holds the address.
+- The value fixture `x86_builtins.c` (#5994) runs its operations with more values alive than there are registers.
   `__builtin_prefetch`'s four hints and the lock of `cmpxchg16b`, which output can't show or shows by luck, are read back from
   the object.
 - A `double` without an initializer in one case of a loop's `switch`: only that case moves it to and from the frame, and a

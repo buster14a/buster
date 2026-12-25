@@ -397,17 +397,10 @@ static inline void wf_libc_free(void* pointer)
 #define syscall(...) wf_sys_syscall(BUSTER_WF_SYS_PAD7(__VA_ARGS__, 0, 0, 0, 0, 0, 0))
 #define _exit(code) wf_sys_exit(code)
 
-// glibc declares strtof128 only where its headers see _Float128, which they do not under clang; the engine reads binary128
-// literals with it (#5600).
-extern __float128 strtof128(const char* restrict text, char** restrict end);
-
 // glibc functions that need its start-up. A macro's own name is not expanded again, so each calls the function.
 #define snprintf(...) (wf_libc_need(), snprintf(__VA_ARGS__))
 #define fprintf(...) (wf_libc_need(), fprintf(__VA_ARGS__))
 #define fwrite(data, size, count, stream) (wf_libc_need(), fwrite(data, size, count, stream))
-#define strtod(text, end) (wf_libc_need(), strtod(text, end))
-#define strtold(text, end) (wf_libc_need(), strtold(text, end))
-#define strtof128(text, end) (wf_libc_need(), strtof128(text, end))
 #define strtoul(text, end, base) (wf_libc_need(), strtoul(text, end, base))
 #define time(out) (wf_libc_need(), time(out))
 #define localtime_r(when, out) (wf_libc_need(), localtime_r(when, out))

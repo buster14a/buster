@@ -4,7 +4,7 @@
 // moves, prefetches, cpuid and xgetbv with their fixed registers, and the 16-byte compare-exchange. XB_CROWD keeps more
 // values live around each than there are registers, so that its operands and its result pass through every one of them.
 // x86_builtins_main.c gives them random and boundary values. wf_gates compares what it prints from buster-wf-opt's code with
-// clang's. The values suite doesn't have it: buster-wf-cc takes the operands of xb_converted without converting them (#5996).
+// clang's, and the values suite what it prints from buster-wf-cc's.
 typedef unsigned int U32;
 typedef unsigned long long U64;
 

@@ -157,8 +157,7 @@ static const char ir_dump_version_2[] =
     "00000000000000000000000000000000000000000001000000010000000000000000000000000000000000000000000000000000000000000002000000010000"
     "00010000000100000002000000030000000100000004040000000000000000010000000100000001000000070000000000000009000000";
 
-// And in version 3 for the same function, with -march=x86-64-v3. A build whose structures have changed under the same number reads
-// another function. A new version puts its own dump here.
+// And in version 3, with -march=x86-64-v3, when syscall's number was call.helper's.
 static const char ir_dump_version_3[] =
     "5746495242494e3103000000f6b87961010000000100000004000000000000000000000001000000000000000000000000000000030000000004000400000000"
     "ffffffff000000000100000000000000000000000000000001000000040000000073756d00000000000400000000000000080000000000000001000000010000"
@@ -173,6 +172,31 @@ static const char ir_dump_version_3[] =
     "00000000000000000000000000040000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000"
     "00000000000000000000000000000000000000000000000000000000000100000001000000000000000000000000000000000000000000000000000000000000"
     "000200000001000000010000000100000002000000030000000100000004040000000000000000010000000100000001000000070000000000000009000000";
+
+// Version 4 (#6094) of the same function, and behind it of one with a volatile x86.nul that nobody reads and a syscall:
+//     long ask(long n) { void* t; long r; __asm__ __volatile__("mov %%fs:0,%0" : "=r"(t));
+//                        __asm__ __volatile__("syscall" : "=a"(r) : "a"(n) : "rcx", "r11", "memory"); return r; }
+// A build whose structures or numbers have changed under the same version reads other functions. A new version puts its own dump here.
+static const char ir_dump_version_4[] =
+    "5746495242494e3104000000f173ff91020000000200000008000000000000000000000002000000000000000000000000000000030000000004000400000000"
+    "ffffffff00000000010000000000000000000000000000000100000004000000030000000005000401000000ffffffff00000000010000000000000000000000"
+    "01000000010000000405000000000000000073756d0061736b000000000004000000000000000800000000000000010000000100000000000000000000000400"
+    "00000c000000040000000400000000000000000000000000000000000000000000000200000004000000ffff0300000000000000000004000000000000000000"
+    "0000000000000000000001000000ffffffff0000000000000000000000000200000004000000030000000000000000000000020000000100000002000000ffff"
+    "ffff0100000002000000000000000000000007000000040000000000000002000000010000000300000001000000ffffffff0100000002000000020000000200"
+    "00000b000000010000000000000003000000010000000400000000000000ffffffff0000000000000000000000000000000002040000ffffffffffffffffffff"
+    "ffff03040000ffffffffffffffffffffffff03040000ffffffffffffffffffffffff4b000000ffffffffffffffffffffffff03040000ffffffffffffffffffff"
+    "ffff230100000c00000004000000ffffffff4c0000000500000002000000030000000b0400000d0000000c000000ffffffff03040000ffffffffffffffffffff"
+    "ffff0c0400000c00000008000000ffffffff4b000000ffffffffffffffffffffffff4f0000000d000000ffffffffffffffff0000000000000000000000000000"
+    "00000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000"
+    "00000400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000"
+    "00000000000000000000000000000000000001000000010000000000000000000000000000000000000000000000000000000000000002000000010000000100"
+    "00000100000002000000030000000100000004040000000000000000010000000100000001000000070000000000000009000000010000000500000000000000"
+    "04000000010000000100000000000000000000000100000001000000050000000000000000000000000000000100000000000000000000000000000000000000"
+    "00000000ffff03000000000000000000050000000000000000000000000000000000000000000000000000000000000000000000000000000000000002050000"
+    "ffffffffffffffffffffffff5e051000ffffffffffffffffffffffff3007000001000000ffffffffffffffff45050000ffffffffffffffffffffffff4f000000"
+    "03000000ffffffffffffffff00000000000000000000000000000000130000000000000000000000000000000000000000000000000000000000000000000000"
+    "0100000000000000000000000000000000000000000000000000000000000000";
 
 static size_t ir_dump_bytes(const char* hex, uint8_t* out)
 {
@@ -211,6 +235,14 @@ static bool test_binary_version(void)
                               "bb3:\n"
                               "  ret %h1\n"
                               "}\n";
+    static const char ask[] = "fn @ask(i64) -> i64 [acyclic, x86-64-v3, loop_count=0] {\n"
+                              "bb0:\n"
+                              "  %0:i64 = param 0\n"
+                              "  %1:i64 = x86.nul.volatile fs0\n"
+                              "  %2:ptr = inttoptr %1\n"
+                              "  %3:i64 = syscall (%0)\n"
+                              "  ret %3\n"
+                              "}\n";
     bool ok = false;
     uint8_t* const bin = (uint8_t*)calloc(1u, 2048u);
     uint8_t* const again = (uint8_t*)calloc(1u, 2048u);
@@ -220,13 +252,13 @@ static bool test_binary_version(void)
     if (bin != NULL && again != NULL && text != NULL && wf_opt_mod_init(&mod, UINT64_C(16) << 20) && wf_opt_ir_arena_init(&vs, UINT64_C(4) << 20))
     {
         char why[256] = "";
-        const char* const old[2] = { ir_dump_version_1, ir_dump_version_2 };
+        const char* const old[3] = { ir_dump_version_1, ir_dump_version_2, ir_dump_version_3 };
         ok = true;
-        for (uint32_t v = 0u; v < 2u; v += 1u)
+        for (uint32_t v = 0u; v < 3u; v += 1u)
         {
             char version[16];
             snprintf(version, sizeof(version), "version %u of", v + 1u);
-            const bool refused = !wf_opt_load_bin(bin, ir_dump_bytes(old[v], bin), &mod, why, sizeof(why)) && strstr(why, version) != NULL && strstr(why, "only version 3 ") != NULL &&
+            const bool refused = !wf_opt_load_bin(bin, ir_dump_bytes(old[v], bin), &mod, why, sizeof(why)) && strstr(why, version) != NULL && strstr(why, "only version 4 ") != NULL &&
                                  strstr(why, "wf_opt_b1_test --dump-bin") != NULL;
             if (!refused)
             {
@@ -235,41 +267,49 @@ static bool test_binary_version(void)
             ok = refused && ok;
         }
 
-        size_t len = ir_dump_bytes(ir_dump_version_3, bin);
+        size_t len = ir_dump_bytes(ir_dump_version_4, bin);
         size_t text_len = 0u;
         size_t again_len = 0u;
         WfInterpVal ten;
         memset(&ten, 0, sizeof(ten));
         ten.ty = WF_IR_TY_I32;
         ten.v.u64 = 10u;
+        WfInterpVal nothing; // the number of no system call
+        memset(&nothing, 0, sizeof(nothing));
+        nothing.ty = WF_IR_TY_I64;
+        nothing.v.u64 = 0x1000u;
         WfOptInterpResult result;
+        WfOptInterpResult answer;
         memset(&result, 0, sizeof(result));
+        memset(&answer, 0, sizeof(answer));
         snprintf(why, sizeof(why), "loaded");
         const bool same = wf_opt_load_bin(bin, len, &mod, why, sizeof(why)) && wf_opt_verify_module(&vs, &mod).ok && wf_opt_print_ir(&mod, text, 4096u, &text_len) &&
-                          strstr(text, sum) != NULL && wf_opt_dump_bin(&mod, again, 2048u, &again_len) && again_len == len && memcmp(bin, again, len) == 0 &&
-                          wf_opt_interp_run(&mod, "sum", &ten, 1u, 1000u, &result) && (uint32_t)result.ret_u64 == 55u;
+                          strstr(text, sum) != NULL && strstr(text, ask) != NULL && wf_opt_dump_bin(&mod, again, 2048u, &again_len) && again_len == len && memcmp(bin, again, len) == 0 &&
+                          wf_opt_interp_run(&mod, "sum", &ten, 1u, 1000u, &result) && (uint32_t)result.ret_u64 == 55u &&
+                          wf_opt_interp_run(&mod, "ask", &nothing, 1u, 1000u, &answer) && answer.ret_u64 == (uint64_t)-ENOSYS;
         if (!same)
         {
-            fprintf(stderr, "FAIL [binary_version]: the stored dump of version 3 is another function now (%s):\n%s\n", why, text);
+            fprintf(stderr, "FAIL [binary_version]: the stored dump of version 4 has other functions now (%s):\n%s\n", why, text);
         }
         wf_opt_interp_result_destroy(&result);
+        wf_opt_interp_result_destroy(&answer);
 
         // Each refusal has its own reason: the version is read before the checksum, which a dump that is cut short lacks too.
         bin[len - 1u] ^= 1u;
         const bool sum_seen = !wf_opt_load_bin(bin, len, &mod, why, sizeof(why)) && strstr(why, "checksum") != NULL;
-        bin[8] = 4u;
-        const bool later_seen = !wf_opt_load_bin(bin, len, &mod, why, sizeof(why)) && strstr(why, "version 4 of") != NULL;
+        bin[8] = 5u;
+        const bool later_seen = !wf_opt_load_bin(bin, len, &mod, why, sizeof(why)) && strstr(why, "version 5 of") != NULL;
         const bool short_seen = !wf_opt_load_bin(bin, 40u, &mod, why, sizeof(why)) && strstr(why, "no dump") != NULL;
         bin[0] ^= 1u;
         const bool other_seen = !wf_opt_load_bin(bin, len, &mod, why, sizeof(why)) && strstr(why, "no dump") != NULL;
         if (!sum_seen || !later_seen || !short_seen || !other_seen)
         {
-            fprintf(stderr, "FAIL [binary_version]: refused for another reason: checksum %d, version 4 %d, cut short %d, another file %d\n", sum_seen, later_seen, short_seen, other_seen);
+            fprintf(stderr, "FAIL [binary_version]: refused for another reason: checksum %d, version 5 %d, cut short %d, another file %d\n", sum_seen, later_seen, short_seen, other_seen);
         }
         ok = ok && same && sum_seen && later_seen && short_seen && other_seen;
         if (ok)
         {
-            printf("  [binary_version] PASS (a stored dump of version 3 loads, prints and runs as it was written, those of versions 1 and 2 are refused with what to do)\n");
+            printf("  [binary_version] PASS (a stored dump of version 4 loads, prints and runs as it was written, those of versions 1 to 3 are refused with what to do)\n");
         }
         wf_opt_ir_arena_destroy(&vs);
         wf_opt_mod_destroy(&mod);
@@ -899,11 +939,14 @@ static bool test_ssa_builder_2tier_and_4337_irreducible(void)
         "  %2:i64 = call.ind %0(%1)\n"
         "  ret %2\n"
         "}\n"
-        "fn @f_helper(i64) -> i64 [auto] {\n"
+        "fn @f_syscall(i64) -> i64 [auto] {\n"
         "bb0:\n"
         "  %0:i64 = param 0\n"
-        "  %1:i64 = call.helper @ext(%0)\n"
-        "  ret %1\n"
+        "  %1:i64 = syscall (%0, %0)\n"
+        "  %2:i64 = x86.nul fs0\n"
+        "  %3:i64 = x86.nul.volatile fs0\n"
+        "  %4:i64 = syscall (%2, %1, %0, %2, %1, %0, %2)\n"
+        "  ret %4\n"
         "}\n"
         "fn @f_asm() -> void [auto] {\n"
         "bb0:\n"
@@ -1113,11 +1156,46 @@ static bool test_verifier_negative_suite(void)
         "extern fn @ext() -> void\n"
         "fn @f() -> void [acyclic, leaf, loop_count=0] {\n"
         "bb0:\n  call @ext()\n  ret\n}\n", WF_VERIFY_ERR_FAKE_LEAF) && ok;
-    // 5. Fake leaf with call.helper
-    ok = wf_test_expect_verify_err("fake_leaf_helper",
-        "extern fn @__divti3(i64) -> i64\n"
+    // 5. Fake leaf with a system call, and calls that no kernel takes
+    ok = wf_test_expect_verify_err("fake_leaf_syscall",
         "fn @f(i64) -> i64 [acyclic, leaf, loop_count=0] {\n"
-        "bb0:\n  %0:i64 = param 0\n  %1:i64 = call.helper @__divti3(%0)\n  ret %1\n}\n", WF_VERIFY_ERR_FAKE_LEAF) && ok;
+        "bb0:\n  %0:i64 = param 0\n  %1:i64 = syscall (%0)\n  ret %1\n}\n", WF_VERIFY_ERR_FAKE_LEAF) && ok;
+    ok = wf_test_expect_verify_err("syscall_no_number",
+        "fn @f() -> i64 [acyclic, loop_count=0] {\n"
+        "bb0:\n  %0:i64 = syscall ()\n  ret %0\n}\n", WF_VERIFY_ERR_CALL_SIGNATURE) && ok;
+    ok = wf_test_expect_verify_err("syscall_seven_arguments",
+        "fn @f(i64) -> i64 [acyclic, loop_count=0] {\n"
+        "bb0:\n  %0:i64 = param 0\n  %1:i64 = syscall (%0, %0, %0, %0, %0, %0, %0, %0)\n  ret %1\n}\n", WF_VERIFY_ERR_CALL_SIGNATURE) && ok;
+    ok = wf_test_expect_verify_err("syscall_variadic",
+        "fn @f(i64) -> i64 [acyclic, loop_count=0] {\n"
+        "bb0:\n  %0:i64 = param 0\n  %1:i64 = syscall (%0) variadic\n  ret %1\n}\n", WF_VERIFY_ERR_CALL_SIGNATURE) && ok;
+    ok = wf_test_expect_verify_err("syscall_narrow_argument",
+        "fn @f(i64, i32) -> i64 [acyclic, loop_count=0] {\n"
+        "bb0:\n  %0:i64 = param 0\n  %1:i32 = param 1\n  %2:i64 = syscall (%0, %1)\n  ret %2\n}\n", WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
+    ok = wf_test_expect_verify_err("syscall_narrow_result",
+        "fn @f(i64) -> i32 [acyclic, loop_count=0] {\n"
+        "bb0:\n  %0:i64 = param 0\n  %1:i32 = syscall (%0)\n  ret %1\n}\n", WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
+    ok = wf_test_expect_verify_err("x86_no_operand",
+        "fn @f() -> i64 [acyclic, leaf, loop_count=0] {\n"
+        "bb0:\n  %0:i64 = x86.nul bswap\n  ret %0\n}\n", WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
+    ok = wf_test_expect_verify_err("x86_volatile_with_an_operand",
+        "fn @f(i64) -> i64 [acyclic, leaf, loop_count=0] {\n"
+        "bb0:\n  %0:i64 = param 0\n  %1:i64 = x86.un.volatile bswap %0\n  ret %1\n}\n", WF_VERIFY_ERR_FLAGS) && ok;
+    ok = wf_test_expect_verify_err("x86_sqrt_of_an_integer",
+        "fn @f(i64) -> i64 [acyclic, leaf, loop_count=0] {\n"
+        "bb0:\n  %0:i64 = param 0\n  %1:i64 = x86.un sqrt %0\n  ret %1\n}\n", WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
+    ok = wf_test_expect_verify_err("x86_bswap_of_a_double",
+        "fn @f(f64) -> f64 [acyclic, leaf, loop_count=0] {\n"
+        "bb0:\n  %0:f64 = param 0\n  %1:f64 = x86.un bswap %0\n  ret %1\n}\n", WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
+    ok = wf_test_expect_verify_err("x86_cvt_of_the_other_size",
+        "fn @f(f64) -> i64 [acyclic, leaf, loop_count=0] {\n"
+        "bb0:\n  %0:f64 = param 0\n  %1:i64 = x86.un cvtss2si %0\n  ret %1\n}\n", WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
+    ok = wf_test_expect_verify_err("x86_pause_with_a_value",
+        "fn @f() -> i64 [acyclic, leaf, loop_count=0] {\n"
+        "bb0:\n  %0:i64 = x86.nul pause\n  ret %0\n}\n", WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
+    ok = wf_test_expect_verify_err("x86_thread_pointer_operand",
+        "fn @f(i64) -> i64 [acyclic, leaf, loop_count=0] {\n"
+        "bb0:\n  %0:i64 = param 0\n  %1:i64 = x86.un fs0 %0\n  ret %1\n}\n", WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
     // 6. x86-64 instructions on a type or in an operation that hasn't them
     ok = wf_test_expect_verify_err("x86_narrow",
         "fn @f(i16) -> i16 [acyclic, leaf, loop_count=0] {\n"
@@ -2253,6 +2331,77 @@ static bool test_interp_fp_f32_f64_f80(void)
 // ---------------------------------------------------------------------------
 // Test 7: Jump Tables (br_table) & Computed Goto (blockaddr + indirect_br)
 // ---------------------------------------------------------------------------
+// The interpreters' long double against this processor's x87: + - * / and fmal on every pair of 40 values, NaNs of both kinds
+// and signs among them, with their bytes. Where the host's long double is another format there is nothing to compare.
+static bool test_interp_x87(void)
+{
+    bool ok = true;
+#if defined(__x86_64__) && LDBL_MANT_DIG == 64
+    static const struct
+    {
+        uint64_t significand;
+        uint16_t exponent;
+    } values[20] = {
+        { 0u, 0u },
+        { 1u, 0u },
+        { UINT64_C(0x7fffffffffffffff), 0u },
+        { UINT64_C(0x8000000000000000), 1u },
+        { UINT64_C(0x8000000000000001), 1u },
+        { UINT64_C(0xffffffffffffffff), 16382u },
+        { UINT64_C(0x8000000000000000), 16383u },
+        { UINT64_C(0x8000000000000001), 16383u },
+        { UINT64_C(0xcccccccccccccccd), 16380u },
+        { UINT64_C(0xaaaaaaaaaaaaaaab), 16381u },
+        { UINT64_C(0xc000000000000000), 16384u },
+        { UINT64_C(0x8000000000000000), 16447u },
+        { UINT64_C(0xffffffffffffffff), 32766u },
+        { UINT64_C(0x8000000000000000), 32767u }, // infinity
+        { UINT64_C(0xc000000000000000), 32767u }, // quiet NaNs
+        { UINT64_C(0xc000000000000001), 32767u },
+        { UINT64_C(0xffffffffffffffff), 32767u },
+        { UINT64_C(0x8000000000000001), 32767u }, // signaling ones
+        { UINT64_C(0xa000000000000000), 32767u },
+        { UINT64_C(0xbfffffffffffffff), 32767u },
+    };
+    static const char* const names[5] = { "a + b", "a - b", "a * b", "a / b", "fmal(a, b, c)" };
+    uint32_t checked = 0u;
+    for (uint32_t i = 0u; i < 40u * 40u * 40u; i += 1u)
+    {
+        const uint32_t at[3] = { i % 40u, i / 40u % 40u, i / 1600u };
+        WfF80 x[3];
+        volatile long double y[3];
+        for (uint32_t k = 0u; k < 3u; k += 1u)
+        {
+            x[k] = wf_ldouble_join(values[at[k] >> 1].significand, (uint16_t)(values[at[k] >> 1].exponent | (at[k] & 1u) << 15));
+            long double host = 0.0L;
+            memcpy(&host, &x[k], 10u);
+            y[k] = host;
+        }
+        // Two operands need one round of the third.
+        for (uint32_t op = at[2] == 0u ? 0u : 4u; op < 5u; op += 1u)
+        {
+            const WfF80 got = op == 4u ? wf_interp_fmal(x[0], x[1], x[2]) : wf_interp_x87((WfRealOp)op, x[0], x[1]);
+            const long double want = op == 0u ? y[0] + y[1] : (op == 1u ? y[0] - y[1] : (op == 2u ? y[0] * y[1] : (op == 3u ? y[0] / y[1] : fmal(y[0], y[1], y[2]))));
+            checked += 1u;
+            if (memcmp(&got, &want, 10u) != 0 && ok)
+            {
+                uint64_t bits[2] = { 0u, 0u };
+                memcpy(&bits[0], &got, 8u);
+                memcpy(&bits[1], &want, 8u);
+                fprintf(stderr, "  [interp_x87] FAIL: %s of values %u, %u and %u has the significand 0x%016llx and not 0x%016llx, or another exponent\n", names[op],
+                        at[0], at[1], at[2], (unsigned long long)bits[0], (unsigned long long)bits[1]);
+                ok = false;
+            }
+        }
+    }
+    if (ok)
+    {
+        printf("  [interp_x87] PASS (%u results of the interpreters' long double are x87's, their NaNs too)\n", checked);
+    }
+#endif
+    return ok;
+}
+
 static bool test_interp_jump_table_and_computed_goto(void)
 {
     bool ok = true;
@@ -3578,7 +3727,8 @@ static bool wf_test_vec_equal(uint32_t what, uint32_t width, const uint8_t* got,
     return same;
 }
 
-// Form N of WHAT, an operation with a mask: the bytes of its first operand and of its result. False if there are no more.
+// Form N of WHAT, an operation with a mask that doesn't use memory: the bytes of its first operand and of its result. False if there are no
+// more.
 static bool wf_test_mask_form(uint32_t what, uint32_t n, uint32_t* from, uint32_t* width)
 {
     const uint8_t shape = wf_ir_vec_shapes[what];
@@ -3589,7 +3739,11 @@ static bool wf_test_mask_form(uint32_t what, uint32_t n, uint32_t* from, uint32_
     uint32_t count = 4u;
     *from = size;
     *width = size;
-    if (shape == WF_VEC_SHAPE_CMP || shape == WF_VEC_SHAPE_BLEND || shape == WF_VEC_SHAPE_KLANES)
+    if (wf_ir_vec_is_memory(what))
+    {
+        count = 0u; // wf_opt_ir_mem_test.c
+    }
+    else if (shape == WF_VEC_SHAPE_CMP || shape == WF_VEC_SHAPE_BLEND || shape == WF_VEC_SHAPE_KLANES || shape == WF_VEC_SHAPE_PACK)
     {
         count = 3u;
         *from = shape == WF_VEC_SHAPE_KLANES ? mask : vector;
@@ -3676,6 +3830,7 @@ static void wf_test_mask_expect(uint32_t what, uint32_t imm, uint32_t from, uint
     const uint8_t shape = wf_ir_vec_shapes[what];
     const uint32_t lane = wf_ir_vec_lanes[what];
     const uint32_t bits = 8u * from;
+    const bool compresses = strncmp(wf_ir_vec_names[what], "compress", 8u) == 0;
     bool lost = false; // an undefined bit that takes the whole result along
     bool some = false;
     bool every = true;
@@ -3683,9 +3838,19 @@ static void wf_test_mask_expect(uint32_t what, uint32_t imm, uint32_t from, uint
     {
         const uint8_t x = wf_test_bit(in, 0u, i);
         const uint8_t active = shape == WF_VEC_SHAPE_KTEST ? wf_test_bit(in, 1u, i) : BIT_0;
-        lost = lost || (shape == WF_VEC_SHAPE_KTO && x == BIT_ANY) || active == BIT_ANY || (active == BIT_1 && x == BIT_ANY);
+        lost = lost || ((shape == WF_VEC_SHAPE_KTO || compresses) && x == BIT_ANY) || active == BIT_ANY || (active == BIT_1 && x == BIT_ANY);
         some = some || (active == BIT_1 && x == BIT_1);
         every = every && (active != BIT_1 || x == BIT_1);
+    }
+    uint32_t takes[64]; // compress and expand: by lanes of the result, the operand's that goes there, or 64 for none
+    uint32_t taken = 0u;
+    memset(takes, 0xFF, sizeof(takes));
+    for (uint32_t k = 0u; k < 64u && shape == WF_VEC_SHAPE_PACK && k < width / lane; k += 1u)
+    {
+        const uint8_t active = wf_test_bit(in, 1u, k);
+        lost = lost || active == BIT_ANY;
+        takes[compresses ? taken : k] = active != BIT_1 ? UINT32_MAX : compresses ? k : taken;
+        taken += active == BIT_1 ? 1u : 0u;
     }
     memset(out, 0, 128u);
     for (uint32_t i = 0u; i < 8u * width; i += 1u)
@@ -3712,6 +3877,7 @@ static void wf_test_mask_expect(uint32_t what, uint32_t imm, uint32_t from, uint
                 break;
             }
             case WF_VEC_SHAPE_KLANES: r = wf_test_bit(in, 0u, k); break;
+            case WF_VEC_SHAPE_PACK: r = lost ? BIT_ANY : takes[k] == UINT32_MAX ? BIT_0 : wf_test_bit(in, 0u, takes[k] * 8u * lane + i % (8u * lane)); break;
             case WF_VEC_SHAPE_KNOT: r = wf_test_bit_not(x); break;
             case WF_VEC_SHAPE_KSHIFT:
                 r = what == WF_VEC_KSHL ? (i >= imm ? wf_test_bit(in, 0u, i - imm) : BIT_0) : i + imm < 8u * width ? wf_test_bit(in, 0u, i + imm) : BIT_0;
@@ -3813,8 +3979,9 @@ static bool test_mask_operations(uint32_t* checked)
             wf_test_mask_expect(what, imm, from, width, in, want);
             for (uint32_t k = 0u; k < 6u; k += 1u)
             {
-                // A value has no more bytes than its type.
-                const uint32_t bytes = k < 4u ? from : (wf_ir_vec_lanes[what] != 0u && from / wf_ir_vec_lanes[what] > 8u ? from / wf_ir_vec_lanes[what] / 8u : 1u);
+                // A value has no more bytes than its type. A mask is the third or, for compress and expand, the second.
+                const bool vector = k < 2u || (k < 4u && wf_ir_vec_shapes[what] != WF_VEC_SHAPE_PACK);
+                const uint32_t bytes = vector ? from : (wf_ir_vec_lanes[what] != 0u && from / wf_ir_vec_lanes[what] > 8u ? from / wf_ir_vec_lanes[what] / 8u : 1u);
                 memset(in[k] + bytes, 0, 64u - bytes);
             }
             wf_interp_vec_bytes(wf_ir_vec_pack(what, imm), from, width, in, got);
@@ -3982,6 +4149,14 @@ static bool test_wide_instructions(bool sha)
           0u },
         { "wide_undefined_mask", "  store %5, %14 align 8 alias 0\n  store %6, %14 align 8 alias 0\n  store %7, %14 align 8 alias 0\n  x86.sys vmovdqu8 %1\n", "56", WF_INTERP_ERR_UNDEF_USE },
         { "wide_undefined_address", "  store %5, %14 align 8 alias 0\n  store %6, %14 align 8 alias 0\n  store %1, %14 align 8 alias 0\n  x86.sys vpermi2b %1\n", "56", WF_INTERP_ERR_UNDEF_USE },
+        // System calls (#6094): an argument without a value, one that has it, and calls that the interpreter doesn't make.
+        { "wide_hlt", "  inline_asm hlt\n", "8", WF_INTERP_ERR_ABORT },
+        { "wide_pause", "  inline_asm pause\n", "8", 0u },
+        { "wide_syscall_undefined", "  %20:i64 = iconst 56\n  %21:ptr = ptradd %13, %20\n  %22:i64 = load %21 align 8 alias 0\n  %23:i64 = iconst 5000\n  %24:i64 = syscall (%23, %22)\n", "8",
+          WF_INTERP_ERR_UNDEF_USE },
+        { "wide_syscall_defined", "  %20:i64 = iconst 48\n  %21:ptr = ptradd %13, %20\n  %22:i64 = load %21 align 8 alias 0\n  %23:i64 = iconst 5000\n  %24:i64 = syscall (%23, %22)\n", "8", 0u },
+        { "wide_syscall_getpid", "  %20:i64 = iconst 39\n  %21:i64 = syscall (%20)\n", "8", WF_INTERP_ERR_UNALLOWED_EXTERN },
+        { "wide_syscall_futex_wait", "  %20:i64 = iconst 202\n  %21:i64 = iconst 0\n  %22:i64 = syscall (%20, %14, %21, %21, %21, %14, %21)\n", "8", WF_INTERP_ERR_UNALLOWED_EXTERN },
         { "rounds_undefined_constant", "  %20:i64 = iconst 39\n  memset %0, %8, %20\n  x86.sys sha256rnds2 %0\n", "8", WF_INTERP_ERR_UNDEF_USE },
         { "rounds_unread_half", "  %20:i64 = iconst 40\n  memset %0, %8, %20\n  x86.sys sha256rnds2 %0\n", "8", 0u },
     };
@@ -4024,7 +4199,7 @@ static bool test_vector_text(void)
     char* const again = (char*)malloc(ROOM);
     uint8_t* const dump = (uint8_t*)malloc(ROOM);
     size_t used = text == NULL ? 0u
-                               : (size_t)snprintf(text, ROOM, "fn @f(i64) -> void [auto, x86-64-v4] {\nbb0:\n  %%0:i64 = param 0\n  %%1:v128 = vec.un from.int %%0 imm 0\n"
+                               : (size_t)snprintf(text, ROOM, "fn @f(i64) -> void [auto, znver5] {\nbb0:\n  %%0:i64 = param 0\n  %%1:v128 = vec.un from.int %%0 imm 0\n"
                                                               "  %%2:v128 = fconst 0x0000000000000001 0x8000000000000002\n  %%3:f64 = vec.un to.fp %%2 imm 0\n"
                                                               "  %%4:v256 = fconst 0x0000000000000003 0x0000000000000004\n"
                                                               "  %%5:v256 = fconst 0x0000000000000005 0x0000000000000006 0x0000000000000007 0x0000000000000008\n"
@@ -4055,8 +4230,9 @@ static bool test_vector_text(void)
             const uint32_t count = wf_ir_op_operand_count_tbl[wf_ir_vec_op(what)];
             const uint32_t lanes = f < 4u ? 1u : from / wf_ir_vec_lanes[what];
             const char* const active = masks[lanes > 32u ? 3u : lanes > 16u ? 2u : lanes > 8u ? 1u : 0u];
+            const char* const second = shape == WF_VEC_SHAPE_PACK ? active : x;
             used += (size_t)snprintf(text + used, ROOM - used, "  %%%u:%s = %s %s %s%s%s%s%s imm %u\n", row, types[kind][w], wf_ir_op_names[wf_ir_vec_op(what)], wf_ir_vec_names[what], x,
-                                     count > 1u ? ", " : "", count > 1u ? x : "", count > 2u ? ", " : "", count > 2u ? active : "", 179u & wf_ir_vec_last_imm(what));
+                                     count > 1u ? ", " : "", count > 1u ? second : "", count > 2u ? ", " : "", count > 2u ? active : "", 179u & wf_ir_vec_last_imm(what));
             row += 1u;
         }
     }
@@ -4153,12 +4329,12 @@ static bool test_vector_constants(void)
 }
 
 // The verifier takes each operation at each width on a target that has it, and on no other: today's on 16 bytes everywhere, and the rest
-// where AVX, AVX2 or the part of AVX-512 is there that the manual names.
+// where AVX, AVX2 or the part of AVX-512 is there that the manual names. A load or store under a mask needs all that a mask does.
 static bool test_vector_targets(uint32_t* accepted)
 {
     static const uint64_t bw = BUSTER_WF_ISA_AVX512BW;
     static const uint64_t dq = BUSTER_WF_ISA_AVX512DQ;
-    static const uint64_t targets[8] = {
+    static const uint64_t targets[9] = {
         BUSTER_WF_ISA_MASK_X86_64,
         BUSTER_WF_ISA_MASK_V2,
         BUSTER_WF_ISA_MASK_V2 | BUSTER_WF_ISA_AVX,
@@ -4166,6 +4342,7 @@ static bool test_vector_targets(uint32_t* accepted)
         BUSTER_WF_ISA_MASK_V4,
         BUSTER_WF_ISA_MASK_V3 | BUSTER_WF_ISA_AVX512F | BUSTER_WF_ISA_AVX512VL,
         BUSTER_WF_ISA_MASK_V3 | BUSTER_WF_ISA_AVX512F | BUSTER_WF_ISA_AVX512DQ,
+        BUSTER_WF_ISA_MASK_V4 | BUSTER_WF_ISA_AVX512VBMI2,
         BUSTER_WF_ISA_MASK_ZNVER5,
     };
     bool ok = true;
@@ -4182,14 +4359,17 @@ static bool test_vector_targets(uint32_t* accepted)
         const bool real = name[0] == 'a' || name[0] == 'm' || name[0] == 'd' || strncmp(name, "sub", 3u) == 0;
         // Comparisons, blends and lanes from a mask are AVX-512's, the last DQ's from 32 bits on. What works on masks alone is where masks are.
         const bool masks = what > WF_VEC_HALF;
-        const bool alone = wf_ir_vec_is_mask_logic(what);
+        const bool alone = strncmp(name, "mask.", 5u) == 0 && strncmp(name, "mask.lanes", 10u) != 0;
         const bool from_bits = what >= WF_VEC_LANESB && what <= WF_VEC_LANESQ;
+        const bool packs = strncmp(name, "compress", 8u) == 0 || strncmp(name, "expand", 6u) == 0;
+        const bool memory = what > WF_VEC_KALL && !packs;
         const bool narrow = (masks ? wf_ir_vec_lanes[what] : wf_test_vec_lane_bytes(name)) < 4u && what != WF_VEC_HALF;
         const bool only512 = what == WF_VEC_PMULLQ || what == WF_VEC_PSRAQI || masks;
         const uint64_t avx2 = (width == 16u && strncmp(name, "splat", 5u) != 0 && what != WF_VEC_HALF) || real ? BUSTER_WF_ISA_AVX : BUSTER_WF_ISA_AVX2;
-        const uint64_t avx512 = BUSTER_WF_ISA_AVX512F | (width == 64u || (what == WF_VEC_HALF && width == 32u) ? 0u : BUSTER_WF_ISA_AVX512VL) | (narrow ? bw : 0u) |
-                                (what == WF_VEC_PMULLQ || (from_bits && !narrow) ? dq : 0u) | (alone ? BUSTER_WF_ISA_MASK_V4 & ~BUSTER_WF_ISA_MASK_V3 : 0u);
-        for (uint32_t k = 0u; k < 8u && there; k += 1u)
+        const uint64_t avx512 = BUSTER_WF_ISA_AVX512F | (width == 64u || (what == WF_VEC_HALF && width == 32u) ? 0u : BUSTER_WF_ISA_AVX512VL) |
+                                (narrow ? packs ? BUSTER_WF_ISA_AVX512VBMI2 : bw : 0u) | (what == WF_VEC_PMULLQ || (from_bits && !narrow) ? dq : 0u) |
+                                (alone || memory ? BUSTER_WF_ISA_MASK_V4 & ~BUSTER_WF_ISA_MASK_V3 : 0u);
+        for (uint32_t k = 0u; k < sizeof(targets) / sizeof(targets[0]) && there; k += 1u)
         {
             const bool vex = width <= 32u && !only512 && !(what == WF_VEC_HALF && width == 32u) && (targets[k] & avx2) == avx2;
             const bool want = (old && width == 16u) || vex || (targets[k] & avx512) == avx512;
@@ -4204,6 +4384,8 @@ static bool test_vector_targets(uint32_t* accepted)
     }
     return ok;
 }
+
+#include "wf_opt_ir_mem_test.c"
 
 static bool test_vector_operations(void)
 {
@@ -4256,6 +4438,9 @@ static bool test_vector_operations(void)
         }
     }
     ok = test_mask_operations(&checked) && ok;
+    uint32_t accesses = 0u;
+    uint32_t wrong = 0u;
+    ok = test_vector_memory(&accesses, &wrong) && ok;
     ok = test_vector_text() && ok;
     ok = test_vector_constants() && ok;
     // The verifier refuses an operation on lanes, a class of value or a count of them that it doesn't have.
@@ -4400,8 +4585,8 @@ static bool test_vector_operations(void)
     ok = test_wide_instructions(sha) && ok;
     if (ok)
     {
-        printf("  [vector_operations] PASS (%u operations: %u results equal the lanes' own, their text and dump come back, %u malformed ones refused, %u forms on 8 targets)\n",
-               (uint32_t)WF_VEC_COUNT, checked, (uint32_t)(sizeof(refused) / sizeof(refused[0]) + sizeof(masks) / sizeof(masks[0]) + 3u), accepted);
+        printf("  [vector_operations] PASS (%u operations: %u results and %u accesses equal the lanes' own, their text and dump come back, %u malformed ones refused, %u forms on 9 targets)\n",
+               (uint32_t)WF_VEC_COUNT, checked, accesses, (uint32_t)(sizeof(refused) / sizeof(refused[0]) + sizeof(masks) / sizeof(masks[0]) + 3u) + wrong, accepted);
     }
     return ok;
 }
@@ -4467,11 +4652,81 @@ static bool test_arena_dirty_top_and_reuse(void)
     return ok;
 }
 
+// The two tables of the text's reader (#6125). A name is one symbol wherever the text has it, before its definition too, and also where another
+// name begins with it. A value's number belongs to one function. Both tables start anew with each text, also behind one that is refused in
+// the middle of a function.
+static bool test_text_tables(void)
+{
+    enum
+    {
+        CHAIN = 60, // the module has room for 64 symbols, so the reader's table for 128, and many names want the same place in it
+        FUNCS = CHAIN + 2,
+        ROOM = 16384,
+    };
+    static const char refused[] = "fn @f7(i64) -> i64 [auto] {\nbb0:\n  %9:i64 = param 0\n  %700:i64 = iconst 1\n  %700:i64 = iconst 2\n  ret %700\n}\n";
+    char* const text = (char*)malloc(ROOM);
+    char* const first = (char*)malloc(ROOM);
+    char* const again = (char*)malloc(ROOM);
+    char err[256] = "no memory";
+    WfOptModule mod[2];
+    WfOptIrArena scratch;
+    size_t used = 0u;
+    size_t len[2] = { 0u, 0u };
+    const bool opened = text != NULL && first != NULL && again != NULL && wf_opt_mod_init_ex(&mod[0], UINT64_C(4) << 20, 64u, 64u, 256u, 4096u, 4096u, 64u) &&
+                        wf_opt_mod_init_ex(&mod[1], UINT64_C(4) << 20, 64u, 64u, 256u, 4096u, 4096u, 64u) && wf_opt_ir_arena_init(&scratch, UINT64_C(4) << 20);
+    for (uint32_t k = 0u; k < CHAIN && opened; k += 1u)
+    {
+        // Each adds its number, from 1 on, and calls the next one, which the text has not defined yet. The last one calls two whose names have the
+        // same place, and the second name is the beginning of the first.
+        used += (size_t)snprintf(text + used, ROOM - used, "fn @f%u(i64) -> i64 [auto] {\nbb0:\n  %%9:i64 = param 0\n  %%700:i64 = iconst %u\n  %%2:i64 = add %%9, %%700\n", k, k + 1u);
+        used += k + 1u < CHAIN ? (size_t)snprintf(text + used, ROOM - used, "  %%40:i64 = call @f%u(%%2)\n  ret %%40\n}\n", k + 1u)
+                               : (size_t)snprintf(text + used, ROOM - used, "  %%40:i64 = call @tail_406(%%2)\n  %%41:i64 = call @tail(%%40)\n  ret %%41\n}\n"
+                                                                            "fn @tail_406(i64) -> i64 [auto] {\nbb0:\n  %%41:i64 = param 0\n  %%2:i64 = iconst 1000\n  %%9:i64 = add %%41, %%2\n  ret %%9\n}\n"
+                                                                            "fn @tail(i64) -> i64 [auto] {\nbb0:\n  %%40:i64 = param 0\n  %%9:i64 = add %%40, %%40\n  ret %%9\n}\n");
+    }
+    bool ok = opened;
+    for (uint32_t turn = 0u; turn < 2u && ok; turn += 1u)
+    {
+        // The second time behind the refused text, in the module that had it.
+        WfOptInterpResult res;
+        const WfInterpVal arg = { .ty = WF_IR_TY_I64 };
+        memset(&res, 0, sizeof(res));
+        ok = wf_opt_parse_ir(text, used, &mod[0], err, sizeof(err)) && mod[0].sym_count == FUNCS && mod[0].func_count == FUNCS && wf_opt_verify_module(&scratch, &mod[0]).ok &&
+             wf_opt_interp_run(&mod[0], "f0", &arg, 1u, UINT64_C(100000), &res) && res.ret_u64 == 2u * (CHAIN * (CHAIN + 1u) / 2u + 1000u);
+        wf_opt_interp_result_destroy(&res);
+        // What is printed reads the same in a module that has read nothing, or this before.
+        ok = ok && wf_opt_print_ir(&mod[0], first, ROOM, &len[0]) && wf_opt_parse_ir(first, len[0], &mod[1], err, sizeof(err)) && wf_opt_print_ir(&mod[1], again, ROOM, &len[1]) &&
+             len[0] == len[1] && memcmp(first, again, len[0]) == 0;
+        ok = ok && !wf_opt_parse_ir(refused, sizeof(refused) - 1u, &mod[0], err, sizeof(err)) && strstr(err, "line 5: duplicate") != NULL;
+    }
+    const uint32_t syms = opened ? mod[0].sym_count : 0u;
+    const uint32_t funcs = opened ? mod[0].func_count : 0u;
+    if (opened)
+    {
+        wf_opt_ir_arena_destroy(&scratch);
+        wf_opt_mod_destroy(&mod[0]);
+        wf_opt_mod_destroy(&mod[1]);
+    }
+    free(text);
+    free(first);
+    free(again);
+    if (ok)
+    {
+        printf("  [text_tables] PASS (%u names, each used before its definition, the same value numbers in every function, again behind a refused text)\n", (uint32_t)FUNCS);
+    }
+    else
+    {
+        fprintf(stderr, "FAIL [text_tables]: %u symbols and %u functions of %u, last message: %s\n", syms, funcs, (uint32_t)FUNCS, err);
+    }
+    return ok;
+}
+
 static bool wf_opt_ir_test_run(void)
 {
     printf("=== Wavefront M1a Opt-2.1 (#5523) & Opt-3 (#5524) Test Suite ===\n");
     bool ok = true;
     ok = test_ir_roundtrip_and_binary() && ok;
+    ok = test_text_tables() && ok;
     ok = test_binary_version() && ok;
     ok = test_function_features() && ok;
     ok = test_opcode_row_consumers() && ok;
@@ -4482,6 +4737,7 @@ static bool wf_opt_ir_test_run(void)
     ok = test_linear_complexity_guards() && ok;
     ok = test_interp_scalar_int_and_i128() && ok;
     ok = test_interp_fp_f32_f64_f80() && ok;
+    ok = test_interp_x87() && ok;
     ok = test_interp_jump_table_and_computed_goto() && ok;
     ok = test_interp_aggregates_and_variadics() && ok;
     ok = test_interp_volatile_and_atomics_trace() && ok;
@@ -4493,7 +4749,7 @@ static bool wf_opt_ir_test_run(void)
     ok = test_arena_dirty_top_and_reuse() && ok;
     if (ok)
     {
-        printf("=== Wavefront M1a (#5523 Opt-2.1 + #5524 Opt-3.1/3.2): ALL 20 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront M1a (#5523 Opt-2.1 + #5524 Opt-3.1/3.2): ALL 21 TEST GROUPS PASS ===\n");
     }
     else
     {

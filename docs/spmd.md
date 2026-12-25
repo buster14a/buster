@@ -390,9 +390,9 @@ language. I1 has to measure what stays scalar.
 | Element type | Belongs to the row, not to the value, in the form of [#5994](https://github.com/buster14a/buster/issues/5994)'s rows: the operation in the low byte of the low aux word, its immediate in the second, the lane's size from the operation's table and the number of lanes from the row's type. On wide rows the next two bytes hold alignment and "every lane is active" |
 | `flags` | Stays as it is: its 16 bits are all used |
 | Rows shared with #5994 | `vec.un` and `vec.bin`, at 32 and 64 bytes. Comparisons differ, since at 64 bytes they give a mask |
-| New rows | About 16 kinds, in [six opcodes](wavefront-vectors.md#rows-in-the-ir) by their operands: load, store, gather, scatter, compress, expand, blend, compare, fused multiply-add, shift by a count for each lane, permutes of one and of two tables, conversions, operations on masks, a test of a mask, and moves between masks and integers |
+| New rows | About 16 kinds, in [seven opcodes](wavefront-vectors.md#rows-in-the-ir) by their operands: load, store, gather, scatter, compress, expand, blend, compare, fused multiply-add, shift by a count for each lane, permutes of one and of two tables, conversions, operations on masks, a test of a mask, and moves between masks and integers |
 | Gather | Three operands: base, index, mask. Lanes that aren't there read 0, and a blend follows where another value is wanted |
-| Scatter | Four operands, so it uses the `call_args` list. Every pass asks one trait, "has a list", in place of the test for `CALL` |
+| Scatter | Four operands, one more than a row has, so its mask is in [a row of its own](wavefront-vectors.md#gathers-and-scatters) above it. The two stay in one block, with nothing between them but constants, addresses and copies |
 
 ### Lanes that aren't there
 
@@ -428,7 +428,7 @@ places in the code that it touches. In short:
 
 | Question | Decision |
 | --- | --- |
-| Numbers | B2's stay below 128: today's vector operation, and two that were never used, for memory and for the move into `k7`. K-Emit turns them into the encoder's 192 to 255 |
+| Numbers | B2's stay below 128: today's vector operation, with an address for memory under a mask, and one that was never used, for the move into `k7`. K-Emit turns them into the encoder's 192 to 255 |
 | Encoding | EVEX's four prefix bytes fit bytes 0 to 3 of the encoder's 16-byte lane, so branch relaxation and packing don't change. A function with a vector record gets a second step. Every other one runs today's code |
 | At most three sources | For every record, the mask included. A masked store whose address has an index gets an `lea` first. A fused multiply-add and a permute of two tables take a memory operand only without an index |
 | Gather and scatter | Both clear their mask, so a record of its own moves it to `k7` right before. `k7` never holds a value otherwise, and the allocator has `k1` to `k6`. The result of a gather is cleared first, and is never the index's register |

@@ -193,6 +193,12 @@ compiler/pragmas
   needs    x86-64
   today    wf_gates --fixture pragma
 
+compiler/outside-addresses
+  proves   Addresses of functions and weak symbols that a unit doesn't define link into a PIE with GNU ld, as clang's do
+  owner    runner
+  needs    x86-64
+  today    wf_gates --fixture outside
+
 compiler/driver
   proves   Depfiles, manifests, builds with ninja and make, byte order marks and line markers are as with clang
   owner    runner
@@ -339,6 +345,18 @@ compiler/equal-to-clang
   owner   runner
   today   wf_gates equiv
 
+compiler/numbers
+  proves   The integer code for floating constants gives what x87, SSE, libgcc and glibc compute, bit for bit
+  owner    runner
+  needs    x86-64
+  expects  On another host the results have the frozen hash
+  today    wf_gates number: wf_number_test
+
+compiler/forced-numbers
+  proves   Both drivers write the same objects when the host's long double has 64 bits
+  owner    runner
+  today    wf_gates number: the corpora, with a long double of 64 bits
+
 compiler/fuzz
   proves   No input makes the compiler crash or a sanitizer report
   owner    runner
@@ -363,6 +381,12 @@ optimizer/ir
   proves   The IR, its text and binary forms, its verifier and its interpreter keep their contract
   owner    runner
   today    wf_gates opt: wf_opt_test --ir
+
+compiler/constant-values
+  proves   Constants have clang's values, types and facts for every operator and pair of types
+  owner    runner
+  today    wf_gates opt: wf_opt_test --const
+  today    wf_gates opt: wf_opt_test --const-random
 
 optimizer/b1
   proves   Each family of C's operations becomes IR that gives C's results
@@ -507,6 +531,11 @@ tools/same-code
   proves   The comparison of two revisions' code finds each planted difference, and accepts renamed and moved code
   owner    runner
   today    9700x.yml glue fixture: same-code
+
+tools/fetch-suite
+  proves   A link of mold's suite unpacked from the middle of the archive is what the whole has, and a changed or unsafe one is refused
+  owner    runner
+  today    9700x.yml glue fixture: fetch-suite
 
 tools/source-checks
   proves   The style and one-return checks fail promptly without input and find what they should

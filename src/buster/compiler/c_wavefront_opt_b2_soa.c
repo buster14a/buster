@@ -93,7 +93,7 @@ static const uint8_t wf_b2_soa_op_props[128] __attribute__((aligned(64))) = {
 #undef BUSTER_WF_IR_OP
 };
 
-_Static_assert(WF_IR_OP_CALL_IND == WF_IR_OP_CALL + 1 && WF_IR_OP_CALL_HELPER == WF_IR_OP_CALL + 2,
+_Static_assert(WF_IR_OP_CALL_IND == WF_IR_OP_CALL + 1 && WF_IR_OP_SYSCALL == WF_IR_OP_CALL + 2,
                "WF_IR_OP_CALL* opcodes must be contiguous for AVX-512 range classify");
 
 // Operand-presence bitmask per IR opcode for branchless cmov operand extraction:
@@ -149,6 +149,7 @@ struct WfB2SoaCtx
     bool has_any_call;
     bool has_bmi1;
     bool unshared_slots;
+    const WfOptSymbol* syms; // as WfOptB2Work has them
     bool has_wide; // a value has 16 bytes or more, whose calls and arithmetic K-Match's common paths don't know
     bool has_masks; // a value is a mask
     uint8_t wide_bytes; // the size of the widest value, 32 or 64, or 0 when none has more than 16 bytes
@@ -251,7 +252,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_le64(WfOptB2Work* work, const WfOp
                 todo |= (add & ~live & has_uses_m);
                 live |= add;
             }
-            else if (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_CALL_HELPER)
+            else if (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_SYSCALL)
             {
                 uint64_t add = 0u;
                 if (op == WF_IR_OP_CALL_IND && sf_op0[i] < ni)
@@ -407,7 +408,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_le64(WfOptB2Work* work, const WfOp
                                 b_gen[p1] |= (vb & ~b_kill[p1]);
                             }
                         }
-                        else if (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_CALL_HELPER)
+                        else if (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_SYSCALL)
                         {
                             uint64_t bits = 0u;
                             if (op == WF_IR_OP_CALL_IND && sf_op0[i] < ni)
@@ -876,7 +877,7 @@ static BUSTER_B2_COLD void wf_b2_soa_dce_drain_wl(const WfOptSoAFunc* sf, const 
                 }
             }
         }
-        else if (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_CALL_HELPER)
+        else if (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_SYSCALL)
         {
             if (op == WF_IR_OP_CALL_IND)
             {
@@ -1830,6 +1831,13 @@ static inline void wf_b2_soa_fold_mw(uint8_t* restrict folded, uint64_t* restric
     *cur_mw &= (xw == w_idx ? xbm : UINT64_MAX);
 }
 
+// Whether a memory operand may name symbol SYM. Else the address goes into a register first: `lea sym(%rip)`, which the object
+// writer can turn into a load from the global offset table (wf_outside_addresses_cold, #6106).
+static inline bool wf_b2_soa_may_name(const WfB2SoaCtx* ctx, uint32_t sym)
+{
+    return ctx->syms == NULL || (ctx->syms[sym].flags & BUSTER_WF_IR_SYM_ADDRESS_FIRST) == 0u;
+}
+
 static BUSTER_B2_NOINLINE WfB2SoaAddr wf_b2_soa_match_addr_slow(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
                                                                 const uint32_t* restrict alloca_off,
                                                                 uint8_t* restrict folded, uint64_t* restrict match_bits,
@@ -1877,7 +1885,7 @@ static BUSTER_B2_NOINLINE WfB2SoaAddr wf_b2_soa_match_addr_slow(const WfOptSoAFu
                     wf_b2_soa_fold(folded, match_bits, p0);
                 }
             }
-            else if (op0 == WF_IR_OP_SYMADDR)
+            else if (op0 == WF_IR_OP_SYMADDR && wf_b2_soa_may_name(ctx, wf_ir_aux_lo(sf_imm[p0])))
             {
                 am.base_v = ni;
                 am.mem_flags = BUSTER_WF_VMOP_F_MEM_RIP;
@@ -1954,7 +1962,7 @@ static BUSTER_B2_NOINLINE WfB2SoaAddr wf_b2_soa_match_addr_slow(const WfOptSoAFu
             wf_b2_soa_fold(folded, match_bits, ptr_v);
         }
     }
-    else if (pop == WF_IR_OP_SYMADDR)
+    else if (pop == WF_IR_OP_SYMADDR && wf_b2_soa_may_name(ctx, wf_ir_aux_lo(sf_imm[ptr_v])))
     {
         am.base_v = ni;
         am.mem_flags = BUSTER_WF_VMOP_F_MEM_RIP;
@@ -2103,6 +2111,20 @@ static BUSTER_B2_NOINLINE WfOptMop* wf_b2_soa_match_call(const WfOptSoAFunc* sf,
     return cur_m;
 }
 
+// A system call: its number and arguments in the kernel's registers, one parallel copy, then the instruction.
+static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_syscall(const WfOptSoAFunc* sf, const WfOptFunc* fn, WfOptMop* cur_m, uint32_t i, uint32_t vd)
+{
+    const uint32_t ni = sf->val_count;
+    const uint32_t* const args = fn->call_args + wf_ir_aux_lo(sf->imm_u64[i]);
+    const uint32_t count = wf_ir_aux_hi(sf->imm_u64[i]);
+    cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_CALL_REL, 8u, BUSTER_WF_B2_CALL_KERNEL, BUSTER_WF_VMOP_F_SIDE_EFFECT, i, vd, ni, ni, ni, 0, 0u);
+    for (uint32_t k = count; k > 0u; k -= 1u)
+    {
+        cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_ARG_MOV, 8u, wf_b2_kernel_gpr_args[k - 1u], 0u, i, ni, args[k - 1u], ni, ni, 0, 0u);
+    }
+    return cur_m;
+}
+
 // Whether value V is a constant with a bit for each of the lowest LANES lanes: an active mask that leaves none out.
 static inline bool wf_b2_soa_is_every_lane(const WfOptSoAFunc* sf, uint32_t v, uint32_t lanes)
 {
@@ -2137,6 +2159,69 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_push_mask_test(const WfOptSoAFunc* sf,
         wf_b2_soa_leave_out(ctx, folded, match_bits, active);
     }
     return wf_b2_soa_push_m(cur_m, WF_MOP2_VEC, w, w, 0u, i, ni, sf->op0[t], every ? ni : active, ni, 0, wf_ir_aux_lo(sf->imm_u64[t]));
+}
+
+// Address PTR as a vector access in block B has it: a base and a displacement, a place in the frame or, if INDEX says that there is room
+// for it, a scaled index too. The operation is where a symbol would be, so a global's address stays a value, as every sum does that doesn't fit.
+static BUSTER_B2_COLD WfB2SoaAddr wf_b2_soa_match_vec_addr(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, uint8_t* folded, uint64_t* match_bits, uint32_t b, uint32_t ptr, bool index)
+{
+    const uint32_t ni = sf->val_count;
+    const bool sum = sf->op[ptr] == WF_IR_OP_PTRADD && ctx->use_cnt[ptr] == 1u && ctx->inst_bb[ptr] == b;
+    const uint32_t from = sum ? sf->op0[ptr] : ptr;
+    const uint32_t by = sum ? sf->op1[ptr] : ni;
+    const bool constant = sum && sf->op[by] == WF_IR_OP_ICONST && wf_b2_fits_i32(sf->imm_u64[by]);
+    const bool symbol = sf->op[constant ? from : ptr] == WF_IR_OP_SYMADDR;
+    const bool indexed = constant ? sf->op[from] == WF_IR_OP_PTRADD && ctx->use_cnt[from] == 1u && ctx->inst_bb[from] == b : sum;
+    WfB2SoaAddr am = { .base_v = ptr, .idx_v = ni };
+    if (!symbol && (index || !indexed))
+    {
+        am = wf_b2_soa_match_addr_slow(sf, ctx, ctx->alloca_off, folded, match_bits, b, ptr);
+    }
+    else if (constant)
+    {
+        wf_b2_soa_fold(folded, match_bits, ptr);
+        ctx->use_cnt[ptr] = 0u;
+        wf_b2_soa_leave_out(ctx, folded, match_bits, by);
+        am.base_v = from;
+        am.disp = (int32_t)(int64_t)sf->imm_u64[by];
+    }
+    return am;
+}
+
+// On behalf of row I, MASK to k7, where the gather or scatter behind it has its mask.
+static BUSTER_B2_COLD WfOptMop* wf_b2_soa_push_mask_in(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, uint8_t* folded, uint64_t* match_bits, WfOptMop* cur_m, uint32_t i, uint32_t mask)
+{
+    const uint32_t ni = sf->val_count;
+    const bool constant = sf->op[mask] == WF_IR_OP_ICONST;
+    const uint64_t bits = constant ? sf->imm_u64[mask] : 0u;
+    if (constant)
+    {
+        wf_b2_soa_leave_out(ctx, folded, match_bits, mask);
+    }
+    return wf_b2_soa_push_m(cur_m, WF_MOP2_MASK_IN, wf_b2_type_width(sf->ty[mask]), 0u, (uint8_t)(BUSTER_WF_VMOP_F_SIDE_EFFECT | (constant ? BUSTER_WF_VMOP_F_HAS_IMM : BUSTER_WF_VMOP_F_SPILL_FOLD)),
+                            i, ni, ni, constant ? ni : mask, ni, (int32_t)wf_ir_aux_lo(bits), wf_ir_aux_hi(bits));
+}
+
+// Row I of block B, a load, store, gather or scatter. A load's or store's mask is left out if it has every lane.
+static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_vec_access(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, uint8_t* folded, uint64_t* match_bits, WfOptMop* cur_m, uint32_t b, uint32_t i, uint8_t op,
+                                                           uint32_t vd)
+{
+    const uint32_t ni = sf->val_count;
+    const uint32_t word = wf_ir_aux_lo(sf->imm_u64[i]);
+    const bool loads = op == WF_IR_OP_VEC_LOAD;
+    const bool indexed = op == WF_IR_OP_VEC_GATHER || op == WF_IR_OP_VEC_SCATTER;
+    const uint32_t data = vd != ni ? i : op == WF_IR_OP_VEC_STORE ? sf->op1[i] : sf->op2[i];
+    const uint8_t w = wf_b2_type_width(sf->ty[data]);
+    const WfB2SoaAddr am = wf_b2_soa_match_vec_addr(sf, ctx, folded, match_bits, b, sf->op0[i], loads);
+    uint32_t third = loads ? sf->op1[i] : op != WF_IR_OP_VEC_GATHER ? sf->op2[i] : ni;
+    if (!indexed && wf_b2_soa_is_every_lane(sf, third, w / wf_ir_vec_lanes[wf_ir_vec_what(word)]))
+    {
+        wf_b2_soa_leave_out(ctx, folded, match_bits, third);
+        third = ni;
+    }
+    cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_VEC, w, indexed ? wf_b2_type_width(sf->ty[sf->op1[i]]) : wf_b2_pack_cc_scale(0u, am.scale_shift, false),
+                             (uint8_t)(BUSTER_WF_VMOP_F_HAS_MEM | am.mem_flags | (vd == ni ? BUSTER_WF_VMOP_F_SIDE_EFFECT : 0u)), i, vd, am.base_v, loads ? am.idx_v : sf->op1[i], third, am.disp, word);
+    return op == WF_IR_OP_VEC_GATHER ? wf_b2_soa_push_mask_in(sf, ctx, folded, match_bits, cur_m, i, sf->op2[i]) : cur_m;
 }
 
 static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
@@ -2347,6 +2432,14 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, con
         cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_SETCC, 1u, wf_b2_pack_cc_scale(cc, 0u, false), 0u, i, vd, ni, ni, ni, 0, 0u);
         cur_m = wf_b2_soa_push_mask_test(sf, ctx, folded, match_bits, cur_m, i, i);
     }
+    else if (op == WF_IR_OP_VEC_MASK)
+    {
+        cur_m = wf_b2_soa_push_mask_in(sf, ctx, folded, match_bits, cur_m, i, sf->op0[i]);
+    }
+    else if (op >= WF_IR_OP_VEC_LOAD && op <= WF_IR_OP_VEC_SCATTER)
+    {
+        cur_m = wf_b2_soa_match_vec_access(sf, ctx, folded, match_bits, cur_m, b, i, op, vd);
+    }
     else
     {
         uint8_t mop = WF_MOP2_FENCE;
@@ -2386,12 +2479,13 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, con
         else if (op == WF_IR_OP_INLINE_ASM)
         {
             mop = WF_MOP2_INLINE_ASM;
+            ma = wf_ir_aux_lo(sf->imm_u64[i]);
         }
-        else if (op >= WF_IR_OP_X86_UN && op <= WF_IR_OP_X86_SYS)
+        else if ((op >= WF_IR_OP_X86_UN && op <= WF_IR_OP_X86_SYS) || op == WF_IR_OP_X86_NUL)
         {
             ma = wf_ir_aux_lo(sf->imm_u64[i]);
             mop = wf_ir_vec_what(ma) > WF_X86_LAST_BIN && wf_ir_vec_what(ma) <= WF_X86_LAST_FIXED ? WF_MOP2_X86_SYS : WF_MOP2_X86;
-            s0 = sf->op0[i];
+            s0 = op != WF_IR_OP_X86_NUL ? sf->op0[i] : ni;
             s1 = op == WF_IR_OP_X86_BIN ? sf->op1[i] : ni;
         }
         else if (op >= WF_IR_OP_VEC_UN && op <= WF_IR_OP_VEC_TER)
@@ -2420,7 +2514,9 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, con
             s1 = op == WF_IR_OP_VA_COPY ? sf->op1[i] : ni;
         }
         const uint8_t mw = op == WF_IR_OP_ATOMIC_STORE ? wf_b2_type_width(sf->ty[s1]) : w; // its row has no result
-        cur_m = wf_b2_soa_push_m(cur_m, mop, mw, from, fl, i, vd, s0, s1, s2, 0, ma);
+        // An update whose old value nobody reads has no result either, so that K-Emit can make one instruction of it.
+        const uint32_t to = op == WF_IR_OP_ATOMIC_RMW && ctx->use_cnt[i] == 0u ? ni : vd;
+        cur_m = wf_b2_soa_push_m(cur_m, mop, mw, from, fl, i, to, s0, s1, s2, 0, ma);
     }
     return cur_m;
 }
@@ -3885,9 +3981,11 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                                                             w, vd);
                                 mw = match_bits[w_idx];
                                 break;
+                            case WF_IR_OP_SYSCALL:
+                                cur_m = wf_b2_soa_match_syscall(sf, fn, cur_m, i, vd);
+                                break;
                             case WF_IR_OP_CALL:
                             case WF_IR_OP_CALL_IND:
-                            case WF_IR_OP_CALL_HELPER:
                                 cur_m = __builtin_expect(wf_b2_soa_call_is_plain(sf, ctx, i), 1)
                                             ? wf_b2_soa_match_call(sf, fn, cur_m, i, op, w, vd)
                                             : wf_b2_soa_match_call_abi(sf, ctx, live_bar_bits, folded, match_bits, cur_m, &frame_off, b, i, op, w, vd);
@@ -4177,7 +4275,7 @@ static inline uint32_t wf_b2_soa_vector_cost(const WfOptSoAFunc* sf, uint32_t v,
 // The lane of an operand of class RC that dies where value V is made, a vector or a mask, at position S, if an operation makes it that writes
 // to a register of its own: it has read its operands by then. 0xFF if there is none, or none of ALLOWED. One that writes over its first operand, which
 // is copied for it, must not get another's register. An operand may outlive its block's last operation although its interval ends
-// there. Operations with a baseline instruction on 16 bytes are left as they were.
+// there. Operations with a baseline instruction on 16 bytes are left as they were, and a gather clears its result before it reads its index.
 static BUSTER_B2_COLD uint8_t wf_b2_soa_dying_lane(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, const WfB2SoaRaState* rs, uint8_t rc, uint32_t allowed, uint32_t v,
                                                    uint32_t s, const uint8_t* val_reg)
 {
@@ -4188,7 +4286,9 @@ static BUSTER_B2_COLD uint8_t wf_b2_soa_dying_lane(const WfOptSoAFunc* sf, const
         const uint32_t b = ctx->inst_bb[v];
         const WfOptMop* const m = &out->vmops[k];
         const bool inside = k >= out->bb_vmop_off[b] && k + 1u < out->bb_vmop_off[b] + out->bb_vmop_cnt[b];
-        const bool own = inside && m->v_dst == v && m->op == WF_MOP2_VEC && (m->flags & BUSTER_WF_VMOP_F_TWO_ADDR) == 0u && (m->width > 16u || wf_ir_vec_sse[wf_ir_vec_what(m->aux)] == 0u);
+        const uint32_t what = wf_ir_vec_what(m->aux);
+        const bool own = inside && m->v_dst == v && m->op == WF_MOP2_VEC && (m->flags & BUSTER_WF_VMOP_F_TWO_ADDR) == 0u && (m->width > 16u || wf_ir_vec_sse[what] == 0u) &&
+                         wf_ir_vec_shapes[what] != WF_VEC_SHAPE_GATHER;
         const uint32_t operands[3] = { m->v_src0, m->v_src1, m->v_src2 };
         for (uint32_t o = 0u; o < 3u && own; o += 1u)
         {
@@ -7681,6 +7781,7 @@ static bool wf_b2_soa_run_func(WfOptB2Work* work, const WfOptSoAFunc* sf, uint32
     if (ok && (kernel_mask & WF_B2_K_MATCH) != 0u)
     {
         ctx.has_bmi1 = (work->isa & BUSTER_WF_B2_ISA_BMI1) != 0u;
+        ctx.syms = work->syms;
         ok = wf_b2_soa_match(work, sf, out, &ctx);
     }
     if (ok && (kernel_mask & WF_B2_K_RA) != 0u)

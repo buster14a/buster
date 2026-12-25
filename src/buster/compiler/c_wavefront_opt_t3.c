@@ -910,9 +910,14 @@ static uint8_t wf_t3_classify_inst(const WfOptFunc* fn, WfT3Work* work, WfT3Scan
         case WF_IR_OP_FENCE:
         case WF_IR_OP_CALL:
         case WF_IR_OP_CALL_IND:
-        case WF_IR_OP_CALL_HELPER:
+        case WF_IR_OP_SYSCALL:
         case WF_IR_OP_INLINE_ASM:
         case WF_IR_OP_X86_SYS:
+        case WF_IR_OP_VEC_LOAD:
+        case WF_IR_OP_VEC_STORE:
+        case WF_IR_OP_VEC_GATHER:
+        case WF_IR_OP_VEC_MASK:
+        case WF_IR_OP_VEC_SCATTER:
         case WF_IR_OP_VA_START:
         case WF_IR_OP_VA_ARG:
         case WF_IR_OP_VA_COPY:
@@ -1078,6 +1083,11 @@ static uint8_t wf_t3_effects(const WfOptFunc* fn, const WfT3Work* work, uint32_t
                 case WF_IR_OP_FENCE:
                 case WF_IR_OP_INLINE_ASM:
                 case WF_IR_OP_X86_SYS:
+                case WF_IR_OP_VEC_LOAD:
+                case WF_IR_OP_VEC_STORE:
+                case WF_IR_OP_VEC_GATHER:
+                case WF_IR_OP_VEC_MASK:
+                case WF_IR_OP_VEC_SCATTER:
                 case WF_IR_OP_VA_START:
                 case WF_IR_OP_VA_ARG:
                 case WF_IR_OP_VA_COPY:
@@ -1087,11 +1097,12 @@ static uint8_t wf_t3_effects(const WfOptFunc* fn, const WfT3Work* work, uint32_t
                     break;
                 case WF_IR_OP_CALL:
                 case WF_IR_OP_CALL_IND:
-                case WF_IR_OP_CALL_HELPER:
+                case WF_IR_OP_SYSCALL:
                     calls = true;
                     break;
                 case WF_IR_OP_LOAD:
                 case WF_IR_OP_AGG_LOAD:
+                case WF_IR_OP_X86_NUL:
                     verdict = (in->flags & BUSTER_WF_IR_F_VOLATILE) != 0u ? (uint8_t)WF_T3_REFUSE_EFFECT : (uint8_t)WF_T3_SCAN;
                     break;
                 case WF_IR_OP_SDIV:

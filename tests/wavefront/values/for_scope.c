@@ -162,3 +162,24 @@ long fs_after_loop_scope(void)
     }
     return i;
 }
+
+// `__extension__` in front of the first part of a `for` can start an expression as well as a declaration.
+long fs_extension(void)
+{
+    struct { int a, b; } pair = { 3, 4 };
+    long n = 0;
+    int i;
+    int calls = 0;
+    for (__extension__ (i = 0); i < 3; __extension__ i++)
+    {
+        n += i;
+    }
+    for (__extension__ __extension__ calls++; n < 5; n++)
+        ;
+    for (__extension__ pair, i = 7; i < 9; i++)
+        for (__extension__({ calls += 10; }); calls < 13; calls++)
+            if (n)
+                for (__extension__ n += 5, i++; n < 40; n += pair.b)
+                    ;
+    return n * 10000 + i * 100 + calls;
+}
