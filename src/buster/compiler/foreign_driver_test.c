@@ -9348,6 +9348,10 @@ static void foreign_driver_test_data_start(ForeignTestTally* tally, const char* 
         const String8 bytes = foreign_driver_test_invoke(tally, directory, "data_start_program", "-o", arguments, count, true, 42, arena);
         foreign_test_expect(tally, foreign_driver_test_dynamic_exported(bytes, "__data_start"), "a name that the linker places is exported for a library", lanes[c & 1]);
         foreign_test_expect(tally, foreign_driver_test_dynamic_exported(bytes, "data_start") == (c >= 2), "-E exports it too", lanes[c & 1]);
+        const ForeignDriverSymbolsTable table = foreign_driver_symbols_table(bytes);
+        Elf64_Sym symbols[2] = { 0 };
+        const bool found = foreign_driver_symbols_find(&table, "data_start", &symbols[0]) == 1 && foreign_driver_symbols_find(&table, "__data_start", &symbols[1]) == 1;
+        foreign_test_expect(tally, found && ELF64_ST_BIND(symbols[0].st_info) == STB_WEAK && ELF64_ST_BIND(symbols[1].st_info) == STB_GLOBAL, "each keeps the startup object's binding", lanes[c & 1]);
     }
 }
 

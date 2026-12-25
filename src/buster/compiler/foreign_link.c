@@ -1253,8 +1253,9 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     {
         // __data_start/data_start from a crt object's own definition are the linker's (#4906): the .data
         // section's start, wherever that object's .data contribution landed. (A program's own definition
-        // of either keeps its place, as GNU ld's PROVIDE does.)
+        // of either keeps its place, as GNU ld's PROVIDE does.) data_start stays weak, as it is there.
         source = BUSTER_LINK_SOURCE_LINKER;
+        flags = ELF64_ST_BIND(names->winner[name].info) == STB_WEAK ? BUSTER_LINK_SYMBOL_WEAK : flags;
         linker = true;
     }
     else if (defined)
