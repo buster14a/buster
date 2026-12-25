@@ -754,21 +754,6 @@ static uint32_t wf_opt_wide_class_cold(WfEngine* eng, uint32_t sid, bool* in_arr
 // 3. Opt Arena Allocation & Lifecycle (Opt-1.2)
 // ---------------------------------------------------------------------------
 
-// How many identifiers name_late takes. A vector more can be written behind them.
-#define BUSTER_WF_OPT_NAME_LATE 1024u
-
-static void wf_opt_take_late_names(WfOptUnitStore* s)
-{
-    uint8_t* const is = s->name_is;
-    const uint32_t* const late = s->name_late;
-    const uint32_t count = s->name_late_count;
-    for (uint32_t i = 0u; i < count; i += 1u)
-    {
-        is[late[i]] = 1u;
-    }
-    s->name_late_count = 0u;
-}
-
 static inline size_t wf_opt_align_up(size_t off, size_t align)
 {
     return (off + (align - 1u)) & ~(align - 1u);
@@ -826,8 +811,6 @@ static bool wf_opt_init_cold(WfEngine* eng, WfOptCtx* opt, const WfOptCfg* cfg)
     off = wf_opt_align_up(off + (size_t)s->name_cap * sizeof(WfOptNameLog), 4096u);
     const size_t off_nis = off;
     off = wf_opt_align_up(off + (size_t)BUSTER_WF_MAX_IDENTS + 1u, 4096u);
-    const size_t off_nlate = off;
-    off = wf_opt_align_up(off + (size_t)(BUSTER_WF_OPT_NAME_LATE + 16u) * sizeof(uint32_t), 4096u);
     const size_t off_sfrom = off;
     off = wf_opt_align_up(off + (size_t)BUSTER_WF_MAX_STRUCTS * sizeof(uint32_t), 4096u);
     const size_t off_frefs = off;
@@ -887,7 +870,6 @@ static bool wf_opt_init_cold(WfEngine* eng, WfOptCtx* opt, const WfOptCfg* cfg)
         s->line_spans = (WfOptLineSpan*)(base + off_lines);
         s->name_log = (WfOptNameLog*)(base + off_nlog);
         s->name_is = base + off_nis;
-        s->name_late = (uint32_t*)(base + off_nlate);
         s->name_fn = BUSTER_WF_OPT_NAMES_END;
         s->fallback_refs = (uint32_t*)(base + off_frefs);
         opt->types = (WfOptType*)(base + off_types);
@@ -1081,9 +1063,9 @@ static void wf_opt_reset_unit_cold(WfEngine* eng)
         s->name_stored = 0u;
         s->name_max = 0u;
         s->name_top = 0u;
-        wf_opt_take_late_names(s);
         memset(s->name_is, 0, (size_t)s->name_most + 1u);
         s->name_most = 0u;
+        s->name_marked = 0u;
         s->name_floor = 0u;
         s->name_seen[0] = 0u;
         s->name_seen[1] = 0u;
@@ -1104,7 +1086,6 @@ static void wf_opt_reset_unit_cold(WfEngine* eng)
         opt->capture_active = false;
         opt->unit_finished = false;
         opt->emitting_fallback = false;
-        opt->void_arrays = false;
         opt->b1_lacks = 0u;
         opt->fallback_diag[0] = '\0';
         memset(&opt->stats, 0, sizeof(opt->stats));
@@ -1646,15 +1627,73 @@ static WfOptTypeId wf_opt_type_from_wftype(const WfEngine* eng, WfOptCtx* opt, u
 // 5. The names of a function's definition
 // ---------------------------------------------------------------------------
 
-// Whether a stored function names identifier ID, or may. The lexer numbers names as they appear, a batch of tokens at a time, so a name that
-// is declared for the first time is mostly one of the last batches', of which each function's names are noted.
-static bool wf_opt_is_named(WfOptUnitStore* s, uint32_t id)
+// Identifiers to be marked in WfOptUnitStore.name_is. A vector more can be written behind them.
+#define BUSTER_WF_OPT_NAME_LATE 1024u
+typedef struct WfOptLateNames WfOptLateNames;
+struct WfOptLateNames
 {
-    if (id > s->name_floor && s->name_late_count != 0u)
+    uint32_t count;
+    uint32_t ids[BUSTER_WF_OPT_NAME_LATE + 16u];
+};
+
+static void wf_opt_mark_late_names(WfOptUnitStore* s, WfOptLateNames* late)
+{
+    for (uint32_t i = 0u; i < late->count; i += 1u)
     {
-        wf_opt_take_late_names(s);
+        s->name_is[late->ids[i]] = 1u;
     }
-    return id <= s->name_floor || s->name_is[id] != 0u;
+    late->count = 0u;
+}
+
+// Marks the identifiers above name_floor among the N tokens at KINDS and DATAS, which may be read a vector further, at the latest when LATE is
+// marked. How many a vector has can't be predicted, so they are written there first.
+static void wf_opt_mark_names(WfOptUnitStore* s, WfOptLateNames* late, const uint8_t* kinds, const uint32_t* datas, uint32_t n)
+{
+    const __m128i ident = _mm_set1_epi8((char)WF_TOK_IDENT);
+    const __m512i floor = _mm512_set1_epi32((int)s->name_floor);
+    for (uint32_t i = 0u; i < n; i += 16u)
+    {
+        const __m512i data = _mm512_loadu_si512((const void*)(datas + i));
+        const __mmask16 live = (__mmask16)_bzhi_u32(0xffffu, n - i < 16u ? n - i : 16u);
+        const __mmask16 m = _mm_mask_cmpeq_epi8_mask(live, _mm_loadu_si128((const __m128i*)(const void*)(kinds + i)), ident);
+        const __mmask16 above = _mm512_mask_cmpgt_epu32_mask(m, data, floor);
+        _mm512_storeu_si512((void*)(late->ids + late->count), _mm512_maskz_compress_epi32(above, data));
+        late->count += (uint32_t)_mm_popcnt_u32(above);
+        if (BUSTER_UNLIKELY(late->count > BUSTER_WF_OPT_NAME_LATE))
+        {
+            wf_opt_mark_late_names(s, late);
+        }
+    }
+}
+
+// Marks the names of the functions that were stored since the last time.
+BUSTER_WF_COLD
+static void wf_opt_mark_functions_cold(const WfEngine* eng, WfOptUnitStore* s)
+{
+    WfOptLateNames late;
+    late.count = 0u;
+    for (; s->name_marked < s->fn_count; s->name_marked += 1u)
+    {
+        const WfOptFnDesc* const fn = &s->fns[s->name_marked];
+        wf_opt_mark_names(s, &late, s->tok_kind + fn->tok_off, s->tok_data + fn->data_off, fn->tok_count);
+        if ((fn->flags & BUSTER_WF_OPT_FN_PARAMS_LAZY) != 0u)
+        {
+            wf_opt_mark_names(s, &late, eng->lazy_tok_k + fn->param_off, eng->lazy_tok_d + fn->param_off, fn->nparams);
+        }
+    }
+    wf_opt_mark_late_names(s, &late);
+}
+
+// Whether a stored function names identifier ID, or may. The lexer numbers names as they appear, a batch of tokens at a time, so a name that
+// is declared for the first time is mostly one of the last batches'. Only a question about such a one needs the marks.
+static bool wf_opt_is_named(const WfEngine* eng, WfOptUnitStore* s, uint32_t id)
+{
+    const bool may_be = id <= s->name_floor;
+    if (!may_be && s->name_marked < s->fn_count)
+    {
+        wf_opt_mark_functions_cold(eng, s);
+    }
+    return may_be || s->name_is[id] != 0u;
 }
 
 // Keeps what identifier ID means now, which the next write to the tables changes, for the functions stored so far.
@@ -1664,7 +1703,7 @@ static void wf_opt_log_name_cold(WfEngine* eng, uint32_t id)
     WfOptCtx* const opt = eng->opt;
     WfOptUnitStore* const s = &opt->store;
     WfOptIdentMeta* const m = &opt->ident_meta[id];
-    if (m->latest_name_log > s->name_stored || !wf_opt_is_named(s, id))
+    if (m->latest_name_log > s->name_stored || !wf_opt_is_named(eng, s, id))
     {
         // The last function doesn't see what it means now, or none names it.
     }
@@ -1730,9 +1769,12 @@ static inline bool wf_opt_changes_later(const WfEngine* eng, uint32_t id)
     return eng->opt != NULL && id < eng->opt->ident_meta_cap && eng->opt->ident_meta[id].latest_name_log > eng->opt->store.name_mark;
 }
 
+// Whether a stored function names identifier ID, or may. In all but the first file of a batch the numbers of names are in no order, so many
+// a declaration in a header has one below name_max.
 static inline bool wf_opt_name_is_stored(const WfEngine* eng, uint32_t id)
 {
-    return BUSTER_UNLIKELY(eng->opt != NULL && id <= eng->opt->store.name_max);
+    const WfOptUnitStore* const s = eng->opt != NULL ? &eng->opt->store : NULL;
+    return BUSTER_UNLIKELY(s != NULL && id <= s->name_max) && (s->name_marked < s->fn_count || id <= s->name_floor || s->name_is[id] != 0u);
 }
 
 static inline void wf_opt_bind_changes(WfEngine* eng, uint32_t id, WfBind val)
@@ -1785,7 +1827,7 @@ static bool wf_opt_keeps_sig(const WfEngine* eng, uint32_t id, uint32_t sig, uin
 static inline void wf_opt_struct_completes(WfEngine* eng, uint32_t sid, uint32_t tag)
 {
     WfOptCtx* const opt = eng->opt;
-    if (opt != NULL && sid != 0u && (sid <= opt->store.name_sid || (tag != 0u && tag <= opt->store.name_max && wf_opt_is_named(&opt->store, tag))) &&
+    if (opt != NULL && sid != 0u && (sid <= opt->store.name_sid || (tag != 0u && tag <= opt->store.name_max && wf_opt_is_named(eng, &opt->store, tag))) &&
         eng->local_scope_depth == 0u && eng->undo_count == 0u)
     {
         opt->struct_from[sid] = opt->store.fn_count;
@@ -1941,10 +1983,20 @@ static void wf_opt_set_names_cold(WfEngine* eng, uint32_t fi)
 // (wf_opt_names_in_body).
 static uint32_t wf_opt_names_for(WfEngine* eng, uint32_t fi)
 {
-    const uint32_t was = eng->opt != NULL ? eng->opt->store.name_fn : BUSTER_WF_OPT_NAMES_END;
-    if (fi != was && eng->opt != NULL)
+    WfOptUnitStore* const s = eng->opt != NULL ? &eng->opt->store : NULL;
+    const uint32_t was = s != NULL ? s->name_fn : BUSTER_WF_OPT_NAMES_END;
+    if (fi != was && s != NULL)
     {
-        wf_opt_set_names_cold(eng, fi);
+        const uint32_t mark = fi != BUSTER_WF_OPT_NAMES_END ? s->fns[fi].name_mark : s->name_count;
+        if (BUSTER_LIKELY(mark == s->name_at && s->name_own == 0u))
+        {
+            s->name_fn = fi;
+            s->name_mark = mark;
+        }
+        else
+        {
+            wf_opt_set_names_cold(eng, fi);
+        }
     }
     return was;
 }
@@ -1961,34 +2013,53 @@ static uint32_t wf_opt_names_in_body(WfEngine* eng, uint32_t fi)
     return was;
 }
 
-// Notes the identifiers among the N tokens at KINDS and DATAS, which a stored function has. The vectors there are aligned and may be read
-// to their end.
-static void wf_opt_note_idents(WfOptUnitStore* s, const uint8_t* kinds, const uint32_t* datas, uint32_t n)
+// What a stored body holds that has to be looked at when it is stored.
+#define BUSTER_WF_OPT_BODY_PRAGMA UINT32_C(1)
+#define BUSTER_WF_OPT_BODY_ATTRIBUTE UINT32_C(2)
+
+// Copies the N tokens of a body at KINDS and DATAS into the store at TOFF and DOFF, where BUSTER_WF_TILE_PAD more may be read and written.
+// Says which of BUSTER_WF_OPT_BODY_* are among them, and gives name_top the highest identifier.
+static uint32_t wf_opt_store_tokens(WfOptUnitStore* s, uint32_t toff, uint32_t doff, const uint8_t* kinds, const uint32_t* datas, uint32_t n)
+{
+    const __m512i ident = _mm512_set1_epi8((char)WF_TOK_IDENT);
+    const __m512i pragma = _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK);
+    const __m512i attribute = _mm512_set1_epi8((char)WF_TOK_KW_ATTRIBUTE);
+    uint8_t* const to_kinds = s->tok_kind + toff;
+    uint32_t* const to_datas = s->tok_data + doff;
+    __m512i top = _mm512_setzero_si512();
+    __mmask64 pragmas = 0u;
+    __mmask64 attributes = 0u;
+    for (uint32_t i = 0u; i < n; i += 64u)
+    {
+        const __mmask64 live = _bzhi_u64(UINT64_MAX, n - i < 64u ? n - i : 64u);
+        const __m512i k = _mm512_loadu_si512((const void*)(kinds + i));
+        const uint64_t idents = _mm512_mask_cmpeq_epi8_mask(live, k, ident);
+        pragmas |= _mm512_mask_cmpeq_epi8_mask(live, k, pragma);
+        attributes |= _mm512_mask_cmpeq_epi8_mask(live, k, attribute);
+        _mm512_storeu_si512((void*)(to_kinds + i), k);
+        for (uint32_t j = 0u; j < 64u; j += 16u)
+        {
+            const __m512i data = _mm512_loadu_si512((const void*)(datas + i + j));
+            _mm512_storeu_si512((void*)(to_datas + i + j), data);
+            top = _mm512_mask_max_epu32(top, (__mmask16)(idents >> j), top, data);
+        }
+    }
+    s->name_top = _mm512_reduce_max_epu32(top);
+    return (pragmas != 0u ? BUSTER_WF_OPT_BODY_PRAGMA : 0u) | (attributes != 0u ? BUSTER_WF_OPT_BODY_ATTRIBUTE : 0u);
+}
+
+// The highest identifier among the N tokens at KINDS and DATAS, which may be read a vector further.
+static uint32_t wf_opt_highest_name(const uint8_t* kinds, const uint32_t* datas, uint32_t n)
 {
     const __m128i ident = _mm_set1_epi8((char)WF_TOK_IDENT);
-    const __m512i floor = _mm512_set1_epi32((int)s->name_floor);
     __m512i top = _mm512_setzero_si512();
-    for (uint32_t from = 0u; from < n; from += BUSTER_WF_OPT_NAME_LATE / 2u)
+    for (uint32_t i = 0u; i < n; i += 16u)
     {
-        const uint32_t end = n - from > BUSTER_WF_OPT_NAME_LATE / 2u ? from + BUSTER_WF_OPT_NAME_LATE / 2u : n;
-        if (s->name_late_count > BUSTER_WF_OPT_NAME_LATE / 2u)
-        {
-            wf_opt_take_late_names(s);
-        }
-        uint32_t* late = s->name_late + s->name_late_count;
-        for (uint32_t i = from; i < end; i += 16u)
-        {
-            const __m512i data = _mm512_loadu_si512((const void*)(datas + i));
-            const __mmask16 m = _mm_mask_cmpeq_epi8_mask((__mmask16)_bzhi_u32(0xffffu, end - i < 16u ? end - i : 16u), _mm_loadu_si128((const __m128i*)(const void*)(kinds + i)), ident);
-            const __mmask16 above = _mm512_mask_cmpgt_epu32_mask(m, data, floor);
-            top = _mm512_mask_max_epu32(top, m, top, data);
-            _mm512_storeu_si512((void*)late, _mm512_maskz_compress_epi32(above, data));
-            late += _mm_popcnt_u32(above);
-        }
-        s->name_late_count = (uint32_t)(late - s->name_late);
+        const __mmask16 live = (__mmask16)_bzhi_u32(0xffffu, n - i < 16u ? n - i : 16u);
+        const __mmask16 m = _mm_mask_cmpeq_epi8_mask(live, _mm_loadu_si128((const __m128i*)(const void*)(kinds + i)), ident);
+        top = _mm512_mask_max_epu32(top, m, top, _mm512_loadu_si512((const void*)(datas + i)));
     }
-    const uint32_t highest = _mm512_reduce_max_epu32(top);
-    s->name_top = highest > s->name_top ? highest : s->name_top;
+    return _mm512_reduce_max_epu32(top);
 }
 
 // The last function in the store stands where the names are now, after its own is bound.
@@ -2154,7 +2225,7 @@ static int64_t wf_opt_eval_const_leaf(const WfEngine* eng, uint32_t start, uint3
                 v = idx < eng->enum_const_count ? (int64_t)eng->enum_const_pool[idx] : 0;
                 has_v = true;
             }
-            else if (wf_val_is_imm(b))
+            else if (wf_bind_is_imm(b))
             {
                 v = wf_bind_fast_imm_i64(b);
                 has_v = true;
@@ -4742,31 +4813,20 @@ static bool wf_opt_capture_fn_cold(
             // 2. Pack body tokens 64B-aligned with zero tail guard (#5304 layout).
             const uint32_t toff = (s->tok_kind_used + 63u) & ~63u;
             const uint32_t doff = (s->tok_data_used + 15u) & ~15u;
-            memcpy(s->tok_kind + toff, tile->kind + body_start, tok_count);
+            const uint32_t holds = wf_opt_store_tokens(s, toff, doff, tile->kind + body_start, tile->data + body_start, tok_count);
             memset(s->tok_kind + toff + tok_count, 0, 4u);
             s->tok_kind_used = toff + tok_count + 4u;
             s->tok_longest = tok_count > s->tok_longest ? tok_count : s->tok_longest;
-            memcpy(s->tok_data + doff, tile->data + body_start, (size_t)tok_count * sizeof(uint32_t));
             memset(s->tok_data + doff + tok_count, 0, 16u);
             s->tok_data_used = doff + tok_count + 4u;
             const uint8_t body_pack = eng->pragma_pack;
             uint8_t fp_contract = opt->cur_fp_contract;
             uint8_t fenv_access = opt->cur_fenv_access;
-            const __m512i v_pragma = _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK);
-            const __m512i v_attribute = _mm512_set1_epi8((char)WF_TOK_KW_ATTRIBUTE);
-            __mmask64 pragmas = 0u; // or a stale byte past the body, in the store's padding
-            __mmask64 attributes = 0u; // the same
-            for (uint32_t i = 0u; i < tok_count; i += 64u)
-            {
-                const __m512i v = _mm512_loadu_si512((const void*)(s->tok_kind + toff + i));
-                pragmas |= _mm512_cmpeq_epi8_mask(v, v_pragma);
-                attributes |= _mm512_cmpeq_epi8_mask(v, v_attribute);
-            }
-            if (BUSTER_UNLIKELY(attributes != 0u))
+            if (BUSTER_UNLIKELY((holds & BUSTER_WF_OPT_BODY_ATTRIBUTE) != 0u))
             {
                 s->weak_in_body = s->weak_in_body || wf_opt_body_names_weak_cold(eng, s->tok_kind + toff, s->tok_data + doff, tok_count);
             }
-            if (BUSTER_UNLIKELY(pragmas != 0u))
+            if (BUSTER_UNLIKELY((holds & BUSTER_WF_OPT_BODY_PRAGMA) != 0u))
             {
                 wf_opt_capture_pragmas_cold(eng, s->tok_data + doff, body_start, tok_count, &fp_contract, &fenv_access);
             }
@@ -4897,11 +4957,10 @@ static bool wf_opt_capture_fn_cold(
                 s->name_seen[1] = s->name_seen[0];
                 s->name_seen[0] = eng->ident_count;
             }
-            s->name_top = 0u;
-            wf_opt_note_idents(s, s->tok_kind + toff, s->tok_data + doff, tok_count);
             if (params_lazy)
             {
-                wf_opt_note_idents(s, eng->lazy_tok_k + poff, eng->lazy_tok_d + poff, stored_nparams);
+                const uint32_t highest = wf_opt_highest_name(eng->lazy_tok_k + poff, eng->lazy_tok_d + poff, stored_nparams);
+                s->name_top = highest > s->name_top ? highest : s->name_top;
             }
             s->name_most = s->name_top > s->name_most ? s->name_top : s->name_most;
             ok = true;

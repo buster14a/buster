@@ -101,8 +101,27 @@ owner's tailnet; a cloud session doesn't need a CI job or the owner to measure.
   that day); remove what a run put in `/tmp` when it ends; and on `No space
   left on device` read `df -i /tmp` as well as `df -h /tmp`. Each job on the
   runner first removes what its earlier jobs left there (the runner user's
-  entries, its own socket and pipes aside); nothing removes a session's files
-  but the session.
+  entries, its own socket and pipes aside).
+- A daily sweep at 22:30 UTC (`buster-bench-sweep.timer`, log
+  `~/buster-fast-bench-sweep.log`) is the backstop for what sessions leave
+  behind, not a reason to leave it:
+  - **Lock:** each pass runs under `exclusive.sh`, like any run, at idle I/O
+    priority and for at most 5 minutes, so it never deletes during a holder's
+    measurement; the next holder's settling writes back what it changed.
+  - **Age:** it removes `david`'s directories in `~/buster-fast-bench` and
+    `/var/tmp` once no file in them was modified for one day (mtime, which
+    `cp -p` and `tar` keep from the original), and his files and directories
+    in `/dev/shm` and `/tmp` once nothing in them changed for three days
+    (ctime, which a copy starts anew).
+  - **In use:** it skips an entry that a live process has open or mapped,
+    works in, runs from or names by its path on its command line. A job that
+    waits for the lock counts as live, but only for those paths: one that only
+    its script names isn't seen. `touch` a file in each directory such a job
+    needs, and again before the limit if it still waits.
+  - **What must last:** results and receipts go to buster-performance. A
+    prepared batch that waits longer than the limits goes in
+    `~/kept/<issue>-<agent>/`, which nothing sweeps: keep it small and remove
+    it when the batch has run. Leave nothing else in the home folder.
 - Start a run longer than a tool call's timeout detached, and poll it:
   `tailscale ssh david@benchpress 'cd DIR && (setsid nohup ./run.sh > run.log 2>&1 < /dev/null &)'`.
   Copy a script there through standard input

@@ -60,6 +60,12 @@ requirements. [Command index](README.md).
   calls reaching address 0 as GNU ld's do. The refusal walk runs for an `ABS64`
   to a dynamic symbol outside the atoms the loader writes, which the count
   finds 16 targets at a time against the filter.
+  The lanes' counts say whether a link has a fixup that nothing relocates, and
+  the walk (`executable_check_relocations`) then names the first one. Its rule,
+  `executable_is_refused`, is the counts': a kind or a symbol that one of them
+  treats on its own needs the same in the other. If the counts refuse a fixup
+  and the walk finds none, the link fails without a name
+  (`EXECUTABLE_CAUSE_RELOCATION_UNNAMED`, #5885).
   It also writes shared libraries (`ExecutableDynamic.shared`, with optional
   `soname`): default-visibility global and weak definitions are preemptible,
   calls use non-lazy GOT stubs, and initial-exec TLS uses TPOFF64 slots.

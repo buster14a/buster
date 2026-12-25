@@ -61,6 +61,10 @@ struct WfGateCfg
     char wf_opt_enc_test_san_bin[PATH_MAX];
     char wf_objcheck_bin[PATH_MAX];
     char wf_equiv_bin[PATH_MAX];
+    // --parent-cc and --parent-opt: another revision's buster-wf-cc and buster-wf-opt, whose objects the objcheck gate compares
+    // with this tree's (#6269). Empty without them.
+    char parent_cc_bin[PATH_MAX];
+    char parent_opt_bin[PATH_MAX];
     // For the number gate (#6274): its test as the host computes and in integer code, and buster-wf-cc and buster-wf-opt
     // with every constant computed in integer code, as objects and linked.
     char wf_number_test_bin[2][PATH_MAX];
@@ -3478,7 +3482,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         { "diag", "self-diag.log", 120u, "C17 diagnostic pairs c17-diag-01 (#5636: digests, checker self-test, clang 6/6 pairs at the manifest's lines; buster-wf-cc advisory) and required diagnostics (#5564: failed static assertions, undeclared names and members, misplaced break/continue/labels, duplicate cases, invalid directives, unclosed brackets, return values, refused with their message; valid controls compiled) and tokens no reader may step over (#5836) PASS" },
         { "attributes", "self-attributes.log", 120u, "attribute fixtures (#5572, #5855: weak, visibility, ifunc and object alias symbols and added sections against clang's; aligned functions (#5861) linked with GNU ld and buster-ld; ms_abi, unsupported modes and others refused) PASS" },
         { "outside", "self-outside.log", 120u, "addresses of functions and weak symbols from outside (#6106: from the global offset table as clang's, linked by GNU ld as a PIE, at a fixed address and statically)" },
-        { "pptok", "self-pptok.log", 120u, "preprocessing tokens by macro place (#5895: 107 spellings in 30 places against clang's and gcc's frozen answers, known failures by issue) PASS" },
+        { "pptok", "self-pptok.log", 120u, "preprocessing tokens by macro place (#5895: 223 spellings in 45 places against clang's and gcc's frozen answers, known failures by issue) PASS" },
         { "options", "self-options.log", 300u, "driver options (rejected, ignored, include order, --wf-opt as an operand, --host-tier, --bench-front) PASS against clang" },
         { "sema", "self-sema.log", 300u, "types and constant expressions (#4961: forms by place against clang's and gcc's frozen answers, known failures by issue and slice) PASS" },
         { "errors", "self-errors.log", 120u, "errors from buster-wf-opt -O2 as from buster-wf-cc (#6089: every invalid unit of the other suites and of diag/errors.txt, 38 errors in functions that it refuses, with --opt-strict too) PASS" },
@@ -5425,6 +5429,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "stream_self",
                                 "t1l_pp",
                                 "tiles",
+                                "transparent_union",
                                 "two_phase",
                                 "type_quals",
                                 "uint_fold",
@@ -6624,6 +6629,15 @@ static int wf_gates_main(int argc, char** argv)
         {
             linker = argv[++i];
         }
+        else if ((strcmp(argv[i], "--parent-cc") == 0 || strcmp(argv[i], "--parent-opt") == 0) && i + 1 < argc)
+        {
+            char* const parent = strcmp(argv[i], "--parent-cc") == 0 ? cfg.parent_cc_bin : cfg.parent_opt_bin;
+            if (realpath(argv[++i], parent) == NULL || access(parent, X_OK) != 0)
+            {
+                fprintf(stderr, "fatal: %s: no such program: %s\n", argv[i - 1], argv[i]);
+                usage = true;
+            }
+        }
         else if (strcmp(argv[i], "--require-qemu") == 0)
         {
             cfg.require_qemu = true;
@@ -6660,6 +6674,16 @@ static int wf_gates_main(int argc, char** argv)
             p = comma != NULL ? comma + 1 : NULL;
         }
     }
+    if (!usage && (cfg.parent_cc_bin[0] != '\0') != (cfg.parent_opt_bin[0] != '\0'))
+    {
+        fprintf(stderr, "fatal: --parent-cc and --parent-opt go together\n");
+        usage = true;
+    }
+    if (!usage && cfg.parent_cc_bin[0] != '\0' && !wf_gate_selected(&cfg, "objcheck"))
+    {
+        fprintf(stderr, "fatal: --parent-cc and --parent-opt are for the objcheck gate, which --only or --except leaves out\n");
+        usage = true;
+    }
     if (cfg.lua_scripts[0] == '\0')
     {
         snprintf(cfg.lua_scripts, sizeof(cfg.lua_scripts), "%s/tests/wavefront/lua", cfg.repo);
@@ -6680,7 +6704,7 @@ static int wf_gates_main(int argc, char** argv)
     {
         fprintf(stderr, "usage: wf_gates [--only GATE[,GATE...]] [--except GATE[,GATE...]] [--inputs DIR] [--corpus DIR] [--ctest DIR] [--lua DIR] "
                         "[--lua-scripts DIR] [--rad DIR] [--rad-system-headers] [--clang PATH] [--arch NAME | --host-flags FLAGS] "
-                        "[--linker built|clang|PATH] [--require-qemu] [--repo DIR] [--tmp DIR] [--keep-tmp]\n"
+                        "[--linker built|clang|PATH] [--parent-cc PATH --parent-opt PATH] [--require-qemu] [--repo DIR] [--tmp DIR] [--keep-tmp]\n"
                         "       wf_gates --fixture SUITE BUSTER_WF_CC [CLANG [EXTRA]]\n");
         result = 2;
     }

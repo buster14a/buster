@@ -1,6 +1,6 @@
 # Wavefront: `-O0`'s generated code
 
-Unwinding, alignment, `always_inline`, switches, inline assembly and vectors in the code of `buster-wf-cc`. Part of
+Unwinding, alignment, `always_inline`, code that can't run, switches, inline assembly and vectors in the code of `buster-wf-cc`. Part of
 [the wavefront guide](wavefront.md), which has the tools, the builds and the gates.
 
 ## Unwinding and alignment
@@ -134,6 +134,36 @@ without the expansion. `c_wavefront_always_inline.c` has all of it.
   [an inliner of their own](wavefront-inlining.md). The pass that checks each function first
   expands nothing: each called body is checked once, on its own.
 - **Fixtures:** `always_inline.c`, `always_inline_needed.c` and `always_inline_c99.c` in `tests/wavefront/values` ([the code fixtures](wavefront-fixtures-code.md)).
+
+## Code that can't run leaves nothing in the object (#6319)
+
+Programs are configured with `if` as well as with `#if`, so `if (0) missing();` must link without a `missing`, as it does with
+gcc at `-O0`. The engine still reads such code, for its errors, and then takes back the micro-ops, the relocations,
+the symbols and what it put in the data sections (`c_wavefront_dead_code.c`: `wf_dead_begin_cold`, `wf_dead_end_cold`). Only the
+outermost such region has a mark, so nesting costs nothing. If a flush came in between, the text goes back to a label's offset.
+
+- **A known condition:** a constant that `wf_emit_cond` gets for an `if`, a loop, `&&`, `||` or `?:` decides. In a `switch` on a
+  constant only the label that it chooses starts code.
+- **Behind a jump:** nothing gets to a place whose last micro-op is a `jmp`, or stands for a call that doesn't return
+  (`wf_unreached`): `__builtin_unreachable`, `__builtin_trap`, and functions declared `_Noreturn` or `noreturn`, which is a bit of
+  their binding. Such a call may stand anywhere in an expression statement, as in the three common forms of `assert(0);`: it hides
+  the statement's `;`, so that the reader looks whether anything gets behind the statement (`wf_end_no_return_cold`). The rest of
+  the expression stays, and a call through a pointer counts as one that returns. A loop's end is reached by its condition and its
+  `break`s (`ctrl_leaves`).
+- **Code that something can jump into stays:** a statement with a `case` of a `switch` around it, or a label that a `goto` or a
+  `&&` outside it names (`wf_dead_entered_cold`). The jump itself isn't asked whether it runs, so a dead loop of several statements
+  behind a `return` keeps its code.
+- **Static objects in a declaration behind a jump stay,** as in gcc: code behind a label in the block may name them.
+- **A held-back function that only such code names** isn't emitted, but its errors are still reported: at the unit's end
+  `wf_emit_referenced_inlines_cold` reads it like the others and takes it back (`dead_names`).
+- **Not known at `-O0`:** constants that don't fit in 32 bits (`ULONG_MAX == 0xffffffff`), floating-point ones, and `x * 0`.
+- **What it costs other code:** 0.3% to 0.9% of the compile time, by corpus
+  ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-dead-code-6319-2026-12-25)). No one
+  test stands out: with all of them switched off the time is `main`'s to within 0.3%, and with one group switched off at a time no
+  difference repeated. So the walk over statements stays as small as it was, a constant operand of `&&`, `||` or `?:` has a push
+  function of its own, and new cold code is `preserve_most` (else its warm callers spill around the call). Two forms had cost much
+  more: the empty statement behind `fail();;`, which is skipped now, and an interpreter's loop behind `goto *to[*p];`, which was
+  read to its end three times although a label that the table names stands first in it.
 
 ## Instructions outside baseline x86-64 (#5981)
 

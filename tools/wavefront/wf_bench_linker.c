@@ -1489,7 +1489,7 @@ static bool linker_daemon_relink(const LinkerDaemon* daemon, const LinkerObject*
 // bytes.
 static bool linker_daemon_fresh(const LinkerDaemon* daemon, const LinkerRelink* relink, const cpu_set_t* all, bool* fresh)
 {
-    const char* const other = wfb_text("%s/fresh/%s", relink->room, wfb_base_name(daemon->output));
+    const char* const other = wfb_text("%s/fresh/%s", relink->room, wf_corpora_name(daemon->output));
     WfbWords command = { 0 };
     for (size_t i = 0u; i < daemon->command.count; i += 1u)
     {
