@@ -2110,6 +2110,39 @@ static void wf_outside_addresses_cold(WfEngine* eng)
 // The file driver can supply .data directly from its slab at write time.
 // Memory consumers always get the contiguous SysV x86-64 ET_REL object.
 __attribute__((noinline))
+// Binds the symbol of the weak name ID, if an asm label named it.
+BUSTER_WF_COLD_END
+static void wf_bind_weak_label(WfEngine* eng, uint32_t id)
+{
+    WfObjSym* const sym = &eng->syms[eng->ident_sym_idx[id]];
+    if (eng->ident_asm_off[id] != 0u && eng->ident_sym_idx[id] != 0u)
+    {
+        sym->bind = sym->bind == STB_GLOBAL ? STB_WEAK : sym->bind;
+        if (sym->bind == STB_LOCAL)
+        {
+            wf_fail_cold(eng, "weak declaration of a static function or object");
+        }
+    }
+}
+
+// A symbol that an asm label named doesn't say whose it is (#6423). So this goes over the names that a pragma or an attribute makes weak.
+BUSTER_WF_COLD_END
+static void wf_bind_weak_labels(WfEngine* eng)
+{
+    for (uint32_t i = 0u; i < eng->pragma_weak_count; i += 1u)
+    {
+        wf_bind_weak_label(eng, eng->pragma_weak_ids[i]);
+    }
+    for (uint32_t i = 0u; i < eng->link_log_count; i += 1u)
+    {
+        const uint32_t entry = eng->types->link_log[i];
+        if ((entry & BUSTER_WF_LINK_LOG_WEAK) != 0u)
+        {
+            wf_bind_weak_label(eng, entry & BUSTER_WF_LINK_LOG_ID_MASK);
+        }
+    }
+}
+
 // `#pragma weak` (#5303): each global symbol of a name in pragma_weak_ids is bound STB_WEAK, defined or not, as clang
 // binds a name the pragma named before any declaration of it; a static one fails the compile, as it does in clang.
 BUSTER_WF_COLD
@@ -2133,6 +2166,7 @@ static void wf_apply_pragma_weak_cold(WfEngine* eng)
             sym->bind = (weak && sym->bind == STB_GLOBAL) ? STB_WEAK : sym->bind;
         }
     }
+    wf_bind_weak_labels(eng);
 }
 
 // A data section's alignment: 16, or the largest alignment one of its objects asked for (#5571).
@@ -2988,6 +3022,7 @@ static void wf_apply_attr_weak_cold(WfEngine* eng)
             }
         }
     }
+    wf_bind_weak_labels(eng);
 }
 
 // The symbol an `alias` object names (#5855), through other aliases if its target is one. 0, with the compile failed,

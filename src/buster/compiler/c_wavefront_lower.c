@@ -28323,6 +28323,36 @@ static void wf_local_fn_def_check_cold(WfEngine* eng, uint32_t params, uint32_t 
 
 BUSTER_WF_COLD static uint32_t wf_parse_typedef_item_cold(WfEngine* eng, uint32_t p, uint32_t limit, WfType* type_io, uint32_t* out_id);
 
+// What a declaration in a body says of the function ID: an alignment, unless REQ is 0, and the attributes that concern its symbol.
+BUSTER_WF_PRESERVE_END_COLD
+static void wf_note_local_fn(WfEngine* eng, uint32_t id, uint32_t req)
+{
+    if (req != 0u)
+    {
+        wf_note_fn_align_cold(eng, id, req);
+    }
+    wf_note_decl_link(eng, id);
+}
+
+// The attributes and the asm label behind the declarator of VID, up to END. Returns where they end.
+BUSTER_WF_PRESERVE_END_COLD
+static uint32_t wf_skip_declarator_attrs(WfEngine* eng, uint32_t p, uint32_t end, uint32_t vid)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    while (p < end && (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_ASM))
+    {
+        if (kinds[p] == WF_TOK_KW_ATTRIBUTE)
+        {
+            wf_skip_attr_cold(eng, &p, end, NULL);
+        }
+        else
+        {
+            wf_parse_asm_rename_cold(eng, &p, end, vid);
+        }
+    }
+    return p;
+}
+
 BUSTER_WF_PRESERVE_COLD_OZ
 static uint32_t wf_lower_local_decl_loop_cold(
     WfEngine* eng, uint32_t p, uint8_t decl_bd, uint32_t base_ty, WfTypeCode base_ex, bool is_static, bool is_extern, bool is_tls)
@@ -28341,14 +28371,16 @@ static uint32_t wf_lower_local_decl_loop_cold(
     {
         stmt_semi = wf_next_bit(tile->semi_mask, stmt_semi + 1u, body_end);
     }
-    // `cleanup(fn)` before the declarators applies to each; after one, to that one (#5572).
+    // `cleanup(fn)` before the declarators applies to each; after one, to that one (#5572). So do the attributes that concern a symbol.
     const uint32_t lead_cleanup = eng->decl_cleanup_fn;
+    const uint8_t lead_link = eng->decl_link_attrs;
     const uint32_t first_p = p;
     while (p < stmt_semi)
     {
         const uint32_t old_p = p;
         wf_expect_item(eng, first_p, p);
         eng->decl_cleanup_fn = lead_cleanup;
+        eng->decl_link_attrs = lead_link;
         eng->vm_live = 0u;
         eng->vm_eval = true; // while this declarator is read
         uint32_t dty = base_ty;
@@ -28462,17 +28494,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                     wf_fail_cold(eng, "this parenthesized declarator of a local variable is not supported");
                 }
             }
-            while (p < stmt_semi && (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_ASM))
-            {
-                if (kinds[p] == WF_TOK_KW_ATTRIBUTE)
-                {
-                    wf_skip_attr_cold(eng, &p, stmt_semi, NULL);
-                }
-                else
-                {
-                    wf_parse_asm_rename_cold(eng, &p, stmt_semi, vid);
-                }
-            }
+            p = wf_skip_declarator_attrs(eng, p, stmt_semi, vid);
             if (vid != 0u && BUSTER_UNLIKELY(wf_ty_is_fn_type(dty)))
             {
                 // `F f;` (#5740) and `__typeof__(f) g;` (#6042) in a body declare a function, as `int f(char *);` below does.
@@ -28494,10 +28516,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         wf_set_ty_extra(eng, vid, result_code);
                     }
                 }
-                if (req != 0u)
-                {
-                    wf_note_fn_align_cold(eng, vid, req);
-                }
+                wf_note_local_fn(eng, vid, req);
                 if (p < stmt_semi && kinds[p] == WF_TOK_COMMA)
                 {
                     p += 1u;
@@ -28546,14 +28565,8 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         wf_local_fn_def_check_cold(eng, params, p, stmt_semi);
                     }
                     eng->decl_req_align = lead_req;
-                    if (p < stmt_semi && kinds[p] == WF_TOK_KW_ATTRIBUTE)
-                    {
-                        wf_skip_attr_cold(eng, &p, stmt_semi, NULL);
-                    }
-                    if (BUSTER_UNLIKELY(eng->decl_req_align != 0u))
-                    {
-                        wf_note_fn_align_cold(eng, vid, eng->decl_req_align);
-                    }
+                    p = wf_skip_declarator_attrs(eng, p, stmt_semi, vid);
+                    wf_note_local_fn(eng, vid, eng->decl_req_align);
                     if (p < stmt_semi && kinds[p] == WF_TOK_COMMA)
                     {
                         p += 1u;
@@ -30806,6 +30819,7 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
                 else
                 {
                     eng->decl_req_align = 0u;
+                    eng->decl_link_attrs = 0u;
                     result = wf_lower_local_decl_loop_cold(eng, p, decl_bd, base_ty, saved_base_ex, false, false, false);
                 }
                 break;
