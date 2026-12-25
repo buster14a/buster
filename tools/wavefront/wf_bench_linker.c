@@ -1725,9 +1725,10 @@ static char* linker_builder(const char* directory, const char* side)
 // Links a build's buster-ld at the four places: 0, 16, 32 and 48 bytes more in front of its code, and 65 times that in front
 // of its constants, whose place counts too (#5923). The order of the start has the padding first, and more of it last: it
 // ends with the C library's functions, whose alignment to 64 bytes would put the rest of the code back in its place. With `spin`
-// a build waits that many nanoseconds at each start, in a function behind the rest of its code, or with `daemon:` in front of the
-// number in accept(), which only the daemon calls, once a request.
-static void linker_build_places(const char* directory, const char* arm, const char* spin)
+// other than 0 a build that WAITS does so for that many nanoseconds at each start, or with `daemon:` in front of the number in
+// accept(), which only the daemon calls, once a request. One that doesn't has the same code and waits 0 ns, so that nothing else
+// in the two differs, not even a place.
+static void linker_build_places(const char* directory, const char* arm, const char* spin, bool waits)
 {
     const bool daemon = strncmp(spin, "daemon:", 7u) == 0;
     const char* const digits = spin + (daemon ? 7u : 0u);
@@ -1737,6 +1738,7 @@ static void linker_build_places(const char* directory, const char* arm, const ch
     {
         wfb_corpora_die("BUSTER_LINKER_SPIN is no number of nanoseconds: %s", spin);
     }
+    const bool planted = nanoseconds != 0u;
     for (uint32_t place = 0u; place < BUSTER_LINKER_PLACES; place += 1u)
     {
         const char* path = wfb_text("%s/%s/pad%u.s", directory, arm, place);
@@ -1748,12 +1750,12 @@ static void linker_build_places(const char* directory, const char* arm, const ch
             fprintf(file, ".section .%s.%s,\"a%sR\",@progbits\n.p2align 4\n.globl %s\n.type %s,@%s\n%s:\n.fill %u,1,0xcc\n.size %s,.-%s\n", code ? "text" : "rodata", names[i], code ? "x" : "",
                     names[i], names[i], code ? "function" : "object", names[i], 64u + (code ? 16u : 65u * 16u) * place, names[i], names[i]);
         }
-        if (nanoseconds != 0u)
+        if (planted)
         {
             // Asks for CLOCK_MONOTONIC (1) until that much time has gone. It keeps the registers that main's callers need.
             fprintf(file, ".section .text.wf_spin,\"ax\",@progbits\nwf_spin:\npush %%rbx\npush %%rbp\nsub $24,%%rsp\nmov $1,%%edi\nmov %%rsp,%%rsi\ncall clock_gettime\nimul $1000000000,(%%rsp),%%rbx\nadd 8(%%rsp),%%rbx\n"
                           "add $%lu,%%rbx\n1:\nmov $1,%%edi\nmov %%rsp,%%rsi\ncall clock_gettime\nimul $1000000000,(%%rsp),%%rbp\nadd 8(%%rsp),%%rbp\ncmp %%rbx,%%rbp\njl 1b\nadd $24,%%rsp\npop %%rbp\npop %%rbx\nret\n",
-                    nanoseconds);
+                    waits ? nanoseconds : 0ul);
             fputs(daemon ? ".globl __wrap_accept\n__wrap_accept:\npush %rbx\ncall __real_accept\nmov %eax,%ebx\ncall wf_spin\nmov %ebx,%eax\npop %rbx\nret\n" : ".section .init_array,\"aw\"\n.quad wf_spin\n", file);
         }
         fputs(".section .note.GNU-stack,\"\",@progbits\n", file);
@@ -1764,7 +1766,7 @@ static void linker_build_places(const char* directory, const char* arm, const ch
                          "for p in 0 1 2 3; do mkdir -p \"$a/p$p\" && { printf 'wf_text_pad\\nwf_rodata_pad\\n'; cat \"$f\"; echo wf_rest_pad; } > \"$a/order$p\" && "
                          "\"$c\" -Wno-unused-command-line-argument -c \"$a/pad$p.s\" -o \"$a/pad$p.o\" && "
                          "eval \"$(printf '%%s' \"$l\" | sed \"s|$o|$a/pad$p.o &|; s|$f|$a/order$p|; s| -o [^ ]*| -Wno-unused-command-line-argument%s -o $a/p$p/buster-ld|\")\" || exit 1; done && rm \"$a\"/pad* \"$a\"/order*",
-                         directory, arm, daemon && nanoseconds != 0u ? " -Wl,--wrap=accept" : ""),
+                         directory, arm, daemon && planted ? " -Wl,--wrap=accept" : ""),
                wfb_text("linking the %s at four places", arm));
 }
 
@@ -1800,8 +1802,9 @@ static int linker_build(const char* directory, const char* inputs, const char* r
     wfs_tree(directory, wfs_sides[1], head);
     char* const builds[2] = { linker_builder(directory, wfs_sides[0]), linker_builder(directory, wfs_sides[1]) };
     wfs_expect(wfs_commands(builds, 2u) ? 0 : 1, "building buster-ld");
-    linker_build_places(directory, wfs_sides[0], "0");
-    linker_build_places(directory, wfs_sides[1], wfb_corpora_setting("BUSTER_LINKER_SPIN", "0"));
+    const char* const spin = wfb_corpora_setting("BUSTER_LINKER_SPIN", "0");
+    linker_build_places(directory, wfs_sides[0], spin, false);
+    linker_build_places(directory, wfs_sides[1], spin, true);
     wfs_places(directory, linker_places);
     wfs_expect(wfs_shell("cp /proc/%ld/exe '%s/wf_bench'", (long)getpid(), directory), "copying wf_bench");
     wfs_expect(wfs_shell("cd '%s' && { echo '%s %s %s' && %s; } > manifest", directory, only, base, head, linker_hashes), "writing the manifest");
