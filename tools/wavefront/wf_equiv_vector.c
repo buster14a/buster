@@ -122,7 +122,7 @@ enum EqLaneOp
 // What a comparison asks, by the number that the instruction has for it.
 static const char* const eq_wide_tests[8] = { "eq", "lt", "le", "false", "neq", "nlt", "nle", "true" };
 
-// The same for floating-point numbers. The second half only differs in the exceptions that they raise.
+// The same for floating-point numbers. The second half only differs in the exceptions that they raise, which nothing here compares (eq_test_signals).
 static const char* const eq_float_tests[32] = {
     "eq", "lt", "le", "unord", "neq", "nlt", "nle", "ord", "eq_uq", "nge", "ngt", "false", "neq_oq", "ge", "gt", "true",
     "eq_os", "lt_oq", "le_oq", "unord_s", "neq_us", "nlt_uq", "nle_uq", "ord_s", "eq_us", "nge_uq", "ngt_uq", "false_os", "neq_os", "ge_oq", "gt_oq", "true_us",

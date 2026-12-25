@@ -39,6 +39,11 @@ thread that writes there meanwhile. Reads are compared by pages, since that is w
 a proof doesn't say that both versions read the same bytes. It says that the second faults nowhere where the first doesn't, writes the same
 bytes, and gives the same results. A variable of its own that only the second version reads is a difference, though it couldn't fault.
 
+It also assumes C's default floating-point environment: rounding to nearest, exceptions masked, and nobody who reads the status in `MXCSR`. **Only
+the bits of results are compared, and not that status.** The 32 comparisons of `vcmpsd` ask 16 questions, each once quietly and once so that a quiet NaN raises
+the invalid exception. Both of a pair give the same bits, so a version with the other one is `proved`. `eq_test_signals` shows both sides of that
+on the processor, and the pair `compare_signals` that the tool doesn't look at it. Whoever teaches it that has to change both, and this paragraph.
+
 What it can't do is `undecided`: a branch for each bit of a mask of 64, a byte compress whose mask comes from the same bytes, a
 vector passed by value, and a few instructions that clang doesn't make for either processor. A function may take ten seconds.
 
@@ -49,7 +54,8 @@ compares them with 33 turns. All must be proved. An alias such as `_kand_mask16`
 compared with the instruction behind its own name. The tool fails if it doesn't understand an operation (`wf_equiv_layer.c` has a table of
 those with an immediate), and for a name that the header takes away from clang with `#undef` without defining it in that form.
 
-**What is proved,** for the 246 operations of the layer (Host 1, [#6407](https://github.com/buster14a/buster/pull/6407)):
+**What is proved,** for the 246 operations of the layer (Host 1, [#6407](https://github.com/buster14a/buster/pull/6407)). A proof is about the bits of
+the result and about memory, and not about the floating-point status, also in the class `every input`:
 
 | Class | Operations | |
 | --- | ---: | --- |
@@ -66,7 +72,7 @@ add that to `layer.tsv` in the pull request that adds the operation.
 
 - **`tests/wavefront/equiv/kernels.c`** has 28 vector operations in both versions, and 15 with a mistake that such a version could have.
   `kernels.tsv` has the verdict of each: 28 proofs, two of them to 3 turns, and 15 differences. Any other verdict fails.
-- **The self-test** has 71 pairs of versions, 22 small layers and lists, and one in eight of 14,954 forms of vector instructions against the
+- **The self-test** has 73 pairs of versions, 22 small layers and lists, and one in eight of 14,954 forms of vector instructions against the
   processor. After a change to `wf_equiv_vector.c`, test all of them: `--self-test --every-form` takes about a minute more.
 - **56 of these forms are never tested,** and the tool leaves them undecided. clang doesn't make these for the engine: 36 expansions from memory,
   10 moves of one lane with a mask, and 9 `vpermilps` with a vector of indices. The last one is AVX10.2's `vmovd` between vector registers.

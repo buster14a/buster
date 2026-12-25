@@ -7,6 +7,7 @@
 //   eq_test_pairs       pairs of functions or static objects that are equal, and pairs that aren't: one for each rule, which must
 //                       refuse it
 //   eq_test_versions    pairs of two versions of a kernel, in the same way
+//   eq_test_signals     what a proof doesn't say of a comparison of floating-point numbers, on the processor
 //   eq_test_layers      small vector layers and lists of them, and eq_test_proofs, eq_test_written_layer and eq_test_immediates the parts of
 //                       that: which proofs an operation needs, what is written for it, and which immediates there are
 //   eq_test_bools       where clang's IR says that a byte is a _Bool
@@ -906,6 +907,7 @@ static const EqPair eq_pairs[] = {
 // Two versions of a kernel, both from clang. The second one is built for AVX2.
 static const char eq_version_head[] = "typedef unsigned long ul; typedef unsigned char V __attribute__((vector_size(32), aligned(1), may_alias));\n"
                                       "typedef int L __attribute__((vector_size(64))); typedef int U __attribute__((vector_size(64), aligned(4), may_alias));\n"
+                                      "typedef double D __attribute__((vector_size(16), aligned(8), may_alias));\n"
                                       "#define E4(i) (i) ^ (i) >> 1, (i) + 1 ^ (i) + 1 >> 1, (i) + 2 ^ (i) + 2 >> 1, (i) + 3 ^ (i) + 3 >> 1\n"
                                       "#define E16(i) E4(i), E4(i + 4), E4(i + 8), E4(i + 12)\n#define E128 E16(0), E16(16), E16(32), E16(48), E16(64), E16(80), E16(96), E16(112)\n"
                                       "#define E256(i) E16(i), E16(i + 16), E16(i + 32), E16(i + 48), E16(i + 64), E16(i + 80), E16(i + 96), E16(i + 112), E16(i + 128), E16(i + 144), E16(i + 160), "
@@ -996,10 +998,63 @@ static const EqPair eq_versions[] = {
     // A helper whose call the second version has written out, which only a comparison shows here. Without the steps to look again, that is
     // no difference yet.
     { "helper_pointer", '=', "int hp_more(int x) { return x + 1; } int helper_pointer(int x) { int (*f)(int) = hp_more; return f(x); }", "int hp_more(int x) { return x + 1; } int helper_pointer(int x) { return x + 1; }" },
+    // One of these raises an exception for a quiet NaN, and the other doesn't. That is no part of a proof (eq_test_signals), and the bits of the result are.
+    { "compare_signals", '=', "int compare_signals(const D* a, const D* b) { return __builtin_ia32_movmskpd(__builtin_ia32_cmpsd(*a, *b, 0)) & 1; }",
+      "int compare_signals(const D* a, const D* b) { return __builtin_ia32_movmskpd(__builtin_ia32_cmpsd(*a, *b, 16)) & 1; }" },
+    { "compare_signals_bad", '!', "int compare_signals_bad(const D* a, const D* b) { return __builtin_ia32_movmskpd(__builtin_ia32_cmpsd(*a, *b, 0)) & 1; }",
+      "int compare_signals_bad(const D* a, const D* b) { return __builtin_ia32_movmskpd(__builtin_ia32_cmpsd(*a, *b, 8)) & 1; }" },
     { "helper_pointer_bad", '!', "int hb_more(int x) { return x + 1; } int helper_pointer_bad(int x) { int (*f)(int) = hb_more; return f(x); }", "int hb_more(int x) { return x + 1; } int helper_pointer_bad(int x) { return x + 2; }" },
 };
 
 #define BUSTER_EQ_VERSIONS ((uint32_t)(sizeof(eq_versions) / sizeof(eq_versions[0])))
+
+// Asks the processor whether the comparison TEST holds for number K of eq_test_signals, and whether it raises the invalid exception.
+#define BUSTER_EQ_ASK(test) \
+    { \
+        uint32_t status = 0x1F80u; \
+        __m128d holds; \
+        __asm__ volatile("vldmxcsr %1\n vcmpsd %4, %3, %2, %0\n vstmxcsr %1" : "=x"(holds), "+m"(status) : "x"(_mm_set_sd(numbers[k][0])), "m"(numbers[k][1]), "i"(test)); \
+        answers[test] |= ((uint32_t)_mm_movemask_pd(holds) & 1u) << k; \
+        raised[test] |= (status & 1u) << k; \
+    }
+#define BUSTER_EQ_ASK_FOUR(test) BUSTER_EQ_ASK(test) BUSTER_EQ_ASK(test + 1) BUSTER_EQ_ASK(test + 2) BUSTER_EQ_ASK(test + 3)
+
+// The 32 comparisons of floating-point numbers ask 16 questions, which eq_float_answers has. The two that ask the same give the same bits, and one of them
+// raises the invalid exception for a quiet NaN. The tool doesn't look at that: compare_signals is a pair of such two, and is proved. The guide says so,
+// and has to change with this if the tool ever does look.
+static bool eq_test_signals(void)
+{
+    static const double numbers[4][2] = { { 1.0, 2.0 }, { 2.0, 2.0 }, { 2.0, 1.0 }, { __builtin_nan(""), 1.0 } }; // less, equal, greater, and no number
+    uint32_t answers[32] = { 0u };
+    uint32_t raised[32] = { 0u };
+    bool ok = true;
+    const uint32_t before = _mm_getcsr();
+    for (uint32_t k = 0u; k < 4u; k += 1u)
+    {
+        BUSTER_EQ_ASK_FOUR(0)
+        BUSTER_EQ_ASK_FOUR(4)
+        BUSTER_EQ_ASK_FOUR(8)
+        BUSTER_EQ_ASK_FOUR(12)
+        BUSTER_EQ_ASK_FOUR(16)
+        BUSTER_EQ_ASK_FOUR(20)
+        BUSTER_EQ_ASK_FOUR(24)
+        BUSTER_EQ_ASK_FOUR(28)
+    }
+    _mm_setcsr(before);
+    for (uint32_t i = 0u; i < 16u; i += 1u)
+    {
+        const bool same = answers[i] == eq_float_answers[i] && answers[i + 16u] == eq_float_answers[i];
+        const bool one = (raised[i] ^ raised[i + 16u]) == 8u && (raised[i] & raised[i + 16u]) == 0u;
+        if (!same || !one)
+        {
+            printf("wf_equiv: the comparisons %u and %u hold for %x and %x, not %x, and raise exceptions for %x and %x\n", i, i + 16u, answers[i], answers[i + 16u], eq_float_answers[i],
+                   raised[i], raised[i + 16u]);
+        }
+        ok = ok && same && one;
+    }
+    printf("  signals    the 32 comparisons of floating-point numbers answer 16 questions, and one of each two raises an exception for a quiet NaN, which isn't compared\n");
+    return ok;
+}
 
 // Which order C leaves open, for the rule by itself: @ stands before the read, # before a call or another read, ` before a store,
 // and ^ first where clang's code reads later though the read's place is first.
@@ -2345,6 +2400,7 @@ static bool eq_self_test(const EqOptions* opt, const EqUnit* units, uint32_t uni
     ok = eq_test_bools() && ok;
     ok = eq_test_layout(&l) && ok;
     ok = eq_test_versions(opt) && ok;
+    ok = eq_test_signals() && ok;
     ok = eq_test_order() && ok;
     ok = eq_test_reports(opt) && ok;
     ok = eq_test_proofs() && ok;

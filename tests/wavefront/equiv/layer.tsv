@@ -6,6 +6,9 @@
 #   chosen masks        a loop over 64 bits, or over 32 with a store, has too many paths for all masks at once. Proved for any half beside an empty
 #                       or a full other half, and for masks that repeat 16 bits. A mistake that needs both halves partly set isn't found
 #   no defined result   there is nothing to prove
+#
+# Proved are the bits of the result and what happens to memory, in C's default floating-point environment. The status flags that a comparison such as
+# _mm_cmp_sd_mask leaves aren't compared.
 _cvtu32_mask8	every input	-
 _cvtu32_mask32	every input	-
 _cvtmask32_u32	every input	-
