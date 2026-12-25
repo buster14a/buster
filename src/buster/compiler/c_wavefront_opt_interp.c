@@ -3044,6 +3044,211 @@ static __m128i wf_interp_vec_two_nans(uint32_t what, __m128i a, __m128i b)
     return s;
 }
 
+// The lowest BYTES bytes at V, up to 8, as a number.
+static uint64_t wf_interp_lane(const uint8_t* v, uint32_t bytes)
+{
+    uint64_t r = 0u;
+    memcpy(&r, v, bytes);
+    return r;
+}
+
+// V, an integer of BYTES bytes, as one of 64 bits.
+static uint64_t wf_interp_lane_extended(uint64_t v, uint32_t bytes, bool with_sign)
+{
+    const uint32_t above = 64u - 8u * bytes;
+    return with_sign ? (uint64_t)((int64_t)(v << above) >> above) : v;
+}
+
+// V, a float or a double by its BYTES bytes.
+static double wf_interp_lane_real(uint64_t v, uint32_t bytes)
+{
+    float f = 0.0f;
+    double d = 0.0;
+    memcpy(&f, &v, sizeof(f));
+    memcpy(&d, &v, sizeof(d));
+    return bytes == 4u ? (double)f : d;
+}
+
+// X as a float or a double by its BYTES bytes, rounded to nearest.
+static uint64_t wf_interp_real_lane(double x, uint32_t bytes)
+{
+    const float f = (float)x;
+    uint64_t r = 0u;
+    memcpy(&r, bytes == 4u ? (const void*)&f : (const void*)&x, bytes);
+    return r;
+}
+
+// X without its fraction as an integer of BYTES bytes, 4 or 8. One that can't hold it gives its highest bit alone or, without a sign, every bit,
+// and so does a NaN. An X that is less than 1 below the least signed integer gives that one, which has the same bits.
+static uint64_t wf_interp_lane_truncated(double x, uint32_t bytes, bool with_sign)
+{
+    const double limit = bytes == 4u ? 2147483648.0 : 9223372036854775808.0;
+    const bool holds = (with_sign ? x >= -limit : x > -1.0) && x < (with_sign ? limit : 2.0 * limit);
+    return !holds ? (with_sign ? UINT64_C(1) << (8u * bytes - 1u) : UINT64_MAX) : with_sign ? (uint64_t)(int64_t)x : (uint64_t)x;
+}
+
+// Lane V of FROM bytes as operation WHAT of the shape CONVERT with the immediate IMM makes one of BYTES bytes of it. What is above those doesn't
+// count.
+static uint64_t wf_interp_lane_converted(uint32_t what, uint32_t imm, uint32_t from, uint32_t bytes, uint64_t v)
+{
+    _Static_assert(WF_VEC_CVTU64F64 - WF_VEC_CVTI32F32 == 7 && WF_VEC_CVTF64U64 - WF_VEC_CVTF32I32 == 7, "the signed one comes before the unsigned one");
+    const bool with_sign = (what >= WF_VEC_CVTF32I32 ? (what - WF_VEC_CVTF32I32) & 1u : (what - WF_VEC_CVTI32F32) & 1u) == 0u;
+    uint64_t r = v;
+    if (what >= WF_VEC_SEXTBW && what <= WF_VEC_SEXTDQ)
+    {
+        r = wf_interp_lane_extended(v, from, true);
+    }
+    else if (what >= WF_VEC_CVTI32F32 && what <= WF_VEC_CVTU64F64)
+    {
+        const uint64_t whole = wf_interp_lane_extended(v, from, with_sign);
+        const float f = with_sign ? (float)(int64_t)whole : (float)whole; // not through a double, which would round twice
+        const double d = with_sign ? (double)(int64_t)whole : (double)whole;
+        r = 0u;
+        memcpy(&r, bytes == 4u ? (const void*)&f : (const void*)&d, bytes);
+    }
+    else if (what >= WF_VEC_CVTF32I32 && what <= WF_VEC_CVTF64U64)
+    {
+        r = wf_interp_lane_truncated(wf_interp_lane_real(v, from), bytes, with_sign);
+    }
+    else if (what >= WF_VEC_CVTF32F64 && what <= WF_VEC_CVTF64F32)
+    {
+        r = wf_interp_real_lane(wf_interp_lane_real(v, from), bytes);
+    }
+    else if (what == WF_VEC_SQRTF32 || what == WF_VEC_SQRTF64)
+    {
+        const __m128i x = _mm_cvtsi64_si128((int64_t)v);
+        r = (uint64_t)_mm_cvtsi128_si64(what == WF_VEC_SQRTF32 ? _mm_castps_si128(_mm_sqrt_ps(_mm_castsi128_ps(x))) : _mm_castpd_si128(_mm_sqrt_pd(_mm_castsi128_pd(x))));
+    }
+    else if (what == WF_VEC_ROUNDF32 || what == WF_VEC_ROUNDF64)
+    {
+        const __m128d x = _mm_set_sd(wf_interp_lane_real(v, from));
+        const uint32_t mode = imm & 3u;
+        const __m128d whole = mode == 0u   ? _mm_round_pd(x, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC)
+                              : mode == 1u ? _mm_round_pd(x, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC)
+                              : mode == 2u ? _mm_round_pd(x, _MM_FROUND_TO_POS_INF | _MM_FROUND_NO_EXC)
+                                           : _mm_round_pd(x, _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC);
+        r = wf_interp_real_lane(_mm_cvtsd_f64(whole), bytes);
+    }
+    return r;
+}
+
+// Lanes A and B of LANE bytes as WHAT makes one of them: A shifted by the count B, or the smaller or larger one.
+static uint64_t wf_interp_lanes_paired(uint32_t what, uint32_t lane, uint64_t a, uint64_t b)
+{
+    _Static_assert(WF_VEC_SARQ - WF_VEC_SHLW == 8 && WF_VEC_MAXI8 - WF_VEC_MINI8 == 10 && WF_VEC_MINF32 - WF_VEC_MINI8 == 8, "by kind, and then by size");
+    const uint32_t bits = 8u * lane;
+    uint64_t r = 0u;
+    if (what <= WF_VEC_SARQ)
+    {
+        const bool with_sign = what >= WF_VEC_SARW;
+        const uint32_t by = b < bits ? (uint32_t)b : bits - 1u;
+        const uint64_t whole = wf_interp_lane_extended(a, lane, with_sign);
+        r = with_sign ? (uint64_t)((int64_t)whole >> by) : b >= bits ? 0u : what <= WF_VEC_SHLQ ? whole << by : whole >> by;
+    }
+    else
+    {
+        const uint32_t kind = (what - WF_VEC_MINI8) % 10u; // four signed ones, four unsigned ones, and two real ones
+        const uint64_t first = what < WF_VEC_MAXI8 ? a : b;
+        const uint64_t second = what < WF_VEC_MAXI8 ? b : a;
+        const bool less = kind >= 8u  ? wf_interp_lane_real(first, lane) < wf_interp_lane_real(second, lane)
+                          : kind < 4u ? (int64_t)wf_interp_lane_extended(first, lane, true) < (int64_t)wf_interp_lane_extended(second, lane, true)
+                                      : first < second;
+        r = less ? a : b;
+    }
+    return r;
+}
+
+// A * B + C with the signs that WHAT gives the product and C, rounded once. A NaN comes out as it is, but quiet: the signs aren't for it. *UNSURE
+// gets its bits if there are several, since the processor and the order of the operands decide which one it is.
+static uint64_t wf_interp_lanes_fused(uint32_t what, uint32_t lane, uint64_t a, uint64_t b, uint64_t c, uint64_t* unsure)
+{
+    const uint64_t sign = UINT64_C(1) << (8u * lane - 1u);
+    const uint64_t quiet = lane == 4u ? UINT64_C(0x400000) : UINT64_C(0x8000000000000);
+    const uint32_t kind = (what - WF_VEC_MADDF32) / 2u; // madd, msub, nmadd, nmsub
+    const uint64_t operands[3] = { a, b, c };
+    uint32_t nans = 0u;
+    uint64_t r = 0u;
+    for (uint32_t k = 0u; k < 3u; k += 1u)
+    {
+        const double x = wf_interp_lane_real(operands[k], lane);
+        r = x != x && nans == 0u ? operands[k] | quiet : r;
+        nans += x != x ? 1u : 0u;
+    }
+    if (nans == 0u)
+    {
+        const double x = wf_interp_lane_real((kind & 2u) != 0u ? a ^ sign : a, lane);
+        const double y = wf_interp_lane_real(b, lane);
+        const double z = wf_interp_lane_real((kind & 1u) != 0u ? c ^ sign : c, lane);
+        const float f = fmaf((float)x, (float)y, (float)z);
+        const double d = fma(x, y, z);
+        memcpy(&r, lane == 4u ? (const void*)&f : (const void*)&d, lane);
+    }
+    *unsure = nans > 1u ? sign | (quiet - 1u) : 0u;
+    return r;
+}
+
+// All 64 bits if V has one, for an undefined bit that makes its lane undefined.
+static uint64_t wf_interp_lane_lost(uint64_t v)
+{
+    return v != 0u ? UINT64_MAX : 0u;
+}
+
+// wf_interp_vec_bytes for the operations from shl.w on, lane by lane. Undefined bits that are only moved go along: with a permuted or a shifted lane,
+// and with an integer that changes its size, whose sign may fill several. What an instruction doesn't read doesn't count, so an index's upper bits
+// and the lanes above those it converts.
+static void wf_interp_vec_by_lane(uint32_t word, uint32_t from, uint32_t width, uint8_t in[6][64], uint8_t out[2][64])
+{
+    const uint32_t what = wf_ir_vec_what(word);
+    const uint32_t imm = wf_ir_vec_imm(word);
+    const uint8_t shape = wf_ir_vec_shapes[what];
+    const uint32_t lane = wf_ir_vec_lanes[what];
+    const uint32_t from_lane = shape == WF_VEC_SHAPE_CONVERT ? wf_ir_vec_from_lanes[what] : lane;
+    const uint32_t lanes = shape == WF_VEC_SHAPE_CONVERT ? wf_ir_vec_two_sizes(from_lane, from, lane, width) : lane != 0u ? width / lane : 0u;
+    for (uint32_t i = 0u; i < lanes; i += 1u)
+    {
+        uint64_t x[6];
+        uint64_t r = 0u;
+        uint64_t s = 0u;
+        for (uint32_t k = 0u; k < 6u; k += 1u)
+        {
+            x[k] = wf_interp_lane(in[k] + i * from_lane, from_lane);
+        }
+        if (shape == WF_VEC_SHAPE_CONVERT)
+        {
+            const bool moves = what <= WF_VEC_TRUNCQD;
+            r = wf_interp_lane_converted(what, imm, from_lane, lane, x[0]);
+            s = moves ? wf_interp_lane_converted(what, imm, from_lane, lane, x[1]) : wf_interp_lane_lost(x[1]);
+        }
+        else if (shape == WF_VEC_SHAPE_PERM || shape == WF_VEC_SHAPE_PERM2)
+        {
+            const bool two = shape == WF_VEC_SHAPE_PERM2;
+            const uint32_t reads = two ? 2u * lanes - 1u : lanes - 1u;
+            const uint32_t takes = (uint32_t)x[two ? 2 : 0] & reads;
+            const uint32_t table = !two ? 2u : takes < lanes ? 0u : 4u;
+            const uint32_t at = (takes & (lanes - 1u)) * lane;
+            r = wf_interp_lane(in[table] + at, lane);
+            s = wf_interp_lane(in[table + 1u] + at, lane) | wf_interp_lane_lost(x[two ? 3 : 1] & reads);
+        }
+        else if (shape == WF_VEC_SHAPE_FUSED)
+        {
+            r = wf_interp_lanes_fused(what, lane, x[0], x[2], x[4], &s);
+            s |= wf_interp_lane_lost(x[1] | x[3] | x[5]);
+        }
+        else
+        {
+            r = wf_interp_lanes_paired(what, lane, x[0], x[2]);
+            s = what <= WF_VEC_SARQ ? wf_interp_lanes_paired(what, lane, x[1], x[2]) | wf_interp_lane_lost(x[3]) : wf_interp_lane_lost(x[1] | x[3]);
+        }
+        memcpy(out[0] + i * lane, &r, lane);
+        memcpy(out[1] + i * lane, &s, lane);
+    }
+    for (uint32_t k = 0u; k < 2u && shape == WF_VEC_SHAPE_JOIN; k += 1u)
+    {
+        memcpy(out[k], in[k], from <= 32u ? from : 32u);
+        memcpy(out[k] + (from <= 32u ? from : 0u), in[2u + k], from <= 32u ? from : 32u);
+    }
+}
+
 // Whether the lanes at X and Y compare as WHAT, one of vec.cmp's operations, says with the immediate IMM. That stands for some of "less",
 // "equal", "greater" and "unordered". Its fifth bit only decides which NaNs raise a flag.
 static bool wf_interp_lanes_compare(uint32_t what, uint32_t imm, const uint8_t* x, const uint8_t* y)
@@ -3219,9 +3424,14 @@ static void wf_interp_vec_bytes(uint32_t word, uint32_t from, uint32_t width, ui
     }
     else if (shape == WF_VEC_SHAPE_HALF)
     {
-        const uint32_t at = (wf_ir_vec_imm(word) & 1u) * width;
-        memcpy(out[0], in[0] + at, width <= 32u ? width : 32u);
-        memcpy(out[1], in[1] + at, width <= 32u ? width : 32u);
+        const uint32_t bytes = width <= 32u ? width : 32u;
+        const uint32_t at = ((wf_ir_vec_imm(word) & (what == WF_VEC_QUARTER ? 3u : 1u)) * bytes) & 63u;
+        memcpy(out[0], in[0] + at, bytes);
+        memcpy(out[1], in[1] + at, bytes);
+    }
+    else if (what >= WF_VEC_SHLW)
+    {
+        wf_interp_vec_by_lane(word, from, width, in, out);
     }
     else
     {

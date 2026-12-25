@@ -11,8 +11,8 @@
 #include <sys/syscall.h>
 #include <sys/un.h>
 
-#define BUSTER_LD_MAGIC 0x37444C42u // "BLD7"
-#define BUSTER_LD_MAX_PAYLOAD (32u << 20)
+#include <buster/compiler/buster_ld_wire.h>
+
 #define BUSTER_LD_MAX_ARGC 131072u
 #define BUSTER_LD_FILE_CACHE_BYTES (2ull << 30)
 #define BUSTER_LD_FILE_CACHE_MAX_ENTRIES 16384u
@@ -53,26 +53,7 @@
 #define BUSTER_DAEMON_FLOW_PATCH_DEBUG 104u
 #define BUSTER_DAEMON_FLOW_HASH_CHUNKS 105u
 
-typedef enum DaemonRequestKind
-{
-    DAEMON_REQ_LINK = 0,
-    DAEMON_REQ_STOP = 1,
-    DAEMON_REQ_PING = 2,
-} DaemonRequestKind;
-
-// What decides a client's link beside its arguments (#6312): its working directory and the two variables that GNU ld's
-// search for the DT_NEEDED names off the line reads (foreign_search_offline), empty for one that isn't set. A request has
-// them in this order, before its arguments, each as an argument is: its length, its bytes and a NUL. Its umask, which the
-// output's mode follows, is in the request's header, and so is which directory its working directory is: the path may lead
-// to another one for the daemon, or by the time that the daemon goes there.
-typedef enum DaemonClientString
-{
-    DAEMON_CLIENT_DIRECTORY,
-    DAEMON_CLIENT_RUN_PATH,
-    DAEMON_CLIENT_LIBRARY_PATH,
-    DAEMON_CLIENT_STRINGS,
-} DaemonClientString;
-
+// What a request says of its client.
 typedef struct DaemonClient DaemonClient;
 struct DaemonClient
 {
@@ -81,27 +62,6 @@ struct DaemonClient
     uint64_t device;
     uint64_t inode;
     uint32_t mask;
-};
-
-typedef struct DaemonWireRequest DaemonWireRequest;
-struct DaemonWireRequest
-{
-    uint32_t magic;
-    uint32_t kind;
-    uint32_t argc;
-    uint32_t payload_bytes;
-    uint32_t mask;
-    uint32_t reserved;
-    uint64_t device;
-    uint64_t inode;
-};
-
-typedef struct DaemonWireResponse DaemonWireResponse;
-struct DaemonWireResponse
-{
-    uint32_t magic;
-    int32_t exit_code;
-    uint32_t stderr_bytes;
 };
 
 static bool daemon_read_exact(int fd, void* dst, size_t len)
@@ -3268,11 +3228,73 @@ static bool daemon_bit_test(const uint64_t* bits, uint32_t idx)
     return bits != 0 && (bits[idx / 64] & (UINT64_C(1) << (idx % 64))) != 0;
 }
 
-static bool daemon_patch_needs_got(uint8_t kind)
+// Whether a fixup that an edit brings can be patched into the kept output (#5885): the writer takes it, by the rule of its
+// own walk (executable_is_refused, with `rules` the kept link's), and the output has what it reads, which only a full
+// link makes: a stub for a call to a dynamic symbol or an IFUNC, a GOT slot unless the access relaxes. `consumed` is
+// whether it is the call of a TLS access before it, which writes nothing. A pair of the GOT isn't known by the kind of
+// its accesses, so one that reads a pair can be patched only where the atom had it (daemon_fixups_have), and so can any
+// other field that takes a dynamic symbol's or an IFUNC's address.
+static bool daemon_fixup_fits(const Link* link, const ExecutableCapture* cap, const ExecutableShared* rules, uint8_t kind, int64_t addend, SymbolId target, uint8_t atom_class,
+                              bool consumed)
 {
-    return kind == BUSTER_LINK_FIXUP_GOTPCREL || kind == BUSTER_LINK_FIXUP_CALL_GOT ||
-           kind == BUSTER_LINK_FIXUP_LOAD_GOT || kind == BUSTER_LINK_FIXUP_GOTTPOFF ||
-           kind == BUSTER_LINK_FIXUP_TLSGD || kind == BUSTER_LINK_FIXUP_TLSLD;
+    ExecutableCause cause = EXECUTABLE_CAUSE_NONE;
+    const bool library = rules->scope == BUSTER_EXECUTABLE_SCOPE_SHARED;
+    const bool dynamic = cap->dynamic_bits != 0 && daemon_bit_test(cap->dynamic_bits, target);
+    const bool indirect = dynamic || executable_is_ifunc(link, target);
+    const bool slot = cap->got_slots != 0 && cap->got_slots[target] != 0;
+    const bool loads = kind == BUSTER_LINK_FIXUP_CALL_GOT || kind == BUSTER_LINK_FIXUP_LOAD_GOT;
+    const bool far = cap->far_addresses != 0 && cap->far_addresses[target] != 0;
+    const bool own = cap->relaxable_bits != 0 && daemon_bit_test(cap->relaxable_bits, target);
+    const bool relaxes = loads && addend == -4 && !far && own;
+    // Almost every field: a symbol of the image's that nothing preempts, called or measured from the field.
+    const bool plain = own && (relaxes || kind == BUSTER_LINK_FIXUP_CALL || kind == BUSTER_LINK_FIXUP_PC32);
+    bool has = !indirect;
+    if (plain || consumed || kind == BUSTER_LINK_FIXUP_TLSDESC_CALL)
+    {
+        has = true;
+    }
+    else if (kind == BUSTER_LINK_FIXUP_CALL || kind == BUSTER_LINK_FIXUP_PLTOFF64)
+    {
+        has = !indirect || (cap->stub_bits != 0 && daemon_bit_test(cap->stub_bits, target));
+    }
+    else if (kind == BUSTER_LINK_FIXUP_TLSLD)
+    {
+        has = !library || cap->tlsld_slot != 0;
+    }
+    else if (kind == BUSTER_LINK_FIXUP_TLSGD)
+    {
+        has = !library && slot;
+    }
+    else if (kind == BUSTER_LINK_FIXUP_GOTPC32_TLSDESC)
+    {
+        has = !library && !dynamic;
+    }
+    else if (executable_kind_reads_got(kind))
+    {
+        has = relaxes || slot || executable_is_got_base(link, target);
+    }
+    return plain || (has && !executable_is_refused(link, rules, kind, target, atom_class, &cause));
+}
+
+// Whether one of an atom's fixups is of this kind, addend and target. A patch takes such a fixup by the decision that the
+// kept link made for it, which stands only while nothing that the decision read has changed:
+//   - the symbol: a changed one gets here with its name, binding, type, visibility and section as they were, in an object
+//     with as many symbols, so that `target` is the same symbol resolved the same way (daemon_validate_one_symbol);
+//   - the link's policy: an entry is kept for one directory and one list of arguments (daemon_entry_matches_key), and
+//     another option's file, or a library found elsewhere, is another link (daemon_asked_same).
+// Whatever else a decision comes to read has to stay the same too, or be compared before this, or the link is a full one.
+static bool daemon_fixups_have(const DaemonFixups* fixups, uint8_t kind, int64_t addend, SymbolId target)
+{
+    bool found = false;
+    for (uint32_t i = fixups->begin; !found && i < fixups->begin + fixups->count; i += 1)
+    {
+        if (fixups->targets[i] == target && (fixups->kinds[i] & BUSTER_LINK_FIXUP_KIND) == kind)
+        {
+            const bool wide = (fixups->kinds[i] & BUSTER_LINK_FIXUP_WIDE) != 0;
+            found = (wide ? fixups->wide_addends[(uint32_t)fixups->addends[i]] : (int64_t)fixups->addends[i]) == addend;
+        }
+    }
+    return found;
 }
 
 static bool daemon_reloc_sorts_ok(const Elf64_Rela* relas, uint32_t count)
@@ -5087,6 +5109,15 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
     uint32_t relocate_kind_mask = 0;
 
     // Step 3 & 4: Decode/reuse changed atoms and validate DWARF sections.
+    // What the writer's rule for a refused fixup reads of the kept link.
+    const ExecutableShared rules = {
+        .scope = cap->scope_imports ? BUSTER_EXECUTABLE_SCOPE_IMPORTS : cap->scope_static ? BUSTER_EXECUTABLE_SCOPE_STATIC : BUSTER_EXECUTABLE_SCOPE_SHARED,
+        .pie = cap->pie,
+        .symbolic_mode = cap->symbolic_mode,
+        .relaxes_tls = cap->scope_static || cap->relaxed_symbol != 0,
+        .dynamic_bits = cap->dynamic_bits,
+        .tlsgd_slots = cap->tlsgd_slots,
+    };
     for (uint32_t ci = 0; valid && ci < changed_count; ci += 1)
     {
         DaemonPatchObjectPlan* plan = &obj_plans[ci];
@@ -5270,21 +5301,22 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                                 {
                                     valid = false;
                                 }
-                                else if (daemon_patch_needs_got(kind))
+                                else
                                 {
-                                    const bool has_got = cap->got_slots != 0 && cap->got_slots[target] != 0;
-                                    const bool is_relaxable = cap->relaxable_bits != 0 && daemon_bit_test(cap->relaxable_bits, target);
-                                    if (!has_got && !is_relaxable && kind != BUSTER_LINK_FIXUP_TLSLD)
-                                    {
-                                        valid = false;
-                                    }
-                                    else if (kind == BUSTER_LINK_FIXUP_TLSGD && (cap->tlsgd_slots == 0 || cap->tlsgd_slots[target] == 0) && !cap->pie)
-                                    {
-                                    }
-                                    else if (kind == BUSTER_LINK_FIXUP_TLSGD && cap->tlsgd_slots != 0 && cap->tlsgd_slots[target] == 0)
-                                    {
-                                        valid = false;
-                                    }
+                                    const uint8_t previous = rcount != 0 ? kinds[rcount] & BUSTER_LINK_FIXUP_KIND : BUSTER_LINK_FIXUP_NONE;
+                                    const bool consumed = cap->relaxed_symbol != 0 && target == cap->relaxed_symbol &&
+                                                          (previous == BUSTER_LINK_FIXUP_TLSGD || previous == BUSTER_LINK_FIXUP_TLSLD);
+                                    const DaemonFixups old = {
+                                        .offsets = old_offsets,
+                                        .targets = old_targets,
+                                        .addends = old_addends,
+                                        .kinds = old_kinds,
+                                        .wide_addends = old_wide,
+                                        .begin = old_fb,
+                                        .count = old_rcount,
+                                    };
+                                    valid = daemon_fixup_fits(link, cap, &rules, kind, rel.r_addend, target, link->atoms.class[atom], consumed) ||
+                                            daemon_fixups_have(&old, kind, rel.r_addend, target);
                                 }
                                 // The pool's choice of the atoms that keep their CIEs is by the references to them.
                                 valid = valid && !(pooled && link->atoms.class[link->symbols.atom[target]] == BUSTER_LINK_CLASS_EH_FRAME);

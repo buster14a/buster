@@ -421,8 +421,7 @@ static void wf_b2_place_swept_loops(uint32_t* restrict rpo_order, uint32_t* rest
 // order is changed so that each loop's blocks are together, and LAYOUT gets the one before. The code is laid out in that one:
 // a loop that turns no time, such as Lua's for missing arguments, then falls through to what follows it.
 //
-// B1 also counts an entry from a block that can't run. Such a cycle isn't placed, so its functions stay with
-// wf_b2_loops_by_dominators too.
+// B1's flag spares the sweep a function that it would refuse. It misses a cycle with two entries inside another one.
 static __attribute__((noinline)) bool wf_b2_compute_exact_loop_depth(WfOptIrArena* scratch, const WfOptFunc* fn, uint32_t* restrict rpo_order,
                                                                      uint32_t* restrict rpo_num, uint32_t rpo_count, uint32_t* restrict out_depth,
                                                                      uint32_t* restrict layout)

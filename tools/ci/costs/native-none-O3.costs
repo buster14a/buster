@@ -27,6 +27,7 @@
 #: cpu 1 - INTEL(R) XEON(R) PLATINUM 8573C
 #: cpu 3 - Intel(R) Xeon(R) 6973P-C
 #: cpu 1 - Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz
+#: unmeasured Test buster-ld's clients with and without its daemon
 #: unmeasured Link the compiler and buster-ld with buster's own linker and run their checks [8 CPUs]
 #: peak 76 Check unity fixture ownership without rebuilding
 #: peak 154 Test the foreign inputs [2 CPUs]
@@ -57,5 +58,6 @@
 3.0 Test the import path
 0.4 Test compiler-owned resource failure boundaries
 48.4 Test buster-ld's daemon against fresh links [2 CPUs]
+3.0 Test buster-ld's clients with and without its daemon
 0.8 Test the profiling tools
 12.0 Link the compiler and buster-ld with buster's own linker and run their checks [8 CPUs]

@@ -26,12 +26,15 @@ build/buster-wf-cxx -std=c++20 --index unit.cpp && echo readable
 | `--tile-target N` | tokens a tile, for tests |
 
 The other options are the C drivers' ([wavefront](wavefront.md#command-line-options-and-depfiles-5301-5324)). Without an
-`-I` or `-isystem` for it, the C++ library is the newest libstdc++ under `/usr/include/c++`.
+`-I` or `-isystem` for it, the C++ library is the newest libstdc++ under `/usr/include/c++`, with
+its target directory where Debian and Ubuntu (`/usr/include/x86_64-linux-gnu/c++/N`) or Arch (`/usr/include/c++/N/x86_64-pc-linux-gnu`) has it.
+A version counts only with `vector` and the target's `bits/c++config.h`, so what a removed GCC left is passed over (`cxx_library.h`).
 
 ## Files
 
 | File | Has |
 | --- | --- |
+| `cxx_library.h` | where the C++ library is; `wf_cxx_check --self-test` tries it on made trees |
 | `cxx.h`, `cxx_token.h`, `cxx_words.h` | the unit's state, the token kinds, the keywords by dialect |
 | `cxx_clang_facts.h` | clang 23.1's predefined macros and its answers to feature queries, generated from its output |
 | `cxx_source.c` | a file's text before the lexer: raw strings, digit separators, suffixes |
@@ -67,14 +70,12 @@ C's mode still has some of this wrong: `defined` from a macro ([#6197](https://g
 
 **Known differences from clang:**
 
-- **Bugs that C's mode has too,** in code that both use: [#5913](https://github.com/buster14a/buster/issues/5913) (`0x1e+1`),
-  [#5916](https://github.com/buster14a/buster/issues/5916) (a malformed `#if` is accepted) and
-  [#6198](https://github.com/buster14a/buster/issues/6198) (a `$` in a macro's body, `case 1 ...5`, the blanks that `#`
-  writes, `<<==`, and a wrong number of macro arguments). X2 needs them fixed, because it has to refuse what clang refuses.
 - A `__LINE__` that touches the line splice in front of it has the line behind the splice. clang has the one before.
 - `_Pragma("push_macro(...)")` is refused, and with it libc++, whose headers all use it.
 - A paste that makes `::`, `.*`, `->*` or `<=>` is refused.
 - A line splice inside a raw string's prefix, or directly beside a digit separator, isn't seen.
+- An apostrophe in a number is a digit separator only between a digit and a hexadecimal one. clang takes it for one before any letter
+  too, and behind a dot (`1.'5`, `1'x`), where the number is invalid.
 - `"a"b` is two tokens. The reader has to refuse it.
 
 ## The tape
@@ -108,7 +109,7 @@ A declaration that it can't read fails the unit, with the count and the first on
 clang -std=gnu17 -O2 -Isrc tools/wavefront/wf_cxx_check.c -o build/wf_cxx_check
 build/wf_cxx_check --self-test
 build/wf_cxx_check --facts build/buster-wf-cxx clang        # keywords, predefined macros and queries in 12 dialects
-build/wf_cxx_check --places build/buster-wf-cxx clang       # 217 spellings in every place a macro can put them, and #if
+build/wf_cxx_check --places build/buster-wf-cxx clang       # 264 spellings in every place a macro can put them, and #if
 build/wf_cxx_check --generate build/buster-wf-cxx clang 1 1000   # random units from a seed, with macro calls over lines
 build/wf_cxx_check --fixtures build/buster-wf-cxx clang tests/wavefront/cxx
 build/wf_cxx_check --unit build/buster-wf-cxx clang FLAGS... unit.cpp    # any unit, against `clang -E -P`

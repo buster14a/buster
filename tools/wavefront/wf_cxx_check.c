@@ -7,7 +7,7 @@
 //   wf_cxx_check --places CXX CLANG                 every spelling of cxx_spellings in every place of cxx_places
 //   wf_cxx_check --generate CXX CLANG SEED COUNT     random units of literals, comments, macros and skipped groups
 //   wf_cxx_check --facts CXX CLANG                  the tables of keywords, predefined macros and feature answers
-//   wf_cxx_check --self-test                        planted differences must be found
+//   wf_cxx_check --self-test                        planted differences must be found, and the C++ library in every layout
 //
 // CLANG is a clang that takes --driver-mode=g++. Its side of a small unit is the list of tokens that -dump-tokens writes;
 // that takes 9 s for one of LLVM's sources, so --unit reads the text of `clang -E -P` instead. (That text isn't exact: it has
@@ -19,6 +19,7 @@
 // Layout: text; processes; the lexer of clang's text; comparing a unit; the modes; main.
 #define _GNU_SOURCE
 #include <buster/compiler/cxx_clang_facts.h>
+#include <buster/compiler/cxx_library.h>
 #include <buster/compiler/cxx_words.h>
 #include <dirent.h>
 #include <errno.h>
@@ -29,6 +30,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -1029,8 +1031,7 @@ static int check_fixtures(const CheckContext* context)
 // --places
 // ---------------------------------------------------------------------------
 
-// Spellings of one token, or of a few that a lexer could join or split. Not here, as C's preprocessor has them wrong too
-// (#6198): a name with a `$` inside a macro's body.
+// Spellings of one token, or of a few that a lexer could join or split.
 static const char* const cxx_spellings[] = {
     // Raw strings.
     "R\"(a)\"", "R\"()\"", "R\"(a\"b)\"", "R\"(a\\b\\n)\"", "R\"(a//b)\"", "R\"(a/*b)\"", "R\"(a*/b)\"", "R\"(a,b)\"", "R\"(a)b)\"", "R\"((a)\"", "R\"('a)\"",
@@ -1043,12 +1044,20 @@ static const char* const cxx_spellings[] = {
     // Numbers.
     "0", "1", "0x1.8p3", "12_km", "12_e", "0x1F_h", "100ms", "1h", "1.5_km", "1.5h", "1e5_x", ".5_x", "1.5s", "12.5min", "3il", "0b11_b", "0x1p3_x", "1.e3", "1.", ".5", "1.5f", "1.5L", "0.1q",
     "2147483647", "2147483648", "4294967296", "0xffffffff", "0x80000000", "0x7fffffff", "0xffffffffffffffff", "18446744073709551615u", "9223372036854775807", "1l", "1ll", "1ul", "1llu", "0777", "0b101",
+    // Numbers that a sign goes on, none of them a constant, and an addition.
+    "0x1e+1", "0xE-1", "0x1e+", "0x1e+x.5", "1e+5e+5", "12_e+1", "0x1F_he-1", "0x1p+1e+1", "1.5e+x", ".5e-x", "0x1e++1", "0x1e->x", "0x1e +1", "0x1f+1", "x1e+1",
+    // Letters in front of a quote that belong to a number.
+    "1.L\"a\"", "1e+u\"a\"", "0x1e+R\"a\"", "1...u8\"a\"", "x.L\"a\"", "x1e+R\"(a)\"",
     // Operators.
     "::", ": :", ":::", "::::", ".*", ". *", "->*", "-> *", "->* *", "<=>", "<= >", "<=>=", "<=>>", "<=>>=", "...", "....", ". . .", "<::", "<::a", ">>", ">>=", ">>>",
-    "&&&", "a<::b>::c", "x.*y", "p->*q", "a?b:::c", "a? ::b: ::c", "(...*a)", "(a&&...)", "f(a...)", "...*", ".*...", "a.*.b", "+++", "---", "-->", "<<=", "<<<", "!==", "===", "||=", "^=", "~=", "/=", "%=", "|||",
+    "&&&", "a<::b>::c", "x.*y", "p->*q", "a?b:::c", "a? ::b: ::c", "(...*a)", "(a&&...)", "f(a...)", "...*", ".*...", "a.*.b", "+++", "---", "-->", "<<=", "<<==", ">>==", "<<<=", ">>>=", "<<<", "!==", "===", "||=", "^=", "~=", "/=", "%=", "|||",
     // Words.
     "and", "or", "not", "xor", "bitand", "bitor", "compl", "and_eq", "or_eq", "xor_eq", "not_eq", "a and b", "not a", "true", "false", "nullptr", "this", "class", "constexpr", "concept",
     "requires", "consteval", "co_await", "char8_t", "typeof", "asm", "restrict", "_Bool", "__restrict", "__is_same", "__remove_cv", "alignof", "decltype", "x", "$a", "_", "u8", "R", "LR",
+    // Names with a `$`.
+    "a$b", "a$", "$", "$$", "$1", "x$_y$z", "L$a", "a $b",
+    // Dots and numbers behind other tokens.
+    "a.5", "a.5fx", "a .5fx", "a.5_x", "a.5.5", "...5", "a...5", "1 ...5", "....5", "...5.5", "..5",
 };
 
 // Digit separators: from C++14 on.
@@ -1056,8 +1065,8 @@ static const char* const cxx_separated[] = {
     "1'000", "1'000'000", "0x1'0000", "0xdead'beef", "0b1010'1010", "01'7", "1'0u", "1'000ull", "1'0.5", "1.5'5", "1'0e1'0", "1e1'0", "0x1'0p1'0", "1'000.0f", "1'2_km", "0'0", "0x1'a",
 };
 
-// Digraphs: only where they stay tokens, since `#` misplaces the blanks around one in C too (#6198).
-static const char* const cxx_digraphs[] = { "<::>", "<:a:>", "<:::a:>", "<:<:0:>:>", "<%%>", "<%a;%>", "a<:1:>" };
+// Digraphs whose brackets match, wherever they stand.
+static const char* const cxx_digraphs[] = { "<::>", "<:a:>", "<:::a:>", "<:<:0:>:>", "<%%>", "<%a;%>", "a<:1:>", "<: a :>", "<% x %>", "<:<::>:>" };
 
 // Places where the token is only text: it may be anything that a lexer can pass over.
 static const char cxx_text_places[] =
@@ -1079,20 +1088,17 @@ static const uint32_t cxx_place_dialects[] = { CXX_DIALECT_GNU11, CXX_DIALECT_17
 
 // Appends a token, behind a blank where the one in front of it would make other tokens of it:
 //   - R"(a"b)" or 1'000 behind a word opens other literals.
-//   - Behind a1, `#` puts a blank before `.5s`, in C as well (#6198).
-//   - `...5`, `<<==`, `>>==` and `<<<=` are cut wrongly, in C as well (#6198), and only `A...5` is right in a program.
-//   - A sign behind a number's second `e` or `p` is part of the number, but not to the engine (#5913).
+//   - A number's dot joins a literal's prefix to it. Then R"(a"b)" is no raw string, and its text holds signs and brackets that
+//     match nothing. An apostrophe there is a digit separator to clang, and starts a character constant to the engine
+//     (docs/commands/cxx.md). cxx_spellings has the joints that both read alike.
 //   - `<:`, `:>`, `<%`, `%>` and `%:` are digraphs, whose brackets and signs would match nothing.
 static void check_put_token(CheckText* out, const char* token)
 {
     const char last = out->count != 0u ? out->bytes[out->count - 1u] : ' ';
     const char first = token[0];
     const bool literal = strpbrk(token, "\"'") != NULL && (check_word_char(first) || first == '"' || first == '\'');
-    const bool number = strchr(token, '.') != NULL && (check_digit(first) || check_digit(token[1]));
-    const bool shift = (last == '=' || last == '<' || last == '>') && (first == '=' || first == '<' || first == '>');
     const bool digraph = strchr("<:%", last) != NULL && strchr(":%>", first) != NULL && last != first;
-    const bool exponent = strchr("eEpP", last) != NULL && (first == '+' || first == '-');
-    if ((check_word_char(last) && (literal || number)) || exponent || (last == '.' && (check_word_char(first) || first == '\'')) || shift || digraph)
+    if ((check_word_char(last) && literal) || (last == '.' && literal) || digraph)
     {
         check_put(out, " ", 1u);
     }
@@ -1175,6 +1181,10 @@ static const char* const cxx_conditions[] = {
     "__has_feature(cxx_exceptions)", "__has_feature(cxx_rtti)", "__has_extension(cxx_exceptions)", "__has_feature(__cxx_exceptions__)", "__has_attribute(__always_inline__)", "__has_attribute(no_such)",
     "__has_include(<vector>)", "__has_include(<no/such>)", "__has_include_next(<no/such>)", "defined(__has_cpp_attribute)", "defined __has_warning", "__has_warning(\"-Wall\") >= 0", "__has_warning(\"-Wno-such-thing-at-all\")",
     "HAS(__is_same)", "HAS(no_such)", "ATTR(nodiscard)", "YES", "BOTH", "SEP == 1000", "EITHER", "NOT 0", "(true)", "(YES and BOTH)", "true ? 0 : 1", "class", "class + 1", "nullptr", "SAME(true, 1)", "-1 < 0u",
+    // Malformed ones (#5916), alone and in an operand that isn't evaluated, and valid ones like them.
+    "", "\"a\"", "1.0", "1 +", "1 2", "a . b", "1 = 1", "#", "()", "(1", "1)", "1 ? 2", "1 : 2", "1 ? 2 : 3 : 4", "(1, 2)", "1 ? 2, 3 : 4", "0 && \"a\"", "0 && 1.0", "0 &&", "0 && 1 2", "0 && (1", "1 || ()",
+    "1 or 1 2", "true true", "not", "true and", "false and class 1", "1 || x(1)", "0 && 1 / 0", "defined", "defined()", "defined(X", "defined(X Y)", "0 && defined(1)", "1 or defined", "__has_include", "__has_include()",
+    "0 && __has_attribute", "0 && __has_cpp_attribute()", "1 <<== 2", "0x1e+1", "1_x", "YES YES", "YES + BOTH", "0 and YES 1", "SAME(1)", "0 && SAME(1, 2, 3)", "HAS", "x()", "true ? true", "(true ? 1 : 2) == 1",
 };
 
 static CheckResult check_condition(const CheckContext* context, uint32_t item, FILE* report)
@@ -1202,7 +1212,7 @@ static int check_places(const CheckContext* context)
     uint32_t cells = check_add_places(0u, cxx_spellings, BUSTER_CHECK_COUNT(cxx_spellings), CXX_DIALECT_11, true);
     cells = check_add_places(cells, cxx_separated, BUSTER_CHECK_COUNT(cxx_separated), CXX_DIALECT_14, true);
     cells = check_add_places(cells, utf8, BUSTER_CHECK_COUNT(utf8), CXX_DIALECT_17, true);
-    cells = check_add_places(cells, cxx_digraphs, BUSTER_CHECK_COUNT(cxx_digraphs), CXX_DIALECT_11, false);
+    cells = check_add_places(cells, cxx_digraphs, BUSTER_CHECK_COUNT(cxx_digraphs), CXX_DIALECT_11, true);
     const uint32_t spellings = BUSTER_CHECK_COUNT(cxx_spellings) + BUSTER_CHECK_COUNT(cxx_separated) + BUSTER_CHECK_COUNT(utf8) + BUSTER_CHECK_COUNT(cxx_digraphs);
     const uint32_t failed = check_all(context, cells, check_place).failed;
     const uint32_t conditions = BUSTER_CHECK_COUNT(cxx_conditions) * BUSTER_CHECK_COUNT(cxx_place_dialects);
@@ -1613,6 +1623,97 @@ static bool check_references(void)
     return ok;
 }
 
+// The C++ library's directories in trees made for the test (cxx_library_find, #6428), each by its files under /usr/include and with the
+// directories that must be found under it, or NULL for none.
+#define BUSTER_CHECK_LAYOUT_FILES 4u
+
+typedef struct CheckLayout CheckLayout;
+struct CheckLayout
+{
+    const char* what;
+    const char* files[BUSTER_CHECK_LAYOUT_FILES];
+    const char* library;
+    const char* target;
+};
+
+static const CheckLayout check_layouts[] = {
+    { "Debian's layout", { "c++/13/vector", "x86_64-linux-gnu/c++/13/bits/c++config.h" }, "c++/13", "x86_64-linux-gnu/c++/13" },
+    { "Arch's layout", { "c++/16/vector", "c++/16/x86_64-pc-linux-gnu/bits/c++config.h" }, "c++/16", "c++/16/x86_64-pc-linux-gnu" },
+    { "a version of one digit", { "c++/9/vector", "x86_64-linux-gnu/c++/9/bits/c++config.h" }, "c++/9", "x86_64-linux-gnu/c++/9" },
+    { "a newer version in Arch's layout", { "c++/14/vector", "x86_64-linux-gnu/c++/14/bits/c++config.h", "c++/15/vector", "c++/15/x86_64-pc-linux-gnu/bits/c++config.h" }, "c++/15", "c++/15/x86_64-pc-linux-gnu" },
+    { "a newer version in Debian's layout", { "c++/9/vector", "c++/9/x86_64-pc-linux-gnu/bits/c++config.h", "c++/14/vector", "x86_64-linux-gnu/c++/14/bits/c++config.h" }, "c++/14", "x86_64-linux-gnu/c++/14" },
+    { "one version in both layouts", { "c++/15/vector", "x86_64-linux-gnu/c++/15/bits/c++config.h", "c++/15/x86_64-pc-linux-gnu/bits/c++config.h" }, "c++/15", "x86_64-linux-gnu/c++/15" },
+    { "a newer version without its target's directory", { "c++/13/vector", "x86_64-linux-gnu/c++/13/bits/c++config.h", "c++/16/vector" }, "c++/13", "x86_64-linux-gnu/c++/13" },
+    { "a newer version whose target's directory has no c++config.h", { "c++/13/vector", "x86_64-linux-gnu/c++/13/bits/c++config.h", "c++/16/vector", "x86_64-linux-gnu/c++/16/bits/other.h" }, "c++/13", "x86_64-linux-gnu/c++/13" },
+    { "a newer version without the library's headers", { "c++/13/vector", "x86_64-linux-gnu/c++/13/bits/c++config.h", "x86_64-linux-gnu/c++/16/bits/c++config.h", "c++/16/backward/hash_map" }, "c++/13", "x86_64-linux-gnu/c++/13" },
+    { "no C++ library", { "stdio.h" }, NULL, NULL },
+};
+
+// Makes the file NAME under ROOT with its directories, or removes it and those that it leaves empty.
+static bool check_layout_file(const char* root, const char* name, bool make)
+{
+    char path[512];
+    const size_t top = strlen(root);
+    bool ok = snprintf(path, sizeof(path), "%s/usr/include/%s", root, name) < (int)sizeof(path);
+    if (ok && make)
+    {
+        for (char* slash = strchr(path + top + 1u, '/'); slash != NULL && ok; slash = strchr(slash + 1, '/'))
+        {
+            *slash = '\0';
+            ok = mkdir(path, 0755) == 0 || errno == EEXIST;
+            *slash = '/';
+        }
+        const int fd = ok ? open(path, O_WRONLY | O_CREAT, 0644) : -1;
+        ok = fd >= 0 && close(fd) == 0;
+    }
+    else if (ok)
+    {
+        (void)unlink(path);
+        for (char* slash = strrchr(path, '/'); slash > path + top; slash = strrchr(path, '/'))
+        {
+            *slash = '\0';
+            (void)rmdir(path); // it stays while another file is in it
+        }
+    }
+    return ok;
+}
+
+static bool check_library_layouts(void)
+{
+    char root[] = "/tmp/wf_cxx_layout.XXXXXX";
+    bool ok = check_expect(mkdtemp(root) != NULL, "a directory for the library's layouts");
+    const bool made = ok;
+    for (size_t i = 0u; made && i < sizeof(check_layouts) / sizeof(check_layouts[0]); i += 1u)
+    {
+        const CheckLayout* const layout = &check_layouts[i];
+        CxxLibraryDirs found = { 0 };
+        bool written = true;
+        for (uint32_t f = 0u; f < BUSTER_CHECK_LAYOUT_FILES && layout->files[f] != NULL; f += 1u)
+        {
+            written = check_layout_file(root, layout->files[f], true) && written;
+        }
+        bool same = cxx_library_find(root, &found) == (layout->library != NULL);
+        if (same && layout->library != NULL)
+        {
+            char want[3][512];
+            (void)snprintf(want[0], sizeof(want[0]), "%s/usr/include/%s", root, layout->library);
+            (void)snprintf(want[1], sizeof(want[1]), "%s/usr/include/%s", root, layout->target);
+            (void)snprintf(want[2], sizeof(want[2]), "%s/usr/include/%s/backward", root, layout->library);
+            same = strcmp(found.text[0], want[0]) == 0 && strcmp(found.text[1], want[1]) == 0 && strcmp(found.text[2], want[2]) == 0;
+        }
+        for (uint32_t f = 0u; f < BUSTER_CHECK_LAYOUT_FILES && layout->files[f] != NULL; f += 1u)
+        {
+            (void)check_layout_file(root, layout->files[f], false);
+        }
+        ok = check_expect(written && same, layout->what) && ok;
+    }
+    if (made)
+    {
+        ok = check_expect(rmdir(root) == 0, "the layouts' files must be gone") && ok;
+    }
+    return ok;
+}
+
 static int check_self_test(void)
 {
     bool ok = true;
@@ -1647,6 +1748,7 @@ static int check_self_test(void)
     ok = check_expect(!check_lex(&open, CXX_DIALECT_17, &out), "crossed brackets must be found") && ok;
     free(open.bytes);
     free(out.bytes);
+    ok = check_library_layouts() && ok;
     printf("cxx check: self-test %s\n", ok ? "passed" : "FAILED");
     return ok ? 0 : 1;
 }

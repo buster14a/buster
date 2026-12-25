@@ -36,7 +36,7 @@ typedef struct B2GraphTally B2GraphTally;
 struct B2GraphTally
 {
     uint32_t swept;
-    uint32_t flagged; // B1 calls the cycle irreducible, though the sweep would take it: a block that can't run leads into it
+    uint32_t flagged; // B1 calls a cycle irreducible, though the sweep would take the graph: there must be none
     uint32_t refused; // B1 doesn't, but the sweep does: a cycle with two entries inside another one
 };
 
@@ -335,7 +335,7 @@ static const B2GraphCase b2g_cases[] = {
     { "a cycle with two entries", "12/2/13/", "0123", "0110", 'f' },
     { "a jump into a loop", "13/2/3/14/", "01234", "01110", 'f' },
     { "a loop around a cycle with two entries", "1/26/34/4/35/1/", "0123456", "0111110", 'r' },
-    { "a loop that a dead block jumps into", "1/23/1//2", "0132", "01100", 'f' },
+    { "a loop that a dead block jumps into", "1/23/1//2", "0123", "01100", 's' },
 };
 
 // The graph and what B2 makes of it against the row, and whether it takes the way that the row says.
@@ -446,17 +446,17 @@ static bool b2_run_graphs(bool quiet)
         ok = b2g_try(&scratch, &edges, &tally);
         tried += 1u;
     }
-    // Without graphs of each kind the comparison would show nothing.
-    if (ok && (tally.swept < 50000u || tally.flagged < 1000u || tally.refused < 1000u))
+    // Without graphs of both kinds the comparison would show nothing. B1's flag only spares the sweep a function that it would refuse.
+    if (ok && (tally.swept < 50000u || tally.refused < 1000u || tally.flagged != 0u))
     {
-        fprintf(stderr, "SELF-TEST FAIL [loops of graphs]: only %u graphs were swept, %u only flagged and %u only refused\n", tally.swept, tally.flagged, tally.refused);
+        fprintf(stderr, "SELF-TEST FAIL [loops of graphs]: %u graphs were swept, %u only refused, and %u flagged that could be swept\n", tally.swept, tally.refused, tally.flagged);
         ok = false;
     }
     wf_opt_ir_arena_destroy(&scratch);
     if (ok && !quiet)
     {
-        printf("[SELF-TEST B2-SoA] PASS: the loops of %lu graphs: %u found in one sweep, %u that only B1's flag and %u that only the sweep keeps from it\n",
-               (unsigned long)tried, tally.swept, tally.flagged, tally.refused);
+        printf("[SELF-TEST B2-SoA] PASS: the loops of %lu graphs: %u found in one sweep, %u that the sweep refuses though B1 doesn't flag them\n",
+               (unsigned long)tried, tally.swept, tally.refused);
     }
     return ok;
 }
