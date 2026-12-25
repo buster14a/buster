@@ -610,20 +610,20 @@ static bool modules_ordered(const ModulesTable* table, uint32_t user, uint32_t o
 }
 
 // The module of a field, or of a definition in FILE, by the table's lines, or BUSTER_MODULES_NONE if none names it. The last
-// line that fits counts.
+// line that fits counts, and only it is of use.
 static uint32_t modules_given(const ModulesTable* table, uint32_t file, const char* name)
 {
-    uint32_t module = BUSTER_MODULES_NONE;
+    uint32_t last = BUSTER_MODULES_NONE;
     for (uint32_t i = 0u; i < table->owner_count; i += 1u)
     {
         const ModulesOwner* const owner = &table->owners[i];
-        if (owner->file == file && (file == BUSTER_MODULES_NONE || !table->as_is) && modules_fits(owner->pattern, name))
-        {
-            module = owner->module;
-            table->owners[i].used = true;
-        }
+        last = owner->file == file && (file == BUSTER_MODULES_NONE || !table->as_is) && modules_fits(owner->pattern, name) ? i : last;
     }
-    return module;
+    if (last != BUSTER_MODULES_NONE)
+    {
+        table->owners[last].used = true;
+    }
+    return last != BUSTER_MODULES_NONE ? table->owners[last].module : BUSTER_MODULES_NONE;
 }
 
 // ---------------------------------------------------------------------------
@@ -2161,7 +2161,7 @@ static uint32_t modules_judge(const ModulesTable* table, const ModulesUses* uses
         if (!table->owners[i].used && !(table->as_is && table->owners[i].file != BUSTER_MODULES_NONE))
         {
             problems += 1u;
-            fprintf(modules_out, "%s:%u: %s %s\n", table->path, table->owners[i].line, table->owners[i].file == BUSTER_MODULES_NONE ? "nobody uses a field" : "the file has no", table->owners[i].pattern);
+            fprintf(modules_out, "%s:%u: %s %s, or a later line takes it\n", table->path, table->owners[i].line, table->owners[i].file == BUSTER_MODULES_NONE ? "nobody uses a field" : "the file has no", table->owners[i].pattern);
         }
     }
     free(needed);
@@ -3719,6 +3719,7 @@ static const ModulesCase modules_cases[] = {
     { "a macro in its middle", { { "second.c", "    // moved\n", "#define MOVED_VALUE SECOND_VALUE\n#undef MOVED_VALUE\n" } }, 1u, "base uses the macro SECOND_VALUE of second" },
     { "a line for a definition that isn't there", { { "modules.txt", "second.c moved_*", "second.c moved_* gone" } }, 1u, "the file has no gone" },
     { "a line for a macro in another definition's middle", { { "modules.txt", "second.c moved_*", "second.c moved_* MOVED_*" }, { "second.c", "    // moved\n", "#define MOVED_VALUE 1\n#undef MOVED_VALUE\n" } }, 1u, "the file has no MOVED_*" },
+    { "a line whose definitions a later line takes", { { "modules.txt", "moves base    second.c moved_*\n", "moves second  second.c moved_function\nmoves base    second.c moved_*\n" } }, 1u, "the file has no moved_function, or a later line takes it" },
     { "a line for a field that nobody uses", { { "modules.txt", "State.late", "State.late State.gone" } }, 1u, "nobody uses a field State.gone" },
     { "a file without a line", { { "modules.txt", "outside stand_in.h\n", "" } }, 1u, "stand_in.h: no line of modules.txt has this file" },
     { "a file of conditions alone without a line", { { "modules.txt", "state.h conditions.h", "state.h" } }, 1u, "conditions.h: no line of modules.txt has this file" },
