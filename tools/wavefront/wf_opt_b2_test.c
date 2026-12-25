@@ -28,6 +28,7 @@
 #include "wf_opt_b2_exec.c"
 #include "wf_opt_b2_faults.c"
 #include "wf_opt_b2_native.c"
+#include "wf_opt_b2_graphs.c"
 
 static uint64_t b2_now_ns(void)
 {
@@ -2210,7 +2211,7 @@ int main(int argc, char** argv)
 
     if (arg_ok && do_self_test)
     {
-        rc = (b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_run_float_conditions(quiet) && b2_run_described(quiet) && b2_run_loop_order(quiet) && b2_run_register_numbers(quiet) &&
+        rc = (b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_run_float_conditions(quiet) && b2_run_described(quiet) && b2_run_graphs(quiet) && b2_run_loop_order(quiet) && b2_run_register_numbers(quiet) &&
               b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) && b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_operand_symbols(quiet) && b2_run_wide_refusals(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
@@ -2337,6 +2338,10 @@ int main(int argc, char** argv)
                     if (all_ok && err.ok && !b2x_loops_together(fn, &out, &header, &loops))
                     {
                         wf_b2v_fail(&err, fi, header, loops, "SoA-LoopOrder", "the blocks of the loop at this header are apart");
+                    }
+                    if (all_ok && err.ok && (fn->flags & BUSTER_WF_IR_FN_ACYCLIC) == 0u && !b2g_agree(&v_arena, fn))
+                    {
+                        wf_b2v_fail(&err, fi, 0u, 0u, "SoA-LoopSweep", "the sweep over the blocks gives another order or depth than the dominators");
                     }
                     if (all_ok && err.ok && (kernel_mask & WF_B2_K_MATCH) != 0u)
                     {
