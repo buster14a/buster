@@ -4,7 +4,7 @@
 // (#5992), which wf_gates.c includes. Run from the repository's root:
 //   wf_gates --fixture SUITE BUSTER_WF_CC [CLANG [EXTRA]]
 // SUITE is pragma, cond, attributes (EXTRA: a buster-ld), diag (EXTRA: the pairs' report), required, pptok, sema (EXTRA:
-// the driver's level, -O2), errors, names or references (EXTRA: a buster-wf-opt), preamble, options or driver (EXTRA: a
+// the driver's level, -O2), errors, names, references or tables (EXTRA: a buster-wf-opt), preamble, options or driver (EXTRA: a
 // buster-wf), or values. The self gate starts each as a process of its own, so that they run at once and keep their logs.
 // Each works in a temporary directory, prints FAIL lines and a summary, and exits 1 after a failure.
 #include <elf.h>
@@ -2756,6 +2756,7 @@ static void wf_fx_preamble(WfFx* fx)
 #include "wf_gates_driver.c"
 #include "wf_gates_values.c"
 #include "wf_gates_errors.c"
+#include "wf_gates_tables.c"
 
 // ---------------------------------------------------------------------------
 // 11. The command
@@ -2766,7 +2767,7 @@ static void wf_fx_preamble(WfFx* fx)
 static int wf_fx_main(int argc, char** argv)
 {
     static const char* const names[] = {
-        "pragma", "cond", "attributes", "diag", "required", "pptok", "sema", "preamble", "options", "driver", "errors", "names", "references", "outside", "values",
+        "pragma", "cond", "attributes", "diag", "required", "pptok", "sema", "preamble", "options", "driver", "errors", "names", "references", "outside", "tables", "values",
     };
     int result = 2;
     uint32_t suite = 0u;
@@ -2779,7 +2780,7 @@ static int wf_fx_main(int argc, char** argv)
     const char* const tmp = getenv("TMPDIR") != NULL ? getenv("TMPDIR") : "/tmp";
     if (suite == BUSTER_WF_FX_COUNT(names) || argc > 6)
     {
-        fprintf(stderr, "usage: wf_gates --fixture pragma|cond|attributes|diag|required|pptok|sema|preamble|options|driver|errors|names|references|outside|values BUSTER_WF_CC [CLANG [EXTRA]]\n");
+        fprintf(stderr, "usage: wf_gates --fixture pragma|cond|attributes|diag|required|pptok|sema|preamble|options|driver|errors|names|references|outside|tables|values BUSTER_WF_CC [CLANG [EXTRA]]\n");
     }
     else if (getcwd(fx.repo, sizeof(fx.repo)) == NULL || !wf_fx_program(argv[3], fx.cc) || !wf_fx_program(argc > 4 ? argv[4] : "clang", fx.clang) ||
              !wf_fx_program(argc > 5 ? argv[5] : "", fx.extra) || snprintf(fx.out, sizeof(fx.out), "%s/wf_fixture_XXXXXX", tmp) >= (int)sizeof(fx.out) ||
@@ -2809,6 +2810,7 @@ static int wf_fx_main(int argc, char** argv)
             case 11u: wf_er_names(&fx); break;
             case 12u: wf_er_references(&fx); break;
             case 13u: wf_fx_outside(&fx, fx.extra); break;
+            case 14u: wf_tb_tables(&fx); break;
             default: wf_vl_values(&fx); break;
         }
         (void)nftw(fx.out, wf_fx_remove_entry, 16, FTW_DEPTH | FTW_PHYS);

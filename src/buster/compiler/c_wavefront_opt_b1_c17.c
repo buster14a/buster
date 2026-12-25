@@ -1340,6 +1340,10 @@ static bool wf_b1d_static_target(WfB1FnCtx* fc, WfB1dStaticInit* st, WfObjReloc 
                 {
                     mc->mod->syms[st->own_ro].flags |= BUSTER_WF_IR_SYM_STATIC;
                 }
+                else
+                {
+                    wf_b1_refuse(fc, WF_B1_REFUSE_OOM, "no memory for the module's static objects");
+                }
             }
             sym = st->own_ro;
             add -= (int64_t)st->first_ro;
@@ -1553,7 +1557,7 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
             {
                 if (!wf_opt_mod_add_global_reloc(fc->mc->mod, sym_id, relocs[ri].offset, relocs[ri].sym_idx, relocs[ri].addend))
                 {
-                    wf_b1_refuse(fc, WF_B1_REFUSE_OOM, "module global reloc pool exhausted");
+                    wf_b1_refuse(fc, WF_B1_REFUSE_OOM, "no memory for the module's relocations");
                 }
             }
             // The engine's sections end where they did, with zeros past that.
@@ -1574,7 +1578,7 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
     }
     else
     {
-        wf_b1_refuse(fc, WF_B1_REFUSE_OOM, "failed to create static local global");
+        wf_b1_refuse(fc, WF_B1_REFUSE_OOM, "no memory for the module's static objects");
     }
     return sym_id;
 }

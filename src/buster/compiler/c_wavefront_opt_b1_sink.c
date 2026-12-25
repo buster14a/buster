@@ -642,7 +642,7 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
                 {
                     args[k] = wf_b1_make_rval(words[k], wf_builtin_type_cold(eng, params[k], NULL), 0u);
                 }
-                const uint32_t sym = wf_opt_mod_add_sym(fc->mc->mod, row->name, WF_IR_SYM_FUNC_EXTERN, WF_IR_TY_PTR);
+                const uint32_t sym = wf_b1_library_sym(fc->mc, row->name, WF_IR_TY_PTR);
                 *out = wf_b1_emit_call(fc, wf_b1_v_make_fn_sym(sym, 0u, rty, 0u), args, 3u);
             }
             break;
@@ -1762,7 +1762,7 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
             else if (k == WF_TOK_KW_BUILTIN_FLOOR || k == WF_TOK_KW_BUILTIN_CEIL)
             {
                 const char* const fnm = k == WF_TOK_KW_BUILTIN_FLOOR ? "floor" : "ceil";
-                const uint32_t sym = wf_opt_mod_add_sym(fc->mc->mod, fnm, WF_IR_SYM_FUNC_EXTERN, WF_IR_TY_F64);
+                const uint32_t sym = wf_b1_library_sym(fc->mc, fnm, WF_IR_TY_F64);
                 const WfB1Val cal = wf_b1_v_make_fn_sym(sym, 0u, wf_ty_float(true), 0u);
                 if (nargs != 1u)
                 {

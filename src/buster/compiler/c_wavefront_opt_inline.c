@@ -178,6 +178,7 @@ static bool wf_inl_begin(WfB1ModuleCtx* mc)
         inl->lists = ok ? (WfInlList*)wf_opt_ir_arena_alloc(&inl->arena, (size_t)inl->list_cap * sizeof(WfInlList), 64u) : NULL;
         inl->lanes = ok ? (uint32_t*)wf_opt_ir_arena_alloc(&inl->arena, (size_t)inl->lane_cap * sizeof(uint32_t), 64u) : NULL;
         inl->fn_of_sym = ok ? (uint32_t*)wf_opt_ir_arena_zalloc(&inl->arena, (size_t)mc->mod->sym_cap * sizeof(uint32_t), 64u) : NULL;
+        inl->sym_cap = mc->mod->sym_cap;
         inl->calls = ok ? (uint32_t*)wf_opt_ir_arena_alloc(&inl->arena, (size_t)inl->call_cap * sizeof(uint32_t), 64u) : NULL;
         inl->bodies = ok ? (WfInlBody*)wf_opt_ir_arena_alloc(&inl->arena, BUSTER_WF_INL_DEPTH * sizeof(WfInlBody), 64u) : NULL;
         inl->used = ok ? (WfInlObject*)wf_opt_ir_arena_alloc(&inl->arena, 2u * BUSTER_WF_INL_KEPT * sizeof(WfInlObject), 64u) : NULL;
@@ -1487,7 +1488,7 @@ static uint32_t wf_inl_copy_call(WfB1FnCtx* fc, WfInlBody* b, uint32_t i, uint32
             aggregates += wf_opt_ssa_val_ty(ssa, v) == WF_IR_TY_AGG ? 1u : 0u;
         }
         const bool direct = address && wf_inl_fits(fc, (uint32_t)sym, ssa->call_args + at, count, in.ty, (ax.meta & BUSTER_WF_IR_CALL_MAYBE_VARIADIC) != 0u);
-        const uint32_t fi = direct && aggregates == 0u ? inl->fn_of_sym[sym] - 1u : UINT32_MAX;
+        const uint32_t fi = direct && aggregates == 0u && sym < inl->sym_cap ? inl->fn_of_sym[sym] - 1u : UINT32_MAX;
         const WfOptFnDesc* const fns = fc->mc->eng->opt->store.fns;
         bool takes = fi != UINT32_MAX && depth < BUSTER_WF_INL_DEPTH && fns[fi].fenv_access == fc->fn_desc->fenv_access && wf_inl_here(fc, fi, false) &&
                      inl->room_used + wf_inl_room(&fc->mc->mod->funcs[inl->fns[fi].func]) <= BUSTER_WF_INL_ROOM;

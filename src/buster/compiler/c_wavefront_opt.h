@@ -328,11 +328,11 @@ struct WfOptCaptureStats
     uint32_t attr_count;
     uint32_t fallback_fns;
     uint32_t fallback_refs_total;
+    uint32_t no_memory_fns; // of the fallback_fns, the ones that the optimizer had no memory for
     uint64_t tok_bytes_used;
     uint64_t capture_total_bytes;
 };
 
-#define BUSTER_WF_OPT_MAX_FNS 65536u
 #define BUSTER_WF_OPT_MAX_PARAMS 262144u
 #define BUSTER_WF_OPT_MAX_LINE_SPANS 262144u
 #define BUSTER_WF_OPT_MAX_NAME_LOG 524288u

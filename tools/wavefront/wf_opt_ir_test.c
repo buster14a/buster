@@ -4739,6 +4739,160 @@ static bool test_text_tables(void)
     return ok;
 }
 
+// The module's tables, by the numbers that test_table_growth counts them with.
+enum
+{
+    TABLE_SYMS,
+    TABLE_NAMES,
+    TABLE_DATA,
+    TABLE_RELOCS,
+    TABLE_PARAMS,
+    TABLE_COUNT,
+};
+
+// What element K of a table holds.
+static uint32_t test_table_value(uint32_t k)
+{
+    return k * UINT32_C(2654435761) ^ (k >> 3);
+}
+
+// Adds element K to TABLE of MOD: one symbol, one byte of a name, one byte of data, one relocation of symbol 0, or one parameter.
+static bool test_table_add(WfOptModule* mod, uint32_t table, uint32_t k)
+{
+    bool ok = false;
+    if (table == TABLE_SYMS)
+    {
+        // The name is empty, which leaves the names room for all.
+        const uint32_t sym = wf_opt_mod_add_sym_unique(mod, "", 0u, WF_IR_SYM_FUNC_EXTERN, WF_IR_TY_I32);
+        ok = sym == k;
+        if (ok)
+        {
+            mod->syms[sym].data_size = test_table_value(k);
+        }
+    }
+    else if (table == TABLE_NAMES)
+    {
+        // A name takes its length and the zero behind it: every second byte is one.
+        const char byte = (char)(test_table_value(k) | 1u);
+        ok = (k & 1u) != 0u || wf_opt_mod_intern_str(mod, &byte, 1u) == k;
+    }
+    else if (table == TABLE_DATA)
+    {
+        const uint8_t byte = (uint8_t)test_table_value(k);
+        ok = wf_opt_mod_add_data(mod, &byte, 1u) == k;
+    }
+    else if (table == TABLE_RELOCS)
+    {
+        ok = wf_opt_mod_add_global_reloc(mod, 0u, k, 0u, test_table_value(k));
+    }
+    else if (mod->param_used < mod->param_cap || wf_opt_mod_grow_params_cold(mod, 1u))
+    {
+        ok = mod->param_used == k;
+        mod->param_tys[k] = (uint8_t)test_table_value(k);
+        mod->param_agg_sizes[k] = test_table_value(k);
+        mod->param_used += 1u;
+    }
+    return ok;
+}
+
+// Whether TABLE has its first COUNT elements.
+static bool test_table_holds(const WfOptModule* mod, uint32_t table, uint32_t count)
+{
+    bool ok = true;
+    for (uint32_t k = 0u; k < count && ok; k += 1u)
+    {
+        const uint32_t v = test_table_value(k);
+        ok = table == TABLE_SYMS     ? mod->syms[k].data_size == v
+             : table == TABLE_NAMES  ? mod->str_pool[k] == ((k & 1u) != 0u ? '\0' : (char)(v | 1u))
+             : table == TABLE_DATA   ? mod->data_pool[k] == (uint8_t)v
+             : table == TABLE_RELOCS ? mod->relocs[k].byte_off == k && mod->relocs[k].addend == v
+                                     : mod->param_tys[k] == (uint8_t)v && mod->param_agg_sizes[k] == v;
+    }
+    return ok;
+}
+
+// The module's tables grow when they are full (#6396). Each gets one element less than it starts with, as many, and one more, and the same for
+// twice that. A table that isn't full stays where it was. What is in it, and the rows below, are the same after every move. Where the arena
+// has no more room, the next element is refused, those before it stay, and the module can be used again.
+static bool test_table_growth(void)
+{
+    static const char* const names[TABLE_COUNT] = { "symbols", "names", "data", "relocations", "parameters" };
+    static const uint32_t starts[TABLE_COUNT] = { 64u, 4096u, 4096u, 64u, 256u };
+    bool ok = true;
+    uint32_t cases = 0u;
+    for (uint32_t t = 0u; t < TABLE_COUNT && ok; t += 1u)
+    {
+        for (uint32_t c = 0u; c < 7u && ok; c += 1u)
+        {
+            const uint32_t count = c < 3u ? starts[t] - 1u + c : c < 6u ? 2u * starts[t] - 4u + c : 33u * starts[t] + 5u;
+            WfOptModule mod;
+            ok = wf_opt_mod_init_ex(&mod, UINT64_C(16) << 20, starts[TABLE_SYMS], 64u, starts[TABLE_PARAMS], starts[TABLE_NAMES], starts[TABLE_DATA],
+                                    starts[TABLE_RELOCS]);
+            const uint32_t used = t != TABLE_RELOCS ? 0u : 1u; // the symbol that has the relocations
+            ok = ok && (used == 0u || wf_opt_mod_add_global_unique(&mod, "", 0u, WF_IR_SYM_GLOBAL_DATA, 1u, NULL, 4u) == 0u);
+            uint8_t* const rows = ok ? (uint8_t*)wf_opt_ir_arena_alloc(&mod.arena, 4096u, 64u) : NULL;
+            ok = rows != NULL;
+            if (ok)
+            {
+                memset(rows, 0xA5, 4096u);
+                const size_t mark = mod.arena.used;
+                const void* const before[TABLE_COUNT] = { mod.syms, mod.str_pool, mod.data_pool, mod.relocs, mod.param_tys };
+                for (uint32_t k = 0u; k < count && ok; k += 1u)
+                {
+                    ok = test_table_add(&mod, t, k);
+                }
+                const void* const after[TABLE_COUNT] = { mod.syms, mod.str_pool, mod.data_pool, mod.relocs, mod.param_tys };
+                const uint32_t caps[TABLE_COUNT] = { mod.sym_cap, mod.str_cap, mod.data_cap, mod.reloc_cap, mod.param_cap };
+                // An odd number of names' bytes ends in a name, whose zero needs the next one.
+                const uint32_t need = t == TABLE_NAMES ? (count + 1u) & ~1u : count;
+                ok = ok && test_table_holds(&mod, t, count) && caps[t] >= need && (after[t] != before[t]) == (need > starts[t]) && mod.arena.used == mark;
+                for (uint32_t i = 0u; i < 4096u && ok; i += 1u)
+                {
+                    ok = rows[i] == 0xA5u;
+                }
+                for (uint32_t o = 0u; o < TABLE_COUNT && ok; o += 1u)
+                {
+                    // Each symbol has an empty name, whose zero is in the names.
+                    ok = o == t || (t == TABLE_SYMS && o == TABLE_NAMES) || after[o] == before[o];
+                }
+                cases += 1u;
+            }
+            wf_opt_mod_destroy(&mod);
+            if (!ok)
+            {
+                fprintf(stderr, "FAIL [table_growth]: %u %s, in a table that starts with room for %u\n", count, names[t], starts[t]);
+            }
+        }
+        // As many as the arena has room for, twice.
+        WfOptModule mod;
+        ok = ok && wf_opt_mod_init_ex(&mod, UINT64_C(1) << 20, starts[TABLE_SYMS], 64u, starts[TABLE_PARAMS], 65536u, starts[TABLE_DATA], starts[TABLE_RELOCS]);
+        const bool opened = ok;
+        for (uint32_t turn = 0u; turn < 2u && ok; turn += 1u)
+        {
+            ok = t != TABLE_RELOCS || wf_opt_mod_add_global_unique(&mod, "", 0u, WF_IR_SYM_GLOBAL_DATA, 1u, NULL, 4u) == 0u;
+            uint32_t count = 0u;
+            while (ok && count < (UINT32_C(1) << 20) && test_table_add(&mod, t, count))
+            {
+                count += 1u;
+            }
+            ok = ok && count >= 2u * starts[t] && count < (UINT32_C(1) << 20) && !test_table_add(&mod, t, count) && test_table_holds(&mod, t, count) && wf_opt_mod_reset(&mod);
+            if (!ok)
+            {
+                fprintf(stderr, "FAIL [table_growth]: %u %s until the arena is full\n", count, names[t]);
+            }
+        }
+        if (opened)
+        {
+            wf_opt_mod_destroy(&mod);
+        }
+    }
+    if (ok)
+    {
+        printf("  [table_growth] PASS (#6396: %u tables, %u numbers of elements around the first size, twice that and 33 times that, and until the arena is full)\n", (uint32_t)TABLE_COUNT, cases);
+    }
+    return ok;
+}
+
 static bool wf_opt_ir_test_run(void)
 {
     printf("=== Wavefront M1a Opt-2.1 (#5523) & Opt-3 (#5524) Test Suite ===\n");
@@ -4766,9 +4920,10 @@ static bool wf_opt_ir_test_run(void)
     ok = test_vector_arithmetic() && ok;
     ok = test_c_op_family_opt1_integration() && ok;
     ok = test_arena_dirty_top_and_reuse() && ok;
+    ok = test_table_growth() && ok;
     if (ok)
     {
-        printf("=== Wavefront M1a (#5523 Opt-2.1 + #5524 Opt-3.1/3.2): ALL 22 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront M1a (#5523 Opt-2.1 + #5524 Opt-3.1/3.2): ALL 24 TEST GROUPS PASS ===\n");
     }
     else
     {
