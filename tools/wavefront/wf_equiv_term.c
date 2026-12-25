@@ -1363,14 +1363,6 @@ static bool eq_is_cut(const Eq* q, const EqTermNode* t)
     return !q->lanes && ((t->op == EQ_LIN && !one) || t->op == EQ_SHL || t->op == EQ_SHR || t->op == EQ_SAR);
 }
 
-// What a load of WIDTH bits at ADDR finds in MEM. The address gets its one form here, since the load's bits are words of the addresses of its
-// bytes (eq_bits_fill).
-static EqTerm eq_load_term(Eq* q, uint32_t width, EqTerm addr, EqTerm mem)
-{
-    const uint8_t flags = eq_flags(q, addr, mem);
-    return eq_term(q, EQ_LOAD, width, eq_in_one_form(q, addr), mem, 0u, 0u, flags);
-}
-
 // The word for the byte at ADDR of the memory MEM.
 static EqTerm eq_byte_word(Eq* q, EqTerm mem, EqTerm addr)
 {
@@ -1407,8 +1399,7 @@ static void eq_bits_fill(Eq* q, EqTerm t, bool exact, uint32_t place)
     }
     else if (n.op == EQ_LOAD)
     {
-        // Byte by byte, so that a wider load and two narrower ones share them. The address is in one form (eq_load_term), so that this needs no
-        // bits.
+        // Byte by byte, so that a wider load and two narrower ones share them. Putting the address in one form would take its bits.
         const EqTerm zero = eq_const(q, 0u, 64u);
         for (uint32_t i = 0u; i < width / 8u; i += 1u)
         {
@@ -1967,7 +1958,7 @@ static EqTerm eq_load_whole(Eq* q, EqTerm mem, EqTerm addr, uint32_t bytes, EqSp
             const EqTermNode st = *eq_at(q, kept[i]);
             chain = eq_store_term(q, chain, st.a, st.b);
         }
-        result = eq_load_term(q, 8u * bytes, addr, chain);
+        result = eq_term(q, EQ_LOAD, 8u * bytes, addr, chain, 0u, 0u, eq_flags(q, addr, chain));
     }
     return result;
 }
@@ -2114,7 +2105,7 @@ static EqTerm eq_word_stands_for(Eq* q, EqTerm word)
     EqTerm result = n.a == EQ_W_CUT ? n.b : 0u;
     if (n.a == EQ_W_BYTE && (eq_at(q, n.b)->open || eq_at(q, n.c)->open))
     {
-        result = eq_term(q, EQ_LOAD, 8u, n.c, n.b, 0u, 0u, n.flags); // the address of a word has its one form
+        result = eq_term(q, EQ_LOAD, 8u, n.c, n.b, 0u, 0u, n.flags);
     }
     else if (n.a == EQ_W_FUNC && n.c == 0u && eq_at(q, n.b)->open)
     {
@@ -2749,7 +2740,7 @@ static EqTerm eq_resolve_load(Eq* q, EqCase* c, const EqTermNode* n, uint32_t* w
         *need = shared || eq_is_resolved(q, st.a) ? 0u : st.a;
         if (shared)
         {
-            result = eq_as_it_is(q, c, eq_load_term(q, n->width, addr, mem));
+            result = eq_as_it_is(q, c, eq_term(q, EQ_LOAD, n->width, addr, mem, 0u, 0u, eq_flags(q, addr, mem)));
         }
         else if (*need == 0u)
         {
