@@ -757,13 +757,16 @@ static WfConst wf_const_float_binary(WfEngine* eng, uint8_t op, const WfConst* a
     return r;
 }
 
-// The bytes that adding 1 to a pointer moves it: 1 for `void` and for a function, as GNU C has it. T1's wf_type_step takes this
-// one's place.
+// The bytes that adding 1 to a pointer moves it: GNU C has 1 for `void` and for a function, and 0 for an empty struct. T1's
+// wf_type_step takes this one's place.
 BUSTER_WF_COLD
 static int64_t wf_const_step(WfEngine* eng, WfType pointer)
 {
-    const uint32_t size = wf_type_pointee_size(eng, pointer.word);
-    return (int64_t)(size != 0u ? size : 1u);
+    // A pointer to a function has its type's number where one to a struct has the struct's; one to such a pointer has a size.
+    const uint32_t word = pointer.word;
+    const bool one = (word & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == ((1u << BUSTER_WF_TY_PTR_SHIFT) | BUSTER_WF_TY_VOID) &&
+                     wf_ty_arr_id(word) == 0u && ((word & BUSTER_WF_TY_STRUCT) == 0u || (word & BUSTER_WF_TY_SIZE_MASK) == 3u);
+    return one ? 1 : (int64_t)wf_type_pointee_size(eng, word);
 }
 
 // ADDRESS moved by COUNT elements of STEP bytes. Outside its array it designates nothing, but stays an address.
@@ -826,10 +829,12 @@ static WfConst wf_const_address_binary(WfEngine* eng, uint8_t op, const WfConst*
     }
     else if (op == WF_TOK_MINUS && one_symbol && a_pointer == b_pointer)
     {
-        // The distance in elements of the left operand's target (C17 6.5.6p9), or in bytes between two integers.
+        // The distance in elements of the left operand's target (C17 6.5.6p9), or in bytes between two integers. Elements
+        // without a size have none.
         const int64_t bytes = (int64_t)((uint64_t)a->address.offset - (uint64_t)b->address.offset);
-        r = a_pointer ? wf_const_integer(bytes / wf_const_step(eng, a->type), BUSTER_WF_TARGET_PTRDIFF_T)
-                      : wf_const_integer(bytes, wf_type_arithmetic(eng, a->type, b->type));
+        const int64_t step = a_pointer ? wf_const_step(eng, a->type) : 1;
+        reason = step == 0 ? WF_REASON_ADDRESS_OPERATION : reason;
+        r = wf_const_integer(step == 0 ? 0 : bytes / step, a_pointer ? BUSTER_WF_TARGET_PTRDIFF_T : wf_type_arithmetic(eng, a->type, b->type));
     }
     else if (compares && one_symbol)
     {

@@ -4,6 +4,15 @@
 
 #include <stdio.h>
 
+struct Empty
+{
+};
+struct Holder
+{
+    int before;
+    struct Empty empty[3];
+};
+
 extern int arith_if[], arith_enum[], arith_array[];
 extern unsigned long arith_sizes[];
 extern float arith_float[], arith_complex_float[];
@@ -11,6 +20,10 @@ extern double arith_complex[], arith_mixed[];
 extern long double arith_complex_long[];
 extern long arith_address[];
 extern const unsigned arith_counts[];
+extern struct Empty arith_empties[], arith_empty_rows[];
+extern struct Holder arith_holders[];
+extern void* arith_steps[];
+void arith_returns_empty(void);
 int arith_switch(int i);
 float arith_automatic(void);
 int arith_widths(void);
@@ -44,6 +57,11 @@ int main(void)
     print_values("address", arith_address, arith_counts[8], 8, 8);
     print_values("mixed", arith_mixed, arith_counts[9], 8, 8);
     print_values("automatic", &f, 1, 4, 4);
+    for (int i = 0; i < 16; i += 1)
+    {
+        void* const base = i < 5 ? (void*)arith_empties : (i < 8 ? (void*)arith_empty_rows : (i == 10 ? (void*)arith_returns_empty : (void*)arith_holders));
+        printf("step %d %d\n", i, (int)((char*)arith_steps[i] - (char*)base));
+    }
     for (int i = 0; i < 14; i += 1)
     {
         printf("switch %d %d\n", i, arith_switch(i));

@@ -1084,6 +1084,19 @@ static bool wf_ct_addresses(void)
     const WfConst difference = wf_const_binary(eng, WF_TOK_MINUS, p4, p);
     wf_ct_check(wf_ct_int_is(difference, 4) && difference.type.word == long_type.word && wf_facts_accepted(difference.facts) == WF_ANSWER_NO, "p + 4 - p");
     wf_ct_check(wf_ct_int_is(wf_const_binary(eng, WF_TOK_LT, p, p2), 1) && wf_ct_int_is(wf_const_binary(eng, WF_TOK_EQ, p, p2), 0) && wf_ct_int_is(wf_const_binary(eng, WF_TOK_GE, p, p2), 0), "comparisons in one object");
+    // GNU C's steps without a size: 1 over `void`, 0 over an empty struct.
+    eng->struct_count += 1u;
+    const WfType empty = wf_type_of_word(BUSTER_WF_TY_STRUCT | (eng->struct_count << BUSTER_WF_TY_ID_SHIFT));
+    eng->structs[eng->struct_count].complete = 1u;
+    const WfConst none = wf_const_address_of(wf_const_object(1u, WF_BASE_STATIC, 100, empty), false);
+    wf_ct_check(wf_ct_plus(none, 2).address.offset == 100 && wf_ct_plus(wf_const_cast(eng, p, void_pointer), 2).address.offset == 102, "steps without a size");
+    // The number of a function's type can be that of a struct.
+    const WfType function_pointer = wf_type_of_word(wf_ty_fnptr_word(eng->struct_count));
+    eng->structs[eng->struct_count].size = 20u;
+    wf_ct_check(wf_ct_plus(wf_const_cast(eng, p, function_pointer), 3).address.offset == 103, "a function steps by 1");
+    eng->structs[eng->struct_count].size = 0u;
+    wf_ct_check(wf_ct_unknown_for(wf_const_binary(eng, WF_TOK_MINUS, wf_ct_plus(none, 2), none), WF_REASON_ADDRESS_OPERATION), "the distance of two empty structs");
+    eng->struct_count -= 1u;
     const WfConst other = wf_const_address_of(wf_const_object(2u, WF_BASE_STATIC, 100, int_type), false);
     wf_ct_check(wf_ct_unknown_for(wf_const_binary(eng, WF_TOK_MINUS, p, other), WF_REASON_ADDRESS_OPERATION), "the difference of two objects");
     wf_ct_check(wf_ct_unknown_for(wf_const_binary(eng, WF_TOK_STAR, number, number), WF_REASON_ADDRESS_OPERATION) && wf_ct_unknown_for(wf_const_unary(eng, WF_TOK_MINUS, number), WF_REASON_ADDRESS_ARITHMETIC), "other arithmetic");
@@ -1206,8 +1219,8 @@ static WfCtExpr wf_ct_random_cast(bool floating)
     {
         const char* text;
         uint32_t type;
-    } casts[] = { { "int", 6u }, { "long", 8u }, { "unsigned", 7u }, { "signed char", 2u }, { "_Bool", 0u }, { "__int128", 12u }, { "double", 15u }, { "float", 14u } };
-    const uint32_t to = floating ? 6u + wf_ct_random(2u) : wf_ct_random(6u);
+    } casts[] = { { "int", 6u }, { "long", 8u }, { "unsigned", 7u }, { "signed char", 2u }, { "_Bool", 0u }, { "__int128", 12u }, { "unsigned long", 9u }, { "long long", 10u }, { "unsigned long long", 11u }, { "double", 15u }, { "float", 14u } };
+    const uint32_t to = floating ? 9u + wf_ct_random(2u) : wf_ct_random(9u);
     const WfCtExpr a = wf_ct_pick(wf_ct_random(3u) != 0u);
     WfCtExpr e = wf_ct_expr(wf_const_cast(&ct_eng, a.c, wf_ct_type(casts[to].type)), &a, NULL);
     const bool written = (a.c.facts & BUSTER_WF_FACT_WRITTEN) != 0u;
@@ -1322,6 +1335,7 @@ static bool wf_ct_ask(const char* clang, const char* path, const char* flags, co
         for (uint32_t i = 0u; i < count; i += 1u)
         {
             const __int128 v = e[i].c.integer;
+            const uint32_t type = wf_ct_index(e[i].c.type);
             refused[i] = false;
             switch (question)
             {
@@ -1329,8 +1343,8 @@ static bool wf_ct_ask(const char* clang, const char* path, const char* flags, co
                 case 1u: fprintf(file, "int a%u = __builtin_choose_expr((%s), 1, 2);\n", i, e[i].text); break;
                 case 2u: fprintf(file, "_Static_assert((%s) == (%s), \"\");\n", e[i].text, e[i].text); break;
                 default:
-                    fprintf(file, "_Static_assert((%s) == (__typeof__(%s))(((unsigned __int128)0x%llxu << 64) | 0x%llxu) && sizeof(%s) == %u && ((__typeof__(%s))-1 < 0) == %d, \"\");\n", e[i].text, e[i].text,
-                            (unsigned long long)((unsigned __int128)v >> 64), (unsigned long long)v, e[i].text, (wf_type_int_bits(e[i].c.type) + 7u) / 8u, e[i].text, wf_type_int_unsigned(e[i].c.type) ? 0 : 1);
+                    fprintf(file, "_Static_assert((%s) == (__typeof__(%s))(((unsigned __int128)0x%llxu << 64) | 0x%llxu) && sizeof(%s) == %u && _Generic((%s), %s: 1, default: 0), \"\");\n", e[i].text, e[i].text,
+                            (unsigned long long)((unsigned __int128)v >> 64), (unsigned long long)v, e[i].text, (wf_type_int_bits(e[i].c.type) + 7u) / 8u, e[i].text, type < BUSTER_WF_CT_TYPES ? ct_names[type] : "void*");
                     break;
             }
         }

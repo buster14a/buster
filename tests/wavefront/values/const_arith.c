@@ -36,6 +36,13 @@
 #else
 #define IF_MACRO 0
 #endif
+#define BOTH(a, b) ((a) && (b))
+#define CHOOSE(a, b, c) ((a) ? (b) : (c))
+#if !BOTH(0, QUOTIENT(3)) && CHOOSE(1, 1, QUOTIENT(3)) && CHOOSE(0, 1 % ZERO, 1) && BOTH(1, 1 || QUOTIENT(3))
+#define IF_NESTED 1
+#else
+#define IF_NESTED 0
+#endif
 #if 0xffffffffu + 1 != 0 && -1 > 0u && (-9223372036854775807 - 1) / -1 < 0 && (-9223372036854775807 - 1) % -1 == 0
 #define IF_WIDE 1
 #else
@@ -47,7 +54,7 @@
 #else
 #define IF_REST 0
 #endif
-int arith_if[] = { IF_SHIFT, IF_SIGN, IF_OR, IF_AND, IF_SELECT, IF_MACRO, IF_WIDE, IF_REST };
+int arith_if[] = { IF_SHIFT, IF_SIGN, IF_OR, IF_AND, IF_SELECT, IF_MACRO, IF_NESTED, IF_WIDE, IF_REST };
 
 enum
 {
@@ -142,6 +149,42 @@ long arith_address[] = {
     (unsigned __int128)1 << 64 > 0xffffffffffffffff,
 };
 double arith_mixed[] = { "ab"[1] * 1.5, sizeof(int) / 8.0, 7 / 2 * 1.0, 0xffffffffffffffff, (unsigned __int128)-1, (__int128)-1, -(1 ? 0.0 : 1), 1 / 3.0f };
+
+// An empty struct has no size, so a step over one moves nothing; GNU C steps over a function by 1, whatever its type.
+struct Empty
+{
+};
+struct Holder
+{
+    int before;
+    struct Empty empty[3];
+};
+struct Empty arith_empties[4];
+struct Empty arith_empty_rows[2][3];
+struct Holder arith_holders[2];
+struct Empty arith_returns_empty(void);
+void* arith_steps[] = {
+    &arith_empties[2],
+    arith_empties + 3,
+    3 + arith_empties,
+    &arith_empties[3] - 1,
+    (char*)(arith_empties + 2) + 1,
+    arith_empty_rows + 1,
+    &arith_empty_rows[1][2],
+    &arith_empty_rows + 1,
+    &arith_holders[1].empty[1],
+    arith_holders[1].empty + 2,
+    arith_returns_empty + 2,
+    (void*)arith_holders + 3,
+    (struct Holder (*)(struct Holder))arith_holders + 3,
+    (int (*)(int, long))arith_holders + 5,
+    (int (**)(int, long))arith_holders + 2,
+    (void (*)(void))arith_holders - 1,
+};
+struct Empty arith_returns_empty(void)
+{
+    return arith_empties[0];
+}
 
 int arith_switch(int i)
 {
