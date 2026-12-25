@@ -70,7 +70,7 @@ static void wf_b2_accum_stats(WfOptIrArena* scratch, const WfOptFunc* fn, const 
     uint32_t* const idom =
         need_idom ? (uint32_t*)wf_opt_ir_arena_alloc(scratch, (size_t)nb_nz * sizeof(uint32_t), 64u) : NULL;
     if (depth != NULL && rel != NULL && (!need_idom || idom != NULL) &&
-        wf_b2_compute_exact_loop_depth(scratch, fn, out->rpo_order, out->rpo_num, out->rpo_count, depth, NULL, NULL))
+        wf_b2_compute_exact_loop_depth(scratch, fn, out->rpo_order, out->rpo_num, out->rpo_count, depth, NULL))
     {
         if (idom != NULL)
         {
