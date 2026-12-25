@@ -396,13 +396,16 @@ language. I1 has to measure what stays scalar.
 
 ### Lanes that aren't there
 
-Each row is of one of three kinds. The IR verifier knows which, and refuses a row without the mask its kind needs.
+Each row is of one of two kinds. The IR verifier knows which, and refuses a row without the mask its kind needs.
 
 | Kind | Rows | In a lane that isn't there |
 | --- | --- | --- |
 | Masked | Loads, stores, gathers, scatters | No access, so no fault. A load or a gather gives 0 |
-| Guarded | Integer division and remainder | The divisor becomes 1, so nothing traps |
 | Total | All others | It runs, and its result isn't used |
+
+**Integer division and remainder are no rows.** No instruction divides integers lane by lane, so they are
+[written with total rows](wavefront-vectors.md#integer-division), through floating point. A divisor of 0 gives some number there and
+no trap.
 
 **A total row has a result for every input, and no effect but the floating-point status flags:**
 
