@@ -761,6 +761,25 @@ static void wf_ai_hide_caller(WfEngine* eng, const WfAlwaysInlineFn* f)
     }
 }
 
+// Gives the objects that a second declaration completed the types that they have where late_clock is TO, from those where it is FROM.
+BUSTER_WF_PRESERVE_COLD
+static void wf_ai_names_at(WfEngine* eng, uint32_t from, uint32_t to)
+{
+    // 0 is behind everything. What was changed between the two is taken back from the last change on, or made again from the first on.
+    const uint32_t start = from != 0u ? from : UINT32_MAX;
+    const uint32_t low = start < to ? start : to;
+    const uint32_t high = start < to ? to : start;
+    const uint32_t n = eng->redeclared_count;
+    for (uint32_t i = 0u; i < n; i += 1u)
+    {
+        const WfRedeclared* const e = &eng->types->redeclared[to < start ? n - 1u - i : i];
+        if (e->held_back >= low && e->held_back < high)
+        {
+            wf_ai_bind(eng, e->id, to < start ? e->before : e->after, to < start ? e->before_code : e->after_code);
+        }
+    }
+}
+
 // The value v of a `return` as one of type ty in dst, or in the frame for a struct or vector.
 BUSTER_WF_AI_TEXT
 static WfVal wf_ai_returned(WfEngine* eng, WfVal v, uint32_t ty, uint8_t dst)
@@ -921,16 +940,20 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     const uint8_t saved_link = eng->decl_link_attrs;
     const bool saved_packed = eng->decl_is_packed;
     const WfTypeCode saved_code = eng->last_type_code;
-    const uint32_t saved_clock = eng->late_enum_clock;
-    // Its body has the names of its own definition, before the caller's or after it, and the enums that were complete there.
+    const uint32_t saved_clock = eng->late_clock;
+    // Its body has the names of its own definition, before the caller's or after it, and the types that were complete there.
 #if BUSTER_WF_OPT
     const uint32_t names = wf_opt_should_capture(eng) ? wf_opt_names_in_body(eng, f->def) : 0u;
     const bool kept_back = !wf_opt_should_capture(eng);
 #else
     const bool kept_back = true;
 #endif
-    eng->late_enum_clock = kept_back && eng->stand_in_count != 0u ? f->def + 1u : 0u;
+    eng->late_clock = kept_back ? f->def + 1u : 0u;
     wf_ai_hide_caller(eng, f);
+    if (BUSTER_UNLIKELY(eng->redeclared_count != 0u) && kept_back)
+    {
+        wf_ai_names_at(eng, saved_clock, eng->late_clock);
+    }
     for (uint32_t a = 0u; a < f->nparams; a += 1u)
     {
         const uint32_t word = st->param_ids[f->param_off + a];
@@ -1008,7 +1031,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
         (void)wf_opt_names_in_body(eng, names);
     }
 #endif
-    eng->late_enum_clock = saved_clock;
+    eng->late_clock = saved_clock;
     eng->fn_at_bloom = saved_bloom;
     eng->fn_nat = saved_nat;
     eng->lazy_tile_used = saved_used;

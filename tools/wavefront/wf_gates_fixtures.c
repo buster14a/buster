@@ -2157,7 +2157,7 @@ static const WfFxBatch wf_fx_batches[] = {
     // each unit completes the headers' last enum in its own way or not at all (#6225), the last four behind one header, so
     // that the preamble which stays in the engine has to lose the enum's body. The names' visibility and `weak` stand in a
     // table beside the rows. The headers declare `[0]` and `[]` in opposite orders, and some units complete the header's `[]`,
-    // which has to be open again in the next one.
+    // which has to be open again in the next one, and in the header's own functions.
     {
         .name = "rows",
         .no_pool = true,

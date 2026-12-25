@@ -382,6 +382,16 @@ sizeof_beside_none|sizeof or _Alignof of an array whose size is not known||exter
 sizeof_type_beside_none|sizeof or _Alignof of an array whose size is not known||extern int (*n)[0]; int f(void) { return sizeof(int[]); }
 sizeof_object_beside_none|sizeof or _Alignof of an array whose size is not known||extern int n[0]; extern int a[]; int f(void) { return sizeof a; }
 sizeof_step_beside_none|arithmetic on a pointer to an array whose size is not known||extern int (*n)[0]; extern int (*o)[]; int f(void) { return sizeof(o + 1); }
+# A body that is read late has the type that an object had at its place, not the one that a later declaration completes (#6154, #6172).
+late_extern|sizeof or _Alignof of an array whose size is not known||extern int a[]; static inline int* f(void) { static int s = sizeof(a); return &s; } extern int a[3]; int* g(void) { return f(); }
+late_definition|sizeof or _Alignof of an array whose size is not known||extern int a[]; static inline int f(void) { return sizeof(a); } int a[3]; int g(void) { return f(); }
+late_tentative|sizeof or _Alignof of an array whose size is not known||int a[]; static inline int f(void) { return sizeof(a); } int a[3]; int g(void) { return f(); }
+late_row|sizeof or _Alignof of an array whose size is not known||extern int (*r)[]; static inline int* f(void) { static int s = sizeof(*r); return &s; } extern int (*r)[3]; int* g(void) { return f(); }
+late_step|arithmetic on a pointer to an array whose size is not known||extern int (*r)[]; static inline void* f(void) { return r + 1; } extern int (*r)[3]; void* g(void) { return f(); }
+late_prototype|*||extern int (*q)(); static inline int* f(void) { static int s = _Generic(q, int (*)(int): 7, int (*)(void): 8, default: 9); return &s; } extern int (*q)(int); int* g(void) { return f(); }
+late_inlined|sizeof or _Alignof of an array whose size is not known||extern int a[]; static inline __attribute__((always_inline)) int f(void) { return sizeof(a); } extern int a[3]; int g(void) { return f(); }
+late_inlined_twice|sizeof or _Alignof of an array whose size is not known||extern int a[]; static inline __attribute__((always_inline)) int h(void) { return sizeof(a); } extern int a[3]; static inline int f(void) { return h() + sizeof(a); } int g(void) { return f(); }
+late_first_of_two|sizeof or _Alignof of an array whose size is not known||extern int (*a[])[]; static inline int f(void) { return sizeof(a); } extern int (*a[2])[]; extern int (*a[])[3]; int g(void) { return f(); }
 sizeof_step|arithmetic on a pointer to an incomplete struct or union||struct T; int f(struct T* o) { return sizeof(o + 1); }
 sizeof_step_back|arithmetic on a pointer to an incomplete struct or union||struct T; int f(struct T* o) { return sizeof(1 + o); }
 sizeof_difference|arithmetic on a pointer to an incomplete struct or union||struct T; int f(struct T* o) { return sizeof(o - o); }

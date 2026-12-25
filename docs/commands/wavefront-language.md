@@ -34,10 +34,13 @@ words to tell whether two types match.
   (`wf_test_qualified_type_tables`).
 - **Another target's constants** are in `c_wavefront_target.h`. The `target` suite builds `buster-wf-cc` with Windows x64's and has
   it agree with clang on the static assertions of `diag/windows_types.c`.
-- **Not covered:** redeclarations aren't compared at all ([#5564](https://github.com/buster14a/buster/issues/5564)), and a qualifier
-  behind the seventeenth star in a row or a later one is refused.
+- **Second declarations:** an object has the composite of both types from there on (`wf_declare_again_cold`). While functions are held
+  back, `eng->types->redeclared` keeps what it was, and a body that is read late has the type of its own place: at `-O0` by
+  `wf_names_at_cold` and, for one that is expanded in its caller, `wf_ai_names_at`; in `buster-wf-opt` by its log of names.
+- **Not covered:** incompatible second declarations aren't refused ([#5564](https://github.com/buster14a/buster/issues/5564)). A
+  qualifier behind the seventeenth star in a row or a later one is.
 - **Fixtures:** `tests/wavefront/values/type_quals.c` names 286 types from every kind of declaration, call and expression, functions
-  included; `types.c` computes 147 values with types that have rows, and `deep_pointers.c` reads through up to twelve levels; both against clang, at every tile target. The preamble
+  included; `types.c` computes 152 values with types that have rows, and `deep_pointers.c` reads through up to twelve levels; both against clang, at every tile target. The preamble
   suite's `rows`, `bodies`, `neighbours`, `siblings` and `links` hold the tables' life, and `wf_sema` the rules.
 
 ## Complex types (#5562)

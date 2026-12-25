@@ -33173,17 +33173,39 @@ static uint32_t wf_tentative_size_cold(WfEngine* eng, WfType t)
     return is_enum ? 8u : 0u;
 }
 
-// Declares the object id, which the caller gave its new code, again as `extern` with another word: from here on it has the composite
-// type (C17 6.2.7p4, #6154), as `extern int x[3];` completes `extern int x[];`. Incompatible types keep the first one; T4 refuses them.
+// Declares the object id, which the caller gave its new code, again with a type that has another word: from here on it has the
+// composite type (C17 6.2.7p4, #6154), as `extern int x[3];` completes `extern int x[];`. Incompatible types leave an `extern`
+// declaration's object the first one; T4 refuses them. Functions that are held back have the first one, too.
 BUSTER_WF_PRESERVE_COLD
-static void wf_extern_again_cold(WfEngine* eng, uint32_t id, uint32_t word)
+static WfType wf_declare_again_cold(WfEngine* eng, uint32_t id, WfType now, bool is_extern)
 {
     const WfBind known = eng->binds[id];
     const WfType before = wf_type_make(wf_val_type(known), eng->code_before);
-    const WfType now = wf_type_make(word, wf_ident_code(eng, id));
-    const WfType both = wf_type_compatible(eng, before, now) ? wf_type_composite(eng, before, now) : before;
-    wf_set_bind(eng, id, (known & ~((uint64_t)BUSTER_WF_TY_MASK << 8)) | ((uint64_t)(both.word & BUSTER_WF_TY_MASK) << 8));
+    const WfType other = is_extern ? before : now;
+    const WfType both = wf_type_compatible(eng, before, now) ? wf_type_composite(eng, before, now) : other;
+    const WfBind after = (known & ~((uint64_t)BUSTER_WF_TY_MASK << 8)) | ((uint64_t)(both.word & BUSTER_WF_TY_MASK) << 8);
+    if (eng->inl_def_count != 0u && !wf_type_is_one(before, both))
+    {
+        if (eng->redeclared_count < BUSTER_WF_MAX_REDECLARED)
+        {
+            eng->types->redeclared[eng->redeclared_count] = (WfRedeclared){
+                .before = known,
+                .after = after,
+                .id = id,
+                .held_back = eng->inl_def_count,
+                .before_code = before.code,
+                .after_code = both.code,
+            };
+            eng->redeclared_count += 1u;
+        }
+        else
+        {
+            wf_fail_cold(eng, "too many objects that a second declaration completes");
+        }
+    }
+    wf_set_bind(eng, id, after);
     wf_set_ty_extra(eng, id, both.code);
+    return both;
 }
 
 // Cold global variable path (tentative defs, multi-dim/unsized arrays, .rela.data, struct/designated/string/float inits, .bss, extern, multi-decl) -> out of OpCache!
@@ -33302,12 +33324,18 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
         }
         const uint32_t elem_ty = element.word;
         const uint32_t outer = unsized_arr || unsized_str ? dims[0] : wf_count_of_dim(dims[0]);
-        const WfType declared = nd > 0u || unsized_str ? wf_type_array_of(eng, element, outer) : declarator;
-        uint32_t gty = declared.word;
+        WfType declared = nd > 0u || unsized_str ? wf_type_array_of(eng, element, outer) : declarator;
         if (BUSTER_UNLIKELY(declared.code != declarator.code))
         {
             wf_set_ty_extra(eng, cur_name, declared.code);
         }
+        const uint32_t known_kind = wf_bind_sym_kind(eng->binds[cur_name]);
+        const bool known = (known_kind >= WF_SYM_GLOBAL_DATA && known_kind <= WF_SYM_GLOBAL_BSS) || known_kind == WF_SYM_TLS;
+        if (BUSTER_UNLIKELY(known && wf_val_type(eng->binds[cur_name]) != declared.word))
+        {
+            declared = wf_declare_again_cold(eng, cur_name, declared, is_extern);
+        }
+        uint32_t gty = declared.word;
         uint32_t min_sz = wf_type_byte_size(eng, gty);
         const uint32_t obj_req = wf_decl_req_align(eng, declared);
 
@@ -33572,11 +33600,6 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
             else if (eng->ident_asm_off[cur_name] != 0u)
             {
                 eng->syms[sym_idx].name_off = eng->ident_asm_off[cur_name];
-            }
-            const uint32_t known_ty = wf_val_type(eng->binds[cur_name]);
-            if (BUSTER_UNLIKELY(eng->binds[cur_name] != 0u && known_ty != gty))
-            {
-                wf_extern_again_cold(eng, cur_name, gty);
             }
         }
         if (eng->ident_sym_idx[cur_name] != 0u)
@@ -38394,6 +38417,38 @@ static void wf_name_deferred_fn_cold(WfEngine* eng, uint32_t tid)
     }
 }
 
+// Gives the objects that a second declaration completed the types that they had where late_clock is CLOCK, the last change first.
+BUSTER_WF_PRESERVE_COLD
+static void wf_names_at_cold(WfEngine* eng, uint32_t clock)
+{
+    for (uint32_t i = eng->redeclared_count; i > 0u; i -= 1u)
+    {
+        WfRedeclared* const e = &eng->types->redeclared[i - 1u];
+        if (e->held_back >= clock)
+        {
+            e->after = eng->binds[e->id];
+            e->after_code = wf_ident_code(eng, e->id);
+            eng->binds[e->id] = e->before;
+            wf_set_ty_extra(eng, e->id, e->before_code);
+        }
+    }
+}
+
+// Takes wf_names_at_cold back.
+BUSTER_WF_PRESERVE_COLD
+static void wf_names_back_cold(WfEngine* eng, uint32_t clock)
+{
+    for (uint32_t i = 0u; i < eng->redeclared_count; i += 1u)
+    {
+        const WfRedeclared* const e = &eng->types->redeclared[i];
+        if (e->held_back >= clock)
+        {
+            eng->binds[e->id] = e->after;
+            wf_set_ty_extra(eng, e->id, e->after_code);
+        }
+    }
+}
+
 BUSTER_WF_PRESERVE_COLD
 static void wf_emit_referenced_inlines_cold(WfEngine* eng)
 {
@@ -38432,6 +38487,11 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
         // upward walk takes a pass a call level (ten on raddbg_main.c, six this way).
         const bool far_store = eng->lazy_static_fns;
         const uint32_t ndefs = eng->inl_def_count;
+#if BUSTER_WF_OPT
+        const bool names_change = eng->redeclared_count != 0u && !wf_opt_should_capture(eng);
+#else
+        const bool names_change = eng->redeclared_count != 0u;
+#endif
         bool progress = true;
         while (progress && !eng->failed)
         {
@@ -38470,7 +38530,11 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                 }
                 d->emitted = true;
                 progress = true;
-                eng->late_enum_clock = BUSTER_UNLIKELY(eng->stand_in_count != 0u) ? di + 1u : 0u;
+                eng->late_clock = di + 1u;
+                if (BUSTER_UNLIKELY(names_change))
+                {
+                    wf_names_at_cold(eng, di + 1u);
+                }
                 if (far_store)
                 {
                     // Its bodies come back from memory: ask for the next named one's first lines now.
@@ -38620,6 +38684,10 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                 eng->cur_param_kr_float_mask = 0u;
                 eng->pragma_pack = unit_pack;
                 eng->fn_is_variadic = false;
+                if (BUSTER_UNLIKELY(names_change))
+                {
+                    wf_names_back_cold(eng, di + 1u);
+                }
             }
         }
         // wf_lower_function flushes when its tables fill: what the last functions left goes out here.
@@ -38630,7 +38698,7 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
         tile->kind = own_kind;
         tile->data = own_data;
         eng->emitting_deferred = false;
-        eng->late_enum_clock = 0u;
+        eng->late_clock = 0u;
     }
 }
 

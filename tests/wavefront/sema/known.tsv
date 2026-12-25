@@ -1005,9 +1005,6 @@
 #6172	-	when	sizeof(*e), enum E completed	accepted	after-a-held-back-one
 #6172	-	when	a prototype, enum E completed	8	before
 #6172	-	when	typedef int T, then aligned	64	after-a-held-back-one
-#6172	-	when	int a[], then a[3]	accepted	after-a-held-back-one
-#6172	-	when	int (*r)[], then (*r)[3]	accepted	after-a-held-back-one
-#6172	-	when	int (*q)(), then (*q)(int)	accepted	after-a-held-back-one
 #6172	-	when	a new enumerator	accepted	after	after-a-held-back-one
 #6172	-	when	a new typedef	accepted	after	after-a-held-back-one
 #6172	-	when	a new struct	accepted	after	after-a-held-back-one

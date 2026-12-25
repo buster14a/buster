@@ -244,12 +244,61 @@ extern int (*again_fn)();
 extern int (*again_fn)(long);
 extern volatile int *const (*again_deep)[];
 extern volatile int *const (*again_deep)[13];
+// A body that is read late has the types that its place gives it: each of these has a conditional whose other operand only the
+// type at that place matches.
+extern int (*late_rows[])[];
+static inline int late_first(void)
+{
+    return sizeof(*(1 ? &late_rows : (int (*(*)[2])[])0));
+}
+extern int (*late_rows[2])[];
+static inline int late_second(void)
+{
+    return sizeof(late_rows) + sizeof(*(1 ? late_rows[0] : (int (*)[7])0));
+}
+extern int (*late_rows[])[3];
+static inline int late_third(void)
+{
+    return sizeof(late_rows) + sizeof(*late_rows[0]);
+}
+extern int late_count[];
+static inline __attribute__((always_inline)) int late_inner(void);
+static inline int late_outer(void)
+{
+    return late_inner() * 100 + sizeof(*(1 ? &late_count : (int (*)[9])0));
+}
+static inline __attribute__((always_inline)) int late_open(void)
+{
+    return sizeof(*(1 ? &late_count : (int (*)[5])0));
+}
+int late_count[3];
+static inline __attribute__((always_inline)) int late_inner(void)
+{
+    return sizeof(late_count) * 100 + late_open();
+}
+extern int (*fixed_row)[3];
+int (*fixed_row)[];
+extern int fixed_count[3];
+int fixed_count[];
+int (*open_row)[];
+int (*open_row)[3];
+const int fixed_values[3] = { 1, 2, 3 };
+extern const int fixed_values[];
 static int declared_again(long* out, int n)
 {
     PUT(sizeof(again));
     PUT(sizeof(*again_row) * 1000 + sizeof(again_rows) + sizeof(*again_rows[1]));
     PUT(sizeof(*again_enum) * 1000 + sizeof(again_enums));
     PUT(_Generic(again_fn, int (*)(long): 1, default: 2) + sizeof(*again_deep) * 10);
+    PUT(late_first() + late_second() * 100 + late_third() * 10000);
+    {
+        int late_count = 2;
+        PUT(late_outer() * 10 + late_count);
+        PUT(late_open() + late_inner() * 100 + late_count);
+    }
+    PUT(sizeof(*fixed_row) + sizeof(fixed_count) * 100 + sizeof(*open_row) * 10000 + sizeof(fixed_values) * 1000000);
+    fixed_count[2] = 7;
+    PUT(fixed_count[2] + late_count[2]);
     return n;
 }
 static int conditionals(long* out, int n, int one, int* ip, void* vp, double d, _Complex float z)

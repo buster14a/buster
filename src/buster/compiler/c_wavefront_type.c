@@ -119,7 +119,7 @@ static uint32_t wf_enum_word_cold(const WfEngine* eng, uint32_t number)
 {
     const WfEnumInfo* const info = &eng->types->slots[number].info;
     const bool late = info->struct_id != 0u &&
-                      ((eng->late_enum_clock != 0u && info->held_back >= eng->late_enum_clock) || wf_struct_is_late(eng, info->struct_id));
+                      ((eng->late_clock != 0u && info->held_back >= eng->late_clock) || wf_struct_is_late(eng, info->struct_id));
     return late ? 0u : info->word;
 }
 

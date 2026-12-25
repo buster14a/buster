@@ -1012,6 +1012,21 @@ _Static_assert(sizeof(WfTypeSlot) == 32u, "two slots in a cache line");
 #define BUSTER_WF_LINK_LOG_ID_MASK 0xfffffu
 #define BUSTER_WF_LINK_LOG_CAP (2u * BUSTER_WF_MAX_IDENTS) // `weak` and a visibility, once each
 
+#define BUSTER_WF_MAX_REDECLARED 4096u
+
+// An object whose type a second declaration completed while functions were held back: a body from before it is read with the first
+// binding and code.
+typedef struct WfRedeclared WfRedeclared;
+struct WfRedeclared
+{
+    uint64_t before;
+    uint64_t after;
+    uint32_t id;
+    uint32_t held_back; // how many functions had been held back by then
+    WfTypeCode before_code;
+    WfTypeCode after_code;
+};
+
 // The unit's types with rows and what else belongs to its declarations: one allocation, which most units use two pages of.
 typedef struct WfTypeTables WfTypeTables;
 struct WfTypeTables
@@ -1020,6 +1035,7 @@ struct WfTypeTables
     WfTypeSlot slots[BUSTER_WF_MAX_TYPE_ROWS];
     _Alignas(4096) uint32_t link_log[BUSTER_WF_LINK_LOG_CAP];
     _Alignas(4096) uint8_t ident_link[BUSTER_WF_MAX_IDENTS]; // of an identifier whose ident_ty_extra says so
+    _Alignas(4096) WfRedeclared redeclared[BUSTER_WF_MAX_REDECLARED];
 };
 
 // The integer types by their conversion rank (C17 6.3.1.1p1), which isn't their size.
@@ -3522,8 +3538,9 @@ struct WfEngine
     WfTypeTables* types;
     uint32_t type_row_count;
     uint32_t stand_in_count; // the struct numbers that stand for another type: BUSTER_WF_STRUCT_IS_ENUM, BUSTER_WF_STRUCT_IS_POINTER
-    uint32_t late_enum_clock; // while the body of held-back function n is read, n + 1, if the unit has a late enum; else 0
+    uint32_t late_clock; // while the body of held-back function n is read, n + 1; else 0
     uint32_t link_log_count;
+    uint32_t redeclared_count;
     WfTypeCode code_before; // the code that wf_declare_ty_extra replaced
     WfPhraseMemo phrase_memos[BUSTER_WF_PHRASE_MEMOS]; // what the tokens before a declared name mean, in any unit
     // The last '#' that wf_hash_starts_line_cold lexed up to: a place outside comments and literals, from which its next
@@ -4216,7 +4233,7 @@ static inline void wf_set_ty_extra(WfEngine* eng, uint32_t id, WfTypeCode code)
     wf_set_ty_extra_full(eng, id, (uint16_t)((eng->ident_ty_extra[id] & BUSTER_WF_IDENT_LINK_BIT) | code));
 }
 
-// Gives the object id, which is declared at file scope, its declarator's code and keeps the one it had for wf_extern_again_cold.
+// Gives the object id, which is declared at file scope, its declarator's code and keeps the one it had for wf_declare_again_cold.
 static inline void wf_declare_ty_extra(WfEngine* eng, uint32_t id, WfTypeCode code)
 {
     const WfTypeCode before = wf_ident_code(eng, id);
@@ -5154,6 +5171,7 @@ struct WfPreScalars
     uint32_t type_row_count;
     uint32_t stand_in_count;
     uint32_t link_log_count;
+    uint32_t redeclared_count;
     uint32_t cond_ran_mask;
     uint8_t pragma_pack;
     uint8_t pragma_pack_sp;

@@ -449,6 +449,8 @@ they were at its definition. The type tables need the same clock: a position in 
   4. Empty the cache of members if `now` went down.
 - **A type made during a late reading** gets the reading's position, not the end of the log. Otherwise its own
   function would find it incomplete.
+- **T1 has the second row** of the table for objects, also at `-O0`: `eng->types->redeclared` keeps the type that a second
+  declaration replaced, with the number of functions held back until then as its position.
 - **`weak` needs no position.** Both compilers keep the value of a `const` object that is declared weak after its
   definition, so [the definition settles it](#which-objects-have-a-value).
 

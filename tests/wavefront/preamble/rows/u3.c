@@ -7,6 +7,10 @@ int* link_3(int which)
 {
     return which ? &weak_e : &hidden_e;
 }
+int late_3(void)
+{
+    return bare_before() * 10000 + early_before() * 100 + early_after();
+}
 long deep_3(deep* d, int i)
 {
     return ********d[0][i];

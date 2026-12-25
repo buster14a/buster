@@ -2153,8 +2153,9 @@ static void wf_engine_reset_warm(WfEngine* eng)
 
     wf_type_rows_drop(eng, 0u);
     eng->stand_in_count = 0u;
-    eng->late_enum_clock = 0u;
+    eng->late_clock = 0u;
     eng->link_log_count = 0u;
+    eng->redeclared_count = 0u;
     eng->struct_field_count = 0u;
     eng->fn_sig_count = 0u;
     eng->fn_sig_ext_used = 0u;
@@ -5149,6 +5150,7 @@ enum
     WF_PT_PLAN_DEP_BITS,
     WF_PT_TYPE_ROWS,
     WF_PT_LINK_LOG,
+    WF_PT_REDECLARED,
     WF_PT_COUNT,
 };
 
@@ -5217,6 +5219,7 @@ static uint8_t* wf_pre_table_base(WfEngine* eng, uint32_t tab)
         case WF_PT_PLAN_DEP_BITS: base = (uint8_t*)eng->pp_plan_dep_bits; break;
         case WF_PT_TYPE_ROWS: base = (uint8_t*)eng->types->slots; break;
         case WF_PT_LINK_LOG: base = (uint8_t*)eng->types->link_log; break;
+        case WF_PT_REDECLARED: base = (uint8_t*)eng->types->redeclared; break;
         default: break;
     }
     return base;
@@ -5881,6 +5884,7 @@ static void wf_pre_pack_scalars_cold(const WfEngine* eng, WfPreScalars* out)
     out->type_row_count = eng->type_row_count;
     out->stand_in_count = eng->stand_in_count;
     out->link_log_count = eng->link_log_count;
+    out->redeclared_count = eng->redeclared_count;
     out->cond_ran_mask = eng->cond_ran_mask;
     out->pragma_pack = eng->pragma_pack;
     out->pragma_pack_sp = eng->pragma_pack_sp;
@@ -5963,6 +5967,7 @@ static void wf_pre_apply_scalars_cold(WfEngine* eng, const WfPreScalars* sc)
     eng->type_row_count = sc->type_row_count;
     eng->stand_in_count = sc->stand_in_count;
     eng->link_log_count = sc->link_log_count;
+    eng->redeclared_count = sc->redeclared_count;
     eng->cond_ran_mask = sc->cond_ran_mask;
     eng->pragma_pack = sc->pragma_pack;
     eng->pragma_pack_sp = sc->pragma_pack_sp;
@@ -6146,6 +6151,10 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
             ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_TYPE_ROWS, 0u, eng->types->slots, (eng->type_row_count + 1u) * (uint32_t)sizeof(WfTypeSlot));
         }
         ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_LINK_LOG, 0u, eng->types->link_log, eng->link_log_count * 4u);
+        if (eng->redeclared_count != 0u)
+        {
+            ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_REDECLARED, 0u, eng->types->redeclared, eng->redeclared_count * (uint32_t)sizeof(WfRedeclared));
+        }
         ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_FN_SIGS, 0u, eng->fn_sigs, (eng->fn_sig_count + 1u) * (uint32_t)sizeof(WfFnSig));
         if (eng->fn_sig_ext_words != NULL)
         {
@@ -6537,7 +6546,7 @@ static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPr
             (UINT64_C(1) << WF_PT_INL_PARAM_IDS) | (UINT64_C(1) << WF_PT_INL_PARAM_TYPES) |
             (UINT64_C(1) << WF_PT_INL_KIND) | (UINT64_C(1) << WF_PT_INL_DATA) |
             (UINT64_C(1) << WF_PT_SYM_DIRTY) | (UINT64_C(1) << WF_PT_TAG_DIRTY) |
-            (UINT64_C(1) << WF_PT_LINK_LOG);
+            (UINT64_C(1) << WF_PT_LINK_LOG) | (UINT64_C(1) << WF_PT_REDECLARED);
         if ((pmut & BUSTER_WF_PMUT_ENUMS) == 0u)
         {
             skip_mask |= (UINT64_C(1) << WF_PT_TYPE_ROWS);
@@ -7359,6 +7368,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     // 9. Restore preamble scalar HWMs (keeping monotonic PP/literal pools intact) and clear transient state.
     wf_type_rows_drop(eng, hwm->type_row_count);
     eng->stand_in_count = hwm->stand_in_count;
+    eng->redeclared_count = hwm->redeclared_count;
     if (BUSTER_UNLIKELY(eng->link_log_count != hwm->link_log_count))
     {
         eng->link_log_count = hwm->link_log_count;

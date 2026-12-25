@@ -54,6 +54,20 @@ extern deep deep_e;
 extern row_fn ****** deep_fn_e;
 extern int hidden_e __attribute__((weak));
 extern int weak_e __attribute__((visibility("hidden")));
+static inline int bare_before(void)
+{
+    return sizeof(*(1 ? bare_e : (int (*)[5])0));
+}
+extern int (*early_e)[];
+static inline int early_before(void)
+{
+    return sizeof(*(1 ? early_e : (int (*)[6])0));
+}
+extern int (*early_e)[7];
+static inline int early_after(void)
+{
+    return sizeof(*early_e);
+}
 enum first first_f(enum second* a, number* b);
 enum late;
 extern enum late* late_e;
