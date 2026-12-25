@@ -23,7 +23,7 @@ The first failure is an object's verdict. In the order they are checked:
 | Rule | What it wants |
 | --- | --- |
 | `file`, `section` | A relocatable x86-64 ELF file; sections inside it that share no byte; whole table entries; one `.text`, executable and not writable; a `.note.GNU-stack` |
-| `symbol` | Names, sections and sizes inside what they refer to; local symbols first; one global symbol a name; thread-local ones in thread-local sections |
+| `symbol` | Names, sections and sizes inside what they refer to; local symbols first; one global symbol a name; thread-local ones in thread-local sections; no undefined object that no relocation names (#6318) |
 | `relocation` | A known type, an existing symbol, a field inside its section that no other one shares; a thread-local type for a thread-local symbol |
 | `function`, `decode` | Functions that don't overlap and hold whole instructions; every byte of `.text` in an instruction or a jump table; only filler between functions |
 | `reloc-field` | A relocation on an operand's field of its width, relative to `%rip` or not as its type says |
@@ -176,8 +176,8 @@ clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -
 - **Static objects** must have the same first value, down to what their pointers lead to. What clang puts into a constant section
   is constant in our code, too, wherever we put it.
 - **Symbols.** Both objects must define the same for other files, each symbol of one kind. Ours may leave out a static function,
-  but not if it still needs it. Its code may not name what clang's object doesn't, as a call that never runs does (#6319). What
-  a file only declares is in our symbol tables, too (#6318), and isn't looked at.
+  but not if it still needs it. Its code may not name what clang's object doesn't, as a call that never runs does (#6319). The
+  name of a function that it doesn't need, as after `!f`, may stay in our symbol table (#6423).
 - **What it can't see:** what clang gets wrong too, more turns of a loop than above, a read of a `volatile` object that is missing,
   a second return of `setjmp`, other threads, `.eh_frame`, functions outside `.text`, and everything `undecided`. Run-time
   functions such as `__divti3` count as functions of their operands. A proof takes the functions that are called as equal; each

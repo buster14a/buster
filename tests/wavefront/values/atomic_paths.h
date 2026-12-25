@@ -79,3 +79,15 @@ TYPES(DECLARE_COPIED)
 ADDED(DECLARE_ADDED)
 LOOPED(DECLARE_LOOPED)
 INTEGERS(DECLARE_OR)
+
+#define DECLARE_ORDERS(T, n)                 \
+    T store_n_##n ARGUMENTS(T, n);           \
+    T store_n_any_##n ARGUMENTS(T, n);       \
+    T plain_n_release_##n ARGUMENTS(T, n);   \
+    T plain_n_relaxed_##n ARGUMENTS(T, n);
+INTEGERS(DECLARE_ORDERS)
+
+#define DECLARE_KEPT(T, n) long kept_##n(_Atomic T* p, T* q, T v, T w, long a, long b, long c, long d);
+#define DECLARE_KEPT_ORDERS(T, n) long kept_n_##n(T* p, T* q, T v, long a, long b, long c, long d);
+TYPES(DECLARE_KEPT)
+INTEGERS(DECLARE_KEPT_ORDERS)

@@ -2415,7 +2415,15 @@ static void wf_b2i_atomic_op(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t r
         else
         {
             const WfB2iVal old = wf_b2i_load(m, at, bytes);
-            if (pm->op == WF_MOP2_ATOMIC_RMW)
+            if (pm->op == WF_MOP2_ATOMIC_RMW && wf_b2i_fn(m)->insts[row].op == WF_IR_OP_ATOMIC_STORE)
+            {
+                // A seq_cst store, whose exchange nobody reads (wf_ir_store_exchanges).
+                const WfB2iVal x = wf_b2i_reg(m, pm->src1_reg, bytes);
+                wf_b2i_store(m, at, x, bytes);
+                wf_b2i_clobber(m);
+                wf_b2i_trace(m, WF_TRACE_ATOMIC_STORE, row, bytes, at.addr, (uint64_t)x.v, 0u);
+            }
+            else if (pm->op == WF_MOP2_ATOMIC_RMW)
             {
                 const uint32_t sub = (uint32_t)pm->imm32;
                 const WfB2iVal value = wf_b2i_atomic_new(sub, old, wf_b2i_reg(m, pm->src1_reg, bytes), bytes);
