@@ -35,36 +35,9 @@
 #include <buster/compiler/c_wavefront_sys.h>
 #include <buster/compiler/c_wavefront_target.h>
 
-// x86-64's long double is the 80-bit extended format in a 16-byte object: the 64-bit significand in bytes 0..7, the
-// 16-bit sign and exponent in bytes 8..9, and six padding bytes. The floating literal pool stores the first ten bytes,
-// the significand in f64_pool and the sign and exponent in f64_ld_hi for a long double literal.
-_Static_assert(sizeof(long double) == 16u, "wavefront's host long double must be the 16-byte x86-64 format");
-_Static_assert(LDBL_MANT_DIG == 64 && LDBL_MAX_EXP == 16384, "wavefront's host long double must be x87 80-bit extended precision");
-_Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "wavefront's long double byte layout assumes a little-endian host");
-
-static inline void wf_ldouble_split(long double value, uint64_t* out_lo, uint16_t* out_hi)
-{
-    uint8_t raw[10];
-    memcpy(raw, &value, sizeof(raw));
-    memcpy(out_lo, raw, 8u);
-    memcpy(out_hi, raw + 8u, 2u);
-}
-
-static inline long double wf_ldouble_join(uint64_t lo, uint16_t hi)
-{
-    uint8_t raw[10];
-    memcpy(raw, &lo, 8u);
-    memcpy(raw + 8u, &hi, 2u);
-    long double value = 0.0L;
-    memcpy(&value, raw, sizeof(raw));
-    return value;
-}
-
-static inline void wf_ldouble_store_bytes(uint8_t* dst, long double value)
-{
-    memset(dst, 0, 16u);
-    memcpy(dst, &value, 10u);
-}
+// The floating literal pool stores the ten bytes of a long double literal: the significand in f64_pool and the sign and
+// exponent in f64_ld_hi.
+#include <buster/compiler/c_wavefront_number.h>
 
 // Gate aid, off by default (wf_gates' ASan+UBSan build turns it on): a branch to a label that is never placed fails
 // the compile, naming the function (wf_flush_and_patch_tile). Production builds pay nothing for it.
@@ -3007,6 +2980,7 @@ struct WfEngine
     uint8_t trace_on;
     // Fits in existing 4 B padding before fail_reason (#5488): zero field-offset shift.
     uint16_t raw_reloc_count;
+    bool fail_untyped; // the failure is only that the typer has no type for something, which may be right (wf_fail_untyped_cold)
     const char* fail_reason;
     WfTimings stats;
 
@@ -3453,7 +3427,7 @@ struct WfEngine
     uint32_t cur_fn_name_ty;
     // Values of binary128 literals, append-only so a literal's f64_pool index stays valid in every copy of its token
     // (macro expansions, preamble snapshots); grown on the first one (#5600).
-    __float128* f128_lit_pool;
+    WfF128* f128_lit_pool;
     uint32_t f128_lit_count;
     uint32_t f128_lit_cap;
     // The object whose static initializer is being evaluated in data_sec, which its own initializer may name before
@@ -3571,6 +3545,9 @@ struct WfEngine
     // when a deferred struct body is parsed (wf_stack_room_cold, #5443). At the tail so no hot field moves.
     uintptr_t stack_base;
     uintptr_t stack_room;
+    // How often the unit's code has taken the address of a function that it had not defined yet, or of any in the optimizer
+    // (#6106): 0 says that wf_outside_addresses_cold has nothing to do for functions. At the tail so no hot field moves.
+    uint32_t outside_fns;
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
@@ -3600,9 +3577,9 @@ static inline uint32_t wf_f64_literal_type(const WfEngine* eng, uint32_t fid)
 }
 
 // The value of a binary128 literal.
-static inline __float128 wf_f64_literal_float128(const WfEngine* eng, uint32_t fid)
+static inline WfF128 wf_f64_literal_float128(const WfEngine* eng, uint32_t fid)
 {
-    __float128 result = 0;
+    WfF128 result = wf_f128_from_f64(0.0);
     if (fid < eng->f64_count && eng->f64_kind[fid] == WF_FLOAT_LIT_FLOAT128 && eng->f64_pool[fid] < eng->f128_lit_count)
     {
         result = eng->f128_lit_pool[eng->f64_pool[fid]];
@@ -3623,7 +3600,7 @@ static inline bool wf_f64_literal_is_zero(const WfEngine* eng, uint32_t fid)
         }
         else if (kind == WF_FLOAT_LIT_FLOAT128)
         {
-            const __float128 q = wf_f64_literal_float128(eng, fid);
+            const WfF128 q = wf_f64_literal_float128(eng, fid);
             uint64_t w[2];
             memcpy(w, &q, 16u);
             zero = (w[0] | w[1]) == 0u;
@@ -3640,9 +3617,9 @@ static inline bool wf_f64_literal_is_zero(const WfEngine* eng, uint32_t fid)
     return zero;
 }
 
-static inline long double wf_f64_literal_ldouble(const WfEngine* eng, uint32_t fid)
+static inline WfF80 wf_f64_literal_ldouble(const WfEngine* eng, uint32_t fid)
 {
-    long double result = 0.0L;
+    WfF80 result = wf_f80_from_f64(0.0);
     if (fid < eng->f64_count)
     {
         result = wf_ldouble_join(eng->f64_pool[fid], eng->f64_ld_hi[fid]);

@@ -712,6 +712,7 @@ static inline bool wf_ensure_struct_cap(WfEngine* eng)
 // Defined in c_wavefront_intern.c below: the lexer and interner give every WF_TOK_PP_NUMBER token an interned spelling
 // identifier, so preprocessing and lowering never guess whether its data is an identifier or a source offset (#5562).
 static inline uint32_t wf_intern_one(WfEngine* eng, const uint8_t* p, uint32_t len, uint32_t* out_hash);
+#include <buster/compiler/c_wavefront_number.c>
 #include <buster/compiler/c_wavefront_lex.c>
 #include <buster/compiler/c_wavefront_intern.c>
 #include <buster/compiler/c_wavefront_pp.c>
@@ -2245,6 +2246,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->sym_count = 1u;
     eng->local_sym_count = 0u;
     eng->reloc_count = 0u;
+    eng->outside_fns = 0u;
     eng->raw_reloc_count = 0u;
     eng->tls_reloc_count = 0u;
     eng->data_reloc_count = 0u;
@@ -7335,6 +7337,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->fn_local_align = 0u;
     eng->stream_init.active = false;
     eng->reloc_count = 0u;
+    eng->outside_fns = 0u;
     eng->raw_reloc_count = 0u;
     eng->tls_reloc_count = 0u;
     eng->data_reloc_count = 0u;

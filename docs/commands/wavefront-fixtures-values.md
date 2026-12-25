@@ -150,6 +150,12 @@ Part of [the wavefront guide](wavefront.md).
   one, and passes a NaN operand on with its sign, the first of two. The `self` gate compares `buster-wf-opt`'s objects
   at `-O0` and `-O2` too. Finite results, zeros and infinities are controls. NaNs with a payload and signaling ones
   aren't covered: no initializer that the engine folds makes one. Code that runs keeps the instruction's NaN.
+- `complex_fold.c` ([#6274](https://github.com/buster14a/buster/issues/6274)): folded complex `+ - * /` in `float`, `double` and
+  `long double`, bit for bit with clang: rounding at each step, divisors whose squares leave the type's range, infinities and
+  zeros. `buster-wf-opt`'s objects too.
+- `float_once.c` ([#6263](https://github.com/buster14a/buster/issues/6263)): literals of all four types are rounded once, by each
+  way that they become tokens: middles between two values, both sides of the least ones, and more than 60 characters.
+  `buster-wf-opt`'s objects too.
 - `uint_fold.c` ([#5495](https://github.com/buster14a/buster/issues/5495)): integer constant expressions with
   unsigned and 64-bit operands in static initializers, case labels, enumerators and array sizes. Each value of
   `wf_eval_const_expr_cold` has a class, int, unsigned int, long or unsigned long (an `INT64` literal's pool type,
@@ -250,6 +256,7 @@ Part of [the wavefront guide](wavefront.md).
   operator's right side, `_Generic`'s associations (`wf_generic_pick_cold`, which the lowering and B1 use too), and
   the declarations of a statement expression, which it binds until the last statement's type is known. An expression
   that it cannot type, or one with too many operators for the stack, fails the compile; it is no longer an `int`.
+  The middle operand of `?:` is an expression of its own, so a `,` or `=` there isn't where the typer splits (#6230).
 - `types.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 147 values that depend on a type which has a row or on a
   rule about two types: enums that a pointer, a member, a parameter or a typedef names before their bodies, in functions that
   stand before, between and after two of those and are read at once, when something names them or in their caller; typedefs' alignments of one byte and more, in structs, arrays and `_Alignof`; vectors past the

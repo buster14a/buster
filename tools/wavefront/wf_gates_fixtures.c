@@ -215,6 +215,7 @@ enum WfFxView
     WF_FX_KINDS,      // every symbol but sections' and files': name, and nm's letter for its section and binding
     WF_FX_SIZES,      // every defined symbol but sections', files' and .L ones: name, size
     WF_FX_RELOCATIONS, // each relocation section: its name; each relocation: the section's name, type, symbol or its section
+    WF_FX_TABLE,      // each symbol whose address code reads from the global offset table, once
 };
 
 typedef struct WfFxLines WfFxLines;
@@ -361,14 +362,24 @@ static void wf_fx_view_symbol(WfFxLines* lines, WfFxView view, const Elf64_Sym* 
     }
 }
 
-static void wf_fx_view_relocations(WfFxLines* lines, const uint8_t* file, size_t size, const Elf64_Ehdr* header, const Elf64_Shdr* sections, const Elf64_Shdr* section)
+static bool wf_fx_has_line(const WfFxLines* lines, const char* text)
+{
+    bool found = false;
+    for (uint32_t i = 0u; i < lines->count && !found; i += 1u)
+    {
+        found = strcmp(lines->line[i], text) == 0;
+    }
+    return found;
+}
+
+static void wf_fx_view_relocations(WfFxLines* lines, WfFxView view, const uint8_t* file, size_t size, const Elf64_Ehdr* header, const Elf64_Shdr* sections, const Elf64_Shdr* section)
 {
     const Elf64_Shdr* const names = &sections[header->e_shstrndx];
     const char* const name = wf_fx_string(file, size, names, section->sh_name);
     const Elf64_Shdr* const symbols = section->sh_link < header->e_shnum ? &sections[section->sh_link] : NULL;
     lines->ok = name != NULL && symbols != NULL && symbols->sh_link < header->e_shnum && section->sh_offset <= size && section->sh_size <= size - section->sh_offset && symbols->sh_offset <= size &&
                 symbols->sh_size <= size - symbols->sh_offset;
-    if (lines->ok)
+    if (lines->ok && view == WF_FX_RELOCATIONS)
     {
         wf_fx_add(lines, "%s", name);
     }
@@ -387,10 +398,16 @@ static void wf_fx_view_relocations(WfFxLines* lines, const uint8_t* file, size_t
             {
                 symbol = wf_fx_string(file, size, names, sections[sym.st_shndx].sh_name);
             }
+            const uint32_t type = (uint32_t)ELF64_R_TYPE(rela.r_info);
+            const bool table = type == R_X86_64_GOTPCREL || type == R_X86_64_GOTPCRELX || type == R_X86_64_REX_GOTPCRELX;
             lines->ok = symbol != NULL;
-            if (lines->ok)
+            if (lines->ok && view == WF_FX_RELOCATIONS)
             {
-                wf_fx_add(lines, "%s %u %s", name, (uint32_t)ELF64_R_TYPE(rela.r_info), symbol);
+                wf_fx_add(lines, "%s %u %s", name, type, symbol);
+            }
+            else if (lines->ok && table && !wf_fx_has_line(lines, symbol))
+            {
+                wf_fx_add(lines, "%s", symbol);
             }
         }
     }
@@ -427,11 +444,11 @@ static void wf_fx_view_file(WfFxLines* lines, WfFxView view, const uint8_t* file
                 wf_fx_add(lines, "%" PRIu64, (uint64_t)section->sh_addralign);
             }
         }
-        else if (view == WF_FX_RELOCATIONS)
+        else if (view == WF_FX_RELOCATIONS || view == WF_FX_TABLE)
         {
             if (section->sh_type == SHT_RELA)
             {
-                wf_fx_view_relocations(lines, file, size, &header, sections, section);
+                wf_fx_view_relocations(lines, view, file, size, &header, sections, section);
             }
         }
         else if (section->sh_type == SHT_SYMTAB)
@@ -552,16 +569,16 @@ static void wf_fx_program_control(WfFx* fx)
     }
 }
 
-// Links the harness's object with clang's and with the wavefront object, and compares the two programs.
-static void wf_fx_same_program(WfFx* fx, const char* unit, const char* main_object, const char* clang_object, const char* object)
+// Links the harness's object with clang's and with the wavefront object by GNU ld in link MODE, and compares the two programs.
+static void wf_fx_same_program_as(WfFx* fx, const char* mode, const char* unit, const char* main_object, const char* clang_object, const char* object)
 {
     char want[BUSTER_WF_FX_PATH], got[BUSTER_WF_FX_PATH], want_exe[BUSTER_WF_FX_PATH], got_exe[BUSTER_WF_FX_PATH];
     wf_fx_out(fx, want, "want.txt");
     wf_fx_out(fx, got, "got.txt");
     wf_fx_out(fx, want_exe, "want");
     wf_fx_out(fx, got_exe, "got");
-    if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-no-pie", main_object, clang_object, "-o", want_exe), "linking clang's objects") &&
-        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-no-pie", main_object, object, "-o", got_exe), unit))
+    if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-fuse-ld=bfd", mode, main_object, clang_object, "-o", want_exe), "linking clang's objects") &&
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-fuse-ld=bfd", mode, main_object, object, "-o", got_exe), unit))
     {
         int want_rc;
         int got_rc;
@@ -573,6 +590,11 @@ static void wf_fx_same_program(WfFx* fx, const char* unit, const char* main_obje
             wf_fx_print_file(got);
         }
     }
+}
+
+static void wf_fx_same_program(WfFx* fx, const char* unit, const char* main_object, const char* clang_object, const char* object)
+{
+    wf_fx_same_program_as(fx, "-no-pie", unit, main_object, clang_object, object);
 }
 
 // Each unit must be refused with a diagnostic that holds one of the words, and leave no object. LEVEL is "" or an option more.
@@ -1442,6 +1464,34 @@ static void wf_fx_attributes(WfFx* fx)
     wf_fx_refused(fx, "", wf_fx_attribute_refused, BUSTER_WF_FX_COUNT(wf_fx_attribute_refused), words, 5u);
     printf("attribute fixtures: %u failures (linkage.c, sections.c, alias.c and fn_align.c against clang%s, %u refused units)\n", fx->bad,
            fx->extra[0] != '\0' ? ", with buster-ld too" : "", BUSTER_WF_FX_COUNT(wf_fx_attribute_refused));
+}
+
+// outside.c takes the addresses of functions and weak symbols from outside (#6106): the ones that it reads from the global
+// offset table are clang's, and the program linked by GNU ld as a PIE, at a fixed address and statically prints clang's
+// values. LEVEL is "" or the optimizer's.
+static void wf_fx_outside(WfFx* fx, const char* level)
+{
+    static const char* const modes[3] = { "-pie", "-no-pie", "-static" };
+    char src[BUSTER_WF_FX_PATH], main_c[BUSTER_WF_FX_PATH], clang_o[BUSTER_WF_FX_PATH], main_o[BUSTER_WF_FX_PATH], wf_o[BUSTER_WF_FX_PATH];
+    wf_fx_in(fx, src, "attributes/outside.c");
+    wf_fx_in(fx, main_c, "attributes/outside_main.c");
+    wf_fx_out(fx, clang_o, "clang.o");
+    wf_fx_out(fx, main_o, "main.o");
+    wf_fx_out(fx, wf_o, "wf.o");
+    wf_fx_program_control(fx);
+    if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=gnu17", "-fPIE", "-w", "-c", src, "-o", clang_o), "clang's outside.c") &&
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=gnu17", "-fPIE", "-c", main_c, "-o", main_o), "outside_main.c") &&
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", src, "-o", wf_o, level[0] != '\0' ? level : NULL), "outside.c"))
+    {
+        wf_fx_same_view(fx, "outside.c", clang_o, wf_o, WF_FX_TABLE, "symbols with an entry of the global offset table");
+        for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(modes); m += 1u)
+        {
+            char what[64];
+            snprintf(what, sizeof(what), "outside.c linked %s", modes[m]);
+            wf_fx_same_program_as(fx, modes[m], what, main_o, clang_o, wf_o);
+        }
+    }
+    printf("addresses from outside: %u failures (outside.c against clang, linked by GNU ld as a PIE, at a fixed address and statically)\n", fx->bad);
 }
 
 // ---------------------------------------------------------------------------
@@ -2903,7 +2953,7 @@ static void wf_fx_target(WfFx* fx)
 static int wf_fx_main(int argc, char** argv)
 {
     static const char* const names[] = {
-        "pragma", "cond", "attributes", "diag", "required", "pptok", "sema", "preamble", "options", "driver", "errors", "names", "references", "target", "values",
+        "pragma", "cond", "attributes", "diag", "required", "pptok", "sema", "preamble", "options", "driver", "errors", "names", "references", "target", "outside", "values",
     };
     int result = 2;
     uint32_t suite = 0u;
@@ -2916,7 +2966,7 @@ static int wf_fx_main(int argc, char** argv)
     const char* const tmp = getenv("TMPDIR") != NULL ? getenv("TMPDIR") : "/tmp";
     if (suite == BUSTER_WF_FX_COUNT(names) || argc > 6)
     {
-        fprintf(stderr, "usage: wf_gates --fixture pragma|cond|attributes|diag|required|pptok|sema|preamble|options|driver|errors|names|references|target|values BUSTER_WF_CC [CLANG [EXTRA]]\n");
+        fprintf(stderr, "usage: wf_gates --fixture pragma|cond|attributes|diag|required|pptok|sema|preamble|options|driver|errors|names|references|target|outside|values BUSTER_WF_CC [CLANG [EXTRA]]\n");
     }
     else if (getcwd(fx.repo, sizeof(fx.repo)) == NULL || !wf_fx_program(argv[3], fx.cc) || !wf_fx_program(argc > 4 ? argv[4] : "clang", fx.clang) ||
              !wf_fx_program(argc > 5 ? argv[5] : "", fx.extra) || snprintf(fx.out, sizeof(fx.out), "%s/wf_fixture_XXXXXX", tmp) >= (int)sizeof(fx.out) ||
@@ -2946,6 +2996,7 @@ static int wf_fx_main(int argc, char** argv)
             case 11u: wf_er_names(&fx); break;
             case 12u: wf_er_references(&fx); break;
             case 13u: wf_fx_target(&fx); break;
+            case 14u: wf_fx_outside(&fx, fx.extra); break;
             default: wf_vl_values(&fx); break;
         }
         (void)nftw(fx.out, wf_fx_remove_entry, 16, FTW_DEPTH | FTW_PHYS);
