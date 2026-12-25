@@ -567,6 +567,7 @@ static void eq_mark_control(Eq* q, EqBit f)
     }
 }
 
+// The value with the bits BITS, as eq_cat would put it together from single ones.
 static EqTerm eq_from_bits(Eq* q, const EqBit* bits, uint32_t width)
 {
     const EqTerm one = eq_const(q, 1u, 1u);
@@ -574,7 +575,19 @@ static EqTerm eq_from_bits(Eq* q, const EqBit* bits, uint32_t width)
     EqTerm v = eq_choose(q, bits[0], one, zero);
     for (uint32_t i = 1u; i < width; i += 1u)
     {
-        v = eq_cat(q, eq_choose(q, bits[i], one, zero), v);
+        const EqTermNode n = *eq_at(q, v);
+        if (n.op == EQ_CONST && bits[i] <= BUSTER_EQ_TRUE)
+        {
+            v = eq_const(q, (uint64_t)bits[i] << i | n.imm, i + 1u);
+        }
+        else if (bits[i] == BUSTER_EQ_FALSE)
+        {
+            v = eq_zext_part(q, v, i + 1u);
+        }
+        else
+        {
+            v = eq_term(q, EQ_CAT, i + 1u, eq_choose(q, bits[i], one, zero), v, 0u, 0u, n.flags);
+        }
     }
     return v;
 }
