@@ -174,6 +174,15 @@ __asm__(
 #define BUSTER_WF_WARM_FE __attribute__((noinline, section(".text.wf_warm_fe")))
 #define BUSTER_WF_COLD __attribute__((noinline, cold))
 #define BUSTER_WF_COLD_END __attribute__((noinline, cold, section(".text.wf_cold_end")))
+// Past the hot sections, so that they keep their places, but compiled as code that runs: for size, for speed, or preserving registers.
+#define BUSTER_WF_END __attribute__((noinline, section(".text.wf_cold_end")))
+#if defined(__clang__) && defined(__x86_64__)
+#define BUSTER_WF_END_OZ __attribute__((noinline, minsize, section(".text.wf_cold_end")))
+#define BUSTER_WF_PRESERVE_END __attribute__((noinline, preserve_most, section(".text.wf_cold_end")))
+#else
+#define BUSTER_WF_END_OZ BUSTER_WF_END
+#define BUSTER_WF_PRESERVE_END BUSTER_WF_END
+#endif
 #define BUSTER_WF_HOT_FE __attribute__((noinline, aligned(64), section(".text.wf_hot_fe"))) BUSTER_WF_HOT_SUBLINE
 #define BUSTER_WF_HOT_BE __attribute__((noinline, minsize, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
 #define BUSTER_WF_HOT_BE_HEAD __attribute__((noinline, minsize, aligned(BUSTER_WF_HOT_HEAD_ALIGN), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
@@ -449,6 +458,7 @@ enum WfTokKind
     WF_TOK_PP_VA_OPT_OPEN = 158, // __VA_OPT__ opening marker in a stored macro body (#5599)
     WF_TOK_PP_VA_OPT_CLOSE = 159, // __VA_OPT__ closing marker in a stored macro body (#5599)
 #endif
+    WF_TOK_NUMBER_HEAD = 253, // a pp-number whose later pieces are still tokens, only inside wf_intern_tile (wf_number_tails_cold)
     WF_TOK_HASH = 254,
     WF_TOK_OTHER = 255,
 };
@@ -1803,6 +1813,9 @@ struct WfFnSymFixup
 // A field starts at the bit where one before it does, or earlier: the struct is a union or has an anonymous one.
 #define BUSTER_WF_STRUCT_HAS_UNION 0x80u
 #define BUSTER_WF_STRUCT_MEMBERS_INDEXED 0x04u
+// GNU C's transparent_union applies to it: an argument for it may be one of its members (#6261).
+#define BUSTER_WF_STRUCT_TRANSPARENT 0x08u
+#define BUSTER_WF_STRUCT_IS_UNION 0x10u
 
 typedef struct WfStructInfo WfStructInfo;
 struct WfStructInfo
@@ -1844,6 +1857,7 @@ enum WfMacroKind
 #define BUSTER_WF_PP_PARAM_STR 0x04u
 #define BUSTER_WF_PP_PARAM_RAW 0x08u
 #define BUSTER_WF_PP_PARAM_STR_EXP 0x10u
+#define BUSTER_WF_PP_APART 0x20u // while a plan is made: a parenthesis that no name before it calls (wf_pp_flat_set_apart_cold)
 
 #define BUSTER_WF_MAX_DYN_LINE 1024u
 #define BUSTER_WF_MAX_INC_DEPTH 64u
@@ -2079,7 +2093,9 @@ struct WfTile
     bool saw_char;
     bool saw_float;
     bool has_amp;
-    bool exp_hole; // a signed exponent left WF_TOK_OTHER tokens (wf_parse_int_slow_ext) for wf_intern_tile to drop
+    // What wf_parse_int_slow_ext left for wf_intern_tile to drop: 1 for the WF_TOK_OTHER tokens of a signed exponent, 2 for the
+    // tokens behind a WF_TOK_NUMBER_HEAD, which wf_number_tails_cold marks first (#5913).
+    uint8_t exp_hole;
     bool body_pragmas; // a pragma stands inside braces: set by wf_lower_tile (#6139)
     uint32_t dyn_line_count;
     uint32_t dyn_line_idx[BUSTER_WF_MAX_DYN_LINE];
@@ -3478,6 +3494,7 @@ struct WfEngine
     uint8_t decl_attr_mode;
     uint8_t decl_link_attrs;
     uint8_t decl_attr_vis;
+    bool decl_is_transparent;
     uint32_t decl_section_id;
     uint32_t decl_ctor_prio;
     uint32_t decl_dtor_prio;
@@ -4312,6 +4329,7 @@ static inline void wf_reset_decl_link_attrs(WfEngine* eng)
     eng->decl_link_attrs = 0u;
     eng->decl_attr_vis = 0u;
     eng->decl_attr_mode = 0u;
+    eng->decl_is_transparent = false;
     eng->decl_section_id = 0u;
     eng->decl_ctor_prio = 0u;
     eng->decl_dtor_prio = 0u;
@@ -4488,6 +4506,25 @@ static inline __attribute__((always_inline)) void wf_pp_set_mac_fast(
     }
 }
 
+// What a call of function-like macro m must have between its parentheses (#6198), in a byte: 0x7f for nothing, below it the
+// number of commas outside inner parentheses, and with 0x80 the least number of them, for a variadic macro. Numbers past 127
+// count as 127.
+#define BUSTER_WF_PP_ARITY_NONE 0x7fu
+#define BUSTER_WF_PP_ARITY_LEAST 0x80u
+static inline uint32_t wf_pp_mac_arity(const WfMacro* m)
+{
+    const bool variadic = (m->flags & BUSTER_WF_MAC_VARIADIC) != 0u;
+    const uint32_t fixed = (uint32_t)m->param_count - (variadic && m->param_count != 0u ? 1u : 0u);
+    const uint32_t commas = fixed != 0u ? fixed - 1u : 0u;
+    const uint32_t least = BUSTER_WF_PP_ARITY_LEAST | (commas < 127u ? commas : 127u);
+    const uint32_t exact = fixed == 0u ? BUSTER_WF_PP_ARITY_NONE : commas;
+    return variadic || commas >= 127u ? least : exact;
+}
+
+// WfMacFast.tok_data of a tag 4 or 5: the macro's arity above the place of its tokens, which is below pp_tok_cap's limit.
+#define BUSTER_WF_PP_FAST_ARITY_SHIFT 24u
+#define BUSTER_WF_PP_FAST_PLACE_MASK ((1u << BUSTER_WF_PP_FAST_ARITY_SHIFT) - 1u)
+
 static inline __attribute__((always_inline)) void wf_pp_sync_mac_fast_raw(WfEngine* eng, uint32_t mid, const WfMacro* m)
 {
     const uint32_t id = m->ident_id;
@@ -4503,7 +4540,7 @@ static inline __attribute__((always_inline)) void wf_pp_sync_mac_fast_raw(WfEngi
     }
     else if (m->mac_kind == WF_MAC_FUNC && m->tok_count == 0u)
     {
-        mf64 = 4u;
+        mf64 = 4u | ((uint64_t)wf_pp_mac_arity(m) << (32u + BUSTER_WF_PP_FAST_ARITY_SHIFT));
     }
     memcpy(&eng->mac_fast[mid], &mf64, sizeof(mf64));
     if (BUSTER_LIKELY(id != 0u && id < BUSTER_WF_MAX_IDENTS && eng->mac_fast_id != NULL))

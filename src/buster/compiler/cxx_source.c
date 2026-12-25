@@ -46,6 +46,8 @@ static uint32_t cxx_raw_prefix(const uint8_t* s, uint32_t p)
             n = 3u;
         }
         n = p > n && (wf_ident_char_lut[s[p - n - 1u]] != 0u || s[p - n - 1u] >= 0x80u) ? 0u : n;
+        // In `1.R"a"` the letter belongs to the number.
+        n = n != 0u && p > n && (s[p - n - 1u] == '.' || wf_num_is_sign(s[p - n - 1u])) && wf_num_covers_cold(s, p - n) ? 0u : n;
     }
     return n;
 }
