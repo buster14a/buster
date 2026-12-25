@@ -1034,17 +1034,28 @@ static void wf_wt_call_tramp_fn(const void* code, uint8_t* dst_mid, const uint8_
 static bool wf_wt_test_silicon_exec(void)
 {
     bool ok = true;
+    const bool has_avx512_set = __builtin_cpu_supports("x86-64-v4") != 0 && __builtin_cpu_supports("avx512vbmi") != 0 &&
+                                __builtin_cpu_supports("avx512vbmi2") != 0 && __builtin_cpu_supports("bmi") != 0 &&
+                                __builtin_cpu_supports("bmi2") != 0;
+    uint8_t* exec_page = (uint8_t*)MAP_FAILED;
     const size_t page_sz = (size_t)sysconf(_SC_PAGESIZE);
-    uint8_t* const exec_page = (uint8_t*)mmap(NULL, page_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (exec_page == MAP_FAILED)
+    if (!has_avx512_set)
     {
-        fprintf(stderr, "[silicon] FAIL: mmap failed\n");
-        ok = false;
+        printf("[silicon] SKIP: wf_wt_test_silicon_exec (host CPU lacks AVX-512 F/BW/VL/DQ/CD/VBMI/VBMI2)\n");
+    }
+    else
+    {
+        exec_page = (uint8_t*)mmap(NULL, page_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (exec_page == MAP_FAILED)
+        {
+            fprintf(stderr, "[silicon] FAIL: mmap failed\n");
+            ok = false;
+        }
     }
 
     // Kernel 1: vmovdqu64 loads/stores spanning disp0, disp8*64 (+8128, -8192), 10B disp32 (+8192, -8256, +32),
     // and 11B SIB+disp32 ([rsi + rdx*8 + 8192] -> [rdi + rdx*8 + 8192]) plus wrapped [rbp + 8192] & [r12 + 8192].
-    if (ok)
+    if (ok && has_avx512_set)
     {
         WfWideEncInsn k1[17];
         uint32_t n = 0u;
@@ -1124,7 +1135,7 @@ static bool wf_wt_test_silicon_exec(void)
     }
 
     // Kernel 2: T1-T4 + BMI2 execution kernel (vpcompressq T1S N=8 disp32=1024, vpermb, vpcmpeqb, kmovq, shlxq).
-    if (ok)
+    if (ok && has_avx512_set)
     {
         WfWideEncInsn k2[12];
         uint32_t n = 0u;
@@ -1205,7 +1216,7 @@ static bool wf_wt_test_silicon_exec(void)
     // Kernel 3: live silicon execution of rbp / r12 / r13 base-register special cases (Mod=01 disp8=0, SIB 0x24,
     // 10B/11B EVEX disp32) plus T1 vfmadd231pd {1to8} broadcast (disp8*8=1016, disp32=1024), T2 vpcompressb (N=1)
     // and vpcompressd (N=4), and optional T5 vpclmulqdq when CPU supports it.
-    if (ok)
+    if (ok && has_avx512_set)
     {
         // Prologue: push rbp (55); push r12 (41 54); push r13 (41 55); mov rbp, rsi (48 89 f5);
         //           mov r12, rdi (49 89 fc); mov r13, rsi (49 89 f5)

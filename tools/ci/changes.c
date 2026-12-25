@@ -3243,8 +3243,9 @@ static bool changes_main_policy(Text workflow)
         { 6, "          \"$RUNNER_TEMP/nightly-worker\" coverage \"$RUNNER_TEMP/coverage\"" },
         { 6, "          COVERAGE_RESULT: ${{ steps.coverage.outcome }}" },
         { 6, "          AUXILIARY: ${{ needs.changes.outputs.auxiliary }}" },
-        { 6, "    needs: [changes, evidence, glue, analyze, performance, policy, test, wavefront, fuzz, benchmarks, auxiliary-build]" },
+        { 6, "    needs: [changes, evidence, glue, analyze, performance, policy, test, wavefront, hosts, fuzz, benchmarks, auxiliary-build]" },
         { 6, "          WAVEFRONT_RESULT: ${{ needs.wavefront.result }}" },
+        { 6, "          HOSTS_RESULT: ${{ needs.hosts.result }}" },
         { 6, "          GLUE_RESULT: ${{ needs.glue.result }}" },
         { 6, "          GLUE_SELECTED: ${{ needs.changes.outputs.glue }}" },
         { 6, "          ANALYZER_RESULT: ${{ needs.analyze.result }}" },
@@ -3304,6 +3305,14 @@ static bool changes_main_policy(Text workflow)
         { 13, "      wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}" },
         // Its MSan and TSan items (#5467) wherever the test job runs the sanitizer configurations: the same condition.
         { 13, "      configurations: ${{ (github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && 'wavefront' || 'wavefront memory thread' }}" },
+        // Other hosts (#6270, #5672): hosts.yml runs the AVX2 (v3) wavefront gates on any ubuntu-26.04 runner without
+        // drawing an AVX-512 machine, wherever the hosted rows and wavefront gates run.
+        { 14, "    name: Other hosts" },
+        { 14, "    needs: [changes, evidence, policy, prepare-hosted-tools]" },
+        { 14, "    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}" },
+        { 14, "    uses: ./.github/workflows/hosts.yml" },
+        { 14, "      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}" },
+        { 14, "      wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}" },
         { 4, "      wavefront: true" },
     };
     bool seen[sizeof(required) / sizeof(required[0])] = { false };
@@ -3353,7 +3362,7 @@ static bool changes_main_policy(Text workflow)
             else if (section == 3 && indent == 2)
             {
                 job = text_equal_c(line, "  test:") ? 1 : text_equal_c(line, "  fuzz:") ? 2 : text_equal_c(line, "  prepare-hosted-tools:") ? 4 : text_equal_c(line, "  changes:") ? 5 : text_equal_c(line, "  qualification:") ? 6 : text_equal_c(line, "  auxiliary-build:") ? 7 : text_equal_c(line, "  analyze:") ? 11 : text_equal_c(line, "  performance:") ? 12 : 3;
-                job = text_equal_c(line, "  wavefront:") ? 13 : job;
+                job = text_equal_c(line, "  wavefront:") ? 13 : text_equal_c(line, "  hosts:") ? 14 : job;
             }
             const uint32_t current = section == 2 ? 0 : section == 3 ? job : 3;
             for (uint32_t i = 0; i < sizeof(required) / sizeof(required[0]); i += 1)
@@ -3598,8 +3607,15 @@ static void changes_test_main_policy(ChangesTest* test, Text workflow)
         { "\n  wavefront:\n", "      actions: read\n", "", "wavefront draws that can't read the run's jobs" },
         { "\n  wavefront:\n", "&& 'wavefront' || 'wavefront memory thread' }}", "&& 'wavefront' || 'wavefront' }}", "a merge-queue candidate without the wavefront sanitizer items" },
         { "  prepare-hosted-tools:", "      wavefront: true", "      wavefront: false", "the preparation without the wavefront bundle" },
-        { "  qualification:", "test, wavefront, fuzz", "test, fuzz", "the aggregate does not await the wavefront gates" },
+        { "  qualification:", "test, wavefront, hosts, fuzz", "test, hosts, fuzz", "the aggregate does not await the wavefront gates" },
         { "  qualification:", "          WAVEFRONT_RESULT: ${{ needs.wavefront.result }}\n", "", "the aggregate ignores the wavefront gates" },
+        { "\n  hosts:\n", "    uses: ./.github/workflows/hosts.yml", "    uses: ./.github/workflows/absent.yml", "missing other hosts workflow" },
+        { "\n  hosts:\n", "needs.prepare-hosted-tools.result == 'success' && ", "", "other hosts bypass preparation failure" },
+        { "\n  hosts:\n", "    needs: [changes, evidence, policy, prepare-hosted-tools]", "    needs: [changes, evidence, policy]", "other hosts omit the preparation dependency" },
+        { "\n  hosts:\n", " && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}", " && github.event_name != 'pull_request' }}", "a pull request skips other hosts" },
+        { "\n  hosts:\n", "      wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}", "      wavefront-inputs: ''", "other hosts without their bundle" },
+        { "  qualification:", "test, wavefront, hosts, fuzz", "test, wavefront, fuzz", "the aggregate does not await other hosts" },
+        { "  qualification:", "          HOSTS_RESULT: ${{ needs.hosts.result }}\n", "", "the aggregate ignores other hosts" },
     };
     const char* original = text_terminated(workflow);
     for (uint32_t i = 0; i < sizeof(mutants) / sizeof(mutants[0]); i += 1)
@@ -4433,9 +4449,20 @@ static bool changes_drawn_policy(Text drawn, Text script)
     };
     static const char* const wavefront_run[] = {
         "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'wavefront'\n",
-        "\n              w1) gates=(--except opt,san) ;;\n              w2) gates=(--only build,opt,san) ;;\n              *) ",
+        "\n              w1) gates=(--except opt,san --keep-tmp) ;;\n              w2) gates=(--only build,opt,san) ;;\n              *) ",
         "\n          \"$RUNNER_TEMP/wf_gates\" \"${gates[@]}\" --arch vector --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
         "\n            --tmp /dev/shm/wf_gates --require-qemu 2>&1 | tee \"$RUNNER_TEMP/wf_gates.log\"\n",
+        NULL,
+    };
+    static const char* const wavefront_isa_test[] = {
+        "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'wavefront' && env.BUSTER_VECTOR_ITEM == 'w1'\n",
+        "\n          \"$RUNNER_TEMP/wf_host_isa_test\" --repo . --require-avx512\n",
+        NULL,
+    };
+    static const char* const wavefront_host_diff[] = {
+        "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'wavefront' && env.BUSTER_VECTOR_ITEM == 'w1'\n",
+        "\n          \"$RUNNER_TEMP/wf_gates\" --only build --arch v3 --linker clang --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
+        "\n          \"$RUNNER_TEMP/wf_host_diff\" --zen5-dir /dev/shm/wf_gates --v3-dir /dev/shm/wf_gates_v3 --inputs \"$RUNNER_TEMP/wavefront-inputs\" --repo .\n",
         NULL,
     };
     // The sanitizer items (#5467): a sanitizer item's settings name its sanitizer; the fatal policy and its detector's
@@ -4472,6 +4499,8 @@ static bool changes_drawn_policy(Text drawn, Text script)
     valid = valid && strstr(text, "\n                  if [ \"$BUSTER_DRAW_CONFIGURATION\" != wavefront ]; then settings+=(\"BUSTER_SANITIZER=$BUSTER_DRAW_CONFIGURATION\"); fi\n") != NULL;
     const char* gates = changes_step_holding(text, "Read the wavefront corpora from the offline bundle", wavefront_read, NULL);
     gates = changes_step_holding(gates, "Run the wavefront gates", wavefront_run, NULL);
+    gates = changes_step_holding(gates, "Check the AVX2 vector layer against AVX-512 instructions", wavefront_isa_test, NULL);
+    gates = changes_step_holding(gates, "Compare Zen 5 and AVX2 objects, messages and C++ output", wavefront_host_diff, NULL);
     gates = changes_step_holding(gates, "Set fatal sanitizer policy and verify the wavefront item's detector", wavefront_policy, NULL);
     gates = changes_step_holding(gates, "Run the wavefront gates under MemorySanitizer", wavefront_msan, NULL);
     gates = changes_step_holding(gates, "Run the wavefront gates under ThreadSanitizer on the two-thread pipeline", wavefront_tsan, NULL);
@@ -4618,7 +4647,7 @@ static bool changes_drawn_policy(Text drawn, Text script)
         valid = gate != NULL && gate_end != NULL && item != NULL && item < gate_end && (next == NULL || gate < next);
         steps += 1;
     }
-    return valid && steps >= 16;
+    return valid && steps >= 18;
 }
 
 static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script)
@@ -4655,9 +4684,12 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         { 0, "settings=(BUSTER_HOST_ARCH=vector BUSTER_HOSTED_LLVM_LIBRARIES=0)", "settings=(BUSTER_HOST_ARCH=native BUSTER_HOSTED_LLVM_LIBRARIES=0)", "the wavefront gates on the native target" },
         { 0, "--arch vector --inputs", "--inputs", "the wavefront gates for the 9700X's znver5 target" },
         { 0, "\"$RUNNER_TEMP/wf_gates\" \"${gates[@]}\" --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only build,self --arch vector", "the wavefront gates run in part" },
-        { 0, "w1) gates=(--except opt,san) ;;", "w1) gates=(--except opt,san,rad) ;;", "a wavefront gate that neither item runs" },
+        { 0, "w1) gates=(--except opt,san --keep-tmp) ;;", "w1) gates=(--except opt,san,rad --keep-tmp) ;;", "a wavefront gate that neither item runs" },
         { 0, "w2) gates=(--only build,opt,san) ;;", "w2) gates=(--only build,san) ;;", "the optimizing compiler's suites that neither item runs" },
         { 0, "            --tmp /dev/shm/wf_gates --require-qemu 2>&1 | tee \"$RUNNER_TEMP/wf_gates.log\"\n", "            --tmp /dev/shm/wf_gates 2>&1 | tee \"$RUNNER_TEMP/wf_gates.log\"\n", "the hosted wavefront gates skip a missing QEMU's start check" },
+        { 0, "          \"$RUNNER_TEMP/wf_host_isa_test\" --repo . --require-avx512\n", "          \"$RUNNER_TEMP/wf_host_isa_test\" --repo .\n", "the drawn AVX-512 vector-layer test without --require-avx512" },
+        { 0, "      - name: Check the AVX2 vector layer against AVX-512 instructions\n", "      - name: Check nothing\n", "the AVX2 vector-layer comparison dropped" },
+        { 0, "          \"$RUNNER_TEMP/wf_host_diff\" --zen5-dir /dev/shm/wf_gates --v3-dir /dev/shm/wf_gates_v3 --inputs \"$RUNNER_TEMP/wavefront-inputs\" --repo .\n", "          true\n", "the Zen 5 vs AVX2 output comparison dropped" },
         { 0, "      - name: Read the wavefront corpora from the offline bundle\n", "      - name: Read nothing\n", "the wavefront gates without their corpora" },
         { 0, "          wavefront-inputs: ${{ inputs.row == 'wavefront' && inputs.wavefront-inputs || '' }}\n", "", "the wavefront row without its offline bundle" },
         { 0, "            /dev/shm/wf_gates\n", "", "a failed wavefront run's reproducers dropped" },
@@ -4716,6 +4748,84 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
     }
 }
 
+// Other hosts (.github/workflows/hosts.yml, #6270, #5672): Linux x86-64 AVX2 (v3) wavefront gates on any ubuntu-26.04
+// runner without drawing an AVX-512 machine. Two items (v3-1 and v3-2) split wf_gates' fourteen gates between them,
+// linked with clang until Host 2 brings buster-ld to v3, and v3-1 also runs wf_host_isa_test's audit, guard pages and
+// AES agreement without requiring AVX-512.
+#define BUSTER_CHANGES_HOSTS_WORKFLOW ".github/workflows/hosts.yml"
+static bool changes_hosts_policy(Text hosts)
+{
+    const char* text = text_terminated(hosts);
+    static const char* const required[] = {
+        "\n    name: Linux x86-64 AVX2 (${{ matrix.item }})\n",
+        "\n    runs-on: ubuntu-26.04\n",
+        "\n      fail-fast: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}\n",
+        "\n        item: [v3-1, v3-2]\n",
+        "\n      BUSTER_HOST_ARCH: v3\n",
+        "\n      BUSTER_HOSTED_LLVM_LIBRARIES: '0'\n",
+        "\n          ref: ${{ github.sha }}\n          persist-credentials: false\n",
+        "\n          wavefront-inputs: ${{ inputs.wavefront-inputs }}\n",
+    };
+    bool valid = strstr(text, "vector-draw") == NULL && strstr(text, "vector-probe") == NULL;
+    for (uint32_t i = 0; i < sizeof(required) / sizeof(required[0]); i += 1)
+    {
+        valid = valid && strstr(text, required[i]) != NULL;
+    }
+    static const char* const read_step[] = {
+        "\n          \"$RUNNER_TEMP/fetch-pinned\" wavefront \"$RUNNER_TEMP/wavefront-inputs\"\n",
+        NULL,
+    };
+    static const char* const run_step[] = {
+        "\n              v3-1) gates=(--except opt,san) ;;\n              v3-2) gates=(--only build,opt,san) ;;\n              *) ",
+        "\n          \"$RUNNER_TEMP/wf_gates\" \"${gates[@]}\" --arch v3 --linker clang --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
+        "\n            --tmp /dev/shm/wf_gates --require-qemu 2>&1 | tee \"$RUNNER_TEMP/wf_gates.log\"\n",
+        NULL,
+    };
+    static const char* const isa_step[] = {
+        "\n        if: matrix.item == 'v3-1'\n",
+        "\n          \"$RUNNER_TEMP/wf_host_isa_test\" --repo .\n",
+        NULL,
+    };
+    static const char* const kept_step[] = {
+        "\n        if: failure()\n",
+        "\n            /dev/shm/wf_gates\n",
+        NULL,
+    };
+    const char* at = changes_step_holding(text, "Read the wavefront corpora from the offline bundle", read_step, NULL);
+    at = changes_step_holding(at, "Run the AVX2 wavefront gates", run_step, NULL);
+    at = changes_step_holding(at, "Check the vector layer audit, guard pages and AES agreement", isa_step, "--require-avx512");
+    at = changes_step_holding(at, "Preserve the failed AVX2 wavefront gates' logs and reproducers", kept_step, NULL);
+    return valid && at != NULL;
+}
+
+static void changes_test_hosts_policy(ChangesTest* test, Text hosts)
+{
+    changes_expect(test, changes_hosts_policy(hosts), "hosts policy: AVX2 wavefront gates on any ubuntu-26.04 runner", (Text){ 0 });
+    static const struct
+    {
+        const char* before;
+        const char* after;
+        const char* name;
+    } mutants[] = {
+        { "        item: [v3-1, v3-2]\n", "        item: [v3-1]\n", "the AVX2 split missing v3-2" },
+        { "      BUSTER_HOST_ARCH: v3\n", "      BUSTER_HOST_ARCH: vector\n", "other hosts built for vector instead of v3" },
+        { "v3-1) gates=(--except opt,san) ;;", "v3-1) gates=(--except opt,san,rad) ;;", "an AVX2 wavefront gate that neither item runs" },
+        { "v3-2) gates=(--only build,opt,san) ;;", "v3-2) gates=(--only build,san) ;;", "the AVX2 optimizer gates dropped" },
+        { "--arch v3 --linker clang --inputs", "--arch vector --linker clang --inputs", "hosts.yml running vector instead of v3" },
+        { "--tmp /dev/shm/wf_gates --require-qemu", "--tmp /dev/shm/wf_gates", "hosts.yml skipping missing QEMU" },
+        { "\"$RUNNER_TEMP/wf_host_isa_test\" --repo .\n", "\"$RUNNER_TEMP/wf_host_isa_test\" --repo . --require-avx512\n", "hosts.yml requiring AVX-512 on an arbitrary runner" },
+        { "      - name: Check the vector layer audit, guard pages and AES agreement\n", "      - name: Check nothing\n", "hosts.yml dropping the vector layer check" },
+        { "            /dev/shm/wf_gates\n", "", "hosts.yml dropping failed reproducers" },
+        { "          ref: ${{ github.sha }}\n          persist-credentials: false\n", "          ref: main\n          persist-credentials: false\n", "hosts.yml on a moving revision" },
+    };
+    for (uint32_t i = 0; i < sizeof(mutants) / sizeof(mutants[0]); i += 1)
+    {
+        bool found = false;
+        const Text changed = changes_mutant(hosts, NULL, mutants[i].before, mutants[i].after, &found);
+        changes_expect(test, found && !changes_hosts_policy(changed), "hosts policy rejects AVX2 workflow out of step", text_c(mutants[i].name));
+    }
+}
+
 static int changes_self_test(const char* root)
 {
     ChangesTest test = { 0 };
@@ -4737,6 +4847,13 @@ static int changes_self_test(const char* root)
     if (hotfix_readable)
     {
         changes_test_hotfix_policy(&test, hotfix);
+    }
+    Text hosts;
+    bool hosts_readable = read_file(path_join(root, text_c(BUSTER_CHANGES_HOSTS_WORKFLOW)), &hosts);
+    changes_expect(&test, hosts_readable, "the other hosts workflow", text_c(BUSTER_CHANGES_HOSTS_WORKFLOW));
+    if (hosts_readable)
+    {
+        changes_test_hosts_policy(&test, hosts);
     }
     changes_test_split(&test);
     changes_test_measured(&test);

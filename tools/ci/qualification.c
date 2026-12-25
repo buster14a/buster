@@ -142,12 +142,11 @@ static Result qualification_evidence(Result evidence, Result glue, bool glue_sel
     return jobs ? evidence : RESULT_FAILURE;
 }
 
-// The hosted rows' result with the wavefront gates' item's (#5466), which runs wherever the rows run and is skipped
-// wherever they are: they agree, and their shared result stands, or they are a failure. A wavefront item skipped beside
-// rows that ran, or run beside rows that were skipped, can't pass.
-static Result qualification_tests(Result tests, Result wavefront)
+// The hosted rows' result with the wavefront gates' (#5466) and other hosts' (#6270), which run wherever the rows run
+// and are skipped wherever they are: all three agree, and their shared result stands, or they are a failure.
+static Result qualification_tests(Result tests, Result wavefront, Result hosts)
 {
-    return tests == wavefront ? tests : RESULT_FAILURE;
+    return tests == wavefront && tests == hosts ? tests : RESULT_FAILURE;
 }
 
 // A selector output selects its job unless it is `false`.
@@ -333,17 +332,19 @@ static int qualification_test(void)
         checks += 1;
         failures += qualification_evidence(evidence, glue, glue_selected, analyzer, performance, performance_selected, event) != want;
     }
-    // The wavefront item stands with the rows only when both have the same result.
-    for (uint32_t combination = 0; combination < RESULT_COUNT * RESULT_COUNT; combination += 1)
+    // The wavefront and other-hosts items stand with the rows only when all three have the same result.
+    for (uint32_t combination = 0; combination < RESULT_COUNT * RESULT_COUNT * RESULT_COUNT; combination += 1)
     {
         const Result tests = (Result)(combination % RESULT_COUNT);
-        const Result wavefront = (Result)(combination / RESULT_COUNT);
-        const Result want = tests == wavefront ? tests : RESULT_FAILURE;
+        const Result wavefront = (Result)((combination / RESULT_COUNT) % RESULT_COUNT);
+        const Result hosts = (Result)(combination / (RESULT_COUNT * RESULT_COUNT));
+        const Result want = tests == wavefront && tests == hosts ? tests : RESULT_FAILURE;
         checks += 1;
-        failures += qualification_tests(tests, wavefront) != want;
+        failures += qualification_tests(tests, wavefront, hosts) != want;
     }
-    failures += qualification_tests(RESULT_SUCCESS, RESULT_SKIPPED) != RESULT_FAILURE;
-    failures += qualification_tests(RESULT_SKIPPED, RESULT_SKIPPED) != RESULT_SKIPPED;
+    failures += qualification_tests(RESULT_SUCCESS, RESULT_SKIPPED, RESULT_SUCCESS) != RESULT_FAILURE;
+    failures += qualification_tests(RESULT_SUCCESS, RESULT_SUCCESS, RESULT_SKIPPED) != RESULT_FAILURE;
+    failures += qualification_tests(RESULT_SKIPPED, RESULT_SKIPPED, RESULT_SKIPPED) != RESULT_SKIPPED;
     printf("qualification --self-test: %u checks, %u failures\n", checks, failures);
     return failures != 0;
 }
@@ -378,7 +379,7 @@ int main(int argc, char** argv)
             .size = qualification_result("SIZE_RESULT"),
             .hooks = qualification_result("DCO_RESULT"),
             .evidence = qualification_evidence(qualification_result("EVIDENCE_RESULT"), qualification_result("GLUE_RESULT"), qualification_selected("GLUE_SELECTED"), qualification_result("ANALYZER_RESULT"), qualification_result("PERFORMANCE_RESULT"), qualification_selected("PERFORMANCE_SELECTED"), event),
-            .tests = qualification_tests(qualification_result("TEST_RESULT"), qualification_result("WAVEFRONT_RESULT")),
+            .tests = qualification_tests(qualification_result("TEST_RESULT"), qualification_result("WAVEFRONT_RESULT"), qualification_result("HOSTS_RESULT")),
             .fuzz = qualification_result("FUZZ_RESULT"),
             .native = qualification_result("BENCHMARK_RESULT"),
             .coverage = qualification_result("COVERAGE_RESULT"),

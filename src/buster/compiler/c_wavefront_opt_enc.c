@@ -20,8 +20,6 @@
 // Bytes 0..6 are kept as columns of 64 ops until the pack; bytes 8..15 are the op's own disp and imm32.
 #pragma once
 
-#include <immintrin.h>
-
 #include <buster/base.h>
 #include <buster/compiler/c_wavefront_opt.h>
 #include <buster/compiler/c_wavefront_opt_enc.h>
