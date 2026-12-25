@@ -163,7 +163,9 @@ const char** tq_calls(const char** out)
     return out;
 }
 
-// Members take the object's qualifiers as well.
+// Members take the object's qualifiers as well, and elements a vector's.
+typedef int tq_vec __attribute__((vector_size(16)));
+extern volatile tq_vec tq_vector;
 struct tq_m
 {
     const int* a;
@@ -178,6 +180,19 @@ struct tq_m
     };
     int (*const h)[3];
     int i;
+    // Qualifiers beside a body belong to each of its declarators.
+    volatile struct
+    {
+        int q;
+    } own, owns[2];
+    struct
+    {
+        int q;
+    } const behind;
+    const volatile struct
+    {
+        int q;
+    }* pointer;
 };
 static struct tq_m tq_mo;
 static const struct tq_m tq_mc;
@@ -204,6 +219,12 @@ const char** tq_members(const char** out)
     TQ(tq_mv.e);
     TQ(&tq_mp->i);
     TQ(&(*tq_mp).a);
+    TQ(&tq_mo.own.q);
+    TQ(&tq_mo.owns[1].q);
+    TQ(&tq_mo.behind.q);
+    TQ(&tq_mo.pointer->q);
+    TQ((__typeof__(tq_vector[1])*)0);
+    TQ((__typeof__((tq_vector)[1])*)0);
     return out;
 }
 

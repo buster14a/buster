@@ -1029,8 +1029,7 @@ static int check_fixtures(const CheckContext* context)
 // --places
 // ---------------------------------------------------------------------------
 
-// Spellings of one token, or of a few that a lexer could join or split. Not here, as C's preprocessor has them wrong too
-// (#6198): a name with a `$` inside a macro's body.
+// Spellings of one token, or of a few that a lexer could join or split.
 static const char* const cxx_spellings[] = {
     // Raw strings.
     "R\"(a)\"", "R\"()\"", "R\"(a\"b)\"", "R\"(a\\b\\n)\"", "R\"(a//b)\"", "R\"(a/*b)\"", "R\"(a*/b)\"", "R\"(a,b)\"", "R\"(a)b)\"", "R\"((a)\"", "R\"('a)\"",
@@ -1043,12 +1042,20 @@ static const char* const cxx_spellings[] = {
     // Numbers.
     "0", "1", "0x1.8p3", "12_km", "12_e", "0x1F_h", "100ms", "1h", "1.5_km", "1.5h", "1e5_x", ".5_x", "1.5s", "12.5min", "3il", "0b11_b", "0x1p3_x", "1.e3", "1.", ".5", "1.5f", "1.5L", "0.1q",
     "2147483647", "2147483648", "4294967296", "0xffffffff", "0x80000000", "0x7fffffff", "0xffffffffffffffff", "18446744073709551615u", "9223372036854775807", "1l", "1ll", "1ul", "1llu", "0777", "0b101",
+    // Numbers that a sign goes on, none of them a constant, and an addition.
+    "0x1e+1", "0xE-1", "0x1e+", "0x1e+x.5", "1e+5e+5", "12_e+1", "0x1F_he-1", "0x1p+1e+1", "1.5e+x", ".5e-x", "0x1e++1", "0x1e->x", "0x1e +1", "0x1f+1", "x1e+1",
+    // Letters in front of a quote that belong to a number.
+    "1.L\"a\"", "1e+u\"a\"", "0x1e+R\"a\"", "1...u8\"a\"", "x.L\"a\"", "x1e+R\"(a)\"",
     // Operators.
     "::", ": :", ":::", "::::", ".*", ". *", "->*", "-> *", "->* *", "<=>", "<= >", "<=>=", "<=>>", "<=>>=", "...", "....", ". . .", "<::", "<::a", ">>", ">>=", ">>>",
-    "&&&", "a<::b>::c", "x.*y", "p->*q", "a?b:::c", "a? ::b: ::c", "(...*a)", "(a&&...)", "f(a...)", "...*", ".*...", "a.*.b", "+++", "---", "-->", "<<=", "<<<", "!==", "===", "||=", "^=", "~=", "/=", "%=", "|||",
+    "&&&", "a<::b>::c", "x.*y", "p->*q", "a?b:::c", "a? ::b: ::c", "(...*a)", "(a&&...)", "f(a...)", "...*", ".*...", "a.*.b", "+++", "---", "-->", "<<=", "<<==", ">>==", "<<<=", ">>>=", "<<<", "!==", "===", "||=", "^=", "~=", "/=", "%=", "|||",
     // Words.
     "and", "or", "not", "xor", "bitand", "bitor", "compl", "and_eq", "or_eq", "xor_eq", "not_eq", "a and b", "not a", "true", "false", "nullptr", "this", "class", "constexpr", "concept",
     "requires", "consteval", "co_await", "char8_t", "typeof", "asm", "restrict", "_Bool", "__restrict", "__is_same", "__remove_cv", "alignof", "decltype", "x", "$a", "_", "u8", "R", "LR",
+    // Names with a `$`.
+    "a$b", "a$", "$", "$$", "$1", "x$_y$z", "L$a", "a $b",
+    // Dots and numbers behind other tokens.
+    "a.5", "a.5fx", "a .5fx", "a.5_x", "a.5.5", "...5", "a...5", "1 ...5", "....5", "...5.5", "..5",
 };
 
 // Digit separators: from C++14 on.
@@ -1056,8 +1063,8 @@ static const char* const cxx_separated[] = {
     "1'000", "1'000'000", "0x1'0000", "0xdead'beef", "0b1010'1010", "01'7", "1'0u", "1'000ull", "1'0.5", "1.5'5", "1'0e1'0", "1e1'0", "0x1'0p1'0", "1'000.0f", "1'2_km", "0'0", "0x1'a",
 };
 
-// Digraphs: only where they stay tokens, since `#` misplaces the blanks around one in C too (#6198).
-static const char* const cxx_digraphs[] = { "<::>", "<:a:>", "<:::a:>", "<:<:0:>:>", "<%%>", "<%a;%>", "a<:1:>" };
+// Digraphs whose brackets match, wherever they stand.
+static const char* const cxx_digraphs[] = { "<::>", "<:a:>", "<:::a:>", "<:<:0:>:>", "<%%>", "<%a;%>", "a<:1:>", "<: a :>", "<% x %>", "<:<::>:>" };
 
 // Places where the token is only text: it may be anything that a lexer can pass over.
 static const char cxx_text_places[] =
@@ -1079,20 +1086,17 @@ static const uint32_t cxx_place_dialects[] = { CXX_DIALECT_GNU11, CXX_DIALECT_17
 
 // Appends a token, behind a blank where the one in front of it would make other tokens of it:
 //   - R"(a"b)" or 1'000 behind a word opens other literals.
-//   - Behind a1, `#` puts a blank before `.5s`, in C as well (#6198).
-//   - `...5`, `<<==`, `>>==` and `<<<=` are cut wrongly, in C as well (#6198), and only `A...5` is right in a program.
-//   - A sign behind a number's second `e` or `p` is part of the number, but not to the engine (#5913).
+//   - A number's dot joins a literal's prefix to it. Then R"(a"b)" is no raw string, and its text holds signs and brackets that
+//     match nothing. An apostrophe there is a digit separator to clang, and starts a character constant to the engine
+//     (docs/commands/cxx.md). cxx_spellings has the joints that both read alike.
 //   - `<:`, `:>`, `<%`, `%>` and `%:` are digraphs, whose brackets and signs would match nothing.
 static void check_put_token(CheckText* out, const char* token)
 {
     const char last = out->count != 0u ? out->bytes[out->count - 1u] : ' ';
     const char first = token[0];
     const bool literal = strpbrk(token, "\"'") != NULL && (check_word_char(first) || first == '"' || first == '\'');
-    const bool number = strchr(token, '.') != NULL && (check_digit(first) || check_digit(token[1]));
-    const bool shift = (last == '=' || last == '<' || last == '>') && (first == '=' || first == '<' || first == '>');
     const bool digraph = strchr("<:%", last) != NULL && strchr(":%>", first) != NULL && last != first;
-    const bool exponent = strchr("eEpP", last) != NULL && (first == '+' || first == '-');
-    if ((check_word_char(last) && (literal || number)) || exponent || (last == '.' && (check_word_char(first) || first == '\'')) || shift || digraph)
+    if ((check_word_char(last) && literal) || (last == '.' && literal) || digraph)
     {
         check_put(out, " ", 1u);
     }
@@ -1175,6 +1179,10 @@ static const char* const cxx_conditions[] = {
     "__has_feature(cxx_exceptions)", "__has_feature(cxx_rtti)", "__has_extension(cxx_exceptions)", "__has_feature(__cxx_exceptions__)", "__has_attribute(__always_inline__)", "__has_attribute(no_such)",
     "__has_include(<vector>)", "__has_include(<no/such>)", "__has_include_next(<no/such>)", "defined(__has_cpp_attribute)", "defined __has_warning", "__has_warning(\"-Wall\") >= 0", "__has_warning(\"-Wno-such-thing-at-all\")",
     "HAS(__is_same)", "HAS(no_such)", "ATTR(nodiscard)", "YES", "BOTH", "SEP == 1000", "EITHER", "NOT 0", "(true)", "(YES and BOTH)", "true ? 0 : 1", "class", "class + 1", "nullptr", "SAME(true, 1)", "-1 < 0u",
+    // Malformed ones (#5916), alone and in an operand that isn't evaluated, and valid ones like them.
+    "", "\"a\"", "1.0", "1 +", "1 2", "a . b", "1 = 1", "#", "()", "(1", "1)", "1 ? 2", "1 : 2", "1 ? 2 : 3 : 4", "(1, 2)", "1 ? 2, 3 : 4", "0 && \"a\"", "0 && 1.0", "0 &&", "0 && 1 2", "0 && (1", "1 || ()",
+    "1 or 1 2", "true true", "not", "true and", "false and class 1", "1 || x(1)", "0 && 1 / 0", "defined", "defined()", "defined(X", "defined(X Y)", "0 && defined(1)", "1 or defined", "__has_include", "__has_include()",
+    "0 && __has_attribute", "0 && __has_cpp_attribute()", "1 <<== 2", "0x1e+1", "1_x", "YES YES", "YES + BOTH", "0 and YES 1", "SAME(1)", "0 && SAME(1, 2, 3)", "HAS", "x()", "true ? true", "(true ? 1 : 2) == 1",
 };
 
 static CheckResult check_condition(const CheckContext* context, uint32_t item, FILE* report)
@@ -1202,7 +1210,7 @@ static int check_places(const CheckContext* context)
     uint32_t cells = check_add_places(0u, cxx_spellings, BUSTER_CHECK_COUNT(cxx_spellings), CXX_DIALECT_11, true);
     cells = check_add_places(cells, cxx_separated, BUSTER_CHECK_COUNT(cxx_separated), CXX_DIALECT_14, true);
     cells = check_add_places(cells, utf8, BUSTER_CHECK_COUNT(utf8), CXX_DIALECT_17, true);
-    cells = check_add_places(cells, cxx_digraphs, BUSTER_CHECK_COUNT(cxx_digraphs), CXX_DIALECT_11, false);
+    cells = check_add_places(cells, cxx_digraphs, BUSTER_CHECK_COUNT(cxx_digraphs), CXX_DIALECT_11, true);
     const uint32_t spellings = BUSTER_CHECK_COUNT(cxx_spellings) + BUSTER_CHECK_COUNT(cxx_separated) + BUSTER_CHECK_COUNT(utf8) + BUSTER_CHECK_COUNT(cxx_digraphs);
     const uint32_t failed = check_all(context, cells, check_place).failed;
     const uint32_t conditions = BUSTER_CHECK_COUNT(cxx_conditions) * BUSTER_CHECK_COUNT(cxx_place_dialects);

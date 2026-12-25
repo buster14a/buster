@@ -6,9 +6,13 @@ lowering use. [The slices](#the-slices) at the end split the work.
 
 Status, on December 24, 2026:
 
-- **Built:** only the test matrix, [`wf_sema`](https://github.com/buster14a/buster/pull/6200) (slice S0).
-- **Fixed:** the C interfaces of T1 and C1, so both slices can start. They changed once since this document's review,
-  before either had: [what the target and the host decide](#what-the-target-and-the-host-decide) has names now.
+- **Built:** the test matrix, [`wf_sema`](https://github.com/buster14a/buster/pull/6200) (slice S0).
+- **Built:** `WfReal` and its functions, `c_wavefront_number.{h,c}` ([#6274](https://github.com/buster14a/buster/issues/6274)).
+- **Built:** **C1**, constant values, their facts and the arithmetic, in `c_wavefront_constant.c` and
+  `c_wavefront_integer.c`. Today's evaluators compute there. What reads the facts, apart from the unit test, comes with C2
+  and C3.
+- **Fixed:** the C interfaces of T1. They changed once since this document's review, before the slice had started:
+  [what the target and the host decide](#what-the-target-and-the-host-decide) has names now.
 - **Proposed:** the other C interfaces here.
 - **Checked:** what this document says about clang 23.1.8 and gcc 13.3, what it says the engine does today (at
   `1889e56db`), and the counts in [Evidence](#evidence).
@@ -73,9 +77,9 @@ They are constants, because the engine is built for one target, so no path gets 
 **A format is not a type.** On Windows x64 `double` and `long double` have one format. They stay two types all the same,
 and `long double` has the higher rank. So no rule asks for a format to match or to rank types.
 
-**The host decides how a floating value is held.** clang has no `__float128` when it builds for Arm, macOS or MSVC's
-ABI, and `long double` has other formats there. So only `c_wavefront_number.c` is to use these two types. Constants are
-`WfReal`s from C1 on, and the lexer's literals follow with the first other host:
+**No host decides how a floating value is held.** clang has no `__float128` when it builds for Arm, macOS or MSVC's
+ABI, and `long double` has other formats there. So nothing that ships names these two types. A constant is a `WfReal`, and
+`c_wavefront_number.{h,c}` hold its two wide formats in integers:
 
 ```c
 typedef enum WfRealFormat
@@ -92,15 +96,19 @@ union WfReal
 {
     float f32;
     double f64;
-    WfF80 f80;   // on an x86-64 Linux host a long double
-    WfF128 f128; // on an x86-64 Linux host a __float128
+    WfF80 f80;   // its significand, and its exponent with the sign
+    WfF128 f128; // its two halves
 };
 
 WfReal wf_real_parse(WfRealFormat format, const char* text, const char** end); // rounded once, from the digits
 WfReal wf_real_convert(WfRealFormat from, WfRealFormat to, WfReal a);
 WfReal wf_real_from_int(WfRealFormat to, __int128 a, bool is_unsigned);
-bool wf_real_to_int(WfRealFormat from, WfReal a, uint32_t bits, bool is_unsigned, __int128* out); // whether it fits
+// Whether it fits. If not, the type's nearest value, and 0 for a NaN, as clang folds it.
+bool wf_real_to_int(WfRealFormat from, WfReal a, uint32_t bits, bool is_unsigned, __int128* out);
 WfReal wf_real_binary(WfRealFormat format, WfRealOp op, WfReal a, WfReal b);                      // + - * /
+WfReal wf_real_fma(WfRealFormat format, WfReal a, WfReal b, WfReal c);                            // a * b + c
+void wf_real_complex_mul(WfRealFormat format, const WfReal a[2], const WfReal b[2], WfReal out[2]);
+void wf_real_complex_div(WfRealFormat format, const WfReal a[2], const WfReal b[2], WfReal out[2]);
 WfReal wf_real_negate(WfRealFormat format, WfReal a);
 WfRealOrder wf_real_compare(WfRealFormat format, WfReal a, WfReal b);  // less, equal, greater or unordered
 void wf_real_store(WfRealFormat format, WfReal a, uint8_t* bytes);     // as an object has it, x87's padding 0
@@ -114,20 +122,63 @@ void wf_real_store(WfRealFormat format, WfReal a, uint8_t* bytes);     // as an 
   negative one ([#6266](https://github.com/buster14a/buster/issues/6266), which `nan_fold.c` tests). A NaN operand is
   passed on and made quiet, the first one if both are NaNs. In one case only clang is followed: gcc gives an invalid
   product or quotient of operands with different signs, such as `-0.0 / 0.0`, a negative NaN.
-- **Nothing outside counts:** not the caller's floating-point environment, and not the locale.
+- **Nothing outside counts:** not the caller's floating-point environment, not the locale, and not the C library. The
+  integer code reads none of them. The host's own arithmetic, which reads short literals of type `double`, does depend on the
+  rounding mode, so a compile runs in the default one: Linux starts each program with MXCSR and
+  x87's control word at their defaults, whatever the caller set, and neither driver ever changes them. Nor can it change the
+  locale from `"C"`: `wf_cc_glibc.allow` has no `setlocale`. `wf_gates --only number` checks both.
+- **Literals** are rounded once, from all their digits to their own type, also a hexadecimal one with more digits than the
+  type (6.4.4.2p3 leaves a decimal one more room). Too large a value is an infinity. Of the text, a literal takes what
+  `strtod` would: `1e+` ends behind the `1`.
+- **Conversions** are rounded once too, straight from the one format or integer to the other. A same-format conversion
+  leaves the bits alone, a signalling NaN's too, and any other makes a NaN quiet and keeps the payload bits that fit. To an
+  integer the fraction is dropped, and `wf_real_to_int` says whether the type holds the rest. If not, it gives the nearest
+  value that it does hold, or 0 for a NaN, and the caller decides, because C leaves that open (6.3.1.4p1).
+- **Complex `+` and `-`** go by parts, and so do `*` and `/` by a real operand, which has no imaginary part. **`*` and `/`
+  of two complex values** are clang's, step by step, each step rounded to the format:
+  - `(a + bi) * (c + di)` is `ac - bd` and `ad + bc`.
+  - `/` first divides `c` and `d` by the power of two of the larger one, so that `cc + dd` neither overflows nor vanishes.
+    The parts are `(ac + bd) / (cc + dd)` and `(bc - ad) / (cc + dd)`, and the same power corrects them.
+  - Only if both parts are NaNs, infinities and zeros are looked at as in C17 G.5.1: an infinite factor gives an infinite
+    product, for example.
+
+  gcc rounds the exact result once instead, so its last place can differ.
 - **`wf_real_store`** writes the target's bytes, the lowest first: 4, 8, 10 with six zeros behind them, or 16.
 
 **They are for translation time alone,** where the default modes are in effect (F.8.2). Whether evaluated code may be
 folded at all under `FENV_ACCESS` (F.8.4) is the lowering's question.
 
-An x86-64 Linux host has all four formats, so there a function can use the type's own operation where that keeps these
-rules. The values there stay what they are, but for one fault: `float` literals that are rounded twice
-([#6263](https://github.com/buster14a/buster/issues/6263)). A host without a format gets the same bits from
-integer code. Whoever needs these functions first builds them, with their tests:
+**The functions are integer code on every host,** also for `float` and `double`. So there is one implementation, and nothing
+to agree on between hosts.
 
-- decimal and hexadecimal ties, signed zeros, infinities and NaNs, and both sides of the least normal and of the least
-  subnormal value, in each format;
-- the integer code against the type's own operation, bit for bit, where a host has both.
+**On an x86-64 Linux host these values changed:**
+
+- `float` literals: they were rounded twice ([#6263](https://github.com/buster14a/buster/issues/6263)).
+- Literals of more than 255 digits: they lost the others with the exponent.
+- Complex `*` and `/`: they were computed in `long double` by the textbook formulas.
+- The padding of a `long double` in a long run of small integers: it wasn't set.
+
+**Why the code is our own.** Two libraries with licenses that fit were looked at first:
+
+| | Berkeley SoftFloat 3e | compiler-rt of LLVM 23.1.8 |
+| --- | --- | --- |
+| License | BSD, three clauses: its notice goes with every binary | Apache-2.0 with LLVM's exception, as here |
+| binary128 | all four operations, comparisons and conversions | the same |
+| x87's format | the same | none of its arithmetic: it is the processor's |
+| `__int128` | no conversions | to and from both formats, for x87's through the host's `long double` |
+| NaNs | by the processor that it is built for, none with these rules | these rules |
+| Literals, complex values | none | complex values, for the types that the host has |
+| To take over | 62 `.c` files, 8,221 lines with their headers | 38 files, 3,314 lines, for binary128 alone |
+
+Either way the literals would have stayed to write, with integers of 21,000 bits and the rounding to every format. Once a
+value can be rounded, an operation is 20 to 40 lines more. All of it is 1,000 lines.
+
+**The tests** (`wf_gates --only number`, [guide](commands/wavefront-checks.md#floating-constants-wf_number_test-6274)):
+
+- `wf_number_test` compares 21 million results with x87, SSE, libgcc and glibc, bit for bit: decimal and hexadecimal ties,
+  signed zeros, infinities and NaNs, and both sides of the least normal and of the least subnormal value, in each format.
+  A host without the formats has to get the same hash of all results. Built for AArch64 and run under QEMU, it does.
+- Both drivers, built with a `long double` of 64 bits, write the corpora's objects byte for byte.
 
 ## Contract 1: types
 
@@ -548,6 +599,9 @@ evaluated" doesn't: `1 / 0` has none, and the least `int` divided by -1 has one.
   `(int)(1.5 + 2.5)` and `(int)-1.5` aren't. `1.0i` and `1e400` get no mark.
 - **A call of `__builtin_constant_p`,** which lets `c ? a : b` leave out one operand altogether.
 
+A known value also says whether an overflow was met on the way to it, because no builtin takes such an operand. Where
+`__builtin_constant_p` chooses, clang forgets that of the operand taken.
+
 | Expression | Accepted | ISO |
 | --- | --- | --- |
 | Integer or character constant, enumerator | yes | yes |
@@ -612,7 +666,7 @@ typedef struct WfAddress WfAddress;
 struct WfAddress
 {
     uint32_t base;     // a symbol, a literal, a label, an automatic object's undo slot; 0 for a number
-    uint8_t storage;   // WF_BASE_NONE, _STATIC, _WEAK, _THREAD, _AUTOMATIC, _FUNCTION, _STRING, _LITERAL or _LABEL
+    uint8_t storage;   // WF_BASE_NONE, _STATIC, _WEAK, _FUNCTION, _STRING or _LABEL; with C2 _THREAD, _AUTOMATIC and _LITERAL
     bool designates;   // whether `object`, `elements` and `index` mean anything
     int64_t offset;
     WfType object;     // the subobject that it designates
@@ -624,9 +678,9 @@ typedef struct WfConst WfConst;
 struct WfConst
 {
     WfType type;
-    uint8_t kind;    // WF_CONST_INT, _FLOAT, _ADDRESS, _LABEL_DIFFERENCE or _BYTES
-    uint8_t facts;   // known; accepted and ISO, with three answers each; the two marks
-    uint16_t reason; // why it isn't a constant, or isn't ISO
+    uint8_t kind;    // WF_CONST_INT, _FLOAT, _ADDRESS or _LABEL_DIFFERENCE; with C2 _BYTES
+    uint8_t facts;   // known; accepted and ISO, with three answers each; the two marks; an overflow
+    uint16_t reason; // why it isn't known; C3 adds why it isn't ISO
     union
     {
         __int128 integer;
@@ -636,10 +690,26 @@ struct WfConst
             WfReal im;
         } real;           // each kept in its own type's format
         WfAddress address;
-        WfConstBytes bytes; // of a struct, union, array or vector in the scratch image, with its address leaves
+        struct
+        {
+            uint32_t label;
+            uint32_t minus;
+            int64_t offset;
+        } difference;
+        uint32_t name;      // of a value that isn't known: the name that it is for, or 0
+        WfConstBytes bytes; // C2's: of a struct, union, array or vector in the scratch image, with its address leaves
     };
 };
+
+WfConst wf_const_cast(WfEngine* eng, WfConst a, WfType to);
+WfConst wf_const_unary(WfEngine* eng, uint8_t op, WfConst a);            // by the operator's token
+WfConst wf_const_binary(WfEngine* eng, uint8_t op, WfConst a, WfConst b); // && and ||, and the comma too
+WfConst wf_const_select(WfEngine* eng, WfConst c, WfConst t, WfConst f, bool gnu); // `c ? t : f`, or GNU C's `c ?: f`
 ```
+
+**A value that isn't known keeps its type,** its reason and its facts through every operator, so `1 ? 16777217 : f` is a
+`float` for a `float f`, and `1 ? 3 : 1 / 0` is accepted. An lvalue is an address whose type is the object's:
+`wf_const_decay`, `_address_of`, `_target` and `_member` go between the two.
 
 **An address keeps what it designates.** `*(&s.b)` is 42 and `*(s.a + 2)` is refused, though both are `s + 8`:
 
@@ -655,13 +725,16 @@ struct WfConst
 
 **One arithmetic.** Each operation is done in the type that 6.3.1.8 gives its operands: integers in 64 bits, or 128
 when the type asks, and cut to the type after each step; each floating type in its own format, by the functions of
-`WfReal`; vectors lane by lane; addresses; label differences. Today a cast from a floating expression computes with
-integers, so `enum { N = (int)(1.5 * 2) };` is 2 ([#6152](https://github.com/buster14a/buster/issues/6152)).
+`WfReal`; addresses; label differences; from C2 on, vectors lane by lane. Before C1 a cast from a floating expression
+computed with integers, so `enum { N = (int)(1.5 * 2) };` was 2 ([#6152](https://github.com/buster14a/buster/issues/6152)).
 
 **`#if` shares the operations, not the types** (6.10.1p4). An operation on two integers is a plain function without a
-`WfConst`, which `wf_pp_eval_apply_cold` calls instead of its own copy. It passes only the target's `intmax_t` and
-`uintmax_t`, so `0xffffffffu + 1 == 0` holds in C and not in `#if`. A division by zero there is an error only where it
-is evaluated. Today it is 0, and `1 << 64` is 1 ([#6226](https://github.com/buster14a/buster/issues/6226)).
+`WfConst`, `wf_int_binary` in `c_wavefront_integer.c`, which `wf_pp_arithmetic` calls. It passes only the target's `intmax_t` and `uintmax_t`, so
+`0xffffffffu + 1 == 0` holds in C and not in `#if`. A division by zero there is an error only where it is evaluated
+([#6226](https://github.com/buster14a/buster/issues/6226)). A shift out of range is the one place where clang's two
+evaluators differ: `#if` shifts everything out, and a constant shifts by its width less one. For a right shift in `#if`,
+clang cuts the count to 32 bits first, so `5 >> 4294967296` is 5 there. That isn't copied: gcc and clang's own constants
+give 0.
 
 ### Which objects have a value
 
@@ -781,15 +854,15 @@ column adds holds.
 | **T3** | One specifier table, from the phrase reader's | the second specifier loop | | every keyword set of up to five agrees with clang |
 | **T4** | Entities and bindings; new types instead of changed ones; the queue is lowered before a prototype changes a name | | #5564's redeclaration group, #6154, #6224 | the cost on prototypes is measured |
 | **T5** | Types past the word, 127 parameters (and so more than 64 bits in the three `kr_float_mask` fields), nested definitions | the clamp in `wf_ty_ptr` | the rest of #6077; #6078 at `-O0`; #5607's pointers, parameters and definitions | 12 levels in any mix |
-| **C1** | Constant values with their designated subobject, the three facts, the arithmetic, on `WfReal` for floating values | the four copies of a cast, `wf_float_val_*`, the arithmetic of `#if` | #6216, #6226, #6266 | operator × type × type agrees with clang, and so does the record's table of forms, as a unit test with its inputs in `tests/` |
-| **C2** | Static initializers, those with a null pointer constant included; objects with a value, and completions in a block's log | `wf_ac_*`, `wf_float_init_*`, their dispatch | #5983, #6011, #5876, #6084, #6097, #6110, #6112, #6163, #6164, item 4 of #5948 | |
-| **C3** | The context table, and the proofs that typing asks for | `wf_eval_const_expr_typed_cold` | #5564's constants group; #6123 at `-O0`; #6152; #6155; #6158; #6161; #6162; #6195; #5573's arguments | `(void *)(2 - 2)` is right through the old typer |
+| **C1** | Constant values with their designated subobject, the three facts, the arithmetic, on `WfReal` for floating values | the four copies of a cast, `wf_float_val_*` with `wf_f80_*` and `wf_f128_*`, the arithmetic of `#if` | #6112, #6152, #6216, #6218, #6226, #6263, #6266, most of #6155 | **built.** operator × type × type agrees with clang, and so does the record's table of forms: `wf_opt_test --const`, with its inputs in `tests/wavefront/constants` |
+| **C2** | Static initializers, those with a null pointer constant included; objects with a value, and completions in a block's log | `wf_ac_*`, `wf_float_init_*`, their dispatch | #5983, #6011, #5876, #6084, #6097, #6110, #6163, #6164, item 4 of #5948 | |
+| **C3** | The context table, and the proofs that typing asks for | `wf_eval_const_expr_typed_cold` | #5564's constants group; #6123 at `-O0`; the rest of #6155; #6158; #6161; #6162; #6195; #5573's arguments | `(void *)(2 - 2)` is right through the old typer |
 | **C4** | The typer merged into the walk | `wf_infer_expr_type_cold` | #6063 at `-O0`; #6159; #6167 | the typer's fuzz finds 0 wrong |
 | **C5** | One initializer walk at `-O0`, 64 levels | the automatic and counting walks | #5607's braces at `-O0`; #6192; what is left of #6113, #6114, #6115, #6120, #5760 and #6205 | their tests and `wf_gen`'s initializers are right |
 | **O1** | buster-wf-opt's types on the shared table | `WfOptType`'s table, the capture's and B1's five dimension loops | #6078, #6148 and #6154's block half at `-O2` | the IR is unchanged or explained |
 | **O2** | buster-wf-opt's constants and initializer walk | `wf_opt_eval_const_leaf`; B1's `sizeof`, `_Alignof`, `offsetof`, `__builtin_constant_p`, selection and brace walk | #5958; #6168; #6196; the rest of #5948; #6063, #6123, #6115 and #6192 at `-O2` | B1's fixtures are right |
 
-**Order.** T1 and C1 can start, side by side. T2 to T5 and C2 to C5 follow side by side. C2 needs T1, C4 needs C3, and
+**Order.** T1 can start; C1 was built beside it. T2 to T5 and C2 to C5 follow side by side. C2 needs T1, C4 needs C3, and
 C5 needs C2. O1 and O2 are last. **Until a slice lands,** a fix in its area goes into the reader or evaluator that the
 slice keeps, not into a new copy. #6113, #6114, #6115, #6120, #5760 and #6205 are being fixed that way now, in today's
 initializer walks.
@@ -836,7 +909,8 @@ The rows count the types of expressions too, whether or not the engine would ask
 are enums and 95 pointers to one of the others. Of its 12,744 declarations at file scope, 466 have a type with a row
 and 113 of those are "the type of the first name", so at most 353 would miss the phrase memo.
 
-**Cells known to be wrong,** by the slice that owns them, at `1889e56db`:
+**Cells known to be wrong,** by the slice that owns them, at `1889e56db`. C1 since made 105 of them right, among them 71 of C3's
+wrong values:
 
 | Slice | Wrong value | Missing refusal | False refusal | Abnormal end |
 | --- | ---: | ---: | ---: | ---: |

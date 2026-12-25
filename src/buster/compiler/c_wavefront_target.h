@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// What the target decides about C's types and constants: x86-64 Linux (docs/c-types-and-constants.md, "What the target
+// and the host decide"). Constants, since the engine is built for one target; the names are docs/targets.md's.
+#pragma once
+
+#define BUSTER_WF_TARGET_LONG_BYTES 8u
+#define BUSTER_WF_TARGET_POINTER_BYTES 8u
+#define BUSTER_WF_TARGET_CHAR_UNSIGNED 0u
+// The types of `sizeof` and of `p - q`, and those that `#if` computes in (6.10.1p4).
+#define BUSTER_WF_TARGET_SIZE_T wf_type_int(WF_RANK_LONG, true)
+#define BUSTER_WF_TARGET_PTRDIFF_T wf_type_int(WF_RANK_LONG, false)
+#define BUSTER_WF_TARGET_UINTMAX_T wf_type_int(WF_RANK_LONG, true)
+#define BUSTER_WF_TARGET_INTMAX_T wf_type_int(WF_RANK_LONG, false)
+#define BUSTER_WF_TARGET_WCHAR_T wf_type_int(WF_RANK_INT, false)
+// The format of `long double`, a WfRealFormat.
+#define BUSTER_WF_TARGET_LONG_DOUBLE WF_REAL_F80

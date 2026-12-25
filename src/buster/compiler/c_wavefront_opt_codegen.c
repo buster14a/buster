@@ -669,7 +669,7 @@ static void wf_opt_codegen_append(WfOptCodegen* cg, WfEngine* eng, const WfOptFn
 
 // The version of --opt-verify's rules, which its records have (#6014): c_wavefront_opt_verify.c's and
 // c_wavefront_opt_b2_verify.c's. Raise it when either accepts or rejects something else than before.
-#define BUSTER_WF_OPT_VERIFY_RULES "1"
+#define BUSTER_WF_OPT_VERIFY_RULES "2"
 
 // --opt-verify: a verifier found the step STAGE wrong in FN. That is a fault of this compiler and not of the function, so the
 // unit fails and nothing takes -O0's code instead.
@@ -797,9 +797,9 @@ static void wf_opt_codegen_read(void* data, const uint32_t* fns, uint32_t at)
         wf_opt_codegen_rewind(cg, eng, &mark);
     }
     bool invalid = eng->failed && mc->last_refused == BUSTER_WF_B1_INVALID;
-    if (BUSTER_UNLIKELY(!eng->failed && (!built || mc->last_unread || eng->opt->void_arrays)))
+    if (BUSTER_UNLIKELY(!eng->failed && (!built || mc->last_unread)))
     {
-        // B1 stopped where it can't go on, stepped over tokens, or can't tell. Compiling the function with -O0's copy isn't enough: that expands calls of
+        // B1 stopped where it can't go on, or stepped over tokens. Compiling the function with -O0's copy isn't enough: that expands calls of
         // always_inline functions, whose arguments it doesn't check, and leaves out a function that has no code but in its callers.
         wf_opt_codegen_check(cg, eng, fn, c->own_kind, c->own_data);
         invalid = eng->failed;
@@ -858,6 +858,7 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
         const WfOptFunc* const ir = &cg->mod.funcs[built];
         const size_t mark = cg->mod.arena.used;
         cg->b2.unshared_slots = wf_inl_returns_twice(&cg->mc, ir);
+        cg->b2.syms = cg->mod.syms;
         wf_opt_codegen_advise_b2_huge(cg, (size_t)ir->inst_count * 640u);
         if (!wf_b2_soa_build_func(&cg->mod.arena, ir, &soa) ||
             !wf_b2_soa_run_func(&cg->b2, &soa, built, WF_B2_K_ALL, verify, &b2))

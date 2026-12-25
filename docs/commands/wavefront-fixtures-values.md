@@ -81,14 +81,14 @@ Part of [the wavefront guide](wavefront.md).
   objects, static locals and struct arrays with function pointers. `wf_eval_global_addr_cold` evaluates an
   initializer that names an object or function, takes an address or casts to a pointer whole, by operator precedence
   with explicit 64-entry stacks (no recursion, which `check-call-graph` refuses): a value is an integer, a pointer (whose type scales what is added to it) or an lvalue, each
-  with a symbol and a byte offset. Integer arithmetic is `wf_const_binop_typed_cold`'s; an address may be offset,
+  with a symbol and a byte offset. The arithmetic is `wf_const_binary`'s; an address may be offset,
   cast to a pointer or a 64-bit integer, subtracted from or compared with an address in the same symbol, compared
   with a null pointer and tested for truth. The arm of `?:` and the operand of `&&` or `||` the condition does not
   select are parsed and typed but not evaluated (C17 6.6p3), so what fails there does not fail the initializer.
   Anything else on an address (`| 1`, `* 2`, a cast to `int`, two
   symbols) fails the unit with `initializer element is not a compile-time constant`, as clang does; the `values` suite
-  keeps nine such refusals. An integer initializer it folds is stored the same way; one it cannot fold without an
-  address (a floating operand) goes to the integer and floating paths, and `f` or `&x` alone skip the descent.
+  keeps such refusals. An arithmetic initializer it folds is stored the same way; one it cannot fold without an
+  address goes to the integer and floating paths, and `f` or `&x` alone skip the descent.
   `*` of a function or of a pointer constant to one is the function again, so `*f`, `**f` and `&*f` are `f`'s address
   ([#6164](https://github.com/buster14a/buster/issues/6164)); of a function pointer object it reads the object, which is refused.
   A string literal is an array lvalue in `.rodata`, so `&"XY"[1]`, `&*"XY"`, `&1["XY"]` and `L"XY" + 1` are
@@ -122,6 +122,11 @@ Part of [the wavefront guide](wavefront.md).
   it, so 20 functions with 100 labels each failed. The values are compared with clang's, also at every tile target.
   The `values` suite also checks the relocations, a batch's objects against cold ones, and each refusal. B1 refuses a
   static initializer that computes with labels (`wf_opt_b1_test`'s `label_diff_refusal`).
+- `label_table.c` ([#6065](https://github.com/buster14a/buster/issues/6065)): static tables of label addresses. One is
+  changed by a call that the next call has to see, one leaves its function as threaded interpreters do, and others have
+  the address of an entry taken, an entry read, entries without a label or volatile ones. The optimizer keeps a table in
+  the frame only if nothing can tell (`wf_b1d_table_may_move`): a `const` one that is only subscripted, or one that only
+  `goto *table[i];` uses. The `opt` gate counts the seven functions with `-O0`'s code.
 - `array_typedef_ptr.c` ([#5589](https://github.com/buster14a/buster/issues/5589)): `T*` where `T` is an array
   typedef points to the whole array, as `elem (*)[N]` does: `sizeof *p`, its stride, `*p` decaying, a row pointer
   `r[i][j]`, a `va_list*` helper, `va_start(*p, n)` on a heap `va_list` and `longjmp(*j, v)` through a `jmp_buf*`.
@@ -132,34 +137,34 @@ Part of [the wavefront guide](wavefront.md).
   than 64 bits in constant expressions, in `long`, `long long`, `unsigned long`, `short` and `int` arrays
   (global and static local), scalars, struct members, enumerators and case labels. The cast converts its operand
   first (C17 6.3.1.3): `long b[] = {(int)0xffffffff}` holds -1, `unsigned long u = (unsigned)-1` holds
-  `0xffffffff`, `(_Bool)256` is 1. `wf_eval_const_expr_cold` computes in 64 bits and used to skip a cast;
-  `wf_const_cast_push_cold` now pushes the conversion as binary operators with constant left operands at unary
-  precedence, `mask & v` for an unsigned type, `0 != v` for `_Bool`, and `mask & v`, `sign ^ v`, `-sign + v` for a
-  signed one, so the evaluator's operator loop is unchanged. A floating object converts through such casts too:
+  `0xffffffff`, `(_Bool)256` is 1. `wf_const_cast` has the conversion. A floating object converts through such casts too:
   `double d = (unsigned char)300` holds 44 and `float f = (signed char)200` holds -56. `wf_eval_global_scalar_cold`
-  drops the casts in front of a value, so the floating path moved into `wf_eval_global_float_cold`, which sends an
-  initializer with a cast to an integer type to `wf_float_init_cast_cold`: its terms combine left to right as
-  before, each converted through its casts innermost first (a floating operand truncates toward zero). Objects of
-  `sqlite3.c`, `shell.c` and Lua's 34 units are byte-identical. Executed instructions change by +1,802 on
-  `sqlite3.c`, -249 on `shell.c` and +573 on Lua's units in `wf_eval_const_expr_cold` (1,918 of the 2,126 in the
-  helper, for 29 narrowing casts), and by -4,568, -479 and -2,451 in `wf_eval_global_scalar_cold` (+37, +23 and +32
-  on `llex.c`, `ltm.c` and `luac.c`, a register move per string literal).
+  drops the casts in front of a value, so the floating path is in `wf_eval_global_float_cold`, whose terms are each converted
+  through their casts innermost first (a floating operand truncates toward zero).
+- `const_arith.c` ([#6202](https://github.com/buster14a/buster/issues/6202), slice C1): one arithmetic for every constant,
+  each operation in its operands' own type: enumerators, extents, widths, designators, `case` labels and `offsetof`
+  subscripts from floating, `__int128` and overflowing operands, complex products and quotients, differences of addresses beside
+  floating operands, `float` literals that lie next to the middle of two values
+  ([#6263](https://github.com/buster14a/buster/issues/6263)), and `#if`'s shifts out of range and unevaluated divisions by
+  zero ([#6226](https://github.com/buster14a/buster/issues/6226)). The `self` gate compares `buster-wf-opt`'s objects at
+  `-O0` and `-O2` too. The refusals, such as `#if 1 / 0` and `case 2.0:`, are in `diag/errors.txt`.
 - `nan_fold.c` ([#6266](https://github.com/buster14a/buster/issues/6266)): NaNs in folded `float`, `double`,
-  `long double`, `__float128` and complex constants, bit for bit. `wf_float_fold_nan` gives an invalid operation
+  `long double`, `__float128` and complex constants, bit for bit. `wf_real_binary` gives an invalid operation
   (`0.0 / 0.0`, infinity minus infinity, `0.0` times infinity) clang's positive quiet NaN, not x86's negative
   one, and passes a NaN operand on with its sign, the first of two. The `self` gate compares `buster-wf-opt`'s objects
   at `-O0` and `-O2` too. Finite results, zeros and infinities are controls. NaNs with a payload and signaling ones
   aren't covered: no initializer that the engine folds makes one. Code that runs keeps the instruction's NaN.
+- `complex_fold.c` ([#6274](https://github.com/buster14a/buster/issues/6274)): folded complex `+ - * /` in `float`, `double` and
+  `long double`, bit for bit with clang: rounding at each step, divisors whose squares leave the type's range, infinities and
+  zeros. `buster-wf-opt`'s objects too.
+- `float_once.c` ([#6263](https://github.com/buster14a/buster/issues/6263)): literals of all four types are rounded once, by each
+  way that they become tokens: middles between two values, both sides of the least ones, and more than 60 characters.
+  `buster-wf-opt`'s objects too.
 - `uint_fold.c` ([#5495](https://github.com/buster14a/buster/issues/5495)): integer constant expressions with
-  unsigned and 64-bit operands in static initializers, case labels, enumerators and array sizes. Each value of
-  `wf_eval_const_expr_cold` has a class, int, unsigned int, long or unsigned long (an `INT64` literal's pool type,
-  `sizeof`, `_Alignof` and `offsetof` unsigned long, a cast its type), and is kept as its type holds it: an unsigned
-  int zero-extended. An operator on two ints runs as before; any other goes to `wf_const_binop_typed_cold`, which
-  applies the usual arithmetic conversions (long holds every unsigned int), wraps an unsigned int to 32 bits, makes
-  `/ % >>` and the relations unsigned for an unsigned type and gives a shift its left operand's type: `97u - 98` and
-  `~0u` are 4294967295, `0xffffffffu + 1u` is 0, `(1u - 2) > 0` is 1. A cast to an integer type is one typed unary
-  conversion, which replaced `wf_const_cast_push_cold`'s three operators (#5449), so `(unsigned long)-1 / 2` is
-  unsigned too. `cmp`'s imm32 is sign-extended, so a case value outside `int32_t` (`case 97u - 98:`, `case
+  unsigned and 64-bit operands in static initializers, case labels, enumerators and array sizes. Each value has its type (an
+  `INT64` literal's pool type, `sizeof`, `_Alignof` and `offsetof` unsigned long, a cast its type) and is kept as that type
+  holds it (`wf_int_wrap`), and each operator computes in the type of the usual arithmetic conversions: `97u - 98` and
+  `~0u` are 4294967295, `0xffffffffu + 1u` is 0, `(1u - 2) > 0` is 1, and `(unsigned long)-1 / 2` is unsigned too. `cmp`'s imm32 is sign-extended, so a case value outside `int32_t` (`case 97u - 98:`, `case
   4294967200:`) sets its switch's bit in `switch_wide` and the dispatch of a 64-bit switch loads such values into
   r11 (`wf_emit_switch_wide_cases_cold`); a negated `INT64` element (`-97u`) wraps in its type
   (`wf_const_neg_i64_cold`), and so does the least `long` (#6216). Objects of `sqlite3.c`, `shell.c` and Lua's 34 units are byte-identical.
@@ -250,10 +255,11 @@ Part of [the wavefront guide](wavefront.md).
   operator's right side, `_Generic`'s associations (`wf_generic_pick_cold`, which the lowering and B1 use too), and
   the declarations of a statement expression, which it binds until the last statement's type is known. An expression
   that it cannot type, or one with too many operators for the stack, fails the compile; it is no longer an `int`.
+  The middle operand of `?:` is an expression of its own, so a `,` or `=` there isn't where the typer splits (#6230).
 - `offsetof_index.c` ([#6109](https://github.com/buster14a/buster/issues/6109)): `__builtin_offsetof` with subscripts that
   vary, which `wf_lower_offsetof_cold` and `wf_sink_offsetof_cold` compute. They were 0, as every name was that the
-  evaluator of integer constants couldn't fold. `wf_eval_const_expr_named_cold` returns the name that keeps a value from
-  being a constant now, and its callers refuse it, `const` objects included. `wf_eval_array_bound_cold` lets it be in a
+  evaluator of integer constants couldn't fold. `wf_eval_const_expr_named_cold` returns a value that isn't known for the
+  name's sake now, and its callers refuse it, `const` objects included. `wf_eval_array_bound_cold` lets it be in a
   function's arrays and in parameters.
 - `omitted_init.c` ([#6101](https://github.com/buster14a/buster/issues/6101)): GNU C's `c ?: b` in floating and address
   initializers. Their evaluators, `wf_float_init_level_cold` and `wf_ac_expr_cold`, push the condition's value again as
@@ -278,11 +284,8 @@ Part of [the wavefront guide](wavefront.md).
   as a hand-written `offsetof` has. **This is a compatibility contract, not defined C**: the address is `N` plus the
   offset, modulo 2^64, as clang and gcc give it. The unit dereferences none.
 - `static_int128.c` ([#6011](https://github.com/buster14a/buster/issues/6011)): a static initializer with an `__int128`
-  operand or object. Both evaluators of initializers, `wf_ac_*` for integers and addresses and `wf_float_val_*` for
-  expressions with a floating operand, hold a 128-bit integer and have the classes `WF_CONST_I128` and
-  `WF_CONST_U128` (`wf_const_binop_wide_cold`). A narrower class keeps its value in 64 bits, as
-  `wf_const_binop_typed_cold` does. Integer constant expressions elsewhere, such as an array bound, are still
-  folded in 64 bits ([#6218](https://github.com/buster14a/buster/issues/6218)).
+  operand or object. A constant's integer has 128 bits, cut to its type, in initializers and in integer constant expressions
+  elsewhere, such as an array bound ([#6218](https://github.com/buster14a/buster/issues/6218)).
 - `str_subscript.c` (#5343): a subscript of a string literal by an integer constant in a constant
   expression, `"7"[0]`, which clang and gcc fold though C17 6.6 does not require it. Narrow, `L`, `u`, `U`
   and `u8` literals, stringized macro arguments, adjacent pieces and the terminating NUL fold to the element's
@@ -294,11 +297,14 @@ Part of [the wavefront guide](wavefront.md).
   the index: the address evaluator puts the literal in `.rodata`, reads the element there, and takes the literal
   back if the value is no address in it (`wf_ac_rvalue_cold`, `wf_ac_drop_strings_cold`).
   A floating initializer never stores 0 for an operand it can't evaluate: the value keeps the reason
-  (`WfFloatVal.bad`), which fails the unit unless C leaves the operand unevaluated (`1 ? 2.0 : x`). An operand
+  (`WfConst.reason`), which fails the unit unless C leaves the operand unevaluated (`1 ? 2.0 : x`). An operand
   that is not evaluated keeps its type, which can be the whole expression's: `1 ? 16777217 : f` is 16777216 when
   `f` is a `float`. An integer initializer must be read whole, and so must an enumerator's value begin with
-  something the evaluator reads (`BUSTER_WF_CONST_CLS_NONE`). So `(int){3}`, `__builtin_nanf("")` and the value of
+  something the evaluator reads (`wf_const_is_missing`). So `(int){3}`, `__builtin_nanf("")` and the value of
   a `const` object, which clang and gcc fold there, are refused, not 0.
+- `generic_arms.c` ([#6288](https://github.com/buster14a/buster/issues/6288)): `_Generic` with compound literals,
+  statement expressions and struct types in its operand and its arms. A comma or a colon inside of a group ends no arm,
+  and what follows a compound literal belongs to it: `int: (int[]){ 8, 9 }[1]`.
 - `generic_const.c` ([#6052](https://github.com/buster14a/buster/issues/6052)): `_Generic` in constant expressions:
   static assertions, enumerators, array sizes, bit-field widths, case labels, alignments, designators and static
   initializers. `wf_generic_const_pick_cold` finds the association; the integer and address evaluators then read its

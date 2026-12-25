@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Unit & negative test suite for Wavefront optimizing seam (#5520, #5522 Opt-1.1 through Opt-1.4), and the program of
-// wf_opt_ir_test.c's suite, so that the engine is compiled once for both (#5966).
+// wf_opt_ir_test.c's and wf_const_test.c's suites, so that the engine is compiled once for all (#5966).
 //   wf_opt_test [--opt1 | --ir]    one suite, or both without an argument
+//   wf_opt_test --const DIR        constant values (wf_const_test.c, which has more options)
 #define _GNU_SOURCE
 #define BUSTER_WF_ENABLE_TRACE 0
 #define BUSTER_WF_OPT 1
@@ -12,6 +13,7 @@
 #include "wf_cli.c"
 #include "wf_opt_cli.c"
 #include "wf_opt_ir_test.c"
+#include "wf_const_test.c"
 
 static WfEngine t_eng;
 static WfOptCtx t_opt;
@@ -1400,8 +1402,8 @@ static bool test_opt1_pragma_and_batch_reset(void)
 
 // ---------------------------------------------------------------------------
 // Test 10: pragmas inside a body (#6124). The floating-point ones hold for the whole function and no other, and may only take a
-// permission away. A pack, or a visibility push whose pop is outside, holds for what follows the function: the unit's own
-// _Static_assert's check that, since -O0's lowering, which the values suite's pragma_in_body.c runs too, gives it another layout.
+// permission away. A pack, or a visibility push whose pop is outside, holds for what follows the function, as the unit's own
+// _Static_assert's check.
 // ---------------------------------------------------------------------------
 static bool test_opt1_body_pragmas(void)
 {
@@ -1465,6 +1467,80 @@ static bool test_opt1_body_pragmas(void)
     return ok;
 }
 
+// The loops that copy a body's tokens and look for names in them, for every length up to three vectors and more, with BUSTER_WF_TILE_PAD tokens
+// between the last one and a page that nothing may touch. Behind the last token are an identifier and a pragma that don't count.
+static bool test_opt1_store_tokens(void)
+{
+    enum
+    {
+        MOST = 200,
+        PAGE = 4096,
+        IDS = 4096,
+    };
+    const char* why = NULL;
+    uint8_t* const map = (uint8_t*)mmap(NULL, 8u * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    static uint8_t to_kinds[MOST + 2u * BUSTER_WF_TILE_PAD];
+    static uint32_t to_datas[MOST + 2u * BUSTER_WF_TILE_PAD];
+    static uint8_t is[IDS + 1u];
+    if (map == MAP_FAILED || mprotect(map + PAGE, PAGE, PROT_NONE) != 0 || mprotect(map + 7u * PAGE, PAGE, PROT_NONE) != 0)
+    {
+        why = "no memory";
+    }
+    uint32_t seed = 1u;
+    for (uint32_t n = 1u; n <= MOST && why == NULL; n += 1u)
+    {
+        uint8_t* const kinds = map + PAGE - (n + BUSTER_WF_TILE_PAD);
+        uint32_t* const datas = (uint32_t*)(void*)(map + 7u * PAGE) - (n + BUSTER_WF_TILE_PAD);
+        uint32_t highest = 0u;
+        const uint32_t pragma_at = n % 3u == 0u ? n / 3u : n;
+        const uint32_t attribute_at = n % 5u == 0u ? n - 1u - n / 5u : n;
+        for (uint32_t i = 0u; i < n + BUSTER_WF_TILE_PAD; i += 1u)
+        {
+            seed = seed * 1103515245u + 12345u;
+            const bool ident = (seed >> 16 & 3u) != 0u || i + 1u == n;
+            kinds[i] = (uint8_t)(i == pragma_at ? WF_TOK_PRAGMA_PACK : i == attribute_at ? WF_TOK_KW_ATTRIBUTE : ident ? WF_TOK_IDENT : WF_TOK_INT);
+            datas[i] = i >= n ? IDS : 1u + (seed >> 18) % (IDS - 2u);
+            highest = i < n && kinds[i] == WF_TOK_IDENT && datas[i] > highest ? datas[i] : highest;
+        }
+        WfOptUnitStore s = { .tok_kind = to_kinds, .tok_data = to_datas, .name_is = is, .name_floor = IDS / 2u };
+        const uint32_t holds = wf_opt_store_tokens(&s, 0u, 0u, kinds, datas, n);
+        memset(is, 0, sizeof(is));
+        WfOptLateNames late;
+        late.count = 0u;
+        wf_opt_mark_names(&s, &late, kinds, datas, n);
+        wf_opt_mark_late_names(&s, &late);
+        bool marked = true;
+        for (uint32_t id = 0u; id <= IDS; id += 1u)
+        {
+            bool named = false;
+            for (uint32_t i = 0u; i < n; i += 1u)
+            {
+                named = named || (kinds[i] == WF_TOK_IDENT && datas[i] == id && id > s.name_floor);
+            }
+            marked = marked && named == (is[id] != 0u);
+        }
+        why = memcmp(to_kinds, kinds, n) != 0 || memcmp(to_datas, datas, (size_t)n * sizeof(uint32_t)) != 0 ? "a token isn't copied"
+              : ((holds & BUSTER_WF_OPT_BODY_PRAGMA) != 0u) != (pragma_at < n)                             ? "the pragma"
+              : ((holds & BUSTER_WF_OPT_BODY_ATTRIBUTE) != 0u) != (attribute_at < n)                       ? "the attribute"
+              : s.name_top != highest || wf_opt_highest_name(kinds, datas, n) != highest                    ? "the highest name"
+              : !marked                                                                                       ? "the marks"
+                                                                                                              : NULL;
+        if (why != NULL)
+        {
+            fprintf(stderr, "FAIL [opt1_store_tokens]: %s, for %u tokens\n", why, n);
+        }
+    }
+    if (map != MAP_FAILED)
+    {
+        munmap(map, 8u * PAGE);
+    }
+    if (why == NULL)
+    {
+        printf("  [opt1_store_tokens] PASS (bodies of 1 to 200 tokens in front of a guard page)\n");
+    }
+    return why == NULL;
+}
+
 static bool wf_opt1_test_run(void)
 {
     printf("=== Wavefront Opt-1 (#5522) Unit & Negative Tests ===\n");
@@ -1479,10 +1555,11 @@ static bool wf_opt1_test_run(void)
     ok = test_opt1_cli_predefs_and_fallback() && ok;
     ok = test_opt1_pragma_and_batch_reset() && ok;
     ok = test_opt1_body_pragmas() && ok;
+    ok = test_opt1_store_tokens() && ok;
     wf_engine_destroy(&t_eng);
     if (ok)
     {
-        printf("=== Wavefront Opt-1 (#5522): ALL 10 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront Opt-1 (#5522): ALL 11 TEST GROUPS PASS ===\n");
     }
     else
     {
@@ -1493,12 +1570,15 @@ static bool wf_opt1_test_run(void)
 
 int main(int argc, char** argv)
 {
-    int rc = 0;
+    int rc = wf_const_test_main(argc, argv);
     const bool opt1 = argc == 1 || (argc == 2 && strcmp(argv[1], "--opt1") == 0);
     const bool ir = argc == 1 || (argc == 2 && strcmp(argv[1], "--ir") == 0);
-    if (!opt1 && !ir)
+    if (rc >= 0)
     {
-        fprintf(stderr, "usage: wf_opt_test [--opt1 | --ir]\n");
+    }
+    else if (!opt1 && !ir)
+    {
+        fprintf(stderr, "usage: wf_opt_test [--opt1 | --ir | --const DIR | --const-random CLANG COUNT SEED | --const-refresh CLANG DIR | --const-row CLANG OP LEFT RIGHT]\n");
         rc = 2;
     }
     else
