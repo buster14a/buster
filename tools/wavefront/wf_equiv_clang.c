@@ -56,17 +56,6 @@ struct EqIrDivision
     bool shifts; // clang makes a shift of it
 };
 
-// A place in the text where clang's code asks whether a byte is 0.
-typedef struct EqIrTest EqIrTest;
-struct EqIrTest
-{
-    uint32_t number; // the place's in the IR
-    uint32_t line;
-    uint32_t column;
-    bool loads; // the byte is a _Bool that it has just loaded
-    bool other; // another byte, too
-};
-
 typedef struct EqSlot EqSlot;
 struct EqSlot
 {
@@ -132,7 +121,6 @@ struct EqFacts
     WfCorpusVec signatures;
     WfCorpusVec calls;
     WfCorpusVec divisions;
-    WfCorpusVec tests; // where the IR has places, by their numbers
     WfCorpusVec slots;
     WfCorpusVec locals;
     WfCorpusVec types;
@@ -845,73 +833,47 @@ static void eq_read_body_line(EqFacts* f, EqIrFunction* fn, const char* line, co
     }
 }
 
-// Reads clang's IR, which becomes F's own.
-static int eq_by_test_number(const void* a, const void* b)
-{
-    const EqIrTest* const x = (const EqIrTest*)a;
-    const EqIrTest* const y = (const EqIrTest*)b;
-    return (x->number > y->number) - (x->number < y->number);
-}
+#define BUSTER_EQ_IS_BOOL "eq.is.bool" // no name of C's
 
-// Notes LINE if it compares, adds or subtracts a byte. Where clang has loaded a value whose type is _Bool, it calls the answer whether the
-// byte isn't 0 loadedv (EmitFromMemory in its CGExpr.cpp). Anything else that is done with a byte at the same place in the text makes it
-// unclear which byte an instruction there has.
-static void eq_read_test(EqFacts* f, const char* line, const char* end)
+// Where clang loads a _Bool, its IR asks whether the byte isn't 0, and calls the answer loadedv (EmitFromMemory in its CGExpr.cpp). A byte
+// other than 0 or 1 is no value of the type (C17 6.2.6.1p5). Its sanitizer checks that, but not for an _Atomic one. So OUT gets the IR with
+// a call behind each such test, which is given the byte, and clang compiles that. The call does nothing. Where the walk comes to it in
+// clang's code, it learns that the byte is 0 or 1 (eq_learn_bool). Returns the number of calls.
+static uint32_t eq_mark_bools(const char* ir, FILE* out)
 {
-    const char* const is = (const char*)memmem(line, (size_t)(end - line), " = ", 3u);
-    const char* const place = is != NULL ? (const char*)memmem(is, (size_t)(end - is), ", !dbg !", 8u) : NULL;
-    const bool compares = place != NULL && strncmp(is + 3, "icmp ", 5u) == 0;
-    const bool sums = place != NULL && (strncmp(is + 3, "add ", 4u) == 0 || strncmp(is + 3, "sub ", 4u) == 0);
-    const bool byte = (compares || sums) && memmem(is, (size_t)(place - is), " i8 ", 4u) != NULL;
-    EqIrTest* const t = byte ? (EqIrTest*)wf_corpus_vec_add(&f->tests, 1u, sizeof(*t)) : NULL;
-    if (t != NULL)
-    {
-        const bool loads = compares && strncmp(place - 3, ", 0", 3u) == 0 && memmem(line, (size_t)(is - line), "%loadedv", 8u) != NULL;
-        *t = (EqIrTest){ .number = (uint32_t)strtoul(place + 8, NULL, 10), .loads = loads, .other = !loads };
-    }
-}
-
-// Sorts the tests, and has one for each place.
-static void eq_join_tests(EqFacts* f)
-{
-    EqIrTest* const all = (EqIrTest*)f->tests.data;
+    static const char name[] = "  %loadedv"; // and a number, and .i with a number for each function that was written out around it
+    static const char test[] = " = icmp ne i8 ";
+    static const char digits[] = "0123456789";
     uint32_t count = 0u;
-    qsort(all, f->tests.count, sizeof(*all), eq_by_test_number);
-    for (uint32_t i = 0u; i < f->tests.count; i += 1u)
+    for (const char* line = ir; *line != '\0';)
     {
-        if (count != 0u && all[count - 1u].number == all[i].number)
+        const size_t length = strcspn(line, "\n");
+        const char* const end = line + length;
+        const bool named = strncmp(line, name, sizeof(name) - 1u) == 0;
+        const char* is = named ? line + sizeof(name) - 1u : line;
+        is += named ? strspn(is, digits) : 0u;
+        while (named && strncmp(is, ".i", 2u) == 0)
         {
-            all[count - 1u].loads = all[count - 1u].loads || all[i].loads;
-            all[count - 1u].other = all[count - 1u].other || all[i].other;
+            is += 2u + strspn(is + 2, digits);
         }
-        else
+        const char* const byte = named && strncmp(is, test, sizeof(test) - 1u) == 0 ? is + sizeof(test) - 1u : NULL;
+        const char* const rest = byte != NULL ? (const char*)memmem(byte, (size_t)(end - byte), ", 0", 3u) : NULL;
+        fwrite(line, 1u, length, out);
+        fputc('\n', out);
+        if (rest != NULL && (rest + 3 == end || rest[3] == ','))
         {
-            all[count] = all[i];
+            fprintf(out, "  call void @" BUSTER_EQ_IS_BOOL "(i8 zeroext %.*s)%.*s\n", (int)(rest - byte), byte, (int)(end - rest) - 3, rest + 3);
             count += 1u;
         }
+        line = *end == '\n' ? end + 1 : end;
     }
-    f->tests.count = count;
+    fprintf(out, "declare void @" BUSTER_EQ_IS_BOOL "(i8 zeroext)\n");
+    return count;
 }
 
-// Gives a test its place in the text if LINE says where that is.
-static void eq_read_place(EqFacts* f, const char* line)
-{
-    char* at = NULL;
-    const EqIrTest wanted = { .number = (uint32_t)strtoul(line + 1, &at, 10) };
-    static const char form[] = " = !DILocation(line: ";
-    const bool place = strncmp(at, form, sizeof(form) - 1u) == 0;
-    EqIrTest* const t = place ? (EqIrTest*)bsearch(&wanted, f->tests.data, f->tests.count, sizeof(wanted), eq_by_test_number) : NULL;
-    if (t != NULL)
-    {
-        t->line = (uint32_t)strtoul(at + sizeof(form) - 1u, &at, 10);
-        t->column = strncmp(at, ", column: ", 10u) == 0 ? (uint32_t)strtoul(at + 10, NULL, 10) : 0u;
-    }
-}
-
+// Reads clang's IR, which becomes F's own.
 static void eq_read_ir(EqFacts* f, char* ir)
 {
-    const bool places = strstr(ir, "\n!llvm.dbg.cu = ") != NULL;
-    bool joined = false;
     f->ir = ir;
     eq_read_groups(f);
     EqIrFunction fn = { 0 };
@@ -1006,19 +968,6 @@ static void eq_read_ir(EqFacts* f, char* ir)
         else if (inside && f->functions.count != 0u)
         {
             eq_read_body_line(f, &((EqIrFunction*)f->functions.data)[f->functions.count - 1u], line, end);
-            if (places)
-            {
-                eq_read_test(f, line, end);
-            }
-        }
-        else if (line[0] == '!' && f->tests.count != 0u)
-        {
-            if (!joined)
-            {
-                eq_join_tests(f); // the places come last
-                joined = true;
-            }
-            eq_read_place(f, line);
         }
         line = newline != NULL ? newline + 1 : NULL;
     }
@@ -1030,7 +979,7 @@ static void eq_read_ir(EqFacts* f, char* ir)
     {
         qsort(f->objects.data, f->objects.count, sizeof(EqIrObject), eq_by_object_name);
     }
-    if (f->functions.failed || f->signatures.failed || f->calls.failed || f->divisions.failed || f->tests.failed || f->types.failed || f->objects.failed)
+    if (f->functions.failed || f->signatures.failed || f->calls.failed || f->divisions.failed || f->types.failed || f->objects.failed)
     {
         snprintf(f->error, sizeof(f->error), "out of memory");
     }
@@ -1081,7 +1030,6 @@ static void eq_free_facts(EqFacts* f)
     free(f->signatures.data);
     free(f->calls.data);
     free(f->divisions.data);
-    free(f->tests.data);
     free(f->slots.data);
     free(f->locals.data);
     free(f->types.data);

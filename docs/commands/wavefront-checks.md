@@ -161,9 +161,8 @@ clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -
   at worst, never a wrong proof.
 - **Undefined behaviour** ends a path where clang's sanitizers trap: signed overflow, shift counts, division by zero, `bool`,
   array bounds, conversions of floating point, `__builtin_unreachable`. Alignment, null pointers and pointer overflow aren't
-  among them, since programs rely on them. No sanitizer checks the byte of an `_Atomic _Bool`. That it is 0 or 1 comes from the
-  name that clang's IR gives to the test of such a byte, and counts only if clang does nothing else with a byte at that place in
-  the text.
+  among them, since programs rely on them. No sanitizer checks that an `_Atomic _Bool` is 0 or 1. clang's IR shows where one is
+  loaded, by the name `loadedv`. There `wf_equiv` adds a call that is given the byte, and clang compiles that IR.
 - **Uninitialized memory:** where clang's value comes from it, ours may be whatever clang's could be. The reverse is a
   difference.
 - **The frame.** The ABI promises a multiple of 16 for the stack and nothing more. Where code rounds an address in its frame,

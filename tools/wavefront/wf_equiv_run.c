@@ -174,7 +174,6 @@ struct EqSource
     EqText text;
     uint32_t* places;
     uint32_t* free_reads; // for each of clang's instructions: STAMP of the run if C lets its read come at several times
-    uint8_t* bools;       // and 1 if it compares a byte that was loaded as a _Bool
     bool tried;
 };
 
@@ -3757,6 +3756,16 @@ static const char* eq_function_of(const EqRun* run, EqTerm t)
     return named && key[run->things[thing].length] == '\0' && eq_find_function(run->facts, key, run->things[thing].length) != NULL ? key : NULL;
 }
 
+// Clang's code has loaded this byte as a _Bool (eq_mark_bools).
+static void eq_learn_bool(EqRun* run, EqState* s)
+{
+    Eq* const q = &run->q;
+    const EqBit is = eq_test(q, EQ_IS_BELOW, eq_ext(q, s->r[EQ_RDI], 0u, 8u), eq_const(q, 2u, 8u));
+    s->end = eq_known(&s->path, is) == 0u ? EQ_IS_UNDEFINED : s->end;
+    eq_learn(q, &s->path, is);
+    s->at += 1u;
+}
+
 static void eq_do_call(EqRun* run, EqState* s, const EqInsn* in)
 {
     Eq* const q = &run->q;
@@ -3770,6 +3779,10 @@ static void eq_do_call(EqRun* run, EqState* s, const EqInsn* in)
     if (name == NULL)
     {
         eq_undecided(s, "a call of something without a name");
+    }
+    else if (s->side == 0u && strcmp(name, BUSTER_EQ_IS_BOOL) == 0)
+    {
+        eq_learn_bool(run, s);
     }
     else if (!eq_is_frame_term(q, rsp))
     {
@@ -4188,20 +4201,6 @@ static void eq_do_branch(EqRun* run, EqWalk* w, EqState* s, const EqInsn* in)
     }
 }
 
-// Clang's code has compared a byte that it loaded as a _Bool, which is 0 or 1: another one is no value of the type (C17 6.2.6.1p5).
-// Its sanitizer checks that, but not for an _Atomic one.
-static void eq_learn_bool(EqRun* run, EqState* s, const EqInsn* in)
-{
-    Eq* const q = &run->q;
-    const EqTerm x = in->op == EQ_X_TEST ? s->flags.r : s->flags.a;
-    if (x != 0u && eq_at(q, x)->width == 8u)
-    {
-        const EqBit is = eq_test(q, EQ_IS_BELOW, x, eq_const(q, 2u, 8u));
-        s->end = eq_known(&s->path, is) == 0u ? EQ_IS_UNDEFINED : s->end;
-        eq_learn(q, &s->path, is);
-    }
-}
-
 // One instruction.
 static void eq_advance(EqRun* run, EqWalk* w, EqState* s)
 {
@@ -4245,10 +4244,6 @@ static void eq_advance(EqRun* run, EqWalk* w, EqState* s)
                 if (!eq_is_inverse_product(run, s, in))
                 {
                     eq_step(run, s, in);
-                }
-                if (s->side == 0u && run->source->bools != NULL && run->source->bools[eq_insn_of(run, s)] != 0u)
-                {
-                    eq_learn_bool(run, s, in);
                 }
                 if (eq_is_const(&run->q, s->r[EQ_RSP]) && !eq_is_frame_term(&run->q, s->r[EQ_RSP]))
                 {
@@ -4846,44 +4841,6 @@ static enum EqVerdict eq_look(EqRun* run, enum EqStrictness how, uint32_t* runs)
     return result;
 }
 
-static int eq_by_number(const void* a, const void* b)
-{
-    const uint32_t x = *(const uint32_t*)a;
-    const uint32_t y = *(const uint32_t*)b;
-    return (x > y) - (x < y);
-}
-
-// Finds the instructions that compare a byte which was loaded as a _Bool: those at the places where clang's IR does that and nothing else with
-// a byte. At -O0 each instruction has the place of the operation that it was made for.
-static void eq_find_bools(const EqRun* run, EqSource* source)
-{
-    const EqIrTest* const tests = (const EqIrTest*)run->facts->tests.data;
-    const EqText* const t = &source->text;
-    uint32_t* const at = (uint32_t*)malloc(((size_t)run->facts->tests.count + 1u) * sizeof(uint32_t));
-    source->bools = (uint8_t*)calloc((size_t)run->object[0]->insn_count + 1u, 1u);
-    uint32_t count = 0u;
-    for (uint32_t i = 0u; i < run->facts->tests.count && at != NULL; i += 1u)
-    {
-        const EqIrTest* const e = &tests[i];
-        const bool known = e->loads && !e->other && e->line != 0u && e->line <= t->line_count && e->column != 0u;
-        at[count] = known ? t->lines[e->line - 1u] + e->column - 1u : 0u;
-        count += known ? 1u : 0u;
-    }
-    if (count != 0u)
-    {
-        qsort(at, count, sizeof(uint32_t), eq_by_number);
-    }
-    for (uint32_t i = 0u; i < run->object[0]->insn_count && count != 0u && source->bools != NULL; i += 1u)
-    {
-        const EqInsn* const in = &run->object[0]->insns[i];
-        const bool itself = in->op == EQ_X_TEST && in->v[0].kind == 'r' && in->v[1].kind == 'r' && in->v[0].reg == in->v[1].reg;
-        const bool borrows = (in->op == EQ_X_CMP || in->op == EQ_X_SUB) && in->v[0].kind == 'i' && (in->v[0].value == 0 || in->v[0].value == 1);
-        const bool compares = itself || borrows;
-        source->bools[i] = compares && bsearch(&source->places[i], at, count, sizeof(uint32_t), eq_by_number) != NULL ? 1u : 0u;
-    }
-    free(at);
-}
-
 // Reads the text that clang compiled and where its instructions are in it. Returns whether they are there.
 static bool eq_open_source(EqRun* run)
 {
@@ -4897,10 +4854,6 @@ static bool eq_open_source(EqRun* run)
             eq_mark_text(&source->text, text);
             source->places = eq_read_places(&run->object[0]->o, run->object[0]->insns, run->object[0]->insn_count, &source->text);
             source->free_reads = (uint32_t*)calloc((size_t)run->object[0]->insn_count + 1u, sizeof(uint32_t));
-            if (source->places != NULL && run->facts->tests.count != 0u)
-            {
-                eq_find_bools(run, source);
-            }
         }
     }
     if (run->acts == NULL)
@@ -4919,10 +4872,6 @@ static enum EqVerdict eq_judge_here(EqRun* run, uint32_t* how)
     char why[sizeof(run->why)];
     char open[sizeof(run->why)] = ""; // why there was no proof, for the first way without a difference
     uint8_t without = 0u;
-    if (run->facts->tests.count != 0u)
-    {
-        (void)eq_open_source(run);
-    }
     enum EqVerdict result = eq_look(run, EQ_STRICTLY, how);
     snprintf(why, sizeof(why), "%s", run->why);
     const uint32_t paths = run->walk[0]->paths; // the difference is on the last of them

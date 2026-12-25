@@ -344,6 +344,13 @@ static void eq_read_code(EqObject* ob)
     }
 }
 
+static int eq_by_number(const void* a, const void* b)
+{
+    const uint32_t x = *(const uint32_t*)a;
+    const uint32_t y = *(const uint32_t*)b;
+    return (x > y) - (x < y);
+}
+
 // Finds the labels whose addresses the code or data have: places in functions other than their start.
 static void eq_find_labels(EqObject* ob)
 {
@@ -792,12 +799,24 @@ static void eq_first_error(const char* path, char* out, size_t cap)
     free(text);
 }
 
+// Writes the IR in the file FROM to the file TO, with calls that tell which bytes are _Bools. Returns whether there are any.
+static bool eq_mark_file(const char* from, const char* to)
+{
+    char* const ir = eq_read_text(from);
+    FILE* const out = ir != NULL ? fopen(to, "wb") : NULL;
+    const uint32_t count = out != NULL ? eq_mark_bools(ir, out) : 0u;
+    const bool written = out != NULL && fclose(out) == 0;
+    free(ir);
+    return written && count != 0u;
+}
+
 // Preprocesses a unit and compiles it with clang: the text as our compilers see it if AS_OURS, or else as clang does.
 static bool eq_compile_with_clang(const EqOptions* opt, uint32_t number, const EqUnit* u, bool as_ours)
 {
     char text[PATH_MAX];
     char object[PATH_MAX];
     char ir[PATH_MAX];
+    char marked[PATH_MAX];
     char layout[PATH_MAX];
     char messages[PATH_MAX];
     char* argv[BUSTER_EQ_FLAGS + 40u];
@@ -805,6 +824,7 @@ static bool eq_compile_with_clang(const EqOptions* opt, uint32_t number, const E
     eq_unit_path(opt, number, "i", text);
     eq_unit_path(opt, number, "clang.o", object);
     eq_unit_path(opt, number, "ll", ir);
+    eq_unit_path(opt, number, "marked.ll", marked);
     eq_unit_path(opt, number, "layout", layout);
     eq_unit_path(opt, number, "messages", messages);
     argv[n++] = (char*)opt->clang;
@@ -823,28 +843,31 @@ static bool eq_compile_with_clang(const EqOptions* opt, uint32_t number, const E
     argv[n++] = text;
     argv[n] = NULL;
     bool ok = eq_run_tool(argv, NULL, messages);
-    // Where an _Atomic _Bool is loaded, only the IR says so, and the line table which instruction that is (eq_find_bools).
+    // The IR first. Where it loads an _Atomic _Bool, clang makes the object from that IR with the calls that say so.
     char* const seen = ok ? eq_read_text(text) : NULL;
-    const bool places = seen != NULL && (strstr(seen, "_Atomic") != NULL || strstr(seen, "__atomic_") != NULL);
+    const bool atomics = seen != NULL && (strstr(seen, "_Atomic") != NULL || strstr(seen, "__atomic_") != NULL);
+    bool from_ir = false;
     free(seen);
     for (uint32_t pass = 0u; pass < 2u && ok; pass += 1u)
     {
+        const bool last = pass == 1u;
         n = 0u;
         argv[n++] = (char*)opt->clang;
         for (uint32_t i = 0u; i < sizeof(eq_clang_flags) / sizeof(eq_clang_flags[0]); i += 1u)
         {
-            argv[n++] = (char*)eq_clang_flags[i];
+            argv[n++] = from_ir && strcmp(eq_clang_flags[i], "cpp-output") == 0 ? "ir" : (char*)eq_clang_flags[i];
         }
         n = eq_add_code_flags(u, argv, n);
-        argv[n++] = pass == 0u ? "-c" : "-S";
-        argv[n++] = pass == 0u ? "-Rpass-analysis=stack-frame-layout" : "-emit-llvm";
-        argv[n++] = pass == 0u || places ? "-gline-tables-only" : "-g0";
-        argv[n++] = "-fno-discard-value-names"; // of which those of bit-field accesses say something
-        argv[n++] = text;
+        argv[n++] = last ? "-c" : "-S";
+        argv[n++] = last ? "-Rpass-analysis=stack-frame-layout" : "-emit-llvm";
+        argv[n++] = last || atomics ? "-gline-tables-only" : "-g0";
+        argv[n++] = "-fno-discard-value-names"; // of which those of bit-field accesses and of loads of a _Bool say something
+        argv[n++] = from_ir ? marked : text;
         argv[n++] = "-o";
-        argv[n++] = pass == 0u ? object : ir;
+        argv[n++] = last ? object : ir;
         argv[n] = NULL;
-        ok = eq_run_tool(argv, NULL, pass == 0u ? layout : messages);
+        ok = eq_run_tool(argv, NULL, last ? layout : messages);
+        from_ir = ok && !last && atomics && eq_mark_file(ir, marked);
     }
     return ok;
 }
@@ -947,7 +970,6 @@ static const char* eq_load_unit(const EqOptions* opt, EqLoaded* l, uint32_t unit
         eq_free_text(&l->source.text);
         free(l->source.places);
         free(l->source.free_reads);
-        free(l->source.bools);
         memset(&l->source, 0, sizeof(l->source));
         eq_unit_path(opt, unit, "i", l->source.path);
         eq_unit_path(opt, unit, "clang.o", path);

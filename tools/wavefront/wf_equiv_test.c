@@ -1165,53 +1165,50 @@ static bool eq_test_pairs(const EqOptions* opt, EqLoaded* l)
     return ok;
 }
 
-// Lines of clang's IR, and whether a byte that is compared at the place !7 is surely a _Bool that was loaded.
+// Lines of clang's IR, and the call that must follow, if any.
 typedef struct EqBoolCase EqBoolCase;
 struct EqBoolCase
 {
-    const char* text;
-    bool sure;
+    const char* line;
+    const char* call;
 };
 
 static const EqBoolCase eq_bool_cases[] = {
-    { "  %loadedv = icmp ne i8 %0, 0, !dbg !7\n", true },
-    { "  %loadedv = icmp ne i8 %0, 0, !dbg !7\n  %tobool = icmp ne i32 %or, 0, !dbg !7\n  %loadedv3 = icmp ne i8 %4, 0, !dbg !7\n", true },
-    { "  %tobool = icmp ne i8 %1, 0, !dbg !8\n  %loadedv = icmp ne i8 %0, 0, !dbg !7\n", true },
-    { "  %tobool = icmp ne i8 %loadedv, 0, !dbg !7\n", false }, // a byte in a variable of that name
-    { "  %loadedv = icmp ne i8 %0, 1, !dbg !7\n", false },
-    { "  %loadedv = icmp ne i8 %0, 0, !dbg !7\n  %tobool = icmp ne i8 %1, 0, !dbg !7\n", false },
-    { "  %cmp = icmp eq i8 %1, 1, !dbg !7\n  %loadedv = icmp ne i8 %0, 0, !dbg !7\n", false },
-    { "  %loadedv = icmp ne i8 %0, 0, !dbg !7\n  %sub = sub i8 %1, 1, !dbg !7\n", false },
+    { "  %loadedv = icmp ne i8 %0, 0, !dbg !7\n", "  call void @eq.is.bool(i8 zeroext %0), !dbg !7\n" },
+    { "  %loadedv12 = icmp ne i8 %atomic-load3, 0\n", "  call void @eq.is.bool(i8 zeroext %atomic-load3)\n" },
+    { "  %loadedv1.i.i7 = icmp ne i8 %12, 0, !dbg !7\n", "  call void @eq.is.bool(i8 zeroext %12), !dbg !7\n" }, // in an inlined function
+    { "  %tobool = icmp ne i8 %0, 0, !dbg !7\n", "" },
+    { "  %tobool = icmp ne i8 %loadedv, 0, !dbg !7\n", "" }, // a byte in a variable of that name
+    { "  %loadedv.addr = icmp ne i8 %0, 0, !dbg !7\n", "" },
+    { "  %loadedv = icmp ne i8 %0, 1, !dbg !7\n", "" },
+    { "  %loadedv = icmp eq i8 %0, 0, !dbg !7\n", "" },
+    { "  %loadedv = icmp ne i32 %0, 0, !dbg !7\n", "" },
+    { "  %loadedv = trunc i8 %0 to i1, !dbg !7\n", "" }, // also of a _BitInt(1)
 };
 
 static bool eq_test_bools(void)
 {
+    static const char last[] = "declare void @eq.is.bool(i8 zeroext)\n";
     const uint32_t count = (uint32_t)(sizeof(eq_bool_cases) / sizeof(eq_bool_cases[0]));
     bool ok = true;
     for (uint32_t i = 0u; i < count; i += 1u)
     {
-        EqFacts f = { 0 };
-        for (const char* line = eq_bool_cases[i].text; *line != '\0';)
+        const EqBoolCase* const c = &eq_bool_cases[i];
+        char wanted[256];
+        char* marked = NULL;
+        size_t length = 0u;
+        FILE* const out = open_memstream(&marked, &length);
+        const uint32_t calls = out != NULL ? eq_mark_bools(c->line, out) : 0u;
+        const bool written = out != NULL && fclose(out) == 0;
+        snprintf(wanted, sizeof(wanted), "%s%s%s", c->line, c->call, last);
+        if (!written || strcmp(marked, wanted) != 0 || calls != (c->call[0] != '\0' ? 1u : 0u))
         {
-            const char* const end = strchr(line, '\n');
-            eq_read_test(&f, line, end);
-            line = end + 1;
-        }
-        eq_join_tests(&f);
-        bool sure = false;
-        for (uint32_t k = 0u; k < f.tests.count; k += 1u)
-        {
-            const EqIrTest* const t = &((const EqIrTest*)f.tests.data)[k];
-            sure = sure || (t->number == 7u && t->loads && !t->other);
-        }
-        if (sure != eq_bool_cases[i].sure)
-        {
-            printf("wf_equiv: a byte is %staken for a _Bool: %s", sure ? "" : "not ", eq_bool_cases[i].text);
+            printf("wf_equiv: the IR with calls that tell the _Bools is %s", written ? marked : "missing\n");
             ok = false;
         }
-        free(f.tests.data);
+        free(marked);
     }
-    printf("  bools      %u places where clang compares bytes\n", count);
+    printf("  bools      %u lines of clang's IR, 3 of which load a _Bool\n", count);
     return ok;
 }
 
