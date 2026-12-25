@@ -61,6 +61,8 @@
 #define BUSTER_PEERS_STATES 2u
 #define BUSTER_PEERS_TRIES 3u
 #define BUSTER_PEERS_HOLDS 512u
+#define BUSTER_PEERS_STAGES 16u
+#define BUSTER_PEERS_STAGE_ROUNDS 5u
 // The fewest rounds whose smallest and largest hold the median in 95 of 100 cases.
 #define BUSTER_PEERS_INTERVAL_ROUNDS 6u
 // From a hold's start: until when it links and reads, and what contain.sh gives it. The lock's script may take 15 s before
@@ -1267,6 +1269,216 @@ static int peers_hold(const char* directory, bool checking)
     return result;
 }
 
+// ---------------------------------------------------------------------------
+// The stages of the first linker, by its --time
+// ---------------------------------------------------------------------------
+
+typedef struct PeersStage PeersStage;
+struct PeersStage
+{
+    char name[24];
+    double values[BUSTER_PEERS_STAGE_ROUNDS]; // ms
+};
+
+// The links of one link of the plan with --time: the stages in the order in which they are printed, the first of which is the
+// whole, and the lanes and the memory.
+typedef struct PeersStages PeersStages;
+struct PeersStages
+{
+    PeersStage stages[BUSTER_PEERS_STAGES];
+    uint32_t stage_count;
+    uint32_t rounds;
+    uint32_t lanes;
+    uint64_t peak_kb;
+};
+
+// A line of raw/stages for a link that --time told of, from its log: "WHOLE LANES PEAK NAME=MS...", or "" if it has none. The report
+// is a line `NAME: N ms on N lanes`, and then two blanks, a stage and its time in each line.
+static const char* peers_stage_line(const char* log, uint64_t peak_kb)
+{
+    char* line = NULL;
+    size_t room = 0u;
+    char* result = NULL;
+    FILE* in = fopen(log, "r");
+    while (in != NULL && getline(&line, &room, in) > 0)
+    {
+        char name[24];
+        double ms = 0.0;
+        unsigned lanes = 0u;
+        const char* colon = strstr(line, ": ");
+        if (result == NULL && colon != NULL && sscanf(colon + 2, "%lf ms on %u lane", &ms, &lanes) == 2)
+        {
+            result = wfb_text("%.3f %u %" PRIu64, ms, lanes, peak_kb);
+        }
+        else if (result != NULL && strncmp(line, "  ", 2u) == 0 && sscanf(line, " %23s %lf ms", name, &ms) == 2)
+        {
+            result = wfb_text("%s %s=%.3f", result, name, ms);
+        }
+    }
+    if (in != NULL)
+    {
+        fclose(in);
+    }
+    free(line);
+    return result != NULL ? result : "";
+}
+
+typedef struct PeersFigure PeersFigure;
+struct PeersFigure
+{
+    double median;
+    double least;
+    double most;
+    uint32_t count;
+};
+
+static PeersFigure peers_figure(double* values, uint32_t count);
+
+static PeersStages peers_stages(const PeersPlan* plan, const PeersLink* link)
+{
+    PeersStages result = { .stages = { { .name = "whole" } }, .stage_count = 1u };
+    char* line = NULL;
+    size_t room = 0u;
+    FILE* in = link->identity[0] != '\0' ? fopen(wfb_text("%s/raw/stages", plan->directory), "r") : NULL;
+    while (in != NULL && getline(&line, &room, in) > 0)
+    {
+        const char* words[4 + BUSTER_PEERS_STAGES] = { NULL };
+        uint32_t count = 0u;
+        const bool complete = strstr(line, " end\n") != NULL;
+        for (char* word = strtok(line, " \n"); word != NULL && count < 4u + BUSTER_PEERS_STAGES; word = strtok(NULL, " \n"))
+        {
+            words[count] = word;
+            count += 1u;
+        }
+        if (complete && count > 5u && strcmp(words[0], link->identity) == 0 && result.rounds < BUSTER_PEERS_STAGE_ROUNDS)
+        {
+            result.stages[0].values[result.rounds] = strtod(words[2], NULL);
+            result.lanes = (uint32_t)strtoul(words[3], NULL, 10);
+            const uint64_t peak = strtoull(words[4], NULL, 10);
+            result.peak_kb = peak > result.peak_kb ? peak : result.peak_kb;
+            for (uint32_t w = 5u; w + 1u < count; w += 1u)
+            {
+                const char* equals = strchr(words[w], '=');
+                const size_t length = equals != NULL ? (size_t)(equals - words[w]) : 0u;
+                uint32_t stage = 1u;
+                while (stage < result.stage_count && (strlen(result.stages[stage].name) != length || memcmp(result.stages[stage].name, words[w], length) != 0))
+                {
+                    stage += 1u;
+                }
+                if (length != 0u && length < sizeof(result.stages[0].name) && stage < BUSTER_PEERS_STAGES)
+                {
+                    memcpy(result.stages[stage].name, words[w], length);
+                    result.stages[stage].values[result.rounds] = strtod(equals + 1, NULL);
+                    result.stage_count = stage + 1u > result.stage_count ? stage + 1u : result.stage_count;
+                }
+            }
+            result.rounds += 1u;
+        }
+    }
+    if (in != NULL)
+    {
+        fclose(in);
+    }
+    free(line);
+    return result;
+}
+
+// One hold of `stages`: the first linker's links on its default lanes with --time, each one's rounds behind each other.
+static int peers_stage_hold(const char* directory)
+{
+    const uint64_t start = wfb_now_ns();
+    setvbuf(stdout, NULL, _IOLBF, 0u);
+    PeersPlan* plan = peers_plan(directory);
+    const uint64_t until = start + plan->stop_ns;
+    cpu_set_t all;
+    sigset_t child_ends;
+    sigemptyset(&child_ends);
+    sigaddset(&child_ends, SIGCHLD);
+    PeersRoom room = { .folder = "", .file = -1 };
+    (void)setrlimit(RLIMIT_CORE, &(struct rlimit){ 1u, 1u });
+    wfs_expect(wfs_shell("mkdir -p '%s/raw'", plan->directory), "making raw/");
+    const bool ready = linker_cpus(&all) && prctl(PR_SET_CHILD_SUBREAPER, 1) == 0 && sigprocmask(SIG_BLOCK, &child_ends, NULL) == 0 && peers_room(plan, &room);
+    if (ready)
+    {
+        peers_prepare(plan);
+    }
+    uint32_t done = 0u;
+    bool failed = false;
+    bool left = false;
+    for (uint32_t i = 0u; ready && !left && !failed && i < plan->link_count; i += 1u)
+    {
+        PeersLink* link = &plan->links[i];
+        bool warm = !link->modes[0] || link->identity[0] != '\0' || peers_hash_inputs(plan, link, until);
+        uint32_t rounds = !link->modes[0] ? BUSTER_PEERS_STAGE_ROUNDS : warm ? peers_stages(plan, link).rounds : 0u;
+        warm = rounds == BUSTER_PEERS_STAGE_ROUNDS || (warm && peers_warm(link->folder, until));
+        const char* log = wfb_text("%s/raw/stages-%s.log", plan->directory, link->name);
+        WfbWords command = peers_command(&plan->peers[0], 0u, room.output);
+        wfb_word(&command, "--time");
+        uint64_t took = 0u;
+        for (; warm && !failed && rounds < BUSTER_PEERS_STAGE_ROUNDS && wfb_now_ns() + took + took / 3u < until; rounds += 1u)
+        {
+            PeersSample sample;
+            unlink(room.output);
+            peers_quiet();
+            const PeersOutcome outcome = peers_link(plan, command.items, link->folder, &room, &all, false, until, log, &sample);
+            const char* line = outcome == PEERS_DONE ? peers_stage_line(log, sample.peak_kb) : "";
+            took = sample.done_ns;
+            failed = outcome == PEERS_FAILED || (outcome == PEERS_DONE && line[0] == '\0');
+            warm = outcome == PEERS_DONE;
+            if (warm && !failed)
+            {
+                peers_append(plan, "stages", wfb_text("%s %s %s", link->identity, link->name, line));
+                printf("peers: %s, %.0f ms with --time\n", link->name, 1e-6 * (double)sample.caller_ns);
+                done += 1u;
+            }
+        }
+        left = !failed && (!warm || rounds < BUSTER_PEERS_STAGE_ROUNDS);
+    }
+    if (room.file >= 0)
+    {
+        (void)wfs_shell("rm -rf '%s'", room.folder);
+        close(room.file);
+    }
+    printf("peers: held %.1f s, %u links with --time\n", 1e-9 * (double)(wfb_now_ns() - start), done);
+    return !ready || failed ? 1 : !left ? BUSTER_PEERS_ALL_DONE : done != 0u ? BUSTER_PEERS_MORE : 1;
+}
+
+static void peers_print_stages(FILE* out, const PeersPlan* plan)
+{
+    bool headed = false;
+    for (uint32_t i = 0u; i < plan->link_count; i += 1u)
+    {
+        const PeersLink* link = &plan->links[i];
+        const PeersStages stages = peers_stages(plan, link);
+        if (stages.rounds != 0u && !headed)
+        {
+            headed = true;
+            fprintf(out, "\n**The stages of %s by its --time, with no output there:** medians in ms, and the most memory in GiB\n\n| Link | Lanes | Peak |", plan->peers[0].name);
+            for (uint32_t s = 0u; s < stages.stage_count; s += 1u)
+            {
+                fprintf(out, " %s |", stages.stages[s].name);
+            }
+            fprintf(out, "\n| --- | ---: | ---: |");
+            for (uint32_t s = 0u; s < stages.stage_count; s += 1u)
+            {
+                fprintf(out, " ---: |");
+            }
+            fprintf(out, "\n");
+        }
+        if (stages.rounds != 0u)
+        {
+            fprintf(out, "| %s | %u | %.2f |", link->name, stages.lanes, (double)stages.peak_kb / 1048576.0);
+            for (uint32_t s = 0u; s < stages.stage_count; s += 1u)
+            {
+                double values[BUSTER_PEERS_STAGE_ROUNDS];
+                memcpy(values, stages.stages[s].values, sizeof(values));
+                fprintf(out, " %.1f |", peers_figure(values, stages.rounds).median);
+            }
+            fprintf(out, "%s\n", stages.rounds < BUSTER_PEERS_STAGE_ROUNDS ? " not finished" : "");
+        }
+    }
+}
+
 // Takes the lock for one hold after another until nothing is left. contain.sh, which lies beside peers.conf, ends every
 // process of a hold before the lock goes, in a control group that the user's systemd gives it.
 static int peers_run(const char* given, const char* self, const char* step)
@@ -1303,15 +1515,6 @@ static int peers_compare(const void* a, const void* b)
     const double right = *(const double*)b;
     return (left > right) - (left < right);
 }
-
-typedef struct PeersFigure PeersFigure;
-struct PeersFigure
-{
-    double median;
-    double least;
-    double most;
-    uint32_t count;
-};
 
 static PeersFigure peers_figure(double* values, uint32_t count)
 {
@@ -1475,6 +1678,7 @@ static void peers_print(FILE* out, const PeersPlan* plan, const PeersTurns* turn
             peers_print_row(out, &row, receipts);
         }
     }
+    peers_print_stages(out, plan);
 }
 
 static int peers_report(const char* directory)
@@ -1502,7 +1706,8 @@ static bool peers_script(const char* work, const char* name, const char* text)
 
 // Holds, each in a process of its own as it changes what its children do, until nothing is left or `most` have run; the last
 // one's status.
-static int peers_test_holds(const char* directory, bool checking, int most)
+// Holds until all is done, but at most `most`: 'h' that time, 'c' that check, or 's' for the stages.
+static int peers_test_holds(const char* directory, char step, int most)
 {
     int result = 1;
     for (int i = 0; i < most && result != BUSTER_PEERS_ALL_DONE; i += 1)
@@ -1514,7 +1719,7 @@ static int peers_test_holds(const char* directory, bool checking, int most)
             const int null = open("/dev/null", O_WRONLY);
             dup2(null, 1);
             dup2(null, 2);
-            _exit(peers_hold(directory, checking));
+            _exit(step == 's' ? peers_stage_hold(directory) : peers_hold(directory, step == 'c'));
         }
         int status = 1;
         result = waitpid(child, &status, 0) == child && WIFEXITED(status) ? WEXITSTATUS(status) : 1;
@@ -1632,7 +1837,7 @@ static int peers_self_test(void)
     bool whole = false;
     bool shown = false;
     bool anew = false;
-    ok = ok && peers_test_holds(first, false, 30) == BUSTER_PEERS_ALL_DONE;
+    ok = ok && peers_test_holds(first, 'h', 30) == BUSTER_PEERS_ALL_DONE;
     if (ok)
     {
         PeersPlan* plan = peers_plan(first);
@@ -1658,7 +1863,7 @@ static int peers_self_test(void)
         char* before = peers_test_report(first);
         shown = strstr(before, "Fastest") == NULL && peers_test_line(before, "| plain |", "not validated, not ranked") && peers_test_line(before, "| fails |", "can't link it") && peers_test_line(before, "| hangs |", "too long for a hold");
         free(before);
-        shown = shown && peers_test_holds(first, true, 30) == BUSTER_PEERS_ALL_DONE;
+        shown = shown && peers_test_holds(first, 'c', 30) == BUSTER_PEERS_ALL_DONE;
         char* after = peers_test_report(first);
         const char* one_over = strstr(after, "**one, one lane on any CPU, over its last output**");
         const char* two = strstr(after, "**two,");
@@ -1707,7 +1912,7 @@ static int peers_self_test(void)
     const char* cut = wfb_text("%s/cut", work);
     bool ended = ok && peers_test_conf(cut, type, wfb_text("limit 2000 60000\\npeer plain %s/plain\\npeer stubborn %s/stubborn\\nlink two f 1 both\\n", work, work));
     const uint64_t begin = wfb_now_ns();
-    ended = ended && peers_test_holds(cut, false, 6) == BUSTER_PEERS_ALL_DONE;
+    ended = ended && peers_test_holds(cut, 'h', 6) == BUSTER_PEERS_ALL_DONE;
     const double took = 1e-9 * (double)(wfb_now_ns() - begin);
     if (ended)
     {
@@ -1716,22 +1921,33 @@ static int peers_self_test(void)
         ended = took < 15.0 && peers_test_line(text, "| stubborn |", "not validated") && over != NULL && peers_test_line(over, "| stubborn |", "too long for a hold") && wfs_shell("! pgrep -f '[/]%s' > /dev/null", work + 1) == 0;
         free(text);
     }
+    // The stages that a linker prints with --time, in the report of a plan whose other links are open.
+    const char* staged = wfb_text("%s/staged", work);
+    bool stages = ok && peers_script(work, "tells", "test \"$4\" = --time && { echo \"ld: 30.5 ms on 2 lanes\"; echo \"  open  1.25 ms objects 9 bytes\"; echo \"  write 20.0 ms layout 3.0 count 2.0\"; } >&2; echo out > \"$3\"") &&
+                  peers_test_conf(staged, type, wfb_text("limit 6000 1500\\npeer tells %s/tells\\npeer plain %s/plain\\nlink one f 1 fresh\\nlink two d 1 fresh\\n", work, work)) &&
+                  peers_test_holds(staged, 's', 3) == BUSTER_PEERS_ALL_DONE;
+    if (stages)
+    {
+        char* text = peers_test_report(staged);
+        stages = strstr(text, "| Link | Lanes | Peak | whole | open | write |") != NULL && peers_test_line(text, "| two | 2 |", "| 30.5 | 1.2 | 20.0 |") && strstr(text, "| one | 2 |") == NULL;
+        free(text);
+    }
     // Another file system than the one that is named, a machine without the memory, and a disk without the room.
     const char* place = wfb_text("%s/place", work);
     const char* rest = wfb_text("limit 4000 2000\\npeer plain %s/plain\\npeer slow %s/slow\\nlink two f 1 fresh\\n", work, work);
-    bool refuses = ok && peers_test_conf(place, other, rest) && peers_test_holds(place, false, 1) == 1 && wfs_shell("test ! -e '%s/raw/turns'", place) == 0;
-    refuses = refuses && peers_test_conf(place, type, wfb_text("memory 1000000\\n%s", rest)) && peers_test_holds(place, false, 6) == BUSTER_PEERS_ALL_DONE && wfs_shell("grep -q ' memory ' '%s/raw/turns'", place) == 0;
+    bool refuses = ok && peers_test_conf(place, other, rest) && peers_test_holds(place, 'h', 1) == 1 && wfs_shell("test ! -e '%s/raw/turns'", place) == 0;
+    refuses = refuses && peers_test_conf(place, type, wfb_text("memory 1000000\\n%s", rest)) && peers_test_holds(place, 'h', 6) == BUSTER_PEERS_ALL_DONE && wfs_shell("grep -q ' memory ' '%s/raw/turns'", place) == 0;
     const char* disk = wfb_corpora_ask("ls /sys/block | grep -v '^loop\\|^ram' | head -n 1");
-    refuses = refuses && (disk[0] == '\0' || (wfs_shell("rm '%s/raw/turns'", place) == 0 && peers_test_conf(place, type, wfb_text("disk %s 40\\n%s", disk, rest)) && peers_test_holds(place, false, 1) == 1 &&
+    refuses = refuses && (disk[0] == '\0' || (wfs_shell("rm '%s/raw/turns'", place) == 0 && peers_test_conf(place, type, wfb_text("disk %s 40\\n%s", disk, rest)) && peers_test_holds(place, 'h', 1) == 1 &&
                                               wfs_shell("test ! -e '%s/raw/turns' && grep -q '^to ' '%s/raw/disk'", place, place) == 0));
     unsetenv("BUSTER_LD_SOCKET");
     const bool winner = peers_test_fastest(6u, false, "a") && peers_test_fastest(6u, true, "nobody: a, b can't be told apart") && peers_test_fastest(5u, false, "too few rounds to say");
     const bool skipped = type[0] == '\0' && work[0] != '\0';
-    const bool passed = skipped || (ok && level && slower && given_up && waits && whole && shown && anew && ended && refuses && winner);
+    const bool passed = skipped || (ok && level && slower && given_up && waits && whole && shown && anew && ended && stages && refuses && winner);
     if (!passed)
     {
-        fprintf(stderr, "wf_bench --self-test FAIL: --linker peers: ran %d, level %d, slower %d, given up %d, waits %d, whole %d, shown %d, anew %d, ended %d in %.1f s, refuses %d, winner %d (%s)\n", (int)ok, (int)level, (int)slower,
-                (int)given_up, (int)waits, (int)whole, (int)shown, (int)anew, (int)ended, took, (int)refuses, (int)winner, work);
+        fprintf(stderr, "wf_bench --self-test FAIL: --linker peers: ran %d, level %d, slower %d, given up %d, waits %d, whole %d, shown %d, anew %d, ended %d in %.1f s, stages %d, refuses %d, winner %d (%s)\n", (int)ok, (int)level, (int)slower,
+                (int)given_up, (int)waits, (int)whole, (int)shown, (int)anew, (int)ended, took, (int)stages, (int)refuses, (int)winner, work);
     }
     else
     {
@@ -1739,7 +1955,7 @@ static int peers_self_test(void)
     }
     printf("wf_bench --self-test: --linker peers %s (two equal linkers read level and a delay shows; one that fails or hangs is given up; a process that is left behind delays the next link; the same command, "
            "folder and environment for all; a line cut short and another identity's don't count; a link that reads from storage is timed again, and given up the third time; only outputs with the bytes that the checker "
-           "passed rank; another executable or input starts over; a hold ends in time with all that it started; another file system, too little memory and a full disk are refused; a winner beats each other one in every "
+           "passed rank; another executable or input starts over; a hold ends in time with all that it started; the stages of --time are in the report; another file system, too little memory and a full disk are refused; a winner beats each other one in every "
            "round)\n",
            passed ? "PASS" : "FAIL");
     return passed ? 0 : 1;
@@ -1757,6 +1973,14 @@ static int peers_main(const char* self, int count, char** arguments)
     {
         result = peers_run(wfs_plain(arguments[1]), self, "check");
     }
+    else if (strcmp(step, "stages") == 0)
+    {
+        result = peers_run(wfs_plain(arguments[1]), self, "stage");
+    }
+    else if (strcmp(step, "stage") == 0)
+    {
+        result = peers_stage_hold(wfs_plain(arguments[1]));
+    }
     else if (strcmp(step, "hold") == 0 || strcmp(step, "check") == 0)
     {
         result = peers_hold(wfs_plain(arguments[1]), strcmp(step, "check") == 0);
@@ -1767,7 +1991,7 @@ static int peers_main(const char* self, int count, char** arguments)
     }
     else
     {
-        fputs("usage: wf_bench --linker peers validate DIR | run DIR | report DIR | check DIR | hold DIR\n", stderr);
+        fputs("usage: wf_bench --linker peers validate DIR | run DIR | stages DIR | report DIR | check DIR | hold DIR | stage DIR\n", stderr);
     }
     return result;
 }

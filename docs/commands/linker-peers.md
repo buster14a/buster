@@ -32,6 +32,7 @@ link tensorflow-debug d 6 fresh
 clang -O2 tools/wavefront/wf_bench.c -o build/wf_bench -lm
 build/wf_bench --linker peers validate DIR   # takes the lock, one hold after another, until every output is checked
 build/wf_bench --linker peers run DIR        # the same, until every turn is timed
+build/wf_bench --linker peers stages DIR     # the first linker's stages, by its --time, five links of each
 build/wf_bench --linker peers report DIR     # the tables: 0 finished, 3 not yet
 ```
 
@@ -45,7 +46,9 @@ build/wf_bench --linker peers report DIR     # the tables: 0 finished, 3 not yet
 - **`disk NAME GIGABYTES`** limits what is written to a disk of `/sys/block` during all holds together, by anyone. A turn
   starts only if both of its outputs and 50 GB more still fit.
 - **`memory GIBIBYTES`** is what the machine has to keep, 4 without it. A link that leaves less is stopped.
-- **`run` and `validate`** go on where they were stopped.
+- **`run`, `validate` and `stages`** go on where they were stopped.
+- **`stages`** links with `--time` on the default lanes, for the links that have the mode `d`. Its times aren't in the other
+  tables, as a report costs a little time itself.
 
 ## Which outputs rank
 
