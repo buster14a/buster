@@ -1038,6 +1038,9 @@ against one lane, both at four places of their code, 170 rounds in each of two h
 | Many small archives, 151 to 172 | 0.962, 0.982 | 0.883, 0.879 | 0.839, 0.868 | 0.871, 0.869 | 0.818, 0.819 | 0.733, 0.742 |
 | Few large ones, 4 to 10 | **1.061, 1.055** | 1.020, 1.012 | 0.978, 1.028 | 0.919, 0.975 | 0.838, 0.875 | 0.709, 0.713 |
 
+The final build, just below its step with 5.14 MB, takes one lane and reads 0.996 and 0.991 (many
+and few archives). Just above, with 5.32 MB, it takes eight and reads 0.865 and 0.930.
+
 Two to four lanes are slower than one on such links under 1.5 ms, so all lanes come at once.
 With steps at 200 and 350 KB, links between the step and 1 MB got 5 to 27% slower.
 
