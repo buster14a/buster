@@ -42,6 +42,8 @@
     X(typedef_object, td; tds[1];)                                                                                   \
     X(atomic, at;)                                                                                                   \
     X(atomic_pointer, *pat, 1; (void)*pat;)                                                                          \
+    X(pointer_atomic, atp;)                                                                                          \
+    X(pointer_atomic_parts, atp, 1; (void)atp; (i, atp); atps->next; (void)(*atps).next; &atp; sizeof atp;)          \
     X(plain, plain; (void)plain; plain, 1; *pplain;)                                                                 \
     X(cast_pointer, *(volatile char*)at4;)                                                                           \
     X(cast_pointer_struct, ((volatile In*)at4)->b;)                                                                  \

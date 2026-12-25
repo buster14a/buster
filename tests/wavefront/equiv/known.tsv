@@ -95,6 +95,7 @@ values/narrow_call_callee	both	nc_kr_arg	differs	an old-style _Bool parameter is
 values/open_array_gnu	both	-	refused	clang refuses GNU C that ours take
 values/open_string	both	-	refused	clang refuses GNU C that ours take
 values/pointee_addr	both	pa_stack_inner_amp	order	p[pa_peek_ptr(&p, 1)]: p is read before or after the call
+values/prototypes	both	truth	differs	C converts the int that arrives to _Bool (6.9.1p10), and clang takes its low bit
 values/scalar_excess	cc	data lbb	differs	too many initializers: our object is larger than its type
 values/scalar_excess	both	data se_garr_elided	differs	too many initializers: our object is larger than its type
 values/scalar_excess	both	data se_gbb	differs	too many initializers: our object is larger than its type
@@ -104,6 +105,8 @@ values/scalar_excess	both	data se_gbbdbl	differs	too many initializers: our obje
 values/stmt_expr_goto	both	sg_assigned	differs	the order of two calls in one expression
 values/transparent_union	both	floats_inlined	differs	clang converts a number to a transparent union's first member, where gcc and ours pass its bits
 values/transparent_union	opt	floats	differs	clang converts a number to a transparent union's first member, where gcc and ours pass its bits
+values/types	both	vectors	differs	a packed structure of 17 bytes has the alignment 1 in clang's IR too, and the checker takes 16 from its size
+values/types	cc	selections	differs	#5754: a store to an _Atomic pointer is a plain one
 values/vector_cast	both	symbol table	differs	clang converts constants to binary128 when it compiles, and our code when it runs
 values/volatile_unused	cc	vu_address	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
 values/volatile_unused	cc	vu_array_name	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile

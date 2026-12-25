@@ -270,6 +270,11 @@ compiler/references
   expects  Known failures are listed by issue. A new one fails, and so does a listed one that passes
   today    wf_gates --fixture references
 
+compiler/target
+  proves   The rules about types follow the target's constants: with Windows x64's they agree with clang for it
+  owner    runner
+  today    wf_gates --fixture target
+
 compiler/tiles
   proves   Every tile size gives the same object
   owner    runner

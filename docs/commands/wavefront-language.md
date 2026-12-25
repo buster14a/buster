@@ -3,39 +3,53 @@
 The types beyond the plain ones, the attributes and pragmas that change an object, and the size limits. Part of
 [the wavefront guide](wavefront.md), which has the tools, the builds and the gates.
 
-## Type extras: qualifiers, `signed char` and `long long` (#5959, #6008)
+## Types: the word, the code and the rows (#6202)
 
-A type word (24 bits) says neither how a type is qualified nor whether `char` was written `signed char` or `long`
-`long long`. `WfTyEx` (`BUSTER_WF_TYEX_*`) does, for `_Generic`, `__typeof__`, `__auto_type` and the few places
-that ask whether an object is `const` or `volatile`.
+[The design](../c-types-and-constants.md#contract-1-types) says what a type is. `c_wavefront_type.c` has the rules, one function
+each, and lists them in its first comment. The typer, the constant evaluators and the lowering ask there, and none compares type
+words to tell whether two types match.
 
-- **Levels:** level 0 is the type itself, level 1 what it points to, and so on, with a bit each for `volatile` and
-  `const` (eight levels) and `restrict` (seven), and one bit for `signed char` or `long long`, which the type word tells
-  apart. An array is on its elements' level, and a pointer to a function on its return type's. So a declarator's `*` and
-  the operator `&` shift the levels up (`wf_tyex_ptr`), `*` and `[]` shift them down (`wf_tyex_deref`), a qualifier's
-  token sets level 0's bit (`wf_tyex_qual`), and two types match when their words and extras are equal
-  (`wf_generic_types_match_cold`).
-- **Where they are:** as a 13-bit code (`WfTyExCode`; `wf_tyex_code` makes it, `wf_tyex_of` and `wf_ident_ex` read it) in
-  `ident_ty_extra` for a name, `WfStructField.bf_meta` for a member and the top of a parameter's identifier word
-  (`wf_param_pack`), and in full in `last_ty_extra` for the type just parsed. A type of up to three pointers is its own
-  code. A deeper qualifier makes the code a number in the engine's `tyex_deep`, whose 1,024 entries stay for the engine's
-  life, as preambles and phrases keep codes; one more fails the compile. A new way to declare something has to set the
-  extras. A local's belong to its scope: `wf_bind_push` takes them with the binding, and `WfUndo.prev_ex` puts the outer
-  name's code back.
-- **Functions** ([#6008](https://github.com/buster14a/buster/issues/6008)): a signature keeps a word for each parameter
-  (`wf_param_word`, in `WfFnSig.param_words` and `fn_sig_ext_words`), its type word with the extras from level 1 on in the
-  type word's array bit, which no adjusted parameter's type has, and the eight bits above it. Those nine bits hold the
-  qualifiers of up to three pointers. For a type with more, or one that points to an array or a function
-  (`BUSTER_WF_PARAM_WORD_FAR`), they are a number in the engine's `tyex_far`, whose 511 entries stay as `tyex_deep`'s do. A
-  parameter's own qualifiers are left out, as they aren't part of the function's type (C17 6.7.6.3p15). Read a
-  parameter's type with `wf_fn_sig_param_type` or `wf_param_word_type`, and compare two parameters by their words. The
-  result's qualifiers are in the extras of the function's name or pointer, without its own (C17 6.7.6.3p5: `const int
-  f(void)` returns `int`; gcc agrees, clang keeps the `const`).
-- **Full tables:** `wf_test_qualified_type_tables` (`buster-wf --test`) fills `tyex_deep`, `tyex_far` and the function types'
-  table, and goes one past each, which has to fail the compile.
-- **Not covered:** redeclarations aren't compared at all ([#5564](https://github.com/buster14a/buster/issues/5564)).
-- **Fixture:** `tests/wavefront/values/type_quals.c` names 286 types from every kind of declaration, call and
-  expression, functions included, against clang, at every tile target.
+- **A `WfType`** is a word (24 bits), which says how a value is held, and a code (15 bits) with what the word leaves out: `const`,
+  `volatile` and `restrict` at each pointer level, and `signed char` or `long long`, which share `char`'s and `long`'s word. A
+  type that those bits can't say, such as an enum's, an `aligned` typedef's, an `_Atomic` pointer's, or one's with a qualifier
+  behind four pointers or behind a pointer to an array or function, has a row in `eng->types`, and its code is the row's number. `[0]`
+  and `[]` have array numbers of their own.
+- **Where they are:** in `ident_ty_extra` for a name, `WfStructField.bf_meta` for a member and the top of a parameter's identifier
+  word (`wf_param_pack`), and in `last_type_code` for the type just parsed. `wf_ident_code` reads a name's. A new way to declare
+  something has to set the code. A local's belongs to its scope: `wf_bind_push` takes it with the binding, and `WfUndo.prev_ex` puts
+  the outer name's back.
+- **Functions:** a signature keeps a word for each parameter (`wf_param_word`, in `WfFnSig.param_words` and `fn_sig_ext_words`), its
+  type word with the code in bits that no adjusted parameter's type has, or its row's number. A parameter's own qualifiers are left
+  out (C17 6.7.6.3p15). Read a parameter's type with `wf_fn_sig_param_type` or `wf_param_word_type`. The result's qualifiers are in
+  the code of the function's name or pointer, without its own (p5: `const int f(void)` returns `int`; gcc agrees, clang keeps the
+  `const`). `int f()` has the signature number `BUSTER_WF_FUNC_OPEN_SIG`, or is variadic without parameters.
+- **Enums before their bodies** (#6225): `enum E;` and a pointer to `enum E` are GNU C. Until the body, the word has a struct number
+  marked `BUSTER_WF_STRUCT_IS_ENUM`, and everything that needs a complete type refuses it. `wf_ty_fresh` gives the integer word from
+  then on. A new way to read a type out of a name, a member or a signature has to call it.
+- **Deeper pointers** (#6077): a word counts seven pointer levels, or four to a function. For one more it points to a struct
+  number marked `BUSTER_WF_STRUCT_IS_POINTER`, which stands for the pointer behind it, and `wf_ty_fresh` gives that one's word. So
+  take a pointer's word from `wf_ty_pointer_to` wherever the target can be a pointer: `wf_ty_ptr` has no number to give.
+- **A row belongs to its unit** or to the preamble that the unit shares, and 16,383 are the most. `buster-wf --test`
+  (`wf_test_deep_rows`) fills the table and goes one past, which has to fail the compile. So does the function types' table
+  (`wf_test_qualified_type_tables`).
+- **Another target's constants** are in `c_wavefront_target.h`. The `target` suite builds `buster-wf-cc` with Windows x64's and has
+  it agree with clang on the static assertions of `diag/windows_types.c`.
+- **Second declarations:** an object has the composite of both types from there on (`wf_declare_again_cold`). While functions are held
+  back, `eng->types->redeclared` keeps what it was, and a body that is read late has the type of its own place: at `-O0` by
+  `wf_names_at_cold` and, for one that is expanded in its caller, `wf_ai_names_at`; in `buster-wf-opt` by its log of names.
+  A function has the prototype that any of its declarations gives (`wf_fn_has_prototype_cold`): `f()` behind `f(long)`, an old-style
+  definition too, takes nothing back, and a later prototype completes it. A block's prototype holds in the block. An old-style
+  definition reads what its prototype passes (`wf_fn_passes_as_cold`), which in GNU C can be a `float` or a `char`.
+- **Not covered:** incompatible second declarations aren't refused ([#5564](https://github.com/buster14a/buster/issues/5564)). A
+  qualifier behind the seventeenth star in a row or a later one is.
+  A function that nothing declares before a block does keeps the block's declaration for the rest of the file. In C its scope ends
+  with the block (C17 6.2.1p4), so a later call without a declaration has to be refused, and a later `f()` has no prototype
+  (`names/names.txt`, `block_*`; step T4).
+  At `-O0` an inline function that is held back knows a prototype behind it, which `_Generic` can show (step T4 of
+  [#6202](https://github.com/buster14a/buster/issues/6202)).
+- **Fixtures:** `tests/wavefront/values/type_quals.c` names 286 types from every kind of declaration, call and expression, functions
+  included; `types.c` computes 186 values with types that have rows, and `deep_pointers.c` reads through up to twelve levels; both against clang, at every tile target. The preamble
+  suite's `rows`, `bodies`, `neighbours`, `siblings` and `links` hold the tables' life, and `wf_sema` the rules.
 
 ## Complex types (#5562)
 
