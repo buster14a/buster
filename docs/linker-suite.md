@@ -3,8 +3,10 @@
 This is a design. [#6363](https://github.com/buster14a/buster/issues/6363) tracks it, as part of
 [#5841](https://github.com/buster14a/buster/issues/5841).
 
-**Status.** Nothing of it is built yet. The owner starts the steps under [Later steps](#later-steps); the ones under
-[First steps](#first-steps) are under way.
+**Status, December 25, 2026.** The design is complete. The owner decided to land what is written of the
+[first steps](#first-steps): the inputs are in `main`, and so are the checks, the small options and the refusal of compact
+relocations once their pull requests land. [Comparing with other linkers](#compare-with-other-linkers) stays open, and he starts
+the [later steps](#later-steps). [The tracker](https://github.com/buster14a/buster/issues/6363) has the state of each.
 
 **What is measured and what is planned.** The suite's sizes and link times are its author's
 ([paper](https://arxiv.org/abs/2608.23228), [README](https://github.com/rui314/mold#benchmark)), on a Threadripper
@@ -156,9 +158,11 @@ A link is *validated* when all of that passes.
   one look after a fixed number of rounds. Each hold's median is reported too, so that a hold that differs shows. Six
   rounds rank linkers that differ by far more than 1%; a row whose interval includes 1 has no winner. Debug links on one
   lane get three rounds and only an output that isn't there before, shown as a range.
-- **The 1% gate** takes the release links in a committed list, if 24 links fit in 60 s. Their rounds add up over several
-  holds, and the rule for deciding after each hold is #6322's. A row that can't be decided stays undecided, which is no
-  pass, and a listed link that fails fails the gate.
+- **The 1% gate** takes the release links in a committed list. A link gets in if its smallest batch fits in a hold: 34 links
+  with hashing and reading the inputs, the pauses and both output checks, measured as a whole. Their rounds add up over several
+  holds, and a row decides from 20 rounds in at least two holds on. That isn't #6322's rule for stopping, so it is
+  qualified by itself first, with two equal builds and planted delays, every look at a row counted. Until then these rows decide
+  nothing. A row that is open after 80 rounds stays undecided, which is no pass, and a listed link that fails fails the gate.
 - **The baseline** is the first such comparison, with `--time`'s stages and peak memory for every link that works.
 
 ## Later steps

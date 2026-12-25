@@ -537,6 +537,11 @@ tools/fetch-suite
   owner    runner
   today    9700x.yml glue fixture: fetch-suite
 
+tools/sandbox
+  proves   A program in the sandbox reaches no network, no file it wasn't given and no privilege, and ends with its limits
+  owner    runner
+  today    9700x.yml glue fixture: sandbox
+
 tools/source-checks
   proves   The style and one-return checks fail promptly without input and find what they should
   owner    runner

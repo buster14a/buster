@@ -22,16 +22,26 @@ typedef enum ForeignCorpusField
     FOREIGN_CORPUS_FIELD_ADDRESS,
     FOREIGN_CORPUS_FIELD_SLOT,
     FOREIGN_CORPUS_FIELD_REWRITTEN,
+    // In debug sections (foreign_corpus_debug_test.c): addresses, offsets into other debug sections, and into strings.
+    FOREIGN_CORPUS_FIELD_DEBUG_ADDRESS,
+    FOREIGN_CORPUS_FIELD_DEBUG_PLACE,
+    FOREIGN_CORPUS_FIELD_DEBUG_STRING,
     FOREIGN_CORPUS_FIELDS,
     FOREIGN_CORPUS_FIELD_THREAD = FOREIGN_CORPUS_FIELDS,
     FOREIGN_CORPUS_FIELD_PLACELESS,
     FOREIGN_CORPUS_FIELD_NAME,
     FOREIGN_CORPUS_FIELD_OTHER,
+    FOREIGN_CORPUS_FIELD_DEBUG_SKIPPED,
     FOREIGN_CORPUS_FIELD_KINDS,
 } ForeignCorpusField;
 
 static const char* const foreign_corpus_field_names[FOREIGN_CORPUS_FIELD_KINDS] = {
-    "direct", "64-bit addresses", "GOT slots", "GOT loads and calls rewritten", "thread-local", "to sections without a sure place", "to names without one sure definition", "others",
+    "direct", "64-bit addresses", "GOT slots", "GOT loads and calls rewritten", "debug addresses", "debug offsets", "debug strings", "thread-local", "to sections without a sure place", "to names without one sure definition", "others", "debug fields",
+};
+
+enum
+{
+    FOREIGN_CORPUS_SKIPPED = 64,
 };
 
 typedef struct ForeignCorpusCoverage ForeignCorpusCoverage;
@@ -44,8 +54,14 @@ struct ForeignCorpusCoverage
     uint64_t fields;
     uint64_t kinds[FOREIGN_CORPUS_FIELD_KINDS];
     uint64_t wrong;
+    uint64_t debug_parts;
+    uint64_t debug_fields;
     // Where the file has the value of the first field checked of each kind, for the planted faults, 0 for none.
     uint64_t first[FOREIGN_CORPUS_FIELDS];
+    // Where the file has the first fields of each skipped kind, whose faults the programs themselves have to notice.
+    uint64_t skipped[FOREIGN_CORPUS_FIELD_KINDS][FOREIGN_CORPUS_SKIPPED];
+    // Where the file has the first line table that stands alone, of an object without a .debug_info, 0 for none.
+    uint64_t table;
 };
 
 // A dynamic relocation of an output, by the place that it writes: its type and symbol, its addend, and where the file has
@@ -398,8 +414,10 @@ static ForeignCorpusField foreign_corpus_check_field(const ForeignCorpusOutput* 
     return result;
 }
 
+#include <buster/compiler/foreign_corpus_debug_test.c>
+
 // Checks the sections of one loaded file against the output.
-static void foreign_corpus_check_object(const ForeignCorpusOutput* output, String8 file, const char* path, ForeignCorpusCoverage* coverage, bool quiet, Arena* arena)
+static void foreign_corpus_check_object(const ForeignCorpusOutput* output, ForeignCorpusDebug* debug, String8 file, const char* path, ForeignCorpusCoverage* coverage, bool quiet, Arena* arena)
 {
     const uint64_t mark = arena->length;
     const ForeignCorpusObject object = foreign_corpus_object(file);
@@ -507,6 +525,10 @@ static void foreign_corpus_check_object(const ForeignCorpusOutput* output, Strin
                     bool right = true;
                     uint64_t at = 0;
                     const ForeignCorpusField kind = foreign_corpus_check_field(output, &field, &right, &at);
+                    if (kind >= FOREIGN_CORPUS_FIELDS && coverage->kinds[kind] < FOREIGN_CORPUS_SKIPPED)
+                    {
+                        coverage->skipped[kind][coverage->kinds[kind]] = (uint64_t)((const char*)actual + offset - image->file.pointer);
+                    }
                     coverage->kinds[kind] += 1;
                     if (kind < FOREIGN_CORPUS_FIELDS && coverage->first[kind] == 0)
                     {
@@ -539,6 +561,15 @@ static void foreign_corpus_check_object(const ForeignCorpusOutput* output, Strin
         }
         arena_pop_to(arena, copy_mark);
     }
+    bool live = false;
+    for (uint64_t s = 1; ready && !live && s < object.section_count; s += 1)
+    {
+        live = bases[s] != 0;
+    }
+    if (ready)
+    {
+        foreign_corpus_check_debug(image, debug, &object, path, live, targets, coverage, quiet, arena);
+    }
     arena_pop_to(arena, mark);
 }
 
@@ -546,6 +577,7 @@ typedef struct ForeignCorpusContentsPass ForeignCorpusContentsPass;
 struct ForeignCorpusContentsPass
 {
     const ForeignCorpusOutput* output;
+    ForeignCorpusDebug* debug;
     ForeignCorpusCoverage* coverage;
     bool quiet;
     Arena* arena;
@@ -554,7 +586,7 @@ struct ForeignCorpusContentsPass
 static void foreign_corpus_contents_file(void* context, String8 file, const char* path)
 {
     const ForeignCorpusContentsPass* pass = context;
-    foreign_corpus_check_object(pass->output, file, path, pass->coverage, pass->quiet, pass->arena);
+    foreign_corpus_check_object(pass->output, pass->debug, file, path, pass->coverage, pass->quiet, pass->arena);
 }
 
 // Checks an output against the files in `loaded` (foreign_corpus_loaded). The fields that are wrong are counted, and the
@@ -567,10 +599,12 @@ static ForeignCorpusCoverage foreign_corpus_contents(const DynamicTestImage* ima
     output.wraps = loaded->wraps;
     output.wrap_count = loaded->wrap_count;
     output.wraps_defined = loaded->wraps_defined;
-    ForeignCorpusContentsPass pass = { .output = &output, .coverage = &result, .quiet = quiet, .arena = arena };
+    ForeignCorpusDebug debug = output.ready ? foreign_corpus_debug(image) : (ForeignCorpusDebug){ 0 };
+    ForeignCorpusContentsPass pass = { .output = &output, .debug = &debug, .coverage = &result, .quiet = quiet, .arena = arena };
     if (output.ready)
     {
         foreign_corpus_each_file(loaded, foreign_corpus_contents_file, &pass);
+        foreign_corpus_check_debug_rest(&debug, &result, quiet);
     }
     arena_pop_to(arena, mark);
     return result;
@@ -581,10 +615,15 @@ static void foreign_corpus_print_coverage(const ForeignCorpusCoverage* coverage,
     uint64_t checked = 0;
     for (uint32_t k = 0; k < FOREIGN_CORPUS_FIELDS; k += 1)
     {
-        checked += coverage->kinds[k];
+        const bool loaded = k != FOREIGN_CORPUS_FIELD_DEBUG_ADDRESS && k != FOREIGN_CORPUS_FIELD_DEBUG_PLACE && k != FOREIGN_CORPUS_FIELD_DEBUG_STRING;
+        checked += loaded ? coverage->kinds[k] : 0;
     }
     printf("    %s's contents: %" PRIu64 " of %" PRIu64 " sections and %" PRIu64 " of %" PRIu64 " fields checked, %" PRIu64 " wrong (", linker, coverage->checked_sections,
            coverage->sections, checked, coverage->fields, coverage->wrong);
+    if (coverage->debug_parts != 0)
+    {
+        printf("%" PRIu64 " debug sections with %" PRIu64 " fields, ", coverage->debug_parts, coverage->debug_fields);
+    }
     for (uint32_t k = 0; k < FOREIGN_CORPUS_FIELD_KINDS; k += 1)
     {
         printf("%s%s%s %" PRIu64, k == 0 ? "" : ", ", k == FOREIGN_CORPUS_FIELDS ? "skipped: " : "", foreign_corpus_field_names[k], coverage->kinds[k]);
@@ -633,4 +672,16 @@ static void foreign_corpus_planted_contents(ForeignCorpus* corpus, String8 file,
         foreign_test_expect(&corpus->tally, copy != 0 ? wrong != 0 : (needed >> kind & 1) == 0, "the contents check sees a field that reaches something else", what);
         arena_pop_to(arena, mark);
     }
+    // And another version in a line table that stands alone: nothing else in the file refers to that.
+    const uint64_t mark = arena->length;
+    char* copy = coverage->table != 0 ? arena_push(arena, file.length, 64) : 0;
+    if (copy != 0)
+    {
+        memcpy(copy, file.pointer, file.length);
+        copy[coverage->table + 4] ^= 1;
+        const DynamicTestImage changed = foreign_corpus_image((String8){ .pointer = copy, .length = file.length });
+        foreign_test_expect(&corpus->tally, foreign_corpus_contents(&changed, loaded, true, arena).wrong != 0, "the contents check sees a changed line table of a file of data alone", detail);
+        corpus->tables += 1;
+    }
+    arena_pop_to(arena, mark);
 }
