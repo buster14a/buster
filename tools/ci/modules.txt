@@ -177,16 +177,16 @@ hooks compiler     opt_state cxx_state optimizer cxx
 # The compiler's definitions that stand in another module's file today. A line goes when they have moved.
 # What stands in the shared header today and belongs to one module. What WfEngine holds by value has to stay in front of it, with
 # fields that belong to their owner.
-moves type         src/buster/compiler/c_wavefront_base.h wf_ty_* BUSTER_WF_TY_* BUSTER_WF_TYEX_* wf_tyex_* WfType wf_type_* WfRank BUSTER_WF_RANK_MARKED wf_param_* \
-                   BUSTER_WF_PARAM_* wf_count_* BUSTER_WF_FN_TYPE_MARK BUSTER_WF_VLA_UNKNOWN BUSTER_WF_FN_VM_LIST_SHIFT WfStructField WfLazyStruct \
-                   BUSTER_WF_STRUCT_* BUSTER_WF_FIELD_EX_SHIFT BUSTER_WF_SIG_* BUSTER_WF_FN_SIG_EXT_CAP \
+moves type         src/buster/compiler/c_wavefront_base.h wf_ty_* BUSTER_WF_TY_* wf_type_* WfRank BUSTER_WF_RANK_MARKED BUSTER_WF_LONG_IS_MARKED \
+                   BUSTER_WF_LAST_PLAIN_KW wf_param_* BUSTER_WF_PARAM_* wf_count_* BUSTER_WF_COUNT_NONE BUSTER_WF_FN_TYPE_MARK BUSTER_WF_VLA_UNKNOWN \
+                   BUSTER_WF_FN_VM_LIST_SHIFT WfStructField WfLazyStruct BUSTER_WF_STRUCT_* BUSTER_WF_SIG_* BUSTER_WF_FN_SIG_EXT_CAP \
                    wf_fn_sig_* WfMemberCache WfMemberSet BUSTER_WF_MEMB_SHIFT BUSTER_WF_MEMB_SETS BUSTER_WF_MEMB_MASK wf_checked_size \
-                   wf_array_dim BUSTER_WF_IDENT_TY_MASK BUSTER_WF_OBJ_LIMIT wf_pre_undo_fn_sig_cold wf_pre_undo_struct_cold wf_pre_undo_memb_cold
+                   wf_array_dim BUSTER_WF_OBJ_LIMIT wf_pre_undo_fn_sig_cold wf_pre_undo_struct_cold wf_pre_undo_memb_cold
 moves numeral      src/buster/compiler/c_wavefront_base.h wf_f64_literal_* WfFloatLitKind BUSTER_WF_MAX_I64_POOL BUSTER_WF_MAX_F64_POOL
 moves scan         src/buster/compiler/c_wavefront_base.h wf_lit_src_* wf_source_bom_len wf_tok_is_stray wf_is_control_stray wf_stray_reason
 moves intern       src/buster/compiler/c_wavefront_base.h WfSymKind wf_bind_sym WfT1* BUSTER_WF_T1* WfL2Set BUSTER_WF_L2_* \
-                   BUSTER_WF_KW_COUNT BUSTER_WF_*_KW_ID BUSTER_WF_IDENT_VIS_SHIFT BUSTER_WF_IDENT_WEAK_BIT BUSTER_WF_IDENT_SRC_BIT wf_ident_* wf_tag_* \
-                   BUSTER_WF_TAG_* wf_set_ty_extra wf_note_ident_vis wf_pp_mac_fast_id_clear_slot wf_set_bind* wf_update_bind_quiet wf_set_ident_sym_idx wf_set_asm_off \
+                   BUSTER_WF_KW_COUNT BUSTER_WF_*_KW_ID BUSTER_WF_IDENT_SRC_BIT BUSTER_WF_IDENT_LINK_BIT BUSTER_WF_LINK_LOG_* wf_ident_* wf_tag_* \
+                   BUSTER_WF_TAG_* wf_set_ty_extra wf_declare_ty_extra wf_note_ident_vis wf_note_ident_link wf_link_log_apply_cold wf_pp_mac_fast_id_clear_slot wf_set_bind* wf_update_bind_quiet wf_set_ident_sym_idx wf_set_asm_off \
                    wf_set_fn_proto_idx wf_set_tag_struct_id wf_set_ty_extra_full wf_pre_undo_sym_cold wf_pre_undo_tag_cold wf_pre_undo_bind_cold \
                    wf_pre_undo_proto_cold wf_pre_undo_ty_extra_cold wf_pre_undo_asm_cold wf_fail_ident_cold
 moves object       src/buster/compiler/c_wavefront_base.h WfObjReloc BUSTER_WF_SYM_* wf_sym_* BUSTER_WF_ALIAS_* BUSTER_WF_INIT_PRIO_NONE \
@@ -203,10 +203,10 @@ moves pp           src/buster/compiler/c_wavefront_base.h wf_hdr_* wf_ino_hash w
                    WfBatchParsedMac WfBatchTmpl WfBaked*
 moves lex          src/buster/compiler/c_wavefront_base.h WfRawBytes
 moves lower        src/buster/compiler/c_wavefront_base.h wf_note_noreturn wf_val_* BUSTER_WF_VAL_* wf_bind_local_* wf_bind_f* wf_bind_is_* wf_bind_sym_kind \
-                   wf_bind_enum_* BUSTER_WF_FUNC_* wf_ctrl_* BUSTER_WF_CTRL_* WfStmtExprScope WfOffsetofIndex \
-                   BUSTER_WF_OFFSETOF_INDEXES BUSTER_WF_GOTO_LABEL_PLACED WfSwitchCase BUSTER_WF_LINK_* BUSTER_WF_ATTR_VIS_DEFAULT WfInitNote \
+                   wf_bind_enum_* wf_bind_retyped BUSTER_WF_FUNC_* wf_ctrl_* BUSTER_WF_CTRL_* WfStmtExprScope WfOffsetofIndex \
+                   BUSTER_WF_OFFSETOF_INDEXES BUSTER_WF_GOTO_LABEL_PLACED WfSwitchCase BUSTER_WF_ATTR_VIS_DEFAULT WfInitNote \
                    WfInitNotes BUSTER_WF_INIT_NOTE_BLOCK WfGlobalLit WfGInit* BUSTER_WF_GINIT_MAX_LEVELS WfFnJob WfLazyProto \
-                   BUSTER_WF_INL_* WfDeferredInline wf_decl_vis wf_reset_decl_link_attrs wf_frame_sub wf_ident_ex wf_tok_is_atomic_kw BUSTER_WF_PROLOG_TRIM_MAX_MOPS BUSTER_WF_REALIGN_BYTES_MAX \
+                   BUSTER_WF_INL_* WfDeferredInline wf_decl_vis wf_reset_decl_link_attrs wf_frame_sub wf_tok_is_atomic_kw BUSTER_WF_PROLOG_TRIM_MAX_MOPS BUSTER_WF_REALIGN_BYTES_MAX \
                    BUSTER_WF_STACK_* BUSTER_WF_MAX_ENUM_POOL BUSTER_WF_MAX_QFN*
 moves unit         src/buster/compiler/c_wavefront_base.h BUSTER_WF_INIT_ALREADY_ZERO BUSTER_WF_INIT_SMALL_UNIT BUSTER_WF_INIT_MEDIUM_UNIT \
                    BUSTER_WF_INIT_LARGE_* BUSTER_WF_INIT_UNITY BUSTER_WF_INIT_DIRECT_ELF BUSTER_WF_INIT_BATCH BUSTER_WF_INIT_DENSE_TILE \
@@ -216,8 +216,8 @@ moves preamble     src/buster/compiler/c_wavefront_base.h WfPreRec BUSTER_WF_BAT
                    BUSTER_WF_PRE_MAX_HOIST wf_pre_pool_active
 moves trace        src/buster/compiler/c_wavefront_base.h WfRecFileHeader WfRecSym WfRecStruct WfRecField WfRecFunc WfRecTok WfRecEvent WfCfgEv WfCfgEvKind \
                    BUSTER_WF_REC_*
-# Sizes in WfEngine, though patterns above fit them.
-moves engine       src/buster/compiler/c_wavefront_base.h BUSTER_WF_TYEX_DEEP_CAP BUSTER_WF_TYEX_FAR_CAP BUSTER_WF_SIG_INLINE_PARAMS \
+# What WfEngine holds by value, and sizes in it, though patterns above fit them.
+moves engine       src/buster/compiler/c_wavefront_base.h WfType BUSTER_WF_LINK_LOG_CAP BUSTER_WF_SIG_INLINE_PARAMS \
                    BUSTER_WF_SIG_PLAN_MAX_PARAMS BUSTER_WF_CTRL_STEP_BITS
 
 moves numeral      src/buster/compiler/c_wavefront_lex.c wf_parse_int_* wf_parse_short_double wf_parse_float_* wf_imaginary_suffix wf_pp_number_is_imaginary \
@@ -233,8 +233,13 @@ moves scan         src/buster/compiler/c_wavefront_lex.c wf_char3_mid_lut wf_iot
                    BUSTER_WF_SKIP_LINE_AT BUSTER_WF_DEF_* BUSTER_WF_SPL_* BUSTER_WF_CHAR_*
 moves type         src/buster/compiler/c_wavefront_constant.c wf_type_*
 moves number       src/buster/compiler/c_wavefront_constant.c wf_real_*
-moves type         src/buster/compiler/c_wavefront_lower.c wf_type_pointee_size
-moves type         src/buster/compiler/c_wavefront_c17_cold.c wf_ty_deref_ext wf_ty_fnptr_desc_get
+moves type         src/buster/compiler/c_wavefront_lower.c wf_type_pointee_size wf_type_pointee_size_rare wf_type_byte_size wf_type_align \
+                   wf_atomic_adjust_type_cold wf_new_struct_sid wf_check_object_type_cold wf_ty_is_incomplete
+moves engine       src/buster/compiler/c_wavefront_lower.c wf_checks_on
+moves type         src/buster/compiler/c_wavefront_c17_cold.c wf_ty_deref_ext wf_ty_fnptr_desc_get wf_ty_fnptr_from_params_cold wf_array_word_cold wf_fnptr_* \
+                   wf_fn_sig_same wf_ty_is_vla
+# An enum's body gives its names and prototypes their type and lets go of queued functions, which only lower has.
+moves lower        src/buster/compiler/c_wavefront_type.c wf_enum_complete_cold wf_enum_refresh_names_cold
 moves scan         src/buster/compiler/c_wavefront_lower.c wf_ucn_hex wf_utf8_put wf_esc_* wf_unescape_ucn_narrow_cold wf_unescape_str_cold \
                    wf_unescape_wide_cold BUSTER_WF_ESC_RANGE_*
 moves intern       src/buster/compiler/c_wavefront_lex.c wf_parse_int_slow_ext
@@ -312,11 +317,11 @@ owner lower        WfEngine.expr_* WfEngine.call_leaf_* WfEngine.addr_taken_ids 
                    WfEngine.def_param_* WfEngine.qfn* WfEngine.push_bytes WfEngine.local_scope_depth WfEngine.stmt_expr WfEngine.carry_*
 owner lower        WfEngine.goto_* WfEngine.switch_* WfEngine.ctrl WfEngine.ctrl_* WfEngine.undo WfEngine.undo_count WfEngine.tag_undo* \
                    WfEngine.cleanup* WfEngine.vm_* WfEngine.sizeof_vla
-owner lower        WfEngine.decl_* WfEngine.spec_td_align WfEngine.emitting_deferred WfEngine.keep_fn_* WfEngine.unity_checked \
+owner lower        WfEngine.decl_* WfEngine.emitting_deferred WfEngine.keep_fn_* WfEngine.unity_checked \
                    WfEngine.has_asm_renames WfEngine.pragma_pack* WfEngine.pragma_visibility* WfEngine.attr_memo* WfEngine.tail_memos \
                    WfEngine.phrase_memos
 owner type         WfEngine.structs WfEngine.struct_* WfEngine.members WfEngine.member_l1* WfEngine.memb_dirty* WfEngine.arr_* WfEngine.fn_sig* \
-                   WfEngine.last_ty_extra WfEngine.tyex_* WfEngine.vec_type_* WfEngine.va_list_type WfEngine.lazy_structs
+                   WfEngine.vec_type_* WfEngine.va_list_type WfEngine.lazy_structs
 owner lower        WfEngine.enum_const_*
 owner lower        WfEngine.stream_init* WfEngine.ginit* WfEngine.init_rep* WfEngine.init_note* WfEngine.init_whole_* WfEngine.init_self_* \
                    WfEngine.inl_* WfEngine.always_inline* WfEngine.lazy_proto* WfEngine.lazy_tok_* WfEngine.lazy_tile_used \
@@ -394,6 +399,8 @@ hook   unit       opt        function   wf_opt_finish_unit_cold buster-wf-opt wf
 because the optimizer defines macros of its own, and a pragma STDC goes into the captured tokens
 hook   pp         capture    function   wf_opt_pragma_stdc_code_cold buster-wf-opt wf_opt_b1_test
 hook   pp         capture    function   wf_opt_seed_predefs_cold buster-wf-opt wf_opt_b1_test
+because the optimizer reads a function after what follows it, and a structure whose body comes there isn't complete in it
+hook   type       capture    inline     wf_opt_struct_is_late buster-wf-opt wf_opt_b1_test
 because a name can get another meaning after a function that uses it has been captured
 hook   intern     capture    inline     wf_opt_bind_changes buster-wf-opt wf_opt_b1_test
 hook   intern     capture    inline     wf_opt_name_changes buster-wf-opt wf_opt_b1_test
