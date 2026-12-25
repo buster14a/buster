@@ -135,7 +135,7 @@ and the rest.
 for both, `wf_infer_expr_type_cold`. B1's shortcuts beside it (`wf_b1d_expr_type_sizeof`) go.
 
 **The limits on code size stay.** `-O0`'s hot sections don't grow ([slices](#slices)). `.text.wf_opt_b1` stays within
-24 KiB and without `vzeroupper`, as [#5601](https://github.com/buster14a/buster/issues/5601) asks. It has 22.0 KiB
+24 KiB and without `vzeroupper`, as [#5601](https://github.com/buster14a/buster/issues/5601) asks. It has 22.8 KiB
 with the first group of operations, which took 1.8 KiB off it. The messages of its checks are in cold code. Hot lines
 cost time even when they save instructions: the lowerer of [#5822](https://github.com/buster14a/buster/issues/5822)
 needed 163 hot cache lines where `wf_eval_expr` needs 75, and took 3.6% more cycles with 5% fewer instructions.
