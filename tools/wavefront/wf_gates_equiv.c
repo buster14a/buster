@@ -4,8 +4,7 @@
 // input what clang -O0's does, but for what tests/wavefront/equiv/known.tsv lists. The units are the objcheck gate's but for
 // two of the RAD Debugger's programs. That file also says how many functions of each group must be proved, so that the
 // checker can't become weaker unnoticed. The same goes for the two versions of each vector kernel in kernels.c, whose list is kernels.tsv, with every
-// verdict. And layer.tsv has each operation of the vector layer in host_isa.h (#6270), with what must be proved of it, or says that the layer is
-// pending.
+// verdict. And layer.tsv has each operation of the vector layer in host_isa.h (#6270), with what must be proved of it.
 
 // ---------------------------------------------------------------------------
 // Gate 14: the machine code (#6249)

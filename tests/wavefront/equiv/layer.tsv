@@ -6,10 +6,7 @@
 #   chosen masks        a loop over 64 bits, or over 32 with a store, has too many paths for all masks at once. Proved for any half beside an empty
 #                       or a full other half, and for masks that repeat 16 bits. A mistake that needs both halves partly set isn't found
 #   no defined result   there is nothing to prove
-#
-# Host 1 (#6270) brings the layer. Until it is on `main`, the line `pending` lets the gate pass without it. In the first revision that has both, the
-# gate fails until that line is deleted. Then a header without the layer fails.
-pending	#6407
+_cvtu32_mask8	every input	-
 _cvtu32_mask32	every input	-
 _cvtmask32_u32	every input	-
 _cvtu64_mask64	every input	-
@@ -75,6 +72,7 @@ _mm512_andnot_si512	every input	-
 _mm512_or_si512	every input	-
 _mm512_mask_or_epi32	every input	-
 _mm512_mask_or_epi64	every input	-
+_mm512_maskz_or_epi64	every input	-
 _mm512_xor_si512	every input	-
 _mm512_ternarylogic_epi32	every input	0-255
 _mm512_ternarylogic_epi64	every input	0-255
@@ -200,6 +198,8 @@ _mm512_cmpneq_epi64_mask	every input	-
 _mm512_mask_cmpneq_epi64_mask	every input	-
 _mm512_cmpneq_epu64_mask	every input	-
 _mm512_mask_cmple_epi64_mask	every input	-
+_mm512_cmpge_epu64_mask	every input	-
+_mm512_mask_cmplt_epu64_mask	every input	-
 _mm512_test_epi8_mask	every input	-
 _mm512_mask_test_epi8_mask	every input	-
 _mm512_testn_epi8_mask	every input	-

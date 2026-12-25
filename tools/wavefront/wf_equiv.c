@@ -27,8 +27,7 @@
 //                                proved. A unit with lines of the class `proved` or `proved to 3 turns` needs one for each function,
 //                                and any other verdict fails.
 //                                For `layer`: the name of an operation, `every input`, `chosen masks` or `no defined result`, and the
-//                                immediates as 0-255 or 1,2,4,8, or - if it takes none. A line `pending`, a tab and an issue says
-//                                that the header has no layer yet, and fails once it does
+//                                immediates as 0-255 or 1,2,4,8, or - if it takes none
 //   --function N                 this function alone, with the machine code of both sides
 //   --jobs N                     processes (all processors)
 //   --steps N                    the most that one function may take (6000000). They are counted, so a verdict is the same on
@@ -1828,8 +1827,7 @@ static void eq_add_unit(EqUnit** units, uint32_t* count, const char* name, size_
     *count += 1u;
 }
 
-// Proves the vector layer in U's header, and compares what is proved with the list of --known. While that has a line `pending`, the header may
-// be without a layer, and with one it fails: so the first revision that has both compares everything. Returns the program's result.
+// Proves the vector layer in U's header, and compares what is proved with the list of --known. Returns the program's result.
 static int eq_run_layer(EqOptions* opt, EqUnit* u)
 {
     static EqLayer layer;
@@ -1848,20 +1846,10 @@ static int eq_run_layer(EqOptions* opt, EqUnit* u)
     {
         fprintf(stderr, "wf_equiv: can't read the header or the list, or write %s\n", u->source);
     }
-    else if (state == EQ_LAYER_NONE && listed && list.pending)
-    {
-        printf("vector layer: %s has none yet, and %s says that it is pending. Nothing is compared\n", header, list.path);
-        rc = 0;
-    }
     else if (state == EQ_LAYER_NONE)
     {
         printf("vector layer: %s has none%s%s\n", header, listed ? ", but its operations are in " : "", listed ? list.path : "");
         rc = listed ? 1 : 2;
-    }
-    else if (state == EQ_LAYER_THERE && list.pending)
-    {
-        printf("vector layer: %s has one now. Delete the line `pending` from %s, so that every operation is compared from this revision on\n", header, list.path);
-        rc = 1;
     }
     else if (state == EQ_LAYER_THERE)
     {

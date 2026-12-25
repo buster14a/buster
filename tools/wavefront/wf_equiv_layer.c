@@ -98,7 +98,6 @@ struct EqLayer
     char path[PATH_MAX];
     EqLayerLine* lines;
     uint32_t count;
-    bool pending; // of the list: there is no layer yet
     bool failed;
 };
 
@@ -390,8 +389,7 @@ static const char* eq_values_text(const EqLayerLine* line, char out[1024])
     return out;
 }
 
-// Reads the list at PATH: NAME, a class and the immediates, with a tab between them, and at most one line `pending`, a tab and an issue. Returns
-// false with a message if a line isn't one.
+// Reads the list at PATH: NAME, a class and the immediates, with a tab between them. Returns false with a message if a line isn't one.
 static bool eq_read_layer_list(const char* path, EqLayer* list)
 {
     char** lines = NULL;
@@ -405,31 +403,23 @@ static bool eq_read_layer_list(const char* path, EqLayer* list)
         const char* const class = name + name_length + (name[name_length] != '\0' ? 1u : 0u);
         const size_t class_length = strcspn(class, "\t");
         const char* const values = class + class_length + (class[class_length] != '\0' ? 1u : 0u);
-        if (eq_same_text(name, name_length, "pending", 7u))
+        char text[64];
+        uint8_t which = 0u;
+        snprintf(text, sizeof(text), "%.*s", (int)name_length, name);
+        while (which < EQ_LAYER_CLASSES && !eq_same_text(class, class_length, eq_layer_classes[which], strlen(eq_layer_classes[which])))
         {
-            list->failed = list->pending || class[0] != '#' || class[strspn(class + 1, "0123456789") + 1u] != '\0' || class[1] == '\0';
-            list->pending = true;
+            which += 1u;
         }
-        else
+        EqLayerLine* const line = name_length < sizeof(text) ? eq_add_layer_line(list, text) : NULL;
+        const bool ok = line != NULL && which < EQ_LAYER_CLASSES && eq_read_values(values, strlen(values), line);
+        if (line != NULL)
         {
-            char text[64];
-            uint8_t which = 0u;
-            snprintf(text, sizeof(text), "%.*s", (int)name_length, name);
-            while (which < EQ_LAYER_CLASSES && !eq_same_text(class, class_length, eq_layer_classes[which], strlen(eq_layer_classes[which])))
-            {
-                which += 1u;
-            }
-            EqLayerLine* const line = name_length < sizeof(text) ? eq_add_layer_line(list, text) : NULL;
-            const bool ok = line != NULL && which < EQ_LAYER_CLASSES && eq_read_values(values, strlen(values), line);
-            if (line != NULL)
-            {
-                line->class = which;
-            }
-            list->failed = list->failed || !ok;
+            line->class = which;
         }
+        list->failed = list->failed || !ok;
         if (list->failed)
         {
-            fprintf(stderr, "wf_equiv: %s: not NAME, %s, %s or %s, and - or the immediates, each once, or `pending` and an issue: %s\n", path, eq_layer_classes[0], eq_layer_classes[1], eq_layer_classes[2], name);
+            fprintf(stderr, "wf_equiv: %s: not NAME, %s, %s or %s, and - or the immediates, each once: %s\n", path, eq_layer_classes[0], eq_layer_classes[1], eq_layer_classes[2], name);
         }
     }
     free(lines);

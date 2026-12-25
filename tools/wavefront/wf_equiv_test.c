@@ -1977,7 +1977,6 @@ static bool eq_test_reports(const EqOptions* opt)
 #define BUSTER_EQ_LIST_HALF(values) "_mm512_extracti64x4_epi64\tevery input\t" values "\n"
 #define BUSTER_EQ_LIST_REST BUSTER_EQ_LIST_MOVES BUSTER_EQ_LIST_KAND BUSTER_EQ_LIST_MASK BUSTER_EQ_LIST_OPEN
 #define BUSTER_EQ_LIST_ALL BUSTER_EQ_LIST_REST BUSTER_EQ_LIST_HALF("0-1")
-#define BUSTER_EQ_LIST_PENDING "pending\t#6407\n"
 
 typedef struct EqLayerCase EqLayerCase;
 struct EqLayerCase
@@ -1990,11 +1989,9 @@ struct EqLayerCase
 };
 
 static const EqLayerCase eq_layer_cases[] = {
-    { "no layer, and it is pending", "", BUSTER_EQ_LIST_PENDING BUSTER_EQ_LIST_ALL, 0, "Nothing is compared" },
-    { "a layer, and it is still pending", BUSTER_EQ_LAYER_ALL, BUSTER_EQ_LIST_PENDING BUSTER_EQ_LIST_ALL, 1, "Delete the line `pending`" },
     { "no layer, but a complete list", "", BUSTER_EQ_LIST_ALL, 1, "has none, but its operations are in" },
     { "a layer and its list", BUSTER_EQ_LAYER_ALL, BUSTER_EQ_LIST_ALL, 0, "6 operations, 5 proved for every input, 0 for chosen masks, 1 without a defined result, as the list has them" },
-    { "the macro without operations", BUSTER_EQ_LAYER_MACRO, BUSTER_EQ_LIST_PENDING, 2, "none of its operations" },
+    { "the macro without operations", BUSTER_EQ_LAYER_MACRO, BUSTER_EQ_LIST_ALL, 2, "none of its operations" },
     { "operations without the macro", BUSTER_EQ_LAYER_FUNCTIONS BUSTER_EQ_LAYER_NAMES, BUSTER_EQ_LIST_ALL, 2, "not its macro" },
     { "a name whose function is missing", BUSTER_EQ_LAYER_ALL BUSTER_EQ_LAYER_NAME("_mm512_kor", "buster_isa_mm512_kor"), BUSTER_EQ_LIST_ALL, 2, "_mm512_kor isn't understood" },
     { "a name for something else", BUSTER_EQ_LAYER_ALL BUSTER_EQ_LAYER_NAME("_mm512_kor", "kor"), BUSTER_EQ_LIST_ALL, 2, "_mm512_kor isn't understood" },
