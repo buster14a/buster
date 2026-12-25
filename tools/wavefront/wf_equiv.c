@@ -951,7 +951,7 @@ static void eq_compile_pair(const EqOptions* opt, uint32_t number, const EqUnit*
         }
         argv[n++] = pass == 1u ? "-S" : "-c";
         argv[n++] = pass == 1u ? "-emit-llvm" : "-Rpass-analysis=stack-frame-layout";
-        argv[n++] = pass == 1u ? "-g0" : "-gline-tables-only";
+        argv[n++] = pass == 1u ? "-g" : "-gline-tables-only"; // what asks for an alignment (eq_settle_locals)
         argv[n++] = version == 0u ? (char*)u->source : (char*)opt->second;
         argv[n++] = "-o";
         argv[n++] = pass == 1u ? ir : object;
