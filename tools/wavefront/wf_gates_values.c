@@ -384,7 +384,7 @@ struct WfVlUnit
 // `_Atomic` scalar of each kind by eleven kinds of expression and in inlined functions; wf_opt_atomic reads the locks from its
 // object (#6229). compare_exchange.c has __atomic_compare_exchange_n at every width, which writes `*expected` only when it
 // fails (#6259), with operands, arguments and stepped variables that wait for its value.
-// volatile_unused.c has volatile objects whose value nobody uses, in 131 functions (#6230): its main closes the objects' pages and prints every
+// volatile_unused.c has volatile objects whose value nobody uses, in 133 functions (#6230): its main closes the objects' pages and prints every
 // access of each function in order.
 // narrow_call_callee.c and narrow_call_caller.c are the two sides of calls with _Bool, char and short parameters and
 // results (#5557, #5669): the caller extends each such argument to 32 bits by the parameter's type and each such result

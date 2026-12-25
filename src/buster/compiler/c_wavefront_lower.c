@@ -18617,7 +18617,9 @@ static uint32_t wf_discard_access_cold(WfEngine* eng, uint32_t s, uint32_t e)
                 const WfType type_of = wf_infer_expr_type_cold(eng, s, e, NULL).type;
                 const bool is_void = (type_of.word & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_VOID;
                 const bool is_volatile = (wf_type_own_quals(eng, type_of.code) & BUSTER_WF_TYPE_VOLATILE) != 0u;
-                access = (is_volatile && !is_void ? BUSTER_WF_DISCARD_VOLATILE : 0u) | (wf_ty_is_atomic(type_of.word) ? BUSTER_WF_DISCARD_ATOMIC : 0u);
+                // A pointer's word doesn't say that the pointer is atomic. Its read is an ordinary load that has to stay.
+                const bool is_atomic_pointer = wf_type_is_pointer(type_of) && wf_type_kind(eng, wf_type_canonical(eng, type_of)) == WF_ROW_ATOMIC;
+                access = ((is_volatile && !is_void) || is_atomic_pointer ? BUSTER_WF_DISCARD_VOLATILE : 0u) | (wf_ty_is_atomic(type_of.word) ? BUSTER_WF_DISCARD_ATOMIC : 0u);
                 if (access == 0u && first == WF_TOK_LPAREN && !type && kinds[close] == WF_TOK_DOT)
                 {
                     // A member of what may be a value, `(c ? s : t).m`, for which the whole struct is read.
