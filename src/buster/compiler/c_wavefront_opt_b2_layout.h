@@ -331,7 +331,9 @@ enum WfOptMopOp
                             // for a prefetch or pause, and no src0 for one of x86.nul's
     WF_MOP2_X86_SYS = 126,  // an instruction with fixed registers, in imm32, with its operands at [src0]; clobbers what a call does
     WF_MOP2_VEC = 127,      // dst = the vector operation imm32 (wf_ir_vec_pack) of src0 and, by its opcode, src1 and the third,
-                            // a mask; cc_scale is src0's width for vec.un and where there is a mask, else 0. A comparison
+                            // a mask or a vector; cc_scale is src0's width where wf_ir_vec_says_size says so, else 0. A fused
+                            // operation or a permute of two tables writes over one operand, which comes first. The immediate is
+                            // that one's number in the row, and the others keep their order (wf_ir_vec_place). A comparison
                             // without its mask is one of all lanes. mask.any and mask.all have no dst: they set the flags for
                             // the operation behind them (wf_b2_mask_cc). Without src1 their active mask has every bit of its type.
                             // Loads, stores, gathers and scatters have their memory at [src0 + disp] or, with MEM_FRAME, [rbp + disp]. A
