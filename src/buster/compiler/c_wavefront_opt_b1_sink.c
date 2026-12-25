@@ -1577,7 +1577,7 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
         p += 1u;
         if (kinds[p] != WF_TOK_IDENT)
         {
-            wf_b1_error(eng, "expected a label's name after '&&'");
+            wf_b1_error(eng, BUSTER_WF_NO_LABEL_NAME);
         }
         if (p < limit && kinds[p] == WF_TOK_IDENT)
         {
@@ -1964,90 +1964,6 @@ static WfB1Val wf_sink_eval_postfix_slow(WfB1SinkCtx* sink, WfB1Val base, uint32
         p += 1u;
     }
     *p_io = p;
-    return out;
-}
-
-BUSTER_WF_OPT_B1_HOT
-static WfB1Val wf_sink_eval_binop_or_assign(WfB1SinkCtx* sink, uint8_t tok, WfB1Val lv, WfB1Val rv)
-{
-    WfB1FnCtx* const fc = wf_sink_fc(sink);
-    WfB1Val out;
-    if (BUSTER_UNLIKELY(tok >= WF_TOK_ADD_ASSIGN && tok <= WF_TOK_SHR_ASSIGN))
-    {
-        out = wf_b1_emit_assign(fc, tok, lv, rv);
-    }
-    else
-    {
-        const uint32_t lty = lv.wf_ty;
-        const uint32_t rty = rv.wf_ty;
-        const uint32_t l_int32_64 = (uint32_t)((lty & ~UINT32_C(7)) == 0u) & (uint32_t)((lty & 3u) >= 2u);
-        const uint32_t same_i = l_int32_64 & (uint32_t)(lty == rty);
-        const uint32_t r_dom = (uint32_t)((rty & 3u) < (lty & 3u)) |
-                               ((uint32_t)((rty & 3u) == (lty & 3u)) & (uint32_t)((lty & BUSTER_WF_TY_UNSIGNED) != 0u));
-        const uint32_t imm_i = l_int32_64 & (uint32_t)(lty != rty) & (uint32_t)((rty & ~UINT32_C(7)) == 0u) & r_dom &
-                               (uint32_t)(wf_b1_v_kind(rv) == WF_B1_V_IMM_I);
-        const uint32_t tok_ok = (uint32_t)(tok >= WF_TOK_BITOR) & (uint32_t)(tok <= WF_TOK_STAR) &
-                                (uint32_t)(tok != WF_TOK_SHL) & (uint32_t)(tok != WF_TOK_SHR);
-        if (BUSTER_LIKELY(((same_i | imm_i) & tok_ok) != 0u))
-        {
-            const uint8_t ir_ty = (lty & 3u) == 2u ? WF_IR_TY_I32 : WF_IR_TY_I64;
-            const uint32_t lid = wf_b1_materialize_rval(fc, lv);
-            uint32_t rid;
-            if (BUSTER_LIKELY(same_i != 0u))
-            {
-                rid = wf_b1_materialize_rval(fc, rv);
-            }
-            else
-            {
-                const uint32_t sbits = UINT32_C(8) << (rty & 3u);
-                const uint64_t norm = (rty & BUSTER_WF_TY_UNSIGNED) != 0u
-                                          ? _bzhi_u64(rv.u, sbits)
-                                          : (uint64_t)wf_b1_sext(rv.u, sbits);
-                const uint32_t dbits = UINT32_C(8) << (lty & 3u);
-                const uint64_t dval = (lty & BUSTER_WF_TY_UNSIGNED) != 0u
-                                          ? _bzhi_u64(norm, dbits)
-                                          : (uint64_t)wf_b1_sext(norm, dbits);
-                rid = wf_b1_emit_iconst(fc, ir_ty, dval);
-            }
-            if (tok >= WF_TOK_EQ && tok <= WF_TOK_GE)
-            {
-                static const uint8_t pred_lut[12] = {
-                    WF_IR_ICMP_EQ,  WF_IR_ICMP_NE,  WF_IR_ICMP_SLT, WF_IR_ICMP_SLE, WF_IR_ICMP_SGT, WF_IR_ICMP_SGE,
-                    WF_IR_ICMP_EQ,  WF_IR_ICMP_NE,  WF_IR_ICMP_ULT, WF_IR_ICMP_ULE, WF_IR_ICMP_UGT, WF_IR_ICMP_UGE,
-                };
-                const uint32_t pbase = (lty & BUSTER_WF_TY_UNSIGNED) != 0u ? 6u : 0u;
-                out = wf_b1_make_cmp_i1(wf_b1_emit_icmp(fc, pred_lut[pbase + (uint32_t)(tok - WF_TOK_EQ)], lid, rid));
-            }
-            else
-            {
-                static const uint8_t binop_ir[14] = {
-                    WF_IR_OP_OR,  WF_IR_OP_XOR, WF_IR_OP_AND, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
-                    WF_IR_OP_ADD, WF_IR_OP_SUB, WF_IR_OP_MUL,
-                };
-                const uint8_t iop = binop_ir[tok - WF_TOK_BITOR];
-                const uint32_t vid =
-                    BUSTER_LIKELY(fc->int_flags == 0u || tok < WF_TOK_PLUS)
-                        ? wf_b1_emit_op2(fc, iop, ir_ty, lid, rid)
-                        : wf_b1_emit_int(fc, iop, ir_ty, fc->int_flags, lid, rid);
-                out = wf_b1_make_rval(vid, lty, 0u);
-            }
-        }
-        else if ((tok == WF_TOK_EQ || tok == WF_TOK_NE) && (lty & BUSTER_WF_TY_PTR_MASK) != 0u &&
-                 (lty & BUSTER_WF_TY_ARRAY) == 0u &&
-                 (((rty & BUSTER_WF_TY_PTR_MASK) != 0u && (rty & BUSTER_WF_TY_ARRAY) == 0u) ||
-                  (wf_b1_v_kind(rv) == WF_B1_V_IMM_I && (rty & ~UINT32_C(7)) == 0u)))
-        {
-            const uint32_t lid = wf_b1_materialize_rval(fc, lv);
-            const uint32_t rid = (rty & BUSTER_WF_TY_PTR_MASK) != 0u
-                                     ? wf_b1_materialize_rval(fc, rv)
-                                     : wf_b1_materialize_as(fc, rv, lty);
-            out = wf_b1_make_cmp_i1(wf_b1_emit_icmp(fc, tok == WF_TOK_EQ ? WF_IR_ICMP_EQ : WF_IR_ICMP_NE, lid, rid));
-        }
-        else
-        {
-            out = wf_b1_emit_binop(fc, tok, lv, rv);
-        }
-    }
     return out;
 }
 

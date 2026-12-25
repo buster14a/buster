@@ -267,7 +267,7 @@ label_table_undeclared|use of undeclared identifier 'two'||void* f(int i) { stat
 label_table_with_object|initializer element is not a compile-time constant: it reads an object||int two; void* f(int i) { static void* const to[2] = { &&one, two }; one: return to[i]; }
 static_string_with_operator|unexpected '+' after '"..."'||int f(void) { static char s[] = "e" + 1; return s[0]; }
 inlined_struct_returns_pointer|a returned value's type is incompatible with the function's structure or vector type||typedef struct { char c[12]; } R; static inline __attribute__((always_inline)) R g(R* p) { return p; } int k(R* p) { return g(p).c[1]; }
-struct_returns_pointer|a returned value's type is incompatible with the function's structure or vector type|cc accepts, #5564|typedef struct { char c[12]; } R; R f(R* p) { return p; }
+struct_returns_pointer|a returned value's type is incompatible with the function's structure or vector type||typedef struct { char c[12]; } R; R f(R* p) { return p; }
 atomic_type_and_more|this parenthesized declarator of a local variable is not supported||int f(void) { _Atomic(int x) t = 1; return t; }
 vla_extent_and_more|unexpected 'static' after 'n'||int f(int n) { int a[n static]; a[0] = 1; return a[0]; }
 static_array_string_of_another_type|array initialized from a string literal of another element type||int f(void) { static long a[] = "t", b = 1; return a[0]; }
@@ -350,6 +350,45 @@ void_parameter_of_a_pointer_behind_another|a function's parameter has type void|
 void_parameter_of_a_pointer|a function's parameter has type void||typedef void V; int g(void) { int (*p)(V, int) = 0; return p == 0; }
 void_alone_from_a_typedef|7||typedef void V; static int f(V) { return 7; } int g(V); int (*p)(V) = f; int g(V) { return p(); } int main(V) { return f() + g() - 7; }
 definition_result_incomplete|a function's definition returns an incomplete type||struct S; struct S f(void) { for (;;); }
+# Operands that an operator of C does not take, and what wf_arith says of them (#6089).
+pointer_times_int|invalid operands to a binary operator: a pointer||long f(int* p) { return (long)(p * 2); }
+pointer_plus_pointer|invalid operands to a binary operator: a pointer||long f(int* p, int* q) { return (long)(p + q); }
+int_minus_pointer|invalid operands to a binary operator: a pointer||long f(int* p) { return (long)(1 - p); }
+pointer_and_int|invalid operands to a binary operator: a pointer||long f(int* p) { return (long)(p & 1); }
+pointer_shifted|invalid operands to a binary operator: a pointer||long f(int* p) { return (long)(p << 1); }
+shift_by_pointer|invalid operands to a binary operator: a pointer||long f(int* p) { return (long)(1 << p); }
+pointer_plus_double|a floating value and a pointer cannot be converted to each other||long f(int* p) { return (long)(p + 1.5); }
+pointer_against_double|a floating value and a pointer cannot be converted to each other||int f(int* p) { return p < 1.5; }
+function_times_int|invalid operands to a binary operator: a pointer||int g(int); long f(void) { return (long)(g * 2); }
+function_plus_function|invalid operands to a binary operator: a pointer||int g(int); long f(void) { return (long)(g + g); }
+void_plus_int|a void expression cannot be used as a value||void g(void); int f(void) { return g() + 1; }
+int_plus_void|a void expression cannot be used as a value||void g(void); int f(void) { return 1 + g(); }
+void_compared|a void expression cannot be used as a value||void g(void); int f(void) { return g() == 0; }
+pointer_minus_void|a void expression cannot be used as a value||void g(void); long f(int* p) { return (long)(p - g()); }
+pointer_plus_long_double|a floating value and a pointer cannot be converted to each other||void f(int* p, long double d) { (void)(p + d); }
+long_double_plus_pointer|a floating value and a pointer cannot be converted to each other||void f(int* p, long double d) { (void)(d + p); }
+pointer_minus_long_double|a floating value and a pointer cannot be converted to each other||void f(int* p, long double d) { (void)(p - d); }
+pointer_below_long_double|a floating value and a pointer cannot be converted to each other||int f(int* p, long double d) { return p < d; }
+long_double_equals_pointer|a floating value and a pointer cannot be converted to each other||int f(int* p, long double d) { return d == p; }
+function_plus_long_double|a floating value and a pointer cannot be converted to each other||int g(int); void f(long double d) { (void)(g + d); }
+array_plus_long_double|a floating value and a pointer cannot be converted to each other||int a[3]; void f(long double d) { (void)(a + d); }
+pointer_plus_float128|a floating value and a pointer cannot be converted to each other||void f(int* p, __float128 d) { (void)(p + d); }
+pointer_times_long_double|invalid operands to a binary operator: a pointer||void f(int* p, long double d) { (void)(p * d); }
+pointer_plus_long_double_in_place|a floating value and a pointer cannot be converted to each other||int* f(int* p, long double d) { p += d; return p; }
+long_double_plus_pointer_in_place|a floating value and a pointer cannot be converted to each other||long double f(int* p, long double d) { d += p; return d; }
+pointer_plus_struct|invalid operands to a binary operator: a struct or union value||struct S { int a; }; long f(int* p, struct S s) { return (long)(p + s); }
+pointer_multiplied_in_place|invalid operands to a binary operator: a pointer||int* f(int* p) { p *= 2; return p; }
+pointer_plus_pointer_in_place|invalid operands to a binary operator: a pointer||int* f(int* p, int* q) { p += q; return p; }
+pointer_plus_double_in_place|a floating value and a pointer cannot be converted to each other||int* f(int* p) { p += 1.5; return p; }
+double_and_in_place|invalid operands to a binary operator: '%', a shift or a bitwise operator on a floating value||double f(double d) { d &= 1; return d; }
+double_shifted_in_place|invalid operands to a binary operator: '%', a shift or a bitwise operator on a floating value||double f(double d) { d <<= 1; return d; }
+int_plus_void_in_place|a void expression cannot be used as a value||void g(void); int f(int a) { a += g(); return a; }
+struct_plus_int_in_place|invalid operands to a binary operator: a struct or union value||struct S { int a; }; int f(struct S s) { s += 1; return s.a; }
+int_plus_incomplete_pointer_in_place|arithmetic on a pointer to an incomplete struct or union||struct S; int f(int a, struct S* p) { a += p; return a; }
+label_address_of_expression|expected a label's name after '&&'||void* f(int a) { return &&(a); }
+vector_returned_as_struct|a returned value's type is incompatible with the function's structure or vector type||typedef int V __attribute__((vector_size(16))); struct S { int a[4]; }; struct S f(V v) { return v; }
+int128_returned_as_vector|a returned value's type is incompatible with the function's structure or vector type||typedef int V __attribute__((vector_size(16))); V f(__int128 q) { return q; }
+int_returned_as_struct|a returned value's type is incompatible with the function's structure or vector type||struct S { int a; }; struct S f(int a) { return a; }
 # Both drivers compile these. B1 refuses the functions (wf_opt_b1_test's refusals), so buster-wf-opt has -O0's code for them.
 cast_to_struct|*|cc accepts, opt accepts, #5564|struct S { int a; }; int f(int a) { return ((struct S)a).a; }
 dot_on_ptr|*|cc accepts, opt accepts, #5564|struct S { int a; }; int f(struct S* s) { return s.a; }

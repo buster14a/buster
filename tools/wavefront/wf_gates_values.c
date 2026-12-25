@@ -1326,7 +1326,7 @@ static const WfVlRow wf_vl_atomic[] = {
     { "_Atomic long atm_a; void atm_f(void) { atm_a /= (long double)2; }", NULL, false },
     { "_Atomic double atm_a; void atm_f(void) { atm_a += (long double)2; }", NULL, false },
     { "_Atomic float atm_a; void atm_f(void) { atm_a *= (__int128)2; }", NULL, false },
-    { "_Atomic double atm_a; void atm_f(void) { atm_a %= 2; }", NULL, false },
+    { "_Atomic double atm_a; void atm_f(void) { atm_a %= 2; }", "'%', a shift or a bitwise operator on a floating value", false },
 };
 
 static const char* const wf_vl_splices[] = {
@@ -2202,10 +2202,10 @@ static const WfVlGroup wf_vl_groups[] = {
     { "vector_div", BUSTER_WF_VL_ROWS(wf_vl_vector), .clang = WF_VL_CLANG_ACCEPTS },
     { "vector_div, invalid", BUSTER_WF_VL_ROWS(wf_vl_vector_invalid), .clang = WF_VL_CLANG_UNASKED },
     // Atomic compound assignment computes in an integer of at most 64 bits, float or double: a long double or
-    // wider-than-64-bit operand, and an operator C does not allow on a floating operand, is refused instead of silently
-    // running through the other emitters.
+    // wider-than-64-bit operand is refused instead of silently running through the other emitters. C has no `%=` for a
+    // floating operand.
     { "atomic_rmw", BUSTER_WF_VL_ROWS(wf_vl_atomic), .clang = WF_VL_CLANG_UNASKED,
-      .pattern = "atomic compound assignment with a long double, wider-than-64-bit or invalid operand is not supported" },
+      .pattern = "atomic compound assignment with a long double, wider-than-64-bit or invalid operand is not supported|on a floating value" },
     // A bit-field wider than its type (C17 6.7.2.1p4): the packed split load and store paths of #5558 shifted past 31 bits on
     // such a field (#5790, a libFuzzer finding).
     { "bf_wide", BUSTER_WF_VL_ROWS(wf_vl_bit_field), .pattern = "width of bit-field exceeds the width of its type" },
