@@ -35,7 +35,7 @@ long fs_sizes(FsFn);
 int main(void)
 {
     static const long steps[] = { 0, 1, 7, -5, 4097 };
-    FsFn table[2] = { fs_int, fs_other };
+    static FsFn table[8 + 4098]; // an ordinary array, where every step from element 8 stays inside
     const struct Member member = { 1, fs_other };
     for (unsigned i = 0; i < sizeof(steps) / sizeof(steps[0]); i += 1)
     {
@@ -43,7 +43,7 @@ int main(void)
         printf("step %ld: names %ld %ld %ld %ld %ld, pointers %ld %ld %ld %ld, conditionals %ld %ld %ld %ld, changed %ld %ld, table %ld\n", k, fs_name(k),
                fs_name_of_double(k), fs_name_by_int((int)k), fs_name_second(k), fs_name_back(k), fs_pointer(fs_int, k), fs_pointer_by_char(fs_int, (signed char)k),
                fs_star(fs_int, k), fs_member(&member, k), fs_conditional(0, fs_int, fs_other, k), fs_conditional(1, fs_int, fs_other, k),
-               fs_conditional_null(1, fs_int, k), fs_conditional_names(0, k), fs_added(fs_int, k), fs_taken(fs_int, k), fs_table(table, k));
+               fs_conditional_null(1, fs_int, k), fs_conditional_names(0, k), fs_added(fs_int, k), fs_taken(fs_int, k), fs_table(table + 8, k));
         printf("distance %ld\n", fs_distance((FsFn)((char*)fs_int + k), fs_int));
     }
     printf("constant %ld, counted %ld, sizes %ld\n", fs_pointer_by_constant(fs_int), fs_counted(fs_int), fs_sizes(fs_int));
