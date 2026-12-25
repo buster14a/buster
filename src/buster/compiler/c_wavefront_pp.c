@@ -15529,6 +15529,23 @@ static const uint8_t wf_pp_if_use[256] __attribute__((aligned(64))) = {
     [WF_TOK_RPAREN] = BUSTER_WF_IF_MAY_FOLLOW | BUSTER_WF_IF_CLOSES,
 };
 
+// The depth behind each of 64 tokens: how many of opens less closes lie up to it.
+static inline __attribute__((always_inline)) __m512i wf_pp_depth_64(__mmask64 opens, __mmask64 closes)
+{
+    static const uint8_t ends[64] __attribute__((aligned(64))) = { 15u, 31u, 47u, 63u };
+    static const uint8_t lanes[64] __attribute__((aligned(64))) = { [16 ... 31] = 1u, [32 ... 47] = 2u, [48 ... 63] = 3u };
+    __m512i depth = _mm512_sub_epi8(_mm512_movm_epi8(closes), _mm512_movm_epi8(opens));
+    depth = _mm512_add_epi8(depth, _mm512_bslli_epi128(depth, 1));
+    depth = _mm512_add_epi8(depth, _mm512_bslli_epi128(depth, 2));
+    depth = _mm512_add_epi8(depth, _mm512_bslli_epi128(depth, 4));
+    depth = _mm512_add_epi8(depth, _mm512_bslli_epi128(depth, 8));
+    // Each lane's sum, for the lanes behind it.
+    __m128i before = _mm_bslli_si128(_mm512_castsi512_si128(_mm512_permutexvar_epi8(_mm512_load_si512((const void*)ends), depth)), 1);
+    before = _mm_add_epi8(before, _mm_bslli_si128(before, 1));
+    before = _mm_add_epi8(before, _mm_bslli_si128(before, 2));
+    return _mm512_add_epi8(depth, _mm512_permutexvar_epi8(_mm512_load_si512((const void*)lanes), _mm512_zextsi128_si512(before)));
+}
+
 // Whether the first n of 64 token kinds, 1 to 64, are operands and operators in turn, with their parentheses closed and at most one
 // `?`, whose `:` is within the same ones. An operand is due at the first token and behind each that wants one, which is a shift of
 // one mask. The depth behind each token is a prefix sum. False isn't an error: wf_pp_if_form_cold's loop takes what is rarer.
@@ -15547,18 +15564,7 @@ static inline __attribute__((always_inline)) bool wf_pp_if_is_plain(__m512i kind
     const uint64_t misplaced = ((due & ~starts) | (~due & ~follows)) & all;
     const __mmask64 opens = _mm512_test_epi8_mask(use, _mm512_set1_epi8((char)BUSTER_WF_IF_OPENS)) & (__mmask64)all;
     const __mmask64 closes = _mm512_test_epi8_mask(use, _mm512_set1_epi8((char)BUSTER_WF_IF_CLOSES)) & (__mmask64)all;
-    __m512i depth = _mm512_sub_epi8(_mm512_movm_epi8(closes), _mm512_movm_epi8(opens));
-    depth = _mm512_add_epi8(depth, _mm512_bslli_epi128(depth, 1));
-    depth = _mm512_add_epi8(depth, _mm512_bslli_epi128(depth, 2));
-    depth = _mm512_add_epi8(depth, _mm512_bslli_epi128(depth, 4));
-    depth = _mm512_add_epi8(depth, _mm512_bslli_epi128(depth, 8));
-    // Each lane's sum, for the lanes behind it.
-    static const uint8_t ends[64] __attribute__((aligned(64))) = { 15u, 31u, 47u, 63u };
-    static const uint8_t lanes[64] __attribute__((aligned(64))) = { [16 ... 31] = 1u, [32 ... 47] = 2u, [48 ... 63] = 3u };
-    __m128i before = _mm_bslli_si128(_mm512_castsi512_si128(_mm512_permutexvar_epi8(_mm512_load_si512((const void*)ends), depth)), 1);
-    before = _mm_add_epi8(before, _mm_bslli_si128(before, 1));
-    before = _mm_add_epi8(before, _mm_bslli_si128(before, 2));
-    depth = _mm512_add_epi8(depth, _mm512_permutexvar_epi8(_mm512_load_si512((const void*)lanes), _mm512_zextsi128_si512(before)));
+    const __m512i depth = wf_pp_depth_64(opens, closes);
     const uint64_t below = (uint64_t)_mm512_movepi8_mask(depth) & all;
     const uint64_t question = (uint64_t)_mm512_test_epi8_mask(use, _mm512_set1_epi8((char)BUSTER_WF_IF_IS_QUESTION)) & all;
     const uint64_t colon = (uint64_t)_mm512_test_epi8_mask(use, _mm512_set1_epi8((char)BUSTER_WF_IF_IS_COLON)) & all;
@@ -17240,18 +17246,6 @@ static uint32_t wf_pp_skip_balanced_parens(
     return res;
 }
 
-// Whether tokens start to end hold a comma.
-static inline __attribute__((always_inline)) bool wf_pp_has_comma(const uint8_t* kinds, uint32_t start, uint32_t end)
-{
-    const __m512i comma = _mm512_set1_epi8((char)WF_TOK_COMMA);
-    uint64_t any = 0u;
-    for (uint32_t q = start; q < end; q += 64u)
-    {
-        any |= (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(kinds + q)), comma) & _bzhi_u64(~UINT64_C(0), end - q < 64u ? end - q : 64u);
-    }
-    return any != 0u;
-}
-
 // Whether a call with `commas` commas outside inner parentheses, and any token at all between its own, has the arity of
 // wf_pp_mac_arity.
 static inline __attribute__((always_inline)) bool wf_pp_arity_fits(uint32_t arity, uint32_t commas, bool any)
@@ -17260,7 +17254,7 @@ static inline __attribute__((always_inline)) bool wf_pp_arity_fits(uint32_t arit
     return arity == BUSTER_WF_PP_ARITY_NONE ? !any : ((arity & BUSTER_WF_PP_ARITY_LEAST) != 0u ? commas >= want : commas == want);
 }
 
-// wf_pp_skip_call_slow for a call with a comma in it, at any depth.
+// wf_pp_skip_call_slow for a call of more than 64 tokens.
 BUSTER_WF_END
 static uint32_t wf_pp_skip_call_commas(const uint8_t* kinds, uint32_t lparen_pos, uint32_t count, uint32_t arity)
 {
@@ -17293,19 +17287,28 @@ static uint32_t wf_pp_skip_call_commas(const uint8_t* kinds, uint32_t lparen_pos
     return end != UINT32_MAX && wf_pp_arity_fits(arity, commas, end != lparen_pos + 1u) ? end + 1u : UINT32_MAX;
 }
 
-// wf_pp_skip_call_fast for a call with parentheses in it, or one of more than 64 tokens. Without a comma at any depth there is one
-// argument at most, and only the end is looked for.
+// wf_pp_skip_call_fast for a call with parentheses in it, or one of more than 64 tokens. A prefix sum gives the depth behind each of
+// the next 64 tokens: the call ends at the first `)` that is at -1, and its commas are those at 0 before it.
 BUSTER_WF_PRESERVE_END
 static uint32_t wf_pp_skip_call_slow(const uint8_t* kinds, uint32_t lparen_pos, uint32_t count, uint32_t arity)
 {
-    uint32_t res = wf_pp_skip_balanced_parens(kinds, lparen_pos, count);
-    if (res != UINT32_MAX && wf_pp_has_comma(kinds, lparen_pos + 1u, res))
+    const uint32_t q = lparen_pos + 1u;
+    const uint64_t all = _bzhi_u64(~UINT64_C(0), count - q < 64u ? count - q : 64u);
+    const __m512i v = _mm512_loadu_si512((const void*)(kinds + q));
+    const uint64_t opens = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_LPAREN)) & all;
+    const uint64_t closes = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_RPAREN)) & all;
+    const __m512i depth = wf_pp_depth_64((__mmask64)opens, (__mmask64)closes);
+    const uint64_t end = _blsi_u64((uint64_t)_mm512_movepi8_mask(depth) & closes);
+    uint32_t res;
+    if (BUSTER_LIKELY(end != 0u))
+    {
+        const uint64_t top = (uint64_t)_mm512_testn_epi8_mask(depth, depth) & (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_COMMA));
+        const bool fits = wf_pp_arity_fits(arity, (uint32_t)_mm_popcnt_u64(top & (end - 1u)), end != 1u);
+        res = fits ? q + (uint32_t)_tzcnt_u64(end) + 1u : UINT32_MAX;
+    }
+    else
     {
         res = wf_pp_skip_call_commas(kinds, lparen_pos, count, arity);
-    }
-    else if (res != UINT32_MAX && !wf_pp_arity_fits(arity, 0u, res != lparen_pos + 2u))
-    {
-        res = UINT32_MAX;
     }
     return res;
 }
