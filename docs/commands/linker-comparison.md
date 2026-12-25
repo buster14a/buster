@@ -57,8 +57,8 @@ clang or glibc. Old ones can be deleted.
 round's ratio is that of the geometric means, and a build's second run is its control. For a relink a round starts four
 fresh daemons, two of each build, and a daemon's time is the middle of its five relinks'.
 
-The inputs are those of [the last linker record][record]. The comparisons before this command went wrong in eight ways, and
-it is built around them:
+The inputs are those of [the last linker record][record]. Earlier comparisons and earlier versions of this command went
+wrong in nine ways, and it is built around them:
 
 | What went wrong | What it does |
 | --- | --- |
@@ -70,6 +70,7 @@ it is built around them:
 | Two holds of one row were 5% apart | Each row has two holds at least, and the table shows each |
 | A daemon has a speed of its own for as long as it lives, and 80 relinks of four daemons counted as 80 samples ([#6385](https://github.com/buster14a/buster/pull/6385)) | A daemon is one sample, and lives for one round |
 | Before a relink the harness slept. The idle cores' clock then made the daemons of one build [scatter by 16%][sampling] | It keeps asking the daemon whether it's there |
+| Each daemon had its own object and output for a whole hold. That favoured one of two equal builds by [up to 4%][sampling], and the interval didn't show it | Each round deals the four sets of files anew, and in four rounds each daemon has each set once |
 
 **Only whole samples count.** The last line of a cell's samples is its receipt. It names the comparison, what was linked
 and the count of the rounds, and each of them has to be there once, for every build at every place, or for each daemon.
