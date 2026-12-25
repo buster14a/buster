@@ -145,13 +145,13 @@ alone, and `wf_ty_ldouble_same` says two wide types need no conversion):
   use the vector paths: one XMM register each, or a 16-aligned stack slot. The variadic prologue saves each of
   `xmm0`-`xmm7` whole (`movupd`, the same 8 bytes as the `movsd` it replaces), since `va_arg` reads all 16 bytes of
   a binary128 or 16-byte vector slot.
-- **Constants.** A `q`, `Q`, `f128` or `F128` suffix gives a `WF_FLOAT_LIT_FLOAT128` literal, read with glibc's
-  `strtof128` (gated like `strtod`); its `f64_pool` entry indexes `f128_lit_pool`, which only grows, so every copy of
+- **Constants.** A `q`, `Q`, `f128` or `F128` suffix gives a `WF_FLOAT_LIT_FLOAT128` literal, read by
+  `wf_real_parse`; its `f64_pool` entry indexes `f128_lit_pool`, which only grows, so every copy of
   the token (macro expansions, preamble snapshots) keeps a valid index. A stringized literal whose spelling was lost is
   spelled as an exact hexadecimal constant. The constant evaluator has a binary128 class (`WF_FVAL_Q`, exact value in
-  `qv`) and folds file-scope and static initializers in binary128 with the host's `__float128`, so `1.0q / 3` and
-  `0.1q` are gcc's bits. The host arithmetic links libgcc's routines into the drivers; `tools/wavefront/wf_cc_glibc.allow`
-  lists them beside `strtof128`, since they use no glibc state.
+  `qv`) and folds file-scope and static initializers in binary128, so `1.0q / 3` and `0.1q` are gcc's bits. On an x86-64
+  host that is `__float128`'s own arithmetic (`WfF128`, `c_wavefront_number.h`), which links libgcc's routines into the drivers;
+  `tools/wavefront/wf_cc_glibc.allow` lists them, since they use no glibc state.
 - **Complex.** There is no complex binary128 type: `_Complex __float128` (which gcc does not accept either), complex
   arithmetic with a `__float128` operand (`wf_cx_real_kind` in a function, `wf_float_reduce_op` in a static
   initializer's fold, `?:` arms included) and a binary128 imaginary constant (including in unevaluated `sizeof`,
