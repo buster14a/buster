@@ -5,7 +5,8 @@
 //   - b2g_agree: K-LiveDCE's block order, layout and depths are the ones that the dominators give, for a graph or a whole function.
 //   - b2g_check: the sweep's loops are what the definition of a loop gives, worked out here with sets of blocks as bits, and it refuses the
 //     graphs that have a cycle with two entries and no others.
-//   - The graphs: some by hand with the answers, every one of up to four blocks with up to two successors each, and larger ones at random.
+//   - The graphs: some by hand with the answers, every one of up to four blocks with up to two successors each, larger ones at random, and
+//     nests of up to 1,000 loops around one switch.
 #pragma once
 
 #define BUSTER_B2G_BLOCKS 16u
@@ -421,8 +422,117 @@ static bool b2g_try_all(WfOptIrArena* scratch, uint32_t blocks, uint64_t first, 
     return ok;
 }
 
+// A nest of NEST loops around a switch that has a way back to each of them, in a random order: to the loop's header itself, or for every
+// other loop through a block of its own. So every way tells the sweep of another loop around the switch, and each of them has to find its
+// place in a chain of up to NEST. The first LEFT loops can also be left at their header, for a block that goes back to the header of the loop
+// around them, which tells the same. Of the others only the switch knows. The numbers say what has to come out: loop I has I - 1 loops around
+// it, and its blocks stand together, from its header on.
+static bool b2g_try_nest(WfOptIrArena* scratch, uint32_t nest, uint32_t left, uint64_t* state)
+{
+    const size_t saved = scratch->used;
+    const uint32_t around = nest + 1u;           // the switch, and from there on the block behind each loop
+    const uint32_t ways = around + left + 1u;    // the blocks on the way back to the loops with an odd number
+    const uint32_t blocks = ways + (nest + 1u) / 2u;
+    const uint32_t edges = 2u * (nest + left) + (nest + 1u) / 2u;
+    WfOptFunc fn;
+    memset(&fn, 0, sizeof(fn));
+    fn.blocks = (WfOptBlock*)wf_opt_ir_arena_zalloc(scratch, (size_t)blocks * sizeof(WfOptBlock), 64u);
+    fn.succs = (uint32_t*)wf_opt_ir_arena_zalloc(scratch, (size_t)edges * sizeof(uint32_t), 64u);
+    fn.preds = (uint32_t*)wf_opt_ir_arena_zalloc(scratch, (size_t)edges * sizeof(uint32_t), 64u);
+    uint32_t* const depth = (uint32_t*)wf_opt_ir_arena_zalloc(scratch, (size_t)blocks * sizeof(uint32_t), 64u);
+    uint32_t* const slab = (uint32_t*)wf_opt_ir_arena_zalloc(scratch, (size_t)blocks * 4u * sizeof(uint32_t), 64u);
+    uint32_t* const last = (uint32_t*)wf_opt_ir_arena_zalloc(scratch, ((size_t)nest + 2u) * sizeof(uint32_t), 64u);
+    uint32_t* const size = (uint32_t*)wf_opt_ir_arena_zalloc(scratch, ((size_t)nest + 2u) * sizeof(uint32_t), 64u);
+    bool ok = fn.blocks != NULL && fn.succs != NULL && fn.preds != NULL && depth != NULL && slab != NULL && last != NULL && size != NULL;
+    if (ok)
+    {
+        fn.block_count = blocks;
+        for (uint32_t b = 0u; b < blocks; b += 1u)
+        {
+            WfOptBlock* const blk = &fn.blocks[b];
+            uint32_t* const to = fn.succs + fn.succ_count;
+            const uint32_t loop = b <= nest ? b : b == around ? nest : b < ways ? b - around - 1u : 2u * (b - ways) + 1u;
+            depth[b] = loop;
+            blk->succ_off = fn.succ_count;
+            blk->dom_parent = UINT32_MAX;
+            if (b == around)
+            {
+                // Every loop once, in a random order.
+                for (uint32_t k = 0u; k < nest; k += 1u)
+                {
+                    const uint32_t swap = b2g_random(state, k + 1u);
+                    to[k] = to[swap];
+                    to[swap] = (k + 1u) % 2u != 0u ? ways + k / 2u : k + 1u;
+                }
+                blk->succ_count = nest;
+            }
+            else if (b == 0u || b > nest)
+            {
+                // The entry goes to the first loop, and any other block back to its loop's header. The block behind the first loop ends the function.
+                to[0] = b == 0u ? 1u : loop;
+                blk->succ_count = b == 0u || loop != 0u ? 1u : 0u;
+            }
+            else
+            {
+                const bool leaves = b <= left;
+                const uint32_t in = leaves ? b2g_random(state, 2u) : 0u;
+                to[in] = b + 1u;
+                if (leaves)
+                {
+                    to[1u - in] = around + b;
+                }
+                blk->succ_count = leaves ? 2u : 1u;
+            }
+            fn.succ_count += blk->succ_count;
+        }
+        for (uint32_t e = 0u; e < fn.succ_count; e += 1u)
+        {
+            fn.blocks[fn.succs[e]].pred_count += 1u;
+        }
+        for (uint32_t b = 0u; b < blocks; b += 1u)
+        {
+            fn.blocks[b].pred_off = fn.pred_count;
+            fn.pred_count += fn.blocks[b].pred_count;
+            fn.blocks[b].pred_count = 0u;
+        }
+        for (uint32_t b = 0u; b < blocks; b += 1u)
+        {
+            for (uint32_t s = 0u; s < fn.blocks[b].succ_count; s += 1u)
+            {
+                WfOptBlock* const to = &fn.blocks[fn.succs[fn.blocks[b].succ_off + s]];
+                fn.preds[to->pred_off + to->pred_count] = b;
+                to->pred_count += 1u;
+            }
+        }
+    }
+    uint32_t live = 0u;
+    uint32_t* const place = ok ? slab + blocks : NULL;
+    uint32_t* const depths = ok ? slab + blocks * 2u : NULL;
+    ok = ok && fn.succ_count == edges && wf_opt_analyze_cfg_fastpath(scratch, &fn) && (fn.flags & (BUSTER_WF_IR_FN_ACYCLIC | BUSTER_WF_IR_FN_HAS_IRREDUCIBLE)) == 0u && b2g_agree(scratch, &fn) &&
+         wf_b2_compute_rpo(scratch, &fn, slab, place, &live) && live == blocks && wf_b2_compute_exact_loop_depth(scratch, &fn, slab, place, live, depths, slab + blocks * 3u) &&
+         memcmp(depths, depth, (size_t)blocks * sizeof(uint32_t)) == 0;
+    for (uint32_t b = 0u; b < blocks && ok; b += 1u)
+    {
+        size[depth[b]] += 1u;
+        last[depth[b]] = place[b] > last[depth[b]] ? place[b] : last[depth[b]];
+    }
+    for (uint32_t loop = nest; loop > 0u && ok; loop -= 1u)
+    {
+        size[loop] += size[loop + 1u];
+        last[loop] = last[loop + 1u] > last[loop] ? last[loop + 1u] : last[loop];
+        ok = last[loop] + 1u == place[loop] + size[loop];
+    }
+    scratch->used = saved;
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [loops of graphs]: a nest of %u loops around a switch that goes back to each of them, %u of which can also be left at their header\n", nest, left);
+    }
+    return ok;
+}
+
 static bool b2_run_graphs(bool quiet)
 {
+    static const uint32_t nests[] = { 1u, 2u, 3u, 7u, 25u, 26u, 64u, 65u, 200u, 1000u };
     WfOptIrArena scratch;
     B2GraphTally tally;
     memset(&scratch, 0, sizeof(scratch));
@@ -446,6 +556,11 @@ static bool b2_run_graphs(bool quiet)
         ok = b2g_try(&scratch, &edges, &tally);
         tried += 1u;
     }
+    for (uint32_t k = 0u; k < 8u * sizeof(nests) / sizeof(nests[0]) && ok; k += 1u)
+    {
+        const uint32_t nest = nests[k / 8u];
+        ok = b2g_try_nest(&scratch, nest, k % 2u == 0u ? 1u : nest, &state);
+    }
     // Without graphs of both kinds the comparison would show nothing. B1's flag only spares the sweep a function that it would refuse.
     if (ok && (tally.swept < 50000u || tally.refused < 1000u || tally.flagged != 0u))
     {
@@ -455,7 +570,7 @@ static bool b2_run_graphs(bool quiet)
     wf_opt_ir_arena_destroy(&scratch);
     if (ok && !quiet)
     {
-        printf("[SELF-TEST B2-SoA] PASS: the loops of %lu graphs: %u found in one sweep, %u that the sweep refuses though B1 doesn't flag them\n",
+        printf("[SELF-TEST B2-SoA] PASS: the loops of %lu graphs: %u found in one sweep, %u that the sweep refuses though B1 doesn't flag them, and nests of up to 1,000 loops\n",
                (unsigned long)tried, tally.swept, tally.refused);
     }
     return ok;
