@@ -1019,7 +1019,9 @@ static void wf_opt_mod_set_caps_for_engine(WfOptModule* mod, const WfEngine* eng
     const uint32_t fn_cnt = eng->opt != NULL ? eng->opt->store.fn_count : 0u;
     const uint32_t tok_tot = eng->opt != NULL ? eng->opt->store.tok_kind_used : 0u;
     const uint32_t param_tot = eng->opt != NULL ? (eng->opt->store.param_used + eng->opt->fn_sig_param_used) : 0u;
-    wf_opt_mod_set_caps(mod, fn_cnt + eng->sym_count * 2u + (tok_tot >> 7) + 3584u, fn_cnt + 32u, param_tot + fn_cnt * 2u + 512u,
+    // The inliner and the code generator clear a table with a place for each symbol in every unit, so a small one gets less room (#6460).
+    const uint32_t few = 256u + (tok_tot >> 2);
+    wf_opt_mod_set_caps(mod, fn_cnt + eng->sym_count * 2u + (tok_tot >> 7) + (few < 3584u ? few : 3584u), fn_cnt + 32u, param_tot + fn_cnt * 2u + 512u,
                         eng->str_pool_used + eng->sym_count * 24u + (tok_tot >> 5) + 98304u,
                         eng->rodata_used * 2u + eng->data_used * 2u + eng->tdata_used + (eng->src_arena_used >> 1) + 524288u,
                         eng->data_reloc_count + eng->init_other.reloc_count + eng->tls_reloc_count + (tok_tot >> 8) + 1024u);
