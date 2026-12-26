@@ -376,8 +376,10 @@ static OcPatch oc_fault_alignment(const Oc* c, uint32_t i)
 {
     const WfObjInsn* const in = &oc_insns(c)[i];
     int64_t size = 0;
+    // Larger, since a smaller one would leave locals below the stack pointer, which is another rule's.
     const uint32_t width = in->size > 4u ? 4u : 1u;
-    return oc_is_frame(c, in, &size) && size >= 8 ? oc_patch(oc_text_at(c, in->addr + in->size - width), (uint64_t)(size - 8), width) : oc_no_patch();
+    const bool fits = oc_is_frame(c, in, &size) && (width == 4u || size + 8 < 128);
+    return fits ? oc_patch(oc_text_at(c, in->addr + in->size - width), (uint64_t)(size + 8), width) : oc_no_patch();
 }
 
 static OcPatch oc_fault_frame(const Oc* c, uint32_t i)
@@ -416,7 +418,8 @@ static OcPatch oc_fault_restore(const Oc* c, uint32_t i)
     OcOperand reg;
     int64_t at = 0;
     const bool restores = oc_is_slot_move(in, false, &reg, &at) && reg.reg == BUSTER_OC_RBX && at == -8;
-    return restores ? oc_patch(oc_text_at(c, in->addr + 3u), 0xC0u, 1u) : oc_no_patch();
+    // The next slot is in every frame, which is a multiple of 16 bytes.
+    return restores ? oc_patch(oc_text_at(c, in->addr + 3u), 0xF0u, 1u) : oc_no_patch();
 }
 
 // `push rbx` pushes rax, so what is restored at the end is not the caller's.
@@ -512,7 +515,7 @@ static const OcFault oc_fault_list[] = {
     { OC_RULE_FALL_THROUGH, OC_RULE_NONE, "a function without its last return", 'i', oc_fault_fall_through },
     { OC_RULE_STACK_JOIN, OC_RULE_NONE, "a call takes 16 bytes too many back", 'i', oc_fault_join },
     { OC_RULE_STACK_RETURN, OC_RULE_NONE, "a return with the frame still there", 'i', oc_fault_leave },
-    { OC_RULE_CALL_ALIGNMENT, OC_RULE_NONE, "a frame 8 bytes smaller", 'i', oc_fault_alignment },
+    { OC_RULE_CALL_ALIGNMENT, OC_RULE_NONE, "a frame 8 bytes larger", 'i', oc_fault_alignment },
     { OC_RULE_FRAME_BOUNDS, OC_RULE_NONE, "a frame that its locals don't fit", 'i', oc_fault_frame },
     { OC_RULE_RETURN_ADDRESS, OC_RULE_NONE, "a store over the return address", 'i', oc_fault_return_address },
     { OC_RULE_CALLEE_SAVED, OC_RULE_NONE, "rbx restored from another slot", 'i', oc_fault_restore },
