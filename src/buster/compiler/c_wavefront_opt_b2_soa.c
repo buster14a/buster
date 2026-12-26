@@ -7934,7 +7934,8 @@ static inline size_t wf_b2_soa_take(size_t* off, size_t count, size_t size)
 // call, division and compare-exchange between a value's first and last position, also on paths where it isn't alive, so a rare
 // path with a call would cost it its register on all others. A division or an exchange counts for its whole block.
 // It also gives each integer or pointer over calls that can't be made again its price in a register that calls destroy (#6460).
-static BUSTER_B2_NOINLINE void wf_b2_soa_ra_exact_hazards(WfOptIrArena* arena, const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
+// Returns false without the memory for that. The flags are safe as they were, but the code would be another one.
+static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_exact_hazards(WfOptIrArena* arena, const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
                                                           const WfOptB2FuncOut* out, WfB2SoaRaState* rs, uint8_t* restrict haz_flags)
 {
     const WfOptFunc* const fn = sf->base_fn;
@@ -7990,7 +7991,8 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_ra_exact_hazards(WfOptIrArena* arena, c
     const size_t writes_at = wf_b2_soa_take(&off, (size_t)flagged.write_room * 2u, sizeof(uint32_t));
     const size_t refs_at = wf_b2_soa_take(&off, (size_t)flagged.op_room * 10u, sizeof(uint32_t));
     uint8_t* const slab = (uint8_t*)wf_b2_soa_alloc(arena, off);
-    if (empty != NULL && slab != NULL)
+    const bool ok = empty != NULL && slab != NULL;
+    if (ok)
     {
         over->number = (uint32_t*)(empty + number_at);
         over->row = (uint64_t*)(empty + row_at);
@@ -8139,6 +8141,7 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_ra_exact_hazards(WfOptIrArena* arena, c
         rs->priced = priced != 0u;
         arena->used -= off - lasting;
     }
+    return ok;
 }
 
 // What a value costs in one block if a register that calls destroy has it.
@@ -8614,6 +8617,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_alloc(WfOptIrArena* arena, const WfO
     const uint64_t* const restrict phi_bits = ctx->phi_bits;
     uint8_t* const restrict val_reg = rs->val_reg;
 
+    bool known = true;
     const uint8_t* restrict haz_flags = wf_b2_soa_zero4k;
     if (rs->haz_acc != 0u)
     {
@@ -8626,7 +8630,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_alloc(WfOptIrArena* arena, const WfO
         }
         else
         {
-            wf_b2_soa_ra_exact_hazards(arena, sf, ctx, out, rs, rs->haz_flags);
+            known = wf_b2_soa_ra_exact_hazards(arena, sf, ctx, out, rs, rs->haz_flags);
         }
     }
     else if (BUSTER_UNLIKELY(nv > 4096u))
@@ -8644,7 +8648,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_alloc(WfOptIrArena* arena, const WfO
         allowed_here[k] = 0u;
     }
 
-    uint32_t* const restrict spilled_v = (uint32_t*)wf_b2_soa_alloc(arena, (size_t)(nv + 16u) * sizeof(uint32_t));
+    uint32_t* const restrict spilled_v = known ? (uint32_t*)wf_b2_soa_alloc(arena, (size_t)(nv + 16u) * sizeof(uint32_t)) : NULL;
     if (spilled_v != NULL)
     {
         __m512i v_gpr_end = _mm512_setzero_si512();
@@ -9339,11 +9343,10 @@ static BUSTER_B2_COLD bool wf_b2_soa_ra_walk_prices(WfOptIrArena* arena, const W
     return wf_b2_soa_ra_cross(arena, sf, ctx, out, rs, NULL, v, count, prices);
 }
 
-// Hands the prices and the places that go with them to the tests.
-static BUSTER_B2_COLD void wf_b2_soa_ra_record_prices(WfOptIrArena* arena, const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, WfOptB2FuncOut* out, WfB2SoaRaState* rs, bool has_slots)
+// Hands the prices and the places that go with them to the tests. Returns false without the memory for that, since no prices mean that the function has none.
+static BUSTER_B2_COLD bool wf_b2_soa_ra_record_prices(WfOptIrArena* arena, const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, WfOptB2FuncOut* out, WfB2SoaRaState* rs, bool has_slots)
 {
-    out->prices = rs->priced ? rs->prices : NULL;
-    uint32_t* const priced = out->prices != NULL ? (uint32_t*)wf_b2_soa_alloc(arena, ((size_t)rs->nv + 1u) * sizeof(uint32_t)) : NULL;
+    uint32_t* const priced = rs->priced && rs->prices != NULL ? (uint32_t*)wf_b2_soa_alloc(arena, ((size_t)rs->nv + 1u) * sizeof(uint32_t)) : NULL;
     uint32_t count = 0u;
     for (uint32_t k = 0u; k < rs->nv && priced != NULL; k += 1u)
     {
@@ -9373,6 +9376,7 @@ static BUSTER_B2_COLD void wf_b2_soa_ra_record_prices(WfOptIrArena* arena, const
             price->known = 1u;
         }
     }
+    return !rs->priced || out->prices != NULL;
 }
 
 static BUSTER_B2_NOINLINE bool wf_b2_soa_ra(WfOptB2Work* work, const WfOptSoAFunc* sf, WfOptB2FuncOut* out,
@@ -9525,8 +9529,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra(WfOptB2Work* work, const WfOptSoAFun
             bool entries_ok = true;
             if (__builtin_expect(record_certs, 0))
             {
-                entries_ok = wf_b2_soa_record_bb_entries(&work->arena, fn, out, rs.val_reg, rs.val_slot);
-                wf_b2_soa_ra_record_prices(&work->arena, sf, ctx, out, &rs, spilled_cnt != 0u);
+                entries_ok = wf_b2_soa_record_bb_entries(&work->arena, fn, out, rs.val_reg, rs.val_slot) && wf_b2_soa_ra_record_prices(&work->arena, sf, ctx, out, &rs, spilled_cnt != 0u);
             }
 
             if (entries_ok && rs.kept_count != 0u)

@@ -2255,7 +2255,7 @@ int main(int argc, char** argv)
     if (arg_ok && do_self_test)
     {
         rc = (b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_run_float_conditions(quiet) && b2_run_described(quiet) && b2_run_graphs(quiet) && b2_run_loop_order(quiet) && b2_run_register_numbers(quiet) &&
-              b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) && b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_operand_symbols(quiet) && b2_run_wide_refusals(quiet) && b2_run_call_prices(quiet) && b2_run_call_choices(quiet) && b2_run_write_blocks(quiet)) ? 0 : 1;
+              b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) && b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_operand_symbols(quiet) && b2_run_wide_refusals(quiet) && b2_run_call_prices(quiet) && b2_run_call_choices(quiet) && b2_run_price_memory(quiet) && b2_run_write_blocks(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
     {
@@ -2342,6 +2342,7 @@ int main(int argc, char** argv)
                 wf_fin_begin(&fin, &mod);
 
                 uint32_t matched_fns = 0u;
+                uint32_t priced_fns = 0u;
                 for (uint32_t fi = 0u; fi < mod.func_count && all_ok && err.ok; fi += 1u)
                 {
                     const WfOptFunc* const fn = &mod.funcs[fi];
@@ -2393,6 +2394,7 @@ int main(int argc, char** argv)
                     if (all_ok && err.ok && (kernel_mask & WF_B2_K_RA) != 0u)
                     {
                         (void)(wf_b2_verify_ra(&v_arena, fn, fi, &out, &err) && b2_check_prices(&v_arena, fn, fi, &out, &err));
+                        priced_fns += out.prices != NULL ? 1u : 0u;
                     }
                     if (all_ok && err.ok)
                     {
@@ -2426,6 +2428,7 @@ int main(int argc, char** argv)
                     if (!quiet)
                     {
                         b2_print_stats("VERIFY B2-SoA", &stats, 0.0);
+                        printf("  prices of values over calls: checked in %u functions, %u have none\n", priced_fns, matched_fns - priced_fns);
                     }
                     if (writing_mop)
                     {

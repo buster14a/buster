@@ -72,7 +72,7 @@ static bool b2_price_keeps(const WfOptB2Price* price)
 
 // Checks the prices that K-RA has worked out for function FI, FN, against its operations, and those of the values that got registers which calls destroy
 // against the code, for each register and slot. Their stores and the loads back into those registers are exactly what the price says. The load of a last read
-// can be missing: operands that can change places may fold the slot after all.
+// can be missing: operands that can change places may fold the slot after all. A function without prices may have none of these stores and loads.
 static bool b2_check_prices(WfOptIrArena* arena, const WfOptFunc* fn, uint32_t fi, const WfOptB2FuncOut* out, WfOptB2VerifyErr* err)
 {
     const uint32_t nval = out->val_count;
@@ -138,6 +138,11 @@ static bool b2_check_prices(WfOptIrArena* arena, const WfOptFunc* fn, uint32_t f
         }
         bad = bad == NULL && last[1] > last[0] ? "more loads of last reads than the prices say" : bad;
     }
+    for (uint32_t k = 0u; k < out->pmop_count && out->prices == NULL && bad == NULL; k += 1u)
+    {
+        at = k;
+        bad = out->pcerts[k].kept != 0u ? "a store or load of a value over calls, but no prices" : NULL;
+    }
     if (bad != NULL)
     {
         wf_b2v_fail(err, fi, 0u, at, "prices", bad);
@@ -146,11 +151,12 @@ static bool b2_check_prices(WfOptIrArena* arena, const WfOptFunc* fn, uint32_t f
     return bad == NULL;
 }
 
-// Checks the prices of all functions of S, and says how many values have one and how many of those got registers that calls destroy.
+// Checks the prices of all functions of S. Says how many values have one, how many of those got registers that calls destroy, and how many functions have none.
 static bool b2_check_suite_prices(B2xSuite* s)
 {
     uint32_t priced = 0u;
     uint32_t kept = 0u;
+    uint32_t without = 0u;
     uint32_t bad = 0u;
     for (uint32_t fi = 0u; fi < s->mod.func_count; fi += 1u)
     {
@@ -170,13 +176,14 @@ static bool b2_check_suite_prices(B2xSuite* s)
                 printf("[exec] FAIL: prices of %.*s: %s (%u)\n", (int)sym->name_len, s->mod.str_pool + sym->name_off, made ? err.msg : "not compiled", err.item_idx);
             }
         }
+        without += made && out.prices == NULL ? 1u : 0u;
         for (uint32_t v = 0u; v < out.val_count && out.prices != NULL; v += 1u)
         {
             priced += out.prices[v].keep != 0u ? 1u : 0u;
             kept += b2_price_keeps(&out.prices[v]) ? 1u : 0u;
         }
     }
-    printf("[exec] prices: %u values over calls, %u in registers that calls destroy: %u functions with others than their operations say\n", priced, kept, bad);
+    printf("[exec] prices: %u values over calls, %u in registers that calls destroy: %u functions with others than their operations say, %u without any\n", priced, kept, bad, without);
     return bad == 0u && kept != 0u;
 }
 
@@ -293,6 +300,51 @@ static void b2_price_places(const WfOptB2FuncOut* out, uint32_t from, uint32_t c
     }
 }
 
+// Two functions that have CHEAP values first and then DEAR ones, all of them over calls, as text at IR. In front of the return every value is read once. In front of
+// that the first function reads all twice, and then the dear ones behind another call, and the second one reads the dear ones in its loop.
+static const uint32_t b2_choice_cheap[2] = { 5u, 14u };
+static const uint32_t b2_choice_dear[2] = { 3u, 7u };
+
+static size_t b2_choice_text(uint32_t which, char* ir, size_t room)
+{
+    const uint32_t cheap = b2_choice_cheap[which];
+    const uint32_t dear = b2_choice_dear[which];
+    size_t at = (size_t)snprintf(ir, room, "extern fn @g() -> void\nfn @f(i64, i64) -> i64 [auto] {\nbb0:\n  %%0:i64 = param 0\n  %%1:i64 = param 1\n");
+    for (uint32_t k = 0u; k < cheap + dear; k += 1u)
+    {
+        at += (size_t)snprintf(ir + at, room - at, "  %%%u:i64 = sub %%%u, %%1\n", 2u + k, k == 0u ? 0u : 1u + k);
+    }
+    uint32_t next = 100u;
+    uint32_t sum = 0u;
+    at += (size_t)snprintf(ir + at, room - at, which == 0u ? "  call @g()\n" : "  br bb1\nbb1:\n  call @g()\n  %%50:i64 = iconst 0\n  %%51:i64 = iconst 1\n  %%52:i64 = iconst 9\n  br bb2\nbb2:\n"
+                                                                                     "  %%53:i64 = phi2 %%50, %%54\n  %%55:i64 = phi2 %%50, %%56\n");
+    for (uint32_t turn = 0u; turn < 3u; turn += 1u)
+    {
+        const uint32_t from = which == 0u ? (turn == 0u ? 0u : cheap) : turn < 2u ? cheap : 0u;
+        const uint32_t times = which == 0u && turn < 2u ? 2u : 1u;
+        sum = which == 0u ? (turn == 0u ? 2u : sum) : turn == 0u ? 55u : turn == 1u ? sum : 56u;
+        for (uint32_t k = from; k < cheap + dear && !(which == 0u && turn == 2u); k += 1u)
+        {
+            for (uint32_t t = 0u; t < times; t += 1u)
+            {
+                at += (size_t)snprintf(ir + at, room - at, "  %%%u:i64 = sub %%%u, %%%u\n", next, 2u + k, sum);
+                sum = next;
+                next += 1u;
+            }
+        }
+        if (which == 0u && turn == 0u)
+        {
+            at += (size_t)snprintf(ir + at, room - at, "  call @g()\n");
+        }
+        else if (which == 1u && turn == 1u)
+        {
+            at += (size_t)snprintf(ir + at, room - at, "  %%56:i64 = xor %%%u, %%55\n  %%54:i64 = add %%53, %%51\n  %%57:i1 = icmp ult %%54, %%52\n  cond_br %%57, bb2, bb3\nbb3:\n", sum);
+        }
+    }
+    at += (size_t)snprintf(ir + at, room - at, "  ret %%%u\n}\n", sum);
+    return at;
+}
+
 // Whether the values that would lose most get the registers. Two functions have CHEAP values first and then DEAR ones, all of them over calls:
 //   - Five that take the registers that calls keep, and three that lose more without one. The three get those, and each value that gives its register up gets one
 //     that calls destroy: eight values, and no slot.
@@ -303,44 +355,9 @@ static bool b2_run_call_choices(bool quiet)
     const char* bad = NULL;
     for (uint32_t which = 0u; which < 2u && bad == NULL; which += 1u)
     {
-        const uint32_t cheap = which == 0u ? 5u : 14u;
-        const uint32_t dear = which == 0u ? 3u : 7u;
+        const uint32_t cheap = b2_choice_cheap[which];
+        const uint32_t dear = b2_choice_dear[which];
         char ir[8192];
-        size_t at = (size_t)snprintf(ir, sizeof(ir), "extern fn @g() -> void\nfn @f(i64, i64) -> i64 [auto] {\nbb0:\n  %%0:i64 = param 0\n  %%1:i64 = param 1\n");
-        for (uint32_t k = 0u; k < cheap + dear; k += 1u)
-        {
-            at += (size_t)snprintf(ir + at, sizeof(ir) - at, "  %%%u:i64 = sub %%%u, %%1\n", 2u + k, k == 0u ? 0u : 1u + k);
-        }
-        uint32_t next = 100u;
-        uint32_t sum = 0u;
-        at += (size_t)snprintf(ir + at, sizeof(ir) - at, which == 0u ? "  call @g()\n" : "  br bb1\nbb1:\n  call @g()\n  %%50:i64 = iconst 0\n  %%51:i64 = iconst 1\n  %%52:i64 = iconst 9\n  br bb2\nbb2:\n"
-                                                                                         "  %%53:i64 = phi2 %%50, %%54\n  %%55:i64 = phi2 %%50, %%56\n");
-        for (uint32_t turn = 0u; turn < 3u; turn += 1u)
-        {
-            // Every value once behind the loop. In front of that the first function reads all twice, and then the dear ones behind another call, and the second
-            // one reads the dear ones in its loop.
-            const uint32_t from = which == 0u ? (turn == 0u ? 0u : cheap) : turn < 2u ? cheap : 0u;
-            const uint32_t times = which == 0u && turn < 2u ? 2u : 1u;
-            sum = which == 0u ? (turn == 0u ? 2u : sum) : turn == 0u ? 55u : turn == 1u ? sum : 56u;
-            for (uint32_t k = from; k < cheap + dear && !(which == 0u && turn == 2u); k += 1u)
-            {
-                for (uint32_t t = 0u; t < times; t += 1u)
-                {
-                    at += (size_t)snprintf(ir + at, sizeof(ir) - at, "  %%%u:i64 = sub %%%u, %%%u\n", next, 2u + k, sum);
-                    sum = next;
-                    next += 1u;
-                }
-            }
-            if (which == 0u && turn == 0u)
-            {
-                at += (size_t)snprintf(ir + at, sizeof(ir) - at, "  call @g()\n");
-            }
-            else if (which == 1u && turn == 1u)
-            {
-                at += (size_t)snprintf(ir + at, sizeof(ir) - at, "  %%56:i64 = xor %%%u, %%55\n  %%54:i64 = add %%53, %%51\n  %%57:i1 = icmp ult %%54, %%52\n  cond_br %%57, bb2, bb3\nbb3:\n", sum);
-            }
-        }
-        at += (size_t)snprintf(ir + at, sizeof(ir) - at, "  ret %%%u\n}\n", sum);
         B2xSuite s;
         WfOptB2FuncOut out;
         WfOptB2VerifyErr err;
@@ -348,8 +365,9 @@ static bool b2_run_call_choices(bool quiet)
         memset(&out, 0, sizeof(out));
         memset(&err, 0, sizeof(err));
         err.ok = true;
-        const bool made = wf_opt_ir_arena_init(&arena, UINT64_C(16) << 20) && b2_mask_compile(&s, ir, at, NULL) != NULL && wf_b2_soa_run_func(&s.code.work, &s.code.soa.funcs[0], 0u, WF_B2_K_ALL, true, &out) &&
-                          out.prices != NULL && b2_check_prices(&arena, &s.mod.funcs[0], 0u, &out, &err);
+        const bool made = wf_opt_ir_arena_init(&arena, UINT64_C(16) << 20) && b2_mask_compile(&s, ir, b2_choice_text(which, ir, sizeof(ir)), NULL) != NULL &&
+                          wf_b2_soa_run_func(&s.code.work, &s.code.soa.funcs[0], 0u, WF_B2_K_ALL, true, &out) && out.prices != NULL &&
+                          b2_check_prices(&arena, &s.mod.funcs[0], 0u, &out, &err);
         uint32_t places[2][3] = { { 0u } };
         if (made)
         {
@@ -371,6 +389,96 @@ static bool b2_run_call_choices(bool quiet)
         printf("[SELF-TEST B2-SoA] PASS: the values over calls that would lose most get registers, and one that gives its register up gets another where one is free\n");
     }
     return bad == NULL;
+}
+
+// Whether COUNT elements of SIZE bytes at A and at B are the same. There can be none, and then nothing at A or B.
+static bool b2_price_same(const void* a, const void* b, size_t count, size_t size)
+{
+    return count == 0u || (a != NULL && b != NULL && memcmp(a, b, count * size) == 0);
+}
+
+// A function in which nothing takes more memory than recording the prices, as text at IR: 24 values over 60 blocks that only call. Each is read once behind them, so none
+// is worth a register that calls destroy, and K-RA needs no list of stores and loads.
+static size_t b2_price_long_text(char* ir, size_t room)
+{
+    size_t at = (size_t)snprintf(ir, room, "extern fn @g() -> void\nfn @f(i64, i64) -> i64 [auto] {\nbb0:\n  %%0:i64 = param 0\n  %%1:i64 = param 1\n");
+    for (uint32_t k = 0u; k < 24u; k += 1u)
+    {
+        at += (size_t)snprintf(ir + at, room - at, "  %%%u:i64 = sub %%%u, %%1\n", 2u + k, k == 0u ? 0u : 1u + k);
+    }
+    for (uint32_t b = 1u; b <= 60u; b += 1u)
+    {
+        at += (size_t)snprintf(ir + at, room - at, "  br bb%u\nbb%u:\n  call @g()\n", b, b);
+    }
+    for (uint32_t k = 1u; k < 24u; k += 1u)
+    {
+        at += (size_t)snprintf(ir + at, room - at, "  %%%u:i64 = sub %%%u, %%%u\n", 100u + k, 2u + k, k == 1u ? 2u : 99u + k);
+    }
+    at += (size_t)snprintf(ir + at, room - at, "  ret %%123\n}\n");
+    return at;
+}
+
+// Whether less memory only ever makes K-RA fail. A function without prices passes their check, so K-RA may not leave them out because it can't record them. Each
+// function of this file gets every limit of memory up to what it takes, and either fails or has the prices and operations that it has without one.
+static bool b2_run_price_memory(bool quiet)
+{
+    char ir[16384];
+    const uint32_t functions = 3u + (uint32_t)(sizeof(b2_price_cases) / sizeof(b2_price_cases[0]));
+    uint32_t failed = 0u;
+    uint32_t whole = 0u;
+    bool ok = true;
+    for (uint32_t which = 0u; which < functions && ok; which += 1u)
+    {
+        B2xSuite s;
+        WfOptB2FuncOut full;
+        WfOptIrArena arena;
+        memset(&s, 0, sizeof(s));
+        memset(&full, 0, sizeof(full));
+        const size_t size = which < 2u    ? b2_choice_text(which, ir, sizeof(ir))
+                            : which == 2u ? b2_price_long_text(ir, sizeof(ir))
+                                          : b2_price_text(&b2_price_cases[which - 3u], ir, sizeof(ir));
+        ok = wf_opt_ir_arena_init(&arena, UINT64_C(16) << 20) && b2_mask_compile(&s, ir, size, NULL) != NULL &&
+             wf_b2_soa_run_func(&s.code.work, &s.code.soa.funcs[0], 0u, WF_B2_K_ALL, true, &full) && full.prices != NULL;
+        WfOptB2Price* const prices = ok ? (WfOptB2Price*)wf_opt_ir_arena_alloc(&arena, (size_t)full.val_count * sizeof(WfOptB2Price), 64u) : NULL;
+        WfOptPhysMop* const mops = ok ? (WfOptPhysMop*)wf_opt_ir_arena_alloc(&arena, ((size_t)full.pmop_count + full.edge_mop_count) * sizeof(WfOptPhysMop), 64u) : NULL;
+        ok = prices != NULL && mops != NULL;
+        if (ok)
+        {
+            memcpy(prices, full.prices, (size_t)full.val_count * sizeof(WfOptB2Price));
+            memcpy(mops, full.pmops, (size_t)full.pmop_count * sizeof(WfOptPhysMop));
+            memcpy(mops + full.pmop_count, full.edge_mops, (size_t)full.edge_mop_count * sizeof(WfOptPhysMop));
+        }
+        WfOptIrArena* const work = &s.code.work.arena;
+        const size_t cap = work->cap;
+        for (size_t limit = 64u; limit <= work->high_water && ok; limit += 64u)
+        {
+            WfOptB2FuncOut out;
+            memset(&out, 0, sizeof(out));
+            work->cap = limit;
+            const bool made = wf_b2_soa_run_func(&s.code.work, &s.code.soa.funcs[0], 0u, WF_B2_K_ALL, true, &out);
+            failed += made ? 0u : 1u;
+            whole += made ? 1u : 0u;
+            ok = !made || (out.pmop_count == full.pmop_count && out.edge_mop_count == full.edge_mop_count && b2_price_same(out.prices, prices, full.val_count, sizeof(WfOptB2Price)) &&
+                           b2_price_same(out.pmops, mops, full.pmop_count, sizeof(WfOptPhysMop)) && b2_price_same(out.edge_mops, mops + full.pmop_count, full.edge_mop_count, sizeof(WfOptPhysMop)));
+            if (!ok)
+            {
+                fprintf(stderr, "SELF-TEST FAIL [prices]: function %u has %s with only %zu of %zu bytes\n", which, out.prices == NULL ? "no prices" : "other prices or operations", limit, work->high_water);
+            }
+        }
+        work->cap = cap;
+        b2_mask_close(&s);
+        wf_opt_ir_arena_destroy(&arena);
+    }
+    if (ok && (failed == 0u || whole == 0u))
+    {
+        fprintf(stderr, "SELF-TEST FAIL [prices]: %u limits of memory made K-RA fail, and %u didn't\n", failed, whole);
+        ok = false;
+    }
+    if (ok && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: with less memory K-RA fails (%u limits) or gives the same prices and operations (%u): %u functions\n", failed, whole, functions);
+    }
+    return ok;
 }
 
 // Whether K-RA works out what was worked out by hand.
