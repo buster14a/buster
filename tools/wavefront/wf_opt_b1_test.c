@@ -650,6 +650,31 @@ static bool b1_run_op_families(bool dump_ir)
 {
     static const B1OpFamCase cases[] = {
         {
+            // The first and last x in separate need no stack address. A different
+            // declaration in between does, even when the & is in a nested block.
+            "local_addresses",
+            "__attribute__((noinline)) int bump(int *p) { return (*p += 2); }\n"
+            "int separate(int n) {\n"
+            "    int s = 0;\n"
+            "    { int x = n; s += x; }\n"
+            "    { int x = n; { bump(&((x))); } s += x; }\n"
+            "    { int x = { n }; s += x; }\n"
+            "    return s;\n"
+            "}\n"
+            "int keep(int *p, int n) { *p = n; return n; }\n"
+            "int main(void) {\n"
+            "    int s = separate(5);\n"
+            "    { int x = keep(&x, 7); s += x; }\n"
+            "    { int x = 8; bump(&_Generic(0, int: x)); s += x; }\n"
+            "    { int x = 3; bump(&(&(x))[0]); s += x; }\n"
+            "    { int a[2] = { 7, 9 }; int *p = a; bump(&((p))[1]); s += p[1]; }\n"
+            "    { int v = 3; int *p = &v; int **q = &((p)); bump(*q); s += v; }\n"
+            "    return s != 55;\n"
+            "}\n",
+            0,
+            "",
+        },
+        {
             // Old-style float parameters arrive as promoted doubles (#5882): in registers, address taken, unnamed by the
             // body, beside other types, and past the eighth floating argument.
             "kr_float_params",
@@ -1370,6 +1395,28 @@ static bool b1_run_op_families(bool dump_ir)
                         tc->name, b1_eng.fail_reason != NULL ? b1_eng.fail_reason : "err");
                 ok = false;
                 continue;
+            }
+            if (strcmp(tc->name, "local_addresses") == 0)
+            {
+                uint32_t fi = 0u;
+                const bool found = b1_find_func_by_name(&mod, "separate", &fi);
+                uint32_t loads = 0u;
+                uint32_t stores = 0u;
+                if (found)
+                {
+                    const WfOptFunc* const fn = &mod.funcs[fi];
+                    for (uint32_t i = 0u; i < fn->inst_count; i += 1u)
+                    {
+                        loads += fn->insts[i].op == WF_IR_OP_LOAD;
+                        stores += fn->insts[i].op == WF_IR_OP_STORE;
+                    }
+                }
+                if (loads != 1u || stores != 1u)
+                {
+                    fprintf(stderr, "FAIL [op_families/local_addresses]: got %u loads and %u stores, expected one each\n", loads, stores);
+                    ok = false;
+                    continue;
+                }
             }
             if (strcmp(tc->name, "func_name_semantics") == 0)
             {

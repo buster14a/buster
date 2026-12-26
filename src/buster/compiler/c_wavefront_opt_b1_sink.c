@@ -11,7 +11,7 @@
 #include <buster/compiler/c_wavefront_opt_b1_common.c>
 
 // ---------------------------------------------------------------------------
-// 1. 64-Wide AVX-512 Single-Pass Prescan (amp_mask + brace_depth + tight caps)
+// 1. Scratch bounds for the function
 // ---------------------------------------------------------------------------
 
 typedef struct WfB1SinkPrescan WfB1SinkPrescan;
@@ -20,107 +20,23 @@ struct WfB1SinkPrescan
     uint32_t est_blocks;
     uint32_t est_insts;
     uint32_t est_vars;
-    bool has_amp;
 };
 
 BUSTER_WF_OPT_B1_WARM
-static WfB1SinkPrescan wf_b1_sink_prescan(WfTile* tile, const uint8_t* kinds, uint32_t tok_count)
+static WfB1SinkPrescan wf_b1_sink_prescan(const uint8_t* kinds, uint32_t tok_count)
 {
     WfB1SinkPrescan ps;
-    memset(&ps, 0, sizeof(ps));
-    uint8_t* const bdepth = tile->brace_depth;
-
-    const __m512i v_lb = _mm512_set1_epi8((char)WF_TOK_LBRACE);
-    const __m512i v_rb = _mm512_set1_epi8((char)WF_TOK_RBRACE);
-    const __m512i v_amp = _mm512_set1_epi8((char)WF_TOK_AMP);
-    const __m512i v_semi = _mm512_set1_epi8((char)WF_TOK_SEMI);
-    const __m512i v_colon = _mm512_set1_epi8((char)WF_TOK_COLON);
-    const __m512i v_ident = _mm512_set1_epi8((char)WF_TOK_IDENT);
-    const __m512i v_lp = _mm512_set1_epi8((char)WF_TOK_LPAREN);
-    const __m512i v_one = _mm512_set1_epi8(1);
-    const __m512i v_ends_b = _mm512_setr_epi32(0x3f2f1f0f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-    const __m512i v_cperm_b = _mm512_setr_epi32(
-        0x00000000, 0x00000000, 0x00000000, 0x00000000,
-        0x01010101, 0x01010101, 0x01010101, 0x01010101,
-        0x02020202, 0x02020202, 0x02020202, 0x02020202,
-        0x03030303, 0x03030303, 0x03030303, 0x03030303);
-
-    uint8_t cb = 0u;
-    uint64_t amp_any = 0u;
     uint32_t semi_cnt = 0u;
     uint32_t colon_cnt = 0u;
     uint32_t brace_cnt = 0u;
-
-    const uint32_t full_end = tok_count & ~63u;
-    uint32_t i = 0u;
-    for (; i < full_end; i += 64u)
+    for (uint32_t i = 0u; i < tok_count; i += 64u)
     {
-        const __m512i vk = _mm512_loadu_si512((const void*)(kinds + i));
-        const __mmask64 mb_l = _mm512_cmpeq_epi8_mask(vk, v_lb);
-        const __mmask64 mb_r = _mm512_cmpeq_epi8_mask(vk, v_rb);
-        const uint64_t m_amp = (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_amp);
-        const uint64_t m_semi = (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_semi);
-        const uint64_t m_colon = (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_colon);
-        const uint64_t m_tgt = (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_ident) |
-                               (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_lp);
-        const uint64_t next_ok = (m_tgt >> 1) | ((uint64_t)1u << 63);
-        const uint64_t m_uamp = m_amp & next_ok;
-
-        tile->amp_mask[i >> 6] = m_uamp;
-        amp_any |= m_uamp;
-        semi_cnt += (uint32_t)__builtin_popcountll(m_semi);
-        colon_cnt += (uint32_t)__builtin_popcountll(m_colon);
-        brace_cnt += (uint32_t)__builtin_popcountll((uint64_t)mb_l);
-
-        // Inclusive brace_depth prefix sum (identical to wf_structure_tile!).
-        const uint8_t cb_cur = cb;
-        cb = (uint8_t)(cb_cur + (uint8_t)__builtin_popcountll((uint64_t)mb_l) - (uint8_t)__builtin_popcountll((uint64_t)mb_r));
-        __m512i db = _mm512_mask_mov_epi8(_mm512_movm_epi8(mb_r), mb_l, v_one);
-        db = _mm512_add_epi8(db, _mm512_bslli_epi128(db, 1));
-        db = _mm512_add_epi8(db, _mm512_bslli_epi128(db, 2));
-        db = _mm512_add_epi8(db, _mm512_bslli_epi128(db, 4));
-        db = _mm512_add_epi8(db, _mm512_bslli_epi128(db, 8));
-        __m512i e4 = _mm512_permutexvar_epi8(v_ends_b, db);
-        e4 = _mm512_add_epi8(e4, _mm512_bslli_epi128(e4, 1));
-        e4 = _mm512_add_epi8(e4, _mm512_bslli_epi128(e4, 2));
-        e4 = _mm512_bslli_epi128(e4, 1);
-        const __m512i carry = _mm512_add_epi8(_mm512_set1_epi8((char)cb_cur), _mm512_permutexvar_epi8(v_cperm_b, e4));
-        _mm512_storeu_si512((void*)(bdepth + i), _mm512_add_epi8(db, carry));
+        const uint64_t valid = tok_count - i >= 64u ? UINT64_MAX : UINT64_MAX >> (64u - (tok_count - i));
+        const __m512i vk = _mm512_maskz_loadu_epi8(valid, kinds + i);
+        semi_cnt += (uint32_t)__builtin_popcountll(_mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_SEMI)));
+        colon_cnt += (uint32_t)__builtin_popcountll(_mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_COLON)));
+        brace_cnt += (uint32_t)__builtin_popcountll(_mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_LBRACE)));
     }
-    if (i < tok_count)
-    {
-        // Zero-branch masked AVX-512 tail (kills 4-way jump table mispredicts on 2,602 function tails!).
-        const uint32_t rem = tok_count - i;
-        const __mmask64 tail_m = (__mmask64)((~UINT64_C(0)) >> (64u - rem));
-        const __m512i vk = _mm512_maskz_loadu_epi8(tail_m, (const void*)(kinds + i));
-        const __mmask64 mb_l = _mm512_mask_cmpeq_epi8_mask(tail_m, vk, v_lb);
-        const __mmask64 mb_r = _mm512_mask_cmpeq_epi8_mask(tail_m, vk, v_rb);
-        const uint64_t m_amp = (uint64_t)_mm512_mask_cmpeq_epi8_mask(tail_m, vk, v_amp);
-        const uint64_t m_semi = (uint64_t)_mm512_mask_cmpeq_epi8_mask(tail_m, vk, v_semi);
-        const uint64_t m_colon = (uint64_t)_mm512_mask_cmpeq_epi8_mask(tail_m, vk, v_colon);
-        const uint64_t m_tgt = (uint64_t)_mm512_mask_cmpeq_epi8_mask(tail_m, vk, v_ident) |
-                               (uint64_t)_mm512_mask_cmpeq_epi8_mask(tail_m, vk, v_lp);
-        const uint64_t m_uamp = m_amp & (m_tgt >> 1);
-
-        tile->amp_mask[i >> 6] = m_uamp;
-        amp_any |= m_uamp;
-        semi_cnt += (uint32_t)__builtin_popcountll(m_semi);
-        colon_cnt += (uint32_t)__builtin_popcountll(m_colon);
-        brace_cnt += (uint32_t)__builtin_popcountll((uint64_t)mb_l);
-
-        __m512i db = _mm512_mask_mov_epi8(_mm512_movm_epi8(mb_r), mb_l, v_one);
-        db = _mm512_add_epi8(db, _mm512_bslli_epi128(db, 1));
-        db = _mm512_add_epi8(db, _mm512_bslli_epi128(db, 2));
-        db = _mm512_add_epi8(db, _mm512_bslli_epi128(db, 4));
-        db = _mm512_add_epi8(db, _mm512_bslli_epi128(db, 8));
-        __m512i e4 = _mm512_permutexvar_epi8(v_ends_b, db);
-        e4 = _mm512_add_epi8(e4, _mm512_bslli_epi128(e4, 1));
-        e4 = _mm512_add_epi8(e4, _mm512_bslli_epi128(e4, 2));
-        e4 = _mm512_bslli_epi128(e4, 1);
-        const __m512i carry = _mm512_add_epi8(_mm512_set1_epi8((char)cb), _mm512_permutexvar_epi8(v_cperm_b, e4));
-        _mm512_mask_storeu_epi8((void*)(bdepth + i), tail_m, _mm512_add_epi8(db, carry));
-    }
-    ps.has_amp = (amp_any != 0u);
     ps.est_blocks = brace_cnt * 2u + (semi_cnt >> 1) + colon_cnt + (tok_count >> 4) + 64u;
     ps.est_insts = tok_count + (tok_count >> 1) + 256u;
     ps.est_vars = (semi_cnt >> 1) + (tok_count >> 4) + 128u;
@@ -5151,6 +5067,66 @@ static uint32_t wf_sink_local_decl_agg_init_cold(WfB1SinkCtx* sink, uint32_t vid
     return p;
 }
 
+// Address-taken names can refer to an earlier or later binding. For a scalar
+// local, only the part of its enclosing block after the declarator can matter.
+// wf_structure_tile rejects depths outside [0,254]. The first lower byte ends
+// the block, including for a declaration whose initializer starts with '{'.
+// Count nested blocks and all later declarations inside this one conservatively.
+// Fall back to the function-wide answer if the block runs past 16 words.
+BUSTER_WF_OPT_B1_COLD_OZ
+static bool wf_sink_address_in_block(const WfTile* tile, uint32_t id, uint32_t after)
+{
+    const uint32_t end = tile->count;
+    const uint32_t start = after & ~63u;
+    const __m512i depth = _mm512_set1_epi8((char)tile->brace_depth[after - 1u]);
+    bool taken = true;
+    for (uint32_t i = start; i < end && i - start < 1024u; i += 64u)
+    {
+        const uint64_t valid = (end - i >= 64u ? UINT64_MAX : UINT64_MAX >> (64u - (end - i))) &
+                               (i == start ? UINT64_MAX << (after & 63u) : UINT64_MAX);
+        const __m512i depths = _mm512_maskz_loadu_epi8(valid, tile->brace_depth + i);
+        const uint64_t close = _mm512_mask_cmplt_epu8_mask(valid, depths, depth);
+        const uint64_t local = valid & (close ^ (close - 1u));
+        uint64_t amps = tile->amp_mask[i >> 6] & local;
+        // _Generic can select an lvalue after & without naming it there.
+        // Leave those scopes, GNU __extension__ expressions and asm alone.
+        const __m512i kinds = _mm512_maskz_loadu_epi8(local, tile->kind + i);
+        const uint64_t special = _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(WF_TOK_KW_GENERIC)) |
+                                 _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(WF_TOK_KW_EXTENSION)) |
+                                 _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(WF_TOK_KW_ASM));
+        bool seen = special != 0u;
+        while (amps != 0u && !seen)
+        {
+            const uint32_t first = i + (uint32_t)__builtin_ctzll(amps) + 1u;
+            amps &= amps - 1u;
+            uint32_t a = first;
+            while (a < end && tile->kind[a] == WF_TOK_LPAREN && a - first < 16u)
+            {
+                a += 1u;
+            }
+            seen = a < end && (tile->kind[a] == WF_TOK_LPAREN || tile->kind[a] == WF_TOK_LBRACE);
+            if (a < end && tile->kind[a] == WF_TOK_IDENT && tile->data[a] == id)
+            {
+                // As in wf_scan_addr_taken_cold, &((p))->m and &(p[i])
+                // address a pointee. Stop after the parentheses we opened
+                // here so that (&p)[0] still takes the address of p.
+                uint32_t b = a + 1u;
+                while (b < end && tile->kind[b] == WF_TOK_RPAREN && b - a - 1u < a - first)
+                {
+                    b += 1u;
+                }
+                seen = b == end || (tile->kind[b] != WF_TOK_ARROW && tile->kind[b] != WF_TOK_LBRACKET);
+            }
+        }
+        if (seen || close != 0u)
+        {
+            taken = seen;
+            break;
+        }
+    }
+    return taken;
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclSpec* ds, uint32_t spec_align,
                                              uint32_t p, uint32_t body_end, bool for_init)
@@ -5232,8 +5208,10 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
             const bool is_arr = (v_wty & BUSTER_WF_TY_ARRAY) != 0u;
             const uint8_t ir_ty = wf_b1_ir_ty_from_wfty(eng, v_wty);
             const bool is_agg = (ir_ty == WF_IR_TY_AGG) || is_arr;
-            const bool at = is_agg || (v_id != 0u && (wf_is_addr_taken_fast(eng, v_id) ||
-                                                      (ir_ty == WF_IR_TY_V128 && wf_b1_vec_ident_is_written(fc, v_id))));
+            const bool at = is_agg || (v_id != 0u &&
+                                       ((wf_is_addr_taken_fast(eng, v_id) &&
+                                         (ir_ty == WF_IR_TY_V128 || wf_sink_address_in_block(eng->tile, v_id, p))) ||
+                                        (ir_ty == WF_IR_TY_V128 && wf_b1_vec_ident_is_written(fc, v_id))));
             const bool vol_at = (mfl & (BUSTER_WF_IR_F_VOLATILE | BUSTER_WF_IR_F_MO_MASK)) != 0u || wf_b1_is_atomic(v_wty);
             const uint32_t sz = wf_type_byte_size(eng, v_wty);
             if (BUSTER_UNLIKELY((v_wty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT &&
@@ -5537,7 +5515,7 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                         if ((ir_ty >= WF_IR_TY_I8 && ir_ty <= WF_IR_TY_I64) || ir_ty == WF_IR_TY_PTR ||
                             ir_ty == WF_IR_TY_F32 || ir_ty == WF_IR_TY_F64)
                         {
-                            const bool at = wf_is_addr_taken_fast(eng, v_id);
+                            const bool at = wf_is_addr_taken_fast(eng, v_id) && wf_sink_address_in_block(eng->tile, v_id, q + 1u);
                             const uint32_t sz =
                                 BUSTER_UNLIKELY(at)
                                     ? ((ir_ty == WF_IR_TY_PTR || ir_ty == WF_IR_TY_F64)
@@ -5731,11 +5709,12 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
     eng->carry_brace = 0u;
     eng->carry_paren = 0u;
     wf_structure_tile(eng);
-    // 1. Single-pass AVX-512 prescan: computes amp_mask + brace_depth + tight caps!
-    const WfB1SinkPrescan ps = wf_b1_sink_prescan(tile, kinds, fn->tok_count);
+    // wf_structure_tile has already checked and stored the inclusive brace depths
+    // and found every possible unary ampersand, including across word boundaries.
+    const WfB1SinkPrescan ps = wf_b1_sink_prescan(kinds, fn->tok_count);
     eng->fn_at_bloom = 0u;
     eng->fn_nat = 0u;
-    if (ps.has_amp && fn->tok_count > 2u)
+    if (tile->has_amp && tile->count > 2u)
     {
         wf_scan_addr_taken_cold(eng, 0u, fn->tok_count - 1u);
     }
