@@ -2392,6 +2392,14 @@ typedef enum WfNamedBuiltin : uint8_t
     WF_BUILTIN_POPCOUNT,
     WF_BUILTIN_POPCOUNTL,
     WF_BUILTIN_POPCOUNTLL,
+    WF_BUILTIN_PARITY,
+    WF_BUILTIN_PARITYL,
+    WF_BUILTIN_PARITYLL,
+    WF_BUILTIN_CLZL,
+    WF_BUILTIN_CTZL,
+    WF_BUILTIN_ADD_OVERFLOW,
+    WF_BUILTIN_SUB_OVERFLOW,
+    WF_BUILTIN_MUL_OVERFLOW,
     WF_BUILTIN_UNREACHABLE,
     WF_BUILTIN_TRAP,
     WF_BUILTIN_PREFETCH,
@@ -2409,6 +2417,9 @@ typedef enum WfNamedBuiltin : uint8_t
     WF_BUILTIN_SHUFFLEVECTOR,
     WF_BUILTIN_NONDETERMINISTIC,
     WF_BUILTIN_XGETBV,
+    WF_BUILTIN_FFS,
+    WF_BUILTIN_FFSL,
+    WF_BUILTIN_FFSLL,
     WF_BUILTIN_BZHI_SI,
     WF_BUILTIN_BZHI_DI,
     WF_BUILTIN_TZCNT_U32,
@@ -2452,6 +2463,15 @@ static const WfNamedBuiltinRow wf_named_builtins[WF_BUILTIN_COUNT] __attribute__
     [WF_BUILTIN_POPCOUNT] = { "popcount", { WF_BT_INT, 1u, 1u, { WF_BT_UINT } }, 0u },
     [WF_BUILTIN_POPCOUNTL] = { "popcountl", { WF_BT_INT, 1u, 1u, { WF_BT_ULONG } }, 0u },
     [WF_BUILTIN_POPCOUNTLL] = { "popcountll", { WF_BT_INT, 1u, 1u, { WF_BT_ULLONG } }, 0u },
+    [WF_BUILTIN_PARITY] = { "parity", { WF_BT_INT, 1u, 1u, { WF_BT_UINT } }, 0u },
+    [WF_BUILTIN_PARITYL] = { "parityl", { WF_BT_INT, 1u, 1u, { WF_BT_ULONG } }, 0u },
+    [WF_BUILTIN_PARITYLL] = { "parityll", { WF_BT_INT, 1u, 1u, { WF_BT_ULLONG } }, 0u },
+    [WF_BUILTIN_CLZL] = { "clzl", { WF_BT_INT, 1u, 1u, { WF_BT_ULONG } }, 0u },
+    [WF_BUILTIN_CTZL] = { "ctzl", { WF_BT_INT, 1u, 1u, { WF_BT_ULONG } }, 0u },
+    // Integers of any type and a pointer to one: wf_overflow_invalid_cold checks them.
+    [WF_BUILTIN_ADD_OVERFLOW] = { "add_overflow", { WF_BT_BOOL, 3u, 3u, { WF_BT_ANY, WF_BT_ANY, WF_BT_ANY } }, 0u },
+    [WF_BUILTIN_SUB_OVERFLOW] = { "sub_overflow", { WF_BT_BOOL, 3u, 3u, { WF_BT_ANY, WF_BT_ANY, WF_BT_ANY } }, 0u },
+    [WF_BUILTIN_MUL_OVERFLOW] = { "mul_overflow", { WF_BT_BOOL, 3u, 3u, { WF_BT_ANY, WF_BT_ANY, WF_BT_ANY } }, 0u },
     [WF_BUILTIN_UNREACHABLE] = { "unreachable", { WF_BT_VOID, 0u, 0u, { WF_BT_NONE } }, 0u },
     [WF_BUILTIN_TRAP] = { "trap", { WF_BT_VOID, 0u, 0u, { WF_BT_NONE } }, 0u },
     [WF_BUILTIN_PREFETCH] = { "prefetch", { WF_BT_VOID, 1u, 3u, { WF_BT_POINTER, WF_BT_ANY, WF_BT_ANY } }, 0u },
@@ -2470,6 +2490,9 @@ static const WfNamedBuiltinRow wf_named_builtins[WF_BUILTIN_COUNT] __attribute__
     [WF_BUILTIN_SHUFFLEVECTOR] = { "shufflevector", { WF_BT_SHUFFLE, 3u, BUSTER_WF_BUILTIN_MANY, { WF_BT_ANY, WF_BT_ANY, WF_BT_CONSTANT, WF_BT_CONSTANT } }, 0u },
     [WF_BUILTIN_NONDETERMINISTIC] = { "nondeterministic_value", { WF_BT_SAME, 1u, 1u, { WF_BT_TYPED } }, 0u },
     [WF_BUILTIN_XGETBV] = { "ia32_xgetbv", { WF_BT_ULLONG, 1u, 1u, { WF_BT_UINT } }, 0u },
+    [WF_BUILTIN_FFS] = { "ffs", { WF_BT_INT, 1u, 1u, { WF_BT_INT } }, 0u },
+    [WF_BUILTIN_FFSL] = { "ffsl", { WF_BT_INT, 1u, 1u, { WF_BT_LONG } }, 0u },
+    [WF_BUILTIN_FFSLL] = { "ffsll", { WF_BT_INT, 1u, 1u, { WF_BT_LONG } }, 0u },
     [WF_BUILTIN_BZHI_SI] = { "ia32_bzhi_si", { WF_BT_UINT, 2u, 2u, { WF_BT_UINT, WF_BT_UINT } }, 0u },
     [WF_BUILTIN_BZHI_DI] = { "ia32_bzhi_di", { WF_BT_ULLONG, 2u, 2u, { WF_BT_ULLONG, WF_BT_ULLONG } }, 0u },
     [WF_BUILTIN_TZCNT_U32] = { "ia32_tzcnt_u32", { WF_BT_UINT, 1u, 1u, { WF_BT_UINT } }, 0u },
@@ -17188,11 +17211,12 @@ static WfType wf_builtin_call_type_cold(WfEngine* eng, const WfBuiltinSig* sig, 
     return result;
 }
 
-// Checks argument K of a builtin's call, which nothing evaluates, as the emitters check one that they convert: it has type TY, and
+// Checks argument K of a builtin's call, which nothing evaluates, as the emitters check one that they convert: it has the TYPE, and
 // the call's first one FIRST.
 BUSTER_WF_PRESERVE_TAIL_COLD
-static void wf_builtin_check_arg_cold(WfEngine* eng, const WfBuiltinSig* sig, uint32_t k, uint32_t ty, uint32_t first)
+static void wf_builtin_check_arg_cold(WfEngine* eng, const WfBuiltinSig* sig, uint32_t k, WfType type, uint32_t first)
 {
+    const uint32_t ty = type.word;
     const uint8_t param = sig->params[k < 4u ? k : 3u];
     if (wf_builtin_type_is_vector(param))
     {
@@ -17209,6 +17233,18 @@ static void wf_builtin_check_arg_cold(WfEngine* eng, const WfBuiltinSig* sig, ui
     else if (sig->result == WF_BT_SHUFFLE && k < 2u && !wf_shuffle_takes(eng, first, ty) && wf_checks_on(eng))
     {
         wf_fail_cold(eng, BUSTER_WF_SHUFFLE_ERROR);
+    }
+    else if (sig->result == WF_BT_BOOL && param == WF_BT_ANY && wf_checks_on(eng))
+    {
+        // An overflow builtin's: each argument alone, beside two that are right. A 128-bit integer only has no code for it (#6475).
+        const uint32_t plain = wf_ty_scalar(2u, false);
+        const uint32_t own = wf_ty_strip_bitfield(ty);
+        const uint32_t to = k == 2u && (ty & BUSTER_WF_TY_PTR_MASK) != 0u ? wf_ty_strip_bitfield(wf_ty_deref_ext(eng, ty)) : plain;
+        (void)wf_overflow_invalid_cold(eng, k < 2u && !wf_ty_is_i128(own) ? own : plain, plain, k == 2u ? ty : BUSTER_WF_TY_PTR_MASK, wf_ty_is_i128(to) ? plain : to);
+        if (k == 2u)
+        {
+            wf_overflow_check_object_cold(eng, type);
+        }
     }
     else if (sig->result == WF_BT_COMPLEX && k != 0u && ty != first && wf_checks_on(eng))
     {
@@ -18388,7 +18424,7 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                 WfTypeFrame* const call = &fstk[top];
                 x = wf_expr_value(wf_expr_convert(eng, x).type);
                 call->lhs = call->arg == 0u ? x : call->lhs;
-                wf_builtin_check_arg_cold(eng, call->sig, call->arg, x.type.word, call->lhs.type.word);
+                wf_builtin_check_arg_cold(eng, call->sig, call->arg, x.type, call->lhs.type.word);
                 call->arg += 1u;
                 if (call->sig->params[call->arg < 4u ? call->arg : 3u] == WF_BT_CONSTANT)
                 {

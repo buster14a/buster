@@ -271,7 +271,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "auto_type", 3u, "", 0u },
     { "bitfield_promote", 1u, "", 0u },
     { "builtin_args", 1u, "", 0u },
-    { "builtin_convert", 69u, "bzhi 131", 113u },
+    { "builtin_convert", 93u, "bzhi 131", 113u },
     { "builtin_types", 2u, "", 0u },
     { "builtins", 5u, "", 0u },
     { "callee_save", 0u, "cmpxchg16b 1", 1u },
@@ -3431,13 +3431,14 @@ static bool wf_gate_calls(const WfGateCfg* cfg)
 // 8. Generated expressions and initializers
 // ---------------------------------------------------------------------------
 
-// buster-wf-cc against clang and gcc on wf_gen's cases (#5638), after wf_gen's own checks. The cases are fixed, so a run repeats, and a
+// buster-wf-cc, and buster-wf-opt at -O2, against clang and gcc on wf_gen's cases (#5638), after wf_gen's own checks. The cases are fixed, so a run repeats, and a
 // failure that is known has a line in tests/wavefront/gen/known.tsv. gcc is on the PATH, and only --only gen runs the gate.
 static bool wf_gate_gen(const WfGateCfg* cfg)
 {
     static const char* const runs[][2] = {
         { "init", "1..2000" },
         { "expr", "1..6000" },
+        { "wide", "1..4000" },
     };
     char src[PATH_MAX], bin[PATH_MAX], known[PATH_MAX], log[PATH_MAX];
     snprintf(src, sizeof(src), "%s/tools/wavefront/wf_gen.c", cfg->repo);
@@ -3446,7 +3447,7 @@ static bool wf_gate_gen(const WfGateCfg* cfg)
     snprintf(log, sizeof(log), "%s/gen.log", cfg->tmp_dir);
     char* build[] = { (char*)cfg->clang_bin, "-O1", "-Wall", "-Wextra", "-Werror", src, "-o", bin, "-lm", NULL };
     char* self_test[] = { bin, "self-test", "--clang", (char*)cfg->clang_bin, NULL };
-    bool ok = wf_build_wait(cfg, 1u) && wf_run_proc(build, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
+    bool ok = wf_build_wait(cfg, 1u) && wf_build_wait(cfg, 6u) && wf_run_proc(build, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
     ok = ok && wf_run_proc(self_test, cfg->tmp_dir, NULL, log, log, NULL, 0u, 300u) == 0;
     const bool ready = ok;
     if (!ready)
@@ -3454,10 +3455,14 @@ static bool wf_gate_gen(const WfGateCfg* cfg)
         fprintf(stderr, "[gen] FAIL:\n");
         wf_print_file_tail(log, 8192u);
     }
-    for (uint32_t i = 0u; ready && i < sizeof(runs) / sizeof(runs[0]); i += 1u) // both, whatever the first one finds
+    const uint32_t run_count = (uint32_t)(sizeof(runs) / sizeof(runs[0]));
+    for (uint32_t k = 0u; ready && k < 2u * run_count; k += 1u) // all, whatever the first ones find
     {
+        const uint32_t i = k % run_count;
+        const bool optimized = k >= run_count;
         char* av[] = {
-            bin, "run", "--mode", (char*)runs[i][0], "--cases", (char*)runs[i][1], "--wf-cc", (char*)cfg->wf_cc_bin, "--clang", (char*)cfg->clang_bin, "--known", known, NULL,
+            bin, "run", "--mode", (char*)runs[i][0], "--cases", (char*)runs[i][1], "--clang", (char*)cfg->clang_bin, "--known", known, "--wf-cc",
+            (char*)(optimized ? cfg->wf_opt_cc_bin : cfg->wf_cc_bin), optimized ? "--wf-arg" : NULL, "--wf-opt", "--wf-arg", "-O2", NULL,
         };
         if (wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 1500u) == 0)
         {
@@ -3466,7 +3471,7 @@ static bool wf_gate_gen(const WfGateCfg* cfg)
         else
         {
             ok = false;
-            fprintf(stderr, "[gen] FAIL: %s (a case that is listed and right has been fixed: remove its line from tests/wavefront/gen/known.tsv)\n", runs[i][0]);
+            fprintf(stderr, "[gen] FAIL: %s, %s (a case that is listed and right has been fixed: remove its line from tests/wavefront/gen/known.tsv)\n", runs[i][0], optimized ? "buster-wf-opt -O2" : "buster-wf-cc");
             wf_print_file_tail(log, 8192u);
         }
     }

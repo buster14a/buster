@@ -66,6 +66,10 @@ Part of [the wavefront guide](wavefront.md).
   initializers to clang's exact 0/1 values. The `values` suite also checks that undeclared unknown `__builtin_*` names are
   refused with a diagnostic naming the builtin and leave no object, in calls, initializers, `sizeof` and value uses,
   while dormant macro bodies, skipped groups and declared functions keep compiling.
+- `overflow.c` ([#5638](https://github.com/buster14a/buster/issues/5638)): the three overflow builtins for 36 pairs of integer
+  types and eight types of the result, with 32 edge values for each operand, as a value, deep in an expression and as a condition, and with
+  bit-fields and `_Bool`. Each argument is evaluated once. The stores to a `volatile` object are counted, by faults on a protected page:
+  clang makes all six, gcc `-O2` two.
 - `builtin_args.c` ([#5862](https://github.com/buster14a/buster/issues/5862)): `va_end` evaluates its argument and
   `__builtin_expect` its second one, once each, `volatile` reads included. An argument proven free of side effects
   emits no code (`wf_arg_needs_eval_cold`). An object with static storage, a parameter, a dereference, a

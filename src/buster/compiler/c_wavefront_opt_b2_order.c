@@ -389,10 +389,13 @@ static bool wf_b2_sweep_loops(const WfOptFunc* fn, const uint32_t* restrict rpo_
 
 // Puts each loop's blocks together as wf_b2_place_loops does, and writes each block's depth. NEXT is the sweep's COUNT, DEPTH has room for
 // one number for each loop, and OLD has the order before.
-static void wf_b2_place_swept_loops(uint32_t* restrict rpo_order, uint32_t* restrict rpo_num, uint32_t rpo_count, const uint32_t* restrict inner,
-                                    const uint32_t* restrict parent, uint32_t* restrict next, uint32_t* restrict depth, uint32_t* restrict out_depth,
-                                    const uint32_t* restrict old)
+// Leave in INNER the block to inherit from at each place in OLD, and in PARENT a list of the headers. Each parent
+// is read just once, at its header, so the list ends before the next parent that the sweep still needs.
+static uint32_t wf_b2_place_swept_loops(uint32_t* restrict rpo_order, uint32_t* restrict rpo_num, uint32_t rpo_count, uint32_t* restrict inner,
+                                        uint32_t* restrict parent, uint32_t* restrict next, uint32_t* restrict depth, uint32_t* restrict out_depth,
+                                        const uint32_t* restrict old)
 {
+    uint32_t headers = 0u;
     next[0] = 0u;
     depth[0] = 0u;
     BUSTER_B2_ORDER_NOVEC
@@ -400,21 +403,36 @@ static void wf_b2_place_swept_loops(uint32_t* restrict rpo_order, uint32_t* rest
     {
         const uint32_t b = old[ri];
         const uint32_t loop = inner[ri];
+        uint32_t owner = loop;
         if (loop == ri + 1u)
         {
-            const uint32_t around = parent[loop];
+            owner = parent[loop];
+            parent[headers] = b;
+            headers += 1u;
             const uint32_t blocks = next[loop];
-            next[loop] = next[around];
-            next[around] += blocks;
-            depth[loop] = depth[around] + 1u;
+            next[loop] = next[owner];
+            next[owner] += blocks;
+            depth[loop] = depth[owner] + 1u;
         }
+        inner[ri] = owner == 0u ? b : old[owner - 1u];
         const uint32_t place = next[loop];
         next[loop] = place + 1u;
         rpo_order[place] = b;
         rpo_num[b] = place;
         out_depth[b] = depth[loop];
     }
+    return headers;
 }
+
+// Only a successful sweep certifies single-entry loops. FROM is indexed by the original order in LAYOUT.
+typedef struct WfB2LiveLoops WfB2LiveLoops;
+struct WfB2LiveLoops
+{
+    const uint32_t* from;
+    const uint32_t* headers;
+    uint32_t count;
+};
+
 
 // Compute exact natural-loop nesting depth per reachable block (used by K-RA & the quality scorer). With LAYOUT the
 // order is changed so that each loop's blocks are together, and LAYOUT gets the one before. The code is laid out in that one:
@@ -423,21 +441,25 @@ static void wf_b2_place_swept_loops(uint32_t* restrict rpo_order, uint32_t* rest
 // B1's flag spares the sweep a function that it would refuse. It misses a cycle with two entries inside another one.
 static __attribute__((noinline)) bool wf_b2_compute_exact_loop_depth(WfOptIrArena* scratch, const WfOptFunc* fn, uint32_t* restrict rpo_order,
                                                                      uint32_t* restrict rpo_num, uint32_t rpo_count, uint32_t* restrict out_depth,
-                                                                     uint32_t* restrict layout)
+                                                                     uint32_t* restrict layout, WfB2LiveLoops* loops)
 {
     bool ok = true;
     bool swept = false;
+    if (loops != NULL)
+    {
+        *loops = (WfB2LiveLoops){ 0 };
+    }
     if (layout != NULL && (fn->flags & (BUSTER_WF_IR_FN_ACYCLIC | BUSTER_WF_IR_FN_HAS_IRREDUCIBLE)) == 0u && fn->succ_count != 0u)
     {
-        const size_t saved = scratch->used;
+        size_t keep = scratch->used;
         const size_t words = (wf_b2_order_align64(((size_t)rpo_count + 2u) * sizeof(uint32_t))) / sizeof(uint32_t);
         uint32_t* const slab = (uint32_t*)wf_opt_ir_arena_alloc(scratch, words * 4u * sizeof(uint32_t), 64u);
         ok = slab != NULL;
         if (ok)
         {
-            uint32_t* const parent = slab;
-            uint32_t* const count = slab + words;
-            uint32_t* const inner = slab + words * 2u;
+            uint32_t* const inner = slab;
+            uint32_t* const parent = slab + words;
+            uint32_t* const count = slab + words * 2u;
             memset(slab, 0, words * 3u * sizeof(uint32_t));
             swept = wf_b2_sweep_loops(fn, rpo_order, rpo_num, rpo_count, inner, parent, count);
             if (swept)
@@ -447,10 +469,17 @@ static __attribute__((noinline)) bool wf_b2_compute_exact_loop_depth(WfOptIrAren
                     memset(out_depth, 0, (size_t)fn->block_count * sizeof(uint32_t));
                 }
                 memcpy(layout, rpo_order, (size_t)rpo_count * sizeof(uint32_t));
-                wf_b2_place_swept_loops(rpo_order, rpo_num, rpo_count, inner, parent, count, slab + words * 3u, out_depth, layout);
+                const uint32_t headers = wf_b2_place_swept_loops(rpo_order, rpo_num, rpo_count, inner, parent, count, slab + words * 3u, out_depth, layout);
+                if (loops != NULL)
+                {
+                    loops->from = inner;
+                    loops->headers = parent;
+                    loops->count = headers;
+                    keep = (size_t)((uint8_t*)(parent + headers) - scratch->base);
+                }
             }
         }
-        scratch->used = saved;
+        scratch->used = keep;
     }
     if (ok && !swept)
     {
