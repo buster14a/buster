@@ -128,6 +128,8 @@ struct WfB2SoaCtx
     uint32_t* inst_bb;
     uint32_t* use_cnt;
     const uint32_t* loop_depth; // WfOptB2FuncOut's
+    WfB2LiveLoops loops;
+    const uint64_t* home_in; // fixed point from DCE, indexed by block and original home number
     uint64_t* root_bits;
     uint64_t* bar_bits;
     uint64_t* phi_bits;
@@ -195,6 +197,85 @@ static inline void wf_b2_soa_rec_wl(uint64_t* live_bits, uint32_t* wl, uint32_t*
         if (v >= ni || inst_bb[v] != use_bb)
         {
             wf_b2_soa_add_xbb(xacc, use_bb, v);
+        }
+    }
+}
+
+// A home may be overwritten anywhere in a loop. DCE already solved its fixed point. Give each backward edge
+// the exact home bits of its target before the first sweep, translating only the live homes at headers.
+static BUSTER_B2_NOINLINE void wf_b2_soa_seed_homes(const WfOptFunc* fn, const WfB2SoaCtx* ctx, uint32_t xlo, uint32_t stride, uint64_t* restrict in)
+{
+    const uint32_t words = (fn->home_count + 63u) >> 6;
+    for (uint32_t i = 0u; i < ctx->loops.count; i += 1u)
+    {
+        const uint32_t h = ctx->loops.headers[i];
+        const uint64_t* const row = ctx->home_in + (size_t)h * words;
+        for (uint32_t w = 0u; w < words; w += 1u)
+        {
+            for (uint64_t live = row[w]; live != 0u; live &= live - 1u)
+            {
+                const uint32_t home = w * 64u + (uint32_t)__builtin_ctzll(live);
+                const uint32_t bit = ctx->xbb_id[fn->inst_count + home] - xlo;
+                if ((bit >> 6) < stride)
+                {
+                    in[(size_t)h * stride + (bit >> 6)] |= UINT64_C(1) << (bit & 63u);
+                }
+            }
+        }
+    }
+}
+
+// A strict SSA value live into a header is defined outside its loop. Every member can reach that header.
+// In layout order each nested header inherits its parent's bits before its members read it. A block outside
+// all loops reads itself. Phi results are separate from these incoming bits, and homes keep their fixed point.
+static BUSTER_B2_NOINLINE void wf_b2_soa_live_u64(const WfOptFunc* fn, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out,
+                                                  const uint64_t* restrict b_gen, const uint64_t* restrict b_kill, uint64_t* restrict b_in,
+                                                  uint64_t homes, bool is_acyc)
+{
+    const bool two_pass = ctx->loops.from != NULL && (fn->home_count == 0u || ctx->home_in != NULL);
+    if (ctx->home_in != NULL)
+    {
+        wf_b2_soa_seed_homes(fn, ctx, 0u, 1u, b_in);
+    }
+    const uint32_t* const restrict rpo_order = out->rpo_order;
+    const uint32_t none[1] = { 0u };
+    const uint32_t* const succs = fn->succ_count != 0u ? fn->succs : none;
+    const WfOptBlock* const restrict blocks = fn->blocks;
+    const uint32_t rpo_cnt = out->rpo_count;
+    uint64_t diff = 1u;
+    while (diff != 0u)
+    {
+        diff = 0u;
+        BUSTER_B2_NOVEC
+        for (uint32_t ri = rpo_cnt; ri > 0u; ri -= 1u)
+        {
+            const uint32_t b = rpo_order[ri - 1u];
+            const WfOptBlock* const blk = &blocks[b];
+            const uint32_t sc = blk->succ_count;
+            const uint32_t so = blk->succ_off;
+            // How many successors a block has can't be foreseen, so the first two are always read.
+            const uint64_t one = 0u - (uint64_t)(sc > 0u ? 1u : 0u);
+            const uint64_t two = 0u - (uint64_t)(sc > 1u ? 1u : 0u);
+            uint64_t bo = (b_in[succs[so & one]] & one) | (b_in[succs[(so + 1u) & two]] & two);
+            BUSTER_B2_NOVEC
+            for (uint32_t s = 2u; BUSTER_UNLIKELY(s < sc); s += 1u)
+            {
+                bo |= b_in[succs[so + s]];
+            }
+            const uint64_t ni_m = b_gen[b] | (bo & ~b_kill[b]);
+            diff |= (ni_m ^ b_in[b]);
+            b_in[b] = ni_m;
+        }
+        if (is_acyc || two_pass)
+        {
+            break;
+        }
+    }
+    if (two_pass)
+    {
+        for (uint32_t ri = 0u; ri < rpo_cnt; ri += 1u)
+        {
+            b_in[out->layout[ri]] |= b_in[ctx->loops.from[ri]] & ~homes;
         }
     }
 }
@@ -299,7 +380,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_le64(WfOptB2Work* work, const WfOp
         if (!is_acyc)
         {
             depth_ok = wf_b2_compute_exact_loop_depth(&work->arena, fn, out->rpo_order, out->rpo_num, out->rpo_count,
-                                                      out->loop_depth, out->layout);
+                                                      out->loop_depth, out->layout, &ctx->loops);
         }
         if (depth_ok && b_gen != NULL && b_kill != NULL && b_in != NULL &&
             (ctx->total_phi_count == 0u || phi_rpo != NULL))
@@ -463,51 +544,24 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_le64(WfOptB2Work* work, const WfOp
             out->live_bits[0] = live;
             out->live_inst_count = (uint32_t)__builtin_popcountll(live);
 
-            const bool has_succs = (fn->succ_count > 0u);
-            const uint32_t* const restrict succs = fn->succs;
-            const WfOptBlock* const restrict blocks = fn->blocks;
-            const uint32_t rpo_cnt = out->rpo_count;
-            uint64_t diff = 1u;
-            while (diff != 0u)
-            {
-                diff = 0u;
-                BUSTER_B2_NOVEC
-                for (uint32_t ri = rpo_cnt; ri > 0u; ri -= 1u)
-                {
-                    const uint32_t b = rpo_order[ri - 1u];
-                    const WfOptBlock* const blk = &blocks[b];
-                    const uint32_t sc = blk->succ_count;
-                    const uint32_t so = blk->succ_off;
-                    uint64_t bo = 0u;
-                    if (has_succs)
-                    {
-                        const uint32_t s0 = sc >= 1u ? succs[so] : nb;
-                        const uint32_t s1 = sc >= 2u ? succs[so + 1u] : nb;
-                        bo = b_in[s0] | b_in[s1];
-                        if (__builtin_expect(sc > 2u, 0))
-                        {
-                            BUSTER_B2_NOVEC
-                            for (uint32_t s = 2u; s < sc; s += 1u)
-                            {
-                                bo |= b_in[succs[so + s]];
-                            }
-                        }
-                    }
-                    const uint64_t ni_m = b_gen[b] | (bo & ~b_kill[b]);
-                    diff |= (ni_m ^ b_in[b]);
-                    b_in[b] = ni_m;
-                }
-                if (is_acyc)
-                {
-                    break;
-                }
-            }
+            wf_b2_soa_live_u64(fn, ctx, out, b_gen, b_kill, b_in, 0u, is_acyc);
             out->live_in_bits = b_in;
             out->live_in_stride_u64 = 1u;
             ok = true;
         }
     }
     return ok;
+}
+
+// The same outer-to-inner pass as wf_b2_soa_live_u64, on 512 cross-block values at a time.
+static BUSTER_B2_NOINLINE void wf_b2_soa_fill_loops(const WfB2LiveLoops* loops, const WfOptB2FuncOut* out, uint64_t* restrict in, __m512i homes)
+{
+    for (uint32_t ri = 0u; ri < out->rpo_count; ri += 1u)
+    {
+        uint64_t* const row = in + (size_t)out->layout[ri] * 8u;
+        const __m512i header = _mm512_load_si512(in + (size_t)loops->from[ri] * 8u);
+        _mm512_store_si512(row, _mm512_ternarylogic_epi64(_mm512_load_si512(row), header, homes, 0xF4));
+    }
 }
 
 // Outlined 512-bit ZMM strip-mined native bitset dataflow for >64 cross-BB functions (hot on big SQLite fns!).
@@ -524,6 +578,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_zmm_strips(WfOptIrArena* arena, co
     const uint32_t nstrips = (nx + 511u) >> 9;
     const uint32_t stride_u64 = nstrips * 8u;
     const bool is_acyc = (fn->flags & BUSTER_WF_IR_FN_ACYCLIC) != 0u;
+    const bool two_pass = ctx->loops.from != NULL && (fn->home_count == 0u || ctx->home_in != NULL);
     const bool has_succs = (fn->succ_count > 0u);
 
     uint64_t* const s_gen = (uint64_t*)wf_opt_ir_arena_alloc(arena, (size_t)nb_nz * 64u, 64u);
@@ -546,15 +601,20 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_zmm_strips(WfOptIrArena* arena, co
                 memset(s_in, 0, (size_t)nb * 64u);
             }
 
+            uint64_t homes[8] = { 0u };
             BUSTER_B2_NOVEC
             for (uint32_t x = xlo; x < xhi; x += 1u)
             {
                 const uint32_t v = xbb_val[x];
+                const uint32_t local = x - xlo;
                 if (v < ni)
                 {
-                    const uint32_t local = x - xlo;
                     const uint32_t dbb = ctx->inst_bb[v];
                     s_kill[(size_t)dbb * 8u + (local >> 6)] |= (UINT64_C(1) << (local & 63u));
+                }
+                else
+                {
+                    homes[local >> 6] |= UINT64_C(1) << (local & 63u);
                 }
             }
             if (fn->home_count > 0u && ctx->hw_live != NULL)
@@ -591,6 +651,10 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_zmm_strips(WfOptIrArena* arena, co
                 }
             }
 
+            if (ctx->home_in != NULL)
+            {
+                wf_b2_soa_seed_homes(fn, ctx, xlo, 8u, s_in);
+            }
             bool changed = true;
             while (changed)
             {
@@ -626,7 +690,11 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_zmm_strips(WfOptIrArena* arena, co
                     vdiff = _mm512_or_si512(vdiff, _mm512_xor_si512(vnew, vold));
                     _mm512_store_si512((void*)(s_in + (size_t)b * 8u), vnew);
                 }
-                changed = !is_acyc && (_mm512_test_epi64_mask(vdiff, vdiff) != 0u);
+                changed = !is_acyc && !two_pass && (_mm512_test_epi64_mask(vdiff, vdiff) != 0u);
+            }
+            if (two_pass)
+            {
+                wf_b2_soa_fill_loops(&ctx->loops, out, s_in, _mm512_loadu_si512(homes));
             }
 
             if (nstrips > 1u)
@@ -1001,9 +1069,9 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_dce_homes_fixpoint(WfOptIrArena* arena,
     uint64_t* const slab = (uint64_t*)wf_opt_ir_arena_zalloc(arena, (rows * (phis ? 4u : 3u) + hwords_up + todo_words) * sizeof(uint64_t), 64u);
     if (slab != NULL)
     {
-        uint64_t* const restrict reads = slab;
-        uint64_t* const restrict writes = slab + rows;
-        uint64_t* const restrict in = slab + rows * 2u;
+        uint64_t* const restrict in = slab;
+        uint64_t* const restrict reads = slab + rows;
+        uint64_t* const restrict writes = slab + rows * 2u;
         uint64_t* const taken = phis ? slab + rows * 3u : NULL;
         uint64_t* const restrict on = slab + rows * (phis ? 4u : 3u);
         uint64_t* const restrict todo = on + hwords_up;
@@ -1100,9 +1168,15 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_dce_homes_fixpoint(WfOptIrArena* arena,
                 }
             }
         }
+        // A dead write has no live output to kill, so the final IN also solves the transfer with only live
+        // writes. Keep it for reducible functions. The general phi/home case keeps its own solve.
+        if (ctx->loops.from != NULL && xacc->up_cnt != 0u && !phis)
+        {
+            ctx->home_in = in;
+        }
         ok = true;
     }
-    arena->used = saved;
+    arena->used = ctx->home_in != NULL ? (size_t)((const uint8_t*)(ctx->home_in + rows) - arena->base) : saved;
     return ok;
 }
 
@@ -1294,9 +1368,9 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_dce_homes_le64(WfOptIrArena* arena, con
     {
         uint32_t* const starts = (uint32_t*)(void*)(slab + rows_end);
         WfB2SoaHomeRows rows = {
-            .reads = slab,
-            .writes = slab + row,
-            .in = slab + row * 2u,
+            .in = slab,
+            .reads = slab + row,
+            .writes = slab + row * 2u,
             .taken = phis ? slab + row * 3u : NULL,
             .todo = slab + rows_end - todo_words,
             .heads = (uint8_t*)(starts + fn->home_write_count + 2u),
@@ -1334,8 +1408,10 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_dce_homes_le64(WfOptIrArena* arena, con
             }
             again = phis && rows.found;
         }
+        // The solution is wf_b2_soa_seed_homes' as well, if every loop has one entry and no phi takes a home.
+        ctx->home_in = ctx->loops.from != NULL && xacc->up_cnt != 0u && !phis ? rows.in : NULL;
     }
-    arena->used = saved;
+    arena->used = ctx->home_in != NULL ? (size_t)((const uint8_t*)(ctx->home_in + row) - arena->base) : saved;
     return slab != NULL;
 }
 
@@ -1627,40 +1703,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_dataflow(WfOptIrArena* arena, cons
                     }
                 }
             }
-            const uint32_t* const restrict rpo_order = out->rpo_order;
-            const uint32_t rpo_cnt = out->rpo_count;
-            const uint32_t none[1] = { 0u };
-            const uint32_t* const succs = fn->succ_count != 0u ? fn->succs : none;
-            const WfOptBlock* const restrict blocks = fn->blocks;
-            uint64_t diff = 1u;
-            while (diff != 0u)
-            {
-                diff = 0u;
-                BUSTER_B2_NOVEC
-                for (uint32_t ri = rpo_cnt; ri > 0u; ri -= 1u)
-                {
-                    const uint32_t b = rpo_order[ri - 1u];
-                    const WfOptBlock* const blk = &blocks[b];
-                    const uint32_t sc = blk->succ_count;
-                    const uint32_t so = blk->succ_off;
-                    // How many successors a block has can't be foreseen, so the first two are always read.
-                    const uint64_t one = 0u - (uint64_t)(sc > 0u ? 1u : 0u);
-                    const uint64_t two = 0u - (uint64_t)(sc > 1u ? 1u : 0u);
-                    uint64_t bo = (b_in[succs[so & one]] & one) | (b_in[succs[(so + 1u) & two]] & two);
-                    BUSTER_B2_NOVEC
-                    for (uint32_t s = 2u; BUSTER_UNLIKELY(s < sc); s += 1u)
-                    {
-                        bo |= b_in[succs[so + s]];
-                    }
-                    const uint64_t ni_m = b_gen[b] | (bo & ~b_kill[b]);
-                    diff |= (ni_m ^ b_in[b]);
-                    b_in[b] = ni_m;
-                }
-                if (is_acyc)
-                {
-                    break;
-                }
-            }
+            wf_b2_soa_live_u64(fn, ctx, out, b_gen, b_kill, b_in, b_kill[nb], is_acyc);
             out->live_in_xbb_val = xbb_val;
             out->live_in_xbb_count = nx;
             out->live_in_bits = b_in;
@@ -1939,7 +1982,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_dce(WfOptB2Work* work, const WfOpt
             if (!is_acyc)
             {
                 depth_ok = wf_b2_compute_exact_loop_depth(&work->arena, fn, out->rpo_order, out->rpo_num,
-                                                          out->rpo_count, out->loop_depth, out->layout);
+                                                          out->rpo_count, out->loop_depth, out->layout, &ctx->loops);
             }
 
             // 2. Fused Branchless Reverse-RPO DCE + Flat 64b Cross-BB Capture (NO second xbb pass!).

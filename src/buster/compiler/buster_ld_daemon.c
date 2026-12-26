@@ -4307,7 +4307,8 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
     // they merged is patched or not (buster_ld_merged.c).
     const bool pooled = cap->atom_kept_sizes != 0;
     const ForeignLiterals* literals = &entry->literals;
-    bool valid = cap->captured && !entry->driver.gc &&
+    // An edit can split a folded class and change references in other inputs.
+    bool valid = cap->captured && !entry->driver.gc && !entry->driver.icf &&
                  changed_count >= 1 && changed_count <= BUSTER_LD_MAX_PATCH_OBJECTS &&
                  entry->atom_object != 0 && entry->rev_begin != 0;
     if (valid && entry->driver.strip_all == false && cap->section_offsets[EXECUTABLE_SECTION_SYMTAB] != 0 && cap->symbol_symtab_index == 0)
@@ -6801,8 +6802,7 @@ static bool daemon_enter(const DaemonClient* client)
 }
 
 // `declined` is set for a client in a directory that the daemon can't enter (daemon_enter), which runs the line itself, as it
-// does where no daemon answers, and for a line with -v, -V or --version: the version goes to standard output, which a response doesn't
-// carry (#5844). The spelling alone decides, so
+// does where no daemon answers. A response cannot carry standard output (linker_options_prints). The spelling alone decides, so
 // that no kept link is evicted for it: an option's operand spelled so (-soname -v) only costs that line the cache.
 static int daemon_execute_link(DaemonState* daemon, const DaemonClient* client, uint32_t raw_argc, char** raw_argv, bool* declined)
 {
@@ -6887,7 +6887,7 @@ static int daemon_execute_link(DaemonState* daemon, const DaemonClient* client, 
     // No kept link has such a line, so only a miss looks for one, before it takes a slot.
     for (uint32_t i = 0; !done && hit == 0 && i < key_argc; i += 1)
     {
-        *declined = *declined || linker_options_prints_version(key_argv[i].pointer);
+        *declined = *declined || linker_options_prints(key_argv[i].pointer);
     }
     done = done || *declined;
 
@@ -7258,6 +7258,7 @@ static void daemon_session_entry(void* argument)
                 {
                     case FOREIGN_FLOW_RESOLVE: foreign_lane_main(operation); break;
                     case FOREIGN_FLOW_CONVERT: foreign_link_lane(operation); break;
+                    case FOREIGN_FLOW_ICF: foreign_icf_lane(operation); break;
                     case FOREIGN_FLOW_LITERALS: foreign_literals_lane(operation); break;
                     case FOREIGN_FLOW_WRITE: foreign_driver_write_lane(operation); break;
                     case BUSTER_DAEMON_FLOW_STAT: daemon_stat_lane(operation); break;

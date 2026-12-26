@@ -282,8 +282,8 @@ So step 4 costs nothing on balance. The means of its rows are over four placemen
 
 **K-LiveDCE was the reserve,** and part of it is spent. Up to 64 variables have rows of one word now, and a block has another turn only where an edge goes back.
 More of them still go through `wf_b2_soa_dce_homes_fixpoint`, 12.6 M cycles in `raddbg`. The new way with rows of several words took 70% longer
-there. What is alive into each block takes repeated passes over all blocks: 11 on average in RAD's three units, where loops nest deeply. Finding it
-in two is [#5692](https://github.com/buster14a/buster/issues/5692).
+there. What is alive into each block takes two passes since [#5692](https://github.com/buster14a/buster/issues/5692), which starts from the variables'
+rows of either kind.
 
 **What the next steps would cost** is estimated from the work that was counted: step 2 +0.4 M for at most 3,378 rows more of 314,723. Step 3 +0.6 M for one more
 look at the operands of 222,000 operations, and about +1.0 M for the table, which each write of a register goes through.

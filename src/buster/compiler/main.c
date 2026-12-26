@@ -145,8 +145,8 @@ int run_executable_benchmark(int argc, char** argv);
 #include <buster/compiler/foreign_gc.c>
 #include <buster/compiler/foreign_link.c>
 #include <buster/compiler/foreign_relink.c>
-#include <buster/compiler/foreign_gc_link.c>
 #if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
+#include <buster/compiler/foreign_gc_link.c>
 #include <buster/compiler/foreign_literals.c>
 #include <buster/compiler/foreign_driver.c>
 #include <buster/compiler/foreign_test.c>
