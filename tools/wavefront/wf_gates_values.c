@@ -255,6 +255,7 @@ struct WfVlUnit
 // open_array_gnu.c, compiled by wavefront and by gcc, has compound literals with a flexible array member, which gcc
 // accepts and clang refuses. Its block-scope static objects are wavefront's own extension, which neither accepts: their
 // values are the fixture's, and no evidence of conformance.
+// overflow.c has __builtin_add_overflow and its like for each pair of integer types and each type of the result (#5638).
 // builtins.c checks the supported ordinary builtins still compile and run, including <math.h> signbit and its
 // __builtin_signbit* expansion, while unknown __builtin_* calls are refused with a diagnostic naming the builtin
 // and no object (#5565).
@@ -496,6 +497,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "bool_conversion", false },
     { "builtins", false },
     { "builtin_convert", true },
+    { "overflow", true },
     { "builtin_types", true },
     { "brace_depth", true },
     { "enum_scope", true },
@@ -1241,8 +1243,8 @@ static const WfVlRow wf_vl_builtins[] = {
     { "int f(int x) { char *p = __builtin_alloca(x); return p != 0; }", "'__builtin_alloca'", false },
     { "int f(void) { return __builtin_types_compatible_p(int, long); }", "'__builtin_types_compatible_p'", false },
     { "int f(int x) { return __builtin_choose_expr(1, x, 0); }", "'__builtin_choose_expr'", false },
-    { "int f(int x) { int r; return __builtin_add_overflow(x, 1, &r); }", "'__builtin_add_overflow'", false },
-    { "int f(unsigned long x) { return __builtin_clzl(x); }", "'__builtin_clzl'", false },
+    { "int f(int x) { int r; return __builtin_sadd_overflow(x, 1, &r); }", "'__builtin_sadd_overflow'", false },
+    { "int f(long x) { return __builtin_clrsbl(x); }", "'__builtin_clrsbl'", false },
     { "void f(char *d, const char *s) { __builtin_memcpy(d, s, 4); }", "'__builtin_memcpy'", false },
     { "int f(double x) { return __builtin_isfinite(x); }", "'__builtin_isfinite'", false },
     { "int f(int x) { return __builtin_abs(x); }", "'__builtin_abs'", false },

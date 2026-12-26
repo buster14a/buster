@@ -5754,6 +5754,86 @@ static WfB1Val wf_b1_emit_popcount(WfB1FnCtx* fc, uint32_t x, bool is64)
     return wf_b1_int_of(fc, x, is64);
 }
 
+// The place of X's lowest set bit, 32 or 64 wide, counted from 1; 0 where it has none.
+BUSTER_WF_COLD
+static WfB1Val wf_b1_emit_ffs(WfB1FnCtx* fc, uint32_t x, bool is64)
+{
+    WfB1Val res = wf_b1_v_none();
+    if (wf_b1_ok(fc))
+    {
+        const uint8_t ty = is64 ? WF_IR_TY_I64 : WF_IR_TY_I32;
+        const uint32_t at = wf_b1_emit_op2(fc, WF_IR_OP_ADD, ty, wf_b1_emit_x86(fc, WF_X86_BSF, x, BUSTER_WF_IR_VAL_NONE), wf_b1_emit_iconst(fc, ty, 1u));
+        const uint32_t zero = wf_b1_emit_iconst(fc, ty, 0u);
+        const uint32_t none = wf_b1_emit_icmp(fc, WF_IR_ICMP_EQ, x, zero);
+        res = wf_b1_int_of(fc, wf_b1_emit_checked(fc, WF_IR_OP_SELECT, ty, 0u, none, zero, at, 0u, 0u, 0u), is64);
+    }
+    return res;
+}
+
+// __builtin_add_overflow and its like: A TOK B is stored through POINTER as its type, and the result is whether that changed the value.
+// The exact result is computed in a type that holds it: a `long` for operands of up to 32 bits, and else an __int128, except where two
+// numbers of the result's own 64-bit type are added or subtracted. A product of two unsigned numbers can look negative in either,
+// but never as if it were extended from half as many bits. In a `long` an exact result of up to 32-bit operands goes into 64 bits unless its
+// sign says otherwise: that of a product of two unsigned ones stands for 2^63.
+BUSTER_WF_COLD
+static WfB1Val wf_b1_emit_overflow(WfB1FnCtx* fc, uint8_t tok, WfB1Val a, WfB1Val b, WfB1Val pointer)
+{
+    WfB1Val res = wf_b1_v_none();
+    const uint32_t aty = wf_ty_strip_bitfield(a.wf_ty);
+    const uint32_t bty = wf_ty_strip_bitfield(b.wf_ty);
+    const uint32_t to = (pointer.wf_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? wf_ty_strip_bitfield(wf_ty_deref_ext(fc->eng, pointer.wf_ty)) : 0u;
+    if (wf_b1_ok(fc) && !wf_overflow_invalid_cold(fc->eng, aty, bty, pointer.wf_ty, to))
+    {
+        const uint32_t size = wf_type_byte_size(fc->eng, to);
+        const uint32_t from = wf_type_byte_size(fc->eng, aty) > wf_type_byte_size(fc->eng, bty) ? wf_type_byte_size(fc->eng, aty) : wf_type_byte_size(fc->eng, bty);
+        // The object by way of `*`, so that the store has its qualifiers. The pointer is read here, before the operands.
+        const WfB1Val object = wf_b1_emit_unary(fc, WF_TOK_STAR, pointer);
+        const bool same = size == 8u && tok != WF_TOK_STAR && wf_type_byte_size(fc->eng, aty) == 8u && wf_type_byte_size(fc->eng, bty) == 8u &&
+                          ((aty ^ to) & BUSTER_WF_TY_UNSIGNED) == 0u && ((bty ^ to) & BUSTER_WF_TY_UNSIGNED) == 0u;
+        const uint32_t wide = same ? to : from <= 4u ? wf_ty_scalar(3u, false) : wf_ty_i128(false);
+        const WfB1Val x = wf_b1_make_rval(wf_b1_materialize_as(fc, a, wide), wide, 0u);
+        const WfB1Val y = wf_b1_make_rval(wf_b1_materialize_as(fc, b, wide), wide, 0u);
+        const uint32_t unsigned_long = wf_ty_scalar(3u, true);
+        // A signed `long` wraps as an unsigned one.
+        WfB1Val exact = wf_b1_v_none();
+        if (wide == wf_ty_i128(false))
+        {
+            exact = wf_b1_emit_binop(fc, tok, x, y);
+        }
+        else
+        {
+            exact = wf_b1_emit_binop(fc, tok, wf_b1_make_rval(wf_b1_materialize_as(fc, x, unsigned_long), unsigned_long, 0u), wf_b1_make_rval(wf_b1_materialize_as(fc, y, unsigned_long), unsigned_long, 0u));
+            exact = wf_b1_make_rval(wf_b1_materialize_as(fc, exact, wide), wide, 0u);
+        }
+        const uint32_t cut = wf_b1_materialize_as(fc, exact, to);
+        if (same && (to & BUSTER_WF_TY_UNSIGNED) != 0u)
+        {
+            res = tok == WF_TOK_PLUS ? wf_b1_emit_binop(fc, WF_TOK_LT, exact, x) : wf_b1_emit_binop(fc, WF_TOK_LT, x, y);
+        }
+        else if (same)
+        {
+            // The operands' signs, equal for a sum and different for a difference, and the result's other than the first one's.
+            const uint8_t ty = WF_IR_TY_I64;
+            const uint32_t turned = wf_b1_emit_op2(fc, WF_IR_OP_XOR, ty, wf_b1_v_id(x), cut);
+            const uint32_t other = wf_b1_emit_op2(fc, WF_IR_OP_XOR, ty, tok == WF_TOK_PLUS ? wf_b1_v_id(y) : wf_b1_v_id(x), tok == WF_TOK_PLUS ? cut : wf_b1_v_id(y));
+            res = wf_b1_make_cmp_i1(wf_b1_emit_icmp(fc, WF_IR_ICMP_SLT, wf_b1_emit_op2(fc, WF_IR_OP_AND, ty, turned, other), wf_b1_emit_iconst(fc, ty, 0u)));
+        }
+        else if (size == 8u && from <= 4u)
+        {
+            const bool product = tok == WF_TOK_STAR && (aty & bty & BUSTER_WF_TY_UNSIGNED) != 0u;
+            const bool sign_matters = product != ((to & BUSTER_WF_TY_UNSIGNED) != 0u);
+            res = sign_matters ? wf_b1_emit_binop(fc, WF_TOK_LT, exact, wf_b1_make_imm_i(0, wide)) : wf_b1_make_imm_i(0, wf_ty_scalar(2u, false));
+        }
+        else
+        {
+            res = wf_b1_emit_binop(fc, WF_TOK_NE, wf_b1_make_rval(wf_b1_materialize_as(fc, wf_b1_make_rval(cut, to, 0u), wide), wide, 0u), exact);
+        }
+        (void)wf_b1_store_to_lval(fc, object, wf_b1_make_rval(cut, to, 0u));
+        res = wf_b1_make_rval(wf_b1_materialize_as(fc, res, wf_ty_bool()), wf_ty_bool(), 0u);
+    }
+    return res;
+}
+
 // ---------------------------------------------------------------------------
 // 11. Computed Goto Hub Finalization & Function Finalization
 // ---------------------------------------------------------------------------
