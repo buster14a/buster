@@ -1123,9 +1123,12 @@ static const char* b2n_compile(B2nNative* n, uint32_t target, uint32_t fi, enum 
             .text_base = n->text_used,
             .relocs = relocs,
             .reloc_cap = emit.op_count + 1u,
-            // Encoded against the function's own target ISA; AVX-512 functions are still checked and encoded on v3 hosts,
-            // then skipped before execution if this processor lacks AVX-512.
-            .isa = s->mod.funcs[fi].isa,
+            // Encoded against the function's own target ISA (mirroring work->isa for BMI1/BMI2 since TARGET_FULL tests
+            // BMI on baseline functions too); AVX-512 functions are still checked and encoded on v3 hosts, then skipped
+            // before execution if this processor lacks AVX-512.
+            .isa = (s->mod.funcs[fi].isa & ~(BUSTER_WF_ISA_BMI | BUSTER_WF_ISA_BMI2)) |
+                   ((work->isa & BUSTER_WF_B2_ISA_BMI1) != 0u ? BUSTER_WF_ISA_BMI : 0u) |
+                   ((work->isa & BUSTER_WF_B2_ISA_BMI2) != 0u ? BUSTER_WF_ISA_BMI2 : 0u),
         };
         const bool room = relocs != NULL && label_off != NULL && n->consts_used + const_bytes <= BUSTER_B2N_CONST_CAP;
         const WfOptEncResult r = room ? wf_opt_enc_job(&job, &n->enc) : (WfOptEncResult){ .status = WF_ENC_ERR_OUT_CAP };

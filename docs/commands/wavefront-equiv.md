@@ -1,7 +1,8 @@
 # Wavefront: the machine code against clang's (`wf_equiv`, #6249)
 
 Whether our compilers' machine code does what clang's does, for every input. Part of [the wavefront guide](wavefront.md), which has the
-tools, the builds and the gates. [The checks guide](wavefront-checks.md) has the other checkers.
+tools, the builds and the gates. [The checks guide](wavefront-checks.md) has the other checkers. `wf_equiv pair` and `wf_equiv layer`, which compare
+two versions of a vector kernel, have [a guide of their own](wavefront-kernels.md).
 
 `wf_equiv` compares our machine code for each function of a C file with clang's at `-O0`, for every input: the same result,
 the same calls with the same arguments, the same memory, and no byte read or written that clang's code leaves alone. Nothing
@@ -10,7 +11,7 @@ that a rewritten block of instructions does what the original does. Here the ori
 from scratch and needs clang and `llvm-objdump`, but no solver.
 
 ```sh
-clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -Wno-unused-function \
+clang -std=c17 -O2 -march=x86-64-v3 -maes -Isrc -fno-strict-aliasing -Wall -Wextra -Werror -Wno-unused-function \
     tools/wavefront/wf_equiv.c -lm -o build/wf_equiv
 ./build/wf_equiv --cc build/buster-wf-cc --opt build/buster-wf-opt --all a.c -- -Iinclude -DNAME=1
 ./build/wf_equiv --cc build/buster-wf-cc --function f a.c   # why f's codes differ, and the code of both
@@ -26,7 +27,7 @@ clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -
 | `order` | Equal, as far as the comparison gets, if calls, or calls and stores, leave alone what is read around them, and `wf_equiv` can't tell that C leaves that open. Where a sequence point decides it, `order` is a bug |
 | `undefined` | Every path of clang's code ends in undefined behaviour |
 | `differs` | There are inputs that show it. The report says what differs |
-| `undecided` | With the reason, such as `long double` or too many paths |
+| `undecided` | With the reason: too many paths or steps, or something that has no model yet. That is `long double` (#6467), `__float128` (#6468), rotations and vector shifts by a variable (#6469), arrays of variable length (#6470), and `cpuid` and a few more instructions and types (#6471) |
 | `unreadable` | An object, clang's IR or its report of the frames is missing or broken. Never expected |
 
 ## What it compares
@@ -44,11 +45,14 @@ clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -
   call in a loop that never ends shows.
 - **Values.** Equal values mostly have one form. Where they don't, their bits are compared as decision diagrams. A product, a
   quotient or a floating-point result is a function of its operands, with a few exact rules.
+- **Floating point.** Results are compared, in the environment that C gives without `#pragma STDC FENV_ACCESS ON`: rounding to
+  nearest, no trap for any exception, and nobody who reads the status flags. So a proof doesn't say that both codes leave the same
+  flags, or trap alike where traps are on.
 - **Differences** need an example: numbers for the registers and for memory with which the two codes really differ. C leaves
   the sign and the fraction of a NaN that an operation gives open, so these bits show none. Infinity in its place shows one if
   the whole number is compared. If only a part is, as where code stores a number in halves, its bits don't say which of the two it
   is. A difference without an example is `undecided`. So is one that may only be there because a function that our code inlined isn't followed on clang's side: when
-  48 are followed already, or when the steps run out before the next look (#6396).
+  48 are followed already, or when the steps run out before the next look (#6455).
 - **Order of evaluation.** In `x + f()` or `a[i] = f()`, C leaves open whether `x` or `i` is read before the call. Our code
   may then read it at another time than clang's, and the proof says `with reads in another order that C leaves open`. clang's
   line table gives the place of each instruction in the text, and the operator that joins two places orders them or doesn't
@@ -71,6 +75,9 @@ clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -
   Our locals must have the alignment that their types ask for, and the stack the callee's at each call. clang's report of its frame
   doesn't name the locals. They are the slots whose sizes follow each other as the locals do in clang's IR (`eq_settle_slots`).
   Where that fits at several places and it matters, the function is `undecided`.
+  clang aligns every array of 16 bytes or more to 16, so its IR doesn't tell `_Alignas(16) char a[16]` from `char a[16]`. Its debug
+  information does (`eq_settle_locals`). The IR has that if the unit's text has the word `align`, which about doubles the IR's size.
+  If it's missing then, or doesn't have the array, both are possible.
   Where ours has written out a function, the places of its locals may serve again from the next call on, once clang's code has
   returned from it. Until then a write to them counts.
 - **Static objects** must have the same first value, down to what their pointers lead to. What clang puts into a constant section

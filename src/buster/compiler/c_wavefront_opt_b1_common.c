@@ -97,8 +97,11 @@ enum WfInlFlag
     WF_INL_NEEDED = 8u,   // always_inline, and nothing defines it but inline (C17 6.7.4p7): its calls have nothing to call
     WF_INL_ALWAYS = 16u,  // always_inline: its size and the place of the call don't matter
     WF_INL_FEW = 32u,     // an ordinary one whose calls are so few that those by its name may take it
-    WF_INL_LOOPS = 64u,   // an ordinary one that a call in a loop may take
-    WF_INL_NOTED = 128u,  // the last two of its masks have been made
+    WF_INL_LOOPS = 64u,      // an ordinary one that a call in a loop may take
+    WF_INL_NOTED = 128u,     // the last two of its masks have been made
+    WF_INL_HAS_BACK = 256u,  // has a CFG back-edge (cached once by wf_inl_note_ways)
+    WF_INL_NO_UNROLL = 512u, // wf_inl_find_loops found no unrollable reducible loops
+    WF_INL_IRRED = 1024u,    // wf_inl_find_loops saw an irreducible back-edge target
 };
 
 // The masks of a body's rows, one behind the other from WfInlFn.masks on. A body of one block has only the first.
@@ -131,6 +134,7 @@ struct WfInlFn
     uint32_t uses;    // the calls of it by its name that the unit has
     uint32_t calls;   // the functions of the unit that it calls by their names, in WfInline.calls
     uint32_t call_count;
+    uint32_t loops;   // cached reducible-loop tables in WfInline.masks, or 0 if not yet computed
     uint16_t flags;   // enum WfInlFlag
     uint8_t state;    // enum WfInlState
 };
@@ -158,26 +162,102 @@ struct WfInlRoom
     uint32_t ordinary; // the rows of those that aren't always_inline
 };
 
+// One entry into a reducible loop during wf_inl_look_ahead: tracks its unrolled iterations and collapses back to FIRST_STATE if it
+// doesn't terminate within the budget or hits an unknown exit branch.
+typedef struct WfInlLoopInst WfInlLoopInst;
+struct WfInlLoopInst
+{
+    uint32_t hdr;
+    uint32_t parent_gen;
+    uint32_t first_state;
+    uint32_t first_gen;
+    uint32_t next_for_hdr;
+    uint32_t iters;
+    uint32_t kept_rows;
+    uint32_t raw_rows;
+    bool merged;
+    bool top_exit;
+};
+
+// State-specialization tables allocated in WfInline.room only when unrolling a body with reducible loops (#6293).
+typedef struct WfInlSpec WfInlSpec;
+struct WfInlSpec
+{
+    uint64_t* dead;         // states abandoned by collapsed loops
+    // Per-block scratch for the state currently looked at or copied:
+    uint64_t* cur_known;
+    uint64_t* cur_address;
+    uint64_t* cur_values;
+    uint32_t cur_off;
+    uint32_t cur_end;
+    // State-specialization graph tables:
+    uint32_t state_count;
+    uint32_t state_cap;
+    uint32_t* state_block;  // original block k for state u
+    uint32_t* state_gen;
+    uint32_t* state_next;   // next state of the same original block
+    uint32_t* hdr_next;     // next header state of the same loop instance
+    uint32_t* block_first;  // first state of original block k, or UINT32_MAX
+    uint32_t* block_copies; // reachable state count per original block
+    uint32_t* block_loops;  // first loop instance for header block k, or UINT32_MAX
+    uint64_t* block_looked; // original blocks looked at at least once
+    uint32_t* edge_off;     // for a WAYS state u, offset into edges[] (length g->blocks[k].succ_count)
+    uint32_t* edges;
+    uint32_t edge_used;
+    uint32_t edge_cap;
+    uint8_t* phi_from;      // bit 0: pred0 reaches u; bit 1: pred1 reaches u
+    uint32_t* pred0_state;
+    uint32_t* pred1_state;
+    // Reducible loop tree of g:
+    uint32_t* loop_hdr;     // innermost reducible loop header containing block k, or UINT32_MAX
+    uint32_t* parent_hdr;   // enclosing reducible loop header of header h, or UINT32_MAX
+    uint64_t* is_header;
+    uint64_t* hdr_exits;    // loop header or latch blocks that have an edge exiting their loop
+    // Dynamic generation and loop-instance tables:
+    uint32_t* gen_hdr;
+    uint32_t* gen_parent;
+    uint32_t* gen_loop;
+    uint32_t* gen_next_hdr;
+    uint64_t* gen_dead;
+    uint32_t gen_count;
+    WfInlLoopInst* loops;
+    uint32_t loop_count;
+    // Copy-out state order and duplicated cross-block/PHI2 SSA variable maps:
+    uint32_t cur_state;     // state currently being copied
+    uint32_t* rpo;          // reachable head states in RPO order
+    uint32_t rpo_count;
+    uint32_t rpo_at;
+    uint32_t* row_vars;     // caller SSA vars for cross-block rows of duplicated blocks and duplicated/multi-pred PHI2s
+    uint64_t* row_vars_mask;
+    uint64_t* phi_vars_mask;
+    uint64_t* bring_mask;   // left_out | row_vars_mask when unrolled
+    uint64_t* base_todo;
+    uint64_t* cross_block;
+    bool unrolled;          // at least one reachable block has > 1 state
+    bool overflow;          // state/edge table cap hit during unrolling
+};
+
 // What the arguments of one call say of a body of several blocks (wf_inl_look_ahead). A block can run if a way leads there on which
-// each branch on a known value goes the way that it says.
+// each branch on a known value goes the way that it says. Loops with known trip counts create one state per iteration up to a budget.
 typedef struct WfInlAhead WfInlAhead;
 struct WfInlAhead
 {
-    uint64_t* reached;     // the blocks that can run
-    uint64_t* again;       // of these, the ones to look at, and those that have been
+    uint64_t* reached;      // states that can run (or blocks when spec == NULL)
+    uint64_t* again;        // of these, the ones to look at, and those that have been
     uint64_t* looked;
-    uint32_t* next;        // the only block that can follow each, BUSTER_WF_INL_WAYS or BUSTER_WF_INL_STOP
-    uint32_t* into;        // how many ways lead into each
-    uint64_t* known;       // the rows with one value whenever they run, and of these the addresses of functions and places in the frame
+    uint32_t* next;         // the only state that can follow each, BUSTER_WF_INL_WAYS or BUSTER_WF_INL_STOP
+    uint32_t* into;         // how many ways lead into each state
+    uint64_t* known;        // rows with one value across all states of their block, and of these addresses of functions and places
     uint64_t* address;
-    uint64_t* values;      // the value of each, the function's symbol, or BUSTER_WF_INL_PLACE and the place. NULL if only constants are known
-    uint64_t* home_known;  // the same for the homes at each block's beginning: WORDS masks and LANES values a block
+    uint64_t* values;       // value of each, function symbol, or BUSTER_WF_INL_PLACE and place. NULL if only constants are known
+    uint64_t* home_known;   // of each state, what is known of the homes at its beginning
     uint64_t* home_address;
     uint64_t* home_values;
-    uint64_t* out;         // and at the end of the block that is looked at: two masks, then the values
-    uint32_t words;        // 0 if the homes aren't followed
+    uint64_t* out;          // and at the end of the state that is looked at: two masks, then the values
+    WfInlSpec* spec;        // loop state-specialization tables, or NULL for 1 state per block
+    uint32_t words;         // 0 if the homes aren't followed
     uint32_t lanes;
-    bool blind;            // nothing is, neither homes nor arguments
+    bool blind;             // nothing is, neither homes nor arguments
 };
 
 // A body that is being copied. The ones that it stands in lie below it on the stack (WfInline.bodies).
@@ -217,12 +297,12 @@ struct WfInlBody
     uint64_t* often;         // the homes that are written more than once
     uint32_t* held;          // what the map has only for the caller's current block
     uint32_t held_count;
-    uint64_t* joined;        // the blocks that go on where the only one before them ends
+    uint64_t* joined;        // the states that go on where the only one before them ends
     uint64_t* heads;         // the others that are left to copy, but for TAIL
-    uint32_t returning;      // the block with the only return that can run, or UINT32_MAX
+    uint32_t returning;      // the state with the only return that can run, or UINT32_MAX
     uint32_t tail;           // the one from which on it goes there without a branch
     uint32_t exit;           // the caller's block behind the body, if the returns don't lead there by themselves
-    uint32_t* starts;        // where each block begins and ends in the caller
+    uint32_t* starts;        // where each state begins and ends in the caller
     uint32_t* ends;
     WfInlAhead ahead;
 };

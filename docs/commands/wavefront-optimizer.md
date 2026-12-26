@@ -243,14 +243,13 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
 
 ## The encoder corpus (#5525)
 
-Bake-off B4 (`Opt-10.2`) chooses the optimizing path's machine encoder. Its arms read frozen input and are judged on the
-objects they write; `Opt-10.1` is that input and that judge.
+Bake-off B4 (`Opt-10.2`, [buster-performance record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-opt10-b4-bakeoff-5525-2026-12-24)) selected Arm 3 (64-wide byte-SoA K-Enc, `c_wavefront_opt_enc.c`) as the optimizing path's sole machine encoder (`Opt-10.3`), deleting the legacy `c_wavefront_opt_enc_wide.c` / `wf_opt_enc_wide_test.c` prototype. Its arms read frozen input and were judged on the objects they wrote; `Opt-10.1` is that input and that judge.
 
 | Part | File | What it holds | Made by | Proved by |
 | --- | --- | --- | --- | --- |
 | 1 | `sqlite3.wfo0` | `sqlite3.c`'s -O0 machine ops (`WfMop`, 8 bytes) | `buster-wf --dump-mops` | `buster-wf --replay-mops` |
 | 2 | `sqlite3.wfenc`, `lvm.wfenc`, `raddbg.wfenc` | B2's code for `sqlite3.c`, Lua's `lvm.c` and `raddbg_main.c`, one 16-byte record an instruction | `wf_opt_b2_test --dump-enc` | `wf_opt_corpus_test --verify-enc` |
-| 3 | `synthetic.wfevex` | #5650's vector, opmask and displacement-boundary instructions | `wf_opt_enc_wide_test --dump-fixture` | its LLVM MC parity, and `--compare` |
+| 3 | `synthetic.wfevex` | #5650/#5525 vector, opmask and displacement-boundary instructions (archived in `buster-performance` B4 record; live coverage in `wf_opt_enc_test`) | archived B4 fixture / `wf_opt_enc_test` | LLVM MC parity, live silicon, and `--compare` |
 
 `tools/wavefront/wf_opt_corpus.h` defines the first two formats and reads them. A file is complete when an encoder needs
 nothing else of the compiler, which is what the last column shows:
@@ -306,7 +305,10 @@ none is left, then one compress per four ops. `c_wavefront_opt_enc.h` has the op
 interface and the memory contract. Give a job several small functions, so that batches are full. An op the encoder
 can't express exactly (a pseudo-op, a register of the wrong class, a missing operand, an untied two-address op, a width
 without a form) is refused with its index; nothing falls back or is guessed. K-Emit makes its jobs
-([below](#optimized-code-buster-wf-opt--o1-and-up-5829)).
+([below](#optimized-code-buster-wf-opt--o1-and-up-5829)). The encoder also supports coupled `rel8`/`rel32` relaxation
+with Zen 5 canonical multi-byte NOP alignment directives (`WfOptEncAlign`, unconditional and conditional nested spans,
+verified standalone in `wf_opt_enc_test.c`); shipped `-O2` codegen leaves `align_count == 0`, with automatic loop
+alignment tracked separately in #6228.
 
 **Vector and mask instructions** ([#6125](https://github.com/buster14a/buster/issues/6125)) are the ops from 192 on.
 `c_wavefront_opt_vec.h` has their record and the one list of them, 248 so far. K-Emit makes the moves of 32 and 64 bytes,

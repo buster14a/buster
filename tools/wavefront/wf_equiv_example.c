@@ -179,8 +179,8 @@ static uint32_t eq_bit_value(const Eq* q, const EqWorld* w, EqBit f)
     while (f > 1u)
     {
         const EqNode* const n = &q->nodes[f >> 1];
-        const uint32_t word = n->level & ((UINT32_C(1) << 22) - 1u);
-        const uint32_t bit = q->word_places[word] - (n->level >> 22);
+        const uint32_t word = n->level & (BUSTER_EQ_WORDS - 1u);
+        const uint32_t bit = eq_bit_of_level(q, n->level);
         const bool high = (w->values[q->word_terms[word]] >> bit & 1u) != 0u;
         f = (high ? n->hi : n->lo) ^ (f & 1u);
     }
@@ -377,6 +377,10 @@ static uint64_t eq_function_value(const Eq* q, const EqWorld* w, const EqTermNod
             r |= (byte & 0xFFu) << (8u * k);
         }
     }
+    else if (n->imm >= BUSTER_EQ_N_BLOCK && n->imm < BUSTER_EQ_N_BLOCK + 0x1000u)
+    {
+        r = eq_block_value(n->imm, a, b);
+    }
     else
     {
         switch (n->imm)
@@ -420,6 +424,16 @@ static uint64_t eq_function_value(const Eq* q, const EqWorld* w, const EqTermNod
             }
             case EQ_N_CLZ: r = a != 0u ? (uint64_t)__builtin_clzll(a) - (64u - from) : 0u; break;
             case EQ_N_CTZ: r = a != 0u ? (uint64_t)__builtin_ctzll(a) : 0u; break;
+            case EQ_N_PEXT:
+            case EQ_N_PDEP:
+                r = 0u;
+                for (uint32_t i = 0u, k = 0u; i < width; i += 1u)
+                {
+                    const uint64_t chosen = b >> i & 1u;
+                    r |= n->imm == EQ_N_PEXT ? (a >> i & chosen) << (k & 63u) : (a >> (k & 63u) & chosen) << i;
+                    k += (uint32_t)chosen;
+                }
+                break;
             case EQ_N_EXACT_DIV:
                 r = b;
                 for (uint32_t i = 0u; i < 6u; i += 1u)
@@ -493,8 +507,8 @@ static void eq_give_bits(const Eq* q, EqWorld* w, EqBit f, uint64_t* random)
     while (f > 1u)
     {
         const EqNode* const n = &q->nodes[f >> 1];
-        const uint32_t word = n->level & ((UINT32_C(1) << 22) - 1u);
-        const uint32_t bit = q->word_places[word] - (n->level >> 22);
+        const uint32_t word = n->level & (BUSTER_EQ_WORDS - 1u);
+        const uint32_t bit = eq_bit_of_level(q, n->level);
         const EqBit lo = n->lo ^ (f & 1u);
         const EqBit hi = n->hi ^ (f & 1u);
         *random = eq_mix(*random, f);
