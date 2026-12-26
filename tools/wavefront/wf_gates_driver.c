@@ -667,25 +667,43 @@ static void wf_dr_own_source_batches(WfFx* fx)
     }
 }
 
-// An input that nobody can ask who it is, since its directory may not be searched: no existing file is written over then. Root
-// may search every directory.
+// Inputs that nobody can ask who they are, since a directory may not be searched, which root always may. No existing file is
+// written over then, and no name is removed after a failed unit. That goes for an input that is a link to nothing too.
 static void wf_dr_own_source_unknown(WfFx* fx)
 {
+    static const char* const forms[] = { "-c own.c -o own.c", "-c own.c -o new.o -MD -MF own.c", "-x c -c own.d -o own.o -MD" };
+    const bool root = geteuid() == 0u;
     char opt_driver[BUSTER_WF_FX_PATH];
     snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-wf-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
     const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
-    for (uint32_t i = 0u; i < 6u && geteuid() != 0u; i += 1u)
+    for (uint32_t d = 0u; d < 3u; d += 1u)
     {
-        const char* const driver = drivers[i / 2u];
-        const bool dep = i % 2u != 0u;
+        const char* const driver = drivers[d];
         wf_dr_fresh(fx, "own");
         wf_dr_mkdir(fx, "own/closed");
         wf_dr_write(fx, "own/closed/a.c", "int a(void) { return 5; }\n");
         wf_dr_write(fx, "own/other.c", "int other(void) { return 6; }\n");
-        wf_dr_write(fx, dep ? "own/other.d" : "own/other.o", "older\n");
         wf_fx_need(fx, chmod(wf_dr_at(fx, "own/closed"), 0), "a directory that may not be searched");
-        wf_dr_refuse(fx, dep ? "cannot tell whether the depfile is an input file" : "cannot tell whether the output file is an input file", driver, "own", "-c other.c closed/a.c -MD");
-        wf_dr_need_text(fx, driver, dep ? "own/other.d" : "own/other.o", "older\n");
+        for (uint32_t k = 0u; k < 2u && !root; k += 1u)
+        {
+            const char* const output = k == 0u ? "own/other.o" : "own/other.d";
+            wf_dr_remove(fx, "own/other.o");
+            wf_dr_write(fx, output, "older\n");
+            wf_dr_refuse(fx, k == 0u ? "cannot tell whether the output file is an input file" : "cannot tell whether the depfile is an input file", driver, "own", "-c other.c closed/a.c -MD");
+            wf_dr_need_text(fx, driver, output, "older\n");
+        }
+        for (uint32_t f = 0u; f < (root ? 1u : 2u) * BUSTER_WF_FX_COUNT(forms); f += 1u)
+        {
+            const char* const arguments = forms[f % BUSTER_WF_FX_COUNT(forms)];
+            const char* const input = strstr(arguments, "own.d") != NULL ? "own/own.d" : "own/own.c";
+            wf_dr_remove(fx, input);
+            wf_fx_need(fx, symlink(f < BUSTER_WF_FX_COUNT(forms) ? "nothing" : "closed/a.c", wf_dr_at(fx, "%s", input)), "a link that leads nowhere");
+            wf_dr_refuse(fx, "fatal error: ", driver, "own", "%s", arguments);
+            if (!wf_dr_exists(fx, input))
+            {
+                wf_fx_fail(fx, "%s %s: the input's name is gone", wf_dr_name(driver), arguments);
+            }
+        }
         wf_fx_need(fx, chmod(wf_dr_at(fx, "own/closed"), 0700), "the directory can be searched again");
     }
 }

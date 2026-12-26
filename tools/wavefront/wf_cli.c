@@ -1271,19 +1271,18 @@ BUSTER_WF_COLD static uint64_t* wf_cli_dep_mark_listed(const WfCli* cli, const W
     return listed;
 }
 
-// Removes a regular file (or a path that no longer exists). Special files such as /dev/null are left alone, and so is what is
-// an input or may be one: a unit that failed has written to none, but its outputs may be named as one.
+// Removes an output of a unit that failed if it is a regular file, as gcc and clang do. So special files such as /dev/null
+// are left alone, and a name that leads to no file or to one that nobody can ask about. An input stays as well, and what may
+// be one: a unit that failed has written to none, but its outputs may be named as one.
 BUSTER_WF_COLD static void wf_cli_unlink_regular(const WfCli* cli, const char* path)
 {
     struct stat st;
-    const bool named = path != NULL && path[0] != '\0';
-    const bool there = named && stat(path, &st) == 0;
-    bool keep = !named || (there && !S_ISREG(st.st_mode));
-    for (uint32_t i = 0u; i < cli->in_count && there && !keep; i += 1u)
+    bool stale = path != NULL && path[0] != '\0' && stat(path, &st) == 0 && S_ISREG(st.st_mode);
+    for (uint32_t i = 0u; i < cli->in_count && stale; i += 1u)
     {
-        keep = wf_is_file_cold(cli->in_files[i], &st) != WF_FILE_OTHER;
+        stale = wf_is_file_cold(cli->in_files[i], &st) == WF_FILE_OTHER;
     }
-    if (!keep)
+    if (stale)
     {
         (void)unlink(path);
     }
