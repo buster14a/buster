@@ -149,6 +149,7 @@ module b2          src/buster/compiler/c_wavefront_opt_b2.h src/buster/compiler/
 module enc         src/buster/compiler/c_wavefront_opt_enc.h src/buster/compiler/c_wavefront_opt_enc.c
 module enc_wide    src/buster/compiler/c_wavefront_opt_enc_wide.h src/buster/compiler/c_wavefront_opt_enc_wide.c
 module emit        src/buster/compiler/c_wavefront_opt_emit.h src/buster/compiler/c_wavefront_opt_emit.c
+module period      src/buster/compiler/c_wavefront_opt_period.c
 module codegen     src/buster/compiler/c_wavefront_opt_codegen.c
 module opt
 
