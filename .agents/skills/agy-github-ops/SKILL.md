@@ -20,15 +20,15 @@ env -u GH_TOKEN git fetch origin main
 
 ## Pushing a branch (Git Data API)
 
-Use [api-push.sh](./scripts/api-push.sh) to recreate a linear range `base..HEAD` through the Git Data API, verify every tree SHA matches locally, update the remote ref, and non-destructively align the local branch only when the worktree/index is clean, `origin` matches `<owner/repo>`, and the fetched ref equals the uploaded commit SHA:
+Use [api-push.sh](./scripts/api-push.sh) to recreate a linear range `base..HEAD` through the Git Data API, verify every tree SHA matches locally, update the remote ref strictly fast-forward (`force: false`), and non-destructively align the local branch only when the worktree/index is clean, `origin` is an exact `github.com` URL for `<owner/repo>`, and the fetched ref equals the uploaded commit SHA:
 
 ```sh
 .agents/skills/agy-github-ops/scripts/api-push.sh buster14a/buster agy/my-branch origin/main
-# Non-fast-forward updates on a non-main branch require an explicit lease SHA:
-.agents/skills/agy-github-ops/scripts/api-push.sh --force-with-lease OLD_REMOTE_SHA buster14a/buster agy/my-branch origin/main
+# Append a fast-forward follow-up commit onto an already-pushed branch:
+.agents/skills/agy-github-ops/scripts/api-push.sh buster14a/buster agy/my-branch PREVIOUS_REMOTE_SHA
 ```
 
-`api-push.sh` rejects non-ancestor base refs and merge commits before making any API call, never runs `git reset --hard`, and fails without moving `HEAD` if a concurrent push moved the remote ref. After pushing, run `build/dco audit --base origin/main --head HEAD` to confirm every commit carries the required sign-off trailer.
+`api-push.sh` rejects non-ancestor base refs, merge commits, and all non-fast-forward updates (GitHub's REST `GET`+`PATCH` is not an atomic compare-and-swap; for rewritten histories, push to a new branch name instead). It never runs `git reset --hard`, and fails without moving `HEAD` if a concurrent push moved the remote ref. After pushing, run `build/dco audit --base origin/main --head HEAD` to confirm every commit carries the required sign-off trailer.
 
 ## Opening a PR or posting a comment / review
 

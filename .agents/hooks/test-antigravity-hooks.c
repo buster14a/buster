@@ -608,22 +608,40 @@ static void check_api_push_helper(void)
         "  'POST https://api.github.com/repos/'*'/git/refs')\n"
         "    ref=$(jq -r '.ref' \"$data_file\")\n"
         "    sha=$(jq -r '.sha' \"$data_file\")\n"
-        "    git --git-dir=\"$bare\" update-ref \"$ref\" \"$sha\"\n"
-        "    if [ -n \"${MOCK_RACE_COMMIT:-}\" ]; then\n"
-        "      git --git-dir=\"$bare\" update-ref \"$ref\" \"$MOCK_RACE_COMMIT\"\n"
+        "    if [ -n \"${MOCK_PRE_WRITE_RACE:-}\" ]; then\n"
+        "      git --git-dir=\"$bare\" update-ref \"$ref\" \"$MOCK_PRE_WRITE_RACE\"\n"
         "    fi\n"
-        "    jq -cn --arg ref \"$ref\" --arg sha \"$sha\" '{ref:$ref, object:{sha:$sha}}' > \"$out\"\n"
-        "    printf '201'\n"
+        "    if git --git-dir=\"$bare\" rev-parse -q --verify \"$ref\" >/dev/null 2>&1; then\n"
+        "      printf '{\"message\":\"Reference already exists\"}' > \"$out\"\n"
+        "      printf '422'\n"
+        "    else\n"
+        "      git --git-dir=\"$bare\" update-ref \"$ref\" \"$sha\"\n"
+        "      if [ -n \"${MOCK_POST_WRITE_RACE:-}\" ]; then\n"
+        "        git --git-dir=\"$bare\" update-ref \"$ref\" \"$MOCK_POST_WRITE_RACE\"\n"
+        "      fi\n"
+        "      jq -cn --arg ref \"$ref\" --arg sha \"$sha\" '{ref:$ref, object:{sha:$sha}}' > \"$out\"\n"
+        "      printf '201'\n"
+        "    fi\n"
         "    ;;\n"
         "  'PATCH https://api.github.com/repos/'*'/git/refs/heads/'*)\n"
         "    ref=\"refs/heads/${url##*/git/refs/heads/}\"\n"
         "    sha=$(jq -r '.sha' \"$data_file\")\n"
-        "    git --git-dir=\"$bare\" update-ref \"$ref\" \"$sha\"\n"
-        "    if [ -n \"${MOCK_RACE_COMMIT:-}\" ]; then\n"
-        "      git --git-dir=\"$bare\" update-ref \"$ref\" \"$MOCK_RACE_COMMIT\"\n"
+        "    force_flag=$(jq -r '.force' \"$data_file\")\n"
+        "    if [ -n \"${MOCK_PRE_WRITE_RACE:-}\" ]; then\n"
+        "      git --git-dir=\"$bare\" update-ref \"$ref\" \"$MOCK_PRE_WRITE_RACE\"\n"
         "    fi\n"
-        "    jq -cn --arg ref \"$ref\" --arg sha \"$sha\" '{ref:$ref, object:{sha:$sha}}' > \"$out\"\n"
-        "    printf '200'\n"
+        "    cur=$(git --git-dir=\"$bare\" rev-parse -q --verify \"$ref\" 2>/dev/null || true)\n"
+        "    if [ \"$force_flag\" != 'true' ] && [ -n \"$cur\" ] && ! git --git-dir=\"$bare\" merge-base --is-ancestor \"$cur\" \"$sha\"; then\n"
+        "      printf '{\"message\":\"Update is not a fast forward\"}' > \"$out\"\n"
+        "      printf '422'\n"
+        "    else\n"
+        "      git --git-dir=\"$bare\" update-ref \"$ref\" \"$sha\"\n"
+        "      if [ -n \"${MOCK_POST_WRITE_RACE:-}\" ]; then\n"
+        "        git --git-dir=\"$bare\" update-ref \"$ref\" \"$MOCK_POST_WRITE_RACE\"\n"
+        "      fi\n"
+        "      jq -cn --arg ref \"$ref\" --arg sha \"$sha\" '{ref:$ref, object:{sha:$sha}}' > \"$out\"\n"
+        "      printf '200'\n"
+        "    fi\n"
         "    ;;\n"
         "  *)\n"
         "    printf '{\"message\":\"unhandled %s %s\"}' \"$method\" \"$url\" > \"$out\"\n"
@@ -632,8 +650,21 @@ static void check_api_push_helper(void)
         "esac\n";
     write_file(mock_curl, mock_curl_body, 0755);
 
-    // Initialize bare repo and clone with a main commit, feature commit, side branch, and merge commit.
-    char setup_cmd[PATH_MAX * 4];
+    // Tiny git wrapper that delegates everything to the real git except `fetch -q origin <branch>`,
+    // so origin stays the real https://github.com/buster14a/buster.git URL with no insteadOf rewrite.
+    char mock_git[PATH_MAX];
+    format_buf(mock_git, sizeof(mock_git), "%s/git", mock_bin);
+    static const char* const mock_git_body =
+        "#!/usr/bin/env bash\n"
+        "if [ \"${1:-}\" = fetch ] && [ \"${2:-}\" = -q ] && [ \"${3:-}\" = origin ] && [ -n \"${MOCK_BARE_REPO:-}\" ]; then\n"
+        "  shift 3\n"
+        "  exec /usr/bin/git fetch -q \"$MOCK_BARE_REPO\" \"$@\"\n"
+        "fi\n"
+        "exec /usr/bin/git \"$@\"\n";
+    write_file(mock_git, mock_git_body, 0755);
+
+    // Initialize bare repo and clone whose origin is the real github.com URL.
+    char setup_cmd[PATH_MAX * 5];
     format_buf(setup_cmd, sizeof(setup_cmd),
                "git init --bare -q -b main '%s' && "
                "git clone -q '%s' '%s' && "
@@ -647,14 +678,16 @@ static void check_api_push_helper(void)
                "printf 'side\\n' > '%s/side.txt' && "
                "git -C '%s' add side.txt && "
                "git -C '%s' commit -q -m 'side commit' && "
+               "git -C '%s' push -q origin side && "
+               "git -C '%s' remote set-url origin 'https://github.com/buster14a/buster.git' && "
                "git -C '%s' checkout -q -b feat origin/main && "
                "printf 'feat\\n' > '%s/feat.txt' && "
                "git -C '%s' add feat.txt && "
                "git -C '%s' commit -q -m 'feat commit'",
                bare_repo, bare_repo, clone_dir, clone_dir, clone_dir,
                clone_dir, clone_dir, clone_dir, clone_dir,
-               clone_dir, clone_dir, clone_dir, clone_dir,
-               clone_dir, clone_dir, clone_dir, clone_dir);
+               clone_dir, clone_dir, clone_dir, clone_dir, clone_dir,
+               clone_dir, clone_dir, clone_dir, clone_dir, clone_dir);
     if (system(setup_cmd) != 0)
     {
         die_fixture("failed to set up mock git repositories");
@@ -684,14 +717,23 @@ static void check_api_push_helper(void)
         record_failure("api-push-non-ancestor", "exit=%d log_exists=%d out=%s", r_nonanc.exit_code, path_exists(api_log), r_nonanc.output);
     }
 
-    // 2. Blind --force must fail with exit 2 and 0 API calls.
+    // 2. Non-fast-forward flags (--force and --force-with-lease) are disabled (exit 2, 0 API calls).
     case_count += 1;
     unlink(api_log);
     format_buf(cmd, sizeof(cmd), "'%s' --force buster14a/buster feat origin/main", push_script);
     HookResult r_blind = run_shell(clone_dir, cmd, "", base_env);
     if (r_blind.exit_code != 2 || path_exists(api_log))
     {
-        record_failure("api-push-reject-blind-force", "exit=%d log_exists=%d out=%s", r_blind.exit_code, path_exists(api_log), r_blind.output);
+        record_failure("api-push-reject-force", "exit=%d log_exists=%d out=%s", r_blind.exit_code, path_exists(api_log), r_blind.output);
+    }
+
+    case_count += 1;
+    unlink(api_log);
+    format_buf(cmd, sizeof(cmd), "'%s' --force-with-lease 0000000000000000000000000000000000000000 buster14a/buster feat origin/main", push_script);
+    HookResult r_lease_disabled = run_shell(clone_dir, cmd, "", base_env);
+    if (r_lease_disabled.exit_code != 2 || path_exists(api_log))
+    {
+        record_failure("api-push-reject-force-with-lease", "exit=%d log_exists=%d out=%s", r_lease_disabled.exit_code, path_exists(api_log), r_lease_disabled.output);
     }
 
     // 3. Merge commit in range must fail before any API write.
@@ -735,62 +777,106 @@ static void check_api_push_helper(void)
     }
     write_file(dirty_file, "feat\n", 0644);
 
-    // 5. Lease mismatch on --force-with-lease must fail before any POST/PATCH upload.
-    case_count += 1;
-    unlink(api_log);
-    format_buf(cmd, sizeof(cmd), "'%s' --force-with-lease 0000000000000000000000000000000000000000 buster14a/buster feat origin/main", push_script);
-    HookResult r_lease = run_shell(clone_dir, cmd, "", base_env);
-    char lease_log[BUSTER_HOOK_OUT_CAP];
-    bool no_writes = read_file_text(api_log, lease_log, sizeof(lease_log)) &&
-                     strstr(lease_log, "POST ") == NULL &&
-                     strstr(lease_log, "PATCH ") == NULL;
-    if (r_lease.exit_code == 0 || !no_writes)
+    // Remove refs/heads/feat from bare_repo before testing clean initial creation + sync.
+    char del_feat[PATH_MAX + 64];
+    format_buf(del_feat, sizeof(del_feat), "git --git-dir='%s' update-ref -d refs/heads/feat", bare_repo);
+    if (system(del_feat) != 0)
     {
-        record_failure("api-push-lease-mismatch", "exit=%d log=%s out=%s", r_lease.exit_code, lease_log, r_lease.output);
+        die_fixture("delete bare feat ref failed");
     }
 
-    // 6. Mismatched owner/repo skips local alignment safely.
-    case_count += 1;
-    format_buf(cmd, sizeof(cmd), "'%s' other-org/other-repo feat origin/main", push_script);
-    HookResult r_other = run_shell(clone_dir, cmd, "", base_env);
-    if (r_other.exit_code != 0 || strstr(r_other.output, "\"local_synced\": false") == NULL)
-    {
-        record_failure("api-push-mismatched-origin", "exit=%d out=%s", r_other.exit_code, r_other.output);
-    }
-
-    // 7. Concurrent remote ref move detected after push: exits non-zero and does NOT move HEAD.
-    case_count += 1;
-    HookResult main_sha = run_shell(clone_dir, "git rev-parse origin/main", "", NULL);
-    trim_trailing_newline(main_sha.output);
-    HookResult head_before = run_shell(clone_dir, "git rev-parse HEAD", "", NULL);
-    trim_trailing_newline(head_before.output);
-    char race_env[128];
-    format_buf(race_env, sizeof(race_env), "MOCK_RACE_COMMIT=%s", main_sha.output);
-    const char* env_race[] = {
-        path_env,
-        env_bare,
-        env_log,
-        "GH_TOKEN=standin-token",
-        race_env,
-        NULL,
-    };
-    format_buf(cmd, sizeof(cmd), "'%s' buster14a/buster feat origin/main", push_script);
-    HookResult r_race = run_shell(clone_dir, cmd, "", env_race);
-    HookResult head_after = run_shell(clone_dir, "git rev-parse HEAD", "", NULL);
-    trim_trailing_newline(head_after.output);
-    if (r_race.exit_code == 0 || strcmp(head_before.output, head_after.output) != 0)
-    {
-        record_failure("api-push-concurrent-race", "exit=%d before=%s after=%s out=%s",
-                       r_race.exit_code, head_before.output, head_after.output, r_race.output);
-    }
-
-    // 8. Clean happy path aligns locally to the exact pushed commit SHA.
+    // 5. Clean happy path aligns locally to the exact pushed commit SHA on exact github.com origin.
     case_count += 1;
     format_buf(cmd, sizeof(cmd), "'%s' buster14a/buster feat origin/main", push_script);
     HookResult r_ok = run_shell(clone_dir, cmd, "", base_env);
     if (r_ok.exit_code != 0 || strstr(r_ok.output, "\"local_synced\": true") == NULL)
     {
         record_failure("api-push-clean-sync", "exit=%d out=%s", r_ok.exit_code, r_ok.output);
+    }
+
+    // 6. Pre-PATCH concurrent writer race: another writer moves refs/heads/feat between GET and PATCH;
+    //    force:false PATCH is rejected atomically (HTTP 422) and the concurrent writer's ref stays intact!
+    case_count += 1;
+    HookResult pushed_feat = run_shell(clone_dir, "git rev-parse HEAD", "", NULL);
+    trim_trailing_newline(pushed_feat.output);
+    HookResult side_sha = run_shell(clone_dir, "git rev-parse side", "", NULL);
+    trim_trailing_newline(side_sha.output);
+    // Add a second linear commit on feat on top of pushed_feat.
+    char feat2_cmd[PATH_MAX * 2];
+    format_buf(feat2_cmd, sizeof(feat2_cmd),
+               "printf 'feat2\\n' > '%s/feat2.txt' && git -C '%s' add feat2.txt && git -C '%s' commit -q -m 'feat2 commit'",
+               clone_dir, clone_dir, clone_dir);
+    if (system(feat2_cmd) != 0)
+    {
+        die_fixture("feat2 commit failed");
+    }
+    char pre_race_env[128];
+    format_buf(pre_race_env, sizeof(pre_race_env), "MOCK_PRE_WRITE_RACE=%s", side_sha.output);
+    const char* env_pre_race[] = {
+        path_env,
+        env_bare,
+        env_log,
+        "GH_TOKEN=standin-token",
+        pre_race_env,
+        NULL,
+    };
+    format_buf(cmd, sizeof(cmd), "'%s' buster14a/buster feat %s", push_script, pushed_feat.output);
+    HookResult r_pre_race = run_shell(clone_dir, cmd, "", env_pre_race);
+    HookResult bare_feat_after = run_shell(clone_dir, "git --git-dir=\"$MOCK_BARE_REPO\" rev-parse refs/heads/feat", "", env_pre_race);
+    trim_trailing_newline(bare_feat_after.output);
+    if (r_pre_race.exit_code == 0 || strcmp(bare_feat_after.output, side_sha.output) != 0)
+    {
+        record_failure("api-push-pre-patch-concurrent-writer", "exit=%d bare_after=%s expected=%s out=%s",
+                       r_pre_race.exit_code, bare_feat_after.output, side_sha.output, r_pre_race.output);
+    }
+
+    // Restore refs/heads/feat back to pushed_feat for remaining tests.
+    char restore_feat[PATH_MAX + 128];
+    format_buf(restore_feat, sizeof(restore_feat), "git --git-dir='%s' update-ref refs/heads/feat '%s'", bare_repo, pushed_feat.output);
+    if (system(restore_feat) != 0)
+    {
+        die_fixture("restore feat ref failed");
+    }
+
+    // 7. Post-PATCH concurrent ref move detected after push: exits non-zero and does NOT move HEAD.
+    case_count += 1;
+    HookResult head_before = run_shell(clone_dir, "git rev-parse HEAD", "", NULL);
+    trim_trailing_newline(head_before.output);
+    char post_race_env[128];
+    format_buf(post_race_env, sizeof(post_race_env), "MOCK_POST_WRITE_RACE=%s", side_sha.output);
+    const char* env_post_race[] = {
+        path_env,
+        env_bare,
+        env_log,
+        "GH_TOKEN=standin-token",
+        post_race_env,
+        NULL,
+    };
+    format_buf(cmd, sizeof(cmd), "'%s' buster14a/buster feat %s", push_script, pushed_feat.output);
+    HookResult r_post_race = run_shell(clone_dir, cmd, "", env_post_race);
+    HookResult head_after = run_shell(clone_dir, "git rev-parse HEAD", "", NULL);
+    trim_trailing_newline(head_after.output);
+    if (r_post_race.exit_code == 0 || strcmp(head_before.output, head_after.output) != 0)
+    {
+        record_failure("api-push-post-patch-concurrent-race", "exit=%d before=%s after=%s out=%s",
+                       r_post_race.exit_code, head_before.output, head_after.output, r_post_race.output);
+    }
+
+    // 8. Spoofed non-github.com origin whose path ends with buster14a/buster.git must NOT match or sync.
+    case_count += 1;
+    char restore_feat2[PATH_MAX + 256];
+    format_buf(restore_feat2, sizeof(restore_feat2),
+               "git --git-dir='%s' update-ref refs/heads/feat '%s' && git -C '%s' remote set-url origin 'https://evil.example/buster14a/buster.git'",
+               bare_repo, pushed_feat.output, clone_dir);
+    if (system(restore_feat2) != 0)
+    {
+        die_fixture("spoofed origin setup failed");
+    }
+    format_buf(cmd, sizeof(cmd), "'%s' buster14a/buster feat %s", push_script, pushed_feat.output);
+    HookResult r_spoof = run_shell(clone_dir, cmd, "", base_env);
+    if (r_spoof.exit_code != 0 || strstr(r_spoof.output, "\"local_synced\": false") == NULL)
+    {
+        record_failure("api-push-reject-spoofed-origin", "exit=%d out=%s", r_spoof.exit_code, r_spoof.output);
     }
 }
 
