@@ -69,7 +69,7 @@ BUSTER_WF_COLD static const char* wf_opt_record_collision(const WfCli* cli, cons
     const char* found = NULL;
     for (uint32_t i = 0u; i < cli->include_count && found == NULL; i += 1u)
     {
-        found = wf_is_file_cold(cli->includes[i], record) ? cli->includes[i] : NULL;
+        found = wf_is_file_cold(cli->includes[i], record) == WF_FILE_SAME ? cli->includes[i] : NULL;
     }
     for (uint32_t i = 0u; i < cli->in_count && found == NULL; i += 1u)
     {
@@ -79,7 +79,7 @@ BUSTER_WF_COLD static const char* wf_opt_record_collision(const WfCli* cli, cons
         {
             wf_cli_dep_path(cli, out, dep, BUSTER_WF_CLI_PATH_MAX + 32u);
         }
-        found = wf_is_file_cold(cli->in_files[i], record) ? cli->in_files[i] : wf_is_file_cold(out, record) ? out : dep[0] != '\0' && wf_is_file_cold(dep, record) ? dep : NULL;
+        found = wf_is_file_cold(cli->in_files[i], record) == WF_FILE_SAME ? cli->in_files[i] : wf_is_file_cold(out, record) == WF_FILE_SAME ? out : dep[0] != '\0' && wf_is_file_cold(dep, record) == WF_FILE_SAME ? dep : NULL;
     }
     return found;
 }

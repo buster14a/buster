@@ -606,42 +606,87 @@ static void wf_dr_own_source(WfFx* fx)
     }
 }
 
+// A batch, and the descriptors that it may have: each number from LEAST to MOST in turn, besides those that the caller has HELD
+// and passed on.
+typedef struct WfDrBatch WfDrBatch;
+struct WfDrBatch
+{
+    uint32_t files;
+    uint32_t least;
+    uint32_t most;
+    uint32_t held;
+};
+
 // The same in larger batches whose outputs are all there: the last input is a link to one of them. The drivers open the inputs
-// before they write over the first file, or have read them all if there are 256 or more. With too few descriptors they ask who
-// each of them is.
+// before they write over the first file, or have read them all if there are 256 or more. They ask who each of them is if the
+// descriptors aren't enough: if there are more inputs than half of what they may have, if the caller has left them too few to
+// compile with, or so few that an input doesn't open. With still fewer they can't compile, and the source stays all the same.
 static void wf_dr_own_source_batches(WfFx* fx)
 {
-    static const struct
-    {
-        uint32_t files;
-        uint32_t descriptors;
-    } batches[] = { { 20u, 1024u }, { 300u, 1024u }, { 100u, 64u } };
+    static const WfDrBatch batches[] = { { 20u, 1024u, 1024u, 0u }, { 300u, 1024u, 1024u, 0u }, { 100u, 64u, 64u, 0u }, { 20u, 50u, 50u, 60u }, { 20u, 0u, 8u, 60u } };
     static const char source[] = "int get(void) { return 5; }\n";
-    char opt_driver[BUSTER_WF_FX_PATH], path[64];
+    char opt_driver[BUSTER_WF_FX_PATH], path[64], batch[BUSTER_WF_FX_PATH + 64u];
     snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-wf-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
     const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
     for (uint32_t i = 0u; i < 2u * 3u * BUSTER_WF_FX_COUNT(batches); i += 1u)
     {
-        const uint32_t files = batches[i / 6u].files;
-        const uint32_t descriptors = batches[i / 6u].descriptors;
+        const WfDrBatch* const b = &batches[i / 6u];
         const char* const driver = drivers[i / 2u % 3u];
         const char* const output = i % 2u == 0u ? "own/f5.o" : "own/f5.d";
         wf_dr_fresh(fx, "own");
-        for (uint32_t f = 0u; f < files; f += 1u)
+        for (uint32_t f = 0u; f < b->files; f += 1u)
         {
             snprintf(path, sizeof(path), "own/f%u.c", f);
             wf_dr_writef(fx, path, "int f%u(void) { return %u; }\n", f, f);
         }
-        wf_dr_need(fx, "a batch without outputs", "sh", "own", "-c 'ulimit -n %u; exec %s -c f*.c -MD'", descriptors, driver);
+        wf_dr_need(fx, "a batch without outputs", "sh", "own", "-c 'exec %s -c f*.c -MD'", driver);
         wf_dr_need(fx, "one unit of it alone", driver, "own", "-c f5.c -o alone.o -MD -MT f5.o");
         wf_dr_write(fx, output, source);
         wf_fx_need(fx, symlink(wf_dr_name(output), wf_dr_at(fx, "own/link.c")), "a link to an output");
-        wf_dr_refuse(fx, i % 2u == 0u ? "the output file is an input file" : "the depfile is an input file", "sh", "own", "-c 'ulimit -n %u; exec %s -c f*.c link.c -MD'", descriptors, driver);
-        wf_dr_need_text(fx, driver, output, source);
+        // Descriptors that aren't closed on exec go to the shell, and from there to the driver. They take the lowest numbers.
+        int held[64];
+        for (uint32_t h = 0u; h < b->held; h += 1u)
+        {
+            held[h] = open("/dev/null", O_RDONLY);
+        }
+        const char* const refusal = i % 2u == 0u ? "the output file is an input file" : "the depfile is an input file";
+        for (uint32_t more = b->least; more <= b->most; more += 1u)
+        {
+            snprintf(batch, sizeof(batch), "ulimit -n %u; exec %s", (b->held != 0u ? (uint32_t)held[b->held - 1u] + 1u : 0u) + more, driver);
+            wf_dr_refuse(fx, more == b->most ? refusal : "", "sh", "own", "-c '%s -c f*.c link.c -MD'", batch);
+            wf_dr_need_text(fx, driver, output, source);
+        }
         // Without the link that file is an output like the others, which are written over.
-        wf_dr_need(fx, "a batch over its outputs", "sh", "own", "-c 'ulimit -n %u; exec %s -c f*.c -MD'", descriptors, driver);
+        wf_dr_need(fx, "a batch over its outputs", "sh", "own", "-c '%s -c f*.c -MD'", batch);
         wf_dr_same(fx, driver, "an object written over in a batch", "own/alone.o", "own/f5.o");
         wf_dr_same(fx, driver, "a depfile written over in a batch", "own/alone.d", "own/f5.d");
+        for (uint32_t h = 0u; h < b->held; h += 1u)
+        {
+            close(held[h]);
+        }
+    }
+}
+
+// An input that nobody can ask who it is, since its directory may not be searched: no existing file is written over then. Root
+// may search every directory.
+static void wf_dr_own_source_unknown(WfFx* fx)
+{
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-wf-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
+    for (uint32_t i = 0u; i < 6u && geteuid() != 0u; i += 1u)
+    {
+        const char* const driver = drivers[i / 2u];
+        const bool dep = i % 2u != 0u;
+        wf_dr_fresh(fx, "own");
+        wf_dr_mkdir(fx, "own/closed");
+        wf_dr_write(fx, "own/closed/a.c", "int a(void) { return 5; }\n");
+        wf_dr_write(fx, "own/other.c", "int other(void) { return 6; }\n");
+        wf_dr_write(fx, dep ? "own/other.d" : "own/other.o", "older\n");
+        wf_fx_need(fx, chmod(wf_dr_at(fx, "own/closed"), 0), "a directory that may not be searched");
+        wf_dr_refuse(fx, dep ? "cannot tell whether the depfile is an input file" : "cannot tell whether the output file is an input file", driver, "own", "-c other.c closed/a.c -MD");
+        wf_dr_need_text(fx, driver, dep ? "own/other.d" : "own/other.o", "older\n");
+        wf_fx_need(fx, chmod(wf_dr_at(fx, "own/closed"), 0700), "the directory can be searched again");
     }
 }
 
@@ -852,6 +897,7 @@ static void wf_dr_options(WfFx* fx)
         wf_dr_own_source(fx);
         wf_dr_own_source_mapped(fx);
         wf_dr_own_source_batches(fx);
+        wf_dr_own_source_unknown(fx);
         wf_dr_accepted(fx);
         wf_dr_literal_operands(fx);
         wf_dr_host_tier(fx);

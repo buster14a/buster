@@ -115,13 +115,16 @@ are rejected, since `PC32` data references and local-exec TLS cannot go into a s
 **No output takes an input's place.** An object or depfile that is there already, under the name the command line gives or a
 default one, is compared with the inputs by device and inode before it is written over, mapped or, after a failed unit,
 deleted. So another path, a symbolic link and a hard link count too. The unit fails with `the output file is an input file`
-or `the depfile is an input file`, and the source stays; `/dev/null` may be both. The answer holds for that moment: a source
-that something else replaces during the compile isn't protected.
+or `the depfile is an input file`, and the source stays; `/dev/null` may be both. Where the kernel doesn't say who an input
+is, for a directory that may not be searched as an example, the existing file isn't written over either (`cannot tell whether
+the output file is an input file`). The answer holds for that moment: a source that something else replaces during the
+compile isn't protected.
 
 It costs next to nothing (`wf_out_is_input_cold`). The writers know the old file's size and link count anyway, and each file
 is opened with `O_NOFOLLOW` first, which says whether its name is a link. Before a batch writes over its first file it opens
-the inputs that are still to come, as their units would later. Only where all that leaves it open is every input asked who it
-is. To do that always takes 3% of musl's and c-testsuite's batches
+the inputs that are still to come, as their units would later. Every input is asked who it is only where that leaves it open:
+an input is a link or called `*.o` or `*.d`, an output has a second name, an input didn't open, or too few descriptors would
+be left. To ask always takes 3% of musl's and c-testsuite's batches
 ([measured](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/jolt-comparison-2026-12-26/outputs-6532)).
 What a batch can't see this way is a source that is bind-mounted, as a single file, over a name of its own.
 

@@ -921,11 +921,12 @@ BUSTER_WF_COLD static void wf_cli_dep_open_if_needed(WfCliDepWriter* w)
         {
             struct stat before;
             const bool known = fstat(w->fd, &before) == 0;
-            w->ok = known && !wf_out_is_input_cold(w->eng, &before, is_link);
+            const WfSameFile input = known ? wf_out_is_input_cold(w->eng, &before, is_link) : WF_FILE_UNKNOWN;
             w->before_size = known && S_ISREG(before.st_mode) ? (uint64_t)before.st_size : 0u;
+            w->ok = input == WF_FILE_OTHER;
             if (!w->ok)
             {
-                w->eng->fail_reason = known ? "the depfile is an input file" : "cannot tell which file the depfile is";
+                w->eng->fail_reason = input == WF_FILE_SAME ? "the depfile is an input file" : "cannot tell whether the depfile is an input file";
             }
         }
     }
@@ -1270,8 +1271,8 @@ BUSTER_WF_COLD static uint64_t* wf_cli_dep_mark_listed(const WfCli* cli, const W
     return listed;
 }
 
-// Removes a regular file (or a path that no longer exists). Special files such as /dev/null are left alone, and so is an
-// input: a unit that failed has written to none, but its outputs may be named as one.
+// Removes a regular file (or a path that no longer exists). Special files such as /dev/null are left alone, and so is what is
+// an input or may be one: a unit that failed has written to none, but its outputs may be named as one.
 BUSTER_WF_COLD static void wf_cli_unlink_regular(const WfCli* cli, const char* path)
 {
     struct stat st;
@@ -1280,7 +1281,7 @@ BUSTER_WF_COLD static void wf_cli_unlink_regular(const WfCli* cli, const char* p
     bool keep = !named || (there && !S_ISREG(st.st_mode));
     for (uint32_t i = 0u; i < cli->in_count && there && !keep; i += 1u)
     {
-        keep = wf_is_file_cold(cli->in_files[i], &st);
+        keep = wf_is_file_cold(cli->in_files[i], &st) != WF_FILE_OTHER;
     }
     if (!keep)
     {
