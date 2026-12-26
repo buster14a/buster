@@ -23,12 +23,13 @@ requirements. [Command index](README.md).
   serial within a stream, the streams spread over lanes, the Adler-32 64 bytes
   at a time; its fast loop goes by a table of steps, each two literals or a
   whole short match taken without a branch on which, #5705), and `zstd_decompress.c` zstd-compressed ones (RFC 8878; the same
-  serial shape, its frame checksum verified when present). `test-inflate` checks the decompressor against gzip's streams,
+  serial shape, its frame checksum verified when present: four Huffman streams are decoded side by side from tables of one or two
+  symbols, and a sequence's six bit fields come from one 64-bit word). `test-inflate` checks the decompressor against gzip's streams,
   hand-made errors and every cut and changed byte at `PROT_NONE` pages;
   `test-zstd` checks the zstd decoder against the reference encoder's embedded
   frames (every literals and sequence-table mode, multi-block, checksummed and
   content-size-less frames, skippable frames), every cut of one and every
-  changed bit of a checksummed one, and hand-made header errors;
+  changed bit of a checksummed one, matches at every offset from 1 to 70, a stream with a bit left over, and hand-made header errors;
   `--emit-relocs` writes the kept sections' imported relocations back as
   `.rela.*` sections (checked in `foreign_debug_test_emit_relocs`);
   `test-foreign --cross-check` (`foreign_debug_test.c`) links gcc's and clang's
