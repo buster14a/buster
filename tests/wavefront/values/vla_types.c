@@ -281,6 +281,38 @@ int vt_values(int n, int c)
     return *p + *(c ? b : a) + (a == p) + (&a[1] > a) + !a + (a && b) + (c ? sizeof a : sizeof(char[n])) + a[0] + _Alignof(a);
 }
 
+// The composite of two pointers' targets (C17 6.2.7p3), with the operands of `?:` in both orders. `[]` has no size, also with
+// elements of variable size, so the other array's counts.
+long vt_composite(int n, int m, int c, int (*open)[][n], int (*all)[3][m], int (*five)[3][5])
+{
+    long r = sizeof *(c ? open : all) + sizeof *(c ? all : open) * 100 + sizeof *(c ? open : five) * 10000;
+    return r + (*(c ? open : all))[2][n - 1] + sizeof (*(c ? all : open))[1] * 1000000;
+}
+
+int vt_open(int n, int m, int (*open)[][n], int deep[][n][m])
+{
+    int (*known)[4][n] = open;
+    int (*rows)[n][m] = deep;
+    return (*open)[2][1] + (int)sizeof *known + rows[0][4][3] * 100 + (int)sizeof *rows * 10000;
+}
+
+// The elements have a composite too: only the prototype says that the argument becomes a double.
+int vt_prototype(int n, int c, int (*(*old)[n])(), int (*(*new)[n])(double), int (*(*rows)[][n])(), int (*(*all)[2][n])(double))
+{
+    int r = (*(c ? old : new))[n - 1](3) + (*(c ? new : old))[0](4) * 100;
+    return r + (*(c ? rows : all))[1][n - 1](5) * 10000 + (*(c ? all : rows))[0][0](6) * 1000000;
+}
+
+// Each bound is computed once, where its type is declared, and not again for a composite.
+int vt_bounds(int n, int c, void* first, void* second)
+{
+    const int before = vt_calls;
+    int (*(*a)[vt_one(2)][vt_one(n)])() = first;
+    int (*(*b)[vt_one(2)][vt_one(n)])(double) = second;
+    const int r = (*(c ? a : b))[1][n - 1](7) + (int)sizeof *(c ? b : a) * 100 + (int)sizeof (*(c ? a : b))[0] * 100000;
+    return vt_calls == before + 4 ? r : -1;
+}
+
 int vt_initializers(int n)
 {
     int a[n];

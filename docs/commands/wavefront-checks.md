@@ -12,7 +12,7 @@ with the compiler: `llvm-objdump` decodes, through `wf_opt_objsem.c`, the same d
 corpus](wavefront-optimizer.md#the-encoder-corpus-5525)'s. No compile runs it.
 
 ```sh
-clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -Wno-unused-function \
+clang -std=c17 -O2 -march=x86-64-v3 -maes -Isrc -fno-strict-aliasing -Wall -Wextra -Werror -Wno-unused-function \
     tools/wavefront/wf_objcheck.c -o build/wf_objcheck
 ./build/wf_objcheck a.o b.o                                         # exit status 1 if one fails
 ./build/wf_objcheck --jobs 4 --mode O2 --producer build/buster-wf-opt --record out.jsonl @objects.list
@@ -24,9 +24,9 @@ The first failure is an object's verdict. In the order they are checked:
 | Rule | What it wants |
 | --- | --- |
 | `file`, `section` | A relocatable x86-64 ELF file; sections inside it that share no byte; whole table entries; one `.text`, executable and not writable; a `.note.GNU-stack` |
-| `symbol` | Names, sections and sizes inside what they refer to; local symbols first; one global symbol a name; thread-local ones in thread-local sections; no undefined object that no relocation names (#6318) |
+| `symbol` | Names, sections and sizes inside what they refer to; local symbols first; one global symbol a name; thread-local ones in thread-local sections; no undefined symbol that no relocation names (#6318, #6423) |
 | `relocation` | A known type, an existing symbol, a field inside its section that no other one shares; a thread-local type for a thread-local symbol |
-| `function`, `decode` | Functions that don't overlap and hold whole instructions; every byte of `.text` in an instruction or a jump table; only filler between functions |
+| `function`, `decode` | Functions that don't overlap and hold whole instructions; every byte of `.text` in an instruction or a jump table; only filler between functions; no `lea sym(%rip)` with a REX.B, which does nothing and is `wf_mark_null_tests`' mark (#6423) |
 | `reloc-field` | A relocation on an operand's field of its width, relative to `%rip` or not as its type says |
 | `reloc-target`, `branch-target`, `jump-table` | A jump to an instruction of its function or to the start of one; a call to the start of one; a taken address or a table's entry at an instruction |
 | `unwind-cover` | One `.eh_frame` entry for each function, of its length |
@@ -198,6 +198,9 @@ build/wf_gen self-test
   `--` over eleven types and two bit-field types, operands in seven storage forms, up to twelve pending operands, in six contexts.
   It compares the value and that of each variable that was assigned. The generator evaluates each node as it draws it and never
   keeps an undefined one, and clang and gcc must both give its value (`model` is the verdict when they don't).
+- **`wide`** draws an expression too, with more: `__int128` and `long double`; `_Atomic`, thread-local, `register` and unaligned
+  objects and compound literals; bit, overflow and `_Complex` builtins, statement expressions, `_Generic`, `sizeof`, rotations and `switch`; and
+  constant expressions that the compiler must evaluate. A mode of its own keeps the programs of `expr`'s numbers.
 - **Tape.** A program follows from a list of small choices, 0 being the simplest. A case's number seeds the list, and a token holds
   it. Shrinking edits the list and generates again, up to 200 candidates in a unit, so it takes seconds, and each candidate is a valid
   program. Equal shrunk programs are printed once.
@@ -214,13 +217,14 @@ build/wf_gen self-test
 - **The last lines** count the cases that each compiler completed. Without a list, a run that compares fewer than half of its cases fails.
 
 `self-test` plants a wrong constant, a wrong operator, a crash, refusals, a wrong constant only in units of several cases and a wrong
-exit status in clang, and a refusal in gcc. The run must find each and fail. **The `gen` gate** (`wf_gates --only gen`) runs it and then the cases of `known.tsv`: 2,000 initializers and 6,000
-expressions. It runs only when named. **The merge queue** names it beside
+exit status in clang, and a refusal in gcc. The run must find each and fail. **The `gen` gate** (`wf_gates --only gen`) runs it and then the cases of `known.tsv`, with `buster-wf-cc` and
+with `buster-wf-opt -O2`: 2,000 initializers, 6,000 expressions and 4,000 wide ones. It runs only when named. **The merge queue** names it beside
 `csmith` in the `t1` item, so a fix of a listed failure removes its lines from `known.tsv` in the same pull request, or its candidate
 fails. Pull requests don't run it: run it before queueing. **The nightly snapshot's run** names it on the 9700X, after the wavefront
 block's measurements are kept (`9700x.yml`), so a failure fails that run without losing them. The list was checked with gcc 13, 15 and 16. gcc before 15 zeroes the
-rest of a union, which C leaves unspecified, so a failure that only they show can be that. Not covered: `__int128`, `long double` and
-vectors in expressions, variable length arrays and flexible array members.
+rest of a union, which C leaves unspecified, so a failure that only they show can be that. Not covered: vectors,
+variable length arrays and flexible array members. The six bytes after an automatic `long double`'s value are cleared, not compared: an
+optimizer leaves them as they were.
 
 ## Generated calls (`wf_calls`, #6284)
 
@@ -264,11 +268,12 @@ Not covered: `_Float16`, which buster doesn't have, types whose `typedef` change
 ## Fixture suites (#5992)
 
 `wf_gates --fixture SUITE BUSTER_WF_CC [CLANG [EXTRA]]`, from the repository's root, runs one suite of
-`tests/wavefront` alone: `pragma`, `cond`, `attributes` (EXTRA: a `buster-ld`), `diag` (EXTRA: the pairs' report),
-`required`, `pptok`, `sema` (EXTRA: the driver's level), `values`, `errors`, `names` or `references` (EXTRA: a `buster-wf-opt`), `outside` (EXTRA: the driver's level), or `preamble`, `options` or `driver`
-(EXTRA: a `buster-wf`). They are in C, in `tools/wavefront/wf_gates_fixtures.c`, `wf_gates_errors.c` and `wf_gates_driver.c` ([#5992](https://github.com/buster14a/buster/issues/5992)); the `self` gate starts each as a process of its own. A suite
+`tests/wavefront` alone: `pragma`, `cond`, `attributes` (EXTRA: a `buster-ld`, or a level for `linkage.c` alone), `diag` (EXTRA: the pairs' report),
+`required`, `pptok`, `sema` (EXTRA: the driver's level), `values`, `errors`, `names`, `references` or `tables` (EXTRA: a `buster-wf-opt`), `target`, `outside` (EXTRA: the driver's level), or `preamble`, `options` or `driver`
+(EXTRA: a `buster-wf`). They are in C, in `tools/wavefront/wf_gates_fixtures.c`, `wf_gates_errors.c`, `wf_gates_tables.c` and `wf_gates_driver.c` ([#5992](https://github.com/buster14a/buster/issues/5992)); the `self` gate starts each as a process of its own. A suite
 reads symbols and sections from the ELF files itself, takes a crash or a timeout as a failure, never as a refusal, and goes on
 after a failed step, so that one run reports every failure. A one-line unit is an entry in the suite's table there.
+`target` builds its own driver, with Windows x64's constants ([types](wavefront-language.md#types-the-word-the-code-and-the-rows-6202)).
 `values` is in `wf_gates_values.c`: a new unit is `NAME.c` and `NAME_main.c` in `tests/wavefront/values` and a line of
 `wf_vl_units`, which `wf_objcheck`'s inventory reads too, and a refusal is a row of its table.
 
@@ -296,6 +301,9 @@ build/wf_gates --fixture errors build/buster-wf-cc clang build/buster-wf-opt # o
   `references/dead_code.txt` has 133 programs with code that can't run (#6319). They name functions that don't exist there, so they
   link only if the code left no reference, and end with a status that shows what did run: also what a `goto` or a `case` can get
   to. `wf_er_pairs` compares the length of objects with and without such code, which would show data, strings and local symbols.
+  `references/named.txt` has 53 programs that name a function or an object without needing its address, as `!f` or `if (f)` do
+  (#6423). Thirteen of them still don't link, and their lines say with which driver (#6456). Four have a function that is weak only by
+  a declaration after its use. Both drivers know that it may be missing, and clang doesn't, so clang isn't asked.
 
 A line of these files is `NAME|EXPECTED|KNOWN|UNIT`. What a driver gets wrong today is in its `KNOWN` column, with the issue,
 such as `cc accepts, opt accepts, #5564`. The suite fails when that changes, so a fix deletes it there.
@@ -483,14 +491,13 @@ are read only for the attributes that change the object.
 
 ## Types and constant expressions (`wf_sema`, #4961)
 
-One rule about C's types or constants has several copies in the engine: a reader of declarators or specifiers for each kind
-of place, an evaluator for each kind of constant, a walk for each kind of initializer. A fix in one leaves the others.
-`wf_sema` therefore crosses forms with places, 23,080 cells in 21 matrices, and judges each cell for itself. A cell is a
-unit of its own, and its answer is the refusal, the value of its `s`, or what the program prints. A number is an `int`'s
-unless its size stands behind it, as in `5 (8 bytes)`: an object of the wrong size is wrong even if its value is right.
+The rules about C's types have one copy each, but not yet their readers: of declarators and specifiers for each kind of
+place, of each kind of constant and of initializer. A fix in one leaves the others. So `wf_sema` crosses forms with places,
+23,176 cells in 21 matrices. A cell is a unit of its own, and its answer is the refusal, the value of its `s`, or what the
+program prints. A number is an `int`'s unless its size stands behind it, as in `5 (8 bytes)`.
 
 - **Run:** `wf_gates --fixture sema BUSTER_WF_CC [CLANG]`, or with `-O2` behind it for `buster-wf-opt`. The `self` gate runs
-  both, 15 seconds each on four CPUs. clang links the 916 programs, and compiles only `convert.c` for them.
+  both. They take 11 and 23 seconds on four CPUs. clang links the 1,012 programs, and compiles only `convert.c` for them.
 - **The files** are in `tests/wavefront/sema/`:
 
 | File | Holds | Written by |
@@ -500,9 +507,9 @@ unless its size stands behind it, as in `5 (8 bytes)`: an object of the wrong si
 | `known.tsv` | the cells that `buster-wf-cc` gets wrong, by issue and by the slice of work that owns the fix (T1 to O2, which the design for shared types and constants defines), with its wrong answer | hand, from `--list` |
 | `known-opt.tsv` | only where `buster-wf-opt -O2` differs from that | hand, from `--list` |
 
-- **The check counts five kinds of failure apart:** a wrong value, a missing refusal, a false refusal, an abnormal end, and a
-  driver that breaks: a crash, a hang, a refusal without a message, or one that leaves an object. A broken cell always fails.
-  So does a wrong cell that isn't listed, and a listed one that is right or wrong in another way.
+- **Five kinds of failure** are counted: a wrong value, a missing refusal, a false one, an abnormal end, and a driver that
+  breaks: a crash, a hang, a refusal without a message, or one that leaves an object. A broken cell always fails. So does a
+  wrong cell that isn't listed, and a listed one that is right or wrong in another way.
 - **Conversions at run time** (#6089) are the matrices `convert` and `into`. A cell is a program that converts one form of
   expression in one place, from each of 15 arithmetic types or of 7 bit-fields to each destination. `convert.c` has the
   operands' ten values and the other side of every call, so the driver has nothing to fold or to inline. The answer has a
@@ -518,8 +525,8 @@ unless its size stands behind it, as in `5 (8 bytes)`: an object of the wrong si
   `wf_sema --refresh clang gcc tests/wavefront/sema/expected.tsv tests/wavefront/sema/picks.tsv`, which takes about seven minutes. It
   fails on a difference between the compilers that no line of `picks.tsv` decides. For the programs it also needs both to agree
   at `-O0` and `-O2` and with `-fsanitize=undefined`. Leave out units whose behaviour is undefined.
-- **Every program runs twice,** the second time with its stack in another place. If the answers differ, as an address does or
-  what was left in memory, the answer is `unsteady`. `--refresh` does the same, and freezes no such answer.
+- **Every program runs twice,** with its stack in another place the second time. If the answers differ, as an address does, the
+  answer is `unsteady`. `--refresh` does the same, and freezes no such answer.
 
 ## Constant values (`wf_opt_test --const`, #6202)
 

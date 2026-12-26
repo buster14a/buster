@@ -256,6 +256,24 @@ Part of [the wavefront guide](wavefront.md).
   the declarations of a statement expression, which it binds until the last statement's type is known. An expression
   that it cannot type, or one with too many operators for the stack, fails the compile; it is no longer an `int`.
   The middle operand of `?:` is an expression of its own, so a `,` or `=` there isn't where the typer splits (#6230).
+- `types.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 186 values that depend on a type which has a row or on a
+  rule about two types: enums that a pointer, a member, a parameter or a typedef names before their bodies, in functions that
+  stand before, between and after two of those and are read at once, when something names them or in their caller; typedefs' alignments of one byte and more, in structs, arrays and `_Alignof`; vectors past the
+  128th, and vectors of `long` and of `long long` lanes; `_Atomic` pointers and structs; `?:` between pointers with `void *`, null pointer constants and qualifiers, and what is
+  read or stepped through the result; steps over `void`, functions, empty structs, `[0]` and arrays of variable length;
+  parameters with `[0]` in them, and `[0]` beside `[]` in `?:`; objects that a second declaration completes, also in bodies that are read late; `?:` in address constants; and the types
+  of real parts and of unsigned bit-fields.
+- `deep_pointers.c` ([#6077](https://github.com/buster14a/buster/issues/6077)): pointers of eight to twelve levels, and of five and
+  six to a function, which a type's word can't count: read, written, stepped, passed and compared, and the qualifiers of each level.
+- `prototypes.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): functions that are declared more than once, with a
+  prototype, without one, by a typedef, in a list, in a block and by an old-style definition, in 52 orders: whether a call converts its
+  argument, and what `_Generic` says; then every kind of parameter. All of it is C17 but for `gnu_inline`, and gcc agrees.
+- `prototypes_gnu.c` (#6202): GNU C's prototypes that pass `char`, `short`, `_Bool` or `float` to an old-style definition as such.
+- `function_step.c` ([#6169](https://github.com/buster14a/buster/issues/6169)): steps over functions, which are of 1 byte, from a name, a pointer,
+  a member, a `?:`, `+=`, `++` and a difference, and of 8 over a pointer to a function. It is linked with `-pie`, too.
+- `members.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 133 values about members of structs and unions, one after the other
+  with a `char` between them, plain ones and those with qualifiers, several stars, attributes or a tag's first mention: where
+  each lies, its size, its alignment and its type.
 - `offsetof_index.c` ([#6109](https://github.com/buster14a/buster/issues/6109)): `__builtin_offsetof` with subscripts that
   vary, which `wf_lower_offsetof_cold` and `wf_sink_offsetof_cold` compute. They were 0, as every name was that the
   evaluator of integer constants couldn't fold. `wf_eval_const_expr_named_cold` returns a value that isn't known for the
@@ -305,6 +323,15 @@ Part of [the wavefront guide](wavefront.md).
 - `function_name_sum.c` ([#6169](https://github.com/buster14a/buster/issues/6169)): a function's name plus a count that is 0
   at run time is the function's address, for functions that return a `double` and an `int`. The `values` suite links it with
   `-pie`, too: below 4 GB a sum that was cut to 32 bits doesn't show.
+- `attr_front.c` ([#6423](https://github.com/buster14a/buster/issues/6423)): attributes in front of a declaration in a body
+  (`aligned`, `cleanup`, `unused`, several lists, static objects, typedefs, functions), at eight depths of the stack, and those
+  that belong to a statement or a label. `buster-wf-cc` once lost all but `cleanup`.
+- `function_truth.c` ([#6423](https://github.com/buster14a/buster/issues/6423)): whether a function is there, in 31 forms
+  (`!f`, `if (f)`, `f && x`, `_Bool b = f`, `f == 0`, `f ?: g` and so on) for a function of another unit, one that is weak and
+  missing, one that is weak and there, one of the unit, a weak one of the unit, a static one, and two that the unit defines below
+  their uses. The address of one that isn't weak is never null, and both drivers know that. `references/named.txt` checks that
+  their objects then don't need the name. In 16 more forms the address is needed after a test, or the test asks for something else:
+  it is returned, called, converted to `double`, compared with 1, or in a `switch`.
 - `generic_arms.c` ([#6288](https://github.com/buster14a/buster/issues/6288)): `_Generic` with compound literals,
   statement expressions and struct types in its operand and its arms. A comma or a colon inside of a group ends no arm,
   and what follows a compound literal belongs to it: `int: (int[]){ 8, 9 }[1]`.
@@ -374,8 +401,9 @@ Part of [the wavefront guide](wavefront.md).
   designators, with nested braces, strings, floating values, expressions and packed runs among the discarded values.
   `wf_init_global_step_cold` and `wf_init_local_mem_cold` used to put the second value in the next scalar and let the
   scalar's `}` end the enclosing object, dropping every later value; `wf_init_scalar_excess_end_cold` now moves the
-  walk to the scalar's closing brace. Wavefront prints no warning. Verified at every tile target from 16 to 80 and
-  under ASan+UBSan in `san`.
+  walk to the scalar's closing brace. Excess elements of a braced array inside an object are skipped, too, and once went over
+  the members behind it (locals #5501, static objects #6423). Wavefront prints no warning. Verified at every tile target
+  from 16 to 80 and under ASan+UBSan in `san`.
 - `local_init.c` ([#5275](https://github.com/buster14a/buster/issues/5275)): local aggregate initializers in
   `wf_init_local_mem_cold`: `{0}` / `{}` / `{0L}` / `{0u}` / `{'\0'}` / `{0.0}` / `{NULL}` fast exit on nested
   structs, unions, arrays and compound literals (preserving `-0.0` sign bits and empty-struct brace-elision

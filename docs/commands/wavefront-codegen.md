@@ -19,7 +19,7 @@ callback (call-site unwinding, not asynchronous).
 **Requested alignment** (#5571): `_Alignas` and `aligned` (bare `aligned` asks for 16) raise a member's offset, not
 only its struct's alignment, also on a nested struct member and inside the specifiers; `#pragma pack` caps an
 explicit member alignment as clang does. An `aligned` typedef keeps its alignment in its binding's upper half
-(`wf_bind_typedef_cold`), so members, objects and `_Alignof` of the name honour it (a pointer declarator drops it).
+(`wf_bind_typedef`), so members, objects and `_Alignof` of the name honour it (a pointer declarator drops it).
 Globals, static and thread-local objects go to `max(16, type alignment, request)` and raise their section's
 `sh_addralign` (`wf_obj_offset`). A local's slot is moved to its alignment; a function with a local aligned above 16
 realigns its frame when it ends (`wf_realign_frame_cold`): the prologue's 7-byte `sub rsp, imm32` becomes `jmp` to a
@@ -86,6 +86,15 @@ function (GNU `ld` refuses the link) nor to address 0, where a weak symbol is th
 - **Weak by a declaration in a later body:** `extern int x __attribute__((weak));` inside a function counts for the whole
   unit, as in gcc; clang ignores it after a use of the name. `buster-wf-opt` may read that body after code that uses the
   name. So a unit with `weak` in a body has all data from outside reached through its address (`weak_in_body`).
+- **Only asked whether it's there (#6423):** the address of a function that isn't weak is never null, so `!f`, `if (f)`, `f && x`,
+  `_Bool b = f` and `f == 0` don't need it. clang's object has no symbol for such a function either, and a linker takes a member
+  out of a static library for each name that is open. `-O0`'s code loads the address for one `test` or `cmp`. `wf_mark_null_tests`
+  finds such loads among the lowering's micro-ops, before a batch is encoded, and marks them with a REX.B, which does nothing in
+  `lea f(%rip), %reg`. Raw bytes are no micro-ops, so `(double)(unsigned long)f`, which tests the sign and goes on to use the value,
+  can't be taken for such a test. At the unit's end it is known which functions are weak, also by a later declaration, and
+  `wf_settle_null_tests` makes the marked loads of the others `mov $1, %reg`. The optimizer knows the comparison when it lowers it
+  (`wf_b1_emit_icmp_name`). `wf_find_unnamed_symbols` then leaves out each open symbol that no relocation names.
+  [#6456](https://github.com/buster14a/buster/issues/6456) has the forms that are left.
 - **Direct as before:** calls (`PLT32`); functions of hidden or protected visibility; and other data from outside, such as
   `stdout` (`PC32`), of which the linker puts a copy into the executable, as for gcc's code.
 - **Fixture:** `wf_gates --fixture outside BUSTER_WF_CC [CLANG [LEVEL]]`, which the `self` gate runs for both drivers.
@@ -178,7 +187,7 @@ ones it has (`c_wavefront_c17_cold.c`):
 | 32-bit lane `*` | `pmulld` (SSE4.1) | two `pmuludq`, for even and odd lanes, and their low halves |
 | 64-bit lane `==`, `!=` | `pcmpeqq` (SSE4.1) | `pcmpeqd` of both halves |
 | 64-bit lane `<`, `<=`, `>`, `>=` | `pcmpgtq` (SSE4.2) | `pcmpgtd` of the high halves, or the borrow of `psubq` where they are equal |
-| `__builtin_popcount`, `l`, `ll` | `popcnt` | pairwise sums and a multiplication, with one scratch register |
+| `__builtin_popcount`, `__builtin_parity`, and their `l` and `ll` | `popcnt` | pairwise sums and a multiplication, with one scratch register |
 | `__builtin_floor`, `__builtin_ceil` | `roundsd` (SSE4.1) | truncation through a 64-bit integer below 2^52, corrected by 1, with `x`'s sign; a signaling NaN becomes quiet and raises `FE_INVALID` |
 
 - The population count saves its scratch register: an assignment's or a shift's value can be live in `r11`.

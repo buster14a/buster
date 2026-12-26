@@ -6,7 +6,8 @@
 // struct members and bit-fields, unsized arrays, among elided braces, with nested braces, strings, floating values
 // and expressions among the discarded values, and runs long enough for the lexer to pack them. A braced scalar's
 // first value can be braced again, at several levels and in lone scalars too: clang keeps the innermost first value
-// (#5494). Locals' braced arrays drop their excess values instead of storing them past their ends.
+// (#5494). Braced arrays drop their excess values instead of storing them past their ends, which is over the next member
+// if the array is inside an object: locals since #5501, and static objects since #6423.
 
 #include <stdint.h>
 
@@ -74,9 +75,59 @@ double se_gbbdbl = { { 1.5, 2.5 }, 3.5 };
 char se_gbbchar[2] = { { { 'x', 'y' } }, 'z' };
 int32_t se_gbbdes[3] = { [1] = { { 5, 6 }, 7 }, 8 };
 
+typedef struct SeInner
+{
+    int32_t a[2];
+    int32_t b;
+    int32_t c;
+} SeInner;
+
+typedef struct SeText
+{
+    char n[4];
+    char m[4];
+    int32_t k;
+} SeText;
+
+typedef struct SePtrs
+{
+    const char* p[1];
+    const char* q;
+} SePtrs;
+
+typedef struct SeRecIn
+{
+    SeRec x[1];
+    SeRec y;
+} SeRecIn;
+
+SeInner se_ginner = { { 1, 2, 3 } };
+SeInner se_ginner2 = { { 1, 2, 3, 4 }, 5 };
+SeInner se_ginners[2] = { { { 1, 2, 3, 4, 5, 6 } } };
+SeInner se_ginnerdes = { .c = 9, .a = { 1, 2, 3, 4 } };
+SeText se_gtext = { { 'a', 'b', 'c', 'd', 'e' } };
+SeText se_gtextdes = { .m = "xyz", .n = { 'a', 'b', 'c', 'd', 'e', 'f' } };
+SePtrs se_gptrs = { { "a", "b" } };
+SeRecIn se_grecin = { { { 1, 2 }, { 3, 4 }, 5 } };
+int32_t se_grows[3][2] = { [0] = { 1, 2, 3, 4, 5 } };
+int32_t se_growsback[2][2] = { [1] = { 7 }, [0] = { 1, 2, 3 } };
+int32_t se_glong[2][4] = { { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24 } };
+
 uint32_t se_globals(uint64_t* out)
 {
     uint32_t n = 0u;
+    SE_PUT(se_ginner);
+    SE_PUT(se_ginner2);
+    SE_PUT(se_ginners);
+    SE_PUT(se_ginnerdes);
+    SE_PUT(se_gtext);
+    SE_PUT(se_gtextdes);
+    out[n] = (uint64_t)(se_gptrs.p[0][0] + (se_gptrs.q == 0));
+    n += 1u;
+    SE_PUT(se_grecin);
+    SE_PUT(se_grows);
+    SE_PUT(se_growsback);
+    SE_PUT(se_glong);
     SE_PUT(se_g2d);
     SE_PUT(se_g1d);
     SE_PUT(se_g3);
@@ -119,7 +170,13 @@ uint32_t se_static_locals(uint64_t* out)
     static int32_t lunsized[] = { { 1, 2 }, 3, { 4, 5, 6 } };
     static int32_t lbb = { { 5, 6 }, 7 };
     static int32_t lbbarr[3] = { 4, { { 5, 6 }, 7 }, 8 };
+    static SeInner linner = { { 1, 2, 3 } };
+    static SeRecIn lrecin = { { { 1, 2 }, { 3, 4 } } };
+    static int32_t lrows[2][2] = { { 1, 2, 3 } };
     uint32_t n = 0u;
+    SE_PUT(linner);
+    SE_PUT(lrecin);
+    SE_PUT(lrows);
     SE_PUT(l2d);
     SE_PUT(l1d);
     SE_PUT(lrecs);
@@ -162,7 +219,13 @@ uint32_t se_locals(int32_t s, uint64_t* out)
     SeArr lover_arr = { { s, 2, 3, 4, 5 }, 6 };
     int32_t lover1[1] = { s, 99, 98, 97, 96 };
     int32_t lover_after[2] = { s + 1, s + 2 };
+    SeInner linner = { { s, 2, 3 } };
+    SeRecIn lrecin = { { { s, 2 }, { 3, 4 } } };
+    int32_t lrows[2][2] = { { s, 2, 3 } };
     uint32_t n = 0u;
+    SE_PUT(linner);
+    SE_PUT(lrecin);
+    SE_PUT(lrows);
     SE_PUT(l2d);
     SE_PUT(l1d);
     SE_PUT(l3);

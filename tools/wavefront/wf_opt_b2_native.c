@@ -64,6 +64,7 @@
 #define BUSTER_B2N_MXCSR UINT32_C(0x1F80)
 #define BUSTER_B2N_X87_CONTROL UINT16_C(0x037F)
 #define BUSTER_B2N_NO_SHA "SHA instructions, which this processor lacks"
+#define BUSTER_B2N_NO_AVX512 "AVX-512 instructions, which this processor lacks"
 
 enum B2nTarget
 {
@@ -103,7 +104,9 @@ __attribute__((used)) static B2nCall* b2n_current; // the call that b2n_enter is
 __attribute__((used)) static uint64_t b2n_back;    // where b2n_outside goes back to
 __attribute__((used)) static uint64_t b2n_back_wide; // and b2n_outside_wide
 __attribute__((used)) static const uint8_t b2n_upper = BUSTER_B2N_UPPER;
+__attribute__((used)) static const uint64_t b2n_upper_q = UINT64_C(0x5A5A5A5A5A5A5A5A);
 __attribute__((used)) static uint8_t b2n_upper_masks[3]; // at a way out: the quarters of every one of xmm0 to xmm15 that are as they were, clear, and either
+__attribute__((used)) static uint8_t b2n_saved_ymm[16][32]; // for b2n_outside_v3 on CPUs without AVX-512
 
 // Calls TARGET on the stack RSP with the registers in CALL, and leaves there what it finds after.
 __attribute__((naked, noinline, used)) static void b2n_enter(B2nCall* call)
@@ -148,6 +151,67 @@ __attribute__((naked, noinline, used)) static void b2n_enter(B2nCall* call)
             ".endr\n"
             ".irp k,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15\n"
             "vmovdqu64 %zmm\\k, 256+64*\\k(%r11)\n"
+            ".endr\n"
+            "vzeroupper\n"
+            "movq 216(%r11), %rsp\n"
+            "pushfq\n"
+            "popq 208(%r11)\n"
+            "cld\n"
+            "stmxcsr 200(%r11)\n"
+            "cmpq $0, 160(%r11)\n"
+            "je 1f\n"
+            "fstpt 144(%r11)\n"
+            "1:\n"
+            "fnstenv 168(%r11)\n"
+            "fninit\n"
+            "popq %r15\n"
+            "popq %r14\n"
+            "popq %r13\n"
+            "popq %r12\n"
+            "popq %rbp\n"
+            "popq %rbx\n"
+            "retq\n");
+}
+
+// Same as b2n_enter using AVX2 registers alone (ymm0..ymm15), for CPUs without AVX-512.
+__attribute__((naked, noinline, used)) static void b2n_enter_v3(B2nCall* call)
+{
+    __asm__("pushq %rbx\n"
+            "pushq %rbp\n"
+            "pushq %r12\n"
+            "pushq %r13\n"
+            "pushq %r14\n"
+            "pushq %r15\n"
+            "movq %rdi, b2n_current(%rip)\n"
+            "movq %rsp, 216(%rdi)\n"
+            ".irp k,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15\n"
+            "vmovdqu 256+64*\\k(%rdi), %ymm\\k\n"
+            ".endr\n"
+            "ldmxcsr 200(%rdi)\n"
+            "movq 136(%rdi), %rsp\n"
+            "movq 0(%rdi), %rax\n"
+            "movq 8(%rdi), %rcx\n"
+            "movq 16(%rdi), %rdx\n"
+            "movq 24(%rdi), %rbx\n"
+            "movq 40(%rdi), %rbp\n"
+            "movq 48(%rdi), %rsi\n"
+            "movq 128(%rdi), %r11\n"
+            ".irp k,8,9,10,12,13,14,15\n"
+            "movq 8*\\k(%rdi), %r\\k\n"
+            ".endr\n"
+            "movq 56(%rdi), %rdi\n"
+            "callq *%r11\n"
+            "movq b2n_current(%rip), %r11\n"
+            "movq %rax, 0(%r11)\n"
+            "movq %rdx, 16(%r11)\n"
+            "movq %rbx, 24(%r11)\n"
+            "movq %rbp, 40(%r11)\n"
+            "movq %rsp, 136(%r11)\n"
+            ".irp k,12,13,14,15\n"
+            "movq %r\\k, 8*\\k(%r11)\n"
+            ".endr\n"
+            ".irp k,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15\n"
+            "vmovdqu %ymm\\k, 256+64*\\k(%r11)\n"
             ".endr\n"
             "vzeroupper\n"
             "movq 216(%r11), %rsp\n"
@@ -221,6 +285,38 @@ __attribute__((naked, noinline, used)) static void b2n_outside(void)
             "retq\n");
 }
 
+// Same as b2n_outside using AVX2 alone (ymm0..ymm15), for CPUs without AVX-512.
+__attribute__((naked, noinline, used)) static void b2n_outside_v3(void)
+{
+    __asm__("popq b2n_back(%rip)\n"
+            ".irp k,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15\n"
+            "vmovdqu %ymm\\k, 32*\\k+b2n_saved_ymm(%rip)\n"
+            ".endr\n"
+            "callq *%r11\n"
+            "subq $64, %rsp\n"
+            "movq %rax, (%rsp)\n"
+            "movq %rdx, 8(%rsp)\n"
+            "movups %xmm0, 16(%rsp)\n"
+            "movups %xmm1, 32(%rsp)\n"
+            "callq b2n_note_call\n"
+            "movabsq $0x5A5A5A5A5A5A5A5A, %rcx\n"
+            ".irp k,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15\n"
+            "vpbroadcastq b2n_upper_q(%rip), %ymm\\k\n"
+            ".endr\n"
+            "movq (%rsp), %rax\n"
+            "movq 8(%rsp), %rdx\n"
+            "movups 16(%rsp), %xmm0\n"
+            "movups 32(%rsp), %xmm1\n"
+            "addq $64, %rsp\n"
+            "movq %rcx, %rsi\n"
+            "movq %rcx, %rdi\n"
+            ".irp k,8,9,10,11\n"
+            "movq %rcx, %r\\k\n"
+            ".endr\n"
+            "pushq b2n_back(%rip)\n"
+            "retq\n");
+}
+
 // The same for a function that takes or returns more than 16 bytes in a register: it leaves all of zmm0, and asks nothing about the
 // upper halves at the call.
 __attribute__((naked, noinline, used)) static void b2n_outside_wide(void)
@@ -238,6 +334,24 @@ __attribute__((naked, noinline, used)) static void b2n_outside_wide(void)
             ".endr\n"
             ".irp k,0,1,2,3,4,5,6,7\n"
             "kmovq %rcx, %k\\k\n"
+            ".endr\n"
+            "pushq b2n_back_wide(%rip)\n"
+            "retq\n");
+}
+
+// Same as b2n_outside_wide using AVX2 alone (ymm0..ymm15), for CPUs without AVX-512.
+__attribute__((naked, noinline, used)) static void b2n_outside_wide_v3(void)
+{
+    __asm__("popq b2n_back_wide(%rip)\n"
+            "callq *%r11\n"
+            "movabsq $0x5A5A5A5A5A5A5A5A, %rcx\n"
+            ".irp k,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15\n"
+            "vpbroadcastq b2n_upper_q(%rip), %ymm\\k\n"
+            ".endr\n"
+            "movq %rcx, %rsi\n"
+            "movq %rcx, %rdi\n"
+            ".irp k,8,9,10,11\n"
+            "movq %rcx, %r\\k\n"
             ".endr\n"
             "pushq b2n_back_wide(%rip)\n"
             "retq\n");
@@ -319,22 +433,24 @@ BUSTER_B2N_CONVERSION(fixunsxfti, long double, __uint128_t)
 // Functions as clang compiles them, whose IR wf_opt_b2_exec_wide.c has under the same names: PICK gives X or Y, as K says, and
 // writes the other one to OUT; STACKED has more vectors than registers for them, and gives one of all; THROUGH calls the code
 // at F with its vectors the other way round.
+typedef long long B2nV256 __attribute__((__vector_size__(32), __aligned__(32)));
+typedef long long B2nV512 __attribute__((__vector_size__(64), __aligned__(64)));
 #define BUSTER_B2N_CLANG(bits, target_name) \
-    __attribute__((noinline, target(target_name))) static __m##bits##i b2n_clang_pick_##bits(__m##bits##i* out, __m##bits##i x, int32_t k, double d, __m##bits##i y) \
+    __attribute__((noinline, target(target_name))) static B2nV##bits b2n_clang_pick_##bits(B2nV##bits* out, B2nV##bits x, int32_t k, double d, B2nV##bits y) \
     { \
         *out = k < 5 ? y : x; \
         ((double*)out)[0] = d > 0.0 ? d : ((double*)out)[0]; \
         return k < 5 ? x : y; \
     } \
-    __attribute__((noinline, target(target_name))) static __m##bits##i b2n_clang_stacked_##bits(__m##bits##i a, int64_t s0, __m##bits##i b, __m##bits##i c, __m##bits##i d, __m##bits##i e, \
-                                                                                                 __m##bits##i f, double s1, __m##bits##i g, __m##bits##i h, __m##bits##i i, int32_t k) \
+    __attribute__((noinline, target(target_name))) static B2nV##bits b2n_clang_stacked_##bits(B2nV##bits a, int64_t s0, B2nV##bits b, B2nV##bits c, B2nV##bits d, B2nV##bits e, \
+                                                                                                 B2nV##bits f, double s1, B2nV##bits g, B2nV##bits h, B2nV##bits i, int32_t k) \
     { \
-        const __m##bits##i all[9] = { a, b, c, d, e, f, g, h, i }; \
+        const B2nV##bits all[9] = { a, b, c, d, e, f, g, h, i }; \
         return all[((uint64_t)k + (uint64_t)s0 + (s1 > 0.0 ? 1u : 0u)) % 9u]; \
     } \
-    __attribute__((noinline, target(target_name))) static __m##bits##i b2n_clang_through_##bits(uint64_t code, __m##bits##i a, __m##bits##i b, int32_t k) \
+    __attribute__((noinline, target(target_name))) static B2nV##bits b2n_clang_through_##bits(uint64_t code, B2nV##bits a, B2nV##bits b, int32_t k) \
     { \
-        return ((__m##bits##i(*)(__m##bits##i, int32_t, __m##bits##i))(uintptr_t)code)(b, k, a); \
+        return ((B2nV##bits(*)(B2nV##bits, int32_t, B2nV##bits))(uintptr_t)code)(b, k, a); \
     }
 BUSTER_B2N_CLANG(256, "avx2")
 BUSTER_B2N_CLANG(512, "avx512f")
@@ -474,6 +590,9 @@ struct B2nNative
     uint32_t thread_syms[2];      // the thread-local objects' symbols
     WfInterpObj* thread_objs[2];  // and their bytes in the block, or NULL
     bool has_sha;                 // this processor
+    bool has_avx512;              // x86-64-v4 + OS AVX-512 state
+    bool has_avx512vbmi;          // AVX-512VBMI (vpermi2b)
+    bool has_avx512vbmi2;         // AVX-512VBMI2 (vpcompressb/w, vpexpandb/w)
     uint32_t running;             // the function that the harness called
     const char* uppers_wrong;     // what was wrong with the upper halves first in this run, or NULL
 };
@@ -565,6 +684,33 @@ static bool b2n_lacks_sha(const B2nNative* n, const WfOptFunc* fn)
         const uint32_t what = wf_ir_aux_lo(fn->aux[i].imm_u64) & 0xFFu;
         uses = (fn->insts[i].op == WF_IR_OP_VEC_BIN && what >= WF_VEC_SHA1NEXTE && what <= WF_VEC_SHA256MSG2) || (fn->insts[i].op == WF_IR_OP_X86_SYS && what == WF_X86_SHA256RNDS2);
     }
+    return uses;
+}
+
+static uint32_t b2n_clang_way(const char* name);
+
+static bool b2n_lacks_avx512(const B2nNative* n, const WfOptFunc* fn)
+{
+    bool uses = (!n->has_avx512 && (fn->isa & BUSTER_WF_ISA_AVX512F) != 0u) ||
+                (!n->has_avx512vbmi && (fn->isa & BUSTER_WF_ISA_AVX512VBMI) != 0u) ||
+                (!n->has_avx512vbmi2 && (fn->isa & BUSTER_WF_ISA_AVX512VBMI2) != 0u);
+    for (uint32_t i = 0u; i < fn->inst_count && (!n->has_avx512 || !n->has_avx512vbmi) && !uses; i += 1u)
+    {
+        if (fn->insts[i].op == WF_IR_OP_X86_SYS)
+        {
+            const uint32_t what = wf_ir_aux_lo(fn->aux[i].imm_u64) & 0xFFu;
+            uses = (!n->has_avx512 && (what == WF_X86_VPCMPUB || what == WF_X86_VMOVDQU8 || what == WF_X86_VPERMI2B)) ||
+                   (!n->has_avx512vbmi && what == WF_X86_VPERMI2B);
+        }
+    }
+#if !defined(__AVX512F__)
+    // Clang requires TU-level -mavx512f (not just target("avx512f")) to pass 64B vectors in zmm0..zmm7.
+    if (!uses && fn->sym_id < n->suite.mod.sym_count)
+    {
+        const uint32_t way = b2n_clang_way(wf_opt_mod_sym_name(&n->suite.mod, fn->sym_id));
+        uses = way != UINT32_MAX && way >= B2N_WAY_CLANG + 3u;
+    }
+#endif
     return uses;
 }
 
@@ -859,6 +1005,27 @@ static void b2n_note_call(void)
     B2nNative* const n = b2n_running;
     const uint32_t target = n->shared->target;
     const B2nFunc* const f = b2n_func_at(n, target, (uint32_t)(b2n_back - (uint64_t)(uintptr_t)n->block) - 1u); // in the call, which may be the last
+    if (!n->has_avx512)
+    {
+        uint32_t kept = 0xFu;
+        uint32_t clear = 0xFu;
+        uint32_t either = 0xFu;
+        for (uint32_t r = 0u; r < 16u; r += 1u)
+        {
+            uint64_t q2 = 0u;
+            uint64_t q3 = 0u;
+            memcpy(&q2, b2n_saved_ymm[r] + 16u, 8u);
+            memcpy(&q3, b2n_saved_ymm[r] + 24u, 8u);
+            const uint32_t same = (q2 == b2n_upper_q ? 4u : 0u) | (q3 == b2n_upper_q ? 8u : 0u) | 3u;
+            const uint32_t zero = (q2 == 0u ? 4u : 0u) | (q3 == 0u ? 8u : 0u) | 3u;
+            kept &= same;
+            clear &= zero;
+            either &= same | zero;
+        }
+        b2n_upper_masks[0] = (uint8_t)(kept | 0xF0u);
+        b2n_upper_masks[1] = (uint8_t)(clear | 0xF0u);
+        b2n_upper_masks[2] = (uint8_t)(either | 0xF0u);
+    }
     const char* const wrong = b2n_judge_uppers(f, &n->funcs[target][n->running], (b2n_upper_masks[0] | 3u) == 0xFFu, (b2n_upper_masks[1] | 3u) == 0xFFu, (b2n_upper_masks[2] | 3u) == 0xFFu);
     n->uppers_wrong = n->uppers_wrong == NULL ? wrong : n->uppers_wrong;
 }
@@ -956,14 +1123,22 @@ static const char* b2n_compile(B2nNative* n, uint32_t target, uint32_t fi, enum 
             .text_base = n->text_used,
             .relocs = relocs,
             .reloc_cap = emit.op_count + 1u,
-            // The test itself needs AVX-512 (host_isa.h), and so do wide builtins in functions for baseline x86-64.
-            .isa = s->mod.funcs[fi].isa,
+            // Encoded against the function's own target ISA (mirroring work->isa for BMI1/BMI2 since TARGET_FULL tests
+            // BMI on baseline functions too); AVX-512 functions are still checked and encoded on v3 hosts, then skipped
+            // before execution if this processor lacks AVX-512.
+            .isa = (s->mod.funcs[fi].isa & ~(BUSTER_WF_ISA_BMI | BUSTER_WF_ISA_BMI2)) |
+                   ((work->isa & BUSTER_WF_B2_ISA_BMI1) != 0u ? BUSTER_WF_ISA_BMI : 0u) |
+                   ((work->isa & BUSTER_WF_B2_ISA_BMI2) != 0u ? BUSTER_WF_ISA_BMI2 : 0u),
         };
         const bool room = relocs != NULL && label_off != NULL && n->consts_used + const_bytes <= BUSTER_B2N_CONST_CAP;
         const WfOptEncResult r = room ? wf_opt_enc_job(&job, &n->enc) : (WfOptEncResult){ .status = WF_ENC_ERR_OUT_CAP };
         if (r.status != WF_ENC_OK || n->reloc_count + r.reloc_count > BUSTER_B2N_RELOC_CAP)
         {
             why = r.status == WF_ENC_ERR_OP ? "an op has no encoding" : "the block is full";
+        }
+        else if (b2n_lacks_avx512(n, &s->mod.funcs[fi]))
+        {
+            why = BUSTER_B2N_NO_AVX512;
         }
         else
         {
@@ -1117,6 +1292,9 @@ static bool b2n_open(B2nNative* n, const B2xSuite* made)
     memset(n, 0, sizeof(*n));
     n->suite = *made;
     n->has_sha = __get_cpuid_count(7u, 0u, &eax, &ebx, &ecx, &edx) != 0 && (ebx & bit_SHA) != 0u;
+    n->has_avx512 = __builtin_cpu_supports("x86-64-v4") != 0;
+    n->has_avx512vbmi = n->has_avx512 && __builtin_cpu_supports("avx512vbmi") != 0;
+    n->has_avx512vbmi2 = n->has_avx512 && __builtin_cpu_supports("avx512vbmi2") != 0;
     void* const block = mmap(NULL, BUSTER_B2N_BLOCK, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     void* const shared = mmap(NULL, sizeof(B2nShared), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     n->block = block != MAP_FAILED ? (uint8_t*)block : NULL;
@@ -1164,12 +1342,14 @@ static bool b2n_open(B2nNative* n, const B2xSuite* made)
         const int64_t offsets[2] = { b2n_thread_offset(0u), b2n_thread_offset(1u) };
         memcpy(n->block + BUSTER_B2N_CONSTS_AT, offsets, sizeof(offsets));
         n->consts_used = sizeof(offsets);
+        const uint64_t out_narrow = (uint64_t)(uintptr_t)(void*)(n->has_avx512 ? b2n_outside : b2n_outside_v3);
+        const uint64_t out_wide = (uint64_t)(uintptr_t)(void*)(n->has_avx512 ? b2n_outside_wide : b2n_outside_wide_v3);
         for (uint32_t k = 0u; k < B2N_WAYS; k += 1u)
         {
             // movabs r11, the function; movabs r10, b2n_outside or b2n_outside_wide; jmp r10
             uint8_t* const at = n->block + k * BUSTER_B2N_WAY_BYTES;
             const uint64_t to = b2n_way(k);
-            const uint64_t through = k < B2N_WAY_CLANG ? (uint64_t)(uintptr_t)(void*)b2n_outside : (uint64_t)(uintptr_t)(void*)b2n_outside_wide;
+            const uint64_t through = k < B2N_WAY_CLANG ? out_narrow : out_wide;
             const uint8_t bytes[23] = { [0] = 0x49u, [1] = 0xBBu, [10] = 0x49u, [11] = 0xBAu, [20] = 0x41u, [21] = 0xFFu, [22] = 0xE2u };
             memcpy(at, bytes, sizeof(bytes));
             memcpy(at + 2u, &to, 8u);
@@ -1206,9 +1386,10 @@ static bool b2n_open(B2nNative* n, const B2xSuite* made)
             {
                 const uint32_t callee = b2n_callee(n, &n->relocs[k]);
                 B2nFunc* const f = &n->funcs[n->relocs[k].target][n->relocs[k].func];
-                if (callee != UINT32_MAX && b2n_code(n, n->relocs[k].target, callee)->refused != NULL && f->refused == NULL)
+                const char* const callee_refused = callee != UINT32_MAX ? b2n_code(n, n->relocs[k].target, callee)->refused : NULL;
+                if (callee_refused != NULL && f->refused == NULL)
                 {
-                    f->refused = "a call to one of the others";
+                    f->refused = strcmp(callee_refused, BUSTER_B2N_NO_AVX512) == 0 ? BUSTER_B2N_NO_AVX512 : "a call to one of the others";
                     changed = true;
                 }
             }
@@ -1385,14 +1566,15 @@ static bool b2n_right_uppers(B2nNative* n, uint32_t target, uint32_t fi, const B
     if (wrong == NULL && result <= 16u)
     {
         const __m512i v_old = _mm512_set1_epi8(BUSTER_B2N_UPPER);
+        const uint32_t ignore = n->has_avx512 ? 3u : 0xF3u;
         uint32_t kept = 0xFFu;
         uint32_t clear = 0xFFu;
         uint32_t either = 0xFFu;
         for (uint32_t r = 0u; r < 16u; r += 1u)
         {
             const __m512i v = _mm512_loadu_si512((const void*)after->zmm[r]);
-            const uint32_t same = _mm512_cmpeq_epi64_mask(v, v_old) | 3u;
-            const uint32_t zero = _mm512_testn_epi64_mask(v, v) | 3u;
+            const uint32_t same = _mm512_cmpeq_epi64_mask(v, v_old) | ignore;
+            const uint32_t zero = _mm512_testn_epi64_mask(v, v) | ignore;
             kept &= same;
             clear &= zero;
             either &= same | zero;
@@ -1432,7 +1614,14 @@ static enum B2nVerdict b2n_call(B2nNative* n, uint32_t target, uint32_t sym, con
     n->running = n->suite.mod.syms[sym].func_idx;
     n->uppers_wrong = NULL;
     b2n_thread_copy(n, false);
-    b2n_enter(&call);
+    if (n->has_avx512)
+    {
+        b2n_enter(&call);
+    }
+    else
+    {
+        b2n_enter_v3(&call);
+    }
     b2n_thread_copy(n, true);
     if (b2n_kept(p, &before, &call) && b2n_right_uppers(n, target, n->running, &call, bytes))
     {
@@ -1686,11 +1875,13 @@ static bool b2n_check_refusals(const B2nNative* n)
         uint32_t counts[BUSTER_B2N_REFUSALS] = { 0u };
         uint32_t others = 0u;
         uint32_t sha = 0u;
+        uint32_t avx512 = 0u;
         for (uint32_t c = 0u; c < g->count; c += 1u)
         {
             const char* const why = b2n_code(n, t, b2n_func_of(n, c))->refused;
             const char* const original = g->cases[c].beside != 0u ? b2n_code(n, t, b2n_func_of(n, g->cases[c].beside - 1u))->refused : why;
-            if ((why == NULL) != (original == NULL) || (why != NULL && strcmp(why, original) != 0))
+            const bool avx512_twin = g->cases[c].beside != 0u && why != NULL && strcmp(why, BUSTER_B2N_NO_AVX512) == 0 && original == NULL;
+            if (!avx512_twin && ((why == NULL) != (original == NULL) || (why != NULL && strcmp(why, original) != 0)))
             {
                 fprintf(stderr, "[exec] FAIL: %s as %s: %s, but without its wide values: %s\n", g->cases[c].name, b2n_target_name(t), why != NULL ? why : "there is some",
                         original != NULL ? original : "there is some");
@@ -1700,14 +1891,16 @@ static bool b2n_check_refusals(const B2nNative* n)
         for (uint32_t fi = 0u; fi < n->suite.mod.func_count; fi += 1u)
         {
             const char* const why = n->beside[fi] != 0u ? NULL : b2n_code(n, t, fi)->refused;
-            const bool lacks = why != NULL && strcmp(why, BUSTER_B2N_NO_SHA) == 0;
-            bool known = why == NULL || lacks;
+            const bool lacks_sha = why != NULL && strcmp(why, BUSTER_B2N_NO_SHA) == 0;
+            const bool lacks_avx512 = why != NULL && strcmp(why, BUSTER_B2N_NO_AVX512) == 0;
+            bool known = why == NULL || lacks_sha || lacks_avx512;
             for (uint32_t k = 0u; k < BUSTER_B2N_REFUSALS && !known; k += 1u)
             {
                 known = strcmp(why, b2n_refusals[k].why) == 0;
                 counts[k] += known ? 1u : 0u;
             }
-            sha += lacks ? 1u : 0u;
+            sha += lacks_sha ? 1u : 0u;
+            avx512 += lacks_avx512 ? 1u : 0u;
             others += known ? 0u : 1u;
         }
         bool same = others == 0u;
@@ -1722,6 +1915,10 @@ static bool b2n_check_refusals(const B2nNative* n)
         if (t == 0u && sha != 0u)
         {
             printf("[exec]   no code: %3u with %s\n", sha, BUSTER_B2N_NO_SHA);
+        }
+        if (t == 0u && avx512 != 0u)
+        {
+            printf("[exec]   no code: %3u with %s\n", avx512, BUSTER_B2N_NO_AVX512);
         }
         for (uint32_t fi = 0u; fi < n->suite.mod.func_count && !same; fi += 1u)
         {
@@ -1858,51 +2055,59 @@ static bool b2n_faults(B2nNative* n, uint32_t inputs, bool every)
     bool ok = true;
     for (uint32_t plant = B2N_PLANT_NONE + 1u; plant < B2N_PLANTS; plant += 1u)
     {
-        uint32_t planted = 0u;
-        uint32_t seen = 0u;
-        // A step that has no factor in common with the number of cases reaches all of them.
-        for (uint32_t k = 0u; k < n->suite.gen.count && (every || planted < BUSTER_B2N_PLANTED); k += 1u)
+        const bool needs_avx512 = (plant >= B2N_PLANT_MASK && plant <= B2N_PLANT_SCALE) || plant == B2N_PLANT_SIGN;
+        if (!n->has_avx512 && needs_avx512)
         {
-            const uint32_t i = (uint32_t)(((uint64_t)k * 1009u + plant) % n->suite.gen.count);
-            const uint32_t fi = b2n_func_of(n, i);
-            const B2nFunc was = n->funcs[0][fi];
-            const uint32_t text_used = n->text_used;
-            const uint32_t consts_used = n->consts_used;
-            const uint32_t reloc_count = n->reloc_count;
-            if (b2n_shows(n, &n->suite.gen.cases[i], fi, plant) && b2n_protect(n, true))
-            {
-                const char* const why = b2n_compile(n, 0u, fi, (enum B2nPlant)plant);
-                if (plant == B2N_PLANT_APART || plant == B2N_PLANT_NUMBER)
-                {
-                    const bool refused = why != NULL && strcmp(why, "a vector operation that does not write over its first operand") == 0;
-                    planted += why == NULL || refused ? 1u : 0u;
-                    seen += refused ? 1u : 0u;
-                }
-                else if (why == NULL && b2n_link(n, reloc_count) && b2n_protect(n, false))
-                {
-                    // What its callees do to upper halves was found with the whole module.
-                    n->funcs[0][fi].may_clear = was.may_clear;
-                    n->funcs[0][fi].narrows = was.narrows;
-                    planted += 1u;
-                    b2n_run(n, i, i + 1u, 1u, inputs, true);
-                    // A lane that must not be touched can be on a page that isn't there, and a wrong index leads to one.
-                    if (n->shared->counts[wanted[plant]] == 1u || (plant >= B2N_PLANT_VECTOR && n->shared->counts[B2N_CRASHES] == 1u))
-                    {
-                        seen += 1u;
-                    }
-                    else
-                    {
-                        fprintf(stderr, "[exec] FAIL: %s in %s isn't found\n", names[plant], n->suite.gen.cases[i].name);
-                    }
-                }
-                n->funcs[0][fi] = was;
-                n->text_used = text_used;
-                n->consts_used = consts_used;
-                n->reloc_count = reloc_count;
-            }
+            printf("[exec]   planted in native code %-29s SKIP (processor lacks AVX-512)\n", names[plant]);
         }
-        printf("[exec]   planted in native code %-29s %2u, found %2u\n", names[plant], planted, seen);
-        ok = ok && planted >= BUSTER_B2N_PLANTED && seen == planted;
+        else
+        {
+            uint32_t planted = 0u;
+            uint32_t seen = 0u;
+            // A step that has no factor in common with the number of cases reaches all of them.
+            for (uint32_t k = 0u; k < n->suite.gen.count && (every || planted < BUSTER_B2N_PLANTED); k += 1u)
+            {
+                const uint32_t i = (uint32_t)(((uint64_t)k * 1009u + plant) % n->suite.gen.count);
+                const uint32_t fi = b2n_func_of(n, i);
+                const B2nFunc was = n->funcs[0][fi];
+                const uint32_t text_used = n->text_used;
+                const uint32_t consts_used = n->consts_used;
+                const uint32_t reloc_count = n->reloc_count;
+                if (b2n_shows(n, &n->suite.gen.cases[i], fi, plant) && b2n_protect(n, true))
+                {
+                    const char* const why = b2n_compile(n, 0u, fi, (enum B2nPlant)plant);
+                    if (plant == B2N_PLANT_APART || plant == B2N_PLANT_NUMBER)
+                    {
+                        const bool refused = why != NULL && strcmp(why, "a vector operation that does not write over its first operand") == 0;
+                        planted += why == NULL || refused ? 1u : 0u;
+                        seen += refused ? 1u : 0u;
+                    }
+                    else if (why == NULL && b2n_link(n, reloc_count) && b2n_protect(n, false))
+                    {
+                        // What its callees do to upper halves was found with the whole module.
+                        n->funcs[0][fi].may_clear = was.may_clear;
+                        n->funcs[0][fi].narrows = was.narrows;
+                        planted += 1u;
+                        b2n_run(n, i, i + 1u, 1u, inputs, true);
+                        // A lane that must not be touched can be on a page that isn't there, and a wrong index leads to one.
+                        if (n->shared->counts[wanted[plant]] == 1u || (plant >= B2N_PLANT_VECTOR && n->shared->counts[B2N_CRASHES] == 1u))
+                        {
+                            seen += 1u;
+                        }
+                        else
+                        {
+                            fprintf(stderr, "[exec] FAIL: %s in %s isn't found\n", names[plant], n->suite.gen.cases[i].name);
+                        }
+                    }
+                    n->funcs[0][fi] = was;
+                    n->text_used = text_used;
+                    n->consts_used = consts_used;
+                    n->reloc_count = reloc_count;
+                }
+            }
+            printf("[exec]   planted in native code %-29s %2u, found %2u\n", names[plant], planted, seen);
+            ok = ok && planted >= BUSTER_B2N_PLANTED && seen == planted;
+        }
     }
     return b2n_protect(n, false) && ok; // the last function may have had no place for the mistake
 }

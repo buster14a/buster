@@ -607,20 +607,30 @@ static void wf_dr_literal_operands(WfFx* fx)
 // 5. options: the host's version of the engine (#5672, host_tier.h)
 // ---------------------------------------------------------------------------
 
-// buster-wf-cc picks it before anything else runs. A first argument --host-tier=zen5 changes nothing; --host-tier=v3, which this
-// build has no version for, and a name that is neither exit 1 (no signal) with one line that says why and write no object;
-// anywhere but first the option is an unsupported one; and a diagnostic after it still starts glibc, in the frame the
-// option was dropped from.
+// buster-wf-cc picks it before anything else runs. A first argument --host-tier=<own> changes nothing; the other tier,
+// which this build has no version for (or this CPU lacks), and a name that is neither exit 1 (no signal) with one line
+// that says why and write no object; anywhere but first the option is an unsupported one; and a diagnostic after it
+// still starts glibc, in the frame the option was dropped from.
 static void wf_dr_host_tier(WfFx* fx)
 {
-    static const char* const names[3] = { "v3", "bogus", "" };
+    const char* const env_tier = getenv("BUSTER_WF_HOST_TIER");
+    const bool v3 = env_tier != NULL && strcmp(env_tier, "v3") == 0;
+    const char* const own = v3 ? "v3" : "zen5";
+    const char* const other = v3 ? "zen5" : "v3";
+    const bool cpu_zen5 = __builtin_cpu_supports("x86-64-v4") != 0 && __builtin_cpu_supports("aes") != 0 && __builtin_cpu_supports("gfni") != 0 &&
+                          __builtin_cpu_supports("vaes") != 0 && __builtin_cpu_supports("avx512vbmi") != 0 && __builtin_cpu_supports("avx512vbmi2") != 0 &&
+                          __builtin_cpu_supports("avx512vpopcntdq") != 0 && __builtin_cpu_supports("avx512bitalg") != 0 && __builtin_cpu_supports("avx512vnni") != 0;
+    const char* const names[3] = { other, "bogus", "" };
+    const char* const other_want = !v3 ? "no x86-64-v3 version" : cpu_zen5 ? "no Zen 5 version" : "--host-tier=zen5 needs AVX-512";
+    char own_flag[32];
+    snprintf(own_flag, sizeof(own_flag), "--host-tier=%s", own);
     wf_dr_mkdir(fx, "tier");
     wf_dr_need(fx, "without --host-tier", fx->cc, "", "-c t.c -o tier/plain.o");
-    wf_dr_need(fx, "--host-tier=zen5", fx->cc, "", "--host-tier=zen5 -c t.c -o tier/zen5.o");
-    wf_dr_same(fx, fx->cc, "--host-tier=zen5", "tier/plain.o", "tier/zen5.o");
+    wf_dr_need(fx, own_flag, fx->cc, "", "%s -c t.c -o tier/own.o", own_flag);
+    wf_dr_same(fx, fx->cc, own_flag, "tier/plain.o", "tier/own.o");
     for (uint32_t i = 0u; i < 3u; i += 1u)
     {
-        const char* const want = i == 0u ? "no x86-64-v3 version" : "--host-tier takes zen5 or v3";
+        const char* const want = i == 0u ? other_want : "--host-tier takes zen5 or v3";
         const int rc = wf_dr_run(fx, fx->cc, "", "--host-tier=%s -c t.c -o tier/no.o", names[i]);
         char text[1024] = "";
         FILE* const fp = fopen(fx->log, "rb");
@@ -637,9 +647,11 @@ static void wf_dr_host_tier(WfFx* fx)
         }
         wf_dr_need_absent(fx, "a refused --host-tier", "tier/no.o");
     }
-    wf_dr_refuse(fx, "--host-tier=zen5", fx->cc, "", "-c t.c --host-tier=zen5 -o tier/late.o");
+    wf_dr_refuse(fx, own_flag, fx->cc, "", "-c t.c %s -o tier/late.o", own_flag);
     wf_dr_write(fx, "tier/bad.c", "#error stop here\n");
-    char none[2][64] = { "-c tier/bad.c -o tier/bad.o", "--host-tier=zen5 -c tier/bad.c -o tier/bad.o" };
+    char none[2][64];
+    snprintf(none[0], sizeof(none[0]), "-c tier/bad.c -o tier/bad.o");
+    snprintf(none[1], sizeof(none[1]), "%s -c tier/bad.c -o tier/bad.o", own_flag);
     int rc[2];
     for (uint32_t i = 0u; i < 2u; i += 1u)
     {
@@ -648,9 +660,9 @@ static void wf_dr_host_tier(WfFx* fx)
     }
     if (!wf_fx_exited_refusing(rc[0]) || rc[1] != rc[0] || !wf_dr_filled(fx, "tier/err0.txt"))
     {
-        wf_fx_fail(fx, "buster-wf-cc --host-tier=zen5 changed a diagnostic's exit: %d against %d", rc[1], rc[0]);
+        wf_fx_fail(fx, "buster-wf-cc %s changed a diagnostic's exit: %d against %d", own_flag, rc[1], rc[0]);
     }
-    wf_dr_same(fx, fx->cc, "--host-tier=zen5's diagnostic", "tier/err0.txt", "tier/err1.txt");
+    wf_dr_same(fx, fx->cc, own_flag, "tier/err0.txt", "tier/err1.txt");
 }
 
 // buster-wf --bench-front (#6135): a unit that every pass reads prints its report. One that stops at an #error or a missing

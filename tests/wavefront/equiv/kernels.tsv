@@ -1,0 +1,47 @@
+# What `wf_equiv pair` must say of kernels.c: UNIT, second, FUNCTION, class, reason, as in known.tsv. Every function has its verdict here, and any
+# other one fails (docs/commands/wavefront-kernels.md). That makes 28 proofs, two of them to 3 turns, and 15 differences.
+kernels.c	second	-	at least	26
+kernels.c	second	-	at least to 3 turns	28
+kernels.c	second	align	proved	
+kernels.c	second	below_bytes	proved	
+kernels.c	second	below_bytes_bad	differs	compares with a sign
+kernels.c	second	blend	proved	
+kernels.c	second	blend_halves_bad	differs	the halves of the mask changed places
+kernels.c	second	choose_bits	proved	
+kernels.c	second	compress	proved	
+kernels.c	second	copy	proved	
+kernels.c	second	copy_bad	differs	the output may overlap the second half
+kernels.c	second	count_bits	proved	
+kernels.c	second	count_lines	proved to 3 turns	
+kernels.c	second	count_lines_bad	differs	one line more in the third turn
+kernels.c	second	count_table	proved	
+kernels.c	second	count_table_bad	differs	a wrong entry
+kernels.c	second	encrypt	proved	
+kernels.c	second	encrypt_bad	differs	the last round for the last part
+kernels.c	second	equal_bytes	proved	
+kernels.c	second	expand	proved	
+kernels.c	second	expand_bad	differs	the next lane, for one pair of bits
+kernels.c	second	gather	proved	
+kernels.c	second	greater_words	proved	
+kernels.c	second	keep	proved	
+kernels.c	second	load_bytes	proved to 3 turns	
+kernels.c	second	load_edge_bad	differs	reads one byte of the next page
+kernels.c	second	load_empty_bad	differs	reads memory for an empty mask
+kernels.c	second	load_longs	proved	
+kernels.c	second	load_whole_bad	differs	reads a page that the mask doesn't choose
+kernels.c	second	narrow	proved	
+kernels.c	second	narrow_bad	differs	packs in halves of 128 bits
+kernels.c	second	ones	proved	
+kernels.c	second	permute_bytes	proved	
+kernels.c	second	permute_longs	proved	
+kernels.c	second	permute_longs_bad	differs	ignores a bit of the index
+kernels.c	second	permute_masked	proved	
+kernels.c	second	rotate	proved	
+kernels.c	second	shift_signed	proved	
+kernels.c	second	shift_signed_bad	differs	0 instead of the sign from a count of 32 on
+kernels.c	second	shift_words	proved	
+kernels.c	second	shift_words_bad	differs	takes a count of 16 and more modulo 16
+kernels.c	second	store_back_bad	differs	writes back what was there
+kernels.c	second	store_longs	proved	
+kernels.c	second	subtract_clamped	proved	
+kernels.c	second	widen	proved	

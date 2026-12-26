@@ -59,14 +59,28 @@
 #define BUSTER_DIFF_MAX_ARGS 64u
 #define BUSTER_DIFF_MAX_KNOWN 4096u
 #define BUSTER_DIFF_NAME_BYTES 128u
-#define BUSTER_DIFF_PROGRAM_SECONDS 1u // Csmith's programs end within milliseconds, or never
-#define BUSTER_DIFF_YARPGEN_SECONDS 5u // YARPGen's always end, but their arrays take some of them about a second
-#define BUSTER_DIFF_SLOW_SECONDS 20u
-#define BUSTER_DIFF_COMPILE_SECONDS 60u
+#define BUSTER_DIFF_COMPILE_SECONDS 60u // and a generator's: Csmith takes 12 for some seeds
 #define BUSTER_DIFF_NOTHING UINT32_C(1000000000) // a --bisect-fn index that no function has
 #define BUSTER_DIFF_TIMEOUT (128 + SIGALRM)
 #define BUSTER_DIFF_MARK UINT32_C(0x5a5a0000) // the self-test's functions have it, plus their index, as a constant
 #define BUSTER_DIFF_COUNT(a) ((uint32_t)(sizeof(a) / sizeof((a)[0])))
+
+// How many seconds a program may run.
+typedef struct DiffLimits DiffLimits;
+struct DiffLimits
+{
+    uint32_t optimized;   // clang -O2's
+    uint32_t unoptimized; // clang -O0's
+    uint32_t ours;        // ours, and the sanitizers'
+};
+
+// Csmith's programs end within milliseconds, or never. But clang -O2 sometimes removes a loop that takes many seconds in clang -O0's code, and
+// twice as long in ours. Such a program is left out, so that no right one of ours is stopped and counts as wrong.
+static const DiffLimits diff_csmith_limits = { 1u, 6u, 20u };
+// YARPGen's always end, but their arrays take some of them about a second.
+static const DiffLimits diff_yarpgen_limits = { 5u, 20u, 20u };
+// --quick: for the self-test's program that only ours doesn't end.
+static const DiffLimits diff_quick_limits = { 1u, 2u, 3u };
 
 typedef struct DiffCfg DiffCfg;
 struct DiffCfg
@@ -84,6 +98,7 @@ struct DiffCfg
     const char* yarpgen;
     bool from_yarpgen; // the seeds are YARPGen's, and not Csmith's
     bool inline_all;   // --inline
+    const DiffLimits* limits;
     const char* known;
     const char* test;
     char dir[PATH_MAX - 512];
@@ -294,7 +309,7 @@ static bool diff_probe(const DiffCfg* cfg, const DiffTarget* t, uint32_t first, 
     }
     else if (right)
     {
-        right = diff_link(cfg, object, exe, log) && diff_run_exe(exe, t->dir, out, BUSTER_DIFF_SLOW_SECONDS) == t->status && diff_same_file(out, t->answer);
+        right = diff_link(cfg, object, exe, log) && diff_run_exe(exe, t->dir, out, cfg->limits->ours) == t->status && diff_same_file(out, t->answer);
     }
     return right;
 }
@@ -397,6 +412,7 @@ typedef enum DiffLeftOut
     DIFF_USED,
     DIFF_NO_PROGRAM, // the generator or clang failed
     DIFF_NO_END,     // it runs too long
+    DIFF_SLOW,       // it runs too long without optimization
     DIFF_NO_ANSWER,  // clang's levels disagree
     DIFF_UNDEFINED,  // a sanitizer stopped it
     DIFF_LEFT_OUT_KINDS,
@@ -455,7 +471,7 @@ static bool diff_csmith(const DiffCfg* cfg, uint32_t seed, const char* path, con
     argv[n++] = "-o";
     argv[n++] = (char*)path;
     argv[n] = NULL;
-    return diff_exec(argv, dir, log, NULL, 10u) == 0;
+    return diff_exec(argv, dir, log, NULL, BUSTER_DIFF_COMPILE_SECONDS) == 0;
 }
 
 // YARPGen's program for SEED as the one unit PATH, in DIR. YARPGen writes func.c, with the code under test, driver.c, which
@@ -467,7 +483,7 @@ static bool diff_yarpgen(const DiffCfg* cfg, uint32_t seed, const char* path, co
     char number[32];
     snprintf(number, sizeof(number), "--seed=%u", seed);
     char* argv[] = { (char*)cfg->yarpgen, "--std=c", "--out-dir=.", "--check-algo=hash", number, NULL };
-    return diff_exec(argv, dir, log, NULL, 10u) == 0 && diff_write(path, unit, sizeof(unit) - 1u);
+    return diff_exec(argv, dir, log, NULL, BUSTER_DIFF_COMPILE_SECONDS) == 0 && diff_write(path, unit, sizeof(unit) - 1u);
 }
 
 // Makes the functions of the generated file PATH, but main, `always_inline`, and with NEEDED ones that nothing defines but inline (C17
@@ -553,14 +569,14 @@ static DiffLeftOut diff_reference(const DiffCfg* cfg, const char* unit, const ch
     snprintf(out, sizeof(out), "%s/clang.out", dir);
     snprintf(log, sizeof(log), "%s/clang.log", dir);
     snprintf(include, sizeof(include), "-I%s", cfg->csmith_include);
-    const uint32_t seconds = cfg->from_yarpgen ? BUSTER_DIFF_YARPGEN_SECONDS : BUSTER_DIFF_PROGRAM_SECONDS;
     DiffLeftOut left_out = DIFF_USED;
     for (uint32_t i = 0u; i < 2u && left_out == DIFF_USED; i += 1u)
     {
         char* argv[] = { (char*)cfg->clang, BUSTER_DIFF_FLAGS, (char*)levels[i], include, (char*)unit, "-lm", "-o", exe, NULL };
         const bool built = diff_exec(argv, NULL, log, NULL, BUSTER_DIFF_COMPILE_SECONDS) == 0;
-        const int got = built ? diff_run_exe(exe, dir, i == 0u ? answer : out, i == 0u ? seconds : BUSTER_DIFF_SLOW_SECONDS) : -1;
-        left_out = !built || got == 127 ? DIFF_NO_PROGRAM : got == BUSTER_DIFF_TIMEOUT ? DIFF_NO_END : DIFF_USED;
+        const int got = built ? diff_run_exe(exe, dir, i == 0u ? answer : out, i == 0u ? cfg->limits->optimized : cfg->limits->unoptimized) : -1;
+        const DiffLeftOut late = i == 0u ? DIFF_NO_END : DIFF_SLOW;
+        left_out = !built || got == 127 ? DIFF_NO_PROGRAM : got == BUSTER_DIFF_TIMEOUT ? late : DIFF_USED;
         if (i == 0u)
         {
             *status = got;
@@ -592,7 +608,7 @@ static bool diff_is_undefined(const DiffCfg* cfg, const char* unit, const char* 
         (void)setenv("ASAN_OPTIONS", "exitcode=99:detect_leaks=0", 1);
         (void)setenv("UBSAN_OPTIONS", "exitcode=99", 1);
         (void)setenv("MSAN_OPTIONS", "exitcode=99", 1);
-        undefined = diff_exec(argv, NULL, log, NULL, BUSTER_DIFF_COMPILE_SECONDS) == 0 && diff_run_exe(exe, dir, out, BUSTER_DIFF_SLOW_SECONDS) == 99;
+        undefined = diff_exec(argv, NULL, log, NULL, BUSTER_DIFF_COMPILE_SECONDS) == 0 && diff_run_exe(exe, dir, out, cfg->limits->ours) == 99;
     }
     return undefined;
 }
@@ -611,7 +627,7 @@ static DiffVerdict diff_answers(const DiffCfg* cfg, const char* object, const ch
     }
     else
     {
-        const int got = diff_run_exe(exe, dir, out, BUSTER_DIFF_SLOW_SECONDS);
+        const int got = diff_run_exe(exe, dir, out, cfg->limits->ours);
         verdict = got == status && diff_same_file(out, answer) ? DIFF_RIGHT : DIFF_WRONG;
         if (verdict == DIFF_WRONG && got != status)
         {
@@ -881,7 +897,7 @@ struct DiffTotals
     uint32_t stale;    // listed ones that didn't happen as listed
 };
 
-static const char* const diff_left_out_names[DIFF_LEFT_OUT_KINDS] = { "", "no program", "no end in time", "clang's levels disagree", "undefined" };
+static const char* const diff_left_out_names[DIFF_LEFT_OUT_KINDS] = { "", "no program", "no end in time", "too slow without optimization", "clang's levels disagree", "undefined" };
 
 // Prints what is wrong with the case NAME and adds it to TOTALS.
 static void diff_report_case(const DiffCfg* cfg, uint32_t i, const DiffCase* c, DiffKnown* known, uint32_t known_count, DiffTotals* totals)
@@ -916,6 +932,15 @@ static void diff_report_case(const DiffCfg* cfg, uint32_t i, const DiffCase* c, 
             totals->failures += 1u;
             printf("  FAIL %s: %s is %s\n", name, diff_compiler_names[k], result);
         }
+    }
+    if (c->left_out == DIFF_SLOW)
+    {
+        printf("  %s is left out: clang -O0's program takes more than %u seconds\n", name, cfg->limits->unoptimized);
+    }
+    else if (c->left_out != DIFF_USED && c->left_out != DIFF_NO_END)
+    {
+        // Few programs are left out like this. The generator may have been too slow, or clang refuses what it wrote.
+        printf("  %s is left out: %s\n", name, diff_left_out_names[c->left_out]);
     }
     if (c->left_out == DIFF_USED && (c->culprit.found || c->culprit.why[0] != '\0'))
     {
@@ -1151,7 +1176,7 @@ struct DiffCheck
     uint32_t functions; // of a generated program that is searched, or 0
     const char* unit;   // else a program that is judged
     const char* known;  // the text of --known, or NULL
-    int status;         // of a judged program: 0 or 1, plus 2 with an object checker that rejects everything, plus 4 with --inline
+    int status;         // of a judged program: 0 or 1, plus 2 with an object checker that rejects everything, plus 4 with --inline, plus 8 with --quick
     const char* says;
 };
 
@@ -1159,6 +1184,10 @@ struct DiffCheck
 #define BUSTER_DIFF_PRELUDE "int printf(const char* format, ...);\n__attribute__((noinline)) int f0(int x) { return x * 3 + 0x5a5a0000; }\n"
 #define BUSTER_DIFF_PLAIN BUSTER_DIFF_PRELUDE "int main(void)\n{\n    printf(\"%d\\n\", f0(1));\n    return 0;\n}\n"
 
+// A program that waits SECONDS if the preprocessor's CONDITION holds.
+#define BUSTER_DIFF_WAITS(condition, seconds) \
+    "unsigned sleep(unsigned seconds);\n" BUSTER_DIFF_PRELUDE "int main(void)\n{\n#if " condition "\n    (void)sleep(" seconds ");\n#endif\n    printf(\"%d\\n\", f0(1));\n    return 0;\n}\n"
+#define BUSTER_DIFF_CLANG_O0 "defined(__clang__) && !defined(__OPTIMIZE__)"
 #define BUSTER_DIFF_ENDLESS "int main(void)\n{\n    volatile int x = 1;\n    while (x)\n    {\n    }\n    return 0;\n}\n"
 // B1 lowers no inline assembly, so `g` takes -O0's code.
 #define BUSTER_DIFF_REFUSED "int g(int x) { __asm__(\"mfence\"); return x; }\nint main(void) { return g(0); }\n"
@@ -1197,12 +1226,16 @@ static const DiffCheck diff_checks[] = {
     { "a function that takes -O0's code", NULL, NULL, 0u, BUSTER_DIFF_REFUSED, NULL, 1, "O2 is refused: --opt-strict: 'g' can't be optimized: inline assembly" },
     { "a program that doesn't end", NULL, NULL, 0u, BUSTER_DIFF_ENDLESS, NULL, 1,
       "1 programs, 0 compared with clang's answers, 1 left out: no end in time" },
+    { "a program that is slow without optimization, but not too slow", NULL, NULL, 0u, BUSTER_DIFF_WAITS(BUSTER_DIFF_CLANG_O0, "4"), NULL, 0, "O2: 1 right, 0 wrong, 0 refused" },
+    { "a wrong program that is slow without optimization", "f0", "0", 0u, BUSTER_DIFF_WAITS(BUSTER_DIFF_CLANG_O0, "4"), NULL, 1, "function 0 of 2, 'f0', in 1 steps; wrong alone too" },
+    { "a program that is too slow without optimization", NULL, NULL, 0u, BUSTER_DIFF_WAITS(BUSTER_DIFF_CLANG_O0, "9"), NULL, 1, "  unit.c is left out: clang -O0's program takes more than 6 seconds\n" },
+    { "a program that only ours doesn't end", NULL, NULL, 0u, BUSTER_DIFF_WAITS("!defined(__clang__)", "1000"), NULL, 9, "O2 is wrong: it ends with 142 and not 0" },
     { "an object that the checker rejects", NULL, NULL, 0u, BUSTER_DIFF_PLAIN, NULL, 3, "O2: 0 right, 0 wrong, 0 refused, 1 malformed" },
     { "a rejected object that is known", NULL, NULL, 0u, BUSTER_DIFF_PLAIN, BUSTER_DIFF_LISTED("malformed: the object checker says nothing"), 3,
       "3 known failures, 0 new, 0 listed that didn't happen" },
     { "a known wrong answer whose object is rejected now", NULL, NULL, 0u, BUSTER_DIFF_PLAIN, BUSTER_DIFF_LISTED("wrong: it prints something else"), 3,
       "O2 is malformed: the object checker says nothing, and " },
-    { "a program that isn't C", NULL, NULL, 0u, "int main(void) { return x; }\n", NULL, 1, "1 left out: no program" },
+    { "a program that isn't C", NULL, NULL, 0u, "int main(void) { return x; }\n", NULL, 1, "  unit.c is left out: no program\n" },
     { "a wrong program that is undefined", "f0", "0", 0u,
       BUSTER_DIFF_PRELUDE "int main(int argc, char** argv)\n{\n    int big = 2147483647;\n    volatile int sum = big + argc;\n    (void)argv;\n"
                           "    (void)sum;\n    printf(\"%d\\n\", f0(1));\n    return 0;\n}\n",
@@ -1221,7 +1254,7 @@ static const DiffCheck diff_yarpgen_checks[] = {
     { "a fault in a function that has no code of its own with --inline", "f0", "0", 0u, BUSTER_DIFF_FUNC, NULL, 5, "O2 is refused: faulty-cc: " },
     { "a wrong program of YARPGen's with --inline: main alone can't take f0's body, and has -O0's code", "main", "1", 0u, BUSTER_DIFF_FUNC, NULL, 5,
       "function 1 of 2, 'main', in 1 steps; right when it alone is optimized" },
-    { "a YARPGen that fails", NULL, NULL, 0u, NULL, NULL, 1, "1 programs, 0 compared with clang's answers, 1 left out: no program" },
+    { "a YARPGen that fails", NULL, NULL, 0u, NULL, NULL, 1, "  7 is left out: no program\n" },
     { "a YARPGen that succeeds without func.c, which an earlier run left", NULL, NULL, 0u, "", NULL, 1, "1 programs, 0 compared with clang's answers, 1 left out: no program" },
 };
 
@@ -1282,6 +1315,10 @@ static bool diff_check(const DiffCfg* cfg, uint32_t i)
     if ((c->status & 4) != 0)
     {
         argv[n++] = "--inline";
+    }
+    if ((c->status & 8) != 0)
+    {
+        argv[n++] = "--quick";
     }
     if (c->known != NULL)
     {
@@ -1444,6 +1481,11 @@ static int diff_options(DiffCfg* cfg, int argc, char** argv, int at)
             cfg->inline_all = true;
             taken = 1;
         }
+        else if (strcmp(a, "--quick") == 0)
+        {
+            cfg->limits = &diff_quick_limits;
+            taken = 1;
+        }
         else if (a[0] != '-' || strcmp(a, "--") == 0)
         {
             more = false;
@@ -1537,6 +1579,7 @@ int main(int argc, char** argv)
         cfg.csmith_include = "/usr/include/csmith";
         cfg.yarpgen = "yarpgen";
         cfg.from_yarpgen = strcmp(mode, "yarpgen") == 0;
+        cfg.limits = cfg.from_yarpgen ? &diff_yarpgen_limits : &diff_csmith_limits;
         cfg.jobs = diff_cpus();
         const int rest = argc >= 2 ? diff_options(&cfg, argc, argv, 2) : -1;
         const bool generated = (cfg.from_yarpgen || strcmp(mode, "csmith") == 0) && cfg.seed_last != 0u && rest == argc;

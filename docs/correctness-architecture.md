@@ -130,7 +130,7 @@ relocations.
 | Typing, conversions, constant evaluation, layout | Meaning | Refusal discipline | Expression, conversion, layout and initializer generators against clang and gcc |
 | Lowering to mops (the fused loop) | Meaning | Refusal and token accounting, cold | The same generators; operand-form and pending-depth relations; Csmith; corpora |
 | Calls and returns (SysV) | Meaning | Nothing | Cross-compiler ABI harness, 3 × 3 callers and callees |
-| Encoding (mop to bytes) | Table | Nothing | Enumerate the tables against LLVM MC, as `wf_opt_enc_wide_test` does for the wide encoder |
+| Encoding (mop to bytes) | Table | Nothing | Enumerate the tables against LLVM MC, as `wf_opt_enc_test` does for K-Enc |
 | Label resolution, branch patching | Checkable | *Planned* 57 K instructions | Label check in checked builds (exists) |
 | Frame and stack discipline | Checkable | *Planned* 214 K instructions | Object validator |
 | Relocations, symbols, sections, `.eh_frame` | Checkable | *Planned* 39 K instructions | Object validator; `readelf` differential against clang |

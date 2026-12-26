@@ -29,9 +29,10 @@ static const char* const wf_opt_baseline[] = {
     "leave",     "mfence",    "mov",       "movabs",    "movaps",    "movb",      "movd",      "movdqa",    "movdqu",
     "movl",      "movq",      "movsb",     "movsbl",    "movsbq",    "movsbw",    "movsd",     "movslq",    "movss",
     "movswl",    "movswq",    "movupd",    "movups",    "movw",      "movzbl",    "movzwl",    "mul",       "mulpd",
-    "mulps",     "mulsd",     "mulss",     "neg",       "nop",       "not",       "or",        "orb",       "orl",
-    "orps",      "orq",       "orw",       "paddb",     "paddd",     "paddq",     "paddw",     "pand",      "pandn",     "pause",
-    "pcmpeqb",   "pcmpeqd",   "pcmpeqw",   "pcmpgtb",   "pcmpgtd",   "pcmpgtw",   "pmovmskb",  "pmullw",    "pmuludq",   "pop",
+    "mulps",     "mulsd",     "mulss",     "neg",       "nop",       "nopl",      "nopw",      "not",       "or",        "orb",
+    "orl",       "orps",      "orq",       "orw",       "paddb",     "paddd",     "paddq",     "paddw",     "pand",      "pandn",
+    "pause",     "pcmpeqb",   "pcmpeqd",   "pcmpeqw",   "pcmpgtb",   "pcmpgtd",   "pcmpgtw",   "pmovmskb",  "pmullw",    "pmuludq",
+    "pop",
     "por",       "prefetchnta", "prefetcht0", "prefetcht1", "prefetcht2", "pshufd",    "pslld",     "psllq",     "psllw",     "psrad",     "psraw",     "psrld",     "psrlq",
     "psrlw",     "psubb",     "psubd",     "psubq",     "psubw",     "punpcklbw", "punpckldq", "punpcklqdq", "push",      "pxor",
     "ret",       "rol",       "ror",       "sar",       "sbb",       "seta",      "setae",     "setb",      "setbe",
@@ -265,11 +266,12 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "atomic_paths", 72u, "", 0u },
     { "atomic_rmw", 4u, "", 0u },
     { "attr_cleanup", 17u, "", 0u },
+    { "attr_front", 1u, "", 0u },
     { "attr_init", 2u, "", 0u },
     { "auto_type", 3u, "", 0u },
     { "bitfield_promote", 1u, "", 0u },
     { "builtin_args", 1u, "", 0u },
-    { "builtin_convert", 69u, "bzhi 131", 113u },
+    { "builtin_convert", 93u, "bzhi 131", 113u },
     { "builtin_types", 2u, "", 0u },
     { "builtins", 5u, "", 0u },
     { "callee_save", 0u, "cmpxchg16b 1", 1u },
@@ -277,7 +279,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "comma_inside", 2u, "", 0u },
     { "compare_exchange", 0u, "cmpxchg16b 18", 18u },
     { "complex", 93u, "", 0u },
-    { "dead_code", 4u, "", 0u },
+    { "dead_code", 3u, "", 0u },
     { "deep_operand", 2u, "", 0u },
     { "dense", 1u, "", 0u },
     { "elide", 1u, "", 0u },
@@ -295,6 +297,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "label_table", 7u, "", 0u },
     { "paren_str", 1u, "", 0u },
     { "pragma_in_body", 1u, "", 0u },
+    { "prototypes", 4u, "", 0u },
     { "return_bounds", 38u, "", 0u },
     { "stmt_expr_goto", 3u, "", 0u },
     { "stmt_expr_return", 1u, "", 0u },
@@ -302,11 +305,12 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "tls_addr", 1u, "", 0u },
     { "tls_label", 3u, "", 0u },
     { "type_quals", 1u, "", 0u },
+    { "types", 2u, "", 0u }, // `[0]` beside `[]` in `?:` until the optimizer has the shared types (#6202, O1)
     { "value_type", 28u, "", 0u },
     { "vector_cast", 3u, "", 0u },
     { "vla_align", 1u, "", 0u },
     { "vla_scope", 16u, "", 0u },
-    { "vla_types", 35u, "", 0u },
+    { "vla_types", 39u, "", 0u },
     { "volatile_unused", 2u, "", 0u },
     { "x86_builtins", 0u, "bzhi 30 xgetbv 2 cmpxchg16b 2", 34u },
 };
@@ -2024,6 +2028,83 @@ static bool wf_opt_wide_abi(const WfGateCfg* cfg)
     return ok;
 }
 
+// tests/wavefront/opt_exec/old_style.c: old-style definitions and their callers in another file, from every two of clang, gcc and both
+// drivers (#6202). The program compares with numbers that follow from C, so no compiler is the reference. GNU C's prototypes, which aren't
+// compatible with the definition, are a set of their own, in which clang only calls, and so are numbers other than 0 and 1 for a _Bool,
+// where neither clang nor gcc does what C says.
+static bool wf_opt_old_style(const WfGateCfg* cfg)
+{
+    static const char* const set_flags[3] = { "-DC17", "-DGNU", "-DBOOL" };
+    static const uint32_t set_callees[3] = { 0u, 1u, 3u }; // the first compiler whose definitions count
+    static const char* const set_names[3] = { "C17's prototypes", "GNU C's", "an int for a _Bool" };
+    const struct
+    {
+        const char* name;
+        const char* bin;
+        const char* level;
+    } cc[5] = {
+        { "clang", cfg->clang_bin, "-O1" },
+        { "gcc -O0", "gcc", "-O0" },
+        { "gcc -O2", "gcc", "-O2" },
+        { "buster-wf-cc", cfg->wf_cc_bin, "-O0" },
+        { "buster-wf-opt -O2", cfg->wf_opt_cc_bin, "-O2" },
+    };
+    char log[PATH_MAX], src[PATH_MAX], obj[5][2][PATH_MAX];
+    snprintf(log, sizeof(log), "%s/opt_old_style.log", cfg->tmp_dir);
+    snprintf(src, sizeof(src), "%s/tests/wavefront/opt_exec/old_style.c", cfg->repo);
+    char* gcc_version[] = { "gcc", "--version", NULL };
+    const bool has_gcc = wf_run_proc(gcc_version, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
+    const bool use[5] = { true, has_gcc, has_gcc, true, true };
+    uint32_t pairs[3] = { 0u, 0u, 0u };
+    bool ok = true;
+    for (uint32_t set = 0u; set < 3u; set += 1u)
+    {
+        bool built = true;
+        for (uint32_t i = 0u; i < 10u && built; i += 1u)
+        {
+            const uint32_t c = i / 2u;
+            const bool caller = (i & 1u) != 0u;
+            snprintf(obj[c][caller], sizeof(obj[c][caller]), "%s/opt_old_style_%u%u.o", cfg->tmp_dir, c, caller ? 1u : 0u);
+            char* av[] = {
+                (char*)cc[c].bin, (char*)cc[c].level, "-std=c17", "-w", (char*)set_flags[set], caller ? "-DCALLER" : "-DCALLEE", "-c", src, "-o", obj[c][caller], NULL,
+            };
+            built = !use[c] || wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
+            if (!built)
+            {
+                fprintf(stderr, "[self] FAIL: opt_exec/old_style.c: %s can't compile the %s for %s:\n", cc[c].name, caller ? "calls" : "definitions", set_names[set]);
+                wf_print_file_tail(log, 2048u);
+            }
+        }
+        ok = ok && built;
+        for (uint32_t i = 0u; i < 25u && built; i += 1u)
+        {
+            const uint32_t x = i / 5u;
+            const uint32_t y = i % 5u;
+            if (use[x] && use[y] && y >= set_callees[set])
+            {
+                char exe[PATH_MAX];
+                snprintf(exe, sizeof(exe), "%s/opt_old_style_%u_%u", cfg->tmp_dir, x, y);
+                char* ld[] = { obj[x][1], obj[y][0], "-o", exe, NULL };
+                const bool agrees = wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe, cfg->tmp_dir, log) == 0;
+                pairs[set] += 1u;
+                if (!agrees)
+                {
+                    fprintf(stderr, "[self] FAIL: opt_exec/old_style.c, %s: calls from %s, definitions from %s:\n", set_names[set], cc[x].name, cc[y].name);
+                    wf_print_file_tail(log, 2048u);
+                }
+                ok = ok && agrees;
+            }
+        }
+    }
+    if (ok)
+    {
+        printf("  [self] old-style definitions behind a prototype, called from another file (#6202): opt_exec/old_style.c, %u pairings of clang%s, buster-wf-cc and "
+               "buster-wf-opt -O2 for C17's prototypes, %u for GNU C's, and %u with an int for a _Bool%s PASS\n",
+               pairs[0], has_gcc ? ", gcc" : "", pairs[1], pairs[2], has_gcc ? "" : "; NOT CHECKED against gcc, which isn't installed");
+    }
+    return ok;
+}
+
 // The same vectors by value within a unit: opt_exec/wide_local.c prints what clang's code does, from -O0's lowering and beside
 // optimized callers. A CPU without AVX-512 builds the x86-64-v4 programs and doesn't run them.
 static bool wf_opt_wide_local(const WfGateCfg* cfg)
@@ -2530,6 +2611,319 @@ static bool wf_opt_arena_reuse(const WfGateCfg* cfg, const char* bin, const char
     return ok;
 }
 
+// Adds the C units of DIR but SKIP to the COUNT of FILES, of which the caller frees each. Their number.
+static uint32_t wf_opt_add_units(char** files, uint32_t count, uint32_t room, const char* dir, const char* skip)
+{
+    DIR* const d = opendir(dir);
+    struct dirent* entry = NULL;
+    while (d != NULL && (entry = readdir(d)) != NULL)
+    {
+        const size_t n = strlen(entry->d_name);
+        char path[PATH_MAX];
+        if (n > 2u && strcmp(entry->d_name + n - 2u, ".c") == 0 && strcmp(entry->d_name, skip) != 0 && count < room && snprintf(path, sizeof(path), "%s/%s", dir, entry->d_name) < (int)sizeof(path))
+        {
+            files[count] = strdup(path);
+            count += 1u;
+        }
+    }
+    if (d != NULL)
+    {
+        closedir(d);
+    }
+    return count;
+}
+
+// The sanitized driver's tables start with one element each and are poisoned where they were once they have moved (#6396), so that a pointer
+// into one that somebody kept is a report. The programs have thousands of moves, at other places in each.
+static bool wf_opt_small_tables(const WfGateCfg* cfg, const char* const* env, uint32_t env_count)
+{
+    static const char* const names[3] = { "c-testsuite", "SQLite", "Lua" };
+    char dir[PATH_MAX], include[PATH_MAX + 32], path[PATH_MAX], log[3][PATH_MAX + 32];
+    char* av[3][320];
+    char* files[256];
+    uint32_t count[3] = { 0u, 0u, 0u };
+    pid_t pid[3];
+    snprintf(dir, sizeof(dir), "%s/opt_small_tables", cfg->tmp_dir);
+    snprintf(include, sizeof(include), "-I%s/sqlite", cfg->corpus);
+    snprintf(path, sizeof(path), "%s/sqlite", cfg->corpus);
+    bool ok = wf_mkdir_p(dir);
+    count[0] = wf_opt_add_units(files, 0u, 224u, cfg->ctest, "");
+    count[1] = wf_opt_add_units(files, count[0], 226u, path, "") - count[0];
+    count[2] = wf_opt_add_units(files, count[0] + count[1], 256u, cfg->lua_src, "luac.c") - count[0] - count[1];
+    const uint32_t all = count[0] + count[1] + count[2];
+    ok = ok && count[0] == 220u && count[1] == 2u && count[2] >= 32u;
+    uint32_t next = 0u;
+    for (uint32_t i = 0u; i < 3u && ok; i += 1u)
+    {
+        static const char* const flags[3][5] = {
+            { "-w", "-w", "-w", "-w", "-w" },
+            { "-w", "-DSQLITE_THREADSAFE=0", "-DSQLITE_OMIT_LOAD_EXTENSION", "-DSQLITE_ENABLE_FTS5", NULL },
+            { "-w", "-std=gnu99", "-DLUA_COMPAT_5_3", "-DLUA_USE_LINUX", "-w" },
+        };
+        uint32_t k = 0u;
+        av[i][k++] = (char*)cfg->wf_opt_san_bin;
+        av[i][k++] = "-O2";
+        av[i][k++] = "--opt-strict";
+        av[i][k++] = "--opt-verify";
+        for (uint32_t f = 0u; f < 5u; f += 1u)
+        {
+            av[i][k++] = flags[i][f] != NULL ? (char*)flags[i][f] : include;
+        }
+        av[i][k++] = "-c";
+        for (uint32_t f = 0u; f < count[i]; f += 1u)
+        {
+            av[i][k++] = files[next + f];
+        }
+        av[i][k] = NULL;
+        next += count[i];
+        snprintf(log[i], sizeof(log[i]), "%s/log%u.txt", dir, i);
+        pid[i] = wf_spawn_proc(av[i], dir, NULL, log[i], log[i], env, env_count, 240u);
+    }
+    bool passed = ok;
+    for (uint32_t i = 0u; i < 3u && ok; i += 1u)
+    {
+        if (wf_wait_proc(pid[i]) != 0)
+        {
+            fprintf(stderr, "[san] FAIL: %s from buster-wf-opt-san -O2, whose tables start with one element (#6396):\n", names[i]);
+            wf_print_file_tail(log[i], 4096u);
+            passed = false;
+        }
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "[san] FAIL: %u, %u and %u units for buster-wf-opt-san\n", count[0], count[1], count[2]);
+    }
+    for (uint32_t i = 0u; i < all; i += 1u)
+    {
+        free(files[i]);
+    }
+    if (passed)
+    {
+        printf("  [san] buster-wf-opt-san -O2 --opt-strict --opt-verify, whose tables start with one element and are poisoned where they were (#6396): c-testsuite, SQLite and Lua PASS\n");
+    }
+    return passed;
+}
+
+// How many copies of opt_exec/tables.c are compiled: more than its tables grow, so that the last ones are refused nothing.
+#define BUSTER_WF_OPT_GROWTHS 96u
+
+// What the sanitized driver says of such a batch: the kinds of tables that were refused more room, a bit each, and by unit whether one was, how
+// many of its functions have -O0's code for it, and how many warnings with that number the unit has.
+typedef struct WfOptGrowthLog WfOptGrowthLog;
+struct WfOptGrowthLog
+{
+    uint32_t kinds;
+    uint32_t refused[BUSTER_WF_OPT_GROWTHS + 1u];
+    uint32_t lost[BUSTER_WF_OPT_GROWTHS + 1u];
+    uint32_t warnings[BUSTER_WF_OPT_GROWTHS + 1u];
+};
+
+#define BUSTER_WF_OPT_GROWTH_KINDS 6u
+static const char* const wf_opt_growth_kinds[BUSTER_WF_OPT_GROWTH_KINDS] = { "symbols", "names", "data", "relocations", "parameters", "places" };
+
+// Reads LOG. False for a line that isn't one of these, or that stands where it can't: a unit's functions come behind its refusals and before its
+// warning, which has their number and the unit's name.
+static bool wf_opt_growth_read(const char* path, WfOptGrowthLog* log)
+{
+    char line[1024];
+    uint32_t unit = 0u;
+    uint32_t functions = 0u;
+    FILE* const file = fopen(path, "r");
+    bool ok = file != NULL;
+    memset(log, 0, sizeof(*log));
+    while (ok && fgets(line, sizeof(line), file) != NULL)
+    {
+        unsigned growth = 0u;
+        unsigned number = 0u;
+        char kind[32];
+        const char* const name = strstr(line, "growth_");
+        const char* const why = strstr(line, " takes -O0's code: ");
+        if (sscanf(line, "refused growth %u of unit %u: %31s", &growth, &number, kind) == 3)
+        {
+            uint32_t k = 0u;
+            while (k < BUSTER_WF_OPT_GROWTH_KINDS && strcmp(wf_opt_growth_kinds[k], kind) != 0)
+            {
+                k += 1u;
+            }
+            ok = k < BUSTER_WF_OPT_GROWTH_KINDS && number >= unit && number <= BUSTER_WF_OPT_GROWTHS && growth >= number && (number == unit || functions == 0u);
+            unit = number;
+            log->kinds |= 1u << k;
+            log->refused[ok ? number : 0u] += 1u;
+        }
+        else if (why != NULL)
+        {
+            functions += 1u;
+            ok = strstr(why, " no memory for ") != NULL;
+        }
+        else
+        {
+            // The last `growth_` is the file's, whose directory has it too.
+            const char* last = name;
+            while (last != NULL && strstr(last + 1, "growth_") != NULL)
+            {
+                last = strstr(last + 1, "growth_");
+            }
+            unsigned said = 0u;
+            ok = last != NULL && sscanf(last, "growth_%u.c)", &number) == 1 && number == unit &&
+                 sscanf(line, "warning: the optimizer had no memory for %u functions, which have -O0's code (", &said) == 1 && said == functions && functions != 0u;
+            log->lost[ok ? number : 0u] = functions;
+            log->warnings[ok ? number : 0u] += 1u;
+            functions = 0u;
+        }
+    }
+    if (file != NULL)
+    {
+        fclose(file);
+    }
+    return ok && functions == 0u;
+}
+
+// One program of opt_exec/tables.c, whose table was refused more room: what it prints.
+static bool wf_opt_growth_item(const WfOptPool* pool, uint32_t item)
+{
+    char obj[PATH_MAX + 160], exe[PATH_MAX + 160], out[PATH_MAX + 160], want[PATH_MAX + 32], log[PATH_MAX + 160];
+    snprintf(obj, sizeof(obj), "%s/%s.o", pool->dir, pool->names[item]);
+    snprintf(exe, sizeof(exe), "%s/%s.exe", pool->dir, pool->names[item]);
+    snprintf(out, sizeof(out), "%s/%s.out", pool->dir, pool->names[item]);
+    snprintf(log, sizeof(log), "%s/%s.log", pool->dir, pool->names[item]);
+    snprintf(want, sizeof(want), "%s/want", pool->dir);
+    char* ld[] = { (char*)pool->cfg->clang_bin, "-no-pie", obj, "-o", exe, NULL };
+    const bool ok = wf_run_proc(ld, pool->dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_opt_run_to(exe, pool->dir, out) == 0 && wf_files_equal(out, want);
+    if (!ok)
+    {
+        fprintf(stderr, "[san] FAIL: %s, one of whose tables got no more room, doesn't print what clang's program does\n", pool->names[item]);
+    }
+    return ok;
+}
+
+// A table is refused more room (#6396), at every place where one of opt_exec/tables.c grows: the batch's K-th unit at its K-th growth alone, and
+// then also at each behind it. The unit compiles and its program is right: what was in the tables is still there, and functions that got no room
+// have -O0's code. Each such unit has one warning, with the number of its functions. Every other unit has none, and the object that it has alone.
+// Each kind of table is refused, and there are units behind the last growth.
+static bool wf_opt_growth_refusals(const WfGateCfg* cfg, const char* const* env, uint32_t env_count)
+{
+    static const char* const ways[2] = { "BUSTER_WF_OPT_FAIL_GROWTH=once", "BUSTER_WF_OPT_FAIL_GROWTH=on" };
+    static char src[BUSTER_WF_OPT_GROWTHS][PATH_MAX + 160];
+    const char* own[4];
+    char text[PATH_MAX], log[PATH_MAX + 32], exe[PATH_MAX + 32], want[PATH_MAX + 32], alone[PATH_MAX + 32], obj[PATH_MAX + 160];
+    uint32_t warned[2] = { 0u, 0u };
+    uint32_t refused[2] = { 0u, 0u };
+    bool ok = env_count < 4u;
+    snprintf(text, sizeof(text), "%s/tests/wavefront/opt_exec/tables.c", cfg->repo);
+    for (uint32_t w = 0u; w < 2u && ok; w += 1u)
+    {
+        WfOptPool pool;
+        ok = wf_opt_pool_open(&pool, cfg, w == 0u ? "growth_once" : "growth_on");
+        snprintf(log, sizeof(log), "%s/batch.log", pool.dir);
+        snprintf(exe, sizeof(exe), "%s/clang", pool.dir);
+        snprintf(want, sizeof(want), "%s/want", pool.dir);
+        snprintf(alone, sizeof(alone), "%s/alone.o", pool.dir);
+        char* av[BUSTER_WF_OPT_GROWTHS + 8u] = { (char*)cfg->wf_opt_san_bin, "-O2", "--opt-verify", "--opt-report", "-c" };
+        for (uint32_t i = 0u; i < BUSTER_WF_OPT_GROWTHS && ok; i += 1u)
+        {
+            char* name = NULL;
+            ok = asprintf(&name, "growth_%02u", i + 1u) > 0;
+            pool.names[i] = name;
+            pool.count = i + 1u;
+            snprintf(src[i], sizeof(src[i]), "%s/growth_%02u.c", pool.dir, i + 1u);
+            ok = ok && wf_copy_file(text, src[i]);
+            av[5u + i] = src[i];
+        }
+        for (uint32_t i = 0u; i < env_count && ok; i += 1u)
+        {
+            own[i] = env[i];
+        }
+        own[env_count] = ways[w];
+        char* cc_ref[] = { (char*)cfg->clang_bin, "-O0", "-w", text, "-o", exe, NULL };
+        char* cc_alone[] = { (char*)cfg->wf_opt_san_bin, "-O2", "--opt-strict", "--opt-verify", "-c", text, "-o", alone, NULL };
+        ok = ok && wf_run_proc(cc_ref, pool.dir, NULL, log, log, NULL, 0u, 60u) == 0 && wf_opt_run_to(exe, pool.dir, want) == 0 &&
+             wf_run_proc(cc_alone, pool.dir, NULL, log, log, env, env_count, 60u) == 0 && wf_run_proc(av, pool.dir, NULL, log, log, own, env_count + 1u, 120u) == 0;
+        WfOptGrowthLog said;
+        const bool read = ok && wf_opt_growth_read(log, &said);
+        ok = read && said.kinds == (1u << BUSTER_WF_OPT_GROWTH_KINDS) - 1u && said.refused[BUSTER_WF_OPT_GROWTHS] == 0u;
+        for (uint32_t u = 1u; u <= BUSTER_WF_OPT_GROWTHS && read; u += 1u)
+        {
+            snprintf(obj, sizeof(obj), "%s/growth_%02u.o", pool.dir, u);
+            refused[w] += said.refused[u] != 0u ? 1u : 0u;
+            warned[w] += said.warnings[u];
+            const bool same = wf_files_equal(alone, obj);
+            const bool right = said.lost[u] != 0u ? said.refused[u] != 0u && said.warnings[u] == 1u && !same : said.warnings[u] == 0u && same;
+            if (!right)
+            {
+                fprintf(stderr, "[san] FAIL: unit %u of opt_exec/tables.c with %s: %u refusals, %u functions with -O0's code, %u warnings, %s object of the unit alone\n", u, ways[w],
+                        said.refused[u], said.lost[u], said.warnings[u], same ? "the" : "not the");
+                ok = false;
+            }
+        }
+        if (!ok)
+        {
+            fprintf(stderr, "[san] FAIL: %u copies of opt_exec/tables.c with %s: %s, kinds of tables %#x of %#x, %u units refused, %u warnings:\n", BUSTER_WF_OPT_GROWTHS, ways[w],
+                    read ? "the log is as it should be" : "a line of the log isn't as it should be", read ? said.kinds : 0u, (1u << BUSTER_WF_OPT_GROWTH_KINDS) - 1u, refused[w], warned[w]);
+            wf_print_file_tail(log, 4096u);
+        }
+        ok = ok && wf_opt_pool_run(&pool, wf_opt_growth_item);
+        for (uint32_t i = 0u; i < pool.count; i += 1u)
+        {
+            free((void*)(uintptr_t)pool.names[i]);
+        }
+        wf_opt_pool_close(&pool);
+    }
+    if (ok)
+    {
+        printf("  [san] a table that gets no more room (#6396), at each of a unit's growths, of all %u kinds: %u and %u units refused, %u and %u with -O0's code for some functions and one warning, "
+               "every program right, and the other units' objects unchanged PASS\n", BUSTER_WF_OPT_GROWTH_KINDS, refused[0], refused[1], warned[0], warned[1]);
+    }
+    return ok;
+}
+
+// The difficult cases both repeat an index before it is safe to jump. Requiring the optimizer's report too keeps
+// a missing transformation from passing, and checks that a store, an atomic or volatile read and early exits stay put.
+static bool wf_opt_periodic(const WfGateCfg* cfg)
+{
+    static const char* const yes[] = { "relative", "wave", "descend", "header", "feedback", "cubic", "residue", "leftover", "tiled", "reverse", "across", "linear", NULL };
+    static const char* const no[] = { "writes", "reads", "atomic_reads", "stride", "stop", NULL };
+    char src[PATH_MAX], obj[PATH_MAX], exe[PATH_MAX], want[PATH_MAX], out[PATH_MAX], log[PATH_MAX], report[PATH_MAX];
+    snprintf(src, sizeof(src), "%s/tests/wavefront/opt_exec/periodic.c", cfg->repo);
+    snprintf(obj, sizeof(obj), "%s/opt_periodic.o", cfg->tmp_dir);
+    snprintf(exe, sizeof(exe), "%s/opt_periodic", cfg->tmp_dir);
+    snprintf(want, sizeof(want), "%s/opt_periodic.want", cfg->tmp_dir);
+    snprintf(out, sizeof(out), "%s/opt_periodic.out", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/opt_periodic.log", cfg->tmp_dir);
+    snprintf(report, sizeof(report), "%s/opt_periodic.report", cfg->tmp_dir);
+    char* cc[] = { (char*)cfg->clang_bin, "-std=gnu17", "-O1", "-c", src, "-o", obj, NULL };
+    char* ld[] = { obj, "-o", exe, NULL };
+    bool ok = wf_run_proc(cc, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_link(cfg, ld, true, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe, cfg->tmp_dir, want) == 0;
+    for (uint32_t i = 0u; i < 2u && ok; i += 1u)
+    {
+        char* av[] = { (char*)cfg->wf_opt_cc_bin, "-std=gnu17", "-O2", "--opt-strict", "--opt-verify", "--opt-report", "-fperiodic-loops",
+                       i == 0u ? "-fno-periodic-loops" : "-DBUSTER_TEST_LONG", "-c", src, "-o", obj, NULL };
+        (void)unlink(obj);
+        ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, report, NULL, 0u, 30u) == 0 && (i != 0u || !wf_file_has(report, "wf_period:"));
+        for (uint32_t group = 0u; i != 0u && group < 2u && ok; group += 1u)
+        {
+            const char* const* const names = group == 0u ? yes : no;
+            for (uint32_t j = 0u; names[j] != NULL && ok; j += 1u)
+            {
+                char hit[128];
+                snprintf(hit, sizeof(hit), "wf_period: %s ", names[j]);
+                ok = wf_file_has(report, hit) == (group == 0u);
+            }
+        }
+        ok = ok && wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe, cfg->tmp_dir, out) == 0 && wf_files_equal(want, out);
+    }
+    if (ok)
+    {
+        printf("  [self] periodic loops match clang, distinguish safe and unsafe returns and jump over 2^60 turns by each route PASS\n");
+    }
+    else
+    {
+        fprintf(stderr, "[self] FAIL: opt_exec/periodic.c transformation, exit status or output:\n");
+        wf_print_file_tail(report, 2048u);
+        wf_print_file_tail(log, 2048u);
+    }
+    return ok;
+}
+
 static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
 {
     const bool verifies = wf_opt_verifies(cfg);
@@ -2542,6 +2936,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool inline_sizes = wf_opt_inline_sizes(cfg);
     const bool inline_small = wf_opt_inline_small(cfg);
     const bool struct_copies = wf_opt_struct_copies(cfg);
+    const bool periodic = wf_opt_periodic(cfg);
     const bool arena_reuse = wf_opt_arena_reuse(cfg, cfg->wf_opt_cc_bin, "self", NULL, 0u, true);
     const bool isa = wf_opt_isa_control(cfg);
     const bool unseen = wf_opt_unseen(cfg);
@@ -2550,14 +2945,16 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool thread_pointer = wf_opt_thread_pointer(cfg);
     const bool abi = wf_opt_abi(cfg);
     const bool wide_abi = wf_opt_wide_abi(cfg);
+    const bool old_style = wf_opt_old_style(cfg);
     const bool wide_local = wf_opt_wide_local(cfg);
     const bool weak_objects = wf_opt_thread_local(cfg, true) && wf_opt_weak_units(cfg);
     const bool thread_local_objects = wf_opt_thread_local(cfg, false) && weak_objects;
     const bool sema = wf_opt_sema(cfg);
     const bool outside = wf_opt_suite(cfg, "outside", "addresses of functions and weak symbols from outside (#6106) from buster-wf-opt -O2 against clang's");
-    const bool pragmas = wf_opt_suite(cfg, "pragma", "pragma fixtures (#5303, #6124: weak and visibility, inside functions too) from buster-wf-opt -O2 against clang's symbols") && outside;
+    const bool linkage = wf_opt_suite(cfg, "attributes", "weak and hidden names (#5572, #6423: with a label and in a body, too) from buster-wf-opt -O2 against clang's symbols") && outside;
+    const bool pragmas = wf_opt_suite(cfg, "pragma", "pragma fixtures (#5303, #6124: weak and visibility, inside functions too) from buster-wf-opt -O2 against clang's symbols") && linkage;
     const bool values = wf_opt_values(cfg);
-    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && arena_reuse && isa && unseen && dead_locals && atomic && thread_pointer && abi && wide_abi && wide_local && thread_local_objects && sema && pragmas && values;
+    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && periodic && arena_reuse && isa && unseen && dead_locals && atomic && thread_pointer && abi && wide_abi && old_style && wide_local && thread_local_objects && sema && pragmas && values;
 }
 
 // ---------------------------------------------------------------------------
@@ -2732,6 +3129,30 @@ static bool wf_opt_lua(const WfGateCfg* cfg, char* const* files, uint32_t count,
     return ok;
 }
 
+// lnk.c after clang's preprocessor has no function either that takes -O0's code (#6396). It has more than the file itself, which includes its .c
+// files, so that functions that nothing calls are left out. RAD and glibc ask which compiler it is, and buster-wf-opt isn't clang.
+static bool wf_opt_rad_preprocessed(const WfGateCfg* cfg)
+{
+    char text[PATH_MAX], obj[PATH_MAX], log[PATH_MAX];
+    snprintf(text, sizeof(text), "%s/rad_lnk_text.c", cfg->tmp_dir);
+    snprintf(obj, sizeof(obj), "%s/rad_lnk_text.o", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/rad_lnk_text.log", cfg->tmp_dir);
+    char* before[64] = { (char*)cfg->clang_bin, "-E", "-P", "-w", "-O2", "-mcx16", "-U__clang__", "-U__clang_major__", "-U__clang_minor__", "-D__alignof=__alignof__" };
+    char* av[] = { (char*)cfg->wf_opt_cc_bin, "-c", "-w", "-O2", "-mcx16", "--opt-strict", text, "-o", obj, NULL };
+    (void)wf_rad_args(cfg, before, 10u, "../src/linker/lnk.c", text);
+    const bool ok = wf_run_proc(before, cfg->rad_build, NULL, log, log, NULL, 0u, 60u) == 0 && wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
+    if (ok)
+    {
+        printf("  [rad] lnk.c, preprocessed by clang first: no function takes -O0's code (#6396) PASS\n");
+    }
+    else
+    {
+        fprintf(stderr, "[rad] FAIL: buster-wf-opt -O2 --opt-strict on lnk.c, preprocessed by clang first:\n");
+        wf_print_file_tail(log, 2048u);
+    }
+    return ok;
+}
+
 // RAD's metagen, radbin, radlink and raddbg from the optimizing driver, on the official tests 1 to 8, against the files that
 // clang's builds left in the gate's directory. It takes no -g. No function takes -O0's code.
 static bool wf_opt_rad(const WfGateCfg* cfg, const char* const* units, const char* const* names, char* const* win_objects)
@@ -2853,7 +3274,7 @@ static bool wf_opt_rad(const WfGateCfg* cfg, const char* const* units, const cha
         fprintf(stderr, "[rad] FAIL: buster-wf-opt -O2: %s:\n", step);
         wf_print_file_tail(log, 2048u);
     }
-    return ok;
+    return wf_opt_rad_preprocessed(cfg) && ok;
 }
 
 // musl's units that have functions with inline assembly, complex values or a local declaration's attribute take -O0's code for
@@ -2926,7 +3347,7 @@ static bool wf_gate_csmith(const WfGateCfg* cfg)
     snprintf(known, sizeof(known), "%s/tests/wavefront/opt_exec/csmith_known.tsv", cfg->repo);
     snprintf(log, sizeof(log), "%s/csmith.log", cfg->tmp_dir);
     snprintf(dir, sizeof(dir), "%s/csmith", cfg->tmp_dir);
-    bool ok = wf_build_wait(cfg, 1u) && wf_build_wait(cfg, 6u) && wf_build_wait(cfg, 19u) && wf_opt_diff_build(cfg, bin, sizeof(bin));
+    bool ok = wf_build_wait(cfg, 1u) && wf_build_wait(cfg, 6u) && wf_build_wait(cfg, 17u) && wf_opt_diff_build(cfg, bin, sizeof(bin));
     if (ok)
     {
         char* av[] = {
@@ -2975,8 +3396,14 @@ static bool wf_gate_calls(const WfGateCfg* cfg)
         fprintf(stderr, "[calls] FAIL:\n");
         wf_print_file_tail(log, 8192u);
     }
+    const bool v4_runs = __builtin_cpu_supports("x86-64-v4") != 0;
     for (uint32_t i = 0u; ready && i < sizeof(runs) / sizeof(runs[0]); i += 1u) // all, whatever one finds
     {
+        if (!v4_runs && strcmp(runs[i][0], "v4") == 0)
+        {
+            printf("  [calls] v4 SKIPPED: this CPU has no AVX-512\n");
+            continue;
+        }
         char* av[] = {
             bin, "run", "--config", (char*)runs[i][0], "--cases", (char*)runs[i][1], "--cc", (char*)cfg->wf_cc_bin, "--opt", (char*)cfg->wf_opt_cc_bin, "--clang", (char*)cfg->clang_bin, "--known", known, NULL,
         };
@@ -2998,13 +3425,14 @@ static bool wf_gate_calls(const WfGateCfg* cfg)
 // 8. Generated expressions and initializers
 // ---------------------------------------------------------------------------
 
-// buster-wf-cc against clang and gcc on wf_gen's cases (#5638), after wf_gen's own checks. The cases are fixed, so a run repeats, and a
+// buster-wf-cc, and buster-wf-opt at -O2, against clang and gcc on wf_gen's cases (#5638), after wf_gen's own checks. The cases are fixed, so a run repeats, and a
 // failure that is known has a line in tests/wavefront/gen/known.tsv. gcc is on the PATH, and only --only gen runs the gate.
 static bool wf_gate_gen(const WfGateCfg* cfg)
 {
     static const char* const runs[][2] = {
         { "init", "1..2000" },
         { "expr", "1..6000" },
+        { "wide", "1..4000" },
     };
     char src[PATH_MAX], bin[PATH_MAX], known[PATH_MAX], log[PATH_MAX];
     snprintf(src, sizeof(src), "%s/tools/wavefront/wf_gen.c", cfg->repo);
@@ -3013,7 +3441,7 @@ static bool wf_gate_gen(const WfGateCfg* cfg)
     snprintf(log, sizeof(log), "%s/gen.log", cfg->tmp_dir);
     char* build[] = { (char*)cfg->clang_bin, "-O1", "-Wall", "-Wextra", "-Werror", src, "-o", bin, "-lm", NULL };
     char* self_test[] = { bin, "self-test", "--clang", (char*)cfg->clang_bin, NULL };
-    bool ok = wf_build_wait(cfg, 1u) && wf_run_proc(build, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
+    bool ok = wf_build_wait(cfg, 1u) && wf_build_wait(cfg, 6u) && wf_run_proc(build, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
     ok = ok && wf_run_proc(self_test, cfg->tmp_dir, NULL, log, log, NULL, 0u, 300u) == 0;
     const bool ready = ok;
     if (!ready)
@@ -3021,10 +3449,14 @@ static bool wf_gate_gen(const WfGateCfg* cfg)
         fprintf(stderr, "[gen] FAIL:\n");
         wf_print_file_tail(log, 8192u);
     }
-    for (uint32_t i = 0u; ready && i < sizeof(runs) / sizeof(runs[0]); i += 1u) // both, whatever the first one finds
+    const uint32_t run_count = (uint32_t)(sizeof(runs) / sizeof(runs[0]));
+    for (uint32_t k = 0u; ready && k < 2u * run_count; k += 1u) // all, whatever the first ones find
     {
+        const uint32_t i = k % run_count;
+        const bool optimized = k >= run_count;
         char* av[] = {
-            bin, "run", "--mode", (char*)runs[i][0], "--cases", (char*)runs[i][1], "--wf-cc", (char*)cfg->wf_cc_bin, "--clang", (char*)cfg->clang_bin, "--known", known, NULL,
+            bin, "run", "--mode", (char*)runs[i][0], "--cases", (char*)runs[i][1], "--clang", (char*)cfg->clang_bin, "--known", known, "--wf-cc",
+            (char*)(optimized ? cfg->wf_opt_cc_bin : cfg->wf_cc_bin), optimized ? "--wf-arg" : NULL, "--wf-opt", "--wf-arg", "-O2", NULL,
         };
         if (wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 1500u) == 0)
         {
@@ -3033,7 +3465,7 @@ static bool wf_gate_gen(const WfGateCfg* cfg)
         else
         {
             ok = false;
-            fprintf(stderr, "[gen] FAIL: %s (a case that is listed and right has been fixed: remove its line from tests/wavefront/gen/known.tsv)\n", runs[i][0]);
+            fprintf(stderr, "[gen] FAIL: %s, %s (a case that is listed and right has been fixed: remove its line from tests/wavefront/gen/known.tsv)\n", runs[i][0], optimized ? "buster-wf-opt -O2" : "buster-wf-cc");
             wf_print_file_tail(log, 8192u);
         }
     }

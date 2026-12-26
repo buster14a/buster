@@ -784,6 +784,11 @@ static bool wf_sc_reduce_known_cold(WfEngine* eng, uint64_t saved, uint32_t sc, 
     {
         if (decided)
         {
+            if ((wf_val_type(v) & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT)
+            {
+                // It can't run, but like any operand it has to convert to a truth value (C17 6.5.13p2, 6.5.14p2).
+                (void)wf_emit_cast_cold(eng, v, wf_ty_bool(), WF_REG_RAX);
+            }
             wf_dead_end_cold(eng, (saved & BUSTER_WF_SC_OUTERMOST) != 0u, false);
         }
         if ((saved & BUSTER_WF_SC_BRANCHES) != 0u)
@@ -803,9 +808,11 @@ static inline bool wf_ty_is_plain_void(uint32_t ty)
 
 // V, the operand of `?:` that a constant condition chooses, as the operator's value: converted to the type that it has with the
 // other operand's, OTHER, and in TREG unless it is a constant. The types are in the order of the source when V is the second operand.
+// SAVED has what is known about the operands, and F_NULL says whether the third is a null pointer constant.
 BUSTER_WF_PRESERVE_END_COLD_OZ
-static WfVal wf_cond_chosen_cold(WfEngine* eng, WfVal v, uint32_t other, bool second, uint8_t treg)
+static WfVal wf_cond_chosen_cold(WfEngine* eng, WfVal v, uint32_t other, bool second, uint64_t saved, bool f_null)
 {
+    const uint8_t treg = (uint8_t)(saved & 15u);
     WfVal result;
     const uint32_t vty = wf_val_type(v);
     const uint32_t tty = second ? vty : other;
@@ -839,12 +846,16 @@ static WfVal wf_cond_chosen_cold(WfEngine* eng, WfVal v, uint32_t other, bool se
         const uint32_t pf = wf_ty_promote_bitfield(fty);
         // As in wf_expr_tern_reduce_cold and wf_lower_cond_join_cold.
         const bool plain = ((tty | fty) & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_BITFIELD | BUSTER_WF_TY_FLOAT)) == 0u && (tty == fty || pointers);
-        const uint32_t rty = !plain ? wf_ty_common(pt, pf) : pointers && (tty & BUSTER_WF_TY_VOID) != 0u ? fty : tty;
+        const bool pointer = ((pt | pf) & BUSTER_WF_TY_PTR_MASK) != 0u;
+        const uint32_t rty = plain && tty == fty ? tty
+                             : pointer           ? wf_tern_pointer_type_cold(eng, pt, (saved & BUSTER_WF_COND_NULL) != 0u, pf, f_null)
+                                                 : wf_ty_common(pt, pf);
         const bool converts = !plain && wf_ty_is_arith(pt) && wf_ty_is_arith(pf) && wf_cond_arm_converts(vty, rty);
         const WfVal cv = converts ? wf_emit_cast_cold(eng, v, rty, treg) : v;
         if ((cv & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_LVAL)) == BUSTER_WF_VAL_IMM && !wf_ty_is_float(rty))
         {
-            result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, rty, wf_val_disp(cv));
+            // A `void *` that `?:` gives is no null pointer constant.
+            result = wf_val_pack(wf_ty_is_void_pointer(rty) ? BUSTER_WF_NOT_NULL_CONSTANT : 0u, BUSTER_WF_VAL_IMM, rty, wf_val_disp(cv));
         }
         else
         {
@@ -862,6 +873,7 @@ static uint64_t wf_cond_colon_known_cold(WfEngine* eng, uint64_t saved, WfVal v,
 {
     const uint32_t ty = wf_val_type(v);
     uint64_t kept = (saved & (BUSTER_WF_COND_KNOWN | BUSTER_WF_COND_HOLDS)) | ((uint64_t)(ty & BUSTER_WF_TY_MASK) << 8) | (uint64_t)treg;
+    kept |= wf_val_is_null_constant(v) ? BUSTER_WF_COND_NULL : 0u;
     if ((saved & BUSTER_WF_COND_HOLDS) != 0u)
     {
         if (wf_ty_is_plain_void(ty))
@@ -922,9 +934,9 @@ static bool wf_cond_push_known_cold(WfEngine* eng)
 BUSTER_WF_PRESERVE_END_COLD_OZ
 static WfVal wf_cond_reduce_known_cold(WfEngine* eng, uint64_t saved, WfVal waits, WfVal v)
 {
-    const uint8_t treg = (uint8_t)(saved & 15u);
     const bool holds = (saved & BUSTER_WF_COND_HOLDS) != 0u;
+    const bool f_null = wf_val_is_null_constant(v);
     wf_dead_end_cold(eng, (saved & BUSTER_WF_COND_OUTERMOST) != 0u, false);
-    return holds ? wf_cond_chosen_cold(eng, waits, wf_val_type(v), true, treg)
-                 : wf_cond_chosen_cold(eng, v, (uint32_t)(saved >> 8) & BUSTER_WF_TY_MASK, false, treg);
+    return holds ? wf_cond_chosen_cold(eng, waits, wf_val_type(v), true, saved, f_null)
+                 : wf_cond_chosen_cold(eng, v, (uint32_t)(saved >> 8) & BUSTER_WF_TY_MASK, false, saved, f_null);
 }

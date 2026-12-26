@@ -239,12 +239,11 @@ static void wf_b1d_ensure_structured(WfEngine* eng, bool* io_structured)
     }
 }
 
-// The type extras of qualifiers BUSTER_WF_OPT_Q_*.
-static inline WfTyEx wf_b1d_quals_ex(uint8_t quals)
+// wf_type_qualify's qualifiers of BUSTER_WF_OPT_Q_*.
+static inline uint32_t wf_b1d_quals(uint8_t quals)
 {
-    return (WfTyEx)(((quals & BUSTER_WF_OPT_Q_CONST) != 0u ? BUSTER_WF_TYEX_TOP_CONST : 0u) |
-                    ((quals & BUSTER_WF_OPT_Q_VOLATILE) != 0u ? BUSTER_WF_TYEX_TOP_VOLATILE : 0u) |
-                    ((quals & BUSTER_WF_OPT_Q_RESTRICT) != 0u ? BUSTER_WF_TYEX_TOP_RESTRICT : 0u));
+    return ((quals & BUSTER_WF_OPT_Q_CONST) != 0u ? BUSTER_WF_TYPE_CONST : 0u) | ((quals & BUSTER_WF_OPT_Q_VOLATILE) != 0u ? BUSTER_WF_TYPE_VOLATILE : 0u) |
+           ((quals & BUSTER_WF_OPT_Q_RESTRICT) != 0u ? BUSTER_WF_TYPE_RESTRICT : 0u) | ((quals & BUSTER_WF_OPT_Q_ATOMIC) != 0u ? BUSTER_WF_TYPE_ATOMIC : 0u);
 }
 
 typedef struct WfB1dDeclSpec WfB1dDeclSpec;
@@ -252,7 +251,7 @@ struct WfB1dDeclSpec
 {
     uint32_t wf_ty;
     uint32_t opt_ty;
-    WfTyEx ex; // the type's extras
+    WfTypeCode code; // the type's
     uint8_t quals;
     bool is_static;
     bool is_extern;
@@ -260,7 +259,6 @@ struct WfB1dDeclSpec
     bool is_inline;
     bool is_complex;
     bool is_thread_local;
-    uint32_t td_align; // more than the type's own, asked for by its typedef, which doesn't matter to a pointer to the type
     bool seen;
     bool typed; // a type is among them, or __auto_type
 };
@@ -354,11 +352,12 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
             if (p < limit && kinds[p] == WF_TOK_LPAREN)
             {
                 uint32_t after = p - 1u;
-                uint32_t named = 0u;
+                WfType named = { 0 };
                 wf_b1d_ensure_structured(eng, io_structured);
                 if (wf_parse_atomic_type_spec_cold(eng, &after, limit, &named))
                 {
-                    ds.wf_ty = named;
+                    ds.wf_ty = named.word;
+                    ds.code = named.code;
                     has_explicit_ty = true;
                     p = after;
                 }
@@ -507,8 +506,9 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
             }
             wf_b1d_ensure_structured(eng, io_structured);
             p += 1u;
-            const uint32_t ety = wf_parse_enum_body_cold(eng, &p, limit);
-            ds.wf_ty = ety;
+            const WfType enumerated = wf_parse_enum_body_cold(eng, &p, limit);
+            ds.wf_ty = enumerated.word;
+            ds.code = enumerated.code;
             has_explicit_ty = true;
             bases += 1u;
             ds.seen = true;
@@ -517,7 +517,9 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
         {
             wf_b1d_ensure_structured(eng, io_structured);
             wf_expect(eng, kinds[p + 1u] == WF_TOK_LPAREN, p + 1u);
-            ds.wf_ty = wf_parse_typeof_cold(eng, &p, limit, &ds.ex);
+            const WfType named = wf_parse_typeof_cold(eng, &p, limit);
+            ds.wf_ty = named.word;
+            ds.code = named.code;
             has_explicit_ty = true;
             bases += 1u;
             ds.seen = true;
@@ -538,8 +540,7 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
                 wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "__auto_type");
             }
             ds.wf_ty = wf_val_type(eng->binds[tid]);
-            ds.ex = wf_ident_ex(eng, tid);
-            ds.td_align = wf_bind_td_align(eng->binds[tid]);
+            ds.code = wf_ident_code(eng, tid);
             if (tid < fc->mc->ident_cap && (fc->mc->loc_fast[tid].aux & BUSTER_WF_B1_LOC_TYPEDEF) != 0u)
             {
                 ds.opt_ty = fc->mc->loc_fast[tid].aux >> 8;
@@ -624,13 +625,14 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
             ds.wf_ty = wf_ty_scalar(2u, saw_unsigned);
         }
     }
-    if (ds.seen && (ds.quals & BUSTER_WF_OPT_Q_ATOMIC) != 0u) // char is type 0, too
-    {
-        ds.wf_ty = wf_atomic_adjust_type_cold(eng, ds.wf_ty);
-    }
-    ds.ex |= wf_spec_ex(0u, saw_char ? 0u : 2u, saw_signed, saw_double ? 0u : long_cnt, wf_b1d_quals_ex(ds.quals));
     // long long and signed char have the engine types of long and char.
     const bool shares = !has_explicit_ty && ((long_cnt >= 2u && !saw_double) || (saw_char && saw_signed));
+    if (ds.seen)
+    {
+        const WfType type = wf_type_qualify(eng, wf_type_make(ds.wf_ty, ds.code | (shares ? BUSTER_WF_TYPE_MARK : 0u)), wf_b1d_quals(ds.quals));
+        ds.wf_ty = type.word;
+        ds.code = type.code;
+    }
     if (ds.seen && opt != NULL && shares)
     {
         const uint8_t kind = saw_char ? WF_OPT_TY_SCHAR : saw_unsigned ? WF_OPT_TY_ULLONG : WF_OPT_TY_LLONG;
@@ -750,11 +752,11 @@ static uint32_t wf_b1d_void_fn_opt_ty(WfOptCtx* opt)
 // How many array dimensions in a row a declarator may have, as in -O0's readers.
 #define BUSTER_WF_B1D_DIMS 8u
 
-// Adds an array's next dimension, of COUNT elements, to the ND that DIMS has, and returns how many there are then. GNU C has arrays
-// of no elements.
-static uint32_t wf_b1d_add_dim(WfEngine* eng, uint32_t* dims, uint32_t nd, int64_t count)
+// Adds an array's next dimension, as wf_type_array_of takes it, to the ND that DIMS has, and returns how many there are then. It has
+// COUNT elements, if SIZED: GNU C has arrays of none.
+static uint32_t wf_b1d_add_dim(WfEngine* eng, uint32_t* dims, uint32_t nd, bool sized, int64_t count)
 {
-    const uint32_t dim = wf_array_dim(eng, count);
+    const uint32_t dim = sized ? wf_count_of_dim(wf_array_dim(eng, count)) : 0u;
     if (nd < BUSTER_WF_B1D_DIMS)
     {
         dims[nd] = dim;
@@ -815,16 +817,17 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
                     break;
                 }
             }
-            wty = wf_ty_ptr(wty, 0u);
+            wty = wf_ty_pointer_to(fc->eng, wty);
             oty = wf_b1d_intern_opt_ptr(fc->opt, oty, pq);
         }
         if (p < limit && kinds[p] == WF_TOK_LPAREN)
         {
             // Pointers to functions, with their parameters, and to arrays: the engine's reader.
-            WfTyEx ex = 0u;
+            WfType type = wf_type_make(wty, 0u);
             const bool returns_void = wty == wf_ty_void();
             wf_b1d_ensure_structured(fc->eng, io_structured);
-            wf_parse_abstract_declarator_cold(fc->eng, &p, limit, &wty, &ex);
+            wf_parse_abstract_declarator_cold(fc->eng, &p, limit, &type);
+            wty = type.word;
             oty = returns_void && wf_ty_is_fnptr(wty) ? wf_b1d_void_fn_opt_ty(fc->opt) : oty;
         }
         else if (p < limit && kinds[p] == WF_TOK_LBRACKET)
@@ -837,7 +840,8 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
                 wf_b1d_refuse_runtime_extents(fc, kinds, datas, p, wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LBRACKET, WF_TOK_RBRACKET));
                 p += 1u;
                 int64_t count = 0;
-                if (p < limit && kinds[p] != WF_TOK_RBRACKET)
+                const bool sized = p < limit && kinds[p] != WF_TOK_RBRACKET;
+                if (sized)
                 {
                     uint32_t ep = p;
                     count = wf_eval_const_expr_cold(fc->eng, p, limit, &ep);
@@ -847,11 +851,11 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
                 {
                     p += 1u;
                 }
-                nd = wf_b1d_add_dim(fc->eng, dims, nd, count);
+                nd = wf_b1d_add_dim(fc->eng, dims, nd, sized, count);
             }
             for (uint32_t di = nd; di > 0u; di -= 1u)
             {
-                wty = wf_make_array_type_cold(fc->eng, wty, dims[di - 1u]);
+                wty = wf_type_array_of(fc->eng, wf_type_make(wty, 0u), dims[di - 1u]).word;
             }
         }
         wf_b1d_refuse_runtime_extents(fc, kinds, datas, *pos_io, p);
@@ -869,7 +873,7 @@ struct WfB1dDeclarator
     uint32_t name_id;
     uint32_t wf_ty;
     uint32_t opt_ty;
-    WfTyEx ex; // the type's extras
+    WfTypeCode code; // the type's, or for a function its return type's
     uint32_t vla_expr_s;
     uint32_t vla_expr_e;
     uint32_t vla_elem_sz;
@@ -886,7 +890,7 @@ struct WfB1dDeclarator
 // pointer to a function in its type. False when it can't be read or has an extent that may not be constant.
 BUSTER_WF_COLD
 static bool wf_b1d_parse_grouped_declarator(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas, uint32_t base_wty,
-                                            uint32_t base_oty, WfTyEx base_ex, uint32_t* pos_io, uint32_t limit, WfB1dDeclarator* d)
+                                            uint32_t base_oty, WfTypeCode base_code, uint32_t* pos_io, uint32_t limit, WfB1dDeclarator* d)
 {
     WfDeclItem item;
     memset(&item, 0, sizeof(item));
@@ -906,7 +910,7 @@ static bool wf_b1d_parse_grouped_declarator(WfB1FnCtx* fc, const uint8_t* kinds,
         at = k == WF_TOK_KW_ATTRIBUTE ? wf_b1d_skip_attrs(kinds, at, limit) : at + 1u;
     }
     const bool failed = fc->eng->failed;
-    const uint32_t end = wf_parse_decl_item_cold(fc->eng, *pos_io, limit, base_wty, base_ex, WF_DECL_MODE_FILE, &item);
+    const uint32_t end = wf_parse_decl_item_cold(fc->eng, *pos_io, limit, base_wty, base_code, WF_DECL_MODE_FILE, &item);
     // -O0's copy has a quicker reader for some, which loses a ninth dimension (#6078).
     wf_b1_error_holds(fc->eng, failed);
     wf_b1d_refuse_runtime_extents(fc, kinds, datas, *pos_io, end);
@@ -923,7 +927,7 @@ static bool wf_b1d_parse_grouped_declarator(WfB1FnCtx* fc, const uint8_t* kinds,
         const bool returns_void = !item.is_function && wf_ty_fnptr_desc_get(fc->eng, under, &ret_ty) && ret_ty == wf_ty_void();
         d->name_id = item.name_id;
         d->wf_ty = item.ty;
-        d->ex = item.decl_ex;
+        d->code = item.code;
         d->opt_ty = returns_void ? wf_b1d_void_fn_opt_ty(fc->opt) : base_oty;
         for (uint32_t k = 0u; returns_void && k < depth && fc->opt != NULL; k += 1u)
         {
@@ -969,14 +973,13 @@ static bool wf_b1d_declarator_is_grouped(const uint8_t* kinds, uint32_t p, uint3
 }
 
 static WfB1dDeclarator wf_b1d_parse_plain_declarator(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas, uint32_t base_wty,
-                                                     uint32_t base_oty, WfTyEx base_ex, uint32_t* pos_io, uint32_t limit)
+                                                     uint32_t base_oty, WfTypeCode base_code, uint32_t* pos_io, uint32_t limit)
 {
     WfB1dDeclarator d;
     memset(&d, 0, sizeof(d));
     uint32_t p = *pos_io;
-    uint32_t wty = base_wty;
+    WfType type = wf_type_make(base_wty, base_code);
     uint32_t oty = base_oty;
-    d.ex = base_ex;
     p = wf_b1d_decl_attrs(fc, kinds, datas, p, limit);
 
     // Leading pointers
@@ -1012,9 +1015,8 @@ static WfB1dDeclarator wf_b1d_parse_plain_declarator(WfB1FnCtx* fc, const uint8_
                 break;
             }
         }
-        wty = wf_ty_ptr(wty, 0u);
+        type = wf_type_qualify(fc->eng, wf_type_pointer_to(fc->eng, type), wf_b1d_quals(pq));
         oty = wf_b1d_intern_opt_ptr(fc->opt, oty, pq);
-        d.ex = (WfTyEx)(wf_tyex_ptr(d.ex) | wf_b1d_quals_ex(pq));
     }
 
     if (p < limit && kinds[p] == WF_TOK_IDENT)
@@ -1024,7 +1026,7 @@ static WfB1dDeclarator wf_b1d_parse_plain_declarator(WfB1FnCtx* fc, const uint8_
     }
 
     // A typedef of an array without a size gives this object its initializer's, as in typedef char T[]; T t = "abc";.
-    d.is_unsized_arr = (wty & BUSTER_WF_TY_ARRAY) != 0u && (p >= limit || kinds[p] != WF_TOK_LBRACKET) && wf_type_byte_size(fc->eng, wty) == 0u;
+    d.is_unsized_arr = (type.word & BUSTER_WF_TY_ARRAY) != 0u && (p >= limit || kinds[p] != WF_TOK_LBRACKET) && wf_type_byte_size(fc->eng, type.word) == 0u;
     if (p < limit && kinds[p] == WF_TOK_LBRACKET)
     {
         uint32_t dims[BUSTER_WF_B1D_DIMS];
@@ -1042,7 +1044,7 @@ static WfB1dDeclarator wf_b1d_parse_plain_declarator(WfB1FnCtx* fc, const uint8_
                     d.is_unsized_arr = true;
                     d.no_size = true;
                 }
-                nd = wf_b1d_add_dim(fc->eng, dims, nd, 0);
+                nd = wf_b1d_add_dim(fc->eng, dims, nd, false, 0);
             }
             else
             {
@@ -1056,40 +1058,40 @@ static WfB1dDeclarator wf_b1d_parse_plain_declarator(WfB1FnCtx* fc, const uint8_
                     d.is_vla = true;
                     d.vla_expr_s = es;
                     d.vla_expr_e = ee;
-                    d.vla_elem_sz = wf_type_byte_size(fc->eng, wty);
+                    d.vla_elem_sz = wf_type_byte_size(fc->eng, type.word);
                 }
                 else
                 {
                     uint32_t ep = es;
                     const int64_t count = wf_eval_const_expr_cold(fc->eng, es, ee, &ep);
                     wf_expect(fc->eng, ep == ee, ep);
-                    nd = wf_b1d_add_dim(fc->eng, dims, nd, count);
+                    nd = wf_b1d_add_dim(fc->eng, dims, nd, true, count);
                 }
             }
             p = br_close;
         }
         if (d.is_vla)
         {
-            wty = wf_ty_ptr(wty, 0u);
+            type = wf_type_pointer_to(fc->eng, type);
         }
         else
         {
             for (uint32_t di = nd; di > 0u; di -= 1u)
             {
-                wty = wf_make_array_type_cold(fc->eng, wty, dims[di - 1u]);
+                type = wf_type_array_of(fc->eng, type, dims[di - 1u]);
             }
         }
     }
     p = wf_b1d_decl_attrs(fc, kinds, datas, p, limit);
-    d.wf_ty = wty;
+    d.wf_ty = type.word;
+    d.code = type.code;
     d.opt_ty = oty;
-    d.ex = d.is_vla ? wf_tyex_ptr(d.ex) : d.ex;
     *pos_io = p;
     return d;
 }
 
 static WfB1dDeclarator wf_b1d_parse_declarator(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas, uint32_t base_wty,
-                                               uint32_t base_oty, WfTyEx base_ex, uint32_t* pos_io, uint32_t limit, bool* io_structured)
+                                               uint32_t base_oty, WfTypeCode base_code, uint32_t* pos_io, uint32_t limit, bool* io_structured)
 {
     WfB1dDeclarator d;
     memset(&d, 0, sizeof(d));
@@ -1097,11 +1099,11 @@ static WfB1dDeclarator wf_b1d_parse_declarator(WfB1FnCtx* fc, const uint8_t* kin
     {
         *pos_io = wf_b1d_decl_attrs(fc, kinds, datas, *pos_io, limit);
         wf_b1d_ensure_structured(fc->eng, io_structured);
-        (void)wf_b1d_parse_grouped_declarator(fc, kinds, datas, base_wty, base_oty, base_ex, pos_io, limit, &d);
+        (void)wf_b1d_parse_grouped_declarator(fc, kinds, datas, base_wty, base_oty, base_code, pos_io, limit, &d);
     }
     else
     {
-        d = wf_b1d_parse_plain_declarator(fc, kinds, datas, base_wty, base_oty, base_ex, pos_io, limit);
+        d = wf_b1d_parse_plain_declarator(fc, kinds, datas, base_wty, base_oty, base_code, pos_io, limit);
     }
     return d;
 }
@@ -1161,7 +1163,7 @@ static bool wf_b1d_table_may_move(const uint8_t* kinds, const uint32_t* datas, u
 
 BUSTER_WF_COLD
 static bool wf_b1d_emit_blockaddr_table_local(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas,
-                                              uint32_t name_id, uint32_t var_wty, WfTyEx var_ex, uint32_t var_oty,
+                                              uint32_t name_id, uint32_t var_wty, WfTypeCode var_code, uint32_t var_oty,
                                               uint32_t init_s, uint32_t init_e, uint32_t body_end)
 {
     // Handles `static const void *const disptab[N] = { &&L_0, &&L_1, ... };` (luaV_execute)!
@@ -1180,13 +1182,14 @@ static bool wf_b1d_emit_blockaddr_table_local(WfB1FnCtx* fc, const uint8_t* kind
         labels += 1u;
     }
     plain = plain && wf_type_byte_size(fc->eng, var_wty) <= labels * 8u;
+    const uint32_t quals = wf_type_own_quals(fc->eng, var_code);
     if (!plain)
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a static initializer with more than the addresses of labels");
         q = init_e;
     }
-    else if ((var_ex & BUSTER_WF_TYEX_TOP_VOLATILE) != 0u ||
-             !wf_b1d_table_may_move(kinds, datas, name_id, (var_ex & BUSTER_WF_TYEX_TOP_CONST) != 0u, init_e, body_end))
+    else if ((quals & BUSTER_WF_TYPE_VOLATILE) != 0u ||
+             !wf_b1d_table_may_move(kinds, datas, name_id, (quals & BUSTER_WF_TYPE_CONST) != 0u, init_e, body_end))
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a static table of labels that changes or whose address is used");
         q = init_e;
@@ -1233,7 +1236,7 @@ static bool wf_b1d_emit_blockaddr_table_local(WfB1FnCtx* fc, const uint8_t* kind
                     t += 1u;
                 }
             }
-            wf_b1_loc_bind(fc, name_id, vid, UINT32_MAX, arr_wty, var_ex, var_oty, 0u);
+            wf_b1_loc_bind(fc, name_id, vid, UINT32_MAX, arr_wty, var_code, var_oty, 0u);
             ok = wf_b1_ok(fc);
         }
     }
@@ -1340,6 +1343,10 @@ static bool wf_b1d_static_target(WfB1FnCtx* fc, WfB1dStaticInit* st, WfObjReloc 
                 {
                     mc->mod->syms[st->own_ro].flags |= BUSTER_WF_IR_SYM_STATIC;
                 }
+                else
+                {
+                    wf_b1_refuse(fc, WF_B1_REFUSE_OOM, "no memory for the module's static objects");
+                }
             }
             sym = st->own_ro;
             add -= (int64_t)st->first_ro;
@@ -1402,11 +1409,11 @@ static void wf_b1d_eval_static_init(WfB1FnCtx* fc, const uint8_t* kinds, const u
             const WfB1LocFast lf = mc->loc_fast[id];
             const uint32_t sym = (lf.aux & BUSTER_WF_B1_LOC_HAS_SYM) != 0u ? lf.var_id : BUSTER_WF_B1D_LOCAL_SYM - 1u;
             const WfBind bind = wf_bind_sym(WF_SYM_GLOBAL_DATA, lf.wf_ty) | ((uint64_t)(BUSTER_WF_B1D_LOCAL_SYM | sym) << 32);
-            wf_bind_push(eng, id, bind, wf_ident_ex(eng, id));
+            wf_bind_push(eng, id, bind, wf_ident_code(eng, id));
         }
     }
     // The object itself, which sizeof may name (#6205), hides an outer one of its name; an address goes by init_self_id.
-    wf_bind_push(eng, name_id, wf_bind_sym(WF_SYM_GLOBAL_DATA, wty), wf_ident_ex(eng, name_id));
+    wf_bind_push(eng, name_id, wf_bind_sym(WF_SYM_GLOBAL_DATA, wty), wf_ident_code(eng, name_id));
     eng->data_used = st->off + st->size + 16u; // so that no compound literal starts right at the object's end
     eng->init_self_id = name_id;
     eng->init_self_ty = wty;
@@ -1553,7 +1560,7 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
             {
                 if (!wf_opt_mod_add_global_reloc(fc->mc->mod, sym_id, relocs[ri].offset, relocs[ri].sym_idx, relocs[ri].addend))
                 {
-                    wf_b1_refuse(fc, WF_B1_REFUSE_OOM, "module global reloc pool exhausted");
+                    wf_b1_refuse(fc, WF_B1_REFUSE_OOM, "no memory for the module's relocations");
                 }
             }
             // The engine's sections end where they did, with zeros past that.
@@ -1574,7 +1581,7 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
     }
     else
     {
-        wf_b1_refuse(fc, WF_B1_REFUSE_OOM, "failed to create static local global");
+        wf_b1_refuse(fc, WF_B1_REFUSE_OOM, "no memory for the module's static objects");
     }
     return sym_id;
 }
@@ -1686,8 +1693,7 @@ static void wf_b1d_select_generic_branch_cold(WfB1FnCtx* fc, const uint8_t* kind
         const uint32_t ctrl_e = q;
         const uint32_t saved_u = eng->undo_count;
         const uint32_t saved_tag_u = eng->tag_undo_count;
-        WfTyEx ctrl_ex = 0u;
-        const uint32_t ctrl_ty = wf_infer_generic_type_cold(eng, ctrl_s, ctrl_e, &ctrl_ex);
+        const WfType control = wf_infer_generic_type_cold(eng, ctrl_s, ctrl_e);
         wf_bind_pop_to(eng, saved_u);
         if (BUSTER_UNLIKELY(saved_tag_u < eng->tag_undo_count))
         {
@@ -1698,7 +1704,7 @@ static void wf_b1d_select_generic_branch_cold(WfB1FnCtx* fc, const uint8_t* kind
         {
             q += 1u;
         }
-        (void)wf_generic_pick_cold(eng, q, glim, ctrl_ty, ctrl_ex, &sel_s, &sel_e);
+        (void)wf_generic_pick_cold(eng, q, glim, control, &sel_s, &sel_e);
     }
     *out_sel_s = sel_s;
     *out_sel_e = sel_e;
@@ -1811,12 +1817,14 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                     {
                         wf_b1_error(fc->eng, "sizeof an array whose size is declared later");
                     }
-                    if (BUSTER_UNLIKELY(wf_ty_is_incomplete(fc->eng, wty)))
-                    {
-                        wf_b1_error(fc->eng, BUSTER_WF_INCOMPLETE_SIZE);
-                    }
                 }
-                sz = is_alignof ? wf_type_align(fc->eng, wty) : wf_type_byte_size(fc->eng, wty);
+                const WfType type = wf_type_make(wty, wf_ident_code(fc->eng, id));
+                sz = is_alignof ? wf_type_alignment(fc->eng, type) : wf_type_byte_size(fc->eng, wty);
+                if (BUSTER_UNLIKELY(!is_alignof && wf_ty_may_be_incomplete(wty, sz) && !wf_type_complete(fc->eng, type)))
+                {
+                    wf_b1_error(fc->eng, wf_type_is_array(type) ? "sizeof or _Alignof of an array whose size is not known"
+                                                                : "sizeof or _Alignof of an incomplete struct or union type");
+                }
                 if (BUSTER_UNLIKELY(is_alignof && fc->eng->fn_align_count != 0u))
                 {
                     sz = wf_expr_fn_align_cold(fc->eng, kinds, datas, p, e, sz);
@@ -1843,11 +1851,11 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                     }
                     wty = wf_val_type(b);
                 }
-                const uint32_t dty = wf_ty_deref_ext(fc->eng, (wty & BUSTER_WF_TY_ARRAY) != 0u ? wf_ty_decay_array(fc->eng, wty) : wty);
-                sz = is_alignof ? wf_type_align(fc->eng, dty) : wf_type_byte_size(fc->eng, dty);
-                if (BUSTER_UNLIKELY(wf_ty_is_incomplete(fc->eng, dty)))
+                const WfType target = wf_type_target(fc->eng, wf_type_make(wty, wf_ident_code(fc->eng, id)));
+                sz = is_alignof ? wf_type_alignment(fc->eng, target) : wf_type_byte_size(fc->eng, target.word);
+                if (BUSTER_UNLIKELY(wf_ty_may_be_incomplete(target.word, sz)))
                 {
-                    wf_b1_error(fc->eng, BUSTER_WF_INCOMPLETE_SIZE);
+                    sz = wf_sizeof_type_cold(fc->eng, target, sz, is_alignof);
                 }
             }
             else

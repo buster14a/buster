@@ -14,10 +14,10 @@ gcc	decl	int *_Atomic @	compound-literal	-	C17 6.5.2.5p1: any complete object ty
 clang	decl	int *_Atomic @	va-arg	-	clang reads no atomic type from a variable argument list
 gcc	type	const int @(void)	*	*	C17 6.7.6.3p5 (DR 423): a function returns the unqualified version of the type
 gcc	type	*	*	const int @(void)	C17 6.7.6.3p5 (DR 423): a function returns the unqualified version of the type
-clang	type	int @[3]	condition	const int @[3]	C17 6.7.3p9 qualifies the elements, so the arrays aren't versions of one type; GNU C and C23 differ
-clang	type	int @[]	condition	const int @[3]	C17 6.7.3p9 qualifies the elements, so the arrays aren't versions of one type; GNU C and C23 differ
-clang	type	const int @[3]	condition	int @[3]	C17 6.7.3p9 qualifies the elements, so the arrays aren't versions of one type; GNU C and C23 differ
-clang	type	const int @[3]	condition	int @[]	C17 6.7.3p9 qualifies the elements, so the arrays aren't versions of one type; GNU C and C23 differ
+gcc	type	int @[3]	condition	const int @[3]	GNU C's pointers to arrays with qualifiers, and C23's rule: `const A` for `int A[3]` is this very type, and both compilers have it so there
+gcc	type	int @[]	condition	const int @[3]	GNU C's pointers to arrays with qualifiers, and C23's rule: `const A` for `int A[3]` is this very type, and both compilers have it so there
+gcc	type	const int @[3]	condition	int @[3]	GNU C's pointers to arrays with qualifiers, and C23's rule: `const A` for `int A[3]` is this very type, and both compilers have it so there
+gcc	type	const int @[3]	condition	int @[]	GNU C's pointers to arrays with qualifiers, and C23's rule: `const A` for `int A[3]` is this very type, and both compilers have it so there
 clang	aligned	*	*	*	the largest alignment that T's own declarations ask for overrides the type's; without one, the later declaration's type has it. gcc keeps the first declaration's unless a later one asks for more
 clang	vector	*	repeated	*	the largest alignment that T's own declarations ask for overrides the type's; gcc keeps the first declaration's unless a later one asks for more
 gcc	vector	*	assigned	*	GNU C: vectors of different signedness need a cast; clang's lax conversions let them pass

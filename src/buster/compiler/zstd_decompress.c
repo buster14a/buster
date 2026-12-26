@@ -7,9 +7,22 @@
 // libzstd. A stream is one chain of dependent blocks and sequences, each starting where the one before ended, so a
 // stream decompresses in order: streams don't depend on each other, and a caller with several spreads them over its
 // lanes (foreign_debug.c). Within a block the literals section is decoded whole into a scratch buffer (at most a
-// block's 128 KB), then the sequences run over it; the FSE and Huffman bitstreams are read backward from their ends
-// (a 64-bit buffer refilled from below, its last byte's highest set bit the end marker), the FSE table descriptions
-// forward. Every read stays within the input and every write within the output. A frame that doesn't decode into
+// block's 128 KB; raw literals stay where they are), then the sequences run over it.
+//
+// The FSE and Huffman bitstreams are read backward from their ends, their last byte's highest set bit the end marker. A reader is
+// a position alone, the bits that are left (zstd_window): the eight bytes that end at the position's are loaded and shifted so that the
+// next bit is the highest, which gives at least 56 bits. No byte is loaded one at a time and no stream needs a tail: the load can
+// begin up to seven bytes before the stream, where a frame has its magic, its header and its block's. A position below zero is a
+// read past the start; each loop stops before it loads there.
+//   - Huffman literals: a table entry gives one or two symbols (ZstdHuffman), and the four streams are decoded side by side, five
+//     entries each to a window, for as many rounds as no stream can run out (zstd_huffman_four).
+//   - Sequences: an entry of eight bytes has a code's base value, its extra bits, its state's bits and the next state's base
+//     (ZstdFseEntry), so that a sequence is three loads, one window and one sum of bit counts; the repeat offsets are one vector,
+//     permuted (zstd_decode_sequences). Copies store whole vectors past their end where the block's output has the room.
+// A symbol's place in its stream is known only when the one before it is decoded, so both loops are chains: what runs side by side is the
+// four streams, a sequence's three codes and the copies' bytes.
+//
+// The FSE table descriptions are read forward. Every read stays within the input and every write within the output. A frame that doesn't decode into
 // exactly the output's size, or a frame whose content size disagrees, is an error; a dictionary (a nonzero DictID in
 // a frame header) is refused, as no external dictionary exists here. A frame's optional content checksum (the low
 // 32 bits of xxHash64) is verified when present. Consecutive frames in one stream are decoded in turn, a skippable
@@ -35,7 +48,10 @@ typedef enum ZstdError
 #define BUSTER_ZSTD_PREDEFINED_LL 36u
 #define BUSTER_ZSTD_PREDEFINED_ML 53u
 #define BUSTER_ZSTD_PREDEFINED_OF 29u
-#define BUSTER_ZSTD_HUFFMAN_MAX_LOG 12u
+#define BUSTER_ZSTD_HUFFMAN_MAX_LOG 11u // RFC 8878, 4.2.1
+#define BUSTER_ZSTD_TWO_LITERALS 1024u // from which `two` is worth making
+#define BUSTER_ZSTD_WINDOW_BITS 56 // that a window has at least
+#define BUSTER_ZSTD_COPY_ROOM 64u  // that a copy may write past its end
 #define BUSTER_ZSTD_WEIGHTS_MAX_LOG 6u
 #define BUSTER_ZSTD_SYMBOLS 256u
 
@@ -87,79 +103,37 @@ static void zstd_forward_align(ZstdForward* forward)
     forward->count = 0;
 }
 
-// A backward bit reader (the FSE and Huffman streams): bits leave from the high end of a 64-bit buffer refilled
-// from below, eight bytes at a time without a branch while eight remain to load; the stream's last byte's highest
-// set bit is the end marker, below it the stream's first bits. `consumed` counts every bit read against `total`,
-// the stream's bit length, so a read past the stream's start is caught at the block's end.
-typedef struct ZstdBackward ZstdBackward;
-struct ZstdBackward
+// The bits of the backward stream at START of which POS are left: the next one is the highest. POS isn't negative, and seven bytes
+// before START can be read.
+static inline uint64_t zstd_window(const uint8_t* start, int64_t pos)
 {
-    const uint8_t* data;
-    const uint8_t* ptr;
-    uint64_t bits;
-    uint32_t count;
-    uint64_t total;
-    uint64_t consumed;
-    bool valid;
-};
-
-static void zstd_backward_init(ZstdBackward* backward, const uint8_t* data, size_t size)
-{
-    const bool held = size != 0 && data[size - 1] != 0;
-    const uint32_t last = held ? data[size - 1] : 0;
-    const uint32_t marker = held ? 31u - (uint32_t)__builtin_clz(last) : 0;
-    backward->data = data;
-    backward->ptr = held ? data + size - 1 : data;
-    backward->bits = marker == 0 ? 0 : ((uint64_t)(last & ((1u << marker) - 1)) << (64 - marker));
-    backward->count = marker;
-    backward->total = held ? (uint64_t)(size - 1) * 8 + marker : 0;
-    backward->consumed = 0;
-    backward->valid = held;
+    uint64_t bytes;
+    memcpy(&bytes, start + (pos >> 3) - 7, sizeof(bytes));
+    return bytes << (8u - ((uint32_t)pos & 7u));
 }
 
-static void zstd_backward_refill(ZstdBackward* backward)
+// The highest COUNT bits of WINDOW, of which it has 0 to 32.
+static inline uint32_t zstd_top(uint64_t window, uint32_t count)
 {
-    while (backward->count <= 56 && backward->ptr > backward->data)
-    {
-        backward->ptr -= 1;
-        backward->bits |= (uint64_t)(*backward->ptr) << (64 - backward->count - 8);
-        backward->count += 8;
-    }
+    return (uint32_t)_bzhi_u64(__builtin_rotateleft64(window, count), count);
 }
 
-static uint32_t zstd_backward_read(ZstdBackward* backward, uint32_t bits)
+// The bits of the backward stream of SIZE bytes at START, without its end marker; -1 where it has none.
+static int64_t zstd_backward_bits(const uint8_t* start, size_t size)
 {
-    uint32_t value = 0;
-    if (bits != 0)
-    {
-        zstd_backward_refill(backward);
-        value = (uint32_t)(backward->bits >> (64 - bits));
-        backward->bits <<= bits;
-        backward->count -= bits;
-        backward->consumed += bits;
-    }
-    return value;
+    const uint32_t last = size != 0 ? start[size - 1] : 0;
+    return last != 0 ? (int64_t)(size - 1) * 8 + 31 - __builtin_clz(last) : -1;
 }
 
-static uint32_t zstd_backward_peek(ZstdBackward* backward, uint32_t bits)
-{
-    uint32_t value = 0;
-    if (bits != 0)
-    {
-        zstd_backward_refill(backward);
-        value = (uint32_t)(backward->bits >> (64 - bits));
-    }
-    return value;
-}
-
-// One FSE decoding entry: the symbol at a state, how many bits the transition to the next state reads, and the
-// base of that next state before the read bits are added.
+// One FSE decoding entry: what its symbol stands for, how many bits the transition to the next state reads, and the base of that next state
+// before the read bits are added. For a sequence's code the value is its base and `extra` its extra bits; for a Huffman weight it is the weight.
 typedef struct ZstdFseEntry ZstdFseEntry;
 struct ZstdFseEntry
 {
-    uint16_t symbol;
-    uint8_t nb_bits;
+    uint32_t value;
     uint16_t base;
+    uint8_t bits;
+    uint8_t extra;
 };
 
 // An FSE table description (RFC 8878, "FSE table description"): the accuracy log in four bits, then each symbol's
@@ -246,8 +220,8 @@ static ZstdError zstd_read_counts(ZstdForward* forward, int16_t* counts, uint32_
 
 // The decoding table of a normalized-count distribution: symbols spread over the states by the FSE step (half the
 // table plus an eighth plus three, skipping the low-probability area at the top), each state's entry carrying the
-// next occurrence's bit count and base.
-static ZstdError zstd_build_fse(const int16_t* counts, uint32_t count_count, uint32_t accuracy, ZstdFseEntry* entries)
+// next occurrence's bit count and base. VALUES and EXTRAS have what each symbol stands for; without them it stands for itself.
+static ZstdError zstd_build_fse(const int16_t* counts, uint32_t count_count, uint32_t accuracy, const uint32_t* values, const uint8_t* extras, ZstdFseEntry* entries)
 {
     ZstdError result = ZSTD_ERROR_NONE;
     const uint32_t size = 1u << accuracy;
@@ -299,7 +273,12 @@ static ZstdError zstd_build_fse(const int16_t* counts, uint32_t count_count, uin
         const uint32_t next = sym_next[symbol];
         sym_next[symbol] = next + 1;
         const uint32_t nb_bits = accuracy - (31u - (uint32_t)__builtin_clz(next));
-        entries[state] = (ZstdFseEntry){ .symbol = symbol, .nb_bits = (uint8_t)nb_bits, .base = (uint16_t)((next << nb_bits) - size) };
+        entries[state] = (ZstdFseEntry){
+            .value = values != 0 ? values[symbol] : symbol,
+            .base = (uint16_t)((next << nb_bits) - size),
+            .bits = (uint8_t)nb_bits,
+            .extra = extras != 0 ? extras[symbol] : 0,
+        };
     }
     return result;
 }
@@ -352,100 +331,69 @@ static ZstdError zstd_fse_decompress(const uint8_t* source, size_t size, uint8_t
     if (result == ZSTD_ERROR_NONE)
     {
         zstd_forward_align(&forward);
-        result = zstd_build_fse(counts, BUSTER_ZSTD_SYMBOLS, accuracy, entries);
+        result = zstd_build_fse(counts, BUSTER_ZSTD_SYMBOLS, accuracy, 0, 0, entries);
     }
     {
+        // The two states take turns. The one whose transition reads past the stream's start has given its last symbol, and the other
+        // gives one more.
         const size_t stream_size = result == ZSTD_ERROR_NONE ? size - (size_t)(forward.next - source) : 0;
-        ZstdBackward backward = { 0 };
-        zstd_backward_init(&backward, forward.next, stream_size);
-        if (result == ZSTD_ERROR_NONE && !backward.valid)
+        int64_t pos = zstd_backward_bits(forward.next, stream_size) - 2 * (int64_t)accuracy;
+        if (result == ZSTD_ERROR_NONE && pos < 0)
         {
             result = ZSTD_ERROR_DATA;
         }
-        uint32_t state1 = result == ZSTD_ERROR_NONE ? zstd_backward_read(&backward, accuracy) : 0;
-        uint32_t state2 = result == ZSTD_ERROR_NONE ? zstd_backward_read(&backward, accuracy) : 0;
-        bool done = result != ZSTD_ERROR_NONE;
-        while (!done)
+        uint32_t states[2] = { 0, 0 };
+        if (result == ZSTD_ERROR_NONE)
         {
-            const ZstdFseEntry first = entries[state1];
-            if (count >= capacity)
+            states[0] = zstd_top(zstd_window(forward.next, pos + 2 * (int64_t)accuracy), accuracy);
+            states[1] = zstd_top(zstd_window(forward.next, pos + accuracy), accuracy);
+        }
+        uint32_t turn = 0;
+        bool more = result == ZSTD_ERROR_NONE;
+        while (more)
+        {
+            const ZstdFseEntry entry = entries[states[turn]];
+            if (count + 2 > capacity)
             {
                 result = ZSTD_ERROR_DATA;
-                done = true;
+                more = false;
             }
             else
             {
-                output[count] = (uint8_t)first.symbol;
+                output[count] = (uint8_t)entry.value;
                 count += 1;
-                state1 = first.base + zstd_backward_read(&backward, first.nb_bits);
-                if (backward.consumed > backward.total)
-                {
-                    if (count >= capacity)
-                    {
-                        result = ZSTD_ERROR_DATA;
-                    }
-                    else
-                    {
-                        output[count] = (uint8_t)entries[state2].symbol;
-                        count += 1;
-                    }
-                    done = true;
-                }
-                else
-                {
-                    const ZstdFseEntry second = entries[state2];
-                    if (count >= capacity)
-                    {
-                        result = ZSTD_ERROR_DATA;
-                        done = true;
-                    }
-                    else
-                    {
-                        output[count] = (uint8_t)second.symbol;
-                        count += 1;
-                        state2 = second.base + zstd_backward_read(&backward, second.nb_bits);
-                        if (backward.consumed > backward.total)
-                        {
-                            if (count >= capacity)
-                            {
-                                result = ZSTD_ERROR_DATA;
-                            }
-                            else
-                            {
-                                output[count] = (uint8_t)entries[state1].symbol;
-                                count += 1;
-                            }
-                            done = true;
-                        }
-                    }
-                }
+                states[turn] = entry.base + zstd_top(zstd_window(forward.next, pos), entry.bits);
+                pos -= entry.bits;
+                turn ^= 1u;
+                more = pos >= 0;
             }
+        }
+        if (result == ZSTD_ERROR_NONE)
+        {
+            output[count] = (uint8_t)entries[states[turn]].value;
+            count += 1;
         }
     }
     *produced = count;
     return result;
 }
 
-// A Huffman decoding table: the entry at each value of the next `table_log` stream bits (as the backward reader
-// peeks them, first bit highest), holding the symbol and the code's bit length. An entry of zero bits is no code.
-typedef struct ZstdHuffmanEntry ZstdHuffmanEntry;
-struct ZstdHuffmanEntry
-{
-    uint8_t symbol;
-    uint8_t bits;
-};
-
+// The Huffman decoding tables, by the next `table_log` bits. `one` has the first symbol and its code's bits. `two` has as many whole codes as those
+// bits hold, one or two: the symbols in the low two bytes, then the bits that they take, then how many they are.
 typedef struct ZstdHuffman ZstdHuffman;
 struct ZstdHuffman
 {
     uint32_t table_log;
-    ZstdHuffmanEntry entries[1u << BUSTER_ZSTD_HUFFMAN_MAX_LOG];
+    bool have_two;
+    uint8_t symbols[(1u << BUSTER_ZSTD_HUFFMAN_MAX_LOG) + 64u]; // `one`: vectors are stored past a code's entries
+    uint8_t bits[(1u << BUSTER_ZSTD_HUFFMAN_MAX_LOG) + 64u];
+    uint32_t two[1u << BUSTER_ZSTD_HUFFMAN_MAX_LOG];
 };
 
 // The Huffman tree description: a header byte past 127 gives the weights directly, two per byte high nibble first;
 // below it, the weights are a generic FSE stream of that many bytes. The last symbol's weight is implied (the rest
 // of the 2^tableLog mass after the coded weights, a clean power of two). Codes are assigned as the decoder's table
-// fills: longest codes first (weight 1), symbols ascending within a weight. `header_size` takes the description's
+// fills: longest codes first (weight 1), symbols ascending within a weight, each code a run of equal entries. `header_size` takes the description's
 // byte length in the source.
 static ZstdError zstd_huffman_read(const uint8_t* source, size_t size, ZstdHuffman* huffman, size_t* header_size)
 {
@@ -520,27 +468,39 @@ static ZstdError zstd_huffman_read(const uint8_t* source, size_t size, ZstdHuffm
     }
     if (result == ZSTD_ERROR_NONE)
     {
+        // The symbols by weight, ascending within one, then their runs in that order: a run's vectors go past its end, where the next begins.
         const size_t nb_symbols = o_size + 1;
+        uint8_t order[BUSTER_ZSTD_SYMBOLS];
+        uint32_t places[BUSTER_ZSTD_HUFFMAN_MAX_LOG + 2u] = { 0 };
         uint32_t entry = 0;
-        memset(huffman->entries, 0, sizeof(huffman->entries));
-        huffman->table_log = table_log;
-        for (uint32_t weight = 1; weight <= table_log; weight += 1)
+        for (size_t symbol = 0; symbol < nb_symbols; symbol += 1)
         {
+            places[weights[symbol] + 1u] += 1;
+        }
+        const uint32_t absent = places[1];
+        for (uint32_t weight = 1; weight <= BUSTER_ZSTD_HUFFMAN_MAX_LOG; weight += 1)
+        {
+            places[weight + 1u] += places[weight];
+        }
+        for (size_t symbol = 0; symbol < nb_symbols; symbol += 1)
+        {
+            order[places[weights[symbol]]] = (uint8_t)symbol;
+            places[weights[symbol]] += 1;
+        }
+        huffman->table_log = table_log;
+        huffman->have_two = false;
+        for (size_t at = absent; at < nb_symbols; at += 1)
+        {
+            const uint32_t weight = weights[order[at]];
             const uint32_t length = 1u << (weight - 1);
-            const uint32_t nb_bits = table_log + 1 - weight;
-            const uint32_t span = 1u << (table_log - nb_bits);
-            for (size_t symbol = 0; symbol < nb_symbols; symbol += 1)
+            const __m512i symbols = _mm512_set1_epi8((char)order[at]);
+            const __m512i bits = _mm512_set1_epi8((char)(table_log + 1 - weight));
+            for (uint32_t done = 0; done < length; done += 64u)
             {
-                if (weights[symbol] == weight)
-                {
-                    const uint32_t code = entry >> (weight - 1);
-                    for (uint32_t at = 0; at < span; at += 1)
-                    {
-                        huffman->entries[(code << (table_log - nb_bits)) + at] = (ZstdHuffmanEntry){ .symbol = (uint8_t)symbol, .bits = (uint8_t)nb_bits };
-                    }
-                    entry += length;
-                }
+                _mm512_storeu_si512(huffman->symbols + entry + done, symbols);
+                _mm512_storeu_si512(huffman->bits + entry + done, bits);
             }
+            entry += length;
         }
         if (entry != (1u << table_log))
         {
@@ -551,51 +511,157 @@ static ZstdError zstd_huffman_read(const uint8_t* source, size_t size, ZstdHuffm
     return result;
 }
 
-// One Huffman stream (a whole literals section in single-stream mode, or one of four quarters): `count` symbols
-// from the backward stream.
-static ZstdError zstd_huffman_decode_stream(const uint8_t* source, size_t size, const ZstdHuffman* huffman, uint8_t* output, size_t count)
+// Makes `two` from `one`: a prefix's first code, and the one that follows it where the prefix holds that one whole.
+static void zstd_huffman_two(ZstdHuffman* huffman)
 {
+    const uint32_t size = 1u << huffman->table_log;
+    const __m512i mask = _mm512_set1_epi32((int)(size - 1));
+    const __m512i log = _mm512_set1_epi32((int)huffman->table_log);
+    const __m512i byte = _mm512_set1_epi32(255);
+    __m512i index = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    for (uint32_t at = 0; at < size; at += 16u)
+    {
+        const __m512i symbol1 = _mm512_cvtepu8_epi32(_mm_loadu_si128((const __m128i*)(huffman->symbols + at)));
+        const __m512i bits1 = _mm512_cvtepu8_epi32(_mm_loadu_si128((const __m128i*)(huffman->bits + at)));
+        const __m512i next = _mm512_and_si512(_mm512_sllv_epi32(index, bits1), mask);
+        const __m512i symbol2 = _mm512_and_si512(_mm512_i32gather_epi32(next, huffman->symbols, 1), byte);
+        const __m512i bits2 = _mm512_and_si512(_mm512_i32gather_epi32(next, huffman->bits, 1), byte);
+        const __m512i both = _mm512_add_epi32(bits1, bits2);
+        const __mmask16 fits = _mm512_cmple_epu32_mask(both, log);
+        const __m512i single = _mm512_or_si512(_mm512_or_si512(symbol1, _mm512_slli_epi32(bits1, 16)), _mm512_set1_epi32(1 << 24));
+        const __m512i pair = _mm512_or_si512(_mm512_or_si512(symbol1, _mm512_slli_epi32(symbol2, 8)), _mm512_or_si512(_mm512_slli_epi32(both, 16), _mm512_set1_epi32(2 << 24)));
+        const __m512i entries = _mm512_mask_mov_epi32(single, fits, pair);
+        // A table of fewer than 16 entries is stored whole: `two` has room.
+        _mm512_storeu_si512(huffman->two + at, entries);
+        index = _mm512_add_epi32(index, _mm512_set1_epi32(16));
+    }
+    huffman->have_two = true;
+}
+
+// Decodes COUNT symbols one at a time: a short stream, or what zstd_huffman_four leaves of one. POS is the stream's position, and they must
+// take all of its bits.
+static ZstdError zstd_huffman_one(const uint8_t* start, int64_t pos, const ZstdHuffman* huffman, uint8_t* output, size_t count)
+{
+    const uint32_t shift = 64u - huffman->table_log;
+    size_t at = 0;
+    while (at < count && pos >= 0)
+    {
+        const size_t stop = at + 5u < count ? at + 5u : count; // five codes of at most eleven bits are in a window
+        uint64_t window = zstd_window(start, pos);
+        while (at < stop)
+        {
+            const uint32_t entry = (uint32_t)(window >> shift);
+            const uint32_t bits = huffman->bits[entry];
+            output[at] = huffman->symbols[entry];
+            window <<= bits;
+            pos -= bits;
+            at += 1;
+        }
+    }
+    return at < count || pos != 0 ? ZSTD_ERROR_DATA : ZSTD_ERROR_NONE;
+}
+
+// One entry of `two`: its symbols are stored, and WINDOW and OUTPUT move past them. Returns the entry's bits and count, to be summed.
+static inline __attribute__((always_inline)) uint32_t zstd_huffman_step(const uint32_t* two, uint32_t shift, uint64_t* window, uint8_t** output)
+{
+    const uint32_t entry = two[*window >> shift];
+    const uint16_t symbols = (uint16_t)entry;
+    memcpy(*output, &symbols, sizeof(symbols));
+    *window <<= (entry >> 16) & 63u;
+    *output += entry >> 24;
+    return entry >> 16;
+}
+
+// The four streams of a literals section side by side: stream K has SIZES[K] bytes and gives COUNTS[K] symbols, which follow the ones
+// of the stream before it. A round takes five entries of each stream from one window: at most 55 bits and 10 symbols. The rounds that
+// every stream surely has are made without a test inside; the few symbols after them are decoded one at a time.
+static ZstdError zstd_huffman_four(const uint8_t* source, const size_t sizes[4], ZstdHuffman* huffman, uint8_t* output, const size_t counts[4])
+{
+    const uint8_t* start[4];
+    uint8_t* at[4];
+    uint8_t* end[4];
+    int64_t pos[4];
     ZstdError result = ZSTD_ERROR_NONE;
-    ZstdBackward backward = { 0 };
-    zstd_backward_init(&backward, source, size);
-    if (count != 0 && !backward.valid)
+    for (uint32_t k = 0; k < 4u; k += 1)
     {
-        result = ZSTD_ERROR_DATA;
+        start[k] = k == 0 ? source : start[k - 1] + sizes[k - 1];
+        at[k] = k == 0 ? output : end[k - 1];
+        end[k] = at[k] + counts[k];
+        pos[k] = zstd_backward_bits(start[k], sizes[k]);
+        result = pos[k] < 0 ? ZSTD_ERROR_DATA : result;
     }
-    for (size_t at = 0; result == ZSTD_ERROR_NONE && at < count; at += 1)
+    const uint32_t shift = 64u - huffman->table_log;
+    const uint32_t* const two = huffman->two;
+    size_t rounds = result == ZSTD_ERROR_NONE && huffman->have_two ? 1u : 0u;
+    while (rounds != 0)
     {
-        const ZstdHuffmanEntry entry = huffman->entries[zstd_backward_peek(&backward, huffman->table_log)];
-        if (entry.bits == 0)
+        rounds = SIZE_MAX;
+        for (uint32_t k = 0; k < 4u; k += 1)
         {
-            result = ZSTD_ERROR_DATA;
+            const size_t by_room = (size_t)(end[k] - at[k]) / 10u;
+            const size_t by_bits = pos[k] < 0 ? 0u : (size_t)pos[k] / 55u;
+            rounds = by_room < rounds ? by_room : rounds;
+            rounds = by_bits < rounds ? by_bits : rounds;
         }
-        else
+        uint8_t* at0 = at[0];
+        uint8_t* at1 = at[1];
+        uint8_t* at2 = at[2];
+        uint8_t* at3 = at[3];
+        int64_t pos0 = pos[0];
+        int64_t pos1 = pos[1];
+        int64_t pos2 = pos[2];
+        int64_t pos3 = pos[3];
+        for (size_t round = 0; round < rounds; round += 1)
         {
-            zstd_backward_read(&backward, entry.bits);
-            output[at] = entry.symbol;
+            uint64_t window0 = zstd_window(start[0], pos0);
+            uint64_t window1 = zstd_window(start[1], pos1);
+            uint64_t window2 = zstd_window(start[2], pos2);
+            uint64_t window3 = zstd_window(start[3], pos3);
+            uint32_t sum0 = 0;
+            uint32_t sum1 = 0;
+            uint32_t sum2 = 0;
+            uint32_t sum3 = 0;
+#pragma clang loop unroll(full)
+            for (uint32_t step = 0; step < 5u; step += 1)
+            {
+                sum0 += zstd_huffman_step(two, shift, &window0, &at0);
+                sum1 += zstd_huffman_step(two, shift, &window1, &at1);
+                sum2 += zstd_huffman_step(two, shift, &window2, &at2);
+                sum3 += zstd_huffman_step(two, shift, &window3, &at3);
+            }
+            pos0 -= sum0 & 255u;
+            pos1 -= sum1 & 255u;
+            pos2 -= sum2 & 255u;
+            pos3 -= sum3 & 255u;
         }
+        at[0] = at0;
+        at[1] = at1;
+        at[2] = at2;
+        at[3] = at3;
+        pos[0] = pos0;
+        pos[1] = pos1;
+        pos[2] = pos2;
+        pos[3] = pos3;
     }
-    if (result == ZSTD_ERROR_NONE && backward.consumed > backward.total)
+    for (uint32_t k = 0; k < 4u && result == ZSTD_ERROR_NONE; k += 1)
     {
-        result = ZSTD_ERROR_DATA;
+        result = zstd_huffman_one(start[k], pos[k], huffman, at[k], (size_t)(end[k] - at[k]));
     }
     return result;
 }
 
-// One sequence table (literal lengths, offsets or match lengths): an RLE symbol, or an FSE table built from a
-// description, carried over a frame's blocks when a later block repeats it.
+// One sequence table (literal lengths, offsets or match lengths): an FSE table built from a description, or a repeated symbol, which is
+// a table of one state that no bits leave. It is carried over a frame's blocks when a later block repeats it.
 typedef struct ZstdSequenceTable ZstdSequenceTable;
 struct ZstdSequenceTable
 {
     bool present;
-    bool rle;
-    uint16_t symbol;
     uint32_t accuracy;
     ZstdFseEntry entries[1u << BUSTER_ZSTD_MAX_ACCURACY];
 };
 
 // What a frame carries between its blocks: the three sequence tables, the Huffman table, the repeat offsets, and
-// the literals scratch (the caller's, at most a block's regenerated size).
+// the literals scratch (the caller's, a block's regenerated size and a copy's room). `source_end` is the end of the whole input.
 typedef struct ZstdFrameState ZstdFrameState;
 struct ZstdFrameState
 {
@@ -604,8 +670,9 @@ struct ZstdFrameState
     ZstdSequenceTable ml;
     ZstdHuffman huffman;
     bool have_huffman;
-    uint64_t repeats[3];
+    uint32_t repeats[3];
     uint8_t* literals;
+    const uint8_t* source_end;
 };
 
 static const uint32_t zstd_ll_base[36] = {
@@ -632,16 +699,25 @@ static const uint8_t zstd_ml_extra[53] = {
     12, 13, 14, 15, 16,
 };
 
+// An offset code N: 2^N and N extra bits. The values 1 to 3 name a repeat offset; a larger one is the offset and 3.
+static const uint32_t zstd_of_base[32] = {
+    1u << 0, 1u << 1, 1u << 2, 1u << 3, 1u << 4, 1u << 5, 1u << 6, 1u << 7, 1u << 8, 1u << 9, 1u << 10, 1u << 11, 1u << 12, 1u << 13, 1u << 14, 1u << 15,
+    1u << 16, 1u << 17, 1u << 18, 1u << 19, 1u << 20, 1u << 21, 1u << 22, 1u << 23, 1u << 24, 1u << 25, 1u << 26, 1u << 27, 1u << 28, 1u << 29, 1u << 30, 1u << 31,
+};
+
+static const uint8_t zstd_of_extra[32] = {
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+};
+
 // One sequence table from its mode byte: predefined (its distribution built), a single repeated symbol (one byte
 // of the descriptions, at the forward reader's byte), a described FSE table, or the previous block's table again.
 static ZstdError zstd_read_sequence_table(ZstdForward* forward, const uint8_t* start, ZstdSequenceTable* table, uint32_t mode, uint32_t max_symbol,
-                                          uint32_t max_accuracy, const int16_t* predefined, uint32_t predefined_count, uint32_t predefined_accuracy)
+                                          uint32_t max_accuracy, const int16_t* predefined, uint32_t predefined_count, uint32_t predefined_accuracy, const uint32_t* values, const uint8_t* extras)
 {
     ZstdError result = ZSTD_ERROR_NONE;
     if (mode == 0)
     {
-        result = zstd_build_fse(predefined, predefined_count, predefined_accuracy, table->entries);
-        table->rle = result == ZSTD_ERROR_NONE ? false : table->rle;
+        result = zstd_build_fse(predefined, predefined_count, predefined_accuracy, values, extras, table->entries);
         table->accuracy = predefined_accuracy;
         table->present = result == ZSTD_ERROR_NONE ? true : table->present;
     }
@@ -658,8 +734,11 @@ static ZstdError zstd_read_sequence_table(ZstdForward* forward, const uint8_t* s
         }
         else
         {
-            table->rle = true;
-            table->symbol = start[at];
+            table->accuracy = 0;
+            table->entries[0] = (ZstdFseEntry){
+                .value = values[start[at]],
+                .extra = extras[start[at]],
+            };
             table->present = true;
             forward->next = start + at + 1;
             forward->bits = 0;
@@ -679,9 +758,8 @@ static ZstdError zstd_read_sequence_table(ZstdForward* forward, const uint8_t* s
         if (result == ZSTD_ERROR_NONE)
         {
             zstd_forward_align(forward);
-            result = zstd_build_fse(counts, max_symbol + 1, accuracy, table->entries);
+            result = zstd_build_fse(counts, max_symbol + 1, accuracy, values, extras, table->entries);
         }
-        table->rle = result == ZSTD_ERROR_NONE ? false : table->rle;
         table->accuracy = accuracy;
         table->present = result == ZSTD_ERROR_NONE ? true : table->present;
     }
@@ -693,12 +771,13 @@ static ZstdError zstd_read_sequence_table(ZstdForward* forward, const uint8_t* s
 }
 
 // A block's literals section: raw bytes, one repeated byte, or a Huffman stream (one stream or four, its tree
-// described in the section or reused from the frame's previous block). The literals land in the state's scratch;
-// `consumed` takes the section's byte length in the source and `literal_size` the regenerated length.
-static ZstdError zstd_decode_literals(const uint8_t* source, size_t size, ZstdFrameState* state, size_t* consumed, size_t* literal_size)
+// described in the section or reused from the frame's previous block). `literals` takes where they are, in the state's scratch or,
+// raw ones, in the source, with a copy's room of readable bytes after them; `consumed` takes the section's byte length in the source and `literal_size` the regenerated length.
+static ZstdError zstd_decode_literals(const uint8_t* source, size_t size, ZstdFrameState* state, const uint8_t** literals, size_t* consumed, size_t* literal_size)
 {
     ZstdError result = ZSTD_ERROR_NONE;
     const uint32_t lit_type = size == 0 ? 0 : source[0] & 3;
+    *literals = state->literals;
     if (size == 0)
     {
         result = ZSTD_ERROR_TRUNCATED;
@@ -734,6 +813,10 @@ static ZstdError zstd_decode_literals(const uint8_t* source, size_t size, ZstdFr
         else if (regen > BUSTER_ZSTD_BLOCK_MAX)
         {
             result = ZSTD_ERROR_DATA;
+        }
+        else if (lit_type == 0 && (size_t)(state->source_end - (source + header)) >= regen + BUSTER_ZSTD_COPY_ROOM)
+        {
+            *literals = source + header;
         }
         else if (lit_type == 0)
         {
@@ -812,7 +895,7 @@ static ZstdError zstd_decode_literals(const uint8_t* source, size_t size, ZstdFr
         const size_t streams_size = result == ZSTD_ERROR_NONE && lit_csize >= header_size ? lit_csize - header_size : 0;
         if (result == ZSTD_ERROR_NONE && single)
         {
-            result = zstd_huffman_decode_stream(streams, streams_size, &state->huffman, state->literals, lit_size);
+            result = zstd_huffman_one(streams, zstd_backward_bits(streams, streams_size), &state->huffman, state->literals, lit_size);
         }
         if (result == ZSTD_ERROR_NONE && !single)
         {
@@ -829,17 +912,17 @@ static ZstdError zstd_decode_literals(const uint8_t* source, size_t size, ZstdFr
                 const size_t segment = (lit_size + 3) / 4;
                 const size_t lengths[4] = { length1, length2, length3, quarters <= streams_size ? streams_size - quarters : 0 };
                 const size_t counts[4] = { segment, segment, segment, lit_size - 3 * segment };
-                if (quarters > streams_size)
+                if (quarters > streams_size || 3 * segment > lit_size)
                 {
                     result = ZSTD_ERROR_DATA;
                 }
-                const uint8_t* at = streams + 6;
-                uint8_t* into = state->literals;
-                for (uint32_t stream = 0; result == ZSTD_ERROR_NONE && stream < 4; stream += 1)
+                else
                 {
-                    result = zstd_huffman_decode_stream(at, lengths[stream], &state->huffman, into, counts[stream]);
-                    at += lengths[stream];
-                    into += counts[stream];
+                    if (!state->huffman.have_two && lit_size >= BUSTER_ZSTD_TWO_LITERALS)
+                    {
+                        zstd_huffman_two(&state->huffman);
+                    }
+                    result = zstd_huffman_four(streams + 6, lengths, &state->huffman, state->literals, counts);
                 }
             }
         }
@@ -849,28 +932,76 @@ static ZstdError zstd_decode_literals(const uint8_t* source, size_t size, ZstdFr
     return result;
 }
 
-static uint32_t zstd_sequence_symbol(const ZstdSequenceTable* table, uint32_t state)
-{
-    return table->rle ? table->symbol : table->entries[state].symbol;
-}
+// How the vector of the repeat offsets and a new offset (r0, r1, r2, new) becomes the next one, by which of them the sequence uses. That one is
+// first, and those before it move back; a new one pushes the last out.
+static const uint8_t zstd_repeat_moves[4][16] __attribute__((aligned(64))) = {
+    { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 },
+    { 4, 5, 6, 7, 0, 1, 2, 3, 8, 9, 10, 11, 12, 13, 14, 15 },
+    { 8, 9, 10, 11, 0, 1, 2, 3, 4, 5, 6, 7, 12, 13, 14, 15 },
+    { 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7, 12, 13, 14, 15 },
+};
 
-static uint32_t zstd_sequence_next(ZstdBackward* backward, const ZstdSequenceTable* table, uint32_t state)
+// Byte I is I mod D, by D: the order that repeats D bytes over a vector.
+#define BUSTER_ZSTD_ORDER4(d, i) (i) % (d), ((i) + 1) % (d), ((i) + 2) % (d), ((i) + 3) % (d)
+#define BUSTER_ZSTD_ORDER16(d, i) BUSTER_ZSTD_ORDER4(d, i), BUSTER_ZSTD_ORDER4(d, (i) + 4), BUSTER_ZSTD_ORDER4(d, (i) + 8), BUSTER_ZSTD_ORDER4(d, (i) + 12)
+#define BUSTER_ZSTD_ORDER(d) { BUSTER_ZSTD_ORDER16(d, 0), BUSTER_ZSTD_ORDER16(d, 16) }
+static const uint8_t zstd_repeat_orders[16][32] __attribute__((aligned(64))) = {
+    BUSTER_ZSTD_ORDER(1),  BUSTER_ZSTD_ORDER(1),  BUSTER_ZSTD_ORDER(2),  BUSTER_ZSTD_ORDER(3),
+    BUSTER_ZSTD_ORDER(4),  BUSTER_ZSTD_ORDER(5),  BUSTER_ZSTD_ORDER(6),  BUSTER_ZSTD_ORDER(7),
+    BUSTER_ZSTD_ORDER(8),  BUSTER_ZSTD_ORDER(9),  BUSTER_ZSTD_ORDER(10), BUSTER_ZSTD_ORDER(11),
+    BUSTER_ZSTD_ORDER(12), BUSTER_ZSTD_ORDER(13), BUSTER_ZSTD_ORDER(14), BUSTER_ZSTD_ORDER(15),
+};
+
+// Writes LENGTH bytes at INTO that repeat the OFFSET bytes before it, and at most BUSTER_ZSTD_COPY_ROOM more.
+static inline void zstd_copy_match(uint8_t* into, size_t offset, size_t length)
 {
-    uint32_t next = state;
-    if (!table->rle)
+    const uint8_t* const from = into - offset;
+    if (BUSTER_LIKELY(offset >= 16u))
     {
-        const ZstdFseEntry entry = table->entries[state];
-        next = entry.base + zstd_backward_read(backward, entry.nb_bits);
+        // Sixteen bytes at a time: a match often copies what the sequence before it stored, and a load is served from one store only.
+        size_t at = 0;
+        do
+        {
+            _mm_storeu_si128((__m128i*)(into + at), _mm_loadu_si128((const __m128i*)(from + at)));
+            _mm_storeu_si128((__m128i*)(into + at + 16), _mm_loadu_si128((const __m128i*)(from + at + 16)));
+            at += 32u;
+        }
+        while (at < length);
     }
-    return next;
+    else
+    {
+        // The offset's bytes, repeated over a vector. The stores go on by the whole repetitions that it holds.
+        const __m256i near = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i*)from));
+        const __m256i bytes = _mm256_shuffle_epi8(near, _mm256_load_si256((const __m256i*)zstd_repeat_orders[offset]));
+        const size_t step = 32u - 32u % (uint32_t)offset;
+        for (size_t at = 0; at < length; at += step)
+        {
+            _mm256_storeu_si256((__m256i*)(into + at), bytes);
+        }
+    }
 }
 
-// A block's sequences section, executed over the literals in the state's scratch into the output at `frame_out`
+// The same without a byte more, where the output has no room: the end of a stream. Only the last bytes go one at a time.
+static void zstd_copy_match_exact(uint8_t* into, size_t offset, size_t length)
+{
+    const size_t wide = length > BUSTER_ZSTD_COPY_ROOM ? length - BUSTER_ZSTD_COPY_ROOM : 0;
+    if (wide != 0)
+    {
+        zstd_copy_match(into, offset, wide);
+    }
+    const uint8_t* const from = into - offset;
+    for (size_t at = wide; at < length; at += 1)
+    {
+        into[at] = from[at];
+    }
+}
+
+// A block's sequences section, executed over its literals (LITERAL_SIZE, and a copy's room) into the output at `frame_out`
 // (the frame's start, so a match may reach into earlier blocks): each sequence copies its literals, then its match
 // from its offset back, resolving the repeat codes 1, 2 and 3 against the frame's repeat offsets. `produced` is
 // the frame's output before this block, `capacity` the frame output's room, `block_produced` what this block made.
-static ZstdError zstd_decode_sequences(const uint8_t* source, size_t size, ZstdFrameState* state, uint8_t* frame_out, size_t produced,
-                                       size_t capacity, size_t literal_size, size_t* block_produced)
+static ZstdError zstd_decode_sequences(const uint8_t* source, size_t size, ZstdFrameState* state, const uint8_t* literals, uint8_t* frame_out,
+                                       size_t produced, size_t capacity, size_t literal_size, size_t* block_produced)
 {
     ZstdError result = ZSTD_ERROR_NONE;
     uint32_t nseq = 0;
@@ -906,157 +1037,149 @@ static ZstdError zstd_decode_sequences(const uint8_t* source, size_t size, ZstdF
     ZstdForward forward = { .next = source + (header < size ? header : size), .end = source + size };
     if (result == ZSTD_ERROR_NONE && nseq != 0)
     {
-        result = zstd_read_sequence_table(&forward, source + header, &state->ll, (modes >> 6) & 3, 35, 9, zstd_predefined_ll, BUSTER_ZSTD_PREDEFINED_LL, 6);
+        result = zstd_read_sequence_table(&forward, source + header, &state->ll, (modes >> 6) & 3, 35, 9, zstd_predefined_ll, BUSTER_ZSTD_PREDEFINED_LL, 6, zstd_ll_base, zstd_ll_extra);
     }
     if (result == ZSTD_ERROR_NONE && nseq != 0)
     {
-        result = zstd_read_sequence_table(&forward, source + header, &state->of, (modes >> 4) & 3, 31, 8, zstd_predefined_of, BUSTER_ZSTD_PREDEFINED_OF, 5);
+        result = zstd_read_sequence_table(&forward, source + header, &state->of, (modes >> 4) & 3, 31, 8, zstd_predefined_of, BUSTER_ZSTD_PREDEFINED_OF, 5, zstd_of_base, zstd_of_extra);
     }
     if (result == ZSTD_ERROR_NONE && nseq != 0)
     {
-        result = zstd_read_sequence_table(&forward, source + header, &state->ml, (modes >> 2) & 3, 52, 9, zstd_predefined_ml, BUSTER_ZSTD_PREDEFINED_ML, 6);
+        result = zstd_read_sequence_table(&forward, source + header, &state->ml, (modes >> 2) & 3, 52, 9, zstd_predefined_ml, BUSTER_ZSTD_PREDEFINED_ML, 6, zstd_ml_base, zstd_ml_extra);
     }
-    size_t made = 0;
-    size_t lit_pos = 0;
-    if (result == ZSTD_ERROR_NONE && nseq == 0)
+    uint8_t* const block_out = frame_out + produced;
+    uint8_t* const out_end = frame_out + capacity;
+    uint8_t* out = block_out;
+    const uint8_t* literal = literals;
+    const uint8_t* const literal_end = literals + literal_size;
+    if (result == ZSTD_ERROR_NONE && nseq != 0)
     {
-        if (literal_size > capacity - produced)
+        const uint8_t* const start = forward.next;
+        const ZstdFseEntry* const ll_entries = state->ll.entries;
+        const ZstdFseEntry* const of_entries = state->of.entries;
+        const ZstdFseEntry* const ml_entries = state->ml.entries;
+        int64_t pos = zstd_backward_bits(start, (size_t)(source + size - start));
+        uint32_t ll_state = 0;
+        uint32_t of_state = 0;
+        uint32_t ml_state = 0;
+        if (pos >= 0)
+        {
+            uint64_t window = zstd_window(start, pos);
+            ll_state = zstd_top(window, state->ll.accuracy);
+            window <<= state->ll.accuracy;
+            of_state = zstd_top(window, state->of.accuracy);
+            window <<= state->of.accuracy;
+            ml_state = zstd_top(window, state->ml.accuracy);
+            pos -= state->ll.accuracy + state->of.accuracy + state->ml.accuracy;
+        }
+        __m128i repeats = _mm_setr_epi32((int)state->repeats[0], (int)state->repeats[1], (int)state->repeats[2], 0);
+        uint32_t state_bits = 0;
+        uint32_t left = nseq;
+        while (left != 0 && pos >= 0)
+        {
+            const ZstdFseEntry ll = ll_entries[ll_state];
+            const ZstdFseEntry of = of_entries[of_state];
+            const ZstdFseEntry ml = ml_entries[ml_state];
+            const uint32_t value_bits = (uint32_t)of.extra + ml.extra + ll.extra;
+            state_bits = (uint32_t)ll.bits + ml.bits + of.bits;
+            const uint32_t all_bits = value_bits + state_bits;
+            uint32_t of_value = of.value;
+            size_t match_length = ml.value;
+            size_t literal_length = ll.value;
+            if (BUSTER_LIKELY(all_bits <= BUSTER_ZSTD_WINDOW_BITS))
+            {
+                // All six fields from one word, the last one lowest: the states' bits, then the values'.
+                uint64_t fields = zstd_window(start, pos) >> ((64u - all_bits) & 63u);
+                of_state = of.base + (uint32_t)_bzhi_u64(fields, of.bits);
+                fields >>= of.bits;
+                ml_state = ml.base + (uint32_t)_bzhi_u64(fields, ml.bits);
+                fields >>= ml.bits;
+                ll_state = ll.base + (uint32_t)_bzhi_u64(fields, ll.bits);
+                fields >>= ll.bits;
+                literal_length += _bzhi_u64(fields, ll.extra);
+                fields >>= ll.extra;
+                match_length += _bzhi_u64(fields, ml.extra);
+                fields >>= ml.extra;
+                of_value += (uint32_t)_bzhi_u64(fields, of.extra);
+            }
+            else
+            {
+                // Long lengths beside a far offset: a window for the offset, one for the lengths and one for the states. The later ones may lie
+                // past the stream's start, where nothing is loaded and the position, negative after them, ends the loop.
+                const int64_t lengths = pos - of.extra;
+                const int64_t states = pos - value_bits;
+                uint64_t window = lengths >= 0 ? zstd_window(start, lengths) : 0;
+                of_value += zstd_top(zstd_window(start, pos), of.extra);
+                match_length += zstd_top(window, ml.extra);
+                literal_length += zstd_top(window << ml.extra, ll.extra);
+                window = states >= 0 ? zstd_window(start, states) : 0;
+                ll_state = ll.base + zstd_top(window, ll.bits);
+                window <<= ll.bits;
+                ml_state = ml.base + zstd_top(window, ml.bits);
+                window <<= ml.bits;
+                of_state = of.base + zstd_top(window, of.bits);
+            }
+            // The last sequence moves the states too; its bits are given back after the loop.
+            pos -= all_bits;
+
+            // The offset: a new one, or a repeated one by its number, which counts from one further where no literals come first. The fourth
+            // is then the first less one.
+            const bool is_new = of_value > 3u;
+            const uint32_t number = is_new ? 3u : of_value - 1u + (literal_length == 0 ? 1u : 0u);
+            const uint32_t fourth = is_new ? of_value - 3u : (uint32_t)_mm_cvtsi128_si32(repeats) - 1u;
+            repeats = _mm_shuffle_epi8(_mm_insert_epi32(repeats, (int)fourth, 3), _mm_load_si128((const __m128i*)zstd_repeat_moves[number]));
+            const size_t offset = (uint32_t)_mm_cvtsi128_si32(repeats);
+
+            const size_t room = (size_t)(out_end - out);
+            const size_t length = literal_length + match_length;
+            const bool bad = offset - 1u >= (size_t)(out - frame_out) + literal_length || literal_length > (size_t)(literal_end - literal) || length > room;
+            if (BUSTER_UNLIKELY(bad))
+            {
+                result = ZSTD_ERROR_DATA;
+                left = 1u;
+            }
+            else if (BUSTER_LIKELY(length + BUSTER_ZSTD_COPY_ROOM <= room))
+            {
+                _mm_storeu_si128((__m128i*)out, _mm_loadu_si128((const __m128i*)literal));
+                for (size_t at = 16u; at < literal_length; at += 32u)
+                {
+                    _mm256_storeu_si256((__m256i*)(out + at), _mm256_loadu_si256((const __m256i*)(literal + at)));
+                }
+                zstd_copy_match(out + literal_length, offset, match_length);
+            }
+            else
+            {
+                memcpy(out, literal, literal_length);
+                zstd_copy_match_exact(out + literal_length, offset, match_length);
+            }
+            out += bad ? 0u : length;
+            literal += bad ? 0u : literal_length;
+            left -= 1;
+        }
+        // The sequences must take all of the stream's bits and no more.
+        if (result == ZSTD_ERROR_NONE && (left != 0 || pos + (int64_t)state_bits != 0))
+        {
+            result = ZSTD_ERROR_DATA;
+        }
+        _Alignas(16) uint32_t kept[4];
+        _mm_store_si128((__m128i*)kept, repeats);
+        memcpy(state->repeats, kept, sizeof(state->repeats));
+    }
+    // The literals that no sequence took are the block's tail.
+    if (result == ZSTD_ERROR_NONE)
+    {
+        const size_t trailing = (size_t)(literal_end - literal);
+        if (trailing > (size_t)(out_end - out))
         {
             result = ZSTD_ERROR_DATA;
         }
         else
         {
-            memcpy(frame_out + produced, state->literals, literal_size);
-            made = literal_size;
+            memcpy(out, literal, trailing);
+            out += trailing;
         }
     }
-    {
-        const size_t stream_at = result == ZSTD_ERROR_NONE ? (size_t)(forward.next - source) : size;
-        ZstdBackward backward = { 0 };
-        zstd_backward_init(&backward, source + stream_at, size - stream_at);
-        if (result == ZSTD_ERROR_NONE && nseq != 0 && !backward.valid)
-        {
-            result = ZSTD_ERROR_DATA;
-        }
-        uint32_t ll_state = 0;
-        uint32_t of_state = 0;
-        uint32_t ml_state = 0;
-        if (result == ZSTD_ERROR_NONE && nseq != 0)
-        {
-            ll_state = state->ll.rle ? 0 : zstd_backward_read(&backward, state->ll.accuracy);
-            of_state = state->of.rle ? 0 : zstd_backward_read(&backward, state->of.accuracy);
-            ml_state = state->ml.rle ? 0 : zstd_backward_read(&backward, state->ml.accuracy);
-        }
-        for (uint32_t sequence = 0; result == ZSTD_ERROR_NONE && sequence < nseq; sequence += 1)
-        {
-            const uint32_t ll_code = zstd_sequence_symbol(&state->ll, ll_state);
-            const uint32_t ml_code = zstd_sequence_symbol(&state->ml, ml_state);
-            const uint32_t of_code = zstd_sequence_symbol(&state->of, of_state);
-            const uint64_t of_value = ((uint64_t)1 << of_code) + zstd_backward_read(&backward, of_code);
-            const size_t match_length = zstd_ml_base[ml_code] + zstd_backward_read(&backward, zstd_ml_extra[ml_code]);
-            const size_t lit_length = zstd_ll_base[ll_code] + zstd_backward_read(&backward, zstd_ll_extra[ll_code]);
-            if (sequence + 1 < nseq)
-            {
-                ll_state = zstd_sequence_next(&backward, &state->ll, ll_state);
-                ml_state = zstd_sequence_next(&backward, &state->ml, ml_state);
-                of_state = zstd_sequence_next(&backward, &state->of, of_state);
-            }
-            uint64_t offset = 0;
-            if (of_value > 3)
-            {
-                offset = of_value - 3;
-                state->repeats[2] = state->repeats[1];
-                state->repeats[1] = state->repeats[0];
-                state->repeats[0] = offset;
-            }
-            else if (lit_length == 0 && of_value == 1)
-            {
-                offset = state->repeats[1];
-                state->repeats[1] = state->repeats[0];
-                state->repeats[0] = offset;
-            }
-            else if (lit_length == 0 && of_value == 2)
-            {
-                offset = state->repeats[2];
-                state->repeats[2] = state->repeats[1];
-                state->repeats[1] = state->repeats[0];
-                state->repeats[0] = offset;
-            }
-            else if (lit_length == 0)
-            {
-                offset = state->repeats[0] >= 1 ? state->repeats[0] - 1 : 0;
-                state->repeats[2] = state->repeats[1];
-                state->repeats[1] = state->repeats[0];
-                state->repeats[0] = offset;
-            }
-            else if (of_value == 1)
-            {
-                offset = state->repeats[0];
-            }
-            else if (of_value == 2)
-            {
-                offset = state->repeats[1];
-                state->repeats[1] = state->repeats[0];
-                state->repeats[0] = offset;
-            }
-            else
-            {
-                offset = state->repeats[2];
-                state->repeats[2] = state->repeats[1];
-                state->repeats[1] = state->repeats[0];
-                state->repeats[0] = offset;
-            }
-            if (offset == 0 || offset > produced + made + lit_length)
-            {
-                result = ZSTD_ERROR_DATA;
-            }
-            else if (lit_length > literal_size - lit_pos)
-            {
-                result = ZSTD_ERROR_DATA;
-            }
-            else if (lit_length + match_length > capacity - produced - made)
-            {
-                result = ZSTD_ERROR_DATA;
-            }
-            else
-            {
-                uint8_t* const into = frame_out + produced + made;
-                memcpy(into, state->literals + lit_pos, lit_length);
-                const uint8_t* const from = into + lit_length - (size_t)offset;
-                if (offset >= match_length)
-                {
-                    memcpy(into + lit_length, from, match_length);
-                }
-                else
-                {
-                    for (size_t at = 0; at < match_length; at += 1)
-                    {
-                        into[lit_length + at] = from[at];
-                    }
-                }
-                lit_pos += lit_length;
-                made += lit_length + match_length;
-            }
-        }
-        if (result == ZSTD_ERROR_NONE && nseq != 0 && backward.consumed > backward.total)
-        {
-            result = ZSTD_ERROR_DATA;
-        }
-        // The literals no sequence took are the block's tail.
-        if (result == ZSTD_ERROR_NONE && nseq != 0)
-        {
-            const size_t trailing = literal_size - lit_pos;
-            if (trailing > capacity - produced - made)
-            {
-                result = ZSTD_ERROR_DATA;
-            }
-            else
-            {
-                memcpy(frame_out + produced + made, state->literals + lit_pos, trailing);
-                made += trailing;
-            }
-        }
-    }
+    const size_t made = (size_t)(out - block_out);
     *block_produced = made;
     return result;
 }
@@ -1199,6 +1322,10 @@ static ZstdError zstd_decompress_frame(const uint8_t* source, size_t size, ZstdF
     const bool checksum = (descriptor & 0x04) != 0;
     const uint32_t dictid_flag = descriptor & 3;
     pos = 5;
+    if ((descriptor & 0x08) != 0)
+    {
+        result = ZSTD_ERROR_FORMAT; // a reserved bit
+    }
     if (result == ZSTD_ERROR_NONE && !single_segment)
     {
         if (pos >= size)
@@ -1321,10 +1448,11 @@ static ZstdError zstd_decompress_frame(const uint8_t* source, size_t size, ZstdF
                     size_t lit_consumed = 0;
                     size_t lit_size = 0;
                     size_t block_made = 0;
-                    result = zstd_decode_literals(block, block_size, state, &lit_consumed, &lit_size);
+                    const uint8_t* literals = 0;
+                    result = zstd_decode_literals(block, block_size, state, &literals, &lit_consumed, &lit_size);
                     if (result == ZSTD_ERROR_NONE)
                     {
-                        result = zstd_decode_sequences(block + lit_consumed, block_size - lit_consumed, state, destination, made, capacity, lit_size,
+                        result = zstd_decode_sequences(block + lit_consumed, block_size - lit_consumed, state, literals, destination, made, capacity, lit_size,
                                                        &block_made);
                     }
                     if (result == ZSTD_ERROR_NONE && block_made > BUSTER_ZSTD_BLOCK_MAX)
@@ -1369,13 +1497,14 @@ static ZstdError zstd_decompress_frame(const uint8_t* source, size_t size, ZstdF
 static ZstdError zstd_decompress(const uint8_t* source, size_t source_size, uint8_t* destination, size_t destination_size)
 {
     ZstdError result = ZSTD_ERROR_NONE;
-    ZstdFrameState state = { 0 };
-    uint8_t* const scratch = malloc(BUSTER_ZSTD_BLOCK_MAX);
+    ZstdFrameState state; // a frame sets what it reads: the tables are large
+    uint8_t* const scratch = malloc(BUSTER_ZSTD_BLOCK_MAX + BUSTER_ZSTD_COPY_ROOM);
     if (scratch == 0)
     {
         result = ZSTD_ERROR_FORMAT;
     }
     state.literals = scratch;
+    state.source_end = source + source_size;
     size_t pos = 0;
     size_t produced = 0;
     while (result == ZSTD_ERROR_NONE && pos < source_size)

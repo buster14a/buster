@@ -22,7 +22,7 @@
 #include <buster/compiler/c_wavefront_opt_b2.h>
 #include <buster/compiler/c_wavefront_opt_b2_edge.c>
 #include <buster/compiler/c_wavefront_opt_b2_order.c>
-#include <immintrin.h>
+#include <buster/compiler/host_isa.h>
 
 #define BUSTER_B2_NOINLINE __attribute__((noinline))
 #define BUSTER_B2_COLD __attribute__((noinline, cold))
@@ -298,7 +298,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_le64(WfOptB2Work* work, const WfOp
         if (!is_acyc)
         {
             depth_ok = wf_b2_compute_exact_loop_depth(&work->arena, fn, out->rpo_order, out->rpo_num, out->rpo_count,
-                                                      out->loop_depth, NULL, out->layout);
+                                                      out->loop_depth, out->layout);
         }
         if (depth_ok && b_gen != NULL && b_kill != NULL && b_in != NULL &&
             (ctx->total_phi_count == 0u || phi_rpo != NULL))
@@ -1705,7 +1705,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_dce(WfOptB2Work* work, const WfOpt
             if (!is_acyc)
             {
                 depth_ok = wf_b2_compute_exact_loop_depth(&work->arena, fn, out->rpo_order, out->rpo_num,
-                                                          out->rpo_count, out->loop_depth, NULL, out->layout);
+                                                          out->rpo_count, out->loop_depth, out->layout);
             }
 
             // 2. Fused Branchless Reverse-RPO DCE + Flat 64b Cross-BB Capture (NO second xbb pass!).

@@ -359,6 +359,43 @@ BUSTER_WF_TEST_FUSED(nmsub_f32, "vfnmsub213ss")
 BUSTER_WF_TEST_FUSED(nmsub_f64, "vfnmsub213sd")
 #undef BUSTER_WF_TEST_FUSED
 
+static bool wf_test_arith_host_has(const WfTestArith* t)
+{
+    const bool avx512 = __builtin_cpu_supports("avx512dq") != 0 && __builtin_cpu_supports("avx512vl") != 0;
+    const bool only_512 = t->what == WF_VEC_CVTU64F32 || t->what == WF_VEC_CVTU64F64 || t->what == WF_VEC_CVTF32U32 ||
+                          t->what == WF_VEC_CVTF32U64 || t->what == WF_VEC_CVTF64U32 || t->what == WF_VEC_CVTF64U64;
+    return avx512 || !only_512;
+}
+
+__attribute__((target("avx512dq,avx512vl")))
+static __m128i wf_test_arith_host_avx512(const WfTestArith* t, uint32_t imm, __m128i x, __m128 fx, __m128d dx)
+{
+    __m128i r = _mm_setzero_si128();
+    switch (t->what)
+    {
+        case WF_VEC_CVTU32F32: r = _mm_castps_si128(_mm_cvtepu32_ps(x)); break;
+        case WF_VEC_CVTI64F32: r = _mm_castps_si128(_mm_cvtepi64_ps(x)); break;
+        case WF_VEC_CVTU64F32: r = _mm_castps_si128(_mm_cvtepu64_ps(x)); break;
+        case WF_VEC_CVTU32F64: r = _mm_castpd_si128(_mm_cvtepu32_pd(x)); break;
+        case WF_VEC_CVTI64F64: r = _mm_castpd_si128(_mm_cvtepi64_pd(x)); break;
+        case WF_VEC_CVTU64F64: r = _mm_castpd_si128(_mm_cvtepu64_pd(x)); break;
+        case WF_VEC_CVTF32U32: r = _mm_cvttps_epu32(fx); break;
+        case WF_VEC_CVTF32I64: r = _mm_cvttps_epi64(fx); break;
+        case WF_VEC_CVTF32U64: r = _mm_cvttps_epu64(fx); break;
+        case WF_VEC_CVTF64U32: r = _mm_cvttpd_epu32(dx); break;
+        case WF_VEC_CVTF64I64: r = _mm_cvttpd_epi64(dx); break;
+        case WF_VEC_CVTF64U64: r = _mm_cvttpd_epu64(dx); break;
+        case WF_VEC_ROUNDF32:
+            r = _mm_castps_si128(imm == 8u ? _mm_roundscale_ps(fx, 8) : imm == 9u ? _mm_roundscale_ps(fx, 9) : imm == 10u ? _mm_roundscale_ps(fx, 10) : _mm_roundscale_ps(fx, 11));
+            break;
+        case WF_VEC_ROUNDF64:
+            r = _mm_castpd_si128(imm == 8u ? _mm_roundscale_pd(dx, 8) : imm == 9u ? _mm_roundscale_pd(dx, 9) : imm == 10u ? _mm_roundscale_pd(dx, 10) : _mm_roundscale_pd(dx, 11));
+            break;
+        default: break;
+    }
+    return r;
+}
+
 // The lowest lane of the instruction itself, for floating point.
 static uint64_t wf_test_arith_host(const WfTestArith* t, uint32_t imm, uint64_t a, uint64_t b, uint64_t c)
 {
@@ -369,25 +406,26 @@ static uint64_t wf_test_arith_host(const WfTestArith* t, uint32_t imm, uint64_t 
     const __m128d dx = _mm_castsi128_pd(x);
     const __m128 fy = _mm_castsi128_ps(y);
     const __m128d dy = _mm_castsi128_pd(y);
+    const bool avx512 = __builtin_cpu_supports("avx512dq") != 0 && __builtin_cpu_supports("avx512vl") != 0;
     __m128i r = _mm_setzero_si128();
     switch (t->what)
     {
         case WF_VEC_CVTI32F32: r = _mm_castps_si128(_mm_cvtepi32_ps(x)); break;
-        case WF_VEC_CVTU32F32: r = _mm_castps_si128(_mm_cvtepu32_ps(x)); break;
-        case WF_VEC_CVTI64F32: r = _mm_castps_si128(_mm_cvtepi64_ps(x)); break;
-        case WF_VEC_CVTU64F32: r = _mm_castps_si128(_mm_cvtepu64_ps(x)); break;
+        case WF_VEC_CVTU32F32: r = avx512 ? wf_test_arith_host_avx512(t, imm, x, fx, dx) : _mm_castps_si128(_mm_cvtsi64_ss(_mm_setzero_ps(), (int64_t)(uint32_t)a)); break;
+        case WF_VEC_CVTI64F32: r = avx512 ? wf_test_arith_host_avx512(t, imm, x, fx, dx) : _mm_castps_si128(_mm_cvtsi64_ss(_mm_setzero_ps(), (int64_t)a)); break;
+        case WF_VEC_CVTU64F32: r = wf_test_arith_host_avx512(t, imm, x, fx, dx); break;
         case WF_VEC_CVTI32F64: r = _mm_castpd_si128(_mm_cvtepi32_pd(x)); break;
-        case WF_VEC_CVTU32F64: r = _mm_castpd_si128(_mm_cvtepu32_pd(x)); break;
-        case WF_VEC_CVTI64F64: r = _mm_castpd_si128(_mm_cvtepi64_pd(x)); break;
-        case WF_VEC_CVTU64F64: r = _mm_castpd_si128(_mm_cvtepu64_pd(x)); break;
+        case WF_VEC_CVTU32F64: r = avx512 ? wf_test_arith_host_avx512(t, imm, x, fx, dx) : _mm_castpd_si128(_mm_cvtsi64_sd(_mm_setzero_pd(), (int64_t)(uint32_t)a)); break;
+        case WF_VEC_CVTI64F64: r = avx512 ? wf_test_arith_host_avx512(t, imm, x, fx, dx) : _mm_castpd_si128(_mm_cvtsi64_sd(_mm_setzero_pd(), (int64_t)a)); break;
+        case WF_VEC_CVTU64F64: r = wf_test_arith_host_avx512(t, imm, x, fx, dx); break;
         case WF_VEC_CVTF32I32: r = _mm_cvttps_epi32(fx); break;
-        case WF_VEC_CVTF32U32: r = _mm_cvttps_epu32(fx); break;
-        case WF_VEC_CVTF32I64: r = _mm_cvttps_epi64(fx); break;
-        case WF_VEC_CVTF32U64: r = _mm_cvttps_epu64(fx); break;
+        case WF_VEC_CVTF32U32: r = wf_test_arith_host_avx512(t, imm, x, fx, dx); break;
+        case WF_VEC_CVTF32I64: r = avx512 ? wf_test_arith_host_avx512(t, imm, x, fx, dx) : _mm_cvtsi64_si128(_mm_cvttss_si64(fx)); break;
+        case WF_VEC_CVTF32U64: r = wf_test_arith_host_avx512(t, imm, x, fx, dx); break;
         case WF_VEC_CVTF64I32: r = _mm_cvttpd_epi32(dx); break;
-        case WF_VEC_CVTF64U32: r = _mm_cvttpd_epu32(dx); break;
-        case WF_VEC_CVTF64I64: r = _mm_cvttpd_epi64(dx); break;
-        case WF_VEC_CVTF64U64: r = _mm_cvttpd_epu64(dx); break;
+        case WF_VEC_CVTF64U32: r = wf_test_arith_host_avx512(t, imm, x, fx, dx); break;
+        case WF_VEC_CVTF64I64: r = avx512 ? wf_test_arith_host_avx512(t, imm, x, fx, dx) : _mm_cvtsi64_si128(_mm_cvttsd_si64(dx)); break;
+        case WF_VEC_CVTF64U64: r = wf_test_arith_host_avx512(t, imm, x, fx, dx); break;
         case WF_VEC_CVTF32F64: r = _mm_castpd_si128(_mm_cvtps_pd(fx)); break;
         case WF_VEC_CVTF64F32: r = _mm_castps_si128(_mm_cvtpd_ps(dx)); break;
         case WF_VEC_MINF32: r = _mm_castps_si128(_mm_min_ps(fx, fy)); break;
@@ -405,10 +443,12 @@ static uint64_t wf_test_arith_host(const WfTestArith* t, uint32_t imm, uint64_t 
         case WF_VEC_SQRTF32: r = _mm_castps_si128(_mm_sqrt_ps(fx)); break;
         case WF_VEC_SQRTF64: r = _mm_castpd_si128(_mm_sqrt_pd(dx)); break;
         case WF_VEC_ROUNDF32:
-            r = _mm_castps_si128(imm == 8u ? _mm_roundscale_ps(fx, 8) : imm == 9u ? _mm_roundscale_ps(fx, 9) : imm == 10u ? _mm_roundscale_ps(fx, 10) : _mm_roundscale_ps(fx, 11));
+            r = avx512 ? wf_test_arith_host_avx512(t, imm, x, fx, dx)
+                       : _mm_castps_si128(imm == 8u ? _mm_round_ps(fx, 8) : imm == 9u ? _mm_round_ps(fx, 9) : imm == 10u ? _mm_round_ps(fx, 10) : _mm_round_ps(fx, 11));
             break;
         case WF_VEC_ROUNDF64:
-            r = _mm_castpd_si128(imm == 8u ? _mm_roundscale_pd(dx, 8) : imm == 9u ? _mm_roundscale_pd(dx, 9) : imm == 10u ? _mm_roundscale_pd(dx, 10) : _mm_roundscale_pd(dx, 11));
+            r = avx512 ? wf_test_arith_host_avx512(t, imm, x, fx, dx)
+                       : _mm_castpd_si128(imm == 8u ? _mm_round_pd(dx, 8) : imm == 9u ? _mm_round_pd(dx, 9) : imm == 10u ? _mm_round_pd(dx, 10) : _mm_round_pd(dx, 11));
             break;
         default: break;
     }
@@ -496,7 +536,7 @@ static bool wf_test_arith_expect(const WfTestArith* t, uint32_t imm, uint32_t fr
         else
         {
             r = wf_test_arith_lane(t, imm, x[0], x[2], x[4], &lost);
-            const bool number = t->real || t->kind == WF_TEST_FROM_INT;
+            const bool number = (t->real || t->kind == WF_TEST_FROM_INT) && wf_test_arith_host_has(t);
             if (number && ((wf_test_arith_host(t, imm, x[0], x[2], x[4]) ^ r) & ~lost) != 0u)
             {
                 fprintf(stderr, "FAIL [arithmetic]: %s imm %u of 0x%llx, 0x%llx and 0x%llx is 0x%llx by integers and 0x%llx by the processor\n", wf_ir_vec_names[t->what], imm, (unsigned long long)x[0],
