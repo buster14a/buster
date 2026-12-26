@@ -379,16 +379,19 @@ compiler/fuzz
   proves   No input makes the compiler crash or a sanitizer report
   owner    runner
   today    drawn.yml draw-1: Seed and fuzz the Wavefront C17 compiler with deterministic mutation seed
+  today    hosts.yml v3: Seed and fuzz the AVX2 Wavefront C17 compiler with deterministic mutation seed
 
 compiler/fuzz-replay
   proves   A crash that the fuzzer finds is kept and can be replayed
   owner    runner
   today    drawn.yml draw-1: Prove Wavefront crash preservation and exact-input replay
+  today    hosts.yml v3: Prove the AVX2 fuzzer's crash preservation and exact-input replay
 
 compiler/fuzz-start
   proves   The fuzzer reads its options and its seeds before a campaign begins
   owner    runner
   today    drawn.yml draw-1: Build the Wavefront C17 fuzzer and check its options
+  today    hosts.yml v3: Build the AVX2 Wavefront C17 fuzzer and check its options
 
 optimizer/capture
   proves   What the optimizer keeps of a unit's types and qualifiers is right

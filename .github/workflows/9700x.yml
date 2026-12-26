@@ -801,7 +801,7 @@ jobs:
   # Other hosts (docs/hosts.md, #6270, #5672): Linux x86-64 AVX2 (v3) wavefront gates on any ubuntu-26.04 runner,
   # without drawing an AVX-512 machine. Runs wherever the hosted rows and wavefront gates run, and qualification
   # requires it alongside them. Its items v3-1 and v3-2 share the fourteen gates; where the wavefront job has m1 and t1,
-  # v3-3 and v3-4 run the same gates for AVX2.
+  # v3-3 and v3-4 run the same gates for AVX2, and v3-5 the fuzz job's Wavefront campaign (fw1).
   hosts:
     name: Other hosts
     needs: [changes, evidence, policy, prepare-hosted-tools]
@@ -812,7 +812,7 @@ jobs:
     with:
       hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}
       wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}
-      items: ${{ (github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '["v3-1", "v3-2"]' || '["v3-1", "v3-2", "v3-3", "v3-4"]' }}
+      items: ${{ (github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '["v3-1", "v3-2"]' || '["v3-1", "v3-2", "v3-3", "v3-4", "v3-5"]' }}
 
   # Produce the immutable bundle on hosted resources before the native job can request Benchpress.
   # Explicit pilots and eligible nightly dispatches use the bundle mode selected by evidence.

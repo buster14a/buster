@@ -81,8 +81,8 @@ nothing, since the queue tested it before it landed.
     #2924);
   - the Wavefront gates' items `w1`, `w2`, `m1` and `t1` in the drawn `wavefront`
     row (#5466, #5467, #5966; a pull request runs `w1` and `w2` alone);
-  - the same gates for the AVX2 version, `v3-1` to `v3-4` in `hosts.yml` (#6270; a
-    pull request runs `v3-1` and `v3-2` alone);
+  - the same gates for the AVX2 version, `v3-1` to `v3-4` in `hosts.yml`, and
+    `fw1`'s campaign, `v3-5` (#6270; a pull request runs `v3-1` and `v3-2` alone);
   - the performance readers' one job and the CI glue fixtures (#5464);
   - two fuzz items in one drawn job, `fl1` (the expanded linker libFuzzer entry,
     override and crash/replay proof) and `fw1` (the Wavefront C17 libFuzzer
@@ -397,7 +397,7 @@ ASan+UBSan+libFuzzer and `BUSTER_WF_CHECK_LABELS=1`, seeds it from
 draw in parallel, each has 10,000 inputs on merge-queue candidates and 100,000
 on scheduled/manual runs, and only a failed run uploads its executables. The
 drawn matrix's compiler builds run at `-O3` throughout; the standalone
-Wavefront fuzzer builds with clang at `-O0 -g`.
+Wavefront fuzzer builds with clang at `-O0 -g`, and at `-O1 -g` for AVX2 (`v3-5`).
 `BUSTER_SANITIZER_OPTIMIZATION=1|2|3` remains available for explicit diagnostic builds.
 See `docs/ci.md` for usage and the precise coverage boundaries.
 After all the hosted variants and fuzz jobs a run has pass on the same triggering revision, Benchpress
