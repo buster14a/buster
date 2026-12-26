@@ -273,12 +273,14 @@ all other changes are on both sides.
 | | M cycles |
 | --- | ---: |
 | Step 1 | -3.6 |
-| Step 4: the prices, the choice, the stores and loads | +5.2 |
-| With it: K-LiveDCE's rows of variables are one word where that is enough | -4.5 |
-| With it: less work in K-RA for the same code | -1.3 |
-| **Together** | **-4.2** |
+| Step 4 with what comes with it | -0.3 |
+| **Together** | **-3.9** |
 
-So step 4 costs nothing on balance. The means of its rows are over four placements.
+Step 4 alone cost 5.2 M. What comes with it paid for that: K-LiveDCE's rows of variables are one word where that is enough (-4.5 M), and K-RA does less for
+the same code (-1.3 M, and more since). `raddbg` compiles as fast as before, `radbin` 1% faster and Lua 0.6% slower, over four placements.
+
+**K-RA gives its working memory back.** The code generator's peak stands on what B2 leaves in the arena, and each page of 2 MiB costs half a million cycles.
+So K-RA's results come first in its block, and all behind the last operation goes back. The peak fell by a fifth, from 51.6 to 40.5 MiB in `raddbg`.
 
 **K-LiveDCE was the reserve,** and part of it is spent. Up to 64 variables have rows of one word now, and a block has another turn only where an edge goes back.
 More of them still go through `wf_b2_soa_dce_homes_fixpoint`, 12.6 M cycles in `raddbg`. The new way with rows of several words took 70% longer
@@ -294,6 +296,8 @@ look at the operands of 222,000 operations, and about +1.0 M for the table, whic
   only a phi takes the value. `--verify` and `--exec` work out each price again from the operations, in another way than K-RA. The stores and
   the loads back into the register have to be exactly those of the price, and the loads of last reads at most.
 - **The choice:** two functions by hand, in which each of the four rules has to give the registers to the values that would lose most.
+- **Too little memory:** 23 functions get every limit of memory up to what K-RA takes, and fail or keep their prices and operations. One without prices would
+  pass the check above.
 - **Values** (`wf_opt_b2_exec_calls.c`): 464 functions with 3 to 13 values over calls, which run in the interpreter and natively: over one call and two, over
   a division and a compare-exchange, in loops, in both arms of a branch, for parameters, results and values that only arguments read.
 - **The checker** (`wf_b2_verify`) accepts each function of the corpora and of Csmith's and YARPGen's programs, and `wf_objcheck` its
@@ -311,6 +315,8 @@ look at the operands of 222,000 operations, and about +1.0 M for the table, whic
 - **A register that has been free since a value started** is one whose last value ended before that. The new value's own start isn't enough to ask for.
 - **Room for a table that few functions need** costs every run a page of 2 MiB if it moves the peak over a border: 0.5 M cycles. It's taken where the table
   is made.
+- **The table of values with a number is folded** in functions with 2048 values or more, so a value without one can pass. What goes to number 0 counts for
+  nothing, and that place has to end as 0.
 - **`wf_b2_soa_ra_alloc`'s loop:** one more check per value costs 2.5% to 5% of K-RA. So the prices come from a pass of their own, and only
   the rare path asks for them.
 
