@@ -4877,31 +4877,37 @@ static BUSTER_B2_COLD_PMOST void wf_b2_soa_alloc_non_gpr(const WfOptSoAFunc* sf,
 static BUSTER_B2_COLD uint16_t wf_b2_soa_color_spills(WfOptIrArena* arena, uint32_t lpos, uint32_t np,
                                                           const uint32_t* spilled_v, uint32_t spilled_cnt,
                                                           const uint32_t* val_start, const uint32_t* val_end,
-                                                          const uint32_t* val_weight, uint16_t* val_slot,
-                                                          bool unshared)
+                                                          uint16_t* val_slot, bool unshared)
 {
     uint16_t spill_slots = 0u;
     uint32_t* const s_head = (uint32_t*)wf_opt_ir_arena_alloc(arena, (size_t)(lpos + 2u) * sizeof(uint32_t), 64u);
     uint32_t* const s_next = (uint32_t*)wf_opt_ir_arena_alloc(arena, (size_t)np * sizeof(uint32_t), 64u);
     uint32_t* const extra_slot_end =
         (uint32_t*)wf_opt_ir_arena_alloc(arena, (size_t)(spilled_cnt + 16u) * sizeof(uint32_t), 64u);
-    uint32_t* const slot_weight =
-        (uint32_t*)wf_opt_ir_arena_zalloc(arena, (size_t)(spilled_cnt + 16u) * sizeof(uint32_t), 64u);
-    if (s_head != NULL && s_next != NULL && extra_slot_end != NULL && slot_weight != NULL)
+    // A bit for each position where one of them starts. There are few, and only there S_HEAD says anything.
+    uint64_t* const starts = (uint64_t*)wf_opt_ir_arena_zalloc(arena, (size_t)((lpos >> 6) + 1u) * sizeof(uint64_t), 64u);
+    if (s_head != NULL && s_next != NULL && extra_slot_end != NULL && starts != NULL)
     {
-        memset(s_head, 0xFF, (size_t)(lpos + 2u) * sizeof(uint32_t));
         for (uint32_t k = 0u; k < spilled_cnt; k += 1u)
         {
             const uint32_t v = spilled_v[k];
             const uint32_t stp = val_start[v];
-            s_next[v] = s_head[stp];
+            const uint64_t bit = UINT64_C(1) << (stp & 63u);
+            s_next[v] = (starts[stp >> 6] & bit) != 0u ? s_head[stp] : UINT32_MAX;
             s_head[stp] = v;
+            starts[stp >> 6] |= bit;
         }
         __m512i v_fast_end = _mm512_set1_epi32(-1);
-        for (uint32_t p = 0u; p < lpos; p += 1u)
+        for (uint32_t w = 0u; w <= lpos >> 6; w += 1u)
         {
-            for (uint32_t v = s_head[p]; v != UINT32_MAX; v = s_next[v])
+            uint32_t v = UINT32_MAX;
+            for (uint64_t set = starts[w]; set != 0u || v != UINT32_MAX; v = s_next[v])
             {
+                if (v == UINT32_MAX)
+                {
+                    v = s_head[(w << 6) + (uint32_t)__builtin_ctzll(set)];
+                    set &= set - 1u;
+                }
                 const uint32_t s = val_start[v];
                 const uint32_t e = unshared ? UINT32_MAX : val_end[v];
                 uint16_t picked = BUSTER_WF_B2_SLOT_NONE;
@@ -4942,45 +4948,58 @@ static BUSTER_B2_COLD uint16_t wf_b2_soa_color_spills(WfOptIrArena* arena, uint3
                     spill_slots += 1u;
                 }
                 val_slot[v] = picked;
-                slot_weight[picked] += val_weight[v];
-            }
-        }
-        if (spill_slots > 8u)
-        {
-            uint16_t* const order = (uint16_t*)wf_opt_ir_arena_alloc(arena, (size_t)spill_slots * sizeof(uint16_t), 64u);
-            uint16_t* const remap = (uint16_t*)wf_opt_ir_arena_alloc(arena, (size_t)spill_slots * sizeof(uint16_t), 64u);
-            if (order != NULL && remap != NULL)
-            {
-                for (uint16_t sl = 0u; sl < spill_slots; sl += 1u)
-                {
-                    order[sl] = sl;
-                }
-                for (uint16_t i = 0u; i < 8u; i += 1u)
-                {
-                    uint16_t best = i;
-                    for (uint16_t j = (uint16_t)(i + 1u); j < spill_slots; j += 1u)
-                    {
-                        if (slot_weight[order[j]] > slot_weight[order[best]])
-                        {
-                            best = j;
-                        }
-                    }
-                    const uint16_t tmp = order[i];
-                    order[i] = order[best];
-                    order[best] = tmp;
-                }
-                for (uint16_t i = 0u; i < spill_slots; i += 1u)
-                {
-                    remap[order[i]] = i;
-                }
-                for (uint32_t k = 0u; k < spilled_cnt; k += 1u)
-                {
-                    val_slot[spilled_v[k]] = remap[val_slot[spilled_v[k]]];
-                }
             }
         }
     }
     return spill_slots;
+}
+
+// Gives the eight of the SPILL_SLOTS slots of the values at SPILLED_V that weigh the most the first places, whose displacements have a byte. So nobody has to know a
+// weight if there are no more.
+static BUSTER_B2_COLD void wf_b2_soa_order_slots(WfOptIrArena* arena, const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, WfB2SoaRaState* rs, const uint32_t* spilled_v,
+                                                 uint32_t spilled_cnt, uint16_t spill_slots)
+{
+    if (!rs->weights_ready)
+    {
+        wf_b2_soa_ra_ensure_weights(sf, ctx, out, rs);
+    }
+    uint32_t* const slot_weight = (uint32_t*)wf_opt_ir_arena_zalloc(arena, (size_t)(spilled_cnt + 16u) * sizeof(uint32_t), 64u);
+    uint16_t* const order = (uint16_t*)wf_opt_ir_arena_alloc(arena, (size_t)spill_slots * sizeof(uint16_t), 64u);
+    uint16_t* const remap = (uint16_t*)wf_opt_ir_arena_alloc(arena, (size_t)spill_slots * sizeof(uint16_t), 64u);
+    if (slot_weight != NULL && order != NULL && remap != NULL)
+    {
+        for (uint32_t k = 0u; k < spilled_cnt; k += 1u)
+        {
+            const uint32_t v = spilled_v[k];
+            slot_weight[rs->val_slot[v]] += rs->val_weight[v];
+        }
+        for (uint16_t sl = 0u; sl < spill_slots; sl += 1u)
+        {
+            order[sl] = sl;
+        }
+        for (uint16_t i = 0u; i < 8u; i += 1u)
+        {
+            uint16_t best = i;
+            for (uint16_t j = (uint16_t)(i + 1u); j < spill_slots; j += 1u)
+            {
+                if (slot_weight[order[j]] > slot_weight[order[best]])
+                {
+                    best = j;
+                }
+            }
+            const uint16_t tmp = order[i];
+            order[i] = order[best];
+            order[best] = tmp;
+        }
+        for (uint16_t i = 0u; i < spill_slots; i += 1u)
+        {
+            remap[order[i]] = i;
+        }
+        for (uint32_t k = 0u; k < spilled_cnt; k += 1u)
+        {
+            rs->val_slot[spilled_v[k]] = remap[rs->val_slot[spilled_v[k]]];
+        }
+    }
 }
 
 typedef struct WfB2SoaEmitCtx WfB2SoaEmitCtx;
@@ -6362,9 +6381,10 @@ static BUSTER_B2_OUTLINE bool wf_b2_soa_ra_build_irred(WfOptIrArena* arena, cons
     uint32_t nv = 0u;
     uint32_t* const bucket_head = (uint32_t*)wf_b2_soa_alloc(arena, (size_t)(lpos + 2u) * sizeof(uint32_t));
     uint32_t* const bucket_next = (uint32_t*)wf_b2_soa_alloc(arena, (size_t)vp * sizeof(uint32_t));
-    if (bucket_head != NULL && bucket_next != NULL)
+    // A bit for each position where a value starts. Only there BUCKET_HEAD says anything.
+    uint64_t* const starts = (uint64_t*)wf_b2_soa_zalloc(arena, (size_t)((lpos >> 6) + 1u) * sizeof(uint64_t));
+    if (bucket_head != NULL && bucket_next != NULL && starts != NULL)
     {
-        memset(bucket_head, 0xFF, (size_t)(lpos + 2u) * sizeof(uint32_t));
         BUSTER_B2_NOVEC
         for (uint32_t v = nval; v > 0u; v -= 1u)
         {
@@ -6376,21 +6396,28 @@ static BUSTER_B2_OUTLINE bool wf_b2_soa_ra_build_irred(WfOptIrArena* arena, cons
                 {
                     val_end[id] = stp;
                 }
-                bucket_next[id] = bucket_head[stp];
+                const uint64_t bit = UINT64_C(1) << (stp & 63u);
+                bucket_next[id] = (starts[stp >> 6] & bit) != 0u ? bucket_head[stp] : UINT32_MAX;
                 bucket_head[stp] = id;
+                starts[stp >> 6] |= bit;
                 nv += 1u;
             }
         }
         uint32_t si = 0u;
         BUSTER_B2_NOVEC
-        for (uint32_t p = 0u; p < lpos; p += 1u)
+        for (uint32_t w = 0u; w <= lpos >> 6; w += 1u)
         {
-            for (uint32_t v = bucket_head[p]; v != UINT32_MAX; v = bucket_next[v])
+            BUSTER_B2_NOVEC
+            for (uint64_t set = starts[w]; set != 0u; set &= set - 1u)
             {
-                sorted_v[si] = v;
-                sorted_s[si] = p;
-                sorted_e[si] = val_end[v];
-                si += 1u;
+                const uint32_t p = (w << 6) + (uint32_t)__builtin_ctzll(set);
+                for (uint32_t v = bucket_head[p]; v != UINT32_MAX; v = bucket_next[v])
+                {
+                    sorted_v[si] = v;
+                    sorted_s[si] = p;
+                    sorted_e[si] = val_end[v];
+                    si += 1u;
+                }
             }
         }
     }
@@ -6650,44 +6677,49 @@ static BUSTER_B2_OUTLINE bool wf_b2_soa_ra_merge_homes(WfOptIrArena* arena, cons
     const uint32_t* const restrict bb_vmop_cnt = out->bb_vmop_cnt;
     uint32_t* const restrict val_end = rs->val_end;
 
-    uint32_t h_start_stk[64];
-    uint32_t home_v_stk[64];
-    uint32_t home_s_stk[64];
-    uint32_t* h_start = h_start_stk;
-    uint32_t* home_v = home_v_stk;
-    uint32_t* home_s = home_s_stk;
-    if (nh_all > 64u)
+    // One place more for the writes that don't count, and for each write where its block's operations start and end.
+    const uint32_t write_count = fn->home_write_count;
+    uint32_t* const slab = (uint32_t*)wf_b2_soa_alloc(arena, (((size_t)nh_all + 1u) * 3u + (size_t)write_count * 2u) * sizeof(uint32_t));
+    uint32_t* const restrict h_start = slab;
+    uint32_t* const restrict home_v = slab + (slab != NULL ? nh_all + 1u : 0u);
+    uint32_t* const restrict home_s = home_v + (slab != NULL ? nh_all + 1u : 0u);
+    uint32_t* const restrict write_from = home_s + (slab != NULL ? nh_all + 1u : 0u);
+    uint32_t* const restrict write_to = write_from + (slab != NULL ? write_count : 0u);
+    if (slab == NULL)
     {
-        h_start = (uint32_t*)wf_b2_soa_alloc(arena, (size_t)nh_all * sizeof(uint32_t));
-        home_v = (uint32_t*)wf_b2_soa_alloc(arena, (size_t)nh_all * sizeof(uint32_t));
-        home_s = (uint32_t*)wf_b2_soa_alloc(arena, (size_t)nh_all * sizeof(uint32_t));
-        if (h_start == NULL || home_v == NULL || home_s == NULL)
-        {
-            ok = false;
-        }
+        ok = false;
     }
 
     if (ok)
     {
-        memset(h_start, 0xFF, (size_t)nh_all * sizeof(uint32_t));
+        memset(h_start, 0xFF, ((size_t)nh_all + 1u) * sizeof(uint32_t));
 
-        // A home starts at its first write, and a write keeps it to its block's end (for loops' latches).
+        // A home starts at its first write, and a write keeps it to its block's end (for loops' latches). Few blocks have a write, and no write counts that the
+        // rows found dead, so neither loop branches on either.
+        BUSTER_B2_NOVEC
         for (uint32_t ri = 0u; ri < rpo_cnt; ri += 1u)
         {
             const uint32_t b = rpo_order[ri];
-            const WfOptBlock* const blk = &fn->blocks[b];
-            for (uint32_t k = 0u; k < blk->hw_count; k += 1u)
+            const uint32_t from = bb_vmop_off[b];
+            const uint32_t off = fn->blocks[b].hw_off;
+            const uint32_t count = fn->blocks[b].hw_count;
+            uint32_t k = 0u;
+            do
             {
-                const uint32_t hwi = blk->hw_off + k;
-                if (ctx->hw_live[hwi] != 0u)
-                {
-                    const uint32_t h = fn->home_writes[hwi].home;
-                    const uint32_t be = (bb_vmop_off[b] + bb_vmop_cnt[b]) << 1;
-                    const uint32_t at = ((bb_vmop_off[b] + ctx->hw_at[hwi]) << 1) + 2u;
-                    val_end[ni + h] = be > val_end[ni + h] ? be : val_end[ni + h];
-                    h_start[h] = at < h_start[h] ? at : h_start[h];
-                }
-            }
+                const __mmask16 lanes = (__mmask16)(count - k >= 16u ? 0xFFFFu : (1u << (count - k)) - 1u);
+                _mm512_mask_storeu_epi32((void*)(write_from + off + k), lanes, _mm512_set1_epi32((int)from));
+                _mm512_mask_storeu_epi32((void*)(write_to + off + k), lanes, _mm512_set1_epi32((int)(from + bb_vmop_cnt[b])));
+                k += 16u;
+            } while (BUSTER_UNLIKELY(k < count));
+        }
+        BUSTER_B2_NOVEC
+        for (uint32_t k = 0u; k < write_count; k += 1u)
+        {
+            const uint32_t h = ctx->hw_live[k] != 0u ? fn->home_writes[k].home : nh_all;
+            const uint32_t be = write_to[k] << 1;
+            const uint32_t at = ((write_from[k] + ctx->hw_at[k]) << 1) + 2u;
+            val_end[ni + h] = be > val_end[ni + h] ? be : val_end[ni + h];
+            h_start[h] = at < h_start[h] ? at : h_start[h];
         }
         for (uint32_t t = 0u; t < nh_all - nh; t += 1u)
         {
@@ -6711,23 +6743,39 @@ static BUSTER_B2_OUTLINE bool wf_b2_soa_ra_merge_homes(WfOptIrArena* arena, cons
         }
 
         uint32_t nh_live = 0u;
+        BUSTER_B2_NOVEC
         for (uint32_t h = 0u; h < nh_all; h += 1u)
         {
             const uint32_t hs = h_start[h];
             const uint32_t hv = ni + h;
-            if (hs < lpos && sf->ty[hv] != WF_IR_TY_VOID)
-            {
-                if (val_end[hv] < hs)
-                {
-                    val_end[hv] = hs;
-                }
-                home_v[nh_live] = hv;
-                home_s[nh_live] = hs;
-                nh_live += 1u;
-            }
+            const uint32_t end = val_end[hv];
+            const uint32_t counts = (hs < lpos ? 1u : 0u) & (sf->ty[hv] != WF_IR_TY_VOID ? 1u : 0u);
+            val_end[hv] = counts != 0u && end < hs ? hs : end;
+            home_v[nh_live] = hv;
+            home_s[nh_live] = hs;
+            nh_live += counts;
         }
 
-        if (nh_live > 1u)
+        const __mmask16 lanes = (__mmask16)(nh_live < 16u ? (1u << nh_live) - 1u : 0xFFFFu);
+        const __m512i v_starts = _mm512_maskz_loadu_epi32(lanes, (const void*)home_s);
+        const __mmask16 again = _mm512_mask_test_epi32_mask(lanes, _mm512_conflict_epi32(v_starts), _mm512_set1_epi32(-1));
+        if (nh_live <= 16u && again == 0u)
+        {
+            // Each one's place is the number of those that start in front of it.
+            const __m512i v_homes = _mm512_maskz_loadu_epi32(lanes, (const void*)home_v);
+            uint32_t starts[16] __attribute__((aligned(64)));
+            uint32_t homes[16] __attribute__((aligned(64)));
+            _mm512_store_si512((void*)starts, v_starts);
+            _mm512_store_si512((void*)homes, v_homes);
+            BUSTER_B2_NOVEC
+            for (uint32_t i = 0u; i < nh_live; i += 1u)
+            {
+                const uint32_t place = (uint32_t)__builtin_popcount((uint32_t)_mm512_mask_cmplt_epu32_mask(lanes, v_starts, _mm512_set1_epi32((int)starts[i])));
+                home_s[place] = starts[i];
+                home_v[place] = homes[i];
+            }
+        }
+        else
         {
             static const uint32_t gaps[8] = { 701u, 301u, 132u, 57u, 23u, 10u, 4u, 1u };
             for (uint32_t gi = 0u; gi < 8u; gi += 1u)
@@ -6752,27 +6800,30 @@ static BUSTER_B2_OUTLINE bool wf_b2_soa_ra_merge_homes(WfOptIrArena* arena, cons
 
         if (nh_live > 0u)
         {
-            uint32_t* const restrict sorted_v = rs->sorted_v;
-            uint32_t* const restrict sorted_s = rs->sorted_s;
-            uint32_t ai = rs->nv;
-            uint32_t bi = nh_live;
-            uint32_t dst = ai + bi;
-            rs->nv = dst;
-            while (bi > 0u)
+            uint32_t* const sorted_v = rs->sorted_v;
+            uint32_t* const sorted_s = rs->sorted_s;
+            uint32_t left = rs->nv; // the other values that aren't at their new places yet
+            rs->nv = left + nh_live;
+            for (uint32_t h = nh_live; h > 0u; h -= 1u)
             {
-                dst -= 1u;
-                if (ai > 0u && sorted_s[ai - 1u] > home_s[bi - 1u])
+                // What starts behind the last home left moves up by the number of homes left, 16 at a time from the end. Nothing gets written before it was read.
+                const __m512i v_start = _mm512_set1_epi32((int)home_s[h - 1u]);
+                uint32_t moved = 16u;
+                while (moved == 16u)
                 {
-                    ai -= 1u;
-                    sorted_v[dst] = sorted_v[ai];
-                    sorted_s[dst] = sorted_s[ai];
+                    const uint32_t count = left < 16u ? left : 16u;
+                    const uint32_t from = left - count;
+                    const __mmask16 lanes = (__mmask16)((1u << count) - 1u);
+                    const __m512i v_s = _mm512_maskz_loadu_epi32(lanes, (const void*)(sorted_s + from));
+                    const __m512i v_v = _mm512_maskz_loadu_epi32(lanes, (const void*)(sorted_v + from));
+                    const __mmask16 behind = _mm512_mask_cmpgt_epu32_mask(lanes, v_s, v_start);
+                    _mm512_mask_storeu_epi32((void*)(sorted_s + from + h), behind, v_s);
+                    _mm512_mask_storeu_epi32((void*)(sorted_v + from + h), behind, v_v);
+                    moved = (uint32_t)__builtin_popcount((uint32_t)behind);
+                    left -= moved;
                 }
-                else
-                {
-                    bi -= 1u;
-                    sorted_v[dst] = home_v[bi];
-                    sorted_s[dst] = home_s[bi];
-                }
+                sorted_v[left + h - 1u] = home_v[h - 1u];
+                sorted_s[left + h - 1u] = home_s[h - 1u];
             }
         }
     }
@@ -7152,10 +7203,6 @@ static BUSTER_B2_OUTLINE bool wf_b2_soa_ra_finish_spills(WfOptIrArena* arena, co
                                                          uint32_t spilled_cnt, WfB2Slots* slots)
 {
     bool ok = false;
-    if (BUSTER_UNLIKELY(!rs->weights_ready))
-    {
-        wf_b2_soa_ra_ensure_weights(sf, ctx, out, rs);
-    }
     const uint32_t nval = sf->val_count;
     const uint32_t vp = sf->val_pad;
     const uint32_t nv = rs->nv;
@@ -7187,12 +7234,21 @@ static BUSTER_B2_OUTLINE bool wf_b2_soa_ra_finish_spills(WfOptIrArena* arena, co
         memset(rs->val_slot, 0xFF, (size_t)(nval_pad16 + 1u) * sizeof(uint16_t));
         const uint32_t narrow_cnt = BUSTER_UNLIKELY(slots->wide_bytes != 0u) ? wf_b2_soa_wide_spills_last(sf, spilled_v, spilled_cnt) : spilled_cnt;
         slots->scratch = wf_b2_soa_color_spills(arena, rs->lpos, vp, spilled_v, narrow_cnt, val_start, rs->val_end,
-                                                rs->val_weight, rs->val_slot, ctx->unshared_slots);
+                                                rs->val_slot, ctx->unshared_slots);
+        if (slots->scratch > 8u)
+        {
+            wf_b2_soa_order_slots(arena, sf, ctx, out, rs, spilled_v, narrow_cnt, slots->scratch);
+        }
         if (BUSTER_UNLIKELY(slots->wide_bytes != 0u))
         {
             slots->wide_first = (uint16_t)(slots->scratch + BUSTER_WF_B2_BORROWED);
-            slots->wide_scratch = (uint16_t)(slots->wide_first + wf_b2_soa_color_spills(arena, rs->lpos, vp, spilled_v + narrow_cnt, spilled_cnt - narrow_cnt,
-                                                                                        val_start, rs->val_end, rs->val_weight, rs->val_slot, ctx->unshared_slots));
+            const uint16_t wide_slots = wf_b2_soa_color_spills(arena, rs->lpos, vp, spilled_v + narrow_cnt, spilled_cnt - narrow_cnt,
+                                                               val_start, rs->val_end, rs->val_slot, ctx->unshared_slots);
+            if (wide_slots > 8u)
+            {
+                wf_b2_soa_order_slots(arena, sf, ctx, out, rs, spilled_v + narrow_cnt, spilled_cnt - narrow_cnt, wide_slots);
+            }
+            slots->wide_scratch = (uint16_t)(slots->wide_first + wide_slots);
             for (uint32_t k = narrow_cnt; k < spilled_cnt; k += 1u)
             {
                 rs->val_slot[spilled_v[k]] = (uint16_t)(rs->val_slot[spilled_v[k]] + slots->wide_first);
