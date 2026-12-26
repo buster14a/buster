@@ -310,6 +310,10 @@ a line number is missing or is none; before, each was skipped or read as somethi
   [cold 9700X sweep](https://github.com/buster14a/buster-performance/tree/d9e30029d0edeb0e2b0a64839243eb4e7f7ad715/docs/measurements/wavefront-name-bounds-2026-12-26)
   measured 0.26% more throughput across the eight projects (geometric mean), with 49 of 64 comparisons faster.
   The RAD Debugger and c-testsuite differences were within the variation between runs of the baseline.
+  A [second sweep](https://github.com/buster14a/buster-performance/tree/249e5958f0f5d029d9a7097fcdeb8d51353cf919/docs/measurements/wavefront-name-bounds-followup-2026-12-26)
+  with #6481 and #6483 on the baseline measured 0.25% more throughput, with 57 of 64 comparisons faster.
+  SQLite, Shell, RAD Debugger and radbin improved on all eight placements. The c-testsuite result still
+  depended on which build ran first. Two warm functions moved between builds on every placement.
 - **Parameters.** The body parser reads them only when the macro is used, so `wf_pp_params_check` checks every
   function-like `#define`. One load accepts a plain list by its masks, with the `)` looked for only before the
   logical line's end. Comments, splices, `...`, long lists and errors go to `wf_pp_params_check_cold`.
