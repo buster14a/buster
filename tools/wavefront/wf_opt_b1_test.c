@@ -650,6 +650,44 @@ static bool b1_run_op_families(bool dump_ir)
 {
     static const B1OpFamCase cases[] = {
         {
+            // #6075. The digit sequence records which operands ran and in which order. The last column needs
+            // a value, the other chains only branch. Include a late else and both kinds of loop test.
+            "short_edges",
+            "#include <stdio.h>\n"
+            "int p;\n"
+            "int bit(int x, int b) { p = 10 * p + b; return x & b; }\n"
+            "int test(int x)\n"
+            "{\n"
+            "    if (bit(x, 1) && bit(x, 2) && bit(x, 4)) return 9;\n"
+            "    else if (bit(x, 8) || bit(x, 4) || bit(x, 2)) return 5;\n"
+            "    return 3;\n"
+            "}\n"
+            "int loops(int x)\n"
+            "{\n"
+            "    int a = 0, b = 0, c = 0;\n"
+            "    while (x > a && a < 4 && ++a < 3) {}\n"
+            "    for (; x > b && b < 4 && ++b < 3;) {}\n"
+            "    do { ++c; } while (x > c || c < 2 || c == 2);\n"
+            "    return 100 * a + 10 * b + c;\n"
+            "}\n"
+            "int value(int x) { return (x & 1) || (x & 2) || (x & 4) || (x & 8); }\n"
+            "int main(void)\n"
+            "{\n"
+            "    for (int i = 0; i != 16; ++i)\n"
+            "    {\n"
+            "        p = 0;\n"
+            "        int n = test(i);\n"
+            "        printf(\"%d/%d/%d/%d \", n, p, loops(i), value(i));\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "3/1842/3/0 3/12842/113/1 5/1842/223/1 5/124842/333/1 "
+            "5/184/334/1 5/1284/335/1 5/184/336/1 9/124/337/1 "
+            "5/18/338/1 5/128/339/1 5/18/340/1 5/1248/341/1 "
+            "5/18/342/1 5/128/343/1 5/18/344/1 9/124/345/1 ",
+        },
+        {
             // Old-style float parameters arrive as promoted doubles (#5882): in registers, address taken, unnamed by the
             // body, beside other types, and past the eighth floating argument.
             "kr_float_params",
@@ -1410,6 +1448,20 @@ static bool b1_run_op_families(bool dump_ir)
             for (uint32_t fi = 0u; fi < mod.func_count && fake_leaf == NULL; fi += 1u)
             {
                 const char* const fnm = mod.str_pool + mod.syms[mod.funcs[fi].sym_id].name_off;
+                if (strcmp(tc->name, "short_edges") == 0 && strcmp(fnm, "main") != 0)
+                {
+                    const WfOptFunc* const fn = &mod.funcs[fi];
+                    uint32_t joins = 0u;
+                    for (uint32_t i = 0u; i < fn->inst_count; i += 1u)
+                    {
+                        joins += (uint32_t)(fn->insts[i].op == WF_IR_OP_PHI2);
+                    }
+                    if (joins != (uint32_t)(strcmp(fnm, "value") == 0))
+                    {
+                        fprintf(stderr, "FAIL [op_families/short_edges]: %s has %u logical joins\n", fnm, joins);
+                        ok = false;
+                    }
+                }
                 if (strncmp(fnm, "nonleaf_", 8u) == 0 && (mod.funcs[fi].flags & BUSTER_WF_IR_FN_LEAF) != 0u)
                 {
                     fake_leaf = fnm;
