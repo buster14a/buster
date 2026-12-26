@@ -212,6 +212,10 @@ and every COMDAT group's fate.
   unchanged raw mode. Each runs on 1/2/3/8 lanes (the C source driver's
   `check_test_driver_unversioned_libraries` was retired with that driver in
   #5156).
+- version script tests (#6372) check the winning version against libc's `fnmatch` on 4,096 generated names,
+  including a script with 97 patterns. Names of 0 through 320 bytes end at a guard page to test short
+  tails, matches across 64-byte boundaries and bytes that collide in the filter. The command driver
+  checks the shared library's exports and versions on one and three lanes.
 
 The files go in a new directory under `--directory` (`TMPDIR` or `/tmp`),
 removed unless `--keep`. `--seed N` changes the generated programs, and

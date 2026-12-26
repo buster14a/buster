@@ -580,7 +580,7 @@ static int64_t foreign_driver_version_node(ForeignDriver* driver, String8 name, 
 
 // One --version-script file's global:/local: patterns appended to the driver's (#4989): blocks of
 // `[version] { (global:|local:) pattern; ... };` as GNU ld's grammar takes them, across every script given.
-// A version name is accepted and dropped (its globals export unversioned here, as --dynamic-list's names do);
+// A named block keeps its version and owns its patterns. The flat lists hold only anonymous patterns;
 // a pattern with no keyword, a missing ';' or an unclosed block is a syntax error by path.
 static bool foreign_driver_version_script(ForeignDriver* driver, const char* path, Arena* arena)
 {
@@ -733,16 +733,16 @@ static bool foreign_driver_version_script(ForeignDriver* driver, const char* pat
                     String8** patterns = mode == 1 ? &driver->version_globals : &driver->version_locals;
                     uint32_t* count = mode == 1 ? &driver->version_global_count : &driver->version_local_count;
                     uint32_t* capacity = mode == 1 ? &driver->version_global_capacity : &driver->version_local_capacity;
-                    resource = !foreign_driver_version_append(patterns, count, capacity, pattern, arena);
-                    result = !resource;
-                    if (result && current_node >= 0)
+                    if (current_node >= 0)
                     {
-                        // The node's own lists too (#5025): its globals take its version.
-                        String8** node_patterns = mode == 1 ? (String8**)&driver->version_nodes[current_node].globals
-                                                            : (String8**)&driver->version_nodes[current_node].locals;
-                        uint32_t* node_count = mode == 1 ? &driver->version_nodes[current_node].global_count : &driver->version_nodes[current_node].local_count;
-                        uint32_t* node_capacity = mode == 1 ? &node_globals_capacity : &node_locals_capacity;
-                        resource = !foreign_driver_version_append(node_patterns, node_count, node_capacity, pattern, arena);
+                        ForeignVersionNode* node = &driver->version_nodes[current_node];
+                        patterns = mode == 1 ? (String8**)&node->globals : (String8**)&node->locals;
+                        count = mode == 1 ? &node->global_count : &node->local_count;
+                        capacity = mode == 1 ? &node_globals_capacity : &node_locals_capacity;
+                    }
+                    if (result)
+                    {
+                        resource = !foreign_driver_version_append(patterns, count, capacity, pattern, arena);
                         result = !resource;
                     }
                 }

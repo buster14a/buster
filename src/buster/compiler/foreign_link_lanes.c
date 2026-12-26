@@ -1973,14 +1973,12 @@ static void foreign_link_lane(void* argument)
                 }
             }
         }
-        if (foreign_link_is_scripted(output))
+        if (output->version_script != 0)
         {
             // --version-script (#4989), as the exact finish applies it: unlisted names keep the marks above.
             for (uint32_t n = (uint32_t)mr.begin; n < mr.end; n += 1)
             {
-                const uint8_t* const bytes = foreign->names.bytes[n];
-                const uint32_t length = foreign->names.length[n];
-                const ForeignScriptDecision decision = foreign_link_script_decide(output, bytes, length);
+                const ForeignScriptDecision decision = output->version_script->decisions[n];
                 state->export_marked[n] = decision.matched ? (uint8_t)decision.global : state->export_marked[n];
                 marked_any = decision.matched && decision.global ? 1 : marked_any;
             }

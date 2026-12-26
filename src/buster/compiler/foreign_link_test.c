@@ -9,6 +9,8 @@
 // lld link and run the same inputs with --cross-check. Conversion failures are checked before any output is written.
 
 #include <buster/compiler/test_paths.h>
+#include <fnmatch.h>
+
 typedef struct ForeignLinkTestSource ForeignLinkTestSource;
 struct ForeignLinkTestSource
 {
@@ -686,6 +688,120 @@ static bool foreign_link_test_generated(const char* directory, Arena* arena, con
             }
         }
         link_program_release(&program);
+        arena_pop_to(arena, saved);
+    }
+    return foreign_test_report(&tally);
+}
+
+// Every name ends at a guard page. Move the first triple over each block boundary, including the two
+// starts that need bytes of the next block. 'A' and 0xc1 have the same low six bits.
+static void foreign_link_test_script_edges(ForeignTestTally* tally, Arena* arena)
+{
+    const uint64_t saved = arena->length;
+    const String8 patterns[] = {
+        foreign_string("*ABC*"),
+        foreign_string("*perftools*gputools*"),
+        foreign_string("*[a-c]??tail"),
+        foreign_string("*Z"),
+        foreign_string("Q*"),
+        foreign_string("*XY*"),
+    };
+    const ForeignLinkOptions options = {
+        .version_globals = patterns,
+        .version_global_count = BUSTER_ARRAY_LENGTH(patterns),
+    };
+    Foreign foreign = { 0 };
+    foreign.names.count = 1;
+    const ForeignScript* script = foreign_link_script_compile(&foreign, &options, arena);
+    ForeignTestEdge edge = { 0 };
+    const bool ready = script != 0 && foreign_test_edge(&edge, 320);
+    foreign_test_expect(tally, ready, "compile patterns and guard a name", 0);
+    for (uint32_t length = 0; ready && length <= 320; length += 1)
+    {
+        uint8_t* name = edge.end - length;
+        if (length != 0)
+        {
+            memset(name, '_', length);
+        }
+        foreign_test_expect(tally, !foreign_link_script_match(script, 0, name, length).matched, "no pattern hits padding", 0);
+        if (length >= 3)
+        {
+            memcpy(name + length - 3, "ABC", 3);
+            foreign_test_expect(tally, foreign_link_script_match(script, 0, name, length).global, "last complete triple", 0);
+            name[length - 3] = 0xc1;
+            foreign_test_expect(tally, !foreign_link_script_match(script, 0, name, length).matched, "verify colliding bytes", 0);
+            memcpy(name + length - 2, "XY", 2);
+            foreign_test_expect(tally, foreign_link_script_match(script, 0, name, length).global, "two-byte tail", 0);
+        }
+    }
+    foreign_test_edge_release(&edge);
+    arena_pop_to(arena, saved);
+}
+
+// Each node has a single global wildcard. The last matching node supplies the version. Ask libc which
+// patterns match, keeping its NUL-terminated inputs separate from the linker's bounded slices.
+static bool foreign_link_test_scripts(Arena* arena, uint64_t seed)
+{
+    ForeignTestTally tally = {
+        .check = "version script patterns",
+    };
+    foreign_link_test_script_edges(&tally, arena);
+    static const char* const forms[] = {
+        "%s*", "*%s", "*%s*", "*%s*b?*", "*%s[!c]*", "?%s*ab", "**%s**", "[a-c]*%s*", "*%s*%s*",
+    };
+    Foreign foreign = { 0 };
+    foreign.names.count = 1;
+    for (uint32_t set = 0; set < 64; set += 1)
+    {
+        const uint64_t saved = arena->length;
+        ForeignVersionNode nodes[97];
+        String8 patterns[BUSTER_ARRAY_LENGTH(nodes)];
+        char storage[BUSTER_ARRAY_LENGTH(nodes)][32];
+        const uint32_t count = set == 0 ? BUSTER_ARRAY_LENGTH(nodes) : 1 + set % 24;
+        for (uint32_t n = 0; n < count; n += 1)
+        {
+            char word[9];
+            const uint32_t length = 1 + link_program_below(&seed, 8);
+            for (uint32_t i = 0; i < length; i += 1)
+            {
+                word[i] = "abcd"[link_program_below(&seed, 4)];
+            }
+            word[length] = 0;
+            const char* form = forms[link_program_below(&seed, BUSTER_ARRAY_LENGTH(forms))];
+            snprintf(storage[n], sizeof(storage[n]), form, word, word);
+            patterns[n] = foreign_string(storage[n]);
+            nodes[n] = (ForeignVersionNode){
+                .globals = &patterns[n],
+                .global_count = 1,
+            };
+        }
+        const ForeignLinkOptions options = {
+            .version_nodes = nodes,
+            .version_node_count = count,
+        };
+        const ForeignScript* script = foreign_link_script_compile(&foreign, &options, arena);
+        foreign_test_expect(&tally, script != 0, "compile random script", 0);
+        for (uint32_t trial = 0; script != 0 && trial < 64; trial += 1)
+        {
+            char name[320];
+            const uint32_t length = link_program_below(&seed, sizeof(name));
+            for (uint32_t i = 0; i < length; i += 1)
+            {
+                name[i] = "abcd"[link_program_below(&seed, 4)];
+            }
+            name[length] = 0;
+            uint32_t node = UINT32_MAX;
+            for (uint32_t n = count; n != 0 && node == UINT32_MAX; n -= 1)
+            {
+                if (fnmatch(storage[n - 1], name, FNM_NOESCAPE) == 0)
+                {
+                    node = n - 1;
+                }
+            }
+            const ForeignScriptDecision got = foreign_link_script_match(script, 0, (const uint8_t*)name, length);
+            const bool correct = node == UINT32_MAX ? !got.matched : got.matched && got.global && got.node == node;
+            foreign_test_expect(&tally, correct, "version agrees with fnmatch", name);
+        }
         arena_pop_to(arena, saved);
     }
     return foreign_test_report(&tally);
