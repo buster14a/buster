@@ -8380,6 +8380,12 @@ static BUSTER_B2_COLD bool wf_b2_soa_moves_grow(WfOptIrArena* arena, WfB2SoaMove
     return moves != NULL;
 }
 
+// By place, then by kind, and then by value, so that nothing depends on the order in which they were found.
+static inline uint64_t wf_b2_soa_move_key(const WfB2SoaMove* move)
+{
+    return (uint64_t)move->at << 34 | (uint64_t)move->kind << 32 | move->val;
+}
+
 // Puts LIST's moves, one block's, in the order of their operations: first what stands in front of one, then what that reads.
 static void wf_b2_soa_moves_sort(WfB2SoaMoves* list)
 {
@@ -8387,10 +8393,10 @@ static void wf_b2_soa_moves_sort(WfB2SoaMoves* list)
     for (uint32_t k = 1u; k < list->count; k += 1u)
     {
         const WfB2SoaMove move = moves[k];
-        const uint64_t key = (uint64_t)move.at << 2 | move.kind;
+        const uint64_t key = wf_b2_soa_move_key(&move);
         uint32_t to = k;
         BUSTER_B2_NOVEC
-        for (; to > 0u && ((uint64_t)moves[to - 1u].at << 2 | moves[to - 1u].kind) > key; to -= 1u)
+        for (; to > 0u && wf_b2_soa_move_key(&moves[to - 1u]) > key; to -= 1u)
         {
             moves[to] = moves[to - 1u];
         }
