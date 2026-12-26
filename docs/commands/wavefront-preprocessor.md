@@ -256,6 +256,9 @@ conditional it opened (`unterminated conditional directive`). Before, such units
   The last lane always passes the filter. If blanks reach it, the caller finishes that run starting there.
   The nearest marker at or before each surviving bit gives its original position. A `%` has to be
   followed by a colon after splicing. `wf_skip_prefix` checks the exact pair, including gaps and splices.
+- [Measured on the 9700X](https://github.com/buster14a/buster-performance/tree/9bb706fa8c912aa841000c19a8e234d4695d6ba6/docs/measurements/wavefront-skip-carries-2026-12-26),
+  this saved branch misses on all eight projects. Fresh-process throughput rose by 0.77% in the geometric mean.
+  Seven projects were faster at every placement. musl was within its control spread, faster at five of eight.
 - Only then does the text before it matter. A `#` at the start of an unspliced line is a directive unless a block
   comment is open there. That requires a `*` beside a slash since the last accepted directive, and the last such
   `*` cannot be an unambiguous close. `wf_skip_hash_name_cold` uses the nearest delimiter where it can, else
