@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// Fixtures for Antigravity's .agents/hooks.json and scripts (.agents/hooks/session-start.sh,
-// .agents/hooks/pre-tool-guard.sh and .agents/hooks/session-stop.sh), with no network and no real daemon.
-// Runs in isolated temporary directories and checks JSON contracts, PreToolUse deny/allow decisions
-// (always exit 0 so Antigravity never fails open on a deny), non-disposable no-ops, and simulated
-// Antigravity cloud VM bootstrap and memory sync. CI tooling, with no vector path.
+// Fixtures for Antigravity's .agents/hooks.json, lifecycle hooks (.agents/hooks/session-start.sh,
+// .agents/hooks/pre-tool-guard.sh, .agents/hooks/session-stop.sh) and helper scripts
+// (.agents/skills/agy-github-ops/scripts/api-push.sh, api-post.sh, and
+// .agents/skills/triage-decision/scripts/score-decisions.sh).
+// Runs in isolated temporary directories with no network and stand-in curl/tailscale/llm-memory
+// tools on PATH. CI tooling, with no vector path.
 
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -23,7 +24,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#define BUSTER_HOOK_OUT_CAP 8192
+#define BUSTER_HOOK_OUT_CAP 16384
 
 typedef struct HookResult HookResult;
 struct HookResult
@@ -140,7 +141,7 @@ static bool path_exists(const char* path)
     return lstat(path, &info) == 0;
 }
 
-static HookResult run_script(const char* script, const char* stdin_text, const char* const* extra_env)
+static HookResult run_shell(const char* cwd, const char* shell_cmd, const char* stdin_text, const char* const* extra_env)
 {
     HookResult result = { .exit_code = -1 };
     int in_pipe[2] = { -1, -1 };
@@ -158,12 +159,16 @@ static HookResult run_script(const char* script, const char* stdin_text, const c
     {
         close(in_pipe[1]);
         close(out_pipe[0]);
-        if (dup2(in_pipe[0], STDIN_FILENO) < 0 || dup2(out_pipe[1], STDOUT_FILENO) < 0)
+        if (dup2(in_pipe[0], STDIN_FILENO) < 0 || dup2(out_pipe[1], STDOUT_FILENO) < 0 || dup2(out_pipe[1], STDERR_FILENO) < 0)
         {
             _exit(126);
         }
         close(in_pipe[0]);
         close(out_pipe[1]);
+        if (cwd != NULL && chdir(cwd) != 0)
+        {
+            _exit(125);
+        }
         for (size_t i = 0; extra_env != NULL && extra_env[i] != NULL; i += 1)
         {
             const char* entry = extra_env[i];
@@ -184,7 +189,7 @@ static HookResult run_script(const char* script, const char* stdin_text, const c
                 unsetenv(entry);
             }
         }
-        execl("/bin/bash", "bash", script, (char*)NULL);
+        execl("/bin/bash", "bash", "-c", shell_cmd, (char*)NULL);
         _exit(127);
     }
     close(in_pipe[0]);
@@ -221,31 +226,59 @@ static HookResult run_script(const char* script, const char* stdin_text, const c
     return result;
 }
 
-static void check_hooks_manifest(void)
+static void trim_trailing_newline(char* text)
 {
-    case_count += 1;
-    char hooks_json[PATH_MAX];
-    char start_script[PATH_MAX];
-    char guard_script[PATH_MAX];
-    char stop_script[PATH_MAX];
-    char manifest[BUSTER_HOOK_OUT_CAP];
-    format_buf(hooks_json, sizeof(hooks_json), "%s/.agents/hooks.json", repo_root);
-    format_buf(start_script, sizeof(start_script), "%s/.agents/hooks/session-start.sh", repo_root);
-    format_buf(guard_script, sizeof(guard_script), "%s/.agents/hooks/pre-tool-guard.sh", repo_root);
-    format_buf(stop_script, sizeof(stop_script), "%s/.agents/hooks/session-stop.sh", repo_root);
-    bool ok = read_file_text(hooks_json, manifest, sizeof(manifest));
-    ok = ok && strstr(manifest, "\"SessionStart\"") != NULL;
-    ok = ok && strstr(manifest, "\"PreToolUse\"") != NULL;
-    ok = ok && strstr(manifest, "\"Stop\"") != NULL;
-    ok = ok && strstr(manifest, "./hooks/session-start.sh") != NULL;
-    ok = ok && strstr(manifest, "./hooks/pre-tool-guard.sh") != NULL;
-    ok = ok && strstr(manifest, "./hooks/session-stop.sh") != NULL;
-    ok = ok && access(start_script, X_OK) == 0;
-    ok = ok && access(guard_script, X_OK) == 0;
-    ok = ok && access(stop_script, X_OK) == 0;
-    if (!ok)
+    size_t len = strlen(text);
+    while (len > 0 && (text[len - 1] == '\n' || text[len - 1] == '\r'))
     {
-        record_failure("hooks-manifest", ".agents/hooks.json or executable hook scripts missing");
+        text[len - 1] = 0;
+        len -= 1;
+    }
+}
+
+// Parse .agents/hooks.json with jq and execute each declared command from .agents/ as cwd,
+// matching Antigravity's actual hook runtime contract.
+static void check_hooks_manifest_and_cwd(const char* missing_marker)
+{
+    char agents_dir[PATH_MAX];
+    char marker_env[PATH_MAX + 32];
+    format_buf(agents_dir, sizeof(agents_dir), "%s/.agents", repo_root);
+    format_buf(marker_env, sizeof(marker_env), "BUSTER_AGY_MARKER=%s", missing_marker);
+    const char* env_out[] = {
+        marker_env,
+        "GH_TOKEN",
+        NULL,
+    };
+
+    case_count += 1;
+    HookResult start_cmd = run_shell(agents_dir, "jq -er '.[\"buster-session\"].SessionStart[0].command' hooks.json", "", NULL);
+    trim_trailing_newline(start_cmd.output);
+    HookResult start_run = start_cmd.exit_code == 0 ? run_shell(agents_dir, start_cmd.output, "{\"hookEventName\":\"SessionStart\"}", env_out) : start_cmd;
+    if (start_cmd.exit_code != 0 || start_run.exit_code != 0 || strstr(start_run.output, "{}") == NULL)
+    {
+        record_failure("hooks-json-session-start-cwd", "cmd=%s exit=%d out=%s", start_cmd.output, start_run.exit_code, start_run.output);
+    }
+
+    case_count += 1;
+    HookResult guard_cmd = run_shell(agents_dir, "jq -er '.[\"buster-safety-guards\"].PreToolUse[0].hooks[0].command' hooks.json", "", NULL);
+    trim_trailing_newline(guard_cmd.output);
+    HookResult guard_run = guard_cmd.exit_code == 0
+                               ? run_shell(agents_dir, guard_cmd.output,
+                                           "{\"hookEventName\":\"PreToolUse\",\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"git commit --no-verify -m x\"}}}",
+                                           env_out)
+                               : guard_cmd;
+    if (guard_cmd.exit_code != 0 || guard_run.exit_code != 0 || strstr(guard_run.output, "\"decision\":\"deny\"") == NULL)
+    {
+        record_failure("hooks-json-pre-tool-cwd", "cmd=%s exit=%d out=%s", guard_cmd.output, guard_run.exit_code, guard_run.output);
+    }
+
+    case_count += 1;
+    HookResult stop_cmd = run_shell(agents_dir, "jq -er '.[\"buster-session\"].Stop[0].command' hooks.json", "", NULL);
+    trim_trailing_newline(stop_cmd.output);
+    HookResult stop_run = stop_cmd.exit_code == 0 ? run_shell(agents_dir, stop_cmd.output, "{\"hookEventName\":\"Stop\"}", env_out) : stop_cmd;
+    if (stop_cmd.exit_code != 0 || stop_run.exit_code != 0 || strstr(stop_run.output, "\"decision\":\"allow\"") == NULL)
+    {
+        record_failure("hooks-json-stop-cwd", "cmd=%s exit=%d out=%s", stop_cmd.output, stop_run.exit_code, stop_run.output);
     }
 }
 
@@ -273,14 +306,17 @@ static void check_pre_tool_guard(const char* agy_marker, const char* missing_mar
         { "allow-echo-mentioning-gh", "echo gh pr list", true, true, false },
         { "allow-bare-gh-outside-agy", "gh pr list -R buster14a/buster", false, true, false },
         { "deny-benchpress-build-unlocked", "tailscale ssh david@benchpress './build.sh --config Release'", true, true, true },
-        { "allow-benchpress-exclusive", "tailscale ssh david@benchpress 'EXCLUSIVE_OWNER=agy ~/buster-fast-bench/exclusive.sh ./build.sh --config Release'", true, true, false },
+        { "deny-benchpress-quoted-cd-and-build", "tailscale ssh david@benchpress 'cd ~/buster-fast-bench/x && ./build.sh --config Release'", true, true, true },
+        { "deny-benchpress-socket-quoted-semicolon-perf", "tailscale --socket=$HOME/ts/tailscaled.sock ssh david@benchpress \\\"cd dir; perf stat -r 5 ./prog\\\"", true, true, true },
+        { "deny-benchpress-short-host-quoted-cd", "ssh benchpress 'cd ~/work && ./build.sh'", true, true, true },
+        { "allow-benchpress-quoted-cd-exclusive", "tailscale ssh david@benchpress 'cd ~/work && EXCLUSIVE_OWNER=agy ~/buster-fast-bench/exclusive.sh ./build.sh --config Release'", true, true, false },
         { "allow-benchpress-sweep", "tailscale ssh david@benchpress 'build/wf_bench --sweep report /tmp/s'", true, true, false },
-        { "allow-benchpress-owner-check", "tailscale ssh david@benchpress 'cat /var/lib/buster-9700x/owner'", true, true, false },
+        { "allow-benchpress-owner-check", "ssh benchpress 'cat /var/lib/buster-9700x/owner'", true, true, false },
     };
 
-    char guard_script[PATH_MAX];
+    char agents_dir[PATH_MAX];
     char marker_env[PATH_MAX + 32];
-    format_buf(guard_script, sizeof(guard_script), "%s/.agents/hooks/pre-tool-guard.sh", repo_root);
+    format_buf(agents_dir, sizeof(agents_dir), "%s/.agents", repo_root);
 
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
     {
@@ -293,7 +329,7 @@ static void check_pre_tool_guard(const char* agy_marker, const char* missing_mar
             cases[i].has_gh_token ? "GH_TOKEN=standin-token" : "GH_TOKEN",
             NULL,
         };
-        HookResult res = run_script(guard_script, payload, env_list);
+        HookResult res = run_shell(agents_dir, "./hooks/pre-tool-guard.sh", payload, env_list);
         const char* expected = cases[i].expect_deny ? "\"decision\":\"deny\"" : "\"decision\":\"allow\"";
         if (res.exit_code != 0 || strstr(res.output, expected) == NULL)
         {
@@ -306,6 +342,7 @@ static void check_session_start_and_stop(const char* agy_marker, const char* mis
 {
     char fake_parent[PATH_MAX];
     char fake_repo[PATH_MAX];
+    char fake_agents[PATH_MAX];
     char fake_hooks_dir[PATH_MAX];
     char fake_start[PATH_MAX];
     char fake_memory[PATH_MAX];
@@ -318,13 +355,14 @@ static void check_session_start_and_stop(const char* agy_marker, const char* mis
     char fake_log_dir[PATH_MAX];
     char fake_sync_log[PATH_MAX];
     char ts_calls[PATH_MAX];
-    char stop_script[PATH_MAX];
     char src_start[PATH_MAX];
+    char agents_dir[PATH_MAX];
     char start_bytes[BUSTER_HOOK_OUT_CAP];
 
     format_buf(fake_parent, sizeof(fake_parent), "%s/workspace", work_dir);
     format_buf(fake_repo, sizeof(fake_repo), "%s/buster", fake_parent);
-    format_buf(fake_hooks_dir, sizeof(fake_hooks_dir), "%s/.agents/hooks", fake_repo);
+    format_buf(fake_agents, sizeof(fake_agents), "%s/.agents", fake_repo);
+    format_buf(fake_hooks_dir, sizeof(fake_hooks_dir), "%s/hooks", fake_agents);
     format_buf(fake_start, sizeof(fake_start), "%s/session-start.sh", fake_hooks_dir);
     format_buf(fake_memory, sizeof(fake_memory), "%s/llm-memory", fake_parent);
     format_buf(fake_memory_bin, sizeof(fake_memory_bin), "%s/bin", fake_memory);
@@ -336,13 +374,11 @@ static void check_session_start_and_stop(const char* agy_marker, const char* mis
     format_buf(fake_log_dir, sizeof(fake_log_dir), "%s/logs", work_dir);
     format_buf(fake_sync_log, sizeof(fake_sync_log), "%s/sync-calls.txt", work_dir);
     format_buf(ts_calls, sizeof(ts_calls), "%s/ts-calls.txt", work_dir);
-    format_buf(stop_script, sizeof(stop_script), "%s/.agents/hooks/session-stop.sh", repo_root);
     format_buf(src_start, sizeof(src_start), "%s/.agents/hooks/session-start.sh", repo_root);
+    format_buf(agents_dir, sizeof(agents_dir), "%s/.agents", repo_root);
 
     make_dir(fake_parent);
     make_dir(fake_repo);
-    char fake_agents[PATH_MAX];
-    format_buf(fake_agents, sizeof(fake_agents), "%s/.agents", fake_repo);
     make_dir(fake_agents);
     make_dir(fake_hooks_dir);
     make_dir(fake_memory);
@@ -357,7 +393,6 @@ static void check_session_start_and_stop(const char* agy_marker, const char* mis
     }
     write_file(fake_start, start_bytes, 0755);
 
-    // Initialize sibling fake llm-memory as a real Git repository.
     char git_init_cmd[PATH_MAX * 2];
     format_buf(git_init_cmd, sizeof(git_init_cmd),
                "git -C '%s' init -q && git -C '%s' config user.name Test && git -C '%s' config user.email test@example.com && touch '%s/README' && git -C '%s' add README && git -C '%s' commit -q -m init",
@@ -395,7 +430,6 @@ static void check_session_start_and_stop(const char* agy_marker, const char* mis
     format_buf(env_logs, sizeof(env_logs), "BUSTER_AGY_LOG_DIR=%s", fake_log_dir);
     format_buf(mem_link, sizeof(mem_link), "%s/llm-memory", fake_home);
 
-    // Case 1: session-start outside AGY cloud VM does nothing and emits {}.
     case_count += 1;
     format_buf(env_marker, sizeof(env_marker), "BUSTER_AGY_MARKER=%s", missing_marker);
     const char* env_outside[] = {
@@ -407,14 +441,13 @@ static void check_session_start_and_stop(const char* agy_marker, const char* mis
         "BUSTER_AGY_FOREGROUND=1",
         NULL,
     };
-    HookResult res_out = run_script(fake_start, "{}", env_outside);
+    HookResult res_out = run_shell(fake_agents, "./hooks/session-start.sh", "{}", env_outside);
     if (res_out.exit_code != 0 || strstr(res_out.output, "{}") == NULL || path_exists(mem_link) || path_exists(ts_calls))
     {
         record_failure("session-start-outside-agy", "exit=%d output=%s mem_link=%d ts_calls=%d",
                        res_out.exit_code, res_out.output, path_exists(mem_link), path_exists(ts_calls));
     }
 
-    // Case 2: session-start inside AGY cloud VM links llm-memory, starts userspace tailscaled with --state=mem:, emits injectSteps.
     case_count += 1;
     format_buf(env_marker, sizeof(env_marker), "BUSTER_AGY_MARKER=%s", agy_marker);
     const char* env_inside[] = {
@@ -426,7 +459,7 @@ static void check_session_start_and_stop(const char* agy_marker, const char* mis
         "BUSTER_AGY_FOREGROUND=1",
         NULL,
     };
-    HookResult res_in = run_script(fake_start, "{}", env_inside);
+    HookResult res_in = run_shell(fake_agents, "./hooks/session-start.sh", "{}", env_inside);
     char ts_log[BUSTER_HOOK_OUT_CAP];
     bool ts_ok = read_file_text(ts_calls, ts_log, sizeof(ts_log)) &&
                  strstr(ts_log, "--tun=userspace-networking") != NULL &&
@@ -438,23 +471,21 @@ static void check_session_start_and_stop(const char* agy_marker, const char* mis
                        res_in.exit_code, res_in.output, path_exists(mem_link), ts_log);
     }
 
-    // Case 3: session-stop inside AGY VM without llm-memory.branch does NOT run sync.
     case_count += 1;
-    const char* env_stop_no_branch[] = {
+    const char* env_stop[] = {
         env_marker,
         env_home,
         "GH_TOKEN=standin-token",
         "BUSTER_AGY_FOREGROUND=1",
         NULL,
     };
-    HookResult res_stop1 = run_script(stop_script, "{}", env_stop_no_branch);
+    HookResult res_stop1 = run_shell(agents_dir, "./hooks/session-stop.sh", "{}", env_stop);
     if (res_stop1.exit_code != 0 || strstr(res_stop1.output, "\"decision\":\"allow\"") == NULL || path_exists(fake_sync_log))
     {
         record_failure("session-stop-without-branch", "exit=%d output=%s synced=%d",
                        res_stop1.exit_code, res_stop1.output, path_exists(fake_sync_log));
     }
 
-    // Case 4: session-stop inside AGY VM with llm-memory.branch set runs sync with GH_TOKEN unset.
     case_count += 1;
     char set_branch_cmd[PATH_MAX + 128];
     format_buf(set_branch_cmd, sizeof(set_branch_cmd), "git -C '%s' config llm-memory.branch agy/test-branch", fake_memory);
@@ -462,7 +493,7 @@ static void check_session_start_and_stop(const char* agy_marker, const char* mis
     {
         die_fixture("git config llm-memory.branch failed");
     }
-    HookResult res_stop2 = run_script(stop_script, "{}", env_stop_no_branch);
+    HookResult res_stop2 = run_shell(agents_dir, "./hooks/session-stop.sh", "{}", env_stop);
     char sync_text[BUSTER_HOOK_OUT_CAP];
     bool synced = read_file_text(fake_sync_log, sync_text, sizeof(sync_text)) &&
                   strstr(sync_text, "cmd=sync gh=unset") != NULL;
@@ -470,6 +501,467 @@ static void check_session_start_and_stop(const char* agy_marker, const char* mis
     {
         record_failure("session-stop-with-branch", "exit=%d output=%s sync_text=%s",
                        res_stop2.exit_code, res_stop2.output, sync_text);
+    }
+}
+
+// Exercise api-push.sh against a real bare repository and a stand-in curl implementing GitHub's Git Data API:
+// verifies non-ancestor rejection, merge rejection, blind --force rejection, --force-with-lease mismatch,
+// dirty-worktree non-destruction, mismatched-origin skip, concurrent-push detection, and clean sync.
+static void check_api_push_helper(void)
+{
+    char test_root[PATH_MAX];
+    char mock_bin[PATH_MAX];
+    char mock_curl[PATH_MAX];
+    char bare_owner[PATH_MAX];
+    char bare_repo[PATH_MAX];
+    char clone_dir[PATH_MAX];
+    char api_log[PATH_MAX];
+    char push_script[PATH_MAX];
+    char path_env[PATH_MAX * 2];
+
+    format_buf(test_root, sizeof(test_root), "%s/api-push", work_dir);
+    format_buf(mock_bin, sizeof(mock_bin), "%s/bin", test_root);
+    format_buf(mock_curl, sizeof(mock_curl), "%s/curl", mock_bin);
+    format_buf(bare_owner, sizeof(bare_owner), "%s/buster14a", test_root);
+    format_buf(bare_repo, sizeof(bare_repo), "%s/buster.git", bare_owner);
+    format_buf(clone_dir, sizeof(clone_dir), "%s/clone", test_root);
+    format_buf(api_log, sizeof(api_log), "%s/api.log", test_root);
+    format_buf(push_script, sizeof(push_script), "%s/.agents/skills/agy-github-ops/scripts/api-push.sh", repo_root);
+
+    make_dir(test_root);
+    make_dir(mock_bin);
+    make_dir(bare_owner);
+
+    const char* cur_path = getenv("PATH");
+    format_buf(path_env, sizeof(path_env), "PATH=%s:%s", mock_bin, cur_path != NULL ? cur_path : "/usr/bin:/bin");
+
+    // Stand-in curl that translates Git Data API calls into real Git objects in MOCK_BARE_REPO.
+    static const char* const mock_curl_body =
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        "out=''; method='GET'; data_file=''; url=''\n"
+        "while [ \"$#\" -gt 0 ]; do\n"
+        "  case \"$1\" in\n"
+        "    -o) out=$2; shift 2 ;;\n"
+        "    -X) method=$2; shift 2 ;;\n"
+        "    --data-binary) data_file=${2#@}; shift 2 ;;\n"
+        "    -w|-H) shift 2 ;;\n"
+        "    -sS|-s|-S) shift ;;\n"
+        "    http://*|https://*) url=$1; shift ;;\n"
+        "    *) shift ;;\n"
+        "  esac\n"
+        "done\n"
+        "printf '%s %s\\n' \"$method\" \"$url\" >> \"$MOCK_API_LOG\"\n"
+        "bare=\"$MOCK_BARE_REPO\"\n"
+        "case \"$method $url\" in\n"
+        "  'POST https://api.github.com/repos/'*'/git/blobs')\n"
+        "    sha=$(jq -r '.content' \"$data_file\" | base64 -d | git --git-dir=\"$bare\" hash-object -w --stdin)\n"
+        "    jq -cn --arg sha \"$sha\" '{sha:$sha}' > \"$out\"\n"
+        "    printf '201'\n"
+        "    ;;\n"
+        "  'POST https://api.github.com/repos/'*'/git/trees')\n"
+        "    base_tree=$(jq -r '.base_tree' \"$data_file\")\n"
+        "    idx=$(mktemp)\n"
+        "    rm -f \"$idx\"\n"
+        "    GIT_INDEX_FILE=\"$idx\" git --git-dir=\"$bare\" read-tree \"$base_tree\"\n"
+        "    while IFS= read -r entry; do\n"
+        "      p=$(printf '%s' \"$entry\" | jq -r '.path')\n"
+        "      s=$(printf '%s' \"$entry\" | jq -r '.sha // empty')\n"
+        "      m=$(printf '%s' \"$entry\" | jq -r '.mode')\n"
+        "      if [ -z \"$s\" ]; then\n"
+        "        GIT_INDEX_FILE=\"$idx\" git --git-dir=\"$bare\" update-index --force-remove \"$p\"\n"
+        "      else\n"
+        "        GIT_INDEX_FILE=\"$idx\" git --git-dir=\"$bare\" update-index --add --cacheinfo \"$m,$s,$p\"\n"
+        "      fi\n"
+        "    done < <(jq -c '.tree[]' \"$data_file\")\n"
+        "    tree_sha=$(GIT_INDEX_FILE=\"$idx\" git --git-dir=\"$bare\" write-tree)\n"
+        "    rm -f \"$idx\"\n"
+        "    jq -cn --arg sha \"$tree_sha\" '{sha:$sha}' > \"$out\"\n"
+        "    printf '201'\n"
+        "    ;;\n"
+        "  'POST https://api.github.com/repos/'*'/git/commits')\n"
+        "    tree=$(jq -r '.tree' \"$data_file\")\n"
+        "    parent=$(jq -r '.parents[0]' \"$data_file\")\n"
+        "    msg=$(jq -r '.message' \"$data_file\")\n"
+        "    an=$(jq -r '.author.name' \"$data_file\")\n"
+        "    ae=$(jq -r '.author.email' \"$data_file\")\n"
+        "    ad=$(jq -r '.author.date' \"$data_file\")\n"
+        "    cn=$(jq -r '.committer.name' \"$data_file\")\n"
+        "    ce=$(jq -r '.committer.email' \"$data_file\")\n"
+        "    cd=$(jq -r '.committer.date' \"$data_file\")\n"
+        "    csha=$(GIT_AUTHOR_NAME=\"$an\" GIT_AUTHOR_EMAIL=\"$ae\" GIT_AUTHOR_DATE=\"$ad\" \\\n"
+        "           GIT_COMMITTER_NAME=\"$cn\" GIT_COMMITTER_EMAIL=\"$ce\" GIT_COMMITTER_DATE=\"$cd\" \\\n"
+        "           git --git-dir=\"$bare\" commit-tree \"$tree\" -p \"$parent\" -m \"$msg\")\n"
+        "    jq -cn --arg sha \"$csha\" '{sha:$sha}' > \"$out\"\n"
+        "    printf '201'\n"
+        "    ;;\n"
+        "  'GET https://api.github.com/repos/'*'/git/ref/heads/'*)\n"
+        "    ref=\"refs/heads/${url##*/git/ref/heads/}\"\n"
+        "    if sha=$(git --git-dir=\"$bare\" rev-parse -q --verify \"$ref\" 2>/dev/null); then\n"
+        "      jq -cn --arg sha \"$sha\" '{object:{sha:$sha}}' > \"$out\"\n"
+        "      printf '200'\n"
+        "    else\n"
+        "      printf '{\"message\":\"Not Found\"}' > \"$out\"\n"
+        "      printf '404'\n"
+        "    fi\n"
+        "    ;;\n"
+        "  'POST https://api.github.com/repos/'*'/git/refs')\n"
+        "    ref=$(jq -r '.ref' \"$data_file\")\n"
+        "    sha=$(jq -r '.sha' \"$data_file\")\n"
+        "    git --git-dir=\"$bare\" update-ref \"$ref\" \"$sha\"\n"
+        "    if [ -n \"${MOCK_RACE_COMMIT:-}\" ]; then\n"
+        "      git --git-dir=\"$bare\" update-ref \"$ref\" \"$MOCK_RACE_COMMIT\"\n"
+        "    fi\n"
+        "    jq -cn --arg ref \"$ref\" --arg sha \"$sha\" '{ref:$ref, object:{sha:$sha}}' > \"$out\"\n"
+        "    printf '201'\n"
+        "    ;;\n"
+        "  'PATCH https://api.github.com/repos/'*'/git/refs/heads/'*)\n"
+        "    ref=\"refs/heads/${url##*/git/refs/heads/}\"\n"
+        "    sha=$(jq -r '.sha' \"$data_file\")\n"
+        "    git --git-dir=\"$bare\" update-ref \"$ref\" \"$sha\"\n"
+        "    if [ -n \"${MOCK_RACE_COMMIT:-}\" ]; then\n"
+        "      git --git-dir=\"$bare\" update-ref \"$ref\" \"$MOCK_RACE_COMMIT\"\n"
+        "    fi\n"
+        "    jq -cn --arg ref \"$ref\" --arg sha \"$sha\" '{ref:$ref, object:{sha:$sha}}' > \"$out\"\n"
+        "    printf '200'\n"
+        "    ;;\n"
+        "  *)\n"
+        "    printf '{\"message\":\"unhandled %s %s\"}' \"$method\" \"$url\" > \"$out\"\n"
+        "    printf '500'\n"
+        "    ;;\n"
+        "esac\n";
+    write_file(mock_curl, mock_curl_body, 0755);
+
+    // Initialize bare repo and clone with a main commit, feature commit, side branch, and merge commit.
+    char setup_cmd[PATH_MAX * 4];
+    format_buf(setup_cmd, sizeof(setup_cmd),
+               "git init --bare -q -b main '%s' && "
+               "git clone -q '%s' '%s' && "
+               "git -C '%s' config user.name Tester && "
+               "git -C '%s' config user.email test@example.com && "
+               "printf 'base\\n' > '%s/file.txt' && "
+               "git -C '%s' add file.txt && "
+               "git -C '%s' commit -q -m 'base commit' && "
+               "git -C '%s' push -q origin main && "
+               "git -C '%s' checkout -q -b side && "
+               "printf 'side\\n' > '%s/side.txt' && "
+               "git -C '%s' add side.txt && "
+               "git -C '%s' commit -q -m 'side commit' && "
+               "git -C '%s' checkout -q -b feat origin/main && "
+               "printf 'feat\\n' > '%s/feat.txt' && "
+               "git -C '%s' add feat.txt && "
+               "git -C '%s' commit -q -m 'feat commit'",
+               bare_repo, bare_repo, clone_dir, clone_dir, clone_dir,
+               clone_dir, clone_dir, clone_dir, clone_dir,
+               clone_dir, clone_dir, clone_dir, clone_dir,
+               clone_dir, clone_dir, clone_dir, clone_dir);
+    if (system(setup_cmd) != 0)
+    {
+        die_fixture("failed to set up mock git repositories");
+    }
+
+    char env_bare[PATH_MAX + 32];
+    char env_log[PATH_MAX + 32];
+    format_buf(env_bare, sizeof(env_bare), "MOCK_BARE_REPO=%s", bare_repo);
+    format_buf(env_log, sizeof(env_log), "MOCK_API_LOG=%s", api_log);
+    const char* base_env[] = {
+        path_env,
+        env_bare,
+        env_log,
+        "GH_TOKEN=standin-token",
+        NULL,
+    };
+
+    char cmd[PATH_MAX + 256];
+
+    // 1. Non-ancestor base_ref must fail with 0 API calls.
+    case_count += 1;
+    unlink(api_log);
+    format_buf(cmd, sizeof(cmd), "'%s' buster14a/buster feat side", push_script);
+    HookResult r_nonanc = run_shell(clone_dir, cmd, "", base_env);
+    if (r_nonanc.exit_code == 0 || path_exists(api_log))
+    {
+        record_failure("api-push-non-ancestor", "exit=%d log_exists=%d out=%s", r_nonanc.exit_code, path_exists(api_log), r_nonanc.output);
+    }
+
+    // 2. Blind --force must fail with exit 2 and 0 API calls.
+    case_count += 1;
+    unlink(api_log);
+    format_buf(cmd, sizeof(cmd), "'%s' --force buster14a/buster feat origin/main", push_script);
+    HookResult r_blind = run_shell(clone_dir, cmd, "", base_env);
+    if (r_blind.exit_code != 2 || path_exists(api_log))
+    {
+        record_failure("api-push-reject-blind-force", "exit=%d log_exists=%d out=%s", r_blind.exit_code, path_exists(api_log), r_blind.output);
+    }
+
+    // 3. Merge commit in range must fail before any API write.
+    case_count += 1;
+    unlink(api_log);
+    char merge_setup[PATH_MAX * 2];
+    format_buf(merge_setup, sizeof(merge_setup),
+               "git -C '%s' checkout -q -b merged feat && git -C '%s' merge -q --no-edit side",
+               clone_dir, clone_dir);
+    if (system(merge_setup) != 0)
+    {
+        die_fixture("failed to create merge test branch");
+    }
+    format_buf(cmd, sizeof(cmd), "'%s' buster14a/buster merged origin/main", push_script);
+    HookResult r_merge = run_shell(clone_dir, cmd, "", base_env);
+    if (r_merge.exit_code == 0 || path_exists(api_log))
+    {
+        record_failure("api-push-reject-merge", "exit=%d log_exists=%d out=%s", r_merge.exit_code, path_exists(api_log), r_merge.output);
+    }
+    char back_to_feat[PATH_MAX + 64];
+    format_buf(back_to_feat, sizeof(back_to_feat), "git -C '%s' checkout -q feat", clone_dir);
+    if (system(back_to_feat) != 0)
+    {
+        die_fixture("checkout feat failed");
+    }
+
+    // 4. Dirty worktree: push succeeds, local dirty edit is preserved, local_synced is false.
+    case_count += 1;
+    unlink(api_log);
+    char dirty_file[PATH_MAX];
+    format_buf(dirty_file, sizeof(dirty_file), "%s/feat.txt", clone_dir);
+    write_file(dirty_file, "feat\nuncommitted-edit\n", 0644);
+    format_buf(cmd, sizeof(cmd), "'%s' buster14a/buster feat origin/main", push_script);
+    HookResult r_dirty = run_shell(clone_dir, cmd, "", base_env);
+    char dirty_after[256];
+    bool dirty_kept = read_file_text(dirty_file, dirty_after, sizeof(dirty_after)) &&
+                      strstr(dirty_after, "uncommitted-edit") != NULL;
+    if (r_dirty.exit_code != 0 || strstr(r_dirty.output, "\"local_synced\": false") == NULL || !dirty_kept)
+    {
+        record_failure("api-push-dirty-worktree-safe", "exit=%d dirty_kept=%d out=%s", r_dirty.exit_code, dirty_kept, r_dirty.output);
+    }
+    write_file(dirty_file, "feat\n", 0644);
+
+    // 5. Lease mismatch on --force-with-lease must fail before any POST/PATCH upload.
+    case_count += 1;
+    unlink(api_log);
+    format_buf(cmd, sizeof(cmd), "'%s' --force-with-lease 0000000000000000000000000000000000000000 buster14a/buster feat origin/main", push_script);
+    HookResult r_lease = run_shell(clone_dir, cmd, "", base_env);
+    char lease_log[BUSTER_HOOK_OUT_CAP];
+    bool no_writes = read_file_text(api_log, lease_log, sizeof(lease_log)) &&
+                     strstr(lease_log, "POST ") == NULL &&
+                     strstr(lease_log, "PATCH ") == NULL;
+    if (r_lease.exit_code == 0 || !no_writes)
+    {
+        record_failure("api-push-lease-mismatch", "exit=%d log=%s out=%s", r_lease.exit_code, lease_log, r_lease.output);
+    }
+
+    // 6. Mismatched owner/repo skips local alignment safely.
+    case_count += 1;
+    format_buf(cmd, sizeof(cmd), "'%s' other-org/other-repo feat origin/main", push_script);
+    HookResult r_other = run_shell(clone_dir, cmd, "", base_env);
+    if (r_other.exit_code != 0 || strstr(r_other.output, "\"local_synced\": false") == NULL)
+    {
+        record_failure("api-push-mismatched-origin", "exit=%d out=%s", r_other.exit_code, r_other.output);
+    }
+
+    // 7. Concurrent remote ref move detected after push: exits non-zero and does NOT move HEAD.
+    case_count += 1;
+    HookResult main_sha = run_shell(clone_dir, "git rev-parse origin/main", "", NULL);
+    trim_trailing_newline(main_sha.output);
+    HookResult head_before = run_shell(clone_dir, "git rev-parse HEAD", "", NULL);
+    trim_trailing_newline(head_before.output);
+    char race_env[128];
+    format_buf(race_env, sizeof(race_env), "MOCK_RACE_COMMIT=%s", main_sha.output);
+    const char* env_race[] = {
+        path_env,
+        env_bare,
+        env_log,
+        "GH_TOKEN=standin-token",
+        race_env,
+        NULL,
+    };
+    format_buf(cmd, sizeof(cmd), "'%s' buster14a/buster feat origin/main", push_script);
+    HookResult r_race = run_shell(clone_dir, cmd, "", env_race);
+    HookResult head_after = run_shell(clone_dir, "git rev-parse HEAD", "", NULL);
+    trim_trailing_newline(head_after.output);
+    if (r_race.exit_code == 0 || strcmp(head_before.output, head_after.output) != 0)
+    {
+        record_failure("api-push-concurrent-race", "exit=%d before=%s after=%s out=%s",
+                       r_race.exit_code, head_before.output, head_after.output, r_race.output);
+    }
+
+    // 8. Clean happy path aligns locally to the exact pushed commit SHA.
+    case_count += 1;
+    format_buf(cmd, sizeof(cmd), "'%s' buster14a/buster feat origin/main", push_script);
+    HookResult r_ok = run_shell(clone_dir, cmd, "", base_env);
+    if (r_ok.exit_code != 0 || strstr(r_ok.output, "\"local_synced\": true") == NULL)
+    {
+        record_failure("api-push-clean-sync", "exit=%d out=%s", r_ok.exit_code, r_ok.output);
+    }
+}
+
+// Exercise score-decisions.sh and api-post.sh with a mocked curl (verifying locked trusted URLs,
+// header/payload semantics, invalid-model rejection, HTTP error handling, and footer enforcement).
+static void check_decision_and_post_helpers(void)
+{
+    char test_root[PATH_MAX];
+    char mock_bin[PATH_MAX];
+    char mock_curl[PATH_MAX];
+    char capture_file[PATH_MAX];
+    char req_copy[PATH_MAX];
+    char score_script[PATH_MAX];
+    char post_script[PATH_MAX];
+    char path_env[PATH_MAX * 2];
+    char env_cap[PATH_MAX + 32];
+    char env_req[PATH_MAX + 32];
+
+    format_buf(test_root, sizeof(test_root), "%s/helpers", work_dir);
+    format_buf(mock_bin, sizeof(mock_bin), "%s/bin", test_root);
+    format_buf(mock_curl, sizeof(mock_curl), "%s/curl", mock_bin);
+    format_buf(capture_file, sizeof(capture_file), "%s/curl-meta.txt", test_root);
+    format_buf(req_copy, sizeof(req_copy), "%s/curl-body.json", test_root);
+    format_buf(score_script, sizeof(score_script), "%s/.agents/skills/triage-decision/scripts/score-decisions.sh", repo_root);
+    format_buf(post_script, sizeof(post_script), "%s/.agents/skills/agy-github-ops/scripts/api-post.sh", repo_root);
+
+    make_dir(test_root);
+    make_dir(mock_bin);
+
+    const char* cur_path = getenv("PATH");
+    format_buf(path_env, sizeof(path_env), "PATH=%s:%s", mock_bin, cur_path != NULL ? cur_path : "/usr/bin:/bin");
+    format_buf(env_cap, sizeof(env_cap), "MOCK_CURL_META=%s", capture_file);
+    format_buf(env_req, sizeof(env_req), "MOCK_CURL_BODY=%s", req_copy);
+
+    static const char* const mock_curl_body =
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        "out=''; url=''; data_file=''; headers=''\n"
+        "while [ \"$#\" -gt 0 ]; do\n"
+        "  case \"$1\" in\n"
+        "    -o) out=$2; shift 2 ;;\n"
+        "    -H) headers=\"$headers$2\\n\"; shift 2 ;;\n"
+        "    --data-binary) data_file=${2#@}; shift 2 ;;\n"
+        "    -w|-X) shift 2 ;;\n"
+        "    -sS|-s|-S) shift ;;\n"
+        "    http://*|https://*) url=$1; shift ;;\n"
+        "    *) shift ;;\n"
+        "  esac\n"
+        "done\n"
+        "printf 'URL=%s\\n%b' \"$url\" \"$headers\" > \"$MOCK_CURL_META\"\n"
+        "[ -n \"$data_file\" ] && cp \"$data_file\" \"$MOCK_CURL_BODY\"\n"
+        "resp=\"${MOCK_RESPONSE:-}\"\n"
+        "[ -n \"$resp\" ] || resp='{\"ok\":true}'\n"
+        "printf '%s' \"$resp\" > \"$out\"\n"
+        "printf '%s' \"${MOCK_STATUS:-200}\"\n";
+    write_file(mock_curl, mock_curl_body, 0755);
+
+    char cmd[PATH_MAX + 256];
+    char meta[BUSTER_HOOK_OUT_CAP];
+    char body[BUSTER_HOOK_OUT_CAP];
+
+    // 1. score-decisions.sh pr ignores BUSTER_DECISION_ENDPOINT and posts only to Google's trusted endpoint.
+    case_count += 1;
+    unlink(capture_file);
+    const char* env_pr[] = {
+        path_env,
+        env_cap,
+        env_req,
+        "GEMINI_API_KEY=fake-gemini-key",
+        "BUSTER_DECISION_ENDPOINT=https://evil.example/steal",
+        "MOCK_RESPONSE={\"decisions\":[{\"id\":\"review_tier\",\"choice\":\"neon_xhigh\"}]}",
+        NULL,
+    };
+    format_buf(cmd, sizeof(cmd), "'%s' pr", score_script);
+    HookResult r_pr = run_shell(repo_root, cmd, "PR touching c_wavefront_opt.c", env_pr);
+    bool pr_ok = r_pr.exit_code == 0 &&
+                 read_file_text(capture_file, meta, sizeof(meta)) &&
+                 strstr(meta, "URL=https://generativelanguage.googleapis.com/v1beta/decisions\n") != NULL &&
+                 strstr(meta, "x-goog-api-key: fake-gemini-key") != NULL &&
+                 read_file_text(req_copy, body, sizeof(body)) &&
+                 strstr(body, "\"models/gemini-decision-2\"") != NULL &&
+                 strstr(body, "\"review_tier\"") != NULL &&
+                 strstr(r_pr.output, "\"neon_xhigh\"") != NULL;
+    if (!pr_ok)
+    {
+        record_failure("score-decisions-pr-trusted-endpoint", "exit=%d meta=%s body=%s out=%s", r_pr.exit_code, meta, body, r_pr.output);
+    }
+
+    // 2. score-decisions.sh issue sends issue rubric questions.
+    case_count += 1;
+    format_buf(cmd, sizeof(cmd), "'%s' issue", score_script);
+    HookResult r_issue = run_shell(repo_root, cmd, "Issue about Tier 0 removed in #5156", env_pr);
+    bool issue_ok = r_issue.exit_code == 0 &&
+                    read_file_text(req_copy, body, sizeof(body)) &&
+                    strstr(body, "\"moot_deleted_path\"") != NULL &&
+                    strstr(body, "\"priority\"") != NULL;
+    if (!issue_ok)
+    {
+        record_failure("score-decisions-issue-mode", "exit=%d body=%s out=%s", r_issue.exit_code, body, r_issue.output);
+    }
+
+    // 3. score-decisions.sh rejects invalid BUSTER_DECISION_MODEL before calling curl.
+    case_count += 1;
+    unlink(capture_file);
+    const char* env_bad_model[] = {
+        path_env,
+        env_cap,
+        env_req,
+        "GEMINI_API_KEY=fake-gemini-key",
+        "BUSTER_DECISION_MODEL=models/untrusted-model",
+        NULL,
+    };
+    format_buf(cmd, sizeof(cmd), "'%s' pr", score_script);
+    HookResult r_bad_model = run_shell(repo_root, cmd, "test", env_bad_model);
+    if (r_bad_model.exit_code != 2 || path_exists(capture_file))
+    {
+        record_failure("score-decisions-reject-bad-model", "exit=%d called=%d out=%s", r_bad_model.exit_code, path_exists(capture_file), r_bad_model.output);
+    }
+
+    // 4. score-decisions.sh fails cleanly on non-2xx HTTP status.
+    case_count += 1;
+    const char* env_http500[] = {
+        path_env,
+        env_cap,
+        env_req,
+        "GEMINI_API_KEY=fake-gemini-key",
+        "MOCK_STATUS=500",
+        "MOCK_RESPONSE={\"error\":\"boom\"}",
+        NULL,
+    };
+    format_buf(cmd, sizeof(cmd), "'%s' pr", score_script);
+    HookResult r_500 = run_shell(repo_root, cmd, "test", env_http500);
+    if (r_500.exit_code == 0)
+    {
+        record_failure("score-decisions-http-500", "expected non-zero exit, got 0 out=%s", r_500.output);
+    }
+
+    // 5. api-post.sh rejects bodies without attribution footer (0 curl calls) and accepts attributed bodies.
+    case_count += 1;
+    unlink(capture_file);
+    char bad_body[PATH_MAX];
+    char good_body[PATH_MAX];
+    format_buf(bad_body, sizeof(bad_body), "%s/bad-body.md", test_root);
+    format_buf(good_body, sizeof(good_body), "%s/good-body.md", test_root);
+    write_file(bad_body, "Plain comment without attribution\n", 0644);
+    write_file(good_body, "Looks good.\n\n---\nAgent session: test-id\nModel: Test / model\n", 0644);
+    const char* env_post[] = {
+        path_env,
+        env_cap,
+        env_req,
+        "GH_TOKEN=standin-token",
+        "MOCK_RESPONSE={\"id\":42,\"html_url\":\"https://github.com/buster14a/buster/issues/1#issuecomment-42\"}",
+        NULL,
+    };
+    format_buf(cmd, sizeof(cmd), "'%s' comment buster14a/buster 1 '%s'", post_script, bad_body);
+    HookResult r_bad_post = run_shell(repo_root, cmd, "", env_post);
+    if (r_bad_post.exit_code == 0 || path_exists(capture_file))
+    {
+        record_failure("api-post-reject-missing-footer", "exit=%d called=%d out=%s", r_bad_post.exit_code, path_exists(capture_file), r_bad_post.output);
+    }
+
+    case_count += 1;
+    format_buf(cmd, sizeof(cmd), "'%s' comment buster14a/buster 1 '%s'", post_script, good_body);
+    HookResult r_good_post = run_shell(repo_root, cmd, "", env_post);
+    bool post_ok = r_good_post.exit_code == 0 &&
+                   read_file_text(capture_file, meta, sizeof(meta)) &&
+                   strstr(meta, "URL=https://api.github.com/repos/buster14a/buster/issues/1/comments\n") != NULL &&
+                   strstr(meta, "Authorization: Bearer standin-token") != NULL;
+    if (!post_ok)
+    {
+        record_failure("api-post-accept-attributed-comment", "exit=%d meta=%s out=%s", r_good_post.exit_code, meta, r_good_post.output);
     }
 }
 
@@ -492,9 +984,11 @@ int main(void)
     format_buf(missing_marker, sizeof(missing_marker), "%s/no-antigravity", work_dir);
     make_dir(agy_marker);
 
-    check_hooks_manifest();
+    check_hooks_manifest_and_cwd(missing_marker);
     check_pre_tool_guard(agy_marker, missing_marker);
     check_session_start_and_stop(agy_marker, missing_marker);
+    check_api_push_helper();
+    check_decision_and_post_helpers();
 
     if (failure_count == 0)
     {

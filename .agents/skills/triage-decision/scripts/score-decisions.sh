@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
-# Zero-output-cost PR review routing and issue triage via Gemini Decisions API
-# (gemini-decision-2). Reads item text/JSON from stdin and prints JSON scores.
+# Zero-output-cost PR review routing and issue triage via Google's Gemini
+# Decisions API (gemini-decision-2). Reads item text/JSON from stdin and prints
+# JSON scores.
+#
+# External data notice: stdin content is sent to Google's external Gemini API
+# endpoint (https://generativelanguage.googleapis.com/v1beta/decisions). Do not
+# pipe secrets, private credentials, or non-public tokens into this script.
 #
 # Usage:
 #   score-decisions.sh <pr|issue> < item.txt
@@ -22,7 +27,13 @@ command -v curl > /dev/null 2>&1 || { echo "score-decisions: curl is required" >
 
 mode=$1
 model=${BUSTER_DECISION_MODEL:-models/gemini-decision-2}
-endpoint=${BUSTER_DECISION_ENDPOINT:-https://generativelanguage.googleapis.com/v1beta/decisions}
+if ! printf '%s' "$model" | grep -qE '^models/gemini-decision-[0-9A-Za-z._-]+$'; then
+    echo "score-decisions: invalid BUSTER_DECISION_MODEL '$model' (must match models/gemini-decision-*)" >&2
+    exit 2
+fi
+
+# Always send GEMINI_API_KEY only to Google's official Decisions API endpoint.
+readonly endpoint="https://generativelanguage.googleapis.com/v1beta/decisions"
 
 tmp_dir=$(mktemp -d /tmp/agy-decision.XXXXXX)
 trap 'rm -rf -- "$tmp_dir"' EXIT

@@ -9,10 +9,11 @@ description: >-
 
 Use generative models to write and inspect code, and `gemini-decision-2` (`POST https://generativelanguage.googleapis.com/v1beta/decisions`, zero output tokens) to pre-filter large batches of issues or pull requests before spending reasoning-session quota.
 
-## Requirements
+## Requirements & data notice
 
 - `GEMINI_API_KEY` exported in the environment (or configured as a saved secret).
 - `curl` and `jq` installed.
+- **External service notice:** any text piped to `stdin` is sent to Google's external Gemini API (`https://generativelanguage.googleapis.com/v1beta/decisions`). Never pipe secrets, credentials, or private tokens; the endpoint is fixed in `score-decisions.sh` and cannot be redirected by environment variables.
 
 ## Usage
 

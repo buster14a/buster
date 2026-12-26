@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-# Antigravity PreToolUse safety guard for run_command (docs/commands/antigravity.md).
+# Antigravity PreToolUse best-effort safety lint for run_command (docs/commands/antigravity.md).
+#
+# This hook is a local safety lint that catches common mistakes early; it does
+# not replace the shared host lock (~/buster-fast-bench/exclusive.sh) or remote
+# branch protection.
 #
 # Antigravity user/workspace PreToolUse hooks fail open on non-zero exit codes.
 # Every block MUST exit 0 and emit {"decision":"deny","reason":"..."} on stdout.
@@ -28,11 +32,64 @@ cmd=$(printf '%s' "$payload" | jq -r '.toolCall.args.CommandLine // ""' 2> /dev/
 
 marker=${BUSTER_AGY_MARKER:-/opt/antigravity}
 
-# Normalize compound command separators (&&, ||, ;, |, newline) to one command per line.
-segments=$(printf '%s\n' "$cmd" | sed -E 's/&&|\|\||[;|]/\n/g')
+# Split top-level compound separators (&&, ||, ;, |, newline) while keeping
+# single-quoted, double-quoted, and backslash-escaped strings intact so quoted
+# remote SSH commands (e.g. `ssh david@benchpress 'cd dir && ./build.sh'`) stay
+# together with their ssh host in one segment.
+segments=$(awk '
+BEGIN {
+    sq = 0; dq = 0; esc = 0; buf = "";
+}
+{
+    line = $0;
+    n = length(line);
+    for (i = 1; i <= n; i++) {
+        c = substr(line, i, 1);
+        nextc = (i < n) ? substr(line, i + 1, 1) : "";
+        if (esc) {
+            buf = buf c;
+            esc = 0;
+        } else if (sq) {
+            buf = buf c;
+            if (c == "\047") sq = 0;
+        } else if (dq) {
+            buf = buf c;
+            if (c == "\\") esc = 1;
+            else if (c == "\"") dq = 0;
+        } else if (c == "\\") {
+            buf = buf c;
+            esc = 1;
+        } else if (c == "\047") {
+            buf = buf c;
+            sq = 1;
+        } else if (c == "\"") {
+            buf = buf c;
+            dq = 1;
+        } else if (c == ";" || c == "|") {
+            print buf;
+            buf = "";
+            if (c == "|" && nextc == "|") i++;
+        } else if (c == "&" && nextc == "&") {
+            print buf;
+            buf = "";
+            i++;
+        } else {
+            buf = buf c;
+        }
+    }
+    if (!sq && !dq && !esc) {
+        print buf;
+        buf = "";
+    } else {
+        buf = buf "\n";
+    }
+}
+END {
+    if (length(buf) > 0) print buf;
+}
+' <<< "$cmd")
 
 while IFS= read -r seg; do
-    # Strip leading whitespace.
     trimmed=$(printf '%s' "$seg" | sed -E 's/^[[:space:]]+//')
     [ -n "$trimmed" ] || continue
 
@@ -62,9 +119,9 @@ while IFS= read -r seg; do
         fi
     fi
 
-    # 4. Block heavy benchpress build/test/bench/perf commands missing exclusive.sh.
-    if printf '%s' "$trimmed" | grep -qE 'ssh[[:space:]]+david@benchpress([[:space:]]|$)' &&
-       printf '%s' "$trimmed" | grep -qE '(\./build\.sh|wf_gates|benchmark-|[[:space:]'\''"]perf[[:space:]]|wf_bench)' &&
+    # 4. Best-effort lint: flag heavy benchpress build/test/bench/perf runs omitting exclusive.sh.
+    if printf '%s' "$trimmed" | grep -qE '(^|[[:space:]])ssh[[:space:]]+([^[:space:]]+@)?benchpress([[:space:]]|$)' &&
+       printf '%s' "$trimmed" | grep -qE '(\./build\.sh|wf_gates|benchmark-|([^A-Za-z0-9_/-]|^)perf[[:space:]]|wf_bench)' &&
        ! printf '%s' "$trimmed" | grep -qE 'exclusive\.sh|wf_bench[[:space:]]+--sweep'; then
         deny "Blocked: every build, test, benchmark and perf run on benchpress must go through ~/buster-fast-bench/exclusive.sh (or wf_bench --sweep)."
     fi

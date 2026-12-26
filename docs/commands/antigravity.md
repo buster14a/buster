@@ -19,23 +19,27 @@ Antigravity automatically discovers workspace customizations under `.agents/`
   `TS_AUTHKEY` and static binaries are present, and injects startup status.
   Outside an Antigravity cloud VM it leaves host daemons alone and emits `{}`.
 - **`PreToolUse` (`.agents/hooks/pre-tool-guard.sh`, matcher `run_command`):**
-  exits `0` and emits `{"decision":"deny","reason":"..."}` (Antigravity fails
-  open on non-zero hook exits) to block:
+  a best-effort local safety lint (not a substitute for `exclusive.sh` or remote
+  branch protection) that keeps quoted command arguments intact and exits `0`
+  with `{"decision":"deny","reason":"..."}` (Antigravity fails open on non-zero
+  hook exits) to catch:
   1. `git commit` / `merge` / `cherry-pick` with `--no-verify` (DCO bypass);
   2. force-pushing (`--force`, `-f`, `--force-with-lease`, or `+` refspec) to
      `main` or `master`;
   3. bare `gh` commands in an Antigravity cloud VM while `GH_TOKEN` is set
      (always 401; use `env -u GH_TOKEN gh` for reads or `agy-github-ops` for
      writes);
-  4. heavy `benchpress` build, test, benchmark or `perf` runs that omit
-     `exclusive.sh` (or `wf_bench --sweep`).
+  4. heavy `benchpress` build, test, benchmark or `perf` SSH runs (including
+     quoted multi-command SSH bodies) that omit `exclusive.sh` or
+     `wf_bench --sweep`.
 - **`Stop` (`.agents/hooks/session-stop.sh`):** inside an Antigravity cloud
   VM, triggers a background `env -u GH_TOKEN ~/llm-memory/bin/llm-memory sync`
   only when `llm-memory.branch` is configured, so local `main` is never
   committed to directly.
 
-Exercise all hook fixtures locally (and in the `Measurement storage policy` CI
-job):
+Exercise all hook and helper fixtures (including mocked-API tests for
+`api-push.sh`, `api-post.sh` and `score-decisions.sh`) locally and in the
+`Measurement storage policy` CI job:
 
 ```sh
 clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .agents/hooks/test-antigravity-hooks.c -o /tmp/test-antigravity-hooks && /tmp/test-antigravity-hooks

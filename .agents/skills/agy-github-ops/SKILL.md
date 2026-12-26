@@ -20,15 +20,15 @@ env -u GH_TOKEN git fetch origin main
 
 ## Pushing a branch (Git Data API)
 
-Use [api-push.sh](./scripts/api-push.sh) to recreate commits from `base..HEAD` through the Git Data API, verify every tree SHA matches locally, check DCO trailers, update the remote ref, and align the local branch:
+Use [api-push.sh](./scripts/api-push.sh) to recreate a linear range `base..HEAD` through the Git Data API, verify every tree SHA matches locally, update the remote ref, and non-destructively align the local branch only when the worktree/index is clean, `origin` matches `<owner/repo>`, and the fetched ref equals the uploaded commit SHA:
 
 ```sh
 .agents/skills/agy-github-ops/scripts/api-push.sh buster14a/buster agy/my-branch origin/main
-# Pass --force only when updating a rebased non-main feature branch:
-.agents/skills/agy-github-ops/scripts/api-push.sh --force buster14a/buster agy/my-branch origin/main
+# Non-fast-forward updates on a non-main branch require an explicit lease SHA:
+.agents/skills/agy-github-ops/scripts/api-push.sh --force-with-lease OLD_REMOTE_SHA buster14a/buster agy/my-branch origin/main
 ```
 
-After pushing, run `build/dco audit --base origin/main --head HEAD` to confirm every commit carries the required sign-off trailer.
+`api-push.sh` rejects non-ancestor base refs and merge commits before making any API call, never runs `git reset --hard`, and fails without moving `HEAD` if a concurrent push moved the remote ref. After pushing, run `build/dco audit --base origin/main --head HEAD` to confirm every commit carries the required sign-off trailer.
 
 ## Opening a PR or posting a comment / review
 
