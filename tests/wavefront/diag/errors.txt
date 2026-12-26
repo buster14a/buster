@@ -95,6 +95,7 @@ static_reads_parameter|not a constant in an integer constant expression: 'x'||in
 dup_label|redefinition of label 'l'||int f(void) { l: ; l: return 1; }
 label_twice_nested|redefinition of label 'l'||int f(int a) { if (a) { l: a = 1; } l: return a; }
 sizeof_incomplete|sizeof or _Alignof of an incomplete struct or union type||struct T; int f(void) { return sizeof(struct T); }
+sizeof_open_rows|sizeof or _Alignof of an array whose size is not known||unsigned long f(int n, int (*a)[][n]) { return sizeof *a; }
 incomplete_alignof|sizeof or _Alignof of an incomplete struct or union type||struct T; int f(void) { return _Alignof(struct T); }
 static_assert_in_dead|static assertion failed: dead||int f(void) { return 1; { _Static_assert(0, "dead"); } }
 dead_after_return|static assertion failed: dead||static inline int dead(void) { _Static_assert(0,"dead"); return 0; }\nint live(void) { return 1; return dead(); }

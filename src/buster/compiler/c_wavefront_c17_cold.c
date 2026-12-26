@@ -4260,19 +4260,13 @@ static uint32_t wf_vla_total_cold(WfEngine* eng, uint32_t elem_ty, uint32_t elem
     return result;
 }
 
-// The word of an array of elem_count elements: 0 if it isn't known how many, BUSTER_WF_COUNT_NONE for `[0]`.
+// The word of an array of elem_count elements of elem_sz bytes, `[0]` if NONE says so. An array of variable size has its count
+// from wf_vla_total_cold: no code is made here.
 BUSTER_WF_PRESERVE_COLD
-static uint32_t wf_make_array_type_cold(WfEngine* eng, uint32_t elem_ty, uint32_t elem_count)
+static uint32_t wf_array_word_cold(WfEngine* eng, uint32_t elem_ty, uint32_t elem_sz, uint32_t elem_count, bool is_none)
 {
     uint32_t result;
-    wf_check_object_type_cold(eng, elem_ty, "an array of elements of incomplete type");
-    const uint32_t elem_sz = wf_type_byte_size(eng, elem_ty);
-    const uint32_t none = elem_count == BUSTER_WF_COUNT_NONE ? BUSTER_WF_ARRAY_NONE : 0u;
-    elem_count = none != 0u ? 0u : elem_count;
-    if (BUSTER_UNLIKELY(wf_count_varies(elem_count) || (elem_sz == 0u && wf_ty_is_vla(eng, elem_ty))))
-    {
-        elem_count = wf_vla_total_cold(eng, elem_ty, elem_count, elem_sz);
-    }
+    const uint32_t none = is_none ? BUSTER_WF_ARRAY_NONE : 0u;
     const uint32_t total = wf_count_varies(elem_count) ? 0u : wf_checked_size(eng, (uint64_t)elem_sz * elem_count);
     // O(1) open-addressed hash table dedup (4096 slots, <=50% load, zero-touch on empty units).
     const uint32_t h = (elem_ty * 2654435761u) ^ (elem_count * 2246822519u) ^ (elem_sz * 3266489917u);
@@ -4333,6 +4327,30 @@ static uint32_t wf_make_array_type_cold(WfEngine* eng, uint32_t elem_ty, uint32_
                  BUSTER_WF_TY_COMPLEX_ARR | ((aid & 0x7ffu) << BUSTER_WF_TY_ID_SHIFT);
     }
     return result;
+}
+
+// The word of the array that a declarator says, of elem_count elements: 0 if it doesn't say how many, BUSTER_WF_COUNT_NONE for
+// `[0]`. Where its size is variable this makes the code that computes it.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_make_array_type_cold(WfEngine* eng, uint32_t elem_ty, uint32_t elem_count)
+{
+    wf_check_object_type_cold(eng, elem_ty, "an array of elements of incomplete type");
+    const uint32_t elem_sz = wf_type_byte_size(eng, elem_ty);
+    const bool none = elem_count == BUSTER_WF_COUNT_NONE;
+    elem_count = none ? 0u : elem_count;
+    if (BUSTER_UNLIKELY(wf_count_varies(elem_count) || (elem_sz == 0u && wf_ty_is_vla(eng, elem_ty))))
+    {
+        // `[]` stays without a size, also with elements of variable size: it has none that code could compute.
+        eng->vm_types = true;
+        elem_count = elem_count != 0u || none ? wf_vla_total_cold(eng, elem_ty, elem_count, elem_sz) : 0u;
+    }
+    return wf_array_word_cold(eng, elem_ty, elem_sz, elem_count, none);
+}
+
+// The same with the element's whole type.
+static WfType wf_type_array_of(WfEngine* eng, WfType element, uint32_t count)
+{
+    return wf_type_array_with(eng, element, wf_make_array_type_cold(eng, element.word, count));
 }
 
 static inline __attribute__((always_inline)) bool wf_ty_fnptr_desc_get(

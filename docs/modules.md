@@ -17,8 +17,8 @@ trial's builds are clang 23.1.8's. [The record](#evidence) has every name behind
 - **Each name stands with its owner.** 1,074 of 9,014 definitions change their file for that. The machine code stays the
   same.
 - **State has owners too:** the 623 fields of `WfEngine` belong to nine modules.
-- **209 names are used against the order,** and each has a line and a reason in the table: 18 inside an area, which may
-  only get fewer, and 191 where the compiler calls the optimizer or C++.
+- **211 names are used against the order,** and each has a line and a reason in the table: 18 inside an area, which may
+  only get fewer, and 193 where the compiler calls the optimizer or C++.
 - **It was tried.** A script made these modules from today's code. Each file compiles alone, all four programs do the
   same work as today's, and built as one file they have today's machine code.
 
@@ -307,7 +307,7 @@ The other shared structures:
 | `capture` | `wf_opt_forget_function_cold` of `codegen` | `codegen` keeps what a call needs to know of a function, which goes when its name gets another meaning | |
 | `engine`, `encode`, `lower`, `unit` | 13 of `trace`'s functions, in `buster-wf` alone | It records what the engine does, in the place where it happens | With that program |
 
-**The 191 hooks** by reason:
+**The 193 hooks** by reason:
 
 | Reason | From | To | Hooks |
 | --- | --- | --- | ---: |
@@ -315,9 +315,11 @@ The other shared structures:
 | The optimizer's options also decide what the preprocessor defines, how `-O0`'s code uses the CPU, and which units may share a preamble | `pp`, `lower`, `unit`, `preamble` | `opt_isa`, `opt_state` | 17 |
 | The optimizer begins and ends with the unit | `unit` | `capture`, `opt` | 5 |
 | The optimizer defines macros of its own, and a `#pragma STDC` goes into the captured tokens | `pp` | `capture` | 2 |
+| The optimizer reads a function after what follows it, and a structure whose body comes there isn't complete in it | `type` | `capture` | 1 |
 | A name can get another meaning after a function that uses it has been captured | `intern`, `lower` | `capture` | 6 |
 | `lower` captures each function's tokens, names and types as it reads them | `lower` | `opt_state`, `capture` | 47 |
-| The walk over expressions and statements is one text, and in `buster-opt` it also makes B1's functions | `lower` | `b1` | 56 |
+| The walk over expressions and statements is one text, and in `buster-opt` it also makes B1's functions | `lower` | `b1` | 55 |
+| The walk has a binary operator with both of its operands, and in `buster-opt` B1 makes the operation | `lower` | `b1` | 2 |
 | `-O0`'s lowering also runs for its checks alone, and B1 knows builtins that it doesn't | `lower` | `codegen` | 1 |
 | A call that doesn't return ends B1's block, and only the walk knows where its statement ends | `lower` | `b1` | 1 |
 | Code that can't run still names functions that are held back, whose errors count | `lower` | `codegen` | 1 |
@@ -335,10 +337,11 @@ The other shared structures:
 | --- | --- | --- | --- | --- |
 | `engine` | opt_state 1 | | cxx_token 1, cxx_state 1 | |
 | `scan` | | | cxx_token 1 | cxx_text 2 |
+| `type` | | capture 1 | | |
 | `intern` | | capture 3 | cxx_words 1, cxx_state 1 | cxx_text 6 |
 | `pp` | opt_state 2 | capture 2 | cxx_token 2, cxx_state 5 | cxx_text 21 |
 | `lex` | | | cxx_state 2 | cxx_text 5 |
-| `lower` | opt_isa 2, opt_state 12 | capture 40, b1 57, codegen 2 | | |
+| `lower` | opt_isa 2, opt_state 12 | capture 40, b1 58, codegen 2 | | |
 | `unit` | opt_state 6 | capture 3, opt 2 | | cxx_text 4, cxx_tape 2 |
 | `preamble` | opt_state 5 | | | |
 
