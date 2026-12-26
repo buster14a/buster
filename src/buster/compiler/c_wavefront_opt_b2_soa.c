@@ -4176,6 +4176,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
         ctx->has_wide = widest != 0u;
         ctx->wide_bytes = widest > 16u ? widest : 0u;
         uint32_t frame_off = 0u;
+        bool shared_dispatch = false;
         if (__builtin_expect(ctx->has_any_alloca, 0))
         {
             const uint64_t* const restrict alloca_bits = ctx->alloca_bits;
@@ -4183,6 +4184,15 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
             BUSTER_B2_NOVEC
             for (uint32_t w = 0u; w < pwords; w += 1u)
             {
+                const __m512i ops = _mm512_load_si512((const void*)(sf_op + (w << 6)));
+                uint64_t jumps = _mm512_mask_cmpeq_epi8_mask(live_bits[w], ops, _mm512_set1_epi8(WF_IR_OP_INDIRECT_BR));
+                while (jumps != 0u)
+                {
+                    const uint32_t i = (w << 6) + (uint32_t)__builtin_ctzll(jumps);
+                    const WfOptBlock* const block = &fn->blocks[ctx->inst_bb[i]];
+                    shared_dispatch |= block->pred_count > 1u && block->succ_count > 1u;
+                    jumps &= jumps - 1u;
+                }
                 uint64_t am = alloca_bits[w] & live_bits[w];
                 BUSTER_B2_NOVEC
                 while (am != 0u)
@@ -4283,7 +4293,10 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                                         wf_b2_soa_fold_mw(folded, match_bits, w_idx, &mw, p1);
                                     }
                                     const int32_t d = (int32_t)sf->imm_u64[p1];
-                                    if (sf_op[p0] == WF_IR_OP_ALLOCA && sf->op0[p0] == BUSTER_WF_IR_VAL_NONE && d >= 0)
+                                    // With a shared computed goto, shortening cold handlers can slow down the hot ones
+                                    // by moving their branches (#6292). Keep the two LEAs for member values there.
+                                    if (sf_op[p0] == WF_IR_OP_ALLOCA && sf->op0[p0] == BUSTER_WF_IR_VAL_NONE && d >= 0 &&
+                                        !shared_dispatch)
                                     {
                                         if (use_cnt[p0] > 0u && --use_cnt[p0] == 0u)
                                         {

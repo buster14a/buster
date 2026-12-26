@@ -1583,7 +1583,7 @@ static uint32_t b2_names_symbol(const WfOptB2FuncOut* out, uint32_t sym, uint32_
 }
 
 // The fill byte is also the encoding of a 64-byte copy from the frame.
-// Both members have several readers. Only @twice needs a pointer value.
+// Both members have several readers. Only a shared computed goto keeps two LEAs.
 static bool b2_run_frame_places(bool quiet)
 {
     static const char ir[] =
@@ -1593,20 +1593,28 @@ static bool b2_run_frame_places(bool quiet)
         "  %6:ptr = ptradd %1, %2\n  memset %6, %5, %4\n"
         "  %8:ptr = ptradd %1, %3\n  memcpy %8, %6, %4\n  br bb1\nbb1:\n"
         "  memcpy %0, %8, %4\n  %12:agg = agg.load %8 size 64 align 1 alias 0\n  call @take(%12) abi 64:2\n  ret\n}\n"
-        "fn @twice(ptr) -> void [auto] {\nbb0:\n"
-        "  %0:ptr = param 0\n  %1:ptr = alloca size 96 align 16\n  %2:i64 = iconst 19\n  %3:ptr = ptradd %1, %2\n"
-        "  store %0, %3 align 8 alias 0\n  br bb1\nbb1:\n  store %0, %3 align 8 alias 0\n  ret\n}\n";
+        "fn @twice(ptr, i1) -> void [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:i1 = param 1\n  %2:ptr = alloca size 96 align 16\n  %3:i64 = iconst 19\n  %4:ptr = ptradd %2, %3\n"
+        "  store %0, %4 align 8 alias 0\n  %6:ptr = blockaddr bb1\n  %7:ptr = blockaddr bb2\n"
+        "  %8:ptr = select %1, %6, %7\n  indirect_br %8 [bb1, bb2]\n"
+        "bb1:\n  store %0, %4 align 8 alias 0\n  ret\nbb2:\n  ret\n}\n"
+        "fn @dispatch(ptr, i1) -> void [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:i1 = param 1\n  %2:ptr = alloca size 96 align 16\n  %3:i64 = iconst 19\n  %4:ptr = ptradd %2, %3\n"
+        "  store %0, %4 align 8 alias 0\n  cond_br %1, bb1, bb2\nbb1:\n  store %0, %4 align 8 alias 0\n  br bb2\n"
+        "bb2:\n  %9:ptr = blockaddr bb3\n  %10:ptr = blockaddr bb4\n"
+        "  %11:ptr = select %1, %9, %10\n  indirect_br %11 [bb3, bb4]\nbb3:\n  ret\nbb4:\n  ret\n}\n";
     char why[256] = "out of memory";
     B2xSuite s;
     memset(&s, 0, sizeof(s));
     bool ok = wf_opt_mod_init(&s.mod, UINT64_C(16) << 20) && wf_opt_ir_arena_init(&s.scratch, UINT64_C(16) << 20) &&
-              wf_opt_parse_ir(ir, sizeof(ir) - 1u, &s.mod, why, sizeof(why)) && s.mod.func_count == 2u &&
+              wf_opt_parse_ir(ir, sizeof(ir) - 1u, &s.mod, why, sizeof(why)) && s.mod.func_count == 3u &&
               wf_opt_verify_module(&s.scratch, &s.mod).ok && b2x_compile(&s.code, &s.mod);
     const char* const reason = ok ? "unexpected frame addresses" : why;
     uint32_t copies = 0u;
     uint32_t addresses = 0u;
+    uint32_t separate = 0u;
     int32_t first = 0;
-    for (uint32_t f = 0u; ok && f < 2u; f += 1u)
+    for (uint32_t f = 0u; ok && f < s.mod.func_count; f += 1u)
     {
         const WfOptB2FuncOut* const out = &s.code.outs[f];
         for (uint32_t j = 0u; ok && j < out->pmop_count; j += 1u)
@@ -1625,6 +1633,12 @@ static bool b2_run_frame_places(bool quiet)
                      (copies == 0u ? frame && m.disp == first + 80 : !frame && m.disp == 0);
                 copies += 1u;
             }
+            else if (f == 2u && (m.op == WF_MOP2_LEA_FRAME || m.op == WF_MOP2_LEA_SIB))
+            {
+                ok = separate == 0u ? m.op == WF_MOP2_LEA_FRAME && frame && ((uint32_t)m.disp & 15u) == 0u
+                                    : m.op == WF_MOP2_LEA_SIB && !frame && m.disp == 19;
+                separate += 1u;
+            }
             else if (m.op == WF_MOP2_LEA_FRAME || m.op == WF_MOP2_LEA_SIB)
             {
                 ok = f == 1u && m.op == WF_MOP2_LEA_FRAME && frame && m.disp < 0 && ((uint32_t)m.disp & 15u) == 3u;
@@ -1633,13 +1647,14 @@ static bool b2_run_frame_places(bool quiet)
         }
     }
     // At every site, move each frame operand by eight bytes and check the original again.
-    ok = ok && copies == 3u && addresses == 1u && b2_run_faults(&s.mod, &s.code.soa, &s.code.work, &s.scratch, NULL, false, true, true);
+    ok = ok && copies == 3u && addresses == 1u && separate == 2u &&
+         b2_run_faults(&s.mod, &s.code.soa, &s.code.work, &s.scratch, NULL, false, true, true);
     b2x_free(&s.code);
     wf_opt_ir_arena_destroy(&s.scratch);
     wf_opt_mod_destroy(&s.mod);
     if (!ok)
     {
-        fprintf(stderr, "SELF-TEST FAIL [frame places]: %s, %u copies, %u addresses, first displacement %d\n", reason, copies, addresses, first);
+        fprintf(stderr, "SELF-TEST FAIL [frame places]: %s, %u copies, %u addresses, %u separate, first displacement %d\n", reason, copies, addresses, separate, first);
     }
     else if (!quiet)
     {
