@@ -508,7 +508,7 @@ relocation, and an executable's patch kernel derives its arithmetic from it:
 | --- | --- | --- | --- |
 | `CALL` | a branch's rel32: `call`, `jmp` or `jcc` | `R_X86_64_PLT32` | S + A − P |
 | `CALL_GOT` | `call` or `jmp [rip + slot]` (`ff 15`, `ff 25`) | `R_X86_64_GOTPCRELX` | G + A − P, or when S is the image's and not an IFUNC, S + A − P with `call` rewritten to `addr32 call` and `jmp` to `jmp` and a `nop` |
-| `LOAD_GOT` | `mov r64, [rip + slot]` | `R_X86_64_REX_GOTPCRELX`: loading a pointer has REX.W | G + A − P, or when S is the image's and not an IFUNC, S + A − P with `mov` rewritten to `lea` |
+| `LOAD_GOT` | `mov r64, [rip + slot]`, or `r32` with a REX prefix | `R_X86_64_REX_GOTPCRELX` | G + A − P, or when S is the image's and not an IFUNC, S + A − P with `mov` rewritten to `lea` |
 | `GOTPCREL` | any other instruction that reads the slot (`push [rip + slot]`) | `R_X86_64_GOTPCREL` | G + A − P, never rewritten |
 | `PC32` | any other RIP-relative operand or rel32, or 4 bytes of data | `R_X86_64_PC32` | S + A − P, checked to fit in int32 |
 | `TPOFF32` | a 32-bit displacement or immediate: `fs:[x@tpoff]` (local-exec), `[rax + x@tpoff]` | `R_X86_64_TPOFF32` | S's offset from the end of the TLS block + A |
@@ -1910,7 +1910,7 @@ program as a static PIE as well, and with `--cross-check` against lld's.
   or `LOAD_GOT` with the addend -4 to a symbol of the image's that isn't an
   IFUNC is relaxed as both linkers relax it: `call [rip + slot]` to
   `addr32 call` (`67 e8`), `jmp [rip + slot]` to `jmp` and a `nop`,
-  `mov r64, [rip + slot]` to `lea`, and its target gets no slot unless
+  `mov r64, [rip + slot]` (or `r32` with a REX prefix) to `lea`, and its target gets no slot unless
   another reference reads one. The import gives those kinds only those
   instructions ("Fixups from the encoder"), so the patch rewrites only what
   it may, and the rewrite takes its own forms too, so that a link written

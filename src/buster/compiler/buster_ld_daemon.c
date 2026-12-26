@@ -6802,8 +6802,10 @@ static bool daemon_enter(const DaemonClient* client)
 }
 
 // `declined` is set for a client in a directory that the daemon can't enter (daemon_enter), which runs the line itself, as it
-// does where no daemon answers. A response cannot carry standard output (linker_options_prints). The spelling alone decides, so
-// that no kept link is evicted for it: an option's operand spelled so (-soname -v) only costs that line the cache.
+// does where no daemon answers, and for a line with an option that prints to standard output (linker_options_prints), as -v
+// prints its version, --trace its files, --print-map its map and --print-icf-sections its folds: a response doesn't carry
+// that (#5844). The spelling alone decides, so that no kept link is evicted for it: an option's operand spelled so
+// (-soname -v) only costs that line the cache.
 static int daemon_execute_link(DaemonState* daemon, const DaemonClient* client, uint32_t raw_argc, char** raw_argv, bool* declined)
 {
     int exit_code = 1;
