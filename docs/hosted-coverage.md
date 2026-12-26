@@ -102,7 +102,8 @@ compiler. Those options alone do not establish host-vector execution.
   where eligible) and `fw1` (the Wavefront C17 fuzzer from
   `tools/wavefront/wf_fuzz.c`, ASan+UBSan+libFuzzer with
   `BUSTER_WF_CHECK_LABELS=1`, seeded by `tests/wavefront/` fixtures, and its
-  own planted crash/replay proof). Their attestation covers only the inputs
+  own planted crash/replay proof). `hosts.yml`'s `v3-5` runs `fw1`'s campaign
+  for the AVX2 version on any runner (#6270). Their attestation covers only the inputs
   their seeds and deterministic seed 133 reach, not per-function, feature,
   branch, lane-mask or instruction coverage.
 - ASan combines address, undefined-behavior, bounds, leak and stack-lifetime
