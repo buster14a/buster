@@ -248,7 +248,9 @@ static void wf_fin_store(WfFin* f, const WfOptPhysMop* pm, uint8_t src, uint8_t 
 
 static uint8_t wf_fin_val_ty(const WfOptFunc* fn, uint32_t val)
 {
-    return val < fn->inst_count ? fn->insts[val].ty : (uint8_t)WF_IR_TY_VOID;
+    return val < fn->inst_count                  ? fn->insts[val].ty
+           : val - fn->inst_count < fn->home_count ? fn->home_tys[val - fn->inst_count]
+                                                   : (uint8_t)WF_IR_TY_VOID;
 }
 
 // Machine ops that are one instruction reg <- [vvvv op] rm, with a memory form of the same shape.
@@ -805,8 +807,19 @@ static void wf_fin_mop(WfFin* f, const WfOptPhysMop* pm, const WfOptPhysCert* ce
                 break;
             case WF_MOP2_RESULT:
             {
-                const uint8_t first = wf_ir_abi_part(pm->cc_scale, 0u) > 1u ? (uint8_t)BUSTER_WF_B2_XMM_BASE : (uint8_t)BUSTER_WF_B2_GPR_RAX;
-                wf_fin_store(f, pm, first, 8u, 0u, 0u, 0u);
+                if ((pm->flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u && (pm->flags & BUSTER_WF_PMOP_F_HAS_MEM) == 0u)
+                {
+                    const uint8_t first = wf_ir_abi_part(pm->cc_scale, 0u) > 1u ? (uint8_t)BUSTER_WF_B2_XMM_BASE : (uint8_t)BUSTER_WF_B2_GPR_RAX;
+                    wf_fin_store(f, pm, first, 8u, 0u, 0u, 0u);
+                }
+                else if (dst != BUSTER_WF_B2_REG_NONE)
+                {
+                    wf_fin_copy(f, dst, pm->cc_scale, w);
+                }
+                else
+                {
+                    wf_fin_store(f, pm, pm->cc_scale, w, 0u, 0u, 0u);
+                }
                 break;
             }
             case WF_MOP2_ATOMIC_STORE:

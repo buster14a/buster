@@ -256,9 +256,12 @@ enum WfOptIrOpTrait
     BUSTER_WF_IR_OP(VEC_GATHER, "vec.gather", 3u, WF_IR_RT_VEC, BUSTER_WF_IR_OT3(WF_IR_OT_PTR, WF_IR_OT_VEC, WF_IR_OT_MASK), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_READS_MEMORY) \
     BUSTER_WF_IR_OP(VEC_MASK, "vec.mask", 1u, WF_IR_RT_VOID, BUSTER_WF_IR_OT1(WF_IR_OT_MASK), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_B2_ROOT | WF_IR_TR_PLAIN_TEXT) \
     BUSTER_WF_IR_OP(VEC_SCATTER, "vec.scatter", 3u, WF_IR_RT_VOID, BUSTER_WF_IR_OT3(WF_IR_OT_PTR, WF_IR_OT_VEC, WF_IR_OT_VEC), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT) \
-    BUSTER_WF_IR_OP(X86_NUL, "x86.nul", 0u, WF_IR_RT_I64, BUSTER_WF_IR_OT0, WF_IR_TR_VOLATILE | WF_IR_TR_PURE | WF_IR_TR_B2_VROOT)
+    BUSTER_WF_IR_OP(X86_NUL, "x86.nul", 0u, WF_IR_RT_I64, BUSTER_WF_IR_OT0, WF_IR_TR_VOLATILE | WF_IR_TR_PURE | WF_IR_TR_B2_VROOT) \
+    BUSTER_WF_IR_OP(AGG_GET, "agg.get", 1u, WF_IR_RT_LOAD, BUSTER_WF_IR_OT1(WF_IR_OT_AGG), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
+    BUSTER_WF_IR_OP(AGG_MAKE, "agg.make", 1u, WF_IR_RT_AGG, BUSTER_WF_IR_OT1(WF_IR_OT_STORED_VALUE), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
+    BUSTER_WF_IR_OP(AGG_MAKE2, "agg.make2", 2u, WF_IR_RT_AGG, BUSTER_WF_IR_OT2(WF_IR_OT_STORED_VALUE, WF_IR_OT_STORED_VALUE), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE)
 
-// Opcodes are generated from BUSTER_WF_IR_OP_LIST; the explicit values stay 0..94 (#5679).
+// Opcodes are generated from BUSTER_WF_IR_OP_LIST; the explicit values stay 0..97 (#5679, #6315).
 enum WfOptIrOp
 {
 #define BUSTER_WF_IR_OP(name, text, nops, rt, ot, traits) WF_IR_OP_##name,
@@ -267,8 +270,9 @@ enum WfOptIrOp
     WF_IR_OP_COUNT,
 };
 _Static_assert(WF_IR_OP_INVALID == 0 && WF_IR_OP_SSA_READ == 81 && WF_IR_OP_X86_SYS == 84 && WF_IR_OP_VEC_BIN == 86 &&
-                   WF_IR_OP_VEC_TER == 88 && WF_IR_OP_VEC_SCATTER == 93 && WF_IR_OP_X86_NUL == 94 && WF_IR_OP_COUNT == 95,
-               "the binary IR's opcode numbering is append-only; keep the 95 row values (#5679)");
+                   WF_IR_OP_VEC_TER == 88 && WF_IR_OP_VEC_SCATTER == 93 && WF_IR_OP_X86_NUL == 94 &&
+                   WF_IR_OP_AGG_GET == 95 && WF_IR_OP_AGG_MAKE == 96 && WF_IR_OP_AGG_MAKE2 == 97 && WF_IR_OP_COUNT == 98,
+               "the binary IR's opcode numbering is append-only; keep the prior row values (#5679)");
 
 // The x86-64 instructions that a program asks for by a builtin or a statement, which no C operator is: the low aux word of
 // x86.un and x86.bin, on integers of 32 or 64 bits, and of x86.sys, whose second byte is vpcmpub's immediate. An instruction outside baseline x86-64 is there only when
@@ -865,7 +869,7 @@ static inline uint8_t wf_ir_abi_part(uint8_t cls, uint32_t part)
 }
 
 // The bytes that each register of an aggregate of class CLS holds.
-static inline uint8_t wf_ir_abi_part_bytes(uint8_t cls)
+static inline __attribute__((always_inline)) uint8_t wf_ir_abi_part_bytes(uint8_t cls)
 {
     const uint32_t base = wf_ir_abi_base(cls);
     return base == WF_IR_ABI_VEC64 ? 64u : base == WF_IR_ABI_VEC32 ? 32u : base == WF_IR_ABI_VEC16 ? 16u : 8u;
@@ -879,7 +883,7 @@ static inline uint32_t wf_ir_abi_copy_bytes(uint8_t cls)
 }
 
 // The bytes from the aggregate's start that the registers of class CLS hold, 0 for a class without registers.
-static inline uint32_t wf_ir_abi_reg_bytes(uint8_t cls)
+static inline __attribute__((always_inline)) uint32_t wf_ir_abi_reg_bytes(uint8_t cls)
 {
     return wf_ir_abi_part(cls, 1u) != 0u ? 16u : wf_ir_abi_part(cls, 0u) != 0u ? wf_ir_abi_part_bytes(cls) : 0u;
 }
@@ -901,7 +905,7 @@ static inline bool wf_ir_abi_can_be(uint64_t cls, uint64_t size)
 }
 
 // What the offset of an argument of class CLS among those on the stack is a multiple of.
-static inline uint32_t wf_ir_abi_align(uint32_t cls)
+static inline __attribute__((always_inline)) uint32_t wf_ir_abi_align(uint32_t cls)
 {
     return (cls & BUSTER_WF_IR_ABI_AT8) != 0u                     ? 8u
            : (cls & BUSTER_WF_IR_ABI_AT16) != 0u                    ? 16u
@@ -913,7 +917,7 @@ static inline uint32_t wf_ir_abi_align(uint32_t cls)
 
 // Whether an argument of class CLS fits the registers left after GPRS and XMMS are taken, in part or not at all; then
 // *GPRS and *XMMS count its own as well.
-static inline bool wf_ir_abi_takes_regs(uint8_t cls, uint32_t* gprs, uint32_t* xmms)
+static inline __attribute__((always_inline)) bool wf_ir_abi_takes_regs(uint8_t cls, uint32_t* gprs, uint32_t* xmms)
 {
     const uint8_t a = wf_ir_abi_part(cls, 0u);
     const uint8_t b = wf_ir_abi_part(cls, 1u);
@@ -1071,6 +1075,7 @@ struct WfOptSymbol
 #define BUSTER_WF_IR_FN_HAS_ADDR_TAKEN_BB (UINT32_C(1) << 6)
 #define BUSTER_WF_IR_FN_RETURNS_AGG (UINT32_C(1) << 7)
 #define BUSTER_WF_IR_FN_RETURNS_IN_MEMORY (UINT32_C(1) << 8) // through an address the caller passes first
+#define BUSTER_WF_IR_FN_HAS_AGG_OPS (UINT32_C(1) << 9)       // function contains agg.get / agg.make / agg.make2
 
 typedef struct WfOptFunc WfOptFunc;
 struct WfOptFunc

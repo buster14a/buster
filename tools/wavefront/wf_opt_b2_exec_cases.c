@@ -1704,6 +1704,266 @@ static void b2x_gen_borrowed_edges(B2xGen* g)
 #define BUSTER_B2X_RANDOM_FUNCS 200u
 #define BUSTER_B2X_RANDOM_VECTORS 60u
 
+// Direct register-ABI aggregate unpack/pack (#6315): agg.get on param/call/call.ind (register, stack, spilled, single-part,
+// swapped), agg.make/agg.make2 into ret/call/call.ind (register, stack, spilled, swapped), and unfolded fallback paths.
+static void b2x_gen_agg_direct(B2xGen* g)
+{
+    static const struct
+    {
+        const char* name;
+        const char* size;
+        const char* cls;
+        const char* t0;
+        const char* t1; // NULL for 1-part agg.make
+        uint32_t off0;
+        uint32_t w0;
+        uint32_t w1;
+        const char* isa;
+    } shapes[] = {
+        { "int3", "3", "4", "i32", NULL, 0u, 4u, 0u, NULL },
+        { "int4", "4", "4", "i32", NULL, 0u, 4u, 0u, NULL },
+        { "int8", "8", "4", "i64", NULL, 0u, 8u, 0u, NULL },
+        { "int_int12", "12", "5", "i64", "i32", 0u, 8u, 4u, NULL },
+        { "int_int16", "16", "5", "i64", "i64", 0u, 8u, 8u, NULL },
+        { "sse4", "4", "6", "f32", NULL, 0u, 4u, 0u, NULL },
+        { "sse8", "8", "6", "f64", NULL, 0u, 8u, 0u, NULL },
+        { "sse_sse12", "12", "7", "f64", "f32", 0u, 8u, 4u, NULL },
+        { "sse_sse16", "16", "7", "f64", "f64", 0u, 8u, 8u, NULL },
+        { "int_sse12", "12", "8", "i64", "f32", 0u, 8u, 4u, NULL },
+        { "int_sse16", "16", "8", "i64", "f64", 0u, 8u, 8u, NULL },
+        { "sse_int9", "9", "9", "f64", "i8", 0u, 8u, 1u, NULL },
+        { "sse_int16", "16", "9", "f64", "i64", 0u, 8u, 8u, NULL },
+        { "pad_int", "16", "10", "i64", NULL, 8u, 8u, 0u, NULL },
+        { "pad_sse", "16", "11", "f64", NULL, 8u, 8u, 0u, NULL },
+        { "vec16", "16", "12", "v128", NULL, 0u, 16u, 0u, NULL },
+        { "vec32", "32", "16", "v256", NULL, 0u, 32u, 0u, ", x86-64-v3" },
+        { "vec64", "64", "17", "v512", NULL, 0u, 64u, 0u, ", x86-64-v4" },
+    };
+    for (uint32_t i = 0u; i < BUSTER_B2X_COUNT(shapes); i += 1u)
+    {
+        const bool two = shapes[i].t1 != NULL;
+        const bool is_int3 = strcmp(shapes[i].name, "int3") == 0;
+        const char* const isa = shapes[i].isa != NULL ? shapes[i].isa : "";
+        g->isa = shapes[i].isa;
+        // 1. Direct callee: unpacks register param via agg.get, optionally spills across @h_none, returns via agg.make/agg.make2.
+        b2x_put(g, "fn @h_dir_%s(agg %s, i64) -> agg %s [auto%s] {\nbb0:\n"
+                   "  %%0:agg = param 0 size %s abi %s\n  %%1:i64 = param 1\n"
+                   "  %%2:%s = agg.get %%0, %u\n",
+                shapes[i].name, shapes[i].size, shapes[i].size, isa, shapes[i].size, shapes[i].cls, shapes[i].t0, shapes[i].off0);
+        if (two)
+        {
+            b2x_put(g, "  %%3:%s = agg.get %%0, 8\n", shapes[i].t1);
+        }
+        if (is_int3)
+        {
+            b2x_put(g, "  %%4:i32 = iconst 0xffffff\n  %%5:i32 = and %%2, %%4\n  %%6:agg = agg.make %%5 size 3\n  ret %%6 abi 4\n}\n");
+        }
+        else if (two)
+        {
+            b2x_put(g, "  %%6:agg = agg.make2 %%2, %%3 size %s\n  ret %%6 abi %s\n}\n", shapes[i].size, shapes[i].cls);
+        }
+        else if (shapes[i].off0 != 0u)
+        {
+            b2x_put(g, "  %%6:agg = agg.make %%2 off %u size %s\n  ret %%6 abi %s\n}\n", shapes[i].off0, shapes[i].size, shapes[i].cls);
+        }
+        else
+        {
+            b2x_put(g, "  %%6:agg = agg.make %%2 size %s\n  ret %%6 abi %s\n}\n", shapes[i].size, shapes[i].cls);
+        }
+        // 2. Crowded callee: forces PARAM_IN part(s) to spill across @h_none() and reloads 1-2 spilled inputs to direct RET.
+        b2x_put(g, "fn @h_dir_crowd_%s(agg %s, i64) -> agg %s [auto%s] {\nbb0:\n"
+                   "  %%0:agg = param 0 size %s abi %s\n  %%1:i64 = param 1\n"
+                   "  %%2:%s = agg.get %%0, %u\n",
+                shapes[i].name, shapes[i].size, shapes[i].size, isa, shapes[i].size, shapes[i].cls, shapes[i].t0, shapes[i].off0);
+        if (two)
+        {
+            b2x_put(g, "  %%3:%s = agg.get %%0, 8\n", shapes[i].t1);
+        }
+        for (uint32_t k = 0u; k < 12u; k += 1u)
+        {
+            b2x_put(g, "  %%%u:i64 = %s %%%u, %%1\n", 20u + k, k % 2u == 0u ? "add" : "xor", k == 0u ? 1u : 19u + k);
+        }
+        b2x_put(g, "  call @h_none()\n");
+        for (uint32_t k = 0u; k < 12u; k += 1u)
+        {
+            b2x_put(g, "  %%%u:i64 = %s %%%u, %%%u\n", 40u + k, k % 2u == 0u ? "sub" : "xor", k == 0u ? 1u : 39u + k, 20u + k);
+        }
+        b2x_put(g, "  %%55:ptr = symaddr @slot\n  store %%55, %%51 align 8 alias 0\n");
+        if (is_int3)
+        {
+            b2x_put(g, "  %%60:i32 = iconst 0xffffff\n  %%61:i32 = and %%2, %%60\n  %%62:agg = agg.make %%61 size 3\n  ret %%62 abi 4\n}\n");
+        }
+        else if (two)
+        {
+            b2x_put(g, "  %%62:agg = agg.make2 %%2, %%3 size %s\n  ret %%62 abi %s\n}\n", shapes[i].size, shapes[i].cls);
+        }
+        else if (shapes[i].off0 != 0u)
+        {
+            b2x_put(g, "  %%62:agg = agg.make %%2 off %u size %s\n  ret %%62 abi %s\n}\n", shapes[i].off0, shapes[i].size, shapes[i].cls);
+        }
+        else
+        {
+            b2x_put(g, "  %%62:agg = agg.make %%2 size %s\n  ret %%62 abi %s\n}\n", shapes[i].size, shapes[i].cls);
+        }
+        // 3. Stack-passed callee: 6 GPRs + 8 XMMs exhaust all arg registers so param 14 arrives on the stack and is unpacked via agg.get.
+        b2x_put(g, "fn @h_dir_stk_%s(i64, i64, i64, i64, i64, i64, f64, f64, f64, f64, f64, f64, f64, f64, agg %s) -> agg %s [auto%s] {\nbb0:\n",
+                shapes[i].name, shapes[i].size, shapes[i].size, isa);
+        for (uint32_t k = 0u; k < 14u; k += 1u)
+        {
+            b2x_put(g, "  %%%u:%s = param %u\n", k, k < 6u ? "i64" : "f64", k);
+        }
+        b2x_put(g, "  %%14:agg = param 14 size %s abi %s\n  %%15:%s = agg.get %%14, %u\n",
+                shapes[i].size, shapes[i].cls, shapes[i].t0, shapes[i].off0);
+        if (two)
+        {
+            b2x_put(g, "  %%16:%s = agg.get %%14, 8\n", shapes[i].t1);
+        }
+        b2x_put(g, "  %%20:i64 = iconst 3\n  %%21:i64 = add %%0, %%1\n  %%22:i64 = mul %%21, %%20\n"
+                   "  %%23:i64 = xor %%22, %%2\n  %%24:i64 = add %%23, %%3\n  %%25:i64 = mul %%24, %%20\n"
+                   "  %%26:i64 = xor %%25, %%4\n  %%27:i64 = add %%26, %%5\n");
+        for (uint32_t k = 0u; k < 8u; k += 1u)
+        {
+            b2x_put(g, "  %%%u:i64 = bitcast %%%u\n  %%%u:i64 = mul %%%u, %%20\n  %%%u:i64 = xor %%%u, %%%u\n",
+                    30u + 3u * k, 6u + k, 31u + 3u * k, k == 0u ? 27u : 29u + 3u * k,
+                    32u + 3u * k, 31u + 3u * k, 30u + 3u * k);
+        }
+        b2x_put(g, "  %%60:ptr = symaddr @out\n  store %%60, %%53 align 8 alias 0\n");
+        if (is_int3)
+        {
+            b2x_put(g, "  %%64:i32 = iconst 0xffffff\n  %%65:i32 = and %%15, %%64\n  %%66:agg = agg.make %%65 size 3\n  ret %%66 abi 4\n}\n");
+        }
+        else if (two)
+        {
+            b2x_put(g, "  %%66:agg = agg.make2 %%15, %%16 size %s\n  ret %%66 abi %s\n}\n", shapes[i].size, shapes[i].cls);
+        }
+        else if (shapes[i].off0 != 0u)
+        {
+            b2x_put(g, "  %%66:agg = agg.make %%15 off %u size %s\n  ret %%66 abi %s\n}\n", shapes[i].off0, shapes[i].size, shapes[i].cls);
+        }
+        else
+        {
+            b2x_put(g, "  %%66:agg = agg.make %%15 size %s\n  ret %%66 abi %s\n}\n", shapes[i].size, shapes[i].cls);
+        }
+        // 4. Caller exercising direct agg.make/agg.make2 -> call (reg + stk + call.ind) -> unpacked RESULT (reg + spilled) -> store to @wide_out.
+        char cname[64];
+        snprintf(cname, sizeof(cname), "agg_direct_%s", shapes[i].name);
+        b2x_def(g, B2X_FEW, "$a", "i64, f64", "i64",
+                "  %2:ptr = symaddr @wide_in\n  %3:ptr = symaddr @wide_out\n",
+                BUSTER_B2X_ARGS(cname));
+        g->used -= 2u; // reopen body
+        b2x_put(g, "  %%4:%s = load %%2 align 64 alias 0\n", shapes[i].t0);
+        if (is_int3)
+        {
+            b2x_put(g, "  %%40:i32 = trunc %%0\n  %%41:i32 = xor %%4, %%40\n  %%5:i32 = iconst 0xffffff\n"
+                       "  %%6:i32 = and %%41, %%5\n  %%10:agg = agg.make %%6 size 3\n");
+        }
+        else if (two)
+        {
+            b2x_put(g, "  %%7:i64 = iconst 8\n  %%8:ptr = ptradd %%2, %%7\n  %%9:%s = load %%8 align 8 alias 0\n"
+                       "  %%10:agg = agg.make2 %%4, %%9 size %s\n", shapes[i].t1, shapes[i].size);
+        }
+        else if (shapes[i].off0 != 0u)
+        {
+            b2x_put(g, "  %%10:agg = agg.make %%4 off %u size %s\n", shapes[i].off0, shapes[i].size);
+        }
+        else
+        {
+            b2x_put(g, "  %%10:agg = agg.make %%4 size %s\n", shapes[i].size);
+        }
+        b2x_put(g, "  %%11:agg = call @h_dir_%s(%%10, %%0) abi %s:%s, %s:%s\n"
+                   "  %%12:%s = agg.get %%11, %u\n",
+                shapes[i].name, shapes[i].size, shapes[i].cls, shapes[i].size, shapes[i].cls, shapes[i].t0, shapes[i].off0);
+        if (two)
+        {
+            b2x_put(g, "  %%13:%s = agg.get %%11, 8\n", shapes[i].t1);
+        }
+        // Pass unpacked result via direct agg.make/agg.make2 into stack-arg callee AND call.ind crowded callee.
+        if (is_int3)
+        {
+            b2x_put(g, "  %%15:agg = agg.make %%12 size 3\n");
+        }
+        else if (two)
+        {
+            b2x_put(g, "  %%15:agg = agg.make2 %%12, %%13 size %s\n", shapes[i].size);
+        }
+        else if (shapes[i].off0 != 0u)
+        {
+            b2x_put(g, "  %%15:agg = agg.make %%12 off %u size %s\n", shapes[i].off0, shapes[i].size);
+        }
+        else
+        {
+            b2x_put(g, "  %%15:agg = agg.make %%12 size %s\n", shapes[i].size);
+        }
+        b2x_put(g, "  %%16:agg = call @h_dir_stk_%s(%%0, %%0, %%0, %%0, %%0, %%0, %%1, %%1, %%1, %%1, %%1, %%1, %%1, %%1, %%15) abi %s:%s, %s:%s\n"
+                   "  %%17:%s = agg.get %%16, %u\n",
+                shapes[i].name, shapes[i].size, shapes[i].cls, shapes[i].size, shapes[i].cls, shapes[i].t0, shapes[i].off0);
+        if (two)
+        {
+            b2x_put(g, "  %%18:%s = agg.get %%16, 8\n", shapes[i].t1);
+        }
+        // Force RESULT spill across another call!
+        b2x_put(g, "  %%19:ptr = symaddr @h_dir_crowd_%s\n", shapes[i].name);
+        if (is_int3)
+        {
+            b2x_put(g, "  %%21:agg = agg.make %%17 size 3\n");
+        }
+        else if (two)
+        {
+            b2x_put(g, "  %%21:agg = agg.make2 %%17, %%18 size %s\n", shapes[i].size);
+        }
+        else if (shapes[i].off0 != 0u)
+        {
+            b2x_put(g, "  %%21:agg = agg.make %%17 off %u size %s\n", shapes[i].off0, shapes[i].size);
+        }
+        else
+        {
+            b2x_put(g, "  %%21:agg = agg.make %%17 size %s\n", shapes[i].size);
+        }
+        b2x_put(g, "  %%22:agg = call.ind %%19(%%21, %%0) abi %s:%s, %s:%s\n"
+                   "  %%23:%s = agg.get %%22, %u\n",
+                shapes[i].size, shapes[i].cls, shapes[i].size, shapes[i].cls, shapes[i].t0, shapes[i].off0);
+        if (two)
+        {
+            b2x_put(g, "  %%24:%s = agg.get %%22, 8\n", shapes[i].t1);
+        }
+        b2x_put(g, "  call @h_none()\n");
+        if (is_int3)
+        {
+            b2x_put(g, "  %%25:i32 = and %%23, %%5\n  store %%3, %%25 align 4 alias 0\n  %%26:i64 = zext %%25\n  ret %%26\n}\n");
+        }
+        else
+        {
+            b2x_put(g, "  store %%3, %%23 align 64 alias 0\n");
+            if (two)
+            {
+                b2x_put(g, "  %%25:i64 = iconst 8\n  %%26:ptr = ptradd %%3, %%25\n  store %%26, %%24 align 8 alias 0\n");
+            }
+            b2x_put(g, "  ret %%0\n}\n");
+        }
+    }
+    g->isa = NULL;
+    // 5. Register swap (rax <-> rdx), single-part String8 s = f(); return s.size, and unfolded agg.make2 / agg.get fallback!
+    b2x_put(g, "fn @h_dir_swap(agg 16) -> agg 16 [auto] {\nbb0:\n"
+               "  %%0:agg = param 0 size 16 abi 5\n  %%1:i64 = agg.get %%0, 0\n  %%2:i64 = agg.get %%0, 8\n"
+               "  %%3:agg = agg.make2 %%2, %%1 size 16\n  ret %%3 abi 5\n}\n");
+    b2x_def(g, B2X_ANY, "agg_direct_swap_fallback", "i64, i64", "i64",
+            "  %2:agg = agg.make2 %0, %1 size 16\n"
+            "  %3:ptr = symaddr @big\n"
+            "  agg.store %3, %2 size 16 align 8 alias 0\n"
+            "  %4:agg = agg.load %3 size 16 align 8 alias 0\n"
+            "  %5:i64 = agg.get %4, 8\n"
+            "  %6:agg = agg.make2 %0, %5 size 16\n"
+            "  %7:agg = call @h_dir_swap(%6) abi 16:5, 16:5\n"
+            "  %8:i64 = agg.get %7, 0\n"
+            "  %9:i64 = agg.get %7, 8\n"
+            "  %10:agg = agg.make2 %9, %8 size 16\n"
+            "  %11:agg = call @h_dir_swap(%10) abi 16:5, 16:5\n"
+            "  %12:i64 = agg.get %11, 8\n"
+            "  %13:i64 = sub %8, %12\n"
+            "  ret %13\n",
+            BUSTER_B2X_ARGS(""));
+}
+
 static void b2x_generate(B2xGen* g)
 {
     static const char hex[17] = "0123456789abcdef";
@@ -1737,6 +1997,7 @@ static void b2x_generate(B2xGen* g)
     b2x_gen_memory(g);
     b2x_gen_calls(g);
     b2x_gen_aggregates(g);
+    b2x_gen_agg_direct(g);
     b2x_gen_crowded_calls(g);
     b2x_gen_control(g);
     b2x_gen_vectors(g);

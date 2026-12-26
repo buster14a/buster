@@ -933,7 +933,10 @@ static bool b2n_dirties(const B2nNative* n, uint32_t fi, const WfOptB2FuncOut* b
         const WfOptPhysMop* const m = k < b2->pmop_count ? &b2->pmops[k] : &b2->edge_mops[k - b2->pmop_count];
         const uint32_t to = m->op == WF_MOP2_ARG_MOV ? m->cc_scale & 31u : m->dst_reg;
         dirties = dirties || (m->width > 16u && to >= BUSTER_WF_B2_XMM_BASE && to < BUSTER_WF_B2_KMASK_BASE);
-        dirties = dirties || (m->op == WF_MOP2_RESULT && (m->cc_scale == WF_IR_ABI_VEC32 || m->cc_scale == WF_IR_ABI_VEC64));
+        dirties = dirties || (m->op == WF_MOP2_RESULT && (m->flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u &&
+                              (m->flags & BUSTER_WF_PMOP_F_HAS_MEM) == 0u &&
+                              (m->cc_scale == WF_IR_ABI_VEC32 || m->cc_scale == WF_IR_ABI_VEC64));
+        dirties = dirties || (m->op == WF_MOP2_RESULT && m->width > 16u && m->dst_reg == BUSTER_WF_B2_REG_NONE);
         dirties = dirties || (m->width > 16u && (m->op == WF_MOP2_CALL_REL || m->op == WF_MOP2_CALL_IND)); // its result, used or not
         dirties = dirties || (m->op == WF_MOP2_PARAM_IN && m->width > 16u && (m->flags & BUSTER_WF_PMOP_F_HAS_MEM) != 0u && (fn->isa & with_upper) != with_upper);
     }
@@ -1975,9 +1978,10 @@ static bool b2n_shows(const B2nNative* n, const B2xCase* c, uint32_t fi, uint32_
     }
     else if (plant >= B2N_PLANT_VECTOR)
     {
-        // As for wf_opt_b2_exec.c's faults: elsewhere a later row can hide what a vector operation gives, or the few inputs of a twin beside
-        // wide values do.
-        shows = shows && c->inputs != B2X_RANDOM && c->inputs != B2X_LOOP && c->beside == 0u;
+        // As for wf_opt_b2_exec.c's faults: elsewhere a later row, a dead loop home, or the few inputs of a twin beside
+        // wide values can hide what a vector operation gives.
+        shows = shows && c->inputs != B2X_RANDOM && c->inputs != B2X_LOOP && c->of == 0u && c->beside == 0u &&
+                (plant != B2N_PLANT_THIRD || fn->block_count == 1u);
     }
     for (uint32_t i = 0u; i < fn->inst_count && shows; i += 1u)
     {

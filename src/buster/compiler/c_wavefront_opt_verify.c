@@ -275,7 +275,7 @@ static bool wf_verify_vec_target(uint32_t word, uint8_t ty, uint8_t from, uint64
     return (width <= 16u && wf_ir_vec_sse[what] != 0u) || wf_vi_has_vec(what, width, isa);
 }
 
-static inline uint8_t wf_verify_val_ty(const WfOptFunc* fn, uint32_t vid)
+static inline __attribute__((always_inline)) uint8_t wf_verify_val_ty(const WfOptFunc* fn, uint32_t vid)
 {
     return vid < fn->inst_count ? fn->insts[vid].ty
                                 : (vid < fn->inst_count + fn->home_count ? fn->home_tys[vid - fn->inst_count]
@@ -354,7 +354,7 @@ static uint32_t wf_verify_value_agg_size(const WfOptModule* mod, const WfOptFunc
             result = wf_ir_aux_hi(fn->aux[cur].imm_u64);
             done = true;
         }
-        else if (inst->op == WF_IR_OP_AGG_LOAD)
+        else if (inst->op == WF_IR_OP_AGG_LOAD || inst->op == WF_IR_OP_AGG_MAKE || inst->op == WF_IR_OP_AGG_MAKE2)
         {
             result = wf_ir_aux_lo(fn->aux[cur].imm_u64);
             done = true;
@@ -540,6 +540,64 @@ static void wf_verify_check_call_abi(WfOptVerifyResult* res, const WfOptModule* 
                            !classes ? "call describes an aggregate by no class it can have"
                            : !sizes ? "call describes an aggregate of another size"
                                     : "call and callee disagree on whether an aggregate comes back in memory");
+        }
+    }
+}
+
+#if defined(__clang__) && defined(__x86_64__) && defined(__ELF__)
+#define BUSTER_WF_VERIFY_PROMO_COLD __attribute__((noinline, cold, minsize, section(".wf_opt_promo")))
+#else
+#define BUSTER_WF_VERIFY_PROMO_COLD __attribute__((noinline, cold))
+#endif
+
+static BUSTER_WF_VERIFY_PROMO_COLD void wf_verify_check_agg_op_cold(WfOptVerifyResult* res, const WfOptModule* mod,
+                                                                    const WfOptFunc* fn, uint32_t fi, uint32_t bb,
+                                                                    uint32_t iid)
+{
+    const WfOptInst* const inst = &fn->insts[iid];
+    const WfOptInstAux* const aux = &fn->aux[iid];
+    const uint8_t op = inst->op;
+    const uint8_t ty = inst->ty;
+    if (op == WF_IR_OP_AGG_GET)
+    {
+        const uint32_t off = wf_ir_aux_lo(aux->imm_u64);
+        const uint32_t hi = wf_ir_aux_hi(aux->imm_u64);
+        const uint32_t nb = wf_ir_type_bytes(ty);
+        const uint32_t sz = wf_verify_value_agg_size(mod, fn, inst->op0);
+        const bool undef_src = inst->op0 < fn->inst_count && fn->insts[inst->op0].op == WF_IR_OP_UNDEF;
+        const bool fits = sz == UINT32_MAX || (uint64_t)off + nb <= sz || ((off & 7u) == 0u && off < sz && nb <= 8u);
+        if (undef_src || hi != 0u || wf_ir_type_is_mask(ty) || nb == 0u || nb > 64u || !fits)
+        {
+            wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid,
+                           "agg.get requires valid aggregate, offset, and non-mask result type");
+        }
+    }
+    else if (op == WF_IR_OP_AGG_MAKE)
+    {
+        const uint32_t sz = wf_ir_aux_lo(aux->imm_u64);
+        const uint32_t off0 = wf_ir_aux_hi(aux->imm_u64);
+        const uint8_t t0 = wf_verify_val_ty(fn, inst->op0);
+        const uint32_t b0 = wf_ir_type_bytes(t0);
+        const bool off_ok = off0 == 0u || (off0 == 8u && sz > 8u && sz <= 16u && b0 <= 8u);
+        if (sz == 0u || sz > 64u || wf_ir_type_is_mask(t0) || b0 == 0u || b0 > 64u || !off_ok)
+        {
+            wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid,
+                           "agg.make requires valid size, offset, and part type");
+        }
+    }
+    else if (op == WF_IR_OP_AGG_MAKE2)
+    {
+        const uint32_t sz = wf_ir_aux_lo(aux->imm_u64);
+        const uint32_t hi = wf_ir_aux_hi(aux->imm_u64);
+        const uint8_t t0 = wf_verify_val_ty(fn, inst->op0);
+        const uint8_t t1 = wf_verify_val_ty(fn, inst->op1);
+        const uint32_t b0 = wf_ir_type_bytes(t0);
+        const uint32_t b1 = wf_ir_type_bytes(t1);
+        if (sz <= 8u || sz > 16u || hi != 0u || wf_ir_type_is_mask(t0) || wf_ir_type_is_mask(t1) || b0 == 0u ||
+            b0 > 8u || b1 == 0u || b1 > 8u)
+        {
+            wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid,
+                           "agg.make2 requires size 9..16 and two <=8-byte part types");
         }
     }
 }
@@ -870,6 +928,14 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                     wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "agg.store of an undefined aggregate, which has no address");
                 }
                 wf_verify_piece(res, aux, fi, bb, iid);
+                break;
+            case WF_IR_OP_AGG_GET:
+            case WF_IR_OP_AGG_MAKE:
+            case WF_IR_OP_AGG_MAKE2:
+                if (res->ok)
+                {
+                    wf_verify_check_agg_op_cold(res, mod, fn, fi, bb, iid);
+                }
                 break;
             case WF_IR_OP_ATOMIC_RMW:
                 if (res->ok)

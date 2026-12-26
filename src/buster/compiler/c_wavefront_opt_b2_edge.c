@@ -51,7 +51,7 @@ static inline WfOptPhysCert wf_b2_cert_selected(uint32_t vmop, uint16_t slot)
     return pc;
 }
 
-static inline void wf_b2_emit_pmop(WfB2MopBuf* buf, WfOptPhysMop pm, WfOptPhysCert pc)
+static inline __attribute__((always_inline)) void wf_b2_emit_pmop(WfB2MopBuf* buf, WfOptPhysMop pm, WfOptPhysCert pc)
 {
     if (!buf->oom)
     {
@@ -88,7 +88,7 @@ struct WfB2Slots
 // xmm31. An operation's borrowed registers take them from the first on.
 #define BUSTER_WF_B2_WIDE_LENT 1u
 
-static inline int32_t wf_b2_slot_disp(const WfB2Slots* slots, uint16_t slot)
+static inline __attribute__((always_inline)) int32_t wf_b2_slot_disp(const WfB2Slots* slots, uint16_t slot)
 {
     // Frame layout: [rbp - 8 .. -static_alloca_bytes] for static allocas, followed by 16-byte aligned spill slots.
     const uint32_t base = (slots->static_alloca_bytes + 15u) & ~15u;

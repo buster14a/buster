@@ -1485,7 +1485,9 @@ static void b2_fault_vmop(B2Faults* f, uint32_t b, uint32_t k)
     }
     if (op == WF_MOP2_RESULT && b2_fault_take(f, B2_FAULT_MATCH_RESULT_CLASS))
     {
-        m->cc_scale = m0.cc_scale == WF_IR_ABI_INT ? WF_IR_ABI_SSE : WF_IR_ABI_INT;
+        m->cc_scale = (m0.flags & BUSTER_WF_VMOP_F_MEM_FRAME) == 0u ? (uint8_t)(m0.cc_scale ^ 1u)
+                      : m0.cc_scale == WF_IR_ABI_INT                ? (uint8_t)WF_IR_ABI_SSE
+                                                                    : (uint8_t)WF_IR_ABI_INT;
         b2_fault_try(f, B2_FAULT_MATCH_RESULT_CLASS, b, k, false);
         *m = m0;
     }

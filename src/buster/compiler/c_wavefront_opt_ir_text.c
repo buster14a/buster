@@ -443,6 +443,31 @@ static void wf_ir_print_inst(WfIrOutBuf* ob, const WfOptModule* mod, const WfOpt
                 wf_ir_out_cstr(ob, " alias ");
                 wf_ir_out_u64(ob, (uint64_t)aux->alias_id);
                 break;
+            case WF_IR_OP_AGG_GET:
+                wf_ir_out_str(ob, " ", 1u);
+                wf_ir_out_val(ob, inst->op0);
+                wf_ir_out_cstr(ob, ", ");
+                wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_lo(aux->imm_u64));
+                break;
+            case WF_IR_OP_AGG_MAKE:
+                wf_ir_out_str(ob, " ", 1u);
+                wf_ir_out_val(ob, inst->op0);
+                if (wf_ir_aux_hi(aux->imm_u64) != 0u)
+                {
+                    wf_ir_out_cstr(ob, " off ");
+                    wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_hi(aux->imm_u64));
+                }
+                wf_ir_out_cstr(ob, " size ");
+                wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_lo(aux->imm_u64));
+                break;
+            case WF_IR_OP_AGG_MAKE2:
+                wf_ir_out_str(ob, " ", 1u);
+                wf_ir_out_val(ob, inst->op0);
+                wf_ir_out_cstr(ob, ", ");
+                wf_ir_out_val(ob, inst->op1);
+                wf_ir_out_cstr(ob, " size ");
+                wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_lo(aux->imm_u64));
+                break;
             case WF_IR_OP_ATOMIC_RMW:
             {
                 const uint32_t rmw = wf_ir_aux_lo(aux->imm_u64);
@@ -2304,6 +2329,59 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                     aux->alias_id = (uint32_t)aid;
                     break;
                 }
+                case WF_IR_OP_AGG_GET:
+                {
+                    inst->op0 = wf_ir_parse_val_id(lx);
+                    uint64_t off = 0u;
+                    if (!wf_ir_consume_ch(lx, ',') || !wf_ir_read_u64(lx, &off))
+                    {
+                        wf_ir_lex_err(lx, "expected ', offset' in agg.get");
+                        body_ok = false;
+                        break;
+                    }
+                    aux->imm_u64 = wf_ir_aux_pack((uint32_t)off, 0u);
+                    break;
+                }
+                case WF_IR_OP_AGG_MAKE:
+                {
+                    inst->op0 = wf_ir_parse_val_id(lx);
+                    uint64_t off = 0u;
+                    uint64_t sz = 0u;
+                    if (wf_ir_consume_kw(lx, "off") && !wf_ir_read_u64(lx, &off))
+                    {
+                        wf_ir_lex_err(lx, "expected offset in agg.make");
+                        body_ok = false;
+                        break;
+                    }
+                    if (!wf_ir_consume_kw(lx, "size") || !wf_ir_read_u64(lx, &sz))
+                    {
+                        wf_ir_lex_err(lx, "expected size in agg.make");
+                        body_ok = false;
+                        break;
+                    }
+                    aux->imm_u64 = wf_ir_aux_pack((uint32_t)sz, (uint32_t)off);
+                    break;
+                }
+                case WF_IR_OP_AGG_MAKE2:
+                {
+                    inst->op0 = wf_ir_parse_val_id(lx);
+                    if (!wf_ir_consume_ch(lx, ','))
+                    {
+                        wf_ir_lex_err(lx, "expected ',' in agg.make2");
+                        body_ok = false;
+                        break;
+                    }
+                    inst->op1 = wf_ir_parse_val_id(lx);
+                    uint64_t sz = 0u;
+                    if (!wf_ir_consume_kw(lx, "size") || !wf_ir_read_u64(lx, &sz))
+                    {
+                        wf_ir_lex_err(lx, "expected size in agg.make2");
+                        body_ok = false;
+                        break;
+                    }
+                    aux->imm_u64 = wf_ir_aux_pack((uint32_t)sz, 0u);
+                    break;
+                }
                 case WF_IR_OP_ATOMIC_RMW:
                 {
                     const char* rw = NULL;
@@ -2733,6 +2811,10 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
             {
                 WfOptInst* const inst = &tmp.insts[i];
                 const uint8_t op = inst->op;
+                if (op >= WF_IR_OP_AGG_GET)
+                {
+                    tmp.flags |= BUSTER_WF_IR_FN_HAS_AGG_OPS;
+                }
                 if (op == WF_IR_OP_PHI2)
                 {
                     // PHI2's two inline incoming values are outside its fixed operand count.
@@ -2808,6 +2890,7 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                 fn->call_args != NULL && fn->switch_cases != NULL && fn->ind_targets != NULL && fn->const_pool != NULL &&
                 fn->home_tys != NULL && fn->home_writes != NULL)
             {
+                fn->flags = tmp.flags;
                 if (tmp.block_count != 0u)
                 {
                     memcpy(fn->blocks, tmp.blocks, (size_t)tmp.block_count * sizeof(WfOptBlock));
