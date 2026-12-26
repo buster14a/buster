@@ -48,15 +48,16 @@ lane the scheduler has set aside. `--threads N` is lld's: at most N of the lanes
 the link would take without either (#5848). Without `--lanes`, a link runs on the lanes its
 objects pay for (#594, `foreign_driver_lanes`): one, and one more per 3 MB of
 its objects, a compressed section counted at its decompressed size
-(`foreign_object_weight`, #5847), and of the archives under `--whole-archive`
-as stored (`BUSTER_FOREIGN_DRIVER_LANE_BYTES`), at most 8 (`BUSTER_FOREIGN_DRIVER_LANES`:
+(`foreign_object_weight`, #5847), and of the archives whose members it all
+reads; and the most where its archives' indexes come to 5 MiB
+(`BUSTER_FOREIGN_DRIVER_LANE_BYTES`, `foreign_index_weight`, #6429); at most 8 (`BUSTER_FOREIGN_DRIVER_LANES`:
 on the 9700X the whole link of synth's shape is fastest on 7 or 8 lanes, one
 per core, and slower on their SMT siblings, [linker
 scaling](linker-scaling.md)'s "Complete foreign links") and one per core of
 the CPUs the process may run on (#905, `BUSTER_LANE_SESSION_PER_CORE`). Lane
 0 decides them before any other lane works: it opens the command line's inputs
 in link order, as one lane's open phase would (`foreign_open_first`), until
-their objects come to the bytes that pay for the most lanes, and the lanes open
+they come to the bytes that pay for the most lanes, and the lanes open
 the rest, and the scripts' inputs. A link of a few objects so runs on one lane
 and opens each input once, as with `--lanes 1`.
 
@@ -1027,6 +1028,52 @@ Its preserved executable matches every PR-head compiler source except the
 later benchmark-row change; the final four benchmark rows are separately
 qualified by [the successful PR-head hardware job](https://github.com/buster14a/buster/actions/runs/40577932661/job/122449332690).
 
+### Archives
+
+A link's archives count too, although their members are chosen only by the
+resolution, which runs on the lanes (#6429). What is known before is the size
+of each archive's symbol index. Every link reads all of that, and it goes with the
+code that a link may load. From 5 MiB of indexes on, all archives together, a link
+gets the most lanes, and below that they count as nothing
+(`foreign_archive_weight`, `foreign_index_weight`). An archive under
+`--whole-archive` or without an index counts with all its bytes, as the link reads
+each of its members. A thin archive has an index like any other, which counts the same. But
+its bytes are only the container's: under `--whole-archive` or without an index, its
+members' own files, which aren't open yet, don't count, so that such a link may
+run on fewer lanes than its members would pay for.
+
+**What it gives.** Before, a link whose code is in archives ran on the lanes of its few
+objects. Three links of mold's benchmark suite on the 9700X, default lanes, medians:
+
+| Link | Objects | Archives | Indexes | Before | After |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Clang | 1 MB | 454 MB | 19.9 MB | 218 ms on one lane | 84 on eight |
+| Godot | 4 MB | 450 MB | 22.0 MB | 168 on two | 83 |
+| Blender | 1 MB | 608 MB | 43.1 MB | 503 on one | 182 |
+
+**Why a step, and why there.** Links that load little of their archives must not get
+slower. This is a small program linked with a part of the Clang link's archives, of
+which it needs nothing: a build that takes all lanes from 3 MiB of indexes on
+against one lane, both at four places of their code, 170 rounds in each of two holds.
+
+| Indexes, MB | 3.4 or 3.5 | 3.9 or 4.0 | 4.4 or 4.5 | 4.9 or 5.0 | 5.8 or 6.0 | 8.0 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Many small archives, 151 to 172 | 0.962, 0.982 | 0.883, 0.879 | 0.839, 0.868 | 0.871, 0.869 | 0.818, 0.819 | 0.733, 0.742 |
+| Few large ones, 4 to 10 | **1.061, 1.055** | 1.020, 1.012 | 0.978, 1.028 | 0.919, 0.975 | 0.838, 0.875 | 0.709, 0.713 |
+
+The final build, just below its step with 5.14 MB, takes one lane and reads 0.996 and 0.991 (many
+and few archives). Just above, with 5.32 MB, it takes eight and reads 0.865 and 0.930.
+
+Two to four lanes are slower than one on such links under 1.5 ms, so all lanes come at once.
+With steps at 200 and 350 KB, links between the step and 1 MB got 5 to 27% slower.
+
+**What it leaves.** A static C++ `hello`, with 0.5 MB of indexes, takes 4.7 ms on its one
+lane and 3.5 on all, as it loads much of what it has. The size of an index can't tell it
+from a link that loads nothing. #6450 is about choosing the lanes when that is known.
+
+[The record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/linker-archive-lanes-6429-2026-12-25)
+has all measurements.
+
 ### Compressed inputs
 
 A `-gz` object is smaller in the file and more work: its streams are read,
@@ -1036,8 +1083,8 @@ from the opened objects' section headers. It does so only where their stored
 bytes don't already pay for the most lanes, so that a larger link reads none
 there. A header may say
 anything there: a section adds at most 4 GB, DWARF32's reach, a stream outside
-the file nothing, and the sum chooses the lanes and nothing else. Archives
-under `--whole-archive` and ELF32 objects count as stored.
+the file nothing, and the sum chooses the lanes and nothing else. Archives'
+members and ELF32 objects count as stored.
 
 On the 9700X, SQLite's shell and `sqlite3.c` (`-O2 -g`) and buster's 10 Release
 objects, their debug sections compressed by `llvm-objcopy`, on
