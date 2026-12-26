@@ -34,15 +34,15 @@ static int builds_check(const char* directory, const char* revision)
         wfs_tree(directory, wfs_sides[1], head);
         // Each side's, buster-wf-cc's first and then buster-wf-opt's.
         const WfsFlags flags[2][2] = {
-            { wfs_flags(directory, wfs_sides[0], false), wfs_flags(directory, wfs_sides[0], true) },
-            { wfs_flags(directory, wfs_sides[1], false), wfs_flags(directory, wfs_sides[1], true) },
+            { wfs_flags(directory, wfs_sides[0], WFS_DRIVER_CC), wfs_flags(directory, wfs_sides[0], WFS_DRIVER_OPT) },
+            { wfs_flags(directory, wfs_sides[1], WFS_DRIVER_CC), wfs_flags(directory, wfs_sides[1], WFS_DRIVER_OPT) },
         };
         char* commands[BUSTER_BUILDS_COMMANDS];
         // The longest first.
         for (uint32_t job = 0u; job < 4u * BUSTER_BUILDS_PADS; job += 1u)
         {
             const bool optimizing = job < 2u * BUSTER_BUILDS_PADS;
-            commands[job] = wfs_driver(directory, wfs_sides[job % 2u], optimizing, &flags[job % 2u][optimizing ? 1u : 0u], wfs_pads[job / 2u % BUSTER_BUILDS_PADS],
+            commands[job] = wfs_driver(directory, wfs_sides[job % 2u], optimizing ? WFS_DRIVER_OPT : WFS_DRIVER_CC, &flags[job % 2u][optimizing ? 1u : 0u], wfs_pads[job / 2u % BUSTER_BUILDS_PADS],
                                        optimizing ? "buster-wf-opt" : "buster-wf-cc");
         }
         commands[4u * BUSTER_BUILDS_PADS] = linker_builder(directory, wfs_sides[0]);

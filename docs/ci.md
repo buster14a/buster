@@ -1155,10 +1155,14 @@ on 2026-11-10). It works like this:
   ([the design](structure.md)). Its last commit names both, in the lines
   `Measured-Base:` and `Measured-Tree:`. The job `changes` refuses a candidate
   that starts from another commit or has another tree, also if only the base
-  differs (`changes --measured`, #6269). Any other candidate needs no such line.
-  That ties the evidence to the candidate. It doesn't prove the evidence: whether
-  the measurements were made, and what they say, is in the record that the pull
-  request names, and its review checks that.
+  differs (`changes --measured`, #6269). A third line, `Measured-Receipt:`, names
+  the evidence's record on `main` of buster-performance, which `receipt check`
+  then reads ([guide](commands/receipt.md)). Any other candidate needs no such
+  line. That the reports are genuine is for the pull request's review.
+- **A job that succeeded can have skipped a step.** `Integration qualification`
+  compares the steps of a candidate's run with the inventory (`receipt queue`). It
+  refuses a candidate that changes the restructuring's map and lacks one. Any other
+  candidate only gets the list.
 - **Selector.** `changes --event merge_group` sets `code`, every plain
   benchmark and the performance readers' gate, whatever the candidate changes.
   The 9700X job's other gates stay off. The `changes` job runs its self-tests

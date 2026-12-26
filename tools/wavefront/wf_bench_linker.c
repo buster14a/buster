@@ -2104,6 +2104,111 @@ static int linker_hold(const char* directory)
     return status;
 }
 
+// What two revisions' linkers make of the ten inputs, in the directory where same-code has built them (its base.out and head.out):
+// buster-ld by itself, buster-ldc that has only the daemon, and buster-ldc without one, which starts the buster-ld beside it. The
+// files have to be the same, byte for byte. COMPARISON is what `build` has made, whose sources the inputs come from; those that
+// aren't there are made first.
+static int linker_compare_outputs(const char* built, const char* comparison)
+{
+    static const char* const ways[3] = { "linker", "daemon", "fallback" };
+    const char* const from = wfb_corpora_ask(wfb_text("cd '%s' && pwd -P", wfs_plain(built)));
+    const char* const here = wfb_corpora_ask(wfb_text("cd '%s' && pwd -P", wfs_plain(comparison)));
+    const LinkerSettings settings = linker_settings(comparison);
+    const char* const lines = linker_inputs_directory(here);
+    while (!linker_ready(here, lines, &settings, wfb_now_ns()))
+    {
+        printf("linker: more inputs to make\n");
+    }
+    WfbWords links[BUSTER_LINKER_INPUTS];
+    for (uint32_t i = 0u; i < BUSTER_LINKER_INPUTS; i += 1u)
+    {
+        links[i] = linker_line(lines, linker_inputs[i].name);
+    }
+    char room[] = "/tmp/linker-outputs.XXXXXX";
+    cpu_set_t all;
+    if (from[0] == '\0' || mkdtemp(room) == NULL || !linker_cpus(&all) || chdir(lines) != 0)
+    {
+        wfb_corpora_die("no programs, or no room for the outputs");
+    }
+    size_t variables = 0u;
+    while (environ[variables] != NULL)
+    {
+        variables += 1u;
+    }
+    pid_t daemons[2] = { -1, -1 };
+    char** environments[2][3];
+    char* programs[2][3];
+    for (uint32_t side = 0u; side < 2u; side += 1u)
+    {
+        // The client that has only the daemon stands alone, so nothing else can link for it.
+        const char* const own = wfb_text("%s/%s", room, wfs_sides[side]);
+        wfs_expect(wfs_shell("mkdir -p '%s/alone' '%s/both' && cp '%s/%s.out/buster-ld' '%s/%s.out/buster-ldc' '%s/both/' && cp '%s/both/buster-ldc' '%s/alone/'", own, own, from, wfs_sides[side], from,
+                             wfs_sides[side], own, own, own),
+                   "copying the programs");
+        char* const socket = wfb_text("%s/socket", own);
+        programs[side][0] = wfb_text("%s/both/buster-ld", own);
+        programs[side][1] = wfb_text("%s/alone/buster-ldc", own);
+        programs[side][2] = wfb_text("%s/both/buster-ldc", own);
+        for (uint32_t way = 0u; way < 3u; way += 1u)
+        {
+            environments[side][way] = calloc(variables + 2u, sizeof(char*));
+            memcpy(environments[side][way], environ, variables * sizeof(char*));
+            environments[side][way][variables] = wfb_text("BUSTER_LD_SOCKET=%s%s", socket, way == 1u ? "" : ".nobody");
+        }
+        const pid_t self = getpid();
+        daemons[side] = fork();
+        if (daemons[side] == 0)
+        {
+            const int nowhere = open("/dev/null", O_WRONLY | O_CLOEXEC);
+            char* const arguments[] = { programs[side][0], "--daemon", "--socket", socket, NULL };
+            if (prctl(PR_SET_PDEATHSIG, SIGKILL) == 0 && getppid() == self && dup2(nowhere, 1) == 1 && dup2(nowhere, 2) == 2)
+            {
+                execv(arguments[0], arguments);
+            }
+            _exit(127);
+        }
+        for (int waits = 0; access(socket, F_OK) != 0 && waits < 5000; waits += 1)
+        {
+            linker_pause(1);
+        }
+    }
+    uint32_t different = 0u;
+    for (uint32_t i = 0u; i < BUSTER_LINKER_INPUTS; i += 1u)
+    {
+        for (uint32_t way = 0u; way < 3u; way += 1u)
+        {
+            bool linked = true;
+            for (uint32_t side = 0u; side < 2u && linked; side += 1u)
+            {
+                // Both have one name: an output that defines versions has its own name in it.
+                size_t output = 0u;
+                WfbWords command = linker_command(programs[side][way], &links[i], NULL, &output);
+                command.items[output] = wfb_text("%s/%s/output", room, wfs_sides[side]);
+                (void)unlink(command.items[output]);
+                linked = linker_link(command.items, environments[side][way], &all, false, NULL) != 0u;
+            }
+            const bool same = linked && wfs_shell("test -s '%s/base/output' && cmp -s '%s/base/output' '%s/head/output'", room, room, room) == 0;
+            printf("evidence result linked %s %s %s\n", linker_inputs[i].name, ways[way], same ? "same" : linked ? "different" : "refused");
+            different += same ? 0u : 1u;
+        }
+    }
+    for (uint32_t side = 0u; side < 2u; side += 1u)
+    {
+        if (daemons[side] > 0)
+        {
+            (void)kill(daemons[side], SIGKILL);
+            (void)waitpid(daemons[side], NULL, 0);
+        }
+    }
+    (void)wfs_shell("rm -rf '%s'", room);
+    printf("linker: %zu inputs linked in three ways by both revisions, %u outputs differ\n", BUSTER_LINKER_INPUTS, different);
+    fflush(stdout);
+    const int told = wfs_shell("cd '%s' && for a in base head; do echo \"evidence $a $(cat $a.out/revision)\"; for p in buster-ld buster-ldc; do echo \"evidence program $a $p $(sha256sum < $a.out/$p | cut -c1-16)\"; done; done && "
+                               "echo evidence end",
+                               from);
+    return told == 0 && different == 0u ? 0 : 1;
+}
+
 static int linker_run(const char* directory, const char* self)
 {
     LinkerSettings settings = linker_settings(wfs_plain(directory));
@@ -2367,6 +2472,22 @@ static bool linker_conclude(const char* what, const LinkerTable* tables, uint32_
     return good;
 }
 
+// For tools/ci/receipt.c, whose other lines wfs_print_evidence has.
+static void linker_print_evidence(const char* results, const LinkerSettings* settings)
+{
+    static const char* const verdicts[4] = { "within", "undecided", "over", "fault" };
+    for (uint32_t which = 0u; which < BUSTER_LINKER_ROWS; which += 1u)
+    {
+        if (linker_row_wanted(settings, which))
+        {
+            LinkerRow* row = linker_row(results, settings, which);
+            const LinkerInterval head = linker_ask(row, LINKER_HEAD);
+            printf("evidence result speed buster-ld %s %s %.4f %.4f %.4f\n", linker_row_name(which), verdicts[linker_verdict(row)], head.middle, head.lower, head.upper);
+            free(row);
+        }
+    }
+}
+
 static int linker_print(const char* results, const LinkerSettings* settings)
 {
     const LinkerCell next = linker_next(results, settings);
@@ -2388,6 +2509,7 @@ static int linker_print(const char* results, const LinkerSettings* settings)
         const LinkerTable relinks = linker_print_rows(results, settings, "**Relinks through the daemon** after an edit of one object, on the default lanes", BUSTER_LINKER_LINKS, 1u, BUSTER_LINKER_ROWS);
         const bool good = linker_conclude("Whole links", links, 2u);
         result = linker_conclude("Relinks", &relinks, 1u) && good ? 0 : 1;
+        linker_print_evidence(results, settings);
     }
     return result;
 }
@@ -2405,6 +2527,7 @@ static int linker_report(const char* directory)
     else
     {
         wfs_print_revisions(directory, settings.identity);
+        wfs_print_evidence(directory, "buster-ld");
     }
     return result;
 }
@@ -3134,6 +3257,10 @@ static int linker_main(const char* self, int count, char** arguments)
     {
         result = linker_qualify(strcmp(arguments[1], "equal") == 0, (uint32_t)count - 2u, arguments + 2);
     }
+    else if (strcmp(step, "outputs") == 0 && count == 3)
+    {
+        result = linker_compare_outputs(arguments[1], arguments[2]);
+    }
     else if (strcmp(step, "run") == 0 && count == 2)
     {
         result = linker_run(arguments[1], self);
@@ -3144,7 +3271,7 @@ static int linker_main(const char* self, int count, char** arguments)
     }
     else
     {
-        fputs("usage: wf_bench --linker build DIR INPUTS [REV] | send DIR OWNER TITLE LINK | report DIR | qualify equal|delayed DIR...\n", stderr);
+        fputs("usage: wf_bench --linker build DIR INPUTS [REV] | send DIR OWNER TITLE LINK | report DIR | qualify equal|delayed DIR... | outputs BUILT DIR\n", stderr);
     }
     return result;
 }

@@ -131,6 +131,15 @@ static WfbWords wfb_corpora_headers(const char* root)
     return flags;
 }
 
+// The corpus of buster-wf-cxx, which reads a unit up to the index of its declarations: one with most of libstdc++'s headers, those
+// of the machine, for both sides the same.
+#define BUSTER_WFB_HEADERS "headers"
+static const char wfb_headers[] =
+    "#include <algorithm>\n#include <any>\n#include <array>\n#include <atomic>\n#include <bitset>\n#include <chrono>\n#include <complex>\n#include <deque>\n#include <filesystem>\n"
+    "#include <functional>\n#include <future>\n#include <iomanip>\n#include <iostream>\n#include <list>\n#include <map>\n#include <memory>\n#include <mutex>\n#include <numeric>\n"
+    "#include <optional>\n#include <queue>\n#include <random>\n#include <regex>\n#include <set>\n#include <sstream>\n#include <string>\n#include <thread>\n#include <tuple>\n"
+    "#include <unordered_map>\n#include <variant>\n#include <vector>\n";
+
 typedef struct WfbCorpora WfbCorpora;
 struct WfbCorpora
 {
@@ -257,7 +266,8 @@ static const char* wfb_corpora_compiler(const char* name, const char* own)
 static bool wfb_corpora_named(const char* only, const char* label)
 {
     const size_t length = strlen(label);
-    bool named = only[0] == '\0' && strcmp(label, "shell") != 0;
+    // C++'s corpus runs only by name, since no C driver can read it.
+    bool named = only[0] == '\0' && strcmp(label, "shell") != 0 && strcmp(label, BUSTER_WFB_HEADERS) != 0;
     for (const char* at = only; !named && *at != '\0'; at += strcspn(at, ",") + (at[strcspn(at, ",")] == ',' ? 1u : 0u))
     {
         named = strcspn(at, ",") == length && strncmp(at, label, length) == 0;
@@ -349,6 +359,19 @@ static int wfb_corpora_main(const char* self, bool check)
             }
             result = wfb_corpora_run(&run, label, corpus->kind->bytes, corpus->directory != NULL ? corpus->directory : made[i], &arguments);
         }
+    }
+    if (right && !check && wfb_corpora_named(only, BUSTER_WFB_HEADERS))
+    {
+        const char* const unit = wfb_text("%s/headers.cpp", work);
+        FILE* const file = fopen(unit, "w");
+        if (file == NULL || fputs(wfb_headers, file) < 0 || fclose(file) != 0)
+        {
+            wfb_corpora_die("can't write %s", unit);
+        }
+        WfbWords arguments = { 0 };
+        wfb_words(&arguments, "-std=c++17", "--index", unit, NULL);
+        result = wfb_corpora_run(&run, BUSTER_WFB_HEADERS, "0", work, &arguments);
+        (void)unlink(unit);
     }
     // The compiles' objects, one level down.
     for (size_t i = 0u; i < WF_CORPORA; i += 1u)

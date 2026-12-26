@@ -9,12 +9,14 @@
 //   changes --event push --workflow HEAD.yml [--output FILE]
 //   changes --event push --files LIST --base-workflow BASE.yml --workflow HEAD.yml [--root DIR] [--output FILE]
 //   changes --event merge_group --files LIST --workflow HEAD.yml [--base-root BASE] [--root DIR] [--output FILE]
-//   changes --measured MESSAGE --files LIST --base-commit COMMIT --tree TREE
+//   changes --measured MESSAGE --files LIST --base-commit COMMIT --tree TREE --receipt FILE
 //   changes --self-test [--root DIR]
 //
 // `--measured` is the merge queue's too (#6269, docs/structure.md, "The move"). A candidate that changes the restructuring's
 // map has to be the one that was measured: MESSAGE, the last commit's of its pull request, has a line `Measured-Base:` with
-// COMMIT, which the candidate starts from, and a line `Measured-Tree:` with TREE, the candidate's. Any other candidate passes.
+// COMMIT, which the candidate starts from, a line `Measured-Tree:` with TREE, the candidate's, and a line `Measured-Receipt:`
+// with a commit of buster-performance and the record there, both of which go into FILE, for tools/ci/receipt.c. Any other
+// candidate passes and leaves FILE empty.
 //
 // LIST holds the merge's changed paths, one a line (`git diff --no-renames --name-only HEAD^1 HEAD`); BASE.yml is the
 // base's workflow, empty where it has none; BASE, a directory holding the base's version of each changed file the base
@@ -1080,9 +1082,25 @@ static Text changes_trailer(Text message, const char* key, uint32_t* count)
     return value;
 }
 
+// Whether a text is a commit of buster-performance and the name of a record there.
+static bool changes_is_receipt(Text receipt)
+{
+    static const char directory[] = " docs/measurements/";
+    const size_t name = 40 + sizeof(directory) - 1;
+    bool good = receipt.length > name && memcmp(receipt.data + 40, directory, sizeof(directory) - 1) == 0 && receipt.data[name] != '.';
+    for (size_t i = 0; i < receipt.length && good; i += 1)
+    {
+        const char c = receipt.data[i];
+        const bool digit = c >= '0' && c <= '9';
+        good = i < 40 ? digit || (c >= 'a' && c <= 'f') : i < name || digit || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '_' || c == '.';
+    }
+    return good;
+}
+
 // What is wrong with a candidate that changes the restructuring's map, or null: it has to start from the commit and to have the
-// tree that the evidence in its pull request is about, which MESSAGE names, once each.
-static const char* changes_unmeasured(const TextList* files, Text message, Text base, Text tree)
+// tree that the evidence in its pull request is about, and that evidence has a receipt. MESSAGE names each once. RECEIPT gets
+// where the receipt is, or stays empty if none is needed.
+static const char* changes_unmeasured(const TextList* files, Text message, Text base, Text tree, Text* receipt)
 {
     const char* wrong = NULL;
     if (list_contains(files, text_c(BUSTER_CHANGES_MAP)))
@@ -1091,10 +1109,13 @@ static const char* changes_unmeasured(const TextList* files, Text message, Text 
         uint32_t trees = 0;
         const Text measured_base = changes_trailer(message, "Measured-Base:", &bases);
         const Text measured_tree = changes_trailer(message, "Measured-Tree:", &trees);
+        uint32_t receipts = 0;
+        *receipt = changes_trailer(message, "Measured-Receipt:", &receipts);
         wrong = bases != 1 ? "the pull request's last commit doesn't have one line Measured-Base" : trees != 1 ? "the pull request's last commit doesn't have one line Measured-Tree"
               : base.length != 40 || tree.length != 40 ? "the candidate's base or tree isn't a whole hash"
               : !text_equal(measured_base, base) ? "it was measured from another commit than the one that this candidate starts from"
-              : !text_equal(measured_tree, tree) ? "it was measured with another tree than this candidate has" : NULL;
+              : !text_equal(measured_tree, tree) ? "it was measured with another tree than this candidate has"
+              : receipts != 1 || !changes_is_receipt(*receipt) ? "the pull request's last commit doesn't have one line Measured-Receipt with a commit of buster-performance and docs/measurements/RECORD" : NULL;
     }
     return wrong;
 }
@@ -3233,7 +3254,12 @@ static bool changes_main_policy(Text workflow)
         { 5, "          if [ \"$GITHUB_EVENT_NAME\" = merge_group ]; then" },
         { 5, "              \"$RUNNER_TEMP/changes\" --event merge_group --files \"$RUNNER_TEMP/files\" --base-root \"$RUNNER_TEMP/base\" --workflow \"$workflow\" --output \"$GITHUB_OUTPUT\"" },
         { 5, "              git log -1 --format=%B \"$(git rev-parse --quiet --verify HEAD^2 || git rev-parse HEAD)\" > \"$RUNNER_TEMP/message\"" },
-        { 5, "              \"$RUNNER_TEMP/changes\" --measured \"$RUNNER_TEMP/message\" --files \"$RUNNER_TEMP/files\" --base-commit \"$(git rev-parse HEAD^1)\" --tree \"$(git rev-parse 'HEAD^{tree}')\"" },
+        { 5, "              \"$RUNNER_TEMP/changes\" --measured \"$RUNNER_TEMP/message\" --files \"$RUNNER_TEMP/files\" --base-commit \"$(git rev-parse HEAD^1)\" --tree \"$(git rev-parse 'HEAD^{tree}')\" --receipt \"$RUNNER_TEMP/record\"" },
+        { 5, "              if [ -s \"$RUNNER_TEMP/record\" ]; then" },
+        { 5, "                  git -C \"$RUNNER_TEMP/performance\" merge-base --is-ancestor \"$record\" origin/main" },
+        { 5, "                  \"$RUNNER_TEMP/receipt\" check \"$RUNNER_TEMP/performance/$path\" --base-commit \"$(git rev-parse HEAD^1)\" --base-tree \"$(git rev-parse 'HEAD^1^{tree}')\" --tree \"$(git rev-parse 'HEAD^{tree}')\"" },
+        { 6, "        if: ${{ github.event_name == 'merge_group' }}" },
+        { 6, "          \"$RUNNER_TEMP/receipt\" queue \"$RUNNER_TEMP/steps.tsv\" --files \"$RUNNER_TEMP/files\"" },
         { 5, "      auxiliary: ${{ steps.files.outputs.auxiliary }}" },
         { 6, "    if: ${{ always() && needs.evidence.outputs.retired != 'true' && !(github.event_name == 'workflow_dispatch' && (inputs.purpose == 'backlog' || inputs.purpose == 'snapshot')) && !(github.event_name == 'push' && needs.evidence.outputs.hardware_reason == 'deferred') && !(github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'hotfix')) }}" },
         { 6, "    name: Integration qualification" },
@@ -3478,7 +3504,9 @@ static void changes_test_measured(ChangesTest* test)
 {
 #define BUSTER_CHANGES_BASE "0123456789abcdef0123456789abcdef01234567"
 #define BUSTER_CHANGES_TREE "89abcdef0123456789abcdef0123456789abcdef"
-#define BUSTER_CHANGES_BOTH "Move the files\n\nMeasured-Base: " BUSTER_CHANGES_BASE "\nMeasured-Tree: " BUSTER_CHANGES_TREE "\n"
+#define BUSTER_CHANGES_PAIR "Move the files\n\nMeasured-Base: " BUSTER_CHANGES_BASE "\nMeasured-Tree: " BUSTER_CHANGES_TREE "\n"
+#define BUSTER_CHANGES_RECORD BUSTER_CHANGES_TREE " docs/measurements/move-6269_2026.1"
+#define BUSTER_CHANGES_BOTH BUSTER_CHANGES_PAIR "Measured-Receipt: " BUSTER_CHANGES_RECORD "\n"
     static const char other[] = "76543210fedcba9876543210fedcba9876543210";
     static const struct
     {
@@ -3490,7 +3518,7 @@ static void changes_test_measured(ChangesTest* test)
         const char* name;
     } cases[] = {
         { "docs/a.md\n" BUSTER_CHANGES_MAP "\nsrc/b.c\n", BUSTER_CHANGES_BOTH, BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, true, "the candidate that was measured" },
-        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_BOTH, BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, true, "a change of the map alone, as one that only renames, with both lines" },
+        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_BOTH, BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, true, "a change of the map alone, as one that only renames, with its lines" },
         { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_BOTH, other, BUSTER_CHANGES_TREE, false, "another base, with the same tree" },
         { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_BOTH, BUSTER_CHANGES_BASE, other, false, "another tree" },
         { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_BOTH, BUSTER_CHANGES_TREE, BUSTER_CHANGES_BASE, false, "base and tree swapped" },
@@ -3504,14 +3532,22 @@ static void changes_test_measured(ChangesTest* test)
         { BUSTER_CHANGES_MAP "\n", "Measured-Base: " BUSTER_CHANGES_BASE "\nMeasured-Tree:\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a tree without a value" },
         { BUSTER_CHANGES_MAP "\n", " Measured-Base: " BUSTER_CHANGES_BASE "\nMeasured-Tree: " BUSTER_CHANGES_TREE "\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a line that is quoted" },
         { BUSTER_CHANGES_MAP "\n", "Measured-Base: 0123\nMeasured-Tree: 89ab\n", "0123", "89ab", false, "hashes that are cut short on both sides" },
+        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_PAIR, BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "no receipt" },
+        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_BOTH "Measured-Receipt: " BUSTER_CHANGES_RECORD "\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "two receipts" },
+        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_PAIR "Measured-Receipt: main docs/measurements/move\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a receipt of a branch, which can change" },
+        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_PAIR "Measured-Receipt: " BUSTER_CHANGES_TREE " docs/measurements/\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a receipt without a record" },
+        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_PAIR "Measured-Receipt: " BUSTER_CHANGES_TREE " docs/measurements/../x\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a receipt outside of the records" },
+        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_PAIR "Measured-Receipt: " BUSTER_CHANGES_TREE " docs/measurements/a;b\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a record whose name a shell reads" },
         { "src/b.c\ntools/ci/restructure.c\n", "Fix a bug\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, true, "a candidate that leaves the map alone" },
         { "", "", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, true, "a candidate that changes nothing" },
     };
     for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
     {
         const TextList files = text_lines(text_c(cases[i].files));
-        const bool passes = changes_unmeasured(&files, text_c(cases[i].message), text_c(cases[i].base), text_c(cases[i].tree)) == NULL;
-        changes_expect(test, passes == cases[i].passes, "the queue's candidate against what was measured", text_c(cases[i].name));
+        Text receipt = { 0 };
+        const bool passes = changes_unmeasured(&files, text_c(cases[i].message), text_c(cases[i].base), text_c(cases[i].tree), &receipt) == NULL;
+        const bool needed = list_contains(&files, text_c(BUSTER_CHANGES_MAP));
+        changes_expect(test, passes == cases[i].passes && (!passes || text_equal(receipt, text_c(needed ? BUSTER_CHANGES_RECORD : ""))), "the queue's candidate against what was measured", text_c(cases[i].name));
     }
 }
 
@@ -3539,7 +3575,12 @@ static void changes_test_main_policy(ChangesTest* test, Text workflow)
         { "  changes:", "          if [ \"$GITHUB_EVENT_NAME\" = merge_group ]; then", "          if false; then", "a candidate decided by its change alone" },
         { "  changes:", "--event merge_group --files", "--event push --files", "a candidate decided as a push" },
         { "  changes:", "      auxiliary: ${{ steps.files.outputs.auxiliary }}\n", "", "a candidate's auxiliary list dropped" },
-        { "  changes:", "--tree \"$(git rev-parse 'HEAD^{tree}')\"", "--tree \"$(git rev-parse 'HEAD^{tree}')\" || true", "a candidate that wasn't measured passes" },
+        { "  changes:", "--receipt \"$RUNNER_TEMP/record\"", "--receipt \"$RUNNER_TEMP/record\" || true", "a candidate that wasn't measured passes" },
+        { "  changes:", "if [ -s \"$RUNNER_TEMP/record\" ]; then", "if false; then", "a candidate whose receipt nobody reads" },
+        { "  changes:", "merge-base --is-ancestor \"$record\" origin/main", "merge-base --is-ancestor \"$record\" origin/main || true", "a receipt that isn't on main" },
+        { "  changes:", "--base-tree \"$(git rev-parse 'HEAD^1^{tree}')\"", "--base-tree \"$(git rev-parse 'HEAD^2^{tree}')\"", "a receipt of another base" },
+        { "  qualification:", "        if: ${{ github.event_name == 'merge_group' }}\n", "        if: false\n", "a candidate's steps unchecked" },
+        { "  qualification:", "queue \"$RUNNER_TEMP/steps.tsv\" --files \"$RUNNER_TEMP/files\"", "queue \"$RUNNER_TEMP/steps.tsv\" --files \"$RUNNER_TEMP/files\" || true", "a candidate that skipped a step passes" },
         { "  changes:", "--base-commit \"$(git rev-parse HEAD^1)\"", "--base-commit \"$(git rev-parse HEAD^2^1)\"", "a measured base that isn't the candidate's" },
         { "  changes:", "--quiet --verify HEAD^2 || git rev-parse HEAD)", "--quiet --verify HEAD^1 || git rev-parse HEAD)", "the message of another commit" },
         { "  auxiliary-build:", "contains(needs.changes.outputs.auxiliary, ',build,')", "false", "an auxiliary workflow never called" },
@@ -4905,7 +4946,7 @@ static const char* changes_usage =
     "       changes --event push --workflow HEAD.yml [--output FILE]\n"
     "       changes --event push --files LIST --base-workflow BASE.yml --workflow HEAD.yml [--root DIR] [--output FILE]\n"
     "       changes --event merge_group --files LIST --workflow HEAD.yml [--base-root BASE] [--root DIR] [--output FILE]\n"
-    "       changes --measured MESSAGE --files LIST --base-commit COMMIT --tree TREE\n"
+    "       changes --measured MESSAGE --files LIST --base-commit COMMIT --tree TREE --receipt FILE\n"
     "       changes --self-test [--root DIR]\n";
 
 int main(int argc, char** argv)
@@ -4923,6 +4964,7 @@ int main(int argc, char** argv)
     const char* measured = NULL;
     const char* base_commit = NULL;
     const char* tree = NULL;
+    const char* receipt = NULL;
     bool self_test = false;
     bool valid = true;
     for (int i = 1; i < argc && valid; i += 1)
@@ -4966,6 +5008,10 @@ int main(int argc, char** argv)
         {
             measured = value;
         }
+        else if (strcmp(argv[i], "--receipt") == 0)
+        {
+            receipt = value;
+        }
         else if (strcmp(argv[i], "--base-commit") == 0)
         {
             base_commit = value;
@@ -4986,8 +5032,8 @@ int main(int argc, char** argv)
     bool merge_group = event != NULL && strcmp(event, "merge_group") == 0;
     const bool targeted = push && files != NULL;
     const bool profile = merge_group && files != NULL && base_workflow == NULL;
-    const bool measures = measured != NULL && base_commit != NULL && tree != NULL && files != NULL && event == NULL && !self_test && base_workflow == NULL && head_workflow == NULL && base_root == NULL;
-    const bool decides = measured == NULL && base_commit == NULL && tree == NULL && root != NULL && (base_root == NULL || profile) && (self_test ? event == NULL : ((push && (files == NULL) == (base_workflow == NULL)) || (pull_request && files != NULL && base_workflow != NULL) || profile) && head_workflow != NULL);
+    const bool measures = measured != NULL && base_commit != NULL && tree != NULL && receipt != NULL && files != NULL && event == NULL && !self_test && base_workflow == NULL && head_workflow == NULL && base_root == NULL;
+    const bool decides = measured == NULL && base_commit == NULL && tree == NULL && receipt == NULL && root != NULL && (base_root == NULL || profile) && (self_test ? event == NULL : ((push && (files == NULL) == (base_workflow == NULL)) || (pull_request && files != NULL && base_workflow != NULL) || profile) && head_workflow != NULL);
     valid = valid && (measures || decides);
     int status = 2;
     if (!valid)
@@ -5004,7 +5050,11 @@ int main(int argc, char** argv)
         Text message;
         const bool read = read_file(files, &list) && read_file(measured, &message);
         const TextList changed = read ? text_lines(list) : (TextList){ 0 };
-        const char* const wrong = read ? changes_unmeasured(&changed, message, text_c(base_commit), text_c(tree)) : strerror(errno);
+        Text record = { 0 };
+        const char* wrong = read ? changes_unmeasured(&changed, message, text_c(base_commit), text_c(tree), &record) : strerror(errno);
+        FILE* const file = fopen(receipt, "w");
+        const bool written = file != NULL && fprintf(file, "%.*s%s", (int)record.length, record.length != 0 ? record.data : "", record.length != 0 ? "\n" : "") >= 0;
+        wrong = (file == NULL || fclose(file) != 0 || !written) && wrong == NULL ? "where its receipt is can't be written down" : wrong;
         if (wrong != NULL)
         {
             fprintf(stderr, "::error::changes: this candidate changes %s, and %s (docs/structure.md, \"The move\"). It starts from %s and has the tree %s.\n", BUSTER_CHANGES_MAP, wrong, base_commit, tree);

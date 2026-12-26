@@ -43,7 +43,11 @@ buster-ld: the same code: 421 functions and 971 other pieces
 | *by name: 158 … changed* | The revisions don't have the same functions, so each is compared with the one of its name |
 | *base: commit … tree …* | What was compared, last: both commits with their trees, each program with the first 16 digits of its SHA-256, and clang. Other tools print the same hashes of these programs, so a record can show that all of them saw the same ones |
 
-The hot functions are in `tools/wavefront/wf_hot_functions.h`, which `wf_bench --check-placements` reads too.
+The hot functions are in `tools/wavefront/wf_hot_functions.h`, a list for each program. `wf_bench --check-placements` reads
+them too. Each has to be in both programs exactly once, or the comparison fails: of a function that isn't there, or is there
+twice, nobody could say that it didn't move.
+
+The last lines begin with `evidence`. They are for [the receipt](receipt.md) of a change that only moves code.
 
 ## How it compares
 

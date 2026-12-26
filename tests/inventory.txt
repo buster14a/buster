@@ -558,6 +558,17 @@ tools/benchmark
   owner    runner
   today    9700x.yml analyze: Compile the wavefront drivers
 
+tools/receipt
+  proves   The receipt of a change that only moves code is refused for each thing that is missing, changed, of another pair or not good
+  owner    runner
+  today    9700x.yml glue fixture: receipt
+
+ci/receipt
+  proves   A candidate that moves code has its receipt, and each check that belongs to the queue ran in it as a step
+  owner    ci
+  needs    github
+  today    9700x.yml qualification: Check a merge-queue candidate's steps against the inventory
+
 tools/same-code
   proves   The comparison of two revisions' code finds each planted difference, and accepts renamed and moved code
   owner    runner

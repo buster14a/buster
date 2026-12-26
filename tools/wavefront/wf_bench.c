@@ -1961,9 +1961,10 @@ struct WfbHotSet
 
 #define BUSTER_WFB_WITHOUT_OPTIMIZER "; no wf_opt_ssa_finalize: in a buster-wf-opt, B1's code is UNCHECKED"
 
-// Any driver, a buster-wf-opt that has to be one, and buster-ld.
+// Any driver of C, a buster-wf-opt that has to be one, buster-wf-cxx, and buster-ld.
 static const WfbHotSet wfb_hot_driver = { { BUSTER_WF_HOT_ENGINE, BUSTER_WF_HOT_OPTIMIZER }, BUSTER_WFB_HOT_SYM_REQUIRED, BUSTER_WFB_WITHOUT_OPTIMIZER };
 static const WfbHotSet wfb_hot_optimizer = { { BUSTER_WF_HOT_ENGINE, BUSTER_WF_HOT_OPTIMIZER }, BUSTER_WFB_HOT_SYM_COUNT, "" };
+static const WfbHotSet wfb_hot_cxx = { { BUSTER_WF_HOT_CXX }, BUSTER_WFB_HOT_SYM_REQUIRED, "" };
 static const WfbHotSet wfb_hot_linker = { { BUSTER_WF_HOT_LINKER }, BUSTER_WFB_HOT_LINKER_REQUIRED, "" };
 
 // Reads the virtual addresses of the set's functions from an in-memory ELF64 little-endian image, which must have the
@@ -2050,7 +2051,8 @@ static bool wfb_parse_elf_hot_addrs(const uint8_t* buf, size_t len, const WfbHot
                                 continue;
                             }
                             const char* const name = (const char*)name_ptr;
-                            for (uint32_t k = 0u; k < BUSTER_WFB_HOT_SYM_COUNT; k += 1u)
+                            // C++'s list is shorter than the others.
+                            for (uint32_t k = 0u; k < BUSTER_WFB_HOT_SYM_COUNT && set->names[k] != NULL; k += 1u)
                             {
                                 if (strcmp(name, set->names[k]) == 0)
                                 {
@@ -2637,18 +2639,21 @@ static int wfb_self_test_placements(void)
     const size_t few = wfb_make_test_elf(elf0, sizeof(elf0), ET_EXEC, &wfb_hot_linker, a0, BUSTER_WFB_HOT_LINKER_REQUIRED - 1u);
     const bool ok_reject_linker = few > 0u && n1 > 0u && !wfb_parse_elf_hot_addrs(elf0, few, &wfb_hot_linker, tmp, err, sizeof(err)) &&
                                   !wfb_parse_elf_hot_addrs(elf1, no1, &wfb_hot_linker, tmp, err, sizeof(err));
+    // C++'s list has seven functions. A program with others than these is read to its end too, and refused.
+    const size_t of_cxx = wfb_make_test_elf(elf0, sizeof(elf0), ET_EXEC, &wfb_hot_cxx, a0, BUSTER_WFB_HOT_SYM_REQUIRED);
+    const bool ok_cxx = of_cxx > 0u && wfb_parse_elf_hot_addrs(elf0, of_cxx, &wfb_hot_cxx, tmp, err, sizeof(err)) && tmp[0] == a0[0] && !wfb_parse_elf_hot_addrs(elf1, no1, &wfb_hot_cxx, tmp, err, sizeof(err));
     const bool ok_reject_missing = !wfb_parse_elf_hot_addrs(elf_short, ns, &wfb_hot_driver, tmp, err, sizeof(err));
     const bool ok_reject_trunc = !wfb_parse_elf_hot_addrs(elf0, 32u, &wfb_hot_driver, tmp, err, sizeof(err));
     if (!ok_parse || !ok_distinct || !ok_reject_rel || !ok_reject_page_shift || !ok_reject_missing || !ok_reject_trunc || !ok_arms || !ok_reject_moved || !ok_reject_args || !ok_opt ||
-        !ok_reject_opt || !ok_reject_mixed || !ok_reject_absent || !ok_reject_aligned || !ok_linker || !ok_reject_lines || !ok_reject_linker)
+        !ok_reject_opt || !ok_reject_mixed || !ok_reject_absent || !ok_reject_aligned || !ok_linker || !ok_reject_lines || !ok_reject_linker || !ok_cxx)
     {
-        fprintf(stderr, "FAIL self-test placements (parse=%d distinct=%d reject_rel=%d reject_page_shift=%d reject_missing=%d reject_trunc=%d arms_match=%d reject_moved=%d reject_args=%d opt=%d reject_opt=%d reject_mixed=%d reject_absent=%d reject_aligned=%d linker=%d reject_lines=%d reject_linker=%d)\n",
+        fprintf(stderr, "FAIL self-test placements (parse=%d distinct=%d reject_rel=%d reject_page_shift=%d reject_missing=%d reject_trunc=%d arms_match=%d reject_moved=%d reject_args=%d opt=%d reject_opt=%d reject_mixed=%d reject_absent=%d reject_aligned=%d linker=%d reject_lines=%d reject_linker=%d cxx=%d)\n",
                 (int)ok_parse, (int)ok_distinct, (int)ok_reject_rel, (int)ok_reject_page_shift, (int)ok_reject_missing, (int)ok_reject_trunc, (int)ok_arms, (int)ok_reject_moved, (int)ok_reject_args,
-                (int)ok_opt, (int)ok_reject_opt, (int)ok_reject_mixed, (int)ok_reject_absent, (int)ok_reject_aligned, (int)ok_linker, (int)ok_reject_lines, (int)ok_reject_linker);
+                (int)ok_opt, (int)ok_reject_opt, (int)ok_reject_mixed, (int)ok_reject_absent, (int)ok_reject_aligned, (int)ok_linker, (int)ok_reject_lines, (int)ok_reject_linker, (int)ok_cxx);
     }
     else
     {
-        printf("wf_bench --self-test: --check-placements 17/17 PASS (ET_EXEC + ET_DYN distinct low-12 + sub-line, base and head at equal offsets, buster-wf-opt's B1 function, the linker's at four places in the line; ET_REL, +0x1000 collision, missing symbol, truncated ELF, head function moved 16 bytes at one pad, B1's function unmoved, in one binary or one arm alone, or in none where it is required, whole lines between the linker's where places in the line were asked for, a driver taken for a linker, too few, too many, uneven, empty and third arms REJECTED)\n");
+        printf("wf_bench --self-test: --check-placements 18/18 PASS (ET_EXEC + ET_DYN distinct low-12 + sub-line, base and head at equal offsets, buster-wf-opt's B1 function, the linker's at four places in the line; ET_REL, +0x1000 collision, missing symbol, truncated ELF, head function moved 16 bytes at one pad, B1's function unmoved, in one binary or one arm alone, or in none where it is required, whole lines between the linker's where places in the line were asked for, a driver taken for a linker, too few, too many, uneven, empty and third arms REJECTED)\n");
         result = 0;
     }
     return result;

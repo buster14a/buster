@@ -187,9 +187,18 @@ jobs:
                   fi
               done < "$RUNNER_TEMP/files"
               # A change of the restructuring's map has been measured from one base to one tree (docs/structure.md, "The
-              # move"). The pull request's last commit names both, and this candidate has to be them.
+              # move"). The pull request's last commit names both, and this candidate has to be them. It also names the
+              # evidence's receipt, a record on main of buster-performance, which is read here (docs/commands/receipt.md).
               git log -1 --format=%B "$(git rev-parse --quiet --verify HEAD^2 || git rev-parse HEAD)" > "$RUNNER_TEMP/message"
-              "$RUNNER_TEMP/changes" --measured "$RUNNER_TEMP/message" --files "$RUNNER_TEMP/files" --base-commit "$(git rev-parse HEAD^1)" --tree "$(git rev-parse 'HEAD^{tree}')"
+              "$RUNNER_TEMP/changes" --measured "$RUNNER_TEMP/message" --files "$RUNNER_TEMP/files" --base-commit "$(git rev-parse HEAD^1)" --tree "$(git rev-parse 'HEAD^{tree}')" --receipt "$RUNNER_TEMP/record"
+              if [ -s "$RUNNER_TEMP/record" ]; then
+                  read -r record path < "$RUNNER_TEMP/record"
+                  clang -std=c17 -O2 -Wall -Wextra -Werror tools/ci/receipt.c -o "$RUNNER_TEMP/receipt"
+                  git clone --quiet --filter=blob:none --no-checkout --single-branch --branch main https://github.com/buster14a/buster-performance "$RUNNER_TEMP/performance"
+                  git -C "$RUNNER_TEMP/performance" merge-base --is-ancestor "$record" origin/main
+                  git -C "$RUNNER_TEMP/performance" checkout --quiet "$record" -- "$path"
+                  "$RUNNER_TEMP/receipt" check "$RUNNER_TEMP/performance/$path" --base-commit "$(git rev-parse HEAD^1)" --base-tree "$(git rev-parse 'HEAD^1^{tree}')" --tree "$(git rev-parse 'HEAD^{tree}')"
+              fi
               "$RUNNER_TEMP/changes" --event merge_group --files "$RUNNER_TEMP/files" --base-root "$RUNNER_TEMP/base" --workflow "$workflow" --output "$GITHUB_OUTPUT"
           elif [ "$GITHUB_EVENT_NAME" = push ] && [ "$NIGHTLY" != on ]; then
               "$RUNNER_TEMP/changes" --event push --workflow "$workflow" --output "$GITHUB_OUTPUT"
@@ -386,6 +395,7 @@ jobs:
             'performance-dev|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/performance-dev.c -o "$RUNNER_TEMP/performance-dev-fixtures" && "$RUNNER_TEMP/performance-dev-fixtures"'
             'zen5-capabilities|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/zen5-capabilities.c -o "$RUNNER_TEMP/zen5-capabilities-fixtures" && "$RUNNER_TEMP/zen5-capabilities-fixtures"'
             'source-checks|clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/style" tools/ci/style.c && clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/single_return" tools/ci/single_return.c && clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/source-checks.c -o "$RUNNER_TEMP/source-checks-fixtures" && "$RUNNER_TEMP/source-checks-fixtures" "$RUNNER_TEMP/style" "$RUNNER_TEMP/single_return"'
+            'receipt|clang -std=c17 -O2 -Wall -Wextra -Werror tools/ci/receipt.c -o "$RUNNER_TEMP/receipt" && "$RUNNER_TEMP/receipt" --self-test'
             'same-code|clang -std=c17 -O2 -Wall -Wextra -Werror tools/ci/same-code.c -o "$RUNNER_TEMP/same-code" && "$RUNNER_TEMP/same-code" --self-test tests/ci/same-code.c'
             'fetch-suite|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/fetch-suite.c -lz -o "$RUNNER_TEMP/fetch-suite" && "$RUNNER_TEMP/fetch-suite" --self-test'
             'paired|cc -std=c17 -D_GNU_SOURCE -O2 -Wall -Wextra -Werror tools/performance/paired.c -lm -o "$RUNNER_TEMP/paired-fixtures" && "$RUNNER_TEMP/paired-fixtures" --self-test'
@@ -1833,6 +1843,7 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 2
           persist-credentials: false
       # A merge-queue candidate's expected coverage, from this run's own jobs (tools/ci/nightly.c's `coverage`): the
       # vector pool's verdict (its plain and sanitizer configurations), each fuzz campaign, the wavefront gates'
@@ -1851,6 +1862,19 @@ jobs:
         run: |
           clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
           "$RUNNER_TEMP/nightly-worker" coverage "$RUNNER_TEMP/coverage"
+      # A candidate that changes the restructuring's map has to show each entry of the inventory that belongs to the queue by a step
+      # that succeeded: a job that did says nothing of a step that it skipped (tools/ci/receipt.c's `queue`). Any other candidate
+      # only gets the list, and without one it passes too.
+      - name: Check a merge-queue candidate's steps against the inventory
+        if: ${{ github.event_name == 'merge_group' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror tools/ci/receipt.c -o "$RUNNER_TEMP/receipt"
+          git diff --no-renames --name-only HEAD^1 HEAD > "$RUNNER_TEMP/files"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100&filter=latest" --jq '.jobs[] | . as $job | (if (.steps | length) == 0 then [{}] else .steps end)[] | ["step", $job.name, ($job.conclusion // ""), (.name // ""), (.conclusion // "")] | @tsv' > "$RUNNER_TEMP/steps.tsv" || : > "$RUNNER_TEMP/steps.tsv"
+          "$RUNNER_TEMP/receipt" queue "$RUNNER_TEMP/steps.tsv" --files "$RUNNER_TEMP/files"
       - name: Require hosted and native correctness before successful qualification
         if: ${{ !cancelled() }}
         env:

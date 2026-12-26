@@ -40,6 +40,7 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     that ratio decides. The report gives both, and the second one's own control and copy spread.
   - **Inputs.** `BUSTER_SWEEP_CORPORA` names the corpora: `sqlite3,shell` by default, and `lua33`, `musl1336`, `ctest220`,
     `raddbg`, `radbin` and `lnk`. `BUSTER_SWEEP_DRIVER=buster-wf-opt` times the optimizing driver at `-O2`, and
+    `buster-wf-cxx` C++'s, up to its index of a unit with most of libstdc++'s headers, its one corpus `headers`.
     `BUSTER_SWEEP_BASE` names another base. The default two take one hold of 42 s, and all eight take four of about 90 s. At
     `-O2` the default two take 26 s a pad, so three holds.
   - **What counts.** `DIR/manifest` has the corpora, the driver's flag, both revisions and the hashes of `wf_bench`, the drivers
@@ -177,6 +178,9 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   In `buster-wf-opt`, B1's code (`.text.wf_opt_b1`, `.text.wf_opt_ssa`) comes after the hot sections. So `wf_pad.o`
   alone never moves it within its page, and two pads can leave it at one place in its cache line, as 0 and 528 do at
   `c1bdd07`. `--check-placements` compares its `wf_opt_ssa_finalize` too.
+
+  In `buster-wf-cxx` two hot functions are marked cold, since C seldom runs them. They stand in `.text.unlikely`, in
+  front of everything that `wf_pad.o` moves. So `--sweep` pads that section there, and all behind it moves along.
 
   `--sweep build` makes all these drivers. By hand, with `head` a tree at the change and `base` one at its merge base:
 
