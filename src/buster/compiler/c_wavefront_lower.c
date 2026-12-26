@@ -8458,9 +8458,8 @@ static void wf_emit_atomic_addr_cold(WfEngine* eng, WfVal lv, uint8_t dst_reg)
     }
 }
 
-// The atomic RMW emitters below are an integer-only path: the object type and the usual-arithmetic-conversion (or,
-// for shifts, promoted-left) intermediate type must be integer scalars of at most 64 bits. Floating-point and
-// wider-than-64-bit operands are refused in wf_emit_atomic_cassign_cold instead of being lowered as integer bits.
+// The narrow integer atomic RMW emitters below work on integer scalars of at most 64 bits; the dispatcher
+// selects another CAS emitter for floating-point or wider integer operands.
 static inline bool wf_ty_atomic_integer(uint32_t ty)
 {
     return (ty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY |
@@ -8763,6 +8762,9 @@ static WfVal wf_emit_atomic_incdec_body_cold(WfEngine* eng, WfVal lhs, bool is_i
 }
 
 BUSTER_WF_PRESERVE_COLD
+static WfVal wf_emit_atomic_wide_cas_cold(WfEngine* eng, WfVal lhs, uint8_t kind, WfVal rhs, uint8_t dst_reg);
+
+BUSTER_WF_PRESERVE_COLD
 static WfVal wf_emit_atomic_cassign_body_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs, uint8_t dst_reg)
 {
     WfVal result;
@@ -8774,9 +8776,13 @@ static WfVal wf_emit_atomic_cassign_body_cold(WfEngine* eng, uint8_t kind, WfVal
     {
         result = wf_emit_atomic_fp_cas_cold(eng, lhs, kind, rhs, fp_op_ty, false, dst_reg);
     }
+    else if (wf_ty_is_i128(rty) || wf_ty_is_ldouble(rty))
+    {
+        result = wf_emit_atomic_wide_cas_cold(eng, lhs, kind, rhs, dst_reg);
+    }
     else if (!wf_ty_atomic_int(lty) || !wf_ty_atomic_integer(rty))
     {
-        wf_fail_cold(eng, "atomic compound assignment with a long double, wider-than-64-bit or invalid operand is not supported");
+        wf_fail_cold(eng, "atomic compound assignment with an invalid operand is not supported");
         result = wf_val_pack(dst_reg, 0u, uty, 0);
     }
     else if (!wf_ty_is_bool(uty) && (kind == WF_TOK_ADD_ASSIGN || kind == WF_TOK_SUB_ASSIGN))
@@ -10005,6 +10011,48 @@ static WfArith wf_arith_odd_cold(WfEngine* eng, uint8_t tok, uint32_t lty, uint3
 static const uint8_t wf_arith_of_assign[WF_TOK_SHR_ASSIGN - WF_TOK_ADD_ASSIGN + 1u] = {
     WF_TOK_PLUS, WF_TOK_MINUS, WF_TOK_STAR, WF_TOK_SLASH, WF_TOK_PERCENT, WF_TOK_AMP, WF_TOK_BITOR, WF_TOK_BITXOR, WF_TOK_SHL, WF_TOK_SHR,
 };
+
+BUSTER_WF_PRESERVE_COLD_OZ
+static WfVal wf_emit_binop_slow(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs, uint8_t dst_reg);
+
+// A narrow atomic object with a wider right operand (#6475). Evaluate the address and the full RHS once;
+// only the load, arithmetic at its usual type, conversion back to the object's type, and CAS are retried.
+BUSTER_WF_PRESERVE_COLD
+static WfVal wf_emit_atomic_wide_cas_cold(WfEngine* eng, WfVal lhs, uint8_t kind, WfVal rhs, uint8_t dst_reg)
+{
+    const uint32_t uty = wf_ty_strip_atomic(wf_ty_strip_bitfield(wf_val_type(lhs)));
+    const uint32_t rty = wf_ty_strip_atomic(wf_ty_strip_bitfield(wf_val_type(rhs)));
+    const uint32_t lsz = wf_ty_size_log2(uty);
+    const uint8_t rhs_base = wf_val_is_stack(rhs) ? WF_REG_RBP : wf_val_reg(rhs);
+    const uint8_t addr_reg = rhs_base == WF_REG_R11 ? WF_REG_RAX : WF_REG_R11;
+    eng->fn_next_slot -= 8;
+    const int32_t addr_slot = eng->fn_next_slot;
+    eng->fn_next_slot -= 8;
+    const int32_t exp_slot = eng->fn_next_slot;
+    const int32_t rhs_slot = wf_i128_alloc_temp_cold(eng);
+    wf_emit_atomic_addr_cold(eng, lhs, addr_reg);
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, addr_reg, WF_REG_RBP, 0u, 0u, addr_slot));
+    wf_emit_i128_copy_cold(eng, WF_REG_RBP, rhs_slot, rhs_base, wf_val_disp(rhs));
+    const WfVal operand = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, rty, rhs_slot);
+    const uint32_t retry = eng->label_count++;
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)retry));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_R11, WF_REG_RBP, 0u, 0u, addr_slot));
+    wf_emit_load_lval(eng, wf_val_pack(WF_REG_R11, BUSTER_WF_VAL_LVAL, uty, 0), WF_REG_RAX);
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, exp_slot));
+    const WfVal old = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, uty, exp_slot);
+    const WfVal computed = wf_emit_binop_slow(eng, wf_arith_of_assign[kind - WF_TOK_ADD_ASSIGN], old, operand, WF_REG_RAX);
+    const WfVal converted = wf_emit_cast_cold(eng, computed, uty, WF_REG_RCX);
+    wf_emit_load_lval(eng, converted, WF_REG_RCX);
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, exp_slot));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_R11, WF_REG_RBP, 0u, 0u, addr_slot));
+    wf_emit_lock_mem_reg_cold(eng, WF_REG_R11, WF_REG_RCX, lsz, WF_ATOMIC_LOCK_CMPXCHG);
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, WF_CC_NE, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)retry));
+    if (dst_reg != WF_REG_RCX)
+    {
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, lsz == 3u ? 3u : 2u, dst_reg, WF_REG_RCX, 0u, 0u, 0));
+    }
+    return wf_val_pack(dst_reg, 0u, uty, 0);
+}
 
 // Integers of up to 64 bits and pointers need no closer look.
 static inline __attribute__((always_inline)) WfArith wf_arith(WfEngine* eng, uint8_t tok, uint32_t lty, uint32_t rty)

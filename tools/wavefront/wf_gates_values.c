@@ -1347,10 +1347,10 @@ static const WfVlRow wf_vl_vector_static[] = {
 };
 
 static const WfVlRow wf_vl_atomic[] = {
-    { "_Atomic int atm_a; void atm_f(void) { atm_a *= (__int128)2; }", NULL, false },
-    { "_Atomic long atm_a; void atm_f(void) { atm_a /= (long double)2; }", NULL, false },
-    { "_Atomic double atm_a; void atm_f(void) { atm_a += (long double)2; }", NULL, false },
-    { "_Atomic float atm_a; void atm_f(void) { atm_a *= (__int128)2; }", NULL, false },
+    { "_Atomic int atm_a; void atm_f(void) { atm_a *= (__int128)2; }", NULL, true },
+    { "_Atomic long atm_a; void atm_f(void) { atm_a /= (long double)2; }", NULL, true },
+    { "_Atomic double atm_a; void atm_f(void) { atm_a += (long double)2; }", NULL, true },
+    { "_Atomic float atm_a; void atm_f(void) { atm_a *= (__int128)2; }", NULL, true },
     { "_Atomic double atm_a; void atm_f(void) { atm_a %= 2; }", "'%', a shift or a bitwise operator on a floating value", false },
 };
 
@@ -2562,11 +2562,10 @@ static const WfVlGroup wf_vl_groups[] = {
     { "vector_cast, static arithmetic", BUSTER_WF_VL_ROWS(wf_vl_vector_static), .clang = WF_VL_CLANG_ACCEPTS },
     { "vector_div", BUSTER_WF_VL_ROWS(wf_vl_vector), .clang = WF_VL_CLANG_ACCEPTS },
     { "vector_div, invalid", BUSTER_WF_VL_ROWS(wf_vl_vector_invalid), .clang = WF_VL_CLANG_UNASKED },
-    // Atomic compound assignment computes in an integer of at most 64 bits, float or double: a long double or
-    // wider-than-64-bit operand is refused instead of silently running through the other emitters. C has no `%=` for a
-    // floating operand.
+    // Atomic compound assignment with a wider operand computes before converting back to the narrow object.
+    // C has no `%=` for a floating operand.
     { "atomic_rmw", BUSTER_WF_VL_ROWS(wf_vl_atomic), .clang = WF_VL_CLANG_UNASKED,
-      .pattern = "atomic compound assignment with a long double, wider-than-64-bit or invalid operand is not supported|on a floating value" },
+      .pattern = "on a floating value" },
     // A bit-field wider than its type (C17 6.7.2.1p4): the packed split load and store paths of #5558 shifted past 31 bits on
     // such a field (#5790, a libFuzzer finding).
     { "bf_wide", BUSTER_WF_VL_ROWS(wf_vl_bit_field), .pattern = "width of bit-field exceeds the width of its type" },
@@ -2950,7 +2949,7 @@ static void wf_vl_harnesses(WfFx* fx)
     wf_vl_harness(fx, "vector_div_fenv.c", BUSTER_WF_VL_SHARED("vector_div-wf.o"), "f2_flags=0 d1_flags=0\n");
     // atomic_rmw.c's ar_mixed_exact holds the two forms clang 23 lowers against C17 6.5.16.2p3 (#5570), so the clang
     // differential cannot check them: an explicit harness asserts the expression results and stored values.
-    wf_vl_harness(fx, "atomic_mixed_exact.c", BUSTER_WF_VL_SHARED("atomic_rmw-wf.o"), "139 139 10 10\n");
+    wf_vl_harness(fx, "atomic_mixed_exact.c", BUSTER_WF_VL_SHARED("atomic_rmw-wf.o"), "139 139 10 10 0\n");
     // #line line-number arithmetic saturates at INT32_MAX instead of signed overflow (#5527). clang extends past INT32_MAX,
     // so this unit checks the engine's documented saturation rather than a clang differential.
     if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", "-w", BUSTER_WF_VL_SOURCE(fx, "line_sat.c"), "-o", wf_dr_at(fx, "line_sat.o")), "line_sat.c"))

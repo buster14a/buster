@@ -4268,11 +4268,11 @@ static WfB1Val wf_b1_emit_assign(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val lhs, WfB
                 wf_b1_invalid(fc->eng, "a compound assignment of a vector to a scalar");
             }
             const bool rhs_atomic_integer = wf_b1_v_kind(rhs) != WF_B1_V_FN_SYM && (rhs_wty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT |
-                                                        BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID | BUSTER_WF_TY_I128)) == 0u;
+                                                        BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) == 0u;
             if (mo != WF_IR_MO_NONE && !rhs_atomic_integer)
             {
                 wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR,
-                             "atomic compound assignment with a floating-point or wider-than-64-bit operand is not supported");
+                             "atomic compound assignment with a non-integer operand needs a compare-exchange loop");
             }
             else if (mo != WF_IR_MO_NONE &&
                 (bin_op == WF_TOK_PLUS || bin_op == WF_TOK_MINUS || bin_op == WF_TOK_AMP ||
@@ -4281,6 +4281,7 @@ static WfB1Val wf_b1_emit_assign(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val lhs, WfB
                 (!wf_ty_is_bool(stable_lhs.wf_ty) || bin_op == WF_TOK_BITOR) && // the others' results aren't 0 or 1 (#6186)
                 !wf_ty_is_bitfield(stable_lhs.wf_ty))
             {
+                // For these operations the low destination-width bits are independent of any higher operand bits.
                 const uint32_t ptr = wf_b1_addr_of(fc, stable_lhs);
                 uint32_t rv = wf_b1_convert_id(fc, wf_b1_materialize_rval(fc, rhs), rhs.wf_ty, stable_lhs.wf_ty);
                 const uint8_t rmw_sub = bin_op == WF_TOK_PLUS ? WF_IR_RMW_ADD
