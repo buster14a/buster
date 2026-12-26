@@ -21,6 +21,7 @@
 #include <stdarg.h>
 
 #include "wf_corpora.h"
+#include "wf_scratch.h"
 
 typedef struct WfbWords WfbWords;
 struct WfbWords
@@ -306,6 +307,7 @@ static int wfb_corpora_main(const char* self, bool check)
     {
         wfb_corpora_die("can't make a directory in /dev/shm");
     }
+    const int watch = right && !check ? wf_scratch_watch(work) : -1;
     const WfbCorpora run = {
         .self = self,
         .cpu = wfb_text("%d", cpu),
@@ -368,5 +370,6 @@ static int wfb_corpora_main(const char* self, bool check)
     {
         fprintf(stderr, "wavefront bench: can't remove %s\n", work);
     }
+    wf_scratch_done(watch);
     return result;
 }

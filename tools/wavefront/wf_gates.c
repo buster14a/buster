@@ -27,6 +27,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "wf_driver_flags.h"
+#include "wf_scratch.h"
 
 typedef struct WfGateCfg WfGateCfg;
 // The Zen 5 version's flags, cmake/BusterSettings.cmake's for BUSTER_HOST_ARCH=znver5 and vector (#5827);
@@ -109,6 +110,7 @@ struct WfGateCfg
     bool require_qemu;
     const char* only;
     const char* except;
+    bool own_tmp; // no --tmp: the directory is this run's alone
     bool keep_tmp;
 };
 
@@ -317,6 +319,8 @@ static void wf_limit_report(pid_t pid, bool timed_out)
 // starts has a guard of its own.
 static int wf_guard_fd = -1;
 static pid_t wf_guard_pid = -1;
+// PATH_MAX bytes that the guard shares: this run's own temporary directory, which it removes then as well, or nothing.
+static char* wf_guard_directory;
 
 // Linux 6.9's: signals the process group that a pidfd's process leads or led. The pidfd stands for that process and not for its
 // number, which may be another group's once init has reaped the leader.
@@ -414,6 +418,10 @@ static void wf_guard_run(int socket)
     {
         (void)syscall(SYS_pidfd_send_signal, groups[i].fd, SIGKILL, NULL, BUSTER_WF_PIDFD_SIGNAL_GROUP);
     }
+    if (wf_guard_directory[0] != '\0')
+    {
+        wf_scratch_remove(wf_guard_directory);
+    }
 }
 
 // Whether this kernel signals a process group through a pidfd; says so if it doesn't. Signal 0 reaches no one, and this process
@@ -437,7 +445,9 @@ static bool wf_guard_supported(void)
 static bool wf_guard_start(void)
 {
     int ends[2];
-    bool ok = socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, ends) == 0;
+    void* const shared = mmap(NULL, PATH_MAX, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    wf_guard_directory = shared != MAP_FAILED ? (char*)shared : NULL;
+    bool ok = wf_guard_directory != NULL && socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, ends) == 0;
     if (ok)
     {
         const pid_t pid = fork();
@@ -3464,13 +3474,15 @@ static bool wf_pid_ended(int pid)
     return state == 'X' || state == 'Z';
 }
 
-// wf_gates --cancel-control DIR, which wf_gate_self_limit ends: a command whose child outlives it, and the wait for them.
+// wf_gates --cancel-control DIR, which wf_gate_self_limit ends: a command whose child outlives it, the wait for them, and a
+// temporary directory that isn't empty, DIR/own.
 static int wf_cancel_control(const char* dir)
 {
     // A shell starts a background job with SIGINT ignored.
     (void)signal(SIGINT, SIG_DFL);
     (void)signal(SIGTERM, SIG_DFL);
-    char* av[] = { "bash", "-c", "sleep 60 & echo $! > limit.pid; wait", NULL };
+    snprintf(wf_guard_directory, PATH_MAX, "%s/own", dir);
+    char* av[] = { "bash", "-c", "mkdir -p own/inner; : > own/inner/file; sleep 60 & echo $! > limit.pid; wait", NULL };
     return wf_run_proc(av, dir, NULL, "/dev/null", "/dev/null", NULL, 0u, 60u);
 }
 
@@ -3533,7 +3545,9 @@ static bool wf_gate_self_limit(const WfGateCfg* cfg)
             ok = false;
         }
     }
-    // A wf_gates that a signal ends while its command waits for such a child.
+    // A wf_gates that a signal ends while its command waits for such a child: its own temporary directory goes too.
+    char own[PATH_MAX];
+    snprintf(own, sizeof(own), "%.4000s/own", cfg->tmp_dir);
     static const int signals[] = { SIGINT, SIGTERM, SIGKILL };
     const struct timespec pause = { .tv_nsec = 10000000 };
     for (uint32_t i = 0u; i < sizeof(signals) / sizeof(signals[0]); i += 1u)
@@ -3547,16 +3561,21 @@ static bool wf_gate_self_limit(const WfGateCfg* cfg)
             child = wf_read_pid(path);
             (void)nanosleep(&pause, NULL);
         }
-        const bool started = child > 0 && !wf_pid_ended(child);
+        const bool started = child > 0 && !wf_pid_ended(child) && wf_path_exists(own);
         if (pid > 0)
         {
             (void)kill(pid, signals[i]);
         }
         bool timed_out = false;
         const int rc = wf_wait_proc_end(pid, NULL, &timed_out);
-        for (uint32_t t = 0u; t < 500u && !wf_pid_ended(child); t += 1u)
+        for (uint32_t t = 0u; t < 500u && (!wf_pid_ended(child) || wf_path_exists(own)); t += 1u)
         {
             (void)nanosleep(&pause, NULL);
+        }
+        if (wf_path_exists(own))
+        {
+            fprintf(stderr, "[self] FAIL: the temporary directory of a wf_gates ended by signal %d is still there\n", signals[i]);
+            ok = false;
         }
         if (rc != 128 + signals[i] || !started || !wf_pid_ended(child))
         {
@@ -6670,6 +6689,35 @@ static bool wf_inputs_present(WfGateCfg* cfg, bool rad_system)
     return result;
 }
 
+// A file older than this goes when a gate has failed: it is of a gate that passed, or a program that can be built again.
+static struct timespec wf_failed_since;
+
+static int wf_failed_remove_entry(const char* path, const struct stat* st, int kind, struct FTW* at)
+{
+    (void)at;
+    const char* const dot = strrchr(path, '.');
+    const bool older = st->st_ctim.tv_sec != wf_failed_since.tv_sec ? st->st_ctim.tv_sec < wf_failed_since.tv_sec : st->st_ctim.tv_nsec < wf_failed_since.tv_nsec;
+    if (kind == FTW_DP)
+    {
+        (void)rmdir(path); // which leaves one that isn't empty
+    }
+    else if (kind != FTW_DNR && older && (dot == NULL || strcmp(dot, ".log") != 0))
+    {
+        (void)unlink(path);
+    }
+    return 0;
+}
+
+// From here on the guard removes this run's own directory, however the run ends, until a failed gate leaves something there.
+static bool wf_guard_own(const WfGateCfg* cfg)
+{
+    if (cfg->own_tmp && !cfg->keep_tmp)
+    {
+        snprintf(wf_guard_directory, PATH_MAX, "%s", cfg->tmp_dir);
+    }
+    return true;
+}
+
 static int wf_gates_main(int argc, char** argv)
 {
     int result;
@@ -6695,6 +6743,7 @@ static int wf_gates_main(int argc, char** argv)
         snprintf(cfg.clang_bin, sizeof(cfg.clang_bin), "clang");
     }
     snprintf(cfg.tmp_dir, sizeof(cfg.tmp_dir), "/dev/shm/wf_gates_%d", (int)getpid());
+    cfg.own_tmp = true;
     const char* linker = "built";
     const char* arch = NULL;
     const char* host_flags = NULL;
@@ -6763,6 +6812,7 @@ static int wf_gates_main(int argc, char** argv)
         else if (strcmp(argv[i], "--tmp") == 0 && i + 1 < argc)
         {
             snprintf(cfg.tmp_dir, sizeof(cfg.tmp_dir), "%s", argv[++i]);
+            cfg.own_tmp = false;
         }
         else if (strcmp(argv[i], "--linker") == 0 && i + 1 < argc)
         {
@@ -6866,7 +6916,7 @@ static int wf_gates_main(int argc, char** argv)
         fprintf(stderr, "fatal: cannot create %s\n", cfg.tmp_dir);
         result = 1;
     }
-    else if (!wf_host_target(&cfg, arch, host_flags) || !wf_driver_flags(&cfg))
+    else if (!wf_guard_own(&cfg) || !wf_host_target(&cfg, arch, host_flags) || !wf_driver_flags(&cfg))
     {
         result = 1;
     }
@@ -6968,6 +7018,7 @@ static int wf_gates_main(int argc, char** argv)
                 }
             }
             const double tg0 = wf_now_sec();
+            (void)clock_gettime(CLOCK_REALTIME_COARSE, &wf_failed_since); // the clock of the files' times
             wf_gate_now = gates[g].name;
             printf("==> GATE [%s] at %.2fs ...\n", gates[g].name, tg0 - t_start);
             fflush(stdout);
@@ -7003,6 +7054,12 @@ static int wf_gates_main(int argc, char** argv)
             snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf '%s'", cfg.tmp_dir);
             char* av[] = { "bash", "-c", rm_cmd, NULL };
             (void)wf_run_proc(av, "/tmp", NULL, "/dev/null", "/dev/null", NULL, 0u, 30u);
+        }
+        else if (!cfg.keep_tmp && cfg.own_tmp)
+        {
+            wf_guard_directory[0] = '\0';
+            (void)nftw(cfg.tmp_dir, wf_failed_remove_entry, 16, FTW_DEPTH | FTW_PHYS);
+            printf("%s has the logs and the failed gate's files; --keep-tmp keeps the rest too\n", cfg.tmp_dir);
         }
         wf_build_print_times();
         printf("=== WAVEFRONT GATES: %s (total %.2fs) ===\n", all_ok ? "ALL PASS" : "FAILED", wf_now_sec() - t_start);

@@ -68,6 +68,7 @@
 #include <time.h>
 
 #include "wf_opt_objsem.c"
+#include "wf_scratch.h"
 
 #include "wf_equiv_term.c"
 #include "wf_equiv_x86.c"
@@ -2010,8 +2011,10 @@ int main(int argc, char** argv)
         }
         else
         {
+            const int watch = wf_scratch_watch(opt.dir);
             rc = layer ? eq_run_layer(&opt, &units[0]) : (self_test ? eq_self_test(&opt, units, unit_count) : eq_run_units(&opt, units, unit_count)) ? 0 : 1;
             eq_remove_directory(opt.dir);
+            wf_scratch_done(watch);
         }
     }
     free(units);

@@ -48,6 +48,7 @@
 #include <unistd.h>
 
 #include "wf_hot_functions.h"
+#include "wf_scratch.h"
 
 extern char** environ;
 
@@ -1759,6 +1760,48 @@ static int wfb_self_test_pair_arms(void)
     return (ok && refusal_ok) ? 0 : 1;
 }
 
+// Whether the temporary directory of a run that SIGKILL ends goes, with a file and a directory in it (wf_scratch.h), and that of
+// a run that has removed its own isn't touched after it.
+static bool wfb_self_test_scratch(const char* tmp)
+{
+    const struct timespec pause = { .tv_nsec = 10000000 };
+    bool ok = true;
+    for (uint32_t done = 0u; done < 2u; done += 1u)
+    {
+        char dir[4096];
+        char inner[4200];
+        snprintf(dir, sizeof(dir), "%s/wf_bench-self-test-XXXXXX", tmp);
+        const bool made = mkdtemp(dir) != NULL;
+        snprintf(inner, sizeof(inner), "%s/inner", dir);
+        const pid_t pid = made ? fork() : -1;
+        if (pid == 0)
+        {
+            const int watch = wf_scratch_watch(dir);
+            if (watch >= 0 && mkdir(inner, 0700) == 0)
+            {
+                if (done == 1u)
+                {
+                    wf_scratch_done(watch);
+                }
+                (void)raise(SIGKILL);
+            }
+            _exit(1);
+        }
+        int status = 0;
+        const bool killed = pid > 0 && waitpid(pid, &status, 0) == pid && WIFSIGNALED(status);
+        for (uint32_t i = 0u; i < (done == 1u ? 20u : 500u) && access(dir, F_OK) == 0; i += 1u)
+        {
+            (void)nanosleep(&pause, NULL);
+        }
+        ok = ok && killed && (access(inner, F_OK) == 0) == (done == 1u);
+        if (made)
+        {
+            wf_scratch_remove(dir);
+        }
+    }
+    return ok;
+}
+
 // --copies, three cases. (1) Two arms of two copies each, with the file bias of buster#5749's sqlite3.c record shaped:
 // main's copies read 1.000 and 1.027 ms after themselves, head's 0.995 and 1.010 ms, every run 3% slower after
 // another unit and round 0 2% slower again. The arms' means read head/main 0.9891 and main's copies spread 2.70%, while
@@ -1908,6 +1951,7 @@ static int wfb_self_test_copies(void)
         }
         files_ok = rmdir(dir) == 0 && files_ok;
     }
+    const bool scratch_ok = wfb_self_test_scratch(tmp != NULL && tmp[0] != '\0' ? tmp : "/tmp");
     char resolved[4096];
     const bool resolve_ok = wfb_resolve_command("sh", resolved, sizeof(resolved)) && strchr(resolved, '/') != NULL &&
                             wfb_resolve_command("/proc/self/exe", resolved, sizeof(resolved)) && strcmp(resolved, "/proc/self/exe") == 0;
@@ -1924,15 +1968,19 @@ static int wfb_self_test_copies(void)
     {
         fprintf(stderr, "FAIL self-test copies 3 (fresh files in %s): files %d, command lookup %d\n", dir, (int)files_ok, (int)resolve_ok);
     }
+    else if (!scratch_ok)
+    {
+        fprintf(stderr, "FAIL self-test copies 5: the temporary directory of a run that SIGKILL ended is still there\n");
+    }
     else if (!forward_ok)
     {
         fprintf(stderr, "FAIL self-test copies 4 (a copy of sh did not get all %u arguments)\n", BUSTER_WFB_SELF_TEST_ARGS);
     }
     else
     {
-        printf("wf_bench --self-test: --copies 4/4 PASS (two arms of two copies: head/main %.4f over the copies' means where one file each reads %.4f to %.4f, "
+        printf("wf_bench --self-test: --copies 5/5 PASS (two arms of two copies: head/main %.4f over the copies' means where one file each reads %.4f to %.4f, "
                "main's copies spread %.2f%%; raw lines keep bench-run.c's fields; fresh files are byte-identical with distinct inodes and removed; "
-               "a copy of sh got all %u arguments)\n",
+               "a copy of sh got all %u arguments; a killed run's temporary directory goes)\n",
                ratio, one_file_low, one_file_high, spread * 100.0, BUSTER_WFB_SELF_TEST_ARGS);
         result = 0;
     }
