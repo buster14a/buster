@@ -370,8 +370,7 @@ code. The driver says so only when asked:
 Vector code for loops written in SPMD C, and for ISPC programs, has [a contract](../spmd.md) and isn't built yet. It needs wide
 vectors and masks in registers, which have [a design](../wavefront-vectors.md). The first part of that is there:
 [values of 32 and 64 bytes, arithmetic on them, comparisons and masks](wavefront-wide.md).
-For plain C, [the loop design](../wavefront-loop-independence.md) explains when the compiler can prove the same
-independence, when it can test for overlap once, and when it must keep the original loop.
+For plain C, see [how to prove loop independence](../wavefront-loop-independence.md).
 
 A refused function leaves nothing in the object. Only the last step writes there, and a function that fails in it, at a
 full section say, has its constants, data, relocations and symbols taken back (`wf_opt_codegen_append`).

@@ -62,6 +62,22 @@ censuses find shapes. For example, change the output subscript of `t1_fir_f32_no
 `wf_opt_b1_test --t1-list` can still report `unit`. At 257 outputs, iterations 0 and 256 write the same float.
 The narrowing is harmless only with a range proof, here `outputs <= 256`.
 
+### Which pass owns a loop
+
+After inlining, run the optional [periodic-loop rewrite](https://github.com/buster14a/buster/pull/6473) first
+when `-fperiodic-loops` is enabled. It needs the original integer recurrence. A successful rewrite owns the
+whole region, including its probes, guards, short path, tail and the original header it reuses. A refusal
+leaves the loop available to Opt-6. With the option off, go straight to Opt-6.
+
+Build the Opt-6 worklist once from the selected CFG. Track source loops by origin through rewrites. Exclude
+owned regions and candidates that cross them. Never enqueue a generated loop, including Opt-6's own guarded
+fallback. After either rewrite, discard stale dominators, loop membership, induction and alias facts. Recompute
+what remaining candidates need on the current CFG. Retain an extent only if its defining object, value and
+offset still prove it on every incoming path. A reused row number proves nothing.
+
+With `--opt-verify`, check each selected graph before the next stage uses it. B2 consumes the final graph.
+Restore the inliner's original function before releasing temporary storage, including on failure.
+
 ## Counting and state
 
 Number iterations by `t` from zero. Require a pure invariant limit and `I(t) = start + t * step`, with a nonzero
@@ -205,6 +221,12 @@ no other exit and only the count and output live afterwards. Prove the count fit
 condition and value are pure. Evaluating a discarded value must be harmless, including traps, loads through the
 element and floating-point flags. A branchless loop that also writes rejected elements has different effects.
 
+**Only the primary forward read `in[i]` and append `out[k++]` get the scheduling exception below.** In both
+the disjoint and in-place cases, collect every additional read made by the predicate or value expression.
+Check each against all possible output writes using [the byte proof](#the-byte-proof), conservatively covering
+the maximum output range. If a pair cannot pass statically or with a guard, require a separate proof for its
+actual execution order or keep the loop plain. Purity alone says nothing about which value a read observes.
+
 Use S3's ordered `lane_claim` for the retained counts. For disjoint input and maximum output envelopes, stable
 compression gives each kept element its serial position. Store **exactly** the number kept. Zero kept must cause
 no output access, even if there is no writable space. Partial overlap takes the plain loop.
@@ -214,6 +236,21 @@ to a group starting at `i`, `k <= i`. Read all its `g` inputs before any conflic
 the exclusive end `k+r <= i+g` cannot reach the next group. Process groups in ascending order. This also proves
 the invariant for the next group. A later iteration can write an earlier one's input, so plain `_Foreach`
 independence would be false. Keep this case plain until K-Gang can guarantee that order.
+
+For a negative control, start `k` at zero and both unsigned arrays at `{1, 1, 1}`. Run this body for
+`i = 0, 1, 2` with distinct arrays and again with `in == out`.
+
+```c
+if (in[i] != 0)
+{
+    out[k++] = in[i] + (i == 0 ? 1u : out[i - 1]);
+}
+```
+
+Serial execution writes `{2, 3, 4}`. Reading all three values before storing gives `{2, 2, 2}`. The read of
+`out[i - 1]` needs the preceding store, even with separate input. Move the read into the predicate by testing
+`in[i] != 0 && (i == 0 || out[i - 1] == 1u)` and appending `in[i] + 1u`. The serial count is two, while
+testing all three before storing gives three. Refuse this compression plan in both variants.
 
 ### T3. First match
 
@@ -373,11 +410,12 @@ For unknown hit positions use the distribution of bytes actually examined. In th
 
 ## How to tell what ran
 
-Extend `--opt-report` with a stable row per loop, including skipped and nested loops. When reporting, enumerate
-loops even on a cheap refusal. Identify function, source site, header and chosen level. Show the plan, count
-or bound, remaining guards, required ISA, estimated costs and the first failed condition with the offending
-value or access pair. Distinguish an emitted guarded version from the path taken on one invocation. Here are
-abbreviated examples of the proposed rows.
+Extend `--opt-report` with a stable decision per source loop, including skipped and nested loops. Count a
+successful `wf_period:` report as that loop's decision. Give generated blocks no new source entries. When
+reporting, enumerate loops even on a cheap refusal. Identify function, source site, header and chosen level.
+Show the plan, count or bound, remaining guards, required ISA and estimated costs. For refusals, name the
+first failed condition and the offending value or access pair. Distinguish an emitted guarded version from
+the path taken on one invocation. Here are abbreviated examples of the proposed rows.
 
 ```text
 k_fill_u32       loop=0 taken   level=i store=forward proof=self-disjoint
@@ -407,7 +445,8 @@ whole backing buffer in both runs. A compiler that leaves every loop alone can p
    `0x1.000002p0f * 0x1.fffffcp-1f` gives −2⁻⁴⁶ fused and +0 separate. The [current harness][harness]
    allows either rounding per element in the float matrix product. For T2 exhaust short selection masks.
    Check stable order, count and untouched suffix, including in-place, none kept and an output ending at
-   a protected page.
+   a protected page. Repeat the [compaction example](#t2-compaction) at a profitable length, with the extra
+   read in the value and then in the predicate. Require a dependence refusal in both cases.
 4. Add S4 cases. For T3 vary every start offset, hits on both sides of block boundaries, sentinel, bounded
    miss, last readable byte and false hits outside the active interval. Protect the next page. Refuse a loop
    with a store before or after the first `break`. For T4 run all three sizes, output over table and shifted
@@ -418,6 +457,12 @@ whole backing buffer in both runs. A compiler that leaves every loop alone can p
    guard page. Require refusal for unknown or decayed extent and acceptance of the corresponding proven cases.
 6. Repeat for `x86-64`, `x86-64-v3`, `x86-64-v4` and `znver5`, plus individual missing features. Inspect
    generated instructions as well as the report. Run the normal wavefront gates.
+7. Check [pass ownership](#which-pass-owns-a-loop) when both passes are available. Compile the periodic
+   fixture's `relative` and the guarded map `k_add_i32` in one unit at `-O2 -march=znver5`. Test each pass
+   alone, both together and both off, with `--opt-verify` and `--opt-report`. With both on, expect one
+   periodic rewrite of `relative`, one guarded map for `k_add_i32` and no decisions for generated loops.
+   Compare results with both off at lengths that exercise the short path, a successful period skip and
+   both map guard outcomes. Reverse function order to catch leaked facts.
 
 On the locked 9700X use [`wf_bench --sweep`](commands/wavefront-timing.md) for compile time. Use controls and matching
 [code placements](wavefront-registers.md#timing-generated-code-on-zen-5). Compare medians over the same
