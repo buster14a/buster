@@ -138,6 +138,7 @@ struct WfB2SoaCtx
     uint64_t* call_bits;
     uint32_t* alloca_off;
     uint32_t* phi_rpo_blocks;
+    uint32_t* hw_bb; // the block of each write, with up to 64 homes, or NULL
     uint8_t* hw_live;
     uint32_t* hw_at;    // K-Match: for each live home write the operation that makes it, counted from its block's first
     uint32_t* tmp_at;   // and for each terminator's copy of a home its block and operation
@@ -1105,6 +1106,239 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_dce_homes_fixpoint(WfOptIrArena* arena,
     return ok;
 }
 
+// Puts the block of each home write at WRITE_BB, or the number behind the last block for a write that none of the reachable ones has. AT is empty and has room for
+// two more than there are writes. A block's writes stand together, but the blocks can have any order.
+static void wf_b2_soa_home_write_blocks(const WfOptFunc* fn, const WfOptB2FuncOut* out, uint32_t* restrict at, uint32_t* restrict write_bb)
+{
+    const uint32_t count = fn->home_write_count;
+    // Where a block's writes start its number is, plus 2, and behind them 1, unless others start there.
+    BUSTER_B2_NOVEC
+    for (uint32_t ri = 0u; ri < out->rpo_count; ri += 1u)
+    {
+        const uint32_t b = out->rpo_order[ri];
+        const uint32_t any = 0u - (fn->blocks[b].hw_count != 0u ? 1u : 0u);
+        const uint32_t from = (fn->blocks[b].hw_off & any) | ((count + 1u) & ~any);
+        const uint32_t behind = ((fn->blocks[b].hw_off + fn->blocks[b].hw_count) & any) | ((count + 1u) & ~any);
+        at[behind] = at[behind] > 1u ? at[behind] : 1u;
+        at[from] = b + 2u;
+    }
+    uint32_t here = 1u;
+    BUSTER_B2_NOVEC
+    for (uint32_t k = 0u; k < count; k += 1u)
+    {
+        here = at[k] != 0u ? at[k] : here;
+        write_bb[k] = here > 1u ? here - 2u : fn->block_count;
+    }
+}
+
+// The rows of up to 64 homes, a word for each block and an empty one behind the last: the homes that it reads, those that it writes, those that are alive into
+// it, and those that phis take from it, if any do. And for each block whether an edge goes back to it, and the set of blocks that have another turn.
+typedef struct WfB2SoaHomeRows WfB2SoaHomeRows;
+struct WfB2SoaHomeRows
+{
+    uint64_t* reads;
+    uint64_t* writes;
+    uint64_t* in;
+    uint64_t* taken;
+    uint64_t* todo;
+    uint8_t* heads;
+    uint32_t seen; // of the reads outside the block that makes their value, how many the rows have
+    bool some;     // whether the set may have one
+    bool found;    // whether a write turned out to be live
+};
+
+// Block B's turn, at PLACE in the order. Returns whether other homes are alive into it now. A function without LOOPS has no edge back. What a write that turns
+// out to be live takes to make may read homes in blocks that had their turn, those from place FROM on: they get another.
+static inline __attribute__((always_inline)) bool wf_b2_soa_dce_homes_block(const WfOptSoAFunc* sf, const WfOptFunc* fn, const WfOptB2FuncOut* out, WfB2SoaCtx* ctx, WfB2SoaXbbAcc* xacc,
+                                                                            uint32_t* restrict wl, WfB2SoaHomeRows* rows, uint32_t b, uint32_t place, uint32_t from, const bool loops)
+{
+    static const uint32_t none[1] = { 0u };
+    const uint32_t ni = sf->inst_count;
+    const uint32_t nval = sf->val_count;
+    const uint32_t* const restrict rpo_num = out->rpo_num;
+    const uint32_t* const succs = fn->succ_count != 0u ? fn->succs : none;
+    uint64_t* const restrict in = rows->in;
+    const WfOptBlock* const blk = &fn->blocks[b];
+    // How many successors a block has can't be foreseen, so the first two are always read.
+    const uint64_t one = 0u - (uint64_t)(blk->succ_count > 0u ? 1u : 0u);
+    const uint64_t two = 0u - (uint64_t)(blk->succ_count > 1u ? 1u : 0u);
+    const uint32_t s0 = succs[blk->succ_off & one];
+    const uint32_t s1 = succs[(blk->succ_off + 1u) & two];
+    uint64_t on = (in[s0] & one) | (in[s1] & two) | (rows->taken != NULL ? rows->taken[b] : 0u);
+    if (loops)
+    {
+        rows->heads[s0] |= (uint8_t)((rpo_num[s0] <= place ? 1u : 0u) & one);
+        rows->heads[s1] |= (uint8_t)((rpo_num[s1] <= place ? 1u : 0u) & two);
+    }
+    for (uint32_t s = 2u; BUSTER_UNLIKELY(s < blk->succ_count); s += 1u)
+    {
+        const uint32_t to = succs[blk->succ_off + s];
+        on |= in[to];
+        rows->heads[to] |= rpo_num[to] <= place ? 1u : 0u;
+    }
+    if ((on & rows->writes[b]) != 0u)
+    {
+        uint32_t top = 0u;
+        for (uint32_t k = blk->hw_off; k < blk->hw_off + blk->hw_count; k += 1u)
+        {
+            const WfOptHomeWrite hw = fn->home_writes[k];
+            if (ctx->hw_live[k] == 0u && (on >> hw.home & 1u) != 0u)
+            {
+                ctx->hw_live[k] = 1u;
+                rows->found = true;
+                wf_b2_soa_rec_wl(out->live_bits, wl, &top, ctx->use_cnt, ctx->inst_bb, xacc, b, hw.val, ni, nval);
+            }
+        }
+        if (top != 0u)
+        {
+            wf_b2_soa_dce_drain_wl(sf, fn, out->live_bits, ctx->use_cnt, ctx->inst_bb, rpo_num, xacc, wl, top);
+        }
+        for (; rows->seen < xacc->up_cnt; rows->seen += 1u)
+        {
+            const uint32_t v = (uint32_t)xacc->up_pairs[rows->seen];
+            if (v >= ni && v < nval)
+            {
+                const uint32_t at = (uint32_t)(xacc->up_pairs[rows->seen] >> 32);
+                const uint32_t its = rpo_num[at];
+                rows->reads[at] |= UINT64_C(1) << (v - ni);
+                if (at != b && its >= from)
+                {
+                    rows->todo[its >> 6] |= UINT64_C(1) << (its & 63u);
+                    rows->some = true;
+                }
+            }
+        }
+    }
+    const uint64_t homes = rows->reads[b] | (on & ~rows->writes[b]);
+    const bool changed = homes != in[b];
+    in[b] = homes;
+    return changed;
+}
+
+// Gives the predecessors of block B another turn, if they are at place FROM or behind it.
+static void wf_b2_soa_dce_homes_again(const WfOptFunc* fn, const WfOptB2FuncOut* out, WfB2SoaHomeRows* rows, uint32_t b, uint32_t from)
+{
+    for (uint32_t k = 0u; k < fn->blocks[b].pred_count; k += 1u)
+    {
+        const uint32_t its = out->rpo_num[fn->preds[fn->blocks[b].pred_off + k]];
+        if (its != UINT32_MAX && its >= from)
+        {
+            rows->todo[its >> 6] |= UINT64_C(1) << (its & 63u);
+            rows->some = true;
+        }
+    }
+}
+
+// Gives the blocks in the set their turns, the last one first, until nothing changes from place FROM on.
+static BUSTER_B2_OUTLINE void wf_b2_soa_dce_homes_settle(const WfOptSoAFunc* sf, const WfOptFunc* fn, const WfOptB2FuncOut* out, WfB2SoaCtx* ctx, WfB2SoaXbbAcc* xacc, uint32_t* restrict wl,
+                                                         WfB2SoaHomeRows* rows, uint32_t from)
+{
+    while (rows->some)
+    {
+        rows->some = false;
+        for (uint32_t word = (out->rpo_count + 63u) >> 6; word > from >> 6 && !rows->some;)
+        {
+            const uint64_t left = rows->todo[word - 1u];
+            if (left == 0u)
+            {
+                word -= 1u;
+            }
+            else
+            {
+                const uint32_t bit = 63u - (uint32_t)__builtin_clzll(left);
+                const uint32_t place = ((word - 1u) << 6) + bit;
+                rows->todo[word - 1u] = left ^ UINT64_C(1) << bit;
+                if (wf_b2_soa_dce_homes_block(sf, fn, out, ctx, xacc, wl, rows, out->rpo_order[place], place, from, true))
+                {
+                    wf_b2_soa_dce_homes_again(fn, out, rows, out->rpo_order[place], from);
+                }
+            }
+        }
+    }
+}
+
+// Goes through the blocks from the last one on. In front of a block all others still have their turn, so another one takes an edge back.
+static inline __attribute__((always_inline)) void wf_b2_soa_dce_homes_sweep(const WfOptSoAFunc* sf, const WfOptFunc* fn, const WfOptB2FuncOut* out, WfB2SoaCtx* ctx, WfB2SoaXbbAcc* xacc,
+                                                                            uint32_t* restrict wl, WfB2SoaHomeRows* rows, const bool loops)
+{
+    for (uint32_t place = out->rpo_count; place > 0u;)
+    {
+        place -= 1u;
+        const uint32_t b = out->rpo_order[place];
+        const bool changed = wf_b2_soa_dce_homes_block(sf, fn, out, ctx, xacc, wl, rows, b, place, place, loops);
+        if (loops && BUSTER_UNLIKELY(rows->some || (rows->heads[b] != 0u && changed)))
+        {
+            if (changed)
+            {
+                wf_b2_soa_dce_homes_again(fn, out, rows, b, place);
+            }
+            wf_b2_soa_dce_homes_settle(sf, fn, out, ctx, xacc, wl, rows, place);
+        }
+    }
+}
+
+// wf_b2_soa_dce_homes_fixpoint for a function with up to 64 homes. Hardly any has more.
+static BUSTER_B2_NOINLINE bool wf_b2_soa_dce_homes_le64(WfOptIrArena* arena, const WfOptSoAFunc* sf, const WfOptFunc* fn, const WfOptB2FuncOut* out, WfB2SoaCtx* ctx, WfB2SoaXbbAcc* xacc,
+                                                        uint32_t* restrict wl)
+{
+    const size_t saved = arena->used;
+    const uint32_t ni = sf->inst_count;
+    const uint32_t nb = fn->block_count;
+    const bool loops = (fn->flags & BUSTER_WF_IR_FN_ACYCLIC) == 0u;
+    const bool phis = wf_b2_soa_phis_take_homes(sf, fn, ctx);
+    const size_t row = (size_t)nb + 1u;
+    const uint32_t todo_words = (out->rpo_count + 63u) >> 6;
+    const size_t rows_end = row * (phis ? 4u : 3u) + todo_words;
+    uint64_t* const slab = (uint64_t*)wf_opt_ir_arena_zalloc(arena, rows_end * sizeof(uint64_t) + ((size_t)fn->home_write_count + 2u) * sizeof(uint32_t) + row, 64u);
+    if (slab != NULL)
+    {
+        uint32_t* const starts = (uint32_t*)(void*)(slab + rows_end);
+        WfB2SoaHomeRows rows = {
+            .reads = slab,
+            .writes = slab + row,
+            .in = slab + row * 2u,
+            .taken = phis ? slab + row * 3u : NULL,
+            .todo = slab + rows_end - todo_words,
+            .heads = (uint8_t*)(starts + fn->home_write_count + 2u),
+            .seen = xacc->up_cnt,
+        };
+        wf_b2_soa_home_write_blocks(fn, out, starts, ctx->hw_bb);
+        BUSTER_B2_NOVEC
+        for (uint32_t k = 0u; k < fn->home_write_count; k += 1u)
+        {
+            rows.writes[ctx->hw_bb[k]] |= UINT64_C(1) << fn->home_writes[k].home;
+        }
+        // What isn't a home's goes to the row behind the last block's, which nobody reads.
+        const uint32_t homes = sf->val_count - ni;
+        for (uint32_t u = 0u; u < xacc->up_cnt; u += 1u)
+        {
+            const uint32_t h = (uint32_t)xacc->up_pairs[u] - ni;
+            const uint32_t at = (uint32_t)(xacc->up_pairs[u] >> 32);
+            rows.reads[h < homes ? at : nb] |= UINT64_C(1) << (h & 63u);
+        }
+        bool again = true;
+        while (again)
+        {
+            if (BUSTER_UNLIKELY(phis))
+            {
+                wf_b2_soa_homes_behind(sf, fn, out, ctx, rows.taken, 1u);
+            }
+            rows.found = false;
+            if (loops)
+            {
+                wf_b2_soa_dce_homes_sweep(sf, fn, out, ctx, xacc, wl, &rows, true);
+            }
+            else
+            {
+                wf_b2_soa_dce_homes_sweep(sf, fn, out, ctx, xacc, wl, &rows, false);
+            }
+            again = phis && rows.found;
+        }
+    }
+    arena->used = saved;
+    return slab != NULL;
+}
+
 // Fused Reverse-RPO DCE + Flat 64b Branchless Cross-BB Capture (no ni in inner loop!).
 static BUSTER_B2_NOINLINE uint32_t wf_b2_soa_dce_multi(const WfOptSoAFunc* sf, const WfOptFunc* fn,
                                                        const WfOptB2FuncOut* out, WfB2SoaCtx* ctx, WfB2SoaXbbAcc* xacc,
@@ -1342,33 +1576,37 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_dataflow(WfOptIrArena* arena, cons
         const uint64_t* const restrict up_pairs = xacc->up_pairs;
         const uint32_t up_cnt = xacc->up_cnt;
         uint32_t nx = 0u;
+        // Whether a value has come before can't be foreseen. A home has no block, so it uses the row behind the last block's.
         BUSTER_B2_NOVEC
         for (uint32_t u = 0u; u < up_cnt; u += 1u)
         {
             const uint64_t pair = up_pairs[u];
             const uint32_t v = (uint32_t)pair;
             const uint32_t b = (uint32_t)(pair >> 32);
-            uint32_t xid = xbb_id[v];
-            if (xid == UINT32_MAX)
-            {
-                xid = nx;
-                xbb_id[v] = xid;
-                xbb_val[xid] = v;
-                nx += 1u;
-                if (__builtin_expect(xid < 64u, 1) && v < ni)
-                {
-                    b_kill[inst_bb[v]] |= (UINT64_C(1) << xid);
-                }
-            }
-            if (__builtin_expect(xid < 64u, 1))
-            {
-                b_gen[b] |= (UINT64_C(1) << xid);
-            }
+            const uint32_t known = xbb_id[v];
+            const uint32_t first = known == UINT32_MAX ? 1u : 0u;
+            const uint32_t xid = first != 0u ? nx : known;
+            const uint32_t made_in = inst_bb[v];
+            const uint64_t bit = (uint64_t)(xid < 64u ? 1u : 0u) << (xid & 63u);
+            xbb_id[v] = xid;
+            xbb_val[nx] = v;
+            nx += first;
+            b_kill[v < ni ? made_in : nb] |= bit & (0u - (uint64_t)first);
+            b_gen[b] |= bit;
         }
 
         if (__builtin_expect(nx <= 64u, 1))
         {
-            if (fn->home_count > 0u && ctx->hw_live != NULL)
+            if (ctx->hw_bb != NULL)
+            {
+                BUSTER_B2_NOVEC
+                for (uint32_t k = 0u; k < fn->home_write_count; k += 1u)
+                {
+                    const uint32_t xid = xbb_id[ni + fn->home_writes[k].home];
+                    b_kill[ctx->hw_bb[k]] |= (uint64_t)((xid < 64u ? 1u : 0u) & (ctx->hw_live[k] != 0u ? 1u : 0u)) << (xid & 63u);
+                }
+            }
+            else if (fn->home_count > 0u && ctx->hw_live != NULL)
             {
                 BUSTER_B2_NOVEC
                 for (uint32_t ri = 0u; ri < out->rpo_count; ri += 1u)
@@ -1391,9 +1629,9 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_dataflow(WfOptIrArena* arena, cons
             }
             const uint32_t* const restrict rpo_order = out->rpo_order;
             const uint32_t rpo_cnt = out->rpo_count;
-            const uint32_t* const restrict succs = fn->succs;
+            const uint32_t none[1] = { 0u };
+            const uint32_t* const succs = fn->succ_count != 0u ? fn->succs : none;
             const WfOptBlock* const restrict blocks = fn->blocks;
-            const bool has_succs = (fn->succ_count > 0u);
             uint64_t diff = 1u;
             while (diff != 0u)
             {
@@ -1405,20 +1643,14 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_dataflow(WfOptIrArena* arena, cons
                     const WfOptBlock* const blk = &blocks[b];
                     const uint32_t sc = blk->succ_count;
                     const uint32_t so = blk->succ_off;
-                    uint64_t bo = 0u;
-                    if (has_succs)
+                    // How many successors a block has can't be foreseen, so the first two are always read.
+                    const uint64_t one = 0u - (uint64_t)(sc > 0u ? 1u : 0u);
+                    const uint64_t two = 0u - (uint64_t)(sc > 1u ? 1u : 0u);
+                    uint64_t bo = (b_in[succs[so & one]] & one) | (b_in[succs[(so + 1u) & two]] & two);
+                    BUSTER_B2_NOVEC
+                    for (uint32_t s = 2u; BUSTER_UNLIKELY(s < sc); s += 1u)
                     {
-                        const uint32_t s0 = sc >= 1u ? succs[so] : nb;
-                        const uint32_t s1 = sc >= 2u ? succs[so + 1u] : nb;
-                        bo = b_in[s0] | b_in[s1];
-                        if (__builtin_expect(sc > 2u, 0))
-                        {
-                            BUSTER_B2_NOVEC
-                            for (uint32_t s = 2u; s < sc; s += 1u)
-                            {
-                                bo |= b_in[succs[so + s]];
-                            }
-                        }
+                        bo |= b_in[succs[so + s]];
                     }
                     const uint64_t ni_m = b_gen[b] | (bo & ~b_kill[b]);
                     diff |= (ni_m ^ b_in[b]);
@@ -1478,7 +1710,8 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_dce(WfOptB2Work* work, const WfOpt
     const size_t sz_hwl = nh > 0u ? wf_b2_soa_align64((size_t)fn->home_write_count + 1u) : 0u;
     const size_t sz_hwa = nh > 0u ? wf_b2_soa_align64(((size_t)fn->home_write_count + 2u * (size_t)(nval - ni - nh)) * sizeof(uint32_t)) : 0u;
     const size_t n_pw = use_multi_bits ? 8u : 4u;
-    const size_t total_slab = sz_live + sz_nb4 * 4u + sz_ibb + sz_use + sz_pw * n_pw + sz_hwl + sz_hwa;
+    const size_t sz_hwb = nh > 0u && nh <= 64u ? wf_b2_soa_align64((size_t)fn->home_write_count * sizeof(uint32_t)) : 0u;
+    const size_t total_slab = sz_live + sz_nb4 * 4u + sz_ibb + sz_use + sz_pw * n_pw + sz_hwl + sz_hwa + sz_hwb;
     uint8_t* const slab = (uint8_t*)wf_b2_soa_alloc(&work->arena, total_slab);
 
     if (slab != NULL)
@@ -1525,6 +1758,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_dce(WfOptB2Work* work, const WfOpt
             ctx->hw_live = slab + off;
             memset(ctx->hw_live, 0, sz_hwl);
             ctx->hw_at = (uint32_t*)(slab + off + sz_hwl);
+            ctx->hw_bb = nh <= 64u ? (uint32_t*)(slab + off + sz_hwl + sz_hwa) : NULL;
             ctx->tmp_at = ctx->hw_at + fn->home_write_count;
         }
         memset(out->loop_depth, 0, (size_t)nb_nz * sizeof(uint32_t));
@@ -1728,7 +1962,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_dce(WfOptB2Work* work, const WfOpt
                 bool homes_ok = true;
                 if (nh > 0u)
                 {
-                    homes_ok = wf_b2_soa_dce_homes_fixpoint(&work->arena, sf, fn, out, ctx, &xacc, wl);
+                    homes_ok = nh <= 64u ? wf_b2_soa_dce_homes_le64(&work->arena, sf, fn, out, ctx, &xacc, wl) : wf_b2_soa_dce_homes_fixpoint(&work->arena, sf, fn, out, ctx, &xacc, wl);
                     out->live_inst_count = wf_b2_soa_count_live_insts(out->live_bits, ni);
                 }
 
