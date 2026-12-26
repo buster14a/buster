@@ -4324,14 +4324,14 @@ static void foreign_driver_test_build_id(ForeignTestTally* tally, const char* di
             files->objects[FOREIGN_DRIVER_TEST_START],
         };
         char* unknown[] = {
-            (char*)"--build-id=fast",
+            (char*)"--build-id=fnv",
             files->objects[FOREIGN_DRIVER_TEST_START],
         };
         const String8 baseline = foreign_driver_test_invoke(tally, directory, "build_id_bare", "-o", plain, BUSTER_ARRAY_LENGTH(plain), true, 42, arena);
         const String8 linked = foreign_driver_test_invoke(tally, directory, "build_id_unknown", "-o", unknown, BUSTER_ARRAY_LENGTH(unknown), true, 42, arena);
         foreign_test_expect(tally, foreign_driver_test_same(baseline, linked), "an unrecognized style keeps the bare --build-id output", 0);
         char* warn_fail[] = {
-            (char*)"--build-id=fast",
+            (char*)"--build-id=fnv",
             (char*)"-e",
             (char*)"nosuch_entry",
             files->objects[FOREIGN_DRIVER_TEST_START],
@@ -9427,6 +9427,118 @@ static void foreign_driver_test_suite_links(ForeignTestTally* tally, const char*
     }
 }
 
+// The options that the links of mold's benchmark suite have (#6365): those that change nothing here give the same bytes as
+// the line without them, the last of -E and --no-export-dynamic counts, and what isn't supported is refused.
+static void foreign_driver_test_suite_options(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter, char* start_object, char* object)
+{
+    char* plain[] = { (char*)"-pie", (char*)"-dynamic-linker", interpreter.pointer, start_object, object, (char*)"--build-id" };
+    char* given[] = {
+        (char*)"-pie", (char*)"-dynamic-linker", interpreter.pointer, start_object, object, (char*)"--build-id=fast", (char*)"--fatal-warnings",
+        (char*)"-z", (char*)"combreloc", (char*)"--no-call-graph-profile-sort", (char*)"-no-call-graph-profile-sort", (char*)"--call-graph-profile-sort=none",
+        (char*)"-EL", (char*)"-mllvm", (char*)"-import-instr-limit=5", (char*)"-mllvm=-x", (char*)"--mllvm=-x", (char*)"-E", (char*)"-no-export-dynamic",
+    };
+    const String8 without = foreign_driver_test_invoke(tally, directory, "suite_plain", "-o", plain, BUSTER_ARRAY_LENGTH(plain), true, 42, arena);
+    const String8 with = foreign_driver_test_invoke(tally, directory, "suite_options", "-o", given, BUSTER_ARRAY_LENGTH(given), true, 42, arena);
+    foreign_test_expect(tally, foreign_driver_test_same(without, with), "the suite's options that change nothing leave the output as it is", 0);
+    static const char* const orders[2][2] = { { "-E", "--no-export-dynamic" }, { "--no-export-dynamic", "--export-dynamic" } };
+    for (uint32_t o = 0; o < 2; o += 1)
+    {
+        char* arguments[] = { (char*)"-pie", (char*)"-dynamic-linker", interpreter.pointer, start_object, object, (char*)orders[o][0], (char*)orders[o][1] };
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, "suite_exports", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        foreign_test_expect(tally, foreign_driver_test_dynamic_exported(bytes, "main") == (o == 1), "the last of -E and --no-export-dynamic counts", orders[o][1]);
+    }
+    static const char* const refused[][2] = { { "-z", "nocombreloc" }, { "-EB", "--build-id" }, { "--build-id", "-mllvm" } };
+    for (uint32_t r = 0; r < BUSTER_ARRAY_LENGTH(refused); r += 1)
+    {
+        char* arguments[] = { (char*)"-pie", start_object, object, (char*)refused[r][0], (char*)refused[r][1] };
+        foreign_driver_test_diagnostic(tally, directory, "suite_refused", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+    }
+}
+
+// The search for a library's DT_NEEDED below --sysroot (#6365): in the default directories, ld.so.conf's and those of a file
+// that it includes, -rpath's and the library's own run path's, all below the sysroot, but in -rpath-link's as written.
+// Without the needed library the reference to it is undefined, and the link fails.
+static void foreign_driver_test_sysroot_needed(ForeignTestTally* tally, const char* directory, Arena* arena)
+{
+    static const char* const texts[] = {
+        "int fdriver_sr_b(void) { return 40; }\n",
+        "int fdriver_sr_b(void);\nint fdriver_sr_a(void) { return fdriver_sr_b() + 2; }\n",
+        "int fdriver_sr_a(void);\nvoid _start(void) { fdriver_sr_a(); }\n",
+    };
+    static const char* const flags[] = { "-O2", "-fPIC" };
+    static const struct
+    {
+        const char* place;
+        const char* option;
+        bool run_path;
+        bool found;
+    } cases[] = {
+        { "usr/lib/x86_64-linux-gnu", 0, false, true },
+        { "lib64", 0, false, true },
+        { "opt/conf", 0, false, true },
+        { "opt/included", 0, false, true },
+        { "opt/other", 0, false, false },
+        { "opt/run", 0, true, true },
+        { "opt/run", 0, false, false },
+        { "opt/other", "-rpath=/opt/other", false, true },
+        { "opt/other", "-rpath-link=/opt/other", false, false },
+    };
+    char root[BUSTER_FOREIGN_TEST_PATH_BYTES];
+    char path[BUSTER_FOREIGN_TEST_PATH_BYTES + 64];
+    ForeignTestPath objects[3];
+    snprintf(root, sizeof(root), "%s/fdriver_sysroot", directory);
+    bool ready = mkdir(root, 0755) == 0;
+    static const char* const folders[] = { "usr", "usr/lib", "usr/lib/x86_64-linux-gnu", "lib64", "etc", "etc/conf.d", "opt", "opt/conf", "opt/included", "opt/other", "opt/run" };
+    for (uint32_t f = 0; ready && f < BUSTER_ARRAY_LENGTH(folders); f += 1)
+    {
+        snprintf(path, sizeof(path), "%s/%s", root, folders[f]);
+        ready = mkdir(path, 0755) == 0;
+    }
+    static const char conf[] = "include /etc/conf.d/*.conf\n/opt/conf\n";
+    static const char included[] = "# one more\n/opt/included\n";
+    snprintf(path, sizeof(path), "%s/etc/ld.so.conf", root);
+    ready = ready && foreign_test_write(path, conf, sizeof(conf) - 1);
+    snprintf(path, sizeof(path), "%s/etc/conf.d/one.conf", root);
+    ready = ready && foreign_test_write(path, included, sizeof(included) - 1);
+    for (uint32_t i = 0; ready && i < BUSTER_ARRAY_LENGTH(texts); i += 1)
+    {
+        ForeignTestPath source;
+        snprintf(source, sizeof(source), "%s/fdriver_sr_%u.c", directory, i);
+        snprintf(objects[i], sizeof(objects[i]), "%s/fdriver_sr_%u.o", directory, i);
+        ready = foreign_driver_test_compile_c(tally, "compile the sysroot's fixtures", source, objects[i], texts[i], flags, BUSTER_ARRAY_LENGTH(flags));
+    }
+    ForeignTestPath needed;
+    ForeignTestPath libraries[2];
+    snprintf(needed, sizeof(needed), "%s/libfdriver_sr_b.so", directory);
+    char* needed_inputs[] = { (char*)"-soname", (char*)"libfdriver_sr_b.so", objects[0] };
+    ready = ready && foreign_driver_test_link_shared(tally, directory, "sysroot_b", needed, needed_inputs, BUSTER_ARRAY_LENGTH(needed_inputs));
+    for (uint32_t l = 0; ready && l < 2; l += 1)
+    {
+        snprintf(libraries[l], sizeof(libraries[l]), "%s/libfdriver_sr_a%u.so", directory, l);
+        char* inputs[] = { objects[1], needed, (char*)(l == 1 ? "-rpath=/opt/run" : "--as-needed") };
+        ready = foreign_driver_test_link_shared(tally, directory, "sysroot_a", libraries[l], inputs, BUSTER_ARRAY_LENGTH(inputs));
+    }
+    const String8 bytes = foreign_test_read(arena, needed);
+    char sysroot[BUSTER_FOREIGN_TEST_PATH_BYTES + 16];
+    snprintf(sysroot, sizeof(sysroot), "--sysroot=%s/", root);
+    for (uint32_t c = 0; ready && c < BUSTER_ARRAY_LENGTH(cases); c += 1)
+    {
+        ForeignTestPath program;
+        ForeignTestPath errors;
+        snprintf(path, sizeof(path), "%s/%s/libfdriver_sr_b.so", root, cases[c].place);
+        snprintf(program, sizeof(program), "%s/fdriver_sr_program", directory);
+        snprintf(errors, sizeof(errors), "%s/fdriver_sr_program.err", directory);
+        char* arguments[] = {
+            (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-pie", (char*)"-dynamic-linker", (char*)"/lib64/ld-linux-x86-64.so.2", sysroot, objects[2],
+            libraries[cases[c].run_path ? 1 : 0], (char*)"-o", program, (char*)(cases[c].option != 0 ? cases[c].option : "--build-id"), 0,
+        };
+        const bool placed = bytes.pointer != 0 && foreign_test_write(path, bytes.pointer, bytes.length);
+        const bool linked = test_run(arguments, "/dev/null", errors) == 0;
+        foreign_test_expect(tally, placed && linked == cases[c].found, cases[c].found ? "a needed library is found below the sysroot" : "a needed library isn't found elsewhere", cases[c].place);
+        unlink(path);
+    }
+}
+
 // Covers issues #5553, #5554, #5555, #5581 and #5579 against ordinary compiled fixtures.
 static void foreign_driver_test_regressions_cases(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter, char* start_object)
 {
@@ -10872,6 +10984,15 @@ static void foreign_driver_test_regressions(ForeignTestTally* tally, const char*
         foreign_driver_test_default_version(tally, directory, arena, interpreter, start_object);
         foreign_driver_test_data_start(tally, directory, arena, interpreter);
         foreign_driver_test_suite_links(tally, directory, arena, interpreter, start_object);
+        ForeignTestPath source;
+        ForeignTestPath object;
+        snprintf(source, sizeof(source), "%s/fdriver_suite_main.c", directory);
+        snprintf(object, sizeof(object), "%s/fdriver_suite_main.o", directory);
+        if (foreign_driver_test_compile_c(tally, "compile the suite options' program", source, object, "int main(void) { return 42; }\n", 0, 0))
+        {
+            foreign_driver_test_suite_options(tally, directory, arena, interpreter, start_object, object);
+        }
+        foreign_driver_test_sysroot_needed(tally, directory, arena);
     }
     foreign_driver_test_script_bounds(tally, directory, arena);
     arena_pop_to(arena, saved);
