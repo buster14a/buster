@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Prints every value of empty_asm.c (#5856); the values suite builds this with clang.
+#include "empty_asm.h"
 #include <signal.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -27,7 +28,6 @@ extern void ea_bits(EaBits*, long*);
 extern int ea_idioms(int, char*, int*);
 extern int ea_register_variables(int);
 extern int ea_atomic(int);
-extern volatile int ea_page_int;
 extern void ea_volatile(int);
 
 static volatile sig_atomic_t faults;
@@ -37,7 +37,7 @@ static void on_fault(int sig)
 {
     (void)sig;
     faults += 1;
-    if (faults > 1 || mprotect((void*)&ea_page_int, 3 * 4096, PROT_READ | PROT_WRITE) != 0)
+    if (faults > 1 || mprotect(&ea_pages, sizeof(ea_pages), PROT_READ | PROT_WRITE) != 0)
     {
         _exit(3);
     }
@@ -91,18 +91,18 @@ int main(void)
     for (int which = 0; which < 7; which += 1)
     {
         faults = 0;
-        if (mprotect((void*)&ea_page_int, 3 * 4096, PROT_NONE) != 0)
+        if (mprotect(&ea_pages, sizeof(ea_pages), PROT_NONE) != 0)
         {
             return 2;
         }
         ea_volatile(which);
         printf(" %d", (int)faults);
     }
-    if (mprotect((void*)&ea_page_int, 3 * 4096, PROT_READ | PROT_WRITE) != 0)
+    if (mprotect(&ea_pages, sizeof(ea_pages), PROT_READ | PROT_WRITE) != 0)
     {
         return 2;
     }
-    printf(" %d\n", ea_page_int);
+    printf(" %d\n", ea_pages.i);
     printf("register %d atomic %d\n", ea_register_variables(4), ea_atomic(6));
     return 0;
 }
