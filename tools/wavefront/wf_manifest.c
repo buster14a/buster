@@ -1122,13 +1122,13 @@ BUSTER_WF_COLD static bool wf_manifest_run(WfEngine* eng, WfCli* cli, WfManifest
                 {
                     wf_elf_map_abort_cold(eng, true);
                 }
-                wf_cli_remove_output(job->object);
+                wf_cli_remove_output(cli, job->object);
                 if (want_dep)
                 {
                     char dep_buf[BUSTER_WF_CLI_PATH_MAX + 32u];
                     wf_cli_dep_path_ex(cli, job->object, job->dep_path_len != 0u ? job->dep_path : NULL,
                                        dep_buf, (uint32_t)sizeof(dep_buf));
-                    wf_cli_unlink_regular(dep_buf);
+                    wf_cli_unlink_regular(cli, dep_buf);
                 }
                 job->status = BUSTER_WF_MANIFEST_STATUS_FAILED;
                 job->diagnostic = diagnostic;

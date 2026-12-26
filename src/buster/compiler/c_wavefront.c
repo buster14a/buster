@@ -1517,6 +1517,11 @@ static void wf_engine_destroy(WfEngine* eng)
             }
         }
     }
+    if (eng->in_ids != NULL)
+    {
+        (void)munmap(eng->in_ids, ((size_t)eng->in_file_count + 7u) / 8u * sizeof(__m512i));
+        eng->in_ids = NULL;
+    }
     if (eng->src_arena_raw != NULL)
     {
         (void)munmap(eng->src_arena_raw, eng->src_arena_map_sz);
@@ -2606,6 +2611,7 @@ static void wf_init_src_frame_0(WfEngine* eng, const char* path, uint64_t sz)
     f0->virt_file_len = plen;
     f0->if_depth_base = 0u;
     f0->hdr_idx = -1;
+    eng->in_file = path;
 }
 
 BUSTER_WF_COLD
@@ -3048,10 +3054,45 @@ static bool wf_read_source_into_slab(WfEngine* eng, const char* path)
     return result;
 }
 
+// Whether an output that is about to be written over the file ST describes would replace a file to compile. LINK says that the
+// output's own name is a symbolic link.
+//
+// To ask who each input is takes a stat for every one of them, which a batch of small files notices. What is known already
+// rules nearly all out. The unit's own source has the size that was read. The source of another unit has a second name, or a
+// name like an output's, or the output's name is a link to it. One is missed: another unit's input that is a symbolic link to
+// this output.
+BUSTER_WF_COLD
+static bool wf_out_is_input_cold(WfEngine* eng, const struct stat* st, bool link)
+{
+    bool result = false;
+    if (S_ISREG(st->st_mode))
+    {
+        const char* const own = eng->in_file;
+        const bool may_be_own = own != NULL && ((uint64_t)st->st_size == eng->src_len || wf_path_is_special_input(own));
+        const bool may_be_other = eng->in_file_count > 1u && (link || st->st_nlink > 1u || eng->in_like_output);
+        result = (may_be_own && wf_is_file_cold(own, st)) || (may_be_other && wf_is_input_cold(eng, st));
+    }
+    return result;
+}
+
+// Opens the file that an output is written over, or makes it, with FLAGS besides those for that. A symbolic link is followed,
+// and *LINK says that the name was one.
+BUSTER_WF_COLD
+static int wf_open_over_cold(int dir_fd, const char* name, int flags, int mode, bool* link)
+{
+    long raw = wf_sys_openat_raw(dir_fd, name, O_WRONLY | O_CREAT | O_NOFOLLOW | flags, mode);
+    *link = raw == -ELOOP;
+    if (raw == -ELOOP)
+    {
+        raw = wf_sys_openat_raw(dir_fd, name, O_WRONLY | O_CREAT | flags, mode);
+    }
+    return raw >= 0 ? (int)raw : -1;
+}
+
 // #5247 Part 2: open .o output via cached out_dir_fd and O_CREAT|O_EXCL fast path, switching to direct O_CREAT
 // after two consecutive EEXIST hits in a directory so overwrite builds pay no wasted EEXIST probes.
 BUSTER_WF_COLD
-static int wf_open_elf_out_cold(WfEngine* eng, const char* out_path, bool* out_is_fresh)
+static int wf_open_elf_out_cold(WfEngine* eng, const char* out_path, bool* out_is_fresh, bool* out_is_link)
 {
     int dir_fd = AT_FDCWD;
     const char* rel_name = out_path;
@@ -3108,6 +3149,7 @@ static int wf_open_elf_out_cold(WfEngine* eng, const char* out_path, bool* out_i
     const bool skip_excl = (eexist_cnt != NULL && *eexist_cnt >= 2u);
     int fd = -1;
     bool is_fresh = false;
+    *out_is_link = false;
     if (!skip_excl)
     {
         const long raw = wf_sys_openat_raw(dir_fd, rel_name, O_WRONLY | O_CREAT | O_EXCL, 0644);
@@ -3126,12 +3168,12 @@ static int wf_open_elf_out_cold(WfEngine* eng, const char* out_path, bool* out_i
             {
                 *eexist_cnt += 1u;
             }
-            fd = openat(dir_fd, rel_name, O_WRONLY | O_CREAT, 0644);
+            fd = wf_open_over_cold(dir_fd, rel_name, 0, 0644, out_is_link);
         }
     }
     else
     {
-        fd = openat(dir_fd, rel_name, O_WRONLY | O_CREAT, 0644);
+        fd = wf_open_over_cold(dir_fd, rel_name, 0, 0644, out_is_link);
     }
     *out_is_fresh = is_fresh;
     return fd;
@@ -3224,24 +3266,30 @@ static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
     if (!done && out_path != NULL)
     {
         bool is_fresh = false;
-        const int fd = is_stdout ? STDOUT_FILENO : wf_open_elf_out_cold(eng, out_path, &is_fresh);
+        bool is_link = false;
+        const int fd = is_stdout ? STDOUT_FILENO : wf_open_elf_out_cold(eng, out_path, &is_fresh, &is_link);
         if (fd >= 0)
         {
             // Fresh O_EXCL files start at size 0 (zero fstat, zero ftruncate). Existing files are written over in
             // place and cut only if longer: ftruncate to a regular file's own size still walks its pages (#4961).
             bool cut = false;
+            ok = true;
             if (!is_stdout && !is_fresh)
             {
                 struct stat before;
                 const bool sized = fstat(fd, &before) == 0;
                 cut = !sized || (S_ISREG(before.st_mode) && (uint64_t)before.st_size > eng->elf_out_size);
+                if (sized && wf_out_is_input_cold(eng, &before, is_link))
+                {
+                    eng->fail_reason = "the output file is an input file";
+                    ok = false;
+                }
             }
             uint32_t sent = 0u;
-            ok = true;
             const bool mapped = eng->elf_map != NULL;
             const bool direct_rodata = wf_elf_section_direct(eng, mapped, eng->rodata_used);
             const bool direct_tdata = wf_elf_section_direct(eng, mapped, eng->tdata_used);
-            if (eng->elf_data_off != 0u || direct_rodata || direct_tdata)
+            if (ok && (eng->elf_data_off != 0u || direct_rodata || direct_tdata))
             {
                 // Up to three section slabs replace spans of elf_out; each can add a prefix and the slab, plus the
                 // final suffix: 2 * 3 + 1 spans. Large sections stay in their slabs until the writev (#5238).

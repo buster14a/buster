@@ -208,6 +208,49 @@ static const uint8_t wf_enc_flags[64] __attribute__((aligned(64))) = {
     [WF_MOP_IMUL_RI] = WF_EF_IMM8_ALU | WF_EF_IMUL_RI,
 };
 
+// Whether PATH leads to the file that ST describes.
+BUSTER_WF_COLD
+static bool wf_is_file_cold(const char* path, const struct stat* st)
+{
+    struct stat other;
+    return stat(path, &other) == 0 && other.st_dev == st->st_dev && other.st_ino == st->st_ino;
+}
+
+static inline uint64_t wf_file_id(const struct stat* st)
+{
+    return (uint64_t)st->st_ino ^ ((uint64_t)st->st_dev << 32);
+}
+
+// Whether the file that ST describes is one of those the driver was given to compile, by whatever name. The first call asks
+// for the identity of each, so that an output doesn't have to; without memory for those, every call asks.
+BUSTER_WF_COLD
+static bool wf_is_input_cold(WfEngine* eng, const struct stat* st)
+{
+    const uint32_t count = eng->in_file_count;
+    if (eng->in_ids == NULL && count > 1u)
+    {
+        void* const map = mmap(NULL, ((size_t)count + 7u) / 8u * sizeof(__m512i), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        eng->in_ids = map != MAP_FAILED ? (uint64_t*)map : NULL;
+        for (uint32_t i = 0u; i < count && eng->in_ids != NULL; i += 1u)
+        {
+            struct stat input;
+            eng->in_ids[i] = stat(eng->in_files[i], &input) == 0 ? wf_file_id(&input) : 0u;
+        }
+    }
+    const __m512i id = _mm512_set1_epi64((long long)wf_file_id(st));
+    bool found = false;
+    for (uint32_t i = 0u; i < count && !found; i += 8u)
+    {
+        uint32_t same = eng->in_ids != NULL ? (uint32_t)_mm512_cmpeq_epi64_mask(_mm512_loadu_si512((const void*)(eng->in_ids + i)), id) : 0xFFu;
+        for (; same != 0u && !found; same &= same - 1u)
+        {
+            const uint32_t at = i + (uint32_t)__builtin_ctz(same);
+            found = at < count && wf_is_file_cold(eng->in_files[at], st);
+        }
+    }
+    return found;
+}
+
 // Direct ftruncate + mmap(MAP_SHARED) ELF output helpers (#5105).
 // Uses a 64 MiB PROT_NONE reservation with MAP_FIXED|MAP_SHARED|MAP_POPULATE on existing tmpfs
 // files (batched filemap_map_pages, zero anonymous ELF THP, zero write() copy) and chunked
@@ -371,7 +414,7 @@ static bool wf_elf_map_begin_cold(
         {
             struct stat st;
             struct statfs sfs;
-            const bool reg_ok = created_fresh || (fstat(fd, &st) == 0 && S_ISREG(st.st_mode));
+            const bool reg_ok = created_fresh || (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && !wf_is_input_cold(eng, &st));
             if (reg_ok && fstatfs(fd, &sfs) == 0 && (uint64_t)sfs.f_type == BUSTER_WF_TMPFS_MAGIC)
             {
                 const uint32_t map_cap = eng->elf_out_cap;

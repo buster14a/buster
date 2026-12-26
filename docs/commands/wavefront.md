@@ -112,10 +112,13 @@ inputs) are errors, not truncation. `-fpie`/`-fPIE`/`-fno-pic` are ignored becau
 `lld` or `buster-ld` ([addresses from outside](wavefront-codegen.md#addresses-from-outside-the-unit-6106)); `-fpic`/`-fPIC`
 are rejected, since `PC32` data references and local-exec TLS cannot go into a shared object.
 
-An output or a `-MF` file that is the input itself is refused before anything is written (`wf_cli_is_input`), also as
-another path, a symbolic link or a hard link: the compile would write its object over the source, and a failed one
-would delete it. `/dev/null` may be both. An output that is called `*.o` or `*.d` is only compared by its spelling, since
-asking whether it is another link to the source would cost every compile two system calls.
+**No output takes an input's place.** An object or depfile that is there already, under the name the command line gives or a
+default one, is compared with the inputs by device and inode before it is written over, mapped or, after a failed unit,
+deleted. So another path, a symbolic link and a hard link count too. The unit fails with `the output file is an input file`
+or `the depfile is an input file`, and the source stays; `/dev/null` may be both. The writers know the old file's size and
+link count anyway, and `wf_out_is_input_cold` asks for an input's identity only where those or the names leave it open. In a
+run over several files that misses one case, an input that is a symbolic link to another unit's output: to find it takes a
+`stat` for each input.
 
 **Include search** is gcc's: `#include "..."` searches the including file's directory, then the `-iquote`
 directories; both forms then search every `-I` directory, every `-isystem` directory, the system directories and

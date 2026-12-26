@@ -61,13 +61,6 @@ static const char* wf_opt_default_object(const char* in_file, char buf[1024])
     return buf;
 }
 
-// Whether PATH is the file that RECORD describes, by whatever name.
-BUSTER_WF_COLD static bool wf_opt_record_is(const struct stat* record, const char* path)
-{
-    struct stat st;
-    return stat(path, &st) == 0 && st.st_dev == record->st_dev && st.st_ino == record->st_ino;
-}
-
 // The input, object or depfile of the command line that is the file RECORD describes too, or NULL. DEP has room for a depfile's
 // name.
 BUSTER_WF_COLD static const char* wf_opt_record_collision(const WfCli* cli, const struct stat* record, char dep[BUSTER_WF_CLI_PATH_MAX + 32u])
@@ -76,7 +69,7 @@ BUSTER_WF_COLD static const char* wf_opt_record_collision(const WfCli* cli, cons
     const char* found = NULL;
     for (uint32_t i = 0u; i < cli->include_count && found == NULL; i += 1u)
     {
-        found = wf_opt_record_is(record, cli->includes[i]) ? cli->includes[i] : NULL;
+        found = wf_is_file_cold(cli->includes[i], record) ? cli->includes[i] : NULL;
     }
     for (uint32_t i = 0u; i < cli->in_count && found == NULL; i += 1u)
     {
@@ -86,7 +79,7 @@ BUSTER_WF_COLD static const char* wf_opt_record_collision(const WfCli* cli, cons
         {
             wf_cli_dep_path(cli, out, dep, BUSTER_WF_CLI_PATH_MAX + 32u);
         }
-        found = wf_opt_record_is(record, cli->in_files[i]) ? cli->in_files[i] : wf_opt_record_is(record, out) ? out : dep[0] != '\0' && wf_opt_record_is(record, dep) ? dep : NULL;
+        found = wf_is_file_cold(cli->in_files[i], record) ? cli->in_files[i] : wf_is_file_cold(out, record) ? out : dep[0] != '\0' && wf_is_file_cold(dep, record) ? dep : NULL;
     }
     return found;
 }

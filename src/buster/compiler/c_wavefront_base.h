@@ -3740,6 +3740,13 @@ struct WfEngine
     // tail so no hot field moves.
     uint32_t const_waiting;
     _Alignas(16) uint8_t const_stack[BUSTER_WF_CONST_POOL * BUSTER_WF_CONST_BYTES];
+    // The files that the driver was given to compile, which no output may replace (wf_out_is_input_cold), and the one that is
+    // being compiled. At the tail so no hot field moves.
+    char* const* in_files;
+    const char* in_file;
+    uint64_t* in_ids; // wf_file_id of each, made when an output first has a reason to look
+    uint32_t in_file_count;
+    bool in_like_output; // one of them has a name like an output's, or is no ordinary path
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
