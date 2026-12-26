@@ -146,6 +146,17 @@ Never post public transcripts, credentials, signed URLs or invented model
 names; attribute every contributing session after a handoff. Templates and full
 rules: [GitHub attribution](docs/commands/agent-sessions.md#github-attribution-templates).
 
+## Writing for maintainers
+
+Write issues, PR descriptions, reviews, replies and commit messages in clear,
+natural, precise English. Lead with the change, problem or decision; explain
+the mechanism and its consequences. Use concrete evidence, not stock praise,
+generic summaries or repeated checklists. Distinguish measured, reproduced,
+reported and proposed results. Reviews lead with an explicit **REVIEW CLEAR**,
+**REVIEW BLOCKED** or **REVIEW INCOMPLETE** verdict and exact head SHA; source
+clearance is not CI or merge clearance. See [writing for maintainers](docs/commands/agent-sessions.md#writing-for-maintainers)
+for the issue, PR, review and commit conventions.
+
 ## Issue ownership
 
 Raw measurement evidence lives in
