@@ -154,6 +154,9 @@ Part of [the wavefront guide](wavefront.md).
   one, and passes a NaN operand on with its sign, the first of two. The `self` gate compares `buster-wf-opt`'s objects
   at `-O0` and `-O2` too. Finite results, zeros and infinities are controls. NaNs with a payload and signaling ones
   aren't covered: no initializer that the engine folds makes one. Code that runs keeps the instruction's NaN.
+  For run-time comparisons, `wf_opt_b1_test --op-families` checks `predicate_values` (#6075). B1 can reuse
+  an adjacent comparison when code tests its widened bit against zero or one. Reversing a floating condition
+  also reverses its answer for unordered operands. The test includes a NaN and a shared comparison.
 - `complex_fold.c` ([#6274](https://github.com/buster14a/buster/issues/6274)): folded complex `+ - * /` in `float`, `double` and
   `long double`, bit for bit with clang: rounding at each step, divisors whose squares leave the type's range, infinities and
   zeros. `buster-wf-opt`'s objects too.
