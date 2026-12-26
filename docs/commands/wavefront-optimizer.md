@@ -76,9 +76,11 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
     once, if nothing reads the old value after that and no call follows. The other writes become a batch of `HOME_MOV`s in
     front of the terminator, which K-RA turns into moves as it does an edge's. A terminator that reads a home of which its
     block changes the value gets a copy of the old one.
-  - **A call counts only where a value is alive** (`wf_b2_soa_ra_exact_hazards`). K-RA gives a value one interval from its
-    first to its last place, and a variable's has stretches in between in which nobody needs it. [A design with measured
-    prototypes](../wavefront-registers.md) says what better rules would save (#5620).
+  - **A call counts only where a value is alive.** When more than five intervals span calls, K-RA prices a full spill and
+    a caller-saved register for each value. The five preserved registers go to those with the highest cost for the cheaper
+    alternative. A caller-saved value gets one store per block that needs it, then reloads on demand or before a live exit.
+    Arguments and folded reads can use the slot directly. The checker run compares these costs with the emitted saves and
+    reloads. Functions that can return twice keep the old rule. See [the design](../wavefront-registers.md) (#6460).
   - **Back to SSA.** `wf_opt_homes_to_ssa` makes phis of homes again, which the loop passes T1 and T3 read.
   - **Binary dumps** (`wf_opt_b1_test --dump-bin`) have the format's version in them. `wf_opt_load_bin` reads version 4, the
     first in which `syscall` has the number that was `call.helper`'s, and refuses any other by its number. A stored structure that
