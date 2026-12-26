@@ -7,7 +7,7 @@ requirements. [Command index](README.md).
 ## Foreign corpus test
 
 `./build/compiler test-foreign-corpus [--sqlite DIR] [--lua DIR] [--self DIR] [--llvm DIR]
-[--compilers LIST] [--linkers LIST] [--directory PATH] [--keep]` is #86's
+[--compilers LIST] [--linkers LIST] [--directory PATH] [--keep] [--suite DIR [LINK...]]` is #86's
 differential test of `link-foreign`, and #394's. Each program of its corpus is
 compiled by each compiler of `--compilers` (gcc and clang) at -O2, their
 default PIEs, then linked from one command line by `link-foreign` (this
@@ -31,7 +31,8 @@ The three outputs must:
   as a note of its own;
 - agree on the dynamic section (`DT_NEEDED` in order, `DT_SONAME`, the PIE
   flag, `DT_INIT`, `DT_FINI` and the arrays' sizes), on `.dynsym`'s names at
-  their versions, and on the dynamic relocations by symbol and class (a GOT
+  their versions, with an export's version default or hidden and an import's
+  library, and on the dynamic relocations by symbol and class (a GOT
   slot, `GLOB_DAT` or `JUMP_SLOT`; `COPY`; `R_X86_64_64`; `TPOFF64`;
   `DTPMOD64`; `DTPOFF64`; `IRELATIVE`, in `.rela.iplt` too, where a static
   executable of `link-foreign`'s has them as GNU ld does, each by its
@@ -76,10 +77,45 @@ binds one locally; both keep the symbols of `libc.a`'s
 definition whose copies in the inputs differ in size (a header instantiation
 compiled differently in different members) is kept from another input than
 another linker keeps it from, and a member extracted for a vague-linkage name
-another loaded member also defines — by mold in one archive's index order, by
-`link-foreign` in another's — brings definitions the other linkers leave out;
-both are counted as documented. Any other
+another loaded member also defines brings definitions the other linkers leave
+out, which is counted as documented only where `link-foreign`'s and lld's
+`--trace` say that one side alone loaded a file that defines the name. Of a
+COMDAT group that several loaded files have, each linker may keep another's copy,
+and one copy may refer by name to what another refers to by section: a GOT slot
+that one side has alone is documented for such a name. Any other
 row one side has alone fails the test, and the first 12 are printed.
+
+**The contents** of each output, the other linkers' too, are checked for a part
+of its relocated fields (`foreign_corpus_contents_test.c`): in the sections that
+a strong global function or object outside COMDAT groups names, once in the
+output, each field must reach its symbol, directly, through a stub, by the
+dynamic relocation there or through the symbol's GOT slot, and the other bytes
+must be the input's. Thread-local fields, those to sections whose place isn't
+sure (merged strings and constants) and those to names without one definition are
+skipped. The report counts all of them.
+
+**Faults are planted** into copies of `link-foreign`'s outputs, and each has to
+be seen, and it alone: swapped versions, a default version made hidden, imports
+from another library, a symbol of a name that no file defines, a longer data
+symbol, a relative relocation left out, a slot for another import, and a wrong
+value in the first checked field of each kind.
+
+**`--suite DIR [LINK...]`** takes mold's benchmark suite
+([#6363](https://github.com/buster14a/buster/issues/6363)) or a folder like it in place of the corpus: each
+folder in `DIR` with a response file `rsp`, or each one named, is linked there by
+the `buster-ld` beside the test, on 1, 3 and all lanes with the same bytes, and by
+each reference linker, then compared and checked as above. Outputs may have any
+size and lie on a disk: a `--directory` in memory is refused. They are deleted
+after their link, but with `--keep`. The corpus runs a suite of one link of its own.
+
+- lld's output is compared symbol by symbol. Every other linker's gets the contents check alone,
+  since their garbage collection keeps other sections.
+- A link with `-s` is made once more without it, and has to have the same code.
+- `--wrap` in the response file is heeded. lld also redirects an object's references
+  to its own definitions, unlike GNU ld, mold and `buster-ld`.
+- With `--gc-sections`, up to one symbol and one relative relocation in 10,000 may be
+  on one side alone. Each linker keeps its own copy of a COMDAT group, and what only
+  that copy reaches. A dropped section that is still needed shows in the contents.
 
 The corpus is two original programs, always: C, of three translation units
 and an archive (two members that load, one that doesn't), with threads,
