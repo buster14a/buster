@@ -118,7 +118,8 @@ deleted. So another path, a symbolic link and a hard link count too. The unit fa
 or `the depfile is an input file`, and the source stays; `/dev/null` may be both. The writers know the old file's size and
 link count anyway, and `wf_out_is_input_cold` asks for an input's identity only where those or the names leave it open. In a
 run over several files that misses one case, an input that is a symbolic link to another unit's output: to find it takes a
-`stat` for each input.
+`stat` for each input, 3% of musl's and c-testsuite's batches
+([measured](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/jolt-comparison-2026-12-26/outputs-6532)).
 
 **Include search** is gcc's: `#include "..."` searches the including file's directory, then the `-iquote`
 directories; both forms then search every `-I` directory, every `-isystem` directory, the system directories and

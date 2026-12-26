@@ -3057,10 +3057,10 @@ static bool wf_read_source_into_slab(WfEngine* eng, const char* path)
 // Whether an output that is about to be written over the file ST describes would replace a file to compile. LINK says that the
 // output's own name is a symbolic link.
 //
-// To ask who each input is takes a stat for every one of them, which a batch of small files notices. What is known already
-// rules nearly all out. The unit's own source has the size that was read. The source of another unit has a second name, or a
-// name like an output's, or the output's name is a link to it. One is missed: another unit's input that is a symbolic link to
-// this output.
+// To ask who each input is takes a stat for every one of them, 3% of musl's and c-testsuite's batches on the 9700X. What is
+// known already rules nearly all out. The unit's own source has the size that was read. The source of another unit has a
+// second name, or a name like an output's, or the output's name is a link to it. One is missed: another unit's input that is
+// a symbolic link to this output.
 BUSTER_WF_COLD
 static bool wf_out_is_input_cold(WfEngine* eng, const struct stat* st, bool link)
 {
