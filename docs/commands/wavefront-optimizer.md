@@ -97,6 +97,11 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
   that has a cycle with two entries goes through the dominators instead (`wf_b2_loops_by_dominators`): B1 flags most of them, and in
   the others the sweep finds a block in front of its loop's header. `--verify` compares the two on every function, and
   `--self-test` on every graph of up to four blocks and 60,000 random ones (`tools/wavefront/wf_opt_b2_graphs.c`).
+  On a successful loop sweep, K-LiveDCE needs two passes for SSA live-ins (#5692). The backward pass starts
+  with empty SSA bits. In layout order each block then inherits the incoming bits of its enclosing header,
+  outer loops first. Phi results stay separate. Mutable homes keep their DCE fixed point, which seeds the
+  headers before the backward pass. Irreducible functions and phis that read homes directly keep the general
+  fixed point. Acyclic functions still need only the backward pass.
   Each group of K-Match's operations is checked against the IR row it names: opcode, condition, width, address, symbol,
   immediate, branch and jump targets, ABI argument registers and operands. Each of K-RA's is checked against the selected
   operation its certificate

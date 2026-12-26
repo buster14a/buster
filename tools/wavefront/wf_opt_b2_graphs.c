@@ -95,7 +95,7 @@ static bool b2g_agree(WfOptIrArena* scratch, const WfOptFunc* fn)
         memcpy(theirs, ours, nb * 2u * sizeof(uint32_t));
         memset(ours + nb * 2u, 0xAA, nb * 2u * sizeof(uint32_t));
         memset(theirs + nb * 2u, 0xAA, nb * 2u * sizeof(uint32_t));
-        ok = wf_b2_compute_exact_loop_depth(scratch, fn, ours, ours + nb, count, ours + nb * 2u, ours + nb * 3u) &&
+        ok = wf_b2_compute_exact_loop_depth(scratch, fn, ours, ours + nb, count, ours + nb * 2u, ours + nb * 3u, NULL) &&
              wf_b2_loops_by_dominators(scratch, fn, theirs, theirs + nb, count, theirs + nb * 2u, theirs + nb * 3u) &&
              memcmp(ours, theirs, count * sizeof(uint32_t)) == 0 && memcmp(ours + nb, theirs + nb, nb * 2u * sizeof(uint32_t)) == 0 &&
              memcmp(ours + nb * 3u, theirs + nb * 3u, count * sizeof(uint32_t)) == 0;
@@ -367,7 +367,7 @@ static bool b2g_try_case(WfOptIrArena* scratch, const B2GraphCase* c, B2GraphTal
         }
     }
     bool ok = b2g_try(scratch, &edges, tally) && b2g_make(scratch, &g, &edges) && b2g_check(scratch, &g, &loops, &entries) &&
-              wf_b2_compute_rpo(scratch, &g.fn, order, place, &live) && wf_b2_compute_exact_loop_depth(scratch, &g.fn, order, place, live, depths, layout);
+              wf_b2_compute_rpo(scratch, &g.fn, order, place, &live) && wf_b2_compute_exact_loop_depth(scratch, &g.fn, order, place, live, depths, layout, NULL);
     const char way = (g.fn.flags & BUSTER_WF_IR_FN_HAS_IRREDUCIBLE) != 0u ? 'f' : entries ? 's' : 'r';
     ok = ok && way == c->way && live == strlen(c->order) && edges.blocks == strlen(c->depths);
     for (uint32_t k = 0u; k < edges.blocks && ok; k += 1u)
@@ -509,7 +509,7 @@ static bool b2g_try_nest(WfOptIrArena* scratch, uint32_t nest, uint32_t left, ui
     uint32_t* const place = ok ? slab + blocks : NULL;
     uint32_t* const depths = ok ? slab + blocks * 2u : NULL;
     ok = ok && fn.succ_count == edges && wf_opt_analyze_cfg_fastpath(scratch, &fn) && (fn.flags & (BUSTER_WF_IR_FN_ACYCLIC | BUSTER_WF_IR_FN_HAS_IRREDUCIBLE)) == 0u && b2g_agree(scratch, &fn) &&
-         wf_b2_compute_rpo(scratch, &fn, slab, place, &live) && live == blocks && wf_b2_compute_exact_loop_depth(scratch, &fn, slab, place, live, depths, slab + blocks * 3u) &&
+         wf_b2_compute_rpo(scratch, &fn, slab, place, &live) && live == blocks && wf_b2_compute_exact_loop_depth(scratch, &fn, slab, place, live, depths, slab + blocks * 3u, NULL) &&
          memcmp(depths, depth, (size_t)blocks * sizeof(uint32_t)) == 0;
     for (uint32_t b = 0u; b < blocks && ok; b += 1u)
     {
@@ -530,6 +530,98 @@ static bool b2g_try_nest(WfOptIrArena* scratch, uint32_t nest, uint32_t left, ui
     return ok;
 }
 
+// The outer header 1 reads values from the entry and two homes. Block 2 starts a loop with 3, uses a
+// definition from 1, and overwrites both homes. Block 4 goes back to 1. Adding 1 -> 3 gives the inner cycle
+// two entries, which B1 misses. Both graphs have the same live sets, even across the 512-bit boundary (#5692).
+static bool b2g_live_strips(WfOptIrArena* scratch, bool second_entry, uint32_t width)
+{
+    const size_t saved = scratch->used;
+    B2GraphEdges edges = {
+        .blocks = 6u,
+        .count = { 1u, 2u, 2u, 1u, 1u, 0u },
+        .to = { { 1u }, { 2u, 5u, 3u }, { 3u, 4u }, { 2u }, { 1u } },
+    };
+    edges.count[1] += (uint8_t)second_entry;
+    B2Graph g;
+    uint32_t order[6];
+    uint32_t place[6];
+    uint32_t depths[6];
+    uint32_t layout[6];
+    uint32_t defs[514] = { 0 };
+    uint32_t uses[514] = { 0 };
+    uint8_t hw_live[4] = { 0 };
+    WfOptHomeWrite writes[] = {
+        { 0u, 0u },
+        { 1u, 0u },
+        { 0u, 0u },
+        { 1u, 0u },
+    };
+    uint64_t live[9] = { 1u }; // row 0, the source of each write, is already live
+    WfOptB2FuncOut out = {
+        .live_bits = live,
+        .rpo_order = order,
+        .rpo_num = place,
+        .layout = layout,
+    };
+    WfB2SoaCtx ctx = {
+        .inst_bb = defs,
+        .use_cnt = uses,
+        .hw_live = hw_live,
+    };
+    bool ok = b2g_make(scratch, &g, &edges) && (g.fn.flags & BUSTER_WF_IR_FN_HAS_IRREDUCIBLE) == 0u &&
+              wf_b2_compute_rpo(scratch, &g.fn, order, place, &out.rpo_count) && out.rpo_count == 6u &&
+              wf_b2_compute_exact_loop_depth(scratch, &g.fn, order, place, out.rpo_count, depths, layout, &ctx.loops) &&
+              (ctx.loops.from == NULL) == second_entry;
+    if (ok)
+    {
+        g.fn.inst_count = 512u;
+        g.fn.home_count = 2u;
+        g.fn.home_writes = writes;
+        g.fn.home_write_count = 4u;
+        g.blocks[0].hw_count = 2u;
+        g.blocks[2].hw_off = 2u;
+        g.blocks[2].hw_count = 2u;
+        defs[511] = 1u;
+        WfOptSoAFunc sf = {
+            .base_fn = &g.fn,
+            .inst_count = 512u,
+            .home_count = 2u,
+            .val_count = 514u,
+        };
+        uint64_t pairs[518];
+        WfB2SoaXbbAcc xacc = { .up_pairs = pairs };
+        wf_b2_soa_add_xbb(&xacc, 1u, 512u);
+        for (uint32_t v = 0u; v < width - 3u; v += 1u)
+        {
+            wf_b2_soa_add_xbb(&xacc, 1u, v);
+        }
+        wf_b2_soa_add_xbb(&xacc, 1u, 513u);
+        wf_b2_soa_add_xbb(&xacc, 2u, 511u);
+        uint32_t wl[512];
+        ok = wf_b2_soa_dce_homes_fixpoint(scratch, &sf, &g.fn, &out, &ctx, &xacc, wl) &&
+             (ctx.home_in == NULL) == second_entry &&
+             wf_b2_soa_live_dataflow(scratch, &g.fn, &ctx, &out, &xacc, 512u, 514u, 576u, false) &&
+             out.live_in_xbb_count == width && out.live_in_stride_u64 == (width == 64u ? 1u : 16u);
+    }
+    for (uint32_t b = 0u; b < 6u && ok; b += 1u)
+    {
+        const uint64_t* const row = out.live_in_bits + b * out.live_in_stride_u64;
+        for (uint32_t x = 0u; x < width && ok; x += 1u)
+        {
+            const uint32_t v = out.live_in_xbb_val[x];
+            const bool expected = v >= 512u ? b == 1u || b == 4u : v == 511u ? b == 2u || b == 3u : b >= 1u && b <= 4u;
+            ok = ((row[x >> 6] >> (x & 63u)) & 1u) == (uint64_t)expected;
+        }
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [live strips]: width %u, nested cycle with %u entries\n", width, 1u + (uint32_t)second_entry);
+    }
+    scratch->used = saved;
+    return ok;
+}
+
+
 static bool b2_run_graphs(bool quiet)
 {
     static const uint32_t nests[] = { 1u, 2u, 3u, 7u, 25u, 26u, 64u, 65u, 200u, 1000u };
@@ -538,7 +630,9 @@ static bool b2_run_graphs(bool quiet)
     memset(&scratch, 0, sizeof(scratch));
     memset(&tally, 0, sizeof(tally));
     uint64_t tried = 0u;
-    bool ok = wf_opt_ir_arena_init(&scratch, UINT64_C(1) << 20);
+    bool ok = wf_opt_ir_arena_init(&scratch, UINT64_C(1) << 20) &&
+              b2g_live_strips(&scratch, false, 64u) && b2g_live_strips(&scratch, true, 64u) &&
+              b2g_live_strips(&scratch, false, 514u) && b2g_live_strips(&scratch, true, 514u);
     for (uint32_t c = 0u; c < sizeof(b2g_cases) / sizeof(b2g_cases[0]) && ok; c += 1u)
     {
         ok = b2g_try_case(&scratch, &b2g_cases[c], &tally);
