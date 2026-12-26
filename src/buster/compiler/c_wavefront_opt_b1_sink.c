@@ -533,6 +533,7 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
     int32_t picks[64];
     const uint32_t cap = (uint32_t)(sizeof(picks) / sizeof(picks[0]));
     uint32_t typed = 0u; // the type of an argument that isn't evaluated
+    uint32_t last = 0u;  // where the last argument that is evaluated starts
     int64_t imm = 0;
     uint32_t n = 0u;
     uint32_t n_stored = 0u;
@@ -567,6 +568,7 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
         }
         else
         {
+            last = p + 1u;
             const WfB1Val v = wf_sink_eval_expr_val(sink, p + 1u, 0u, &p);
             if (n < 4u)
             {
@@ -579,6 +581,10 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
     }
     sink->live_depth -= 1u;
     sink->live_head = saved_head;
+    if (which >= WF_BUILTIN_ADD_OVERFLOW && which <= WF_BUILTIN_MUL_OVERFLOW && n == 3u && wf_b1_ok(fc))
+    {
+        wf_overflow_check_object_at_cold(eng, last, p);
+    }
     const uint32_t behind = wf_b1d_skip_balanced(kinds, *p_io, limit, WF_TOK_LPAREN, WF_TOK_RPAREN);
     fc->unread = fc->unread || (n == 0u ? p + 2u : p + 1u) != behind;
     *p_io = behind;

@@ -17211,11 +17211,12 @@ static WfType wf_builtin_call_type_cold(WfEngine* eng, const WfBuiltinSig* sig, 
     return result;
 }
 
-// Checks argument K of a builtin's call, which nothing evaluates, as the emitters check one that they convert: it has type TY, and
+// Checks argument K of a builtin's call, which nothing evaluates, as the emitters check one that they convert: it has the TYPE, and
 // the call's first one FIRST.
 BUSTER_WF_PRESERVE_TAIL_COLD
-static void wf_builtin_check_arg_cold(WfEngine* eng, const WfBuiltinSig* sig, uint32_t k, uint32_t ty, uint32_t first)
+static void wf_builtin_check_arg_cold(WfEngine* eng, const WfBuiltinSig* sig, uint32_t k, WfType type, uint32_t first)
 {
+    const uint32_t ty = type.word;
     const uint8_t param = sig->params[k < 4u ? k : 3u];
     if (wf_builtin_type_is_vector(param))
     {
@@ -17240,6 +17241,10 @@ static void wf_builtin_check_arg_cold(WfEngine* eng, const WfBuiltinSig* sig, ui
         const uint32_t own = wf_ty_strip_bitfield(ty);
         const uint32_t to = k == 2u && (ty & BUSTER_WF_TY_PTR_MASK) != 0u ? wf_ty_strip_bitfield(wf_ty_deref_ext(eng, ty)) : plain;
         (void)wf_overflow_invalid_cold(eng, k < 2u && !wf_ty_is_i128(own) ? own : plain, plain, k == 2u ? ty : BUSTER_WF_TY_PTR_MASK, wf_ty_is_i128(to) ? plain : to);
+        if (k == 2u)
+        {
+            wf_overflow_check_object_cold(eng, type);
+        }
     }
     else if (sig->result == WF_BT_COMPLEX && k != 0u && ty != first && wf_checks_on(eng))
     {
@@ -18419,7 +18424,7 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                 WfTypeFrame* const call = &fstk[top];
                 x = wf_expr_value(wf_expr_convert(eng, x).type);
                 call->lhs = call->arg == 0u ? x : call->lhs;
-                wf_builtin_check_arg_cold(eng, call->sig, call->arg, x.type.word, call->lhs.type.word);
+                wf_builtin_check_arg_cold(eng, call->sig, call->arg, x.type, call->lhs.type.word);
                 call->arg += 1u;
                 if (call->sig->params[call->arg < 4u ? call->arg : 3u] == WF_BT_CONSTANT)
                 {

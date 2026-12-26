@@ -5786,7 +5786,8 @@ static WfB1Val wf_b1_emit_overflow(WfB1FnCtx* fc, uint8_t tok, WfB1Val a, WfB1Va
     {
         const uint32_t size = wf_type_byte_size(fc->eng, to);
         const uint32_t from = wf_type_byte_size(fc->eng, aty) > wf_type_byte_size(fc->eng, bty) ? wf_type_byte_size(fc->eng, aty) : wf_type_byte_size(fc->eng, bty);
-        const uint32_t at = wf_b1_materialize_rval(fc, pointer);
+        // The object by way of `*`, so that the store has its qualifiers. The pointer is read here, before the operands.
+        const WfB1Val object = wf_b1_emit_unary(fc, WF_TOK_STAR, pointer);
         const bool same = size == 8u && tok != WF_TOK_STAR && wf_type_byte_size(fc->eng, aty) == 8u && wf_type_byte_size(fc->eng, bty) == 8u &&
                           ((aty ^ to) & BUSTER_WF_TY_UNSIGNED) == 0u && ((bty ^ to) & BUSTER_WF_TY_UNSIGNED) == 0u;
         const uint32_t wide = same ? to : from <= 4u ? wf_ty_scalar(3u, false) : wf_ty_i128(false);
@@ -5827,7 +5828,7 @@ static WfB1Val wf_b1_emit_overflow(WfB1FnCtx* fc, uint8_t tok, WfB1Val a, WfB1Va
         {
             res = wf_b1_emit_binop(fc, WF_TOK_NE, wf_b1_make_rval(wf_b1_materialize_as(fc, wf_b1_make_rval(cut, to, 0u), wide), wide, 0u), exact);
         }
-        (void)wf_b1_emit_checked(fc, WF_IR_OP_STORE, WF_IR_TY_VOID, 0u, at, cut, BUSTER_WF_IR_VAL_NONE, 0u, 0u, wf_ir_meta_pack(size, 0u));
+        (void)wf_b1_store_to_lval(fc, object, wf_b1_make_rval(cut, to, 0u));
         res = wf_b1_make_rval(wf_b1_materialize_as(fc, res, wf_ty_bool()), wf_ty_bool(), 0u);
     }
     return res;

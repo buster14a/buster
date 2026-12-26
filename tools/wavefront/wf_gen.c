@@ -235,7 +235,7 @@ struct GenVar
     uint8_t type;
     bool assigned;
     bool local;
-    bool plain; // its address is a pointer to its type, without a qualifier
+    bool plain; // its address is an aligned pointer to its type, perhaps a volatile one
     __int128 i;
     long double f;
 };
@@ -1301,7 +1301,7 @@ static GenValue gen_variable(Gen* g, GenVar** out)
     snprintf(name, sizeof(name), "v%u_%u", g->id, n);
     snprintf(var->name, sizeof(var->name), "%s", name);
     var->local = storage == 0u || storage == 6u || storage == 10u;
-    var->plain = storage != 5u && storage != 6u && storage != 7u && storage != 10u && storage != 11u;
+    var->plain = storage != 5u && storage != 7u && storage != 10u && storage != 11u;
 #define BUSTER_GEN_GLOBAL(...) gen_put(g, g->globals, &g->globals_length, __VA_ARGS__)
 #define BUSTER_GEN_LOCAL(...) gen_put(g, g->locals, &g->locals_length, __VA_ARGS__)
     switch (storage)

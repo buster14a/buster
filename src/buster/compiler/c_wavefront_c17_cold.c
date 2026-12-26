@@ -7543,6 +7543,33 @@ static bool wf_overflow_invalid_cold(WfEngine* eng, uint32_t a, uint32_t b, uint
     return invalid;
 }
 
+// Refuses an overflow builtin's third argument of type POINTER where it points to a const or an _Atomic object, as clang and gcc do.
+BUSTER_WF_PRESERVE_COLD
+static void wf_overflow_check_object_cold(WfEngine* eng, WfType pointer)
+{
+    const bool points = (pointer.word & BUSTER_WF_TY_PTR_MASK) != 0u;
+    const WfType object = points ? wf_type_target(eng, pointer) : pointer;
+    if (points && wf_checks_on(eng) && (wf_ty_is_atomic(object.word) || (wf_type_own_quals(eng, object.code) & BUSTER_WF_TYPE_CONST) != 0u))
+    {
+        wf_fail_cold(eng, "an overflow builtin's third argument points to a const or _Atomic object");
+    }
+}
+
+// The same for the argument [s, e), which the caller evaluates. One with a brace isn't read a second time.
+BUSTER_WF_PRESERVE_COLD
+static void wf_overflow_check_object_at_cold(WfEngine* eng, uint32_t s, uint32_t e)
+{
+    bool brace = false;
+    for (uint32_t p = s; p < e; p += 1u)
+    {
+        brace = brace || eng->tile->kind[p] == WF_TOK_LBRACE;
+    }
+    if (!brace && !eng->failed)
+    {
+        wf_overflow_check_object_cold(eng, wf_infer_value_type_cold(eng, s, e));
+    }
+}
+
 // __builtin_add_overflow and its like, with the arguments [as, ae): the exact result, which 128 bits hold, is stored as the third one's
 // type, and rax is whether that changed it. A product of two unsigned 64-bit numbers can look negative there, but never as if it
 // were extended from 64 bits.
@@ -7567,6 +7594,7 @@ static void wf_emit_overflow_cold(WfEngine* eng, uint8_t op, const uint32_t* as,
     const uint32_t to = (pty & BUSTER_WF_TY_PTR_MASK) != 0u ? wf_ty_strip_bitfield(wf_ty_deref_ext(eng, pty)) : 0u;
     if (!eng->failed && !wf_overflow_invalid_cold(eng, tys[0], tys[1], pty, to))
     {
+        wf_overflow_check_object_at_cold(eng, as[2], ae[2]);
         wf_emit_load_lval(eng, pointer, WF_REG_RAX);
         eng->fn_next_slot -= 8;
         const int32_t pslot = eng->fn_next_slot;

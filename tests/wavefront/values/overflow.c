@@ -133,6 +133,23 @@ int overflow_once(struct bits* s, int* array)
     return r + 4 * i + 100 * overflow_calls;
 }
 
+// Each store to a volatile object stays: overflow_main.c counts them in a page that it protects.
+int overflow_volatile(int a, volatile int* p)
+{
+    __builtin_add_overflow(a, 1, p);
+    __builtin_add_overflow(a, 1, p);
+    return __builtin_mul_overflow(a, 1000000, p);
+}
+
+int overflow_volatile_local(int a)
+{
+    volatile short s = 0;
+    const int first = __builtin_sub_overflow(a, 40000, &s);
+    const int kept = s;
+    const int second = __builtin_sub_overflow(a, 1, &s);
+    return first * 4 + second * 2 + (kept ^ s);
+}
+
 int overflow_types[] = {
     sizeof(__builtin_add_overflow(1, 2, (int*)0)),
     _Generic(__builtin_mul_overflow(1L, 2u, (long*)0), _Bool: 5, default: 6),
