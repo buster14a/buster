@@ -92,22 +92,24 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
   ./build/wf_opt_b2_test --dump sqlite3.wfir --verify          # check K-LiveDCE, K-Match and K-RA on every function
   ./build/wf_opt_b2_test --dump sqlite3.wfir --faults          # seed faults in their output; --every-fault: each class
   ```
-  K-LiveDCE's block order (loops together, #6298), layout, live set and live-in sets are checked against the CFG.
-  One sweep over the reverse post-order, from the last block to the first, finds the loops (`wf_b2_sweep_loops`, #5620). A function
-  that has a cycle with two entries goes through the dominators instead (`wf_b2_loops_by_dominators`): B1 flags most of them, and in
-  the others the sweep finds a block in front of its loop's header. `--verify` compares the two on every function, and
-  `--self-test` on every graph of up to four blocks and 60,000 random ones (`tools/wavefront/wf_opt_b2_graphs.c`).
-  Each group of K-Match's operations is checked against the IR row it names: opcode, condition, width, address, symbol,
-  immediate, branch and jump targets, ABI argument registers and operands. Each of K-RA's is checked against the selected
-  operation its certificate
-  (`WfOptPhysCert`) names, by simulating which value every register and spill slot holds, across every edge; offsets,
-  fixed registers and `callee_saved_mask` are checked, and a selected operation without an allocated one fails. The checker takes
-  no value or opcode from the certificate. The checker shares the layout header
-  (`c_wavefront_opt_b2_layout.h`) and the IR's reader with the producer and nothing else, and `wf_gates`' `build` gate
-  compiles it alone and checks its includes. What an opcode does is not checked there but [by running
-  it](#running-b2s-operations-5833), and the file's header lists the moves that K-RA leaves to the code generator. It
-  works out for itself where System V puts every argument, parameter and result, which way a floating comparison must go
-  to be right for a NaN, and which registers an operation clobbers. `--faults` (`tools/wavefront/wf_opt_b2_faults.c`)
+  The checker validates K-LiveDCE's block order (loops together, #6298), layout, live set and live-ins against the CFG.
+  `wf_b2_sweep_loops` scans RPO backwards (#5620). Multi-entry cycles use `wf_b2_loops_by_dominators`.
+  B1 flags most such cycles. The sweep detects the others when a block precedes its header.
+  `--verify` compares both methods per function. `--self-test` compares them on all graphs up to four blocks
+  and 60,000 random graphs (`tools/wavefront/wf_opt_b2_graphs.c`).
+  For reducible loops (#5692), one backward pass computes SSA live-ins without back edges. Each block then
+  inherits its enclosing header's incoming SSA bits, outer loops first. DCE's fixed point seeds mutable homes
+  at headers. Multi-entry cycles and phis that read homes directly keep the general fixed point.
+
+  For K-Match the checker compares each group with its IR row (opcode, condition, width, address, symbol,
+  immediate, branch and jump targets, ABI argument registers and operands). For K-RA each `WfOptPhysCert` names a selected
+  operation. The checker derives opcodes and values independently, tracks registers and spill slots across every
+  edge and checks offsets, fixed registers and `callee_saved_mask`. A selected operation without an allocated one fails.
+  The checker shares only `c_wavefront_opt_b2_layout.h` and the IR reader with the producer. The `wf_gates`
+  build compiles it alone and checks its includes. [Execution tests](#running-b2s-operations-5833) check opcode
+  semantics. The checker's file header lists moves left to codegen. The checker independently derives System V argument,
+  parameter and result locations, NaN comparison direction and register clobbers.
+  `--faults` (`tools/wavefront/wf_opt_b2_faults.c`)
   changes one thing at a time in B2's finished output, 46 classes sampled across the module, and fails if the checker
   accepts one, unless the change did nothing: the location already held the right value, or a borrowed register's value
   was not read again, by the test's own walk over the unchanged stream. `wf_gates` runs it on `sqlite3.wfir`, `lvm.wfir`
