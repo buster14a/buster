@@ -124,9 +124,14 @@ Part of [the wavefront guide](wavefront.md).
   static initializer that computes with labels (`wf_opt_b1_test`'s `label_diff_refusal`).
 - `label_table.c` ([#6065](https://github.com/buster14a/buster/issues/6065)): static tables of label addresses. One is
   changed by a call that the next call has to see, one leaves its function as threaded interpreters do, and others have
-  the address of an entry taken, an entry read, entries without a label or volatile ones. The optimizer keeps a table in
-  the frame only if nothing can tell (`wf_b1d_table_may_move`): a `const` one that is only subscripted, or one that only
-  `goto *table[i];` uses. The `opt` gate counts the seven functions with `-O0`'s code.
+  the address of an entry taken, an entry read, entries without a label or volatile ones. There is also a scalar
+  label address and a mixed initializer in a function called before its definition. The `opt` gate requires all
+  of these to compile on the optimizing path.
+  B1 uses the ordinary static initializer reader. In `reloc 0:blockaddr @run bb3`, the target names a function
+  and an address-taken block in it. The binary form uses `SYM_NONE` with the function symbol in the low half
+  of the addend and the block in the high half. K-Emit returns the indirect edge's label, including its moves.
+  After branch sizing, the object writer relocates the table entry against `.text` at that label. Offsets,
+  differences and thread-local tables still take the ordinary driver's code and appear in `--opt-report`.
 - `array_typedef_ptr.c` ([#5589](https://github.com/buster14a/buster/issues/5589)): `T*` where `T` is an array
   typedef points to the whole array, as `elem (*)[N]` does: `sizeof *p`, its stride, `*p` decaying, a row pointer
   `r[i][j]`, a `va_list*` helper, `va_start(*p, n)` on a heap `va_list` and `longjmp(*j, v)` through a `jmp_buf*`.
