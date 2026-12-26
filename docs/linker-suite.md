@@ -3,13 +3,14 @@
 This is a design. [#6363](https://github.com/buster14a/buster/issues/6363) tracks it, as part of
 [#5841](https://github.com/buster14a/buster/issues/5841).
 
-**Status.** Nothing of it is built yet. The owner starts the steps under [Later steps](#later-steps); the ones under
-[First steps](#first-steps) are under way.
+**Status.** [Version-script patterns](#version-script-patterns) are implemented. The [first steps](#first-steps)
+are under way. The owner starts each of the [later steps](#later-steps).
 
 **What is measured and what is planned.** The suite's sizes and link times are its author's
 ([paper](https://arxiv.org/abs/2608.23228), [README](https://github.com/rui314/mold#benchmark)), on a Threadripper
 7980X with 64 cores. What the objects hold was sampled from the archive on December 24, 2026. Rates of the Ryzen 7 9700X
-are from [the scaling record](linker-scaling.md). Everything else is a plan.
+are from [the scaling record](linker-scaling.md) and the [version-script measurements](#version-script-patterns).
+The other steps below describe the plan.
 
 ## In brief
 
@@ -18,7 +19,7 @@ are from [the scaling record](linker-scaling.md). Everything else is a plan.
 - **Each link is timed on the 9700X** beside today's mold, wild, lld, bald and auld. The goal is #5841's: at least twice
   as fast as the fastest other linker, at equal work.
 - **What is missing:** compact relocations, identical code folding, the GDB index, a few options, and AArch64.
-- **What will be slow:** section garbage collection, version-script patterns, and `--build-id=sha1`.
+- **What will be slow:** section garbage collection and `--build-id=sha1`.
 
 ## Decisions
 
@@ -245,14 +246,25 @@ link one at a time. At least 7 of the 21 links use `--gc-sections`.
 
 ### Version-script patterns
 
-Each name is matched against each pattern in turn, a byte at a time. TensorFlow has 24 patterns, such as `*tensorflow*`
-and `*perftools*gputools*`, and 2.5 million symbols. The paper gives lld 30 of its 52 s for that.
+TensorFlow has 24 global patterns and about 2.5 million symbols. Checking every pattern for each name used to
+repeat the same work for visibility, version assignment and exports. Each lane now decides once for each of its
+names. Export collection reads those decisions after the lanes join.
 
-- **Sorted once** into exact names, looked up in the table of names, prefixes, suffixes, and the substrings of the rest.
-- **One pass over a name** finds which of all substrings it may contain, 64 bytes at a time by their first bytes. Only
-  names with a hit are matched as today.
+The linker looks up exact names in the name table, records the winning bare `*` and groups prefixes and suffixes
+by their anchored byte. For the other patterns it takes a required literal run where possible. Three 64-byte
+tables describe the first three bytes of all those runs. A bit in a table can stand for several runs. A short
+run accepts any byte in the remaining positions.
 
-**Done when** exports and versions are today's, on the corpus and on patterns made at random.
+One pass over a name tests 64 starts at a time. Byte permutes look up the three consecutive bytes at each
+start, including starts in the last two positions of a block. Only hits need verification. For `*tensorflow*`
+that is a byte comparison at the hit. For `*perftools*gputools*` the glob matcher checks the whole name once
+on the first hit in its bucket. Patterns without a usable literal go straight to the glob matcher. The
+[precedence rules](commands/foreign-driver.md) decide the winner independently of hit order.
+
+On the 9700X, TensorFlow release took 1.32 s on eight lanes, down from 5.81 s with #6412 (medians of six
+links each). The entire names phase took 94 ms and exports took 7 ms. Both phases include other work.
+The [record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/linker-version-script-6372-2026-12-26)
+has the measurements, output hashes and a replay of 1,500 generated scripts.
 
 ### `--build-id=sha1`
 

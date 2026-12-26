@@ -9189,6 +9189,9 @@ static void foreign_driver_test_version_scripts(ForeignTestTally* tally, const c
         { "V1 { global: *; a_*; }; V2 { local: *; };", "a_one@@V1 a_two@@V1 " },
         { "V1 { global: a_*; local: *; }; V2 { global: *; };", "a_one@@V1 a_two@@V1 b_one@@V2 b_two@@V2 ab@@V2 c@@V2 " },
         { "{ global: *; local: *; };", "a_one a_two b_one b_two ab c " },
+        { "V1 { global: *a_o*; *b*o*; local: *; }; V2 { global: *_on*; local: b_t*; };", "a_one@@V2 b_one@@V2 b_two@@V1 " },
+        { "V1 { global: a_one; *a_t*; local: *; }; V2 { global: a_one; *one*; local: a_two; };", "a_one@@V1 b_one@@V2 " },
+        { "V1 { global: *a*two; a?; local: *; }; V2 { global: *b*tw?; *n[e]*; };", "a_one@@V2 a_two@@V1 b_one@@V2 b_two@@V2 ab@@V1 " },
     };
     ForeignTestPath source;
     ForeignTestPath object;
