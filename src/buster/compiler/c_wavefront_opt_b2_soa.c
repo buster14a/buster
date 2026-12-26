@@ -128,6 +128,8 @@ struct WfB2SoaCtx
     uint32_t* inst_bb;
     uint32_t* use_cnt;
     const uint32_t* loop_depth; // WfOptB2FuncOut's
+    WfB2LiveLoops loops;
+    const uint64_t* home_in; // fixed point from DCE, indexed by block and original home number
     uint64_t* root_bits;
     uint64_t* bar_bits;
     uint64_t* phi_bits;
@@ -138,6 +140,7 @@ struct WfB2SoaCtx
     uint64_t* call_bits;
     uint32_t* alloca_off;
     uint32_t* phi_rpo_blocks;
+    uint32_t* hw_bb; // the block of each write, with up to 64 homes, or NULL
     uint8_t* hw_live;
     uint32_t* hw_at;    // K-Match: for each live home write the operation that makes it, counted from its block's first
     uint32_t* tmp_at;   // and for each terminator's copy of a home its block and operation
@@ -194,6 +197,85 @@ static inline void wf_b2_soa_rec_wl(uint64_t* live_bits, uint32_t* wl, uint32_t*
         if (v >= ni || inst_bb[v] != use_bb)
         {
             wf_b2_soa_add_xbb(xacc, use_bb, v);
+        }
+    }
+}
+
+// A home may be overwritten anywhere in a loop. DCE already solved its fixed point. Give each backward edge
+// the exact home bits of its target before the first sweep, translating only the live homes at headers.
+static BUSTER_B2_NOINLINE void wf_b2_soa_seed_homes(const WfOptFunc* fn, const WfB2SoaCtx* ctx, uint32_t xlo, uint32_t stride, uint64_t* restrict in)
+{
+    const uint32_t words = (fn->home_count + 63u) >> 6;
+    for (uint32_t i = 0u; i < ctx->loops.count; i += 1u)
+    {
+        const uint32_t h = ctx->loops.headers[i];
+        const uint64_t* const row = ctx->home_in + (size_t)h * words;
+        for (uint32_t w = 0u; w < words; w += 1u)
+        {
+            for (uint64_t live = row[w]; live != 0u; live &= live - 1u)
+            {
+                const uint32_t home = w * 64u + (uint32_t)__builtin_ctzll(live);
+                const uint32_t bit = ctx->xbb_id[fn->inst_count + home] - xlo;
+                if ((bit >> 6) < stride)
+                {
+                    in[(size_t)h * stride + (bit >> 6)] |= UINT64_C(1) << (bit & 63u);
+                }
+            }
+        }
+    }
+}
+
+// A strict SSA value live into a header is defined outside its loop. Every member can reach that header.
+// In layout order each nested header inherits its parent's bits before its members read it. A block outside
+// all loops reads itself. Phi results are separate from these incoming bits, and homes keep their fixed point.
+static BUSTER_B2_NOINLINE void wf_b2_soa_live_u64(const WfOptFunc* fn, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out,
+                                                  const uint64_t* restrict b_gen, const uint64_t* restrict b_kill, uint64_t* restrict b_in,
+                                                  uint64_t homes, bool is_acyc)
+{
+    const bool two_pass = ctx->loops.from != NULL && (fn->home_count == 0u || ctx->home_in != NULL);
+    if (ctx->home_in != NULL)
+    {
+        wf_b2_soa_seed_homes(fn, ctx, 0u, 1u, b_in);
+    }
+    const uint32_t* const restrict rpo_order = out->rpo_order;
+    const uint32_t none[1] = { 0u };
+    const uint32_t* const succs = fn->succ_count != 0u ? fn->succs : none;
+    const WfOptBlock* const restrict blocks = fn->blocks;
+    const uint32_t rpo_cnt = out->rpo_count;
+    uint64_t diff = 1u;
+    while (diff != 0u)
+    {
+        diff = 0u;
+        BUSTER_B2_NOVEC
+        for (uint32_t ri = rpo_cnt; ri > 0u; ri -= 1u)
+        {
+            const uint32_t b = rpo_order[ri - 1u];
+            const WfOptBlock* const blk = &blocks[b];
+            const uint32_t sc = blk->succ_count;
+            const uint32_t so = blk->succ_off;
+            // How many successors a block has can't be foreseen, so the first two are always read.
+            const uint64_t one = 0u - (uint64_t)(sc > 0u ? 1u : 0u);
+            const uint64_t two = 0u - (uint64_t)(sc > 1u ? 1u : 0u);
+            uint64_t bo = (b_in[succs[so & one]] & one) | (b_in[succs[(so + 1u) & two]] & two);
+            BUSTER_B2_NOVEC
+            for (uint32_t s = 2u; BUSTER_UNLIKELY(s < sc); s += 1u)
+            {
+                bo |= b_in[succs[so + s]];
+            }
+            const uint64_t ni_m = b_gen[b] | (bo & ~b_kill[b]);
+            diff |= (ni_m ^ b_in[b]);
+            b_in[b] = ni_m;
+        }
+        if (is_acyc || two_pass)
+        {
+            break;
+        }
+    }
+    if (two_pass)
+    {
+        for (uint32_t ri = 0u; ri < rpo_cnt; ri += 1u)
+        {
+            b_in[out->layout[ri]] |= b_in[ctx->loops.from[ri]] & ~homes;
         }
     }
 }
@@ -298,7 +380,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_le64(WfOptB2Work* work, const WfOp
         if (!is_acyc)
         {
             depth_ok = wf_b2_compute_exact_loop_depth(&work->arena, fn, out->rpo_order, out->rpo_num, out->rpo_count,
-                                                      out->loop_depth, out->layout);
+                                                      out->loop_depth, out->layout, &ctx->loops);
         }
         if (depth_ok && b_gen != NULL && b_kill != NULL && b_in != NULL &&
             (ctx->total_phi_count == 0u || phi_rpo != NULL))
@@ -462,51 +544,24 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_le64(WfOptB2Work* work, const WfOp
             out->live_bits[0] = live;
             out->live_inst_count = (uint32_t)__builtin_popcountll(live);
 
-            const bool has_succs = (fn->succ_count > 0u);
-            const uint32_t* const restrict succs = fn->succs;
-            const WfOptBlock* const restrict blocks = fn->blocks;
-            const uint32_t rpo_cnt = out->rpo_count;
-            uint64_t diff = 1u;
-            while (diff != 0u)
-            {
-                diff = 0u;
-                BUSTER_B2_NOVEC
-                for (uint32_t ri = rpo_cnt; ri > 0u; ri -= 1u)
-                {
-                    const uint32_t b = rpo_order[ri - 1u];
-                    const WfOptBlock* const blk = &blocks[b];
-                    const uint32_t sc = blk->succ_count;
-                    const uint32_t so = blk->succ_off;
-                    uint64_t bo = 0u;
-                    if (has_succs)
-                    {
-                        const uint32_t s0 = sc >= 1u ? succs[so] : nb;
-                        const uint32_t s1 = sc >= 2u ? succs[so + 1u] : nb;
-                        bo = b_in[s0] | b_in[s1];
-                        if (__builtin_expect(sc > 2u, 0))
-                        {
-                            BUSTER_B2_NOVEC
-                            for (uint32_t s = 2u; s < sc; s += 1u)
-                            {
-                                bo |= b_in[succs[so + s]];
-                            }
-                        }
-                    }
-                    const uint64_t ni_m = b_gen[b] | (bo & ~b_kill[b]);
-                    diff |= (ni_m ^ b_in[b]);
-                    b_in[b] = ni_m;
-                }
-                if (is_acyc)
-                {
-                    break;
-                }
-            }
+            wf_b2_soa_live_u64(fn, ctx, out, b_gen, b_kill, b_in, 0u, is_acyc);
             out->live_in_bits = b_in;
             out->live_in_stride_u64 = 1u;
             ok = true;
         }
     }
     return ok;
+}
+
+// The same outer-to-inner pass as wf_b2_soa_live_u64, on 512 cross-block values at a time.
+static BUSTER_B2_NOINLINE void wf_b2_soa_fill_loops(const WfB2LiveLoops* loops, const WfOptB2FuncOut* out, uint64_t* restrict in, __m512i homes)
+{
+    for (uint32_t ri = 0u; ri < out->rpo_count; ri += 1u)
+    {
+        uint64_t* const row = in + (size_t)out->layout[ri] * 8u;
+        const __m512i header = _mm512_load_si512(in + (size_t)loops->from[ri] * 8u);
+        _mm512_store_si512(row, _mm512_ternarylogic_epi64(_mm512_load_si512(row), header, homes, 0xF4));
+    }
 }
 
 // Outlined 512-bit ZMM strip-mined native bitset dataflow for >64 cross-BB functions (hot on big SQLite fns!).
@@ -523,6 +578,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_zmm_strips(WfOptIrArena* arena, co
     const uint32_t nstrips = (nx + 511u) >> 9;
     const uint32_t stride_u64 = nstrips * 8u;
     const bool is_acyc = (fn->flags & BUSTER_WF_IR_FN_ACYCLIC) != 0u;
+    const bool two_pass = ctx->loops.from != NULL && (fn->home_count == 0u || ctx->home_in != NULL);
     const bool has_succs = (fn->succ_count > 0u);
 
     uint64_t* const s_gen = (uint64_t*)wf_opt_ir_arena_alloc(arena, (size_t)nb_nz * 64u, 64u);
@@ -545,15 +601,20 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_zmm_strips(WfOptIrArena* arena, co
                 memset(s_in, 0, (size_t)nb * 64u);
             }
 
+            uint64_t homes[8] = { 0u };
             BUSTER_B2_NOVEC
             for (uint32_t x = xlo; x < xhi; x += 1u)
             {
                 const uint32_t v = xbb_val[x];
+                const uint32_t local = x - xlo;
                 if (v < ni)
                 {
-                    const uint32_t local = x - xlo;
                     const uint32_t dbb = ctx->inst_bb[v];
                     s_kill[(size_t)dbb * 8u + (local >> 6)] |= (UINT64_C(1) << (local & 63u));
+                }
+                else
+                {
+                    homes[local >> 6] |= UINT64_C(1) << (local & 63u);
                 }
             }
             if (fn->home_count > 0u && ctx->hw_live != NULL)
@@ -590,6 +651,10 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_zmm_strips(WfOptIrArena* arena, co
                 }
             }
 
+            if (ctx->home_in != NULL)
+            {
+                wf_b2_soa_seed_homes(fn, ctx, xlo, 8u, s_in);
+            }
             bool changed = true;
             while (changed)
             {
@@ -625,7 +690,11 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_zmm_strips(WfOptIrArena* arena, co
                     vdiff = _mm512_or_si512(vdiff, _mm512_xor_si512(vnew, vold));
                     _mm512_store_si512((void*)(s_in + (size_t)b * 8u), vnew);
                 }
-                changed = !is_acyc && (_mm512_test_epi64_mask(vdiff, vdiff) != 0u);
+                changed = !is_acyc && !two_pass && (_mm512_test_epi64_mask(vdiff, vdiff) != 0u);
+            }
+            if (two_pass)
+            {
+                wf_b2_soa_fill_loops(&ctx->loops, out, s_in, _mm512_loadu_si512(homes));
             }
 
             if (nstrips > 1u)
@@ -1000,9 +1069,9 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_dce_homes_fixpoint(WfOptIrArena* arena,
     uint64_t* const slab = (uint64_t*)wf_opt_ir_arena_zalloc(arena, (rows * (phis ? 4u : 3u) + hwords_up + todo_words) * sizeof(uint64_t), 64u);
     if (slab != NULL)
     {
-        uint64_t* const restrict reads = slab;
-        uint64_t* const restrict writes = slab + rows;
-        uint64_t* const restrict in = slab + rows * 2u;
+        uint64_t* const restrict in = slab;
+        uint64_t* const restrict reads = slab + rows;
+        uint64_t* const restrict writes = slab + rows * 2u;
         uint64_t* const taken = phis ? slab + rows * 3u : NULL;
         uint64_t* const restrict on = slab + rows * (phis ? 4u : 3u);
         uint64_t* const restrict todo = on + hwords_up;
@@ -1099,10 +1168,358 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_dce_homes_fixpoint(WfOptIrArena* arena,
                 }
             }
         }
+        // A dead write has no live output to kill, so the final IN also solves the transfer with only live
+        // writes. Keep it for reducible functions. The general phi/home case keeps its own solve.
+        if (ctx->loops.from != NULL && xacc->up_cnt != 0u && !phis)
+        {
+            ctx->home_in = in;
+        }
         ok = true;
     }
-    arena->used = saved;
+    arena->used = ctx->home_in != NULL ? (size_t)((const uint8_t*)(ctx->home_in + rows) - arena->base) : saved;
     return ok;
+}
+
+// Puts the block of each home write at WRITE_BB, or the number behind the last block for a write that none of the reachable ones has. AT is empty and has room for
+// two more than there are writes. A block's writes stand together, but the blocks can have any order.
+static void wf_b2_soa_home_write_blocks(const WfOptFunc* fn, const WfOptB2FuncOut* out, uint32_t* restrict at, uint32_t* restrict write_bb)
+{
+    const uint32_t count = fn->home_write_count;
+    // Where a block's writes start its number is, plus 2, and behind them 1, unless others start there.
+    BUSTER_B2_NOVEC
+    for (uint32_t ri = 0u; ri < out->rpo_count; ri += 1u)
+    {
+        const uint32_t b = out->rpo_order[ri];
+        const uint32_t any = 0u - (fn->blocks[b].hw_count != 0u ? 1u : 0u);
+        const uint32_t from = (fn->blocks[b].hw_off & any) | ((count + 1u) & ~any);
+        const uint32_t behind = ((fn->blocks[b].hw_off + fn->blocks[b].hw_count) & any) | ((count + 1u) & ~any);
+        at[behind] = at[behind] > 1u ? at[behind] : 1u;
+        at[from] = b + 2u;
+    }
+    uint32_t here = 1u;
+    BUSTER_B2_NOVEC
+    for (uint32_t k = 0u; k < count; k += 1u)
+    {
+        here = at[k] != 0u ? at[k] : here;
+        write_bb[k] = here > 1u ? here - 2u : fn->block_count;
+    }
+}
+
+// The rows of up to 64 homes, a word for each block and an empty one behind the last: the homes that it reads, those that it writes, those that are alive into
+// it, and those that phis take from it, if any do. And for each block whether an edge goes back to it, and the set of blocks that have another turn.
+// With IDS the other values that are alive between blocks have the bits behind those of the homes, for as long as 64 are enough. A block writes those that it makes.
+typedef struct WfB2SoaHomeRows WfB2SoaHomeRows;
+struct WfB2SoaHomeRows
+{
+    uint32_t* ids;    // for each value its bit, UINT32_MAX if it has none, or NULL for the homes alone
+    uint32_t* vals;   // and for each bit its value
+    uint32_t count;   // so many bits are taken
+    uint64_t homes;   // the homes' bits
+    uint64_t* reads;
+    uint64_t* writes;
+    uint64_t* in;
+    uint64_t* taken;
+    uint64_t* todo;
+    uint8_t* heads;
+    uint32_t seen; // of the reads outside the block that makes their value, how many the rows have
+    bool some;     // whether the set may have one
+    bool found;    // whether a write turned out to be live
+};
+
+// Notes that block AT reads value V, which another block makes. Returns whether V has a bit.
+static inline bool wf_b2_soa_home_rows_read(WfB2SoaHomeRows* rows, const uint32_t* restrict inst_bb, uint32_t v, uint32_t ni, uint32_t at)
+{
+    uint32_t bit = v - ni;
+    if (v < ni && rows->ids != NULL)
+    {
+        bit = rows->ids[v];
+        if (bit == UINT32_MAX && rows->count < 64u)
+        {
+            bit = rows->count;
+            rows->ids[v] = bit;
+            rows->vals[bit] = v;
+            rows->count += 1u;
+            rows->writes[inst_bb[v]] |= UINT64_C(1) << bit;
+        }
+        else if (bit == UINT32_MAX)
+        {
+            rows->ids = NULL; // one too many
+        }
+    }
+    const bool has = v >= ni || rows->ids != NULL;
+    rows->reads[at] |= has ? UINT64_C(1) << (bit & 63u) : 0u;
+    return has;
+}
+
+// Block B's turn, at PLACE in the order. Returns what is alive into it now and wasn't before. A function without LOOPS has no edge back. What a write that turns
+// out to be live takes to make may read homes in blocks that had their turn, those from place FROM on: they get another.
+static inline __attribute__((always_inline)) uint64_t wf_b2_soa_dce_homes_block(const WfOptSoAFunc* sf, const WfOptFunc* fn, const WfOptB2FuncOut* out, WfB2SoaCtx* ctx, WfB2SoaXbbAcc* xacc,
+                                                                            uint32_t* restrict wl, WfB2SoaHomeRows* rows, uint32_t b, uint32_t place, uint32_t from, const bool loops)
+{
+    static const uint32_t none[1] = { 0u };
+    const uint32_t ni = sf->inst_count;
+    const uint32_t nval = sf->val_count;
+    const uint32_t* const restrict rpo_num = out->rpo_num;
+    const uint32_t* const succs = fn->succ_count != 0u ? fn->succs : none;
+    uint64_t* const restrict in = rows->in;
+    const WfOptBlock* const blk = &fn->blocks[b];
+    // How many successors a block has can't be foreseen, so the first two are always read.
+    const uint64_t one = 0u - (uint64_t)(blk->succ_count > 0u ? 1u : 0u);
+    const uint64_t two = 0u - (uint64_t)(blk->succ_count > 1u ? 1u : 0u);
+    const uint32_t s0 = succs[blk->succ_off & one];
+    const uint32_t s1 = succs[(blk->succ_off + 1u) & two];
+    uint64_t on = (in[s0] & one) | (in[s1] & two) | (rows->taken != NULL ? rows->taken[b] : 0u);
+    if (loops)
+    {
+        rows->heads[s0] |= (uint8_t)((rpo_num[s0] <= place ? 1u : 0u) & one);
+        rows->heads[s1] |= (uint8_t)((rpo_num[s1] <= place ? 1u : 0u) & two);
+    }
+    for (uint32_t s = 2u; BUSTER_UNLIKELY(s < blk->succ_count); s += 1u)
+    {
+        const uint32_t to = succs[blk->succ_off + s];
+        on |= in[to];
+        rows->heads[to] |= rpo_num[to] <= place ? 1u : 0u;
+    }
+    if ((on & rows->writes[b] & rows->homes) != 0u)
+    {
+        uint32_t top = 0u;
+        for (uint32_t k = blk->hw_off; k < blk->hw_off + blk->hw_count; k += 1u)
+        {
+            const WfOptHomeWrite hw = fn->home_writes[k];
+            if (ctx->hw_live[k] == 0u && (on >> hw.home & 1u) != 0u)
+            {
+                ctx->hw_live[k] = 1u;
+                rows->found = true;
+                wf_b2_soa_rec_wl(out->live_bits, wl, &top, ctx->use_cnt, ctx->inst_bb, xacc, b, hw.val, ni, nval);
+            }
+        }
+        if (top != 0u)
+        {
+            wf_b2_soa_dce_drain_wl(sf, fn, out->live_bits, ctx->use_cnt, ctx->inst_bb, rpo_num, xacc, wl, top);
+        }
+        for (; rows->seen < xacc->up_cnt; rows->seen += 1u)
+        {
+            const uint32_t v = (uint32_t)xacc->up_pairs[rows->seen];
+            const uint32_t at = (uint32_t)(xacc->up_pairs[rows->seen] >> 32);
+            if (v < nval && wf_b2_soa_home_rows_read(rows, ctx->inst_bb, v, ni, at))
+            {
+                const uint32_t its = rpo_num[at];
+                if (at != b && its >= from)
+                {
+                    rows->todo[its >> 6] |= UINT64_C(1) << (its & 63u);
+                    rows->some = true;
+                }
+            }
+        }
+    }
+    const uint64_t now = rows->reads[b] | (on & ~rows->writes[b]);
+    const uint64_t changed = now ^ in[b];
+    in[b] = now;
+    return changed;
+}
+
+// Gives the predecessors of block B, at PLACE, another turn, if they are at place FROM or behind it. Over an edge back only a home does that: the other values take
+// their share of a loop's header in the end.
+static void wf_b2_soa_dce_homes_again(const WfOptFunc* fn, const WfOptB2FuncOut* out, WfB2SoaHomeRows* rows, uint32_t b, uint32_t place, uint32_t from, uint64_t changed)
+{
+    const uint32_t to = (changed & rows->homes) != 0u ? UINT32_MAX : place;
+    for (uint32_t k = 0u; k < fn->blocks[b].pred_count; k += 1u)
+    {
+        const uint32_t its = out->rpo_num[fn->preds[fn->blocks[b].pred_off + k]];
+        if (its < to && its >= from)
+        {
+            rows->todo[its >> 6] |= UINT64_C(1) << (its & 63u);
+            rows->some = true;
+        }
+    }
+}
+
+// Gives the blocks in the set their turns, the last one first, until nothing changes from place FROM on.
+static BUSTER_B2_OUTLINE void wf_b2_soa_dce_homes_settle(const WfOptSoAFunc* sf, const WfOptFunc* fn, const WfOptB2FuncOut* out, WfB2SoaCtx* ctx, WfB2SoaXbbAcc* xacc, uint32_t* restrict wl,
+                                                         WfB2SoaHomeRows* rows, uint32_t from)
+{
+    while (rows->some)
+    {
+        rows->some = false;
+        for (uint32_t word = (out->rpo_count + 63u) >> 6; word > from >> 6 && !rows->some;)
+        {
+            const uint64_t left = rows->todo[word - 1u];
+            if (left == 0u)
+            {
+                word -= 1u;
+            }
+            else
+            {
+                const uint32_t bit = 63u - (uint32_t)__builtin_clzll(left);
+                const uint32_t place = ((word - 1u) << 6) + bit;
+                rows->todo[word - 1u] = left ^ UINT64_C(1) << bit;
+                const uint32_t b = out->rpo_order[place];
+                const uint64_t changed = wf_b2_soa_dce_homes_block(sf, fn, out, ctx, xacc, wl, rows, b, place, from, true);
+                if (changed != 0u)
+                {
+                    wf_b2_soa_dce_homes_again(fn, out, rows, b, place, from, changed);
+                }
+            }
+        }
+    }
+}
+
+// Goes through the blocks from the last one on. In front of a block all others still have their turn, so another one takes an edge back.
+static inline __attribute__((always_inline)) void wf_b2_soa_dce_homes_sweep(const WfOptSoAFunc* sf, const WfOptFunc* fn, const WfOptB2FuncOut* out, WfB2SoaCtx* ctx, WfB2SoaXbbAcc* xacc,
+                                                                            uint32_t* restrict wl, WfB2SoaHomeRows* rows, const bool loops)
+{
+    for (uint32_t place = out->rpo_count; place > 0u;)
+    {
+        place -= 1u;
+        const uint32_t b = out->rpo_order[place];
+        const uint64_t changed = wf_b2_soa_dce_homes_block(sf, fn, out, ctx, xacc, wl, rows, b, place, place, loops) & rows->homes;
+        if (loops && BUSTER_UNLIKELY(rows->some || (rows->heads[b] != 0u && changed != 0u)))
+        {
+            if (changed != 0u)
+            {
+                wf_b2_soa_dce_homes_again(fn, out, rows, b, place, place, changed);
+            }
+            wf_b2_soa_dce_homes_settle(sf, fn, out, ctx, xacc, wl, rows, place);
+        }
+    }
+}
+
+// wf_b2_soa_dce_homes_fixpoint for a function with up to 64 homes. Hardly any has more. If 64 bits are enough for all values that are alive between blocks, and every
+// loop has one entry, OUT gets those rows as well, and wf_b2_soa_live_dataflow isn't needed.
+static BUSTER_B2_NOINLINE bool wf_b2_soa_dce_homes_le64(WfOptIrArena* arena, const WfOptSoAFunc* sf, const WfOptFunc* fn, WfOptB2FuncOut* out, WfB2SoaCtx* ctx, WfB2SoaXbbAcc* xacc,
+                                                        uint32_t* restrict wl)
+{
+    const size_t saved = arena->used;
+    size_t keep = saved;
+    const uint32_t ni = sf->inst_count;
+    const uint32_t nb = fn->block_count;
+    const bool loops = (fn->flags & BUSTER_WF_IR_FN_ACYCLIC) == 0u;
+    const bool phis = wf_b2_soa_phis_take_homes(sf, fn, ctx);
+    const size_t row = (size_t)nb + 1u;
+    const uint32_t todo_words = (out->rpo_count + 63u) >> 6;
+    const size_t rows_end = row * (phis ? 3u : 2u) + todo_words;
+    const uint32_t homes = sf->val_count - ni;
+    const bool all = !phis && xacc->up_cnt != 0u && (!loops || ctx->loops.from != NULL);
+    // What is kept comes first: the solution's rows, and behind them, if 64 bits are enough, the bits of the values and the values of the bits.
+    uint64_t* const in = (uint64_t*)wf_opt_ir_arena_zalloc(arena, row * sizeof(uint64_t), 64u);
+    const size_t behind_in = arena->used;
+    uint32_t* const ids = all ? (uint32_t*)wf_b2_soa_alloc(arena, ((size_t)sf->val_count + 16u + 80u) * sizeof(uint32_t)) : NULL;
+    uint32_t* const vals = ids != NULL ? ids + sf->val_count + 16u : NULL;
+    const size_t behind_vals = arena->used;
+    if (ids != NULL)
+    {
+        // The homes have the first bits.
+        memset(ids, 0xFF, (size_t)ni * sizeof(uint32_t));
+        __m512i v_at = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+        BUSTER_B2_NOUNROLL
+        for (uint32_t h = 0u; h < homes; h += 16u)
+        {
+            _mm512_storeu_si512((void*)(ids + ni + h), v_at);
+            _mm512_storeu_si512((void*)(vals + h), _mm512_add_epi32(v_at, _mm512_set1_epi32((int)ni)));
+            v_at = _mm512_add_epi32(v_at, _mm512_set1_epi32(16));
+        }
+    }
+    uint64_t* const slab = (uint64_t*)wf_opt_ir_arena_zalloc(arena, rows_end * sizeof(uint64_t) + ((size_t)fn->home_write_count + 2u) * sizeof(uint32_t) + row, 64u);
+    if (in != NULL && slab != NULL)
+    {
+        uint32_t* const starts = (uint32_t*)(void*)(slab + rows_end);
+        WfB2SoaHomeRows rows = {
+            .ids = ids,
+            .vals = vals,
+            .count = homes,
+            .homes = homes < 64u ? (UINT64_C(1) << homes) - 1u : ~UINT64_C(0),
+            .in = in,
+            .reads = slab,
+            .writes = slab + row,
+            .taken = phis ? slab + row * 2u : NULL,
+            .todo = slab + rows_end - todo_words,
+            .heads = (uint8_t*)(starts + fn->home_write_count + 2u),
+            .seen = xacc->up_cnt,
+        };
+        wf_b2_soa_home_write_blocks(fn, out, starts, ctx->hw_bb);
+        BUSTER_B2_NOVEC
+        for (uint32_t k = 0u; k < fn->home_write_count; k += 1u)
+        {
+            rows.writes[ctx->hw_bb[k]] |= UINT64_C(1) << fn->home_writes[k].home;
+        }
+        // What isn't written, or isn't a home's, goes to the row behind the last block's, which nobody reads.
+        uint32_t u = 0u;
+        if (ids != NULL)
+        {
+            // Whether a value has come before can't be foreseen. The 65th is the last one.
+            uint32_t count = homes;
+            BUSTER_B2_NOVEC
+            for (; u < xacc->up_cnt && count <= 64u; u += 1u)
+            {
+                const uint32_t v = (uint32_t)xacc->up_pairs[u];
+                const uint32_t at = (uint32_t)(xacc->up_pairs[u] >> 32);
+                const uint32_t known = ids[v];
+                const uint32_t first = known == UINT32_MAX ? 1u : 0u;
+                const uint32_t bit = first != 0u ? count : known;
+                const uint32_t made_in = ctx->inst_bb[v];
+                const uint64_t mark = (uint64_t)(bit < 64u ? 1u : 0u) << (bit & 63u);
+                ids[v] = bit;
+                vals[count] = v;
+                count += first;
+                rows.writes[first != 0u ? made_in : nb] |= mark;
+                rows.reads[at] |= mark;
+            }
+            rows.count = count;
+            rows.ids = count <= 64u ? ids : NULL;
+        }
+        for (; u < xacc->up_cnt; u += 1u)
+        {
+            const uint32_t h = (uint32_t)xacc->up_pairs[u] - ni;
+            const uint32_t at = (uint32_t)(xacc->up_pairs[u] >> 32);
+            rows.reads[h < homes ? at : nb] |= UINT64_C(1) << (h & 63u);
+        }
+        bool again = true;
+        while (again)
+        {
+            if (BUSTER_UNLIKELY(phis))
+            {
+                wf_b2_soa_homes_behind(sf, fn, out, ctx, rows.taken, 1u);
+            }
+            rows.found = false;
+            if (loops)
+            {
+                wf_b2_soa_dce_homes_sweep(sf, fn, out, ctx, xacc, wl, &rows, true);
+            }
+            else
+            {
+                wf_b2_soa_dce_homes_sweep(sf, fn, out, ctx, xacc, wl, &rows, false);
+            }
+            again = phis && rows.found;
+        }
+        const bool have = rows.ids != NULL && xacc->up_cnt != 0u;
+        if (have)
+        {
+            // As wf_b2_soa_live_u64 does it: from the outer loops to the inner ones.
+            for (uint32_t ri = 0u; ri < out->rpo_count && loops; ri += 1u)
+            {
+                in[out->layout[ri]] |= in[ctx->loops.from[ri]] & ~rows.homes;
+            }
+            ctx->xbb_id = ids;
+            out->live_in_xbb_val = vals;
+            out->live_in_xbb_count = rows.count;
+            out->live_in_bits = in;
+            out->live_in_stride_u64 = 1u;
+            keep = behind_vals;
+        }
+        else
+        {
+            // Some values had a bit before there were too many.
+            for (uint32_t b = 0u; b < nb && ids != NULL; b += 1u)
+            {
+                in[b] &= rows.homes;
+            }
+            // The solution is wf_b2_soa_seed_homes' as well, if every loop has one entry and no phi takes a home.
+            ctx->home_in = ctx->loops.from != NULL && xacc->up_cnt != 0u && !phis ? in : NULL;
+            keep = ctx->home_in != NULL ? behind_in : saved;
+        }
+    }
+    arena->used = keep;
+    return in != NULL && slab != NULL;
 }
 
 // Fused Reverse-RPO DCE + Flat 64b Branchless Cross-BB Capture (no ni in inner loop!).
@@ -1342,33 +1759,37 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_dataflow(WfOptIrArena* arena, cons
         const uint64_t* const restrict up_pairs = xacc->up_pairs;
         const uint32_t up_cnt = xacc->up_cnt;
         uint32_t nx = 0u;
+        // Whether a value has come before can't be foreseen. A home has no block, so it uses the row behind the last block's.
         BUSTER_B2_NOVEC
         for (uint32_t u = 0u; u < up_cnt; u += 1u)
         {
             const uint64_t pair = up_pairs[u];
             const uint32_t v = (uint32_t)pair;
             const uint32_t b = (uint32_t)(pair >> 32);
-            uint32_t xid = xbb_id[v];
-            if (xid == UINT32_MAX)
-            {
-                xid = nx;
-                xbb_id[v] = xid;
-                xbb_val[xid] = v;
-                nx += 1u;
-                if (__builtin_expect(xid < 64u, 1) && v < ni)
-                {
-                    b_kill[inst_bb[v]] |= (UINT64_C(1) << xid);
-                }
-            }
-            if (__builtin_expect(xid < 64u, 1))
-            {
-                b_gen[b] |= (UINT64_C(1) << xid);
-            }
+            const uint32_t known = xbb_id[v];
+            const uint32_t first = known == UINT32_MAX ? 1u : 0u;
+            const uint32_t xid = first != 0u ? nx : known;
+            const uint32_t made_in = inst_bb[v];
+            const uint64_t bit = (uint64_t)(xid < 64u ? 1u : 0u) << (xid & 63u);
+            xbb_id[v] = xid;
+            xbb_val[nx] = v;
+            nx += first;
+            b_kill[v < ni ? made_in : nb] |= bit & (0u - (uint64_t)first);
+            b_gen[b] |= bit;
         }
 
         if (__builtin_expect(nx <= 64u, 1))
         {
-            if (fn->home_count > 0u && ctx->hw_live != NULL)
+            if (ctx->hw_bb != NULL)
+            {
+                BUSTER_B2_NOVEC
+                for (uint32_t k = 0u; k < fn->home_write_count; k += 1u)
+                {
+                    const uint32_t xid = xbb_id[ni + fn->home_writes[k].home];
+                    b_kill[ctx->hw_bb[k]] |= (uint64_t)((xid < 64u ? 1u : 0u) & (ctx->hw_live[k] != 0u ? 1u : 0u)) << (xid & 63u);
+                }
+            }
+            else if (fn->home_count > 0u && ctx->hw_live != NULL)
             {
                 BUSTER_B2_NOVEC
                 for (uint32_t ri = 0u; ri < out->rpo_count; ri += 1u)
@@ -1389,46 +1810,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_dataflow(WfOptIrArena* arena, cons
                     }
                 }
             }
-            const uint32_t* const restrict rpo_order = out->rpo_order;
-            const uint32_t rpo_cnt = out->rpo_count;
-            const uint32_t* const restrict succs = fn->succs;
-            const WfOptBlock* const restrict blocks = fn->blocks;
-            const bool has_succs = (fn->succ_count > 0u);
-            uint64_t diff = 1u;
-            while (diff != 0u)
-            {
-                diff = 0u;
-                BUSTER_B2_NOVEC
-                for (uint32_t ri = rpo_cnt; ri > 0u; ri -= 1u)
-                {
-                    const uint32_t b = rpo_order[ri - 1u];
-                    const WfOptBlock* const blk = &blocks[b];
-                    const uint32_t sc = blk->succ_count;
-                    const uint32_t so = blk->succ_off;
-                    uint64_t bo = 0u;
-                    if (has_succs)
-                    {
-                        const uint32_t s0 = sc >= 1u ? succs[so] : nb;
-                        const uint32_t s1 = sc >= 2u ? succs[so + 1u] : nb;
-                        bo = b_in[s0] | b_in[s1];
-                        if (__builtin_expect(sc > 2u, 0))
-                        {
-                            BUSTER_B2_NOVEC
-                            for (uint32_t s = 2u; s < sc; s += 1u)
-                            {
-                                bo |= b_in[succs[so + s]];
-                            }
-                        }
-                    }
-                    const uint64_t ni_m = b_gen[b] | (bo & ~b_kill[b]);
-                    diff |= (ni_m ^ b_in[b]);
-                    b_in[b] = ni_m;
-                }
-                if (is_acyc)
-                {
-                    break;
-                }
-            }
+            wf_b2_soa_live_u64(fn, ctx, out, b_gen, b_kill, b_in, b_kill[nb], is_acyc);
             out->live_in_xbb_val = xbb_val;
             out->live_in_xbb_count = nx;
             out->live_in_bits = b_in;
@@ -1478,7 +1860,8 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_dce(WfOptB2Work* work, const WfOpt
     const size_t sz_hwl = nh > 0u ? wf_b2_soa_align64((size_t)fn->home_write_count + 1u) : 0u;
     const size_t sz_hwa = nh > 0u ? wf_b2_soa_align64(((size_t)fn->home_write_count + 2u * (size_t)(nval - ni - nh)) * sizeof(uint32_t)) : 0u;
     const size_t n_pw = use_multi_bits ? 8u : 4u;
-    const size_t total_slab = sz_live + sz_nb4 * 4u + sz_ibb + sz_use + sz_pw * n_pw + sz_hwl + sz_hwa;
+    const size_t sz_hwb = nh > 0u && nh <= 64u ? wf_b2_soa_align64((size_t)fn->home_write_count * sizeof(uint32_t)) : 0u;
+    const size_t total_slab = sz_live + sz_nb4 * 4u + sz_ibb + sz_use + sz_pw * n_pw + sz_hwl + sz_hwa + sz_hwb;
     uint8_t* const slab = (uint8_t*)wf_b2_soa_alloc(&work->arena, total_slab);
 
     if (slab != NULL)
@@ -1525,6 +1908,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_dce(WfOptB2Work* work, const WfOpt
             ctx->hw_live = slab + off;
             memset(ctx->hw_live, 0, sz_hwl);
             ctx->hw_at = (uint32_t*)(slab + off + sz_hwl);
+            ctx->hw_bb = nh <= 64u ? (uint32_t*)(slab + off + sz_hwl + sz_hwa) : NULL;
             ctx->tmp_at = ctx->hw_at + fn->home_write_count;
         }
         memset(out->loop_depth, 0, (size_t)nb_nz * sizeof(uint32_t));
@@ -1705,7 +2089,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_dce(WfOptB2Work* work, const WfOpt
             if (!is_acyc)
             {
                 depth_ok = wf_b2_compute_exact_loop_depth(&work->arena, fn, out->rpo_order, out->rpo_num,
-                                                          out->rpo_count, out->loop_depth, out->layout);
+                                                          out->rpo_count, out->loop_depth, out->layout, &ctx->loops);
             }
 
             // 2. Fused Branchless Reverse-RPO DCE + Flat 64b Cross-BB Capture (NO second xbb pass!).
@@ -1728,7 +2112,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_dce(WfOptB2Work* work, const WfOpt
                 bool homes_ok = true;
                 if (nh > 0u)
                 {
-                    homes_ok = wf_b2_soa_dce_homes_fixpoint(&work->arena, sf, fn, out, ctx, &xacc, wl);
+                    homes_ok = nh <= 64u ? wf_b2_soa_dce_homes_le64(&work->arena, sf, fn, out, ctx, &xacc, wl) : wf_b2_soa_dce_homes_fixpoint(&work->arena, sf, fn, out, ctx, &xacc, wl);
                     out->live_inst_count = wf_b2_soa_count_live_insts(out->live_bits, ni);
                 }
 
@@ -1743,6 +2127,10 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_dce(WfOptB2Work* work, const WfOpt
                     out->live_in_xbb_count = 0u;
                     out->live_in_bits = NULL;
                     out->live_in_stride_u64 = 0u;
+                    ok = true;
+                }
+                else if (out->live_in_bits != NULL)
+                {
                     ok = true;
                 }
                 else
@@ -4270,6 +4658,72 @@ static const uint8_t wf_b2_soa_mop_scan_tag[WF_MOP2_OP_COUNT] __attribute__((ali
     [WF_MOP2_MOV_UNDEF] = 4u,
 };
 
+// What value VAL, which has a register that calls destroy and a slot, needs at operation AT, counted over the function (#6460).
+enum WfB2SoaMoveKind
+{
+    WF_B2_MOVE_STORE, // in front of it the value goes to its slot, which a later call makes necessary
+    WF_B2_MOVE_LOAD,  // in front of it the value comes back to its register
+    WF_B2_MOVE_SLOT,  // the operation reads the slot, since a call has destroyed the register
+};
+
+typedef struct WfB2SoaMove WfB2SoaMove;
+struct WfB2SoaMove
+{
+    uint32_t at;
+    uint32_t kind;
+    uint32_t val;
+};
+
+typedef struct WfB2SoaMoves WfB2SoaMoves;
+struct WfB2SoaMoves
+{
+    WfB2SoaMove* moves;
+    uint32_t count;
+    uint32_t cap;
+};
+
+// Ends each list of moves, and is the whole list of a function without any.
+// A block's operations with these moves among them. An operand that reads the slot of value V names the value behind the last one by V's number, and 1.
+typedef struct WfB2SoaPlaced WfB2SoaPlaced;
+struct WfB2SoaPlaced
+{
+    const WfOptMop* ops;
+    const uint32_t* at; // for each the operation that it is, or stands in front of
+    uint32_t count;
+    uint32_t block;
+};
+
+static const WfB2SoaPlaced wf_b2_soa_none_placed = { NULL, NULL, 0u, UINT32_MAX };
+
+// The values over calls (#6460). Each one that has a price has a number, which is its place among the prices and in a row of bits. That of one with bit X in
+// the live rows is X + 64. One without a bit, which a single block and phis behind it use, has a number behind those. The others have number 0,
+// which costs nothing. Until the exact hazards are known, each value in the live rows with a flag has a number.
+typedef struct WfB2SoaOver WfB2SoaOver;
+struct WfB2SoaOver
+{
+    uint32_t* number;     // of each value
+    uint32_t alone;       // the first one of a value without a bit
+    uint32_t block_count;
+    uint32_t* blocks;     // the blocks that call, in the order of the operations
+    uint32_t* call_at;    // the calls
+    uint32_t* keep;       // for each number what a register that calls destroy costs, in quarters of an instruction times weights, or 0 if the value isn't over a call
+    uint32_t* slot;       // and what a slot costs, once something asks
+    uint32_t* op_weights; // for each operation the weight of its block, by then
+    uint32_t count;       // of the numbers
+    uint32_t* every;    // the slots' prices of all values, with a number or not, or NULL as long as the walks for single ones
+    uint32_t walked;    // have gone over fewer operations than the function has. Few functions get there, so none has room for them before
+    WfOptIrArena* arena;
+    bool slots_ready;
+    bool moved_any;     // whether any value moved from a register that calls keep to one that they destroy,
+    uint8_t moved;      // the one that the last question moved there, or 0xFF,
+    uint8_t moved_from; // and where it was
+    uint32_t* lanes;      // for each lane the value whose slot was asked for last, plus 1, and 17 places behind it what that costs. The 17th is for a value without a lane. Then the same for what a value loses
+    uint32_t entry_weight;
+    uint64_t* row;        // a bit for each number, all clear
+    uint64_t* before_phis; // a bit for each block that has a block with phis behind it
+    const uint64_t* rows; // for each block that calls a row of the values with a bit in the live rows that stay alive behind it, and are not in their registers at its end. NULL if there are many blocks
+};
+
 typedef struct WfB2SoaRaState WfB2SoaRaState;
 struct WfB2SoaRaState
 {
@@ -4291,7 +4745,27 @@ struct WfB2SoaRaState
     uint32_t total_phi_in;
     bool is_reducible;
     bool weights_ready;
+    // Integers and pointers over calls (#6460). Without any that has a price, PRICED is false, and all of this is as good as absent.
+    bool priced;
+    WfB2SoaOver over;
+    uint32_t gpr_from[16];    // for each general register where the interval of the value that has it starts, while they are given out
+    uint8_t gpr_haz[16];      // and its hazards
+    uint32_t* kept_v;         // the values that got a register that calls destroy, in the order in which they start
+    uint32_t kept_count;
+    const WfB2SoaPlaced* placed; // the blocks with moves of their values, in the order of the others, with wf_b2_soa_none_placed at the end
+    uint32_t* named;             // the value of each number that one of them has
+    uint32_t move_count;
+    WfOptB2Price* prices;     // WfOptB2FuncOut's, with certificates
 };
+
+// What an instruction in block B counts, in quarters: ten times as much for each loop around it, and a quarter of that if the block calls.
+// Most calls in a loop are on its rare paths.
+static inline uint32_t wf_b2_soa_block_weight(const WfOptB2FuncOut* out, const uint32_t* psum, uint32_t b)
+{
+    const uint32_t m0 = out->bb_vmop_off[b];
+    const bool calls = ((psum[m0 + out->bb_vmop_cnt[b]] ^ psum[m0]) & 0xFFFFu) != 0u;
+    return (uint32_t)wf_b2_loop_weight(out->loop_depth[b]) * (calls ? 1u : 4u);
+}
 
 // A hazard word's three counts in 21 bits each, and whether their totals pass what the word's own 16, 8 and 8 bits hold:
 // an interval over exactly 256 divisions would look like one over none.
@@ -4464,9 +4938,308 @@ static BUSTER_B2_OUTLINE uint64_t wf_b2_soa_compute_bb_rmask(const WfOptFunc* fn
     return rmask;
 }
 
+// All ones for the operations that read a value's slot as well as its register: the moves into arguments and variables, and an indirect callee.
+static const int8_t wf_b2_soa_reads_slot[WF_MOP2_OP_COUNT] __attribute__((aligned(64))) = {
+    [WF_MOP2_ARG_MOV] = -1,
+    [WF_MOP2_HOME_MOV] = -1,
+    [WF_MOP2_CALL_IND] = -1,
+};
+
+// A bit for each value with a number, for wf_b2_soa_have_bits. All words stay in registers, since a gather costs more than the rest together. So in a function
+// with 2048 values or more, several share a bit, and it isn't EXACT: a value without a number can pass.
+typedef struct WfB2SoaValueBits WfB2SoaValueBits;
+struct WfB2SoaValueBits
+{
+    __m512i v_words[4];
+    __m512i v_none; // the absent value, which has no number
+    bool exact;
+};
+
+static inline WfB2SoaValueBits wf_b2_soa_value_bits(const uint32_t* restrict number, uint32_t val_count)
+{
+    WfB2SoaValueBits bits;
+    uint32_t words[64] __attribute__((aligned(64))) = { 0u };
+    BUSTER_B2_NOUNROLL
+    for (uint32_t v = 0u; v <= val_count; v += 32u)
+    {
+        const __m512i v_low = _mm512_load_si512((const void*)(number + v));
+        const __m512i v_high = _mm512_load_si512((const void*)(number + v + 16u));
+        words[(v >> 5) & 63u] |= (uint32_t)_mm512_test_epi32_mask(v_low, v_low) | (uint32_t)_mm512_test_epi32_mask(v_high, v_high) << 16;
+    }
+    BUSTER_B2_NOUNROLL
+    for (uint32_t k = 0u; k < 4u; k += 1u)
+    {
+        bits.v_words[k] = _mm512_load_si512((const void*)(words + (size_t)k * 16u));
+    }
+    bits.v_none = _mm512_set1_epi32((int)val_count);
+    bits.exact = val_count < 2048u;
+    return bits;
+}
+
+// Which of the values at V_VALUES have a bit.
+static inline __mmask16 wf_b2_soa_have_bits(const WfB2SoaValueBits* bits, __m512i v_values)
+{
+    // An index takes five bits of a lane, and which pair of words it is for the sixth.
+    const __m512i v_word = _mm512_srli_epi32(v_values, 5);
+    const __mmask16 upper = _mm512_test_epi32_mask(v_word, _mm512_set1_epi32(32));
+    const __m512i v_found = _mm512_mask_mov_epi32(_mm512_permutex2var_epi32(bits->v_words[0], v_word, bits->v_words[1]), upper, _mm512_permutex2var_epi32(bits->v_words[2], v_word, bits->v_words[3]));
+    const __mmask16 there = _mm512_cmpneq_epi32_mask(v_values, bits->v_none);
+    return _mm512_mask_test_epi32_mask(there, v_found, _mm512_rolv_epi32(_mm512_set1_epi32(1), v_values));
+}
+
+// Puts each operand and result with a bit in BITS that the four operations from K on have on the list at REFS, if the operation is one of [FROM, TO), and INDEX
+// beside it: four times the operation, and 0 to 2 for its operands or 3 for its result, in this order. LANES has eight bits for each of the four
+// that is there. Both lists have room for 16 more. Returns how many those are.
+static inline __attribute__((always_inline)) uint32_t wf_b2_soa_pick_refs(const WfOptMop* vmops, uint32_t k, uint32_t lanes, uint32_t from, uint32_t to, const WfB2SoaValueBits* bits, uint32_t index,
+                                                                         uint32_t* restrict refs, uint32_t* restrict beside)
+{
+    // The operands and the result of four operations, which come in two vectors.
+    const __m512i v_fields = _mm512_setr_epi32(3, 4, 5, 2, 11, 12, 13, 10, 19, 20, 21, 18, 27, 28, 29, 26);
+    const __m512i v_places = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    const __m512i v_first = _mm512_maskz_loadu_epi32((__mmask16)lanes, (const void*)(vmops + k));
+    const __m512i v_second = _mm512_maskz_loadu_epi32((__mmask16)(lanes >> 16), (const void*)(vmops + k + 2u));
+    const __m512i v_refs = _mm512_add_epi32(_mm512_set1_epi32((int)(k * 4u)), v_places);
+    const __mmask16 there = _mm512_mask_cmplt_epu32_mask(_mm512_cmpge_epu32_mask(v_refs, _mm512_set1_epi32((int)(from * 4u))), v_refs, _mm512_set1_epi32((int)(to * 4u)));
+    const uint32_t hit = wf_b2_soa_have_bits(bits, _mm512_permutex2var_epi32(v_first, v_fields, v_second)) & (uint32_t)there;
+    _mm512_storeu_si512((void*)(refs), _mm512_maskz_compress_epi32((__mmask16)hit, v_refs));
+    _mm512_storeu_si512((void*)(beside), _mm512_set1_epi32((int)index));
+    return (uint32_t)__builtin_popcount(hit);
+}
+
+// The value that reference REF names.
+static inline uint32_t wf_b2_soa_ref_value(const WfOptMop* vmops, uint32_t ref)
+{
+    const uint32_t* const words = (const uint32_t*)(const void*)(vmops + (ref >> 2));
+    return words[2u + ((ref + 1u) & 3u)];
+}
+
+// Leaves of the COUNT references at REFS, with what is beside each at BESIDE, those whose value has a number. Both lists have room for 16 more. Returns how many those
+// are.
+static BUSTER_B2_OUTLINE uint32_t wf_b2_soa_drop_refs(const WfOptMop* vmops, const uint32_t* restrict number, uint32_t* restrict refs, uint32_t* restrict beside, uint32_t count)
+{
+    uint32_t left = 0u;
+    BUSTER_B2_NOUNROLL
+    for (uint32_t k = 0u; k < count; k += 16u)
+    {
+        const __mmask16 lanes = (__mmask16)(count - k < 16u ? (1u << (count - k)) - 1u : 0xFFFFu);
+        const __m512i v_refs = _mm512_loadu_si512((const void*)(refs + k));
+        const __m512i v_beside = _mm512_loadu_si512((const void*)(beside + k));
+        // As wf_b2_soa_ref_value has it.
+        const __m512i v_field = _mm512_and_si512(_mm512_add_epi32(v_refs, _mm512_set1_epi32(1)), _mm512_set1_epi32(3));
+        const __m512i v_at = _mm512_add_epi32(_mm512_slli_epi32(_mm512_srli_epi32(v_refs, 2), 3), _mm512_add_epi32(v_field, _mm512_set1_epi32(2)));
+        const __m512i v_values = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), lanes, v_at, (const void*)vmops, 4);
+        const __m512i v_number = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), lanes, v_values, (const void*)number, 4);
+        const __mmask16 has = _mm512_test_epi32_mask(v_number, v_number);
+        _mm512_storeu_si512((void*)(refs + left), _mm512_maskz_compress_epi32(has, v_refs));
+        _mm512_storeu_si512((void*)(beside + left), _mm512_maskz_compress_epi32(has, v_beside));
+        left += (uint32_t)__builtin_popcount((uint32_t)has);
+    }
+    return left;
+}
+
+// The operands and results of the four operations from K on go to *V_VALUES, first an operation's three operands and then its result. Returns a bit for each that
+// is there: an operation that reads a value twice does so once. LEFT operations are there from K on.
+static inline __attribute__((always_inline)) uint32_t wf_b2_soa_four_named(const WfOptMop* vmops, uint32_t k, uint32_t left, __m512i* v_values)
+{
+    const uint32_t lanes = left >= 4u ? UINT32_MAX : (UINT32_C(1) << left * 8u) - 1u;
+    const uint32_t there = left >= 4u ? 0xFFFFu : (UINT32_C(1) << left * 4u) - 1u;
+    const __m512i v_fields = _mm512_setr_epi32(3, 4, 5, 2, 11, 12, 13, 10, 19, 20, 21, 18, 27, 28, 29, 26);
+    const __m512i v_first = _mm512_maskz_loadu_epi32((__mmask16)lanes, (const void*)(vmops + k));
+    const __m512i v_second = _mm512_maskz_loadu_epi32((__mmask16)(lanes >> 16), (const void*)(vmops + k + 2u));
+    const __m512i v_all = _mm512_permutex2var_epi32(v_first, v_fields, v_second);
+    const __m512i v_operand0 = _mm512_permutexvar_epi32(_mm512_setr_epi32(0, 0, 0, 0, 4, 4, 4, 4, 8, 8, 8, 8, 12, 12, 12, 12), v_all);
+    const __m512i v_operand1 = _mm512_permutexvar_epi32(_mm512_setr_epi32(1, 1, 1, 1, 5, 5, 5, 5, 9, 9, 9, 9, 13, 13, 13, 13), v_all);
+    const uint32_t again = _mm512_mask_cmpeq_epi32_mask(0x6666, v_all, v_operand0);
+    const uint32_t once_more = _mm512_mask_cmpeq_epi32_mask(0x4444, v_all, v_operand1);
+    *v_values = v_all;
+    return there & ~(again | once_more);
+}
+
+// What each of up to 16 operands and results costs its value if that is in a slot: the weight of its operation, or nothing. LANES has a bit for each reference in
+// V_REFS, four times the operation, and 0 to 2 for its operands or 3 for its result. A result costs, and an operand that is read in a register. A move into an
+// argument or variable and an indirect callee read the slot, as does an operation that can take it as its second operand.
+static inline __attribute__((always_inline)) __m512i wf_b2_soa_slot_costs(const WfOptMop* vmops, const uint32_t* weights, __mmask16 lanes, __m512i v_refs)
+{
+    const uint32_t memory = (uint32_t)(BUSTER_WF_VMOP_F_SPILL_FOLD | BUSTER_WF_VMOP_F_HAS_MEM) << 24;
+    const __m512i v_op = _mm512_srli_epi32(v_refs, 2);
+    const __m512i v_place = _mm512_and_si512(v_refs, _mm512_set1_epi32(3));
+    const __m512i v_head = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), lanes, _mm512_slli_epi32(v_op, 3), (const void*)vmops, 4);
+    const __m512i v_weight = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), lanes, v_op, (const void*)weights, 4);
+    const __m512i v_free = _mm512_permutex2var_epi8(_mm512_load_si512((const void*)wf_b2_soa_reads_slot), v_head, _mm512_load_si512((const void*)(wf_b2_soa_reads_slot + 64)));
+    const uint32_t result = _mm512_cmpeq_epi32_mask(v_place, _mm512_set1_epi32(3));
+    const uint32_t folds = _mm512_mask_cmpeq_epi32_mask(_mm512_cmpeq_epi32_mask(v_place, _mm512_set1_epi32(1)), _mm512_and_si512(v_head, _mm512_set1_epi32((int)memory)),
+                                                        _mm512_set1_epi32((int)((uint32_t)BUSTER_WF_VMOP_F_SPILL_FOLD << 24)));
+    const uint32_t free_read = _mm512_test_epi32_mask(v_free, _mm512_set1_epi32(0xFF));
+    return _mm512_maskz_mov_epi32((__mmask16)(result | ~(folds | free_read)), v_weight);
+}
+
+// How many operations are looked at together, a multiple of 4.
+#define BUSTER_WF_B2_NAMED 256u
+
+// Adds what a slot costs (#6460) to COST: what wf_b2_soa_slot_costs says, and the writes of phis. That is for each value with a number, at its number, or for
+// EVERY value, at its own place. Few of the operands and results are such a value's, so those come on a list first.
+static inline __attribute__((always_inline)) void wf_b2_soa_ra_add_slots(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, const WfB2SoaRaState* rs, uint32_t* restrict cost,
+                                                                         const bool every)
+{
+    const uint32_t* const restrict number = rs->over.number;
+    const uint32_t* const restrict weights = rs->over.op_weights;
+    const WfOptMop* const restrict vmops = out->vmops;
+    const uint32_t vmop_count = out->vmop_count;
+    const uint32_t whole = vmop_count & ~3u;
+    const __m512i v_none = _mm512_set1_epi32((int)sf->val_count);
+    const __m512i v_places = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    uint32_t values[BUSTER_WF_B2_NAMED * 4u + 16u];
+    uint32_t refs[BUSTER_WF_B2_NAMED * 4u + 16u];
+    const WfB2SoaValueBits bits = wf_b2_soa_value_bits(number, sf->val_count);
+    for (uint32_t from = 0u; from < vmop_count; from += BUSTER_WF_B2_NAMED)
+    {
+        const uint32_t to = vmop_count - from < BUSTER_WF_B2_NAMED ? vmop_count : from + BUSTER_WF_B2_NAMED;
+        uint32_t count = 0u;
+        BUSTER_B2_NOUNROLL
+        for (uint32_t k = from; k < to; k += 4u)
+        {
+            __m512i v_values;
+            const uint32_t named = BUSTER_LIKELY(k < whole) ? wf_b2_soa_four_named(vmops, k, 4u, &v_values) : wf_b2_soa_four_named(vmops, k, to - k, &v_values);
+            const __mmask16 hit = (__mmask16)((every ? _mm512_cmpneq_epi32_mask(v_values, v_none) : wf_b2_soa_have_bits(&bits, v_values)) & named);
+            _mm512_storeu_si512((void*)(values + count), _mm512_maskz_compress_epi32(hit, v_values));
+            _mm512_storeu_si512((void*)(refs + count), _mm512_maskz_compress_epi32(hit, _mm512_add_epi32(_mm512_set1_epi32((int)(k * 4u)), v_places)));
+            count += (uint32_t)__builtin_popcount((uint32_t)hit);
+        }
+        BUSTER_B2_NOUNROLL
+        for (uint32_t k = 0u; k < count; k += 16u)
+        {
+            uint32_t costs[16] __attribute__((aligned(64)));
+            const uint32_t n = count - k < 16u ? count - k : 16u;
+            _mm512_store_si512((void*)costs, wf_b2_soa_slot_costs(vmops, weights, (__mmask16)((1u << n) - 1u), _mm512_loadu_si512((const void*)(refs + k))));
+            BUSTER_B2_NOVEC
+            for (uint32_t r = 0u; r < n; r += 1u)
+            {
+                const uint32_t v = values[k + r];
+                cost[every ? v : number[v]] += costs[r];
+            }
+        }
+    }
+    for (uint32_t pi = 0u; pi < ctx->phi_bb_count; pi += 1u)
+    {
+        const uint32_t b = ctx->phi_rpo_blocks[pi];
+        const WfOptBlock* const blk = &sf->base_fn->blocks[b];
+        const uint32_t weight = wf_b2_soa_block_weight(out, rs->haz_psum, b);
+        for (uint32_t i = blk->inst_off; i < blk->inst_off + blk->phi_count; i += 1u)
+        {
+            cost[every ? i : number[i]] += wf_b2_bit_get(out->live_bits, i) ? weight : 0u;
+        }
+    }
+}
+
+// The slots' prices of all values with a number.
+static BUSTER_B2_OUTLINE void wf_b2_soa_ra_price_slots(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, WfB2SoaRaState* rs)
+{
+    const uint32_t* const restrict psum = rs->haz_psum;
+    uint32_t* const restrict weights = rs->over.op_weights;
+    // Each block's operations follow those of the block before, so what is written too much is written again. Nothing here waits for the block before.
+    for (uint32_t ri = 0u; ri < out->rpo_count; ri += 1u)
+    {
+        const uint32_t b = out->rpo_order[ri];
+        const uint32_t m0 = out->bb_vmop_off[b];
+        const __m512i v_weight = _mm512_set1_epi32((int)wf_b2_soa_block_weight(out, psum, b));
+        BUSTER_B2_NOUNROLL
+        for (uint32_t k = 0u; k < out->bb_vmop_cnt[b]; k += 16u)
+        {
+            _mm512_storeu_si512((void*)(weights + m0 + k), v_weight);
+        }
+    }
+    memset(rs->over.slot, 0, (size_t)rs->over.count * sizeof(uint32_t));
+    wf_b2_soa_ra_add_slots(sf, ctx, out, rs, rs->over.slot, false);
+    rs->over.slot[0] = 0u; // where the ones without a number that passed added theirs
+    rs->over.slots_ready = true;
+}
+
+// And of all others, where questions about single ones would take longer. Without memory they are asked one by one.
+static BUSTER_B2_COLD void wf_b2_soa_ra_price_every_slot(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, WfB2SoaRaState* rs)
+{
+    uint32_t* const every = (uint32_t*)wf_b2_soa_zalloc(rs->over.arena, ((size_t)sf->val_count + 1u) * sizeof(uint32_t));
+    if (every != NULL)
+    {
+        wf_b2_soa_ra_add_slots(sf, ctx, out, rs, every, true);
+        rs->over.every = every;
+    }
+}
+
+// The same for value V alone, whose interval starts at position START, once the table is there. Few functions ask for one that isn't over a call.
+static BUSTER_B2_COLD uint32_t wf_b2_soa_walk_slot(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, const WfB2SoaRaState* rs, uint32_t v, uint32_t start)
+{
+    const __m512i v_want = _mm512_set1_epi32((int)v);
+    const __m512i v_places = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    // The value's operations stand from FIRST on, and all in front of LAST.
+    const uint32_t first = (start >> 1) - ((start & 1u) == 0u && start != 0u ? 1u : 0u);
+    const uint32_t last = rs->val_end[v] >> 1;
+    const uint32_t made_in = v < sf->inst_count ? ctx->inst_bb[v] : 0u;
+    const bool phi = v < sf->inst_count && v - sf->base_fn->blocks[made_in].inst_off < sf->base_fn->blocks[made_in].phi_count;
+    __m512i v_cost = _mm512_setzero_si512();
+    BUSTER_B2_NOUNROLL
+    for (uint32_t k = first; k < last; k += 4u)
+    {
+        __m512i v_values;
+        const uint32_t named = wf_b2_soa_four_named(out->vmops, k, last - k, &v_values);
+        const __mmask16 hit = _mm512_mask_cmpeq_epi32_mask((__mmask16)named, v_values, v_want);
+        if (BUSTER_UNLIKELY(hit != 0u))
+        {
+            v_cost = _mm512_add_epi32(v_cost, wf_b2_soa_slot_costs(out->vmops, rs->over.op_weights, hit, _mm512_add_epi32(_mm512_set1_epi32((int)(k * 4u)), v_places)));
+        }
+    }
+    return (uint32_t)_mm512_reduce_add_epi32(v_cost) + (phi ? wf_b2_soa_block_weight(out, rs->haz_psum, made_in) : 0u);
+}
+
+// What a slot costs value V, which starts at position START, in a function with prices.
+static inline uint32_t wf_b2_soa_in_slot(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, WfB2SoaRaState* rs, uint32_t v, uint32_t start)
+{
+    const uint32_t n = rs->over.number[v];
+    if (BUSTER_UNLIKELY(!rs->over.slots_ready))
+    {
+        wf_b2_soa_ra_price_slots(sf, ctx, out, rs);
+    }
+    if (n == 0u && rs->over.every == NULL)
+    {
+        // Values that live long would have it go over the same operations again and again.
+        rs->over.walked += (rs->val_end[v] >> 1) - (start >> 1);
+        if (rs->over.walked > out->vmop_count)
+        {
+            wf_b2_soa_ra_price_every_slot(sf, ctx, out, rs);
+        }
+    }
+    return BUSTER_LIKELY(n != 0u) ? rs->over.slot[n] : rs->over.every != NULL ? rs->over.every[v] : wf_b2_soa_walk_slot(sf, ctx, out, rs, v, start);
+}
+
+// What it costs to take value V's general register, LANE: its slot's price in a function with prices, and its weight in any other. A value stays in its lane
+// over many of these questions.
+static inline uint32_t wf_b2_soa_gpr_weight(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, WfB2SoaRaState* rs, uint32_t v, uint32_t start, uint32_t lane)
+{
+    uint32_t weight = rs->val_weight[v];
+    if (rs->priced)
+    {
+        uint32_t* const known = rs->over.lanes;
+        if (known[lane] != v + 1u)
+        {
+            known[lane] = v + 1u;
+            known[lane + 17u] = wf_b2_soa_in_slot(sf, ctx, out, rs, v, start);
+        }
+        weight = known[lane + 17u];
+    }
+    return weight;
+}
+
+// What it costs to take from the value in general register LANE, a value V that starts at position START, that register and give it its slot. One that calls destroy
+// has cost it something already.
+static inline uint32_t wf_b2_soa_taken(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, WfB2SoaRaState* rs, uint32_t v, uint32_t start, uint32_t lane)
+{
+    const uint32_t keep = (BUSTER_WF_B2_GPR_CALLER_MASK >> lane & 1u) != 0u ? rs->over.keep[rs->over.number[v]] : 0u;
+    const uint32_t in_slot = wf_b2_soa_gpr_weight(sf, ctx, out, rs, v, start, lane);
+    return wf_b2_soa_is_remat(sf, v) ? 0u : in_slot > keep ? in_slot - keep : 0u;
+}
+
 // Outlined GPR eviction helper (.text.unlikely. + preserve_most -> full -O3 + lean 10-arg frame, out of hot .text!).
-static BUSTER_B2_OUTLINE_PMOST uint8_t wf_b2_soa_evict_gpr(const WfOptSoAFunc* sf, __m512i v_ge,
-                                                           const uint32_t* gpr_val, const uint32_t* val_weight,
+static BUSTER_B2_OUTLINE_PMOST uint8_t wf_b2_soa_evict_gpr(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, WfB2SoaRaState* rs, __m512i v_ge,
+                                                           const uint32_t* gpr_val,
                                                            uint16_t allowed, uint32_t e, uint32_t wv, uint8_t* val_reg,
                                                            uint32_t* spilled_v, uint32_t* spilled_cnt)
 {
@@ -4482,7 +5255,7 @@ static BUSTER_B2_OUTLINE_PMOST uint8_t wf_b2_soa_evict_gpr(const WfOptSoAFunc* s
             const uint32_t l = (uint32_t)__builtin_ctz(am);
             am &= am - 1u;
             const uint32_t ov = gpr_val[l];
-            wt_arr[l] = wf_b2_soa_is_remat(sf, ov) ? 0u : (val_weight[ov] + 1u);
+            wt_arr[l] = wf_b2_soa_is_remat(sf, ov) ? 0u : (rs->priced ? wf_b2_soa_taken(sf, ctx, out, rs, ov, rs->gpr_from[l], l) : rs->val_weight[ov]) + 1u;
         }
         const __m512i v_mwt = _mm512_load_si512((const void*)wt_arr);
         const uint32_t min_w = _mm512_reduce_min_epu32(v_mwt);
@@ -4503,6 +5276,161 @@ static BUSTER_B2_OUTLINE_PMOST uint8_t wf_b2_soa_evict_gpr(const WfOptSoAFunc* s
             }
             lane = vl;
         }
+    }
+    return lane;
+}
+
+// Whether a slot costs value V more than COST. The store behind the operation that makes V often is more, and then nobody has to work out the rest.
+static inline bool wf_b2_soa_slot_above(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, WfB2SoaRaState* rs, uint32_t v, uint32_t start, uint32_t cost)
+{
+    return (!rs->over.slots_ready && v < sf->inst_count && wf_b2_soa_block_weight(out, rs->haz_psum, ctx->inst_bb[v]) > cost) || wf_b2_soa_in_slot(sf, ctx, out, rs, v, start) > cost;
+}
+
+// What value V, which starts at position START, costs without one of the registers that calls keep: in a slot, or in a register that they destroy, if ROOM says
+// that there is one for it.
+static inline uint32_t wf_b2_soa_loss(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, WfB2SoaRaState* rs, uint32_t v, uint32_t start, uint32_t lane, bool room)
+{
+    const uint32_t keep = room ? rs->over.keep[rs->over.number[v]] : 0u;
+    const uint32_t in_slot = wf_b2_soa_gpr_weight(sf, ctx, out, rs, v, start, lane);
+    return keep != 0u && keep < in_slot ? keep : in_slot;
+}
+
+// The register for value V that calls destroy, of those in ROOM: the one that it would like, or else the highest one, since the low ones are the first that
+// arguments and short values want.
+static inline uint8_t wf_b2_soa_destroyed_reg(const WfB2SoaRaState* rs, uint32_t v, uint32_t room)
+{
+    const uint8_t own = rs->val_pref[v];
+    return own < 16u && (room >> own & 1u) != 0u ? own : (uint8_t)(31u - (uint32_t)__builtin_clz(room));
+}
+
+// What it costs others that value V, whose hazards are HZ, gets a register that calls destroy, when those in BUSY aren't free: nothing, or what the value loses
+// that would lose least, which then has register *FROM. More than any slot costs if V can have none.
+static inline uint32_t wf_b2_soa_spare(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, WfB2SoaRaState* rs, const uint32_t* gpr_val, uint32_t busy, uint8_t hz, uint32_t* from)
+{
+    const uint32_t can = (uint32_t)wf_b2_soa_gpr_allowed_lut[hz & 6u] & BUSTER_WF_B2_GPR_CALLER_MASK;
+    uint32_t spare = (can & ~busy) != 0u ? 0u : UINT32_MAX;
+    BUSTER_B2_NOVEC
+    for (uint32_t todo = (can & ~busy) != 0u ? 0u : can; todo != 0u; todo &= todo - 1u)
+    {
+        const uint32_t l = (uint32_t)__builtin_ctz(todo);
+        const uint32_t taken = wf_b2_soa_taken(sf, ctx, out, rs, gpr_val[l], rs->gpr_from[l], l);
+        *from = taken < spare ? l : *from;
+        spare = taken < spare ? taken : spare;
+    }
+    return spare;
+}
+
+// The lane for value V, an integer or pointer over calls from position S on, when no register is free that calls keep and the function saves anyway
+// (#6460), or 0xFF for its slot. ALLOWED has for each kind of hazard which lanes a value may have, and gets those that the function saves now.
+//   - Another register is saved if that spares V more than half an instruction for each push it adds, with the load at the return. Nothing
+//     waits for those, while a load behind a call stands in the way of what uses it.
+//   - Otherwise the value that would lose least gives its register up, if that is less than V would lose. It gets a register that calls destroy if one has been
+//     free since it started, and that costs less than its slot.
+//   - Otherwise V gets one of those itself, if that costs less than a slot. If none is free, that includes what the value loses that has to leave one.
+// Nothing costs a value less than a quarter of an instruction. So a function whose first block calls saves all five without a question, as long as
+// one is free, and only comes here then. The slots' prices are worked out only where one can matter.
+static BUSTER_B2_OUTLINE_PMOST uint8_t wf_b2_soa_over_call(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, WfB2SoaRaState* rs, __m512i v_ends, uint32_t* gpr_val, uint32_t busy, uint32_t ever,
+                                                           uint32_t v, uint32_t s, uint8_t hz, uint8_t pref, uint16_t* allowed, uint8_t* val_reg, uint32_t* spilled_v, uint32_t* spilled_cnt)
+{
+    const uint32_t callee = BUSTER_WF_B2_GPR_CALLEE_MASK;
+    const uint32_t r12 = UINT32_C(1) << BUSTER_WF_B2_GPR_R12;
+    const uint32_t wanted = pref < 16u ? UINT32_C(1) << pref : 0u;
+    const uint32_t saved = ever & callee;
+    // A value that isn't over a call can have made the function save one of them since.
+    const uint32_t free_m = saved & ~busy;
+    const uint32_t shut = callee & ~(busy | saved);
+    const uint32_t keep = rs->over.keep[rs->over.number[v]];
+    const uint32_t room = (uint32_t)wf_b2_soa_gpr_allowed_lut[hz & 6u] & BUSTER_WF_B2_GPR_CALLER_MASK & ~busy;
+    uint8_t lane = 0xFFu;
+    if (free_m != 0u)
+    {
+        lane = (uint8_t)__builtin_ctz((free_m & wanted) != 0u ? wanted : (free_m & ~r12) != 0u ? free_m & ~r12 : free_m);
+    }
+    else if (shut != 0u)
+    {
+        const uint32_t next = (uint32_t)__builtin_ctz((shut & ~r12) != 0u ? shut & ~r12 : shut);
+        const uint32_t pushes = wf_b2_pushes(saved | UINT32_C(1) << next) - wf_b2_pushes(saved);
+        const uint32_t cost = rs->over.entry_weight * pushes / 2u; // rounded down: what is more than that is more than the half as well
+        // Without room in the others V costs more there than it says.
+        uint32_t from = 0u;
+        const bool opens = cost == 0u || ((keep == 0u || keep > cost || (room == 0u && wf_b2_soa_spare(sf, ctx, out, rs, gpr_val, busy, hz, &from) > cost - keep)) &&
+                                          wf_b2_soa_slot_above(sf, ctx, out, rs, v, s, cost));
+        lane = opens ? (uint8_t)next : lane;
+    }
+    if (lane == 0xFFu)
+    {
+        const uint32_t destroyed = BUSTER_WF_B2_GPR_CALLER_MASK & ~busy;
+        uint32_t spared = 16u;
+        const uint32_t spare = keep != 0u ? wf_b2_soa_spare(sf, ctx, out, rs, gpr_val, busy, hz, &spared) : UINT32_MAX;
+        const uint32_t in_slot = wf_b2_soa_gpr_weight(sf, ctx, out, rs, v, s, 16u);
+        const bool destroyed_pays = keep != 0u && spare < in_slot && keep < in_slot - spare;
+        uint32_t loser = 16u;
+        uint32_t loser_room = 0u;
+        uint32_t least = destroyed_pays ? keep + spare : in_slot;
+        BUSTER_B2_NOVEC
+        for (uint32_t todo = callee & busy; todo != 0u; todo &= todo - 1u)
+        {
+            const uint32_t l = (uint32_t)__builtin_ctz(todo);
+            const uint32_t ov = gpr_val[l];
+            const uint32_t start = rs->gpr_from[l];
+            const bool remat = wf_b2_soa_is_remat(sf, ov);
+            if (rs->over.number[ov] == 0u && !remat && ov < sf->inst_count && wf_b2_soa_block_weight(out, rs->haz_psum, ctx->inst_bb[ov]) >= least)
+            {
+                // It isn't over a call, and the store behind the operation that makes it already costs as much.
+                continue;
+            }
+            // What the last value in a register ended in front of, that has been free since.
+            const uint32_t since = (uint32_t)_mm512_cmplt_epu32_mask(v_ends, _mm512_set1_epi32((int)start));
+            const uint32_t its_room = (uint32_t)wf_b2_soa_gpr_allowed_lut[rs->gpr_haz[l] & 6u] & destroyed & since;
+            const uint32_t theirs = remat ? 0u : wf_b2_soa_loss(sf, ctx, out, rs, ov, start, l, its_room != 0u);
+            loser_room = theirs < least ? its_room : loser_room;
+            loser = theirs < least ? l : loser;
+            least = theirs < least ? theirs : least;
+        }
+        if (loser < 16u)
+        {
+            const uint32_t ov = gpr_val[loser];
+            const uint32_t their_keep = rs->over.keep[rs->over.number[ov]];
+            val_reg[ov] = BUSTER_WF_B2_REG_NONE;
+            if (loser_room != 0u && their_keep != 0u && !wf_b2_soa_is_remat(sf, ov) && their_keep < wf_b2_soa_gpr_weight(sf, ctx, out, rs, ov, rs->gpr_from[loser], loser))
+            {
+                const uint8_t reg = wf_b2_soa_destroyed_reg(rs, ov, loser_room);
+                val_reg[ov] = reg;
+                gpr_val[reg] = ov;
+                rs->gpr_from[reg] = rs->gpr_from[loser];
+                rs->gpr_haz[reg] = rs->gpr_haz[loser];
+                rs->over.moved = reg;
+                rs->over.moved_from = (uint8_t)loser;
+                rs->over.moved_any = true;
+            }
+            else if (!wf_b2_soa_is_remat(sf, ov))
+            {
+                spilled_v[*spilled_cnt] = ov;
+                *spilled_cnt += 1u;
+            }
+            lane = (uint8_t)loser;
+        }
+        else if (destroyed_pays)
+        {
+            lane = room != 0u ? wf_b2_soa_destroyed_reg(rs, v, room) : (uint8_t)spared;
+            if (room == 0u)
+            {
+                const uint32_t ov = gpr_val[spared];
+                val_reg[ov] = BUSTER_WF_B2_REG_NONE;
+                if (!wf_b2_soa_is_remat(sf, ov))
+                {
+                    spilled_v[*spilled_cnt] = ov;
+                    *spilled_cnt += 1u;
+                }
+            }
+            rs->kept_v[rs->kept_count] = v;
+            rs->kept_count += 1u;
+        }
+    }
+    const uint32_t now = saved | (lane < 16u ? UINT32_C(1) << lane & callee : 0u);
+    for (uint32_t k = 1u; k < 8u; k += 2u)
+    {
+        allowed[k] = (uint16_t)now;
     }
     return lane;
 }
@@ -4643,31 +5571,37 @@ static BUSTER_B2_COLD_PMOST void wf_b2_soa_alloc_non_gpr(const WfOptSoAFunc* sf,
 static BUSTER_B2_COLD uint16_t wf_b2_soa_color_spills(WfOptIrArena* arena, uint32_t lpos, uint32_t np,
                                                           const uint32_t* spilled_v, uint32_t spilled_cnt,
                                                           const uint32_t* val_start, const uint32_t* val_end,
-                                                          const uint32_t* val_weight, uint16_t* val_slot,
-                                                          bool unshared)
+                                                          uint16_t* val_slot, bool unshared)
 {
     uint16_t spill_slots = 0u;
     uint32_t* const s_head = (uint32_t*)wf_opt_ir_arena_alloc(arena, (size_t)(lpos + 2u) * sizeof(uint32_t), 64u);
     uint32_t* const s_next = (uint32_t*)wf_opt_ir_arena_alloc(arena, (size_t)np * sizeof(uint32_t), 64u);
     uint32_t* const extra_slot_end =
         (uint32_t*)wf_opt_ir_arena_alloc(arena, (size_t)(spilled_cnt + 16u) * sizeof(uint32_t), 64u);
-    uint32_t* const slot_weight =
-        (uint32_t*)wf_opt_ir_arena_zalloc(arena, (size_t)(spilled_cnt + 16u) * sizeof(uint32_t), 64u);
-    if (s_head != NULL && s_next != NULL && extra_slot_end != NULL && slot_weight != NULL)
+    // A bit for each position where one of them starts. There are few, and only there S_HEAD says anything.
+    uint64_t* const starts = (uint64_t*)wf_opt_ir_arena_zalloc(arena, (size_t)((lpos >> 6) + 1u) * sizeof(uint64_t), 64u);
+    if (s_head != NULL && s_next != NULL && extra_slot_end != NULL && starts != NULL)
     {
-        memset(s_head, 0xFF, (size_t)(lpos + 2u) * sizeof(uint32_t));
         for (uint32_t k = 0u; k < spilled_cnt; k += 1u)
         {
             const uint32_t v = spilled_v[k];
             const uint32_t stp = val_start[v];
-            s_next[v] = s_head[stp];
+            const uint64_t bit = UINT64_C(1) << (stp & 63u);
+            s_next[v] = (starts[stp >> 6] & bit) != 0u ? s_head[stp] : UINT32_MAX;
             s_head[stp] = v;
+            starts[stp >> 6] |= bit;
         }
         __m512i v_fast_end = _mm512_set1_epi32(-1);
-        for (uint32_t p = 0u; p < lpos; p += 1u)
+        for (uint32_t w = 0u; w <= lpos >> 6; w += 1u)
         {
-            for (uint32_t v = s_head[p]; v != UINT32_MAX; v = s_next[v])
+            uint32_t v = UINT32_MAX;
+            for (uint64_t set = starts[w]; set != 0u || v != UINT32_MAX; v = s_next[v])
             {
+                if (v == UINT32_MAX)
+                {
+                    v = s_head[(w << 6) + (uint32_t)__builtin_ctzll(set)];
+                    set &= set - 1u;
+                }
                 const uint32_t s = val_start[v];
                 const uint32_t e = unshared ? UINT32_MAX : val_end[v];
                 uint16_t picked = BUSTER_WF_B2_SLOT_NONE;
@@ -4708,45 +5642,58 @@ static BUSTER_B2_COLD uint16_t wf_b2_soa_color_spills(WfOptIrArena* arena, uint3
                     spill_slots += 1u;
                 }
                 val_slot[v] = picked;
-                slot_weight[picked] += val_weight[v];
-            }
-        }
-        if (spill_slots > 8u)
-        {
-            uint16_t* const order = (uint16_t*)wf_opt_ir_arena_alloc(arena, (size_t)spill_slots * sizeof(uint16_t), 64u);
-            uint16_t* const remap = (uint16_t*)wf_opt_ir_arena_alloc(arena, (size_t)spill_slots * sizeof(uint16_t), 64u);
-            if (order != NULL && remap != NULL)
-            {
-                for (uint16_t sl = 0u; sl < spill_slots; sl += 1u)
-                {
-                    order[sl] = sl;
-                }
-                for (uint16_t i = 0u; i < 8u; i += 1u)
-                {
-                    uint16_t best = i;
-                    for (uint16_t j = (uint16_t)(i + 1u); j < spill_slots; j += 1u)
-                    {
-                        if (slot_weight[order[j]] > slot_weight[order[best]])
-                        {
-                            best = j;
-                        }
-                    }
-                    const uint16_t tmp = order[i];
-                    order[i] = order[best];
-                    order[best] = tmp;
-                }
-                for (uint16_t i = 0u; i < spill_slots; i += 1u)
-                {
-                    remap[order[i]] = i;
-                }
-                for (uint32_t k = 0u; k < spilled_cnt; k += 1u)
-                {
-                    val_slot[spilled_v[k]] = remap[val_slot[spilled_v[k]]];
-                }
             }
         }
     }
     return spill_slots;
+}
+
+// Gives the eight of the SPILL_SLOTS slots of the values at SPILLED_V that weigh the most the first places, whose displacements have a byte. So nobody has to know a
+// weight if there are no more.
+static BUSTER_B2_COLD void wf_b2_soa_order_slots(WfOptIrArena* arena, const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, WfB2SoaRaState* rs, const uint32_t* spilled_v,
+                                                 uint32_t spilled_cnt, const uint32_t* val_start, uint16_t spill_slots)
+{
+    if (!rs->priced && !rs->weights_ready)
+    {
+        wf_b2_soa_ra_ensure_weights(sf, ctx, out, rs);
+    }
+    uint32_t* const slot_weight = (uint32_t*)wf_opt_ir_arena_zalloc(arena, (size_t)(spilled_cnt + 16u) * sizeof(uint32_t), 64u);
+    uint16_t* const order = (uint16_t*)wf_opt_ir_arena_alloc(arena, (size_t)spill_slots * sizeof(uint16_t), 64u);
+    uint16_t* const remap = (uint16_t*)wf_opt_ir_arena_alloc(arena, (size_t)spill_slots * sizeof(uint16_t), 64u);
+    if (slot_weight != NULL && order != NULL && remap != NULL)
+    {
+        for (uint32_t k = 0u; k < spilled_cnt; k += 1u)
+        {
+            const uint32_t v = spilled_v[k];
+            slot_weight[rs->val_slot[v]] += rs->priced ? wf_b2_soa_in_slot(sf, ctx, out, rs, v, val_start[v]) : rs->val_weight[v];
+        }
+        for (uint16_t sl = 0u; sl < spill_slots; sl += 1u)
+        {
+            order[sl] = sl;
+        }
+        for (uint16_t i = 0u; i < 8u; i += 1u)
+        {
+            uint16_t best = i;
+            for (uint16_t j = (uint16_t)(i + 1u); j < spill_slots; j += 1u)
+            {
+                if (slot_weight[order[j]] > slot_weight[order[best]])
+                {
+                    best = j;
+                }
+            }
+            const uint16_t tmp = order[i];
+            order[i] = order[best];
+            order[best] = tmp;
+        }
+        for (uint16_t i = 0u; i < spill_slots; i += 1u)
+        {
+            remap[order[i]] = i;
+        }
+        for (uint32_t k = 0u; k < spilled_cnt; k += 1u)
+        {
+            rs->val_slot[spilled_v[k]] = remap[rs->val_slot[spilled_v[k]]];
+        }
+    }
 }
 
 typedef struct WfB2SoaEmitCtx WfB2SoaEmitCtx;
@@ -4758,8 +5705,12 @@ struct WfB2SoaEmitCtx
     const WfB2SoaCtx* ctx;
     const WfOptB2FuncOut* out;
     const uint8_t* val_reg;
+    const uint16_t* val_slot;
     const uint32_t* val_end;
-    const uint32_t* val_loc_u32;
+    const uint32_t* val_loc_u32; // where each value is, and behind them the slots of those in registers that calls destroy
+    const uint32_t* named;  // the value of each number that one of those has
+    const WfOptMop* ops;    // the current block's, with the moves among them if it has some,
+    const uint32_t* at;     // and then for each the operation that it is, or stands in front of
     uint64_t* in_reg_xbb_bits;
     WfB2MopBuf* mbuf;
     uint32_t* reg_end_pos;
@@ -4785,9 +5736,21 @@ struct WfB2SoaScratchState
     bool expired_now;
 };
 
-static BUSTER_B2_OUTLINE void wf_b2_soa_emit_sync_rmask(WfB2SoaEmitCtx* ec, uint32_t j)
+// Operation J of the current block, counted over the function.
+static inline uint32_t wf_b2_soa_op_at(const WfB2SoaEmitCtx* ec, uint32_t j)
+{
+    return BUSTER_UNLIKELY(ec->at != NULL) ? ec->at[j] : ec->cur_moff + j;
+}
+
+// The value that operand V names, if it doesn't name the slot of one.
+static inline uint32_t wf_b2_soa_value_of(const WfB2SoaEmitCtx* ec, uint32_t v)
 {
     const uint32_t nval = ec->sf->val_count;
+    return BUSTER_UNLIKELY(v > nval) ? ec->named[v - nval - 1u] : v;
+}
+
+static BUSTER_B2_OUTLINE void wf_b2_soa_emit_sync_rmask(WfB2SoaEmitCtx* ec, uint32_t j)
+{
     if (ec->synced_j == UINT32_MAX)
     {
         if (!ec->in_reg_xbb_ready)
@@ -4799,28 +5762,25 @@ static BUSTER_B2_OUTLINE void wf_b2_soa_emit_sync_rmask(WfB2SoaEmitCtx* ec, uint
                                                     ec->reg_end_pos, ec->cur_bb);
         ec->synced_j = 0u;
     }
-    const WfOptMop* const restrict vmops = ec->out->vmops + ec->cur_moff;
+    const WfOptMop* const restrict vmops = ec->ops;
     const uint8_t* const restrict val_reg = ec->val_reg;
     const uint32_t* const restrict val_end = ec->val_end;
     uint32_t* const restrict reg_end_pos = ec->reg_end_pos;
     uint64_t rmask = ec->live_rmask;
+    // Whether an operation has a result in a register can't be foreseen. The absent value has none, and what has none goes to one place more.
+    BUSTER_B2_NOVEC
     for (uint32_t k = ec->synced_j; k < j; k += 1u)
     {
         const WfOptMop* const km = &vmops[k];
-        if (__builtin_expect(km->op == WF_MOP2_CALL_REL || km->op == WF_MOP2_CALL_IND, 0))
-        {
-            rmask &= (uint64_t)BUSTER_WF_B2_GPR_CALLEE_MASK;
-        }
         const uint32_t kvd = km->v_dst;
-        if (kvd < nval)
-        {
-            const uint8_t kr = val_reg[kvd];
-            if (kr < BUSTER_WF_B2_PHYS_REG_COUNT)
-            {
-                rmask |= (UINT64_C(1) << kr);
-                reg_end_pos[kr] = val_end[kvd];
-            }
-        }
+        const uint32_t kr = val_reg[kvd];
+        const uint32_t end = val_end[kvd];
+        const uint32_t in_reg = kr < BUSTER_WF_B2_PHYS_REG_COUNT ? 1u : 0u;
+        uint64_t stays = (km->op == WF_MOP2_CALL_REL ? 1u : 0u) | (km->op == WF_MOP2_CALL_IND ? 1u : 0u);
+        __asm__("" : "+r"(stays)); // or the compiler branches on it
+        stays = (stays - 1u) | (uint64_t)BUSTER_WF_B2_GPR_CALLEE_MASK;
+        rmask = (rmask & stays) | (uint64_t)in_reg << (kr & 63u);
+        reg_end_pos[in_reg != 0u ? kr : BUSTER_WF_B2_PHYS_REG_COUNT] = end;
     }
     ec->live_rmask = rmask;
     ec->synced_j = j;
@@ -4832,8 +5792,7 @@ static BUSTER_B2_COLD void wf_b2_soa_emit_spill_store(WfB2SoaEmitCtx* ec, uint8_
     WfOptPhysMop sp = { WF_MOP2_SPILL_STORE,
                         mw,
                         0u,
-                        (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME |
-                                  BUSTER_WF_PMOP_F_SPILL_STORE),
+                        BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME,
                         BUSTER_WF_B2_REG_NONE,
                         src_r,
                         BUSTER_WF_B2_REG_NONE,
@@ -4894,8 +5853,7 @@ static BUSTER_B2_COLD void wf_b2_soa_emit_restore_scratch(WfB2SoaEmitCtx* ec, co
         WfOptPhysMop rp = { WF_MOP2_RELOAD_LOAD,
                             wf_b2_borrowed_width(ec->slots, wf_b2_reg_rclass(reg)),
                             0u,
-                            (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME |
-                                      BUSTER_WF_PMOP_F_RELOAD_LOAD),
+                            BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME,
                             reg,
                             BUSTER_WF_B2_REG_NONE,
                             BUSTER_WF_B2_REG_NONE,
@@ -4906,27 +5864,13 @@ static BUSTER_B2_COLD void wf_b2_soa_emit_restore_scratch(WfB2SoaEmitCtx* ec, co
     }
 }
 
-// Cold ZMM expire + save-scratch fallback when no register is free (0% on SQLite/Lua; zero ZMM/vzeroupper in emit_slow!).
-static BUSTER_B2_COLD uint8_t wf_b2_soa_emit_pick_scratch_slow(WfB2SoaEmitCtx* ec, uint32_t pos, uint64_t can, uint64_t pinned,
-                                                               WfB2SoaScratchState* ss)
+// Of the registers FREE_M, which aren't empty, those that cost nothing to use, if there are any: first what a call destroys anyway, then what
+// the function saves already.
+static inline uint64_t wf_b2_soa_cheapest(const WfB2SoaEmitCtx* ec, uint64_t free_m)
 {
-    uint64_t free_m = 0u;
-    if (!ss->expired_now)
-    {
-        ec->live_rmask &= wf_b2_soa_used_from(ec, pos);
-        ss->expired_now = true;
-        free_m = can & ~(ec->live_rmask | pinned);
-    }
-    uint8_t tr = BUSTER_WF_B2_REG_NONE;
-    if (BUSTER_LIKELY(free_m != 0u))
-    {
-        tr = wf_b2_first_reg(free_m);
-    }
-    else
-    {
-        tr = wf_b2_soa_emit_save_scratch(ec, can, pinned, ss);
-    }
-    return tr;
+    const uint64_t unsaved = free_m & ~(uint64_t)BUSTER_WF_B2_GPR_CALLEE_MASK;
+    const uint64_t saved = free_m & (ec->out->callee_saved_mask | ec->mbuf->scratch_rmask);
+    return unsaved != 0u ? unsaved : saved != 0u ? saved : free_m;
 }
 
 // Cold scratch fallback when every unused caller-saved register is taken (0.81% of vmops; shrinks emit_slow!).
@@ -4938,16 +5882,15 @@ static BUSTER_B2_COLD uint8_t wf_b2_soa_emit_pick_scratch_cold(WfB2SoaEmitCtx* e
         wf_b2_soa_emit_sync_rmask(ec, j);
         ss->synced_now = true;
     }
-    const uint64_t free_m = can & ~(ec->live_rmask | pinned);
-    uint8_t tr = BUSTER_WF_B2_REG_NONE;
-    if (BUSTER_LIKELY(free_m != 0u))
+    uint64_t free_m = can & ~(ec->live_rmask | pinned);
+    if ((free_m & ~(uint64_t)BUSTER_WF_B2_GPR_CALLEE_MASK) == 0u && !ss->expired_now)
     {
-        tr = wf_b2_first_reg(free_m);
+        // The registers of values that have ended are free as well, and may be among those that a call destroys.
+        ec->live_rmask &= wf_b2_soa_used_from(ec, pos);
+        ss->expired_now = true;
+        free_m = can & ~(ec->live_rmask | pinned);
     }
-    else
-    {
-        tr = wf_b2_soa_emit_pick_scratch_slow(ec, pos, can, pinned, ss);
-    }
+    const uint8_t tr = free_m != 0u ? wf_b2_first_reg(wf_b2_soa_cheapest(ec, free_m)) : wf_b2_soa_emit_save_scratch(ec, can, pinned, ss);
     // This one may be a callee-saved register that no value was allocated to (#5834).
     ec->mbuf->scratch_rmask |= UINT64_C(1) << tr;
     return tr;
@@ -4995,7 +5938,7 @@ static BUSTER_B2_COLD void wf_b2_soa_emit_div(WfB2SoaEmitCtx* ec, uint32_t j, ui
     const uint8_t res_r =
         (mop == WF_MOP2_IREM || mop == WF_MOP2_UREM) ? BUSTER_WF_B2_GPR_RDX : BUSTER_WF_B2_GPR_RAX;
     WfOptPhysMop pm = { mop, mw, 0u, 0u, res_r, BUSTER_WF_B2_GPR_RAX, lr1, BUSTER_WF_B2_REG_NONE, 0, 0 };
-    wf_b2_emit_pmop(ec->mbuf, pm, wf_b2_cert_selected(ec->cur_moff + j, BUSTER_WF_B2_SLOT_NONE));
+    wf_b2_emit_pmop(ec->mbuf, pm, wf_b2_cert_selected(wf_b2_soa_op_at(ec, j), BUSTER_WF_B2_SLOT_NONE));
     if (ld != BUSTER_WF_B2_REG_NONE && ld != res_r)
     {
         WfOptPhysMop cp = { WF_MOP2_MOV_RR, mw, 0u, 0u, ld, res_r, BUSTER_WF_B2_REG_NONE, BUSTER_WF_B2_REG_NONE, 0, 0 };
@@ -5030,7 +5973,7 @@ static BUSTER_B2_COLD void wf_b2_soa_emit_call_slow(WfB2SoaEmitCtx* ec, uint32_t
 {
     const uint8_t mop = m->op;
     const uint8_t mw = m->width;
-    const uint32_t c_s0 = m->v_src0;
+    const uint32_t c_s0 = wf_b2_soa_value_of(ec, m->v_src0);
     const WfOptSoAFunc* const sf = ec->sf;
     const uint32_t nval = sf->val_count;
     uint8_t flags = 0u;
@@ -5057,7 +6000,7 @@ static BUSTER_B2_COLD void wf_b2_soa_emit_call_slow(WfB2SoaEmitCtx* ec, uint32_t
         ret_r = drc == WF_B2_RC_XMM ? (uint8_t)BUSTER_WF_B2_XMM_BASE : (uint8_t)BUSTER_WF_B2_GPR_RAX;
     }
     WfOptPhysMop pm = { mop, mw, m->cc_scale, flags, ret_r, lr0, BUSTER_WF_B2_REG_NONE, BUSTER_WF_B2_REG_NONE, disp, (int32_t)m->aux };
-    wf_b2_emit_pmop(ec->mbuf, pm, wf_b2_cert_selected(ec->cur_moff + j, flags != 0u ? s0_slot : BUSTER_WF_B2_SLOT_NONE));
+    wf_b2_emit_pmop(ec->mbuf, pm, wf_b2_cert_selected(wf_b2_soa_op_at(ec, j), flags != 0u ? s0_slot : BUSTER_WF_B2_SLOT_NONE));
     if (c_vd < nval)
     {
         if (ld != BUSTER_WF_B2_REG_NONE && ld != ret_r)
@@ -5131,10 +6074,8 @@ static BUSTER_B2_COLD uint8_t wf_b2_soa_emit_free_gpr(WfB2SoaEmitCtx* ec, uint32
     const uint32_t ends = _mm512_cmpge_epu32_mask(_mm512_loadu_si512((const void*)ec->reg_end_pos), _mm512_set1_epi32((int)pos));
     const uint32_t busy = ((uint32_t)ec->live_rmask & ends) | (uint32_t)pinned;
     const uint32_t free_m = BUSTER_WF_B2_GPR_ALLOC_MASK & ~busy;
-    const uint32_t caller = free_m & BUSTER_WF_B2_GPR_CALLER_MASK;
-    const uint32_t pick = caller != 0u ? caller : free_m;
-    const uint8_t reg = pick != 0u ? (uint8_t)__builtin_ctz(pick) : BUSTER_WF_B2_REG_NONE;
-    ec->mbuf->scratch_rmask |= pick != 0u ? UINT64_C(1) << reg : 0u;
+    const uint8_t reg = free_m != 0u ? (uint8_t)__builtin_ctzll(wf_b2_soa_cheapest(ec, free_m)) : BUSTER_WF_B2_REG_NONE;
+    ec->mbuf->scratch_rmask |= free_m != 0u ? UINT64_C(1) << reg : 0u;
     return reg;
 }
 
@@ -5142,7 +6083,7 @@ static BUSTER_B2_COLD uint8_t wf_b2_soa_emit_free_gpr(WfB2SoaEmitCtx* ec, uint32
 // the way, where another argument might already be.
 static BUSTER_B2_COLD void wf_b2_soa_emit_arg(WfB2SoaEmitCtx* ec, uint32_t j, const WfOptMop* m, uint32_t loc)
 {
-    const uint32_t v = m->v_src0;
+    const uint32_t v = wf_b2_soa_value_of(ec, m->v_src0);
     const uint8_t op = ec->sf->op[v];
     const uint64_t imm = ec->sf->imm_u64[v];
     const uint16_t slot = (uint16_t)((loc >> 8) & 0xFFFFu);
@@ -5179,7 +6120,7 @@ static BUSTER_B2_COLD void wf_b2_soa_emit_arg(WfB2SoaEmitCtx* ec, uint32_t j, co
         pm.flags = BUSTER_WF_PMOP_F_MEM_FRAME;
         pm.disp = -(int32_t)ec->ctx->alloca_off[v];
     }
-    wf_b2_emit_pmop(ec->mbuf, pm, wf_b2_cert_selected(ec->cur_moff + j, slot));
+    wf_b2_emit_pmop(ec->mbuf, pm, wf_b2_cert_selected(wf_b2_soa_op_at(ec, j), slot));
 }
 
 // Value V, which K-RA left in SLOT or makes again, into register REG.
@@ -5194,14 +6135,16 @@ static BUSTER_B2_COLD void wf_b2_soa_emit_reload(WfB2SoaEmitCtx* ec, uint32_t v,
         WfOptPhysMop rp = { WF_MOP2_RELOAD_LOAD,
                             wf_b2_type_width(ec->sf->ty[v]),
                             0u,
-                            (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME | BUSTER_WF_PMOP_F_RELOAD_LOAD),
+                            BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME,
                             reg,
                             BUSTER_WF_B2_REG_NONE,
                             BUSTER_WF_B2_REG_NONE,
                             BUSTER_WF_B2_REG_NONE,
                             wf_b2_slot_disp(ec->slots, slot),
                             0 };
-        wf_b2_emit_pmop(ec->mbuf, rp, wf_b2_cert_move(slot));
+        WfOptPhysCert pc = wf_b2_cert_move(slot);
+        pc.kept = ec->val_reg[v] != BUSTER_WF_B2_REG_NONE ? 2u : 0u; // it has a register, which a call has destroyed
+        wf_b2_emit_pmop(ec->mbuf, rp, pc);
     }
 }
 
@@ -5232,10 +6175,13 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_emit_slow(WfB2SoaEmitCtx* ec, uint32_t 
         uint8_t lr2 = (uint8_t)(r2_loc & 0xFFu);
         const uint16_t s2_slot = (uint16_t)((r2_loc >> 8) & 0xFFFFu);
 
+        const uint32_t v_s0 = wf_b2_soa_value_of(ec, m->v_src0);
+        const uint32_t v_s1 = wf_b2_soa_value_of(ec, m->v_src1);
+        const uint32_t v_s2 = wf_b2_soa_value_of(ec, m->v_src2);
         const uint32_t c_vd = m->v_dst < ni ? m->v_dst : BUSTER_WF_IR_VAL_NONE;
-        uint32_t c_s0 = m->v_src0 < ni ? m->v_src0 : BUSTER_WF_IR_VAL_NONE;
-        uint32_t c_s1 = m->v_src1 < ni ? m->v_src1 : BUSTER_WF_IR_VAL_NONE;
-        const uint32_t c_s2 = m->v_src2 < ni ? m->v_src2 : BUSTER_WF_IR_VAL_NONE;
+        uint32_t c_s0 = v_s0 < ni ? v_s0 : BUSTER_WF_IR_VAL_NONE;
+        uint32_t c_s1 = v_s1 < ni ? v_s1 : BUSTER_WF_IR_VAL_NONE;
+        const uint32_t c_s2 = v_s2 < ni ? v_s2 : BUSTER_WF_IR_VAL_NONE;
 
         WfB2SoaScratchState ss;
         ss.saved_cnt = 0u;
@@ -5356,7 +6302,10 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_emit_slow(WfB2SoaEmitCtx* ec, uint32_t 
                 }
                 if (!reused)
                 {
-                    const uint8_t tr = wf_b2_soa_emit_pick_scratch(ec, j, pos, sf->ty[sv], pinned, &ss);
+                    // What a two-address operation writes over goes straight to the result's register, unless another operand is there.
+                    const bool over = k == 0u && (mfl & BUSTER_WF_VMOP_F_TWO_ADDR) != 0u && c_vd < ni && ld != lr1 && ld != lr2 &&
+                                      wf_b2_reg_rclass(ld) == wf_b2_type_rclass(sf->ty[sv]);
+                    const uint8_t tr = over ? ld : wf_b2_soa_emit_pick_scratch(ec, j, pos, sf->ty[sv], pinned, &ss);
                     pinned |= (UINT64_C(1) << tr);
                     wf_b2_soa_emit_reload(ec, sv, tr, ss_arr[k]);
                     sr_arr[k] = tr;
@@ -5410,7 +6359,7 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_emit_slow(WfB2SoaEmitCtx* ec, uint32_t 
                 }
             }
             WfOptPhysMop pm = { mop, mw, mcs, pflags, out_r, lr0, lr1, lr2, pdisp, (int32_t)m->aux };
-            wf_b2_emit_pmop(ec->mbuf, pm, wf_b2_cert_selected(ec->cur_moff + j, folded_slot));
+            wf_b2_emit_pmop(ec->mbuf, pm, wf_b2_cert_selected(wf_b2_soa_op_at(ec, j), folded_slot));
 
             if (BUSTER_UNLIKELY(need_dst_spill && sd_slot != BUSTER_WF_B2_SLOT_NONE))
             {
@@ -6128,9 +7077,10 @@ static BUSTER_B2_OUTLINE bool wf_b2_soa_ra_build_irred(WfOptIrArena* arena, cons
     uint32_t nv = 0u;
     uint32_t* const bucket_head = (uint32_t*)wf_b2_soa_alloc(arena, (size_t)(lpos + 2u) * sizeof(uint32_t));
     uint32_t* const bucket_next = (uint32_t*)wf_b2_soa_alloc(arena, (size_t)vp * sizeof(uint32_t));
-    if (bucket_head != NULL && bucket_next != NULL)
+    // A bit for each position where a value starts. Only there BUCKET_HEAD says anything.
+    uint64_t* const starts = (uint64_t*)wf_b2_soa_zalloc(arena, (size_t)((lpos >> 6) + 1u) * sizeof(uint64_t));
+    if (bucket_head != NULL && bucket_next != NULL && starts != NULL)
     {
-        memset(bucket_head, 0xFF, (size_t)(lpos + 2u) * sizeof(uint32_t));
         BUSTER_B2_NOVEC
         for (uint32_t v = nval; v > 0u; v -= 1u)
         {
@@ -6142,21 +7092,28 @@ static BUSTER_B2_OUTLINE bool wf_b2_soa_ra_build_irred(WfOptIrArena* arena, cons
                 {
                     val_end[id] = stp;
                 }
-                bucket_next[id] = bucket_head[stp];
+                const uint64_t bit = UINT64_C(1) << (stp & 63u);
+                bucket_next[id] = (starts[stp >> 6] & bit) != 0u ? bucket_head[stp] : UINT32_MAX;
                 bucket_head[stp] = id;
+                starts[stp >> 6] |= bit;
                 nv += 1u;
             }
         }
         uint32_t si = 0u;
         BUSTER_B2_NOVEC
-        for (uint32_t p = 0u; p < lpos; p += 1u)
+        for (uint32_t w = 0u; w <= lpos >> 6; w += 1u)
         {
-            for (uint32_t v = bucket_head[p]; v != UINT32_MAX; v = bucket_next[v])
+            BUSTER_B2_NOVEC
+            for (uint64_t set = starts[w]; set != 0u; set &= set - 1u)
             {
-                sorted_v[si] = v;
-                sorted_s[si] = p;
-                sorted_e[si] = val_end[v];
-                si += 1u;
+                const uint32_t p = (w << 6) + (uint32_t)__builtin_ctzll(set);
+                for (uint32_t v = bucket_head[p]; v != UINT32_MAX; v = bucket_next[v])
+                {
+                    sorted_v[si] = v;
+                    sorted_s[si] = p;
+                    sorted_e[si] = val_end[v];
+                    si += 1u;
+                }
             }
         }
     }
@@ -6416,44 +7373,49 @@ static BUSTER_B2_OUTLINE bool wf_b2_soa_ra_merge_homes(WfOptIrArena* arena, cons
     const uint32_t* const restrict bb_vmop_cnt = out->bb_vmop_cnt;
     uint32_t* const restrict val_end = rs->val_end;
 
-    uint32_t h_start_stk[64];
-    uint32_t home_v_stk[64];
-    uint32_t home_s_stk[64];
-    uint32_t* h_start = h_start_stk;
-    uint32_t* home_v = home_v_stk;
-    uint32_t* home_s = home_s_stk;
-    if (nh_all > 64u)
+    // One place more for the writes that don't count, and for each write where its block's operations start and end.
+    const uint32_t write_count = fn->home_write_count;
+    uint32_t* const slab = (uint32_t*)wf_b2_soa_alloc(arena, (((size_t)nh_all + 1u) * 3u + (size_t)write_count * 2u) * sizeof(uint32_t));
+    uint32_t* const restrict h_start = slab;
+    uint32_t* const restrict home_v = slab + (slab != NULL ? nh_all + 1u : 0u);
+    uint32_t* const restrict home_s = home_v + (slab != NULL ? nh_all + 1u : 0u);
+    uint32_t* const restrict write_from = home_s + (slab != NULL ? nh_all + 1u : 0u);
+    uint32_t* const restrict write_to = write_from + (slab != NULL ? write_count : 0u);
+    if (slab == NULL)
     {
-        h_start = (uint32_t*)wf_b2_soa_alloc(arena, (size_t)nh_all * sizeof(uint32_t));
-        home_v = (uint32_t*)wf_b2_soa_alloc(arena, (size_t)nh_all * sizeof(uint32_t));
-        home_s = (uint32_t*)wf_b2_soa_alloc(arena, (size_t)nh_all * sizeof(uint32_t));
-        if (h_start == NULL || home_v == NULL || home_s == NULL)
-        {
-            ok = false;
-        }
+        ok = false;
     }
 
     if (ok)
     {
-        memset(h_start, 0xFF, (size_t)nh_all * sizeof(uint32_t));
+        memset(h_start, 0xFF, ((size_t)nh_all + 1u) * sizeof(uint32_t));
 
-        // A home starts at its first write, and a write keeps it to its block's end (for loops' latches).
+        // A home starts at its first write, and a write keeps it to its block's end (for loops' latches). Few blocks have a write, and no write counts that the
+        // rows found dead, so neither loop branches on either.
+        BUSTER_B2_NOVEC
         for (uint32_t ri = 0u; ri < rpo_cnt; ri += 1u)
         {
             const uint32_t b = rpo_order[ri];
-            const WfOptBlock* const blk = &fn->blocks[b];
-            for (uint32_t k = 0u; k < blk->hw_count; k += 1u)
+            const uint32_t from = bb_vmop_off[b];
+            const uint32_t off = fn->blocks[b].hw_off;
+            const uint32_t count = fn->blocks[b].hw_count;
+            uint32_t k = 0u;
+            do
             {
-                const uint32_t hwi = blk->hw_off + k;
-                if (ctx->hw_live[hwi] != 0u)
-                {
-                    const uint32_t h = fn->home_writes[hwi].home;
-                    const uint32_t be = (bb_vmop_off[b] + bb_vmop_cnt[b]) << 1;
-                    const uint32_t at = ((bb_vmop_off[b] + ctx->hw_at[hwi]) << 1) + 2u;
-                    val_end[ni + h] = be > val_end[ni + h] ? be : val_end[ni + h];
-                    h_start[h] = at < h_start[h] ? at : h_start[h];
-                }
-            }
+                const __mmask16 lanes = (__mmask16)(count - k >= 16u ? 0xFFFFu : (1u << (count - k)) - 1u);
+                _mm512_mask_storeu_epi32((void*)(write_from + off + k), lanes, _mm512_set1_epi32((int)from));
+                _mm512_mask_storeu_epi32((void*)(write_to + off + k), lanes, _mm512_set1_epi32((int)(from + bb_vmop_cnt[b])));
+                k += 16u;
+            } while (BUSTER_UNLIKELY(k < count));
+        }
+        BUSTER_B2_NOVEC
+        for (uint32_t k = 0u; k < write_count; k += 1u)
+        {
+            const uint32_t h = ctx->hw_live[k] != 0u ? fn->home_writes[k].home : nh_all;
+            const uint32_t be = write_to[k] << 1;
+            const uint32_t at = ((write_from[k] + ctx->hw_at[k]) << 1) + 2u;
+            val_end[ni + h] = be > val_end[ni + h] ? be : val_end[ni + h];
+            h_start[h] = at < h_start[h] ? at : h_start[h];
         }
         for (uint32_t t = 0u; t < nh_all - nh; t += 1u)
         {
@@ -6477,23 +7439,44 @@ static BUSTER_B2_OUTLINE bool wf_b2_soa_ra_merge_homes(WfOptIrArena* arena, cons
         }
 
         uint32_t nh_live = 0u;
+        BUSTER_B2_NOVEC
         for (uint32_t h = 0u; h < nh_all; h += 1u)
         {
             const uint32_t hs = h_start[h];
             const uint32_t hv = ni + h;
-            if (hs < lpos && sf->ty[hv] != WF_IR_TY_VOID)
-            {
-                if (val_end[hv] < hs)
-                {
-                    val_end[hv] = hs;
-                }
-                home_v[nh_live] = hv;
-                home_s[nh_live] = hs;
-                nh_live += 1u;
-            }
+            const uint32_t end = val_end[hv];
+            const uint32_t counts = (hs < lpos ? 1u : 0u) & (sf->ty[hv] != WF_IR_TY_VOID ? 1u : 0u);
+            val_end[hv] = counts != 0u && end < hs ? hs : end;
+            home_v[nh_live] = hv;
+            home_s[nh_live] = hs;
+            nh_live += counts;
         }
 
-        if (nh_live > 1u)
+        // Each one's place is the number of those that start in front of it, if no two start together.
+        const __mmask16 lanes = (__mmask16)(nh_live < 16u ? (1u << nh_live) - 1u : 0xFFFFu);
+        const __m512i v_starts = _mm512_maskz_loadu_epi32(lanes, (const void*)home_s);
+        uint32_t places[16];
+        uint32_t taken = 0u;
+        BUSTER_B2_NOVEC
+        for (uint32_t i = 0u; i < nh_live && nh_live <= 16u; i += 1u)
+        {
+            places[i] = (uint32_t)__builtin_popcount((uint32_t)_mm512_mask_cmplt_epu32_mask(lanes, v_starts, _mm512_set1_epi32((int)home_s[i])));
+            taken |= UINT32_C(1) << places[i];
+        }
+        if (nh_live <= 16u && taken == lanes)
+        {
+            uint32_t starts[16] __attribute__((aligned(64)));
+            uint32_t homes[16] __attribute__((aligned(64)));
+            _mm512_store_si512((void*)starts, v_starts);
+            _mm512_store_si512((void*)homes, _mm512_maskz_loadu_epi32(lanes, (const void*)home_v));
+            BUSTER_B2_NOVEC
+            for (uint32_t i = 0u; i < nh_live; i += 1u)
+            {
+                home_s[places[i]] = starts[i];
+                home_v[places[i]] = homes[i];
+            }
+        }
+        else
         {
             static const uint32_t gaps[8] = { 701u, 301u, 132u, 57u, 23u, 10u, 4u, 1u };
             for (uint32_t gi = 0u; gi < 8u; gi += 1u)
@@ -6518,27 +7501,30 @@ static BUSTER_B2_OUTLINE bool wf_b2_soa_ra_merge_homes(WfOptIrArena* arena, cons
 
         if (nh_live > 0u)
         {
-            uint32_t* const restrict sorted_v = rs->sorted_v;
-            uint32_t* const restrict sorted_s = rs->sorted_s;
-            uint32_t ai = rs->nv;
-            uint32_t bi = nh_live;
-            uint32_t dst = ai + bi;
-            rs->nv = dst;
-            while (bi > 0u)
+            uint32_t* const sorted_v = rs->sorted_v;
+            uint32_t* const sorted_s = rs->sorted_s;
+            uint32_t left = rs->nv; // the other values that aren't at their new places yet
+            rs->nv = left + nh_live;
+            for (uint32_t h = nh_live; h > 0u; h -= 1u)
             {
-                dst -= 1u;
-                if (ai > 0u && sorted_s[ai - 1u] > home_s[bi - 1u])
+                // What starts behind the last home left moves up by the number of homes left, 16 at a time from the end. Nothing gets written before it was read.
+                const __m512i v_start = _mm512_set1_epi32((int)home_s[h - 1u]);
+                uint32_t moved = 16u;
+                while (moved == 16u)
                 {
-                    ai -= 1u;
-                    sorted_v[dst] = sorted_v[ai];
-                    sorted_s[dst] = sorted_s[ai];
+                    const uint32_t count = left < 16u ? left : 16u;
+                    const uint32_t from = left - count;
+                    const __mmask16 lanes = (__mmask16)((1u << count) - 1u);
+                    const __m512i v_s = _mm512_maskz_loadu_epi32(lanes, (const void*)(sorted_s + from));
+                    const __m512i v_v = _mm512_maskz_loadu_epi32(lanes, (const void*)(sorted_v + from));
+                    const __mmask16 behind = _mm512_mask_cmpgt_epu32_mask(lanes, v_s, v_start);
+                    _mm512_mask_storeu_epi32((void*)(sorted_s + from + h), behind, v_s);
+                    _mm512_mask_storeu_epi32((void*)(sorted_v + from + h), behind, v_v);
+                    moved = (uint32_t)__builtin_popcount((uint32_t)behind);
+                    left -= moved;
                 }
-                else
-                {
-                    bi -= 1u;
-                    sorted_v[dst] = home_v[bi];
-                    sorted_s[dst] = home_s[bi];
-                }
+                sorted_v[left + h - 1u] = home_v[h - 1u];
+                sorted_s[left + h - 1u] = home_s[h - 1u];
             }
         }
     }
@@ -6727,165 +7713,1028 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_ra_scan_hazards(const uint32_t* restric
     }
 }
 
-// Whether an operation in [FROM, TO) names value V in one of FIELDS, a bit for each of its eight words.
-static inline bool wf_b2_soa_names(const WfOptMop* vmops, uint32_t from, uint32_t to, uint32_t v, uint32_t fields)
-{
-    const __m512i want = _mm512_set1_epi32((int)v);
-    uint32_t hit = 0u;
-    for (uint32_t k = from; k < to && hit == 0u; k += 2u)
-    {
-        const __mmask16 in = (__mmask16)(to - k == 1u ? fields : fields * 0x101u);
-        hit = _mm512_mask_cmpeq_epi32_mask(in, _mm512_maskz_loadu_epi32(in, (const void*)(vmops + k)), want);
-    }
-    return hit != 0u;
-}
-
-// The values of word Q of a row that live phis of block TO take from block B.
-static BUSTER_B2_OUTLINE uint64_t wf_b2_soa_phis_take(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, uint32_t to, uint32_t b, uint32_t q)
+// The numbers of the values that live phis of block TO take from block B go into ON, a bit for each. Those without a bit in the live rows go into OVER's
+// row instead and to ALONE, each once, which has COUNT of them. Returns how many it has then.
+static BUSTER_B2_OUTLINE uint32_t wf_b2_soa_phis_take(const WfOptSoAFunc* sf, const WfOptB2FuncOut* out, const WfB2SoaOver* over, uint32_t to, uint32_t b, uint64_t* on, uint32_t* restrict alone,
+                                                      uint32_t count)
 {
     const WfOptFunc* const fn = sf->base_fn;
     const WfOptBlock* const blk = &fn->blocks[to];
-    uint64_t word = 0u;
     for (uint32_t a = 0u; a < blk->pred_count; a += 1u)
     {
         for (uint32_t i = blk->inst_off; i < blk->inst_off + blk->phi_count && fn->preds[blk->pred_off + a] == b; i += 1u)
         {
             const uint32_t v = wf_b2_soa_phi_arg(sf, fn, i, a);
-            const uint32_t x = v < sf->val_count && wf_b2_bit_get(out->live_bits, i) ? ctx->xbb_id[v] : UINT32_MAX;
-            word |= x != UINT32_MAX && x >> 6 == q ? UINT64_C(1) << (x & 63u) : 0u;
+            const uint32_t n = v < sf->val_count && wf_b2_bit_get(out->live_bits, i) ? over->number[v] : 0u;
+            const uint64_t bit = UINT64_C(1) << (n & 63u);
+            uint64_t* const row = n < over->alone ? on : over->row;
+            alone[count] = n;
+            count += n >= over->alone && (row[n >> 6] & bit) == 0u ? 1u : 0u;
+            row[n >> 6] |= bit;
         }
     }
-    return word;
+    return count;
 }
 
-// What of TODO, values of word Q that are alive in block B, is alive over a call in it. ON is what goes on alive behind B.
-static BUSTER_B2_OUTLINE uint64_t wf_b2_soa_over_calls(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, const uint32_t* restrict psum,
-                                                       uint32_t b, uint32_t q, uint64_t todo, uint64_t in, uint64_t on)
+// The operation behind the one of [FROM, TO) that makes V.
+static inline uint32_t wf_b2_soa_made_behind(const WfOptMop* vmops, uint32_t from, uint32_t to, uint32_t v)
+{
+    uint32_t k = from + 1u;
+    BUSTER_B2_NOVEC
+    while (k < to && vmops[k - 1u].v_dst != v)
+    {
+        k += 1u;
+    }
+    return k;
+}
+
+// Word Q of the live rows of the blocks behind block B, together. Most blocks have two at most, which is no branch here.
+static inline uint64_t wf_b2_soa_rows_behind(const WfOptFunc* fn, const WfOptB2FuncOut* out, uint32_t b, uint32_t stride, uint32_t q)
+{
+    static const uint32_t none[1] = { 0u };
+    const WfOptBlock* const blk = &fn->blocks[b];
+    const uint64_t* const rows = out->live_in_bits + q;
+    const uint32_t* const to = blk->succ_count != 0u ? fn->succs + blk->succ_off : none;
+    uint64_t on = (rows[(size_t)to[0] * stride] | rows[(size_t)to[blk->succ_count > 1u ? 1u : 0u] * stride]) & (blk->succ_count != 0u ? ~UINT64_C(0) : 0u);
+    for (uint32_t s = 2u; BUSTER_UNLIKELY(s < blk->succ_count); s += 1u)
+    {
+        on |= rows[(size_t)to[s] * stride];
+    }
+    return on;
+}
+
+// The same for the eight words from Q on, of which WORDS says which there are.
+static inline __m512i wf_b2_soa_eight_behind(const WfOptFunc* fn, const WfOptB2FuncOut* out, uint32_t b, uint32_t stride, uint32_t q, __mmask8 words)
+{
+    static const uint32_t none[1] = { 0u };
+    const WfOptBlock* const blk = &fn->blocks[b];
+    const uint64_t* const rows = out->live_in_bits + q;
+    const uint32_t* const to = blk->succ_count != 0u ? fn->succs + blk->succ_off : none;
+    __m512i v_on = _mm512_or_si512(_mm512_maskz_loadu_epi64(words, (const void*)(rows + (size_t)to[0] * stride)),
+                                   _mm512_maskz_loadu_epi64(words, (const void*)(rows + (size_t)to[blk->succ_count > 1u ? 1u : 0u] * stride)));
+    v_on = _mm512_maskz_mov_epi64(blk->succ_count != 0u ? 0xFFu : 0u, v_on);
+    for (uint32_t s = 2u; BUSTER_UNLIKELY(s < blk->succ_count); s += 1u)
+    {
+        v_on = _mm512_or_si512(v_on, _mm512_maskz_loadu_epi64(words, (const void*)(rows + (size_t)to[s] * stride)));
+    }
+    return v_on;
+}
+
+// What live phis behind block B take from it goes into ON, a bit for each number, whose words for the live rows get cleared before. If B makes such a value
+// itself, no row says so. Those without a bit in the rows go into OVER's row instead, where the caller clears them, and to ALONE. Returns how
+// many those are.
+static BUSTER_B2_OUTLINE uint32_t wf_b2_soa_phis_behind(const WfOptSoAFunc* sf, const WfOptB2FuncOut* out, const WfB2SoaOver* over, uint32_t b, uint64_t* restrict on, uint32_t* restrict alone)
 {
     const WfOptFunc* const fn = sf->base_fn;
     const WfOptBlock* const blk = &fn->blocks[b];
-    const uint32_t m0 = out->bb_vmop_off[b];
-    const uint32_t m1 = m0 + out->bb_vmop_cnt[b];
-    // A home that the block writes isn't one value on both sides of it. It is written behind every call.
-    uint64_t written = 0u;
-    for (uint32_t k = 0u; k < blk->hw_count; k += 1u)
+    uint32_t count = 0u;
+    memset(on, 0, (size_t)(over->alone >> 6) * sizeof(uint64_t));
+    for (uint32_t s = 0u; s < blk->succ_count; s += 1u)
     {
-        const uint32_t x = ctx->hw_live[blk->hw_off + k] != 0u ? ctx->xbb_id[sf->inst_count + fn->home_writes[blk->hw_off + k].home] : UINT32_MAX;
-        written |= x != UINT32_MAX && x >> 6 == q ? UINT64_C(1) << (x & 63u) : 0u;
+        count = wf_b2_soa_phis_take(sf, out, over, fn->succs[blk->succ_off + s], b, on, alone, count);
     }
-    uint64_t over = todo & in & on & ~written;
-    uint64_t rest = todo & ~over & (in | ~written);
-    if (rest != 0u)
+    return count;
+}
+
+// How many 64-bit words the rows of the blocks have that are priced together, unless one block has more, and how many blocks there are at most, so that a byte
+// can count them.
+#define BUSTER_WF_B2_ROW_WORDS 4096u
+#define BUSTER_WF_B2_BATCH 255u
+
+// The loop weights that differ: of depth 0 to 4, and all above.
+#define BUSTER_WF_B2_DEPTHS 5u
+
+// A block that calls, while the values over its calls get their prices.
+typedef struct WfB2SoaCalling WfB2SoaCalling;
+struct WfB2SoaCalling
+{
+    uint32_t block;
+    uint32_t base;   // the calls in front of its operations
+    uint32_t end;    // and of what follows them
+    uint32_t weight; // a quarter of another block's
+    uint32_t look;   // whether its operations have to be looked at,
+    uint32_t from;   // and those are, from its first call
+    uint32_t to;     // to its end
+    uint32_t pad0;
+};
+
+// Puts COUNT numbers from FROM on at AT, and INDEX beside each at BESIDE. Both have room for 16 more.
+static inline void wf_b2_soa_put_range(uint32_t* restrict at, uint32_t* restrict beside, uint32_t from, uint32_t count, uint32_t index)
+{
+    const __m512i v_index = _mm512_set1_epi32((int)index);
+    const __m512i v_places = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    uint32_t k = 0u;
+    BUSTER_B2_NOUNROLL
+    do
     {
-        // One that dies here is used behind the first call, one that starts here defined before the last.
-        uint32_t first = m0;
-        uint32_t last = m1 - 1u;
-        while (((psum[first + 1u] ^ psum[m0]) & 0xFFFFu) == 0u)
+        _mm512_storeu_si512((void*)(at + k), _mm512_add_epi32(_mm512_set1_epi32((int)(from + k)), v_places));
+        _mm512_storeu_si512((void*)(beside + k), v_index);
+        k += 16u;
+    } while (BUSTER_UNLIKELY(k < count));
+}
+
+// Adds to the 64 prices at KEEP a store and a load for each time that V_TIMES counts for each, at loop depth D.
+static inline void wf_b2_soa_add_times(uint32_t* restrict keep, __m512i v_times, uint32_t d)
+{
+    for (uint32_t k = 0u; k < 4u; k += 1u)
+    {
+        __m512i v_cost = _mm512_slli_epi32(_mm512_cvtepu8_epi32(_mm512_castsi512_si128(v_times)), 1);
+        BUSTER_B2_NOUNROLL
+        for (uint32_t tens = 0u; tens < d; tens += 1u)
         {
-            first += 1u;
+            v_cost = _mm512_add_epi32(_mm512_slli_epi32(v_cost, 3), _mm512_slli_epi32(v_cost, 1));
         }
-        while (((psum[last] ^ psum[m1]) & 0xFFFFu) == 0u)
+        void* const at = (void*)(keep + (size_t)k * 16u);
+        _mm512_store_si512(at, _mm512_add_epi32(_mm512_load_si512(at), v_cost));
+        v_times = _mm512_shuffle_i64x2(v_times, v_times, 0x39);
+    }
+}
+
+// What wf_b2_soa_ra_exact_hazards knows about the flagged values, and room for wf_b2_soa_ra_over_calls.
+typedef struct WfB2SoaFlagged WfB2SoaFlagged;
+struct WfB2SoaFlagged
+{
+    uint64_t* marks;        // a bit for each value with a call's flag in the live rows
+    uint64_t* born;         // a bit for each number whose value is made behind its block's last call
+    uint64_t* alone_in;     // a bit for each block that makes a value without a bit in the rows
+    uint32_t* state;        // for each number the last stretch that something happened to its value in, times 4, and what
+    uint32_t* taken;        // room for a number of each value
+    uint8_t* times;         // empty: 64 counters for each depth and word of a row
+    uint32_t depths;        // that those are for: a function without a loop has one
+    uint64_t* rows;         // room for BATCH blocks' rows
+    uint64_t* phis;         // and for one more
+    WfB2SoaCalling* calling;
+    uint32_t batch;
+    uint32_t write_room;
+    uint32_t* writes;       // room for twice WRITE_ROOM home writes
+    uint32_t op_room;
+    uint32_t* refs;         // and for eight times OP_ROOM references, and twice as many groups of operations
+    WfB2SoaValueBits bits;  // the values with a number
+};
+
+// The first part of wf_b2_soa_ra_over_calls, for the BLOCK_COUNT blocks from FROM on: what stays alive behind each, in FLAGGED's rows, and what that costs. Puts
+// the blocks' home writes on the list, and returns how many those are. TAKEN_COUNT numbers of values that phis take are at FLAGGED's TAKEN.
+// STRIDE words have a bit for each value in the live rows. FLAT is a function whose rows have one word, and no loop: its counters stay in a register.
+static inline __attribute__((always_inline)) uint32_t wf_b2_soa_price_rows(const WfOptSoAFunc* sf, const WfOptB2FuncOut* out, const uint32_t* restrict psum, const WfB2SoaOver* over, const WfB2SoaFlagged* flagged,
+                                                                          uint32_t from, uint32_t block_count, uint32_t* taken_count, const uint32_t stride, const bool flat)
+{
+    const WfOptFunc* const fn = sf->base_fn;
+    const uint64_t* const restrict live = out->live_in_bits;
+    const uint64_t* const restrict marks = flagged->marks;
+    const uint64_t* const restrict born = flagged->born;
+    uint32_t* const restrict keep = over->keep;
+    uint8_t* const restrict times = flagged->times;
+    const bool has_writes = fn->home_write_count != 0u && stride != 0u;
+    const __m512i v_one = _mm512_set1_epi8(1);
+    __m512i v_flat = _mm512_setzero_si512();
+    uint32_t depths = 0u;
+    uint32_t write_count = 0u;
+    BUSTER_B2_NOVEC
+    for (uint32_t i = 0u; i < block_count; i += 1u)
+    {
+        const uint32_t b = over->blocks[from + i];
+        const uint32_t m0 = out->bb_vmop_off[b];
+        const uint32_t base = psum[m0] & 0xFFFFu;
+        const uint32_t end = psum[m0 + out->bb_vmop_cnt[b]] & 0xFFFFu;
+        const uint32_t depth = flat ? 0u : out->loop_depth[b];
+        const uint32_t weight = (uint32_t)wf_b2_loop_weight(depth);
+        const uint32_t d = depth < flagged->depths ? depth : flagged->depths - 1u;
+        const uint64_t* const in = live + (size_t)b * stride;
+        uint64_t* const row = flagged->rows + (size_t)i * (stride + 1u);
+        const uint32_t before = *taken_count;
+        const bool phis = (over->before_phis[b >> 6] >> (b & 63u) & 1u) != 0u;
+        *taken_count += phis ? wf_b2_soa_phis_behind(sf, out, over, b, row, flagged->taken + before) : 0u;
+        // What stays alive needs a store and, in the last stretch, one load. But what the last stretch makes is in its register, and not alive into the block.
+        uint64_t ends = flagged->alone_in[b >> 6] >> (b & 63u) & 1u;
+        if (flat)
         {
-            last -= 1u;
+            const uint64_t behind = (wf_b2_soa_rows_behind(fn, out, b, 1u, 0u) & marks[0]) | (phis ? row[1] : 0u);
+            const uint64_t stays = behind & ~(born[1] & ~in[0]);
+            v_flat = _mm512_mask_add_epi8(v_flat, stays, v_flat, v_one);
+            row[1] = stays;
+            ends |= marks[0] & in[0] & ~stays;
         }
-        for (; rest != 0u; rest &= rest - 1u)
+        else
         {
-            const uint64_t bit = rest & (0u - rest);
-            const uint32_t v = out->live_in_xbb_val[(q << 6) + (uint32_t)__builtin_ctzll(rest)];
-            const bool phi = v >= blk->inst_off && v < blk->inst_off + blk->phi_count;
-            const bool hit = (in & bit) != 0u ? wf_b2_soa_names(out->vmops, first + 1u, m1, v, 0x38u) : phi || wf_b2_soa_names(out->vmops, m0, last, v, 0x04u);
-            over |= hit ? bit : 0u;
+            __m512i v_ends = _mm512_setzero_si512();
+            BUSTER_B2_NOUNROLL
+            for (uint32_t q = 0u; q < stride; q += 8u)
+            {
+                const __mmask8 words = (__mmask8)(stride - q < 8u ? (1u << (stride - q)) - 1u : 0xFFu);
+                const __m512i v_marks = _mm512_maskz_loadu_epi64(words, (const void*)(marks + q));
+                const __m512i v_in = _mm512_maskz_loadu_epi64(words, (const void*)(in + q));
+                const __m512i v_phis = _mm512_maskz_loadu_epi64(phis ? words : 0u, (const void*)(row + 1u + q));
+                const __m512i v_behind = _mm512_ternarylogic_epi64(v_phis, wf_b2_soa_eight_behind(fn, out, b, stride, q, words), v_marks, 0xF8); // phis | (behind & marks)
+                const __m512i v_stays = _mm512_ternarylogic_epi64(v_behind, _mm512_maskz_loadu_epi64(words, (const void*)(born + 1u + q)), v_in, 0xB0); // behind & (~born | in)
+                v_ends = _mm512_ternarylogic_epi64(v_ends, _mm512_and_si512(v_marks, v_in), v_stays, 0xF4); // ends | (marked & ~stays)
+                // Whole, since a masked store keeps the words that the counters read from them. What is behind this row isn't written yet.
+                _mm512_storeu_si512((void*)(row + 1u + q), v_stays);
+            }
+            ends |= _mm512_test_epi64_mask(v_ends, v_ends);
+            uint8_t* const at = times + ((size_t)(d * stride) << 6);
+            BUSTER_B2_NOUNROLL
+            for (uint32_t q = 0u; q < stride; q += 1u)
+            {
+                const __m512i v_times = _mm512_load_si512((const void*)(at + ((size_t)q << 6)));
+                _mm512_store_si512((void*)(at + ((size_t)q << 6)), _mm512_mask_add_epi8(v_times, row[1u + q], v_times, v_one));
+            }
+        }
+        depths = depths > d ? depths : d + 1u;
+        row[0] = 0u;
+        for (uint32_t k = before; BUSTER_UNLIKELY(k < *taken_count); k += 1u)
+        {
+            const uint32_t n = flagged->taken[k];
+            const uint64_t made = born[n >> 6] >> (n & 63u) & 1u;
+            over->row[n >> 6] &= ~(made << (n & 63u));
+            keep[n] += made != 0u ? 0u : weight * 2u;
+        }
+        flagged->calling[i] = (WfB2SoaCalling){ b, base, end, weight, ends != 0u || end - base > 1u ? 1u : 0u, over->call_at[base], m0 + out->bb_vmop_cnt[b], 0u };
+        if (has_writes)
+        {
+            wf_b2_soa_put_range(flagged->writes + write_count, flagged->writes + flagged->write_room + write_count, fn->blocks[b].hw_off, fn->blocks[b].hw_count, i);
+            write_count += fn->blocks[b].hw_count;
         }
     }
-    return over;
+    if (flat)
+    {
+        wf_b2_soa_add_times(keep + 64u, v_flat, 0u);
+    }
+    for (uint32_t d = 0u; !flat && d < depths; d += 1u)
+    {
+        for (uint32_t q = 0u; q < stride; q += 1u)
+        {
+            void* const at = (void*)(times + ((size_t)(d * stride + q) << 6));
+            wf_b2_soa_add_times(keep + 64u + ((size_t)q << 6), _mm512_load_si512(at), d);
+            _mm512_store_si512(at, _mm512_setzero_si512());
+        }
+    }
+    return write_count;
+}
+
+// Adds to OVER's prices what each block that calls costs the values that it has over a call, if registers have them that calls destroy. The calls number the
+// stretches of operations behind them. A value costs
+//   - a store in each block that needs it behind a call, since its slot has to have it then;
+//   - a load in each stretch that reads it in a register, but not if one operation alone does and takes the slot as its second operand;
+//   - and if it is alive behind the block, one load in the last stretch, whatever reads it there.
+// Moves into arguments and variables and an indirect callee read the slot as well. A value costs nothing in the stretch that makes it: its register has it.
+// An operation can also write a home, behind which its block reads the new value, but a batch of moves into homes reads what they all had before.
+// So most of it follows from the live rows. Only a value that ends in the block, or lies over several calls, needs a look at the operations behind the
+// first. Blocks are small, and nobody can foresee where a loop over one ends: so what the operations of many blocks do to values with a number goes into
+// one list.
+static BUSTER_B2_NOINLINE void wf_b2_soa_ra_over_calls(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, const uint32_t* restrict psum, const WfB2SoaOver* over,
+                                                       const WfB2SoaFlagged* flagged)
+{
+    const WfOptFunc* const fn = sf->base_fn;
+    const uint32_t ni = sf->inst_count;
+    const WfOptMop* const restrict vmops = out->vmops;
+    const uint32_t* const restrict number = over->number;
+    const uint64_t* const restrict live = out->live_in_bits;
+    uint32_t* const restrict keep = over->keep;
+    const uint32_t words = over->alone >> 6; // of a block's row, whose first one is for number 0
+    const uint32_t stride = words - 1u;
+    uint32_t* const restrict state = flagged->state;
+    uint64_t* const restrict rows = flagged->rows;
+    WfB2SoaCalling* const restrict calling = flagged->calling;
+    uint32_t* const restrict write_at = flagged->writes;
+    uint32_t* const restrict write_in = write_at + flagged->write_room;
+    uint32_t* const restrict refs = flagged->refs;
+    uint32_t* const restrict ref_in = refs + (size_t)flagged->op_room * 4u;
+    uint32_t* const restrict group_at = ref_in + (size_t)flagged->op_room * 4u; // the operations to look at, by fours
+    uint32_t* const restrict group_in = group_at + flagged->op_room;
+    uint32_t taken_count = 0u;
+    for (uint32_t from = 0u; from < over->block_count; from += flagged->batch)
+    {
+        const uint32_t block_count = over->block_count - from < flagged->batch ? over->block_count - from : flagged->batch;
+        const uint32_t write_count = stride == 1u && flagged->depths == 1u ? wf_b2_soa_price_rows(sf, out, psum, over, flagged, from, block_count, &taken_count, 1u, true)
+                                                                          : wf_b2_soa_price_rows(sf, out, psum, over, flagged, from, block_count, &taken_count, stride, false);
+        // A home that the block writes, always behind its calls, has another value from there on. So the one from before doesn't stay, but ends in the block.
+        BUSTER_B2_NOVEC
+        for (uint32_t k = 0u; k < write_count; k += 1u)
+        {
+            const uint32_t w = write_at[k];
+            uint32_t n = number[ni + fn->home_writes[w].home];
+            __asm__("" : "+r"(n)); // or the compiler loads it behind a branch on what follows
+            n = ctx->hw_live[w] != 0u ? n : 0u;
+            WfB2SoaCalling* const c = &calling[write_in[k]];
+            uint64_t* const word = &rows[(size_t)write_in[k] * words + (n >> 6)];
+            const uint64_t in = live[(size_t)c->block * stride + (n >> 6) - (n != 0u ? 1u : 0u)] >> (n & 63u);
+            const uint64_t was = *word >> (n & 63u);
+            *word &= ~(UINT64_C(1) << (n & 63u));
+            keep[n] -= (uint32_t)(was & 1u) * c->weight * 2u;
+            c->look |= (uint32_t)in & (n != 0u ? 1u : 0u);
+        }
+        uint32_t group_count = 0u;
+        BUSTER_B2_NOVEC
+        for (uint32_t i = 0u; i < block_count; i += 1u)
+        {
+            const uint32_t group = calling[i].from >> 2;
+            const uint32_t groups = ((calling[i].to + 3u) >> 2) - group;
+            wf_b2_soa_put_range(group_at + group_count, group_in + group_count, group, groups, i);
+            group_count += calling[i].look != 0u ? groups : 0u;
+        }
+        // The function's last operations may be fewer than four.
+        const uint32_t short_ones = group_count != 0u && group_at[group_count - 1u] * 4u + 4u > out->vmop_count ? 1u : 0u;
+        uint32_t count = 0u;
+        BUSTER_B2_NOVEC
+        for (uint32_t g = 0u; g < group_count - short_ones; g += 1u)
+        {
+            const WfB2SoaCalling* const c = &calling[group_in[g]];
+            count += wf_b2_soa_pick_refs(vmops, group_at[g] * 4u, UINT32_MAX, c->from, c->to, &flagged->bits, group_in[g], refs + count, ref_in + count);
+        }
+        if (short_ones != 0u)
+        {
+            const uint32_t i = group_in[group_count - 1u];
+            const uint32_t k = group_at[group_count - 1u] * 4u;
+            count += wf_b2_soa_pick_refs(vmops, k, (UINT32_C(1) << (out->vmop_count - k) * 8u) - 1u, calling[i].from, calling[i].to, &flagged->bits, i, refs + count, ref_in + count);
+        }
+        count = flagged->bits.exact ? count : wf_b2_soa_drop_refs(vmops, number, refs, ref_in, count);
+        // Of what happened to a value last, 0 is a read of its slot, 1 one operation that takes the slot, 2 a load, and 3 the operation that made it.
+        BUSTER_B2_NOVEC
+        for (uint32_t r = 0u; r < count; r += 1u)
+        {
+            const uint32_t k = refs[r] >> 2;
+            const uint32_t which = refs[r] & 3u;
+            const uint32_t v = wf_b2_soa_ref_value(vmops, refs[r]);
+            const uint32_t n = number[v];
+            const WfOptMop* const m = &vmops[k];
+            const WfB2SoaCalling* const c = &calling[ref_in[r]];
+            const uint64_t* const row = n < over->alone ? rows + (size_t)ref_in[r] * words : over->row;
+            const uint32_t result = which == 3u ? 1u : 0u;
+            const uint32_t stretch = psum[k + result] & 0xFFFFu;
+            const uint32_t was = state[n];
+            const uint32_t kind = was & 3u;
+            const uint32_t here = was >> 2 == stretch ? 1u : 0u;
+            const uint32_t stays = (uint32_t)(row[n >> 6] >> (n & 63u)) & 1u;
+            const uint32_t held = here & kind >> 1;
+            const uint32_t covered = (stays & (stretch == c->end ? 1u : 0u)) | (stretch == c->base ? 1u : 0u);
+            const uint32_t stored = stays | ((was >> 2 > c->base ? 1u : 0u) & (kind != 3u ? 1u : 0u));
+            const uint32_t slot = (uint32_t)wf_b2_soa_reads_slot[m->op];
+            const uint32_t second = here & kind; // of the stretch, behind one that takes the slot
+            const uint32_t again = (which == 2u ? 1u : 0u) & (v == m->v_src1 ? 1u : 0u); // the same operand twice
+            const uint32_t folds = (which == 1u ? 1u : 0u) & ((m->flags & (BUSTER_WF_VMOP_F_SPILL_FOLD | BUSTER_WF_VMOP_F_HAS_MEM)) == BUSTER_WF_VMOP_F_SPILL_FOLD ? 1u : 0u);
+            const uint32_t load = ~slot & ((folds ^ 1u) | second);
+            const uint32_t now = (slot & second) | (~slot & (1u + load));
+            uint32_t costs = 0u - ((held | covered | again | result) ^ 1u);
+            uint32_t makes = 0u - (result & (m->op != WF_MOP2_HOME_MOV ? 1u : 0u));
+            __asm__("" : "+r"(costs), "+r"(makes)); // or the compiler branches on them
+            state[n] = (was & ~(costs | makes)) | ((stretch << 2 | now) & costs) | ((stretch << 2 | 3u) & makes);
+            keep[n] += ((stored ^ 1u) + load) * c->weight & costs;
+        }
+    }
+    for (uint32_t k = 0u; BUSTER_UNLIKELY(k < taken_count); k += 1u)
+    {
+        over->row[flagged->taken[k] >> 6] = 0u;
+    }
+}
+
+// The calls among COUNT operations go to AT, which has room for 16 more.
+static BUSTER_B2_OUTLINE void wf_b2_soa_list_calls(const uint32_t* restrict psum, uint32_t count, uint32_t* restrict at)
+{
+    const __m512i v_calls = _mm512_set1_epi32(0xFFFF);
+    const __m512i v_sixteen = _mm512_set1_epi32(16);
+    __m512i v_at = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    uint32_t calls = 0u;
+    BUSTER_B2_NOUNROLL
+    for (uint32_t k = 0u; k < count; k += 16u)
+    {
+        const __mmask16 lanes = (__mmask16)(count - k >= 16u ? 0xFFFFu : (1u << (count - k)) - 1u);
+        const __m512i v_before = _mm512_maskz_loadu_epi32(lanes, (const void*)(psum + k));
+        const __m512i v_behind = _mm512_maskz_loadu_epi32(lanes, (const void*)(psum + k + 1u));
+        const __mmask16 is_call = _mm512_test_epi32_mask(_mm512_xor_si512(v_before, v_behind), v_calls);
+        _mm512_storeu_si512((void*)(at + calls), _mm512_maskz_compress_epi32(is_call, v_at));
+        calls += (uint32_t)__builtin_popcount((uint32_t)is_call);
+        v_at = _mm512_add_epi32(v_at, v_sixteen);
+    }
+}
+
+// The blocks that call go to AT, which has room for one more, in the order of their operations, which follow each other. Returns how many those are.
+static BUSTER_B2_OUTLINE uint32_t wf_b2_soa_list_calling(const WfOptB2FuncOut* out, const uint32_t* restrict psum, uint32_t* restrict at)
+{
+    const uint32_t* const restrict rpo_order = out->rpo_order;
+    const uint32_t* const restrict bb_vmop_cnt = out->bb_vmop_cnt;
+    uint32_t end = out->bb_vmop_off[rpo_order[0]];
+    uint32_t before = psum[end];
+    uint32_t count = 0u;
+    BUSTER_B2_NOVEC
+    for (uint32_t ri = 0u; ri < out->rpo_count; ri += 1u)
+    {
+        const uint32_t b = rpo_order[ri];
+        end += bb_vmop_cnt[b];
+        const uint32_t behind = psum[end];
+        at[count] = b;
+        count += ((behind ^ before) & 0xFFFFu) != 0u ? 1u : 0u;
+        before = behind;
+    }
+    return count;
+}
+
+// Takes room for COUNT things of SIZE bytes from a slab that starts at a multiple of 64 and is used up to OFF.
+static inline size_t wf_b2_soa_take(size_t* off, size_t count, size_t size)
+{
+    const size_t at = *off;
+    *off = at + wf_b2_soa_align64(count * size);
+    return at;
 }
 
 // Clears from HAZ_FLAGS the hazards that a value isn't alive at, for the values that several blocks use. Those flags count every
 // call, division and compare-exchange between a value's first and last position, also on paths where it isn't alive, so a rare
 // path with a call would cost it its register on all others. A division or an exchange counts for its whole block.
-static BUSTER_B2_NOINLINE void wf_b2_soa_ra_exact_hazards(WfOptIrArena* arena, const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
-                                                          const WfOptB2FuncOut* out, const WfB2SoaRaState* rs, uint8_t* restrict haz_flags)
+// It also gives each integer or pointer over calls that can't be made again its price in a register that calls destroy (#6460).
+// Returns false without the memory for that. The flags are safe as they were, but the code would be another one.
+static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_exact_hazards(WfOptIrArena* arena, const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
+                                                          const WfOptB2FuncOut* out, WfB2SoaRaState* rs, uint8_t* restrict haz_flags)
 {
-    const size_t saved = arena->used;
     const WfOptFunc* const fn = sf->base_fn;
-    const uint32_t stride = out->live_in_stride_u64;
-    const uint32_t nx = out->live_in_xbb_count;
+    const uint32_t nv = rs->nv;
+    const uint32_t ni = sf->inst_count;
     const uint32_t* const restrict xbb_id = ctx->xbb_id;
     const uint32_t* const restrict psum = rs->haz_psum;
-    const uint64_t* const restrict rows = out->live_in_bits;
-    // For each value a bit: whether it has a call's flag that no block has confirmed yet, and the same for the other flags.
-    uint64_t* const slab = rows != NULL && nx != 0u ? (uint64_t*)wf_opt_ir_arena_alloc(arena, (size_t)stride * 2u * sizeof(uint64_t) + (size_t)nx * sizeof(uint32_t), 64u) : NULL;
-    uint32_t count = 0u;
-    uint32_t left = 0u;
-    if (slab != NULL)
+    const uint32_t* const restrict sorted_v = rs->sorted_v;
+    const uint32_t* const restrict sorted_s = rs->sorted_s;
+    const uint64_t* const restrict live = out->live_in_bits;
+    const uint32_t stride = live != NULL && out->live_in_xbb_count != 0u ? out->live_in_stride_u64 : 0u;
+    const uint32_t calls = rs->haz_acc & 0xFFFFu;
+    // A second return of setjmp may read what a register had at the first one, so such functions keep the plain rule.
+    const bool prices = calls != 0u && !ctx->unshared_slots;
+    WfB2SoaOver* const over = &rs->over;
+    WfB2SoaFlagged flagged;
+    over->alone = (stride + 1u) << 6;
+    const uint32_t numbers = over->alone + nv + 1u;
+    const uint32_t words = stride + 1u;
+    const uint32_t row_words = (numbers + 63u) >> 6;
+    const uint32_t batch = words >= BUSTER_WF_B2_ROW_WORDS ? 1u : BUSTER_WF_B2_ROW_WORDS / words;
+    flagged.batch = batch < BUSTER_WF_B2_BATCH ? batch : BUSTER_WF_B2_BATCH;
+    flagged.write_room = fn->home_write_count + 16u;
+    flagged.op_room = out->vmop_count + 16u;
+    // What has to start empty.
+    size_t off = 0u;
+    const size_t number_at = wf_b2_soa_take(&off, (size_t)sf->val_count + 32u, sizeof(uint32_t)); // and the absent one, in whole words of 32
+    const size_t row_at = wf_b2_soa_take(&off, row_words, sizeof(uint64_t));
+    const size_t lane_at = wf_b2_soa_take(&off, 4u * 17u, sizeof(uint32_t));
+    const size_t marks_at = wf_b2_soa_take(&off, (size_t)stride * 2u, sizeof(uint64_t));
+    const size_t born_at = wf_b2_soa_take(&off, row_words, sizeof(uint64_t));
+    const size_t alone_in_at = wf_b2_soa_take(&off, (fn->block_count + 63u) >> 6, sizeof(uint64_t));
+    const size_t before_phis_at = wf_b2_soa_take(&off, (fn->block_count + 63u) >> 6, sizeof(uint64_t));
+    flagged.depths = (fn->flags & BUSTER_WF_IR_FN_ACYCLIC) != 0u ? 1u : BUSTER_WF_B2_DEPTHS;
+    const size_t times_at = wf_b2_soa_take(&off, (size_t)stride * flagged.depths, 64u);
+    uint8_t* const empty = (uint8_t*)wf_b2_soa_zalloc(arena, off);
+    // The rest. Nobody needs what comes behind LASTING once this is done.
+    off = 0u;
+    const size_t keep_at = wf_b2_soa_take(&off, numbers, sizeof(uint32_t));
+    const size_t slot_at = wf_b2_soa_take(&off, numbers, sizeof(uint32_t));
+    const size_t call_at = wf_b2_soa_take(&off, (size_t)calls + 16u, sizeof(uint32_t));
+    const size_t blocks_at = wf_b2_soa_take(&off, (size_t)out->rpo_count + 16u, sizeof(uint32_t));
+    const size_t kept_at = wf_b2_soa_take(&off, (size_t)nv + 1u, sizeof(uint32_t));
+    const size_t weights_at = wf_b2_soa_take(&off, flagged.op_room, sizeof(uint32_t));
+    const size_t rows_at = wf_b2_soa_take(&off, (size_t)(flagged.batch < out->rpo_count ? flagged.batch : out->rpo_count) * words + 8u, sizeof(uint64_t)); // whose last vector may reach over the end
+    const size_t lasting = off;
+    const size_t state_at = wf_b2_soa_take(&off, numbers, sizeof(uint32_t));
+    const size_t list_at = wf_b2_soa_take(&off, (size_t)nv + 1u, sizeof(uint32_t));
+    const size_t taken_at = wf_b2_soa_take(&off, (size_t)nv + 1u, sizeof(uint32_t));
+    const size_t phis_at = wf_b2_soa_take(&off, words, sizeof(uint64_t));
+    const size_t calling_at = wf_b2_soa_take(&off, flagged.batch, sizeof(WfB2SoaCalling));
+    const size_t writes_at = wf_b2_soa_take(&off, (size_t)flagged.write_room * 2u, sizeof(uint32_t));
+    const size_t refs_at = wf_b2_soa_take(&off, (size_t)flagged.op_room * 10u, sizeof(uint32_t));
+    uint8_t* const slab = (uint8_t*)wf_b2_soa_alloc(arena, off);
+    const bool ok = empty != NULL && slab != NULL;
+    if (ok)
     {
-        uint32_t* const restrict at = (uint32_t*)(slab + (size_t)stride * 2u);
-        memset(slab, 0, (size_t)stride * 2u * sizeof(uint64_t));
+        over->number = (uint32_t*)(empty + number_at);
+        over->row = (uint64_t*)(empty + row_at);
+        over->before_phis = (uint64_t*)(empty + before_phis_at);
+        over->lanes = (uint32_t*)(empty + lane_at);
+        over->entry_weight = wf_b2_soa_block_weight(out, psum, out->rpo_order[0]);
+        over->keep = (uint32_t*)(slab + keep_at);
+        over->slot = (uint32_t*)(slab + slot_at);
+        over->call_at = (uint32_t*)(slab + call_at);
+        over->blocks = (uint32_t*)(slab + blocks_at);
+        over->op_weights = (uint32_t*)(slab + weights_at);
+        over->arena = arena;
+        rs->kept_v = (uint32_t*)(slab + kept_at);
+        flagged.marks = (uint64_t*)(empty + marks_at);
+        flagged.born = (uint64_t*)(empty + born_at);
+        flagged.alone_in = (uint64_t*)(empty + alone_in_at);
+        flagged.times = empty + times_at;
+        flagged.state = (uint32_t*)(slab + state_at);
+        flagged.taken = (uint32_t*)(slab + taken_at);
+        flagged.rows = (uint64_t*)(slab + rows_at);
+        flagged.phis = (uint64_t*)(slab + phis_at);
+        flagged.calling = (WfB2SoaCalling*)(slab + calling_at);
+        flagged.writes = (uint32_t*)(slab + writes_at);
+        flagged.refs = (uint32_t*)(slab + refs_at);
+        uint32_t* const restrict number = over->number;
+        uint32_t* const restrict keep = over->keep;
+        uint32_t* const restrict state = flagged.state;
+        uint64_t* const restrict marks = flagged.marks;
+        uint64_t* const restrict born = flagged.born;
+        uint64_t* const restrict others = marks + stride; // for each value in the live rows whether it has another flag that no block has confirmed yet
+        uint32_t* const restrict at = (uint32_t*)(slab + list_at); // the flagged values as places in the order: those with a bit from the front, the others from the back
+        uint32_t count = 0u;
+        uint32_t alone = 0u;
+        uint32_t priced = 0u;
+        uint32_t other = 0u;
         // In a function of few rows every value has a bit, but only those in a block's row cross blocks.
-        uint64_t few = xbb_id == wf_b2_soa_iota64 ? 0u : ~UINT64_C(0);
-        for (uint32_t ri = 0u; ri < out->rpo_count && xbb_id == wf_b2_soa_iota64; ri += 1u)
+        uint64_t few = stride == 0u || xbb_id == wf_b2_soa_iota64 ? 0u : ~UINT64_C(0);
+        BUSTER_B2_NOVEC
+        for (uint32_t ri = 0u; ri < out->rpo_count && stride != 0u && xbb_id == wf_b2_soa_iota64; ri += 1u)
         {
-            few |= rows[out->rpo_order[ri]];
+            few |= live[out->rpo_order[ri]];
         }
-        for (uint32_t k = 0u; k < rs->nv; k += 64u)
+        keep[0] = 0u;
+        for (uint32_t k = 0u; k < nv; k += 64u)
         {
-            const uint32_t n = rs->nv - k;
-            const __m512i flags = _mm512_maskz_loadu_epi8(n >= 64u ? ~UINT64_C(0) : (UINT64_C(1) << n) - 1u, (const void*)(haz_flags + k));
+            const uint32_t n64 = nv - k;
+            const __m512i flags = _mm512_maskz_loadu_epi8(n64 >= 64u ? ~UINT64_C(0) : (UINT64_C(1) << n64) - 1u, (const void*)(haz_flags + k));
             for (uint64_t set = _mm512_test_epi8_mask(flags, flags); set != 0u; set &= set - 1u)
             {
                 const uint32_t idx = k + (uint32_t)__builtin_ctzll(set);
-                const uint32_t x = xbb_id[rs->sorted_v[idx]];
-                if (x != UINT32_MAX && (few >> (x & 63u) & 1u) != 0u)
+                const uint32_t v = sorted_v[idx];
+                const uint32_t x = few != 0u ? xbb_id[v] : UINT32_MAX;
+                const uint32_t call = haz_flags[idx] & 1u;
+                const uint32_t price = prices && call != 0u && wf_b2_type_rclass(sf->ty[v]) == WF_B2_RC_GPR && !wf_b2_soa_is_remat(sf, v) ? 1u : 0u;
+                const bool bit = x != UINT32_MAX && (few >> (x & 63u) & 1u) != 0u;
+                if (bit || (price != 0u && v < ni))
                 {
-                    const uint64_t call = haz_flags[idx] & 1u;
-                    const uint64_t other = (haz_flags[idx] & 6u) != 0u ? 1u : 0u;
-                    slab[x >> 6] |= call << (x & 63u);
-                    slab[stride + (x >> 6)] |= other << (x & 63u);
-                    left += (uint32_t)(call + other);
-                    at[count] = idx;
-                    count += 1u;
+                    const uint32_t n = bit ? x + 64u : over->alone + alone;
+                    const uint32_t made_in = v < ni ? ctx->inst_bb[v] : 0u;
+                    const uint32_t m0 = out->bb_vmop_off[made_in];
+                    const uint32_t m1 = m0 + out->bb_vmop_cnt[made_in];
+                    // An operation's result starts at twice the operation behind it, and a phi in front of its block's first one. In an irreducible function
+                    // the first can start at a block's start, too, if a phi takes it.
+                    const bool early = BUSTER_UNLIKELY(!rs->is_reducible) && (sorted_s[idx] & 1u) != 0u && v < ni && v - fn->blocks[made_in].inst_off >= fn->blocks[made_in].phi_count;
+                    const uint32_t stretch = psum[early ? wf_b2_soa_made_behind(out->vmops, m0, m1, v) : sorted_s[idx] >> 1] & 0xFFFFu;
+                    const uint32_t last = psum[m1] & 0xFFFFu;
+                    if (bit)
+                    {
+                        const uint32_t also = (haz_flags[idx] & 6u) != 0u ? 1u : 0u;
+                        marks[x >> 6] |= (uint64_t)call << (x & 63u);
+                        others[x >> 6] |= (uint64_t)also << (x & 63u);
+                        other += also;
+                        at[count] = idx | price << 31;
+                        count += 1u;
+                    }
+                    else
+                    {
+                        flagged.alone_in[made_in >> 6] |= UINT64_C(1) << (made_in & 63u);
+                        alone += 1u;
+                        at[nv - alone] = idx;
+                    }
+                    number[v] = n;
+                    keep[n] = 0u;
+                    state[n] = v < ni ? stretch << 2 | 3u : 0u;
+                    born[n >> 6] |= (uint64_t)(v < ni && stretch == last ? 1u : 0u) << (n & 63u);
+                    priced += price;
                 }
             }
         }
-    }
-    for (uint32_t ri = 0u; ri < out->rpo_count && left != 0u; ri += 1u)
-    {
-        const uint32_t b = out->rpo_order[ri];
-        const uint32_t m0 = out->bb_vmop_off[b];
-        const uint32_t kinds = psum[m0 + out->bb_vmop_cnt[b]] - psum[m0];
-        for (uint32_t q = 0u; kinds != 0u && q < stride; q += 1u)
+        if (calls != 0u && count + alone != 0u)
         {
-            const uint64_t calls = (kinds & 0xFFFFu) != 0u ? slab[q] : 0u;
-            const uint64_t others = kinds >> 16 != 0u ? slab[stride + q] : 0u;
-            if ((calls | others) != 0u)
+            for (uint32_t k = 0u; k < ctx->phi_bb_count; k += 1u)
             {
-                const WfOptBlock* const blk = &fn->blocks[b];
-                const uint64_t in = rows[(size_t)b * stride + q];
-                uint64_t on = 0u;
-                for (uint32_t s = 0u; s < blk->succ_count; s += 1u)
+                const WfOptBlock* const blk = &fn->blocks[ctx->phi_rpo_blocks[k]];
+                for (uint32_t a = 0u; a < blk->pred_count; a += 1u)
                 {
-                    const uint32_t to = fn->succs[blk->succ_off + s];
-                    on |= rows[(size_t)to * stride + q] | (BUSTER_UNLIKELY(fn->blocks[to].phi_count != 0u) ? wf_b2_soa_phis_take(sf, ctx, out, to, b, q) : 0u);
+                    const uint32_t before = fn->preds[blk->pred_off + a];
+                    over->before_phis[before >> 6] |= UINT64_C(1) << (before & 63u);
                 }
-                const uint64_t todo = calls & (in | on);
-                const uint64_t over = todo != 0u ? wf_b2_soa_over_calls(sf, ctx, out, psum, b, q, todo, in, on) : 0u;
-                const uint64_t met = others & (in | on);
-                slab[q] &= ~over;
-                slab[stride + q] &= ~met;
-                left -= (uint32_t)(__builtin_popcountll(over) + __builtin_popcountll(met));
+            }
+            wf_b2_soa_list_calls(psum, out->vmop_count, over->call_at);
+            over->block_count = wf_b2_soa_list_calling(out, psum, over->blocks);
+            flagged.bits = wf_b2_soa_value_bits(number, sf->val_count);
+            wf_b2_soa_ra_over_calls(sf, ctx, out, psum, over, &flagged);
+            over->rows = over->block_count <= flagged.batch ? flagged.rows : NULL;
+        }
+        for (uint32_t ri = 0u; ri < out->rpo_count && other != 0u; ri += 1u)
+        {
+            const uint32_t b = out->rpo_order[ri];
+            const uint32_t m0 = out->bb_vmop_off[b];
+            if ((psum[m0 + out->bb_vmop_cnt[b]] - psum[m0]) >> 16 != 0u)
+            {
+                uint64_t* const phis = flagged.phis;
+                const uint32_t phi_count = wf_b2_soa_phis_behind(sf, out, over, b, phis, flagged.taken);
+                for (uint32_t q = 0u; q < stride; q += 1u)
+                {
+                    others[q] &= ~(live[(size_t)b * stride + q] | wf_b2_soa_rows_behind(fn, out, b, stride, q) | phis[1u + q]);
+                }
+                for (uint32_t k = 0u; k < phi_count; k += 1u)
+                {
+                    over->row[flagged.taken[k] >> 6] = 0u;
+                }
+            }
+        }
+        // What no block has confirmed goes.
+        BUSTER_B2_NOVEC
+        for (uint32_t k = 0u; k < count; k += 1u)
+        {
+            const uint32_t idx = at[k] & INT32_MAX;
+            const uint32_t v = sorted_v[idx];
+            const uint32_t x = xbb_id[v];
+            const uint32_t call = keep[x + 64u] != 0u ? 1u : 0u;
+            const uint32_t also = (uint32_t)(others[x >> 6] >> (x & 63u)) & 1u;
+            haz_flags[idx] &= (uint8_t)(call | (also ^ 1u) * 6u);
+            // From here on only values with a price have a number.
+            number[v] = (call & at[k] >> 31) != 0u ? x + 64u : 0u;
+        }
+        // The others' flags are right already, but in an irreducible function: there a call can stand in front of the operation that makes the value.
+        BUSTER_B2_NOVEC
+        for (uint32_t k = 0u; k < alone; k += 1u)
+        {
+            haz_flags[at[nv - 1u - k]] &= (uint8_t)~(keep[over->alone + k] == 0u ? 1u : 0u);
+        }
+        over->count = over->alone + alone;
+        rs->priced = priced != 0u;
+        arena->used -= off - lasting;
+    }
+    return ok;
+}
+
+// What a value costs in one block if a register that calls destroy has it.
+typedef struct WfB2SoaCrossing WfB2SoaCrossing;
+struct WfB2SoaCrossing
+{
+    uint32_t stores; // 1 if something needs the value behind a call: then its slot has to have it
+    uint32_t back;   // loads back into its register
+    uint32_t last;   // loads of a last read before the next call, which don't go there
+};
+
+// A place for one more move, which the caller made sure of.
+static inline void wf_b2_soa_add_move(WfB2SoaMoves* list, uint32_t at, uint32_t kind, uint32_t v)
+{
+    if (list != NULL)
+    {
+        list->moves[list->count].at = at;
+        list->moves[list->count].kind = kind;
+        list->moves[list->count].val = v;
+        list->count += 1u;
+    }
+}
+
+// Leaves the first COUNT moves.
+static inline void wf_b2_soa_cut_moves(WfB2SoaMoves* list, uint32_t count)
+{
+    if (list != NULL)
+    {
+        list->count = count;
+    }
+}
+
+// Goes for value V, which a register that calls destroy has, through the operations of one block from the one behind its first call, FIRST, to its end, TO.
+// The register has V from operation ARRIVES on: the block's first one, or the one behind the operation that makes V. V is alive behind the block if ON.
+//   - A call destroys the register. What reads V then needs its slot, which gets it where V arrives, but not in front of STORE_AT.
+//   - An operation that reads V in a register loads it back there if another one does so before the next call, or if no call follows and V is
+//     alive behind the block. Otherwise it's a last read. That takes the slot as its second operand if it can, or loads it elsewhere.
+//   - Moves into arguments and variables and an indirect callee read whichever of the two has it. The moves into variables are parallel, so
+//     they read what V was in front of all their writes.
+//   - What is alive behind the block and not in its register at the end is loaded in front of the terminator. A compare stays beside its branch.
+// LIST gets the moves, unless it is NULL. What they cost is what wf_b2_soa_ra_over_calls works out for all values at once.
+static inline __attribute__((always_inline)) WfB2SoaCrossing wf_b2_soa_crossing(const WfOptMop* restrict vmops, const uint32_t* restrict psum, uint32_t first, uint32_t arrives, uint32_t to, uint32_t v, bool on,
+                                                            uint32_t store_at, WfB2SoaMoves* list)
+{
+    WfB2SoaCrossing c = { 0u, 0u, 0u };
+    const __m512i v_want = _mm512_set1_epi32((int)v);
+    const uint32_t from = arrives > first ? arrives : first;
+    // The calls in front of an operation number the stretches between them.
+    const uint32_t end = psum[to] & 0xFFFFu;
+    uint32_t held = psum[arrives] & 0xFFFFu; // the stretch in which the register has V
+    uint32_t read_at = UINT32_MAX;           // the first read of its stretch, as long as it may be the last one, too
+    uint32_t before = 0u;                    // and how many moves LIST had then
+    bool folds = false;
+    bool changed = arrives < first && vmops[first - 1u].v_dst == v; // a home that takes the first call's result
+    for (uint32_t k = from; k < to && !changed; k += 2u)
+    {
+        const __mmask16 fields = (__mmask16)(to - k == 1u ? 0x003Cu : 0x3C3Cu);
+        uint32_t hit = _mm512_mask_cmpeq_epi32_mask(fields, _mm512_maskz_loadu_epi32(fields, (const void*)(vmops + k)), v_want);
+        for (uint32_t j = k; hit != 0u && !changed; j += 1u, hit >>= 8u)
+        {
+            const WfOptMop* const m = &vmops[j];
+            const uint32_t stretch = psum[j] & 0xFFFFu;
+            if (read_at != UINT32_MAX && (psum[read_at] & 0xFFFFu) != stretch)
+            {
+                // Nothing else read it before the next call.
+                c.last += folds ? 0u : 1u;
+                read_at = UINT32_MAX;
+            }
+            if ((hit & 0x38u) != 0u && stretch != held)
+            {
+                c.stores = 1u;
+                if (wf_b2_soa_reads_slot[m->op] == 0 && read_at != UINT32_MAX)
+                {
+                    // So the first one loads it back, for what stands between the two as well.
+                    c.back += 1u;
+                    wf_b2_soa_cut_moves(list, before);
+                    wf_b2_soa_add_move(list, read_at, WF_B2_MOVE_LOAD, v);
+                    held = stretch;
+                    read_at = UINT32_MAX;
+                }
+                else
+                {
+                    if (wf_b2_soa_reads_slot[m->op] == 0)
+                    {
+                        read_at = j;
+                        before = list != NULL ? list->count : 0u;
+                        folds = m->v_src1 == v && m->v_src0 != v && (m->flags & (BUSTER_WF_VMOP_F_SPILL_FOLD | BUSTER_WF_VMOP_F_HAS_MEM)) == BUSTER_WF_VMOP_F_SPILL_FOLD;
+                    }
+                    wf_b2_soa_add_move(list, j, WF_B2_MOVE_SLOT, v);
+                }
+            }
+            if ((hit & 0x04u) != 0u)
+            {
+                changed = true;
+                // The other moves of a batch read what V was as well.
+                for (uint32_t q = j + 1u; q < to && m->op == WF_MOP2_HOME_MOV && vmops[q].op == WF_MOP2_HOME_MOV; q += 1u)
+                {
+                    if (vmops[q].v_src0 == v && stretch != held)
+                    {
+                        c.stores = 1u;
+                        wf_b2_soa_add_move(list, q, WF_B2_MOVE_SLOT, v);
+                    }
+                }
             }
         }
     }
-    // What no block has confirmed goes.
-    for (uint32_t k = 0u; k < count && left != 0u; k += 1u)
+    const bool stays = on && !changed;
+    if (read_at != UINT32_MAX)
     {
-        const uint32_t idx = ((const uint32_t*)(slab + (size_t)stride * 2u))[k];
-        const uint32_t x = xbb_id[rs->sorted_v[idx]];
-        const uint32_t call = (uint32_t)(slab[x >> 6] >> (x & 63u)) & 1u;
-        const uint32_t other = (uint32_t)(slab[stride + (x >> 6)] >> (x & 63u)) & 1u;
-        haz_flags[idx] &= (uint8_t)~(call | other * 6u);
+        const bool again = stays && (psum[read_at] & 0xFFFFu) == end;
+        c.back += again ? 1u : 0u;
+        c.last += again || folds ? 0u : 1u;
+        if (again)
+        {
+            wf_b2_soa_cut_moves(list, before);
+            wf_b2_soa_add_move(list, read_at, WF_B2_MOVE_LOAD, v);
+            held = end;
+        }
     }
-    arena->used = saved;
+    if (stays && held != end)
+    {
+        c.stores = 1u;
+        c.back += 1u;
+        const uint32_t term = to - 1u;
+        const bool beside = term > from && vmops[term].op == WF_MOP2_JCC && vmops[term - 1u].op != WF_MOP2_HOME_MOV && (psum[term - 1u] & 0xFFFFu) == end;
+        wf_b2_soa_add_move(list, beside ? term - 1u : term, WF_B2_MOVE_LOAD, v);
+    }
+    wf_b2_soa_add_move(c.stores != 0u ? list : NULL, arrives > store_at ? arrives : store_at, WF_B2_MOVE_STORE, v);
+    return c;
+}
+
+// Room for MORE moves in LIST.
+static BUSTER_B2_COLD bool wf_b2_soa_moves_grow(WfOptIrArena* arena, WfB2SoaMoves* list, uint32_t more)
+{
+    const uint32_t cap = (list->count + more) * 2u + 64u;
+    WfB2SoaMove* const moves = (WfB2SoaMove*)wf_b2_soa_alloc(arena, (size_t)cap * sizeof(WfB2SoaMove));
+    if (moves != NULL)
+    {
+        memcpy(moves, list->count != 0u ? list->moves : moves, (size_t)list->count * sizeof(WfB2SoaMove));
+        list->moves = moves;
+        list->cap = cap;
+    }
+    return moves != NULL;
+}
+
+// By place, then by kind, and then by value, so that nothing depends on the order in which they were found.
+static inline uint64_t wf_b2_soa_move_key(const WfB2SoaMove* move)
+{
+    return (uint64_t)move->at << 34 | (uint64_t)move->kind << 32 | move->val;
+}
+
+// Puts LIST's moves, one block's, in the order of their operations: first what stands in front of one, then what that reads.
+static void wf_b2_soa_moves_sort(WfB2SoaMoves* list)
+{
+    WfB2SoaMove* const moves = list->moves;
+    for (uint32_t k = 1u; k < list->count; k += 1u)
+    {
+        const WfB2SoaMove move = moves[k];
+        const uint64_t key = wf_b2_soa_move_key(&move);
+        uint32_t to = k;
+        BUSTER_B2_NOVEC
+        for (; to > 0u && wf_b2_soa_move_key(&moves[to - 1u]) > key; to -= 1u)
+        {
+            moves[to] = moves[to - 1u];
+        }
+        moves[to] = move;
+    }
+}
+
+// Puts the COUNT operations from FROM on at OPS and their numbers at AT. There is room for one more, and for 16 more numbers.
+static inline void wf_b2_soa_put_ops(WfOptMop* restrict ops, uint32_t* restrict at, const WfOptMop* restrict vmops, uint32_t from, uint32_t count)
+{
+    const __m512i v_places = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    BUSTER_B2_NOUNROLL
+    for (uint32_t k = 0u; k < count; k += 2u)
+    {
+        _mm512_storeu_si512((void*)(ops + k), _mm512_maskz_loadu_epi32((__mmask16)(count - k == 1u ? 0x00FFu : 0xFFFFu), (const void*)(vmops + from + k)));
+    }
+    BUSTER_B2_NOUNROLL
+    for (uint32_t k = 0u; k < count; k += 16u)
+    {
+        _mm512_storeu_si512((void*)(at + k), _mm512_add_epi32(_mm512_set1_epi32((int)(from + k)), v_places));
+    }
+}
+
+// Copies block B's operations to PLACED with LIST's moves among them. As operations, those need nothing from the emitters that others don't.
+static BUSTER_B2_OUTLINE bool wf_b2_soa_place_moves(WfOptIrArena* arena, const WfOptSoAFunc* sf, const WfOptB2FuncOut* out, const WfB2SoaRaState* rs, const WfB2Slots* slots, uint32_t b,
+                                                    const WfB2SoaMoves* list, WfB2SoaPlaced* placed)
+{
+    const uint32_t nval = sf->val_count;
+    const uint32_t end = out->bb_vmop_off[b] + out->bb_vmop_cnt[b];
+    const uint32_t room = out->bb_vmop_cnt[b] + list->count;
+    uint8_t* const slab = (uint8_t*)wf_b2_soa_alloc(arena, ((size_t)room + 1u) * sizeof(WfOptMop) + ((size_t)room + 16u) * sizeof(uint32_t));
+    if (slab != NULL)
+    {
+        WfOptMop* const ops = (WfOptMop*)slab;
+        uint32_t* const at = (uint32_t*)(void*)(ops + room + 1u);
+        uint32_t from = out->bb_vmop_off[b];
+        uint32_t count = 0u;
+        for (uint32_t k = 0u; k <= list->count; k += 1u)
+        {
+            const WfB2SoaMove move = k < list->count ? list->moves[k] : (WfB2SoaMove){ end, WF_B2_MOVE_STORE, 0u };
+            const uint32_t to = move.kind == WF_B2_MOVE_SLOT ? move.at + 1u : move.at;
+            const uint32_t copied = to > from ? to - from : 0u;
+            wf_b2_soa_put_ops(ops + count, at + count, out->vmops, from, copied);
+            from += copied;
+            count += copied;
+            if (k < list->count && move.kind == WF_B2_MOVE_SLOT)
+            {
+                // The original is compared, since the copy is on its way to memory. Another value's slot can be there already.
+                const __m512i v_op = _mm512_maskz_loadu_epi32(0x00FF, (const void*)(out->vmops + move.at));
+                const __mmask16 reads = _mm512_mask_cmpeq_epi32_mask(0x0038, v_op, _mm512_set1_epi32((int)move.val));
+                _mm512_mask_storeu_epi32((void*)(ops + count - 1u), reads, _mm512_set1_epi32((int)(nval + 1u + rs->over.number[move.val])));
+            }
+            else if (k < list->count)
+            {
+                const bool store = move.kind == WF_B2_MOVE_STORE;
+                const uint16_t slot = rs->val_slot[move.val];
+                ops[count] = (WfOptMop){
+                    .op = store ? WF_MOP2_SPILL_STORE : WF_MOP2_RELOAD_LOAD,
+                    .width = wf_b2_type_width(sf->ty[move.val]),
+                    .cc_scale = 0u,
+                    .flags = BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME,
+                    .ir_id = slot,
+                    .v_dst = store ? nval : move.val,
+                    .v_src0 = store ? move.val : nval,
+                    .v_src1 = nval,
+                    .v_src2 = nval,
+                    .disp = wf_b2_slot_disp(slots, slot),
+                    .aux = 0u,
+                };
+                at[count] = move.at;
+                count += 1u;
+            }
+        }
+        *placed = (WfB2SoaPlaced){ ops, at, count, b };
+    }
+    return slab != NULL;
+}
+
+// Goes through the crossings of COUNT values at V, which have a price and come in the order in which they start: block by block, first for those with a bit in
+// the live rows. RS gets the blocks with their moves, or PRICES what each value costs if that isn't NULL.
+static inline __attribute__((always_inline)) bool wf_b2_soa_ra_cross(WfOptIrArena* arena, const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, WfB2SoaRaState* rs, const WfB2Slots* slots,
+                                                                     const uint32_t* v, uint32_t count, WfOptB2Price* prices)
+{
+    WfB2SoaMoves moves = { NULL, 0u, 0u };
+    WfB2SoaMoves* const list = prices == NULL ? &moves : NULL;
+    const WfOptFunc* const fn = sf->base_fn;
+    const WfB2SoaOver* const over = &rs->over;
+    const uint32_t* const restrict psum = rs->haz_psum;
+    const uint64_t* const restrict live = out->live_in_bits;
+    const uint32_t stride = (over->alone >> 6) - 1u;
+    const uint32_t block_words = (fn->block_count + 63u) >> 6;
+    uint64_t* const restrict wanted = (uint64_t*)wf_b2_soa_zalloc(arena, ((size_t)stride + 1u + block_words) * sizeof(uint64_t));
+    uint64_t* const restrict alone_in = wanted + (wanted != NULL ? stride + 1u : 0u); // a bit for each block with one of the others
+    uint32_t* const restrict slab = (uint32_t*)wf_b2_soa_alloc(arena, ((size_t)count + rs->nv + over->block_count + 3u) * sizeof(uint32_t) + ((size_t)(over->block_count + 2u) * stride + 10u) * sizeof(uint64_t));
+    bool ok = wanted != NULL && slab != NULL;
+    if (ok)
+    {
+        uint32_t* const restrict alone = slab;
+        uint32_t* const restrict taken = alone + count + 1u;
+        uint32_t* const restrict there = taken + rs->nv + 1u;
+        uint64_t* const restrict phis = (uint64_t*)(((uintptr_t)(there + over->block_count + 1u) + 7u) & ~(uintptr_t)7u);
+        uint64_t* const restrict behind = phis + stride + 1u; // for each block that is there what of WANTED stays alive behind it, but for what phis take if there are many blocks
+        uint32_t alone_count = 0u;
+        for (uint32_t k = 0u; k < count; k += 1u)
+        {
+            const uint32_t n = over->number[v[k]];
+            if (n < over->alone)
+            {
+                wanted[(n >> 6) - 1u] |= UINT64_C(1) << (n & 63u);
+            }
+            else
+            {
+                const uint32_t b = ctx->inst_bb[v[k]];
+                alone_in[b >> 6] |= UINT64_C(1) << (b & 63u);
+                alone[alone_count] = v[k];
+                alone_count += 1u;
+            }
+        }
+        // The blocks with any of them. What a phi behind a block takes from it counts as there.
+        uint32_t there_count = 0u;
+        BUSTER_B2_NOVEC
+        for (uint32_t i = 0u; i < over->block_count; i += 1u)
+        {
+            const uint32_t b = over->blocks[i];
+            uint64_t any = ((alone_in[b >> 6] | (over->rows == NULL ? over->before_phis[b >> 6] : 0u)) >> (b & 63u)) & 1u;
+            __m512i v_any = _mm512_setzero_si512();
+            BUSTER_B2_NOUNROLL
+            for (uint32_t q = 0u; q < stride; q += 8u)
+            {
+                const __mmask8 words = (__mmask8)(stride - q < 8u ? (1u << (stride - q)) - 1u : 0xFFu);
+                const __m512i v_wanted = _mm512_maskz_loadu_epi64(words, (const void*)(wanted + q));
+                const __m512i v_behind = over->rows != NULL ? _mm512_maskz_loadu_epi64(words, (const void*)(over->rows + (size_t)i * (stride + 1u) + 1u + q)) : wf_b2_soa_eight_behind(fn, out, b, stride, q, words);
+                const __m512i v_on = _mm512_and_si512(v_wanted, v_behind);
+                // any | on | (wanted & in)
+                v_any = _mm512_or_si512(v_any, _mm512_ternarylogic_epi64(v_on, v_wanted, _mm512_maskz_loadu_epi64(words, (const void*)(live + (size_t)b * stride + q)), 0xF8));
+                _mm512_storeu_si512((void*)(behind + (size_t)there_count * stride + q), v_on);
+            }
+            any |= _mm512_test_epi64_mask(v_any, v_any);
+            there[there_count] = b;
+            there_count += any != 0u ? 1u : 0u;
+        }
+        // The parameters arrive together, so nothing may stand among them.
+        uint32_t params_end = out->bb_vmop_off[out->rpo_order[0]];
+        for (const WfOptMop* m = out->vmops + params_end; m->op == WF_MOP2_PARAM_IN || (m->op == WF_MOP2_LEA_FRAME && m > out->vmops && m[-1].op == WF_MOP2_PARAM_IN && m[-1].ir_id == m->ir_id); m += 1)
+        {
+            params_end += 1u;
+        }
+        WfB2SoaPlaced* const placed = list != NULL ? (WfB2SoaPlaced*)wf_b2_soa_alloc(arena, ((size_t)there_count + 1u) * sizeof(WfB2SoaPlaced)) : NULL;
+        uint32_t placed_count = 0u;
+        ok = list == NULL || placed != NULL;
+        uint32_t next = 0u;
+        for (uint32_t i = 0u; i < there_count && ok; i += 1u)
+        {
+            const uint32_t b = there[i];
+            const WfOptBlock* const blk = &fn->blocks[b];
+            const uint32_t m0 = out->bb_vmop_off[b];
+            const uint32_t m1 = m0 + out->bb_vmop_cnt[b];
+            const uint32_t base = psum[m0] & 0xFFFFu;
+            const uint32_t first = over->call_at[base] + 1u;
+            const uint32_t store_at = b == out->rpo_order[0] ? params_end : 0u;
+            const uint32_t weight = (uint32_t)wf_b2_loop_weight(out->loop_depth[b]);
+            const bool has_phis = ((over->before_phis[b >> 6] & (over->rows == NULL ? ~UINT64_C(0) : alone_in[b >> 6])) >> (b & 63u) & 1u) != 0u;
+            const uint32_t taken_count = has_phis ? wf_b2_soa_phis_behind(sf, out, over, b, phis, taken) : 0u;
+            // A value has at most a store, a load in each stretch behind a call, and all of the operations read its slot.
+            const uint32_t most = ((psum[m1] & 0xFFFFu) - base) + 1u + (m1 - first);
+            for (uint32_t q = 0u; q <= stride && ok; q += 1u)
+            {
+                // The others come behind the last word.
+                const uint64_t in = q < stride ? wanted[q] & live[(size_t)b * stride + q] : 0u;
+                const uint64_t on = q < stride ? behind[(size_t)i * stride + q] | (has_phis ? wanted[q] & phis[1u + q] : 0u) : 0u;
+                uint64_t todo = in | on;
+                while ((todo != 0u || (q == stride && next < alone_count && ctx->inst_bb[alone[next]] == b)) && ok)
+                {
+                    const uint32_t bit = todo != 0u ? (uint32_t)__builtin_ctzll(todo) : 0u;
+                    const uint32_t mine = q < stride ? out->live_in_xbb_val[(q << 6) + bit] : alone[next];
+                    const uint32_t n = over->number[mine];
+                    const bool stays = q < stride ? (on >> bit & 1u) != 0u : (over->row[n >> 6] >> (n & 63u) & 1u) != 0u;
+                    const bool made = (q == stride || (in >> bit & 1u) == 0u) && mine - blk->inst_off >= blk->phi_count;
+                    todo &= todo - 1u;
+                    next += q < stride ? 0u : 1u;
+                    ok = list == NULL || list->cap - list->count >= most || wf_b2_soa_moves_grow(arena, list, most);
+                    // A home that is only written here isn't alive over a call: that happens behind the last one.
+                    if (ok && !(made && mine >= sf->inst_count))
+                    {
+                        const uint32_t arrives = made ? wf_b2_soa_made_behind(out->vmops, m0, m1, mine) : m0;
+                        const WfB2SoaCrossing c = wf_b2_soa_crossing(out->vmops, psum, first, arrives, m1, mine, stays, store_at, list);
+                        if (prices != NULL)
+                        {
+                            prices[mine].stores += c.stores * weight;
+                            prices[mine].back += c.back * weight;
+                            prices[mine].last += c.last * weight;
+                        }
+                    }
+                }
+            }
+            for (uint32_t k = 0u; k < taken_count; k += 1u)
+            {
+                over->row[taken[k] >> 6] = 0u;
+            }
+            if (list != NULL && list->count != 0u && ok)
+            {
+                wf_b2_soa_moves_sort(list);
+                ok = wf_b2_soa_place_moves(arena, sf, out, rs, slots, b, list, &placed[placed_count]);
+                placed_count += 1u;
+                rs->move_count += list->count;
+                list->count = 0u;
+            }
+        }
+        ok = ok && next == alone_count;
+        if (list != NULL && ok)
+        {
+            placed[placed_count] = wf_b2_soa_none_placed;
+            rs->placed = placed;
+        }
+    }
+    return ok;
+}
+
+// Puts the moves of the values that stay in registers which calls destroy among the operations.
+static BUSTER_B2_OUTLINE bool wf_b2_soa_ra_list_moves(WfOptIrArena* arena, const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, WfB2SoaRaState* rs, const WfB2Slots* slots)
+{
+    rs->named = (uint32_t*)wf_b2_soa_alloc(arena, (size_t)rs->over.count * sizeof(uint32_t));
+    for (uint32_t k = 0u; k < rs->kept_count && rs->named != NULL; k += 1u)
+    {
+        rs->named[rs->over.number[rs->kept_v[k]]] = rs->kept_v[k];
+    }
+    return rs->named != NULL && wf_b2_soa_ra_cross(arena, sf, ctx, out, rs, slots, rs->kept_v, rs->kept_count, NULL);
 }
 
 // Cold >4096-interval zero-hazard fallback (0% on SQLite/Lua; keeps memset stub out of ra_alloc!).
@@ -6918,10 +8767,6 @@ static BUSTER_B2_OUTLINE bool wf_b2_soa_ra_finish_spills(WfOptIrArena* arena, co
                                                          uint32_t spilled_cnt, WfB2Slots* slots)
 {
     bool ok = false;
-    if (BUSTER_UNLIKELY(!rs->weights_ready))
-    {
-        wf_b2_soa_ra_ensure_weights(sf, ctx, out, rs);
-    }
     const uint32_t nval = sf->val_count;
     const uint32_t vp = sf->val_pad;
     const uint32_t nv = rs->nv;
@@ -6953,12 +8798,21 @@ static BUSTER_B2_OUTLINE bool wf_b2_soa_ra_finish_spills(WfOptIrArena* arena, co
         memset(rs->val_slot, 0xFF, (size_t)(nval_pad16 + 1u) * sizeof(uint16_t));
         const uint32_t narrow_cnt = BUSTER_UNLIKELY(slots->wide_bytes != 0u) ? wf_b2_soa_wide_spills_last(sf, spilled_v, spilled_cnt) : spilled_cnt;
         slots->scratch = wf_b2_soa_color_spills(arena, rs->lpos, vp, spilled_v, narrow_cnt, val_start, rs->val_end,
-                                                rs->val_weight, rs->val_slot, ctx->unshared_slots);
+                                                rs->val_slot, ctx->unshared_slots);
+        if (slots->scratch > 8u)
+        {
+            wf_b2_soa_order_slots(arena, sf, ctx, out, rs, spilled_v, narrow_cnt, val_start, slots->scratch);
+        }
         if (BUSTER_UNLIKELY(slots->wide_bytes != 0u))
         {
             slots->wide_first = (uint16_t)(slots->scratch + BUSTER_WF_B2_BORROWED);
-            slots->wide_scratch = (uint16_t)(slots->wide_first + wf_b2_soa_color_spills(arena, rs->lpos, vp, spilled_v + narrow_cnt, spilled_cnt - narrow_cnt,
-                                                                                        val_start, rs->val_end, rs->val_weight, rs->val_slot, ctx->unshared_slots));
+            const uint16_t wide_slots = wf_b2_soa_color_spills(arena, rs->lpos, vp, spilled_v + narrow_cnt, spilled_cnt - narrow_cnt,
+                                                               val_start, rs->val_end, rs->val_slot, ctx->unshared_slots);
+            if (wide_slots > 8u)
+            {
+                wf_b2_soa_order_slots(arena, sf, ctx, out, rs, spilled_v + narrow_cnt, spilled_cnt - narrow_cnt, val_start, wide_slots);
+            }
+            slots->wide_scratch = (uint16_t)(slots->wide_first + wide_slots);
             for (uint32_t k = narrow_cnt; k < spilled_cnt; k += 1u)
             {
                 rs->val_slot[spilled_v[k]] = (uint16_t)(rs->val_slot[spilled_v[k]] + slots->wide_first);
@@ -6994,6 +8848,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_alloc(WfOptIrArena* arena, const WfO
     const uint64_t* const restrict phi_bits = ctx->phi_bits;
     uint8_t* const restrict val_reg = rs->val_reg;
 
+    bool known = true;
     const uint8_t* restrict haz_flags = wf_b2_soa_zero4k;
     if (rs->haz_acc != 0u)
     {
@@ -7006,7 +8861,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_alloc(WfOptIrArena* arena, const WfO
         }
         else
         {
-            wf_b2_soa_ra_exact_hazards(arena, sf, ctx, out, rs, rs->haz_flags);
+            known = wf_b2_soa_ra_exact_hazards(arena, sf, ctx, out, rs, rs->haz_flags);
         }
     }
     else if (BUSTER_UNLIKELY(nv > 4096u))
@@ -7015,7 +8870,16 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_alloc(WfOptIrArena* arena, const WfO
         haz_flags = rs->haz_flags;
     }
 
-    uint32_t* const restrict spilled_v = (uint32_t*)wf_b2_soa_alloc(arena, (size_t)(nv + 16u) * sizeof(uint32_t));
+    // In a function with prices, a value over a call takes without a question only what the function saves anyway: nothing so far. But where the first
+    // block calls, each of these registers is worth its push.
+    uint16_t allowed_here[8];
+    memcpy(allowed_here, wf_b2_soa_gpr_allowed_lut, sizeof(allowed_here));
+    for (uint32_t k = 1u; k < 8u && rs->priced && rs->over.entry_weight > 1u; k += 2u)
+    {
+        allowed_here[k] = 0u;
+    }
+
+    uint32_t* const restrict spilled_v = known ? (uint32_t*)wf_b2_soa_alloc(arena, (size_t)(nv + 16u) * sizeof(uint32_t)) : NULL;
     if (spilled_v != NULL)
     {
         __m512i v_gpr_end = _mm512_setzero_si512();
@@ -7082,7 +8946,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_alloc(WfOptIrArena* arena, const WfO
                 const __mmask16 exp_m = _mm512_cmplt_epu32_mask(v_gpr_end, _mm512_set1_epi32((int)s));
                 gpr_busy &= ~(uint32_t)exp_m;
 
-                const uint32_t allowed = (uint32_t)wf_b2_soa_gpr_allowed_lut[hz & 7u];
+                const uint32_t allowed = (uint32_t)allowed_here[hz & 7u];
                 const uint32_t free_m = allowed & ~gpr_busy;
                 uint8_t lane = 0xFFu;
                 if (__builtin_expect((tie_m & allowed) != 0u, 0))
@@ -7102,13 +8966,31 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_alloc(WfOptIrArena* arena, const WfO
                 }
                 else
                 {
-                    if (BUSTER_UNLIKELY(!rs->weights_ready))
+                    if (rs->priced && (hz & 1u) != 0u)
                     {
-                        wf_b2_soa_ra_ensure_weights(sf, ctx, out, rs);
+                        rs->over.moved = 0xFFu;
+                        lane = wf_b2_soa_over_call(sf, ctx, out, rs, v_gpr_end, gpr_val, gpr_busy, ever_gpr, v, s, hz, pref, allowed_here, val_reg, spilled_v, &spilled_cnt);
+                        if (rs->over.moved != 0xFFu)
+                        {
+                            // The value that gave its register up is in another one, and has been all the time.
+                            uint32_t ends[16] __attribute__((aligned(64)));
+                            _mm512_store_si512((void*)ends, v_gpr_end);
+                            ends[rs->over.moved] = ends[rs->over.moved_from];
+                            v_gpr_end = _mm512_load_si512((const void*)ends);
+                            gpr_busy |= UINT32_C(1) << rs->over.moved;
+                            ever_gpr |= UINT32_C(1) << rs->over.moved;
+                        }
                     }
-                    const uint32_t wv = is_rm != 0u ? 0u : (rs->val_weight[v] + 1u);
-                    lane = wf_b2_soa_evict_gpr(sf, v_gpr_end, gpr_val, rs->val_weight, (uint16_t)allowed, e, wv,
-                                               val_reg, spilled_v, &spilled_cnt);
+                    else
+                    {
+                        if (!rs->priced && !rs->weights_ready)
+                        {
+                            wf_b2_soa_ra_ensure_weights(sf, ctx, out, rs);
+                        }
+                        const uint32_t wv = is_rm != 0u ? 0u : wf_b2_soa_gpr_weight(sf, ctx, out, rs, v, s, 16u) + 1u;
+                        lane = wf_b2_soa_evict_gpr(sf, ctx, out, rs, v_gpr_end, gpr_val, (uint16_t)allowed, e, wv,
+                                                   val_reg, spilled_v, &spilled_cnt);
+                    }
                 }
                 if (__builtin_expect(lane < 16u, 1))
                 {
@@ -7117,6 +8999,8 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_alloc(WfOptIrArena* arena, const WfO
                     ever_gpr |= lm;
                     v_gpr_end = _mm512_mask_set1_epi32(v_gpr_end, (__mmask16)lm, (int)e);
                     gpr_val[lane] = v;
+                    rs->gpr_from[lane] = s;
+                    rs->gpr_haz[lane] = hz;
                     val_reg[v] = lane;
                 }
                 else if (is_rm == 0u)
@@ -7131,6 +9015,37 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_alloc(WfOptIrArena* arena, const WfO
                                         spilled_v, &spilled_cnt);
             }
         }
+
+        if (BUSTER_UNLIKELY(rs->over.moved_any))
+        {
+            // Values that moved aren't on the list, which has to be in the order in which its values start. Only such values are over calls in such a register.
+            rs->kept_count = 0u;
+            for (uint32_t k = 0u; k < nv; k += 64u)
+            {
+                const uint32_t left = nv - k;
+                const __m512i v_flags = _mm512_maskz_loadu_epi8(left >= 64u ? ~UINT64_C(0) : (UINT64_C(1) << left) - 1u, (const void*)(haz_flags + k));
+                for (uint64_t over = _mm512_test_epi8_mask(v_flags, _mm512_set1_epi8(1)); over != 0u; over &= over - 1u)
+                {
+                    const uint32_t v = sorted_v[k + (uint32_t)__builtin_ctzll(over)];
+                    rs->kept_v[rs->kept_count] = v;
+                    rs->kept_count += rs->over.number[v] != 0u && val_reg[v] < 16u && (BUSTER_WF_B2_GPR_CALLER_MASK >> val_reg[v] & 1u) != 0u ? 1u : 0u;
+                }
+            }
+        }
+        // What stays in a register that calls destroy needs a slot as well, unless something has taken the register since.
+        uint32_t kept_count = 0u;
+        for (uint32_t k = 0u; k < rs->kept_count; k += 1u)
+        {
+            const uint32_t v = rs->kept_v[k];
+            if (val_reg[v] != BUSTER_WF_B2_REG_NONE)
+            {
+                rs->kept_v[kept_count] = v;
+                kept_count += 1u;
+                spilled_v[spilled_cnt] = v;
+                spilled_cnt += 1u;
+            }
+        }
+        rs->kept_count = kept_count;
 
         ok = true;
         if (BUSTER_UNLIKELY(spilled_cnt > 0u))
@@ -7153,7 +9068,7 @@ static BUSTER_B2_OUTLINE void wf_b2_soa_emit_home_movs(WfB2SoaEmitCtx* ec, uint3
     const WfOptSoAFunc* const sf = ec->sf;
     const uint32_t nval = sf->val_count;
     const uint32_t* const restrict val_loc_u32 = ec->val_loc_u32;
-    const WfOptMop* const vmops = ec->out->vmops + ec->cur_moff;
+    const WfOptMop* const vmops = ec->ops;
     const uint32_t batch = j_end - j;
 
     WfB2ParCopy copies_stk[64];
@@ -7180,14 +9095,15 @@ static BUSTER_B2_OUTLINE void wf_b2_soa_emit_home_movs(WfB2SoaEmitCtx* ec, uint3
         {
             const WfOptMop* const m = &vmops[k];
             const uint32_t hv = m->v_dst;
-            const uint32_t sv = m->v_src0;
+            const uint32_t sv = wf_b2_soa_value_of(ec, m->v_src0);
             if (sv < nval && sf->op[sv] == WF_IR_OP_UNDEF)
             {
                 continue;
             }
             // K-Match moves only what is alive, so both have a place, or the value is a constant.
+            const uint32_t sloc = val_loc_u32[m->v_src0];
             if (BUSTER_UNLIKELY(hv >= nval || sv >= nval || (val_loc_u32[hv] & UINT32_C(0x40000000)) != 0u ||
-                                ((val_loc_u32[sv] & UINT32_C(0x40000000)) != 0u && !wf_b2_soa_is_remat(sf, sv))))
+                                ((sloc & UINT32_C(0x40000000)) != 0u && !wf_b2_soa_is_remat(sf, sv))))
             {
                 ec->mbuf->oom = true;
                 break;
@@ -7196,7 +9112,6 @@ static BUSTER_B2_OUTLINE void wf_b2_soa_emit_home_movs(WfB2SoaEmitCtx* ec, uint3
             const uint32_t dst_loc = (dloc & UINT32_C(0x80000000)) == 0u
                                          ? (dloc & 0xFFu)
                                          : ((uint32_t)BUSTER_WF_B2_PHYS_REG_COUNT + ((dloc >> 8) & 0xFFFFu));
-            const uint32_t sloc = val_loc_u32[sv];
             const uint8_t hrc = wf_b2_type_rclass(sf->ty[hv]);
             if ((sloc & UINT32_C(0x40000000)) != 0u)
             {
@@ -7240,7 +9155,7 @@ static BUSTER_B2_OUTLINE void wf_b2_soa_emit_home_movs(WfB2SoaEmitCtx* ec, uint3
         else if (nc > 0u || nr > 0u)
         {
             wf_b2_soa_emit_sync_rmask(ec, j);
-            const uint32_t pos = ((ec->cur_moff + j) << 1) + 2u;
+            const uint32_t pos = (wf_b2_soa_op_at(ec, j) << 1) + 2u;
             const uint64_t lmask = ec->live_rmask & wf_b2_soa_used_from(ec, pos);
             wf_b2_resolve_parallel_edge(ec->arena, ec->mbuf, ec->fn, ec->ctx->alloca_off, copies, nc, remats, nr, ec->slots, lmask);
         }
@@ -7304,7 +9219,7 @@ static BUSTER_B2_NOINLINE WfOptPhysMop* wf_b2_soa_emit_nonfast(WfB2SoaEmitCtx* e
     else
     {
         WfOptPhysMop* const pm_arr = ec->mbuf->mops;
-        const uint32_t pos = ((ec->cur_moff + j) << 1) + 2u;
+        const uint32_t pos = (wf_b2_soa_op_at(ec, j) << 1) + 2u;
         ec->mbuf->count = (uint32_t)(pm_p - pm_arr);
         wf_b2_soa_emit_slow(ec, j, pos, m, rd_loc, val_loc_u32[m->v_src0], val_loc_u32[m->v_src1],
                             val_loc_u32[m->v_src2]);
@@ -7339,7 +9254,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_emit_fast(WfOptIrArena* arena, const
     mbuf.borrowed = 0u;
     mbuf.wide_borrowed = 0u;
 
-    uint32_t reg_end_pos[BUSTER_WF_B2_PHYS_REG_COUNT] __attribute__((aligned(64)));
+    uint32_t reg_end_pos[BUSTER_WF_B2_PHYS_REG_COUNT + 1u] __attribute__((aligned(64)));
     WfB2SoaEmitCtx ec;
     ec.arena = arena;
     ec.sf = sf;
@@ -7349,6 +9264,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_emit_fast(WfOptIrArena* arena, const
     ec.val_reg = rs->val_reg;
     ec.val_end = rs->val_end;
     ec.val_loc_u32 = val_loc_u32;
+    ec.named = rs->named;
     ec.in_reg_xbb_bits = NULL;
     ec.in_reg_xbb_ready = false;
     ec.mbuf = &mbuf;
@@ -7357,21 +9273,26 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_emit_fast(WfOptIrArena* arena, const
     ec.ever_used_rmask = ever_used_rmask;
     ec.slots = slots;
 
+    const WfB2SoaPlaced* placed = rs->placed;
     WfOptPhysMop* pm_p = pm_arr;
     for (uint32_t ri = 0u; ri < rpo_cnt && !mbuf.oom; ri += 1u)
     {
         const uint32_t b = rpo_order[ri];
         const uint32_t moff = bb_vmop_off[b];
-        const uint32_t mcnt = bb_vmop_cnt[b];
+        const bool moves = BUSTER_UNLIKELY(placed->block == b);
+        const uint32_t mcnt = moves ? placed->count : bb_vmop_cnt[b];
         const uint32_t start_c = (uint32_t)(pm_p - pm_arr);
         bb_pmop_off[b] = start_c;
         ec.cur_bb = b;
         ec.cur_moff = moff;
+        ec.ops = moves ? placed->ops : vmops + moff;
+        ec.at = moves ? placed->at : NULL;
+        placed += moves ? 1 : 0;
         ec.synced_j = UINT32_MAX;
 
         if (__builtin_expect(start_c + mcnt * 3u + 8u <= pmop_cap, 1))
         {
-            const WfOptMop* const m_base = vmops + moff;
+            const WfOptMop* const m_base = ec.ops;
             const WfOptMop* const m_end = m_base + mcnt;
             for (const WfOptMop* m = m_base; m < m_end; m += 1)
             {
@@ -7472,7 +9393,6 @@ static BUSTER_B2_COLD bool wf_b2_soa_ra_emit_certs(WfOptIrArena* arena, const Wf
                                                    uint64_t ever_used_rmask)
 {
     const uint32_t nval = sf->val_count;
-    const WfOptMop* const vmops = out->vmops;
 
     WfB2MopBuf mbuf;
     mbuf.mops = out->pmops;
@@ -7484,7 +9404,7 @@ static BUSTER_B2_COLD bool wf_b2_soa_ra_emit_certs(WfOptIrArena* arena, const Wf
     mbuf.borrowed = 0u;
     mbuf.wide_borrowed = 0u;
 
-    uint32_t reg_end_pos[BUSTER_WF_B2_PHYS_REG_COUNT] __attribute__((aligned(64)));
+    uint32_t reg_end_pos[BUSTER_WF_B2_PHYS_REG_COUNT + 1u] __attribute__((aligned(64)));
     WfB2SoaEmitCtx ec;
     ec.arena = arena;
     ec.sf = sf;
@@ -7494,6 +9414,7 @@ static BUSTER_B2_COLD bool wf_b2_soa_ra_emit_certs(WfOptIrArena* arena, const Wf
     ec.val_reg = rs->val_reg;
     ec.val_end = rs->val_end;
     ec.val_loc_u32 = val_loc_u32;
+    ec.named = rs->named;
     ec.in_reg_xbb_bits = NULL;
     ec.in_reg_xbb_ready = false;
     ec.mbuf = &mbuf;
@@ -7502,19 +9423,25 @@ static BUSTER_B2_COLD bool wf_b2_soa_ra_emit_certs(WfOptIrArena* arena, const Wf
     ec.ever_used_rmask = ever_used_rmask;
     ec.slots = slots;
 
+    const WfB2SoaPlaced* placed = rs->placed;
     for (uint32_t ri = 0u; ri < out->rpo_count && !mbuf.oom; ri += 1u)
     {
         const uint32_t b = out->rpo_order[ri];
+        const bool moves = placed->block == b;
         const uint32_t moff = out->bb_vmop_off[b];
-        const uint32_t mcnt = out->bb_vmop_cnt[b];
+        const uint32_t mcnt = moves ? placed->count : out->bb_vmop_cnt[b];
+        const WfOptMop* const ops = moves ? placed->ops : out->vmops + moff;
         out->bb_pmop_off[b] = mbuf.count;
         ec.cur_bb = b;
         ec.cur_moff = moff;
+        ec.ops = ops;
+        ec.at = moves ? placed->at : NULL;
+        placed += moves ? 1 : 0;
         ec.synced_j = UINT32_MAX;
 
         for (uint32_t j = 0u; j < mcnt && !mbuf.oom; j += 1u)
         {
-            const WfOptMop* const m = &vmops[moff + j];
+            const WfOptMop* const m = &ops[j];
             const uint8_t mop = m->op;
             const uint8_t sp = (uint8_t)(wf_b2_soa_mop_info[mop].sp & 3u);
             const uint32_t vd = m->v_dst;
@@ -7528,7 +9455,15 @@ static BUSTER_B2_COLD bool wf_b2_soa_ra_emit_certs(WfOptIrArena* arena, const Wf
             const uint8_t lr1 = (uint8_t)(r1_loc & 0xFFu);
             const uint8_t lr2 = (uint8_t)(r2_loc & 0xFFu);
 
-            if (sp == 0u && (((rd_loc | r0_loc | r1_loc | r2_loc) & UINT32_C(0x80000000)) == 0u) &&
+            if (mop == WF_MOP2_SPILL_STORE || mop == WF_MOP2_RELOAD_LOAD)
+            {
+                // One of the moves, with its value's slot where others have their IR's instruction.
+                WfOptPhysMop pm = { mop, m->width, 0u, m->flags, ld, lr0, lr1, lr2, m->disp, 0 };
+                WfOptPhysCert pc = wf_b2_cert_move((uint16_t)m->ir_id);
+                pc.kept = 1u;
+                wf_b2_emit_pmop(&mbuf, pm, pc);
+            }
+            else if (sp == 0u && (((rd_loc | r0_loc | r1_loc | r2_loc) & UINT32_C(0x80000000)) == 0u) &&
                 ((mfl & BUSTER_WF_VMOP_F_TWO_ADDR) == 0u || vd >= nval || ld == lr0 || (ld != lr1 && ld != lr2)))
             {
                 if ((mfl & BUSTER_WF_VMOP_F_TWO_ADDR) != 0u && vd < nval && m->v_src0 < nval)
@@ -7543,12 +9478,12 @@ static BUSTER_B2_COLD bool wf_b2_soa_ra_emit_certs(WfOptIrArena* arena, const Wf
                 }
                 WfOptPhysMop pm = { mop, m->width, m->cc_scale, (uint8_t)(mfl & BUSTER_WF_PMOP_F_COPY_MASK), ld, lr0,
                                     lr1, lr2, m->disp, (int32_t)m->aux };
-                wf_b2_emit_pmop(&mbuf, pm, wf_b2_cert_selected(moff + j, BUSTER_WF_B2_SLOT_NONE));
+                wf_b2_emit_pmop(&mbuf, pm, wf_b2_cert_selected(wf_b2_soa_op_at(&ec, j), BUSTER_WF_B2_SLOT_NONE));
             }
             else if (mop == WF_MOP2_HOME_MOV)
             {
                 uint32_t j1 = j + 1u;
-                while (j1 < mcnt && vmops[moff + j1].op == WF_MOP2_HOME_MOV)
+                while (j1 < mcnt && ops[j1].op == WF_MOP2_HOME_MOV)
                 {
                     j1 += 1u;
                 }
@@ -7569,7 +9504,7 @@ static BUSTER_B2_COLD bool wf_b2_soa_ra_emit_certs(WfOptIrArena* arena, const Wf
                 }
                 WfOptPhysMop pm = { WF_MOP2_CALL_REL, m->width, m->cc_scale, 0u, ret_r, BUSTER_WF_B2_REG_NONE,
                                     BUSTER_WF_B2_REG_NONE, BUSTER_WF_B2_REG_NONE, 0, (int32_t)m->aux };
-                wf_b2_emit_pmop(&mbuf, pm, wf_b2_cert_selected(moff + j, BUSTER_WF_B2_SLOT_NONE));
+                wf_b2_emit_pmop(&mbuf, pm, wf_b2_cert_selected(wf_b2_soa_op_at(&ec, j), BUSTER_WF_B2_SLOT_NONE));
                 if (vd < nval && ld != ret_r)
                 {
                     WfOptPhysMop cp = { WF_MOP2_MOV_RR, m->width, 0u, 0u, ld, ret_r, BUSTER_WF_B2_REG_NONE,
@@ -7589,11 +9524,11 @@ static BUSTER_B2_COLD bool wf_b2_soa_ra_emit_certs(WfOptIrArena* arena, const Wf
                                     ld, BUSTER_WF_B2_REG_NONE, BUSTER_WF_B2_REG_NONE, BUSTER_WF_B2_REG_NONE,
                                     spilled ? wf_b2_slot_disp(slots, sd_slot) : m->disp, (int32_t)m->aux };
                 const uint16_t p_slot = spilled ? sd_slot : BUSTER_WF_B2_SLOT_NONE;
-                wf_b2_emit_pmop(&mbuf, pm, wf_b2_cert_selected(moff + j, p_slot));
+                wf_b2_emit_pmop(&mbuf, pm, wf_b2_cert_selected(wf_b2_soa_op_at(&ec, j), p_slot));
             }
             else
             {
-                wf_b2_soa_emit_slow(&ec, j, ((moff + j) << 1) + 2u, m, rd_loc, r0_loc, r1_loc, r2_loc);
+                wf_b2_soa_emit_slow(&ec, j, (wf_b2_soa_op_at(&ec, j) << 1) + 2u, m, rd_loc, r0_loc, r1_loc, r2_loc);
             }
         }
         out->bb_pmop_cnt[b] = mbuf.count - out->bb_pmop_off[b];
@@ -7627,6 +9562,59 @@ static BUSTER_B2_OUTLINE void wf_b2_soa_ra_pack_spilled_locs(const uint8_t* rest
     }
 }
 
+// The places of the values that are in registers which calls destroy, once more: their slots, behind all others.
+static BUSTER_B2_OUTLINE void wf_b2_soa_ra_name_slots(const WfB2SoaRaState* rs, uint32_t* restrict val_loc_u32, uint32_t nval)
+{
+    for (uint32_t k = 0u; k < rs->kept_count; k += 1u)
+    {
+        const uint32_t v = rs->kept_v[k];
+        val_loc_u32[nval + 1u + rs->over.number[v]] = UINT32_C(0x800000FF) | (uint32_t)rs->val_slot[v] << 8;
+    }
+}
+
+// What each of the COUNT values at V costs in a register that calls destroy, worked out one by one, for the tests.
+static BUSTER_B2_COLD bool wf_b2_soa_ra_walk_prices(WfOptIrArena* arena, const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, WfB2SoaRaState* rs, const uint32_t* v, uint32_t count,
+                                                    WfOptB2Price* prices)
+{
+    return wf_b2_soa_ra_cross(arena, sf, ctx, out, rs, NULL, v, count, prices);
+}
+
+// Hands the prices and the places that go with them to the tests. Returns false without the memory for that, since no prices mean that the function has none.
+static BUSTER_B2_COLD bool wf_b2_soa_ra_record_prices(WfOptIrArena* arena, const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, WfOptB2FuncOut* out, WfB2SoaRaState* rs, bool has_slots)
+{
+    uint32_t* const priced = rs->priced && rs->prices != NULL ? (uint32_t*)wf_b2_soa_alloc(arena, ((size_t)rs->nv + 1u) * sizeof(uint32_t)) : NULL;
+    uint32_t count = 0u;
+    for (uint32_t k = 0u; k < rs->nv && priced != NULL; k += 1u)
+    {
+        const uint32_t v = rs->sorted_v[k];
+        priced[count] = v;
+        count += rs->over.keep[rs->over.number[v]] != 0u && wf_b2_type_rclass(sf->ty[v]) == WF_B2_RC_GPR && !wf_b2_soa_is_remat(sf, v) ? 1u : 0u;
+    }
+    out->prices = priced != NULL && wf_b2_soa_ra_walk_prices(arena, sf, ctx, out, rs, priced, count, rs->prices) ? rs->prices : NULL;
+    for (uint32_t k = 0u; k < count && out->prices != NULL; k += 1u)
+    {
+        const uint32_t v = priced[k];
+        WfOptB2Price* const price = &out->prices[v];
+        price->keep = rs->over.keep[rs->over.number[v]];
+        price->in_slot = wf_b2_soa_in_slot(sf, ctx, out, rs, v, 0u);
+        price->reg = rs->val_reg[v];
+        price->slot = has_slots ? rs->val_slot[v] : BUSTER_WF_B2_SLOT_NONE;
+        price->known = 1u;
+    }
+    // And the slots' prices of the others: of the first ones each worked out alone, and then those of the table.
+    for (uint32_t k = 0u; k < rs->nv && out->prices != NULL; k += 1u)
+    {
+        const uint32_t v = rs->sorted_v[k];
+        WfOptB2Price* const price = &out->prices[v];
+        if (price->known == 0u && wf_b2_type_rclass(sf->ty[v]) == WF_B2_RC_GPR && !wf_b2_soa_is_remat(sf, v))
+        {
+            price->in_slot = wf_b2_soa_in_slot(sf, ctx, out, rs, v, 0u);
+            price->known = 1u;
+        }
+    }
+    return !rs->priced || out->prices != NULL;
+}
+
 static BUSTER_B2_NOINLINE bool wf_b2_soa_ra(WfOptB2Work* work, const WfOptSoAFunc* sf, WfOptB2FuncOut* out,
                                             const WfB2SoaCtx* ctx, bool record_certs)
 {
@@ -7646,6 +9634,8 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra(WfOptB2Work* work, const WfOptSoAFun
     const bool is_acyc = (fn->flags & BUSTER_WF_IR_FN_ACYCLIC) != 0u;
     const uint32_t total_phi_in = fn->phi_arg_count + ctx->total_phi_count * 2u;
     rs.total_phi_in = total_phi_in;
+    rs.placed = &wf_b2_soa_none_placed;
+    rs.prices = record_certs ? (WfOptB2Price*)wf_opt_ir_arena_zalloc(&work->arena, ((size_t)nval + 1u) * sizeof(WfOptB2Price), 64u) : NULL;
     const uint32_t pmop_cap = M * 4u + nb * 4u + 128u;
     const uint32_t edge_cap = total_phi_in * 4u + fn->succ_count * 4u + 256u;
 
@@ -7701,6 +9691,12 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra(WfOptB2Work* work, const WfOptSoAFun
             out->bb_pmop_cnt = (uint32_t*)(slab + off);
             off += sz_nb4;
         }
+        // The results that the code generator needs. All behind the last operation goes back in the end, so the edges' come first.
+        out->edge_mops = (WfOptPhysMop*)(slab + off);
+        off += sz_em;
+        WfOptPhysMop* const first_mops = (WfOptPhysMop*)(slab + off);
+        out->pmops = first_mops;
+        off += sz_pm;
         if (!zero_ve)
         {
             rs.val_end = (uint32_t*)(slab + off);
@@ -7736,14 +9732,10 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra(WfOptB2Work* work, const WfOptSoAFun
         off += sz_sv;
         rs.sorted_e = (uint32_t*)(slab + off);
         off += sz_sv;
-        uint32_t* const restrict val_loc_u32 = (uint32_t*)(slab + off);
+        uint32_t* val_loc_u32 = (uint32_t*)(slab + off);
         off += sz_ve;
-        out->pmops = (WfOptPhysMop*)(slab + off);
-        off += sz_pm;
         out->pcerts = record_certs ? (WfOptPhysCert*)(slab + off) : NULL;
         off += sz_pc;
-        out->edge_mops = (WfOptPhysMop*)(slab + off);
-        off += sz_em;
         out->edge_certs = record_certs ? (WfOptPhysCert*)(slab + off) : NULL;
 
         // Single contiguous 0xFF memset initializes BOTH val_pref and val_reg!
@@ -7760,7 +9752,8 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra(WfOptB2Work* work, const WfOptSoAFun
             .upper = (wf_ir_type_isa(WF_IR_TY_V512) & ~fn->isa) == 0u,
         };
         if (wf_b2_soa_ra_build_intervals(&work->arena, sf, ctx, out, &rs) &&
-            wf_b2_soa_ra_alloc(&work->arena, sf, ctx, out, &rs, &spilled_cnt, &slots, &callee_mask, &ever_rmask))
+            wf_b2_soa_ra_alloc(&work->arena, sf, ctx, out, &rs, &spilled_cnt, &slots, &callee_mask, &ever_rmask) &&
+            (rs.kept_count == 0u || wf_b2_soa_ra_list_moves(&work->arena, sf, ctx, out, &rs, &slots)))
         {
             out->spill_slot_count = slots.scratch;
             out->scratch_slot = slots.scratch;
@@ -7774,9 +9767,15 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra(WfOptB2Work* work, const WfOptSoAFun
             bool entries_ok = true;
             if (__builtin_expect(record_certs, 0))
             {
-                entries_ok = wf_b2_soa_record_bb_entries(&work->arena, fn, out, rs.val_reg, rs.val_slot);
+                entries_ok = wf_b2_soa_record_bb_entries(&work->arena, fn, out, rs.val_reg, rs.val_slot) && wf_b2_soa_ra_record_prices(&work->arena, sf, ctx, out, &rs, spilled_cnt != 0u);
             }
 
+            if (entries_ok && rs.kept_count != 0u)
+            {
+                // One more place for each number, behind all that wf_b2_soa_ra_pack_spilled_locs writes.
+                val_loc_u32 = (uint32_t*)wf_b2_soa_alloc(&work->arena, ((size_t)nval + 32u + rs.over.count) * sizeof(uint32_t));
+                entries_ok = val_loc_u32 != NULL;
+            }
             if (entries_ok)
             {
                 // 16-wide AVX-512 val_loc_u32 pack (no unroll + cold spilled packer -> keeps wf_b2_soa_ra compact for L1I!):
@@ -7798,6 +9797,10 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra(WfOptB2Work* work, const WfOptSoAFun
                     wf_b2_soa_ra_pack_spilled_locs(rs.val_reg, rs.val_slot, val_loc_u32, nval);
                 }
                 val_loc_u32[nval] = 0x000000FFu;
+                if (rs.kept_count != 0u)
+                {
+                    wf_b2_soa_ra_name_slots(&rs, val_loc_u32, nval);
+                }
 
                 bool emit_ok =
                     __builtin_expect(!record_certs, 1)
@@ -7810,7 +9813,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra(WfOptB2Work* work, const WfOptSoAFun
                 {
                     // Operations that borrow registers take more than the four places the buffer has for one: once more,
                     // with room for the most that any can take.
-                    const uint32_t most = M * (3u * BUSTER_WF_B2_BORROWED + 4u) + nb * 4u + 128u;
+                    const uint32_t most = (M + rs.move_count) * (3u * BUSTER_WF_B2_BORROWED + 4u) + nb * 4u + 128u;
                     out->pmops = (WfOptPhysMop*)wf_opt_ir_arena_alloc(&work->arena, (size_t)most * sizeof(WfOptPhysMop), 64u);
                     out->pcerts = record_certs ? (WfOptPhysCert*)wf_opt_ir_arena_alloc(&work->arena, (size_t)most * sizeof(WfOptPhysCert), 64u)
                                                : NULL;
@@ -7830,6 +9833,10 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra(WfOptB2Work* work, const WfOptSoAFun
                     out->edge_mop_count = 0u;
                 }
                 ok = emit_ok && edges_ok;
+                if (ok && !record_certs && out->pmops == first_mops)
+                {
+                    work->arena.used = (size_t)((const uint8_t*)(first_mops + out->pmop_count) - work->arena.base);
+                }
             }
         }
     }

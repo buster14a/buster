@@ -255,6 +255,7 @@ struct WfVlUnit
 // open_array_gnu.c, compiled by wavefront and by gcc, has compound literals with a flexible array member, which gcc
 // accepts and clang refuses. Its block-scope static objects are wavefront's own extension, which neither accepts: their
 // values are the fixture's, and no evidence of conformance.
+// overflow.c has __builtin_add_overflow and its like for each pair of integer types and each type of the result (#5638).
 // builtins.c checks the supported ordinary builtins still compile and run, including <math.h> signbit and its
 // __builtin_signbit* expansion, while unknown __builtin_* calls are refused with a diagnostic naming the builtin
 // and no object (#5565).
@@ -496,6 +497,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "bool_conversion", false },
     { "builtins", false },
     { "builtin_convert", true },
+    { "overflow", true },
     { "builtin_types", true },
     { "brace_depth", true },
     { "enum_scope", true },
@@ -601,6 +603,8 @@ static const WfVlUnit wf_vl_units[] = {
     { "paren_depth", true },
     { "paren_str", true },
     { "pointee_addr", true },
+    { "pp_runs", true },
+    { "pp_spill", false },
     { "pp_tmpl", true },
     { "pragma_in_body", true },
     { "pragma_op", true },
@@ -1241,8 +1245,8 @@ static const WfVlRow wf_vl_builtins[] = {
     { "int f(int x) { char *p = __builtin_alloca(x); return p != 0; }", "'__builtin_alloca'", false },
     { "int f(void) { return __builtin_types_compatible_p(int, long); }", "'__builtin_types_compatible_p'", false },
     { "int f(int x) { return __builtin_choose_expr(1, x, 0); }", "'__builtin_choose_expr'", false },
-    { "int f(int x) { int r; return __builtin_add_overflow(x, 1, &r); }", "'__builtin_add_overflow'", false },
-    { "int f(unsigned long x) { return __builtin_clzl(x); }", "'__builtin_clzl'", false },
+    { "int f(int x) { int r; return __builtin_sadd_overflow(x, 1, &r); }", "'__builtin_sadd_overflow'", false },
+    { "int f(long x) { return __builtin_clrsbl(x); }", "'__builtin_clrsbl'", false },
     { "void f(char *d, const char *s) { __builtin_memcpy(d, s, 4); }", "'__builtin_memcpy'", false },
     { "int f(double x) { return __builtin_isfinite(x); }", "'__builtin_isfinite'", false },
     { "int f(int x) { return __builtin_abs(x); }", "'__builtin_abs'", false },
@@ -1557,6 +1561,7 @@ static const WfVlRow wf_vl_pragma[] = {
     { "_Pragma(\"once\") int x;", NULL, false },
     { "_Pragma(\"push_macro(\\\"X\\\")\") int x;", NULL, false },
     { "_Pragma(\"pop_macro(\\\"X\\\")\") int x;", NULL, false },
+    { "#define CAT(a,b) a##b\n#define RESTORE CAT(_Pra,gma)(\"pop_macro(\\\"X\\\")\")\nRESTORE int x;", NULL, false },
     { "_Pragma(1) int x;", NULL, false },
     { "int x = 1 _Pragma(\"pack(1)\") + 2;", NULL, false },
     { "int x; _Pragma", NULL, false },
@@ -3893,6 +3898,20 @@ static void wf_vl_open_array(WfFx* fx)
     }
 }
 
+// In a batch the second pp_runs_replay.h can replay the parent around the nested include (#5717).
+static void wf_vl_pp_boundaries(WfFx* fx)
+{
+    static const char* const names[] = { "pp_runs", "pp_spill" };
+    if (wf_vl_batch(fx, "macro names at header ends", "batch", "--no-preamble-pool", BUSTER_WF_VL_SOURCE(fx, "."), names, 2u, false))
+    {
+        for (uint32_t i = 0u; i < 2u; i += 1u)
+        {
+            wf_vl_same_object(fx, names[i], BUSTER_WF_VL_SHARED("%s-wf.o", names[i]), wf_dr_at(fx, "batch/%s.o", names[i]));
+        }
+    }
+    wf_vl_tile(fx, "pp_spill", wf_vl_unit_source(fx, "pp_spill"), NULL, 16u, BUSTER_WF_VL_SHARED("pp_spill-wf.o"));
+}
+
 static void wf_vl_static_linkage(WfFx* fx)
 {
     static const char locals[] = "sl_plain:t sl_void:t sl_ext_def:t sl_ext_proto:t sl_called_early:t sl_fp_sig:t sl_kr:t sl_empty_proto:t sl_block_ext:t sl_block_shadow:t "
@@ -5014,6 +5033,7 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_static_linkage,
     wf_vl_long_names,
     wf_vl_open_array,
+    wf_vl_pp_boundaries,
     wf_vl_version,
     wf_vl_always_inline,
     wf_vl_long_double_header,

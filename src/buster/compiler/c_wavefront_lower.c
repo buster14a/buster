@@ -512,6 +512,20 @@ static const uint32_t wf_decl_kw_ty[36] __attribute__((aligned(64))) = {
     [WF_TOK_KW_DOUBLE - WF_TOK_KW_VOID] = (3u | BUSTER_WF_TY_FLOAT) + 1u,
 };
 
+// The fast binary path needs three facts from each operand. Bits 0..2 are the promoted type, 3..5
+// the class for wf_load_mop_lut. Bits 11..31 select the parts of the packed WfVal that rule out a
+// comparison. Other operators always test the whole mask. The two operand lookups are independent.
+#define BUSTER_WF_BIN_CHECK ((BUSTER_WF_TY_MASK & ~7u) << 8)
+#define BUSTER_WF_BIN_INT(t) (BUSTER_WF_BIN_CHECK | ((t) << 3) | (((t) & 2u) == 0u ? 2u : (t)))
+static const uint32_t wf_operand_class[128] __attribute__((aligned(64))) = {
+    BUSTER_WF_BIN_INT(0u), BUSTER_WF_BIN_INT(1u), BUSTER_WF_BIN_INT(2u), BUSTER_WF_BIN_INT(3u),
+    BUSTER_WF_BIN_INT(4u), BUSTER_WF_BIN_INT(5u), BUSTER_WF_BIN_INT(6u), BUSTER_WF_BIN_INT(7u),
+    [8 ... 15] = BUSTER_WF_BIN_CHECK, // bit 3 set, no pointer depth, always slow
+    // A pointer compares as an unsigned long and loads as a long. Arrays still need the slow path.
+    [16 ... 127] = (BUSTER_WF_TY_ARRAY << 8) | (3u << 3) | 7u,
+};
+#undef BUSTER_WF_BIN_INT
+
 // 128-byte pre-baked 32/64-bit binary op + comparison table indexed by ((tok - WF_TOK_BITOR) | (rv & 0x30u)):
 //   tok - 45: 0=BITOR, 1=BITXOR, 2=AMP, 3..8=EQ..GE(BCMP), 9=SHL, 10=SHR, 11=PLUS, 12=MINUS, 13=STAR, 14..15=slow.
 //   0x00=REG (RR), 0x10=LVAL/STACK (MEM), 0x20=IMM (RI), 0x30=unused.
@@ -723,8 +737,50 @@ static inline __attribute__((always_inline)) void wf_brace_depth_check(WfEngine*
 
 #include <buster/compiler/c_wavefront_token_pairs.c>
 
+// The first eight bytes of running hold the brace depth and the last eight the parenthesis depth.
+// Each half repeats one incoming value. Bias each token's change by one, so close, other, open
+// contribute 0, 1, 2. Multiplying by 0x0101010101010101 sums the bytes through each position
+// of a group of eight. Each sum is at most 16, so no byte carries into its neighbour.
+typedef struct WfDepths WfDepths;
+struct WfDepths
+{
+    __m512i braces;
+    __m512i parens;
+    __m128i next;
+};
+
+static inline __attribute__((always_inline)) WfDepths wf_scan_depths(__m128i running, __mmask64 mb_l, __mmask64 mb_r, __mmask64 mp_l, __mmask64 mp_r)
+{
+    const __m512i one = _mm512_set1_epi8(1);
+    const __m512i two = _mm512_set1_epi8(2);
+    const __m512i db = _mm512_mask_mov_epi8(_mm512_maskz_mov_epi8(~mb_r, one), mb_l, two);
+    const __m512i dp = _mm512_mask_mov_epi8(_mm512_maskz_mov_epi8(~mp_r, one), mp_l, two);
+    const __m512i lb = _mm512_mullo_epi64(db, one);
+    const __m512i lp = _mm512_mullo_epi64(dp, one);
+
+    // Pack the eight sums for each counter and repeat the multiplication. Even sixty-four
+    // opens give just 128. A shift within each half gives the totals before each group.
+    const __m128i ends = _mm_setr_epi8(7, 15, 23, 31, 39, 47, 55, 63, 71, 79, 87, 95, 103, 111, 119, 127);
+    const __m128i sums = _mm512_castsi512_si128(_mm512_permutex2var_epi8(lb, _mm512_zextsi128_si512(ends), lp));
+    const __m128i totals = _mm_mullo_epi64(sums, _mm_set1_epi8(1));
+    const __m512i base = _mm512_zextsi128_si512(_mm_add_epi8(running, _mm_slli_epi64(totals, 8)));
+
+    // The local sum and the preceding groups together include the bias once per token.
+    // Subtract the one-based position, including all 64 biases from the outgoing totals.
+    const __m512i group = _mm512_and_si512(_mm512_srli_epi16(_mm512_load_si512(wf_iota64), 3), _mm512_set1_epi8(7));
+    const __m512i b_carry = _mm512_permutexvar_epi8(group, base);
+    const __m512i p_carry = _mm512_permutexvar_epi8(_mm512_add_epi8(group, _mm512_set1_epi8(8)), base);
+    const __m512i bias = _mm512_load_si512(wf_shift1_64);
+    const __m128i last = _mm_set_epi64x(INT64_C(0x0f0f0f0f0f0f0f0f), INT64_C(0x0707070707070707));
+    return (WfDepths){
+        .braces = _mm512_add_epi8(_mm512_sub_epi8(lb, bias), b_carry),
+        .parens = _mm512_add_epi8(_mm512_sub_epi8(lp, bias), p_carry),
+        .next = _mm_add_epi8(running, _mm_sub_epi8(_mm_shuffle_epi8(totals, last), _mm_set1_epi8(64))),
+    };
+}
+
 BUSTER_WF_COLD
-static uint64_t wf_structure_tail_cold(WfEngine* eng, uint32_t i, uint32_t count, uint8_t cb, uint8_t cp, uint64_t prev_val, uint64_t pair_before)
+static uint64_t wf_structure_tail_cold(WfEngine* eng, uint32_t i, uint32_t count, __m128i running, uint64_t prev_val, uint64_t pair_before)
 {
     WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
@@ -733,12 +789,6 @@ static uint64_t wf_structure_tail_cold(WfEngine* eng, uint32_t i, uint32_t count
     const uint32_t w = i >> 6;
     const uint64_t vmask = (UINT64_C(1) << (count - i)) - 1u;
     const __m512i v_one = _mm512_set1_epi8(1);
-    const __m512i v_ends4 = _mm512_setr_epi32(0x3f2f1f0f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-    const __m512i v_cperm = _mm512_setr_epi32(
-        0x00000000, 0x00000000, 0x00000000, 0x00000000,
-        0x01010101, 0x01010101, 0x01010101, 0x01010101,
-        0x02020202, 0x02020202, 0x02020202, 0x02020202,
-        0x03030303, 0x03030303, 0x03030303, 0x03030303);
 
     const __m512i vk = _mm512_load_si512((const void*)(kinds + i));
     const __mmask64 mb_l = _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_LBRACE));
@@ -752,28 +802,9 @@ static uint64_t wf_structure_tail_cold(WfEngine* eng, uint32_t i, uint32_t count
     const uint64_t m_val = (uint64_t)_mm512_cmplt_epu8_mask(_mm512_sub_epi8(vk, v_one), _mm512_set1_epi8(3)) |
                            (uint64_t)_mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_RBRACKET));
 
-    __m512i db = _mm512_mask_mov_epi8(_mm512_movm_epi8(mb_r), mb_l, v_one);
-    __m512i dp = _mm512_mask_mov_epi8(_mm512_movm_epi8(mp_r), mp_l, v_one);
-    db = _mm512_add_epi8(db, _mm512_bslli_epi128(db, 1));
-    dp = _mm512_add_epi8(dp, _mm512_bslli_epi128(dp, 1));
-    db = _mm512_add_epi8(db, _mm512_bslli_epi128(db, 2));
-    dp = _mm512_add_epi8(dp, _mm512_bslli_epi128(dp, 2));
-    db = _mm512_add_epi8(db, _mm512_bslli_epi128(db, 4));
-    dp = _mm512_add_epi8(dp, _mm512_bslli_epi128(dp, 4));
-    db = _mm512_add_epi8(db, _mm512_bslli_epi128(db, 8));
-    dp = _mm512_add_epi8(dp, _mm512_bslli_epi128(dp, 8));
-
-    __m128i eb_v = _mm512_castsi512_si128(_mm512_permutexvar_epi8(v_ends4, db));
-    __m128i ep_v = _mm512_castsi512_si128(_mm512_permutexvar_epi8(v_ends4, dp));
-    eb_v = _mm_add_epi8(eb_v, _mm_bslli_si128(eb_v, 1));
-    ep_v = _mm_add_epi8(ep_v, _mm_bslli_si128(ep_v, 1));
-    eb_v = _mm_add_epi8(eb_v, _mm_bslli_si128(eb_v, 2));
-    ep_v = _mm_add_epi8(ep_v, _mm_bslli_si128(ep_v, 2));
-
-    const __m128i bc4 = _mm_add_epi8(_mm_set1_epi8((char)cb), _mm_bslli_si128(eb_v, 1));
-    const __m128i pc4 = _mm_add_epi8(_mm_set1_epi8((char)cp), _mm_bslli_si128(ep_v, 1));
-    const __m512i fb = _mm512_add_epi8(db, _mm512_permutexvar_epi8(v_cperm, _mm512_zextsi128_si512(bc4)));
-    const __m512i fp = _mm512_add_epi8(dp, _mm512_permutexvar_epi8(v_cperm, _mm512_zextsi128_si512(pc4)));
+    const WfDepths depths = wf_scan_depths(running, mb_l, mb_r, mp_l, mp_r);
+    const __m512i fb = depths.braces;
+    const __m512i fp = depths.parens;
     _mm512_store_si512((void*)(bdepth + i), fb);
     _mm512_store_si512((void*)(pdepth + i), fp);
     const __m512i v_all_ones = _mm512_set1_epi8(-1);
@@ -834,7 +865,7 @@ static void wf_reject_stray_tile_cold(WfEngine* eng, WfTile* tile, uint32_t coun
     }
 }
 
-// Stage 3A: 64-wide AVX-512 structural depth scan + exact unary_amp_mask (zero stack spills, cold tail!).
+// Stage 3A: 64-wide AVX-512 structural depth scan + exact unary_amp_mask.
 BUSTER_WF_HOT_FE
 static void wf_structure_tile(WfEngine* eng)
 {
@@ -863,20 +894,7 @@ static void wf_structure_tile(WfEngine* eng)
     const __m512i v_id = _mm512_set1_epi8(WF_TOK_IDENT);
     const __m512i v_one = _mm512_set1_epi8(1);
     const __m512i v_three = _mm512_set1_epi8(3);
-    const __m512i v_ends_bp = _mm512_setr_epi32(0x3f2f1f0f, 0, 0x7f6f5f4f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-    const __m512i v_cperm_b = _mm512_setr_epi32(
-        0x00000000, 0x00000000, 0x00000000, 0x00000000,
-        0x01010101, 0x01010101, 0x01010101, 0x01010101,
-        0x02020202, 0x02020202, 0x02020202, 0x02020202,
-        0x03030303, 0x03030303, 0x03030303, 0x03030303);
-    const __m512i v_cperm_p = _mm512_setr_epi32(
-        0x08080808, 0x08080808, 0x08080808, 0x08080808,
-        0x09090909, 0x09090909, 0x09090909, 0x09090909,
-        0x0a0a0a0a, 0x0a0a0a0a, 0x0a0a0a0a, 0x0a0a0a0a,
-        0x0b0b0b0b, 0x0b0b0b0b, 0x0b0b0b0b, 0x0b0b0b0b);
-
-    uint8_t cb = eng->carry_brace;
-    uint8_t cp = eng->carry_paren;
+    __m128i running = _mm_mask_mov_epi8(_mm_set1_epi8((char)eng->carry_brace), (__mmask16)0xff00u, _mm_set1_epi8((char)eng->carry_paren));
     uint64_t prev_val = 0u;
     uint64_t amp_any = 0u;
     __m512i lp_min = _mm512_set1_epi8(-1);
@@ -905,35 +923,10 @@ static void wf_structure_tile(WfEngine* eng)
         const uint64_t m_val = (uint64_t)_mm512_cmplt_epu8_mask(_mm512_sub_epi8(vk, v_one), v_three) |
                                (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_rbr);
 
-        const uint8_t cb_cur = cb;
-        const uint8_t cp_cur = cp;
-        cb = (uint8_t)(cb_cur + (uint8_t)__builtin_popcountll((uint64_t)mb_l) - (uint8_t)__builtin_popcountll((uint64_t)mb_r));
-        cp = (uint8_t)(cp_cur + (uint8_t)__builtin_popcountll((uint64_t)mp_l) - (uint8_t)__builtin_popcountll((uint64_t)mp_r));
-
-        __m512i db = _mm512_mask_mov_epi8(_mm512_movm_epi8(mb_r), mb_l, v_one);
-        __m512i dp = _mm512_mask_mov_epi8(_mm512_movm_epi8(mp_r), mp_l, v_one);
-
-        db = _mm512_add_epi8(db, _mm512_bslli_epi128(db, 1));
-        dp = _mm512_add_epi8(dp, _mm512_bslli_epi128(dp, 1));
-        db = _mm512_add_epi8(db, _mm512_bslli_epi128(db, 2));
-        dp = _mm512_add_epi8(dp, _mm512_bslli_epi128(dp, 2));
-        db = _mm512_add_epi8(db, _mm512_bslli_epi128(db, 4));
-        dp = _mm512_add_epi8(dp, _mm512_bslli_epi128(dp, 4));
-        db = _mm512_add_epi8(db, _mm512_bslli_epi128(db, 8));
-        dp = _mm512_add_epi8(dp, _mm512_bslli_epi128(dp, 8));
-
-        // Fused brace+paren 128-bit lane-end gather & dual-lane carry scan (lanes 0..3 = brace, 8..11 = paren; lane 7 stays 0).
-        __m128i e_bp = _mm512_castsi512_si128(_mm512_maskz_permutex2var_epi8((__mmask64)0x0f0fu, db, v_ends_bp, dp));
-        e_bp = _mm_add_epi8(e_bp, _mm_bslli_si128(e_bp, 1));
-        e_bp = _mm_add_epi8(e_bp, _mm_bslli_si128(e_bp, 2));
-        const __m128i cur_bp = _mm_mask_mov_epi8(_mm_set1_epi8((char)cb_cur), (__mmask16)0xff00u, _mm_set1_epi8((char)cp_cur));
-        const __m512i c_bp = _mm512_zextsi128_si512(_mm_add_epi8(cur_bp, _mm_bslli_si128(e_bp, 1)));
-
-        const __m512i b_carry = _mm512_permutexvar_epi8(v_cperm_b, c_bp);
-        const __m512i p_carry = _mm512_permutexvar_epi8(v_cperm_p, c_bp);
-
-        const __m512i fb = _mm512_add_epi8(db, b_carry);
-        const __m512i fp = _mm512_add_epi8(dp, p_carry);
+        const WfDepths depths = wf_scan_depths(running, mb_l, mb_r, mp_l, mp_r);
+        const __m512i fb = depths.braces;
+        const __m512i fp = depths.parens;
+        running = depths.next;
         _mm512_store_si512((void*)(bdepth + i), fb);
         _mm512_store_si512((void*)(pdepth + i), fp);
         lp_min = _mm512_mask_min_epu8(lp_min, mp_l, lp_min, fp);
@@ -960,8 +953,8 @@ static void wf_structure_tile(WfEngine* eng)
     }
     // The tile's last token has no neighbour yet: the next tile starts with it.
     pair_bad |= pair_last & ~((uint64_t)(i == count) << 63);
-    eng->carry_brace = cb;
-    eng->carry_paren = cp;
+    eng->carry_brace = (uint8_t)_mm_extract_epi8(running, 0);
+    eng->carry_paren = (uint8_t)_mm_extract_epi8(running, 8);
     wf_paren_depth_check(eng, lp_min, rp_underflow, i);
     wf_brace_depth_check(eng, lb_max, rb_underflow, i);
     if (BUSTER_UNLIKELY(pair_bad != 0u))
@@ -970,7 +963,7 @@ static void wf_structure_tile(WfEngine* eng)
     }
     if (i < count)
     {
-        amp_any |= wf_structure_tail_cold(eng, i, count, cb, cp, prev_val, pair_before);
+        amp_any |= wf_structure_tail_cold(eng, i, count, running, prev_val, pair_before);
     }
     const uint32_t w_end = (count + 63u) >> 6;
     tile->semi_mask[w_end] = ~UINT64_C(0);
@@ -2392,6 +2385,14 @@ typedef enum WfNamedBuiltin : uint8_t
     WF_BUILTIN_POPCOUNT,
     WF_BUILTIN_POPCOUNTL,
     WF_BUILTIN_POPCOUNTLL,
+    WF_BUILTIN_PARITY,
+    WF_BUILTIN_PARITYL,
+    WF_BUILTIN_PARITYLL,
+    WF_BUILTIN_CLZL,
+    WF_BUILTIN_CTZL,
+    WF_BUILTIN_ADD_OVERFLOW,
+    WF_BUILTIN_SUB_OVERFLOW,
+    WF_BUILTIN_MUL_OVERFLOW,
     WF_BUILTIN_UNREACHABLE,
     WF_BUILTIN_TRAP,
     WF_BUILTIN_PREFETCH,
@@ -2409,6 +2410,9 @@ typedef enum WfNamedBuiltin : uint8_t
     WF_BUILTIN_SHUFFLEVECTOR,
     WF_BUILTIN_NONDETERMINISTIC,
     WF_BUILTIN_XGETBV,
+    WF_BUILTIN_FFS,
+    WF_BUILTIN_FFSL,
+    WF_BUILTIN_FFSLL,
     WF_BUILTIN_BZHI_SI,
     WF_BUILTIN_BZHI_DI,
     WF_BUILTIN_TZCNT_U32,
@@ -2452,6 +2456,15 @@ static const WfNamedBuiltinRow wf_named_builtins[WF_BUILTIN_COUNT] __attribute__
     [WF_BUILTIN_POPCOUNT] = { "popcount", { WF_BT_INT, 1u, 1u, { WF_BT_UINT } }, 0u },
     [WF_BUILTIN_POPCOUNTL] = { "popcountl", { WF_BT_INT, 1u, 1u, { WF_BT_ULONG } }, 0u },
     [WF_BUILTIN_POPCOUNTLL] = { "popcountll", { WF_BT_INT, 1u, 1u, { WF_BT_ULLONG } }, 0u },
+    [WF_BUILTIN_PARITY] = { "parity", { WF_BT_INT, 1u, 1u, { WF_BT_UINT } }, 0u },
+    [WF_BUILTIN_PARITYL] = { "parityl", { WF_BT_INT, 1u, 1u, { WF_BT_ULONG } }, 0u },
+    [WF_BUILTIN_PARITYLL] = { "parityll", { WF_BT_INT, 1u, 1u, { WF_BT_ULLONG } }, 0u },
+    [WF_BUILTIN_CLZL] = { "clzl", { WF_BT_INT, 1u, 1u, { WF_BT_ULONG } }, 0u },
+    [WF_BUILTIN_CTZL] = { "ctzl", { WF_BT_INT, 1u, 1u, { WF_BT_ULONG } }, 0u },
+    // Integers of any type and a pointer to one: wf_overflow_invalid_cold checks them.
+    [WF_BUILTIN_ADD_OVERFLOW] = { "add_overflow", { WF_BT_BOOL, 3u, 3u, { WF_BT_ANY, WF_BT_ANY, WF_BT_ANY } }, 0u },
+    [WF_BUILTIN_SUB_OVERFLOW] = { "sub_overflow", { WF_BT_BOOL, 3u, 3u, { WF_BT_ANY, WF_BT_ANY, WF_BT_ANY } }, 0u },
+    [WF_BUILTIN_MUL_OVERFLOW] = { "mul_overflow", { WF_BT_BOOL, 3u, 3u, { WF_BT_ANY, WF_BT_ANY, WF_BT_ANY } }, 0u },
     [WF_BUILTIN_UNREACHABLE] = { "unreachable", { WF_BT_VOID, 0u, 0u, { WF_BT_NONE } }, 0u },
     [WF_BUILTIN_TRAP] = { "trap", { WF_BT_VOID, 0u, 0u, { WF_BT_NONE } }, 0u },
     [WF_BUILTIN_PREFETCH] = { "prefetch", { WF_BT_VOID, 1u, 3u, { WF_BT_POINTER, WF_BT_ANY, WF_BT_ANY } }, 0u },
@@ -2470,6 +2483,9 @@ static const WfNamedBuiltinRow wf_named_builtins[WF_BUILTIN_COUNT] __attribute__
     [WF_BUILTIN_SHUFFLEVECTOR] = { "shufflevector", { WF_BT_SHUFFLE, 3u, BUSTER_WF_BUILTIN_MANY, { WF_BT_ANY, WF_BT_ANY, WF_BT_CONSTANT, WF_BT_CONSTANT } }, 0u },
     [WF_BUILTIN_NONDETERMINISTIC] = { "nondeterministic_value", { WF_BT_SAME, 1u, 1u, { WF_BT_TYPED } }, 0u },
     [WF_BUILTIN_XGETBV] = { "ia32_xgetbv", { WF_BT_ULLONG, 1u, 1u, { WF_BT_UINT } }, 0u },
+    [WF_BUILTIN_FFS] = { "ffs", { WF_BT_INT, 1u, 1u, { WF_BT_INT } }, 0u },
+    [WF_BUILTIN_FFSL] = { "ffsl", { WF_BT_INT, 1u, 1u, { WF_BT_LONG } }, 0u },
+    [WF_BUILTIN_FFSLL] = { "ffsll", { WF_BT_INT, 1u, 1u, { WF_BT_LONG } }, 0u },
     [WF_BUILTIN_BZHI_SI] = { "ia32_bzhi_si", { WF_BT_UINT, 2u, 2u, { WF_BT_UINT, WF_BT_UINT } }, 0u },
     [WF_BUILTIN_BZHI_DI] = { "ia32_bzhi_di", { WF_BT_ULLONG, 2u, 2u, { WF_BT_ULLONG, WF_BT_ULLONG } }, 0u },
     [WF_BUILTIN_TZCNT_U32] = { "ia32_tzcnt_u32", { WF_BT_UINT, 1u, 1u, { WF_BT_UINT } }, 0u },
@@ -4586,8 +4602,7 @@ static inline __attribute__((always_inline)) void wf_lazy_structure_slice(WfTile
     const __m512i v_semi = _mm512_set1_epi8((char)WF_TOK_SEMI);
     const __m512i v_comma = _mm512_set1_epi8((char)WF_TOK_COMMA);
     const __m512i v_zero = _mm512_setzero_si512();
-    uint8_t cp = 0u;
-    uint8_t cb = 0u;
+    __m128i running = _mm_setzero_si128();
     for (uint32_t w = w0; w < w1; w += 1u)
     {
         const uint32_t i0 = w << 6;
@@ -4601,7 +4616,7 @@ static inline __attribute__((always_inline)) void wf_lazy_structure_slice(WfTile
         lt->semi_mask[w] = (uint64_t)m_semi;
         lt->comma_mask[w] = (uint64_t)m_comma;
         lt->rparen_mask[w] = (uint64_t)mp_r;
-        if (BUSTER_LIKELY(((uint64_t)(mp_l | mp_r | mb_l | mb_r) | cp | cb) == 0u))
+        if (BUSTER_LIKELY((mp_l | mp_r | mb_l | mb_r) == 0u && _mm_testz_si128(running, running)))
         {
             _mm512_store_si512((void*)(lt->paren_depth + i0), v_zero);
             _mm512_store_si512((void*)(lt->brace_depth + i0), v_zero);
@@ -4610,37 +4625,10 @@ static inline __attribute__((always_inline)) void wf_lazy_structure_slice(WfTile
         }
         else
         {
-            const __m512i v_one = _mm512_set1_epi8(1);
-            const __m512i v_ends4 = _mm512_setr_epi32(0x3f2f1f0f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-            const __m512i v_cperm = _mm512_setr_epi32(
-                0x00000000, 0x00000000, 0x00000000, 0x00000000,
-                0x01010101, 0x01010101, 0x01010101, 0x01010101,
-                0x02020202, 0x02020202, 0x02020202, 0x02020202,
-                0x03030303, 0x03030303, 0x03030303, 0x03030303);
-            const uint8_t cb_cur = cb;
-            const uint8_t cp_cur = cp;
-            cb = (uint8_t)(cb_cur + (uint8_t)__builtin_popcountll((uint64_t)mb_l) - (uint8_t)__builtin_popcountll((uint64_t)mb_r));
-            cp = (uint8_t)(cp_cur + (uint8_t)__builtin_popcountll((uint64_t)mp_l) - (uint8_t)__builtin_popcountll((uint64_t)mp_r));
-            __m512i db = _mm512_mask_mov_epi8(_mm512_movm_epi8(mb_r), mb_l, v_one);
-            __m512i dp = _mm512_mask_mov_epi8(_mm512_movm_epi8(mp_r), mp_l, v_one);
-            db = _mm512_add_epi8(db, _mm512_bslli_epi128(db, 1));
-            dp = _mm512_add_epi8(dp, _mm512_bslli_epi128(dp, 1));
-            db = _mm512_add_epi8(db, _mm512_bslli_epi128(db, 2));
-            dp = _mm512_add_epi8(dp, _mm512_bslli_epi128(dp, 2));
-            db = _mm512_add_epi8(db, _mm512_bslli_epi128(db, 4));
-            dp = _mm512_add_epi8(dp, _mm512_bslli_epi128(dp, 4));
-            db = _mm512_add_epi8(db, _mm512_bslli_epi128(db, 8));
-            dp = _mm512_add_epi8(dp, _mm512_bslli_epi128(dp, 8));
-            __m128i eb_v = _mm512_castsi512_si128(_mm512_permutexvar_epi8(v_ends4, db));
-            __m128i ep_v = _mm512_castsi512_si128(_mm512_permutexvar_epi8(v_ends4, dp));
-            eb_v = _mm_add_epi8(eb_v, _mm_bslli_si128(eb_v, 1));
-            ep_v = _mm_add_epi8(ep_v, _mm_bslli_si128(ep_v, 1));
-            eb_v = _mm_add_epi8(eb_v, _mm_bslli_si128(eb_v, 2));
-            ep_v = _mm_add_epi8(ep_v, _mm_bslli_si128(ep_v, 2));
-            const __m128i bc4 = _mm_add_epi8(_mm_set1_epi8((char)cb_cur), _mm_bslli_si128(eb_v, 1));
-            const __m128i pc4 = _mm_add_epi8(_mm_set1_epi8((char)cp_cur), _mm_bslli_si128(ep_v, 1));
-            const __m512i fb = _mm512_add_epi8(db, _mm512_permutexvar_epi8(v_cperm, _mm512_zextsi128_si512(bc4)));
-            const __m512i fp = _mm512_add_epi8(dp, _mm512_permutexvar_epi8(v_cperm, _mm512_zextsi128_si512(pc4)));
+            const WfDepths depths = wf_scan_depths(running, mb_l, mb_r, mp_l, mp_r);
+            const __m512i fb = depths.braces;
+            const __m512i fp = depths.parens;
+            running = depths.next;
             _mm512_store_si512((void*)(lt->brace_depth + i0), fb);
             _mm512_store_si512((void*)(lt->paren_depth + i0), fp);
             const uint64_t mp0 = (uint64_t)_mm512_testn_epi8_mask(fp, fp);
@@ -17188,11 +17176,12 @@ static WfType wf_builtin_call_type_cold(WfEngine* eng, const WfBuiltinSig* sig, 
     return result;
 }
 
-// Checks argument K of a builtin's call, which nothing evaluates, as the emitters check one that they convert: it has type TY, and
+// Checks argument K of a builtin's call, which nothing evaluates, as the emitters check one that they convert: it has the TYPE, and
 // the call's first one FIRST.
 BUSTER_WF_PRESERVE_TAIL_COLD
-static void wf_builtin_check_arg_cold(WfEngine* eng, const WfBuiltinSig* sig, uint32_t k, uint32_t ty, uint32_t first)
+static void wf_builtin_check_arg_cold(WfEngine* eng, const WfBuiltinSig* sig, uint32_t k, WfType type, uint32_t first)
 {
+    const uint32_t ty = type.word;
     const uint8_t param = sig->params[k < 4u ? k : 3u];
     if (wf_builtin_type_is_vector(param))
     {
@@ -17209,6 +17198,18 @@ static void wf_builtin_check_arg_cold(WfEngine* eng, const WfBuiltinSig* sig, ui
     else if (sig->result == WF_BT_SHUFFLE && k < 2u && !wf_shuffle_takes(eng, first, ty) && wf_checks_on(eng))
     {
         wf_fail_cold(eng, BUSTER_WF_SHUFFLE_ERROR);
+    }
+    else if (sig->result == WF_BT_BOOL && param == WF_BT_ANY && wf_checks_on(eng))
+    {
+        // An overflow builtin's: each argument alone, beside two that are right. A 128-bit integer only has no code for it (#6475).
+        const uint32_t plain = wf_ty_scalar(2u, false);
+        const uint32_t own = wf_ty_strip_bitfield(ty);
+        const uint32_t to = k == 2u && (ty & BUSTER_WF_TY_PTR_MASK) != 0u ? wf_ty_strip_bitfield(wf_ty_deref_ext(eng, ty)) : plain;
+        (void)wf_overflow_invalid_cold(eng, k < 2u && !wf_ty_is_i128(own) ? own : plain, plain, k == 2u ? ty : BUSTER_WF_TY_PTR_MASK, wf_ty_is_i128(to) ? plain : to);
+        if (k == 2u)
+        {
+            wf_overflow_check_object_cold(eng, type);
+        }
     }
     else if (sig->result == WF_BT_COMPLEX && k != 0u && ty != first && wf_checks_on(eng))
     {
@@ -18388,7 +18389,7 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                 WfTypeFrame* const call = &fstk[top];
                 x = wf_expr_value(wf_expr_convert(eng, x).type);
                 call->lhs = call->arg == 0u ? x : call->lhs;
-                wf_builtin_check_arg_cold(eng, call->sig, call->arg, x.type.word, call->lhs.type.word);
+                wf_builtin_check_arg_cold(eng, call->sig, call->arg, x.type, call->lhs.type.word);
                 call->arg += 1u;
                 if (call->sig->params[call->arg < 4u ? call->arg : 3u] == WF_BT_CONSTANT)
                 {

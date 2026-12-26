@@ -144,6 +144,7 @@ struct WfbCorpora
     const char* work;
     const char* copies;
     const char* raw;
+    const char* sweep_receipt;
 };
 
 // Benchmarks one corpus, `arguments` to the compiler from `directory`: 0, or the status of the wf_bench that failed.
@@ -160,6 +161,10 @@ static int wfb_corpora_run(const WfbCorpora* run, const char* label, const char*
         if (run->raw[0] != '\0')
         {
             wfb_words(&command, "--raw", wfb_text("%s/%s.raw", run->raw, label), NULL);
+        }
+        if (run->sweep_receipt != NULL)
+        {
+            wfb_words(&command, "--sweep-receipt", run->sweep_receipt, NULL);
         }
         wfb_words(&command, "--pair", "--", "main", run->base, NULL);
         wfb_words_all(&command, arguments);
@@ -267,7 +272,7 @@ static bool wfb_corpora_named(const char* only, const char* label)
 }
 
 // With CHECK it only says what the corpora have.
-static int wfb_corpora_main(const char* self, bool check)
+static int wfb_corpora_main(const char* self, bool check, const char* sweep_receipt)
 {
     // The order that they are timed in.
     static const WfCorpusId order[WF_CORPORA] = {
@@ -318,6 +323,7 @@ static int wfb_corpora_main(const char* self, bool check)
         .work = work,
         .copies = wfb_corpora_setting("BENCH_WAVEFRONT_COPIES", "1"),
         .raw = wfb_corpora_setting("BENCH_WAVEFRONT_RAW", ""),
+        .sweep_receipt = sweep_receipt,
     };
     int result = right ? 0 : 1;
     char* made[WF_CORPORA] = { NULL };

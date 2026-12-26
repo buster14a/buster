@@ -66,6 +66,10 @@ Part of [the wavefront guide](wavefront.md).
   initializers to clang's exact 0/1 values. The `values` suite also checks that undeclared unknown `__builtin_*` names are
   refused with a diagnostic naming the builtin and leave no object, in calls, initializers, `sizeof` and value uses,
   while dormant macro bodies, skipped groups and declared functions keep compiling.
+- `overflow.c` ([#5638](https://github.com/buster14a/buster/issues/5638)): the three overflow builtins for 36 pairs of integer
+  types and eight types of the result, with 32 edge values for each operand, as a value, deep in an expression and as a condition, and with
+  bit-fields and `_Bool`. Each argument is evaluated once. The stores to a `volatile` object are counted, by faults on a protected page:
+  clang makes all six, gcc `-O2` two.
 - `builtin_args.c` ([#5862](https://github.com/buster14a/buster/issues/5862)): `va_end` evaluates its argument and
   `__builtin_expect` its second one, once each, `volatile` reads included. An argument proven free of side effects
   emits no code (`wf_arg_needs_eval_cold`). An object with static storage, a parameter, a dereference, a
@@ -109,7 +113,9 @@ Part of [the wavefront guide](wavefront.md).
   saturation falls back to `eng->struct_fields` via `wf_member_list_lookup_cold`). `lazy_member.c` exercises
   `<= 4` and `> 4` field structs across two waves of 4,992 filler struct fields forcing `member_l1` eviction,
   designated initializers (`wf_member_lookup_l2_fi`), anonymous struct/union flattening, and
-  `__attribute__((packed))` with bit-fields (verified against clang at every tile target from 16 to 80);
+  `__attribute__((packed))` with bit-fields. It also chains `.` and `->` through a stack object and a
+  stored pointer, then checks narrow promotions, a wide sum with an `int` literal and pointer equality.
+  The fixture runs against Clang at every tile target from 16 to 80.
   `memb_sat.c` saturates the 32,768-slot `eng->members` table with 42,000 struct fields (600 × 70) and checks
   offsets after `member_l1` eviction across pre-, boundary-, and post-saturation structs; `unity_grow.c` grows
   the packed deferred inline store across `wf_grow_inl_cold` (initial batch caps 4,096 dwords / 256 defs) and

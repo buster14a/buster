@@ -546,13 +546,18 @@ static uint64_t wf_fx_text_align(const char* object)
 // 3. Checks the suites share
 // ---------------------------------------------------------------------------
 
-// Runs the two programs, with their output to WANT and GOT. They agree where both exit 0 and print the same: two that fail
-// alike, or both run out of time, show nothing.
+// Two programs that fail alike or both run out of time can leave identical empty files.
+static bool wf_fx_results_agree(int want_rc, const char* want, int got_rc, const char* got)
+{
+    return want_rc == 0 && got_rc == 0 && wf_files_equal(want, got);
+}
+
+// Runs the two programs, with their output to WANT and GOT.
 static bool wf_fx_programs_agree(const char* want_exe, const char* want, int* want_rc, const char* got_exe, const char* got, int* got_rc)
 {
     *want_rc = BUSTER_WF_FX_RUN(NULL, want, want_exe);
     *got_rc = BUSTER_WF_FX_RUN(NULL, got, got_exe);
-    return *want_rc == 0 && *got_rc == 0 && wf_files_equal(want, got);
+    return wf_fx_results_agree(*want_rc, want, *got_rc, got);
 }
 
 // The comparison's control: true agrees with itself, and false, which fails and prints the same as itself, does not.
@@ -563,9 +568,10 @@ static void wf_fx_program_control(WfFx* fx)
     int got_rc;
     wf_fx_out(fx, want, "want.txt");
     wf_fx_out(fx, got, "got.txt");
-    if (!wf_fx_programs_agree("true", want, &want_rc, "true", got, &got_rc) || wf_fx_programs_agree("false", want, &want_rc, "false", got, &got_rc) || want_rc != 1 || got_rc != 1)
+    if (!wf_fx_programs_agree("true", want, &want_rc, "true", got, &got_rc) || wf_fx_programs_agree("false", want, &want_rc, "false", got, &got_rc) ||
+        want_rc != 1 || got_rc != 1 || wf_fx_results_agree(128 + SIGALRM, want, 128 + SIGALRM, got))
     {
-        wf_fx_fail(fx, "the program comparison's control: `true` must agree with itself and `false` must not");
+        wf_fx_fail(fx, "the program comparison's control: only the two successful runs should agree");
     }
 }
 
@@ -851,11 +857,12 @@ static bool wf_fx_write_good_deep(const WfFx* fx)
 // digraphs around the directives that a skip must see or pass over, each behind 0 to 63 bytes of text, so that every
 // construct crosses a 64-byte block (#5264). Per shift: a comment holding directives; "/*" in a literal, behind // and
 // behind an apostrophe; directives behind comments; /*/ and */*; spliced comment delimiters; a digraph; a comment behind a
-// quoted quote; a spliced //; //, a literal and a directive continued onto a directive.
+// quoted quote; a spliced //; //, a literal and a directive continued onto a directive; several markers with blanks
+// of different lengths, including a run longer than a block and a splice in a name.
 static bool wf_fx_write_good_skip(const WfFx* fx, bool crlf)
 {
     // In a group's text, @ stands for the shift's text.
-    static const char* const groups[13] = {
+    static const char* const groups[] = {
         "@ /* text\n#endif\n#else\n * text */\n",
         "@ \"/*\"\n",
         "@ // text /* text\n",
@@ -869,6 +876,8 @@ static bool wf_fx_write_good_skip(const WfFx* fx, bool crlf)
         "@ // text \\\n#endif\n",
         "@ \"text \\\n#endif\"\n\"text \\\n/* text\"\n",
         "@\n#define A 1 \\\n#endif\n",
+        ("@\n#  define M # #\t x\n% :endif\n#\t if 1\n#   el\\\nse\n#\tendif\n"
+        "#                                                                \t  elif 1\n"),
     };
     char path[BUSTER_WF_FX_PATH];
     wf_fx_out(fx, path, "gen/%s", crlf ? "good_skip_crlf.c" : "good_skip.c");
@@ -878,11 +887,11 @@ static bool wf_fx_write_good_skip(const WfFx* fx, bool crlf)
     {
         for (uint32_t shift = 0u; shift < 64u; shift += 1u)
         {
-            for (uint32_t g = 0u; g < 13u; g += 1u)
+            for (uint32_t g = 0u; g < BUSTER_WF_FX_COUNT(groups); g += 1u)
             {
                 char text[512];
-                // The groups e, f and h hold their own #else.
-                const bool own_else = g == 4u || g == 5u || g == 7u;
+                // The groups e, f, h and n hold their own #else or true #elif.
+                const bool own_else = g == 4u || g == 5u || g == 7u || g == 13u;
                 snprintf(text, sizeof(text), "#if 0\n%s%sint skip_%c_%u;\n#endif\n", groups[g], own_else ? "" : "#else\n", (char)('a' + g), shift);
                 for (const char* c = text; *c != '\0'; c += 1)
                 {

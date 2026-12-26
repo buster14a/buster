@@ -13842,6 +13842,21 @@ static uint64_t wf_pp_handle_include_cold(WfEngine* eng, uint64_t q, uint64_t ne
     return r;
 }
 
+// At a tile cut PP holds a lone function-like name until it sees the next token. At a directive or the
+// end of a header its lookahead has ended (#5717, C17 6.10.3p10). Restore the ordinary kind before any
+// definitions change. A longer carry already has a '(' and is still collecting arguments.
+BUSTER_WF_PRESERVE_TAIL_COLD
+static void wf_pp_end_name_cold(WfEngine* eng)
+{
+    WfTile* const tile = eng->tile;
+    const uint32_t pos = eng->pp_deferred_pos;
+    if (pos + 1u == tile->count)
+    {
+        tile->kind[pos] = wf_pp_base_kind_for_eng(eng, tile->data[pos]);
+        eng->pp_deferred_macro = false;
+    }
+}
+
 BUSTER_WF_WARM_FE
 static bool wf_pp_pop_include_cold(WfEngine* eng)
 {
@@ -13852,6 +13867,10 @@ static bool wf_pp_pop_include_cold(WfEngine* eng)
     }
     else
     {
+        if (BUSTER_UNLIKELY(eng->pp_deferred_macro))
+        {
+            wf_pp_end_name_cold(eng);
+        }
         if (BUSTER_UNLIKELY(eng->cond_active_cidx < BUSTER_WF_CH_MAX &&
                              eng->inc_depth == (uint32_t)eng->cond_active_inc_depth))
         {
@@ -14737,6 +14756,13 @@ static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPp
                 result = (strcmp(s, "__builtin_expect") == 0 || strcmp(s, "__builtin_offsetof") == 0 ||
                           strcmp(s, "__builtin_clz") == 0 || strcmp(s, "__builtin_clzll") == 0 ||
                           strcmp(s, "__builtin_ctz") == 0 || strcmp(s, "__builtin_ctzll") == 0 ||
+                          strcmp(s, "__builtin_clzl") == 0 || strcmp(s, "__builtin_ctzl") == 0 ||
+                          strcmp(s, "__builtin_ffs") == 0 || strcmp(s, "__builtin_ffsl") == 0 ||
+                          strcmp(s, "__builtin_ffsll") == 0 || strcmp(s, "__builtin_parity") == 0 ||
+                          strcmp(s, "__builtin_parityl") == 0 || strcmp(s, "__builtin_parityll") == 0 ||
+                          strcmp(s, "__builtin_popcount") == 0 || strcmp(s, "__builtin_popcountl") == 0 ||
+                          strcmp(s, "__builtin_popcountll") == 0 || strcmp(s, "__builtin_add_overflow") == 0 ||
+                          strcmp(s, "__builtin_sub_overflow") == 0 || strcmp(s, "__builtin_mul_overflow") == 0 ||
                           strcmp(s, "__builtin_bswap16") == 0 || strcmp(s, "__builtin_bswap32") == 0 ||
                           strcmp(s, "__builtin_bswap64") == 0 || strcmp(s, "__builtin_inff") == 0 ||
                           strcmp(s, "__builtin_inf") == 0 || strcmp(s, "__builtin_nanf") == 0 ||

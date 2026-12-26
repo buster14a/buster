@@ -355,19 +355,21 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                     d_osp &= ~UINT32_C(0xf000);
                     if (BUSTER_LIKELY(pk == WF_TOK_ARROW || pk == WF_TOK_DOT))
                     {
-                        const bool is_arr = (pk == WF_TOK_ARROW);
-                        const uint32_t bad = (uint32_t)(is_arr && ((uint32_t)vtop & (BUSTER_WF_VAL_IMM | (BUSTER_WF_TY_ARRAY << 8))) != 0u);
+                        const bool is_arrow = (pk == WF_TOK_ARROW);
+                        const uint32_t bad = (uint32_t)(is_arrow && ((uint32_t)vtop & (BUSTER_WF_VAL_IMM | (BUSTER_WF_TY_ARRAY << 8))) != 0u);
                         if (BUSTER_LIKELY(bad == 0u))
                         {
-                            uint8_t base_reg = wf_val_reg(vtop);
+                            const uint8_t base_reg = wf_val_reg(vtop);
                             const WfVal mf = wf_member_lookup(eng, wf_val_struct_id(vtop), eng->tok_data[p + 1u]);
-                            const uint32_t need_ld = (uint32_t)(is_arr && (vtop & BUSTER_WF_VAL_LVAL) != 0u);
+                            const uint32_t need_ld = (uint32_t)(is_arrow && (vtop & BUSTER_WF_VAL_LVAL) != 0u);
                             wf_mop_put(eng, mc, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, sv, base_reg, 0u, 0u, wf_val_disp(vtop)));
                             mc += need_ld;
-                            base_reg = need_ld ? sv : base_reg;
-                            const uint32_t add_disp = is_arr ? 0u : (uint32_t)wf_val_disp(vtop);
-                            const uint32_t add_fl = is_arr ? 0u : ((uint32_t)vtop & BUSTER_WF_VAL_STACK);
-                            vtop = (uint64_t)((uint32_t)mf | (uint32_t)base_reg | add_fl) | ((uint64_t)((uint32_t)wf_val_disp(mf) + add_disp) << 32);
+                            // A member carries its displacement in the high word, with the register and stack bit clear.
+                            // Dot inherits all three. Arrow starts at the pointer in the base or the newly loaded register.
+                            // Thus the low bits do not overlap and the one add also sums displacements modulo 2^32.
+                            const WfVal dot_mask = UINT64_C(0xffffffff00000000) | BUSTER_WF_VAL_STACK | 15u;
+                            const WfVal inherited = vtop & (is_arrow ? UINT64_C(15) : dot_mask);
+                            vtop = mf + (need_ld ? sv : inherited);
                             p += 2u;
                             continue;
                         }
@@ -529,13 +531,17 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                         const uint32_t op_idx = op_packed & 15u;
                         const uint32_t rv_op_sz = wf_binop_op64[op_idx | (rv_lo & 0x30u)];
                         const bool is_cmp = (rv_op_sz & BUSTER_WF_BCMP) != 0u;
-                        const uint32_t l_eff = (lv_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? 7u : ((lv_ty & 3u) < 2u ? 2u : (lv_ty & 7u));
-                        const uint32_t r_eff = (rv_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? 7u : ((rv_ty & 3u) < 2u ? 2u : (rv_ty & 7u));
-                        const uint32_t pmask = is_cmp ? BUSTER_WF_TY_ARRAY : ~7u;
-                        const uint32_t bad_l = lv_ty & ((lv_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? pmask : ~7u);
-                        const uint32_t bad_r = rv_ty & ((rv_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? pmask : ~7u);
-                        const uint32_t r_imm32 = (uint32_t)(rv_ty == 2u) & (uint32_t)((rv_lo & BUSTER_WF_VAL_IMM) != 0u);
-                        const uint32_t sz_bad = ((l_eff ^ r_eff) & 1u) & (1u - ((l_eff & 1u) & r_imm32));
+                        const uint32_t l_info = wf_operand_class[lv_ty & 127u];
+                        const uint32_t r_info = wf_operand_class[rv_ty & 127u];
+                        const uint32_t l_eff = l_info & 7u;
+                        const uint32_t r_eff = r_info & 7u;
+                        const uint32_t pmask = is_cmp ? 0u : UINT32_MAX;
+                        const uint32_t bad_l = ((l_info | pmask) & lv_lo) & BUSTER_WF_BIN_CHECK;
+                        const uint32_t bad_r = ((r_info | pmask) & rv_lo) & BUSTER_WF_BIN_CHECK;
+                        // An immediate int has a narrow right type. It accounts for the only allowed width mismatch.
+                        const uint32_t r_imm32 = (uint32_t)((rv_lo & ((BUSTER_WF_TY_MASK << 8) | BUSTER_WF_VAL_IMM)) ==
+                                                             ((2u << 8) | BUSTER_WF_VAL_IMM));
+                        const uint32_t sz_bad = ((l_eff ^ r_eff) & 1u) & (r_imm32 ^ 1u);
                         if (BUSTER_LIKELY(((rv_op_sz & 0x100u) | bad_l | bad_r | sz_bad) == 0u &&
                                              (rv_lo & 0x210u) != 0x10u &&
                                              ((lv_lo & rv_lo) & BUSTER_WF_VAL_IMM) == 0u &&
@@ -543,7 +549,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                         {
                             const bool cmp_reg_lv = is_cmp && ((lv_lo & 0x30u) == 0u);
                             const uint8_t op_dst = cmp_reg_lv ? (uint8_t)(lv_lo & 15u) : target_reg;
-                            const uint32_t l_tcls = (lv_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? 3u : (lv_ty & 7u);
+                            const uint32_t l_tcls = (l_info >> 3) & 7u;
                             wf_store_mop32(eng, mc, wf_load_mop_lut[(((lv_lo >> 4) & 3u) << 3) | l_tcls] | ((uint32_t)target_reg << 8) | ((lv_lo & 15u) << 12), (uint32_t)(lv >> 32));
                             mc += (uint32_t)(!cmp_reg_lv && ((lv_lo & 0x3fu) != (uint32_t)target_reg));
                             const uint8_t cc = wf_cc_lut[((l_eff | r_eff) >> 2) & 1u][(op_idx - 3u) & 7u];
@@ -624,7 +630,8 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                     else
                     {
 #if BUSTER_WF_WALK_IR
-                        vtop = wf_sink_sc_reduce(sink, op_packed, vtop, &vsp, sb);
+                        const bool test = (d_osp & 0x80000u) != 0u && (push_op | otop) == 0u;
+                        vtop = wf_sink_sc_reduce(sink, op_packed, vtop, &vsp, test);
 #else
                         const uint32_t next_vsp = vsp > 0u ? (vsp - 1u) : 0u;
                         const uint32_t treg = ((push_op | otop) == 0u) ? ((d_osp >> 8) & 15u) : (uint32_t)wf_sreg[((d_osp >> 16) & 7u) + next_vsp];

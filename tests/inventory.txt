@@ -619,6 +619,12 @@ rules/tailnet-hook
   needs    linux
   today    9700x.yml policy fixture: tailnet-hook
 
+rules/antigravity-hooks
+  proves   Antigravity's .agents/ hooks emit valid JSON from .agents/ cwd, lint unsafe commands with exit 0 deny, leave non-cloud hosts alone, and keep api-push/api-post/score-decisions within their safety bounds
+  owner    ci
+  needs    linux
+  today    9700x.yml policy fixture: antigravity-hooks
+
 rules/test-ownership
   proves   Private fixtures stay in one unit
   owner    ci

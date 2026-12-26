@@ -40,6 +40,7 @@ outside tools/dco/dco.c tools/wavefront/wf_driver.c tools/wavefront/wf_mops.c to
         tools/wavefront/wf_opt_b2_test.c tools/wavefront/wf_opt_b2_exec.c tools/wavefront/wf_opt_b2_exec_cases.c \
         tools/wavefront/wf_opt_b2_exec_loops.c tools/wavefront/wf_opt_b2_exec_wide.c tools/wavefront/wf_opt_b2_exec_vec.c \
         tools/wavefront/wf_opt_b2_exec_mask.c tools/wavefront/wf_opt_b2_exec_mem.c tools/wavefront/wf_opt_b2_native_as.c tools/wavefront/wf_opt_b2_exec_homes.c tools/wavefront/wf_opt_b2_faults.c tools/wavefront/wf_opt_b2_graphs.c \
+        tools/wavefront/wf_opt_b2_exec_calls.c tools/wavefront/wf_opt_b2_prices.c \
         tools/wavefront/wf_opt_b2_native.c tools/wavefront/wf_opt_finalize.c tools/wavefront/wf_opt_enc_test.c \
         tools/wavefront/wf_opt_enc_vec_cases.c tools/wavefront/wf_opt_objsem.c tools/wavefront/wf_opt_b2_exec_arith.c \
         tools/wavefront/wf_opt_vec_division.c
@@ -83,6 +84,7 @@ module debug       src/buster/compiler/foreign_debug.c src/buster/compiler/forei
 module convert     src/buster/compiler/foreign_link.c src/buster/compiler/foreign_link_lanes.c src/buster/compiler/foreign_unwind_link.c
 module literals    src/buster/compiler/foreign_literals.c src/buster/compiler/foreign_constants.c
 module gc          src/buster/compiler/foreign_gc.c src/buster/compiler/foreign_gc_link.c
+module icf         src/buster/compiler/foreign_icf.c
 module place       src/buster/compiler/foreign_place.c
 module relink      src/buster/compiler/foreign_relink.c
 module driver      src/buster/compiler/foreign_driver.c
@@ -90,6 +92,8 @@ module wire        src/buster/compiler/buster_ld_wire.h
 module daemon      src/buster/compiler/buster_ld_daemon.c src/buster/compiler/buster_ld_merged.c
 
 moves resolve      src/buster/compiler/foreign_order.c foreign_name_order
+moves resolve      src/buster/compiler/foreign_driver.c foreign_driver_map_object
+moves icf          src/buster/compiler/foreign_gc_link.c foreign_gc_link_compact foreign_gc_link
 moves converted    src/buster/compiler/foreign_link.c ForeignLink ForeignLinkError ForeignLinkResult ForeignLinkPhase ForeignLinkBounds ForeignLinkBound ForeignVersionNode
 moves converted    src/buster/compiler/foreign_unwind_link.c ForeignLinkUnwind
 

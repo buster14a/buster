@@ -29,6 +29,7 @@
 #include "wf_opt_b2_faults.c"
 #include "wf_opt_b2_native.c"
 #include "wf_opt_b2_graphs.c"
+#include "wf_opt_b2_prices.c"
 
 static uint64_t b2_now_ns(void)
 {
@@ -2056,6 +2057,7 @@ static bool b2_run_exec(const WfOptModule* covered, uint32_t inputs, bool every)
         }
         int status = 0;
         ok = b2x_run_suite(s, covered, inputs, faults);
+        ok = b2_check_suite_prices(s) && ok;
         ok = (!faults || b2x_ended_well(checked, &status)) && ok;
         ok = b2x_ended_well(native, &status) && ok;
     }
@@ -2065,6 +2067,47 @@ static bool b2_run_exec(const WfOptModule* covered, uint32_t inputs, bool every)
     }
     free(s);
     return ok;
+}
+
+// Whether each write of a variable gets its block, whatever the order of the blocks' writes and with some between them that no reachable block has.
+static bool b2_run_write_blocks(bool quiet)
+{
+    // Blocks 0 to 5, of which 3 isn't reachable: its writes are 4 and 5. Block 4 has none, but says that they'd start inside block 2's.
+    static const uint32_t froms[6] = { 6u, 0u, 1u, 4u, 2u, 8u };
+    static const uint32_t counts[6] = { 2u, 1u, 3u, 2u, 0u, 1u };
+    static const uint32_t order[5] = { 0u, 2u, 4u, 1u, 5u };
+    static const uint32_t want[10] = { 1u, 2u, 2u, 2u, 6u, 6u, 0u, 0u, 5u, 6u };
+    WfOptBlock blocks[6];
+    WfOptFunc fn;
+    WfOptB2FuncOut out;
+    uint32_t rpo[5];
+    uint32_t starts[12] = { 0u };
+    uint32_t got[10] = { 0u };
+    memset(blocks, 0, sizeof(blocks));
+    memset(&fn, 0, sizeof(fn));
+    memset(&out, 0, sizeof(out));
+    for (uint32_t b = 0u; b < 6u; b += 1u)
+    {
+        blocks[b].hw_off = froms[b];
+        blocks[b].hw_count = counts[b];
+    }
+    memcpy(rpo, order, sizeof(rpo));
+    fn.blocks = blocks;
+    fn.block_count = 6u;
+    fn.home_write_count = 10u;
+    out.rpo_order = rpo;
+    out.rpo_count = 5u;
+    wf_b2_soa_home_write_blocks(&fn, &out, starts, got);
+    const bool right = memcmp(got, want, sizeof(got)) == 0;
+    if (!right)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [liveness]: a variable's write got another block than its own\n");
+    }
+    else if (!quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: ten writes of variables got their blocks, or none if only an unreachable one has them\n");
+    }
+    return right;
 }
 
 int main(int argc, char** argv)
@@ -2275,9 +2318,12 @@ int main(int argc, char** argv)
 
     if (arg_ok && do_self_test)
     {
-        rc = (b2_run_columns(quiet) && b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_run_float_conditions(quiet) &&
-              b2_run_described(quiet) && b2_run_graphs(quiet) && b2_run_loop_order(quiet) && b2_run_register_numbers(quiet) &&
-              b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) && b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_operand_symbols(quiet) && b2_run_wide_refusals(quiet)) ? 0 : 1;
+        rc = (b2_run_columns(quiet) && b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) &&
+              b2_run_float_conditions(quiet) && b2_run_described(quiet) && b2_run_graphs(quiet) && b2_run_loop_order(quiet) &&
+              b2_run_register_numbers(quiet) && b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) &&
+              b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_operand_symbols(quiet) &&
+              b2_run_wide_refusals(quiet) && b2_run_call_prices(quiet) && b2_run_call_choices(quiet) &&
+              b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
     {
@@ -2364,6 +2410,7 @@ int main(int argc, char** argv)
                 wf_fin_begin(&fin, &mod);
 
                 uint32_t matched_fns = 0u;
+                uint32_t priced_fns = 0u;
                 for (uint32_t fi = 0u; fi < mod.func_count && all_ok && err.ok; fi += 1u)
                 {
                     const WfOptFunc* const fn = &mod.funcs[fi];
@@ -2414,7 +2461,8 @@ int main(int argc, char** argv)
                     }
                     if (all_ok && err.ok && (kernel_mask & WF_B2_K_RA) != 0u)
                     {
-                        wf_b2_verify_ra(&v_arena, fn, fi, &out, &err);
+                        (void)(wf_b2_verify_ra(&v_arena, fn, fi, &out, &err) && b2_check_prices(&v_arena, fn, fi, &out, &err));
+                        priced_fns += out.prices != NULL ? 1u : 0u;
                     }
                     if (all_ok && err.ok)
                     {
@@ -2448,6 +2496,7 @@ int main(int argc, char** argv)
                     if (!quiet)
                     {
                         b2_print_stats("VERIFY B2-SoA", &stats, 0.0);
+                        printf("  prices of values over calls: checked in %u functions, %u have none\n", priced_fns, matched_fns - priced_fns);
                     }
                     if (writing_mop)
                     {

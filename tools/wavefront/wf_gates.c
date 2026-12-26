@@ -609,14 +609,22 @@ static void wf_group_kill(pid_t pid)
     (void)wf_guard_send(-(int32_t)pid, -1);
 }
 
+// A normal exit can have the same number as a signal. Only wait4 can tell which happened.
+typedef enum WfProcAlarm WfProcAlarm;
+enum WfProcAlarm
+{
+    WF_ALARM_NONE,
+    WF_ALARM_UNEXPECTED,
+    WF_ALARM_LIMIT,
+};
+
 // Waits for PID and returns its exit status, 128 + the signal that ended it, or -1. After a signal, nothing of its process group runs
-// on. CPU_SEC, if not NULL, gets the CPU time of the process and of the children it waited for; TIMED_OUT whether its time limit
-// ended it.
-static int wf_wait_proc_end(pid_t pid, double* cpu_sec, bool* timed_out)
+// on. CPU_SEC, if present, gets the CPU time of the process and of the children it waited for. ALARM_KIND records a SIGALRM.
+static int wf_wait_proc_end(pid_t pid, double* cpu_sec, WfProcAlarm* alarm_kind)
 {
     struct rusage usage = { 0 };
     int result = -1;
-    *timed_out = false;
+    *alarm_kind = WF_ALARM_NONE;
     if (pid >= 0)
     {
         int status = 0;
@@ -635,7 +643,10 @@ static int wf_wait_proc_end(pid_t pid, double* cpu_sec, bool* timed_out)
         else if (ended == pid && WIFSIGNALED(status))
         {
             result = 128 + WTERMSIG(status);
-            *timed_out = WTERMSIG(status) == SIGALRM && wf_limit_reached(pid);
+            if (WTERMSIG(status) == SIGALRM)
+            {
+                *alarm_kind = wf_limit_reached(pid) ? WF_ALARM_LIMIT : WF_ALARM_UNEXPECTED;
+            }
             // The others were killed and are init's to reap: 2 s for that at most, as an init may not.
             const struct timespec pause = { .tv_nsec = 1000000 };
             for (uint32_t i = 0u; i < 2000u && kill(-pid, 0) == 0; i += 1u)
@@ -658,11 +669,11 @@ static int wf_wait_proc_end(pid_t pid, double* cpu_sec, bool* timed_out)
 // As wf_wait_proc_end, and says so when a SIGALRM ended PID.
 static int wf_wait_proc_cpu(pid_t pid, double* cpu_sec)
 {
-    bool timed_out = false;
-    const int result = wf_wait_proc_end(pid, cpu_sec, &timed_out);
-    if (result == 128 + SIGALRM)
+    WfProcAlarm alarm_kind;
+    const int result = wf_wait_proc_end(pid, cpu_sec, &alarm_kind);
+    if (alarm_kind != WF_ALARM_NONE)
     {
-        wf_limit_report(pid, timed_out);
+        wf_limit_report(pid, alarm_kind == WF_ALARM_LIMIT);
     }
     return result;
 }
@@ -1594,7 +1605,7 @@ static const char* const wf_build_users[BUSTER_WF_BUILD_COUNT] = {
     "self,ctest,sqlite,lua,musl,rad",
     "msan",
     "tsan",
-    "self,ctest,sqlite,lua,musl,rad,objcheck,calls,csmith,equiv,number",
+    "self,ctest,sqlite,lua,musl,rad,objcheck,calls,csmith,equiv,number,gen",
     "opt",
     "san",
     "opt",
@@ -3513,11 +3524,12 @@ static bool wf_gate_self_limit(const WfGateCfg* cfg)
     {
         const char* script;
         uint32_t limit;
-        bool timed_out;
+        WfProcAlarm alarm_kind;
     } cases[] = {
-        { "sleep 60 & echo $! > limit.pid; wait", 1u, true },
-        { "sleep 60 & echo $! > limit.pid; kill -ALRM $$", 60u, false },
-        { "sleep 60 & echo $! > limit.pid; kill -ALRM $$", 0u, false },
+        { "sleep 60 & echo $! > limit.pid; wait", 1u, WF_ALARM_LIMIT },
+        { "sleep 60 & echo $! > limit.pid; kill -ALRM $$", 60u, WF_ALARM_UNEXPECTED },
+        { "sleep 60 & echo $! > limit.pid; kill -ALRM $$", 0u, WF_ALARM_UNEXPECTED },
+        { "echo $$ > limit.pid; exit 142", 60u, WF_ALARM_NONE },
     };
     char path[PATH_MAX];
     snprintf(path, sizeof(path), "%s/limit.pid", cfg->tmp_dir);
@@ -3553,14 +3565,15 @@ static bool wf_gate_self_limit(const WfGateCfg* cfg)
     {
         char* av[] = { "bash", "-c", (char*)cases[i].script, NULL };
         (void)unlink(path);
-        bool timed_out = false;
-        const int rc = wf_wait_proc_end(wf_spawn_proc(av, cfg->tmp_dir, NULL, "/dev/null", "/dev/null", NULL, 0u, cases[i].limit), NULL, &timed_out);
+        WfProcAlarm alarm_kind;
+        const int rc = wf_wait_proc_end(wf_spawn_proc(av, cfg->tmp_dir, NULL, "/dev/null", "/dev/null", NULL, 0u, cases[i].limit), NULL, &alarm_kind);
         const int child = wf_read_pid(path);
         const bool started = child > 0;
         const bool ended = wf_pid_ended(child);
-        if (rc != 128 + SIGALRM || timed_out != cases[i].timed_out || !started || !ended)
+        if (rc != 128 + SIGALRM || alarm_kind != cases[i].alarm_kind || !started || !ended)
         {
-            fprintf(stderr, "[self] FAIL: time limit control %u: exit %d, %s as a time limit, child %d %s\n", i, rc, timed_out ? "taken" : "not taken", child, !started ? "not started" : ended ? "ended" : "still running");
+            fprintf(stderr, "[self] FAIL: time limit control %u: exit %d, alarm %d (expected %d), child %d %s\n", i, rc, alarm_kind,
+                    cases[i].alarm_kind, child, !started ? "not started" : ended ? "ended" : "still running");
             ok = false;
         }
     }
@@ -3598,8 +3611,8 @@ static bool wf_gate_self_limit(const WfGateCfg* cfg)
         {
             (void)kill(pid, signals[i]);
         }
-        bool timed_out = false;
-        const int rc = wf_wait_proc_end(pid, NULL, &timed_out);
+        WfProcAlarm alarm_kind;
+        const int rc = wf_wait_proc_end(pid, NULL, &alarm_kind);
         for (uint32_t t = 0u; t < 500u && (!wf_pid_ended(child) || wf_path_exists(own)); t += 1u)
         {
             (void)nanosleep(&pause, NULL);
@@ -3610,7 +3623,7 @@ static bool wf_gate_self_limit(const WfGateCfg* cfg)
             fprintf(stderr, "[self] FAIL: a wf_gates ended by signal %d %s\n", signals[i], wf_path_exists(kept) ? "leaves its temporary directory" : "removes another's directory");
             ok = false;
         }
-        if (rc != 128 + signals[i] || !started || !wf_pid_ended(child))
+        if (rc != 128 + signals[i] || alarm_kind != WF_ALARM_NONE || !started || !wf_pid_ended(child))
         {
             fprintf(stderr, "[self] FAIL: a wf_gates ended by signal %d: exit %d, its command's child %d %s\n", signals[i], rc, child, !started ? "not started" : wf_pid_ended(child) ? "ended" : "still running");
             ok = false;
@@ -5575,6 +5588,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "open_array",
                                 "open_array_gnu",
                                 "open_array_types",
+                                "overflow",
                                 "paren_depth",
                                 "pointee_addr",
                                 "pp_tmpl",

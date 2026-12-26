@@ -79,7 +79,7 @@ static inline void wf_opt_metric_max_u64(uint64_t* dst, uint64_t val)
 #endif
 
 // Set to 1 for wf_gates' sanitized buster-wf-opt: each of the module's tables starts with one element, so that it moves again and again
-// in any unit, and not only in the largest (#6396).
+// in any unit, and not only in the largest (#6396). With BUSTER_WF_OPT_USUAL_TABLES in the environment they start as large as in any other build (#6460).
 #ifndef BUSTER_WF_OPT_SMALL_TABLES
 #define BUSTER_WF_OPT_SMALL_TABLES 0
 #endif
@@ -786,7 +786,11 @@ static bool wf_opt_mod_setup_pools(WfOptModule* mod)
 static void wf_opt_mod_set_caps(WfOptModule* mod, uint32_t sym_cap, uint32_t func_cap, uint32_t param_cap, uint32_t str_cap, uint32_t data_cap,
                                 uint32_t reloc_cap)
 {
-    const bool small = BUSTER_WF_OPT_SMALL_TABLES != 0;
+#if BUSTER_WF_OPT_SMALL_TABLES
+    const bool small = getenv("BUSTER_WF_OPT_USUAL_TABLES") == NULL;
+#else
+    const bool small = false;
+#endif
     mod->sym_cap = small ? 1u : sym_cap < 64u ? 64u : sym_cap;
     mod->param_cap = small ? 1u : param_cap < 256u ? 256u : param_cap;
     mod->str_cap = small ? 1u : str_cap < 4096u ? 4096u : str_cap;
