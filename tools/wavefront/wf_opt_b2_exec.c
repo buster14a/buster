@@ -1338,7 +1338,16 @@ static void b2x_fault_pmop(B2xFaults* f, WfOptB2FuncOut* out, uint32_t at)
         b2x_try_fault(f, B2X_FAULT_CONDITION, "operation", at);
         *pm = was;
     }
-    if (b2x_has_displacement(&was) && lanes != B2X_LANES_NONE)
+    // A copy from a frame slot keeps the source displacement in imm32. When the destination
+    // is also on the frame, exercise each displacement separately.
+    const bool frame_source = was.op == WF_MOP2_COPY && (was.cc_scale & BUSTER_WF_B2_COPY_FROM_FRAME) != 0u;
+    if (frame_source)
+    {
+        pm->imm32 += 8;
+        b2x_try_fault(f, B2X_FAULT_DISP, "copy source", at);
+        *pm = was;
+    }
+    if (b2x_has_displacement(&was) && lanes != B2X_LANES_NONE && (!frame_source || (was.flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u))
     {
         pm->disp += 8;
         b2x_try_fault(f, B2X_FAULT_DISP, "operation", at);
