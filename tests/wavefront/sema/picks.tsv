@@ -14,10 +14,10 @@ gcc	decl	int *_Atomic @	compound-literal	-	C17 6.5.2.5p1: any complete object ty
 clang	decl	int *_Atomic @	va-arg	-	clang reads no atomic type from a variable argument list
 gcc	type	const int @(void)	*	*	C17 6.7.6.3p5 (DR 423): a function returns the unqualified version of the type
 gcc	type	*	*	const int @(void)	C17 6.7.6.3p5 (DR 423): a function returns the unqualified version of the type
-clang	type	int @[3]	condition	const int @[3]	C17 6.7.3p9 qualifies the elements, so the arrays aren't versions of one type; GNU C and C23 differ
-clang	type	int @[]	condition	const int @[3]	C17 6.7.3p9 qualifies the elements, so the arrays aren't versions of one type; GNU C and C23 differ
-clang	type	const int @[3]	condition	int @[3]	C17 6.7.3p9 qualifies the elements, so the arrays aren't versions of one type; GNU C and C23 differ
-clang	type	const int @[3]	condition	int @[]	C17 6.7.3p9 qualifies the elements, so the arrays aren't versions of one type; GNU C and C23 differ
+gcc	type	int @[3]	condition	const int @[3]	GNU C's pointers to arrays with qualifiers, and C23's rule: `const A` for `int A[3]` is this very type, and both compilers have it so there
+gcc	type	int @[]	condition	const int @[3]	GNU C's pointers to arrays with qualifiers, and C23's rule: `const A` for `int A[3]` is this very type, and both compilers have it so there
+gcc	type	const int @[3]	condition	int @[3]	GNU C's pointers to arrays with qualifiers, and C23's rule: `const A` for `int A[3]` is this very type, and both compilers have it so there
+gcc	type	const int @[3]	condition	int @[]	GNU C's pointers to arrays with qualifiers, and C23's rule: `const A` for `int A[3]` is this very type, and both compilers have it so there
 clang	aligned	*	*	*	the largest alignment that T's own declarations ask for overrides the type's; without one, the later declaration's type has it. gcc keeps the first declaration's unless a later one asks for more
 clang	vector	*	repeated	*	the largest alignment that T's own declarations ask for overrides the type's; gcc keeps the first declaration's unless a later one asks for more
 gcc	vector	*	assigned	*	GNU C: vectors of different signedness need a cast; clang's lax conversions let them pass
@@ -144,14 +144,17 @@ gcc	evaluates	(void)__builtin_constant_p(sizeof(int[f()]));	calls	-	GNU C doesn'
 gcc	convert	ga_##s	used	-	C17 6.5.2.2p6: a float argument for `...` becomes a double; clang passes an _Atomic one as it is
 gcc	into	g_##s	atomic +=	-	C17 6.5.16.2p3: the sum is made in the common type; clang converts a floating operand to the object's type first
 gcc	into	*p_##s	atomic +=	-	C17 6.5.16.2p3: the sum is made in the common type; clang converts a floating operand to the object's type first
-clang	convert	gb.s	used	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
+gcc	into	v_##s	atomic +=	-	C17 6.5.16.2p3: the sum is made in the common type; clang converts a floating operand to the object's type first
+gcc	into	m->m_##s	atomic +=	-	C17 6.5.16.2p3: the sum is made in the common type; clang converts a floating operand to the object's type first
+clang	convert	gb.s	*	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
 clang	convert	-gb.s	*	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
 clang	convert	~gb.s	*	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
 clang	convert	gb.s << 1	*	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
-clang	convert	one ? gb.s : tb.s	used	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
-clang	convert	(one, gb.s)	used	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
-clang	convert	tb.s = g_i	used	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
-clang	convert	tb.s += 1	used	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
+clang	convert	one ? gb.s : tb.s	*	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
+clang	convert	(one, gb.s)	*	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
+clang	convert	tb.s = g_i	*	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
+clang	convert	tb.s += 1	*	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
 clang	convert	tb.s++	used	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
-clang	convert	++tb.s	used	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
+clang	convert	tb.s++	integer	-	the old value of `unsigned a : 3` is an unsigned int in clang and has the field's width in gcc, which makes it an int: C17 6.5.2.4p2 gives it no type
+clang	convert	++tb.s	*	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation
 clang	into	gb.s	*	-	a bit-field of 33 or 40 bits has its declared type in clang and a type of its own width in gcc: C17 6.7.2.1p5 leaves such a bit-field to the implementation

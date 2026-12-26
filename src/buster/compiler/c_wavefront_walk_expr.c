@@ -459,8 +459,10 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
 #if BUSTER_WF_WALK_IR
                         const WfB1Val lv = sink->vstk[sb + vsp];
                         const uint8_t tok = (uint8_t)((op_packed >> 9) & 0x3fu);
-                        vtop = tok == WF_TOK_ASSIGN ? wf_b1_store_to_lval((WfB1FnCtx*)sink->fc_ptr, lv, vtop)
-                                                    : wf_sink_eval_binop_or_assign(sink, tok, lv, vtop);
+                        WfB1FnCtx* const fc = (WfB1FnCtx*)sink->fc_ptr;
+                        vtop = tok == WF_TOK_ASSIGN                 ? wf_b1_store_to_lval(fc, lv, vtop)
+                               : BUSTER_UNLIKELY(tok < WF_TOK_LOR) ? wf_b1_emit_assign(fc, tok, lv, vtop)
+                                                                    : wf_b1_emit_binop(fc, tok, lv, vtop);
 #else
                         const WfVal lv = eng->expr_vstk[sb + vsp];
                         const WfVal rv = vtop;

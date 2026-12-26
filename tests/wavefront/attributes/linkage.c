@@ -3,7 +3,9 @@
 // weak, visibility and ifunc attributes (#5572) on whichever declaration carries them: a prototype before the
 // definition, an undefined extern (function and object), a weak definition, hidden and protected definitions and
 // declarations, visibility("default") inside #pragma GCC visibility push(hidden), weak with hidden, and an ifunc whose
-// resolver is a static function.
+// resolver is a static function. In a list, what stands behind a declarator is that one's alone, and what stands in the
+// specifiers is every one's (#6319). An asm label names the symbol, which is as weak as its declarations say, and so is that
+// of a declaration in a body, which says nothing of the function around it (#6423).
 
 int at_hook(void) __attribute__((weak));
 int at_hook(void)
@@ -81,4 +83,81 @@ int at_wdef __attribute__((weak)) = 3;
 __attribute__((weak, visibility("hidden"))) int at_weak_hidden(void)
 {
     return 10;
+}
+
+typedef int AtFn(void);
+int at_l1(void) __attribute__((weak)), at_l2(void), at_l3(int) __attribute__((weak)), at_l4(void);
+__attribute__((weak)) int at_l5(void), at_l6(void);
+AtFn at_l7 __attribute__((weak)), at_l8;
+__attribute__((weak)) AtFn at_l9, at_l10;
+extern int at_l11 __attribute__((weak)), at_l12, at_l13(void) __attribute__((weak)), at_l14(void);
+extern int at_l15 __attribute__((visibility("hidden"))), at_l16;
+int at_l17(void) __attribute__((visibility("hidden"))), at_l18(void);
+int at_l19 __attribute__((weak)) = 1, at_l20 = 2, at_l21[2] __attribute__((visibility("hidden"))) = { 3 }, at_l22[2];
+__attribute__((visibility("hidden"))) extern int at_l23, at_l24(void);
+__attribute__((visibility("hidden"))) AtFn at_l25, at_l26;
+
+int at_lists(void)
+{
+    return at_l1() + at_l2() + at_l3(0) + at_l4() + at_l5() + at_l6() + at_l7() + at_l8() + at_l9() + at_l10() + at_l11 + at_l12 + at_l13() + at_l14() + at_l15 + at_l16 + at_l17() +
+           at_l18() + at_l23 + at_l24() + at_l25() + at_l26();
+}
+
+int at_n1(void) __asm__("at_s1") __attribute__((weak));
+__attribute__((weak)) int at_n2(void) __asm__("at_s2");
+int at_n3(void) __asm__("at_s3");
+int at_n3(void) __attribute__((weak));
+int at_n4(void) __asm__("at_s4");
+extern int at_n5 __asm__("at_s5") __attribute__((weak));
+extern int at_n6 __asm__("at_s6");
+int at_n7 __asm__("at_s7") __attribute__((weak)) = 7;
+#pragma weak at_n8
+int at_n8(void) __asm__("at_s8");
+int at_n9(void) __asm__("at_s9") __attribute__((weak));
+int at_n9(void)
+{
+    return 9;
+}
+
+int at_labels(void)
+{
+    int sum = at_n1 ? at_n1() : 100;
+    sum += at_n2 != 0 ? at_n2() : 200;
+    sum += !at_n3 ? 300 : at_n3();
+    sum += &at_n5 ? at_n5 : 500;
+    sum += at_n8 ? at_n8() : 800;
+    return sum + at_n4() + at_n6 + at_n7 + at_n9();
+}
+
+int at_body_fn(void)
+{
+    extern int at_b1(void) __attribute__((weak));
+    int at_b2(void) __attribute__((weak)), at_b3(void);
+    return (at_b1 ? at_b1() : 1000) + (at_b2 ? at_b2() : 2000) + at_b3();
+}
+
+int at_body_front(void)
+{
+    __attribute__((weak)) extern int at_b4;
+    extern __attribute__((weak)) int at_b5(void);
+    extern int at_b6 __attribute__((weak)), at_b7;
+    return (&at_b4 ? at_b4 : 4000) + (at_b5 ? at_b5() : 5000) + (&at_b6 ? at_b6 : 6000) + at_b7;
+}
+
+int at_body_other(void)
+{
+    AtFn at_b8 __attribute__((weak));
+    extern int at_b9(void) __asm__("at_t9") __attribute__((weak));
+    extern int at_b10(void) __attribute__((visibility("hidden")));
+    __attribute__((visibility("hidden"))) extern int at_b11;
+    {
+        extern int at_b12(void) __asm__("at_t12");
+        return (at_b8 ? at_b8() : 8000) + (at_b9 ? at_b9() : 9000) + at_b10() + at_b11 + at_b12();
+    }
+}
+
+__attribute__((weak)) int at_body_weak(void)
+{
+    extern int at_b13(void);
+    return at_b13();
 }

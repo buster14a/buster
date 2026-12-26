@@ -1,0 +1,82 @@
+== circles
+because second begins what first ends
+circle first      second     function   second_function one two
+because hooks takes a structure of the area that it is apart from
+hook   hooks      base       type       Base one two
+== offers
+
+base
+  function base_function, base.h: first; one two
+  function moved_function, second.c: second; one two
+  inline base_inline, base.h: first; one two
+  type Base, base.h: state hooks; one two
+  enumerator BASE_ONE, base.h: first; one two
+
+state
+  type State, state.h: third entry; one two
+  field State.base, state.h: first; one two
+  field State.early, state.h: first; one two
+  field State.shared, state.h: first; one two
+
+first
+  function first, first.c: second entry; one two
+
+second
+  function second, second.c: third entry; one two
+  function second_function, second.c: first; one two
+  field State.late, state.h: third; one two
+  macro SECOND_OUTER, second.h: third; one two
+
+third
+  function third, third.c: entry; one two
+
+Names by the file where they stand:
+      4 base.h
+      5 state.h
+      1 first.c
+      1 second.h
+      3 second.c
+      1 third.c
+Names by the module that owns them:
+      5 base
+      4 state
+      1 first
+      4 second
+      1 third
+15 names, 15 by file, 15 by owner
+== state State Base
+State.base state writes: reads: first
+State.early state writes: reads: first
+State.late second writes: second reads: third
+State.shared state writes: reads: first
+Base.value base writes: reads: base
+== summary
+| Module | Functions | Inline | Types | Fields | Enumerators | Macros | Tables | Used by |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `base` | 2 | 1 | 1 | 0 | 1 | 0 | 0 | state 1 first 3 second 1 **hooks 1** |
+| `state` | 0 | 0 | 1 | 3 | 0 | 0 | 0 | first 3 third 1 entry 1 |
+| `first` | 1 | 0 | 0 | 0 | 0 | 0 | 0 | second 1 entry 1 |
+| `second` | 2 | 0 | 0 | 1 | 0 | 1 | 0 | **first 1** third 3 entry 1 |
+| `hooks` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | |
+| `third` | 1 | 0 | 0 | 0 | 0 | 0 | 0 | entry 1 |
+| `entry` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | |
+== uses
+use state base type Base state.h:11 State one two
+use first base function base_function first.c:15 first one two
+use first base inline base_inline first.c:15 first one two
+use first base enumerator BASE_ONE first.c:10 first one two
+use first state field State.base first.c:15 first one two
+use first state field State.early first.c:10 first one two
+use first state field State.shared first.c:10 first one two
+circle first second function second_function first.c:10 first one two
+use second base function moved_function second.c:12 second_function one two
+use second first function first second.c:25 second one two
+circle hooks base type Base hooks.h:5 hooks_value one two
+use third state type State third.c:8 third one two
+use third second function second third.c:12 third one two
+use third second field State.late third.c:10 third one two
+use third second macro SECOND_OUTER third.c:10 third one two
+use entry state type State main.c:17 main one two
+use entry first function first main.c:18 main one two
+use entry second function second main.c:18 main one two
+use entry third function third main.c:18 main one two

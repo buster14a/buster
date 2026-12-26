@@ -15,7 +15,7 @@
 // file identity), which applies their IRELATIVE relocations, or --startup-applies-irelative says the program's own
 // startup does (foreign_link_startup_applies).
 //
-// Conversion precedes optional section GC and literal merging, then the existing lane-parallel writer. The original
+// Conversion precedes optional section GC, identical code folding and literal merging, then the lane-parallel writer. The original
 // Foreign and all arenas remain live through writing. Entry lookup uses Foreign's canonical names again after GC's
 // remapping. No source/unwind offsets are consumed after literal merging; its offset map remains live until writing.
 // Unsupported literal expressions retain the unchanged input. Other failures stop before the writer is invoked.
@@ -53,6 +53,8 @@ struct ForeignDriver
     // --threads's (#5848), or 0: the most lanes the choice above may take. The last of it and --lanes counts.
     uint32_t most_lanes;
     bool gc;
+    bool icf;
+    bool print_icf;
     // -r/--relocatable: partial link (foreign_relink.c writes the merged object; no entry or kinds).
     bool relink;
     // -m elf_i386: a 32-bit output (the inputs are widened at import; the scripted writer emits ELF32).
@@ -816,6 +818,7 @@ static void foreign_driver_usage(void)
 {
     fprintf(stderr, "usage: link-foreign [-o OUTPUT] [-e ENTRY] [-static] [-pie|-no-pie] [-shared] [-soname NAME] [--dynamic-linker PATH]\n"
                     "                    [--no-dynamic-linker] [--gc-sections|--no-gc-sections] [--merge-strings|--no-merge-strings]\n"
+                    "                    [--icf=all|--icf=none] [--print-icf-sections|--no-print-icf-sections]\n"
                     "                    [--merge-debug-strings|--no-merge-debug-strings]\n"
                     "                    [--dedup-unwind|--no-dedup-unwind] [--startup-applies-irelative] [--incremental]\n"
                     "                    [-rpath PATH] [--rpath-link PATH] [--sysroot DIR] [--enable-new-dtags|--disable-new-dtags] [--no-undefined|--allow-shlib-undefined] [--dynamic-list FILE] [--version-script FILE] [--script FILE] [-T INSERT_FILE] [--symbol-ordering-file FILE] [-dT FILE] [--image-base ADDR] [-E|--export-dynamic]\n"
@@ -1780,6 +1783,14 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         {
             driver->gc = strcmp(argument, "--gc-sections") == 0;
         }
+        else if (strcmp(argument, "--icf=all") == 0 || strcmp(argument, "--icf=none") == 0)
+        {
+            driver->icf = strcmp(argument, "--icf=all") == 0;
+        }
+        else if (strcmp(argument, "--print-icf-sections") == 0 || strcmp(argument, "--no-print-icf-sections") == 0)
+        {
+            driver->print_icf = strcmp(argument, "--print-icf-sections") == 0;
+        }
         else if (strcmp(argument, "--merge-strings") == 0 || strcmp(argument, "--no-merge-strings") == 0)
         {
             merge_asked = strcmp(argument, "--merge-strings") == 0;
@@ -1952,6 +1963,11 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
     {
         driver->merge_strings = false;
         driver->dedup_unwind = false;
+    }
+    if (valid && driver->icf && (driver->relink || driver->script != NULL || driver->place.script_count != 0))
+    {
+        fprintf(stderr, "link-foreign: --icf=all is not taken with -r or a linker script\n");
+        valid = false;
     }
     if (valid && driver->script != NULL && driver->gc)
     {
@@ -3624,7 +3640,8 @@ static int foreign_driver_link(ForeignDriverRun* run)
         const ForeignLinkOptions options = {
             .entry = driver.relink ? (String8){ 0 } : driver.entry,
             .relink = driver.relink,
-            .emit_relocs = driver.linker.emit_relocs,
+            // ICF compares the input relocation types even where several encode the same internal kind.
+            .emit_relocs = driver.linker.emit_relocs || driver.icf,
             .allow_multiple = driver.linker.allow_multiple,
             .no_copy_reloc = driver.linker.nocopyreloc,
             .script = driver.script,
@@ -3641,7 +3658,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .applies_irelative = driver.startup_irelative,
             .strip_debug = driver.strip_all || driver.strip_debug,
             .concatenate_debug_strings = driver.concatenate_debug_strings,
-            .skip_local_hashes = !driver.gc && !driver.place.ordered,
+            .skip_local_hashes = !driver.gc && !driver.icf && !driver.place.ordered,
             .symbolic = driver.linker.symbolic,
             .pack_relative_relocs = driver.linker.pack_relative_relocs,
             .defsyms = driver.command.defsyms,
@@ -3656,11 +3673,16 @@ static int foreign_driver_link(ForeignDriverRun* run)
                                                foreign_link_build_kind(&converted, &foreign, &arena, &names, build_kind, driver.interpreter, options);
         // The conversion's phases, before section GC replaces the link.
         memcpy(convert, converted.phase_nanoseconds, sizeof(convert));
-        if (result.error == FOREIGN_LINK_ERROR_NONE && driver.gc)
+        if (result.error == FOREIGN_LINK_ERROR_NONE && (driver.gc || driver.icf))
         {
             const ForeignGcRoots roots = { .entry = foreign_driver_entry(&driver, &foreign, &converted) };
             ForeignLink compacted = { 0 };
-            result = foreign_gc_link(&compacted, &foreign, &converted, &roots, &arena, &names);
+            const ForeignIcfOptions icf = {
+                .lanes = driver.icf ? lanes : 0,
+                .keep_all = !driver.gc,
+                .print = driver.print_icf,
+            };
+            result = foreign_gc_link_compact(&compacted, &foreign, &converted, &roots, &arena, &names, icf);
             if (result.error == FOREIGN_LINK_ERROR_NONE)
             {
                 converted = compacted;
@@ -3975,6 +3997,7 @@ static void foreign_driver_flow(void* argument)
                 {
                     case FOREIGN_FLOW_RESOLVE: foreign_lane_main(operation); break;
                     case FOREIGN_FLOW_CONVERT: foreign_link_lane(operation); break;
+                    case FOREIGN_FLOW_ICF: foreign_icf_lane(operation); break;
                     case FOREIGN_FLOW_LITERALS: foreign_literals_lane(operation); break;
                     case FOREIGN_FLOW_WRITE: foreign_driver_write_lane(operation); break;
                     case FOREIGN_FLOW_END: break;

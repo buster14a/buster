@@ -9,8 +9,9 @@
 // Zero recursion, single return per function, zero goto, zero extra glibc calls.
 #pragma once
 
-#include <immintrin.h>
+#include <buster/compiler/host_isa.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #ifndef MAP_ANONYMOUS
 #include <sys/mman.h>
@@ -75,6 +76,52 @@ static inline void wf_opt_metric_max_u64(uint64_t* dst, uint64_t val)
 #define BUSTER_WF_OPT_SSA_HOT __attribute__((noinline))
 #define BUSTER_WF_OPT_SSA_OS __attribute__((noinline))
 #define BUSTER_WF_OPT_SSA_COLD_OZ BUSTER_WF_COLD
+#endif
+
+// Set to 1 for wf_gates' sanitized buster-wf-opt: each of the module's tables starts with one element, so that it moves again and again
+// in any unit, and not only in the largest (#6396).
+#ifndef BUSTER_WF_OPT_SMALL_TABLES
+#define BUSTER_WF_OPT_SMALL_TABLES 0
+#endif
+
+// In that build a table can be refused more room, as if the arena had none: BUSTER_WF_OPT_FAIL_GROWTH=once has unit K refused its K-th
+// growth, and =on that and all behind it. A line for each says which table it was, whose size CAP is.
+#if BUSTER_WF_OPT_SMALL_TABLES
+static uint32_t wf_opt_growth_unit;
+static uint32_t wf_opt_growth_count;
+static bool wf_opt_growth_fails(const WfOptModule* mod, const uint32_t* cap)
+{
+    const char* const how = getenv("BUSTER_WF_OPT_FAIL_GROWTH");
+    wf_opt_growth_count += 1u;
+    const bool fails = how != NULL && (wf_opt_growth_count == wf_opt_growth_unit || (wf_opt_growth_count > wf_opt_growth_unit && strcmp(how, "on") == 0));
+    if (fails)
+    {
+        fprintf(stderr, "refused growth %u of unit %u: %s\n", wf_opt_growth_count, wf_opt_growth_unit,
+                cap == &mod->sym_cap     ? "symbols"
+                : cap == &mod->str_cap   ? "names"
+                : cap == &mod->data_cap  ? "data"
+                : cap == &mod->reloc_cap ? "relocations"
+                : cap == &mod->param_cap ? "parameters"
+                                         : "places");
+    }
+    return fails;
+}
+#else
+static inline bool wf_opt_growth_fails(const WfOptModule* mod, const uint32_t* cap)
+{
+    (void)mod;
+    (void)cap;
+    return false;
+}
+#endif
+
+// Under ASan nothing may touch a table that has moved, until its arena is used anew.
+#if defined(BUSTER_WF_HAS_ASAN) && BUSTER_WF_HAS_ASAN
+#define BUSTER_WF_OPT_POISON(at, bytes) __asan_poison_memory_region((at), (bytes))
+#define BUSTER_WF_OPT_UNPOISON(at, bytes) __asan_unpoison_memory_region((at), (bytes))
+#else
+#define BUSTER_WF_OPT_POISON(at, bytes) ((void)(at), (void)(bytes))
+#define BUSTER_WF_OPT_UNPOISON(at, bytes) ((void)(at), (void)(bytes))
 #endif
 
 // ---------------------------------------------------------------------------
@@ -154,6 +201,7 @@ static bool wf_opt_ir_arena_init(WfOptIrArena* arena, size_t cap_bytes)
 
 static void wf_opt_ir_arena_reset(WfOptIrArena* arena)
 {
+    BUSTER_WF_OPT_UNPOISON(arena->base, arena->cap);
     arena->used = 0u;
     arena->generation += 1u;
     if (arena->generation == 0u)
@@ -174,6 +222,7 @@ static void wf_opt_ir_arena_destroy(WfOptIrArena* arena)
 {
     if (arena->owned && arena->raw_base != NULL && arena->raw_cap != 0u)
     {
+        BUSTER_WF_OPT_UNPOISON(arena->raw_base, arena->raw_cap);
         (void)munmap(arena->raw_base, arena->raw_cap);
     }
     memset(arena, 0, sizeof(*arena));
@@ -291,8 +340,16 @@ static const uint8_t wf_ir_vec_shapes[WF_VEC_COUNT] = {
 #undef BUSTER_WF_VEC
 };
 
+// The bytes of a lane, of the result's for one that changes them.
 static const uint8_t wf_ir_vec_lanes[WF_VEC_COUNT] = {
-#define BUSTER_WF_VEC(name, text, shape, lane, sse, wide) [WF_VEC_##name] = lane,
+#define BUSTER_WF_VEC(name, text, shape, lane, sse, wide) [WF_VEC_##name] = (lane) & 15u,
+    BUSTER_WF_VEC_LIST(BUSTER_WF_VEC)
+#undef BUSTER_WF_VEC
+};
+
+// Those of an operand's lane for operations of the shape CONVERT, else 0.
+static const uint8_t wf_ir_vec_from_lanes[WF_VEC_COUNT] = {
+#define BUSTER_WF_VEC(name, text, shape, lane, sse, wide) [WF_VEC_##name] = (lane) >> 4,
     BUSTER_WF_VEC_LIST(BUSTER_WF_VEC)
 #undef BUSTER_WF_VEC
 };
@@ -306,10 +363,17 @@ static const uint32_t wf_ir_vec_sse[WF_VEC_COUNT] = {
 // Whether operation WHAT has one operand, so that it is vec.un's.
 static inline bool wf_ir_vec_is_unary(uint32_t what)
 {
-    const uint32_t unary = (1u << WF_VEC_SHAPE_FROM) | (1u << WF_VEC_SHAPE_TO) | (1u << WF_VEC_SHAPE_SHUFFLE) | (1u << WF_VEC_SHAPE_MASK) |
-                           (1u << WF_VEC_SHAPE_SHIFT_BY) | (1u << WF_VEC_SHAPE_SPLAT) | (1u << WF_VEC_SHAPE_HALF) | (1u << WF_VEC_SHAPE_KLANES) |
-                           (1u << WF_VEC_SHAPE_KNOT) | (1u << WF_VEC_SHAPE_KSHIFT) | (1u << WF_VEC_SHAPE_KFROM) | (1u << WF_VEC_SHAPE_KTO) | (1u << WF_VEC_SHAPE_KSIZE);
+    const uint64_t one = 1u;
+    const uint64_t unary = (one << WF_VEC_SHAPE_FROM) | (one << WF_VEC_SHAPE_TO) | (one << WF_VEC_SHAPE_SHUFFLE) | (one << WF_VEC_SHAPE_MASK) |
+                           (one << WF_VEC_SHAPE_SHIFT_BY) | (one << WF_VEC_SHAPE_SPLAT) | (one << WF_VEC_SHAPE_HALF) | (one << WF_VEC_SHAPE_CONVERT) | (one << WF_VEC_SHAPE_KLANES) |
+                           (one << WF_VEC_SHAPE_KNOT) | (one << WF_VEC_SHAPE_KSHIFT) | (one << WF_VEC_SHAPE_KFROM) | (one << WF_VEC_SHAPE_KTO) | (one << WF_VEC_SHAPE_KSIZE);
     return what < WF_VEC_COUNT && ((unary >> wf_ir_vec_shapes[what]) & 1u) != 0u;
+}
+
+// Whether operation WHAT has three vectors and writes over one of them: a fused one or a permute of two tables.
+static inline bool wf_ir_vec_overwrites(uint32_t what)
+{
+    return what < WF_VEC_COUNT && (wf_ir_vec_shapes[what] == WF_VEC_SHAPE_FUSED || wf_ir_vec_shapes[what] == WF_VEC_SHAPE_PERM2);
 }
 
 // The opcode that has operation WHAT, or WF_IR_OP_INVALID for a number that is none.
@@ -319,6 +383,7 @@ static inline uint8_t wf_ir_vec_op(uint32_t what)
     return what >= WF_VEC_COUNT                ? (uint8_t)WF_IR_OP_INVALID
            : shape == WF_VEC_SHAPE_CMP         ? (uint8_t)WF_IR_OP_VEC_CMP
            : shape == WF_VEC_SHAPE_BLEND       ? (uint8_t)WF_IR_OP_VEC_TER
+           : wf_ir_vec_overwrites(what)        ? (uint8_t)WF_IR_OP_VEC_TER
            : shape == WF_VEC_SHAPE_LOAD        ? (uint8_t)WF_IR_OP_VEC_LOAD
            : shape == WF_VEC_SHAPE_STORE       ? (uint8_t)WF_IR_OP_VEC_STORE
            : shape == WF_VEC_SHAPE_GATHER      ? (uint8_t)WF_IR_OP_VEC_GATHER
@@ -345,23 +410,42 @@ static inline uint32_t wf_ir_vec_index_lane(uint32_t what)
     return what == WF_VEC_GATHERQD || what == WF_VEC_GATHERQQ || what == WF_VEC_SCATTERQD || what == WF_VEC_SCATTERQQ ? 8u : 4u;
 }
 
-// How many lanes gather or scatter WHAT has if its index has INDEX bytes and what it loads or stores DATA bytes, or 0 if they don't go
-// together. The vector with the larger elements is full. The other one has as many elements in its lower part, or for two lanes of 4 bytes in
-// the lower half of its 16.
-static inline uint32_t wf_ir_vec_gather_lanes(uint32_t what, uint32_t index, uint32_t data)
+// How many lanes an operation has whose one vector has FIRST bytes in lanes of FIRST_LANE and its other one SECOND in lanes of SECOND_LANE, or 0 if
+// the two don't go together. The vector with the larger lanes is full. The other one has as many in its lower part: in the smallest vector that
+// holds them, and none has less than 16 bytes.
+static inline uint32_t wf_ir_vec_two_sizes(uint32_t first_lane, uint32_t first, uint32_t second_lane, uint32_t second)
 {
-    const uint32_t index_lane = wf_ir_vec_index_lane(what);
-    const uint32_t data_lane = wf_ir_vec_lanes[what];
-    const bool by_index = index_lane >= data_lane;
-    const uint32_t lanes = by_index ? index / index_lane : data / data_lane;
-    const uint32_t least = lanes * (by_index ? data_lane : index_lane);
-    return (by_index ? data : index) == (least < 16u ? 16u : least) ? lanes : 0u;
+    const bool by_first = first_lane >= second_lane;
+    const uint32_t lanes = by_first ? first / first_lane : second / second_lane;
+    const uint32_t least = lanes * (by_first ? second_lane : first_lane);
+    return (by_first ? second : first) == (least < 16u ? 16u : least) ? lanes : 0u;
 }
 
-// Whether operation WHAT on WIDTH bytes writes over its first operand: vec.bin's baseline instructions do.
+// The same for gather or scatter WHAT, if its index has INDEX bytes and what it loads or stores DATA bytes.
+static inline uint32_t wf_ir_vec_gather_lanes(uint32_t what, uint32_t index, uint32_t data)
+{
+    return wf_ir_vec_two_sizes(wf_ir_vec_index_lane(what), index, wf_ir_vec_lanes[what], data);
+}
+
+// Whether operation WHAT on WIDTH bytes writes over an operand, which a machine operation has first: vec.bin's baseline instructions do, over their
+// first one, and at any width those with three vectors, over the one that K-Match chose.
 static inline bool wf_ir_vec_ties(uint32_t what, uint32_t width)
 {
-    return what < WF_VEC_COUNT && width == 16u && wf_ir_vec_sse[what] != 0u && !wf_ir_vec_is_unary(what);
+    return wf_ir_vec_overwrites(what) || (what < WF_VEC_COUNT && width == 16u && wf_ir_vec_sse[what] != 0u && !wf_ir_vec_is_unary(what));
+}
+
+// Where a machine operation that writes over operand FIRST of the three has operand K: that one comes first and the others keep their order.
+static inline uint32_t wf_ir_vec_place(uint32_t first, uint32_t k)
+{
+    return k == first ? 0u : k < first ? k + 1u : k;
+}
+
+// Whether a machine operation for WHAT says in cc_scale how many bytes its first operand has: where the result may have another size, and for the
+// opcodes with three operands.
+static inline bool wf_ir_vec_says_size(uint32_t what)
+{
+    const uint8_t shape = what < WF_VEC_COUNT ? wf_ir_vec_shapes[what] : 0u;
+    return wf_ir_vec_is_unary(what) || shape == WF_VEC_SHAPE_JOIN || wf_ir_vec_overwrites(what) || shape >= WF_VEC_SHAPE_CMP;
 }
 
 // The largest immediate of operation WHAT: 0 for an instruction that has none.
@@ -381,6 +465,9 @@ static inline uint32_t wf_ir_vec_last_imm(uint32_t what)
         case WF_VEC_CMPF64: last = 31u; break;
         case WF_VEC_SHA1RNDS4: last = 3u; break;
         case WF_VEC_HALF: last = 1u; break;
+        case WF_VEC_QUARTER: last = 3u; break;
+        case WF_VEC_ROUNDF32:
+        case WF_VEC_ROUNDF64: last = 11u; break;
         default: break;
     }
     return last;
@@ -695,21 +782,28 @@ static bool wf_opt_mod_setup_pools(WfOptModule* mod)
     return ok;
 }
 
-static bool wf_opt_mod_init_ex_opts(WfOptModule* mod, size_t arena_bytes, uint32_t sym_cap, uint32_t func_cap,
-                                    uint32_t param_cap, uint32_t str_cap, uint32_t data_cap, uint32_t reloc_cap,
-                                    bool use_huge)
+// The sizes that the tables start with. One that is full gets more (wf_opt_mod_grow_cold), but for the functions, whose number is known.
+static void wf_opt_mod_set_caps(WfOptModule* mod, uint32_t sym_cap, uint32_t func_cap, uint32_t param_cap, uint32_t str_cap, uint32_t data_cap,
+                                uint32_t reloc_cap)
+{
+    const bool small = BUSTER_WF_OPT_SMALL_TABLES != 0;
+    mod->sym_cap = small ? 1u : sym_cap < 64u ? 64u : sym_cap;
+    mod->param_cap = small ? 1u : param_cap < 256u ? 256u : param_cap;
+    mod->str_cap = small ? 1u : str_cap < 4096u ? 4096u : str_cap;
+    mod->data_cap = small ? 1u : data_cap < 4096u ? 4096u : data_cap;
+    mod->reloc_cap = small ? 1u : reloc_cap < 64u ? 64u : reloc_cap;
+    mod->func_cap = func_cap < 64u ? 64u : func_cap;
+}
+
+static bool wf_opt_mod_init_ex(WfOptModule* mod, size_t arena_bytes, uint32_t sym_cap, uint32_t func_cap,
+                               uint32_t param_cap, uint32_t str_cap, uint32_t data_cap, uint32_t reloc_cap)
 {
     bool ok = false;
     memset(mod, 0, sizeof(*mod));
-    if (wf_opt_ir_arena_init_ex(&mod->arena, arena_bytes, use_huge))
+    if (wf_opt_ir_arena_init_ex(&mod->arena, arena_bytes, true))
     {
         mod->arena_orig_cap = mod->arena.cap;
-        mod->sym_cap = sym_cap < 64u ? 64u : sym_cap;
-        mod->param_cap = param_cap < 256u ? 256u : param_cap;
-        mod->str_cap = str_cap < 4096u ? 4096u : str_cap;
-        mod->data_cap = data_cap < 4096u ? 4096u : data_cap;
-        mod->reloc_cap = reloc_cap < 64u ? 64u : reloc_cap;
-        mod->func_cap = func_cap < 64u ? 64u : func_cap;
+        wf_opt_mod_set_caps(mod, sym_cap, func_cap, param_cap, str_cap, data_cap, reloc_cap);
         if (wf_opt_mod_setup_pools(mod))
         {
             ok = true;
@@ -720,12 +814,6 @@ static bool wf_opt_mod_init_ex_opts(WfOptModule* mod, size_t arena_bytes, uint32
         }
     }
     return ok;
-}
-
-static bool wf_opt_mod_init_ex(WfOptModule* mod, size_t arena_bytes, uint32_t sym_cap, uint32_t func_cap,
-                               uint32_t param_cap, uint32_t str_cap, uint32_t data_cap, uint32_t reloc_cap)
-{
-    return wf_opt_mod_init_ex_opts(mod, arena_bytes, sym_cap, func_cap, param_cap, str_cap, data_cap, reloc_cap, true);
 }
 
 static bool wf_opt_mod_init(WfOptModule* mod, size_t arena_bytes)
@@ -788,10 +876,72 @@ static uint32_t wf_opt_mod_find_sym(const WfOptModule* mod, const char* name, ui
     return found;
 }
 
+// Room for a table that has CAP elements of SIZE bytes and needs NEED: for at least twice as many, and *CAP says how many. It lies at the top of
+// what the arena has free, since the rows of the function that is being lowered end at the bottom and go again. NULL without the room, and nothing
+// has changed. Tables that belong together are one, with SIZE for all of them, so that none grows without the others.
+BUSTER_WF_COLD
+static uint8_t* wf_opt_mod_carve_cold(WfOptModule* mod, uint32_t* cap, uint64_t need, size_t size)
+{
+    WfOptIrArena* const arena = &mod->arena;
+    uint8_t* result = NULL;
+    const size_t room = arena->base != NULL && arena->cap > arena->used ? arena->cap - arena->used : 0u;
+    const uint64_t twice = (uint64_t)*cap * 2u;
+    const uint64_t want = need > twice ? need : twice;
+    if (want < (UINT64_C(1) << 31) && want * size + 128u <= room && !wf_opt_growth_fails(mod, cap))
+    {
+        const size_t off = (arena->cap - (size_t)want * size) & ~(size_t)63u;
+        result = arena->base + off;
+        arena->cap = off;
+        wf_opt_ir_arena_note_top(arena, off);
+        *cap = (uint32_t)want;
+    }
+    return result;
+}
+
+// TABLE, of which USED elements of SIZE bytes are taken, moves to a larger one with room for NEED. The old one stays where it is, so a table that
+// is never full, as in nearly every unit, costs nothing. Without the room the result is TABLE, and *CAP is as it was.
+BUSTER_WF_COLD
+static void* wf_opt_mod_grow_cold(WfOptModule* mod, void* table, uint32_t* cap, uint32_t used, uint64_t need, size_t size)
+{
+    const size_t before = (size_t)*cap * size;
+    uint8_t* const room = wf_opt_mod_carve_cold(mod, cap, need, size);
+    if (room != NULL)
+    {
+        memcpy(room, table, (size_t)used * size);
+        BUSTER_WF_OPT_POISON(table, before);
+    }
+    return room != NULL ? room : table;
+}
+
+// Room for COUNT more parameters, in both of their tables. False without it.
+BUSTER_WF_COLD
+static bool wf_opt_mod_grow_params_cold(WfOptModule* mod, uint32_t count)
+{
+    const uint32_t before = mod->param_cap;
+    uint8_t* const room = wf_opt_mod_carve_cold(mod, &mod->param_cap, (uint64_t)mod->param_used + count, sizeof(uint32_t) + sizeof(uint8_t));
+    if (room != NULL)
+    {
+        uint32_t* const sizes = (uint32_t*)(void*)room;
+        uint8_t* const types = room + (size_t)mod->param_cap * sizeof(uint32_t);
+        memcpy(sizes, mod->param_agg_sizes, (size_t)mod->param_used * sizeof(uint32_t));
+        memcpy(types, mod->param_tys, mod->param_used);
+        BUSTER_WF_OPT_POISON(mod->param_agg_sizes, (size_t)before * sizeof(uint32_t));
+        BUSTER_WF_OPT_POISON(mod->param_tys, before);
+        mod->param_agg_sizes = sizes;
+        mod->param_tys = types;
+    }
+    return room != NULL;
+}
+
 static uint32_t wf_opt_mod_intern_str(WfOptModule* mod, const char* s, uint32_t len)
 {
     uint32_t off = UINT32_MAX;
-    if (mod->str_used + len + 1u <= mod->str_cap)
+    const uint64_t need = (uint64_t)mod->str_used + len + 1u;
+    if (BUSTER_UNLIKELY(need > mod->str_cap))
+    {
+        mod->str_pool = (char*)wf_opt_mod_grow_cold(mod, mod->str_pool, &mod->str_cap, mod->str_used, need, 1u);
+    }
+    if (need <= mod->str_cap)
     {
         off = mod->str_used;
         if (len != 0u)
@@ -807,6 +957,10 @@ static uint32_t wf_opt_mod_intern_str(WfOptModule* mod, const char* s, uint32_t 
 static uint32_t wf_opt_mod_add_sym_unique(WfOptModule* mod, const char* name, uint32_t len, uint8_t kind, uint8_t ret_ty)
 {
     uint32_t sym_id = BUSTER_WF_IR_SYM_NONE;
+    if (BUSTER_UNLIKELY(mod->sym_count >= mod->sym_cap))
+    {
+        mod->syms = (WfOptSymbol*)wf_opt_mod_grow_cold(mod, mod->syms, &mod->sym_cap, mod->sym_count, (uint64_t)mod->sym_count + 1u, sizeof(WfOptSymbol));
+    }
     if (mod->sym_count < mod->sym_cap)
     {
         const uint32_t noff = wf_opt_mod_intern_str(mod, name, len);
@@ -844,6 +998,24 @@ static uint32_t wf_opt_mod_add_sym(WfOptModule* mod, const char* name, uint8_t k
     return sym_id;
 }
 
+// Copies COUNT bytes into the data pool. Their offset, or UINT32_MAX without room.
+static uint32_t wf_opt_mod_add_data(WfOptModule* mod, const uint8_t* bytes, uint32_t count)
+{
+    uint32_t off = UINT32_MAX;
+    const uint64_t need = (uint64_t)mod->data_used + count;
+    if (BUSTER_UNLIKELY(need > mod->data_cap))
+    {
+        mod->data_pool = (uint8_t*)wf_opt_mod_grow_cold(mod, mod->data_pool, &mod->data_cap, mod->data_used, need, 1u);
+    }
+    if (need <= mod->data_cap)
+    {
+        off = mod->data_used;
+        memcpy(mod->data_pool + off, bytes, count);
+        mod->data_used += count;
+    }
+    return off;
+}
+
 static uint32_t wf_opt_mod_add_global_unique(WfOptModule* mod, const char* name, uint32_t name_len, uint8_t kind,
                                              uint32_t align, const uint8_t* init_bytes, uint32_t size_bytes)
 {
@@ -855,16 +1027,8 @@ static uint32_t wf_opt_mod_add_global_unique(WfOptModule* mod, const char* name,
         s->data_size = size_bytes;
         if (init_bytes != NULL && size_bytes != 0u)
         {
-            if (mod->data_used + size_bytes <= mod->data_cap)
-            {
-                s->data_off = mod->data_used;
-                memcpy(mod->data_pool + s->data_off, init_bytes, size_bytes);
-                mod->data_used += size_bytes;
-            }
-            else
-            {
-                sym_id = BUSTER_WF_IR_SYM_NONE;
-            }
+            s->data_off = wf_opt_mod_add_data(mod, init_bytes, size_bytes);
+            sym_id = s->data_off != UINT32_MAX ? sym_id : BUSTER_WF_IR_SYM_NONE;
         }
     }
     return sym_id;
@@ -882,16 +1046,8 @@ static uint32_t wf_opt_mod_add_global(WfOptModule* mod, const char* name, uint8_
         s->data_size = size_bytes;
         if (init_bytes != NULL && size_bytes != 0u)
         {
-            if (mod->data_used + size_bytes <= mod->data_cap)
-            {
-                s->data_off = mod->data_used;
-                memcpy(mod->data_pool + s->data_off, init_bytes, size_bytes);
-                mod->data_used += size_bytes;
-            }
-            else
-            {
-                sym_id = BUSTER_WF_IR_SYM_NONE;
-            }
+            s->data_off = wf_opt_mod_add_data(mod, init_bytes, size_bytes);
+            sym_id = s->data_off != UINT32_MAX ? sym_id : BUSTER_WF_IR_SYM_NONE;
         }
         else
         {
@@ -901,11 +1057,22 @@ static uint32_t wf_opt_mod_add_global(WfOptModule* mod, const char* name, uint8_
     return sym_id;
 }
 
+// Room for COUNT more relocations. False without it.
+static bool wf_opt_mod_fit_relocs(WfOptModule* mod, uint32_t count)
+{
+    const uint64_t need = (uint64_t)mod->reloc_count + count;
+    if (BUSTER_UNLIKELY(need > mod->reloc_cap))
+    {
+        mod->relocs = (WfOptGlobalReloc*)wf_opt_mod_grow_cold(mod, mod->relocs, &mod->reloc_cap, mod->reloc_count, need, sizeof(WfOptGlobalReloc));
+    }
+    return need <= mod->reloc_cap;
+}
+
 static bool wf_opt_mod_add_global_reloc(WfOptModule* mod, uint32_t global_sym, uint32_t byte_off,
                                         uint32_t target_sym, int64_t addend)
 {
     bool ok = false;
-    if (global_sym < mod->sym_count && mod->reloc_count < mod->reloc_cap)
+    if (global_sym < mod->sym_count && wf_opt_mod_fit_relocs(mod, 1u))
     {
         WfOptSymbol* const g = &mod->syms[global_sym];
         if (g->reloc_count == 0u)
@@ -1146,7 +1313,49 @@ struct WfOptCfgAnalysis
     bool has_addr_taken_bb;
 };
 
-// Strictly iterative Tarjan SCC over ALL blocks (zero recursion, O(V + E)).
+// How many blocks of a strongly connected component something leads to from outside. NODES has its N blocks, counted from block LO on,
+// where COUNT blocks have their component in SCC_ID. DEAD, if not NULL, says of which components nothing leads there.
+static BUSTER_WF_OPT_SSA_COLD_OZ uint32_t wf_opt_scc_entries(const WfOptFunc* fn, uint32_t lo, uint32_t count, const uint32_t* scc_id, const uint8_t* dead, const uint32_t* nodes, uint32_t n)
+{
+    const uint32_t cid = scc_id[nodes[0]];
+    uint32_t entries = 0u;
+    for (uint32_t k = 0u; k < n; k += 1u)
+    {
+        const WfOptBlock* const block = &fn->blocks[lo + nodes[k]];
+        bool entered = lo + nodes[k] == 0u;
+        for (uint32_t p = 0u; p < block->pred_count && !entered; p += 1u)
+        {
+            const uint32_t pred = fn->preds[block->pred_off + p];
+            const uint32_t from = pred - lo;
+            entered = pred < fn->block_count && (from >= count || (scc_id[from] != cid && (dead == NULL || dead[scc_id[from]] == 0u)));
+        }
+        entries += entered ? 1u : 0u;
+    }
+    return entries;
+}
+
+// Whether such a component, which blocks from outside lead to in more than one place, does so in earnest: a loop in code that can't
+// run leads nowhere, though its blocks are each other's predecessors and those of the loop around it (#6319). SCC_NODES has the COUNT
+// blocks by component, each behind those that it leads to, so from the last one on the predecessors come first.
+static BUSTER_WF_OPT_SSA_COLD_OZ bool wf_opt_scc_is_irreducible(WfOptIrArena* scratch, const WfOptFunc* fn, uint32_t lo, uint32_t count, const uint32_t* scc_id, const uint32_t* scc_nodes, const uint32_t* nodes,
+                                                                uint32_t n)
+{
+    const size_t used = scratch->used;
+    uint8_t* const dead = (uint8_t*)wf_opt_ir_arena_alloc(scratch, count, 64u);
+    if (dead != NULL)
+    {
+        memset(dead, 1, count);
+        for (uint32_t i = count; i-- > 0u;)
+        {
+            const uint32_t cid = scc_id[scc_nodes[i]];
+            dead[cid] = dead[cid] != 0u && wf_opt_scc_entries(fn, lo, count, scc_id, dead, &scc_nodes[i], 1u) == 0u ? 1u : 0u;
+        }
+    }
+    const bool result = wf_opt_scc_entries(fn, lo, count, scc_id, dead, nodes, n) >= 2u;
+    scratch->used = used;
+    return result;
+}
+
 static BUSTER_WF_OPT_SSA_COLD_OZ bool wf_opt_analyze_cfg_into_ex(WfOptIrArena* scratch, const WfOptFunc* fn, WfOptCfgAnalysis* out,
                                                                  uint8_t* out_bb_in_cycle, uint8_t* out_bb_irreducible, bool scan_insts)
 {
@@ -1292,28 +1501,7 @@ static BUSTER_WF_OPT_SSA_COLD_OZ bool wf_opt_analyze_cfg_into_ex(WfOptIrArena* s
                     {
                         continue;
                     }
-                    const uint32_t cid = scc_id[scc_nodes[start]];
-                    uint32_t entry_count = 0u;
-                    for (uint32_t k = 0u; k < cnt; k += 1u)
-                    {
-                        const uint32_t b = scc_nodes[start + k];
-                        bool is_entry = (b == 0u);
-                        const uint32_t po = fn->blocks[b].pred_off;
-                        const uint32_t pc = fn->blocks[b].pred_count;
-                        for (uint32_t p = 0u; !is_entry && p < pc; p += 1u)
-                        {
-                            const uint32_t pred = fn->preds[po + p];
-                            if (pred < nb && scc_id[pred] != cid)
-                            {
-                                is_entry = true;
-                            }
-                        }
-                        if (is_entry)
-                        {
-                            entry_count += 1u;
-                        }
-                    }
-                    if (entry_count >= 2u)
+                    if (wf_opt_scc_entries(fn, 0u, nb, scc_id, NULL, &scc_nodes[start], cnt) >= 2u && wf_opt_scc_is_irreducible(scratch, fn, 0u, nb, scc_id, scc_nodes, &scc_nodes[start], cnt))
                     {
                         out->irreducible_scc_count += 1u;
                         if (out_bb_irreducible != NULL)
@@ -1721,7 +1909,6 @@ static BUSTER_WF_COLD bool wf_opt_analyze_cfg_scc_interval(
 {
     bool ok = false;
     const size_t saved_used = scratch->used;
-    const uint32_t nb = fn->block_count;
     const uint32_t rnb = hi_bb - lo_bb + 1u;
     uint32_t* const disc = (uint32_t*)wf_opt_ir_arena_alloc(scratch, (size_t)rnb * sizeof(uint32_t) + 64u, 64u);
     uint32_t* const low = (uint32_t*)wf_opt_ir_arena_alloc(scratch, (size_t)rnb * sizeof(uint32_t), 64u);
@@ -1838,7 +2025,6 @@ static BUSTER_WF_COLD bool wf_opt_analyze_cfg_scc_interval(
             }
         }
 
-        const uint32_t* const preds = fn->preds;
         for (uint32_t c = 0u; c < cyc_rec_count; c += 1u)
         {
             const uint32_t start = cyc_off[c];
@@ -1847,29 +2033,7 @@ static BUSTER_WF_COLD bool wf_opt_analyze_cfg_scc_interval(
             {
                 continue;
             }
-            const uint32_t cid = scc_id[scc_nodes[start]];
-            uint32_t entry_count = 0u;
-            for (uint32_t k = 0u; k < cnt; k += 1u)
-            {
-                const uint32_t b = lo_bb + scc_nodes[start + k];
-                bool is_entry = (b == 0u);
-                const uint32_t po = blocks[b].pred_off;
-                const uint32_t pc = blocks[b].pred_count;
-                for (uint32_t p = 0u; !is_entry && p < pc; p += 1u)
-                {
-                    const uint32_t pred = preds[po + p];
-                    const uint32_t pi = pred - lo_bb;
-                    if (pred < nb && (pi >= rnb || scc_id[pi] != cid))
-                    {
-                        is_entry = true;
-                    }
-                }
-                if (is_entry)
-                {
-                    entry_count += 1u;
-                }
-            }
-            if (BUSTER_UNLIKELY(entry_count >= 2u))
+            if (wf_opt_scc_entries(fn, lo_bb, rnb, scc_id, NULL, &scc_nodes[start], cnt) >= 2u && wf_opt_scc_is_irreducible(scratch, fn, lo_bb, rnb, scc_id, scc_nodes, &scc_nodes[start], cnt))
             {
                 irred_cnt += 1u;
                 for (uint32_t k = 0u; k < cnt; k += 1u)
@@ -6029,7 +6193,7 @@ static BUSTER_WF_OPT_SSA_HOT bool wf_opt_ssa_finalize(WfOptSsaBuilder* b, WfOptM
     const uint32_t nd = b->draft_count;
     const size_t scratch_mark = b->scratch.used;
     if (nb != 0u && mod->func_count < mod->func_cap && sym_id < mod->sym_count &&
-        mod->param_used + param_count <= mod->param_cap)
+        (BUSTER_LIKELY(mod->param_used + param_count <= mod->param_cap) || wf_opt_mod_grow_params_cold(mod, param_count)))
     {
         const uint32_t fn_idx = mod->func_count;
         WfOptFunc* const fn = &mod->funcs[fn_idx];

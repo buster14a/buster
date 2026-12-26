@@ -3592,6 +3592,7 @@ static bool foreign_test_extended(const char* directory, Arena* arena)
 #include <buster/compiler/foreign_gc_test.c>
 #include <buster/compiler/foreign_gc_link_test.c>
 #include <buster/compiler/foreign_driver_test.c>
+#include <buster/compiler/foreign_icf_test.c>
 #include <buster/compiler/foreign_link_order_test.c>
 #include <buster/compiler/foreign_driver_dedup_test.c>
 #include <buster/compiler/foreign_literals_test.c>
@@ -3807,6 +3808,7 @@ static int run_foreign_tests(int argc, char** argv)
         passed = (!cross_check || foreign_unwind_runtime_test(directory, &arena, cross_check, true, &system)) && passed;
         passed = foreign_gc_test() && passed;
         passed = foreign_gc_link_test(directory, &arena, cross_check) && passed;
+        passed = foreign_icf_test(directory, &arena, cross_check) && passed;
         passed = foreign_driver_test(directory, &arena, cross_check, &system) && passed;
         passed = foreign_link_order_test(directory, &arena, cross_check) && passed;
         passed = foreign_test_versioned_driver(cross_check, directory, &arena) && passed;
