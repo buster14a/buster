@@ -3,17 +3,24 @@
 // A tool's temporary directory that goes with the tool. A tool removes its own when it ends, but not when a signal ends it, a
 // `timeout` or a gate that failed beside it, and /dev/shm is memory: the 9700X's filled with 11 GB in a day (#2029).
 //
-// wf_scratch_watch starts a process that waits for the tool to end and then removes the directory, unless wf_scratch_done has
-// said that the tool did. wf_gates, whose guard waits for its end anyway, uses wf_scratch_remove alone. The includer defines
+// wf_scratch_watch starts a process that waits for the tool to end and then removes the directory; wf_scratch_end removes it at
+// a normal end, and tells that process only once the directory is gone. The directory has to be one that the caller made for
+// itself (mkdtemp). wf_gates, whose guard waits for its end anyway, uses wf_scratch_remove alone. The includer defines
 // _GNU_SOURCE.
+//
+// What "the tool has ended" means: the watcher waits for the caller and for every process that the caller forked and that runs no
+// other program. A program that the caller started doesn't hold it up: the directory goes from under one that still runs, whose
+// next file there fails.
 #pragma once
 
 #include <errno.h>
 #include <fcntl.h>
 #include <ftw.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -28,74 +35,123 @@ static int wf_scratch_remove_entry(const char* path, const struct stat* st, int 
     return 0;
 }
 
-// Removes DIRECTORY and all in it, again for up to ten seconds while a process that is still ending writes there.
-static void wf_scratch_remove(const char* directory)
+// Removes DIRECTORY and all in it, and tries for up to ten seconds while a process that is still ending writes there. Whether it
+// is gone.
+static bool wf_scratch_remove(const char* directory)
 {
     const struct timespec pause = { .tv_nsec = 50000000 };
     struct stat st;
-    for (int i = 0; i < 200 && lstat(directory, &st) == 0; i += 1)
+    // Under another name first, so that a program that still runs can't go on filling it.
+    char moved[PATH_MAX + 16];
+    snprintf(moved, sizeof(moved), "%s.removed", directory);
+    const char* const path = rename(directory, moved) == 0 ? moved : directory;
+    bool gone = lstat(path, &st) != 0 && errno == ENOENT;
+    for (int i = 0; i < 200 && !gone; i += 1)
     {
         if (i > 0)
         {
             (void)nanosleep(&pause, NULL);
         }
-        (void)nftw(directory, wf_scratch_remove_entry, 16, FTW_DEPTH | FTW_PHYS);
+        (void)nftw(path, wf_scratch_remove_entry, 16, FTW_DEPTH | FTW_PHYS);
+        gone = lstat(path, &st) != 0 && errno == ENOENT;
+    }
+    return gone;
+}
+
+typedef struct WfScratch WfScratch;
+struct WfScratch
+{
+    int fd;        // to the watcher, or -1 without one
+    pid_t watcher; // no child of the caller, which may wait for any child
+};
+
+// The watcher, which says that it is there with its number, and removes DIRECTORY at the end of SOCKET unless a message comes.
+static void wf_scratch_watcher(const char* directory, int socket)
+{
+    (void)signal(SIGINT, SIG_IGN);
+    (void)signal(SIGTERM, SIG_IGN);
+    (void)signal(SIGHUP, SIG_IGN);
+    // Whoever reads the caller's output, or waits for a lock that it holds, doesn't wait for this process.
+    const pid_t self = getpid();
+    if (dup2(socket, 0) == 0 && close_range(1u, ~0u, 0) == 0 && send(0, &self, sizeof(self), MSG_NOSIGNAL) == (ssize_t)sizeof(self))
+    {
+        char byte;
+        ssize_t n;
+        do
+        {
+            n = recv(0, &byte, sizeof(byte), 0);
+        } while (n < 0 && errno == EINTR);
+        if (n <= 0)
+        {
+            (void)wf_scratch_remove(directory);
+        }
     }
 }
 
-// Has DIRECTORY removed once this process and the workers that it forks have ended. Returns what wf_scratch_done takes, or -1 if
-// it can't, and then only the caller removes the directory. The watcher is no child of the caller, which may wait for any child.
-__attribute__((unused)) static int wf_scratch_watch(const char* directory)
+// Has DIRECTORY removed once this process has ended (see above). Without a watcher, which it says on stderr, only wf_scratch_end
+// removes it. LOST is the self-test's: the watcher isn't started, as when its fork fails.
+__attribute__((unused)) static WfScratch wf_scratch_watch(const char* directory, bool lost)
 {
+    WfScratch result = { .fd = -1, .watcher = -1 };
     int ends[2] = { -1, -1 };
-    if (pipe2(ends, O_CLOEXEC) == 0)
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, ends) == 0)
     {
         const pid_t pid = fork();
         if (pid == 0)
         {
-            // Out of the caller's session, so that what ends its process group doesn't end this.
+            // Out of the caller's session, so that what ends its process group doesn't end the watcher.
             (void)setsid();
-            if (fork() == 0)
+            if (!lost && fork() == 0)
             {
-                (void)signal(SIGINT, SIG_IGN);
-                (void)signal(SIGTERM, SIG_IGN);
-                (void)signal(SIGHUP, SIG_IGN);
-                // Whoever reads the caller's output, or waits for a lock that it holds, doesn't wait for this process.
-                (void)dup2(ends[0], 0);
-                (void)close_range(1u, ~0u, 0);
-                char byte;
-                ssize_t n;
-                do
-                {
-                    n = read(0, &byte, 1u);
-                } while (n < 0 && errno == EINTR);
-                if (n == 0)
-                {
-                    wf_scratch_remove(directory);
-                }
+                wf_scratch_watcher(directory, ends[0]);
             }
             _exit(0);
         }
+        (void)close(ends[0]);
         while (pid > 0 && waitpid(pid, NULL, 0) < 0 && errno == EINTR)
         {
         }
-        (void)close(ends[0]);
-        if (pid < 0)
+        // Its number, or the end if it isn't there.
+        ssize_t n;
+        do
         {
+            n = recv(ends[1], &result.watcher, sizeof(result.watcher), 0);
+        } while (n < 0 && errno == EINTR);
+        if (n == (ssize_t)sizeof(result.watcher))
+        {
+            result.fd = ends[1];
+        }
+        else
+        {
+            result.watcher = -1;
             (void)close(ends[1]);
-            ends[1] = -1;
         }
     }
-    return ends[1];
+    if (result.fd < 0)
+    {
+        fprintf(stderr, "can't start the process that removes %s if this one is killed\n", directory);
+    }
+    return result;
 }
 
-// The caller has removed the directory itself: its name may be another's from here on.
-__attribute__((unused)) static void wf_scratch_done(int watch)
+// Removes DIRECTORY, at the caller's normal end, and says on stderr if it can't: the watcher then tries again. One that has died
+// meanwhile changes nothing. Whether the directory is gone.
+__attribute__((unused)) static bool wf_scratch_end(WfScratch scratch, const char* directory)
 {
-    if (watch >= 0)
+    const bool gone = wf_scratch_remove(directory);
+    if (!gone)
+    {
+        fprintf(stderr, "can't remove %s\n", directory);
+    }
+    if (scratch.fd >= 0)
     {
         const char byte = 0;
-        (void)!write(watch, &byte, 1u);
-        (void)close(watch);
+        if (gone)
+        {
+            // Its name may be another's from here on.
+            (void)send(scratch.fd, &byte, sizeof(byte), MSG_NOSIGNAL);
+        }
+        (void)close(scratch.fd);
     }
+    return gone;
 }

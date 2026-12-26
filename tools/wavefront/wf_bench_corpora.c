@@ -307,7 +307,7 @@ static int wfb_corpora_main(const char* self, bool check)
     {
         wfb_corpora_die("can't make a directory in /dev/shm");
     }
-    const int watch = right && !check ? wf_scratch_watch(work) : -1;
+    const WfScratch scratch = right && !check ? wf_scratch_watch(work, false) : (WfScratch){ .fd = -1, .watcher = -1 };
     const WfbCorpora run = {
         .self = self,
         .cpu = wfb_text("%d", cpu),
@@ -352,24 +352,9 @@ static int wfb_corpora_main(const char* self, bool check)
             result = wfb_corpora_run(&run, label, corpus->kind->bytes, corpus->directory != NULL ? corpus->directory : made[i], &arguments);
         }
     }
-    // The compiles' objects, one level down.
-    for (size_t i = 0u; i < WF_CORPORA; i += 1u)
+    if (right && !check)
     {
-        DIR* stream = made[i] != NULL ? opendir(made[i]) : NULL;
-        for (struct dirent* entry = stream != NULL ? readdir(stream) : NULL; entry != NULL; entry = readdir(stream))
-        {
-            unlinkat(dirfd(stream), entry->d_name, 0);
-        }
-        if (stream != NULL)
-        {
-            closedir(stream);
-            rmdir(made[i]);
-        }
+        (void)wf_scratch_end(scratch, work);
     }
-    if (right && !check && rmdir(work) != 0)
-    {
-        fprintf(stderr, "wavefront bench: can't remove %s\n", work);
-    }
-    wf_scratch_done(watch);
     return result;
 }

@@ -2011,10 +2011,9 @@ int main(int argc, char** argv)
         }
         else
         {
-            const int watch = wf_scratch_watch(opt.dir);
+            const WfScratch scratch = wf_scratch_watch(opt.dir, false);
             rc = layer ? eq_run_layer(&opt, &units[0]) : (self_test ? eq_self_test(&opt, units, unit_count) : eq_run_units(&opt, units, unit_count)) ? 0 : 1;
-            eq_remove_directory(opt.dir);
-            wf_scratch_done(watch);
+            (void)wf_scratch_end(scratch, opt.dir);
         }
     }
     free(units);

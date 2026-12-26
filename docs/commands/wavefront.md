@@ -326,7 +326,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   `--rad-system-headers`, `--clang`, `--arch NAME`, `--host-flags FLAGS`, `--linker`, `--parent-cc PATH` with `--parent-opt PATH`,
   `--require-qemu`, `--tmp`, `--keep-tmp`. An unknown option or gate name fails (#5466).
 
-  A run's directory is `/dev/shm/wf_gates_PID`, which is memory. It goes when the run ends, also when a signal or a
+  A run's directory is `/dev/shm/wf_gates_PID_XXXXXX`, a new one, which is memory. It goes when the run ends, also when a signal or a
   `timeout` ends it. When a gate fails, the logs and the files made since that gate began stay there, and the
   run's last lines name it. `--keep-tmp` keeps everything; a directory given by `--tmp` is removed only after a pass.
 
