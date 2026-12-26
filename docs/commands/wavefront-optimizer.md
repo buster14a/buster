@@ -77,8 +77,8 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
     front of the terminator, which K-RA turns into moves as it does an edge's. A terminator that reads a home of which its
     block changes the value gets a copy of the old one.
   - **A call counts only where a value is alive** (`wf_b2_soa_ra_exact_hazards`). K-RA gives a value one interval from its
-    first to its last place, and a variable's has stretches in between in which nobody needs it. [A design with measured
-    prototypes](../wavefront-registers.md) says what better rules would save (#5620).
+    first to its last place, and a variable's has stretches in between in which nobody needs it. A call that counts [has a
+    price](../wavefront-registers.md#step-4-calls-have-a-price), with [tests](../wavefront-registers.md#tests) of its own (#6460).
   - **Back to SSA.** `wf_opt_homes_to_ssa` makes phis of homes again, which the loop passes T1 and T3 read.
   - **Binary dumps** (`wf_opt_b1_test --dump-bin`) have the format's version in them. `wf_opt_load_bin` reads version 4, the
     first in which `syscall` has the number that was `call.helper`'s, and refuses any other by its number. A stored structure that
@@ -108,7 +108,7 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
   it](#running-b2s-operations-5833), and the file's header lists the moves that K-RA leaves to the code generator. It
   works out for itself where System V puts every argument, parameter and result, which way a floating comparison must go
   to be right for a NaN, and which registers an operation clobbers. `--faults` (`tools/wavefront/wf_opt_b2_faults.c`)
-  changes one thing at a time in B2's finished output, 46 classes sampled across the module, and fails if the checker
+  changes one thing at a time in B2's finished output, 47 classes sampled across the module, and fails if the checker
   accepts one, unless the change did nothing: the location already held the right value, or a borrowed register's value
   was not read again, by the test's own walk over the unchanged stream. `wf_gates` runs it on `sqlite3.wfir`, `lvm.wfir`
   and `tests/wavefront/opt_b2/faults.c`, the last also under ASan+UBSan. Thirteen more classes need values of 32 or 64
