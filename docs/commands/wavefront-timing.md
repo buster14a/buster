@@ -37,6 +37,10 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   locks give no guarantee of arrival order or a maximum wait. Older controllers bypass admission until they finish,
   so more than four sweeps can still be waiting for machine time during the transition.
 
+  Leave `BUSTER_SWEEP_LOCK` unset on the 9700X. Any nonempty value selects trial mode, even a wrapper around
+  `exclusive.sh`. Trial controllers share admission files only when their sweep directories have the same parent.
+  `BUSTER_SWEEP_PAUSE` overrides both pauses in a trial.
+
   ```sh
   clang -O2 tools/wavefront/wf_bench.c -o build/wf_bench -lm
   build/wf_bench --sweep build build/sweep-6211 /tmp/wf-inputs   # inputs: fetch-pinned wavefront /tmp/wf-inputs
