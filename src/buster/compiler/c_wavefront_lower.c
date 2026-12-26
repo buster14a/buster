@@ -33472,7 +33472,7 @@ static void wf_inl_expand_data_cold(
     memset(dst_d + tc, 0, 16u);
 }
 
-BUSTER_WF_COLD
+BUSTER_WF_WARM
 static uint32_t wf_inl_store_body_packed_cold(
     WfEngine* eng, const WfTile* tile, uint32_t body_start, uint32_t tok_count, uint32_t* out_doff)
 {
@@ -33547,7 +33547,7 @@ static uint32_t wf_inl_store_body_packed_cold(
 static inline uint32_t wf_inl_store_body(WfEngine* eng, const WfTile* tile, uint32_t body_start, uint32_t tok_count, uint32_t* out_doff)
 {
     uint32_t toff;
-    if (BUSTER_UNLIKELY(eng->lazy_static_fns))
+    if (eng->lazy_static_fns)
     {
         toff = wf_inl_store_body_packed_cold(eng, tile, body_start, tok_count, out_doff);
     }

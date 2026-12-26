@@ -1270,7 +1270,15 @@ static bool wf_test_decl_phrase_parity(void)
         "typedef unsigned long long int d6; __extension__ typedef long long d7; typedef d5* const d8; typedef int d9, *d10;\n"
         "extern d5 r1; extern d8 r2; d5 r3(d6); extern d8* const r4; d3* r5(void);\n"
         "static inline int g1(int a) { return a; } static __inline__ __attribute__((unused)) const int* g2(int* a) { return a; }\n"
-        "static __inline__ d6 __attribute__((always_inline, nodebug)) g3(d6 a, d4 b) { return a + b; } static inline int g4(void) { return 1; }\n"
+        "static __inline__ d6 __attribute__((always_inline, nodebug)) g3(d6 a, d4 b) { return a + b; }\n"
+        "static __inline__ d6 __attribute__((always_inline, nodebug)) g3b(d6 a, d4 b) { return a - b; }\n"
+        "static __inline__ ta* __attribute__((always_inline, nodebug, target(\"sse2\"))) g3c(ta* a) { return a; }\n"
+        "static __inline__ ta* __attribute__((always_inline, nodebug, target(\"sse2\"))) g3d(ta* a, int b) { return a; }\n"
+        "static inline int g4(void) { return 1; } static inline int g4b(void) { return 2; } static inline double g4c(void) { return 1.0; }\n"
+        "static inline int g5(int a, int b, int c, int d, int e, int f, int g) { return a + g; }\n"
+        "static inline struct s* g6(struct s* a) { return a; } static inline struct s* g6b(struct s* a) { return a; }\n"
+        "static inline int g7(int); static inline int g8(int a) { return a; }\n"
+        "int f12(int a, int b, int c, int d, int e, int f, int g); typedef d6 d11; typedef d4 d12;\n"
         "int f1_again(int); int f1_again(int a) { return a; } int f1_again(int);\n";
     static const uint32_t targets[] = { 0u, 16u, 37u, 80u };
     static WfTestNames ordinary;
