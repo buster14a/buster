@@ -72,11 +72,8 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
   - **Which variables have none** (`wf_opt_ssa_var_is_value`). One that is written once, in the entry block or by its own
     declaration, is that value in every block. It isn't if a `case` or `goto` label stands in its scope behind the
     declaration, since control can then get there without it.
-  - **Locals with the same spelling** (#5759). Before making a scalar local a stack object, B1 checks the existing
-    ampersand masks from its declaration through the first token at a lower brace depth. An address taken in a sibling
-    block or before this binding cannot refer to this object. Initializers and inner scopes count. When this bounded
-    check cannot rule out a use, the function-wide decision stands. Arrays, aggregates, vectors, parameters, atomic
-    and volatile objects retain their storage rules.
+  - B1 can keep a scalar local in SSA when only a different scope takes the address of a variable with
+    the same name (#5759).
   - **In B2** a home has one register or spill slot. K-Match lets the operation that computes a value write it into the home at
     once, if nothing reads the old value after that and no call follows. The other writes become a batch of `HOME_MOV`s in
     front of the terminator, which K-RA turns into moves as it does an edge's. A terminator that reads a home of which its

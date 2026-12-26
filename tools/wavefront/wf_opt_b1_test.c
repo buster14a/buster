@@ -650,31 +650,6 @@ static bool b1_run_op_families(bool dump_ir)
 {
     static const B1OpFamCase cases[] = {
         {
-            // The first and last x in separate need no stack address. A different
-            // declaration in between does, even when the & is in a nested block.
-            "local_addresses",
-            "__attribute__((noinline)) int bump(int *p) { return (*p += 2); }\n"
-            "int separate(int n) {\n"
-            "    int s = 0;\n"
-            "    { int x = n; s += x; }\n"
-            "    { int x = n; { bump(&((x))); } s += x; }\n"
-            "    { int x = { n }; s += x; }\n"
-            "    return s;\n"
-            "}\n"
-            "int keep(int *p, int n) { *p = n; return n; }\n"
-            "int main(void) {\n"
-            "    int s = separate(5);\n"
-            "    { int x = keep(&x, 7); s += x; }\n"
-            "    { int x = 8; bump(&_Generic(0, int: x)); s += x; }\n"
-            "    { int x = 3; bump(&(&(x))[0]); s += x; }\n"
-            "    { int a[2] = { 7, 9 }; int *p = a; bump(&((p))[1]); s += p[1]; }\n"
-            "    { int v = 3; int *p = &v; int **q = &((p)); bump(*q); s += v; }\n"
-            "    return s != 55;\n"
-            "}\n",
-            0,
-            "",
-        },
-        {
             // Old-style float parameters arrive as promoted doubles (#5882): in registers, address taken, unnamed by the
             // body, beside other types, and past the eighth floating argument.
             "kr_float_params",
@@ -1128,6 +1103,31 @@ static bool b1_run_op_families(bool dump_ir)
             "                        *r[1].p); return 0; }\n",
             0,
             "1234 5 1234 5 ab 1234 cd 7\n",
+        },
+        {
+            // The first and last x in separate need no stack address. A different
+            // declaration in between does, even when the & is in a nested block.
+            "local_addresses",
+            "__attribute__((noinline)) int bump(int *p) { return (*p += 2); }\n"
+            "int separate(int n) {\n"
+            "    int s = 0;\n"
+            "    { int x = n; s += x; }\n"
+            "    { int x = n; { bump(&((x))); } s += x; }\n"
+            "    { int x = { n }; s += x; }\n"
+            "    return s;\n"
+            "}\n"
+            "int keep(int *p, int n) { *p = n; return n; }\n"
+            "int main(void) {\n"
+            "    int s = separate(5);\n"
+            "    { int x = keep(&x, 7); s += x; }\n"
+            "    { int x = 8; bump(&_Generic(0, int: x)); s += x; }\n"
+            "    { int x = 3; bump(&(&(x))[0]); s += x; }\n"
+            "    { int a[2] = { 7, 9 }; int *p = a; bump(&((p))[1]); s += p[1]; }\n"
+            "    { int v = 3; int *p = &v; int **q = &((p)); bump(*q); s += v; }\n"
+            "    return s != 55;\n"
+            "}\n",
+            0,
+            "",
         },
         {
             // Tags, enumerators and typedefs that a block declares end with it.
