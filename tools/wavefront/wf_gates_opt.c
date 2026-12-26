@@ -647,8 +647,9 @@ static bool wf_opt_weak_units(const WfGateCfg* cfg)
     }
     for (uint32_t d = 0u; d < 3u && ok; d += 1u)
     {
-        snprintf(dir[d], sizeof(dir[d]), "%s/opt_weak_units_%u", cfg->tmp_dir, d);
-        ok = mkdir(dir[d], 0755) == 0;
+        // A previous --only self can have left its objects in the same --tmp directory.
+        snprintf(dir[d], sizeof(dir[d]), "%s/opt_weak_units_%u_XXXXXX", cfg->tmp_dir, d);
+        ok = mkdtemp(dir[d]) != NULL;
         for (uint32_t u = 0u; u < 2u; u += 1u)
         {
             snprintf(obj[d][u], sizeof(obj[d][u]), "%s/%s.o", dir[d], unit[u]);
