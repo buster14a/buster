@@ -249,11 +249,16 @@ conditional it opened (`unterminated conditional directive`). Before, such units
   `pp_skip_deep` (deeper levels, mapped on first use, `wf_skip_else_deep_cold`; 2^23 levels is an explicit limit), and
   checks every `#else` and `#elif` it passes, nested groups included, as clang does; a skip that reaches the file's end
   is unterminated. The bits live in the engine, not in a register; the new calls are `preserve_most`.
-- **How the skip finds its directives** ([#5264](https://github.com/buster14a/buster/issues/5264)). It looks for `#`
-  and `%:` alone, 64 bytes at a time. A hit is dropped unless a conditional's name can follow it, and only then does
-  the text before it matter: a `#` at the start of an unspliced line is a directive unless a comment is open there,
-  and none is without a `*` beside a slash since the last accepted directive, nor when the last such `*` closes a
-  comment. `wf_skip_hash_name_cold` settles the rest: the nearest comment delimiter where it can, else
+- **How the skip finds its directives** ([#5264](https://github.com/buster14a/buster/issues/5264)). Each 64-byte
+  block produces a mask of `#` and `%` positions. Adding it to the mask of spaces and tabs one byte ahead sends
+  a carry from each marker to its first nonblank. Even consecutive markers work because the second stops the
+  first carry. `wf_skip_name_candidates` filters these positions by the first two bytes of a possible name.
+  The last lane always passes the filter. If blanks reach it, the caller finishes that run starting there.
+  The nearest marker at or before each surviving bit gives its original position. A `%` has to be
+  followed by a colon after splicing. `wf_skip_prefix` checks the exact pair, including gaps and splices.
+- Only then does the text before it matter. A `#` at the start of an unspliced line is a directive unless a block
+  comment is open there. That requires a `*` beside a slash since the last accepted directive, and the last such
+  `*` cannot be an unambiguous close. `wf_skip_hash_name_cold` uses the nearest delimiter where it can, else
   `wf_skip_lex_to_cold`, an exact lexer of phases 2 and 3 that resumes where it stopped. A `#` found inside a comment
   settles the text up to the comment's end (`WfSkipLex`'s `settled`), and no look back passes a settled place, so a
   skip stays linear however many directives a commented-out stretch holds. So a comment, a form feed or a vertical tab
@@ -271,11 +276,11 @@ conditional it opened (`unterminated conditional directive`). Before, such units
   under `buster-wf-cc`, naming the error with no object; a batch stops at its malformed unit;
   `good.c`'s valid chains, nested skipped groups and guarded, dispatch and balanced headers give clang's symbols alone
   and in a batch that replays its headers, and `good_deep.c`'s 100 levels in a skip and 60 live levels give clang's, as
-  do `good_skip.c`'s 832 skipped groups, with LF and with CR LF line ends: comments that hold directives, `"/*"`,
+  do `good_skip.c`'s 896 skipped groups, with LF and with CR LF line ends. They cover comments that hold directives, `"/*"`,
   `// /*`, `it's /*` and `'"' /*`, directives behind comments, `/*/` and `*/*`, spliced comment delimiters, literals,
-  `//` lines and `#define`s, and a digraph, each behind 0 to 63 bytes of text. `good_long.c`'s 600,000 directives in
-  one comment and 300,000 lines `#/**/define` must compile within 10 s. The suite writes the deep units, `good_skip.c`
-  and `good_long.c` (`gen/`) at run time.
+  `//` lines, `#define`s, a digraph and runs of blanks up to 67 bytes long, each behind 0 to 63 bytes of text.
+  `good_long.c`'s 600,000 directives in one comment and 300,000 lines `#/**/define` must compile within 10 s.
+  The suite writes the deep units, `good_skip.c` and `good_long.c` (`gen/`) at run time.
 
 ## Names in directives (#6340)
 
