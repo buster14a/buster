@@ -1700,6 +1700,7 @@ static void b2x_gen_borrowed_edges(B2xGen* g)
 #include "wf_opt_b2_exec_mask.c"
 #include "wf_opt_b2_exec_mem.c"
 #include "wf_opt_b2_exec_arith.c"
+#include "wf_opt_b2_exec_calls.c"
 
 #define BUSTER_B2X_RANDOM_FUNCS 200u
 #define BUSTER_B2X_RANDOM_VECTORS 60u
@@ -2003,6 +2004,7 @@ static void b2x_generate(B2xGen* g)
     b2x_gen_vectors(g);
     b2x_gen_borrowed_edges(g);
     b2x_gen_loops(g);
+    b2x_gen_over_calls(g);
     const uint32_t first_wide = g->count;
     const size_t wide_text = g->used;
     b2x_gen_wide(g);

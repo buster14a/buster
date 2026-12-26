@@ -292,14 +292,32 @@ a line number is missing or is none; before, each was skipped or read as somethi
 
 - **After `#`:** nothing but blanks and comments to the line's end is the null directive, a digit starts a line marker, and
   anything else (`#@`, `#!`, `#define$X`) is an `invalid preprocessing directive` (`wf_pp_unknown_directive_cold`).
-- **After `#define`, `#undef`, `#ifdef`, `#ifndef`:** `wf_pp_macro_name_cold` refuses `macro name missing` and `macro name must be
-  an identifier`. The fast paths take only a name that starts with a letter or `_`, so every other one reaches it. VT, FF and
-  NUL before the name are blanks, as they are before the directive's name.
-- **`$`, UTF-8 and universal character names** begin identifiers to clang and gcc, so a directive with one is not
-  refused. The engine defines no such macro yet (#5915).
-- **Parameters:** the body parser reads them only when the macro is used, so `wf_pp_params_check` checks every function-like
-  `#define`. One load accepts a plain list by its masks, with the `)` looked for only before the logical line's end; comments, splices, `...`, `$`, long lists and errors go to
-  `wf_pp_params_check_cold`. It doesn't look for a name used twice.
+- **After `#define`, `#undef`, `#ifdef`, `#ifndef`**, `wf_pp_macro_name_cold` diagnoses a missing or invalid name.
+  The fast paths take names starting with an ASCII letter, `_` or `$` (#6198). VT, FF and NUL before the name
+  are blanks, as they are before the directive's name. UTF-8 and universal character names take the existing
+  fallback (#5915).
+- **Name masks.** `wf_name_mask` and `wf_name_start_mask` share one shuffle by the low six bits of each byte.
+  A signed byte must exceed its slot's bound. Every non-ASCII byte is negative. At each slot the upper ASCII
+  candidate may be a letter or `_`. The only accepted lower candidates are `$` (paired with `d`) and the digits
+  (paired with `p` through `y`). A digit is exactly one above its bound. Subtracting one with signed saturation
+  before the comparison drops just the digits, without turning 0x80 into a positive byte. The lexer, flat
+  conditional evaluator, definition batches, macro bodies and parameter checks use these sets. The driver's
+  `wf_test_name_masks` checks every byte in every lane against the scalar preprocessor predicates.
+- **The line boundary.** If the mask through the first backslash contains a newline, the first newline
+  precedes any backslash. A block with no backslash has all 64 bits in that mask. `wf_newline_before_backslash`
+  tests this for single directives and runs of definitions. A possible splice still takes the full scan.
+  Together the name and line tests reduced instruction counts in all eight unpadded runs. The
+  [cold 9700X sweep](https://github.com/buster14a/buster-performance/tree/d9e30029d0edeb0e2b0a64839243eb4e7f7ad715/docs/measurements/wavefront-name-bounds-2026-12-26)
+  measured 0.26% more throughput across the eight projects (geometric mean), with 49 of 64 comparisons faster.
+  The RAD Debugger and c-testsuite differences were within the variation between runs of the baseline.
+  A [second sweep](https://github.com/buster14a/buster-performance/tree/249e5958f0f5d029d9a7097fcdeb8d51353cf919/docs/measurements/wavefront-name-bounds-followup-2026-12-26)
+  with #6481 and #6483 on the baseline measured 0.25% more throughput, with 57 of 64 comparisons faster.
+  SQLite, Shell, RAD Debugger and radbin improved on all eight placements. The c-testsuite result still
+  depended on which build ran first. Two warm functions moved between builds on every placement.
+- **Parameters.** The body parser reads them only when the macro is used, so `wf_pp_params_check` checks every
+  function-like `#define`. One load accepts a plain list by its masks, with the `)` looked for only before the
+  logical line's end. Comments, splices, `...`, long lists and errors go to `wf_pp_params_check_cold`.
+  It doesn't look for a name used twice.
 - **Line numbers:** `#line` or a line marker without a decimal number (`#1x`, `#line X`) is refused.
 - **Tests:** the `values` suite's `directive name` refusal rows and `directive_name.c`.
 
@@ -341,6 +359,15 @@ white space (C17 5.1.1.2, 6.10p2). `T((mov r0, #1))` has none, and `int t = 2; #
   one that left something empty out is marked (`BUSTER_WF_CF_BLANK`), and a `#` over its tokens goes to the general expander.
 - **A name isn't a call** if its next token was another macro, even one that leaves nothing or starts with `(` (C17 6.10.3p10).
   While a plan is made, `BUSTER_WF_PP_APART` marks such a parenthesis, and a macro's name that ends up before it ends the plan.
+- **Lookahead across a cut** ([#5717](../preprocessor-digest-spine.md)). An ordinary newline, comment or tile cut can
+  separate a function-like name from its `(`. A directive or the end of an included file ends that lookahead.
+  `wf_handle_directive` lets PP finish a possible name first, including one made by a call. `wf_pp_end_name_cold`
+  releases a lone name and leaves a call that already has its `(` to the argument collector.
+- **Spilled names.** When a replacement fills the tile, `wf_pp_finish_defer_cold` can put the deferred tail
+  in the spill buffer. Only `pp_spill_defer_off` marks its start until `wf_drain_pp_spill` reaches it and sets
+  `pp_deferred_macro`. Both tile loops drain before lexing another directive. If the tile fills before the
+  drain finishes, both loops also keep the current header open. Its final name is then visible to
+  `wf_pp_end_name_cold` at header exit, before the includer supplies any more tokens.
 - **A macro call** needs as many arguments as its macro has parameters (6.10.3p4). The general expander
   (`wf_pp_expand_stream_run`) refuses any other count. The faster ones leave such a call to it, also those that skip the call of a
   macro without uses of its parameters: `wf_pp_skip_call_fast` counts the commas in the vectors that find the `)`, and

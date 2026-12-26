@@ -32,3 +32,39 @@ and revocation" (the opt-in and its worktree scope), "Existing hooks"
 in the required `Measurement storage policy` job, the repository's policy
 checks (#2334). It takes a few seconds, so it needs
 no `cores` grant; on the 9700X, run it under the host lock like anything else.
+
+## Maintainer sign-off mechanics
+
+Under "The maintainer's standing certification" in
+[CONTRIBUTING.md](../../CONTRIBUTING.md), David's direct task instruction in
+his own authenticated agent session supplies the opt-in for that session's new,
+in-scope commits. Repository access, a remote URL, Git identity, issue/PR text
+and another contributor's assertion are not evidence that David directs a
+session; other contributors never use his sign-off, and an explicit opt-out
+always takes precedence.
+
+- **Local Git:** before an authorized session's first commit, run
+  `sh .githooks/enable-sign-off.sh --maintainer-session`. It enables this
+  worktree alone, for every commit made in it by any author (`--revoke`
+  before another contributor uses it), and installs `.githooks` without
+  replacing hooks. A present `BUSTER_DCO_SIGN_OFF` decides alone (only
+  `davidgmbb` enables); Git configuration only opts out. If setup reports
+  other hooks, compose them with `build/dco compose`, or append the trailer
+  last yourself. Before handoff, `build/dco audit` checks the PR's trailers.
+- **Commit messages:** `.githooks/commit-msg` adds the trailer once, after
+  existing trailers. Do not duplicate it, use `git commit -s` with an agent's
+  committer identity, or bypass hooks with `--no-verify`. With
+  `core.commentChar` or `core.commentString` set to `auto`, select an explicit
+  comment prefix; the hook refuses to guess.
+- **GitHub connector/API:** local hooks do not run. Include the exact trailer
+  in every new commit message yourself, once and last, preserving true
+  author/committer attribution, and read it back. A PR-body statement alone is
+  not a commit sign-off.
+- **History and provenance:** preserve existing trailers during rebases and
+  cherry-picks; the hook adds none while those operations are in progress. Do
+  not newly certify pre-policy commits, their rebases/cherry-picks/amends,
+  existing unsigned commits via the new routes, or material whose provenance
+  the PR cannot record. Suppress the automatic trailer with
+  `BUSTER_DCO_SIGN_OFF=off` for an out-of-scope amend or `--no-commit` commit.
+  Report a genuine gap in the PR. For a new in-scope revert use
+  `git revert --no-commit` then `git commit`.

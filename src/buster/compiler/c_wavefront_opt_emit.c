@@ -1139,9 +1139,6 @@ static BUSTER_WF_EMIT_PROMO_COLD void wf_ke_params_parts_cold(WfEmit* e, const W
     }
 }
 
-// The parameters, the ops up to COUNT of the first block, from where System V passes them to where B2 wants them. What
-// goes to memory goes first; then the registers trade places; then the rest is read from the stack. The addresses of the
-// aggregates' copies among them are made last.
 static void wf_ke_params(WfEmit* e, const WfOptPhysMop* m, uint32_t count, const WfEmitPlaces* p)
 {
     if (BUSTER_UNLIKELY(e->b2->has_unpacked_param))
@@ -1258,21 +1255,6 @@ static void wf_ke_params(WfEmit* e, const WfOptPhysMop* m, uint32_t count, const
             }
         }
     }
-}
-
-// The callee-saved registers in the order a prologue pushes them. .eh_frame describes a function by how many of them it
-// pushes (wf_eh_frame_measure), so the prologue is -O0's byte for byte and pushes every one up to the last it needs.
-static const uint8_t wf_ke_saved[5] = { BUSTER_WF_B2_GPR_RBX, BUSTER_WF_B2_GPR_R13, BUSTER_WF_B2_GPR_R14,
-                                          BUSTER_WF_B2_GPR_R15, BUSTER_WF_B2_GPR_R12 };
-
-static uint32_t wf_ke_pushes(uint32_t callee_mask)
-{
-    uint32_t count = 0u;
-    for (uint32_t k = 0u; k < 5u; k += 1u)
-    {
-        count = ((callee_mask >> wf_ke_saved[k]) & 1u) != 0u ? k + 1u : count;
-    }
-    return count;
 }
 
 static void wf_ke_prologue(WfEmit* e)
@@ -1421,9 +1403,9 @@ static void wf_ke_return(WfEmit* e, WfOptPhysMop m)
     wf_ke_clean_uppers(e, m.width <= 16u && cls != WF_IR_ABI_VEC32 && cls != WF_IR_ABI_VEC64);
     for (uint32_t k = 0u; k < e->pushes; k += 1u)
     {
-        if (((e->callee_mask >> wf_ke_saved[k]) & 1u) != 0u)
+        if (((e->callee_mask >> wf_b2_saved_gprs[k]) & 1u) != 0u)
         {
-            wf_ke_load(e, 8u, wf_ke_saved[k], BUSTER_WF_EMIT_RBP, -8 * (int32_t)(k + 1u));
+            wf_ke_load(e, 8u, wf_b2_saved_gprs[k], BUSTER_WF_EMIT_RBP, -8 * (int32_t)(k + 1u));
         }
     }
     wf_ke_rr(e, WF_MACH_LEAVE, 0u, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE);
@@ -3741,7 +3723,7 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
     if (e.refused == NULL)
     {
         e.label_count = fn->block_count;
-        e.pushes = wf_ke_pushes(e.callee_mask);
+        e.pushes = wf_b2_pushes(e.callee_mask);
         e.bias = (int32_t)((8u * e.pushes + 15u) & ~15u);
         e.hidden = (fn->flags & BUSTER_WF_IR_FN_RETURNS_IN_MEMORY) != 0u;
         e.variadic = va_starts;

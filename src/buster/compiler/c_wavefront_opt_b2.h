@@ -326,10 +326,64 @@ static inline uint32_t wf_b2_ir_std_op_count(uint8_t op)
     return op < WF_IR_OP_COUNT ? (uint32_t)wf_ir_op_operand_count_tbl[op] : 0u;
 }
 
+// Four 16-byte rows per load. Only the last group of 16 can be short. Do not form a pointer past its input.
+static inline __m512i wf_b2_soa_load4(const void* rows, uint32_t first, uint32_t count)
+{
+    __m512i v = _mm512_setzero_si512();
+    if (count == 16u)
+    {
+        v = _mm512_loadu_si512((const uint8_t*)rows + 16u * first);
+    }
+    else if (first < count)
+    {
+        const __mmask8 mask = (__mmask8)((1u << (2u * (count - first))) - 1u);
+        v = _mm512_maskz_loadu_epi64(mask, (const uint8_t*)rows + 16u * first);
+    }
+    return v;
+}
+
+// Separate the two 64-bit halves of each row, then the two 32-bit fields of each half.
+// The last stores can extend into the padding, which the caller fills after all the rows are in place.
+static inline __attribute__((always_inline)) void wf_b2_soa_transpose16(WfOptSoAFunc* sf, uint32_t i, uint32_t count)
+{
+    const __m512i even64 = _mm512_setr_epi64(0, 2, 4, 6, 8, 10, 12, 14);
+    const __m512i odd64 = _mm512_setr_epi64(1, 3, 5, 7, 9, 11, 13, 15);
+    const __m512i even32 = _mm512_setr_epi32(0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30);
+    const __m512i odd32 = _mm512_setr_epi32(1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31);
+
+    const WfOptInst* const insts = sf->base_fn->insts + i;
+    const __m512i a = wf_b2_soa_load4(insts, 0u, count);
+    const __m512i b = wf_b2_soa_load4(insts, 4u, count);
+    const __m512i c = wf_b2_soa_load4(insts, 8u, count);
+    const __m512i d = wf_b2_soa_load4(insts, 12u, count);
+    const __m512i lo0 = _mm512_permutex2var_epi64(a, even64, b);
+    const __m512i lo1 = _mm512_permutex2var_epi64(c, even64, d);
+    const __m512i hi0 = _mm512_permutex2var_epi64(a, odd64, b);
+    const __m512i hi1 = _mm512_permutex2var_epi64(c, odd64, d);
+    const __m512i header = _mm512_permutex2var_epi32(lo0, even32, lo1);
+    _mm_storeu_si128((void*)(sf->op + i), _mm512_cvtepi32_epi8(header));
+    _mm_storeu_si128((void*)(sf->ty + i), _mm512_cvtepi32_epi8(_mm512_srli_epi32(header, 8)));
+    _mm256_storeu_si256((void*)(sf->flags + i), _mm512_cvtepi32_epi16(_mm512_srli_epi32(header, 16)));
+    _mm512_store_si512(sf->op0 + i, _mm512_permutex2var_epi32(lo0, odd32, lo1));
+    _mm512_store_si512(sf->op1 + i, _mm512_permutex2var_epi32(hi0, even32, hi1));
+    _mm512_store_si512(sf->op2 + i, _mm512_permutex2var_epi32(hi0, odd32, hi1));
+
+    const WfOptInstAux* const aux = sf->base_fn->aux + i;
+    const __m512i e = wf_b2_soa_load4(aux, 0u, count);
+    const __m512i f = wf_b2_soa_load4(aux, 4u, count);
+    const __m512i g = wf_b2_soa_load4(aux, 8u, count);
+    const __m512i h = wf_b2_soa_load4(aux, 12u, count);
+    const __m512i tags0 = _mm512_permutex2var_epi64(e, odd64, f);
+    const __m512i tags1 = _mm512_permutex2var_epi64(g, odd64, h);
+    _mm512_store_si512(sf->imm_u64 + i, _mm512_permutex2var_epi64(e, even64, f));
+    _mm512_store_si512(sf->imm_u64 + i + 8u, _mm512_permutex2var_epi64(g, even64, h));
+    _mm512_store_si512(sf->alias_id + i, _mm512_permutex2var_epi32(tags0, even32, tags1));
+    _mm512_store_si512(sf->meta + i, _mm512_permutex2var_epi32(tags0, odd32, tags1));
+}
+
 // One function's columns, from its rows.
 static inline bool wf_b2_soa_build_func(WfOptIrArena* arena, const WfOptFunc* fn, WfOptSoAFunc* sf)
 {
-    bool ok = true;
     const uint32_t ni = fn->inst_count;
     const uint32_t nh = fn->home_count;
     uint32_t nt = 0u;
@@ -342,72 +396,65 @@ static inline bool wf_b2_soa_build_func(WfOptIrArena* arena, const WfOptFunc* fn
             {
                 const WfOptInst* const t = &fn->insts[blk->inst_off + blk->inst_count - 1u];
                 if ((t->op == WF_IR_OP_COND_BR || t->op == WF_IR_OP_BR_TABLE || t->op == WF_IR_OP_INDIRECT_BR) &&
-                    t->op0 >= ni && t->op0 < ni + nh)
+                    t->op0 >= ni && t->op0 - ni < nh)
                 {
                     nt += 1u;
                 }
             }
         }
     }
-    const uint32_t nval = ni + nh + nt;
-    const uint32_t np = (ni + 63u) & ~63u;
-    const uint32_t vp = (nval + 63u) & ~63u;
-    const uint32_t inst_alloc = np == 0u ? 64u : np;
-    const uint32_t alloc_n = vp == 0u ? 64u : vp;
-    sf->base_fn = fn;
-    sf->inst_count = ni;
-    sf->inst_pad = inst_alloc;
-    sf->home_count = nh;
-    sf->val_count = nval;
-    sf->val_pad = alloc_n;
-    sf->block_count = fn->block_count;
-    sf->has_agg_ops = (fn->flags & BUSTER_WF_IR_FN_HAS_AGG_OPS) != 0u;
-    sf->op = (uint8_t*)wf_opt_ir_arena_zalloc(arena, (size_t)alloc_n * sizeof(uint8_t), 64u);
-    sf->ty = (uint8_t*)wf_opt_ir_arena_zalloc(arena, (size_t)alloc_n * sizeof(uint8_t), 64u);
-    sf->flags = (uint16_t*)wf_opt_ir_arena_zalloc(arena, (size_t)alloc_n * sizeof(uint16_t), 64u);
-    sf->op0 = (uint32_t*)wf_opt_ir_arena_alloc(arena, (size_t)alloc_n * sizeof(uint32_t), 64u);
-    sf->op1 = (uint32_t*)wf_opt_ir_arena_alloc(arena, (size_t)alloc_n * sizeof(uint32_t), 64u);
-    sf->op2 = (uint32_t*)wf_opt_ir_arena_alloc(arena, (size_t)alloc_n * sizeof(uint32_t), 64u);
-    sf->imm_u64 = (uint64_t*)wf_opt_ir_arena_zalloc(arena, (size_t)alloc_n * sizeof(uint64_t), 64u);
-    sf->alias_id = (uint32_t*)wf_opt_ir_arena_zalloc(arena, (size_t)alloc_n * sizeof(uint32_t), 64u);
-    sf->meta = (uint32_t*)wf_opt_ir_arena_zalloc(arena, (size_t)alloc_n * sizeof(uint32_t), 64u);
-    if (sf->op == NULL || sf->ty == NULL || sf->flags == NULL || sf->op0 == NULL || sf->op1 == NULL ||
-        sf->op2 == NULL || sf->imm_u64 == NULL || sf->alias_id == NULL || sf->meta == NULL)
+    const size_t nval = (size_t)ni + nh + nt;
+    const size_t pad = nval == 0u ? 64u : (nval + 63u) & ~(size_t)63u;
+    // The two 16-byte rows become nine columns. Each column spans a multiple of 64 bytes.
+    uint8_t* const data = pad <= UINT32_MAX ? (uint8_t*)wf_opt_ir_arena_alloc(arena, 32u * pad, 64u) : NULL;
+    if (data != NULL)
     {
-        ok = false;
+        sf->base_fn = fn;
+        sf->inst_count = ni;
+        sf->inst_pad = ni == 0u ? 64u : (ni + 63u) & ~63u;
+        sf->home_count = nh;
+        sf->val_count = (uint32_t)nval;
+        sf->val_pad = (uint32_t)pad;
+        sf->block_count = fn->block_count;
+        sf->has_agg_ops = (fn->flags & BUSTER_WF_IR_FN_HAS_AGG_OPS) != 0u;
+        sf->op = data;
+        sf->ty = data + pad;
+        sf->flags = (uint16_t*)(data + 2u * pad);
+        sf->op0 = (uint32_t*)(data + 4u * pad);
+        sf->op1 = (uint32_t*)(data + 8u * pad);
+        sf->op2 = (uint32_t*)(data + 12u * pad);
+        sf->imm_u64 = (uint64_t*)(data + 16u * pad);
+        sf->alias_id = (uint32_t*)(data + 24u * pad);
+        sf->meta = (uint32_t*)(data + 28u * pad);
+
+        uint32_t i = 0u;
+        for (; ni - i >= 16u; i += 16u)
+        {
+            wf_b2_soa_transpose16(sf, i, 16u);
+        }
+        if (i < ni)
+        {
+            wf_b2_soa_transpose16(sf, i, ni - i);
+        }
+
+        // Only the suffix needs initializing, even when reusing dirty arena storage.
+        const size_t tail = pad - ni;
+        memset(sf->op + ni, 0, tail);
+        if (nh > 0u)
+        {
+            memcpy(sf->ty + ni, fn->home_tys, nh);
+        }
+        memset(sf->ty + ni + nh, WF_IR_TY_I64, nt);
+        memset(sf->ty + nval, 0, pad - nval);
+        memset(sf->flags + ni, 0, tail * sizeof(*sf->flags));
+        memset(sf->op0 + ni, 0xff, tail * sizeof(*sf->op0));
+        memset(sf->op1 + ni, 0xff, tail * sizeof(*sf->op1));
+        memset(sf->op2 + ni, 0xff, tail * sizeof(*sf->op2));
+        memset(sf->imm_u64 + ni, 0, tail * sizeof(*sf->imm_u64));
+        memset(sf->alias_id + ni, 0, tail * sizeof(*sf->alias_id));
+        memset(sf->meta + ni, 0, tail * sizeof(*sf->meta));
     }
-    else
-    {
-        for (uint32_t i = 0u; i < ni; i += 1u)
-        {
-            const WfOptInst* const ins = &fn->insts[i];
-            const WfOptInstAux* const aux = &fn->aux[i];
-            sf->op[i] = ins->op;
-            sf->ty[i] = ins->ty;
-            sf->flags[i] = ins->flags;
-            sf->op0[i] = ins->op0;
-            sf->op1[i] = ins->op1;
-            sf->op2[i] = ins->op2;
-            sf->imm_u64[i] = aux->imm_u64;
-            sf->alias_id[i] = aux->alias_id;
-            sf->meta[i] = aux->meta;
-        }
-        for (uint32_t h = 0u; h < nh; h += 1u)
-        {
-            sf->ty[ni + h] = fn->home_tys[h];
-        }
-        for (uint32_t t = 0u; t < nt; t += 1u)
-        {
-            sf->ty[ni + nh + t] = WF_IR_TY_I64;
-        }
-        for (uint32_t i = ni; i < alloc_n; i += 1u)
-        {
-            sf->op0[i] = BUSTER_WF_IR_VAL_NONE;
-            sf->op1[i] = BUSTER_WF_IR_VAL_NONE;
-            sf->op2[i] = BUSTER_WF_IR_VAL_NONE;
-        }
-    }
-    return ok;
+    return data != NULL;
 }
 
 // Materialize native 64B-padded SoA module from loaded WfOptModule (done once at load time before timing!).

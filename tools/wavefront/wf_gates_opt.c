@@ -386,6 +386,7 @@ static bool wf_opt_value_item(const WfOptPool* pool, uint32_t item)
     char* cc_plain[] = { (char*)cfg->wf_cc_bin, std, "-w", "-c", unit, "-o", path[PLAIN], NULL };
     char* ld_ref[] = { path[REF], path[HARNESS], "-lm", "-lpthread", "-o", path[REF_EXE], NULL };
     char* ld_opt[] = { path[OPT], path[HARNESS], "-lm", "-lpthread", "-o", path[OPT_EXE], NULL };
+    char outcome[128];
     const char* failed = NULL;
     if (wf_run_proc(cc_ref, values, NULL, log, log, NULL, 0u, 60u) != 0 || wf_run_proc(cc_main, values, NULL, log, log, NULL, 0u, 60u) != 0 ||
         !wf_link(cfg, ld_ref, true, pool->dir, log, 60u))
@@ -409,7 +410,11 @@ static bool wf_opt_value_item(const WfOptPool* pool, uint32_t item)
     {
         const int want = wf_opt_run_to(path[REF_EXE], pool->dir, path[REF_OUT]);
         const int got = wf_opt_run_to(path[OPT_EXE], pool->dir, path[OPT_OUT]);
-        failed = got != want || !wf_files_equal(path[REF_OUT], path[OPT_OUT]) ? "it doesn't print what clang's code does" : NULL;
+        if (!wf_fx_results_agree(want, path[REF_OUT], got, path[OPT_OUT]))
+        {
+            snprintf(outcome, sizeof(outcome), "program status %d, clang's status %d, expected two zero statuses and the same output", got, want);
+            failed = outcome;
+        }
     }
     const WfOptFallback expected = wf_opt_expected_fallbacks(name);
     const uint32_t reported = failed == NULL ? wf_opt_reported(path[REPORT]) : expected.functions;
@@ -642,8 +647,9 @@ static bool wf_opt_weak_units(const WfGateCfg* cfg)
     }
     for (uint32_t d = 0u; d < 3u && ok; d += 1u)
     {
-        snprintf(dir[d], sizeof(dir[d]), "%s/opt_weak_units_%u", cfg->tmp_dir, d);
-        ok = mkdir(dir[d], 0755) == 0;
+        // A previous --only self can have left its objects in the same --tmp directory.
+        snprintf(dir[d], sizeof(dir[d]), "%s/opt_weak_units_%u_XXXXXX", cfg->tmp_dir, d);
+        ok = mkdtemp(dir[d]) != NULL;
         for (uint32_t u = 0u; u < 2u; u += 1u)
         {
             snprintf(obj[d][u], sizeof(obj[d][u]), "%s/%s.o", dir[d], unit[u]);
@@ -2759,6 +2765,17 @@ static bool wf_opt_small_tables(const WfGateCfg* cfg, const char* const* env, ui
 // How many copies of opt_exec/tables.c are compiled: more than its tables grow, so that the last ones are refused nothing.
 #define BUSTER_WF_OPT_GROWTHS 96u
 
+// The programs whose tables are refused more room, how many copies of each, which kinds of tables grow, a bit each, and whether they start with the
+// usual sizes: opt_exec/symbols.c is a small unit with more symbols than the usual table for so few tokens (#6460).
+typedef struct WfOptGrowthProgram WfOptGrowthProgram;
+struct WfOptGrowthProgram
+{
+    const char* name;
+    uint32_t copies;
+    uint32_t kinds;
+    bool usual;
+};
+
 // What the sanitized driver says of such a batch: the kinds of tables that were refused more room, a bit each, and by unit whether one was, how
 // many of its functions have -O0's code for it, and how many warnings with that number the unit has.
 typedef struct WfOptGrowthLog WfOptGrowthLog;
@@ -2830,7 +2847,7 @@ static bool wf_opt_growth_read(const char* path, WfOptGrowthLog* log)
     return ok && functions == 0u;
 }
 
-// One program of opt_exec/tables.c, whose table was refused more room: what it prints.
+// One copy of a program, whose table was refused more room: what it prints.
 static bool wf_opt_growth_item(const WfOptPool* pool, uint32_t item)
 {
     char obj[PATH_MAX + 160], exe[PATH_MAX + 160], out[PATH_MAX + 160], want[PATH_MAX + 32], log[PATH_MAX + 160];
@@ -2843,35 +2860,46 @@ static bool wf_opt_growth_item(const WfOptPool* pool, uint32_t item)
     const bool ok = wf_run_proc(ld, pool->dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_opt_run_to(exe, pool->dir, out) == 0 && wf_files_equal(out, want);
     if (!ok)
     {
-        fprintf(stderr, "[san] FAIL: %s, one of whose tables got no more room, doesn't print what clang's program does\n", pool->names[item]);
+        fprintf(stderr, "[san] FAIL: %s/%s, one of whose tables got no more room, doesn't print what clang's program does\n", pool->dir, pool->names[item]);
     }
     return ok;
 }
 
-// A table is refused more room (#6396), at every place where one of opt_exec/tables.c grows: the batch's K-th unit at its K-th growth alone, and
+// A table is refused more room (#6396), at every place where one of the program P grows: the batch's K-th unit at its K-th growth alone, and
 // then also at each behind it. The unit compiles and its program is right: what was in the tables is still there, and functions that got no room
 // have -O0's code. Each such unit has one warning, with the number of its functions. Every other unit has none, and the object that it has alone.
 // Each kind of table is refused, and there are units behind the last growth.
-static bool wf_opt_growth_refusals(const WfGateCfg* cfg, const char* const* env, uint32_t env_count)
+static bool wf_opt_growth_refusals_of(const WfGateCfg* cfg, const WfOptGrowthProgram* p, const char* const* env, uint32_t env_count)
 {
     static const char* const ways[2] = { "BUSTER_WF_OPT_FAIL_GROWTH=once", "BUSTER_WF_OPT_FAIL_GROWTH=on" };
     static char src[BUSTER_WF_OPT_GROWTHS][PATH_MAX + 160];
-    const char* own[4];
-    char text[PATH_MAX], log[PATH_MAX + 32], exe[PATH_MAX + 32], want[PATH_MAX + 32], alone[PATH_MAX + 32], obj[PATH_MAX + 160];
+    const char* own[6];
+    char text[PATH_MAX], dir[64], log[PATH_MAX + 32], exe[PATH_MAX + 32], want[PATH_MAX + 32], alone[PATH_MAX + 32], obj[PATH_MAX + 160];
     uint32_t warned[2] = { 0u, 0u };
     uint32_t refused[2] = { 0u, 0u };
-    bool ok = env_count < 4u;
-    snprintf(text, sizeof(text), "%s/tests/wavefront/opt_exec/tables.c", cfg->repo);
+    bool ok = env_count < 4u && p->copies <= BUSTER_WF_OPT_GROWTHS;
+    uint32_t own_count = 0u;
+    for (; own_count < env_count && ok; own_count += 1u)
+    {
+        own[own_count] = env[own_count];
+    }
+    if (ok && p->usual)
+    {
+        own[own_count] = "BUSTER_WF_OPT_USUAL_TABLES=1";
+        own_count += 1u;
+    }
+    snprintf(text, sizeof(text), "%s/tests/wavefront/opt_exec/%s.c", cfg->repo, p->name);
     for (uint32_t w = 0u; w < 2u && ok; w += 1u)
     {
         WfOptPool pool;
-        ok = wf_opt_pool_open(&pool, cfg, w == 0u ? "growth_once" : "growth_on");
+        snprintf(dir, sizeof(dir), "growth_%s_%s", p->name, w == 0u ? "once" : "on");
+        ok = wf_opt_pool_open(&pool, cfg, dir);
         snprintf(log, sizeof(log), "%s/batch.log", pool.dir);
         snprintf(exe, sizeof(exe), "%s/clang", pool.dir);
         snprintf(want, sizeof(want), "%s/want", pool.dir);
         snprintf(alone, sizeof(alone), "%s/alone.o", pool.dir);
         char* av[BUSTER_WF_OPT_GROWTHS + 8u] = { (char*)cfg->wf_opt_san_bin, "-O2", "--opt-verify", "--opt-report", "-c" };
-        for (uint32_t i = 0u; i < BUSTER_WF_OPT_GROWTHS && ok; i += 1u)
+        for (uint32_t i = 0u; i < p->copies && ok; i += 1u)
         {
             char* name = NULL;
             ok = asprintf(&name, "growth_%02u", i + 1u) > 0;
@@ -2881,19 +2909,15 @@ static bool wf_opt_growth_refusals(const WfGateCfg* cfg, const char* const* env,
             ok = ok && wf_copy_file(text, src[i]);
             av[5u + i] = src[i];
         }
-        for (uint32_t i = 0u; i < env_count && ok; i += 1u)
-        {
-            own[i] = env[i];
-        }
-        own[env_count] = ways[w];
+        own[own_count] = ways[w];
         char* cc_ref[] = { (char*)cfg->clang_bin, "-O0", "-w", text, "-o", exe, NULL };
         char* cc_alone[] = { (char*)cfg->wf_opt_san_bin, "-O2", "--opt-strict", "--opt-verify", "-c", text, "-o", alone, NULL };
         ok = ok && wf_run_proc(cc_ref, pool.dir, NULL, log, log, NULL, 0u, 60u) == 0 && wf_opt_run_to(exe, pool.dir, want) == 0 &&
-             wf_run_proc(cc_alone, pool.dir, NULL, log, log, env, env_count, 60u) == 0 && wf_run_proc(av, pool.dir, NULL, log, log, own, env_count + 1u, 120u) == 0;
+             wf_run_proc(cc_alone, pool.dir, NULL, log, log, own, own_count, 60u) == 0 && wf_run_proc(av, pool.dir, NULL, log, log, own, own_count + 1u, 120u) == 0;
         WfOptGrowthLog said;
         const bool read = ok && wf_opt_growth_read(log, &said);
-        ok = read && said.kinds == (1u << BUSTER_WF_OPT_GROWTH_KINDS) - 1u && said.refused[BUSTER_WF_OPT_GROWTHS] == 0u;
-        for (uint32_t u = 1u; u <= BUSTER_WF_OPT_GROWTHS && read; u += 1u)
+        ok = read && said.kinds == p->kinds && said.refused[p->copies] == 0u;
+        for (uint32_t u = 1u; u <= p->copies && read; u += 1u)
         {
             snprintf(obj, sizeof(obj), "%s/growth_%02u.o", pool.dir, u);
             refused[w] += said.refused[u] != 0u ? 1u : 0u;
@@ -2902,15 +2926,15 @@ static bool wf_opt_growth_refusals(const WfGateCfg* cfg, const char* const* env,
             const bool right = said.lost[u] != 0u ? said.refused[u] != 0u && said.warnings[u] == 1u && !same : said.warnings[u] == 0u && same;
             if (!right)
             {
-                fprintf(stderr, "[san] FAIL: unit %u of opt_exec/tables.c with %s: %u refusals, %u functions with -O0's code, %u warnings, %s object of the unit alone\n", u, ways[w],
+                fprintf(stderr, "[san] FAIL: unit %u of opt_exec/%s.c with %s: %u refusals, %u functions with -O0's code, %u warnings, %s object of the unit alone\n", u, p->name, ways[w],
                         said.refused[u], said.lost[u], said.warnings[u], same ? "the" : "not the");
                 ok = false;
             }
         }
         if (!ok)
         {
-            fprintf(stderr, "[san] FAIL: %u copies of opt_exec/tables.c with %s: %s, kinds of tables %#x of %#x, %u units refused, %u warnings:\n", BUSTER_WF_OPT_GROWTHS, ways[w],
-                    read ? "the log is as it should be" : "a line of the log isn't as it should be", read ? said.kinds : 0u, (1u << BUSTER_WF_OPT_GROWTH_KINDS) - 1u, refused[w], warned[w]);
+            fprintf(stderr, "[san] FAIL: %u copies of opt_exec/%s.c with %s: %s, kinds of tables %#x of %#x, %u units refused, %u warnings:\n", p->copies, p->name, ways[w],
+                    read ? "the log is as it should be" : "a line of the log isn't as it should be", read ? said.kinds : 0u, p->kinds, refused[w], warned[w]);
             wf_print_file_tail(log, 4096u);
         }
         ok = ok && wf_opt_pool_run(&pool, wf_opt_growth_item);
@@ -2922,8 +2946,22 @@ static bool wf_opt_growth_refusals(const WfGateCfg* cfg, const char* const* env,
     }
     if (ok)
     {
-        printf("  [san] a table that gets no more room (#6396), at each of a unit's growths, of all %u kinds: %u and %u units refused, %u and %u with -O0's code for some functions and one warning, "
-               "every program right, and the other units' objects unchanged PASS\n", BUSTER_WF_OPT_GROWTH_KINDS, refused[0], refused[1], warned[0], warned[1]);
+        printf("  [san] a table that gets no more room (#6396), at each growth of opt_exec/%s.c, of %d kinds: %u and %u units refused, %u and %u with -O0's code for some functions and one warning, "
+               "every program right, and the other units' objects unchanged PASS\n", p->name, __builtin_popcount(p->kinds), refused[0], refused[1], warned[0], warned[1]);
+    }
+    return ok;
+}
+
+static bool wf_opt_growth_refusals(const WfGateCfg* cfg, const char* const* env, uint32_t env_count)
+{
+    static const WfOptGrowthProgram programs[2] = {
+        { "tables", BUSTER_WF_OPT_GROWTHS, (1u << BUSTER_WF_OPT_GROWTH_KINDS) - 1u, false },
+        { "symbols", 6u, 1u << 0u | 1u << 5u, true }, // the symbols and their places
+    };
+    bool ok = true;
+    for (uint32_t k = 0u; k < 2u && ok; k += 1u)
+    {
+        ok = wf_opt_growth_refusals_of(cfg, &programs[k], env, env_count);
     }
     return ok;
 }

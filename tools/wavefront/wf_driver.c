@@ -187,6 +187,30 @@ static int wf_generate_corpus(const char* out_path, uint64_t target_bytes)
     return result;
 }
 
+// The index folds four bytes together. Check the two masks against the scalar grammar for every byte in every lane.
+static bool wf_test_name_masks(void)
+{
+    bool ok = true;
+    const __m512i lanes = _mm512_load_si512(wf_iota64);
+    for (uint32_t base = 0u; base < 256u && ok; base += 1u)
+    {
+        const __m512i v = _mm512_add_epi8(lanes, _mm512_set1_epi8((char)base));
+        const uint64_t word = wf_name_mask(v);
+        const uint64_t start = wf_name_start_mask(v);
+        for (uint32_t lane = 0u; lane < 64u; lane += 1u)
+        {
+            const uint8_t c = (uint8_t)(base + lane);
+            if (((word >> lane) & 1u) != wf_pp_is_ident_cont(c) || ((start >> lane) & 1u) != wf_pp_is_ident_start(c))
+            {
+                printf("wf_test_name_masks: byte %u in lane %u\n", (unsigned)c, lane);
+                ok = false;
+                break;
+            }
+        }
+    }
+    return ok;
+}
+
 // Verify that the #line cache keeps its logical line wide and unclamped, so forward saturation followed by a
 // backward lookup gives the same answer as a fresh lookup, and that saved include-point state restores the wide
 // anchor (#5527).
@@ -1375,6 +1399,43 @@ static bool wf_test_attr_memo_renumbered(void)
     return ok;
 }
 
+// Check the byte scan before the nesting checks reject wrapped input. All opens in one block
+// reach the biased total of 128. Mixed tokens move different counts across the eight-byte groups.
+static bool wf_test_depth_scan(void)
+{
+    bool ok = true;
+    for (uint32_t start = 0u; ok && start < 256u; ++start)
+    {
+        uint8_t b = (uint8_t)start;
+        uint8_t p = (uint8_t)(255u - start);
+        __m128i running = _mm_unpacklo_epi64(_mm_set1_epi8((char)b), _mm_set1_epi8((char)p));
+        for (uint32_t block = 0u; ok && block < 6u; ++block)
+        {
+            uint64_t mask[5] = {0};
+            uint8_t want_b[64];
+            uint8_t want_p[64];
+            for (uint32_t i = 0u; i < 64u; ++i)
+            {
+                const uint32_t k = block < 4u ? block : (start + block + i + i / 8u) % 5u;
+                mask[k] |= UINT64_C(1) << i;
+                b = (uint8_t)(b + (k == 0u) - (k == 1u));
+                p = (uint8_t)(p + (k == 2u) - (k == 3u));
+                want_b[i] = b;
+                want_p[i] = p;
+            }
+            const WfDepths d = wf_scan_depths(running, mask[0], mask[1], mask[2], mask[3]);
+            running = d.next;
+            ok = memcmp(&d.braces, want_b, 64u) == 0 && memcmp(&d.parens, want_p, 64u) == 0 &&
+                 (uint8_t)_mm_extract_epi8(running, 0) == b && (uint8_t)_mm_extract_epi8(running, 8) == p;
+            if (!ok)
+            {
+                fprintf(stderr, "FAIL: depth scan at start %u block %u\n", start, block);
+            }
+        }
+    }
+    return ok;
+}
+
 #if BUSTER_WF_ENABLE_TRACE
 // #5959: a recording is the recorder's structures as they stand, so its version changes with them. Writes one and reads it
 // back as a program outside the compiler would: the header, the size the counts add up to, and each symbol's type code
@@ -2285,7 +2346,7 @@ static int wf_run_oracle_test(void)
                                         }
                                         if (!done)
                                         {
-                                            if (!wf_test_line_cache_order())
+                                            if (!wf_test_name_masks() || !wf_test_line_cache_order())
                                             {
                                                 result = 1;
                                                 done = true;
@@ -2301,7 +2362,7 @@ static int wf_run_oracle_test(void)
                                         }
                                         if (!done)
                                         {
-                                            if (!wf_test_qualified_type_tables())
+                                            if (!wf_test_depth_scan() || !wf_test_qualified_type_tables())
                                             {
                                                 result = 1;
                                                 done = true;

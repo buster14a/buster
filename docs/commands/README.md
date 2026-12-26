@@ -21,6 +21,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | benchpress (the 9700X) over the tailnet | `.claude/hooks/join-tailnet.sh` | [benchpress](benchpress.md) |
 | agent memory in cloud sessions | `.claude/hooks/llm-memory.sh` | [llm-memory](llm-memory.md) |
 | hooks of sessions started beside the checkout | `.claude/hooks/parent-folder.sh` | [llm-memory](llm-memory.md#sessions-that-start-beside-the-checkout) |
+| Antigravity lifecycle hooks and modular skills | `.agents/hooks.json`, `.agents/skills/` | [antigravity](antigravity.md) |
 | `correctness.tests, costs / CI selection` | `tools/ci/correctness.tests`, `tools/ci/costs.c` | [ci](ci.md) |
 | `campaign / bounded native measurements` | `tools/ci/campaign.c`, `tools/ci/campaign-worker.c` | [ci](ci.md#campaigns-and-requested-benchmarks), [campaigns](../ci-campaigns.md) |
 | `feedback / hosted records and reproductions` | `tools/ci/feedback.c` | [ci](ci.md#early-hosted-feedback-and-reproductions-1427) |
@@ -80,3 +81,4 @@ The original section titles are retained in their owning guides.
 - [Foreign benchmark](foreign.md#foreign-benchmark).
 - [Foreign corpus test](foreign-corpus.md#foreign-corpus-test).
 - [DCO sign-off tooling](dco.md#dco-sign-off-tooling).
+- [Agent sessions](agent-sessions.md) (repository identity, GitHub attribution, fix-what-you-notice, cores queue).

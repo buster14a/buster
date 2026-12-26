@@ -2924,10 +2924,9 @@ static const char* wf_b2v_move(const WfB2vCtx* c, const WfOptPhysMop* pm, uint16
     {
         const uint8_t r = store ? pm->src0_reg : pm->dst_reg;
         const uint8_t other = store ? pm->dst_reg : pm->src0_reg;
-        const uint8_t kind = store ? BUSTER_WF_PMOP_F_SPILL_STORE : BUSTER_WF_PMOP_F_RELOAD_LOAD;
         uint32_t* const at = wf_b2v_slot(c, st, slot, pm->width);
         const bool named = wf_b2v_movable(c, r, pm->width) || (edge != 0u && r == BUSTER_WF_B2_KMASK_BASE);
-        if (!plain || pm->flags != (uint8_t)(mem | kind | edge) || other != none || !named || at == NULL || pm->width == 0u)
+        if (!plain || pm->flags != (uint8_t)(mem | edge) || other != none || !named || at == NULL || pm->width == 0u)
         {
             bad = "malformed spill store or reload";
         }

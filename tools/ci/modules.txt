@@ -40,6 +40,7 @@ outside tools/dco/dco.c tools/wavefront/wf_driver.c tools/wavefront/wf_mops.c to
         tools/wavefront/wf_opt_b2_test.c tools/wavefront/wf_opt_b2_exec.c tools/wavefront/wf_opt_b2_exec_cases.c \
         tools/wavefront/wf_opt_b2_exec_loops.c tools/wavefront/wf_opt_b2_exec_wide.c tools/wavefront/wf_opt_b2_exec_vec.c \
         tools/wavefront/wf_opt_b2_exec_mask.c tools/wavefront/wf_opt_b2_exec_mem.c tools/wavefront/wf_opt_b2_native_as.c tools/wavefront/wf_opt_b2_exec_homes.c tools/wavefront/wf_opt_b2_faults.c tools/wavefront/wf_opt_b2_graphs.c \
+        tools/wavefront/wf_opt_b2_exec_calls.c tools/wavefront/wf_opt_b2_prices.c \
         tools/wavefront/wf_opt_b2_native.c tools/wavefront/wf_opt_finalize.c tools/wavefront/wf_opt_enc_test.c \
         tools/wavefront/wf_opt_enc_vec_cases.c tools/wavefront/wf_opt_objsem.c tools/wavefront/wf_opt_b2_exec_arith.c \
         tools/wavefront/wf_opt_vec_division.c
@@ -83,6 +84,7 @@ module debug       src/buster/compiler/foreign_debug.c src/buster/compiler/forei
 module convert     src/buster/compiler/foreign_link.c src/buster/compiler/foreign_link_lanes.c src/buster/compiler/foreign_unwind_link.c
 module literals    src/buster/compiler/foreign_literals.c src/buster/compiler/foreign_constants.c
 module gc          src/buster/compiler/foreign_gc.c src/buster/compiler/foreign_gc_link.c
+module icf         src/buster/compiler/foreign_icf.c
 module place       src/buster/compiler/foreign_place.c
 module relink      src/buster/compiler/foreign_relink.c
 module driver      src/buster/compiler/foreign_driver.c
@@ -90,6 +92,8 @@ module wire        src/buster/compiler/buster_ld_wire.h
 module daemon      src/buster/compiler/buster_ld_daemon.c src/buster/compiler/buster_ld_merged.c
 
 moves resolve      src/buster/compiler/foreign_order.c foreign_name_order
+moves resolve      src/buster/compiler/foreign_driver.c foreign_driver_map_object
+moves icf          src/buster/compiler/foreign_gc_link.c foreign_gc_link_compact foreign_gc_link
 moves converted    src/buster/compiler/foreign_link.c ForeignLink ForeignLinkError ForeignLinkResult ForeignLinkPhase ForeignLinkBounds ForeignLinkBound ForeignVersionNode
 moves converted    src/buster/compiler/foreign_unwind_link.c ForeignLinkUnwind
 
@@ -225,9 +229,10 @@ moves numeral      src/buster/compiler/c_wavefront_lex.c wf_parse_int_* wf_parse
 moves scan         src/buster/compiler/c_wavefront_lex.c wf_char3_mid_lut wf_iota64 wf_ident_char_lut wf_nl_tail_lut wf_newline_maybe_escaped \
                    wf_newline_escaped wf_after_splices wf_lex_to_hash_cold wf_skip_hash_after_splice_cold wf_skip_hash_class wf_skip_hash_line_start \
                    wf_spl_cls wf_spl_len wf_spl_has_blank wf_spl_skip wf_spl_skip_back wf_spl_literal wf_star_or_newline wf_comment_spliced_star_cold \
-                   wf_escaped_mask_fast wf_pp_skip_ws wf_skip_events wf_pp_tail_is_ws_or_comment wf_if_ws_run_end wf_if_ident_end \
+                   wf_escaped_mask_fast wf_pp_skip_ws wf_skip_events wf_pp_tail_is_ws_or_comment wf_if_ws_run_end wf_name_end_padded \
                    wf_pp_line_ends wf_pp_name_starts_cold wf_skip_hash_gap_cold \
-                   wf_line_has_unclosed_bc* wf_tile_word_end wf_is_word_byte wf_name_mark_mask wf_tail_mask_* wf_skip_htab_simd16 \
+                   wf_line_has_unclosed_bc* wf_tile_word_end wf_is_word_byte wf_tail_mask_* wf_skip_htab_simd16 \
+                   wf_name_bound wf_name_mask wf_name_start_mask wf_newline_before_backslash \
                    wf_num_is_lazy_non_int_slow wf_num_end wf_num_covers_cold wf_num_head_cold wf_classify_define_le64 \
                    wf_scan_string* wf_punct_tok_len wf_char_* wf_scan_char* WfSkipLine WfSplLiteral WfCharConst \
                    BUSTER_WF_SKIP_LINE_AT BUSTER_WF_DEF_* BUSTER_WF_SPL_* BUSTER_WF_CHAR_*
