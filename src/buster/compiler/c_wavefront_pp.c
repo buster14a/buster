@@ -5255,11 +5255,8 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
                 uint32_t ty;
                 if (is_l || val > UINT32_MAX)
                 {
-#if BUSTER_WF_CXX
+                    // C17 6.4.4.1p5: an L or LL suffix leaves the unsigned types to a value above LONG_MAX (#6212).
                     ty = wf_ty_scalar(3u, is_u || val > (uint64_t)INT64_MAX);
-#else
-                    ty = wf_ty_scalar(3u, is_u || (!is_l && val > (uint64_t)INT64_MAX));
-#endif
                 }
                 else if (is_u || (val > (uint64_t)INT32_MAX && (is_hex || buf[0] == '0')))
                 {
