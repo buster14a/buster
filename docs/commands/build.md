@@ -1558,6 +1558,12 @@ build/wf_bench --build-times report build/times-6269   # 0 every build passes, 1
   *slower* if the lower end is above it. Anything else gets five rounds more, up
   to 15. A build that is *undecided* then doesn't pass either: the pull request
   shows its numbers, and only the owner can accept them.
+- **The wall time of a clean build may stay open.** It ends with one long
+  compile and scatters by 2% to 3% from round to round, so deciding it would take
+  60 to 150 rounds. After 15 its CPU time decides alone, and the report says
+  *wall time open*. If it is shown to be slower, the build fails all the same.
+  One that is 4% slower is found in at least 96% of the cases, one that is 3%
+  slower in 72% (Release) or 93% (Develop), and an unchanged one fails in 1%.
 - **The 95% are those of one look,** and a build that is open gets up to two
   more. So one that is exactly 1% slower passes in about 6% of the cases, and
   one that is 1.5% slower in 1.3% at most, if a round's noise is 2% or less.

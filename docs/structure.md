@@ -440,6 +440,8 @@ own parent,** so that other people's changes don't count.
   base's two. A build passes if the 95% interval of the rounds' mean ratio ends at +1% or below, in wall time and in CPU
   time, and is slower if it begins above that. Anything else gets five more rounds, up to 15. What is undecided then
   doesn't pass, and goes to the owner with its numbers.
+- **Only the wall time of a clean build may stay undecided,** by the owner's decision of December 26. It scatters by 2% to 3%
+  between two equal trees. Its CPU time then decides, and a wall time that is shown to be slower still fails.
 - **The first rule was another one:** slower by more than the median noise of five rounds. It called two equal trees
   slower ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/build-times-baseline-6269-2026-12-25)).
   With twelve times in each comparison it would have done so in more than half of them.
