@@ -112,10 +112,12 @@ where it is called, and one count of arguments.
 - **Where nothing evaluates the call,** the typer reads its arguments all the same and refuses what the emitters would: an undeclared
   name, a wrong operand, a lane that isn't constant. It doesn't look at an ordinary function's arguments there
   ([#5564](https://github.com/buster14a/buster/issues/5564)).
-- **`__builtin_add_overflow`, `__builtin_sub_overflow` and `__builtin_mul_overflow`** compute the exact result in a type that holds it, an
-  `__int128` in `-O0`, and compare it with what the third argument's type keeps. The store has the object's qualifiers, so one to a `volatile` object
-  stays. A `const` or `_Atomic` object is refused, as by clang and gcc, and a `_Bool`, as by gcc alone. The three types may differ and have up to 64 bits: a 128-bit
-  one is refused by name ([#6475](https://github.com/buster14a/buster/issues/6475)).
+- **`__builtin_add_overflow`, `__builtin_sub_overflow` and `__builtin_mul_overflow`** compute the exact result in a representation that holds it,
+  `__int128` in `-O0` for operands and results of up to 64 bits, and compare it with what the third argument's type keeps. The store has the object's qualifiers, so one to a `volatile` object
+  stays. A `const` or `_Atomic` object is refused, as by clang and gcc, and a `_Bool`, as by gcc alone. The three types may differ and have up to 128 bits.
+  If one is 128-bit, both emitters use a 256-bit bit pattern, extending each operand by its own signedness, and compare it with the
+  re-extended destination after truncation. B1 forms a product from four unsigned 64-bit limb products and corrects its upper half
+  for negative inputs. No signed overflow or truncation can hide a mathematical overflow ([#6475](https://github.com/buster14a/buster/issues/6475)).
 - **`memcpy`, `memmove` and `memset`** are the library's functions, called with the row's types (`buster-wf-opt` alone).
 - **`__builtin_shufflevector`** has as many lanes as it is given, which aren't counted as a call's arguments. B1 takes 64, and a
   function with more gets `-O0`'s code.

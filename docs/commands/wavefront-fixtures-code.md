@@ -69,7 +69,8 @@ Part of [the wavefront guide](wavefront.md).
 - `overflow.c` ([#5638](https://github.com/buster14a/buster/issues/5638)): the three overflow builtins for 36 pairs of integer
   types and eight types of the result, with 32 edge values for each operand, as a value, deep in an expression and as a condition, and with
   bit-fields and `_Bool`. Each argument is evaluated once. The stores to a `volatile` object are counted, by faults on a protected page:
-  clang makes all six, gcc `-O2` two.
+  clang makes all six, gcc `-O2` two. The wide checked arithmetic assertions (#6475) compare the status and full stored result
+  against explicit mathematical values at signed/unsigned 128-bit boundaries, including mixed widths and a volatile destination.
 - `builtin_args.c` ([#5862](https://github.com/buster14a/buster/issues/5862)): `va_end` evaluates its argument and
   `__builtin_expect` its second one, once each, `volatile` reads included. An argument proven free of side effects
   emits no code (`wf_arg_needs_eval_cold`). An object with static storage, a parameter, a dereference, a
