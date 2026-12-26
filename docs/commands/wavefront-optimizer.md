@@ -130,8 +130,9 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
     argument, call result and `va_arg` without a class (`--self-test` has one of each).
   - **Aggregates** are addresses of copies in the frame. One goes straight to where it's needed if nothing in between can use
     that memory (#6086): a parameter's and a result's registers to their variable, arguments and a `return` from where they
-    were loaded. `COPY` and `FILL` are at most 64 bytes; larger ones are `MEMCPY` and `MEMSET`, which clobber what a call
-    does. `COPY` moves 8 bytes at a time, since a load of 16 waits for two stores of 8, and 16 for vectors and long copies.
+    were loaded. `COPY` and `FILL` move up to 64 bytes. They can name a frame slot with an offset for either address
+    (#6292). `COPY` uses pieces of 8 bytes to match stores of 8, or 16 for vectors and long copies. Larger operations
+    are `MEMCPY` and `MEMSET`, which clobber what a call does.
   - **`__int128` and `long double`** arithmetic is one `WIDE` operation that names the IR's opcode and types.
   - **Floating comparisons (#5832).** `<` and `<=` compare the operands the other way round, so that a NaN makes them
     false. `==` and `!=` have conditions of their own, `BUSTER_WF_B2_CC_OEQ` and `_UNE`, which are two x86 conditions

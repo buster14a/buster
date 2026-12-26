@@ -418,25 +418,29 @@ static void wf_fin_arg(WfFin* f, const WfOptPhysMop* pm)
 static void wf_fin_pieces(WfFin* f, const WfOptPhysMop* pm, bool fill)
 {
     const bool frame = (pm->flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u;
-    const bool outgoing = pm->cc_scale == BUSTER_WF_B2_OUTGOING;
+    const bool source = !fill && (pm->cc_scale & BUSTER_WF_B2_COPY_FROM_FRAME) != 0u;
+    const bool outgoing = !fill && pm->cc_scale == BUSTER_WF_B2_OUTGOING;
     const uint8_t to = outgoing ? (uint8_t)BUSTER_WF_B2_GPR_RSP : pm->src0_reg;
-    uint32_t piece = !fill && pm->dst_reg >= BUSTER_WF_B2_XMM_BASE ? 16u : 8u;
-    for (uint32_t at = 0u; at < (uint32_t)pm->imm32; at += piece)
+    const uint32_t byte = frame ? pm->cc_scale : (uint8_t)pm->disp;
+    const uint32_t count = source ? pm->cc_scale & 127u : (uint32_t)pm->imm32;
+    uint32_t piece = fill ? (byte == 0u || byte == 255u ? 8u : 4u) : pm->dst_reg >= BUSTER_WF_B2_XMM_BASE ? 16u : 8u;
+    for (uint32_t at = 0u; at < count; at += piece)
     {
-        const uint32_t left = (uint32_t)pm->imm32 - at;
+        const uint32_t left = count - at;
         while (piece > left)
         {
             piece /= 2u;
         }
         const uint8_t through = piece < 4u && pm->dst_reg >= BUSTER_WF_B2_XMM_BASE ? (uint8_t)BUSTER_WF_B2_GPR_RAX : pm->dst_reg;
         WfOptPhysMop dst = { .op = pm->op, .flags = frame ? BUSTER_WF_PMOP_F_MEM_FRAME : 0u };
-        WfOptPhysMop src = { .op = pm->op, .disp = (int32_t)at };
-        dst.disp = (fill ? 0 : pm->disp) + (int32_t)at;
+        WfOptPhysMop src = { .op = pm->op, .flags = source ? BUSTER_WF_PMOP_F_MEM_FRAME : 0u };
+        src.disp = (source ? pm->imm32 : 0) + (int32_t)at;
+        dst.disp = (frame || outgoing ? pm->disp : 0) + (int32_t)at;
         if (fill)
         {
             WfCorpusEncInsn* const in = wf_fin_put(f, WF_ENC_MOV, (uint8_t)piece, BUSTER_WF_CORPUS_REG_NONE, 0u);
             in->flags = BUSTER_WF_CORPUS_ENC_F_IMM;
-            in->imm = (int32_t)((uint32_t)pm->disp * (piece == 1u ? 1u : piece == 2u ? 0x101u : 0x1010101u));
+            in->imm = (int32_t)(byte * (piece == 1u ? 1u : piece == 2u ? 0x101u : 0x1010101u));
             in->imm = piece == 1u ? (int8_t)in->imm : piece == 2u ? (int16_t)in->imm : in->imm;
             wf_fin_mem(f, in, &dst, to, BUSTER_WF_CORPUS_REG_NONE, BUSTER_WF_IR_SYM_NONE);
         }

@@ -1070,6 +1070,10 @@ static void b2x_gen_aggregates(B2xGen* g)
         {
             b2x_def(g, B2X_ANY, "fill_$a_$b", "i32", "void", "  %1:ptr = symaddr @mid\n  %2:i64 = iconst $a\n  %3:i32 = iconst $b\n  memset %1, %3, %2\n  ret\n",
                     BUSTER_B2X_ARGS(lens[l], bytes[b]));
+            b2x_def(g, B2X_ANY, "fill_frame_$a_$b", "i32", "void",
+                    "  %1:ptr = alloca size 80 align 16\n  %2:i64 = iconst $a\n  %3:i32 = iconst $b\n  %4:i64 = iconst 7\n  %5:ptr = ptradd %1, %4\n"
+                    "  memset %5, %3, %2\n  %6:ptr = symaddr @mid\n  %7:ptr = ptradd %1, %4\n  memcpy %6, %7, %2\n  ret\n",
+                    BUSTER_B2X_ARGS(lens[l], bytes[b]));
         }
     }
 }
