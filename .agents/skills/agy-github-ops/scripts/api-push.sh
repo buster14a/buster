@@ -10,8 +10,8 @@
 #   - Strictly fast-forward-only (`force: false` on PATCH /git/refs, enforced
 #     atomically by GitHub). Non-fast-forward REST ref overwrites are disabled
 #     because GitHub's REST GET+PATCH is not an atomic compare-and-swap; for
-#     rewritten histories, push to a new branch name or merge origin/main so
-#     the ref update stays fast-forward.
+#     rewritten or non-linear histories, push to a new branch name or use a
+#     supported Git transport.
 #   - Never runs `git reset --hard` or discards uncommitted/staged edits. Local
 #     ref alignment runs only when on <branch>, `origin` is an exact GitHub URL
 #     for <owner/repo>, the worktree/index is completely clean, and fetched
@@ -25,7 +25,7 @@ set -euo pipefail
 while [ "$#" -gt 0 ]; do
     case "$1" in
     --force|-f|--force-with-lease|--force-with-lease=*)
-        echo "api-push: non-fast-forward API updates are disabled (REST GET+PATCH is not atomic); push a new branch name or merge base to stay fast-forward" >&2
+        echo "api-push: non-fast-forward API updates are disabled (REST GET+PATCH is not atomic); push a new branch name or use a supported Git transport" >&2
         exit 2
         ;;
     --)
@@ -132,7 +132,7 @@ if ref_json=$(api GET "/git/ref/heads/$branch" 2> /dev/null); then
     remote_old_sha=$(printf '%s' "$ref_json" | jq -r '.object.sha // ""')
     if [ -n "$remote_old_sha" ] && [ "$remote_old_sha" != "$base_sha" ]; then
         if ! git merge-base --is-ancestor "$remote_old_sha" "$base_sha" 2> /dev/null; then
-            echo "api-push: remote refs/heads/$branch ($remote_old_sha) is not an ancestor of $base_ref ($base_sha); fetch/merge or use a new branch name" >&2
+            echo "api-push: remote refs/heads/$branch ($remote_old_sha) is not an ancestor of $base_ref ($base_sha); push a new branch name or use a supported Git transport" >&2
             exit 1
         fi
     fi
