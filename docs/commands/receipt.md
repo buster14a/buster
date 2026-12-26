@@ -56,6 +56,9 @@ timings.
 another base or tree, a patch that does more than the renamed parent has, a program or corpus whose hash is missing or
 differs between two reports, and a result that isn't good: other code, a row that is over or undecided, a slower build.
 
+**Only one thing may stay open:** the wall time of the two clean builds, whose CPU time then decides
+([why](build.md#comparing-build-times)). The check counts them as *open*.
+
 **An exception by the owner** is a line in `receipt.txt` with a link to the comment that accepts it, for a row of `speed` or
 `times` alone. `check` prints it as *not good*:
 

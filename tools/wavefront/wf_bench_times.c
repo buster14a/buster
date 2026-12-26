@@ -575,7 +575,9 @@ static int times_print(const char* results, const TimesSettings* settings)
         {
             if (times_wanted(settings, scenario))
             {
-                printf("evidence result times %s %s\n", times_scenarios[scenario].name, words[times_judge(results, settings, scenario, times_rounds(results, settings, scenario))]);
+                const uint32_t rounds = times_rounds(results, settings, scenario);
+                const TimesVerdict verdict = times_judge(results, settings, scenario, rounds);
+                printf("evidence result times %s %s\n", times_scenarios[scenario].name, verdict == TIMES_PASSES && times_open(results, settings, scenario, rounds) ? "open" : words[verdict]);
             }
         }
         printf("evidence toolchain builds-on-the-9700X %s\n", settings->tools);

@@ -216,7 +216,7 @@ static const Kind kinds[] = {
     { .name = "cxx", .words = 2u, .against = AGAINST_UNCHANGED, .verdicts = { "same" }, .programs = { "buster-cxx" } },
     { .name = "test", .words = 1u, .against = AGAINST_NOTHING, .verdicts = { "pass" } },
     { .name = "speed", .words = 2u, .against = AGAINST_UNCHANGED, .verdicts = { "within" }, .excepted = true, .programs = { "%" }, .padded = true },
-    { .name = "times", .words = 1u, .against = AGAINST_UNCHANGED, .verdicts = { "within" }, .excepted = true },
+    { .name = "times", .words = 1u, .against = AGAINST_UNCHANGED, .verdicts = { "within", "open" }, .excepted = true },
 };
 
 #define BUSTER_RECEIPT_KINDS (sizeof(kinds) / sizeof(kinds[0]))
@@ -285,9 +285,11 @@ static void evidence_add_hash(Evidence* evidence, Problems* problems, char* name
     evidence->hash_count += 1u;
 }
 
+// Of the build times only the wall time of a clean build may stay open.
 static bool verdict_is_good(const Result* result)
 {
-    return strcmp(result->verdict, result->kind->verdicts[0]) == 0 || (result->kind->verdicts[1] != NULL && strcmp(result->verdict, result->kind->verdicts[1]) == 0);
+    const bool may = strcmp(result->verdict, "open") != 0 || strcmp(result->item, "times release") == 0 || strcmp(result->item, "times develop") == 0;
+    return strcmp(result->verdict, result->kind->verdicts[0]) == 0 || (may && result->kind->verdicts[1] != NULL && strcmp(result->verdict, result->kind->verdicts[1]) == 0);
 }
 
 // Whether a program of one side of a comparison has its hash in a report.
@@ -1406,6 +1408,8 @@ static const Fault faults[] = {
     { "a fixture of C++ that wasn't read", "sed -i '/cxx names declarations/d' cxx.report", "cxx names declarations is missing", true },
     { "a refused fixture of C++ that wasn't read", "sed -i '/cxx refused-names tokens/d' cxx.report", "cxx refused-names tokens is missing", true },
     { "a slower build", "sed -i 's/times develop within/times develop slower/' times.report", "times develop in times.report is `slower`", true },
+    { "a clean build whose wall time is open", "sed -i 's/times develop within/times develop open/' times.report", NULL, true },
+    { "an edit whose wall time is open", "sed -i 's/times import within/times import open/' times.report", "times import in times.report is `open`", true },
     { "a check that failed", "sed -i 's/test a\\/hand pass/test a\\/hand fail/' hand.report", "test a/hand in hand.report is `fail`", true },
     { "a check that wasn't run", "rm hand.report", "test a/hand is missing", true },
     { "a move that isn't finished", "sed -i 's/move left pass/move left fail/' move.report", "move left in move.report is `fail`", true },
@@ -1634,7 +1638,7 @@ static int self_test(void)
     (void)dup2(errors, 2);
     ok = ok && chdir("/") == 0;
     ok = system(text_of("rm -rf '%s'", work)) == 0 && ok;
-    printf("receipt --self-test: %s (%u records and runs of a queue, all but three with a fault that is refused in its own words)\n", ok ? "PASS" : "FAIL", judged);
+    printf("receipt --self-test: %s (%u records and runs of a queue, all but four with a fault that is refused in its own words)\n", ok ? "PASS" : "FAIL", judged);
     return ok ? 0 : 1;
 }
 
