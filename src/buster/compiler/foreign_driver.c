@@ -3469,6 +3469,14 @@ static int foreign_driver_link(ForeignDriverRun* run)
                     }
                 }
             }
+            if (foreign.failure.error == FOREIGN_ERROR_UNSUPPORTED && foreign.failure.detail_length != 0)
+            {
+                const uint32_t type = foreign.failure.import.type;
+                fprintf(stderr, ": section %.*s%s", (int)foreign.failure.detail_length, foreign.failure.detail,
+                        type == BUSTER_IMPORT_SHT_CREL ? " has compact relocations (CREL), which this linker doesn't read yet" :
+                        type == SHT_REL                ? " has relocations without addends (SHT_REL)" :
+                                                         "");
+            }
             if (foreign.failure.system_error != 0)
             {
                 fprintf(stderr, ": %s", strerror(foreign.failure.system_error));

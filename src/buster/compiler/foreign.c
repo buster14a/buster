@@ -854,7 +854,7 @@ struct ForeignFailure
     uint32_t argument;
     // What FOREIGN_ERROR_PLUGIN is about: the section's name or "LLVM bitcode", copied so that it outlives the input's
     // mapping (which foreign_release unmaps), detail_length bytes; or for FOREIGN_ERROR_ARGUMENTS, why a --start-lib or
-    // --end-lib is refused. Empty otherwise.
+    // --end-lib is refused; or for FOREIGN_ERROR_UNSUPPORTED, the section's name if it is about one. Empty otherwise.
     char detail[BUSTER_FOREIGN_FAILURE_DETAIL_BYTES];
     uint8_t detail_length;
     // What FOREIGN_ERROR_LIBRARY_UNDEFINED and FOREIGN_ERROR_LIBRARY_VERSION are about: the library, its reference or
@@ -1403,16 +1403,22 @@ static bool foreign_bitcode(String8 bytes)
            (bytes.length >= sizeof(wrapper) - 1 && memcmp(bytes.pointer, wrapper, sizeof(wrapper) - 1) == 0);
 }
 
+// Keeps what the failure is about, as much of it as there is room for.
+static void foreign_failure_detail(ForeignFailure* failure, String8 detail)
+{
+    const uint64_t length = detail.length < BUSTER_FOREIGN_FAILURE_DETAIL_BYTES - 1 ? detail.length : BUSTER_FOREIGN_FAILURE_DETAIL_BYTES - 1;
+    if (length != 0 && detail.pointer != 0)
+    {
+        memcpy(failure->detail, detail.pointer, length);
+    }
+    failure->detail_length = (uint8_t)length;
+}
+
 // Records an input that needs an LTO plugin, `detail` naming what does (a section's name or "LLVM bitcode").
 static void foreign_fail_plugin(ForeignLane* lane, uint64_t position, uint32_t input, uint32_t member, String8 detail)
 {
     ForeignFailure failure = foreign_failure(FOREIGN_ERROR_PLUGIN, position, input, member);
-    const uint64_t length = detail.length < BUSTER_FOREIGN_FAILURE_DETAIL_BYTES - 1 ? detail.length : BUSTER_FOREIGN_FAILURE_DETAIL_BYTES - 1;
-    if (length != 0 && detail.pointer != 0)
-    {
-        memcpy(failure.detail, detail.pointer, length);
-    }
-    failure.detail_length = (uint8_t)length;
+    foreign_failure_detail(&failure, detail);
     foreign_fail(lane, failure);
 }
 
@@ -2415,7 +2421,8 @@ static bool foreign_list_inputs(Foreign* foreign, ForeignLane* lane)
 
 static ForeignFailure foreign_import_failure(ImportResult read, uint64_t position, uint32_t input, uint32_t member)
 {
-    ForeignFailure result = foreign_failure(read.error == IMPORT_ERROR_MEMORY ? FOREIGN_ERROR_MEMORY : FOREIGN_ERROR_MALFORMED, position, input, member);
+    const ForeignError error = read.error == IMPORT_ERROR_MEMORY ? FOREIGN_ERROR_MEMORY : read.error == IMPORT_ERROR_UNSUPPORTED ? FOREIGN_ERROR_UNSUPPORTED : FOREIGN_ERROR_MALFORMED;
+    ForeignFailure result = foreign_failure(error, position, input, member);
     result.import = read;
     return result;
 }
@@ -3214,12 +3221,26 @@ static ImportResult foreign_section_failure(ImportError error, const ImportElf* 
     return result;
 }
 
+// The first section from `from` on whose relocations the link would lose, SHT_REL's or SHT_CREL's
+// (import_relocations_unread), or 0. The header pass finds the first of those types, which clang's call-graph profile
+// may be (#6305), with one that matters after it.
+static __attribute__((noinline)) uint32_t foreign_unread_relocations(const ImportElf* elf, uint32_t from)
+{
+    uint32_t result = 0;
+    for (uint32_t index = from; result == 0 && index < elf->section_count; index += 1)
+    {
+        const Elf64_Shdr header = import_section_header(elf, index);
+        result = import_relocations_unread(elf, &header) ? index : 0;
+    }
+    return result;
+}
+
 // What both paths check after the section table: the symbol table's sh_info (its first global symbol: from 1, the null
 // symbol being local, to its count) and each relocation section's header, from the list of them in section order: an
-// Elf64_Rela table linked to the symbol table, for a section of the object, at most one per section. An SHT_REL
-// section, which no x86-64 compiler writes, isn't linked here (import.c doesn't read one either): the first of it and a
-// bad relocation section in section order is reported.
-static ImportResult foreign_check_tables(ForeignObject* object, uint32_t rel_section, Arena* arena, Arena* scratch)
+// Elf64_Rela table linked to the symbol table, for a section of the object, at most one per section. `unread_section` is
+// the object's first section of relocations that aren't read here (foreign_unread_relocations), or 0: the first of it and
+// a bad relocation section in section order is reported.
+static ImportResult foreign_check_tables(ForeignObject* object, uint32_t unread_section, Arena* arena, Arena* scratch)
 {
     const ImportElf* elf = &object->elf;
     const ImportSymbols* symbols = &object->symbols;
@@ -3254,10 +3275,10 @@ static ImportResult foreign_check_tables(ForeignObject* object, uint32_t rel_sec
         uint64_t count = 0;
         const bool table = import_table(&header, sizeof(Elf64_Rela), &count) && count <= UINT32_MAX;
         const uint32_t target = header.sh_info;
-        if (rel_section != 0 && rel_section < index)
+        if (unread_section != 0 && unread_section < index)
         {
-            result = foreign_section_failure(IMPORT_ERROR_UNSUPPORTED, elf, rel_section);
-            result.type = SHT_REL;
+            result = foreign_section_failure(IMPORT_ERROR_UNSUPPORTED, elf, unread_section);
+            result.type = import_section_header(elf, unread_section).sh_type;
         }
         else if (!table || symbols->section == 0 || header.sh_link != symbols->section || target == SHN_UNDEF || target >= elf->section_count)
         {
@@ -3284,10 +3305,10 @@ static ImportResult foreign_check_tables(ForeignObject* object, uint32_t rel_sec
         object->reloc_targets = reloc_targets;
         object->reloc_sizes = reloc_sizes;
     }
-    if (result.error == IMPORT_ERROR_NONE && rel_section != 0)
+    if (result.error == IMPORT_ERROR_NONE && unread_section != 0)
     {
-        result = foreign_section_failure(IMPORT_ERROR_UNSUPPORTED, elf, rel_section);
-        result.type = SHT_REL;
+        result = foreign_section_failure(IMPORT_ERROR_UNSUPPORTED, elf, unread_section);
+        result.type = import_section_header(elf, unread_section).sh_type;
     }
     object->global_count = result.error == IMPORT_ERROR_NONE && symbols->section != 0 ? symbols->count - object->first_global : 0;
     return result;
@@ -3582,7 +3603,8 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
         .pointer = section_names.pointer,
         .length = names_terminated ? section_names.length : import_strings_end(section_names),
     };
-    uint32_t rel_section = 0;
+    // The first section of a type of relocations that isn't read here.
+    uint32_t unread_section = 0;
     // The pass stops after a batch with a section outside the file, `outside` its lanes: the loop carries those alone,
     // and what failed is told after it.
     uint32_t outside = 0;
@@ -3754,7 +3776,7 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
         const uint32_t symtab = active & import_lanes_equal(type, SHT_SYMTAB);
         const uint32_t shndx = active & import_lanes_equal(type, SHT_SYMTAB_SHNDX);
         const uint32_t rela = active & import_lanes_equal(type, SHT_RELA);
-        const uint32_t rel = active & import_lanes_equal(type, SHT_REL);
+        const uint32_t unread = active & (import_lanes_equal(type, SHT_REL) | import_lanes_equal(type, BUSTER_IMPORT_SHT_CREL));
         const uint32_t group = active & import_lanes_equal(type, SHT_GROUP);
         const uint32_t grouped_flag = active & import_lanes_have(flags, SHF_GROUP);
         const uint32_t alloc = active & import_lanes_have(flags, SHF_ALLOC);
@@ -3784,10 +3806,10 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
         const uint32_t aligned = power_of_two & _mm512_cmple_epu64_mask(alignment_log2, _mm512_set1_epi64(BUSTER_LINK_MAX_ALIGNMENT_LOG2));
         const uint32_t unwind = import_lanes_equal(type, SHT_X86_64_UNWIND);
         const uint32_t contents = import_lanes_equal(type, SHT_PROGBITS) | nobits | init_array | fini_array | preinit_array | unwind | import_lanes_equal(type, SHT_NOTE);
-        const uint32_t unsupported = ~excluded & (import_lanes_equal(type, SHT_REL) |
-                                     // A writable+executable section is refused, as the exact pass refuses it (#5022).
-                                     (import_lanes_have(flags, SHF_ALLOC) & import_lanes_have(flags, SHF_WRITE) & import_lanes_have(flags, SHF_EXECINSTR) & contents));
-        const uint32_t dropped = excluded | ~alloc | group | import_lanes_equal(type, BUSTER_IMPORT_SHT_GNU_SFRAME) | matches[IMPORT_PATTERN_SFRAME];
+        // A writable+executable section is refused, as the exact pass refuses it (#5022).
+        const uint32_t unsupported = ~excluded & import_lanes_have(flags, SHF_ALLOC) & import_lanes_have(flags, SHF_WRITE) & import_lanes_have(flags, SHF_EXECINSTR) & contents;
+        // Relocations that aren't read are refused after the pass (foreign_unread_relocations), or don't matter.
+        const uint32_t dropped = excluded | ~alloc | group | unread | import_lanes_equal(type, BUSTER_IMPORT_SHT_GNU_SFRAME) | matches[IMPORT_PATTERN_SFRAME];
         uint32_t left = active & ~unsupported & ~dropped;
         const uint32_t no_contents = left & ~contents;
         left &= contents;
@@ -3863,7 +3885,7 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
         object->priority_section_count += (uint32_t)__builtin_popcount(priority);
         grouped_carry = foreign_store_bits(shf_group_bits, first, grouped_flag, grouped_carry);
         alloc_carry = foreign_store_bits(alloc_bits, first, alloc, alloc_carry);
-        rel_section = rel_section == 0 && rel != 0 ? first + (uint32_t)__builtin_ctz(rel) : rel_section;
+        unread_section = unread_section == 0 && unread != 0 ? first + (uint32_t)__builtin_ctz(unread) : unread_section;
     }
     object->relocation_count = found.relocation_count;
     bool result = header && room_made && outside == 0 && named;
@@ -3877,7 +3899,8 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
         {
             bool tables_ok = false;
             bool memory_failed = false;
-            if (rel_section == 0 && rela_entsizes_ok)
+            unread_section = BUSTER_UNLIKELY(unread_section != 0) ? foreign_unread_relocations(elf, unread_section) : 0;
+            if (unread_section == 0 && rela_entsizes_ok)
             {
                 tables_ok = foreign_check_tables_vector(object, rela_links, rela_infos, rela_sizes, scratch.arena, &memory_failed);
             }
@@ -3890,7 +3913,7 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
             else if (!tables_ok)
             {
                 object->eh_frame_rela_section = 0;
-                const ImportResult tables = foreign_check_tables(object, rel_section, arena, scratch.arena);
+                const ImportResult tables = foreign_check_tables(object, unread_section, arena, scratch.arena);
                 result = tables.error == IMPORT_ERROR_NONE;
                 if (!result)
                 {
@@ -4087,7 +4110,15 @@ static void foreign_object_headers(Foreign* foreign, uint32_t id, ForeignLane* l
         object->rare |= memmem(path.pointer, path.length, "crt1", 4) != 0 ? BUSTER_FOREIGN_RARE_CRT : 0;
         if (!headers)
         {
-            foreign_fail(lane, foreign_import_failure(read, object->position, object->input, object->member));
+            ForeignFailure refused = foreign_import_failure(read, object->position, object->input, object->member);
+            String8 section = { 0 };
+            if (refused.error == FOREIGN_ERROR_UNSUPPORTED && read.section != 0 && read.section < object->elf.section_count)
+            {
+                const Elf64_Shdr header = import_section_header(&object->elf, read.section);
+                (void)import_section_name(&object->elf, &header, &section);
+            }
+            foreign_failure_detail(&refused, section);
+            foreign_fail(lane, refused);
         }
         if (headers && object->lto_section != 0 && foreign_object_slim(object))
         {

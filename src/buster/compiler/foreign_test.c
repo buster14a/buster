@@ -3004,13 +3004,13 @@ static bool foreign_test_refusals(const char* directory, Arena* arena)
         const uint64_t name = offsetof(Elf64_Sym, st_name);
         foreign_test_malformed(&tally, "a local symbol among the global ones", object, offset + info, 1, ELF64_ST_INFO(STB_LOCAL, STT_OBJECT), FOREIGN_ERROR_MALFORMED,
                                foreign_test_place(IMPORT_ERROR_BOUNDS, 0, index, 0, offset), arena);
-        foreign_test_malformed(&tally, "a global SECTION symbol", object, offset + info, 1, ELF64_ST_INFO(STB_GLOBAL, STT_SECTION), FOREIGN_ERROR_MALFORMED,
+        foreign_test_malformed(&tally, "a global SECTION symbol", object, offset + info, 1, ELF64_ST_INFO(STB_GLOBAL, STT_SECTION), FOREIGN_ERROR_UNSUPPORTED,
                                foreign_test_place(IMPORT_ERROR_UNSUPPORTED, 0, index, STT_SECTION, offset), arena);
-        foreign_test_malformed(&tally, "a binding no symbol has", object, offset + info, 1, ELF64_ST_INFO(STB_HIPROC, STT_OBJECT), FOREIGN_ERROR_MALFORMED,
+        foreign_test_malformed(&tally, "a binding no symbol has", object, offset + info, 1, ELF64_ST_INFO(STB_HIPROC, STT_OBJECT), FOREIGN_ERROR_UNSUPPORTED,
                                foreign_test_place(IMPORT_ERROR_UNSUPPORTED, 0, index, STB_HIPROC, offset), arena);
         foreign_test_malformed(&tally, "a section index past the table", object, offset + shndx, 2, 0xfeff, FOREIGN_ERROR_MALFORMED,
                                foreign_test_place(IMPORT_ERROR_BOUNDS, 0, index, 0, offset), arena);
-        foreign_test_malformed(&tally, "a reserved section index", object, offset + shndx, 2, SHN_LOPROC, FOREIGN_ERROR_MALFORMED,
+        foreign_test_malformed(&tally, "a reserved section index", object, offset + shndx, 2, SHN_LOPROC, FOREIGN_ERROR_UNSUPPORTED,
                                foreign_test_place(IMPORT_ERROR_UNSUPPORTED, 0, index, STT_OBJECT, offset), arena);
         foreign_test_malformed(&tally, "a common symbol aligned to 3", object, offset + value, 8, 3, FOREIGN_ERROR_MALFORMED,
                                foreign_test_place(IMPORT_ERROR_BOUNDS, 0, index, 0, offset), arena);
@@ -3032,8 +3032,10 @@ static bool foreign_test_refusals(const char* directory, Arena* arena)
                                    foreign_test_place(IMPORT_ERROR_BOUNDS, rela, 0, 0, rela_header), arena);
             foreign_test_malformed(&tally, "a relocation section for no section", object, rela_header + offsetof(Elf64_Shdr, sh_info), 4, 0, FOREIGN_ERROR_MALFORMED,
                                    foreign_test_place(IMPORT_ERROR_BOUNDS, rela, 0, 0, rela_header), arena);
-            foreign_test_malformed(&tally, "an SHT_REL section", object, rela_header + offsetof(Elf64_Shdr, sh_type), 4, SHT_REL, FOREIGN_ERROR_MALFORMED,
+            foreign_test_malformed(&tally, "an SHT_REL section", object, rela_header + offsetof(Elf64_Shdr, sh_type), 4, SHT_REL, FOREIGN_ERROR_UNSUPPORTED,
                                    foreign_test_place(IMPORT_ERROR_UNSUPPORTED, rela, 0, SHT_REL, rela_header), arena);
+            foreign_test_malformed(&tally, "an SHT_CREL section", object, rela_header + offsetof(Elf64_Shdr, sh_type), 4, BUSTER_IMPORT_SHT_CREL, FOREIGN_ERROR_UNSUPPORTED,
+                                   foreign_test_place(IMPORT_ERROR_UNSUPPORTED, rela, 0, BUSTER_IMPORT_SHT_CREL, rela_header), arena);
         }
         foreign_test_vector_reports(&tally, object, &table, arena);
     }
