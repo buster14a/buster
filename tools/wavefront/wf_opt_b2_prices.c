@@ -481,6 +481,74 @@ static bool b2_run_price_memory(bool quiet)
     return ok;
 }
 
+// Whether prices are right in a function of a size that few of the corpora have: 2100 values over calls, so that rows take more than one vector and the values with a
+// number share bits. Two loops, one in the other, call and read every 7th and every 11th of them. Behind both each is read once.
+static bool b2_run_many_prices(bool quiet)
+{
+    const uint32_t values = 2100u;
+    const size_t room = (size_t)1u << 19;
+    B2xSuite s;
+    WfOptB2FuncOut out;
+    WfOptB2VerifyErr err;
+    WfOptIrArena arena;
+    memset(&s, 0, sizeof(s));
+    memset(&out, 0, sizeof(out));
+    memset(&err, 0, sizeof(err));
+    err.ok = true;
+    char* const ir = wf_opt_ir_arena_init(&arena, UINT64_C(64) << 20) ? (char*)wf_opt_ir_arena_alloc(&arena, room, 64u) : NULL;
+    bool ok = ir != NULL;
+    size_t at = ok ? (size_t)snprintf(ir, room, "extern fn @g() -> void\nfn @f(i64, i64) -> i64 [auto] {\nbb0:\n  %%0:i64 = param 0\n  %%1:i64 = param 1\n") : 0u;
+    uint32_t next = 2u;
+    for (uint32_t k = 0u; k < values && ok; k += 1u, next += 1u)
+    {
+        at += (size_t)snprintf(ir + at, room - at, "  %%%u:i64 = sub %%%u, %%1\n", next, k == 0u ? 0u : next - 1u);
+    }
+    // Numbers behind the values: 0, 1 and 9, then the two loops' counters and their next values.
+    const uint32_t zero = 5000u;
+    at += ok ? (size_t)snprintf(ir + at, room - at, "  %%5000:i64 = iconst 0\n  %%5001:i64 = iconst 1\n  %%5002:i64 = iconst 9\n  br bb1\nbb1:\n  %%5003:i64 = phi2 %%5000, %%5004\n  call @g()\n") : 0u;
+    uint32_t sum = zero;
+    next = 6000u;
+    for (uint32_t k = 0u; k < values && ok; k += 11u, next += 1u)
+    {
+        at += (size_t)snprintf(ir + at, room - at, "  %%%u:i64 = xor %%%u, %%%u\n", next, 2u + k, sum);
+        sum = next;
+    }
+    at += ok ? (size_t)snprintf(ir + at, room - at, "  store %%1, %%%u align 1 alias 0\n  br bb2\nbb2:\n  %%5005:i64 = phi2 %%5000, %%5006\n", sum) : 0u;
+    sum = zero;
+    for (uint32_t k = 0u; k < values && ok; k += 7u, next += 1u)
+    {
+        at += (size_t)snprintf(ir + at, room - at, "  %%%u:i64 = xor %%%u, %%%u\n", next, 2u + k, sum);
+        sum = next;
+    }
+    at += ok ? (size_t)snprintf(ir + at, room - at, "  store %%1, %%%u align 1 alias 0\n  call @g()\n  %%5006:i64 = add %%5005, %%5001\n  %%5007:i1 = icmp ult %%5006, %%5002\n  cond_br %%5007, bb2, bb3\nbb3:\n"
+                                                     "  %%5004:i64 = add %%5003, %%5001\n  %%5008:i1 = icmp ult %%5004, %%5002\n  cond_br %%5008, bb1, bb4\nbb4:\n", sum) : 0u;
+    sum = zero;
+    for (uint32_t k = 0u; k < values && ok; k += 1u, next += 1u)
+    {
+        at += (size_t)snprintf(ir + at, room - at, "  %%%u:i64 = xor %%%u, %%%u\n", next, 2u + k, sum);
+        sum = next;
+    }
+    at += ok ? (size_t)snprintf(ir + at, room - at, "  ret %%%u\n}\n", sum) : 0u;
+    ok = ok && at < room && b2_mask_compile(&s, ir, at, NULL) != NULL && wf_b2_soa_run_func(&s.code.work, &s.code.soa.funcs[0], 0u, WF_B2_K_ALL, true, &out) && out.prices != NULL;
+    uint32_t over = 0u;
+    for (uint32_t v = 0u; v < out.val_count && ok; v += 1u)
+    {
+        over += out.prices[v].keep != 0u ? 1u : 0u;
+    }
+    const bool checked = ok && over >= values && b2_check_prices(&arena, &s.mod.funcs[0], 0u, &out, &err);
+    if (!checked)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [prices]: many values: %s; %u of %u are over calls\n", !ok ? "not compiled" : err.ok ? "too few have a price" : err.msg, over, values);
+    }
+    else if (!quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: %u values over calls in two loops have the prices that their operations say\n", over);
+    }
+    b2_mask_close(&s);
+    wf_opt_ir_arena_destroy(&arena);
+    return checked;
+}
+
 // Whether K-RA works out what was worked out by hand.
 static bool b2_run_call_prices(bool quiet)
 {

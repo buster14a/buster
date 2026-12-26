@@ -296,6 +296,7 @@ look at the operands of 222,000 operations, and about +1.0 M for the table, whic
   only a phi takes the value. `--verify` and `--exec` work out each price again from the operations, in another way than K-RA. The stores and
   the loads back into the register have to be exactly those of the price, and the loads of last reads at most.
 - **The choice:** two functions by hand, in which each of the four rules has to give the registers to the values that would lose most.
+- **Size:** one function has 2100 values over calls in two loops, more than a vector of rows and the table of values hold.
 - **Too little memory:** 23 functions get every limit of memory up to what K-RA takes, and fail or keep their prices and operations. One without prices would
   pass the check above.
 - **Values** (`wf_opt_b2_exec_calls.c`): 464 functions with 3 to 13 values over calls, which run in the interpreter and natively: over one call and two, over
@@ -315,8 +316,8 @@ look at the operands of 222,000 operations, and about +1.0 M for the table, whic
 - **A register that has been free since a value started** is one whose last value ended before that. The new value's own start isn't enough to ask for.
 - **Room for a table that few functions need** costs every run a page of 2 MiB if it moves the peak over a border: 0.5 M cycles. It's taken where the table
   is made.
-- **The table of values with a number is folded** in functions with 2048 values or more, so a value without one can pass. What goes to number 0 counts for
-  nothing, and that place has to end as 0.
+- **The table of values with a number is folded** in functions with 2048 values or more, so a value without one can pass. Over calls a second look drops it.
+  What it adds to number 0's price of a slot nobody reads.
 - **`wf_b2_soa_ra_alloc`'s loop:** one more check per value costs 2.5% to 5% of K-RA. So the prices come from a pass of their own, and only
   the rare path asks for them.
 
