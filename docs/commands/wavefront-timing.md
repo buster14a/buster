@@ -26,6 +26,17 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   `origin/main` on the 9700X, whole: it builds both at the eight standard pads, checks the placements, copies them to the
   machine, takes the lock for holds of under two minutes with pauses between them, and prints the table for the pull request.
 
+  **Waiting for a turn.** Each driver (`buster-wf-cc`, `buster-wf-opt`) has one queue for all eight corpora and one
+  for subsets. One controller per queue can request time on the 9700X. Others in that queue wait until the controller
+  finishes or exits. Between holds it gives up the machine and pauses for 1 s after success or 30 s after failure.
+  Only `exclusive.sh` grants machine time. CI, older sweeps and other measurements still use the same machine lock.
+
+  The runner logs its admission delay separately from the machine wait. Each queue uses a file lock under
+  `~/buster-fast-bench/` named `.wf-sweep-{cc,opt}-{full,subset}`. Leave these files in place. The kernel releases
+  the lock when the controller exits. A hold already sent to `exclusive.sh` can still run to completion. The file
+  locks give no guarantee of arrival order or a maximum wait. Older controllers bypass admission until they finish,
+  so more than four sweeps can still be waiting for machine time during the transition.
+
   ```sh
   clang -O2 tools/wavefront/wf_bench.c -o build/wf_bench -lm
   build/wf_bench --sweep build build/sweep-6211 /tmp/wf-inputs   # inputs: fetch-pinned wavefront /tmp/wf-inputs
