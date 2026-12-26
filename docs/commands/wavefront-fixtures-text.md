@@ -38,6 +38,10 @@ Part of [the wavefront guide](wavefront.md).
 - `tiles.c`: literals of up to five pieces at every column, at every tile target from 16 to 80. A lexing
   round must not end inside a literal, and each object must equal the default target's. Its 64 `int loneN = 7 / 1;`
   lines hung the driver at 17 of those targets before #5312's fix (below).
+- `pp_runs.c` ([#5717](https://github.com/buster14a/buster/issues/5717)) checks function-like names before directives,
+  at the end of a header and across ordinary whitespace, including aliases, calls and pasted names. It also checks
+  nested lookups across define, undef and pop, and a pasted `__COUNTER__` that selects another expansion before
+  a conditional. Every tile target from 16 to 80 must give the same object.
 - `pp_tmpl.c`: C17 preprocessor bytecode template, redefinition invalidation (`pdep` dedup and `>272`
   overflow fallback), dynamic `__LINE__` pasting, Tag-7 SIMD burst, Tag-8 fast patching, hoisted
   object/function X-list streaming, hideset disjointness, `#exp` spacing, and `__COUNTER__` exactness,
