@@ -187,6 +187,30 @@ static int wf_generate_corpus(const char* out_path, uint64_t target_bytes)
     return result;
 }
 
+// The index folds four bytes together. Check the two masks against the scalar grammar for every byte in every lane.
+static bool wf_test_name_masks(void)
+{
+    bool ok = true;
+    const __m512i lanes = _mm512_load_si512(wf_iota64);
+    for (uint32_t base = 0u; base < 256u && ok; base += 1u)
+    {
+        const __m512i v = _mm512_add_epi8(lanes, _mm512_set1_epi8((char)base));
+        const uint64_t word = wf_name_mask(v);
+        const uint64_t start = wf_name_start_mask(v);
+        for (uint32_t lane = 0u; lane < 64u; lane += 1u)
+        {
+            const uint8_t c = (uint8_t)(base + lane);
+            if (((word >> lane) & 1u) != wf_pp_is_ident_cont(c) || ((start >> lane) & 1u) != wf_pp_is_ident_start(c))
+            {
+                printf("wf_test_name_masks: byte %u in lane %u\n", (unsigned)c, lane);
+                ok = false;
+                break;
+            }
+        }
+    }
+    return ok;
+}
+
 // Verify that the #line cache keeps its logical line wide and unclamped, so forward saturation followed by a
 // backward lookup gives the same answer as a fresh lookup, and that saved include-point state restores the wide
 // anchor (#5527).
@@ -2285,7 +2309,7 @@ static int wf_run_oracle_test(void)
                                         }
                                         if (!done)
                                         {
-                                            if (!wf_test_line_cache_order())
+                                            if (!wf_test_name_masks() || !wf_test_line_cache_order())
                                             {
                                                 result = 1;
                                                 done = true;

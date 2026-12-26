@@ -284,14 +284,24 @@ a line number is missing or is none; before, each was skipped or read as somethi
 
 - **After `#`:** nothing but blanks and comments to the line's end is the null directive, a digit starts a line marker, and
   anything else (`#@`, `#!`, `#define$X`) is an `invalid preprocessing directive` (`wf_pp_unknown_directive_cold`).
-- **After `#define`, `#undef`, `#ifdef`, `#ifndef`:** `wf_pp_macro_name_cold` refuses `macro name missing` and `macro name must be
-  an identifier`. The fast paths take only a name that starts with a letter or `_`, so every other one reaches it. VT, FF and
-  NUL before the name are blanks, as they are before the directive's name.
-- **`$`, UTF-8 and universal character names** begin identifiers to clang and gcc, so a directive with one is not
-  refused. The engine defines no such macro yet (#5915).
-- **Parameters:** the body parser reads them only when the macro is used, so `wf_pp_params_check` checks every function-like
-  `#define`. One load accepts a plain list by its masks, with the `)` looked for only before the logical line's end; comments, splices, `...`, `$`, long lists and errors go to
-  `wf_pp_params_check_cold`. It doesn't look for a name used twice.
+- **After `#define`, `#undef`, `#ifdef`, `#ifndef`**, `wf_pp_macro_name_cold` diagnoses a missing or invalid name.
+  The fast paths take names starting with an ASCII letter, `_` or `$` (#6198). VT, FF and NUL before the name
+  are blanks, as they are before the directive's name. UTF-8 and universal character names take the existing
+  fallback (#5915).
+- **Name masks.** `wf_name_mask` and `wf_name_start_mask` share one shuffle by the low six bits of each byte.
+  A signed byte must exceed its slot's bound. Every non-ASCII byte is negative. At each slot the upper ASCII
+  candidate may be a letter or `_`. The only accepted lower candidates are `$` (paired with `d`) and the digits
+  (paired with `p` through `y`). A digit is exactly one above its bound. Subtracting one with signed saturation
+  before the comparison drops just the digits, without turning 0x80 into a positive byte. The lexer, flat
+  conditional evaluator, definition batches, macro bodies and parameter checks use these sets. The driver's
+  `wf_test_name_masks` checks every byte in every lane against the scalar preprocessor predicates.
+- **The line boundary.** If the mask through the first backslash contains a newline, the first newline
+  precedes any backslash. A block with no backslash has all 64 bits in that mask. `wf_newline_before_backslash`
+  tests this for single directives and runs of definitions. A possible splice still takes the full scan.
+- **Parameters.** The body parser reads them only when the macro is used, so `wf_pp_params_check` checks every
+  function-like `#define`. One load accepts a plain list by its masks, with the `)` looked for only before the
+  logical line's end. Comments, splices, `...`, long lists and errors go to `wf_pp_params_check_cold`.
+  It doesn't look for a name used twice.
 - **Line numbers:** `#line` or a line marker without a decimal number (`#1x`, `#line X`) is refused.
 - **Tests:** the `values` suite's `directive name` refusal rows and `directive_name.c`.
 
