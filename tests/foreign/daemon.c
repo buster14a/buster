@@ -998,6 +998,43 @@ static void daemon_test_unwind(DaemonTest* test)
     }
 }
 
+// One byte can split a pair of folded functions. The report goes to the client even on a repeated request.
+static void daemon_test_icf(DaemonTest* test)
+{
+    static const char* const options[] = { "-c", NULL };
+    char source[DAEMON_TEST_PATH_BYTES + 64];
+    char output[DAEMON_TEST_PATH_BYTES + 64];
+    char fresh[DAEMON_TEST_PATH_BYTES + 64];
+    char log[DAEMON_TEST_PATH_BYTES + 64];
+    snprintf(source, sizeof(source), "%s/icf.s", test->directory);
+    snprintf(output, sizeof(output), "%s/icf", test->directory);
+    snprintf(fresh, sizeof(fresh), "%s/icf-fresh", test->directory);
+    snprintf(log, sizeof(log), "%s/icf.log", test->directory);
+    for (uint32_t edit = 0; edit < 2; edit += 1)
+    {
+        char text[256];
+        const int length = snprintf(text, sizeof(text), ".section .text.first,\"ax\",@progbits\n.globl _start\n_start: ret\n"
+                                    ".section .text.other,\"ax\",@progbits\nother: %s\n", edit == 0 ? "ret" : "nop");
+        const bool built = daemon_test_write(source, text, (uint64_t)length) && daemon_test_build(test, "icf.s", "icf.o", options);
+        daemon_test_expect(test, built, "assemble the ICF edit", source);
+        char* link[] = { (char*)test->ld, "--icf=all", "icf.o", "-o", "icf", NULL, NULL };
+        const bool linked = built && daemon_test_spawn(test, link, test->client_environment, log) == 0;
+        link[4] = "icf-fresh";
+        const bool exact = linked && daemon_test_spawn(test, link, environ, log) == 0 && daemon_test_same_bytes(output, fresh);
+        daemon_test_expect(test, exact, "the ICF edit matches a fresh link", output);
+        link[5] = "--print-icf-sections";
+        for (uint32_t pass = 0; exact && pass < 2; pass += 1)
+        {
+            const int status = daemon_test_spawn(test, link, test->client_environment, log);
+            uint64_t size = 0;
+            char* report = daemon_test_read(log, &size);
+            const bool printed = report != NULL && memmem(report, size, "(.text.other)", 13) != NULL;
+            free(report);
+            daemon_test_expect(test, status == 0 && printed == (edit == 0), "the client prints the current folds", log);
+        }
+    }
+}
+
 // A unit of the edits of one or two units before a relink (daemon_test_pairs): what an edit gives it. A null string is the
 // unit's own, the same in every edit.
 typedef struct DaemonTestUnit DaemonTestUnit;
@@ -2504,6 +2541,7 @@ int main(int argc, char** argv)
         {
             daemon_test_strings(&test);
             daemon_test_unwind(&test);
+            daemon_test_icf(&test);
         }
         daemon_test_expect(&test, !started || daemon_test_stop(&test), "the daemon of two entries stops with status 0", "after its links");
         const bool version_started = daemon_test_start(&test, NULL);

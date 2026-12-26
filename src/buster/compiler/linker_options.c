@@ -113,14 +113,14 @@ struct LinkerOptions
     NAME("disable-new-dtags") NAME("discard-none") NAME("dynamic-linker") NAME("dynamic-list") NAME("eh-frame-hdr") \
     NAME("enable-new-dtags") NAME("end-group") NAME("end-lib") NAME("entry") NAME("export-dynamic") \
     NAME("export-dynamic-symbol") NAME("export-dynamic-symbol-list") NAME("fatal-warnings") NAME("gc-sections") \
-    NAME("hash-style") NAME("help") NAME("incremental") NAME("lanes") NAME("merge-debug-strings") NAME("merge-strings") \
+    NAME("hash-style") NAME("help") NAME("icf") NAME("incremental") NAME("lanes") NAME("merge-debug-strings") NAME("merge-strings") \
     NAME("no-allow-shlib-undefined") NAME("no-as-needed") NAME("no-color-diagnostics") NAME("no-dedup-unwind") \
     NAME("no-dynamic-linker") NAME("no-gc-sections") NAME("no-incremental") NAME("no-merge-debug-strings") \
     NAME("no-merge-strings") NAME("no-undefined") NAME("no-warn-rwx-segments") NAME("no-warn-symbol-ordering") \
     NAME("no-whole-archive") NAME("plugin") NAME("plugin-opt") NAME("pop-state") NAME("push-state") NAME("scalar") \
     NAME("script") NAME("soname") NAME("start-group") NAME("start-lib") NAME("startup-applies-irelative") NAME("strip-all") \
     NAME("strip-debug") NAME("symbol-ordering-file") NAME("sysroot") NAME("threads") NAME("time") NAME("undefined") \
-    NAME("version-script") NAME("warn-symbol-ordering") NAME("whole-archive")
+    NAME("version-script") NAME("warn-symbol-ordering") NAME("whole-archive") NAME("print-icf-sections") NAME("no-print-icf-sections")
 
 #define BUSTER_LINKER_LONG_NAME(name) name,
 static const char* const linker_options_long_names[] = { BUSTER_LINKER_LONG_NAMES(BUSTER_LINKER_LONG_NAME) };

@@ -18,3 +18,19 @@ requirements. [Command index](README.md).
   and GNU ld/lld runtime checks. Run tests under the shared 9700X lock. The
   linker guide's "Foreign section garbage collection" documents borrowed
   lifetimes, terminal-pooling order and complete measurement boundaries.
+
+## Identical code folding (#6369)
+
+`foreign_icf.c` uses the marked graph and its virtual unwind records. With
+`--icf=all`, the driver and daemon run the same lane collective. A change to
+one input can split a whole group, so the daemon relinks changed inputs.
+No folding pass runs by default. See the [driver contract](../foreign-driver.md#transformation-and-ownership-contract).
+
+`test-foreign` runs the grouping algorithm on 1, 2, 3 and 8 lanes, including
+three rings where a difference must travel around one ring. It also forces a
+hash collision. The driver tests under `tests/foreign/icf` check identical
+output and reports across lane requests, mutual and self recursion, GC,
+different relocation targets and addends, symbol versions, preemption,
+address-significant data, debug tombstones and the remaining FDE count.
+`--cross-check` compares the executable cases with lld. Buster keeps different
+personalities separate even when lld folds the two bodies.
