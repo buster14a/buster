@@ -516,10 +516,10 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   are registers. The value fixtures `vector_*.c` have the operators on values in range.
 - A function whose IR needs more room than its tokens suggest.
 - Units that fill the tables above (`wf_gates --fixture tables BUSTER_WF_CC CLANG BUSTER_WF_OPT`, 4 s): programs against clang's, 1,012 to 1,043
-  addresses, 65,535 functions and one more, 70,535 that nothing calls, a unit before and after clang's preprocessor, and one without memory. The
+  addresses, 616 to 647 strings, 65,535 functions and one more, 70,535 that nothing calls, a unit before and after clang's preprocessor, and one without memory. The
   numbers just around each table's size are in `wf_opt_test --ir`. The `rad` gate has `lnk.c` after clang's preprocessor. The `san` gate's driver is
   built with `BUSTER_WF_OPT_SMALL_TABLES=1`: each table starts with one element, and is poisoned where it was once it has moved. It compiles
-  c-testsuite, SQLite and Lua, and `tests/wavefront/opt_exec/tables.c` with each growth refused in turn (`BUSTER_WF_OPT_FAIL_GROWTH`).
+  c-testsuite, SQLite and Lua, and `tests/wavefront/opt_exec/tables.c`, and `symbols.c` from the usual sizes, with each growth refused in turn (`BUSTER_WF_OPT_FAIL_GROWTH`).
 - Every fixture of `tests/wavefront/values` against clang. `wf_opt_fallbacks` lists the fixtures with functions that fall back
   and how many each has, so a change either way is a change of that table.
 - `tests/wavefront/opt_exec/late_refusal.c`: functions refused in the last step, before and after functions that aren't,

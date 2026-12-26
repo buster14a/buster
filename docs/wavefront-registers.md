@@ -301,8 +301,9 @@ look at the operands of 222,000 operations, and about +1.0 M for the table, whic
   only a phi takes the value. `--verify` and `--exec` work out each price again from the operations, in another way than K-RA. The stores and
   the loads back into the register have to be exactly those of the price, and the loads of last reads at most.
 - **The choice:** two functions by hand, in which each of the four rules has to give the registers to the values that would lose most.
-- **What is alive** (`wf_opt_b2_graphs.c`): 20,000 functions of random rows, variables and writes on random graphs, with the answers worked out from the
-  definitions. In 18,000 of them one word holds all values.
+- **What is alive** (`wf_opt_b2_graphs.c`): 20,000 functions of random rows, phis, variables and writes on random graphs, with the answers worked out from
+  the definitions. In 14,000 of them one word holds all values, 7,900 with phis. And 18 functions with exactly 63, 64 or 65 values between blocks.
+- **Small units with many symbols:** `opt_exec/symbols.c` and the sizes around the first table's, also with each growth of a table refused.
 - **Size:** one function has 2100 values over calls in two loops, more than a vector of rows and the table of values hold.
 - **Too little memory:** 23 functions get every limit of memory up to what K-RA takes, and fail or keep their prices and operations. One without prices would
   pass the check above.
