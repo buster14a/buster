@@ -1022,9 +1022,9 @@ static void daemon_test_icf(DaemonTest* test)
         link[4] = "icf-fresh";
         const bool exact = linked && daemon_test_spawn(test, link, environ, log) == 0 && daemon_test_same_bytes(output, fresh);
         daemon_test_expect(test, exact, "the ICF edit matches a fresh link", output);
-        link[5] = "--print-icf-sections";
-        for (uint32_t pass = 0; exact && pass < 2; pass += 1)
+        for (uint32_t pass = 0; exact && pass < 4; pass += 1)
         {
+            link[5] = pass < 2 ? "--print-icf-sections" : "-print-icf-sections";
             const int status = daemon_test_spawn(test, link, test->client_environment, log);
             uint64_t size = 0;
             char* report = daemon_test_read(log, &size);

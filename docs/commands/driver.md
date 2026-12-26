@@ -44,9 +44,10 @@ arenas' reservations (64 GiB for the resolution's, 64 GiB a resolution lane's
 and 80 GiB for the link's). A reservation that fails anyway takes the oldest
 links' room. The link just made or patched always stays. The inputs' mappings
 are a separate cache, which a link's eviction leaves. A line with `-v`, `-V`,
-`--version` or `--print-icf-sections` gets no response, so its client runs it
-itself. The version and the fold report go to standard output, which a response
-doesn't carry (#5844, #6369). Such a line takes no link's room. For a cached
+`--version`, `--trace`, `-t`, `--print-map` or either spelling of
+`--print-icf-sections` gets no response, so its client runs it itself.
+The response cannot carry standard output (#5844, #6369). Such a line takes
+no link's room. For a cached
 `--icf=all` link, an edit can split or join a group of functions. The daemon
 relinks changed inputs in full.
 

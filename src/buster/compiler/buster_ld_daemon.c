@@ -6802,8 +6802,7 @@ static bool daemon_enter(const DaemonClient* client)
 }
 
 // `declined` is set for a client in a directory that the daemon can't enter (daemon_enter), which runs the line itself, as it
-// does where no daemon answers. The version and the ICF report go to standard output, which a response doesn't
-// carry (#5844, #6369). The spelling alone decides, so
+// does where no daemon answers. A response cannot carry standard output (linker_options_prints). The spelling alone decides, so
 // that no kept link is evicted for it: an option's operand spelled so (-soname -v) only costs that line the cache.
 static int daemon_execute_link(DaemonState* daemon, const DaemonClient* client, uint32_t raw_argc, char** raw_argv, bool* declined)
 {
@@ -6888,8 +6887,7 @@ static int daemon_execute_link(DaemonState* daemon, const DaemonClient* client, 
     // No kept link has such a line, so only a miss looks for one, before it takes a slot.
     for (uint32_t i = 0; !done && hit == 0 && i < key_argc; i += 1)
     {
-        const char* word = key_argv[i].pointer;
-        *declined = *declined || linker_options_prints_version(word) || strcmp(word, "--print-icf-sections") == 0 || strcmp(word, "-print-icf-sections") == 0;
+        *declined = *declined || linker_options_prints(key_argv[i].pointer);
     }
     done = done || *declined;
 

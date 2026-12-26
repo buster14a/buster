@@ -162,10 +162,18 @@ static const char* linker_options_single_dash(const char* argument, Arena* arena
     return result;
 }
 
-// The options that print the version: --version, -v and -V. buster-ld's daemon reads the spellings too (#5844).
+// The options that print the version: --version, -v and -V.
 static bool linker_options_prints_version(const char* argument)
 {
     return strcmp(argument, "--version") == 0 || strcmp(argument, "-v") == 0 || strcmp(argument, "-V") == 0;
+}
+
+// A daemon response carries no standard output. Its client handles these lines itself, including
+// the single-dash ICF spelling the driver normalizes after expanding response files.
+static BUSTER_MAYBE_UNUSED bool linker_options_prints(const char* argument)
+{
+    return linker_options_prints_version(argument) || strcmp(argument, "--trace") == 0 || strcmp(argument, "-t") == 0 ||
+           strcmp(argument, "--print-map") == 0 || strcmp(argument, "--print-icf-sections") == 0 || strcmp(argument, "-print-icf-sections") == 0;
 }
 
 // A -z size value: a plain or 0x number, K/M/G scaling it by 1024 at each step, nothing left over.
