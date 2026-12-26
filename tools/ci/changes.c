@@ -3313,8 +3313,8 @@ static bool changes_main_policy(Text workflow)
         { 14, "    uses: ./.github/workflows/hosts.yml" },
         { 14, "      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}" },
         { 14, "      wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}" },
-        // The gates of m1 and t1 for AVX2, under the wavefront job's condition for those.
-        { 14, "      items: ${{ (github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[\"v3-1\", \"v3-2\"]' || '[\"v3-1\", \"v3-2\", \"v3-3\", \"v3-4\"]' }}" },
+        // The gates of m1 and t1 and the campaign of fw1 for AVX2, under the wavefront job's condition for m1 and t1.
+        { 14, "      items: ${{ (github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[\"v3-1\", \"v3-2\"]' || '[\"v3-1\", \"v3-2\", \"v3-3\", \"v3-4\", \"v3-5\"]' }}" },
         { 4, "      wavefront: true" },
     };
     bool seen[sizeof(required) / sizeof(required[0])] = { false };
@@ -3616,7 +3616,8 @@ static void changes_test_main_policy(ChangesTest* test, Text workflow)
         { "\n  hosts:\n", "    needs: [changes, evidence, policy, prepare-hosted-tools]", "    needs: [changes, evidence, policy]", "other hosts omit the preparation dependency" },
         { "\n  hosts:\n", " && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}", " && github.event_name != 'pull_request' }}", "a pull request skips other hosts" },
         { "\n  hosts:\n", "      wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}", "      wavefront-inputs: ''", "other hosts without their bundle" },
-        { "\n  hosts:\n", ", \"v3-3\", \"v3-4\"]' }}", "]' }}", "a merge-queue candidate without the AVX2 sanitizer items" },
+        { "\n  hosts:\n", ", \"v3-3\", \"v3-4\", \"v3-5\"]' }}", "]' }}", "a merge-queue candidate without the AVX2 sanitizer items" },
+        { "\n  hosts:\n", ", \"v3-5\"]' }}", "]' }}", "a merge-queue candidate without the AVX2 fuzzer" },
         { "\n  hosts:\n", " || needs.evidence.outputs.scope == 'plain') && '[\"v3-1\"", " || true) && '[\"v3-1\"", "the AVX2 sanitizer items never run" },
         { "  qualification:", "test, wavefront, hosts, fuzz", "test, wavefront, fuzz", "the aggregate does not await other hosts" },
         { "  qualification:", "          HOSTS_RESULT: ${{ needs.hosts.result }}\n", "", "the aggregate ignores other hosts" },
@@ -4755,8 +4756,8 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
 // Other hosts (.github/workflows/hosts.yml, #6270, #5672): Linux x86-64 AVX2 (v3) wavefront gates on any ubuntu-26.04
 // runner without drawing an AVX-512 machine. Two items (v3-1 and v3-2) split wf_gates' fourteen gates between them,
 // linked with clang until Host 2 brings buster-ld to v3, and v3-1 also runs wf_host_isa_test's audit, guard pages and
-// AES agreement without requiring AVX-512. The caller adds v3-3 and v3-4, the gates of drawn.yml's m1 and t1, on
-// merge-queue candidates and the full scope; they run under the same sanitizer policy, probe and audit.
+// AES agreement without requiring AVX-512. The caller adds v3-3 and v3-4, the gates of drawn.yml's m1 and t1, and v3-5,
+// the campaign of its fw1, on merge-queue candidates and the full scope; they run under the same sanitizer policy, probe and audit.
 #define BUSTER_CHANGES_HOSTS_WORKFLOW ".github/workflows/hosts.yml"
 static bool changes_hosts_policy(Text hosts)
 {
@@ -4768,7 +4769,7 @@ static bool changes_hosts_policy(Text hosts)
         "\n        item: ${{ fromJSON(inputs.items) }}\n",
         "\n      BUSTER_HOST_ARCH: v3\n",
         "\n      BUSTER_HOSTED_LLVM_LIBRARIES: '0'\n",
-        "\n      BUSTER_SANITIZER: ${{ matrix.item == 'v3-3' && 'memory' || matrix.item == 'v3-4' && 'thread' || 'none' }}\n",
+        "\n      BUSTER_SANITIZER: ${{ matrix.item == 'v3-3' && 'memory' || matrix.item == 'v3-4' && 'thread' || matrix.item == 'v3-5' && 'address' || 'none' }}\n",
         "\n          ref: ${{ github.sha }}\n          persist-credentials: false\n",
         "\n          wavefront-inputs: ${{ inputs.wavefront-inputs }}\n",
     };
@@ -4782,6 +4783,7 @@ static bool changes_hosts_policy(Text hosts)
         NULL,
     };
     static const char* const run_step[] = {
+        "\n        if: matrix.item != 'v3-5'\n",
         "\n              v3-1) gates=(--except opt,san) ;;\n              v3-2) gates=(--only build,opt,san) ;;\n"
         "              v3-3) gates=(--only msan,equiv) ;;\n              v3-4) gates=(--only tsan,csmith,number,gen) ;;\n              *) ",
         "\n          \"$RUNNER_TEMP/wf_gates\" \"${gates[@]}\" --arch v3 --linker clang --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
@@ -4789,13 +4791,43 @@ static bool changes_hosts_policy(Text hosts)
         NULL,
     };
     static const char* const policy_step[] = {
-        "\n        if: contains(fromJSON('[\"v3-3\", \"v3-4\"]'), matrix.item)\n",
+        "\n        if: contains(fromJSON('[\"v3-3\", \"v3-4\", \"v3-5\"]'), matrix.item)\n",
         "\n          \"$RUNNER_TEMP/sanitizers\" configure \"$RUNNER_TEMP/sanitizer-reports\"\n",
         "\n          \"$RUNNER_TEMP/sanitizers\" probe \"$RUNNER_TEMP/sanitizer-probes\"\n",
         NULL,
     };
+    static const char* const fuzz_build[] = {
+        "\n        id: fuzz-build-wavefront\n        if: matrix.item == 'v3-5'\n",
+        "\n          mapfile -d '' -t host_flags < <(./build.sh print-host-flags)\n",
+        "\n          clang -O1 -g \"${host_flags[@]}\" -fno-strict-aliasing -fsanitize=fuzzer,address,undefined \\\n",
+        "\n            -fno-omit-frame-pointer -DBUSTER_WF_CHECK_LABELS=1 -Wall -Wextra -Werror -Isrc \\\n",
+        "\n            tools/wavefront/wf_fuzz.c -o \"$campaign/wf_fuzz\" -lm 2>&1 | tee \"$campaign/build.log\"\n",
+        "\n          \"$campaign/wf_fuzz\" -help=1 > \"$campaign/help.txt\" 2>&1\n",
+        NULL,
+    };
+    static const char* const fuzz_run[] = {
+        "\n        if: matrix.item == 'v3-5'\n",
+        "\n          done < <(find tests/wavefront -type f \\( -name '*.c' -o -name '*.h' \\) -print0 | sort -z)\n",
+        "\n          runs=10000\n          if [ \"$GITHUB_EVENT_NAME\" = schedule ] || [ \"$GITHUB_EVENT_NAME\" = workflow_dispatch ]; then runs=100000; fi\n",
+        "\n          \"$campaign/wf_fuzz\" -seed=133 -runs=\"$runs\" -max_len=8192 -timeout=5 -rss_limit_mb=4096 \\\n",
+        "\n            -artifact_prefix=\"$campaign/artifacts/\" \"$campaign/corpus\" 2>&1 | tee \"$campaign/fuzzer.log\"\n",
+        NULL,
+    };
+    static const char* const fuzz_proof[] = {
+        "\n        if: ${{ !cancelled() && matrix.item == 'v3-5' && steps.fuzz-build-wavefront.outcome == 'success' }}\n",
+        "\n          planted() { env BUSTER_WF_FUZZ_PROBE=1 \\\n",
+        "\n          printf %s BUSTER_FUZZ_ENTRY_PROBE > \"$campaign/proof/corpus/trigger\"\n",
+        "\n          planted \"$campaign/wf_fuzz\" -seed=133 -runs=2 -artifact_prefix=\"$campaign/proof/artifacts/\" \\\n",
+        "\n          test \"$status\" -eq 77\n          grep -Fq 'libFuzzer: deadly signal' \"$campaign/proof/fuzzer.log\"\n",
+        "\n          test \"${#artifacts[@]}\" -eq 1\n          cmp \"$campaign/proof/corpus/trigger\" \"${artifacts[0]}\"\n",
+        "\n          test \"$status\" -eq 77\n          grep -Fq 'libFuzzer: deadly signal' \"$campaign/proof/fuzzer-replay.log\"\n",
+        "\n          test \"${#reports[@]}\" -eq 2\n",
+        "\n              grep -Fq 'in LLVMFuzzerTestOneInput' \"$report\"\n              grep -Fq 'tools/wavefront/wf_fuzz.c:' \"$report\"\n",
+        "\n          planted \"$campaign/wf_fuzz\" -runs=1 -artifact_prefix=\"$campaign/proof/replay/\" \\\n            \"${artifacts[0]}\" > \"$campaign/proof/fuzzer-replay.log\" 2>&1 || status=$?\n",
+        NULL,
+    };
     static const char* const audit_step[] = {
-        "\n        if: ${{ !cancelled() && contains(fromJSON('[\"v3-3\", \"v3-4\"]'), matrix.item) }}\n",
+        "\n        if: ${{ !cancelled() && contains(fromJSON('[\"v3-3\", \"v3-4\", \"v3-5\"]'), matrix.item) }}\n",
         "\n          \"$RUNNER_TEMP/sanitizers\" audit \"$RUNNER_TEMP/sanitizer-reports\"\n",
         NULL,
     };
@@ -4804,8 +4836,20 @@ static bool changes_hosts_policy(Text hosts)
         "\n          \"$RUNNER_TEMP/wf_host_isa_test\" --repo .\n",
         NULL,
     };
+    static const char* const fuzz_kept[] = {
+        "\n        if: always() && matrix.item == 'v3-5'\n",
+        "\n            ${{ runner.temp }}/fuzz-wavefront\n            !${{ runner.temp }}/fuzz-wavefront/wf_fuzz\n",
+        "\n            ${{ runner.temp }}/sanitizer-reports\n            ${{ runner.temp }}/sanitizer-probes\n",
+        "\n          if-no-files-found: error\n",
+        NULL,
+    };
+    static const char* const fuzz_executable[] = {
+        "\n        if: failure() && matrix.item == 'v3-5'\n",
+        "\n            ${{ runner.temp }}/fuzz-wavefront/wf_fuzz\n",
+        NULL,
+    };
     static const char* const kept_step[] = {
-        "\n        if: failure()\n",
+        "\n        if: failure() && matrix.item != 'v3-5'\n",
         "\n            /dev/shm/wf_gates\n",
         "\n            ${{ runner.temp }}/sanitizer-reports\n",
         NULL,
@@ -4813,8 +4857,13 @@ static bool changes_hosts_policy(Text hosts)
     const char* at = changes_step_holding(text, "Read the wavefront corpora from the offline bundle", read_step, NULL);
     at = changes_step_holding(at, "Set fatal sanitizer policy and verify the AVX2 item's detector", policy_step, NULL);
     at = changes_step_holding(at, "Run the AVX2 wavefront gates", run_step, NULL);
+    at = changes_step_holding(at, "Build the AVX2 Wavefront C17 fuzzer and check its options", fuzz_build, NULL);
+    at = changes_step_holding(at, "Seed and fuzz the AVX2 Wavefront C17 compiler with deterministic mutation seed", fuzz_run, NULL);
+    at = changes_step_holding(at, "Prove the AVX2 fuzzer's crash preservation and exact-input replay", fuzz_proof, NULL);
     at = changes_step_holding(at, "Reject every unexpected sanitizer diagnostic of the AVX2 gates", audit_step, NULL);
     at = changes_step_holding(at, "Check the vector layer audit, guard pages and AES agreement", isa_step, "--require-avx512");
+    at = changes_step_holding(at, "Preserve the AVX2 fuzz campaign's corpus, crash inputs, logs and reports", fuzz_kept, NULL);
+    at = changes_step_holding(at, "Preserve the failed AVX2 fuzz campaign's executable", fuzz_executable, NULL);
     at = changes_step_holding(at, "Preserve the failed AVX2 wavefront gates' logs and reproducers", kept_step, NULL);
     return valid && at != NULL;
 }
@@ -4829,6 +4878,15 @@ static void changes_test_hosts_policy(ChangesTest* test, Text hosts)
         const char* name;
     } mutants[] = {
         { "        item: ${{ fromJSON(inputs.items) }}\n", "        item: [v3-1, v3-2]\n", "hosts.yml blind to its caller's items" },
+        { "matrix.item == 'v3-5' && 'address' || ", "", "the AVX2 fuzzer without its detector" },
+        { "          runs=10000\n", "          runs=1\n", "the AVX2 fuzz campaign cut short" },
+        { "-DBUSTER_WF_CHECK_LABELS=1 ", "", "the AVX2 fuzzer without the label check" },
+        { "find tests/wavefront -type f", "find tests/link -type f", "the AVX2 fuzzer without its seeds" },
+        { "            \"${artifacts[0]}\" > \"$campaign/proof/fuzzer-replay.log\"", "            \"$campaign/corpus/seed-0\" > \"$campaign/proof/fuzzer-replay.log\"", "the AVX2 fuzzer replaying another input" },
+        { "'libFuzzer: deadly signal' \"$campaign/proof/fuzzer-replay.log\"", "'' \"$campaign/proof/fuzzer-replay.log\"", "the AVX2 fuzzer's replay without its diagnostic" },
+        { "        if: always() && matrix.item == 'v3-5'\n", "        if: failure() && matrix.item == 'v3-5'\n", "a passing AVX2 campaign without its evidence" },
+        { "            ${{ runner.temp }}/fuzz-wavefront\n", "", "the AVX2 campaign's evidence without its corpus and logs" },
+        { "planted() { env BUSTER_WF_FUZZ_PROBE=1 ", "planted() { env ", "the AVX2 fuzzer without its planted crash" },
         { "matrix.item == 'v3-3' && 'memory' || ", "", "the AVX2 MemorySanitizer item without its detector" },
         { "v3-3) gates=(--only msan,equiv) ;;", "v3-3) gates=(--only equiv) ;;", "the AVX2 MemorySanitizer gate dropped" },
         { "v3-4) gates=(--only tsan,csmith,number,gen) ;;", "v3-4) gates=(--only csmith,number,gen) ;;", "the AVX2 ThreadSanitizer gate dropped" },
