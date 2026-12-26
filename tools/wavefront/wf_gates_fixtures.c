@@ -870,8 +870,8 @@ static bool wf_fx_write_good_skip(const WfFx* fx, bool crlf)
         "@ // text \\\n#endif\n",
         "@ \"text \\\n#endif\"\n\"text \\\n/* text\"\n",
         "@\n#define A 1 \\\n#endif\n",
-        "@\n#  define M # #\t x\n% :endif\n#\t if 1\n#   el\\\nse\n#\tendif\n"
-        "#                                                                \t  elif 1\n",
+        ("@\n#  define M # #\t x\n% :endif\n#\t if 1\n#   el\\\nse\n#\tendif\n"
+        "#                                                                \t  elif 1\n"),
     };
     char path[BUSTER_WF_FX_PATH];
     wf_fx_out(fx, path, "gen/%s", crlf ? "good_skip_crlf.c" : "good_skip.c");
