@@ -12,7 +12,7 @@
 // pad is then timed again there with twice the copies, and that ratio decides. A clear first pass can end early when
 // no remaining sample can bring its 25-round ratio close to the limit (wfs_clear).
 //
-// `send` starts `--sweep run DIR` there, detached. Only the two oldest live sweeps request machine time. Each takes the
+// `send` starts `--sweep run DIR` there, detached. One sweep per driver and size can request machine time. Each takes the
 // machine's lock for one `--sweep hold DIR` at a time, with a pause between holds. A hold budgets 100 s, allowing a
 // full run of the next corpus (wfs_budget_ns). A cut costs one cell.
 // Its last line in run.log says what its time went on.
@@ -583,82 +583,42 @@ static int wfs_hold(const char* directory, const char* self)
     return status;
 }
 
-// A batch of sweeps used to put a waiter per sweep in front of every other measurement. Admit two sweeps
-// at a time, so one can request the machine while the other pauses. This is separate from the machine's
-// lock, which exclusive.sh still takes for each individual hold, alongside CI and other measurements.
-typedef struct WfsTicket WfsTicket;
-struct WfsTicket
+// One sweep per driver and size can request machine time. A long -O2 batch should not fill the machine's queue
+// or keep a small comparison from joining it. Only exclusive.sh grants the machine, for a single hold as before.
+static int wfs_queue_open(const char* root, const WfsSettings* settings)
 {
-    int fd;
-    off_t position;
-};
-
-// Each sweep gets a byte, in arrival order. Only the Linux open-file-description lock marks it as live.
-// Closing or losing the runner releases it, including on SIGKILL. No stale tickets to reap or PIDs to reuse.
-static WfsTicket wfs_ticket(const char* path)
-{
+    const char* driver = settings->flag[0] == '\0' ? "cc" : "opt";
+    const char* size = settings->corpus_count == BUSTER_WFS_CORPORA ? "full" : "subset";
+    const char* path = wfb_text("%s/.wf-sweep-%s-%s", root, driver, size);
+    // Keep this descriptor in the controller alone. Its exit frees the place even if it is killed.
     const int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
-    if (fd < 0 || flock(fd, LOCK_EX) != 0)
+    if (fd < 0)
     {
         wfb_corpora_die("cannot open the sweep queue %s: %s", path, strerror(errno));
     }
-    const off_t position = lseek(fd, 0, SEEK_END);
-    struct flock live = {
-        .l_type = F_WRLCK,
-        .l_whence = SEEK_SET,
-        .l_start = position,
-        .l_len = 1,
-    };
-    if (position < 0 || write(fd, ".", 1u) != 1 || fcntl(fd, F_OFD_SETLK, &live) != 0 || flock(fd, LOCK_UN) != 0)
-    {
-        wfb_corpora_die("cannot join the sweep queue %s: %s", path, strerror(errno));
-    }
-    return (WfsTicket){ .fd = fd, .position = position };
+    return fd;
 }
 
-// One live position in [begin, end), or end if none. GETLK makes no promise which one it finds.
-static off_t wfs_live(int fd, off_t begin, off_t end)
-{
-    struct flock other = {
-        .l_type = F_WRLCK,
-        .l_whence = SEEK_SET,
-        .l_start = begin,
-        .l_len = end - begin,
-    };
-    if (begin < end && fcntl(fd, F_OFD_GETLK, &other) != 0)
-    {
-        wfb_corpora_die("cannot read the sweep queue: %s", strerror(errno));
-    }
-    return begin < end && other.l_type != F_UNLCK ? other.l_start : end;
-}
-
-static bool wfs_admitted(WfsTicket ticket)
-{
-    // At most one older sweep may still be alive. Look on both sides of the first match for a second.
-    const off_t end = ticket.position;
-    const off_t earlier = wfs_live(ticket.fd, 0, end);
-    return earlier == end || (wfs_live(ticket.fd, 0, earlier) == earlier && wfs_live(ticket.fd, earlier + 1, end) == end);
-}
-
-static int wfs_wait_turn(const char* directory)
+static int wfs_wait_turn(const char* directory, const WfsSettings* settings)
 {
     const uint64_t start = wfb_now_ns();
-    // Stand-in lock trials have their own queue beside the trial directories.
+    // Stand-in lock trials have their own queues beside the trial directories.
     const bool trial = wfb_corpora_setting("BUSTER_SWEEP_LOCK", "")[0] != '\0';
-    const char* path = trial ? wfb_text("%s/../.wf-sweep-queue", directory) : wfb_text("%s/buster-fast-bench/.wf-sweep-queue", wfb_corpora_setting("HOME", "."));
-    const WfsTicket ticket = wfs_ticket(path);
-    if (!wfs_admitted(ticket))
+    const char* root = trial ? wfb_text("%s/..", directory) : wfb_text("%s/buster-fast-bench", wfb_corpora_setting("HOME", "."));
+    const int fd = wfs_queue_open(root, settings);
+    int status = flock(fd, LOCK_EX | LOCK_NB);
+    if (status != 0 && errno == EWOULDBLOCK)
     {
-        puts("sweep: queued behind earlier sweeps, waiting for one of two places");
+        puts("sweep: queued behind another sweep of the same driver and size");
         fflush(stdout);
-        do
-        {
-            sleep(1u);
-        }
-        while (!wfs_admitted(ticket));
+        status = flock(fd, LOCK_EX);
+    }
+    if (status != 0)
+    {
+        wfb_corpora_die("cannot join the sweep queue: %s", strerror(errno));
     }
     printf("sweep: admitted after %.2f s in the sweep queue\n", 1e-9 * (double)(wfb_now_ns() - start));
-    return ticket.fd;
+    return fd;
 }
 
 static int wfs_run(const char* directory, const char* self)
@@ -680,13 +640,13 @@ static int wfs_run(const char* directory, const char* self)
     wfs_expect(wfs_shell("mkdir -p '%s/raw'", directory), "making raw/");
     const unsigned pause = (unsigned)atoi(wfb_corpora_setting("BUSTER_SWEEP_PAUSE", "30"));
     const unsigned between_holds = (unsigned)atoi(wfb_corpora_setting("BUSTER_SWEEP_PAUSE", "1"));
-    const int place = wfs_next(directory, &settings, 0u).left ? wfs_wait_turn(directory) : -1;
+    const int place = wfs_next(directory, &settings, 0u).left ? wfs_wait_turn(directory, &settings) : -1;
     int failures = 0;
     while (place >= 0 && failures < 3 && wfs_next(directory, &settings, 0u).left)
     {
         const int status = wfs_shell("\"%s\" '%s' --sweep hold '%s'", wfb_corpora_setting("BUSTER_SWEEP_LOCK", "$HOME/buster-fast-bench/exclusive.sh"), self, directory);
         failures = status == 0 ? 0 : failures + 1;
-        if (wfs_next(directory, &settings, 0u).left)
+        if (failures < 3 && wfs_next(directory, &settings, 0u).left)
         {
             // Yield between successful turns. Keep the longer backoff for a failing run.
             sleep(status == 0 ? between_holds : pause);
@@ -898,24 +858,31 @@ static bool wfs_test_limits(void)
     return ok && !wfs_pair_clear(&config, wfs_labels, 4, samples, 15);
 }
 
-// Four independent descriptions of the same queue. Finish the second out of order, then cancel a waiter.
+// A second controller of the same class waits until the first exits. All four classes can ask for turns.
 static bool wfs_test_queue(const char* work)
 {
-    const char* const path = wfb_text("%s/queue", work);
-    const WfsTicket first = wfs_ticket(path);
-    const WfsTicket second = wfs_ticket(path);
-    const WfsTicket third = wfs_ticket(path);
-    const WfsTicket fourth = wfs_ticket(path);
-    bool ok = wfs_admitted(first) && wfs_admitted(second) && !wfs_admitted(third) && !wfs_admitted(fourth);
-    close(second.fd);
-    ok = ok && wfs_admitted(first) && wfs_admitted(third) && !wfs_admitted(fourth);
-    const WfsTicket fifth = wfs_ticket(path);
-    close(fourth.fd);
-    ok = ok && !wfs_admitted(fifth);
-    close(first.fd);
-    ok = ok && wfs_admitted(third) && wfs_admitted(fifth);
-    close(third.fd);
-    close(fifth.fd);
+    int first[4];
+    bool ok = true;
+    for (int i = 0; i < 4; i += 1)
+    {
+        const WfsSettings settings = {
+            .flag = i < 2 ? "" : "-O2",
+            .corpus_count = i % 2 == 0 ? BUSTER_WFS_CORPORA : 2u,
+        };
+        first[i] = wfs_queue_open(work, &settings);
+        const int next = wfs_queue_open(work, &settings);
+        ok = ok && flock(first[i], LOCK_EX | LOCK_NB) == 0 && flock(next, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK;
+        close(next);
+    }
+    const WfsSettings plain = { .flag = "", .corpus_count = BUSTER_WFS_CORPORA };
+    const int waiting = wfs_queue_open(work, &plain);
+    close(first[0]);
+    ok = ok && flock(waiting, LOCK_EX | LOCK_NB) == 0;
+    close(waiting);
+    for (int i = 1; i < 4; i += 1)
+    {
+        close(first[i]);
+    }
     return ok;
 }
 
