@@ -1,0 +1,32 @@
+{
+  "buster-session": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "./hooks/session-start.sh",
+        "timeout": 20
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "./hooks/session-stop.sh",
+        "timeout": 10
+      }
+    ]
+  },
+  "buster-safety-guards": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./hooks/pre-tool-guard.sh",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
