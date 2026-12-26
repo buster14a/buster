@@ -7717,9 +7717,9 @@ static bool wf_eval_named_builtin_cold(
         case WF_BUILTIN_FFSL:
         case WF_BUILTIN_FFSLL:
         {
-            // mov ecx, -1; bsf rax, rax; cmove eax, ecx; inc eax
+            // mov ecx, -1; bsf rax, rax; cmove eax, ecx; add eax, 1
             wf_eval_builtin_arg_cold(eng, params[0], as[0], ae[0], WF_REG_RAX, outer_live);
-            BUSTER_WF_CODE(0xB9u, 0xFFu, 0xFFu, 0xFFu, 0xFFu, (uint8_t)(params[0] == WF_BT_INT ? 0x40u : 0x48u), 0x0Fu, 0xBCu, 0xC0u, 0x0Fu, 0x44u, 0xC1u, 0xFFu, 0xC0u);
+            BUSTER_WF_CODE(0xB9u, 0xFFu, 0xFFu, 0xFFu, 0xFFu, (uint8_t)(params[0] == WF_BT_INT ? 0x40u : 0x48u), 0x0Fu, 0xBCu, 0xC0u, 0x0Fu, 0x44u, 0xC1u, 0x83u, 0xC0u, 0x01u);
             in_rax = true;
         }
         break;
