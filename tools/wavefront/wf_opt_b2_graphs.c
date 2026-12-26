@@ -530,11 +530,99 @@ static bool b2g_try_nest(WfOptIrArena* scratch, uint32_t nest, uint32_t left, ui
     return ok;
 }
 
-// The outer header 1 reads values from the entry and two homes. Block 2 starts a loop with 3, uses a
+// Compare the raw incoming bits with the old least fixed point (#5692). Only bb1 reads the limit, so
+// bb2 and bb3 need it through the backedge. The phi takes its second input on bb3 -> bb1, one block
+// after its definition or home write. The phi result itself must not leak into bb3.
+static bool b2g_live_phi(bool home)
+{
+    char ir[512];
+    const int len = snprintf(ir, sizeof(ir),
+                             "fn @loop(i32, i32) -> i32 [auto] {\n%s"
+                             "bb0:\n  %%0:i32 = param 0\n  %%1:i32 = param 1\n  br bb1\n"
+                             "bb1:\n  %%2:i32 = phi2 %%0, %s\n  %%3:i1 = icmp ult %%2, %%1\n  cond_br %%3, bb2, bb4\n"
+                             "bb2:\n  %%4:i32 = add %%2, %%2\n%s  br bb3\n"
+                             "bb3:\n  br bb1\nbb4:\n  ret %%2\n}\n",
+                             home ? "  homes [i32]\n" : "", home ? "%h0" : "%4", home ? "  home_write %h0 = %4\n" : "");
+    B2xSuite s = { 0 };
+    WfOptB2FuncOut out;
+    WfB2SoaCtx ctx;
+    WfOptB2VerifyErr err = { .ok = true };
+    char why[256] = "could not build loop";
+    bool ok = len > 0 && (size_t)len < sizeof(ir) && wf_opt_mod_init(&s.mod, UINT64_C(8) << 20) &&
+              wf_opt_ir_arena_init(&s.scratch, UINT64_C(16) << 20) && wf_opt_parse_ir(ir, (size_t)len, &s.mod, why, sizeof(why)) &&
+              wf_opt_verify_module(&s.scratch, &s.mod).ok && s.mod.func_count == 1u && b2x_compile(&s.code, &s.mod);
+    const WfOptFunc* const fn = ok ? &s.mod.funcs[0] : NULL;
+    if (ok)
+    {
+        // Without homes the small solver indexes every instruction. The phi reading a home forces
+        // the general fixed point despite a successful loop sweep, with just three cross-block values.
+        wf_b2_work_reset_fn(&s.code.work);
+        ok = fn->block_count == 5u && fn->blocks[1].phi_count == 1u && fn->inst_count < 64u && fn->home_count == (uint32_t)home &&
+             wf_b2_soa_live_dce(&s.code.work, &s.code.soa.funcs[0], 0u, &out, &ctx) &&
+             wf_b2_verify_live_dce(&s.scratch, fn, 0u, &out, &err) && ctx.loops.count == 1u && ctx.loops.headers[0] == 1u &&
+             ctx.home_in == NULL && out.live_in_stride_u64 == 1u && out.live_in_xbb_count == (home ? 3u : fn->inst_count);
+    }
+    if (ok)
+    {
+        // Use IR value numbers, independent of B2's packing. Phi inputs are uses in their predecessors.
+        const uint64_t limit = UINT64_C(1) << 1;
+        const uint64_t phi = UINT64_C(1) << fn->blocks[1].inst_off;
+        const uint64_t back = UINT64_C(1) << (home ? fn->inst_count : fn->blocks[2].inst_off);
+        const uint64_t gen[] = { 0u, limit, phi, back, phi };
+        const uint64_t kill[] = { limit, phi, back, 0u, 0u };
+        uint64_t in[5] = { 0 };
+        bool changed;
+        do
+        {
+            changed = false;
+            for (uint32_t b = 0u; b < 5u; b += 1u)
+            {
+                const WfOptBlock* const blk = &fn->blocks[b];
+                uint64_t next = gen[b];
+                for (uint32_t k = 0u; k < blk->succ_count; k += 1u)
+                {
+                    next |= in[fn->succs[blk->succ_off + k]] & ~kill[b];
+                }
+                changed = changed || next != in[b];
+                in[b] = next;
+            }
+        } while (changed);
+        for (uint32_t b = 0u; b < 5u && ok; b += 1u)
+        {
+            uint64_t actual = 0u;
+            for (uint64_t bits = out.live_in_bits[b]; bits != 0u; bits &= bits - 1u)
+            {
+                actual |= UINT64_C(1) << out.live_in_xbb_val[__builtin_ctzll(bits)];
+            }
+            ok = actual == in[b];
+            if (!ok)
+            {
+                fprintf(stderr, "SELF-TEST FAIL [live phi]: home=%u bb%u got %lx, fixed point %lx\n",
+                        (uint32_t)home, b, (unsigned long)actual, (unsigned long)in[b]);
+            }
+        }
+    }
+    else
+    {
+        fprintf(stderr, "SELF-TEST FAIL [live phi]: home=%u: %s\n", (uint32_t)home,
+                !err.ok ? err.msg : fn == NULL ? why : "unexpected loop or liveness path");
+    }
+    b2x_suite_close(&s);
+    return ok;
+}
+
+// The outer header 1 reads values from the entry and homes 0 and 64 (different words). Block 2 starts a loop with 3, uses a
 // definition from 1, and overwrites both homes. Block 4 goes back to 1. Adding 1 -> 3 gives the inner cycle
 // two entries, which B1 misses. Both graphs have the same live sets, even across the 512-bit boundary (#5692).
 static bool b2g_live_strips(WfOptIrArena* scratch, bool second_entry, uint32_t width)
 {
+    enum
+    {
+        HIGH_HOME = 64,
+        HOMES = HIGH_HOME + 1,
+        VALUES = 512 + HOMES,
+        WORDS = (VALUES + 63) / 64,
+    };
     const size_t saved = scratch->used;
     B2GraphEdges edges = {
         .blocks = 6u,
@@ -547,16 +635,16 @@ static bool b2g_live_strips(WfOptIrArena* scratch, bool second_entry, uint32_t w
     uint32_t place[6];
     uint32_t depths[6];
     uint32_t layout[6];
-    uint32_t defs[514] = { 0 };
-    uint32_t uses[514] = { 0 };
+    uint32_t defs[VALUES] = { 0 };
+    uint32_t uses[VALUES] = { 0 };
     uint8_t hw_live[4] = { 0 };
     WfOptHomeWrite writes[] = {
         { 0u, 0u },
-        { 1u, 0u },
+        { HIGH_HOME, 0u },
         { 0u, 0u },
-        { 1u, 0u },
+        { HIGH_HOME, 0u },
     };
-    uint64_t live[9] = { 1u }; // row 0, the source of each write, is already live
+    uint64_t live[WORDS] = { 1u }; // row 0, the source of each write, is already live
     WfOptB2FuncOut out = {
         .live_bits = live,
         .rpo_order = order,
@@ -575,7 +663,7 @@ static bool b2g_live_strips(WfOptIrArena* scratch, bool second_entry, uint32_t w
     if (ok)
     {
         g.fn.inst_count = 512u;
-        g.fn.home_count = 2u;
+        g.fn.home_count = HOMES;
         g.fn.home_writes = writes;
         g.fn.home_write_count = 4u;
         g.blocks[0].hw_count = 2u;
@@ -585,8 +673,8 @@ static bool b2g_live_strips(WfOptIrArena* scratch, bool second_entry, uint32_t w
         WfOptSoAFunc sf = {
             .base_fn = &g.fn,
             .inst_count = 512u,
-            .home_count = 2u,
-            .val_count = 514u,
+            .home_count = HOMES,
+            .val_count = VALUES,
         };
         uint64_t pairs[518];
         WfB2SoaXbbAcc xacc = { .up_pairs = pairs };
@@ -595,12 +683,12 @@ static bool b2g_live_strips(WfOptIrArena* scratch, bool second_entry, uint32_t w
         {
             wf_b2_soa_add_xbb(&xacc, 1u, v);
         }
-        wf_b2_soa_add_xbb(&xacc, 1u, 513u);
+        wf_b2_soa_add_xbb(&xacc, 1u, 512u + HIGH_HOME);
         wf_b2_soa_add_xbb(&xacc, 2u, 511u);
         uint32_t wl[512];
         ok = wf_b2_soa_dce_homes_fixpoint(scratch, &sf, &g.fn, &out, &ctx, &xacc, wl) &&
              (ctx.home_in == NULL) == second_entry &&
-             wf_b2_soa_live_dataflow(scratch, &g.fn, &ctx, &out, &xacc, 512u, 514u, 576u, false) &&
+             wf_b2_soa_live_dataflow(scratch, &g.fn, &ctx, &out, &xacc, 512u, VALUES, WORDS * 64u, false) &&
              out.live_in_xbb_count == width && out.live_in_stride_u64 == (width == 64u ? 1u : 16u);
     }
     for (uint32_t b = 0u; b < 6u && ok; b += 1u)
@@ -621,7 +709,6 @@ static bool b2g_live_strips(WfOptIrArena* scratch, bool second_entry, uint32_t w
     return ok;
 }
 
-
 static bool b2_run_graphs(bool quiet)
 {
     static const uint32_t nests[] = { 1u, 2u, 3u, 7u, 25u, 26u, 64u, 65u, 200u, 1000u };
@@ -630,7 +717,7 @@ static bool b2_run_graphs(bool quiet)
     memset(&scratch, 0, sizeof(scratch));
     memset(&tally, 0, sizeof(tally));
     uint64_t tried = 0u;
-    bool ok = wf_opt_ir_arena_init(&scratch, UINT64_C(1) << 20) &&
+    bool ok = wf_opt_ir_arena_init(&scratch, UINT64_C(1) << 20) && b2g_live_phi(false) && b2g_live_phi(true) &&
               b2g_live_strips(&scratch, false, 64u) && b2g_live_strips(&scratch, true, 64u) &&
               b2g_live_strips(&scratch, false, 514u) && b2g_live_strips(&scratch, true, 514u);
     for (uint32_t c = 0u; c < sizeof(b2g_cases) / sizeof(b2g_cases[0]) && ok; c += 1u)
@@ -664,6 +751,7 @@ static bool b2_run_graphs(bool quiet)
     wf_opt_ir_arena_destroy(&scratch);
     if (ok && !quiet)
     {
+        printf("[SELF-TEST B2-SoA] PASS: live-ins match the fixed point for SSA and home phi inputs, and homes 0 and 64 survive at widths 64 and 514\n");
         printf("[SELF-TEST B2-SoA] PASS: the loops of %lu graphs: %u found in one sweep, %u that the sweep refuses though B1 doesn't flag them, and nests of up to 1,000 loops\n",
                (unsigned long)tried, tally.swept, tally.refused);
     }
