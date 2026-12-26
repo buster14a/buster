@@ -989,6 +989,11 @@ BUSTER_ISA_INLINE __m128i buster_isa_mm_mask_sub_epi8(__m128i src, __mmask16 k, 
     return _mm_blendv_epi8(src, _mm_sub_epi8(a, b), buster_isa_mask16_to_epi8(k));
 }
 
+BUSTER_ISA_INLINE __m512i buster_isa_mm512_subs_epi8(__m512i a, __m512i b)
+{
+    return buster_isa_join256(_mm256_subs_epi8(buster_isa_lo256(a), buster_isa_lo256(b)), _mm256_subs_epi8(buster_isa_hi256(a), buster_isa_hi256(b)));
+}
+
 BUSTER_ISA_INLINE __m512i buster_isa_mm512_subs_epu8(__m512i a, __m512i b)
 {
     return buster_isa_join256(_mm256_subs_epu8(buster_isa_lo256(a), buster_isa_lo256(b)), _mm256_subs_epu8(buster_isa_hi256(a), buster_isa_hi256(b)));
@@ -1502,6 +1507,13 @@ BUSTER_ISA_INLINE __mmask64 buster_isa_mm512_cmpneq_epu8_mask(__m512i a, __m512i
 BUSTER_ISA_INLINE __mmask64 buster_isa_mm512_mask_cmpneq_epu8_mask(__mmask64 k, __m512i a, __m512i b)
 {
     return buster_isa_mm512_mask_cmpneq_epi8_mask(k, a, b);
+}
+
+BUSTER_ISA_INLINE __mmask64 buster_isa_mm512_cmpgt_epi8_mask(__m512i a, __m512i b)
+{
+    const uint64_t lo = (uint64_t)(uint32_t)_mm256_movemask_epi8(_mm256_cmpgt_epi8(buster_isa_lo256(a), buster_isa_lo256(b)));
+    const uint64_t hi = (uint64_t)(uint32_t)_mm256_movemask_epi8(_mm256_cmpgt_epi8(buster_isa_hi256(a), buster_isa_hi256(b)));
+    return (__mmask64)(lo | (hi << 32));
 }
 
 BUSTER_ISA_INLINE __mmask64 buster_isa_mm512_cmpgt_epu8_mask(__m512i a, __m512i b)
@@ -2345,6 +2357,8 @@ BUSTER_ISA_INLINE long long buster_isa_mm512_reduce_or_epi64(__m512i a)
 #define _mm512_mask_sub_epi8 buster_isa_mm512_mask_sub_epi8
 #undef _mm_mask_sub_epi8
 #define _mm_mask_sub_epi8 buster_isa_mm_mask_sub_epi8
+#undef _mm512_subs_epi8
+#define _mm512_subs_epi8 buster_isa_mm512_subs_epi8
 #undef _mm512_subs_epu8
 #define _mm512_subs_epu8 buster_isa_mm512_subs_epu8
 #undef _mm512_mask_subs_epu8
@@ -2525,6 +2539,8 @@ BUSTER_ISA_INLINE long long buster_isa_mm512_reduce_or_epi64(__m512i a)
 #define _mm512_cmpneq_epu8_mask buster_isa_mm512_cmpneq_epu8_mask
 #undef _mm512_mask_cmpneq_epu8_mask
 #define _mm512_mask_cmpneq_epu8_mask buster_isa_mm512_mask_cmpneq_epu8_mask
+#undef _mm512_cmpgt_epi8_mask
+#define _mm512_cmpgt_epi8_mask buster_isa_mm512_cmpgt_epi8_mask
 #undef _mm512_cmpgt_epu8_mask
 #define _mm512_cmpgt_epu8_mask buster_isa_mm512_cmpgt_epu8_mask
 #undef _mm512_mask_cmpgt_epu8_mask

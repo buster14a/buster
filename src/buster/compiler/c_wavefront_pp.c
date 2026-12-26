@@ -5363,47 +5363,6 @@ static const uint8_t wf_pp_dup_tok[128] = {
     ['<'] = WF_TOK_SHL, ['>'] = WF_TOK_SHR, ['&'] = WF_TOK_LAND, ['|'] = WF_TOK_LOR,
 };
 
-static inline __attribute__((always_inline)) uint32_t wf_pp_scan_ident_end_padded(
-    const uint8_t* buf, uint32_t p, uint32_t len)
-{
-    uint32_t res = p;
-    if (BUSTER_LIKELY(p < len && wf_ident_char_lut[buf[p]] != 0u))
-    {
-        p += 1u;
-        if (p >= len || wf_ident_char_lut[buf[p]] == 0u)
-        {
-            res = p;
-        }
-        else
-        {
-            p += 1u;
-            const __m512i v20 = _mm512_set1_epi8(0x20);
-            const __m512i va = _mm512_set1_epi8('a');
-            const __m512i v26 = _mm512_set1_epi8(26);
-            const __m512i v0 = _mm512_set1_epi8('0');
-            const __m512i v10 = _mm512_set1_epi8(10);
-            res = len;
-            while (p < len)
-            {
-                const __m512i v = _mm512_loadu_si512((const void*)(buf + p));
-                const __mmask64 is_a = _mm512_cmplt_epu8_mask(_mm512_sub_epi8(_mm512_or_si512(v, v20), va), v26);
-                const __mmask64 is_d = _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, v0), v10);
-                const __mmask64 is_u = wf_name_mark_mask(v);
-                const uint64_t stop = ~(uint64_t)(is_a | is_d | is_u);
-                const uint32_t rem = len - p;
-                if (BUSTER_LIKELY(stop != 0u || rem <= 64u))
-                {
-                    const uint32_t adv = (uint32_t)_tzcnt_u64(stop);
-                    res = p + (adv < rem ? adv : rem);
-                    break;
-                }
-                p += 64u;
-            }
-        }
-    }
-    return res;
-}
-
 // Whether the string literal at buf[p], which wf_scan_string ended at the buffer's end, is left open there (#5894). The
 // buffer is one logical line (a replacement list, a directive's operand) with its splices removed.
 BUSTER_WF_COLD
@@ -5601,7 +5560,7 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
                 }
             }
             const uint32_t s = p;
-            p = wf_pp_scan_ident_end_padded(buf, p + 1u, len);
+            p = wf_name_end_padded(buf, p, len);
             const uint32_t ilen = p - s;
             const uint64_t baked = wf_pp_intern_baked_padded(eng, buf + s, ilen);
             const uint32_t id = (uint32_t)baked;
@@ -8955,11 +8914,7 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                 if (wf_pp_is_ident_start(work[p]))
                 {
                     const uint32_t ps = p;
-                    p += 1u;
-                    while (p < wlen && wf_pp_is_ident_cont(work[p]))
-                    {
-                        p += 1u;
-                    }
+                    p = wf_name_end_padded(work, p, wlen);
                     const uint32_t plen = p - ps;
                     while (p < wlen && (work[p] == ' ' || work[p] == '\t'))
                     {
@@ -9207,7 +9162,7 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                 }
 
                 const uint32_t s = p;
-                p = wf_pp_scan_ident_end_padded(bp, p + 1u, body_bytes);
+                p = wf_name_end_padded(bp, p, body_bytes);
                 const uint32_t ilen = p - s;
                 if (BUSTER_UNLIKELY(ilen == 10u && memcmp(bp + s, "__VA_OPT__", 10u) == 0))
                 {
@@ -9887,9 +9842,8 @@ static void wf_pp_params_check(WfEngine* eng, uint64_t p, uint64_t next)
     const uint64_t inside = _bzhi_u64(UINT64_MAX, (uint32_t)(next - p < 64u ? next - p : 64u)); // the logical line's bytes
     const uint64_t close = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(')')) & inside;
     const uint64_t list = _blsmsk_u64(close) >> 1; // the bytes before the ')'
-    const uint64_t digit = (uint64_t)_mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, _mm512_set1_epi8('0')), _mm512_set1_epi8(10));
-    const uint64_t word = digit | (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('_')) |
-                          (uint64_t)_mm512_cmplt_epu8_mask(_mm512_sub_epi8(_mm512_or_si512(v, _mm512_set1_epi8(0x20)), _mm512_set1_epi8('a')), _mm512_set1_epi8(26));
+    const uint64_t word = wf_name_mask(v);
+    const uint64_t initial = wf_name_start_mask(v);
     const uint64_t comma = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(','));
     const uint64_t blank = (uint64_t)(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(' ')) | _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\t')));
     const uint64_t start = word & ~(word << 1) & list;
@@ -9897,7 +9851,7 @@ static void wf_pp_params_check(WfEngine* eng, uint64_t p, uint64_t next)
     const uint32_t count = (uint32_t)_mm_popcnt_u64(event);
     // The words and commas in order must alternate from a word to a word: ones at the even places of an odd count.
     const uint64_t order = _pext_u64(start, event) ^ _bzhi_u64(UINT64_C(0x5555555555555555), count);
-    const uint64_t wrong = (list & ~(word | comma | blank)) | (start & digit) | order | (uint64_t)(count != 0u && (count & 1u) == 0u);
+    const uint64_t wrong = (list & ~(word | comma | blank)) | (start & ~initial) | order | (uint64_t)(count != 0u && (count & 1u) == 0u);
     if (BUSTER_UNLIKELY(close == 0u || wrong != 0u))
     {
         wf_pp_params_check_cold(eng, p, next);
@@ -16425,7 +16379,7 @@ static bool wf_ifx_tokenize(WfIfx* x, const uint8_t* s, uint32_t n, WfIfxTok* ou
         t.u.val = 0;
         if (wf_ident_char_lut[c] != 0u)
         {
-            const uint32_t e = wf_if_ident_end(s, i, n);
+            const uint32_t e = wf_name_end_padded(s, i, n);
             // A name or number cut by a splice is refused.
             ok = !(e < n && s[e] == '\\');
             if ((uint8_t)(c - '0') > 9u)
