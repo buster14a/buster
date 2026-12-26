@@ -702,11 +702,13 @@ BUSTER_WF_COLD static bool wf_cli_check(WfCli* cli)
     return cli->error_count == 0u;
 }
 
-// Whether an input has a name like those that outputs get, *.o and *.d, or is no ordinary path.
+// Whether an input is called like the outputs of a run over several files, *.o and *.d, in any case since a directory may
+// not tell them apart, or is no ordinary path.
 BUSTER_WF_COLD static bool wf_cli_is_like_output(const char* path)
 {
     const size_t n = strlen(path);
-    return (n > 2u && path[n - 2u] == '.' && (path[n - 1u] == 'o' || path[n - 1u] == 'd')) || wf_path_is_special_input(path);
+    const char last = n > 2u && path[n - 2u] == '.' ? (char)(path[n - 1u] | 0x20) : '\0';
+    return last == 'o' || last == 'd' || wf_path_is_special_input(path);
 }
 
 // Copies the options into an initialised engine.
@@ -716,7 +718,7 @@ BUSTER_WF_COLD static void wf_cli_apply(const WfCli* cli, WfEngine* eng)
     eng->in_file_count = cli->in_count;
     for (uint32_t i = 0u; i < cli->in_count; i += 1u)
     {
-        eng->in_like_output = eng->in_like_output || wf_cli_is_like_output(cli->in_files[i]);
+        eng->in_doubt = eng->in_doubt || wf_cli_is_like_output(cli->in_files[i]);
     }
     eng->pp_nostdinc = cli->nostdinc;
     eng->pp_strict_ansi = cli->strict_ansi;
@@ -796,10 +798,8 @@ struct WfCliDepWriter
     int fd;
     bool opened;
     bool is_fresh;
-    bool has_before;
-    bool before_reg;
     bool ok;
-    uint64_t before_size;
+    uint64_t before_size; // of the regular file that it is written over
     uint64_t total_written;
 };
 
@@ -895,12 +895,12 @@ BUSTER_WF_COLD static int wf_cli_open_dep_cold(WfEngine* eng, const char* path, 
             {
                 *eexist_cnt += 1u;
             }
-            fd = wf_open_over_cold(dir_fd, rel_name, O_CLOEXEC, 0666, out_is_link);
+            fd = wf_open_noting_link_cold(dir_fd, rel_name, O_WRONLY | O_CREAT | O_CLOEXEC, 0666, out_is_link);
         }
     }
     else
     {
-        fd = wf_open_over_cold(dir_fd, rel_name, O_CLOEXEC, 0666, out_is_link);
+        fd = wf_open_noting_link_cold(dir_fd, rel_name, O_WRONLY | O_CREAT | O_CLOEXEC, 0666, out_is_link);
     }
     *out_is_fresh = is_fresh;
     return fd;
@@ -920,16 +920,12 @@ BUSTER_WF_COLD static void wf_cli_dep_open_if_needed(WfCliDepWriter* w)
         else if (!w->is_fresh)
         {
             struct stat before;
-            if (fstat(w->fd, &before) == 0)
+            const bool known = fstat(w->fd, &before) == 0;
+            w->ok = known && !wf_out_is_input_cold(w->eng, &before, is_link);
+            w->before_size = known && S_ISREG(before.st_mode) ? (uint64_t)before.st_size : 0u;
+            if (!w->ok)
             {
-                w->has_before = true;
-                w->before_reg = S_ISREG(before.st_mode);
-                w->before_size = (uint64_t)before.st_size;
-                if (wf_out_is_input_cold(w->eng, &before, is_link))
-                {
-                    w->eng->fail_reason = "the depfile is an input file";
-                    w->ok = false;
-                }
+                w->eng->fail_reason = known ? "the depfile is an input file" : "cannot tell which file the depfile is";
             }
         }
     }
@@ -1391,8 +1387,6 @@ BUSTER_WF_COLD static bool wf_cli_write_depfile_ex(const WfCli* cli, WfEngine* e
         writer.fd = -1;
         writer.opened = false;
         writer.is_fresh = false;
-        writer.has_before = false;
-        writer.before_reg = false;
         writer.ok = true;
         writer.before_size = 0u;
         writer.total_written = 0u;
@@ -1481,7 +1475,7 @@ BUSTER_WF_COLD static bool wf_cli_write_depfile_ex(const WfCli* cli, WfEngine* e
         wf_cli_dep_flush(w);
         if (w->ok && !w->is_fresh)
         {
-            const bool cut = !w->has_before || (w->before_reg && w->before_size > w->total_written);
+            const bool cut = w->before_size > w->total_written;
             if (cut && ftruncate(w->fd, (off_t)w->total_written) != 0)
             {
                 struct stat st;

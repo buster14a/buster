@@ -555,6 +555,9 @@ static void wf_dr_own_source(WfFx* fx)
         { "-c other.c own.c -MD", "own/own.c", "own/other.d", true, true },
         { "-c own.c other.c -MD", "own/own.c", "own/other.d", false, true },
         { "-c other.c own.c", "own/own.c", "own/own.o", false, false },
+        { "-c other.c own.c", "own/other.o", "own/own.c", true, false },
+        { "-c other.c own.c -MD", "own/other.d", "own/own.c", true, true },
+        { "-c own.c other.c", "own/other.o", "own/own.c", true, false },
     };
     char opt_driver[BUSTER_WF_FX_PATH];
     snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-wf-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
@@ -600,6 +603,45 @@ static void wf_dr_own_source(WfFx* fx)
         wf_dr_same(fx, driver, "the output that a link leads to", "own/other.o", "own/target");
         struct stat st;
         wf_fx_need(fx, lstat(wf_dr_at(fx, "own/other.o"), &st) == 0 && S_ISLNK(st.st_mode) ? 0 : 1, "the symbolic link stays one");
+    }
+}
+
+// The same in larger batches whose outputs are all there: the last input is a link to one of them. The drivers open the inputs
+// before they write over the first file, or have read them all if there are 256 or more. With too few descriptors they ask who
+// each of them is.
+static void wf_dr_own_source_batches(WfFx* fx)
+{
+    static const struct
+    {
+        uint32_t files;
+        uint32_t descriptors;
+    } batches[] = { { 20u, 1024u }, { 300u, 1024u }, { 100u, 64u } };
+    static const char source[] = "int get(void) { return 5; }\n";
+    char opt_driver[BUSTER_WF_FX_PATH], path[64];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-wf-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
+    for (uint32_t i = 0u; i < 2u * 3u * BUSTER_WF_FX_COUNT(batches); i += 1u)
+    {
+        const uint32_t files = batches[i / 6u].files;
+        const uint32_t descriptors = batches[i / 6u].descriptors;
+        const char* const driver = drivers[i / 2u % 3u];
+        const char* const output = i % 2u == 0u ? "own/f5.o" : "own/f5.d";
+        wf_dr_fresh(fx, "own");
+        for (uint32_t f = 0u; f < files; f += 1u)
+        {
+            snprintf(path, sizeof(path), "own/f%u.c", f);
+            wf_dr_writef(fx, path, "int f%u(void) { return %u; }\n", f, f);
+        }
+        wf_dr_need(fx, "a batch without outputs", "sh", "own", "-c 'ulimit -n %u; exec %s -c f*.c -MD'", descriptors, driver);
+        wf_dr_need(fx, "one unit of it alone", driver, "own", "-c f5.c -o alone.o -MD -MT f5.o");
+        wf_dr_write(fx, output, source);
+        wf_fx_need(fx, symlink(wf_dr_name(output), wf_dr_at(fx, "own/link.c")), "a link to an output");
+        wf_dr_refuse(fx, i % 2u == 0u ? "the output file is an input file" : "the depfile is an input file", "sh", "own", "-c 'ulimit -n %u; exec %s -c f*.c link.c -MD'", descriptors, driver);
+        wf_dr_need_text(fx, driver, output, source);
+        // Without the link that file is an output like the others, which are written over.
+        wf_dr_need(fx, "a batch over its outputs", "sh", "own", "-c 'ulimit -n %u; exec %s -c f*.c -MD'", descriptors, driver);
+        wf_dr_same(fx, driver, "an object written over in a batch", "own/alone.o", "own/f5.o");
+        wf_dr_same(fx, driver, "a depfile written over in a batch", "own/alone.d", "own/f5.d");
     }
 }
 
@@ -809,6 +851,7 @@ static void wf_dr_options(WfFx* fx)
         wf_dr_rejected(fx);
         wf_dr_own_source(fx);
         wf_dr_own_source_mapped(fx);
+        wf_dr_own_source_batches(fx);
         wf_dr_accepted(fx);
         wf_dr_literal_operands(fx);
         wf_dr_host_tier(fx);

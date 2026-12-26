@@ -2940,6 +2940,10 @@ struct WfDeadMark
     uint8_t fn_peak_callee;
 };
 
+// The most inputs that a batch opens ahead of their units (wf_open_inputs_ahead_cold). One of BUSTER_WF_BATCH_MIN_UNITS or more
+// has read them all by then.
+#define BUSTER_WF_INPUTS_AHEAD 255u
+
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
 typedef struct WfEngine WfEngine;
 struct WfEngine
@@ -3746,7 +3750,10 @@ struct WfEngine
     const char* in_file;
     uint64_t* in_ids; // wf_file_id of each, made when an output first has a reason to look
     uint32_t in_file_count;
-    bool in_like_output; // one of them has a name like an output's, or is no ordinary path
+    uint32_t in_begun;  // how many of them were asked for, in their order
+    uint32_t in_opened; // how many were opened: more if the rest was opened ahead, whose descriptors are the last of in_fds
+    bool in_doubt;      // the name of one doesn't say whose file it is: it is a link, like an output's, or no ordinary path
+    int in_fds[BUSTER_WF_INPUTS_AHEAD];
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
