@@ -674,22 +674,6 @@ static bool b1_run_op_families(bool dump_ir)
 {
     static const B1OpFamCase cases[] = {
         {
-            "compare_widths",
-            "int s8(signed char a, signed char b) { return a < b; }\n"
-            "int u8(unsigned char a, unsigned char b) { return a < b; }\n"
-            "int s16(short a, short b) { return a < b; }\n"
-            "int u16(unsigned short a, unsigned short b) { return a < b; }\n"
-            "int mixed(signed char a, unsigned char b) { return a < b; }\n"
-            "int sum(unsigned short a, unsigned short b) { return a + b; }\n"
-            "int main(void) {\n"
-            "    return !s8(-128, 127) || s8(127, -128) || u8(255, 0) || !u8(127, 128) ||\n"
-            "           !s16(-32768, 32767) || s16(1, -1) || u16(65535, 0) || !u16(32767, 32768) ||\n"
-            "           !mixed(-1, 255) || sum(65535, 1) != 65536;\n"
-            "}\n",
-            0,
-            "",
-        },
-        {
             // Old-style float parameters arrive as promoted doubles (#5882): in registers, address taken, unnamed by the
             // body, beside other types, and past the eighth floating argument.
             "kr_float_params",
@@ -964,6 +948,22 @@ static bool b1_run_op_families(bool dump_ir)
             "int main(void) { printf(\"ok=%d\\n\", strcmp(name(), \"name\") == 0 && check() && sizeof __func__ == 5); return 0; }\n",
             0,
             "ok=1\n",
+        },
+        {
+            "compare_widths",
+            "int s8(signed char a, signed char b) { return a < b; }\n"
+            "int u8(unsigned char a, unsigned char b) { return a < b; }\n"
+            "int s16(short a, short b) { return a < b; }\n"
+            "int u16(unsigned short a, unsigned short b) { return a < b; }\n"
+            "int mixed(signed char a, unsigned char b) { return a < b; }\n"
+            "int sum(unsigned short a, unsigned short b) { return a + b; }\n"
+            "int main(void) {\n"
+            "    return !s8(-128, 127) || s8(127, -128) || u8(255, 0) || !u8(127, 128) ||\n"
+            "           !s16(-32768, 32767) || s16(1, -1) || u16(65535, 0) || !u16(32767, 32768) ||\n"
+            "           !mixed(-1, 255) || sum(65535, 1) != 65536;\n"
+            "}\n",
+            0,
+            "",
         },
         {
             "float_literals",

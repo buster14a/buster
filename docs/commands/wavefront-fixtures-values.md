@@ -141,6 +141,9 @@ Part of [the wavefront guide](wavefront.md).
   `double d = (unsigned char)300` holds 44 and `float f = (signed char)200` holds -56. `wf_eval_global_scalar_cold`
   drops the casts in front of a value, so the floating path is in `wf_eval_global_float_cold`, whose terms are each converted
   through their casts innermost first (a floating operand truncates toward zero).
+  For run-time uses, `wf_opt_b1_test --op-families` checks `compare_widths` (#6075). Promoting two integers
+  of the same type preserves order. B1 can compare two unsigned shorts as such even though they promote to
+  `int`. The cases also check mixed operands and arithmetic where promotions still matter.
 - `const_arith.c` ([#6202](https://github.com/buster14a/buster/issues/6202), slice C1): one arithmetic for every constant,
   each operation in its operands' own type: enumerators, extents, widths, designators, `case` labels and `offsetof`
   subscripts from floating, `__int128` and overflowing operands, complex products and quotients, differences of addresses beside
