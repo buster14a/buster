@@ -214,19 +214,21 @@ In `luaV_execute` 29 of 67 variables looked alive before anything wrote them.
   as in `a ? 1 : b ? 1 : 0`, that is taken back next. `!` in between turns everything around.
 - **A join stays if anything else has its value,** such as an assignment in `if ((x = a && b))`.
 - **Conditions without a join pay one comparison** (`wf_sink_is_join`). The first version searched the remembered joins and had 3.5 KB of rare code
-  between functions that every unit runs. That cost small units 0.3% to 0.6% with hardly more instructions, so the rare code lies elsewhere now.
+  between functions that every unit runs. The rare code lies elsewhere now. The c-testsuite still takes 0.2% to 0.7% longer on average, with
+  hardly more instructions (0.08%).
 
 **What it brings:** in Lua's `lvm.c` no variable looks alive before it's written any more, and 8 of 95 places are left that test a constant
-which they have just made. In % of the `main` that it went into (`9ef886cfb`), user cycles over twelve builds:
+which they have just made. In % of the `main` that it went into (`8ce35e5c6`), user cycles over twelve builds:
 
 | | Lua, 5 scripts | `arithmetic` | speedtest1 | `radbin` | `radlink` |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Seeded builds | **-3.3 ±0.2** | -7.8 ±0.4 | -0.4 ±0.1 | -0.7 ±0.2 | -0.3 ±0.2 |
-| Plain builds | **-3.9 ±0.3** | -9.3 ±0.4 | -0.6 ±0.3 | +0.1 ±0.2 | -1.0 ±0.3 |
+| Seeded builds | **-3.2 ±0.3** | -7.5 ±0.6 | -0.4 ±0.1 | -0.3 ±0.2 | -0.8 ±0.4 |
+| Plain builds | **-4.1 ±0.3** | -9.0 ±0.5 | -0.5 ±0.2 | -0.8 ±0.3 | -1.1 ±0.3 |
 | Instructions | -3.8 | | -0.8 | -1.7 | -1.6 |
 
-That includes a second change of #6075, which uses a comparison itself where its number is tested right away, also behind `!`. Alone it gives Lua -2.0 ±0.3 and
--2.0 ±0.4. Taking the joins back gives another -1.3 ±0.3 and -1.9 ±0.4, where the prototype of the declarations gave -0.9 ±0.3 and -1.2 ±0.3.
+That includes a second change of #6075, which uses a comparison itself where its number is tested right away, also behind `!`. On an earlier `main`
+(`9ef886cfb`) that alone gave Lua -2.0 ±0.3 and -2.0 ±0.4. Taking the joins back gave another -1.3 ±0.3 and -1.9 ±0.4,
+where the prototype of the declarations gave -0.9 ±0.3 and -1.2 ±0.3.
 
 **Why not the declaration:** C (6.2.4p6) would allow it. But clang and gcc at `-O2` keep the value from the loop's last turn, so a program that wrongly
 relies on it runs with them and would break here. It would also cost an estimated 0.4 M cycles of `sqlite3.c -O2`.
@@ -308,8 +310,8 @@ all other changes are on both sides.
 | --- | ---: |
 | Step 1 | -3.6 |
 | Step 4 with what comes with it | -0.9 |
-| Step 2 as conditions, with the direct comparisons | -0.4 |
-| **Together** | **-4.9** |
+| Step 2 as conditions, with the direct comparisons | 0.0 |
+| **Together** | **-4.5** |
 
 Step 4 alone cost 5.2 M. What comes with it paid for that: K-LiveDCE's rows of variables are one word where that is enough (-4.5 M), and K-RA does less for
 the same code (-1.3 M, and more since). By the sweep over eight placements `sqlite3.c` compiles 0.4% faster, `radbin` 1.0%, and Lua and `raddbg` as fast as before.
