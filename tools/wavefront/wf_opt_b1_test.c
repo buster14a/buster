@@ -646,6 +646,36 @@ static bool b1_wide_func_name_rodata_ok(const WfOptModule* mod)
     return ok;
 }
 
+static bool b1_predicate_values(const WfOptModule* mod)
+{
+    bool ok = true;
+    for (uint32_t fi = 0u; fi < mod->func_count; fi += 1u)
+    {
+        const WfOptFunc* const fn = &mod->funcs[fi];
+        const char* const fnm = mod->str_pool + mod->syms[fn->sym_id].name_off;
+        uint32_t compares = 0u;
+        uint32_t flips = 0u;
+        uint32_t repeats = 0u;
+        bool after_call = false;
+        for (uint32_t i = 0u; i < fn->inst_count; i += 1u)
+        {
+            const uint8_t op = fn->insts[i].op;
+            compares += (uint32_t)(op == WF_IR_OP_ICMP);
+            flips += (uint32_t)(op == WF_IR_OP_XOR);
+            after_call = after_call || op == WF_IR_OP_CALL;
+            repeats += (uint32_t)(after_call && op == WF_IR_OP_ICMP && wf_ir_aux_lo(fn->aux[i].imm_u64) > WF_IR_ICMP_NE);
+        }
+        if ((strcmp(fnm, "branch") == 0 && compares != 1u) || (strcmp(fnm, "negative") == 0 && flips != 0u) ||
+            (strcmp(fnm, "shared") == 0 && repeats != 0u))
+        {
+            fprintf(stderr, "FAIL [op_families/predicate_values]: %s has %u compares (%u repeated after a call), %u flips\n",
+                    fnm, compares, repeats, flips);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
 static bool b1_run_op_families(bool dump_ir)
 {
     static const B1OpFamCase cases[] = {
@@ -667,6 +697,39 @@ static bool b1_run_op_families(bool dump_ir)
             "}\n",
             0,
             "1.5 3.5 7 168\n",
+        },
+        {
+            // #6075. Six comparisons and their complements, both orders for unordered operands, an
+            // integer retest and two uses of a result before and after a call. Answers from clang and gcc.
+            "predicate_values",
+            "#include <stdio.h>\n"
+            "int positive(double x, double y)\n"
+            "{\n"
+            "    return (x == y) + 2*(x != y) + 4*(x < y) + 8*(x <= y) + 16*(x > y) + 32*(x >= y);\n"
+            "}\n"
+            "int negative(double x, double y)\n"
+            "{\n"
+            "    return !(x == y) + 2*!(x != y) + 4*!(x < y) + 8*!(x <= y) + 16*!(x > y) + 32*!(x >= y);\n"
+            "}\n"
+            "int branch(int x) { int b = x > 5; if (b) return x; return 2; }\n"
+            "int step(int x) { return 10 - x; }\n"
+            "int shared(int x) { int b = x > 5; x = step(x); return (x + b) * 11 + !b; }\n"
+            "int again(int x) { int b = x > 5; int a = !b; return 10*b + a; }\n"
+            "int main(void)\n"
+            "{\n"
+            "    unsigned long long bits = 0x7ff8000000000001ULL;\n"
+            "    double nan;\n"
+            "    __builtin_memcpy(&nan, &bits, sizeof nan);\n"
+            "    double v[4] = { 4.0, 5.0, 6.0, nan };\n"
+            "    for (int i = 0; i != 4; ++i)\n"
+            "    {\n"
+            "        printf(\"%d/%d/%d \", positive(v[i], 5.0), negative(v[i], 5.0), negative(5.0, v[i]));\n"
+            "    }\n"
+            "    printf(\"%d %d %d %d %d %d\", branch(3), branch(7), shared(3), shared(7), again(3), again(7));\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "14/49/13 41/22/22 50/13/49 2/61/61 2 7 78 44 1 10",
         },
         {
             // Old-style char, short and _Bool parameters arrive as the promoted int (#5926): arguments out of the declared
@@ -1403,6 +1466,11 @@ static bool b1_run_op_families(bool dump_ir)
             {
                 fprintf(stderr, "FAIL [op_families/%s]: verify err=%u fn=%u bb=%u inst=%u (%s)\n",
                         tc->name, (unsigned)vr.err, vr.func_idx, vr.bb_idx, vr.inst_idx, vr.msg);
+                ok = false;
+                continue;
+            }
+            if (strcmp(tc->name, "predicate_values") == 0 && !b1_predicate_values(&mod))
+            {
                 ok = false;
                 continue;
             }

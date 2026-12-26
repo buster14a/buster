@@ -2559,6 +2559,59 @@ static uint32_t wf_b1_emit_op1(WfB1FnCtx* fc, uint8_t op, uint8_t ty, uint32_t o
     return id;
 }
 
+// The complement is another condition. Never edit the original one, which can still be an expression's value.
+// For a floating relation both its sense and its answer for unordered operands change.
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint32_t wf_b1_not_bit(WfB1FnCtx* fc, uint32_t bit, uint32_t after)
+{
+    static const uint8_t integer[WF_IR_ICMP_COUNT] = {
+        [WF_IR_ICMP_EQ] = WF_IR_ICMP_NE,
+        [WF_IR_ICMP_NE] = WF_IR_ICMP_EQ,
+        [WF_IR_ICMP_SLT] = WF_IR_ICMP_SGE,
+        [WF_IR_ICMP_SLE] = WF_IR_ICMP_SGT,
+        [WF_IR_ICMP_SGT] = WF_IR_ICMP_SLE,
+        [WF_IR_ICMP_SGE] = WF_IR_ICMP_SLT,
+        [WF_IR_ICMP_ULT] = WF_IR_ICMP_UGE,
+        [WF_IR_ICMP_ULE] = WF_IR_ICMP_UGT,
+        [WF_IR_ICMP_UGT] = WF_IR_ICMP_ULE,
+        [WF_IR_ICMP_UGE] = WF_IR_ICMP_ULT,
+    };
+    static const uint8_t real[WF_IR_FCMP_COUNT] = {
+        [WF_IR_FCMP_OEQ] = WF_IR_FCMP_UNE,
+        [WF_IR_FCMP_ONE] = WF_IR_FCMP_UEQ,
+        [WF_IR_FCMP_OLT] = WF_IR_FCMP_UGE,
+        [WF_IR_FCMP_OLE] = WF_IR_FCMP_UGT,
+        [WF_IR_FCMP_OGT] = WF_IR_FCMP_ULE,
+        [WF_IR_FCMP_OGE] = WF_IR_FCMP_ULT,
+        [WF_IR_FCMP_ORD] = WF_IR_FCMP_UNO,
+        [WF_IR_FCMP_UNO] = WF_IR_FCMP_ORD,
+        [WF_IR_FCMP_UEQ] = WF_IR_FCMP_ONE,
+        [WF_IR_FCMP_UNE] = WF_IR_FCMP_OEQ,
+        [WF_IR_FCMP_ULT] = WF_IR_FCMP_OGE,
+        [WF_IR_FCMP_ULE] = WF_IR_FCMP_OGT,
+        [WF_IR_FCMP_UGT] = WF_IR_FCMP_OLE,
+        [WF_IR_FCMP_UGE] = WF_IR_FCMP_OLT,
+    };
+    WfOptSsaBuilder* const ssa = fc->ssa;
+    // Only re-emit a comparison at the point where it was evaluated. Otherwise its inputs
+    // could have to stay live across a call, or a floating operation could be repeated.
+    const uint8_t op = bit < after && bit + 1u == after ? ssa->draft_inst[bit].op : WF_IR_OP_COUNT;
+    uint32_t id = BUSTER_WF_IR_VAL_NONE;
+    if (op == WF_IR_OP_ICMP || op == WF_IR_OP_FCMP)
+    {
+        const WfOptInst cmp = ssa->draft_inst[bit];
+        const uint32_t pred = wf_ir_aux_lo(ssa->draft_aux[bit].imm_u64);
+        const uint8_t inv = op == WF_IR_OP_ICMP ? integer[pred] : real[pred];
+        id = wf_b1_emit_checked(fc, op, WF_IR_TY_I1, cmp.flags, cmp.op0, cmp.op1, BUSTER_WF_IR_VAL_NONE, inv, 0u, 0u);
+    }
+    else
+    {
+        const uint32_t one = wf_b1_emit_imm(fc, WF_IR_OP_ICONST, WF_IR_TY_I1, 1u);
+        id = wf_b1_emit_op2(fc, WF_IR_OP_XOR, WF_IR_TY_I1, bit, one);
+    }
+    return id;
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_b1_emit_icmp_slow_cold(WfB1FnCtx* fc, uint8_t pred, uint32_t op0, uint32_t op1)
 {
@@ -2570,6 +2623,17 @@ static uint32_t wf_b1_emit_icmp_slow_cold(WfB1FnCtx* fc, uint8_t pred, uint32_t 
         if (wf_b1_is_iconst(ssa, op0) && wf_b1_is_iconst(ssa, op1))
         {
             id = wf_b1_fold(fc, &op, WF_IR_TY_I1, op0, &op1, pred);
+        }
+        else if (pred <= WF_IR_ICMP_NE && op0 < ssa->draft_count && op0 + 1u == op1 && op1 + 1u == ssa->draft_count &&
+                 ssa->draft_inst[op0].op == WF_IR_OP_ZEXT)
+        {
+            // A widened i1 is exactly zero or one. Reuse the comparison even through an assignment to an int.
+            const uint32_t bit = ssa->draft_inst[op0].op0;
+            uint64_t k = 0u;
+            if (bit < op0 && bit + 1u == op0 && ssa->draft_inst[bit].ty == WF_IR_TY_I1 && wf_b1_const_int(ssa, op1, &k) && k <= 1u)
+            {
+                id = (pred == WF_IR_ICMP_NE) != (k != 0u) ? bit : wf_b1_not_bit(fc, bit, op0);
+            }
         }
         if (id == BUSTER_WF_IR_VAL_NONE)
         {
@@ -2587,7 +2651,8 @@ static uint32_t wf_b1_emit_icmp(WfB1FnCtx* fc, uint8_t pred, uint32_t op0, uint3
     const uint32_t dc = ssa->draft_count;
     uint32_t id = BUSTER_WF_IR_VAL_NONE;
     if (BUSTER_LIKELY(fc->refused == WF_B1_OK && ssa->cur_bb_contig && dc < ssa->draft_cap &&
-                      !(wf_b1_is_iconst(ssa, op0) && wf_b1_is_iconst(ssa, op1))))
+                      !(op0 < dc && (ssa->draft_inst[op0].op == WF_IR_OP_ICONST || ssa->draft_inst[op0].op == WF_IR_OP_ZEXT) &&
+                        wf_b1_is_iconst(ssa, op1))))
     {
         id = dc;
         ssa->draft_count = dc + 1u;
@@ -4493,9 +4558,7 @@ static WfB1Val wf_b1_emit_unary(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val rhs)
             }
             else if (rk == WF_B1_V_SSA_I1)
             {
-                const uint32_t one1 = wf_b1_emit_iconst(fc, WF_IR_TY_I1, 1u);
-                const uint32_t inv1 = wf_b1_emit_op2(fc, WF_IR_OP_XOR, WF_IR_TY_I1, wf_b1_v_id(rhs), one1);
-                res = wf_b1_make_cmp_i1(inv1);
+                res = wf_b1_make_cmp_i1(wf_b1_not_bit(fc, wf_b1_v_id(rhs), fc->ssa->draft_count));
             }
             else if (rk == WF_B1_V_IMM_I)
             {
@@ -4516,8 +4579,7 @@ static WfB1Val wf_b1_emit_unary(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val rhs)
                     else
                     {
                         const uint32_t c_i1 = wf_b1_to_cond_i1(fc, wf_b1_make_rval(rv, rty, 0u));
-                        const uint32_t one1 = wf_b1_emit_iconst(fc, WF_IR_TY_I1, 1u);
-                        res = wf_b1_make_cmp_i1(wf_b1_emit_op2(fc, WF_IR_OP_XOR, WF_IR_TY_I1, c_i1, one1));
+                        res = wf_b1_make_cmp_i1(wf_b1_not_bit(fc, c_i1, fc->ssa->draft_count));
                     }
                 }
             }
