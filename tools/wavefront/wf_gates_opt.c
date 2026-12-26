@@ -29,9 +29,10 @@ static const char* const wf_opt_baseline[] = {
     "leave",     "mfence",    "mov",       "movabs",    "movaps",    "movb",      "movd",      "movdqa",    "movdqu",
     "movl",      "movq",      "movsb",     "movsbl",    "movsbq",    "movsbw",    "movsd",     "movslq",    "movss",
     "movswl",    "movswq",    "movupd",    "movups",    "movw",      "movzbl",    "movzwl",    "mul",       "mulpd",
-    "mulps",     "mulsd",     "mulss",     "neg",       "nop",       "not",       "or",        "orb",       "orl",
-    "orps",      "orq",       "orw",       "paddb",     "paddd",     "paddq",     "paddw",     "pand",      "pandn",     "pause",
-    "pcmpeqb",   "pcmpeqd",   "pcmpeqw",   "pcmpgtb",   "pcmpgtd",   "pcmpgtw",   "pmovmskb",  "pmullw",    "pmuludq",   "pop",
+    "mulps",     "mulsd",     "mulss",     "neg",       "nop",       "nopl",      "nopw",      "not",       "or",        "orb",
+    "orl",       "orps",      "orq",       "orw",       "paddb",     "paddd",     "paddq",     "paddw",     "pand",      "pandn",
+    "pause",     "pcmpeqb",   "pcmpeqd",   "pcmpeqw",   "pcmpgtb",   "pcmpgtd",   "pcmpgtw",   "pmovmskb",  "pmullw",    "pmuludq",
+    "pop",
     "por",       "prefetchnta", "prefetcht0", "prefetcht1", "prefetcht2", "pshufd",    "pslld",     "psllq",     "psllw",     "psrad",     "psraw",     "psrld",     "psrlq",
     "psrlw",     "psubb",     "psubd",     "psubq",     "psubw",     "punpcklbw", "punpckldq", "punpcklqdq", "push",      "pxor",
     "ret",       "rol",       "ror",       "sar",       "sbb",       "seta",      "setae",     "setb",      "setbe",
@@ -265,6 +266,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "atomic_paths", 72u, "", 0u },
     { "atomic_rmw", 4u, "", 0u },
     { "attr_cleanup", 17u, "", 0u },
+    { "attr_front", 1u, "", 0u },
     { "attr_init", 2u, "", 0u },
     { "auto_type", 3u, "", 0u },
     { "bitfield_promote", 1u, "", 0u },
@@ -308,7 +310,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "vector_cast", 3u, "", 0u },
     { "vla_align", 1u, "", 0u },
     { "vla_scope", 16u, "", 0u },
-    { "vla_types", 35u, "", 0u },
+    { "vla_types", 39u, "", 0u },
     { "volatile_unused", 2u, "", 0u },
     { "x86_builtins", 0u, "bzhi 30 xgetbv 2 cmpxchg16b 2", 34u },
 };
@@ -2900,7 +2902,8 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool thread_local_objects = wf_opt_thread_local(cfg, false) && weak_objects;
     const bool sema = wf_opt_sema(cfg);
     const bool outside = wf_opt_suite(cfg, "outside", "addresses of functions and weak symbols from outside (#6106) from buster-wf-opt -O2 against clang's");
-    const bool pragmas = wf_opt_suite(cfg, "pragma", "pragma fixtures (#5303, #6124: weak and visibility, inside functions too) from buster-wf-opt -O2 against clang's symbols") && outside;
+    const bool linkage = wf_opt_suite(cfg, "attributes", "weak and hidden names (#5572, #6423: with a label and in a body, too) from buster-wf-opt -O2 against clang's symbols") && outside;
+    const bool pragmas = wf_opt_suite(cfg, "pragma", "pragma fixtures (#5303, #6124: weak and visibility, inside functions too) from buster-wf-opt -O2 against clang's symbols") && linkage;
     const bool values = wf_opt_values(cfg);
     return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && arena_reuse && isa && unseen && dead_locals && atomic && thread_pointer && abi && wide_abi && old_style && wide_local && thread_local_objects && sema && pragmas && values;
 }
@@ -3295,7 +3298,7 @@ static bool wf_gate_csmith(const WfGateCfg* cfg)
     snprintf(known, sizeof(known), "%s/tests/wavefront/opt_exec/csmith_known.tsv", cfg->repo);
     snprintf(log, sizeof(log), "%s/csmith.log", cfg->tmp_dir);
     snprintf(dir, sizeof(dir), "%s/csmith", cfg->tmp_dir);
-    bool ok = wf_build_wait(cfg, 1u) && wf_build_wait(cfg, 6u) && wf_build_wait(cfg, 19u) && wf_opt_diff_build(cfg, bin, sizeof(bin));
+    bool ok = wf_build_wait(cfg, 1u) && wf_build_wait(cfg, 6u) && wf_build_wait(cfg, 17u) && wf_opt_diff_build(cfg, bin, sizeof(bin));
     if (ok)
     {
         char* av[] = {
@@ -3344,8 +3347,14 @@ static bool wf_gate_calls(const WfGateCfg* cfg)
         fprintf(stderr, "[calls] FAIL:\n");
         wf_print_file_tail(log, 8192u);
     }
+    const bool v4_runs = __builtin_cpu_supports("x86-64-v4") != 0;
     for (uint32_t i = 0u; ready && i < sizeof(runs) / sizeof(runs[0]); i += 1u) // all, whatever one finds
     {
+        if (!v4_runs && strcmp(runs[i][0], "v4") == 0)
+        {
+            printf("  [calls] v4 SKIPPED: this CPU has no AVX-512\n");
+            continue;
+        }
         char* av[] = {
             bin, "run", "--config", (char*)runs[i][0], "--cases", (char*)runs[i][1], "--cc", (char*)cfg->wf_cc_bin, "--opt", (char*)cfg->wf_opt_cc_bin, "--clang", (char*)cfg->clang_bin, "--known", known, NULL,
         };

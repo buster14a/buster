@@ -14,7 +14,7 @@
 #   sanitizer-flags  a sanitizer build's optimization, debug information, sanitizer flags and link mode, and nothing
 #                    for an uninstrumented build
 #   variant          the name of the build tree for these settings (build/cmake/NAME)
-#   host-flags       the host target's flags: -march=BUSTER_HOST_ARCH, or the Zen 5 version's (`znver5`, `vector`)
+#   host-flags       the host target's flags: -march=BUSTER_HOST_ARCH, the Zen 5 version's (`znver5`, `vector`), or the x86-64-v3 with AES-NI version's (`v3`)
 # The settings are build.sh's environment variables' values, an unset or empty one its default.
 
 cmake_minimum_required(VERSION 3.25)

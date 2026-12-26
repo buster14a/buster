@@ -1,7 +1,8 @@
 # Wavefront: the machine code against clang's (`wf_equiv`, #6249)
 
 Whether our compilers' machine code does what clang's does, for every input. Part of [the wavefront guide](wavefront.md), which has the
-tools, the builds and the gates. [The checks guide](wavefront-checks.md) has the other checkers.
+tools, the builds and the gates. [The checks guide](wavefront-checks.md) has the other checkers. `wf_equiv pair` and `wf_equiv layer`, which compare
+two versions of a vector kernel, have [a guide of their own](wavefront-kernels.md).
 
 `wf_equiv` compares our machine code for each function of a C file with clang's at `-O0`, for every input: the same result,
 the same calls with the same arguments, the same memory, and no byte read or written that clang's code leaves alone. Nothing
@@ -44,6 +45,9 @@ clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -
   call in a loop that never ends shows.
 - **Values.** Equal values mostly have one form. Where they don't, their bits are compared as decision diagrams. A product, a
   quotient or a floating-point result is a function of its operands, with a few exact rules.
+- **Floating point.** Results are compared, in the environment that C gives without `#pragma STDC FENV_ACCESS ON`: rounding to
+  nearest, no trap for any exception, and nobody who reads the status flags. So a proof doesn't say that both codes leave the same
+  flags, or trap alike where traps are on.
 - **Differences** need an example: numbers for the registers and for memory with which the two codes really differ. C leaves
   the sign and the fraction of a NaN that an operation gives open, so these bits show none. Infinity in its place shows one if
   the whole number is compared. If only a part is, as where code stores a number in halves, its bits don't say which of the two it
@@ -68,14 +72,19 @@ clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -
   difference.
 - **The frame.** The ABI promises a multiple of 16 for the stack and nothing more. Where code rounds an address in its frame,
   for a local aligned to 64 bytes, say, the functions are compared with the frame at every place that matters, up to a page.
-  Our locals must have the alignment that their types ask for, and the stack the callee's at each call.
+  Our locals must have the alignment that their types ask for, and the stack the callee's at each call. clang's report of its frame
+  doesn't name the locals. They are the slots whose sizes follow each other as the locals do in clang's IR (`eq_settle_slots`).
+  Where that fits at several places and it matters, the function is `undecided`.
+  clang aligns every array of 16 bytes or more to 16, so its IR doesn't tell `_Alignas(16) char a[16]` from `char a[16]`. Its debug
+  information does (`eq_settle_locals`). The IR has that if the unit's text has the word `align`, which about doubles the IR's size.
+  If it's missing then, or doesn't have the array, both are possible.
   Where ours has written out a function, the places of its locals may serve again from the next call on, once clang's code has
   returned from it. Until then a write to them counts.
 - **Static objects** must have the same first value, down to what their pointers lead to. What clang puts into a constant section
   is constant in our code, too, wherever we put it.
 - **Symbols.** Both objects must define the same for other files, each symbol of one kind. Ours may leave out a static function,
-  but not if it still needs it. Its code may not name what clang's object doesn't, as a call that never runs would (#6319). The
-  name of a function that it doesn't need, as after `!f`, may stay in our symbol table (#6423).
+  but not if it still needs it. Its code may not name what clang's object doesn't, as a call that never runs would (#6319). A
+  name that stays open without a use is for `wf_objcheck` to refuse (#6318, #6423).
 - **What it can't see:** what clang gets wrong too, more turns of a loop than above, a read of a `volatile` object that is missing,
   a second return of `setjmp`, other threads, `.eh_frame`, functions outside `.text`, and everything `undecided`. Run-time
   functions such as `__divti3` count as functions of their operands. A proof takes the functions that are called as equal; each
