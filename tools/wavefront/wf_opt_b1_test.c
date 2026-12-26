@@ -968,6 +968,47 @@ static bool b1_run_op_families(bool dump_ir)
             "255 3/1 4/1 3/1 3/12 3/12 3/1 3/1 3/12 4/12 3/12 3/14 345/0 30/0 8/12 28/124 30/1248 4/12 3/124 3/8124 3/124 7/1481 3/124 3/12481 3/12481248 3/1241212488\n",
         },
         {
+            // #6075. Joins that stay, between ones that are taken back. B1 lists the blocks of up to 64, and those that are gone leave the
+            // list. Whoever is missing there, or is there twice, has its two values exchanged. The last function's join gets the number of one that is gone.
+            "many_joins",
+            "#include <stdio.h>\n"
+            "#define KEEP(k) l = l * 3 + (x & (k) ? y & (k) ? a + 1 : b - 2 : b * 7 - l);\n"
+            "#define DROP(k) if ((x & (k) ? y & 1 : 0) || (y & (k) ? 0 : x > 3)) l += k;\n"
+            "#define PAIR(k) KEEP(k) DROP(k)\n"
+            "#define TEN(k) PAIR(k) PAIR(k + 1) PAIR(k + 2) PAIR(k + 3) PAIR(k + 4) PAIR(k + 5) PAIR(k + 6) PAIR(k + 7) PAIR(k + 8) PAIR(k + 9)\n"
+            "#define THIRTY TEN(1) TEN(2) TEN(3)\n"
+            "#define ONE(k) l ^= x & (k) ? a - l : b;\n"
+            "typedef unsigned long U;\n"
+            "U joins62(U l, U x, U y, U a, U b) { THIRTY PAIR(5) return l; }\n"
+            "U joins63(U l, U x, U y, U a, U b) { THIRTY ONE(1) PAIR(5) return l; }\n"
+            "U joins64(U l, U x, U y, U a, U b) { THIRTY PAIR(5) PAIR(6) return l; }\n"
+            "U joins65(U l, U x, U y, U a, U b) { THIRTY ONE(1) PAIR(5) PAIR(6) return l; }\n"
+            "U joins70(U l, U x, U y, U a, U b) { THIRTY PAIR(5) PAIR(6) PAIR(7) PAIR(9) PAIR(3) return l; }\n"
+            "U reused(U l, U x, U y, U a, U b)\n"
+            "{\n"
+            "    do l++; while (l < 9 && ((a > 7 ? 0 : x & 2) ? 0 : (a < b ? y > 3 : 0)));\n"
+            "    return l * 3 + (y > b || (x & 1 && a > 5));\n"
+            "}\n"
+            "int main(void)\n"
+            "{\n"
+            "    U (*const all[])(U, U, U, U, U) = { joins62, joins63, joins64, joins65, joins70, reused };\n"
+            "    for (int k = 0; k != 6; ++k)\n"
+            "    {\n"
+            "        U sum = 0;\n"
+            "        for (U i = 0; i != 16; ++i) sum = sum * 31 + all[k](i, i, i * 5 & 15, i + 3, i * 11);\n"
+            "        printf(\"%lx\\n\", sum);\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "2dff2235d9c758c4\n"
+            "21a9f9b648a2cf2\n"
+            "aadecc66d99a3d3e\n"
+            "ecbd1f27fd942011\n"
+            "a5840d7d65f827f9\n"
+            "969585c61a87992b\n",
+        },
+        {
             // Old-style float parameters arrive as promoted doubles (#5882): in registers, address taken, unnamed by the
             // body, beside other types, and past the eighth floating argument.
             "kr_float_params",
