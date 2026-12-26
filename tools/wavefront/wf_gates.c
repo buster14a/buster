@@ -420,7 +420,7 @@ static void wf_guard_run(int socket)
     }
     if (wf_guard_directory[0] != '\0')
     {
-        (void)wf_scratch_remove(wf_guard_directory);
+        (void)wf_scratch_remove(wf_guard_directory, NULL);
     }
 }
 
@@ -7073,6 +7073,11 @@ static int wf_gates_main(int argc, char** argv)
             snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf '%s'", cfg.tmp_dir);
             char* av[] = { "bash", "-c", rm_cmd, NULL };
             (void)wf_run_proc(av, "/tmp", NULL, "/dev/null", "/dev/null", NULL, 0u, 30u);
+            if (!wf_path_exists(cfg.tmp_dir))
+            {
+                // Its name may be another's from here on.
+                wf_guard_directory[0] = '\0';
+            }
         }
         else if (!cfg.keep_tmp && cfg.own_tmp)
         {

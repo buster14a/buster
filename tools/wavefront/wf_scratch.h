@@ -35,38 +35,48 @@ static int wf_scratch_remove_entry(const char* path, const struct stat* st, int 
     return 0;
 }
 
-// Removes DIRECTORY and all in it, and tries for up to ten seconds while a process that is still ending writes there. Whether it
-// is gone.
-static bool wf_scratch_remove(const char* directory)
+// How often wf_scratch_remove tries, every 50 ms. The self-test's runs lower it to have a removal that doesn't end.
+static int wf_scratch_tries = 200;
+
+// Removes DIRECTORY and all in it, and tries for ten seconds while a process that is still ending writes there. Whether it is gone.
+//
+// It gets the name DIRECTORY.removed first, so that a program that still runs can't go on filling it. Whoever tries again, after
+// a removal that didn't end or a process that died in it, finds it by that name, and then leaves alone what has the old name since.
+// MADE, if not NULL, is the directory's stat from when it was made: another one of its name isn't touched.
+static bool wf_scratch_remove(const char* directory, const struct stat* made)
 {
     const struct timespec pause = { .tv_nsec = 50000000 };
     struct stat st;
-    // Under another name first, so that a program that still runs can't go on filling it.
     char moved[PATH_MAX + 16];
     snprintf(moved, sizeof(moved), "%s.removed", directory);
-    const char* const path = rename(directory, moved) == 0 ? moved : directory;
-    bool gone = lstat(path, &st) != 0 && errno == ENOENT;
-    for (int i = 0; i < 200 && !gone; i += 1)
+    if (lstat(moved, &st) != 0 && lstat(directory, &st) == 0 && (made == NULL || (st.st_dev == made->st_dev && st.st_ino == made->st_ino)))
+    {
+        (void)rename(directory, moved);
+    }
+    bool gone = lstat(moved, &st) != 0 && errno == ENOENT;
+    for (int i = 0; i < wf_scratch_tries && !gone; i += 1)
     {
         if (i > 0)
         {
             (void)nanosleep(&pause, NULL);
         }
-        (void)nftw(path, wf_scratch_remove_entry, 16, FTW_DEPTH | FTW_PHYS);
-        gone = lstat(path, &st) != 0 && errno == ENOENT;
+        (void)nftw(moved, wf_scratch_remove_entry, 16, FTW_DEPTH | FTW_PHYS);
+        gone = lstat(moved, &st) != 0 && errno == ENOENT;
     }
-    return gone;
+    // A rename that failed leaves it where it was.
+    return gone && (lstat(directory, &st) != 0 || (made != NULL && (st.st_dev != made->st_dev || st.st_ino != made->st_ino)));
 }
 
 typedef struct WfScratch WfScratch;
 struct WfScratch
 {
-    int fd;        // to the watcher, or -1 without one
-    pid_t watcher; // no child of the caller, which may wait for any child
+    struct stat made; // the directory
+    int fd;           // to the watcher, or -1 without one
+    pid_t watcher;    // no child of the caller, which may wait for any child
 };
 
 // The watcher, which says that it is there with its number, and removes DIRECTORY at the end of SOCKET unless a message comes.
-static void wf_scratch_watcher(const char* directory, int socket)
+static void wf_scratch_watcher(const char* directory, const struct stat* made, int socket)
 {
     (void)signal(SIGINT, SIG_IGN);
     (void)signal(SIGTERM, SIG_IGN);
@@ -83,7 +93,7 @@ static void wf_scratch_watcher(const char* directory, int socket)
         } while (n < 0 && errno == EINTR);
         if (n <= 0)
         {
-            (void)wf_scratch_remove(directory);
+            (void)wf_scratch_remove(directory, made);
         }
     }
 }
@@ -94,7 +104,7 @@ __attribute__((unused)) static WfScratch wf_scratch_watch(const char* directory,
 {
     WfScratch result = { .fd = -1, .watcher = -1 };
     int ends[2] = { -1, -1 };
-    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, ends) == 0)
+    if (lstat(directory, &result.made) == 0 && socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, ends) == 0)
     {
         const pid_t pid = fork();
         if (pid == 0)
@@ -103,7 +113,7 @@ __attribute__((unused)) static WfScratch wf_scratch_watch(const char* directory,
             (void)setsid();
             if (!lost && fork() == 0)
             {
-                wf_scratch_watcher(directory, ends[0]);
+                wf_scratch_watcher(directory, &result.made, ends[0]);
             }
             _exit(0);
         }
@@ -138,7 +148,7 @@ __attribute__((unused)) static WfScratch wf_scratch_watch(const char* directory,
 // meanwhile changes nothing. Whether the directory is gone.
 __attribute__((unused)) static bool wf_scratch_end(WfScratch scratch, const char* directory)
 {
-    const bool gone = wf_scratch_remove(directory);
+    const bool gone = wf_scratch_remove(directory, &scratch.made);
     if (!gone)
     {
         fprintf(stderr, "can't remove %s\n", directory);
