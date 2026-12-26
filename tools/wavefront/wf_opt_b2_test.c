@@ -2255,7 +2255,7 @@ int main(int argc, char** argv)
     if (arg_ok && do_self_test)
     {
         rc = (b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_run_float_conditions(quiet) && b2_run_described(quiet) && b2_run_graphs(quiet) && b2_run_loop_order(quiet) && b2_run_register_numbers(quiet) &&
-              b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) && b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_operand_symbols(quiet) && b2_run_wide_refusals(quiet) && b2_run_call_prices(quiet) && b2_run_write_blocks(quiet)) ? 0 : 1;
+              b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) && b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_operand_symbols(quiet) && b2_run_wide_refusals(quiet) && b2_run_call_prices(quiet) && b2_run_call_choices(quiet) && b2_run_write_blocks(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
     {

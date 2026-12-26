@@ -502,7 +502,7 @@ struct WfOptB2Price
     uint32_t keep;    // what K-RA worked out for the three together, in another way
     uint16_t slot;    // the slot that it got, or SLOT_NONE
     uint8_t reg;      // and the register, or REG_NONE
-    uint8_t pad0;
+    uint8_t known; // whether the allocator says anything about it: of a value that isn't over a call only the slot's price
 };
 
 typedef struct WfOptB2FuncOut WfOptB2FuncOut;

@@ -89,7 +89,7 @@ static bool b2_check_prices(WfOptIrArena* arena, const WfOptFunc* fn, uint32_t f
         for (uint32_t v = 0u; v < nval && bad == NULL; v += 1u)
         {
             const WfOptB2Price* const price = &out->prices[v];
-            if (price->keep != 0u)
+            if (price->known != 0u)
             {
                 at = v;
                 bad = price->in_slot != cost[v]                                      ? "a slot's price isn't what the operations say"
@@ -278,6 +278,99 @@ static size_t b2_price_text(const B2PriceCase* c, char* ir, size_t cap)
         at += (size_t)snprintf(ir + at, cap - at, "}\n");
     }
     return at;
+}
+
+// How many of COUNT values from row FROM on got registers that calls keep, that they destroy, and slots.
+static void b2_price_places(const WfOptB2FuncOut* out, uint32_t from, uint32_t count, uint32_t places[3])
+{
+    places[0] = 0u;
+    places[1] = 0u;
+    places[2] = 0u;
+    for (uint32_t v = from; v < from + count; v += 1u)
+    {
+        const uint8_t reg = out->prices[v].reg;
+        places[reg >= 16u ? 2u : (BUSTER_WF_B2_GPR_CALLEE_MASK >> reg & 1u) != 0u ? 0u : 1u] += 1u;
+    }
+}
+
+// Whether the values that would lose most get the registers. Two functions have CHEAP values first and then DEAR ones, all of them over calls:
+//   - Five that take the registers that calls keep, and three that lose more without one. The three get those, and each value that gives its register up gets one
+//     that calls destroy: eight values, and no slot.
+//   - Fourteen that a slot costs little, for all fourteen registers, and seven that a loop reads, more than there are registers that calls keep. The loop needs
+//     eleven registers: for those seven, its two variables, a difference and the next one. So eleven of the fourteen get slots, and none of the seven.
+static bool b2_run_call_choices(bool quiet)
+{
+    const char* bad = NULL;
+    for (uint32_t which = 0u; which < 2u && bad == NULL; which += 1u)
+    {
+        const uint32_t cheap = which == 0u ? 5u : 14u;
+        const uint32_t dear = which == 0u ? 3u : 7u;
+        char ir[8192];
+        size_t at = (size_t)snprintf(ir, sizeof(ir), "extern fn @g() -> void\nfn @f(i64, i64) -> i64 [auto] {\nbb0:\n  %%0:i64 = param 0\n  %%1:i64 = param 1\n");
+        for (uint32_t k = 0u; k < cheap + dear; k += 1u)
+        {
+            at += (size_t)snprintf(ir + at, sizeof(ir) - at, "  %%%u:i64 = sub %%%u, %%1\n", 2u + k, k == 0u ? 0u : 1u + k);
+        }
+        uint32_t next = 100u;
+        uint32_t sum = 0u;
+        at += (size_t)snprintf(ir + at, sizeof(ir) - at, which == 0u ? "  call @g()\n" : "  br bb1\nbb1:\n  call @g()\n  %%50:i64 = iconst 0\n  %%51:i64 = iconst 1\n  %%52:i64 = iconst 9\n  br bb2\nbb2:\n"
+                                                                                         "  %%53:i64 = phi2 %%50, %%54\n  %%55:i64 = phi2 %%50, %%56\n");
+        for (uint32_t turn = 0u; turn < 3u; turn += 1u)
+        {
+            // Every value once behind the loop. In front of that the first function reads all twice, and then the dear ones behind another call, and the second
+            // one reads the dear ones in its loop.
+            const uint32_t from = which == 0u ? (turn == 0u ? 0u : cheap) : turn < 2u ? cheap : 0u;
+            const uint32_t times = which == 0u && turn < 2u ? 2u : 1u;
+            sum = which == 0u ? (turn == 0u ? 2u : sum) : turn == 0u ? 55u : turn == 1u ? sum : 56u;
+            for (uint32_t k = from; k < cheap + dear && !(which == 0u && turn == 2u); k += 1u)
+            {
+                for (uint32_t t = 0u; t < times; t += 1u)
+                {
+                    at += (size_t)snprintf(ir + at, sizeof(ir) - at, "  %%%u:i64 = sub %%%u, %%%u\n", next, 2u + k, sum);
+                    sum = next;
+                    next += 1u;
+                }
+            }
+            if (which == 0u && turn == 0u)
+            {
+                at += (size_t)snprintf(ir + at, sizeof(ir) - at, "  call @g()\n");
+            }
+            else if (which == 1u && turn == 1u)
+            {
+                at += (size_t)snprintf(ir + at, sizeof(ir) - at, "  %%56:i64 = xor %%%u, %%55\n  %%54:i64 = add %%53, %%51\n  %%57:i1 = icmp ult %%54, %%52\n  cond_br %%57, bb2, bb3\nbb3:\n", sum);
+            }
+        }
+        at += (size_t)snprintf(ir + at, sizeof(ir) - at, "  ret %%%u\n}\n", sum);
+        B2xSuite s;
+        WfOptB2FuncOut out;
+        WfOptB2VerifyErr err;
+        WfOptIrArena arena;
+        memset(&out, 0, sizeof(out));
+        memset(&err, 0, sizeof(err));
+        err.ok = true;
+        const bool made = wf_opt_ir_arena_init(&arena, UINT64_C(16) << 20) && b2_mask_compile(&s, ir, at, NULL) != NULL && wf_b2_soa_run_func(&s.code.work, &s.code.soa.funcs[0], 0u, WF_B2_K_ALL, true, &out) &&
+                          out.prices != NULL && b2_check_prices(&arena, &s.mod.funcs[0], 0u, &out, &err);
+        uint32_t places[2][3] = { { 0u } };
+        if (made)
+        {
+            b2_price_places(&out, 2u, cheap, places[0]);
+            b2_price_places(&out, 2u + cheap, dear, places[1]);
+        }
+        const bool right = which == 0u ? places[1][0] == 3u && places[0][2] == 0u && places[0][1] == 3u : places[1][2] == 0u && places[0][2] == 11u;
+        bad = !made ? "not compiled, or another price than the operations say" : right ? NULL : which == 0u ? "a value that gave its register up went to a slot" : "a value that a loop reads went to a slot, or more of the others than it needs registers";
+        if (bad != NULL)
+        {
+            fprintf(stderr, "SELF-TEST FAIL [prices]: %s; %u, %u and %u of the cheap ones and %u, %u and %u of the dear ones got a register that calls keep, one that they destroy, and a slot %s\n", bad,
+                    places[0][0], places[0][1], places[0][2], places[1][0], places[1][1], places[1][2], err.ok ? "" : err.msg);
+        }
+        b2_mask_close(&s);
+        wf_opt_ir_arena_destroy(&arena);
+    }
+    if (bad == NULL && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: the values over calls that would lose most get registers, and one that gives its register up gets another where one is free\n");
+    }
+    return bad == NULL;
 }
 
 // Whether K-RA works out what was worked out by hand.

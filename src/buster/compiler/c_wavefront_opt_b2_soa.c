@@ -4557,7 +4557,13 @@ struct WfB2SoaOver
     uint32_t* op_weights; // for each operation the weight of its block, by then
     uint32_t* value_bits; // and a bit for each value with a number
     uint32_t count;       // of the numbers
+    uint32_t* every;    // the slots' prices of all values, with a number or not, or NULL as long as the walks for single ones
+    uint32_t walked;    // have gone over fewer operations than the function has. Few functions get there, so none has room for them before
+    WfOptIrArena* arena;
     bool slots_ready;
+    bool moved_any;     // whether any value moved from a register that calls keep to one that they destroy,
+    uint8_t moved;      // the one that the last question moved there, or 0xFF,
+    uint8_t moved_from; // and where it was
     uint32_t* lanes;      // for each lane the value whose slot was asked for last, plus 1, and 17 places behind it what that costs. The 17th is for a value without a lane. Then the same for what a value loses
     uint32_t entry_weight;
     uint64_t* row;        // a bit for each number, all clear
@@ -4590,6 +4596,7 @@ struct WfB2SoaRaState
     bool priced;
     WfB2SoaOver over;
     uint32_t gpr_from[16];    // for each general register where the interval of the value that has it starts, while they are given out
+    uint8_t gpr_haz[16];      // and its hazards
     uint32_t* kept_v;         // the values that got a register that calls destroy, in the order in which they start
     uint32_t kept_count;
     const WfB2SoaPlaced* placed; // the blocks with moves of their values, in the order of the others, with wf_b2_soa_none_placed at the end
@@ -4977,6 +4984,17 @@ static BUSTER_B2_OUTLINE void wf_b2_soa_ra_price_slots(const WfOptSoAFunc* sf, c
     rs->over.slots_ready = true;
 }
 
+// And of all others, where questions about single ones would take longer. Without memory they are asked one by one.
+static BUSTER_B2_COLD void wf_b2_soa_ra_price_every_slot(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, WfB2SoaRaState* rs)
+{
+    uint32_t* const every = (uint32_t*)wf_b2_soa_zalloc(rs->over.arena, ((size_t)sf->val_count + 1u) * sizeof(uint32_t));
+    if (every != NULL)
+    {
+        wf_b2_soa_ra_add_slots(sf, ctx, out, rs, every, true);
+        rs->over.every = every;
+    }
+}
+
 // The same for value V alone, whose interval starts at position START, once the table is there. Few functions ask for one that isn't over a call.
 static BUSTER_B2_COLD uint32_t wf_b2_soa_walk_slot(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, const WfB2SoaRaState* rs, uint32_t v, uint32_t start)
 {
@@ -5010,7 +5028,16 @@ static inline uint32_t wf_b2_soa_in_slot(const WfOptSoAFunc* sf, const WfB2SoaCt
     {
         wf_b2_soa_ra_price_slots(sf, ctx, out, rs);
     }
-    return BUSTER_LIKELY(n != 0u) ? rs->over.slot[n] : wf_b2_soa_walk_slot(sf, ctx, out, rs, v, start);
+    if (n == 0u && rs->over.every == NULL)
+    {
+        // Values that live long would have it go over the same operations again and again.
+        rs->over.walked += (rs->val_end[v] >> 1) - (start >> 1);
+        if (rs->over.walked > out->vmop_count)
+        {
+            wf_b2_soa_ra_price_every_slot(sf, ctx, out, rs);
+        }
+    }
+    return BUSTER_LIKELY(n != 0u) ? rs->over.slot[n] : rs->over.every != NULL ? rs->over.every[v] : wf_b2_soa_walk_slot(sf, ctx, out, rs, v, start);
 }
 
 // What it costs to take value V's general register, LANE: its slot's price in a function with prices, and its weight in any other. A value stays in its lane
@@ -5031,6 +5058,15 @@ static inline uint32_t wf_b2_soa_gpr_weight(const WfOptSoAFunc* sf, const WfB2So
     return weight;
 }
 
+// What it costs to take from the value in general register LANE, a value V that starts at position START, that register and give it its slot. One that calls destroy
+// has cost it something already.
+static inline uint32_t wf_b2_soa_taken(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, WfB2SoaRaState* rs, uint32_t v, uint32_t start, uint32_t lane)
+{
+    const uint32_t keep = (BUSTER_WF_B2_GPR_CALLER_MASK >> lane & 1u) != 0u ? rs->over.keep[rs->over.number[v]] : 0u;
+    const uint32_t in_slot = wf_b2_soa_gpr_weight(sf, ctx, out, rs, v, start, lane);
+    return wf_b2_soa_is_remat(sf, v) ? 0u : in_slot > keep ? in_slot - keep : 0u;
+}
+
 // Outlined GPR eviction helper (.text.unlikely. + preserve_most -> full -O3 + lean 10-arg frame, out of hot .text!).
 static BUSTER_B2_OUTLINE_PMOST uint8_t wf_b2_soa_evict_gpr(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, WfB2SoaRaState* rs, __m512i v_ge,
                                                            const uint32_t* gpr_val,
@@ -5049,7 +5085,7 @@ static BUSTER_B2_OUTLINE_PMOST uint8_t wf_b2_soa_evict_gpr(const WfOptSoAFunc* s
             const uint32_t l = (uint32_t)__builtin_ctz(am);
             am &= am - 1u;
             const uint32_t ov = gpr_val[l];
-            wt_arr[l] = wf_b2_soa_is_remat(sf, ov) ? 0u : wf_b2_soa_gpr_weight(sf, ctx, out, rs, ov, rs->gpr_from[l], l) + 1u;
+            wt_arr[l] = wf_b2_soa_is_remat(sf, ov) ? 0u : (rs->priced ? wf_b2_soa_taken(sf, ctx, out, rs, ov, rs->gpr_from[l], l) : rs->val_weight[ov]) + 1u;
         }
         const __m512i v_mwt = _mm512_load_si512((const void*)wt_arr);
         const uint32_t min_w = _mm512_reduce_min_epu32(v_mwt);
@@ -5080,23 +5116,50 @@ static inline bool wf_b2_soa_slot_above(const WfOptSoAFunc* sf, const WfB2SoaCtx
     return (!rs->over.slots_ready && v < sf->inst_count && wf_b2_soa_block_weight(out, rs->haz_psum, ctx->inst_bb[v]) > cost) || wf_b2_soa_in_slot(sf, ctx, out, rs, v, start) > cost;
 }
 
-// What value V, an integer or pointer over calls, costs without one of the registers that calls keep: in a slot, or in a register that they
-// destroy.
-static inline uint32_t wf_b2_soa_loss(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, WfB2SoaRaState* rs, uint32_t v, uint32_t start)
+// What value V, which starts at position START, costs without one of the registers that calls keep: in a slot, or in a register that they destroy, if ROOM says
+// that there is one for it.
+static inline uint32_t wf_b2_soa_loss(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, WfB2SoaRaState* rs, uint32_t v, uint32_t start, uint32_t lane, bool room)
 {
-    const uint32_t keep = rs->over.keep[rs->over.number[v]];
-    return keep != 0u && wf_b2_soa_slot_above(sf, ctx, out, rs, v, start, keep) ? keep : wf_b2_soa_in_slot(sf, ctx, out, rs, v, start);
+    const uint32_t keep = room ? rs->over.keep[rs->over.number[v]] : 0u;
+    const uint32_t in_slot = wf_b2_soa_gpr_weight(sf, ctx, out, rs, v, start, lane);
+    return keep != 0u && keep < in_slot ? keep : in_slot;
+}
+
+// The register for value V that calls destroy, of those in ROOM: the one that it would like, or else the highest one, since the low ones are the first that
+// arguments and short values want.
+static inline uint8_t wf_b2_soa_destroyed_reg(const WfB2SoaRaState* rs, uint32_t v, uint32_t room)
+{
+    const uint8_t own = rs->val_pref[v];
+    return own < 16u && (room >> own & 1u) != 0u ? own : (uint8_t)(31u - (uint32_t)__builtin_clz(room));
+}
+
+// What it costs others that value V, whose hazards are HZ, gets a register that calls destroy, when those in BUSY aren't free: nothing, or what the value loses
+// that would lose least, which then has register *FROM. More than any slot costs if V can have none.
+static inline uint32_t wf_b2_soa_spare(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, WfB2SoaRaState* rs, const uint32_t* gpr_val, uint32_t busy, uint8_t hz, uint32_t* from)
+{
+    const uint32_t can = (uint32_t)wf_b2_soa_gpr_allowed_lut[hz & 6u] & BUSTER_WF_B2_GPR_CALLER_MASK;
+    uint32_t spare = (can & ~busy) != 0u ? 0u : UINT32_MAX;
+    BUSTER_B2_NOVEC
+    for (uint32_t todo = (can & ~busy) != 0u ? 0u : can; todo != 0u; todo &= todo - 1u)
+    {
+        const uint32_t l = (uint32_t)__builtin_ctz(todo);
+        const uint32_t taken = wf_b2_soa_taken(sf, ctx, out, rs, gpr_val[l], rs->gpr_from[l], l);
+        *from = taken < spare ? l : *from;
+        spare = taken < spare ? taken : spare;
+    }
+    return spare;
 }
 
 // The lane for value V, an integer or pointer over calls from position S on, when no register is free that calls keep and the function saves anyway
 // (#6460), or 0xFF for its slot. ALLOWED has for each kind of hazard which lanes a value may have, and gets those that the function saves now.
 //   - Another register is saved if that spares V more than half an instruction for each push it adds, with the load at the return. Nothing
 //     waits for those, while a load behind a call stands in the way of what uses it.
-//   - Otherwise the value that would lose least gives its register up for its slot, if that is less than V would lose.
-//   - Otherwise V stays in a register that calls destroy, if one is free and costs less than a slot.
+//   - Otherwise the value that would lose least gives its register up, if that is less than V would lose. It gets a register that calls destroy if one has been
+//     free since it started, and that costs less than its slot.
+//   - Otherwise V gets one of those itself, if that costs less than a slot. If none is free, that includes what the value loses that has to leave one.
 // Nothing costs a value less than a quarter of an instruction. So a function whose first block calls saves all five without a question, as long as
 // one is free, and only comes here then. The slots' prices are worked out only where one can matter.
-static BUSTER_B2_OUTLINE_PMOST uint8_t wf_b2_soa_over_call(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, WfB2SoaRaState* rs, const uint32_t* gpr_val, uint32_t busy, uint32_t ever,
+static BUSTER_B2_OUTLINE_PMOST uint8_t wf_b2_soa_over_call(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out, WfB2SoaRaState* rs, __m512i v_ends, uint32_t* gpr_val, uint32_t busy, uint32_t ever,
                                                            uint32_t v, uint32_t s, uint8_t hz, uint8_t pref, uint16_t* allowed, uint8_t* val_reg, uint32_t* spilled_v, uint32_t* spilled_cnt)
 {
     const uint32_t callee = BUSTER_WF_B2_GPR_CALLEE_MASK;
@@ -5107,6 +5170,7 @@ static BUSTER_B2_OUTLINE_PMOST uint8_t wf_b2_soa_over_call(const WfOptSoAFunc* s
     const uint32_t free_m = saved & ~busy;
     const uint32_t shut = callee & ~(busy | saved);
     const uint32_t keep = rs->over.keep[rs->over.number[v]];
+    const uint32_t room = (uint32_t)wf_b2_soa_gpr_allowed_lut[hz & 6u] & BUSTER_WF_B2_GPR_CALLER_MASK & ~busy;
     uint8_t lane = 0xFFu;
     if (free_m != 0u)
     {
@@ -5117,51 +5181,78 @@ static BUSTER_B2_OUTLINE_PMOST uint8_t wf_b2_soa_over_call(const WfOptSoAFunc* s
         const uint32_t next = (uint32_t)__builtin_ctz((shut & ~r12) != 0u ? shut & ~r12 : shut);
         const uint32_t pushes = wf_b2_pushes(saved | UINT32_C(1) << next) - wf_b2_pushes(saved);
         const uint32_t cost = rs->over.entry_weight * pushes / 2u; // rounded down: what is more than that is more than the half as well
-        const bool opens = cost == 0u || ((keep == 0u || keep > cost) && wf_b2_soa_slot_above(sf, ctx, out, rs, v, s, cost));
+        // Without room in the others V costs more there than it says.
+        uint32_t from = 0u;
+        const bool opens = cost == 0u || ((keep == 0u || keep > cost || (room == 0u && wf_b2_soa_spare(sf, ctx, out, rs, gpr_val, busy, hz, &from) > cost - keep)) &&
+                                          wf_b2_soa_slot_above(sf, ctx, out, rs, v, s, cost));
         lane = opens ? (uint8_t)next : lane;
     }
     if (lane == 0xFFu)
     {
+        const uint32_t destroyed = BUSTER_WF_B2_GPR_CALLER_MASK & ~busy;
+        uint32_t spared = 16u;
+        const uint32_t spare = keep != 0u ? wf_b2_soa_spare(sf, ctx, out, rs, gpr_val, busy, hz, &spared) : UINT32_MAX;
+        const uint32_t in_slot = wf_b2_soa_gpr_weight(sf, ctx, out, rs, v, s, 16u);
+        const bool destroyed_pays = keep != 0u && spare < in_slot && keep < in_slot - spare;
         uint32_t loser = 16u;
-        uint32_t least = (callee & busy) != 0u ? wf_b2_soa_loss(sf, ctx, out, rs, v, s) : 0u;
+        uint32_t loser_room = 0u;
+        uint32_t least = destroyed_pays ? keep + spare : in_slot;
         BUSTER_B2_NOVEC
         for (uint32_t todo = callee & busy; todo != 0u; todo &= todo - 1u)
         {
-            // What has one of the lanes stays there over many of these questions.
             const uint32_t l = (uint32_t)__builtin_ctz(todo);
             const uint32_t ov = gpr_val[l];
-            uint32_t* const known = rs->over.lanes + 2u * 17u;
-            if (known[l] != ov + 1u && rs->over.number[ov] == 0u && !wf_b2_soa_is_remat(sf, ov) && ov < sf->inst_count && wf_b2_soa_block_weight(out, rs->haz_psum, ctx->inst_bb[ov]) >= least)
+            const uint32_t start = rs->gpr_from[l];
+            const bool remat = wf_b2_soa_is_remat(sf, ov);
+            if (rs->over.number[ov] == 0u && !remat && ov < sf->inst_count && wf_b2_soa_block_weight(out, rs->haz_psum, ctx->inst_bb[ov]) >= least)
             {
                 // It isn't over a call, and the store behind the operation that makes it already costs as much.
                 continue;
             }
-            if (known[l] != ov + 1u)
-            {
-                known[l] = ov + 1u;
-                known[l + 17u] = wf_b2_soa_is_remat(sf, ov) ? 0u : wf_b2_soa_loss(sf, ctx, out, rs, ov, rs->gpr_from[l]);
-            }
-            const uint32_t theirs = known[l + 17u];
+            // What the last value in a register ended in front of, that has been free since.
+            const uint32_t since = (uint32_t)_mm512_cmplt_epu32_mask(v_ends, _mm512_set1_epi32((int)start));
+            const uint32_t its_room = (uint32_t)wf_b2_soa_gpr_allowed_lut[rs->gpr_haz[l] & 6u] & destroyed & since;
+            const uint32_t theirs = remat ? 0u : wf_b2_soa_loss(sf, ctx, out, rs, ov, start, l, its_room != 0u);
+            loser_room = theirs < least ? its_room : loser_room;
             loser = theirs < least ? l : loser;
             least = theirs < least ? theirs : least;
         }
-        const uint32_t room = (uint32_t)wf_b2_soa_gpr_allowed_lut[hz & 6u] & BUSTER_WF_B2_GPR_CALLER_MASK & ~busy;
         if (loser < 16u)
         {
             const uint32_t ov = gpr_val[loser];
+            const uint32_t their_keep = rs->over.keep[rs->over.number[ov]];
             val_reg[ov] = BUSTER_WF_B2_REG_NONE;
-            if (!wf_b2_soa_is_remat(sf, ov))
+            if (loser_room != 0u && their_keep != 0u && !wf_b2_soa_is_remat(sf, ov) && their_keep < wf_b2_soa_gpr_weight(sf, ctx, out, rs, ov, rs->gpr_from[loser], loser))
+            {
+                const uint8_t reg = wf_b2_soa_destroyed_reg(rs, ov, loser_room);
+                val_reg[ov] = reg;
+                gpr_val[reg] = ov;
+                rs->gpr_from[reg] = rs->gpr_from[loser];
+                rs->gpr_haz[reg] = rs->gpr_haz[loser];
+                rs->over.moved = reg;
+                rs->over.moved_from = (uint8_t)loser;
+                rs->over.moved_any = true;
+            }
+            else if (!wf_b2_soa_is_remat(sf, ov))
             {
                 spilled_v[*spilled_cnt] = ov;
                 *spilled_cnt += 1u;
             }
             lane = (uint8_t)loser;
         }
-        else if (room != 0u && keep != 0u && wf_b2_soa_slot_above(sf, ctx, out, rs, v, s, keep))
+        else if (destroyed_pays)
         {
-            // The highest one, since the low ones are the first that arguments and short values want.
-            const uint8_t own = rs->val_pref[v];
-            lane = own < 16u && (room >> own & 1u) != 0u ? own : (uint8_t)(31u - (uint32_t)__builtin_clz(room));
+            lane = room != 0u ? wf_b2_soa_destroyed_reg(rs, v, room) : (uint8_t)spared;
+            if (room == 0u)
+            {
+                const uint32_t ov = gpr_val[spared];
+                val_reg[ov] = BUSTER_WF_B2_REG_NONE;
+                if (!wf_b2_soa_is_remat(sf, ov))
+                {
+                    spilled_v[*spilled_cnt] = ov;
+                    *spilled_cnt += 1u;
+                }
+            }
             rs->kept_v[rs->kept_count] = v;
             rs->kept_count += 1u;
         }
@@ -7905,6 +7996,7 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_ra_exact_hazards(WfOptIrArena* arena, c
         over->blocks = (uint32_t*)(slab + blocks_at);
         over->op_weights = (uint32_t*)(slab + weights_at);
         over->value_bits = (uint32_t*)(slab + bits_at);
+        over->arena = arena;
         rs->kept_v = (uint32_t*)(slab + kept_at);
         flagged.marks = (uint64_t*)(empty + marks_at);
         flagged.born = (uint64_t*)(empty + born_at);
@@ -8634,7 +8726,18 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_alloc(WfOptIrArena* arena, const WfO
                 {
                     if (rs->priced && (hz & 1u) != 0u)
                     {
-                        lane = wf_b2_soa_over_call(sf, ctx, out, rs, gpr_val, gpr_busy, ever_gpr, v, s, hz, pref, allowed_here, val_reg, spilled_v, &spilled_cnt);
+                        rs->over.moved = 0xFFu;
+                        lane = wf_b2_soa_over_call(sf, ctx, out, rs, v_gpr_end, gpr_val, gpr_busy, ever_gpr, v, s, hz, pref, allowed_here, val_reg, spilled_v, &spilled_cnt);
+                        if (rs->over.moved != 0xFFu)
+                        {
+                            // The value that gave its register up is in another one, and has been all the time.
+                            uint32_t ends[16] __attribute__((aligned(64)));
+                            _mm512_store_si512((void*)ends, v_gpr_end);
+                            ends[rs->over.moved] = ends[rs->over.moved_from];
+                            v_gpr_end = _mm512_load_si512((const void*)ends);
+                            gpr_busy |= UINT32_C(1) << rs->over.moved;
+                            ever_gpr |= UINT32_C(1) << rs->over.moved;
+                        }
                     }
                     else
                     {
@@ -8655,6 +8758,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_alloc(WfOptIrArena* arena, const WfO
                     v_gpr_end = _mm512_mask_set1_epi32(v_gpr_end, (__mmask16)lm, (int)e);
                     gpr_val[lane] = v;
                     rs->gpr_from[lane] = s;
+                    rs->gpr_haz[lane] = hz;
                     val_reg[v] = lane;
                 }
                 else if (is_rm == 0u)
@@ -8670,6 +8774,17 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_alloc(WfOptIrArena* arena, const WfO
             }
         }
 
+        if (BUSTER_UNLIKELY(rs->over.moved_any))
+        {
+            // Values that moved aren't on the list, which has to be in the order in which its values start. Only such values are over calls in such a register.
+            rs->kept_count = 0u;
+            for (uint32_t k = 0u; k < nv; k += 1u)
+            {
+                const uint32_t v = sorted_v[k];
+                rs->kept_v[rs->kept_count] = v;
+                rs->kept_count += rs->over.number[v] != 0u && val_reg[v] < 16u && (BUSTER_WF_B2_GPR_CALLER_MASK >> val_reg[v] & 1u) != 0u ? 1u : 0u;
+            }
+        }
         // What stays in a register that calls destroy needs a slot as well, unless something has taken the register since.
         uint32_t kept_count = 0u;
         for (uint32_t k = 0u; k < rs->kept_count; k += 1u)
@@ -9238,6 +9353,18 @@ static BUSTER_B2_COLD void wf_b2_soa_ra_record_prices(WfOptIrArena* arena, const
         price->in_slot = wf_b2_soa_in_slot(sf, ctx, out, rs, v, 0u);
         price->reg = rs->val_reg[v];
         price->slot = has_slots ? rs->val_slot[v] : BUSTER_WF_B2_SLOT_NONE;
+        price->known = 1u;
+    }
+    // And the slots' prices of the others: of the first ones each worked out alone, and then those of the table.
+    for (uint32_t k = 0u; k < rs->nv && out->prices != NULL; k += 1u)
+    {
+        const uint32_t v = rs->sorted_v[k];
+        WfOptB2Price* const price = &out->prices[v];
+        if (price->known == 0u && wf_b2_type_rclass(sf->ty[v]) == WF_B2_RC_GPR && !wf_b2_soa_is_remat(sf, v))
+        {
+            price->in_slot = wf_b2_soa_in_slot(sf, ctx, out, rs, v, 0u);
+            price->known = 1u;
+        }
     }
 }
 
