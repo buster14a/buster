@@ -1093,21 +1093,6 @@ static void wf_ke_params(WfEmit* e, const WfOptPhysMop* m, uint32_t count, const
     }
 }
 
-// The callee-saved registers in the order a prologue pushes them. .eh_frame describes a function by how many of them it
-// pushes (wf_eh_frame_measure), so the prologue is -O0's byte for byte and pushes every one up to the last it needs.
-static const uint8_t wf_ke_saved[5] = { BUSTER_WF_B2_GPR_RBX, BUSTER_WF_B2_GPR_R13, BUSTER_WF_B2_GPR_R14,
-                                          BUSTER_WF_B2_GPR_R15, BUSTER_WF_B2_GPR_R12 };
-
-static uint32_t wf_ke_pushes(uint32_t callee_mask)
-{
-    uint32_t count = 0u;
-    for (uint32_t k = 0u; k < 5u; k += 1u)
-    {
-        count = ((callee_mask >> wf_ke_saved[k]) & 1u) != 0u ? k + 1u : count;
-    }
-    return count;
-}
-
 static void wf_ke_prologue(WfEmit* e)
 {
     static const uint16_t push[5] = { 0x5340u, 0x5541u, 0x5641u, 0x5741u, 0x5441u };
@@ -1226,9 +1211,9 @@ static void wf_ke_return(WfEmit* e, WfOptPhysMop m)
     wf_ke_clean_uppers(e, m.width <= 16u && cls != WF_IR_ABI_VEC32 && cls != WF_IR_ABI_VEC64);
     for (uint32_t k = 0u; k < e->pushes; k += 1u)
     {
-        if (((e->callee_mask >> wf_ke_saved[k]) & 1u) != 0u)
+        if (((e->callee_mask >> wf_b2_saved_gprs[k]) & 1u) != 0u)
         {
-            wf_ke_load(e, 8u, wf_ke_saved[k], BUSTER_WF_EMIT_RBP, -8 * (int32_t)(k + 1u));
+            wf_ke_load(e, 8u, wf_b2_saved_gprs[k], BUSTER_WF_EMIT_RBP, -8 * (int32_t)(k + 1u));
         }
     }
     wf_ke_rr(e, WF_MACH_LEAVE, 0u, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE);
@@ -3530,7 +3515,7 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
     if (e.refused == NULL)
     {
         e.label_count = fn->block_count;
-        e.pushes = wf_ke_pushes(e.callee_mask);
+        e.pushes = wf_b2_pushes(e.callee_mask);
         e.bias = (int32_t)((8u * e.pushes + 15u) & ~15u);
         e.hidden = (fn->flags & BUSTER_WF_IR_FN_RETURNS_IN_MEMORY) != 0u;
         e.variadic = va_starts;

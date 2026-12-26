@@ -76,7 +76,7 @@ static bool b2x_compile_func(B2xCode* code, const WfOptModule* mod, uint32_t fi,
 static bool b2x_compile(B2xCode* code, const WfOptModule* mod)
 {
     memset(code, 0, sizeof(*code));
-    const size_t cap = UINT64_C(256) << 20;
+    const size_t cap = UINT64_C(512) << 20;
     code->soa_ok = wf_b2_soa_build_from_mod(mod, &code->soa, cap);
     code->work_ok = code->soa_ok && wf_b2_work_init(&code->work, cap);
     code->work.syms = mod->syms;
@@ -860,7 +860,7 @@ static B2xFinding b2x_find(B2xSuite* s, const B2xCase* c, uint32_t cap, WfB2iSha
 // Reads G's text into MOD, which this makes.
 static bool b2x_parse(const B2xGen* g, WfOptModule* mod, char* err, size_t err_cap)
 {
-    return wf_opt_mod_init_ex(mod, UINT64_C(1) << 30, 40960u, 40960u, 1u << 18, 1u << 21, 1u << 16, 1024u) &&
+    return wf_opt_mod_init_ex(mod, UINT64_C(1) << 30, BUSTER_B2X_CASE_CAP, BUSTER_B2X_CASE_CAP, 1u << 18, 1u << 21, 1u << 16, 1024u) &&
            wf_opt_parse_ir(g->text, strlen(g->text), mod, err, err_cap);
 }
 
@@ -1022,10 +1022,9 @@ static uint32_t b2x_other_argument(const WfOptB2FuncOut* out, uint32_t k)
     return other;
 }
 
-// Whether the register that operation AT fills from a spill slot has that slot's value already: K-RA reloads one for each use.
-static bool b2x_holds_reload(const WfOptB2FuncOut* out, uint32_t at)
+// Whether the register that PM fills from a spill slot behind AT operations of OUT has that slot's value already: K-RA reloads one for each use.
+static bool b2x_holds_reload(const WfOptB2FuncOut* out, const WfOptPhysMop* pm, uint32_t at)
 {
-    const WfOptPhysMop* const pm = &out->pmops[at];
     bool holds = false;
     bool ends = false;
     for (uint32_t k = at; k > 0u && !holds && !ends; k -= 1u)
@@ -1374,7 +1373,7 @@ static void b2x_fault_pmop(B2xFaults* f, WfOptB2FuncOut* out, uint32_t at)
         b2x_try_fault(f, B2X_FAULT_WIDE_HALF, "operation", at);
         *pm = was;
     }
-    if ((mask || was.width > 16u) && was.op == WF_MOP2_RELOAD_LOAD && !b2x_holds_reload(out, at))
+    if ((mask || was.width > 16u) && was.op == WF_MOP2_RELOAD_LOAD && !b2x_holds_reload(out, &was, at))
     {
         pm->op = WF_MOP2_NOP;
         b2x_try_fault(f, B2X_FAULT_WIDE_RELOAD, "operation", at);
@@ -1405,6 +1404,23 @@ static void b2x_fault_pmop(B2xFaults* f, WfOptB2FuncOut* out, uint32_t at)
     b2x_fault_constant(f, pm, "operation", at);
 }
 
+// The COUNT moves from FIRST on of an edge behind a block that ends at operation END. The block can end with the store of a value that it made in the very
+// register which the first of them fills from that slot.
+static void b2x_fault_edge(B2xFaults* f, WfOptB2FuncOut* out, uint32_t first, uint32_t count, uint32_t end)
+{
+    for (uint32_t k = first; k < first + count; k += 1u)
+    {
+        const WfOptPhysMop was = out->edge_mops[k];
+        if (k != first || was.op != WF_MOP2_RELOAD_LOAD || !b2x_holds_reload(out, &was, end))
+        {
+            out->edge_mops[k].op = WF_MOP2_NOP;
+            b2x_try_fault(f, B2X_FAULT_EDGE_MOVE, "edge move", k);
+            out->edge_mops[k] = was;
+        }
+        b2x_fault_constant(f, &out->edge_mops[k], "edge move", k);
+    }
+}
+
 static void b2x_fault_func(B2xFaults* f)
 {
     B2xSuite* const s = f->suite;
@@ -1415,13 +1431,14 @@ static void b2x_fault_func(B2xFaults* f)
     {
         b2x_fault_pmop(f, out, k);
     }
-    for (uint32_t k = 0u; k < out->edge_mop_count; k += 1u)
+    // Without any move the edges' tables have nothing.
+    for (uint32_t ri = 0u; ri < out->rpo_count && out->edge_mop_count != 0u; ri += 1u)
     {
-        const WfOptPhysMop was = out->edge_mops[k];
-        out->edge_mops[k].op = WF_MOP2_NOP;
-        b2x_try_fault(f, B2X_FAULT_EDGE_MOVE, "edge move", k);
-        out->edge_mops[k] = was;
-        b2x_fault_constant(f, &out->edge_mops[k], "edge move", k);
+        const uint32_t b = out->rpo_order[ri];
+        for (uint32_t e = fn->blocks[b].succ_off; e < fn->blocks[b].succ_off + fn->blocks[b].succ_count; e += 1u)
+        {
+            b2x_fault_edge(f, out, out->edge_mop_off[e], out->edge_mop_cnt[e], out->bb_pmop_off[b] + out->bb_pmop_cnt[b]);
+        }
     }
     WfOptSoAFunc* const sf = &s->code.soa.funcs[fi];
     for (uint32_t i = 0u; i < fn->inst_count; i += 1u)

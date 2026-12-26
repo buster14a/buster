@@ -77,8 +77,8 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
     front of the terminator, which K-RA turns into moves as it does an edge's. A terminator that reads a home of which its
     block changes the value gets a copy of the old one.
   - **A call counts only where a value is alive** (`wf_b2_soa_ra_exact_hazards`). K-RA gives a value one interval from its
-    first to its last place, and a variable's has stretches in between in which nobody needs it. [A design with measured
-    prototypes](../wavefront-registers.md) says what better rules would save (#5620).
+    first to its last place, and a variable's has stretches in between in which nobody needs it. A call that counts [has a
+    price](../wavefront-registers.md#step-4-calls-have-a-price), with [tests](../wavefront-registers.md#tests) of its own (#6460).
   - **Back to SSA.** `wf_opt_homes_to_ssa` makes phis of homes again, which the loop passes T1 and T3 read.
   - **Binary dumps** (`wf_opt_b1_test --dump-bin`) have the format's version in them. `wf_opt_load_bin` reads version 4, the
     first in which `syscall` has the number that was `call.helper`'s, and refuses any other by its number. A stored structure that
@@ -99,7 +99,7 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
   and 60,000 random graphs (`tools/wavefront/wf_opt_b2_graphs.c`).
   For reducible loops (#5692), one backward pass computes SSA live-ins without back edges. Each block then
   inherits its enclosing header's incoming SSA bits, outer loops first. DCE's fixed point seeds mutable homes
-  at headers. Multi-entry cycles and phis that read homes directly keep the general fixed point.
+  at headers, or has all values if 64 bits do (#6460). Multi-entry cycles and phis that read homes directly keep the general fixed point.
 
   For K-Match the checker compares each group with its IR row (opcode, condition, width, address, symbol,
   immediate, branch and jump targets, ABI argument registers and operands). For K-RA each `WfOptPhysCert` names a selected
@@ -110,7 +110,7 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
   semantics. The checker's file header lists moves left to codegen. The checker independently derives System V argument,
   parameter and result locations, NaN comparison direction and register clobbers.
   `--faults` (`tools/wavefront/wf_opt_b2_faults.c`)
-  changes one thing at a time in B2's finished output, 46 classes sampled across the module, and fails if the checker
+  changes one thing at a time in B2's finished output, 47 classes sampled across the module, and fails if the checker
   accepts one, unless the change did nothing: the location already held the right value, or a borrowed register's value
   was not read again, by the test's own walk over the unchanged stream. `wf_gates` runs it on `sqlite3.wfir`, `lvm.wfir`
   and `tests/wavefront/opt_b2/faults.c`, the last also under ASan+UBSan. Thirteen more classes need values of 32 or 64
@@ -516,10 +516,10 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   are registers. The value fixtures `vector_*.c` have the operators on values in range.
 - A function whose IR needs more room than its tokens suggest.
 - Units that fill the tables above (`wf_gates --fixture tables BUSTER_WF_CC CLANG BUSTER_WF_OPT`, 4 s): programs against clang's, 1,012 to 1,043
-  addresses, 65,535 functions and one more, 70,535 that nothing calls, a unit before and after clang's preprocessor, and one without memory. The
+  addresses, 616 to 647 strings, 65,535 functions and one more, 70,535 that nothing calls, a unit before and after clang's preprocessor, and one without memory. The
   numbers just around each table's size are in `wf_opt_test --ir`. The `rad` gate has `lnk.c` after clang's preprocessor. The `san` gate's driver is
   built with `BUSTER_WF_OPT_SMALL_TABLES=1`: each table starts with one element, and is poisoned where it was once it has moved. It compiles
-  c-testsuite, SQLite and Lua, and `tests/wavefront/opt_exec/tables.c` with each growth refused in turn (`BUSTER_WF_OPT_FAIL_GROWTH`).
+  c-testsuite, SQLite and Lua, and `tests/wavefront/opt_exec/tables.c`, and `symbols.c` from the usual sizes, with each growth refused in turn (`BUSTER_WF_OPT_FAIL_GROWTH`).
 - Every fixture of `tests/wavefront/values` against clang. `wf_opt_fallbacks` lists the fixtures with functions that fall back
   and how many each has, so a change either way is a change of that table.
 - `tests/wavefront/opt_exec/late_refusal.c`: functions refused in the last step, before and after functions that aren't,

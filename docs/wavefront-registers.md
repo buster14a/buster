@@ -1,26 +1,26 @@
 # Register allocation in `buster-wf-opt`
 
-**Status: a design with measured prototypes** ([#5620](https://github.com/buster14a/buster/issues/5620)). Step 1 is
-[built](https://github.com/buster14a/buster/pull/6448). Which of the others are built, and when, is the owner's decision. Measurements are
-in [this design's record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-registers-5620-2026-12-25):
-instructions from callgrind, cycles from the Ryzen 7 9700X.
+**Status** ([#5620](https://github.com/buster14a/buster/issues/5620)): step 1 ([#6448](https://github.com/buster14a/buster/pull/6448)) and
+step 4 ([#6460](https://github.com/buster14a/buster/issues/6460)) are built. Which of the others are built, and when, is the owner's
+decision. Measurements are in the records of [the design](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-registers-5620-2026-12-25)
+and of [step 4](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-registers-step4-6460-2026-12-25): instructions from callgrind, cycles from the Ryzen 7 9700X.
 
-K-RA gives a value one register for its whole life, or a stack slot. Two rules make that expensive:
+K-RA gives a value one register for its whole life, or a stack slot. Before step 4, two rules made that expensive:
 
-- **A call is a wall.** A value alive over any call may only have `rbx` or `r12` to `r15`. Once those five are taken it lives in memory
-  everywhere, also on paths that never call.
+- **A call was a wall.** A value alive over any call could only have `rbx` or `r12` to `r15`. Once those five were taken it lived in memory
+  everywhere, also on paths that never call. That's still so for vectors and masks, which no register keeps over a call.
 - **A loser loses everywhere.** Each use loads a value from its slot again, even twice in one block.
 
 ## Contents
 
-- [What allocation costs today](#what-allocation-costs-today), [the steps](#the-steps) and [what they save](#what-they-save)
+- [What allocation cost before step 4](#what-allocation-cost-before-step-4), [the steps](#the-steps) and [what they save](#what-they-save)
 - [Timing generated code on Zen 5](#timing-generated-code-on-zen-5)
 - [Step 1: loops in one sweep](#step-1-loops-in-one-sweep), [step 4: calls have a price](#step-4-calls-have-a-price),
   [step 2: a declaration starts afresh](#step-2-a-declaration-starts-afresh), [step 3: two leaks](#step-3-two-leaks)
 - [What each register holds](#what-each-register-holds), [what was dropped](#what-was-dropped), [the compile budget](#the-compile-budget),
   [tests](#tests), [traps](#traps), [found on the way](#found-on-the-way)
 
-## What allocation costs today
+## What allocation cost before step 4
 
 In % of all instructions that the program runs. A copy, a load or a store is one instruction:
 
@@ -32,16 +32,16 @@ In % of all instructions that the program runs. A copy, a load or a store is one
 | Copies in front of operations that overwrite an operand | 3.8 | 1.1 | 2.5 | 2.0 |
 | Constants and addresses made again | 0.9 | 0.2 | 2.2 | 1.3 |
 
-**Registers never run out for any other reason than a call.** Both large interpreters, `sqlite3VdbeExec` and `luaV_execute`, keep their jump
-tables today and with every step below.
+**Registers never ran out for any other reason than a call.** Both large interpreters, `sqlite3VdbeExec` and `luaV_execute`, keep their jump
+tables with every step below.
 
 ## The steps
 
 | Step | What | Status |
 | --- | --- | --- |
 | 1 | Loops are found in one sweep, without dominators. It pays for the others' compile time | Built |
-| 4 | Calls have a price instead of being a wall | Proposed first, the main gain |
-| 2 | A variable declared without a value has none, also when a loop comes by again | Proposed second |
+| 4 | Calls have a price instead of being a wall | Built. It is the main gain |
+| 2 | A variable declared without a value has none, also when a loop comes by again | Proposed next |
 | 3 | Two leaks: values that end too late, and loads that are repeated | Proposed last, for what is left of the budget |
 | 5 | A register for a part of a value's life | Dropped |
 
@@ -49,8 +49,16 @@ The steps keep their numbers from the approved plan.
 
 ## What they save
 
-**The three steps take 2% to 3% off Lua and 4% to 5% off speedtest1, and leave RAD's tools as they are.** Each step has a complete
-prototype, so every version really ran. User cycles, in % of today's, with the standard error of the mean over twelve builds:
+**Step 4 as built,** in % of the `main` that it went into (`8671b803c`). User cycles, with the standard error of the mean over twelve builds:
+
+| | Lua, 5 scripts | speedtest1 | `radbin` | `radlink` |
+| --- | ---: | ---: | ---: | ---: |
+| Seeded builds | -0.7 ±0.5 | **-5.6 ±0.1** | -0.9 ±0.4 | -0.1 ±0.5 |
+| Plain builds | +0.2 ±0.3 | **-4.8 ±0.2** | -0.2 ±0.4 | +0.1 ±0.5 |
+| Instructions | -1.9 | -4.4 | -1.1 | -0.8 |
+
+**The prototypes say what all three are worth:** 2% to 3% of Lua's time and 4% to 5% of speedtest1's, and nothing for RAD's tools. Each step
+had a complete prototype, so every version really ran. In % of the `main` before step 4 ("today" below):
 
 | | Builds | Lua, 5 scripts | speedtest1 | `radbin` | `radlink` |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -85,6 +93,11 @@ single script may take 1.02. If one is slower than that only in plain builds, as
 slowdown when it gets a few stores without a purpose. That proves that it's the number of stores, and the owner decides with both numbers at
 hand.
 
+**`calls` with step 4 as built** takes about 119 M or 130 M cycles, and nothing in between. In plain builds `main` is in the fast state at 11 of 12
+placements and step 4 at 3, so step 4 reads +5.8 ±1.4 there. With two, four or eight stores more in `luaD_precall`, `main` is in the slow one
+everywhere and takes 7.6%, 8.1% and 10.6% longer. With one more, step 4 is 0.7% ±0.8 faster than `main`. Over seeded builds step 4 reads
+-2.5 ±1.4.
+
 Each version gives the same output as today and passes B2's checker. 1,024 of Csmith's programs were right, each with one version or more.
 
 ## Timing generated code on Zen 5
@@ -112,25 +125,37 @@ dominators: a block's successors say which loop it's in. The [optimizer's guide]
 
 ## Step 4: calls have a price
 
-A value alive over calls may keep a register that calls destroy, if that is cheaper than a slot:
+**An integer or pointer alive over calls may stay in a register that calls destroy,** if that is cheaper than a slot:
 
-- **Behind a call that register is reserved but empty.** The next read in the block loads it from its slot. Without one, the block's end
-  does, in front of the terminator, if the value is alive behind the block. So at each border between blocks it's in its register, and no
-  edge needs code.
+- **Behind a call that register is free** until something in the block needs the value again. A read loads it back from its slot if another
+  one follows before the next call. Otherwise the read takes the slot as its operand, or loads it into any free register.
+- **At a block's end it's back in its register,** if it is alive behind the block. That load stands in front of the terminator, and of the compare
+  that belongs to it, since Zen 5 can't fuse the two otherwise. So at each border between blocks a value is in its one place, no edge needs
+  code, and B2's checker needed no new rule.
 - **The slot is written only in blocks that need it:** at the block's start if the value is alive into it, or behind its definition there.
-  B2's checker already accepts that, since a value is in one place at each border.
 
-**The price** of each value over a call, in instructions times the block's weight:
+**The price** of each value over a call, in instructions times the block's weight. K-RA counts it in quarters of an instruction:
 
 | | Loads | Stores |
 | --- | --- | --- |
-| In a slot | The first read in each stretch between calls. A load that folds into its operation is free | Each write of the value |
-| In a register that calls destroy | The first read behind each call, or one at the block's end if the value is alive behind it | One in each block that needs the slot |
+| In a slot | One for each operation that reads it. One that takes the slot as its second operand is free | Each write of the value |
+| In a register that calls destroy | One behind each call, if an operation reads the value before the next one. Behind the last call also if it's alive behind the block | One in each block that needs the slot |
 
-An argument's move, or a move into another variable, reads the slot. It needs the store, but no load.
+An argument's move, or a move into another variable, reads the slot. It needs the store, but no load. An operation whose operands can change
+places may fold the slot although its price has a load, so the code can have a load less than its price, and never more.
 
-**The five registers that calls keep go to the values that would lose most without one.** What a value loses is the cheaper of the two rows.
-When none of the five is free, the one that would lose least gives its register up and goes to its slot.
+**Who gets which register:**
+
+1. A value over calls takes one of the five that calls keep, if the function saves one anyway and it's free.
+2. Another one of them is saved if that spares the value more than half an instruction for each `push`.
+3. Otherwise the value that would lose least gives its register up. What it loses is the cheaper of the two rows, and it may move to a register that
+   calls destroy, if one has been free since it started.
+4. If the new value itself would lose least, it goes to a register that calls destroy, if that is cheaper than a slot. If none is free, the value that
+   would lose least there leaves its own, and the new one's price includes that.
+
+**Rule 4's second half isn't in the prototype,** and it left the move in rule 3 for later. Without the two, speedtest1 ran 2.7% fewer instructions
+on this `main` instead of 4.2%, and Lua the same. `sqlite3VdbeExec` has 279 values over calls, and which of them had the registers when they ran out
+was a matter of their order.
 
 **Opening one of the five costs a `push`, and a load at the return,** but together they are counted as half an instruction. Nothing waits
 for them, while a load behind a call stands in the way of whatever uses the value. Lua's `lua_pushvalue` shows it: with both counted in full
@@ -140,9 +165,23 @@ programs are 0.6% to 1.3% slower that way than with free pushes.
 **A block that calls weighs a quarter of what its loops say.** The static weights take a call in a loop for as frequent as the loop, but
 most such calls are on rare paths. Without this factor speedtest1 saves 1.1% less.
 
-**Three refinements can wait.** Together they save another 0.6% of speedtest1's cycles, and nothing certain elsewhere:
+**How K-RA does it** (`c_wavefront_opt_b2_soa.c`):
 
-- A loser may get a register that calls destroy and that has been free since the value began.
+- **Prices** (`wf_b2_soa_ra_over_calls`). The pass that finds out over which calls a value is alive goes through every block with a call anyway. It
+  adds the stores and loads for up to 64 values at a time. The slots' prices come from one pass over the operations
+  (`wf_b2_soa_ra_price_slots`), and only where registers run short.
+- **The choice** (`wf_b2_soa_over_call`) is the rare path of `wf_b2_soa_ra_alloc`, whose loop has no new check.
+- **Stores and loads are operations** (`wf_b2_soa_place_moves`). A block that needs some gets a copy of its operations with them in it, and an
+  operand that reads the slot names that. So both emitters see a load as one more write of its register, and need no table of what each register
+  holds. All other blocks are written as before.
+- **Two changes for all functions:** scratch registers come first from those that calls destroy, so that none is saved for nothing. And a first
+  operand in a slot is loaded straight into the result's register, where the operation overwrites it.
+
+**As before** for constants and addresses, which are made again where they're used, for vectors and masks, for functions that call `setjmp`,
+and for those with more calls or divisions than K-RA's counters hold.
+
+**Two refinements can wait:**
+
 - The slot is written where the value is, if that runs less than writing it in the blocks that need it. B2's checker would have to learn
   that a value can be in a register and in its slot at a border.
 - Vectors of up to 16 bytes stay in registers over calls in the same way. None of the four programs gains from it.
@@ -175,45 +214,38 @@ Both are small, 0.6% to 1.0% of speedtest1's cycles together and nothing elsewhe
 
 ## What each register holds
 
-Steps 4 and 3 put loads where K-RA planned none. Today `wf_b2_soa_emit_sync_rmask` rebuilds which registers are in use from the definitions
-alone. It wouldn't see such a load, so the next operation could take the same register as scratch. So one table comes first, with one rule:
-**every write of a register goes through it.**
+**Step 4 needs no table of that.** Its stores and loads are operations among the block's others. `wf_b2_soa_emit_sync_rmask`, which rebuilds the
+registers in use from the definitions, sees each load as one. **Step 3 would need a table first,** since it keeps copies that no operation makes.
+It has one rule: every write of a register goes through it.
 
 | State | Meaning | Usable as scratch |
 | --- | --- | --- |
-| Holds a value until position *e* | As allocated, or just loaded | No |
+| Holds a value until position *e* | As allocated, or loaded back | No |
 | Copy | The value is in its slot as well, or can be made again | Yes, and the copy is dropped |
-| Reserved, empty | A call destroyed it (step 4) | Yes, until the load |
 | Free | Nothing needs it | Yes, first choice |
 
-**In front of each operation, a value that will be read again is in its register or in its slot, with its current content, and the table
-says where.** So a register may only be "reserved, empty" while the slot is current:
+**In front of each operation, a value that will be read again is in its register or in its slot, with its current content.** Step 4 keeps to that
+as well:
 
 - **A definition makes the slot old.** If a later call in the block destroys the register while the value is needed, the value is stored
-  again right behind the definition, and so in front of that call.
+  right behind the definition, and so in front of that call.
 - **A value alive into the block** is stored at its start, if a call in the block destroys its register while it's needed. A second call
   needs no second store.
-- **A variable's move** is a definition too, also one without an instruction.
 - **Argument moves and scratch registers** end copies. They never make a slot old.
 
-**B2's checker is an independent test of this,** since it follows each register and each slot through a block by itself. Faults were planted
-in the prototype, one at a time at random places of `sqlite3.c` and `lvm.c`: a store left out at a block's start or behind a definition, a
-register taken for full behind a call, a load left out at a block's end, and a copy kept when its register is written. The checker refused
-all 654 that made wrong code, and named the function each time. 180 others changed nothing, and 5 only picked another scratch register.
+**B2's checker is an independent test of this,** since it follows each register and each slot through a block by itself.
 
-For the emitter:
+For step 3's emitter:
 
-- **A load** first replays the definitions in front of it. Then it sets the register's bit in `live_rmask` and its end in `reg_end_pos`. The
+- **A copy** first replays the definitions in front of it. Then it sets the register's bit in `live_rmask` and its end in `reg_end_pos`. The
   other way round, replaying an earlier call would clear it again.
 - **What empties registers:** every operation that counts as a call in `wf_b2_soa_mop_info`. Nine of them take the fast path today, where
   the emitter doesn't look: `MEMCPY`, `MEMMOVE`, `MEMSET`, `ATOMIC_RMW`, `VA_START`, `VA_ARG`, `VA_COPY`, `WIDE` and `X86_SYS`. They leave
   it.
 - **What overwrites single registers:** argument moves, results, division (`rax`, `rdx`) and compare-exchange (`rax`).
 - **Borrowed registers,** which one operation saves and restores, never count as copies.
-- **Scratch registers** come in the order of the last column. Among the free ones, those that calls destroy come before those that have to
-  be pushed. Today the picker takes the lowest number, so it can open `rbx` while `rsi` is free.
-- **Places while a block is emitted:** `val_loc_u32` changes. "Reserved, empty" sets its sign bit, so the fast path's single test already
-  sends such an operand to the slow path.
+- **A variable's move without an instruction** (it already has the register) still makes its register busy. The prototype forgot that, and
+  Csmith found two values in `rbx`.
 
 ## What was dropped
 
@@ -236,43 +268,66 @@ of 212.4 M (1.7%). A ledger in #5620 keeps the sum, and each step adds its paire
 1%, as any change's does. After the last one, the `main` of that day is timed against the same `main` with these steps taken out, so that
 all other changes are on both sides.
 
-The prototypes are slow, so their compile time says nothing. These are estimates for `sqlite3.c -O2`, from the work that was counted:
+**What is built,** in M cycles of `sqlite3.c -O2`:
 
-| | Work | M cycles |
-| --- | --- | ---: |
-| Step 4, the prices | 9,400 blocks with a call: 95,000 operations, 11,500 calls, 78,000 values alive into them | +1.2 |
-| Step 4, the emitter | Each write of a register looks at the table, and values behind calls take the slow path | +1.0 |
-| Less code | 1.5% fewer operations to write and encode | -0.3 |
-| Step 2 | At most 3,378 rows more, of 314,723 | +0.4 |
-| Step 3 | One more look at the operands of 222,000 operations, and copies in the table | +0.6 |
-| **Together** | | **+2.9** |
+| | M cycles |
+| --- | ---: |
+| Step 1 | -3.6 |
+| Step 4 with what comes with it | -0.9 |
+| **Together** | **-4.5** |
 
-That leaves 0.7 M of what step 1 saved. If it isn't enough, K-LiveDCE works out the variables' live blocks twice, in
-`wf_b2_soa_dce_homes_fixpoint` (8.0 M) and `wf_b2_soa_live_dataflow` (3.4 M).
+Step 4 alone cost 5.2 M. What comes with it paid for that: K-LiveDCE's rows of variables are one word where that is enough (-4.5 M), and K-RA does less for
+the same code (-1.3 M, and more since). By the sweep over eight placements `sqlite3.c` compiles 0.4% faster, `radbin` 1.0%, and Lua and `raddbg` as fast as before.
+
+**K-RA gives its working memory back.** The code generator's peak stands on what B2 leaves in the arena, and each page of 2 MiB costs half a million cycles.
+So K-RA's results come first in its block, and all behind the last operation goes back. The peak fell by a fifth, from 51.6 to 40.5 MiB in `raddbg`.
+
+**K-LiveDCE was the reserve,** and part of it is spent. Up to 64 variables have rows of one word now, and a block has another turn only where an edge goes back.
+In nearly all functions with variables a word is enough for every value that is alive between blocks. Then the same rows also say what is alive into each
+block, and nothing is solved twice. More variables still go through `wf_b2_soa_dce_homes_fixpoint`, 12.6 M cycles in `raddbg`. The new way with
+rows of several words took 70% longer there. Otherwise what is alive into each block takes two passes since
+[#5692](https://github.com/buster14a/buster/issues/5692), which starts from the variables' rows of either kind.
+
+**Small units paid for memory that they hardly touch,** in `main` as well, since the kernel clears a huge page whole. Now each function asks for huge pages by its
+own rows, a batch's tokens have none until a unit is large, and the two tables that are cleared for every unit are as small as the unit. That took 0.9% off
+Lua's files, 2.3% off musl and 2.8% off the c-testsuite.
+
+**What the next steps would cost** is estimated from the work that was counted: step 2 +0.4 M for at most 3,378 rows more of 314,723. Step 3 +0.6 M for one more
+look at the operands of 222,000 operations, and about +1.0 M for the table, which each write of a register goes through.
 
 ## Tests
 
-- **The table:** a load, then an operation that needs a scratch register, then the value's next read. Planted faults leave out the marking
-  behind a load, the emptying at one of the nine operations, and the drop at an argument's move. The five kinds
-  [above](#what-each-register-holds) are planted again, at random places.
-- **The price:** with `--verify`, each value's emitted loads and stores equal the counted ones.
+- **Prices** (`wf_opt_b2_prices.c`): 20 small functions have theirs worked out by hand, over loops, in one block, for variables that trade values and where
+  only a phi takes the value. `--verify` and `--exec` work out each price again from the operations, in another way than K-RA. The stores and
+  the loads back into the register have to be exactly those of the price, and the loads of last reads at most.
+- **The choice:** two functions by hand, in which each of the four rules has to give the registers to the values that would lose most.
+- **What is alive** (`wf_opt_b2_graphs.c`): 20,000 functions of random rows, phis, variables and writes on random graphs, with the answers worked out from
+  the definitions. In 14,000 of them one word holds all values, 7,900 with phis. And 18 functions with exactly 63, 64 or 65 values between blocks.
+- **Small units with many symbols:** `opt_exec/symbols.c` and the sizes around the first table's, also with each growth of a table refused.
+- **Size:** one function has 2100 values over calls in two loops, more than a vector of rows and the table of values hold.
+- **Too little memory:** 23 functions get every limit of memory up to what K-RA takes, and fail or keep their prices and operations. One without prices would
+  pass the check above.
+- **Values** (`wf_opt_b2_exec_calls.c`): 464 functions with 3 to 13 values over calls, which run in the interpreter and natively: over one call and two, over
+  a division and a compare-exchange, in loops, in both arms of a branch, for parameters, results and values that only arguments read.
 - **The checker** (`wf_b2_verify`) accepts each function of the corpora and of Csmith's and YARPGen's programs, and `wf_objcheck` its
-  object. It needs no new rule.
-- **Values:** functions in `wf_opt_b2_test --exec` with more than five values over a call, over a division and over a compare-exchange, in
-  loops, and with calls at a block's start, at its end and twice in it.
+  object. `--faults` has a class for a register that is read as if the call hadn't destroyed it.
 - **Run time:** at many placements and store counts, as [above](#timing-generated-code-on-zen-5).
+- **For step 3's table:** a copy, then an operation that needs a scratch register, then the value's next read. Planted faults leave out the marking
+  behind a load, the emptying at one of the nine operations, and the drop at an argument's move.
 
 ## Traps
 
-- **The emitter can run twice** when its buffer was too small. `val_loc_u32` and the table are rebuilt first, and the buffer's limit counts
-  the new stores and loads.
-- **Nothing may stand** between a call's argument moves and the call, or among the parameters. Stores of parameters come behind the last
-  one, stores of variables behind their batch of moves.
-- **A variable's move without an instruction** (it already has the register) still makes its register busy. The prototype forgot that, and
-  Csmith found two values in `rbx`.
-- **Functions that call `setjmp`** keep today's rule.
-- **`wf_b2_soa_ra_alloc`'s loop:** one more check per value costs 2.5% to 5% of K-RA. The prices are only needed where values compete for
-  the five registers, so they come from a pass of their own, and `wf_b2_soa_evict_gpr` reads them.
+- **Nothing may stand** between a call's argument moves and the call, or among the parameters. Stores of parameters come behind the last one, and argument
+  moves and an indirect callee read the slot, so no load lands there.
+- **`rax` and `rdx`:** a value that also lives over a division may get neither, and one over a compare-exchange not `rax`
+  (`wf_b2_soa_gpr_allowed_lut`), also not when it moves.
+- **A register that has been free since a value started** is one whose last value ended before that. The new value's own start isn't enough to ask for.
+- **Room for a table that few functions need** costs every run a page of 2 MiB if it moves the peak over a border: 0.5 M cycles. It's taken where the table
+  is made.
+- **The table of values with a number is folded** in functions with 2048 values or more, so a value without one can pass. Over calls a second look drops it.
+  What it adds to number 0's price of a slot nobody reads.
+- **`wf_b2_soa_ra_alloc`'s loop:** one more check per value costs 2.5% to 5% of K-RA. So the prices come from a pass of their own, and only
+  the rare path asks for them.
 
 ## Found on the way
 
