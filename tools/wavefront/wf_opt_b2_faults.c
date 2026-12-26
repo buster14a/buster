@@ -3,7 +3,7 @@
 // Seeded faults for the B2 checker (#5834), included by wf_opt_b2_test.c: wf_opt_b2_test --dump F.wfir --faults changes
 // one thing at a time in B2's finished output and runs the checker that owns it. b2_run_faults fails if one passes.
 // A fault may pass only where it changes nothing: a move whose destination already held the moved value, the save of a
-// borrowed register whose value nothing reads again, or a wrong register that holds the right one. The test decides that with its own walk over the unchanged stream (B2FaultState),
+// borrowed register or call result that nothing reads again, or a wrong register that holds the right value. The test decides that with its own walk over the unchanged stream (B2FaultState),
 // not by asking the checker, and it checks after each function's faults that the output is accepted again.
 // A class with more sites than its budget is sampled at an even stride over the whole module.
 //
@@ -448,6 +448,30 @@ static bool b2_fault_borrows(const B2Faults* f, const WfOptPhysMop* pm, const Wf
         }
     }
     return found;
+}
+
+// A call runs for its effects even when all readers of its result are dead. Spilling that result
+// out of the return register then changes nothing. Include phi arguments, calls and home writes.
+static bool b2_fault_unused_result(const B2Faults* f, uint32_t v)
+{
+    const WfOptFunc* const fn = f->fn;
+    bool unused = v < fn->inst_count && wf_b2v_is_call(fn->insts[v].op);
+    for (uint32_t h = 0u; unused && h < fn->home_write_count; h += 1u)
+    {
+        unused = fn->home_writes[h].val != v;
+    }
+    for (uint32_t i = 0u; unused && i < fn->inst_count; i += 1u)
+    {
+        if (wf_b2_bit_get(f->out->live_bits, i))
+        {
+            uint32_t operand = 0u;
+            for (uint32_t k = 0u; unused && wf_b2v_operand(fn, i, k, &operand); k += 1u)
+            {
+                unused = operand != v;
+            }
+        }
+    }
+    return unused;
 }
 
 // Take operation K out of a list of COUNT, try, and put it back.
@@ -1009,7 +1033,8 @@ static void b2_fault_pmop(B2Faults* f, uint32_t b, uint32_t k, B2FaultState* st)
         {
             uint32_t v = 0u;
             const uint32_t* const to = b2_fault_move(st, pm, &certs[k], &v);
-            b2_fault_drop(f, drop, b, list, certs, k, count, *to == v || b2_fault_borrows(f, list, certs, k, *count));
+            const bool unused = !reload && b2_fault_unused_result(f, v);
+            b2_fault_drop(f, drop, b, list, certs, k, count, *to == v || unused || b2_fault_borrows(f, list, certs, k, *count));
         }
         if (b2_fault_take(f, offset))
         {
@@ -1049,7 +1074,14 @@ static void b2_fault_pmop(B2Faults* f, uint32_t b, uint32_t k, B2FaultState* st)
         b2_fault_try(f, B2_FAULT_RA_WIDTH, b, k, lent && b2_fault_value_width(f, v) <= pm->width);
         *pm = pm0;
     }
-    const bool aggregate = (op == WF_MOP2_PARAM_IN || op == WF_MOP2_RESULT || op == WF_MOP2_COPY) && (pm0.flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u;
+    if (op == WF_MOP2_COPY && wf_b2_copy_frame_bytes(pm0.cc_scale) != 0u && b2_fault_take(f, B2_FAULT_RA_DISP))
+    {
+        pm->imm32 += 8;
+        b2_fault_try(f, B2_FAULT_RA_DISP, b, k, false);
+        *pm = pm0;
+    }
+    const bool aggregate = (op == WF_MOP2_PARAM_IN || op == WF_MOP2_RESULT || op == WF_MOP2_COPY || op == WF_MOP2_FILL || op == WF_MOP2_LEA_FRAME) &&
+                           (pm0.flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u;
     if ((op == WF_MOP2_LOAD || op == WF_MOP2_STORE || aggregate) && b2_fault_take(f, B2_FAULT_RA_DISP))
     {
         pm->disp += 8;
@@ -1490,9 +1522,23 @@ static void b2_fault_vmop(B2Faults* f, uint32_t b, uint32_t k)
         b2_fault_try(f, B2_FAULT_MATCH_VECTOR_COUNT, b, k, false);
         *m = m0;
     }
+    const bool source = op == WF_MOP2_COPY && wf_b2_copy_frame_bytes(m0.cc_scale) != 0u;
+    if (source && b2_fault_take(f, B2_FAULT_MATCH_PLACE))
+    {
+        m->aux += 8u;
+        b2_fault_try(f, B2_FAULT_MATCH_PLACE, b, k, false);
+        *m = m0;
+    }
     if ((op == WF_MOP2_COPY || op == WF_MOP2_FILL || op == WF_MOP2_MEMCPY) && b2_fault_take(f, B2_FAULT_MATCH_COPY_SIZE))
     {
-        m->aux += 1u;
+        if (source)
+        {
+            m->cc_scale += 2u;
+        }
+        else
+        {
+            m->aux += 1u;
+        }
         b2_fault_try(f, B2_FAULT_MATCH_COPY_SIZE, b, k, false);
         *m = m0;
     }
@@ -1508,7 +1554,9 @@ static void b2_fault_vmop(B2Faults* f, uint32_t b, uint32_t k)
         b2_fault_try(f, B2_FAULT_MATCH_RESULT_CLASS, b, k, false);
         *m = m0;
     }
-    const bool moves = op == WF_MOP2_PARAM_IN || op == WF_MOP2_RESULT || op == WF_MOP2_COPY || op == WF_MOP2_MEMCPY || op == WF_MOP2_ARG_MOV;
+    const bool member = op == WF_MOP2_LEA_FRAME && f->fn->insts[m0.ir_id].op == WF_IR_OP_PTRADD;
+    const bool moves = member || op == WF_MOP2_PARAM_IN || op == WF_MOP2_RESULT || op == WF_MOP2_COPY || op == WF_MOP2_FILL ||
+                       op == WF_MOP2_MEMCPY || op == WF_MOP2_ARG_MOV;
     if (moves && (m0.flags & BUSTER_WF_VMOP_F_MEM_FRAME) != 0u && b2_fault_take(f, B2_FAULT_MATCH_PLACE))
     {
         m->disp += 8;
