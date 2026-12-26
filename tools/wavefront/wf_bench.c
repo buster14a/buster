@@ -960,6 +960,7 @@ struct WfbPairConfig
     const char* copy_dir;
     uint64_t src_bytes;
     FILE* raw;
+    const char* sweep_receipt;
     int sibling;
     double sib_max;
 };
@@ -1410,6 +1411,9 @@ static int wfb_pair_split(char** groups, int ngroups_args, const char** labels, 
     return count;
 }
 
+// Only the sweep's first pass can end before the requested number of rounds (wf_bench_sweep.c).
+static bool wfs_pair_clear(const WfbPairConfig* config, const char* const* labels, int arms, const WfbPairSample* samples, int rounds);
+
 // --pair: variants separated by ":::" after "--", each "LABEL cmd args...". With --copies N, each arm's executable
 // is first copied to N fresh files in --copy-dir (wfb_make_copies) and every copy is a unit of its own; without it the
 // arms are the units. After one untimed run of each unit ("first"), round 0 (warm-up, printed as "warmup") and rounds
@@ -1501,7 +1505,8 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
             const uint32_t round_runs = unit_count * (uint32_t)config->repeat;
             WfbSibling sw;
             wfb_sibling_begin(&sw, config->sibling);
-            for (int r = 0; !done && r <= config->reps; r += 1)
+            int rounds = config->reps;
+            for (int r = 0; !done && r <= rounds; r += 1)
             {
                 for (uint32_t slot = 0u; slot < round_runs; slot += 1u)
                 {
@@ -1527,14 +1532,27 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
                     fprintf(config->raw, "%s\n", line);
                     prev = v;
                 }
+                if (!done && config->sweep_receipt != NULL && wfs_pair_clear(config, var_label, nv, samples, r))
+                {
+                    rounds = r;
+                }
             }
             if (!done)
             {
                 const double sib_pct = wfb_sibling_end(&sw);
                 static WfbArmSummary summary[BUSTER_WFB_MAX_UNITS];
                 wfb_pair_summarize(samples, sample_count, unit_count, summary);
-                wfb_pair_print(config, var_label, (uint32_t)nv, summary, unit_count, sib_pct);
+                WfbPairConfig measured = *config;
+                measured.reps = rounds;
+                wfb_pair_print(&measured, var_label, (uint32_t)nv, summary, unit_count, sib_pct);
                 result = wfb_sibling_ok(sib_pct, config->sib_max, config->sibling) ? 0 : 3;
+                if (result == 0 && config->sweep_receipt != NULL)
+                {
+                    if (fprintf(config->raw, "%s rounds=%d\n", config->sweep_receipt, rounds) < 0 || fflush(config->raw) != 0 || ferror(config->raw))
+                    {
+                        result = 1;
+                    }
+                }
             }
         }
         if (copies_made)
@@ -2789,6 +2807,7 @@ int main(int argc, char** argv)
     const char* run_list_once = NULL;
     const char* perf_raw_path = NULL;
     const char* raw_path = NULL;
+    const char* sweep_receipt = NULL;
     int cmd_idx = -1;
 
     for (int i = 1; i < argc; i += 1)
@@ -2825,9 +2844,9 @@ int main(int argc, char** argv)
             done = true;
             break;
         }
-        else if (strcmp(argv[i], "--corpora") == 0 && (argc == 2 || (argc == 3 && strcmp(argv[2], "check") == 0)))
+        else if (strcmp(argv[i], "--corpora") == 0 && (argc == 2 || (argc == 3 && strcmp(argv[2], "check") == 0) || (argc == 4 && strcmp(argv[2], "--sweep-receipt") == 0)))
         {
-            result = wfb_corpora_main(argv[0], argc == 3);
+            result = wfb_corpora_main(argv[0], argc == 3, argc == 4 ? argv[3] : NULL);
             done = true;
             break;
         }
@@ -2916,6 +2935,10 @@ int main(int argc, char** argv)
         else if (strcmp(argv[i], "--sibling-max") == 0 && i + 1 < argc)
         {
             sib_max = atof(argv[++i]);
+        }
+        else if (strcmp(argv[i], "--sweep-receipt") == 0 && i + 1 < argc)
+        {
+            sweep_receipt = argv[++i];
         }
         else if (strcmp(argv[i], "--pair") == 0)
         {
@@ -3009,15 +3032,12 @@ int main(int argc, char** argv)
                                     .copy_dir = copy_dir,
                                     .src_bytes = src_bytes,
                                     .raw = raw,
+                                    .sweep_receipt = sweep_receipt,
                                     .sibling = sibling,
                                     .sib_max = sib_max,
                                 };
                                 const int rc = wfb_pair_main(argv + cmd_idx, argc - cmd_idx, &config);
-                                if (raw != stdout)
-                                {
-                                    fclose(raw);
-                                }
-                                result = rc;
+                                result = raw != stdout && fclose(raw) != 0 ? 1 : rc;
                             }
                         }
                         else

@@ -33,20 +33,33 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   build/wf_bench --sweep report build/sweep-6211                 # 0 within 1%, 1 over it, 3 not finished
   ```
 
-  - **Order.** Each of 25 rounds runs main, head, head and main, two fresh copies an arm, so four a build. An arm's place in
+  - **Order.** Each round runs main, head, head and main, two fresh copies an arm, so four a build. An arm's place in
     the round alone reads up to 0.7%: c-testsuite's `main-again` was 1.0075 of `main` in the order main, head, main-again
     (#6214).
-  - **The gate** reads the slowest placement. A corpus over 1.01 at a pad is timed there again with eight copies a build, and
-    that ratio decides. The report gives both, and the second one's own control and copy spread.
+  - **The gate** reads the slowest placement. A corpus over 1.01 at a pad is timed there again for all 25 rounds with
+    eight copies a build, and that ratio decides. The report gives both, and the second one's own control and copy spread.
+  - **Clear passes.** The first pass takes up to 25 rounds at every placement. After odd rounds 13 through 23, a cell can
+    finish if every possible completion would put the 25-round ratio strictly below 1.0075 and within 0.5 percentage
+    points of the current estimate. This leaves 0.25 percentage points clear of the 1% limit. Otherwise the same copies
+    keep running. Standalone `--pair` and `--corpora` still use the requested round count.
+
+    For each copy, the median of 25 after-itself times is both the 13th smallest and the 13th largest. Its smallest
+    possible final value is the 13th largest time so far, and its largest possible value is the 13th smallest. Divide
+    the sum of head's upper bounds by the sum of main's lower bounds for the worst ratio. The opposite bounds give
+    the best ratio. The report marks shorter estimates with their round counts. The bounds apply to the gate ratio
+    for those copies. They say nothing about a new set of files or the precision of the controls.
   - **Inputs.** `BUSTER_SWEEP_CORPORA` names the corpora: `sqlite3,shell` by default, and `lua33`, `musl1336`, `ctest220`,
     `raddbg`, `radbin` and `lnk`. `BUSTER_SWEEP_DRIVER=buster-wf-opt` times the optimizing driver at `-O2`, and
-    `BUSTER_SWEEP_BASE` names another base. The default two take one hold of 42 s, and all eight take four of about 90 s. At
-    `-O2` the default two take 26 s a pad, so three holds.
+    `BUSTER_SWEEP_BASE` names another base. All eight corpora at eight pads give 64 cells before retests. Each hold aims
+    for 100 s. To decide whether another cell fits, the runner uses that corpus's time per round and allows for all
+    25 rounds with the planned copy count. Until the corpus has run once, it uses the longest cell in the hold.
   - **What counts.** `DIR/manifest` has the corpora, the driver's flag, both revisions and the hashes of `wf_bench`, the drivers
     and the inputs. Its own hash names the sweep's directory on the 9700X and closes each corpus's samples at each pad, which
-    count only with every run of every round once, in order. Each hold first pins itself to CPU 2 and checks the files there
-    against the manifest, in under 0.2 s, or times nothing; its last line in `run.log` says what its time went on. Put the
-    manifest in the record beside `raw/`.
+    count only with every run of every recorded round once, in order. Use the current `wf_bench` for `report`. It checks
+    the receipt's `rounds=` against the samples and recomputes both bounds for short runs. Earlier 25-round receipts
+    still count. Other tools reading `raw/` need to take the round count from each receipt. Each hold first pins itself
+    to CPU 2 and checks the files there against the manifest in under 0.2 s. A mismatch stops the hold before timing.
+    Its last line in `run.log` says what its time went on. Put the manifest in the record beside `raw/`.
   - **After a failure.** A hold that is cut short costs one corpus at one pad: the next one goes on from there. Three failed
     holds in a row stop the sweep, and `report` shows the end of its log. Once the cause is gone, `./wf_bench --sweep run .` in
     its directory there goes on.
@@ -60,7 +73,8 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   - The untimed warm-up run is printed as `first`. `--raw FILE` keeps every sample in run order.
   - `--perf-reps K` reads `perf stat -j` by key and rejects a running share that is not finite, is
     above 100 or under 99.5%, and any zero event runtime. `--self-test` checks the reader (7 cases),
-    `--pair`'s split by state (2 cases) and arm limit (2 cases), `--copies` (4 cases) and `--check-placements` (14 cases).
+    `--pair`'s split by state (2 cases) and arm limit (2 cases), `--copies` (5 cases), `--check-placements` (14 cases)
+    and `--sweep`'s bounds, receipts, scheduling, retests and driver flags.
   - `--check-placements BIN1 BIN2... [::: HEAD1 HEAD2...]` reads ELF64 `.symtab` from each linked executable or PIE
     (`ET_EXEC`/`ET_DYN`; rejects relocatable `.o` objects). It fails unless the hot `wf_eval_expr`,
     `wf_lower_function_body_fast`, `wf_lex_tile_core`, `wf_pp_expand_raw_to_tile` and `wf_encode_flush`, and the warm
