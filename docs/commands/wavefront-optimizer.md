@@ -99,7 +99,7 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
   and 60,000 random graphs (`tools/wavefront/wf_opt_b2_graphs.c`).
   For reducible loops (#5692), one backward pass computes SSA live-ins without back edges. Each block then
   inherits its enclosing header's incoming SSA bits, outer loops first. DCE's fixed point seeds mutable homes
-  at headers. Multi-entry cycles and phis that read homes directly keep the general fixed point.
+  at headers, or has all values if 64 bits do (#6460). Multi-entry cycles and phis that read homes directly keep the general fixed point.
 
   For K-Match the checker compares each group with its IR row (opcode, condition, width, address, symbol,
   immediate, branch and jump targets, ABI argument registers and operands). For K-RA each `WfOptPhysCert` names a selected

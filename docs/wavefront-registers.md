@@ -283,9 +283,14 @@ the same code (-1.3 M, and more since). `raddbg` compiles as fast as before, `ra
 So K-RA's results come first in its block, and all behind the last operation goes back. The peak fell by a fifth, from 51.6 to 40.5 MiB in `raddbg`.
 
 **K-LiveDCE was the reserve,** and part of it is spent. Up to 64 variables have rows of one word now, and a block has another turn only where an edge goes back.
-More of them still go through `wf_b2_soa_dce_homes_fixpoint`, 12.6 M cycles in `raddbg`. The new way with rows of several words took 70% longer
-there. What is alive into each block takes two passes since [#5692](https://github.com/buster14a/buster/issues/5692), which starts from the variables'
-rows of either kind.
+In nearly all functions with variables a word is enough for every value that is alive between blocks. Then the same rows also say what is alive into each
+block, and nothing is solved twice. More variables still go through `wf_b2_soa_dce_homes_fixpoint`, 12.6 M cycles in `raddbg`. The new way with
+rows of several words took 70% longer there. Otherwise what is alive into each block takes two passes since
+[#5692](https://github.com/buster14a/buster/issues/5692), which starts from the variables' rows of either kind.
+
+**Small units paid for memory that they hardly touch,** in `main` as well, since the kernel clears a huge page whole. Now each function asks for huge pages by its
+own rows, a batch's tokens have none until a unit is large, and the two tables that are cleared for every unit are as small as the unit. That took 0.9% off
+Lua's files, 2.3% off musl and 2.8% off the c-testsuite.
 
 **What the next steps would cost** is estimated from the work that was counted: step 2 +0.4 M for at most 3,378 rows more of 314,723. Step 3 +0.6 M for one more
 look at the operands of 222,000 operations, and about +1.0 M for the table, which each write of a register goes through.
@@ -296,6 +301,8 @@ look at the operands of 222,000 operations, and about +1.0 M for the table, whic
   only a phi takes the value. `--verify` and `--exec` work out each price again from the operations, in another way than K-RA. The stores and
   the loads back into the register have to be exactly those of the price, and the loads of last reads at most.
 - **The choice:** two functions by hand, in which each of the four rules has to give the registers to the values that would lose most.
+- **What is alive** (`wf_opt_b2_graphs.c`): 20,000 functions of random rows, variables and writes on random graphs, with the answers worked out from the
+  definitions. In 18,000 of them one word holds all values.
 - **Size:** one function has 2100 values over calls in two loops, more than a vector of rows and the table of values hold.
 - **Too little memory:** 23 functions get every limit of memory up to what K-RA takes, and fail or keep their prices and operations. One without prices would
   pass the check above.
