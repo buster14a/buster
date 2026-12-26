@@ -298,6 +298,10 @@ a line number is missing or is none; before, each was skipped or read as somethi
 - **The line boundary.** If the mask through the first backslash contains a newline, the first newline
   precedes any backslash. A block with no backslash has all 64 bits in that mask. `wf_newline_before_backslash`
   tests this for single directives and runs of definitions. A possible splice still takes the full scan.
+  Together the name and line tests reduced instruction counts in all eight unpadded runs. The
+  [cold 9700X sweep](https://github.com/buster14a/buster-performance/tree/d9e30029d0edeb0e2b0a64839243eb4e7f7ad715/docs/measurements/wavefront-name-bounds-2026-12-26)
+  measured 0.26% more throughput across the eight projects (geometric mean), with 49 of 64 comparisons faster.
+  The RAD Debugger and c-testsuite differences were within the variation between runs of the baseline.
 - **Parameters.** The body parser reads them only when the macro is used, so `wf_pp_params_check` checks every
   function-like `#define`. One load accepts a plain list by its masks, with the `)` looked for only before the
   logical line's end. Comments, splices, `...`, long lists and errors go to `wf_pp_params_check_cold`.
