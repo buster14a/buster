@@ -49,13 +49,13 @@ The steps keep their numbers from the approved plan.
 
 ## What they save
 
-**Step 4 as built,** against the `main` that it went into. User cycles, with the standard error of the mean over twelve builds:
+**Step 4 as built,** in % of the `main` that it went into (`8671b803c`). User cycles, with the standard error of the mean over twelve builds:
 
 | | Lua, 5 scripts | speedtest1 | `radbin` | `radlink` |
 | --- | ---: | ---: | ---: | ---: |
-| Seeded builds | -1.6 ±0.4 | **-4.3 ±0.2** | -0.6 ±0.5 | +0.2 ±0.3 |
-| Plain builds | -0.6 ±0.3 | **-4.4 ±0.2** | -0.5 ±0.4 | -0.3 ±0.3 |
-| Instructions | -1.9 | -4.2 | -1.0 | -0.9 |
+| Seeded builds | -0.7 ±0.5 | **-5.6 ±0.1** | -0.9 ±0.4 | -0.1 ±0.5 |
+| Plain builds | +0.2 ±0.3 | **-4.8 ±0.2** | -0.2 ±0.4 | +0.1 ±0.5 |
+| Instructions | -1.9 | -4.4 | -1.1 | -0.8 |
 
 **The prototypes say what all three are worth:** 2% to 3% of Lua's time and 4% to 5% of speedtest1's, and nothing for RAD's tools. Each step
 had a complete prototype, so every version really ran. In % of the `main` before step 4 ("today" below):
@@ -93,10 +93,10 @@ single script may take 1.02. If one is slower than that only in plain builds, as
 slowdown when it gets a few stores without a purpose. That proves that it's the number of stores, and the owner decides with both numbers at
 hand.
 
-**`calls` with step 4 as built** takes about 119 M or 130 M cycles, and nothing in between. In plain builds `main` is in the fast state at all 12
-placements and step 4 at 7, so step 4 reads +3.4 ±1.3 there. With two, four or eight stores more in `luaD_precall`, `main` is in the slow one
-everywhere and takes 8.6%, 9.3% and 11.6% longer. With one more, step 4 is 0.5% ±0.8 faster than `main`. Over seeded builds step 4 reads
--0.8 ±1.6.
+**`calls` with step 4 as built** takes about 119 M or 130 M cycles, and nothing in between. In plain builds `main` is in the fast state at 11 of 12
+placements and step 4 at 3, so step 4 reads +5.8 ±1.4 there. With two, four or eight stores more in `luaD_precall`, `main` is in the slow one
+everywhere and takes 7.6%, 8.1% and 10.6% longer. With one more, step 4 is 0.7% ±0.8 faster than `main`. Over seeded builds step 4 reads
+-2.5 ±1.4.
 
 Each version gives the same output as today and passes B2's checker. 1,024 of Csmith's programs were right, each with one version or more.
 
@@ -273,11 +273,11 @@ all other changes are on both sides.
 | | M cycles |
 | --- | ---: |
 | Step 1 | -3.6 |
-| Step 4 with what comes with it | -0.3 |
-| **Together** | **-3.9** |
+| Step 4 with what comes with it | -0.9 |
+| **Together** | **-4.5** |
 
 Step 4 alone cost 5.2 M. What comes with it paid for that: K-LiveDCE's rows of variables are one word where that is enough (-4.5 M), and K-RA does less for
-the same code (-1.3 M, and more since). `raddbg` compiles as fast as before, `radbin` 1% faster and Lua 0.6% slower, over four placements.
+the same code (-1.3 M, and more since). By the sweep over eight placements `sqlite3.c` compiles 0.4% faster, `radbin` 1.0%, and Lua and `raddbg` as fast as before.
 
 **K-RA gives its working memory back.** The code generator's peak stands on what B2 leaves in the arena, and each page of 2 MiB costs half a million cycles.
 So K-RA's results come first in its block, and all behind the last operation goes back. The peak fell by a fifth, from 51.6 to 40.5 MiB in `raddbg`.
