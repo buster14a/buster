@@ -464,6 +464,30 @@ struct EqTested
     _Atomic uint32_t proved;
 };
 
+// A single question even where the comparison of the two unknown values is not yet resolved bit by bit.
+static bool eq_test_promotions(Eq* q)
+{
+    eq_reset(q, UINT32_C(1) << 21, UINT64_C(300000));
+    const EqTerm x = eq_word(q, 16u, EQ_W_TEST, 0u, 0u, 0u);
+    const EqTerm y = eq_word(q, 16u, EQ_W_TEST, 1u, 0u, 0u);
+    const EqTerm zx = eq_zext(q, x, 32u);
+    const EqTerm zy = eq_zext(q, y, 32u);
+    const EqTerm sx = eq_sext(q, x, 32u);
+    const EqTerm sy = eq_sext(q, y, 32u);
+    const EqBit below = eq_test(q, EQ_IS_BELOW, x, y);
+    const EqBit less = eq_test(q, EQ_IS_LESS, x, y);
+    const EqBit same = eq_test(q, EQ_IS_EQUAL, x, y);
+    const EqBit reverse = eq_test(q, EQ_IS_BELOW, y, x);
+    const bool ok = below != less && eq_test(q, EQ_IS_LESS, zx, zy) == below && eq_test(q, EQ_IS_LESS, sx, sy) == less &&
+                    eq_test(q, EQ_IS_EQUAL, sx, sy) == same && eq_test(q, EQ_IS_EQUAL, sx, zy) != same &&
+                    eq_test(q, EQ_IS_BELOW, sy, sx) == reverse && q->stop == EQ_GO_ON;
+    if (!ok)
+    {
+        printf("wf_equiv: comparisons with extensions are not settled as expected\n");
+    }
+    return ok;
+}
+
 static void eq_test_worlds(void* of, uint32_t batch)
 {
     static Eq q;
@@ -479,6 +503,7 @@ static void eq_test_worlds(void* of, uint32_t batch)
         eq_open(&q);
         eq_open_world(&w.world);
     }
+    ok = batch != 0u || eq_test_promotions(&q);
     eq_random_state = eq_mix(batch + 1u, UINT64_C(0x9E3779B97F4A7C15)) | 1u;
     for (uint32_t i = 0u; i < BUSTER_EQ_TEST_BATCH && ok; i += 1u)
     {
@@ -629,6 +654,11 @@ static const EqPair eq_pairs[] = {
     { "call_vectors", '!', "int call_vectors(double x) { return ext_n(\"%g\", x); }", BUSTER_EQ_ASM("call_vectors", "pushq %rax\\n leaq 2f(%rip), %rdi\\n xorl %eax, %eax\\n callq ext_n\\n popq %rcx\\n retq\\n .section .rodata.str1.1,\\\"aMS\\\",@progbits,1\\n 2: .asciz \\\"%g\\\"\\n .text") },
     { "call_memory", 'o', "int call_memory(int* p) { int a = *p; ext_v(); return a + *p; }", "int call_memory(int* p) { int a = *p; ext_v(); return a + a; }" },
     { "call_order", 'c', "int call_order(void) { return ext_g + ext_a(); }", "int call_order(void) { int a = ext_a(); return ext_g + a; }" },
+    // A promoted comparison next to a write. The increment itself wraps at 16 bits.
+    { "promoted", '=', "int promoted(unsigned short* p) { return ++p[0] < p[1] ? ext_a() : ext_i(0); }",
+      BUSTER_EQ_ASM("promoted", "pushq %rax\\n movzwl (%rdi), %eax\\n incl %eax\\n movw %ax, (%rdi)\\n cmpw 2(%rdi), %ax\\n jae 1f\\n callq ext_a@PLT\\n popq %rcx\\n retq\\n 1: xorl %edi, %edi\\n callq ext_i@PLT\\n popq %rcx\\n retq") },
+    { "wrong_sign", '!', "int wrong_sign(unsigned short* p) { return ++p[0] < p[1] ? ext_a() : ext_i(0); }",
+      BUSTER_EQ_ASM("wrong_sign", "pushq %rax\\n movzwl (%rdi), %eax\\n incl %eax\\n movw %ax, (%rdi)\\n cmpw 2(%rdi), %ax\\n jge 1f\\n callq ext_a@PLT\\n popq %rcx\\n retq\\n 1: xorl %edi, %edi\\n callq ext_i@PLT\\n popq %rcx\\n retq") },
     { "call_inline", '=', "static int twice(int x) { return ext_i(x) + ext_i(x); } int call_inline(int x) { return twice(x + 1); }", "int call_inline(int x) { x += 1; int a = ext_i(x); return a + ext_i(x); }" },
     // The eighth call of a function written out on the other side cannot be followed.
     // The next two calls are at different depths and do not show a difference.

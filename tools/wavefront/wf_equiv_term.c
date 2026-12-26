@@ -1706,7 +1706,21 @@ static EqBit eq_test_as_is(Eq* q, uint32_t what, EqTerm a, EqTerm b, bool ask)
 // The same. Which of two unknown numbers is below the other is asked about in one order only.
 static EqBit eq_test_or_ask(Eq* q, uint32_t what, EqTerm a, EqTerm b, bool ask)
 {
+    // The same extension on both numbers preserves equality. It also preserves
+    // order, but a signed comparison after zero extension orders the originals
+    // as unsigned. Do this before choosing which operand goes first.
     const bool order = what == EQ_IS_BELOW || what == EQ_IS_LESS;
+    if (order || what == EQ_IS_EQUAL)
+    {
+        const EqTermNode* const x = eq_at(q, a);
+        const EqTermNode* const y = eq_at(q, b);
+        if ((x->op == EQ_ZEXT || x->op == EQ_SEXT) && x->op == y->op && eq_at(q, x->a)->width < x->width && eq_at(q, x->a)->width == eq_at(q, y->a)->width)
+        {
+            what = x->op == EQ_ZEXT && order ? EQ_IS_BELOW : what;
+            a = x->a;
+            b = y->a;
+        }
+    }
     const bool turn = order && b < a && !eq_is_const(q, a) && !eq_is_const(q, b) && eq_at(q, a)->width > BUSTER_EQ_NARROW;
     // Whether a choice is one of the two: the lesser of a and b is a, if a isn't above b.
     const EqTermNode na = *eq_at(q, a);
