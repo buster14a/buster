@@ -227,6 +227,14 @@ lane_past_the_end_in_sizeof|a lane of __builtin_shufflevector is beyond both vec
 two_types_in_sizeof_shuffle|__builtin_shufflevector takes two vectors of the same type||typedef int V4 __attribute__((vector_size(16))); typedef short V8 __attribute__((vector_size(16))); int f(V4 a, V8 b) { return sizeof(__builtin_shufflevector(a, b, 0)); }
 two_types_in_sizeof_complex|__builtin_complex takes two real floating arguments of the same type||int f(float a, double b) { return sizeof(__builtin_complex(a, b)); }
 clz_of_none_in_sizeof|too few arguments to function call||int f(void) { return sizeof(__builtin_clz()); }
+overflow_of_double|an overflow builtin's operands must be integers||int f(double a) { int r; return __builtin_add_overflow(a, 1, &r); }
+overflow_of_pointer|an overflow builtin's operands must be integers||int f(int* a) { int r; return __builtin_sub_overflow(1, a, &r); }
+overflow_of_struct|an overflow builtin's operands must be integers||struct S { int a; }; int f(struct S a) { int r; return __builtin_mul_overflow(a, 1, &r); }
+overflow_into_int|an overflow builtin's third argument must be a pointer to an integer||int f(int a) { return __builtin_add_overflow(a, 1, a); }
+overflow_into_float|an overflow builtin's third argument must be a pointer to an integer||int f(int a) { float r; return __builtin_mul_overflow(a, 1, &r); }
+overflow_into_float_in_sizeof|an overflow builtin's third argument must be a pointer to an integer||int f(int a) { float r; return sizeof(__builtin_mul_overflow(a, 1, &r)); }
+overflow_of_double_in_sizeof|an overflow builtin's operands must be integers||int f(double a) { int r; return sizeof(__builtin_add_overflow(1, a, &r)); }
+overflow_of_two|too few arguments to function call||int f(int a) { return __builtin_add_overflow(a, 1); }
 bswap_of_none|expected an expression after '('||unsigned f(void) { return __builtin_bswap32(); }
 expect_of_none|expected an expression after '('||long f(void) { return __builtin_expect(); }
 floor_of_none|expected an expression after '('||double f(void) { return __builtin_floor(); }
