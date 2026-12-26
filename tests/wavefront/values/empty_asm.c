@@ -406,7 +406,9 @@ int ea_atomic(int v)
 _Alignas(4096) volatile int ea_page_int = 31;
 _Alignas(4096) volatile __int128 ea_page_wide = 32;
 _Alignas(4096) volatile double ea_page_double = 33;
-_Alignas(4096) char ea_page_end[4096];
+// End the three protected pages in .data. An uninitialized marker goes to .bss and lets LLD put .got.plt
+// beside ea_page_double, so the fault handler itself faults when it calls mprotect.
+_Alignas(4096) char ea_page_end = 1;
 
 void ea_volatile(int which)
 {
