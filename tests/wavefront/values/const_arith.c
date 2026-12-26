@@ -54,7 +54,32 @@
 #else
 #define IF_REST 0
 #endif
-int arith_if[] = { IF_SHIFT, IF_SIGN, IF_OR, IF_AND, IF_SELECT, IF_MACRO, IF_NESTED, IF_WIDE, IF_REST };
+// A constant without a U suffix is an intmax_t in `#if` where it fits, though it is an unsigned int elsewhere (#6212).
+#define BASE_HEX 0x80000000
+#define BASE_OCTAL 037777777777
+#define BASE_U 0x80000000u
+#define SAME(a) a
+#define JOINED(a, b) a##b
+#if -1 < 0x80000000 && -1 < BASE_HEX && SAME(BASE_OCTAL) > -1 && ~BASE_HEX < 0 && JOINED(0xffff, ffff) > -1 && 0b11111111111111111111111111111111 > -1
+#define IF_BASE 1
+#else
+#define IF_BASE 0
+#endif
+#if -1 > 0x80000000u && -1 > BASE_U && SAME(BASE_U) < -1 && ~BASE_U > 0 && JOINED(0x80000000, u) < -1 && -1 > 0x8000000000000000
+#define IF_BASE_U 1
+#else
+#define IF_BASE_U 0
+#endif
+#define SUFFIX_TOP 0x8000000000000000LL
+#define SUFFIX_ALL 0xffffffffffffffffL
+#define SUFFIX_OCTAL 01777777777777777777777l
+#define SUFFIX_MAX 0x7fffffffffffffffL
+#if SUFFIX_TOP > 0 && SAME(SUFFIX_ALL) > 0 && SUFFIX_OCTAL >> 63 == 1 && ~SUFFIX_MAX < 0
+#define IF_SUFFIX 1
+#else
+#define IF_SUFFIX 0
+#endif
+int arith_if[] = { IF_SHIFT, IF_SIGN, IF_OR, IF_AND, IF_SELECT, IF_MACRO, IF_NESTED, IF_WIDE, IF_REST, IF_BASE, IF_BASE_U, IF_SUFFIX };
 
 enum
 {
@@ -89,7 +114,26 @@ unsigned long arith_sizes[] = {
     sizeof(arith_array),
     __builtin_offsetof(struct { int n; int a[8]; }, a[(int)(0.5 + 1.6)]),
     1 ? 3 : __builtin_offsetof(struct { int a[8]; }, a[1 / 0]),
+    // An L or LL suffix in a macro's body leaves the constant its unsigned types (#6212).
+    SUFFIX_TOP >> 4,
+    SUFFIX_ALL / 3,
+    SAME(SUFFIX_OCTAL) % 10,
+    JOINED(0x8000000000000000, LL) >> 8,
+    ~SUFFIX_MAX >> 4,
+    SUFFIX_TOP > 0,
+    SUFFIX_ALL > -1l,
+    _Generic(SUFFIX_TOP, long: 1, unsigned long: 2, long long: 3, unsigned long long: 4, default: 5),
+    _Generic(SUFFIX_ALL, long: 1, unsigned long: 2, long long: 3, unsigned long long: 4, default: 5),
+    _Generic(SUFFIX_MAX, long: 1, unsigned long: 2, long long: 3, unsigned long long: 4, default: 5),
 };
+
+unsigned long arith_suffix(int i, long x)
+{
+    unsigned long r = SUFFIX_TOP >> i;
+    r += x < SUFFIX_ALL ? 1 : 2;
+    r += (x | SUFFIX_TOP) / 5;
+    return r;
+}
 
 // A float literal is rounded once, not through a double (#6263).
 float arith_float[] = {

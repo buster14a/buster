@@ -17454,7 +17454,7 @@ static WfExprInfo wf_expr_number_cold(WfEngine* eng, uint8_t kind, uint32_t data
     if (kind == WF_TOK_INT64)
     {
         const bool known = data < eng->i64_count;
-        t = known ? wf_type_make(eng->i64_type[data], eng->i64_is_ll[data] != 0u ? BUSTER_WF_TYPE_MARK : 0u) : wf_type_int(WF_RANK_LONG, false);
+        t = known ? wf_type_make(eng->i64_type[data], eng->i64_is_ll[data] == BUSTER_WF_I64_LL ? BUSTER_WF_TYPE_MARK : 0u) : wf_type_int(WF_RANK_LONG, false);
         zero = known && eng->i64_pool[data] == 0u;
     }
     else if (kind == WF_TOK_FLOAT)

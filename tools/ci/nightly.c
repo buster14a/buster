@@ -1272,9 +1272,10 @@ static NightlyHosted nightly_hosted(const NightlyFacts* facts, const char* commi
 // tools/wavefront/wf_gates.c's fourteen gates, #5466, #5966).
 #define BUSTER_NIGHTLY_WAVEFRONT_VERDICT "Wavefront gates / Vector row verdict (wavefront)"
 // Other hosts (9700x.yml's hosts job, a call of hosts.yml on any ubuntu-26.04 runner, #6270, #5672): its v3-1 and v3-2
-// items share the AVX2 wavefront gates, and v3-3 and v3-4 have the gates of the wavefront row's m1 and t1 for AVX2.
+// items share the AVX2 wavefront gates, v3-3 and v3-4 have the gates of the wavefront row's m1 and t1 for
+// AVX2, and v3-5 has the campaign of the fuzz row's fw1.
 #define BUSTER_NIGHTLY_HOSTS_JOB "Other hosts / Linux x86-64 AVX2 (%s)"
-static const char* const nightly_hosts_items[] = { "v3-1", "v3-2", "v3-3", "v3-4" };
+static const char* const nightly_hosts_items[] = { "v3-1", "v3-2", "v3-3", "v3-4", "v3-5" };
 // The performance readers' one job (9700x.yml's `performance`, #5464; the plain rows' shard 1 ran them before).
 #define BUSTER_NIGHTLY_PERFORMANCE_JOB "First-party performance readers"
 #define BUSTER_NIGHTLY_ROWS_FULL (2u * BUSTER_NIGHTLY_SANITIZERS)
@@ -7332,6 +7333,8 @@ static void nightly_test_queue(NightlyTest* test)
         { "hosts-v3-3", "failure", "other hosts' v3-3 job failed" },
         { "hosts-v3-4", NULL, "other hosts' v3-4 job missing" },
         { "hosts-v3-4", "skipped", "other hosts' v3-4 job skipped" },
+        { "hosts-v3-5", NULL, "other hosts' v3-5 job missing" },
+        { "hosts-v3-5", "failure", "other hosts' v3-5 job failed" },
     };
     for (uint32_t i = 0; i < BUSTER_NIGHTLY_COUNT(short_of); i += 1)
     {

@@ -3081,7 +3081,7 @@ struct WfEngine
     uint32_t fn_sig_count;
     uint64_t* i64_pool;
     uint32_t* i64_type;
-    uint8_t* i64_is_ll;
+    uint8_t* i64_is_ll; // BUSTER_WF_I64_LL or BUSTER_WF_I64_BASE_UNSIGNED, or 0
     uint32_t i64_count;
     uint64_t* f64_pool;
     uint8_t* f64_kind;
@@ -4936,6 +4936,11 @@ struct WfHdrGuardEff
     uint8_t sys; // hdr_cache's dep_sys relative to the recording's includer (wf_hdr_rec_rel_sys, #5368)
     uint8_t pad[2];
 };
+
+// eng->i64_is_ll: the constant has an LL suffix.
+#define BUSTER_WF_I64_LL 1u
+// ... or it is an unsigned int without a U suffix, for its base and value alone. `#if` has it as an intmax_t (C17 6.10.1p4).
+#define BUSTER_WF_I64_BASE_UNSIGNED 2u
 
 typedef struct WfHdrI64Lit WfHdrI64Lit;
 struct WfHdrI64Lit
