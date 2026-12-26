@@ -6,6 +6,7 @@
 #include <time.h>
 #include <buster/compiler/c_wavefront_opt_ir_text.c>
 #include <buster/compiler/c_wavefront_opt_interp.c>
+#include <buster/compiler/c_wavefront_opt_promote.c>
 
 static WfEngine ir_t_eng;
 static WfOptCtx ir_t_opt;
@@ -7722,6 +7723,149 @@ static bool test_agg_get_make(void)
     return ok;
 }
 
+static bool test_promote_pass(void)
+{
+    bool ok = true;
+    static const struct
+    {
+        const char* name;
+        const char* ir;
+        uint64_t want;
+        uint32_t want_allocas;
+    } cases[] = {
+        { "str8_call_size_only",
+          "fn @make_s(i64, i64) -> agg 16 [auto] {\nbb0:\n"
+          "  %0:i64 = param 0\n  %1:i64 = param 1\n  %2:ptr = alloca size 16 align 8\n"
+          "  store %2, %0 align 8 alias 0\n  %3:i64 = iconst 8\n  %4:ptr = ptradd %2, %3\n"
+          "  store %4, %1 align 8 alias 0\n  %5:agg = agg.load %2 size 16 align 8 alias 0\n"
+          "  ret %5 abi 5\n}\n"
+          "fn @entry() -> i64 [auto] {\nbb0:\n"
+          "  %0:i64 = iconst 100\n  %1:i64 = iconst 42\n"
+          "  %2:agg = call @make_s(%0, %1) abi 16:5\n"
+          "  %3:ptr = alloca size 16 align 8\n"
+          "  agg.store %3, %2 size 16 align 8 alias 0\n"
+          "  %4:i64 = iconst 8\n  %5:ptr = ptradd %3, %4\n"
+          "  %6:i64 = load %5 align 8 alias 0\n  ret %6\n}\n",
+          UINT64_C(42), 0u },
+        { "pun_f32_i32_5759",
+          "fn @entry() -> i64 [auto] {\nbb0:\n"
+          "  %0:f32 = fconst 0x40490fdb\n"
+          "  %1:ptr = alloca size 4 align 4\n"
+          "  store %1, %0 align 4 alias 0\n"
+          "  %2:i32 = load %1 align 4 alias 0\n"
+          "  %3:i64 = zext %2\n  ret %3\n}\n",
+          UINT64_C(0x40490fdb), 0u },
+        { "loop_swap_homes",
+          "fn @entry() -> i64 [auto] {\nbb0:\n"
+          "  %0:ptr = alloca size 16 align 8\n  %1:ptr = alloca size 16 align 8\n"
+          "  %2:i64 = iconst 8\n  %3:ptr = ptradd %0, %2\n  %4:ptr = ptradd %1, %2\n"
+          "  %5:i64 = iconst 10\n  %6:i64 = iconst 20\n  %7:i64 = iconst 30\n  %8:i64 = iconst 40\n"
+          "  store %0, %5 align 8 alias 0\n  store %3, %6 align 8 alias 0\n"
+          "  store %1, %7 align 8 alias 0\n  store %4, %8 align 8 alias 0\n"
+          "  %9:i64 = iconst 0\n  br bb1\n"
+          "bb1:\n"
+          "  %10:i64 = phi2 %9, %18\n"
+          "  %11:agg = agg.load %0 size 16 align 8 alias 0\n"
+          "  %12:agg = agg.load %1 size 16 align 8 alias 0\n"
+          "  agg.store %0, %12 size 16 align 8 alias 0\n"
+          "  agg.store %1, %11 size 16 align 8 alias 0\n"
+          "  %13:i64 = load %3 align 8 alias 0\n"
+          "  %14:i64 = iconst 1\n  %15:i64 = add.wrap %13, %14\n"
+          "  store %3, %15 align 8 alias 0\n"
+          "  %18:i64 = add.wrap %10, %14\n"
+          "  %19:i64 = iconst 5\n  %20:i1 = icmp ult %18, %19\n"
+          "  cond_br %20, bb1, bb2\n"
+          "bb2:\n"
+          "  %21:i64 = load %0 align 8 alias 0\n  %22:i64 = load %3 align 8 alias 0\n"
+          "  %23:i64 = add.wrap %21, %22\n  ret %23\n}\n",
+          UINT64_C(73), 0u },
+        { "memset_zero_and_copy",
+          "fn @entry() -> i64 [auto] {\nbb0:\n"
+          "  %0:ptr = alloca size 16 align 8\n"
+          "  %1:i8 = iconst 0\n  %2:i64 = iconst 16\n"
+          "  memset %0, %1, %2\n"
+          "  %3:i32 = iconst 0x12345678\n  store %0, %3 align 4 alias 0\n"
+          "  %4:i64 = iconst 8\n  %5:ptr = ptradd %0, %4\n"
+          "  %6:i64 = load %5 align 8 alias 0\n"
+          "  %7:i32 = load %0 align 4 alias 0\n"
+          "  %8:i64 = zext %7\n  %9:i64 = add.wrap %6, %8\n  ret %9\n}\n",
+          UINT64_C(0x12345678), 0u },
+        { "partial_overlap_kept",
+          "fn @entry() -> i64 [auto] {\nbb0:\n"
+          "  %0:ptr = alloca size 8 align 8\n"
+          "  %1:i64 = iconst 0x1122334455667788\n"
+          "  store %0, %1 align 8 alias 0\n"
+          "  %2:i32 = load %0 align 4 alias 0\n"
+          "  %3:i64 = zext %2\n  ret %3\n}\n",
+          UINT64_C(0x55667788), 1u },
+        { "volatile_kept",
+          "fn @entry() -> i64 [auto] {\nbb0:\n"
+          "  %0:ptr = alloca size 8 align 8\n"
+          "  %1:i64 = iconst 99\n"
+          "  store.volatile %0, %1 align 8 alias 0\n"
+          "  %2:i64 = load.volatile %0 align 8 alias 0\n"
+          "  ret %2\n}\n",
+          UINT64_C(99), 1u },
+    };
+    for (uint32_t c = 0u; c < sizeof(cases) / sizeof(cases[0]); c += 1u)
+    {
+        WfOptModule mod;
+        WfOptIrArena vs;
+        WfOptIrArena ps;
+        if (wf_opt_mod_init(&mod, UINT64_C(16) << 20) && wf_opt_ir_arena_init(&vs, UINT64_C(4) << 20) &&
+            wf_opt_ir_arena_init(&ps, UINT64_C(4) << 20))
+        {
+            char perr[256];
+            WfOptInterpResult before;
+            WfOptInterpResult after;
+            memset(&before, 0, sizeof(before));
+            memset(&after, 0, sizeof(after));
+            const bool parsed = wf_opt_parse_ir(cases[c].ir, strlen(cases[c].ir), &mod, perr, sizeof(perr));
+            const bool v_pre = parsed && wf_opt_verify_module(&vs, &mod).ok;
+            const bool r_pre = v_pre && wf_opt_interp_run(&mod, "entry", NULL, 0u, UINT64_C(200000), &before) &&
+                               before.ok && before.ret_u64 == cases[c].want;
+            for (uint32_t fi = 0u; fi < mod.func_count && r_pre; fi += 1u)
+            {
+                (void)wf_opt_promote_func(&mod, &mod.funcs[fi], &ps, NULL, NULL);
+            }
+            const WfOptVerifyResult vr = r_pre ? wf_opt_verify_module(&vs, &mod) : (WfOptVerifyResult){ 0 };
+            const bool r_post = vr.ok && wf_opt_interp_run(&mod, "entry", NULL, 0u, UINT64_C(200000), &after) &&
+                                after.ok && after.ret_u64 == cases[c].want;
+            uint32_t allocas = 0u;
+            for (uint32_t fi = 0u; fi < mod.func_count && r_post; fi += 1u)
+            {
+                for (uint32_t i = 0u; i < mod.funcs[fi].inst_count; i += 1u)
+                {
+                    allocas += mod.funcs[fi].insts[i].op == WF_IR_OP_ALLOCA ? 1u : 0u;
+                }
+            }
+            if (!r_post || allocas != cases[c].want_allocas)
+            {
+                fprintf(stderr, "  FAIL [promote/%s]: pre=%d v_post=%d(%s) post=%d got=0x%llx want=0x%llx allocas=%u want_allocas=%u\n",
+                        cases[c].name, r_pre ? 1 : 0, vr.ok ? 1 : 0, vr.msg, r_post ? 1 : 0,
+                        (unsigned long long)after.ret_u64, (unsigned long long)cases[c].want,
+                        allocas, cases[c].want_allocas);
+                ok = false;
+            }
+            wf_opt_interp_result_destroy(&after);
+            wf_opt_interp_result_destroy(&before);
+            wf_opt_ir_arena_destroy(&ps);
+            wf_opt_ir_arena_destroy(&vs);
+            wf_opt_mod_destroy(&mod);
+        }
+        else
+        {
+            ok = false;
+        }
+    }
+    if (ok)
+    {
+        printf("  [promote_pass] PASS (%u cases: promoted IR verifies, matches pre-pass interp, expected allocas remain)\n",
+               (uint32_t)(sizeof(cases) / sizeof(cases[0])));
+    }
+    return ok;
+}
+
 static bool wf_opt_ir_test_run(void)
 {
     printf("=== Wavefront M1a Opt-2.1 (#5523) & Opt-3 (#5524) Test Suite ===\n");
@@ -7748,13 +7892,14 @@ static bool wf_opt_ir_test_run(void)
     ok = test_vector_operations() && ok;
     ok = test_vector_arithmetic() && ok;
     ok = test_agg_get_make() && ok;
+    ok = test_promote_pass() && ok;
     ok = test_c_op_family_opt1_integration() && ok;
     ok = test_arena_dirty_top_and_reuse() && ok;
     ok = test_table_growth() && ok;
     ok = test_opcode_traits_against_interp() && ok;
     if (ok)
     {
-        printf("=== Wavefront M1a (#5523 Opt-2.1 + #5524 Opt-3.1/3.2): ALL 26 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront M1a (#5523 Opt-2.1 + #5524 Opt-3.1/3.2): ALL 27 TEST GROUPS PASS ===\n");
     }
     else
     {

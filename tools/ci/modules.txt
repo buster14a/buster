@@ -142,7 +142,7 @@ module capture     src/buster/compiler/c_wavefront_opt.c
 module b1          src/buster/compiler/c_wavefront_opt_b1_sink_hdr.h src/buster/compiler/c_wavefront_opt_b1_common.c \
                    src/buster/compiler/c_wavefront_opt_b1_vec.c src/buster/compiler/c_wavefront_opt_b1_c17.c \
                    src/buster/compiler/c_wavefront_opt_b1_sink.c src/buster/compiler/c_wavefront_opt_inline.c \
-                   src/buster/compiler/c_wavefront_opt_ops.c
+                   src/buster/compiler/c_wavefront_opt_promote.c src/buster/compiler/c_wavefront_opt_ops.c
 module b2          src/buster/compiler/c_wavefront_opt_b2.h src/buster/compiler/c_wavefront_opt_b2_order.c \
                    src/buster/compiler/c_wavefront_opt_b2_score.c src/buster/compiler/c_wavefront_opt_b2_edge.c \
                    src/buster/compiler/c_wavefront_opt_b2_soa.c

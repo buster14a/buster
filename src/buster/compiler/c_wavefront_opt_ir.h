@@ -929,6 +929,56 @@ static inline __attribute__((always_inline)) bool wf_ir_abi_takes_regs(uint8_t c
     return fits;
 }
 
+static inline __attribute__((always_inline)) uint8_t wf_promo_int_ty_for_bytes(uint32_t nb)
+{
+    return nb <= 1u ? (uint8_t)WF_IR_TY_I8
+           : nb <= 2u ? (uint8_t)WF_IR_TY_I16
+           : nb <= 4u ? (uint8_t)WF_IR_TY_I32
+                      : (uint8_t)WF_IR_TY_I64;
+}
+
+static inline __attribute__((always_inline)) uint8_t wf_promo_abi_part_ty(uint8_t cls, uint32_t part, uint32_t agg_sz)
+{
+    const uint8_t kind = wf_ir_abi_part(cls, part);
+    const uint32_t rem = 8u * part < agg_sz ? agg_sz - 8u * part : 0u;
+    const uint32_t pb = wf_ir_abi_part_bytes(cls);
+    uint8_t ty = WF_IR_TY_VOID;
+    if (kind == 1u)
+    {
+        ty = wf_promo_int_ty_for_bytes(rem);
+    }
+    else if (kind == 2u)
+    {
+        ty = rem <= 4u ? (uint8_t)WF_IR_TY_F32 : (uint8_t)WF_IR_TY_F64;
+    }
+    else if (kind == 3u)
+    {
+        ty = pb == 16u ? (uint8_t)WF_IR_TY_V128 : pb == 32u ? (uint8_t)WF_IR_TY_V256 : (uint8_t)WF_IR_TY_V512;
+    }
+    return ty;
+}
+
+static inline __attribute__((always_inline)) bool wf_promo_abi_ty_matches(uint8_t cls, uint32_t part, uint8_t ty)
+{
+    const uint8_t kind = wf_ir_abi_part(cls, part);
+    bool ok = false;
+    if (kind == 1u)
+    {
+        ok = ty == WF_IR_TY_I8 || ty == WF_IR_TY_I16 || ty == WF_IR_TY_I32 || ty == WF_IR_TY_I64 || ty == WF_IR_TY_PTR;
+    }
+    else if (kind == 2u)
+    {
+        ok = ty == WF_IR_TY_F32 || ty == WF_IR_TY_F64;
+    }
+    else if (kind == 3u)
+    {
+        const uint32_t pb = wf_ir_abi_part_bytes(cls);
+        ok = (ty == WF_IR_TY_V128 && pb == 16u) || (ty == WF_IR_TY_V256 && pb == 32u) ||
+             (ty == WF_IR_TY_V512 && pb == 64u);
+    }
+    return ok;
+}
+
 // The types whose register has undefined bits above them.
 static inline bool wf_ir_type_is_narrow(uint8_t ty)
 {
@@ -1082,7 +1132,8 @@ struct WfOptFunc
 {
     uint32_t sym_id;
     uint8_t ret_ty;
-    uint8_t pad0[3];
+    uint8_t pad0;
+    uint16_t promo_cost_adj;
     uint32_t ret_agg_size;
     uint32_t flags;
     uint32_t param_off;
@@ -1339,13 +1390,27 @@ struct WfOptSsaBuilder
     bool any_ssa_read_escaped;
     bool dedup_reads;
     bool dedup_default;
+    uint8_t promo_flags;
+    uint8_t late_sub_count;
+    uint16_t promo_cost_adj;
 
     // Reusable L1/L2-hot draft slab inside scratch (avoids 20 arena allocs + cold pages per function!).
     size_t slab_end_used;
     uint32_t slab_block_cap;
     uint32_t slab_draft_cap;
     uint32_t slab_var_cap;
+
+    // Lazily allocated 128-u32 scratch buffer ([0..63] offsets, [64..127] sizes) when >= 2 late allocas exist.
+    uint32_t* late_sub;
 };
+
+#define BUSTER_WF_SSA_PF_SMALL_ALLOCA      1u
+#define BUSTER_WF_SSA_PF_AGG_CALL_RET      2u
+#define BUSTER_WF_SSA_PF_AGG_STORE         4u
+#define BUSTER_WF_SSA_PF_HAS_AGG_OPS       8u
+#define BUSTER_WF_SSA_PF_ALLOCA_DEREF      16u
+#define BUSTER_WF_SSA_PF_LATE_SUB_OVERFLOW 32u
+#define BUSTER_WF_SSA_PF_HAS_COST_ADJ      128u
 
 // ---------------------------------------------------------------------------
 // 6. Verifier & Interpreter Result Structures (#5524 Opt-3.1 & Opt-3.2)

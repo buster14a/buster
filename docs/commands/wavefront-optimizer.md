@@ -418,6 +418,8 @@ called is checked at the end.
 operations that a constant leaves without effect. A multiplication by a power of two is a shift, which an address can hold. A
 division by zero, one that overflows, and a shift past the width stay as they are, since they may never run.
 
+**Promotion** (`c_wavefront_opt_promote.c`, #6315, #5759) splits non-escaping `<= 16 B` structs into SSA via `agg.get`/`agg.make`/`agg.make2`, scopes `&x`, and folds punning.
+
 **K-Emit** (`c_wavefront_opt_emit.c`) turns B2's allocated operations into the encoder's, one instruction each:
 
 - **Frame:** `-O0`'s prologue with `%rbp`, which `.eh_frame` describes, then pushes for `callee_saved_mask`, B2's locals and

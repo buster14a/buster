@@ -1095,16 +1095,14 @@ static bool wf_opt_frame_use(const WfGateCfg* cfg, const char* obj, const char* 
     return count != 0u;
 }
 
-// Structures that go straight to where they are needed (#6086). opt_exec/struct_copies.c has 35 kinds, whose uses print what clang's
-// code does. That a copy is left out shows only in the object: read_at stores the two registers of its parameter and nothing else,
-// through those of its parameter and of two results, and put those of its parameter and of a result that is copied on. A load of
-// both halves at once, in a vector register, would wait for the stores. The other way round, whole is about vectors and moves none
-// of them in halves. With --opt-strict no function falls back.
+// Structures that go straight to where they are needed (#6086) and promote into registers (#6315). opt_exec/struct_copies.c has 35
+// kinds, whose uses print what clang's code does. After aggregate promotion, read_at, through, put and whole all store general
+// registers to the frame 0 times, and whole keeps its 32-byte vectors whole. With --opt-strict no function falls back.
 static bool wf_opt_struct_copies(const WfGateCfg* cfg)
 {
     static const char* const levels[3] = { "-O1", "-O2", "-O3" };
     static const char* const functions[4] = { "read_at", "through", "put", "whole" };
-    static const uint32_t wanted[4] = { 2u, 6u, 4u, 0u };
+    static const uint32_t wanted[4] = { 0u, 0u, 0u, 0u };
     char src[PATH_MAX], obj[PATH_MAX], exe[PATH_MAX], want[PATH_MAX], out[PATH_MAX], log[PATH_MAX];
     snprintf(src, sizeof(src), "%s/tests/wavefront/opt_exec/struct_copies.c", cfg->repo);
     snprintf(obj, sizeof(obj), "%s/opt_struct_copies.o", cfg->tmp_dir);
@@ -1141,7 +1139,7 @@ static bool wf_opt_struct_copies(const WfGateCfg* cfg)
     }
     if (ok)
     {
-        printf("  [self] structures go straight to where they are needed (#6086): 35 kinds in opt_exec/struct_copies.c print what clang's code does at -O1 to -O3, parameters and results aren't copied, and vectors move whole PASS\n");
+        printf("  [self] structures promote into registers and move whole (#6086, #6315): 35 kinds in opt_exec/struct_copies.c print what clang's code does at -O1 to -O3 with 0 frame stores PASS\n");
     }
     else
     {
@@ -1255,6 +1253,60 @@ static bool wf_opt_inline_small(const WfGateCfg* cfg)
     else
     {
         fprintf(stderr, "[self] FAIL: opt_exec/inline_small.c with buster-wf-opt --opt-strict --opt-verify:\n");
+        wf_print_file_tail(log, 2048u);
+    }
+    return ok;
+}
+
+// Unified aggregate & non-escaping scalar promotion (#6315, #5759): opt_exec/promote.c matches clang at -O1..-O3
+// with --opt-strict --opt-verify, and str8_size_only / str8_skip / pun_fp_bits / char3_rot / float2_add / int3_step
+// emit 0 general-register frame stores.
+static bool wf_opt_promote_gate(const WfGateCfg* cfg)
+{
+    static const char* const levels[3] = { "-O1", "-O2", "-O3" };
+    static const char* const zero_frame_fns[6] = {
+        "str8_size_only", "str8_skip", "pun_fp_bits", "char3_rot", "float2_add", "int3_step",
+    };
+    char src[PATH_MAX], obj[PATH_MAX], exe[PATH_MAX], want[PATH_MAX], out[PATH_MAX], log[PATH_MAX];
+    snprintf(src, sizeof(src), "%s/tests/wavefront/opt_exec/promote.c", cfg->repo);
+    snprintf(obj, sizeof(obj), "%s/opt_promote.o", cfg->tmp_dir);
+    snprintf(exe, sizeof(exe), "%s/opt_promote", cfg->tmp_dir);
+    snprintf(want, sizeof(want), "%s/opt_promote.want", cfg->tmp_dir);
+    snprintf(out, sizeof(out), "%s/opt_promote.out", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/opt_promote.log", cfg->tmp_dir);
+    char* cc[] = { (char*)cfg->clang_bin, "-std=gnu17", "-O1", "-c", src, "-o", obj, NULL };
+    char* ld[] = { obj, "-o", exe, NULL };
+    bool ok = wf_run_proc(cc, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_link(cfg, ld, true, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe, cfg->tmp_dir, want) == 0;
+    for (uint32_t l = 0u; l < 3u && ok; l += 1u)
+    {
+        char* av[] = { (char*)cfg->wf_opt_cc_bin, "-std=gnu17", (char*)levels[l], "--opt-strict", "--opt-verify", "-c", src, "-o", obj, NULL };
+        (void)unlink(obj);
+        ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_link(cfg, ld, true, cfg->tmp_dir, log, 60u);
+        if (ok && (wf_opt_run_to(exe, cfg->tmp_dir, out) != 0 || !wf_files_equal(want, out)))
+        {
+            fprintf(stderr, "[self] FAIL: opt_exec/promote.c %s doesn't print what clang's code does\n", levels[l]);
+            ok = false;
+        }
+        for (uint32_t f = 0u; f < 6u && ok; f += 1u)
+        {
+            uint32_t stores = 0u;
+            uint32_t wide = 0u;
+            uint32_t bytes = 0u;
+            ok = wf_opt_frame_use(cfg, obj, zero_frame_fns[f], &stores, &wide, &bytes) && stores == 0u;
+            if (!ok)
+            {
+                fprintf(stderr, "[self] FAIL: opt_exec/promote.c %s: %s stores general registers to the frame %u times, expected 0\n",
+                        levels[l], zero_frame_fns[f], stores);
+            }
+        }
+    }
+    if (ok)
+    {
+        printf("  [self] unified aggregate and scalar promotion (#6315, #5759): opt_exec/promote.c matches clang at -O1 to -O3 with 0 frame stores on 6 ABI/punning functions PASS\n");
+    }
+    else
+    {
+        fprintf(stderr, "[self] FAIL: opt_exec/promote.c with buster-wf-opt --opt-strict --opt-verify:\n");
         wf_print_file_tail(log, 2048u);
     }
     return ok;
@@ -2938,6 +2990,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool struct_copies = wf_opt_struct_copies(cfg);
     const bool periodic = wf_opt_periodic(cfg);
     const bool arena_reuse = wf_opt_arena_reuse(cfg, cfg->wf_opt_cc_bin, "self", NULL, 0u, true);
+    const bool promote = wf_opt_promote_gate(cfg);
     const bool isa = wf_opt_isa_control(cfg);
     const bool unseen = wf_opt_unseen(cfg);
     const bool dead_locals = wf_opt_dead_locals(cfg);
@@ -2954,7 +3007,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool linkage = wf_opt_suite(cfg, "attributes", "weak and hidden names (#5572, #6423: with a label and in a body, too) from buster-wf-opt -O2 against clang's symbols") && outside;
     const bool pragmas = wf_opt_suite(cfg, "pragma", "pragma fixtures (#5303, #6124: weak and visibility, inside functions too) from buster-wf-opt -O2 against clang's symbols") && linkage;
     const bool values = wf_opt_values(cfg);
-    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && periodic && arena_reuse && isa && unseen && dead_locals && atomic && thread_pointer && abi && wide_abi && old_style && wide_local && thread_local_objects && sema && pragmas && values;
+    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && periodic && arena_reuse && promote && isa && unseen && dead_locals && atomic && thread_pointer && abi && wide_abi && old_style && wide_local && thread_local_objects && sema && pragmas && values;
 }
 
 // ---------------------------------------------------------------------------
