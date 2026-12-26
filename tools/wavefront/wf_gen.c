@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Generated C expressions and initializers, from a compiler under test against clang and gcc (#5638).
 //
-//   wf_gen run --mode init|expr --cases A..B [options]    the cases A to B; what fails is shrunk and printed with its token
+//   wf_gen run --mode init|expr|wide --cases A..B [options]    the cases A to B; what fails is shrunk and printed with its token
 //   wf_gen replay TOKEN [options]                         one program, and what each compiler makes of it
 //   wf_gen self-test [options]                            a sound compiler passes, and planted faults are found and shrunk
 //
@@ -19,6 +19,9 @@
 //   expr   an expression's value and that of each variable that it assigns, eight bytes each. The generator evaluates each node as
 //          it draws it and takes another operator where the result would be undefined, so a program is defined by construction,
 //          and clang and gcc must both give the generator's value.
+//   wide   an expression too, with 128-bit integers and `long double` among its types, more kinds of objects (_Atomic, thread-local,
+//          compound literals, members that aren't aligned), more forms (gen_expr_wide) and constant expressions, which the compiler
+//          must evaluate itself. A mode of its own, so that the numbers of the `expr` cases keep their programs.
 //
 // The judge (gen_judge) puts many cases in a unit. clang and gcc drop the lines that they refuse. The compiler under test must
 // accept the rest: a unit that it refuses is halved until the cases at fault are alone. One program prints every case's bytes,
@@ -61,13 +64,14 @@
 #define BUSTER_GEN_SPANS 512u
 #define BUSTER_GEN_NODES 256u
 #define BUSTER_GEN_VARS 128u
-#define BUSTER_GEN_SLOTS (BUSTER_GEN_VARS + 1u) // an expression's value and its variables'
+#define BUSTER_GEN_SLOTS (2u * (BUSTER_GEN_VARS + 1u)) // an expression's value and its variables', of up to 16 bytes
 #define BUSTER_GEN_OUT 65536u
 #define BUSTER_GEN_ARGS 16u
 #define BUSTER_GEN_JOBS 64u
 #define BUSTER_GEN_KNOWN 4096u
 #define BUSTER_GEN_SEEN 65536u
 #define BUSTER_GEN_REASON 200u
+#define BUSTER_GEN_PATH 128u
 #define BUSTER_GEN_SECONDS 60u
 #define BUSTER_GEN_IMAGE "-Wl,-Ttext-segment=0x5a000000" // no constant that a program can hold has these bytes, so none looks like an address; lld has no such option
 #define BUSTER_GEN_COUNT(a) ((uint32_t)(sizeof(a) / sizeof((a)[0])))
@@ -77,9 +81,10 @@ enum GenMode
 {
     GEN_INIT,
     GEN_EXPR,
+    GEN_WIDE,
 };
 
-static const char* const gen_mode_names[] = { "init", "expr" };
+static const char* const gen_mode_names[] = { "init", "expr", "wide" };
 
 typedef struct GenCfg GenCfg;
 struct GenCfg
@@ -230,8 +235,9 @@ struct GenVar
     uint8_t type;
     bool assigned;
     bool local;
+    bool plain; // its address is a pointer to its type, without a qualifier
     __int128 i;
-    double f;
+    long double f;
 };
 
 typedef struct Gen Gen;
@@ -253,6 +259,10 @@ struct Gen
     GenVar vars[BUSTER_GEN_VARS]; // expr
     uint32_t var_count;
     bool live;     // the node being drawn is evaluated: not in an arm that isn't taken
+    bool wide;     // the mode
+    bool constant; // draw a constant expression: no object, call or comma
+    bool integral; // and no floating type
+    uint32_t temporaries;
     char* globals; // declarations before and in the function
     size_t globals_length;
     char* locals;
@@ -357,7 +367,7 @@ static bool gen_parse_token(const char* token, GenMode* mode, GenTape* tape)
 {
     memset(tape, 0, sizeof(*tape));
     bool ok = strncmp(token, "init:", 5u) == 0 || strncmp(token, "expr:", 5u) == 0;
-    *mode = token[0] == 'i' ? GEN_INIT : GEN_EXPR;
+    *mode = token[0] == 'i' ? GEN_INIT : token[0] == 'w' ? GEN_WIDE : GEN_EXPR;
     for (const char* p = token + 5; ok && *p != '\0'; p += 1)
     {
         uint32_t value = 0u;
@@ -746,6 +756,39 @@ static void gen_braced(Gen* g, uint32_t node)
     BUSTER_GEN_PUT(g, " }");
 }
 
+// Clears what F wrote of the six bytes after each `long double` of NODE, the object at PATH in OBJECT: C says nothing about them in an
+// automatic object, and an optimizer leaves them as they were. With ELEMENTS, PATH has the index k of OBJECT's elements. The recursion is
+// that of the type.
+static void gen_clear_padding(Gen* g, uint32_t node, const char* object, const char* path, bool elements)
+{
+    const GenNode* const n = &g->nodes[node];
+    char inner[BUSTER_GEN_PATH];
+    if (n->kind == GEN_SCALAR && strcmp(gen_scalars[n->scalar].name, "long double") == 0)
+    {
+        if (elements)
+        {
+            BUSTER_GEN_PUT(g, "for (unsigned long k = 0; k < sizeof %s / sizeof *%s; k++) ", object, object);
+        }
+        BUSTER_GEN_PUT(g, "memset(out + ((char *)&%s - (char *)&%s) + 10, 0, 6); ", path, object);
+    }
+    else if (n->kind == GEN_ARRAY)
+    {
+        for (uint32_t i = 0u; i < n->count; i += 1u)
+        {
+            snprintf(inner, sizeof(inner), "%s[%u]", path, i);
+            gen_clear_padding(g, n->child, object, inner, elements);
+        }
+    }
+    else if (n->kind == GEN_STRUCT || n->kind == GEN_UNION)
+    {
+        for (uint32_t m = n->child; m != 0u; m = g->nodes[m].next)
+        {
+            snprintf(inner, sizeof(inner), g->nodes[m].named ? "%s.m%u" : "%s", path, m);
+            gen_clear_padding(g, m, object, inner, elements);
+        }
+    }
+}
+
 static void gen_init(Gen* g)
 {
     g->node_count = 1u;
@@ -778,7 +821,14 @@ static void gen_init(Gen* g)
     {
         BUSTER_GEN_PUT(g, "unsigned long f%u(unsigned char *out) { ", g->id);
     }
-    BUSTER_GEN_PUT(g, "memcpy(out, &%s, sizeof %s); return sizeof %s; }", name, name, name);
+    BUSTER_GEN_PUT(g, "memcpy(out, &%s, sizeof %s); ", name, name);
+    if (g->automatic)
+    {
+        char path[BUSTER_GEN_PATH];
+        snprintf(path, sizeof(path), "%s%s", name, open ? "[k]" : "");
+        gen_clear_padding(g, open ? g->nodes[object].child : object, name, path, open);
+    }
+    BUSTER_GEN_PUT(g, "return sizeof %s; }", name);
 }
 
 // ---------------------------------------------------------------------------
@@ -802,6 +852,9 @@ enum GenType
     GEN_T_COUNT,
     GEN_T_BITS = GEN_T_COUNT, // `int m : 20` and `unsigned m : 20`
     GEN_T_UBITS,
+    GEN_T_INT128, // these three in the wide mode only
+    GEN_T_UINT128,
+    GEN_T_LDOUBLE,
 };
 
 typedef struct GenTypeInfo GenTypeInfo;
@@ -826,38 +879,57 @@ static const GenTypeInfo gen_types[] = {
     [GEN_T_DOUBLE] = { "double", 64u, true },
     [GEN_T_BITS] = { "int", 20u, true },
     [GEN_T_UBITS] = { "unsigned", 20u, false },
+    [GEN_T_INT128] = { "__int128", 128u, true },
+    [GEN_T_UINT128] = { "unsigned __int128", 128u, false },
+    [GEN_T_LDOUBLE] = { "long double", 128u, true },
 };
 
-// A drawn expression: its text, and its type and value. Integers are in `i` and floating values in `f`.
+// A drawn expression: its text, and its type and value. Integers are in `i` (an unsigned __int128 as the __int128 of the same bits) and
+// floating values in `f`.
 typedef struct GenValue GenValue;
 struct GenValue
 {
     const char* text;
     uint32_t type;
     __int128 i;
-    double f;
+    long double f;
 };
 
 static bool gen_is_float(uint32_t type)
 {
-    return type == GEN_T_FLOAT || type == GEN_T_DOUBLE;
+    return type == GEN_T_FLOAT || type == GEN_T_DOUBLE || type == GEN_T_LDOUBLE;
+}
+
+// -1, 0 or 1 as the integer X of TYPE is below, equal to or above Y.
+static int gen_order_values(uint32_t type, __int128 x, __int128 y)
+{
+    const bool flip = type == GEN_T_UINT128;
+    const unsigned __int128 a = (unsigned __int128)x;
+    const unsigned __int128 b = (unsigned __int128)y;
+    return flip ? (a > b) - (a < b) : (x > y) - (x < y);
 }
 
 static __int128 gen_min(uint32_t type)
 {
-    return gen_types[type].is_signed ? -((__int128)1 << (gen_types[type].bits - 1u)) : 0;
+    return gen_types[type].is_signed ? (__int128)(~(unsigned __int128)0 << (gen_types[type].bits - 1u)) : 0;
 }
 
 static __int128 gen_max(uint32_t type)
 {
-    return ((__int128)1 << (gen_types[type].bits - (gen_types[type].is_signed ? 1u : 0u))) - 1;
+    return (__int128)(~(unsigned __int128)0 >> (128u - gen_types[type].bits + (gen_types[type].is_signed ? 1u : 0u)));
 }
 
 static __int128 gen_wrap(__int128 value, uint32_t type)
 {
-    const unsigned __int128 mask = ((unsigned __int128)1 << gen_types[type].bits) - 1u;
-    const __int128 low = (__int128)((unsigned __int128)value & mask);
-    return low > gen_max(type) ? low - ((__int128)1 << gen_types[type].bits) : low;
+    const uint32_t drop = 128u - gen_types[type].bits;
+    const unsigned __int128 up = (unsigned __int128)value << drop;
+    return gen_types[type].is_signed ? (__int128)up >> drop : (__int128)(up >> drop);
+}
+
+// VALUE as TYPE holds it.
+static long double gen_round(long double value, uint32_t type)
+{
+    return type == GEN_T_FLOAT ? (long double)(float)value : type == GEN_T_DOUBLE ? (long double)(double)value : value;
 }
 
 // Converts VALUE's type and value, not its text. False where C leaves the result undefined.
@@ -867,26 +939,37 @@ static bool gen_convert(GenValue* value, uint32_t to)
     const bool from_float = gen_is_float(value->type);
     if (gen_is_float(to))
     {
-        const bool is_ulong = value->type == GEN_T_ULONG;
-        double wide = value->f;
-        float narrow = (float)value->f;
-        if (!from_float)
+        // Straight from the integer to the type: by way of another it would be rounded twice.
+        const bool is_unsigned = value->type == GEN_T_UINT128;
+        const unsigned __int128 bits = (unsigned __int128)value->i;
+        if (from_float)
         {
-            wide = is_ulong ? (double)(uint64_t)value->i : (double)(int64_t)value->i;
-            narrow = is_ulong ? (float)(uint64_t)value->i : (float)(int64_t)value->i;
+            value->f = gen_round(value->f, to);
         }
-        value->f = to == GEN_T_FLOAT ? (double)narrow : wide;
+        else if (to == GEN_T_FLOAT)
+        {
+            value->f = (long double)(is_unsigned ? (float)bits : (float)value->i);
+        }
+        else if (to == GEN_T_DOUBLE)
+        {
+            value->f = (long double)(is_unsigned ? (double)bits : (double)value->i);
+        }
+        else
+        {
+            value->f = is_unsigned ? (long double)bits : (long double)value->i;
+        }
         ok = isfinite(value->f);
     }
     else if (to == GEN_T_BOOL)
     {
-        value->i = from_float ? value->f != 0.0 : value->i != 0;
+        value->i = from_float ? value->f != 0.0L : value->i != 0;
     }
     else if (from_float)
     {
-        const double whole = trunc(value->f);
-        ok = whole > -0x1p100 && whole < 0x1p100 && (__int128)whole >= gen_min(to) && (__int128)whole <= gen_max(to);
-        value->i = ok ? (__int128)whole : 0;
+        const long double whole = truncl(value->f);
+        const long double above = ldexpl(1.0L, (int)gen_types[to].bits - (gen_types[to].is_signed ? 1 : 0));
+        ok = whole < above && whole >= (gen_types[to].is_signed ? -above : 0.0L);
+        value->i = !ok ? 0 : gen_types[to].is_signed ? (__int128)whole : (__int128)(unsigned __int128)whole;
     }
     else
     {
@@ -906,7 +989,11 @@ static uint32_t gen_common(uint32_t a, uint32_t b)
     const uint32_t x = gen_promote(a);
     const uint32_t y = gen_promote(b);
     uint32_t result = x;
-    if (x == GEN_T_DOUBLE || y == GEN_T_DOUBLE)
+    if (x == GEN_T_LDOUBLE || y == GEN_T_LDOUBLE)
+    {
+        result = GEN_T_LDOUBLE;
+    }
+    else if (x == GEN_T_DOUBLE || y == GEN_T_DOUBLE)
     {
         result = GEN_T_DOUBLE;
     }
@@ -950,11 +1037,22 @@ enum GenOp
 static const char* const gen_op_text[] = { "+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", "<", ">", "<=", ">=", "==", "!=" };
 
 // A floating result that both a `float` and a `double` hold without a subnormal, so no rounding of a rounding matters.
-static bool gen_real(GenValue* out, uint32_t type, double value)
+static bool gen_real(GenValue* out, uint32_t type, long double value)
 {
     out->type = type;
-    out->f = type == GEN_T_FLOAT ? (double)(float)value : value;
-    return isfinite(out->f) && (value == 0.0 || fabs(out->f) > 1e-30);
+    out->f = gen_round(value, type);
+    return isfinite(out->f) && (value == 0.0L || fabsl(out->f) > 1e-30L);
+}
+
+// X OP Y, one of the four, computed in `double` for the narrower types: of two numbers of a `float` that is their exact result, or one that
+// rounds to the same `float`.
+static long double gen_arithmetic(GenOp op, uint32_t type, long double x, long double y)
+{
+    const double a = (double)x;
+    const double b = (double)y;
+    const double narrow = op == GEN_ADD ? a + b : op == GEN_SUB ? a - b : op == GEN_MUL ? a * b : a / b;
+    const long double wide = op == GEN_ADD ? x + y : op == GEN_SUB ? x - y : op == GEN_MUL ? x * y : x / y;
+    return type == GEN_T_LDOUBLE ? wide : (long double)narrow;
 }
 
 // X OP Y by C's rules. False where the result is undefined or OP doesn't take these types.
@@ -971,26 +1069,31 @@ static bool gen_apply(GenOp op, GenValue x, GenValue y, GenValue* out)
     out->f = 0.0;
     if (ok && op >= GEN_LT)
     {
-        const int order = real ? (x.f > y.f) - (x.f < y.f) : (x.i > y.i) - (x.i < y.i);
+        const int order = real ? (x.f > y.f) - (x.f < y.f) : gen_order_values(type, x.i, y.i);
         const bool holds[] = { order < 0, order > 0, order <= 0, order >= 0, order == 0, order != 0 };
         out->type = GEN_T_INT;
         out->i = holds[op - GEN_LT];
     }
     else if (ok && real)
     {
-        ok = op != GEN_DIV || y.f != 0.0;
-        const double value = !ok ? 0.0 : op == GEN_ADD ? x.f + y.f : op == GEN_SUB ? x.f - y.f : op == GEN_MUL ? x.f * y.f : x.f / y.f;
-        ok = ok && gen_real(out, type, value);
+        ok = op != GEN_DIV || y.f != 0.0L;
+        ok = ok && gen_real(out, type, gen_arithmetic(op, type, x.f, y.f));
     }
     else if (ok)
     {
+        // Where 128 bits don't hold the result, only an unsigned type has one, by the low bits.
+        const unsigned __int128 a = (unsigned __int128)x.i;
+        const unsigned __int128 b = (unsigned __int128)y.i;
+        const bool is_wide = type == GEN_T_UINT128;
         switch (op)
         {
             case GEN_ADD:
-                i = x.i + y.i;
+                ok = !__builtin_add_overflow(x.i, y.i, &i) || is_wide;
+                i = (__int128)(a + b);
                 break;
             case GEN_SUB:
-                i = x.i - y.i;
+                ok = !__builtin_sub_overflow(x.i, y.i, &i) || is_wide;
+                i = (__int128)(a - b);
                 break;
             case GEN_MUL:
                 ok = !__builtin_mul_overflow(x.i, y.i, &i);
@@ -1000,7 +1103,7 @@ static bool gen_apply(GenOp op, GenValue x, GenValue y, GenValue* out)
             case GEN_DIV:
             case GEN_REM:
                 ok = y.i != 0 && !(gen_types[type].is_signed && x.i == gen_min(type) && y.i == -1);
-                i = !ok ? 0 : op == GEN_DIV ? x.i / y.i : x.i % y.i;
+                i = !ok ? 0 : is_wide ? (__int128)(op == GEN_DIV ? a / b : a % b) : op == GEN_DIV ? x.i / y.i : x.i % y.i;
                 break;
             case GEN_AND:
                 i = x.i & y.i;
@@ -1012,12 +1115,13 @@ static bool gen_apply(GenOp op, GenValue x, GenValue y, GenValue* out)
                 i = x.i ^ y.i;
                 break;
             case GEN_SHL:
-                ok = y.i >= 0 && y.i < (__int128)gen_types[type].bits && x.i >= 0;
-                i = ok ? x.i << (uint32_t)y.i : 0;
+                ok = y.i >= 0 && y.i < (__int128)gen_types[type].bits && (x.i >= 0 || is_wide);
+                i = ok ? (__int128)(a << (uint32_t)y.i) : 0;
+                ok = ok && (i >> (uint32_t)y.i == x.i || !gen_types[type].is_signed);
                 break;
             case GEN_SHR:
                 ok = y.i >= 0 && y.i < (__int128)gen_types[type].bits;
-                i = ok ? x.i >> (uint32_t)y.i : 0;
+                i = !ok ? 0 : is_wide ? (__int128)(a >> (uint32_t)y.i) : x.i >> (uint32_t)y.i;
                 break;
             default:
                 ok = false;
@@ -1050,7 +1154,82 @@ static const char* __attribute__((format(printf, 2, 3))) gen_string(Gen* g, cons
     return text;
 }
 
-static GenValue gen_constant(Gen* g, uint32_t type)
+// The next type: in the wide mode the wide ones are among the first, which are drawn no more often but shrink best.
+static uint32_t gen_draw_type(Gen* g)
+{
+    static const uint8_t wide[] = { GEN_T_INT, GEN_T_INT128, GEN_T_UINT128, GEN_T_LONG, GEN_T_UNSIGNED, GEN_T_ULONG, GEN_T_CHAR, GEN_T_UCHAR, GEN_T_SHORT, GEN_T_USHORT, GEN_T_BOOL, GEN_T_LDOUBLE, GEN_T_FLOAT, GEN_T_DOUBLE };
+    return g->wide ? wide[gen_pick(g, g->integral ? 11u : 14u)] : gen_pick(g, GEN_T_COUNT);
+}
+
+// The integer I of 128 bits, by its halves where a `long` constant can't have it.
+static const char* gen_wide_text(Gen* g, uint32_t type, __int128 i)
+{
+    const uint64_t low = (uint64_t)i;
+    const uint64_t high = (uint64_t)((unsigned __int128)i >> 64u);
+    const char* const name = gen_types[type].name;
+    const bool is_small = i >= 0 && i <= INT64_MAX;
+    return is_small ? gen_string(g, "(%s)%lu", name, low) : gen_string(g, "(%s)((unsigned __int128)0x%lxul << 64 | 0x%lxul)", name, high, low);
+}
+
+static GenValue gen_constant_wide(Gen* g, uint32_t type)
+{
+    static const long double reals[] = { 1.0L, 0.0L, -1.0L, 0.5L, 2.25L, 100.0L, 0x1.0000000000000002p63L, 0x1.8p100L, 16777217.0L };
+    static const char* const texts[] = { "1.0", "0.0", "(-1.0)", "0.5", "2.25", "100.0", "0x1.0000000000000002p63", "0x1.8p100", "16777217.0" };
+    GenValue v = {
+        .type = type,
+    };
+    if (gen_is_float(type))
+    {
+        const uint32_t choice = gen_pick(g, BUSTER_GEN_COUNT(reals));
+        const char* const suffix = type == GEN_T_FLOAT ? "f" : type == GEN_T_LDOUBLE ? "L" : "";
+        const char* const text = texts[choice];
+        const size_t length = strlen(text) - (text[0] == '(' ? 1u : 0u);
+        v.f = gen_round(reals[choice], type);
+        v.text = gen_string(g, "%.*s%s%s", (int)length, text, suffix, text[0] == '(' ? ")" : "");
+    }
+    else
+    {
+        const uint32_t choice = gen_pick(g, 8u);
+        const __int128 low = gen_min(type);
+        const __int128 high = gen_max(type);
+        __int128 value = choice == 0u ? 1 : choice == 1u ? 0 : choice == 2u ? -1 : choice == 3u ? high : low;
+        if (choice == 5u)
+        {
+            value = 2 + (__int128)gen_pick(g, 60u);
+        }
+        else if (choice == 6u) // a power of two, one less or its negative
+        {
+            const unsigned __int128 power = (unsigned __int128)1 << gen_pick(g, gen_types[type].bits);
+            const uint32_t form = gen_pick(g, 3u);
+            value = (__int128)(form == 0u ? power : form == 1u ? power - 1u : 0u - power);
+        }
+        else if (choice == 7u)
+        {
+            for (uint32_t k = 0u; k < 4u; k += 1u)
+            {
+                value = (__int128)((unsigned __int128)value * UINT64_C(0x9e3779b97f4a7c15) + gen_pick(g, 200u) + 1u);
+            }
+        }
+        v.i = type == GEN_T_BOOL ? value != 0 : gen_wrap(value, type);
+        const bool is_wide = gen_types[type].bits > 64u;
+        const char* const suffix = type == GEN_T_LONG ? "L" : type == GEN_T_ULONG ? "ul" : type == GEN_T_UNSIGNED || type == GEN_T_UBITS ? "u" : "";
+        if (is_wide)
+        {
+            v.text = gen_wide_text(g, type, v.i);
+        }
+        else if (v.i < 0 && v.i == low && gen_types[type].bits >= 32u)
+        {
+            v.text = gen_string(g, "(-%ld%s - 1)", (long)high, suffix);
+        }
+        else
+        {
+            v.text = v.i < 0 ? gen_string(g, "(%ld%s)", (long)v.i, suffix) : gen_string(g, "%lu%s", (unsigned long)v.i, suffix);
+        }
+    }
+    return v;
+}
+
+static GenValue gen_constant_narrow(Gen* g, uint32_t type)
 {
     static const double reals[] = { 1.0, 0.0, -1.0, 0.5, 2.25, 100.0 };
     static const char* const texts[] = { "1.0", "0.0", "(-1.0)", "0.5", "2.25", "100.0" };
@@ -1088,17 +1267,23 @@ static GenValue gen_constant(Gen* g, uint32_t type)
     return v;
 }
 
+static GenValue gen_constant(Gen* g, uint32_t type)
+{
+    return g->wide ? gen_constant_wide(g, type) : gen_constant_narrow(g, type);
+}
+
 // A new variable of a drawn type, storage and value. Each is used once, so no two unsequenced accesses meet.
 static GenValue gen_variable(Gen* g, GenVar** out)
 {
     static GenVar spare;
-    uint32_t type = gen_pick(g, GEN_T_COUNT);
-    uint32_t storage = gen_pick(g, 7u);
+    uint32_t type = gen_draw_type(g);
+    uint32_t storage = gen_pick(g, g->wide ? 12u : 7u);
     if (storage == 5u)
     {
         type = type == GEN_T_INT ? GEN_T_BITS : type == GEN_T_UNSIGNED ? GEN_T_UBITS : type;
-        storage = type >= GEN_T_COUNT ? storage : 3u;
+        storage = type == GEN_T_BITS || type == GEN_T_UBITS ? storage : 3u;
     }
+    storage = storage == 7u && gen_types[type].bits > 64u ? 1u : storage; // an _Atomic object of 16 bytes needs libatomic
     GenValue v = gen_constant(g, type);
     GenVar* var = &spare;
     const uint32_t n = g->var_count;
@@ -1115,7 +1300,8 @@ static GenValue gen_variable(Gen* g, GenVar** out)
     char name[24];
     snprintf(name, sizeof(name), "v%u_%u", g->id, n);
     snprintf(var->name, sizeof(var->name), "%s", name);
-    var->local = storage == 0u || storage == 6u;
+    var->local = storage == 0u || storage == 6u || storage == 10u;
+    var->plain = storage != 5u && storage != 6u && storage != 7u && storage != 10u && storage != 11u;
 #define BUSTER_GEN_GLOBAL(...) gen_put(g, g->globals, &g->globals_length, __VA_ARGS__)
 #define BUSTER_GEN_LOCAL(...) gen_put(g, g->locals, &g->locals_length, __VA_ARGS__)
     switch (storage)
@@ -1142,8 +1328,25 @@ static GenValue gen_variable(Gen* g, GenVar** out)
             BUSTER_GEN_GLOBAL("static struct { %s a : 5; %s m : 20; } %s = { 1, %s }; ", c, c, name, v.text);
             snprintf(var->name, sizeof(var->name), "%s.m", name);
             break;
-        default:
+        case 6u:
             BUSTER_GEN_LOCAL("volatile %s %s = %s; ", c, name, v.text);
+            break;
+        case 7u:
+            BUSTER_GEN_GLOBAL("static _Atomic %s %s = %s; ", c, name, v.text);
+            break;
+        case 8u:
+            BUSTER_GEN_GLOBAL("static _Thread_local %s %s = %s; ", c, name, v.text);
+            break;
+        case 9u:
+            BUSTER_GEN_GLOBAL("static %s *%s = &(%s){ %s }; ", c, name, c, v.text);
+            snprintf(var->name, sizeof(var->name), "(*%s)", name);
+            break;
+        case 10u:
+            BUSTER_GEN_LOCAL("register %s %s = %s; ", c, name, v.text);
+            break;
+        default:
+            BUSTER_GEN_GLOBAL("static struct __attribute__((packed)) { char c; %s m; } %s = { 1, %s }; ", c, name, v.text);
+            snprintf(var->name, sizeof(var->name), "%s.m", name);
             break;
     }
 #undef BUSTER_GEN_GLOBAL
@@ -1171,9 +1374,9 @@ static GenValue gen_leaf(Gen* g)
 {
     GenVar* var = NULL;
     GenValue v;
-    if (gen_pick(g, 3u) == 1u)
+    if (gen_pick(g, 3u) == 1u || g->constant)
     {
-        const uint32_t type = gen_pick(g, GEN_T_COUNT);
+        const uint32_t type = gen_draw_type(g);
         v = gen_constant(g, type);
         v.text = gen_types[type].bits < 32u ? gen_string(g, "(%s)%s", gen_types[type].name, v.text) : v.text;
     }
@@ -1199,7 +1402,7 @@ static GenValue gen_combine(Gen* g, GenOp op, const GenValue* a, const GenValue*
             v.text = gen_string(g, "(%s %s %s)", a->text, gen_op_text[tries[i]], b->text);
         }
     }
-    v.text = v.text != NULL ? v.text : gen_string(g, "(%s, %s)", a->text, b->text);
+    v.text = v.text != NULL ? v.text : g->constant ? b->text : gen_string(g, "(%s, %s)", a->text, b->text);
     return v;
 }
 
@@ -1267,8 +1470,8 @@ static GenValue gen_unary(Gen* g, uint32_t depth)
     if (op == 0u)
     {
         v.f = -v.f;
-        v.i = -v.i;
-        ok = ok && (gen_is_float(v.type) || !gen_types[v.type].is_signed || v.i <= gen_max(v.type));
+        v.i = (__int128)(0u - (unsigned __int128)v.i);
+        ok = ok && (gen_is_float(v.type) || !gen_types[v.type].is_signed || (v.i <= gen_max(v.type) && a.i != gen_min(v.type)));
         v.i = gen_is_float(v.type) ? 0 : gen_wrap(v.i, v.type);
     }
     else if (op == 1u)
@@ -1278,7 +1481,7 @@ static GenValue gen_unary(Gen* g, uint32_t depth)
     }
     else
     {
-        v.i = gen_is_float(v.type) ? v.f == 0.0 : v.i == 0;
+        v.i = gen_is_float(v.type) ? v.f == 0.0L : v.i == 0;
         v.type = GEN_T_INT;
     }
     if (ok)
@@ -1294,10 +1497,10 @@ static GenValue gen_logical(Gen* g, uint32_t depth)
     const bool is_or = gen_pick(g, 2u) == 1u;
     const bool live = g->live;
     const GenValue a = gen_expr(g, depth);
-    const bool x = gen_is_float(a.type) ? a.f != 0.0 : a.i != 0;
+    const bool x = gen_is_float(a.type) ? a.f != 0.0L : a.i != 0;
     g->live = live && x != is_or;
     const GenValue b = gen_expr(g, depth);
-    const bool y = gen_is_float(b.type) ? b.f != 0.0 : b.i != 0;
+    const bool y = gen_is_float(b.type) ? b.f != 0.0L : b.i != 0;
     g->live = live;
     return (GenValue){
         .text = gen_string(g, "(%s %s %s)", a.text, is_or ? "||" : "&&", b.text),
@@ -1310,7 +1513,7 @@ static GenValue gen_conditional(Gen* g, uint32_t depth)
 {
     const bool live = g->live;
     const GenValue c = gen_expr(g, depth);
-    const bool taken = gen_is_float(c.type) ? c.f != 0.0 : c.i != 0;
+    const bool taken = gen_is_float(c.type) ? c.f != 0.0L : c.i != 0;
     g->live = live && taken;
     const GenValue a = gen_expr(g, depth);
     g->live = live && !taken;
@@ -1339,7 +1542,7 @@ static GenValue gen_pending(Gen* g, uint32_t depth)
 
 static GenValue gen_cast(Gen* g, uint32_t depth, bool call)
 {
-    const uint32_t type = gen_pick(g, GEN_T_COUNT);
+    const uint32_t type = gen_draw_type(g);
     const GenValue a = gen_expr(g, depth);
     GenValue v = a;
     if (gen_convert(&v, type))
@@ -1353,11 +1556,249 @@ static GenValue gen_cast(Gen* g, uint32_t depth, bool call)
     return v;
 }
 
-// An expression of at most DEPTH levels (5), which bounds the recursion.
+// A builtin function on the bits of A as an unsigned type of 32 or 64 bits, or as a signed one for ffs.
+static GenValue gen_builtin_bits(Gen* g, uint32_t depth)
+{
+    static const char* const names[] = { "bswap", "popcount", "clz", "ctz", "parity", "ffs" };
+    const uint32_t which = gen_pick(g, BUSTER_GEN_COUNT(names));
+    const bool is_long = gen_pick(g, 2u) == 1u;
+    const uint32_t type = is_long ? GEN_T_ULONG : GEN_T_UNSIGNED;
+    const GenValue a = gen_expr(g, depth);
+    GenValue v = a;
+    const bool ok = gen_convert(&v, which == 5u ? is_long ? (uint32_t)GEN_T_LONG : (uint32_t)GEN_T_INT : type) && (v.i != 0 || (which != 2u && which != 3u));
+    if (ok)
+    {
+        const uint64_t bits = is_long ? (uint64_t)v.i : (uint32_t)v.i;
+        const int results[] = { 0, __builtin_popcountl(bits), bits == 0u ? 0 : __builtin_clzl(bits) - (is_long ? 0 : 32), bits == 0u ? 0 : __builtin_ctzl(bits), __builtin_parityl(bits), __builtin_ffsl((long)bits) };
+        const char* const size = which == 0u ? is_long ? "64" : "32" : is_long ? "l" : "";
+        v.i = which != 0u ? results[which] : is_long ? (__int128)__builtin_bswap64(bits) : (__int128)__builtin_bswap32((uint32_t)bits);
+        v.type = which != 0u ? (uint32_t)GEN_T_INT : type;
+        v.text = gen_string(g, "__builtin_%s%s(%s)", names[which], size, a.text);
+    }
+    return ok ? v : a;
+}
+
+// __builtin_add_overflow and its like into a new object of an integer type.
+static GenValue gen_overflow(Gen* g, uint32_t depth)
+{
+    static const char* const names[] = { "add", "sub", "mul" };
+    const uint32_t which = gen_pick(g, 3u);
+    GenVar* var = NULL;
+    const GenValue to = gen_variable(g, &var);
+    const GenValue a = gen_expr(g, depth);
+    const GenValue b = gen_expr(g, depth);
+    GenValue v = a;
+    __int128 exact = 0;
+    // The operands' result must be one that the generator can hold.
+    bool ok = !gen_is_float(a.type) && !gen_is_float(b.type) && a.type != GEN_T_UINT128 && b.type != GEN_T_UINT128 && a.type != GEN_T_BOOL && b.type != GEN_T_BOOL;
+    ok = ok && var->plain && !gen_is_float(to.type) && to.type != GEN_T_BOOL;
+    ok = ok && !(which == 0u ? __builtin_add_overflow(a.i, b.i, &exact) : which == 1u ? __builtin_sub_overflow(a.i, b.i, &exact) : __builtin_mul_overflow(a.i, b.i, &exact));
+    if (ok)
+    {
+        GenValue stored = {
+            .type = to.type,
+            .i = gen_wrap(exact, to.type),
+        };
+        gen_store(g, var, &stored);
+        v.type = GEN_T_BOOL;
+        v.i = to.type == GEN_T_UINT128 ? exact < 0 : stored.i != exact;
+        v.text = gen_string(g, "__builtin_%s_overflow(%s, %s, &%s)", names[which], a.text, b.text, to.text);
+    }
+    else
+    {
+        v.text = gen_string(g, "(%s, %s)", b.text, a.text);
+    }
+    return v;
+}
+
+// A by way of an object: a statement expression's, a compound literal's member or element.
+static GenValue gen_through(Gen* g, uint32_t depth)
+{
+    const uint32_t form = gen_pick(g, 3u);
+    const uint32_t type = gen_draw_type(g);
+    const GenValue a = gen_expr(g, depth);
+    const char* const c = gen_types[type].name;
+    GenValue v = a;
+    const bool ok = gen_convert(&v, type);
+    if (ok && form == 0u)
+    {
+        v.text = gen_string(g, "({ %s t%u = %s; t%u; })", c, g->temporaries, a.text, g->temporaries);
+        g->temporaries += 1u;
+    }
+    else if (ok && form == 1u)
+    {
+        v.text = gen_string(g, "((struct { char c; %s m; }){ 1, %s }).m", c, a.text);
+    }
+    else if (ok)
+    {
+        v.text = gen_string(g, "((%s[3]){ [1] = %s })[1]", c, a.text);
+    }
+    return ok ? v : a;
+}
+
+// What the type of an expression that isn't evaluated says: its number by _Generic, or its size.
+static GenValue gen_type_of(Gen* g, uint32_t depth)
+{
+    const bool is_size = gen_pick(g, 2u) == 1u;
+    const bool live = g->live;
+    g->live = false;
+    const GenValue a = gen_expr(g, depth);
+    g->live = live;
+    const bool bits = a.type == GEN_T_BITS || a.type == GEN_T_UBITS; // compilers differ on a bit-field's own type
+    GenValue v = {
+        .type = is_size ? GEN_T_ULONG : GEN_T_INT,
+        .i = is_size ? (__int128)((gen_types[a.type].bits + 7u) / 8u) : (__int128)a.type,
+    };
+    if (bits)
+    {
+        v = gen_constant(g, GEN_T_INT);
+    }
+    else if (is_size)
+    {
+        v.text = gen_string(g, "sizeof(%s)", a.text);
+    }
+    else
+    {
+        v.text = gen_string(g, "_Generic(%s, int: %d, long: %d, unsigned: %d, unsigned long: %d, signed char: %d, unsigned char: %d, short: %d, unsigned short: %d, _Bool: %d, float: %d, double: %d, __int128: %d, unsigned __int128: %d, long double: %d)",
+                            a.text, GEN_T_INT, GEN_T_LONG, GEN_T_UNSIGNED, GEN_T_ULONG, GEN_T_CHAR, GEN_T_UCHAR, GEN_T_SHORT, GEN_T_USHORT, GEN_T_BOOL, GEN_T_FLOAT, GEN_T_DOUBLE, GEN_T_INT128, GEN_T_UINT128, GEN_T_LDOUBLE);
+    }
+    return v;
+}
+
+// A rotation as C programs write it, by a constant: (x << n | x >> (bits - n)).
+static GenValue gen_rotate(Gen* g)
+{
+    GenVar* var = NULL;
+    const GenValue x = gen_variable(g, &var);
+    GenValue v = x;
+    const uint32_t bits = gen_types[x.type].bits;
+    if (x.type == GEN_T_UNSIGNED || x.type == GEN_T_ULONG || x.type == GEN_T_UINT128)
+    {
+        const uint32_t n = 1u + gen_pick(g, bits - 1u);
+        const unsigned __int128 a = (unsigned __int128)x.i;
+        v.i = gen_wrap((__int128)(a << n | a >> (bits - n)), x.type);
+        v.text = gen_string(g, "(%s << %u | %s >> %u)", x.text, n, x.text, bits - n);
+    }
+    return v;
+}
+
+// A switch on an integer: which of its labels, near the value, is taken.
+static GenValue gen_switch(Gen* g, uint32_t depth)
+{
+    const uint32_t labels = 1u + gen_pick(g, 6u);
+    const uint32_t place = gen_pick(g, 8u); // of the value among the labels
+    const uint32_t step = 1u + gen_pick(g, 3u);
+    const GenValue a = gen_expr(g, depth);
+    GenValue v = a;
+    const bool ok = !gen_is_float(a.type) && gen_convert(&v, gen_promote(a.type));
+    if (ok)
+    {
+        const uint32_t type = v.type;
+        const uint32_t name = g->temporaries;
+        const __int128 value = v.i;
+        g->temporaries += 1u;
+        const char* text = gen_string(g, "({ int t%u = 90; switch (%s) {", name, a.text);
+        v.type = GEN_T_INT;
+        v.i = 90;
+        for (uint32_t k = 0u; k < labels; k += 1u)
+        {
+            // Labels that wrap around in the type are still different: they are fewer than its values.
+            const __int128 label = gen_wrap((__int128)((unsigned __int128)value + (unsigned __int128)(((__int128)k - (__int128)place) * (__int128)step)), type);
+            const char* const constant = gen_types[type].bits > 64u ? gen_wide_text(g, type, label) : gen_string(g, "(%s)0x%lxul", gen_types[type].name, (unsigned long)label);
+            text = gen_string(g, "%s case %s: t%u = %u; break;", text, constant, name, k);
+            v.i = k == place ? (__int128)k : v.i;
+        }
+        v.text = gen_string(g, "%s } t%u; })", text, name);
+    }
+    return ok ? v : a;
+}
+
+// The real or the imaginary part of a sum, difference or product of two complex numbers.
+static GenValue gen_complex(Gen* g, uint32_t depth)
+{
+    static const uint8_t types[] = { GEN_T_DOUBLE, GEN_T_FLOAT, GEN_T_LDOUBLE };
+    const uint32_t type = types[gen_pick(g, 3u)];
+    const GenOp op = (GenOp)gen_pick(g, 3u); // GEN_ADD, GEN_SUB, GEN_MUL
+    const bool imaginary = gen_pick(g, 2u) == 1u;
+    GenValue parts[4];
+    bool ok = true;
+    const char* const c = gen_types[type].name;
+    for (uint32_t k = 0u; k < 4u; k += 1u)
+    {
+        const GenValue a = k == 0u ? gen_expr(g, depth) : gen_leaf(g);
+        parts[k] = a;
+        ok = gen_convert(&parts[k], type) && ok;
+        parts[k].text = a.text;
+    }
+    GenValue v = parts[0];
+    if (ok && op != GEN_MUL)
+    {
+        ok = gen_real(&v, type, gen_arithmetic(op, type, parts[imaginary ? 1u : 0u].f, parts[imaginary ? 3u : 2u].f));
+    }
+    else if (ok)
+    {
+        // (a + bi)(c + di) is (ac - bd) + (ad + bc)i, each product rounded.
+        GenValue x = v;
+        GenValue y = v;
+        GenValue others[2];
+        ok = gen_real(&x, type, gen_arithmetic(GEN_MUL, type, parts[0].f, parts[imaginary ? 3u : 2u].f));
+        ok = gen_real(&y, type, gen_arithmetic(GEN_MUL, type, parts[1].f, parts[imaginary ? 2u : 3u].f)) && ok;
+        ok = gen_real(&others[0], type, gen_arithmetic(GEN_MUL, type, parts[0].f, parts[imaginary ? 2u : 3u].f)) && ok;
+        ok = gen_real(&others[1], type, gen_arithmetic(GEN_MUL, type, parts[1].f, parts[imaginary ? 3u : 2u].f)) && ok;
+        ok = ok && gen_real(&v, type, gen_arithmetic(imaginary ? GEN_ADD : GEN_SUB, type, x.f, y.f));
+    }
+    if (ok)
+    {
+        v.text = gen_string(g, "%s (__builtin_complex((%s)%s, (%s)%s) %s __builtin_complex((%s)%s, (%s)%s))", imaginary ? "__imag__" : "__real__", c, parts[0].text, c, parts[1].text, gen_op_text[op], c, parts[2].text, c, parts[3].text);
+        v.text = gen_string(g, "(%s)", v.text);
+    }
+    else
+    {
+        v = gen_constant(g, type);
+        v.text = gen_string(g, "(%s, %s, %s, %s, %s)", parts[0].text, parts[1].text, parts[2].text, parts[3].text, v.text);
+    }
+    return v;
+}
+
+// The forms that only the wide mode has.
+static GenValue gen_expr_wide(Gen* g, uint32_t form, uint32_t depth)
+{
+    GenValue v;
+    switch (form)
+    {
+        case 0u:
+            v = gen_builtin_bits(g, depth);
+            break;
+        case 1u:
+            v = gen_overflow(g, depth);
+            break;
+        case 2u:
+        case 3u:
+            v = gen_through(g, depth);
+            break;
+        case 4u:
+            v = gen_type_of(g, depth);
+            break;
+        case 5u:
+            v = gen_rotate(g);
+            break;
+        case 6u:
+            v = gen_switch(g, depth);
+            break;
+        default:
+            v = gen_complex(g, depth);
+            break;
+    }
+    return v;
+}
+
+// An expression of at most DEPTH levels (5), which bounds the recursion. A constant expression has the forms before the calls, `&&` and `||`,
+// `?:` and pending operands.
 static GenValue gen_expr(Gen* g, uint32_t depth)
 {
+    static const uint8_t constants[] = { 0u, 1u, 1u, 1u, 1u, 1u, 1u, 8u, 8u, 10u, 10u, 13u, 14u, 19u };
     const uint32_t begin = g->tape->at;
-    const uint32_t form = depth > 0u ? gen_pick(g, 20u) : 0u;
+    const uint32_t form = depth == 0u ? 0u : g->constant ? constants[gen_pick(g, BUSTER_GEN_COUNT(constants))] : gen_pick(g, g->wide ? 28u : 20u);
     GenValue v;
     if (form == 0u)
     {
@@ -1404,43 +1845,82 @@ static GenValue gen_expr(Gen* g, uint32_t depth)
         v = gen_expr(g, depth - 1u);
         v.text = gen_string(g, "(%s, %s)", a.text, v.text);
     }
-    else
+    else if (form == 19u)
     {
         v = gen_pending(g, depth - 1u);
+    }
+    else
+    {
+        v = gen_expr_wide(g, form - 20u, depth - 1u);
     }
     gen_span(g, begin);
     return v;
 }
 
-// Writes one value as eight bytes, a `long` or a `double`, and expects them.
-static void gen_observe(Gen* g, const char* text, uint32_t type, __int128 i, double f)
+// Writes one value as eight bytes, a `long` or a `double`, or as sixteen, an `__int128` or a `long double` and zeros, and expects them.
+static void gen_observe(Gen* g, const char* text, uint32_t type, __int128 i, long double f)
 {
-    const char* const wide = gen_is_float(type) ? "double" : "long";
-    BUSTER_GEN_PUT(g, "{ %s t = %s; memcpy(out + %u, &t, 8); } ", wide, text, g->expect_count * 8u);
-    uint64_t bits = (uint64_t)i;
-    if (gen_is_float(type))
+    const bool is_wide = gen_types[type].bits > 64u;
+    const bool is_float = gen_is_float(type);
+    const uint32_t count = is_wide ? 2u : 1u;
+    const uint32_t size = !is_wide ? 8u : is_float ? 10u : 16u;
+    const char* const wide = is_wide ? is_float ? "long double" : "__int128" : is_float ? "double" : "long";
+    uint64_t bits[2] = { 0u, 0u };
+    const double narrow = (double)f;
+    BUSTER_GEN_PUT(g, "{ %s t = %s; ", wide, text);
+    if (is_wide && is_float)
     {
-        memcpy(&bits, &f, sizeof(bits));
+        BUSTER_GEN_PUT(g, "memset(out + %u, 0, 16); ", g->expect_count * 8u);
     }
-    if (g->expect_count < BUSTER_GEN_SLOTS)
+    BUSTER_GEN_PUT(g, "memcpy(out + %u, &t, %u); } ", g->expect_count * 8u, size);
+    memcpy(bits, is_wide ? is_float ? (const void*)&f : (const void*)&i : is_float ? (const void*)&narrow : (const void*)&i, size);
+    if (g->expect_count + count <= BUSTER_GEN_SLOTS)
     {
-        g->expect[g->expect_count] = bits;
-        g->expect_count += 1u;
+        memcpy(g->expect + g->expect_count, bits, count * sizeof(bits[0]));
+        g->expect_count += count;
     }
+}
+
+// An expression that the compiler must evaluate: a static object's initializer or an enumeration constant.
+static void gen_constant_expression(Gen* g)
+{
+    const bool is_enum = gen_pick(g, 2u) == 1u;
+    g->constant = true;
+    g->integral = is_enum;
+    const uint32_t drawn = gen_draw_type(g);
+    const uint32_t type = is_enum ? (uint32_t)GEN_T_INT : drawn;
+    const GenValue e = gen_expr(g, 1u + gen_pick(g, 5u));
+    GenValue r = e;
+    const bool ok = gen_convert(&r, type);
+    const char* const c = gen_types[ok ? type : e.type].name;
+    if (!ok)
+    {
+        r = e;
+    }
+    if (is_enum)
+    {
+        BUSTER_GEN_PUT(g, "enum { r%u = (int)%s }; unsigned long f%u(unsigned char *out) { int r = r%u; ", g->id, e.text, g->id, g->id);
+    }
+    else
+    {
+        BUSTER_GEN_PUT(g, "static %s r%u = %s; unsigned long f%u(unsigned char *out) { %s r = r%u; ", c, g->id, e.text, g->id, c, g->id);
+    }
+    gen_observe(g, "r", r.type, r.i, r.f);
+    BUSTER_GEN_PUT(g, "return %u; }", g->expect_count * 8u);
 }
 
 static void gen_expression(Gen* g)
 {
-    static const uint8_t results[] = { GEN_T_LONG, GEN_T_INT, GEN_T_ULONG, GEN_T_DOUBLE, GEN_T_FLOAT, GEN_T_UNSIGNED, GEN_T_SHORT, GEN_T_BOOL, GEN_T_UCHAR };
+    static const uint8_t results[] = { GEN_T_LONG, GEN_T_INT, GEN_T_ULONG, GEN_T_DOUBLE, GEN_T_FLOAT, GEN_T_UNSIGNED, GEN_T_SHORT, GEN_T_BOOL, GEN_T_UCHAR, GEN_T_INT128, GEN_T_UINT128, GEN_T_LDOUBLE };
     const uint32_t context = gen_pick(g, 6u); // initializer, assignment, return, argument, condition, element
-    uint32_t type = results[gen_pick(g, BUSTER_GEN_COUNT(results))];
+    uint32_t type = results[gen_pick(g, g->wide ? BUSTER_GEN_COUNT(results) : BUSTER_GEN_COUNT(results) - 3u)];
     g->live = true;
     const GenValue e = gen_expr(g, 1u + gen_pick(g, 5u));
     GenValue r = e;
     if (context == 4u)
     {
         type = GEN_T_INT;
-        r.i = gen_is_float(e.type) ? e.f != 0.0 : e.i != 0;
+        r.i = gen_is_float(e.type) ? e.f != 0.0L : e.i != 0;
         r.type = GEN_T_INT;
     }
     else if (!gen_convert(&r, type))
@@ -1493,12 +1973,13 @@ static void gen_expression(Gen* g)
 // 5. Programs
 // ---------------------------------------------------------------------------
 
-static const char gen_prelude[] = "typedef __SIZE_TYPE__ size_t; void *memcpy(void *, const void *, size_t); extern int gi, ga[4]; extern char gc; extern double gd; "
+static const char gen_prelude[] = "typedef __SIZE_TYPE__ size_t; void *memcpy(void *, const void *, size_t); void *memset(void *, int, size_t); extern int gi, ga[4]; extern char gc; extern double gd; "
                                   "static int id0(int x) { return x; } static long id1(long x) { return x; } static unsigned id2(unsigned x) { return x; } "
                                   "static unsigned long id3(unsigned long x) { return x; } static signed char id4(signed char x) { return x; } "
                                   "static unsigned char id5(unsigned char x) { return x; } static short id6(short x) { return x; } "
                                   "static unsigned short id7(unsigned short x) { return x; } static _Bool id8(_Bool x) { return x; } "
-                                  "static float id9(float x) { return x; } static double id10(double x) { return x; }\n";
+                                  "static float id9(float x) { return x; } static double id10(double x) { return x; } "
+                                  "static __int128 id13(__int128 x) { return x; } static unsigned __int128 id14(unsigned __int128 x) { return x; } static long double id15(long double x) { return x; }\n";
 
 static Gen* gen_new(void)
 {
@@ -1533,6 +2014,11 @@ static bool gen_program(Gen* g, GenMode mode, GenTape* tape, uint32_t id)
     g->tape = tape;
     g->id = id;
     g->overflow = false;
+    g->wide = mode == GEN_WIDE;
+    g->constant = false;
+    g->integral = false;
+    g->temporaries = 0u;
+    g->live = true;
     g->span_count = 0u;
     g->length = 0u;
     g->globals_length = 0u;
@@ -1547,6 +2033,10 @@ static bool gen_program(Gen* g, GenMode mode, GenTape* tape, uint32_t id)
     if (mode == GEN_INIT)
     {
         gen_init(g);
+    }
+    else if (mode == GEN_WIDE && gen_pick(g, 5u) == 4u)
+    {
+        gen_constant_expression(g);
     }
     else
     {
@@ -1627,6 +2117,7 @@ static const char gen_main[] =
     "int gi = 5, ga[4]; char gc = -3; double gd = 6.5; extern char __executable_start[], end[];\n"
     "static sigjmp_buf jump; static unsigned char out[65536 + 16];\n"
     "static void caught(int s) { siglongjmp(jump, s); }\n"
+    "void __atomic_feraiseexcept(int e) { (void)e; }\n" // gcc calls libatomic's after an update of an _Atomic floating object
     "static __attribute__((noinline)) void fill(int v) { volatile unsigned char b[16384]; for (unsigned i = 0; i < sizeof b; i++) b[i] = (unsigned char)v; }\n"
     "static void print(const void *p, size_t n) { const char *c = p; while (n) { ssize_t w = write(1, c, n); if (w <= 0) _exit(3); c += w; n -= (size_t)w; } }\n"
     "static void pointers(size_t n) { for (size_t i = 0; i + 8 <= n; i++) { unsigned long v; memcpy(&v, out + i, 8);\n"
@@ -1884,12 +2375,12 @@ static void gen_compare(const GenUnit* u, uint32_t i, const GenAnswers* clang, c
     {
         agreed += c[b] == g[b] ? 1u : 0u;
     }
-    if (v->result == GEN_RIGHT && u->mode == GEN_EXPR && agreed != (uint32_t)size)
+    if (v->result == GEN_RIGHT && u->mode != GEN_INIT && agreed != (uint32_t)size)
     {
         v->result = GEN_DISAGREE;
         snprintf(v->reason, sizeof(v->reason), "clang and gcc give different values");
     }
-    else if (v->result == GEN_RIGHT && u->mode == GEN_EXPR && ((uint32_t)size != u->expect_count[i] * 8u || memcmp(c, u->expect[i], (size_t)size) != 0))
+    else if (v->result == GEN_RIGHT && u->mode != GEN_INIT && ((uint32_t)size != u->expect_count[i] * 8u || memcmp(c, u->expect[i], (size_t)size) != 0))
     {
         v->result = GEN_MODEL;
         snprintf(v->reason, sizeof(v->reason), "clang and gcc agree on another value than the generator's");
@@ -1988,7 +2479,7 @@ static bool gen_judge(const GenCfg* cfg, GenMode mode, const char* dir, bool qui
             snprintf(verdicts[i].reason, BUSTER_GEN_REASON, "too large");
         }
     }
-    const bool expected = quick && mode == GEN_EXPR;
+    const bool expected = quick && mode != GEN_INIT;
     ok = ok && gen_main_object(u) && (expected || gen_reference(u, !quick));
     if (ok)
     {
@@ -2541,6 +3032,8 @@ static const GenFault gen_faults[] = {
     { "character", GEN_INIT, "'a'", "'b'", GEN_WRONG, 20u, 30u, true, false, false },
     { "string", GEN_INIT, "\"x\" \"yz\"", NULL, GEN_REFUSED, 20u, 40u, false, false, false },
     { "or", GEN_EXPR, " | ", " & ", GEN_WRONG, 20u, 100u, false, false, false },
+    { "sound", GEN_WIDE, NULL, NULL, GEN_RIGHT, 0u, 400u, false, false, false },
+    { "wide and", GEN_WIDE, " & ", " | ", GEN_WRONG, 24u, 200u, false, false, false },
     { "trap", GEN_EXPR, " ^ ", " ^ *(volatile int *)0 ^ ", GEN_CRASH, 20u, 40u, false, false, false },
     { "batch", GEN_INIT, "'a'", "'b'", GEN_BESIDE, 0u, 30u, true, true, false },
     { "exit", GEN_EXPR, "unsigned long f0(", "void _exit(int); __attribute__((destructor)) static void ends(void) { _exit(3); } unsigned long f0(", GEN_CRASH, 0u, 4u, false, false, false },
@@ -2758,8 +3251,12 @@ static bool gen_option(GenCfg* cfg, const char* name, const char* value)
     bool ok = true;
     if (strcmp(name, "--mode") == 0)
     {
-        cfg->mode = strcmp(value, "expr") == 0 ? GEN_EXPR : GEN_INIT;
-        cfg->has_mode = strcmp(value, "expr") == 0 || strcmp(value, "init") == 0;
+        cfg->has_mode = false;
+        for (uint32_t i = 0u; i < BUSTER_GEN_COUNT(gen_mode_names); i += 1u)
+        {
+            cfg->mode = strcmp(value, gen_mode_names[i]) == 0 ? (GenMode)i : cfg->mode;
+            cfg->has_mode = cfg->has_mode || strcmp(value, gen_mode_names[i]) == 0;
+        }
         ok = cfg->has_mode;
     }
     else if (strcmp(name, "--cases") == 0)
@@ -2845,7 +3342,7 @@ int main(int argc, char** argv)
         ok = ok && length > 0 && (!run || (cfg.has_mode && cfg.has_cases));
         if (!ok)
         {
-            fprintf(stderr, "usage: wf_gen run --mode init|expr --cases A..B | replay TOKEN | self-test\n"
+            fprintf(stderr, "usage: wf_gen run --mode init|expr|wide --cases A..B | replay TOKEN | self-test\n"
                             "       [--wf-cc BIN] [--wf-arg ARG]... [--clang BIN] [--gcc BIN] [--known FILE] [--no-shrink] [--jobs N] [--dir DIR]\n");
         }
         else

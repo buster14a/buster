@@ -255,6 +255,7 @@ struct WfVlUnit
 // open_array_gnu.c, compiled by wavefront and by gcc, has compound literals with a flexible array member, which gcc
 // accepts and clang refuses. Its block-scope static objects are wavefront's own extension, which neither accepts: their
 // values are the fixture's, and no evidence of conformance.
+// overflow.c has __builtin_add_overflow and its like for each pair of integer types and each type of the result (#5638).
 // builtins.c checks the supported ordinary builtins still compile and run, including <math.h> signbit and its
 // __builtin_signbit* expansion, while unknown __builtin_* calls are refused with a diagnostic naming the builtin
 // and no object (#5565).
@@ -496,6 +497,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "bool_conversion", false },
     { "builtins", false },
     { "builtin_convert", true },
+    { "overflow", true },
     { "builtin_types", true },
     { "brace_depth", true },
     { "enum_scope", true },

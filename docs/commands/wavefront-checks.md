@@ -198,6 +198,9 @@ build/wf_gen self-test
   `--` over eleven types and two bit-field types, operands in seven storage forms, up to twelve pending operands, in six contexts.
   It compares the value and that of each variable that was assigned. The generator evaluates each node as it draws it and never
   keeps an undefined one, and clang and gcc must both give its value (`model` is the verdict when they don't).
+- **`wide`** draws an expression too, with more: `__int128` and `long double`; `_Atomic`, thread-local, `register` and unaligned
+  objects and compound literals; bit, overflow and `_Complex` builtins, statement expressions, `_Generic`, `sizeof`, rotations and `switch`; and
+  constant expressions that the compiler must evaluate. A mode of its own keeps the programs of `expr`'s numbers.
 - **Tape.** A program follows from a list of small choices, 0 being the simplest. A case's number seeds the list, and a token holds
   it. Shrinking edits the list and generates again, up to 200 candidates in a unit, so it takes seconds, and each candidate is a valid
   program. Equal shrunk programs are printed once.
@@ -214,13 +217,14 @@ build/wf_gen self-test
 - **The last lines** count the cases that each compiler completed. Without a list, a run that compares fewer than half of its cases fails.
 
 `self-test` plants a wrong constant, a wrong operator, a crash, refusals, a wrong constant only in units of several cases and a wrong
-exit status in clang, and a refusal in gcc. The run must find each and fail. **The `gen` gate** (`wf_gates --only gen`) runs it and then the cases of `known.tsv`: 2,000 initializers and 6,000
-expressions. It runs only when named. **The merge queue** names it beside
+exit status in clang, and a refusal in gcc. The run must find each and fail. **The `gen` gate** (`wf_gates --only gen`) runs it and then the cases of `known.tsv`, with `buster-wf-cc` and
+with `buster-wf-opt -O2`: 2,000 initializers, 6,000 expressions and 4,000 wide ones. It runs only when named. **The merge queue** names it beside
 `csmith` in the `t1` item, so a fix of a listed failure removes its lines from `known.tsv` in the same pull request, or its candidate
 fails. Pull requests don't run it: run it before queueing. **The nightly snapshot's run** names it on the 9700X, after the wavefront
 block's measurements are kept (`9700x.yml`), so a failure fails that run without losing them. The list was checked with gcc 13, 15 and 16. gcc before 15 zeroes the
-rest of a union, which C leaves unspecified, so a failure that only they show can be that. Not covered: `__int128`, `long double` and
-vectors in expressions, variable length arrays and flexible array members.
+rest of a union, which C leaves unspecified, so a failure that only they show can be that. Not covered: vectors,
+variable length arrays and flexible array members. The six bytes after an automatic `long double`'s value are cleared, not compared: an
+optimizer leaves them as they were.
 
 ## Generated calls (`wf_calls`, #6284)
 

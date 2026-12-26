@@ -616,6 +616,17 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
             case WF_BUILTIN_POPCOUNT:
             case WF_BUILTIN_POPCOUNTL:
             case WF_BUILTIN_POPCOUNTLL: *out = wf_b1_emit_popcount(fc, words[0], is64); break;
+            case WF_BUILTIN_PARITY:
+            case WF_BUILTIN_PARITYL:
+            case WF_BUILTIN_PARITYLL: *out = wf_b1_emit_binop(fc, WF_TOK_AMP, wf_b1_emit_popcount(fc, words[0], is64), wf_b1_make_imm_i(1, rty)); break;
+            case WF_BUILTIN_CLZL: *out = wf_b1_emit_bitscan(fc, WF_TOK_KW_BUILTIN_CLZLL, args[0]); break;
+            case WF_BUILTIN_CTZL: *out = wf_b1_emit_bitscan(fc, WF_TOK_KW_BUILTIN_CTZLL, args[0]); break;
+            case WF_BUILTIN_FFS:
+            case WF_BUILTIN_FFSL:
+            case WF_BUILTIN_FFSLL: *out = wf_b1_emit_ffs(fc, words[0], params[0] != WF_BT_INT); break;
+            case WF_BUILTIN_ADD_OVERFLOW: *out = wf_b1_emit_overflow(fc, WF_TOK_PLUS, args[0], args[1], args[2]); break;
+            case WF_BUILTIN_SUB_OVERFLOW: *out = wf_b1_emit_overflow(fc, WF_TOK_MINUS, args[0], args[1], args[2]); break;
+            case WF_BUILTIN_MUL_OVERFLOW: *out = wf_b1_emit_overflow(fc, WF_TOK_STAR, args[0], args[1], args[2]); break;
             case WF_BUILTIN_UNREACHABLE: fc->no_return_at = fc->ssa->draft_count; break;
             case WF_BUILTIN_TRAP:
             {

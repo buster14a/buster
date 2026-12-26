@@ -5523,6 +5523,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "open_array",
                                 "open_array_gnu",
                                 "open_array_types",
+                                "overflow",
                                 "paren_depth",
                                 "pointee_addr",
                                 "pp_tmpl",

@@ -112,6 +112,9 @@ where it is called, and one count of arguments.
 - **Where nothing evaluates the call,** the typer reads its arguments all the same and refuses what the emitters would: an undeclared
   name, a wrong operand, a lane that isn't constant. It doesn't look at an ordinary function's arguments there
   ([#5564](https://github.com/buster14a/buster/issues/5564)).
+- **`__builtin_add_overflow`, `__builtin_sub_overflow` and `__builtin_mul_overflow`** compute the exact result in a type that holds it, an
+  `__int128` in `-O0`, and compare it with what the third argument's type keeps. The three types may differ and have up to 64 bits: a 128-bit
+  one is refused by name ([#6475](https://github.com/buster14a/buster/issues/6475)).
 - **`memcpy`, `memmove` and `memset`** are the library's functions, called with the row's types (`buster-wf-opt` alone).
 - **`__builtin_shufflevector`** has as many lanes as it is given, which aren't counted as a call's arguments. B1 takes 64, and a
   function with more gets `-O0`'s code.
