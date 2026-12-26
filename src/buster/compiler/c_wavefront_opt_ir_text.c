@@ -964,12 +964,22 @@ static bool wf_opt_print_ir(const WfOptModule* mod, char* out_buf, size_t out_ca
                 wf_ir_out_cstr(&ob, " reloc ");
                 wf_ir_out_u64(&ob, (uint64_t)gr->byte_off);
                 wf_ir_out_str(&ob, ":", 1u);
-                wf_ir_out_sym(&ob, mod, gr->target_sym);
-                if (gr->addend >= 0)
+                if (gr->target_sym == BUSTER_WF_IR_SYM_NONE)
                 {
-                    wf_ir_out_str(&ob, "+", 1u);
+                    wf_ir_out_cstr(&ob, "blockaddr ");
+                    wf_ir_out_sym(&ob, mod, wf_ir_aux_lo((uint64_t)gr->addend));
+                    wf_ir_out_cstr(&ob, " bb");
+                    wf_ir_out_u64(&ob, wf_ir_aux_hi((uint64_t)gr->addend));
                 }
-                wf_ir_out_i64(&ob, gr->addend);
+                else
+                {
+                    wf_ir_out_sym(&ob, mod, gr->target_sym);
+                    if (gr->addend >= 0)
+                    {
+                        wf_ir_out_str(&ob, "+", 1u);
+                    }
+                    wf_ir_out_i64(&ob, gr->addend);
+                }
             }
             wf_ir_out_str(&ob, "\n", 1u);
         }
@@ -1812,6 +1822,7 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                     if (wf_ir_consume_kw(lx, "addr_taken"))
                     {
                         blk->flags |= BUSTER_WF_BB_ADDR_TAKEN;
+                        tmp.flags |= BUSTER_WF_IR_FN_HAS_ADDR_TAKEN_BB;
                     }
                     if (!wf_ir_consume_ch(lx, ']'))
                     {
@@ -2917,6 +2928,7 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                 {
                     ok = wf_opt_analyze_cfg_fastpath(pscratch, fn);
                 }
+                fn->flags |= tmp.flags & BUSTER_WF_IR_FN_HAS_ADDR_TAKEN_BB;
             }
             else
             {
@@ -3127,9 +3139,15 @@ static bool wf_opt_parse_ir(const char* src, size_t src_len, WfOptModule* mod, c
                         ok = false;
                         break;
                     }
+                    const bool label = wf_ir_consume_kw(&lx, "blockaddr");
                     const uint32_t tsym = wf_ir_parse_sym_ref(&lx, mod);
-                    if (lx.failed || !wf_ir_read_i64(&lx, &add) ||
-                        !wf_opt_mod_add_global_reloc(mod, sid, (uint32_t)boff, tsym, add))
+                    uint64_t bb = 0u;
+                    const bool parsed = label ? wf_ir_consume_ch(&lx, 'b') && wf_ir_consume_ch(&lx, 'b') &&
+                                                    wf_ir_read_u64(&lx, &bb) && bb <= UINT32_MAX
+                                              : wf_ir_read_i64(&lx, &add);
+                    if (lx.failed || !parsed || boff > UINT32_MAX ||
+                        !wf_opt_mod_add_global_reloc(mod, sid, (uint32_t)boff, label ? BUSTER_WF_IR_SYM_NONE : tsym,
+                                                     label ? (int64_t)wf_ir_aux_pack(tsym, (uint32_t)bb) : add))
                     {
                         wf_ir_lex_err(&lx, "failed to add global reloc");
                         ok = false;

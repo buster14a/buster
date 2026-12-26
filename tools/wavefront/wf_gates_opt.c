@@ -294,7 +294,6 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "init_outer", 2u, "", 0u },
     { "init_walk", 61u, "", 0u },
     { "label_diff", 11u, "", 0u },
-    { "label_table", 7u, "", 0u },
     { "paren_str", 1u, "", 0u },
     { "pragma_in_body", 1u, "", 0u },
     { "prototypes", 4u, "", 0u },

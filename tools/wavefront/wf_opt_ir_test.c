@@ -453,9 +453,13 @@ static bool test_ir_roundtrip_and_binary(void)
         "extern global @e_tls tls\n"
         "global @g_ro rodata align 16 size 4 = hex \"deadbeef\"\n"
         "global @g_fp data align 8 size 8 = hex \"0000000000000000\" reloc 0:@target_fn+0\n"
+        "global @labels data align 8 size 8 = hex \"0000000000000000\" reloc 0:blockaddr @destination bb1\n"
         "global @g_bss bss align 8 size 16\n"
         "global @g_tls bss align 4 size 4 static tls\n"
         "\n"
+        "fn @destination() -> void [auto] {\n"
+        "bb0:\n  br bb1\n"
+        "bb1 [addr_taken]:\n  ret\n}\n"
         "fn @target_fn(i64) -> i64 [static, acyclic, leaf, loop_count=0] {\n"
         "bb0:\n"
         "  %0:i64 = param 0\n"
@@ -584,6 +588,10 @@ static bool test_ir_roundtrip_and_binary(void)
                      strstr(text1, "ret %5 abi 2\n") == NULL || strstr(text1, "-> agg 24 in_memory [") == NULL || strstr(text1, "ret %0 signed\n") == NULL)
             {
                 fprintf(stderr, "FAIL [roundtrip]: a call, a parameter or a return lost how it is passed\n");
+            }
+            else if (strstr(text1, "reloc 0:blockaddr @destination bb1\n") == NULL)
+            {
+                fprintf(stderr, "  roundtrip: missing static block address\n");
             }
             else if (strstr(text1, "@e_tls tls\n") == NULL || strstr(text1, "@g_tls bss align 4 size 4 static tls\n") == NULL)
             {
@@ -1259,6 +1267,18 @@ static bool test_verifier_negative_suite(void)
         "fn @f() -> void [acyclic, leaf, loop_count=0] {\n"
         "bb0:\n  %0:ptr = blockaddr bb1\n  indirect_br %0 [bb1]\n"
         "bb1:\n  ret\n}\n", WF_VERIFY_ERR_CFG_EDGE) && ok;
+    ok = wf_test_expect_verify_err("static_block_bad_owner",
+        "global @labels data align 8 size 8 = hex \"0000000000000000\" reloc 0:blockaddr @labels bb1\n"
+        "fn @f() -> void [auto] {\nbb0:\n  br bb1\nbb1 [addr_taken]:\n  ret\n}\n", WF_VERIFY_ERR_SYMBOL) && ok;
+    ok = wf_test_expect_verify_err("static_block_missing_label",
+        "global @labels data align 8 size 8 = hex \"0000000000000000\" reloc 0:blockaddr @f bb2\n"
+        "fn @f() -> void [auto] {\nbb0:\n  br bb1\nbb1 [addr_taken]:\n  ret\n}\n", WF_VERIFY_ERR_SYMBOL) && ok;
+    ok = wf_test_expect_verify_err("static_block_not_taken",
+        "global @labels data align 8 size 8 = hex \"0000000000000000\" reloc 0:blockaddr @f bb1\n"
+        "fn @f() -> void [auto] {\nbb0:\n  br bb1\nbb1:\n  ret\n}\n", WF_VERIFY_ERR_SYMBOL) && ok;
+    ok = wf_test_expect_verify_err("static_block_overrun",
+        "global @labels data align 8 size 8 = hex \"0000000000000000\" reloc 1:blockaddr @f bb1\n"
+        "fn @f() -> void [auto] {\nbb0:\n  br bb1\nbb1 [addr_taken]:\n  ret\n}\n", WF_VERIFY_ERR_SYMBOL) && ok;
     // 17. Dynamic alloca non-i64 size operand (i32 rejected)
     ok = wf_test_expect_verify_err("dyn_alloca_i32",
         "fn @f(i32) -> ptr [auto] {\n"
@@ -1518,7 +1538,7 @@ static bool test_verifier_negative_suite(void)
 
     if (ok)
     {
-        printf("  [opt3_1_verifier_negative_suite] PASS (79/79 negative cases caught with exact error codes, 5 valid neighbours accepted)\n");
+        printf("  [opt3_1_verifier_negative_suite] PASS (83/83 negative cases caught with exact error codes, 5 valid neighbours accepted)\n");
     }
     return ok;
 }

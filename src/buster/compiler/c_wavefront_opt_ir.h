@@ -1031,7 +1031,7 @@ typedef struct WfOptGlobalReloc WfOptGlobalReloc;
 struct WfOptGlobalReloc
 {
     uint32_t byte_off;
-    uint32_t target_sym;
+    uint32_t target_sym; // SYM_NONE for &&label, with (function symbol, block) in the two halves of addend
     int64_t addend;
 };
 
@@ -1334,6 +1334,7 @@ struct WfOptSsaBuilder
     bool any_ssa_read_escaped;
     bool dedup_reads;
     bool dedup_default;
+    uint32_t first_label_reloc; // first relocation to one of this function's blocks, or UINT32_MAX
 
     // Reusable L1/L2-hot draft slab inside scratch (avoids 20 arena allocs + cold pages per function!).
     size_t slab_end_used;
