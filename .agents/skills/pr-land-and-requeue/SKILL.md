@@ -39,14 +39,15 @@ If there are conflicts, merge `origin/main` immediately, resolve conflicts, re-r
 
 ## 3. Enqueue or re-queue on the merge queue
 
-Check the PR timeline first after a queue drop (a conflict-only drop can keep an earlier auto-merge request armed). When ready to enqueue on `buster14a/buster`'s merge queue from an Antigravity cloud VM, look up the PR's GraphQL node ID and call `enqueuePullRequest` on `https://api.github.com/graphql` with `Authorization: Bearer $GH_TOKEN` (note: `pulls/PR_NUMBER/ccr/auto_merge` is Claude Code's proxy route and is not served by `api.github.com`):
+Check the PR timeline first after a queue drop (a conflict-only drop can keep an earlier auto-merge request armed). When ready to enqueue on `buster14a/buster`'s merge queue from an Antigravity cloud VM, pin the mutation to the exact **reviewed and qualified** head SHA (`EXPECTED_HEAD`) via `expectedHeadOid` and call `enqueuePullRequest` on `https://api.github.com/graphql` with `Authorization: Bearer $GH_TOKEN` (note: `pulls/PR_NUMBER/ccr/auto_merge` is Claude Code's proxy route and is not served by `api.github.com`):
 
 ```sh
+EXPECTED_HEAD="<reviewed-and-qualified-40-char-sha>"
 PR_NODE_ID=$(env -u GH_TOKEN gh pr view PR_NUMBER -R buster14a/buster --json id --jq '.id')
 
-# Enqueue a CLEAN PR directly into the merge queue:
-jq -n --arg id "$PR_NODE_ID" \
-  '{query:"mutation($id: ID!) { enqueuePullRequest(input: {pullRequestId: $id}) { mergeQueueEntry { id position state } } }", variables:{id:$id}}' \
+# Enqueue a CLEAN PR directly into the merge queue, pinned to EXPECTED_HEAD:
+jq -n --arg id "$PR_NODE_ID" --arg head "$EXPECTED_HEAD" \
+  '{query:"mutation($id: ID!, $head: GitObjectID!) { enqueuePullRequest(input: {pullRequestId: $id, expectedHeadOid: $head}) { mergeQueueEntry { id position state } } }", variables:{id:$id, head:$head}}' \
 | curl -sS -f -X POST \
     -H "Authorization: Bearer $GH_TOKEN" \
     -H "Content-Type: application/json" \
@@ -54,13 +55,25 @@ jq -n --arg id "$PR_NODE_ID" \
     --data-binary @-
 ```
 
-Check the JSON response for an `errors` array (GraphQL returns HTTP 200 even on errors). If `enqueuePullRequest` reports the PR cannot enter yet (only after review clearance and never before!), fall back to `enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: MERGE})` on the same GraphQL endpoint.
+Inspect the JSON response body for an `errors` array (GraphQL returns HTTP 200 even on errors). If the head changed (`expectedHeadOid` mismatch) or the API reports an unknown, permission, or schema error, **stop and re-evaluate** from step 1 rather than retrying or falling back.
 
-Confirm the entry is actually queued before reporting it:
+Only when `enqueuePullRequest` fails specifically for a verified legitimate not-yet-ready condition (and **only after review clearance**, never before and never on a generic failure), fall back to `enablePullRequestAutoMerge` pinned to the same `expectedHeadOid`:
+
+```sh
+jq -n --arg id "$PR_NODE_ID" --arg head "$EXPECTED_HEAD" \
+  '{query:"mutation($id: ID!, $head: GitObjectID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, expectedHeadOid: $head, mergeMethod: MERGE}) { pullRequest { headRefOid autoMergeRequest { enabledAt mergeMethod } } } }", variables:{id:$id, head:$head}}' \
+| curl -sS -f -X POST \
+    -H "Authorization: Bearer $GH_TOKEN" \
+    -H "Content-Type: application/json" \
+    https://api.github.com/graphql \
+    --data-binary @-
+```
+
+Confirm both `headRefOid` and the queue state before reporting it:
 
 ```sh
 jq -n --argjson num PR_NUMBER \
-  '{query:"query($num: Int!) { repository(owner: \"buster14a\", name: \"buster\") { pullRequest(number: $num) { number state isInMergeQueue mergeQueueEntry { position state } } } }", variables:{num:$num}}' \
+  '{query:"query($num: Int!) { repository(owner: \"buster14a\", name: \"buster\") { pullRequest(number: $num) { number state headRefOid isInMergeQueue mergeQueueEntry { position state } autoMergeRequest { enabledAt mergeMethod } } } }", variables:{num:$num}}' \
 | curl -sS -f -X POST \
     -H "Authorization: Bearer $GH_TOKEN" \
     -H "Content-Type: application/json" \
@@ -68,4 +81,4 @@ jq -n --argjson num PR_NUMBER \
     --data-binary @-
 ```
 
-Verify `isInMergeQueue: true` (or a new `gh-readonly-queue/main/pr-PR_NUMBER-*` `merge_group` run) before reporting the PR queued. Once queued, keep further commits local until the PR merges.
+Verify `headRefOid == EXPECTED_HEAD` together with `isInMergeQueue: true` (or `autoMergeRequest.enabledAt` set when the legitimate fallback was used, or a matching `gh-readonly-queue/main/pr-PR_NUMBER-*` `merge_group` run) before reporting the PR queued. Once queued, keep further commits local until the PR merges.
