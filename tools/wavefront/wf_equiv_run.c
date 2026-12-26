@@ -4120,6 +4120,7 @@ static void eq_do_call(EqRun* run, EqState* s, const EqInsn* in)
     const EqTerm rsp = s->r[EQ_RSP];
     // Where clang kept a static function of a kernel, it may have given it a convention of its own, so there is nothing to compare at the call.
     const bool own = run->pair && f != UINT32_MAX && ob->functions[f].local;
+    const bool follow = f != UINT32_MAX && (own || eq_is_inlined(run, name));
     if (name == NULL)
     {
         eq_undecided(s, "a call of something without a name");
@@ -4136,11 +4137,13 @@ static void eq_do_call(EqRun* run, EqState* s, const EqInsn* in)
     {
         eq_differ(run, "the stack isn't aligned to 16 bytes at the call of %s", name);
     }
-    else if (own && s->nest == BUSTER_EQ_NEST)
+    // A call we need to follow can be written out on the other side. Comparing
+    // it by name at the depth limit can then report a difference in equal code.
+    else if (follow && s->nest == BUSTER_EQ_NEST)
     {
-        eq_undecided(s, "a static function that is called too deep");
+        eq_undecided(s, "a function to follow is called too deep");
     }
-    else if (f != UINT32_MAX && (own || eq_is_inlined(run, name)) && s->nest < BUSTER_EQ_NEST)
+    else if (follow)
     {
         s->calls[s->nest] = (EqCall){ .function = s->function, .at = s->at + 1u, .rsp = eq_at(q, rsp)->imm };
         eq_note_act(run, s, 'f', 0u, 0u, 0u);

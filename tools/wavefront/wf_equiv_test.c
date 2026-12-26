@@ -630,6 +630,14 @@ static const EqPair eq_pairs[] = {
     { "call_memory", 'o', "int call_memory(int* p) { int a = *p; ext_v(); return a + *p; }", "int call_memory(int* p) { int a = *p; ext_v(); return a + a; }" },
     { "call_order", 'c', "int call_order(void) { return ext_g + ext_a(); }", "int call_order(void) { int a = ext_a(); return ext_g + a; }" },
     { "call_inline", '=', "static int twice(int x) { return ext_i(x) + ext_i(x); } int call_inline(int x) { return twice(x + 1); }", "int call_inline(int x) { x += 1; int a = ext_i(x); return a + ext_i(x); }" },
+    // The eighth call of a function written out on the other side cannot be followed.
+    // The next two calls are at different depths and do not show a difference.
+    { "deep_inline", 'n',
+      "static int deep0(int n) { return ext_i(n); }\n"
+      "#define EQ_DEEP(a,b) static int deep##a(int n) { return deep##b(n); }\n"
+      "EQ_DEEP(1,0) EQ_DEEP(2,1) EQ_DEEP(3,2) EQ_DEEP(4,3) EQ_DEEP(5,4) EQ_DEEP(6,5) EQ_DEEP(7,6)\n"
+      "int deep_inline(int n) { return deep7(n); }",
+      "int deep_inline(int n) { return ext_i(n); }" },
     // As many functions as the list of those to follow has room for, and one more. A difference before that still counts.
     { "many", '=', "EQ_48(EQ_STEP, many_) int many(int x) { EQ_48(EQ_CALL, many_) return x; }", "int many(int x) { EQ_48(EQ_INLINED, many_) return x; }" },
     { "too_many", 'n', "EQ_48(EQ_STEP, more_) EQ_STEP(more_x) int too_many(int x) { EQ_48(EQ_CALL, more_) EQ_CALL(more_x) return x; }", "int too_many(int x) { EQ_48(EQ_INLINED, more_) EQ_INLINED(more_x) return x; }" },

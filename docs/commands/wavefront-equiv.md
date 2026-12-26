@@ -52,7 +52,8 @@ clang -std=c17 -O2 -march=x86-64-v3 -maes -Isrc -fno-strict-aliasing -Wall -Wext
   the sign and the fraction of a NaN that an operation gives open, so these bits show none. Infinity in its place shows one if
   the whole number is compared. If only a part is, as where code stores a number in halves, its bits don't say which of the two it
   is. A difference without an example is `undecided`. So is one that may only be there because a function that our code inlined isn't followed on clang's side: when
-  48 are followed already, or when the steps run out before the next look (#6455).
+  48 are followed already, or when the steps run out before the next look (#6455). A call to follow that would go
+  beyond seven nested calls also leaves the path undecided. The two sides can meet different calls at that depth.
 - **Order of evaluation.** In `x + f()` or `a[i] = f()`, C leaves open whether `x` or `i` is read before the call. Our code
   may then read it at another time than clang's, and the proof says `with reads in another order that C leaves open`. clang's
   line table gives the place of each instruction in the text, and the operator that joins two places orders them or doesn't
