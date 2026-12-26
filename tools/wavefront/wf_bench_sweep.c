@@ -513,7 +513,7 @@ static int wfs_time(const char* directory, const WfsSettings* settings, WfsCell 
     setenv("BENCH_WAVEFRONT_FLAGS", settings->flag, 1);
     setenv("BENCH_WAVEFRONT_RAW", part, 1);
     printf("sweep: %s\n", name);
-    int status = wfs_shell("rm -rf '%s' && mkdir -p '%s' && '%s' --corpora --sweep-receipt '%s'", part, part, self, wfs_receipt(settings, cell));
+    int status = wfs_shell("rm -rf '%s' && mkdir -p '%s' && '%s' --sweep time '%s'", part, part, self, wfs_receipt(settings, cell));
     if (status == 0)
     {
         status = wfs_shell("mv '%s/%s.raw' '%s/raw/%s.raw' && rmdir '%s'", part, corpus, here, name, part);
@@ -660,7 +660,8 @@ static int wfs_print(const char* results, const WfsSettings* settings)
         double worst = 0.0;
         const char* machine = wfb_corpora_ask(wfb_text("cat '%s/machine'", results));
         printf("`%s%s`, head `%.9s` over its base `%.9s` on the %s (`wf_bench --sweep`, `%s`): after-itself medians in the order main, head, head, main, "
-               "%d fresh copies a build, %d rounds unless marked. Short runs bound the full ratio below %.4f and within %.2f percentage points of the estimate.\n\n",
+               "%d fresh copies a build, %d rounds unless marked. Short runs bound the full ratio below %.4f and within %.2f percentage points of the estimate. "
+               "Controls and spreads use the observed rounds only.\n\n",
                settings->flag[0] != '\0' ? "buster-wf-opt " : "buster-wf-cc", settings->flag, settings->head, settings->base, machine[0] != '\0' ? machine : "machine that gave no name",
                settings->identity, 2 * BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS, BUSTER_WFS_LIMIT - BUSTER_WFS_MARGIN, 100.0 * BUSTER_WFS_MAX_SHIFT);
         printf("| corpus | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | mean | slowest | main again | main copies' spread |\n"
@@ -983,6 +984,11 @@ static int wfs_main(const char* self, int count, char** arguments)
     else if (strcmp(step, "hold") == 0 && count == 2)
     {
         result = wfs_hold(arguments[1], self);
+    }
+    else if (strcmp(step, "time") == 0 && count == 2)
+    {
+        // Internal to a hold. Only this invocation passes a completion receipt to the paired runner.
+        result = wfb_corpora_main(self, false, arguments[1]);
     }
     else
     {

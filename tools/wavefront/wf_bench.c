@@ -2010,11 +2010,11 @@ static int wfb_self_test_copies(void)
         {
             struct stat self_st;
             struct stat st[3];
+            // The caller runs these copies. Its umask may withhold execute permission from everyone else.
             files_ok = stat("/proc/self/exe", &self_st) == 0;
             for (uint32_t i = 0u; files_ok && i < 3u; i += 1u)
             {
-                // The runner needs to execute the copy. A private umask can remove group and other execute bits.
-                files_ok = stat(paths[i], &st[i]) == 0 && st[i].st_size == self_st.st_size && access(paths[i], X_OK) == 0 && st[i].st_ino != self_st.st_ino &&
+                files_ok = stat(paths[i], &st[i]) == 0 && st[i].st_size == self_st.st_size && (st[i].st_mode & S_IXUSR) != 0 && st[i].st_ino != self_st.st_ino &&
                            strlen(paths[i]) == strlen(paths[0]);
                 for (uint32_t j = 0u; files_ok && j < i; j += 1u)
                 {
@@ -2844,9 +2844,9 @@ int main(int argc, char** argv)
             done = true;
             break;
         }
-        else if (strcmp(argv[i], "--corpora") == 0 && (argc == 2 || (argc == 3 && strcmp(argv[2], "check") == 0) || (argc == 4 && strcmp(argv[2], "--sweep-receipt") == 0)))
+        else if (strcmp(argv[i], "--corpora") == 0 && (argc == 2 || (argc == 3 && strcmp(argv[2], "check") == 0)))
         {
-            result = wfb_corpora_main(argv[0], argc == 3, argc == 4 ? argv[3] : NULL);
+            result = wfb_corpora_main(argv[0], argc == 3, NULL);
             done = true;
             break;
         }

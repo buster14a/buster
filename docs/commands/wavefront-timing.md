@@ -57,7 +57,9 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     and the inputs. Its own hash names the sweep's directory on the 9700X and closes each corpus's samples at each pad, which
     count only with every run of every recorded round once, in order. Use the current `wf_bench` for `report`. It checks
     the receipt's `rounds=` against the samples and recomputes both bounds for short runs. Earlier 25-round receipts
-    still count. Other tools reading `raw/` need to take the round count from each receipt. Each hold first pins itself
+    still count. For tools that include `wf_bench.c`, check `wfs_ratio`'s `read` flag and use that cell's `rounds` for
+    both the sample count (`8 * copies * rounds`) and the medians. A retry has its own count. Historical `wall.c`,
+    `split.c` and `cold.c` scripts with a fixed 25 belong with their original records. Each hold first pins itself
     to CPU 2 and checks the files there against the manifest in under 0.2 s. A mismatch stops the hold before timing.
     Its last line in `run.log` says what its time went on. Put the manifest in the record beside `raw/`.
   - **After a failure.** A hold that is cut short costs one corpus at one pad: the next one goes on from there. Three failed
@@ -73,8 +75,7 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   - The untimed warm-up run is printed as `first`. `--raw FILE` keeps every sample in run order.
   - `--perf-reps K` reads `perf stat -j` by key and rejects a running share that is not finite, is
     above 100 or under 99.5%, and any zero event runtime. `--self-test` checks the reader (7 cases),
-    `--pair`'s split by state (2 cases) and arm limit (2 cases), `--copies` (5 cases), `--check-placements` (14 cases)
-    and `--sweep`'s bounds, receipts, scheduling, retests and driver flags.
+    `--pair`'s split by state (2 cases) and arm limit (2 cases), `--copies` (4 cases) and `--check-placements` (14 cases).
   - `--check-placements BIN1 BIN2... [::: HEAD1 HEAD2...]` reads ELF64 `.symtab` from each linked executable or PIE
     (`ET_EXEC`/`ET_DYN`; rejects relocatable `.o` objects). It fails unless the hot `wf_eval_expr`,
     `wf_lower_function_body_fast`, `wf_lex_tile_core`, `wf_pp_expand_raw_to_tile` and `wf_encode_flush`, and the warm
