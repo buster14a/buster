@@ -16,7 +16,7 @@ K-RA gives a value one register for its whole life, or a stack slot. Before step
 - [What allocation cost before step 4](#what-allocation-cost-before-step-4), [the steps](#the-steps) and [what they save](#what-they-save)
 - [Timing generated code on Zen 5](#timing-generated-code-on-zen-5)
 - [Step 1: loops in one sweep](#step-1-loops-in-one-sweep), [step 4: calls have a price](#step-4-calls-have-a-price),
-  [step 2: a declaration starts afresh](#step-2-a-declaration-starts-afresh), [step 3: two leaks](#step-3-two-leaks)
+  [step 2: conditions that branch at once](#step-2-conditions-that-branch-at-once), [step 3: two leaks](#step-3-two-leaks)
 - [What each register holds](#what-each-register-holds), [what was dropped](#what-was-dropped), [the compile budget](#the-compile-budget),
   [tests](#tests), [traps](#traps), [found on the way](#found-on-the-way)
 
@@ -41,7 +41,7 @@ tables with every step below.
 | --- | --- | --- |
 | 1 | Loops are found in one sweep, without dominators. It pays for the others' compile time | Built |
 | 4 | Calls have a price instead of being a wall | Built. It is the main gain |
-| 2 | A variable declared without a value has none, also when a loop comes by again | Proposed next |
+| 2 | A condition branches at its operands instead of testing a number that it made of them. It replaces "a variable declared without a value has none" | Built |
 | 3 | Two leaks: values that end too late, and loads that are repeated | Proposed last, for what is left of the budget |
 | 5 | A register for a part of a value's life | Dropped |
 
@@ -78,7 +78,7 @@ had a complete prototype, so every version really ran. In % of the `main` before
 - **Seeded builds** differ in placement and in the number of stores ([why](#timing-generated-code-on-zen-5)). They say what a step is worth,
   whatever later changes do to those numbers.
 - **Plain builds** differ only in placement. They are what would ship.
-- **Step 2 is for interpreters.** Lua's `arithmetic` takes 5% to 6% fewer cycles with it alone. It comes behind step 4, because alone it
+- **Step 2's prototype is for interpreters.** Lua's `arithmetic` takes 5% to 6% fewer cycles with it alone. It comes behind step 4, because alone it
   makes speedtest1 slower in plain builds. On top of step 4 it doesn't.
 - **Step 4 is for programs like SQLite.** 8.6% of speedtest1's instructions load and store values alive over a call. `radbin` and `radlink`
   have few of those.
@@ -186,16 +186,50 @@ and for those with more calls or divisions than K-RA's counters hold.
   that a value can be in a register and in its slot at a border.
 - Vectors of up to 16 bytes stay in registers over calls in the same way. None of the four programs gains from it.
 
-## Step 2: a declaration starts afresh
+## Step 2: conditions that branch at once
 
-**A variable declared without a value has none there** (C17 6.2.4p6), also when a loop comes by again. Today B1 writes nothing at such a
-declaration, so in a loop the variable looks alive around the back edge, with what the last turn left. Each `case` of `luaV_execute`
-declares its own variables, and moves, loads and stores keep them alive for nothing.
+**The prototype of step 2 let a variable declared without a value start afresh when a loop comes by again.** Lua's variables looked alive
+around the interpreter's whole loop, with what the last turn left, and moves, loads and stores kept them alive for nothing.
 
-- **B1 writes an `UNDEF` to the variable** at its declaration. No instruction comes of it.
-- **Only in loops,** which B1 counts (`sink->loops`), and only for a variable without an address. In `sqlite3.c` that is at most 3,378 rows
-  more, or 1.1%.
-- **A jump past the declaration** doesn't come by it, so the variable keeps what it has, as C says.
+**The cause was elsewhere, in conditions.** Only the variables of the arithmetic instructions were affected, and they are all set like this:
+
+```c
+#define tonumberns(o,n) (ttisfloat(o) ? ((n) = fltvalue(o), 1) : (ttisinteger(o) ? ((n) = cast_num(ivalue(o)), 1) : 0))
+if (tonumberns(v1, n1) && tonumberns(v2, n2)) { /* uses n1 and n2 */ }
+```
+
+B1 joined the 1 and the 0 into a number and tested that. So one way seemed to lead from the 0 to the use of `n1`, and on that way nothing set it.
+In `luaV_execute` 29 of 67 variables looked alive before anything wrote them.
+
+**Now a join that is only tested is taken back** ([#6075](https://github.com/buster14a/buster/issues/6075), `wf_sink_decide` in
+`c_wavefront_opt_b1_sink.c`):
+
+- **B1 can't know ahead who reads a value.** So `&&`, `||` and `?:` still make their join, and B1 remembers it (`WfB1SinkJoin`). When the next
+  thing that happens to its value is a branch, the join goes. That is so for the left operand of `&&`, `||` and `?:`, and for the conditions of
+  `if`, `while`, `do` and `for`.
+- **A side that is a constant** jumps straight to where a 1 or a 0 leads. If the side is nothing else, its block goes too, and the branch that led
+  there takes its place.
+- **A side that is a comparison** branches on it where it is.
+- **The second side's block is still the last one.** B1 opens it again (`wf_opt_ssa_go_back`) and goes on there. If its value is a join too,
+  as in `a ? 1 : b ? 1 : 0`, that is taken back next. `!` in between turns everything around.
+- **A join stays if anything else has its value,** such as an assignment in `if ((x = a && b))`.
+- **Conditions without a join pay one comparison** (`wf_sink_is_join`). The first version searched the remembered joins and had 3.5 KB of rare code
+  between functions that every unit runs. That cost small units 0.3% to 0.6% with hardly more instructions, so the rare code lies elsewhere now.
+
+**What it brings:** in Lua's `lvm.c` no variable looks alive before it's written any more, and 8 of 95 places are left that test a constant
+which they have just made. In % of the `main` that it went into (`9ef886cfb`), user cycles over twelve builds:
+
+| | Lua, 5 scripts | `arithmetic` | speedtest1 | `radbin` | `radlink` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Seeded builds | **-3.3 ±0.2** | -7.8 ±0.4 | -0.4 ±0.1 | -0.7 ±0.2 | -0.3 ±0.2 |
+| Plain builds | **-3.9 ±0.3** | -9.3 ±0.4 | -0.6 ±0.3 | +0.1 ±0.2 | -1.0 ±0.3 |
+| Instructions | -3.8 | | -0.8 | -1.7 | -1.6 |
+
+That includes a second change of #6075, which uses a comparison itself where its number is tested right away, also behind `!`. Alone it gives Lua -2.0 ±0.3 and
+-2.0 ±0.4. Taking the joins back gives another -1.3 ±0.3 and -1.9 ±0.4, where the prototype of the declarations gave -0.9 ±0.3 and -1.2 ±0.3.
+
+**Why not the declaration:** C (6.2.4p6) would allow it. But clang and gcc at `-O2` keep the value from the loop's last turn, so a program that wrongly
+relies on it runs with them and would break here. It would also cost an estimated 0.4 M cycles of `sqlite3.c -O2`.
 
 **The rest of what the source says isn't needed.** A call to a `noreturn` function ends its block since
 [#6319](https://github.com/buster14a/buster/issues/6319). Blocks that `__builtin_expect` or a `cold` function mark as rare, and that weigh
@@ -274,7 +308,8 @@ all other changes are on both sides.
 | --- | ---: |
 | Step 1 | -3.6 |
 | Step 4 with what comes with it | -0.9 |
-| **Together** | **-4.5** |
+| Step 2 as conditions, with the direct comparisons | -0.4 |
+| **Together** | **-4.9** |
 
 Step 4 alone cost 5.2 M. What comes with it paid for that: K-LiveDCE's rows of variables are one word where that is enough (-4.5 M), and K-RA does less for
 the same code (-1.3 M, and more since). By the sweep over eight placements `sqlite3.c` compiles 0.4% faster, `radbin` 1.0%, and Lua and `raddbg` as fast as before.
@@ -292,8 +327,8 @@ rows of several words took 70% longer there. Otherwise what is alive into each b
 own rows, a batch's tokens have none until a unit is large, and the two tables that are cleared for every unit are as small as the unit. That took 0.9% off
 Lua's files, 2.3% off musl and 2.8% off the c-testsuite.
 
-**What the next steps would cost** is estimated from the work that was counted: step 2 +0.4 M for at most 3,378 rows more of 314,723. Step 3 +0.6 M for one more
-look at the operands of 222,000 operations, and about +1.0 M for the table, which each write of a register goes through.
+**What step 3 would cost** is estimated from the work that was counted: +0.6 M for one more look at the operands of 222,000 operations, and about +1.0 M for the
+table, which each write of a register goes through.
 
 ## Tests
 
@@ -333,6 +368,5 @@ look at the operands of 222,000 operations, and about +1.0 M for the table, whic
 
 - **Objects in memory cost more than anything above:** 3.0% to 11.5% of all instructions. Structures in registers
   ([#6315](https://github.com/buster14a/buster/issues/6315)) will also put more values over calls, so the count should be repeated after it.
-- **B1 doesn't thread a condition like `(x = v, 1) : 0` through a branch.** Lua's number macros make a 0 or a 1 and test it again. In
-  `arithmetic` the constants alone are 1.8% of the instructions, besides a move, a test and a branch each time.
+- **B1 tested the constants of a condition like `(x = v, 1) : 0`.** That became [step 2](#step-2-conditions-that-branch-at-once).
 - **Adding a constant to a value that is needed again** is a copy and an `add`. One `lea` would do: 0.15% to 0.75% of the instructions.
