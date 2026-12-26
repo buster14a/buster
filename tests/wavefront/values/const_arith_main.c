@@ -28,6 +28,7 @@ struct Empty arith_returns_empty(void);
 int arith_switch(int i);
 float arith_automatic(void);
 int arith_widths(void);
+unsigned long arith_suffix(int i, long x);
 extern int (*const arith_function)(void);
 
 static void print_values(const char* name, const void* values, unsigned count, unsigned size, unsigned used)
@@ -66,6 +67,10 @@ int main(void)
     for (int i = 0; i < 14; i += 1)
     {
         printf("switch %d %d\n", i, arith_switch(i));
+    }
+    for (int i = 0; i < 64; i += 21)
+    {
+        printf("suffix %d %016lx %016lx\n", i, arith_suffix(i, 7), arith_suffix(i, -1));
     }
     printf("widths %d %d\n", arith_widths(), arith_function == arith_widths);
     return 0;

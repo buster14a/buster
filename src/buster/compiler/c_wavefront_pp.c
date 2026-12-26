@@ -5253,6 +5253,7 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
             else
             {
                 uint32_t ty;
+                uint8_t mark = l_cnt >= 2u ? BUSTER_WF_I64_LL : 0u;
                 if (is_l || val > UINT32_MAX)
                 {
                     // C17 6.4.4.1p5: an L or LL suffix leaves the unsigned types to a value above LONG_MAX (#6212).
@@ -5261,6 +5262,7 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
                 else if (is_u || (val > (uint64_t)INT32_MAX && (is_hex || buf[0] == '0')))
                 {
                     ty = wf_ty_scalar(2u, true);
+                    mark = is_u ? 0u : BUSTER_WF_I64_BASE_UNSIGNED;
                 }
                 else
                 {
@@ -5272,7 +5274,7 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
                     const uint32_t idx = eng->i64_count++;
                     eng->i64_pool[idx] = val;
                     eng->i64_type[idx] = ty;
-                    eng->i64_is_ll[idx] = (l_cnt >= 2u) ? 1u : 0u;
+                    eng->i64_is_ll[idx] = mark;
                     eng->i64_src[idx] = 0u;
                     const uint32_t off = wf_pp_lit_src_keep_cold(eng, buf, nlen, src_off);
                     if (off != UINT32_MAX)
@@ -14929,6 +14931,12 @@ struct WfPpVal
     bool by_zero; // no value: it divides by zero, which is an error only where it is evaluated (#6226)
 };
 
+// Whether `#if` has pool entry id as a uintmax_t: 0x80000000 is an unsigned int in an expression and an intmax_t here (#6212).
+static inline bool wf_pp_if_unsigned(const WfEngine* eng, uint32_t id)
+{
+    return (eng->i64_type[id] & BUSTER_WF_TY_UNSIGNED) != 0u && eng->i64_is_ll[id] != BUSTER_WF_I64_BASE_UNSIGNED;
+}
+
 // The precedence of `#if`'s binary operators, 0 for any other token. `?:` is 2, the comma 1 and a prefix operator 13.
 #define BUSTER_WF_PP_PREC_PREFIX 13u
 static const uint8_t wf_pp_prec[WF_TOK_PERCENT + 1] = {
@@ -15206,7 +15214,7 @@ static inline __attribute__((always_inline)) int64_t wf_pp_eval_if_stacks(WfEngi
             else if (k == WF_TOK_INT64 && fin[i].data < eng->i64_count)
             {
                 v.v = (int64_t)eng->i64_pool[fin[i].data];
-                v.uns = (eng->i64_type[fin[i].data] & BUSTER_WF_TY_UNSIGNED) != 0u;
+                v.uns = wf_pp_if_unsigned(eng, fin[i].data);
             }
             else if (k == WF_TOK_SPELL)
             {
@@ -15860,7 +15868,7 @@ static bool wf_ifx_from_pp(WfEngine* eng, uint8_t k, uint8_t fl, uint32_t d, WfI
         if (ok)
         {
             o->u.val = (int64_t)eng->i64_pool[d];
-            o->uns = (eng->i64_type[d] & BUSTER_WF_TY_UNSIGNED) != 0u ? 1u : 0u;
+            o->uns = wf_pp_if_unsigned(eng, d) ? 1u : 0u;
         }
     }
 #if BUSTER_WF_CXX
