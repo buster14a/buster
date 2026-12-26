@@ -240,6 +240,8 @@ static bool wf_t1_operands(const WfOptFunc* fn, uint32_t iid, uint32_t* out, uin
             break;
         case WF_IR_OP_FMA:
         case WF_IR_OP_SELECT:
+        case WF_IR_OP_COPY_FWD:
+        case WF_IR_OP_FILL_FWD:
         case WF_IR_OP_MEMCPY:
         case WF_IR_OP_MEMMOVE:
         case WF_IR_OP_MEMSET:
@@ -866,6 +868,7 @@ static bool wf_t1_count_uses(WfT1Ctx* cx, uint32_t loop, bool* out_dirty, uint32
                 if (in->op == WF_IR_OP_CALL || in->op == WF_IR_OP_CALL_IND || in->op == WF_IR_OP_SYSCALL ||
                     in->op == WF_IR_OP_INLINE_ASM || in->op == WF_IR_OP_X86_SYS || (in->op >= WF_IR_OP_ATOMIC_LOAD && in->op <= WF_IR_OP_FENCE) ||
                     (in->op >= WF_IR_OP_MEMCPY && in->op <= WF_IR_OP_AGG_STORE) ||
+                    in->op == WF_IR_OP_COPY_FWD || in->op == WF_IR_OP_FILL_FWD ||
                     (in->flags & BUSTER_WF_IR_F_VOLATILE) != 0u)
                 {
                     dirty = true;

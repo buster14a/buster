@@ -849,6 +849,19 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                     wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "store align must be power of two");
                 }
                 break;
+            case WF_IR_OP_COPY_FWD:
+            case WF_IR_OP_FILL_FWD:
+                if (res->ok)
+                {
+                    const uint8_t t = wf_verify_val_ty(fn, inst->op1);
+                    const uint8_t n = wf_verify_val_ty(fn, inst->op2);
+                    if ((n != WF_IR_TY_I32 && n != WF_IR_TY_I64) ||
+                        (op == WF_IR_OP_FILL_FWD && (t < WF_IR_TY_I8 || t > WF_IR_TY_I64)))
+                    {
+                        wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "invalid forward block width or count");
+                    }
+                }
+                break;
             case WF_IR_OP_MEMCPY:
                 wf_verify_piece(res, aux, fi, bb, iid);
                 break;

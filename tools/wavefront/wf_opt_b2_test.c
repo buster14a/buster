@@ -24,6 +24,7 @@
 #include <buster/compiler/c_wavefront_opt_b2_soa.c>
 #include <buster/compiler/c_wavefront_opt_b2_verify.c>
 #include <buster/compiler/c_wavefront_opt_ir_text.c>
+#include <buster/compiler/c_wavefront_opt_forward.c>
 #include "wf_opt_finalize.c"
 #include "wf_opt_b2_exec.c"
 #include "wf_opt_b2_faults.c"
@@ -896,6 +897,80 @@ static bool b2_copies_nothing(void)
     }
     b2x_free(&s.code);
     wf_opt_mod_destroy(&s.mod);
+    return ok;
+}
+
+// A latch may jump straight to the exit only if the comparison is private to the guard.
+// The last test reads its false value after the loop. Each run also checks the rows
+// and predecessor lists after putting back the inliner's copy.
+static bool b2_run_forward_loops(bool quiet)
+{
+    static const char copy[] =
+        "  %7:ptr = ptradd %0, %h0\n  %8:ptr = ptradd %1, %h0\n  %9:i8 = load %8 align 1 alias 0\n  store %7, %9 align 1 alias 0\n";
+    static const char fill[] =
+        "  %7:i64 = iconst 2\n  %8:i64 = shl %h0, %7\n  %9:ptr = ptradd %0, %8\n  %10:i32 = iconst 11\n  store %9, %10 align 4 alias 0\n";
+    static const char* const bodies[] = {
+        copy,
+        fill,
+        "  %7:ptr = ptradd %0, %h0\n  %8:ptr = ptradd %1, %h0\n  %9:i8 = load.volatile %8 align 1 alias 0\n  store %7, %9 align 1 alias 0\n",
+        "  %7:ptr = ptradd %0, %h0\n  %8:i8 = iconst 0\n  store.volatile %7, %8 align 1 alias 0\n",
+        "  %7:ptr = ptradd %0, %h0\n  %8:i32 = iconst 1\n  store %7, %8 align 1 alias 0\n",
+        "  %7:ptr = ptradd %0, %h0\n  %8:i8 = load %1 align 1 alias 0\n  store %7, %8 align 1 alias 0\n",
+        "  %7:i64 = iconst 3\n  %8:i64 = shl %h0, %7\n  %9:ptr = ptradd %0, %8\n  store %9, %h0 align 1 alias 0\n",
+        copy,
+        fill,
+        copy,
+    };
+    bool ok = true;
+    for (uint32_t t = 0u; ok && t < BUSTER_B2X_COUNT(bodies); t += 1u)
+    {
+        char ir[2048];
+        const int n = snprintf(ir, sizeof(ir),
+                               "fn @stream(ptr, ptr, i64) -> i64 [auto] {\nhomes [i64]\nbb0:\n"
+                               "  %%0:ptr = param 0\n  %%1:ptr = param 1\n  %%2:i64 = param 2\n  %%3:i64 = iconst %u\n"
+                               "  home_write %%h0 = %%3\n  br bb1\nbb1:\n  %%5:i1 = icmp ult %%h0, %%2\n  cond_br %%5, bb2, bb4\n"
+                               "bb2:\n%s  br bb3\nbb3:\n  %%20:i64 = iconst %u\n  %%21:i64 = add %%h0, %%20\n  home_write %%h0 = %%21\n  br bb1\nbb4:\n%s}\n",
+                               t == 7u ? 1u : 0u, bodies[t], t == 8u ? 2u : 1u, t == 9u ? "  %22:i64 = zext %5\n  ret %22\n" : "  ret %h0\n");
+        char why[256] = "";
+        B2xSuite s;
+        memset(&s, 0, sizeof(s));
+        WfOptSoAFunc sf;
+        ok = n > 0 && (size_t)n < sizeof(ir) && wf_opt_mod_init(&s.mod, UINT64_C(8) << 20) && wf_opt_ir_arena_init(&s.scratch, UINT64_C(8) << 20) &&
+             wf_opt_parse_ir(ir, (size_t)n, &s.mod, why, sizeof(why)) && wf_opt_verify_module(&s.scratch, &s.mod).ok &&
+             wf_b2_soa_build_func(&s.mod.arena, &s.mod.funcs[0], &sf);
+        if (ok)
+        {
+            WfOptFunc* const fn = &s.mod.funcs[0];
+            const uint32_t step = fn->home_writes[1].val;
+            const WfForwardEdit* const e = wf_forward_find(&s.mod.arena, fn, &sf);
+            ok = (e != NULL) == (t < 2u || t == 9u);
+            if (e != NULL)
+            {
+                const WfOptFunc* const saved = wf_forward_exits(&s.mod.arena, fn, &sf, e);
+                const uint8_t op = t == 1u ? WF_IR_OP_FILL_FWD : WF_IR_OP_COPY_FWD;
+                ok = ok && e->prev == NULL && sf.op[e->store] == op && fn->insts[e->store].op == op && fn->home_writes[e->hw].val == 2u &&
+                     (saved != NULL) == (t < 2u) && fn->loop_count == (t == 9u ? 1u : 0u) && wf_opt_verify_module(&s.scratch, &s.mod).ok && b2x_compile(&s.code, &s.mod);
+                if (saved != NULL)
+                {
+                    *fn = *saved;
+                }
+                wf_forward_restore(fn, e);
+                ok = ok && fn->insts[e->store].op == WF_IR_OP_STORE && fn->home_writes[e->hw].val == step && fn->loop_count == 1u &&
+                     wf_opt_verify_module(&s.scratch, &s.mod).ok;
+            }
+        }
+        b2x_free(&s.code);
+        wf_opt_ir_arena_destroy(&s.scratch);
+        wf_opt_mod_destroy(&s.mod);
+        if (!ok)
+        {
+            fprintf(stderr, "SELF-TEST FAIL [forward loop %u] %s\n", t, why);
+        }
+    }
+    if (ok && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: ordered byte copy and word fill, guarded exits and refusals\n");
+    }
     return ok;
 }
 
@@ -2212,7 +2287,7 @@ int main(int argc, char** argv)
     if (arg_ok && do_self_test)
     {
         rc = (b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_run_float_conditions(quiet) && b2_run_described(quiet) && b2_run_graphs(quiet) && b2_run_loop_order(quiet) && b2_run_register_numbers(quiet) &&
-              b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) && b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_operand_symbols(quiet) && b2_run_wide_refusals(quiet)) ? 0 : 1;
+              b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) && b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_operand_symbols(quiet) && b2_run_forward_loops(quiet) && b2_run_wide_refusals(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
     {

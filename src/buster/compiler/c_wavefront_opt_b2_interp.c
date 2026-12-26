@@ -2311,7 +2311,26 @@ static void wf_b2i_block_op(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t ro
     {
         wf_b2i_fail(m, WF_B2I_ERR_OPERAND, "copy without the scratch register that its length needs");
     }
-    if (m->st.res->ok && n != 0u)
+    if (m->st.res->ok && wf_b2_forward_stream(pm->op, pm->cc_scale))
+    {
+        const WfB2iVal value = fill ? wf_b2i_reg(m, pm->src1_reg, pm->width) : wf_b2i_const(0u);
+        uint64_t raw = (uint64_t)value.v;
+        uint64_t shadow = (uint64_t)value.undef;
+        WfB2iMem from = src;
+        WfB2iMem to = dst;
+        for (uint64_t k = 0u; m->st.res->ok && k < (uint64_t)len.v; k += 1u)
+        {
+            if (fill || wf_b2i_read(m, from, (uint8_t*)&raw, (uint8_t*)&shadow, 1u))
+            {
+                wf_b2i_write(m, to, (uint8_t*)&raw, (uint8_t*)&shadow, pm->width);
+            }
+            from.addr += 1u;
+            from.spill += 1u;
+            to.addr += pm->width;
+            to.spill += pm->width;
+        }
+    }
+    else if (m->st.res->ok && n != 0u)
     {
         uint8_t* const tmp = (uint8_t*)malloc((size_t)n * 2u);
         if (tmp == NULL)

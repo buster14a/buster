@@ -2772,6 +2772,15 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_memory(const WfOptSoAFunc* sf, c
             cur_m = count != 0u ? wf_b2_soa_push_copy(cur_m, i, ni, to.base, to.disp, from, count, piece) : cur_m;
         }
     }
+    else if (op == WF_IR_OP_COPY_FWD || op == WF_IR_OP_FILL_FWD)
+    {
+        const uint32_t s = sf->op1[i];
+        const uint32_t n = sf->op2[i];
+        const bool copy = op == WF_IR_OP_COPY_FWD;
+        const uint8_t width = copy ? 1u : (uint8_t)wf_ir_type_bytes(sf->ty[s]);
+        cur_m = wf_b2_soa_push_m(cur_m, copy ? WF_MOP2_MEMCPY : WF_MOP2_MEMSET, width, (uint8_t)wf_ir_type_bytes(sf->ty[n]),
+                                  BUSTER_WF_VMOP_F_SIDE_EFFECT, i, ni, a, s, n, 0, 0u);
+    }
     else
     {
         const uint32_t s = sf->op1[i];
@@ -4192,6 +4201,8 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                                 cur_m = wf_b2_soa_push_m(cur_m, mop, w, 0u, 0u, i, vd, sf->op0[i], nval, nval, 0, 0u);
                                 break;
                             }
+                            case WF_IR_OP_COPY_FWD:
+                            case WF_IR_OP_FILL_FWD:
                             case WF_IR_OP_MEMCPY:
                             case WF_IR_OP_MEMMOVE:
                             case WF_IR_OP_MEMSET:

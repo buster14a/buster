@@ -117,7 +117,8 @@ static bool wf_b2v_is_volatile_read(const WfOptInst* ins)
 static bool wf_b2v_is_barrier(const WfOptInst* ins)
 {
     const uint8_t op = ins->op;
-    return op == WF_IR_OP_STORE || op == WF_IR_OP_MEMCPY || op == WF_IR_OP_MEMMOVE || op == WF_IR_OP_MEMSET ||
+    return op == WF_IR_OP_COPY_FWD || op == WF_IR_OP_FILL_FWD ||
+           op == WF_IR_OP_STORE || op == WF_IR_OP_MEMCPY || op == WF_IR_OP_MEMMOVE || op == WF_IR_OP_MEMSET ||
            op == WF_IR_OP_AGG_STORE || (op >= WF_IR_OP_ATOMIC_LOAD && op <= WF_IR_OP_FENCE) ||
            (op >= WF_IR_OP_CALL && op <= WF_IR_OP_VA_END) || op == WF_IR_OP_X86_SYS || op == WF_IR_OP_VEC_STORE || op == WF_IR_OP_VEC_SCATTER || wf_b2v_is_volatile_read(ins);
 }
@@ -1790,6 +1791,14 @@ static bool wf_b2v_memory_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const W
             ok = absorbs && wf_b2v_same(c, m, wf_b2v_copy(to, fn->insts[load].op0, count, either, frame, 0u, disp));
         }
     }
+    else if (ins->op == WF_IR_OP_COPY_FWD || ins->op == WF_IR_OP_FILL_FWD)
+    {
+        const bool fill = ins->op == WF_IR_OP_FILL_FWD;
+        const uint8_t width = fill ? (uint8_t)wf_ir_type_bytes(wf_b2v_val_ty(c, ins->op1)) : 1u;
+        WfOptMop want = wf_b2v_want(fill ? WF_MOP2_MEMSET : WF_MOP2_MEMCPY, width, none, ins->op0, ins->op1, ins->op2);
+        want.cc_scale = (uint8_t)wf_ir_type_bytes(wf_b2v_val_ty(c, ins->op2));
+        ok = n == 1u && wf_b2v_same(c, m, want);
+    }
     else
     {
         const bool set = ins->op == WF_IR_OP_MEMSET;
@@ -1941,7 +1950,7 @@ static bool wf_b2v_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfOptMop
         ok = wf_b2v_call_row(c, b, i, m, n);
     }
     else if (op == WF_IR_OP_AGG_LOAD || op == WF_IR_OP_AGG_STORE || op == WF_IR_OP_MEMCPY || op == WF_IR_OP_MEMMOVE ||
-             op == WF_IR_OP_MEMSET)
+             op == WF_IR_OP_MEMSET || op == WF_IR_OP_COPY_FWD || op == WF_IR_OP_FILL_FWD)
     {
         ok = wf_b2v_memory_row(c, b, i, m, n);
     }

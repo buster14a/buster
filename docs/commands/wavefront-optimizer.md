@@ -351,6 +351,8 @@ budget for the whole stream is 2.80 M.
 
 ## Optimized code (`buster-wf-opt -O1` and up, #5829)
 
+[Ordered forward loops](../wavefront-forward-loops.md) can copy bytes or repeat an integer, including on overlapping ranges.
+
 `c_wavefront_opt_codegen.c` takes one captured function through B1, B2, K-Emit and the encoder, and appends it to the
 engine's object, where the unit's other functions and data are too. A function that the path can't compile takes `-O0`'s
 code. The driver says so only when asked:

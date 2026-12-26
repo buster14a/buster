@@ -159,6 +159,7 @@ static inline bool wf_b2_ir_is_root_side_effect(uint8_t op, uint16_t flags, uint
         root = true;
     }
     else if (op == WF_IR_OP_STORE || op == WF_IR_OP_MEMCPY || op == WF_IR_OP_MEMMOVE || op == WF_IR_OP_MEMSET ||
+             op == WF_IR_OP_COPY_FWD || op == WF_IR_OP_FILL_FWD ||
              op == WF_IR_OP_AGG_STORE || (op >= WF_IR_OP_ATOMIC_LOAD && op <= WF_IR_OP_FENCE) ||
              (op >= WF_IR_OP_CALL && op <= WF_IR_OP_VA_END) || op == WF_IR_OP_X86_SYS ||
              (op >= WF_IR_OP_SDIV && op <= WF_IR_OP_UREM))
@@ -180,6 +181,7 @@ static inline bool wf_b2_ir_is_mem_barrier(uint8_t op, uint16_t flags)
 {
     bool bar = false;
     if (op == WF_IR_OP_STORE || op == WF_IR_OP_MEMCPY || op == WF_IR_OP_MEMMOVE || op == WF_IR_OP_MEMSET ||
+        op == WF_IR_OP_COPY_FWD || op == WF_IR_OP_FILL_FWD ||
         op == WF_IR_OP_AGG_STORE || (op >= WF_IR_OP_ATOMIC_LOAD && op <= WF_IR_OP_FENCE) ||
         (op >= WF_IR_OP_CALL && op <= WF_IR_OP_VA_END) || op == WF_IR_OP_X86_SYS)
     {

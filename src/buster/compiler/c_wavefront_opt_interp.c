@@ -4734,6 +4734,31 @@ static void wf_interp_call(WfInterpState* stp, uint32_t esym, const WfInterpVal*
                 }
                 break;
             }
+            case WF_IR_OP_COPY_FWD:
+            case WF_IR_OP_FILL_FWD:
+            {
+                const bool copy = op == WF_IR_OP_COPY_FWD;
+                const uint64_t n = vals[inst->op2].v.u64;
+                const uint32_t width = copy ? 1u : wf_ir_type_bytes(vals[inst->op1].ty);
+                if (wf_interp_require_defined(&st, &vals[inst->op2], "forward count") && n != 0u &&
+                    wf_interp_require_defined(&st, &vals[inst->op0], "forward destination") &&
+                    (!copy || wf_interp_require_defined(&st, &vals[inst->op1], "forward source")))
+                {
+                    uint64_t value = vals[inst->op1].v.u64;
+                    uint64_t shadow = wf_interp_sh64(&vals[inst->op1]);
+                    uint8_t* const raw = (uint8_t*)&value;
+                    uint8_t* const sh = (uint8_t*)&shadow;
+                    for (uint64_t k = 0u; k < n; k += 1u)
+                    {
+                        if ((copy && !wf_interp_mem_read_sh(&st, vals[inst->op1].v.u64 + k, raw, sh, width)) ||
+                            !wf_interp_mem_write_sh(&st, vals[inst->op0].v.u64 + k * width, raw, sh, width))
+                        {
+                            break;
+                        }
+                    }
+                }
+                break;
+            }
             case WF_IR_OP_MEMCPY:
             case WF_IR_OP_MEMMOVE:
             {

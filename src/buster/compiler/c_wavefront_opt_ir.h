@@ -256,9 +256,11 @@ enum WfOptIrOpTrait
     BUSTER_WF_IR_OP(VEC_GATHER, "vec.gather", 3u, WF_IR_RT_VEC, BUSTER_WF_IR_OT3(WF_IR_OT_PTR, WF_IR_OT_VEC, WF_IR_OT_MASK), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_READS_MEMORY) \
     BUSTER_WF_IR_OP(VEC_MASK, "vec.mask", 1u, WF_IR_RT_VOID, BUSTER_WF_IR_OT1(WF_IR_OT_MASK), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_B2_ROOT | WF_IR_TR_PLAIN_TEXT) \
     BUSTER_WF_IR_OP(VEC_SCATTER, "vec.scatter", 3u, WF_IR_RT_VOID, BUSTER_WF_IR_OT3(WF_IR_OT_PTR, WF_IR_OT_VEC, WF_IR_OT_VEC), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT) \
-    BUSTER_WF_IR_OP(X86_NUL, "x86.nul", 0u, WF_IR_RT_I64, BUSTER_WF_IR_OT0, WF_IR_TR_VOLATILE | WF_IR_TR_PURE | WF_IR_TR_B2_VROOT)
+    BUSTER_WF_IR_OP(X86_NUL, "x86.nul", 0u, WF_IR_RT_I64, BUSTER_WF_IR_OT0, WF_IR_TR_VOLATILE | WF_IR_TR_PURE | WF_IR_TR_B2_VROOT) \
+    BUSTER_WF_IR_OP(COPY_FWD, "copy.fwd", 3u, WF_IR_RT_VOID, BUSTER_WF_IR_OT3(WF_IR_OT_PTR, WF_IR_OT_PTR, WF_IR_OT_INT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT | WF_IR_TR_PLAIN_TEXT) \
+    BUSTER_WF_IR_OP(FILL_FWD, "fill.fwd", 3u, WF_IR_RT_VOID, BUSTER_WF_IR_OT3(WF_IR_OT_PTR, WF_IR_OT_INT, WF_IR_OT_INT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT | WF_IR_TR_PLAIN_TEXT)
 
-// Opcodes are generated from BUSTER_WF_IR_OP_LIST; the explicit values stay 0..94 (#5679).
+// Opcodes are generated from BUSTER_WF_IR_OP_LIST; the explicit values stay 0..96 (#5679).
 enum WfOptIrOp
 {
 #define BUSTER_WF_IR_OP(name, text, nops, rt, ot, traits) WF_IR_OP_##name,
@@ -267,8 +269,9 @@ enum WfOptIrOp
     WF_IR_OP_COUNT,
 };
 _Static_assert(WF_IR_OP_INVALID == 0 && WF_IR_OP_SSA_READ == 81 && WF_IR_OP_X86_SYS == 84 && WF_IR_OP_VEC_BIN == 86 &&
-                   WF_IR_OP_VEC_TER == 88 && WF_IR_OP_VEC_SCATTER == 93 && WF_IR_OP_X86_NUL == 94 && WF_IR_OP_COUNT == 95,
-               "the binary IR's opcode numbering is append-only; keep the 95 row values (#5679)");
+                   WF_IR_OP_VEC_TER == 88 && WF_IR_OP_VEC_SCATTER == 93 && WF_IR_OP_X86_NUL == 94 &&
+                   WF_IR_OP_COPY_FWD == 95 && WF_IR_OP_FILL_FWD == 96 && WF_IR_OP_COUNT == 97,
+               "the binary IR's opcode numbering is append-only; keep the 97 row values (#5679)");
 
 // The x86-64 instructions that a program asks for by a builtin or a statement, which no C operator is: the low aux word of
 // x86.un and x86.bin, on integers of 32 or 64 bits, and of x86.sys, whose second byte is vpcmpub's immediate. An instruction outside baseline x86-64 is there only when

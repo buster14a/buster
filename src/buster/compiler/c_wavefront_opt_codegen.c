@@ -26,6 +26,7 @@
 #include <buster/compiler/c_wavefront_opt_verify.c>
 #include <buster/compiler/c_wavefront_opt_b2_verify.c>
 #include <buster/compiler/c_wavefront_opt_period.c>
+#include <buster/compiler/c_wavefront_opt_forward.c>
 
 #define BUSTER_WF_OPT_CG_OPS (UINT32_C(1) << 20)
 
@@ -809,6 +810,7 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
     WfOptB2FuncOut b2;
     WfOptEmitOut emit;
     WfOptSoAFunc soa;
+    WfForwardEdit* edits = NULL;
     memset(&b2, 0, sizeof(b2));
     memset(&emit, 0, sizeof(emit));
     if (cg->why == NULL && !eng->failed)
@@ -817,8 +819,24 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
         cg->b2.unshared_slots = wf_inl_returns_twice(&cg->mc, ir);
         cg->b2.syms = cg->mod.syms;
         wf_opt_codegen_advise_b2_huge(cg, (size_t)ir->inst_count * 640u);
-        if (!wf_b2_soa_build_func(&cg->mod.arena, ir, &soa) ||
-            !wf_b2_soa_run_func(&cg->b2, &soa, built, WF_B2_K_ALL, verify, &b2))
+        const bool columns = wf_b2_soa_build_func(&cg->mod.arena, ir, &soa);
+        if (columns && saved == NULL)
+        {
+            edits = wf_forward_find(&cg->mod.arena, &cg->mod.funcs[built], &soa);
+            if (edits != NULL)
+            {
+                saved = wf_forward_exits(&cg->mod.arena, &cg->mod.funcs[built], &soa, edits);
+            }
+            if (edits != NULL && verify)
+            {
+                wf_opt_codegen_verify_ir(cg, eng, fn, built);
+            }
+        }
+        if (cg->why != NULL || eng->failed)
+        {
+            // Keep the IR verification diagnostic. The inliner still needs the original rows restored below.
+        }
+        else if (!columns || !wf_b2_soa_run_func(&cg->b2, &soa, built, WF_B2_K_ALL, verify, &b2))
         {
             cg->why = "B2 ran out of memory";
             cg->lacks_memory = true;
@@ -833,10 +851,14 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
             wf_opt_codegen_verify_b2(cg, eng, fn, built, &b2);
         }
     }
-    // The inliner's copies of B1 live across code generation. Only this call sees the added blocks.
+    // The inliner's copies of B1 live across code generation. Only this call sees the added blocks or streams.
     if (saved != NULL)
     {
         cg->mod.funcs[built] = *saved;
+    }
+    if (edits != NULL)
+    {
+        wf_forward_restore(&cg->mod.funcs[built], edits);
     }
     cg->mod.arena.used = mark;
     if (cg->why == NULL && !eng->failed)

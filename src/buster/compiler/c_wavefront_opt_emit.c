@@ -1282,30 +1282,39 @@ static void wf_ke_fill(WfEmit* e, WfOptPhysMop m)
     }
 }
 
+static BUSTER_B2_OUTLINE void wf_ke_forward(WfEmit* e, WfOptPhysMop m);
+
 // MEMCPY, MEMMOVE and MEMSET as calls. K-RA treats them as such, so every register a call may change is free.
 static void wf_ke_memory_call(WfEmit* e, WfOptPhysMop m)
 {
-    WfEmitCopies c;
-    wf_ke_copies_init(&c);
-    const bool frame = (m.flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u;
-    const bool outgoing = m.cc_scale == BUSTER_WF_B2_OUTGOING;
-    c.from[BUSTER_WF_B2_GPR_RDI] = frame ? BUSTER_WF_EMIT_NONE : m.src0_reg;
-    c.from[BUSTER_WF_B2_GPR_RSI] = m.src1_reg;
-    c.from[BUSTER_WF_B2_GPR_RDX] = m.idx_reg;
-    wf_ke_copies(e, &c);
-    if (frame)
+    if (wf_b2_forward_stream(m.op, m.cc_scale))
     {
-        wf_ke_lea(e, BUSTER_WF_B2_GPR_RDI, BUSTER_WF_EMIT_RBP, m.disp - e->bias);
+        wf_ke_forward(e, m);
     }
-    else if (outgoing)
+    else
     {
-        wf_ke_lea(e, BUSTER_WF_B2_GPR_RDI, BUSTER_WF_EMIT_RSP, m.disp);
+        WfEmitCopies c;
+        wf_ke_copies_init(&c);
+        const bool frame = (m.flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u;
+        const bool outgoing = m.cc_scale == BUSTER_WF_B2_OUTGOING;
+        c.from[BUSTER_WF_B2_GPR_RDI] = frame ? BUSTER_WF_EMIT_NONE : m.src0_reg;
+        c.from[BUSTER_WF_B2_GPR_RSI] = m.src1_reg;
+        c.from[BUSTER_WF_B2_GPR_RDX] = m.idx_reg;
+        wf_ke_copies(e, &c);
+        if (frame)
+        {
+            wf_ke_lea(e, BUSTER_WF_B2_GPR_RDI, BUSTER_WF_EMIT_RBP, m.disp - e->bias);
+        }
+        else if (outgoing)
+        {
+            wf_ke_lea(e, BUSTER_WF_B2_GPR_RDI, BUSTER_WF_EMIT_RSP, m.disp);
+        }
+        if ((m.flags & BUSTER_WF_PMOP_F_HAS_IMM) != 0u)
+        {
+            wf_ke_const(e, BUSTER_WF_B2_GPR_RDX, (uint32_t)m.imm32, 4u);
+        }
+        wf_ke_call(e, BUSTER_WF_EMIT_SYM_HELPER + (uint32_t)(m.op - WF_MOP2_MEMCPY));
     }
-    if ((m.flags & BUSTER_WF_PMOP_F_HAS_IMM) != 0u)
-    {
-        wf_ke_const(e, BUSTER_WF_B2_GPR_RDX, (uint32_t)m.imm32, 4u);
-    }
-    wf_ke_call(e, BUSTER_WF_EMIT_SYM_HELPER + (uint32_t)(m.op - WF_MOP2_MEMCPY));
 }
 
 // OPCODE [BASE], REG after PREFIX, or none when that is 0, WIDTH bytes wide; the opcode's bytes in order from the low one.
@@ -1382,6 +1391,117 @@ static void wf_ke_bzhi(WfEmit* e, uint8_t width, uint8_t dst, uint8_t src, uint8
     const uint64_t modrm = 0xC0u | ((uint32_t)(dst & 7u) << 3) | (uint32_t)(src & 7u);
     e->raw_regs |= (UINT32_C(1) << dst) | (UINT32_C(1) << src) | (UINT32_C(1) << count);
     wf_ke_raw(e, 0xC4u | (first << 8) | (second << 16) | (UINT64_C(0xF5) << 24) | (modrm << 32), 5u);
+}
+
+// Ordered forward streams use the memory helper's call clobbers. On SysV the direction flag
+// is clear. Even on overlapping ranges MOVSB reads each byte before writing it.
+static BUSTER_B2_OUTLINE void wf_ke_forward(WfEmit* e, WfOptPhysMop m)
+{
+    const uint8_t rcx = BUSTER_WF_B2_GPR_RCX;
+    const uint8_t rax = BUSTER_WF_B2_GPR_RAX;
+    const uint8_t rdi = BUSTER_WF_B2_GPR_RDI;
+    const uint8_t rsi = BUSTER_WF_B2_GPR_RSI;
+    const uint8_t none = BUSTER_WF_EMIT_NONE;
+    const bool copy = m.op == WF_MOP2_MEMCPY;
+    WfEmitCopies c;
+    wf_ke_copies_init(&c);
+    c.from[rdi] = m.src0_reg;
+    c.from[copy ? rsi : rax] = m.src1_reg;
+    c.from[rcx] = m.idx_reg;
+    wf_ke_copies(e, &c);
+    e->raw_regs |= (UINT32_C(1) << rdi) | (UINT32_C(1) << rax) | (UINT32_C(1) << rcx) | (copy ? UINT32_C(1) << rsi : 0u);
+    if (m.cc_scale == 4u)
+    {
+        wf_ke_raw(e, 0xC989u, 2u); // mov ecx, ecx: the upper half of a 32-bit argument need not be zero
+    }
+
+    const uint64_t features = BUSTER_WF_ISA_AVX512F | BUSTER_WF_ISA_AVX512BW | BUSTER_WF_ISA_BMI2;
+    const uint32_t rep = copy ? 0xA4F3u : m.width == 1u ? 0xAAF3u : m.width == 2u ? 0xAB66F3u : m.width == 4u ? 0xABF3u : 0xAB48F3u;
+    if ((e->fn->isa & features) != features || (e->isa & BUSTER_WF_B2_ISA_BMI2) == 0u)
+    {
+        wf_ke_raw(e, rep, rep > 0xFFFFu ? 3u : 2u);
+    }
+    else
+    {
+        const uint8_t data = BUSTER_WF_B2_XMM_HIGH_BASE;
+        const uint8_t mask = BUSTER_WF_B2_KMASK_BASE + 1u;
+        const uint32_t shift = (uint32_t)__builtin_ctz(m.width);
+        const uint32_t done = copy ? wf_ke_new_label(e) : 0u;
+        const uint32_t line = wf_ke_new_label(e);
+        const uint32_t tail = wf_ke_new_label(e);
+        const int32_t lanes = 64 >> shift;
+        if (copy)
+        {
+            // Each group reads before it writes and completes before the next group. Only a
+            // forward distance of less than one group can have an intra-group dependence.
+            const uint32_t vector = wf_ke_new_label(e);
+            wf_ke_move(e, rax, rdi, 8u);
+            wf_ke_rr(e, WF_MOP2_SUB_RR, 8u, rax, rax, rsi);
+            wf_ke_cmp_imm(e, 8u, rax, 64);
+            wf_ke_jcc(e, BUSTER_WF_EMIT_CC_AE, vector);
+            wf_ke_raw(e, rep, 2u);
+            wf_ke_jmp(e, done);
+            wf_ke_place(e, vector);
+        }
+        else
+        {
+            wf_ke_vector(e, WF_VI_REPEAT_GB + shift, 64u, data, rax, none);
+        }
+
+        // Bias the count once. SUB's carry and zero bits say whether another
+        // complete group precedes the masked tail, including an exact final group.
+        const int32_t group = copy ? lanes : lanes * 2;
+        wf_ke_ri(e, WF_MOP2_SUB_RI, 8u, rcx, group);
+        wf_ke_jcc(e, BUSTER_WF_EMIT_CC_A ^ 1u, tail);
+        wf_ke_place(e, line);
+        if (copy)
+        {
+            wf_ke_load(e, 64u, data, rsi, 0);
+            wf_ke_ri(e, WF_MOP2_ADD_RI, 8u, rsi, 64);
+        }
+        wf_ke_store(e, 64u, data, rdi, 0);
+        if (!copy)
+        {
+            wf_ke_store(e, 64u, data, rdi, 64);
+        }
+        wf_ke_ri(e, WF_MOP2_ADD_RI, 8u, rdi, copy ? 64 : 128);
+        wf_ke_ri(e, WF_MOP2_SUB_RI, 8u, rcx, group);
+        wf_ke_jcc(e, BUSTER_WF_EMIT_CC_A, line);
+        wf_ke_place(e, tail);
+        wf_ke_ri(e, WF_MOP2_ADD_RI, 8u, rcx, group);
+        if (!copy)
+        {
+            const uint32_t last = wf_ke_new_label(e);
+            wf_ke_cmp_imm(e, 8u, rcx, lanes);
+            wf_ke_jcc(e, BUSTER_WF_EMIT_CC_A ^ 1u, last);
+            wf_ke_store(e, 64u, data, rdi, 0);
+            wf_ke_ri(e, WF_MOP2_ADD_RI, 8u, rdi, 64);
+            wf_ke_ri(e, WF_MOP2_SUB_RI, 8u, rcx, lanes);
+            wf_ke_place(e, last);
+        }
+
+        // Only the low RCX lanes may touch memory. This also covers an exact last group.
+        wf_ke_const(e, rax, UINT64_MAX, 8u);
+        wf_ke_bzhi(e, 8u, rax, rax, rcx);
+        wf_ke_vector(e, WF_VI_K_FROM_G, 8u, mask, rax, none);
+        if (copy)
+        {
+            WfOptPhysMop load = wf_ke_mop(wf_vi_op(WF_VI_LOAD_B), 64u, data, rsi, none);
+            load.flags = BUSTER_WF_PMOP_F_HAS_MEM;
+            load.cc_scale = wf_vi_cs(WF_VI_LOAD_B) | 1u | BUSTER_WF_VI_CS_ZERO;
+            wf_ke_push(e, load);
+        }
+        const uint32_t vi = WF_VI_STORE_B + shift;
+        WfOptPhysMop store = wf_ke_mop(wf_vi_op(vi), 64u, none, rdi, none);
+        store.flags = BUSTER_WF_PMOP_F_HAS_MEM;
+        store.cc_scale = wf_vi_cs(vi) | 1u;
+        store.idx_reg = data;
+        wf_ke_push(e, store);
+        if (copy)
+        {
+            wf_ke_place(e, done);
+        }
+    }
 }
 
 static void wf_ke_thread_pointer(WfEmit* e, uint8_t dst);
@@ -3484,7 +3604,7 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
         const uint32_t size = m->op == WF_MOP2_STK_ARG ? (m->width > 8u ? m->width : 8u) : copies ? (uint32_t)m->imm32 : 0u;
         // A conversion from long double to __int128 passes its operand on the stack.
         const uint32_t end = size != 0u ? wf_b2_frame_add((uint32_t)m->disp, size, 1u) : m->op == WF_MOP2_WIDE ? 16u : 0u;
-        const bool several = m->op == WF_MOP2_WIDE || m->op == WF_MOP2_VA_ARG || m->op == WF_MOP2_COPY || m->op == WF_MOP2_FILL;
+        const bool several = m->op == WF_MOP2_WIDE || m->op == WF_MOP2_VA_ARG || m->op == WF_MOP2_COPY || m->op == WF_MOP2_FILL || wf_b2_forward_stream(m->op, m->cc_scale);
         expansions += wf_ke_special[m->op & 127u] + (several ? 2u : 0u);
         outgoing = end > outgoing ? end : outgoing;
         va_starts = va_starts || m->op == WF_MOP2_VA_START;

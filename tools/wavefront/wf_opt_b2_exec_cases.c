@@ -669,6 +669,35 @@ static void b2x_gen_memory(B2xGen* g)
                 "  %3:agg = agg.load %1 size $a align 1 alias 0\n  %4:i64 = iconst 40\n  %5:ptr = ptradd %1, %4\n  agg.store %5, %3 size $a piece 16 align 1 alias 0\n  ret\n",
                 BUSTER_B2X_ARGS(whole[l]));
     }
+    // A copy observes earlier stores in the same stream. Even one byte of overlap
+    // distinguishes it from memmove. Test both sides of the 64-byte dependence check.
+    static const char* const sizes[] = { "0", "1", "63", "64", "65", "127", "128", "129" };
+    static const char* const shifts[] = { "0", "1", "2", "3" };
+    static const char* const distances[] = { "1", "63", "64", "65" };
+    for (uint32_t v = 0u; v < 2u; v += 1u)
+    {
+        g->isa = v != 0u ? ", x86-64-v4" : NULL;
+        const char* const name = v != 0u ? "wide" : "base";
+        for (uint32_t i = 0u; i < BUSTER_B2X_COUNT(distances); i += 1u)
+        {
+            b2x_def(g, B2X_ANY, "copy_forward_$a_$b", "", "void",
+                    "  %0:ptr = symaddr @buf\n  %1:i64 = iconst $b\n  %2:ptr = ptradd %0, %1\n  %3:i32 = iconst 129\n"
+                    "  copy.fwd %2, %0, %3\n  copy.fwd %0, %2, %3\n  ret\n",
+                    BUSTER_B2X_ARGS(name, distances[i]));
+        }
+        for (uint32_t i = 0u; i < BUSTER_B2X_COUNT(sizes); i += 1u)
+        {
+            b2x_def(g, B2X_INDEX, "copy_forward_distinct_$a_$b", "ptr", "void",
+                    "  %1:ptr = symaddr @mid\n  %2:i64 = iconst $b\n  copy.fwd %1, %0, %2\n  ret\n", BUSTER_B2X_ARGS(name, sizes[i]));
+            for (uint32_t t = 0u; t < 4u; t += 1u)
+            {
+                b2x_def(g, B2X_ANY, "fill_forward_$a_$b_$c", "$c", "$c",
+                        "  %1:ptr = symaddr @mid\n  %2:i32 = iconst $b\n  %3:i32 = iconst $d\n  %4:i32 = lshr %2, %3\n"
+                        "  fill.fwd %1, %0, %4\n  ret %0\n", BUSTER_B2X_ARGS(name, sizes[i], b2x_ints[t], shifts[t]));
+            }
+        }
+        g->isa = NULL;
+    }
     b2x_def(g, B2X_INDEX, "memmove_var", "ptr, i64", "void",
             "  %2:i64 = iconst 8\n  %3:i64 = add %1, %2\n  %4:ptr = ptradd %0, %2\n  memmove %4, %0, %3\n  %5:i32 = trunc %3\n  memmove %0, %4, %5\n  ret\n", BUSTER_B2X_ARGS(""));
     static const char* const subs[7] = { "xchg", "add", "sub", "and", "or", "xor", "nand" };

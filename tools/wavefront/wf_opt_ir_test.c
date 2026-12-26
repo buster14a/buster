@@ -5669,6 +5669,7 @@ static bool wf_trait_get_alu_spec(uint8_t op, WfTraitAluSpec* s)
             s->meta = wf_ir_meta_pack(8u, 0u);
             s->mem_ptr0 = true;
             break;
+        case WF_IR_OP_COPY_FWD:
         case WF_IR_OP_MEMCPY:
         case WF_IR_OP_MEMMOVE:
             s->nops = 3u;
@@ -5680,6 +5681,7 @@ static bool wf_trait_get_alu_spec(uint8_t op, WfTraitAluSpec* s)
             s->mem_ptr0 = true;
             s->mem_ptr1 = true;
             break;
+        case WF_IR_OP_FILL_FWD:
         case WF_IR_OP_MEMSET:
             s->nops = 3u;
             s->res_ty = WF_IR_TY_VOID;
@@ -6011,13 +6013,13 @@ static void wf_trait_observe_alu(WfTraitEnv* env, uint8_t op, const WfTraitAluSp
             base_i[1] = 0u;
             base_i[2] = 1u;
         }
-        else if (op == WF_IR_OP_MEMCPY || op == WF_IR_OP_MEMMOVE)
+        else if (op == WF_IR_OP_MEMCPY || op == WF_IR_OP_MEMMOVE || op == WF_IR_OP_COPY_FWD)
         {
             base_i[0] = 0u;
             base_i[1] = 0u;
             base_i[2] = 0u;
         }
-        else if (op == WF_IR_OP_MEMSET)
+        else if (op == WF_IR_OP_MEMSET || op == WF_IR_OP_FILL_FWD)
         {
             base_i[0] = 0u;
             base_i[1] = 4u;
@@ -6128,6 +6130,7 @@ static void wf_trait_observe_alu(WfTraitEnv* env, uint8_t op, const WfTraitAluSp
         const bool dst1_diff = memcmp(oa.rw1, ob.rw1, 64u) != 0;
         const uint32_t wr_len = op == WF_IR_OP_STORE || op == WF_IR_OP_ATOMIC_STORE               ? 8u
                                 : op == WF_IR_OP_MEMSET                                           ? 4u
+                                : op == WF_IR_OP_FILL_FWD                                         ? 16u
                                 : op == WF_IR_OP_AGG_STORE || op == WF_IR_OP_VEC_STORE || s->is_x86_sys ? 16u
                                                                                                         : 0u;
         const bool wr_out_diff = wr_len != 0u && memcmp(oa.rw0, ob.rw0, wr_len) != 0;
@@ -7038,8 +7041,10 @@ static void wf_trait_observe_op(WfTraitEnv* env, enum WfOptIrOp op, WfTraitObs* 
         case WF_IR_OP_PTRADD:
         case WF_IR_OP_LOAD:
         case WF_IR_OP_STORE:
+        case WF_IR_OP_COPY_FWD:
         case WF_IR_OP_MEMCPY:
         case WF_IR_OP_MEMMOVE:
+        case WF_IR_OP_FILL_FWD:
         case WF_IR_OP_MEMSET:
         case WF_IR_OP_AGG_LOAD:
         case WF_IR_OP_AGG_STORE:

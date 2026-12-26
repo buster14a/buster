@@ -899,6 +899,8 @@ static uint8_t wf_t3_classify_inst(const WfOptFunc* fn, WfT3Work* work, WfT3Scan
             k = wf_t3_classify_icmp(fn, work, i, out);
             break;
         case WF_IR_OP_STORE:
+        case WF_IR_OP_COPY_FWD:
+        case WF_IR_OP_FILL_FWD:
         case WF_IR_OP_MEMCPY:
         case WF_IR_OP_MEMMOVE:
         case WF_IR_OP_MEMSET:
@@ -1072,6 +1074,8 @@ static uint8_t wf_t3_effects(const WfOptFunc* fn, const WfT3Work* work, uint32_t
             switch (in->op)
             {
                 case WF_IR_OP_STORE:
+                case WF_IR_OP_COPY_FWD:
+                case WF_IR_OP_FILL_FWD:
                 case WF_IR_OP_MEMCPY:
                 case WF_IR_OP_MEMMOVE:
                 case WF_IR_OP_MEMSET:

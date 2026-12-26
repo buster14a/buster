@@ -370,6 +370,13 @@ enum WfOptMopOp
 #define BUSTER_WF_B2_ARG_SIGNED UINT8_C(0x20)
 #define BUSTER_WF_B2_ARG_AT 1
 #define BUSTER_WF_B2_ARG_HALF 2
+// For MEMCPY and MEMSET only, cc_scale 4 or 8 denotes forward iteration. It is the width of the count in idx.
+// WIDTH is the size of one element, one byte for copy. Ordinary automatic copies can also have nonzero WIDTH.
+static inline bool wf_b2_forward_stream(uint8_t op, uint8_t cc_scale)
+{
+    return (op == WF_MOP2_MEMCPY || op == WF_MOP2_MEMSET) && (cc_scale == 4u || cc_scale == 8u);
+}
+
 #define BUSTER_WF_B2_OUTGOING UINT8_C(1)      // cc_scale of COPY and MEMCPY: to [rsp + disp]
 #define BUSTER_WF_B2_CALL_KERNEL UINT8_C(0x20) // cc_scale of CALL_REL: its ARG_MOVs go to the kernel's registers, and it clobbers what a call does
 #define BUSTER_WF_B2_RESULT_X87 UINT8_C(0x40)  // cc_scale of a call and RET: long double
