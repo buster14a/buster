@@ -69,7 +69,7 @@ jq -n --arg id "$PR_NODE_ID" --arg head "$EXPECTED_HEAD" \
     --data-binary @-
 ```
 
-Confirm both `headRefOid` and the queue state before reporting it:
+Confirm both `headRefOid` and the queue or auto-merge state before reporting status:
 
 ```sh
 jq -n --argjson num PR_NUMBER \
@@ -81,4 +81,8 @@ jq -n --argjson num PR_NUMBER \
     --data-binary @-
 ```
 
-Verify `headRefOid == EXPECTED_HEAD` together with `isInMergeQueue: true` (or `autoMergeRequest.enabledAt` set when the legitimate fallback was used, or a matching `gh-readonly-queue/main/pr-PR_NUMBER-*` `merge_group` run) before reporting the PR queued. Once queued, keep further commits local until the PR merges.
+Verify `headRefOid == EXPECTED_HEAD` before reporting status:
+- Report the PR as **queued** only when `isInMergeQueue: true` (or a matching `gh-readonly-queue/main/pr-PR_NUMBER-*` `merge_group` run) confirms admission.
+- When the legitimate `enablePullRequestAutoMerge` fallback was used and `autoMergeRequest.enabledAt` is set while `isInMergeQueue` is `false`, report it as **auto-merge armed / waiting** (not queued) until `isInMergeQueue: true` or matching `merge_group` evidence confirms admission.
+
+Once queued or armed, keep further commits local until the PR merges.
