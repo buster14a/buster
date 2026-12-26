@@ -206,6 +206,19 @@ static bool foreign_icf_test(const char* directory, Arena* arena, bool cross_che
         foreign_test_expect(&tally, ok, "assemble ICF fixture", files[i]);
         ready &= ok;
     }
+    // shared.s imports two versions of one name, which a library has to define.
+    ForeignTestPath versions;
+    ForeignTestPath versions_source;
+    ForeignTestPath versions_script;
+    char version_option[sizeof(ForeignTestPath) + 32];
+    snprintf(versions, sizeof(versions), "%s/libicf-versions.so", directory);
+    bool versioned = test_fixture_path(versions_source, sizeof(versions_source), "tests/foreign/icf", "versions.s") &&
+                     test_fixture_path(versions_script, sizeof(versions_script), "tests/foreign/icf", "versions.map");
+    snprintf(version_option, sizeof(version_option), "-Wl,--version-script=%s", versioned ? versions_script : "");
+    char* build_versions[] = { (char*)BUSTER_TEST_CC, (char*)"-shared", (char*)"-nostdlib", version_option, versions_source, (char*)"-o", versions, 0 };
+    versioned = versioned && test_run(build_versions, output, errors) == 0;
+    foreign_test_expect(&tally, versioned, "build the library of two versions", errors);
+    ready &= versioned;
     for (uint32_t mode = 0; ready && mode < 4; mode += 1)
     {
         const bool shared = mode == 2 || mode == 3;
@@ -239,6 +252,7 @@ static bool foreign_icf_test(const char* directory, Arena* arena, bool cross_che
                     args[n++] = (char*)"-Bsymbolic";
                 }
                 args[n++] = objects[2];
+                args[n++] = versions;
             }
             else
             {

@@ -1284,7 +1284,6 @@ typedef enum ForeignCorpusReason
     FOREIGN_CORPUS_REASON_IFUNC_POINTER,
     FOREIGN_CORPUS_REASON_LOCAL_BINDING,
     FOREIGN_CORPUS_REASON_TEMP_LABEL,
-    FOREIGN_CORPUS_REASON_DATA_START_BINDING,
     FOREIGN_CORPUS_REASON_COMDAT_COPY,
     FOREIGN_CORPUS_REASON_RELAXED_SLOT,
     FOREIGN_CORPUS_REASON_KEPT_LOCAL,
@@ -1310,7 +1309,6 @@ static const char* const foreign_corpus_reasons[FOREIGN_CORPUS_REASONS] = {
     [FOREIGN_CORPUS_REASON_UNREFERENCED_BOUNDS] = "the __start_ and __stop_ names of every section named as a C identifier are defined, local, though nothing refers to them",
     [FOREIGN_CORPUS_REASON_LOCAL_BINDING] = "mold localizes non-exported executable symbols in its regular symbol table",
     [FOREIGN_CORPUS_REASON_TEMP_LABEL] = "mold retains temporary local labels omitted by link-foreign",
-    [FOREIGN_CORPUS_REASON_DATA_START_BINDING] = "data_start is written global at the .data section's start, where GNU ld and lld keep Scrt1.o's weak definition bound weak",
     [FOREIGN_CORPUS_REASON_IFUNC_POINTER] = "a pointer to an IFUNC outside the GOT gets an IRELATIVE relocation, the IFUNC's address, where link-foreign and lld relocate it relative to the IFUNC's stub",
     [FOREIGN_CORPUS_REASON_COMDAT_COPY] = "a weak definition whose copies in the inputs differ in size is kept from another input than the reference linker keeps it from",
     [FOREIGN_CORPUS_REASON_RELAXED_SLOT] = "a GOT slot for a name the output defines is kept, where lld relaxes the load to the definition's address",
@@ -1458,9 +1456,6 @@ static ForeignCorpusReason foreign_corpus_reason(const ForeignCorpusContext* con
                                                                  ? FOREIGN_CORPUS_REASON_COMDAT_COPY :
                  canonical                                               ? FOREIGN_CORPUS_REASON_CANONICAL_IFUNC :
                  !ours && strncmp(name, "__evoke_link_warning_", 21) == 0 ? FOREIGN_CORPUS_REASON_LINK_WARNING :
-                 parsed && strcmp(name, "data_start") == 0 &&
-                     foreign_corpus_paired(row, other, other_unmatched, other_count, 1, ours ? "1" : "2", ours ? "2" : "1")
-                                                                           ? FOREIGN_CORPUS_REASON_DATA_START_BINDING :
                  parsed && ours && strcmp(fields[5], "defined") == 0 ? FOREIGN_CORPUS_REASON_EXTRA_MEMBER :
                                                                          FOREIGN_CORPUS_REASON_NONE;
     }
@@ -1494,11 +1489,6 @@ static ForeignCorpusReason foreign_corpus_reason(const ForeignCorpusContext* con
     else if (category == FOREIGN_CORPUS_SYMBOLS && parsed && ours && strcmp(fields[5], "defined") == 0)
     {
         result = FOREIGN_CORPUS_REASON_EXTRA_MEMBER;
-    }
-    else if (category == FOREIGN_CORPUS_SYMBOLS && parsed && strcmp(name, "data_start") == 0 &&
-             foreign_corpus_paired(row, other, other_unmatched, other_count, 1, ours ? "1" : "2", ours ? "2" : "1"))
-    {
-        result = FOREIGN_CORPUS_REASON_DATA_START_BINDING;
     }
     else if (category == FOREIGN_CORPUS_SYMBOLS && context->mold && parsed && strcmp(fields[1], "0") == 0 &&
              foreign_corpus_paired(row, other, other_unmatched, other_count, 3, ours ? "2" : "0", ours ? "0" : "2"))
