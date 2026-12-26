@@ -41,6 +41,9 @@ int pp_runs(int* out)
     out[n++] = CAT(run_, fn)
         (47);
     out[n++] = run_fn LPAREN 48);
+    // In a batch the second include replays the outer header around its child's trailing name.
+#include "pp_runs_replay.h"
+#include "pp_runs_replay.h"
 
     // The lookup inside A changes twice without any change to A.
     enum { B = 17 };

@@ -337,6 +337,11 @@ white space (C17 5.1.1.2, 6.10p2). `T((mov r0, #1))` has none, and `int t = 2; #
   separate a function-like name from its `(`. A directive or the end of an included file ends that lookahead.
   `wf_handle_directive` lets PP finish a possible name first, including one made by a call. `wf_pp_end_name_cold`
   releases a lone name and leaves a call that already has its `(` to the argument collector.
+- **Spilled names.** When a replacement fills the tile, `wf_pp_finish_defer_cold` can put the deferred tail
+  in the spill buffer. Only `pp_spill_defer_off` marks its start until `wf_drain_pp_spill` reaches it and sets
+  `pp_deferred_macro`. Both tile loops drain before lexing another directive. If the tile fills before the
+  drain finishes, both loops also keep the current header open. Its final name is then visible to
+  `wf_pp_end_name_cold` at header exit, before the includer supplies any more tokens.
 - **A macro call** needs as many arguments as its macro has parameters (6.10.3p4). The general expander
   (`wf_pp_expand_stream_run`) refuses any other count. The faster ones leave such a call to it, also those that skip the call of a
   macro without uses of its parameters: `wf_pp_skip_call_fast` counts the commas in the vectors that find the `)`, and
