@@ -1992,10 +1992,11 @@ static int wfb_self_test_copies(void)
         {
             struct stat self_st;
             struct stat st[3];
+            // The caller runs these copies. Its umask may withhold execute permission from everyone else.
             files_ok = stat("/proc/self/exe", &self_st) == 0;
             for (uint32_t i = 0u; files_ok && i < 3u; i += 1u)
             {
-                files_ok = stat(paths[i], &st[i]) == 0 && st[i].st_size == self_st.st_size && (st[i].st_mode & 0111) == 0111 && st[i].st_ino != self_st.st_ino &&
+                files_ok = stat(paths[i], &st[i]) == 0 && st[i].st_size == self_st.st_size && (st[i].st_mode & S_IXUSR) != 0 && st[i].st_ino != self_st.st_ino &&
                            strlen(paths[i]) == strlen(paths[0]);
                 for (uint32_t j = 0u; files_ok && j < i; j += 1u)
                 {
