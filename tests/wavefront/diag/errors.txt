@@ -235,6 +235,11 @@ overflow_into_const|an overflow builtin's third argument points to a const or _A
 overflow_into_const_object|an overflow builtin's third argument points to a const or _Atomic object||int f(int a) { const volatile long r = 1; return __builtin_mul_overflow(a, 1, &r); }
 overflow_into_const_member|an overflow builtin's third argument points to a const or _Atomic object||struct S { const int m; int n; }; int f(int a, struct S* s) { return __builtin_sub_overflow(a, 1, &s->m); }
 overflow_into_const_in_sizeof|an overflow builtin's third argument points to a const or _Atomic object||int f(int a, const int* p) { return sizeof(__builtin_add_overflow(a, 1, p)); }
+overflow_into_const_literal|an overflow builtin's third argument points to a const or _Atomic object||int f(int a) { return __builtin_add_overflow(a, 1, &(const int){ 1 }); }
+overflow_into_const_array_literal|an overflow builtin's third argument points to a const or _Atomic object||int f(int a) { return __builtin_add_overflow(a, 1, (const int[2]){ 1, 2 }); }
+overflow_into_atomic_literal|an overflow builtin's third argument points to a const or _Atomic object||int f(int a) { return __builtin_add_overflow(a, 1, &(_Atomic int){ 1 }); }
+overflow_into_const_member_of_literal|an overflow builtin's third argument points to a const or _Atomic object||struct S { const int m; }; int f(int a) { return __builtin_add_overflow(a, 1, &(struct S){ 1 }.m); }
+overflow_into_const_by_statements|an overflow builtin's third argument points to a const or _Atomic object||int f(int a, const int* p) { return __builtin_add_overflow(a, 1, ({ int k = a; k ? p : 0; })); }
 overflow_into_atomic|an overflow builtin's third argument points to a const or _Atomic object||int f(int a, _Atomic int* p) { return __builtin_add_overflow(a, 1, p); }
 overflow_into_float|an overflow builtin's third argument must be a pointer to an integer||int f(int a) { float r; return __builtin_mul_overflow(a, 1, &r); }
 overflow_into_float_in_sizeof|an overflow builtin's third argument must be a pointer to an integer||int f(int a) { float r; return sizeof(__builtin_mul_overflow(a, 1, &r)); }

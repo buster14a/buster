@@ -7555,16 +7555,11 @@ static void wf_overflow_check_object_cold(WfEngine* eng, WfType pointer)
     }
 }
 
-// The same for the argument [s, e), which the caller evaluates. One with a brace isn't read a second time.
+// The same for the argument [s, e), whose code the caller has made: the typer reads it again and makes none.
 BUSTER_WF_PRESERVE_COLD
 static void wf_overflow_check_object_at_cold(WfEngine* eng, uint32_t s, uint32_t e)
 {
-    bool brace = false;
-    for (uint32_t p = s; p < e; p += 1u)
-    {
-        brace = brace || eng->tile->kind[p] == WF_TOK_LBRACE;
-    }
-    if (!brace && !eng->failed)
+    if (!eng->failed)
     {
         wf_overflow_check_object_cold(eng, wf_infer_value_type_cold(eng, s, e));
     }

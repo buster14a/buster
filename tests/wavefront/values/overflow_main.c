@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <sys/mman.h>
 #include <ucontext.h>
+#include <unistd.h>
 
 typedef unsigned long Function(long x, long y);
 extern Function* const overflow_functions[];
@@ -20,24 +21,45 @@ struct bits
 int overflow_once(struct bits* s, int* array);
 int overflow_volatile(int a, volatile int* p);
 int overflow_volatile_local(int a);
+int overflow_braces(int a, int* p);
 
 static int* page;
 static volatile sig_atomic_t stores;
+static volatile sig_atomic_t stepping;
 
-// Each access to the page faults: it is counted, and made with the page open for that one instruction.
+static void require(int holds, const char* what)
+{
+    if (!holds)
+    {
+        const char* end = what;
+        while (*end != 0)
+        {
+            end += 1;
+        }
+        (void)!write(1, what, (size_t)(end - what));
+        _exit(1);
+    }
+}
+
+// Each access to the page faults: it is counted, and made with the page open for that one instruction. Any other fault or trap ends the
+// program.
 static void on_signal(int number, siginfo_t* info, void* context)
 {
     greg_t* const flags = &((ucontext_t*)context)->uc_mcontext.gregs[REG_EFL];
-    (void)info;
     if (number == SIGSEGV)
     {
+        const char* const at = info->si_addr;
+        require(!stepping && at >= (char*)page && at < (char*)page + 4096, "a fault outside the page\n");
         stores += 1;
-        mprotect(page, 4096, PROT_READ | PROT_WRITE);
+        stepping = 1;
+        require(mprotect(page, 4096, PROT_READ | PROT_WRITE) == 0, "the page can't be opened\n");
         *flags |= 0x100;
     }
     else
     {
-        mprotect(page, 4096, PROT_NONE);
+        require(stepping, "a trap that no access made\n");
+        stepping = 0;
+        require(mprotect(page, 4096, PROT_NONE) == 0, "the page can't be closed\n");
         *flags &= ~(greg_t)0x100;
     }
 }
@@ -46,12 +68,12 @@ static void count_volatile(void)
 {
     struct sigaction action = { .sa_sigaction = on_signal, .sa_flags = SA_SIGINFO };
     page = mmap(0, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    sigaction(SIGSEGV, &action, 0);
-    sigaction(SIGTRAP, &action, 0);
+    require(page != MAP_FAILED, "no page\n");
+    require(sigaction(SIGSEGV, &action, 0) == 0 && sigaction(SIGTRAP, &action, 0) == 0, "no signal handler\n");
     const int small = overflow_volatile(7, page + 3);
     const int large = overflow_volatile(7000, page + 5);
     const int accesses = stores;
-    mprotect(page, 4096, PROT_READ);
+    require(signal(SIGSEGV, SIG_DFL) != SIG_ERR && signal(SIGTRAP, SIG_DFL) != SIG_ERR && mprotect(page, 4096, PROT_READ) == 0, "the page can't be read\n");
     printf("volatile %d %d %d %d %d, %d %d\n", small, large, accesses, page[3], page[5], overflow_volatile_local(5), overflow_volatile_local(20000));
 }
 
@@ -83,6 +105,9 @@ int main(void)
         array[2] = 3;
     }
     count_volatile();
+    int places[5] = { 0 };
+    const int braces = overflow_braces(700000000, places);
+    printf("%d: %d %d %d %d %d\n", braces, places[0], places[1], places[2], places[3], places[4]);
     printf("%d %d %d\n", overflow_types[0], overflow_types[1], overflow_types[2]);
     return 0;
 }

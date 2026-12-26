@@ -150,6 +150,29 @@ int overflow_volatile_local(int a)
     return first * 4 + second * 2 + (kept ^ s);
 }
 
+// The third argument may declare objects of its own: its type is read a second time, for its qualifiers, and makes no second object.
+int overflow_braces(int a, int* p)
+{
+    int r = __builtin_add_overflow(a, 1, &(int){ 5 }) + __builtin_add_overflow(a, 40000, (short[3]){ 1, 2 } + 1) * 2;
+    for (int i = 0; i < 3; i += 1)
+    {
+        r = r * 10 + __builtin_mul_overflow(a, 3 + i, ({
+            static int calls = 7;
+            struct pair { int* at; int n; } t = { p, 1 };
+            for (int k = 0; k < 4; k += 1)
+            {
+                if (k == i) goto out;
+                t.n += k;
+            }
+        out:
+            calls += t.n;
+            p[4] = calls;
+            t.at + i;
+        }));
+    }
+    return r;
+}
+
 int overflow_types[] = {
     sizeof(__builtin_add_overflow(1, 2, (int*)0)),
     _Generic(__builtin_mul_overflow(1L, 2u, (long*)0), _Bool: 5, default: 6),
