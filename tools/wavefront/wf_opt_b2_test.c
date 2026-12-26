@@ -1581,6 +1581,66 @@ static uint32_t b2_names_symbol(const WfOptB2FuncOut* out, uint32_t sym, uint32_
     return operands;
 }
 
+// The byte of FILL is also a possible tag and length for COPY. Only the two
+// copies have a source place. Their displacements follow from the first fill.
+static bool b2_run_frame_places(bool quiet)
+{
+    static const char ir[] =
+        "fn @places(ptr) -> void [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:ptr = alloca size 160 align 16\n"
+        "  %2:i64 = iconst 3\n  %3:i64 = iconst 83\n  %4:i64 = iconst 64\n  %5:i8 = iconst 192\n"
+        "  %6:ptr = ptradd %1, %2\n  memset %6, %5, %4\n"
+        "  %8:ptr = ptradd %1, %2\n  %9:ptr = ptradd %1, %3\n  memcpy %9, %8, %4\n"
+        "  %11:ptr = ptradd %1, %3\n  memcpy %0, %11, %4\n  ret\n}\n"
+        "fn @twice(ptr) -> void [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:ptr = alloca size 96 align 16\n  %2:i64 = iconst 19\n  %3:i64 = iconst 64\n"
+        "  %4:ptr = ptradd %1, %2\n  memcpy %4, %0, %3\n  memcpy %0, %4, %3\n  ret\n}\n";
+    char why[256] = "out of memory";
+    B2xSuite s;
+    memset(&s, 0, sizeof(s));
+    bool ok = wf_opt_mod_init(&s.mod, UINT64_C(16) << 20) && wf_opt_parse_ir(ir, sizeof(ir) - 1u, &s.mod, why, sizeof(why)) && s.mod.func_count == 2u && b2x_compile(&s.code, &s.mod);
+    const char* const reason = ok ? "unexpected frame addresses" : why;
+    uint32_t copies = 0u;
+    uint32_t addresses = 0u;
+    int32_t first = 0;
+    for (uint32_t f = 0u; ok && f < 2u; f += 1u)
+    {
+        const WfOptB2FuncOut* const out = &s.code.outs[f];
+        for (uint32_t j = 0u; ok && j < out->pmop_count; j += 1u)
+        {
+            const WfOptPhysMop m = out->pmops[j];
+            const bool frame = (m.flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u;
+            if (m.op == WF_MOP2_FILL)
+            {
+                first = m.disp;
+                ok = frame && m.cc_scale == 192u && m.imm32 == 64 && first < 0;
+            }
+            else if (f == 0u && m.op == WF_MOP2_COPY)
+            {
+                ok = first < 0 && m.cc_scale == 192u && m.imm32 == first + (copies == 0u ? 0 : 80) && (copies == 0u ? frame && m.disp == first + 80 : !frame);
+                copies += 1u;
+            }
+            else if (m.op == WF_MOP2_LEA_FRAME || m.op == WF_MOP2_LEA_SIB)
+            {
+                ok = f == 1u && m.op == WF_MOP2_LEA_FRAME && frame && m.disp < 0 && ((uint32_t)m.disp & 15u) == 3u;
+                addresses += 1u;
+            }
+        }
+    }
+    ok = ok && copies == 2u && addresses == 1u;
+    b2x_free(&s.code);
+    wf_opt_mod_destroy(&s.mod);
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [frame places]: %s, %u copies, %u addresses, first displacement %d\n", reason, copies, addresses, first);
+    }
+    else if (!quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: a fill and both places of a copy in the frame, and one address for two uses\n");
+    }
+    return ok;
+}
+
 // Whether memory operands name a symbol, at its start and behind it, unless it has BUSTER_WF_IR_SYM_ADDRESS_FIRST (#6106). Of two symbols
 // first none has it, then the first one, and then the workspace doesn't know the module's symbols, which leaves both in operands.
 static bool b2_run_operand_symbols(bool quiet)
@@ -2212,7 +2272,7 @@ int main(int argc, char** argv)
     if (arg_ok && do_self_test)
     {
         rc = (b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_run_float_conditions(quiet) && b2_run_described(quiet) && b2_run_graphs(quiet) && b2_run_loop_order(quiet) && b2_run_register_numbers(quiet) &&
-              b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) && b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_operand_symbols(quiet) && b2_run_wide_refusals(quiet)) ? 0 : 1;
+              b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) && b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_frame_places(quiet) && b2_run_operand_symbols(quiet) && b2_run_wide_refusals(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
     {

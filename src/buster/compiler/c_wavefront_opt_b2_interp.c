@@ -2290,10 +2290,13 @@ static void wf_b2i_block_op(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t ro
     const bool fill = pm->op == WF_MOP2_MEMSET || pm->op == WF_MOP2_FILL;
     const bool sized = few || (pm->flags & BUSTER_WF_PMOP_F_HAS_IMM) != 0u;
     const bool outgoing = !fill && pm->cc_scale == BUSTER_WF_B2_OUTGOING;
-    const bool frame = !fill && (pm->flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u;
-    const WfB2iVal len = sized ? wf_b2i_const((uint32_t)pm->imm32) : wf_b2i_reg(m, pm->idx_reg, wf_ir_type_bytes(wf_b2i_val_ty(fn, fn->insts[row].op2)));
-    const WfB2iMem src = wf_b2i_where(fill ? 0u : wf_b2i_pointer(m, pm->src1_reg, "block source"));
-    const WfB2iVal byte = pm->op == WF_MOP2_MEMSET ? wf_b2i_reg(m, pm->src1_reg, 1u) : wf_b2i_const(fill ? (uint8_t)pm->disp : 0u);
+    const bool frame = (pm->flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u;
+    const bool source = pm->op == WF_MOP2_COPY && (pm->cc_scale & BUSTER_WF_B2_COPY_FROM_FRAME) != 0u;
+    const uint32_t count = source ? pm->cc_scale & 127u : (uint32_t)pm->imm32;
+    const WfB2iVal len = sized ? wf_b2i_const(count) : wf_b2i_reg(m, pm->idx_reg, wf_ir_type_bytes(wf_b2i_val_ty(fn, fn->insts[row].op2)));
+    const WfB2iMem src = source ? wf_b2i_frame_place(m, pm->imm32) : wf_b2i_where(fill ? 0u : wf_b2i_pointer(m, pm->src1_reg, "block source"));
+    const uint8_t pattern = frame ? pm->cc_scale : (uint8_t)pm->disp;
+    const WfB2iVal byte = pm->op == WF_MOP2_MEMSET ? wf_b2i_reg(m, pm->src1_reg, 1u) : wf_b2i_const(fill ? pattern : 0u);
     const WfB2iMem dst = outgoing ? (WfB2iMem){ 0 }
                          : frame  ? wf_b2i_frame_place(m, pm->disp)
                                   : wf_b2i_where(wf_b2i_pointer(m, pm->src0_reg, "block destination"));

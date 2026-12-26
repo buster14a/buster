@@ -1471,9 +1471,23 @@ static void b2_fault_vmop(B2Faults* f, uint32_t b, uint32_t k)
         b2_fault_try(f, B2_FAULT_MATCH_VECTOR_COUNT, b, k, false);
         *m = m0;
     }
+    const bool source = op == WF_MOP2_COPY && (m0.cc_scale & BUSTER_WF_B2_COPY_FROM_FRAME) != 0u;
+    if (source && b2_fault_take(f, B2_FAULT_MATCH_PLACE))
+    {
+        m->aux += 8u;
+        b2_fault_try(f, B2_FAULT_MATCH_PLACE, b, k, false);
+        *m = m0;
+    }
     if ((op == WF_MOP2_COPY || op == WF_MOP2_FILL || op == WF_MOP2_MEMCPY) && b2_fault_take(f, B2_FAULT_MATCH_COPY_SIZE))
     {
-        m->aux += 1u;
+        if (source)
+        {
+            m->cc_scale += 1u;
+        }
+        else
+        {
+            m->aux += 1u;
+        }
         b2_fault_try(f, B2_FAULT_MATCH_COPY_SIZE, b, k, false);
         *m = m0;
     }
@@ -1489,7 +1503,8 @@ static void b2_fault_vmop(B2Faults* f, uint32_t b, uint32_t k)
         b2_fault_try(f, B2_FAULT_MATCH_RESULT_CLASS, b, k, false);
         *m = m0;
     }
-    const bool moves = op == WF_MOP2_PARAM_IN || op == WF_MOP2_RESULT || op == WF_MOP2_COPY || op == WF_MOP2_MEMCPY || op == WF_MOP2_ARG_MOV;
+    const bool moves = op == WF_MOP2_PARAM_IN || op == WF_MOP2_RESULT || op == WF_MOP2_COPY || op == WF_MOP2_FILL ||
+                       op == WF_MOP2_MEMCPY || op == WF_MOP2_ARG_MOV;
     if (moves && (m0.flags & BUSTER_WF_VMOP_F_MEM_FRAME) != 0u && b2_fault_take(f, B2_FAULT_MATCH_PLACE))
     {
         m->disp += 8;

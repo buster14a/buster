@@ -321,7 +321,8 @@ enum WfOptMopOp
 
     WF_MOP2_COPY = 121,     // imm32 bytes, at most BUSTER_WF_B2_SMALL_COPY, from [src1] to [src0] or, with MEM_FRAME, to
                             // [rbp + disp], through the scratch register dst: a vector one for 4 bytes or more
-    WF_MOP2_FILL = 122,     // imm32 bytes, at most BUSTER_WF_B2_SMALL_COPY, at [src0] with the byte disp
+                            // With COPY_FROM_FRAME in cc_scale, read [rbp + imm32] and use the low seven bits of cc_scale for the count.
+    WF_MOP2_FILL = 122,     // imm32 bytes at [src0] with byte disp, or with MEM_FRAME at [rbp + disp] with byte cc_scale
     WF_MOP2_WIDE = 123,     // an __int128 or long double operation: dst = src0 op src1 (and idx, for FMA), what in imm32
                             // (wf_b2_wide_pack)
 
@@ -381,6 +382,9 @@ enum WfOptMopOp
 #define BUSTER_WF_B2_CC_UNE 1u
 
 #define BUSTER_WF_B2_SMALL_COPY 64u
+#define BUSTER_WF_B2_COPY_FROM_FRAME UINT8_C(0x80)
+_Static_assert(BUSTER_WF_B2_SMALL_COPY < BUSTER_WF_B2_COPY_FROM_FRAME, "the byte count fits beside the flag");
+
 // The most bytes that a COPY of COUNT bytes moves at a time, which is its width: 8 through a general register or 16 through a vector
 // one. A load takes its bytes from a single store at once, but waits until all stores that it needs bytes of have left the store
 // queue. So handing 16 bytes on in one piece that were stored in two takes 24 cycles on Zen 5, and 2 in halves (#6086). Most

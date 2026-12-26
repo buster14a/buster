@@ -959,7 +959,8 @@ static uint32_t wf_b2v_val(const WfB2vCtx* c, uint32_t v)
 // immediate fits one; clear costs bytes and nothing else.
 static bool wf_b2v_same(const WfB2vCtx* c, const WfOptMop* m, WfOptMop want)
 {
-    const bool has_short = (want.flags & BUSTER_WF_VMOP_F_HAS_MEM) == 0u && wf_b2v_fits_i8(m->disp) &&
+    const bool has_short = want.op != WF_MOP2_COPY && want.op != WF_MOP2_FILL &&
+                           (want.flags & BUSTER_WF_VMOP_F_HAS_MEM) == 0u && wf_b2v_fits_i8(m->disp) &&
                            ((want.flags & BUSTER_WF_VMOP_F_HAS_IMM) != 0u || want.op == WF_MOP2_LEA_SIB);
     const uint8_t cc_mask = has_short ? 0xBFu : 0xFFu;
     return m->op == want.op && m->width == want.width && (m->cc_scale & cc_mask) == want.cc_scale &&
@@ -1528,6 +1529,22 @@ static bool wf_b2v_frame_address(const WfB2vCtx* c, uint32_t ptr, int32_t* disp)
     return frame && at == (uint64_t)(int64_t)*disp;
 }
 
+// Recover the source from its IR expression, including a displacement independent of the destination's.
+static bool wf_b2v_matches_copy(const WfB2vCtx* c, const WfOptMop* m, WfOptMop want)
+{
+    bool ok = true;
+    if (want.op == WF_MOP2_COPY && (m->cc_scale & BUSTER_WF_B2_COPY_FROM_FRAME) != 0u)
+    {
+        int32_t disp = 0;
+        ok = wf_b2v_frame_address(c, want.v_src1, &disp);
+        want.flags |= BUSTER_WF_VMOP_F_HAS_MEM;
+        want.v_src1 = BUSTER_WF_IR_VAL_NONE;
+        want.cc_scale = (uint8_t)(BUSTER_WF_B2_COPY_FROM_FRAME | want.aux);
+        want.aux = (uint32_t)disp;
+    }
+    return ok && wf_b2v_same(c, m, want);
+}
+
 // Whether row I of block B may read aggregate V where V was loaded from, not in V's copy: only I reads V, and memory can't change in
 // between.
 static bool wf_b2v_absorbs_aggregate(const WfB2vCtx* c, uint32_t b, uint32_t i, uint32_t v)
@@ -1771,7 +1788,7 @@ static bool wf_b2v_memory_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const W
         const uint32_t count = wf_ir_aux_lo(fn->aux[i].imm_u64);
         const int32_t object = m[n - 1u].disp;
         ok = n == (count != 0u ? 2u : 1u) && wf_b2v_same(c, &m[n - 1u], wf_b2v_object_address(i, object)) &&
-             (count == 0u || wf_b2v_same(c, m, wf_b2v_copy(none, ins->op0, count, wf_ir_aux_hi(fn->aux[i].imm_u64), BUSTER_WF_VMOP_F_MEM_FRAME, 0u, object))) &&
+             (count == 0u || wf_b2v_matches_copy(c, m, wf_b2v_copy(none, ins->op0, count, wf_ir_aux_hi(fn->aux[i].imm_u64), BUSTER_WF_VMOP_F_MEM_FRAME, 0u, object))) &&
              wf_b2v_frame_object(c, object, count);
     }
     else if (ins->op == WF_IR_OP_AGG_STORE)
@@ -1783,11 +1800,11 @@ static bool wf_b2v_memory_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const W
         int32_t disp = 0;
         const uint32_t piece = wf_ir_aux_hi(fn->aux[i].imm_u64);
         ok = n == 1u && (frame == 0u || wf_b2v_frame_address(c, ins->op0, &disp));
-        if (ok && !wf_b2v_same(c, m, wf_b2v_copy(to, load, count, piece, frame, 0u, disp)))
+        if (ok && !wf_b2v_matches_copy(c, m, wf_b2v_copy(to, load, count, piece, frame, 0u, disp)))
         {
             const bool absorbs = wf_b2v_absorbs_aggregate(c, b, i, load);
             const uint32_t either = absorbs && wf_ir_aux_hi(fn->aux[load].imm_u64) > piece ? wf_ir_aux_hi(fn->aux[load].imm_u64) : piece;
-            ok = absorbs && wf_b2v_same(c, m, wf_b2v_copy(to, fn->insts[load].op0, count, either, frame, 0u, disp));
+            ok = absorbs && wf_b2v_matches_copy(c, m, wf_b2v_copy(to, fn->insts[load].op0, count, either, frame, 0u, disp));
         }
     }
     else
@@ -1812,7 +1829,21 @@ static bool wf_b2v_memory_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const W
         }
         want.flags = sized ? BUSTER_WF_VMOP_F_HAS_IMM : 0u;
         want.aux = count;
-        ok = n == 1u && wf_b2v_same(c, m, want);
+        const bool frame = (m->flags & BUSTER_WF_VMOP_F_MEM_FRAME) != 0u;
+        int32_t disp = 0;
+        ok = n == 1u && (!frame || ((want.op == WF_MOP2_COPY || want.op == WF_MOP2_FILL) && wf_b2v_frame_address(c, ins->op0, &disp)));
+        if (frame)
+        {
+            want.flags |= BUSTER_WF_VMOP_F_MEM_FRAME;
+            if (want.op == WF_MOP2_FILL)
+            {
+                want.flags |= BUSTER_WF_VMOP_F_HAS_MEM;
+                want.cc_scale = (uint8_t)want.disp;
+            }
+            want.disp = disp;
+            want.v_src0 = none;
+        }
+        ok = ok && wf_b2v_matches_copy(c, m, want);
     }
     return ok;
 }
@@ -1998,7 +2029,9 @@ static bool wf_b2v_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfOptMop
     }
     else if (op == WF_IR_OP_PTRADD)
     {
-        ok = wf_b2v_is_lea(c, i, m, w);
+        int32_t disp = 0;
+        ok = m->op == WF_MOP2_LEA_FRAME ? wf_b2v_frame_address(c, i, &disp) && wf_b2v_same(c, m, wf_b2v_object_address(i, disp))
+                                        : wf_b2v_is_lea(c, i, m, w);
     }
     else if (op == WF_IR_OP_LOAD)
     {
