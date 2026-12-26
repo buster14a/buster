@@ -236,6 +236,9 @@ directory, addresses, padding or uninitialized bytes, hash seeds, or the C rules
 - **The AVX2 job runs `wf_gates --arch v3 --linker clang` at first.** Without that option `wf_gates` builds `buster-ld`
   for the same CPU, and its AVX2 version only comes with Host 2. From then on the job uses the default linker, until the
   runner replaces `wf_gates`.
+- **The AVX2 version passes every gate that the Zen 5 version does,** wherever that does. On a pull request that is the
+  fourteen gates (`v3-1`, `v3-2`). In the queue `v3-3` adds `msan` and `equiv`, and `v3-4` adds `tsan`, `csmith`, `number`
+  and `gen`. The linker's checks and the fuzzers run for Zen 5 only: the first need Host 2.
 - **An independent probe works out what a program should do on a machine:** run the Zen 5 version, run the AVX2 version,
   or refuse. `tools/ci/vector-probe.c` does that for Zen 5 code today. The answer depends on the program and on a forced
   version: a Haswell must refuse a Zen 5 program and `--host-tier=zen5`, and run the others.
