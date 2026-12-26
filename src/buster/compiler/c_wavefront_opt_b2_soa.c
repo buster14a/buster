@@ -974,9 +974,8 @@ static BUSTER_B2_COLD void wf_b2_soa_homes_behind(const WfOptSoAFunc* sf, const 
 // then need more rows and homes (#5601, only called when fn->home_count > 0). The blocks that are still to do are a set by their
 // place in the order, and the last of them is next. What changes at a loop's head brings the loop's blocks back into the set, so
 // a loop is settled before what stands in front of it is looked at.
-static BUSTER_B2_NOINLINE bool wf_b2_soa_dce_homes_fixpoint(WfOptIrArena* arena, const WfOptSoAFunc* sf,
-                                                            const WfOptFunc* fn, const WfOptB2FuncOut* out,
-                                                            WfB2SoaCtx* ctx, WfB2SoaXbbAcc* xacc, uint32_t* restrict wl)
+static BUSTER_B2_NOINLINE bool wf_b2_soa_dce_homes_fixpoint(WfOptIrArena* arena, const WfOptSoAFunc* sf, const WfOptFunc* fn, const WfOptB2FuncOut* out,
+                                                            WfB2SoaCtx* ctx, WfB2SoaXbbAcc* xacc, uint32_t* restrict wl, bool phis)
 {
     bool ok = false;
     const size_t saved = arena->used;
@@ -992,7 +991,6 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_dce_homes_fixpoint(WfOptIrArena* arena,
 
     // A row for each block: the homes that it reads, those that it writes, those that are alive into it, and those that phis
     // take from it. Then a row of whole vectors for the block at hand, and the set.
-    const bool phis = wf_b2_soa_phis_take_homes(sf, fn, ctx);
     const size_t rows = (size_t)nb * (size_t)hwords;
     const uint32_t hwords_up = (hwords + 7u) & ~7u;
     const uint32_t todo_words = (out->rpo_count + 63u) >> 6;
@@ -1314,6 +1312,167 @@ static BUSTER_B2_NOINLINE uint32_t wf_b2_soa_dce_single_bb(const WfOptSoAFunc* s
 static inline size_t wf_b2_soa_align64(size_t n)
 {
     return (n + 63u) & ~(size_t)63u;
+}
+
+// Put a block back on the work list. The part of RPO that the sweep hasn't reached yet is implicit.
+static inline uint32_t wf_b2_soa_revisit(uint64_t* todo, uint32_t top, uint32_t place)
+{
+    const uint32_t word = place >> 6;
+    todo[word] |= UINT64_C(1) << (place & 63u);
+    return word + 1u > top ? word + 1u : top;
+}
+
+// A home write and its inputs form one backwards demand problem with the SSA live-ins. Give each value a
+// bit the first time a use crosses a block boundary. A use uncovered behind a live write may need a new
+// bit too. The same 64 demands decide which writes have consumers and which values are live for allocation.
+// Phis that take homes after the writes need the general solver's separate set of reads behind the block.
+static BUSTER_B2_NOINLINE bool wf_b2_soa_homes_narrow(WfOptIrArena* arena, const WfOptSoAFunc* sf, const WfOptFunc* fn, WfB2SoaCtx* ctx,
+                                                       WfOptB2FuncOut* out, WfB2SoaXbbAcc* xacc, uint32_t* wl)
+{
+    const size_t saved = arena->used;
+    const uint32_t ni = sf->inst_count;
+    const uint32_t nval = sf->val_count;
+    const uint32_t nb = fn->block_count; // also the index of the empty successor row
+    const uint32_t nr = out->rpo_count;
+    const uint32_t words = (nr + 63u) >> 6;
+    const size_t width = wf_b2_soa_align64(((size_t)nb + 1u) * sizeof(uint64_t));
+    const size_t ids = wf_b2_soa_align64(((size_t)nval + 1u) * sizeof(uint32_t));
+    const size_t values = 64u * sizeof(uint32_t);
+    const size_t rows = width * 3u + (size_t)words * sizeof(uint64_t);
+    uint8_t* const slab = (uint8_t*)wf_b2_soa_alloc(arena, ids + values + rows);
+    bool ok = false;
+    if (slab != NULL)
+    {
+        uint32_t* const restrict id = (uint32_t*)slab;
+        uint32_t* const restrict val = (uint32_t*)(slab + ids);
+        uint8_t* const data = slab + ids + values;
+        uint64_t* const in = (uint64_t*)data;
+        uint64_t* const gen = (uint64_t*)(data + width);
+        uint64_t* const kill = (uint64_t*)(data + width * 2u);
+        uint64_t* const todo = (uint64_t*)(data + width * 3u);
+        const uint32_t* const restrict rpo = out->rpo_order;
+        const uint32_t* const restrict rank = out->rpo_num;
+        const uint32_t* const restrict succ = fn->succs;
+        uint8_t* const restrict live = ctx->hw_live;
+        memset(id, 0xFF, ids);
+        memset(data, 0, rows);
+        uint32_t seen = 0u;
+        uint32_t count = 0u;
+        uint32_t top = 0u;
+        uint32_t left = nr;
+        const bool acyclic = (fn->flags & BUSTER_WF_IR_FN_ACYCLIC) != 0u;
+        while ((left | top) != 0u && count <= 64u)
+        {
+            uint32_t pos;
+            if (top == 0u)
+            {
+                left -= 1u;
+                pos = left;
+            }
+            else
+            {
+                const uint64_t bits = todo[top - 1u];
+                if (bits == 0u)
+                {
+                    top -= 1u;
+                    continue;
+                }
+                const uint32_t bit = 63u - (uint32_t)__builtin_clzll(bits);
+                todo[top - 1u] = bits ^ (UINT64_C(1) << bit);
+                pos = ((top - 1u) << 6) + bit;
+            }
+            const uint32_t b = rpo[pos];
+            const WfOptBlock* const blk = &fn->blocks[b];
+            const uint32_t n = blk->succ_count;
+            const uint32_t s = blk->succ_off;
+            uint64_t after = in[n >= 1u ? succ[s] : nb] | in[n >= 2u ? succ[s + 1u] : nb];
+            if (BUSTER_UNLIKELY(n > 2u))
+            {
+                for (uint32_t i = 2u; i < n; i += 1u)
+                {
+                    after |= in[succ[s + i]];
+                }
+            }
+
+            // An unnumbered home can't yet be in AFTER. Every write that is needed kills the incoming value.
+            uint32_t added = 0u;
+            for (uint32_t i = blk->hw_off; i < blk->hw_off + blk->hw_count; i += 1u)
+            {
+                const WfOptHomeWrite w = fn->home_writes[i];
+                const uint32_t x = id[ni + w.home];
+                if (live[i] == 0u && x < 64u && ((after >> x) & 1u) != 0u)
+                {
+                    live[i] = 1u;
+                    kill[b] |= UINT64_C(1) << x;
+                    wf_b2_soa_rec_wl(out->live_bits, wl, &added, ctx->use_cnt, ctx->inst_bb, xacc, b, w.val, ni, nval);
+                }
+            }
+            if (added != 0u)
+            {
+                wf_b2_soa_dce_drain_wl(sf, fn, out->live_bits, ctx->use_cnt, ctx->inst_bb, rank, xacc, wl, added);
+            }
+            // The first step also consumes the uses from DCE. Its successors have no demands yet.
+            for (; seen < xacc->up_cnt; seen += 1u)
+            {
+                const uint64_t pair = xacc->up_pairs[seen];
+                const uint32_t v = (uint32_t)pair;
+                const uint32_t at = (uint32_t)(pair >> 32);
+                uint32_t x = id[v];
+                if (x == UINT32_MAX)
+                {
+                    x = count;
+                    count += 1u;
+                    if (x >= 64u)
+                    {
+                        break;
+                    }
+                    id[v] = x;
+                    val[x] = v;
+                    if (v < ni)
+                    {
+                        kill[ctx->inst_bb[v]] |= UINT64_C(1) << x;
+                    }
+                }
+                gen[at] |= UINT64_C(1) << x;
+                const uint32_t place = rank[at];
+                if (place >= left && place < nr && at != b)
+                {
+                    top = wf_b2_soa_revisit(todo, top, place);
+                }
+            }
+            const uint64_t needed = gen[b] | (after & ~kill[b]);
+            const uint64_t changed = needed ^ in[b];
+            in[b] = needed;
+            if (!acyclic && changed != 0u)
+            {
+                for (uint32_t i = 0u; i < blk->pred_count; i += 1u)
+                {
+                    const uint32_t place = rank[fn->preds[blk->pred_off + i]];
+                    if (place >= left && place < nr)
+                    {
+                        top = wf_b2_soa_revisit(todo, top, place);
+                    }
+                }
+            }
+        }
+        if (count <= 64u)
+        {
+            ctx->xbb_id = id;
+            out->live_in_xbb_count = count;
+            out->live_in_xbb_val = val;
+            out->live_in_bits = in;
+            out->live_in_stride_u64 = 1u;
+            arena->used = (size_t)((uint8_t*)gen - arena->base);
+            ok = true;
+        }
+    }
+    if (!ok)
+    {
+        // Bit 65 needs more words. Keep DCE's work: each newly live write already has its operands
+        // recorded exactly once. The general solver seeds all reads from that enlarged list of uses.
+        arena->used = saved;
+    }
+    return ok;
 }
 
 // Single-pass xbb_id assignment + 64-bit native dataflow (falls back to ZMM strips ONLY if nx > 64!).
@@ -1725,15 +1884,23 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_dce(WfOptB2Work* work, const WfOpt
                 uint32_t* const phi_rpo_buf = total_phi_cnt > 0u ? (uint32_t*)(xslab + sz_up + sz_wl) : NULL;
                 out->live_inst_count = wf_b2_soa_dce_multi(sf, fn, out, ctx, &xacc, wl, phi_rpo_buf, is_acyc);
 
+                bool fused = false;
                 bool homes_ok = true;
                 if (nh > 0u)
                 {
-                    homes_ok = wf_b2_soa_dce_homes_fixpoint(&work->arena, sf, fn, out, ctx, &xacc, wl);
+                    const bool phis = wf_b2_soa_phis_take_homes(sf, fn, ctx);
+                    fused = nh <= 64u && xacc.up_cnt != 0u && !phis &&
+                            wf_b2_soa_homes_narrow(&work->arena, sf, fn, ctx, out, &xacc, wl);
+                    homes_ok = fused || wf_b2_soa_dce_homes_fixpoint(&work->arena, sf, fn, out, ctx, &xacc, wl, phis);
                     out->live_inst_count = wf_b2_soa_count_live_insts(out->live_bits, ni);
                 }
 
-                // 3. Single-pass xbb_id + Native Bitset Dataflow over captured up_pairs!
-                if (!homes_ok)
+                // 3. Number the crossing values and solve live-ins unless the home walk did both.
+                if (fused)
+                {
+                    ok = true;
+                }
+                else if (!homes_ok)
                 {
                     ok = false;
                 }

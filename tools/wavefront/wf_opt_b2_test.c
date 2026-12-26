@@ -649,6 +649,66 @@ static bool b2_run_described(bool quiet)
     return ok;
 }
 
+// The return makes one write live. Only then can DCE see the sum and the 62, 63 or 64 values it takes
+// across a block boundary. The last case runs out of bits during the walk, with the write already live.
+static bool b2_run_home_boundary(bool quiet)
+{
+    B2xGen g = { 0 };
+    g.text = (char*)malloc(BUSTER_B2X_TEXT_CAP);
+    for (uint32_t n = 62u; g.text != NULL && n <= 64u; n += 1u)
+    {
+        b2x_put(&g, "fn @sum%u(i32) -> i32 [auto] {\nhomes [i32, i32]\nbb0:\n  %%0:i32 = param 0\n", n);
+        for (uint32_t j = 1u; j < n; j += 1u)
+        {
+            b2x_put(&g, "  %%%u:i32 = iconst %u\n", j, j);
+        }
+        b2x_put(&g, "  br bb1\nbb1:\n");
+        uint32_t v = 0u;
+        for (uint32_t j = 1u; j < n; j += 1u)
+        {
+            b2x_put(&g, "  %%%u:i32 = add %%%u, %%%u\n", n + j, v, j);
+            v = n + j;
+        }
+        b2x_put(&g, "  home_write %%h0 = %%%u\n  home_write %%h1 = %%0\n  br bb2\nbb2:\n  ret %%h0\n}\n", v);
+    }
+    char why[256] = "out of memory";
+    B2xSuite s = { 0 };
+    bool ok = g.text != NULL && !g.failed && wf_opt_mod_init(&s.mod, UINT64_C(8) << 20) &&
+              wf_opt_ir_arena_init(&s.scratch, UINT64_C(16) << 20) && wf_opt_parse_ir(g.text, g.used, &s.mod, why, sizeof(why)) &&
+              wf_opt_verify_module(&s.scratch, &s.mod).ok && s.mod.func_count == 3u && b2x_compile(&s.code, &s.mod);
+    for (uint32_t i = 0u; ok && i < 3u; i += 1u)
+    {
+        WfOptB2FuncOut out;
+        WfB2SoaCtx ctx;
+        WfOptB2VerifyErr err = { .ok = true };
+        wf_b2_work_reset_fn(&s.code.work);
+        ok = wf_b2_soa_live_dce(&s.code.work, &s.code.soa.funcs[i], i, &out, &ctx) &&
+             wf_b2_verify_live_dce(&s.scratch, &s.mod.funcs[i], i, &out, &err) && err.ok &&
+             out.live_in_xbb_count == 63u + i && ctx.hw_live[0] == 1u && ctx.hw_live[1] == 0u;
+        for (uint32_t j = 0u; ok && j < 62u + i; j += 1u)
+        {
+            ok = ctx.use_cnt[j] == 1u;
+        }
+        if (!ok)
+        {
+            snprintf(why, sizeof(why), "function %u with %u crossing values", i, 63u + i);
+        }
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [home writes]: %s\n", why);
+    }
+    else if (!quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: live writes uncover 63, 64 and 65 values crossing blocks\n");
+    }
+    b2x_free(&s.code);
+    wf_opt_ir_arena_destroy(&s.scratch);
+    wf_opt_mod_destroy(&s.mod);
+    free(g.text);
+    return ok;
+}
+
 // Loops that B2's search alone takes apart (#6298): two in a row, whose exits it visits after their bodies; one that only a
 // `break` leaves; and one with a way out in one arm of an `if`, inside another. INSIDE has an inner loop that jumps back
 // before its exit and after it. TWO_WAYS is a cycle with two entries, which stays as it is, and AROUND a loop around one.
@@ -2211,7 +2271,7 @@ int main(int argc, char** argv)
 
     if (arg_ok && do_self_test)
     {
-        rc = (b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_run_float_conditions(quiet) && b2_run_described(quiet) && b2_run_graphs(quiet) && b2_run_loop_order(quiet) && b2_run_register_numbers(quiet) &&
+        rc = (b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_run_float_conditions(quiet) && b2_run_described(quiet) && b2_run_graphs(quiet) && b2_run_home_boundary(quiet) && b2_run_loop_order(quiet) && b2_run_register_numbers(quiet) &&
               b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) && b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_operand_symbols(quiet) && b2_run_wide_refusals(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)

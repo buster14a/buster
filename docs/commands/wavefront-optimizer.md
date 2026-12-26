@@ -72,6 +72,12 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
   - **Which variables have none** (`wf_opt_ssa_var_is_value`). One that is written once, in the entry block or by its own
     declaration, is that value in every block. It isn't if a `case` or `goto` label stands in its scope behind the
     declaration, since control can then get there without it.
+  - **Live writes and live-ins** (`wf_b2_soa_homes_narrow`, #5620). For up to 64 homes, when no phi takes a home,
+    K-LiveDCE assigns one bit to each value used across blocks, in order of discovery. The union of successor live-ins
+    tells which writes have consumers. Each such write stops that demand and makes its inputs live. The new uses
+    include any reads of the old home in the same block. When the live-ins settle, K-RA already has its bitsets.
+    A 65th crossing value sends the accumulated uses and live writes to the general solver. The B2 self-test
+    makes a write reveal just enough uses to reach 63, 64 or 65 bits and checks that each input is counted once.
   - **In B2** a home has one register or spill slot. K-Match lets the operation that computes a value write it into the home at
     once, if nothing reads the old value after that and no call follows. The other writes become a batch of `HOME_MOV`s in
     front of the terminator, which K-RA turns into moves as it does an edge's. A terminator that reads a home of which its
