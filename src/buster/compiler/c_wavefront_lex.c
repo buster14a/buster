@@ -3313,6 +3313,56 @@ static void wf_skip_unterminated_cold(WfEngine* eng, uint64_t from, uint64_t len
     wf_fail_cold(eng, lex.open ? "unterminated comment" : "unterminated conditional directive");
 }
 
+// Bit k looks at the byte after position k in the block. Find the first nonblank after each '#' or '%' and drop
+// those that cannot start a conditional. A carry from a marker crosses precisely its run of blanks. The byte of
+// the next marker is itself a nonblank, so carries stop before they can meet. Stop at bit 63 even on a blank
+// and let the caller finish that one run.
+static inline __attribute__((always_inline)) uint64_t wf_skip_name_candidates(const uint8_t* block, uint64_t markers)
+{
+    // Only space and tab equal their entry, even with the index folded to six bits. For the other test the entry
+    // gives the bits allowed after subtracting the byte value of backslash. After 'i', 'f' fits, and after 'e'
+    // both 'l' and 'n' fit (16 and 18). A splice fits either as zero. Gaps and ':' allow any following byte.
+    // This filter can pass extra pairs, e.g. "id", which wf_skip_prefix rejects.
+    static const uint8_t starts[64] __attribute__((aligned(64))) = {
+        [0] = 1u,
+        [' '] = ' ',
+        ['\t'] = '\t',
+        ['i' & 63] = 'f' - '\\',
+        ['e' & 63] = 'n' - '\\',
+        ['/'] = 255u,
+        ['\\' & 63] = 255u,
+        ['\v'] = 255u,
+        ['\f'] = 255u,
+        [':'] = 255u,
+    };
+    const __m512i after = _mm512_loadu_si512((const void*)(block + 1u));
+    const __m512i classes = _mm512_permutexvar_epi8(after, _mm512_load_si512(starts));
+    const uint64_t blanks = (uint64_t)_mm512_cmpeq_epi8_mask(after, classes) & (UINT64_MAX >> 1u);
+    const uint64_t targets = (blanks + markers) & ~blanks;
+    const __m512i second = _mm512_loadu_si512((const void*)(block + 2u));
+    const __m512i bits = _mm512_sub_epi8(second, _mm512_set1_epi8('\\'));
+    const uint64_t want = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_or_si512(bits, classes), classes);
+    return targets & (want | (UINT64_C(1) << 63u));
+}
+
+// Exact prefix test. Bits 0 and 1 start an e- or i-name, bit 2 starts a possible gap. Bits 3 and 4 say
+// which names the byte can continue, including a splice in either name (#5308). A gap takes any next byte.
+static inline uint32_t wf_skip_prefix(const uint8_t* name)
+{
+    static const uint8_t pair[256] = {
+        ['e'] = 1u,
+        ['i'] = 2u,
+        ['f'] = 2u << 3,
+        ['l'] = 1u << 3,
+        ['n'] = 1u << 3,
+        ['\\'] = 4u | (3u << 3),
+        ['/'] = 4u,
+        ['\v'] = 4u,
+        ['\f'] = 4u,
+    };
+    return pair[name[0]] & ((pair[name[1]] >> 3u) | 4u);
+}
+
 BUSTER_WF_WARM_FE
 // mode 1: the group's #if or #elif was false, so an #elif or #else at its level may take an arm. Otherwise the taken arm
 // ended at an #else or #elif, named by its third byte ('s' or 'i'), and the skip runs to the group's #endif (#5294).
@@ -3335,9 +3385,8 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
             wf_cond_else_misplaced_cold(eng, mode, true);
         }
     }
-    // A '#' matters only when it starts a line, names a conditional directive and lies outside comments. Everything but
-    // the '#' itself is looked at only then: comments before it, back to the last place known to lie outside one. The
-    // source's BUSTER_WF_SRC_PAD zero bytes let the loads run past len.
+    // Only a possible conditional needs a look back for comments to the last place known to lie outside one.
+    // The source's BUSTER_WF_SRC_PAD zero bytes let the loads run past len.
     WfSkipLex lex = {
         .pos = pos,
         .settled = pos,
@@ -3347,46 +3396,45 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
     while (pos < len && !done)
     {
         const __m512i v = _mm512_loadu_si512((const void*)(src + pos));
-        // A '%' before ':', or before a backslash, which may start a splice in the digraph (#5937): the shuffle by a byte's
-        // low bits gives the byte itself for those two alone.
-        const __m512i after = _mm512_loadu_si512((const void*)(src + pos + 1u));
-        const __mmask64 digraph = _mm512_mask_cmpeq_epi8_mask(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('%')), after,
-                                                              _mm512_shuffle_epi8(_mm512_broadcast_i32x4(_mm_setr_epi8(1, 0, 0, 0, 0, 0, 0, 0, 0, 0, ':', 0, '\\', 0, 0, 0)), after));
-        uint64_t hashes = (uint64_t)_kor_mask64(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('#')), digraph);
+        const __m512i lookup = _mm512_broadcast_i32x4(_mm_setr_epi8(1, 0, 0, '#', 0, '%', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+        const uint64_t markers = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_shuffle_epi8(lookup, v));
         const uint64_t base = pos;
         pos += 64u;
-        while (hashes != 0u && !done)
+        uint64_t names = wf_skip_name_candidates(src + base, markers);
+        while (names != 0u && !done)
         {
-            const uint64_t hpos = base + (uint64_t)_tzcnt_u64(hashes);
-            hashes &= hashes - 1u;
+            // The last marker up to and including this bit is the one that sent the carry.
+            const uint64_t hpos = base + (63u - (uint64_t)_lzcnt_u64(markers & _blsmsk_u64(names)));
+            const uint64_t name_bit = (uint64_t)_tzcnt_u64(names);
+            uint64_t q = base + name_bit + 1u;
+            names &= names - 1u;
             if (BUSTER_UNLIKELY(hpos >= len))
             {
                 break;
             }
-            uint64_t q = hpos + 1u + (uint64_t)(src[hpos] == '%');
-            if (BUSTER_UNLIKELY(src[hpos] == '%' && src[hpos + 1u] == '\\'))
+            if (BUSTER_UNLIKELY(src[hpos] == '%' || name_bit == 63u))
             {
-                q = wf_after_splices(src, hpos + 1u);
-                if (src[q] != ':')
+                if (src[hpos] == '%')
                 {
-                    continue;
+                    // A splice can split the digraph, blanks cannot (#5937).
+                    q = wf_after_splices(src, hpos + 1u);
+                    if (src[q] != ':')
+                    {
+                        continue;
+                    }
+                    q += 1u;
                 }
-                q += 1u;
+                while (src[q] == ' ' || src[q] == '\t')
+                {
+                    q += 1u;
+                }
             }
-            while (src[q] == ' ' || src[q] == '\t')
-            {
-                q += 1u;
-            }
-            const uint8_t c0 = src[q];
-            const uint8_t c1 = src[q + 1u];
-            // A backslash may start a splice in the name (#5308), which the last branch below joins.
-            const bool named = (c0 == 'i' && (c1 == 'f' || c1 == '\\')) || (c0 == 'e' && (c1 == 'n' || c1 == 'l' || c1 == '\\'));
-            const bool gap = c0 == '/' || c0 == '\\' || c0 == '\v' || c0 == '\f';
-            if (!named && BUSTER_LIKELY(!gap))
+            const uint32_t prefix = wf_skip_prefix(src + q);
+            if (prefix == 0u)
             {
                 continue;
             }
-            const bool plain = named && src[hpos - 1u] == '\n' && !wf_newline_maybe_escaped(src, hpos) && lex.settled <= hpos;
+            const bool plain = prefix != 4u && src[hpos - 1u] == '\n' && !wf_newline_maybe_escaped(src, hpos) && lex.settled <= hpos;
             if (BUSTER_UNLIKELY(!plain || wf_skip_maybe_in_comment(src, lex.settled, hpos)))
             {
                 q = wf_skip_hash_name_cold(eng, src, len, hpos, q, &lex);
