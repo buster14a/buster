@@ -1765,6 +1765,7 @@ typedef enum WfbScratchCase
 {
     WFB_SCRATCH_KILLED,         // SIGKILL ends it: the directory goes
     WFB_SCRATCH_KILLED_PROGRAM, // while a program that it started makes files there: that ends too, at its next file
+    WFB_SCRATCH_KILLED_BESIDE,  // with an older directory of the name that its own would get then: that one stays
     WFB_SCRATCH_KILLED_RENAMED, // between the directory's new name and its removal, with another directory of the old name: that one stays
     WFB_SCRATCH_ENDED,          // removes its own, makes another of that name and dies: that one stays
     WFB_SCRATCH_UNREMOVED,      // can't remove its own, and another has the old name since: the watcher removes the first alone
@@ -1835,7 +1836,7 @@ static void wfb_scratch_run(WfbScratchCase kind, const char* dir, const char* fi
 static const char* wfb_self_test_scratch(const char* tmp)
 {
     static const char* const names[WFB_SCRATCH_CASES] = {
-        "killed", "killed while its program writes", "killed after the rename", "ended", "ended without removing it", "ended after its watcher died", "without a watcher",
+        "killed", "killed while its program writes", "killed beside a directory of its second name", "killed after the rename", "ended", "ended without removing it", "ended after its watcher died", "without a watcher",
         "without a socket for one",
     };
     const struct timespec pause = { .tv_nsec = 10000000 };
@@ -1851,7 +1852,9 @@ static const char* wfb_self_test_scratch(const char* tmp)
         snprintf(file, sizeof(file), "%s/file", dir);
         snprintf(pid_path, sizeof(pid_path), "%s.pid", dir);
         snprintf(moved, sizeof(moved), "%s.removed", dir);
-        const pid_t pid = made ? fork() : -1;
+        const bool beside = kind == WFB_SCRATCH_KILLED_BESIDE;
+        const bool ready = made && (!beside || mkdir(moved, 0700) == 0);
+        const pid_t pid = ready ? fork() : -1;
         if (pid == 0)
         {
             wfb_scratch_run((WfbScratchCase)kind, dir, file);
@@ -1865,11 +1868,11 @@ static const char* wfb_self_test_scratch(const char* tmp)
         {
             (void)nanosleep(&pause, NULL);
         }
-        for (uint32_t i = 0u; i < 500u && access(moved, F_OK) == 0; i += 1u)
+        for (uint32_t i = 0u; i < 500u && !beside && access(moved, F_OK) == 0; i += 1u)
         {
             (void)nanosleep(&pause, NULL);
         }
-        ok = ok && (access(dir, F_OK) == 0) == stays && access(moved, F_OK) != 0;
+        ok = ok && (access(dir, F_OK) == 0) == stays && (access(moved, F_OK) == 0) == beside;
         if (kind == WFB_SCRATCH_KILLED_PROGRAM)
         {
             FILE* const stream = fopen(pid_path, "r");
@@ -1898,7 +1901,10 @@ static const char* wfb_self_test_scratch(const char* tmp)
         }
         if (made)
         {
-            (void)wf_scratch_remove(dir, NULL);
+            // The one that stays, if any, with its file.
+            (void)unlink(file);
+            (void)rmdir(dir);
+            (void)rmdir(moved);
         }
         wrong = ok ? NULL : names[kind];
     }
@@ -2083,7 +2089,7 @@ static int wfb_self_test_copies(void)
     {
         printf("wf_bench --self-test: --copies 5/5 PASS (two arms of two copies: head/main %.4f over the copies' means where one file each reads %.4f to %.4f, "
                "main's copies spread %.2f%%; raw lines keep bench-run.c's fields; fresh files are byte-identical with distinct inodes and removed; "
-               "a copy of sh got all %u arguments; eight ends of a run leave its temporary directory as they should)\n",
+               "a copy of sh got all %u arguments; nine ends of a run leave its temporary directory as they should)\n",
                ratio, one_file_low, one_file_high, spread * 100.0, BUSTER_WFB_SELF_TEST_ARGS);
         result = 0;
     }

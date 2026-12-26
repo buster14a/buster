@@ -38,33 +38,36 @@ static int wf_scratch_remove_entry(const char* path, const struct stat* st, int 
 // How often wf_scratch_remove tries, every 50 ms. The self-test's runs lower it to have a removal that doesn't end.
 static int wf_scratch_tries = 200;
 
-// Removes DIRECTORY and all in it, and tries for ten seconds while a process that is still ending writes there. Whether it is gone.
-//
-// It gets the name DIRECTORY.removed first, so that a program that still runs can't go on filling it. Whoever tries again, after
-// a removal that didn't end or a process that died in it, finds it by that name, and then leaves alone what has the old name since.
-// MADE, if not NULL, is the directory's stat from when it was made: another one of its name isn't touched.
+// Whether PATH is the directory whose stat was MADE when it was made, and not another one of that name.
+static bool wf_scratch_is(const char* path, const struct stat* made)
+{
+    struct stat st;
+    return lstat(path, &st) == 0 && st.st_dev == made->st_dev && st.st_ino == made->st_ino;
+}
+
+// Removes the directory MADE and all in it, and tries for ten seconds while a process that is still ending writes there. Whether
+// it is gone from both of its names: DIRECTORY and DIRECTORY.removed, which it gets first, so that a program that still runs can't
+// go on filling it. Whoever tries again, after a removal that didn't end or a process that died in it, finds it by either.
+// Another directory of either name isn't touched; one that has the second leaves this one the first.
 static bool wf_scratch_remove(const char* directory, const struct stat* made)
 {
     const struct timespec pause = { .tv_nsec = 50000000 };
-    struct stat st;
     char moved[PATH_MAX + 16];
     snprintf(moved, sizeof(moved), "%s.removed", directory);
-    if (lstat(moved, &st) != 0 && lstat(directory, &st) == 0 && (made == NULL || (st.st_dev == made->st_dev && st.st_ino == made->st_ino)))
+    if (wf_scratch_is(directory, made))
     {
-        (void)rename(directory, moved);
+        (void)renameat2(AT_FDCWD, directory, AT_FDCWD, moved, RENAME_NOREPLACE);
     }
-    bool gone = lstat(moved, &st) != 0 && errno == ENOENT;
-    for (int i = 0; i < wf_scratch_tries && !gone; i += 1)
+    const char* const path = wf_scratch_is(moved, made) ? moved : directory;
+    for (int i = 0; i < wf_scratch_tries && wf_scratch_is(path, made); i += 1)
     {
         if (i > 0)
         {
             (void)nanosleep(&pause, NULL);
         }
-        (void)nftw(moved, wf_scratch_remove_entry, 16, FTW_DEPTH | FTW_PHYS);
-        gone = lstat(moved, &st) != 0 && errno == ENOENT;
+        (void)nftw(path, wf_scratch_remove_entry, 16, FTW_DEPTH | FTW_PHYS);
     }
-    // A rename that failed leaves it where it was.
-    return gone && (lstat(directory, &st) != 0 || (made != NULL && (st.st_dev != made->st_dev || st.st_ino != made->st_ino)));
+    return !wf_scratch_is(path, made);
 }
 
 typedef struct WfScratch WfScratch;

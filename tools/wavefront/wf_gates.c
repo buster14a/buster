@@ -319,8 +319,14 @@ static void wf_limit_report(pid_t pid, bool timed_out)
 // starts has a guard of its own.
 static int wf_guard_fd = -1;
 static pid_t wf_guard_pid = -1;
-// PATH_MAX bytes that the guard shares: this run's own temporary directory, which it removes then as well, or nothing.
-static char* wf_guard_directory;
+// What the guard shares: this run's own temporary directory, which it removes then as well, or an empty path.
+typedef struct WfGuardDirectory WfGuardDirectory;
+struct WfGuardDirectory
+{
+    struct stat made;
+    char path[PATH_MAX];
+};
+static WfGuardDirectory* wf_guard_directory;
 
 // Linux 6.9's: signals the process group that a pidfd's process leads or led. The pidfd stands for that process and not for its
 // number, which may be another group's once init has reaped the leader.
@@ -418,9 +424,9 @@ static void wf_guard_run(int socket)
     {
         (void)syscall(SYS_pidfd_send_signal, groups[i].fd, SIGKILL, NULL, BUSTER_WF_PIDFD_SIGNAL_GROUP);
     }
-    if (wf_guard_directory[0] != '\0')
+    if (wf_guard_directory->path[0] != '\0')
     {
-        (void)wf_scratch_remove(wf_guard_directory, NULL);
+        (void)wf_scratch_remove(wf_guard_directory->path, &wf_guard_directory->made);
     }
 }
 
@@ -445,8 +451,8 @@ static bool wf_guard_supported(void)
 static bool wf_guard_start(void)
 {
     int ends[2];
-    void* const shared = mmap(NULL, PATH_MAX, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-    wf_guard_directory = shared != MAP_FAILED ? (char*)shared : NULL;
+    void* const shared = mmap(NULL, sizeof(*wf_guard_directory), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    wf_guard_directory = shared != MAP_FAILED ? (WfGuardDirectory*)shared : NULL;
     bool ok = wf_guard_directory != NULL && socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, ends) == 0;
     if (ok)
     {
@@ -480,13 +486,13 @@ static bool wf_guard_start(void)
 }
 
 // Makes the directory that TEMPLATE, mkdtemp's, comes to name. If GUARDED, the guard removes it however this process ends, until
-// wf_guard_directory is emptied. Never one that was there before: an earlier run may have left its logs in it.
+// its path there is emptied. Never one that was there before: an earlier run may have left its logs in it.
 static bool wf_own_directory(char* template, bool guarded)
 {
-    const bool ok = mkdtemp(template) != NULL;
+    const bool ok = mkdtemp(template) != NULL && (!guarded || lstat(template, &wf_guard_directory->made) == 0);
     if (ok && guarded)
     {
-        snprintf(wf_guard_directory, PATH_MAX, "%s", template);
+        snprintf(wf_guard_directory->path, sizeof(wf_guard_directory->path), "%s", template);
     }
     return ok;
 }
@@ -7076,12 +7082,12 @@ static int wf_gates_main(int argc, char** argv)
             if (!wf_path_exists(cfg.tmp_dir))
             {
                 // Its name may be another's from here on.
-                wf_guard_directory[0] = '\0';
+                wf_guard_directory->path[0] = '\0';
             }
         }
         else if (!cfg.keep_tmp && cfg.own_tmp)
         {
-            wf_guard_directory[0] = '\0';
+            wf_guard_directory->path[0] = '\0';
             (void)nftw(cfg.tmp_dir, wf_failed_remove_entry, 16, FTW_DEPTH | FTW_PHYS);
             printf("%s has the logs and the failed gate's files; --keep-tmp keeps the rest too\n", cfg.tmp_dir);
         }
