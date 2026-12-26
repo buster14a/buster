@@ -646,9 +646,49 @@ static bool b1_wide_func_name_rodata_ok(const WfOptModule* mod)
     return ok;
 }
 
+static bool b1_compare_widths_ok(const WfOptModule* mod)
+{
+    uint32_t widths = 0u;
+    for (uint32_t fi = 0u; fi < mod->func_count; fi += 1u)
+    {
+        const WfOptFunc* const fn = &mod->funcs[fi];
+        for (uint32_t i = 0u; i < fn->inst_count; i += 1u)
+        {
+            const WfOptInst ins = fn->insts[i];
+            if (ins.op == WF_IR_OP_ICMP && ins.op0 < fn->inst_count && ins.op1 < fn->inst_count)
+            {
+                const uint8_t ty = fn->insts[ins.op0].ty;
+                const uint32_t cmp = wf_ir_aux_lo(fn->aux[i].imm_u64);
+                if (ty == fn->insts[ins.op1].ty && (ty == WF_IR_TY_I8 || ty == WF_IR_TY_I16))
+                {
+                    widths |= cmp == WF_IR_ICMP_SLT ? (ty == WF_IR_TY_I8 ? 1u : 2u) : 0u;
+                    widths |= cmp == WF_IR_ICMP_ULT ? (ty == WF_IR_TY_I8 ? 4u : 8u) : 0u;
+                }
+            }
+        }
+    }
+    return widths == 15u;
+}
+
 static bool b1_run_op_families(bool dump_ir)
 {
     static const B1OpFamCase cases[] = {
+        {
+            "compare_widths",
+            "int s8(signed char a, signed char b) { return a < b; }\n"
+            "int u8(unsigned char a, unsigned char b) { return a < b; }\n"
+            "int s16(short a, short b) { return a < b; }\n"
+            "int u16(unsigned short a, unsigned short b) { return a < b; }\n"
+            "int mixed(signed char a, unsigned char b) { return a < b; }\n"
+            "int sum(unsigned short a, unsigned short b) { return a + b; }\n"
+            "int main(void) {\n"
+            "    return !s8(-128, 127) || s8(127, -128) || u8(255, 0) || !u8(127, 128) ||\n"
+            "           !s16(-32768, 32767) || s16(1, -1) || u16(65535, 0) || !u16(32767, 32768) ||\n"
+            "           !mixed(-1, 255) || sum(65535, 1) != 65536;\n"
+            "}\n",
+            0,
+            "",
+        },
         {
             // Old-style float parameters arrive as promoted doubles (#5882): in registers, address taken, unnamed by the
             // body, beside other types, and past the eighth floating argument.
@@ -1418,6 +1458,12 @@ static bool b1_run_op_families(bool dump_ir)
             if (fake_leaf != NULL)
             {
                 fprintf(stderr, "FAIL [op_families/%s]: %s claims LEAF despite an implicit helper call\n", tc->name, fake_leaf);
+                ok = false;
+                continue;
+            }
+            if (strcmp(tc->name, "compare_widths") == 0 && !b1_compare_widths_ok(&mod))
+            {
+                fprintf(stderr, "FAIL [op_families/%s]: expected signed and unsigned comparisons at both widths\n", tc->name);
                 ok = false;
                 continue;
             }

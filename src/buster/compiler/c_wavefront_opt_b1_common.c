@@ -4215,7 +4215,9 @@ static WfB1Val wf_b1_emit_binop(WfB1FnCtx* fc, uint8_t tok, WfB1Val lhs, WfB1Val
     const bool pointer = wf_op_compares(tok) && (lty & BUSTER_WF_TY_PTR_MASK) != 0u && wf_b1_is_plain(lty) && wf_b1_is_plain(rty);
     if (BUSTER_LIKELY(((lty | rty) & ~UINT32_C(7)) == 0u || pointer))
     {
-        const uint32_t ty = pointer ? lty : wf_arith_plain(tok, lty, rty);
+        // Promoting two integers of the same type preserves both equality and order, even
+        // when an unsigned byte or short promotes to signed int. Only the comparison survives.
+        const uint32_t ty = pointer || (lty == rty && wf_op_compares(tok)) ? lty : wf_arith_plain(tok, lty, rty);
         const uint32_t l = wf_b1_materialize_as(fc, lhs, ty);
         const uint32_t r = wf_b1_materialize_as(fc, rhs, ty);
         const WfOpKind kind = { .ir_ty = pointer ? WF_IR_TY_PTR : (uint8_t)(WF_IR_TY_I8 + (ty & 3u)), .is_unsigned = pointer || (ty & BUSTER_WF_TY_UNSIGNED) != 0u };
