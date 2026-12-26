@@ -736,6 +736,7 @@ ci/sanitizer-detectors
   today    hosted-correctness.yml draw-1: Set fatal sanitizer policy and verify every enabled detector
   today    drawn.yml draw-1: Set fatal sanitizer policy and verify detectors
   today    drawn.yml draw-1: Set fatal sanitizer policy and verify the wavefront item's detector
+  today    hosts.yml v3: Set fatal sanitizer policy and verify the AVX2 item's detector
 
 ci/sanitizer-reports
   proves   A sanitizer's report fails the job, also from a process that was expected to fail
@@ -744,6 +745,7 @@ ci/sanitizer-reports
   today    hosted-correctness.yml draw-1: Reject sanitizer reports even from expected-failure subprocesses
   today    drawn.yml draw-1: Reject every unexpected sanitizer diagnostic
   today    drawn.yml draw-1: Reject every unexpected sanitizer diagnostic of the wavefront gates
+  today    hosts.yml v3: Reject every unexpected sanitizer diagnostic of the AVX2 gates
   today    hosted-correctness.yml draw-1: Reject sanitizer reports from the vector build and the ownership check
 
 ci/nightly

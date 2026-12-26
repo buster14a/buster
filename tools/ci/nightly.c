@@ -1271,10 +1271,10 @@ static NightlyHosted nightly_hosted(const NightlyFacts* facts, const char* commi
 // The wavefront gates' verdict (9700x.yml's wavefront job, a call of drawn.yml whose items w1 and w2 share
 // tools/wavefront/wf_gates.c's fourteen gates, #5466, #5966).
 #define BUSTER_NIGHTLY_WAVEFRONT_VERDICT "Wavefront gates / Vector row verdict (wavefront)"
-// Other hosts (9700x.yml's hosts job, a call of hosts.yml whose v3-1 and v3-2 items share the AVX2 wavefront gates
-// on any ubuntu-26.04 runner, #6270, #5672).
-#define BUSTER_NIGHTLY_HOSTS_V3_1 "Other hosts / Linux x86-64 AVX2 (v3-1)"
-#define BUSTER_NIGHTLY_HOSTS_V3_2 "Other hosts / Linux x86-64 AVX2 (v3-2)"
+// Other hosts (9700x.yml's hosts job, a call of hosts.yml on any ubuntu-26.04 runner, #6270, #5672): its v3-1 and v3-2
+// items share the AVX2 wavefront gates, and v3-3 and v3-4 have the gates of the wavefront row's m1 and t1 for AVX2.
+#define BUSTER_NIGHTLY_HOSTS_JOB "Other hosts / Linux x86-64 AVX2 (%s)"
+static const char* const nightly_hosts_items[] = { "v3-1", "v3-2", "v3-3", "v3-4" };
 // The performance readers' one job (9700x.yml's `performance`, #5464; the plain rows' shard 1 ran them before).
 #define BUSTER_NIGHTLY_PERFORMANCE_JOB "First-party performance readers"
 #define BUSTER_NIGHTLY_ROWS_FULL (2u * BUSTER_NIGHTLY_SANITIZERS)
@@ -1356,10 +1356,8 @@ static bool nightly_coverage(const NightlyFacts* facts, uint64_t run, const char
     bool fuzz = false;
     uint32_t wavefronts = 0;
     bool wavefront = false;
-    uint32_t hosts_v3_1_count = 0;
-    bool hosts_v3_1_ok = false;
-    uint32_t hosts_v3_2_count = 0;
-    bool hosts_v3_2_ok = false;
+    uint32_t hosts_count[BUSTER_NIGHTLY_COUNT(nightly_hosts_items)] = { 0 };
+    bool hosts_ok[BUSTER_NIGHTLY_COUNT(nightly_hosts_items)] = { false };
     for (uint32_t i = 0; i < facts->job_count; i += 1)
     {
         const NightlyJob* job = &facts->jobs[i];
@@ -1397,15 +1395,15 @@ static bool nightly_coverage(const NightlyFacts* facts, uint64_t run, const char
             wavefronts += 1;
             wavefront = success;
         }
-        if (job->run == run && strcmp(job->name, BUSTER_NIGHTLY_HOSTS_V3_1) == 0)
+        for (uint32_t j = 0; j < BUSTER_NIGHTLY_COUNT(nightly_hosts_items); j += 1)
         {
-            hosts_v3_1_count += 1;
-            hosts_v3_1_ok = success;
-        }
-        if (job->run == run && strcmp(job->name, BUSTER_NIGHTLY_HOSTS_V3_2) == 0)
-        {
-            hosts_v3_2_count += 1;
-            hosts_v3_2_ok = success;
+            char name[BUSTER_NIGHTLY_NAME];
+            snprintf(name, sizeof(name), BUSTER_NIGHTLY_HOSTS_JOB, nightly_hosts_items[j]);
+            if (job->run == run && strcmp(job->name, name) == 0)
+            {
+                hosts_count[j] += 1;
+                hosts_ok[j] = success;
+            }
         }
         const bool skipped = job->run == run && job->completed && job->conclusion == NIGHTLY_CONCLUSION_SKIPPED;
         for (uint32_t j = 0; j < BUSTER_NIGHTLY_COUNT(nightly_auxiliary_names); j += 1)
@@ -1449,12 +1447,11 @@ static bool nightly_coverage(const NightlyFacts* facts, uint64_t run, const char
     const bool gated = wavefronts == 1 && wavefront;
     complete = complete && gated;
     fprintf(output, "wavefront\twf_gates\t%s\n", wavefronts == 0 ? "missing" : wavefronts != 1 ? "more than one verdict" : wavefront ? "ok" : "did not succeed");
-    const bool hosts_v3_1 = hosts_v3_1_count == 1 && hosts_v3_1_ok;
-    complete = complete && hosts_v3_1;
-    fprintf(output, "hosts\tv3-1\t%s\n", hosts_v3_1_count == 0 ? "missing" : hosts_v3_1_count != 1 ? "more than one job" : hosts_v3_1_ok ? "ok" : "did not succeed");
-    const bool hosts_v3_2 = hosts_v3_2_count == 1 && hosts_v3_2_ok;
-    complete = complete && hosts_v3_2;
-    fprintf(output, "hosts\tv3-2\t%s\n", hosts_v3_2_count == 0 ? "missing" : hosts_v3_2_count != 1 ? "more than one job" : hosts_v3_2_ok ? "ok" : "did not succeed");
+    for (uint32_t j = 0; j < BUSTER_NIGHTLY_COUNT(nightly_hosts_items); j += 1)
+    {
+        complete = complete && hosts_count[j] == 1 && hosts_ok[j];
+        fprintf(output, "hosts\t%s\t%s\n", nightly_hosts_items[j], hosts_count[j] == 0 ? "missing" : hosts_count[j] != 1 ? "more than one job" : hosts_ok[j] ? "ok" : "did not succeed");
+    }
     const bool read = readers == 1 && reader;
     complete = complete && read;
     fprintf(output, "performance\t%s\t%s\n", BUSTER_NIGHTLY_PERFORMANCE_JOB, readers == 0 ? "missing" : readers != 1 ? "more than one job" : reader ? "ok" : "did not succeed");
@@ -7164,14 +7161,14 @@ static void nightly_test_candidate(NightlyBuffer* buffer, uint64_t run, const ch
     {
         nightly_append(buffer, "job\t%llu\tcompleted\t%s\t" BUSTER_NIGHTLY_WAVEFRONT_VERDICT "\n", (unsigned long long)run, strcmp(odd, "wavefront") == 0 ? conclusion : "success");
     }
-    // Other hosts (#6270): Linux x86-64 AVX2 (v3-1 and v3-2).
-    if (strcmp(odd, "hosts-v3-1") != 0 || conclusion != NULL)
+    // Other hosts (#6270): Linux x86-64 AVX2, `hosts-ITEM` each.
+    for (uint32_t i = 0; i < BUSTER_NIGHTLY_COUNT(nightly_hosts_items); i += 1)
     {
-        nightly_append(buffer, "job\t%llu\tcompleted\t%s\t" BUSTER_NIGHTLY_HOSTS_V3_1 "\n", (unsigned long long)run, strcmp(odd, "hosts-v3-1") == 0 ? conclusion : "success");
-    }
-    if (strcmp(odd, "hosts-v3-2") != 0 || conclusion != NULL)
-    {
-        nightly_append(buffer, "job\t%llu\tcompleted\t%s\t" BUSTER_NIGHTLY_HOSTS_V3_2 "\n", (unsigned long long)run, strcmp(odd, "hosts-v3-2") == 0 ? conclusion : "success");
+        const bool named = strncmp(odd, "hosts-", 6) == 0 && strcmp(odd + 6, nightly_hosts_items[i]) == 0;
+        if (!named || conclusion != NULL)
+        {
+            nightly_append(buffer, "job\t%llu\tcompleted\t%s\t" BUSTER_NIGHTLY_HOSTS_JOB "\n", (unsigned long long)run, named ? conclusion : "success", nightly_hosts_items[i]);
+        }
     }
     nightly_append(buffer, "job\t%llu\tcompleted\tskipped\t%s\n", (unsigned long long)run, BUSTER_NIGHTLY_HARDWARE_JOB);
 }
@@ -7331,6 +7328,10 @@ static void nightly_test_queue(NightlyTest* test)
         { "hosts-v3-2", NULL, "other hosts' v3-2 job missing" },
         { "hosts-v3-2", "failure", "other hosts' v3-2 job failed" },
         { "hosts-v3-2", "cancelled", "other hosts' v3-2 job cancelled" },
+        { "hosts-v3-3", NULL, "other hosts' v3-3 job missing" },
+        { "hosts-v3-3", "failure", "other hosts' v3-3 job failed" },
+        { "hosts-v3-4", NULL, "other hosts' v3-4 job missing" },
+        { "hosts-v3-4", "skipped", "other hosts' v3-4 job skipped" },
     };
     for (uint32_t i = 0; i < BUSTER_NIGHTLY_COUNT(short_of); i += 1)
     {
@@ -7350,8 +7351,10 @@ static void nightly_test_queue(NightlyTest* test)
     nightly_expect(test, !nightly_test_coverage("fuzz", NULL, "job\t60\tcompleted\tsuccess\tlibFuzzer (ASan + UBSan + leaks) / Vector row verdict (regressions)"), "another drawn job's verdict doesn't stand for the fuzz campaigns'");
     nightly_expect(test, !nightly_test_coverage("", NULL, "job\t60\tcompleted\tsuccess\t" BUSTER_NIGHTLY_WAVEFRONT_VERDICT), "two wavefront verdicts");
     nightly_expect(test, !nightly_test_coverage("wavefront", NULL, "job\t60\tcompleted\tsuccess\tWavefront gates / Vector row verdict (fuzz)"), "another drawn job's verdict doesn't stand for the wavefront gates'");
-    nightly_expect(test, !nightly_test_coverage("", NULL, "job\t60\tcompleted\tsuccess\t" BUSTER_NIGHTLY_HOSTS_V3_1), "two other hosts v3-1 jobs");
-    nightly_expect(test, !nightly_test_coverage("", NULL, "job\t60\tcompleted\tsuccess\t" BUSTER_NIGHTLY_HOSTS_V3_2), "two other hosts v3-2 jobs");
+    nightly_expect(test, !nightly_test_coverage("", NULL, "job\t60\tcompleted\tsuccess\tOther hosts / Linux x86-64 AVX2 (v3-1)"), "two other hosts v3-1 jobs");
+    nightly_expect(test, !nightly_test_coverage("", NULL, "job\t60\tcompleted\tsuccess\tOther hosts / Linux x86-64 AVX2 (v3-2)"), "two other hosts v3-2 jobs");
+    nightly_expect(test, !nightly_test_coverage("", NULL, "job\t60\tcompleted\tsuccess\tOther hosts / Linux x86-64 AVX2 (v3-3)"), "two other hosts v3-3 jobs");
+    nightly_expect(test, !nightly_test_coverage("", NULL, "job\t60\tcompleted\tsuccess\tOther hosts / Linux x86-64 AVX2 (v3-4)"), "two other hosts v3-4 jobs");
 
     char a[41];
     char b[41];

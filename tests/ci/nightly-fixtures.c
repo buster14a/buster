@@ -661,6 +661,16 @@ static void build_full_jobs(const char* path, const char* odd, const char* concl
         fprintf(file, "{\"name\":\"Other hosts / Linux x86-64 AVX2 (v3-2)\",\"status\":\"completed\",\"conclusion\":\"%s\"},",
                 strcmp(odd, "hosts-v3-2-failed") == 0 ? "failure" : "success");
     }
+    if (strcmp(odd, "hosts-v3-3") != 0)
+    {
+        fprintf(file, "{\"name\":\"Other hosts / Linux x86-64 AVX2 (v3-3)\",\"status\":\"completed\",\"conclusion\":\"%s\"},",
+                strcmp(odd, "hosts-v3-3-failed") == 0 ? "failure" : "success");
+    }
+    if (strcmp(odd, "hosts-v3-4") != 0)
+    {
+        fprintf(file, "{\"name\":\"Other hosts / Linux x86-64 AVX2 (v3-4)\",\"status\":\"completed\",\"conclusion\":\"%s\"},",
+                strcmp(odd, "hosts-v3-4-failed") == 0 ? "failure" : "success");
+    }
     fputs("{\"name\":\"Native tests and benchmarks on Benchpress (Ryzen 7 9700X)\",\"status\":\"completed\",\"conclusion\":\"skipped\"},", file);
     if (strcmp(odd, "no-auxiliary") == 0)
     {
@@ -1944,6 +1954,8 @@ int main(void)
     expect_line(coverage_log, "wavefront\twf_gates\tok", "the wavefront gates, by their verdict");
     expect_line(coverage_log, "hosts\tv3-1\tok", "other hosts' v3-1 gates, by their job");
     expect_line(coverage_log, "hosts\tv3-2\tok", "other hosts' v3-2 gates, by their job");
+    expect_line(coverage_log, "hosts\tv3-3\tok", "other hosts' v3-3 gates, by their job");
+    expect_line(coverage_log, "hosts\tv3-4\tok", "other hosts' v3-4 gates, by their job");
     expect_no_match(coverage_log, "^native\t", "no native plain row is the contract's since #5464");
     expect_no_match(coverage_log, "^row\t", "no sharded row is the contract's since #2924");
     expect_no_match(coverage_log, "^row\tnative memory", "a retired native sanitizer row is no row of the contract");
@@ -1957,7 +1969,7 @@ int main(void)
     coverage_case("9100", 0, NULL);
     expect_match(summary_path, "Merge-queue coverage", "and the summary says so");
     expect_count(calls_log, "actions/runs/9100/jobs", 1, "a complete set is read once");
-    const char* odd_values[] = { "performance:", "performance-failed:", "vector:", "vector-failed:", "fuzz:", "wavefront:", "wavefront-failed:", "hosts-v3-1:", "hosts-v3-1-failed:", "hosts-v3-2:", "hosts-v3-2-failed:", "build-failed:" };
+    const char* odd_values[] = { "performance:", "performance-failed:", "vector:", "vector-failed:", "fuzz:", "wavefront:", "wavefront-failed:", "hosts-v3-1:", "hosts-v3-1-failed:", "hosts-v3-2:", "hosts-v3-2-failed:", "hosts-v3-3:", "hosts-v3-3-failed:", "hosts-v3-4:", "hosts-v3-4-failed:", "build-failed:" };
     for (size_t i = 0; i < sizeof(odd_values) / sizeof(odd_values[0]); i += 1)
     {
         char odd[64];
