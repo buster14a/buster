@@ -1582,17 +1582,17 @@ static uint32_t b2_names_symbol(const WfOptB2FuncOut* out, uint32_t sym, uint32_
     return operands;
 }
 
-// The fill byte is also a possible tag and length for COPY. The two members
-// are each used twice, once across blocks. Only @twice needs a pointer value.
+// The fill byte is also the encoding of a 64-byte copy from the frame.
+// Both members have several readers. Only @twice needs a pointer value.
 static bool b2_run_frame_places(bool quiet)
 {
     static const char ir[] =
-        "fn @places(ptr) -> void [auto] {\nbb0:\n"
+        "extern fn @take(agg 64) -> void\nfn @places(ptr) -> void [auto] {\nbb0:\n"
         "  %0:ptr = param 0\n  %1:ptr = alloca size 160 align 16\n"
         "  %2:i64 = iconst 3\n  %3:i64 = iconst 83\n  %4:i64 = iconst 64\n  %5:i8 = iconst 128\n"
         "  %6:ptr = ptradd %1, %2\n  memset %6, %5, %4\n"
         "  %8:ptr = ptradd %1, %3\n  memcpy %8, %6, %4\n  br bb1\nbb1:\n"
-        "  memcpy %0, %8, %4\n  ret\n}\n"
+        "  memcpy %0, %8, %4\n  %12:agg = agg.load %8 size 64 align 1 alias 0\n  call @take(%12) abi 64:2\n  ret\n}\n"
         "fn @twice(ptr) -> void [auto] {\nbb0:\n"
         "  %0:ptr = param 0\n  %1:ptr = alloca size 96 align 16\n  %2:i64 = iconst 19\n  %3:ptr = ptradd %1, %2\n"
         "  store %0, %3 align 8 alias 0\n  br bb1\nbb1:\n  store %0, %3 align 8 alias 0\n  ret\n}\n";
@@ -1620,7 +1620,9 @@ static bool b2_run_frame_places(bool quiet)
             }
             else if (f == 0u && m.op == WF_MOP2_COPY)
             {
-                ok = first < 0 && m.cc_scale == 128u && m.imm32 == first + (copies == 0u ? 0 : 80) && (copies == 0u ? frame && m.disp == first + 80 : !frame);
+                const bool outgoing = copies == 2u;
+                ok = first < 0 && m.cc_scale == (outgoing ? 129u : 128u) && m.imm32 == first + (copies == 0u ? 0 : 80) &&
+                     (copies == 0u ? frame && m.disp == first + 80 : !frame && m.disp == 0);
                 copies += 1u;
             }
             else if (m.op == WF_MOP2_LEA_FRAME || m.op == WF_MOP2_LEA_SIB)
@@ -1631,7 +1633,7 @@ static bool b2_run_frame_places(bool quiet)
         }
     }
     // At every site, move each frame operand by eight bytes and check the original again.
-    ok = ok && copies == 2u && addresses == 1u && b2_run_faults(&s.mod, &s.code.soa, &s.code.work, &s.scratch, NULL, false, true, true);
+    ok = ok && copies == 3u && addresses == 1u && b2_run_faults(&s.mod, &s.code.soa, &s.code.work, &s.scratch, NULL, false, true, true);
     b2x_free(&s.code);
     wf_opt_ir_arena_destroy(&s.scratch);
     wf_opt_mod_destroy(&s.mod);
