@@ -3,7 +3,7 @@
 // Seeded faults for the B2 checker (#5834), included by wf_opt_b2_test.c: wf_opt_b2_test --dump F.wfir --faults changes
 // one thing at a time in B2's finished output and runs the checker that owns it. b2_run_faults fails if one passes.
 // A fault may pass only where it changes nothing: a move whose destination already held the moved value, the save of a
-// borrowed register whose value nothing reads again, or a wrong register that holds the right one. The test decides that with its own walk over the unchanged stream (B2FaultState),
+// borrowed register or call result that nothing reads again, or a wrong register that holds the right value. The test decides that with its own walk over the unchanged stream (B2FaultState),
 // not by asking the checker, and it checks after each function's faults that the output is accepted again.
 // A class with more sites than its budget is sampled at an even stride over the whole module.
 //
@@ -448,6 +448,30 @@ static bool b2_fault_borrows(const B2Faults* f, const WfOptPhysMop* pm, const Wf
         }
     }
     return found;
+}
+
+// A call runs for its effects even when all readers of its result are dead. Spilling that result
+// out of the return register then changes nothing. Include phi arguments, calls and home writes.
+static bool b2_fault_unused_result(const B2Faults* f, uint32_t v)
+{
+    const WfOptFunc* const fn = f->fn;
+    bool unused = v < fn->inst_count && wf_b2v_is_call(fn->insts[v].op);
+    for (uint32_t h = 0u; unused && h < fn->home_write_count; h += 1u)
+    {
+        unused = fn->home_writes[h].val != v;
+    }
+    for (uint32_t i = 0u; unused && i < fn->inst_count; i += 1u)
+    {
+        if (wf_b2_bit_get(f->out->live_bits, i))
+        {
+            uint32_t operand = 0u;
+            for (uint32_t k = 0u; unused && wf_b2v_operand(fn, i, k, &operand); k += 1u)
+            {
+                unused = operand != v;
+            }
+        }
+    }
+    return unused;
 }
 
 // Take operation K out of a list of COUNT, try, and put it back.
@@ -1009,7 +1033,8 @@ static void b2_fault_pmop(B2Faults* f, uint32_t b, uint32_t k, B2FaultState* st)
         {
             uint32_t v = 0u;
             const uint32_t* const to = b2_fault_move(st, pm, &certs[k], &v);
-            b2_fault_drop(f, drop, b, list, certs, k, count, *to == v || b2_fault_borrows(f, list, certs, k, *count));
+            const bool unused = !reload && b2_fault_unused_result(f, v);
+            b2_fault_drop(f, drop, b, list, certs, k, count, *to == v || unused || b2_fault_borrows(f, list, certs, k, *count));
         }
         if (b2_fault_take(f, offset))
         {
