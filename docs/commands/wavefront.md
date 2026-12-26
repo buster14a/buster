@@ -112,6 +112,11 @@ inputs) are errors, not truncation. `-fpie`/`-fPIE`/`-fno-pic` are ignored becau
 `lld` or `buster-ld` ([addresses from outside](wavefront-codegen.md#addresses-from-outside-the-unit-6106)); `-fpic`/`-fPIC`
 are rejected, since `PC32` data references and local-exec TLS cannot go into a shared object.
 
+An output or a `-MF` file that is the input itself is refused before anything is written (`wf_cli_is_input`), also as
+another path, a symbolic link or a hard link: the compile would write its object over the source, and a failed one
+would delete it. `/dev/null` may be both. An output that is called `*.o` or `*.d` is only compared by its spelling, since
+asking whether it is another link to the source would cost every compile two system calls.
+
 **Include search** is gcc's: `#include "..."` searches the including file's directory, then the `-iquote`
 directories; both forms then search every `-I` directory, every `-isystem` directory, the system directories and
 the `-idirafter` directories, each kind in command-line order. The driver passes the directories grouped by kind
@@ -224,7 +229,7 @@ exits nonzero. A missing depfile is never treated as success. Callers that do no
 single, multi-input and option behaviour unchanged.
 
 **Tests:** `wf_gates --fixture options BUSTER_WF_CC CLANG BUSTER_WF` and `--fixture driver`, with the same arguments, run by
-`wf_gates`' `self` gate ([suites](wavefront-checks.md#fixture-suites-5992)). `options` checks rejected options (separate and joined, with and without `-o`), ignored options (byte-identical objects), values of
+`wf_gates`' `self` gate ([suites](wavefront-checks.md#fixture-suites-5992)). `options` checks rejected options (separate and joined, with and without `-o`), outputs and depfiles that are the input, ignored options (byte-identical objects), values of
 `-pthread`/`-std=`/`-ffreestanding` against clang, include order against clang, operands spelled `--wf-opt`, `--host-tier`, and that `buster-wf --bench-front`
 prints a report for a good unit and none, with exit 1, for one its front end refuses (#6135). `driver` checks
 depfile file sets against clang's

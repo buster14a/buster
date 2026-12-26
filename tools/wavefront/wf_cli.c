@@ -655,6 +655,23 @@ BUSTER_WF_COLD static void wf_cli_take(WfCli* cli, int argc, char** argv, int* i
     }
 }
 
+// Whether the file that is to be written at OUT is the input at IN, by whatever name: the compile would write its object
+// over the source, and a failed one would delete it. /dev/null may be both. Asking takes two system calls, which no
+// ordinary compile should pay for, so an output that is called *.o or *.d is only asked about where it is spelled as IN is.
+BUSTER_WF_COLD static bool wf_cli_is_input(const char* out, const char* in)
+{
+    const size_t n = strlen(out);
+    const bool usual = n > 2u && out[n - 2u] == '.' && (out[n - 1u] == 'o' || out[n - 1u] == 'd');
+    bool result = strcmp(out, in) == 0 || (!usual && strcmp(out, "-") != 0);
+    if (result)
+    {
+        struct stat to;
+        struct stat from;
+        result = stat(out, &to) == 0 && S_ISREG(to.st_mode) && stat(in, &from) == 0 && to.st_dev == from.st_dev && to.st_ino == from.st_ino;
+    }
+    return result;
+}
+
 // After the whole command line: the checks that need every option. True when the drivers may compile.
 BUSTER_WF_COLD static bool wf_cli_check(WfCli* cli)
 {
@@ -696,6 +713,16 @@ BUSTER_WF_COLD static bool wf_cli_check(WfCli* cli)
         else if (cli->in_count > 1u && cli->dep_write && (cli->dep_path != NULL || cli->dep_target_count != 0u))
         {
             fprintf(stderr, "%s: error: cannot specify '-MF', '-MT' or '-MQ' with more than one input file\n", cli->tool);
+            cli->error_count += 1u;
+        }
+        else if (cli->out_path != NULL && wf_cli_is_input(cli->out_path, cli->in_files[0]))
+        {
+            fprintf(stderr, "%s: error: input file '%s' is the same as the output file\n", cli->tool, cli->in_files[0]);
+            cli->error_count += 1u;
+        }
+        else if (cli->dep_write && cli->dep_path != NULL && wf_cli_is_input(cli->dep_path, cli->in_files[0]))
+        {
+            fprintf(stderr, "%s: error: input file '%s' is the same as the depfile\n", cli->tool, cli->in_files[0]);
             cli->error_count += 1u;
         }
     }

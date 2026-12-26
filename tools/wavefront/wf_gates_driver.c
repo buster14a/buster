@@ -432,7 +432,7 @@ static bool wf_dr_start(WfFx* fx)
 }
 
 // ---------------------------------------------------------------------------
-// 2. options: rejected options
+// 2. options: rejected options, and an output that is the input
 // ---------------------------------------------------------------------------
 
 // Removes the directory's object files, and returns how many there were.
@@ -508,6 +508,63 @@ static void wf_dr_rejected(WfFx* fx)
         {
             snprintf(named, sizeof(named), "'%s'", operands[i]);
             wf_dr_refuse(fx, named, drivers[d], "", "-c t.c %s", operands[i]);
+        }
+    }
+}
+
+// A command line that would write over own.c or own.o, and what the refusal calls that file.
+typedef struct WfDrOwn WfDrOwn;
+struct WfDrOwn
+{
+    const char* arguments;
+    const char* file;
+};
+
+// An output that is the input is refused before anything is written, and the input stays: a compile would write its object
+// over the source, and a failed one would delete it. The output may name it in another way, and so may the depfile.
+static void wf_dr_own_source(WfFx* fx)
+{
+    static const char* const sources[2] = { "int get(void) { return 5; }\n", "int get(void) { return missing; }\n" };
+    static const WfDrOwn forms[] = {
+        { "-c own.c -o own.c", "output file" },
+        { "-c own.c -o ./own.c", "output file" },
+        { "-c own.c -oown.c", "output file" },
+        { "-c own.c -o soft", "output file" },
+        { "-c own.c -o hard", "output file" },
+        { "-c own.o -o own.o", "output file" },
+        { "-c own.c -o new.o -MD -MF own.c", "depfile" },
+        { "-c own.c -o new.o -MMD -MF soft", "depfile" },
+    };
+    char opt_driver[BUSTER_WF_FX_PATH], message[128];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-wf-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
+    for (uint32_t i = 0u; i < 2u * 3u * BUSTER_WF_FX_COUNT(forms); i += 1u)
+    {
+        const uint32_t f = i / 6u;
+        const char* const driver = drivers[i / 2u % 3u];
+        const char* const source = sources[i % 2u];
+        const char* const input = strncmp(forms[f].arguments, "-c own.o", 8u) == 0 ? "own/own.o" : "own/own.c";
+        wf_dr_fresh(fx, "own");
+        wf_dr_write(fx, input, source);
+        wf_fx_need(fx, symlink("own.c", wf_dr_at(fx, "own/soft")), "own/soft");
+        wf_fx_need(fx, link(wf_dr_at(fx, "%s", input), wf_dr_at(fx, "own/hard")), "own/hard");
+        snprintf(message, sizeof(message), "input file '%s' is the same as the %s", input + 4, forms[f].file);
+        wf_dr_refuse(fx, message, driver, "own", "%s", forms[f].arguments);
+        wf_dr_need_text(fx, driver, input, source);
+        wf_dr_need_absent(fx, forms[f].arguments, "own/new.o");
+    }
+    // An output that only looks like one: a file of another name that is there already, and /dev/null for both.
+    for (uint32_t d = 0u; d < 3u; d += 1u)
+    {
+        wf_dr_fresh(fx, "own");
+        wf_dr_write(fx, "own/own.c", sources[0]);
+        wf_dr_write(fx, "own/other", sources[0]);
+        wf_dr_need(fx, "another file as the output", drivers[d], "own", "-c own.c -o other");
+        wf_dr_need(fx, "/dev/null as input and output", drivers[d], "own", "-c /dev/null -o /dev/null");
+        const char* const value = wf_dr_linked(fx, "own/other");
+        if (strcmp(value, "5") != 0)
+        {
+            wf_fx_fail(fx, "%s -c own.c -o other: value %s, not 5", wf_dr_name(drivers[d]), value);
         }
     }
 }
@@ -696,6 +753,7 @@ static void wf_dr_options(WfFx* fx)
     if (wf_dr_start(fx))
     {
         wf_dr_rejected(fx);
+        wf_dr_own_source(fx);
         wf_dr_accepted(fx);
         wf_dr_literal_operands(fx);
         wf_dr_host_tier(fx);
