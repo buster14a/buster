@@ -42,7 +42,8 @@ align1:
     nop
     ret
 
-# Without an address-significance table these named constants stay distinct.
+# Without an address-significance table these stay distinct even though neither is exported.
+.hidden constant0, constant1
 .section .rodata.constant0,"a",@progbits
 .globl constant0
 constant0:

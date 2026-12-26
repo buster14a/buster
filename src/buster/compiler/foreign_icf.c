@@ -152,13 +152,29 @@ static bool foreign_icf_same_version(const ForeignIcf* icf, FixupId x, FixupId y
     return a.length == b.length && (a.length == 0 || memcmp(a.pointer, b.pointer, a.length) == 0);
 }
 
+// The address of a constant may be observed through any of its names. Protect its whole input section.
+// Under --icf=all a function is still eligible even if another module can see its address.
+static void foreign_icf_observed(ForeignIcf* icf, SymbolId symbol)
+{
+    const Link* link = &icf->input->link;
+    const AtomId atom = link->symbols.atom[symbol];
+    if (link->atoms.class[atom] == BUSTER_LINK_CLASS_RODATA)
+    {
+        icf->next[atom] = 1;
+    }
+}
+
 // An address-significance entry names an input symbol, possibly defined in another object. Use the resolved
 // definition. An object without a usable table can observe the addresses of all the constants it names.
 static ForeignLinkResult foreign_icf_metadata(ForeignIcf* icf, const Foreign* foreign, Arena* arena)
 {
     const ForeignLink* input = icf->input;
-    const Link* link = &input->link;
     ForeignLinkResult result = { 0 };
+    // A consumer of the output need not appear in any input's .llvm_addrsig.
+    for (uint32_t i = 0; i < input->dynamic.export_count; i += 1)
+    {
+        foreign_icf_observed(icf, input->dynamic.exports[i]);
+    }
     for (uint32_t id = 1; result.error == FOREIGN_LINK_ERROR_NONE && id < foreign->object_count; id += 1)
     {
         const ForeignObject* object = &foreign->objects[id];
@@ -200,20 +216,12 @@ static ForeignLinkResult foreign_icf_metadata(ForeignIcf* icf, const Foreign* fo
                     result.import.offset = start;
                     break;
                 }
-                const AtomId atom = link->symbols.atom[imported->symbols[index]];
-                if (link->atoms.class[atom] == BUSTER_LINK_CLASS_RODATA)
-                {
-                    icf->next[atom] = 1;
-                }
+                foreign_icf_observed(icf, imported->symbols[index]);
             }
         }
         for (uint32_t i = 1; !found && i < imported->symbol_count; i += 1)
         {
-            const AtomId atom = link->symbols.atom[imported->symbols[i]];
-            if (link->atoms.class[atom] == BUSTER_LINK_CLASS_RODATA)
-            {
-                icf->next[atom] = 1;
-            }
+            foreign_icf_observed(icf, imported->symbols[i]);
         }
     }
     return result;

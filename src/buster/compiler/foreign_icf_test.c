@@ -89,9 +89,10 @@ static void foreign_icf_test_rings(ForeignTestTally* tally, Arena* arena)
 
 static bool foreign_icf_test_pair(String8 image, const char* left, const char* right, bool folded)
 {
-    uint64_t a = 0;
-    uint64_t b = 0;
-    return foreign_test_symbol_value(image, left, &a) && foreign_test_symbol_value(image, right, &b) && (a == b) == folded;
+    // Both linkers can turn hidden definitions into locals in the output.
+    const Elf64_Sym a = foreign_driver_test_symbol(image, left);
+    const Elf64_Sym b = foreign_driver_test_symbol(image, right);
+    return a.st_shndx != SHN_UNDEF && b.st_shndx != SHN_UNDEF && (a.st_value == b.st_value) == folded;
 }
 
 static void foreign_icf_test_image(ForeignTestTally* tally, String8 bytes, bool on, bool gc, bool ours)
@@ -132,11 +133,57 @@ static void foreign_icf_test_image(ForeignTestTally* tally, String8 bytes, bool 
     }
 }
 
+// A consumer compiled separately from the library sees both exports. Use PIC so it reads the library's
+// addresses through the GOT instead of comparing two copies reserved by the executable.
+static void foreign_icf_test_exports(ForeignTestTally* tally, const char* directory, Arena* arena, bool cross_check)
+{
+    ForeignTestPath source;
+    ForeignTestPath consumer;
+    ForeignTestPath object;
+    ForeignTestPath library;
+    ForeignTestPath program;
+    ForeignTestPath output;
+    ForeignTestPath errors;
+    snprintf(object, sizeof(object), "%s/icf-exports.o", directory);
+    snprintf(library, sizeof(library), "%s/libicf-exports.so", directory);
+    snprintf(program, sizeof(program), "%s/icf-consumer", directory);
+    snprintf(output, sizeof(output), "%s/icf-exports.out", directory);
+    snprintf(errors, sizeof(errors), "%s/icf-exports.err", directory);
+    char* assemble[] = { (char*)BUSTER_TEST_CC, "-c", source, "-o", object, 0 };
+    const bool ready = test_fixture_path(source, sizeof(source), "tests/foreign/icf", "exports.s") &&
+                       test_fixture_path(consumer, sizeof(consumer), "tests/foreign/icf", "consumer.c") && test_run(assemble, output, errors) == 0;
+    foreign_test_expect(tally, ready, "assemble the exported constants", errors);
+    bool compiled = false;
+    for (uint32_t mode = 0; ready && mode < (cross_check ? 4u : 2u); mode += 1)
+    {
+        char* gc = (mode & 1) != 0 ? "--gc-sections" : "--no-gc-sections";
+        const bool ours = mode < 2;
+        char* args[] = { "/proc/self/exe", ours ? "link-foreign" : "ld.lld", "-shared", "--icf=all", gc, "-soname", "libicf-exports.so", object, "-o", library, 0 };
+        const bool linked = test_run(args + (ours ? 0 : 1), output, errors) == 0;
+        foreign_test_expect(tally, linked, "link the exported constants", errors);
+        if (linked)
+        {
+            const String8 image = foreign_test_read(arena, library);
+            foreign_test_expect(tally, foreign_icf_test_pair(image, "icf_public0", "icf_public1", false), "dynamic exports have distinct addresses", gc);
+            foreign_test_expect(tally, foreign_icf_test_pair(image, "icf_hidden0", "icf_hidden1", true), "hidden constants still fold", gc);
+            if (!compiled)
+            {
+                char* build[] = { (char*)BUSTER_TEST_CC, "-fPIC", "-pie", "-Wl,-z,nocopyreloc", consumer, library, "-o", program, 0 };
+                compiled = test_run(build, output, errors) == 0;
+                foreign_test_expect(tally, compiled, "build a consumer of the exported constants", errors);
+            }
+            foreign_test_expect(tally, compiled && foreign_driver_test_run(directory, program, output, errors, arena) == 0,
+                                "the consumer sees distinct exported addresses", gc);
+        }
+    }
+}
+
 static bool foreign_icf_test(const char* directory, Arena* arena, bool cross_check)
 {
     ForeignTestTally tally = { .check = "foreign identical code folding" };
     const uint64_t mark = arena->length;
     foreign_icf_test_rings(&tally, arena);
+    foreign_icf_test_exports(&tally, directory, arena, cross_check);
     static const char* const files[] = {
         "cycles.s",
         "peer.s",

@@ -389,7 +389,9 @@ deferred conversion mode lets GC discard unreachable strong references
 before reporting remaining undefined symbols.
 
 `--icf=all` folds matching live code sections and read-only constants whose
-addresses are insignificant. It can give distinct functions the same address.
+addresses are insignificant. A dynamic export protects its read-only data
+section even if no input records the address in `.llvm_addrsig`. Distinct
+functions can still receive the same address.
 `--icf=none` disables it again. The last option wins. With
 `--print-icf-sections`, the linker prints each winner and the sections it
 replaces to standard output in link order. Folding requires a final link

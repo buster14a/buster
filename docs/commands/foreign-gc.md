@@ -32,5 +32,7 @@ hash collision. The driver tests under `tests/foreign/icf` check identical
 output and reports across lane requests, mutual and self recursion, GC,
 different relocation targets and addends, symbol versions, preemption,
 address-significant data, debug tombstones and the remaining FDE count.
+A separately compiled consumer compares the addresses of exported constants
+while an identical pair of hidden constants in the same library folds.
 `--cross-check` compares the executable cases with lld. Buster keeps different
 personalities separate even when lld folds the two bodies.
