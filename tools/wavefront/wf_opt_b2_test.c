@@ -1731,6 +1731,70 @@ static bool b2_run_float_conditions(bool quiet)
     return ok;
 }
 
+// Round-trip both rows for every final SIMD width. End the input at the array boundary so ASan can see any overread.
+static bool b2_run_columns(bool quiet)
+{
+    WfOptInst insts[65];
+    WfOptInstAux aux[65];
+    uint8_t homes[] = { WF_IR_TY_F32, WF_IR_TY_PTR };
+    _Alignas(64) uint8_t bytes[128u * 32u];
+    bool ok = true;
+    for (uint32_t n = 0u; n <= 65u && ok; n += 1u)
+    {
+        const uint32_t nh = n > 0u && n % 2u == 0u ? 2u : 0u;
+        WfOptBlock blk = { .inst_count = n, .hw_count = nh };
+        WfOptFunc fn = {
+            .inst_count = n, .insts = insts + (65u - n), .aux = aux + (65u - n), .block_count = 1u, .blocks = &blk,
+            .home_count = nh, .home_tys = homes, .home_write_count = nh,
+        };
+        for (uint32_t i = 0u; i < n; i += 1u)
+        {
+            fn.insts[i] = (WfOptInst){ (uint8_t)(i + 1u), (uint8_t)(0x80u + i), (uint16_t)(0xabcdu - i),
+                                       0x12345678u + i, 0x89abcdefu - i, 0x77777777u ^ i };
+            fn.aux[i] = (WfOptInstAux){ UINT64_C(0xfedcba9876543210) + i, 0x65432100u + i, 0xaaffffffu - i };
+        }
+        // A branch reading a home across the writes needs an extra i64, taking 62 rows past the first 64 values.
+        if (nh > 0u)
+        {
+            fn.insts[n - 1u].op = WF_IR_OP_COND_BR;
+            fn.insts[n - 1u].op0 = n + 1u;
+        }
+        const uint32_t values = n + (nh > 0u ? 3u : 0u);
+        const uint32_t pad = values <= 64u ? 64u : 128u;
+        memset(bytes, 0xa5, sizeof(bytes));
+        WfOptIrArena arena = { .base = bytes, .cap = sizeof(bytes), .high_water = sizeof(bytes) };
+        WfOptSoAFunc sf;
+        ok = wf_b2_soa_build_func(&arena, &fn, &sf) && sf.base_fn == &fn && sf.block_count == 1u &&
+             sf.inst_count == n && sf.inst_pad == (n <= 64u ? 64u : 128u) && sf.home_count == nh &&
+             sf.val_count == values && sf.val_pad == pad && arena.used == 32u * pad;
+        for (uint32_t i = 0u; i < n && ok; i += 1u)
+        {
+            const WfOptInst row = { sf.op[i], sf.ty[i], sf.flags[i], sf.op0[i], sf.op1[i], sf.op2[i] };
+            const WfOptInstAux extra = { sf.imm_u64[i], sf.alias_id[i], sf.meta[i] };
+            ok = memcmp(&row, fn.insts + i, sizeof(row)) == 0 && memcmp(&extra, fn.aux + i, sizeof(extra)) == 0;
+        }
+        for (uint32_t i = n; i < pad && ok; i += 1u)
+        {
+            const uint8_t ty = i < n + nh ? homes[i - n] : i < values ? WF_IR_TY_I64 : 0u;
+            ok = sf.op[i] == 0u && sf.ty[i] == ty && sf.flags[i] == 0u && sf.op0[i] == BUSTER_WF_IR_VAL_NONE &&
+                 sf.op1[i] == BUSTER_WF_IR_VAL_NONE && sf.op2[i] == BUSTER_WF_IR_VAL_NONE && sf.imm_u64[i] == 0u &&
+                 sf.alias_id[i] == 0u && sf.meta[i] == 0u;
+        }
+        arena.used = 0u;
+        arena.cap = 32u * pad - 1u;
+        ok = ok && !wf_b2_soa_build_func(&arena, &fn, &sf);
+        if (!ok)
+        {
+            fprintf(stderr, "SELF-TEST FAIL [B2 columns] rows=%u homes=%u\n", n, nh);
+        }
+    }
+    if (ok && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: column round-trip and padding for 0 through 65 rows\n");
+    }
+    return ok;
+}
+
 static bool b2_run_self_test(const char* dump_mop_path, bool quiet)
 {
     bool ok = false;
@@ -2254,8 +2318,12 @@ int main(int argc, char** argv)
 
     if (arg_ok && do_self_test)
     {
-        rc = (b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_run_float_conditions(quiet) && b2_run_described(quiet) && b2_run_graphs(quiet) && b2_run_loop_order(quiet) && b2_run_register_numbers(quiet) &&
-              b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) && b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_operand_symbols(quiet) && b2_run_wide_refusals(quiet) && b2_run_call_prices(quiet) && b2_run_call_choices(quiet) && b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet)) ? 0 : 1;
+        rc = (b2_run_columns(quiet) && b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) &&
+              b2_run_float_conditions(quiet) && b2_run_described(quiet) && b2_run_graphs(quiet) && b2_run_loop_order(quiet) &&
+              b2_run_register_numbers(quiet) && b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) &&
+              b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_operand_symbols(quiet) &&
+              b2_run_wide_refusals(quiet) && b2_run_call_prices(quiet) && b2_run_call_choices(quiet) &&
+              b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
     {
