@@ -130,13 +130,14 @@ Today's files are in `src/buster/compiler/`.
 | `write` | Lays out, patches and writes an executable | `executable.c`, `executable_impl.c` | `write.{h,c}`, `write_impl.c` |
 | `options` | Options about the output | `linker_options.c` | `options.{h,c}` |
 | `order` | The order of names that doesn't depend on lanes | `foreign_order.c` | `order.{h,c}` |
-| `resolve` | Opens the inputs, resolves names, picks COMDAT groups | `foreign.c` | `resolve.{h,c}` |
+| `resolve` | Opens the inputs, resolves names, picks COMDAT groups, prints input paths | `foreign.c`, part of `foreign_driver.c` | `resolve.{h,c}` |
 | `unwind` | Prunes unwind records | `foreign_unwind.c` | `unwind.{h,c}` |
 | `converted` | The types of a converted link, for `debug` and others before `convert` | parts of `foreign_link.c` and `foreign_unwind_link.c` | `converted.h` |
 | `debug` | Debug sections, with their strings merged | `foreign_debug.c`, `foreign_debug_strings.c` | `debug.{h,c}`, `debug_strings.c` |
 | `convert` | Makes a link of the resolved inputs | `foreign_link.c`, `foreign_link_lanes.c`, `foreign_unwind_link.c` | `convert.{h,c}`, `convert_lanes.c`, `convert_unwind.c` |
 | `literals` | Merges strings and constants | `foreign_literals.c`, `foreign_constants.c` | `literals.{h,c}`, `literals_constants.c` |
-| `gc` | Drops sections that nothing reaches | `foreign_gc.c`, `foreign_gc_link.c` | `gc.{h,c}`, `gc_link.c` |
+| `gc` | Drops sections that nothing reaches | `foreign_gc.c`, most of `foreign_gc_link.c` | `gc.{h,c}`, `gc_link.c` |
+| `icf` | Folds identical sections between marking and compaction | `foreign_icf.c`, part of `foreign_gc_link.c` | `icf.{h,c}` |
 | `place` | Where `INSERT` and an order file put sections | `foreign_place.c` | `place.{h,c}` |
 | `relink` | `-r` | `foreign_relink.c` | `relink.{h,c}` |
 | `driver` | A whole link, from its command line on | `foreign_driver.c` | `driver.{h,c}` |
@@ -228,7 +229,7 @@ Today's files are in `tools/wavefront/`, the linker's two in `src/buster/compile
 | The rules about C's types | in `type`, but for those that need more of the lowering than a structure's body | [#6409](https://github.com/buster14a/buster/pull/6409) |
 | The other hosts' vectors | in `isa` | [#6407](https://github.com/buster14a/buster/pull/6407) |
 | C++'s and Rust's meaning of programs | an area of its own after the compiler's | [#6135](https://github.com/buster14a/buster/issues/6135) |
-| `icf` and `gdb_index` | after `gc` and after `debug` | [the linker suite](linker-suite.md#later-steps) |
+| `gdb_index` | after `debug` | [the linker suite](linker-suite.md#later-steps) |
 
 The target's constants, `target.h`, go with `type`, since they name its functions. [Target 2](targets.md) gives the
 target's description a place of its own.
@@ -369,6 +370,12 @@ rest keep their file, under its new name.
 | `foreign_order.c` | `resolve` 1 |
 | `foreign_unwind_link.c` | `converted` 1 |
 | `c_wavefront_pp.c` | `engine` 1 |
+
+With the new file from [#6479](https://github.com/buster14a/buster/pull/6479) the table now has 79 modules, including `icf`.
+The table gives it `foreign_gc_link_compact` and its wrapper `foreign_gc_link`. They coordinate marking,
+folding and compaction, so `icf` can use `gc` in that order. Both the folding report and the link map
+print input paths. Their shared `foreign_driver_map_object` belongs to `resolve`, which knows each input
+and its archive member.
 
 ## The check
 
