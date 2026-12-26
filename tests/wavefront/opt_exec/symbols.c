@@ -44,16 +44,21 @@ static int late(int x)
     return early(x) * 5 + calls;
 }
 
+// Each call changes the object that the next one reads, so each is a statement of its own.
 static int latest(const char* s)
 {
-    return late(strcmp(s, "in the middle") < 0 ? 2 : 3) + late(counter);
+    const int some = late(strcmp(s, "in the middle") < 0 ? 2 : 3);
+    const int more = late(counter);
+    return some + more;
 }
 
 int main(void)
 {
     before(4);
     printf("%u\n", many(1u));
-    printf("%d %d\n", latest("first"), latest("last"));
+    const int first = latest("first");
+    const int last = latest("last");
+    printf("%d %d\n", first, last);
     before(8);
     printf("%d\n", counter);
     return 0;
