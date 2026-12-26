@@ -2260,6 +2260,7 @@ BUSTER_WF_PRESERVE_COLD static WfType wf_parse_typeof_cold(WfEngine* eng, uint32
 BUSTER_WF_PRESERVE_TAIL_COLD static WfType wf_parse_auto_type_cold(WfEngine* eng, uint32_t p, uint32_t limit);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_count_unsized_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32_t lbrace_pos, uint32_t limit);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_make_array_type_cold(WfEngine* eng, uint32_t elem_ty, uint32_t elem_count);
+static WfType wf_type_array_of(WfEngine* eng, WfType element, uint32_t count);
 static inline bool wf_ty_is_vla(const WfEngine* eng, uint32_t t);
 BUSTER_WF_COLD static uint32_t wf_vla_count_cold(WfEngine* eng, uint32_t s, uint32_t e);
 BUSTER_WF_COLD static bool wf_tokens_have_effect_cold(const uint8_t* kinds, uint32_t s, uint32_t e);
@@ -13819,7 +13820,8 @@ static uint64_t wf_lower_cond_gnu_cold(WfEngine* eng, WfVal cond, uint8_t rreg)
     {
         const uint32_t csz = wf_ty_size_log2(cty) < 2u ? 2u : wf_ty_size_log2(cty);
         wf_emit_load_lval(eng, cond, rreg);
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_TEST_RR, csz, rreg, rreg, 0u, 0u, 0));
+        // Not a `test`: behind one, wf_mark_null_tests takes the value to be done with.
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_OR_RR, csz, rreg, rreg, 0u, 0u, 0));
     }
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, WF_CC_NE, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_end));
     return ((uint64_t)lbl_end << 32) | ((uint64_t)(cty & BUSTER_WF_TY_MASK) << 8) | (uint64_t)rreg;
@@ -18965,6 +18967,21 @@ static uint32_t wf_init_find_elem_end_cold(
     return result;
 }
 
+// Skips the element at P that a braced array has no place for, as clang and gcc do. It would go over what follows the array (#5494, #6423). Returns
+// where the next one starts.
+BUSTER_WF_PRESERVE_END_COLD
+static uint32_t wf_init_skip_excess(WfEngine* eng, uint32_t p, uint32_t limit)
+{
+    const WfTile* const tile = eng->tile;
+    uint32_t next = wf_init_find_elem_end_cold(tile->kind, tile->brace_depth, tile->paren_depth, p, limit);
+    next += next < limit && tile->kind[next] == WF_TOK_COMMA ? 1u : 0u;
+    next += next == p ? 1u : 0u;
+#if BUSTER_WF_ENABLE_TRACE
+    wf_census_skip(eng, WF_CSKIP_INIT_EXCESS_ARRAY, next - p);
+#endif
+    return next;
+}
+
 // Find matching `}` at target_bd starting at `start` (used to verify end of non-matching compound literals).
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_init_find_rbrace_cold(
@@ -21029,23 +21046,7 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                         {
                             if (BUSTER_UNLIKELY(fr->count != 0u && fr->idx >= fr->count))
                             {
-                                // Excess initializer element inside a braced array: skip it, as clang does, instead of
-                                // storing it past the array's end (#5494).
-#if BUSTER_WF_ENABLE_TRACE
-                                const uint32_t skip_s = p;
-#endif
-                                p = wf_init_find_elem_end_cold(kinds, bdepths, pdepths, p, limit);
-                                if (p < limit && kinds[p] == WF_TOK_COMMA)
-                                {
-                                    p += 1u;
-                                }
-                                if (p == op)
-                                {
-                                    p += 1u;
-                                }
-#if BUSTER_WF_ENABLE_TRACE
-                                wf_census_skip(eng, WF_CSKIP_INIT_EXCESS_ARRAY, p - skip_s);
-#endif
+                                p = wf_init_skip_excess(eng, p, limit);
                                 continue;
                             }
                             target_off = fr->base_off + (int32_t)(fr->idx * fr->stride);
@@ -27509,6 +27510,11 @@ static uint32_t wf_init_global_step_cold(
                     continue;
                 }
             }
+            if (BUSTER_UNLIKELY(fr->count != 0u && fr->idx >= fr->count))
+            {
+                p = wf_init_skip_excess(eng, p, limit);
+                continue;
+            }
             target_off = (uint32_t)fr->base_off + fr->idx * fr->stride;
             target_ty = fr->elem_ty;
             fr->idx += 1u;
@@ -28323,6 +28329,36 @@ static void wf_local_fn_def_check_cold(WfEngine* eng, uint32_t params, uint32_t 
 
 BUSTER_WF_COLD static uint32_t wf_parse_typedef_item_cold(WfEngine* eng, uint32_t p, uint32_t limit, WfType* type_io, uint32_t* out_id);
 
+// What a declaration in a body says of the function ID: an alignment, unless REQ is 0, and the attributes that concern its symbol.
+BUSTER_WF_PRESERVE_END_COLD
+static void wf_note_local_fn(WfEngine* eng, uint32_t id, uint32_t req)
+{
+    if (req != 0u)
+    {
+        wf_note_fn_align_cold(eng, id, req);
+    }
+    wf_note_decl_link(eng, id);
+}
+
+// The attributes and the asm label behind the declarator of VID, up to END. Returns where they end.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_skip_declarator_attrs(WfEngine* eng, uint32_t p, uint32_t end, uint32_t vid)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    while (p < end && (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_ASM))
+    {
+        if (kinds[p] == WF_TOK_KW_ATTRIBUTE)
+        {
+            wf_skip_attr_cold(eng, &p, end, NULL);
+        }
+        else
+        {
+            wf_parse_asm_rename_cold(eng, &p, end, vid);
+        }
+    }
+    return p;
+}
+
 BUSTER_WF_PRESERVE_COLD_OZ
 static uint32_t wf_lower_local_decl_loop_cold(
     WfEngine* eng, uint32_t p, uint8_t decl_bd, uint32_t base_ty, WfTypeCode base_ex, bool is_static, bool is_extern, bool is_tls)
@@ -28341,14 +28377,16 @@ static uint32_t wf_lower_local_decl_loop_cold(
     {
         stmt_semi = wf_next_bit(tile->semi_mask, stmt_semi + 1u, body_end);
     }
-    // `cleanup(fn)` before the declarators applies to each; after one, to that one (#5572).
+    // `cleanup(fn)` before the declarators applies to each; after one, to that one (#5572). So do the attributes that concern a symbol.
     const uint32_t lead_cleanup = eng->decl_cleanup_fn;
+    const uint8_t lead_link = eng->decl_link_attrs;
     const uint32_t first_p = p;
     while (p < stmt_semi)
     {
         const uint32_t old_p = p;
         wf_expect_item(eng, first_p, p);
         eng->decl_cleanup_fn = lead_cleanup;
+        eng->decl_link_attrs = lead_link;
         eng->vm_live = 0u;
         eng->vm_eval = true; // while this declarator is read
         uint32_t dty = base_ty;
@@ -28462,17 +28500,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                     wf_fail_cold(eng, "this parenthesized declarator of a local variable is not supported");
                 }
             }
-            while (p < stmt_semi && (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_ASM))
-            {
-                if (kinds[p] == WF_TOK_KW_ATTRIBUTE)
-                {
-                    wf_skip_attr_cold(eng, &p, stmt_semi, NULL);
-                }
-                else
-                {
-                    wf_parse_asm_rename_cold(eng, &p, stmt_semi, vid);
-                }
-            }
+            p = wf_skip_declarator_attrs(eng, p, stmt_semi, vid);
             if (vid != 0u && BUSTER_UNLIKELY(wf_ty_is_fn_type(dty)))
             {
                 // `F f;` (#5740) and `__typeof__(f) g;` (#6042) in a body declare a function, as `int f(char *);` below does.
@@ -28494,10 +28522,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         wf_set_ty_extra(eng, vid, result_code);
                     }
                 }
-                if (req != 0u)
-                {
-                    wf_note_fn_align_cold(eng, vid, req);
-                }
+                wf_note_local_fn(eng, vid, req);
                 if (p < stmt_semi && kinds[p] == WF_TOK_COMMA)
                 {
                     p += 1u;
@@ -28546,14 +28571,8 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         wf_local_fn_def_check_cold(eng, params, p, stmt_semi);
                     }
                     eng->decl_req_align = lead_req;
-                    if (p < stmt_semi && kinds[p] == WF_TOK_KW_ATTRIBUTE)
-                    {
-                        wf_skip_attr_cold(eng, &p, stmt_semi, NULL);
-                    }
-                    if (BUSTER_UNLIKELY(eng->decl_req_align != 0u))
-                    {
-                        wf_note_fn_align_cold(eng, vid, eng->decl_req_align);
-                    }
+                    p = wf_skip_declarator_attrs(eng, p, stmt_semi, vid);
+                    wf_note_local_fn(eng, vid, eng->decl_req_align);
                     if (p < stmt_semi && kinds[p] == WF_TOK_COMMA)
                     {
                         p += 1u;
@@ -29012,9 +29031,9 @@ static uint32_t wf_lower_local_decl_loop_cold(
     return stmt_semi < body_end ? stmt_semi + 1u : body_end;
 }
 
-// A local declaration; cleanup_fn is a `cleanup(fn)` attribute that began the statement (#5572), else 0.
+// A local declaration, whose specifiers may begin with attributes.
 BUSTER_WF_PRESERVE_COLD_OZ
-static uint32_t wf_lower_local_decl_attr_cold(WfEngine* eng, uint32_t p, uint32_t cleanup_fn)
+static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
 {
     uint32_t result;
     const WfTile* const tile = eng->tile;
@@ -29032,7 +29051,7 @@ static uint32_t wf_lower_local_decl_attr_cold(WfEngine* eng, uint32_t p, uint32_
     eng->decl_link_attrs = 0u;
     eng->decl_attr_mode = 0u;
     eng->decl_is_transparent = false;
-    eng->decl_cleanup_fn = cleanup_fn;
+    eng->decl_cleanup_fn = 0u;
     eng->vm_live = 0u;
     eng->vm_eval = true;
     const bool has_type = wf_parse_type_spec(eng, &dp, body_end, &base_ty, &is_static, &is_extern, &is_typedef);
@@ -29154,12 +29173,6 @@ static uint32_t wf_lower_local_decl_attr_cold(WfEngine* eng, uint32_t p, uint32_
         result = p + 1u;
     }
     return result;
-}
-
-BUSTER_WF_PRESERVE_COLD_OZ
-static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
-{
-    return wf_lower_local_decl_attr_cold(eng, p, 0u);
 }
 
 BUSTER_WF_WARM_OZ
@@ -29783,6 +29796,29 @@ static uint32_t wf_lower_break_cont_cold(WfEngine* eng, uint32_t p, uint32_t bod
     return p;
 }
 
+// Attributes that begin a statement. In front of a declaration they are among its specifiers. Returns where to go on.
+BUSTER_WF_PRESERVE_END_COLD
+static uint32_t wf_lower_stmt_attribute(WfEngine* eng, uint32_t p, uint32_t body_end)
+{
+    const WfTile* const tile = eng->tile;
+    const uint8_t* const kinds = tile->kind;
+    uint32_t behind = p;
+    while (behind + 1u < body_end && kinds[behind] == WF_TOK_KW_ATTRIBUTE && kinds[behind + 1u] == WF_TOK_LPAREN)
+    {
+        behind = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, behind + 2u, body_end, tile->paren_depth[behind + 1u]) + 1u;
+    }
+    if (behind < body_end && kinds[behind] != WF_TOK_KW_ATTRIBUTE && wf_can_start_type(eng, kinds[behind], tile->data[behind]))
+    {
+        p = wf_lower_local_decl_cold(eng, p);
+    }
+    else
+    {
+        wf_skip_attr_cold(eng, &p, body_end, NULL);
+    }
+    eng->decl_cleanup_fn = 0u;
+    return p;
+}
+
 // Outlined rare statement dispatcher (FOR/DO/SWITCH/CASE/DEFAULT/GOTO/BREAK/CONTINUE/general-decl/rare-expr-stmt).
 BUSTER_WF_PRESERVE_COLD_OZ
 static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctrl_sp)
@@ -30120,14 +30156,7 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                             {
                                 if (k == WF_TOK_KW_ATTRIBUTE)
                                 {
-                                    eng->decl_cleanup_fn = 0u;
-                                    wf_skip_attr_cold(eng, &p, body_end, NULL);
-                                    const uint32_t cleanup_fn = eng->decl_cleanup_fn;
-                                    if (BUSTER_UNLIKELY(cleanup_fn != 0u) && p < body_end && wf_can_start_type(eng, kinds[p], datas[p]))
-                                    {
-                                        p = wf_lower_local_decl_attr_cold(eng, p, cleanup_fn);
-                                    }
-                                    eng->decl_cleanup_fn = 0u;
+                                    p = wf_lower_stmt_attribute(eng, p, body_end);
                                     const uint32_t top_bd = ctrl_sp > 0u ? (uint32_t)ctrl[ctrl_sp - 1u].target_bdepth : 0u;
                                     result = ((uint64_t)((ctrl_sp << 8) | top_bd) << 32) | (uint64_t)p;
                                 }
@@ -30796,6 +30825,7 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
                 else
                 {
                     eng->decl_req_align = 0u;
+                    eng->decl_link_attrs = 0u;
                     result = wf_lower_local_decl_loop_cold(eng, p, decl_bd, base_ty, saved_base_ex, false, false, false);
                 }
                 break;

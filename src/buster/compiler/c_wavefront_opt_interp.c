@@ -15,7 +15,7 @@
 // Standalone test/oracle tool: NOT linked into lean static buster-wf-cc or buster-wf-opt.
 #pragma once
 
-#include <immintrin.h>
+#include <buster/compiler/host_isa.h>
 #include <math.h>
 #include <stdlib.h>
 #include <buster/compiler/c_wavefront_number.c>
@@ -2947,12 +2947,37 @@ static __m128i wf_interp_vec(uint32_t word, uint32_t from, __m128i a, __m128i b,
         case WF_VEC_PCMPGTB: r = _mm_cmpgt_epi8(a, b); break;
         case WF_VEC_PCMPGTW: r = _mm_cmpgt_epi16(a, b); break;
         case WF_VEC_PCMPGTD: r = _mm_cmpgt_epi32(a, b); break;
-        case WF_VEC_ADDPS: r = _mm_castps_si128(_mm_add_ps(fa, fb)); break;
-        case WF_VEC_ADDPD: r = _mm_castpd_si128(_mm_add_pd(da, db)); break;
+        case WF_VEC_ADDPS:
+        {
+            // x86 returns the first operand's quieted NaN when both lanes are NaN; Clang's _mm_add_ps may commute VEX operands.
+            const __m128i both = _mm_castps_si128(_mm_and_ps(_mm_cmpunord_ps(fa, fa), _mm_cmpunord_ps(fb, fb)));
+            const __m128i first = _mm_or_si128(a, _mm_set1_epi32(0x00400000));
+            r = _mm_or_si128(_mm_and_si128(both, first), _mm_andnot_si128(both, _mm_castps_si128(_mm_add_ps(fa, fb))));
+            break;
+        }
+        case WF_VEC_ADDPD:
+        {
+            const __m128i both = _mm_castpd_si128(_mm_and_pd(_mm_cmpunord_pd(da, da), _mm_cmpunord_pd(db, db)));
+            const __m128i first = _mm_or_si128(a, _mm_set1_epi64x(INT64_C(0x0008000000000000)));
+            r = _mm_or_si128(_mm_and_si128(both, first), _mm_andnot_si128(both, _mm_castpd_si128(_mm_add_pd(da, db))));
+            break;
+        }
         case WF_VEC_SUBPS: r = _mm_castps_si128(_mm_sub_ps(fa, fb)); break;
         case WF_VEC_SUBPD: r = _mm_castpd_si128(_mm_sub_pd(da, db)); break;
-        case WF_VEC_MULPS: r = _mm_castps_si128(_mm_mul_ps(fa, fb)); break;
-        case WF_VEC_MULPD: r = _mm_castpd_si128(_mm_mul_pd(da, db)); break;
+        case WF_VEC_MULPS:
+        {
+            const __m128i both = _mm_castps_si128(_mm_and_ps(_mm_cmpunord_ps(fa, fa), _mm_cmpunord_ps(fb, fb)));
+            const __m128i first = _mm_or_si128(a, _mm_set1_epi32(0x00400000));
+            r = _mm_or_si128(_mm_and_si128(both, first), _mm_andnot_si128(both, _mm_castps_si128(_mm_mul_ps(fa, fb))));
+            break;
+        }
+        case WF_VEC_MULPD:
+        {
+            const __m128i both = _mm_castpd_si128(_mm_and_pd(_mm_cmpunord_pd(da, da), _mm_cmpunord_pd(db, db)));
+            const __m128i first = _mm_or_si128(a, _mm_set1_epi64x(INT64_C(0x0008000000000000)));
+            r = _mm_or_si128(_mm_and_si128(both, first), _mm_andnot_si128(both, _mm_castpd_si128(_mm_mul_pd(da, db))));
+            break;
+        }
         case WF_VEC_DIVPS: r = _mm_castps_si128(_mm_div_ps(fa, fb)); break;
         case WF_VEC_DIVPD: r = _mm_castpd_si128(_mm_div_pd(da, db)); break;
         case WF_VEC_CMPPS:
@@ -4308,7 +4333,8 @@ static void wf_interp_call(WfInterpState* stp, uint32_t esym, const WfInterpVal*
                 uint32_t n = 0u;
                 bool ok = wf_interp_val_to_bytes(&st, &vals[inst->op0], in[0], in[1], &n);
                 const uint32_t from = n;
-                for (uint32_t k = 1u; k < wf_ir_op_operand_count_tbl[op] && ok; k += 1u)
+                const uint32_t nops = op == WF_IR_OP_VEC_UN ? 1u : op == WF_IR_OP_VEC_BIN ? 2u : 3u;
+                for (uint32_t k = 1u; k < nops && ok; k += 1u)
                 {
                     ok = wf_interp_val_to_bytes(&st, &vals[operands[k]], in[2u * k], in[2u * k + 1u], &n);
                 }

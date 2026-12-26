@@ -74,8 +74,11 @@ fresh daemons, two of each build, and a daemon's time is the middle of its five 
 link (`synth_*`, `synthcpp_*` and `buster_self`) has fresh ones in every round. In four rounds of a relink each daemon has
 each of the four sets of files once. What a block shares can favour a build in all of its rounds.
 
+**A row is timed for 20 s in a hold,** and for 60 s if it's one of the 14 that scatter most: six links on the default lanes and
+eight relinks, by the list `linker_long`. A whole comparison takes about 100 minutes of timing, in 60 to 100 holds.
+
 The inputs are those of [the last linker record][record]. Earlier comparisons and earlier versions of this command went
-wrong in eleven ways, and it is built around them:
+wrong in twelve ways, and it is built around them:
 
 | What went wrong | What it does |
 | --- | --- |
@@ -89,6 +92,7 @@ wrong in eleven ways, and it is built around them:
 | Before a relink the harness slept. The idle cores' clock then made the daemons of one build [scatter by 16%][sampling] | It keeps asking the daemon whether it's there |
 | Each daemon had its own object and output for a whole hold. That favoured one of two equal builds by [up to 4%][sampling], and the interval didn't show it | Each round deals the four sets of files anew, and in four rounds each daemon has each set once |
 | Ten rounds with the same copies counted as ten samples, though they can depend on each other | One interval counts blocks and not rounds |
+| With 20 s for every row two equal builds passed all 35 of them in only [one of ten comparisons][sampling]: too many stayed undecided | The rows that scatter most get 60 s |
 | One of two equal builds read [1.3% and 1.6% faster][sampling] in two holds, and no number of rounds in a hold shows that | One interval counts holds. The row's spans all three |
 
 **Only whole samples count.** The last line of a cell's samples is its receipt. It names the comparison, what was linked

@@ -10,7 +10,7 @@
 // Both start with a WfCorpusPrefix whose CRC32C covers every byte after it. Integers are little-endian.
 #pragma once
 
-#include <immintrin.h>
+#include <buster/compiler/host_isa.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>

@@ -261,7 +261,7 @@ a preset's tree with `cmake --fresh --preset NAME`, or build it with
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `BUSTER_HOST_ARCH` | `native` | `-march`, or `znver5` (benchmark builds) and `vector` (hosted CI, #2033), which both name the Zen 5 version's flags: `-march=x86-64-v4`, host_isa.h's other features and `-mtune=znver5` (`-maes -mgfni -mvaes -mavx512vbmi -mavx512vbmi2 -mavx512vpopcntdq -mavx512bitalg -mavx512vnni -mtune=znver5`). It isn't `-march=znver5`, whose SSE4A, AVX-VNNI and MWAITX `host_tier.h`'s start check doesn't ask for (#5827). Configuring fails for a target `host_isa.h` refuses, one without every AVX-512 feature it names (#2924): `x86-64`, the scalar baseline, is gone |
+| `BUSTER_HOST_ARCH` | `native` | `-march`, `znver5` (benchmark builds) and `vector` (hosted CI, #2033) for the Zen 5 version (`-march=x86-64-v4`, `host_isa.h`'s other features and `-mtune=znver5`, never `-march=znver5` whose SSE4A, AVX-VNNI and MWAITX `host_tier.h` doesn't ask for, #5827), or `v3` for the x86-64-v3 with AES-NI version (`-march=x86-64-v3 -maes`, #6270). Configuring fails for a target `host_isa.h` refuses (#2924): `x86-64`, the scalar baseline, is gone |
 | `BUSTER_SYSROOT` | none | An absolute, immutable Linux/x86-64 build root for hosted measurement preparation; pins the target to `x86_64-unknown-linux-gnu` and supplies headers and link inputs to target compiles, configuration probes and links |
 | `BUSTER_GCC_TOOLCHAIN` | the sysroot's `usr` | GCC prefix inside `BUSTER_SYSROOT`, with `lib/gcc`; requires a sysroot and prevents selecting the preparation host's GCC startfiles and libraries |
 | `BUSTER_DEBUG_INFO` | `1` | `0` leaves `-g` out of Release, a fifth of its build time; Develop keeps its line tables |
@@ -1558,6 +1558,12 @@ build/wf_bench --build-times report build/times-6269   # 0 every build passes, 1
   *slower* if the lower end is above it. Anything else gets five rounds more, up
   to 15. A build that is *undecided* then doesn't pass either: the pull request
   shows its numbers, and only the owner can accept them.
+- **The wall time of a clean build may stay open.** It ends with one long
+  compile and scatters by 2% to 3% from round to round, so deciding it would take
+  60 to 150 rounds. After 15 its CPU time decides alone, and the report says
+  *wall time open*. If it is shown to be slower, the build fails all the same.
+  One that is 4% slower is found in at least 96% of the cases, one that is 3%
+  slower in 72% (Release) or 93% (Develop), and an unchanged one fails in 1%.
 - **The 95% are those of one look,** and a build that is open gets up to two
   more. So one that is exactly 1% slower passes in about 6% of the cases, and
   one that is 1.5% slower in 1.3% at most, if a round's noise is 2% or less.

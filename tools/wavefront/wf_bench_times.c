@@ -20,6 +20,9 @@
 //   slower      the lower end is above 1.01
 //   undecided   anything else: five rounds more, up to 15, and what is undecided then doesn't pass
 //
+// Only the wall time of a clean build may stay undecided. It ends with one long compile, and scatters by 2% to 3% from round to round, so
+// it would take 60 to 150 rounds. Then its CPU time decides, and the report says that its wall time is open. Slower still fails.
+//
 // A median ratio above the median noise, the rule before, called one of twelve times of two equal trees slower.
 //
 // A cell of samples counts only if each of its builds is there once and its receipt names the comparison and the toolchain. The
@@ -357,12 +360,19 @@ static TimesVerdict times_verdict(TimesResult result)
     return result.high <= BUSTER_TIMES_LIMIT ? TIMES_PASSES : result.low > BUSTER_TIMES_LIMIT ? TIMES_SLOWER : TIMES_UNDECIDED;
 }
 
-// The verdict of a scenario's first `rounds` rounds: the worse one of wall time and CPU time.
+// Whether a scenario's wall time stays open: it's a clean build's, and all the rounds that there can be don't decide it.
+static bool times_open(const char* directory, const TimesSettings* settings, uint32_t scenario, uint32_t rounds)
+{
+    return times_scenarios[scenario].old_text == NULL && rounds == BUSTER_TIMES_ROUNDS_MOST && times_verdict(times_result(directory, settings, scenario, false, rounds)) == TIMES_UNDECIDED;
+}
+
+// The verdict of a scenario's first `rounds` rounds: the worse one of wall time and CPU time, or that of the CPU time alone if the wall
+// time stays open.
 static TimesVerdict times_judge(const char* directory, const TimesSettings* settings, uint32_t scenario, uint32_t rounds)
 {
     const TimesVerdict wall = times_verdict(times_result(directory, settings, scenario, false, rounds));
     const TimesVerdict cpu = times_verdict(times_result(directory, settings, scenario, true, rounds));
-    return wall > cpu ? wall : cpu;
+    return wall > cpu && !times_open(directory, settings, scenario, rounds) ? wall : cpu;
 }
 
 // The rounds that a scenario needs: five more as long as those that are there don't decide it.
@@ -538,8 +548,9 @@ static int times_print(const char* results, const TimesSettings* settings)
         const char* machine = wfb_corpora_ask(wfb_text("cat '%s/machine'", results));
         static const char* const verdicts[] = { "passes", "**undecided**", "**slower**" };
         uint32_t counts[3] = { 0u };
+        uint32_t open = 0u;
         printf("Builds of everything that ships, head `%.9s` against its base `%.9s` on the %s (`wf_bench --build-times`, `%s`). Means of rounds of two builds each, with the 95%% interval of head / "
-               "base in brackets. A build passes if the upper end is at most +1%%.\n\n",
+               "base in brackets. A build passes if the upper end is at most +1%%. A clean build's wall time may stay open, unless it's shown to be slower.\n\n",
                settings->head, settings->base, machine[0] != '\0' ? machine : "machine that gave no name", settings->identity);
         printf("| Build | Wall time: base, s | head, s | head / base | CPU time: base, s | head, s | head / base | Rounds | |\n"
                "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |\n");
@@ -553,8 +564,9 @@ static int times_print(const char* results, const TimesSettings* settings)
                 const TimesVerdict verdict = times_judge(results, settings, scenario, rounds);
                 printf("| %s | %.2f | %.2f | %+.2f%% (%+.2f to %+.2f) | %.1f | %.1f | %+.2f%% (%+.2f to %+.2f) | %u | %s |\n", times_scenarios[scenario].title, wall.times[0], wall.times[1],
                        100.0 * (wall.ratio - 1.0), 100.0 * (wall.low - 1.0), 100.0 * (wall.high - 1.0), cpu.times[0], cpu.times[1], 100.0 * (cpu.ratio - 1.0), 100.0 * (cpu.low - 1.0),
-                       100.0 * (cpu.high - 1.0), rounds, verdicts[verdict]);
+                       100.0 * (cpu.high - 1.0), rounds, verdict == TIMES_PASSES && times_open(results, settings, scenario, rounds) ? "passes, wall time open" : verdicts[verdict]);
                 counts[verdict] += 1u;
+                open += verdict == TIMES_PASSES && times_open(results, settings, scenario, rounds) ? 1u : 0u;
             }
         }
         // For tools/ci/receipt.c, whose other lines wfs_print_evidence has.
@@ -568,7 +580,9 @@ static int times_print(const char* results, const TimesSettings* settings)
         }
         printf("evidence toolchain builds-on-the-9700X %s\n", settings->tools);
         status = counts[TIMES_UNDECIDED] == 0u && counts[TIMES_SLOWER] == 0u ? 0 : 1;
-        printf("\n%s: %u pass, %u undecided, %u slower.\n", status == 0 ? "No build is slower by more than 1%" : "**Not every build passes**", counts[TIMES_PASSES], counts[TIMES_UNDECIDED], counts[TIMES_SLOWER]);
+        printf("\n%s: %u pass (%u with an open wall time), %u undecided, %u slower.\n",
+               status != 0 ? "**Not every build passes**" : open != 0u ? "No build is shown to be slower by more than 1%" : "No build is slower by more than 1%", counts[TIMES_PASSES], open, counts[TIMES_UNDECIDED],
+               counts[TIMES_SLOWER]);
     }
     return status;
 }
@@ -601,6 +615,7 @@ struct TimesTest
     double place;
     bool cpu; // the head is slower in CPU time alone
     bool wall; // or in wall time alone
+    bool steady; // the CPU time doesn't scatter
 };
 
 // Writes the cells of a scenario's rounds from `first` on.
@@ -618,9 +633,10 @@ static bool times_test_samples(const char* work, const TimesSettings* settings, 
             for (uint32_t slot = part * BUSTER_TIMES_SLOTS / parts; file != NULL && slot < (part + 1u) * BUSTER_TIMES_SLOTS / parts; slot += 1u)
             {
                 const uint32_t side = times_side(round, slot);
-                const double factor = (side == 1u ? 1.0 + 0.01 * test.scatter * scatters[round % 5u] : 1.0) * (slot == 0u ? 1.0 - 0.01 * test.place : 1.0);
+                const double place = slot == 0u ? 1.0 - 0.01 * test.place : 1.0;
+                const double factor = (side == 1u ? 1.0 + 0.01 * test.scatter * scatters[round % 5u] : 1.0) * place;
                 const double slower = side == 1u ? 1.0 + 0.01 * test.head : 1.0;
-                fprintf(file, "build slot=%u head=%u wall=%.5f cpu=%.5f\n", slot, side, 10.0 * factor * (test.cpu ? 1.0 : slower), 40.0 * factor * (test.wall ? 1.0 : slower));
+                fprintf(file, "build slot=%u head=%u wall=%.5f cpu=%.5f\n", slot, side, 10.0 * factor * (test.cpu ? 1.0 : slower), 40.0 * (test.steady ? place : factor) * (test.wall ? 1.0 : slower));
             }
             good = file != NULL && fprintf(file, "%s\n", times_receipt(settings, cell)) > 0 && fclose(file) == 0;
         }
@@ -662,6 +678,16 @@ static int wfb_self_test_times(void)
     ok = ok && times_test_verdict(work, &alone, edit, (TimesTest){ .head = 1.0, .scatter = 1.0 }, 15u, TIMES_UNDECIDED);
     ok = ok && times_test_verdict(work, &alone, edit, (TimesTest){ .head = 1.5, .scatter = 0.3, .cpu = true }, 5u, TIMES_SLOWER);
     ok = ok && times_test_verdict(work, &alone, edit, (TimesTest){ .head = 1.5, .scatter = 0.3, .wall = true }, 5u, TIMES_SLOWER);
+    // A clean build's wall time that scatters stays open after all the rounds, and not before. An edit's doesn't, nor does a clean build's
+    // CPU time, and what is slower fails.
+    const TimesSettings whole = { .only = "develop", .base = "b", .head = "h", .identity = settings.identity, .tools = settings.tools };
+    ok = ok && times_test_verdict(work, &whole, clean, (TimesTest){ .scatter = 3.0, .steady = true }, 15u, TIMES_PASSES) && times_open(work, &whole, clean, 15u) && !times_open(work, &whole, clean, 10u);
+    ok = ok && times_test_verdict(work, &alone, edit, (TimesTest){ .scatter = 3.0, .steady = true }, 15u, TIMES_UNDECIDED) && !times_open(work, &alone, edit, 15u);
+    ok = ok && times_test_verdict(work, &whole, clean, (TimesTest){ .head = 1.0, .scatter = 1.0 }, 15u, TIMES_UNDECIDED);
+    ok = ok && times_test_verdict(work, &whole, clean, (TimesTest){ .head = 5.0, .scatter = 3.0, .wall = true, .steady = true }, 5u, TIMES_SLOWER);
+    // Also when only the last rounds show it.
+    ok = ok && times_test_verdict(work, &whole, clean, (TimesTest){ .head = 2.4, .scatter = 3.0, .wall = true, .steady = true }, 15u, TIMES_SLOWER);
+    ok = ok && times_test_verdict(work, &whole, clean, (TimesTest){ .head = 1.5, .scatter = 0.3, .cpu = true }, 5u, TIMES_SLOWER);
     // The place in a round is neither side's.
     ok = ok && times_test_verdict(work, &alone, edit, (TimesTest){ .place = 2.0 }, 10u, TIMES_PASSES);
     // Both kinds of builds, a clean one in two cells a round.
@@ -705,7 +731,7 @@ static int wfb_self_test_times(void)
         }
     }
     (void)wfs_shell("rm -rf '%s'", work);
-    printf("wf_bench --self-test: --build-times %s (heads that pass, are slower or stay undecided, after five rounds, ten or fifteen; a place that is faster; the order of work; samples without a "
+    printf("wf_bench --self-test: --build-times %s (heads that pass, are slower or stay undecided, after five rounds, ten or fifteen; a clean build's wall time that stays open; a place that is faster; the order of work; samples without a "
            "build, by the wrong side or with another receipt; another toolchain%s; each edit put in and taken back)\n",
            ok ? "PASS" : "FAIL", named ? "" : ": NOT CHECKED, a tool is missing here");
     return ok ? 0 : 1;

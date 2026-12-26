@@ -439,15 +439,10 @@ optimizer/native
   today    wf_gates opt: wf_opt_b2_test --exec
 
 optimizer/encoder
-  proves   Each instruction's bytes, and each branch's length, equal LLVM's
-  owner    runner
-  today    wf_gates opt: wf_opt_enc_test --self-test
-
-optimizer/encoder-wide
-  proves   The wide encoder's bytes equal LLVM's and run
+  proves   Each scalar/vector instruction's bytes, branch lengths, alignment and silicon execution equal LLVM's
   owner    runner
   needs    avx512
-  today    wf_gates opt: wf_opt_enc_wide_test
+  today    wf_gates opt: wf_opt_enc_test --self-test
 
 optimizer/encoder-corpus
   proves   Two encodings of the same code compare equal, and other code doesn't
@@ -506,6 +501,24 @@ hosts/refusals
   needs    linux
   expects  The Zen 5 version alone is refused on Haswell and on Nehalem. The AVX2 version alone, and the file with both, run on Haswell
   today    wf_gates build: QEMU's Haswell and Nehalem
+
+hosts/vector-layer
+  proves   Every operation of host_isa.h's AVX2 vector layer matches real AVX-512 instructions, keeps masked accesses inside guard pages, agrees on AES hashes and covers every intrinsic in shipped sources
+  owner    runner
+  needs    avx512
+  today    drawn.yml draw-1: Check the AVX2 vector layer against AVX-512 instructions
+  today    hosts.yml v3: Check the vector layer audit, guard pages and AES agreement
+
+hosts/v3-match
+  proves   The AVX2 drivers give the Zen 5 drivers' objects, diagnostics and C++ output byte for byte, and refuse --host-tier=zen5 by name
+  owner    runner
+  needs    avx512
+  today    drawn.yml draw-1: Compare Zen 5 and AVX2 objects, messages and C++ output
+
+hosts/v3-gates
+  proves   Every wavefront gate passes for the AVX2 version without AVX-512 on the runner
+  owner    runner
+  today    hosts.yml v3: Run the AVX2 wavefront gates
 
 tools/runner
   proves   The parallel runner reports failures, crashes, timeouts and skips, and keeps to its CPUs
@@ -1028,6 +1041,7 @@ speed/generated-programs
 - 9700x.yml test
 - 9700x.yml fuzz
 - 9700x.yml wavefront
+- 9700x.yml hosts
 - 9700x.yml prepare-zen5
 - 9700x.yml auxiliary-build
 - bench-run.yml prepare-zen5
@@ -1073,6 +1087,7 @@ speed/generated-programs
 - 9700x.yml stop-tests: Cancel this candidate's run
 - 9700x.yml stop-fuzz: Cancel this candidate's run
 - 9700x.yml stop-wavefront: Cancel this candidate's run
+- 9700x.yml stop-hosts: Cancel this candidate's run
 - 9700x.yml stop-analyze: Cancel this candidate's run
 - 9700x.yml record: Write the coverage record
 - 9700x.yml record: Fail a nightly run that correctness blocked or a measurement failed
@@ -1148,6 +1163,11 @@ speed/generated-programs
 - hosted-inputs-drill.yml offline-wavefront: Take github.com's git and release host down too
 - hosted-inputs-drill.yml offline-warm: Prepare cold, as on a cache miss
 - hosted-inputs-drill.yml offline-warm: Take every external source down
+
+# hosts.yml
+- hosts.yml v3: Install official Clang 23.1.4 and test tools
+- hosts.yml v3: Read the wavefront corpora from the offline bundle
+- hosts.yml v3: Build the wavefront gates' runner
 
 # hotfix.yml
 - hotfix.yml hotfix: Leave the qualification to the merge queue
