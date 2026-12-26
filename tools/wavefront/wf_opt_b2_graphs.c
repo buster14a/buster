@@ -5,6 +5,8 @@
 //   - b2g_agree: K-LiveDCE's block order, layout and depths are the ones that the dominators give, for a graph or a whole function.
 //   - b2g_check: the sweep's loops are what the definition of a loop gives, worked out here with sets of blocks as bits, and it refuses the
 //     graphs that have a cycle with two entries and no others.
+//   - b2g_live_rows: random rows and variables on such a graph, where K-LiveDCE has to keep the rows and writes, and have the values alive
+//     into each block, that the definitions give, whether 64 bits are enough for the values or not (#6460).
 //   - The graphs: some by hand with the answers, every one of up to four blocks with up to two successors each, larger ones at random, and
 //     nests of up to 1,000 loops around one switch.
 #pragma once
@@ -12,6 +14,10 @@
 #define BUSTER_B2G_BLOCKS 16u
 #define BUSTER_B2G_SUCCS 4u
 #define BUSTER_B2G_RANDOM 60000u
+#define BUSTER_B2G_FUNCS 20000u
+#define BUSTER_B2G_ROWS 80u
+#define BUSTER_B2G_HOMES 48u
+#define BUSTER_B2G_WRITES (BUSTER_B2G_BLOCKS * 3u)
 
 // A function that is only blocks and edges, which is all that the block order reads.
 typedef struct B2Graph B2Graph;
@@ -713,6 +719,320 @@ static bool b2g_live_strips(WfOptIrArena* scratch, bool second_entry, uint32_t w
     return ok;
 }
 
+// Values as bits: the rows, and behind them the variables.
+typedef unsigned __int128 B2GraphSet;
+
+// Rows and writes on the blocks of a graph, and what the definitions say is alive.
+typedef struct B2GraphRows B2GraphRows;
+struct B2GraphRows
+{
+    uint32_t rows;
+    uint32_t homes;
+    uint32_t writes;
+    uint32_t at[BUSTER_B2G_ROWS + BUSTER_B2G_HOMES]; // the block that makes each row
+    uint8_t op[BUSTER_B2G_ROWS];
+    uint32_t op0[BUSTER_B2G_ROWS];
+    uint32_t op1[BUSTER_B2G_ROWS];
+    WfOptHomeWrite write[BUSTER_B2G_WRITES];
+    uint32_t written_in[BUSTER_B2G_WRITES];
+    B2GraphSet roots;                 // the rows that are needed whatever reads them
+    B2GraphSet alive;                 // the rows and variables that are needed
+    B2GraphSet crossing;              // those that a block reads and doesn't make
+    B2GraphSet in[BUSTER_B2G_BLOCKS]; // those that are alive into each block
+    uint64_t kept;                    // the writes that somebody reads
+};
+
+// How the functions went: all values in one word, too many for that from the start, too many once dead writes turned out to be live, or not tried, for
+// a cycle with two entries.
+typedef struct B2GraphWays B2GraphWays;
+struct B2GraphWays
+{
+    uint32_t joined;
+    uint32_t many;
+    uint32_t late;
+    uint32_t entries;
+};
+
+// One of the values that a row or write may read which may only read rows below BELOW, of blocks in DOMINATORS: a variable, a row, or nothing.
+static uint32_t b2g_operand(uint64_t* state, const B2GraphRows* r, uint32_t dominators, uint32_t below)
+{
+    uint32_t v = BUSTER_WF_IR_VAL_NONE;
+    for (uint32_t k = 0u; k < 4u && v == BUSTER_WF_IR_VAL_NONE; k += 1u)
+    {
+        const uint32_t q = b2g_random(state, below + r->homes);
+        if (q >= below)
+        {
+            v = r->rows + (q - below);
+        }
+        else if ((dominators >> r->at[q] & 1u) != 0u)
+        {
+            v = q;
+        }
+    }
+    return v;
+}
+
+// Puts random rows and writes on G's blocks, where SUCCS are the successors of those that can run.
+static void b2g_fill(uint64_t* state, B2Graph* g, const uint32_t* succs, B2GraphRows* r)
+{
+    const uint32_t nb = g->fn.block_count;
+    const uint32_t reached = b2g_reach(succs, 31u);
+    uint32_t dominators[BUSTER_B2G_BLOCKS] = { 0u };
+    uint32_t behind[BUSTER_B2G_BLOCKS] = { 0u };
+    for (uint32_t b = 0u; b < nb; b += 1u)
+    {
+        behind[b] = (reached >> b & 1u) != 0u ? reached & ~b2g_reach(succs, b) : 0u;
+        for (uint32_t todo = behind[b]; todo != 0u; todo &= todo - 1u)
+        {
+            dominators[__builtin_ctz(todo)] |= UINT32_C(1) << b;
+        }
+    }
+    memset(r, 0, sizeof(*r));
+    // Half of the functions are among the largest, where a word may not be enough.
+    const bool large = b2g_random(state, 2u) == 0u;
+    r->rows = BUSTER_B2G_ROWS - b2g_random(state, large ? 8u : BUSTER_B2G_ROWS - 8u);
+    r->homes = BUSTER_B2G_HOMES - b2g_random(state, large ? 8u : BUSTER_B2G_HOMES);
+    const uint32_t roots = 1u + b2g_random(state, 8u);
+    const uint32_t picks = 1u + b2g_random(state, 6u);
+    for (uint32_t v = 0u; v < r->rows; v += 1u)
+    {
+        // Of so many blocks the one that dominates most, since only blocks behind it can read the row.
+        uint32_t b = 0u;
+        uint32_t most = 0u;
+        for (uint32_t k = 0u; k < picks || most == 0u; k += 1u)
+        {
+            const uint32_t other = b2g_random(state, nb);
+            const uint32_t many = (uint32_t)__builtin_popcount(behind[other]);
+            b = many > most ? other : b;
+            most = many > most ? many : most;
+        }
+        r->at[v] = b;
+        r->op[v] = WF_IR_OP_ADD;
+        r->op0[v] = b2g_operand(state, r, dominators[b], v);
+        r->op1[v] = b2g_operand(state, r, dominators[b], v);
+        r->roots |= b2g_random(state, roots) == 0u ? (B2GraphSet)1u << v : 0u;
+    }
+    // A block's writes stand together, but the blocks can have any order. One that can't run may have some, too.
+    const uint32_t first = b2g_random(state, nb);
+    for (uint32_t k = 0u; k < nb; k += 1u)
+    {
+        const uint32_t b = (first + k) % nb;
+        const uint32_t home = b2g_random(state, r->homes);
+        const uint32_t some = b2g_random(state, 4u);
+        g->blocks[b].hw_off = r->writes;
+        for (uint32_t j = 0u; j < some && j < r->homes; j += 1u)
+        {
+            const uint32_t v = b2g_operand(state, r, dominators[b], r->rows);
+            if (v != BUSTER_WF_IR_VAL_NONE)
+            {
+                r->write[r->writes] = (WfOptHomeWrite){ .home = (home + j) % r->homes, .val = v };
+                r->written_in[r->writes] = b;
+                r->writes += 1u;
+            }
+        }
+        g->blocks[b].hw_count = r->writes - g->blocks[b].hw_off;
+    }
+    g->fn.inst_count = r->rows;
+    g->fn.home_count = r->homes;
+    g->fn.home_writes = r->write;
+    g->fn.home_write_count = r->writes;
+}
+
+// Block B reads value V, which is needed then. READS has what each block reads and doesn't make.
+static void b2g_read(B2GraphRows* r, B2GraphSet* reads, uint32_t b, uint32_t v)
+{
+    if (v != BUSTER_WF_IR_VAL_NONE)
+    {
+        const B2GraphSet bit = (B2GraphSet)1u << v;
+        r->alive |= bit;
+        reads[b] |= v >= r->rows || r->at[v] != b ? bit : 0u;
+    }
+}
+
+// What is needed and alive by the definitions, until nothing changes: what a needed row reads is needed, and what a write reads whose variable is alive behind
+// its block. A value is alive into a block that reads it, or in front of another one, unless the block makes or writes it.
+static void b2g_solve(const uint32_t* succs, uint32_t nb, B2GraphRows* r)
+{
+    B2GraphSet reads[BUSTER_B2G_BLOCKS] = { 0u };
+    B2GraphSet makes[BUSTER_B2G_BLOCKS] = { 0u };
+    for (uint32_t v = 0u; v < r->rows; v += 1u)
+    {
+        makes[r->at[v]] |= (B2GraphSet)1u << v;
+    }
+    for (uint32_t k = 0u; k < r->writes; k += 1u)
+    {
+        makes[r->written_in[k]] |= (B2GraphSet)1u << (r->rows + r->write[k].home);
+    }
+    r->alive = r->roots;
+    bool changed = true;
+    while (changed)
+    {
+        const B2GraphSet alive = r->alive;
+        for (uint32_t v = 0u; v < r->rows; v += 1u)
+        {
+            if ((r->alive >> v & 1u) != 0u)
+            {
+                b2g_read(r, reads, r->at[v], r->op0[v]);
+                b2g_read(r, reads, r->at[v], r->op1[v]);
+            }
+        }
+        for (uint32_t k = 0u; k < r->writes; k += 1u)
+        {
+            B2GraphSet behind = 0u;
+            for (uint32_t to = succs[r->written_in[k]]; to != 0u; to &= to - 1u)
+            {
+                behind |= r->in[__builtin_ctz(to)];
+            }
+            if ((behind >> (r->rows + r->write[k].home) & 1u) != 0u)
+            {
+                r->kept |= UINT64_C(1) << k;
+                b2g_read(r, reads, r->written_in[k], r->write[k].val);
+            }
+        }
+        changed = r->alive != alive;
+        for (uint32_t b = 0u; b < nb; b += 1u)
+        {
+            B2GraphSet in = reads[b];
+            for (uint32_t to = succs[b]; to != 0u; to &= to - 1u)
+            {
+                in |= r->in[__builtin_ctz(to)] & ~makes[b];
+            }
+            changed = changed || in != r->in[b];
+            r->in[b] = in;
+        }
+    }
+    for (uint32_t b = 0u; b < nb; b += 1u)
+    {
+        r->crossing |= reads[b];
+    }
+}
+
+static uint32_t b2g_count(B2GraphSet set)
+{
+    return (uint32_t)(__builtin_popcountll((uint64_t)set) + __builtin_popcountll((uint64_t)(set >> 64)));
+}
+
+// Whether K-LiveDCE's solution for up to 64 variables, and the solver behind it where a word isn't enough for all values, find what the definitions give for
+// random rows and writes on the graph of EDGES.
+static bool b2g_live_rows(WfOptIrArena* scratch, const B2GraphEdges* edges, uint64_t* state, B2GraphWays* ways)
+{
+    const size_t saved = scratch->used;
+    B2Graph g;
+    B2GraphRows r;
+    uint32_t succs[BUSTER_B2G_BLOCKS] = { 0u };
+    uint32_t order[BUSTER_B2G_BLOCKS];
+    uint32_t place[BUSTER_B2G_BLOCKS];
+    uint32_t depths[BUSTER_B2G_BLOCKS];
+    uint32_t layout[BUSTER_B2G_BLOCKS];
+    uint64_t live[4] = { 0u };
+    uint32_t uses[BUSTER_B2G_ROWS + BUSTER_B2G_HOMES] = { 0u };
+    uint8_t hw_live[BUSTER_B2G_WRITES] = { 0u };
+    uint32_t hw_bb[BUSTER_B2G_WRITES] = { 0u };
+    uint64_t pairs[BUSTER_B2G_ROWS * 2u + BUSTER_B2G_WRITES];
+    uint32_t wl[BUSTER_B2G_ROWS];
+    WfB2SoaXbbAcc xacc = { .up_pairs = pairs };
+    WfOptB2FuncOut out = { .live_bits = live, .rpo_order = order, .rpo_num = place, .layout = order };
+    WfB2SoaCtx ctx = { .inst_bb = r.at, .use_cnt = uses, .hw_live = hw_live, .hw_bb = hw_bb };
+    bool ok = b2g_make(scratch, &g, edges) && wf_b2_compute_rpo(scratch, &g.fn, order, place, &out.rpo_count);
+    const bool acyclic = (g.fn.flags & BUSTER_WF_IR_FN_ACYCLIC) != 0u;
+    if (ok && !acyclic)
+    {
+        out.layout = layout;
+        ok = wf_b2_compute_exact_loop_depth(scratch, &g.fn, order, place, out.rpo_count, depths, layout, &ctx.loops);
+    }
+    B2GraphSet known = 0u;
+    if (ok)
+    {
+        for (uint32_t ri = 0u; ri < out.rpo_count; ri += 1u)
+        {
+            const WfOptBlock* const blk = &g.blocks[order[ri]];
+            for (uint32_t s = 0u; s < blk->succ_count; s += 1u)
+            {
+                succs[order[ri]] |= UINT32_C(1) << g.succs[blk->succ_off + s];
+            }
+        }
+        b2g_fill(state, &g, succs, &r);
+        b2g_solve(succs, g.fn.block_count, &r);
+        const WfOptSoAFunc sf = {
+            .base_fn = &g.fn,
+            .inst_count = r.rows,
+            .home_count = r.homes,
+            .val_count = r.rows + r.homes,
+            .op = r.op,
+            .op0 = r.op0,
+            .op1 = r.op1,
+        };
+        uint32_t top = 0u;
+        for (uint32_t v = 0u; v < r.rows; v += 1u)
+        {
+            if ((r.roots >> v & 1u) != 0u)
+            {
+                live[v >> 6] |= UINT64_C(1) << (v & 63u);
+                wl[top] = v;
+                top += 1u;
+            }
+        }
+        wf_b2_soa_dce_drain_wl(&sf, &g.fn, live, uses, r.at, place, &xacc, wl, top);
+        for (uint32_t k = 0u; k < xacc.up_cnt; k += 1u)
+        {
+            known |= (B2GraphSet)1u << (uint32_t)pairs[k];
+        }
+        ok = wf_b2_soa_dce_homes_le64(scratch, &sf, &g.fn, &out, &ctx, &xacc, wl);
+    }
+    const B2GraphSet homes = ok ? (((B2GraphSet)1u << r.homes) - 1u) << r.rows : 0u;
+    const bool entries = acyclic || ctx.loops.from != NULL;
+    const bool enough = b2g_count((ok ? r.crossing : 0u) | homes) <= 64u;
+    const char* what = "no memory";
+    if (ok)
+    {
+        what = "the wrong way";
+        ok = (out.live_in_bits != NULL) == (entries && enough && r.crossing != 0u);
+        ways->joined += out.live_in_bits != NULL ? 1u : 0u;
+        ways->many += entries && b2g_count(known | homes) > 64u ? 1u : 0u;
+        ways->late += entries && !enough && b2g_count(known | homes) <= 64u ? 1u : 0u;
+        ways->entries += !entries ? 1u : 0u;
+    }
+    if (ok && out.live_in_bits == NULL && xacc.up_cnt != 0u)
+    {
+        what = "no memory for the other solver";
+        ok = wf_b2_soa_live_dataflow(scratch, &g.fn, &ctx, &out, &xacc, r.rows, r.rows + r.homes, 128u, acyclic);
+    }
+    for (uint32_t k = 0u; k < (ok ? r.writes : 0u) && ok; k += 1u)
+    {
+        what = "other writes";
+        ok = (hw_live[k] != 0u) == ((r.kept >> k & 1u) != 0u);
+    }
+    if (ok)
+    {
+        what = "other rows";
+        ok = (((B2GraphSet)live[1] << 64 | live[0]) & ~homes) == (r.alive & ~homes);
+    }
+    for (uint32_t ri = 0u; ri < out.rpo_count && ok; ri += 1u)
+    {
+        const uint32_t b = order[ri];
+        B2GraphSet in = 0u;
+        for (uint32_t w = 0u; w < out.live_in_stride_u64; w += 1u)
+        {
+            for (uint64_t bits = out.live_in_bits[(size_t)b * out.live_in_stride_u64 + w]; bits != 0u; bits &= bits - 1u)
+            {
+                const uint32_t x = w * 64u + (uint32_t)__builtin_ctzll(bits);
+                const uint32_t v = out.live_in_xbb_val[x];
+                what = "a value that doesn't know its bit";
+                ok = ok && ctx.xbb_id[v] == x;
+                in |= (B2GraphSet)1u << v;
+            }
+        }
+        what = ok ? "other values alive into a block" : what;
+        ok = ok && in == r.in[b];
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [live rows of graphs]: function %u, %s\n", ways->joined + ways->many + ways->late + ways->entries, what);
+    }
+    scratch->used = saved;
+    return ok;
+}
+
 static bool b2_run_graphs(bool quiet)
 {
     static const uint32_t nests[] = { 1u, 2u, 3u, 7u, 25u, 26u, 64u, 65u, 200u, 1000u };
@@ -748,6 +1068,18 @@ static bool b2_run_graphs(bool quiet)
         const uint32_t nest = nests[k / 8u];
         ok = b2g_try_nest(&scratch, nest, k % 2u == 0u ? 1u : nest, &state);
     }
+    B2GraphWays ways = { 0u };
+    for (uint32_t k = 0u; k < BUSTER_B2G_FUNCS && ok; k += 1u)
+    {
+        B2GraphEdges edges;
+        b2g_grow(&state, &edges);
+        ok = b2g_live_rows(&scratch, &edges, &state, &ways);
+    }
+    if (ok && (ways.joined < 10000u || ways.many < 200u || ways.late < 100u || ways.entries < 1000u))
+    {
+        fprintf(stderr, "SELF-TEST FAIL [live rows of graphs]: %u functions in one word, %u with too many values, %u only later, and %u with two entries\n", ways.joined, ways.many, ways.late, ways.entries);
+        ok = false;
+    }
     // Without graphs of both kinds the comparison would show nothing. B1's flag only spares the sweep a function that it would refuse.
     if (ok && (tally.swept < 50000u || tally.refused < 1000u || tally.flagged != 0u))
     {
@@ -758,6 +1090,7 @@ static bool b2_run_graphs(bool quiet)
     if (ok && !quiet)
     {
         printf("[SELF-TEST B2-SoA] PASS: live-ins match the fixed point for SSA and home phi inputs, and homes 0 and 64 survive at widths 64 and 514\n");
+        printf("[SELF-TEST B2-SoA] PASS: what is needed and alive of random rows and variables on graphs: %u functions in one word, %u with too many values, %u only later, and %u with two entries\n", ways.joined, ways.many, ways.late, ways.entries);
         printf("[SELF-TEST B2-SoA] PASS: the loops of %lu graphs: %u found in one sweep, %u that the sweep refuses though B1 doesn't flag them, and nests of up to 1,000 loops\n",
                (unsigned long)tried, tally.swept, tally.refused);
     }
