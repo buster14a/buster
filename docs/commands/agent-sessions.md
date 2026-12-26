@@ -1,8 +1,10 @@
 # Agent sessions
 
 Shared operational details moved out of [AGENTS.md](../../AGENTS.md) so the root
-instruction file stays under 24,000 bytes (Google Antigravity's per-file rule
-cap) and never truncates. [Command index](README.md).
+instruction file stays under 24,000 bytes (documented as Google Antigravity's
+per-file rule limit in [Antigravity Rules](https://antigravity.google/docs/rules/)
+and observed directly when the previous 28,165-byte `AGENTS.md` was truncated
+by 4,187 bytes in Antigravity sessions). [Command index](README.md).
 
 ## Repository identity
 
