@@ -1404,6 +1404,8 @@ static BUSTER_WF_OPT_SSA_COLD_OZ bool wf_opt_analyze_cfg_into_ex(WfOptIrArena* s
 
             for (uint32_t root = 0u; root < nb; root += 1u)
             {
+                // A static initializer can take an address without a BLOCKADDR row.
+                out->has_addr_taken_bb |= (blocks[root].flags & BUSTER_WF_BB_ADDR_TAKEN) != 0u;
                 if (disc[root] != 0u)
                 {
                     continue;

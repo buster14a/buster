@@ -1822,7 +1822,7 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                     if (wf_ir_consume_kw(lx, "addr_taken"))
                     {
                         blk->flags |= BUSTER_WF_BB_ADDR_TAKEN;
-                        tmp.flags |= BUSTER_WF_IR_FN_HAS_ADDR_TAKEN_BB;
+                        fn->flags |= BUSTER_WF_IR_FN_HAS_ADDR_TAKEN_BB;
                     }
                     if (!wf_ir_consume_ch(lx, ']'))
                     {
@@ -2928,7 +2928,6 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                 {
                     ok = wf_opt_analyze_cfg_fastpath(pscratch, fn);
                 }
-                fn->flags |= tmp.flags & BUSTER_WF_IR_FN_HAS_ADDR_TAKEN_BB;
             }
             else
             {

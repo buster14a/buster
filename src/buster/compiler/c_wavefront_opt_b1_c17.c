@@ -1131,6 +1131,28 @@ static bool wf_b1d_init_has_blockaddr(const uint8_t* kinds, uint32_t s, uint32_t
     return found;
 }
 
+BUSTER_WF_COLD
+static void wf_b1d_mark_statics(WfB1FnCtx* fc)
+{
+    WfB1ModuleCtx* const mc = fc->mc;
+    const WfOptModule* const mod = mc->mod;
+    const uint32_t owner = mc->fn_desc_to_sym[fc->fn_desc->fn_index];
+    mc->statics = (WfB1StaticMark){
+        .owner = owner,
+        .params = mod->param_used,
+        .funcs = mod->func_count,
+        .function = mod->syms[owner - 1u],
+        .calls = mc->fn_cache_count,
+        .syms = mod->sym_count,
+        .strings = mod->str_used,
+        .bytes = mod->data_used,
+        .relocs = mod->reloc_count,
+        .libraries = mc->library_count,
+        .static_loc_seq = mc->static_loc_seq,
+        .anon_str_seq = mc->anon_str_seq,
+    };
+}
+
 // The ordinary initializer reader has already decided which elements and
 // relocations survive, including a designator that replaces a label. Translate
 // only its surviving addresses. A difference or an offset still takes -O0.
@@ -1138,24 +1160,9 @@ BUSTER_WF_COLD
 static void wf_b1d_label_relocs(WfB1FnCtx* fc, uint32_t first, uint32_t first_reloc, uint32_t names, uint32_t labels)
 {
     WfEngine* const eng = fc->eng;
-    WfB1ModuleCtx* const mc = fc->mc;
-    if (mc->labels.owner == 0u)
+    if (fc->ssa->first_label_reloc == UINT32_MAX)
     {
-        const WfOptModule* const mod = mc->mod;
-        const uint32_t owner = mc->fn_desc_to_sym[fc->fn_desc->fn_index];
-        fc->ssa->first_label_reloc = mod->reloc_count;
-        mc->labels = (WfB1LabelMark){
-            .owner = owner,
-            .params = mod->param_used,
-            .funcs = mod->func_count,
-            .function = mod->syms[owner - 1u],
-            .calls = mc->fn_cache_count,
-            .syms = mod->sym_count,
-            .strings = mod->str_used,
-            .bytes = mod->data_used,
-            .relocs = mod->reloc_count,
-            .libraries = mc->library_count,
-        };
+        fc->ssa->first_label_reloc = fc->mc->mod->reloc_count;
     }
     // The initializer reader numbers new names consecutively. Also handle
     // names it already knew and labels allocated between two of its names.
@@ -1444,6 +1451,10 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
     uint32_t wty = *io_wty;
     const uint32_t own_align = wf_b1_pow2_align(wf_type_align(fc->eng, wty));
     const uint32_t al = req_align > own_align ? req_align : own_align;
+    if (fc->mc->statics.owner == 0u)
+    {
+        wf_b1d_mark_statics(fc);
+    }
     char sname[64];
     const int sn = snprintf(sname, sizeof(sname), "__wf_sloc_%u_%u", fc->fn_desc->fn_index, fc->mc->static_loc_seq++);
     fc->mc->inl.fn_flags |= WF_INL_OWN_DATA;
@@ -1516,12 +1527,15 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
             {
                 uint32_t target = BUSTER_WF_IR_SYM_NONE;
                 int64_t add = 0;
-                if (relocs[ri].sym_idx == BUSTER_WF_IR_SYM_NONE)
+                if (relocs[ri].offset < st.off || (uint64_t)relocs[ri].offset + 8u > (uint64_t)st.off + st.size)
+                {
+                    wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a static initializer address outside its object");
+                }
+                else if (relocs[ri].sym_idx == BUSTER_WF_IR_SYM_NONE)
                 {
                     relocs[ri].offset -= st.off;
                 }
-                else if (relocs[ri].offset < st.off || relocs[ri].offset >= st.off + st.size ||
-                    !wf_b1d_static_target(fc, &st, relocs[ri], &target, &add))
+                else if (!wf_b1d_static_target(fc, &st, relocs[ri], &target, &add))
                 {
                     wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "unsupported static initializer address target in B1");
                 }
@@ -1535,7 +1549,7 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
             {
                 const uint32_t target = relocs[ri].sym_idx;
                 const int64_t add = target == BUSTER_WF_IR_SYM_NONE
-                                        ? (int64_t)wf_ir_aux_pack(fc->mc->labels.owner - 1u, (uint32_t)relocs[ri].addend)
+                                        ? (int64_t)wf_ir_aux_pack(fc->mc->statics.owner - 1u, (uint32_t)relocs[ri].addend)
                                         : relocs[ri].addend;
                 if (!wf_opt_mod_add_global_reloc(fc->mc->mod, sym_id, relocs[ri].offset, target, add))
                 {

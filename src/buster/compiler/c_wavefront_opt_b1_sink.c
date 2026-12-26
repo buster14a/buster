@@ -5831,7 +5831,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         wf_scan_addr_taken_cold(eng, 0u, fn->tok_count - 1u);
     }
 
-    mc->labels.owner = 0u;
+    mc->statics.owner = 0u;
     mc->last_refusal = NULL;
     mc->last_refused = WF_B1_OK;
     mc->last_unread = false;
@@ -6118,9 +6118,9 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         mc->stats.refusal_counts[WF_B1_REFUSE_OOM] += 1u;
     }
 
-    if (BUSTER_UNLIKELY(!ok && mc->labels.owner != 0u))
+    if (BUSTER_UNLIKELY(!ok && mc->statics.owner != 0u))
     {
-        wf_b1_rewind_labels(mc);
+        wf_b1_rewind_statics(mc);
     }
     mc->stats.total_fns += 1u;
     mc->stats.total_body_toks += fn->tok_count;

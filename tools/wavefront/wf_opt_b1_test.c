@@ -2691,7 +2691,7 @@ static bool b1_run_label_diff_refusal(void)
         "int d_gap(int x) { static const void *const t[3] = { &&a, 0, &&b }; goto *t[x]; a: x += 2; b: return x; }\n"
         "int d_place(int x) { static const void *const t[2] = { [1] = &&a, [0] = &&b }; goto *t[x]; a: x += 2; b: return x; }\n"
         "int shifted(int x) { static void *t = &&a + 1; goto *(t-1); a: return x; }\n"
-        "int mixed(int x) { static void *t = &&a; static long d = &&a - &&b; goto *t; a: return x; b: return d; }\n"
+        "int mixed(int x) { static int (*call)(int) = plain; static void *t = &&a; static long d = &&a - &&b; goto *t; a: return call(x); b: return d; }\n"
         "int d_alone(int x) { static const void *const t = &&a; goto *t; a: x += 2; return x; }\n";
     bool ok = true;
     WfOptModule mod;
@@ -2716,7 +2716,8 @@ static bool b1_run_label_diff_refusal(void)
         {
             labels += mod.relocs[i].target_sym == BUSTER_WF_IR_SYM_NONE ? 1u : 0u;
         }
-        ok = ok && labels == 13u;
+        // The reference to plain before mixed's first label must be gone too.
+        ok = ok && labels == 13u && mod.reloc_count == labels;
         if (ok)
         {
             printf("[label_diff_refusal] PASS (13 addresses kept in 7 functions, 4 refusals with none left behind)\n");

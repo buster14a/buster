@@ -376,11 +376,11 @@ enum
 
 #define BUSTER_WF_B1_LIBRARY 8u
 
-// The first static initializer that names a block in this function. Its symbols
-// are private (the inliner declines functions with their own data). A retry
-// must not leave the first attempt's label addresses in the module.
-typedef struct WfB1LabelMark WfB1LabelMark;
-struct WfB1LabelMark
+// The module before the first static local, which may precede the label table.
+// The inliner declines functions with their own data, so no other body can
+// refer to these objects when the function has to be retried.
+typedef struct WfB1StaticMark WfB1StaticMark;
+struct WfB1StaticMark
 {
     uint32_t owner; // the function's symbol plus one
     uint32_t syms;
@@ -391,6 +391,8 @@ struct WfB1LabelMark
     uint32_t calls;
     uint32_t params;
     uint32_t funcs;
+    uint32_t static_loc_seq;
+    uint32_t anon_str_seq;
     WfOptSymbol function;
 };
 
@@ -402,7 +404,6 @@ struct WfB1ModuleCtx
     WfOptSsaBuilder* ssa;
     WfOptIrArena map_arena;
     WfOptIrArena saved_ssa_scratch;
-    WfB1LabelMark labels;
     bool ssa_borrowed_tok_kind;
 
     uint32_t* ident_to_sym;
@@ -468,6 +469,7 @@ struct WfB1ModuleCtx
     const char* library_names[BUSTER_WF_B1_LIBRARY];
     uint32_t library_syms[BUSTER_WF_B1_LIBRARY];
     uint32_t library_count;
+    WfB1StaticMark statics;
 };
 
 // ---------------------------------------------------------------------------
@@ -1141,10 +1143,10 @@ static __attribute__((unused)) bool wf_opt_mod_reuse_for_engine(WfOptModule* mod
 }
 
 BUSTER_WF_OPT_B1_COLD_OZ
-static void wf_b1_rewind_labels(WfB1ModuleCtx* mc)
+static void wf_b1_rewind_statics(WfB1ModuleCtx* mc)
 {
     WfOptModule* const mod = mc->mod;
-    const WfB1LabelMark m = mc->labels;
+    const WfB1StaticMark m = mc->statics;
     for (uint32_t i = 0u; i < mc->ident_cap; i += 1u)
     {
         if (mc->ident_to_sym[i] > m.syms)
@@ -1158,6 +1160,8 @@ static void wf_b1_rewind_labels(WfB1ModuleCtx* mc)
     }
     mc->fn_cache_count = m.calls;
     mc->library_count = m.libraries;
+    mc->static_loc_seq = m.static_loc_seq;
+    mc->anon_str_seq = m.anon_str_seq;
     mod->param_used = m.params;
     mod->func_count = m.funcs;
     mod->syms[m.owner - 1u] = m.function;
@@ -1165,7 +1169,7 @@ static void wf_b1_rewind_labels(WfB1ModuleCtx* mc)
     mod->str_used = m.strings;
     mod->data_used = m.bytes;
     mod->reloc_count = m.relocs;
-    mc->labels.owner = 0u;
+    mc->statics.owner = 0u;
 }
 
 // Gives back the room of the function that was lowered last. Nothing reads its rows any more.

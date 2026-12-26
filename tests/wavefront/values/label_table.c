@@ -48,6 +48,34 @@ both:
     return x;
 }
 
+int lt_gap(int i)
+{
+    static void* jumps[] = { &&a, 0, &&b };
+    if (!jumps[i])
+    {
+        return 0;
+    }
+    goto *jumps[i];
+a:
+    return 1;
+b:
+    return 2;
+}
+
+int lt_scalar(int change)
+{
+    static void* target = &&a;
+    if (change)
+    {
+        target = &&b;
+    }
+    goto *target;
+a:
+    return 1;
+b:
+    return 2;
+}
+
 int lt_changed(int i, int change)
 {
     static void* jumps[2] = { &&a, &&b };
