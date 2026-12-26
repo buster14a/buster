@@ -2876,6 +2876,54 @@ static bool wf_opt_growth_refusals(const WfGateCfg* cfg, const char* const* env,
     return ok;
 }
 
+// The difficult cases both repeat an index before it is safe to jump. Requiring the optimizer's report too keeps
+// a missing transformation from passing, and checks that a store, an atomic or volatile read and early exits stay put.
+static bool wf_opt_periodic(const WfGateCfg* cfg)
+{
+    static const char* const yes[] = { "relative", "wave", "descend", "header", "feedback", "cubic", "residue", "leftover", "tiled", "reverse", "across", "linear", NULL };
+    static const char* const no[] = { "writes", "reads", "atomic_reads", "stride", "stop", NULL };
+    char src[PATH_MAX], obj[PATH_MAX], exe[PATH_MAX], want[PATH_MAX], out[PATH_MAX], log[PATH_MAX], report[PATH_MAX];
+    snprintf(src, sizeof(src), "%s/tests/wavefront/opt_exec/periodic.c", cfg->repo);
+    snprintf(obj, sizeof(obj), "%s/opt_periodic.o", cfg->tmp_dir);
+    snprintf(exe, sizeof(exe), "%s/opt_periodic", cfg->tmp_dir);
+    snprintf(want, sizeof(want), "%s/opt_periodic.want", cfg->tmp_dir);
+    snprintf(out, sizeof(out), "%s/opt_periodic.out", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/opt_periodic.log", cfg->tmp_dir);
+    snprintf(report, sizeof(report), "%s/opt_periodic.report", cfg->tmp_dir);
+    char* cc[] = { (char*)cfg->clang_bin, "-std=gnu17", "-O1", "-c", src, "-o", obj, NULL };
+    char* ld[] = { obj, "-o", exe, NULL };
+    bool ok = wf_run_proc(cc, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_link(cfg, ld, true, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe, cfg->tmp_dir, want) == 0;
+    for (uint32_t i = 0u; i < 2u && ok; i += 1u)
+    {
+        char* av[] = { (char*)cfg->wf_opt_cc_bin, "-std=gnu17", "-O2", "--opt-strict", "--opt-verify", "--opt-report", "-fperiodic-loops",
+                       i == 0u ? "-fno-periodic-loops" : "-DBUSTER_TEST_LONG", "-c", src, "-o", obj, NULL };
+        (void)unlink(obj);
+        ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, report, NULL, 0u, 30u) == 0 && (i != 0u || !wf_file_has(report, "wf_period:"));
+        for (uint32_t group = 0u; i != 0u && group < 2u && ok; group += 1u)
+        {
+            const char* const* const names = group == 0u ? yes : no;
+            for (uint32_t j = 0u; names[j] != NULL && ok; j += 1u)
+            {
+                char hit[128];
+                snprintf(hit, sizeof(hit), "wf_period: %s ", names[j]);
+                ok = wf_file_has(report, hit) == (group == 0u);
+            }
+        }
+        ok = ok && wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe, cfg->tmp_dir, out) == 0 && wf_files_equal(want, out);
+    }
+    if (ok)
+    {
+        printf("  [self] periodic loops match clang, distinguish safe and unsafe returns and jump over 2^60 turns by each route PASS\n");
+    }
+    else
+    {
+        fprintf(stderr, "[self] FAIL: opt_exec/periodic.c transformation, exit status or output:\n");
+        wf_print_file_tail(report, 2048u);
+        wf_print_file_tail(log, 2048u);
+    }
+    return ok;
+}
+
 static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
 {
     const bool verifies = wf_opt_verifies(cfg);
@@ -2888,6 +2936,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool inline_sizes = wf_opt_inline_sizes(cfg);
     const bool inline_small = wf_opt_inline_small(cfg);
     const bool struct_copies = wf_opt_struct_copies(cfg);
+    const bool periodic = wf_opt_periodic(cfg);
     const bool arena_reuse = wf_opt_arena_reuse(cfg, cfg->wf_opt_cc_bin, "self", NULL, 0u, true);
     const bool isa = wf_opt_isa_control(cfg);
     const bool unseen = wf_opt_unseen(cfg);
@@ -2905,7 +2954,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool linkage = wf_opt_suite(cfg, "attributes", "weak and hidden names (#5572, #6423: with a label and in a body, too) from buster-wf-opt -O2 against clang's symbols") && outside;
     const bool pragmas = wf_opt_suite(cfg, "pragma", "pragma fixtures (#5303, #6124: weak and visibility, inside functions too) from buster-wf-opt -O2 against clang's symbols") && linkage;
     const bool values = wf_opt_values(cfg);
-    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && arena_reuse && isa && unseen && dead_locals && atomic && thread_pointer && abi && wide_abi && old_style && wide_local && thread_local_objects && sema && pragmas && values;
+    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && periodic && arena_reuse && isa && unseen && dead_locals && atomic && thread_pointer && abi && wide_abi && old_style && wide_local && thread_local_objects && sema && pragmas && values;
 }
 
 // ---------------------------------------------------------------------------

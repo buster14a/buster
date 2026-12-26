@@ -356,6 +356,10 @@ code. The driver says so only when asked:
 - **`--opt-strict`** fails the unit at the first function that the path can't compile, with its name and the reason, and
   leaves no object.
 - **`--opt-report`** prints the same for each such function, and the unit compiles.
+- **`-fperiodic-loops`** enables [skipping whole periods of counted integer loops](../wavefront-periodic-loops.md)
+  before B2. `-fno-periodic-loops` restores the default. The last option wins. With the pass enabled,
+  `--opt-report` also prints a `wf_period:` line for each rewrite. `--opt-verify` checks both versions of B1.
+  The flag is experimental. Use it for long recurrence loops where the same table indices recur.
 - **`--opt-verify`** (#5524) runs the IR verifier on what B1 builds, and [B2's checker](#b2s-checker-5834) on its live
   rows, its selection and its allocation. A rejection is a fault of this compiler, so it fails the unit, and nothing takes
   `-O0`'s code instead. The code doesn't change, and `sqlite3.c` takes about twice as long. Without the option nothing runs.
