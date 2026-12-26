@@ -16,7 +16,8 @@
 // A type in place takes shifts and masks on its code. Everything about rows is cold: at most 1.3% of a corpus's names have
 // one.
 
-BUSTER_WF_PRESERVE_COLD static uint32_t wf_make_array_type_cold(WfEngine* eng, uint32_t elem_ty, uint32_t elem_count);
+BUSTER_WF_PRESERVE_COLD static uint32_t wf_array_word_cold(WfEngine* eng, uint32_t elem_ty, uint32_t elem_sz, uint32_t elem_count, bool is_none);
+static inline bool wf_ty_is_vla(const WfEngine* eng, uint32_t t);
 BUSTER_WF_WARM_OZ static uint32_t wf_ty_deref_ext(const WfEngine* eng, uint32_t t);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_atomic_adjust_type_cold(WfEngine* eng, uint32_t ty);
 BUSTER_WF_PRESERVE_COLD static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid);
@@ -641,10 +642,9 @@ static void wf_check_element_cold(WfEngine* eng, WfType element)
     }
 }
 
-// An array of count elements: 0 if the declarator doesn't say how many, BUSTER_WF_COUNT_NONE if it says none.
-static WfType wf_type_array_of(WfEngine* eng, WfType element, uint32_t count)
+// The array whose word has been made (wf_array_word_cold), with the whole type of its elements.
+static WfType wf_type_array_with(WfEngine* eng, WfType element, uint32_t word)
 {
-    const uint32_t word = wf_make_array_type_cold(eng, element.word, count);
     WfType result = wf_type_make(word, element.code);
     if (BUSTER_UNLIKELY((element.code & BUSTER_WF_TYPE_ROW) != 0u))
     {
@@ -1266,8 +1266,10 @@ static WfType wf_type_composite_at(WfEngine* eng, WfType a, WfType b, uint32_t d
         const WfType element = wf_type_composite_at(eng, wf_type_element(eng, ca), wf_type_element(eng, cb), depth + 1u);
         const WfType counted = from_b ? cb : ca;
         const uint32_t count = from_b ? nb : na;
-        const bool none = wf_type_array_has_none(eng, counted);
-        result = wf_count_varies(count) ? counted : wf_type_array_of(eng, element, none ? BUSTER_WF_COUNT_NONE : count);
+        // A variable size is the one that this array has already: two compatible ones have one size when they run (C17 6.7.6.2p6),
+        // so nothing has to compute it. The element is the composite in any case, whose functions can have a prototype.
+        const uint32_t bytes = wf_type_byte_size(eng, element.word);
+        result = wf_type_array_with(eng, element, wf_array_word_cold(eng, element.word, bytes, count, wf_type_array_has_none(eng, counted)));
         result = wf_type_qualify(eng, result, quals);
     }
     else if (wf_ty_is_fn_type(ca.word) && wf_ty_is_fn_type(cb.word))

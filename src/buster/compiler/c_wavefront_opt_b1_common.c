@@ -1320,9 +1320,9 @@ static bool wf_b1_ident_may_be_weak(const WfEngine* eng, uint32_t ident_id)
 static void wf_b1_name_sym(WfB1ModuleCtx* mc, uint32_t ident_id, uint32_t sym)
 {
     mc->ident_to_sym[ident_id] = sym + 1u;
-    if (mc->mod->syms[sym].kind == WF_IR_SYM_GLOBAL_EXTERN && wf_b1_ident_may_be_weak(mc->eng, ident_id))
+    if (wf_b1_ident_may_be_weak(mc->eng, ident_id))
     {
-        mc->mod->syms[sym].flags |= BUSTER_WF_IR_SYM_ADDRESS_FIRST;
+        mc->mod->syms[sym].flags |= BUSTER_WF_IR_SYM_WEAK | (mc->mod->syms[sym].kind == WF_IR_SYM_GLOBAL_EXTERN ? BUSTER_WF_IR_SYM_ADDRESS_FIRST : 0u);
     }
     if (wf_b1_ident_returns_twice(mc->eng, ident_id))
     {
@@ -2521,6 +2521,34 @@ static uint32_t wf_b1_emit_icmp(WfB1FnCtx* fc, uint8_t pred, uint32_t op0, uint3
     return id;
 }
 
+// Whether ID is the address of a symbol that isn't weak, so that it is never null.
+BUSTER_WF_COLD_END
+static bool wf_b1_is_never_null(const WfB1FnCtx* fc, uint32_t id)
+{
+    const WfOptSsaBuilder* const ssa = fc->ssa;
+    const bool is_symbol = id < ssa->draft_count && ssa->draft_inst[id].op == WF_IR_OP_SYMADDR;
+    return is_symbol && (fc->mc->mod->syms[wf_ir_aux_lo(ssa->draft_aux[id].imm_u64)].flags & BUSTER_WF_IR_SYM_WEAK) == 0u;
+}
+
+// Whether ID is a null pointer: a constant 0, or that converted to a pointer.
+BUSTER_WF_COLD_END
+static bool wf_b1_is_null(const WfOptSsaBuilder* ssa, uint32_t id)
+{
+    const uint32_t from = id < ssa->draft_count && ssa->draft_inst[id].op == WF_IR_OP_INTTOPTR ? ssa->draft_inst[id].op0 : id;
+    return wf_b1_is_iconst(ssa, from) && ssa->draft_aux[from].imm_u64 == 0u;
+}
+
+// wf_b1_emit_icmp for the places where a function's name can come: a comparison of its address with null is known, and then nothing needs the
+// address. So `if (f)` leaves no symbol for a function of another unit, as in clang (#6423).
+BUSTER_WF_COLD_END
+static uint32_t wf_b1_emit_icmp_name(WfB1FnCtx* fc, uint8_t pred, uint32_t op0, uint32_t op1)
+{
+    const WfOptSsaBuilder* const ssa = fc->ssa;
+    const bool known = fc->refused == WF_B1_OK && pred <= WF_IR_ICMP_NE &&
+                       ((wf_b1_is_null(ssa, op1) && wf_b1_is_never_null(fc, op0)) || (wf_b1_is_null(ssa, op0) && wf_b1_is_never_null(fc, op1)));
+    return known ? wf_b1_emit_imm(fc, WF_IR_OP_ICONST, WF_IR_TY_I1, pred == WF_IR_ICMP_NE ? 1u : 0u) : wf_b1_emit_icmp(fc, pred, op0, op1);
+}
+
 BUSTER_WF_OPT_B1_HOT
 static uint32_t wf_b1_emit_load(WfB1FnCtx* fc, uint8_t ty, uint16_t flags, uint32_t ptr, uint32_t alias_id, uint32_t meta)
 {
@@ -3625,7 +3653,7 @@ static uint32_t wf_b1_to_cond_i1(WfB1FnCtx* fc, WfB1Val v)
                 else if (wf_ir_type_is_int(ty) || ty == WF_IR_TY_PTR)
                 {
                     const uint32_t zi = wf_b1_emit_iconst(fc, ty, 0u);
-                    out = wf_b1_emit_icmp(fc, WF_IR_ICMP_NE, rv, zi);
+                    out = wf_b1_emit_icmp_name(fc, WF_IR_ICMP_NE, rv, zi);
                 }
                 else
                 {
@@ -4402,7 +4430,8 @@ static WfB1Val wf_b1_emit_unary(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val rhs)
                     if (wf_ir_type_is_int(rirty) || rirty == WF_IR_TY_PTR)
                     {
                         const uint32_t zi = wf_b1_emit_iconst(fc, rirty, 0u);
-                        res = wf_b1_make_cmp_i1(wf_b1_emit_icmp(fc, WF_IR_ICMP_EQ, rv, zi));
+                        const bool name = rirty == WF_IR_TY_PTR && rv < fc->ssa->draft_count && fc->ssa->draft_inst[rv].op == WF_IR_OP_SYMADDR;
+                        res = wf_b1_make_cmp_i1(BUSTER_UNLIKELY(name) ? wf_b1_emit_icmp_name(fc, WF_IR_ICMP_EQ, rv, zi) : wf_b1_emit_icmp(fc, WF_IR_ICMP_EQ, rv, zi));
                     }
                     else
                     {

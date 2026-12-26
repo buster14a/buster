@@ -6511,7 +6511,8 @@ static inline bool wf_pp_hs_ids_have(const uint32_t* ids, uint32_t n, uint32_t i
     bool found = false;
     for (uint32_t i = 0u; i < n && !found; i += 16u)
     {
-        const __mmask16 live = (__mmask16)_bzhi_u32(0xffffu, n - i);
+        const uint32_t left = n - i;
+        const __mmask16 live = (__mmask16)_bzhi_u32(0xffffu, left < 16u ? left : 16u); // BZHI takes the count's low 8 bits
         found = _mm512_mask_cmpeq_epi32_mask(live, _mm512_maskz_loadu_epi32(live, ids + i), v) != 0u;
     }
     return found;
