@@ -11,7 +11,7 @@ that a rewritten block of instructions does what the original does. Here the ori
 from scratch and needs clang and `llvm-objdump`, but no solver.
 
 ```sh
-clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -Wno-unused-function \
+clang -std=c17 -O2 -march=x86-64-v3 -maes -Isrc -fno-strict-aliasing -Wall -Wextra -Werror -Wno-unused-function \
     tools/wavefront/wf_equiv.c -lm -o build/wf_equiv
 ./build/wf_equiv --cc build/buster-wf-cc --opt build/buster-wf-opt --all a.c -- -Iinclude -DNAME=1
 ./build/wf_equiv --cc build/buster-wf-cc --function f a.c   # why f's codes differ, and the code of both
@@ -27,7 +27,7 @@ clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -
 | `order` | Equal, as far as the comparison gets, if calls, or calls and stores, leave alone what is read around them, and `wf_equiv` can't tell that C leaves that open. Where a sequence point decides it, `order` is a bug |
 | `undefined` | Every path of clang's code ends in undefined behaviour |
 | `differs` | There are inputs that show it. The report says what differs |
-| `undecided` | With the reason, such as `long double` or too many paths |
+| `undecided` | With the reason: too many paths or steps, or something that has no model yet. That is `long double` (#6467), `__float128` (#6468), rotations and vector shifts by a variable (#6469), arrays of variable length (#6470), and `cpuid` and a few more instructions and types (#6471) |
 | `unreadable` | An object, clang's IR or its report of the frames is missing or broken. Never expected |
 
 ## What it compares
@@ -52,7 +52,7 @@ clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -
   the sign and the fraction of a NaN that an operation gives open, so these bits show none. Infinity in its place shows one if
   the whole number is compared. If only a part is, as where code stores a number in halves, its bits don't say which of the two it
   is. A difference without an example is `undecided`. So is one that may only be there because a function that our code inlined isn't followed on clang's side: when
-  48 are followed already, or when the steps run out before the next look (#6396).
+  48 are followed already, or when the steps run out before the next look (#6455).
 - **Order of evaluation.** In `x + f()` or `a[i] = f()`, C leaves open whether `x` or `i` is read before the call. Our code
   may then read it at another time than clang's, and the proof says `with reads in another order that C leaves open`. clang's
   line table gives the place of each instruction in the text, and the operator that joins two places orders them or doesn't

@@ -12,7 +12,7 @@ with the compiler: `llvm-objdump` decodes, through `wf_opt_objsem.c`, the same d
 corpus](wavefront-optimizer.md#the-encoder-corpus-5525)'s. No compile runs it.
 
 ```sh
-clang -std=c17 -O2 -march=x86-64-v3 -fno-strict-aliasing -Wall -Wextra -Werror -Wno-unused-function \
+clang -std=c17 -O2 -march=x86-64-v3 -maes -Isrc -fno-strict-aliasing -Wall -Wextra -Werror -Wno-unused-function \
     tools/wavefront/wf_objcheck.c -o build/wf_objcheck
 ./build/wf_objcheck a.o b.o                                         # exit status 1 if one fails
 ./build/wf_objcheck --jobs 4 --mode O2 --producer build/buster-wf-opt --record out.jsonl @objects.list
