@@ -4841,7 +4841,7 @@ static inline __mmask16 wf_b2_soa_have_bits(const WfB2SoaValueBits* bits, __m512
     {
         v_found = _mm512_i32gather_epi32(v_word, (const void*)bits->words, 4);
     }
-    return _mm512_test_epi32_mask(_mm512_rorv_epi32(v_found, v_values), _mm512_set1_epi32(1));
+    return _mm512_test_epi32_mask(_mm512_rolv_epi32(v_found, _mm512_sub_epi32(_mm512_setzero_si512(), v_values)), _mm512_set1_epi32(1));
 }
 
 // Puts each operand and result with a bit in BITS that the four operations from K on have on the list at REFS, if the operation is one of [FROM, TO), and INDEX
@@ -4880,8 +4880,10 @@ static inline __attribute__((always_inline)) uint32_t wf_b2_soa_four_named(const
     const __m512i v_first = _mm512_maskz_loadu_epi32((__mmask16)lanes, (const void*)(vmops + k));
     const __m512i v_second = _mm512_maskz_loadu_epi32((__mmask16)(lanes >> 16), (const void*)(vmops + k + 2u));
     const __m512i v_all = _mm512_permutex2var_epi32(v_first, v_fields, v_second);
-    const uint32_t again = _mm512_mask_cmpeq_epi32_mask(0x6666, v_all, _mm512_shuffle_epi32(v_all, _MM_PERM_AAAA));
-    const uint32_t once_more = _mm512_mask_cmpeq_epi32_mask(0x4444, v_all, _mm512_shuffle_epi32(v_all, _MM_PERM_BBBB));
+    const __m512i v_operand0 = _mm512_permutexvar_epi32(_mm512_setr_epi32(0, 0, 0, 0, 4, 4, 4, 4, 8, 8, 8, 8, 12, 12, 12, 12), v_all);
+    const __m512i v_operand1 = _mm512_permutexvar_epi32(_mm512_setr_epi32(1, 1, 1, 1, 5, 5, 5, 5, 9, 9, 9, 9, 13, 13, 13, 13), v_all);
+    const uint32_t again = _mm512_mask_cmpeq_epi32_mask(0x6666, v_all, v_operand0);
+    const uint32_t once_more = _mm512_mask_cmpeq_epi32_mask(0x4444, v_all, v_operand1);
     *v_values = v_all;
     return there & ~(again | once_more);
 }
@@ -7282,23 +7284,28 @@ static BUSTER_B2_OUTLINE bool wf_b2_soa_ra_merge_homes(WfOptIrArena* arena, cons
             nh_live += counts;
         }
 
+        // Each one's place is the number of those that start in front of it, if no two start together.
         const __mmask16 lanes = (__mmask16)(nh_live < 16u ? (1u << nh_live) - 1u : 0xFFFFu);
         const __m512i v_starts = _mm512_maskz_loadu_epi32(lanes, (const void*)home_s);
-        const __mmask16 again = _mm512_mask_test_epi32_mask(lanes, _mm512_conflict_epi32(v_starts), _mm512_set1_epi32(-1));
-        if (nh_live <= 16u && again == 0u)
+        uint32_t places[16];
+        uint32_t taken = 0u;
+        BUSTER_B2_NOVEC
+        for (uint32_t i = 0u; i < nh_live && nh_live <= 16u; i += 1u)
         {
-            // Each one's place is the number of those that start in front of it.
-            const __m512i v_homes = _mm512_maskz_loadu_epi32(lanes, (const void*)home_v);
+            places[i] = (uint32_t)__builtin_popcount((uint32_t)_mm512_mask_cmplt_epu32_mask(lanes, v_starts, _mm512_set1_epi32((int)home_s[i])));
+            taken |= UINT32_C(1) << places[i];
+        }
+        if (nh_live <= 16u && taken == lanes)
+        {
             uint32_t starts[16] __attribute__((aligned(64)));
             uint32_t homes[16] __attribute__((aligned(64)));
             _mm512_store_si512((void*)starts, v_starts);
-            _mm512_store_si512((void*)homes, v_homes);
+            _mm512_store_si512((void*)homes, _mm512_maskz_loadu_epi32(lanes, (const void*)home_v));
             BUSTER_B2_NOVEC
             for (uint32_t i = 0u; i < nh_live; i += 1u)
             {
-                const uint32_t place = (uint32_t)__builtin_popcount((uint32_t)_mm512_mask_cmplt_epu32_mask(lanes, v_starts, _mm512_set1_epi32((int)starts[i])));
-                home_s[place] = starts[i];
-                home_v[place] = homes[i];
+                home_s[places[i]] = starts[i];
+                home_v[places[i]] = homes[i];
             }
         }
         else
@@ -8321,9 +8328,9 @@ static BUSTER_B2_OUTLINE bool wf_b2_soa_place_moves(WfOptIrArena* arena, const W
             }
             if (k < list->count && move.kind == WF_B2_MOVE_SLOT)
             {
-                const __m256i v_op = _mm256_loadu_si256((const __m256i*)(const void*)(ops + count - 1u));
-                const __mmask8 reads = _mm256_mask_cmpeq_epi32_mask(0x38, v_op, _mm256_set1_epi32((int)move.val));
-                _mm256_storeu_si256((__m256i*)(void*)(ops + count - 1u), _mm256_mask_set1_epi32(v_op, reads, (int)(nval + 1u + rs->over.number[move.val])));
+                const __m512i v_op = _mm512_maskz_loadu_epi32(0x00FF, (const void*)(ops + count - 1u));
+                const __mmask16 reads = _mm512_mask_cmpeq_epi32_mask(0x0038, v_op, _mm512_set1_epi32((int)move.val));
+                _mm512_mask_storeu_epi32((void*)(ops + count - 1u), reads, _mm512_set1_epi32((int)(nval + 1u + rs->over.number[move.val])));
             }
             else if (k < list->count)
             {
