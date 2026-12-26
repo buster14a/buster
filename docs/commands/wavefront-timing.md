@@ -50,6 +50,13 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   - **After a failure.** A hold that is cut short costs one corpus at one pad: the next one goes on from there. Three failed
     holds in a row stop the sweep, and `report` shows the end of its log. Once the cause is gone, `./wf_bench --sweep run .` in
     its directory there goes on.
+- **For the linker** there is `wf_bench --linker` ([guide](linker-comparison.md)).
+- **The comparisons' builds: `wf_bench --check-builds DIR [REV]`** (`tools/wavefront/wf_bench_builds.c`) says whether both can
+  still build an old revision and a new one. They compile each side from its own tree's description, so a change to how the
+  programs are built can break them without anybody noticing. It builds `buster-wf-cc` and `buster-wf-opt` at two pads and
+  `buster-ld` at its four places, of `REV` (`HEAD`) and of each revision that the file names, checks the places and times
+  nothing: 77 s on four CPUs. `comparison-builds.yml` runs it on pull requests that change what the comparisons read. A step
+  of [the restructuring](../structure.md) that changes how a revision is built adds the last one before it.
 - **`wf_bench --corpora`** (`tools/wavefront/wf_bench_corpora.c`) runs it once for each of the seven pinned corpora, as
   the nightly campaign and `/bench wavefront` do; the file's comment has the environment it reads. What a corpus is stands in
   [one table](wavefront-checks.md#the-corpora). It prints each corpus's hash and times nothing if one differs.
@@ -60,7 +67,7 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   - The untimed warm-up run is printed as `first`. `--raw FILE` keeps every sample in run order.
   - `--perf-reps K` reads `perf stat -j` by key and rejects a running share that is not finite, is
     above 100 or under 99.5%, and any zero event runtime. `--self-test` checks the reader (7 cases),
-    `--pair`'s split by state (2 cases) and arm limit (2 cases), `--copies` (4 cases) and `--check-placements` (14 cases).
+    `--pair`'s split by state (2 cases) and arm limit (2 cases), `--copies` (4 cases) and `--check-placements` (17 cases).
   - `--check-placements BIN1 BIN2... [::: HEAD1 HEAD2...]` reads ELF64 `.symtab` from each linked executable or PIE
     (`ET_EXEC`/`ET_DYN`; rejects relocatable `.o` objects). It fails unless the hot `wf_eval_expr`,
     `wf_lower_function_body_fast`, `wf_lex_tile_core`, `wf_pp_expand_raw_to_tile` and `wf_encode_flush`, and the warm
@@ -68,6 +75,8 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     binaries, and so must B1's `wf_opt_ssa_finalize` where they have it: `buster-wf-opt` does. Where none does, the last line
     says that B1's code is unchecked, and a `--sweep` of `buster-wf-opt` ends. With a second arm after `:::`, the head's binaries at the base's pads in the same order, each symbol
     must also have the same `addr & 0xfff` in both arms at each pad (#5237). It names every collision and mismatch.
+    `--line-places N` in front of the binaries also asks for `N` different places of each in its 64-byte line, and `--linker`
+    reads the hot functions of `buster-ld` instead. All three lists are in `tools/wavefront/wf_hot_functions.h`.
   - `--perproc-list FILE` times one command a line; with `--perf-reps` the whole list is counted
     through `--run-list-once`.
   - `--pair -- LABEL cmd... ::: LABEL cmd...` interleaves builds round by round. It takes 1 to 8 arms; more exit 2

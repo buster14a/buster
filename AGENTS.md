@@ -291,7 +291,7 @@ accommodate module detail.
 - Benchmark a change to a default path, a throughput claim, or what another
   rule here asks to be measured: one complete main-vs-head experiment on the
   9700X, with its numbers in the PR (`wf_bench --sweep` for the wavefront
-  compiler; don't script it again). Complete means all that the owning guide
+  compiler, `wf_bench --linker` for the linker; don't script them again). Complete means all that the owning guide
   requires (placements, copies, controls, the 1% gate), not one placement.
   Repeat it when the tested source, its base or a configuration it covers
   changes in a way that can move the result, or when noise hides the answer.
@@ -471,6 +471,7 @@ index](docs/commands/README.md#detailed-sections).
 - `test-lanes, benchmark-lanes` — `lane.c` — [guide](docs/commands/lanes.md).
 - `test-link` — `link.c` — [guide](docs/commands/link.md).
 - `benchmark-link` — `link_benchmark.c` — [guide](docs/commands/link-benchmark.md).
+- `wf_bench --linker` (a linker change against its base on the 9700X) — `tools/wavefront/wf_bench_linker.c` — [guide](docs/commands/linker-comparison.md).
 - `parallel, test-parallel` — `parallel.c` — [guide](docs/commands/parallel.md).
 - `dev.c, ab, time-runs, test-profile, paired` — [guide](docs/commands/profiling.md).
 - `buster-wf-cxx, wf_cxx_check` (C++) — `cxx_*.c`, `tools/wavefront/` — [guide](docs/commands/cxx.md).

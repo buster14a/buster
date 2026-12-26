@@ -16,6 +16,9 @@ requirements. [Command index](README.md).
   kernel charge a linker (the design's "The floors"). The two take over the
   appendix's harness and floor programs.
 
+For a change against its base, with the 1% gate, there is `wf_bench --linker`
+([guide](linker-comparison.md)).
+
 ## Link benchmark
 
 `./build/compiler benchmark-link [--functions LIST [--filler N]] [--seed N]

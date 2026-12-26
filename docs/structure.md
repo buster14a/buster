@@ -180,11 +180,12 @@ linker/corpus
 | `dev` | `buster-dev`: benchmarks, profiling, the call-graph check |
 
 - **It also says** what a machine has to have besides clang (`needs`), the result where a pass isn't all there is to say
-  (`expects`), and the step that takes the entry away (`goes`). An adapter, such as `build/compiler` after Mod 4, gets an
-  entry with its callers.
-- **`tools/ci/inventory.c` holds the file to what there is,** in both directions ([guide](commands/ci.md#the-inventory)).
-  In CI an entry whose command is gone fails, and so does a test, gate or check without an entry. A workflow's step is known
-  by its job and its name, and each one that runs a command is in an entry or in a list of those that check nothing.
+  (`expects`), and the step that takes the entry away (`goes`). An adapter, such as `build/compiler` after Mod 4, gets
+  an entry with its callers.
+- **`tools/ci/inventory.c` holds the file to what there is,** in both directions
+  ([guide](commands/ci.md#the-inventory)). In CI an entry whose command is gone fails, and so does a test, gate or check
+  without an entry. A workflow's step is known by its job and its name, and each one that runs a command is in an entry
+  or in a list of those that check nothing.
 
 **An entry says what it expects at each stage,** because "refused" has several meanings. Anything else fails, so there
 are no unexpected refusals and no unexpected fallbacks:
@@ -300,7 +301,7 @@ So it learns with each step:
 
 | Step | What the sweep learns |
 | --- | --- |
-| Mod 1 | A test builds two revisions and checks their placements, without timing them. In every step below it pairs the current revision with each fixed old one that exists by then: the last before Mod 2, the last before Mod 5 and the last before Mod 8 |
+| Mod 1 | `wf_bench --check-builds` builds two revisions and checks their placements, without timing them ([guide](commands/wavefront-timing.md)). In every step below it pairs the current revision with each fixed old one that exists by then: the last before Mod 2, the last before Mod 5 and the last before Mod 8 |
 | Mod 2 | Old and new paths and program names |
 | Mod 5 | Each revision is built by its own build description. One from before Mod 5 still uses `drivers.flags` |
 | Mod 7 | It becomes a command of `buster-dev` |
@@ -404,12 +405,12 @@ It is this, in holds of under two minutes:
 | --- | --- |
 | `buster-cc` | `wf_bench --sweep` with all eight corpora: `sqlite3`, `shell`, `lua33`, `musl1336`, `ctest220`, `raddbg`, `radbin` and `lnk`. Its default has only the first two. Four holds |
 | `buster-opt` | The same eight at `-O2`, with `BUSTER_SWEEP_DRIVER=buster-wf-opt`. About 20 holds, estimated |
-| `buster-ld` | The ten inputs of [the last linker record][ldbench], on the default lanes and on one, at all four 16-byte offsets of `.text` and `.rodata`, with a control that does identical work. **When a change can touch incremental links,** as in Mod 3 and 4 or anywhere in the daemon, memory or threads, also that record's 14 edits through the daemon: their time, and whether each one is patched or linked in full as before. Today both are scripts in the record |
+| `buster-ld` | `wf_bench --linker` ([guide](commands/linker-comparison.md)): ten inputs, on the default lanes and on one, at all four 16-byte places of its code and constants, with a control that does identical work. **When a change can touch incremental links,** as in Mod 3 and 4 or anywhere in the daemon, memory or threads, its relinks count too: their time, and whether each edit is patched or linked in full as before |
 
 **It counts only if its placements differ in fact.** In [#6103](https://github.com/buster14a/buster/pull/6103) three
-paddings left a hot function at one place in its page. `wf_bench --check-placements` fails on that. But it knows the
-`-O0` engine's functions and one of the optimizer's, and it only prints how many places in the 64-byte line there are.
-Mod 1 adds the linker's functions, and an experiment can demand that number. Every record keeps the addresses.
+paddings left a hot function at one place in its page. `wf_bench --check-placements` fails on that, for the compiler,
+the optimizer and the linker, and `--line-places N` asks for a number of places in the 64-byte line too. Every record
+keeps the addresses.
 
 ### Which builds are tested
 
@@ -470,4 +471,3 @@ Builds, in CPU time on a container with 4 CPUs, clang 23.1.8:
 - **No name collides** when the toolkit, its tests, the daemon and the `-O0` engine compile together. The optimizing
   engine is the same source built a second time, and C++'s a third time, so each stays an object of its own.
 
-[ldbench]: https://github.com/buster14a/buster-performance/tree/main/docs/measurements/linker-merge-default-5841-2026-12-23

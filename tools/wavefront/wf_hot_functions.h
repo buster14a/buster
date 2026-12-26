@@ -14,3 +14,9 @@
 
 // B1's, which only buster-wf-opt has: its code comes after the hot sections, where none of the others speaks for it.
 #define BUSTER_WF_HOT_OPTIMIZER "wf_opt_ssa_finalize"
+
+// buster-ld's: the relocations, the output's patches, its counts and its chunks, which every link needs, then resolution,
+// parsing and debug information, which only some inputs have much of (profiles of #5955 and #5842 on the 9700X).
+#define BUSTER_WF_HOT_LINKER                                                                                                   \
+    "foreign_link_relocations_range_checked", "executable_patch_range", "executable_count", "executable_chunks",               \
+        "foreign_resolve_records", "foreign_parse", "executable_debug_apply_cursor", "foreign_debug_strings_merge_1t"

@@ -1362,7 +1362,7 @@ static const Program same_programs[] = {
     { "buster-wf-cc", "tools/wavefront/wf_cc.c", true, { BUSTER_WF_HOT_ENGINE } },
     { "buster-wf-opt", "tools/wavefront/wf_opt_cc.c", true, { BUSTER_WF_HOT_ENGINE, BUSTER_WF_HOT_OPTIMIZER } },
     { "buster-wf-cxx", "tools/wavefront/wf_cxx.c", true, { BUSTER_WF_HOT_ENGINE } },
-    { "buster-ld", "src/buster/compiler/buster_ld.c", false, { NULL } },
+    { "buster-ld", "src/buster/compiler/buster_ld.c", false, { BUSTER_WF_HOT_LINKER } },
     { "buster-ldc", "src/buster/compiler/buster_ld_client.c", false, { NULL } },
 };
 

@@ -568,6 +568,11 @@ tools/modules
   owner    ci
   today    tools/ci/modules.c: --self-test tests/ci/modules
 
+tools/comparison-builds
+  proves   The comparisons on the 9700X can build an old revision beside today's, at places that differ
+  owner    runner
+  today    comparison-builds.yml builds: Build an old and a new revision as the comparisons do
+
 tools/fetch-suite
   proves   A link of mold's suite unpacked from the middle of the archive is what the whole has, and a changed or unsafe one is refused
   owner    runner
@@ -943,6 +948,12 @@ speed/compiler-change
   needs    9700x
   today    tools/wavefront/wf_bench.c: --sweep
 
+speed/linker-change
+  proves   A change of the linker stays within 1% on the 9700X, and an edit is patched where it was before
+  owner    dev
+  needs    9700x
+  today    tools/wavefront/wf_bench.c: --linker
+
 speed/placements
   proves   A comparison's placements differ in fact
   owner    dev
@@ -1090,6 +1101,10 @@ speed/generated-programs
 # ci-timings.yml
 - ci-timings.yml report: Account for CI phases and hosted capacity
 - ci-timings.yml report: Publish summary
+
+# comparison-builds.yml
+- comparison-builds.yml builds: Stage the pinned compiler and build tools
+- comparison-builds.yml builds: Fetch the old revisions
 
 # drawn.yml
 - drawn.yml draw-1: Take the vector item the draw assigns, or end as a redraw
