@@ -11,6 +11,7 @@ build/compiler link-foreign [-o OUTPUT] [-e ENTRY] [-static] [-pie|-no-pie] [-sh
     [-soname NAME] [--dynamic-linker PATH] [--no-dynamic-linker]
     [--lanes N|--threads N] [-s|--strip-all] [-S|--strip-debug] [--time]
     [--gc-sections|--no-gc-sections]
+    [--icf=all|--icf=none] [--print-icf-sections|--no-print-icf-sections]
     [--merge-strings|--no-merge-strings]
     [--merge-debug-strings|--no-merge-debug-strings]
     [--dedup-unwind|--no-dedup-unwind] [--startup-applies-irelative]
@@ -25,7 +26,7 @@ default too (#5841): the debug sections' strings' ("Merged debug strings";
 `--no-merge-debug-strings` concatenates them), string literals' and mergeable
 constants', each kept once in every kind of output but `-r`'s
 ([foreign string merging](foreign-string-merging.md); `--no-merge-strings`), and
-the CIEs' of `.eh_frame` (`--no-dedup-unwind`). Section GC is off. `-pie` makes a dynamic PIE,
+the CIEs' of `.eh_frame` (`--no-dedup-unwind`). Section GC and identical code folding are off. `-pie` makes a dynamic PIE,
 `-no-pie` (or `--no-pie`, `--no-pic-executable`) a position-dependent dynamic
 executable (#1503): an `ET_EXEC` at a fixed address with the interpreter, as
 GNU ld writes a dynamically linked executable that isn't a PIE, the last of
@@ -389,7 +390,26 @@ explicit, constructor/destructor, retained and dynamic-export roots. Its
 deferred conversion mode lets GC discard unreachable strong references
 before reporting remaining undefined symbols.
 
-Literal pooling follows GC. Unsupported pooling inputs leave the
+`--icf=all` folds matching live code sections and read-only constants whose
+addresses are insignificant. A dynamic export protects its read-only data
+section even if no input records the address in `.llvm_addrsig`. Distinct
+functions can still receive the same address.
+`--icf=none` disables it again. The last option wins. With
+`--print-icf-sections`, the linker prints each winner and the sections it
+replaces to standard output in link order. Folding requires a final link
+with the fixed layout and no INSERT script.
+
+Folding runs after marking and before compaction. With section GC off, all
+sections start live. The lanes hash the candidates and group them by exact
+contents, relocation shapes, fixed destinations and unwind records. Then they
+split each group by the previous round's groups at the relocation targets.
+The first input atom names each group. All lanes finish reading the old groups
+before publishing any new ones. The first round without a split ends the
+search, even when two functions call each other. A hash collision only adds
+comparisons. The symbols of a folded section move to its winner while its
+unwind entries and debug ranges are treated as discarded.
+
+Literal pooling follows GC and folding. Unsupported pooling inputs leave the
 prior link intact; malformed input, memory and capacity failures stop the
 command. Literal pooling does not authorize replay of original relocations or
 unwind offsets. No such pass runs after it. The final writer uses the selected

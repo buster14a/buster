@@ -176,6 +176,9 @@ _Foreach ( init ; condition ; step ) clauses statement       clauses: _Gang(N), 
 A neighbour in one bit-field unit counts as the same byte. **Breaking this rule is undefined behaviour, as breaking
 `restrict` is.** Within one iteration everything happens in C's order.
 
+In [plain C loops](wavefront-loop-independence.md) the compiler has to prove this rule itself. Overlapping
+accesses can have defined results that depend on the order of the iterations.
+
 ### What may cross iterations
 
 Each construct gives what the serial loop gives, in the order of iterations, whatever lane or group they ran in.
@@ -396,15 +399,18 @@ language. I1 has to measure what stays scalar.
 
 ### Lanes that aren't there
 
-Each row is of one of three kinds. The IR verifier knows which, and refuses a row without the mask its kind needs.
+Each row is of one of two kinds. The IR verifier knows which, and refuses a row without the mask its kind needs.
 
 | Kind | Rows | In a lane that isn't there |
 | --- | --- | --- |
 | Masked | Loads, stores, gathers, scatters | No access, so no fault. A load or a gather gives 0 |
-| Guarded | Integer division and remainder | The divisor becomes 1, so nothing traps |
 | Total | All others | It runs, and its result isn't used |
 
-**A total row has a result for every input, and no effect but the floating-point status flags:**
+**Integer division and remainder are no rows.** No instruction divides integers lane by lane, so they are
+[written with total rows](wavefront-vectors.md#integer-division), through floating point. A divisor of 0 gives some number there and, in
+the environment below, no trap.
+
+**A total row has a result for every input and, with every exception masked, no effect but the floating-point status flags:**
 
 - Integer arithmetic wraps, with no `nsw`, `nuw` or `exact`. A shift by the width or more gives 0 or the sign, for bytes
   too.
@@ -413,8 +419,8 @@ Each row is of one of three kinds. The IR verifier knows which, and refuses a ro
   all ones if it is unsigned.
 
 **The floating-point environment** in a region is C's default: round to nearest, every exception masked, no flushing of
-subnormals. A region may raise flags that the serial loop wouldn't. C allows both while `FENV_ACCESS` is off, and makes
-running that code in another environment undefined (C17 7.6.1). So `FENV_ACCESS ON` at a region is an error. The
+subnormals. A region may raise flags that the serial loop wouldn't, by an integer division too. C allows both while
+`FENV_ACCESS` is off, and makes running that code in another environment undefined (C17 7.6.1). So `FENV_ACCESS ON` at a region is an error. The
 verifier also refuses [widened rows](wavefront-vectors.md#the-floating-point-environment) in a function that has it.
 Changing the environment inside a region is undefined, in a function that `_Ordered` calls too.
 

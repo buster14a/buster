@@ -87,6 +87,7 @@ BUSTER_HOST_BASELINE __attribute__((used)) static uintptr_t* wf_cc_start_c(uintp
 {
     bool forced = false;
     const HostTier tier = host_tier_start(BUSTER_WF_CC_TOOL, (int)entry_sp[0], (char**)(entry_sp + 1), &forced);
+#if defined(BUSTER_HOST_ISA_ZEN5)
     if (tier != HOST_TIER_ZEN5)
     {
         if (tier == HOST_TIER_V3)
@@ -95,6 +96,16 @@ BUSTER_HOST_BASELINE __attribute__((used)) static uintptr_t* wf_cc_start_c(uintp
         }
         host_tier_exit(1);
     }
+#else
+    if (tier == HOST_TIER_NONE || (forced && tier == HOST_TIER_ZEN5))
+    {
+        if (forced && tier == HOST_TIER_ZEN5)
+        {
+            host_tier_unbuilt_zen5(BUSTER_WF_CC_TOOL);
+        }
+        host_tier_exit(1);
+    }
+#endif
     if (forced)
     {
         const uintptr_t program = entry_sp[1];
@@ -125,6 +136,7 @@ BUSTER_HOST_BASELINE __attribute__((noinline)) static int wf_cc_main_checked(int
     int result = 1;
     bool forced = false;
     const HostTier tier = host_tier_start(BUSTER_WF_CC_TOOL, argc, argv, &forced);
+#if defined(BUSTER_HOST_ISA_ZEN5)
     if (tier == HOST_TIER_ZEN5)
     {
         if (forced)
@@ -137,6 +149,20 @@ BUSTER_HOST_BASELINE __attribute__((noinline)) static int wf_cc_main_checked(int
     {
         host_tier_unbuilt(BUSTER_WF_CC_TOOL);
     }
+#else
+    if (tier == HOST_TIER_V3 || (!forced && tier == HOST_TIER_ZEN5))
+    {
+        if (forced)
+        {
+            argv[1] = argv[0];
+        }
+        result = wf_cc_main(forced ? argc - 1 : argc, forced ? argv + 1 : argv);
+    }
+    else if (forced && tier == HOST_TIER_ZEN5)
+    {
+        host_tier_unbuilt_zen5(BUSTER_WF_CC_TOOL);
+    }
+#endif
     return result;
 }
 

@@ -892,6 +892,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
     {
         memset(eng, 0, sizeof(*eng));
     }
+    eng->walk_base = 1u;
     eng->stack_base = (uintptr_t)__builtin_frame_address(0);
     eng->stack_room = BUSTER_WF_STACK_ROOM;
     // Header replay is compositional by default: a recording keeps its header's includes as include points (#4961).
@@ -1169,7 +1170,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->lazy_tok_d = (uint32_t*)wf_slab_alloc(tab_s, (uint64_t)(eng->lazy_tok_cap + 64u) * sizeof(uint32_t), 64u);
         eng->lazy_tile = (WfTile*)wf_slab_alloc(s, sizeof(WfTile), 64u);
         eng->lazy_saved_locals = (WfBind*)wf_slab_alloc(ds, (uint64_t)(BUSTER_WF_MAX_UNDO + BUSTER_WF_MAX_TAG_UNDO) * sizeof(WfBind), 64u);
-        eng->arr_ht = (uint16_t*)wf_slab_alloc(med_s, 4096u * sizeof(uint16_t), 64u);
+        eng->arr_ht = (uint16_t*)wf_slab_alloc(med_s, BUSTER_WF_ARRAY_SLOTS * sizeof(uint16_t), 64u);
         eng->arr_ht_slots = (uint16_t*)wf_slab_alloc(med_s, (uint64_t)BUSTER_WF_MAX_ARRAYS * sizeof(uint16_t), 64u);
         eng->sym_dirty_ids = (uint32_t*)wf_slab_alloc(dirty_s, 2048u * sizeof(uint32_t), 64u);
         eng->tag_dirty_ids = (uint32_t*)wf_slab_alloc(dirty_s, 1024u * sizeof(uint32_t), 64u);
@@ -1251,6 +1252,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         // Appended after the hot tables so their addresses and cache placement are unchanged.
         eng->enum_const_pool = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_ENUM_POOL * sizeof(uint64_t), 64u);
         eng->f64_ld_hi = (uint16_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_F64_POOL * sizeof(uint16_t), 64u);
+        eng->types = (WfTypeTables*)wf_slab_alloc(s, sizeof(WfTypeTables), 4096u);
         if (use_dense_huge)
         {
             eng->dense_slab.persistent_end = eng->dense_slab.used;
@@ -1281,6 +1283,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
              eng->qfn != NULL && eng->qfn_pids != NULL && eng->qfn_ptys != NULL &&
              eng->i64_pool != NULL && eng->i64_type != NULL && eng->i64_is_ll != NULL && eng->enum_const_pool != NULL &&
              eng->f64_pool != NULL && eng->f64_kind != NULL && eng->f64_ld_hi != NULL && eng->ident_ty_extra != NULL &&
+             eng->types != NULL &&
              eng->macros != NULL && eng->mac_fast != NULL && eng->mac_fast_id != NULL && eng->pp_tmpl_buf != NULL && eng->macro_def_hash != NULL && eng->macro_of_ident != NULL &&
              eng->ident_mac_ver != NULL && eng->pp_plan_dep_bits != NULL && eng->pp_plan_deps != NULL && eng->macro_pdep != NULL &&
              eng->pp_tmpls != NULL && eng->pp_bc != NULL &&
@@ -2151,6 +2154,11 @@ static void wf_engine_reset_warm(WfEngine* eng)
     }
     eng->tag_dirty_count = 0u;
 
+    wf_type_rows_drop(eng, 0u);
+    eng->stand_in_count = 0u;
+    eng->late_clock = 0u;
+    eng->link_log_count = 0u;
+    eng->redeclared_count = 0u;
     eng->struct_field_count = 0u;
     eng->fn_sig_count = 0u;
     eng->fn_sig_ext_used = 0u;
@@ -2177,10 +2185,10 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->decl_keep_fn = false;
     eng->keep_fn_count = 0u;
     eng->emitting_deferred = false;
+    wf_reset_dead_code(eng);
     eng->decl_vec_size = 0u;
     eng->decl_attr_align = 0u;
     eng->decl_req_align = 0u;
-    eng->spec_td_align = 0u;
     eng->decl_alias_target_id = 0u;
     eng->inl_def_count = 0u;
     wf_reset_decl_link_attrs(eng);
@@ -2244,6 +2252,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->local_sym_count = 0u;
     eng->reloc_count = 0u;
     eng->outside_fns = 0u;
+    eng->outside_fns_seen = 0u;
+    eng->null_tests = 0u;
     eng->raw_reloc_count = 0u;
     eng->late_object_count = 0u;
     eng->tls_reloc_count = 0u;
@@ -2285,7 +2295,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
         const uint32_t ac = eng->arr_count;
         for (uint32_t i = 2u; i <= ac; i += 1u)
         {
-            aht[aslots[i]] = 0u;
+            aht[aslots[i] % BUSTER_WF_ARRAY_SLOTS] = 0u;
         }
     }
     eng->lazy_tok_used = 0u;
@@ -5150,6 +5160,9 @@ enum
     WF_PT_IS_MACRO_BITS,
     WF_PT_IS_DEFINED_BITS,
     WF_PT_PLAN_DEP_BITS,
+    WF_PT_TYPE_ROWS,
+    WF_PT_LINK_LOG,
+    WF_PT_REDECLARED,
     WF_PT_COUNT,
 };
 
@@ -5216,6 +5229,9 @@ static uint8_t* wf_pre_table_base(WfEngine* eng, uint32_t tab)
         case WF_PT_IS_MACRO_BITS: base = (uint8_t*)eng->is_macro_bits; break;
         case WF_PT_IS_DEFINED_BITS: base = (uint8_t*)eng->is_defined_bits; break;
         case WF_PT_PLAN_DEP_BITS: base = (uint8_t*)eng->pp_plan_dep_bits; break;
+        case WF_PT_TYPE_ROWS: base = (uint8_t*)eng->types->slots; break;
+        case WF_PT_LINK_LOG: base = (uint8_t*)eng->types->link_log; break;
+        case WF_PT_REDECLARED: base = (uint8_t*)eng->types->redeclared; break;
         default: break;
     }
     return base;
@@ -5877,6 +5893,10 @@ static void wf_pre_pack_scalars_cold(const WfEngine* eng, WfPreScalars* out)
     out->init_fn_count = eng->init_fn_count;
     out->sec_obj_count = eng->sec_obj_count;
     out->fn_align_count = eng->fn_align_count;
+    out->type_row_count = eng->type_row_count;
+    out->stand_in_count = eng->stand_in_count;
+    out->link_log_count = eng->link_log_count;
+    out->redeclared_count = eng->redeclared_count;
     out->cond_ran_mask = eng->cond_ran_mask;
     out->pragma_pack = eng->pragma_pack;
     out->pragma_pack_sp = eng->pragma_pack_sp;
@@ -5884,7 +5904,7 @@ static void wf_pre_pack_scalars_cold(const WfEngine* eng, WfPreScalars* out)
     out->pragma_visibility = eng->pragma_visibility;
     out->pragma_visibility_sp = eng->pragma_visibility_sp;
     memcpy(out->pragma_visibility_stk, eng->pragma_visibility_stk, sizeof(out->pragma_visibility_stk));
-    out->last_ty_extra = eng->last_ty_extra;
+    out->last_type_code = eng->last_type_code;
     out->cond_active_cidx = eng->cond_active_cidx;
     out->cond_active_inc_depth = eng->cond_active_inc_depth;
     out->has_macros = eng->has_macros;
@@ -5956,6 +5976,10 @@ static void wf_pre_apply_scalars_cold(WfEngine* eng, const WfPreScalars* sc)
     eng->init_fn_count = sc->init_fn_count;
     eng->sec_obj_count = sc->sec_obj_count;
     eng->fn_align_count = sc->fn_align_count;
+    eng->type_row_count = sc->type_row_count;
+    eng->stand_in_count = sc->stand_in_count;
+    eng->link_log_count = sc->link_log_count;
+    eng->redeclared_count = sc->redeclared_count;
     eng->cond_ran_mask = sc->cond_ran_mask;
     eng->pragma_pack = sc->pragma_pack;
     eng->pragma_pack_sp = sc->pragma_pack_sp;
@@ -5969,7 +5993,7 @@ static void wf_pre_apply_scalars_cold(WfEngine* eng, const WfPreScalars* sc)
     {
         memcpy(eng->pragma_visibility_stk, sc->pragma_visibility_stk, sizeof(eng->pragma_visibility_stk));
     }
-    eng->last_ty_extra = sc->last_ty_extra;
+    eng->last_type_code = sc->last_type_code;
     eng->cond_active_cidx = sc->cond_active_cidx;
     eng->cond_active_inc_depth = sc->cond_active_inc_depth;
     eng->has_macros = sc->has_macros;
@@ -6017,6 +6041,7 @@ static void wf_pre_snapshot_sticky_hwm_cold(WfEngine* eng, WfPrePool* pool, bool
     st->undo_undef_cnt = 0u;
     st->post_memb_cnt = 0u;
     eng->pre_hwm_lazy_proto = eng->lazy_proto_count;
+    eng->pre_hwm_type_row = eng->type_row_count;
     eng->pre_sticky_tainted = false;
     eng->pre_mat_active_sid = 0u;
     if (eng->sym_count <= BUSTER_WF_PRE_SAVED_SYMS)
@@ -6132,6 +6157,16 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
         // The arrays' hash slots. Reset leaves only array 1 in the dedup table, so the restore puts arrays 2 and up back
         // at their slots rather than copying the whole table.
         ok = ok && wf_pre_put(pool, WF_PRE_K_ARR, WF_PT_ARR_HT_SLOTS, eng->arr_count, eng->arr_ht_slots, na * 2u);
+        // Types with rows, whose hash the restore fills again, and the enums, numbered from 1 as they are.
+        if (eng->type_row_count != 0u)
+        {
+            ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_TYPE_ROWS, 0u, eng->types->slots, (eng->type_row_count + 1u) * (uint32_t)sizeof(WfTypeSlot));
+        }
+        ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_LINK_LOG, 0u, eng->types->link_log, eng->link_log_count * 4u);
+        if (eng->redeclared_count != 0u)
+        {
+            ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_REDECLARED, 0u, eng->types->redeclared, eng->redeclared_count * (uint32_t)sizeof(WfRedeclared));
+        }
         ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_FN_SIGS, 0u, eng->fn_sigs, (eng->fn_sig_count + 1u) * (uint32_t)sizeof(WfFnSig));
         if (eng->fn_sig_ext_words != NULL)
         {
@@ -6519,11 +6554,19 @@ static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPr
             (UINT64_C(1) << WF_PT_F64_POOL) | (UINT64_C(1) << WF_PT_F64_KIND) | (UINT64_C(1) << WF_PT_F64_LD_HI) |
             (UINT64_C(1) << WF_PT_F64_SRC) |
             (UINT64_C(1) << WF_PT_ARR_INFO) | (UINT64_C(1) << WF_PT_FN_SIG_EXT) |
-            (UINT64_C(1) << WF_PT_LAZY_PROTOS) |
             (UINT64_C(1) << WF_PT_LAZY_TOK_K) | (UINT64_C(1) << WF_PT_LAZY_TOK_D) |
             (UINT64_C(1) << WF_PT_INL_PARAM_IDS) | (UINT64_C(1) << WF_PT_INL_PARAM_TYPES) |
             (UINT64_C(1) << WF_PT_INL_KIND) | (UINT64_C(1) << WF_PT_INL_DATA) |
-            (UINT64_C(1) << WF_PT_SYM_DIRTY) | (UINT64_C(1) << WF_PT_TAG_DIRTY);
+            (UINT64_C(1) << WF_PT_SYM_DIRTY) | (UINT64_C(1) << WF_PT_TAG_DIRTY) |
+            (UINT64_C(1) << WF_PT_LINK_LOG) | (UINT64_C(1) << WF_PT_REDECLARED);
+        if ((pmut & BUSTER_WF_PMUT_ENUMS) == 0u)
+        {
+            skip_mask |= (UINT64_C(1) << WF_PT_TYPE_ROWS);
+        }
+        if ((pmut & BUSTER_WF_PMUT_LAZY_PROTOS) == 0u)
+        {
+            skip_mask |= (UINT64_C(1) << WF_PT_LAZY_PROTOS);
+        }
         if ((pmut & BUSTER_WF_PMUT_STRUCTS) == 0u)
         {
             skip_mask |= (UINT64_C(1) << WF_PT_STRUCTS);
@@ -6636,7 +6679,7 @@ static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPr
             }
             for (uint32_t i = 2u; i <= r->arg; i += 1u)
             {
-                ht[slots[i]] = (uint16_t)i;
+                ht[slots[i] % BUSTER_WF_ARRAY_SLOTS] = (uint16_t)i;
             }
         }
         else if (r->kind == WF_PRE_K_SCALARS)
@@ -6864,6 +6907,8 @@ static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPr
     }
     eng->src_arena_used = ent->src_hwm;
     wf_pre_refresh_spellings_cold(eng, eng->i64_count, eng->f64_count, ent->src_hwm);
+    wf_type_rows_index(eng);
+    wf_link_log_apply_cold(eng);
     if (same_ent && eng->pre_inl_emitted_dirty && (pmut & BUSTER_WF_PMUT_INL_DEFS) == 0u && eng->inl_defs != NULL)
     {
         WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
@@ -6880,6 +6925,7 @@ static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPr
     eng->pre_hwm_inl = eng->inl_def_count;
     eng->pre_hwm_hdr = eng->hdr_cache_count;
     eng->pre_hwm_lazy_proto = eng->lazy_proto_count;
+    eng->pre_hwm_type_row = eng->type_row_count;
     eng->pre_mut_mask = 0u;
     eng->pre_mac_dirty = false;
     eng->pre_mac_cache_dirty = false;
@@ -7241,7 +7287,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
         const uint32_t ac = eng->arr_count;
         for (uint32_t i = hwm->arr_count + 1u; i <= ac; i += 1u)
         {
-            aht[aslots[i]] = 0u;
+            aht[aslots[i] % BUSTER_WF_ARRAY_SLOTS] = 0u;
         }
         eng->arr_count = hwm->arr_count;
     }
@@ -7313,6 +7359,8 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->stream_init.active = false;
     eng->reloc_count = 0u;
     eng->outside_fns = 0u;
+    eng->outside_fns_seen = 0u;
+    eng->null_tests = 0u;
     eng->raw_reloc_count = 0u;
     eng->late_object_count = 0u;
     eng->tls_reloc_count = 0u;
@@ -7333,6 +7381,14 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     }
 
     // 9. Restore preamble scalar HWMs (keeping monotonic PP/literal pools intact) and clear transient state.
+    wf_type_rows_drop(eng, hwm->type_row_count);
+    eng->stand_in_count = hwm->stand_in_count;
+    eng->redeclared_count = hwm->redeclared_count;
+    if (BUSTER_UNLIKELY(eng->link_log_count != hwm->link_log_count))
+    {
+        eng->link_log_count = hwm->link_log_count;
+        wf_link_log_apply_cold(eng);
+    }
     eng->struct_count = hwm->struct_count;
     eng->struct_field_count = hwm->struct_field_count;
     eng->fn_sig_count = hwm->fn_sig_count;
@@ -7366,7 +7422,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     {
         memcpy(eng->pragma_visibility_stk, hwm->pragma_visibility_stk, sizeof(eng->pragma_visibility_stk));
     }
-    eng->last_ty_extra = hwm->last_ty_extra;
+    eng->last_type_code = hwm->last_type_code;
     eng->cond_active_cidx = hwm->cond_active_cidx;
     eng->cond_active_inc_depth = hwm->cond_active_inc_depth;
     const uint32_t keep_src_hwm = st->sticky_src_hwm > ent->src_hwm ? st->sticky_src_hwm : ent->src_hwm;
@@ -7398,6 +7454,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->sym_alias_count = 0u;
     eng->decl_keep_fn = false;
     eng->emitting_deferred = false;
+    wf_reset_dead_code(eng);
     wf_reset_decl_link_attrs(eng);
     eng->cleanup_count = 0u;
     eng->push_bytes = 0u;
@@ -8004,6 +8061,7 @@ static bool wf_compile_unit_pooled_ex(WfEngine* eng, const char* path, bool time
                         eng->lex_in_raw_init = false;
                         eng->lex_raw_need_comma = false;
                         eng->emitting_deferred = false;
+                        wf_reset_dead_code(eng);
                         eng->failed = false;
                         eng->fail_reason = NULL;
                         eng->elf_out_size = 0u;
@@ -8774,6 +8832,7 @@ static void wf_rec_destroy_cold(WfRecorder* rec)
         free(rec->syms);
         free(rec->structs);
         free(rec->fields);
+        free(rec->types);
         free(rec->funcs);
         free(rec->toks);
         free(rec->events);
@@ -8937,6 +8996,7 @@ static void wf_rec_func_begin_cold(
                 {
                     fn->param_ids[a] = param_ids[a] & BUSTER_WF_PARAM_ID_MASK;
                     fn->param_tys[a] = param_tys[a];
+                    fn->param_codes[a] = (uint16_t)(param_ids[a] >> BUSTER_WF_PARAM_CODE_SHIFT);
                 }
                 rec->cur_func_idx = fidx;
                 rec->in_func = true;
@@ -9002,8 +9062,9 @@ static void wf_rec_unit_finalize_cold(WfEngine* eng)
                 break;
             }
             const uint32_t ty = wf_val_type(b);
-            const uint32_t aux = kind == WF_SYM_FUNC ? wf_bind_fn_call_sig(b) : eng->ident_sym_idx[id];
-            const int64_t val = (b & BUSTER_WF_VAL_IMM) != 0u ? (int64_t)wf_val_disp(b) : 0;
+            const uint32_t sig = wf_bind_fn_call_sig(b);
+            const uint32_t aux = kind == WF_SYM_FUNC ? (sig != BUSTER_WF_FUNC_OPEN_SIG ? sig : 0u) : eng->ident_sym_idx[id];
+            const int64_t val = wf_bind_is_imm(b) ? (int64_t)wf_val_disp(b) : 0;
             rec->syms[rec->sym_count++] = (WfRecSym){
                 .unit_id = uid,
                 .ident_id = id,
@@ -9011,7 +9072,7 @@ static void wf_rec_unit_finalize_cold(WfEngine* eng)
                 .aux = aux,
                 .val = val,
                 .kind = kind,
-                .extras = wf_ident_ex(eng, id),
+                .code = wf_ident_code(eng, id),
             };
         }
 
@@ -9040,7 +9101,7 @@ static void wf_rec_unit_finalize_cold(WfEngine* eng)
                     .ty = sf->field_type,
                     .bf_pos = (uint8_t)(sf->bf_meta & 0xffu),
                     .bf_width = (uint8_t)((sf->bf_meta >> 8) & 0xffu),
-                    .pad = 0u,
+                    .code = (uint16_t)(sf->bf_meta >> BUSTER_WF_FIELD_CODE_SHIFT),
                 };
                 fcnt += 1u;
                 fi = sf->next_field;
@@ -9057,6 +9118,20 @@ static void wf_rec_unit_finalize_cold(WfEngine* eng)
                 .is_vector = si->is_vector ? 1u : 0u,
                 .pad = 0u,
             };
+        }
+        // And the unit's types that have rows, which the codes above number:
+        const uint32_t nt = eng->type_row_count;
+        if (nt != 0u && wf_rec_grow_cold((void**)&rec->types, &rec->type_cap, rec->type_count + nt, sizeof(WfRecType)))
+        {
+            for (uint32_t n = 1u; n <= nt; n += 1u)
+            {
+                rec->types[rec->type_count++] = (WfRecType){
+                    .unit_id = uid,
+                    .number = n,
+                    .row = eng->types->slots[n].row,
+                    .enum_word = eng->types->slots[n].row.kind == WF_ROW_ENUM ? eng->types->slots[n].info.word : 0u,
+                };
+            }
         }
         rec->cur_unit += 1u;
     }
@@ -9117,6 +9192,7 @@ static bool wf_rec_write_file_cold(const WfRecorder* rec, const char* path)
                 .n_i64s = rec->i64_count,
                 .n_f64s = rec->f64_count,
                 .n_idents = rec->max_ident_id,
+                .n_types = rec->type_count,
             };
             bool ok = wf_rec_write_all_cold(fd, &hdr, sizeof(hdr)) &&
                       wf_rec_write_all_cold(fd, rec->funcs, (size_t)rec->func_count * sizeof(WfRecFunc)) &&
@@ -9126,7 +9202,8 @@ static bool wf_rec_write_file_cold(const WfRecorder* rec, const char* path)
                       wf_rec_write_all_cold(fd, rec->toks, (size_t)rec->tok_count * sizeof(WfRecTok)) &&
                       wf_rec_write_all_cold(fd, rec->events, (size_t)rec->ev_count * sizeof(WfRecEvent)) &&
                       wf_rec_write_all_cold(fd, rec->i64s, (size_t)rec->i64_count * sizeof(int64_t)) &&
-                      wf_rec_write_all_cold(fd, rec->f64s, (size_t)rec->f64_count * sizeof(double));
+                      wf_rec_write_all_cold(fd, rec->f64s, (size_t)rec->f64_count * sizeof(double)) &&
+                      wf_rec_write_all_cold(fd, rec->types, (size_t)rec->type_count * sizeof(WfRecType));
             if (close(fd) != 0)
             {
                 ok = false;
@@ -9178,7 +9255,7 @@ static void wf_census_call_args_cold(WfEngine* eng, const uint32_t* arg_s, const
                     {
                         form = WF_CFORM_FRAME;
                     }
-                    else if (wf_val_is_imm(b))
+                    else if (wf_bind_is_imm(b))
                     {
                         form = WF_CFORM_IMM;
                     }

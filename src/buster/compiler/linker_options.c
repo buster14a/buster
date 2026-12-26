@@ -113,7 +113,7 @@ struct LinkerOptions
     NAME("disable-new-dtags") NAME("discard-none") NAME("dynamic-linker") NAME("dynamic-list") NAME("eh-frame-hdr") \
     NAME("enable-new-dtags") NAME("end-group") NAME("end-lib") NAME("entry") NAME("export-dynamic") \
     NAME("export-dynamic-symbol") NAME("export-dynamic-symbol-list") NAME("fatal-warnings") NAME("gc-sections") \
-    NAME("hash-style") NAME("help") NAME("incremental") NAME("lanes") NAME("merge-debug-strings") NAME("merge-strings") \
+    NAME("hash-style") NAME("help") NAME("icf") NAME("incremental") NAME("lanes") NAME("merge-debug-strings") NAME("merge-strings") \
     NAME("no-allow-shlib-undefined") NAME("no-as-needed") NAME("no-call-graph-profile-sort") NAME("no-color-diagnostics") \
     NAME("no-dedup-unwind") NAME("no-dynamic-linker") NAME("no-export-dynamic") NAME("no-gc-sections") NAME("no-incremental") \
     NAME("no-merge-debug-strings") \
@@ -121,7 +121,7 @@ struct LinkerOptions
     NAME("no-whole-archive") NAME("plugin") NAME("plugin-opt") NAME("pop-state") NAME("push-state") NAME("scalar") \
     NAME("script") NAME("soname") NAME("start-group") NAME("start-lib") NAME("startup-applies-irelative") NAME("strip-all") \
     NAME("strip-debug") NAME("symbol-ordering-file") NAME("sysroot") NAME("threads") NAME("time") NAME("undefined") \
-    NAME("version-script") NAME("warn-symbol-ordering") NAME("whole-archive")
+    NAME("version-script") NAME("warn-symbol-ordering") NAME("whole-archive") NAME("print-icf-sections") NAME("no-print-icf-sections")
 
 #define BUSTER_LINKER_LONG_NAME(name) name,
 static const char* const linker_options_long_names[] = { BUSTER_LINKER_LONG_NAMES(BUSTER_LINKER_LONG_NAME) };
@@ -169,10 +169,12 @@ static bool linker_options_prints_version(const char* argument)
     return strcmp(argument, "--version") == 0 || strcmp(argument, "-v") == 0 || strcmp(argument, "-V") == 0;
 }
 
-// The options that print to standard output, by their spellings, which buster-ld's daemon declines (#5844).
+// A daemon response carries no standard output. Its client handles these lines itself, including
+// the single-dash ICF spelling the driver normalizes after expanding response files.
 static BUSTER_MAYBE_UNUSED bool linker_options_prints(const char* argument)
 {
-    return linker_options_prints_version(argument) || strcmp(argument, "--trace") == 0 || strcmp(argument, "-t") == 0 || strcmp(argument, "--print-map") == 0;
+    return linker_options_prints_version(argument) || strcmp(argument, "--trace") == 0 || strcmp(argument, "-t") == 0 ||
+           strcmp(argument, "--print-map") == 0 || strcmp(argument, "--print-icf-sections") == 0 || strcmp(argument, "-print-icf-sections") == 0;
 }
 
 // A -z size value: a plain or 0x number, K/M/G scaling it by 1024 at each step, nothing left over.

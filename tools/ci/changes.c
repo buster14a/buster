@@ -9,7 +9,12 @@
 //   changes --event push --workflow HEAD.yml [--output FILE]
 //   changes --event push --files LIST --base-workflow BASE.yml --workflow HEAD.yml [--root DIR] [--output FILE]
 //   changes --event merge_group --files LIST --workflow HEAD.yml [--base-root BASE] [--root DIR] [--output FILE]
+//   changes --measured MESSAGE --files LIST --base-commit COMMIT --tree TREE
 //   changes --self-test [--root DIR]
+//
+// `--measured` is the merge queue's too (#6269, docs/structure.md, "The move"). A candidate that changes the restructuring's
+// map has to be the one that was measured: MESSAGE, the last commit's of its pull request, has a line `Measured-Base:` with
+// COMMIT, which the candidate starts from, and a line `Measured-Tree:` with TREE, the candidate's. Any other candidate passes.
 //
 // LIST holds the merge's changed paths, one a line (`git diff --no-renames --name-only HEAD^1 HEAD`); BASE.yml is the
 // base's workflow, empty where it has none; BASE, a directory holding the base's version of each changed file the base
@@ -68,6 +73,8 @@
 #define BUSTER_CHANGES_WORKFLOW ".github/workflows/9700x.yml"
 // The hosted correctness row that 9700x.yml's test job calls: its shards, and the build of a portable row's compiler.
 #define BUSTER_CHANGES_ROW_WORKFLOW ".github/workflows/hosted-correctness.yml"
+// What the tool that moves files works from: Mod 2, 4, 5 and 8 of docs/structure.md each change it.
+#define BUSTER_CHANGES_MAP "tools/ci/restructure.map"
 #define BUSTER_CHANGES_ROW_WORKFLOW_USES "./" BUSTER_CHANGES_ROW_WORKFLOW
 // The test job's rows (the x86-64 rows are gone with the scalar host, #2924, and the hosted `native` plain row with
 // #5464): the vector row alone (#2033), whose sanitizer lists its configurations: the plain configuration on a pull
@@ -1044,6 +1051,53 @@ static ChangesResult changes_decide(const ChangesInput* input)
 }
 
 // --- Output ---
+
+// A value in the message: the rest of the one line that begins with KEY. COUNT is how many lines do.
+static Text changes_trailer(Text message, const char* key, uint32_t* count)
+{
+    Text value = { 0 };
+    size_t offset = 0;
+    Text line;
+    *count = 0;
+    while (text_next_line(message, &offset, &line))
+    {
+        if (text_starts_with(line, key))
+        {
+            size_t start = strlen(key);
+            size_t end = line.length;
+            while (start < end && line.data[start] == ' ')
+            {
+                start += 1;
+            }
+            while (end > start && (line.data[end - 1] == ' ' || line.data[end - 1] == '\r'))
+            {
+                end -= 1;
+            }
+            value = (Text){ .data = line.data + start, .length = end - start };
+            *count += 1;
+        }
+    }
+    return value;
+}
+
+// What is wrong with a candidate that changes the restructuring's map, or null: it has to start from the commit and to have the
+// tree that the evidence in its pull request is about, which MESSAGE names, once each.
+static const char* changes_unmeasured(const TextList* files, Text message, Text base, Text tree)
+{
+    const char* wrong = NULL;
+    if (list_contains(files, text_c(BUSTER_CHANGES_MAP)))
+    {
+        uint32_t bases = 0;
+        uint32_t trees = 0;
+        const Text measured_base = changes_trailer(message, "Measured-Base:", &bases);
+        const Text measured_tree = changes_trailer(message, "Measured-Tree:", &trees);
+        wrong = bases != 1 ? "the pull request's last commit doesn't have one line Measured-Base" : trees != 1 ? "the pull request's last commit doesn't have one line Measured-Tree"
+              : base.length != 40 || tree.length != 40 ? "the candidate's base or tree isn't a whole hash"
+              : !text_equal(measured_base, base) ? "it was measured from another commit than the one that this candidate starts from"
+              : !text_equal(measured_tree, tree) ? "it was measured with another tree than this candidate has" : NULL;
+    }
+    return wrong;
+}
 
 static const char* changes_bool(bool value)
 {
@@ -3178,6 +3232,8 @@ static bool changes_main_policy(Text workflow)
         { 5, "    if: github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.purpose == 'backlog')" },
         { 5, "          if [ \"$GITHUB_EVENT_NAME\" = merge_group ]; then" },
         { 5, "              \"$RUNNER_TEMP/changes\" --event merge_group --files \"$RUNNER_TEMP/files\" --base-root \"$RUNNER_TEMP/base\" --workflow \"$workflow\" --output \"$GITHUB_OUTPUT\"" },
+        { 5, "              git log -1 --format=%B \"$(git rev-parse --quiet --verify HEAD^2 || git rev-parse HEAD)\" > \"$RUNNER_TEMP/message\"" },
+        { 5, "              \"$RUNNER_TEMP/changes\" --measured \"$RUNNER_TEMP/message\" --files \"$RUNNER_TEMP/files\" --base-commit \"$(git rev-parse HEAD^1)\" --tree \"$(git rev-parse 'HEAD^{tree}')\"" },
         { 5, "      auxiliary: ${{ steps.files.outputs.auxiliary }}" },
         { 6, "    if: ${{ always() && needs.evidence.outputs.retired != 'true' && !(github.event_name == 'workflow_dispatch' && (inputs.purpose == 'backlog' || inputs.purpose == 'snapshot')) && !(github.event_name == 'push' && needs.evidence.outputs.hardware_reason == 'deferred') && !(github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'hotfix')) }}" },
         { 6, "    name: Integration qualification" },
@@ -3187,8 +3243,9 @@ static bool changes_main_policy(Text workflow)
         { 6, "          \"$RUNNER_TEMP/nightly-worker\" coverage \"$RUNNER_TEMP/coverage\"" },
         { 6, "          COVERAGE_RESULT: ${{ steps.coverage.outcome }}" },
         { 6, "          AUXILIARY: ${{ needs.changes.outputs.auxiliary }}" },
-        { 6, "    needs: [changes, evidence, glue, analyze, performance, policy, test, wavefront, fuzz, benchmarks, auxiliary-build]" },
+        { 6, "    needs: [changes, evidence, glue, analyze, performance, policy, test, wavefront, hosts, fuzz, benchmarks, auxiliary-build]" },
         { 6, "          WAVEFRONT_RESULT: ${{ needs.wavefront.result }}" },
+        { 6, "          HOSTS_RESULT: ${{ needs.hosts.result }}" },
         { 6, "          GLUE_RESULT: ${{ needs.glue.result }}" },
         { 6, "          GLUE_SELECTED: ${{ needs.changes.outputs.glue }}" },
         { 6, "          ANALYZER_RESULT: ${{ needs.analyze.result }}" },
@@ -3248,6 +3305,14 @@ static bool changes_main_policy(Text workflow)
         { 13, "      wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}" },
         // Its MSan and TSan items (#5467) wherever the test job runs the sanitizer configurations: the same condition.
         { 13, "      configurations: ${{ (github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && 'wavefront' || 'wavefront memory thread' }}" },
+        // Other hosts (#6270, #5672): hosts.yml runs the AVX2 (v3) wavefront gates on any ubuntu-26.04 runner without
+        // drawing an AVX-512 machine, wherever the hosted rows and wavefront gates run.
+        { 14, "    name: Other hosts" },
+        { 14, "    needs: [changes, evidence, policy, prepare-hosted-tools]" },
+        { 14, "    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}" },
+        { 14, "    uses: ./.github/workflows/hosts.yml" },
+        { 14, "      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}" },
+        { 14, "      wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}" },
         { 4, "      wavefront: true" },
     };
     bool seen[sizeof(required) / sizeof(required[0])] = { false };
@@ -3297,7 +3362,7 @@ static bool changes_main_policy(Text workflow)
             else if (section == 3 && indent == 2)
             {
                 job = text_equal_c(line, "  test:") ? 1 : text_equal_c(line, "  fuzz:") ? 2 : text_equal_c(line, "  prepare-hosted-tools:") ? 4 : text_equal_c(line, "  changes:") ? 5 : text_equal_c(line, "  qualification:") ? 6 : text_equal_c(line, "  auxiliary-build:") ? 7 : text_equal_c(line, "  analyze:") ? 11 : text_equal_c(line, "  performance:") ? 12 : 3;
-                job = text_equal_c(line, "  wavefront:") ? 13 : job;
+                job = text_equal_c(line, "  wavefront:") ? 13 : text_equal_c(line, "  hosts:") ? 14 : job;
             }
             const uint32_t current = section == 2 ? 0 : section == 3 ? job : 3;
             for (uint32_t i = 0; i < sizeof(required) / sizeof(required[0]); i += 1)
@@ -3408,6 +3473,48 @@ static void changes_test_hotfix_policy(ChangesTest* test, Text hotfix)
     }
 }
 
+// The queue's check of what was measured, with each fault planted once.
+static void changes_test_measured(ChangesTest* test)
+{
+#define BUSTER_CHANGES_BASE "0123456789abcdef0123456789abcdef01234567"
+#define BUSTER_CHANGES_TREE "89abcdef0123456789abcdef0123456789abcdef"
+#define BUSTER_CHANGES_BOTH "Move the files\n\nMeasured-Base: " BUSTER_CHANGES_BASE "\nMeasured-Tree: " BUSTER_CHANGES_TREE "\n"
+    static const char other[] = "76543210fedcba9876543210fedcba9876543210";
+    static const struct
+    {
+        const char* files;
+        const char* message;
+        const char* base;
+        const char* tree;
+        bool passes;
+        const char* name;
+    } cases[] = {
+        { "docs/a.md\n" BUSTER_CHANGES_MAP "\nsrc/b.c\n", BUSTER_CHANGES_BOTH, BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, true, "the candidate that was measured" },
+        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_BOTH, BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, true, "a change of the map alone, as one that only renames, with both lines" },
+        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_BOTH, other, BUSTER_CHANGES_TREE, false, "another base, with the same tree" },
+        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_BOTH, BUSTER_CHANGES_BASE, other, false, "another tree" },
+        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_BOTH, BUSTER_CHANGES_TREE, BUSTER_CHANGES_BASE, false, "base and tree swapped" },
+        { BUSTER_CHANGES_MAP "\n", "Rename functions\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a change that only renames, without the lines" },
+        { BUSTER_CHANGES_MAP "\n", "", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "an empty message" },
+        { BUSTER_CHANGES_MAP "\n", "Measured-Tree: " BUSTER_CHANGES_TREE "\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "no base" },
+        { BUSTER_CHANGES_MAP "\n", "Measured-Base: " BUSTER_CHANGES_BASE "\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "no tree" },
+        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_BOTH "Measured-Base: " BUSTER_CHANGES_BASE "\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "two bases" },
+        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_BOTH "Measured-Tree: 76543210fedcba9876543210fedcba9876543210\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "two trees" },
+        { BUSTER_CHANGES_MAP "\n", "Measured-Base: 0123456789ab\nMeasured-Tree: " BUSTER_CHANGES_TREE "\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a base that is cut short" },
+        { BUSTER_CHANGES_MAP "\n", "Measured-Base: " BUSTER_CHANGES_BASE "\nMeasured-Tree:\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a tree without a value" },
+        { BUSTER_CHANGES_MAP "\n", " Measured-Base: " BUSTER_CHANGES_BASE "\nMeasured-Tree: " BUSTER_CHANGES_TREE "\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a line that is quoted" },
+        { BUSTER_CHANGES_MAP "\n", "Measured-Base: 0123\nMeasured-Tree: 89ab\n", "0123", "89ab", false, "hashes that are cut short on both sides" },
+        { "src/b.c\ntools/ci/restructure.c\n", "Fix a bug\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, true, "a candidate that leaves the map alone" },
+        { "", "", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, true, "a candidate that changes nothing" },
+    };
+    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        const TextList files = text_lines(text_c(cases[i].files));
+        const bool passes = changes_unmeasured(&files, text_c(cases[i].message), text_c(cases[i].base), text_c(cases[i].tree)) == NULL;
+        changes_expect(test, passes == cases[i].passes, "the queue's candidate against what was measured", text_c(cases[i].name));
+    }
+}
+
 static void changes_test_main_policy(ChangesTest* test, Text workflow)
 {
     changes_expect(test, changes_main_policy(workflow), "main policy: no push checks, unfiltered candidates, independent runs and full hosted coverage", (Text){ 0 });
@@ -3432,6 +3539,9 @@ static void changes_test_main_policy(ChangesTest* test, Text workflow)
         { "  changes:", "          if [ \"$GITHUB_EVENT_NAME\" = merge_group ]; then", "          if false; then", "a candidate decided by its change alone" },
         { "  changes:", "--event merge_group --files", "--event push --files", "a candidate decided as a push" },
         { "  changes:", "      auxiliary: ${{ steps.files.outputs.auxiliary }}\n", "", "a candidate's auxiliary list dropped" },
+        { "  changes:", "--tree \"$(git rev-parse 'HEAD^{tree}')\"", "--tree \"$(git rev-parse 'HEAD^{tree}')\" || true", "a candidate that wasn't measured passes" },
+        { "  changes:", "--base-commit \"$(git rev-parse HEAD^1)\"", "--base-commit \"$(git rev-parse HEAD^2^1)\"", "a measured base that isn't the candidate's" },
+        { "  changes:", "--quiet --verify HEAD^2 || git rev-parse HEAD)", "--quiet --verify HEAD^1 || git rev-parse HEAD)", "the message of another commit" },
         { "  auxiliary-build:", "contains(needs.changes.outputs.auxiliary, ',build,')", "false", "an auxiliary workflow never called" },
         { "  auxiliary-build:", "    uses: ./.github/workflows/build.yml", "    uses: ./.github/workflows/drawn.yml", "an auxiliary workflow called for another" },
         { "  auxiliary-build:", "github.event_name == 'merge_group' && ", "", "an auxiliary workflow called on every event" },
@@ -3497,8 +3607,15 @@ static void changes_test_main_policy(ChangesTest* test, Text workflow)
         { "\n  wavefront:\n", "      actions: read\n", "", "wavefront draws that can't read the run's jobs" },
         { "\n  wavefront:\n", "&& 'wavefront' || 'wavefront memory thread' }}", "&& 'wavefront' || 'wavefront' }}", "a merge-queue candidate without the wavefront sanitizer items" },
         { "  prepare-hosted-tools:", "      wavefront: true", "      wavefront: false", "the preparation without the wavefront bundle" },
-        { "  qualification:", "test, wavefront, fuzz", "test, fuzz", "the aggregate does not await the wavefront gates" },
+        { "  qualification:", "test, wavefront, hosts, fuzz", "test, hosts, fuzz", "the aggregate does not await the wavefront gates" },
         { "  qualification:", "          WAVEFRONT_RESULT: ${{ needs.wavefront.result }}\n", "", "the aggregate ignores the wavefront gates" },
+        { "\n  hosts:\n", "    uses: ./.github/workflows/hosts.yml", "    uses: ./.github/workflows/absent.yml", "missing other hosts workflow" },
+        { "\n  hosts:\n", "needs.prepare-hosted-tools.result == 'success' && ", "", "other hosts bypass preparation failure" },
+        { "\n  hosts:\n", "    needs: [changes, evidence, policy, prepare-hosted-tools]", "    needs: [changes, evidence, policy]", "other hosts omit the preparation dependency" },
+        { "\n  hosts:\n", " && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}", " && github.event_name != 'pull_request' }}", "a pull request skips other hosts" },
+        { "\n  hosts:\n", "      wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}", "      wavefront-inputs: ''", "other hosts without their bundle" },
+        { "  qualification:", "test, wavefront, hosts, fuzz", "test, wavefront, fuzz", "the aggregate does not await other hosts" },
+        { "  qualification:", "          HOSTS_RESULT: ${{ needs.hosts.result }}\n", "", "the aggregate ignores other hosts" },
     };
     const char* original = text_terminated(workflow);
     for (uint32_t i = 0; i < sizeof(mutants) / sizeof(mutants[0]); i += 1)
@@ -4332,9 +4449,20 @@ static bool changes_drawn_policy(Text drawn, Text script)
     };
     static const char* const wavefront_run[] = {
         "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'wavefront'\n",
-        "\n              w1) gates=(--except opt,san) ;;\n              w2) gates=(--only build,opt,san) ;;\n              *) ",
+        "\n              w1) gates=(--except opt,san --keep-tmp) ;;\n              w2) gates=(--only build,opt,san) ;;\n              *) ",
         "\n          \"$RUNNER_TEMP/wf_gates\" \"${gates[@]}\" --arch vector --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
         "\n            --tmp /dev/shm/wf_gates --require-qemu 2>&1 | tee \"$RUNNER_TEMP/wf_gates.log\"\n",
+        NULL,
+    };
+    static const char* const wavefront_isa_test[] = {
+        "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'wavefront' && env.BUSTER_VECTOR_ITEM == 'w1'\n",
+        "\n          \"$RUNNER_TEMP/wf_host_isa_test\" --repo . --require-avx512\n",
+        NULL,
+    };
+    static const char* const wavefront_host_diff[] = {
+        "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'wavefront' && env.BUSTER_VECTOR_ITEM == 'w1'\n",
+        "\n          \"$RUNNER_TEMP/wf_gates\" --only build --arch v3 --linker clang --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
+        "\n          \"$RUNNER_TEMP/wf_host_diff\" --zen5-dir /dev/shm/wf_gates --v3-dir /dev/shm/wf_gates_v3 --inputs \"$RUNNER_TEMP/wavefront-inputs\" --repo .\n",
         NULL,
     };
     // The sanitizer items (#5467): a sanitizer item's settings name its sanitizer; the fatal policy and its detector's
@@ -4371,6 +4499,8 @@ static bool changes_drawn_policy(Text drawn, Text script)
     valid = valid && strstr(text, "\n                  if [ \"$BUSTER_DRAW_CONFIGURATION\" != wavefront ]; then settings+=(\"BUSTER_SANITIZER=$BUSTER_DRAW_CONFIGURATION\"); fi\n") != NULL;
     const char* gates = changes_step_holding(text, "Read the wavefront corpora from the offline bundle", wavefront_read, NULL);
     gates = changes_step_holding(gates, "Run the wavefront gates", wavefront_run, NULL);
+    gates = changes_step_holding(gates, "Check the AVX2 vector layer against AVX-512 instructions", wavefront_isa_test, NULL);
+    gates = changes_step_holding(gates, "Compare Zen 5 and AVX2 objects, messages and C++ output", wavefront_host_diff, NULL);
     gates = changes_step_holding(gates, "Set fatal sanitizer policy and verify the wavefront item's detector", wavefront_policy, NULL);
     gates = changes_step_holding(gates, "Run the wavefront gates under MemorySanitizer", wavefront_msan, NULL);
     gates = changes_step_holding(gates, "Run the wavefront gates under ThreadSanitizer on the two-thread pipeline", wavefront_tsan, NULL);
@@ -4517,7 +4647,7 @@ static bool changes_drawn_policy(Text drawn, Text script)
         valid = gate != NULL && gate_end != NULL && item != NULL && item < gate_end && (next == NULL || gate < next);
         steps += 1;
     }
-    return valid && steps >= 16;
+    return valid && steps >= 18;
 }
 
 static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script)
@@ -4554,9 +4684,12 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         { 0, "settings=(BUSTER_HOST_ARCH=vector BUSTER_HOSTED_LLVM_LIBRARIES=0)", "settings=(BUSTER_HOST_ARCH=native BUSTER_HOSTED_LLVM_LIBRARIES=0)", "the wavefront gates on the native target" },
         { 0, "--arch vector --inputs", "--inputs", "the wavefront gates for the 9700X's znver5 target" },
         { 0, "\"$RUNNER_TEMP/wf_gates\" \"${gates[@]}\" --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only build,self --arch vector", "the wavefront gates run in part" },
-        { 0, "w1) gates=(--except opt,san) ;;", "w1) gates=(--except opt,san,rad) ;;", "a wavefront gate that neither item runs" },
+        { 0, "w1) gates=(--except opt,san --keep-tmp) ;;", "w1) gates=(--except opt,san,rad --keep-tmp) ;;", "a wavefront gate that neither item runs" },
         { 0, "w2) gates=(--only build,opt,san) ;;", "w2) gates=(--only build,san) ;;", "the optimizing compiler's suites that neither item runs" },
         { 0, "            --tmp /dev/shm/wf_gates --require-qemu 2>&1 | tee \"$RUNNER_TEMP/wf_gates.log\"\n", "            --tmp /dev/shm/wf_gates 2>&1 | tee \"$RUNNER_TEMP/wf_gates.log\"\n", "the hosted wavefront gates skip a missing QEMU's start check" },
+        { 0, "          \"$RUNNER_TEMP/wf_host_isa_test\" --repo . --require-avx512\n", "          \"$RUNNER_TEMP/wf_host_isa_test\" --repo .\n", "the drawn AVX-512 vector-layer test without --require-avx512" },
+        { 0, "      - name: Check the AVX2 vector layer against AVX-512 instructions\n", "      - name: Check nothing\n", "the AVX2 vector-layer comparison dropped" },
+        { 0, "          \"$RUNNER_TEMP/wf_host_diff\" --zen5-dir /dev/shm/wf_gates --v3-dir /dev/shm/wf_gates_v3 --inputs \"$RUNNER_TEMP/wavefront-inputs\" --repo .\n", "          true\n", "the Zen 5 vs AVX2 output comparison dropped" },
         { 0, "      - name: Read the wavefront corpora from the offline bundle\n", "      - name: Read nothing\n", "the wavefront gates without their corpora" },
         { 0, "          wavefront-inputs: ${{ inputs.row == 'wavefront' && inputs.wavefront-inputs || '' }}\n", "", "the wavefront row without its offline bundle" },
         { 0, "            /dev/shm/wf_gates\n", "", "a failed wavefront run's reproducers dropped" },
@@ -4615,6 +4748,84 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
     }
 }
 
+// Other hosts (.github/workflows/hosts.yml, #6270, #5672): Linux x86-64 AVX2 (v3) wavefront gates on any ubuntu-26.04
+// runner without drawing an AVX-512 machine. Two items (v3-1 and v3-2) split wf_gates' fourteen gates between them,
+// linked with clang until Host 2 brings buster-ld to v3, and v3-1 also runs wf_host_isa_test's audit, guard pages and
+// AES agreement without requiring AVX-512.
+#define BUSTER_CHANGES_HOSTS_WORKFLOW ".github/workflows/hosts.yml"
+static bool changes_hosts_policy(Text hosts)
+{
+    const char* text = text_terminated(hosts);
+    static const char* const required[] = {
+        "\n    name: Linux x86-64 AVX2 (${{ matrix.item }})\n",
+        "\n    runs-on: ubuntu-26.04\n",
+        "\n      fail-fast: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}\n",
+        "\n        item: [v3-1, v3-2]\n",
+        "\n      BUSTER_HOST_ARCH: v3\n",
+        "\n      BUSTER_HOSTED_LLVM_LIBRARIES: '0'\n",
+        "\n          ref: ${{ github.sha }}\n          persist-credentials: false\n",
+        "\n          wavefront-inputs: ${{ inputs.wavefront-inputs }}\n",
+    };
+    bool valid = strstr(text, "vector-draw") == NULL && strstr(text, "vector-probe") == NULL;
+    for (uint32_t i = 0; i < sizeof(required) / sizeof(required[0]); i += 1)
+    {
+        valid = valid && strstr(text, required[i]) != NULL;
+    }
+    static const char* const read_step[] = {
+        "\n          \"$RUNNER_TEMP/fetch-pinned\" wavefront \"$RUNNER_TEMP/wavefront-inputs\"\n",
+        NULL,
+    };
+    static const char* const run_step[] = {
+        "\n              v3-1) gates=(--except opt,san) ;;\n              v3-2) gates=(--only build,opt,san) ;;\n              *) ",
+        "\n          \"$RUNNER_TEMP/wf_gates\" \"${gates[@]}\" --arch v3 --linker clang --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
+        "\n            --tmp /dev/shm/wf_gates --require-qemu 2>&1 | tee \"$RUNNER_TEMP/wf_gates.log\"\n",
+        NULL,
+    };
+    static const char* const isa_step[] = {
+        "\n        if: matrix.item == 'v3-1'\n",
+        "\n          \"$RUNNER_TEMP/wf_host_isa_test\" --repo .\n",
+        NULL,
+    };
+    static const char* const kept_step[] = {
+        "\n        if: failure()\n",
+        "\n            /dev/shm/wf_gates\n",
+        NULL,
+    };
+    const char* at = changes_step_holding(text, "Read the wavefront corpora from the offline bundle", read_step, NULL);
+    at = changes_step_holding(at, "Run the AVX2 wavefront gates", run_step, NULL);
+    at = changes_step_holding(at, "Check the vector layer audit, guard pages and AES agreement", isa_step, "--require-avx512");
+    at = changes_step_holding(at, "Preserve the failed AVX2 wavefront gates' logs and reproducers", kept_step, NULL);
+    return valid && at != NULL;
+}
+
+static void changes_test_hosts_policy(ChangesTest* test, Text hosts)
+{
+    changes_expect(test, changes_hosts_policy(hosts), "hosts policy: AVX2 wavefront gates on any ubuntu-26.04 runner", (Text){ 0 });
+    static const struct
+    {
+        const char* before;
+        const char* after;
+        const char* name;
+    } mutants[] = {
+        { "        item: [v3-1, v3-2]\n", "        item: [v3-1]\n", "the AVX2 split missing v3-2" },
+        { "      BUSTER_HOST_ARCH: v3\n", "      BUSTER_HOST_ARCH: vector\n", "other hosts built for vector instead of v3" },
+        { "v3-1) gates=(--except opt,san) ;;", "v3-1) gates=(--except opt,san,rad) ;;", "an AVX2 wavefront gate that neither item runs" },
+        { "v3-2) gates=(--only build,opt,san) ;;", "v3-2) gates=(--only build,san) ;;", "the AVX2 optimizer gates dropped" },
+        { "--arch v3 --linker clang --inputs", "--arch vector --linker clang --inputs", "hosts.yml running vector instead of v3" },
+        { "--tmp /dev/shm/wf_gates --require-qemu", "--tmp /dev/shm/wf_gates", "hosts.yml skipping missing QEMU" },
+        { "\"$RUNNER_TEMP/wf_host_isa_test\" --repo .\n", "\"$RUNNER_TEMP/wf_host_isa_test\" --repo . --require-avx512\n", "hosts.yml requiring AVX-512 on an arbitrary runner" },
+        { "      - name: Check the vector layer audit, guard pages and AES agreement\n", "      - name: Check nothing\n", "hosts.yml dropping the vector layer check" },
+        { "            /dev/shm/wf_gates\n", "", "hosts.yml dropping failed reproducers" },
+        { "          ref: ${{ github.sha }}\n          persist-credentials: false\n", "          ref: main\n          persist-credentials: false\n", "hosts.yml on a moving revision" },
+    };
+    for (uint32_t i = 0; i < sizeof(mutants) / sizeof(mutants[0]); i += 1)
+    {
+        bool found = false;
+        const Text changed = changes_mutant(hosts, NULL, mutants[i].before, mutants[i].after, &found);
+        changes_expect(test, found && !changes_hosts_policy(changed), "hosts policy rejects AVX2 workflow out of step", text_c(mutants[i].name));
+    }
+}
+
 static int changes_self_test(const char* root)
 {
     ChangesTest test = { 0 };
@@ -4637,7 +4848,15 @@ static int changes_self_test(const char* root)
     {
         changes_test_hotfix_policy(&test, hotfix);
     }
+    Text hosts;
+    bool hosts_readable = read_file(path_join(root, text_c(BUSTER_CHANGES_HOSTS_WORKFLOW)), &hosts);
+    changes_expect(&test, hosts_readable, "the other hosts workflow", text_c(BUSTER_CHANGES_HOSTS_WORKFLOW));
+    if (hosts_readable)
+    {
+        changes_test_hosts_policy(&test, hosts);
+    }
     changes_test_split(&test);
+    changes_test_measured(&test);
     if (readable && row_readable)
     {
         changes_test_fixtures(&test, workflow, root);
@@ -4686,6 +4905,7 @@ static const char* changes_usage =
     "       changes --event push --workflow HEAD.yml [--output FILE]\n"
     "       changes --event push --files LIST --base-workflow BASE.yml --workflow HEAD.yml [--root DIR] [--output FILE]\n"
     "       changes --event merge_group --files LIST --workflow HEAD.yml [--base-root BASE] [--root DIR] [--output FILE]\n"
+    "       changes --measured MESSAGE --files LIST --base-commit COMMIT --tree TREE\n"
     "       changes --self-test [--root DIR]\n";
 
 int main(int argc, char** argv)
@@ -4700,6 +4920,9 @@ int main(int argc, char** argv)
     const char* root = ".";
     const char* base_root = NULL;
     const char* output = NULL;
+    const char* measured = NULL;
+    const char* base_commit = NULL;
+    const char* tree = NULL;
     bool self_test = false;
     bool valid = true;
     for (int i = 1; i < argc && valid; i += 1)
@@ -4739,6 +4962,18 @@ int main(int argc, char** argv)
         {
             output = value;
         }
+        else if (strcmp(argv[i], "--measured") == 0)
+        {
+            measured = value;
+        }
+        else if (strcmp(argv[i], "--base-commit") == 0)
+        {
+            base_commit = value;
+        }
+        else if (strcmp(argv[i], "--tree") == 0)
+        {
+            tree = value;
+        }
         else
         {
             valid = false;
@@ -4751,7 +4986,9 @@ int main(int argc, char** argv)
     bool merge_group = event != NULL && strcmp(event, "merge_group") == 0;
     const bool targeted = push && files != NULL;
     const bool profile = merge_group && files != NULL && base_workflow == NULL;
-    valid = valid && root != NULL && (base_root == NULL || profile) && (self_test ? event == NULL : ((push && (files == NULL) == (base_workflow == NULL)) || (pull_request && files != NULL && base_workflow != NULL) || profile) && head_workflow != NULL);
+    const bool measures = measured != NULL && base_commit != NULL && tree != NULL && files != NULL && event == NULL && !self_test && base_workflow == NULL && head_workflow == NULL && base_root == NULL;
+    const bool decides = measured == NULL && base_commit == NULL && tree == NULL && root != NULL && (base_root == NULL || profile) && (self_test ? event == NULL : ((push && (files == NULL) == (base_workflow == NULL)) || (pull_request && files != NULL && base_workflow != NULL) || profile) && head_workflow != NULL);
+    valid = valid && (measures || decides);
     int status = 2;
     if (!valid)
     {
@@ -4760,6 +4997,19 @@ int main(int argc, char** argv)
     else if (self_test)
     {
         status = changes_self_test(root);
+    }
+    else if (measures)
+    {
+        Text list;
+        Text message;
+        const bool read = read_file(files, &list) && read_file(measured, &message);
+        const TextList changed = read ? text_lines(list) : (TextList){ 0 };
+        const char* const wrong = read ? changes_unmeasured(&changed, message, text_c(base_commit), text_c(tree)) : strerror(errno);
+        if (wrong != NULL)
+        {
+            fprintf(stderr, "::error::changes: this candidate changes %s, and %s (docs/structure.md, \"The move\"). It starts from %s and has the tree %s.\n", BUSTER_CHANGES_MAP, wrong, base_commit, tree);
+        }
+        status = wrong != NULL ? 1 : 0;
     }
     else
     {
