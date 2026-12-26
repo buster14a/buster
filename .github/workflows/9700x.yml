@@ -1617,6 +1617,7 @@ jobs:
           checks=(
             'git-hooks|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .githooks/test-sign-off.c -o "$RUNNER_TEMP/test-sign-off-fixtures" && "$RUNNER_TEMP/test-sign-off-fixtures"'
             'tailnet-hook|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .claude/hooks/test-join-tailnet.c -o "$RUNNER_TEMP/join-tailnet-fixtures" && "$RUNNER_TEMP/join-tailnet-fixtures"'
+            'antigravity-hooks|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .agents/hooks/test-antigravity-hooks.c -o "$RUNNER_TEMP/antigravity-hooks-fixtures" && "$RUNNER_TEMP/antigravity-hooks-fixtures"'
           )
 
           idx=0

@@ -1611,6 +1611,7 @@ BUSTER_WF_WARM_FE static uint64_t wf_pp_handle_include_cold(WfEngine* eng, uint6
 BUSTER_WF_WARM_FE static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next);
 BUSTER_WF_WARM_FE static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next);
 BUSTER_WF_WARM_FE static bool wf_pp_pop_include_cold(WfEngine* eng);
+BUSTER_WF_PRESERVE_TAIL_COLD static void wf_pp_end_name_cold(WfEngine* eng);
 
 // Phase 2 splices that cut a token (#5312, #5308). C17 5.1.1.2 deletes every backslash-newline before
 // the source is cut into tokens, so a splice can fall inside an identifier, a number, a punctuator, a character
@@ -5326,6 +5327,23 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
     }
     const uint8_t* const src = eng->src;
     bool running = true;
+    // A directive breaks the lookahead for a function-like macro (#5717). Even a conditional that changes
+    // no definitions must separate F from a later '('. The last name can come from an expansion ending
+    // at a word (an alias) or a ')' (a call, including a paste). Only these ends need a PP step here.
+    const uint32_t count = eng->tile->count;
+    if (count > eng->lex_start_count)
+    {
+        const uint8_t last = eng->tile->kind[count - 1u];
+        if (BUSTER_UNLIKELY(last == WF_TOK_IDENT || last == WF_TOK_RPAREN))
+        {
+            eng->lex_stopped_at_dir = true;
+            running = false;
+        }
+    }
+    else if (BUSTER_UNLIKELY(eng->pp_deferred_macro))
+    {
+        wf_pp_end_name_cold(eng);
+    }
     uint32_t def_streak = 0u;
     while (running)
     {

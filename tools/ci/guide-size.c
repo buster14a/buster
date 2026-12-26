@@ -6,10 +6,10 @@
 //
 //   guide-size --self-test | check
 //
-// `check`, from the repository root, fails unless AGENTS.md holds 1 to 30,000 bytes and CLAUDE.md 1 to 1,024, both
-// regular files and not links, and CLAUDE.md has the line that imports AGENTS.md. Each docs/commands/wavefront*.md holds 1 to
-// 60,000 bytes, which a session reads in one call: as one file they had grown from 55 KB to 353 KB in six days. CI tooling,
-// with no vector path.
+// `check`, from the repository root, fails unless AGENTS.md holds 1 to 24,000 bytes (Google Antigravity's per-file rule
+// cap, so nothing truncates silently) and CLAUDE.md 1 to 1,024, both regular files and not links, and CLAUDE.md has the
+// line that imports AGENTS.md. Each docs/commands/wavefront*.md holds 1 to 60,000 bytes, which a session reads in one
+// call: as one file they had grown from 55 KB to 353 KB in six days. CI tooling, with no vector path.
 
 #define _GNU_SOURCE
 #include <dirent.h>
@@ -23,7 +23,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define BUSTER_GUIDE_BYTES 30000
+#define BUSTER_GUIDE_BYTES 24000
 #define BUSTER_GUIDE_WRAPPER_BYTES 1024
 #define BUSTER_GUIDE_WAVEFRONT_BYTES 60000
 
@@ -123,14 +123,14 @@ static int self_test(void)
     } sizes[] = {
         { "x", 0, BUSTER_GUIDE_BYTES, false },
         { "x", 1, BUSTER_GUIDE_BYTES, true },
-        { "x", 29999, BUSTER_GUIDE_BYTES, true },
-        { "x", 30000, BUSTER_GUIDE_BYTES, true },
-        { "x", 30001, BUSTER_GUIDE_BYTES, false },
+        { "x", 23999, BUSTER_GUIDE_BYTES, true },
+        { "x", 24000, BUSTER_GUIDE_BYTES, true },
+        { "x", 24001, BUSTER_GUIDE_BYTES, false },
         { "x", 1024, BUSTER_GUIDE_WRAPPER_BYTES, true },
         { "x", 1025, BUSTER_GUIDE_WRAPPER_BYTES, false },
-        // Bytes, not characters: 15,000 of two bytes each, and one more.
-        { "\303\251", 15000, BUSTER_GUIDE_BYTES, true },
-        { "\303\251", 15001, BUSTER_GUIDE_BYTES, false },
+        // Bytes, not characters: 12,000 of two bytes each, and one more.
+        { "\303\251", 12000, BUSTER_GUIDE_BYTES, true },
+        { "\303\251", 12001, BUSTER_GUIDE_BYTES, false },
     };
     char work[] = "/tmp/guide-size.XXXXXX";
     bool ok = mkdtemp(work) != NULL;
