@@ -93,6 +93,16 @@ struct WfB1SinkJoin
     uint32_t edges[BUSTER_WF_SINK_JOIN_EDGES];
 };
 
+// A side of a join that still has to branch by itself.
+typedef struct WfB1SinkSide WfB1SinkSide;
+struct WfB1SinkSide
+{
+    WfB1Val v;
+    uint32_t row; // its jump
+    uint32_t arm; // as LEFT_ARM and RIGHT_ARM
+    bool flip;    // its reader wants the opposite
+};
+
 typedef struct WfB1SinkCtrl WfB1SinkCtrl;
 struct WfB1SinkCtrl
 {

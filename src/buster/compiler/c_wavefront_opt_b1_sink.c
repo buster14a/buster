@@ -2197,26 +2197,39 @@ static void wf_sink_note_ternary(WfB1SinkCtx* sink, const WfB1SinkScEntry* e, ui
     }
 }
 
-// Whether the jump ROW, before which V is known, can branch on it instead.
+// Whether the jump ROW, before which V is known, can branch on it instead. For a join both of its sides have to. A join belongs to one jump,
+// so the walk sees each at most once.
 BUSTER_WF_OPT_SSA_COLD_OZ
-static bool wf_sink_can_close(WfB1SinkCtx* sink, WfB1Val v, uint32_t row, uint32_t depth)
+static bool wf_sink_can_close(WfB1SinkCtx* sink, WfB1Val v, uint32_t row)
 {
     const WfOptSsaBuilder* const ssa = wf_sink_fc(sink)->ssa;
-    const uint8_t kind = wf_b1_v_kind(v);
-    const WfB1SinkJoin* const join = wf_sink_join_of(sink, v);
-    bool ok = kind == WF_B1_V_IMM_I || kind == WF_B1_V_SSA_I1;
-    if (!ok && join != NULL && depth < BUSTER_WF_SINK_JOINS)
+    WfB1SinkSide sides[BUSTER_WF_SINK_JOINS + 1u];
+    uint32_t side_count = 1u;
+    uint32_t join_count = 0u;
+    bool ok = true;
+    sides[0] = (WfB1SinkSide){ .v = v, .row = row };
+    while (ok && side_count != 0u)
     {
-        const uint8_t ty = ssa->draft_inst[join->phi].ty;
-        ok = ssa->bb_tail[join->bb] == row && ssa->bb_head[join->bb] == join->phi && ssa->bb_write_head[join->bb] == UINT32_MAX &&
-             (wf_ir_type_is_int(ty) || ty == WF_IR_TY_PTR) && ty != WF_IR_TY_I128 && ssa->all_bb_contig &&
-             (join->edge_count != 0u || wf_sink_can_close(sink, join->left, join->left_row, depth + 1u)) &&
-             wf_sink_can_close(sink, join->right, join->right_row, depth + 1u);
-        for (uint32_t i = join->phi + 1u; i < row && ok; i += 1u)
+        side_count -= 1u;
+        const WfB1SinkSide side = sides[side_count];
+        const uint8_t kind = wf_b1_v_kind(side.v);
+        const WfB1SinkJoin* const join = wf_sink_join_of(sink, side.v);
+        ok = kind == WF_B1_V_IMM_I || kind == WF_B1_V_SSA_I1;
+        if (!ok && join != NULL && join_count < BUSTER_WF_SINK_JOINS)
         {
-            // Only what makes a number or the opposite of it, not what stores it.
-            const uint8_t op = ssa->draft_inst[i].op;
-            ok = op == WF_IR_OP_ICONST || op == WF_IR_OP_ZEXT || op == WF_IR_OP_ICMP || op == WF_IR_OP_XOR;
+            const uint8_t ty = ssa->draft_inst[join->phi].ty;
+            ok = ssa->bb_tail[join->bb] == side.row && ssa->bb_head[join->bb] == join->phi && ssa->bb_write_head[join->bb] == UINT32_MAX &&
+                 (wf_ir_type_is_int(ty) || ty == WF_IR_TY_PTR) && ty != WF_IR_TY_I128 && ssa->all_bb_contig;
+            for (uint32_t i = join->phi + 1u; i < side.row && ok; i += 1u)
+            {
+                // Only what makes a number or the opposite of it, not what stores it.
+                const uint8_t op = ssa->draft_inst[i].op;
+                ok = op == WF_IR_OP_ICONST || op == WF_IR_OP_ZEXT || op == WF_IR_OP_ICMP || op == WF_IR_OP_XOR;
+            }
+            join_count += 1u;
+            sides[side_count] = (WfB1SinkSide){ .v = join->right, .row = join->right_row };
+            sides[side_count + 1u] = (WfB1SinkSide){ .v = join->left, .row = join->left_row };
+            side_count += join->edge_count == 0u ? 2u : 1u;
         }
     }
     return ok;
@@ -2236,61 +2249,63 @@ static inline void wf_sink_open(WfOptSsaBuilder* ssa, uint32_t ways[2], uint32_t
     ways[truth] = edge;
 }
 
-BUSTER_WF_OPT_SSA_COLD_OZ
-static void wf_sink_close(WfB1SinkCtx* sink, WfB1Val v, uint32_t row, uint32_t arm, bool flip, uint32_t ways[2]);
-
-// Opens the edges of the first side of JOIN. FLIP says that its reader wants the opposite.
-BUSTER_WF_OPT_SSA_COLD_OZ
-static void wf_sink_close_left(WfB1SinkCtx* sink, const WfB1SinkJoin* join, bool flip, uint32_t ways[2])
+// Opens the edges that are the first side of JOIN, if they are. FLIP says that its reader wants the opposite.
+static inline void wf_sink_open_first(WfOptSsaBuilder* ssa, const WfB1SinkJoin* join, bool flip, uint32_t ways[2])
 {
-    WfOptSsaBuilder* const ssa = wf_sink_fc(sink)->ssa;
     for (uint32_t i = 0u; i < join->edge_count; i += 1u)
     {
         wf_sink_open(ssa, ways, join->edges[i], join->truth != flip);
     }
-    if (join->edge_count == 0u)
-    {
-        wf_sink_close(sink, join->left, join->left_row, join->left_arm, flip, ways);
-    }
 }
 
-// Makes the jump ROW a branch on V, which wf_sink_can_close allowed, and opens its edges. ARM is the edge that leads to its block if that is
-// only a constant, or 0.
+// Makes the jump of SIDE a branch on its value, which wf_sink_can_close allowed, and opens its edges. If the value is a join, both of its
+// sides follow, the first one first. Each join is taken back once, so the sides that wait are at most one more than there are joins.
 BUSTER_WF_OPT_SSA_COLD_OZ
-static void wf_sink_close(WfB1SinkCtx* sink, WfB1Val v, uint32_t row, uint32_t arm, bool flip, uint32_t ways[2])
+static void wf_sink_close(WfB1SinkCtx* sink, WfB1SinkSide first, uint32_t ways[2])
 {
     WfOptSsaBuilder* const ssa = wf_sink_fc(sink)->ssa;
-    WfB1SinkJoin* const found = wf_sink_join_of(sink, v);
-    if (wf_b1_v_kind(v) == WF_B1_V_IMM_I)
+    WfB1SinkSide sides[BUSTER_WF_SINK_JOINS + 1u];
+    uint32_t side_count = 1u;
+    sides[0] = first;
+    while (side_count != 0u)
     {
-        wf_sink_open(ssa, ways, arm != 0u ? arm : wf_sink_edge(row, true), (wf_b1_v_imm(v) != 0) != flip);
-        if (arm != 0u)
+        side_count -= 1u;
+        const WfB1SinkSide side = sides[side_count];
+        WfB1SinkJoin* const found = wf_sink_join_of(sink, side.v);
+        if (wf_b1_v_kind(side.v) == WF_B1_V_IMM_I)
         {
-            wf_sink_kill(ssa, row);
+            wf_sink_open(ssa, ways, side.arm != 0u ? side.arm : wf_sink_edge(side.row, true), (wf_b1_v_imm(side.v) != 0) != side.flip);
+            if (side.arm != 0u)
+            {
+                wf_sink_kill(ssa, side.row);
+            }
         }
-    }
-    else if (found != NULL && wf_sink_can_close(sink, wf_b1_make_rval(wf_b1_v_id(v), v.wf_ty, 0u), row, 0u))
-    {
-        const WfB1SinkJoin join = *found;
-        found->seen = UINT32_MAX;
-        wf_sink_close_left(sink, &join, flip != join.flip, ways);
-        wf_sink_close(sink, join.right, join.right_row, join.right_arm, flip != join.flip, ways);
-        // Its phi has no ways in any more.
-        ssa->draft_inst[join.phi] = (WfOptInst){ WF_IR_OP_ICONST, ssa->draft_inst[join.phi].ty, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE };
-        ssa->total_direct_phis -= 1u;
-        ssa->bb_direct_phi_cnt[join.bb] = 0u;
-        wf_sink_kill(ssa, row);
-        if (join.blocks == 2u)
+        else if (found != NULL && wf_sink_can_close(sink, wf_b1_make_rval(wf_b1_v_id(side.v), side.v.wf_ty, 0u), side.row))
         {
-            wf_sink_kill(ssa, join.phi - 1u);
+            const WfB1SinkJoin join = *found;
+            const bool flip = side.flip != join.flip;
+            found->seen = UINT32_MAX;
+            // Its phi has no ways in any more.
+            ssa->draft_inst[join.phi] = (WfOptInst){ WF_IR_OP_ICONST, ssa->draft_inst[join.phi].ty, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE };
+            ssa->total_direct_phis -= 1u;
+            ssa->bb_direct_phi_cnt[join.bb] = 0u;
+            wf_sink_kill(ssa, side.row);
+            if (join.blocks == 2u)
+            {
+                wf_sink_kill(ssa, join.phi - 1u);
+            }
+            wf_sink_open_first(ssa, &join, flip, ways);
+            sides[side_count] = (WfB1SinkSide){ .v = join.right, .row = join.right_row, .arm = join.right_arm, .flip = flip };
+            sides[side_count + 1u] = (WfB1SinkSide){ .v = join.left, .row = join.left_row, .arm = join.left_arm, .flip = flip };
+            side_count += join.edge_count == 0u ? 2u : 1u;
         }
-    }
-    else
-    {
-        ssa->draft_inst[row] = (WfOptInst){ WF_IR_OP_COND_BR, WF_IR_TY_VOID, 0u, wf_b1_v_id(v), 0u, 0u };
-        ssa->draft_aux[row] = (WfOptInstAux){ 0u, 0u, 0u };
-        wf_sink_open(ssa, ways, wf_sink_edge(row, true), !flip);
-        wf_sink_open(ssa, ways, wf_sink_edge(row, false), flip);
+        else
+        {
+            ssa->draft_inst[side.row] = (WfOptInst){ WF_IR_OP_COND_BR, WF_IR_TY_VOID, 0u, wf_b1_v_id(side.v), 0u, 0u };
+            ssa->draft_aux[side.row] = (WfOptInstAux){ 0u, 0u, 0u };
+            wf_sink_open(ssa, ways, wf_sink_edge(side.row, true), !side.flip);
+            wf_sink_open(ssa, ways, wf_sink_edge(side.row, false), side.flip);
+        }
     }
 }
 
@@ -2308,7 +2323,7 @@ static void wf_sink_decide(WfB1SinkCtx* sink, WfB1Val v, uint32_t ways[2])
         WfB1SinkJoin* const found = wf_sink_join_of(sink, v);
         const WfB1SinkJoin join = found != NULL ? *found : (WfB1SinkJoin){ 0 };
         const bool open = found != NULL && join.bb == ssa->cur_bb && join.seen + 1u == ssa->draft_count && wf_opt_ssa_can_go_back(ssa, join.from, join.blocks);
-        const bool left = open && (join.edge_count != 0u || wf_sink_can_close(sink, join.left, join.left_row, 0u));
+        const bool left = open && (join.edge_count != 0u || wf_sink_can_close(sink, join.left, join.left_row));
         const bool known = open && wf_b1_v_kind(join.right) == WF_B1_V_IMM_I;
         more = left || known;
         if (more)
@@ -2316,7 +2331,11 @@ static void wf_sink_decide(WfB1SinkCtx* sink, WfB1Val v, uint32_t ways[2])
             flip = flip != join.flip;
             if (left)
             {
-                wf_sink_close_left(sink, &join, flip, ways);
+                wf_sink_open_first(ssa, &join, flip, ways);
+                if (join.edge_count == 0u)
+                {
+                    wf_sink_close(sink, (WfB1SinkSide){ .v = join.left, .row = join.left_row, .arm = join.left_arm, .flip = flip }, ways);
+                }
             }
             wf_opt_ssa_go_back(ssa, join.from, join.end, join.blocks);
             sink->join_seen = UINT32_MAX;
