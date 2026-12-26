@@ -39,14 +39,33 @@ If there are conflicts, merge `origin/main` immediately, resolve conflicts, re-r
 
 ## 3. Enqueue or re-queue on the merge queue
 
-Check the PR timeline first after a queue drop (a conflict-only drop can keep an earlier auto-merge request armed). When ready to enqueue with method `MERGE`:
+Check the PR timeline first after a queue drop (a conflict-only drop can keep an earlier auto-merge request armed). When ready to enqueue on `buster14a/buster`'s merge queue from an Antigravity cloud VM, look up the PR's GraphQL node ID and call `enqueuePullRequest` on `https://api.github.com/graphql` with `Authorization: Bearer $GH_TOKEN` (note: `pulls/PR_NUMBER/ccr/auto_merge` is Claude Code's proxy route and is not served by `api.github.com`):
 
 ```sh
-curl -sS -f -X PUT \
-  -H "Authorization: Bearer $GH_TOKEN" \
-  -H "Accept: application/vnd.github+json" \
-  "https://api.github.com/repos/buster14a/buster/pulls/PR_NUMBER/ccr/auto_merge" \
-  -d '{"merge_method":"merge"}'
+PR_NODE_ID=$(env -u GH_TOKEN gh pr view PR_NUMBER -R buster14a/buster --json id --jq '.id')
+
+# Enqueue a CLEAN PR directly into the merge queue:
+jq -n --arg id "$PR_NODE_ID" \
+  '{query:"mutation($id: ID!) { enqueuePullRequest(input: {pullRequestId: $id}) { mergeQueueEntry { id position state } } }", variables:{id:$id}}' \
+| curl -sS -f -X POST \
+    -H "Authorization: Bearer $GH_TOKEN" \
+    -H "Content-Type: application/json" \
+    https://api.github.com/graphql \
+    --data-binary @-
 ```
 
-Verify either a `pull_request.enqueued` timeline event or a new `gh-readonly-queue/main/pr-PR_NUMBER-*` `merge_group` run before reporting the PR queued. Once queued, keep further commits local until the PR merges.
+Check the JSON response for an `errors` array (GraphQL returns HTTP 200 even on errors). If `enqueuePullRequest` reports the PR cannot enter yet (only after review clearance and never before!), fall back to `enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: MERGE})` on the same GraphQL endpoint.
+
+Confirm the entry is actually queued before reporting it:
+
+```sh
+jq -n --argjson num PR_NUMBER \
+  '{query:"query($num: Int!) { repository(owner: \"buster14a\", name: \"buster\") { pullRequest(number: $num) { number state isInMergeQueue mergeQueueEntry { position state } } } }", variables:{num:$num}}' \
+| curl -sS -f -X POST \
+    -H "Authorization: Bearer $GH_TOKEN" \
+    -H "Content-Type: application/json" \
+    https://api.github.com/graphql \
+    --data-binary @-
+```
+
+Verify `isInMergeQueue: true` (or a new `gh-readonly-queue/main/pr-PR_NUMBER-*` `merge_group` run) before reporting the PR queued. Once queued, keep further commits local until the PR merges.
