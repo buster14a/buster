@@ -59,7 +59,7 @@ struct WfB1SinkScEntry
     uint32_t bb_lhs_exit;
     uint32_t bb_rhs;
     uint32_t bb_end;
-    uint32_t cond_br_id;
+    uint32_t short_head; // chain of unresolved branches of && or ||, each draft ID plus one
     uint32_t true_val_id;
     uint32_t true_wty;
     uint32_t true_oty;
@@ -199,7 +199,7 @@ static WfB1Val wf_sink_eval_unary_or_cast(WfB1SinkCtx* sink, uint8_t uop, WfB1Va
 static void wf_sink_discard_cold(WfB1SinkCtx* sink, WfB1Val v, uint32_t s, uint32_t e);
 static bool wf_sink_sc_push(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t* vsp_io, uint32_t* d_osp_io, uint32_t* otop_io,
                             uint32_t sb, WfB1Val vtop, uint32_t push_op);
-static WfB1Val wf_sink_sc_reduce(WfB1SinkCtx* sink, uint32_t op_packed, WfB1Val vtop, uint32_t* vsp_io, uint32_t sb);
+static WfB1Val wf_sink_sc_reduce(WfB1SinkCtx* sink, uint32_t op_packed, WfB1Val vtop, uint32_t* vsp_io, bool test);
 
 // The value V of the expression [s, e) that nobody uses: an object's place is read if it has to be (wf_discard_access_cold).
 static inline __attribute__((always_inline)) void wf_sink_discard(WfB1SinkCtx* sink, WfB1Val v, uint32_t s, uint32_t e)

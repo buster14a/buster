@@ -114,7 +114,9 @@ Part of [the wavefront guide](wavefront.md).
   saturation falls back to `eng->struct_fields` via `wf_member_list_lookup_cold`). `lazy_member.c` exercises
   `<= 4` and `> 4` field structs across two waves of 4,992 filler struct fields forcing `member_l1` eviction,
   designated initializers (`wf_member_lookup_l2_fi`), anonymous struct/union flattening, and
-  `__attribute__((packed))` with bit-fields (verified against clang at every tile target from 16 to 80);
+  `__attribute__((packed))` with bit-fields. It also chains `.` and `->` through a stack object and a
+  stored pointer, then checks narrow promotions, a wide sum with an `int` literal and pointer equality.
+  The fixture runs against Clang at every tile target from 16 to 80.
   `memb_sat.c` saturates the 32,768-slot `eng->members` table with 42,000 struct fields (600 × 70) and checks
   offsets after `member_l1` eviction across pre-, boundary-, and post-saturation structs; `unity_grow.c` grows
   the packed deferred inline store across `wf_grow_inl_cold` (initial batch caps 4,096 dwords / 256 defs) and

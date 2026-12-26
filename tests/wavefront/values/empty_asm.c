@@ -5,7 +5,7 @@
 // hold the forms with several operands. Every value goes through ea_log, which empty_asm_main.c prints, and the values suite
 // compares them with clang's. gcc -O0 prints the same. Only values both compilers define are logged: the upper bits
 // of a narrow value that is no object, and an output with no tied input, are not.
-#include <stddef.h>
+#include "empty_asm.h"
 
 typedef struct EaPair EaPair;
 struct EaPair
@@ -401,37 +401,34 @@ int ea_atomic(int v)
     return a * 100 + b;
 }
 
-// Each object is on a page of its own, which the harness closes to count the statements that touch it: a register
-// operand reads its volatile variable and a memory operand touches nothing.
-_Alignas(4096) volatile int ea_page_int = 31;
-_Alignas(4096) volatile __int128 ea_page_wide = 32;
-_Alignas(4096) volatile double ea_page_double = 33;
-_Alignas(4096) char ea_page_end[4096];
+// The harness closes the pages to count touches. A register operand reads its volatile variable and a memory
+// operand touches nothing. The padding keeps the linker's data out of the protected region.
+EaPages ea_pages = { 31, 32, 33 };
 
 void ea_volatile(int which)
 {
     switch (which)
     {
         case 0:
-            __asm__("" : : "r"(ea_page_int));
+            __asm__("" : : "r"(ea_pages.i));
             break;
         case 1:
-            __asm__("" : "+r"(ea_page_int));
+            __asm__("" : "+r"(ea_pages.i));
             break;
         case 2:
-            __asm__("" : : "r"(ea_page_wide));
+            __asm__("" : : "r"(ea_pages.wide));
             break;
         case 3:
-            __asm__("" : "+r"(ea_page_wide));
+            __asm__("" : "+r"(ea_pages.wide));
             break;
         case 4:
-            __asm__("" : : "x"(ea_page_double));
+            __asm__("" : : "x"(ea_pages.d));
             break;
         case 5:
-            __asm__("" : "+m"(ea_page_int), "=m"(ea_page_wide) : "m"(ea_page_double));
+            __asm__("" : "+m"(ea_pages.i), "=m"(ea_pages.wide) : "m"(ea_pages.d));
             break;
         case 6:
-            __asm__("" : "=r"(ea_page_int) : "0"(which));
+            __asm__("" : "=r"(ea_pages.i) : "0"(which));
             break;
     }
 }

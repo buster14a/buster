@@ -11,10 +11,10 @@
 // ar_threaded also runs the store-buffering litmus test: with seq_cst stores, two threads that each store their own
 // flag and then load the other's can never both read 0.
 #include <pthread.h>
-#include <sched.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#include <time.h>
 
 struct ArPair
 {
@@ -442,20 +442,29 @@ int ar_wide_exact(void)
     return fails;
 }
 
-// Store-buffering litmus: each round, both threads wait for the main thread to open it, store 1 to their own flag,
-// load the other's and report it; the main thread clears the flags once both have reported. Plain stores let both loads read 0 on x86; seq_cst stores never do.
+// Store-buffering litmus. The caller and one worker each store 1 to their own flag and load
+// the other's. Plain stores allow two zero reads on x86. Sequentially consistent stores forbid them.
 #define AR_SB_ROUNDS 20000
 static _Atomic int ar_sb_x;
 static _Atomic int ar_sb_y;
-static _Atomic int ar_sb_round;
-static _Atomic int ar_sb_done;
+static _Atomic int ar_sb_round[2];
 static int ar_sb_seen[2][AR_SB_ROUNDS];
 
-static void ar_sb_wait(int target)
+// Both sides publish after resetting their flags and again after reading. Releasing the
+// next round needs both reads. Spin briefly to keep the stores close. On a busy machine
+// sleeping lets another runnable thread make progress without yielding once per poll.
+static void ar_sb_wait(int me, int target)
 {
-    while (ar_sb_round < target)
+    ar_sb_round[me] = target;
+    unsigned polls = 0u;
+    while (ar_sb_round[1 - me] < target)
     {
-        sched_yield();
+        if (++polls == 256u)
+        {
+            const struct timespec delay = { .tv_nsec = 1000 };
+            nanosleep(&delay, NULL);
+            polls = 0u;
+        }
     }
 }
 
@@ -464,7 +473,15 @@ static void *ar_sb_thread(void *arg)
     const int me = arg != NULL;
     for (int r = 0; r < AR_SB_ROUNDS; r++)
     {
-        ar_sb_wait(r + 1);
+        if (me != 0)
+        {
+            ar_sb_y = 0;
+        }
+        else
+        {
+            ar_sb_x = 0;
+        }
+        ar_sb_wait(me, 2 * r + 1);
         if (me != 0)
         {
             ar_sb_y = 1;
@@ -475,29 +492,22 @@ static void *ar_sb_thread(void *arg)
             ar_sb_x = 1;
             ar_sb_seen[0][r] = ar_sb_y;
         }
-        ar_sb_done++;
+        ar_sb_wait(me, 2 * r + 2);
     }
     return arg;
 }
 
 static int ar_store_buffering(void)
 {
-    pthread_t th[2];
-    int ok = pthread_create(&th[0], NULL, ar_sb_thread, NULL) == 0;
-    ok = (pthread_create(&th[1], NULL, ar_sb_thread, &th[1]) == 0) && ok;
-    for (int r = 0; r < AR_SB_ROUNDS && ok; r++)
+    pthread_t th;
+    ar_sb_round[0] = 0;
+    ar_sb_round[1] = 0;
+    int ok = pthread_create(&th, NULL, ar_sb_thread, ar_sb_seen[1]) == 0;
+    if (ok)
     {
-        ar_sb_x = 0;
-        ar_sb_y = 0;
-        ar_sb_done = 0;
-        ar_sb_round = r + 1;
-        while (ar_sb_done != 2)
-        {
-            sched_yield();
-        }
+        ar_sb_thread(NULL);
+        ok = pthread_join(th, NULL) == 0;
     }
-    pthread_join(th[0], NULL);
-    pthread_join(th[1], NULL);
     for (int r = 0; r < AR_SB_ROUNDS && ok; r++)
     {
         ok = ar_sb_seen[0][r] != 0 || ar_sb_seen[1][r] != 0;
@@ -527,15 +537,13 @@ static void *ar_worker(void *arg)
 int ar_threaded(void)
 {
     pthread_t th[4];
-    int ok = 1;
-    for (int i = 0; i < 4; i++)
+    int created = 0;
+    while (created < 4 && pthread_create(&th[created], NULL, ar_worker, NULL) == 0)
     {
-        if (pthread_create(&th[i], NULL, ar_worker, NULL) != 0)
-        {
-            ok = 0;
-        }
+        created++;
     }
-    for (int i = 0; i < 4; i++)
+    int ok = created == 4;
+    for (int i = 0; i < created; i++)
     {
         if (pthread_join(th[i], NULL) != 0)
         {
