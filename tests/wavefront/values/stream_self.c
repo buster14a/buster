@@ -4,7 +4,8 @@
 // without external linkage, a struct, and a list whose elements also name compound literals. ss_replaced's later
 // elements replace addresses in the object and in its literals, whose relocations are looked up in their own object
 // alone (#6179); ss_long_replaced does the same past a tile. The ss_size_* objects were declared without a size before, so
-// `sizeof` in the initializer needs the type that the definition completes.
+// `sizeof` in the initializer needs the type that the definition completes. A function between the declarations of the
+// ss_late_* objects needs the type that they had there.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -102,6 +103,27 @@ void* ss_size_pointers[8200] = {
 };
 #undef OA_ELEMENT
 
+// Bodies between the declarations of a long object: they are read behind both, and have the first one's type (#6154). Only that
+// matches the other operand.
+extern int32_t ss_late_open[];
+extern int32_t ss_late_sized[];
+extern int32_t ss_late_kept[8192];
+static inline uint32_t ss_late_first(void)
+{
+    return sizeof(*(1 ? &ss_late_open : (int32_t(*)[5])0)) * 1000 + sizeof(*(1 ? &ss_late_sized : (int32_t(*)[6])0));
+}
+#define OA_ELEMENT(i) (i) + 1
+int32_t ss_late_open[] = {
+#include "open_array_rows.h"
+};
+int32_t ss_late_sized[8192] = {
+#include "open_array_rows.h"
+};
+int32_t ss_late_kept[] = {
+#include "open_array_rows.h"
+};
+#undef OA_ELEMENT
+
 // How many elements of the long objects are wrong, then ss_replaced's values.
 uint32_t ss_values(int64_t* out)
 {
@@ -145,5 +167,8 @@ uint32_t ss_values(int64_t* out)
     out[count++] = (int64_t)ss_size_thread[0];
     out[count++] = (int64_t)ss_size_long[8192];
     out[count++] = (int64_t)(uintptr_t)ss_size_pointers[8192];
+    out[count++] = ss_late_first();
+    out[count++] = (int64_t)(sizeof(ss_late_open) + sizeof(ss_late_sized) + sizeof(ss_late_kept));
+    out[count++] = ss_late_open[8191] + ss_late_sized[8190] + ss_late_kept[8189];
     return count;
 }

@@ -70,7 +70,7 @@ static WfType wf_ct_type(uint32_t index)
     if (index < BUSTER_WF_CT_INTS)
     {
         type = wf_type_int((WfRank)ranks[index], index >= 3u && index % 2u == 1u);
-        type.code |= index == 2u ? BUSTER_WF_TYEX_BASE : 0u; // `signed char`, which has plain `char`'s word
+        type.code |= index == 2u ? BUSTER_WF_TYPE_MARK : 0u; // `signed char`, which has plain `char`'s word
     }
     else if (index < BUSTER_WF_CT_INTS + BUSTER_WF_CT_REALS)
     {
@@ -846,7 +846,7 @@ static bool wf_ct_operand(WfCtReader* r)
         }
         else if (wf_ct_take(r, "&x"))
         {
-            wf_ct_push(r, wf_const_address_of(wf_const_object(1u, WF_BASE_STATIC, 0, none), false));
+            wf_ct_push(r, wf_const_address_of(&ct_eng, wf_const_object(1u, WF_BASE_STATIC, 0, none), false));
         }
         else if (wf_ct_take(r, "k") || wf_ct_take(r, "z"))
         {
@@ -1017,7 +1017,7 @@ static WfConst wf_ct_plus(WfConst p, int64_t n)
 static bool wf_ct_reads(WfConst p)
 {
     const WfConst x = wf_const_target(&ct_eng, p, false);
-    return wf_const_readable(&x);
+    return wf_const_readable(&ct_eng, &x);
 }
 
 static bool wf_ct_int_is(WfConst c, int64_t value)
@@ -1064,10 +1064,10 @@ static bool wf_ct_addresses(void)
     wf_ct_check(!wf_const_decay(eng, wf_const_target(eng, wf_ct_plus(first, 3), false)).address.designates, "a row past the table");
 
     const WfConst member = wf_const_member(wf_const_object(1u, WF_BASE_STATIC, 0, row), 8, int_type);
-    const WfConst to_member = wf_const_address_of(member, false);
-    wf_ct_check(wf_const_readable(&member) && wf_ct_reads(to_member) && to_member.address.elements == 1u && !wf_ct_reads(wf_ct_plus(to_member, 1)), "a member is an object by itself");
+    const WfConst to_member = wf_const_address_of(&ct_eng, member, false);
+    wf_ct_check(wf_const_readable(&ct_eng, &member) && wf_ct_reads(to_member) && to_member.address.elements == 1u && !wf_ct_reads(wf_ct_plus(to_member, 1)), "a member is an object by itself");
     const WfConst outside = wf_const_member(wf_const_target(eng, wf_ct_plus(first, 3), false), 8, int_type);
-    wf_ct_check(!wf_const_readable(&outside), "a member of what is past the end");
+    wf_ct_check(!wf_const_readable(&ct_eng, &outside), "a member of what is past the end");
 
     wf_ct_check(wf_ct_reads(wf_const_cast(eng, p2, int_pointer)), "a cast to the same type keeps the subobject");
     wf_ct_check(!wf_ct_reads(wf_const_cast(eng, p2, unsigned_pointer)), "a cast to another type loses it");
@@ -1088,20 +1088,20 @@ static bool wf_ct_addresses(void)
     eng->struct_count += 1u;
     const WfType empty = wf_type_of_word(BUSTER_WF_TY_STRUCT | (eng->struct_count << BUSTER_WF_TY_ID_SHIFT));
     eng->structs[eng->struct_count].complete = 1u;
-    const WfConst none = wf_const_address_of(wf_const_object(1u, WF_BASE_STATIC, 100, empty), false);
+    const WfConst none = wf_const_address_of(&ct_eng, wf_const_object(1u, WF_BASE_STATIC, 100, empty), false);
     wf_ct_check(wf_ct_plus(none, 2).address.offset == 100 && wf_ct_plus(wf_const_cast(eng, p, void_pointer), 2).address.offset == 102, "steps without a size");
     // The number of a function's type can be that of a struct.
     const WfType function_pointer = wf_type_of_word(wf_ty_fnptr_word(eng->struct_count));
     eng->structs[eng->struct_count].size = 20u;
     wf_ct_check(wf_ct_plus(wf_const_cast(eng, p, function_pointer), 3).address.offset == 103, "a function steps by 1");
     eng->structs[eng->struct_count].size = 0u;
-    wf_ct_check(wf_ct_unknown_for(wf_const_binary(eng, WF_TOK_MINUS, wf_ct_plus(none, 2), none), WF_REASON_ADDRESS_OPERATION), "the distance of two empty structs");
+    wf_ct_check(wf_ct_unknown_for(wf_const_binary(eng, WF_TOK_MINUS, wf_ct_plus(none, 2), none), WF_REASON_EMPTY_STEP), "the distance of two empty structs");
     eng->struct_count -= 1u;
-    const WfConst other = wf_const_address_of(wf_const_object(2u, WF_BASE_STATIC, 100, int_type), false);
+    const WfConst other = wf_const_address_of(&ct_eng, wf_const_object(2u, WF_BASE_STATIC, 100, int_type), false);
     wf_ct_check(wf_ct_unknown_for(wf_const_binary(eng, WF_TOK_MINUS, p, other), WF_REASON_ADDRESS_OPERATION), "the difference of two objects");
     wf_ct_check(wf_ct_unknown_for(wf_const_binary(eng, WF_TOK_STAR, number, number), WF_REASON_ADDRESS_OPERATION) && wf_ct_unknown_for(wf_const_unary(eng, WF_TOK_MINUS, number), WF_REASON_ADDRESS_ARITHMETIC), "other arithmetic");
 
-    const WfConst weak = wf_const_address_of(wf_const_object(3u, WF_BASE_WEAK, 0, int_type), false);
+    const WfConst weak = wf_const_address_of(&ct_eng, wf_const_object(3u, WF_BASE_WEAK, 0, int_type), false);
     WfConstReason reason = WF_REASON_NONE;
     (void)wf_const_truth(eng, &weak, &reason);
     wf_ct_check(reason == WF_REASON_WEAK && wf_ct_unknown_for(wf_const_binary(eng, WF_TOK_NE, weak, zero), WF_REASON_WEAK) && wf_ct_unknown_for(wf_const_unary(eng, WF_TOK_LNOT, weak), WF_REASON_WEAK), "a weak symbol's address can be null");

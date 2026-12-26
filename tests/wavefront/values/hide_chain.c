@@ -10,7 +10,38 @@
 // the chain runs through R000 and R300 back to R150, which names the other.
 static int R300 = 7;
 static int R150 = 1;
-#define R000 R300
+// And 26 names in it, for the last case.
+enum
+{
+    R237 = 1,
+    R238 = 2,
+    R239 = 3,
+    R240 = 4,
+    R241 = 5,
+    R242 = 6,
+    R243 = 7,
+    R244 = 8,
+    R245 = 9,
+    R246 = 10,
+    R247 = 11,
+    R248 = 12,
+    R249 = 13,
+    R250 = 14,
+    R251 = 15,
+    R252 = 16,
+    R253 = 17,
+    R254 = 18,
+    R255 = 19,
+    R256 = 20,
+    R257 = 21,
+    R258 = 22,
+    R259 = 23,
+    R260 = 24,
+    R261 = 25,
+    R262 = 26,
+};
+#define R000 HC_END
+#define HC_END R300
 #define R001 R000 + 1
 #define R002 R001 + 1
 #define R003 R002 + 1
@@ -953,5 +984,16 @@ int hide_chain_values(int* out)
     out[n++] = HC_ID2(F100(1));         // 101
     out[n++] = HC_ID2(G300(1));         // 302
     out[n++] = HC_IF;                   // 1
+
+    // 7. The chain ends in a call now, whose name and parenthesis come from two macros. Each has a hide set of its own with over 300 macros. The
+    // call gets what is in both, which is all of the chain, so the names in it stay identifiers.
+#undef HC_END
+#define HC_END HC_ID(HC_NAME HC_PAREN)
+#define HC_NAME HC_F
+#define HC_PAREN (1)
+#define HC_F(x) (x + R237 * 3 + R238 * 5 + R239 * 7 + R240 * 9 + R241 * 11 + R242 * 13 + R243 * 15 + R244 * 17 \
+    + R245 * 19 + R246 * 21 + R247 * 23 + R248 * 25 + R249 * 27 + R250 * 29 + R251 * 31 + R252 * 33 + R253 * 35 \
+    + R254 * 37 + R255 * 39 + R256 * 41 + R257 * 43 + R258 * 45 + R259 * 47 + R260 * 49 + R261 * 51 + R262 * 53)
+    out[n++] = R300;                    // 13054
     return n;
 }

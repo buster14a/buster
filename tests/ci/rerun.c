@@ -540,6 +540,7 @@ static void test_mutants(RerunTest *test)
     test_prepare_mutant(test, mutant);
     test_mutate_replace(test, mutant, ".github/workflows/hosted-correctness.yml", "name: Install official Clang 23.1.4 and test tools\n", "name: Install official Clang 23.1.4 and the test tools\n");
     test_mutate_replace(test, mutant, ".github/workflows/drawn.yml", "name: Install official Clang 23.1.4 and test tools\n", "name: Install official Clang 23.1.4 and the test tools\n");
+    test_mutate_replace(test, mutant, ".github/workflows/hosts.yml", "name: Install official Clang 23.1.4 and test tools\n", "name: Install official Clang 23.1.4 and the test tools\n");
     test_expect_self_test_fails(test, mutant, "a renamed setup step");
 
     test_prepare_mutant(test, mutant);

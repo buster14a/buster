@@ -33,10 +33,24 @@
 #define BUSTER_WF_INL_STATES (UINT32_C(1) << 18) // the most homes times blocks that a look ahead follows
 #define BUSTER_WF_INL_KEPT 64u // the most objects that wait for the next body
 #define BUSTER_WF_INL_FRAME 1024u // the most bytes of the frame that an ordinary function may bring, and a quarter of what all of them may
+#define BUSTER_WF_INL_UNROLL_ITERS 16u // max body iterations unrolled per loop instance (16 header visits for bottom-tested loops; 17th exit-only for top-tested)
+#define BUSTER_WF_INL_UNROLL_ROWS 128u // strict max kept rows across all visited states of one unrolled loop instance (including final iteration)
+#define BUSTER_WF_INL_UNROLL_RAW 512u // strict max raw rows across all visited states of one unrolled loop instance (including final iteration)
+#define BUSTER_WF_INL_UNROLL_EXTRA 1024u // max extra cloned states in one body beyond g->block_count
+#define BUSTER_WF_INL_UNROLL_CALL_WEIGHT 8u // extra kept-row weight per call inside an unrolled loop
 
-// What can follow a block (WfInlAhead.next), but for one block.
+// What can follow a state (WfInlAhead.next), but for one state.
 #define BUSTER_WF_INL_WAYS UINT32_MAX
 #define BUSTER_WF_INL_STOP (UINT32_MAX - 1u)
+
+// Keep loop-unrolling helpers out of .text.wf_opt_b1_cold so wf_inl_take..wf_inl_copy_call stay contiguous, while compiling at full -O3.
+#if defined(__clang__) && defined(__x86_64__)
+#define BUSTER_WF_INL_UNROLL __attribute__((noinline, section(".text.wf_cold_end")))
+#define BUSTER_WF_INL_UNROLL_INLINE __attribute__((section(".text.wf_cold_end")))
+#else
+#define BUSTER_WF_INL_UNROLL __attribute__((noinline))
+#define BUSTER_WF_INL_UNROLL_INLINE
+#endif
 
 // The code gets no larger with the first rule, which is for -O1, -Os and -Oz, and for cold functions. The second one's numbers were timed
 // (docs/commands/wavefront-inlining.md).
@@ -178,6 +192,7 @@ static bool wf_inl_begin(WfB1ModuleCtx* mc)
         inl->lists = ok ? (WfInlList*)wf_opt_ir_arena_alloc(&inl->arena, (size_t)inl->list_cap * sizeof(WfInlList), 64u) : NULL;
         inl->lanes = ok ? (uint32_t*)wf_opt_ir_arena_alloc(&inl->arena, (size_t)inl->lane_cap * sizeof(uint32_t), 64u) : NULL;
         inl->fn_of_sym = ok ? (uint32_t*)wf_opt_ir_arena_zalloc(&inl->arena, (size_t)mc->mod->sym_cap * sizeof(uint32_t), 64u) : NULL;
+        inl->sym_cap = mc->mod->sym_cap;
         inl->calls = ok ? (uint32_t*)wf_opt_ir_arena_alloc(&inl->arena, (size_t)inl->call_cap * sizeof(uint32_t), 64u) : NULL;
         inl->bodies = ok ? (WfInlBody*)wf_opt_ir_arena_alloc(&inl->arena, BUSTER_WF_INL_DEPTH * sizeof(WfInlBody), 64u) : NULL;
         inl->used = ok ? (WfInlObject*)wf_opt_ir_arena_alloc(&inl->arena, 2u * BUSTER_WF_INL_KEPT * sizeof(WfInlObject), 64u) : NULL;
@@ -444,9 +459,11 @@ static void wf_inl_note_ways(WfInlFn* f, const WfOptFunc* g, uint64_t* ways)
     uint64_t* const often = heads + bits;
     uint32_t returning = 0u;
     uint32_t returns = 0u;
+    bool has_back = false;
     for (uint32_t k = 0u; k < blocks; k += 1u)
     {
-        const uint32_t end = g->blocks[k].inst_off + g->blocks[k].inst_count - 1u;
+        const WfOptBlock* const blk = &g->blocks[k];
+        const uint32_t end = blk->inst_off + blk->inst_count - 1u;
         const uint8_t op = g->insts[end].op;
         const bool on = op == WF_IR_OP_BR;
         const uint32_t to = on ? wf_ir_aux_lo(g->aux[end].imm_u64) : 0u;
@@ -454,7 +471,12 @@ static void wf_inl_note_ways(WfInlFn* f, const WfOptFunc* g, uint64_t* ways)
         joined[to / 64u] |= (uint64_t)(on && g->blocks[to].pred_count == 1u) << (to % 64u);
         returns += op == WF_IR_OP_RET ? 1u : 0u;
         returning = op == WF_IR_OP_RET ? k : returning;
+        for (uint32_t w = 0u; w < blk->succ_count && !has_back; w += 1u)
+        {
+            has_back = g->succs[blk->succ_off + w] <= k;
+        }
     }
+    f->flags |= has_back ? WF_INL_HAS_BACK : 0u;
     for (uint32_t w = 0u; w < bits; w += 1u)
     {
         heads[w] = _bzhi_u64(UINT64_MAX, blocks - w * 64u < 64u ? blocks - w * 64u : 64u) & ~joined[w];
@@ -568,7 +590,8 @@ static void wf_inl_mark_users(const WfOptFunc* g, uint32_t i, uint64_t* todo)
 static size_t wf_inl_room(const WfOptFunc* g)
 {
     const size_t small = (size_t)g->inst_count + 512u;
-    return g->block_count == 1u ? small : small * 3u + (size_t)g->home_count * 6u + (size_t)g->block_count * 8u + BUSTER_WF_INL_STATES;
+    return g->block_count == 1u ? small
+                                : small * 6u + (size_t)g->home_count * 6u + (size_t)g->block_count * 26u + (size_t)g->succ_count + BUSTER_WF_INL_STATES + 32768u;
 }
 
 // BYTES of the room for these tables, with 64 to spare behind them.
@@ -583,7 +606,7 @@ static inline void* wf_inl_alloc(WfInline* inl, size_t bytes)
 static inline void wf_inl_fill(void* table, size_t bytes, int value)
 {
     __m512i v = _mm512_set1_epi32(value);
-    __asm__("" : "+v"(v)); // or clang makes that call of it
+    BUSTER_HOST_ISA_BARRIER_512(v); // or clang makes that call of it
     size_t i = 0u;
     do
     {
@@ -593,9 +616,8 @@ static inline void wf_inl_fill(void* table, size_t bytes, int value)
     while (i < bytes);
 }
 
-// Whether operand OP of B has one value in block K. *VALUE is that, zero-extended, or what it is the *ADDRESS of: a function's symbol or a
-// place in the frame.
-static inline bool wf_inl_known(const WfInlBody* b, uint32_t k, uint32_t op, uint64_t* value, bool* address)
+// Whether operand OP of B has one value in block K (1-state-per-block mode; zero spec checks).
+static inline __attribute__((always_inline)) bool wf_inl_known_plain(const WfInlBody* b, uint32_t k, uint32_t op, uint64_t* value, bool* address)
 {
     const WfInlAhead* const s = &b->ahead;
     const uint32_t n = b->g->inst_count;
@@ -611,15 +633,46 @@ static inline bool wf_inl_known(const WfInlBody* b, uint32_t k, uint32_t op, uin
     return result;
 }
 
-// Whether block P has been looked at, or needn't be, and K can follow it.
+// Whether operand OP of B has one value in specialized state U (checking per-state cur_* tables before s->known/homes).
+static inline __attribute__((always_inline)) bool wf_inl_known_spec_inline(const WfInlBody* b, uint32_t u, uint32_t op, uint64_t* value, bool* address)
+{
+    const WfInlAhead* const s = &b->ahead;
+    const WfInlSpec* const sp = s->spec;
+    const uint32_t n = b->g->inst_count;
+    const bool row = op < n;
+    const bool home = !row && op != BUSTER_WF_IR_VAL_NONE && s->words != 0u;
+    const bool local = row && op >= sp->cur_off && op < sp->cur_end && wf_inl_has(b->masks + WF_INL_FOLDS * b->mask_words, op);
+    const uint32_t at = local ? op - sp->cur_off : row ? op : home ? op - n : 0u;
+    const uint64_t* const known = local ? sp->cur_known : home ? s->home_known + (size_t)u * s->words : s->known;
+    const uint64_t* const addresses = local ? sp->cur_address : home ? s->home_address + (size_t)u * s->words : s->address;
+    const uint64_t* const values = local ? sp->cur_values : home ? s->home_values + (size_t)u * s->lanes : s->values;
+    const bool result = (row || home) && wf_inl_has(known, at);
+    *address = result && wf_inl_has(addresses, at);
+    *value = result ? _bzhi_u64(values != NULL ? values[at] : b->g->aux[at].imm_u64, wf_inl_bits[wf_inl_type(b->g, op)]) : 0u;
+    return result;
+}
+
+BUSTER_WF_INL_UNROLL
+static bool wf_inl_known_spec(const WfInlBody* b, uint32_t u, uint32_t op, uint64_t* value, bool* address)
+{
+    return wf_inl_known_spec_inline(b, u, op, value, address);
+}
+
+// Whether operand OP of B has one value in state U. *VALUE is that, zero-extended, or what it is the *ADDRESS of: a function's symbol or a
+// place in the frame.
+static inline bool wf_inl_known(const WfInlBody* b, uint32_t u, uint32_t op, uint64_t* value, bool* address)
+{
+    return BUSTER_UNLIKELY(b->ahead.spec != NULL) ? wf_inl_known_spec(b, u, op, value, address) : wf_inl_known_plain(b, u, op, value, address);
+}
+
+// Whether block P has been looked at, or needn't be, and K can follow it (used only in 1-state-per-block mode).
 static inline bool wf_inl_goes(const WfInlAhead* s, uint32_t p, uint32_t k)
 {
     return (s->looked == NULL || wf_inl_has(s->looked, p)) && (s->next[p] == k || s->next[p] == BUSTER_WF_INL_WAYS);
 }
 
-// Whether row I in block K of B, which may fold, has one value, and which. It is *PARTLY known if an operand is that is no constant of the
-// body's own.
-static bool wf_inl_row_value(const WfInlBody* b, uint32_t k, uint32_t i, uint64_t* value, bool* address, bool* partly)
+// Whether row I in state U of B, which may fold, has one value, and which. SPEC is a compile-time constant selecting plain vs specialized lookup.
+static inline __attribute__((always_inline)) bool wf_inl_row_value_core(const WfInlBody* b, uint32_t u, uint32_t i, bool spec, uint64_t* value, bool* address, bool* partly)
 {
     const WfOptFunc* const g = b->g;
     const uint64_t* const constants = b->masks + WF_INL_CONSTANT * b->mask_words;
@@ -630,8 +683,8 @@ static bool wf_inl_row_value(const WfInlBody* b, uint32_t k, uint32_t i, uint64_
     bool ay = false;
     const uint32_t bits = wf_inl_bits[in.ty];
     const uint32_t from = wf_inl_bits[wf_inl_type(g, in.op0)];
-    const bool kx = wf_inl_known(b, k, in.op0, &x, &ax);
-    const bool ky = wf_inl_known(b, k, in.op1, &y, &ay);
+    const bool kx = spec ? wf_inl_known_spec_inline(b, u, in.op0, &x, &ax) : wf_inl_known_plain(b, u, in.op0, &x, &ax);
+    const bool ky = spec ? wf_inl_known_spec_inline(b, u, in.op1, &y, &ay) : wf_inl_known_plain(b, u, in.op1, &y, &ay);
     bool known = false;
     uint64_t v = x;
     bool av = false;
@@ -642,9 +695,11 @@ static bool wf_inl_row_value(const WfInlBody* b, uint32_t k, uint32_t i, uint64_
     }
     else if (in.op == WF_IR_OP_PHI2)
     {
+        const WfInlSpec* const sp = spec ? b->ahead.spec : NULL;
+        const uint32_t k = spec ? sp->state_block[u] : u;
         const uint32_t* const preds = g->preds + g->blocks[k].pred_off;
-        const bool from_x = wf_inl_goes(&b->ahead, preds[0], k);
-        const bool from_y = wf_inl_goes(&b->ahead, preds[1], k);
+        const bool from_x = spec ? (sp->phi_from[u] & 1u) != 0u : wf_inl_goes(&b->ahead, preds[0], k);
+        const bool from_y = spec ? (sp->phi_from[u] & 2u) != 0u : wf_inl_goes(&b->ahead, preds[1], k);
         known = from_x && from_y ? kx && ky && x == y && ax == ay : from_x ? kx : from_y && ky;
         v = from_x ? x : y;
         av = from_x ? ax : ay;
@@ -653,7 +708,7 @@ static bool wf_inl_row_value(const WfInlBody* b, uint32_t k, uint32_t i, uint64_
     {
         uint64_t z = 0u;
         bool az = false;
-        const bool kz = wf_inl_known(b, k, in.op2, &z, &az);
+        const bool kz = spec ? wf_inl_known_spec_inline(b, u, in.op2, &z, &az) : wf_inl_known_plain(b, u, in.op2, &z, &az);
         known = kx && (x != 0u ? ky : kz);
         v = x != 0u ? y : z;
         av = x != 0u ? ay : az;
@@ -686,8 +741,32 @@ static bool wf_inl_row_value(const WfInlBody* b, uint32_t k, uint32_t i, uint64_
     return known;
 }
 
+static inline __attribute__((always_inline)) bool wf_inl_row_value(const WfInlBody* b, uint32_t k, uint32_t i, uint64_t* value, bool* address, bool* partly)
+{
+    return wf_inl_row_value_core(b, k, i, false, value, address, partly);
+}
+
+BUSTER_WF_INL_UNROLL
+static bool wf_inl_row_value_spec_slow(const WfInlBody* b, uint32_t u, uint32_t i, uint64_t* value, bool* address, bool* partly)
+{
+    return wf_inl_row_value_core(b, u, i, true, value, address, partly);
+}
+
+static inline bool wf_inl_row_value_spec(const WfInlBody* b, uint32_t u, uint32_t i, uint64_t* value, bool* address, bool* partly)
+{
+    const WfOptInst in = b->g->insts[i];
+    uint64_t t = 0u;
+    bool at = false;
+    bool known = false;
+    if (wf_inl_known_spec_inline(b, u, in.op0, &t, &at) || wf_inl_known_spec_inline(b, u, in.op1, &t, &at))
+    {
+        known = wf_inl_row_value_spec_slow(b, u, i, value, address, partly);
+    }
+    return known;
+}
+
 // Copies what is known of the homes. The values of the others don't matter.
-static void wf_inl_copy_homes(const WfInlAhead* s, uint64_t* to_known, uint64_t* to_address, uint64_t* to_values, const uint64_t* known, const uint64_t* address, const uint64_t* values)
+static inline __attribute__((always_inline)) void wf_inl_copy_homes(const WfInlAhead* s, uint64_t* to_known, uint64_t* to_address, uint64_t* to_values, const uint64_t* known, const uint64_t* address, const uint64_t* values)
 {
     for (uint32_t w = 0u; w < s->words; w += 1u)
     {
@@ -700,8 +779,8 @@ static void wf_inl_copy_homes(const WfInlAhead* s, uint64_t* to_known, uint64_t*
     }
 }
 
-// A way leads into block T with the homes as KNOWN, ADDRESS and VALUES have them. What they aren't alike in on all ways isn't known there.
-static void wf_inl_flow(WfInlAhead* s, uint32_t t, const uint64_t* known, const uint64_t* address, const uint64_t* values, bool fresh)
+// A way leads into state T with the homes as KNOWN, ADDRESS and VALUES have them. What they aren't alike in on all ways isn't known there.
+static inline __attribute__((always_inline)) void wf_inl_flow_core(WfInlAhead* s, uint32_t t, const uint64_t* known, const uint64_t* address, const uint64_t* values, bool fresh)
 {
     uint64_t* const to_known = s->home_known + (size_t)t * s->words;
     uint64_t* const to_address = s->home_address + (size_t)t * s->words;
@@ -734,10 +813,22 @@ static void wf_inl_flow(WfInlAhead* s, uint32_t t, const uint64_t* known, const 
     }
 }
 
-// The only block that can follow block K, BUSTER_WF_INL_WAYS for more than one, or BUSTER_WF_INL_STOP.
-static uint32_t wf_inl_follows(const WfInlBody* b, uint32_t k)
+static inline __attribute__((always_inline)) void wf_inl_flow(WfInlAhead* s, uint32_t t, const uint64_t* known, const uint64_t* address, const uint64_t* values, bool fresh)
+{
+    wf_inl_flow_core(s, t, known, address, values, fresh);
+}
+
+BUSTER_WF_INL_UNROLL_INLINE
+static void wf_inl_flow_spec(WfInlAhead* s, uint32_t t, const uint64_t* known, const uint64_t* address, const uint64_t* values, bool fresh)
+{
+    wf_inl_flow_core(s, t, known, address, values, fresh);
+}
+
+// The only original block that can follow state U, BUSTER_WF_INL_WAYS for more than one, or BUSTER_WF_INL_STOP.
+static inline __attribute__((always_inline)) uint32_t wf_inl_follows_core(const WfInlBody* b, uint32_t u, bool spec)
 {
     const WfOptFunc* const g = b->g;
+    const uint32_t k = spec ? b->ahead.spec->state_block[u] : u;
     const uint32_t end = g->blocks[k].inst_off + g->blocks[k].inst_count - 1u;
     const WfOptInst in = g->insts[end];
     const uint64_t imm = g->aux[end].imm_u64;
@@ -750,7 +841,7 @@ static uint32_t wf_inl_follows(const WfInlBody* b, uint32_t k)
     {
         uint64_t v = 0u;
         bool address = false;
-        const bool known = wf_inl_known(b, k, in.op0, &v, &address) && !address;
+        const bool known = (spec ? wf_inl_known_spec_inline(b, u, in.op0, &v, &address) : wf_inl_known_plain(b, u, in.op0, &v, &address)) && !address;
         next = !known ? BUSTER_WF_INL_WAYS : in.op == WF_IR_OP_BR_TABLE || v != 0u ? in.op1 : in.op2;
         const uint32_t count = known && in.op == WF_IR_OP_BR_TABLE ? wf_ir_aux_hi(imm) : 0u;
         for (uint32_t c = count; c > 0u; c -= 1u)
@@ -762,18 +853,30 @@ static uint32_t wf_inl_follows(const WfInlBody* b, uint32_t k)
     return next;
 }
 
-// Finds out what the rows of block K are with the homes as they are at its beginning, and tells the blocks that can follow. A value
-// only goes from known to unknown, so this ends.
-static void wf_inl_look_at(WfInlBody* b, uint32_t k)
+static inline __attribute__((always_inline)) uint32_t wf_inl_follows(const WfInlBody* b, uint32_t k)
+{
+    return wf_inl_follows_core(b, k, false);
+}
+
+BUSTER_WF_INL_UNROLL_INLINE
+static uint32_t wf_inl_follows_spec(const WfInlBody* b, uint32_t u)
+{
+    return wf_inl_follows_core(b, u, true);
+}
+
+// Finds out what the rows of block K are with the homes as they are at its beginning, and tells the blocks that can follow (1-state-per-block mode).
+// Records K's first-visit target in the idle s->into[k] slot (masking post-widening WAYS to STOP) and sets *WIDENED if K widened from a known target.
+static inline __attribute__((always_inline)) void wf_inl_look_at(WfInlBody* b, uint32_t k, bool* widened)
 {
     WfInlAhead* const s = &b->ahead;
     const WfOptFunc* const g = b->g;
     const WfOptBlock* const block = &g->blocks[k];
-    const uint32_t end = block->inst_off + block->inst_count - 1u;
+    const uint32_t off = block->inst_off;
+    const uint32_t end = off + block->inst_count - 1u;
     const uint64_t* const folds = b->masks + WF_INL_FOLDS * b->mask_words;
     const bool first = !wf_inl_has(s->looked, k);
     bool shared = false;
-    for (uint32_t i = s->blind ? end : wf_inl_next_bit(folds, block->inst_off, end); i < end; i = wf_inl_next_bit(folds, i + 1u, end))
+    for (uint32_t i = s->blind ? end : wf_inl_next_bit(folds, off, end); i < end; i = wf_inl_next_bit(folds, i + 1u, end))
     {
         uint64_t value = 0u;
         bool address = false;
@@ -797,8 +900,14 @@ static void wf_inl_look_at(WfInlBody* b, uint32_t k)
     }
     const uint32_t next = wf_inl_follows(b, k);
     const bool fresh = first || s->next[k] != next;
-    s->next[k] = first || !fresh ? next : BUSTER_WF_INL_WAYS;
+    const bool wid = !first && fresh && s->next[k] < BUSTER_WF_INL_STOP;
+    if (first)
+    {
+        s->into[k] = *widened && next == BUSTER_WF_INL_WAYS ? BUSTER_WF_INL_STOP : next;
+    }
+    *widened = *widened || wid;
     wf_inl_set(s->looked, k, true);
+    s->next[k] = first || !fresh ? next : BUSTER_WF_INL_WAYS;
     const uint64_t* known = s->home_known + (size_t)k * s->words;
     const uint64_t* address = s->home_address + (size_t)k * s->words;
     const uint64_t* values = s->home_values + (size_t)k * s->lanes;
@@ -813,7 +922,7 @@ static void wf_inl_look_at(WfInlBody* b, uint32_t k)
             const WfOptHomeWrite write = g->home_writes[block->hw_off + w];
             uint64_t value = 0u;
             bool of_function = false;
-            wf_inl_set(out_known, write.home, wf_inl_known(b, k, write.val, &value, &of_function));
+            wf_inl_set(out_known, write.home, wf_inl_known_plain(b, k, write.val, &value, &of_function));
             wf_inl_set(out_address, write.home, of_function);
             out_values[write.home] = value;
         }
@@ -834,7 +943,7 @@ static void wf_inl_look_at(WfInlBody* b, uint32_t k)
 
 // Whether row ID of the caller is a constant, a null pointer, a function's address or a place in the frame. *VALUE is that then, as a look
 // ahead has it, and *ADDRESS says whether it is one of the last two.
-static bool wf_inl_argument(const WfB1FnCtx* fc, uint32_t id, uint64_t* value, bool* address)
+static inline __attribute__((always_inline)) bool wf_inl_argument(const WfB1FnCtx* fc, uint32_t id, uint64_t* value, bool* address)
 {
     const WfOptSsaBuilder* const ssa = fc->ssa;
     const WfOptModule* const mod = fc->mc->mod;
@@ -904,7 +1013,925 @@ static void wf_inl_know_rows(WfInline* inl, WfInlBody* b)
     }
 }
 
-// Finds out for B, whose map has the arguments, which blocks can run, and which rows and homes have one value.
+// Whether every home known at state U is also known with the same address flag and value in KNOWN, ADDRESS and VALUES.
+BUSTER_WF_INL_UNROLL_INLINE
+static bool wf_inl_subsumes_homes(const WfInlAhead* s, uint32_t u, const uint64_t* known, const uint64_t* address, const uint64_t* values)
+{
+    const uint64_t* const u_known = s->home_known + (size_t)u * s->words;
+    const uint64_t* const u_address = s->home_address + (size_t)u * s->words;
+    const uint64_t* const u_values = s->home_values + (size_t)u * s->lanes;
+    bool same = true;
+    for (uint32_t w = 0u; w < s->words && same; w += 1u)
+    {
+        const uint64_t k = u_known[w];
+        same = (known[w] & k) == k && ((u_address[w] ^ address[w]) & k) == 0u;
+        for (uint32_t l = w * 64u; l < s->lanes && l < (w + 1u) * 64u && k != 0u && same; l += 8u)
+        {
+            const uint64_t need = (k >> (l % 64u)) & 0xFFu;
+            const uint64_t eq = (uint64_t)_mm512_cmpeq_epi64_mask(_mm512_loadu_si512((const void*)(u_values + l)), _mm512_loadu_si512((const void*)(values + l)));
+            same = (eq & need) == need;
+        }
+    }
+    return same;
+}
+
+// Whether block K lies inside reducible loop H (by walking parent_hdr).
+static inline bool wf_inl_block_in_loop(const WfInlSpec* sp, uint32_t k, uint32_t h)
+{
+    uint32_t cur = sp->loop_hdr[k];
+    while (cur != UINT32_MAX && cur != h)
+    {
+        cur = sp->parent_hdr[cur];
+    }
+    return cur == h;
+}
+
+// Binds SP's loop-tree pointers to the compact cached layout stored at BASE in WfInline.masks.
+static inline void wf_inl_bind_loops(WfInlSpec* sp, uint64_t* base, uint32_t blocks)
+{
+    const uint32_t hwords = (blocks + 1u) / 2u;
+    const uint32_t bbits = (blocks + 63u) / 64u;
+    sp->loop_hdr = (uint32_t*)(void*)base;
+    sp->parent_hdr = (uint32_t*)(void*)(base + hwords);
+    sp->is_header = base + 2u * hwords;
+    sp->hdr_exits = sp->is_header + bbits;
+}
+
+// Finds reducible natural loops in G and builds loop_hdr[], parent_hdr[], is_header[], hdr_exits[], caching them in WfInline.masks
+// when space allows. Returns true iff at least one reducible loop exists and no cross-block WF_IR_TY_AGG operand prevents unrolling.
+BUSTER_WF_INL_UNROLL_INLINE
+static bool wf_inl_find_loops(WfInline* inl, WfInlFn* f, WfInlSpec* sp, const WfOptFunc* g)
+{
+    const uint32_t blocks = g->block_count;
+    bool agg_ok = true;
+    for (uint32_t k = 0u; k < blocks && agg_ok; k += 1u)
+    {
+        const WfOptBlock* const blk = &g->blocks[k];
+        const uint32_t off = blk->inst_off;
+        const uint32_t end = off + blk->inst_count - 1u;
+        for (uint32_t i = off; i <= end && agg_ok; i += 1u)
+        {
+            const WfOptInst in = g->insts[i];
+            const uint32_t uses[3] = { in.op0, i != end ? in.op1 : BUSTER_WF_IR_VAL_NONE, i != end ? in.op2 : BUSTER_WF_IR_VAL_NONE };
+            for (uint32_t u = 0u; u < 3u && agg_ok; u += 1u)
+            {
+                const uint32_t op = uses[u];
+                agg_ok = !(op < g->inst_count && (op < off || op > end) && g->insts[op].ty == WF_IR_TY_AGG);
+            }
+            if (agg_ok && (in.op == WF_IR_OP_CALL || in.op == WF_IR_OP_CALL_IND || in.op == WF_IR_OP_SYSCALL))
+            {
+                const uint32_t aoff = wf_ir_aux_lo(g->aux[i].imm_u64);
+                const uint32_t acnt = wf_ir_aux_hi(g->aux[i].imm_u64);
+                for (uint32_t a = 0u; a < acnt && agg_ok; a += 1u)
+                {
+                    const uint32_t op = g->call_args[aoff + a];
+                    agg_ok = !(op < g->inst_count && (op < off || op > end) && g->insts[op].ty == WF_IR_TY_AGG);
+                }
+            }
+        }
+    }
+    bool found = false;
+    bool irred = false;
+    if (agg_ok)
+    {
+        const uint32_t bbits = (blocks + 63u) / 64u;
+        const uint32_t keep_mark = inl->room_used;
+        sp->loop_hdr = (uint32_t*)wf_inl_alloc(inl, blocks * sizeof(uint32_t));
+        sp->parent_hdr = (uint32_t*)wf_inl_alloc(inl, blocks * sizeof(uint32_t));
+        sp->is_header = (uint64_t*)wf_inl_alloc(inl, (bbits + 1u) * sizeof(uint64_t));
+        sp->hdr_exits = (uint64_t*)wf_inl_alloc(inl, (bbits + 1u) * sizeof(uint64_t));
+        wf_inl_fill(sp->loop_hdr, blocks * sizeof(uint32_t), -1);
+        wf_inl_fill(sp->parent_hdr, blocks * sizeof(uint32_t), -1);
+        memset(sp->is_header, 0, (bbits + 1u) * sizeof(uint64_t));
+        memset(sp->hdr_exits, 0, (bbits + 1u) * sizeof(uint64_t));
+        const uint32_t scratch_mark = inl->room_used;
+        uint32_t* const tin = (uint32_t*)wf_inl_alloc(inl, blocks * sizeof(uint32_t));
+        uint32_t* const tout = (uint32_t*)wf_inl_alloc(inl, blocks * sizeof(uint32_t));
+        uint32_t* const order = (uint32_t*)wf_inl_alloc(inl, blocks * sizeof(uint32_t));
+        uint32_t* const stk_bb = (uint32_t*)wf_inl_alloc(inl, blocks * sizeof(uint32_t));
+        uint32_t* const stk_e = (uint32_t*)wf_inl_alloc(inl, blocks * sizeof(uint32_t));
+        uint32_t* const wl = (uint32_t*)wf_inl_alloc(inl, blocks * sizeof(uint32_t));
+        uint64_t* const in_loop = (uint64_t*)wf_inl_alloc(inl, bbits * sizeof(uint64_t));
+        memset(tin, 0, blocks * sizeof(uint32_t));
+        memset(tout, 0, blocks * sizeof(uint32_t));
+        uint32_t timer = 1u;
+        uint32_t order_cnt = 1u;
+        uint32_t top = 1u;
+        tin[0] = 1u;
+        order[0] = 0u;
+        stk_bb[0] = 0u;
+        stk_e[0] = 0u;
+        while (top != 0u)
+        {
+            const uint32_t u = stk_bb[top - 1u];
+            const uint32_t e = stk_e[top - 1u];
+            const WfOptBlock* const blk = &g->blocks[u];
+            if (e < blk->succ_count)
+            {
+                stk_e[top - 1u] = e + 1u;
+                const uint32_t v = g->succs[blk->succ_off + e];
+                if (tin[v] == 0u)
+                {
+                    timer += 1u;
+                    tin[v] = timer;
+                    order[order_cnt] = v;
+                    order_cnt += 1u;
+                    stk_bb[top] = v;
+                    stk_e[top] = 0u;
+                    top += 1u;
+                }
+            }
+            else
+            {
+                tout[u] = timer;
+                top -= 1u;
+            }
+        }
+        for (uint32_t idx = order_cnt; idx > 1u; idx -= 1u)
+        {
+            const uint32_t h = order[idx - 1u];
+            const WfOptBlock* const hblk = &g->blocks[h];
+            bool back_target = false;
+            for (uint32_t w = 0u; w < hblk->pred_count && !back_target; w += 1u)
+            {
+                const uint32_t p = g->preds[hblk->pred_off + w];
+                back_target = tin[p] >= tin[h] && tin[p] <= tout[h];
+            }
+            if (back_target)
+            {
+                memset(in_loop, 0, bbits * sizeof(uint64_t));
+                wf_inl_set(in_loop, h, true);
+                uint32_t wl_cnt = 0u;
+                for (uint32_t w = 0u; w < hblk->pred_count; w += 1u)
+                {
+                    const uint32_t p = g->preds[hblk->pred_off + w];
+                    if (tin[p] >= tin[h] && tin[p] <= tout[h] && !wf_inl_has(in_loop, p))
+                    {
+                        wf_inl_set(in_loop, p, true);
+                        wl[wl_cnt] = p;
+                        wl_cnt += 1u;
+                    }
+                }
+                bool reducible = true;
+                for (uint32_t wi = 0u; wi < wl_cnt && reducible; wi += 1u)
+                {
+                    const uint32_t x = wl[wi];
+                    const WfOptBlock* const xblk = &g->blocks[x];
+                    for (uint32_t w = 0u; w < xblk->pred_count && reducible; w += 1u)
+                    {
+                        const uint32_t q = g->preds[xblk->pred_off + w];
+                        if (tin[q] != 0u && !wf_inl_has(in_loop, q))
+                        {
+                            if (tin[q] >= tin[h] && tin[q] <= tout[h])
+                            {
+                                wf_inl_set(in_loop, q, true);
+                                wl[wl_cnt] = q;
+                                wl_cnt += 1u;
+                            }
+                            else
+                            {
+                                reducible = false;
+                            }
+                        }
+                    }
+                }
+                if (reducible)
+                {
+                    found = true;
+                    wf_inl_set(sp->is_header, h, true);
+                    sp->loop_hdr[h] = h;
+                    for (uint32_t wi = 0u; wi < wl_cnt; wi += 1u)
+                    {
+                        const uint32_t x = wl[wi];
+                        if (sp->loop_hdr[x] == UINT32_MAX)
+                        {
+                            sp->loop_hdr[x] = h;
+                        }
+                        else
+                        {
+                            uint32_t c = sp->loop_hdr[x];
+                            while (sp->parent_hdr[c] != UINT32_MAX && sp->parent_hdr[c] != h)
+                            {
+                                c = sp->parent_hdr[c];
+                            }
+                            if (c != h && sp->parent_hdr[c] == UINT32_MAX)
+                            {
+                                sp->parent_hdr[c] = h;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    irred = true;
+                }
+            }
+        }
+        if (found)
+        {
+            for (uint32_t k = 0u; k < blocks; k += 1u)
+            {
+                const uint32_t h = sp->loop_hdr[k];
+                if (h != UINT32_MAX)
+                {
+                    const WfOptBlock* const blk = &g->blocks[k];
+                    bool back_or_hdr = k == h;
+                    bool has_exit = false;
+                    for (uint32_t w = 0u; w < blk->succ_count; w += 1u)
+                    {
+                        const uint32_t t = g->succs[blk->succ_off + w];
+                        back_or_hdr = back_or_hdr || t == h;
+                        has_exit = has_exit || !wf_inl_block_in_loop(sp, t, h);
+                    }
+                    if (back_or_hdr && has_exit)
+                    {
+                        wf_inl_set(sp->hdr_exits, k, true);
+                    }
+                }
+            }
+            const uint32_t hwords = (blocks + 1u) / 2u;
+            const uint32_t need = 2u * hwords + 2u * bbits + 1u;
+            if (inl->mask_used + need <= (inl->mask_cap * 7u) / 8u)
+            {
+                uint64_t* const dst = inl->masks + inl->mask_used;
+                f->loops = inl->mask_used;
+                inl->mask_used += need;
+                memcpy(dst, sp->loop_hdr, blocks * sizeof(uint32_t));
+                memcpy(dst + hwords, sp->parent_hdr, blocks * sizeof(uint32_t));
+                memcpy(dst + 2u * hwords, sp->is_header, bbits * sizeof(uint64_t));
+                memcpy(dst + 2u * hwords + bbits, sp->hdr_exits, bbits * sizeof(uint64_t));
+                dst[need - 1u] = 0u;
+                wf_inl_bind_loops(sp, dst, blocks);
+                inl->room_used = keep_mark;
+            }
+            else
+            {
+                inl->room_used = scratch_mark;
+            }
+        }
+        else
+        {
+            inl->room_used = keep_mark;
+        }
+    }
+    f->flags |= irred ? WF_INL_IRRED : 0u;
+    return found;
+}
+
+// Allocates a new state for original block K in generation GEN.
+BUSTER_WF_INL_UNROLL_INLINE
+static uint32_t wf_inl_new_state(WfInlAhead* s, WfInlSpec* sp, uint32_t k, uint32_t gen)
+{
+    const uint32_t u = sp->state_count;
+    sp->state_count += 1u;
+    sp->state_block[u] = k;
+    sp->state_gen[u] = gen;
+    sp->state_next[u] = sp->block_first[k];
+    sp->block_first[k] = u;
+    sp->hdr_next[u] = UINT32_MAX;
+    s->next[u] = BUSTER_WF_INL_STOP;
+    sp->phi_from[u] = 0u;
+    return u;
+}
+
+// Notes that live edge P -> DST exists and merges OUT into DST.
+BUSTER_WF_INL_UNROLL_INLINE
+static void wf_inl_flow_edge(WfInlAhead* s, WfInlSpec* sp, const WfOptFunc* g, uint32_t p, uint32_t dst, const uint64_t* known, const uint64_t* address, const uint64_t* values, bool fresh)
+{
+    const uint32_t dk = sp->state_block[dst];
+    bool phi_fresh = fresh;
+    if (g->blocks[dk].pred_count == 2u)
+    {
+        const uint8_t bit = sp->state_block[p] == g->preds[g->blocks[dk].pred_off] ? 1u : 2u;
+        phi_fresh = phi_fresh || (sp->phi_from[dst] & bit) == 0u;
+        sp->phi_from[dst] |= bit;
+    }
+    wf_inl_flow_spec(s, dst, known, address, values, phi_fresh);
+}
+
+// Collapses loop instance LID back to its first iteration state, abandoning iterations >= 1 and redirecting live back-edges to FIRST_STATE.
+BUSTER_WF_INL_UNROLL_INLINE
+static void wf_inl_collapse(WfInlAhead* s, WfInlSpec* sp, const WfOptFunc* g, uint32_t lid, const uint64_t* extra_known, const uint64_t* extra_addr, const uint64_t* extra_vals)
+{
+    WfInlLoopInst* const L = &sp->loops[lid];
+    const uint32_t u0 = L->first_state;
+    const bool already = L->merged;
+    L->merged = true;
+    sp->gen_next_hdr[L->first_gen] = u0;
+    if (extra_known != NULL)
+    {
+        wf_inl_flow_spec(s, u0, extra_known, extra_addr, extra_vals, false);
+    }
+    if (!already && L->iters > 1u)
+    {
+        for (uint32_t v = sp->hdr_next[u0]; v != UINT32_MAX; v = sp->hdr_next[v])
+        {
+            if (wf_inl_has(s->reached, v))
+            {
+                wf_inl_flow_spec(s, u0, s->home_known + (size_t)v * s->words, s->home_address + (size_t)v * s->words, s->home_values + (size_t)v * s->lanes, false);
+            }
+        }
+        for (uint32_t gi = L->first_gen + 1u; gi < sp->gen_count; gi += 1u)
+        {
+            uint32_t cur = gi;
+            while (cur != 0u && sp->gen_loop[cur] != lid)
+            {
+                cur = sp->gen_parent[cur];
+            }
+            if (cur != 0u && cur != L->first_gen)
+            {
+                wf_inl_set(sp->gen_dead, gi, true);
+            }
+        }
+        const WfOptBlock* const hblk = &g->blocks[L->hdr];
+        for (uint32_t p = u0; p < sp->state_count; p += 1u)
+        {
+            if (wf_inl_has(sp->gen_dead, sp->state_gen[p]))
+            {
+                wf_inl_set(sp->dead, p, true);
+                wf_inl_set(s->again, p, false);
+            }
+            else if (wf_inl_has(s->looked, p))
+            {
+                bool redirected = false;
+                if (s->next[p] < BUSTER_WF_INL_STOP)
+                {
+                    const uint32_t dst = s->next[p];
+                    if (wf_inl_has(sp->gen_dead, sp->state_gen[dst]) && sp->state_block[dst] == L->hdr)
+                    {
+                        s->next[p] = u0;
+                        redirected = true;
+                    }
+                }
+                else if (s->next[p] == BUSTER_WF_INL_WAYS)
+                {
+                    const uint32_t cnt = g->blocks[sp->state_block[p]].succ_count;
+                    uint32_t* const pe = sp->edges + sp->edge_off[p];
+                    for (uint32_t w = 0u; w < cnt; w += 1u)
+                    {
+                        if (pe[w] != UINT32_MAX && wf_inl_has(sp->gen_dead, sp->state_gen[pe[w]]) && sp->state_block[pe[w]] == L->hdr)
+                        {
+                            pe[w] = u0;
+                            redirected = true;
+                        }
+                    }
+                }
+                if (redirected && hblk->pred_count == 2u)
+                {
+                    const uint8_t bit = sp->state_block[p] == g->preds[hblk->pred_off] ? 1u : 2u;
+                    if ((sp->phi_from[u0] & bit) == 0u)
+                    {
+                        sp->phi_from[u0] |= bit;
+                        wf_inl_set(s->again, u0, true);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Resolves (or creates) the target state for an edge from state P to original block T with output home state OUT.
+BUSTER_WF_INL_UNROLL_INLINE
+static uint32_t wf_inl_resolve_target(WfInlAhead* s, WfInlSpec* sp, const WfOptFunc* g, uint32_t p, uint32_t t, const uint64_t* known, const uint64_t* address, const uint64_t* values)
+{
+    uint32_t dst = 0u;
+    const uint32_t g_src = sp->state_gen[p];
+    if (t == 0u)
+    {
+        dst = 0u;
+    }
+    else if (wf_inl_has(sp->is_header, t))
+    {
+        uint32_t cur = g_src;
+        const uint32_t ph = sp->parent_hdr[t];
+        while (cur != 0u && sp->gen_hdr[cur] != t && sp->gen_hdr[cur] != ph)
+        {
+            cur = sp->gen_parent[cur];
+        }
+        if (cur != 0u && sp->gen_hdr[cur] == t)
+        {
+            // Back-edge inside an active loop instance.
+            const uint32_t lid = sp->gen_loop[cur];
+            WfInlLoopInst* const L = &sp->loops[lid];
+            if (L->merged)
+            {
+                dst = L->first_state;
+            }
+            else if (sp->gen_next_hdr[cur] != UINT32_MAX)
+            {
+                dst = sp->gen_next_hdr[cur];
+            }
+            else
+            {
+                uint32_t match = UINT32_MAX;
+                for (uint32_t v = L->first_state; v != UINT32_MAX && match == UINT32_MAX; v = sp->hdr_next[v])
+                {
+                    if (wf_inl_has(s->reached, v) && wf_inl_subsumes_homes(s, v, known, address, values))
+                    {
+                        match = v;
+                    }
+                }
+                const uint32_t max_hdrs = L->top_exit ? BUSTER_WF_INL_UNROLL_ITERS + 1u : BUSTER_WF_INL_UNROLL_ITERS;
+                if (match != UINT32_MAX)
+                {
+                    sp->gen_next_hdr[cur] = match;
+                    dst = match;
+                }
+                else if (L->iters < max_hdrs && L->kept_rows <= BUSTER_WF_INL_UNROLL_ROWS &&
+                         L->raw_rows <= BUSTER_WF_INL_UNROLL_RAW && sp->state_count < sp->state_cap && sp->gen_count < sp->state_cap)
+                {
+                    const uint32_t g_new = sp->gen_count;
+                    sp->gen_count += 1u;
+                    sp->gen_hdr[g_new] = t;
+                    sp->gen_parent[g_new] = L->parent_gen;
+                    sp->gen_loop[g_new] = lid;
+                    sp->gen_next_hdr[g_new] = UINT32_MAX;
+                    const uint32_t v = wf_inl_new_state(s, sp, t, g_new);
+                    sp->hdr_next[v] = sp->hdr_next[L->first_state];
+                    sp->hdr_next[L->first_state] = v;
+                    L->iters += 1u;
+                    sp->gen_next_hdr[cur] = v;
+                    dst = v;
+                }
+                else
+                {
+                    wf_inl_collapse(s, sp, g, lid, known, address, values);
+                    dst = L->first_state;
+                }
+            }
+        }
+        else
+        {
+            // Entry into loop header T from outside T (parent_gen == cur).
+            uint32_t found = UINT32_MAX;
+            for (uint32_t lid = sp->block_loops[t]; lid != UINT32_MAX && found == UINT32_MAX; lid = sp->loops[lid].next_for_hdr)
+            {
+                if (sp->loops[lid].parent_gen == cur)
+                {
+                    found = lid;
+                }
+            }
+            if (found != UINT32_MAX)
+            {
+                dst = sp->loops[found].first_state;
+            }
+            else if (sp->state_count < sp->state_cap && sp->gen_count < sp->state_cap && sp->loop_count < sp->state_cap)
+            {
+                const uint32_t lid = sp->loop_count;
+                const uint32_t g_new = sp->gen_count;
+                sp->loop_count += 1u;
+                sp->gen_count += 1u;
+                sp->gen_hdr[g_new] = t;
+                sp->gen_parent[g_new] = cur;
+                sp->gen_loop[g_new] = lid;
+                sp->gen_next_hdr[g_new] = UINT32_MAX;
+                bool self_loop = false;
+                for (uint32_t w = 0u; w < g->blocks[t].succ_count; w += 1u)
+                {
+                    self_loop = self_loop || g->succs[g->blocks[t].succ_off + w] == t;
+                }
+                const uint32_t v = wf_inl_new_state(s, sp, t, g_new);
+                sp->loops[lid] = (WfInlLoopInst){
+                    .hdr = t,
+                    .parent_gen = cur,
+                    .first_state = v,
+                    .first_gen = g_new,
+                    .next_for_hdr = sp->block_loops[t],
+                    .iters = 1u,
+                    .kept_rows = 0u,
+                    .raw_rows = 0u,
+                    .merged = false,
+                    .top_exit = !self_loop && wf_inl_has(sp->hdr_exits, t),
+                };
+                sp->block_loops[t] = lid;
+                dst = v;
+            }
+            else
+            {
+                sp->overflow = true;
+            }
+        }
+    }
+    else
+    {
+        // Non-header block T: map to its enclosing loop's generation.
+        const uint32_t ht = sp->loop_hdr[t];
+        uint32_t cur = g_src;
+        while (cur != 0u && sp->gen_hdr[cur] != ht)
+        {
+            cur = sp->gen_parent[cur];
+        }
+        uint32_t found = UINT32_MAX;
+        for (uint32_t v = sp->block_first[t]; v != UINT32_MAX && found == UINT32_MAX; v = sp->state_next[v])
+        {
+            if (sp->state_gen[v] == cur)
+            {
+                found = v;
+            }
+        }
+        if (found != UINT32_MAX)
+        {
+            dst = found;
+        }
+        else if (sp->state_count < sp->state_cap)
+        {
+            dst = wf_inl_new_state(s, sp, t, cur);
+        }
+        else
+        {
+            sp->overflow = true;
+        }
+    }
+    return dst;
+}
+
+// Finds out what the rows of specialized state U are with its incoming homes, and updates/creates successor states.
+BUSTER_WF_INL_UNROLL_INLINE
+static void wf_inl_look_at_spec(WfInlBody* b, uint32_t u)
+{
+    WfInlAhead* const s = &b->ahead;
+    WfInlSpec* const sp = s->spec;
+    const WfOptFunc* const g = b->g;
+    if (!wf_inl_has(sp->dead, u))
+    {
+        const uint32_t k = sp->state_block[u];
+        const WfOptBlock* const block = &g->blocks[k];
+        const uint32_t off = block->inst_off;
+        const uint32_t end = off + block->inst_count - 1u;
+        const uint64_t* const folds = b->masks + WF_INL_FOLDS * b->mask_words;
+        const bool first = !wf_inl_has(s->looked, u);
+        const bool blk_first = !wf_inl_has(sp->block_looked, k);
+        bool shared = false;
+        uint32_t known_cnt = 0u;
+        sp->cur_off = off;
+        sp->cur_end = end + 1u;
+        const uint32_t cwords = (block->inst_count + 63u) / 64u;
+        for (uint32_t w = 0u; w < cwords; w += 1u)
+        {
+            sp->cur_known[w] = 0u;
+        }
+        for (uint32_t i = wf_inl_next_bit(folds, off, end); i < end; i = wf_inl_next_bit(folds, i + 1u, end))
+        {
+            uint64_t value = 0u;
+            bool address = false;
+            bool partly = false;
+            const bool known = wf_inl_row_value_spec(b, u, i, &value, &address, &partly);
+            known_cnt += known ? 1u : 0u;
+            wf_inl_set(sp->cur_known, i - off, known);
+            wf_inl_set(sp->cur_address, i - off, address);
+            sp->cur_values[i - off] = value;
+            if (blk_first)
+            {
+                wf_inl_set(s->known, i, known);
+                wf_inl_set(s->address, i, address);
+                s->values[i] = value;
+            }
+            else if (wf_inl_has(s->known, i) && !(known && value == s->values[i] && address == wf_inl_has(s->address, i)))
+            {
+                wf_inl_set(s->known, i, false);
+                shared = shared || wf_inl_has(b->masks + WF_INL_SHARED * b->mask_words, i);
+            }
+            if (partly)
+            {
+                wf_inl_set(b->todo, i, true);
+            }
+        }
+        const uint32_t next_bb = wf_inl_follows_spec(b, u);
+        const uint64_t* known = s->home_known + (size_t)u * s->words;
+        const uint64_t* address = s->home_address + (size_t)u * s->words;
+        const uint64_t* values = s->home_values + (size_t)u * s->lanes;
+        if (block->hw_count != 0u && next_bb != BUSTER_WF_INL_STOP)
+        {
+            uint64_t* const out_known = s->out;
+            uint64_t* const out_address = s->out + s->words;
+            uint64_t* const out_values = s->out + 2u * s->words;
+            wf_inl_copy_homes(s, out_known, out_address, out_values, known, address, values);
+            for (uint32_t w = 0u; w < block->hw_count; w += 1u)
+            {
+                const WfOptHomeWrite write = g->home_writes[block->hw_off + w];
+                uint64_t value = 0u;
+                bool of_function = false;
+                wf_inl_set(out_known, write.home, wf_inl_known_spec_inline(b, u, write.val, &value, &of_function));
+                wf_inl_set(out_address, write.home, of_function);
+                out_values[write.home] = value;
+            }
+            known = out_known;
+            address = out_address;
+            values = out_values;
+        }
+        sp->cur_end = 0u;
+        wf_inl_set(s->looked, u, true);
+        wf_inl_set(sp->block_looked, k, true);
+        if (first && sp->state_gen[u] != 0u)
+        {
+            uint32_t call_w = 0u;
+            for (uint32_t i = wf_inl_next_bit(b->masks, off, end); i < end; i = wf_inl_next_bit(b->masks, i + 1u, end))
+            {
+                const uint8_t op = g->insts[i].op;
+                call_w += op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_SYSCALL ? BUSTER_WF_INL_UNROLL_CALL_WEIGHT : 0u;
+            }
+            const uint32_t raw = block->inst_count;
+            const uint32_t kept = (raw > known_cnt ? raw - known_cnt : 0u) + call_w;
+            for (uint32_t gi = sp->state_gen[u]; gi != 0u && !wf_inl_has(sp->dead, u); gi = sp->gen_parent[gi])
+            {
+                const uint32_t lid = sp->gen_loop[gi];
+                WfInlLoopInst* const L = &sp->loops[lid];
+                L->kept_rows += kept;
+                L->raw_rows += raw;
+                if (!L->merged && (L->kept_rows > BUSTER_WF_INL_UNROLL_ROWS || L->raw_rows > BUSTER_WF_INL_UNROLL_RAW))
+                {
+                    wf_inl_collapse(s, sp, g, lid, NULL, NULL, NULL);
+                }
+            }
+        }
+        const bool is_ways = first ? next_bb == BUSTER_WF_INL_WAYS
+                                   : s->next[u] == BUSTER_WF_INL_WAYS || (s->next[u] < BUSTER_WF_INL_STOP && next_bb != sp->state_block[s->next[u]]);
+        if (!wf_inl_has(sp->dead, u) && sp->state_gen[u] != 0u)
+        {
+            const uint32_t lid = sp->gen_loop[sp->state_gen[u]];
+            const WfInlLoopInst* const L = &sp->loops[lid];
+            const bool over_iter = !L->merged && k == L->hdr && L->iters > BUSTER_WF_INL_UNROLL_ITERS &&
+                                   (is_ways || (next_bb < BUSTER_WF_INL_STOP && wf_inl_block_in_loop(sp, next_bb, k)));
+            const bool unknown_exit = is_ways && wf_inl_has(sp->hdr_exits, k) && !L->merged;
+            if (over_iter)
+            {
+                wf_inl_collapse(s, sp, g, lid, NULL, NULL, NULL);
+            }
+            else if (unknown_exit)
+            {
+                const bool at_hdr = k == L->hdr;
+                wf_inl_collapse(s, sp, g, lid, at_hdr ? NULL : known, at_hdr ? NULL : address, at_hdr ? NULL : values);
+            }
+        }
+        if (!wf_inl_has(sp->dead, u) && !wf_inl_has(s->again, u) && !sp->overflow)
+        {
+            if (is_ways)
+            {
+                if (first || s->next[u] != BUSTER_WF_INL_WAYS)
+                {
+                    const uint32_t v_old = !first && s->next[u] < BUSTER_WF_INL_STOP ? s->next[u] : UINT32_MAX;
+                    if (sp->edge_used + block->succ_count > sp->edge_cap)
+                    {
+                        sp->overflow = true;
+                    }
+                    else
+                    {
+                        const uint32_t eoff = sp->edge_used;
+                        sp->edge_off[u] = eoff;
+                        sp->edge_used += block->succ_count;
+                        for (uint32_t w = 0u; w < block->succ_count; w += 1u)
+                        {
+                            sp->edges[eoff + w] = UINT32_MAX;
+                        }
+                        s->next[u] = BUSTER_WF_INL_WAYS;
+                        for (uint32_t w = 0u; w < block->succ_count && !sp->overflow && !wf_inl_has(sp->dead, u); w += 1u)
+                        {
+                            const uint32_t t = g->succs[block->succ_off + w];
+                            const bool keep_old = v_old != UINT32_MAX && sp->state_block[v_old] == t && !wf_inl_has(sp->dead, v_old);
+                            const uint32_t dst = keep_old ? v_old : wf_inl_resolve_target(s, sp, g, u, t, known, address, values);
+                            sp->edges[eoff + w] = dst;
+                            if (!sp->overflow && !wf_inl_has(sp->dead, u))
+                            {
+                                wf_inl_flow_edge(s, sp, g, u, dst, known, address, values, !keep_old);
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    for (uint32_t w = 0u; w < block->succ_count && !sp->overflow && !wf_inl_has(sp->dead, u); w += 1u)
+                    {
+                        wf_inl_flow_edge(s, sp, g, u, sp->edges[sp->edge_off[u] + w], known, address, values, false);
+                    }
+                }
+            }
+            else if (next_bb < BUSTER_WF_INL_STOP)
+            {
+                if (first || wf_inl_has(sp->dead, s->next[u]))
+                {
+                    const uint32_t dst = wf_inl_resolve_target(s, sp, g, u, next_bb, known, address, values);
+                    s->next[u] = dst;
+                    if (!sp->overflow && !wf_inl_has(sp->dead, u))
+                    {
+                        wf_inl_flow_edge(s, sp, g, u, dst, known, address, values, true);
+                    }
+                }
+                else
+                {
+                    wf_inl_flow_edge(s, sp, g, u, s->next[u], known, address, values, false);
+                }
+            }
+            else
+            {
+                s->next[u] = BUSTER_WF_INL_STOP;
+            }
+        }
+        if (shared)
+        {
+            uint32_t min_s = 0u;
+            if (sp->state_gen[u] != 0u)
+            {
+                uint32_t gi = sp->state_gen[u];
+                while (sp->gen_parent[gi] != 0u)
+                {
+                    gi = sp->gen_parent[gi];
+                }
+                min_s = sp->loops[sp->gen_loop[gi]].first_state;
+            }
+            const uint32_t sbits = (sp->state_count + 63u) / 64u;
+            const uint32_t w0 = min_s / 64u;
+            for (uint32_t w = w0; w < sbits; w += 1u)
+            {
+                const uint64_t mask = w == w0 ? (UINT64_MAX << (min_s & 63u)) : UINT64_MAX;
+                s->again[w] |= s->reached[w] & ~sp->dead[w] & mask;
+            }
+        }
+    }
+}
+
+// Returns true iff at least one reducible loop H widened inside H without having an iter-0 unknown exit on its own header/latch
+// before any block widened (using the first-visit targets recorded in s->into[k]).
+BUSTER_WF_INL_UNROLL_INLINE
+static bool wf_inl_has_unroll_candidate(const WfInlSpec* sp, const WfInlAhead* s, uint32_t blocks, bool settled, bool irred)
+{
+    bool candidate = !settled;
+    for (uint32_t k = candidate ? blocks : wf_inl_next_bit(s->looked, 0u, blocks); k < blocks && !candidate; k = k + 1u < blocks ? wf_inl_next_bit(s->looked, k + 1u, blocks) : blocks)
+    {
+        if (s->into[k] < BUSTER_WF_INL_STOP && s->next[k] == BUSTER_WF_INL_WAYS)
+        {
+            for (uint32_t h = sp->loop_hdr[k]; h != UINT32_MAX && !candidate; h = sp->parent_hdr[h])
+            {
+                bool blocked = false;
+                if (!irred)
+                {
+                    for (uint32_t e = wf_inl_next_bit(sp->hdr_exits, 0u, blocks); e < blocks && !blocked; e = e + 1u < blocks ? wf_inl_next_bit(sp->hdr_exits, e + 1u, blocks) : blocks)
+                    {
+                        blocked = sp->loop_hdr[e] == h && wf_inl_has(s->looked, e) && s->into[e] == BUSTER_WF_INL_WAYS;
+                    }
+                }
+                candidate = !blocked;
+            }
+        }
+    }
+    return candidate;
+}
+
+// Attempts loop-unrolling look-ahead for a body with back-edges whose 1-state-per-block pass widened a branch or did not settle.
+// Returns true iff specialization settled and actually unrolled at least one live loop; otherwise restores *s and room_used in O(1).
+BUSTER_WF_INL_UNROLL
+static bool wf_inl_look_ahead_unroll(const WfB1FnCtx* fc, WfInlBody* b, uint32_t words, uint32_t lanes, bool settled)
+{
+    WfInline* const inl = &fc->mc->inl;
+    WfInlAhead* const s = &b->ahead;
+    const WfOptFunc* const g = b->g;
+    const uint32_t blocks = g->block_count;
+    const uint32_t stride = 2u * words + lanes;
+    const WfInlAhead saved = *s;
+    const uint32_t unroll_mark = inl->room_used;
+    const size_t used_states = (size_t)blocks * stride;
+    const size_t avail_states = BUSTER_WF_INL_STATES > used_states ? BUSTER_WF_INL_STATES - used_states : 0u;
+    const uint32_t by_mem = (uint32_t)(avail_states / stride);
+    bool keep = false;
+    if (by_mem > blocks)
+    {
+        WfInlFn* const f = &inl->fns[b->fi];
+        WfInlSpec tmp = { 0 };
+        bool has_loops = false;
+        if (f->loops != 0u)
+        {
+            wf_inl_bind_loops(&tmp, inl->masks + f->loops, blocks);
+            has_loops = true;
+        }
+        else
+        {
+            has_loops = wf_inl_find_loops(inl, f, &tmp, g);
+            if (!has_loops)
+            {
+                f->flags |= WF_INL_NO_UNROLL;
+            }
+        }
+        const uint32_t bbits = (blocks + 63u) / 64u;
+        if (has_loops && wf_inl_has_unroll_candidate(&tmp, s, blocks, settled, (f->flags & WF_INL_IRRED) != 0u))
+        {
+            WfInlSpec* const sp = (WfInlSpec*)wf_inl_alloc(inl, sizeof(WfInlSpec));
+            memset(sp, 0, sizeof(*sp));
+            sp->loop_hdr = tmp.loop_hdr;
+            sp->parent_hdr = tmp.parent_hdr;
+            sp->is_header = tmp.is_header;
+            sp->hdr_exits = tmp.hdr_exits;
+            uint32_t max_blk_insts = 0u;
+            for (uint32_t k = 0u; k < blocks; k += 1u)
+            {
+                max_blk_insts = g->blocks[k].inst_count > max_blk_insts ? g->blocks[k].inst_count : max_blk_insts;
+            }
+            const uint32_t per_blk = 2u * BUSTER_WF_INL_UNROLL_ITERS;
+            const uint32_t extra = blocks * per_blk < BUSTER_WF_INL_UNROLL_EXTRA ? blocks * per_blk : BUSTER_WF_INL_UNROLL_EXTRA;
+            const uint32_t want = blocks + extra < BUSTER_WF_INL_BLOCKS ? blocks + extra : BUSTER_WF_INL_BLOCKS;
+            uint32_t cap = by_mem < want ? by_mem : want;
+            cap = cap < blocks ? blocks : cap;
+            const uint32_t sbits = (cap + 63u) / 64u;
+            const uint32_t cbits = (max_blk_insts + 63u) / 64u;
+            const uint32_t edge_extra = extra * 4u + 64u < 4096u ? extra * 4u + 64u : 4096u;
+            s->known = NULL;
+            s->address = NULL;
+            s->values = NULL;
+            wf_inl_know_rows(inl, b);
+            for (uint32_t a = 0u; a < g->param_count; a += 1u)
+            {
+                uint64_t value = 0u;
+                bool address = false;
+                if (wf_inl_argument(fc, b->map[a], &value, &address))
+                {
+                    wf_inl_set(s->known, a, true);
+                    wf_inl_set(s->address, a, address);
+                    s->values[a] = value;
+                }
+            }
+            s->spec = sp;
+            s->words = words;
+            s->lanes = lanes;
+            sp->state_cap = cap;
+            sp->edge_cap = g->succ_count + edge_extra;
+            s->reached = (uint64_t*)wf_inl_alloc(inl, sbits * sizeof(uint64_t));
+            s->again = (uint64_t*)wf_inl_alloc(inl, sbits * sizeof(uint64_t));
+            s->looked = (uint64_t*)wf_inl_alloc(inl, sbits * sizeof(uint64_t));
+            sp->dead = (uint64_t*)wf_inl_alloc(inl, sbits * sizeof(uint64_t));
+            sp->gen_dead = (uint64_t*)wf_inl_alloc(inl, sbits * sizeof(uint64_t));
+            sp->block_looked = (uint64_t*)wf_inl_alloc(inl, bbits * sizeof(uint64_t));
+            sp->cur_known = (uint64_t*)wf_inl_alloc(inl, cbits * sizeof(uint64_t));
+            sp->cur_address = (uint64_t*)wf_inl_alloc(inl, cbits * sizeof(uint64_t));
+            sp->cur_values = (uint64_t*)wf_inl_alloc(inl, max_blk_insts * sizeof(uint64_t));
+            sp->block_first = (uint32_t*)wf_inl_alloc(inl, blocks * sizeof(uint32_t));
+            sp->block_copies = (uint32_t*)wf_inl_alloc(inl, blocks * sizeof(uint32_t));
+            sp->block_loops = (uint32_t*)wf_inl_alloc(inl, blocks * sizeof(uint32_t));
+            s->out = (uint64_t*)wf_inl_alloc(inl, (size_t)stride * sizeof(uint64_t));
+            s->next = (uint32_t*)wf_inl_alloc(inl, cap * sizeof(uint32_t));
+            s->into = (uint32_t*)wf_inl_alloc(inl, cap * sizeof(uint32_t));
+            sp->state_block = (uint32_t*)wf_inl_alloc(inl, cap * sizeof(uint32_t));
+            sp->state_gen = (uint32_t*)wf_inl_alloc(inl, cap * sizeof(uint32_t));
+            sp->state_next = (uint32_t*)wf_inl_alloc(inl, cap * sizeof(uint32_t));
+            sp->hdr_next = (uint32_t*)wf_inl_alloc(inl, cap * sizeof(uint32_t));
+            sp->edge_off = (uint32_t*)wf_inl_alloc(inl, cap * sizeof(uint32_t));
+            sp->phi_from = (uint8_t*)wf_inl_alloc(inl, cap * sizeof(uint8_t));
+            sp->pred0_state = (uint32_t*)wf_inl_alloc(inl, cap * sizeof(uint32_t));
+            sp->pred1_state = (uint32_t*)wf_inl_alloc(inl, cap * sizeof(uint32_t));
+            sp->gen_hdr = (uint32_t*)wf_inl_alloc(inl, cap * sizeof(uint32_t));
+            sp->gen_parent = (uint32_t*)wf_inl_alloc(inl, cap * sizeof(uint32_t));
+            sp->gen_loop = (uint32_t*)wf_inl_alloc(inl, cap * sizeof(uint32_t));
+            sp->gen_next_hdr = (uint32_t*)wf_inl_alloc(inl, cap * sizeof(uint32_t));
+            // Keep large partially-used tables at the tail so small loops stay hot in L1D.
+            s->home_known = (uint64_t*)wf_inl_alloc(inl, (size_t)cap * words * sizeof(uint64_t));
+            s->home_address = (uint64_t*)wf_inl_alloc(inl, (size_t)cap * words * sizeof(uint64_t));
+            s->home_values = (uint64_t*)wf_inl_alloc(inl, (size_t)cap * lanes * sizeof(uint64_t));
+            sp->edges = (uint32_t*)wf_inl_alloc(inl, sp->edge_cap * sizeof(uint32_t));
+            sp->loops = (WfInlLoopInst*)wf_inl_alloc(inl, cap * sizeof(WfInlLoopInst));
+            memset(s->reached, 0, sbits * sizeof(uint64_t));
+            memset(s->again, 0, sbits * sizeof(uint64_t));
+            memset(s->looked, 0, sbits * sizeof(uint64_t));
+            memset(sp->dead, 0, sbits * sizeof(uint64_t));
+            memset(sp->gen_dead, 0, sbits * sizeof(uint64_t));
+            memset(sp->block_looked, 0, bbits * sizeof(uint64_t));
+            wf_inl_fill(sp->block_first, blocks * sizeof(uint32_t), -1);
+            wf_inl_fill(sp->block_loops, blocks * sizeof(uint32_t), -1);
+            sp->gen_count = 1u;
+            sp->gen_hdr[0] = UINT32_MAX;
+            sp->gen_parent[0] = 0u;
+            sp->gen_loop[0] = UINT32_MAX;
+            sp->gen_next_hdr[0] = UINT32_MAX;
+            (void)wf_inl_new_state(s, sp, 0u, 0u);
+            memset(s->home_known, 0, words * sizeof(uint64_t));
+            memset(s->home_address, 0, words * sizeof(uint64_t));
+            wf_inl_set(s->reached, 0u, true);
+            wf_inl_set(s->again, 0u, true);
+            uint32_t left = 8u * cap + 64u;
+            uint32_t u = 0u;
+            while (u < sp->state_count && left != 0u && !sp->overflow)
+            {
+                wf_inl_set(s->again, u, false);
+                wf_inl_look_at_spec(b, u);
+                u = wf_inl_next_bit(s->again, 0u, sp->state_count);
+                left -= 1u;
+            }
+            if (u == sp->state_count && !sp->overflow)
+            {
+                for (uint32_t lid = 0u; lid < sp->loop_count && !keep; lid += 1u)
+                {
+                    const WfInlLoopInst* const L = &sp->loops[lid];
+                    keep = !L->merged && L->iters > 1u && !wf_inl_has(sp->dead, L->first_state);
+                }
+            }
+        }
+    }
+    if (!keep)
+    {
+        *s = saved;
+        inl->room_used = unroll_mark;
+    }
+    return keep;
+}
+
+// Finds out for B, whose map has the arguments, which states can run, and which rows and homes have one value. Loops with known trip
+// counts in always_inline bodies unroll up to their budget; on overflow or slow convergence it retries without unrolling, then blind.
 static void wf_inl_look_ahead(const WfB1FnCtx* fc, WfInlBody* b)
 {
     WfInline* const inl = &fc->mc->inl;
@@ -952,14 +1979,23 @@ static void wf_inl_look_ahead(const WfB1FnCtx* fc, WfInlBody* b)
         // A block is looked at again when something changes. A body where that goes on for long is copied as if nothing were known.
         uint32_t left = s->blind ? UINT32_MAX : 8u * blocks + 64u;
         uint32_t k = 0u;
+        bool widened = false;
         while (k < blocks && left != 0u)
         {
             wf_inl_set(s->again, k, false);
-            wf_inl_look_at(b, k);
+            wf_inl_look_at(b, k, &widened);
             k = wf_inl_next_bit(s->again, 0u, blocks);
             left -= 1u;
         }
         settled = k == blocks;
+        if (BUSTER_UNLIKELY((widened || !settled) && !s->blind && s->words != 0u &&
+                            (inl->fns[b->fi].flags & (WF_INL_ALWAYS | WF_INL_HAS_BACK | WF_INL_NO_UNROLL)) == (WF_INL_ALWAYS | WF_INL_HAS_BACK)))
+        {
+            if (wf_inl_look_ahead_unroll(fc, b, words, lanes, settled))
+            {
+                settled = true;
+            }
+        }
         s->blind = !settled;
     }
 }
@@ -1002,7 +2038,115 @@ static uint32_t wf_inl_object(WfB1FnCtx* fc, const WfInlBody* b, uint32_t size, 
     return object.row;
 }
 
-// Goes on with block K of B, whose rows come next.
+// Forgets what the map of B has only for the block that the caller has left.
+static inline void wf_inl_let_go(WfInlBody* b)
+{
+    for (uint32_t i = 0u; i < b->held_count; i += 1u)
+    {
+        b->map[b->held[i]] = BUSTER_WF_IR_VAL_NONE;
+    }
+    b->held_count = 0u;
+}
+
+// Re-evaluates the folding rows of a duplicated block K for state U and updates b->left_out / b->todo for [off, end).
+BUSTER_WF_INL_UNROLL_INLINE
+static void wf_inl_enter_state(WfInlBody* b, uint32_t u, uint32_t k)
+{
+    WfInlAhead* const s = &b->ahead;
+    WfInlSpec* const sp = s->spec;
+    if (sp->block_copies[k] <= 1u)
+    {
+        sp->cur_end = 0u;
+    }
+    else
+    {
+        const WfOptFunc* const g = b->g;
+        const WfOptBlock* const block = &g->blocks[k];
+        const uint32_t off = block->inst_off;
+        const uint32_t end = off + block->inst_count - 1u;
+        const uint64_t* const folds = b->masks + WF_INL_FOLDS * b->mask_words;
+        const uint64_t* const constants = b->masks + WF_INL_CONSTANT * b->mask_words;
+        const uint64_t* const pinned = b->masks + WF_INL_PINNED * b->mask_words;
+        if (!b->whole)
+        {
+            wf_inl_let_go(b);
+        }
+        sp->cur_off = off;
+        sp->cur_end = end + 1u;
+        const uint32_t cwords = (block->inst_count + 63u) / 64u;
+        for (uint32_t w = 0u; w < cwords; w += 1u)
+        {
+            sp->cur_known[w] = 0u;
+        }
+        if (off < end)
+        {
+            const uint32_t w0 = off / 64u;
+            const uint32_t w1 = (end - 1u) / 64u;
+            for (uint32_t w = w0; w <= w1; w += 1u)
+            {
+                const uint64_t lo = w == w0 ? (UINT64_MAX << (off & 63u)) : UINT64_MAX;
+                const uint64_t hi = w == w1 ? (UINT64_MAX >> (63u - ((end - 1u) & 63u))) : UINT64_MAX;
+                const uint64_t span = lo & hi;
+                uint64_t cc = sp->cross_block != NULL ? (sp->cross_block[w] & s->known[w] & span) : 0u;
+                b->left_out[w] = (b->left_out[w] & ~span) | cc;
+                b->todo[w] = (b->todo[w] & ~span) | (sp->base_todo[w] & span & ~cc);
+                while (cc != 0u)
+                {
+                    b->map[w * 64u + (uint32_t)_tzcnt_u64(cc)] = BUSTER_WF_IR_VAL_NONE;
+                    cc = _blsr_u64(cc);
+                }
+            }
+        }
+        for (uint32_t i = wf_inl_next_bit(folds, off, end); i < end; i = wf_inl_next_bit(folds, i + 1u, end))
+        {
+            uint64_t value = 0u;
+            bool address = false;
+            bool partly = false;
+            const bool known = wf_inl_row_value_spec(b, u, i, &value, &address, &partly);
+            wf_inl_set(sp->cur_known, i - off, known);
+            wf_inl_set(sp->cur_address, i - off, address);
+            sp->cur_values[i - off] = value;
+            if (known)
+            {
+                const bool cross = sp->cross_block != NULL && wf_inl_has(sp->cross_block, i);
+                const bool leave = !wf_inl_has(pinned, i) && (!cross || wf_inl_has(s->known, i));
+                if (leave)
+                {
+                    wf_inl_set(b->left_out, i, true);
+                    wf_inl_set(b->todo, i, false);
+                    b->map[i] = BUSTER_WF_IR_VAL_NONE;
+                    if (i > off && (g->insts[i].op0 == i - 1u || g->insts[i].op1 == i - 1u) && wf_inl_has(constants, i - 1u) &&
+                        !wf_inl_has(pinned, i - 1u) && !(sp->cross_block != NULL && wf_inl_has(sp->cross_block, i - 1u)))
+                    {
+                        wf_inl_set(b->left_out, i - 1u, true);
+                        wf_inl_set(b->todo, i - 1u, false);
+                        b->map[i - 1u] = BUSTER_WF_IR_VAL_NONE;
+                    }
+                }
+                else
+                {
+                    wf_inl_set(b->left_out, i, false);
+                    wf_inl_set(b->todo, i, true);
+                }
+            }
+            else if (partly)
+            {
+                wf_inl_set(b->todo, i, true);
+            }
+        }
+        if (sp->bring_mask != b->left_out && sp->row_vars_mask != NULL && off < end)
+        {
+            const uint32_t w0 = off / 64u;
+            const uint32_t w1 = (end - 1u) / 64u;
+            for (uint32_t w = w0; w <= w1; w += 1u)
+            {
+                sp->bring_mask[w] = b->left_out[w] | sp->row_vars_mask[w];
+            }
+        }
+    }
+}
+
+// Goes on with block K of B (1-state-per-block mode), whose rows come next.
 static void wf_inl_enter(WfInlBody* b, uint32_t k)
 {
     const WfOptBlock* const block = &b->g->blocks[k];
@@ -1016,27 +2160,253 @@ static void wf_inl_enter(WfInlBody* b, uint32_t k)
     }
 }
 
+// Goes on with specialized state U of B, whose rows come next.
+BUSTER_WF_INL_UNROLL
+static void wf_inl_enter_spec(WfInlBody* b, uint32_t u)
+{
+    WfInlSpec* const sp = b->ahead.spec;
+    const uint32_t k = sp->state_block[u];
+    const WfOptBlock* const block = &b->g->blocks[k];
+    sp->cur_state = u;
+    b->block = k;
+    b->row = k == 0u ? b->g->param_count : block->inst_off;
+    b->last = block->inst_off + block->inst_count - 1u;
+    b->list = b->list != b->lists && b->list[-1].first >= b->row ? b->lists : b->list;
+    while (b->list != b->lists_end && b->list->first < b->row)
+    {
+        b->list += 1u;
+    }
+    if (sp->unrolled)
+    {
+        wf_inl_enter_state(b, u, k);
+    }
+}
+
 // Whether operand OP of B is a place in the frame that a block makes when it needs it (wf_inl_bring_operands).
 static inline bool wf_inl_makes_place(const WfInlBody* b, uint32_t op)
 {
     uint64_t value = 0u;
     bool address = false;
+    const WfInlSpec* const sp = b->ahead.spec;
     const bool brought = !b->one && (op >= b->g->inst_count || (b->left_out != NULL && wf_inl_has(b->left_out, op)));
-    return brought && wf_inl_known(b, b->block, op, &value, &address) && address && (value & BUSTER_WF_INL_PLACE) != 0u;
+    const bool known = brought && (BUSTER_UNLIKELY(sp != NULL) ? wf_inl_known_spec(b, sp->cur_state, op, &value, &address) : wf_inl_known_plain(b, b->block, op, &value, &address));
+    return known && address && (value & BUSTER_WF_INL_PLACE) != 0u;
+}
+
+// Records a cross-block use of OP (from outside block K's [OFF, END]) if OP was defined in a duplicated block.
+static inline void wf_inl_mark_cross(uint64_t* cross, const uint64_t* dup_row, uint32_t n, uint32_t off, uint32_t end, uint32_t op)
+{
+    if (op < n && (op < off || op > end) && wf_inl_has(dup_row, op))
+    {
+        wf_inl_set(cross, op, true);
+    }
+}
+
+// Plans cross-block SSA variables for duplicated blocks and duplicated/multi-predecessor PHI2s when state specialization ran.
+// Returns true iff b->left_out must be retained for per-state masking.
+BUSTER_WF_INL_UNROLL
+static bool wf_inl_plan_spec_rows(WfB1FnCtx* fc, WfInlBody* b)
+{
+    WfInline* const inl = &fc->mc->inl;
+    WfInlAhead* const s = &b->ahead;
+    WfInlSpec* const sp = s->spec;
+    const WfOptFunc* const g = b->g;
+    const uint32_t n = g->inst_count;
+    bool keep_left_out = false;
+    if (sp->unrolled && wf_b1_ok(fc))
+    {
+        sp->base_todo = (uint64_t*)wf_inl_alloc(inl, b->mask_words * sizeof(uint64_t));
+        sp->cross_block = (uint64_t*)wf_inl_alloc(inl, b->mask_words * sizeof(uint64_t));
+        memset(sp->cross_block, 0, b->mask_words * sizeof(uint64_t));
+        for (uint32_t w = 0u; w < b->mask_words; w += 1u)
+        {
+            sp->base_todo[w] = b->todo[w] | b->masks[w];
+        }
+        const uint32_t scratch_mark = inl->room_used;
+        uint64_t* const dup_row = (uint64_t*)wf_inl_alloc(inl, b->mask_words * sizeof(uint64_t));
+        memset(dup_row, 0, b->mask_words * sizeof(uint64_t));
+        for (uint32_t k = 0u; k < g->block_count; k += 1u)
+        {
+            if (sp->block_copies[k] > 1u)
+            {
+                const WfOptBlock* const blk = &g->blocks[k];
+                for (uint32_t i = blk->inst_off; i < blk->inst_off + blk->inst_count; i += 1u)
+                {
+                    wf_inl_set(dup_row, i, true);
+                }
+            }
+        }
+        for (uint32_t k = 0u; k < g->block_count; k += 1u)
+        {
+            if (sp->block_copies[k] != 0u)
+            {
+                const WfOptBlock* const blk = &g->blocks[k];
+                const uint32_t off = blk->inst_off;
+                const uint32_t end = off + blk->inst_count - 1u;
+                for (uint32_t i = off; i <= end; i += 1u)
+                {
+                    const WfOptInst in = g->insts[i];
+                    wf_inl_mark_cross(sp->cross_block, dup_row, n, off, end, in.op0);
+                    if (i != end)
+                    {
+                        wf_inl_mark_cross(sp->cross_block, dup_row, n, off, end, in.op1);
+                        wf_inl_mark_cross(sp->cross_block, dup_row, n, off, end, in.op2);
+                    }
+                    if (in.op == WF_IR_OP_CALL || in.op == WF_IR_OP_CALL_IND || in.op == WF_IR_OP_SYSCALL)
+                    {
+                        const uint32_t aoff = wf_ir_aux_lo(g->aux[i].imm_u64);
+                        const uint32_t acnt = wf_ir_aux_hi(g->aux[i].imm_u64);
+                        for (uint32_t a = 0u; a < acnt; a += 1u)
+                        {
+                            wf_inl_mark_cross(sp->cross_block, dup_row, n, off, end, g->call_args[aoff + a]);
+                        }
+                    }
+                }
+                for (uint32_t w = 0u; w < blk->hw_count; w += 1u)
+                {
+                    wf_inl_mark_cross(sp->cross_block, dup_row, n, off, end, g->home_writes[blk->hw_off + w].val);
+                }
+            }
+        }
+        for (const WfInlList* list = b->lists; list != b->lists_end; list += 1u)
+        {
+            const uint32_t first = list->first;
+            uint32_t lk = 0u;
+            while (lk < g->block_count && !(first >= g->blocks[lk].inst_off && first < g->blocks[lk].inst_off + g->blocks[lk].inst_count))
+            {
+                lk += 1u;
+            }
+            if (lk < g->block_count && sp->block_copies[lk] != 0u)
+            {
+                const uint32_t off = g->blocks[lk].inst_off;
+                const uint32_t end = off + g->blocks[lk].inst_count - 1u;
+                const WfB1VecTy vector = wf_b1_vec_ty(fc, list->wty);
+                wf_inl_mark_cross(sp->cross_block, dup_row, n, off, end, list->ptr);
+                for (uint32_t l = 0u; l < vector.size / vector.lane; l += 1u)
+                {
+                    wf_inl_mark_cross(sp->cross_block, dup_row, n, off, end, inl->lanes[list->lanes + l]);
+                }
+            }
+        }
+        inl->room_used = scratch_mark;
+        keep_left_out = true;
+    }
+    if (!b->whole && wf_b1_ok(fc))
+    {
+        bool any_row = false;
+        bool any_phi = false;
+        if (sp->cross_block != NULL)
+        {
+            for (uint32_t r = wf_inl_next_bit(sp->cross_block, 0u, n); r < n && wf_b1_ok(fc); r = wf_inl_next_bit(sp->cross_block, r + 1u, n))
+            {
+                if (wf_inl_has(s->known, r))
+                {
+                    wf_inl_set(b->left_out, r, true);
+                    wf_inl_set(b->todo, r, false);
+                }
+                else
+                {
+                    if (sp->row_vars == NULL)
+                    {
+                        sp->row_vars = (uint32_t*)wf_inl_alloc(inl, n * sizeof(uint32_t));
+                        sp->row_vars_mask = (uint64_t*)wf_inl_alloc(inl, b->mask_words * sizeof(uint64_t));
+                        wf_inl_fill(sp->row_vars, n * sizeof(uint32_t), -1);
+                        memset(sp->row_vars_mask, 0, b->mask_words * sizeof(uint64_t));
+                    }
+                    sp->row_vars[r] = wf_opt_ssa_decl_local(fc->ssa, g->insts[r].ty, false, false, 0u, 0u);
+                    if (sp->row_vars[r] == UINT32_MAX)
+                    {
+                        wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "no room for an inlined body's variables");
+                    }
+                    wf_inl_set(sp->row_vars_mask, r, true);
+                    wf_inl_set(b->todo, r, true);
+                    wf_inl_set(sp->base_todo, r, true);
+                    wf_inl_set(b->left_out, r, false);
+                    any_row = true;
+                }
+            }
+        }
+        for (uint32_t u = wf_inl_next_bit(s->reached, 0u, sp->state_count); u < sp->state_count && wf_b1_ok(fc); u = wf_inl_next_bit(s->reached, u + 1u, sp->state_count))
+        {
+            if ((sp->phi_from[u] & 3u) == 3u)
+            {
+                const uint32_t k = sp->state_block[u];
+                const uint32_t p0 = sp->pred0_state[u];
+                const uint32_t p1 = sp->pred1_state[u];
+                const bool blk_need = sp->block_copies[k] > 1u || p0 == UINT32_MAX || p1 == UINT32_MAX ||
+                                      sp->block_copies[sp->state_block[p0]] > 1u || sp->block_copies[sp->state_block[p1]] > 1u;
+                const WfOptBlock* const blk = &g->blocks[k];
+                const uint32_t end = blk->inst_off + blk->inst_count - 1u;
+                for (uint32_t r = wf_inl_next_bit(b->masks, blk->inst_off, end); r < end && wf_b1_ok(fc); r = wf_inl_next_bit(b->masks, r + 1u, end))
+                {
+                    if (g->insts[r].op == WF_IR_OP_PHI2)
+                    {
+                        const WfOptInst in = g->insts[r];
+                        const bool op_need = sp->cross_block != NULL && ((in.op0 < n && wf_inl_has(sp->cross_block, in.op0)) || (in.op1 < n && wf_inl_has(sp->cross_block, in.op1)));
+                        if (blk_need || op_need)
+                        {
+                            if (sp->row_vars == NULL)
+                            {
+                                sp->row_vars = (uint32_t*)wf_inl_alloc(inl, n * sizeof(uint32_t));
+                                wf_inl_fill(sp->row_vars, n * sizeof(uint32_t), -1);
+                            }
+                            if (sp->phi_vars_mask == NULL)
+                            {
+                                sp->phi_vars_mask = (uint64_t*)wf_inl_alloc(inl, b->mask_words * sizeof(uint64_t));
+                                memset(sp->phi_vars_mask, 0, b->mask_words * sizeof(uint64_t));
+                            }
+                            if (sp->row_vars[r] == UINT32_MAX)
+                            {
+                                sp->row_vars[r] = wf_opt_ssa_decl_local(fc->ssa, in.ty, false, false, 0u, 0u);
+                                if (sp->row_vars[r] == UINT32_MAX)
+                                {
+                                    wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "no room for an inlined body's variables");
+                                }
+                            }
+                            wf_inl_set(sp->phi_vars_mask, r, true);
+                            any_phi = true;
+                        }
+                    }
+                }
+            }
+        }
+        if (!any_row)
+        {
+            sp->row_vars_mask = NULL;
+        }
+        if (!any_phi)
+        {
+            sp->phi_vars_mask = NULL;
+        }
+        if (!any_row && !any_phi)
+        {
+            sp->row_vars = NULL;
+        }
+        if (sp->row_vars_mask != NULL)
+        {
+            sp->bring_mask = (uint64_t*)wf_inl_alloc(inl, b->mask_words * sizeof(uint64_t));
+            for (uint32_t w = 0u; w < b->mask_words; w += 1u)
+            {
+                sp->bring_mask[w] = b->left_out[w] | sp->row_vars_mask[w];
+            }
+        }
+    }
+    return keep_left_out;
 }
 
 // Plans which rows of B are left out for what is known of them, and gives its objects their places.
-static void wf_inl_plan_rows(WfB1FnCtx* fc, WfInlBody* b)
+static inline __attribute__((always_inline)) void wf_inl_plan_rows_core(WfB1FnCtx* fc, WfInlBody* b, bool spec)
 {
     WfInline* const inl = &fc->mc->inl;
     WfInlAhead* const s = &b->ahead;
     const WfOptFunc* const g = b->g;
+    const uint32_t n = g->inst_count;
     const uint64_t* const constants = b->masks + WF_INL_CONSTANT * b->mask_words;
     const uint64_t* const objects = b->masks + WF_INL_OBJECT * b->mask_words;
     const uint64_t* const pinned = b->masks + WF_INL_PINNED * b->mask_words;
     b->left_out = (uint64_t*)wf_inl_alloc(inl, b->mask_words * sizeof(uint64_t));
     // A block that uses an object makes its address, which costs nothing there.
-    for (uint32_t i = wf_inl_next_bit(objects, 0u, g->inst_count); i < g->inst_count && wf_b1_ok(fc); i = wf_inl_next_bit(objects, i + 1u, g->inst_count))
+    for (uint32_t i = wf_inl_next_bit(objects, 0u, n); i < n && wf_b1_ok(fc); i = wf_inl_next_bit(objects, i + 1u, n))
     {
         const uint64_t imm = g->aux[i].imm_u64;
         uint32_t off = 0u;
@@ -1055,7 +2425,7 @@ static void wf_inl_plan_rows(WfB1FnCtx* fc, WfInlBody* b)
         b->left_out[w] = found & ~pinned[w];
         any |= b->left_out[w];
     }
-    for (uint32_t i = any != 0u ? wf_inl_next_bit(b->left_out, 1u, g->inst_count) : g->inst_count; i < g->inst_count; i = wf_inl_next_bit(b->left_out, i + 1u, g->inst_count))
+    for (uint32_t i = any != 0u ? wf_inl_next_bit(b->left_out, 1u, n) : n; i < n; i = wf_inl_next_bit(b->left_out, i + 1u, n))
     {
         // B1 has made a constant just for the operation behind it.
         const bool own = (g->insts[i].op0 == i - 1u || g->insts[i].op1 == i - 1u) && wf_inl_has(constants, i - 1u) && !wf_inl_has(pinned, i - 1u);
@@ -1065,7 +2435,175 @@ static void wf_inl_plan_rows(WfB1FnCtx* fc, WfInlBody* b)
     {
         b->todo[w] = (b->todo[w] | (s->known[w] & ~constants[w])) & ~b->left_out[w];
     }
-    b->left_out = any != 0u ? b->left_out : NULL;
+    if (spec && wf_b1_ok(fc))
+    {
+        any |= wf_inl_plan_spec_rows(fc, b) ? 1u : 0u;
+        b->left_out = any != 0u ? b->left_out : NULL;
+        if (s->spec->bring_mask == NULL)
+        {
+            s->spec->bring_mask = b->left_out;
+        }
+    }
+    else
+    {
+        b->left_out = any != 0u ? b->left_out : NULL;
+    }
+}
+
+static void wf_inl_plan_rows(WfB1FnCtx* fc, WfInlBody* b)
+{
+    wf_inl_plan_rows_core(fc, b, false);
+}
+
+// Records incoming edge U -> DST in wf_inl_plan_spec_ways (updates into[], phi_from[], pred0_state[], pred1_state[]).
+static inline void wf_inl_plan_spec_edge(WfInlAhead* s, WfInlSpec* sp, const WfOptFunc* g, uint32_t u, uint32_t dst)
+{
+    s->into[dst] += 1u;
+    const uint32_t uk = sp->state_block[u];
+    const uint32_t dk = sp->state_block[dst];
+    if (g->blocks[dk].pred_count == 2u)
+    {
+        if (uk == g->preds[g->blocks[dk].pred_off])
+        {
+            sp->pred0_state[dst] = (sp->phi_from[dst] & 1u) == 0u ? u : UINT32_MAX;
+            sp->phi_from[dst] |= 1u;
+        }
+        else
+        {
+            sp->pred1_state[dst] = (sp->phi_from[dst] & 2u) == 0u ? u : UINT32_MAX;
+            sp->phi_from[dst] |= 2u;
+        }
+    }
+}
+
+// Computes exact reachability, RPO, incoming counts, and joined chains for state-specialized body B.
+BUSTER_WF_INL_UNROLL
+static void wf_inl_plan_spec_ways(WfInline* inl, WfInlBody* b)
+{
+    WfInlAhead* const s = &b->ahead;
+    WfInlSpec* const sp = s->spec;
+    const WfOptFunc* const g = b->g;
+    const uint32_t states = sp->state_count;
+    const uint32_t sbits = (states + 63u) / 64u;
+    const uint32_t words = (g->home_count + 63u) / 64u;
+    uint64_t* const written = (uint64_t*)(void*)b->held;
+    uint32_t returns = 0u;
+    uint32_t returning = 0u;
+    b->often = (uint64_t*)wf_inl_alloc(inl, words * sizeof(uint64_t));
+    b->joined = (uint64_t*)wf_inl_alloc(inl, sbits * sizeof(uint64_t));
+    sp->rpo = (uint32_t*)wf_inl_alloc(inl, states * sizeof(uint32_t));
+    const uint32_t scratch_mark = inl->room_used;
+    uint32_t* const stk_s = (uint32_t*)wf_inl_alloc(inl, states * sizeof(uint32_t));
+    uint32_t* const stk_e = (uint32_t*)wf_inl_alloc(inl, states * sizeof(uint32_t));
+    uint32_t* const post = (uint32_t*)wf_inl_alloc(inl, states * sizeof(uint32_t));
+    memset(s->reached, 0, sbits * sizeof(uint64_t));
+    memset(sp->block_copies, 0, g->block_count * sizeof(uint32_t));
+    memset(sp->phi_from, 0, states * sizeof(uint8_t));
+    wf_inl_fill(sp->pred0_state, states * sizeof(uint32_t), -1);
+    wf_inl_fill(sp->pred1_state, states * sizeof(uint32_t), -1);
+    uint32_t top = 1u;
+    uint32_t post_cnt = 0u;
+    stk_s[0] = 0u;
+    stk_e[0] = 0u;
+    wf_inl_set(s->reached, 0u, true);
+    sp->block_copies[0] = 1u;
+    while (top != 0u)
+    {
+        const uint32_t u = stk_s[top - 1u];
+        const uint32_t e = stk_e[top - 1u];
+        const uint32_t next = s->next[u];
+        const uint32_t cnt = next == BUSTER_WF_INL_WAYS ? g->blocks[sp->state_block[u]].succ_count : next == BUSTER_WF_INL_STOP ? 0u : 1u;
+        if (e < cnt)
+        {
+            stk_e[top - 1u] = e + 1u;
+            const uint32_t v = next == BUSTER_WF_INL_WAYS ? sp->edges[sp->edge_off[u] + e] : next;
+            if (!wf_inl_has(s->reached, v))
+            {
+                wf_inl_set(s->reached, v, true);
+                sp->block_copies[sp->state_block[v]] += 1u;
+                stk_s[top] = v;
+                stk_e[top] = 0u;
+                top += 1u;
+            }
+        }
+        else
+        {
+            post[post_cnt] = u;
+            post_cnt += 1u;
+            top -= 1u;
+        }
+    }
+    for (uint32_t i = 0u; i < post_cnt; i += 1u)
+    {
+        sp->rpo[i] = post[post_cnt - 1u - i];
+    }
+    sp->rpo_count = post_cnt;
+    inl->room_used = scratch_mark;
+    sp->unrolled = false;
+    for (uint32_t k = 0u; k < g->block_count && !sp->unrolled; k += 1u)
+    {
+        sp->unrolled = sp->block_copies[k] > 1u;
+    }
+    memset(s->into, 0, states * sizeof(uint32_t));
+    memset(written, 0, words * sizeof(uint64_t));
+    memset(b->often, 0, words * sizeof(uint64_t));
+    memset(b->joined, 0, sbits * sizeof(uint64_t));
+    s->into[0] = 1u;
+    for (uint32_t u = 0u; u < states; u = wf_inl_next_bit(s->reached, u + 1u, states))
+    {
+        const uint32_t k = sp->state_block[u];
+        const WfOptBlock* const block = &g->blocks[k];
+        const uint32_t next = s->next[u];
+        const bool stops = next == BUSTER_WF_INL_STOP && g->insts[block->inst_off + block->inst_count - 1u].op == WF_IR_OP_RET;
+        for (uint32_t w = 0u; w < block->succ_count && next == BUSTER_WF_INL_WAYS; w += 1u)
+        {
+            wf_inl_plan_spec_edge(s, sp, g, u, sp->edges[sp->edge_off[u] + w]);
+        }
+        for (uint32_t w = 0u; w < block->hw_count; w += 1u)
+        {
+            const uint32_t h = g->home_writes[block->hw_off + w].home;
+            wf_inl_set(b->often, h, wf_inl_has(written, h));
+            wf_inl_set(written, h, true);
+        }
+        if (next < BUSTER_WF_INL_STOP)
+        {
+            wf_inl_plan_spec_edge(s, sp, g, u, next);
+        }
+        returns += stops ? 1u : 0u;
+        returning = stops ? u : returning;
+    }
+    for (uint32_t u = 0u; u < states; u = wf_inl_next_bit(s->reached, u + 1u, states))
+    {
+        const uint32_t next = s->next[u];
+        if (next < BUSTER_WF_INL_STOP && s->into[next] == 1u)
+        {
+            wf_inl_set(b->joined, next, true);
+            b->starts[next] = u;
+        }
+    }
+    b->returning = returns == 1u ? returning : UINT32_MAX;
+    b->tail = b->returning;
+    while (b->tail != UINT32_MAX && wf_inl_has(b->joined, b->tail))
+    {
+        b->tail = b->starts[b->tail];
+    }
+    for (uint32_t w = 0u; w < sbits; w += 1u)
+    {
+        b->heads[w] = s->reached[w] & ~b->joined[w];
+    }
+    wf_inl_set(b->heads, 0u, false);
+    uint32_t keep = 0u;
+    for (uint32_t i = 0u; i < sp->rpo_count; i += 1u)
+    {
+        const uint32_t u = sp->rpo[i];
+        if (wf_inl_has(b->heads, u) && u != b->tail)
+        {
+            sp->rpo[keep] = u;
+            keep += 1u;
+        }
+    }
+    sp->rpo_count = keep;
+    sp->rpo_at = 0u;
 }
 
 // Which ways are left between the blocks of B.
@@ -1074,17 +2612,17 @@ static void wf_inl_plan_ways(WfInline* inl, WfInlBody* b)
     WfInlAhead* const s = &b->ahead;
     const WfOptFunc* const g = b->g;
     const uint32_t blocks = g->block_count;
-    const uint32_t bits = (blocks + 63u) / 64u;
+    const uint32_t bbits = (blocks + 63u) / 64u;
     const uint32_t words = (g->home_count + 63u) / 64u;
     uint64_t* const written = (uint64_t*)(void*)b->held; // for now, the homes that are written
     uint32_t returns = 0u;
     uint32_t returning = 0u;
     b->often = (uint64_t*)wf_inl_alloc(inl, words * sizeof(uint64_t));
-    b->joined = (uint64_t*)wf_inl_alloc(inl, bits * sizeof(uint64_t));
+    b->joined = (uint64_t*)wf_inl_alloc(inl, bbits * sizeof(uint64_t));
     memset(s->into, 0, blocks * sizeof(uint32_t));
     memset(written, 0, words * sizeof(uint64_t));
     memset(b->often, 0, words * sizeof(uint64_t));
-    memset(b->joined, 0, bits * sizeof(uint64_t));
+    memset(b->joined, 0, bbits * sizeof(uint64_t));
     s->into[0] = 1u;
     for (uint32_t k = 0u; k < blocks; k = wf_inl_next_bit(s->reached, k + 1u, blocks))
     {
@@ -1101,10 +2639,7 @@ static void wf_inl_plan_ways(WfInline* inl, WfInlBody* b)
             wf_inl_set(b->often, h, wf_inl_has(written, h));
             wf_inl_set(written, h, true);
         }
-        if (next < BUSTER_WF_INL_STOP)
-        {
-            s->into[next] += 1u;
-        }
+        s->into[next < BUSTER_WF_INL_STOP ? next : 0u] += next < BUSTER_WF_INL_STOP ? 1u : 0u;
         returns += stops ? 1u : 0u;
         returning = stops ? k : returning;
     }
@@ -1123,7 +2658,7 @@ static void wf_inl_plan_ways(WfInline* inl, WfInlBody* b)
     {
         b->tail = b->starts[b->tail];
     }
-    for (uint32_t w = 0u; w < bits; w += 1u)
+    for (uint32_t w = 0u; w < bbits; w += 1u)
     {
         b->heads[w] = s->reached[w] & ~b->joined[w];
     }
@@ -1140,37 +2675,33 @@ static void wf_inl_plan(WfB1FnCtx* fc, WfInlBody* b, bool plain)
     const WfInlFn* const f = &inl->fns[b->fi];
     const WfOptFunc* const g = b->g;
     const uint32_t blocks = g->block_count;
-    const uint32_t bits = (blocks + 63u) / 64u;
+    const uint32_t bbits = (blocks + 63u) / 64u;
     const uint32_t homes = g->home_count;
     b->homes = (uint32_t*)wf_inl_alloc(inl, homes * sizeof(uint32_t));
     b->writes = (uint32_t*)wf_inl_alloc(inl, homes * sizeof(uint32_t));
     b->held = (uint32_t*)wf_inl_alloc(inl, ((size_t)homes + g->inst_count) * sizeof(uint32_t));
-    b->heads = (uint64_t*)wf_inl_alloc(inl, bits * sizeof(uint64_t));
+    b->heads = (uint64_t*)wf_inl_alloc(inl, bbits * sizeof(uint64_t));
     b->starts = (uint32_t*)wf_inl_alloc(inl, blocks * sizeof(uint32_t));
     b->ends = (uint32_t*)wf_inl_alloc(inl, blocks * sizeof(uint32_t));
     wf_inl_fill(b->homes, homes * sizeof(uint32_t), -1);
     const bool objects = f->objects > (g->ret_ty == WF_IR_TY_AGG ? 1u : 0u);
-    if (plain && objects)
-    {
-        wf_inl_know_rows(inl, b);
-    }
-    if (!plain || objects)
-    {
-        wf_inl_plan_rows(fc, b);
-    }
     if (plain)
     {
         // The function's own notes: its constants are known, whose values are in the rows themselves.
         uint64_t* const masks = inl->masks + f->masks;
         uint64_t* const ways = masks + WF_INL_MASKS * b->mask_words;
+        if (objects)
+        {
+            wf_inl_know_rows(inl, b);
+        }
         s->known = objects ? s->known : masks + WF_INL_CONSTANT * b->mask_words;
         s->address = objects ? s->address : masks + WF_INL_ADDRESS * b->mask_words;
         s->next = (uint32_t*)(void*)ways;
         b->joined = ways + (blocks + 1u) / 2u;
-        b->often = b->joined + 2u * bits;
-        for (uint32_t w = 0u; w < bits; w += 1u)
+        b->often = b->joined + 2u * bbits;
+        for (uint32_t w = 0u; w < bbits; w += 1u)
         {
-            b->heads[w] = b->joined[bits + w];
+            b->heads[w] = b->joined[bbits + w];
         }
         b->returning = f->returning;
         b->tail = f->tail;
@@ -1180,6 +2711,10 @@ static void wf_inl_plan(WfB1FnCtx* fc, WfInlBody* b, bool plain)
         wf_inl_plan_ways(inl, b);
     }
     b->whole = b->tail == 0u;
+    if (!plain || objects)
+    {
+        wf_inl_plan_rows(fc, b);
+    }
     b->first = true;
     b->held_count = 0u;
     for (uint32_t a = 0u; a < g->param_count && !plain; a += 1u)
@@ -1188,29 +2723,61 @@ static void wf_inl_plan(WfB1FnCtx* fc, WfInlBody* b, bool plain)
     }
 }
 
+// Plans the copy of a state-specialized body of several blocks.
+BUSTER_WF_INL_UNROLL
+static void wf_inl_plan_spec(WfB1FnCtx* fc, WfInlBody* b)
+{
+    WfInline* const inl = &fc->mc->inl;
+    const WfOptFunc* const g = b->g;
+    const uint32_t states = b->ahead.spec->state_count;
+    const uint32_t sbits = (states + 63u) / 64u;
+    const uint32_t homes = g->home_count;
+    b->homes = (uint32_t*)wf_inl_alloc(inl, homes * sizeof(uint32_t));
+    b->writes = (uint32_t*)wf_inl_alloc(inl, homes * sizeof(uint32_t));
+    b->held = (uint32_t*)wf_inl_alloc(inl, ((size_t)homes + g->inst_count) * sizeof(uint32_t));
+    b->heads = (uint64_t*)wf_inl_alloc(inl, sbits * sizeof(uint64_t));
+    b->starts = (uint32_t*)wf_inl_alloc(inl, states * sizeof(uint32_t));
+    b->ends = (uint32_t*)wf_inl_alloc(inl, states * sizeof(uint32_t));
+    wf_inl_fill(b->homes, homes * sizeof(uint32_t), -1);
+    wf_inl_plan_spec_ways(inl, b);
+    b->whole = b->tail == 0u;
+    wf_inl_plan_rows_core(fc, b, true);
+    b->first = true;
+    b->held_count = 0u;
+    for (uint32_t a = 0u; a < g->param_count; a += 1u)
+    {
+        b->map[a] = wf_inl_makes_place(b, a) ? BUSTER_WF_IR_VAL_NONE : b->map[a];
+    }
+}
+
 // The row of the caller, or the read of a variable, that has operand OP of B: a constant that wasn't copied, a place in the frame, which
 // costs nothing where it is made in the block that uses it, or a home.
-BUSTER_WF_OPT_B1_WARM
-static uint32_t wf_inl_bring(WfB1FnCtx* fc, WfInlBody* b, uint32_t op)
+static inline __attribute__((always_inline)) uint32_t wf_inl_bring_core(WfB1FnCtx* fc, WfInlBody* b, uint32_t op, bool spec)
 {
     WfOptSsaBuilder* const ssa = fc->ssa;
     const uint32_t n = b->g->inst_count;
     uint64_t value = 0u;
     bool address = false;
     uint32_t id = BUSTER_WF_IR_VAL_NONE;
-    if (!b->one && wf_inl_known(b, b->block, op, &value, &address) && address && (value & BUSTER_WF_INL_PLACE) != 0u)
+    const WfInlSpec* const sp = spec ? b->ahead.spec : NULL;
+    const bool known = !b->one && (spec ? wf_inl_known_spec_inline(b, sp->cur_state, op, &value, &address) : wf_inl_known_plain(b, b->block, op, &value, &address));
+    if (known && address && (value & BUSTER_WF_INL_PLACE) != 0u)
     {
         const uint32_t base = (uint32_t)((value & ~(BUSTER_WF_INL_PLACE | BUSTER_WF_INL_OWN)) >> 32);
         const uint64_t at = (value & BUSTER_WF_INL_OWN) != 0u ? b->ahead.values[base] : (uint64_t)base << 32;
         id = wf_b1_emit_ptradd_const(fc, (uint32_t)(at >> 32) & ~(uint32_t)(BUSTER_WF_INL_PLACE >> 32), (int64_t)(int32_t)(uint32_t)value + (int64_t)(uint32_t)at);
     }
-    else if (!b->one && wf_inl_known(b, b->block, op, &value, &address))
+    else if (known)
     {
         const uint8_t ty = wf_inl_type(b->g, op);
         const uint8_t as = ty == WF_IR_TY_PTR ? WF_IR_TY_I64 : ty;
         id = address ? wf_b1_emit_imm(fc, WF_IR_OP_SYMADDR, WF_IR_TY_PTR, value)
                      : wf_b1_emit_imm(fc, WF_IR_OP_ICONST, as, ty == WF_IR_TY_I1 ? value : (uint64_t)wf_b1_sext(value, wf_inl_bits[ty]));
         id = address || as == ty ? id : wf_b1_emit_checked(fc, WF_IR_OP_INTTOPTR, ty, 0u, id, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+    }
+    else if (spec && sp->row_vars != NULL && op < n && sp->row_vars[op] != UINT32_MAX)
+    {
+        id = wf_opt_ssa_read_var(ssa, sp->row_vars[op], 0u, 0u);
     }
     else if (b->params != NULL && op < b->g->param_count && b->params[op] != UINT32_MAX)
     {
@@ -1227,6 +2794,18 @@ static uint32_t wf_inl_bring(WfB1FnCtx* fc, WfInlBody* b, uint32_t op)
         wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "no room for an inlined body's variables");
     }
     return id;
+}
+
+BUSTER_WF_OPT_B1_WARM
+static uint32_t wf_inl_bring(WfB1FnCtx* fc, WfInlBody* b, uint32_t op)
+{
+    return wf_inl_bring_core(fc, b, op, false);
+}
+
+BUSTER_WF_INL_UNROLL
+static uint32_t wf_inl_bring_spec(WfB1FnCtx* fc, WfInlBody* b, uint32_t op)
+{
+    return wf_inl_bring_core(fc, b, op, true);
 }
 
 // What operand OP of B is in the caller. What the caller's current block doesn't have yet is brought there.
@@ -1250,20 +2829,35 @@ static inline uint32_t wf_inl_value(WfB1FnCtx* fc, WfInlBody* b, uint32_t op)
     return id;
 }
 
-// Forgets what the map of B has only for the block that the caller has left.
-static inline void wf_inl_let_go(WfInlBody* b)
+BUSTER_WF_INL_UNROLL
+static uint32_t wf_inl_value_spec(WfB1FnCtx* fc, WfInlBody* b, uint32_t op)
 {
-    for (uint32_t i = 0u; i < b->held_count; i += 1u)
+    uint32_t id = op;
+    if (op != BUSTER_WF_IR_VAL_NONE)
     {
-        b->map[b->held[i]] = BUSTER_WF_IR_VAL_NONE;
+        id = b->map[op];
+        if (BUSTER_UNLIKELY(id == BUSTER_WF_IR_VAL_NONE))
+        {
+            id = wf_inl_bring_spec(fc, b, op);
+            b->map[op] = id;
+            if (!b->whole)
+            {
+                b->held[b->held_count] = op;
+                b->held_count += 1u;
+            }
+        }
     }
-    b->held_count = 0u;
+    return id;
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_inl_value_core(WfB1FnCtx* fc, WfInlBody* b, uint32_t op, bool spec)
+{
+    return spec ? wf_inl_value_spec(fc, b, op) : wf_inl_value(fc, b, op);
 }
 
 // The caller's current block is about to end inside the body on top of the stack, which has DEPTH others below. What waits for the call's
 // end, the arguments, and what the bodies below have there are read in this block and used in others.
-BUSTER_WF_OPT_B1_WARM
-static void wf_inl_begin_blocks(WfB1FnCtx* fc, uint32_t depth)
+static inline __attribute__((always_inline)) void wf_inl_begin_blocks_core(WfB1FnCtx* fc, uint32_t depth, bool spec)
 {
     WfOptSsaBuilder* const ssa = fc->ssa;
     WfInlBody* const bodies = fc->mc->inl.bodies;
@@ -1298,13 +2892,13 @@ static void wf_inl_begin_blocks(WfB1FnCtx* fc, uint32_t depth)
         vary = vary || var != UINT32_MAX;
     }
     b->params = vary ? b->params : NULL;
-    const uint32_t blocks = b->g->block_count;
+    const uint32_t states = spec ? b->ahead.spec->state_count : b->g->block_count;
     bool ok = true;
     b->starts[0] = ssa->cur_bb;
-    for (uint32_t k = wf_inl_next_bit(b->heads, 0u, blocks); k < blocks && ok; k = wf_inl_next_bit(b->heads, k + 1u, blocks))
+    for (uint32_t u = wf_inl_next_bit(b->heads, 0u, states); u < states && ok; u = wf_inl_next_bit(b->heads, u + 1u, states))
     {
-        b->starts[k] = wf_opt_ssa_new_block(ssa);
-        ok = b->starts[k] != BUSTER_WF_IR_BB_NONE;
+        b->starts[u] = wf_opt_ssa_new_block(ssa);
+        ok = b->starts[u] != BUSTER_WF_IR_BB_NONE;
     }
     if (ok && b->tail == UINT32_MAX)
     {
@@ -1321,6 +2915,18 @@ static void wf_inl_begin_blocks(WfB1FnCtx* fc, uint32_t depth)
     }
 }
 
+BUSTER_WF_OPT_B1_WARM
+static void wf_inl_begin_blocks(WfB1FnCtx* fc, uint32_t depth)
+{
+    wf_inl_begin_blocks_core(fc, depth, false);
+}
+
+BUSTER_WF_INL_UNROLL
+static void wf_inl_begin_blocks_spec(WfB1FnCtx* fc, uint32_t depth)
+{
+    wf_inl_begin_blocks_core(fc, depth, true);
+}
+
 // Which of the N rows from I on, of which LEFT belong to the run, are copied: a bit for each.
 static inline uint32_t wf_inl_keeps(const WfInlBody* b, uint32_t i, uint32_t left, uint32_t n)
 {
@@ -1335,9 +2941,10 @@ static inline uint32_t wf_inl_keeps(const WfInlBody* b, uint32_t i, uint32_t lef
 }
 
 // Brings what the rows [FROM, FROM + COUNT) of B use and the caller's current block doesn't have yet.
-static void wf_inl_bring_operands(WfB1FnCtx* fc, WfInlBody* b, uint32_t from, uint32_t count)
+static inline __attribute__((always_inline)) void wf_inl_bring_operands_core(WfB1FnCtx* fc, WfInlBody* b, uint32_t from, uint32_t count, bool spec)
 {
     const WfOptFunc* const g = b->g;
+    const uint64_t* const mask = spec ? b->ahead.spec->bring_mask : b->left_out;
     const __m512i none = _mm512_set1_epi32(-1);
     const __m512i first_home = _mm512_set1_epi32((int)g->inst_count);
     const __m512i first_row = _mm512_set1_epi32((int)(b->params != NULL ? g->param_count : 0u));
@@ -1349,30 +2956,31 @@ static void wf_inl_bring_operands(WfB1FnCtx* fc, WfInlBody* b, uint32_t from, ui
         const __mmask16 operands = _mm512_mask_cmpneq_epi32_mask(rows, in, none);
         const __mmask16 homes = _mm512_mask_cmpge_epu32_mask(operands, in, first_home);
         uint32_t needs = homes | _mm512_mask_cmplt_epu32_mask(operands, in, first_row);
-        if (b->left_out != NULL)
+        if (mask != NULL)
         {
             const __mmask16 of_rows = (__mmask16)(operands & ~homes);
-            const __m512i words = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), of_rows, _mm512_srli_epi32(in, 5), (const void*)b->left_out, 4);
+            const __m512i words = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), of_rows, _mm512_srli_epi32(in, 5), (const void*)mask, 4);
             needs |= _mm512_mask_test_epi32_mask(of_rows, words, _mm512_sllv_epi32(_mm512_set1_epi32(1), _mm512_and_si512(in, _mm512_set1_epi32(31))));
         }
         while (needs != 0u)
         {
-            (void)wf_inl_value(fc, b, ((const uint32_t*)(const void*)(g->insts + from + i))[_tzcnt_u32(needs)]);
+            (void)wf_inl_value_core(fc, b, ((const uint32_t*)(const void*)(g->insts + from + i))[_tzcnt_u32(needs)], spec);
             needs = _blsr_u32(needs);
         }
     }
 }
 
 // Copies the rows [FROM, TO) of B behind the caller's last row, but for those that are left out.
-static void wf_inl_copy_plain(WfB1FnCtx* fc, WfInlBody* b, uint32_t from, uint32_t to)
+static inline __attribute__((always_inline)) void wf_inl_copy_plain_core(WfB1FnCtx* fc, WfInlBody* b, uint32_t from, uint32_t to, bool spec)
 {
     WfOptSsaBuilder* const ssa = fc->ssa;
     const WfOptFunc* const g = b->g;
     uint32_t* const map = b->map;
     const uint32_t count = to - from;
-    if (!b->one && (g->home_count != 0u || b->left_out != NULL || b->params != NULL))
+    const uint64_t* const mask = spec ? b->ahead.spec->bring_mask : b->left_out;
+    if (!b->one && (g->home_count != 0u || mask != NULL || b->params != NULL))
     {
-        wf_inl_bring_operands(fc, b, from, count);
+        wf_inl_bring_operands_core(fc, b, from, count, spec);
     }
     const uint32_t begin = ssa->draft_count;
     if (begin + count + 4u > ssa->draft_cap)
@@ -1451,8 +3059,7 @@ static bool wf_inl_fits(const WfB1FnCtx* fc, uint32_t sym, const uint32_t* args,
 // Copies the call in row I of B, with its arguments and the descriptors of the aggregates that it passes and returns. A call through a
 // pointer that is one function's address is a call of the function. If that goes into its callers and isn't in one of the DEPTH bodies,
 // *INNER is its index, and the arguments are behind those of the caller's last call.
-BUSTER_WF_OPT_B1_WARM
-static uint32_t wf_inl_copy_call(WfB1FnCtx* fc, WfInlBody* b, uint32_t i, uint32_t depth, uint32_t* inner)
+static inline __attribute__((always_inline)) uint32_t wf_inl_copy_call_core(WfB1FnCtx* fc, WfInlBody* b, uint32_t i, uint32_t depth, uint32_t* inner, bool spec)
 {
     WfOptSsaBuilder* const ssa = fc->ssa;
     WfInline* const inl = &fc->mc->inl;
@@ -1463,9 +3070,11 @@ static uint32_t wf_inl_copy_call(WfB1FnCtx* fc, WfInlBody* b, uint32_t i, uint32
     const uint32_t count = wf_ir_aux_hi(ax.imm_u64);
     uint64_t sym = 0u;
     bool address = false;
-    const bool one = in.op == WF_IR_OP_CALL_IND && !b->one && wf_inl_known(b, b->block, in.op0, &sym, &address) && address && (sym & BUSTER_WF_INL_PLACE) == 0u;
+    const bool one = in.op == WF_IR_OP_CALL_IND && !b->one &&
+                     (spec ? wf_inl_known_spec_inline(b, b->ahead.spec->cur_state, in.op0, &sym, &address) : wf_inl_known_plain(b, b->block, in.op0, &sym, &address)) &&
+                     address && (sym & BUSTER_WF_INL_PLACE) == 0u;
     address = one;
-    uint32_t callee = one ? BUSTER_WF_IR_VAL_NONE : wf_inl_value(fc, b, in.op0);
+    uint32_t callee = one ? BUSTER_WF_IR_VAL_NONE : wf_inl_value_core(fc, b, in.op0, spec);
     if (in.op == WF_IR_OP_CALL_IND && b->one && callee < ssa->draft_count && ssa->draft_inst[callee].op == WF_IR_OP_SYMADDR && wf_ir_aux_hi(ssa->draft_aux[callee].imm_u64) == 0u)
     {
         sym = wf_ir_aux_lo(ssa->draft_aux[callee].imm_u64);
@@ -1482,12 +3091,12 @@ static uint32_t wf_inl_copy_call(WfB1FnCtx* fc, WfInlBody* b, uint32_t i, uint32
         uint32_t aggregates = in.ty == WF_IR_TY_AGG ? 1u : 0u;
         for (uint32_t a = 0u; a < count; a += 1u)
         {
-            const uint32_t v = wf_inl_value(fc, b, g->call_args[from + a]);
+            const uint32_t v = wf_inl_value_core(fc, b, g->call_args[from + a], spec);
             ssa->call_args[at + a] = v;
             aggregates += wf_opt_ssa_val_ty(ssa, v) == WF_IR_TY_AGG ? 1u : 0u;
         }
         const bool direct = address && wf_inl_fits(fc, (uint32_t)sym, ssa->call_args + at, count, in.ty, (ax.meta & BUSTER_WF_IR_CALL_MAYBE_VARIADIC) != 0u);
-        const uint32_t fi = direct && aggregates == 0u ? inl->fn_of_sym[sym] - 1u : UINT32_MAX;
+        const uint32_t fi = direct && aggregates == 0u && sym < inl->sym_cap ? inl->fn_of_sym[sym] - 1u : UINT32_MAX;
         const WfOptFnDesc* const fns = fc->mc->eng->opt->store.fns;
         bool takes = fi != UINT32_MAX && depth < BUSTER_WF_INL_DEPTH && fns[fi].fenv_access == fc->fn_desc->fenv_access && wf_inl_here(fc, fi, false) &&
                      inl->room_used + wf_inl_room(&fc->mc->mod->funcs[inl->fns[fi].func]) <= BUSTER_WF_INL_ROOM;
@@ -1502,7 +3111,7 @@ static uint32_t wf_inl_copy_call(WfB1FnCtx* fc, WfInlBody* b, uint32_t i, uint32
         }
         else
         {
-            callee = direct || !one ? callee : wf_inl_value(fc, b, in.op0);
+            callee = direct || !one ? callee : wf_inl_value_core(fc, b, in.op0, spec);
             ssa->call_arg_count = at + count;
             const uint32_t described = in.op != WF_IR_OP_SYSCALL ? ax.meta >> BUSTER_WF_IR_CALL_ABI_SHIFT : 0u;
             if (described != 0u)
@@ -1517,9 +3126,44 @@ static uint32_t wf_inl_copy_call(WfB1FnCtx* fc, WfInlBody* b, uint32_t i, uint32
     return id;
 }
 
-// Copies row I of B through the function that emits such rows. *INNER as in wf_inl_copy_call.
 BUSTER_WF_OPT_B1_WARM
-static uint32_t wf_inl_copy_row(WfB1FnCtx* fc, WfInlBody* b, uint32_t i, uint32_t depth, uint32_t* inner)
+static uint32_t wf_inl_copy_call(WfB1FnCtx* fc, WfInlBody* b, uint32_t i, uint32_t depth, uint32_t* inner)
+{
+    return wf_inl_copy_call_core(fc, b, i, depth, inner, false);
+}
+
+BUSTER_WF_INL_UNROLL
+static uint32_t wf_inl_copy_call_spec(WfB1FnCtx* fc, WfInlBody* b, uint32_t i, uint32_t depth, uint32_t* inner)
+{
+    return wf_inl_copy_call_core(fc, b, i, depth, inner, true);
+}
+
+// Copies a PHI2 row I of B when state specialization ran.
+BUSTER_WF_INL_UNROLL_INLINE
+static uint32_t wf_inl_copy_spec_phi2(WfB1FnCtx* fc, WfInlBody* b, uint32_t i)
+{
+    WfOptSsaBuilder* const ssa = fc->ssa;
+    const WfInlSpec* const sp = b->ahead.spec;
+    const WfOptInst in = b->g->insts[i];
+    uint32_t id = BUSTER_WF_IR_VAL_NONE;
+    if (sp->phi_vars_mask != NULL && wf_inl_has(sp->phi_vars_mask, i))
+    {
+        id = wf_opt_ssa_read_var(ssa, sp->row_vars[i], 0u, 0u);
+    }
+    else
+    {
+        const uint32_t u = sp->cur_state;
+        const bool first = (sp->phi_from[u] & 1u) != 0u;
+        const bool second = (sp->phi_from[u] & 2u) != 0u;
+        id = first && second ? wf_opt_ssa_emit_direct_phi2(ssa, in.ty, b->ends[sp->pred0_state[u]], wf_inl_value_spec(fc, b, in.op0),
+                                                           b->ends[sp->pred1_state[u]], wf_inl_value_spec(fc, b, in.op1))
+                             : wf_inl_value_spec(fc, b, first ? in.op0 : in.op1);
+    }
+    return id;
+}
+
+// Copies row I of B through the function that emits such rows. *INNER as in wf_inl_copy_call.
+static inline __attribute__((always_inline)) uint32_t wf_inl_copy_row_core(WfB1FnCtx* fc, WfInlBody* b, uint32_t i, uint32_t depth, uint32_t* inner, bool spec)
 {
     WfOptSsaBuilder* const ssa = fc->ssa;
     const WfOptFunc* const g = b->g;
@@ -1530,7 +3174,7 @@ static uint32_t wf_inl_copy_row(WfB1FnCtx* fc, WfInlBody* b, uint32_t i, uint32_
     uint32_t id = BUSTER_WF_IR_VAL_NONE;
     if (in.op == WF_IR_OP_CALL || in.op == WF_IR_OP_CALL_IND || in.op == WF_IR_OP_SYSCALL)
     {
-        id = wf_inl_copy_call(fc, b, i, depth, inner);
+        id = spec ? wf_inl_copy_call_spec(fc, b, i, depth, inner) : wf_inl_copy_call(fc, b, i, depth, inner);
     }
     else if (b->one && in.op == WF_IR_OP_ALLOCA)
     {
@@ -1538,17 +3182,24 @@ static uint32_t wf_inl_copy_row(WfB1FnCtx* fc, WfInlBody* b, uint32_t i, uint32_
         id = wf_inl_object(fc, b, wf_ir_aux_lo(ax.imm_u64), (uint16_t)wf_ir_aux_hi(ax.imm_u64), &off);
         id = id != BUSTER_WF_IR_VAL_NONE ? wf_b1_emit_ptradd_const(fc, id, off) : id;
     }
-    else if (!b->one && wf_inl_known(b, b->block, i, &value, &address))
+    else if (!b->one && (spec ? wf_inl_known_spec_inline(b, b->ahead.spec->cur_state, i, &value, &address) : wf_inl_known_plain(b, b->block, i, &value, &address)))
     {
-        id = wf_inl_bring(fc, b, i);
+        id = spec ? wf_inl_bring_spec(fc, b, i) : wf_inl_bring(fc, b, i);
     }
     else if (in.op == WF_IR_OP_PHI2)
     {
-        const uint32_t* const preds = g->preds + g->blocks[b->block].pred_off;
-        const bool first = wf_inl_goes(&b->ahead, preds[0], b->block);
-        const bool second = wf_inl_goes(&b->ahead, preds[1], b->block);
-        id = first && second ? wf_opt_ssa_emit_direct_phi2(ssa, in.ty, b->ends[preds[0]], wf_inl_value(fc, b, in.op0), b->ends[preds[1]], wf_inl_value(fc, b, in.op1))
-                             : wf_inl_value(fc, b, first ? in.op0 : in.op1);
+        if (spec)
+        {
+            id = wf_inl_copy_spec_phi2(fc, b, i);
+        }
+        else
+        {
+            const uint32_t* const preds = g->preds + g->blocks[b->block].pred_off;
+            const bool first = wf_inl_goes(&b->ahead, preds[0], b->block);
+            const bool second = wf_inl_goes(&b->ahead, preds[1], b->block);
+            id = first && second ? wf_opt_ssa_emit_direct_phi2(ssa, in.ty, b->ends[preds[0]], wf_inl_value(fc, b, in.op0), b->ends[preds[1]], wf_inl_value(fc, b, in.op1))
+                                 : wf_inl_value(fc, b, first ? in.op0 : in.op1);
+        }
     }
     else if (in.op == WF_IR_OP_FCONST)
     {
@@ -1559,9 +3210,9 @@ static uint32_t wf_inl_copy_row(WfB1FnCtx* fc, WfInlBody* b, uint32_t i, uint32_
     }
     else
     {
-        const uint32_t x = wf_inl_value(fc, b, in.op0);
-        const uint32_t y = wf_inl_value(fc, b, in.op1);
-        const uint32_t z = wf_inl_value(fc, b, in.op2);
+        const uint32_t x = wf_inl_value_core(fc, b, in.op0, spec);
+        const uint32_t y = wf_inl_value_core(fc, b, in.op1, spec);
+        const uint32_t z = wf_inl_value_core(fc, b, in.op2, spec);
         const bool binary = in.op >= WF_IR_OP_ADD && in.op <= WF_IR_OP_ASHR;
         const bool unary = in.op == WF_IR_OP_NEG || in.op == WF_IR_OP_NOT || (in.op >= WF_IR_OP_TRUNC && in.op <= WF_IR_OP_SEXT);
         id = (in.flags & BUSTER_WF_IR_F_IMPLICIT_HELPER) == 0u && (binary || unary) ? wf_b1_emit_int(fc, in.op, in.ty, in.flags, x, y)
@@ -1575,10 +3226,46 @@ static uint32_t wf_inl_copy_row(WfB1FnCtx* fc, WfInlBody* b, uint32_t i, uint32_
     return id;
 }
 
+BUSTER_WF_OPT_B1_WARM
+static uint32_t wf_inl_copy_row(WfB1FnCtx* fc, WfInlBody* b, uint32_t i, uint32_t depth, uint32_t* inner)
+{
+    return wf_inl_copy_row_core(fc, b, i, depth, inner, false);
+}
+
+BUSTER_WF_INL_UNROLL
+static uint32_t wf_inl_copy_row_spec(WfB1FnCtx* fc, WfInlBody* b, uint32_t i, uint32_t depth, uint32_t* inner)
+{
+    return wf_inl_copy_row_core(fc, b, i, depth, inner, true);
+}
+
+// Writes row I's cross-block SSA variable when state specialization promoted it into sp->row_vars.
+BUSTER_WF_INL_UNROLL
+static void wf_inl_place_row_var(WfB1FnCtx* fc, WfInlBody* b, uint32_t i, uint32_t id)
+{
+    const WfInlSpec* const sp = b->ahead.spec;
+    if (sp->row_vars_mask != NULL && wf_inl_has(sp->row_vars_mask, i))
+    {
+        const bool is_phi = sp->phi_vars_mask != NULL && wf_inl_has(sp->phi_vars_mask, i);
+        if (!is_phi && !wf_opt_ssa_write_var(fc->ssa, sp->row_vars[i], id, 0u, 0u))
+        {
+            wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "no room for an inlined body's variables");
+        }
+        if (b->map[i] == BUSTER_WF_IR_VAL_NONE)
+        {
+            b->held[b->held_count] = i;
+            b->held_count += 1u;
+        }
+    }
+}
+
 // ID is what row I of B, its next, is in the caller.
-static void wf_inl_place(WfB1FnCtx* fc, WfInlBody* b, uint32_t i, uint32_t id)
+static inline __attribute__((always_inline)) void wf_inl_place_core(WfB1FnCtx* fc, WfInlBody* b, uint32_t i, uint32_t id, bool spec)
 {
     // What comes to one of its operands may be a variable's value here, which another block can use after the variable changes.
+    if (spec)
+    {
+        wf_inl_place_row_var(fc, b, i, id);
+    }
     b->map[i] = b->whole ? id : wf_opt_ssa_freeze_read(fc->ssa, id);
     if (b->one && b->folds < BUSTER_WF_INL_FOLDS && wf_b1_is_iconst(fc->ssa, id))
     {
@@ -1588,9 +3275,41 @@ static void wf_inl_place(WfB1FnCtx* fc, WfInlBody* b, uint32_t i, uint32_t id)
     b->row = i + 1u;
 }
 
+static void wf_inl_place(WfB1FnCtx* fc, WfInlBody* b, uint32_t i, uint32_t id)
+{
+    wf_inl_place_core(fc, b, i, id, false);
+}
+
+// Writes incoming values for any multi-predecessor PHI2s in outgoing target states of B's current state.
+BUSTER_WF_INL_UNROLL_INLINE
+static void wf_inl_write_phi_vars(WfB1FnCtx* fc, WfInlBody* b, uint32_t next)
+{
+    WfOptSsaBuilder* const ssa = fc->ssa;
+    const WfInlSpec* const sp = b->ahead.spec;
+    const WfOptFunc* const g = b->g;
+    const WfOptBlock* const block = &g->blocks[b->block];
+    const uint32_t cnt = next == BUSTER_WF_INL_WAYS ? block->succ_count : next == BUSTER_WF_INL_STOP ? 0u : 1u;
+    for (uint32_t w = 0u; w < cnt && wf_b1_ok(fc); w += 1u)
+    {
+        const uint32_t dst = next == BUSTER_WF_INL_WAYS ? sp->edges[sp->edge_off[sp->cur_state] + w] : next;
+        const uint32_t tk = sp->state_block[dst];
+        const WfOptBlock* const tblk = &g->blocks[tk];
+        const uint32_t tend = tblk->inst_off + tblk->inst_count - 1u;
+        for (uint32_t j = wf_inl_next_bit(sp->phi_vars_mask, tblk->inst_off, tend); j < tend && wf_b1_ok(fc); j = wf_inl_next_bit(sp->phi_vars_mask, j + 1u, tend))
+        {
+            const uint32_t op = b->block == g->preds[tblk->pred_off] ? g->insts[j].op0 : g->insts[j].op1;
+            const uint32_t val = wf_inl_value_spec(fc, b, op);
+            if (!wf_opt_ssa_write_var(ssa, sp->row_vars[j], val, 0u, 0u))
+            {
+                wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "no room for an inlined body's variables");
+            }
+        }
+    }
+}
+
 // Gives the homes that the current block of B writes at its end their values. The block writes them together, behind its last read: one
 // may take another's old value.
-static void wf_inl_write_homes(WfB1FnCtx* fc, WfInlBody* b)
+static inline __attribute__((always_inline)) void wf_inl_write_homes_core(WfB1FnCtx* fc, WfInlBody* b, bool spec)
 {
     WfOptSsaBuilder* const ssa = fc->ssa;
     const WfOptFunc* const g = b->g;
@@ -1602,8 +3321,10 @@ static void wf_inl_write_homes(WfB1FnCtx* fc, WfInlBody* b)
         const bool kept = b->whole || (b->first && !wf_inl_has(b->often, writes[w].home));
         uint64_t value = 0u;
         bool address = false;
-        const bool known = kept && b->ahead.words != 0u && wf_inl_known(b, b->block, writes[w].val, &value, &address);
-        const uint32_t id = known ? BUSTER_WF_IR_VAL_NONE : wf_inl_value(fc, b, writes[w].val);
+        const bool known = kept && b->ahead.words != 0u &&
+                           (spec ? wf_inl_known_spec_inline(b, b->ahead.spec->cur_state, writes[w].val, &value, &address)
+                                 : wf_inl_known_plain(b, b->block, writes[w].val, &value, &address));
+        const uint32_t id = known ? BUSTER_WF_IR_VAL_NONE : wf_inl_value_core(fc, b, writes[w].val, spec);
         b->writes[w] = kept && !b->whole ? wf_opt_ssa_freeze_read(ssa, id) : id;
     }
     for (uint32_t w = 0u; w < block->hw_count && wf_b1_ok(fc); w += 1u)
@@ -1627,9 +3348,8 @@ static void wf_inl_write_homes(WfB1FnCtx* fc, WfInlBody* b)
     }
 }
 
-// Copies the `switch` at the end of B's current block, on value V.
-BUSTER_WF_COLD
-static void wf_inl_copy_switch(WfB1FnCtx* fc, const WfInlBody* b, uint32_t v)
+// Copies the `switch` at the end of B's current block or state, on value V.
+static inline __attribute__((always_inline)) void wf_inl_copy_switch_core(WfB1FnCtx* fc, const WfInlBody* b, uint32_t v, bool spec)
 {
     WfOptSsaBuilder* const ssa = fc->ssa;
     const WfOptFunc* const g = b->g;
@@ -1643,24 +3363,39 @@ static void wf_inl_copy_switch(WfB1FnCtx* fc, const WfInlBody* b, uint32_t v)
     }
     else
     {
+        const uint32_t* const se = spec ? b->ahead.spec->edges + b->ahead.spec->edge_off[b->ahead.spec->cur_state] : NULL;
         for (uint32_t c = 0u; c < count; c += 1u)
         {
+            const uint32_t target = spec ? se[1u + c] : g->switch_cases[from + c].target_bb;
             ssa->switch_cases[at + c] = (WfOptSwitchCase){
                 .value = g->switch_cases[from + c].value,
-                .target_bb = b->starts[g->switch_cases[from + c].target_bb],
+                .target_bb = b->starts[target],
                 .edge_ord = 0u,
             };
         }
         ssa->switch_case_count = at + count;
         wf_opt_ssa_ensure_late_stack(ssa);
         v = wf_opt_ssa_freeze_clobbered_read(ssa, v);
-        (void)wf_b1_emit_checked(fc, WF_IR_OP_BR_TABLE, WF_IR_TY_VOID, 0u, v, b->starts[g->insts[b->last].op1], 0u, wf_ir_aux_pack(at, count), 0u, 0u);
+        const uint32_t def_target = spec ? se[0] : g->insts[b->last].op1;
+        (void)wf_b1_emit_checked(fc, WF_IR_OP_BR_TABLE, WF_IR_TY_VOID, 0u, v, b->starts[def_target], 0u, wf_ir_aux_pack(at, count), 0u, 0u);
         fc->cur_terminated = true;
     }
 }
 
+BUSTER_WF_COLD
+static void wf_inl_copy_switch(WfB1FnCtx* fc, const WfInlBody* b, uint32_t v)
+{
+    wf_inl_copy_switch_core(fc, b, v, false);
+}
+
+BUSTER_WF_INL_UNROLL
+static void wf_inl_copy_switch_spec(WfB1FnCtx* fc, const WfInlBody* b, uint32_t v)
+{
+    wf_inl_copy_switch_core(fc, b, v, true);
+}
+
 // Gives the value V of a `return` of operand OP to what the caller reads behind the body.
-static void wf_inl_return(WfB1FnCtx* fc, WfInlBody* b, uint32_t op, uint32_t v)
+static inline __attribute__((always_inline)) void wf_inl_return(WfB1FnCtx* fc, WfInlBody* b, uint32_t op, uint32_t v)
 {
     if (b->object != BUSTER_WF_IR_VAL_NONE)
     {
@@ -1683,8 +3418,84 @@ static void wf_inl_return(WfB1FnCtx* fc, WfInlBody* b, uint32_t op, uint32_t v)
     }
 }
 
+// Copies the last row of B's current specialized state, and goes on with the state that comes next.
+BUSTER_WF_INL_UNROLL
+static void wf_inl_end_block_spec(WfB1FnCtx* fc, WfInlBody* b)
+{
+    WfOptSsaBuilder* const ssa = fc->ssa;
+    WfInlSpec* const sp = b->ahead.spec;
+    const uint32_t cur = sp->cur_state;
+    const WfOptInst in = b->g->insts[b->last];
+    const uint32_t next = b->ahead.next[cur];
+    const bool returns = in.op == WF_IR_OP_RET;
+    const uint32_t v = returns || next == BUSTER_WF_INL_WAYS ? wf_inl_value_spec(fc, b, in.op0) : BUSTER_WF_IR_VAL_NONE;
+    if (returns)
+    {
+        wf_inl_return(fc, b, in.op0, v);
+    }
+    else
+    {
+        if (sp->phi_vars_mask != NULL)
+        {
+            wf_inl_write_phi_vars(fc, b, next);
+        }
+        wf_inl_write_homes_core(fc, b, true);
+    }
+    if (returns && b->exit == BUSTER_WF_IR_BB_NONE)
+    {
+        b->done = true;
+    }
+    else if (next < BUSTER_WF_INL_STOP && wf_inl_has(b->joined, next))
+    {
+        wf_inl_enter_spec(b, next);
+    }
+    else if (wf_b1_ok(fc))
+    {
+        b->ends[cur] = ssa->cur_bb;
+        if (returns || next < BUSTER_WF_INL_STOP)
+        {
+            wf_b1_emit_br(fc, returns ? b->exit : b->starts[next]);
+        }
+        else if (next == BUSTER_WF_INL_WAYS && in.op == WF_IR_OP_COND_BR)
+        {
+            const uint32_t t0 = sp->edges[sp->edge_off[cur]];
+            const uint32_t t1 = sp->edges[sp->edge_off[cur] + 1u];
+            wf_b1_emit_cond_br(fc, v, b->starts[t0], b->starts[t1]);
+        }
+        else if (next == BUSTER_WF_INL_WAYS)
+        {
+            wf_inl_copy_switch_spec(fc, b, v);
+        }
+        else
+        {
+            (void)wf_b1_emit_checked(fc, WF_IR_OP_UNREACHABLE, WF_IR_TY_VOID, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+            fc->cur_terminated = true;
+        }
+        uint32_t u = UINT32_MAX;
+        if (sp->rpo_at < sp->rpo_count)
+        {
+            u = sp->rpo[sp->rpo_at];
+            sp->rpo_at += 1u;
+        }
+        else
+        {
+            u = b->tail;
+            b->tail = UINT32_MAX;
+        }
+        wf_opt_ssa_set_block(ssa, u != UINT32_MAX ? b->starts[u] : b->exit);
+        fc->cur_terminated = false;
+        b->first = false;
+        wf_inl_let_go(b);
+        if (u != UINT32_MAX)
+        {
+            wf_inl_enter_spec(b, u);
+        }
+        b->done = u == UINT32_MAX;
+    }
+}
+
 // Copies the last row of B's current block, and goes on with the block that comes next.
-static void wf_inl_end_block(WfB1FnCtx* fc, WfInlBody* b)
+static inline __attribute__((always_inline)) void wf_inl_end_block(WfB1FnCtx* fc, WfInlBody* b)
 {
     WfOptSsaBuilder* const ssa = fc->ssa;
     const WfOptInst in = b->g->insts[b->last];
@@ -1697,7 +3508,7 @@ static void wf_inl_end_block(WfB1FnCtx* fc, WfInlBody* b)
     }
     else
     {
-        wf_inl_write_homes(fc, b);
+        wf_inl_write_homes_core(fc, b, false);
     }
     if (returns && b->exit == BUSTER_WF_IR_BB_NONE)
     {
@@ -1737,6 +3548,7 @@ static void wf_inl_end_block(WfB1FnCtx* fc, WfInlBody* b)
         if (k != UINT32_MAX)
         {
             wf_inl_set(b->heads, k, false);
+            b->tail = k == b->tail ? UINT32_MAX : b->tail;
             wf_inl_enter(b, k);
         }
         b->done = k == UINT32_MAX;
@@ -1744,7 +3556,7 @@ static void wf_inl_end_block(WfB1FnCtx* fc, WfInlBody* b)
 }
 
 // Copies rows of B, the last of DEPTH bodies, until it is done or a call takes a body as well, whose function's index is the result.
-static uint32_t wf_inl_copy(WfB1FnCtx* fc, WfInlBody* b, uint32_t depth)
+static inline __attribute__((always_inline)) uint32_t wf_inl_copy_core(WfB1FnCtx* fc, WfInlBody* b, uint32_t depth, bool spec)
 {
     WfInline* const inl = &fc->mc->inl;
     uint32_t inner = UINT32_MAX;
@@ -1753,7 +3565,7 @@ static uint32_t wf_inl_copy(WfB1FnCtx* fc, WfInlBody* b, uint32_t depth)
         const uint32_t i = wf_inl_next_bit(b->todo, b->row, b->last);
         if (i != b->row)
         {
-            wf_inl_copy_plain(fc, b, b->row, i);
+            wf_inl_copy_plain_core(fc, b, b->row, i, spec);
             b->row = i;
         }
         while (b->list != b->lists_end && b->list->first < i)
@@ -1762,7 +3574,14 @@ static uint32_t wf_inl_copy(WfB1FnCtx* fc, WfInlBody* b, uint32_t depth)
         }
         if (i == b->last)
         {
-            wf_inl_end_block(fc, b);
+            if (spec)
+            {
+                wf_inl_end_block_spec(fc, b);
+            }
+            else
+            {
+                wf_inl_end_block(fc, b);
+            }
         }
         else if (b->list != b->lists_end && b->list->first == i)
         {
@@ -1771,25 +3590,41 @@ static uint32_t wf_inl_copy(WfB1FnCtx* fc, WfInlBody* b, uint32_t depth)
             uint32_t lanes[128];
             for (uint32_t l = 0u; l < vector.size / vector.lane; l += 1u)
             {
-                lanes[l] = wf_inl_value(fc, b, inl->lanes[list->lanes + l]);
+                lanes[l] = wf_inl_value_core(fc, b, inl->lanes[list->lanes + l], spec);
             }
-            b->map[list->result] = wf_b1_vec_fill(fc, &vector, lanes, wf_inl_value(fc, b, list->ptr));
+            const uint32_t vec_id = wf_b1_vec_fill(fc, &vector, lanes, wf_inl_value_core(fc, b, list->ptr, spec));
+            if (spec)
+            {
+                wf_inl_place_row_var(fc, b, list->result, vec_id);
+            }
+            b->map[list->result] = b->whole ? vec_id : wf_opt_ssa_freeze_read(fc->ssa, vec_id);
             b->row = list->end;
         }
         else
         {
-            const uint32_t id = wf_inl_copy_row(fc, b, i, depth, &inner);
+            const uint32_t id = spec ? wf_inl_copy_row_spec(fc, b, i, depth, &inner) : wf_inl_copy_row(fc, b, i, depth, &inner);
             if (inner == UINT32_MAX)
             {
-                wf_inl_place(fc, b, i, id);
+                wf_inl_place_core(fc, b, i, id, spec);
             }
         }
     }
     return inner;
 }
 
+static uint32_t wf_inl_copy(WfB1FnCtx* fc, WfInlBody* b, uint32_t depth)
+{
+    return wf_inl_copy_core(fc, b, depth, false);
+}
+
+BUSTER_WF_INL_UNROLL
+static uint32_t wf_inl_copy_spec(WfB1FnCtx* fc, WfInlBody* b, uint32_t depth)
+{
+    return wf_inl_copy_core(fc, b, depth, true);
+}
+
 // The value of B's call, whose rows have all been copied.
-static uint32_t wf_inl_close(WfB1FnCtx* fc, const WfInlBody* b)
+static inline __attribute__((always_inline)) uint32_t wf_inl_close(WfB1FnCtx* fc, const WfInlBody* b)
 {
     uint32_t id = b->value;
     if (b->object != BUSTER_WF_IR_VAL_NONE)
@@ -1812,6 +3647,40 @@ static uint32_t wf_inl_close(WfB1FnCtx* fc, const WfInlBody* b)
     inl->used_count = b->used;
     inl->room_used = b->mark;
     return id;
+}
+
+// Finishes opening a state-specialized multi-block body at DEPTH.
+BUSTER_WF_INL_UNROLL
+static void wf_inl_open_spec(WfB1FnCtx* fc, uint32_t depth)
+{
+    WfOptSsaBuilder* const ssa = fc->ssa;
+    WfInline* const inl = &fc->mc->inl;
+    WfInlBody* const b = &inl->bodies[depth];
+    const WfInlFn* const f = &inl->fns[b->fi];
+    const WfOptFunc* const g = b->g;
+    wf_inl_plan_spec(fc, b);
+    ssa->has_goto = ssa->has_goto || (f->flags & WF_INL_GOTO) != 0u;
+    if (!b->whole)
+    {
+        wf_inl_begin_blocks_spec(fc, depth);
+    }
+    const bool aggregate = g->ret_ty == WF_IR_TY_AGG;
+    const uint32_t returning = b->returning;
+    const uint32_t ret_blk = returning != UINT32_MAX ? b->ahead.spec->state_block[returning] : UINT32_MAX;
+    const uint32_t returned = ret_blk != UINT32_MAX ? g->insts[g->blocks[ret_blk].inst_off + g->blocks[ret_blk].inst_count - 1u].op0 : BUSTER_WF_IR_VAL_NONE;
+    if (aggregate && (returned == BUSTER_WF_IR_VAL_NONE || g->insts[returned].op == WF_IR_OP_UNDEF))
+    {
+        b->object = wf_inl_object(fc, b, g->ret_agg_size != 0u ? g->ret_agg_size : 1u, 16u, &b->object_off);
+    }
+    else if (!aggregate && returning == UINT32_MAX && g->ret_ty != WF_IR_TY_VOID)
+    {
+        b->result = wf_opt_ssa_decl_local(ssa, g->ret_ty, false, false, 0u, 0u);
+        if (b->result == UINT32_MAX)
+        {
+            wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "no room for an inlined body's result");
+        }
+    }
+    wf_inl_enter_spec(b, 0u);
 }
 
 // Puts function FI with the COUNT arguments ARGS on the stack, which has DEPTH bodies.
@@ -1856,6 +3725,7 @@ static void wf_inl_open(WfB1FnCtx* fc, uint32_t depth, uint32_t fi, const uint32
         // The notes of all functions lie in a row, with more behind them.
         _mm512_storeu_si512((void*)(b->todo + w), _mm512_loadu_si512((const void*)(b->masks + w)));
     }
+    bool specialized = false;
     if (b->one)
     {
         for (uint32_t a = 0u; a < count; a += 1u)
@@ -1874,32 +3744,83 @@ static void wf_inl_open(WfB1FnCtx* fc, uint32_t depth, uint32_t fi, const uint32
         {
             wf_inl_look_ahead(fc, b);
         }
-        wf_inl_plan(fc, b, !tells);
-        ssa->has_goto = ssa->has_goto || (f->flags & WF_INL_GOTO) != 0u;
-        if (!b->whole)
+        if (BUSTER_UNLIKELY(b->ahead.spec != NULL))
         {
-            wf_inl_begin_blocks(fc, depth);
+            wf_inl_open_spec(fc, depth);
+            specialized = true;
+        }
+        else
+        {
+            wf_inl_plan(fc, b, !tells);
+            ssa->has_goto = ssa->has_goto || (f->flags & WF_INL_GOTO) != 0u;
+            if (!b->whole)
+            {
+                wf_inl_begin_blocks(fc, depth);
+            }
         }
     }
-    // The only return's value is the call's: an aggregate too, whose value no store changes. Several write a variable, or an object
-    // that only the copies here reach.
-    const bool aggregate = g->ret_ty == WF_IR_TY_AGG;
-    const uint32_t returning = b->one ? 0u : b->returning;
-    const uint32_t returned = returning != UINT32_MAX ? g->insts[g->blocks[returning].inst_off + g->blocks[returning].inst_count - 1u].op0 : BUSTER_WF_IR_VAL_NONE;
-    if (aggregate && (returned == BUSTER_WF_IR_VAL_NONE || g->insts[returned].op == WF_IR_OP_UNDEF))
+    if (!specialized)
     {
-        // An empty one has a byte, as elsewhere in B1.
-        b->object = wf_inl_object(fc, b, g->ret_agg_size != 0u ? g->ret_agg_size : 1u, 16u, &b->object_off);
-    }
-    else if (!aggregate && returning == UINT32_MAX && g->ret_ty != WF_IR_TY_VOID)
-    {
-        b->result = wf_opt_ssa_decl_local(ssa, g->ret_ty, false, false, 0u, 0u);
-        if (b->result == UINT32_MAX)
+        // The only return's value is the call's: an aggregate too, whose value no store changes. Several write a variable, or an object
+        // that only the copies here reach.
+        const bool aggregate = g->ret_ty == WF_IR_TY_AGG;
+        const uint32_t returning = b->one ? 0u : b->returning;
+        const uint32_t returned = returning != UINT32_MAX ? g->insts[g->blocks[returning].inst_off + g->blocks[returning].inst_count - 1u].op0 : BUSTER_WF_IR_VAL_NONE;
+        if (aggregate && (returned == BUSTER_WF_IR_VAL_NONE || g->insts[returned].op == WF_IR_OP_UNDEF))
         {
-            wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "no room for an inlined body's result");
+            // An empty one has a byte, as elsewhere in B1.
+            b->object = wf_inl_object(fc, b, g->ret_agg_size != 0u ? g->ret_agg_size : 1u, 16u, &b->object_off);
+        }
+        else if (!aggregate && returning == UINT32_MAX && g->ret_ty != WF_IR_TY_VOID)
+        {
+            b->result = wf_opt_ssa_decl_local(ssa, g->ret_ty, false, false, 0u, 0u);
+            if (b->result == UINT32_MAX)
+            {
+                wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "no room for an inlined body's result");
+            }
+        }
+        wf_inl_enter(b, 0u);
+    }
+}
+
+// Copies a plain (non-specialized) body when draining a stack that also holds a specialized body.
+BUSTER_WF_INL_UNROLL
+static uint32_t wf_inl_copy_for_spec(WfB1FnCtx* fc, WfInlBody* b, uint32_t depth)
+{
+    return wf_inl_copy_core(fc, b, depth, false);
+}
+
+// Drains the inliner body stack from DEPTH down to 0 once any body on the stack has state specialization.
+BUSTER_WF_INL_UNROLL
+static uint32_t wf_inl_take_spec(WfB1FnCtx* fc, uint32_t depth)
+{
+    WfOptSsaBuilder* const ssa = fc->ssa;
+    WfInline* const inl = &fc->mc->inl;
+    uint32_t id = BUSTER_WF_IR_VAL_NONE;
+    while (depth != 0u && wf_b1_ok(fc))
+    {
+        WfInlBody* const b = &inl->bodies[depth - 1u];
+        const uint32_t inner = b->ahead.spec != NULL ? wf_inl_copy_spec(fc, b, depth) : wf_inl_copy_for_spec(fc, b, depth);
+        if (inner != UINT32_MAX)
+        {
+            wf_inl_open(fc, depth, inner, ssa->call_args + ssa->call_arg_count, b->args);
+            depth += 1u;
+        }
+        else if (wf_b1_ok(fc))
+        {
+            id = wf_inl_close(fc, b);
+            depth -= 1u;
+            if (depth != 0u)
+            {
+                if (b[-1].ahead.spec != NULL)
+                {
+                    wf_inl_place_row_var(fc, b - 1, b[-1].row, id);
+                }
+                wf_inl_place_core(fc, b - 1, b[-1].row, id, false);
+            }
         }
     }
-    wf_inl_enter(b, 0u);
+    return id;
 }
 
 // The value of a call of function FI with ARGS: the function's rows, copied into the caller's current block and new ones.
@@ -1913,6 +3834,11 @@ static WfB1Val wf_inl_take(WfB1FnCtx* fc, uint32_t fi, const uint32_t* args, uin
     uint32_t depth = 1u;
     inl->room_used = 0u;
     wf_inl_open(fc, 0u, fi, args, nargs);
+    if (BUSTER_UNLIKELY(inl->bodies[0].ahead.spec != NULL))
+    {
+        id = wf_inl_take_spec(fc, depth);
+        depth = 0u;
+    }
     while (depth != 0u && wf_b1_ok(fc))
     {
         WfInlBody* const b = &inl->bodies[depth - 1u];
@@ -1921,6 +3847,11 @@ static WfB1Val wf_inl_take(WfB1FnCtx* fc, uint32_t fi, const uint32_t* args, uin
         {
             wf_inl_open(fc, depth, inner, ssa->call_args + ssa->call_arg_count, b->args);
             depth += 1u;
+            if (BUSTER_UNLIKELY(inl->bodies[depth - 1u].ahead.spec != NULL))
+            {
+                id = wf_inl_take_spec(fc, depth);
+                depth = 0u;
+            }
         }
         else if (wf_b1_ok(fc))
         {

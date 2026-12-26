@@ -250,7 +250,7 @@ enum WfOptIrOpTrait
     BUSTER_WF_IR_OP(VEC_UN, "vec.un", 1u, WF_IR_RT_NONVOID, BUSTER_WF_IR_OT1(WF_IR_OT_NONZERO_BYTES), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
     BUSTER_WF_IR_OP(VEC_BIN, "vec.bin", 2u, WF_IR_RT_NONVOID, BUSTER_WF_IR_OT2(WF_IR_OT_NONZERO_BYTES, WF_IR_OT_NONZERO_BYTES), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
     BUSTER_WF_IR_OP(VEC_CMP, "vec.cmp", 3u, WF_IR_RT_MASK, BUSTER_WF_IR_OT3(WF_IR_OT_VEC, WF_IR_OT_SAME_OP0, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
-    BUSTER_WF_IR_OP(VEC_TER, "vec.ter", 3u, WF_IR_RT_VEC, BUSTER_WF_IR_OT3(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT, WF_IR_OT_MASK), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
+    BUSTER_WF_IR_OP(VEC_TER, "vec.ter", 3u, WF_IR_RT_VEC, BUSTER_WF_IR_OT3(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT, WF_IR_OT_NONZERO_BYTES), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
     BUSTER_WF_IR_OP(VEC_LOAD, "vec.load", 2u, WF_IR_RT_VEC, BUSTER_WF_IR_OT2(WF_IR_OT_PTR, WF_IR_OT_MASK), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_READS_MEMORY) \
     BUSTER_WF_IR_OP(VEC_STORE, "vec.store", 3u, WF_IR_RT_VOID, BUSTER_WF_IR_OT3(WF_IR_OT_PTR, WF_IR_OT_VEC, WF_IR_OT_MASK), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT) \
     BUSTER_WF_IR_OP(VEC_GATHER, "vec.gather", 3u, WF_IR_RT_VEC, BUSTER_WF_IR_OT3(WF_IR_OT_PTR, WF_IR_OT_VEC, WF_IR_OT_MASK), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_READS_MEMORY) \
@@ -320,8 +320,8 @@ enum WfOptX86
 };
 
 // The operations of the rows on vectors and masks, vec.un and so on (#5994, #6125): the low byte of the low aux word, whose second byte is the instruction's
-// immediate. A row is its name, its text, its shape, the bytes of a lane, which is what an undefined bit of an operand spreads to,
-// and two instructions:
+// immediate. A row is its name, its text, its shape, the bytes of a lane, which is what an undefined bit of an operand spreads to, or for
+// CONVERT an operand's and then the result's in two digits, and two instructions:
 //   - For v128, a baseline one that writes over its first operand: the prefix, the byte between 0F and the opcode, and the
 //     opcode, two digits each, or 0 for none. pshufb, palignr and the sha ones aren't baseline, and are there only when the source
 //     names them. The first four are moves.
@@ -343,7 +343,18 @@ enum WfOptX86
 //   SHIFT    each lane by the count in op1's low 64 bits; one that is too large leaves zeros or, for psra, signs
 //   SHIFT_BY the same by the immediate
 //   SPLAT    op0, an integer or floating point value of a lane's size, in every lane
-//   HALF     op0's lower half, or its upper one if the immediate is 1. op0 has twice the result's bytes
+//   HALF     op0's lower half, or its upper one if the immediate is 1. op0 has twice the result's bytes. quarter: the 16 bytes of op0's 64 that
+//            the immediate names
+//   CONVERT  each lane of op0 as one of another size or kind: zext and sext an integer with zeros or with its sign, trunc its low bits, cvt a
+//            signed or unsigned integer or a floating point number as another one, to nearest, or towards 0 if that is an integer. One that it can't
+//            hold gives 0x80..., or all ones for an unsigned one. sqrt and round keep the kind. Lanes are counted in the vector with the larger
+//            ones (wf_ir_vec_two_sizes). The other one has as many in its lower part, reads none above them, and has zeros there in a result
+//   PERM     op1's lanes that the lanes of op0 number, by as many of their low bits as that takes
+//   PERM2    vec.ter: the lanes of op0 and then op2 that the lanes of op1 number, by one bit more
+//   FUSED    vec.ter: op0 * op1 + op2, rounded once. msub takes op2 off, nmadd and nmsub negate the product. Of several NaNs it gives any
+//   JOIN     op0, and op1 above it, each half as large as the result
+// A minimum is op0 < op1 ? op0 : op1, so for NaNs and two zeros it is op1, and a maximum the same with >. PERM2 and FUSED write over an operand:
+// a machine operation has that one first and its number as the immediate, which they don't have here (wf_ir_vec_ties).
 // Those with a mask, which has a bit for each lane, the lowest for the first. Its type is the smallest with as many bits, k8 for 2 and 4
 // lanes too. An active mask is one whose bits above the last lane are 0, as every comparison's are:
 //   CMP      vec.cmp: a mask with a bit for each lane where the active mask op2 has one and op0's and op1's lanes compare as the
@@ -500,7 +511,94 @@ enum WfOptX86
     X(SCATTERDD, "scatter.dd", SCATTER, 4u, 0u, SCATTER_DD) \
     X(SCATTERDQ, "scatter.dq", SCATTER, 8u, 0u, SCATTER_DQ) \
     X(SCATTERQD, "scatter.qd", SCATTER, 4u, 0u, SCATTER_QD) \
-    X(SCATTERQQ, "scatter.qq", SCATTER, 8u, 0u, SCATTER_QQ)
+    X(SCATTERQQ, "scatter.qq", SCATTER, 8u, 0u, SCATTER_QQ) \
+    X(SHLW, "shl.w", LANES, 2u, 0u, SHLV_W) \
+    X(SHLD, "shl.d", LANES, 4u, 0u, SHLV_D) \
+    X(SHLQ, "shl.q", LANES, 8u, 0u, SHLV_Q) \
+    X(SHRW, "shr.w", LANES, 2u, 0u, SHRV_W) \
+    X(SHRD, "shr.d", LANES, 4u, 0u, SHRV_D) \
+    X(SHRQ, "shr.q", LANES, 8u, 0u, SHRV_Q) \
+    X(SARW, "sar.w", LANES, 2u, 0u, SARV_W) \
+    X(SARD, "sar.d", LANES, 4u, 0u, SARV_D) \
+    X(SARQ, "sar.q", LANES, 8u, 0u, SARV_Q) \
+    X(ZEXTBW, "zext.bw", CONVERT, 0x12u, 0u, ZEXT_BW) \
+    X(ZEXTBD, "zext.bd", CONVERT, 0x14u, 0u, ZEXT_BD) \
+    X(ZEXTBQ, "zext.bq", CONVERT, 0x18u, 0u, ZEXT_BQ) \
+    X(ZEXTWD, "zext.wd", CONVERT, 0x24u, 0u, ZEXT_WD) \
+    X(ZEXTWQ, "zext.wq", CONVERT, 0x28u, 0u, ZEXT_WQ) \
+    X(ZEXTDQ, "zext.dq", CONVERT, 0x48u, 0u, ZEXT_DQ) \
+    X(SEXTBW, "sext.bw", CONVERT, 0x12u, 0u, SEXT_BW) \
+    X(SEXTBD, "sext.bd", CONVERT, 0x14u, 0u, SEXT_BD) \
+    X(SEXTBQ, "sext.bq", CONVERT, 0x18u, 0u, SEXT_BQ) \
+    X(SEXTWD, "sext.wd", CONVERT, 0x24u, 0u, SEXT_WD) \
+    X(SEXTWQ, "sext.wq", CONVERT, 0x28u, 0u, SEXT_WQ) \
+    X(SEXTDQ, "sext.dq", CONVERT, 0x48u, 0u, SEXT_DQ) \
+    X(TRUNCWB, "trunc.wb", CONVERT, 0x21u, 0u, TRUNC_WB) \
+    X(TRUNCDB, "trunc.db", CONVERT, 0x41u, 0u, TRUNC_DB) \
+    X(TRUNCQB, "trunc.qb", CONVERT, 0x81u, 0u, TRUNC_QB) \
+    X(TRUNCDW, "trunc.dw", CONVERT, 0x42u, 0u, TRUNC_DW) \
+    X(TRUNCQW, "trunc.qw", CONVERT, 0x82u, 0u, TRUNC_QW) \
+    X(TRUNCQD, "trunc.qd", CONVERT, 0x84u, 0u, TRUNC_QD) \
+    X(CVTI32F32, "cvt.i32.f32", CONVERT, 0x44u, 0u, SD_TO_PS) \
+    X(CVTU32F32, "cvt.u32.f32", CONVERT, 0x44u, 0u, UD_TO_PS) \
+    X(CVTI64F32, "cvt.i64.f32", CONVERT, 0x84u, 0u, SQ_TO_PS) \
+    X(CVTU64F32, "cvt.u64.f32", CONVERT, 0x84u, 0u, UQ_TO_PS) \
+    X(CVTI32F64, "cvt.i32.f64", CONVERT, 0x48u, 0u, SD_TO_PD) \
+    X(CVTU32F64, "cvt.u32.f64", CONVERT, 0x48u, 0u, UD_TO_PD) \
+    X(CVTI64F64, "cvt.i64.f64", CONVERT, 0x88u, 0u, SQ_TO_PD) \
+    X(CVTU64F64, "cvt.u64.f64", CONVERT, 0x88u, 0u, UQ_TO_PD) \
+    X(CVTF32I32, "cvt.f32.i32", CONVERT, 0x44u, 0u, PS_TO_SD) \
+    X(CVTF32U32, "cvt.f32.u32", CONVERT, 0x44u, 0u, PS_TO_UD) \
+    X(CVTF32I64, "cvt.f32.i64", CONVERT, 0x48u, 0u, PS_TO_SQ) \
+    X(CVTF32U64, "cvt.f32.u64", CONVERT, 0x48u, 0u, PS_TO_UQ) \
+    X(CVTF64I32, "cvt.f64.i32", CONVERT, 0x84u, 0u, PD_TO_SD) \
+    X(CVTF64U32, "cvt.f64.u32", CONVERT, 0x84u, 0u, PD_TO_UD) \
+    X(CVTF64I64, "cvt.f64.i64", CONVERT, 0x88u, 0u, PD_TO_SQ) \
+    X(CVTF64U64, "cvt.f64.u64", CONVERT, 0x88u, 0u, PD_TO_UQ) \
+    X(CVTF32F64, "cvt.f32.f64", CONVERT, 0x48u, 0u, PS_TO_PD) \
+    X(CVTF64F32, "cvt.f64.f32", CONVERT, 0x84u, 0u, PD_TO_PS) \
+    X(MINI8, "min.i8", LANES, 1u, 0u, MIN_SB) \
+    X(MINI16, "min.i16", LANES, 2u, 0u, MIN_SW) \
+    X(MINI32, "min.i32", LANES, 4u, 0u, MIN_SD) \
+    X(MINI64, "min.i64", LANES, 8u, 0u, MIN_SQ) \
+    X(MINU8, "min.u8", LANES, 1u, 0u, MIN_UB) \
+    X(MINU16, "min.u16", LANES, 2u, 0u, MIN_UW) \
+    X(MINU32, "min.u32", LANES, 4u, 0u, MIN_UD) \
+    X(MINU64, "min.u64", LANES, 8u, 0u, MIN_UQ) \
+    X(MINF32, "min.f32", LANES, 4u, 0u, MIN_PS) \
+    X(MINF64, "min.f64", LANES, 8u, 0u, MIN_PD) \
+    X(MAXI8, "max.i8", LANES, 1u, 0u, MAX_SB) \
+    X(MAXI16, "max.i16", LANES, 2u, 0u, MAX_SW) \
+    X(MAXI32, "max.i32", LANES, 4u, 0u, MAX_SD) \
+    X(MAXI64, "max.i64", LANES, 8u, 0u, MAX_SQ) \
+    X(MAXU8, "max.u8", LANES, 1u, 0u, MAX_UB) \
+    X(MAXU16, "max.u16", LANES, 2u, 0u, MAX_UW) \
+    X(MAXU32, "max.u32", LANES, 4u, 0u, MAX_UD) \
+    X(MAXU64, "max.u64", LANES, 8u, 0u, MAX_UQ) \
+    X(MAXF32, "max.f32", LANES, 4u, 0u, MAX_PS) \
+    X(MAXF64, "max.f64", LANES, 8u, 0u, MAX_PD) \
+    X(MADDF32, "madd.f32", FUSED, 4u, 0u, MADD213_PS) /* or its 231 */ \
+    X(MADDF64, "madd.f64", FUSED, 8u, 0u, MADD213_PD) \
+    X(MSUBF32, "msub.f32", FUSED, 4u, 0u, MSUB213_PS) \
+    X(MSUBF64, "msub.f64", FUSED, 8u, 0u, MSUB213_PD) \
+    X(NMADDF32, "nmadd.f32", FUSED, 4u, 0u, NMADD213_PS) \
+    X(NMADDF64, "nmadd.f64", FUSED, 8u, 0u, NMADD213_PD) \
+    X(NMSUBF32, "nmsub.f32", FUSED, 4u, 0u, NMSUB213_PS) \
+    X(NMSUBF64, "nmsub.f64", FUSED, 8u, 0u, NMSUB213_PD) \
+    X(SQRTF32, "sqrt.f32", CONVERT, 0x44u, 0u, SQRT_PS) \
+    X(SQRTF64, "sqrt.f64", CONVERT, 0x88u, 0u, SQRT_PD) \
+    X(ROUNDF32, "round.f32", CONVERT, 0x44u, 0u, ROUND_PS) /* the immediate: 8 to nearest, ties to even, 9 down, 10 up, 11 towards 0 */ \
+    X(ROUNDF64, "round.f64", CONVERT, 0x88u, 0u, ROUND_PD) \
+    X(PERMB, "perm.b", PERM, 1u, 0u, PERM_B) \
+    X(PERMW, "perm.w", PERM, 2u, 0u, PERM_W) \
+    X(PERMD, "perm.d", PERM, 4u, 0u, PERM_D) \
+    X(PERMQ, "perm.q", PERM, 8u, 0u, PERM_Q) \
+    X(PERM2B, "perm2.b", PERM2, 1u, 0u, PERM2T_B) /* or PERM2I */ \
+    X(PERM2W, "perm2.w", PERM2, 2u, 0u, PERM2T_W) \
+    X(PERM2D, "perm2.d", PERM2, 4u, 0u, PERM2T_D) \
+    X(PERM2Q, "perm2.q", PERM2, 8u, 0u, PERM2T_Q) \
+    X(JOIN, "join", JOIN, 0u, 0u, PUT_32) /* PUT_16 for halves of 16 bytes */ \
+    X(QUARTER, "quarter", HALF, 0u, 0u, GET_16)
 
 enum WfOptVec
 {
@@ -526,25 +624,30 @@ enum WfOptVecShape
     WF_VEC_SHAPE_SHIFT_BY = 10,
     WF_VEC_SHAPE_SPLAT = 11,
     WF_VEC_SHAPE_HALF = 12,
-    WF_VEC_SHAPE_CMP = 13,
-    WF_VEC_SHAPE_BLEND = 14,
-    WF_VEC_SHAPE_KLANES = 15,
-    WF_VEC_SHAPE_KBITS = 16,
-    WF_VEC_SHAPE_KNOT = 17,
-    WF_VEC_SHAPE_KSHIFT = 18,
-    WF_VEC_SHAPE_KJOIN = 19,
-    WF_VEC_SHAPE_KFROM = 20,
-    WF_VEC_SHAPE_KTO = 21,
-    WF_VEC_SHAPE_KSIZE = 22,
-    WF_VEC_SHAPE_KTEST = 23,
-    WF_VEC_SHAPE_PACK = 24,
-    WF_VEC_SHAPE_LOAD = 25,
-    WF_VEC_SHAPE_STORE = 26,
-    WF_VEC_SHAPE_GATHER = 27,
-    WF_VEC_SHAPE_SCATTER = 28,
+    WF_VEC_SHAPE_CONVERT = 13,
+    WF_VEC_SHAPE_PERM = 14,
+    WF_VEC_SHAPE_JOIN = 15,
+    WF_VEC_SHAPE_PERM2 = 16,
+    WF_VEC_SHAPE_FUSED = 17,
+    WF_VEC_SHAPE_CMP = 18, // from here on a mask is an operand or the result
+    WF_VEC_SHAPE_BLEND = 19,
+    WF_VEC_SHAPE_KLANES = 20,
+    WF_VEC_SHAPE_KBITS = 21,
+    WF_VEC_SHAPE_KNOT = 22,
+    WF_VEC_SHAPE_KSHIFT = 23,
+    WF_VEC_SHAPE_KJOIN = 24,
+    WF_VEC_SHAPE_KFROM = 25,
+    WF_VEC_SHAPE_KTO = 26,
+    WF_VEC_SHAPE_KSIZE = 27,
+    WF_VEC_SHAPE_KTEST = 28,
+    WF_VEC_SHAPE_PACK = 29,
+    WF_VEC_SHAPE_LOAD = 30,
+    WF_VEC_SHAPE_STORE = 31,
+    WF_VEC_SHAPE_GATHER = 32,
+    WF_VEC_SHAPE_SCATTER = 33,
     WF_VEC_SHAPE_COUNT,
 };
-_Static_assert(WF_VEC_SHAPE_COUNT <= 32, "sets of shapes are words of 32 bits");
+_Static_assert(WF_VEC_SHAPE_COUNT <= 64, "sets of shapes are words of 64 bits");
 
 // The low aux word of operation WHAT, or of the instruction WHAT of x86.sys, with the immediate IMM, and its two parts.
 static inline uint32_t wf_ir_vec_pack(uint32_t what, uint32_t imm)
@@ -957,6 +1060,7 @@ struct WfOptSymbol
 #define BUSTER_WF_IR_SYM_TLS UINT8_C(0x08) // thread storage duration; the initial bytes are each thread's (#5829)
 #define BUSTER_WF_IR_SYM_RETURNS_TWICE UINT8_C(0x10) // calls of the function can return twice, like setjmp's; not in the IR's text
 #define BUSTER_WF_IR_SYM_ADDRESS_FIRST UINT8_C(0x20) // no memory operand names it, since its address may come from the global offset table (#6106); not in the text
+#define BUSTER_WF_IR_SYM_WEAK UINT8_C(0x40) // it may be weak, and then its address may be null; not in the text
 
 #define BUSTER_WF_IR_FN_VARIADIC (UINT32_C(1) << 0)
 #define BUSTER_WF_IR_FN_STATIC (UINT32_C(1) << 1)

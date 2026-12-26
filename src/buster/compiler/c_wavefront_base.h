@@ -14,7 +14,6 @@
 #include <fcntl.h>
 #include <float.h>
 #include <linux/futex.h>
-#include <nmmintrin.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -543,52 +542,39 @@ static inline const char* wf_stray_reason(uint8_t c)
 #define BUSTER_WF_AUTO_TYPE_KW_ID 368u
 #define BUSTER_WF_TY_AUTO_MARK ((UINT32_C(1) << 21) | (UINT32_C(1) << 22))
 
-// Type extras: what a type has and its type word doesn't say (#5959). A level is a pointer's depth: level 0 is the type
-// itself, level 1 what it points to and so on; an array is on its elements' level, as C qualifies them, and a pointer to
-// a function on its return type's. `*p` and `&x` shift the levels. `volatile` and `const` have eight levels, as many as the
-// type word's seven pointers give, and `restrict`, which only a pointer takes, seven. Levels 0 to 3 (`restrict`: 2), a type
-// of up to three pointers, are in the low 13 bits, and the deeper ones 13 bits further up (#6008).
+// A type's code: what its type word leaves out (docs/c-types-and-constants.md, "A type in the engine"). A level is a
+// pointer's depth: level 0 is the type itself, level 1 what it points to and so on. An array is on its elements' level, as
+// C qualifies them, and a function type on its return type's.
 //
-// Names, members and parameters keep them in 13 bits (WfTyExCode): the low bits, as they are, or, with
-// BUSTER_WF_TYEX_CODE_DEEP, the number of the extras in tyex_deep in the bits below levels 0's `const` and `volatile`,
-// which stay in their places (wf_tyex_code, wf_tyex_of).
-typedef uint32_t WfTyEx;
-typedef uint16_t WfTyExCode;
-#define BUSTER_WF_TYEX_TOP_VOLATILE 0x0001u // to 0x0008, then from 0x00010000 to 0x00080000
-#define BUSTER_WF_TYEX_TOP_CONST 0x0010u    // to 0x0080, then from 0x00100000 to 0x00800000
-#define BUSTER_WF_TYEX_CODE_DEEP 0x0100u
-#define BUSTER_WF_TYEX_TOP_RESTRICT 0x0200u // to 0x0800, then from 0x01000000 to 0x08000000
-// `signed char` rather than `char`, or `long long` rather than `long`, at the end of the pointers: the type word says which.
-#define BUSTER_WF_TYEX_BASE 0x1000u
-#define BUSTER_WF_TYEX_TOP (BUSTER_WF_TYEX_TOP_CONST | BUSTER_WF_TYEX_TOP_VOLATILE | BUSTER_WF_TYEX_TOP_RESTRICT)
-#define BUSTER_WF_TYEX_NEXT 0x0eee0ceeu  // the levels whose bit is one above the level before
-#define BUSTER_WF_TYEX_CARRY 0x01110000u // the first deep levels, whose bits are 13 above
-#define BUSTER_WF_TYEX_CARRY_SHIFT 13u
-#define BUSTER_WF_TYEX_DEEP_SHIFT 16u
-#define BUSTER_WF_TYEX_CODE_NUMBER 0x1eeeu // a code's bits for a number: ten, as BUSTER_WF_TYEX_DEEP_CAP has it
-#define BUSTER_WF_TYEX_DEEP_CAP 1024u
-// Expression-local only (never stored in ident_ty_extra): a function designator still awaiting decay or address-of.
-#define BUSTER_WF_TYEX_FUNC_DESIGNATOR 0x2000u
-// ident_ty_extra has the type extras' code in its low 13 bits; bits 13-14 keep the first non-default `#pragma GCC visibility`
-// or `visibility` attribute a declaration gave the identifier (#5303, #5572), so a later definition or reference in
-// another visibility scope keeps it; bit 15 is BUSTER_WF_IDENT_WEAK_BIT.
-#define BUSTER_WF_IDENT_VIS_SHIFT 13u
-#define BUSTER_WF_IDENT_TY_MASK 0x1fffu
-// A parameter's identifier and its type extras in one word, as the parameter lists keep them.
-#define BUSTER_WF_PARAM_EX_SHIFT 19u
-#define BUSTER_WF_PARAM_ID_MASK 0x7ffffu
-
-// The extras of a pointer to a type with extras ex.
-static inline __attribute__((always_inline)) WfTyEx wf_tyex_ptr(WfTyEx ex)
-{
-    return (ex & BUSTER_WF_TYEX_BASE) | ((ex << 1) & BUSTER_WF_TYEX_NEXT) | ((ex << BUSTER_WF_TYEX_CARRY_SHIFT) & BUSTER_WF_TYEX_CARRY);
-}
-
-// The extras of what a pointer with extras ex points to.
-static inline __attribute__((always_inline)) WfTyEx wf_tyex_deref(WfTyEx ex)
-{
-    return (ex & BUSTER_WF_TYEX_BASE) | ((ex & BUSTER_WF_TYEX_NEXT) >> 1) | ((ex & BUSTER_WF_TYEX_CARRY) >> BUSTER_WF_TYEX_CARRY_SHIFT);
-}
+// A type in place has its qualifiers here: `volatile` and `const` on levels 0 to 3, a bit each, and `restrict`, which only
+// a pointer takes, on levels 0 to 2; and the mark of a type that shares its word with another. Any other type has a row
+// (WfTypeRow), and its code is BUSTER_WF_TYPE_ROW and the row's number. wf_type_in_place is the one test between the two.
+typedef uint32_t WfTypeCode; // 15 bits, which tables keep in 16
+#define BUSTER_WF_TYPE_VOLATILE 0x0001u // to 0x0008
+#define BUSTER_WF_TYPE_CONST 0x0010u    // to 0x0080
+// `signed char` rather than `char`, or `long long` rather than `long`, at the end of the pointers: the word says which.
+#define BUSTER_WF_TYPE_MARK 0x0100u
+#define BUSTER_WF_TYPE_RESTRICT 0x0200u // to 0x0800
+#define BUSTER_WF_TYPE_ATOMIC 0x2000u   // among the qualifiers that wf_type_qualify adds, and in no code
+#define BUSTER_WF_TYPE_ROW 0x4000u
+#define BUSTER_WF_TYPE_OWN (BUSTER_WF_TYPE_CONST | BUSTER_WF_TYPE_VOLATILE | BUSTER_WF_TYPE_RESTRICT)
+#define BUSTER_WF_TYPE_BELOW 0x0ceeu // the qualifiers of levels 1 to 3, which are the target's from level 0 on
+#define BUSTER_WF_TYPE_LAST 0x0888u  // the deepest level's, which have no place behind one more pointer
+#define BUSTER_WF_TYPE_CODE_MASK 0x7fffu
+#define BUSTER_WF_TYPE_NUMBER_MASK 0x3fffu
+#define BUSTER_WF_MAX_TYPE_ROWS 16384u // numbers from 1 on
+#define BUSTER_WF_MAX_VEC_TYPES 128u  // vector and complex types that are looked up before the others
+// ident_ty_extra has the code of an identifier's type, and in bit 15 whether link_log has an entry for it: the visibility
+// or `weak` that a declaration gave it (#5303, #5572).
+#define BUSTER_WF_IDENT_LINK_BIT 0x8000u
+// A parameter's identifier and its type's code in one word, as the parameter lists keep them. BUSTER_WF_TYPE_ROW is then the
+// word's sign.
+#define BUSTER_WF_PARAM_CODE_SHIFT 17u
+#define BUSTER_WF_PARAM_ID_MASK 0x1ffffu
+_Static_assert(BUSTER_WF_TYPE_ROW << BUSTER_WF_PARAM_CODE_SHIFT == UINT32_C(0x80000000), "a parameter's row is its word's sign");
+#if !BUSTER_WF_CXX // C++ keeps no parameter lists yet
+_Static_assert(BUSTER_WF_MAX_IDENTS <= BUSTER_WF_PARAM_ID_MASK + 1u, "a parameter's word holds any identifier");
+#endif
 
 // Packed 24-bit WfType (fits inside a single 64-bit WfVal register alongside reg/flags/disp32!):
 //   bits [0:1]   size_log2 (0=1B, 1=2B, 2=4B, 3=8B)
@@ -867,26 +853,23 @@ static inline __attribute__((always_inline)) bool wf_ty_is_atomic_pointee_ptr(ui
            (t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) == 0u;
 }
 
-// A signature's word for a parameter: its type word with its extras from level 1 on, since a parameter's own qualifiers
-// aren't part of the function's type (C17 6.7.6.3p15). They take the eight bits above a type word and its array bit, which
-// no parameter's type has once it is adjusted. That is a bit for each qualifier of a type of up to three pointers. A type
-// with more of them, or with some that its word doesn't count, behind an array or a function (BUSTER_WF_PARAM_WORD_FAR), has
-// the number of its extras in tyex_far there instead, 0 for none. So two parameters have one type when their words are
-// equal (#6008).
+// A signature's word for a parameter: its type word with its code from level 1 on, since a parameter's own qualifiers
+// aren't part of the function's type (C17 6.7.6.3p15). The code's nine bits take the eight above a type word and its array
+// bit, which no parameter's type has once it is adjusted. A type with a row has a `void` that isn't a pointer, which no
+// parameter is, with the row's number in the other bits. So two parameters with equal words have one type (#6008).
 #define BUSTER_WF_PARAM_WORD_TY_MASK (BUSTER_WF_TY_MASK & ~BUSTER_WF_TY_ARRAY)
-#define BUSTER_WF_PARAM_WORD_KEPT 0xe7400000u  // `volatile` level 3, `const` 1 to 3, `restrict` 1 and 2, base: as in the identifier word
-#define BUSTER_WF_PARAM_WORD_MOVED 0x18000000u // `volatile` levels 1 and 2, from seven bits below
-#define BUSTER_WF_PARAM_WORD_SHIFT 7u
-#define BUSTER_WF_PARAM_WORD_FAR (BUSTER_WF_TY_VOID | 0x40u) // a pointer to an array or a function, or four or more pointers
-#define BUSTER_WF_TYEX_FAR_CAP 512u // numbers of nine bits
+#define BUSTER_WF_PARAM_WORD_KEPT 0x18400000u  // `const` level 1 and `restrict` 1 and 2: as in the identifier word
+#define BUSTER_WF_PARAM_WORD_MOVED 0xe7000000u // the others, from six bits below
+#define BUSTER_WF_PARAM_WORD_SHIFT 6u
+#define BUSTER_WF_PARAM_WORD_KIND (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK)
 _Static_assert((BUSTER_WF_PARAM_WORD_KEPT | BUSTER_WF_PARAM_WORD_MOVED) == ~BUSTER_WF_PARAM_WORD_TY_MASK &&
-                   (uint32_t)(BUSTER_WF_TYEX_BASE | (BUSTER_WF_TYEX_NEXT & BUSTER_WF_IDENT_TY_MASK)) << BUSTER_WF_PARAM_EX_SHIFT ==
+                   (BUSTER_WF_TYPE_BELOW | BUSTER_WF_TYPE_MARK) << BUSTER_WF_PARAM_CODE_SHIFT ==
                        (BUSTER_WF_PARAM_WORD_KEPT | BUSTER_WF_PARAM_WORD_MOVED >> BUSTER_WF_PARAM_WORD_SHIFT),
-               "a parameter's word has the extras a code has below level 0");
+               "a parameter's word has all that a code in place has below level 0");
 
-static inline __attribute__((always_inline)) uint32_t wf_param_word_type(uint32_t word)
+static inline __attribute__((always_inline)) bool wf_param_word_has_row(uint32_t word)
 {
-    return word & BUSTER_WF_PARAM_WORD_TY_MASK;
+    return (word & BUSTER_WF_PARAM_WORD_KIND) == BUSTER_WF_TY_VOID;
 }
 
 // Function pointer types carry a descriptor index in bits [8:18] (eng->arr_info[]), with STRUCT as a marker no
@@ -963,7 +946,108 @@ typedef struct WfType WfType;
 struct WfType
 {
     uint32_t word; // BUSTER_WF_TY_*
-    uint16_t code; // BUSTER_WF_TYEX_*: the qualifiers of its levels, and whether it is the marked one of two types with one word
+    WfTypeCode code; // BUSTER_WF_TYPE_*
+};
+
+static inline __attribute__((always_inline)) WfType wf_type_make(uint32_t word, uint32_t code)
+{
+    return (WfType){
+        .word = word,
+        .code = code,
+    };
+}
+
+// A type as one number. The rare halves of the inline rules take a word and a code and return this: a WfType would have the
+// common halves pack and unpack it, too.
+static inline __attribute__((always_inline)) uint64_t wf_type_pack(WfType t)
+{
+    return ((uint64_t)t.code << 32u) | t.word;
+}
+
+static inline __attribute__((always_inline)) WfType wf_type_unpack(uint64_t t)
+{
+    return wf_type_make((uint32_t)t, (uint32_t)(t >> 32u));
+}
+
+// What a type's row is for.
+typedef enum WfTypeRowKind
+{
+    WF_ROW_NONE,
+    WF_ROW_ENUM,      // number: the row's own, and the enum's in the slot's info
+    WF_ROW_POINTER,   // of: its target
+    WF_ROW_ARRAY,     // of: its element. number: its arr_info entry
+    WF_ROW_FUNCTION,  // of: what it returns, without its own qualifiers. number: its arr_info entry
+    WF_ROW_ATOMIC,    // of: the pointer, struct or union that is atomic. A scalar's word says so itself
+    WF_ROW_ALIGNED,   // of: the type with its natural alignment. number: this one's
+    WF_ROW_QUALIFIED, // of: the type without its own qualifiers, which has a row or is one that has none in place
+} WfTypeRowKind;
+
+// A type that its word and code can't say. A row never changes, and the same content has the same number. QUALIFIED stands
+// outermost, then ALIGNED, then the others: so each type has one spelling.
+typedef struct WfTypeRow WfTypeRow;
+struct WfTypeRow
+{
+    uint32_t word;       // the type's own; 0 for an enum, whose word its slot has
+    uint32_t of_word;    // what it is made of
+    uint16_t of_code;
+    uint8_t kind;        // WfTypeRowKind
+    uint8_t quals;       // QUALIFIED's: bit 0 `volatile`, bit 1 `const`, bit 2 `restrict`
+    uint32_t number;
+};
+_Static_assert(sizeof(WfTypeRow) == 16u, "four rows in a cache line");
+
+// An enum, by its row's number.
+typedef struct WfEnumInfo WfEnumInfo;
+struct WfEnumInfo
+{
+    uint32_t word;      // its integer type's, or 0 while its body hasn't been read
+    uint32_t struct_id; // of one that was used before its body, else 0 (#6225)
+    uint32_t held_back; // of such a one: how many functions had been held back when its body came
+};
+
+// What a row's number stands for in the unit's table: the row, the enum if it is one's, and the next row of its hash. The
+// 64 rows that most units stay below share a page with the hash's heads.
+typedef struct WfTypeSlot WfTypeSlot;
+struct WfTypeSlot
+{
+    WfTypeRow row;
+    WfEnumInfo info;
+    uint16_t next;
+    uint16_t pad;
+};
+_Static_assert(sizeof(WfTypeSlot) == 32u, "two slots in a cache line");
+#define BUSTER_WF_TYPE_HEADS 1024u
+
+// An entry of link_log: an identifier, and above it what its declarations gave it so far, which ident_link has too.
+#define BUSTER_WF_LINK_LOG_VIS_SHIFT 20u
+#define BUSTER_WF_LINK_LOG_WEAK (UINT32_C(1) << 22)
+#define BUSTER_WF_LINK_LOG_ID_MASK 0xfffffu
+#define BUSTER_WF_LINK_LOG_CAP (2u * BUSTER_WF_MAX_IDENTS) // `weak` and a visibility, once each
+
+#define BUSTER_WF_MAX_REDECLARED 4096u
+
+// An object whose type a second declaration completed while functions were held back: a body from before it is read with the first
+// binding and code.
+typedef struct WfRedeclared WfRedeclared;
+struct WfRedeclared
+{
+    uint64_t before;
+    uint64_t after;
+    uint32_t id;
+    uint32_t held_back; // how many functions had been held back by then
+    WfTypeCode before_code;
+    WfTypeCode after_code;
+};
+
+// The unit's types with rows and what else belongs to its declarations: one allocation, which most units use two pages of.
+typedef struct WfTypeTables WfTypeTables;
+struct WfTypeTables
+{
+    uint16_t heads[BUSTER_WF_TYPE_HEADS]; // the last row of a hash; its slot has the one before it
+    WfTypeSlot slots[BUSTER_WF_MAX_TYPE_ROWS];
+    _Alignas(4096) uint32_t link_log[BUSTER_WF_LINK_LOG_CAP];
+    _Alignas(4096) uint8_t ident_link[BUSTER_WF_MAX_IDENTS]; // of an identifier whose ident_ty_extra says so
+    _Alignas(4096) WfRedeclared redeclared[BUSTER_WF_MAX_REDECLARED];
 };
 
 // The integer types by their conversion rank (C17 6.3.1.1p1), which isn't their size.
@@ -978,9 +1062,21 @@ typedef enum WfRank
     WF_RANK_INT128,
 } WfRank;
 
-// Of the two integer types that have one size, the one that BUSTER_WF_TYEX_BASE marks: `long long`, or `long` where that
+// Of the two integer types that have one size, the one that BUSTER_WF_TYPE_MARK marks: `long long`, or `long` where that
 // has `int`'s size.
 #define BUSTER_WF_RANK_MARKED (BUSTER_WF_TARGET_LONG_BYTES == 8u ? WF_RANK_LONG_LONG : WF_RANK_LONG)
+
+// Whether `long` has `int`'s word and the mark. The quick readers of specifiers give a word alone, or take `long long` to be the
+// marked one, so they leave `long` to wf_type_of_specs then.
+#define BUSTER_WF_LONG_IS_MARKED (BUSTER_WF_TARGET_LONG_BYTES == 4u)
+// The last of `void`, `char`, `short`, `int` and `long`, by their kinds from `void`'s on, whose word alone is its type.
+#define BUSTER_WF_LAST_PLAIN_KW (BUSTER_WF_LONG_IS_MARKED ? 3u : 4u)
+
+// The type of `long double`: where it has `double`'s format it has its word too, and the mark.
+static inline __attribute__((always_inline)) WfType wf_type_long_double(void)
+{
+    return BUSTER_WF_TARGET_LONG_DOUBLE_BYTES == 8u ? wf_type_make(wf_ty_float(true), BUSTER_WF_TYPE_MARK) : wf_type_make(wf_ty_ldouble(), 0u);
+}
 
 // The integer type of a rank, unqualified. A `char` is `signed char` or `unsigned char`, whichever plain `char` has the
 // word of being plain `char`.
@@ -988,7 +1084,7 @@ static inline __attribute__((always_inline)) WfType wf_type_int(WfRank rank, boo
 {
     WfType result = {
         .word = 0u,
-        .code = rank == BUSTER_WF_RANK_MARKED ? BUSTER_WF_TYEX_BASE : 0u,
+        .code = rank == BUSTER_WF_RANK_MARKED ? BUSTER_WF_TYPE_MARK : 0u,
     };
     if (rank == WF_RANK_BOOL)
     {
@@ -1016,7 +1112,7 @@ static inline bool wf_type_is_int(WfType t)
 static inline WfRank wf_type_rank(WfType t)
 {
     const uint32_t size_log2 = t.word & BUSTER_WF_TY_SIZE_MASK;
-    const bool marked = (t.code & BUSTER_WF_TYEX_BASE) != 0u;
+    const bool marked = (t.code & BUSTER_WF_TYPE_MARK) != 0u;
     WfRank rank = size_log2 == 3u ? WF_RANK_LONG_LONG : (WfRank)(size_log2 + 1u);
     if (wf_ty_is_bool(t.word))
     {
@@ -1033,11 +1129,19 @@ static inline WfRank wf_type_rank(WfType t)
     return rank;
 }
 
+// What wf_ty_ptr gives when the word has no room for one more level (#6077): a pointer to struct number 0, which no type
+// has. wf_ty_pointer_to puts the number there that stands for what it points to.
+#define BUSTER_WF_TY_DEEP_POINTER (3u | BUSTER_WF_TY_UNSIGNED | (1u << BUSTER_WF_TY_PTR_SHIFT) | BUSTER_WF_TY_STRUCT)
+
 BUSTER_WF_COLD_OZ BUSTER_MAYBE_UNUSED
 static uint32_t wf_ty_ptr_slow_cold(uint32_t base)
 {
     uint32_t result;
-    if ((base & BUSTER_WF_TY_ARRAY) != 0u)
+    if ((base & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_PTR_MASK || (wf_ty_is_fnptr(base) && (base & 3u) == 0u))
+    {
+        result = BUSTER_WF_TY_DEEP_POINTER;
+    }
+    else if ((base & BUSTER_WF_TY_ARRAY) != 0u)
     {
         result = (base & ~BUSTER_WF_TY_ARRAY) | BUSTER_WF_TY_COMPLEX_ARR;
     }
@@ -1047,8 +1151,7 @@ static uint32_t wf_ty_ptr_slow_cold(uint32_t base)
         // A pointer to a pointer to an array, `T (**)[N]`: one more level, keeping the array id and marker, which
         // wf_ty_deref's depth step gives back (#5589).
         const uint32_t depth = ((base & BUSTER_WF_TY_PTR_MASK) >> BUSTER_WF_TY_PTR_SHIFT) + 1u;
-        const uint32_t capped = depth > 7u ? 7u : depth;
-        result = (base & ~BUSTER_WF_TY_PTR_MASK) | (capped << BUSTER_WF_TY_PTR_SHIFT);
+        result = (base & ~BUSTER_WF_TY_PTR_MASK) | (depth << BUSTER_WF_TY_PTR_SHIFT);
     }
     else if (wf_ty_is_fn_type(base))
     {
@@ -1058,13 +1161,11 @@ static uint32_t wf_ty_ptr_slow_cold(uint32_t base)
     {
         // Encode extra pointer indirection to a fnptr in bits [0:1] (3=direct fnptr, 2=fnptr*, 1=fnptr**, 0=fnptr***)
         // so `T* (*)(...)` (ptr_depth=2, lo=3) NEVER collides with `T (**)(...)` (ptr_depth=1, lo=2)!
-        const uint32_t lo = base & 3u;
-        result = (base & ~3u) | (lo > 0u ? (lo - 1u) : 0u);
+        result = base - 1u;
     }
     else
     {
         const uint32_t depth = ((base & BUSTER_WF_TY_PTR_MASK) >> BUSTER_WF_TY_PTR_SHIFT) + 1u;
-        const uint32_t capped = depth > 7u ? 7u : depth;
         const bool base_i128 = wf_ty_is_i128(base);
         const bool bool_pointee = wf_ty_is_bool(base) || wf_ty_is_bool_pointee(base);
         // `void`, `void *`, `void **` ... all leave UNSIGNED clear, so that `*p` is a `void *` for a `void **p`, not a `char *`.
@@ -1081,7 +1182,7 @@ static uint32_t wf_ty_ptr_slow_cold(uint32_t base)
         const uint32_t pelem_bits = (base & BUSTER_WF_TY_STRUCT) != 0u ? 0u : (plog << BUSTER_WF_TY_PELEM_SHIFT);
         const uint32_t pfloat = base_i128 ? BUSTER_WF_TY_FLOAT : ((base & BUSTER_WF_TY_STRUCT) == 0u ? (base & BUSTER_WF_TY_FLOAT) : 0u);
         const bool atomic_pointee = wf_ty_is_atomic(base) || wf_ty_is_atomic_pointee_ptr(base);
-        result = 3u | ((bool_pointee || void_pointee) ? 0u : BUSTER_WF_TY_UNSIGNED) | pfloat | (capped << BUSTER_WF_TY_PTR_SHIFT) |
+        result = 3u | ((bool_pointee || void_pointee) ? 0u : BUSTER_WF_TY_UNSIGNED) | pfloat | (depth << BUSTER_WF_TY_PTR_SHIFT) |
                  (base & BUSTER_WF_TY_STRUCT) | sid_bits | pelem_bits | punsigned |
                  (atomic_pointee ? BUSTER_WF_TY_ATOMIC : 0u);
     }
@@ -1363,6 +1464,10 @@ enum WfMopOp
 #define BUSTER_WF_MOP_FLAG_LABEL 4u
 #define BUSTER_WF_MOP_FLAG_RAW 8u
 
+// A WF_MOP_NOP, which makes no code, behind something that control doesn't come back from and that is no jump: a call of a
+// `noreturn` function, `ud2`, or a jump to an address (#6319).
+#define BUSTER_WF_MOP_NO_RETURN (UINT64_C(1) << 32)
+
 static inline uint64_t wf_mop_pack(uint32_t op, uint32_t size_log2, uint32_t dst, uint32_t src, uint32_t aux, uint32_t flags, int32_t imm32)
 {
     const uint32_t lo = (op & 0x3fu) | ((size_log2 & 3u) << 6) | ((dst & 0xfu) << 8) | ((src & 0xfu) << 12) |
@@ -1606,6 +1711,21 @@ static inline uint32_t wf_bind_fn_plain_nparams(WfBind b)
     return (uint32_t)((b >> 58) & 0x3fu) + 1u;
 }
 
+// The signature number of a function without a prototype, `int f();` in a block or `int f() { ... }` (wf_bind_fn_is_open).
+// No signature has it, so it reads as none, as the number 0 does, which `(void)` leaves.
+#define BUSTER_WF_FUNC_OPEN_SIG 0x7fffu
+
+static inline WfBind wf_bind_func_open(uint32_t ret_type)
+{
+    return wf_bind_func(ret_type, BUSTER_WF_FUNC_OPEN_SIG, false, 0u);
+}
+
+// Whether b is a function that takes no arguments, `f(void)`, whose return type needs no signature.
+static inline bool wf_bind_fn_takes_none(WfBind b)
+{
+    return (b & (UINT64_C(0xf) | BUSTER_WF_VAL_FAST_LOCAL | (UINT64_C(0x1ffff) << 32))) == WF_SYM_FUNC;
+}
+
 static inline uint32_t wf_bind_fn_call_sig(WfBind b)
 {
     return wf_bind_fn_has_plain_sig(b) ? 0u : wf_bind_fn_sig(b);
@@ -1631,6 +1751,7 @@ static inline uint32_t wf_bind_fn_narrow_mask(WfBind b)
 // Upper flags on WF_SYM_FUNC bindings (bits 55..57; bits 58..63 hold the plain signature's count or the narrow
 // parameters):
 //   bit 4:  a file-scope external declaration was not `inline` without `extern` (C17 6.7.4p7)
+//   bit 5:  a declaration was `noreturn` (#6319): wf_eval_direct_call_hot marks what is behind its calls
 //   bit 6:  a file-scope declaration was `always_inline` (#5830): wf_eval_direct_call_hot leaves its calls to
 //           wf_eval_always_inline_call_cold
 //   bit 55: with bit 32, variadic all-GP fast call (set by wf_bind_func_sig_cold); without, BUSTER_WF_FUNC_NARROW_BIT
@@ -1641,8 +1762,10 @@ static inline uint32_t wf_bind_fn_narrow_mask(WfBind b)
 #define BUSTER_WF_FUNC_STATIC_BIT (UINT64_C(1) << 56)
 #define BUSTER_WF_FUNC_INLINE_BIT (UINT64_C(1) << 57)
 #define BUSTER_WF_FUNC_ALWAYS_INLINE_BIT (UINT64_C(1) << 6)
-#define BUSTER_WF_FUNC_LINKAGE_MASK \
-    (BUSTER_WF_FUNC_STATIC_BIT | BUSTER_WF_FUNC_INLINE_BIT | BUSTER_WF_FUNC_EXTDEF_BIT | BUSTER_WF_FUNC_ALWAYS_INLINE_BIT)
+#define BUSTER_WF_FUNC_NORETURN_BIT (UINT64_C(1) << 5)
+#define BUSTER_WF_FUNC_LINKAGE_MASK                                                                                 \
+    (BUSTER_WF_FUNC_STATIC_BIT | BUSTER_WF_FUNC_INLINE_BIT | BUSTER_WF_FUNC_EXTDEF_BIT | BUSTER_WF_FUNC_ALWAYS_INLINE_BIT | \
+     BUSTER_WF_FUNC_NORETURN_BIT)
 
 static inline uint32_t wf_bind_fn_p64_mask(WfBind b)
 {
@@ -1668,6 +1791,11 @@ static inline bool wf_bind_is_fast(WfBind b)
 {
     return (b & BUSTER_WF_VAL_FAST_LOCAL) != 0u;
 }
+// A constant that fits a binding: an enumeration constant. A function's binding uses the flag for another purpose.
+static inline bool wf_bind_is_imm(WfBind b)
+{
+    return (b & (BUSTER_WF_VAL_FAST_LOCAL | BUSTER_WF_VAL_IMM)) == (BUSTER_WF_VAL_FAST_LOCAL | BUSTER_WF_VAL_IMM);
+}
 static inline bool wf_bind_is_local_reg(WfBind b)
 {
     return (b & (BUSTER_WF_VAL_FAST_LOCAL | BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM)) == BUSTER_WF_VAL_FAST_LOCAL;
@@ -1676,6 +1804,12 @@ static inline bool wf_bind_is_local_stack(WfBind b)
 {
     return (b & (BUSTER_WF_VAL_FAST_LOCAL | BUSTER_WF_VAL_STACK)) == (BUSTER_WF_VAL_FAST_LOCAL | BUSTER_WF_VAL_STACK);
 }
+// The binding with another type word.
+static inline WfBind wf_bind_retyped(WfBind b, uint32_t word)
+{
+    return (b & ~((uint64_t)BUSTER_WF_TY_MASK << 8)) | ((uint64_t)(word & BUSTER_WF_TY_MASK) << 8);
+}
+
 static inline uint32_t wf_bind_sym_kind(WfBind b)
 {
     return (uint32_t)(b & 0x8fu);
@@ -1714,7 +1848,7 @@ struct WfUndo
 {
     uint32_t ident_id;
     uint8_t prev_next_callee;
-    WfTyExCode prev_ex; // the code of the identifier's type extras, which leave scope with the binding
+    uint16_t prev_code; // of the identifier's type, which leaves scope with the binding
     WfBind prev;
 };
 
@@ -1814,6 +1948,9 @@ struct WfFnSymFixup
 // GNU C's transparent_union applies to it: an argument for it may be one of its members (#6261).
 #define BUSTER_WF_STRUCT_TRANSPARENT 0x08u
 #define BUSTER_WF_STRUCT_IS_UNION 0x10u
+// What a pointer of more levels than a type's word has room for points to: a pointer, whose word is vec_elem_ty (#6077).
+#define BUSTER_WF_STRUCT_IS_POINTER 0x40u
+#define BUSTER_WF_STRUCT_IS_ENUM 0x20u // the number that an enum has until its body (#6225); its row's stands from bit 8 of vec_elem_ty on
 
 typedef struct WfStructInfo WfStructInfo;
 struct WfStructInfo
@@ -2155,6 +2292,46 @@ struct WfTimings
     uint64_t total_funcs;
 };
 
+// expr_sc_meta's entry of `&&` and `||`: the label that its branches go to, above it these, and from bit 32 on the place of the
+// first branch in the micro-ops and the flush that place is from.
+#define BUSTER_WF_SC_LABEL_MASK UINT32_C(0xffff)
+#define BUSTER_WF_SC_BRANCHES (UINT64_C(1) << 16)  // an operand so far is no constant
+#define BUSTER_WF_SC_DECIDED (UINT64_C(1) << 17)   // a constant operand decides the value: the ones behind it can't run (#6319)
+#define BUSTER_WF_SC_OUTERMOST (UINT64_C(1) << 18) // and wf_dead_begin_cold began there
+// That of a `?:` behind the `:` says whether the second operand is a null pointer constant.
+#define BUSTER_WF_COND_NULL UINT64_C(0x20)
+// That of a `?:` whose condition is known. Below bit 32 it is as any other's behind the `:`.
+#define BUSTER_WF_COND_KNOWN (UINT64_C(1) << 63)
+#define BUSTER_WF_COND_HOLDS (UINT64_C(1) << 62)
+#define BUSTER_WF_COND_OUTERMOST (UINT64_C(1) << 61)
+
+// The kinds of control frames, for a statement whose `}` or whose end does something. From 6 on, and 4, a `}` is left to cold
+// code.
+enum WfCtrlKind
+{
+    WF_CTRL_IF = 1,
+    WF_CTRL_ELSE = 2,
+    WF_CTRL_WHILE = 3,
+    WF_CTRL_FOR = 4,
+    WF_CTRL_BLOCK = 5,
+    WF_CTRL_DO = 6,
+    WF_CTRL_SWITCH = 7,
+    WF_CTRL_KNOWN_IF = 8,    // the statement that an `if` whose condition is known to hold controls (#6319)
+    WF_CTRL_LAST_ELSE = 9,   // an `else` after a statement whose end control doesn't get to
+    WF_CTRL_ENDLESS = 10,    // a `while` whose condition is known to hold
+};
+
+// By kind, what a `break` and a `continue` leave.
+#define BUSTER_WF_CTRL_LOOPS ((1u << WF_CTRL_WHILE) | (1u << WF_CTRL_FOR) | (1u << WF_CTRL_DO) | (1u << WF_CTRL_ENDLESS))
+#define BUSTER_WF_CTRL_BREAKS (BUSTER_WF_CTRL_LOOPS | (1u << WF_CTRL_SWITCH))
+
+// How many names of functions that only code that can't run names the engine has room for before it asks for more.
+#define BUSTER_WF_DEAD_NAMES_FIRST 64u
+
+// What leads out of a control frame's statement: to its end, by a `break` or a loop's condition, and to its next round.
+#define BUSTER_WF_LEAVES_END 1u
+#define BUSTER_WF_LEAVES_ROUND 2u
+
 // A control frame's step_start holds the token index in bits [0:19] and the tag undo mark in bits [20:31].
 #define BUSTER_WF_CTRL_STEP_BITS 20u
 #define BUSTER_WF_CTRL_STEP_MASK ((UINT32_C(1) << BUSTER_WF_CTRL_STEP_BITS) - 1u)
@@ -2272,15 +2449,14 @@ struct WfSymAlias
 #define BUSTER_WF_LINK_DTOR 0x08u
 #define BUSTER_WF_LINK_SECTION 0x10u
 #define BUSTER_WF_LINK_IFUNC 0x20u
+// `noreturn` and `_Noreturn` (#6319), which change no linkage. A parameter's or a member's is not its function's.
+#define BUSTER_WF_LINK_NORETURN 0x40u
 // `always_inline` (#5830). It changes no linkage: wf_decl_inline_flag reads it as `inline` beside `static` alone.
 #define BUSTER_WF_LINK_ALWAYS_INLINE 0x80u
 // decl_attr_vis for an explicit visibility("default"); hidden and protected keep their STV_* values.
 #define BUSTER_WF_ATTR_VIS_DEFAULT 4u
 // constructor/destructor without a priority: decl_*_prio and WfInitFn.prio hold the priority plus one.
 #define BUSTER_WF_INIT_PRIO_NONE 65536u
-// Bit 15 of ident_ty_extra: a declaration of the identifier carried `weak`; wf_build_elf binds its global symbols
-// STB_WEAK.
-#define BUSTER_WF_IDENT_WEAK_BIT 0x8000u
 #define BUSTER_WF_MAX_INIT_FNS 64u
 #define BUSTER_WF_MAX_SEC_OBJS 256u
 #define BUSTER_WF_MAX_CLEANUPS 512u // C17 5.2.4.1 has 511 identifiers in one block
@@ -2336,7 +2512,20 @@ struct WfSwitchFrame
     uint32_t cond_ty;
 };
 
-#define BUSTER_WF_FIELD_EX_SHIFT 16u // WfTyExCode
+// The rest of an open switch's frame (#6319), at the engine's tail so that no hot field moves. pad0 is no padding, which clang
+// clears with overlapping loads and stores that wait for each other.
+typedef struct WfSwitchKnown WfSwitchKnown;
+struct WfSwitchKnown
+{
+    int64_t value; // the controlling expression's, if it is KNOWN
+    uint32_t body; // the first token of the statement
+    bool known;
+    bool placed;   // the statement has the label that the known value chooses
+    uint16_t pad0;
+};
+_Static_assert(sizeof(WfSwitchKnown) == 16u, "no padding");
+
+#define BUSTER_WF_FIELD_CODE_SHIFT 16u
 typedef struct WfStructField WfStructField;
 struct WfStructField
 {
@@ -2344,7 +2533,7 @@ struct WfStructField
     uint32_t byte_off;
     uint32_t field_type;
     uint32_t next_field;
-    uint32_t bf_meta; // bits [0:7]=bit_off, [8:15]=bit_width, [16:28]=field type extras (WfTyExCode)
+    uint32_t bf_meta; // bits [0:7]=bit_off, [8:15]=bit_width, [16:30]=the code of the field's type
 };
 
 typedef struct WfArrayInfo WfArrayInfo;
@@ -2355,7 +2544,11 @@ struct WfArrayInfo
     uint32_t elem_type;   // array element type or function-type return type
     uint32_t elem_count;  // array element count, BUSTER_WF_FN_TYPE_MARK or a variable length (wf_count_varies)
 };
+#define BUSTER_WF_ARRAY_SLOTS 4096u // of arr_ht
+// `int [0]`, whose size is known, as no `int []`'s is. Both have the count 0 in arr_info, and each has a number of its own.
+#define BUSTER_WF_ARRAY_NONE 0x8000u
 #define BUSTER_WF_FN_TYPE_MARK UINT32_C(0x80000000)
+#define BUSTER_WF_FN_NO_PROTOTYPE 1u // total_bytes of a function type that `int ()` declares; 0 for `int (void)`'s and any other
 
 // The element count of an array type whose size is known only at run time (#5560). The rest of the bits are the distance
 // below rbp of the frame slot that holds the array's size in bytes, or 1 while no code computes it: in a prototype, in an
@@ -2372,6 +2565,9 @@ static inline uint32_t wf_count_of_slot(int32_t slot)
 {
     return BUSTER_WF_FN_TYPE_MARK | (0u - (uint32_t)slot);
 }
+
+// The count of a declarator that says `[0]`, which GNU C has. An array type has the count 0 then, and a row.
+#define BUSTER_WF_COUNT_NONE BUSTER_WF_FN_TYPE_MARK
 
 // The slot of a variable count, or 0 for BUSTER_WF_VLA_UNKNOWN.
 static inline int32_t wf_count_slot(uint32_t count)
@@ -2492,10 +2688,11 @@ struct WfStreamInit
     bool active;
     bool root_unbounded;
     bool unsized_brace;
+    bool known; // an earlier declaration has bound cur_name
     uint8_t sbind;
     uint32_t cur_name;
     uint32_t gty;
-    uint32_t elem_ty;
+    WfType element;
     uint32_t data_off;
     uint32_t written;
     uint32_t min_sz;
@@ -2645,7 +2842,7 @@ struct WfFnJob
     uint8_t is_variadic;
     uint8_t is_weak;
     uint32_t keep; // `used`, `constructor` or `destructor`: lowered where it stands in a unity unit too
-    uint64_t kr_float_mask; // K&R float parameters whose incoming ABI value is promoted double
+    uint64_t kr_promoted_mask; // an old-style definition's float parameters that arrive as double, and _Bool ones that arrive as int
 };
 
 #define BUSTER_WF_ATTR_MEMOS 32u
@@ -2693,10 +2890,55 @@ struct WfPhraseMemo
     uint32_t fn_mask;     // all ones for a function
     uint16_t kept[2];     // all ones if the function waits for its parameters to be read, by bind's index
     uint16_t first_ex;    // ident_ty_extra of the first name
-    WfTyExCode ex;        // and of the declared name
+    uint16_t code;      // the declared name's
     uint8_t params_at;    // a function's first parameter token
     uint8_t use;          // WF_PHRASE_*
 } __attribute__((aligned(64)));
+
+// How far the object goes: its sections, their alignments, its symbols and its relocations. wf_obj_rewind takes it back there.
+typedef struct WfObjMark WfObjMark;
+struct WfObjMark
+{
+    uint32_t text_used;
+    uint32_t rodata_used;
+    uint32_t data_used;
+    uint32_t bss_used;
+    uint32_t tdata_used;
+    uint32_t tbss_used;
+    uint32_t text_align;
+    uint32_t rodata_align;
+    uint32_t data_align;
+    uint32_t bss_align;
+    uint32_t tdata_align;
+    uint32_t tbss_align;
+    uint32_t reloc_count;
+    uint32_t data_reloc_count;
+    uint32_t data_reloc_max_off;
+    uint32_t other_used;
+    uint32_t other_reloc_count;
+    uint32_t other_reloc_max_off;
+    uint32_t sym_count;
+    uint32_t local_sym_count;
+    uint32_t tls_reloc_count;
+    uint32_t sec_obj_count;
+    uint32_t realign_fn_count;
+    uint16_t raw_reloc_count;
+};
+
+// Where code that can't run begins (c_wavefront_dead_code.c, #6319).
+typedef struct WfDeadMark WfDeadMark;
+struct WfDeadMark
+{
+    WfObjMark obj;
+    uint64_t last_mop;       // the micro-op before it
+    uint32_t mop_count;
+    uint32_t flush_gen;
+    uint32_t label;          // of its first byte, for when a flush encodes some of it
+    uint32_t label_data_fixup_count;
+    int32_t fn_next_slot;
+    uint32_t fn_local_align;
+    uint8_t fn_peak_callee;
+};
 
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
 typedef struct WfEngine WfEngine;
@@ -2844,8 +3086,8 @@ struct WfEngine
     uint64_t* f64_pool;
     uint8_t* f64_kind;
     uint32_t f64_count;
-    uint16_t* ident_ty_extra; // WfTyExCode in the low 13 bits; see BUSTER_WF_IDENT_VIS_SHIFT
-    WfTyEx last_ty_extra;
+    uint16_t* ident_ty_extra; // the type's code, and BUSTER_WF_IDENT_LINK_BIT
+    uint16_t last_type_code;
     WfMacro* macros;
     struct WfMacFast* mac_fast;
     uint16_t* macro_of_ident;
@@ -3010,7 +3252,7 @@ struct WfEngine
     uint32_t inl_tok_used;
     uint32_t inl_data_used;
     uint32_t inl_tok_cap;
-    uint32_t vec_type_cache[128];
+    uint32_t vec_type_cache[BUSTER_WF_MAX_VEC_TYPES];
     uint32_t vec_type_count;
     uint8_t pragma_pack;
     uint8_t pragma_pack_sp;
@@ -3102,7 +3344,7 @@ struct WfEngine
     WfTile* lazy_tile;
     WfBind* lazy_saved_locals;
     uint16_t* arr_ht;
-    uint16_t* arr_ht_slots;
+    uint16_t* arr_ht_slots; // by an array's number: its place in arr_ht, and BUSTER_WF_ARRAY_NONE
     uint32_t lazy_proto_count;
     uint32_t lazy_tok_used;
     uint32_t lazy_tok_cap;
@@ -3297,6 +3539,7 @@ struct WfEngine
     uint64_t* f64_src;
     // Cold #5216 deferred sticky warm reset state (at struct tail so hot field offsets stay unchanged).
     uint32_t pre_hwm_lazy_proto;
+    uint32_t pre_hwm_type_row;
     uint32_t pre_mat_active_sid;
     uint32_t batch_rem_plus1;
     bool deferred_warm_reset;
@@ -3325,7 +3568,7 @@ struct WfEngine
     // #5614) or returns a function pointer: a flush of queued functions cannot clobber it.
     uint32_t def_param_ids[BUSTER_WF_MAX_PARAMS];
     uint32_t def_param_types[BUSTER_WF_MAX_PARAMS];
-    uint64_t cur_param_kr_float_mask;
+    uint64_t cur_param_kr_promoted_mask;
     // Objects that were declared before their type was complete, arrays without a size, and what asks for an alignment above 16.
     WfLateObject late_objects[BUSTER_WF_MAX_LATE_OBJECTS];
     uint32_t late_object_count;
@@ -3370,14 +3613,12 @@ struct WfEngine
     uint32_t init_self_off;
     bool init_self_local;
     // Requested alignment (#5571), at the tail so no hot field moves. decl_req_align is the largest `_Alignas` or
-    // `aligned` value among a declaration's specifiers and declarators, and spec_td_align, apart from it, the
-    // alignment of an `aligned` typedef its specifiers name; each consumer clears both before it parses a
-    // declaration's specifiers. fn_local_align is the largest alignment above 16 a local of the function being
+    // `aligned` value among a declaration's specifiers and declarators; each consumer clears it before it parses a
+    // declaration's specifiers. An aligned typedef's alignment is the type's (wf_type_alignment). fn_local_align is the largest alignment above 16 a local of the function being
     // lowered needs (0 for none: the function then realigns its frame, which clears it). The section alignments are
     // the largest an object placed in each section asked for (16 when smaller), and realign_fn_count counts the
     // unit's realigned functions, so that .eh_frame looks for none in a unit without them.
     uint32_t decl_req_align;
-    uint32_t spec_td_align;
     uint32_t fn_local_align;
     // Of the function being lowered (#6029): the eightbytes its named parameters take on the stack, padding included,
     // and, when there are any, the largest alignment above 16 among those parameters (0 for none; stale without them).
@@ -3392,9 +3633,11 @@ struct WfEngine
     // Attributes that change linkage, layout or control flow (#5572), at the tail so no hot field moves. The decl_*
     // fields are per declaration and reset with decl_is_weak; decl_link_attrs says which of them a declaration's
     // attributes set, so the declarator hook (wf_note_decl_link) is one predicted branch for every other declaration.
+    // decl_link_attrs isn't first: clang reads a byte at a multiple of 4 with a load of 4, which is shorter, and that waits for the
+    // stores that have just reset each byte (#6319).
+    uint8_t decl_attr_mode;
     uint8_t decl_link_attrs;
     uint8_t decl_attr_vis;
-    uint8_t decl_attr_mode;
     bool decl_is_transparent;
     uint32_t decl_section_id;
     uint32_t decl_ctor_prio;
@@ -3443,13 +3686,15 @@ struct WfEngine
     uint32_t attr_memo_gen[2];
     WfAttrMemo attr_memos[BUSTER_WF_ATTR_MEMOS];
     WfAttrMemo tail_memos[BUSTER_WF_TAIL_MEMOS]; // the same for all the lists behind a function's parameters
-    // The extras of types with qualifiers behind more than three pointers, by the number in their codes, without level 0's
-    // `const` and `volatile`. Codes outlive a unit (in preambles and phrases), so its entries stay.
-    uint32_t tyex_deep_count;
-    WfTyEx tyex_deep[BUSTER_WF_TYEX_DEEP_CAP];
-    // The extras from level 1 on of the parameters whose words have a number (BUSTER_WF_PARAM_WORD_FAR), from number 1 on.
-    uint32_t tyex_far_count;
-    WfTyEx tyex_far[BUSTER_WF_TYEX_FAR_CAP];
+    // The unit's types that have rows, from number 1 on. They belong to a unit, as numbers of structs do, and so does what
+    // the declarations gave the identifiers in link_log.
+    WfTypeTables* types;
+    uint32_t type_row_count;
+    uint32_t stand_in_count; // the struct numbers that stand for another type: BUSTER_WF_STRUCT_IS_ENUM, BUSTER_WF_STRUCT_IS_POINTER
+    uint32_t late_clock; // while the body of held-back function n is read, n + 1; else 0
+    uint32_t link_log_count;
+    uint32_t redeclared_count;
+    WfTypeCode code_before; // the code that wf_declare_ty_extra replaced
     WfPhraseMemo phrase_memos[BUSTER_WF_PHRASE_MEMOS]; // what the tokens before a declared name mean, in any unit
     // The last '#' that wf_hash_starts_line_cold lexed up to: a place outside comments and literals, from which its next
     // look goes on (#5912). A source arena offset, 0 for none; reset with each unit. At the tail so no hot field moves.
@@ -3473,6 +3718,23 @@ struct WfEngine
     // How often the unit's code has taken the address of a function that it had not defined yet, or of any in the optimizer
     // (#6106): 0 says that wf_outside_addresses_cold has nothing to do for functions. At the tail so no hot field moves.
     uint32_t outside_fns;
+    uint32_t outside_fns_seen; // how many of those wf_mark_null_tests has looked at (#6423)
+    uint32_t null_tests;       // and marked, for wf_settle_null_tests
+    // Code that can't run (c_wavefront_dead_code.c, #6319). At the tail so no hot field moves.
+    WfDeadMark dead_mark;
+    bool dead;               // the code from dead_mark on is taken back
+    uint32_t fn_dead_mops;   // the function's micro-ops that were
+    uint32_t walk_base;      // the control frames that a walk over statements leaves alone: the sentinel, and those around dead ones
+    uint32_t stmt_p;         // where the expression statement that is being read starts, else UINT32_MAX or before the last `;`
+    uint32_t no_return_p;    // behind its `;`, which wf_end_no_return_cold hid from the statement's reader, or 0
+    uint64_t last_mop;       // the last micro-op before the last flush
+    uint8_t decl_own_link;   // decl_link_attrs that only the declarator before the comma has: wf_next_declarator
+    uint32_t* dead_names;    // functions that code taken back named: wf_note_dead_name_cold
+    uint32_t dead_name_count;
+    uint32_t dead_name_cap;
+    uint32_t dead_names_first[BUSTER_WF_DEAD_NAMES_FIRST]; // enough for most units, which then need no new page
+    WfSwitchKnown switch_known[16]; // by switch_stack's index
+    uint8_t ctrl_leaves[BUSTER_WF_MAX_CONTROL]; // by control frame: BUSTER_WF_LEAVES_* of the jumps in its statement
     // The operands that wait in the integer constants being read (wf_eval_const_expr_named_cold), WfConsts: one stack for an
     // expression and those inside its types, `sizeof(int[sizeof(int[...` among them, whose readers call one another. At the
     // tail so no hot field moves.
@@ -3559,7 +3821,7 @@ static inline WfF80 wf_f64_literal_ldouble(const WfEngine* eng, uint32_t fid)
 
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_ty_fnptr_sig_cold(WfEngine* eng, uint32_t ret_ty, uint32_t sig_idx);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_ty_fnptr_from_params_cold(
-    WfEngine* eng, uint32_t ret_ty, const uint32_t* ptys, uint32_t nparams, bool is_variadic);
+    WfEngine* eng, uint32_t ret_ty, const uint32_t* pwords, uint32_t nparams, bool is_variadic, bool is_open);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_ty_fnptr_fn_bind_cold(WfEngine* eng, uint32_t id, WfBind bind);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_parse_fnptr_type_cold(
     WfEngine* eng, uint32_t ret_ty, uint32_t lp, uint32_t limit, uint32_t* out_next);
@@ -3594,7 +3856,7 @@ static bool wf_opt_capture_fn_cold(
     const uint32_t* pids, const uint32_t* ptys, uint32_t nparams, bool is_variadic,
     bool is_weak, uint32_t decl_flags, bool keep_fn, uint32_t body_start, uint32_t body_end,
     bool is_deferred_inline, bool params_lazy, uint32_t lazy_param_off, uint32_t lazy_param_len,
-    bool c99_inline_only, bool kr_definition, uint64_t kr_float_mask);
+    bool c99_inline_only, bool kr_definition, uint64_t kr_promoted_mask);
 #endif
 
 // Records that pool entry id of arr (eng->i64_src or eng->f64_src) is spelled at eng->src[off] (#5448).
@@ -3625,6 +3887,8 @@ static inline bool wf_lit_src_get(const WfEngine* eng, const uint64_t* arr, uint
 #define BUSTER_WF_PMUT_FN_SIGS       (UINT32_C(1) << 3)
 #define BUSTER_WF_PMUT_INL_DEFS      (UINT32_C(1) << 4)
 #define BUSTER_WF_PMUT_HDR_CACHE     (UINT32_C(1) << 5)
+#define BUSTER_WF_PMUT_ENUMS         (UINT32_C(1) << 6)
+#define BUSTER_WF_PMUT_LAZY_PROTOS   (UINT32_C(1) << 7)
 
 static inline __attribute__((always_inline)) void wf_note_snap_id(WfEngine* eng, uint32_t id)
 {
@@ -3877,25 +4141,24 @@ static inline void wf_set_ident_sym_idx(WfEngine* eng, uint32_t id, uint32_t sym
     syms[id] = sym_idx;
 }
 
-// struct/union/enum tags share tag_struct_id[]: a struct/union tag is its struct id; enumeration tags set bit 31
-// and hold their underlying type in bits [28:30] with bits [0:12] clear. Local lexical scopes live on tag_undo.
+// struct/union/enum tags share tag_struct_id[]: a struct/union tag is its struct id; an enumeration's sets bit 31 and has
+// the enum's number below. Local lexical scopes live on tag_undo.
 #define BUSTER_WF_TAG_ENUM_BIT UINT32_C(0x80000000)
 #define BUSTER_WF_TAG_SID_MASK UINT32_C(0x1fff)
-#define BUSTER_WF_TAG_ENUM_TYPE_SHIFT 28u
 
 static inline uint32_t wf_tag_pack_struct(uint32_t sid)
 {
     return sid & BUSTER_WF_TAG_SID_MASK;
 }
 
-static inline uint32_t wf_tag_pack_enum(uint32_t type)
+static inline uint32_t wf_tag_pack_enum(uint32_t number)
 {
-    return BUSTER_WF_TAG_ENUM_BIT | ((type & 7u) << BUSTER_WF_TAG_ENUM_TYPE_SHIFT);
+    return BUSTER_WF_TAG_ENUM_BIT | number;
 }
 
 static inline uint32_t wf_tag_struct_sid_value(uint32_t val)
 {
-    return val & BUSTER_WF_TAG_SID_MASK;
+    return (val & BUSTER_WF_TAG_ENUM_BIT) != 0u ? 0u : val & BUSTER_WF_TAG_SID_MASK;
 }
 
 static inline uint32_t wf_tag_struct_sid(const WfEngine* eng, uint32_t tid)
@@ -3903,11 +4166,10 @@ static inline uint32_t wf_tag_struct_sid(const WfEngine* eng, uint32_t tid)
     return wf_tag_struct_sid_value(eng->tag_struct_id[tid]);
 }
 
-static inline uint32_t wf_tag_enum_type_value(uint32_t val)
+// The number of the enum whose tag has val, or 0 for any other tag.
+static inline uint32_t wf_tag_enum_number(uint32_t val)
 {
-    return (val & BUSTER_WF_TAG_ENUM_BIT) != 0u
-               ? ((val >> BUSTER_WF_TAG_ENUM_TYPE_SHIFT) & 7u)
-               : wf_ty_scalar(2u, false);
+    return (val & BUSTER_WF_TAG_ENUM_BIT) != 0u ? val & BUSTER_WF_TYPE_NUMBER_MASK : 0u;
 }
 
 static inline void wf_set_tag_struct_id(WfEngine* eng, uint32_t tid, uint32_t val)
@@ -4045,7 +4307,7 @@ static inline void wf_set_ty_extra_full(WfEngine* eng, uint32_t id, uint16_t val
         }
     }
 #if BUSTER_WF_OPT
-    if (((ty_extra[id] ^ val) & BUSTER_WF_IDENT_TY_MASK) != 0u)
+    if (((ty_extra[id] ^ val) & BUSTER_WF_TYPE_CODE_MASK) != 0u)
     {
         wf_opt_name_changes(eng, id);
     }
@@ -4055,102 +4317,66 @@ static inline void wf_set_ty_extra_full(WfEngine* eng, uint32_t id, uint16_t val
 
 BUSTER_WF_PRESERVE_COLD static void wf_fail_cold(WfEngine* eng, const char* reason);
 
-// The number of ex among the *count extras in table, where it is added if it is new. With cap of them there already, the
-// compile fails for reason.
-BUSTER_WF_PRESERVE_COLD
-static uint32_t wf_tyex_number_cold(WfEngine* eng, WfTyEx* table, uint32_t* count, uint32_t cap, WfTyEx ex, const char* reason)
+// The code of identifier id's type.
+static inline __attribute__((always_inline)) WfTypeCode wf_ident_code(const WfEngine* eng, uint32_t id)
 {
-    const uint32_t n = *count;
-    const __m512i want = _mm512_set1_epi32((int)ex);
-    uint32_t at = n;
-    for (uint32_t i = 0u; i < n && at == n; i += 16u)
+    return eng->ident_ty_extra[id] & BUSTER_WF_TYPE_CODE_MASK;
+}
+
+BUSTER_WF_PRESERVE_COLD static WfTypeCode wf_type_own_quals_cold(const WfEngine* eng, WfTypeCode code);
+
+// Whether the row of a type with this code can have qualifiers or an alignment that its word doesn't have. An enum's, the most
+// common, a pointer's, a function's and an atomic type's have neither.
+static inline __attribute__((always_inline)) bool wf_type_row_is_layered(const WfEngine* eng, uint32_t code)
+{
+    const uint32_t kind = eng->types->slots[code & BUSTER_WF_TYPE_NUMBER_MASK].row.kind;
+    return (((1u << WF_ROW_ARRAY) | (1u << WF_ROW_ALIGNED) | (1u << WF_ROW_QUALIFIED)) >> kind & 1u) != 0u;
+}
+
+// The own qualifiers of the type with this code, BUSTER_WF_TYPE_*: an array's are its elements'.
+static inline __attribute__((always_inline)) WfTypeCode wf_type_own_quals(const WfEngine* eng, uint32_t code)
+{
+    WfTypeCode quals = code & BUSTER_WF_TYPE_OWN;
+    if (BUSTER_UNLIKELY((code & BUSTER_WF_TYPE_ROW) != 0u))
     {
-        const uint32_t same = _mm512_mask_cmpeq_epi32_mask((__mmask16)_bzhi_u32(0xffffu, n - i < 16u ? n - i : 16u), want,
-                                                           _mm512_loadu_si512((const void*)(table + i)));
-        at = same != 0u ? i + _tzcnt_u32(same) : at;
+        quals = wf_type_row_is_layered(eng, code) ? wf_type_own_quals_cold(eng, (WfTypeCode)code) : 0u;
     }
-    if (at == cap)
-    {
-        wf_fail_cold(eng, reason);
-        at = 0u;
-    }
-    else if (at == n)
-    {
-        table[n] = ex;
-        *count = n + 1u;
-    }
-    return at;
+    return quals;
 }
 
-// The code of extras with a deep level: its number in tyex_deep.
-BUSTER_WF_PRESERVE_COLD
-static WfTyExCode wf_tyex_code_deep_cold(WfEngine* eng, WfTyEx ex)
+// A parameter's identifier word: id, or 0, and its type's code.
+static inline __attribute__((always_inline)) uint32_t wf_param_pack(uint32_t id, WfTypeCode code)
 {
-    const WfTyEx own = ex & (BUSTER_WF_TYEX_TOP_CONST | BUSTER_WF_TYEX_TOP_VOLATILE);
-    const WfTyEx kept = ex & (BUSTER_WF_TYEX_BASE | BUSTER_WF_TYEX_TOP_RESTRICT | BUSTER_WF_TYEX_NEXT | BUSTER_WF_TYEX_CARRY);
-    const uint32_t at = wf_tyex_number_cold(eng, eng->tyex_deep, &eng->tyex_deep_count, BUSTER_WF_TYEX_DEEP_CAP, kept,
-                                            "more than 1024 ways to qualify the types behind more than three pointers");
-    return (WfTyExCode)(own | BUSTER_WF_TYEX_CODE_DEEP | _pdep_u32(at, BUSTER_WF_TYEX_CODE_NUMBER));
+    return id | ((uint32_t)code << BUSTER_WF_PARAM_CODE_SHIFT);
 }
 
-// The code a name, member or parameter keeps for its type's extras ex.
-static inline __attribute__((always_inline)) WfTyExCode wf_tyex_code(WfEngine* eng, WfTyEx ex)
+BUSTER_WF_PRESERVE_COLD static uint32_t wf_param_word_row_cold(WfEngine* eng, WfType t);
+BUSTER_WF_PRESERVE_COLD static WfType wf_param_word_of_row_cold(const WfEngine* eng, uint32_t word);
+
+static inline __attribute__((always_inline)) uint32_t wf_param_word_in_place(WfType t)
 {
-    return BUSTER_LIKELY(ex >> BUSTER_WF_TYEX_DEEP_SHIFT == 0u) ? (WfTyExCode)(ex & BUSTER_WF_IDENT_TY_MASK) : wf_tyex_code_deep_cold(eng, ex);
+    const uint32_t ident = (uint32_t)t.code << BUSTER_WF_PARAM_CODE_SHIFT;
+    return (t.word & BUSTER_WF_PARAM_WORD_TY_MASK) | (ident & BUSTER_WF_PARAM_WORD_KEPT) | ((ident << BUSTER_WF_PARAM_WORD_SHIFT) & BUSTER_WF_PARAM_WORD_MOVED);
 }
 
-// The extras whose code is in the low 13 bits of code.
-static inline __attribute__((always_inline)) WfTyEx wf_tyex_of(const WfEngine* eng, uint32_t code)
+// The word of a parameter of type t.
+static inline uint32_t wf_param_word(WfEngine* eng, WfType t)
 {
-    WfTyEx ex = code & BUSTER_WF_IDENT_TY_MASK;
-    if (BUSTER_UNLIKELY((code & BUSTER_WF_TYEX_CODE_DEEP) != 0u))
-    {
-        ex = eng->tyex_deep[_pext_u32(code, BUSTER_WF_TYEX_CODE_NUMBER)] | (code & (BUSTER_WF_TYEX_TOP_CONST | BUSTER_WF_TYEX_TOP_VOLATILE));
-    }
-    return ex;
+    return BUSTER_UNLIKELY((t.code & BUSTER_WF_TYPE_ROW) != 0u) ? wf_param_word_row_cold(eng, t) : wf_param_word_in_place(t);
 }
 
-// The type extras of identifier id.
-static inline __attribute__((always_inline)) WfTyEx wf_ident_ex(const WfEngine* eng, uint32_t id)
+// The type word of the parameter that word stands for.
+static inline __attribute__((always_inline)) uint32_t wf_param_word_type(const WfEngine* eng, uint32_t word)
 {
-    return wf_tyex_of(eng, eng->ident_ty_extra[id]);
+    return BUSTER_UNLIKELY(wf_param_word_has_row(word)) ? wf_param_word_of_row_cold(eng, word).word : word & BUSTER_WF_PARAM_WORD_TY_MASK;
 }
 
-// A parameter's identifier word: id, or 0, and its type's extras.
-static inline __attribute__((always_inline)) uint32_t wf_param_pack(WfEngine* eng, uint32_t id, WfTyEx ex)
+// The type of the parameter that word stands for, without its own qualifiers.
+static inline WfType wf_param_word_full(const WfEngine* eng, uint32_t word)
 {
-    return id | ((uint32_t)wf_tyex_code(eng, ex) << BUSTER_WF_PARAM_EX_SHIFT);
-}
-
-// The word of a parameter whose type ty has BUSTER_WF_PARAM_WORD_FAR's bits and extras ex.
-BUSTER_WF_PRESERVE_COLD
-static uint32_t wf_param_word_far_cold(WfEngine* eng, uint32_t ty, WfTyEx ex)
-{
-    const WfTyEx below = ex & (BUSTER_WF_TYEX_BASE | BUSTER_WF_TYEX_NEXT | BUSTER_WF_TYEX_CARRY);
-    // Number 0 is no extras.
-    const uint32_t number = below == 0u ? 0u
-                                        : 1u + wf_tyex_number_cold(eng, eng->tyex_far + 1u, &eng->tyex_far_count, BUSTER_WF_TYEX_FAR_CAP - 1u, below,
-                                                                   "more than 511 ways to qualify what function parameters point to through arrays, "
-                                                                   "functions or more than three pointers");
-    return (ty & BUSTER_WF_PARAM_WORD_TY_MASK) | _pdep_u32(number, ~BUSTER_WF_PARAM_WORD_TY_MASK);
-}
-
-// The word of a parameter of type ty with extras ex.
-static inline uint32_t wf_param_word(WfEngine* eng, uint32_t ty, WfTyEx ex)
-{
-    const uint32_t ident = ex << BUSTER_WF_PARAM_EX_SHIFT;
-    return BUSTER_UNLIKELY((ty & BUSTER_WF_PARAM_WORD_FAR) != 0u)
-               ? wf_param_word_far_cold(eng, ty, ex)
-               : (ty & BUSTER_WF_PARAM_WORD_TY_MASK) | (ident & BUSTER_WF_PARAM_WORD_KEPT) |
-                     ((ident << BUSTER_WF_PARAM_WORD_SHIFT) & BUSTER_WF_PARAM_WORD_MOVED);
-}
-
-// The extras of the parameter that word stands for, without its own qualifiers.
-static inline WfTyEx wf_param_word_ex(const WfEngine* eng, uint32_t word)
-{
-    return (word & BUSTER_WF_PARAM_WORD_FAR) != 0u
-               ? eng->tyex_far[_pext_u32(word, ~BUSTER_WF_PARAM_WORD_TY_MASK)]
-               : ((word & BUSTER_WF_PARAM_WORD_KEPT) | ((word & BUSTER_WF_PARAM_WORD_MOVED) >> BUSTER_WF_PARAM_WORD_SHIFT)) >> BUSTER_WF_PARAM_EX_SHIFT;
+    const uint32_t ident = (word & BUSTER_WF_PARAM_WORD_KEPT) | ((word & BUSTER_WF_PARAM_WORD_MOVED) >> BUSTER_WF_PARAM_WORD_SHIFT);
+    return BUSTER_UNLIKELY(wf_param_word_has_row(word)) ? wf_param_word_of_row_cold(eng, word)
+                                                        : wf_type_make(word & BUSTER_WF_PARAM_WORD_TY_MASK, ident >> BUSTER_WF_PARAM_CODE_SHIFT);
 }
 
 // Writes the words of the n parameters with types tys and identifier words idents (wf_param_pack).
@@ -4159,8 +4385,6 @@ static inline void wf_param_words(WfEngine* eng, uint32_t* words, const uint32_t
     const __m512i ty_mask = _mm512_set1_epi32((int)BUSTER_WF_PARAM_WORD_TY_MASK);
     const __m512i kept = _mm512_set1_epi32((int)BUSTER_WF_PARAM_WORD_KEPT);
     const __m512i moved = _mm512_set1_epi32((int)BUSTER_WF_PARAM_WORD_MOVED);
-    const __m512i is_far = _mm512_set1_epi32((int)BUSTER_WF_PARAM_WORD_FAR);
-    const __m512i has_ex = _mm512_set1_epi32((int)~BUSTER_WF_PARAM_ID_MASK);
     for (uint32_t i = 0u; i < n; i += 16u)
     {
         const __mmask16 in = (__mmask16)_bzhi_u32(0xffffu, n - i < 16u ? n - i : 16u);
@@ -4169,37 +4393,86 @@ static inline void wf_param_words(WfEngine* eng, uint32_t* words, const uint32_t
         const __m512i above = _mm512_and_si512(_mm512_slli_epi32(ident, BUSTER_WF_PARAM_WORD_SHIFT), moved);
         const __m512i word = _mm512_or_si512(_mm512_and_si512(ty, ty_mask), _mm512_ternarylogic_epi32(above, ident, kept, 0xf8));
         _mm512_mask_storeu_epi32(words + i, in, word);
-        // Few parameters have such a type, and fewer with extras: one at a time.
-        for (uint32_t left = _mm512_mask_test_epi32_mask(_mm512_test_epi32_mask(ty, is_far), ident, has_ex); BUSTER_UNLIKELY(left != 0u); left &= left - 1u)
+        // Few parameters have a row: one at a time.
+        for (uint32_t left = _mm512_movepi32_mask(ident); BUSTER_UNLIKELY(left != 0u); left &= left - 1u)
         {
             const uint32_t at = i + _tzcnt_u32(left);
-            words[at] = wf_param_word_far_cold(eng, tys[at], wf_tyex_of(eng, idents[at] >> BUSTER_WF_PARAM_EX_SHIFT));
+            words[at] = wf_param_word_row_cold(eng, wf_type_make(tys[at], idents[at] >> BUSTER_WF_PARAM_CODE_SHIFT));
         }
     }
 }
 
 // Sets what a file-scope declaration gives the identifier. wf_bind_push does it for a local one.
-static inline void wf_set_ty_extra(WfEngine* eng, uint32_t id, WfTyEx val)
+static inline void wf_set_ty_extra(WfEngine* eng, uint32_t id, WfTypeCode code)
 {
-    const uint16_t old = eng->ident_ty_extra[id];
-    wf_set_ty_extra_full(eng, id, (uint16_t)((old & ~BUSTER_WF_IDENT_TY_MASK) | wf_tyex_code(eng, val)));
+    wf_set_ty_extra_full(eng, id, (uint16_t)((eng->ident_ty_extra[id] & BUSTER_WF_IDENT_LINK_BIT) | code));
+}
+
+// Gives the object id, which is declared at file scope, its declarator's code and keeps the one it had for wf_declare_again_cold.
+static inline void wf_declare_ty_extra(WfEngine* eng, uint32_t id, WfTypeCode code)
+{
+    const WfTypeCode before = wf_ident_code(eng, id);
+    eng->code_before = before;
+    if (BUSTER_UNLIKELY((before | code) != 0u))
+    {
+        wf_set_ty_extra(eng, id, code);
+    }
+}
+
+// What an identifier's declarations gave it, with an entry's bits.
+static inline uint32_t wf_ident_link(const WfEngine* eng, uint32_t id)
+{
+    return BUSTER_UNLIKELY((eng->ident_ty_extra[id] & BUSTER_WF_IDENT_LINK_BIT) != 0u) ? (uint32_t)eng->types->ident_link[id] << BUSTER_WF_LINK_LOG_VIS_SHIFT : 0u;
+}
+
+// Gives the identifiers of the log's entries what these say: a preamble's, when those of a unit behind it are gone.
+BUSTER_WF_PRESERVE_COLD
+static void wf_link_log_apply_cold(WfEngine* eng)
+{
+    for (uint32_t i = 0u; i < eng->link_log_count; i += 1u)
+    {
+        const uint32_t entry = eng->types->link_log[i];
+        eng->types->ident_link[entry & BUSTER_WF_LINK_LOG_ID_MASK] = (uint8_t)(entry >> BUSTER_WF_LINK_LOG_VIS_SHIFT);
+    }
 }
 
 static inline uint8_t wf_ident_vis_get(const WfEngine* eng, uint32_t id)
 {
-    return (uint8_t)((eng->ident_ty_extra[id] >> BUSTER_WF_IDENT_VIS_SHIFT) & 3u);
+    return (uint8_t)((wf_ident_link(eng, id) >> BUSTER_WF_LINK_LOG_VIS_SHIFT) & 3u);
 }
 
+// Appends an entry with bits, BUSTER_WF_LINK_LOG_WEAK or a visibility, and those that id has.
+BUSTER_WF_PRESERVE_COLD
+static void wf_note_ident_link(WfEngine* eng, uint32_t id, uint32_t bits)
+{
+    const uint32_t all = wf_ident_link(eng, id) | bits;
+    if (BUSTER_LIKELY(eng->link_log_count < BUSTER_WF_LINK_LOG_CAP))
+    {
+        eng->types->link_log[eng->link_log_count] = id | all;
+        eng->link_log_count += 1u;
+        eng->types->ident_link[id] = (uint8_t)(all >> BUSTER_WF_LINK_LOG_VIS_SHIFT);
+        wf_set_ty_extra_full(eng, id, (uint16_t)(eng->ident_ty_extra[id] | BUSTER_WF_IDENT_LINK_BIT));
+    }
+    else
+    {
+        wf_fail_cold(eng, "too many names with a visibility or the weak attribute");
+    }
+}
+
+// The first visibility but the default that a declaration gives an identifier stays its own (#5303).
 static inline void wf_note_ident_vis(WfEngine* eng, uint32_t id, uint8_t vis)
 {
-    if (vis != STV_DEFAULT && id != 0u && id < BUSTER_WF_MAX_IDENTS)
+    if (vis != STV_DEFAULT && id != 0u && id < BUSTER_WF_MAX_IDENTS && wf_ident_vis_get(eng, id) == STV_DEFAULT)
     {
-        const uint16_t old = eng->ident_ty_extra[id];
-        if (((old >> BUSTER_WF_IDENT_VIS_SHIFT) & 3u) == STV_DEFAULT)
-        {
-            wf_set_ty_extra_full(eng, id, (uint16_t)(old | ((uint32_t)vis << BUSTER_WF_IDENT_VIS_SHIFT)));
-        }
+        wf_note_ident_link(eng, id, (uint32_t)vis << BUSTER_WF_LINK_LOG_VIS_SHIFT);
     }
+}
+
+// `noreturn` at token p, DEPTH parentheses deep if it is what a declaration at file scope says of its function (#6319).
+static inline void wf_note_noreturn(WfEngine* eng, uint32_t p, uint8_t depth)
+{
+    const WfTile* const tile = eng->tile;
+    eng->decl_link_attrs |= tile->paren_depth[p] == depth && tile->brace_depth[p] == 0u ? BUSTER_WF_LINK_NORETURN : 0u;
 }
 
 // Clears the per-declaration attribute fields of #5572 (see decl_link_attrs).
@@ -4214,6 +4487,15 @@ static inline void wf_reset_decl_link_attrs(WfEngine* eng)
     eng->decl_dtor_prio = 0u;
     eng->decl_cleanup_fn = 0u;
     eng->decl_ifunc_id = 0u;
+}
+
+// Forgets a unit's code that can't run, in which the engine still is if the unit failed there.
+static inline void wf_reset_dead_code(WfEngine* eng)
+{
+    eng->dead = false;
+    eng->walk_base = 1u;
+    eng->no_return_p = 0u;
+    eng->dead_name_count = 0u;
 }
 
 // The visibility a file-scope declaration gives its name: its own `visibility` attribute, else the
@@ -5091,6 +5373,10 @@ struct WfPreScalars
     uint32_t init_fn_count;
     uint32_t sec_obj_count;
     uint32_t fn_align_count;
+    uint32_t type_row_count;
+    uint32_t stand_in_count;
+    uint32_t link_log_count;
+    uint32_t redeclared_count;
     uint32_t cond_ran_mask;
     uint8_t pragma_pack;
     uint8_t pragma_pack_sp;
@@ -5098,7 +5384,7 @@ struct WfPreScalars
     uint8_t pragma_visibility;
     uint8_t pragma_visibility_sp;
     uint8_t pragma_visibility_stk[16];
-    WfTyEx last_ty_extra;
+    uint16_t last_type_code;
     uint8_t cond_active_cidx;
     uint8_t cond_active_inc_depth;
     bool has_macros;
@@ -5492,7 +5778,7 @@ static void wf_pre_undo_memb_cold(WfEngine* eng, uint32_t idx, uint32_t ins_w, b
 #define BUSTER_WF_INL_PARAMS_LAZY 0x02u
 #define BUSTER_WF_INL_DATA_PACKED 0x04u
 #define BUSTER_WF_INL_C99_ONLY 0x08u
-#define BUSTER_WF_INL_KR_FLOAT 0x10u // an old-style definition with float parameters, which arrive as promoted doubles (#5882)
+#define BUSTER_WF_INL_KR_PROMOTED 0x10u // an old-style definition with a float or _Bool parameter that arrives promoted (#5882)
 #define BUSTER_WF_INL_ALWAYS 0x20u   // `always_inline` (#5830)
 
 typedef struct WfDeferredInline WfDeferredInline;
@@ -5673,7 +5959,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fn_sig_param_word(const
 
 static inline __attribute__((always_inline)) uint32_t wf_fn_sig_param_type(const WfEngine* eng, const WfFnSig* sig, uint32_t idx)
 {
-    return wf_param_word_type(wf_fn_sig_param_word(eng, sig, idx));
+    return wf_param_word_type(eng, wf_fn_sig_param_word(eng, sig, idx));
 }
 
 BUSTER_WF_PRESERVE_COLD
@@ -6206,9 +6492,9 @@ struct WfCensus
 
 #define BUSTER_WF_REC_MAGIC UINT32_C(0x31524657) // "WFR1"
 // A reader takes the version it was written for and refuses any other: the records are the structures below as they stand.
-// Change it with any of them. Version 2 (#5959) has a symbol's type extras in 16 bits, BUSTER_WF_TYEX_*, where version 1
-// had them in 8 bits of another meaning.
-#define BUSTER_WF_REC_VERSION 3u
+// Change it with any of them. Version 4 (#6202) has the types that have rows in a section of their own, and the code of
+// each symbol's, member's and parameter's type.
+#define BUSTER_WF_REC_VERSION 4u
 
 typedef struct WfRecFileHeader WfRecFileHeader;
 struct WfRecFileHeader
@@ -6225,6 +6511,7 @@ struct WfRecFileHeader
     uint32_t n_i64s;
     uint32_t n_f64s;
     uint32_t n_idents;
+    uint32_t n_types;
 };
 
 typedef struct WfRecSym WfRecSym;
@@ -6237,10 +6524,10 @@ struct WfRecSym
     int64_t val;  // enum value or const_val
     uint8_t kind; // WfBindKind
     uint8_t pad[3];
-    uint32_t extras; // WfTyEx, whole: a code's number means nothing outside the engine
+    uint32_t code; // its type's, BUSTER_WF_TYPE_*: a row is WfRecType.number of the same unit
 };
 
-_Static_assert(sizeof(WfRecSym) == 32u && offsetof(WfRecSym, extras) == 28u, "WfRecSym is part of BUSTER_WF_REC_VERSION's format");
+_Static_assert(sizeof(WfRecSym) == 32u && offsetof(WfRecSym, code) == 28u, "WfRecSym is part of BUSTER_WF_REC_VERSION's format");
 
 typedef struct WfRecStruct WfRecStruct;
 struct WfRecStruct
@@ -6264,7 +6551,17 @@ struct WfRecField
     uint32_t ty;
     uint8_t bf_pos;
     uint8_t bf_width;
-    uint16_t pad;
+    uint16_t code; // its type's
+};
+
+// A type that has a row, and for an enum its integer type's word, 0 if the unit doesn't complete it.
+typedef struct WfRecType WfRecType;
+struct WfRecType
+{
+    uint32_t unit_id;
+    uint32_t number;
+    WfTypeRow row;
+    uint32_t enum_word;
 };
 
 typedef struct WfRecFunc WfRecFunc;
@@ -6286,6 +6583,7 @@ struct WfRecFunc
     uint32_t flags; // bit0=variadic, bit1=sret, bit2=has_cold
     uint32_t param_ids[BUSTER_WF_MAX_PARAMS];
     uint32_t param_tys[BUSTER_WF_MAX_PARAMS];
+    uint16_t param_codes[BUSTER_WF_MAX_PARAMS]; // their types'
 };
 
 typedef struct WfRecTok WfRecTok;
@@ -6336,6 +6634,10 @@ struct WfRecorder
     WfRecField* fields;
     uint32_t field_count;
     uint32_t field_cap;
+
+    WfRecType* types;
+    uint32_t type_count;
+    uint32_t type_cap;
 
     WfRecFunc* funcs;
     uint32_t func_count;

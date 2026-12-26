@@ -255,6 +255,7 @@ struct WfVlUnit
 // open_array_gnu.c, compiled by wavefront and by gcc, has compound literals with a flexible array member, which gcc
 // accepts and clang refuses. Its block-scope static objects are wavefront's own extension, which neither accepts: their
 // values are the fixture's, and no evidence of conformance.
+// overflow.c has __builtin_add_overflow and its like for each pair of integer types and each type of the result (#5638).
 // builtins.c checks the supported ordinary builtins still compile and run, including <math.h> signbit and its
 // __builtin_signbit* expansion, while unknown __builtin_* calls are refused with a diagnostic naming the builtin
 // and no object (#5565).
@@ -296,6 +297,8 @@ struct WfVlUnit
 // comparisons, conditionals, comma, calls, member access and string literals. declarator_types.c checks function
 // definitions and prototypes returning pointers to arrays, multi-dimensional and struct arrays, static and typedef
 // array returns, pointer-to-array objects and function-returning-function-pointer controls (#5594).
+// types.c computes with types that have a row in the unit's table, and by the rules that are written once (#6202): enums that
+// a pointer names before their bodies, typedefs' alignments, vectors, `_Atomic` pointers, `?:` and pointer steps.
 // init_string.c and init_arith.c cover the short string initializer and constant arithmetic slices of #5578:
 // brace-enclosed strings for declared and unsized arrays (file-scope, static locals, automatic, nested members and rows
 // with trailing commas, and compound literals), the address of a string literal, and mixed floating/integer constant
@@ -344,6 +347,9 @@ struct WfVlUnit
 // inline definitions without an external one, as always_inline_c99.c's are, which have loops and early returns: those
 // programs link only if every call is expanded, as does always_inline_scope.c, whose bodies close blocks in the scope of the
 // caller's cleanup variables and tags (#6199) and have arrays of variable length (#5560). All at every tile target.
+// dead_code.c has code that can't run (#6319) before and between code that uses the same strings, constants, static objects and
+// tables, and around the ends of such code, which is longer than the buffer of micro-ops; at every tile target too. What it
+// leaves in the object is checked by references/dead_code.txt.
 // generic_const.c puts _Generic in constant expressions of every kind (#6052), at every tile target too; a selection whose
 // result expression is no constant, or that picks nothing, is refused.
 // sizeof_operand.c gives sizeof and _Alignof operands that go on after their parentheses, `sizeof (a)[i]` (#5989), in
@@ -386,7 +392,7 @@ struct WfVlUnit
 // `_Atomic` scalar of each kind by eleven kinds of expression and in inlined functions; wf_opt_atomic reads the locks from its
 // object (#6229). compare_exchange.c has __atomic_compare_exchange_n at every width, which writes `*expected` only when it
 // fails (#6259), with operands, arguments and stepped variables that wait for its value.
-// volatile_unused.c has volatile objects whose value nobody uses, in 131 functions (#6230): its main closes the objects' pages and prints every
+// volatile_unused.c has volatile objects whose value nobody uses, in 133 functions (#6230): its main closes the objects' pages and prints every
 // access of each function in order.
 // narrow_call_callee.c and narrow_call_caller.c are the two sides of calls with _Bool, char and short parameters and
 // results (#5557, #5669): the caller extends each such argument to 32 bits by the parameter's type and each such result
@@ -476,6 +482,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "asm_atomics", true },
     { "assign_operand", true },
     { "attr_cleanup", true },
+    { "attr_front", true },
     { "attr_init", true },
     { "atomic_layout", true },
     { "atomic_paths", false },
@@ -490,6 +497,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "bool_conversion", false },
     { "builtins", false },
     { "builtin_convert", true },
+    { "overflow", true },
     { "builtin_types", true },
     { "brace_depth", true },
     { "enum_scope", true },
@@ -513,6 +521,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "compact_encode", true },
     { "compound_wide", false },
     { "cond", false },
+    { "dead_code", true },
     { "decl_list", true },
     { "decl_phrase", true },
     { "counter_args", true },
@@ -522,6 +531,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "declarator_types", true },
     { "declared_scope", false },
     { "deep_operand", true },
+    { "deep_pointers", true },
     { "dense", true },
     { "digraph", true },
     { "directive_name", true },
@@ -546,6 +556,9 @@ static const WfVlUnit wf_vl_units[] = {
     { "fold_reloc", true },
     { "for_scope", true },
     { "func_name", true },
+    { "function_name_sum", true },
+    { "function_step", true },
+    { "function_truth", true },
     { "generic_arms", true },
     { "generic_const", true },
     { "gnu_field_designator", false },
@@ -596,6 +609,8 @@ static const WfVlUnit wf_vl_units[] = {
     { "pragma_pack_body", false },
     { "predefines", false },
     { "prefetch", false },
+    { "prototypes", true },
+    { "prototypes_gnu", true },
     { "builtin_args", false },
     { "paren_declarators", false },
     { "record_layout", true },
@@ -633,6 +648,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "hash_line", true },
     { "hash_line_crlf", true },
     { "hash_line_blank", true },
+    { "members", true },
     { "splice_token", true },
     { "splice_token_crlf", true },
     { "splice_token_blank", true },
@@ -663,6 +679,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "transparent_union", true },
     { "two_phase", true },
     { "type_quals", true },
+    { "types", true },
     { "ucn", false },
     { "uint_fold", false },
     { "unity", true },
@@ -1226,8 +1243,8 @@ static const WfVlRow wf_vl_builtins[] = {
     { "int f(int x) { char *p = __builtin_alloca(x); return p != 0; }", "'__builtin_alloca'", false },
     { "int f(void) { return __builtin_types_compatible_p(int, long); }", "'__builtin_types_compatible_p'", false },
     { "int f(int x) { return __builtin_choose_expr(1, x, 0); }", "'__builtin_choose_expr'", false },
-    { "int f(int x) { int r; return __builtin_add_overflow(x, 1, &r); }", "'__builtin_add_overflow'", false },
-    { "int f(unsigned long x) { return __builtin_clzl(x); }", "'__builtin_clzl'", false },
+    { "int f(int x) { int r; return __builtin_sadd_overflow(x, 1, &r); }", "'__builtin_sadd_overflow'", false },
+    { "int f(long x) { return __builtin_clrsbl(x); }", "'__builtin_clrsbl'", false },
     { "void f(char *d, const char *s) { __builtin_memcpy(d, s, 4); }", "'__builtin_memcpy'", false },
     { "int f(double x) { return __builtin_isfinite(x); }", "'__builtin_isfinite'", false },
     { "int f(int x) { return __builtin_abs(x); }", "'__builtin_abs'", false },
@@ -1334,7 +1351,7 @@ static const WfVlRow wf_vl_atomic[] = {
     { "_Atomic long atm_a; void atm_f(void) { atm_a /= (long double)2; }", NULL, false },
     { "_Atomic double atm_a; void atm_f(void) { atm_a += (long double)2; }", NULL, false },
     { "_Atomic float atm_a; void atm_f(void) { atm_a *= (__int128)2; }", NULL, false },
-    { "_Atomic double atm_a; void atm_f(void) { atm_a %= 2; }", NULL, false },
+    { "_Atomic double atm_a; void atm_f(void) { atm_a %= 2; }", "'%', a shift or a bitwise operator on a floating value", false },
 };
 
 static const char* const wf_vl_splices[] = {
@@ -2478,6 +2495,11 @@ static const WfVlRow wf_vl_declarator[] = {
     { "int f(void) { int (*(*p)(void))[2][1][1][1][1][1][1][1][3] = 0; return p != 0; }", "more than eight array dimensions", false },
     { "int (*(*(*(*(*(*(*p)(void))(void))(void))(void))(void))(void))(void);", NULL, true },
     { "int (*(*(*(*(*(*(*(*p)(void))(void))(void))(void))(void))(void))(void))(void);", "unexpected '('", false },
+    // Up to sixteen stars in a row have qualifiers (#6077).
+    { "struct S { int (*************** const x)[2]; } s; _Static_assert(_Generic(&s.x, int (*************** const *)[2]: 1, default: 0), \"\");", NULL, true },
+    { "struct S { int (**************** const x)[2]; } s; _Static_assert(_Generic(&s.x, int (****************)[2]: 0, int (*****************)[2]: 0, default: 1), \"\");", NULL, true },
+    { "struct S { int (***************** const x)[2]; } s;", "a qualifier behind more than sixteen pointers in a row", false },
+    { "int f(x) int ***************** volatile x; { return x != 0; }", "a qualifier behind more than sixteen pointers in a row", false },
 };
 
 static const char wf_vl_char_raw[] = "int cr_raw(int i)\n{\n    int r = 0;\n    switch (i)\n    {\n    case 0: r = '\351'; break;\n    case 1: r = '\200' + 1; break;\n    case 2: r='\377'; break;\n    case 3: r = ('\351' < 0); break;\n    case 4: r = 'a\351'; break;\n    default: r = -1000; break;\n    }\n    return r;\n}\nint cr_raw_case(int v)\n{\n    int r = 0;\n    switch (v)\n    {\n    case '\351': r = 1; break;\n    case '\200': r = 2; break;\n    default: r = -1; break;\n    }\n    return r;\n}\nconst long cr_raw_long[] = { '\351', '\200', 1 };\nconst int cr_raw_int[] = { '\351', '\377' };\nconst signed char cr_raw_schar = '\351';\nunsigned cr_raw_pp(void)\n{\n    unsigned r = 0;\n#if '\351' == -23\n    r |= 1u;\n#endif\n#if '\200' < 0\n    r |= 2u;\n#endif\n    return r;\n}\n";
@@ -2541,10 +2563,10 @@ static const WfVlGroup wf_vl_groups[] = {
     { "vector_div", BUSTER_WF_VL_ROWS(wf_vl_vector), .clang = WF_VL_CLANG_ACCEPTS },
     { "vector_div, invalid", BUSTER_WF_VL_ROWS(wf_vl_vector_invalid), .clang = WF_VL_CLANG_UNASKED },
     // Atomic compound assignment computes in an integer of at most 64 bits, float or double: a long double or
-    // wider-than-64-bit operand, and an operator C does not allow on a floating operand, is refused instead of silently
-    // running through the other emitters.
+    // wider-than-64-bit operand is refused instead of silently running through the other emitters. C has no `%=` for a
+    // floating operand.
     { "atomic_rmw", BUSTER_WF_VL_ROWS(wf_vl_atomic), .clang = WF_VL_CLANG_UNASKED,
-      .pattern = "atomic compound assignment with a long double, wider-than-64-bit or invalid operand is not supported" },
+      .pattern = "atomic compound assignment with a long double, wider-than-64-bit or invalid operand is not supported|on a floating value" },
     // A bit-field wider than its type (C17 6.7.2.1p4): the packed split load and store paths of #5558 shifted past 31 bits on
     // such a field (#5790, a libFuzzer finding).
     { "bf_wide", BUSTER_WF_VL_ROWS(wf_vl_bit_field), .pattern = "width of bit-field exceeds the width of its type" },
@@ -2974,6 +2996,10 @@ static void wf_vl_differentials(WfFx* fx)
 {
     // The largest supported alignments: 4096, and 96 bytes of stack arguments beside a 64-byte-aligned local (#5571).
     wf_vl_differential(fx, "align_edge", BUSTER_WF_VL_SOURCE(fx, "extra/align_edge.c"), BUSTER_WF_VL_SOURCE(fx, "extra/align_edge_main.c"), NULL, "-no-pie", "38\n");
+    // Above 4 GB a function's address that was cut to 32 bits shows (#6169).
+    wf_vl_differential(fx, "function_step", BUSTER_WF_VL_SOURCE(fx, "function_step.c"), BUSTER_WF_VL_SOURCE(fx, "function_step_main.c"), NULL, "-pie", NULL);
+    // Loaded above 4 GB, a function's address that was computed in 32 bits is wrong (#6169).
+    wf_vl_differential(fx, "function_name_sum, -pie", BUSTER_WF_VL_SOURCE(fx, "function_name_sum.c"), BUSTER_WF_VL_SOURCE(fx, "function_name_sum_main.c"), NULL, "-pie", "1 1 1\n");
     // The GNU alternate keyword is mode-sensitive (#5588): strict C17 keeps `asm` an identifier while __asm__ stays available, and
     // GNU modes still accept `asm` barriers and renames.
     wf_vl_differential(fx, "asm_ident", BUSTER_WF_VL_SOURCE(fx, "asm_ident.c"), BUSTER_WF_VL_SOURCE(fx, "asm_ident_main.c"), "-std=c17", "-pthread", NULL);
@@ -4922,6 +4948,7 @@ static void wf_vl_feature(WfFx* fx, uint32_t index)
     snprintf(text, sizeof(text), "int printf(const char *, ...);\n%s\n", feature->program);
     wf_fx_need(fx, wf_write_text(wf_dr_at(fx, "use.c"), text) ? 0 : 1, "use.c");
     snprintf(arguments, sizeof(arguments), "-w %s use.c -o want -lm", feature->option != NULL ? feature->option : "");
+    const bool v4_runs = __builtin_cpu_supports("x86-64-v4") != 0;
     if (wf_vl_produce(fx, feature->macro, fx->clang, arguments, "want"))
     {
         for (uint32_t t = 0u; t < BUSTER_WF_FX_COUNT(targets); t += 1u)
@@ -4938,7 +4965,8 @@ static void wf_vl_feature(WfFx* fx, uint32_t index)
             else if (defined != feature->absence)
             {
                 snprintf(arguments, sizeof(arguments), "%s -c -w use.c -o use.o", targets[t]);
-                if (wf_vl_produce(fx, label, fx->cc, arguments, "use.o") && wf_vl_produce(fx, label, fx->clang, "use.o -o got -lm", "got"))
+                if (wf_vl_produce(fx, label, fx->cc, arguments, "use.o") && wf_vl_produce(fx, label, fx->clang, "use.o -o got -lm", "got") &&
+                    (v4_runs || t < 5u))
                 {
                     wf_vl_same_programs(fx, label, wf_dr_at(fx, "want"), wf_dr_at(fx, "got"), NULL, NULL);
                 }
