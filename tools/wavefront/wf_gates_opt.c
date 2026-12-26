@@ -386,6 +386,7 @@ static bool wf_opt_value_item(const WfOptPool* pool, uint32_t item)
     char* cc_plain[] = { (char*)cfg->wf_cc_bin, std, "-w", "-c", unit, "-o", path[PLAIN], NULL };
     char* ld_ref[] = { path[REF], path[HARNESS], "-lm", "-lpthread", "-o", path[REF_EXE], NULL };
     char* ld_opt[] = { path[OPT], path[HARNESS], "-lm", "-lpthread", "-o", path[OPT_EXE], NULL };
+    char outcome[128];
     const char* failed = NULL;
     if (wf_run_proc(cc_ref, values, NULL, log, log, NULL, 0u, 60u) != 0 || wf_run_proc(cc_main, values, NULL, log, log, NULL, 0u, 60u) != 0 ||
         !wf_link(cfg, ld_ref, true, pool->dir, log, 60u))
@@ -409,7 +410,11 @@ static bool wf_opt_value_item(const WfOptPool* pool, uint32_t item)
     {
         const int want = wf_opt_run_to(path[REF_EXE], pool->dir, path[REF_OUT]);
         const int got = wf_opt_run_to(path[OPT_EXE], pool->dir, path[OPT_OUT]);
-        failed = got != want || !wf_files_equal(path[REF_OUT], path[OPT_OUT]) ? "it doesn't print what clang's code does" : NULL;
+        if (!wf_fx_results_agree(want, path[REF_OUT], got, path[OPT_OUT]))
+        {
+            snprintf(outcome, sizeof(outcome), "program status %d, clang's status %d, expected two zero statuses and the same output", got, want);
+            failed = outcome;
+        }
     }
     const WfOptFallback expected = wf_opt_expected_fallbacks(name);
     const uint32_t reported = failed == NULL ? wf_opt_reported(path[REPORT]) : expected.functions;
