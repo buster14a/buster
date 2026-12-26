@@ -12,8 +12,9 @@
 // pad is then timed again there with twice the copies, and that ratio decides. A clear first pass can end early when
 // no remaining sample can bring its 25-round ratio close to the limit (wfs_clear).
 //
-// `send` starts `--sweep run DIR` there, detached. It takes the lock for one `--sweep hold DIR` after another, with a pause
-// between them. A hold budgets 100 s, allowing a full run of the next corpus (wfs_budget_ns). A cut costs one cell.
+// `send` starts `--sweep run DIR` there, detached. Only the two oldest live sweeps request machine time. Each takes the
+// machine's lock for one `--sweep hold DIR` at a time, with a pause between holds. A hold budgets 100 s, allowing a
+// full run of the next corpus (wfs_budget_ns). A cut costs one cell.
 // Its last line in run.log says what its time went on.
 //
 // DIR/manifest has the settings and the hashes of wf_bench, the drivers and the inputs. Its own hash is the sweep's
@@ -28,6 +29,8 @@
 // left to time), then the steps and the self-test.
 
 #include "wf_driver_flags.h"
+
+#include <sys/file.h>
 
 #define BUSTER_WFS_PADS 8u
 #define BUSTER_WFS_ARMS 4u
@@ -580,6 +583,84 @@ static int wfs_hold(const char* directory, const char* self)
     return status;
 }
 
+// A batch of sweeps used to put a waiter per sweep in front of every other measurement. Admit two sweeps
+// at a time, so one can request the machine while the other pauses. This is separate from the machine's
+// lock, which exclusive.sh still takes for each individual hold, alongside CI and other measurements.
+typedef struct WfsTicket WfsTicket;
+struct WfsTicket
+{
+    int fd;
+    off_t position;
+};
+
+// Each sweep gets a byte, in arrival order. Only the Linux open-file-description lock marks it as live.
+// Closing or losing the runner releases it, including on SIGKILL. No stale tickets to reap or PIDs to reuse.
+static WfsTicket wfs_ticket(const char* path)
+{
+    const int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0 || flock(fd, LOCK_EX) != 0)
+    {
+        wfb_corpora_die("cannot open the sweep queue %s: %s", path, strerror(errno));
+    }
+    const off_t position = lseek(fd, 0, SEEK_END);
+    struct flock live = {
+        .l_type = F_WRLCK,
+        .l_whence = SEEK_SET,
+        .l_start = position,
+        .l_len = 1,
+    };
+    if (position < 0 || write(fd, ".", 1u) != 1 || fcntl(fd, F_OFD_SETLK, &live) != 0 || flock(fd, LOCK_UN) != 0)
+    {
+        wfb_corpora_die("cannot join the sweep queue %s: %s", path, strerror(errno));
+    }
+    return (WfsTicket){ .fd = fd, .position = position };
+}
+
+// One live position in [begin, end), or end if none. GETLK makes no promise which one it finds.
+static off_t wfs_live(int fd, off_t begin, off_t end)
+{
+    struct flock other = {
+        .l_type = F_WRLCK,
+        .l_whence = SEEK_SET,
+        .l_start = begin,
+        .l_len = end - begin,
+    };
+    if (begin < end && fcntl(fd, F_OFD_GETLK, &other) != 0)
+    {
+        wfb_corpora_die("cannot read the sweep queue: %s", strerror(errno));
+    }
+    return begin < end && other.l_type != F_UNLCK ? other.l_start : end;
+}
+
+static bool wfs_admitted(WfsTicket ticket)
+{
+    // At most one older sweep may still be alive. Look on both sides of the first match for a second.
+    const off_t end = ticket.position;
+    const off_t earlier = wfs_live(ticket.fd, 0, end);
+    return earlier == end || (wfs_live(ticket.fd, 0, earlier) == earlier && wfs_live(ticket.fd, earlier + 1, end) == end);
+}
+
+static int wfs_wait_turn(const char* directory)
+{
+    const uint64_t start = wfb_now_ns();
+    // Stand-in lock trials have their own queue beside the trial directories.
+    const bool trial = wfb_corpora_setting("BUSTER_SWEEP_LOCK", "")[0] != '\0';
+    const char* path = trial ? wfb_text("%s/../.wf-sweep-queue", directory) : wfb_text("%s/buster-fast-bench/.wf-sweep-queue", wfb_corpora_setting("HOME", "."));
+    const WfsTicket ticket = wfs_ticket(path);
+    if (!wfs_admitted(ticket))
+    {
+        puts("sweep: queued behind earlier sweeps, waiting for one of two places");
+        fflush(stdout);
+        do
+        {
+            sleep(1u);
+        }
+        while (!wfs_admitted(ticket));
+    }
+    printf("sweep: admitted after %.2f s in the sweep queue\n", 1e-9 * (double)(wfb_now_ns() - start));
+    return ticket.fd;
+}
+
 static int wfs_run(const char* directory, const char* self)
 {
     const WfsSettings settings = wfs_settings(wfs_plain(directory));
@@ -598,16 +679,22 @@ static int wfs_run(const char* directory, const char* self)
     // `report` may come before the first cell is timed.
     wfs_expect(wfs_shell("mkdir -p '%s/raw'", directory), "making raw/");
     const unsigned pause = (unsigned)atoi(wfb_corpora_setting("BUSTER_SWEEP_PAUSE", "30"));
+    const unsigned between_holds = (unsigned)atoi(wfb_corpora_setting("BUSTER_SWEEP_PAUSE", "1"));
+    const int place = wfs_next(directory, &settings, 0u).left ? wfs_wait_turn(directory) : -1;
     int failures = 0;
-    while (failures < 3 && wfs_next(directory, &settings, 0u).left)
+    while (place >= 0 && failures < 3 && wfs_next(directory, &settings, 0u).left)
     {
         const int status = wfs_shell("\"%s\" '%s' --sweep hold '%s'", wfb_corpora_setting("BUSTER_SWEEP_LOCK", "$HOME/buster-fast-bench/exclusive.sh"), self, directory);
         failures = status == 0 ? 0 : failures + 1;
         if (wfs_next(directory, &settings, 0u).left)
         {
-            // Others wait for the lock too.
-            sleep(pause);
+            // Yield between successful turns. Keep the longer backoff for a failing run.
+            sleep(status == 0 ? between_holds : pause);
         }
+    }
+    if (place >= 0)
+    {
+        close(place);
     }
     printf("sweep: %s\n", failures < 3 ? "finished" : "stopped after three holds that failed");
     return failures < 3 ? 0 : 1;
@@ -811,6 +898,27 @@ static bool wfs_test_limits(void)
     return ok && !wfs_pair_clear(&config, wfs_labels, 4, samples, 15);
 }
 
+// Four independent descriptions of the same queue. Finish the second out of order, then cancel a waiter.
+static bool wfs_test_queue(const char* work)
+{
+    const char* const path = wfb_text("%s/queue", work);
+    const WfsTicket first = wfs_ticket(path);
+    const WfsTicket second = wfs_ticket(path);
+    const WfsTicket third = wfs_ticket(path);
+    const WfsTicket fourth = wfs_ticket(path);
+    bool ok = wfs_admitted(first) && wfs_admitted(second) && !wfs_admitted(third) && !wfs_admitted(fourth);
+    close(second.fd);
+    ok = ok && wfs_admitted(first) && wfs_admitted(third) && !wfs_admitted(fourth);
+    const WfsTicket fifth = wfs_ticket(path);
+    close(fourth.fd);
+    ok = ok && !wfs_admitted(fifth);
+    close(first.fd);
+    ok = ok && wfs_admitted(third) && wfs_admitted(fifth);
+    close(third.fd);
+    close(fifth.fd);
+    return ok;
+}
+
 static int wfb_self_test_sweep(void)
 {
     static const struct
@@ -853,6 +961,11 @@ static int wfb_self_test_sweep(void)
     };
     char work[] = "/tmp/wf-bench-sweep.XXXXXX";
     bool ok = mkdtemp(work) != NULL && wfs_shell("mkdir '%s/raw'", work) == 0;
+    if (ok && !wfs_test_queue(work))
+    {
+        fputs("wf_bench --self-test FAIL: --sweep's queue order and cancellation\n", stderr);
+        ok = false;
+    }
     if (!wfs_test_limits())
     {
         fputs("wf_bench --self-test FAIL: --sweep's early stopping bounds\n", stderr);
@@ -956,7 +1069,7 @@ static int wfb_self_test_sweep(void)
     ok = ok && ordered && apart && flags_ok;
     (void)wfs_shell("rm -rf '%s'", work);
     printf("wf_bench --self-test: --sweep %s (%zu sets of samples: the arms' order cancels, and those that aren't whole or have another receipt don't count; the order of work, "
-           "with a retest cut short; two bases of one head stay apart; %zu per-revision buster-wf-opt flag cases)\n",
+           "with a retest cut short; two bases of one head stay apart; sweep queue admission and cancellation; %zu per-revision buster-wf-opt flag cases)\n",
            ok ? "PASS" : "FAIL", sizeof(cases) / sizeof(cases[0]), sizeof(flag_cases) / sizeof(flag_cases[0]));
     return ok ? 0 : 1;
 }

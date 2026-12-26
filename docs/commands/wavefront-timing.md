@@ -53,6 +53,14 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     `BUSTER_SWEEP_BASE` names another base. All eight corpora at eight pads give 64 cells before retests. Each hold aims
     for 100 s. To decide whether another cell fits, the runner uses that corpus's time per round and allows for all
     25 rounds with the planned copy count. Until the corpus has run once, it uses the longest cell in the hold.
+  - **The queue.** Only the two oldest live compiler sweeps request time on the 9700X. One can wait for the machine
+    while the other measures. Each still takes the exclusive lock for one hold at a time. CI and other measurements
+    use that same lock between holds. A successful turn leaves a one-second pause. A failed one backs off for 30 s.
+    A batch returns its first results sooner at the cost of a later start for subsequent sweeps.
+
+    The runner logs the time it waited for admission separately from `exclusive.sh`'s machine wait. Each sweep gets
+    one byte in `~/buster-fast-bench/.wf-sweep-queue` in arrival order. Only a live lock on the byte counts. Exiting
+    or killing the runner frees its place automatically. Leave the file in place while sweeps are running.
   - **What counts.** `DIR/manifest` has the corpora, the driver's flag, both revisions and the hashes of `wf_bench`, the drivers
     and the inputs. Its own hash names the sweep's directory on the 9700X and closes each corpus's samples at each pad, which
     count only with every run of every recorded round once, in order. Use the current `wf_bench` for `report`. It checks
