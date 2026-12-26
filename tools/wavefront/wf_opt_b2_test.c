@@ -29,6 +29,7 @@
 #include "wf_opt_b2_faults.c"
 #include "wf_opt_b2_native.c"
 #include "wf_opt_b2_graphs.c"
+#include "wf_opt_b2_prices.c"
 
 static uint64_t b2_now_ns(void)
 {
@@ -1992,6 +1993,7 @@ static bool b2_run_exec(const WfOptModule* covered, uint32_t inputs, bool every)
         }
         int status = 0;
         ok = b2x_run_suite(s, covered, inputs, faults);
+        ok = b2_check_suite_prices(s) && ok;
         ok = (!faults || b2x_ended_well(checked, &status)) && ok;
         ok = b2x_ended_well(native, &status) && ok;
     }
@@ -2253,7 +2255,7 @@ int main(int argc, char** argv)
     if (arg_ok && do_self_test)
     {
         rc = (b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_run_float_conditions(quiet) && b2_run_described(quiet) && b2_run_graphs(quiet) && b2_run_loop_order(quiet) && b2_run_register_numbers(quiet) &&
-              b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) && b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_operand_symbols(quiet) && b2_run_wide_refusals(quiet) && b2_run_write_blocks(quiet)) ? 0 : 1;
+              b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) && b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_operand_symbols(quiet) && b2_run_wide_refusals(quiet) && b2_run_call_prices(quiet) && b2_run_write_blocks(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
     {
@@ -2390,7 +2392,7 @@ int main(int argc, char** argv)
                     }
                     if (all_ok && err.ok && (kernel_mask & WF_B2_K_RA) != 0u)
                     {
-                        wf_b2_verify_ra(&v_arena, fn, fi, &out, &err);
+                        (void)(wf_b2_verify_ra(&v_arena, fn, fi, &out, &err) && b2_check_prices(&v_arena, fn, fi, &out, &err));
                     }
                     if (all_ok && err.ok)
                     {

@@ -76,7 +76,7 @@ static bool b2x_compile_func(B2xCode* code, const WfOptModule* mod, uint32_t fi,
 static bool b2x_compile(B2xCode* code, const WfOptModule* mod)
 {
     memset(code, 0, sizeof(*code));
-    const size_t cap = UINT64_C(256) << 20;
+    const size_t cap = UINT64_C(512) << 20;
     code->soa_ok = wf_b2_soa_build_from_mod(mod, &code->soa, cap);
     code->work_ok = code->soa_ok && wf_b2_work_init(&code->work, cap);
     code->work.syms = mod->syms;
@@ -860,7 +860,7 @@ static B2xFinding b2x_find(B2xSuite* s, const B2xCase* c, uint32_t cap, WfB2iSha
 // Reads G's text into MOD, which this makes.
 static bool b2x_parse(const B2xGen* g, WfOptModule* mod, char* err, size_t err_cap)
 {
-    return wf_opt_mod_init_ex(mod, UINT64_C(1) << 30, 40960u, 40960u, 1u << 18, 1u << 21, 1u << 16, 1024u) &&
+    return wf_opt_mod_init_ex(mod, UINT64_C(1) << 30, BUSTER_B2X_CASE_CAP, BUSTER_B2X_CASE_CAP, 1u << 18, 1u << 21, 1u << 16, 1024u) &&
            wf_opt_parse_ir(g->text, strlen(g->text), mod, err, err_cap);
 }
 

@@ -195,8 +195,7 @@ static __attribute__((noinline, cold)) void wf_b2_emit_edge_slot(WfB2MopBuf* buf
     memset(&pm, 0, sizeof(pm));
     pm.op = load ? WF_MOP2_RELOAD_LOAD : WF_MOP2_SPILL_STORE;
     pm.width = width;
-    pm.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME | BUSTER_WF_PMOP_F_EDGE_MOVE |
-                         (load ? BUSTER_WF_PMOP_F_RELOAD_LOAD : BUSTER_WF_PMOP_F_SPILL_STORE));
+    pm.flags = BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME | BUSTER_WF_PMOP_F_EDGE_MOVE;
     pm.dst_reg = load ? reg : BUSTER_WF_B2_REG_NONE;
     pm.src0_reg = load ? BUSTER_WF_B2_REG_NONE : reg;
     pm.src1_reg = BUSTER_WF_B2_REG_NONE;
@@ -328,8 +327,7 @@ static void wf_b2_emit_edge_move_single(WfB2MopBuf* buf, const WfB2Slots* slots,
     {
         const uint16_t s = (uint16_t)(src_loc - BUSTER_WF_B2_PHYS_REG_COUNT);
         pm.op = WF_MOP2_RELOAD_LOAD;
-        pm.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME | BUSTER_WF_PMOP_F_RELOAD_LOAD |
-                             BUSTER_WF_PMOP_F_EDGE_MOVE);
+        pm.flags = BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME | BUSTER_WF_PMOP_F_EDGE_MOVE;
         pm.dst_reg = (uint8_t)dst_loc;
         pm.disp = wf_b2_slot_disp(slots, s);
         wf_b2_emit_pmop(buf, pm, wf_b2_cert_move(s));
@@ -338,8 +336,7 @@ static void wf_b2_emit_edge_move_single(WfB2MopBuf* buf, const WfB2Slots* slots,
     {
         const uint16_t s = (uint16_t)(dst_loc - BUSTER_WF_B2_PHYS_REG_COUNT);
         pm.op = WF_MOP2_SPILL_STORE;
-        pm.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME | BUSTER_WF_PMOP_F_SPILL_STORE |
-                             BUSTER_WF_PMOP_F_EDGE_MOVE);
+        pm.flags = BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME | BUSTER_WF_PMOP_F_EDGE_MOVE;
         pm.src0_reg = (uint8_t)src_loc;
         pm.disp = wf_b2_slot_disp(slots, s);
         wf_b2_emit_pmop(buf, pm, wf_b2_cert_move(s));
