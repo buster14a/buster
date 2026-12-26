@@ -761,6 +761,26 @@ static void b2x_gen_calls(B2xGen* g)
     b2x_def(g, B2X_ANY, "call_extern_indirect", "i32, f64", "i32", "  %2:ptr = symaddr @fmt\n  %3:ptr = symaddr @printf\n  %4:i32 = call.ind %3(%2, %0, %1) variadic\n  ret %4\n", BUSTER_B2X_ARGS(""));
     b2x_def(g, B2X_ANY, "call_f32", "f32", "f32", "  %1:f32 = call @h_f32(%0)\n  %2:f32 = fsub %1, %0\n  ret %2\n", BUSTER_B2X_ARGS(""));
     b2x_def(g, B2X_ANY, "call_none", "i64, f64", "f64", "  call @h_none()\n  %2:f64 = sitofp %0\n  call @h_none()\n  %3:f64 = fadd %2, %1\n  ret %3\n", BUSTER_B2X_ARGS(""));
+    // More live values than preserved registers. Two calls share one save. The
+    // arguments can read it directly, then the back edge needs registers again.
+    b2x_def(g, B2X_ANY, "call_pressure_loop", "i64, i64, i64, i64, i64, i64", "i64",
+            "  %6:i64 = iconst 0\n  %7:i64 = iconst 1\n  %8:i64 = iconst 3\n  br bb1\nbb1:\n  %9:i64 = phi2 %6, %17\n  %10:i64 = phi2 %0, %16\n"
+            "  %20:i64 = sub %1, %10\n  %21:i64 = sub %2, %20\n  %22:i64 = sub %4, %21\n  %23:i64 = sub %1, %22\n  %24:i64 = sub %2, %23\n"
+            "  %11:i64 = sub %5, %24\n  %12:i64 = or %4, %7\n  %13:i64 = udiv %11, %12\n  call @h_none()\n"
+            "  %14:i64 = call @h_ints(%5, %0, %13, %1, %4, %3, %2, %10, %5)\n  %15:i64 = sub %13, %14\n  %16:i64 = xor %13, %15\n"
+            "  %17:i64 = add %9, %7\n  %18:i1 = icmp ult %17, %8\n  cond_br %18, bb1, bb2\nbb2:\n  %19:i64 = xor %16, %10\n  ret %19\n", BUSTER_B2X_ARGS(""));
+    // A clobber can itself read a value used again in a successor. Only one
+    // of the two arms needs the store and the reload before its terminator.
+    b2x_def(g, B2X_MEMORY, "call_pressure_copy", "ptr, i64, i64, i64, i64, i64, i64", "i64",
+            "  %7:i1 = icmp ult %1, %2\n  cond_br %7, bb1, bb2\nbb1:\n  %8:ptr = symaddr @out\n  %9:i64 = iconst 7\n  %17:i64 = and %3, %9\n  memcpy %8, %0, %17\n  br bb2\nbb2:\n"
+            "  %10:i64 = load %0 align 1 alias 0\n  %11:i64 = sub %1, %10\n  %12:i64 = sub %2, %11\n  %13:i64 = sub %3, %12\n  %14:i64 = sub %4, %13\n"
+            "  %15:i64 = sub %5, %14\n  %16:i64 = sub %6, %15\n  ret %16\n", BUSTER_B2X_ARGS(""));
+    // The XOR result is used only by the phi on the edge out of bb1. It
+    // has no live-in bit. The exchange rules out rax for the other values.
+    b2x_def(g, B2X_MEMORY, "call_pressure_phi", "ptr, i64, i64, i64, i64, i64, i64", "i64",
+            "  %7:i1 = icmp ult %1, %2\n  cond_br %7, bb1, bb2\nbb1:\n  %8:i64 = xor %1, %3\n  call @h_none()\n  br bb3\nbb2:\n  br bb3\nbb3:\n"
+            "  %9:i64 = phi2 %8, %2\n  %10:i64 = atomic.cas.seq_cst %0, %1, %2 align 8 alias 0\n  %11:i64 = sub %3, %10\n  %12:i64 = sub %4, %11\n"
+            "  %13:i64 = sub %5, %12\n  %14:i64 = sub %6, %13\n  %15:i64 = xor %9, %14\n  ret %15\n", BUSTER_B2X_ARGS(""));
     b2x_def(g, B2X_ANY, "call_indirect", "i1, i8, i8", "i8", "  %3:ptr = symaddr @h_i8\n  %4:ptr = symaddr @h_i8b\n  %5:ptr = select %0, %3, %4\n  %6:i8 = call.ind %5(%2, %1)\n  ret %6\n", BUSTER_B2X_ARGS(""));
     b2x_def(g, B2X_MEMORY, "call_agg", "ptr", "void", "  %1:agg = agg.load %0 size 16 align 1 alias 0\n  %2:agg = call @h_swap(%1) abi 16:5, 16:5\n  agg.store %0, %2 size 16 align 1 alias 0\n  ret\n", BUSTER_B2X_ARGS(""));
     b2x_def(g, B2X_ANY, "call_var", "i32, i64, f64", "i64", "  %3:i64 = call @h_var(%0, %1, %2, %0) variadic\n  ret %3\n", BUSTER_B2X_ARGS(""));
@@ -815,8 +835,8 @@ static void b2x_keep_aggregate(char* out, size_t room, const B2xAggregate* a, ui
     }
 }
 
-// Calls through a pointer that is in a slot, as are most of their arguments, and with constants that are made where the call
-// is: with twelve values and the pointer live across a call, few keep a register.
+// Choose the pointer and make the narrow argument after the twelve integers
+// are live. The second call takes both from slots, and constants as well.
 static void b2x_gen_crowded_calls(B2xGen* g)
 {
     static const char* const results[3] = { "i64", "i32", "void" };
@@ -832,17 +852,18 @@ static void b2x_gen_crowded_calls(B2xGen* g)
             b2x_put(g, r == 2u ? "  ret\n}\n" : r == 1u ? "  ret %%21\n}\n" : "  ret %%19\n}\n");
         }
         b2x_def(g, B2X_ANY, "call_crowded_$a", "i8, i16, i1, i64, i64, i32", "i64",
-                "  %6:ptr = symaddr @h_crowd_$a_0\n  %7:ptr = symaddr @h_crowd_$a_1\n  %8:ptr = select %2, %6, %7\n"
                 "  %40:ptr = symaddr @mid\n  %41:i32 = iconst 0x1234\n  %42:i64 = iconst 0x123456789a\n  %70:i16 = iconst 0x7531\n", BUSTER_B2X_ARGS(results[r]));
         g->used -= 2u; // reopen the body
         for (uint32_t k = 0u; k < 12u; k += 1u)
         {
             b2x_put(g, "  %%%u:i64 = %s %%%u, %%%u\n", 20u + k, k % 3u == 0u ? "mul" : k % 3u == 1u ? "sub" : "xor", k == 0u ? 3u : 19u + k, 3u + k % 2u);
         }
+        b2x_put(g, "  %%6:ptr = symaddr @h_crowd_%s_0\n  %%7:ptr = symaddr @h_crowd_%s_1\n  %%8:ptr = select %%2, %%6, %%7\n"
+                   "  %%71:i16 = xor %%1, %%70\n  %%72:i8 = iconst 0x85\n", results[r], results[r]);
         b2x_put(g, "  %%39:ptr = symaddr @big\n  store %%39, %%40 align 8 alias 0\n  %%38:i32 = mul %%41, %%5\n  %%37:i64 = iconst 8\n  %%36:ptr = ptradd %%39, %%37\n  store %%36, %%38 align 4 alias 0\n  call @h_none()\n");
-        b2x_put(g, r == 2u   ? "  call.ind %%8(%%0, %%1, %%41, %%40, %%42, %%20) signed 2\n  %%43:i64 = iconst 9\n"
-                   : r == 1u ? "  %%43:%s = call.ind %%8(%%0, %%70, %%41, %%40, %%42, %%20) signed 1\n"
-                             : "  %%43:%s = call.ind %%8(%%0, %%1, %%41, %%40, %%42, %%20) signed 1\n", results[r]);
+        b2x_put(g, r == 2u   ? "  call.ind %%8(%%0, %%71, %%41, %%40, %%42, %%20) signed 2\n  %%43:i64 = iconst 9\n"
+                   : r == 1u ? "  %%43:%s = call.ind %%8(%%72, %%70, %%41, %%40, %%42, %%20) signed 1\n"
+                             : "  %%43:%s = call.ind %%8(%%0, %%71, %%41, %%40, %%42, %%20) signed 1\n", results[r]);
         b2x_put(g, r == 1u ? "  %%44:i64 = sext %%43\n" : "  %%44:i64 = add %%43, %%4\n");
         for (uint32_t k = 0u; k < 12u; k += 1u)
         {
