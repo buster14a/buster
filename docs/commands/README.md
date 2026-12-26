@@ -80,3 +80,4 @@ The original section titles are retained in their owning guides.
 - [Foreign benchmark](foreign.md#foreign-benchmark).
 - [Foreign corpus test](foreign-corpus.md#foreign-corpus-test).
 - [DCO sign-off tooling](dco.md#dco-sign-off-tooling).
+- [Agent sessions](agent-sessions.md) (repository identity, GitHub attribution, fix-what-you-notice, cores queue).

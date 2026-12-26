@@ -1,0 +1,121 @@
+# Agent sessions
+
+Shared operational details moved out of [AGENTS.md](../../AGENTS.md) so the root
+instruction file stays under 24,000 bytes (documented as Google Antigravity's
+per-file rule limit in [Antigravity Rules](https://antigravity.google/docs/rules/)
+and observed directly when the previous 28,165-byte `AGENTS.md` was truncated
+by 4,187 bytes in Antigravity sessions). [Command index](README.md).
+
+## Repository identity
+
+The current compiler is `buster14a/buster` (GitHub repository ID `1421805693`,
+formerly `buster14a/buster-fast`). The previous implementation remains
+maintained at `buster14a/buster-legacy` (ID `1071732997`) with its own
+history, issues and pull requests. Verify the destination ID when retargeting a
+checkout or writer; old `buster14a/buster` links now address this compiler.
+
+Operational names that stay unchanged after the rename:
+
+- Local checkout directories, `~/buster-fast-bench/`, the shared host lock,
+  `~/llm-memory/projects/buster-fast/` and its memory symlinks.
+- The `buster-fast-9700x` concurrency prefix. PR queues replace pending and
+  cancel in-progress superseded runs; queue candidates use separate run-id
+  groups; pushes to main run no checks. Hardware jobs still share the host lock.
+- Source paths, executable names and object-file metadata.
+
+Do not rename these operational resources by text replacement.
+
+## GitHub attribution templates
+
+Every agent session that opens an issue or pull request, posts a comment,
+review, inline review comment or reply, or edits an existing issue or PR body
+must append its **own** attribution footer with real values:
+
+```text
+---
+Agent session: [private session](https://provider.example/private/session)
+Model: Provider / exact model identifier
+```
+
+Where the provider exposes no shareable session URL, post the session
+identifier and state that no share URL is exposed:
+
+```text
+---
+Agent session: ses_0123456789abcdef (Provider session ID; no share URL is exposed)
+Model: Provider / exact model identifier
+```
+
+Rules for the footer:
+
+- A session URL must be a **stable, authentication-gated permalink** to the
+  actual session, never a public transcript or an `anyone with the link` share
+  link. Privacy comes from provider access controls, because the URL text is
+  visible on public GitHub.
+- Never include credentials, signed access URLs, API tokens, private logs or
+  conversation contents.
+- Record the exact provider and model name/version reported to the session; do
+  not invent model details.
+- For posts involving several sessions, attribute each contributing session and
+  model. After a handoff, new comments, reviews and edits identify the session
+  actually making them. Do not rely on a branch, commit message, prior comment
+  or local record to identify the posting session.
+- This provenance is separate from human authorship and DCO sign-off.
+
+## Fix what you notice
+
+Fix a bug you come across instead of filing an issue and walking away:
+
+- **Simple: fix it**, related or not. Simple means you know the cause, the
+  change is small and needs no design decision, and the area's existing gate
+  plus a test case or two covers it.
+- **In line with your issue** (same code, cause or feature): fix it even when
+  it takes real work.
+- **Leave an issue unfixed only if** the bug is unrelated and not simple, needs
+  the owner's decision, or your session ends first. State which of these it is
+  and what you know about the cause and fix in the issue.
+- **Issues:** search open issues first. Claim and fix an unclaimed issue; add
+  what you know to a claimed one and leave the fix to its owner. Claim an issue
+  you file and will fix, and close it with the PR. Group finds with one cause
+  into one issue.
+- **Keep filing cheap:** spend tokens on the fix. An issue you will fix needs
+  only a few lines (reproducer, expected vs. actual result, code location).
+  Skip filing when the fix comes right away and describe it in the PR body. Do
+  not run extra experiments just to write an issue.
+- **Where it goes:** related fixes join your PR as their own commits with
+  tests. Unrelated fixes share one second PR from `<session branch>-fixes` (the
+  owner allows pushing that branch without asking). Finish your task first
+  unless the bug blocks it, and do not hold up a ready PR for a new find.
+- **Test in batches:** run each fix's own test as you write it, then run the
+  area's full gate, sanitizers and any 9700X comparison once over all fixes
+  together before pushing. If the batch fails, bisect the commit at fault and
+  drop it if you cannot fix it soon. Batch the fixes you have; do not wait for
+  more.
+
+## Sharing the owner's machines' cores
+
+Where `cores` is on `PATH` (the owner's own machines; `cores help`), every
+multicore run goes through it: builds (`./build.sh`), the parallel test runner,
+lane tests and benchmarks, `--jobs` campaigns and parallel clang oracles. It is
+a first-come, first-served queue of physical cores, not a host lock:
+
+```sh
+CORES_TITLE="<session title>" CORES_LINK="<session, PR or issue>" cores -n 4 -- ./build.sh
+cores --all -- ./build/compiler parallel < list
+```
+
+- A job waits for older jobs and its requested cores, then runs pinned to both
+  threads of each at niceness 19 with `CORES` set to its count so tools that
+  size by allowed CPUs (`nproc`, `parallel`'s `--jobs`, lanes) fit the grant.
+  Pass `--jobs "$CORES"` or `--lanes "$CORES"` where a tool takes a count.
+- A single-threaded run taking more than ~30 s (a fuzz campaign, a test or
+  oracle without `--jobs`, a long benchmark) goes through `cores -n 1` so it
+  neither shares a granted core's threads unseen nor overfills the pool past
+  what `cores status` shows; shorter commands do not queue.
+- Request only the cores the run can use, hold them per run rather than around
+  a series, and let nested `cores` inside a job run immediately on the job's
+  cores.
+- `cores status` shows holders and waiters; `cores away` and `cores here` are
+  the owner's switch between lending every core and keeping two interactive.
+- None of this replaces the 9700X's lock: Zen 5 timings still come from
+  `benchpress` under `exclusive.sh`.
