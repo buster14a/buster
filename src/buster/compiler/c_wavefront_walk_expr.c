@@ -624,7 +624,8 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                     else
                     {
 #if BUSTER_WF_WALK_IR
-                        vtop = wf_sink_sc_reduce(sink, op_packed, vtop, &vsp, sb);
+                        const bool test = (d_osp & 0x80000u) != 0u && (push_op | otop) == 0u;
+                        vtop = wf_sink_sc_reduce(sink, op_packed, vtop, &vsp, test);
 #else
                         const uint32_t next_vsp = vsp > 0u ? (vsp - 1u) : 0u;
                         const uint32_t treg = ((push_op | otop) == 0u) ? ((d_osp >> 8) & 15u) : (uint32_t)wf_sreg[((d_osp >> 16) & 7u) + next_vsp];

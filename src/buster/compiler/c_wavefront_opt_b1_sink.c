@@ -2270,12 +2270,86 @@ static void wf_sink_freeze_all_live(WfB1SinkCtx* sink, WfOptSsaBuilder* ssa, uin
     }
 }
 
+// Until a logical expression is consumed, the short edge of each branch links to the previous
+// one (draft ID plus one). No list storage and no search for predecessors. The edge that evaluates
+// the next operand already points to it. Resolve the other edges once, before B1 builds the CFG.
 BUSTER_WF_OPT_B1_COLD_OZ
-static WfB1Val wf_sink_sc_reduce(WfB1SinkCtx* sink, uint32_t op_packed, WfB1Val vtop, uint32_t* vsp_io, uint32_t sb)
+static void wf_sink_target(WfOptSsaBuilder* ssa, uint32_t head, bool when_true, uint32_t target)
 {
-    BUSTER_UNUSED(sb);
-    WfB1FnCtx* const fc = wf_sink_fc(sink);
+    while (head != 0u)
+    {
+        WfOptInst* const branch = &ssa->draft_inst[head - 1u];
+        uint32_t* const edge = when_true ? &branch->op1 : &branch->op2;
+        head = *edge;
+        *edge = target;
+    }
+}
+
+// For a value keep one two-predecessor join even for a long chain. A single short edge can
+// supply its constant at its source. Several edges meet in a block that supplies it once.
+BUSTER_WF_OPT_B1_COLD_OZ
+static WfB1Val wf_sink_logical_value(WfB1FnCtx* fc, WfB1SinkScEntry e, uint32_t right)
+{
     WfOptSsaBuilder* const ssa = fc->ssa;
+    const bool any = e.kind == 2u;
+    const bool decided = e.known != WF_B1_UNKNOWN && any == (e.known == WF_B1_ALWAYS);
+    wf_sink_end_dead_arm(fc, decided);
+    const uint32_t rhs_exit = ssa->cur_bb;
+    const bool rhs_term = fc->cur_terminated;
+    const WfB1Known known = wf_b1_known_cond(fc, right);
+    const bool decides = rhs_term || (known != WF_B1_UNKNOWN && any == (known == WF_B1_ALWAYS));
+    const bool phi = !decides && e.known == WF_B1_UNKNOWN;
+    const bool split = phi && e.true_val_id == BUSTER_WF_IR_VAL_NONE;
+    const uint32_t join = e.known == WF_B1_UNKNOWN ? wf_opt_ssa_new_block(ssa) : e.bb_end;
+    const uint32_t shortcut = split ? wf_opt_ssa_new_block(ssa) : join;
+    WfB1Val out = wf_b1_v_none();
+    if (join == BUSTER_WF_IR_BB_NONE || shortcut == BUSTER_WF_IR_BB_NONE)
+    {
+        wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "short-circuit join cap");
+    }
+    else
+    {
+        if (!rhs_term)
+        {
+            right = wf_opt_ssa_freeze_read(ssa, right);
+            wf_b1_emit_br(fc, join);
+        }
+        wf_sink_target(ssa, e.short_head, any, shortcut);
+        if (split)
+        {
+            wf_opt_ssa_set_block(ssa, shortcut);
+            fc->cur_terminated = false;
+            e.bb_lhs_exit = shortcut;
+            e.true_val_id = wf_b1_emit_iconst(fc, WF_IR_TY_I1, any);
+            wf_b1_emit_br(fc, join);
+        }
+        wf_opt_ssa_set_block(ssa, join);
+        fc->cur_terminated = false;
+        if (phi)
+        {
+            const uint32_t id = wf_opt_ssa_emit_direct_phi2(ssa, WF_IR_TY_I1, e.bb_lhs_exit, e.true_val_id, rhs_exit, right);
+            if (id == BUSTER_WF_IR_VAL_NONE)
+            {
+                wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "direct phi2 cap");
+            }
+            out = wf_b1_make_cmp_i1(id);
+        }
+        else if (decides || known != WF_B1_UNKNOWN)
+        {
+            out = wf_b1_make_imm_i(decides == any ? 1 : 0, wf_ty_scalar(2u, false));
+        }
+        else
+        {
+            out = wf_b1_make_cmp_i1(right);
+        }
+    }
+    return out;
+}
+
+BUSTER_WF_OPT_B1_COLD_OZ
+static WfB1Val wf_sink_sc_reduce(WfB1SinkCtx* sink, uint32_t op_packed, WfB1Val vtop, uint32_t* vsp_io, bool test)
+{
+    WfB1FnCtx* const fc = wf_sink_fc(sink);
     const uint32_t sc = op_packed & 7u;
     WfB1Val out = vtop;
     if (*vsp_io > 0u)
@@ -2295,42 +2369,17 @@ static WfB1Val wf_sink_sc_reduce(WfB1SinkCtx* sink, uint32_t op_packed, WfB1Val 
         const WfB1SinkScEntry e = sink->sc_stk[--sink->sc_top];
         if (sc == 1u || sc == 2u)
         {
-            uint32_t r_i1 = wf_b1_to_cond_i1(fc, vtop);
-            // A left operand that decides the value leaves the right one out, and one that doesn't has no part in it.
-            const bool decided = e.known != WF_B1_UNKNOWN && (sc == 1u) == (e.known == WF_B1_NEVER);
-            wf_sink_end_dead_arm(fc, decided);
-            const uint32_t rhs_exit = ssa->cur_bb;
-            const bool rhs_term = fc->cur_terminated;
-            if (!rhs_term)
+            const uint32_t right = wf_b1_to_cond_i1(fc, vtop);
+            if (test && e.known == WF_B1_UNKNOWN && !fc->cur_terminated)
             {
-                r_i1 = wf_opt_ssa_freeze_read(ssa, r_i1);
-                wf_b1_emit_br(fc, e.bb_end);
-            }
-            wf_opt_ssa_set_block(ssa, e.bb_end);
-            fc->cur_terminated = false;
-            // The value is a constant if either operand decides it, or if both are constants.
-            const WfB1Known right = wf_b1_known_cond(fc, r_i1);
-            const bool decides = rhs_term || (right != WF_B1_UNKNOWN && (sc == 1u) == (right == WF_B1_NEVER));
-            if (decides || (right != WF_B1_UNKNOWN && e.known != WF_B1_UNKNOWN))
-            {
-                out = wf_b1_make_imm_i(decides == (sc == 2u) ? 1 : 0, wf_ty_scalar(2u, false));
-            }
-            else if (e.known != WF_B1_UNKNOWN)
-            {
-                out = wf_b1_make_cmp_i1(r_i1);
+                // Only the final reduction of a condition can return pending edges. Its last operand
+                // stays in its own block, where B2 can branch on its flags.
+                out = wf_b1_make_cmp_i1(right);
+                out.u |= ((uint64_t)e.short_head << 33) | ((uint64_t)(sc == 2u) << 32);
             }
             else
             {
-                uint32_t res_i1 = e.true_val_id;
-                if (rhs_exit != e.bb_lhs_exit)
-                {
-                    res_i1 = wf_opt_ssa_emit_direct_phi2(ssa, WF_IR_TY_I1, e.bb_lhs_exit, e.true_val_id, rhs_exit, r_i1);
-                    if (res_i1 == BUSTER_WF_IR_VAL_NONE)
-                    {
-                        wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "direct phi2 cap");
-                    }
-                }
-                out = wf_b1_make_cmp_i1(res_i1);
+                out = wf_sink_logical_value(fc, e, right);
             }
         }
         else if (sc == 4u)
@@ -2369,11 +2418,19 @@ static bool wf_sink_sc_push(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t* vsp_io,
     else if (sc_kind == 1u || sc_kind == 2u)
     {
         wf_sink_freeze_all_live(sink, ssa, sb, vsp);
-        // `&&` (1) or `||` (2): if chained `a && b && c`, reduce previous pair first so PHI2 is always exact 2-pred!
+        // Adjacent operators at the same precedence and depth can send their short paths to the same block.
         const uint32_t pushed_op = push_op & ~UINT32_C(0x8000);
-        if (vsp > 0u && otop == pushed_op)
+        const bool pair = vsp > 0u && otop == pushed_op;
+        WfB1SinkScEntry* const prev = pair && sink->sc_top != 0u ? &sink->sc_stk[sink->sc_top - 1u] : NULL;
+        bool append = prev != NULL && prev->known == WF_B1_UNKNOWN && !fc->cur_terminated;
+        if (append)
         {
-            vtop = wf_sink_sc_reduce(sink, otop, vtop, &vsp, sb);
+            vtop = wf_b1_make_cmp_i1(wf_b1_to_cond_i1(fc, vtop));
+            append = wf_b1_known_cond(fc, wf_b1_v_id(vtop)) == WF_B1_UNKNOWN;
+        }
+        if (pair && !append)
+        {
+            vtop = wf_sink_sc_reduce(sink, otop, vtop, &vsp, false);
             if ((d_osp & 0x3fu) != 0u)
             {
                 d_osp -= 1u;
@@ -2384,8 +2441,8 @@ static bool wf_sink_sc_push(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t* vsp_io,
                 otop = 0u;
             }
         }
-        if (sb + vsp + 1u >= BUSTER_WF_EXPR_STACK_CAP || (d_osp & 0x3fu) >= BUSTER_WF_EXPR_OSP_LIMIT ||
-            sink->sc_top >= BUSTER_WF_SINK_MAX_SC)
+        if (!append && (sb + vsp + 1u >= BUSTER_WF_EXPR_STACK_CAP || (d_osp & 0x3fu) >= BUSTER_WF_EXPR_OSP_LIMIT ||
+                        sink->sc_top >= BUSTER_WF_SINK_MAX_SC))
         {
             wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "short-circuit stack cap");
             ok = false;
@@ -2393,43 +2450,50 @@ static bool wf_sink_sc_push(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t* vsp_io,
         else if (wf_b1_ok(fc))
         {
             const uint32_t c_i1 = wf_b1_to_cond_i1(fc, vtop);
-            const uint32_t sc_const = wf_b1_emit_iconst(fc, WF_IR_TY_I1, sc_kind == 2u ? 1u : 0u);
-            const uint32_t lhs_exit = ssa->cur_bb;
-            const uint32_t bb_rhs = wf_opt_ssa_new_block(ssa);
-            const uint32_t bb_end = wf_opt_ssa_new_block(ssa);
-            if (bb_rhs == BUSTER_WF_IR_BB_NONE || bb_end == BUSTER_WF_IR_BB_NONE)
+            const WfB1Known known = wf_b1_known_cond(fc, c_i1);
+            const uint32_t rhs = wf_opt_ssa_new_block(ssa);
+            const uint32_t end = known == WF_B1_UNKNOWN ? 0u : wf_opt_ssa_new_block(ssa);
+            if (rhs == BUSTER_WF_IR_BB_NONE || end == BUSTER_WF_IR_BB_NONE)
             {
                 wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "short-circuit bb cap");
                 ok = false;
             }
             else
             {
-                const WfB1Known known = wf_b1_known_cond(fc, c_i1);
-                if (sc_kind == 1u)
+                WfB1SinkScEntry* const e = append ? prev : &sink->sc_stk[sink->sc_top++];
+                const bool any = sc_kind == 2u;
+                const bool value = !append && known == WF_B1_UNKNOWN && (d_osp & 0x80000u) == 0u;
+                const uint32_t sc_const = value ? wf_b1_emit_iconst(fc, WF_IR_TY_I1, any) : BUSTER_WF_IR_VAL_NONE;
+                uint32_t head = 0u;
+                if (known == WF_B1_UNKNOWN)
                 {
-                    wf_b1_emit_known_br(fc, c_i1, bb_rhs, bb_end);
+                    const uint32_t other = append ? e->short_head : 0u;
+                    head = wf_b1_emit_cond_br_id(fc, c_i1, any ? other : rhs, any ? rhs : other) + 1u;
                 }
                 else
                 {
-                    wf_b1_emit_known_br(fc, c_i1, bb_end, bb_rhs);
+                    wf_b1_emit_br(fc, any == (known == WF_B1_ALWAYS) ? end : rhs);
                 }
-                wf_opt_ssa_set_block(ssa, bb_rhs);
+                *e = (WfB1SinkScEntry){
+                    .kind = (uint8_t)sc_kind,
+                    .known = (uint8_t)known,
+                    .bb_lhs_exit = ssa->cur_bb,
+                    .bb_end = end,
+                    .short_head = head,
+                    .true_val_id = sc_const,
+                };
+                wf_opt_ssa_set_block(ssa, rhs);
                 fc->cur_terminated = false;
-                WfB1SinkScEntry* const e = &sink->sc_stk[sink->sc_top++];
-                memset(e, 0, sizeof(*e));
-                e->kind = (uint8_t)sc_kind;
-                e->known = (uint8_t)known;
-                e->bb_lhs_exit = lhs_exit;
-                e->bb_rhs = bb_rhs;
-                e->bb_end = bb_end;
-                e->true_val_id = sc_const;
-                sink->vstk[sb + vsp++] = wf_b1_v_none();
-                if (otop != 0u)
+                if (!append)
                 {
-                    eng->expr_ostk[sb + (d_osp & 0x3fu)] = otop;
-                    d_osp += 1u;
+                    sink->vstk[sb + vsp++] = wf_b1_v_none();
+                    if (otop != 0u)
+                    {
+                        eng->expr_ostk[sb + (d_osp & 0x3fu)] = otop;
+                        d_osp += 1u;
+                    }
+                    otop = pushed_op;
                 }
-                otop = pushed_op;
             }
         }
     }
@@ -2700,6 +2764,20 @@ static uint32_t wf_sink_eval_cond_fast(WfB1SinkCtx* sink, uint32_t* p_io, uint32
     return out;
 }
 
+// The high half of the last i1 returned to a statement gives the first unresolved branch (plus one)
+// and whether the short paths take the true edge. An if's false destination may still be unknown.
+BUSTER_WF_OPT_B1_COLD_OZ
+static void wf_sink_test_edges(WfOptSsaBuilder* ssa, uint32_t edges, uint32_t body, uint32_t end)
+{
+    const bool any = (edges & 1u) != 0u;
+    wf_sink_target(ssa, edges >> 1, any, any ? body : end);
+}
+
+static inline uint32_t wf_sink_edges(WfB1Val cv)
+{
+    return wf_b1_v_kind(cv) == WF_B1_V_SSA_I1 ? (uint32_t)(cv.u >> 32) : 0u;
+}
+
 // The condition of an `if` or a `while`, which starts at P, and the start of the statement that it controls.
 BUSTER_WF_OPT_B1_HOT
 static uint32_t wf_sink_start_if_while(WfB1SinkCtx* sink, uint32_t p, uint32_t body_end, bool is_while,
@@ -2738,10 +2816,12 @@ static uint32_t wf_sink_start_if_while(WfB1SinkCtx* sink, uint32_t p, uint32_t b
         }
         if (BUSTER_LIKELY(wf_b1_ok(fc)))
         {
+            uint32_t edges = 0u;
             uint32_t c_i1 = wf_sink_eval_cond_fast(sink, &p, body_end);
             if (c_i1 == BUSTER_WF_IR_VAL_NONE && wf_b1_ok(fc))
             {
-                const WfB1Val cv = wf_sink_eval_expr_val(sink, p, 0x40u, &p);
+                const WfB1Val cv = wf_sink_eval_expr_val(sink, p, 0x80040u, &p);
+                edges = wf_sink_edges(cv);
                 p = wf_sink_token(sink, p, WF_TOK_RPAREN);
                 if (wf_b1_ok(fc))
                 {
@@ -2761,7 +2841,20 @@ static uint32_t wf_sink_start_if_while(WfB1SinkCtx* sink, uint32_t p, uint32_t b
                 if (BUSTER_LIKELY(wf_b1_ok(fc)))
                 {
                     const WfB1Known known = wf_b1_known_cond(fc, c_i1);
-                    const uint32_t cbr = wf_b1_emit_cond_br_id(fc, c_i1, bb_body, bb_end);
+                    // For an if without a false target yet, link its last test to the earlier false edges.
+                    uint32_t other = bb_end;
+                    if (edges != 0u)
+                    {
+                        if (is_while || (edges & 1u) != 0u)
+                        {
+                            wf_sink_test_edges(ssa, edges, bb_body, bb_end);
+                        }
+                        else
+                        {
+                            other = edges >> 1;
+                        }
+                    }
+                    const uint32_t cbr = wf_b1_emit_cond_br_id(fc, c_i1, bb_body, other);
                     if (BUSTER_UNLIKELY(is_while && known != WF_B1_UNKNOWN))
                     {
                         wf_b1_decide_br_cold(fc, cbr, known);
@@ -2909,13 +3002,14 @@ static uint32_t wf_sink_close_loop_or_switch_cold(WfB1SinkCtx* sink, uint32_t p,
         const uint32_t close = wf_find_rparen_depth(eng->tile->rparen_mask, eng->tile->paren_depth, p, body_end, eng->tile->paren_depth[p - 1u]);
         wf_expect(eng, close + 1u < body_end && kinds[close + 1u] == WF_TOK_SEMI, close + 1u);
         wf_expect(eng, p < close, p);
-        const WfB1Val cv = wf_sink_eval_expr_val(sink, p, 0x40u, &p);
+        const WfB1Val cv = wf_sink_eval_expr_val(sink, p, 0x80040u, &p);
         p = wf_sink_token(sink, p, WF_TOK_RPAREN);
         p += kinds[p] == WF_TOK_SEMI ? 1u : 0u;
         sink->loops -= 1u;
         if (wf_b1_ok(fc))
         {
             const uint32_t c_i1 = wf_b1_to_cond_i1(fc, cv);
+            wf_sink_test_edges(ssa, wf_sink_edges(cv), sc.bb_head, sc.bb_end);
             wf_b1_emit_known_br(fc, c_i1, sc.bb_head, sc.bb_end);
             wf_opt_ssa_set_block(ssa, sc.bb_end);
             fc->cur_terminated = false;
@@ -2985,7 +3079,7 @@ static uint64_t wf_sink_close_brace(WfB1SinkCtx* sink, uint32_t p, uint32_t body
                     wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "else bb cap");
                     break;
                 }
-                ssa->draft_inst[cond_br_id].op2 = bb_else;
+                wf_sink_target(ssa, cond_br_id + 1u, false, bb_else);
                 wf_sink_decide_if(sink, csp);
                 uint32_t bb_end = BUSTER_WF_IR_BB_NONE;
                 const bool then_term = fc->cur_terminated;
@@ -3023,7 +3117,7 @@ static uint64_t wf_sink_close_brace(WfB1SinkCtx* sink, uint32_t p, uint32_t body
                 wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "if end bb cap");
                 break;
             }
-            ssa->draft_inst[cond_br_id].op2 = bb_end;
+            wf_sink_target(ssa, cond_br_id + 1u, false, bb_end);
             wf_sink_decide_if(sink, csp);
             wf_b1_switch_bb(fc, bb_end);
         }
@@ -3860,9 +3954,10 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
             sink->loops += 1u;
             if (p < cond_e)
             {
-                const WfB1Val cv = wf_sink_eval_expr_val(sink, p, 0x40u, &p);
+                const WfB1Val cv = wf_sink_eval_expr_val(sink, p, 0x80040u, &p);
                 wf_expect(eng, p == cond_e, p);
                 const uint32_t c_i1 = wf_b1_to_cond_i1(fc, cv);
+                wf_sink_test_edges(ssa, wf_sink_edges(cv), bb_body, bb_end);
                 wf_b1_emit_known_br(fc, c_i1, bb_body, bb_end);
             }
             else
