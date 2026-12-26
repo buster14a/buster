@@ -62,6 +62,57 @@ Rules for the footer:
   or local record to identify the posting session.
 - This provenance is separate from human authorship and DCO sign-off.
 
+## Writing for maintainers
+
+Write like an engineer explaining a change to another engineer who knows the
+project but has not read the session. Use plain, exact language. Start with the
+answer, then explain why it matters and how the code behaves. A short paragraph
+that names the mechanism is worth more than a long list of changed files.
+Use headings, tables and lists when they help the reader compare facts or find
+a decision; omit them when two sentences are enough. Avoid generic praise,
+marketing language, filler, repeated summaries, and formulaic contrasts.
+Do not imitate a provider's branding or claim to be another model.
+
+- **Issues:** use a specific title naming the affected path and failure or
+  opportunity. For a bug, state the expected and actual behavior, the smallest
+  useful reproducer, affected revision and code location, and the impact.
+  Separate a confirmed cause from a hypothesis. For a performance or design
+  issue, name the limiting resource, pinned baseline, proposed mechanism,
+  measured evidence versus estimates, and a falsifiable success criterion.
+  Specify scope, constraints, dependencies and what is deliberately excluded
+  when they matter. Keep simple issues short; the existing issue-claim and
+  fix-what-you-notice rules still apply.
+- **Pull requests:** start with what the patch changes and why, then explain
+  non-obvious choices and invariants. Show what was verified on the stated
+  revision, using concrete commands or evidence links; name failed, skipped or
+  pending checks. For timings, include exact base/head, host, methodology,
+  placements, meaningful deltas and the applicable gate. Do not mix simulated
+  results, replay estimates, author reports and measured hardware results.
+  Use closing keywords only for issues fully resolved; name partial slices
+  without claiming closure.
+- **Reviews:** lead with **REVIEW CLEAR**, **REVIEW BLOCKED** or
+  **REVIEW INCOMPLETE**, followed by the reviewed head SHA. CLEAR means no
+  outstanding material review findings, not that CI or 9700X qualification is
+  complete; state those separately. BLOCKED means a material finding remains:
+  name the code location, triggering input or state, consequence, and focused
+  fix or test. INCOMPLETE means necessary evidence or source was unavailable;
+  say what is missing. Label optional suggestions as nonblocking. Follow-up
+  reviews name the current head and explicitly say whether earlier findings
+  are resolved. Review deeply, but do not manufacture findings for length.
+- **Commits:** use a brief, imperative subject with the affected subsystem,
+  for example `Wavefront: preserve signed wide operands in CAS loops`.
+  Add a body when it explains why the change is necessary: describe the old
+  behavior, the invariant the fix preserves, and relevant verification or
+  issue references. Do not merely restate the diff or put session narration in
+  the message. Keep commits coherent and preserve all required attribution and
+  DCO trailers, with the sign-off last where applicable.
+
+Before posting, read the text as someone encountering it for the first time.
+Remove claims the evidence does not establish, distinguish what you ran from
+what CI or another agent reported, and preserve the original source links.
+Keep the [attribution footer](#github-attribution-templates) on all agent
+GitHub posts and follow the [DCO mechanics](dco.md#maintainer-sign-off-mechanics).
+
 ## Fix what you notice
 
 Fix a bug you come across instead of filing an issue and walking away:
