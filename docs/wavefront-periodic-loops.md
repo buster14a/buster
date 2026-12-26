@@ -206,7 +206,11 @@ The semantic evidence comes from the proof and execution tests.
 [The execution fixture](../tests/wavefront/opt_exec/periodic.c) covers
 feedback that would fool a one-index match, third differences, wrap in
 and beyond the observed period, descending counters, short calls, null
-pointers on empty ranges and huge counts. `wf_gates` checks the hit list
+pointers on empty ranges and huge counts. Runs of 2⁶⁰ turns, which end only if
+the jump happens, cover the search with a second difference, the search with a
+guarded remainder, and the period taken from the divisor. Their results come
+from binary lifting, which looks for no period. An orbit longer than the
+probe budget covers the miss. `wf_gates` checks the hit list
 and compares its ordinary cases against Clang. It also checks the disable
 flag and refuses side effects, nonunit stride and early exit.
 

@@ -2880,7 +2880,7 @@ static bool wf_opt_growth_refusals(const WfGateCfg* cfg, const char* const* env,
 // a missing transformation from passing, and checks that a store, an atomic or volatile read and early exits stay put.
 static bool wf_opt_periodic(const WfGateCfg* cfg)
 {
-    static const char* const yes[] = { "relative", "wave", "descend", "header", "feedback", "cubic", "residue", "tiled", "reverse", "across", "linear", NULL };
+    static const char* const yes[] = { "relative", "wave", "descend", "header", "feedback", "cubic", "residue", "leftover", "tiled", "reverse", "across", "linear", NULL };
     static const char* const no[] = { "writes", "reads", "atomic_reads", "stride", "stop", NULL };
     char src[PATH_MAX], obj[PATH_MAX], exe[PATH_MAX], want[PATH_MAX], out[PATH_MAX], log[PATH_MAX], report[PATH_MAX];
     snprintf(src, sizeof(src), "%s/tests/wavefront/opt_exec/periodic.c", cfg->repo);
@@ -2913,7 +2913,7 @@ static bool wf_opt_periodic(const WfGateCfg* cfg)
     }
     if (ok)
     {
-        printf("  [self] periodic loops match clang, distinguish safe and unsafe returns and handle the largest trip count PASS\n");
+        printf("  [self] periodic loops match clang, distinguish safe and unsafe returns and jump over 2^60 turns by each route PASS\n");
     }
     else
     {

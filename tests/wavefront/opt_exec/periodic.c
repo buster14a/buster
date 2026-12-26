@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Small cases print every result for comparison with clang. Only the accelerated binary tries the two huge ranges.
+// Small cases print every result for comparison with clang. Only the accelerated binary tries the huge ranges.
 // --opt-report also says which loops ran through the pass. A fallback everywhere must not pass this test.
 #include <stdio.h>
 
@@ -90,6 +90,18 @@ __attribute__((noinline)) unsigned residue(unsigned n, unsigned x, unsigned m, c
         x += rate[x % m];
     }
     return x;
+}
+
+// The same remainder with room for 2^60 turns, and a total whose cost grows from one period to the next.
+__attribute__((noinline)) Word leftover(Word n, Word x, Word m, const unsigned* rate)
+{
+    Word total = 0;
+    for (Word i = 0; i < n; i += 1)
+    {
+        x += rate[x % m];
+        total += x;
+    }
+    return x ^ total;
 }
 
 // A caller-supplied period, nonzero starting counter, non-integral repeats and an empty interval with m == 0.
@@ -195,6 +207,20 @@ int main(void)
     const unsigned next[] = { 2, 7, 5, 1, 3, 5, 0, 4 };
     unsigned changed[] = { 3, 8, 2, 5, 6, 9, 0, 7 };
     const unsigned lengths[] = { 0, 1, 2, 7, 15, 16, 17, 127, 128, 129, 511, 4096, 65539 };
+    // One orbit through all 8192 states. The search must give up on 8000 turns, since no state comes back, and finds
+    // the period of the longer run only in its last windows.
+    static unsigned orbit[8192];
+    for (unsigned i = 0; i < 8192; i += 1)
+    {
+        orbit[i] = (5 * i + 3) & 8191;
+    }
+    printf("%lu %lu %lu\n", header(8000, orbit), header(1u << 20, orbit), descend(-4000, 4000, orbit));
+    printf("%lu %u\n", leftover(0, 11, 0, NULL), residue(4096, ~3000u, 7, rate));
+    printf("%lu %u\n", leftover(4096, ~9000ul, 7, rate), residue(4096, ~9000u, 5, rate));
+    // From 0 to 1, where the second search window starts, down to -2 and up to 4. The window's ends differ by m, but the
+    // turn between them wrapped, so the next period differs.
+    const unsigned dip[] = { 1, -3u, 6 };
+    printf("%u\n", residue(4096, 0, 3, dip));
     printf("%lu %lu %u\n", wave(9, -5, 8, NULL), descend(4, -15, NULL), residue(0, 11, 0, NULL));
     printf("%lu %lu\n", tiled(12, 4, 0, NULL), reverse(0, 0, 0, NULL));
     for (unsigned j = 0; j < sizeof(lengths) / sizeof(lengths[0]); j += 1)
@@ -205,12 +231,20 @@ int main(void)
                header(n, next), feedback(n, rate), cubic(n, rate), linear(n, ~0ul));
         printf("%u %u %u %u\n", residue(n, 0, 3, rate), residue(n, ~0u, 3, rate), residue(n, ~300u, 3, rate), residue(n, ~99u, 7, rate));
         printf("%lu %lu %lu %lu\n", tiled(71, 71ul + n, 7, rate), tiled(~0ul - n, ~0ul, 1, rate), reverse(91 + n, 91, 3, rate), across(~99u, n - 100, 3, rate));
+        printf("%lu %lu\n", leftover(n, 11, 7, rate), leftover(n, 0, 5, rate));
         printf("%lu %lu %lu %lu %lu\n", reads(n, rate), atomic_reads(n, rate), stride(n, rate), stop(n, rate), writes(n, changed));
     }
     int failed = 0;
 #ifdef BUSTER_TEST_LONG
     // Sum 0..n-1 modulo 2^64. The product needs a 65th bit before dividing by two.
-    failed = linear(~0ul, 0) != 0x8000000000000001ul || linear(0x8000000000000002ul, 0) != 0xc000000000000001ul;
+    failed |= linear(~0ul, 0) != 0x8000000000000001ul || linear(0x8000000000000002ul, 0) != 0xc000000000000001ul;
+    // No turn-by-turn run ends in time, so these results show that the jumps happened: found by the search with a second
+    // difference, found by it with a remainder and its guard, and taken at once from the divisor. The constants come from
+    // composing the maps of 1, 2, 4, ... turns for each residue, which looks for no period.
+    const Word turns = (1ul << 60) + 12345;
+    failed |= (relative(turns, ~7ul, 12, rate) != 0xa7ffffffdbb350c8ul) << 1;
+    failed |= (leftover(turns, 11, 7, rate) != 0xf400000017dbf9aeul) << 2;
+    failed |= (tiled(71, 71 + turns, 7, rate) != 0x68000000ee96fe80ul) << 3;
 #endif
     return failed;
 }
