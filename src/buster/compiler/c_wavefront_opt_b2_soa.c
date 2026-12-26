@@ -22,7 +22,7 @@
 #include <buster/compiler/c_wavefront_opt_b2.h>
 #include <buster/compiler/c_wavefront_opt_b2_edge.c>
 #include <buster/compiler/c_wavefront_opt_b2_order.c>
-#include <immintrin.h>
+#include <buster/compiler/host_isa.h>
 
 #define BUSTER_B2_NOINLINE __attribute__((noinline))
 #define BUSTER_B2_COLD __attribute__((noinline, cold))
@@ -127,6 +127,7 @@ struct WfB2SoaCtx
 {
     uint32_t* inst_bb;
     uint32_t* use_cnt;
+    const uint32_t* loop_depth; // WfOptB2FuncOut's
     uint64_t* root_bits;
     uint64_t* bar_bits;
     uint64_t* phi_bits;
@@ -297,7 +298,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_le64(WfOptB2Work* work, const WfOp
         if (!is_acyc)
         {
             depth_ok = wf_b2_compute_exact_loop_depth(&work->arena, fn, out->rpo_order, out->rpo_num, out->rpo_count,
-                                                      out->loop_depth, NULL, out->layout);
+                                                      out->loop_depth, out->layout);
         }
         if (depth_ok && b_gen != NULL && b_kill != NULL && b_in != NULL &&
             (ctx->total_phi_count == 0u || phi_rpo != NULL))
@@ -1495,6 +1496,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_dce(WfOptB2Work* work, const WfOpt
         layout[0] = 0u;
         off += sz_nb4;
         out->layout = (fn->flags & BUSTER_WF_IR_FN_ACYCLIC) == 0u && nb > 1u ? layout : out->rpo_order;
+        ctx->loop_depth = out->loop_depth;
         ctx->inst_bb = (uint32_t*)(slab + off);
         off += sz_ibb;
         ctx->use_cnt = (uint32_t*)(slab + off);
@@ -1703,7 +1705,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_dce(WfOptB2Work* work, const WfOpt
             if (!is_acyc)
             {
                 depth_ok = wf_b2_compute_exact_loop_depth(&work->arena, fn, out->rpo_order, out->rpo_num,
-                                                          out->rpo_count, out->loop_depth, NULL, out->layout);
+                                                          out->rpo_count, out->loop_depth, out->layout);
             }
 
             // 2. Fused Branchless Reverse-RPO DCE + Flat 64b Cross-BB Capture (NO second xbb pass!).
@@ -2224,6 +2226,58 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_vec_access(const WfOptSoAFunc* s
     return op == WF_IR_OP_VEC_GATHER ? wf_b2_soa_push_mask_in(sf, ctx, folded, match_bits, cur_m, i, sf->op2[i]) : cur_m;
 }
 
+// Which operand of row I of block B, a fused operation or a permute of two tables, its result is written over. The best one ends here, so that nothing
+// is copied: c before a and b, since a sum goes on from turn to turn, and the index before the first table. One from in front of a loop around B,
+// or with a home, may be needed on the next turn, so it comes behind those. Next is a constant that nothing else needs, which is loaded for this row
+// anyway. Otherwise the first in that order is copied. No instruction writes over the second table.
+static BUSTER_B2_COLD uint32_t wf_b2_soa_written_over(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, uint32_t b, uint32_t i, uint32_t what)
+{
+    static const uint8_t orders[2][3] = { { 2u, 0u, 1u }, { 1u, 0u, 0u } };
+    const bool fused = wf_ir_vec_shapes[what] == WF_VEC_SHAPE_FUSED;
+    const uint32_t operands[3] = { sf->op0[i], sf->op1[i], sf->op2[i] };
+    uint32_t best = 0u;
+    uint32_t least = UINT32_MAX;
+    for (uint32_t k = 0u; k < (fused ? 3u : 2u); k += 1u)
+    {
+        const uint32_t at = orders[fused ? 0 : 1][k];
+        const uint32_t v = operands[at];
+        const uint32_t here = (operands[0] == v ? 1u : 0u) + (operands[1] == v ? 1u : 0u) + (operands[2] == v ? 1u : 0u);
+        const bool row = v < sf->inst_count;
+        const bool constant = row && (sf->op[v] == WF_IR_OP_FCONST || sf->op[v] == WF_IR_OP_UNDEF);
+        const bool ends = row && ctx->loop_depth[ctx->inst_bb[v]] >= ctx->loop_depth[b];
+        const uint32_t cost = ctx->use_cnt[v] != here ? 3u : constant ? 2u : ends ? 0u : 1u;
+        best = cost < least ? at : best;
+        least = cost < least ? cost : least;
+    }
+    return best;
+}
+
+// Has machine operation M write over value V, which it reads, if one of its instructions can: turns a fused operation or a permute of two tables so
+// that V comes first.
+static BUSTER_B2_COLD bool wf_b2_soa_write_over(WfOptMop* m, uint32_t v)
+{
+    const uint32_t what = wf_ir_vec_what(m->aux);
+    const bool vector = m->op == WF_MOP2_VEC && wf_ir_vec_overwrites(what);
+    const uint32_t count = !vector ? 0u : wf_ir_vec_shapes[what] == WF_VEC_SHAPE_FUSED ? 3u : 2u;
+    const uint32_t first = wf_ir_vec_imm(m->aux);
+    const uint32_t sources[3] = { m->v_src0, m->v_src1, m->v_src2 };
+    uint32_t k = 0u;
+    while (k < count && sources[wf_ir_vec_place(first, k)] != v)
+    {
+        k += 1u;
+    }
+    if (k < count)
+    {
+        uint32_t* const places[3] = { &m->v_src0, &m->v_src1, &m->v_src2 };
+        for (uint32_t o = 0u; o < 3u; o += 1u)
+        {
+            *places[wf_ir_vec_place(k, o)] = sources[wf_ir_vec_place(first, o)];
+        }
+        m->aux = wf_ir_vec_pack(what, k);
+    }
+    return k < count;
+}
+
 static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
                                                      const uint64_t* restrict live_bar_bits, uint8_t* folded,
                                                      uint64_t* match_bits, WfOptMop* cur_m, uint32_t b, uint32_t i,
@@ -2498,8 +2552,17 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, con
             s1 = op != WF_IR_OP_VEC_UN ? sf->op1[i] : ni;
             s2 = op == WF_IR_OP_VEC_CMP || op == WF_IR_OP_VEC_TER ? sf->op2[i] : ni;
             const uint8_t width = wf_b2_type_width(sf->ty[s0]);
-            from = op == WF_IR_OP_VEC_UN || wf_ir_vec_shapes[what] >= WF_VEC_SHAPE_CMP ? width : 0u;
+            from = wf_ir_vec_says_size(what) ? width : 0u;
             fl |= wf_ir_vec_ties(what, w) ? BUSTER_WF_VMOP_F_TWO_ADDR : 0u;
+            if (wf_ir_vec_overwrites(what))
+            {
+                const uint32_t operands[3] = { s0, s1, s2 };
+                const uint32_t first = wf_b2_soa_written_over(sf, ctx, b, i, what);
+                s0 = operands[first];
+                s1 = operands[first == 0u ? 1u : 0u];
+                s2 = operands[first == 2u ? 1u : 2u];
+                ma = wf_ir_vec_pack(what, first);
+            }
             if (op == WF_IR_OP_VEC_CMP && wf_b2_soa_is_every_lane(sf, s2, width / wf_ir_vec_lanes[what]))
             {
                 wf_b2_soa_leave_out(ctx, folded, match_bits, s2);
@@ -3449,7 +3512,7 @@ static BUSTER_B2_NOINLINE WfOptMop* wf_b2_soa_match_block_homes(
                         }
                         else
                         {
-                            conflict = true;
+                            conflict = !wf_b2_soa_write_over(dm, hv);
                         }
                     }
                     if (!conflict)

@@ -11,6 +11,8 @@ extern int external_weak __attribute__((weak));
 extern int external_unused; // no symbol for any of these (#6318)
 extern _Thread_local int external_thread_unused;
 extern int external_weak_unused __attribute__((weak));
+extern int external_named(void); // nor for this one, whose address nothing needs (#6423)
+_Bool oc_has_named = external_named;
 
 typedef struct Big Big;
 struct Big
@@ -53,6 +55,15 @@ int oc_frame(int a, int b, int c)
     }
     external(a, grid, pair, b * c);
     return grid[a & 15] + (int)pair[b & 1] + c;
+}
+
+int oc_named(int x)
+{
+    if (external_named)
+    {
+        x += !external_named + (external_named == 0);
+    }
+    return external_named ? x : 1;
 }
 
 int oc_leaf(int a, int b)

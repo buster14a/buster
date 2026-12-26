@@ -47,9 +47,10 @@ The owner's, of December 22 to 24, 2026:
 ## Where a target meets the compiler
 
 1. **At B1's emitter,** which makes the IR. The shared reader decides what the source means and which conversions
-   happen. [The typed operations](wavefront-one-front-end.md#typed-operations) are to become this meeting point, and get
-   a plan of their own. Until then B1 builds the IR with the target's sizes, signs and ABI classes. Either way a struct
-   crosses as size, alignment and ABI class, and `va_*` get the list's address.
+   happen. [The typed operations](wavefront-one-front-end.md#typed-operations) are this meeting point for binary operators
+   and conversions. The other twelve come with C++'s IR emission, or with this port if it needs one sooner. Until then B1
+   builds the IR with the target's sizes, signs and ABI classes. Either way a struct crosses as size, alignment and ABI
+   class, and `va_*` get the list's address.
 2. **One optimizer for each target.** `buster-cc --target=aarch64-linux-gnu` starts it, as `--wf-opt` starts
    `buster-opt` today, and passes the target's options on. If that optimizer is missing or of another version,
    `buster-cc` says so by name.

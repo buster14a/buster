@@ -6,6 +6,9 @@ requirements. [Command index](README.md).
 
 ## Module overview
 
+- `--icf=all` folds identical code and address-insignificant constants in a
+  final link with the fixed layout. `--print-icf-sections` lists the selected
+  sections and their duplicates. See [the folding pass and its tests](foreign-gc.md#identical-code-folding-6369).
 - `src/buster/compiler/foreign_driver.c` supplies `link-foreign`, a raw input
   command using the built-in resolver/converter/writer. The caller supplies
   startup objects and libraries in order, as GCC's driver hands them to GNU ld,

@@ -55,6 +55,7 @@ struct WfB1SinkScEntry
     uint8_t true_term;
     uint8_t is_gnu_elvis;
     uint8_t dead;      // the arm of a `?:` that a constant condition leaves out: 1 = the first, 2 = the second
+    uint8_t known;     // enum WfB1Known, of the left operand of `&&` and `||`
     uint32_t bb_lhs_exit;
     uint32_t bb_rhs;
     uint32_t bb_end;
@@ -79,7 +80,8 @@ struct WfB1SinkCtrl
     uint32_t loc_mark;
     uint8_t has_else;
     uint8_t then_term;
-    uint8_t pad0[2];
+    uint8_t known; // enum WfB1Known, of an `if`'s condition
+    uint8_t pad0;
 };
 
 #define BUSTER_WF_SINK_MAX_SC 128u
@@ -97,6 +99,8 @@ struct WfB1SinkSwitchRec
     uint32_t case_count;
     uint32_t bb_end;
     uint32_t cond_ty; // the controlling expression's, promoted
+    int64_t value;    // and its value, if it is known
+    bool known;
 };
 
 typedef struct WfB1SinkCaseNode WfB1SinkCaseNode;
@@ -167,6 +171,7 @@ struct WfB1SinkCtx
 
 // Forward declarations of Arm 2 sink callbacks (defined in c_wavefront_opt_b1_sink.c).
 static void wf_sink_ensure_open_bb(WfB1SinkCtx* sink);
+static void wf_sink_end_no_return(WfB1SinkCtx* sink);
 static void wf_sink_refuse_cap(WfB1SinkCtx* sink, const char* msg);
 static void wf_sink_handle_label(WfB1SinkCtx* sink, uint32_t id, uint32_t ctrl_st);
 static bool wf_sink_is_decl_ident(WfB1SinkCtx* sink, uint32_t id);
@@ -188,7 +193,8 @@ typedef struct WfB1FnCtx WfB1FnCtx;
 static WfB1Val wf_b1_emit_member(WfB1FnCtx* fc, WfB1Val base, bool is_arrow, uint32_t field_id);
 static WfB1Val wf_b1_store_to_lval(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rhs);
 static WfB1Val wf_sink_eval_postfix_slow(WfB1SinkCtx* sink, WfB1Val base, uint32_t* p_io);
-static WfB1Val wf_sink_eval_binop_or_assign(WfB1SinkCtx* sink, uint8_t tok, WfB1Val lv, WfB1Val rv);
+static WfB1Val wf_b1_emit_assign(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val lhs, WfB1Val rhs);
+static WfB1Val wf_b1_emit_binop(WfB1FnCtx* fc, uint8_t tok, WfB1Val lhs, WfB1Val rhs);
 static WfB1Val wf_sink_eval_unary_or_cast(WfB1SinkCtx* sink, uint8_t uop, WfB1Val v, uint32_t cty, uint32_t coty);
 static void wf_sink_discard_cold(WfB1SinkCtx* sink, WfB1Val v, uint32_t s, uint32_t e);
 static bool wf_sink_sc_push(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t* vsp_io, uint32_t* d_osp_io, uint32_t* otop_io,

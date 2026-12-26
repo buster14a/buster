@@ -10,7 +10,6 @@
 //   wf_const_decay, _address_of, _member, _element  lvalues: which subobject an address designates
 
 static inline uint32_t wf_type_pointee_size(WfEngine* eng, uint32_t t);
-BUSTER_WF_PRESERVE_COLD static uint32_t wf_ty_deref_ext(const WfEngine* eng, uint32_t t);
 
 // ---------------------------------------------------------------------------
 // 1. Values
@@ -41,6 +40,7 @@ struct WfAddress
     uint32_t base;     // a symbol or a label, 0 for a number
     uint8_t storage;   // WF_BASE_*
     bool designates;   // whether `object`, `elements` and `index` mean anything
+    bool null;         // a null pointer constant, `(void*)0`, whose type a `?:` leaves to its other operand (C17 6.3.2.3p3)
     int64_t offset;
     WfType object;     // the subobject that it designates
     uint32_t elements; // of the array it moves in, 1 for a lone object
@@ -54,6 +54,7 @@ typedef enum WfConstReason
     WF_REASON_NAME, // the name that the value has in place of a number isn't a constant
     WF_REASON_BY_ZERO,
     WF_REASON_VARIABLE_SIZE,
+    WF_REASON_EMPTY_STEP,
     WF_REASON_OBJECT,
     WF_REASON_FLOATING_OBJECT,
     WF_REASON_THREAD_LOCAL,
@@ -145,6 +146,7 @@ static const char* wf_const_reason_text(uint32_t reason)
         [WF_REASON_NAME] = BUSTER_WF_REASON_TEXT("it reads an object"),
         [WF_REASON_BY_ZERO] = "division by zero in a constant expression",
         [WF_REASON_VARIABLE_SIZE] = "the size of a variably modified type is not a constant expression",
+        [WF_REASON_EMPTY_STEP] = BUSTER_WF_REASON_TEXT("a difference of pointers to an empty type"),
         [WF_REASON_OBJECT] = BUSTER_WF_REASON_TEXT("it reads an object"),
         [WF_REASON_FLOATING_OBJECT] = BUSTER_WF_REASON_TEXT("a floating expression reads an object"),
         [WF_REASON_THREAD_LOCAL] = BUSTER_WF_REASON_TEXT("it names a thread-local object"),
@@ -258,21 +260,16 @@ static WfType wf_type_real_part(const WfEngine* eng, WfType t)
     return wf_ty_is_complex(eng, t.word) ? wf_type_of_word(wf_complex_elem_ty(eng, t.word)) : t;
 }
 
-static inline bool wf_type_is_pointer(WfType t)
-{
-    return (t.word & BUSTER_WF_TY_PTR_MASK) != 0u && (t.word & BUSTER_WF_TY_ARRAY) == 0u;
-}
-
 static bool wf_type_is_arithmetic(const WfEngine* eng, WfType t)
 {
     return wf_type_is_int(t) || wf_type_is_real(t) || wf_ty_is_complex(eng, t.word);
 }
 
-// Whether an address keeps its subobject through a cast: the same type, qualifiers at any level aside. T1's wf_type_same takes
-// this one's place. Until then the words decide, as everywhere in the evaluators, which know no codes.
-static inline bool wf_const_same_target(WfType a, WfType b)
+// Whether an address keeps its subobject through a cast: the same type, qualifiers at any level aside. Those are in the codes, which
+// the evaluators don't have yet and this doesn't look at.
+static bool wf_const_same_target(WfEngine* eng, WfType a, WfType b)
 {
-    return ((a.word ^ b.word) & BUSTER_WF_TY_MASK & ~BUSTER_WF_TY_ATOMIC) == 0u;
+    return wf_type_same(eng, wf_type_of_word(a.word), wf_type_of_word(b.word));
 }
 
 static inline bool wf_const_known(const WfConst* c)
@@ -533,7 +530,8 @@ static WfConst wf_const_cast(WfEngine* eng, WfConst a, WfType to)
                 .offset = (int64_t)a.integer,
             };
         }
-        r.address.designates = a.kind == WF_CONST_ADDRESS && wf_type_is_pointer(a.type) && a.address.designates && wf_const_same_target(a.type, to);
+        r.address.null = a.kind == WF_CONST_INT && a.integer == 0 && wf_facts_iso(a.facts) == WF_ANSWER_YES && to.word == wf_ty_ptr(wf_ty_void(), 0u);
+        r.address.designates = a.kind == WF_CONST_ADDRESS && wf_type_is_pointer(a.type) && a.address.designates && wf_const_same_target(eng, a.type, to);
         r.type = to;
     }
     else if (to_int && a.kind == WF_CONST_ADDRESS)
@@ -757,16 +755,14 @@ static WfConst wf_const_float_binary(WfEngine* eng, uint8_t op, const WfConst* a
     return r;
 }
 
-// The bytes that adding 1 to a pointer moves it: GNU C has 1 for `void` and for a function, and 0 for an empty struct. T1's
-// wf_type_step takes this one's place.
+// The bytes that adding 1 to a pointer moves it, by wf_type_step: 1 for `void` and for a function, and 0 for an empty type. An
+// incomplete type has none, which fails the unit, and that of an array of variable length isn't constant.
 BUSTER_WF_COLD
-static int64_t wf_const_step(WfEngine* eng, WfType pointer)
+static WfConstReason wf_const_step(WfEngine* eng, WfType pointer, int64_t* bytes)
 {
-    // A pointer to a function has its type's number where one to a struct has the struct's; one to such a pointer has a size.
-    const uint32_t word = pointer.word;
-    const bool one = (word & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == ((1u << BUSTER_WF_TY_PTR_SHIFT) | BUSTER_WF_TY_VOID) &&
-                     wf_ty_arr_id(word) == 0u && ((word & BUSTER_WF_TY_STRUCT) == 0u || (word & BUSTER_WF_TY_SIZE_MASK) == 3u);
-    return one ? 1 : (int64_t)wf_type_pointee_size(eng, word);
+    WfStep step = { 0 };
+    *bytes = (int64_t)wf_type_pointee_size(eng, pointer.word);
+    return *bytes == 0 && wf_type_step(eng, pointer.word, &step) && step.varies ? WF_REASON_VARIABLE_SIZE : WF_REASON_NONE;
 }
 
 // ADDRESS moved by COUNT elements of STEP bytes. Outside its array it designates nothing, but stays an address.
@@ -776,6 +772,7 @@ static WfAddress wf_address_move(WfAddress address, int64_t count, int64_t step)
     address.offset = (int64_t)((uint64_t)address.offset + (uint64_t)count * (uint64_t)step);
     address.designates = address.designates && index >= 0 && index <= (__int128)address.elements;
     address.index = address.designates ? (uint32_t)index : 0u;
+    address.null = false;
     return address;
 }
 
@@ -808,11 +805,22 @@ static WfConst wf_const_address_binary(WfEngine* eng, uint8_t op, const WfConst*
     const bool labels = addresses && a->address.storage == WF_BASE_LABEL && b->address.storage == WF_BASE_LABEL;
     WfConst r = *a;
     WfConstReason reason = WF_REASON_NONE;
-    if (a->kind == WF_CONST_LABEL_DIFFERENCE || b->kind == WF_CONST_LABEL_DIFFERENCE)
+    int64_t step = 1;
+    int64_t other_step = 1;
+    if (a_pointer && (op == WF_TOK_PLUS || op == WF_TOK_MINUS))
+    {
+        reason = wf_const_step(eng, a->type, &step);
+        reason = labels && b_pointer && reason == WF_REASON_NONE ? wf_const_step(eng, b->type, &other_step) : reason;
+    }
+    if (reason != WF_REASON_NONE)
+    {
+        // A step that isn't constant.
+    }
+    else if (a->kind == WF_CONST_LABEL_DIFFERENCE || b->kind == WF_CONST_LABEL_DIFFERENCE)
     {
         reason = WF_REASON_LABEL_OPERATION;
     }
-    else if (labels && op == WF_TOK_MINUS && a_pointer == b_pointer && (!a_pointer || (wf_const_step(eng, a->type) == 1 && wf_const_step(eng, b->type) == 1)))
+    else if (labels && op == WF_TOK_MINUS && a_pointer == b_pointer && step == 1 && other_step == 1)
     {
         r.type = a_pointer ? BUSTER_WF_TARGET_PTRDIFF_T : wf_type_arithmetic(eng, a->type, b->type);
         r.kind = WF_CONST_LABEL_DIFFERENCE;
@@ -823,18 +831,18 @@ static WfConst wf_const_address_binary(WfEngine* eng, uint8_t op, const WfConst*
     else if ((op == WF_TOK_PLUS || op == WF_TOK_MINUS) && a->kind == WF_CONST_ADDRESS && b->kind == WF_CONST_INT)
     {
         const int64_t count = op == WF_TOK_PLUS ? (int64_t)b->integer : (int64_t)(0u - (uint64_t)b->integer);
-        r.address = wf_address_move(a->address, count, a_pointer ? wf_const_step(eng, a->type) : 1);
+        r.address = wf_address_move(a->address, count, step);
         r.type = a_pointer ? a->type : wf_type_arithmetic(eng, a->type, b->type);
         reason = a_pointer || wf_type_int_bits(r.type) == 8u * BUSTER_WF_TARGET_POINTER_BYTES ? reason : WF_REASON_ADDRESS_OPERATION;
     }
     else if (op == WF_TOK_MINUS && one_symbol && a_pointer == b_pointer)
     {
-        // The distance in elements of the left operand's target (C17 6.5.6p9), or in bytes between two integers. Elements
-        // without a size have none.
+        // The distance in elements of the left operand's target (C17 6.5.6p9), of which an empty type has none, or in bytes between
+        // two integers.
         const int64_t bytes = (int64_t)((uint64_t)a->address.offset - (uint64_t)b->address.offset);
-        const int64_t step = a_pointer ? wf_const_step(eng, a->type) : 1;
-        reason = step == 0 ? WF_REASON_ADDRESS_OPERATION : reason;
-        r = wf_const_integer(step == 0 ? 0 : bytes / step, a_pointer ? BUSTER_WF_TARGET_PTRDIFF_T : wf_type_arithmetic(eng, a->type, b->type));
+        r = a_pointer ? wf_const_integer(bytes / (step != 0 ? step : 1), BUSTER_WF_TARGET_PTRDIFF_T)
+                      : wf_const_integer(bytes, wf_type_arithmetic(eng, a->type, b->type));
+        reason = step != 0 ? reason : WF_REASON_EMPTY_STEP;
     }
     else if (compares && one_symbol)
     {
@@ -999,25 +1007,25 @@ static WfConst wf_const_binary(WfEngine* eng, uint8_t op, WfConst a, WfConst b)
     return r;
 }
 
-// The type of `c ? t : f`, void where it can't be told. T1's wf_type_conditional takes the pointers' part.
-static WfType wf_const_select_type(WfEngine* eng, const WfConst* t, const WfConst* f, bool first)
+// What wf_type_conditional asks about an operand.
+static WfExprInfo wf_const_info(const WfConst* c)
+{
+    WfExprInfo info = wf_expr_value(c->type);
+    info.flags |= wf_const_known(c) && c->kind == WF_CONST_ADDRESS && c->address.null ? BUSTER_WF_EXPR_NULL_POINTER : 0u;
+    return info;
+}
+
+// The type of `c ? t : f`, void where it can't be told or isn't a constant's.
+static WfType wf_const_select_type(WfEngine* eng, const WfConst* t, const WfConst* f)
 {
     WfType type = wf_type_of_word(wf_ty_void());
-    if (wf_type_is_arithmetic(eng, t->type) && wf_type_is_arithmetic(eng, f->type))
+    const bool numbers = wf_type_is_arithmetic(eng, t->type) && wf_type_is_arithmetic(eng, f->type);
+    const bool pointers = (wf_type_is_pointer(t->type) || wf_type_is_int(t->type)) && (wf_type_is_pointer(f->type) || wf_type_is_int(f->type));
+    if (numbers || pointers)
     {
-        type = wf_type_arithmetic(eng, t->type, f->type);
-    }
-    else if (wf_type_is_pointer(t->type) && wf_type_is_pointer(f->type))
-    {
-        type = first ? t->type : f->type;
-    }
-    else if (wf_type_is_pointer(t->type) && wf_type_is_int(f->type))
-    {
-        type = t->type;
-    }
-    else if (wf_type_is_pointer(f->type) && wf_type_is_int(t->type))
-    {
-        type = f->type;
+        const WfExprInfo first = wf_const_info(t);
+        const WfExprInfo second = wf_const_info(f);
+        (void)wf_type_conditional(eng, &first, &second, &type);
     }
     return type;
 }
@@ -1030,7 +1038,7 @@ static WfConst wf_const_select(WfEngine* eng, WfConst c, WfConst t, WfConst f, b
     const bool first = wf_const_truth(eng, &c, &reason);
     const WfConst taken = first ? t : f;
     const WfConst left = first ? f : t;
-    const WfType type = wf_const_select_type(eng, &t, &f, first);
+    const WfType type = wf_const_select_type(eng, &t, &f);
     const bool integers = wf_type_is_int(t.type) && wf_type_is_int(f.type);
     const uint8_t condition = (uint8_t)(wf_type_is_int(c.type) ? c.facts : c.facts & BUSTER_WF_FACT_OVERFLOWED);
     uint8_t facts;
@@ -1076,18 +1084,18 @@ static WfConst wf_const_select(WfEngine* eng, WfConst c, WfConst t, WfConst f, b
 // ---------------------------------------------------------------------------
 
 // `&x` of an lvalue: a pointer to the whole object. To a function it is a `void *`, which GNU C steps by bytes.
-static WfConst wf_const_address_of(WfConst x, bool is_function)
+static WfConst wf_const_address_of(WfEngine* eng, WfConst x, bool is_function)
 {
-    x.type = wf_type_of_word(is_function ? wf_ty_ptr(wf_ty_void(), 0u) : wf_ty_ptr(x.type.word, 0u));
+    x.type = wf_type_of_word(is_function ? wf_ty_ptr(wf_ty_void(), 0u) : wf_ty_pointer_to(eng, x.type.word));
     return x;
 }
 
 // An array lvalue as a value: a pointer to its first element.
-static WfConst wf_const_decay(const WfEngine* eng, WfConst x)
+static WfConst wf_const_decay(WfEngine* eng, WfConst x)
 {
     const uint32_t id = wf_ty_arr_id(x.type.word);
     const WfType element = wf_type_of_word(wf_ty_deref_ext(eng, x.type.word));
-    x.type = wf_type_of_word(wf_ty_ptr(element.word, 0u));
+    x.type = wf_type_of_word(wf_ty_pointer_to(eng, element.word));
     if (wf_const_known(&x))
     {
         x.address.designates = x.address.designates && x.address.index < x.address.elements;
@@ -1121,8 +1129,8 @@ static WfConst wf_const_member(WfConst x, int64_t offset, WfType type)
 }
 
 // Whether the lvalue x can be read as an object of its own type: it designates one, and doesn't stand past the end.
-static bool wf_const_readable(const WfConst* x)
+static bool wf_const_readable(WfEngine* eng, const WfConst* x)
 {
     return wf_const_known(x) && x->kind == WF_CONST_ADDRESS && x->address.designates && x->address.index < x->address.elements &&
-           wf_const_same_target(x->type, x->address.object);
+           wf_const_same_target(eng, x->type, x->address.object);
 }

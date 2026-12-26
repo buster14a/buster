@@ -77,7 +77,7 @@ if [ ! -x "$ld" ] && [ -n "${BUSTER_PRODUCT:-}" ]; then
     ld=build/test-daemon-buster-ld
 fi
 test -x "$ld"
-clang -std=c17 -O2 -Wall -Wextra -Werror tests/foreign/daemon.c -o build/test-daemon
+clang -std=c17 -O2 -Isrc -Wall -Wextra -Werror tests/foreign/daemon.c -o build/test-daemon
 mkdir -p build/test-daemon-client
 clang -Os -Isrc -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -nostdlib -static -Wl,--build-id=none src/buster/compiler/buster_ld_client.c -o build/test-daemon-client/buster-ldc
 ln -sfn "$(realpath -- "$ld")" build/test-daemon-client/buster-ld
@@ -91,6 +91,19 @@ if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && [ -z "$(./build.sh print-san
     coarse=(--coarse "$ramfs")
 fi
 ./build/test-daemon "${coarse[@]}" --client build/test-daemon-client/buster-ldc "$ld"
+== Test buster-ld's clients with and without its daemon
+# buster-ldc, which only asks a daemon, and buster-ld, which asks one first, link the same programs through a relay to a
+# daemon, by themselves, and with false daemons that break off (tests/foreign/client.c, #6269): each output must be the bytes
+# of a link without a daemon, and one that never serves must not go unnoticed. buster-ldc is built as CMakeLists.txt builds
+# it: without a C library, and with one as in the sanitizers' builds.
+ld="$(dirname -- "$BUSTER_COMPILER")/buster-ld"
+test -x "$ld"
+mapfile -d '' -t sanitizer_flags < <(./build.sh print-sanitizer-flags)
+clang -Isrc -Os -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -nostdlib -static -Wl,--build-id=none \
+    src/buster/compiler/buster_ld_client.c -o build/test-client-ldc
+clang -Isrc -O2 -Wall -Wextra -Werror -DBUSTER_LD_CLIENT_LIBC=1 "${sanitizer_flags[@]}" src/buster/compiler/buster_ld_client.c -o build/test-client-ldc-libc
+clang -std=c17 -O2 -Isrc -Wall -Wextra -Werror tests/foreign/client.c -o build/test-client
+./build/test-client "$ld" build/test-client-ldc build/test-client-ldc-libc
 == Test the profiling tools
 "$BUSTER_COMPILER" test-profile
 == Link the compiler and buster-ld with buster's own linker and run their checks [8 CPUs]

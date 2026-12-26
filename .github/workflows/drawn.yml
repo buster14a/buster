@@ -477,12 +477,34 @@ jobs:
         run: |
           set -euo pipefail
           case $BUSTER_VECTOR_ITEM in
-              w1) gates=(--except opt,san) ;;
+              w1) gates=(--except opt,san --keep-tmp) ;;
               w2) gates=(--only build,opt,san) ;;
               *) echo "::error::No wavefront gates for item $BUSTER_VECTOR_ITEM"; exit 1 ;;
           esac
           "$RUNNER_TEMP/wf_gates" "${gates[@]}" --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
             --tmp /dev/shm/wf_gates --require-qemu 2>&1 | tee "$RUNNER_TEMP/wf_gates.log"
+
+      - name: Check the AVX2 vector layer against AVX-512 instructions
+        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'wavefront' && env.BUSTER_VECTOR_ITEM == 'w1'
+        run: |
+          set -euo pipefail
+          mapfile -d '' -t zen5_flags < <(BUSTER_HOST_ARCH=vector ./build.sh print-host-flags)
+          mapfile -d '' -t v3_flags < <(BUSTER_HOST_ARCH=v3 ./build.sh print-host-flags)
+          clang -std=c17 -O2 -Isrc "${zen5_flags[@]}" -DBUSTER_ISA_TEST_REF -Wall -Wextra -Werror -c tools/wavefront/wf_host_isa_test.c -o "$RUNNER_TEMP/isa_ref.o"
+          clang -std=c17 -O2 -Isrc "${v3_flags[@]}" -DBUSTER_ISA_TEST_EMU -Wall -Wextra -Werror -c tools/wavefront/wf_host_isa_test.c -o "$RUNNER_TEMP/isa_emu.o"
+          clang -std=c17 -O2 -march=x86-64 -DBUSTER_ISA_TEST_MAIN -Wall -Wextra -Werror -c tools/wavefront/wf_host_isa_test.c -o "$RUNNER_TEMP/isa_main.o"
+          clang "$RUNNER_TEMP/isa_ref.o" "$RUNNER_TEMP/isa_emu.o" "$RUNNER_TEMP/isa_main.o" -o "$RUNNER_TEMP/wf_host_isa_test"
+          "$RUNNER_TEMP/wf_host_isa_test" --repo . --require-avx512
+
+      - name: Compare Zen 5 and AVX2 objects, messages and C++ output
+        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'wavefront' && env.BUSTER_VECTOR_ITEM == 'w1'
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/wf_gates" --only build --arch v3 --linker clang --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
+            --tmp /dev/shm/wf_gates_v3 --keep-tmp --require-qemu 2>&1 | tee "$RUNNER_TEMP/wf_gates_v3.log"
+          clang -std=c17 -O2 -Wall -Wextra -Werror tools/wavefront/wf_host_diff.c -o "$RUNNER_TEMP/wf_host_diff"
+          "$RUNNER_TEMP/wf_host_diff" --zen5-dir /dev/shm/wf_gates --v3-dir /dev/shm/wf_gates_v3 --inputs "$RUNNER_TEMP/wavefront-inputs" --repo .
+          rm -rf /dev/shm/wf_gates /dev/shm/wf_gates_v3
 
       # The sanitizer items (#5467), m1 and t1, on the runs that run the sanitizer rows: each runs its one gate under the
       # fatal policy that tools/ci/sanitizers.c sets for the whole job (its reports in files, exit 86), after the

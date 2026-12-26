@@ -11,8 +11,8 @@
 #include <sys/syscall.h>
 #include <sys/un.h>
 
-#define BUSTER_LD_MAGIC 0x37444C42u // "BLD7"
-#define BUSTER_LD_MAX_PAYLOAD (32u << 20)
+#include <buster/compiler/buster_ld_wire.h>
+
 #define BUSTER_LD_MAX_ARGC 131072u
 #define BUSTER_LD_FILE_CACHE_BYTES (2ull << 30)
 #define BUSTER_LD_FILE_CACHE_MAX_ENTRIES 16384u
@@ -53,26 +53,7 @@
 #define BUSTER_DAEMON_FLOW_PATCH_DEBUG 104u
 #define BUSTER_DAEMON_FLOW_HASH_CHUNKS 105u
 
-typedef enum DaemonRequestKind
-{
-    DAEMON_REQ_LINK = 0,
-    DAEMON_REQ_STOP = 1,
-    DAEMON_REQ_PING = 2,
-} DaemonRequestKind;
-
-// What decides a client's link beside its arguments (#6312): its working directory and the two variables that GNU ld's
-// search for the DT_NEEDED names off the line reads (foreign_search_offline), empty for one that isn't set. A request has
-// them in this order, before its arguments, each as an argument is: its length, its bytes and a NUL. Its umask, which the
-// output's mode follows, is in the request's header, and so is which directory its working directory is: the path may lead
-// to another one for the daemon, or by the time that the daemon goes there.
-typedef enum DaemonClientString
-{
-    DAEMON_CLIENT_DIRECTORY,
-    DAEMON_CLIENT_RUN_PATH,
-    DAEMON_CLIENT_LIBRARY_PATH,
-    DAEMON_CLIENT_STRINGS,
-} DaemonClientString;
-
+// What a request says of its client.
 typedef struct DaemonClient DaemonClient;
 struct DaemonClient
 {
@@ -81,27 +62,6 @@ struct DaemonClient
     uint64_t device;
     uint64_t inode;
     uint32_t mask;
-};
-
-typedef struct DaemonWireRequest DaemonWireRequest;
-struct DaemonWireRequest
-{
-    uint32_t magic;
-    uint32_t kind;
-    uint32_t argc;
-    uint32_t payload_bytes;
-    uint32_t mask;
-    uint32_t reserved;
-    uint64_t device;
-    uint64_t inode;
-};
-
-typedef struct DaemonWireResponse DaemonWireResponse;
-struct DaemonWireResponse
-{
-    uint32_t magic;
-    int32_t exit_code;
-    uint32_t stderr_bytes;
 };
 
 static bool daemon_read_exact(int fd, void* dst, size_t len)
@@ -4347,7 +4307,8 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
     // they merged is patched or not (buster_ld_merged.c).
     const bool pooled = cap->atom_kept_sizes != 0;
     const ForeignLiterals* literals = &entry->literals;
-    bool valid = cap->captured && !entry->driver.gc &&
+    // An edit can split a folded class and change references in other inputs.
+    bool valid = cap->captured && !entry->driver.gc && !entry->driver.icf &&
                  changed_count >= 1 && changed_count <= BUSTER_LD_MAX_PATCH_OBJECTS &&
                  entry->atom_object != 0 && entry->rev_begin != 0;
     if (valid && entry->driver.strip_all == false && cap->section_offsets[EXECUTABLE_SECTION_SYMTAB] != 0 && cap->symbol_symtab_index == 0)
@@ -6841,8 +6802,7 @@ static bool daemon_enter(const DaemonClient* client)
 }
 
 // `declined` is set for a client in a directory that the daemon can't enter (daemon_enter), which runs the line itself, as it
-// does where no daemon answers, and for a line with -v, -V or --version: the version goes to standard output, which a response doesn't
-// carry (#5844). The spelling alone decides, so
+// does where no daemon answers. A response cannot carry standard output (linker_options_prints). The spelling alone decides, so
 // that no kept link is evicted for it: an option's operand spelled so (-soname -v) only costs that line the cache.
 static int daemon_execute_link(DaemonState* daemon, const DaemonClient* client, uint32_t raw_argc, char** raw_argv, bool* declined)
 {
@@ -6927,7 +6887,7 @@ static int daemon_execute_link(DaemonState* daemon, const DaemonClient* client, 
     // No kept link has such a line, so only a miss looks for one, before it takes a slot.
     for (uint32_t i = 0; !done && hit == 0 && i < key_argc; i += 1)
     {
-        *declined = *declined || linker_options_prints_version(key_argv[i].pointer);
+        *declined = *declined || linker_options_prints(key_argv[i].pointer);
     }
     done = done || *declined;
 
@@ -7298,6 +7258,7 @@ static void daemon_session_entry(void* argument)
                 {
                     case FOREIGN_FLOW_RESOLVE: foreign_lane_main(operation); break;
                     case FOREIGN_FLOW_CONVERT: foreign_link_lane(operation); break;
+                    case FOREIGN_FLOW_ICF: foreign_icf_lane(operation); break;
                     case FOREIGN_FLOW_LITERALS: foreign_literals_lane(operation); break;
                     case FOREIGN_FLOW_WRITE: foreign_driver_write_lane(operation); break;
                     case BUSTER_DAEMON_FLOW_STAT: daemon_stat_lane(operation); break;

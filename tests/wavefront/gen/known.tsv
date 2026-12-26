@@ -1,4 +1,4 @@
-// Generated cases that aren't right for buster-wf-cc (tools/wavefront/wf_gen.c, #5638): `MODE TAB CASE TAB RESULT TAB #ISSUE`, for the cases
+// Generated cases that aren't right for buster-wf-cc, or for buster-wf-opt at -O2 (tools/wavefront/wf_gen.c, #5638): `MODE TAB CASE TAB RESULT TAB #ISSUE`, for the cases
 // that wf_gates' `gen` gate runs. `invalid` and `disagree`, with `-` for the issue, are cases that clang and gcc leave out: every other case
 // must be compared. A fix removes its lines: wf_gen fails on a listed case that is right or fails in another way. Cases follow from the
 // generator, so a change to what it draws needs a new list. It holds for gcc 15 and later: earlier ones zero the rest of a union, which C
@@ -66,3 +66,49 @@ init	1918	invalid	-
 init	1948	invalid	-
 init	1976	invalid	-
 init	1991	invalid	-
+wide	72	refused	#6475
+wide	76	refused	#6475
+wide	201	refused	#6475
+wide	209	refused	#6475
+wide	306	disagree	-
+wide	339	refused	#6475
+wide	461	refused	#6475
+wide	476	refused	#6475
+wide	570	refused	#6475
+wide	649	refused	#6475
+wide	763	refused	#6475
+wide	1066	refused	#6475
+wide	1290	refused	#6475
+wide	1393	refused	#6475
+wide	1417	refused	#6475
+wide	1453	refused	#6475
+wide	1474	disagree	-
+wide	1498	refused	#6475
+wide	1503	refused	#6475
+wide	1665	refused	#6475
+wide	1806	refused	#6475
+wide	1900	refused	#6475
+wide	2156	refused	#6475
+wide	2160	refused	#6475
+wide	2202	refused	#6475
+wide	2236	refused	#6475
+wide	2306	refused	#6475
+wide	2351	refused	#6475
+wide	2378	refused	#6475
+wide	2384	refused	#6475
+wide	2499	refused	#6475
+wide	2518	refused	#6475
+wide	2552	refused	#6475
+wide	2659	refused	#6475
+wide	2836	refused	#6475
+wide	2837	refused	#6475
+wide	2966	refused	#6475
+wide	3045	refused	#6475
+wide	3080	refused	#6475
+wide	3431	refused	#6475
+wide	3562	refused	#6475
+wide	3715	refused	#6475
+wide	3801	refused	#6475
+wide	3874	refused	#6475
+wide	3914	refused	#6475
+wide	3984	refused	#6475

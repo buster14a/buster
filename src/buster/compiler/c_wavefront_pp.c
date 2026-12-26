@@ -6511,7 +6511,8 @@ static inline bool wf_pp_hs_ids_have(const uint32_t* ids, uint32_t n, uint32_t i
     bool found = false;
     for (uint32_t i = 0u; i < n && !found; i += 16u)
     {
-        const __mmask16 live = (__mmask16)_bzhi_u32(0xffffu, n - i);
+        const uint32_t left = n - i;
+        const __mmask16 live = (__mmask16)_bzhi_u32(0xffffu, left < 16u ? left : 16u); // BZHI takes the count's low 8 bits
         found = _mm512_mask_cmpeq_epi32_mask(live, _mm512_maskz_loadu_epi32(live, ids + i), v) != 0u;
     }
     return found;
@@ -14736,6 +14737,13 @@ static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPp
                 result = (strcmp(s, "__builtin_expect") == 0 || strcmp(s, "__builtin_offsetof") == 0 ||
                           strcmp(s, "__builtin_clz") == 0 || strcmp(s, "__builtin_clzll") == 0 ||
                           strcmp(s, "__builtin_ctz") == 0 || strcmp(s, "__builtin_ctzll") == 0 ||
+                          strcmp(s, "__builtin_clzl") == 0 || strcmp(s, "__builtin_ctzl") == 0 ||
+                          strcmp(s, "__builtin_ffs") == 0 || strcmp(s, "__builtin_ffsl") == 0 ||
+                          strcmp(s, "__builtin_ffsll") == 0 || strcmp(s, "__builtin_parity") == 0 ||
+                          strcmp(s, "__builtin_parityl") == 0 || strcmp(s, "__builtin_parityll") == 0 ||
+                          strcmp(s, "__builtin_popcount") == 0 || strcmp(s, "__builtin_popcountl") == 0 ||
+                          strcmp(s, "__builtin_popcountll") == 0 || strcmp(s, "__builtin_add_overflow") == 0 ||
+                          strcmp(s, "__builtin_sub_overflow") == 0 || strcmp(s, "__builtin_mul_overflow") == 0 ||
                           strcmp(s, "__builtin_bswap16") == 0 || strcmp(s, "__builtin_bswap32") == 0 ||
                           strcmp(s, "__builtin_bswap64") == 0 || strcmp(s, "__builtin_inff") == 0 ||
                           strcmp(s, "__builtin_inf") == 0 || strcmp(s, "__builtin_nanf") == 0 ||
