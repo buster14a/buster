@@ -851,11 +851,12 @@ static bool wf_fx_write_good_deep(const WfFx* fx)
 // digraphs around the directives that a skip must see or pass over, each behind 0 to 63 bytes of text, so that every
 // construct crosses a 64-byte block (#5264). Per shift: a comment holding directives; "/*" in a literal, behind // and
 // behind an apostrophe; directives behind comments; /*/ and */*; spliced comment delimiters; a digraph; a comment behind a
-// quoted quote; a spliced //; //, a literal and a directive continued onto a directive.
+// quoted quote; a spliced //; //, a literal and a directive continued onto a directive; several markers with blanks
+// of different lengths, including a run longer than a block and a splice in a name.
 static bool wf_fx_write_good_skip(const WfFx* fx, bool crlf)
 {
     // In a group's text, @ stands for the shift's text.
-    static const char* const groups[13] = {
+    static const char* const groups[] = {
         "@ /* text\n#endif\n#else\n * text */\n",
         "@ \"/*\"\n",
         "@ // text /* text\n",
@@ -869,6 +870,8 @@ static bool wf_fx_write_good_skip(const WfFx* fx, bool crlf)
         "@ // text \\\n#endif\n",
         "@ \"text \\\n#endif\"\n\"text \\\n/* text\"\n",
         "@\n#define A 1 \\\n#endif\n",
+        ("@\n#  define M # #\t x\n% :endif\n#\t if 1\n#   el\\\nse\n#\tendif\n"
+        "#                                                                \t  elif 1\n"),
     };
     char path[BUSTER_WF_FX_PATH];
     wf_fx_out(fx, path, "gen/%s", crlf ? "good_skip_crlf.c" : "good_skip.c");
@@ -878,11 +881,11 @@ static bool wf_fx_write_good_skip(const WfFx* fx, bool crlf)
     {
         for (uint32_t shift = 0u; shift < 64u; shift += 1u)
         {
-            for (uint32_t g = 0u; g < 13u; g += 1u)
+            for (uint32_t g = 0u; g < BUSTER_WF_FX_COUNT(groups); g += 1u)
             {
                 char text[512];
-                // The groups e, f and h hold their own #else.
-                const bool own_else = g == 4u || g == 5u || g == 7u;
+                // The groups e, f, h and n hold their own #else or true #elif.
+                const bool own_else = g == 4u || g == 5u || g == 7u || g == 13u;
                 snprintf(text, sizeof(text), "#if 0\n%s%sint skip_%c_%u;\n#endif\n", groups[g], own_else ? "" : "#else\n", (char)('a' + g), shift);
                 for (const char* c = text; *c != '\0'; c += 1)
                 {
