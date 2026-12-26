@@ -1049,7 +1049,14 @@ static void b2_fault_pmop(B2Faults* f, uint32_t b, uint32_t k, B2FaultState* st)
         b2_fault_try(f, B2_FAULT_RA_WIDTH, b, k, lent && b2_fault_value_width(f, v) <= pm->width);
         *pm = pm0;
     }
-    const bool aggregate = (op == WF_MOP2_PARAM_IN || op == WF_MOP2_RESULT || op == WF_MOP2_COPY) && (pm0.flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u;
+    if (op == WF_MOP2_COPY && wf_b2_copy_frame_bytes(pm0.cc_scale) != 0u && b2_fault_take(f, B2_FAULT_RA_DISP))
+    {
+        pm->imm32 += 8;
+        b2_fault_try(f, B2_FAULT_RA_DISP, b, k, false);
+        *pm = pm0;
+    }
+    const bool aggregate = (op == WF_MOP2_PARAM_IN || op == WF_MOP2_RESULT || op == WF_MOP2_COPY || op == WF_MOP2_FILL || op == WF_MOP2_LEA_FRAME) &&
+                           (pm0.flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u;
     if ((op == WF_MOP2_LOAD || op == WF_MOP2_STORE || aggregate) && b2_fault_take(f, B2_FAULT_RA_DISP))
     {
         pm->disp += 8;
@@ -1490,7 +1497,7 @@ static void b2_fault_vmop(B2Faults* f, uint32_t b, uint32_t k)
         b2_fault_try(f, B2_FAULT_MATCH_VECTOR_COUNT, b, k, false);
         *m = m0;
     }
-    const bool source = op == WF_MOP2_COPY && (m0.cc_scale & BUSTER_WF_B2_COPY_FROM_FRAME) != 0u;
+    const bool source = op == WF_MOP2_COPY && wf_b2_copy_frame_bytes(m0.cc_scale) != 0u;
     if (source && b2_fault_take(f, B2_FAULT_MATCH_PLACE))
     {
         m->aux += 8u;
@@ -1501,7 +1508,7 @@ static void b2_fault_vmop(B2Faults* f, uint32_t b, uint32_t k)
     {
         if (source)
         {
-            m->cc_scale += 1u;
+            m->cc_scale += 2u;
         }
         else
         {
@@ -1522,7 +1529,8 @@ static void b2_fault_vmop(B2Faults* f, uint32_t b, uint32_t k)
         b2_fault_try(f, B2_FAULT_MATCH_RESULT_CLASS, b, k, false);
         *m = m0;
     }
-    const bool moves = op == WF_MOP2_PARAM_IN || op == WF_MOP2_RESULT || op == WF_MOP2_COPY || op == WF_MOP2_FILL ||
+    const bool member = op == WF_MOP2_LEA_FRAME && f->fn->insts[m0.ir_id].op == WF_IR_OP_PTRADD;
+    const bool moves = member || op == WF_MOP2_PARAM_IN || op == WF_MOP2_RESULT || op == WF_MOP2_COPY || op == WF_MOP2_FILL ||
                        op == WF_MOP2_MEMCPY || op == WF_MOP2_ARG_MOV;
     if (moves && (m0.flags & BUSTER_WF_VMOP_F_MEM_FRAME) != 0u && b2_fault_take(f, B2_FAULT_MATCH_PLACE))
     {

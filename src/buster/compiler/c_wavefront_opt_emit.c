@@ -1228,13 +1228,14 @@ static void wf_ke_return(WfEmit* e, WfOptPhysMop m)
 static void wf_ke_copy(WfEmit* e, WfOptPhysMop m)
 {
     const bool frame = (m.flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u;
-    const bool outgoing = m.cc_scale == BUSTER_WF_B2_OUTGOING;
+    const bool outgoing = (m.cc_scale & BUSTER_WF_B2_OUTGOING) != 0u;
     const uint8_t to = frame ? BUSTER_WF_EMIT_RBP : outgoing ? BUSTER_WF_EMIT_RSP : m.src0_reg;
     const int32_t base = frame ? m.disp - e->bias : outgoing ? m.disp : 0;
-    const bool source = (m.cc_scale & BUSTER_WF_B2_COPY_FROM_FRAME) != 0u;
+    const uint32_t bytes = wf_b2_copy_frame_bytes(m.cc_scale);
+    const bool source = bytes != 0u;
     const uint8_t src = source ? BUSTER_WF_EMIT_RBP : m.src1_reg;
     const int32_t start = source ? m.imm32 - e->bias : 0;
-    const uint32_t count = source ? m.cc_scale & 127u : (uint32_t)m.imm32;
+    const uint32_t count = source ? bytes : (uint32_t)m.imm32;
     for (uint32_t at = 0u; at < count;)
     {
         const uint32_t left = count - at;
@@ -3471,8 +3472,9 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
     for (uint32_t i = 0u; i < b2->pmop_count; i += 1u)
     {
         const WfOptPhysMop* const m = &b2->pmops[i];
-        const bool copies = (m->op == WF_MOP2_COPY || m->op == WF_MOP2_MEMCPY) && m->cc_scale == BUSTER_WF_B2_OUTGOING;
-        const uint32_t size = m->op == WF_MOP2_STK_ARG ? (m->width > 8u ? m->width : 8u) : copies ? (uint32_t)m->imm32 : 0u;
+        const bool copies = (m->op == WF_MOP2_COPY || m->op == WF_MOP2_MEMCPY) && (m->cc_scale & BUSTER_WF_B2_OUTGOING) != 0u;
+        const uint32_t bytes = wf_b2_copy_frame_bytes(m->cc_scale);
+        const uint32_t size = m->op == WF_MOP2_STK_ARG ? (m->width > 8u ? m->width : 8u) : copies ? (bytes != 0u ? bytes : (uint32_t)m->imm32) : 0u;
         // A conversion from long double to __int128 passes its operand on the stack.
         const uint32_t end = size != 0u ? wf_b2_frame_add((uint32_t)m->disp, size, 1u) : m->op == WF_MOP2_WIDE ? 16u : 0u;
         const bool several = m->op == WF_MOP2_WIDE || m->op == WF_MOP2_VA_ARG || m->op == WF_MOP2_COPY || m->op == WF_MOP2_FILL;

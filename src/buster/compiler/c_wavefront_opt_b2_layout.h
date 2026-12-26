@@ -335,7 +335,7 @@ enum WfOptMopOp
 
     WF_MOP2_COPY = 121,     // imm32 bytes, at most BUSTER_WF_B2_SMALL_COPY, from [src1] to [src0] or, with MEM_FRAME, to
                             // [rbp + disp], through the scratch register dst: a vector one for 4 bytes or more
-                            // With COPY_FROM_FRAME in cc_scale, read [rbp + imm32] and use the low seven bits of cc_scale for the count.
+                            // A nonzero count in cc_scale[7:1] takes the source from [rbp + imm32]. Bit 0 is OUTGOING.
     WF_MOP2_FILL = 122,     // imm32 bytes at [src0] with byte disp, or with MEM_FRAME at [rbp + disp] with byte cc_scale
     WF_MOP2_WIDE = 123,     // an __int128 or long double operation: dst = src0 op src1 (and idx, for FMA), what in imm32
                             // (wf_b2_wide_pack)
@@ -383,7 +383,7 @@ enum WfOptMopOp
 #define BUSTER_WF_B2_ARG_SIGNED UINT8_C(0x20)
 #define BUSTER_WF_B2_ARG_AT 1
 #define BUSTER_WF_B2_ARG_HALF 2
-#define BUSTER_WF_B2_OUTGOING UINT8_C(1)      // cc_scale of COPY and MEMCPY: to [rsp + disp]
+#define BUSTER_WF_B2_OUTGOING UINT8_C(1)      // bit 0 of cc_scale of COPY and MEMCPY: to [rsp + disp]
 #define BUSTER_WF_B2_CALL_KERNEL UINT8_C(0x20) // cc_scale of CALL_REL: its ARG_MOVs go to the kernel's registers, and it clobbers what a call does
 #define BUSTER_WF_B2_RESULT_X87 UINT8_C(0x40)  // cc_scale of a call and RET: long double
 #define BUSTER_WF_B2_RESULT_PAIR UINT8_C(0x80) // __int128
@@ -394,8 +394,13 @@ enum WfOptMopOp
 #define BUSTER_WF_B2_CC_UNE 1u
 
 #define BUSTER_WF_B2_SMALL_COPY 64u
-#define BUSTER_WF_B2_COPY_FROM_FRAME UINT8_C(0x80)
-_Static_assert(BUSTER_WF_B2_SMALL_COPY < BUSTER_WF_B2_COPY_FROM_FRAME, "the byte count fits beside the flag");
+_Static_assert(BUSTER_WF_B2_SMALL_COPY <= (UINT8_MAX >> 1), "the byte count fits beside OUTGOING");
+
+// Zero-byte copies have no operation, so zero here always means a register source.
+static inline uint32_t wf_b2_copy_frame_bytes(uint8_t cc_scale)
+{
+    return cc_scale >> 1;
+}
 
 // The most bytes that a COPY of COUNT bytes moves at a time, which is its width: 8 through a general register or 16 through a vector
 // one. A load takes its bytes from a single store at once, but waits until all stores that it needs bytes of have left the store

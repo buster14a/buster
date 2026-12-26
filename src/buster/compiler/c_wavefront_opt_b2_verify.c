@@ -1533,13 +1533,13 @@ static bool wf_b2v_frame_address(const WfB2vCtx* c, uint32_t ptr, int32_t* disp)
 static bool wf_b2v_matches_copy(const WfB2vCtx* c, const WfOptMop* m, WfOptMop want)
 {
     bool ok = true;
-    if (want.op == WF_MOP2_COPY && (m->cc_scale & BUSTER_WF_B2_COPY_FROM_FRAME) != 0u)
+    if (want.op == WF_MOP2_COPY && wf_b2_copy_frame_bytes(m->cc_scale) != 0u)
     {
         int32_t disp = 0;
         ok = wf_b2v_frame_address(c, want.v_src1, &disp);
         want.flags |= BUSTER_WF_VMOP_F_HAS_MEM;
         want.v_src1 = BUSTER_WF_IR_VAL_NONE;
-        want.cc_scale = (uint8_t)(BUSTER_WF_B2_COPY_FROM_FRAME | want.aux);
+        want.cc_scale |= (uint8_t)(want.aux << 1);
         want.aux = (uint32_t)disp;
     }
     return ok && wf_b2v_same(c, m, want);
@@ -1708,7 +1708,7 @@ static bool wf_b2v_call_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfO
             if (!ok && stack_at < stacked && agg && wf_b2v_absorbs_aggregate(c, b, i, v))
             {
                 want.v_src1 = fn->insts[v].op0;
-                ok = wf_b2v_same(c, &m[stack_at], want);
+                ok = wf_b2v_matches_copy(c, &m[stack_at], want);
             }
             stack_at += 1u;
         }

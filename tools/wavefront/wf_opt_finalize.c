@@ -418,11 +418,11 @@ static void wf_fin_arg(WfFin* f, const WfOptPhysMop* pm)
 static void wf_fin_pieces(WfFin* f, const WfOptPhysMop* pm, bool fill)
 {
     const bool frame = (pm->flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u;
-    const bool source = !fill && (pm->cc_scale & BUSTER_WF_B2_COPY_FROM_FRAME) != 0u;
-    const bool outgoing = !fill && pm->cc_scale == BUSTER_WF_B2_OUTGOING;
+    const bool source = !fill && wf_b2_copy_frame_bytes(pm->cc_scale) != 0u;
+    const bool outgoing = !fill && (pm->cc_scale & BUSTER_WF_B2_OUTGOING) != 0u;
     const uint8_t to = outgoing ? (uint8_t)BUSTER_WF_B2_GPR_RSP : pm->src0_reg;
     const uint32_t byte = frame ? pm->cc_scale : (uint8_t)pm->disp;
-    const uint32_t count = source ? pm->cc_scale & 127u : (uint32_t)pm->imm32;
+    const uint32_t count = source ? wf_b2_copy_frame_bytes(pm->cc_scale) : (uint32_t)pm->imm32;
     uint32_t piece = fill ? (byte == 0u || byte == 255u ? 8u : 4u) : pm->dst_reg >= BUSTER_WF_B2_XMM_BASE ? 16u : 8u;
     for (uint32_t at = 0u; at < count; at += piece)
     {
