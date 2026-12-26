@@ -125,3 +125,9 @@ A function's size is the number of its lowered rows, each of which is an operati
   ```
 - **Random programs:** `wf_opt_diff csmith` and `yarpgen` with `--inline --allow-refusals` make each generated function `always_inline`. Its calls have to
   take its body, or, with Csmith's odd seeds, may do either.
+
+## Aggregate and scalar promotion (#6315, #5759)
+
+- **B1 split & IR ops:** non-escaping `<= 16 B` register-ABI struct parameters, locals, and ternaries split directly in B1 into scalar SSA fields (`wf_b1_decl_split_agg_cold`, gated to `<= 192`-token functions and `<= 6` split fields), lowering register-ABI calls and returns through `agg.get`, `agg.make`, and `agg.make2` with zero frame memory.
+- **Block-scoped `&x` & punning (`c_wavefront_opt_promote.c`):** address-taken checks narrow to inner block scopes (`#5759`), and a post-B1 pass folds same-size pointer-cast punning (`*(T*)&x`) on small allocas in `<= 2048`-token functions.
+- **Fixture:** `tests/wavefront/opt_exec/promote.c` (checked in `wf_gates`' `opt` gate, including zero-frame-memory checks on `str8_size_only`, `str8_skip`, and `pun_fp_bits`).

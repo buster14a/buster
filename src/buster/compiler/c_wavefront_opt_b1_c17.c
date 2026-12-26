@@ -1891,7 +1891,7 @@ static WfB1Val wf_b1d_eval_ident_fast(WfB1FnCtx* fc, uint32_t id)
         if ((lf.aux & BUSTER_WF_B1_LOC_HAS_VAR) != 0u)
         {
             const WfOptSsaVar* const sv = &fc->ssa->vars[lf.var_id];
-            if (sv->is_stack_homed != 0u && (lf.aux & BUSTER_WF_B1_LOC_VLA) == 0u &&
+            if (sv->is_stack_homed == 1u && (lf.aux & BUSTER_WF_B1_LOC_VLA) == 0u &&
                 (lf.wf_ty & BUSTER_WF_TY_ARRAY) == 0u && sv->alloca_inst != BUSTER_WF_IR_VAL_NONE)
             {
                 out = wf_b1_v_make_addr(WF_B1_V_ADDR, sv->alloca_inst, (int32_t)sv->alloca_off, lf.wf_ty, oty, mfl);

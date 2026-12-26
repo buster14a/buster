@@ -4832,6 +4832,81 @@ static void wf_interp_call(WfInterpState* stp, uint32_t esym, const WfInterpVal*
                 }
                 break;
             }
+            case WF_IR_OP_AGG_GET:
+            {
+                const uint32_t off = wf_ir_aux_lo(aux->imm_u64);
+                const uint32_t nb = wf_ir_type_bytes(ty);
+                const uint32_t have = vals[inst->op0].ty == WF_IR_TY_AGG ? vals[inst->op0].agg_size : 0u;
+                uint8_t* const tmp = (uint8_t*)malloc((size_t)have * 2u + 1u);
+                if (tmp == NULL)
+                {
+                    wf_interp_fail(&st, WF_INTERP_ERR_OOM, "agg.get temp alloc failed");
+                }
+                else
+                {
+                    uint32_t got = 0u;
+                    uint8_t out_b[64];
+                    uint8_t out_sh[64];
+                    memset(out_b, 0, sizeof(out_b));
+                    memset(out_sh, 0xFF, sizeof(out_sh));
+                    if (nb == 0u || nb > 64u || !wf_interp_val_to_bytes(&st, &vals[inst->op0], tmp, tmp + have, &got) || off >= got)
+                    {
+                        wf_interp_fail(&st, WF_INTERP_ERR_INVALID_IR, "agg.get bounds or aggregate error");
+                    }
+                    else
+                    {
+                        const uint32_t copy = off + nb <= got ? nb : got - off;
+                        memcpy(out_b, tmp + off, copy);
+                        memcpy(out_sh, tmp + have + off, copy);
+                        if (!wf_interp_bytes_to_val(&st, ty, out_b, out_sh, nb, dst))
+                        {
+                            wf_interp_fail(&st, WF_INTERP_ERR_INVALID_IR, "agg.get type conversion failed");
+                        }
+                    }
+                    free(tmp);
+                }
+                break;
+            }
+            case WF_IR_OP_AGG_MAKE:
+            case WF_IR_OP_AGG_MAKE2:
+            {
+                const uint32_t sz = wf_ir_aux_lo(aux->imm_u64);
+                const uint32_t off0 = op == WF_IR_OP_AGG_MAKE ? wf_ir_aux_hi(aux->imm_u64) : 0u;
+                uint8_t out_b[64];
+                uint8_t out_sh[64];
+                uint8_t p_b[64];
+                uint8_t p_sh[64];
+                memset(out_b, 0, sizeof(out_b));
+                memset(out_sh, 0xFF, sizeof(out_sh));
+                uint32_t got0 = 0u;
+                bool make_ok = sz >= 1u && sz <= 64u && off0 < sz &&
+                               wf_interp_val_to_bytes(&st, &vals[inst->op0], p_b, p_sh, &got0) && got0 >= 1u && got0 <= 64u;
+                if (make_ok)
+                {
+                    const uint32_t lim0 = op == WF_IR_OP_AGG_MAKE2 ? 8u : sz - off0;
+                    const uint32_t c0 = got0 <= lim0 ? got0 : lim0;
+                    memcpy(out_b + off0, p_b, c0);
+                    memcpy(out_sh + off0, p_sh, c0);
+                }
+                if (make_ok && op == WF_IR_OP_AGG_MAKE2)
+                {
+                    uint32_t got1 = 0u;
+                    make_ok = sz > 8u && sz <= 16u &&
+                              wf_interp_val_to_bytes(&st, &vals[inst->op1], p_b, p_sh, &got1) && got1 >= 1u && got1 <= 8u;
+                    if (make_ok)
+                    {
+                        const uint32_t lim1 = sz - 8u;
+                        const uint32_t c1 = got1 <= lim1 ? got1 : lim1;
+                        memcpy(out_b + 8u, p_b, c1);
+                        memcpy(out_sh + 8u, p_sh, c1);
+                    }
+                }
+                if (!make_ok || !wf_interp_bytes_to_val(&st, WF_IR_TY_AGG, out_b, out_sh, sz, dst))
+                {
+                    wf_interp_fail(&st, WF_INTERP_ERR_INVALID_IR, "agg.make invalid size or operand");
+                }
+                break;
+            }
             case WF_IR_OP_ATOMIC_RMW:
             {
                 const uint64_t addr = vals[inst->op0].v.u64;

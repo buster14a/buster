@@ -131,6 +131,7 @@ struct WfB2iFrame
     uint64_t written;     // registers written since the entry
     WfB2iVal kept[16];    // the callee-saved registers at the entry
     bool params_open;     // only PARAM_INs so far
+    bool results_open;    // only RESULTs since the last call
 };
 
 // Where System V passes one argument (psABI 3.2.3): its one or two eightbytes in registers, or its SIZE bytes in memory,
@@ -178,6 +179,9 @@ struct WfB2iMachine
 
     // The registers the running function was entered with.
     WfB2iVal in_reg[BUSTER_WF_B2I_ARG_REGS];
+
+    // Snapshot of the return registers of the last call (rax, rdx, xmm0, xmm1, st0) for parallel RESULT reads.
+    WfB2iVal call_res[5];
 
     // xmm0 to xmm7 whole: of the call being built, of the running function's entry, and the result of the last one to return,
     // which may have none of more than 16 bytes.
@@ -769,7 +773,7 @@ static WfB2iMem wf_b2i_place(WfB2iMachine* m, const WfOptPhysMop* pm, uint8_t ba
     else
     {
         const WfB2iVal sum = wf_b2i_sum(m, pm, base, index, 8u);
-        at.addr = (uint64_t)sum.v;
+        at = wf_b2i_where((uint64_t)sum.v);
         if (sum.undef != 0u)
         {
             wf_interp_refuse_undef(&m->st, "memory operand's address");
@@ -1091,6 +1095,7 @@ static void wf_b2i_enter_block(WfB2iMachine* m, uint32_t b)
     fr->certs = out->pcerts + out->bb_pmop_off[b];
     fr->count = out->bb_pmop_cnt[b];
     fr->at = 0u;
+    fr->results_open = false;
 }
 
 // Stores N bytes among the arguments in memory of the call being built, DISP bytes from rsp. What nothing stores is
@@ -1206,13 +1211,15 @@ enum WfB2iResult
 // that the operation names.
 static void wf_b2i_after_call(WfB2iMachine* m, const WfB2iVal* result)
 {
-    const WfB2iFrame* const fr = wf_b2i_top(m);
+    WfB2iFrame* const fr = wf_b2i_top(m);
     wf_b2i_clobber(m);
     m->reg[BUSTER_WF_B2_GPR_RAX] = result[WF_B2I_RAX];
     m->reg[BUSTER_WF_B2_GPR_RDX] = result[WF_B2I_RDX];
     m->reg[BUSTER_WF_B2_XMM_BASE] = result[WF_B2I_XMM0];
     m->reg[BUSTER_WF_B2_XMM_BASE + 1u] = result[WF_B2I_XMM1];
     m->st0 = result[WF_B2I_ST0];
+    memcpy(m->call_res, result, sizeof(m->call_res));
+    fr->results_open = true;
     if (m->has_result_wide)
     {
         wf_b2i_set_whole(m, BUSTER_WF_B2_XMM_BASE, &m->result_wide);
@@ -1388,100 +1395,218 @@ static void wf_b2i_call_op(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t row
     }
 }
 
-// The aggregate that the call just before returned in registers, to its copy. The parts of one kind follow each other.
+// The aggregate that the call just before returned in registers, to its copy or directly into a register/spill slot.
 static void wf_b2i_result_op(WfB2iMachine* m, const WfOptPhysMop* pm)
 {
-    const uint8_t cls = pm->cc_scale;
-    if (cls == WF_IR_ABI_X87)
+    const bool copy = (pm->flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u && (pm->flags & BUSTER_WF_PMOP_F_HAS_MEM) == 0u;
+    if (!copy)
     {
-        wf_b2i_store(m, wf_b2i_frame_place(m, pm->disp), m->st0, 16u);
-    }
-    else
-    {
-        const uint8_t a = wf_ir_abi_part(cls, 0u);
-        const uint8_t b = wf_ir_abi_part(cls, 1u);
-        const bool second = a != 0u && (a == 1u) == (b == 1u);
-        const WfB2iSpot s = {
-            .cls = cls,
-            .reg = {
-                a == 0u ? (uint8_t)BUSTER_WF_B2_REG_NONE : a == 1u ? (uint8_t)BUSTER_WF_B2_GPR_RAX : (uint8_t)BUSTER_WF_B2_XMM_BASE,
-                b == 0u ? (uint8_t)BUSTER_WF_B2_REG_NONE
-                        : b == 1u ? (uint8_t)(second ? BUSTER_WF_B2_GPR_RDX : BUSTER_WF_B2_GPR_RAX) : (uint8_t)(BUSTER_WF_B2_XMM_BASE + (second ? 1u : 0u)),
-            },
-        };
-        if (a == 0u && b == 0u)
+        if (!wf_b2i_top(m)->results_open)
         {
-            wf_b2i_fail(m, WF_B2I_ERR_OPERAND, "result of a class that no register returns");
+            wf_b2i_fail(m, WF_B2I_ERR_CONTROL, "result read after another operation");
         }
-        // A part past the first eightbyte is stored only when the class has it.
-        if (wf_ir_abi_part_bytes(cls) > 16u)
+        else if (pm->width > 16u)
         {
-            wf_b2i_write(m, wf_b2i_frame_place(m, pm->disp), m->result_wide.v, m->result_wide.undef, wf_ir_abi_part_bytes(cls));
+            if (pm->cc_scale != BUSTER_WF_B2_XMM_BASE)
+            {
+                wf_b2i_fail(m, WF_B2I_ERR_OPERAND, "wide result from a register other than xmm0");
+            }
+            else if (pm->dst_reg != BUSTER_WF_B2_REG_NONE)
+            {
+                wf_b2i_set_whole(m, pm->dst_reg, &m->result_wide);
+            }
+            else
+            {
+                wf_b2i_write(m, wf_b2i_slot_place(m, pm->disp, pm->width), m->result_wide.v, m->result_wide.undef, pm->width);
+            }
         }
         else
         {
-            wf_b2i_store(m, wf_b2i_frame_place(m, pm->disp), wf_b2i_from_regs(m->reg, &s), b != 0u || cls == WF_IR_ABI_VEC16 ? 16u : 8u);
+            const uint8_t src = pm->cc_scale;
+            const bool valid = src == BUSTER_WF_B2_GPR_RAX || src == BUSTER_WF_B2_GPR_RDX ||
+                               src == BUSTER_WF_B2_XMM_BASE || src == BUSTER_WF_B2_XMM_BASE + 1u;
+            if (!valid)
+            {
+                wf_b2i_fail(m, WF_B2I_ERR_OPERAND, "result from a register that no call returns in");
+            }
+            else
+            {
+                const WfB2iVal x = src == BUSTER_WF_B2_GPR_RAX    ? m->call_res[WF_B2I_RAX]
+                                   : src == BUSTER_WF_B2_GPR_RDX  ? m->call_res[WF_B2I_RDX]
+                                   : src == BUSTER_WF_B2_XMM_BASE ? m->call_res[WF_B2I_XMM0]
+                                                                  : m->call_res[WF_B2I_XMM1];
+                if (pm->dst_reg != BUSTER_WF_B2_REG_NONE)
+                {
+                    wf_b2i_set_low(m, pm->dst_reg, x, pm->width);
+                }
+                else
+                {
+                    wf_b2i_store(m, wf_b2i_slot_place(m, pm->disp, pm->width), x, pm->width);
+                }
+            }
+        }
+    }
+    else
+    {
+        const uint8_t cls = pm->cc_scale;
+        if (cls == WF_IR_ABI_X87)
+        {
+            wf_b2i_store(m, wf_b2i_frame_place(m, pm->disp), m->st0, 16u);
+        }
+        else
+        {
+            const uint8_t a = wf_ir_abi_part(cls, 0u);
+            const uint8_t b = wf_ir_abi_part(cls, 1u);
+            const bool second = a != 0u && (a == 1u) == (b == 1u);
+            const WfB2iSpot s = {
+                .cls = cls,
+                .reg = {
+                    a == 0u ? (uint8_t)BUSTER_WF_B2_REG_NONE : a == 1u ? (uint8_t)BUSTER_WF_B2_GPR_RAX : (uint8_t)BUSTER_WF_B2_XMM_BASE,
+                    b == 0u ? (uint8_t)BUSTER_WF_B2_REG_NONE
+                            : b == 1u ? (uint8_t)(second ? BUSTER_WF_B2_GPR_RDX : BUSTER_WF_B2_GPR_RAX) : (uint8_t)(BUSTER_WF_B2_XMM_BASE + (second ? 1u : 0u)),
+                },
+            };
+            if (a == 0u && b == 0u)
+            {
+                wf_b2i_fail(m, WF_B2I_ERR_OPERAND, "result of a class that no register returns");
+            }
+            // A part past the first eightbyte is stored only when the class has it.
+            if (wf_ir_abi_part_bytes(cls) > 16u)
+            {
+                wf_b2i_write(m, wf_b2i_frame_place(m, pm->disp), m->result_wide.v, m->result_wide.undef, wf_ir_abi_part_bytes(cls));
+            }
+            else
+            {
+                wf_b2i_store(m, wf_b2i_frame_place(m, pm->disp), wf_b2i_from_regs(m->reg, &s), b != 0u || cls == WF_IR_ABI_VEC16 ? 16u : 8u);
+            }
         }
     }
 }
 
-// An aggregate of SIZE bytes at address FROM as a function returns it: through its caller's address, or in registers.
+// Independent System V return register for part PART of aggregate ABI class CLS, or REG_NONE.
+static uint8_t wf_b2i_abi_result_reg(uint8_t cls, uint32_t part)
+{
+    const uint8_t kind = wf_ir_abi_part(cls, part);
+    const uint8_t first = wf_ir_abi_part(cls, 0u);
+    const bool second = part != 0u && (first == kind || (first > 1u && kind > 1u));
+    return kind == 0u   ? (uint8_t)BUSTER_WF_B2_REG_NONE
+           : kind == 1u ? (uint8_t)(second ? BUSTER_WF_B2_GPR_RDX : BUSTER_WF_B2_GPR_RAX)
+                        : (uint8_t)(BUSTER_WF_B2_XMM_BASE + (second ? 1u : 0u));
+}
+
+// An aggregate of SIZE bytes at address FROM (or directly from 1-2 registers when HAS_IMM is set) as a function returns it.
 static void wf_b2i_return_aggregate(WfB2iMachine* m, const WfOptPhysMop* pm, WfB2iVal* result)
 {
     const uint8_t cls = (uint8_t)pm->disp;
     const uint32_t size = (uint32_t)pm->imm32;
     const uint64_t to = wf_b2i_top(m)->result_to;
     const bool has_value = pm->src0_reg != BUSTER_WF_B2_REG_NONE;
-    const uint64_t from = has_value ? wf_b2i_pointer(m, pm->src0_reg, "returned aggregate's address") : 0u;
-    uint8_t* const tmp = (uint8_t*)malloc((size_t)size * 2u + 32u);
-    if (tmp == NULL)
+    const bool direct = (pm->flags & BUSTER_WF_PMOP_F_HAS_IMM) != 0u;
+    if (direct && has_value)
     {
-        wf_b2i_fail(m, WF_INTERP_ERR_OOM, "aggregate buffer allocation failed");
-    }
-    else if (wf_ir_abi_in_memory(cls))
-    {
-        if (has_value && wf_b2i_read(m, wf_b2i_where(from), tmp, tmp + size, size))
+        if (wf_ir_abi_in_memory(cls) || cls == WF_IR_ABI_X87)
         {
-            wf_b2i_write(m, wf_b2i_where(to), tmp, tmp + size, size);
+            wf_b2i_fail(m, WF_B2I_ERR_OPERAND, "direct register return of an aggregate class that needs memory or x87");
         }
-        result[WF_B2I_RAX] = wf_b2i_const(to);
-    }
-    else if (has_value && size == wf_ir_abi_part_bytes(cls) && size > 16u)
-    {
-        m->result_wide = wf_b2i_load_wide(m, wf_b2i_where(from), size);
-        m->has_result_wide = true;
-        result[WF_B2I_XMM0] = wf_b2i_narrow(&m->result_wide);
-    }
-    else if (has_value && size <= 16u && wf_b2i_read(m, wf_b2i_where(from), tmp, tmp + size, size))
-    {
-        WfB2iVal x = wf_b2i_undef();
-        memcpy(&x.v, tmp, size);
-        memcpy(&x.undef, tmp + size, size);
-        uint32_t gprs = 0u;
-        uint32_t xmms = 0u;
-        for (uint32_t k = 0u; k < 2u && cls != WF_IR_ABI_VEC16; k += 1u)
+        else if (wf_ir_abi_part_bytes(cls) > 16u)
         {
-            const uint8_t kind = wf_ir_abi_part(cls, k);
-            const WfB2iVal half = { .v = (uint64_t)(x.v >> (64u * k)), .undef = (x.undef >> (64u * k)) | ~wf_b2i_mask(8u) };
-            if (kind == 1u)
+            const uint32_t pb = wf_ir_abi_part_bytes(cls);
+            m->result_wide = wf_b2i_whole_reg(m, pm->src0_reg, pb);
+            m->has_result_wide = true;
+            result[WF_B2I_XMM0] = wf_b2i_narrow(&m->result_wide);
+        }
+        else
+        {
+            const uint8_t srcs[2] = { pm->src0_reg, pm->src1_reg };
+            const uint32_t pb = wf_ir_abi_part_bytes(cls);
+            uint32_t si = 0u;
+            for (uint32_t part = 0u; part < 2u; part += 1u)
             {
-                result[WF_B2I_RAX + gprs] = half;
-                gprs += 1u;
-            }
-            else if (kind != 0u)
-            {
-                result[WF_B2I_XMM0 + xmms] = half;
-                xmms += 1u;
+                const uint8_t reg = wf_b2i_abi_result_reg(cls, part);
+                if (reg != BUSTER_WF_B2_REG_NONE)
+                {
+                    if (si >= 2u || srcs[si] == BUSTER_WF_B2_REG_NONE)
+                    {
+                        wf_b2i_fail(m, WF_B2I_ERR_OPERAND, "direct aggregate return missing a part register");
+                    }
+                    else
+                    {
+                        const WfB2iVal v = wf_b2i_reg(m, srcs[si], pb);
+                        if (reg == BUSTER_WF_B2_GPR_RAX)
+                        {
+                            result[WF_B2I_RAX] = v;
+                        }
+                        else if (reg == BUSTER_WF_B2_GPR_RDX)
+                        {
+                            result[WF_B2I_RDX] = v;
+                        }
+                        else if (reg == BUSTER_WF_B2_XMM_BASE)
+                        {
+                            result[WF_B2I_XMM0] = v;
+                        }
+                        else if (reg == BUSTER_WF_B2_XMM_BASE + 1u)
+                        {
+                            result[WF_B2I_XMM1] = v;
+                        }
+                        si += 1u;
+                    }
+                }
             }
         }
-        result[WF_B2I_XMM0] = cls == WF_IR_ABI_VEC16 ? x : result[WF_B2I_XMM0];
-        result[WF_B2I_ST0] = cls == WF_IR_ABI_X87 ? wf_b2i_x87(x) : result[WF_B2I_ST0];
     }
-    else if (has_value && size > 16u)
+    else
     {
-        wf_b2i_fail(m, WF_B2I_ERR_OPERAND, "registers for an aggregate above 16 bytes");
+        const uint64_t from = has_value ? wf_b2i_pointer(m, pm->src0_reg, "returned aggregate's address") : 0u;
+        uint8_t* const tmp = (uint8_t*)malloc((size_t)size * 2u + 32u);
+        if (tmp == NULL)
+        {
+            wf_b2i_fail(m, WF_INTERP_ERR_OOM, "aggregate buffer allocation failed");
+        }
+        else if (wf_ir_abi_in_memory(cls))
+        {
+            if (has_value && wf_b2i_read(m, wf_b2i_where(from), tmp, tmp + size, size))
+            {
+                wf_b2i_write(m, wf_b2i_where(to), tmp, tmp + size, size);
+            }
+            result[WF_B2I_RAX] = wf_b2i_const(to);
+        }
+        else if (has_value && size == wf_ir_abi_part_bytes(cls) && size > 16u)
+        {
+            m->result_wide = wf_b2i_load_wide(m, wf_b2i_where(from), size);
+            m->has_result_wide = true;
+            result[WF_B2I_XMM0] = wf_b2i_narrow(&m->result_wide);
+        }
+        else if (has_value && size <= 16u && wf_b2i_read(m, wf_b2i_where(from), tmp, tmp + size, size))
+        {
+            WfB2iVal x = wf_b2i_undef();
+            memcpy(&x.v, tmp, size);
+            memcpy(&x.undef, tmp + size, size);
+            uint32_t gprs = 0u;
+            uint32_t xmms = 0u;
+            for (uint32_t k = 0u; k < 2u && cls != WF_IR_ABI_VEC16; k += 1u)
+            {
+                const uint8_t kind = wf_ir_abi_part(cls, k);
+                const WfB2iVal half = { .v = (uint64_t)(x.v >> (64u * k)), .undef = (x.undef >> (64u * k)) | ~wf_b2i_mask(8u) };
+                if (kind == 1u)
+                {
+                    result[WF_B2I_RAX + gprs] = half;
+                    gprs += 1u;
+                }
+                else if (kind != 0u)
+                {
+                    result[WF_B2I_XMM0 + xmms] = half;
+                    xmms += 1u;
+                }
+            }
+            result[WF_B2I_XMM0] = cls == WF_IR_ABI_VEC16 ? x : result[WF_B2I_XMM0];
+            result[WF_B2I_ST0] = cls == WF_IR_ABI_X87 ? wf_b2i_x87(x) : result[WF_B2I_ST0];
+        }
+        else if (has_value && size > 16u)
+        {
+            wf_b2i_fail(m, WF_B2I_ERR_OPERAND, "registers for an aggregate above 16 bytes");
+        }
+        free(tmp);
     }
-    free(tmp);
 }
 
 // RET's value goes to the registers its type is returned in, which K-Emit does (c_wavefront_opt_b2_verify.c).
@@ -1582,7 +1707,9 @@ static void wf_b2i_param_op(WfB2iMachine* m, const WfOptPhysMop* pm)
     const WfB2iFrame* const fr = wf_b2i_top(m);
     const uint32_t number = (uint32_t)pm->imm32;
     const uint8_t ty = number < fn->param_count ? mod->param_tys[fn->param_off + number] : (uint8_t)WF_IR_TY_VOID;
-    const bool copy = (pm->flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u && (pm->flags & BUSTER_WF_PMOP_F_HAS_MEM) == 0u; // or its variable
+    const bool part_mode = pm->cc_scale != 0u;
+    const uint32_t part = part_mode ? (uint32_t)(pm->cc_scale - 1u) : 0u;
+    const bool copy = !part_mode && (pm->flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u && (pm->flags & BUSTER_WF_PMOP_F_HAS_MEM) == 0u; // or its variable
     if (!wf_b2i_abi_type(ty) || ty == WF_IR_TY_VOID || (ty == WF_IR_TY_AGG && m->spots[fn->param_off + number].cls == WF_IR_ABI_NONE))
     {
         wf_b2i_fail(m, WF_B2I_ERR_REFUSED, "parameter of a type, or an aggregate without a class, that has no place");
@@ -1590,6 +1717,45 @@ static void wf_b2i_param_op(WfB2iMachine* m, const WfOptPhysMop* pm)
     else if (!fr->params_open)
     {
         wf_b2i_fail(m, WF_B2I_ERR_CONTROL, "parameter read after another operation");
+    }
+    else if (part_mode)
+    {
+        const WfB2iSpot* const s = &m->spots[fn->param_off + number];
+        if (ty != WF_IR_TY_AGG || part >= 2u || (s->in_regs && s->reg[part] == BUSTER_WF_B2_REG_NONE))
+        {
+            wf_b2i_fail(m, WF_B2I_ERR_OPERAND, "part parameter of a non-aggregate or missing part");
+        }
+        else if (pm->width > 16u)
+        {
+            const WfB2iMem part_place = { .spill = fr->in_base + s->stack + 8u * part, .in_spill = true };
+            const WfB2iWide wide = s->in_regs ? m->in_wide[s->reg[0] & 7u] : wf_b2i_load_wide(m, part_place, pm->width);
+            if (pm->dst_reg != BUSTER_WF_B2_REG_NONE)
+            {
+                wf_b2i_set_whole(m, pm->dst_reg, &wide);
+            }
+            else
+            {
+                wf_b2i_write(m, wf_b2i_slot_place(m, pm->disp, pm->width), wide.v, wide.undef, pm->width);
+            }
+        }
+        else
+        {
+            const WfB2iMem part_place = { .spill = fr->in_base + s->stack + 8u * part, .in_spill = true };
+            WfB2iVal x = s->in_regs ? m->in_reg[s->reg[part]] : wf_b2i_load(m, part_place, pm->width);
+            const uint32_t rem = 8u * part < s->size ? s->size - 8u * part : 0u;
+            if (rem < pm->width)
+            {
+                x.undef |= ~wf_b2i_mask(rem);
+            }
+            if (pm->dst_reg != BUSTER_WF_B2_REG_NONE)
+            {
+                wf_b2i_set_low(m, pm->dst_reg, x, pm->width);
+            }
+            else
+            {
+                wf_b2i_store(m, wf_b2i_slot_place(m, pm->disp, pm->width), x, pm->width);
+            }
+        }
     }
     else
     {
@@ -3470,6 +3636,7 @@ static void wf_b2i_call(WfB2iMachine* m, uint32_t sym, const WfInterpVal* args, 
                 wf_b2i_step(m, pm, row);
             }
             fr->params_open = fr->params_open && (pm->op == WF_MOP2_PARAM_IN || pm->op == WF_MOP2_LEA_FRAME || pm->op == WF_MOP2_SPILL_STORE);
+            fr->results_open = fr->results_open && (pm->op == WF_MOP2_CALL_REL || pm->op == WF_MOP2_CALL_IND || pm->op == WF_MOP2_RESULT);
             m->st.steps += 1u;
             // A branch has set its own next operation; a call returns behind itself, and a return leaves its frame.
             const bool moved_on = m->st.depth < depth || fr->ops != ops || (pm->op >= WF_MOP2_JMP && pm->op <= WF_MOP2_UD2);

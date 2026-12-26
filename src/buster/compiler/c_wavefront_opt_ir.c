@@ -72,10 +72,16 @@ static inline void wf_opt_metric_max_u64(uint64_t* dst, uint64_t val)
 #define BUSTER_WF_OPT_SSA_HOT __attribute__((noinline, section(".text.wf_opt_ssa")))
 #define BUSTER_WF_OPT_SSA_OS __attribute__((noinline, section(".text.wf_opt_ssa"), minsize))
 #define BUSTER_WF_OPT_SSA_COLD_OZ __attribute__((noinline, cold, minsize))
+#if defined(__ELF__)
+#define BUSTER_WF_OPT_SSA_PROMO_COLD __attribute__((noinline, cold, preserve_most, aligned(16), section(".wf_opt_agg")))
+#else
+#define BUSTER_WF_OPT_SSA_PROMO_COLD __attribute__((noinline, cold, preserve_most))
+#endif
 #else
 #define BUSTER_WF_OPT_SSA_HOT __attribute__((noinline))
 #define BUSTER_WF_OPT_SSA_OS __attribute__((noinline))
 #define BUSTER_WF_OPT_SSA_COLD_OZ BUSTER_WF_COLD
+#define BUSTER_WF_OPT_SSA_PROMO_COLD BUSTER_WF_COLD
 #endif
 
 // Set to 1 for wf_gates' sanitized buster-wf-opt: each of the module's tables starts with one element, so that it moves again and again
@@ -2987,6 +2993,9 @@ static BUSTER_WF_OPT_SSA_HOT bool wf_opt_ssa_begin_func(WfOptSsaBuilder* b, uint
     b->has_expr_bb_switch = true;
     b->any_ssa_read_escaped = false;
     b->dedup_reads = b->dedup_default;
+    b->promo_flags = 0u;
+    b->late_sub_count = 0u;
+    b->promo_cost_adj = 0u;
 
     WfOptModule* const dm = b->direct_mod;
     const bool use_direct = (dm != NULL && dm->insts_buf != NULL && dm->aux_buf != NULL &&
@@ -3624,12 +3633,152 @@ static inline uint32_t wf_opt_ssa_var_addr(WfOptSsaBuilder* b, uint32_t vid)
     return ptr;
 }
 
+static BUSTER_WF_OPT_SSA_PROMO_COLD uint32_t wf_opt_ssa_append_late_sub_cold(WfOptSsaBuilder* b, uint32_t aid,
+                                                                               uint32_t sz, uint32_t al)
+{
+    const uint32_t prev_sz = b->late_frame_size;
+    const uint32_t off = (prev_sz + al - 1u) & ~(al - 1u);
+    b->late_frame_size = off + sz;
+    if (al > (uint32_t)b->late_frame_align)
+    {
+        b->late_frame_align = (uint16_t)al;
+    }
+    b->draft_aux[aid].imm_u64 = wf_ir_aux_pack(b->late_frame_size, (uint32_t)b->late_frame_align);
+    b->draft_aux[aid].meta = wf_ir_meta_pack(b->late_frame_align, 0u);
+    if ((b->promo_flags & BUSTER_WF_SSA_PF_LATE_SUB_OVERFLOW) == 0u)
+    {
+        if (b->late_sub_count == 1u)
+        {
+            b->late_sub = (uint32_t*)wf_opt_ir_arena_alloc(&b->scratch, 128u * sizeof(uint32_t), 64u);
+            if (b->late_sub != NULL)
+            {
+                b->late_sub[0] = 0u;
+                b->late_sub[64] = prev_sz;
+                b->late_sub[1] = off;
+                b->late_sub[65] = sz;
+                b->late_sub_count = 2u;
+            }
+            else
+            {
+                b->promo_flags |= BUSTER_WF_SSA_PF_LATE_SUB_OVERFLOW;
+            }
+        }
+        else if (b->late_sub_count >= 2u && b->late_sub_count < 64u && b->late_sub != NULL)
+        {
+            b->late_sub[b->late_sub_count] = off;
+            b->late_sub[64u + (uint32_t)b->late_sub_count] = sz;
+            b->late_sub_count += 1u;
+        }
+        else
+        {
+            b->promo_flags |= BUSTER_WF_SSA_PF_LATE_SUB_OVERFLOW;
+        }
+    }
+    return off;
+}
+
+static BUSTER_WF_OPT_SSA_PROMO_COLD uint32_t wf_opt_ssa_count_bb0_param_agg_cold(const WfOptSsaBuilder* b,
+                                                                                 uint32_t first, uint32_t np,
+                                                                                 uint32_t cnt, uint32_t nd)
+{
+    while (np < cnt && b->draft_inst[first + np].op == WF_IR_OP_AGG_GET && b->draft_inst[first + np].op0 < nd &&
+           b->draft_inst[b->draft_inst[first + np].op0].op == WF_IR_OP_PARAM)
+    {
+        np += 1u;
+    }
+    return np;
+}
+
+static BUSTER_WF_OPT_SSA_PROMO_COLD uint32_t wf_opt_ssa_copy_bb0_param_agg_cold(const WfOptSsaBuilder* b, WfOptFunc* fn,
+                                                                                uint32_t* draft_to_final, uint32_t out_i)
+{
+    const uint32_t nd = b->draft_count;
+    for (uint32_t di = b->bb_head[0]; di != UINT32_MAX; di = b->draft_next[di])
+    {
+        const WfOptInst din = b->draft_inst[di];
+        if (din.op == WF_IR_OP_AGG_GET && din.op0 < nd && b->draft_inst[din.op0].op == WF_IR_OP_PARAM)
+        {
+            draft_to_final[di] = out_i;
+            fn->insts[out_i] = din;
+            fn->aux[out_i] = b->draft_aux[di];
+            out_i += 1u;
+        }
+    }
+    return out_i;
+}
+
+static BUSTER_WF_OPT_SSA_PROMO_COLD uint32_t wf_opt_ssa_copy_bb0_non_param_agg_cold(const WfOptSsaBuilder* b,
+                                                                                    WfOptFunc* fn,
+                                                                                    uint32_t* draft_to_final,
+                                                                                    uint32_t out_i)
+{
+    const uint32_t nd = b->draft_count;
+    for (uint32_t di = b->bb_head[0]; di != UINT32_MAX; di = b->draft_next[di])
+    {
+        const WfOptInst din = b->draft_inst[di];
+        const bool is_pag = din.op == WF_IR_OP_AGG_GET && din.op0 < nd && b->draft_inst[din.op0].op == WF_IR_OP_PARAM;
+        if (din.op != WF_IR_OP_PARAM && !is_pag)
+        {
+            draft_to_final[di] = out_i;
+            fn->insts[out_i] = din;
+            fn->aux[out_i] = b->draft_aux[di];
+            out_i += 1u;
+        }
+    }
+    return out_i;
+}
+
+static BUSTER_WF_OPT_SSA_PROMO_COLD uint32_t wf_opt_ssa_copy_bb0_single_agg_cold(const WfOptSsaBuilder* b,
+                                                                                 WfOptFunc* fn,
+                                                                                 uint32_t* draft_to_final,
+                                                                                 const uint8_t* needs_undef,
+                                                                                 uint32_t* cur_val, uint32_t nv)
+{
+    uint32_t out_i = 0u;
+    for (uint32_t di = b->bb_head[0]; di != UINT32_MAX; di = b->draft_next[di])
+    {
+        if (b->draft_inst[di].op == WF_IR_OP_PARAM)
+        {
+            draft_to_final[di] = out_i;
+            fn->insts[out_i] = b->draft_inst[di];
+            fn->aux[out_i] = b->draft_aux[di];
+            out_i += 1u;
+        }
+    }
+    out_i = wf_opt_ssa_copy_bb0_param_agg_cold(b, fn, draft_to_final, out_i);
+    for (uint32_t v = 0u; v < nv; v += 1u)
+    {
+        if (needs_undef[v] != 0u)
+        {
+            cur_val[v] = out_i;
+            WfOptInst* const ui = &fn->insts[out_i];
+            WfOptInstAux* const ua = &fn->aux[out_i];
+            ui->op = WF_IR_OP_UNDEF;
+            ui->ty = b->vars[v].ir_ty;
+            ui->flags = 0u;
+            ui->op0 = BUSTER_WF_IR_VAL_NONE;
+            ui->op1 = BUSTER_WF_IR_VAL_NONE;
+            ui->op2 = BUSTER_WF_IR_VAL_NONE;
+            ua->imm_u64 = 0u;
+            ua->alias_id = 0u;
+            ua->meta = 0u;
+            out_i += 1u;
+        }
+    }
+    return wf_opt_ssa_copy_bb0_non_param_agg_cold(b, fn, draft_to_final, out_i);
+}
+
 // SIZE bytes of the frame for the whole call, at a multiple of ALIGN, returning base ALLOCA in bb0 and byte offset *OUT_OFF.
-static BUSTER_WF_OPT_SSA_COLD_OZ uint32_t wf_opt_ssa_emit_stack_off(WfOptSsaBuilder* b, uint32_t size, uint16_t align, uint32_t* out_off)
+static BUSTER_WF_OPT_SSA_COLD_OZ uint32_t wf_opt_ssa_emit_stack_off(WfOptSsaBuilder* b, uint32_t size, uint16_t align,
+                                                                    uint8_t ir_ty, bool is_vol, uint32_t* out_off)
 {
     const uint32_t none = BUSTER_WF_IR_VAL_NONE;
     uint32_t at = none;
     uint32_t off = 0u;
+    if (!is_vol && ir_ty != WF_IR_TY_AGG && ir_ty != WF_IR_TY_VOID && size <= 8u)
+    {
+        b->promo_flags |= BUSTER_WF_SSA_PF_SMALL_ALLOCA;
+    }
     if (b->cur_bb == 0u)
     {
         const uint32_t slack = align > 16u ? align - 16u : 0u;
@@ -3661,26 +3810,21 @@ static BUSTER_WF_OPT_SSA_COLD_OZ uint32_t wf_opt_ssa_emit_stack_off(WfOptSsaBuil
             b->draft_aux[aid].imm_u64 = wf_ir_aux_pack(sz, al);
             b->draft_aux[aid].meta = wf_ir_meta_pack((uint16_t)al, 0u);
             off = 0u;
+            b->late_sub_count = 1u;
         }
         else
         {
-            off = (b->late_frame_size + al - 1u) & ~(al - 1u);
-            b->late_frame_size = off + sz;
-            if (al > (uint32_t)b->late_frame_align)
-            {
-                b->late_frame_align = (uint16_t)al;
-            }
-            b->draft_aux[aid].imm_u64 = wf_ir_aux_pack(b->late_frame_size, (uint32_t)b->late_frame_align);
-            b->draft_aux[aid].meta = wf_ir_meta_pack(b->late_frame_align, 0u);
+            off = wf_opt_ssa_append_late_sub_cold(b, aid, sz, al);
         }
         at = aid;
     }
     else
     {
+        const uint32_t sz = size == 0u ? 1u : size;
         const uint32_t slack = align > 16u ? align - 16u : 0u;
-        const uint16_t al = align > 16u ? 16u : align;
+        const uint16_t al = align > 16u ? 16u : (align == 0u ? 1u : align);
         at = wf_opt_ssa_emit_in_bb(b, 0u, WF_IR_OP_ALLOCA, WF_IR_TY_PTR, 0u, none, none, none,
-                                   wf_ir_aux_pack(size + slack, (uint32_t)al), 0u, wf_ir_meta_pack(al, 0u));
+                                   wf_ir_aux_pack(sz + slack, (uint32_t)al), 0u, wf_ir_meta_pack(al, 0u));
         at = wf_opt_ssa_round_up(b, 0u, at, align);
     }
     *out_off = off;
@@ -3691,7 +3835,7 @@ static BUSTER_WF_OPT_SSA_COLD_OZ uint32_t wf_opt_ssa_emit_stack_off(WfOptSsaBuil
 static BUSTER_WF_OPT_SSA_COLD_OZ uint32_t wf_opt_ssa_emit_stack(WfOptSsaBuilder* b, uint32_t size, uint16_t align)
 {
     uint32_t off = 0u;
-    uint32_t at = wf_opt_ssa_emit_stack_off(b, size, align, &off);
+    uint32_t at = wf_opt_ssa_emit_stack_off(b, size, align, WF_IR_TY_VOID, true, &off);
     if (at != BUSTER_WF_IR_VAL_NONE && off != 0u)
     {
         const uint32_t none = BUSTER_WF_IR_VAL_NONE;
@@ -3718,7 +3862,7 @@ static BUSTER_WF_OPT_SSA_HOT uint32_t wf_opt_ssa_decl_local(WfOptSsaBuilder* b, 
         {
             const uint32_t sz = size_bytes != 0u ? size_bytes : wf_ir_type_bytes(ir_ty);
             al = align != 0u ? align : (uint16_t)(sz >= 8u ? 8u : (sz == 0u ? 1u : sz));
-            alloca_id = wf_opt_ssa_emit_stack_off(b, sz, al, &alloca_off);
+            alloca_id = wf_opt_ssa_emit_stack_off(b, sz, al, ir_ty, is_volatile_or_atomic, &alloca_off);
             ok = (alloca_id != BUSTER_WF_IR_VAL_NONE);
         }
         if (BUSTER_LIKELY(ok))
@@ -4009,6 +4153,8 @@ static BUSTER_WF_OPT_SSA_COLD_OZ bool wf_opt_ssa_finalize_single_bb_slow(
                              ? (WfOptConst128*)wf_opt_empty_tbl
                              : (WfOptConst128*)wf_opt_ir_arena_alloc(
                                    &mod->arena, (size_t)b->const_pool_count * sizeof(WfOptConst128), 16u);
+        fn->home_tys = (uint8_t*)wf_opt_empty_tbl;
+        fn->home_writes = (WfOptHomeWrite*)wf_opt_empty_tbl;
 
         if (fn->blocks != NULL && fn->insts != NULL && fn->aux != NULL && fn->preds != NULL && fn->succs != NULL &&
             fn->phi_args != NULL && fn->call_args != NULL && fn->switch_cases != NULL && fn->ind_targets != NULL &&
@@ -4020,43 +4166,50 @@ static BUSTER_WF_OPT_SSA_COLD_OZ bool wf_opt_ssa_finalize_single_bb_slow(
                 wf_opt_ssa_materialize_links_cold(b, 0u);
             }
             uint32_t out_i = 0u;
-            for (uint32_t di = b->bb_head[0]; di != UINT32_MAX; di = b->draft_next[di])
+            if (BUSTER_UNLIKELY((b->promo_flags & BUSTER_WF_SSA_PF_HAS_AGG_OPS) != 0u))
             {
-                if (b->draft_inst[di].op == WF_IR_OP_PARAM)
-                {
-                    draft_to_final[di] = out_i;
-                    fn->insts[out_i] = b->draft_inst[di];
-                    fn->aux[out_i] = b->draft_aux[di];
-                    out_i += 1u;
-                }
+                out_i = wf_opt_ssa_copy_bb0_single_agg_cold(b, fn, draft_to_final, needs_undef, cur_val, nv);
             }
-            for (uint32_t v = 0u; v < nv; v += 1u)
+            else
             {
-                if (needs_undef[v] != 0u)
+                for (uint32_t di = b->bb_head[0]; di != UINT32_MAX; di = b->draft_next[di])
                 {
-                    cur_val[v] = out_i;
-                    WfOptInst* const ui = &fn->insts[out_i];
-                    WfOptInstAux* const ua = &fn->aux[out_i];
-                    ui->op = WF_IR_OP_UNDEF;
-                    ui->ty = b->vars[v].ir_ty;
-                    ui->flags = 0u;
-                    ui->op0 = BUSTER_WF_IR_VAL_NONE;
-                    ui->op1 = BUSTER_WF_IR_VAL_NONE;
-                    ui->op2 = BUSTER_WF_IR_VAL_NONE;
-                    ua->imm_u64 = 0u;
-                    ua->alias_id = 0u;
-                    ua->meta = 0u;
-                    out_i += 1u;
+                    if (b->draft_inst[di].op == WF_IR_OP_PARAM)
+                    {
+                        draft_to_final[di] = out_i;
+                        fn->insts[out_i] = b->draft_inst[di];
+                        fn->aux[out_i] = b->draft_aux[di];
+                        out_i += 1u;
+                    }
                 }
-            }
-            for (uint32_t di = b->bb_head[0]; di != UINT32_MAX; di = b->draft_next[di])
-            {
-                if (b->draft_inst[di].op != WF_IR_OP_PARAM)
+                for (uint32_t v = 0u; v < nv; v += 1u)
                 {
-                    draft_to_final[di] = out_i;
-                    fn->insts[out_i] = b->draft_inst[di];
-                    fn->aux[out_i] = b->draft_aux[di];
-                    out_i += 1u;
+                    if (needs_undef[v] != 0u)
+                    {
+                        cur_val[v] = out_i;
+                        WfOptInst* const ui = &fn->insts[out_i];
+                        WfOptInstAux* const ua = &fn->aux[out_i];
+                        ui->op = WF_IR_OP_UNDEF;
+                        ui->ty = b->vars[v].ir_ty;
+                        ui->flags = 0u;
+                        ui->op0 = BUSTER_WF_IR_VAL_NONE;
+                        ui->op1 = BUSTER_WF_IR_VAL_NONE;
+                        ui->op2 = BUSTER_WF_IR_VAL_NONE;
+                        ua->imm_u64 = 0u;
+                        ua->alias_id = 0u;
+                        ua->meta = 0u;
+                        out_i += 1u;
+                    }
+                }
+                for (uint32_t di = b->bb_head[0]; di != UINT32_MAX; di = b->draft_next[di])
+                {
+                    if (b->draft_inst[di].op != WF_IR_OP_PARAM)
+                    {
+                        draft_to_final[di] = out_i;
+                        fn->insts[out_i] = b->draft_inst[di];
+                        fn->aux[out_i] = b->draft_aux[di];
+                        out_i += 1u;
+                    }
                 }
             }
             for (uint32_t r = 0u; r < nr; r += 1u)
@@ -4098,6 +4251,10 @@ static BUSTER_WF_OPT_SSA_COLD_OZ bool wf_opt_ssa_finalize_single_bb_slow(
             fn->block_cap = 1u;
             fn->inst_count = out_i;
             fn->inst_cap = max_final;
+            if (b->late_alloca_id < nd)
+            {
+                b->late_alloca_id = draft_to_final[b->late_alloca_id];
+            }
             fn->pred_cap = 1u;
             fn->succ_cap = 1u;
             fn->phi_arg_cap = 1u;
@@ -4111,6 +4268,8 @@ static BUSTER_WF_OPT_SSA_COLD_OZ bool wf_opt_ssa_finalize_single_bb_slow(
             fn->ind_target_cap = 1u;
             fn->const_pool_count = b->const_pool_count;
             fn->const_pool_cap = b->const_pool_count == 0u ? 1u : b->const_pool_count;
+            fn->home_cap = 1u;
+            fn->home_write_cap = 1u;
             if (b->const_pool_count != 0u)
             {
                 memcpy(fn->const_pool, b->const_pool, (size_t)b->const_pool_count * sizeof(WfOptConst128));
@@ -5521,7 +5680,7 @@ static BUSTER_WF_OPT_SSA_COLD_OZ uint32_t wf_opt_homes_emit_caps_cold(
     return out_i;
 }
 
-static BUSTER_WF_OPT_SSA_COLD_OZ uint32_t wf_opt_homes_copy_noncontig_bb0_cold(
+static BUSTER_WF_OPT_SSA_PROMO_COLD uint32_t wf_opt_homes_copy_noncontig_bb0_agg_cold(
     const WfOptSsaBuilder* b, WfOptFunc* fn, uint32_t* draft_to_final, uint32_t undef_needed,
     const uint8_t* var_need_undef, uint32_t* var_undef_id, const uint32_t* var_home, const uint32_t* bb_cap_head,
     const uint32_t* cap_next, uint32_t* cap_final_id, uint32_t final_ni, uint32_t bb0_cap_cnt, uint32_t out_i)
@@ -5536,6 +5695,7 @@ static BUSTER_WF_OPT_SSA_COLD_OZ uint32_t wf_opt_homes_copy_noncontig_bb0_cold(
             out_i += 1u;
         }
     }
+    out_i = wf_opt_ssa_copy_bb0_param_agg_cold(b, fn, draft_to_final, out_i);
     if (undef_needed != 0u)
     {
         out_i = wf_opt_ssa_emit_undefs_cold(b, fn, var_need_undef, var_undef_id, NULL, out_i);
@@ -5544,14 +5704,49 @@ static BUSTER_WF_OPT_SSA_COLD_OZ uint32_t wf_opt_homes_copy_noncontig_bb0_cold(
     {
         out_i = wf_opt_homes_emit_caps_cold(b, fn, var_home, bb_cap_head, cap_next, cap_final_id, final_ni, 0u, out_i);
     }
-    for (uint32_t di = b->bb_head[0]; di != UINT32_MAX; di = b->draft_next[di])
+    return wf_opt_ssa_copy_bb0_non_param_agg_cold(b, fn, draft_to_final, out_i);
+}
+
+static BUSTER_WF_OPT_SSA_COLD_OZ uint32_t wf_opt_homes_copy_noncontig_bb0_cold(
+    const WfOptSsaBuilder* b, WfOptFunc* fn, uint32_t* draft_to_final, uint32_t undef_needed,
+    const uint8_t* var_need_undef, uint32_t* var_undef_id, const uint32_t* var_home, const uint32_t* bb_cap_head,
+    const uint32_t* cap_next, uint32_t* cap_final_id, uint32_t final_ni, uint32_t bb0_cap_cnt, uint32_t out_i)
+{
+    if (BUSTER_UNLIKELY((b->promo_flags & BUSTER_WF_SSA_PF_HAS_AGG_OPS) != 0u))
     {
-        if (b->draft_inst[di].op != WF_IR_OP_PARAM)
+        out_i = wf_opt_homes_copy_noncontig_bb0_agg_cold(b, fn, draft_to_final, undef_needed, var_need_undef,
+                                                         var_undef_id, var_home, bb_cap_head, cap_next, cap_final_id,
+                                                         final_ni, bb0_cap_cnt, out_i);
+    }
+    else
+    {
+        for (uint32_t di = b->bb_head[0]; di != UINT32_MAX; di = b->draft_next[di])
         {
-            draft_to_final[di] = out_i;
-            fn->insts[out_i] = b->draft_inst[di];
-            fn->aux[out_i] = b->draft_aux[di];
-            out_i += 1u;
+            if (b->draft_inst[di].op == WF_IR_OP_PARAM)
+            {
+                draft_to_final[di] = out_i;
+                fn->insts[out_i] = b->draft_inst[di];
+                fn->aux[out_i] = b->draft_aux[di];
+                out_i += 1u;
+            }
+        }
+        if (undef_needed != 0u)
+        {
+            out_i = wf_opt_ssa_emit_undefs_cold(b, fn, var_need_undef, var_undef_id, NULL, out_i);
+        }
+        if (bb0_cap_cnt != 0u)
+        {
+            out_i = wf_opt_homes_emit_caps_cold(b, fn, var_home, bb_cap_head, cap_next, cap_final_id, final_ni, 0u, out_i);
+        }
+        for (uint32_t di = b->bb_head[0]; di != UINT32_MAX; di = b->draft_next[di])
+        {
+            if (b->draft_inst[di].op != WF_IR_OP_PARAM)
+            {
+                draft_to_final[di] = out_i;
+                fn->insts[out_i] = b->draft_inst[di];
+                fn->aux[out_i] = b->draft_aux[di];
+                out_i += 1u;
+            }
         }
     }
     return out_i;
@@ -5767,7 +5962,11 @@ static BUSTER_WF_OPT_SSA_COLD_OZ bool wf_opt_ssa_finalize_slow_cold(
                     else if (wf_opt_ssa_bb_is_contig(b, 0u))
                     {
                         const uint32_t first = b->bb_head[0];
-                        const uint32_t np = b->bb0_param_count;
+                        uint32_t np = b->bb0_param_count;
+                        if (BUSTER_UNLIKELY((b->promo_flags & BUSTER_WF_SSA_PF_HAS_AGG_OPS) != 0u))
+                        {
+                            np = wf_opt_ssa_count_bb0_param_agg_cold(b, first, np, cnt, nd);
+                        }
                         if (np != 0u)
                         {
                             wf_opt_ssa_copy_and_ramp(fn->insts + out_i, b->draft_inst + first,
@@ -5853,6 +6052,10 @@ static BUSTER_WF_OPT_SSA_COLD_OZ bool wf_opt_ssa_finalize_slow_cold(
 
             fn->inst_count = out_i;
             fn->inst_cap = max_final_insts;
+            if (b->late_alloca_id < nd && !draft_is_identity)
+            {
+                b->late_alloca_id = draft_to_final[b->late_alloca_id];
+            }
             fn->phi_arg_count = 0u;
             fn->phi_arg_cap = 1u;
             fn->home_count = home_count;

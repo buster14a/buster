@@ -6,6 +6,7 @@
 #include <time.h>
 #include <buster/compiler/c_wavefront_opt_ir_text.c>
 #include <buster/compiler/c_wavefront_opt_interp.c>
+#include <buster/compiler/c_wavefront_opt_promote.c>
 
 static WfEngine ir_t_eng;
 static WfOptCtx ir_t_opt;
@@ -6960,6 +6961,88 @@ static void wf_trait_observe_special(WfTraitEnv* env, uint8_t op, WfTraitObs* ob
         }
         obs->observed = true;
     }
+    else if (op == WF_IR_OP_AGG_GET || op == WF_IR_OP_AGG_MAKE || op == WF_IR_OP_AGG_MAKE2)
+    {
+        wf_trait_probe_begin(env, WF_IR_TY_I64, false, true);
+        WfOptFunc* const fn = &env->mod.funcs[env->probe_fi];
+        fn->flags |= BUSTER_WF_IR_FN_HAS_AGG_OPS;
+        const uint32_t c0 = wf_trait_emit_iconst(env, WF_IR_TY_I64, UINT64_C(11));
+        const uint32_t c1 = wf_trait_emit_iconst(env, WF_IR_TY_I64, UINT64_C(29));
+        const uint32_t c2 = wf_trait_emit_iconst(env, WF_IR_TY_I64, UINT64_C(71));
+        const uint32_t c1s = wf_trait_emit_iconst(env, WF_IR_TY_I64, UINT64_C(1));
+        const uint32_t alt0 = wf_trait_emit_iconst(env, WF_IR_TY_I64, UINT64_C(0x1111));
+        const uint32_t alt1 = wf_trait_emit_iconst(env, WF_IR_TY_I64, UINT64_C(0x2222));
+        uint32_t pid = 0u;
+        uint32_t nops = 1u;
+        uint32_t alt_op0 = c2;
+        if (op == WF_IR_OP_AGG_GET)
+        {
+            const uint32_t a0 = wf_trait_emit(env, WF_IR_OP_AGG_MAKE2, WF_IR_TY_AGG, 0u, c0, c1,
+                                              BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(16u, 0u), 0u, 0u);
+            const uint32_t a1 = wf_trait_emit(env, WF_IR_OP_AGG_MAKE2, WF_IR_TY_AGG, 0u, c1, c0,
+                                              BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(16u, 0u), 0u, 0u);
+            pid = wf_trait_emit(env, WF_IR_OP_AGG_GET, WF_IR_TY_I64, 0u, a0, BUSTER_WF_IR_VAL_NONE,
+                                BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(0u, 0u), 0u, 0u);
+            (void)wf_trait_emit_ret(env, pid);
+            alt_op0 = a1;
+        }
+        else if (op == WF_IR_OP_AGG_MAKE)
+        {
+            pid = wf_trait_emit(env, WF_IR_OP_AGG_MAKE, WF_IR_TY_AGG, 0u, c0, BUSTER_WF_IR_VAL_NONE,
+                                BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(8u, 0u), 0u, 0u);
+            const uint32_t g = wf_trait_emit(env, WF_IR_OP_AGG_GET, WF_IR_TY_I64, 0u, pid, BUSTER_WF_IR_VAL_NONE,
+                                             BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(0u, 0u), 0u, 0u);
+            (void)wf_trait_emit_ret(env, g);
+        }
+        else
+        {
+            nops = 2u;
+            pid = wf_trait_emit(env, WF_IR_OP_AGG_MAKE2, WF_IR_TY_AGG, 0u, c0, c1, BUSTER_WF_IR_VAL_NONE,
+                                wf_ir_aux_pack(16u, 0u), 0u, 0u);
+            const uint32_t g0 = wf_trait_emit(env, WF_IR_OP_AGG_GET, WF_IR_TY_I64, 0u, pid, BUSTER_WF_IR_VAL_NONE,
+                                              BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(0u, 0u), 0u, 0u);
+            const uint32_t g1 = wf_trait_emit(env, WF_IR_OP_AGG_GET, WF_IR_TY_I64, 0u, pid, BUSTER_WF_IR_VAL_NONE,
+                                              BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(8u, 0u), 0u, 0u);
+            const uint32_t hi2 = wf_trait_emit(env, WF_IR_OP_SHL, WF_IR_TY_I64, 0u, g1, c1s, BUSTER_WF_IR_VAL_NONE,
+                                               0u, 0u, 0u);
+            const uint32_t sum = wf_trait_emit(env, WF_IR_OP_ADD, WF_IR_TY_I64, 0u, g0, hi2, BUSTER_WF_IR_VAL_NONE,
+                                               0u, 0u, 0u);
+            (void)wf_trait_emit_ret(env, sum);
+        }
+        wf_trait_finish_single_bb(env);
+        obs->verified = wf_trait_verify_current(env, wf_ir_op_names[op]);
+        WfTraitOutcome oa;
+        WfTraitOutcome ob;
+        wf_trait_run(env, BUSTER_WF_IR_VAL_NONE, NULL, 0u, pat_a, pat_r1, pat_ro, &oa);
+        wf_trait_run(env, BUSTER_WF_IR_VAL_NONE, NULL, 0u, pat_b, pat_r1, pat_ro, &ob);
+        obs->may_trap = !oa.ok || !ob.ok;
+        obs->writes_mem = memcmp(oa.rw0, pat_a, 64u) != 0 || memcmp(oa.rw1, pat_r1, 64u) != 0;
+        obs->reads_mem = oa.ok != ob.ok || oa.ret_u64 != ob.ret_u64 || oa.trace_count != ob.trace_count;
+        const uint32_t orig_op0 = fn->insts[pid].op0;
+        fn->insts[pid].op0 = alt_op0;
+        WfTraitOutcome o0_alt;
+        wf_trait_run(env, BUSTER_WF_IR_VAL_NONE, NULL, 0u, pat_a, pat_r1, pat_ro, &o0_alt);
+        obs->slot_affects[0] = !wf_trait_outcome_eq(&oa, &o0_alt);
+        fn->insts[pid].op0 = orig_op0;
+        if (nops == 2u)
+        {
+            const uint32_t orig_op1 = fn->insts[pid].op1;
+            fn->insts[pid].op1 = c2;
+            WfTraitOutcome o1_alt;
+            wf_trait_run(env, BUSTER_WF_IR_VAL_NONE, NULL, 0u, pat_a, pat_r1, pat_ro, &o1_alt);
+            obs->slot_affects[1] = !wf_trait_outcome_eq(&oa, &o1_alt);
+            fn->insts[pid].op0 = orig_op1;
+            fn->insts[pid].op1 = orig_op0;
+            WfTraitOutcome oswap;
+            wf_trait_run(env, BUSTER_WF_IR_VAL_NONE, NULL, 0u, pat_a, pat_r1, pat_ro, &oswap);
+            obs->commutative = wf_trait_outcome_eq(&oa, &oswap);
+            fn->insts[pid].op0 = orig_op0;
+            fn->insts[pid].op1 = orig_op1;
+        }
+        wf_trait_probe_tail_slots(env, pid, nops, alt0, alt1, NULL, 0u, pat_a, pat_r1, pat_ro, obs);
+        obs->pure = !obs->reads_mem && !obs->writes_mem;
+        obs->observed = true;
+    }
 }
 
 // Conservative abstract IR contract traits that intentionally exceed what wf_opt_interp observes on bounded
@@ -7099,6 +7182,9 @@ static void wf_trait_observe_op(WfTraitEnv* env, enum WfOptIrOp op, WfTraitObs* 
         case WF_IR_OP_VEC_MASK:
         case WF_IR_OP_VEC_SCATTER:
         case WF_IR_OP_X86_NUL:
+        case WF_IR_OP_AGG_GET:
+        case WF_IR_OP_AGG_MAKE:
+        case WF_IR_OP_AGG_MAKE2:
             wf_trait_observe_special(env, (uint8_t)op, obs);
             break;
         case WF_IR_OP_COUNT:
@@ -7495,6 +7581,291 @@ static bool test_opcode_traits_against_interp(void)
     return ok;
 }
 
+static bool test_agg_get_make(void)
+{
+    bool ok = true;
+    const char* const src =
+        "fn @swap_pair(agg 16) -> agg 16 [auto] {\n"
+        "bb0:\n"
+        "  %0:agg = param 0 size 16 abi 5\n"
+        "  %1:i64 = agg.get %0, 0\n"
+        "  %2:i64 = agg.get %0, 8\n"
+        "  %3:i64 = iconst 7\n"
+        "  %4:i64 = add.wrap %1, %3\n"
+        "  %5:agg = agg.make2 %2, %4 size 16\n"
+        "  ret %5 abi 5\n"
+        "}\n"
+        "fn @pad_tail(agg 16) -> agg 16 [auto] {\n"
+        "bb0:\n"
+        "  %0:agg = param 0 size 16 abi 10\n"
+        "  %1:i64 = agg.get %0, 8\n"
+        "  %2:i64 = iconst 3\n"
+        "  %3:i64 = mul.wrap %1, %2\n"
+        "  %4:agg = agg.make %3 off 8 size 16\n"
+        "  ret %4 abi 10\n"
+        "}\n"
+        "fn @sub8_three(agg 3) -> i32 [auto] {\n"
+        "bb0:\n"
+        "  %0:agg = param 0 size 3 abi 4\n"
+        "  %1:i32 = agg.get %0, 0\n"
+        "  %2:i32 = iconst 0x00ffffff\n"
+        "  %3:i32 = and %1, %2\n"
+        "  ret %3\n"
+        "}\n"
+        "fn @entry() -> i64 [auto] {\n"
+        "bb0:\n"
+        "  %0:i64 = iconst 10\n"
+        "  %1:i64 = iconst 20\n"
+        "  %2:agg = agg.make2 %0, %1 size 16\n"
+        "  %3:agg = call @swap_pair(%2) abi 16:5, 16:5\n"
+        "  %4:i64 = agg.get %3, 0\n"
+        "  %5:i64 = agg.get %3, 8\n"
+        "  %6:agg = agg.make %5 off 8 size 16\n"
+        "  %7:agg = call @pad_tail(%6) abi 16:10, 16:10\n"
+        "  %8:i64 = agg.get %7, 8\n"
+        "  %9:i32 = iconst 0x123456\n"
+        "  %10:agg = agg.make %9 size 3\n"
+        "  %11:i32 = call @sub8_three(%10) abi 3:4\n"
+        "  %12:i64 = zext %11\n"
+        "  %13:i64 = add.wrap %4, %8\n"
+        "  %14:i64 = add.wrap %13, %12\n"
+        "  ret %14\n"
+        "}\n";
+    WfOptModule m0;
+    WfOptModule m1;
+    WfOptModule m2;
+    WfOptIrArena vs;
+    char* text1 = (char*)calloc(1u, 65536u);
+    char* text2 = (char*)calloc(1u, 65536u);
+    uint8_t* bin = (uint8_t*)calloc(1u, 65536u);
+    if (text1 != NULL && text2 != NULL && bin != NULL &&
+        wf_opt_mod_init(&m0, UINT64_C(16) << 20) && wf_opt_mod_init(&m1, UINT64_C(16) << 20) &&
+        wf_opt_mod_init(&m2, UINT64_C(16) << 20) && wf_opt_ir_arena_init(&vs, UINT64_C(4) << 20))
+    {
+        char perr[256];
+        size_t l1 = 0u;
+        size_t l2 = 0u;
+        size_t blen = 0u;
+        WfOptInterpResult ir;
+        memset(&ir, 0, sizeof(ir));
+        const bool parsed = wf_opt_parse_ir(src, strlen(src), &m0, perr, sizeof(perr));
+        const bool v0 = parsed && wf_opt_verify_module(&vs, &m0).ok;
+        const bool p1 = v0 && wf_opt_print_ir(&m0, text1, 65536u, &l1);
+        const bool rt_text = p1 && wf_opt_parse_ir(text1, l1, &m1, perr, sizeof(perr)) &&
+                             wf_opt_verify_module(&vs, &m1).ok && wf_opt_print_ir(&m1, text2, 65536u, &l2) &&
+                             l1 == l2 && memcmp(text1, text2, l1) == 0;
+        const bool rt_bin = v0 && wf_opt_dump_bin(&m0, bin, 65536u, &blen) &&
+                            wf_opt_load_bin(bin, blen, &m2, perr, sizeof(perr)) &&
+                            wf_opt_verify_module(&vs, &m2).ok && wf_opt_print_ir(&m2, text2, 65536u, &l2) &&
+                            l1 == l2 && memcmp(text1, text2, l1) == 0;
+        const bool ran = rt_bin && wf_opt_interp_run(&m2, "entry", NULL, 0u, UINT64_C(200000), &ir) &&
+                         ir.ok && ir.ret_u64 == UINT64_C(20 + 51 + 0x123456);
+        if (!ran)
+        {
+            fprintf(stderr, "  FAIL [agg_get_make]: parsed=%d v0=%d rt_text=%d rt_bin=%d ok=%d got=0x%llx err=%s\n",
+                    parsed ? 1 : 0, v0 ? 1 : 0, rt_text ? 1 : 0, rt_bin ? 1 : 0, ir.ok ? 1 : 0,
+                    (unsigned long long)ir.ret_u64, ir.msg);
+            ok = false;
+        }
+        wf_opt_interp_result_destroy(&ir);
+        wf_opt_ir_arena_destroy(&vs);
+        wf_opt_mod_destroy(&m2);
+        wf_opt_mod_destroy(&m1);
+        wf_opt_mod_destroy(&m0);
+    }
+    else
+    {
+        ok = false;
+    }
+    free(bin);
+    free(text2);
+    free(text1);
+    static const struct
+    {
+        const char* name;
+        const char* ir;
+        uint8_t err;
+    } bad[] = {
+        { "agg_get_undef",
+          "fn @f() -> i64 [auto] {\nbb0:\n  %0:agg = undef\n  %1:i64 = agg.get %0, 0\n  ret %1\n}\n",
+          WF_VERIFY_ERR_TYPE_MISMATCH },
+        { "agg_get_oob",
+          "fn @f(agg 8) -> i64 [auto] {\nbb0:\n  %0:agg = param 0 size 8 abi 4\n  %1:i64 = agg.get %0, 8\n  ret %1\n}\n",
+          WF_VERIFY_ERR_TYPE_MISMATCH },
+        { "agg_get_unaligned_over",
+          "fn @f(agg 8) -> i64 [auto] {\nbb0:\n  %0:agg = param 0 size 8 abi 4\n  %1:i64 = agg.get %0, 4\n  ret %1\n}\n",
+          WF_VERIFY_ERR_TYPE_MISMATCH },
+        { "agg_get_mask",
+          "fn @f(agg 8) -> void [auto, x86-64-v4] {\nbb0:\n  %0:agg = param 0 size 8 abi 4\n  %1:k8 = agg.get %0, 0\n  ret\n}\n",
+          WF_VERIFY_ERR_TYPE_MISMATCH },
+        { "agg_make_zero",
+          "fn @f(i64) -> void [auto] {\nbb0:\n  %0:i64 = param 0\n  %1:agg = agg.make %0 size 0\n  ret\n}\n",
+          WF_VERIFY_ERR_TYPE_MISMATCH },
+        { "agg_make_bad_off",
+          "fn @f(i64) -> void [auto] {\nbb0:\n  %0:i64 = param 0\n  %1:agg = agg.make %0 off 4 size 16\n  ret\n}\n",
+          WF_VERIFY_ERR_TYPE_MISMATCH },
+        { "agg_make2_small",
+          "fn @f(i64, i64) -> void [auto] {\nbb0:\n  %0:i64 = param 0\n  %1:i64 = param 1\n  %2:agg = agg.make2 %0, %1 size 8\n  ret\n}\n",
+          WF_VERIFY_ERR_TYPE_MISMATCH },
+        { "agg_make2_vec",
+          "fn @f(v128, i64) -> void [auto] {\nbb0:\n  %0:v128 = param 0\n  %1:i64 = param 1\n  %2:agg = agg.make2 %0, %1 size 16\n  ret\n}\n",
+          WF_VERIFY_ERR_TYPE_MISMATCH },
+    };
+    for (uint32_t i = 0u; i < sizeof(bad) / sizeof(bad[0]); i += 1u)
+    {
+        ok = wf_test_expect_verify_err(bad[i].name, bad[i].ir, bad[i].err) && ok;
+    }
+    if (ok)
+    {
+        printf("  [agg_get_make] PASS (text+binary roundtrip, interp, %u malformed forms refused)\n",
+               (uint32_t)(sizeof(bad) / sizeof(bad[0])));
+    }
+    return ok;
+}
+
+static bool test_promote_pass(void)
+{
+    bool ok = true;
+    static const struct
+    {
+        const char* name;
+        const char* ir;
+        uint64_t want;
+        uint32_t want_allocas;
+    } cases[] = {
+        { "str8_call_size_only",
+          "fn @make_s(i64, i64) -> agg 16 [auto] {\nbb0:\n"
+          "  %0:i64 = param 0\n  %1:i64 = param 1\n  %2:ptr = alloca size 16 align 8\n"
+          "  store %2, %0 align 8 alias 0\n  %3:i64 = iconst 8\n  %4:ptr = ptradd %2, %3\n"
+          "  store %4, %1 align 8 alias 0\n  %5:agg = agg.load %2 size 16 align 8 alias 0\n"
+          "  ret %5 abi 5\n}\n"
+          "fn @entry() -> i64 [auto] {\nbb0:\n"
+          "  %0:i64 = iconst 100\n  %1:i64 = iconst 42\n"
+          "  %2:agg = call @make_s(%0, %1) abi 16:5\n"
+          "  %3:ptr = alloca size 16 align 8\n"
+          "  agg.store %3, %2 size 16 align 8 alias 0\n"
+          "  %4:i64 = iconst 8\n  %5:ptr = ptradd %3, %4\n"
+          "  %6:i64 = load %5 align 8 alias 0\n  ret %6\n}\n",
+          UINT64_C(42), 0u },
+        { "pun_f32_i32_5759",
+          "fn @entry() -> i64 [auto] {\nbb0:\n"
+          "  %0:f32 = fconst 0x40490fdb\n"
+          "  %1:ptr = alloca size 4 align 4\n"
+          "  store %1, %0 align 4 alias 0\n"
+          "  %2:i32 = load %1 align 4 alias 0\n"
+          "  %3:i64 = zext %2\n  ret %3\n}\n",
+          UINT64_C(0x40490fdb), 0u },
+        { "loop_swap_homes",
+          "fn @entry() -> i64 [auto] {\nbb0:\n"
+          "  %0:ptr = alloca size 16 align 8\n  %1:ptr = alloca size 16 align 8\n"
+          "  %2:i64 = iconst 8\n  %3:ptr = ptradd %0, %2\n  %4:ptr = ptradd %1, %2\n"
+          "  %5:i64 = iconst 10\n  %6:i64 = iconst 20\n  %7:i64 = iconst 30\n  %8:i64 = iconst 40\n"
+          "  store %0, %5 align 8 alias 0\n  store %3, %6 align 8 alias 0\n"
+          "  store %1, %7 align 8 alias 0\n  store %4, %8 align 8 alias 0\n"
+          "  %9:i64 = iconst 0\n  br bb1\n"
+          "bb1:\n"
+          "  %10:i64 = phi2 %9, %18\n"
+          "  %11:agg = agg.load %0 size 16 align 8 alias 0\n"
+          "  %12:agg = agg.load %1 size 16 align 8 alias 0\n"
+          "  agg.store %0, %12 size 16 align 8 alias 0\n"
+          "  agg.store %1, %11 size 16 align 8 alias 0\n"
+          "  %13:i64 = load %3 align 8 alias 0\n"
+          "  %14:i64 = iconst 1\n  %15:i64 = add.wrap %13, %14\n"
+          "  store %3, %15 align 8 alias 0\n"
+          "  %18:i64 = add.wrap %10, %14\n"
+          "  %19:i64 = iconst 5\n  %20:i1 = icmp ult %18, %19\n"
+          "  cond_br %20, bb1, bb2\n"
+          "bb2:\n"
+          "  %21:i64 = load %0 align 8 alias 0\n  %22:i64 = load %3 align 8 alias 0\n"
+          "  %23:i64 = add.wrap %21, %22\n  ret %23\n}\n",
+          UINT64_C(73), 0u },
+        { "memset_zero_and_copy",
+          "fn @entry() -> i64 [auto] {\nbb0:\n"
+          "  %0:ptr = alloca size 16 align 8\n"
+          "  %1:i8 = iconst 0\n  %2:i64 = iconst 16\n"
+          "  memset %0, %1, %2\n"
+          "  %3:i32 = iconst 0x12345678\n  store %0, %3 align 4 alias 0\n"
+          "  %4:i64 = iconst 8\n  %5:ptr = ptradd %0, %4\n"
+          "  %6:i64 = load %5 align 8 alias 0\n"
+          "  %7:i32 = load %0 align 4 alias 0\n"
+          "  %8:i64 = zext %7\n  %9:i64 = add.wrap %6, %8\n  ret %9\n}\n",
+          UINT64_C(0x12345678), 0u },
+        { "partial_overlap_kept",
+          "fn @entry() -> i64 [auto] {\nbb0:\n"
+          "  %0:ptr = alloca size 8 align 8\n"
+          "  %1:i64 = iconst 0x1122334455667788\n"
+          "  store %0, %1 align 8 alias 0\n"
+          "  %2:i32 = load %0 align 4 alias 0\n"
+          "  %3:i64 = zext %2\n  ret %3\n}\n",
+          UINT64_C(0x55667788), 1u },
+        { "volatile_kept",
+          "fn @entry() -> i64 [auto] {\nbb0:\n"
+          "  %0:ptr = alloca size 8 align 8\n"
+          "  %1:i64 = iconst 99\n"
+          "  store.volatile %0, %1 align 8 alias 0\n"
+          "  %2:i64 = load.volatile %0 align 8 alias 0\n"
+          "  ret %2\n}\n",
+          UINT64_C(99), 1u },
+    };
+    for (uint32_t c = 0u; c < sizeof(cases) / sizeof(cases[0]); c += 1u)
+    {
+        WfOptModule mod;
+        WfOptIrArena vs;
+        WfOptIrArena ps;
+        if (wf_opt_mod_init(&mod, UINT64_C(16) << 20) && wf_opt_ir_arena_init(&vs, UINT64_C(4) << 20) &&
+            wf_opt_ir_arena_init(&ps, UINT64_C(4) << 20))
+        {
+            char perr[256];
+            WfOptInterpResult before;
+            WfOptInterpResult after;
+            memset(&before, 0, sizeof(before));
+            memset(&after, 0, sizeof(after));
+            const bool parsed = wf_opt_parse_ir(cases[c].ir, strlen(cases[c].ir), &mod, perr, sizeof(perr));
+            const bool v_pre = parsed && wf_opt_verify_module(&vs, &mod).ok;
+            const bool r_pre = v_pre && wf_opt_interp_run(&mod, "entry", NULL, 0u, UINT64_C(200000), &before) &&
+                               before.ok && before.ret_u64 == cases[c].want;
+            for (uint32_t fi = 0u; fi < mod.func_count && r_pre; fi += 1u)
+            {
+                (void)wf_opt_promote_func(&mod, &mod.funcs[fi], &ps, NULL, NULL);
+            }
+            const WfOptVerifyResult vr = r_pre ? wf_opt_verify_module(&vs, &mod) : (WfOptVerifyResult){ 0 };
+            const bool r_post = vr.ok && wf_opt_interp_run(&mod, "entry", NULL, 0u, UINT64_C(200000), &after) &&
+                                after.ok && after.ret_u64 == cases[c].want;
+            uint32_t allocas = 0u;
+            for (uint32_t fi = 0u; fi < mod.func_count && r_post; fi += 1u)
+            {
+                for (uint32_t i = 0u; i < mod.funcs[fi].inst_count; i += 1u)
+                {
+                    allocas += mod.funcs[fi].insts[i].op == WF_IR_OP_ALLOCA ? 1u : 0u;
+                }
+            }
+            if (!r_post || allocas != cases[c].want_allocas)
+            {
+                fprintf(stderr, "  FAIL [promote/%s]: pre=%d v_post=%d(%s) post=%d got=0x%llx want=0x%llx allocas=%u want_allocas=%u\n",
+                        cases[c].name, r_pre ? 1 : 0, vr.ok ? 1 : 0, vr.msg, r_post ? 1 : 0,
+                        (unsigned long long)after.ret_u64, (unsigned long long)cases[c].want,
+                        allocas, cases[c].want_allocas);
+                ok = false;
+            }
+            wf_opt_interp_result_destroy(&after);
+            wf_opt_interp_result_destroy(&before);
+            wf_opt_ir_arena_destroy(&ps);
+            wf_opt_ir_arena_destroy(&vs);
+            wf_opt_mod_destroy(&mod);
+        }
+        else
+        {
+            ok = false;
+        }
+    }
+    if (ok)
+    {
+        printf("  [promote_pass] PASS (%u cases: promoted IR verifies, matches pre-pass interp, expected allocas remain)\n",
+               (uint32_t)(sizeof(cases) / sizeof(cases[0])));
+    }
+    return ok;
+}
+
 static bool wf_opt_ir_test_run(void)
 {
     printf("=== Wavefront M1a Opt-2.1 (#5523) & Opt-3 (#5524) Test Suite ===\n");
@@ -7520,13 +7891,15 @@ static bool wf_opt_ir_test_run(void)
     ok = test_interp_definedness_5568() && ok;
     ok = test_vector_operations() && ok;
     ok = test_vector_arithmetic() && ok;
+    ok = test_agg_get_make() && ok;
+    ok = test_promote_pass() && ok;
     ok = test_c_op_family_opt1_integration() && ok;
     ok = test_arena_dirty_top_and_reuse() && ok;
     ok = test_table_growth() && ok;
     ok = test_opcode_traits_against_interp() && ok;
     if (ok)
     {
-        printf("=== Wavefront M1a (#5523 Opt-2.1 + #5524 Opt-3.1/3.2): ALL 25 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront M1a (#5523 Opt-2.1 + #5524 Opt-3.1/3.2): ALL 27 TEST GROUPS PASS ===\n");
     }
     else
     {

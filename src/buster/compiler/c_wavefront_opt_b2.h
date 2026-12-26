@@ -26,6 +26,7 @@ struct WfOptSoAFunc
     uint32_t val_count;  // rows, homes, and one for each terminator that may have to read a copy of a home
     uint32_t val_pad;    // val_count rounded up to multiple of 64
     uint32_t block_count;
+    bool has_agg_ops;
 
     // 64B-aligned instruction columns (Arm B's native in-memory IR layout!)
     uint8_t* op;
@@ -286,6 +287,39 @@ static const uint8_t wf_b2_kernel_gpr_args[BUSTER_WF_IR_SYSCALL_ARGS] = {
     BUSTER_WF_B2_GPR_R10, BUSTER_WF_B2_GPR_R8,  BUSTER_WF_B2_GPR_R9,
 };
 
+// The physical return register (rax, rdx, xmm0, xmm1) for part PART of aggregate ABI class CLS, or REG_NONE.
+static inline __attribute__((always_inline)) uint8_t wf_b2_abi_result_reg(uint8_t cls, uint32_t part)
+{
+    const uint8_t kind = wf_ir_abi_part(cls, part);
+    const uint8_t first = wf_ir_abi_part(cls, 0u);
+    const bool second = part != 0u && (first == kind || (first > 1u && kind > 1u));
+    return kind == 0u   ? (uint8_t)BUSTER_WF_B2_REG_NONE
+           : kind == 1u ? (uint8_t)(second ? BUSTER_WF_B2_GPR_RDX : BUSTER_WF_B2_GPR_RAX)
+                        : (uint8_t)(BUSTER_WF_B2_XMM_BASE + (second ? 1u : 0u));
+}
+
+// Whether SSA value type TY matches the register class and width of part PART of aggregate ABI class CLS.
+static inline __attribute__((always_inline)) bool wf_b2_abi_part_matches_ty(uint8_t cls, uint32_t part, uint8_t ty)
+{
+    const uint8_t kind = wf_ir_abi_part(cls, part);
+    const uint8_t rc = wf_b2_type_rclass(ty);
+    const uint8_t w = wf_b2_type_width(ty);
+    bool ok = false;
+    if (kind == 1u)
+    {
+        ok = rc == WF_B2_RC_GPR && ty != WF_IR_TY_I1 && w >= 1u && w <= 8u;
+    }
+    else if (kind == 2u)
+    {
+        ok = ty == WF_IR_TY_F32 || ty == WF_IR_TY_F64;
+    }
+    else if (kind == 3u)
+    {
+        ok = wf_ir_type_is_vec(ty) && w == wf_ir_abi_part_bytes(cls);
+    }
+    return ok;
+}
+
 // Fixed operand count (0..3) in op0/op1/op2 for standard IR opcodes (PHI, CALL*, ALLOCA handled explicitly)
 static inline uint32_t wf_b2_ir_std_op_count(uint8_t op)
 {
@@ -382,6 +416,7 @@ static inline bool wf_b2_soa_build_func(WfOptIrArena* arena, const WfOptFunc* fn
         sf->val_count = (uint32_t)nval;
         sf->val_pad = (uint32_t)pad;
         sf->block_count = fn->block_count;
+        sf->has_agg_ops = (fn->flags & BUSTER_WF_IR_FN_HAS_AGG_OPS) != 0u;
         sf->op = data;
         sf->ty = data + pad;
         sf->flags = (uint16_t*)(data + 2u * pad);
