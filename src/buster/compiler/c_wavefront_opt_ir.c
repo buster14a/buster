@@ -2979,6 +2979,7 @@ static BUSTER_WF_OPT_SSA_HOT bool wf_opt_ssa_begin_func(WfOptSsaBuilder* b, uint
     b->writes_monotonic = true;
     b->has_ind_br = false;
     b->has_addr_bb = false;
+    b->first_label_reloc = UINT32_MAX;
     b->has_goto = true;
     b->has_expr_bb_switch = true;
     b->any_ssa_read_escaped = false;
@@ -6052,9 +6053,24 @@ static BUSTER_WF_OPT_SSA_COLD_OZ void wf_opt_ssa_flip_direct_phis_cold(
     }
 }
 
-static BUSTER_WF_OPT_SSA_COLD_OZ void wf_opt_ssa_patch_blockaddr_cold(WfOptFunc* fn, const uint32_t* old_to_new,
-                                                                      uint32_t nd, uint32_t nb)
+static BUSTER_WF_OPT_SSA_COLD_OZ void wf_opt_ssa_patch_blockaddr_cold(WfOptModule* mod, uint32_t sym, uint32_t first, WfOptFunc* fn,
+                                                                      const uint32_t* old_to_new, uint32_t nd, uint32_t nb)
 {
+    if (old_to_new != NULL)
+    {
+        for (uint32_t i = first; i < mod->reloc_count; i += 1u)
+        {
+            WfOptGlobalReloc* const r = &mod->relocs[i];
+            if (r->target_sym == BUSTER_WF_IR_SYM_NONE && wf_ir_aux_lo((uint64_t)r->addend) == sym)
+            {
+                const uint32_t bb = wf_ir_aux_hi((uint64_t)r->addend);
+                if (bb < nb)
+                {
+                    r->addend = (int64_t)wf_ir_aux_pack(sym, old_to_new[bb]);
+                }
+            }
+        }
+    }
     for (uint32_t fi = 0u; fi < nd; fi += 1u)
     {
         if (fn->insts[fi].op == WF_IR_OP_BLOCKADDR)
@@ -6567,7 +6583,7 @@ static BUSTER_WF_OPT_SSA_HOT bool wf_opt_ssa_finalize(WfOptSsaBuilder* b, WfOptM
 
                             if (BUSTER_UNLIKELY(b->has_addr_bb))
                             {
-                                wf_opt_ssa_patch_blockaddr_cold(fn, old_to_new, nd, nb);
+                                wf_opt_ssa_patch_blockaddr_cold(mod, sym_id, b->first_label_reloc, fn, old_to_new, nd, nb);
                             }
 
                             wf_opt_ssa_finish_sym(mod, fn, fn_idx, sym_id, ret_ty, fn_flags, param_tys, param_agg_sizes,

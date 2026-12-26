@@ -376,6 +376,24 @@ enum
 
 #define BUSTER_WF_B1_LIBRARY 8u
 
+// The first static initializer that names a block in this function. Its symbols
+// are private (the inliner declines functions with their own data). A retry
+// must not leave the first attempt's label addresses in the module.
+typedef struct WfB1LabelMark WfB1LabelMark;
+struct WfB1LabelMark
+{
+    uint32_t owner; // the function's symbol plus one
+    uint32_t syms;
+    uint32_t strings;
+    uint32_t bytes;
+    uint32_t relocs;
+    uint32_t libraries;
+    uint32_t calls;
+    uint32_t params;
+    uint32_t funcs;
+    WfOptSymbol function;
+};
+
 typedef struct WfB1ModuleCtx WfB1ModuleCtx;
 struct WfB1ModuleCtx
 {
@@ -384,6 +402,7 @@ struct WfB1ModuleCtx
     WfOptSsaBuilder* ssa;
     WfOptIrArena map_arena;
     WfOptIrArena saved_ssa_scratch;
+    WfB1LabelMark labels;
     bool ssa_borrowed_tok_kind;
 
     uint32_t* ident_to_sym;
@@ -1117,6 +1136,34 @@ static __attribute__((unused)) bool wf_opt_mod_reuse_for_engine(WfOptModule* mod
         ok = wf_opt_mod_init_for_engine(mod, eng, arena_bytes, all);
     }
     return ok;
+}
+
+BUSTER_WF_OPT_B1_COLD_OZ
+static void wf_b1_rewind_labels(WfB1ModuleCtx* mc)
+{
+    WfOptModule* const mod = mc->mod;
+    const WfB1LabelMark m = mc->labels;
+    for (uint32_t i = 0u; i < mc->ident_cap; i += 1u)
+    {
+        if (mc->ident_to_sym[i] > m.syms)
+        {
+            mc->ident_to_sym[i] = 0u;
+        }
+        if (mc->ident_fn_cache[i] >= m.calls)
+        {
+            mc->ident_fn_cache[i] = 0u;
+        }
+    }
+    mc->fn_cache_count = m.calls;
+    mc->library_count = m.libraries;
+    mod->param_used = m.params;
+    mod->func_count = m.funcs;
+    mod->syms[m.owner - 1u] = m.function;
+    mod->sym_count = m.syms;
+    mod->str_used = m.strings;
+    mod->data_used = m.bytes;
+    mod->reloc_count = m.relocs;
+    mc->labels.owner = 0u;
 }
 
 // Gives back the room of the function that was lowered last. Nothing reads its rows any more.

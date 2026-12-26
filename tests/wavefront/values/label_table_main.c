@@ -9,6 +9,7 @@ struct Named
     int jumps;
 };
 
+int lt_early(int i);
 int lt_changed(int i, int change);
 int lt_threaded(void);
 int lt_address(void);
@@ -22,6 +23,11 @@ int lt_volatile(int i);
 
 int main(void)
 {
+    printf("scalar %d\n", lt_early(4));
+    for (int i = 0; i < 5; i += 1)
+    {
+        printf("early %d %d\n", i, lt_early(i));
+    }
     const int first = lt_changed(0, 0);
     const int second = lt_changed(0, 1);
     printf("changed %d %d %d\n", first, second, lt_changed(0, 0));

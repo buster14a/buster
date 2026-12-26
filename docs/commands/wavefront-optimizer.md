@@ -80,6 +80,12 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
     first to its last place, and a variable's has stretches in between in which nobody needs it. [A design with measured
     prototypes](../wavefront-registers.md) says what better rules would save (#5620).
   - **Back to SSA.** `wf_opt_homes_to_ssa` makes phis of homes again, which the loop passes T1 and T3 read.
+  - **Static label addresses** (#6065) use the ordinary static initializer reader. A relocation such as
+    `reloc 0:blockaddr @run bb3` names a function and an address-taken block in it. The binary form uses the previously
+    invalid target symbol `SYM_NONE` with the function symbol in the low half and the block in the high half of the addend.
+    K-Emit returns the indirect edge's label, including its moves. After branch sizing, the object writer relocates the
+    table entry against `.text` at that label. Writable tables retain changes across calls. Offsets, differences and
+    thread-local tables still take the ordinary driver's code and appear in `--opt-report`.
   - **Binary dumps** (`wf_opt_b1_test --dump-bin`) have the format's version in them. `wf_opt_load_bin` reads version 4, the
     first in which `syscall` has the number that was `call.helper`'s, and refuses any other by its number. A stored structure that
     changes, or a number that comes to mean another operation or instruction, needs the next version. Static assertions have the

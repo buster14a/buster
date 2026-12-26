@@ -797,6 +797,31 @@ static bool b1_run_op_families(bool dump_ir)
             "32 33\n",
         },
         {
+            "static_block_addresses",
+            "static void *const *published;\n"
+            "static int run(int which) {\n"
+            "    static void *t[4] = { [3] = &&both, [1] = &&b, [0] = &&a };\n"
+            "    static void *p = &&b;\n"
+            "    int x = 20;\n"
+            "    if (!which) { published = t; goto both; }\n"
+            "    if (which == 4) { t[0] = &&both; p = &&a; return 4; }\n"
+            "    if (which == 5) goto *p;\n"
+            "    x = 30;\n"
+            "    if (!published[which-1]) return 3;\n"
+            "    goto *published[which-1];\n"
+            "b:  return 2;\n"
+            "a:  return 1;\n"
+            "both: return x;\n"
+            "}\n"
+            "int main(void) {\n"
+            "    if (run(0)!=20 || run(1)!=1 || run(2)!=2 || run(3)!=3 || run(5)!=2) return 1;\n"
+            "    if (run(4)!=4 || run(1)!=30 || run(5)!=1) return 2;\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "",
+        },
+        {
             "computed_goto_lua_dispatch",
             "#include <stdio.h>\n"
             "static int vm_run(const int* code) {\n"
@@ -2599,9 +2624,9 @@ static bool b1_run_scan_effects(void)
     return ok;
 }
 
-// Suite 1c: static initializers with more than label addresses (#5857, #6065). B1's label tables hold `&&label` pointers
-// alone; a difference, an offset, a cast, another value, a designator or an object without elements must be refused, never read
-// as a list of addresses.
+// Suite 1c: the initializer reader resolves designators, gaps, full-width casts
+// and additions of zero. Differences and nonzero offsets still take -O0. Check
+// that a refusal after a valid table leaves no relocation to the missing body.
 static bool b1_run_label_diff_refusal(void)
 {
     static const char* const src =
@@ -2613,6 +2638,8 @@ static bool b1_run_label_diff_refusal(void)
         "int plain_end(int x) { static const void *const t[] = { &&a, &&b, }; goto *t[x]; a: x += 2; b: return x; }\n"
         "int d_gap(int x) { static const void *const t[3] = { &&a, 0, &&b }; goto *t[x]; a: x += 2; b: return x; }\n"
         "int d_place(int x) { static const void *const t[2] = { [1] = &&a, [0] = &&b }; goto *t[x]; a: x += 2; b: return x; }\n"
+        "int shifted(int x) { static void *t = &&a + 1; goto *(t-1); a: return x; }\n"
+        "int mixed(int x) { static void *t = &&a; static long d = &&a - &&b; goto *t; a: return x; b: return d; }\n"
         "int d_alone(int x) { static const void *const t = &&a; goto *t; a: x += 2; return x; }\n";
     bool ok = true;
     WfOptModule mod;
@@ -2627,17 +2654,25 @@ static bool b1_run_label_diff_refusal(void)
         WfB1Stats st;
         memset(&st, 0, sizeof(st));
         uint32_t fi = 0u;
-        ok = b1_compile_and_build_mem("label_diff_refusal", src, &mod, &ssa, &st) && st.total_fns == 9u && st.refused_fns == 7u &&
-             st.refusal_counts[WF_B1_REFUSE_UNSUPPORTED_EXPR] == 7u && b1_find_func_by_name(&mod, "plain", &fi) &&
-             b1_find_func_by_name(&mod, "plain_end", &fi);
+        ok = b1_compile_and_build_mem("label_diff_refusal", src, &mod, &ssa, &st) && st.total_fns == 11u && st.refused_fns == 4u &&
+             st.refusal_counts[WF_B1_REFUSE_UNSUPPORTED_EXPR] == 4u && b1_find_func_by_name(&mod, "plain", &fi) &&
+             b1_find_func_by_name(&mod, "plain_end", &fi) && b1_find_func_by_name(&mod, "d_cast", &fi) &&
+             b1_find_func_by_name(&mod, "d_off", &fi) && b1_find_func_by_name(&mod, "d_gap", &fi) &&
+             b1_find_func_by_name(&mod, "d_place", &fi) && b1_find_func_by_name(&mod, "d_alone", &fi);
+        uint32_t labels = 0u;
+        for (uint32_t i = 0u; i < mod.reloc_count; i += 1u)
+        {
+            labels += mod.relocs[i].target_sym == BUSTER_WF_IR_SYM_NONE ? 1u : 0u;
+        }
+        ok = ok && labels == 13u;
         if (ok)
         {
-            printf("[label_diff_refusal] PASS (7 of 9 fns refused as unsupported_expr, the plain label tables built)\n");
+            printf("[label_diff_refusal] PASS (13 addresses kept in 7 functions, 4 refusals with none left behind)\n");
         }
         else
         {
-            fprintf(stderr, "FAIL [label_diff_refusal]: fns=%u refused=%u unsupported_expr=%u (want 9, 7, 7 and an IR body for plain and plain_end)\n",
-                    st.total_fns, st.refused_fns, st.refusal_counts[WF_B1_REFUSE_UNSUPPORTED_EXPR]);
+            fprintf(stderr, "FAIL [label_diff_refusal]: fns=%u refused=%u unsupported_expr=%u labels=%u (want 11, 4, 4, 13)\n",
+                    st.total_fns, st.refused_fns, st.refusal_counts[WF_B1_REFUSE_UNSUPPORTED_EXPR], labels);
         }
         wf_opt_ssa_destroy(&ssa);
         wf_opt_mod_destroy(&mod);

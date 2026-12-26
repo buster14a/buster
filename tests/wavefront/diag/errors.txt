@@ -131,6 +131,7 @@ undeclared_static_init|use of undeclared identifier 'nowhere'||int f(void) { sta
 undeclared_array_size|use of undeclared identifier 'nowhere'||int f(void) { int a[nowhere]; return 1; }
 undeclared|use of undeclared identifier 'y'||int f(void) { return y; }
 undef_label|use of undeclared label 'l'||int f(void) { goto l; return 1; }
+overridden_label|use of undeclared label 'l'||int f(void) { static void* t[1] = { &&l, [0] = 0 }; return t[0] != 0; }
 goto_undefined_in_nested|use of undeclared label 'l'||int f(int a) { if (a) { goto l; } { return 1; } }
 goto_in_dead_code|use of undeclared label 'nowhere'||int f(void) { return 1; goto nowhere; }
 return_struct_from_void|void function should not return a value||struct S { int a; }; void f(struct S s) { return s; }

@@ -1076,6 +1076,51 @@ static void b2_mask_close(B2xSuite* s)
     wf_opt_mod_destroy(&s->mod);
 }
 
+// A C computed goto uses mutable homes in B1. Force an SSA phi here too:
+// the table's way to bb3 sets a value the direct way doesn't (#6065).
+static bool b2_static_labels(bool quiet)
+{
+    static const char ir[] =
+        "global @table data align 8 size 8 = hex \"0000000000000000\" reloc 0:blockaddr @dispatch bb3\n"
+        "fn @dispatch(i1, i64) -> i64 [auto] {\n"
+        "bb0:\n  %0:i1 = param 0\n  %1:i64 = param 1\n  cond_br %0, bb3, bb1\n"
+        "bb1:\n  %2:i64 = iconst 27\n  %3:ptr = symaddr @table\n  %4:ptr = load %3 align 8 alias 0\n  indirect_br %4 [bb3, bb2]\n"
+        "bb2 [addr_taken]:\n  ret %2\n"
+        "bb3 [addr_taken]:\n  %5:i64 = phi2 %1, %2\n  %6:i64 = phi2 %1, %2\n  %7:i64 = add %5, %6\n  ret %7\n}\n";
+    B2xSuite s;
+    WfOptEmitOut emit;
+    const WfOptB2FuncOut* const b2 = b2_mask_compile(&s, ir, sizeof(ir) - 1u, &emit);
+    bool ok = false;
+    if (b2 != NULL && emit.op_count <= 64u && emit.label_count <= 32u && s.mod.reloc_count == 1u)
+    {
+        const WfOptFunc* const fn = s.mod.funcs;
+        uint32_t offsets[33];
+        uint8_t bytes[1152];
+        WfOptEncReloc relocs[65];
+        WfOptEncWork enc;
+        const WfOptBlockSites sites = { fn, b2, &emit, offsets, 128u };
+        const WfOptEncJob job = {
+            .ops = emit.ops, .op_count = emit.op_count, .label_count = emit.label_count, .label_op = emit.label_op,
+            .label_off = offsets, .out = bytes, .out_cap = sizeof(bytes), .text_base = sites.start, .relocs = relocs, .reloc_cap = 65u, .isa = fn->isa,
+        };
+        uint32_t addr = 0u;
+        const uint32_t stub = emit.block_label[3];
+        ok = wf_opt_enc_work_init(&enc, &s.code.work.arena, emit.op_count) && wf_opt_enc_job(&job, &enc).status == WF_ENC_OK &&
+             b2->edge_mop_cnt[fn->blocks[1].succ_off] != 0u && stub >= fn->block_count && stub < emit.label_count &&
+             wf_opt_emit_block_address(&sites, s.mod.relocs, &addr) && addr == sites.start + offsets[stub] && addr != sites.start + offsets[3];
+    }
+    b2_mask_close(&s);
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL: static label address must enter through the indirect edge's moves\n");
+    }
+    else if (!quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: static label address goes to the indirect edge's move stub\n");
+    }
+    return ok;
+}
+
 // Whether mask USED of eight, all of which are needed behind a loop, keeps its register in the loop, which compares under it. CONSTANT says
 // that it is one, which could be made again.
 static bool b2_loop_keeps_mask(uint32_t used, bool constant)
@@ -2211,7 +2256,7 @@ int main(int argc, char** argv)
 
     if (arg_ok && do_self_test)
     {
-        rc = (b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_run_float_conditions(quiet) && b2_run_described(quiet) && b2_run_graphs(quiet) && b2_run_loop_order(quiet) && b2_run_register_numbers(quiet) &&
+        rc = (b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_static_labels(quiet) && b2_run_float_conditions(quiet) && b2_run_described(quiet) && b2_run_graphs(quiet) && b2_run_loop_order(quiet) && b2_run_register_numbers(quiet) &&
               b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) && b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_operand_symbols(quiet) && b2_run_wide_refusals(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)

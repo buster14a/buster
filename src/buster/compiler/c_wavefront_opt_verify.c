@@ -544,6 +544,43 @@ static void wf_verify_check_call_abi(WfOptVerifyResult* res, const WfOptModule* 
     }
 }
 
+// A relocation with SYM_NONE names an address-taken block of a defined function.
+// Check once per object, including tables whose addresses occur in many rows.
+// During code generation only the current body's blocks are available.
+static void wf_verify_relocations(WfOptVerifyResult* res, const WfOptModule* mod, uint32_t si, uint32_t fi)
+{
+    const WfOptSymbol* const s = &mod->syms[si];
+    if ((uint64_t)s->reloc_off + s->reloc_count > mod->reloc_count)
+    {
+        wf_verify_fail(res, WF_VERIFY_ERR_SYMBOL, fi, 0u, 0u, "global relocations out of range");
+    }
+    for (uint32_t i = 0u; i < s->reloc_count && res->ok; i += 1u)
+    {
+        const WfOptGlobalReloc* const r = &mod->relocs[s->reloc_off + i];
+        if ((uint64_t)r->byte_off + 8u > s->data_size)
+        {
+            wf_verify_fail(res, WF_VERIFY_ERR_SYMBOL, fi, 0u, 0u, "global relocation outside its object");
+        }
+        else if (r->target_sym == BUSTER_WF_IR_SYM_NONE)
+        {
+            const uint32_t owner = wf_ir_aux_lo((uint64_t)r->addend);
+            const uint32_t bb = wf_ir_aux_hi((uint64_t)r->addend);
+            const uint32_t f = owner < mod->sym_count ? mod->syms[owner].func_idx : UINT32_MAX;
+            if (f >= mod->func_count || mod->syms[owner].kind != WF_IR_SYM_FUNC_DEF || mod->funcs[f].sym_id != owner ||
+                (fi != UINT32_MAX && f != fi) || bb >= mod->funcs[f].block_count ||
+                (mod->funcs[f].flags & BUSTER_WF_IR_FN_HAS_ADDR_TAKEN_BB) == 0u ||
+                (mod->funcs[f].blocks[bb].flags & BUSTER_WF_BB_ADDR_TAKEN) == 0u)
+            {
+                wf_verify_fail(res, WF_VERIFY_ERR_SYMBOL, fi, 0u, 0u, "invalid static block address");
+            }
+        }
+        else if (r->target_sym >= mod->sym_count)
+        {
+            wf_verify_fail(res, WF_VERIFY_ERR_SYMBOL, fi, 0u, 0u, "global relocation target out of range");
+        }
+    }
+}
+
 static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const WfOptModule* mod, const WfOptFunc* fn,
                                                  const WfOptDomTree* dt, const uint32_t* inst_bb, uint32_t fi,
                                                  uint32_t bb, uint32_t iid)
@@ -1479,6 +1516,13 @@ static WfOptVerifyResult wf_opt_verify_module(WfOptIrArena* scratch, const WfOpt
     WfOptVerifyResult res;
     memset(&res, 0, sizeof(res));
     res.ok = true;
+    for (uint32_t si = 0u; si < mod->sym_count && res.ok; si += 1u)
+    {
+        if (mod->syms[si].reloc_count != 0u)
+        {
+            wf_verify_relocations(&res, mod, si, UINT32_MAX);
+        }
+    }
     for (uint32_t fi = 0u; fi < mod->func_count && res.ok; fi += 1u)
     {
         res = wf_opt_verify_func(scratch, mod, fi);

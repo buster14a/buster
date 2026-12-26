@@ -5031,10 +5031,6 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
         {
             wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a thread-local table of labels");
         }
-        else if (has_init && wf_b1d_init_has_blockaddr(kinds, init_s, init_e))
-        {
-            (void)wf_b1d_emit_blockaddr_table_local(fc, kinds, datas, v_id, v_wty, d->code, v_oty, init_s, init_e, sink->body_limit);
-        }
         else
         {
             uint32_t final_wty = v_wty;
@@ -5740,6 +5736,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         wf_scan_addr_taken_cold(eng, 0u, fn->tok_count - 1u);
     }
 
+    mc->labels.owner = 0u;
     mc->last_refusal = NULL;
     mc->last_refused = WF_B1_OK;
     mc->last_unread = false;
@@ -6026,6 +6023,10 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         mc->stats.refusal_counts[WF_B1_REFUSE_OOM] += 1u;
     }
 
+    if (BUSTER_UNLIKELY(!ok && mc->labels.owner != 0u))
+    {
+        wf_b1_rewind_labels(mc);
+    }
     mc->stats.total_fns += 1u;
     mc->stats.total_body_toks += fn->tok_count;
     tile->kind = saved_k;

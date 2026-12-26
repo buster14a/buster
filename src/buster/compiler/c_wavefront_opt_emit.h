@@ -61,6 +61,7 @@ typedef struct WfOptEmitOut WfOptEmitOut;
 struct WfOptEmitOut
 {
     WfOptPhysMop* ops;
+    const uint32_t* block_label; // the label of the block or its indirect edge stub
     uint32_t* label_op; // label -> the op it stands before
     WfOptConst128* consts;
     WfOptEmitTable* tables;

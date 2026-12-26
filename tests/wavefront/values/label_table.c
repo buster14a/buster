@@ -1,15 +1,52 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Static tables of label addresses (#6065): an entry that one call changes and the next one reads, a table that leaves its
-// function, the address of an entry, entries without a label, a volatile table, and the two forms that the optimizer keeps in
-// the frame, a const table that is only subscripted and one that only `goto *table[i];` uses. label_table_main.c prints every
-// result; the values suite compares it with clang, and the opt gate counts the functions with -O0's code.
+// function, the address of an entry, gaps, designators, mixed direct and computed edges and a volatile table.
+// label_table_main.c prints every result. The values suite compares it with clang and the opt gate requires that every
+// function take the optimizing path.
 
 typedef struct Named Named;
 struct Named
 {
     int jumps;
 };
+
+static int lt_mixed(int i, int change);
+
+// The caller comes first so the inliner reads the definition early.
+int lt_early(int i)
+{
+    const int value = lt_mixed(i, 0);
+    return value * 10 + lt_mixed(0, 1);
+}
+
+static int lt_mixed(int i, int change)
+{
+    static void* table[4] = { [3] = &&both, [1] = &&b, [0] = &&a };
+    static void* scalar = &&a;
+    int x = 5;
+    if (change)
+    {
+        scalar = &&both;
+        goto both;
+    }
+    x = 9;
+    if (i == 4)
+    {
+        goto *scalar;
+    }
+    if (!table[i])
+    {
+        return 0;
+    }
+    goto *table[i];
+a:
+    return 1;
+b:
+    return 2;
+both:
+    return x;
+}
 
 int lt_changed(int i, int change)
 {

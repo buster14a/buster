@@ -5,6 +5,7 @@
 // All of that must be taken back. wf_gates compares each object with one where the function was never optimized (--bisect-fn),
 // and runs both. REFUSED_LAST puts them after the functions that are optimized instead of before.
 //
+// Both the functions given back to -O0 and those optimized have static label addresses (#6065).
 // They call always_inline functions, which -O0's code expands or, with a loop, calls (#6080).
 //
 // .tdata holds 256 KiB (WfEngine.tdata_cap). The path keeps the last 64 bytes free and -O0's lowering doesn't, so the first
@@ -32,6 +33,9 @@ AI int summed(int n);
 #define REFUSED(f, text, number, size)                                                                                       \
     int f(int k)                                                                                                             \
     {                                                                                                                        \
+        static void* volatile both[2] = { &&use, &&use };                                                                    \
+        goto *both[k & 1];                                                                                                   \
+    use:;                                                                                                                    \
         static const struct Row rows[2] = { { text " one", number, &rows[1], { 7 } }, { text " two", -number, 0, { 8 } } }; \
         static int calls;                                                                                                    \
         static _Thread_local signed char counter[size] = { 1 };                                                              \
@@ -47,6 +51,11 @@ AI int summed(int n);
 #define OPTIMIZED                                                                                                            \
     int plain(int k)                                                                                                         \
     {                                                                                                                        \
+        static void* const target[] = { &&first, &&other };                                                                  \
+        goto *target[k & 1];                                                                                                 \
+    other:                                                                                                                   \
+        k += 2;                                                                                                              \
+    first:;                                                                                                                  \
         static const char* names[3] = { "plain", "shared text", 0 };                                                         \
         struct Row row = { names[k & 1], 2.5, 0, { k } };                                                                    \
         struct Row copy = row;                                                                                               \
