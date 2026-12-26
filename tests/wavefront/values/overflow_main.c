@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #include <limits.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <sys/mman.h>
 #include <ucontext.h>
@@ -48,8 +49,8 @@ static void on_signal(int number, siginfo_t* info, void* context)
     greg_t* const flags = &((ucontext_t*)context)->uc_mcontext.gregs[REG_EFL];
     if (number == SIGSEGV)
     {
-        const char* const at = info->si_addr;
-        require(!stepping && at >= (char*)page && at < (char*)page + 4096, "a fault outside the page\n");
+        const uintptr_t at = (uintptr_t)info->si_addr;
+        require(!stepping && at - (uintptr_t)page < 4096, "a fault outside the page\n");
         stores += 1;
         stepping = 1;
         require(mprotect(page, 4096, PROT_READ | PROT_WRITE) == 0, "the page can't be opened\n");
