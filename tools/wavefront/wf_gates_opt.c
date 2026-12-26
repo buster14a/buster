@@ -264,7 +264,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "always_inline_scope", 3u, "", 0u },
     { "asm_atomics", 1u, "", 0u },
     { "atomic_paths", 72u, "", 0u },
-    { "atomic_rmw", 4u, "", 0u },
+    { "atomic_rmw", 5u, "", 0u }, // ar_wide_exact adds a function needing the CAS loop, not a new refusal of an existing function
     { "attr_cleanup", 17u, "", 0u },
     { "attr_front", 1u, "", 0u },
     { "attr_init", 2u, "", 0u },

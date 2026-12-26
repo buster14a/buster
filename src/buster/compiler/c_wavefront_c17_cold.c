@@ -7528,17 +7528,16 @@ static int32_t wf_eval_builtin_vec_arg_cold(WfEngine* eng, uint8_t type, uint32_
 }
 
 // Whether A OP B into an object of type TO, a pointer to which the call has as type P, is none that __builtin_add_overflow and its like
-// take, after its error. They compute with integers of up to 64 bits.
+// take, after its error.
 BUSTER_WF_PRESERVE_COLD
 static bool wf_overflow_invalid_cold(WfEngine* eng, uint32_t a, uint32_t b, uint32_t p, uint32_t to)
 {
     const uint32_t other = BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID;
     const bool pointer = (p & BUSTER_WF_TY_PTR_MASK) != 0u && (to & other) == 0u && !wf_ty_is_bool(to);
-    const bool wide = wf_ty_is_i128(a) || wf_ty_is_i128(b) || (pointer && wf_ty_is_i128(to));
-    const bool invalid = !pointer || ((a | b) & other) != 0u || wide;
+    const bool invalid = !pointer || ((a | b) & other) != 0u;
     if (invalid)
     {
-        wf_fail_cold(eng, !pointer ? "an overflow builtin's third argument must be a pointer to an integer" : wide ? "an overflow builtin with a 128-bit integer is not supported" : "an overflow builtin's operands must be integers");
+        wf_fail_cold(eng, !pointer ? "an overflow builtin's third argument must be a pointer to an integer" : "an overflow builtin's operands must be integers");
     }
     return invalid;
 }
@@ -7565,6 +7564,131 @@ static void wf_overflow_check_object_at_cold(WfEngine* eng, uint32_t s, uint32_t
     }
 }
 
+// A signed or unsigned 128-bit bit pattern extended to four words. Only the original type determines the
+// extension; a conversion of an unsigned __int128 to signed cannot recover that information.
+BUSTER_WF_PRESERVE_COLD
+static int32_t wf_overflow_extend_cold(WfEngine* eng, WfVal v, uint32_t ty)
+{
+    eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
+    eng->fn_next_slot -= 32;
+    const int32_t slot = eng->fn_next_slot;
+    wf_emit_i128_copy_cold(eng, WF_REG_RBP, slot, wf_val_is_stack(v) ? WF_REG_RBP : wf_val_reg(v), wf_val_disp(v));
+    if ((ty & BUSTER_WF_TY_UNSIGNED) != 0u || wf_ty_is_bool(ty))
+    {
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, 2u, WF_REG_RAX, WF_REG_RAX, 0u, 0u, 0));
+    }
+    else
+    {
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slot + 8));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SAR_RI, 3u, WF_REG_RAX, 0u, 0u, 0u, 63));
+    }
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slot + 16));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slot + 24));
+    return slot;
+}
+
+// Four-word modular arithmetic. A negative product of input values fits in signed 256 bits; a nonnegative product
+// is at most (2^128-1)^2, so cannot alias a negative result representable in any destination of at most 128 bits.
+BUSTER_WF_PRESERVE_COLD
+static int32_t wf_overflow_exact_wide_cold(WfEngine* eng, uint8_t op, int32_t a, int32_t b)
+{
+    eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
+    eng->fn_next_slot -= 32;
+    const int32_t result = eng->fn_next_slot;
+    if (op == WF_TOK_STAR)
+    {
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, 2u, WF_REG_RAX, WF_REG_RAX, 0u, 0u, 0));
+        for (int32_t k = 0; k < 32; k += 8)
+        {
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, result + k));
+        }
+        // Each partial product contributes its low word, its high word and then just carry to subsequent words.
+        for (int32_t i = 0; i < 32; i += 8)
+        {
+            for (int32_t j = 0; i + j < 32; j += 8)
+            {
+                static const uint8_t mul[] = { 0x48u, 0xF7u, 0xE1u }; // mul rcx
+                static const uint8_t adc_high[] = { 0x48u, 0x11u, 0xD1u }; // adc rcx, rdx
+                static const uint8_t adc_zero[] = { 0x48u, 0x83u, 0xD1u, 0x00u }; // adc rcx, 0
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, a + i));
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RCX, WF_REG_RBP, 0u, 0u, b + j));
+                wf_emit_raw_cold(eng, mul, sizeof(mul));
+                for (int32_t k = i + j; k < 32; k += 8)
+                {
+                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RCX, WF_REG_RBP, 0u, 0u, result + k));
+                    if (k == i + j)
+                    {
+                        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_ADD_RR, 3u, WF_REG_RCX, WF_REG_RAX, 0u, 0u, 0));
+                    }
+                    else if (k == i + j + 8)
+                    {
+                        wf_emit_raw_cold(eng, adc_high, sizeof(adc_high));
+                    }
+                    else
+                    {
+                        wf_emit_raw_cold(eng, adc_zero, sizeof(adc_zero));
+                    }
+                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RCX, WF_REG_RBP, 0u, 0u, result + k));
+                }
+            }
+        }
+    }
+    else
+    {
+        static const uint8_t adc[] = { 0x48u, 0x11u, 0xC8u }; // adc rax, rcx
+        static const uint8_t sbb[] = { 0x48u, 0x19u, 0xC8u }; // sbb rax, rcx
+        for (int32_t k = 0; k < 32; k += 8)
+        {
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, a + k));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RCX, WF_REG_RBP, 0u, 0u, b + k));
+            if (k == 0)
+            {
+                wf_emit_mop_fast(eng, wf_mop_pack(op == WF_TOK_PLUS ? WF_MOP_ADD_RR : WF_MOP_SUB_RR, 3u, WF_REG_RAX, WF_REG_RCX, 0u, 0u, 0));
+            }
+            else
+            {
+                wf_emit_raw_cold(eng, op == WF_TOK_PLUS ? adc : sbb, sizeof(adc));
+            }
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, result + k));
+        }
+    }
+    return result;
+}
+
+// Store the low destination-width bits and report whether re-extension recovers the full result.
+BUSTER_WF_PRESERVE_COLD
+static void wf_emit_overflow_wide_cold(WfEngine* eng, uint8_t op, const WfVal* operands, const uint32_t* tys, uint32_t to, int32_t pslot)
+{
+    const int32_t a = wf_overflow_extend_cold(eng, operands[0], tys[0]);
+    const int32_t b = wf_overflow_extend_cold(eng, operands[1], tys[1]);
+    const int32_t exact = wf_overflow_exact_wide_cold(eng, op, a, b);
+    const WfVal narrow = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, to, exact);
+    const WfVal cut = wf_emit_i128_cast_cold(eng, narrow, wf_ty_i128(false), WF_REG_RAX);
+    const int32_t extended = wf_overflow_extend_cold(eng, cut, to);
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, 2u, WF_REG_RAX, WF_REG_RAX, 0u, 0u, 0));
+    for (int32_t k = 0; k < 32; k += 8)
+    {
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RCX, WF_REG_RBP, 0u, 0u, extended + k));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RDX, WF_REG_RBP, 0u, 0u, exact + k));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, 3u, WF_REG_RCX, WF_REG_RDX, 0u, 0u, 0));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_OR_RR, 3u, WF_REG_RAX, WF_REG_RCX, 0u, 0u, 0));
+    }
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RDX, WF_REG_RBP, 0u, 0u, pslot));
+    if (wf_ty_is_i128(to))
+    {
+        wf_emit_i128_copy_cold(eng, WF_REG_RDX, 0, WF_REG_RBP, exact);
+    }
+    else
+    {
+        uint32_t size = 0u;
+        const uint32_t store = wf_store_op_for_type(to, &size);
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RCX, WF_REG_RBP, 0u, 0u, exact));
+        wf_emit_mop_fast(eng, wf_mop_pack(store, size, WF_REG_RCX, WF_REG_RDX, 0u, 0u, 0));
+    }
+    static const uint8_t truth[] = { 0x48u, 0x85u, 0xC0u, 0x0Fu, 0x95u, 0xC0u, 0x0Fu, 0xB6u, 0xC0u };
+    wf_emit_raw_cold(eng, truth, sizeof(truth));
+}
+
 // __builtin_add_overflow and its like, with the arguments [as, ae): the exact result, which 128 bits hold, is stored as the third one's
 // type, and rax is whether that changed it. A product of two unsigned 64-bit numbers can look negative there, but never as if it
 // were extended from 64 bits.
@@ -7579,7 +7703,13 @@ static void wf_emit_overflow_cold(WfEngine* eng, uint8_t op, const uint32_t* as,
         const WfVal v = wf_lower_expr_slice_ex(eng, as[k], ae[k], WF_REG_RAX, outer_live);
         tys[k] = wf_ty_strip_bitfield(wf_val_type(v));
         operands[k] = v;
-        if (!eng->failed && !wf_ty_is_i128(tys[k]) && (tys[k] & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID)) == 0u)
+        if (!eng->failed && wf_ty_is_i128(tys[k]))
+        {
+            const int32_t slot = wf_i128_alloc_temp_cold(eng);
+            wf_emit_i128_copy_cold(eng, WF_REG_RBP, slot, wf_val_is_stack(v) ? WF_REG_RBP : wf_val_reg(v), wf_val_disp(v));
+            operands[k] = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, tys[k], slot);
+        }
+        else if (!eng->failed && (tys[k] & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID)) == 0u)
         {
             operands[k] = wf_emit_i128_cast_cold(eng, v, wide, WF_REG_RAX);
         }
@@ -7594,27 +7724,34 @@ static void wf_emit_overflow_cold(WfEngine* eng, uint8_t op, const uint32_t* as,
         eng->fn_next_slot -= 8;
         const int32_t pslot = eng->fn_next_slot;
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, pslot));
-        const WfVal exact = wf_emit_i128_binop_cold(eng, op, operands[0], operands[1], WF_REG_RAX);
-        const int32_t rslot = wf_i128_alloc_temp_cold(eng);
-        wf_emit_i128_copy_cold(eng, WF_REG_RBP, rslot, wf_val_reg(exact), wf_val_disp(exact));
-        const WfVal cut = wf_emit_i128_cast_cold(eng, wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, to, rslot), wide, WF_REG_RAX);
-        // rax = (cut.low ^ exact.low) | (cut.high ^ exact.high)
-        const uint8_t base = wf_val_reg(cut);
-        const int32_t at = wf_val_disp(cut);
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, base, 0u, 0u, at));
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RDX, base, 0u, 0u, at + 8));
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RCX, WF_REG_RBP, 0u, 0u, rslot));
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, 3u, WF_REG_RAX, WF_REG_RCX, 0u, 0u, 0));
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RCX, WF_REG_RBP, 0u, 0u, rslot + 8));
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, 3u, WF_REG_RDX, WF_REG_RCX, 0u, 0u, 0));
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_OR_RR, 3u, WF_REG_RAX, WF_REG_RDX, 0u, 0u, 0));
-        uint32_t size = 0u;
-        const uint32_t store = wf_store_op_for_type(to, &size);
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RDX, WF_REG_RBP, 0u, 0u, pslot));
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RCX, WF_REG_RBP, 0u, 0u, rslot));
-        wf_emit_mop_fast(eng, wf_mop_pack(store, size, WF_REG_RCX, WF_REG_RDX, 0u, 0u, 0));
-        static const uint8_t truth[9] = { 0x48u, 0x85u, 0xC0u, 0x0Fu, 0x95u, 0xC0u, 0x0Fu, 0xB6u, 0xC0u }; // test rax, rax; setne al; movzx eax, al
-        wf_emit_raw_cold(eng, truth, 9u);
+        if (wf_ty_is_i128(tys[0]) || wf_ty_is_i128(tys[1]) || wf_ty_is_i128(to))
+        {
+            wf_emit_overflow_wide_cold(eng, op, operands, tys, to, pslot);
+        }
+        else
+        {
+            const WfVal exact = wf_emit_i128_binop_cold(eng, op, operands[0], operands[1], WF_REG_RAX);
+            const int32_t rslot = wf_i128_alloc_temp_cold(eng);
+            wf_emit_i128_copy_cold(eng, WF_REG_RBP, rslot, wf_val_reg(exact), wf_val_disp(exact));
+            const WfVal cut = wf_emit_i128_cast_cold(eng, wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, to, rslot), wide, WF_REG_RAX);
+            // rax = (cut.low ^ exact.low) | (cut.high ^ exact.high)
+            const uint8_t base = wf_val_reg(cut);
+            const int32_t at = wf_val_disp(cut);
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, base, 0u, 0u, at));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RDX, base, 0u, 0u, at + 8));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RCX, WF_REG_RBP, 0u, 0u, rslot));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, 3u, WF_REG_RAX, WF_REG_RCX, 0u, 0u, 0));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RCX, WF_REG_RBP, 0u, 0u, rslot + 8));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, 3u, WF_REG_RDX, WF_REG_RCX, 0u, 0u, 0));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_OR_RR, 3u, WF_REG_RAX, WF_REG_RDX, 0u, 0u, 0));
+            uint32_t size = 0u;
+            const uint32_t store = wf_store_op_for_type(to, &size);
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RDX, WF_REG_RBP, 0u, 0u, pslot));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RCX, WF_REG_RBP, 0u, 0u, rslot));
+            wf_emit_mop_fast(eng, wf_mop_pack(store, size, WF_REG_RCX, WF_REG_RDX, 0u, 0u, 0));
+            static const uint8_t truth[9] = { 0x48u, 0x85u, 0xC0u, 0x0Fu, 0x95u, 0xC0u, 0x0Fu, 0xB6u, 0xC0u }; // test rax, rax; setne al; movzx eax, al
+            wf_emit_raw_cold(eng, truth, 9u);
+        }
     }
 }
 

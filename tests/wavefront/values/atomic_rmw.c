@@ -42,6 +42,8 @@ static _Atomic unsigned int ar_shared_xor;
 static _Atomic double ar_shared_fsum;
 static _Atomic float ar_shared_fcount;
 static _Atomic int ar_shared_iscaled;
+static _Atomic long ar_shared_wide;
+static _Atomic double ar_shared_wide_fp;
 
 struct ArFloats
 {
@@ -404,6 +406,42 @@ void ar_mixed_exact(long out[4])
     out[3] = al;
 }
 
+// #6475: exact expected values, including the promoted left type of shifts and arithmetic before
+// conversion to the atomic object's type. The reference compiler need not agree on the atomic operations.
+int ar_wide_exact(void)
+{
+    typedef __int128 I;
+    int fails = 0;
+#define AR_WIDE_CHECK(x) (fails += !(x))
+    _Atomic long a = 100;
+    I t = (I)1 << 65;
+    AR_WIDE_CHECK((a += t+7) == 107 && a == 107);
+    AR_WIDE_CHECK((a /= t) == 0 && a == 0);
+    AR_WIDE_CHECK((a -= (I)1) == -1 && a == -1);
+    AR_WIDE_CHECK((a >>= (I)2) == -1 && a == -1);
+    a = 100;
+    AR_WIDE_CHECK((a *= (I)2) == 200 && a == 200);
+    AR_WIDE_CHECK((a /= (long double)3.5L) == 57 && a == 57);
+    AR_WIDE_CHECK((a *= (long double)1.5L) == 85 && a == 85);
+    _Atomic _Bool b = 0;
+    AR_WIDE_CHECK((b |= t) == 1 && b == 1);
+    b = 0;
+    AR_WIDE_CHECK((b += t) == 1 && b == 1);
+    _Atomic double d = 2.0;
+    AR_WIDE_CHECK((d *= (I)3) == 6.0 && d == 6.0);
+    AR_WIDE_CHECK((d += 0.25L) == 6.25 && d == 6.25);
+    _Atomic int arr[2] = { 10, 20 };
+    I operands[2] = { 3, 5 };
+    int i = 0;
+    int j = 0;
+    AR_WIDE_CHECK((arr[i++] += operands[j++]) == 13 && arr[0] == 13 && arr[1] == 20 && i == 1 && j == 1);
+    _Atomic unsigned long u = 5;
+    AR_WIDE_CHECK((u %= (unsigned __int128)1 << 64) == 5 && u == 5);
+    AR_WIDE_CHECK((u ^= t + 3) == 6 && u == 6);
+#undef AR_WIDE_CHECK
+    return fails;
+}
+
 // Store-buffering litmus. The caller and one worker each store 1 to their own flag and load
 // the other's. Plain stores allow two zero reads on x86. Sequentially consistent stores forbid them.
 #define AR_SB_ROUNDS 20000
@@ -490,6 +528,8 @@ static void *ar_worker(void *arg)
         ar_shared_fsum += 0.5;
         ar_shared_fcount++;
         ar_shared_iscaled += 1.5;
+        ar_shared_wide += (__int128)1;
+        ar_shared_wide_fp += 0.5L;
     }
     return arg;
 }
@@ -512,6 +552,6 @@ int ar_threaded(void)
     }
     ok = ok && ar_shared == 400000 && ar_shared_total == 1200000 && ar_shared_xor == 0u;
     ok = ok && ar_shared_fsum == 40000.0 && ar_shared_fcount == 80000.0f;
-    ok = ok && ar_shared_iscaled == 80000;
+    ok = ok && ar_shared_iscaled == 80000 && ar_shared_wide == 80000 && ar_shared_wide_fp == 40000.0;
     return ok && ar_store_buffering();
 }

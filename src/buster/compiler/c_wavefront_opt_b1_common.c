@@ -4268,11 +4268,11 @@ static WfB1Val wf_b1_emit_assign(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val lhs, WfB
                 wf_b1_invalid(fc->eng, "a compound assignment of a vector to a scalar");
             }
             const bool rhs_atomic_integer = wf_b1_v_kind(rhs) != WF_B1_V_FN_SYM && (rhs_wty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT |
-                                                        BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID | BUSTER_WF_TY_I128)) == 0u;
+                                                        BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) == 0u;
             if (mo != WF_IR_MO_NONE && !rhs_atomic_integer)
             {
                 wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR,
-                             "atomic compound assignment with a floating-point or wider-than-64-bit operand is not supported");
+                             "atomic compound assignment with a non-integer operand needs a compare-exchange loop");
             }
             else if (mo != WF_IR_MO_NONE &&
                 (bin_op == WF_TOK_PLUS || bin_op == WF_TOK_MINUS || bin_op == WF_TOK_AMP ||
@@ -4281,6 +4281,7 @@ static WfB1Val wf_b1_emit_assign(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val lhs, WfB
                 (!wf_ty_is_bool(stable_lhs.wf_ty) || bin_op == WF_TOK_BITOR) && // the others' results aren't 0 or 1 (#6186)
                 !wf_ty_is_bitfield(stable_lhs.wf_ty))
             {
+                // For these operations the low destination-width bits are independent of any higher operand bits.
                 const uint32_t ptr = wf_b1_addr_of(fc, stable_lhs);
                 uint32_t rv = wf_b1_convert_id(fc, wf_b1_materialize_rval(fc, rhs), rhs.wf_ty, stable_lhs.wf_ty);
                 const uint8_t rmw_sub = bin_op == WF_TOK_PLUS ? WF_IR_RMW_ADD
@@ -5770,6 +5771,92 @@ static WfB1Val wf_b1_emit_ffs(WfB1FnCtx* fc, uint32_t x, bool is64)
     return res;
 }
 
+// The high half of the 256-bit sign/zero extension of a 128-bit bit pattern. Each signed type uses its own sign,
+// not the usual arithmetic conversions: checked arithmetic operates on the mathematical values.
+BUSTER_WF_COLD
+static uint32_t wf_b1_overflow_high(WfB1FnCtx* fc, uint32_t value, uint32_t ty)
+{
+    uint32_t high = wf_b1_emit_iconst(fc, WF_IR_TY_I64, 0u);
+    if (!wf_b1_wfty_is_unsigned(ty))
+    {
+        const uint32_t top = wf_b1_emit_op1(fc, WF_IR_OP_I128_HI, WF_IR_TY_I64, value);
+        high = wf_b1_emit_op2(fc, WF_IR_OP_ASHR, WF_IR_TY_I64, top, wf_b1_emit_iconst(fc, WF_IR_TY_I64, 63u));
+    }
+    return wf_b1_emit_op2(fc, WF_IR_OP_I128_MAKE, WF_IR_TY_I128, high, high);
+}
+
+// Product of two zero-extended 64-bit limbs.
+BUSTER_WF_COLD
+static uint32_t wf_b1_overflow_mul_words(WfB1FnCtx* fc, uint32_t a, uint32_t b)
+{
+    const uint32_t x = wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I128, a);
+    const uint32_t y = wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I128, b);
+    return wf_b1_emit_op2(fc, WF_IR_OP_MUL, WF_IR_TY_I128, x, y);
+}
+
+// Checked arithmetic with either an operand or destination of 128 bits (#6475). As in the cold emitter, the 256-bit
+// bit pattern cannot alias a negative result of at most 128 bits even for the maximum unsigned 128-bit product.
+// Use four unsigned limb products, then subtract the other operand from the upper half for each negative input.
+BUSTER_WF_COLD
+static WfB1Val wf_b1_emit_overflow_wide(WfB1FnCtx* fc, uint8_t tok, WfB1Val a, WfB1Val b, WfB1Val pointer, uint32_t to)
+{
+    const uint32_t uw = wf_ty_i128(true);
+    const WfB1Val object = wf_b1_emit_unary(fc, WF_TOK_STAR, pointer);
+    const uint32_t x = wf_b1_materialize_as(fc, a, uw);
+    const uint32_t y = wf_b1_materialize_as(fc, b, uw);
+    const uint32_t xhigh = wf_b1_overflow_high(fc, x, a.wf_ty);
+    const uint32_t yhigh = wf_b1_overflow_high(fc, y, b.wf_ty);
+    uint32_t low;
+    uint32_t high;
+    if (tok == WF_TOK_STAR)
+    {
+        const uint32_t xl = wf_b1_emit_op1(fc, WF_IR_OP_I128_LO, WF_IR_TY_I64, x);
+        const uint32_t xh = wf_b1_emit_op1(fc, WF_IR_OP_I128_HI, WF_IR_TY_I64, x);
+        const uint32_t yl = wf_b1_emit_op1(fc, WF_IR_OP_I128_LO, WF_IR_TY_I64, y);
+        const uint32_t yh = wf_b1_emit_op1(fc, WF_IR_OP_I128_HI, WF_IR_TY_I64, y);
+        const uint32_t p00 = wf_b1_overflow_mul_words(fc, xl, yl);
+        const uint32_t p01 = wf_b1_overflow_mul_words(fc, xl, yh);
+        const uint32_t p10 = wf_b1_overflow_mul_words(fc, xh, yl);
+        const uint32_t p11 = wf_b1_overflow_mul_words(fc, xh, yh);
+        const uint32_t p00h = wf_b1_emit_op1(fc, WF_IR_OP_I128_HI, WF_IR_TY_I64, p00);
+        const uint32_t p01l = wf_b1_emit_op1(fc, WF_IR_OP_I128_LO, WF_IR_TY_I64, p01);
+        const uint32_t p10l = wf_b1_emit_op1(fc, WF_IR_OP_I128_LO, WF_IR_TY_I64, p10);
+        uint32_t mid = wf_b1_emit_op2(fc, WF_IR_OP_ADD, WF_IR_TY_I128,
+                                     wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I128, p00h),
+                                     wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I128, p01l));
+        mid = wf_b1_emit_op2(fc, WF_IR_OP_ADD, WF_IR_TY_I128, mid, wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I128, p10l));
+        low = wf_b1_emit_op2(fc, WF_IR_OP_I128_MAKE, WF_IR_TY_I128,
+                             wf_b1_emit_op1(fc, WF_IR_OP_I128_LO, WF_IR_TY_I64, p00),
+                             wf_b1_emit_op1(fc, WF_IR_OP_I128_LO, WF_IR_TY_I64, mid));
+        high = p11;
+        const uint32_t upper[3] = { p01, p10, mid };
+        for (uint32_t k = 0u; k < 3u; k += 1u)
+        {
+            const uint32_t h = wf_b1_emit_op1(fc, WF_IR_OP_I128_HI, WF_IR_TY_I64, upper[k]);
+            high = wf_b1_emit_op2(fc, WF_IR_OP_ADD, WF_IR_TY_I128, high, wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I128, h));
+        }
+        high = wf_b1_emit_op2(fc, WF_IR_OP_SUB, WF_IR_TY_I128, high, wf_b1_emit_op2(fc, WF_IR_OP_AND, WF_IR_TY_I128, xhigh, y));
+        high = wf_b1_emit_op2(fc, WF_IR_OP_SUB, WF_IR_TY_I128, high, wf_b1_emit_op2(fc, WF_IR_OP_AND, WF_IR_TY_I128, yhigh, x));
+    }
+    else
+    {
+        const uint8_t op = tok == WF_TOK_PLUS ? WF_IR_OP_ADD : WF_IR_OP_SUB;
+        low = wf_b1_emit_op2(fc, op, WF_IR_TY_I128, x, y);
+        const uint32_t carry = wf_b1_emit_icmp(fc, WF_IR_ICMP_ULT, tok == WF_TOK_PLUS ? low : x, tok == WF_TOK_PLUS ? x : y);
+        high = wf_b1_emit_op2(fc, op, WF_IR_TY_I128, xhigh, yhigh);
+        high = wf_b1_emit_op2(fc, op, WF_IR_TY_I128, high, wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I128, carry));
+    }
+    const uint32_t cut = wf_b1_convert_id(fc, low, uw, to);
+    const uint32_t extended = wf_b1_convert_id(fc, cut, to, uw);
+    const uint32_t extended_high = wf_b1_overflow_high(fc, extended, to);
+    const uint32_t bad_low = wf_b1_emit_icmp(fc, WF_IR_ICMP_NE, low, extended);
+    const uint32_t bad_high = wf_b1_emit_icmp(fc, WF_IR_ICMP_NE, high, extended_high);
+    const uint32_t bad = wf_b1_emit_op2(fc, WF_IR_OP_OR, WF_IR_TY_I1, bad_low, bad_high);
+    (void)wf_b1_store_to_lval(fc, object, wf_b1_make_rval(cut, to, 0u));
+    const WfB1Val res = wf_b1_make_cmp_i1(bad);
+    return wf_b1_make_rval(wf_b1_materialize_as(fc, res, wf_ty_bool()), wf_ty_bool(), 0u);
+}
+
 // __builtin_add_overflow and its like: A TOK B is stored through POINTER as its type, and the result is whether that changed the value.
 // The exact result is computed in a type that holds it: a `long` for operands of up to 32 bits, and else an __int128, except where two
 // numbers of the result's own 64-bit type are added or subtracted. A product of two unsigned numbers can look negative in either,
@@ -5782,7 +5869,12 @@ static WfB1Val wf_b1_emit_overflow(WfB1FnCtx* fc, uint8_t tok, WfB1Val a, WfB1Va
     const uint32_t aty = wf_ty_strip_bitfield(a.wf_ty);
     const uint32_t bty = wf_ty_strip_bitfield(b.wf_ty);
     const uint32_t to = (pointer.wf_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? wf_ty_strip_bitfield(wf_ty_deref_ext(fc->eng, pointer.wf_ty)) : 0u;
-    if (wf_b1_ok(fc) && !wf_overflow_invalid_cold(fc->eng, aty, bty, pointer.wf_ty, to))
+    const bool valid = wf_b1_ok(fc) && !wf_overflow_invalid_cold(fc->eng, aty, bty, pointer.wf_ty, to);
+    if (valid && (wf_ty_is_i128(aty) || wf_ty_is_i128(bty) || wf_ty_is_i128(to)))
+    {
+        res = wf_b1_emit_overflow_wide(fc, tok, a, b, pointer, to);
+    }
+    else if (valid)
     {
         const uint32_t size = wf_type_byte_size(fc->eng, to);
         const uint32_t from = wf_type_byte_size(fc->eng, aty) > wf_type_byte_size(fc->eng, bty) ? wf_type_byte_size(fc->eng, aty) : wf_type_byte_size(fc->eng, bty);
