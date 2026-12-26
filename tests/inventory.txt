@@ -1007,6 +1007,12 @@ speed/floors
   needs    9700x
   today    9700x.yml benchmark-blocks: Benchmark the floors
 
+speed/build
+  proves   A change doesn't make a clean build or one after an edit slower
+  owner    dev
+  needs    9700x
+  today    tools/wavefront/wf_bench.c: --build-times
+
 speed/generated-programs
   proves   How fast generated programs run beside clang's and gcc's
   owner    dev

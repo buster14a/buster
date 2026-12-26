@@ -135,7 +135,7 @@ static void wfs_print_revisions(const char* directory, const char* identity)
     FILE* const file = fopen(wfb_text("%s/revisions", directory), "r");
     if (file != NULL && fscanf(file, "%63s %63s %63s %63s", commits[0], trees[0], commits[1], trees[1]) == 4)
     {
-        printf("\nCompared: base `%s` with the tree `%s`, head `%s` with the tree `%s`. The manifest `%s` has the hashes of the executables.\n", commits[0], trees[0], commits[1], trees[1], identity);
+        printf("\nCompared: base `%s` with the tree `%s`, head `%s` with the tree `%s`. The manifest `%s` has the hashes of what was compared.\n", commits[0], trees[0], commits[1], trees[1], identity);
     }
     if (file != NULL)
     {

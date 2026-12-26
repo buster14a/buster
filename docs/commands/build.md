@@ -1528,6 +1528,55 @@ published files. The full harness runs these
 checks too. Keep these behavioral checks when changing the wrapper's fixed
 overhead; no-op timing thresholds would be sensitive to runner load.
 
+### Comparing build times
+
+`wf_bench --build-times` (`tools/wavefront/wf_bench_times.c`) says whether a
+change makes the build slower than its merge base's, on the 9700X. It is for a
+change of the build or of the files' structure, as the steps of
+[the restructuring](../structure.md#build-times) are.
+
+```sh
+clang -O2 tools/wavefront/wf_bench.c -o build/wf_bench -lm
+build/wf_bench --build-times build build/times-6269
+build/wf_bench --build-times send build/times-6269 claude-6269 "Build times of the base modules (#6269)" https://github.com/buster14a/buster/issues/6269
+build/wf_bench --build-times report build/times-6269   # 0 every build passes, 1 not every one, 3 not finished
+```
+
+- **It builds everything that ships,** with the 9700X's clang: clean in Develop
+  and in Release, and in Develop after one of four edits. CMake doesn't know the
+  C compiler's programs yet, so while a tree has `drivers.flags`, the harness
+  builds them beside `build.sh`, with Ninja and the same flags.
+- **The edits** are a declaration in the header that compiler and linker share,
+  one beside the arena's, a changed function of the linker and one of the C
+  compiler. Each is a text that stands once in its file and what replaces it, in
+  `times_scenarios`. If the file changes there, change the edit.
+- **A round is base, head, head, base,** and every other one head, base, base,
+  head, so that neither has the better places. Its ratio is the head's two times
+  over the base's two.
+- **The limit is 1%,** for wall time and CPU time, by the 95% interval of the
+  rounds' mean ratio. A build *passes* if the upper end is at most +1%, and is
+  *slower* if the lower end is above it. Anything else gets five rounds more, up
+  to 15. A build that is *undecided* then doesn't pass either: the pull request
+  shows its numbers, and only the owner can accept them.
+- **The wall time of a clean build may stay open.** It ends with one long
+  compile and scatters by 2% to 3% from round to round, so deciding it would take
+  60 to 150 rounds. After 15 its CPU time decides alone, and the report says
+  *wall time open*. If it is shown to be slower, the build fails all the same.
+  One that is 4% slower is found in at least 96% of the cases, one that is 3%
+  slower in 72% (Release) or 93% (Develop), and an unchanged one fails in 1%.
+- **The 95% are those of one look,** and a build that is open gets up to two
+  more. So one that is exactly 1% slower passes in about 6% of the cases, and
+  one that is 1.5% slower in 1.3% at most, if a round's noise is 2% or less.
+- **What it can't find:** a build that is 0.5% slower passes, though the table
+  shows it. Small losses that add up are found by the two checkpoints of the
+  restructuring.
+- **Only whole rounds of one toolchain count.** Each hold hashes clang, lld,
+  CMake, Ninja and the libraries that they load. When that changes, the
+  comparison ends and has to start over.
+- **`BUSTER_TIMES_ONLY`** names some of the builds for `build`: `release`,
+  `develop`, `base`, `arena`, `import` and `lower`. **`BUSTER_TIMES_BASE`** is
+  another base.
+
 ### Versioned build scenarios
 
 `tools/ci/build-scenarios.c stage NEW_DIRECTORY` stages the exact reviewed

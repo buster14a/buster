@@ -17,6 +17,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | Commands / area | Source entry point | Guide |
 | --- | --- | --- |
 | `./build.sh` | | [build](build.md) |
+| `wf_bench --build-times` (a change's build times against its base's) | `tools/wavefront/wf_bench_times.c` | [build](build.md#comparing-build-times) |
 | `check-call-graph, test-call-graph` | `call_graph.c` | [call-graph](call-graph.md) |
 | benchpress (the 9700X) over the tailnet | `.claude/hooks/join-tailnet.sh` | [benchpress](benchpress.md) |
 | agent memory in cloud sessions | `.claude/hooks/llm-memory.sh` | [llm-memory](llm-memory.md) |
