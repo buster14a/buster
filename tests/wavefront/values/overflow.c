@@ -136,4 +136,5 @@ int overflow_once(struct bits* s, int* array)
 int overflow_types[] = {
     sizeof(__builtin_add_overflow(1, 2, (int*)0)),
     _Generic(__builtin_mul_overflow(1L, 2u, (long*)0), _Bool: 5, default: 6),
+    sizeof(__builtin_sub_overflow((__int128)1, 2, (unsigned __int128*)0)),
 };

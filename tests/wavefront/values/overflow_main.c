@@ -6,7 +6,7 @@
 typedef unsigned long Function(long x, long y);
 extern Function* const overflow_functions[];
 extern const int overflow_count;
-extern int overflow_types[2];
+extern int overflow_types[3];
 struct bits
 {
     int a : 7;
@@ -42,6 +42,6 @@ int main(void)
         printf("%d %d %d %d %d\n", r, array[0], array[1], array[2], array[3]);
         array[2] = 3;
     }
-    printf("%d %d\n", overflow_types[0], overflow_types[1]);
+    printf("%d %d %d\n", overflow_types[0], overflow_types[1], overflow_types[2]);
     return 0;
 }

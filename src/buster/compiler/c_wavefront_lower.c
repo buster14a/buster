@@ -17235,11 +17235,11 @@ static void wf_builtin_check_arg_cold(WfEngine* eng, const WfBuiltinSig* sig, ui
     }
     else if (sig->result == WF_BT_BOOL && param == WF_BT_ANY && wf_checks_on(eng))
     {
-        // An overflow builtin's: each argument alone, beside two that are right.
+        // An overflow builtin's: each argument alone, beside two that are right. A 128-bit integer only has no code for it (#6475).
         const uint32_t plain = wf_ty_scalar(2u, false);
         const uint32_t own = wf_ty_strip_bitfield(ty);
         const uint32_t to = k == 2u && (ty & BUSTER_WF_TY_PTR_MASK) != 0u ? wf_ty_strip_bitfield(wf_ty_deref_ext(eng, ty)) : plain;
-        (void)wf_overflow_invalid_cold(eng, k < 2u ? own : plain, plain, k == 2u ? ty : BUSTER_WF_TY_PTR_MASK, to);
+        (void)wf_overflow_invalid_cold(eng, k < 2u && !wf_ty_is_i128(own) ? own : plain, plain, k == 2u ? ty : BUSTER_WF_TY_PTR_MASK, wf_ty_is_i128(to) ? plain : to);
     }
     else if (sig->result == WF_BT_COMPLEX && k != 0u && ty != first && wf_checks_on(eng))
     {
