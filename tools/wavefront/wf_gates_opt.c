@@ -3441,7 +3441,7 @@ static bool wf_gate_gen(const WfGateCfg* cfg)
     snprintf(log, sizeof(log), "%s/gen.log", cfg->tmp_dir);
     char* build[] = { (char*)cfg->clang_bin, "-O1", "-Wall", "-Wextra", "-Werror", src, "-o", bin, "-lm", NULL };
     char* self_test[] = { bin, "self-test", "--clang", (char*)cfg->clang_bin, NULL };
-    bool ok = wf_build_wait(cfg, 1u) && wf_run_proc(build, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
+    bool ok = wf_build_wait(cfg, 1u) && wf_build_wait(cfg, 6u) && wf_run_proc(build, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
     ok = ok && wf_run_proc(self_test, cfg->tmp_dir, NULL, log, log, NULL, 0u, 300u) == 0;
     const bool ready = ok;
     if (!ready)

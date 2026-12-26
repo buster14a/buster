@@ -1594,7 +1594,7 @@ static const char* const wf_build_users[BUSTER_WF_BUILD_COUNT] = {
     "self,ctest,sqlite,lua,musl,rad",
     "msan",
     "tsan",
-    "self,ctest,sqlite,lua,musl,rad,objcheck,calls,csmith,equiv,number",
+    "self,ctest,sqlite,lua,musl,rad,objcheck,calls,csmith,equiv,number,gen",
     "opt",
     "san",
     "opt",
