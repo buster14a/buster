@@ -127,7 +127,8 @@ what it prints: for a thread-local field, one to a merged string or constant, an
 the files that the link loads, as `buster-ld --trace` prints them. A stripped output needs `--twin FILE`, the same linker's
 without `-s`: both have to be the same program, and the twin's fields are checked. `--redirects` is for lld and the
 linkers made from it (`--wrap`). `--line FILE` has the link's whole line where it isn't the folder's `rsp` alone, and `--opened TRACE` names files that
-may have been loaded beside `TRACE`'s, for imports. [`check-linked`](check-linked.md) calls it.
+may have been loaded beside `TRACE`'s, for imports. [`check-linked`](check-linked.md) calls it. Where an archive has several members of the name that the trace gives,
+all of them are looked at, here and in `--suite`: `check-linked` gives them names of their own first.
 
 **`--suite DIR [LINK...]`** takes mold's benchmark suite
 ([#6363](https://github.com/buster14a/buster/issues/6363)) or a folder like it in place of the corpus: each

@@ -27,7 +27,7 @@ build/check-linked check ~/linked ~/suite/clang-release /tmp/output /usr/bin/mol
 - **`check DIR FOLDER OUTPUT LINKER [OPTION...]`** takes an output that `LINKER @rsp -o OUTPUT OPTION...` made in
   `FOLDER`. Every part of the check goes by that whole line, and so does lld's link that it is compared with, but for bald's `--no-incremental` and
   `--cache`. It and exits with 0 if it is right, with 3 if it is right in part, as it starts only with stand-ins, and with 1 if not. lld's
-  files and names are kept in `DIR/links`, by the line and the contents of lld and of all files in the folder, also behind symbolic links.
+  files and names are kept in `DIR/links`, with that second folder, by the line and the contents of lld and of all files in the folder, also behind symbolic links.
 - **`lacks DIR FOLDER OUTPUT`** prints what an output needs that neither the link's folder nor the packages have, as lines for
   `linked-absent.lock`.
 - **The test** is `tests/ci/check-linked.c`, which CI runs: a small link's right outputs, and changed ones that each check has to refuse.
@@ -66,7 +66,10 @@ with an option for it, which has to give the same bytes. If it doesn't, the chec
   is one that a file refers to (`foreign_corpus_names_test.c`).
 - **What fails though it may be right:** any other linker's output, GNU ld's among them. And one of lld's that defines versions without a `-soname`: lld
   writes the output's whole path into it, which the second link can't have. No link of the suite is like that.
-- **What can't be told apart:** members of one name in one archive.
+- **Members of one name in one archive** are told apart, though no list does so. This link runs in a second folder, `DIR/links/NAME/folder`, where
+  each of them has a name of its own, by its place in the archive. The rest are hard links to the link's files, or copies on another file system. No output has a member's name, so
+  the bytes stay the same. Of the eight release links, Blender, PyTorch and ClickHouse load only some of such members, for 5, 6 and 42 names.
+- **What stops the check:** an archive that it can't read, a thin one with such members, and a symbolic link to a folder.
 
 **wild** collects garbage unless it is told not to. With `--no-gc-sections` it writes a quarter more code than lld for Godot, so its default is
 the closer to equal work.

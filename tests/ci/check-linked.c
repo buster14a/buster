@@ -6,7 +6,7 @@
 //   check-linked-test CHECK_LINKED SANDBOX COMPILER BUSTER_LD LD_LLD [LINKER...]
 //
 // The link is a program without a C library, with debug information: main.o, an archive of two members of which it needs one, another
-// archive whose member has the same names, and two libraries. One of these needs a third, which isn't there: the list of what is
+// archive whose member has the same names, one with two members of one name that have the same function, and two libraries. One of these needs a third, which isn't there: the list of what is
 // absent has it. Each case says which of the checks have to fail. An output that was changed by hand always fails `fields` and `isolated`,
 // as its linker writes other bytes. More linkers, such as mold and wild, are asked for the right output alone.
 
@@ -145,6 +145,26 @@ static const Elf64_Shdr* section(const char* bytes, uint32_t type)
     return result;
 }
 
+// A script with `value` in place of `word`, and the test's folder in place of WORK.
+static const char* filled(const char* script, const char* word, const char* value)
+{
+    const char* const words[][2] = { { word, value }, { "WORK", work } };
+    const char* result = script;
+    for (uint32_t i = 0; i < 2; i += 1)
+    {
+        const char* rest = result;
+        const size_t length = strlen(words[i][0]);
+        char* made = text("%s", "");
+        for (const char* at = strstr(rest, words[i][0]); at != NULL; at = strstr(rest, words[i][0]))
+        {
+            made = text("%s%.*s%s", made, (int)(at - rest), rest, words[i][1]);
+            rest = at + length;
+        }
+        result = text("%s%s", made, rest);
+    }
+    return result;
+}
+
 // Where the file has a function's code.
 static char* code(char* bytes, const char* name)
 {
@@ -205,7 +225,7 @@ static const char* copy_of(const char* output, const char* name, char** bytes, s
     return result;
 }
 
-static const char main_text[] = "long own_value(void);\nlong more_value(void);\nint first(void);\nint exported_one(void) { return first(); }\n"
+static const char main_text[] = "long own_value(void);\nlong more_value(void);\nint first(void);\nint paired(void);\nint exported_one(void) { return first() + paired(); }\n"
                                 "__attribute__((noreturn, used)) void begin(void)\n{\n"
                                 "    char line[] = \"fixture 0\\n\";\n    line[8] += (char)(exported_one() + own_value() + more_value());\n"
                                 "    long wrote;\n    __asm__ volatile(\"syscall\" : \"=a\"(wrote) : \"a\"(1L), \"D\"(1L), \"S\"(line), \"d\"(10L) : \"rcx\", \"r11\", \"memory\");\n"
@@ -213,6 +233,9 @@ static const char main_text[] = "long own_value(void);\nlong more_value(void);\n
                                 "__asm__(\".globl _start\\n.type _start,@function\\n_start:\\nand $-16,%rsp\\ncall begin\\n.size _start,.-_start\\n\");\n";
 static const char first_text[] = "int first(void) { return 3; }\n";
 static const char twin_text[] = "int first(void) { volatile int value = 1; return value + 2; }\n";
+// Two that are named pair.o in one archive, of which the first is loaded, and the second only for its other function.
+static const char pair_text[] = "int paired(void) { return 0; }\n";
+static const char other_text[] = "__attribute__((weak)) int paired(void) { volatile int value = 5; return value - 5; }\n__attribute__((visibility(\"hidden\"))) int only_other(void) { return 1; }\n";
 static const char second_text[] = "int first(void);\n__attribute__((visibility(\"hidden\"))) int second(void) { return first() + 1; }\n__attribute__((visibility(\"hidden\"))) int __wrap_first(void) { return 3; }\n";
 static const char own_text[] = "long outside_value(void);\nlong own_value(void) { return -4; }\nlong own_other(void) { return outside_value(); }\n";
 static const char more_text[] = "long more_value(void) { return 2; }\n";
@@ -255,7 +278,7 @@ int main(int count, char** arguments)
             die("can't find %s", arguments[i + 1]);
         }
     }
-    static const char* const sources[][2] = { { "main", main_text }, { "first", first_text }, { "second", second_text }, { "twin", twin_text }, { "own", own_text }, { "more", more_text }, { "outside", "long outside_value(void) { return 0; }\n" } };
+    static const char* const sources[][2] = { { "main", main_text }, { "first", first_text }, { "second", second_text }, { "twin", twin_text }, { "pair", pair_text }, { "other", other_text }, { "own", own_text }, { "more", more_text }, { "outside", "long outside_value(void) { return 0; }\n" } };
     for (uint32_t i = 0; i < sizeof(sources) / sizeof(sources[0]); i += 1)
     {
         put(text("%s.c", sources[i][0]), sources[i][1]);
@@ -264,9 +287,9 @@ int main(int count, char** arguments)
     put("own.map", "OWN_1 { global: own_value; own_other; };\n");
     put("more.map", "MORE_1 { global: more_value; };\n");
     must(text("cd %s && L='linked/ld.lld -shared' && $L outside.o -soname liboutside.so -o liboutside.so && $L own.o liboutside.so -soname libown.so --version-script=own.map -o fixture-release/libown.so && "
-              "$L more.o -soname libmore.so --version-script=more.map -o fixture-release/libmore.so && ar rc fixture-release/lib.a first.o second.o && ar rc fixture-release/twin.a twin.o && cp main.o fixture-release/",
+              "$L more.o -soname libmore.so --version-script=more.map -o fixture-release/libmore.so && ar rc fixture-release/lib.a first.o second.o && ar rc fixture-release/twin.a twin.o && mkdir two swapped && cp other.o two/pair.o && ar qc fixture-release/pair.a pair.o two/pair.o && ar qc swapped/pair.a two/pair.o pair.o && cp main.o fixture-release/",
               work));
-    put("fixture-release/rsp", "main.o\nlib.a\ntwin.a\nlibown.so\nlibmore.so\n-pie\n-dynamic-linker\n/lib64/ld-linux-x86-64.so.2\n--export-dynamic\n--allow-shlib-undefined\n--hash-style=gnu\n");
+    put("fixture-release/rsp", "main.o\nlib.a\ntwin.a\npair.a\nlibown.so\nlibmore.so\n-pie\n-dynamic-linker\n/lib64/ld-linux-x86-64.so.2\n--export-dynamic\n--allow-shlib-undefined\n--hash-style=gnu\n");
     static const char absent[] = "# What libown.so needs.\nfixture library liboutside.so\nfixture function outside_value\nanother function exported_none\n";
     put("linked/absent", absent);
     const char* lld = text("%s/linked/ld.lld", work);
@@ -295,6 +318,8 @@ int main(int count, char** arguments)
     // An option that loads another member: its files are the ones that the link with the option names.
     const char* option = link_with("option", lld, "--undefined=second");
     expect("an option that loads another member of the archive", option, lld, "--undefined=second", 0, 3);
+    expect("an option that loads both members of one name", link_with("both", lld, "--undefined=only_other"), lld, "--undefined=only_other", 0, 3);
+    expect("the same by buster-ld", link_with("both.ours", ours, "--undefined=only_other"), ours, "--undefined=only_other", 0, 3);
     const char* changed = copy_of(option, "option.changed", &bytes, &size);
     char* call = memchr(code(bytes, "second"), (char)0xe8, 16);
     if (call == NULL)
@@ -323,7 +348,7 @@ int main(int count, char** arguments)
         const char* what;
         const char* folder; // of a script by the linker's name
         const char* name;
-        const char* script; // with lld's path in place of LLD
+        const char* script; // with lld's path in place of LLD, and the test's folder in place of WORK
         uint32_t wanted;
     } linkers[] = {
         { "a linker that says all of its files", "honest", "ld.lld", "exec LLD \"$@\"", ISOLATED },
@@ -331,6 +356,7 @@ int main(int count, char** arguments)
         { "a linker that writes another output when it says its files", "changing", "ld.lld", "for a in \"$@\"; do [ \"$a\" != --trace ] || set -- \"$@\" --build-id=0x1234; done\nexec LLD \"$@\"", FIELDS | ISOLATED },
         { "a linker that takes another member too", "more", "ld.lld", "exec LLD \"$@\" --undefined=second", FIELDS | ISOLATED },
         { "a linker that takes a member with the same names from another archive", "other", "ld.lld", "exec LLD twin.a \"$@\"", FIELDS | ISOLATED },
+        { "a linker that takes the second of two members of one name, and names the first", "swapping", "ld.lld", "LLD \"$@\" && LLD WORK/swapped/pair.a \"$@\" > /dev/null", FIELDS | ISOLATED },
         { "wild without a layout file", "layout", "wild", "exec LLD \"$@\"", FIELDS | ISOLATED },
         { "mold without a map", "map", "mold", "for a in \"$@\"; do shift; case \"$a\" in -Map=*) ;; *) set -- \"$@\" \"$a\" ;; esac; done\nexec LLD \"$@\"", FIELDS | ISOLATED },
         { "a linker of which nothing is known", "unknown", "gold", "exec LLD \"$@\"", FIELDS | ISOLATED },
@@ -338,10 +364,9 @@ int main(int count, char** arguments)
     for (uint32_t i = 0; i < sizeof(linkers) / sizeof(linkers[0]); i += 1)
     {
         const char* script = text("%s/%s", work, linkers[i].folder);
-        const char* at = strstr(linkers[i].script, "LLD");
         must(text("mkdir %s", script));
         script = text("%s/%s", linkers[i].folder, linkers[i].name);
-        put(script, text("#!/bin/sh\n%.*s%s%s\n", (int)(at - linkers[i].script), linkers[i].script, lld, at + 3));
+        put(script, text("#!/bin/sh\n%s\n", filled(linkers[i].script, "LLD", lld)));
         script = text("%s/%s", work, script);
         must(text("chmod 755 %s", script));
         expect(linkers[i].what, link_with(text("%s.out", linkers[i].folder), script, ""), script, "", linkers[i].wanted, 1);

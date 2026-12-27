@@ -467,6 +467,7 @@ struct Linked
     const char* linker;
     char** options;
     const char* learned; // DIR/links/NAME
+    const char* named;   // the link's folder with a name of its own for each member of an archive
     const char* line;    // a response file with the link's whole line, its own and the options
     const char* work;    // for this check alone
     const char* hash;
@@ -558,30 +559,22 @@ static const char* linked_line(const Linked* linked, const char* name, bool own,
 
 // The folder's files for the key of what is learned: regular ones, and links by what they lead to.
 static FILE* linked_listed;
-static size_t linked_folder_length;
 
 static int linked_list(const char* path, const struct stat* status, int kind, struct FTW* walk)
 {
     struct stat target;
     (void)status;
     (void)walk;
-    const bool link = kind == FTW_SL;
     const bool there = stat(path, &target) == 0;
     if (kind == FTW_DNR || kind == FTW_NS || !there)
     {
         linked_die("can't read %s: %s", path, strerror(errno));
     }
-    if (link && S_ISDIR(target.st_mode))
+    if (kind == FTW_SL && S_ISDIR(target.st_mode))
     {
-        // Its files are listed where they are, if that is in the folder.
-        char* real = realpath(path, NULL);
-        char* root = linked_text("%.*s", (int)linked_folder_length, path);
-        if (real == NULL || strncmp(real, root, linked_folder_length) != 0 || real[linked_folder_length] != '/')
-        {
-            linked_die("%s leads to a folder outside of the link's, whose files aren't looked at", path);
-        }
+        linked_die("%s leads to another folder, whose files aren't looked at", path);
     }
-    else if (S_ISREG(target.st_mode))
+    if (S_ISREG(target.st_mode))
     {
         fwrite(path, strlen(path) + 1, 1, linked_listed);
     }
@@ -592,13 +585,144 @@ static int linked_list(const char* path, const struct stat* status, int kind, st
 static const char* linked_contents(const Linked* linked)
 {
     linked_listed = fopen(linked_text("%s/contents", linked->work), "w");
-    linked_folder_length = strlen(linked->folder);
     linked_expect(linked_listed != NULL && nftw(linked->folder, linked_list, 32, FTW_PHYS) == 0 && fclose(linked_listed) == 0, "listing the link's files");
     // Each process writes a file of its own. xargs fails if one of them does.
     linked_expect(linked_shell(linked_text("mkdir '%s/sums' && xargs -0 -P 8 -n 256 sh -c 'sha256sum \"$@\" > \"$0/$$\"' '%s/sums' < '%s/contents'", linked->work, linked->work, linked->work)) == 0, "hashing the link's files");
     const char* result = linked_ask(linked_text("cat '%s'/sums/* | LC_ALL=C sort -k 2 | sha256sum | cut -c1-64", linked->work));
     linked_expect(strlen(result) == 64, "hashing the link's files");
     return result;
+}
+
+// A member of an archive: where its header is, and its name without folders.
+typedef struct LinkedMember LinkedMember;
+struct LinkedMember
+{
+    const char* name;
+    uint64_t header;
+};
+
+static int linked_compare_members(const void* a, const void* b)
+{
+    const LinkedMember* first = a;
+    const LinkedMember* second = b;
+    const int names = strcmp(first->name, second->name);
+    return names != 0 ? names : (first->header > second->header) - (first->header < second->header);
+}
+
+// The members of an archive, by their names and then in its order; none for another file. An archive that isn't understood stops the check.
+static LinkedMember* linked_members(const char* path, const char* bytes, uint64_t size, size_t* count)
+{
+    LinkedMember* result = NULL;
+    size_t room = 0;
+    const char* names = NULL;
+    uint64_t names_size = 0;
+    *count = 0;
+    const bool thin = size >= 8 && memcmp(bytes, "!<thin>\n", 8) == 0;
+    const bool archive = thin || (size >= 8 && memcmp(bytes, "!<arch>\n", 8) == 0);
+    for (uint64_t at = 8; archive && at < size;)
+    {
+        const char* header = linked_part(bytes, size, at, 60);
+        const uint64_t length = header != NULL ? strtoull(linked_text("%.10s", header + 48), NULL, 10) : 0;
+        const bool table = header != NULL && memcmp(header, "// ", 3) == 0;
+        const bool index = header != NULL && (memcmp(header, "/ ", 2) == 0 || memcmp(header, "/SYM64/ ", 8) == 0);
+        const uint64_t stored = thin && !table && !index ? 0 : length;
+        if (header == NULL || memcmp(header + 58, "`\n", 2) != 0 || linked_part(bytes, size, at + 60, stored) == NULL || memcmp(header, "#1/", 3) == 0)
+        {
+            linked_die("an archive that isn't understood: %s", path);
+        }
+        if (table)
+        {
+            names = bytes + at + 60;
+            names_size = length;
+        }
+        else if (!index)
+        {
+            const uint64_t place = header[0] == '/' ? strtoull(linked_text("%.15s", header + 1), NULL, 10) : 0;
+            const char* name = header[0] == '/' ? (place < names_size ? names + place : NULL) : header;
+            const uint64_t most = header[0] == '/' ? names_size - (name != NULL ? place : names_size) : 16;
+            uint64_t end = 0;
+            while (name != NULL && end < most && name[end] != '\n' && (header[0] == '/' || name[end] != '/'))
+            {
+                end += 1;
+            }
+            end -= end != 0 && name[end - 1] == '/' ? 1 : 0;
+            if (end == 0)
+            {
+                linked_die("an archive that isn't understood: %s", path);
+            }
+            const char* text = linked_text("%.*s", (int)end, name);
+            result = linked_grow(result, &room, *count, sizeof(result[0]));
+            result[*count] = (LinkedMember){ .name = strrchr(text, '/') != NULL ? strrchr(text, '/') + 1 : text, .header = at };
+            *count += 1;
+        }
+        at += 60 + stored + (stored & 1);
+    }
+    if (*count != 0)
+    {
+        qsort(result, *count, sizeof(result[0]), linked_compare_members);
+    }
+    return result;
+}
+
+// Makes the link's folder once more in `folder`: hard links to its files, or copies where that can't be, but for the archives in which
+// several members have one name. Symbolic links wouldn't do: mold sees a linker script outside of the sysroot then. No linker's list says which of those it loaded, so they get names of their own, "~N.o" by their place. They are in the
+// header, so that nothing else in the archive changes, and no output has an archive's member's name: a link here gives the same bytes.
+static void linked_name_members(const Linked* linked, const char* folder)
+{
+    size_t size = 0;
+    struct stat status = { 0 };
+    const char* list = linked_text("%s/contents", linked->work);
+    linked_expect(stat(list, &status) == 0, "reading the link's files");
+    size = (size_t)status.st_size;
+    char* paths = malloc(size + 1);
+    FILE* file = fopen(list, "r");
+    linked_expect(paths != NULL && file != NULL && fread(paths, 1, size, file) == size && fclose(file) == 0, "reading the link's files");
+    for (const char* path = paths; path < paths + size; path += strlen(path) + 1)
+    {
+        char* place = linked_text("%s%s", folder, path + strlen(linked->folder));
+        for (char* slash = strchr(place + strlen(folder) + 1, '/'); slash != NULL; slash = strchr(slash + 1, '/'))
+        {
+            *slash = '\0';
+            linked_expect(mkdir(place, 0755) == 0 || errno == EEXIST, "making a folder");
+            *slash = '/';
+        }
+        const int from = open(path, O_RDONLY | O_CLOEXEC);
+        linked_expect(from >= 0 && fstat(from, &status) == 0, path);
+        const uint64_t length = (uint64_t)status.st_size;
+        char* bytes = length != 0 ? mmap(NULL, length, PROT_READ | PROT_WRITE, MAP_PRIVATE, from, 0) : MAP_FAILED;
+        linked_expect(length == 0 || bytes != MAP_FAILED, path);
+        close(from);
+        size_t count = 0;
+        LinkedMember* members = length != 0 ? linked_members(path, bytes, length, &count) : NULL;
+        bool renamed = false;
+        for (size_t m = 0; m < count; m += 1)
+        {
+            const bool several = (m != 0 && strcmp(members[m - 1].name, members[m].name) == 0) || (m + 1 < count && strcmp(members[m + 1].name, members[m].name) == 0);
+            if (several)
+            {
+                if (memcmp(bytes, "!<thin>\n", 8) == 0)
+                {
+                    linked_die("%s is a thin archive with several members of the name %s", path, members[m].name);
+                }
+                // Its place in the file, of 12 digits at most: no other member has that.
+                char name[17];
+                snprintf(name, sizeof(name), "%-16s", linked_text("~%" PRIu64 ".o/", members[m].header));
+                memcpy(bytes + members[m].header, name, 16);
+                renamed = true;
+            }
+        }
+        if (renamed || linkat(AT_FDCWD, path, AT_FDCWD, place, AT_SYMLINK_FOLLOW) != 0)
+        {
+            FILE* out = fopen(place, "w");
+            linked_expect(out != NULL && (length == 0 || fwrite(bytes, 1, length, out) == length) && fclose(out) == 0, "writing a file");
+        }
+        if (length != 0)
+        {
+            munmap(bytes, length);
+        }
+        free(members);
+    }
+    free(paths);
 }
 
 // The files that a trace names, by their resolved paths, each with its member's name; in order.
@@ -645,7 +769,7 @@ static LinkedNames linked_files(const char* trace, const char* folder)
 static void linked_learn(Linked* linked)
 {
     const char* line = linked_line(linked, "line.lld", false, NULL);
-    const char* key = linked_ask(linked_text("printf '%%s %%s %%s\\n' %s %s %s | sha256sum | cut -c1-16", linked_hash(linked_text("%s/ld.lld", linked->directory)), linked_hash(line), linked_contents(linked)));
+    const char* key = linked_ask(linked_text("printf 'members 2 %%s %%s %%s\\n' %s %s %s | sha256sum | cut -c1-16", linked_hash(linked_text("%s/ld.lld", linked->directory)), linked_hash(line), linked_contents(linked)));
     linked_expect(strlen(key) == 16, "naming what is learned");
     linked->learned = linked_text("%s/links/%s-%s", linked->directory, strrchr(linked->folder, '/') + 1, key);
     if (access(linked_text("%s/done", linked->learned), F_OK) != 0)
@@ -653,19 +777,23 @@ static void linked_learn(Linked* linked)
         const char* made = linked_text("%s.%ld", linked->learned, (long)getpid());
         linked_expect(linked_shell(linked_text("mkdir -p '%s' && rm -rf '%s'", made, linked->learned)) == 0, "making a folder");
         const char* output = linked_text("%s/output", made);
+        const char* folder = linked_text("%s/folder", made);
+        linked_expect(mkdir(folder, 0755) == 0, "making a folder");
+        linked_name_members(linked, folder);
         LinkedWords words = { 0 };
         linked_word(&words, linked_text("%s/ld.lld", linked->directory));
         linked_word(&words, linked_text("@%s", line));
         linked_word(&words, "--trace");
         linked_word(&words, "-o");
         linked_word(&words, output);
-        linked_expect(linked_run(&words, linked->folder, linked_text("%s/trace", made), linked_text("%s/lld.log", made)) == 0, "lld's link of the same line");
+        linked_expect(linked_run(&words, folder, linked_text("%s/trace", made), linked_text("%s/lld.log", made)) == 0, "lld's link of the same line");
         const LinkedFile names = linked_read(output);
         linked_expect(names.valid, "reading lld's names");
         linked_keep(&names, linked_text("%s/names", made));
         unlink(output);
         linked_expect(linked_shell(linked_text("touch '%s/done' && mv '%s' '%s'", made, made, linked->learned)) == 0, "keeping what was learned");
     }
+    linked->named = linked_text("%s/folder", linked->learned);
 }
 
 // How a linker says which files it loaded.
@@ -812,7 +940,7 @@ static bool linked_read_layout(const char* layout, const char* path)
 }
 
 // The files that the output's own link loaded, as the linker says itself by the same link again, or NULL with the reason in `why`.
-// Without the same bytes it would be another link's list. The file has the output's name, as a program that defines versions has it for the
+// It runs in the folder where each member has a name of its own. Without the same bytes it would be another link's list. The file has the output's name, as a program that defines versions has it for the
 // first of them. `opened` gets a list with files that it may have loaded beside those, whose
 // code isn't in the output, but whose references may be: mold keeps the imports of what garbage collection drops.
 static const char* linked_trace(const Linked* linked, const char** opened, const char** why)
@@ -836,7 +964,7 @@ static const char* linked_trace(const Linked* linked, const char** opened, const
     {
         linked_expect(setenv("WILD_WRITE_LAYOUT", "1", 1) == 0, "setting a variable");
     }
-    const bool ran = way != LINKED_WAY_UNKNOWN && linked_run(&words, linked->folder, trace, linked_text("%s/trace.log", linked->work)) == 0;
+    const bool ran = way != LINKED_WAY_UNKNOWN && linked_run(&words, linked->named, trace, linked_text("%s/trace.log", linked->work)) == 0;
     unsetenv("WILD_WRITE_LAYOUT");
     const bool same = ran && strcmp(linked_hash(made), linked->hash) == 0;
     const bool read = same && (way == LINKED_WAY_TRACE ? linked_shell(linked_text("test -s '%s' && cp '%s' '%s'", trace, trace, files)) == 0 :
@@ -847,8 +975,8 @@ static const char* linked_trace(const Linked* linked, const char** opened, const
     if (read)
     {
         // An archive's members are chosen by the line alone, so every linker has to choose lld's.
-        const LinkedNames own = linked_files(files, linked->folder);
-        const LinkedNames lld = linked_files(linked_text("%s/trace", linked->learned), linked->folder);
+        const LinkedNames own = linked_files(files, linked->named);
+        const LinkedNames lld = linked_files(linked_text("%s/trace", linked->learned), linked->named);
         for (size_t f = 0; (*why)[0] == '\0' && f < own.count; f += 1)
         {
             *why = linked_find(&lld, own.items[f].text) == NULL ? linked_text("it loaded %s, which lld didn't", own.items[f].text) : "";
@@ -879,7 +1007,7 @@ static void linked_check_fields(Linked* linked)
     linked_word(&words, linked_text("%s/compiler", linked->directory));
     linked_word(&words, "test-foreign-corpus");
     linked_word(&words, "--output");
-    linked_word(&words, linked->folder);
+    linked_word(&words, linked->named);
     linked_word(&words, linked->output);
     linked_word(&words, files != NULL ? files : "");
     linked_word(&words, "--opened");
