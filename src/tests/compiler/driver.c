@@ -509,11 +509,12 @@ static bool wf_test_medium_compact_growth(void)
     bool ok = false;
     if (wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT))
     {
-        const bool init_ok = eng.ident_cap == 2048u && eng.macro_cap == 1024u && eng.reloc_cap == 1024u &&
+        const bool init_ok = eng.ident_cap == 4096u && eng.macro_cap == 2048u && eng.reloc_cap == 1024u &&
                              eng.patch_cap == 1024u && eng.sym_cap == 512u && eng.fn_sig_cap == 256u &&
                              eng.lazy_proto_cap == 512u && eng.struct_cap == 256u && eng.struct_field_cap == 512u &&
                              eng.pp_tok_cap == 4096u && eng.lazy_tok_cap == 4096u && eng.str_pool_cap == 32768u &&
-                             eng.vfs_floor > 0u && eng.vfs_floor <= BUSTER_WF_HUGE_PAGE;
+                             eng.l2_mask == 511u && eng.memb_mask == 1023u && eng.label_off_cap == 4096u &&
+                             eng.t1l_mask == 511u && eng.vfs_floor > 0u && eng.vfs_floor <= BUSTER_WF_HUGE_PAGE;
         char* const dst = (char*)eng.src_arena;
         const uint64_t cap = BUSTER_WF_VFS_ARENA_BASE - 8192u;
         uint64_t pos = 0u;
@@ -525,8 +526,8 @@ static bool wf_test_medium_compact_growth(void)
                                          "struct S%u { int a%u; int b%u; int c%u; }; struct S%u sv%u;\n",
                                          i, i, i, i, i, i);
         }
-        // 1100 function-like macros, expanded later: macro_cap 1024 and pp_tok_cap 4096 (plus identifiers).
-        for (uint32_t i = 0u; gen_ok && i < 1100u; i += 1u)
+        // 2200 function-like macros, expanded later: macro_cap 2048 and pp_tok_cap 4096 (plus >4096 identifiers).
+        for (uint32_t i = 0u; gen_ok && i < 2200u; i += 1u)
         {
             gen_ok = wf_test_medium_emit(dst, cap, &pos, "#define FM%u(P%u) (P%u + %u + 1 + 2 + 3)\n",
                                          i, i, i, i);
@@ -583,7 +584,7 @@ static bool wf_test_medium_compact_growth(void)
         {
             gen_ok = wf_test_medium_emit(dst, cap, &pos, "; }\nint use_macros(void) { return ");
         }
-        for (uint32_t i = 0u; gen_ok && i < 1100u; i += 1u)
+        for (uint32_t i = 0u; gen_ok && i < 2200u; i += 1u)
         {
             gen_ok = wf_test_medium_emit(dst, cap, &pos, "%sFM%u(1)", i == 0u ? "" : "+", i);
         }
@@ -608,7 +609,7 @@ static bool wf_test_medium_compact_growth(void)
             eng.src_arena_used = (uint32_t)(((pos + 4095u) & ~UINT64_C(4095)) + 4096u);
             wf_init_src_frame_0(&eng, "<medium_grow>", pos);
             const bool compiled = wf_compile_memory(&eng, false);
-            const bool grew = eng.ident_cap > 2048u && eng.macro_cap > 1024u && eng.reloc_cap > 1024u &&
+            const bool grew = eng.ident_cap > 4096u && eng.macro_cap > 2048u && eng.reloc_cap > 1024u &&
                               eng.patch_cap > 1024u && eng.sym_cap > 512u && eng.fn_sig_cap > 256u &&
                               eng.lazy_proto_cap > 512u && eng.struct_cap > 256u && eng.struct_field_cap > 512u &&
                               eng.pp_tok_cap > 4096u && eng.lazy_tok_cap > 4096u && eng.str_pool_cap > 32768u;
