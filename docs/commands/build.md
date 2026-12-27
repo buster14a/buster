@@ -1572,10 +1572,17 @@ build/wf_bench --build-times report build/times-6269   # 0 every build passes, 1
   restructuring.
 - **Only whole rounds of one toolchain count.** Each hold hashes clang, lld,
   CMake, Ninja and the libraries that they load. When that changes, the
-  comparison ends and has to start over.
+  comparison ends and has to start over. A round with a line or a number that
+  the harness doesn't write is timed again.
+- **Both trees are what was sent.** Each hold compares them with their archives,
+  whose hashes are in the manifest, and exports one that differs anew.
+- **A hold that was cut short leaves nothing behind.** `build.sh` runs Ninja in a
+  process group of its own, so its build can go on and make objects of an edit
+  that has been taken back. The next hold ends every process that works in the
+  two trees, and exports both.
 - **`BUSTER_TIMES_ONLY`** names some of the builds for `build`: `release`,
-  `develop`, `base`, `arena`, `import` and `lower`. **`BUSTER_TIMES_BASE`** is
-  another base.
+  `develop`, `base`, `arena`, `import` and `lower`, each once. Any other name ends
+  the command. **`BUSTER_TIMES_BASE`** is another base.
 
 ### Versioned build scenarios
 

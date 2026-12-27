@@ -75,6 +75,8 @@
 #define BUSTER_LINKER_LONG_NS UINT64_C(60000000000) // of a row in linker_long
 #define BUSTER_LINKER_HOLD_NS UINT64_C(100000000000)
 #define BUSTER_LINKER_MAKE_NS UINT64_C(40000000000)
+#define BUSTER_LINKER_SAMPLE "sample round=%u run=%u wall_ns=%llu"
+#define BUSTER_LINKER_DAEMON "daemon round=%u run=%u files=%u there=%u back=%u wall_ns=%llu,%llu,%llu,%llu,%llu"
 #define BUSTER_LINKER_LIMIT 1.01
 #define BUSTER_LINKER_CONTROL 0.005
 #define BUSTER_LINKER_NARROW 0.0025
@@ -168,23 +170,6 @@ static void linker_take_inputs(LinkerSettings* settings, const char* directory)
     settings->linked = strlen(settings->linked) == 16u ? settings->linked : wfb_text("-");
 }
 
-static LinkerSettings linker_settings(const char* directory)
-{
-    FILE* file = fopen(wfb_text("%s/manifest", directory), "r");
-    char only[512] = "";
-    char base[64] = "";
-    char head[64] = "";
-    char* identity = wfb_corpora_ask(wfb_text("sha256sum < '%s/manifest' | cut -c1-16", directory));
-    if (file == NULL || fscanf(file, "%511s %63s %63s", only, base, head) != 3 || strlen(identity) != 16u)
-    {
-        wfb_corpora_die("%s has no manifest: run --linker build first", directory);
-    }
-    fclose(file);
-    LinkerSettings settings = { .only = wfb_text("%s", only), .base = wfb_text("%s", base), .head = wfb_text("%s", head), .identity = identity, .equal = access(wfb_text("%s/equal", directory), F_OK) == 0 };
-    linker_take_inputs(&settings, directory);
-    return settings;
-}
-
 static bool linker_wanted(const LinkerSettings* settings, const char* name)
 {
     return strcmp(settings->only, "all") == 0 || wfb_corpora_named(settings->only, name);
@@ -275,6 +260,51 @@ static bool linker_row_wanted(const LinkerSettings* settings, uint32_t row)
         wanted = linker_wanted(settings, linker_row_input(row)) || linker_wanted(settings, linker_row_name(row));
     }
     return wanted;
+}
+
+// Ends unless the selection names inputs, `daemon` or rows that there are, each once.
+static void linker_expect_only(const char* only)
+{
+    const LinkerSettings all = { .only = "all" };
+    const char* names[BUSTER_LINKER_INPUTS + 1u + BUSTER_LINKER_ROWS];
+    size_t count = 0u;
+    for (; count < BUSTER_LINKER_INPUTS; count += 1u)
+    {
+        names[count] = linker_inputs[count].name;
+    }
+    names[count] = "daemon";
+    count += 1u;
+    for (uint32_t row = 0u; row < BUSTER_LINKER_ROWS; row += 1u)
+    {
+        if (linker_row_wanted(&all, row))
+        {
+            names[count] = linker_row_name(row);
+            count += 1u;
+        }
+    }
+    const char* const wrong = wfs_misnamed(only, names, count);
+    if (wrong != NULL)
+    {
+        wfb_corpora_die("'%s' in '%s' is no input or row, or there twice (docs/commands/linker-comparison.md)", wrong, only);
+    }
+}
+
+static LinkerSettings linker_settings(const char* directory)
+{
+    FILE* file = fopen(wfb_text("%s/manifest", directory), "r");
+    char only[512] = "";
+    char base[64] = "";
+    char head[64] = "";
+    char* identity = wfb_corpora_ask(wfb_text("sha256sum < '%s/manifest' | cut -c1-16", directory));
+    if (file == NULL || fscanf(file, "%511s %63s %63s", only, base, head) != 3 || strlen(identity) != 16u)
+    {
+        wfb_corpora_die("%s has no manifest: run --linker build first", directory);
+    }
+    fclose(file);
+    linker_expect_only(only);
+    LinkerSettings settings = { .only = wfb_text("%s", only), .base = wfb_text("%s", base), .head = wfb_text("%s", head), .identity = identity, .equal = access(wfb_text("%s/equal", directory), F_OK) == 0 };
+    linker_take_inputs(&settings, directory);
+    return settings;
 }
 
 // Whether a wanted row links this input.
@@ -683,9 +713,19 @@ static bool linker_read_line(LinkerRow* row, const char* line, uint32_t* seen, u
     unsigned files = 0u;
     unsigned patched[2] = { 0u, 0u };
     unsigned long long wall_ns[BUSTER_LINKER_RELINKS] = { 0 };
-    const bool link = !relink && sscanf(line, "sample round=%u run=%u wall_ns=%llu", &round, &run, &wall_ns[0]) == 3;
-    const bool daemon = relink && sscanf(line, "daemon round=%u run=%u files=%u there=%u back=%u wall_ns=%llu,%llu,%llu,%llu,%llu", &round, &run, &files, &patched[0], &patched[1], &wall_ns[0], &wall_ns[1], &wall_ns[2], &wall_ns[3], &wall_ns[4]) == 10;
-    if (link || daemon)
+    const bool link = !relink && sscanf(line, BUSTER_LINKER_SAMPLE, &round, &run, &wall_ns[0]) == 3;
+    const bool daemon = relink && sscanf(line, BUSTER_LINKER_DAEMON, &round, &run, &files, &patched[0], &patched[1], &wall_ns[0], &wall_ns[1], &wall_ns[2], &wall_ns[3], &wall_ns[4]) == 10;
+    // As the harness writes it, so with nothing behind it and no number in another form.
+    char again[512] = "";
+    if (link)
+    {
+        snprintf(again, sizeof(again), BUSTER_LINKER_SAMPLE, round, run, wall_ns[0]);
+    }
+    else if (daemon)
+    {
+        snprintf(again, sizeof(again), BUSTER_LINKER_DAEMON, round, run, files, patched[0], patched[1], wall_ns[0], wall_ns[1], wall_ns[2], wall_ns[3], wall_ns[4]);
+    }
+    if ((link || daemon) && strcmp(line, again) == 0)
     {
         // The low bits have the round's runs and sets of files. Those above have which daemon had which set in this block of rounds.
         const uint32_t dealt = relink && *seen % (runs * BUSTER_LINKER_ARMS) != 0u ? *mask >> 8 << 8 : 0u;
@@ -708,7 +748,7 @@ static bool linker_read_line(LinkerRow* row, const char* line, uint32_t* seen, u
             row->patched[run / row->places][1] += patched[1];
         }
     }
-    else if (sscanf(line, "outputs kind=%u", &run) == 1)
+    else if (sscanf(line, "outputs kind=%u", &run) == 1 && strcmp(line, wfb_text("outputs kind=%u", run)) == 0)
     {
         good = run < LINKER_OUTPUTS;
         row->outputs = good && run > row->outputs ? (LinkerOutputs)run : row->outputs;
@@ -717,6 +757,10 @@ static bool linker_read_line(LinkerRow* row, const char* line, uint32_t* seen, u
     else if (relink && strcmp(line, "nothing") == 0)
     {
         row->nothing += 1u;
+    }
+    else
+    {
+        good = false;
     }
     return good;
 }
@@ -738,15 +782,20 @@ static bool linker_read(LinkerRow* row, const char* directory, const LinkerSetti
     uint32_t seen = 0u;
     uint32_t mask = 0u;
     uint32_t outputs = 0u;
+    bool ended = false;
     while (whole && fgets(line, sizeof(line), file) != NULL)
     {
-        line[strcspn(line, "\n")] = '\0';
-        whole = linker_read_line(row, line, &seen, &mask, &outputs);
+        const size_t length = strcspn(line, "\n");
+        whole = line[length] == '\n' && !ended;
+        line[length] = '\0';
+        ended = whole && strncmp(line, "complete ", 9u) == 0 && strcmp(line, linker_receipt(settings, cell, seen / runs)) == 0;
+        whole = whole && (ended || linker_read_line(row, line, &seen, &mask, &outputs));
     }
+    whole = whole && ended && ferror(file) == 0;
     const uint32_t rounds = seen / runs;
     const bool nothing = row->nothing == nothing_before + 1u && seen == 0u && outputs == 0u;
     const bool dealt = !linker_is_relink(cell.row) || rounds % BUSTER_LINKER_ARMS == 0u;
-    whole = whole && (nothing || (row->nothing == nothing_before && seen % runs == 0u && dealt && rounds >= BUSTER_LINKER_LEAST && outputs == 1u)) && strcmp(line, linker_receipt(settings, cell, rounds)) == 0;
+    whole = whole && (nothing || (row->nothing == nothing_before && seen % runs == 0u && dealt && rounds >= BUSTER_LINKER_LEAST && outputs == 1u));
     if (whole)
     {
         row->rounds += rounds;
@@ -1224,7 +1273,7 @@ static int linker_time(const char* here, const char* inputs, const LinkerSetting
             else if (round >= 0)
             {
                 row->times[run][round] = (double)wall_ns;
-                fprintf(samples, "sample round=%d run=%u wall_ns=%llu\n", round, run, (unsigned long long)wall_ns);
+                fprintf(samples, BUSTER_LINKER_SAMPLE "\n", (unsigned)round, run, (unsigned long long)wall_ns);
             }
         }
         row->places = BUSTER_LINKER_PLACES;
@@ -1979,7 +2028,7 @@ static int linker_relinks(const char* here, const char* inputs, const LinkerSett
         for (uint32_t arm = 0u; good && arm < BUSTER_LINKER_ARMS; arm += 1u)
         {
             const unsigned long long* const wall_ns = result.wall_ns[arm];
-            fprintf(samples, "daemon round=%u run=%u files=%u there=%u back=%u wall_ns=%llu,%llu,%llu,%llu,%llu\n", round, arm, sets[arm], result.patched[arm][0], result.patched[arm][1], wall_ns[0], wall_ns[1],
+            fprintf(samples, BUSTER_LINKER_DAEMON "\n", round, arm, sets[arm], result.patched[arm][0], result.patched[arm][1], wall_ns[0], wall_ns[1],
                     wall_ns[2], wall_ns[3], wall_ns[4]);
             row->times[arm][round] = linker_daemon_time(wall_ns);
         }
@@ -2195,6 +2244,7 @@ static int linker_build(const char* directory, const char* inputs, const char* r
     wfs_plain(directory);
     wfs_plain(inputs);
     const char* only = wfs_plain(wfb_corpora_setting("BUSTER_LINKER_ONLY", "all"));
+    linker_expect_only(only);
     wfs_expect(wfs_shell("[ ! -e '%s' ] || [ -e '%s/sources.sha256' ] || [ -z \"$(ls -A '%s')\" ]", directory, directory, directory), "finding only a comparison in the directory");
     // The sources of the inputs, and the commands that make them.
     wfs_expect(wfs_shell("test -d '%s/raddebugger/src' && rm -rf '%s' && mkdir -p '%s/sources/sqlite' '%s/sources/raddebugger/local' '%s/sources/c' '%s/sources/cxx' && "
@@ -2387,7 +2437,7 @@ static int linker_print(const char* results, const LinkerSettings* settings)
         };
         const LinkerTable relinks = linker_print_rows(results, settings, "**Relinks through the daemon** after an edit of one object, on the default lanes", BUSTER_LINKER_LINKS, 1u, BUSTER_LINKER_ROWS);
         const bool good = linker_conclude("Whole links", links, 2u);
-        result = linker_conclude("Relinks", &relinks, 1u) && good ? 0 : 1;
+        result = linker_conclude("Relinks", &relinks, 1u) && good && links[0].rows + links[1].rows + relinks.rows != 0u ? 0 : 1;
     }
     return result;
 }
@@ -3045,6 +3095,59 @@ static bool linker_test_estimate(void)
     return good;
 }
 
+static void linker_test_settings(const char* directory)
+{
+    (void)linker_settings(directory);
+}
+
+// A report of a comparison without a row.
+static void linker_test_nothing(const char* directory)
+{
+    const LinkerSettings settings = { .only = "nothing", .base = "b", .head = "h", .identity = "0123456789abcdef", .linked = "fedcba9876543210" };
+    exit(linker_print(directory, &settings));
+}
+
+// A selection that names something else is refused, and so are samples with a line, a word or a number that the harness doesn't write.
+static bool linker_test_strict(const char* work, const LinkerSettings* settings, uint32_t relink)
+{
+    static const char* const right[] = { "all", "daemon", "hello_pie", "hello_pie,raddbg-one,letter-synth_o" };
+    static const char* const wrong[] = { "", ",", "helo_pie", "hello_pie,letter-synht_o", "hello_pie,", "hello_pie,,raddbg", "hello_pie,hello_pie", "hello_pie-two", "hello", "all,hello_pie", "string-hello_pie" };
+    bool good = true;
+    for (size_t i = 0u; good && i < sizeof(right) / sizeof(right[0]); i += 1u)
+    {
+        good = !wfs_test_refuses(linker_expect_only, right[i]);
+    }
+    for (size_t i = 0u; good && i < sizeof(wrong) / sizeof(wrong[0]); i += 1u)
+    {
+        good = wfs_test_refuses(linker_expect_only, wrong[i]);
+    }
+    good = good && wfs_shell("echo 'hello_pie b h' > '%s/manifest'", work) == 0 && !wfs_test_refuses(linker_test_settings, work);
+    good = good && wfs_shell("echo 'helo_pie b h' > '%s/manifest'", work) == 0 && wfs_test_refuses(linker_test_settings, work) && wfs_test_refuses(linker_test_nothing, work);
+    // The first leaves the samples as they are.
+    static const char* const edits[] = { "s/x/x/", "3i something else", "3s/$/ more/", "3s/=/=0/", "3s/wall_ns=/wall_ns=-/", "$a sample round=0 run=0 wall_ns=5", "$p", "$!b; s/$/ more/", "1i complete" };
+    for (uint32_t kind = 0u; good && kind < 2u; kind += 1u)
+    {
+        const uint32_t row = kind == 0u ? 0u : relink;
+        for (size_t i = 0u; good && i < sizeof(edits) / sizeof(edits[0]); i += 1u)
+        {
+            good = linker_test_samples(work, settings, (LinkerCell){ .row = row }, (LinkerTest){ .rounds = 200u }) && wfs_shell("sed -i '%s' '%s/raw/%s.raw'", edits[i], work, linker_cell_name((LinkerCell){ .row = row })) == 0;
+            LinkerRow* const read = linker_row(work, settings, row);
+            good = good && (read->rounds == 200u) == (i == 0u);
+            free(read);
+            if (!good)
+            {
+                fprintf(stderr, "wf_bench --self-test FAIL: --linker, samples after `%s`\n", edits[i]);
+            }
+        }
+    }
+    // The receipt's own line has to be whole too.
+    good = good && linker_test_samples(work, settings, (LinkerCell){ 0 }, (LinkerTest){ .rounds = 200u }) && wfs_shell("truncate -s -1 '%s/raw/%s.raw'", work, linker_cell_name((LinkerCell){ 0 })) == 0;
+    LinkerRow* const cut = linker_row(work, settings, 0u);
+    good = good && cut->rounds == 0u;
+    free(cut);
+    return wfs_shell("rm -f '%s'/raw/*.raw", work) == 0 && good;
+}
+
 static int wfb_self_test_linker(void)
 {
     char* work = wfb_corpora_ask("mktemp -d");
@@ -3053,6 +3156,7 @@ static int wfb_self_test_linker(void)
     size_t sets = 0u;
     bool ok = work[0] != '\0' && relink < BUSTER_LINKER_ROWS && wfs_shell("mkdir -p '%s/raw'", work) == 0 && linker_test_next(work, &settings, "hello_pie-default-0");
     ok = ok && linker_test_sets(work, &settings, relink, &sets) && linker_test_holds(work, &settings);
+    ok = ok && linker_test_strict(work, &settings, relink);
     const bool ordered = ok && linker_test_order(work, &settings, relink);
     // What is linked: another object or another word of a link line is another identity.
     settings.only = "hello_pie";
@@ -3107,7 +3211,7 @@ static int wfb_self_test_linker(void)
     ok = ok && ordered && bound && pinned && exact && fits && followed;
     (void)wfs_shell("rm -rf '%s'", work);
     printf("wf_bench --self-test: --linker %s (%zu sets of samples: the places' own times and a twin's cancel, a build that isn't level with itself decides nothing, a daemon is one sample, and samples that "
-           "aren't whole or have another receipt don't count; a wrong program stays one; the order of work, and an undecided row that ends it; other inputs, and a part of them that is missing; a missing "
+           "aren't whole, have another receipt or a line that isn't the harness's don't count; a selection that names nothing or something twice; a wrong program stays one; the order of work, and an undecided row that ends it; other inputs, and a part of them that is missing; a missing "
            "CPU, and one CPU alone; the interval of 100 values, of equal builds with a long tail, and of rounds that repeat each other; what rows of builds show whose difference is known; a "
            "string that grows, which is stale or which the code leads past)\n",
            ok ? "PASS" : "FAIL", sets);

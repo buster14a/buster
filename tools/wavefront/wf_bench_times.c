@@ -41,6 +41,7 @@
 #define BUSTER_TIMES_SLOTS 4u
 #define BUSTER_TIMES_LIMIT 1.01
 #define BUSTER_TIMES_HOLD_NS UINT64_C(100000000000)
+#define BUSTER_TIMES_LINE "build slot=%u head=%u wall=%.3f cpu=%.3f"
 
 typedef struct TimesScenario TimesScenario;
 struct TimesScenario
@@ -99,6 +100,21 @@ static char* times_toolchain(void)
                            "sort -u -o tools tools && xargs sha256sum < tools > hashes && sha256sum hashes > all && cut -c1-16 all; s=$?; rm -rf \"$d\"; exit $s");
 }
 
+// Ends unless the selection names some of the builds, each once.
+static void times_expect_only(const char* only)
+{
+    const char* names[BUSTER_TIMES_SCENARIOS];
+    for (size_t i = 0u; i < BUSTER_TIMES_SCENARIOS; i += 1u)
+    {
+        names[i] = times_scenarios[i].name;
+    }
+    const char* const wrong = wfs_misnamed(only, names, BUSTER_TIMES_SCENARIOS);
+    if (wrong != NULL)
+    {
+        wfb_corpora_die("'%s' in '%s' is no build, or there twice: all, or some of release, develop, base, arena, import and lower", wrong, only);
+    }
+}
+
 static TimesSettings times_settings(const char* directory)
 {
     FILE* file = fopen(wfb_text("%s/manifest", directory), "r");
@@ -111,6 +127,7 @@ static TimesSettings times_settings(const char* directory)
         wfb_corpora_die("%s has no manifest: run --build-times build first", directory);
     }
     fclose(file);
+    times_expect_only(only);
     TimesSettings settings = { .only = wfb_text("%s", only), .base = wfb_text("%s", base), .head = wfb_text("%s", head), .identity = identity };
     times_take_tools(&settings, directory);
     return settings;
@@ -157,11 +174,14 @@ static bool times_edit(const char* tree, const TimesScenario* scenario, bool in)
     const bool good = at != NULL && strstr(at + 1, from) == NULL && (!in || strstr(text, to) == NULL);
     if (good)
     {
-        FILE* file = linker_create(path);
+        // Whole or not at all, also if this process ends here.
+        const char* const part = wfb_text("%s.part", path);
+        FILE* file = linker_create(part);
         fwrite(text, 1u, (size_t)(at - text), file);
         fputs(to, file);
         fputs(at + strlen(from), file);
-        linker_close(file, path);
+        linker_close(file, part);
+        wfs_expect(rename(part, path) == 0 ? 0 : 1, "putting an edited file in its place");
     }
     else
     {
@@ -171,23 +191,77 @@ static bool times_edit(const char* tree, const TimesScenario* scenario, bool in)
     return good;
 }
 
-// Takes back the edits that a hold left when it was cut short.
-static bool times_restore(const char* tree)
+// The command that builds everything that ships in a tree. drivers.ninja is written once, by the flags that a tree has: the
+// link line of buster-wf-cc is that of buster-wf-opt too, which keeps its own flags (#5819), as wf_gates.c has them.
+// A side's tree as its archive has it, whose hash is in the manifest. One that differs is exported anew, with its builds: a file that is
+// cut short, changed or still has an edit would be timed as the side's.
+static bool times_tree(const char* here, const char* side)
 {
-    bool good = true;
-    for (uint32_t scenario = 0u; good && scenario < BUSTER_TIMES_SCENARIOS; scenario += 1u)
+    // tar says what differs from an archive, the times and owners of files too.
+    const char* const same = wfb_text("cd '%s' && [ -d src-%s ] && [ \"$({ tar -df %s.tar -C src-%s; echo end; } 2>&1 | grep -v ': \\(Mod time\\|Mode\\|Uid\\|Gid\\) differs$')\" = end ]", here, side, side, side);
+    bool good = wfs_shell("export LC_ALL=C; %s", same) == 0;
+    if (!good)
     {
-        const TimesScenario* edit = &times_scenarios[scenario];
-        const char* path = NULL;
-        char* text = edit->old_text != NULL ? times_text(tree, edit, &path) : NULL;
-        good = text == NULL || strstr(text, edit->new_text) == NULL || times_edit(tree, edit, false);
-        free(text);
+        printf("build times: exporting the %s\n", side);
+        good = wfs_shell("cd '%s' && rm -rf src-%s && mkdir src-%s && tar -xf %s.tar -C src-%s", here, side, side, side, side) == 0 && wfs_shell("export LC_ALL=C; %s", same) == 0;
     }
     return good;
 }
 
-// The command that builds everything that ships in a tree. drivers.ninja is written once, by the flags that a tree has: the
-// link line of buster-wf-cc is that of buster-wf-opt too, which keeps its own flags (#5819), as wf_gates.c has them.
+// Ends every process that works in one of the trees, and says whether none is left.
+static bool times_end_builds(const char* here)
+{
+    const char* const trees = wfb_text("%s/src-", here);
+    bool left = true;
+    for (uint32_t i = 0u; left && i < 500u; i += 1u)
+    {
+        left = false;
+        DIR* const processes = opendir("/proc");
+        for (const struct dirent* entry = processes != NULL ? readdir(processes) : NULL; entry != NULL; entry = readdir(processes))
+        {
+            const long process = strtol(entry->d_name, NULL, 10);
+            char at[4096] = "";
+            if (process > 1 && process != getpid() && readlink(wfb_text("/proc/%ld/cwd", process), at, sizeof(at) - 1u) > 0 && strncmp(at, trees, strlen(trees)) == 0)
+            {
+                left = true;
+                (void)kill((pid_t)process, SIGKILL);
+            }
+        }
+        left = left || processes == NULL;
+        if (processes != NULL)
+        {
+            closedir(processes);
+        }
+        if (left)
+        {
+            const struct timespec pause = { .tv_nsec = 10000000 };
+            (void)nanosleep(&pause, NULL);
+        }
+    }
+    return !left;
+}
+
+// Where a hold says that it's at work. It takes that away only if it ends well.
+static const char* times_mark(const char* here)
+{
+    return wfb_text("%s/holding", here);
+}
+
+// Both trees for a hold. Nothing is taken over from one that was cut short. Its builds may still run, since those of build.sh have a process
+// group of their own. What they make of an edit is newer than the file that has been put back, so the next build would keep it.
+static bool times_trees(const char* here)
+{
+    bool good = true;
+    if (access(times_mark(here), F_OK) == 0)
+    {
+        printf("build times: the last hold was cut short\n");
+        good = times_end_builds(here) && wfs_shell("cd '%s' && rm -rf src-base src-head", here) == 0;
+    }
+    FILE* const mark = linker_create(times_mark(here));
+    linker_close(mark, times_mark(here));
+    return good && times_tree(here, wfs_sides[0]) && times_tree(here, wfs_sides[1]);
+}
+
 static const char* times_command(const char* tree, const char* config, bool clean)
 {
     static const char rules[] = "rule cc\\n  command = clang $flags -Isrc -MMD -MF $out.d -c $in -o $out\\n  depfile = $out.d\\n  deps = gcc\\nrule link\\n  command = clang $in -o $out $libs\\n";
@@ -264,24 +338,37 @@ static bool times_read_cell(const char* directory, const TimesSettings* settings
     uint32_t slot = cell.part * count;
     char line[256] = "";
     bool whole = file != NULL;
+    bool ended = false;
     while (whole && fgets(line, sizeof(line), file) != NULL)
     {
-        line[strcspn(line, "\n")] = '\0';
-        unsigned at = 0u;
-        TimesSample sample = { 0 };
-        unsigned head = 0u;
-        if (sscanf(line, "build slot=%u head=%u wall=%lf cpu=%lf", &at, &head, &sample.wall, &sample.cpu) == 4)
+        const size_t length = strcspn(line, "\n");
+        whole = line[length] == '\n' && !ended;
+        line[length] = '\0';
+        if (slot < end)
         {
-            whole = slot < end && at == slot && head == times_side(cell.round, slot) && sample.wall > 0.0 && sample.cpu > 0.0;
+            unsigned at = 0u;
+            unsigned head = 0u;
+            TimesSample sample = { 0 };
+            char again[256] = "";
+            whole = whole && sscanf(line, "build slot=%u head=%u wall=%lf cpu=%lf", &at, &head, &sample.wall, &sample.cpu) == 4;
+            // As the harness writes it, so with nothing behind it and no number in another form.
+            whole = whole && isfinite(sample.wall) && isfinite(sample.cpu) && snprintf(again, sizeof(again), BUSTER_TIMES_LINE, at, head, sample.wall, sample.cpu) < (int)sizeof(again) && strcmp(line, again) == 0;
+            whole = whole && at == slot && head == times_side(cell.round, slot) && sample.wall > 0.0 && sample.cpu > 0.0;
             samples[whole ? slot : 0u] = sample;
             slot += 1u;
         }
+        else
+        {
+            ended = whole && strcmp(line, times_receipt(settings, cell)) == 0;
+            whole = ended;
+        }
     }
+    whole = whole && ended && ferror(file) == 0;
     if (file != NULL)
     {
         fclose(file);
     }
-    return whole && slot == end && strcmp(line, times_receipt(settings, cell)) == 0;
+    return whole;
 }
 
 static bool times_read(const char* directory, const TimesSettings* settings, uint32_t scenario, uint32_t round, TimesSample samples[BUSTER_TIMES_SLOTS])
@@ -406,13 +493,13 @@ static TimesCell times_next(const char* directory, const TimesSettings* settings
     return next;
 }
 
-// Times a cell. Both trees are as they were exported before it, and for an edit built, which isn't timed.
+// Times a cell. Both trees have no edit before it and after it, and for an edit they are built first, which isn't timed.
 static bool times_cell(const char* here, TimesCell cell, FILE* samples)
 {
     const TimesScenario* scenario = &times_scenarios[cell.scenario];
     const uint32_t count = BUSTER_TIMES_SLOTS / times_parts(cell.scenario);
     const char* trees[2] = { wfb_text("%s/src-base", here), wfb_text("%s/src-head", here) };
-    bool good = times_restore(trees[0]) && times_restore(trees[1]);
+    bool good = true;
     for (uint32_t side = 0u; good && scenario->old_text != NULL && side < 2u; side += 1u)
     {
         good = times_build(trees[side], scenario->config, false).wall > 0.0;
@@ -425,7 +512,7 @@ static bool times_cell(const char* here, TimesCell cell, FILE* samples)
         good = scenario->old_text == NULL || times_edit(tree, scenario, slot < BUSTER_TIMES_SLOTS / 2u);
         const TimesSample sample = good ? times_build(tree, scenario->config, scenario->old_text == NULL) : (TimesSample){ 0 };
         good = sample.wall > 0.0;
-        fprintf(samples, "build slot=%u head=%u wall=%.3f cpu=%.3f\n", slot, side, sample.wall, sample.cpu);
+        fprintf(samples, BUSTER_TIMES_LINE "\n", slot, side, sample.wall, sample.cpu);
     }
     return good;
 }
@@ -453,9 +540,7 @@ static int times_hold(const char* directory)
     {
         wfb_corpora_die("the toolchain has changed since the first hold (%s, now %s): start this comparison over", settings.tools, tools);
     }
-    int status = wfs_shell("cd '%s' && { head -n 1 manifest && %s; } | cmp -s - manifest && for s in base head; do "
-                           "[ -e src-$s/.exported ] || { rm -rf src-$s && mkdir src-$s && tar -xf $s.tar -C src-$s && : > src-$s/.exported; } || exit 1; done",
-                           here, times_hashes);
+    int status = wfs_shell("cd '%s' && { head -n 1 manifest && %s; } | cmp -s - manifest", here, times_hashes) == 0 && times_trees(here) ? 0 : 1;
     uint64_t longest = 0u;
     TimesCell cell = times_next(here, &settings);
     while (status == 0 && cell.left && wfb_now_ns() - start + longest < BUSTER_TIMES_HOLD_NS)
@@ -473,6 +558,7 @@ static int times_hold(const char* directory)
         printf("build times: %s %s in %.1f s\n", name, status == 0 ? "timed" : "failed", 1e-9 * (double)took);
         cell = times_next(here, &settings);
     }
+    status = status == 0 && unlink(times_mark(here)) == 0 ? 0 : 1;
     printf("build times: held %.1f s\n", 1e-9 * (double)(wfb_now_ns() - start));
     return status;
 }
@@ -505,6 +591,7 @@ static int times_prepare(const char* directory, const char* revision)
     wfs_change(revision, "BUSTER_TIMES_BASE", &base, &head);
     wfs_plain(directory);
     const char* only = wfs_plain(wfb_corpora_setting("BUSTER_TIMES_ONLY", "all"));
+    times_expect_only(only);
     wfs_expect(wfs_shell("[ ! -e '%s' ] || [ -e '%s/base.tar' ] || [ -z \"$(ls -A '%s')\" ]", directory, directory, directory), "finding only a comparison in the directory");
     wfs_expect(wfs_shell("rm -rf '%s' && mkdir -p '%s' && git archive -o '%s/base.tar' %s && git archive -o '%s/head.tar' %s", directory, directory, directory, base, directory, head),
                "exporting both sides");
@@ -569,7 +656,7 @@ static int times_print(const char* results, const TimesSettings* settings)
                 open += verdict == TIMES_PASSES && times_open(results, settings, scenario, rounds) ? 1u : 0u;
             }
         }
-        status = counts[TIMES_UNDECIDED] == 0u && counts[TIMES_SLOWER] == 0u ? 0 : 1;
+        status = counts[TIMES_PASSES] != 0u && counts[TIMES_UNDECIDED] == 0u && counts[TIMES_SLOWER] == 0u ? 0 : 1;
         printf("\n%s: %u pass (%u with an open wall time), %u undecided, %u slower.\n",
                status != 0 ? "**Not every build passes**" : open != 0u ? "No build is shown to be slower by more than 1%" : "No build is slower by more than 1%", counts[TIMES_PASSES], open, counts[TIMES_UNDECIDED],
                counts[TIMES_SLOWER]);
@@ -625,7 +712,7 @@ static bool times_test_samples(const char* work, const TimesSettings* settings, 
                 const double place = slot == 0u ? 1.0 - 0.01 * test.place : 1.0;
                 const double factor = (side == 1u ? 1.0 + 0.01 * test.scatter * scatters[round % 5u] : 1.0) * place;
                 const double slower = side == 1u ? 1.0 + 0.01 * test.head : 1.0;
-                fprintf(file, "build slot=%u head=%u wall=%.5f cpu=%.5f\n", slot, side, 10.0 * factor * (test.cpu ? 1.0 : slower), 40.0 * (test.steady ? place : factor) * (test.wall ? 1.0 : slower));
+                fprintf(file, BUSTER_TIMES_LINE "\n", slot, side, 10.0 * factor * (test.cpu ? 1.0 : slower), 40.0 * (test.steady ? place : factor) * (test.wall ? 1.0 : slower));
             }
             good = file != NULL && fprintf(file, "%s\n", times_receipt(settings, cell)) > 0 && fclose(file) == 0;
         }
@@ -649,6 +736,139 @@ static bool times_test_verdict(const char* work, const TimesSettings* settings, 
                 test.place);
     }
     return good;
+}
+
+// A side's tree stays as its archive has it: after an edit that was killed while it wrote, one that was left in, changes by others, and a hold
+// that was cut short.
+static bool times_test_trees(const char* work)
+{
+    const char* const tree = wfb_text("%s/src-base", work);
+    bool good = wfs_shell("mkdir -p '%s/made' && echo else > '%s/made/other'", work, work) == 0;
+    const TimesScenario* edit = NULL;
+    for (uint32_t scenario = 0u; good && scenario < BUSTER_TIMES_SCENARIOS; scenario += 1u)
+    {
+        const TimesScenario* const each = &times_scenarios[scenario];
+        if (each->old_text != NULL)
+        {
+            const char* const path = wfb_text("%s/made/%s", work, each->files[0]);
+            good = wfs_shell("mkdir -p \"$(dirname '%s')\"", path) == 0;
+            FILE* const file = linker_create(path);
+            fprintf(file, "before\n%safter\n", each->old_text);
+            linker_close(file, path);
+            edit = each;
+        }
+    }
+    good = good && edit != NULL && wfs_shell("cd '%s/made' && tar -cf ../base.tar *", work) == 0;
+    const char* const file = good ? wfb_text("src-base/%s", edit->files[0]) : "";
+    // A build's files show whether the tree was exported anew.
+    const char* const kept = wfb_text("%s/src-base/build", work);
+    const int out = dup(1);
+    const int nowhere = open("/dev/null", O_WRONLY);
+    fflush(stdout);
+    good = good && out >= 0 && nowhere >= 0 && dup2(nowhere, 1) == 1 && times_tree(work, "base") && mkdir(kept, 0700) == 0 && times_tree(work, "base") && access(kept, F_OK) == 0;
+    if (good)
+    {
+        fflush(NULL);
+        const pid_t child = fork();
+        if (child == 0)
+        {
+            // The kernel ends it with SIGXFSZ at the ninth byte that it writes to a file.
+            const struct rlimit none = { 0 };
+            const struct rlimit few = { .rlim_cur = 8u, .rlim_max = 8u };
+            _exit(setrlimit(RLIMIT_CORE, &none) == 0 && setrlimit(RLIMIT_FSIZE, &few) == 0 && times_edit(tree, edit, true) ? 0 : 1);
+        }
+        int status = 0;
+        good = child > 0 && waitpid(child, &status, 0) == child && WIFSIGNALED(status) && WTERMSIG(status) == SIGXFSZ && times_tree(work, "base") && access(kept, F_OK) == 0;
+    }
+    const char* const changes[] = { "sed -i '$d' '%s'", "truncate -s 9 '%s'", "echo more >> '%s'", "rm '%s'", "sed -i s/before/behind/ '%s'", "echo other > src-base/other # '%s'" };
+    for (size_t i = 0u; good && i < sizeof(changes) / sizeof(changes[0]); i += 1u)
+    {
+        good = (access(kept, F_OK) == 0 || mkdir(kept, 0700) == 0) && wfs_shell("cd '%s' && %s", work, wfb_text(changes[i], file)) == 0 && times_tree(work, "base") && access(kept, F_OK) != 0;
+        good = good && wfs_shell("cd '%s' && diff -r made src-base > /dev/null", work) == 0;
+    }
+    // A hold that ended well leaves its trees and their builds to the next. After any other both are new, and what still works there is ended.
+    good = good && wfs_shell("cd '%s' && cp base.tar head.tar", work) == 0 && times_trees(work) && unlink(times_mark(work)) == 0 && (access(kept, F_OK) == 0 || mkdir(kept, 0700) == 0) && times_trees(work) && access(kept, F_OK) == 0;
+    if (good)
+    {
+        int ready[2] = { -1, -1 };
+        good = pipe(ready) == 0;
+        fflush(NULL);
+        const pid_t child = good ? fork() : -1;
+        if (child == 0)
+        {
+            _exit(setsid() > 0 && chdir(kept) == 0 && write(ready[1], "r", 1u) == 1 && pause() == 0 ? 0 : 1);
+        }
+        char byte = '\0';
+        close(ready[1]);
+        good = child > 0 && read(ready[0], &byte, 1u) == 1 && access(times_mark(work), F_OK) == 0 && times_trees(work) && access(kept, F_OK) != 0;
+        close(ready[0]);
+        int status = 0;
+        const bool ended = child > 0 && waitpid(child, &status, WNOHANG) == child && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL;
+        if (child > 0 && !ended)
+        {
+            (void)kill(child, SIGKILL);
+            (void)waitpid(child, &status, 0);
+        }
+        good = good && ended && access(times_mark(work), F_OK) == 0 && unlink(times_mark(work)) == 0;
+    }
+    // Without its archive a tree isn't one.
+    const int hidden = wfb_silence_stderr();
+    good = good && wfs_shell("rm '%s/base.tar'", work) == 0 && !times_tree(work, "base");
+    wfb_restore_stderr(hidden);
+    fflush(stdout);
+    (void)dup2(out, 1);
+    close(out);
+    close(nowhere);
+    return good;
+}
+
+static void times_test_settings(const char* directory)
+{
+    (void)times_settings(directory);
+}
+
+// A report of a comparison without a build.
+static void times_test_nothing(const char* directory)
+{
+    const TimesSettings settings = { .only = "nothing", .base = "b", .head = "h", .identity = "0123456789abcdef", .tools = "fedcba9876543210" };
+    exit(times_print(directory, &settings));
+}
+
+// Selections that name something else, and samples with a line, a word or a number that the harness doesn't write.
+static bool times_test_strict(const char* work, const TimesSettings* settings, uint32_t edit)
+{
+    static const char* const right[] = { "all", "release", "develop,import", "lower,arena,base" };
+    static const char* const wrong[] = { "", ",", "relese", "develop,imprt", "develop,", "develop,,import", "develop,develop", "dev", "all,develop" };
+    bool good = true;
+    for (size_t i = 0u; good && i < sizeof(right) / sizeof(right[0]); i += 1u)
+    {
+        good = !wfs_test_refuses(times_expect_only, right[i]);
+    }
+    for (size_t i = 0u; good && i < sizeof(wrong) / sizeof(wrong[0]); i += 1u)
+    {
+        good = wfs_test_refuses(times_expect_only, wrong[i]);
+    }
+    good = good && wfs_shell("echo 'develop b h' > '%s/manifest'", work) == 0 && !wfs_test_refuses(times_test_settings, work);
+    good = good && wfs_shell("echo 'relese b h' > '%s/manifest'", work) == 0 && wfs_test_refuses(times_test_settings, work) && wfs_test_refuses(times_test_nothing, work);
+    // The first leaves the samples as they are.
+    static const char* const edits[] = {
+        "s/x/x/", "2s/wall=[0-9.]*/wall=inf/", "2s/cpu=.*/cpu=inf/", "2s/cpu=.*/cpu=nan/", "2s/wall=/wall=-/", "2s/$/ more/", "2s/wall=/wall=0/", "2s/$/e3/", "2i something else", "1i complete", "$p", "$a build slot=0 head=0 wall=1.000 cpu=1.000", "$!b; s/$/ more/",
+    };
+    for (size_t i = 0u; good && i < sizeof(edits) / sizeof(edits[0]); i += 1u)
+    {
+        TimesSample samples[BUSTER_TIMES_SLOTS];
+        const TimesCell cell = { .scenario = edit };
+        good = times_test_samples(work, settings, edit, 0u, 1u, (TimesTest){ 0 }) && wfs_shell("sed -i '%s' '%s/raw/%s.raw'", edits[i], work, times_cell_name(cell)) == 0 && times_read_cell(work, settings, cell, samples) == (i == 0u);
+        if (!good)
+        {
+            fprintf(stderr, "wf_bench --self-test: --build-times FAIL, samples after `%s`\n", edits[i]);
+        }
+    }
+    // The receipt's own line has to be whole too.
+    TimesSample samples[BUSTER_TIMES_SLOTS];
+    const TimesCell cell = { .scenario = edit };
+    good = good && times_test_samples(work, settings, edit, 0u, 1u, (TimesTest){ 0 }) && wfs_shell("truncate -s -1 '%s/raw/%s.raw'", work, times_cell_name(cell)) == 0 && !times_read_cell(work, settings, cell, samples);
+    return wfs_shell("rm -f '%s'/raw/*.raw", work) == 0 && good;
 }
 
 static int wfb_self_test_times(void)
@@ -689,6 +909,13 @@ static int wfb_self_test_times(void)
     ok = ok && times_test_samples(work, &settings, edit, 1u, 1u, (TimesTest){ .scatter = 0.3 }) && !times_next(work, &settings).left &&
          wfs_shell("sed -i 's/slot=0 head=1/slot=0 head=0/' '%s/raw/import-1-0.raw'", work) == 0 && strcmp(times_cell_name(times_next(work, &settings)), "import-1-0") == 0;
     ok = ok && strcmp(times_cell_name(times_next(work, &other)), "develop-0-0") == 0 && strcmp(times_cell_name(times_next(work, &changed)), "develop-0-0") == 0;
+    ok = ok && times_test_strict(work, &settings, edit);
+    const bool trees = wfs_shell("mkdir '%s/trees'", work) == 0 && times_test_trees(wfb_corpora_ask(wfb_text("cd '%s/trees' && pwd -P", work)));
+    if (!trees)
+    {
+        fputs("wf_bench --self-test: --build-times FAIL, a side's tree after an edit that was cut short or a change\n", stderr);
+    }
+    ok = ok && trees;
     // The toolchain has a name, another ninja changes it, and without one there is none.
     const char* path = wfb_text("%s", getenv("PATH") != NULL ? getenv("PATH") : "/usr/bin:/bin");
     const char* tools = times_toolchain();
@@ -716,12 +943,12 @@ static int wfb_self_test_times(void)
                 linker_close(file, path);
             }
             ok = ok && wfs_shell("cp '%s' '%s.old'", path, path) == 0 && times_edit(work, s, true) && wfs_shell("cmp -s '%s' '%s.old'", path, path) != 0;
-            ok = ok && times_restore(work) && wfs_shell("cmp '%s' '%s.old'", path, path) == 0;
+            ok = ok && times_edit(work, s, false) && wfs_shell("cmp '%s' '%s.old'", path, path) == 0;
         }
     }
     (void)wfs_shell("rm -rf '%s'", work);
     printf("wf_bench --self-test: --build-times %s (heads that pass, are slower or stay undecided, after five rounds, ten or fifteen; a clean build's wall time that stays open; a place that is faster; the order of work; samples without a "
-           "build, by the wrong side or with another receipt; another toolchain%s; each edit put in and taken back)\n",
+           "build, by the wrong side, with another receipt or with a line or number that isn't the harness's; a selection that names nothing or something twice; an edit that is killed while it writes, a tree that was changed, and a hold that was cut short while its build went on; another toolchain%s; each edit put in and taken back)\n",
            ok ? "PASS" : "FAIL", named ? "" : ": NOT CHECKED, a tool is missing here");
     return ok ? 0 : 1;
 }
