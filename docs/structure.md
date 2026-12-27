@@ -69,10 +69,10 @@ src/
     os_linux.h os_macos.h os_windows.h       behind os.h, one for each system
     vec_generic.h vec_avx2.h vec_neon.h      behind isa.h, for hosts without AVX-512
     arena lane exit_helper string file process sha256 json   (.h and .c each)
-    compiler/     lex pp intern lower encode number ...   today c_wavefront_*
+    compiler/     lex pp intern lower encode number ...   c_wavefront_* until Mod 2
       target/     the parts of each target's description
       sem/ cxx/ rust/                                     the other front ends (#6135)
-      opt/        ir b1 b2 ... and x86_64/ aarch64/       today c_wavefront_opt_*
+      opt/        ir b1 b2 ... and x86_64/ aarch64/       c_wavefront_opt_* until Mod 2
     linker/       import resolve place gc unwind debug write driver daemon inflate zstd ...
     app/          cc.c opt.c cxx.c ld.c ldc.c ...         entry points only
     tools/        ci/  dev/  codegen/                     buster-ci, buster-dev
@@ -80,11 +80,11 @@ src/
   samples/        compiler/ linker/ tools/                data, never a build input
 ```
 
-| Program today | After the move |
+| Program | |
 | --- | --- |
-| `buster-cc`, `buster-opt`, `buster-cxx` | `buster-cc`, `buster-opt`, `buster-cxx` |
-| `buster-ld`, `buster-ldc` | the same |
-| `build/compiler`, `buster-wf` | gone. Their commands go to the test programs, the runner and `buster-dev` |
+| `buster-cc`, `buster-opt`, `buster-cxx` | `buster-wf-cc`, `buster-wf-opt` and `buster-wf-cxx` until Mod 2 |
+| `buster-ld`, `buster-ldc` | keep their names |
+| `build/compiler`, `buster-wf` | go. Their commands go to the test programs, the runner and `buster-dev` |
 
 [Modules](modules.md) has the list, what each may use, and who owns the state that they share. `modules check` holds the
 code to it. The rules for every file:
@@ -100,17 +100,16 @@ code to it. The rules for every file:
   vectors include `isa.h`. `inflate` is one, so it stands in `linker/`, with `zstd`.
 - **A text that is included more than once,** like the walk that `-O0` and the optimizer are to share
   ([#6089](https://github.com/buster14a/buster/issues/6089)), gets default hooks, so that it also compiles alone.
-- **Reuse, don't rewrite.** `os.h` is `os.h`, `cpu.h` is `cpu.h`, `isa.h` is `isa.h`. Arena,
-  lane and exit helper come out of `lane.c`. File, process, SHA-256 and JSON come from
+- **Reuse, don't rewrite.** `os.h` was `c_wavefront_sys.h`, `cpu.h` was `host_tier.h`, and `isa.h` was `host_isa.h`.
+  Arena, lane and exit helper come out of `lane.c`. File, process, SHA-256 and JSON come from
   `src/buster/tools/dev/performance/core.c` and `src/buster/json.c`.
 - **Licenses.** Files split from `lane.c` keep its MIT header, and `THIRD_PARTY_NOTICES.md` changes its paths in the
   same pull request.
 - **When size is a problem:** clang needs over 1 s to parse a file on the 9700X (0.4 to 0.9 s here today), or the
   file's compile takes over 40% of a clean Develop build's wall time. Then it is split.
 
-**How files move.** A tool, `restructure.c` in `src/buster/tools/ci/`, applies a committed map from old to new,
-`restructure.map`, to a checkout. It runs again on the newest `main` just before a merge. An open branch runs it on
-itself and then merges `main`. In Mod 3, 4 and 5 the same goes for definitions that change their file: a branch that has
+**How files move.** [`restructure`](commands/restructure.md) applies a committed map from old to new to a checkout. It runs
+again on the newest `main` just before a merge, and it merges `main` into an open branch from before the move. In Mod 3, 4 and 5 the same goes for definitions that change their file: a branch that has
 changed one brings its change along, or the tool stops at that place.
 
 ## Build

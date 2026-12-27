@@ -1621,13 +1621,13 @@ static bool publish_objects(void)
     find_arguments[count++] = "f";
     find_arguments[count++] = "(";
     find_arguments[count++] = "-path";
-    find_arguments[count++] = "*/CMakeFiles/buster_*.dir/Release/src/buster/compiler/*.c.o";
+    find_arguments[count++] = "*/CMakeFiles/buster_*.dir/Release/src/*.c.o";
     find_arguments[count++] = "-o";
     find_arguments[count++] = "-path";
     find_arguments[count++] = "*/Release/codegen/main_unit_*/part*.o";
     find_arguments[count++] = "-o";
     find_arguments[count++] = "-path";
-    find_arguments[count++] = "*/CMakeFiles/buster-ld.dir/Release/src/buster/app/ld.c.o";
+    find_arguments[count++] = "*/CMakeFiles/buster-ld.dir/Release/src/*.c.o";
     find_arguments[count++] = ")";
     find_arguments[count++] = "-print0";
     find_arguments[count] = NULL;

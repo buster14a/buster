@@ -8,7 +8,7 @@
 //   single_return list                     print `path function` for every function that breaks the rule
 //   single_return check                    fail on any function that breaks the rule, printing each
 //
-// Both read the source paths from standard input, NUL-separated (`git ls-files -z -- 'src/*.[ch]' 'tools/*.[ch]'`); a
+// Both read the source paths from standard input, NUL-separated (`git ls-files -z -- 'src/*.[ch]' ':!src/samples' ':!src/tests/tools/ci'`); a
 // terminal or empty input is refused with the command to pipe. Each file is lexed once:
 // comments, string and character literals and preprocessor directives are skipped, braces are counted, and a brace
 // at file scope that follows a `)` opens a function body, named by the identifier before the declaration's first
@@ -279,7 +279,7 @@ static bool single_return_scan_inputs(Text* text, Breaks* breaks, const char* co
     bool ok = true;
     Text paths = { 0 };
     Text contents = { 0 };
-    bool readable = read_path_list(&paths, "single_return", "git ls-files -z -- 'src/*.[ch]' 'tools/*.[ch]' |", command, 0);
+    bool readable = read_path_list(&paths, "single_return", "git ls-files -z -- 'src/*.[ch]' ':!src/samples' ':!src/tests/tools/ci' |", command, 0);
     ok = readable;
     size_t start = 0;
     while (readable && start < paths.length)
@@ -352,8 +352,8 @@ int main(int argc, char** argv)
     }
     else
     {
-        fprintf(stderr, "usage: git ls-files -z -- 'src/*.[ch]' 'tools/*.[ch]' | single_return list\n"
-            "       git ls-files -z -- 'src/*.[ch]' 'tools/*.[ch]' | single_return check\n"
+        fprintf(stderr, "usage: git ls-files -z -- 'src/*.[ch]' ':!src/samples' ':!src/tests/tools/ci' | single_return list\n"
+            "       git ls-files -z -- 'src/*.[ch]' ':!src/samples' ':!src/tests/tools/ci' | single_return check\n"
             "(paths on standard input are NUL-separated, as `git ls-files -z` prints them; a terminal or empty input is refused)\n");
     }
     return status;

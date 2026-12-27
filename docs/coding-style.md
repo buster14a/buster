@@ -74,7 +74,7 @@ inherit its portability layers, build system, or performance-acceptance machiner
   shared project types may be admitted under this rule; do not add
   compatibility layers for other compilers or hosts.
 - Project headers use `#pragma once`, not `#ifndef` include guards. Test
-  fixture headers under `tests/` that deliberately exercise include guards are
+  fixture headers under `src/samples/` that deliberately exercise include guards are
   test data and keep their guards.
 - Prefer `BUSTER_LIKELY(condition)` and `BUSTER_UNLIKELY(condition)` for branch
   expectations. `BUSTER_EXPECT(condition, truth)` is the underlying spelling
@@ -213,7 +213,7 @@ fully audited merely because this rule was added.
   compiled, never at run time. That is the only twin the next two items allow.
 - Design every stage data-parallel, vectorized, and branch-free first, as
   the encoder (until #5396 deleted it) and the linker (`link.c`,
-  `foreign*.c`) are built. The tools
+  `linker/`) are built. The tools
   include masks over many items, prefix sums, in-register permutes as table
   lookups, compress and expand, sorting and segmented scans, bitsets,
   nearest-smaller-values, and pointer jumping. Do not assume that a stage is

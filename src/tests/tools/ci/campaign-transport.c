@@ -373,7 +373,7 @@ static void prepare_tree_test(void)
     must_sh("source hashes",
         "(cd \"$tree\" && sha256sum fixture.c src/fixture.c src/buster/tools/ci/campaign-worker.c src/buster/tools/ci/build-benchmarks.c) > \"$directory/source.sha256\"");
     must_sh("source entries",
-        "printf '%%s\\t%%s\\t\\0' d src f src/fixture.c d tools d src/buster/tools/ci f src/buster/tools/ci/campaign-worker.c f src/buster/tools/ci/build-benchmarks.c | LC_ALL=C sort -z > \"$directory/source.entries\"");
+        "printf '%%s\\t%%s\\t\\0' d src f src/fixture.c d src/buster d src/buster/tools d src/buster/tools/ci f src/buster/tools/ci/campaign-worker.c f src/buster/tools/ci/build-benchmarks.c | LC_ALL=C sort -z > \"$directory/source.entries\"");
     must_sh("copy campaign tool", "cp \"$tool\" \"$directory/campaign\"");
     must_sh("fixture environment", "jq -S -n '{host:\"fixture\",native:\"passed\",environment:{BUSTER_CAMPAIGN_NATIVE_MODE:\"full\"}}' > \"$directory/environment.json\"");
     must_sh("truncate fixture inputs", ": > \"$directory/fixture-inputs.jsonl\"");
@@ -486,7 +486,7 @@ static void restored_bundle_case(const char* request, bool with_ownership, bool 
     must_sh("restored source hashes",
         "(cd \"$bundle_dir/tree\" && sha256sum fixture.c src/fixture.c src/buster/tools/ci/campaign-worker.c src/buster/tools/ci/build-benchmarks.c) > \"$bundle_dir/source.sha256\"");
     must_sh("restored source entries",
-        "printf '%%s\\t%%s\\t\\0' d src f src/fixture.c d tools d src/buster/tools/ci f src/buster/tools/ci/campaign-worker.c f src/buster/tools/ci/build-benchmarks.c | LC_ALL=C sort -z > \"$bundle_dir/source.entries\"");
+        "printf '%%s\\t%%s\\t\\0' d src f src/fixture.c d src/buster d src/buster/tools d src/buster/tools/ci f src/buster/tools/ci/campaign-worker.c f src/buster/tools/ci/build-benchmarks.c | LC_ALL=C sort -z > \"$bundle_dir/source.entries\"");
     must_sh("restored runtime fixture",
         "mkdir -p \"$bundle_dir/bundle-runtime/provenance\" \"$bundle_dir/bundle-runtime/evidence\" && "
         "printf 'runtime fixture\\n' > \"$bundle_dir/bundle-runtime/compiler\" && "

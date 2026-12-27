@@ -270,7 +270,15 @@ static bool allowed_change_path(const char* path, size_t length)
     bool allowed = false;
     if (!required)
     {
-        bool source = length >= 4 && memcmp(path, "src/", 4) == 0 &&
+        // The tools, the tests and the samples are below src/ too.
+        static const char* const infrastructure[] = { "src/buster/tools/", "src/tests/", "src/samples/" };
+        bool product = true;
+        for (size_t i = 0; i < sizeof(infrastructure) / sizeof(infrastructure[0]); i += 1)
+        {
+            const size_t prefix = strlen(infrastructure[i]);
+            product = product && !(length >= prefix && memcmp(path, infrastructure[i], prefix) == 0);
+        }
+        bool source = product && length >= 4 && memcmp(path, "src/", 4) == 0 &&
                       ((length >= 2 && memcmp(path + length - 2, ".c", 2) == 0) ||
                        (length >= 2 && memcmp(path + length - 2, ".h", 2) == 0));
         bool docs = length >= 5 && memcmp(path, "docs/", 5) == 0 &&

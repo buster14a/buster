@@ -1359,10 +1359,12 @@ static bool bench_inner_checks(const char* control, const char* work, const char
     result = result && glue_command((char*[]) { "git", "-C", (char*)base_root, "rev-parse", "HEAD", NULL }, NULL, &base_head) && glue_strip_newlines(&base_head) && strcmp(base_head.bytes, request->base) == 0;
     glue_text_free(&head_head);
     glue_text_free(&base_head);
+    // The harness that measures is the base's own. Both have today's places: a request for a revision from before #6269's move isn't admitted
+    // (bench-request-worker.c, is_before_move).
     result = result && glue_command((char*[]) { "git", "-C", (char*)control, "diff", "--exit-code", (char*)request->base, (char*)request->controller, "--", "src/buster/tools/dev/profile.c", "src/buster/tools/dev/profile_order.h", NULL }, NULL, NULL);
     if (result && strcmp(request->mode, "compare") == 0)
     {
-        result = glue_command((char*[]) { "git", "-C", (char*)control, "diff", "--exit-code", (char*)request->base, (char*)request->head, "--", "src/buster/compiler/*benchmark*.c", "src/buster/compiler/*measure*.c", "src/buster/tools/dev/profile.c", "src/buster/tools/dev/profile_order.h", NULL }, NULL, NULL);
+        result = glue_command((char*[]) { "git", "-C", (char*)control, "diff", "--exit-code", (char*)request->base, (char*)request->head, "--", "src/buster/tools/dev/*benchmark*.c", "src/buster/tools/dev/*measure*.c", "src/buster/tools/dev/profile.c", "src/buster/tools/dev/profile_order.h", NULL }, NULL, NULL);
     }
     char head_sha[65];
     char base_sha[65];

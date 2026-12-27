@@ -60,10 +60,10 @@ static const TimesScenario times_scenarios[] = {
     { "develop", "Clean, Develop", "Develop", { NULL }, NULL, NULL },
     { "base", "A declaration in the shared header", "Develop", { "src/buster/base.h" }, "#define BUSTER_UNUSED(value) ((void)(value))\n",
       "#define BUSTER_UNUSED(value) ((void)(value))\nint buster_build_edit(int value);\n" },
-    { "arena", "A declaration beside the arena's", "Develop", { "src/buster/lane.c" }, "static BUSTER_MAYBE_UNUSED void arena_release(Arena* arena);\n",
+    { "arena", "A declaration beside the arena's", "Develop", { "src/buster/lane.c", "src/buster/compiler/lane.c" }, "static BUSTER_MAYBE_UNUSED void arena_release(Arena* arena);\n",
       "static BUSTER_MAYBE_UNUSED void arena_release(Arena* arena);\nvoid arena_build_edit(Arena* arena);\n" },
-    { "import", "A function of the linker", "Develop", { "src/buster/linker/import.c" }, " && header->sh_size % entry_size == 0;", " && header->sh_size % entry_size == 0 && header->sh_size != 1;" },
-    { "lower", "A function of the C compiler", "Develop", { "src/buster/compiler/lower.c" }, "return n->byte_off <= f->byte_off && ", "return n->byte_off < f->byte_off && " },
+    { "import", "A function of the linker", "Develop", { "src/buster/linker/import.c", "src/buster/compiler/import.c" }, " && header->sh_size % entry_size == 0;", " && header->sh_size % entry_size == 0 && header->sh_size != 1;" },
+    { "lower", "A function of the C compiler", "Develop", { "src/buster/compiler/lower.c", "src/buster/compiler/c_wavefront_lower.c" }, "return n->byte_off <= f->byte_off && ", "return n->byte_off < f->byte_off && " },
 };
 
 #define BUSTER_TIMES_SCENARIOS (sizeof(times_scenarios) / sizeof(times_scenarios[0]))
@@ -306,11 +306,11 @@ static bool times_trees(const char* here)
 static const char* times_command(const char* tree, const char* config, bool clean)
 {
     static const char rules[] = "rule cc\\n  command = clang $flags -Isrc -MMD -MF $out.d -c $in -o $out\\n  depfile = $out.d\\n  deps = gcc\\nrule link\\n  command = clang $in -o $out $libs\\n";
-    return wfb_text("cd '%s' && export BUSTER_TOOLCHAIN=path BUSTER_HOST_ARCH=znver5 && f=src/buster/app/drivers.flags && %s"
-                    "if [ -e $f ] && [ ! -e build/drivers.ninja ]; then mkdir -p build && h=$(./build.sh print-host-flags | tr '\\0' ' ') && { printf '%s'; "
-                    "for d in 'buster-cc wf_cc' 'buster-opt wf_opt_cc' 'buster-cxx wf_cxx'; do set -- $d; c=$(sed -n \"s/^$1 compile //p\" $f); l=$(sed -n \"s/^$1 link //p\" $f); "
-                    "[ -n \"$c\" ] || c='-O3 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -fno-pie'; [ -n \"$l\" ] || l=$(sed -n 's/^buster-cc link //p' $f); "
-                    "printf 'build build/drivers/%%s.o: cc tools/wavefront/%%s.c\\n  flags = %%s %%s\\nbuild build/drivers/%%s: link build/drivers/%%s.o\\n  libs = %%s\\n' $2 $2 \"$h\" \"$c\" $1 $2 \"$l\"; "
+    return wfb_text("cd '%s' && export BUSTER_TOOLCHAIN=path BUSTER_HOST_ARCH=znver5 && " BUSTER_REVISION_PLACES "&& %s"
+                    "if [ -e $rev_flags ] && [ ! -e build/drivers.ninja ]; then mkdir -p build && h=$(./build.sh print-host-flags | tr '\\0' ' ') && { printf '%s'; "
+                    "for d in \"cc $rev_cc\" \"opt $rev_opt\" \"cxx $rev_cxx\"; do set -- $d; c=" BUSTER_REVISION_FLAGS("$1", "compile") "; l=" BUSTER_REVISION_FLAGS("$1", "link") "; "
+                    "[ -n \"$c\" ] || c='-O3 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -fno-pie'; [ -n \"$l\" ] || l=" BUSTER_REVISION_FLAGS("cc", "link") "; "
+                    "printf 'build build/drivers/%%s.o: cc %%s\\n  flags = %%s %%s\\nbuild build/drivers/buster-%%s: link build/drivers/%%s.o\\n  libs = %%s\\n' $1 $2 \"$h\" \"$c\" $1 $1 \"$l\"; "
                     "done; } > build/drivers.ninja || exit 1; fi; "
                     "p=; if [ -e build/drivers.ninja ]; then ninja -f build/drivers.ninja > build/drivers.log 2>&1 & p=$!; fi; ./build.sh --config %s > build/build.log 2>&1; s=$?; "
                     "[ -z \"$p\" ] || wait $p || s=1; [ $s = 0 ] || tail -n 30 build/build.log build/drivers.log >&2; exit $s",

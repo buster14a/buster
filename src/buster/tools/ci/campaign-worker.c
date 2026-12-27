@@ -1387,7 +1387,7 @@ static void prepare_tree(size_t extra, char** arguments)
     char* source_quoted = shell_quote(source);
     int config_status = 1;
     char* config = bash_value_status(&config_status,
-        "git -C %s ls-tree -rz %s -- build.sh CMakeLists.txt CMakePresets.json cmake src/buster/tools/codegen src/buster/tools/ci/{session-toolchain,hosted-release,setup-build-tools,install-hosted-tools}.c src/buster/tools/ci/hosted-tools.lock | sha256sum | cut -d' ' -f1",
+        "git -C %s ls-tree -rz %s -- build.sh CMakeLists.txt CMakePresets.json cmake {src/buster/,}tools/codegen {src/buster/,}tools/ci/{session-toolchain,hosted-release,setup-build-tools,install-hosted-tools}.c {src/buster/,}tools/ci/hosted-tools.lock | sha256sum | cut -d' ' -f1",
         controller_quoted, source_quoted);
     free(controller_quoted);
     free(source_quoted);

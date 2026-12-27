@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Every shape that wf_objcheck's rules look at (#5837), so that each of its seeded faults (tools/wavefront/
-// wf_objcheck_faults.c) has a place in this unit's object. wf_gates' objcheck gate compiles it with both paths and with
+// Every shape that wf_objcheck's rules look at (#5837), so that each of its seeded faults (src/tests/
+// compiler/objcheck_faults.c) has a place in this unit's object. wf_gates' objcheck gate compiles it with both paths and with
 // clang; it is never run. oc_join is named there.
 extern int external(int, ...);
 extern int external_data;

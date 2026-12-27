@@ -500,14 +500,14 @@ static bool compile_tool(const char* name, char* output_path, size_t capacity)
     char source[PATH_MAX];
     char output[PATH_MAX];
     format_text(source, sizeof(source), "%s/%s.c", tool_directory, name);
-    format_text(output, sizeof(output), "%s/ci-tools/%s", cache_directory, name);
+    format_text(output, sizeof(output), "%s/ci-tools-2/%s", cache_directory, name);
     bool need = access(output, X_OK) != 0 || source_newer(source, output);
     bool ok = true;
     if (need)
     {
         select_bootstrap_compiler();
         char directory[PATH_MAX];
-        format_text(directory, sizeof(directory), "%s/ci-tools", cache_directory);
+        format_text(directory, sizeof(directory), "%s/ci-tools-2", cache_directory);
         ok = make_directories(directory);
         char temporary[PATH_MAX];
         if (ok)
@@ -714,7 +714,7 @@ static void resolve_paths(void)
                 if (regular_file(candidate))
                 {
                     char root_candidate[PATH_MAX];
-                    format_text(root_candidate, sizeof(root_candidate), "%s/../..", executable);
+                    format_text(root_candidate, sizeof(root_candidate), "%s/../../../..", executable);
                     if (realpath(root_candidate, source_root) != NULL)
                     {
                         format_text(tool_directory, sizeof(tool_directory), "%s", executable);

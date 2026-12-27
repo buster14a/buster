@@ -45,7 +45,7 @@ tests' programs clang assembles
 assembler, disassembler, x86 semantics, target tables and branch sizing, and
 [#5396](https://github.com/buster14a/buster/issues/5396) the x86-64 encoder and
 the object writer, which no product used). The C compiler is the wavefront engine
-([#4961](https://github.com/buster14a/buster/issues/4961), `c_wavefront*.c`,
+([#4961](https://github.com/buster14a/buster/issues/4961), `compiler/`,
 built as `buster-cc` and `buster-wf`; [guide](docs/commands/wavefront.md));
 the earlier C compile path was deleted in
 [#5156](https://github.com/buster14a/buster/issues/5156). C++ and then Rust
@@ -162,7 +162,7 @@ for the issue, PR, review and commit conventions.
 Raw measurement evidence lives in
 [buster-performance/docs/measurements](https://github.com/buster14a/buster-performance/tree/main/docs/measurements):
 put new logs, receipts, one-off scripts and artifacts there (within its size
-limits; reusable measurement harnesses live in `tools/` here);
+limits; reusable measurement harnesses live in `src/buster/tools/dev/` here);
 push that repo and `buster14a/llm-memory` straight to `main` (rebase,
 `git push origin HEAD:main`; no PRs there), keep design summaries/links
 here, and migrate PR evidence there before merging it (the
@@ -196,14 +196,14 @@ aggregate field or initializer entry per line. Do not import buster-legacy's
 portability or infrastructure to match its style.
 
 Keep private test and benchmark fixtures in their owning unity unit, and
-regression programs under `tests/` as runtime data; follow the [build
+regression programs under `src/samples/` as runtime data; follow the [build
 ownership rules](docs/commands/build.md#unity-test-dependencies).
 
 ## Data-parallel first
 
 Design every stage and every pull request data-parallel, vectorized and
-branch-free first, as the linker (`link.c`, `foreign*.c`) and the wavefront
-compiler (`c_wavefront*.c`) are built. The tools include masks over many items,
+branch-free first, as the linker (`linker/`) and the wavefront
+compiler (`compiler/`) are built. The tools include masks over many items,
 prefix sums, in-register permutes as table lookups, compress and expand,
 sorting and segmented scans, bitsets, nearest-smaller-values and pointer
 jumping. Each function has one
@@ -362,8 +362,8 @@ wavefront compiler's gate is `wf_gates` ([guide](docs/commands/wavefront.md#wf_g
 
 ## Command and module index
 
-Source entry points below are relative to `src/buster/compiler/`, except
-`tools/` paths; each guide has the details. [Detailed section
+Source entry points below are relative to `src/buster/`, those of tests to
+`src/`; each guide has the details. [Detailed section
 index](docs/commands/README.md#detailed-sections).
 
 - `./build.sh, build-work`, `wf_bench --build-times` (against the base's) — [guide](docs/commands/build.md).
@@ -385,6 +385,8 @@ index](docs/commands/README.md#detailed-sections).
   [guide](docs/commands/ci.md#the-inventory).
 - `modules check` (what each module may use of the others) — `src/buster/tools/ci/modules.c` —
   [guide](docs/modules.md#the-check).
+- `restructure merge COMMIT` (a branch from before the files moved, #6269), `check` —
+  `src/buster/tools/ci/restructure.c` — [guide](docs/commands/restructure.md).
 - `build/compiler COMMAND`, `buster-ld`'s response files — `main.c` — [guide](docs/commands/driver.md).
 - `test-executable, benchmark-executable` — `linker/write.c` — [guide](docs/commands/executable.md).
 - `benchmark-floors, test-floors-input` — [guide](docs/commands/floors.md).
@@ -404,5 +406,5 @@ index](docs/commands/README.md#detailed-sections).
   [guide](docs/commands/linker-comparison.md).
 - `parallel, test-parallel` — `parallel.c` — [guide](docs/commands/parallel.md).
 - `dev.c, ab, time-runs, test-profile, paired` — [guide](docs/commands/profiling.md).
-- `buster-cxx, wf_cxx_check` (C++) — `cxx_*.c`, `tools/wavefront/` — [guide](docs/commands/cxx.md).
-- `buster-wf, buster-cc, wf_gates, wf_fuzz, wf_gen, wf_calls, wf_opt_diff, wf_pptok, wf_sema, wf_objcheck, wf_equiv, wf_number_test, wf_bench, wf_memtrace, wf_t3_trips` — `tools/wavefront/` — [guide](docs/commands/wavefront.md).
+- `buster-cxx, wf_cxx_check` (C++) — `compiler/cxx/`, `tests/compiler/cxx/` — [guide](docs/commands/cxx.md).
+- `buster-wf, buster-cc, wf_gates, wf_fuzz, wf_gen, wf_calls, wf_opt_diff, wf_pptok, wf_sema, wf_objcheck, wf_equiv, wf_number_test, wf_bench, wf_memtrace, wf_t3_trips` — `compiler/`, `tests/compiler/`, `tools/dev/` — [guide](docs/commands/wavefront.md).

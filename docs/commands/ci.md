@@ -174,7 +174,8 @@ nothing, since the queue tested it before it landed.
 
 - **One return per function.** The policy job's `Check one return per
   function` builds `src/buster/tools/ci/single_return.c` with `clang` and runs `check`
-  over every tracked C file under `src/` and `tools/` (#5182). It lexes each
+  over every tracked C file under `src/` (#5182), but for the samples and the
+  programs in `src/tests/tools/ci/`. It lexes each
   file, skipping comments, literals and directives; each `#elif`/`#else` arm
   starts from its `#if`'s state, and `#endif` resumes from the first arm's end.
   A function body with more than one `return`, or one before its end, fails
@@ -182,7 +183,7 @@ nothing, since the queue tested it before it landed.
   `path function`. From the repository root:
   ```sh
   clang -std=c17 -O2 -Wall -Wextra -Werror -o build/single_return src/buster/tools/ci/single_return.c
-  git ls-files -z -- 'src/*.[ch]' 'tools/*.[ch]' | build/single_return check
+  git ls-files -z -- 'src/*.[ch]' ':!src/samples' ':!src/tests/tools/ci' | build/single_return check
   ```
   The path list is NUL-separated on standard input; a terminal or empty input
   fails promptly with that piped command instead of waiting or passing an
@@ -191,7 +192,7 @@ nothing, since the queue tested it before it landed.
 - **Layout rules.** The policy job's `Check the coding style's layout rules`
   builds `src/buster/tools/ci/style.c` with `clang`, runs its samples (`style self-test`) and
   then `style check src/buster/tools/ci/style-allowed.txt` over every tracked path
-  (#5338, part of #5337). In C files under `src/` and `tools/` it checks
+  (#5338, part of #5337). In C files under `src/`, with the same two exceptions, it checks
   `braces` (a block for every `if`, `else`, `for`, `while`, `switch` and `do`),
   `brace-line` (the opening brace of a function, statement or type body starts
   its line; `else` gets a line of its own), `statements` (nothing after a
@@ -201,7 +202,7 @@ nothing, since the queue tested it before it landed.
   own `#ifndef NAME` and a lower-case name, which renames an identifier as
   `#define main tool_main` does, aside). `paths` fails a repository path
   with a file extension that those files' comments or a Markdown file name and
-  Git doesn't track; a path inside a longer one (a URL, another repository's)
+  Git doesn't track, also one without its `src/buster/` or `src/` in front (`linker/gc.c`, `tests/lane.c`); a path inside a longer one (a URL, another repository's)
   or with a component in capitals (`NAME.c`) is not read as one. Macro bodies
   and string literals aren't checked.
   The allowlist's lines are `rule path count`: the most breaks of the rule the

@@ -95,12 +95,12 @@ set(BUSTER_SOURCES
 # source goes where its time puts it.
 set(BUSTER_COMPILE_ORDER
     main_unit_executable.c main_unit_dynamic.c main_unit_link.c main.c
-    link_benchmark.c tools/dev/write_benchmark.c tools/dev/resolve_benchmark.c
+    link_benchmark.c write_benchmark.c resolve_benchmark.c
     import_benchmark.c lane_benchmark.c floors_benchmark.c)
 
 # The sources' indices in BUSTER_SOURCES, in BUSTER_COMPILE_ORDER's order, into `output`. Fails, naming it, for two
 # sources of one file name, which the order couldn't tell apart, for a file that the order names twice or that isn't a
-# source, and for a source that it doesn't name.
+# source, and for a source that it doesn't name. Fails too for a unit to leave out that isn't a source: it would be built.
 function(buster_compile_order output)
     set(names "")
     foreach(source IN LISTS BUSTER_SOURCES)
@@ -125,6 +125,11 @@ function(buster_compile_order output)
         string(REPLACE ";" " " remaining "${remaining}")
         buster_settings_fail("the compile order doesn't name ${remaining}")
     endif()
+    foreach(name IN LISTS BUSTER_DEVELOP_ON_DEMAND BUSTER_SANITIZER_ON_DEMAND)
+        if(NOT name IN_LIST names)
+            buster_settings_fail("the units to leave out name ${name}, which isn't a source")
+        endif()
+    endforeach()
     set(${output} ${indices} PARENT_SCOPE)
 endfunction()
 
@@ -508,7 +513,7 @@ set(BUSTER_LINE_TABLES_CODEGEN -mllvm -experimental-debug-variable-locations=fal
 # --only references (tools/dev/write_benchmark.c) and takes its stand-in, as it takes a scalar build's refusal (#4481).
 # Develop builds floors_benchmark.c, which also holds test-floors-input's tests.
 set(BUSTER_DEVELOP_ON_DEMAND
-    lane_benchmark.c tools/dev/write_benchmark.c import_benchmark.c link_benchmark.c tools/dev/resolve_benchmark.c)
+    lane_benchmark.c write_benchmark.c import_benchmark.c link_benchmark.c resolve_benchmark.c)
 
 # The units a sanitizer tree leaves out of every configuration's executable (#2639), and a BUSTER_OMIT_BENCHMARKS=1
 # tree too (#4617): Develop's on-demand units. The correctness inventory runs none of their commands, and on the hosted

@@ -218,7 +218,7 @@ took 54.9 s with the release's clang on the 9700X, and 69.5 s with the host's
 The configure step names the toolchain it configures with, CI's or `PATH`'s,
 and a tree configured with another clang starts afresh, as below: the first
 build after the switch rebuilds the tree. The tools a session runs itself
-(`clang` oracles, `llvm-*`) are still `PATH`'s; `PATH="$("${XDG_CACHE_HOME:-$HOME/.cache}/buster/ci-tools/session-toolchain" stage):$PATH"`
+(`clang` oracles, `llvm-*`) are still `PATH`'s; `PATH="$("${XDG_CACHE_HOME:-$HOME/.cache}/buster/ci-tools-2/session-toolchain" stage):$PATH"`
 gives a shell CI's (after `build.sh` compiled `src/buster/tools/ci/session-toolchain.c` there), and so
 the presets ([Presets and CTest](#presets-and-ctest)), which configure with
 `PATH`'s clang: with another first, they and `build.sh` start each other's
@@ -412,12 +412,12 @@ a few functions' stack slots).
 ### Unity test dependencies
 
 **Regression programs are runtime data** (#2053, #3629): a suite's ordinary inputs,
-expected outputs and case list live under `tests/`, which the tests read when
+expected outputs and case list live under `src/samples/`, which the tests read when
 they run, so that editing a case or adding one compiles and links
 nothing. A new ordinary regression program goes there, not into a C string:
 the foreign linker's link-order cases are under `src/samples/linker/`.
 C keeps what isn't data: independent oracles, generated inputs, guarded
-memory and the checks themselves. Nothing under `tests/` is a build input:
+memory and the checks themselves. Nothing under `src/samples/` is a build input:
 no generated C array, `#include` or `#embed` brings it back.
 
 The four `main.c` units (the driver's `main.c`, and `main_unit_link.c`,
@@ -493,7 +493,7 @@ names, fixture names and explicit nonstandard roots seed a literal quoted-includ
 closure. Every active descendant is checked regardless of suffix, extension or
 directory, including headers, `.inc` files and generated fixture data. The
 default is exactly one unity owner. A shared root never exempts a new child or
-prefix. Any `tests/` path in those unity dependency records fails even with
+prefix. Any `src/samples/` path in those unity dependency records fails even with
 one owner: runtime data must not enter the compiler through an include or
 embedding. Important nonstandard paths also assert the command's exact owner.
 Production implementation boundaries have separate exact path/owner rows even
@@ -1024,12 +1024,19 @@ for the shortest edit rather than Release in parts' code:
   promotion, last-call copies or benchmarks' bodies, for less optimizer work a
   part.
 - **The tests' own functions are `optnone` and `noinline`** (`--tests-optnone`),
-  as #681's pragma has the checker's: a function whose file's name has `_test_`,
-  `_test.`, `_tests.`, `test_` or `fuzz` in it. No source changes, and no
-  optimizer time on the tests; their commands run a few percent slower.
+  as #681's pragma has the checker's: a function whose file is in `src/tests/`,
+  or has `_test_`, `_test.`, `_tests.`, `test_` or `fuzz` in its name. No source
+  changes, and no optimizer time on the tests; their commands run a few percent
+  slower.
 - **DWARF 4 line tables** (`-gdwarf-4 -gline-tables-only`, whatever
   `BUSTER_DEBUG_INFO` says), which record no file's checksum, so that an edit
   of a file recompiles only the parts its edit changed.
+- **The heavy files are apart** (`--deal 90`). The hash of a file's path says
+  which part its functions begin in, so a move deals the files anew. After
+  #6269's, by bad luck, an edit of the linker waited 5.2 s instead of 3.9 s for
+  one large part. `--deal` is a number mixed into that hash. After a move, time
+  the edits (`wf_bench --build-times`), and if they are slower, try other
+  numbers: `presplit --report` prints each part's cost.
 
 **The benchmark units are built on demand**: Develop's executable leaves out
 the 10 `*_benchmark.c` units that `BUSTER_DEVELOP_ON_DEMAND`

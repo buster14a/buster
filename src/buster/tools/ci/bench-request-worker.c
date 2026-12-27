@@ -746,6 +746,25 @@ static void fetch_commit(const char* commit)
     }
 }
 
+// Whether the request's head or base is from before #6269's move of the files, whose map every later commit has. The selection names today's places: in an
+// old revision it would find nothing to measure, or another benchmark than the change's own.
+static bool is_before_move(const char* facts_path)
+{
+    static const char* const sides[] = { "head", "base" };
+    bool before = false;
+    for (size_t i = 0; i < sizeof(sides) / sizeof(sides[0]); i += 1)
+    {
+        char* commit = kv(facts_path, sides[i]);
+        fetch_commit(commit);
+        char object[512];
+        format_text(object, sizeof(object), "%s:src/buster/tools/ci/restructure.map", commit);
+        char* check[] = { "git", "-C", worker.root, "cat-file", "-e", object, NULL };
+        before = run_argv(check, NULL, NULL, true) != 0 || before;
+        free(commit);
+    }
+    return before;
+}
+
 static int api_call(const char* method, const char* endpoint, const char* input, char** out, size_t* out_len)
 {
     char* arguments[16];
@@ -1767,6 +1786,23 @@ static void request(size_t argc, char** argv)
                 post_body(pr, rejected_path, result);
                 summary_file(rejected_path);
                 free(rejected_path);
+                free(observed_at);
+                free(pinned_revision);
+                free(mode);
+                free(selector);
+                free(epoch);
+                proceed = false;
+            }
+            else if (is_before_move(facts_path))
+            {
+                char rejected_path[4096];
+                char result[4096];
+                format_text(rejected_path, sizeof(rejected_path), "%s/rejected.md", worker.work);
+                format_text(result, sizeof(result), "%s/rejected-comment.json", worker.work);
+                write_text_file(rejected_path, "This pull request, or the commit that it starts from, is from before the repository's files got new places (#6269). Its benchmarks can't be chosen or "
+                    "compared from here. Bring the branch over with `restructure merge origin/main`, as docs/commands/restructure.md says, and post a fresh command.\n");
+                post_body(pr, rejected_path, result);
+                summary_file(rejected_path);
                 free(observed_at);
                 free(pinned_revision);
                 free(mode);

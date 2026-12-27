@@ -1192,6 +1192,68 @@ static void check_written_explanation(const char* name)
     checked();
 }
 
+// A commit of the control repository like COMMIT, on PARENT or on nothing, and without the map of #6269's move if `before`.
+static char* moved_or_not(const char* commit, const char* parent, bool before)
+{
+    must(sh("GIT_INDEX_FILE=\"$W/move.index\" git -C \"$CTRL\" read-tree %s", commit), "read a tree");
+    must(before ? sh("GIT_INDEX_FILE=\"$W/move.index\" git -C \"$CTRL\" rm -q --cached src/buster/tools/ci/restructure.map") : 0, "take the map away");
+    char* tree = cap("GIT_INDEX_FILE=\"$W/move.index\" git -C \"$CTRL\" write-tree");
+    char* made = cap("GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid GIT_COMMITTER_NAME=Fixture GIT_COMMITTER_EMAIL=fixture@example.invalid git -C \"$CTRL\" commit-tree %s %s %s -m move",
+        tree, parent != NULL ? "-p" : "", parent != NULL ? parent : "");
+    free(tree);
+    return made;
+}
+
+// A branch that hasn't come over the move, one whose base alone is older, and one that went back behind it: each is refused, with the way over. The same
+// commits with the map are accepted.
+static void before_move_cases(void)
+{
+    static const char* const names[] = { "before-move", "base-before-move", "head-before-move", "after-move" };
+    static const bool before[][2] = { { true, true }, { true, false }, { false, true }, { false, false } };
+    const char* const now[2] = { base_sha, head_sha };
+    const char* const now_trees[2] = { base_tree_sha, head_tree_sha };
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i += 1)
+    {
+        char kept[2][sizeof(head_sha)];
+        char kept_trees[2][sizeof(head_tree_sha)];
+        char* base = moved_or_not(base_sha, NULL, before[i][0]);
+        char* head = moved_or_not(head_sha, base, before[i][1]);
+        char* const made[2] = { base, head };
+        char* const made_trees[2] = { cap("git -C \"$CTRL\" rev-parse %s^{tree}", base), cap("git -C \"$CTRL\" rev-parse %s^{tree}", head) };
+        must(sh("rm -rf \"$W/api-kept\" && cp -r \"$FX\" \"$W/api-kept\""), "keep the fixtures");
+        for (size_t side = 0; side < 2; side += 1)
+        {
+            format_text(kept[side], sizeof(kept[side]), "%s", now[side]);
+            format_text(kept_trees[side], sizeof(kept_trees[side]), "%s", now_trees[side]);
+            must(sh("sed -i 's/%s/%s/g; s/%s/%s/g' \"$FX/pr.json\" \"$FX/reviews.json\" \"$FX/head.json\" \"$FX/base.json\"", now[side], made[side], now_trees[side], made_trees[side]), "name the older revision");
+        }
+        format_text(base_sha, sizeof(base_sha), "%s", made[0]);
+        format_text(head_sha, sizeof(head_sha), "%s", made[1]);
+        char pin[sizeof(probe_pin)];
+        format_text(pin, sizeof(pin), "%s", probe_pin);
+        must(sh("rm -rf \"$W/probe\""), "take the last probe away");
+        run_probe_and_requests();
+        const bool accepted = !before[i][0] && !before[i][1];
+        request_case(names[i], accepted, 0, "/bench import", 101);
+        format_text(probe_pin, sizeof(probe_pin), "%s", pin);
+        char written[4096];
+        format_text(written, sizeof(written), "%s/request-%s/written.json", work, names[i]);
+        if (!accepted && sh("jq -e '.body | contains(\"restructure merge origin/main\")' \"%s\" > /dev/null", written) != 0)
+        {
+            fail_fixture("%s: a branch from before the move isn't told how to come over it", names[i]);
+        }
+        checked();
+        format_text(base_sha, sizeof(base_sha), "%s", kept[0]);
+        format_text(head_sha, sizeof(head_sha), "%s", kept[1]);
+        must(sh("rm -rf \"$FX\" && mv \"$W/api-kept\" \"$FX\""), "put the fixtures back");
+        for (size_t side = 0; side < 2; side += 1)
+        {
+            free(made[side]);
+            free(made_trees[side]);
+        }
+    }
+}
+
 static void run_requests(void)
 {
     request_case("complete", true, 0, "/bench import", 101);
@@ -1219,6 +1281,7 @@ static void run_requests(void)
         }
         checked();
     }
+    before_move_cases();
     request_case("typo", false, 0, "/bench lexre", 101);
     char typo_written[4096];
     format_text(typo_written, sizeof(typo_written), "%s/request-typo/written.json", work);

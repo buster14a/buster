@@ -8,7 +8,7 @@ design. Edit the owning guide when adding flags, tests or benchmarks. Do not
 append another repository-wide inventory to the root agent instructions.
 
 Commands run from the repository root. Source entry points below are relative
-to `src/buster/compiler/`, except paths beginning with `tools/`. A guide also
+to `src/buster/`, those of tests to `src/`. A guide also
 names its command-specific test and benchmark files. The commands in this
 table are entry points, not an exhaustive list of every subtest or flag.
 
@@ -33,6 +33,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `same-code` (two revisions' machine code) | `src/buster/tools/ci/same-code.c` | [same-code](same-code.md) |
 | `inventory check` (every test and check has an entry) | `src/buster/tools/ci/inventory.c`, `src/tests/inventory.txt` | [ci](ci.md#the-inventory) |
 | `modules check` (what each module may use of the others) | `src/buster/tools/ci/modules.c`, `src/buster/tools/ci/modules.txt` | [modules](../modules.md#the-check) |
+| `restructure merge, check` (a branch from before the files moved) | `src/buster/tools/ci/restructure.c`, `src/buster/tools/ci/restructure.map` | [restructure](restructure.md) |
 | `build/compiler COMMAND`, the usage message, `buster-ld`'s response files | `main.c`, `linker/response.c` | [driver](driver.md) |
 | `test-executable, benchmark-executable` | `linker/write.c` | [executable](executable.md) |
 | `benchmark-floors, test-floors-input` | `floors_benchmark.c` | [floors](floors.md) |
@@ -54,9 +55,9 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `dev.c build, asm` | `src/buster/tools/dev/performance/dev.c` | [hand-edit measurements](profiling.md#measuring-a-hand-edit) |
 | `parallel, test-parallel` | `parallel.c` | [parallel](parallel.md) |
 | `ab, time-runs, start-order, start-trace, test-profile` | `profile.c` | [profiling](profiling.md) |
-| `buster-wf, buster-cc, wf_gates, wf_bench, wf_memtrace` | `compiler/unit.c`, `tools/wavefront/` | [wavefront](wavefront.md), which lists its guides by subject |
+| `buster-wf, buster-cc, wf_gates, wf_bench, wf_memtrace` | `compiler/unit.c`, `tests/compiler/gates.c`, `tools/dev/` | [wavefront](wavefront.md), which lists its guides by subject |
 | register allocation in `buster-opt` (a design) | `compiler/opt/b2_soa.c` | [registers](../wavefront-registers.md) |
-| `buster-cxx, wf_cxx_check` (C++) | `compiler/cxx/state.h`, `cxx_*.c`, `tools/wavefront/` | [cxx](cxx.md) |
+| `buster-cxx, wf_cxx_check` (C++) | `compiler/cxx/`, `tests/compiler/cxx/check.c` | [cxx](cxx.md) |
 
 ## Detailed sections
 

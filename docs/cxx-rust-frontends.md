@@ -65,8 +65,8 @@ The owner's, of 22 and 23 December 2026:
 
 Only machinery is shared: arenas, hash buckets, interning, the work stack, the typed tape's format, the emitters and the
 object writer. C++ and Rust each keep their own types, declarations and instances. Anything else is shared only once R0
-shows that both need it. New files go in `src/buster/compiler/` as `wf_sem*.c`, `cxx_*.c` and `rs_*.c`. Separate drivers
-build `buster-cxx` and `buster-wf-rs`, so C's executable doesn't grow.
+shows that both need it. New files go in `sem/`, `cxx/` and `rust/` below `src/buster/compiler/`. Separate drivers build
+`buster-cxx` and `buster-rs`, so C's executable doesn't grow.
 
 The rows. X1 has built the first three, and X2 fixes the others:
 

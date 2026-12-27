@@ -8,7 +8,7 @@ option(BUSTER_FIXTURE_SPLIT "Exercise the production optimized-IR partition help
 option(BUSTER_FIXTURE_FAIL_SPLIT "Inject a failed splitter into the dependency fixture" OFF)
 set(BUSTER_FIXTURE_SANITIZER "" CACHE STRING "address or memory: every unit and the link instrumented, as a sanitizer build's")
 if(NOT DEFINED BUSTER_CODEGEN_MODULE_DIR)
-    get_filename_component(BUSTER_CODEGEN_MODULE_DIR ../../../cmake ABSOLUTE)
+    get_filename_component(BUSTER_CODEGEN_MODULE_DIR ../../../../cmake ABSOLUTE)
 endif()
 set(buster_parallel_codegen ${BUSTER_FIXTURE_SPLIT})
 # split.c's units, as Release splits them after the optimizer but where its units are in parts (BUSTER_RELEASE_PARTS,

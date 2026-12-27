@@ -54,7 +54,7 @@
 #endif
 
 // The C++ front end's text (#6135): 1 in buster-cxx, where the engine's lexer, interner and preprocessor read C++ and
-// a tile goes to cxx_text.c instead of the lowering. 0 everywhere else: C's drivers then compile the same tokens as
+// a tile goes to compiler/cxx/ instead of the lowering. 0 everywhere else: C's drivers then compile the same tokens as
 // before, so that what stands under it can't change them.
 #ifndef BUSTER_WF_CXX
 #define BUSTER_WF_CXX 0

@@ -625,7 +625,7 @@ stays isolated, and no instruction outside its block goes beyond v3.
 
 ## What stage 1 runs into
 
-Places on `main` that what is left of stage 1 has to change, by file (`c_wavefront_opt_...`):
+Places on `main` that what is left of stage 1 has to change, by file (`compiler/opt/...`):
 
 | File | What |
 | --- | --- |

@@ -4,7 +4,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const {list_artifacts, run_script} = require('../../.github/actions/vector-runtime/index.cjs');
+const {list_artifacts, run_script} = require('../../../../.github/actions/vector-runtime/index.cjs');
 
 const run_id = '11111111-2222-4333-8444-555555555555';
 const job_id = '66666666-7777-5888-9999-aaaaaaaaaaaa';
@@ -184,7 +184,7 @@ function reply(body)
             assert.equal(options.env.GITHUB_OUTPUT, '/fixture/output');
             assert.equal(options.env.BUSTER_SANITIZER, 'thread');
             assert.equal(options.env.VECTOR_ARTIFACT_NODE, process.execPath);
-            assert.equal(options.env.VECTOR_ARTIFACT_HELPER, require.resolve('../../.github/actions/vector-runtime/index.cjs'));
+            assert.equal(options.env.VECTOR_ARTIFACT_HELPER, require.resolve('../../../../.github/actions/vector-runtime/index.cjs'));
             return {status: 17};
         });
         assert.equal(status, 17, 'The action returns the shell failure unchanged.');

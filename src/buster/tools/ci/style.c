@@ -16,7 +16,7 @@
 // list, show, lines and check read every tracked path from standard input, NUL-separated (`git ls-files -z`); a
 // terminal or empty input is refused with the command to pipe, e.g.
 // `git ls-files -z | style check src/buster/tools/ci/style-allowed.txt`. C sources
-// and headers under src/ and tools/ are lexed once each (comments, literals and preprocessor directives skipped;
+// and headers under src/ (style_scan_file has the exceptions) are lexed once each (comments, literals and preprocessor directives skipped;
 // each #elif/#else arm starts from its #if's state and #endif resumes from the first arm's end, as single_return.c
 // does) and checked against:
 //
@@ -218,20 +218,25 @@ static bool style_is_path_part(char c)
     return is_identifier_part(c) || c == '.' || c == '/' || c == '-' || c == '+';
 }
 
-// The length of the repository root directory that starts the bytes, or 0.
+// The length of the directory that starts the bytes, or 0: one of the root's, or one below src/buster/ or src/, which a text may
+// leave out (style_is_there).
 static size_t style_root_length(const char* bytes, size_t length)
 {
     static const char* const roots[] = {
         "src/",
-        "tools/",
         "docs/",
         "cmake/",
-        "tests/",
         "web/",
         ".github/",
         ".githooks/",
         ".claude/",
         ".agents/",
+        "app/",
+        "compiler/",
+        "linker/",
+        "tools/",
+        "tests/",
+        "samples/",
     };
     size_t result = 0;
     for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); i += 1)
@@ -277,6 +282,20 @@ static bool style_path_is_missing(const char* path, size_t length)
     return candidate && extension;
 }
 
+// Whether a path is tracked as it stands, or below src/buster/ or src/.
+static bool style_is_there(const Style* style, const char* path, size_t length)
+{
+    static const char* const above[] = { "", "src/buster/", "src/" };
+    bool there = false;
+    for (size_t i = 0; !there && i < sizeof(above) / sizeof(above[0]); i += 1)
+    {
+        char full[1024];
+        const int written = snprintf(full, sizeof(full), "%s%.*s", above[i], (int)length, path);
+        there = written > 0 && (size_t)written < sizeof(full) && style_tracked(style, full, (size_t)written);
+    }
+    return there;
+}
+
 // Reports the repository paths these bytes name that aren't tracked. A path starts at one of the root directories,
 // not inside a longer path or word, runs over path characters, and loses the sentence's punctuation at its end; one
 // that runs into `*`, `{`, `<`, `$`, `[` or `%` is a pattern, not a path.
@@ -302,7 +321,7 @@ static void style_scan_paths(Style* style, size_t file, const char* bytes, size_
             {
                 trimmed -= 1;
             }
-            if (!pattern && !style_tracked(style, bytes + i, trimmed - i) && style_path_is_missing(bytes + i, trimmed - i))
+            if (!pattern && !style_is_there(style, bytes + i, trimmed - i) && style_path_is_missing(bytes + i, trimmed - i))
             {
                 style_break(style, file, STYLE_RULE_PATHS, line, "names a path that isn't in the repository", bytes + i, trimmed - i);
             }
@@ -875,11 +894,13 @@ static bool style_has_prefix(const char* path, const char* prefix)
     return strncmp(path, prefix, strlen(prefix)) == 0;
 }
 
-// Scans one file by its kind: a C source under src/ or tools/, a Markdown file, or nothing.
+// Scans one file by its kind: a C source under src/ that is no sample and no program of src/tests/tools/ci/, a Markdown file, or
+// nothing.
 static bool style_scan_file(Style* style, const char* path, const char* bytes, size_t length)
 {
     bool ok = true;
-    bool source = (style_has_prefix(path, "src/") || style_has_prefix(path, "tools/")) && (style_has_suffix(path, ".c") || style_has_suffix(path, ".h"));
+    bool covered = style_has_prefix(path, "src/") && !style_has_prefix(path, "src/samples/") && !style_has_prefix(path, "src/tests/tools/ci/");
+    bool source = covered && (style_has_suffix(path, ".c") || style_has_suffix(path, ".h"));
     // The notices name files of the works they credit, which aren't this repository's.
     bool markdown = style_has_suffix(path, ".md") && strcmp(path, "THIRD_PARTY_NOTICES.md") != 0;
     if (source || markdown)
@@ -1171,13 +1192,14 @@ static const StyleSample style_samples[] = {
         STYLE_RULE_PATHS,
         0,
         "See `src/a.c`, src/a.c. and [it](src/a.c#L3), the directory src/buster/tools/ci, a pattern src/*.c or src/a_{b,c}.c,\nanother repository's buster-performance/docs/gone.md and docs/measurements/x.md, a placeholder docs/NAME.md,\n"
-        "a link https://example.org/blob/abc/docs/gone.md, a build path build/src/gone.c and -Isrc/gone.h.\n",
+        "a link https://example.org/blob/abc/docs/gone.md, a build path build/src/gone.c and -Isrc/gone.h.\n"
+        "Without the first directories, linker/gc.c and `tests/lane.c`.\n",
     },
     {
         "docs/paths-broken.md",
         STYLE_RULE_PATHS,
-        3,
-        "See `src/gone.c`, and docs/gone.md.\nAlso src/buster/tools/ci/gone.sh\n",
+        5,
+        "See `src/gone.c`, and docs/gone.md.\nAlso src/buster/tools/ci/gone.sh\nand linker/gone.c and tests/style.c.\n",
     },
     {
         "src/paths-comments.c",
@@ -1204,6 +1226,8 @@ static int style_self_test(void)
         Style style = { 0 };
         style_track(&style, "src/a.c");
         style_track(&style, "src/buster/tools/ci/style.c");
+        style_track(&style, "src/buster/linker/gc.c");
+        style_track(&style, "src/tests/lane.c");
         bool scanned = style_scan_file(&style, sample->path, sample->text, strlen(sample->text));
         bool ok = scanned && style.file_count == 1;
         for (size_t rule = 0; ok && rule < STYLE_RULE_COUNT; rule += 1)

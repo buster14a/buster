@@ -429,6 +429,6 @@ check looks only at its place: hidden if it lives in a register, shown throughou
 - **Entries for types that nothing uses, and for string literals.**
 - **DWARF 4, DWARF64, split DWARF and compressed sections.**
 
-New code goes in `c_wavefront_debug.c`, beside the engine's other files. Reused: #5672's way of putting several engine
+New code goes in `debug.c` in `compiler/`, beside the engine's other files. Reused: #5672's way of putting several engine
 copies in one executable, `wf_objcheck`'s instruction walk, `wf_bench --pair --copies`, and the deleted tape path's
 DWARF writer (`c_tape_dwarf.c` at `bbd85c186ba5`) as a reference for the packer.

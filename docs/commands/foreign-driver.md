@@ -203,7 +203,7 @@ requirements. [Command index](README.md).
   objects' bytes and the resolution's, the conversion's and the writer's
   phases.
   [The command contract](../../docs/foreign-driver.md) has the details. Its tests
-  (`foreign_driver*_test.c`, `tests/linker/copy.c`, `tests/linker/bounds.c`)
+  (`tests/linker/driver*.c`, `tests/linker/copy.c`, `tests/linker/bounds.c`)
   run through `test-foreign --cross-check`, and `test-foreign-corpus`
   (`tests/linker/corpus.c`) compares it with lld and mold on a corpus
   ([Foreign corpus test](foreign-corpus.md#foreign-corpus-test)).

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// The test programs: whole programs for the tests and benchmarks of the linker (link.c, import.c, foreign*.c and
-// linker/write.c). link_program_generate makes one from LinkProgramOptions, deterministic from the seed and sized by
+// The test programs: whole programs for the tests and benchmarks of the linker (src/buster/linker/).
+// link_program_generate makes one from LinkProgramOptions, deterministic from the seed and sized by
 // the options, so that a benchmark can scale it up. It prints each translation unit as GNU assembly (AT&T syntax, with
 // function and data sections and CFI directives, as a compiler's -S output has them), assembles each with clang -c into
 // a directory of its own, and imports the objects into the link representation (import_object), binding each unit's

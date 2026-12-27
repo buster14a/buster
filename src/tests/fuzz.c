@@ -12,7 +12,7 @@
 #define BUSTER_FUZZ_DECOMPRESSED_BYTES (1u << 20)
 
 // The foreign linker's object parse: sections, global symbols and COMDAT groups, with every array bounded by the
-// input's own arena. A malformed object is normal; foreign_*' helpers record a failure and stop.
+// input's own arena. A malformed object is normal; the linker's helpers record a failure and stop.
 static void buster_fuzz_foreign_object(String8 bytes, Arena* arena)
 {
     ForeignObject object = { 0 };

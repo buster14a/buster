@@ -757,7 +757,7 @@ static void test_worker(Test *test)
     char wf[TEST_PATH];
     snprintf(wf, sizeof(wf), "%s/.github/workflows", repo);
     make_dirs(wf);
-    snprintf(dir, sizeof(dir), "%s/src/buster/compiler", repo);
+    snprintf(dir, sizeof(dir), "%s/src/buster/tools/dev", repo);
     make_dirs(dir);
     char path[TEST_PATH];
     path_join(path, sizeof(path), repo, "src/buster/tools/ci/bench-run.c");

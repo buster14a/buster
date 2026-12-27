@@ -904,7 +904,7 @@ static void wf_dr_host_tier(WfFx* fx)
         }
         const char* const newline = strchr(text, '\n');
         const bool one_line = newline != NULL && newline[1] == '\0';
-        if (rc != 1 || !one_line || strncmp(text, "buster-cc: error: ", 21u) != 0 || strstr(text, want) == NULL)
+        if (rc != 1 || !one_line || strncmp(text, "buster-cc: error: ", sizeof("buster-cc: error: ") - 1u) != 0 || strstr(text, want) == NULL)
         {
             wf_fx_fail(fx, "buster-cc --host-tier=%s: exit %d, not 1 with one line that says why: %s", names[i], rc, text);
         }

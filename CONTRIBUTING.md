@@ -11,7 +11,7 @@ URLs publicly.
 
 Store raw performance measurements, logs, captures, receipts and one-off scripts
 in [buster14a/buster-performance](https://github.com/buster14a/buster-performance/tree/main/docs/measurements),
-under `docs/measurements/`. Keep reusable measurement harnesses (under `tools/`),
+under `docs/measurements/`. Keep reusable measurement harnesses (under `src/buster/tools/dev/`),
 design documentation and evidence links in this repository. The required
 `Measurement storage policy` check rejects the retired
 `docs/measurements` path here, even on documentation-only pull requests. Move
@@ -39,12 +39,12 @@ An issue of any kind -- bug, enhancement, performance report, cleanup
 proposal, or test or documentation gap -- whose only subject is that code is
 moot: do not open or claim one, and do not fix it. The C compiler is the
 wavefront engine ([#4961](https://github.com/buster14a/buster/issues/4961),
-`c_wavefront*.c`); report its issues there,
+`src/buster/compiler/`); report its issues there,
 and leave evidence found against the deleted code, if it bears on wavefront,
 as a comment on #4961.
 
 Kept code remains reportable: `link.c` and the
-`foreign*.c` linker (`link-foreign` and `buster-ld`); the executable writer;
+`src/buster/linker/` linker (`link-foreign` and `buster-ld`); the executable writer;
 import and the runtime; lanes and parallelism; the profile tools; and the call
 graph check. This section does not
 retroactively close existing issues; a maintainer may close one whose only

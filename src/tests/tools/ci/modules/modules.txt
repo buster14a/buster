@@ -1,5 +1,4 @@
-# A small program for `modules --self-test` (src/buster/tools/ci/modules.c), whose cases change these files in memory, one
-# at a time.
+# A small program for `modules --self-test` (src/buster/tools/ci/modules.c), whose cases change it in memory, one at a time.
 program one main.c -std=c17
 program two main.c -std=c17 -DEXTRA=1
 

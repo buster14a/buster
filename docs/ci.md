@@ -2371,6 +2371,13 @@ permission. Being the author, an organization member, or having an association
 label in a webhook is insufficient. Fork PRs, drafts, closed PRs and PRs
 retargeted away from `main` are refused before native admission.
 
+A PR whose head or base is from before the files moved (#6269) is refused too,
+with the way to bring it over ([restructure](commands/restructure.md)). The
+selection and the harness check below know today's places alone: in an older
+revision they would find nothing to measure, or another benchmark. The tools that
+you start yourself (`wf_bench --sweep`, `--linker` and `--build-times`,
+`same-code`) and the nightly build revisions of either layout.
+
 Code trust is a separate condition. Before posting the command, establish one
 of the following against the exact head SHA:
 

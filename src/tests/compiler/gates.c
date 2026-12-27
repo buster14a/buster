@@ -1864,14 +1864,17 @@ static bool wf_build_wait(const WfGateCfg* cfg, uint32_t i)
 }
 
 // Whether FILE, compiled alone, includes under src/ nothing but the N files ALLOWED names, itself among them. NEVER, if
-// not NULL, names two more it may not include, for a file whose other includes are its own business (N is 0 then).
+// not NULL, names two more it may not include, for a file whose other includes are its own business (N is 0 then). All are
+// paths below src/buster/.
 static bool wf_b2_includes(const WfGateCfg* cfg, const char* file, const char* const* allowed, uint32_t n, const char* const* never)
 {
-    char src[PATH_MAX], src_inc[PATH_MAX + 8], deps[PATH_MAX], log[PATH_MAX];
-    snprintf(src, sizeof(src), "%s/src/buster/compiler/%s", cfg->repo, file);
+    char src[PATH_MAX], src_inc[PATH_MAX + 8], deps[PATH_MAX], log[PATH_MAX], root[PATH_MAX];
+    const char* const base = strrchr(file, '/') + 1;
+    const int root_length = snprintf(root, sizeof(root), "%s/src/buster/", cfg->repo);
+    snprintf(src, sizeof(src), "%s%s", root, file);
     snprintf(src_inc, sizeof(src_inc), "-I%s/src", cfg->repo);
-    snprintf(deps, sizeof(deps), "%s/%s.d", cfg->tmp_dir, file);
-    snprintf(log, sizeof(log), "%s/%s.log", cfg->tmp_dir, file);
+    snprintf(deps, sizeof(deps), "%s/%s.d", cfg->tmp_dir, base);
+    snprintf(log, sizeof(log), "%s/%s.log", cfg->tmp_dir, base);
     char* av[64];
     uint32_t k = 0u;
     av[k++] = (char*)cfg->clang_bin;
@@ -1910,9 +1913,8 @@ static bool wf_b2_includes(const WfGateCfg* cfg, const char* file, const char* c
     char* rest = NULL;
     for (char* path = strtok_r(text, " \\\n", &rest); path != NULL && ok; path = strtok_r(NULL, " \\\n", &rest))
     {
-        const char* const slash = strrchr(path, '/');
-        const char* const name = slash != NULL ? slash + 1 : path;
-        bool listed = n == 0u || slash == NULL;
+        const char* const name = strncmp(path, root, (size_t)root_length) == 0 ? path + root_length : path;
+        bool listed = n == 0u || strchr(path, '/') == NULL;
         for (uint32_t i = 0u; i < n && !listed; i += 1u)
         {
             listed = strcmp(name, allowed[i]) == 0;
@@ -2042,7 +2044,6 @@ static bool wf_gate_build(const WfGateCfg* cfg)
 {
     bool result = true;
     char src_inc[PATH_MAX + 8];
-    char wf_inc[PATH_MAX + 24];
     char drv_c[PATH_MAX];
     char cc_c[PATH_MAX];
     char opt_cc_c[PATH_MAX];
@@ -2056,7 +2057,6 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     char cc_obj[PATH_MAX];
     char opt_cc_obj[PATH_MAX];
     snprintf(src_inc, sizeof(src_inc), "-I%s/src", cfg->repo);
-    snprintf(wf_inc, sizeof(wf_inc), "-I%s/tools/wavefront", cfg->repo);
     snprintf(drv_c, sizeof(drv_c), "%s/src/tests/compiler/driver.c", cfg->repo);
     snprintf(cc_c, sizeof(cc_c), "%s/src/buster/app/cc.c", cfg->repo);
     snprintf(opt_cc_c, sizeof(opt_cc_c), "%s/src/buster/app/opt.c", cfg->repo);
@@ -2188,7 +2188,6 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     av[7][k++] = "-Werror";
     av[7][k++] = "-Wno-unused-function";
     av[7][k++] = src_inc;
-    av[7][k++] = wf_inc;
     av[7][k++] = opt_test_c;
     av[7][k++] = "-o";
     av[7][k++] = (char*)cfg->wf_opt_test_bin;
@@ -2209,7 +2208,6 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     av[8][k++] = "-Werror";
     av[8][k++] = "-Wno-unused-function";
     av[8][k++] = src_inc;
-    av[8][k++] = wf_inc;
     av[8][k++] = opt_test_c;
     av[8][k++] = "-o";
     av[8][k++] = (char*)cfg->wf_opt_test_san_bin;
@@ -2227,7 +2225,6 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     av[11][k++] = "-Werror";
     av[11][k++] = "-Wno-unused-function";
     av[11][k++] = src_inc;
-    av[11][k++] = wf_inc;
     av[11][k++] = opt_b1_test_c;
     av[11][k++] = "-o";
     av[11][k++] = (char*)cfg->wf_opt_b1_test_bin;
@@ -2248,7 +2245,6 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     av[12][k++] = "-Werror";
     av[12][k++] = "-Wno-unused-function";
     av[12][k++] = src_inc;
-    av[12][k++] = wf_inc;
     av[12][k++] = opt_b1_test_c;
     av[12][k++] = "-o";
     av[12][k++] = (char*)cfg->wf_opt_b1_test_san_bin;
@@ -2266,7 +2262,6 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     av[13][k++] = "-Werror";
     av[13][k++] = "-Wno-unused-function";
     av[13][k++] = src_inc;
-    av[13][k++] = wf_inc;
     av[13][k++] = opt_b2_test_c;
     av[13][k++] = "-o";
     av[13][k++] = (char*)cfg->wf_opt_b2_test_bin;
@@ -2288,7 +2283,6 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     av[14][k++] = "-Werror";
     av[14][k++] = "-Wno-unused-function";
     av[14][k++] = src_inc;
-    av[14][k++] = wf_inc;
     av[14][k++] = opt_b2_test_c;
     av[14][k++] = "-o";
     av[14][k++] = (char*)cfg->wf_opt_b2_test_san_bin;
@@ -2306,7 +2300,6 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     av[15][k++] = "-Werror";
     av[15][k++] = "-Wno-unused-function";
     av[15][k++] = src_inc;
-    av[15][k++] = wf_inc;
     av[15][k++] = opt_corpus_test_c;
     av[15][k++] = "-o";
     av[15][k++] = (char*)cfg->wf_opt_corpus_test_bin;
@@ -2325,7 +2318,6 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     av[16][k++] = "-Werror";
     av[16][k++] = "-Wno-unused-function";
     av[16][k++] = src_inc;
-    av[16][k++] = wf_inc;
     av[16][k++] = opt_corpus_test_c;
     av[16][k++] = "-o";
     av[16][k++] = (char*)cfg->wf_opt_corpus_test_san_bin;

@@ -15,7 +15,7 @@ runtime they need were implemented (`src/buster/lane.c`, `x86_64_encoder.c`,
 `linker/write.c`, `linker/write_impl.c`, `dynamic.c` and `snapshot.c`, with generated
 test programs in `link_program.c`). #5001 retired the direct path's binding,
 snapshot and dynamic inputs (`bind.c`, `snapshot.c`, `dynamic.c`): every C
-executable was then the foreign objects' link of its objects (`foreign*.c`, the
+executable was then the foreign objects' link of its objects (`linker/*.c`, the
 C driver's `check_driver_mixed_link`), and `benchmark-link` measures link-foreign
 against the other linkers ("The whole link"). The direct path's sections below
 are its record. #5156 then deleted the C compile path itself: the C driver,

@@ -420,7 +420,7 @@ static void clean_recorded_builds(void)
 
 static char* commit_driver_flags(void)
 {
-    must_bash("git -C \"$repo\" add build.sh tools/wavefront && git -C \"$repo\" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm flags", "driver flags commit");
+    must_bash("git -C \"$repo\" add build.sh src && git -C \"$repo\" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm flags", "driver flags commit");
     return cap_bash("git -C \"$repo\" rev-parse HEAD");
 }
 
@@ -431,8 +431,9 @@ static void expect_recorded(const char* line)
     must_bash(command, "a tree's drivers are built with its own flags");
 }
 
-// Each tree's drivers are built with that tree's drivers.flags and its build.sh's host flags (#5964). BEFORE has no
-// drivers.flags: it gets the fixed copy, and the log and the summary say so.
+// Each tree's drivers are built with that tree's drivers.flags and its build.sh's host flags (#5964). BEFORE is from before
+// #6269's move, so its files are elsewhere, and it has no drivers.flags: it gets the fixed copy, and the log and the summary
+// say so.
 static void driver_flags_cases(const char* before)
 {
     must_bash("mkdir \"$temporary/bin\"", "recording clang's directory");
@@ -490,7 +491,7 @@ static void driver_flags_cases(const char* before)
     // The fixed copy is the first drivers.flags' lists, whatever the file says now.
     expect_recorded("base -march=x86-64-v4 -mtune=znver5 -O3 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra "
         "-mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement "
-        "-mllvm -inline-threshold=100 -fno-pie -Isrc src/buster/app/cc.c -o buster-cc -static -Wl,--wrap=__register_frame_info "
+        "-mllvm -inline-threshold=100 -fno-pie -Isrc tools/wavefront/wf_cc.c -o buster-cc -static -Wl,--wrap=__register_frame_info "
         "-Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start");
     expect_recorded("head -march=x86-64-v4 -mtune=znver6 -O3 -mllvm -head -mllvm -more -Isrc src/buster/app/cc.c -o buster-cc -static -Wl,-e,head");
     must_bash("test \"$(cat \"$GITHUB_STEP_SUMMARY\")\" = \"$(grep 'fixed copy' \"$FIXTURE_LOG/output\")\" && "
@@ -499,6 +500,24 @@ static void driver_flags_cases(const char* before)
         "test \"$(\"$helper\" driver-flags \"$directory/base\")\" = 'fixed copy' && "
         "test \"$(\"$helper\" driver-flags \"$repo\")\" = tree", "the report names the tree with the fixed copy");
     clean_recorded_builds();
+
+    // A tree from before the move with flags of its own, whose list has buster-cc's old name.
+    export_env("before", before);
+    must_bash("git -C \"$repo\" worktree add -q --detach \"$temporary/old\" \"$before\" && cd \"$temporary/old\" && "
+        "printf 'buster-wf compile -O2\\nbuster-wf link -lm\\nbuster-wf-cc compile -O2 -mllvm -old\\nbuster-wf-cc link -static -Wl,-e,old\\n' > tools/wavefront/drivers.flags && "
+        "git add tools && git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm old", "a tree from before the move");
+    char* old = cap_bash("git -C \"$temporary/old\" rev-parse HEAD");
+    must_bash("git -C \"$repo\" worktree remove --force \"$temporary/old\"", "the tree's checkout");
+    write_text(summary, "");
+    if (prepare_with_recorded_clang("driver-flags-old", old) != 0)
+    {
+        fail_fixture("prepare failed with a base from before the move");
+    }
+    expect_recorded("base -march=x86-64-v4 -mtune=znver5 -O2 -mllvm -old -Isrc tools/wavefront/wf_cc.c -o buster-cc -static -Wl,-e,old");
+    expect_recorded("base -march=x86-64-v4 -mtune=znver5 -O2 -Wall -Wextra -Werror -static -Isrc tools/wavefront/wf_bench.c -o wf_bench -lm");
+    must_bash("test ! -s \"$GITHUB_STEP_SUMMARY\"", "a tree from before the move with its own flags needs no note");
+    clean_recorded_builds();
+    free(old);
 
     // A list that is there and can't be used fails, and never falls back.
 #define BUSTER_FIXTURE_FLAGS "buster-wf compile -O3\nbuster-wf link -lm\nbuster-cc link -static\n"
@@ -688,11 +707,10 @@ int main(void)
         }
         check_reaped("surviving nested-group process", mode_path);
     }
-    must_bash("mkdir -p \"$repo/cmake\" \"$repo/src/buster/tools/ci\" \"$repo/tools/wavefront\" \"$repo/src\" \"$temporary/runner\" && cp \"$root/src/buster/tools/ci/build-budget.c\" \"$repo/src/buster/tools/ci/\"", "fixture repo dirs");
-    must_bash("printf 'int main(void) { return 0; }\\n' > \"$repo/src/tests/compiler/driver.c\" && "
-        "printf 'void wf_cc_start(void) {}\\nint main(void) { return 0; }\\n' > \"$repo/src/buster/app/cc.c\" && "
-        "printf 'int main(void) { return 0; }\\n' > \"$repo/src/tests/compiler/gates.c\" && "
-        "printf 'int main(void) { return 0; }\\n' > \"$repo/src/buster/tools/dev/bench.c\"", "fixture wavefront sources");
+    // The first commit is from before #6269's move, and the next one moves its files.
+    must_bash("mkdir -p \"$repo/cmake\" \"$repo/src/buster/tools/ci\" \"$repo/tools/wavefront\" \"$temporary/runner\" && cp \"$root/src/buster/tools/ci/build-budget.c\" \"$repo/src/buster/tools/ci/\"", "fixture repo dirs");
+    must_bash("cd \"$repo/tools/wavefront\" && printf 'int main(void) { return 0; }\\n' | tee wf_driver.c wf_gates.c > wf_bench.c && "
+        "printf 'void wf_cc_start(void) {}\\nint main(void) { return 0; }\\n' > wf_cc.c", "fixture wavefront sources");
     write_fake_build();
     must_bash("git -C \"$repo\" -c init.templateDir= init -q && printf 'include(cmake/BusterCodegen.cmake)\\n' > \"$repo/CMakeLists.txt\" && printf 'set(flag -O2)\\n' > \"$repo/cmake/BusterCodegen.cmake\" && git -C \"$repo\" add . && git -C \"$repo\" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm initial", "fixture repo commit");
     format_text(helper_path, sizeof(helper_path), "%s/src/buster/tools/ci/build-benchmarks", repo);
@@ -724,6 +742,10 @@ int main(void)
     {
         fail_fixture("config-id ignored changed codegen");
     }
+    must_bash("cd \"$repo\" && mkdir -p src/buster/app src/buster/tools/dev src/tests/compiler && git mv tools/wavefront/wf_cc.c src/buster/app/cc.c && "
+        "git mv tools/wavefront/wf_driver.c src/tests/compiler/driver.c && git mv tools/wavefront/wf_gates.c src/tests/compiler/gates.c && "
+        "git mv tools/wavefront/wf_bench.c src/buster/tools/dev/bench.c && "
+        "printf 'buster-wf compile -O1\nbuster-wf link -lm\nbuster-cc compile -O1\nbuster-cc link -static -Wl,-e,wf_cc_start\n' > src/buster/app/drivers.flags && git add src", "the move");
     must_bash("printf 'int candidate;\\n' > \"$repo/candidate.c\" && git -C \"$repo\" add candidate.c && git -C \"$repo\" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm candidate", "candidate commit");
     char* same_config = cap_bash("\"$helper\" config-id HEAD");
     if (strcmp(same_config, changed_config) != 0)

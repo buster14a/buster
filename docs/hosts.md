@@ -62,7 +62,7 @@ What isn't offered is refused by name, with exit status 1.
 
 ## The system layer
 
-- **`os.h` is the only way to the system.** `os.h` already is that for the compiler, with 26 calls. Its
+- **`os.h` is the only way to the system.** For the compiler it already is, with 26 calls. Its
   functions get names of their own (`os_open`, `os_read`), because every module will include it.
 - **Three implementations:** Linux (today's raw calls, inline), macOS (libSystem) and Windows (Win32). Starting
   `buster-opt` from `buster-cc` is part of it. Windows has no `execve`, so there the driver starts a child, waits, and

@@ -416,7 +416,7 @@ int main(int argc, char** argv)
     char* single_check[] = { single_path, "check", 0 };
     char* single_list[] = { single_path, "list", 0 };
     const char* style_check_command = "git ls-files -z | style check src/buster/tools/ci/style-allowed.txt";
-    const char* single_command = "git ls-files -z -- 'src/*.[ch]' 'tools/*.[ch]' | single_return check";
+    const char* single_command = "git ls-files -z -- 'src/*.[ch]' ':!src/samples' ':!src/tests/tools/ci' | single_return check";
 
     expect_terminal_refusal(style_check, repo_cwd, style_check_command, "style check");
     expect_terminal_refusal(style_list, repo_cwd, "git ls-files -z | style list", "style list");
@@ -427,13 +427,13 @@ int main(int argc, char** argv)
     char* style_quoted[] = { style_path, "check", "a'b.txt", 0 };
     expect_terminal_refusal(style_quoted, repo_cwd, "git ls-files -z | style check 'a'\\''b.txt'", "style check with a quoted path");
     expect_terminal_refusal(single_check, repo_cwd, single_command, "single_return check");
-    expect_terminal_refusal(single_list, repo_cwd, "git ls-files -z -- 'src/*.[ch]' 'tools/*.[ch]' | single_return list", "single_return list");
+    expect_terminal_refusal(single_list, repo_cwd, "git ls-files -z -- 'src/*.[ch]' ':!src/samples' ':!src/tests/tools/ci' | single_return list", "single_return list");
 
     expect_empty_refusal(style_check, repo_cwd, INPUT_NULL, style_check_command, "style check with /dev/null");
     expect_empty_refusal(style_check, repo_cwd, INPUT_PIPE, style_check_command, "style check with an empty pipe");
     expect_empty_refusal(style_list, repo_cwd, INPUT_PIPE, "git ls-files -z | style list", "style list with an empty pipe");
     expect_empty_refusal(single_check, repo_cwd, INPUT_NULL, single_command, "single_return check with /dev/null");
-    expect_empty_refusal(single_list, repo_cwd, INPUT_PIPE, "git ls-files -z -- 'src/*.[ch]' 'tools/*.[ch]' | single_return list", "single_return list with an empty pipe");
+    expect_empty_refusal(single_list, repo_cwd, INPUT_PIPE, "git ls-files -z -- 'src/*.[ch]' ':!src/samples' ':!src/tests/tools/ci' | single_return list", "single_return list with an empty pipe");
 
     Run self_pty = run_process(style_self_test, repo_cwd, INPUT_PTY, 0, 0);
     check(!self_pty.timed_out && self_pty.status == 0, "style self-test passes with terminal stdin");

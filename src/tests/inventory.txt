@@ -623,6 +623,11 @@ rules/style
   owner    ci
   today    9700x.yml policy: Check the coding style's layout rules
 
+rules/old-places
+  proves   No file stands in a place that the move of #6269 has left, and a branch from before it can be merged
+  owner    ci
+  today    9700x.yml policy: Refuse files in the places that the move left
+
 rules/sign-offs
   proves   A pull request's commits carry their sign-offs
   owner    ci
@@ -754,6 +759,7 @@ ci/sanitizer-detectors
   proves   Every sanitizer that a job uses finds a planted fault first
   owner    ci
   today    hosted-correctness.yml draw-1: Set fatal sanitizer policy and verify every enabled detector
+  today    src/buster/tools/ci/sanitizers.c: src/samples/tools/ci/sanitizers
   today    drawn.yml draw-1: Set fatal sanitizer policy and verify detectors
   today    drawn.yml draw-1: Set fatal sanitizer policy and verify the wavefront item's detector
   today    hosts.yml v3: Set fatal sanitizer policy and verify the AVX2 item's detector

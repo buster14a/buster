@@ -42,6 +42,7 @@
 #define _GNU_SOURCE
 #include "../dev/driver_flags.h"
 #include "../dev/hot_functions.h"
+#include "../dev/revisions.h"
 #include "source_scan.h"
 
 #include <elf.h>
@@ -1399,22 +1400,22 @@ static bool compare_images(const char* base_path, const char* head_path, const R
 // ---------------------------------------------------------------------------
 
 // A shipped program: how a tree at DIR/ARM makes its text ARM.s/NAME.s, and the program itself. The drivers' flags are in
-// src/buster/app/drivers.flags, the linker's in its own build.
+// their list, the linker's in its own build. revisions.h has the places in an old tree and a new one.
 typedef struct Program Program;
 struct Program
 {
     const char* name;
-    const char* unit;
-    bool driver; // wavefront driver built from each revision's src/buster/app/drivers.flags; false for a program of CMake's
+    const char* unit; // of BUSTER_REVISION_PLACES
+    bool driver; // wavefront driver built from each revision's drivers.flags; false for a program of CMake's
     const char* hot[BUSTER_SAME_HOT];
 };
 
 static const Program same_programs[] = {
-    { "buster-cc", "src/buster/app/cc.c", true, { BUSTER_WF_HOT_ENGINE } },
-    { "buster-opt", "src/buster/app/opt.c", true, { BUSTER_WF_HOT_ENGINE, BUSTER_WF_HOT_OPTIMIZER } },
-    { "buster-cxx", "src/buster/app/cxx.c", true, { BUSTER_WF_HOT_CXX } },
-    { "buster-ld", "src/buster/app/ld.c", false, { BUSTER_WF_HOT_LINKER } },
-    { "buster-ldc", "src/buster/app/ldc.c", false, { BUSTER_WF_HOT_CLIENT } },
+    { "buster-cc", "$rev_cc", true, { BUSTER_WF_HOT_ENGINE } },
+    { "buster-opt", "$rev_opt", true, { BUSTER_WF_HOT_ENGINE, BUSTER_WF_HOT_OPTIMIZER } },
+    { "buster-cxx", "$rev_cxx", true, { BUSTER_WF_HOT_CXX } },
+    { "buster-ld", "$rev_ld", false, { BUSTER_WF_HOT_LINKER } },
+    { "buster-ldc", "$rev_ldc", false, { BUSTER_WF_HOT_CLIENT } },
 };
 
 #define BUSTER_SAME_PROGRAMS (sizeof(same_programs) / sizeof(same_programs[0]))
@@ -1571,12 +1572,12 @@ static int same_revisions(const char* directory, const char* base, const char* h
             {
                 char compile_flags[2048];
                 char link_flags[2048];
-                const char* const flags_path = same_text("%s/%s/" BUSTER_WF_DRIVER_FLAGS_PATH, directory, arms[arm]);
+                const char* const flags_path = same_text("%s/%s/%s", directory, arms[arm], wf_driver_flags_place(same_text("%s/%s", directory, arms[arm])));
                 if (!wf_driver_flags_resolve(flags_path, program->name, true, compile_flags, sizeof(compile_flags), link_flags, sizeof(link_flags), NULL))
                 {
                     same_die("cannot resolve %s flags from %s", program->name, flags_path);
                 }
-                commands[count] = same_text("set -e; cd '%s/%s'; clang $(cat ../%s.out/host) %s -Isrc -fno-verbose-asm -S %s -o %s.s; clang $(cat ../%s.out/host) -c %s.s -o %s.o; "
+                commands[count] = same_text("set -e; cd '%s/%s'; " BUSTER_REVISION_PLACES "; clang $(cat ../%s.out/host) %s -Isrc -fno-verbose-asm -S %s -o %s.s; clang $(cat ../%s.out/host) -c %s.s -o %s.o; "
                                             "clang %s.o -o %s %s",
                                             directory, arms[arm], arms[arm], compile_flags, program->unit, o, arms[arm], o, o, o, o, link_flags);
                 logs[count] = same_text("%s/%s.out/%s.log", directory, arms[arm], program->name);
@@ -1585,7 +1586,7 @@ static int same_revisions(const char* directory, const char* base, const char* h
             else
             {
                 // An assert's file and line are fixed in the text that is compared: they change wherever code moves to.
-                commands[count] = same_text("set -e; cd '%s/%s'; tree=$(cat ../%s.out/tree); command=$(ninja -C $tree -f build-Release.ninja -t commands %s | grep -E -- ' -c .*/%s$'); "
+                commands[count] = same_text("set -e; cd '%s/%s'; " BUSTER_REVISION_PLACES "; tree=$(cat ../%s.out/tree); command=$(ninja -C $tree -f build-Release.ninja -t commands %s | grep -E -- \" -c .*/%s\\$\"); "
                                             "cd $tree; eval \"$(printf '%%s' \"$command\" | sed -E 's/ -M[DTF]( [^ ]*\\.o(\\.d)?)?//g; s/ -o [^ ]*\\.o / /; s/ -c / -S /') "
                                             "-fno-verbose-asm -Wno-builtin-macro-redefined -D__LINE__=1 -D__FILE__='\\\"file\\\"' -o $OLDPWD/%s.s\"",
                                             directory, arms[arm], arms[arm], program->name, program->unit, o);

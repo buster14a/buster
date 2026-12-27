@@ -503,7 +503,7 @@ typedef enum WfsDriver
 } WfsDriver;
 
 static const char* const wfs_driver_names[WFS_DRIVERS] = { "buster-cc", "buster-opt", "buster-cxx" };
-static const char* const wfs_driver_units[WFS_DRIVERS] = { "app/cc.c", "app/opt.c", "app/cxx.c" };
+static const char* const wfs_driver_units[WFS_DRIVERS] = { "$rev_cc", "$rev_opt", "$rev_cxx" }; // BUSTER_REVISION_PLACES knows where
 
 // The driver of a sweep: only C++'s has its own corpus.
 static WfsDriver wfs_driver_of(const WfsSettings* settings)
@@ -558,9 +558,9 @@ static void wfs_tree(const char* directory, const char* side, const char* revisi
 {
     printf("%s is %s\n", side, wfb_corpora_ask(wfb_text("git log -1 --format='%%h %%s' %s", revision)));
     wfs_expect(wfs_shell("rm -rf '%s/src-%s' && mkdir -p '%s/src-%s' && git archive %s | tar -x -C '%s/src-%s' && cd '%s/src-%s' && "
-                         "BUSTER_HOST_ARCH=znver5 ./build.sh print-host-flags | tr '\\0' ' ' > ../%s.host && test -s ../%s.host && "
+                         BUSTER_REVISION_PLACES "&& BUSTER_HOST_ARCH=znver5 ./build.sh print-host-flags | tr '\\0' ' ' > ../%s.host && test -s ../%s.host && "
                          "if [ \"${BUSTER_TOOLCHAIN:-}\" = path ]; then dirname \"$(command -v clang)\"; "
-                         "else BUSTER_SOURCE_ROOT=$PWD \"${XDG_CACHE_HOME:-$HOME/.cache}/buster/ci-tools/session-toolchain\" stage; fi > ../%s.path",
+                         "else BUSTER_SOURCE_ROOT=$PWD \"${XDG_CACHE_HOME:-$HOME/.cache}/buster/$rev_cache/session-toolchain\" stage; fi > ../%s.path",
                          directory, side, directory, side, revision, directory, side, directory, side, side, side, side),
                wfb_text("preparing the %s", side));
 }
@@ -578,7 +578,7 @@ struct WfsFlags
 static WfsFlags wfs_flags(const char* directory, const char* side, WfsDriver which)
 {
     const char* const driver = wfs_driver_names[which];
-    const char* const path = wfb_text("%s/src-%s/" BUSTER_WF_DRIVER_FLAGS_PATH, directory, side);
+    const char* const path = wfb_text("%s/src-%s/%s", directory, side, wf_driver_flags_place(wfb_text("%s/src-%s", directory, side)));
     WfsFlags flags;
     bool legacy = false;
     if (!wf_driver_flags_resolve(path, driver, true, flags.compile, sizeof(flags.compile), flags.link, sizeof(flags.link), &legacy))
@@ -595,9 +595,9 @@ static WfsFlags wfs_flags(const char* directory, const char* side, WfsDriver whi
 static char* wfs_driver(const char* directory, const char* side, WfsDriver which, const WfsFlags* flags, const char* pad, const char* name)
 {
     const char* const padding = which == WFS_DRIVER_CXX ? wfb_text("printf '.section .text.unlikely,\"ax\",@progbits\\n.space %s, 0xcc\\n' | clang -x assembler -c -", pad)
-                                                        : wfb_text("clang -DWF_PAD_BYTES=%s -c src/buster/tools/dev/pad.c", pad);
-    return wfb_text("cd '%s/src-%s' && PATH=\"$(cat ../%s.path):$PATH\" && o=../%s/p%s && mkdir -p $o && "
-                    "clang $(cat ../%s.host) %s -DBUSTER_WF_HOT_PAD_BYTES=%s -Isrc -c tools/wavefront/%s -o $o/%s.o && "
+                                                        : wfb_text("clang -DWF_PAD_BYTES=%s -c $rev_pad", pad);
+    return wfb_text("cd '%s/src-%s' && " BUSTER_REVISION_PLACES "&& PATH=\"$(cat ../%s.path):$PATH\" && o=../%s/p%s && mkdir -p $o && "
+                    "clang $(cat ../%s.host) %s -DBUSTER_WF_HOT_PAD_BYTES=%s -Isrc -c %s -o $o/%s.o && "
                     "%s -o $o/%s-pad.o && "
                     "clang $o/%s-pad.o $o/%s.o -o $o/%s %s && rm $o/%s.o $o/%s-pad.o",
                     directory, side, side, side, pad, side, flags->compile, pad, wfs_driver_units[which], name, padding, name, name, name, name, flags->link, name, name);

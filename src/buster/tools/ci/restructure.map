@@ -202,9 +202,19 @@ word buster-wf-cc                               buster-cc
 word buster-wf-opt                              buster-opt
 word buster-wf-cxx                              buster-cxx
 
-# Both are about the old names.
+# These name old places on purpose, so a second run leaves them alone: the move's own tool and guide, what builds revisions from
+# before it, and documents that say what a file was called.
+keep docs/commands/restructure.md
+keep docs/structure.md
+keep src/buster/tools/ci/build-benchmarks.c
+keep src/buster/tools/ci/campaign-worker.c
+keep src/buster/tools/ci/nightly-worker.c
 keep src/buster/tools/ci/restructure.c
 keep src/buster/tools/ci/restructure.map
+keep src/buster/tools/dev/bench_times.c
+keep src/buster/tools/dev/driver_flags.h
+keep src/buster/tools/dev/revisions.h
+keep src/tests/tools/ci/build-benchmarks-fixtures.c
 
 # The samples whose texts follow the move. Every other one keeps each byte. Lists and catalogs say in their first lines who reads them:
 edit src/samples/compiler/calls/known.tsv

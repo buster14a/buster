@@ -2093,7 +2093,7 @@ static void load_states(const char* states_path)
     else
     {
         char* log_arguments[] = {
-            "git", "-C", history, "log", "--first-parent", "--diff-filter=A", "--format=%H", "main", "--", "src/buster/tools/ci/nightly.c", NULL
+            "git", "-C", history, "log", "--first-parent", "--diff-filter=A", "--format=%H", "main", "--", "src/buster/tools/ci/nightly.c", "tools/ci/nightly.c", NULL
         };
         int log_status = 1;
         char* log_output = capture_argv(log_arguments, NULL, NULL, 0, &log_status);
@@ -2189,11 +2189,18 @@ static void load_states(const char* states_path)
                 if (started)
                 {
                     append_line_fmt(states_path, "state\t%s\t%s\t%s\n", commit, parent, committed);
-                    char blob_key[128];
-                    format_text(blob_key, sizeof(blob_key), "%s:src/buster/tools/ci/nightly.c", commit);
-                    char* blob_arguments[] = { "git", "-C", history, "rev-parse", blob_key, NULL };
+                    // A state from before #6269's move has its worker at the second path.
+                    static const char* const places[] = { "src/buster/tools/ci/nightly.c", "tools/ci/nightly.c" };
                     int blob_status = 1;
-                    char* blob = capture_argv(blob_arguments, NULL, NULL, 0, &blob_status);
+                    char* blob = NULL;
+                    for (size_t place = 0; blob_status != 0 && place < sizeof(places) / sizeof(places[0]); place += 1)
+                    {
+                        char blob_key[128];
+                        format_text(blob_key, sizeof(blob_key), "%s:%s", commit, places[place]);
+                        char* blob_arguments[] = { "git", "-C", history, "rev-parse", "-q", "--verify", blob_key, NULL };
+                        free(blob);
+                        blob = capture_argv(blob_arguments, NULL, NULL, 0, &blob_status);
+                    }
                     if (blob_status == 0 && blob != NULL && valid_sha(blob))
                     {
                         char cached[PATH_MAX];

@@ -93,7 +93,7 @@ static const CallGraphAllowed call_graph_allowed[] = {
     { .functions = BUSTER_S8_INIT("executable_script_expr_has_absolute") },
 };
 
-// The recursion the style permits in the wavefront engine (c_wavefront*.c), checked in each driver's unit with
+// The recursion the style permits in the wavefront engine (src/buster/compiler/), checked in each driver's unit with
 // --wavefront (#5365). Each entry is preceded by a comment saying what bounds its depth.
 static const CallGraphAllowed call_graph_wavefront_allowed[] = {
     // Interim (#5443): the lowerer's descent into nested expressions, statement expressions, types, struct bodies and

@@ -40,27 +40,27 @@
 
 extern char** environ;
 
-#define CLIENT_TEST_TIMEOUT 120000    // milliseconds, for a link or a connection
-#define CLIENT_TEST_AFTER 5000        // for what stands behind the socket, once the client has ended
-#define CLIENT_TEST_ARGUMENTS 4096
-#define CLIENT_TEST_LONG 1500 // arguments of 64 bytes or so: more than BUSTER_LD_STACK_WIRE
-#define CLIENT_TEST_ENOUGH 20            // failures, after which the rest isn't run
+#define BUSTER_CLIENT_TEST_TIMEOUT 120000    // milliseconds, for a link or a connection
+#define BUSTER_CLIENT_TEST_AFTER 5000        // for what stands behind the socket, once the client has ended
+#define BUSTER_CLIENT_TEST_ARGUMENTS 4096
+#define BUSTER_CLIENT_TEST_LONG 1500 // arguments of 64 bytes or so: more than BUSTER_LD_STACK_WIRE
+#define BUSTER_CLIENT_TEST_ENOUGH 20            // failures, after which the rest isn't run
 
 // What stands behind the client's socket.
 typedef enum ClientTestDaemon
 {
-    CLIENT_TEST_RELAY,       // the real daemon, through a relay
-    CLIENT_TEST_NO_SOCKET,   // nothing
-    CLIENT_TEST_DEAD_SOCKET, // a socket on which nobody listens any more
+    BUSTER_CLIENT_TEST_RELAY,       // the real daemon, through a relay
+    BUSTER_CLIENT_TEST_NO_SOCKET,   // nothing
+    BUSTER_CLIENT_TEST_DEAD_SOCKET, // a socket on which nobody listens any more
     // False daemons, each for one connection.
-    CLIENT_TEST_HANGS_UP,      // before it reads the request
-    CLIENT_TEST_SAYS_NOTHING,  // after it has read the request
-    CLIENT_TEST_WRONG_MAGIC,   // the answer of a daemon of the version before, with status 0
-    CLIENT_TEST_HALF_ANSWER,   // half of the answer's header
-    CLIENT_TEST_SHORT_MESSAGE, // fewer bytes of messages than its header says, with status 0
-    CLIENT_TEST_LONG_MESSAGE,  // more messages than a client takes, with status 0
-    CLIENT_TEST_FALSE_DAEMONS_END,
-    CLIENT_TEST_SECOND_TRY = CLIENT_TEST_FALSE_DAEMONS_END, // hangs up once and relays the second connection
+    BUSTER_CLIENT_TEST_HANGS_UP,      // before it reads the request
+    BUSTER_CLIENT_TEST_SAYS_NOTHING,  // after it has read the request
+    BUSTER_CLIENT_TEST_WRONG_MAGIC,   // the answer of a daemon of the version before, with status 0
+    BUSTER_CLIENT_TEST_HALF_ANSWER,   // half of the answer's header
+    BUSTER_CLIENT_TEST_SHORT_MESSAGE, // fewer bytes of messages than its header says, with status 0
+    BUSTER_CLIENT_TEST_LONG_MESSAGE,  // more messages than a client takes, with status 0
+    BUSTER_CLIENT_TEST_FALSE_DAEMONS_END,
+    BUSTER_CLIENT_TEST_SECOND_TRY = BUSTER_CLIENT_TEST_FALSE_DAEMONS_END, // hangs up once and relays the second connection
 } ClientTestDaemon;
 
 static const char* const client_test_daemons[] = {
@@ -75,7 +75,7 @@ struct ClientTest
     char socket[160]; // the clients'
     char real[160];   // the real daemon's own
     char ld[PATH_MAX];
-    char* line[CLIENT_TEST_ARGUMENTS]; // the arguments of a link, from clang
+    char* line[BUSTER_CLIENT_TEST_ARGUMENTS]; // the arguments of a link, from clang
     int line_count;
     int line_input; // where its object stands
     pid_t daemon;
@@ -167,7 +167,7 @@ static pid_t client_test_start(char* const* arguments, const char* socket_path, 
 static int client_test_run(char* const* arguments, const char* socket_path, const char* log)
 {
     const pid_t child = client_test_start(arguments, socket_path, log);
-    return child > 0 ? client_test_wait(child, CLIENT_TEST_TIMEOUT) : -1;
+    return child > 0 ? client_test_wait(child, BUSTER_CLIENT_TEST_TIMEOUT) : -1;
 }
 
 // A file's bytes, which the caller frees, or null.
@@ -251,7 +251,7 @@ static int client_test_socket(const char* path, bool listens)
 static int client_test_accept(int listener)
 {
     struct pollfd coming = { .fd = listener, .events = POLLIN };
-    return poll(&coming, 1, CLIENT_TEST_TIMEOUT) == 1 ? accept(listener, NULL, NULL) : -1;
+    return poll(&coming, 1, BUSTER_CLIENT_TEST_TIMEOUT) == 1 ? accept(listener, NULL, NULL) : -1;
 }
 
 // Reads a request with all its arguments: header and payload in one buffer, or null if it isn't one of `count` arguments.
@@ -294,17 +294,17 @@ static bool client_test_relay(int client, const char* path, uint32_t count)
 static bool client_test_break(int client, ClientTestDaemon kind, uint32_t count)
 {
     bool good = true;
-    if (kind != CLIENT_TEST_HANGS_UP)
+    if (kind != BUSTER_CLIENT_TEST_HANGS_UP)
     {
         size_t length = 0;
         uint8_t* const request = client_test_request(client, count, &length);
         DaemonWireResponse response = { .magic = BUSTER_LD_MAGIC };
-        response.magic -= kind == CLIENT_TEST_WRONG_MAGIC ? 1u << 24 : 0u; // the version is its last byte
-        response.stderr_bytes = kind == CLIENT_TEST_SHORT_MESSAGE ? 100u : kind == CLIENT_TEST_LONG_MESSAGE ? BUSTER_LD_MAX_PAYLOAD + 1u : 0u;
-        const size_t answer = kind == CLIENT_TEST_SAYS_NOTHING ? 0 : kind == CLIENT_TEST_HALF_ANSWER ? sizeof(response) / 2 : sizeof(response);
+        response.magic -= kind == BUSTER_CLIENT_TEST_WRONG_MAGIC ? 1u << 24 : 0u; // the version is its last byte
+        response.stderr_bytes = kind == BUSTER_CLIENT_TEST_SHORT_MESSAGE ? 100u : kind == BUSTER_CLIENT_TEST_LONG_MESSAGE ? BUSTER_LD_MAX_PAYLOAD + 1u : 0u;
+        const size_t answer = kind == BUSTER_CLIENT_TEST_SAYS_NOTHING ? 0 : kind == BUSTER_CLIENT_TEST_HALF_ANSWER ? sizeof(response) / 2 : sizeof(response);
         good = request != NULL && client_test_move(client, &response, answer, false);
         // A client that has read enough may hang up meanwhile.
-        const size_t messages = kind == CLIENT_TEST_SHORT_MESSAGE ? 11u : kind == CLIENT_TEST_LONG_MESSAGE ? BUSTER_LD_MAX_PAYLOAD + 1u : 0u;
+        const size_t messages = kind == BUSTER_CLIENT_TEST_SHORT_MESSAGE ? 11u : kind == BUSTER_CLIENT_TEST_LONG_MESSAGE ? BUSTER_LD_MAX_PAYLOAD + 1u : 0u;
         char* const text = messages != 0u ? malloc(messages) : NULL;
         if (good && text != NULL)
         {
@@ -323,23 +323,23 @@ static pid_t client_test_behind(const ClientTest* test, ClientTestDaemon kind, c
 {
     pid_t child = 0;
     unlink(path);
-    if (kind != CLIENT_TEST_NO_SOCKET)
+    if (kind != BUSTER_CLIENT_TEST_NO_SOCKET)
     {
         const int listener = client_test_socket(path, true);
         fflush(stdout);
-        child = listener < 0 ? -1 : kind == CLIENT_TEST_DEAD_SOCKET ? 0 : fork();
-        if (child == 0 && kind != CLIENT_TEST_DEAD_SOCKET)
+        child = listener < 0 ? -1 : kind == BUSTER_CLIENT_TEST_DEAD_SOCKET ? 0 : fork();
+        if (child == 0 && kind != BUSTER_CLIENT_TEST_DEAD_SOCKET)
         {
             int client = client_test_accept(listener);
             bool good = client >= 0;
-            if (good && kind == CLIENT_TEST_SECOND_TRY)
+            if (good && kind == BUSTER_CLIENT_TEST_SECOND_TRY)
             {
                 close(client);
                 client = client_test_accept(listener);
                 good = client >= 0;
             }
             close(listener);
-            good = good && (kind == CLIENT_TEST_RELAY || kind == CLIENT_TEST_SECOND_TRY ? client_test_relay(client, test->real, count) : client_test_break(client, kind, count));
+            good = good && (kind == BUSTER_CLIENT_TEST_RELAY || kind == BUSTER_CLIENT_TEST_SECOND_TRY ? client_test_relay(client, test->real, count) : client_test_break(client, kind, count));
             _exit(good ? 0 : 1);
         }
         if (listener >= 0)
@@ -356,27 +356,27 @@ static pid_t client_test_behind(const ClientTest* test, ClientTestDaemon kind, c
 
 typedef enum ClientTestLink
 {
-    CLIENT_TEST_GOOD,
-    CLIENT_TEST_BAD,  // a symbol is missing
-    CLIENT_TEST_LONG_LINE,
+    BUSTER_CLIENT_TEST_GOOD,
+    BUSTER_CLIENT_TEST_BAD,  // a symbol is missing
+    BUSTER_CLIENT_TEST_LONG_LINE,
 } ClientTestLink;
 
 static const char* const client_test_links[] = { "good", "bad", "long" };
 
 // The command line of a link by `program`: how many arguments follow it.
-static uint32_t client_test_line(const ClientTest* test, const char* program, ClientTestLink link, char* arguments[CLIENT_TEST_ARGUMENTS])
+static uint32_t client_test_line(const ClientTest* test, const char* program, ClientTestLink link, char* arguments[BUSTER_CLIENT_TEST_ARGUMENTS])
 {
-    static char directories[CLIENT_TEST_LONG][80];
+    static char directories[BUSTER_CLIENT_TEST_LONG][80];
     uint32_t count = 0;
     arguments[count++] = (char*)program;
-    for (uint32_t i = 0; link == CLIENT_TEST_LONG_LINE && i < CLIENT_TEST_LONG; i += 1)
+    for (uint32_t i = 0; link == BUSTER_CLIENT_TEST_LONG_LINE && i < BUSTER_CLIENT_TEST_LONG; i += 1)
     {
         snprintf(directories[i], sizeof(directories[i]), "-L/no/directory/of/this/name/is/there/so/it/only/takes/room/%04u", i);
         arguments[count++] = directories[i];
     }
     for (int i = 0; i < test->line_count; i += 1)
     {
-        arguments[count++] = i == test->line_input && link == CLIENT_TEST_BAD ? (char*)client_test_path(test, "bad.o") : test->line[i];
+        arguments[count++] = i == test->line_input && link == BUSTER_CLIENT_TEST_BAD ? (char*)client_test_path(test, "bad.o") : test->line[i];
     }
     arguments[count] = NULL;
     return count - 1;
@@ -386,7 +386,7 @@ static uint32_t client_test_line(const ClientTest* test, const char* program, Cl
 // daemon serves: then status 127 and its message are right, and otherwise what a link without a daemon gives.
 static void client_test_case(ClientTest* test, const ClientTestClient* client, const char* program, ClientTestDaemon kind, ClientTestLink link, bool other)
 {
-    static char* arguments[CLIENT_TEST_ARGUMENTS];
+    static char* arguments[BUSTER_CLIENT_TEST_ARGUMENTS];
     char what[256], name[32];
     const char* const output = client_test_path(test, "output");
     const char* const log = client_test_path(test, "log");
@@ -394,7 +394,7 @@ static void client_test_case(ClientTest* test, const ClientTestClient* client, c
     unlink(output);
     const pid_t behind = client_test_behind(test, kind, test->socket, count);
     const int status = client_test_run(arguments, test->socket, log);
-    const int served = behind > 0 ? client_test_wait(behind, CLIENT_TEST_AFTER) : behind;
+    const int served = behind > 0 ? client_test_wait(behind, BUSTER_CLIENT_TEST_AFTER) : behind;
     snprintf(what, sizeof(what), "the %s link: the other side of the socket didn't get one whole request", client_test_links[link]);
     client_test_expect(test, served == 0, client->name, client_test_daemons[kind], what);
     if (other)
@@ -409,12 +409,12 @@ static void client_test_case(ClientTest* test, const ClientTestClient* client, c
     else
     {
         snprintf(what, sizeof(what), "the %s link ends with status %d", client_test_links[link], status);
-        client_test_expect(test, link == CLIENT_TEST_BAD ? status == 1 : status == 0, client->name, client_test_daemons[kind], what);
+        client_test_expect(test, link == BUSTER_CLIENT_TEST_BAD ? status == 1 : status == 0, client->name, client_test_daemons[kind], what);
         snprintf(name, sizeof(name), "%s.log", client_test_links[link]);
         snprintf(what, sizeof(what), "the %s link's messages aren't those of a link without a daemon", client_test_links[link]);
         client_test_expect(test, client_test_same(log, client_test_path(test, name)), client->name, client_test_daemons[kind], what);
         snprintf(what, sizeof(what), "the %s link's output isn't that of a link without a daemon", client_test_links[link]);
-        client_test_expect(test, link == CLIENT_TEST_BAD ? access(output, F_OK) != 0 : client_test_same(output, client_test_path(test, client_test_links[link])), client->name,
+        client_test_expect(test, link == BUSTER_CLIENT_TEST_BAD ? access(output, F_OK) != 0 : client_test_same(output, client_test_path(test, client_test_links[link])), client->name,
                            client_test_daemons[kind], what);
     }
 }
@@ -434,23 +434,23 @@ static bool client_test_ask(const ClientTest* test, const char* program, const c
 static void client_test_client(ClientTest* test, const ClientTestClient* client)
 {
     // Served: alone in its directory, where buster-ldc has nobody else to turn to.
-    for (uint32_t link = 0; test->failures < CLIENT_TEST_ENOUGH && link <= CLIENT_TEST_LONG_LINE; link += 1)
+    for (uint32_t link = 0; test->failures < BUSTER_CLIENT_TEST_ENOUGH && link <= BUSTER_CLIENT_TEST_LONG_LINE; link += 1)
     {
-        client_test_case(test, client, client->alone, CLIENT_TEST_RELAY, (ClientTestLink)link, false);
-        client_test_case(test, client, client->beside, CLIENT_TEST_RELAY, (ClientTestLink)link, false);
+        client_test_case(test, client, client->alone, BUSTER_CLIENT_TEST_RELAY, (ClientTestLink)link, false);
+        client_test_case(test, client, client->beside, BUSTER_CLIENT_TEST_RELAY, (ClientTestLink)link, false);
     }
     // By itself, or not at all.
-    for (uint32_t kind = CLIENT_TEST_NO_SOCKET; test->failures < CLIENT_TEST_ENOUGH && kind < CLIENT_TEST_FALSE_DAEMONS_END; kind += 1)
+    for (uint32_t kind = BUSTER_CLIENT_TEST_NO_SOCKET; test->failures < BUSTER_CLIENT_TEST_ENOUGH && kind < BUSTER_CLIENT_TEST_FALSE_DAEMONS_END; kind += 1)
     {
-        for (uint32_t link = 0; link <= CLIENT_TEST_LONG_LINE; link += 1)
+        for (uint32_t link = 0; link <= BUSTER_CLIENT_TEST_LONG_LINE; link += 1)
         {
             client_test_case(test, client, client->beside, (ClientTestDaemon)kind, (ClientTestLink)link, false);
         }
-        client_test_case(test, client, client->alone, (ClientTestDaemon)kind, CLIENT_TEST_GOOD, !client->links);
+        client_test_case(test, client, client->alone, (ClientTestDaemon)kind, BUSTER_CLIENT_TEST_GOOD, !client->links);
     }
-    if (!client->links && test->failures < CLIENT_TEST_ENOUGH)
+    if (!client->links && test->failures < BUSTER_CLIENT_TEST_ENOUGH)
     {
-        client_test_case(test, client, client->beside, CLIENT_TEST_SECOND_TRY, CLIENT_TEST_GOOD, false);
+        client_test_case(test, client, client->beside, BUSTER_CLIENT_TEST_SECOND_TRY, BUSTER_CLIENT_TEST_GOOD, false);
     }
     static const char* const forms[] = { "spaced", "equals", "variable" };
     for (uint32_t i = 0; i < 3; i += 1)
@@ -479,21 +479,21 @@ static bool client_test_prepare(ClientTest* test)
     size_t length = 0;
     char* const text = ready ? client_test_read(client_test_path(test, "line"), &length) : NULL;
     test->line_input = -1;
-    for (char* word = text != NULL ? strtok(text, "\n") : NULL; word != NULL && test->line_count < CLIENT_TEST_ARGUMENTS - CLIENT_TEST_LONG - 2; word = strtok(NULL, "\n"))
+    for (char* word = text != NULL ? strtok(text, "\n") : NULL; word != NULL && test->line_count < BUSTER_CLIENT_TEST_ARGUMENTS - BUSTER_CLIENT_TEST_LONG - 2; word = strtok(NULL, "\n"))
     {
         test->line_input = strcmp(word, objects[0]) == 0 ? test->line_count : test->line_input;
         test->line[test->line_count] = word;
         test->line_count += 1;
     }
     ready = ready && test->line_input >= 0;
-    for (uint32_t link = 0; ready && link <= CLIENT_TEST_LONG_LINE; link += 1)
+    for (uint32_t link = 0; ready && link <= BUSTER_CLIENT_TEST_LONG_LINE; link += 1)
     {
-        static char* arguments[CLIENT_TEST_ARGUMENTS];
+        static char* arguments[BUSTER_CLIENT_TEST_ARGUMENTS];
         char log[32];
         snprintf(log, sizeof(log), "%s.log", client_test_links[link]);
         (void)client_test_line(test, test->ld, (ClientTestLink)link, arguments);
         const int status = client_test_run(arguments, NULL, client_test_path(test, log));
-        ready = link == CLIENT_TEST_BAD ? status == 1 && access(output, F_OK) != 0 : status == 0 && rename(output, client_test_path(test, client_test_links[link])) == 0;
+        ready = link == BUSTER_CLIENT_TEST_BAD ? status == 1 && access(output, F_OK) != 0 : status == 0 && rename(output, client_test_path(test, client_test_links[link])) == 0;
     }
     char* const program[] = { (char*)client_test_path(test, "good"), NULL };
     return ready && client_test_run(program, NULL, "/dev/null") == 0;
@@ -578,7 +578,7 @@ int main(int argc, char** argv)
             {
                 kill(test.daemon, SIGKILL);
             }
-            client_test_expect(&test, client_test_wait(test.daemon, CLIENT_TEST_TIMEOUT) == 0, last->name, "the daemon", "it doesn't end with status 0 after --stop");
+            client_test_expect(&test, client_test_wait(test.daemon, BUSTER_CLIENT_TEST_TIMEOUT) == 0, last->name, "the daemon", "it doesn't end with status 0 after --stop");
             client_test_expect(&test, client_test_ask(&test, last->alone, "--stop", "spaced", test.real, 1), last->name, "a daemon that has stopped", "--stop finds one");
         }
         printf("buster-ld's clients: %u checks of %u clients, %u failures\n", test.checks, count, test.failures);

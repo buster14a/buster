@@ -1313,9 +1313,9 @@ static void wfm_build_pin_tool(const WfmOptions* options)
     char pin_root[BUSTER_WFM_PATH];
     char source[BUSTER_WFM_PATH];
     char pin_real[BUSTER_WFM_PATH];
-    if (realpath("tools/wavefront", source) == NULL || realpath(options->pin, pin_real) == NULL)
+    if (realpath("src/buster/tools/dev", source) == NULL || realpath(options->pin, pin_real) == NULL)
     {
-        wfm_fail("cannot resolve tools/wavefront (run from the repository root) or the Pin kit %s", options->pin);
+        wfm_fail("cannot resolve src/buster/tools/dev (run from the repository root) or the Pin kit %s", options->pin);
     }
     wfm_format(path, sizeof(path), "%s/makefile", options->work);
     FILE* const file = fopen(path, "w");
@@ -1327,8 +1327,8 @@ static void wfm_build_pin_tool(const WfmOptions* options)
     fprintf(file, "include $(CONFIG_ROOT)/makefile.config\n");
     fprintf(file, "vpath %%.cpp %s\n", source);
     fprintf(file, "TOOL_CXXFLAGS += -I%s\n", source);
-    fprintf(file, "TOOL_ROOTS := wf_memtrace\n");
-    fprintf(file, "$(OBJDIR)wf_memtrace$(OBJ_SUFFIX): %s/wf_memtrace.h\n", source);
+    fprintf(file, "TOOL_ROOTS := memtrace_pin\n");
+    fprintf(file, "$(OBJDIR)memtrace_pin$(OBJ_SUFFIX): %s/memtrace.h\n", source);
     fprintf(file, "include $(TOOLS_ROOT)/Config/makefile.default.rules\n");
     fclose(file);
     wfm_format(pin_root, sizeof(pin_root), "PIN_ROOT=%s", pin_real);
@@ -1338,7 +1338,7 @@ static void wfm_build_pin_tool(const WfmOptions* options)
         "-C",
         (char*)options->work,
         pin_root,
-        "obj-intel64/wf_memtrace.so",
+        "obj-intel64/memtrace_pin.so",
         NULL,
     };
     wfm_run_or_fail(argv, NULL, "building the Pin tool");
@@ -1544,7 +1544,7 @@ static void wfm_trace(const WfmOptions* options)
     }
     wfm_format(driver, sizeof(driver), "%s/buster-cc-marks", options->work);
     wfm_format(pin, sizeof(pin), "%s/pin", options->pin);
-    wfm_format(tool, sizeof(tool), "%s/obj-intel64/wf_memtrace.so", options->work);
+    wfm_format(tool, sizeof(tool), "%s/obj-intel64/memtrace_pin.so", options->work);
     wfm_format(slots, sizeof(slots), "%s.slotspec", options->prefix);
     wfm_build_driver(options, driver);
     wfm_build_pin_tool(options);

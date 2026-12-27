@@ -16,7 +16,7 @@ on:
       - cmake/**
       - src/buster/tools/ci/session-toolchain.c
       - src/buster/app/drivers.flags
-      - tools/wavefront/wf_bench*.c
+      - src/buster/tools/dev/bench*.c
       - src/buster/app/cc.c
       - src/buster/tools/dev/hot_functions.h
       - src/buster/app/opt.c

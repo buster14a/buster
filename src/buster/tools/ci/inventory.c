@@ -917,7 +917,7 @@ static bool way_find(Facts* facts, const Way* way)
         kind = KIND_GATE;
         name = job;
     }
-    else if (slice_starts(name, "src/tests/tools/ci/"))
+    else if (slice_starts(name, "src/tests/tools/ci/") || slice_starts(name, "src/samples/tools/ci/"))
     {
         // check_runs holds the program to it.
         found = true;
@@ -1075,16 +1075,18 @@ static void command_seen(void* context, Literal literal)
     }
 }
 
-// No test stands there unrun: each file of src/tests/tools/ci is reached from a workflow or a row, each test command of
-// build/compiler has a row, and each workflow that is only called has a caller.
+// No test stands there unrun: each file of src/tests/tools/ci and each sample of src/samples/tools/ci is reached from a workflow
+// or a row, each test command of build/compiler has a row, and each workflow that is only called has a caller.
 static void check_runs(Facts* facts, const Inventory* inventory, Problems* problems)
 {
-    static const char* const directories[] = { "src/tests/tools/ci", "src/buster/tools/ci" };
+    static const char* const directories[] = { "src/tests/tools/ci", "src/samples/tools/ci", "src/buster/tools/ci" };
+    const size_t tools = sizeof(directories) / sizeof(directories[0]) - 1;
     Reach reach = { 0 };
     for (size_t i = 0; i < inventory->way_count; i += 1)
     {
         const Way* way = inventory->ways + i;
-        const size_t colon = slice_find(way->text, ": src/tests/tools/ci/");
+        const size_t test = slice_find(way->text, ": src/tests/tools/ci/");
+        const size_t colon = test != SIZE_MAX ? test : slice_find(way->text, ": src/samples/tools/ci/");
         if (colon != SIZE_MAX)
         {
             reach.references = source_grow(reach.references, &reach.reference_capacity, reach.reference_count + 1, sizeof(Reference));
@@ -1092,15 +1094,15 @@ static void check_runs(Facts* facts, const Inventory* inventory, Problems* probl
             reach.reference_count += 1;
         }
     }
-    for (size_t d = 0; d < 2; d += 1)
+    for (size_t d = 0; d <= tools; d += 1)
     {
-        char** names = directory_names(facts->root, directories[d], d == 0 ? "" : ".c");
+        char** names = directory_names(facts->root, directories[d], d != tools ? "" : ".c");
         for (size_t i = 0; names[i] != NULL; i += 1)
         {
             char path[PATH_MAX];
             snprintf(path, sizeof(path), "%s/%s", directories[d], names[i]);
             reach.files = source_grow(reach.files, &reach.capacity, reach.count + 1, sizeof(Reached));
-            reach.files[reach.count] = (Reached){ .path = strdup(path), .needed = d == 0 };
+            reach.files[reach.count] = (Reached){ .path = strdup(path), .needed = d != tools };
             reach.count += 1;
             free(names[i]);
         }
@@ -1325,7 +1327,7 @@ static bool self_test(void)
         { "src/tests/compiler/gates_fixtures.c", "static int wf_fx_main(int argc, char** argv)\n{\n    static const char* const names[] = {\n        \"diag\",\n    };\n}\n" },
         { ".github/workflows/9700x.yml",
           "name: Tests\non:\n  push:\njobs:\n  glue:\n    name: Glue\n    steps:\n      - uses: actions/checkout@1234 # v6\n      - name: Run them\n        run: |\n          fixtures=(\n"
-          "            'three|clang src/tests/tools/ci/three.c -o \"$T/three\" && \"$T/three\"'\n          )\n  call:\n    uses: ./.github/workflows/checks.yml\n" },
+          "            'three|clang src/tests/tools/ci/three.c -o \"$T/three\" && \"$T/three\" src/samples/tools/ci/rows'\n          )\n  call:\n    uses: ./.github/workflows/checks.yml\n" },
         { ".github/workflows/checks.yml",
           "name: Checks\non:\n  workflow_call:\njobs:\n  one:\n    name: One\n    steps: &steps\n      - name: Check out the tree\n        uses: actions/checkout@1234\n      - id: x\n"
           "        name: \"Verify the link of ${{ matrix.y }}\"\n        run: ./link\n      - name: Verify the host\n        run: |\n          clang src/buster/tools/ci/tool.c -o \"$T/tool\"\n"
@@ -1337,6 +1339,7 @@ static bool self_test(void)
         { "src/tests/tools/ci/three.h", "\n" },
         { "src/tests/tools/ci/helper.c", "int main(void)\n" },
         { "src/tests/tools/ci/data/one", "\n" },
+        { "src/samples/tools/ci/rows/one", "\n" },
         { "src/tests/tools/ci/by-hand", "\n" },
     };
     // One file written over, and what the check has to say then; the first is right.
@@ -1387,6 +1390,7 @@ static bool self_test(void)
         // What runs: named by nothing, in a comment, in a message, in a longer name, as another directory's file, by a file that
         // doesn't run itself, or only printed; and in two forms that do run it.
         { { "src/tests/tools/ci/four.c", "int main(void)\n" }, "src/tests/tools/ci/four.c: this tool finds nothing" },
+        { { "src/samples/tools/ci/unread/one", "\n" }, "src/samples/tools/ci/unread: this tool finds nothing" },
         { { "src/tests/tools/ci/helper.c", "// src/tests/tools/ci/four.c\n/* compile(\"src/tests/tools/ci/four.c\") */\n" }, NULL },
         { { "src/tests/tools/ci/three.c", "#include \"three.h\"\n// cc src/tests/tools/ci/helper.c\n" }, "src/tests/tools/ci/helper.c: this tool finds nothing" },
         { { "src/tests/tools/ci/three.c", "#include \"three.h\"\nfprintf(stderr, \"see src/tests/tools/ci/helper.c\\n\");\nprintf(\"src/tests/tools/ci/helper.c\");\n" }, "src/tests/tools/ci/helper.c: this tool finds nothing" },

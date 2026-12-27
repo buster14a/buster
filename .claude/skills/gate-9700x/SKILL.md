@@ -1,6 +1,6 @@
 ---
 name: gate-9700x
-description: Times a change to the wavefront compiler against its merge base on the Ryzen 7 9700X and decides the 1% gate. Use before opening or queueing a pull request that changes src/buster/compiler/c_wavefront*.c or its build flags, and when a review asks for timings of the final head. Not for the linker or for documentation.
+description: Times a change to the wavefront compiler against its merge base on the Ryzen 7 9700X and decides the 1% gate. Use before opening or queueing a pull request that changes src/buster/compiler/ or its build flags, and when a review asks for timings of the final head. Not for the linker or for documentation.
 ---
 
 Use `wf_bench --sweep`. Don't write build, gate or summary scripts for this: the command has the placements, copies, arm

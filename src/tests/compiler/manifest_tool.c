@@ -113,11 +113,8 @@ static int write_manifest(const char* path)
                 {
                     memcpy(copy, fields[f], lens[f]);
                     copy[lens[f]] = '\0';
-                    if (f == 0u) jobs[count].source = copy;
-                    else if (f == 1u) jobs[count].object = copy;
-                    else if (f == 2u) jobs[count].dep = copy;
-                    else if (f == 3u) jobs[count].target = copy;
-                    else jobs[count].request = copy;
+                    char** const texts[] = { &jobs[count].source, &jobs[count].object, &jobs[count].dep, &jobs[count].target, &jobs[count].request };
+                    *texts[f] = copy;
                     jobs[count].len[f] = lens[f];
                 }
             }

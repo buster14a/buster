@@ -2693,46 +2693,48 @@ static bool wf_isa_audit_repo(const char* repo, uint32_t* out_header_ops, uint32
         free(htext);
     }
 
-    // Scan all shipped compiler sources under src/buster/compiler/ (c_wavefront*.[ch], cxx*.[ch])
-    if (ok)
+    // Scan all sources of the compiler. Each of its directories has to have some, so that one that moves isn't left out.
+    static const char* const directories[] = {
+        "src/buster/compiler",
+        "src/buster/compiler/cxx",
+        "src/buster/compiler/opt",
+        "src/buster/compiler/opt/x86_64",
+    };
+    for (size_t d = 0u; ok && d < sizeof(directories) / sizeof(directories[0]); d += 1u)
     {
-        snprintf(path, sizeof(path), "%s/src/buster/compiler", repo);
+        snprintf(path, sizeof(path), "%s/%s", repo, directories[d]);
+        const uint32_t before = files_scanned;
         DIR* const dir = opendir(path);
-        if (dir == NULL)
+        for (const struct dirent* de = dir != NULL ? readdir(dir) : NULL; de != NULL; de = readdir(dir))
         {
-            fprintf(stderr, "wf_host_isa_test: FAIL cannot open %s\n", path);
-            ok = false;
-        }
-        else
-        {
-            for (const struct dirent* de = readdir(dir); de != NULL; de = readdir(dir))
+            const char* const fn = de->d_name;
+            const size_t flen = strlen(fn);
+            if (flen > 2u && (strcmp(fn + flen - 2u, ".c") == 0 || strcmp(fn + flen - 2u, ".h") == 0))
             {
-                const char* const fn = de->d_name;
-                const size_t flen = strlen(fn);
-                const bool is_ch = flen > 2u && (strcmp(fn + flen - 2u, ".c") == 0 || strcmp(fn + flen - 2u, ".h") == 0);
-                const bool is_wf = strncmp(fn, "c_wavefront", 11u) == 0 || strncmp(fn, "cxx", 3u) == 0;
-                if (is_ch && is_wf)
-                {
-                    char fpath[4096];
-                    snprintf(fpath, sizeof(fpath), "%s/%s", path, fn);
-                    files_scanned += 1u;
-                    ok = wf_isa_audit_source_file(fpath, &missing) && ok;
-                }
+                char fpath[4096];
+                snprintf(fpath, sizeof(fpath), "%s/%s", path, fn);
+                files_scanned += 1u;
+                ok = wf_isa_audit_source_file(fpath, &missing) && ok;
             }
+        }
+        if (dir != NULL)
+        {
             (void)closedir(dir);
+        }
+        if (files_scanned == before)
+        {
+            fprintf(stderr, "wf_host_isa_test: FAIL no sources in %s\n", path);
+            ok = false;
         }
     }
 
-    // Scan shipped wavefront driver files under tools/wavefront/
+    // Scan the drivers and the system layer.
     static const char* const driver_files[] = {
+        "src/buster/os.h",
         "src/buster/app/cc.c",
         "src/buster/app/cc_start.c",
-        "src/buster/compiler/cli.c",
         "src/buster/app/opt.c",
-        "src/buster/compiler/opt/cli.c",
-        "src/buster/compiler/opt/cli_record.c",
         "src/buster/app/cxx.c",
-        "src/buster/compiler/cxx/print.c",
         "src/tests/compiler/driver.c",
     };
     for (uint32_t fi = 0u; ok && fi < (uint32_t)(sizeof(driver_files) / sizeof(driver_files[0])); fi += 1u)

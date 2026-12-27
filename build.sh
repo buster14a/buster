@@ -162,7 +162,8 @@ fi
 session_toolchain()
 {
     local source="$root/src/buster/tools/ci/session-toolchain.c" output temp
-    output="${XDG_CACHE_HOME:-$HOME/.cache}/buster/ci-tools/session-toolchain"
+    # The 2: a checkout from before #6269's move compiles its own into ci-tools, which look for its files in other places.
+    output="${XDG_CACHE_HOME:-$HOME/.cache}/buster/ci-tools-2/session-toolchain"
     if [ ! -x "$output" ] || [ "$source" -nt "$output" ]; then
         [ -n "$bootstrap_compiler" ] || return 1
         mkdir -p -- "${output%/*}" || return 1

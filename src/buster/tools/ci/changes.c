@@ -86,6 +86,8 @@
 // The host predicate, the build's explicit vector target, the draws' probe of it and the script that builds the probe
 // (changes_vector_policy).
 #define BUSTER_CHANGES_HOST_ISA "src/buster/isa.h"
+// Where the benchmarks that are units of their own are.
+#define BUSTER_CHANGES_UNITS "src/buster/tools/dev/"
 #define BUSTER_CHANGES_SETTINGS "cmake/BusterSettings.cmake"
 #define BUSTER_CHANGES_PROBE "src/buster/tools/ci/vector-probe.c"
 #define BUSTER_CHANGES_DRAW_SCRIPT "src/buster/tools/ci/vector-draw.c"
@@ -321,7 +323,7 @@ static const char* const changes_fixed_names[CHANGES_FIXED_COUNT] = {
 // the CI tools and their fixtures, the paired reader the job self-tests, the build's description, and the compiler
 // sources the fixtures copy (bench-run.c's profile.c and profile_order.h, bench-request.c's import_benchmark.c), and
 // build-benchmarks.c's reader of the drivers' flags. A merge-queue candidate runs them whatever it changes.
-#define BUSTER_CHANGES_GLUE_PATHS "\\.github/.*|src/buster/tools/ci/.*|src/tests/tools/ci/.*|src/buster/tools/dev/performance/paired\\.c|build\\.sh|CMakeLists\\.txt|CMakePresets\\.json|cmake/.*|src/buster/compiler/(profile\\.c|profile_order\\.h|import_benchmark\\.c)|tools/wavefront/wf_driver_flags\\.h"
+#define BUSTER_CHANGES_GLUE_PATHS "\\.github/.*|src/buster/tools/ci/.*|src/tests/tools/ci/.*|src/samples/tools/.*|src/buster/tools/dev/performance/paired\\.c|build\\.sh|CMakeLists\\.txt|CMakePresets\\.json|cmake/.*|src/buster/tools/dev/(profile\\.c|profile_order\\.h|import_benchmark\\.c|driver_flags\\.h)"
 
 // The workflows a merge-queue candidate calls where they apply (#1430), by file stem: .github/workflows/NAME.yml, which
 // 9700x.yml's job auxiliary-NAME calls. Each runs on its own for a pull request that changes a path its
@@ -333,8 +335,8 @@ typedef struct ChangesBenchmark ChangesBenchmark;
 struct ChangesBenchmark
 {
     const char* name;
-    // A translation unit of its own (the build's *_benchmark.c, cmake/BusterSettings.cmake), whose includes it
-    // measures; or, for one in main.c's units, `sources`.
+    // A translation unit of its own in src/buster/tools/dev/ (the build's *_benchmark.c, cmake/BusterSettings.cmake),
+    // whose includes it measures; or, for the compiler, `sources`.
     const char* unit;
     // ERE alternatives of the files under src/buster/compiler/ that define the functions it calls, transitively.
     const char* sources;
@@ -353,11 +355,11 @@ struct ChangesBenchmark
 static const ChangesBenchmark changes_benchmarks[] = {
     {
         .name = "executable",
-        .unit = "tools/dev/write_benchmark.c",
+        .unit = "write_benchmark.c",
     },
     {
         .name = "foreign",
-        .unit = "tools/dev/resolve_benchmark.c",
+        .unit = "resolve_benchmark.c",
     },
     {
         .name = "import",
@@ -371,12 +373,13 @@ static const ChangesBenchmark changes_benchmarks[] = {
         .name = "link",
         .unit = "link_benchmark.c",
         // It runs link-foreign, whose conversion and debug sections its unit doesn't include.
-        .paths = "src/buster/compiler/(foreign[a-z0-9_]*|runtime|inflate|zstd_decompress)\\.c",
+        .paths = "src/buster/linker/[a-z0-9_]*\\.c",
     },
     {
         .name = "wavefront",
-        .sources = "c_wavefront[a-z0-9_]*",
-        .paths = "src/buster/compiler/c_wavefront[a-z0-9_]*\\.(c|h)|tools/wavefront/.*\\.(c|h)|tools/wavefront/(wf_cc_glibc\\.allow|drivers\\.flags)",
+        .sources = "[a-z0-9_]*",
+        // C's engine and optimizer without the C++ front end, its drivers, its tests and its tools.
+        .paths = "src/buster/compiler/([a-z0-9_]*|opt/.*)\\.(c|h)|src/buster/os\\.h|src/buster/app/(cc|cc_start|opt|cxx)\\.c|src/buster/app/(cc_glibc\\.allow|drivers\\.flags)|src/tests/compiler/.*\\.(c|h)|src/buster/tools/dev/(bench|driver_flags|hot_functions|memtrace|opt_bench|pad|revisions|t3_trips)[a-z_]*\\.(c|h)",
     },
 };
 
@@ -831,7 +834,7 @@ static TextList changes_includes(const char* root, Text unit)
             Text line;
             while (text_next_line(source, &offset, &line))
             {
-                // ^[[:space:]]*#[[:space:]]*include[[:space:]]*[<"](buster/[^>"\n]*)[>"]
+                // ^[[:space:]]*#[[:space:]]*include[[:space:]]*[<"]((buster|tests)/[^>"\n]*)[>"]
                 size_t i = 0;
                 while (i < line.length && strchr(" \t\v\f\r", line.data[i]) != NULL)
                 {
@@ -858,7 +861,7 @@ static TextList changes_includes(const char* root, Text unit)
                 {
                     const char terminator = rest.data[0] == '"' ? '"' : '>';
                     const Text path_text = { .data = rest.data + 1, .length = rest.length - 1 };
-                    if (text_starts_with(path_text, "buster/"))
+                    if (text_starts_with(path_text, "buster/") || text_starts_with(path_text, "tests/"))
                     {
                         const char* name = path_text.data;
                         const char* close = memchr(name, terminator, path_text.length);
@@ -892,7 +895,7 @@ static const TextList* changes_unit_closure(const char* root, uint32_t benchmark
     }
     if (!changes_closure_read[benchmark])
     {
-        changes_closures[benchmark] = changes_includes(root, text_concat(text_c("src/buster/compiler/"), text_c(changes_benchmarks[benchmark].unit)));
+        changes_closures[benchmark] = changes_includes(root, text_concat(text_c(BUSTER_CHANGES_UNITS), text_c(changes_benchmarks[benchmark].unit)));
         changes_closure_read[benchmark] = true;
     }
     return &changes_closures[benchmark];
@@ -972,8 +975,8 @@ static ChangesResult changes_decide(const ChangesInput* input)
             result.code = !document || text_starts_with(files->items[i], "docs/performance/");
         }
         regfree(&documentation);
-        result.fixed[CHANGES_BASELINES] = changes_files_match("src/buster/compiler/", "(link|floors)_benchmark\\.c|floors_input\\.c|runtime_paths\\.h", "", files);
-        result.fixed[CHANGES_FOREIGN] = changes_files_match("src/buster/compiler/", "foreign_benchmark", "\\.c", files);
+        result.fixed[CHANGES_BASELINES] = changes_files_match("src/buster/", "tools/dev/((link|floors)_benchmark|floors_input)\\.c|linker/runtime_paths\\.h", "", files);
+        result.fixed[CHANGES_FOREIGN] = changes_files_match(BUSTER_CHANGES_UNITS, "resolve_benchmark", "\\.c", files);
         result.fixed[CHANGES_GLUE] = changes_files_match("", BUSTER_CHANGES_GLUE_PATHS, "", files);
         // The qualification's inputs: the readers and tools, the schema, and the pages the publisher reads at the
         // pull request's commit (src/buster/tools/dev/performance/publish.c); and its steps and harnesses' pin, which
@@ -1704,13 +1707,13 @@ static const ChangesFixture changes_fixtures[] = {
         .unmeasured = "link lanes wavefront",
     },
     {
-        // #2053: runtime fixtures and their catalogs are under tests/, never Markdown, which counts as documentation.
-        .name = "runtime fixtures and catalogs under tests/ are code",
-        .files = "src/samples/linker/catalog.tsv src/samples/linker/0001.c tests/arena/0001.c",
+        // #2053: samples and their catalogs are never Markdown, which counts as documentation.
+        .name = "samples and their catalogs are code",
+        .files = "src/samples/linker/catalog.tsv src/samples/linker/0001.c src/samples/tools/0001.c",
         .outputs_true = "code",
     },
     {
-        .name = "a Markdown file under tests/ is documentation, so no fixture or catalog is one",
+        .name = "a Markdown file among the samples is documentation, so no sample or catalog is one",
         .files = "src/samples/linker/README.md",
         .outputs_false = "code",
     },
@@ -2125,10 +2128,10 @@ static void changes_test_auxiliary(ChangesTest* test, Text workflow, const char*
         { "cmake/**", "cmake/a/b/c.cmake", true },
         { "cmake/**", "cmakefile", false },
         { "tests/foreign-corpus/**", "tests/foreign-corpus/test.c", true },
-        { "src/buster/compiler/foreign_link*.c", "src/buster/linker/convert.c", true },
-        { "src/buster/compiler/foreign_link*.c", "src/buster/linker/convert_lanes.c", true },
-        { "src/buster/compiler/foreign_link*.c", "src/buster/compiler/foreign_link/x.c", false },
-        { "src/buster/compiler/foreign_link*.c", "src/buster/compiler/foreign_link.h", false },
+        { "src/buster/linker/convert*.c", "src/buster/linker/convert.c", true },
+        { "src/buster/linker/convert*.c", "src/buster/linker/convert_lanes.c", true },
+        { "src/buster/linker/convert*.c", "src/buster/linker/convert/x.c", false },
+        { "src/buster/linker/convert*.c", "src/buster/linker/convert.h", false },
         { "src/buster/tools/ci/build_ownership*.h", "src/buster/tools/ci/build_ownership_units.h", true },
         { "a?c", "abc", true },
         { "a?c", "a/c", false },
@@ -2597,7 +2600,7 @@ static void changes_test_sources(ChangesTest* test, const char* root)
         }
         closedir(listing);
     }
-    changes_expect(test, sources.count > 50, "the sources", text_c(directory));
+    changes_expect(test, sources.count > 10, "the sources", text_c(directory));
     for (uint32_t i = 0; i < BUSTER_CHANGES_BENCHMARK_COUNT; i += 1)
     {
         const char* name = changes_benchmarks[i].name;
@@ -2605,7 +2608,7 @@ static void changes_test_sources(ChangesTest* test, const char* root)
         const char* patterns = changes_benchmarks[i].sources;
         if (unit != NULL)
         {
-            changes_expect(test, regular_file(path_join(directory, text_c(unit))), "a benchmark's unit", text_c(unit));
+            changes_expect(test, regular_file(path_join(root, text_concat(text_c(BUSTER_CHANGES_UNITS), text_c(unit)))), "a benchmark's unit", text_c(unit));
         }
         else
         {

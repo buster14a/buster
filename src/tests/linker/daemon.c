@@ -73,20 +73,20 @@
 
 extern char** environ;
 
-#define DAEMON_TEST_PATH_BYTES 512
-#define DAEMON_TEST_OUTPUT_BYTES 4096
-#define DAEMON_TEST_ENVIRONMENT 256
+#define BUSTER_DAEMON_TEST_PATH_BYTES 512
+#define BUSTER_DAEMON_TEST_OUTPUT_BYTES 4096
+#define BUSTER_DAEMON_TEST_ENVIRONMENT 256
 // How long a process may take before the test kills it (a link, a run, the daemon after --stop), in milliseconds.
-#define DAEMON_TEST_TIMEOUT 120000
+#define BUSTER_DAEMON_TEST_TIMEOUT 120000
 // How long the daemon may take to listen on its socket, in nanoseconds; the test checks after 0.1 ms, then after each
 // pause twice as long as the last, up to 10 ms.
-#define DAEMON_TEST_START_TIMEOUT 30000000000LL
+#define BUSTER_DAEMON_TEST_START_TIMEOUT 30000000000LL
 // BUSTER_LD_MAGIC, the first word of a request and of its response, and an older version's.
-#define DAEMON_TEST_OLD_MAGIC (BUSTER_LD_MAGIC - (1u << 24)) // the version is its last byte
+#define BUSTER_DAEMON_TEST_OLD_MAGIC (BUSTER_LD_MAGIC - (1u << 24)) // the version is its last byte
 // The turns that two files take (daemon_test_beside_turns): this many at least, and on coarse times on until as many were
 // hidden, at most the second number.
-#define DAEMON_TEST_TURNS 20
-#define DAEMON_TEST_TURNS_MOST 4000
+#define BUSTER_DAEMON_TEST_TURNS 20
+#define BUSTER_DAEMON_TEST_TURNS_MOST 4000
 
 typedef struct DaemonTestProgram DaemonTestProgram;
 struct DaemonTestProgram
@@ -124,14 +124,14 @@ static const DaemonTestProgram daemon_test_programs[] = {
     },
 };
 
-#define DAEMON_TEST_PROGRAMS (sizeof(daemon_test_programs) / sizeof(daemon_test_programs[0]))
+#define BUSTER_DAEMON_TEST_PROGRAMS (sizeof(daemon_test_programs) / sizeof(daemon_test_programs[0]))
 
 typedef struct DaemonTestRun DaemonTestRun;
 struct DaemonTestRun
 {
     int status;
     uint64_t length;
-    char output[DAEMON_TEST_OUTPUT_BYTES];
+    char output[BUSTER_DAEMON_TEST_OUTPUT_BYTES];
 };
 
 typedef struct DaemonTest DaemonTest;
@@ -141,10 +141,10 @@ struct DaemonTest
     // What the clients of daemon_test_client run: `ld`, or --client's.
     const char* client;
     const char* clang;
-    char directory[DAEMON_TEST_PATH_BYTES];
-    char socket[DAEMON_TEST_PATH_BYTES];
-    char socket_variable[DAEMON_TEST_PATH_BYTES + 32];
-    char* client_environment[DAEMON_TEST_ENVIRONMENT];
+    char directory[BUSTER_DAEMON_TEST_PATH_BYTES];
+    char socket[BUSTER_DAEMON_TEST_PATH_BYTES];
+    char socket_variable[BUSTER_DAEMON_TEST_PATH_BYTES + 32];
+    char* client_environment[BUSTER_DAEMON_TEST_ENVIRONMENT];
     pid_t daemon;
     // --coarse's directory, or null.
     const char* coarse;
@@ -162,7 +162,7 @@ static void daemon_test_expect(DaemonTest* test, bool condition, const char* wha
     }
 }
 
-// Waits for `child`, at most DAEMON_TEST_TIMEOUT, then kills it: its exit status, 128 and the signal for a signal, or -1.
+// Waits for `child`, at most BUSTER_DAEMON_TEST_TIMEOUT, then kills it: its exit status, 128 and the signal for a signal, or -1.
 // A pidfd wakes the test as the child exits; it used to poll waitpid every 10 ms, which kept the test idle for about a
 // third of its time (#5465). Without a pidfd (a kernel before 5.3) it waits for the child without a bound.
 static int daemon_test_wait(pid_t child)
@@ -174,7 +174,7 @@ static int daemon_test_wait(pid_t child)
     int ready = descriptor >= 0 ? -1 : 1;
     while (ready < 0)
     {
-        ready = poll(&exit_event, 1, DAEMON_TEST_TIMEOUT);
+        ready = poll(&exit_event, 1, BUSTER_DAEMON_TEST_TIMEOUT);
         if (ready < 0 && errno != EINTR)
         {
             ready = 1;
@@ -277,8 +277,8 @@ static bool daemon_test_same_bytes(const char* a, const char* b)
 // Runs the executable `name` of the test's directory, its output in `run`.
 static void daemon_test_execute(const DaemonTest* test, const char* name, DaemonTestRun* run)
 {
-    char program[DAEMON_TEST_PATH_BYTES + 64];
-    char output[DAEMON_TEST_PATH_BYTES + 64];
+    char program[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char output[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
     snprintf(program, sizeof(program), "./%s", name);
     snprintf(output, sizeof(output), "%s/%s.out", test->directory, name);
     char* arguments[] = { program, NULL };
@@ -303,9 +303,9 @@ static bool daemon_test_same_run(const DaemonTestRun* a, const DaemonTestRun* b)
 // compares.
 static bool daemon_test_compile(const DaemonTest* test, const DaemonTestProgram* program, int variant)
 {
-    char source[DAEMON_TEST_OUTPUT_BYTES];
-    char source_path[DAEMON_TEST_PATH_BYTES + 64];
-    char object[DAEMON_TEST_PATH_BYTES + 64];
+    char source[BUSTER_DAEMON_TEST_OUTPUT_BYTES];
+    char source_path[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char object[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
     const int length = snprintf(source, sizeof(source), program->source, variant);
     snprintf(source_path, sizeof(source_path), "%s/%s.c", test->directory, program->name);
     snprintf(object, sizeof(object), "%s.o", program->name);
@@ -316,9 +316,9 @@ static bool daemon_test_compile(const DaemonTest* test, const DaemonTestProgram*
 // Links NAME.o into `output`: through the daemon when `daemon`, as clang's driver runs buster-ld.
 static bool daemon_test_link(DaemonTest* test, const DaemonTestProgram* program, bool pie, bool incremental, bool daemon, const char* output)
 {
-    char ld_path[DAEMON_TEST_PATH_BYTES + 16];
-    char object[DAEMON_TEST_PATH_BYTES + 64];
-    char log[DAEMON_TEST_PATH_BYTES + 64];
+    char ld_path[BUSTER_DAEMON_TEST_PATH_BYTES + 16];
+    char object[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char log[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
     snprintf(ld_path, sizeof(ld_path), "--ld-path=%s", test->ld);
     snprintf(object, sizeof(object), "%s.o", program->name);
     snprintf(log, sizeof(log), "%s/%s.link", test->directory, output);
@@ -339,7 +339,7 @@ static bool daemon_test_start(DaemonTest* test, const char* entries)
     unlink(test->socket);
     // By its name from the test's directory, which the daemon leaves for its clients' (#6312).
     char* arguments[] = { (char*)test->ld, "--daemon", "--socket", strrchr(test->socket, '/') + 1, entries != NULL ? "--entries" : NULL, (char*)entries, NULL };
-    char log[DAEMON_TEST_PATH_BYTES + 16];
+    char log[BUSTER_DAEMON_TEST_PATH_BYTES + 16];
     snprintf(log, sizeof(log), "%s/daemon.log", test->directory);
     posix_spawn_file_actions_t actions;
     bool result = posix_spawn_file_actions_init(&actions) == 0;
@@ -354,7 +354,7 @@ static bool daemon_test_start(DaemonTest* test, const char* entries)
     long long waited = 0;
     long pause = 100000;
     bool listening = false;
-    while (result && !listening && waited < DAEMON_TEST_START_TIMEOUT)
+    while (result && !listening && waited < BUSTER_DAEMON_TEST_START_TIMEOUT)
     {
         listening = stat(test->socket, &st) == 0 && S_ISSOCK(st.st_mode);
         if (!listening)
@@ -385,12 +385,12 @@ static bool daemon_test_stop(DaemonTest* test)
 // The edited unit's edits (its EDIT). A step's edit takes the object the step before linked.
 typedef enum DaemonTestEdit
 {
-    DAEMON_TEST_EDIT_BASE,
-    DAEMON_TEST_EDIT_EQUAL,
-    DAEMON_TEST_EDIT_GROWN,
-    DAEMON_TEST_EDIT_SHRUNK,
-    DAEMON_TEST_EDIT_OUTGROWN,
-    DAEMON_TEST_EDITS,
+    BUSTER_DAEMON_TEST_EDIT_BASE,
+    BUSTER_DAEMON_TEST_EDIT_EQUAL,
+    BUSTER_DAEMON_TEST_EDIT_GROWN,
+    BUSTER_DAEMON_TEST_EDIT_SHRUNK,
+    BUSTER_DAEMON_TEST_EDIT_OUTGROWN,
+    BUSTER_DAEMON_TEST_EDITS,
 } DaemonTestEdit;
 
 // -O0 keeps an edit to the sizes it means to change: the unit's sections and symbols, its unwind records and its
@@ -559,13 +559,13 @@ static const DaemonTestSlack daemon_test_slacks[] = {
     { "behind_room", "after_room", 64 },
 };
 
-#define DAEMON_TEST_SLACKS (sizeof(daemon_test_slacks) / sizeof(daemon_test_slacks[0]))
+#define BUSTER_DAEMON_TEST_SLACKS (sizeof(daemon_test_slacks) / sizeof(daemon_test_slacks[0]))
 
 static const char* const daemon_test_symbols[] = {
     "first", "second", "third", "total", "label", "values", "behind", "room", "behind_room", "entry", "main", "after_label", "after_values", "after_room",
 };
 
-#define DAEMON_TEST_SYMBOLS (sizeof(daemon_test_symbols) / sizeof(daemon_test_symbols[0]))
+#define BUSTER_DAEMON_TEST_SYMBOLS (sizeof(daemon_test_symbols) / sizeof(daemon_test_symbols[0]))
 
 // Whether both outputs give each of the program's symbols one size and one type, and .dynsym's too where they have one.
 static bool daemon_test_same_symbols(const char* a, uint64_t a_length, const char* b, uint64_t b_length)
@@ -574,7 +574,7 @@ static bool daemon_test_same_symbols(const char* a, uint64_t a_length, const cha
     bool result = daemon_test_symbol(a, a_length, ".symtab", "first") != NULL;
     for (uint32_t t = 0; t < 2; t += 1)
     {
-        for (uint32_t i = 0; i < DAEMON_TEST_SYMBOLS; i += 1)
+        for (uint32_t i = 0; i < BUSTER_DAEMON_TEST_SYMBOLS; i += 1)
         {
             const Elf64_Sym* one = daemon_test_symbol(a, a_length, tables[t], daemon_test_symbols[i]);
             const Elf64_Sym* other = daemon_test_symbol(b, b_length, tables[t], daemon_test_symbols[i]);
@@ -587,7 +587,7 @@ static bool daemon_test_same_symbols(const char* a, uint64_t a_length, const cha
 // Runs llvm-dwarfdump with `option` on the output `name`, its text in `text` (which the caller frees) and its status.
 static int daemon_test_dwarfdump(const DaemonTest* test, const char* option, const char* name, char** text, uint64_t* length)
 {
-    char output[DAEMON_TEST_PATH_BYTES + 64];
+    char output[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
     snprintf(output, sizeof(output), "%s/%s.dwarf", test->directory, name);
     char* arguments[] = { "llvm-dwarfdump", (char*)option, (char*)name, NULL };
     const int result = daemon_test_spawn(test, arguments, environ, output);
@@ -604,7 +604,7 @@ static int daemon_test_dwarfdump(const DaemonTest* test, const char* option, con
 // hold a table that no unit names any more, whose rows aren't the program's.
 static char* daemon_test_lines(const DaemonTest* test, const char* name, uint32_t* rows)
 {
-    char elf_path[DAEMON_TEST_PATH_BYTES + 64];
+    char elf_path[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
     snprintf(elf_path, sizeof(elf_path), "%s/%s", test->directory, name);
     uint64_t elf_length = 0;
     uint64_t info_length = 0;
@@ -632,7 +632,7 @@ static char* daemon_test_lines(const DaemonTest* test, const char* name, uint32_
             const uint64_t address = strtoull(row + 1, &rest, 16);
             const char* function = "none";
             uint64_t start = 0;
-            for (uint32_t i = 0; i < DAEMON_TEST_SYMBOLS; i += 1)
+            for (uint32_t i = 0; i < BUSTER_DAEMON_TEST_SYMBOLS; i += 1)
             {
                 const Elf64_Sym* symbol = daemon_test_symbol(elf, elf_length, ".symtab", daemon_test_symbols[i]);
                 const bool nearer = symbol != NULL && ELF64_ST_TYPE(symbol->st_info) == STT_FUNC && symbol->st_value <= address && symbol->st_value > start;
@@ -677,7 +677,7 @@ static bool daemon_test_resize_link(DaemonTest* test, const char* kind, const ch
 {
     char ld_path[PATH_MAX + 16];
     char linker_option[128];
-    char log[DAEMON_TEST_PATH_BYTES + 64];
+    char log[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
     snprintf(ld_path, sizeof(ld_path), "--ld-path=%s", test->ld);
     snprintf(linker_option, sizeof(linker_option), "-Wl,%s", option != NULL ? option : "");
     snprintf(log, sizeof(log), "%s/%s.link", test->directory, output);
@@ -698,8 +698,8 @@ static void daemon_test_resize_run(const DaemonTest* test, const char* name, boo
 {
     if (shared)
     {
-        char output[DAEMON_TEST_PATH_BYTES + 64];
-        char library[DAEMON_TEST_PATH_BYTES + 64];
+        char output[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+        char library[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
         snprintf(output, sizeof(output), "%s/%s.out", test->directory, name);
         snprintf(library, sizeof(library), "./%s", name);
         char* arguments[] = { "./host", library, NULL };
@@ -726,19 +726,19 @@ static void daemon_test_resize_case(DaemonTest* test, const char* kind, const ch
 {
     // The first growth follows an edit of the seed that kept its size: a relink would hide that a slot has no room.
     static const DaemonTestEdit incremental_steps[] = {
-        DAEMON_TEST_EDIT_BASE, DAEMON_TEST_EDIT_EQUAL, DAEMON_TEST_EDIT_GROWN, DAEMON_TEST_EDIT_SHRUNK,
-        DAEMON_TEST_EDIT_GROWN, DAEMON_TEST_EDIT_OUTGROWN, DAEMON_TEST_EDIT_SHRUNK,
+        BUSTER_DAEMON_TEST_EDIT_BASE, BUSTER_DAEMON_TEST_EDIT_EQUAL, BUSTER_DAEMON_TEST_EDIT_GROWN, BUSTER_DAEMON_TEST_EDIT_SHRUNK,
+        BUSTER_DAEMON_TEST_EDIT_GROWN, BUSTER_DAEMON_TEST_EDIT_OUTGROWN, BUSTER_DAEMON_TEST_EDIT_SHRUNK,
     };
-    static const char* const names[DAEMON_TEST_EDITS] = { "base", "equal", "grown", "shrunk", "outgrown" };
+    static const char* const names[BUSTER_DAEMON_TEST_EDITS] = { "base", "equal", "grown", "shrunk", "outgrown" };
     const bool incremental = option != NULL && strncmp(option, "--incremental", 13) == 0;
     const bool mapped = option != NULL && strstr(option, "-Map=") != NULL;
     const bool patches = incremental && !mapped && strstr(option, "--gc-sections") == NULL;
     const bool shared = strcmp(kind, "-shared") == 0;
     const uint32_t steps = patches ? sizeof(incremental_steps) / sizeof(incremental_steps[0]) : 4;
-    char object[DAEMON_TEST_PATH_BYTES + 64];
-    char patched_path[DAEMON_TEST_PATH_BYTES + 64];
-    char fresh_path[DAEMON_TEST_PATH_BYTES + 64];
-    char map_path[DAEMON_TEST_PATH_BYTES + 64];
+    char object[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char patched_path[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char fresh_path[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char map_path[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
     char patched[128];
     snprintf(map_path, sizeof(map_path), "%s/resize.map", test->directory);
     snprintf(object, sizeof(object), "%s/edited.o", test->directory);
@@ -746,14 +746,14 @@ static void daemon_test_resize_case(DaemonTest* test, const char* kind, const ch
     snprintf(patched_path, sizeof(patched_path), "%s/%s", test->directory, patched);
     snprintf(fresh_path, sizeof(fresh_path), "%s/resize-fresh", test->directory);
     // Where the last relink put the unit after's first atoms, which patches keep.
-    uint64_t places[DAEMON_TEST_SLACKS] = { 0 };
+    uint64_t places[BUSTER_DAEMON_TEST_SLACKS] = { 0 };
     DaemonTestRun before = { 0 };
     bool linked = true;
     for (uint32_t step = 0; linked && step < steps; step += 1)
     {
         const DaemonTestEdit edit = incremental_steps[step];
         char what[256];
-        char source[DAEMON_TEST_PATH_BYTES + 64];
+        char source[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
         snprintf(what, sizeof(what), "%s %s, step %u, %s", kind, option != NULL ? option : "plain", step, names[edit]);
         snprintf(source, sizeof(source), "%s/edited-%s-%d.o", test->directory, flavor, (int)edit);
         uint64_t length = 0;
@@ -778,12 +778,12 @@ static void daemon_test_resize_case(DaemonTest* test, const char* kind, const ch
             char* patched_bytes = daemon_test_read(patched_path, &patched_length);
             char* fresh_bytes = daemon_test_read(fresh_path, &fresh_length);
             // A seed and an edit past the slack are linked in full, and an edit of the same size keeps their bytes.
-            const bool full = step == 0 || edit == DAEMON_TEST_EDIT_OUTGROWN;
+            const bool full = step == 0 || edit == BUSTER_DAEMON_TEST_EDIT_OUTGROWN;
             const bool resized = patches && step > 1 && !full;
             bool slack = true;
             bool kept = true;
             bool moved = true;
-            for (uint32_t i = 0; i < DAEMON_TEST_SLACKS; i += 1)
+            for (uint32_t i = 0; i < BUSTER_DAEMON_TEST_SLACKS; i += 1)
             {
                 const Elf64_Sym* last = daemon_test_symbol(fresh_bytes, fresh_length, ".symtab", daemon_test_slacks[i].last);
                 const uint64_t next = daemon_test_address(fresh_bytes, fresh_length, daemon_test_slacks[i].next);
@@ -821,7 +821,7 @@ static void daemon_test_resize_case(DaemonTest* test, const char* kind, const ch
 // Compiles the units of the edits of a size of their own once: whole sections, and a section a function and a variable.
 static bool daemon_test_resize_prepare(DaemonTest* test)
 {
-    char path[DAEMON_TEST_PATH_BYTES + 64];
+    char path[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
     snprintf(path, sizeof(path), "%s/edited.cc", test->directory);
     bool result = daemon_test_write(path, daemon_test_edited_source, sizeof(daemon_test_edited_source) - 1);
     snprintf(path, sizeof(path), "%s/after.c", test->directory);
@@ -831,13 +831,13 @@ static bool daemon_test_resize_prepare(DaemonTest* test)
     static const char* const after_options[] = { "-O0", "-g", "-fPIC", "-ftls-model=initial-exec", "-c", NULL };
     static const char* const host_options[] = { "-O1", "-ldl", NULL };
     result = result && daemon_test_build(test, "after.c", "after.o", after_options) && daemon_test_build(test, "host.c", "host", host_options);
-    for (uint32_t i = 0; result && i < 2 * DAEMON_TEST_EDITS; i += 1)
+    for (uint32_t i = 0; result && i < 2 * BUSTER_DAEMON_TEST_EDITS; i += 1)
     {
-        const bool sections = i >= DAEMON_TEST_EDITS;
+        const bool sections = i >= BUSTER_DAEMON_TEST_EDITS;
         char edit[32];
         char object[64];
-        snprintf(edit, sizeof(edit), "-DEDIT=%u", i % DAEMON_TEST_EDITS);
-        snprintf(object, sizeof(object), "edited-%s-%u.o", sections ? "sections" : "whole", i % DAEMON_TEST_EDITS);
+        snprintf(edit, sizeof(edit), "-DEDIT=%u", i % BUSTER_DAEMON_TEST_EDITS);
+        snprintf(object, sizeof(object), "edited-%s-%u.o", sections ? "sections" : "whole", i % BUSTER_DAEMON_TEST_EDITS);
         const char* options[] = { "-O0", "-g", "-fPIC", "-ftls-model=initial-exec", "-c", edit, sections ? "-ffunction-sections" : NULL, "-fdata-sections", NULL };
         result = daemon_test_build(test, "edited.cc", object, options);
     }
@@ -870,8 +870,8 @@ static void daemon_test_case(DaemonTest* test, const DaemonTestProgram* program,
         daemon_test_expect(test, relinked, "the edit links without the daemon", what);
         if (relinked)
         {
-            char patched_path[DAEMON_TEST_PATH_BYTES + 64];
-            char fresh_path[DAEMON_TEST_PATH_BYTES + 64];
+            char patched_path[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+            char fresh_path[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
             snprintf(patched_path, sizeof(patched_path), "%s/%s", test->directory, patched);
             snprintf(fresh_path, sizeof(fresh_path), "%s/%s", test->directory, fresh);
             daemon_test_expect(test, daemon_test_same_bytes(patched_path, fresh_path), "the daemon's output is the fresh link's bytes", what);
@@ -912,10 +912,10 @@ static void daemon_test_strings(DaemonTest* test)
     static const char literal[] = "a literal both objects have";
     static const char first[] = "#include <stdio.h>\nvoid other(void);\nint main(void) { puts(\"a literal both objects have\"); other(); return 0; }\n";
     static const char second[] = "#include <stdio.h>\nvoid other(void) { puts(\"a literal both objects have\"); }\n";
-    char ld_path[DAEMON_TEST_PATH_BYTES + 16];
-    char path[DAEMON_TEST_PATH_BYTES + 64];
-    char output[DAEMON_TEST_PATH_BYTES + 64];
-    char log[DAEMON_TEST_PATH_BYTES + 64];
+    char ld_path[BUSTER_DAEMON_TEST_PATH_BYTES + 16];
+    char path[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char output[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char log[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
     snprintf(ld_path, sizeof(ld_path), "--ld-path=%s", test->ld);
     snprintf(output, sizeof(output), "%s/strings", test->directory);
     snprintf(log, sizeof(log), "%s/strings.link", test->directory);
@@ -967,9 +967,9 @@ static void daemon_test_unwind(DaemonTest* test)
     // Linked after the edited unit: a patch of the wrong size overwrites its records.
     static const char last[] = ".text\nlast: .cfi_startproc\n nop\n nop\n.cfi_endproc\n";
     char ld_path[PATH_MAX + 16];
-    char path[DAEMON_TEST_PATH_BYTES + 64];
-    char fresh[DAEMON_TEST_PATH_BYTES + 64];
-    char log[DAEMON_TEST_PATH_BYTES + 64];
+    char path[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char fresh[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char log[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
     snprintf(ld_path, sizeof(ld_path), "--ld-path=%s", test->ld);
     snprintf(log, sizeof(log), "%s/unwind.link", test->directory);
     snprintf(path, sizeof(path), "%s/unwind-first.s", test->directory);
@@ -1002,10 +1002,10 @@ static void daemon_test_unwind(DaemonTest* test)
 static void daemon_test_icf(DaemonTest* test)
 {
     static const char* const options[] = { "-c", NULL };
-    char source[DAEMON_TEST_PATH_BYTES + 64];
-    char output[DAEMON_TEST_PATH_BYTES + 64];
-    char fresh[DAEMON_TEST_PATH_BYTES + 64];
-    char log[DAEMON_TEST_PATH_BYTES + 64];
+    char source[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char output[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char fresh[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char log[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
     snprintf(source, sizeof(source), "%s/icf.s", test->directory);
     snprintf(output, sizeof(output), "%s/icf", test->directory);
     snprintf(fresh, sizeof(fresh), "%s/icf-fresh", test->directory);
@@ -1072,98 +1072,98 @@ struct DaemonTestPair
 };
 
 // One of what a link merges by default, both, and neither.
-#define DAEMON_TEST_MERGE "--merge-strings,--no-dedup-unwind"
-#define DAEMON_TEST_POOL "--dedup-unwind,--no-merge-strings"
-#define DAEMON_TEST_BOTH "--merge-strings,--dedup-unwind"
-#define DAEMON_TEST_PLAIN "--no-merge-strings,--no-dedup-unwind"
+#define BUSTER_DAEMON_TEST_MERGE "--merge-strings,--no-dedup-unwind"
+#define BUSTER_DAEMON_TEST_POOL "--dedup-unwind,--no-merge-strings"
+#define BUSTER_DAEMON_TEST_BOTH "--merge-strings,--dedup-unwind"
+#define BUSTER_DAEMON_TEST_PLAIN "--no-merge-strings,--no-dedup-unwind"
 // References that no loaded section has, for the object to have the symbols whichever the edit uses.
-#define DAEMON_TEST_PERSONS ".section .note.names,\"\",@progbits\n.quad person_one, person_two\n"
-#define DAEMON_TEST_FRAME(target) ".section .note.names,\"\",@progbits\n.quad .eh_frame, person_one\n.section .rodata,\"a\"\n.long " target " - .\n"
+#define BUSTER_DAEMON_TEST_PERSONS ".section .note.names,\"\",@progbits\n.quad person_one, person_two\n"
+#define BUSTER_DAEMON_TEST_FRAME(target) ".section .note.names,\"\",@progbits\n.quad .eh_frame, person_one\n.section .rodata,\"a\"\n.long " target " - .\n"
 // Two functions of a section, the later one's records first, which start together once the first has no bytes: .eh_frame_hdr
 // has those of one address in the order of their records.
-#define DAEMON_TEST_TIE(first, second) \
+#define BUSTER_DAEMON_TEST_TIE(first, second) \
     ".section .text.tie,\"ax\",@progbits\n.subsection 1\n.cfi_startproc\n.fill " second ", 1, 0x90\n.cfi_endproc\n.subsection 0\n.cfi_startproc\n.fill " first ", 1, 0x90\n.cfi_endproc\n"
 // Two constants of 8 bytes, a pointer to a place among them, and a string of 4-byte characters.
-#define DAEMON_TEST_CONSTANTS(first, second, place, letter) \
+#define BUSTER_DAEMON_TEST_CONSTANTS(first, second, place, letter) \
     ".section .rodata.cst8,\"aM\",@progbits,8\n.balign 8\n.quad " first ", " second "\n.data\n.balign 8\n.quad .rodata.cst8+" place "\n" \
     ".section .rodata.str4.4,\"aMS\",@progbits,4\n.balign 4\n.long 'w', '" letter "', 0\n"
-#define DAEMON_TEST_LONG "a string of more than sixty-four bytes, whose last letters are past a vector's: "
+#define BUSTER_DAEMON_TEST_LONG "a string of more than sixty-four bytes, whose last letters are past a vector's: "
 
 static const DaemonTestPair daemon_test_pairs[] = {
     // A function moves in its section, so its unit's entries in .eh_frame_hdr change: one unit's, or both units' (#5873).
-    { "a moved function", "-pie", DAEMON_TEST_PLAIN ",--incremental", 1, true, { { .nops = { 16, 64 } } }, { { .nops = { 48, 32 } } } },
-    { "a moved function in both units", "-pie", DAEMON_TEST_PLAIN ",--incremental", 2, true, { { .nops = { 16, 64 } }, { .nops = { 16, 64 } } }, { { .nops = { 48, 32 } }, { .nops = { 40, 40 } } } },
+    { "a moved function", "-pie", BUSTER_DAEMON_TEST_PLAIN ",--incremental", 1, true, { { .nops = { 16, 64 } } }, { { .nops = { 48, 32 } } } },
+    { "a moved function in both units", "-pie", BUSTER_DAEMON_TEST_PLAIN ",--incremental", 2, true, { { .nops = { 16, 64 } }, { .nops = { 16, 64 } } }, { { .nops = { 48, 32 } }, { .nops = { 40, 40 } } } },
     { "a moved function in both units", "-no-pie", "--incremental", 2, true, { { .nops = { 16, 64 } }, { .nops = { 16, 64 } } }, { { .nops = { 48, 32 } }, { .nops = { 40, 40 } } } },
     { "a moved function in both units", "-shared", "--incremental", 2, true, { { .nops = { 16, 64 } }, { .nops = { 16, 64 } } }, { { .nops = { 48, 32 } }, { .nops = { 40, 40 } } } },
-    { "functions that start together", "-pie", DAEMON_TEST_PLAIN, 1, false, { { .nops = { 1, 1 }, .more = DAEMON_TEST_TIE("4", "8") } }, { { .nops = { 1, 1 }, .cfa = 24, .more = DAEMON_TEST_TIE("0", "12") } } },
-    { "functions that start together in both units", "-pie", DAEMON_TEST_POOL, 2, false, { { .more = DAEMON_TEST_TIE("4", "8") }, { .more = DAEMON_TEST_TIE("4", "8") } },
-      { { .cfa = 24, .more = DAEMON_TEST_TIE("0", "12") }, { .cfa = 24, .more = DAEMON_TEST_TIE("0", "12") } } },
-    { "functions that move toward each other", "-pie", DAEMON_TEST_POOL, 2, true, { { .more = DAEMON_TEST_TIE("4", "8") }, { .more = DAEMON_TEST_TIE("4", "8") } },
-      { { .cfa = 24, .more = DAEMON_TEST_TIE("1", "11") }, { .cfa = 24, .more = DAEMON_TEST_TIE("1", "11") } } },
+    { "functions that start together", "-pie", BUSTER_DAEMON_TEST_PLAIN, 1, false, { { .nops = { 1, 1 }, .more = BUSTER_DAEMON_TEST_TIE("4", "8") } }, { { .nops = { 1, 1 }, .cfa = 24, .more = BUSTER_DAEMON_TEST_TIE("0", "12") } } },
+    { "functions that start together in both units", "-pie", BUSTER_DAEMON_TEST_POOL, 2, false, { { .more = BUSTER_DAEMON_TEST_TIE("4", "8") }, { .more = BUSTER_DAEMON_TEST_TIE("4", "8") } },
+      { { .cfa = 24, .more = BUSTER_DAEMON_TEST_TIE("0", "12") }, { .cfa = 24, .more = BUSTER_DAEMON_TEST_TIE("0", "12") } } },
+    { "functions that move toward each other", "-pie", BUSTER_DAEMON_TEST_POOL, 2, true, { { .more = BUSTER_DAEMON_TEST_TIE("4", "8") }, { .more = BUSTER_DAEMON_TEST_TIE("4", "8") } },
+      { { .cfa = 24, .more = BUSTER_DAEMON_TEST_TIE("1", "11") }, { .cfa = 24, .more = BUSTER_DAEMON_TEST_TIE("1", "11") } } },
     // A pooled frame's records: the first unit keeps its CIEs, and the second has none in the output.
-    { "both units' unwind records", "-pie", DAEMON_TEST_POOL, 2, true, { { .cfa = 16 }, { .cfa = 16 } }, { { .cfa = 24 }, { .cfa = 32 } } },
-    { "both units' unwind records", "-no-pie", DAEMON_TEST_POOL, 2, true, { { .cfa = 16 }, { .cfa = 16 } }, { { .cfa = 24 }, { .cfa = 32 } } },
-    { "both units' unwind records", "-shared", DAEMON_TEST_POOL, 2, true, { { .cfa = 16 }, { .cfa = 16 } }, { { .cfa = 24 }, { .cfa = 32 } } },
-    { "unwind records without a header", "-pie", DAEMON_TEST_POOL ",--no-eh-frame-hdr", 2, true, { { .cfa = 16 }, { .cfa = 16 } }, { { .cfa = 24 }, { .cfa = 32 } } },
-    { "the records of two CIEs", "-pie", DAEMON_TEST_POOL, 2, true, { { .cfa = 16, .cie = ".cfi_personality 0x1b, person_one" }, { .cfa = 16, .cie = ".cfi_personality 0x1b, person_one" } },
+    { "both units' unwind records", "-pie", BUSTER_DAEMON_TEST_POOL, 2, true, { { .cfa = 16 }, { .cfa = 16 } }, { { .cfa = 24 }, { .cfa = 32 } } },
+    { "both units' unwind records", "-no-pie", BUSTER_DAEMON_TEST_POOL, 2, true, { { .cfa = 16 }, { .cfa = 16 } }, { { .cfa = 24 }, { .cfa = 32 } } },
+    { "both units' unwind records", "-shared", BUSTER_DAEMON_TEST_POOL, 2, true, { { .cfa = 16 }, { .cfa = 16 } }, { { .cfa = 24 }, { .cfa = 32 } } },
+    { "unwind records without a header", "-pie", BUSTER_DAEMON_TEST_POOL ",--no-eh-frame-hdr", 2, true, { { .cfa = 16 }, { .cfa = 16 } }, { { .cfa = 24 }, { .cfa = 32 } } },
+    { "the records of two CIEs", "-pie", BUSTER_DAEMON_TEST_POOL, 2, true, { { .cfa = 16, .cie = ".cfi_personality 0x1b, person_one" }, { .cfa = 16, .cie = ".cfi_personality 0x1b, person_one" } },
       { { .cfa = 24, .cie = ".cfi_personality 0x1b, person_one" }, { .cfa = 32, .cie = ".cfi_personality 0x1b, person_one" } } },
-    { "the records of a frame that a symbol is in", "-pie", DAEMON_TEST_POOL, 2, true, { { .cfa = 16 }, { .cfa = 16, .more = ".section .eh_frame,\"a\",@unwind\nmark:\n" } },
+    { "the records of a frame that a symbol is in", "-pie", BUSTER_DAEMON_TEST_POOL, 2, true, { { .cfa = 16 }, { .cfa = 16, .more = ".section .eh_frame,\"a\",@unwind\nmark:\n" } },
       { { .cfa = 24 }, { .cfa = 32, .more = ".section .eh_frame,\"a\",@unwind\nmark:\n" } } },
-    { "a moved function in pooled frames", "-pie", DAEMON_TEST_POOL ",--incremental", 2, true, { { .nops = { 16, 64 } }, { .nops = { 16, 64 } } }, { { .nops = { 48, 32 } }, { .nops = { 40, 40 } } } },
-    { "a CIE's bytes", "-pie", DAEMON_TEST_POOL, 1, false, { { .cfa = 16, .cie = ".cfi_return_column 17" }, { .cfa = 16, .cie = ".cfi_return_column 17" } }, { { .cfa = 24, .cie = ".cfi_return_column 18" } } },
-    { "a CIE's personality", "-pie", DAEMON_TEST_POOL, 1, false, { { .cfa = 16, .cie = ".cfi_personality 0x1b, person_one", .more = DAEMON_TEST_PERSONS }, { .cie = ".cfi_personality 0x1b, person_one" } },
-      { { .cfa = 24, .cie = ".cfi_personality 0x1b, person_two", .more = DAEMON_TEST_PERSONS } } },
+    { "a moved function in pooled frames", "-pie", BUSTER_DAEMON_TEST_POOL ",--incremental", 2, true, { { .nops = { 16, 64 } }, { .nops = { 16, 64 } } }, { { .nops = { 48, 32 } }, { .nops = { 40, 40 } } } },
+    { "a CIE's bytes", "-pie", BUSTER_DAEMON_TEST_POOL, 1, false, { { .cfa = 16, .cie = ".cfi_return_column 17" }, { .cfa = 16, .cie = ".cfi_return_column 17" } }, { { .cfa = 24, .cie = ".cfi_return_column 18" } } },
+    { "a CIE's personality", "-pie", BUSTER_DAEMON_TEST_POOL, 1, false, { { .cfa = 16, .cie = ".cfi_personality 0x1b, person_one", .more = BUSTER_DAEMON_TEST_PERSONS }, { .cie = ".cfi_personality 0x1b, person_one" } },
+      { { .cfa = 24, .cie = ".cfi_personality 0x1b, person_two", .more = BUSTER_DAEMON_TEST_PERSONS } } },
     // The second unit's frame keeps its CIEs when something refers to a place in it, and not otherwise.
-    { "a new reference to a frame", "-pie", DAEMON_TEST_POOL, 2, false, { { .cfa = 16 }, { .more = DAEMON_TEST_FRAME("person_one") } }, { { .cfa = 24 }, { .more = DAEMON_TEST_FRAME(".eh_frame") } } },
-    { "a moved personality", "-pie", DAEMON_TEST_POOL ",--incremental,--no-eh-frame-hdr", 1, false, { { .nops = { 16, 64 } }, { .cie = ".cfi_personality 0x1b, a_second" } }, { { .nops = { 48, 32 } } } },
+    { "a new reference to a frame", "-pie", BUSTER_DAEMON_TEST_POOL, 2, false, { { .cfa = 16 }, { .more = BUSTER_DAEMON_TEST_FRAME("person_one") } }, { { .cfa = 24 }, { .more = BUSTER_DAEMON_TEST_FRAME(".eh_frame") } } },
+    { "a moved personality", "-pie", BUSTER_DAEMON_TEST_POOL ",--incremental,--no-eh-frame-hdr", 1, false, { { .nops = { 16, 64 } }, { .cie = ".cfi_personality 0x1b, a_second" } }, { { .nops = { 48, 32 } } } },
     // A string that only one unit has keeps its place in the pool.
-    { "a string's letter", "-pie", DAEMON_TEST_MERGE, 1, true, { { .texts = { "one letter" } } }, { { .texts = { "one better" } } } },
-    { "a string's letter", "-no-pie", DAEMON_TEST_MERGE, 1, true, { { .texts = { "one letter" } } }, { { .texts = { "one better" } } } },
-    { "a string's letter", "-shared", DAEMON_TEST_MERGE, 1, true, { { .texts = { "one letter" } } }, { { .texts = { "one better" } } } },
-    { "a string much like the other unit's", "-pie", DAEMON_TEST_MERGE, 1, true, { { .texts = { "seat" } }, { .texts = { "sand", "send", "lent" } } }, { { .texts = { "sent" } } } },
-    { "both units' strings", "-pie", DAEMON_TEST_MERGE, 2, true, { { .texts = { "x", "", DAEMON_TEST_LONG "z" } }, { .texts = { DAEMON_TEST_LONG "?-", "yy", "" } } },
-      { { .texts = { "w", "", "A" DAEMON_TEST_LONG } }, { .texts = { DAEMON_TEST_LONG "!+", "vv", "" } } } },
-    { "aligned strings", "-pie", DAEMON_TEST_MERGE, 2, true, { { .texts = { "aligned", "at", "eight" }, .alignment = 8 }, { .texts = { "the other", "too", "yes" }, .alignment = 8 } },
+    { "a string's letter", "-pie", BUSTER_DAEMON_TEST_MERGE, 1, true, { { .texts = { "one letter" } } }, { { .texts = { "one better" } } } },
+    { "a string's letter", "-no-pie", BUSTER_DAEMON_TEST_MERGE, 1, true, { { .texts = { "one letter" } } }, { { .texts = { "one better" } } } },
+    { "a string's letter", "-shared", BUSTER_DAEMON_TEST_MERGE, 1, true, { { .texts = { "one letter" } } }, { { .texts = { "one better" } } } },
+    { "a string much like the other unit's", "-pie", BUSTER_DAEMON_TEST_MERGE, 1, true, { { .texts = { "seat" } }, { .texts = { "sand", "send", "lent" } } }, { { .texts = { "sent" } } } },
+    { "both units' strings", "-pie", BUSTER_DAEMON_TEST_MERGE, 2, true, { { .texts = { "x", "", BUSTER_DAEMON_TEST_LONG "z" } }, { .texts = { BUSTER_DAEMON_TEST_LONG "?-", "yy", "" } } },
+      { { .texts = { "w", "", "A" BUSTER_DAEMON_TEST_LONG } }, { .texts = { BUSTER_DAEMON_TEST_LONG "!+", "vv", "" } } } },
+    { "aligned strings", "-pie", BUSTER_DAEMON_TEST_MERGE, 2, true, { { .texts = { "aligned", "at", "eight" }, .alignment = 8 }, { .texts = { "the other", "too", "yes" }, .alignment = 8 } },
       { { .texts = { "alinged", "it", "fight" }, .alignment = 8 }, { .texts = { "the ether", "two", "yet" }, .alignment = 8 } } },
-    { "a string that a pool of another alignment has", "-pie", DAEMON_TEST_MERGE, 1, true, { { .texts = { "here" } }, { .texts = { "there", "too" }, .alignment = 8 } }, { { .texts = { "too?" } } } },
-    { "a reference to another string", "-pie", DAEMON_TEST_MERGE, 1, true, { { .texts = { "first", "second", "third" }, .picked = 0 } }, { { .texts = { "first", "second", "third" }, .picked = 2 } } },
+    { "a string that a pool of another alignment has", "-pie", BUSTER_DAEMON_TEST_MERGE, 1, true, { { .texts = { "here" } }, { .texts = { "there", "too" }, .alignment = 8 } }, { { .texts = { "too?" } } } },
+    { "a reference to another string", "-pie", BUSTER_DAEMON_TEST_MERGE, 1, true, { { .texts = { "first", "second", "third" }, .picked = 0 } }, { { .texts = { "first", "second", "third" }, .picked = 2 } } },
     // The second unit's section isn't the pool's first, and one of its strings is before the others in the pool.
-    { "references to other strings, and their letters", "-no-pie", DAEMON_TEST_MERGE, 2, true, { { .texts = { "first", "second", "third" }, .picked = 1 }, { .texts = { "4th", "first", "6th" }, .picked = 2, .pointed = 2 } },
+    { "references to other strings, and their letters", "-no-pie", BUSTER_DAEMON_TEST_MERGE, 2, true, { { .texts = { "first", "second", "third" }, .picked = 1 }, { .texts = { "4th", "first", "6th" }, .picked = 2, .pointed = 2 } },
       { { .texts = { "first", "second", "thorn" }, .picked = 2 }, { .texts = { "fth", "first", "6th" }, .picked = 1, .pointed = 1 } } },
-    { "both units' strings to one in pools of two alignments", "-pie", DAEMON_TEST_MERGE, 2, true, { { .texts = { "red" } }, { .texts = { "rod", "at" }, .alignment = 8, .picked = 1 } },
+    { "both units' strings to one in pools of two alignments", "-pie", BUSTER_DAEMON_TEST_MERGE, 2, true, { { .texts = { "red" } }, { .texts = { "rod", "at" }, .alignment = 8, .picked = 1 } },
       { { .texts = { "rid" } }, { .texts = { "rid", "it" }, .alignment = 8, .picked = 1 } } },
-    { "a pointer that the loader relocates", "-pie", DAEMON_TEST_MERGE, 1, false, { { .texts = { "first", "second", "third" }, .pointed = 0 } }, { { .texts = { "first", "second", "third" }, .pointed = 2 } } },
-    { "code beside merged constants", "-pie", DAEMON_TEST_MERGE, 2, true, { { .more = DAEMON_TEST_CONSTANTS("5", "7", "8", "a") }, { .more = DAEMON_TEST_CONSTANTS("7", "9", "0", "a") } },
-      { { .cfa = 24, .more = DAEMON_TEST_CONSTANTS("5", "7", "8", "a") }, { .cfa = 32, .more = DAEMON_TEST_CONSTANTS("7", "9", "0", "a") } } },
-    { "references to other constants", "-no-pie", DAEMON_TEST_MERGE, 2, true, { { .more = DAEMON_TEST_CONSTANTS("5", "7", "8", "a") }, { .more = DAEMON_TEST_CONSTANTS("7", "9", "0", "a") } },
-      { { .cfa = 24, .more = DAEMON_TEST_CONSTANTS("5", "7", "0", "a") }, { .cfa = 24, .more = DAEMON_TEST_CONSTANTS("7", "9", "12", "a") } } },
+    { "a pointer that the loader relocates", "-pie", BUSTER_DAEMON_TEST_MERGE, 1, false, { { .texts = { "first", "second", "third" }, .pointed = 0 } }, { { .texts = { "first", "second", "third" }, .pointed = 2 } } },
+    { "code beside merged constants", "-pie", BUSTER_DAEMON_TEST_MERGE, 2, true, { { .more = BUSTER_DAEMON_TEST_CONSTANTS("5", "7", "8", "a") }, { .more = BUSTER_DAEMON_TEST_CONSTANTS("7", "9", "0", "a") } },
+      { { .cfa = 24, .more = BUSTER_DAEMON_TEST_CONSTANTS("5", "7", "8", "a") }, { .cfa = 32, .more = BUSTER_DAEMON_TEST_CONSTANTS("7", "9", "0", "a") } } },
+    { "references to other constants", "-no-pie", BUSTER_DAEMON_TEST_MERGE, 2, true, { { .more = BUSTER_DAEMON_TEST_CONSTANTS("5", "7", "8", "a") }, { .more = BUSTER_DAEMON_TEST_CONSTANTS("7", "9", "0", "a") } },
+      { { .cfa = 24, .more = BUSTER_DAEMON_TEST_CONSTANTS("5", "7", "0", "a") }, { .cfa = 24, .more = BUSTER_DAEMON_TEST_CONSTANTS("7", "9", "12", "a") } } },
     // Edits after which a fresh link's pool has other places.
-    { "a constant that no other unit has", "-pie", DAEMON_TEST_MERGE, 1, false, { { .more = DAEMON_TEST_CONSTANTS("5", "7", "8", "a") }, { .more = DAEMON_TEST_CONSTANTS("7", "9", "0", "a") } },
-      { { .cfa = 24, .more = DAEMON_TEST_CONSTANTS("6", "7", "8", "a") } } },
-    { "a letter of 4 bytes", "-pie", DAEMON_TEST_MERGE, 2, false, { { .more = DAEMON_TEST_CONSTANTS("5", "7", "8", "a") }, { .more = DAEMON_TEST_CONSTANTS("7", "9", "0", "b") } },
-      { { .cfa = 24, .more = DAEMON_TEST_CONSTANTS("5", "7", "8", "c") }, { .cfa = 24, .more = DAEMON_TEST_CONSTANTS("7", "9", "0", "d") } } },
-    { "a string that the other unit has", "-pie", DAEMON_TEST_MERGE, 1, false, { { .texts = { "shared" } }, { .texts = { "shared" } } }, { { .texts = { "shaded" } } } },
-    { "a string to one that the other unit has", "-pie", DAEMON_TEST_MERGE, 1, false, { { .texts = { "tea" } }, { .texts = { "ten" } } }, { { .texts = { "ten" } } } },
-    { "both units' strings to one", "-pie", DAEMON_TEST_MERGE, 2, false, { { .texts = { "red" } }, { .texts = { "rod" } } }, { { .texts = { "rid" } }, { .texts = { "rid" } } } },
-    { "two strings that change places", "-pie", DAEMON_TEST_MERGE, 1, false, { { .texts = { "left", "wing" } } }, { { .texts = { "wing", "left" } } } },
-    { "two strings of a unit to one", "-pie", DAEMON_TEST_MERGE, 1, false, { { .texts = { "left", "wing" } } }, { { .texts = { "ring", "ring" } } } },
-    { "a string's end that moves", "-pie", DAEMON_TEST_MERGE, 1, false, { { .texts = { "ab", "cdef" } } }, { { .texts = { "abc", "def" } } } },
-    { "a string's end that moves without a symbol", "-pie", DAEMON_TEST_MERGE, 1, false, { { .texts = { "first", "second", "ab\\000cdef" } } }, { { .texts = { "first", "second", "abc\\000def" } } } },
-    { "a string of a section kept whole", "-pie", DAEMON_TEST_MERGE, 1, false, { { .texts = { "one letter" }, .more = ".globl wide\n.type wide, @object\n.set wide, .La0\n.size wide, 20\n" } },
+    { "a constant that no other unit has", "-pie", BUSTER_DAEMON_TEST_MERGE, 1, false, { { .more = BUSTER_DAEMON_TEST_CONSTANTS("5", "7", "8", "a") }, { .more = BUSTER_DAEMON_TEST_CONSTANTS("7", "9", "0", "a") } },
+      { { .cfa = 24, .more = BUSTER_DAEMON_TEST_CONSTANTS("6", "7", "8", "a") } } },
+    { "a letter of 4 bytes", "-pie", BUSTER_DAEMON_TEST_MERGE, 2, false, { { .more = BUSTER_DAEMON_TEST_CONSTANTS("5", "7", "8", "a") }, { .more = BUSTER_DAEMON_TEST_CONSTANTS("7", "9", "0", "b") } },
+      { { .cfa = 24, .more = BUSTER_DAEMON_TEST_CONSTANTS("5", "7", "8", "c") }, { .cfa = 24, .more = BUSTER_DAEMON_TEST_CONSTANTS("7", "9", "0", "d") } } },
+    { "a string that the other unit has", "-pie", BUSTER_DAEMON_TEST_MERGE, 1, false, { { .texts = { "shared" } }, { .texts = { "shared" } } }, { { .texts = { "shaded" } } } },
+    { "a string to one that the other unit has", "-pie", BUSTER_DAEMON_TEST_MERGE, 1, false, { { .texts = { "tea" } }, { .texts = { "ten" } } }, { { .texts = { "ten" } } } },
+    { "both units' strings to one", "-pie", BUSTER_DAEMON_TEST_MERGE, 2, false, { { .texts = { "red" } }, { .texts = { "rod" } } }, { { .texts = { "rid" } }, { .texts = { "rid" } } } },
+    { "two strings that change places", "-pie", BUSTER_DAEMON_TEST_MERGE, 1, false, { { .texts = { "left", "wing" } } }, { { .texts = { "wing", "left" } } } },
+    { "two strings of a unit to one", "-pie", BUSTER_DAEMON_TEST_MERGE, 1, false, { { .texts = { "left", "wing" } } }, { { .texts = { "ring", "ring" } } } },
+    { "a string's end that moves", "-pie", BUSTER_DAEMON_TEST_MERGE, 1, false, { { .texts = { "ab", "cdef" } } }, { { .texts = { "abc", "def" } } } },
+    { "a string's end that moves without a symbol", "-pie", BUSTER_DAEMON_TEST_MERGE, 1, false, { { .texts = { "first", "second", "ab\\000cdef" } } }, { { .texts = { "first", "second", "abc\\000def" } } } },
+    { "a string of a section kept whole", "-pie", BUSTER_DAEMON_TEST_MERGE, 1, false, { { .texts = { "one letter" }, .more = ".globl wide\n.type wide, @object\n.set wide, .La0\n.size wide, 20\n" } },
       { { .texts = { "one better" }, .more = ".globl wide\n.type wide, @object\n.set wide, .La0\n.size wide, 20\n" } } },
-    { "a symbol that moves in a string", "-pie", DAEMON_TEST_MERGE, 2, false, { { .texts = { "one letter" } }, { .more = ".globl inside\n.type inside, @object\n.set inside, .Lb0 + 4\n" } },
+    { "a symbol that moves in a string", "-pie", BUSTER_DAEMON_TEST_MERGE, 2, false, { { .texts = { "one letter" } }, { .more = ".globl inside\n.type inside, @object\n.set inside, .Lb0 + 4\n" } },
       { { .texts = { "one better" } }, { .more = ".globl inside\n.type inside, @object\n.set inside, .Lb0 + 5\n" } } },
     // Both options, and what a compiler makes: the literals' addresses are in the debug information.
-    { "strings and unwind records", "-pie", DAEMON_TEST_BOTH, 2, true, { { .cfa = 16, .texts = { "here" } }, { .cfa = 16, .texts = { "gone" } } }, { { .cfa = 24, .texts = { "hire" } }, { .cfa = 32, .texts = { "gene" } } } },
-    { "strings and moved functions", "-pie", DAEMON_TEST_BOTH ",--incremental", 2, true, { { .nops = { 16, 64 }, .texts = { "here" } }, { .nops = { 16, 64 }, .texts = { "gone" } } },
+    { "strings and unwind records", "-pie", BUSTER_DAEMON_TEST_BOTH, 2, true, { { .cfa = 16, .texts = { "here" } }, { .cfa = 16, .texts = { "gone" } } }, { { .cfa = 24, .texts = { "hire" } }, { .cfa = 32, .texts = { "gene" } } } },
+    { "strings and moved functions", "-pie", BUSTER_DAEMON_TEST_BOTH ",--incremental", 2, true, { { .nops = { 16, 64 }, .texts = { "here" } }, { .nops = { 16, 64 }, .texts = { "gone" } } },
       { { .nops = { 48, 32 }, .texts = { "hire" } }, { .nops = { 40, 40 }, .texts = { "gene" } } } },
-    { "a compiled unit's strings", "-pie", DAEMON_TEST_BOTH, 2, true, { { .texts = { "here" }, .compiled = true }, { .texts = { "gone" }, .compiled = true } },
+    { "a compiled unit's strings", "-pie", BUSTER_DAEMON_TEST_BOTH, 2, true, { { .texts = { "here" }, .compiled = true }, { .texts = { "gone" }, .compiled = true } },
       { { .texts = { "hire" }, .compiled = true }, { .texts = { "gene" }, .compiled = true } } },
-    { "a compiled unit's strings", "-no-pie", DAEMON_TEST_BOTH, 2, true, { { .texts = { "here" }, .compiled = true }, { .texts = { "gone" }, .compiled = true } },
+    { "a compiled unit's strings", "-no-pie", BUSTER_DAEMON_TEST_BOTH, 2, true, { { .texts = { "here" }, .compiled = true }, { .texts = { "gone" }, .compiled = true } },
       { { .texts = { "hire" }, .compiled = true }, { .texts = { "gene" }, .compiled = true } } },
 };
 
-#define DAEMON_TEST_PAIRS (sizeof(daemon_test_pairs) / sizeof(daemon_test_pairs[0]))
+#define BUSTER_DAEMON_TEST_PAIRS (sizeof(daemon_test_pairs) / sizeof(daemon_test_pairs[0]))
 
 // The program that the units are in: whether an exception passes through each one's first function, and what its strings are.
 static const char daemon_test_pair_source[] =
@@ -1193,8 +1193,8 @@ static bool daemon_test_pair_unit(const DaemonTest* test, uint32_t u, const Daem
     static const char* const own[2][3] = { { "a's first", "a's second", "a's third" }, { "b's first", "b's second", "b's third" } };
     const char name = u == 0 ? 'a' : 'b';
     const char* texts[3];
-    char source[2 * DAEMON_TEST_OUTPUT_BYTES];
-    char path[DAEMON_TEST_PATH_BYTES + 64];
+    char source[2 * BUSTER_DAEMON_TEST_OUTPUT_BYTES];
+    char path[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
     char object[32];
     for (uint32_t i = 0; i < 3; i += 1)
     {
@@ -1246,7 +1246,7 @@ static bool daemon_test_pair_link(DaemonTest* test, const DaemonTestPair* pair, 
 {
     char ld_path[PATH_MAX + 16];
     char option[128];
-    char log[DAEMON_TEST_PATH_BYTES + 64];
+    char log[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
     snprintf(ld_path, sizeof(ld_path), "--ld-path=%s", test->ld);
     snprintf(option, sizeof(option), "-Wl,--time%s%s", pair->option != NULL ? "," : "", pair->option != NULL ? pair->option : "");
     snprintf(log, sizeof(log), "%s/pair.link", test->directory);
@@ -1269,18 +1269,18 @@ static bool daemon_test_pair_link(DaemonTest* test, const DaemonTestPair* pair, 
 static void daemon_test_edits(DaemonTest* test)
 {
     static const char* const options[] = { "-O1", "-fPIC", "-c", NULL };
-    char path[DAEMON_TEST_PATH_BYTES + 64];
+    char path[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
     snprintf(path, sizeof(path), "%s/pair-main.cc", test->directory);
     const bool ready = daemon_test_write(path, daemon_test_pair_source, sizeof(daemon_test_pair_source) - 1) && daemon_test_build(test, "pair-main.cc", "pair-main.o", options);
     daemon_test_expect(test, ready, "the program of the edited pairs compiles", test->directory);
-    for (uint32_t i = 0; ready && i < DAEMON_TEST_PAIRS; i += 1)
+    for (uint32_t i = 0; ready && i < BUSTER_DAEMON_TEST_PAIRS; i += 1)
     {
         const DaemonTestPair* pair = &daemon_test_pairs[i];
         const bool shared = strcmp(pair->kind, "-shared") == 0;
         char what[256];
         char output[64];
-        char patched[DAEMON_TEST_PATH_BYTES + 64];
-        char fresh[DAEMON_TEST_PATH_BYTES + 64];
+        char patched[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+        char fresh[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
         snprintf(what, sizeof(what), "%s, %s %s", pair->what, pair->kind, pair->option != NULL ? pair->option : "plain");
         snprintf(output, sizeof(output), "pair-%u", i);
         snprintf(patched, sizeof(patched), "%s/%s", test->directory, output);
@@ -1332,9 +1332,9 @@ static void daemon_test_edits(DaemonTest* test)
 // fresh link does.
 typedef enum DaemonTestReferenceResult
 {
-    DAEMON_TEST_REFERENCE_PATCHED,
-    DAEMON_TEST_REFERENCE_FULL,
-    DAEMON_TEST_REFERENCE_REFUSED,
+    BUSTER_DAEMON_TEST_REFERENCE_PATCHED,
+    BUSTER_DAEMON_TEST_REFERENCE_FULL,
+    BUSTER_DAEMON_TEST_REFERENCE_REFUSED,
 } DaemonTestReferenceResult;
 
 typedef struct DaemonTestReference DaemonTestReference;
@@ -1351,47 +1351,47 @@ struct DaemonTestReference
 
 // What `pick` does with a symbol: calls it, loads it, loads it through the GOT (by a load that relaxes, and by one that
 // doesn't), or loads a thread-local by a descriptor, with a number to add. Each of a use's texts has one size.
-#define DAEMON_TEST_CALL(name) "call " name "@PLT\n"
-#define DAEMON_TEST_LOAD(name) "leaq " name "(%rip), %rax\nmovl (%rax), %eax\n"
-#define DAEMON_TEST_GOT(name) "movq " name "@GOTPCREL(%rip), %rax\nmovl (%rax), %eax\n"
-#define DAEMON_TEST_PUSH(name) "pushq " name "@GOTPCREL(%rip)\npopq %rax\nmovl (%rax), %eax\n"
-#define DAEMON_TEST_DESCRIPTOR(name, number) \
+#define BUSTER_DAEMON_TEST_CALL(name) "call " name "@PLT\n"
+#define BUSTER_DAEMON_TEST_LOAD(name) "leaq " name "(%rip), %rax\nmovl (%rax), %eax\n"
+#define BUSTER_DAEMON_TEST_GOT(name) "movq " name "@GOTPCREL(%rip), %rax\nmovl (%rax), %eax\n"
+#define BUSTER_DAEMON_TEST_PUSH(name) "pushq " name "@GOTPCREL(%rip)\npopq %rax\nmovl (%rax), %eax\n"
+#define BUSTER_DAEMON_TEST_DESCRIPTOR(name, number) \
     "leaq " name "@tlsdesc(%rip), %rax\ncall *" name "@tlscall(%rax)\naddq %fs:0, %rax\nmovl (%rax), %eax\naddl $" number ", %eax\n"
 
 static const DaemonTestReference daemon_test_references[] = {
     // A descriptor's pair is made by a full link, whatever other pair or slot the symbol has. `own_general` has the other
     // dialect's, which reference-uses.c gives it, and `own_both` has it beside the one that the edit keeps.
-    { "a descriptor of another symbol", "-shared", DAEMON_TEST_DESCRIPTOR("own_one", "0"), DAEMON_TEST_DESCRIPTOR("own_two", "0"), DAEMON_TEST_REFERENCE_FULL, NULL },
-    { "a descriptor of another hidden symbol", "-shared", DAEMON_TEST_DESCRIPTOR("hidden_one", "0"), DAEMON_TEST_DESCRIPTOR("hidden_two", "0"), DAEMON_TEST_REFERENCE_FULL, NULL },
-    { "a descriptor of another import", "-shared", DAEMON_TEST_DESCRIPTOR("import_one", "0"), DAEMON_TEST_DESCRIPTOR("import_two", "0"), DAEMON_TEST_REFERENCE_FULL, NULL },
-    { "a descriptor of another import", "-pie", DAEMON_TEST_DESCRIPTOR("import_one", "0"), DAEMON_TEST_DESCRIPTOR("import_two", "0"), DAEMON_TEST_REFERENCE_FULL, NULL },
-    { "a descriptor of another import", "-no-pie", DAEMON_TEST_DESCRIPTOR("import_one", "0"), DAEMON_TEST_DESCRIPTOR("import_two", "0"), DAEMON_TEST_REFERENCE_FULL, NULL },
-    { "a descriptor of a symbol with the other pair", "-shared", DAEMON_TEST_DESCRIPTOR("own_one", "0"), DAEMON_TEST_DESCRIPTOR("own_general", "0"), DAEMON_TEST_REFERENCE_FULL, NULL },
-    { "a descriptor that relaxes", "-pie", DAEMON_TEST_DESCRIPTOR("own_one", "0"), DAEMON_TEST_DESCRIPTOR("own_two", "0"), DAEMON_TEST_REFERENCE_PATCHED, NULL },
-    { "a number beside a descriptor", "-shared", DAEMON_TEST_DESCRIPTOR("own_one", "1"), DAEMON_TEST_DESCRIPTOR("own_one", "2"), DAEMON_TEST_REFERENCE_PATCHED, NULL },
-    { "a number beside a descriptor of two pairs", "-shared", DAEMON_TEST_DESCRIPTOR("own_both", "1"), DAEMON_TEST_DESCRIPTOR("own_both", "2"), DAEMON_TEST_REFERENCE_PATCHED, NULL },
-    { "a number beside an import's descriptor", "-pie", DAEMON_TEST_DESCRIPTOR("import_one", "1"), DAEMON_TEST_DESCRIPTOR("import_one", "2"), DAEMON_TEST_REFERENCE_PATCHED, NULL },
+    { "a descriptor of another symbol", "-shared", BUSTER_DAEMON_TEST_DESCRIPTOR("own_one", "0"), BUSTER_DAEMON_TEST_DESCRIPTOR("own_two", "0"), BUSTER_DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "a descriptor of another hidden symbol", "-shared", BUSTER_DAEMON_TEST_DESCRIPTOR("hidden_one", "0"), BUSTER_DAEMON_TEST_DESCRIPTOR("hidden_two", "0"), BUSTER_DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "a descriptor of another import", "-shared", BUSTER_DAEMON_TEST_DESCRIPTOR("import_one", "0"), BUSTER_DAEMON_TEST_DESCRIPTOR("import_two", "0"), BUSTER_DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "a descriptor of another import", "-pie", BUSTER_DAEMON_TEST_DESCRIPTOR("import_one", "0"), BUSTER_DAEMON_TEST_DESCRIPTOR("import_two", "0"), BUSTER_DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "a descriptor of another import", "-no-pie", BUSTER_DAEMON_TEST_DESCRIPTOR("import_one", "0"), BUSTER_DAEMON_TEST_DESCRIPTOR("import_two", "0"), BUSTER_DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "a descriptor of a symbol with the other pair", "-shared", BUSTER_DAEMON_TEST_DESCRIPTOR("own_one", "0"), BUSTER_DAEMON_TEST_DESCRIPTOR("own_general", "0"), BUSTER_DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "a descriptor that relaxes", "-pie", BUSTER_DAEMON_TEST_DESCRIPTOR("own_one", "0"), BUSTER_DAEMON_TEST_DESCRIPTOR("own_two", "0"), BUSTER_DAEMON_TEST_REFERENCE_PATCHED, NULL },
+    { "a number beside a descriptor", "-shared", BUSTER_DAEMON_TEST_DESCRIPTOR("own_one", "1"), BUSTER_DAEMON_TEST_DESCRIPTOR("own_one", "2"), BUSTER_DAEMON_TEST_REFERENCE_PATCHED, NULL },
+    { "a number beside a descriptor of two pairs", "-shared", BUSTER_DAEMON_TEST_DESCRIPTOR("own_both", "1"), BUSTER_DAEMON_TEST_DESCRIPTOR("own_both", "2"), BUSTER_DAEMON_TEST_REFERENCE_PATCHED, NULL },
+    { "a number beside an import's descriptor", "-pie", BUSTER_DAEMON_TEST_DESCRIPTOR("import_one", "1"), BUSTER_DAEMON_TEST_DESCRIPTOR("import_one", "2"), BUSTER_DAEMON_TEST_REFERENCE_PATCHED, NULL },
     // A call to a function that the loader binds needs its stub, which `import_used` has.
-    { "a call of a preemptible function", "-shared", DAEMON_TEST_CALL("hidden_call"), DAEMON_TEST_CALL("own_call"), DAEMON_TEST_REFERENCE_FULL, NULL },
-    { "a call of an import without a stub", "-pie", DAEMON_TEST_CALL("hidden_call"), DAEMON_TEST_CALL("import_unused"), DAEMON_TEST_REFERENCE_FULL, NULL },
-    { "a call of an import with a stub", "-pie", DAEMON_TEST_CALL("hidden_call"), DAEMON_TEST_CALL("import_used"), DAEMON_TEST_REFERENCE_PATCHED, NULL },
-    { "a call of a function of its own", "-pie", DAEMON_TEST_CALL("hidden_call"), DAEMON_TEST_CALL("own_call"), DAEMON_TEST_REFERENCE_PATCHED, NULL },
+    { "a call of a preemptible function", "-shared", BUSTER_DAEMON_TEST_CALL("hidden_call"), BUSTER_DAEMON_TEST_CALL("own_call"), BUSTER_DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "a call of an import without a stub", "-pie", BUSTER_DAEMON_TEST_CALL("hidden_call"), BUSTER_DAEMON_TEST_CALL("import_unused"), BUSTER_DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "a call of an import with a stub", "-pie", BUSTER_DAEMON_TEST_CALL("hidden_call"), BUSTER_DAEMON_TEST_CALL("import_used"), BUSTER_DAEMON_TEST_REFERENCE_PATCHED, NULL },
+    { "a call of a function of its own", "-pie", BUSTER_DAEMON_TEST_CALL("hidden_call"), BUSTER_DAEMON_TEST_CALL("own_call"), BUSTER_DAEMON_TEST_REFERENCE_PATCHED, NULL },
     // A load through the GOT needs its slot, unless it relaxes.
-    { "a slot of another variable", "-pie", DAEMON_TEST_PUSH("data_one"), DAEMON_TEST_PUSH("data_two"), DAEMON_TEST_REFERENCE_FULL, NULL },
-    { "a load that relaxes", "-pie", DAEMON_TEST_GOT("data_one"), DAEMON_TEST_GOT("data_two"), DAEMON_TEST_REFERENCE_PATCHED, NULL },
+    { "a slot of another variable", "-pie", BUSTER_DAEMON_TEST_PUSH("data_one"), BUSTER_DAEMON_TEST_PUSH("data_two"), BUSTER_DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "a load that relaxes", "-pie", BUSTER_DAEMON_TEST_GOT("data_one"), BUSTER_DAEMON_TEST_GOT("data_two"), BUSTER_DAEMON_TEST_REFERENCE_PATCHED, NULL },
     // What a fresh link refuses.
-    { "a direct load of a preemptible variable", "-shared", DAEMON_TEST_GOT("data_one"), DAEMON_TEST_LOAD("data_one"), DAEMON_TEST_REFERENCE_REFUSED, NULL },
-    { "a direct load of address 0", "-pie", DAEMON_TEST_LOAD("data_one"), DAEMON_TEST_LOAD("absent"), DAEMON_TEST_REFERENCE_REFUSED, NULL },
-    { "a direct load of address 0", "-shared", DAEMON_TEST_LOAD("data_hidden"), DAEMON_TEST_LOAD("absent"), DAEMON_TEST_REFERENCE_REFUSED, NULL },
+    { "a direct load of a preemptible variable", "-shared", BUSTER_DAEMON_TEST_GOT("data_one"), BUSTER_DAEMON_TEST_LOAD("data_one"), BUSTER_DAEMON_TEST_REFERENCE_REFUSED, NULL },
+    { "a direct load of address 0", "-pie", BUSTER_DAEMON_TEST_LOAD("data_one"), BUSTER_DAEMON_TEST_LOAD("absent"), BUSTER_DAEMON_TEST_REFERENCE_REFUSED, NULL },
+    { "a direct load of address 0", "-shared", BUSTER_DAEMON_TEST_LOAD("data_hidden"), BUSTER_DAEMON_TEST_LOAD("absent"), BUSTER_DAEMON_TEST_REFERENCE_REFUSED, NULL },
     // The atom had the very same reference, but what the first link decided for it doesn't stand: the symbol is preemptible
     // now, by the object or by the line. The daemon patches a reference that the atom had only for the same symbol and line.
-    { "the same load of a variable that isn't hidden now", "-shared", ".hidden data_one\n" DAEMON_TEST_LOAD("data_one"), DAEMON_TEST_LOAD("data_one"), DAEMON_TEST_REFERENCE_REFUSED, NULL },
-    { "the same descriptor of a variable that isn't hidden now", "-shared", ".hidden own_one\n" DAEMON_TEST_DESCRIPTOR("own_one", "1"), DAEMON_TEST_DESCRIPTOR("own_one", "2"), DAEMON_TEST_REFERENCE_FULL, NULL },
-    { "the same load without -Bsymbolic", "-shared", DAEMON_TEST_LOAD("data_one"), DAEMON_TEST_LOAD("data_one"), DAEMON_TEST_REFERENCE_REFUSED, "-Bsymbolic" },
-    { "the same descriptor without -Bsymbolic", "-shared", DAEMON_TEST_DESCRIPTOR("own_one", "1"), DAEMON_TEST_DESCRIPTOR("own_one", "2"), DAEMON_TEST_REFERENCE_FULL, "-Bsymbolic" },
+    { "the same load of a variable that isn't hidden now", "-shared", ".hidden data_one\n" BUSTER_DAEMON_TEST_LOAD("data_one"), BUSTER_DAEMON_TEST_LOAD("data_one"), BUSTER_DAEMON_TEST_REFERENCE_REFUSED, NULL },
+    { "the same descriptor of a variable that isn't hidden now", "-shared", ".hidden own_one\n" BUSTER_DAEMON_TEST_DESCRIPTOR("own_one", "1"), BUSTER_DAEMON_TEST_DESCRIPTOR("own_one", "2"), BUSTER_DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "the same load without -Bsymbolic", "-shared", BUSTER_DAEMON_TEST_LOAD("data_one"), BUSTER_DAEMON_TEST_LOAD("data_one"), BUSTER_DAEMON_TEST_REFERENCE_REFUSED, "-Bsymbolic" },
+    { "the same descriptor without -Bsymbolic", "-shared", BUSTER_DAEMON_TEST_DESCRIPTOR("own_one", "1"), BUSTER_DAEMON_TEST_DESCRIPTOR("own_one", "2"), BUSTER_DAEMON_TEST_REFERENCE_FULL, "-Bsymbolic" },
 };
 
-#define DAEMON_TEST_REFERENCES (sizeof(daemon_test_references) / sizeof(daemon_test_references[0]))
+#define BUSTER_DAEMON_TEST_REFERENCES (sizeof(daemon_test_references) / sizeof(daemon_test_references[0]))
 
 static const char daemon_test_reference_uses[] =
     "#include <stdio.h>\n"
@@ -1419,7 +1419,7 @@ static bool daemon_test_reference_unit(const DaemonTest* test, const char* use)
 {
     static const char* const options[] = { "-c", NULL };
     char text[2048];
-    char path[DAEMON_TEST_PATH_BYTES + 64];
+    char path[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
     snprintf(path, sizeof(path), "%s/reference.s", test->directory);
     const int length = snprintf(text, sizeof(text),
                                 ".section .note.names,\"\",@progbits\n"
@@ -1437,7 +1437,7 @@ static bool daemon_test_reference_link(DaemonTest* test, const char* kind, const
 {
     char ld_path[PATH_MAX + 16];
     char options[128];
-    char log[DAEMON_TEST_PATH_BYTES + 64];
+    char log[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
     snprintf(options, sizeof(options), "-Wl,--time,-rpath,$ORIGIN%s%s", option != NULL ? "," : "", option != NULL ? option : "");
     snprintf(ld_path, sizeof(ld_path), "--ld-path=%s", test->ld);
     snprintf(log, sizeof(log), "%s/reference.link", test->directory);
@@ -1454,21 +1454,21 @@ static void daemon_test_references_run(DaemonTest* test)
 {
     static const char* const general[] = { "-O1", "-fPIC", "-mtls-dialect=gnu", "-c", NULL };
     static const char* const library[] = { "-O1", "-fPIC", "-shared", NULL };
-    char path[DAEMON_TEST_PATH_BYTES + 64];
+    char path[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
     snprintf(path, sizeof(path), "%s/reference-uses.c", test->directory);
     bool ready = daemon_test_write(path, daemon_test_reference_uses, sizeof(daemon_test_reference_uses) - 1) && daemon_test_build(test, "reference-uses.c", "reference-uses.o", general);
     snprintf(path, sizeof(path), "%s/reference-library.c", test->directory);
     ready = ready && daemon_test_write(path, daemon_test_reference_library, sizeof(daemon_test_reference_library) - 1) && daemon_test_build(test, "reference-library.c", "libreference.so", library);
     daemon_test_expect(test, ready, "the program of the edited references compiles", test->directory);
-    for (uint32_t i = 0; ready && i < DAEMON_TEST_REFERENCES; i += 1)
+    for (uint32_t i = 0; ready && i < BUSTER_DAEMON_TEST_REFERENCES; i += 1)
     {
         const DaemonTestReference* reference = &daemon_test_references[i];
         const bool shared = strcmp(reference->kind, "-shared") == 0;
-        const bool refused = reference->result == DAEMON_TEST_REFERENCE_REFUSED;
+        const bool refused = reference->result == BUSTER_DAEMON_TEST_REFERENCE_REFUSED;
         char what[256];
         char output[64];
-        char kept[DAEMON_TEST_PATH_BYTES + 64];
-        char fresh[DAEMON_TEST_PATH_BYTES + 64];
+        char kept[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+        char fresh[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
         snprintf(what, sizeof(what), "%s, %s", reference->what, reference->kind);
         snprintf(output, sizeof(output), "reference-%u", i);
         snprintf(kept, sizeof(kept), "%s/%s", test->directory, output);
@@ -1480,7 +1480,7 @@ static void daemon_test_references_run(DaemonTest* test)
         daemon_test_resize_run(test, output, shared, &before);
         const bool linked = daemon_test_reference_unit(test, reference->after) && daemon_test_reference_link(test, reference->kind, NULL, true, output, &full);
         daemon_test_expect(test, linked != refused, refused ? "the daemon refuses the edited reference" : "the edited reference links through the daemon", what);
-        daemon_test_expect(test, refused || full == (reference->result == DAEMON_TEST_REFERENCE_FULL),
+        daemon_test_expect(test, refused || full == (reference->result == BUSTER_DAEMON_TEST_REFERENCE_FULL),
                            full ? "the daemon patches the edited reference" : "the daemon links the edited reference in full", what);
         const bool relinked = daemon_test_reference_link(test, reference->kind, NULL, false, "reference-fresh", &full);
         daemon_test_expect(test, relinked != refused, refused ? "a fresh link refuses the edited reference" : "the edited reference links without the daemon", what);
@@ -1499,8 +1499,8 @@ static void daemon_test_references_run(DaemonTest* test)
 
 // A program of two units that have constants and strings of every kind of pool, some in both, whose edits follow one
 // another, each in another pool.
-#define DAEMON_TEST_POOL_ENTRIES 3
-#define DAEMON_TEST_POOLS (sizeof(daemon_test_pools_kinds) / sizeof(daemon_test_pools_kinds[0]))
+#define BUSTER_DAEMON_TEST_POOL_ENTRIES 3
+#define BUSTER_DAEMON_TEST_POOLS (sizeof(daemon_test_pools_kinds) / sizeof(daemon_test_pools_kinds[0]))
 
 typedef struct DaemonTestPoolKind DaemonTestPoolKind;
 struct DaemonTestPoolKind
@@ -1526,9 +1526,9 @@ static const DaemonTestPoolKind daemon_test_pools_kinds[] = {
 // to, or of a number in its code.
 typedef enum DaemonTestPoolChange
 {
-    DAEMON_TEST_POOL_BYTES,
-    DAEMON_TEST_POOL_POINTER,
-    DAEMON_TEST_POOL_CODE,
+    BUSTER_DAEMON_TEST_POOL_BYTES,
+    BUSTER_DAEMON_TEST_POOL_POINTER,
+    BUSTER_DAEMON_TEST_POOL_CODE,
 } DaemonTestPoolChange;
 
 typedef struct DaemonTestPoolEdit DaemonTestPoolEdit;
@@ -1544,22 +1544,22 @@ struct DaemonTestPoolEdit
 };
 
 static const DaemonTestPoolEdit daemon_test_pools_edits[] = {
-    { "a string", 0, DAEMON_TEST_POOL_BYTES, 6, 1, 40, true },
-    { "a constant of 4 bytes", 0, DAEMON_TEST_POOL_BYTES, 0, 1, 41, false },
-    { "an aligned string", 1, DAEMON_TEST_POOL_BYTES, 7, 2, 42, true },
-    { "a constant at 64 bytes", 1, DAEMON_TEST_POOL_BYTES, 3, 0, 43, false },
-    { "a pointer to a constant of 8 bytes", 0, DAEMON_TEST_POOL_POINTER, 1, 2, 0, true },
-    { "a string of 2-byte characters", 0, DAEMON_TEST_POOL_BYTES, 4, 1, 44, false },
-    { "a number in code", 1, DAEMON_TEST_POOL_CODE, 0, 0, 45, true },
-    { "a constant that both units have", 0, DAEMON_TEST_POOL_BYTES, 2, 0, 46, false },
-    { "a pointer to a string of 4-byte characters", 1, DAEMON_TEST_POOL_POINTER, 5, 1, 0, true },
-    { "a constant to one of the other unit's", 1, DAEMON_TEST_POOL_BYTES, 1, 1, 2, false },
+    { "a string", 0, BUSTER_DAEMON_TEST_POOL_BYTES, 6, 1, 40, true },
+    { "a constant of 4 bytes", 0, BUSTER_DAEMON_TEST_POOL_BYTES, 0, 1, 41, false },
+    { "an aligned string", 1, BUSTER_DAEMON_TEST_POOL_BYTES, 7, 2, 42, true },
+    { "a constant at 64 bytes", 1, BUSTER_DAEMON_TEST_POOL_BYTES, 3, 0, 43, false },
+    { "a pointer to a constant of 8 bytes", 0, BUSTER_DAEMON_TEST_POOL_POINTER, 1, 2, 0, true },
+    { "a string of 2-byte characters", 0, BUSTER_DAEMON_TEST_POOL_BYTES, 4, 1, 44, false },
+    { "a number in code", 1, BUSTER_DAEMON_TEST_POOL_CODE, 0, 0, 45, true },
+    { "a constant that both units have", 0, BUSTER_DAEMON_TEST_POOL_BYTES, 2, 0, 46, false },
+    { "a pointer to a string of 4-byte characters", 1, BUSTER_DAEMON_TEST_POOL_POINTER, 5, 1, 0, true },
+    { "a constant to one of the other unit's", 1, BUSTER_DAEMON_TEST_POOL_BYTES, 1, 1, 2, false },
 };
 
 typedef struct DaemonTestPoolUnit DaemonTestPoolUnit;
 struct DaemonTestPoolUnit
 {
-    uint32_t seeds[sizeof(daemon_test_pools_kinds) / sizeof(daemon_test_pools_kinds[0])][DAEMON_TEST_POOL_ENTRIES];
+    uint32_t seeds[sizeof(daemon_test_pools_kinds) / sizeof(daemon_test_pools_kinds[0])][BUSTER_DAEMON_TEST_POOL_ENTRIES];
     uint32_t pointers[sizeof(daemon_test_pools_kinds) / sizeof(daemon_test_pools_kinds[0])];
     uint32_t number;
 };
@@ -1599,11 +1599,11 @@ static bool daemon_test_pool_unit(const DaemonTest* test, uint32_t u, const Daem
                                  ".text\n.globl %c_number\n%c_number: mov $%u, %%eax\n ret\n.section .note.GNU-stack,\"\",@progbits\n.data\n.balign 8\n.globl %c_table, %c_end\n"
                                  "%c_end = .Lend\n%c_table:\n.subsection 1\n.Lend:\n.quad 0\n.subsection 2\n",
                                  name, name, unit->number, name, name, name, name);
-    for (uint32_t kind = 0; kind < DAEMON_TEST_POOLS && at < sizeof(text); kind += 1)
+    for (uint32_t kind = 0; kind < BUSTER_DAEMON_TEST_POOLS && at < sizeof(text); kind += 1)
     {
         const DaemonTestPoolKind* row = &daemon_test_pools_kinds[kind];
         const uint32_t length = row->strings ? 4 * row->size : row->size;
-        for (uint32_t e = 0; e < DAEMON_TEST_POOL_ENTRIES && at < sizeof(text); e += 1)
+        for (uint32_t e = 0; e < BUSTER_DAEMON_TEST_POOL_ENTRIES && at < sizeof(text); e += 1)
         {
             at += (size_t)snprintf(text + at, sizeof(text) - at, ".section %s,\"%s\",@progbits,%u,unique,%u\n.balign %u\n.Lentry_%u_%u: ", row->section, row->strings ? "aMS" : "aM", row->size,
                                    kind + 1, row->alignment, kind, e);
@@ -1616,7 +1616,7 @@ static bool daemon_test_pool_unit(const DaemonTest* test, uint32_t u, const Daem
                                                    length, row->alignment) :
                                   0;
     }
-    char path[DAEMON_TEST_PATH_BYTES + 64];
+    char path[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
     char source[16];
     char object[16];
     snprintf(source, sizeof(source), "pair-%c.s", name);
@@ -1631,20 +1631,20 @@ static void daemon_test_pools(DaemonTest* test)
     static const char* const options[] = { "-O1", "-c", NULL };
     static const DaemonTestPair pair = { .what = "pools", .kind = "-no-pie", .option = "--merge-strings", .count = 1 };
     const uint32_t edits = sizeof(daemon_test_pools_edits) / sizeof(daemon_test_pools_edits[0]);
-    char path[DAEMON_TEST_PATH_BYTES + 64];
-    char output[DAEMON_TEST_PATH_BYTES + 64];
-    char fresh[DAEMON_TEST_PATH_BYTES + 64];
+    char path[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char output[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char fresh[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
     snprintf(path, sizeof(path), "%s/pair-main.cc", test->directory);
     snprintf(output, sizeof(output), "%s/pools", test->directory);
     snprintf(fresh, sizeof(fresh), "%s/pools-fresh", test->directory);
     DaemonTestPoolUnit units[2] = { { .number = 10 }, { .number = 20 } };
-    for (uint32_t kind = 0; kind < DAEMON_TEST_POOLS; kind += 1)
+    for (uint32_t kind = 0; kind < BUSTER_DAEMON_TEST_POOLS; kind += 1)
     {
-        for (uint32_t e = 0; e < DAEMON_TEST_POOL_ENTRIES; e += 1)
+        for (uint32_t e = 0; e < BUSTER_DAEMON_TEST_POOL_ENTRIES; e += 1)
         {
             // Each unit's last is the other's first.
             units[0].seeds[kind][e] = 1 + e;
-            units[1].seeds[kind][e] = DAEMON_TEST_POOL_ENTRIES + 2 - (e + 2) % DAEMON_TEST_POOL_ENTRIES;
+            units[1].seeds[kind][e] = BUSTER_DAEMON_TEST_POOL_ENTRIES + 2 - (e + 2) % BUSTER_DAEMON_TEST_POOL_ENTRIES;
         }
     }
     const DaemonTestPoolUnit first[2] = { units[0], units[1] };
@@ -1658,8 +1658,8 @@ static void daemon_test_pools(DaemonTest* test)
     {
         const DaemonTestPoolEdit* edit = &daemon_test_pools_edits[i];
         DaemonTestPoolUnit* unit = &units[edit->unit];
-        uint32_t* place = edit->change == DAEMON_TEST_POOL_BYTES ? &unit->seeds[edit->kind][edit->entry] : edit->change == DAEMON_TEST_POOL_POINTER ? &unit->pointers[edit->kind] : &unit->number;
-        *place = edit->change == DAEMON_TEST_POOL_POINTER ? edit->entry : edit->value;
+        uint32_t* place = edit->change == BUSTER_DAEMON_TEST_POOL_BYTES ? &unit->seeds[edit->kind][edit->entry] : edit->change == BUSTER_DAEMON_TEST_POOL_POINTER ? &unit->pointers[edit->kind] : &unit->number;
+        *place = edit->change == BUSTER_DAEMON_TEST_POOL_POINTER ? edit->entry : edit->value;
         linked = daemon_test_pool_unit(test, edit->unit, unit) && daemon_test_pair_link(test, &pair, true, "pools", &full);
         daemon_test_expect(test, linked && full != edit->patched, edit->patched ? "the daemon patches one of several pools' edits" : "the daemon links one of several pools' edits in full", edit->what);
         linked = linked && daemon_test_pair_link(test, &pair, false, "pools-fresh", &full);
@@ -1693,9 +1693,9 @@ struct DaemonTestFile
 // What the daemon must do after the change: link again, keep the output, or refuse the link, as a fresh one does.
 typedef enum DaemonTestAfter
 {
-    DAEMON_TEST_RELINKED,
-    DAEMON_TEST_KEPT,
-    DAEMON_TEST_REFUSED,
+    BUSTER_DAEMON_TEST_RELINKED,
+    BUSTER_DAEMON_TEST_KEPT,
+    BUSTER_DAEMON_TEST_REFUSED,
 } DaemonTestAfter;
 
 typedef struct DaemonTestBeside DaemonTestBeside;
@@ -1724,7 +1724,7 @@ static const DaemonTestFile daemon_test_beside_units[] = {
     { .path = "beside-flat.c", .text = "int flat(void) { return 3; }\n" },
 };
 
-#define DAEMON_TEST_BESIDE_UNITS (sizeof(daemon_test_beside_units) / sizeof(daemon_test_beside_units[0]))
+#define BUSTER_DAEMON_TEST_BESIDE_UNITS (sizeof(daemon_test_beside_units) / sizeof(daemon_test_beside_units[0]))
 
 // What the cases copy, made of the units: archives, and shared libraries by the linker itself. The thin archive names its
 // member beside it, and its bytes stay when the member's do not.
@@ -1750,48 +1750,48 @@ static const DaemonTestFile daemon_test_beside_files[] = {
 };
 
 static const DaemonTestBeside daemon_test_besides[] = {
-    { "a library in an earlier -L directory", DAEMON_TEST_RELINKED, { { .path = "library-2/libvalue.a", .copy = "one.a" } },
+    { "a library in an earlier -L directory", BUSTER_DAEMON_TEST_RELINKED, { { .path = "library-2/libvalue.a", .copy = "one.a" } },
       { .path = "library-1/libvalue.a", .copy = "two.a" }, { "beside-main.o", "-Llibrary-1", "-Llibrary-2", "-lvalue" } },
-    { "another file in an earlier -L directory", DAEMON_TEST_KEPT, { { .path = "other-2/libvalue.a", .copy = "one.a" } },
+    { "another file in an earlier -L directory", BUSTER_DAEMON_TEST_KEPT, { { .path = "other-2/libvalue.a", .copy = "one.a" } },
       { .path = "other-1/libother.a", .copy = "two.a" }, { "beside-main.o", "-Lother-1", "-Lother-2", "-lvalue" } },
-    { "a shared library beside the archive", DAEMON_TEST_RELINKED, { { .path = "shared/libvalue.a", .copy = "one.a" } },
+    { "a shared library beside the archive", BUSTER_DAEMON_TEST_RELINKED, { { .path = "shared/libvalue.a", .copy = "one.a" } },
       { .path = "shared/libvalue.so", .copy = "value.so" }, { "-pie", "beside-main.o", "-Lshared", "-lvalue" } },
-    { "a shared library that decides the output's kind", DAEMON_TEST_RELINKED, { { .path = "kind/libvalue.a", .copy = "one.a" } },
+    { "a shared library that decides the output's kind", BUSTER_DAEMON_TEST_RELINKED, { { .path = "kind/libvalue.a", .copy = "one.a" } },
       { .path = "kind/libvalue.so", .copy = "value.so" }, { "beside-main.o", "-Lkind", "-Bstatic", "-lvalue" } },
-    { "a version script", DAEMON_TEST_RELINKED, { { .path = "versions", .text = "{ global: first; local: *; };\n" } },
+    { "a version script", BUSTER_DAEMON_TEST_RELINKED, { { .path = "versions", .text = "{ global: first; local: *; };\n" } },
       { .path = "versions", .text = "{ global: first; second; local: *; };\n" }, { "-shared", "beside-names.o", "--version-script=versions" } },
-    { "a dynamic list", DAEMON_TEST_RELINKED, { { .path = "names", .text = "{ first; };\n" } },
+    { "a dynamic list", BUSTER_DAEMON_TEST_RELINKED, { { .path = "names", .text = "{ first; };\n" } },
       { .path = "names", .text = "{ first; second; };\n" }, { "-pie", "beside-main.o", "beside-one.o", "beside-names.o", "--dynamic-list=names" } },
-    { "a symbol ordering file", DAEMON_TEST_RELINKED, { { .path = "order", .text = "second\nfirst\n" } },
+    { "a symbol ordering file", BUSTER_DAEMON_TEST_RELINKED, { { .path = "order", .text = "second\nfirst\n" } },
       { .path = "order", .text = "first\nsecond\n" }, { "-shared", "beside-names.o", "--symbol-ordering-file=order" } },
-    { "a default script", DAEMON_TEST_RELINKED, { { .path = "default", .text = "SECTIONS { .note.a : { *(.note.a) } } INSERT AFTER .note.gnu.build-id;\n" } },
+    { "a default script", BUSTER_DAEMON_TEST_RELINKED, { { .path = "default", .text = "SECTIONS { .note.a : { *(.note.a) } } INSERT AFTER .note.gnu.build-id;\n" } },
       { .path = "default", .text = "SECTIONS { .note.b : { *(.note.b) } } INSERT AFTER .note.gnu.build-id;\n" },
       { "beside-main.o", "beside-one.o", "beside-notes.o", "--build-id", "-dT", "default" } },
-    { "an INSERT script", DAEMON_TEST_RELINKED, { { .path = "insert", .text = "SECTIONS { .parts : { *(part_a) } } INSERT AFTER .data;\n" } },
+    { "an INSERT script", BUSTER_DAEMON_TEST_RELINKED, { { .path = "insert", .text = "SECTIONS { .parts : { *(part_a) } } INSERT AFTER .data;\n" } },
       { .path = "insert", .text = "SECTIONS { .parts : { *(part_a) *(part_b) } } INSERT AFTER .data;\n" }, { "beside-main.o", "beside-one.o", "beside-parts.o", "-T", "insert" } },
-    { "a thin archive's member", DAEMON_TEST_RELINKED, { { .path = "thin/member.o", .copy = "beside-one.o" } },
+    { "a thin archive's member", BUSTER_DAEMON_TEST_RELINKED, { { .path = "thin/member.o", .copy = "beside-one.o" } },
       { .path = "thin/member.o", .copy = "beside-two.o" }, { "beside-main.o", "thin/libthin.a" } },
-    { "a thin archive's member in the working directory", DAEMON_TEST_RELINKED, { { .path = "thin/member.o", .copy = "beside-one.o" } },
+    { "a thin archive's member in the working directory", BUSTER_DAEMON_TEST_RELINKED, { { .path = "thin/member.o", .copy = "beside-one.o" } },
       { .path = "member.o", .copy = "beside-two.o" }, { "beside-main.o", "thin/libthin.a" } },
-    { "a script's input beside it", DAEMON_TEST_RELINKED, { { .path = "script-1/libinput.a", .text = "INPUT(input.o)\n" }, { .path = "script-2/input.o", .copy = "beside-one.o" } },
+    { "a script's input beside it", BUSTER_DAEMON_TEST_RELINKED, { { .path = "script-1/libinput.a", .text = "INPUT(input.o)\n" }, { .path = "script-2/input.o", .copy = "beside-one.o" } },
       { .path = "script-1/input.o", .copy = "beside-two.o" }, { "beside-main.o", "script-1/libinput.a", "-Lscript-2" } },
-    { "a library off the line", DAEMON_TEST_REFUSED, { { .path = "off/libdeep.so", .copy = "deep.so" } },
+    { "a library off the line", BUSTER_DAEMON_TEST_REFUSED, { { .path = "off/libdeep.so", .copy = "deep.so" } },
       { .path = "off/libdeep.so", .copy = "flat.so" }, { "-pie", "beside-main.o", "user.so", "-rpath-link", "off" } },
-    { "a library off the line in an earlier directory", DAEMON_TEST_REFUSED, { { .path = "off-2/libdeep.so", .copy = "deep.so" } },
+    { "a library off the line in an earlier directory", BUSTER_DAEMON_TEST_REFUSED, { { .path = "off-2/libdeep.so", .copy = "deep.so" } },
       { .path = "off-1/libdeep.so", .copy = "flat.so" }, { "-pie", "beside-main.o", "user.so", "-rpath-link", "off-1:off-2" } },
-    { "a file for ld.so.conf in a directory that a wildcard matches", DAEMON_TEST_REFUSED, { { .path = "old/2/ld.conf", .text = "conf-2\n" }, { .path = "old/1/other", .text = "\n" } },
+    { "a file for ld.so.conf in a directory that a wildcard matches", BUSTER_DAEMON_TEST_REFUSED, { { .path = "old/2/ld.conf", .text = "conf-2\n" }, { .path = "old/1/other", .text = "\n" } },
       { .path = "old/1/ld.conf", .text = "conf-1\n" }, { "-pie", "beside-main.o", "user.so" } },
-    { "a new directory that ld.so.conf's wildcard matches", DAEMON_TEST_REFUSED, { { .path = "new/2/ld.conf", .text = "conf-2\n" } },
+    { "a new directory that ld.so.conf's wildcard matches", BUSTER_DAEMON_TEST_REFUSED, { { .path = "new/2/ld.conf", .text = "conf-2\n" } },
       { .path = "new/1/ld.conf", .text = "conf-1\n" }, { "-pie", "beside-main.o", "user.so" } },
-    { "a file in the directory of ld.so.conf's include", DAEMON_TEST_REFUSED, { { .path = "conf.d/2.conf", .text = "conf-2\n" } },
+    { "a file in the directory of ld.so.conf's include", BUSTER_DAEMON_TEST_REFUSED, { { .path = "conf.d/2.conf", .text = "conf-2\n" } },
       { .path = "conf.d/1.conf", .text = "conf-1\n" }, { "-pie", "beside-main.o", "user.so" } },
-    { "a file where -R named a directory", DAEMON_TEST_REFUSED, { { 0 } }, { .path = "runpath", .text = "symbols\n" }, { "-pie", "beside-main.o", "beside-one.o", "-R", "runpath" } },
-    { "an input whose old time was restored", DAEMON_TEST_RELINKED, { { .path = "restored.o", .copy = "beside-one.o" } },
+    { "a file where -R named a directory", BUSTER_DAEMON_TEST_REFUSED, { { 0 } }, { .path = "runpath", .text = "symbols\n" }, { "-pie", "beside-main.o", "beside-one.o", "-R", "runpath" } },
+    { "an input whose old time was restored", BUSTER_DAEMON_TEST_RELINKED, { { .path = "restored.o", .copy = "beside-one.o" } },
       { .path = "restored.o", .copy = "beside-two.o", .restored = true }, { "beside-main.o", "restored.o" } },
-    { "a hard link to an input", DAEMON_TEST_KEPT, { { .path = "linked.o", .copy = "beside-one.o" } }, { .path = "linked-again.o", .link = "linked.o" }, { "beside-main.o", "linked.o" } },
+    { "a hard link to an input", BUSTER_DAEMON_TEST_KEPT, { { .path = "linked.o", .copy = "beside-one.o" } }, { .path = "linked-again.o", .link = "linked.o" }, { "beside-main.o", "linked.o" } },
 };
 
-#define DAEMON_TEST_BESIDES (sizeof(daemon_test_besides) / sizeof(daemon_test_besides[0]))
+#define BUSTER_DAEMON_TEST_BESIDES (sizeof(daemon_test_besides) / sizeof(daemon_test_besides[0]))
 
 // Makes a case's file, and the directories it is in; no path is none.
 static bool daemon_test_make(const DaemonTest* test, const DaemonTestFile* file)
@@ -1799,8 +1799,8 @@ static bool daemon_test_make(const DaemonTest* test, const DaemonTestFile* file)
     bool result = file->path == NULL;
     if (!result)
     {
-        char path[DAEMON_TEST_PATH_BYTES + 64];
-        char from[DAEMON_TEST_PATH_BYTES + 64];
+        char path[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+        char from[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
         snprintf(path, sizeof(path), "%s/%s", test->directory, file->path);
         snprintf(from, sizeof(from), "%s/%s", test->directory, file->copy != NULL ? file->copy : file->link != NULL ? file->link : "");
         for (char* name = strchr(path + strlen(test->directory) + 1, '/'); name != NULL; name = strchr(name + 1, '/'))
@@ -1831,7 +1831,7 @@ static bool daemon_test_make(const DaemonTest* test, const DaemonTestFile* file)
 // Links a case's line into `output`, with --time, whose lines only a full link prints: `full` says whether it did.
 static int daemon_test_beside_link(const DaemonTest* test, const DaemonTestBeside* beside, bool daemon, const char* output, bool* full)
 {
-    char log[DAEMON_TEST_PATH_BYTES + 64];
+    char log[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
     char* arguments[14] = { (char*)(daemon ? test->client : test->ld), "--time", "-o", (char*)output };
     for (uint32_t i = 0; i < 8; i += 1)
     {
@@ -1911,7 +1911,7 @@ static bool daemon_test_hidden(const struct stat* a, const struct stat* b)
 // tick in which the link read or wrote the file is hidden. What takes turns is an ordering file; an input of one line; an
 // input of two lines, whose links are both full ones, since their outputs are removed first; and the inputs of two lines that
 // write one output, where the first line's next link must see the second's. Whether on `coarse` times each kind had
-// DAEMON_TEST_TURNS hidden writes, each of which a daemon that trusts them gets wrong.
+// BUSTER_DAEMON_TEST_TURNS hidden writes, each of which a daemon that trusts them gets wrong.
 static bool daemon_test_beside_turns(DaemonTest* test, const char* where, bool coarse)
 {
     typedef struct DaemonTestTurn DaemonTestTurn;
@@ -1949,7 +1949,7 @@ static bool daemon_test_beside_turns(DaemonTest* test, const char* where, bool c
             .outputs = { "turn", "turn" },
         },
     };
-    char fresh[2][DAEMON_TEST_PATH_BYTES + 64];
+    char fresh[2][BUSTER_DAEMON_TEST_PATH_BYTES + 64];
     bool shown = true;
     snprintf(fresh[0], sizeof(fresh[0]), "%s/turn-0", test->directory);
     snprintf(fresh[1], sizeof(fresh[1]), "%s/turn-1", test->directory);
@@ -1958,8 +1958,8 @@ static bool daemon_test_beside_turns(DaemonTest* test, const char* where, bool c
         const DaemonTestTurn* turn = &turns[t];
         // The file that is written twice: the one that takes turns, or the lines' output.
         const bool written = turn->files[0].path == NULL;
-        char outputs[2][DAEMON_TEST_PATH_BYTES + 64];
-        char file[DAEMON_TEST_PATH_BYTES + 64];
+        char outputs[2][BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+        char file[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
         char what[128];
         bool full = false;
         bool ready = true;
@@ -1974,7 +1974,7 @@ static bool daemon_test_beside_turns(DaemonTest* test, const char* where, bool c
         uint32_t turned = 0;
         uint32_t hidden = 0;
         uint32_t wrong = 0;
-        while (ready && (turned < DAEMON_TEST_TURNS || (coarse && hidden < DAEMON_TEST_TURNS && turned < DAEMON_TEST_TURNS_MOST)))
+        while (ready && (turned < BUSTER_DAEMON_TEST_TURNS || (coarse && hidden < BUSTER_DAEMON_TEST_TURNS && turned < BUSTER_DAEMON_TEST_TURNS_MOST)))
         {
             struct stat before = { 0 };
             struct stat after = { 0 };
@@ -1995,7 +1995,7 @@ static bool daemon_test_beside_turns(DaemonTest* test, const char* where, bool c
         {
             printf("  daemon: %s: %u of %u rewrites kept the file's identity, size and times; %u wrong outputs\n", what, hidden, turned, wrong);
         }
-        shown = shown && hidden >= DAEMON_TEST_TURNS;
+        shown = shown && hidden >= BUSTER_DAEMON_TEST_TURNS;
     }
     return shown;
 }
@@ -2035,8 +2035,8 @@ static int daemon_test_beside_coarse(const DaemonTest* outer)
         bool ready = true;
         for (uint32_t i = 0; i < sizeof(files) / sizeof(files[0]); i += 1)
         {
-            char from[DAEMON_TEST_PATH_BYTES + 64];
-            char to[DAEMON_TEST_PATH_BYTES + 64];
+            char from[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+            char to[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
             uint64_t length = 0;
             snprintf(from, sizeof(from), "%s/%s", outer->directory, files[i]);
             snprintf(to, sizeof(to), "%s/%s", test.directory, files[i]);
@@ -2066,15 +2066,15 @@ static void daemon_test_beside(DaemonTest* test)
 {
     // Past the file system's timestamp granularity, at most a 100 Hz tick.
     const struct timespec tick = { .tv_nsec = 20000000 };
-    char path[DAEMON_TEST_PATH_BYTES + 64];
-    char fresh[DAEMON_TEST_PATH_BYTES + 64];
-    char first[DAEMON_TEST_PATH_BYTES + 64];
+    char path[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char fresh[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char first[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
     snprintf(path, sizeof(path), "%s/beside", test->directory);
     snprintf(fresh, sizeof(fresh), "%s/beside-fresh", test->directory);
     snprintf(first, sizeof(first), "%s/beside-first", test->directory);
-    char* compile[DAEMON_TEST_BESIDE_UNITS + 8] = { (char*)test->clang, "-O1", "-fPIC", "-ffreestanding", "-ffunction-sections", "-c" };
+    char* compile[BUSTER_DAEMON_TEST_BESIDE_UNITS + 8] = { (char*)test->clang, "-O1", "-fPIC", "-ffreestanding", "-ffunction-sections", "-c" };
     bool ready = true;
-    for (uint32_t i = 0; i < DAEMON_TEST_BESIDE_UNITS; i += 1)
+    for (uint32_t i = 0; i < BUSTER_DAEMON_TEST_BESIDE_UNITS; i += 1)
     {
         compile[6 + i] = (char*)daemon_test_beside_units[i].path;
         ready = ready && daemon_test_make(test, &daemon_test_beside_units[i]);
@@ -2098,7 +2098,7 @@ static void daemon_test_beside(DaemonTest* test)
         ready = ready && daemon_test_make(test, &daemon_test_beside_files[i]);
     }
     daemon_test_expect(test, ready, "the files of the links' other cases are made", test->directory);
-    for (uint32_t i = 0; ready && i < DAEMON_TEST_BESIDES; i += 1)
+    for (uint32_t i = 0; ready && i < BUSTER_DAEMON_TEST_BESIDES; i += 1)
     {
         const DaemonTestBeside* beside = &daemon_test_besides[i];
         bool full = false;
@@ -2113,11 +2113,11 @@ static void daemon_test_beside(DaemonTest* test)
         daemon_test_expect(test, daemon_test_make(test, &beside->change), "the case's change is made", beside->what);
         const int fresh_status = daemon_test_beside_link(test, beside, false, "beside-fresh", &full);
         const int status = daemon_test_beside_link(test, beside, true, "beside", &full);
-        const bool refused = beside->after == DAEMON_TEST_REFUSED;
+        const bool refused = beside->after == BUSTER_DAEMON_TEST_REFUSED;
         daemon_test_expect(test, refused == (fresh_status != 0) && refused == (status != 0), refused ? "the daemon refuses the line as a fresh link does" : "the changed line links", beside->what);
         if (!refused)
         {
-            const bool same = beside->after == DAEMON_TEST_KEPT;
+            const bool same = beside->after == BUSTER_DAEMON_TEST_KEPT;
             daemon_test_expect(test, full != same, same ? "the daemon keeps the output after a change of nothing it read" : "the daemon links in full after the change", beside->what);
             daemon_test_expect(test, daemon_test_same_bytes(path, fresh), "the daemon's output after the change is the fresh link's bytes", beside->what);
             daemon_test_expect(test, daemon_test_same_bytes(first, fresh) == same, same ? "the change leaves a fresh link's bytes" : "the change shows in a fresh link", beside->what);
@@ -2159,7 +2159,7 @@ static DaemonTest daemon_test_with(const DaemonTest* test, const char* set)
         result.client_environment[count] = (char*)set;
         count += 1;
     }
-    for (uint32_t i = 0; test->client_environment[i] != NULL && count + 1 < DAEMON_TEST_ENVIRONMENT; i += 1)
+    for (uint32_t i = 0; test->client_environment[i] != NULL && count + 1 < BUSTER_DAEMON_TEST_ENVIRONMENT; i += 1)
     {
         char* const variable = test->client_environment[i];
         if (strncmp(variable, "LD_RUN_PATH=", 12) != 0 && strncmp(variable, "LD_LIBRARY_PATH=", 16) != 0)
@@ -2176,8 +2176,8 @@ static DaemonTest daemon_test_with(const DaemonTest* test, const char* set)
 // both succeed and write the same bytes, or, `refused`, whether neither succeeds.
 static bool daemon_test_client_same(const DaemonTest* test, const DaemonTestBeside* line, bool refused)
 {
-    char path[DAEMON_TEST_PATH_BYTES + 64];
-    char fresh[DAEMON_TEST_PATH_BYTES + 64];
+    char path[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char fresh[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
     bool full = false;
     snprintf(path, sizeof(path), "%s/client", test->directory);
     snprintf(fresh, sizeof(fresh), "%s/client-fresh", test->directory);
@@ -2191,8 +2191,8 @@ static bool daemon_test_client_same(const DaemonTest* test, const DaemonTestBesi
 static void daemon_test_client_versions(DaemonTest* test, const DaemonTestBeside* line)
 {
     static const char* const whats[] = { "an older version's answer", "no answer" };
-    char path[DAEMON_TEST_PATH_BYTES + 64];
-    char variable[DAEMON_TEST_PATH_BYTES + 96];
+    char path[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char variable[BUSTER_DAEMON_TEST_PATH_BYTES + 96];
     snprintf(path, sizeof(path), "%s/o", test->directory);
     snprintf(variable, sizeof(variable), "BUSTER_LD_SOCKET=%s", path);
     DaemonTest client = *test;
@@ -2211,7 +2211,7 @@ static void daemon_test_client_versions(DaemonTest* test, const DaemonTestBeside
         const pid_t child = listening ? fork() : -1;
         while (child == 0)
         {
-            const DaemonWireResponse response = { .magic = DAEMON_TEST_OLD_MAGIC };
+            const DaemonWireResponse response = { .magic = BUSTER_DAEMON_TEST_OLD_MAGIC };
             char request[4096];
             const int descriptor = accept(listener, NULL, NULL);
             if (recv(descriptor, request, sizeof(request), 0) > 0 && i == 0)
@@ -2220,7 +2220,7 @@ static void daemon_test_client_versions(DaemonTest* test, const DaemonTestBeside
             }
             close(descriptor);
         }
-        char output[DAEMON_TEST_PATH_BYTES + 64];
+        char output[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
         snprintf(output, sizeof(output), "%s/client", test->directory);
         unlink(output);
         daemon_test_expect(test, child > 0 && daemon_test_client_same(&client, line, false), "a client links by itself where it gets", whats[i]);
@@ -2242,7 +2242,7 @@ static void daemon_test_client_directory(DaemonTest* test)
     static const DaemonTestBeside line = { .line = { "main.o", "value.o" } };
     static const char* const objects[] = { "beside-one.o", "beside-two.o", "beside-one.o" };
     static const char* const whats[] = { "a directory", "one made again where the last was moved away", "one made again where the last was deleted" };
-    char moved[DAEMON_TEST_PATH_BYTES + 64];
+    char moved[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
     off_t sizes[2] = { 0 };
     DaemonTest inner = *test;
     snprintf(inner.directory, sizeof(inner.directory), "%.*s/again", 80, test->directory);
@@ -2256,7 +2256,7 @@ static void daemon_test_client_directory(DaemonTest* test)
         bool made = cleared && daemon_test_make(test, &files[0]) && daemon_test_make(test, &files[1]);
         for (uint32_t f = 0; f < 2; f += 1)
         {
-            char path[DAEMON_TEST_PATH_BYTES + 64];
+            char path[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
             const struct timespec times[2] = { { .tv_sec = 1000000000 }, { .tv_sec = 1000000000 } };
             struct stat status = { 0 };
             snprintf(path, sizeof(path), "%s/%s", test->directory, files[f].path);
@@ -2268,7 +2268,7 @@ static void daemon_test_client_directory(DaemonTest* test)
                            "the client's directory is the one that it is in", whats[i]);
     }
     char* gone[] = { "sh", "-c", "mkdir gone && cd gone && rmdir ../gone && exec \"$0\" \"$@\"", (char*)test->client, "beside-main.o", "beside-one.o", "-o", "gone-output", NULL };
-    char output[DAEMON_TEST_PATH_BYTES + 64];
+    char output[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
     snprintf(output, sizeof(output), "%s/gone-output", inner.directory);
     // The daemon's directory, the last client's, has the inputs.
     const DaemonTestFile files[] = { { .path = "again/beside-main.o", .copy = "beside-main.o" }, { .path = "again/beside-one.o", .copy = "beside-one.o" } };
@@ -2283,8 +2283,8 @@ static void daemon_test_client(DaemonTest* test)
     static const DaemonTestBeside given = { .line = { "-pie", "beside-main.o", "value.so", "-dynamic-linker", "/lib/given.so" } };
     static const DaemonTestBeside other = { .line = { "-pie", "beside-main.o", "value.so", "--dynamic-linker=/lib/other.so" } };
     static const DaemonTestBeside none = { .line = { "-pie", "beside-main.o", "value.so" } };
-    char path[DAEMON_TEST_PATH_BYTES + 64];
-    char fresh[DAEMON_TEST_PATH_BYTES + 64];
+    char path[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char fresh[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
     snprintf(path, sizeof(path), "%s/client", test->directory);
     snprintf(fresh, sizeof(fresh), "%s/client-fresh", test->directory);
     daemon_test_expect(test, daemon_test_client_same(test, &given, false), "a line's interpreter is its own", "the first line, which gives one");
@@ -2344,7 +2344,7 @@ static void daemon_test_client(DaemonTest* test)
     unlink(path);
     daemon_test_expect(test, known && daemon_test_request(test, &none, "client", BUSTER_LD_MAGIC, &elsewhere) == -1 && access(path, F_OK) != 0, "the daemon doesn't link for a client",
                        "in another directory than the path's");
-    daemon_test_expect(test, known && daemon_test_request(test, &none, "client", DAEMON_TEST_OLD_MAGIC, &here) == -1 && access(path, F_OK) != 0, "the daemon doesn't link for a client",
+    daemon_test_expect(test, known && daemon_test_request(test, &none, "client", BUSTER_DAEMON_TEST_OLD_MAGIC, &here) == -1 && access(path, F_OK) != 0, "the daemon doesn't link for a client",
                        "of another version");
     daemon_test_client_versions(test, &none);
     // Last, so that the daemon stops in another directory than the one it started in, where its socket is.
@@ -2358,7 +2358,7 @@ static void daemon_test_prints(DaemonTest* test, const char* option, const char*
 {
     char what[256];
     char object[64];
-    char response_path[DAEMON_TEST_PATH_BYTES + 64];
+    char response_path[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
     snprintf(what, sizeof(what), "%s, %s%s", option, input ? "with an input" : "alone", response ? ", in a response file" : "");
     snprintf(object, sizeof(object), "%s.o", daemon_test_programs[1].name);
     snprintf(response_path, sizeof(response_path), "%s/version.rsp", test->directory);
@@ -2373,10 +2373,10 @@ static void daemon_test_prints(DaemonTest* test, const char* option, const char*
         input ? object : NULL,
         NULL,
     };
-    char output[DAEMON_TEST_PATH_BYTES + 64];
-    char fresh_output[DAEMON_TEST_PATH_BYTES + 64];
-    char log[DAEMON_TEST_PATH_BYTES + 64];
-    char fresh_log[DAEMON_TEST_PATH_BYTES + 64];
+    char output[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char fresh_output[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char log[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char fresh_log[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
     snprintf(output, sizeof(output), "%s/version-output", test->directory);
     snprintf(fresh_output, sizeof(fresh_output), "%s/version-fresh", test->directory);
     snprintf(log, sizeof(log), "%s/version.log", test->directory);
@@ -2406,7 +2406,7 @@ static void daemon_test_prints(DaemonTest* test, const char* option, const char*
 static void daemon_test_version_keeps(DaemonTest* test, const char* option, const char* input, bool kept)
 {
     char object[64];
-    char output[DAEMON_TEST_PATH_BYTES + 64];
+    char output[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
     snprintf(object, sizeof(object), "%s.o", daemon_test_programs[1].name);
     snprintf(output, sizeof(output), "%s/version-kept", test->directory);
     char* link[] = { (char*)test->ld, "-e", "main", "-o", "version-kept", object, NULL };
@@ -2454,19 +2454,19 @@ static int daemon_test_unread_link(const DaemonTest* test, const char* option, b
 static void daemon_test_unread(DaemonTest* test, const char* option)
 {
     const char* what = option != NULL ? option : "plain";
-    char source[DAEMON_TEST_PATH_BYTES + 64];
-    char output[DAEMON_TEST_PATH_BYTES + 64];
-    char fresh[DAEMON_TEST_PATH_BYTES + 64];
-    char kept[DAEMON_TEST_PATH_BYTES + 64];
-    char log[DAEMON_TEST_PATH_BYTES + 64];
-    char fresh_log[DAEMON_TEST_PATH_BYTES + 64];
+    char source[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char output[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char fresh[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char kept[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char log[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char fresh_log[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
     snprintf(source, sizeof(source), "%s/unread.c", test->directory);
     snprintf(output, sizeof(output), "%s/unread-daemon", test->directory);
     snprintf(fresh, sizeof(fresh), "%s/unread-fresh", test->directory);
     snprintf(kept, sizeof(kept), "%s/unread-kept", test->directory);
     snprintf(log, sizeof(log), "%s/unread-daemon.log", test->directory);
     snprintf(fresh_log, sizeof(fresh_log), "%s/unread-fresh.log", test->directory);
-    char version_log[DAEMON_TEST_PATH_BYTES + 64];
+    char version_log[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
     snprintf(version_log, sizeof(version_log), "%s/unread-version", test->directory);
     char* ask[] = { (char*)test->clang, "-dumpversion", NULL };
     uint64_t length = 0;
@@ -2536,7 +2536,7 @@ int main(int argc, char** argv)
         snprintf(test.socket, sizeof(test.socket), "%s/s", test.directory);
         snprintf(test.socket_variable, sizeof(test.socket_variable), "BUSTER_LD_SOCKET=%s", test.socket);
         uint32_t count = 0;
-        for (char** variable = environ; *variable != NULL && count + 2 < DAEMON_TEST_ENVIRONMENT; variable += 1)
+        for (char** variable = environ; *variable != NULL && count + 2 < BUSTER_DAEMON_TEST_ENVIRONMENT; variable += 1)
         {
             if (strncmp(*variable, "BUSTER_LD_SOCKET=", 17) != 0)
             {
@@ -2552,7 +2552,7 @@ int main(int argc, char** argv)
             const bool incremental = (kind & 2) != 0;
             const bool started = daemon_test_start(&test, NULL);
             daemon_test_expect(&test, started, "the daemon starts", test.socket);
-            for (uint32_t p = 0; started && p < DAEMON_TEST_PROGRAMS; p += 1)
+            for (uint32_t p = 0; started && p < BUSTER_DAEMON_TEST_PROGRAMS; p += 1)
             {
                 daemon_test_case(&test, &daemon_test_programs[p], pie, incremental, true);
             }
@@ -2560,7 +2560,7 @@ int main(int argc, char** argv)
         }
         // The edits of a size of their own, one daemon for them all: each kind and option is a link of its own.
         static const char* const resize_kinds[] = { "-pie", "-no-pie", "-shared" };
-        static const char* const resize_options[] = { NULL, "--incremental", "--gc-sections", DAEMON_TEST_PLAIN };
+        static const char* const resize_options[] = { NULL, "--incremental", "--gc-sections", BUSTER_DAEMON_TEST_PLAIN };
         const bool resizable = daemon_test_resize_prepare(&test);
         daemon_test_expect(&test, resizable, "the units of the edits of a size of their own compile", test.clang);
         const bool resizing = resizable && daemon_test_start(&test, NULL);
@@ -2572,8 +2572,8 @@ int main(int argc, char** argv)
         // --incremental beside a merge of one kind and of none, which the daemon patches as well, and beside the options
         // with which it doesn't patch a new size: each on one kind of output, then those on another.
         static const char* const resize_combined[] = {
-            "--incremental," DAEMON_TEST_POOL, "--incremental," DAEMON_TEST_MERGE, "--incremental,-Map=resize.map",
-            "--incremental,--gc-sections,-Map=resize.map", "--incremental," DAEMON_TEST_PLAIN,
+            "--incremental," BUSTER_DAEMON_TEST_POOL, "--incremental," BUSTER_DAEMON_TEST_MERGE, "--incremental,-Map=resize.map",
+            "--incremental,--gc-sections,-Map=resize.map", "--incremental," BUSTER_DAEMON_TEST_PLAIN,
         };
         for (uint32_t i = 0; resizing && i < 5; i += 1)
         {
@@ -2586,7 +2586,7 @@ int main(int argc, char** argv)
             daemon_test_pools(&test);
         }
         daemon_test_expect(&test, !resizing || daemon_test_stop(&test), "the daemon stops with status 0", "after the edits of a size of their own");
-        char conf[DAEMON_TEST_PATH_BYTES + 64];
+        char conf[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
         snprintf(conf, sizeof(conf), "%s/ld.so.conf", test.directory);
         setenv("BUSTER_TEST_LD_SO_CONF", conf, 1);
         const bool beside_started = daemon_test_start(&test, NULL);
@@ -2601,14 +2601,14 @@ int main(int argc, char** argv)
         // reseeded; its output must still be the fresh link's.
         const bool started = daemon_test_start(&test, "2");
         daemon_test_expect(&test, started, "the daemon of two entries starts", test.socket);
-        for (uint32_t p = 0; started && p < DAEMON_TEST_PROGRAMS; p += 1)
+        for (uint32_t p = 0; started && p < BUSTER_DAEMON_TEST_PROGRAMS; p += 1)
         {
             char patched[64];
             snprintf(patched, sizeof(patched), "%s-%d%d-daemon", daemon_test_programs[p].name, 1, 0);
             const bool linked = daemon_test_compile(&test, &daemon_test_programs[p], 0) && daemon_test_link(&test, &daemon_test_programs[p], true, false, true, patched);
             daemon_test_expect(&test, linked, "the seed links through the daemon of two entries", daemon_test_programs[p].name);
         }
-        for (uint32_t p = 0; started && p < DAEMON_TEST_PROGRAMS; p += 1)
+        for (uint32_t p = 0; started && p < BUSTER_DAEMON_TEST_PROGRAMS; p += 1)
         {
             daemon_test_case(&test, &daemon_test_programs[p], true, false, false);
         }

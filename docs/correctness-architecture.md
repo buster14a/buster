@@ -269,7 +269,7 @@ linker's closure and table checks are the same idea at link time.
 ### Layer 2: the object validator
 
 *Built* in [#5837](https://github.com/buster14a/buster/issues/5837); [the guide](commands/wavefront-checks.md#the-object-checker-wf_objcheck-5837)
-has its rules, its record and its limits. One tool, `wf_objcheck` (a C file in `tools/wavefront/`), reads any object the
+has its rules, its record and its limits. One tool, `wf_objcheck` (a C file in `src/tests/compiler/`), reads any object the
 compiler wrote and nothing else:
 
 - decodes `.text` with `llvm-objdump`, so that the decoder is not ours, and fails on bytes that are no instruction;
@@ -309,7 +309,7 @@ clang's `-O0` code of a function as its meaning and compares ours with it for ev
 generated program shows a wrong value only if some input reaches it, and this needs no input. It covers the steps that define
 the meaning, which have no certificate, as far as clang is right about them.
 
-**Generated programs, aimed.** Written in C under `tools/wavefront/`:
+**Generated programs, aimed.** Written in C under `src/tests/compiler/`:
 
 | Generator | Space | Oracle | Class |
 | --- | --- | --- | --- |

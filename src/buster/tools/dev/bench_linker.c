@@ -2385,7 +2385,7 @@ static void linker_build_places(const char* directory, const char* arm, const ch
         linker_close(file, path);
     }
     wfs_expect(wfs_shell("a=$(realpath '%s/%s') && cd \"$(cat \"$a.tree\")\" && l=$(ninja -f build-Release.ninja -t commands buster-ld | tail -1) && "
-                         "words() { printf '%%s' \"$l\" | tr ' ' '\\n'; } && o=$(words | grep 'buster_ld\\.c\\.o$') && f=$(words | sed -n 's/.*--symbol-ordering-file=//p') && c=$(words | grep '/clang$' | head -1) && "
+                         "words() { printf '%%s' \"$l\" | tr ' ' '\\n'; } && o=$(words | grep -E '(app/ld|buster_ld)\\.c\\.o$') && f=$(words | sed -n 's/.*--symbol-ordering-file=//p') && c=$(words | grep '/clang$' | head -1) && "
                          "for p in 0 1 2 3; do mkdir -p \"$a/p$p\" && { printf 'wf_text_pad\\nwf_rodata_pad\\n'; cat \"$f\"; echo wf_rest_pad; } > \"$a/order$p\" && "
                          "\"$c\" -Wno-unused-command-line-argument -c \"$a/pad$p.s\" -o \"$a/pad$p.o\" && "
                          "eval \"$(printf '%%s' \"$l\" | sed \"s|$o|$a/pad$p.o &|; s|$f|$a/order$p|; s| -o [^ ]*| -Wno-unused-command-line-argument%s -o $a/p$p/buster-ld|\")\" || exit 1; done && rm \"$a\"/pad* \"$a\"/order*",

@@ -389,8 +389,9 @@ static void config_id(const char* commit)
     char* commit_quoted = shell_quote(commit);
     char command[16384];
     format_text(command, sizeof(command),
-        "set -euo pipefail; git -C %s ls-tree -rz %s -- build.sh CMakeLists.txt CMakePresets.json cmake src/buster/tools/codegen "
-        "src/buster/tools/ci/{session-toolchain,hosted-release,setup-build-tools,install-hosted-tools}.c src/buster/tools/ci/hosted-tools.lock | "
+        // A commit from before #6269's move has these files where the second paths are.
+        "set -euo pipefail; git -C %s ls-tree -rz %s -- build.sh CMakeLists.txt CMakePresets.json cmake {src/buster/,}tools/codegen "
+        "{src/buster/,}tools/ci/{session-toolchain,hosted-release,setup-build-tools,install-hosted-tools}.c {src/buster/,}tools/ci/hosted-tools.lock | "
         "sha256sum | cut -d' ' -f1",
         control_quoted, commit_quoted);
     free(control_quoted);
@@ -462,6 +463,45 @@ static bool publish_wavefront_binary(const char* source, const char* name)
     return published;
 }
 
+// Where a tree has the drivers, the tools that measure them and the drivers' flags: since the move of Mod 2 of #6269, or before
+// it. The nightly's pairs and /bench build trees of both.
+typedef struct WavefrontLayout WavefrontLayout;
+struct WavefrontLayout
+{
+    const char* flags;
+    const char* compact_name; // buster-cc's in the flags
+    const char* driver;
+    const char* compact;
+    const char* gates;
+    const char* bench;
+};
+
+static const WavefrontLayout wavefront_layouts[2] = {
+    {
+        .flags = BUSTER_WF_DRIVER_FLAGS_PATH,
+        .compact_name = "buster-cc",
+        .driver = "src/tests/compiler/driver.c",
+        .compact = "src/buster/app/cc.c",
+        .gates = "src/tests/compiler/gates.c",
+        .bench = "src/buster/tools/dev/bench.c",
+    },
+    {
+        .flags = "tools/wavefront/drivers.flags",
+        .compact_name = "buster-wf-cc",
+        .driver = "tools/wavefront/wf_driver.c",
+        .compact = "tools/wavefront/wf_cc.c",
+        .gates = "tools/wavefront/wf_gates.c",
+        .bench = "tools/wavefront/wf_bench.c",
+    },
+};
+
+static const WavefrontLayout* tree_layout(const char* path)
+{
+    char compact[4096];
+    format_text(compact, sizeof(compact), "%s/%s", path, wavefront_layouts[0].compact);
+    return &wavefront_layouts[access(compact, F_OK) == 0 ? 0 : 1];
+}
+
 // The flags of the drivers of a tree from before drivers.flags (#5964): those the guide's recipe had when the file was
 // added. Frozen: a change to a driver's flags is made in src/buster/app/drivers.flags alone. An older tree's own recipe
 // may have had fewer (before #5821 and #5823, for example), so a comparison with one can't qualify a change to them.
@@ -469,16 +509,16 @@ static const char fixed_driver_flags[] =
     "buster-wf compile -O3 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 "
     "-mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie\n"
     "buster-wf link -no-pie -lm\n"
-    "buster-cc compile -O3 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 "
+    "buster-wf-cc compile -O3 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 "
     "-mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie\n"
-    "buster-cc link -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start\n";
+    "buster-wf-cc link -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start\n";
 
 // Whether the tree at PATH has its drivers' flags, or is built with the fixed copy above. Only a missing file is one from
 // before it: a file that is there and can't be used fails the build.
 static bool tree_has_driver_flags(const char* path)
 {
     char list[4096];
-    format_text(list, sizeof(list), "%s/" BUSTER_WF_DRIVER_FLAGS_PATH, path);
+    format_text(list, sizeof(list), "%s/%s", path, tree_layout(path)->flags);
     struct stat info;
     return lstat(list, &info) == 0 || errno != ENOENT;
 }
@@ -588,7 +628,7 @@ static bool read_driver_flags(const char* driver, char* text, size_t capacity, W
     bool ok = true;
     if (tree_has_driver_flags("."))
     {
-        ok = wf_driver_flags_read(BUSTER_WF_DRIVER_FLAGS_PATH, text, capacity);
+        ok = wf_driver_flags_read(tree_layout(".")->flags, text, capacity);
     }
     else
     {
@@ -597,7 +637,7 @@ static bool read_driver_flags(const char* driver, char* text, size_t capacity, W
     ok = ok && wf_driver_flags_parse(text, driver, flags);
     if (!ok)
     {
-        fprintf(stderr, "build-benchmarks: " BUSTER_WF_DRIVER_FLAGS_PATH " has no usable list for %s\n", driver);
+        fprintf(stderr, "build-benchmarks: %s has no usable list for %s\n", tree_layout(".")->flags, driver);
     }
     return ok;
 }
@@ -616,13 +656,14 @@ static bool build_wavefront_binaries(const char* directory)
     // clang warns of the list's -no-pie beside -static, which overrides it.
     static const char* const static_link[] = { "-static", "-Wno-unused-command-line-argument", NULL };
     static const char* const none[] = { NULL };
+    const WavefrontLayout* layout = tree_layout(".");
     bool ok = read_driver_flags("buster-wf", driver_text, sizeof(driver_text), &driver) &&
-              read_driver_flags("buster-cc", compact_text, sizeof(compact_text), &compact) &&
+              read_driver_flags(layout->compact_name, compact_text, sizeof(compact_text), &compact) &&
               wavefront_target_arguments(&target, &host_text);
-    ok = ok && build_wavefront_binary(&target, directory, "buster-wf", "src/tests/compiler/driver.c", static_link, &driver);
-    ok = ok && build_wavefront_binary(&target, directory, "buster-cc", "src/buster/app/cc.c", none, &compact);
-    ok = ok && build_wavefront_binary(&target, directory, "wf_gates", "src/tests/compiler/gates.c", tool, NULL);
-    ok = ok && build_wavefront_binary(&target, directory, "wf_bench", "src/buster/tools/dev/bench.c", tool, NULL);
+    ok = ok && build_wavefront_binary(&target, directory, "buster-wf", layout->driver, static_link, &driver);
+    ok = ok && build_wavefront_binary(&target, directory, "buster-cc", layout->compact, none, &compact);
+    ok = ok && build_wavefront_binary(&target, directory, "wf_gates", layout->gates, tool, NULL);
+    ok = ok && build_wavefront_binary(&target, directory, "wf_bench", layout->bench, tool, NULL);
     free(host_text);
     const char* names[] = { "buster-wf", "buster-cc", "wf_gates", "wf_bench" };
     for (size_t i = 0; ok && i < sizeof(names) / sizeof(names[0]); i += 1)
@@ -666,7 +707,7 @@ static void report_driver_flags(const char* side, const char* path)
             if (files[i] != NULL)
             {
                 fprintf(files[i], "The %s's buster-wf and buster-cc have the fixed copy of the drivers' flags in src/buster/tools/ci/build-benchmarks.c: "
-                    "the tree has no " BUSTER_WF_DRIVER_FLAGS_PATH ". Its own recipe may have differed, so this comparison can't qualify a change to the flags.\n", side);
+                    "the tree has no %s. Its own recipe may have differed, so this comparison can't qualify a change to the flags.\n", side, tree_layout(path)->flags);
             }
         }
         if (files[1] != NULL)

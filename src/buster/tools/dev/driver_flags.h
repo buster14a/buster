@@ -9,8 +9,13 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #define BUSTER_WF_DRIVER_FLAGS_PATH "src/buster/app/drivers.flags"
+// Where a revision from before #6269's move has it, and what the drivers' names begin with there.
+#define BUSTER_WF_DRIVER_FLAGS_PATH_BEFORE "tools/wavefront/drivers.flags"
+#define BUSTER_WF_DRIVER_PREFIX_BEFORE "buster-wf-"
+#define BUSTER_WF_DRIVER_PREFIX "buster-"
 // The most flags one line may have; a caller's argument array holds a driver's two lines beside its own arguments.
 #define BUSTER_WF_DRIVER_FLAGS_MAX 48u
 
@@ -111,7 +116,23 @@ static inline bool wf_driver_flags_join(const WfFlagList* list, char* out, size_
     return ok;
 }
 
-// Reads PATH (a tree's src/buster/app/drivers.flags) and formats DRIVER's compile and link lists as single-space
+// The path of drivers.flags below TREE, a checkout of any revision.
+static inline const char* wf_driver_flags_place(const char* tree)
+{
+    char path[4096];
+    const int length = snprintf(path, sizeof(path), "%s/" BUSTER_WF_DRIVER_FLAGS_PATH, tree);
+    return length > 0 && (size_t)length < sizeof(path) && access(path, R_OK) == 0 ? BUSTER_WF_DRIVER_FLAGS_PATH : BUSTER_WF_DRIVER_FLAGS_PATH_BEFORE;
+}
+
+// Whether NAME, in some revision's list, is what DRIVER is called today.
+static inline bool wf_driver_flags_names(const char* name, const char* driver)
+{
+    const size_t before = strlen(BUSTER_WF_DRIVER_PREFIX_BEFORE);
+    const size_t now = strlen(BUSTER_WF_DRIVER_PREFIX);
+    return strcmp(name, driver) == 0 || (strncmp(name, BUSTER_WF_DRIVER_PREFIX_BEFORE, before) == 0 && strncmp(driver, BUSTER_WF_DRIVER_PREFIX, now) == 0 && strcmp(name + before, driver + now) == 0);
+}
+
+// Reads PATH (a tree's drivers.flags, at wf_driver_flags_place) and formats DRIVER's compile and link lists as single-space
 // strings. Fails on read error, any malformed/empty/duplicate line, or a partial DRIVER entry. When ALLOW_OPT_LEGACY
 // is true and DRIVER is "buster-opt", a valid post-#5964 drivers.flags (containing valid buster-cc compile and
 // link lines) that omits buster-opt resolves to BUSTER_WF_OPT_LEGACY_COMPILE and buster-cc's link flags.
@@ -134,8 +155,8 @@ static inline bool wf_driver_flags_resolve(const char* path, const char* driver,
             const bool is_compile = kind != NULL && strcmp(kind, "compile") == 0;
             const bool is_link = kind != NULL && strcmp(kind, "link") == 0;
             ok = name != NULL && (is_compile || is_link);
-            const bool is_target = ok && strcmp(name, driver) == 0;
-            const bool is_cc = ok && strcmp(name, "buster-cc") == 0;
+            const bool is_target = ok && wf_driver_flags_names(name, driver);
+            const bool is_cc = ok && wf_driver_flags_names(name, "buster-cc");
             saw_target = saw_target || is_target;
             WfFlagList* const target_list = is_target ? (is_compile ? &target.compile : &target.link) : NULL;
             WfFlagList* const cc_list = is_cc && !is_target ? (is_compile ? &cc.compile : &cc.link) : NULL;

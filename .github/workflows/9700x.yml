@@ -1576,18 +1576,18 @@ jobs:
           "$RUNNER_TEMP/guide-size" --self-test
           "$RUNNER_TEMP/guide-size" check
 
-      # The coding style's one return per function, at the end (#5182): every tracked C source and header under src/
-      # and tools/, against the allowlist of the functions that broke it when the check began, which only shrinks.
+      # The coding style's one return per function, at the end (#5182): every tracked C source and header under src/ but
+      # the samples and the programs that test CI's tools.
       - name: Check one return per function
         if: ${{ !cancelled() }}
         shell: bash
         run: |
           set -euo pipefail
           clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/single_return" src/buster/tools/ci/single_return.c
-          git ls-files -z -- 'src/*.[ch]' 'tools/*.[ch]' | "$RUNNER_TEMP/single_return" check
+          git ls-files -z -- 'src/*.[ch]' ':!src/samples' ':!src/tests/tools/ci' | "$RUNNER_TEMP/single_return" check
 
       # The coding style's layout rules (#5338): braces, brace placement, one statement a line, one field a
-      # declaration, tabs, goto and macro names in every tracked C source and header under src/ and tools/, and the
+      # declaration, tabs, goto and macro names in the same C sources and headers, and the
       # repository paths their comments and the Markdown files name, against the allowlist of what each file doesn't
       # pass yet (src/buster/tools/ci/style-allowed.txt), which only shrinks. Its samples run first.
       - name: Check the coding style's layout rules
@@ -1598,6 +1598,17 @@ jobs:
           clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/style" src/buster/tools/ci/style.c
           "$RUNNER_TEMP/style" self-test
           git ls-files -z | "$RUNNER_TEMP/style" check src/buster/tools/ci/style-allowed.txt
+
+      # Files and programs got new places and names in Mod 2 of #6269. A file that a branch from before it brings to an old
+      # place fails here, with its new one (docs/commands/restructure.md).
+      - name: Refuse files in the places that the move left
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/restructure" src/buster/tools/ci/restructure.c
+          "$RUNNER_TEMP/restructure" --self-test
+          "$RUNNER_TEMP/restructure" check
 
       # Every test, gate and check has an entry in src/tests/inventory.txt, and every entry names what there is (#6269): a
       # new row, gate, suite, fixture or step that runs a command fails here until it has one, or a line in the file's

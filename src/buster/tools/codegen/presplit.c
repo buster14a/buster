@@ -6,7 +6,7 @@
 // pipeline and the code generator on its part alone, the parts run at once, and a rebuild repeats only the parts whose
 // bitcode an edit changed.
 //
-//   presplit INPUT.bc PARTS DIRECTORY [--import LIMIT] [--anchor M] [--cohere CAP] [--spread S] [--tests-optnone]
+//   presplit INPUT.bc PARTS DIRECTORY [--import LIMIT] [--anchor M] [--cohere CAP] [--spread S] [--deal N] [--tests-optnone]
 //            [--strip-debug] [--source-piece] [--keep-statics] [--benchmark-bodies] [--simplified-size] [--constant-arguments] [--promote-arguments] [--copy-limit SIZE] [--first LIST] [--verify]
 //            [--report]
 //
@@ -50,7 +50,8 @@
 // the CPUs and the order the children run in.
 //
 // --tests-optnone (the design's step 3, Develop's) marks the functions of the tests' files optnone and noinline, as
-// #681's pragma does for the checker's own: a file whose name has _test_, _test., _tests., test_ or fuzz in it.
+// #681's pragma does for the checker's own: a file in src/tests/, or whose name has _test_, _test., _tests., test_ or fuzz
+// in it.
 // --strip-debug writes the parts without any debug information: a Release build without it (BUSTER_DEBUG_INFO=0)
 // compiles its units with line tables for the plan's files alone. --first LIST, the start's order (#1444), puts the
 // functions LIST names first in their named section of the joined object (presplit_order_first, DIRECTORY/sections.txt).
@@ -227,6 +228,8 @@ struct PresplitPlan
     // 0 is off.
     uint64_t cohere;
     uint64_t spread;
+    // Mixed into each file's hash, which says where its run of parts begins; 0 leaves the hash as it is.
+    uint64_t deal;
     unsigned srcloc;
     bool tests_optnone;
     bool strip_debug;
@@ -348,18 +351,30 @@ static bool presplit_contains(const char* text, size_t length, const char* needl
     return found;
 }
 
-// Whether the file `name` (a path) is one of the tests': its base name has _test_, _test., _tests., test_ or fuzz in
-// it, the rule of the record's measurements (#2559) and of the build guide's names for test files.
+// Whether the file `name` (a path) is one of the tests': it is in src/tests/ (the last src/ counts, since a checkout can
+// be in a directory of any name), or its base name has _test_, _test., _tests., test_ or fuzz in it, the rule of the
+// record's measurements (#2559).
 static bool presplit_test_file(const char* name, size_t length)
 {
+    static const char source[] = "src/";
+    static const char tests[] = "tests/";
     size_t start = length;
     while (start > 0 && name[start - 1] != '/')
     {
         start -= 1;
     }
+    bool in_tests = false;
+    for (size_t i = 0; i + sizeof(source) - 1 <= start; i += 1)
+    {
+        if ((i == 0 || name[i - 1] == '/') && memcmp(name + i, source, sizeof(source) - 1) == 0)
+        {
+            const size_t below = i + sizeof(source) - 1;
+            in_tests = below + sizeof(tests) - 1 <= start && memcmp(name + below, tests, sizeof(tests) - 1) == 0;
+        }
+    }
     const char* base = name + start;
     const size_t size = length - start;
-    return presplit_contains(base, size, "_test_") || presplit_contains(base, size, "_test.") || presplit_contains(base, size, "_tests.") ||
+    return in_tests || presplit_contains(base, size, "_test_") || presplit_contains(base, size, "_test.") || presplit_contains(base, size, "_tests.") ||
            presplit_contains(base, size, "test_") || presplit_contains(base, size, "fuzz");
 }
 
@@ -1087,7 +1102,8 @@ static void presplit_assign(PresplitPlan* plan)
             slice = before / size;
         }
         const PresplitFile* source = &plan->files[file];
-        entry->part = (uint32_t)(((source->hash >> 20) % plan->parts + slice % source->run) % plan->parts);
+        const uint64_t dealt = plan->deal == 0 ? source->hash : presplit_mix(source->hash, plan->deal);
+        entry->part = (uint32_t)(((dealt >> 20) % plan->parts + slice % source->run) % plan->parts);
         before += entry->inert ? entry->cost / BUSTER_PRESPLIT_INERT_SHARE : entry->cost;
     }
     free(order);
@@ -2301,7 +2317,7 @@ static bool presplit_options(PresplitPlan* plan, int argc, char** argv)
             plan->first = argv[i + 1];
             i += 1;
         }
-        else if ((strcmp(argv[i], "--anchor") == 0 || strcmp(argv[i], "--import") == 0 || strcmp(argv[i], "--cohere") == 0 || strcmp(argv[i], "--spread") == 0 || strcmp(argv[i], "--copy-limit") == 0) && i + 1 < argc)
+        else if ((strcmp(argv[i], "--anchor") == 0 || strcmp(argv[i], "--import") == 0 || strcmp(argv[i], "--cohere") == 0 || strcmp(argv[i], "--spread") == 0 || strcmp(argv[i], "--deal") == 0 || strcmp(argv[i], "--copy-limit") == 0) && i + 1 < argc)
         {
             char* end = 0;
             const unsigned long long value = strtoull(argv[i + 1], &end, 10);
@@ -2323,6 +2339,10 @@ static bool presplit_options(PresplitPlan* plan, int argc, char** argv)
             {
                 plan->spread = value;
                 valid = valid && value != 0 && value <= BUSTER_PRESPLIT_MAXIMUM_PARTS;
+            }
+            else if (strcmp(argv[i], "--deal") == 0)
+            {
+                plan->deal = value;
             }
             else
             {
@@ -2355,7 +2375,7 @@ int main(int argc, char** argv)
     const unsigned long parts = argc >= 4 ? strtoul(argv[2], &end, 10) : 0;
     if (!valid || end == argv[2] || *end != 0 || parts == 0 || parts > BUSTER_PRESPLIT_MAXIMUM_PARTS)
     {
-        fprintf(stderr, "usage: presplit INPUT.bc PARTS DIRECTORY [--import LIMIT] [--anchor M] [--cohere CAP] [--spread S] [--tests-optnone] [--strip-debug] [--source-piece] [--keep-statics] [--benchmark-bodies] [--simplified-size] [--constant-arguments] [--promote-arguments] [--copy-limit SIZE] [--first LIST] [--verify] [--report]  (PARTS from 1 to %u)\n",
+        fprintf(stderr, "usage: presplit INPUT.bc PARTS DIRECTORY [--import LIMIT] [--anchor M] [--cohere CAP] [--spread S] [--deal N] [--tests-optnone] [--strip-debug] [--source-piece] [--keep-statics] [--benchmark-bodies] [--simplified-size] [--constant-arguments] [--promote-arguments] [--copy-limit SIZE] [--first LIST] [--verify] [--report]  (PARTS from 1 to %u)\n",
                 BUSTER_PRESPLIT_MAXIMUM_PARTS);
     }
     else

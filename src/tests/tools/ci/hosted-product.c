@@ -544,7 +544,7 @@ int main(void)
     snprintf(toolchain, sizeof(toolchain), "%s/toolchain", work);
     snprintf(toolchain_bin, sizeof(toolchain_bin), "%s/toolchain/llvm/bin", work);
     snprintf(product_tool, sizeof(product_tool), "%s/hosted-product", work);
-    if (run("mkdir -p '%s/llvm/bin' '%s/src/buster/tools/ci' '%s/src/buster/compiler' '%s/bin'",
+    if (run("mkdir -p '%s/llvm/bin' '%s/src/buster/tools/ci' '%s/src/buster' '%s/bin'",
             toolchain, origin, origin, work) != 0)
     {
         fail("cannot create fixture directories");

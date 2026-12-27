@@ -53,6 +53,7 @@
 #include <unistd.h>
 
 #include "hot_functions.h"
+#include "revisions.h"
 #include "scratch.h"
 
 extern char** environ;

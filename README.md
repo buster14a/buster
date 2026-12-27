@@ -24,7 +24,7 @@ A current bug to reproduce in ten minutes:
 
 - **The wavefront C compiler**
   ([#4961](https://github.com/buster14a/buster/issues/4961)):
-  `src/buster/compiler/c_wavefront*.c` and `tools/wavefront/`, built as
+  `src/buster/compiler/` and `src/tests/compiler/`, built as
   `buster-cc` and `buster-wf` ([guide](docs/commands/wavefront.md)).
 - **C++ and Rust front ends** on the same engine
   ([#6135](https://github.com/buster14a/buster/issues/6135)): a
@@ -50,7 +50,7 @@ Raw benchmark evidence and measurement history live in
 [buster14a/buster-performance](https://github.com/buster14a/buster-performance/tree/main/docs/measurements).
 New logs, captures, receipts and one-off scripts belong there under
 `docs/measurements/`; this repository keeps reusable measurement harnesses
-(under `tools/`), design summaries and evidence links.
+(under `src/buster/tools/dev/`), design summaries and evidence links.
 
 This repository was formerly `buster-fast` (GitHub repository ID `1421805693`).
 The maintained previous implementation is
