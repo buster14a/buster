@@ -1,12 +1,12 @@
 # Wavefront value fixtures: text and preprocessing
 
-Fixtures of `tests/wavefront/values/`, which the `self` gate runs: each unit is built by `buster-wf-cc`
+Fixtures of `src/samples/compiler/values/`, which the `self` gate runs: each unit is built by `buster-cc`
 and by clang, linked with the same clang-built harness, and must print clang's values. The others are under
 [types, constants and initializers](wavefront-fixtures-values.md) and [expressions, calls and code](wavefront-fixtures-code.md).
 Part of [the wavefront guide](wavefront.md).
 
 ```sh
-./build/wf_gates --fixture values build/buster-wf-cc clang
+./build/wf_gates --fixture values build/buster-cc clang
 ```
 
 - `literals.c`: floating literals the lexer splits into pieces, in plain use, both conditional arms, a macro
@@ -264,7 +264,7 @@ Part of [the wavefront guide](wavefront.md).
   - **`wf_vl_long_names`** writes units with names of 65,535 characters in the source and in a header that each includes
     twice. Alone, in a batch, in reverse and without the preamble pool they give the same objects, which link with clang's
     harness.
-  - **C++:** `tests/wavefront/cxx/text-long.cpp` has raw strings and prefixes of those lengths.
+  - **C++:** `src/samples/compiler/cxx/text-long.cpp` has raw strings and prefixes of those lengths.
 - `str_lit.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a literal the engine keeps in its
   pools (a suffixed or wide integer, a floating constant, a u, U or negative character constant, and a plain
   integer or character constant from a replacement list) keeps its exact spelling at every macro level, including a

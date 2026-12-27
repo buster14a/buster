@@ -114,7 +114,7 @@ block comment in that gap fails with `unterminated comment` instead of reading a
 
 The lexer round's end also stops a round that gave back every token it lexed (`wf_lex_tile`, as at a directive):
 before #5312's fix a round with one slot left that held only `10` of `10\⏎;` or `7` of `7 /` gave it back forever.
-`int v = 10\⏎;` repeated hung `buster-wf-cc` at tile targets 19, 24, 29, 34 and 39, and `int v = 7 / 1;` at
+`int v = 10\⏎;` repeated hung `buster-cc` at tile targets 19, 24, 29, 34 and 39, and `int v = 7 / 1;` at
 18, 25, 32, 39, 46, 53 and 60; `tiles.c` and `splice_token.c` now cover it.
 
 ## The _Pragma operator (#5303)
@@ -136,7 +136,7 @@ before #5312's fix a round with one slot left that held only `10` of `10\⏎;` o
   - `once`, `push_macro` and `pop_macro` would act after the step's text was expanded; they fail with a diagnostic.
   - Every other pragma is ignored, as `#pragma` ignores it.
   - A `_Pragma` whose operand hasn't been lexed yet stays for a later step. One without `( string-literal )` fails.
-- **Fixtures.** `tests/wavefront/values/pragma_op.c`: pack push/pop through `_Pragma`, `DO_PRAGMA(x) _Pragma(#x)`,
+- **Fixtures.** `src/samples/compiler/values/pragma_op.c`: pack push/pop through `_Pragma`, `DO_PRAGMA(x) _Pragma(#x)`,
   `L`/`u8` operands and nested pushes, diagnostic macros at file scope, in bodies, after `if`/`else`/`for`, in an
   expression and in a call argument, `STR(_Pragma("x"))` and `#ifdef _Pragma`. All match clang at every tile target
   from 16 to 80, and the refused operands fail with a diagnostic.
@@ -164,35 +164,35 @@ before #5312's fix a round with one slot left that held only `10` of `10\⏎;` o
 - **Macros.** `wf_pp_lex_buffer_cold` and `wf_pp_parse_macro_body_cold` lex the six digraphs with their length. 2 (4
   for `%:%:`) keeps their spelling, which `wf_pp_spell_tok_cold` uses for `#`, as it does a tile token's source bytes:
   `STR(<:)` is `"<:"` and `a %:%: b` pastes.
-- **Fixture.** `tests/wavefront/values/digraph.c` matches clang at every tile target from 16 to 80. It covers
+- **Fixture.** `src/samples/compiler/values/digraph.c` matches clang at every tile target from 16 to 80. It covers
   `digraph.h`, a header guarded with `%:` directives and included twice, plus digraph punctuators, `%:define`,
   `%:include`, `%:if`/`%:elif`/`%:else`/`%:endif` in active and skipped groups, stringizing and pasting, and `%`, `%=`
   and digraph text in strings and comments.
 
 ## Intentional RAD Debugger predefines (`__GNUC__ 4`, no `__clang__`)
 
-`c_wavefront_pp.c` (and baked `c_wavefront_predefs_baked.h`) intentionally predefines `__GNUC__=4` and omits `__clang__`:
+`compiler/pp.c` (and baked `compiler/predefs.h`) intentionally predefines `__GNUC__=4` and omits `__clang__`:
 
 - Defining `__clang__` causes RAD Debugger's `base_context_cracking.h` to take the Clang intrinsic path and `#include <immintrin.h>`, which selects clang-only paths the wavefront engine does not implement.
 - The x86-64 baseline target macros of [#5611](https://github.com/buster14a/buster/issues/5611) (`__SSE__`, `__SSE2__`, `__MMX__`, `__SSE_MATH__`, `__SSE2_MATH__`, `__FXSR__`, `__k8__`/`__k8`, plus the ordinary floating-point, lock-free, integer-width and supported common predefines) are seeded and baked, and match gcc's and clang's values. With `__SSE2__` defined, RAD selects its SSE2 vector paths through clang's intrinsic headers, whose vector expressions the engine compiles; the `rad` gate still passes 5/5 unity builds and 8/8 official tests byte-equal to clang's.
 - A macro may promise a feature only if the engine has it. `__FLT16_*` (no `_Float16`), `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_{1,2,4,8,16}` and `__GCC_ATOMIC_TEST_AND_SET_TRUEVAL` are undefined and `__STDC_NO_ATOMICS__` is defined (C17 6.10.8.3), since the `__sync`, `__atomic` and `__c11_atomic` builtins behind them are refused until [#5565](https://github.com/buster14a/buster/issues/5565) lowers them. `__STDC_NO_VLA__`, `__STDC_NO_COMPLEX__` and `__STDC_NO_THREADS__` stay undefined: those features work. The undefined names keep their baked identifier ids (`absent_predefs`), so `__auto_type`'s fixed id doesn't move.
 - `__VERSION__` is `"4.2.1 Compatible Buster"`, which agrees with `__GNUC__` 4.2.1. It is a dynamic macro (`BUSTER_WF_DYNAMIC_VERSION`), as `__DATE__` is, because the baked tables can't hold a string. `__GXX_ABI_VERSION` is clang's 1002.
-- To change the seeded list, build `buster-wf` with `-DBUSTER_WF_NO_BAKED_PREDEFS`, which seeds from the list instead of the baked tables, and run its `--dump-baked-predefs src/buster/compiler/c_wavefront_predefs_baked.h`.
+- To change the seeded list, build `buster-wf` with `-DBUSTER_WF_NO_BAKED_PREDEFS`, which seeds from the list instead of the baked tables, and run its `--dump-baked-predefs src/buster/compiler/predefs.h`.
 - Compiler-capability macros for unimplemented features stay undefined: `__PRAGMA_REDEFINE_EXTNAME` (the pragma remains refused), `__GCC_ASM_FLAG_OUTPUTS__` and `__GCC_HAVE_DWARF2_CFI_ASM` (inline-asm templates are a closed set), `__STDC_EMBED_*` (no `#embed`), and `__SEG_FS`/`__SEG_GS` (segment asm). The `values` suite asserts their absence through the wavefront driver, and `wf_opt_test` checks them too.
 - `__PIC__`/`__PIE__`/`__pic__`/`__pie__` are omitted: the objects are not PIC. `__SIZEOF_FLOAT128__` is `16`, as in gcc and clang, since binary128 is supported ([#5600](https://github.com/buster14a/buster/issues/5600), [the language guide](wavefront-language.md#ieee-binary128-__float128-_float128-5600)); it is seeded after every other predefine and after `__auto_type`'s fixed identifier id, so no fixed id moves. The long-double macros (`__LDBL_*`, `__DECIMAL_DIG__`, including the 80-bit x87 bounds and `LDBL_*` through `<float.h>`) are seeded and baked as [#5559](https://github.com/buster14a/buster/issues/5559) defines them; the `__LDBL_NORM_MAX__`/`__LDBL_DENORM_MIN__` values feed `LDBL_NORM_MAX`/`LDBL_TRUE_MIN`. When a predefine has no source spelling (the baked table), `#` spells it from its value and type as clang does: `3.40282347e+38F`, `9223372036854775807LL`, `1.18973149535723176502e+4932L`.
 - In the `--wf-opt` optimizing path, baseline SSE macros stay defined for every x86-64 target, while the `k8` tuning macros `__k8__`/`__k8` are undefined for `-march=x86-64-v2`, `v3`, `v4` and `znver5`, as clang's target predefines do.
 
 ## Predefine value fixture
 
-`tests/wavefront/values/predefines.c` ([#5611](https://github.com/buster14a/buster/issues/5611)) checks the ordinary floating-point
-`DECIMAL_DIG` macros through `<float.h>` and direct values, the long-double `__LDBL_*`,
+`src/samples/compiler/values/predefines.c` ([#5611](https://github.com/buster14a/buster/issues/5611)) checks the ordinary
+floating-point `DECIMAL_DIG` macros through `<float.h>` and direct values, the long-double `__LDBL_*`,
 `__DECIMAL_DIG__`, `__SIZEOF_FLOAT128__` and `<float.h>` `LDBL_*` values, types and spellings, the x86-64 baseline
 target macros, the atomic lock-free and width macros, and `__CHAR32_TYPE__`; it prints every value for comparison
 with clang's. `wf_opt_test`'s predefine matrix checks the long-double integer values and 16-byte literal sizes in
 every optimizing target profile.
 
-`wf_vl_features` in `tools/wavefront/wf_gates_values.c` pairs each feature macro with a program that uses the feature.
-For `buster-wf-cc`, and for `--wf-opt -O2` at every `-march`, a macro that promises the feature means that the program
+`wf_vl_features` in `src/tests/compiler/gates_values.c` pairs each feature macro with a program that uses the feature.
+For `buster-cc`, and for `--wf-opt -O2` at every `-march`, a macro that promises the feature means that the program
 compiles, links and prints what clang's does, and one that doesn't means that the program is refused with its own message and
 leaves no object. A change that adds a feature therefore changes its macro too. The `-march` macros of single
 instruction sets (`__AVX2__` and the rest) aren't in the table.
@@ -221,9 +221,9 @@ opens it, with the `fstat` that `wf_pp_push_fd_cold` needs for every header, so 
 a `__has_include` that finds a file makes one `stat` more. Before, the directory was read as an empty header. The
 `driver` fixtures (`wf_dr_directory_headers`) hold it against clang.
 
-- **Fixtures**: `tests/wavefront/include`, checked in C by `wf_gates`' `self` gate (`wf_gate_self_include`): missing
-  `<...>`, `"..."`, generated header and probe, `#include_next` with no later file, one of them over a stale object;
-  and the controls, the generated header present (`-Igen`), `#include_next` reaching `next_b`, `__has_include`,
+- **Fixtures**: `src/samples/compiler/include`, checked in C by `wf_gates`' `self` gate (`wf_gate_self_include`):
+  missing `<...>`, `"..."`, generated header and probe, `#include_next` with no later file, one of them over a stale
+  object; and the controls, the generated header present (`-Igen`), `#include_next` reaching `next_b`, `__has_include`,
   skipped groups and resolved includes. The `operand_*` units hold one operand each that is not a header name and
   must fail with its message and no object, under clang too; `operand_skipped.c` keeps them in skipped groups and
   `computed.c` the computed includes that name headers, which must compile under both.
@@ -276,7 +276,7 @@ conditional it opened (`unterminated conditional directive`). Before, such units
   and past the 64-bit word; per header: only `#endif`, `#else` or `#elif`, a header left open with an active or a
   skipped group, a guarded header with an extra `#endif`, a guarded header left open and included twice, also in a
   batch, and `#else` after `#else` in a guarded header, also with its guard predefined) must fail under clang and
-  under `buster-wf-cc`, naming the error with no object; a batch stops at its malformed unit;
+  under `buster-cc`, naming the error with no object; a batch stops at its malformed unit;
   `good.c`'s valid chains, nested skipped groups and guarded, dispatch and balanced headers give clang's symbols alone
   and in a batch that replays its headers, and `good_deep.c`'s 100 levels in a skip and 60 live levels give clang's, as
   do `good_skip.c`'s 896 skipped groups, with LF and with CR LF line ends. They cover comments that hold directives, `"/*"`,
@@ -340,9 +340,9 @@ white space (C17 5.1.1.2, 6.10p2). `T((mov r0, #1))` has none, and `int t = 2; #
 - **In an object-like macro's body** a `#` stays `WF_TOK_PP_STR`, so that `#` spells it and `# ## #` joins it (the
   example of C17 6.10.3.3p4). A body that has one sets `saw_stray`, and the scan before lowering refuses a
   `WF_TOK_PP_STR` or a `WF_TOK_PP_PASTE` that reached the code.
-- **Fixtures:** `tests/wavefront/values/hash_line.c` (LF and CRLF, every tile target from 16 to 80) with two headers it
-  includes again, for the recorded place across files, the stray refusal rows and batches of the `values` suite, and
-  `wf_pptok`'s `#`, `##` and `%:` rows.
+- **Fixtures:** `src/samples/compiler/values/hash_line.c` (LF and CRLF, every tile target from 16 to 80) with two
+  headers it includes again, for the recorded place across files, the stray refusal rows and batches of the `values`
+  suite, and `wf_pptok`'s `#`, `##` and `%:` rows.
 
 ## Names, long operators, blanks and argument counts (#6198)
 
@@ -428,12 +428,12 @@ after expansion refuses it.
 tested whole. Each cell is a unit of its own, and its answer is the refusal or the value of its `s`.
 
 - **Run:** `wf_gates --fixture pptok BUSTER_WF_CC [CLANG]`, by `wf_gates`' `self` gate. It takes about three
-  seconds on four CPUs: 10,035 compiles by `buster-wf-cc` and none by clang or gcc, whose answers are in `expected.tsv`.
+  seconds on four CPUs: 10,035 compiles by `buster-cc` and none by clang or gcc, whose answers are in `expected.tsv`.
 - **`known.tsv`** lists the cells that are known to be wrong, by issue, with the driver's wrong answer. An unlisted
   wrong cell fails. So does a listed one that is right, since a fix removes its lines, and one that is wrong in another
   way. A crash, a hang, a refusal without a message or an object left behind fails even when listed.
 - **Where clang and gcc differ**, `expected.tsv` has both answers (`CLANG || GCC`). Either is right, and a third fails.
-- **To add a spelling or a place**, edit the tables in `wf_pptok.c` and write the answers again with
-  `wf_pptok --refresh clang gcc tests/wavefront/pptok/expected.tsv`. Without that the check fails on the cells that
+- **To add a spelling or a place**, edit the tables in `tests/compiler/pptok.c` and write the answers again with
+  `wf_pptok --refresh clang gcc src/samples/compiler/pptok/expected.tsv`. Without that the check fails on the cells that
   have no answer. When a bug is about one spelling, add the spellings like it, not only the one reported. Leave out
   units whose behaviour is undefined, such as one that stringizes a lone `\`.

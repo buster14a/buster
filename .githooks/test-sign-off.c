@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Isolated Git integration fixtures for the shell hooks and tools/dco/dco.c,
+// Isolated Git integration fixtures for the shell hooks and src/buster/tools/ci/dco.c,
 // which it builds with cc; no compiler build.
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -2118,9 +2118,9 @@ int main(void)
     (void)setenv("GIT_CONFIG_GLOBAL", "/dev/null", 1);
     format_text(dco_path, sizeof(dco_path), "%s/dco", temporary);
     char dco_source[PATH_MAX];
-    format_text(dco_source, sizeof(dco_source), "%s/tools/dco/dco.c", source);
+    format_text(dco_source, sizeof(dco_source), "%s/src/buster/tools/ci/dco.c", source);
     require_status(run_command(BUSTER_ARGV("cc", "-std=c17", "-O2", "-Wall", "-Wextra", "-Werror", "-o", dco_path, dco_source)),
-                   "cannot compile tools/dco/dco.c");
+                   "cannot compile src/buster/tools/ci/dco.c");
     section_startup();
     section_persistent_opt_in();
     section_initial_opt_out_and_legacy();

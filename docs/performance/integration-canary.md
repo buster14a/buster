@@ -45,11 +45,11 @@ These are `arrivals × lease / 3,600` projections, not measured canary costs.
 
 Use the existing [paired reader](readers.md#paired-performance-verdicts), BMF
 resource verification and [profiling methodology](../commands/profiling.md).
-`tools/performance/canary.c` is included by `paired.c`; there is no second
+`src/buster/tools/dev/performance/canary.c` is included by `paired.c`; there is no second
 capture service, storage system, scheduler or CI dispatch.
 
 ```sh
-clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/performance/build.c -o /tmp/buster-performance-build && /tmp/buster-performance-build
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/dev/performance/build.c -o /tmp/buster-performance-build && /tmp/buster-performance-build
 build/performance/paired --self-test
 build/performance/paired canary EXPERIMENT.json CAMPAIGN.json \
     --evidence-root /path/to/frozen-performance-checkout > report.json

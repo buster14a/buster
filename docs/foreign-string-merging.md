@@ -6,10 +6,10 @@ default, by the owner's decision in
 [#5841](https://github.com/buster14a/buster/issues/5841): `--no-merge-strings`
 turns it off, `--merge-strings` on again, and the last one counts. A partial
 link (`-r`) merges nothing and refuses `--merge-strings`.
-`foreign_literals.c` implements it
+`linker/literals.c` implements it
 ([#5898](https://github.com/buster14a/buster/issues/5898); the design is on
 [#5846](https://github.com/buster14a/buster/issues/5846)), with
-`foreign_constants.c` for the constants and the strings of wider characters
+`linker/literals_constants.c` for the constants and the strings of wider characters
 ([#5899](https://github.com/buster14a/buster/issues/5899)).
 
 ## What is merged
@@ -87,7 +87,7 @@ Each step ends with every lane at a barrier (`foreign_literals_lane`):
    and those of read-only data whose flags have `SHF_MERGE`, 8 a compare.
 2. **Merge.** `foreign_debug_strings_merge` for each pool of one-byte strings:
    its bytes, and a map of each section, by which a place in it is found with
-   two reads. The other pools together go through `foreign_constants.c`'s
+   two reads. The other pools together go through `linker/literals_constants.c`'s
    passes, which leave the same: the entries are hashed eight at a time and put
    in a table that keeps each one's first occurrence, the firsts are counted and
    copied, and the maps get their places. The kernel is the debug sections' too

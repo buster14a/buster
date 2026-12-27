@@ -1,6 +1,6 @@
 # Wavefront: `-O0`'s generated code
 
-Unwinding, alignment, `always_inline`, code that can't run, switches, inline assembly and vectors in the code of `buster-wf-cc`. Part of
+Unwinding, alignment, `always_inline`, code that can't run, switches, inline assembly and vectors in the code of `buster-cc`. Part of
 [the wavefront guide](wavefront.md), which has the tools, the builds and the gates.
 
 ## Unwinding and alignment
@@ -31,7 +31,7 @@ same bytes and objects stay the same at every tile target. Its FDE adds `DW_CFA_
 `DW_CFA_def_cfa_expression` `[rbp] + 16` (`wf_eh_mark_realigned`, a pass of its own run only when the unit has such
 a function). A request that is not a power of two or is above 4096 fails, and so does an over-aligned local in a
 variadic function or with over 96 bytes of stack arguments, unless a stack parameter is aligned to as much.
-`tests/wavefront/values/request_align.c` compares layouts and placements with clang, and `unwind.c`'s
+`src/samples/compiler/values/request_align.c` compares layouts and placements with clang, and `unwind.c`'s
 `uw_aligned` throws and walks through a realigned frame.
 
 **Arguments aligned above 16** (#6029): a memory argument goes at a multiple of its type's alignment, in the argument
@@ -84,7 +84,7 @@ takes its qualifiers from the typer ([type extras](wavefront-language.md#type-ex
   a struct or a floating type left, 5,800 in the RAD Debugger. Asking about each took 0.9% of that compile. So
   `wf_leaves_no_read` first looks at up to 64 tokens at once and answers for these, also in parentheses and behind a comma, as
   RAD's macros write them. 32 are left to ask about. It never says so of anything else.
-- **`buster-wf-opt`** asks the same question (`wf_sink_discard`) and marks the load, so it doesn't depend on the optimizer's own
+- **`buster-opt`** asks the same question (`wf_sink_discard`) and marks the load, so it doesn't depend on the optimizer's own
   type of the expression ([#6229](https://github.com/buster14a/buster/issues/6229)).
 - **Fixture:** `volatile_unused.c` ([value fixtures](wavefront-fixtures-code.md)). For a volatile anonymous struct's member
   clang and gcc disagree; it has clang's type, so nothing is read.
@@ -101,7 +101,7 @@ function (GNU `ld` refuses the link) nor to address 0, where a weak symbol is th
   It looks only at units that took the address of a function that they had not defined, or that have a weak symbol. A linker
   turns the `mov` back into `lea` where the symbol is in the executable.
 - **Weak by a declaration in a later body:** `extern int x __attribute__((weak));` inside a function counts for the whole
-  unit, as in gcc; clang ignores it after a use of the name. `buster-wf-opt` may read that body after code that uses the
+  unit, as in gcc; clang ignores it after a use of the name. `buster-opt` may read that body after code that uses the
   name. So a unit with `weak` in a body has all data from outside reached through its address (`weak_in_body`).
 - **Only asked whether it's there (#6423):** the address of a function that isn't weak is never null, so `!f`, `if (f)`, `f && x`,
   `_Bool b = f` and `f == 0` don't need it. clang's object has no symbol for such a function either, and a linker takes a member
@@ -115,14 +115,15 @@ function (GNU `ld` refuses the link) nor to address 0, where a weak symbol is th
 - **Direct as before:** calls (`PLT32`); functions of hidden or protected visibility; and other data from outside, such as
   `stdout` (`PC32`), of which the linker puts a copy into the executable, as for gcc's code.
 - **Fixture:** `wf_gates --fixture outside BUSTER_WF_CC [CLANG [LEVEL]]`, which the `self` gate runs for both drivers.
-  `tests/wavefront/attributes/outside.c` takes such addresses in each kind of expression. The symbols that it reads from the
+  `src/samples/compiler/attributes/outside.c` takes such addresses in each kind of expression. The symbols that it reads
+  from the
   table are clang's, and GNU `ld` links it as a PIE, at a fixed address and statically to programs that print clang's values.
 
 ## Calls of `always_inline` functions are expanded where they stand (#5830)
 
 clang and gcc expand these calls at `-O0` too, and headers count on it. The intrinsics are such functions, and a C17
 `inline` definition without `extern` (6.7.4p7) has no other body to call: GCC's torture test `stdarg-4` doesn't link
-without the expansion. `c_wavefront_always_inline.c` has all of it.
+without the expansion. `compiler/lower_always_inline.c` has all of it.
 
 - **The mark:** the attribute sets a bit of the function's binding (`BUSTER_WF_FUNC_ALWAYS_INLINE_BIT`) and of its
   kept-back definition. `wf_eval_direct_call_hot` tests the bit in a comparison it made before, so other calls pay
@@ -159,14 +160,16 @@ without the expansion. `c_wavefront_always_inline.c` has all of it.
   lowered, so one behind its caller is expanded too, as clang does. The optimized functions have
   [an inliner of their own](wavefront-inlining.md). The pass that checks each function first
   expands nothing: each called body is checked once, on its own.
-- **Fixtures:** `always_inline.c`, `always_inline_needed.c` and `always_inline_c99.c` in `tests/wavefront/values` ([the code fixtures](wavefront-fixtures-code.md)).
+- **Fixtures:** `always_inline.c`, `always_inline_needed.c` and `always_inline_c99.c` in `src/samples/compiler/values` ([the code
+  fixtures](wavefront-fixtures-code.md)).
 
 ## Code that can't run leaves nothing in the object (#6319)
 
 Programs are configured with `if` as well as with `#if`, so `if (0) missing();` must link without a `missing`, as it does with
 gcc at `-O0`. The engine still reads such code, for its errors, and then takes back the micro-ops, the relocations,
-the symbols and what it put in the data sections (`c_wavefront_dead_code.c`: `wf_dead_begin_cold`, `wf_dead_end_cold`). Only the
-outermost such region has a mark, so nesting costs nothing. If a flush came in between, the text goes back to a label's offset.
+the symbols and what it put in the data sections (`compiler/lower_dead_code.c`: `wf_dead_begin_cold`, `wf_dead_end_cold`). Only
+the outermost such region has a mark, so nesting costs nothing. If a flush came in between, the text goes back to a label's
+offset.
 
 - **A known condition:** a constant that `wf_emit_cond` gets for an `if`, a loop, `&&`, `||` or `?:` decides. In a `switch` on a
   constant only the label that it chooses starts code.
@@ -193,11 +196,11 @@ outermost such region has a mark, so nesting costs nothing. If a flush came in b
 
 ## Instructions outside baseline x86-64 (#5981)
 
-`buster-wf-cc` compiles for baseline x86-64, whatever `-march` says, and its macros say so. Its code has an instruction outside
+`buster-cc` compiles for baseline x86-64, whatever `-march` says, and its macros say so. Its code has an instruction outside
 that only where the source asks for one, by inline assembly or a `__builtin_ia32_*` intrinsic. One exception is left: a
 16-byte `__atomic_compare_exchange_n` is `cmpxchg16b` without `-mcx16`
 ([#6000](https://github.com/buster14a/buster/issues/6000)). What the baseline has no instruction for is a sequence of the
-ones it has (`c_wavefront_c17_cold.c`):
+ones it has (`compiler/lower_c17.c`):
 
 | Operation | Instead of | Sequence |
 | --- | --- | --- |
@@ -208,7 +211,7 @@ ones it has (`c_wavefront_c17_cold.c`):
 | `__builtin_floor`, `__builtin_ceil` | `roundsd` (SSE4.1) | truncation through a 64-bit integer below 2^52, corrected by 1, with `x`'s sign; a signaling NaN becomes quiet and raises `FE_INVALID` |
 
 - The population count saves its scratch register: an assignment's or a shift's value can be live in `r11`.
-- With `buster-wf-opt` and a `-march` that has them, functions that take `-O0`'s code keep `popcnt` and `roundsd`; the vector
+- With `buster-opt` and a `-march` that has them, functions that take `-O0`'s code keep `popcnt` and `roundsd`; the vector
   operations have one sequence for every target.
 - The value fixture `baseline_isa.c` compares all of them with clang.
 
@@ -225,11 +228,11 @@ arithmetic on vectors (`-(V)5LL`), which gcc and clang fold and the constant eva
 `++` and `--` on a vector add or take one in every lane, as gcc does; clang refuses them in C. Lanes of 16 bytes (`__int128`,
 `long double`, `__float128`) have no SSE2 instruction: `+`, `-` and unary `-` run the scalar operation lane by lane
 (`wf_emit_vec_wide_cold`), and their other operators but `&`, `|`, `^` and `~` are refused.
-`tests/wavefront/values/vector_cast.c` is compared with clang and `extra/vector_incdec.c` with gcc.
+`src/samples/compiler/values/vector_cast.c` is compared with clang and `extra/vector_incdec.c` with gcc.
 
 ## Switch dispatch: jump tables (#5744)
 
-`wf_emit_switch_dispatch_cold` (`c_wavefront_lower.c`) emits a `switch` with at least 48 cases whose values span at
+`wf_emit_switch_dispatch_cold` (`compiler/lower.c`) emits a `switch` with at least 48 cases whose values span at
 most 10 times the values its cases cover (a `case a ... b` range covers its span), and at most 4,096 values, as a bounds
 check and a jump through a table of 32-bit entries in `.text` right after the `jmp *%rax`. Every other switch keeps the
 linear `cmp`/`je` chain. Each entry is a raw 4-byte mop flagged as a branch, so the tile's label resolution writes it
@@ -266,8 +269,8 @@ refused, and so are `asm goto` and a statement whose operand lists don't parse. 
 left the lock held, as did the lock releases in `pthread_barrier_wait`, `pthread_cond_timedwait` and
 `pthread_create`'s thread list (ordinary mutex unlock uses `a_swap` and was unaffected); 15 of musl's units changed,
 every other object is byte-identical. The musl gate's run set now also runs musl's normal-mutex and spin-lock fast
-paths (lock, trylock while held, unlock, reacquire) against clang's objects, which main's lowering fails. `tests/wavefront/values/gnu_asm.c` and `asm_atomics.c` check musl's atomics, and the first both
-`cpuid` forms against clang, and the `values` suite refuses bswap, `xchgl`, `addl`, both file-scope
+paths (lock, trylock while held, unlock, reacquire) against clang's objects, which main's lowering fails. `src/samples/compiler/values/gnu_asm.c` and `asm_atomics.c` check musl's atomics, and the first
+both `cpuid` forms against clang, and the `values` suite refuses bswap, `xchgl`, `addl`, both file-scope
 spellings and near misses of musl's forms (`xaddl`, other `cmpxchg` operands, a `char` `cmpxchg`, `incl` on a
 `long`, a 16-bit `bsf`, a `syscall` `"r"` input that is no register variable, a three-output `cpuid`, `pause` with
 an operand).
@@ -295,10 +298,11 @@ name doesn't record `volatile` (#5862).
   local's assembler name, which an identifier keeps for the rest of the unit, so a later plain local of that name is
   refused in those forms too.
 
-`tests/wavefront/values/syscalls.c` ([#6094](https://github.com/buster14a/buster/issues/6094)) makes system calls with zero to six
-arguments and reads the thread pointer.
+`src/samples/compiler/values/syscalls.c` ([#6094](https://github.com/buster14a/buster/issues/6094)) makes system calls with zero
+to six arguments and reads the thread pointer.
 
-`tests/wavefront/values/empty_asm.c` is a matrix of constraint, type and storage class with the multi-operand forms,
+`src/samples/compiler/values/empty_asm.c` is a matrix of constraint, type and storage class with the multi-operand
+forms,
 bit-fields, `volatile` reads counted by page faults, Linux's `OPTIMIZER_HIDE_VAR` and `RELOC_HIDE` and benchmark barriers. It prints the same with clang and
 `gcc -O0`; the `values` suite compares it with clang and checks the refusals.
 

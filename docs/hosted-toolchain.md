@@ -1,6 +1,6 @@
 # Hosted toolchain delivery
 
-`tools/ci/hosted-tools.lock` is the authority for the official release inputs
+`src/buster/tools/ci/hosted-tools.lock` is the authority for the official release inputs
 (LLVM and its license, CMake, Ninja, mold and wild) and for their GHCR mirror.
 This change does not upgrade them. `prepare-hosted-tools` restores the exact
 manifest-keyed Actions cache, checks every artifact's SHA-256, and acquires only
@@ -126,7 +126,7 @@ tools, the headers, clang's resource directory and sanitizer runtimes, and
 LLVM's static libraries, which the codegen tools link
 (`cmake/BusterCodegen.cmake`). Clang's own libraries, `libclang-cpp` (the
 pragma oracle's) and clang's static archives (the clang server's, #2071), went
-with the C compile path's tests (#5156): `tests/ci/hosted-tools.c` checks
+with the C compile path's tests (#5156): `src/tests/tools/ci/hosted-tools.c` checks
 that the installed tree has LLVM's and Polly's archives and none of clang's
 libraries, and that `hosted-product.c toolchain-digest` hashes the tree as
 installed.
@@ -209,8 +209,8 @@ artifact services.
 
 ## Validation and limits
 
-`clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/hosted-tools.c -o /tmp/hosted-tools-fixtures && /tmp/hosted-tools-fixtures` runs network-free cold/warm, corrupt/missing,
-wrong-schema, changed-response, symlink, handoff, relocation and incomplete
+`clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/hosted-tools.c -o /tmp/hosted-tools-fixtures && /tmp/hosted-tools-fixtures` runs network-free cold/warm,
+corrupt/missing, wrong-schema, changed-response, symlink, handoff, relocation and incomplete
 extraction fixtures. A fake registry checks publication (and that republishing
 uploads nothing and keeps the digest), pinned consumption with upstream absent,
 tampered blobs and manifests, a manifest without a component, missing, denied,
@@ -248,7 +248,7 @@ The hosted jobs' other external inputs are acquired once per run too, by the
 same preparation job, and every job reads them with no network. Until this
 change each job fetched them itself, so on 2026-11-11 a 10-minute failure to
 resolve Ubuntu's mirrors failed every hosted job of four main runs in setup.
-`tools/ci/hosted-offline.c` owns the bundle:
+`src/buster/tools/ci/hosted-offline.c` owns the bundle:
 
 | Input | Acquired by | Pinned by |
 | --- | --- | --- |
@@ -389,8 +389,8 @@ Actions caches are immutable, so delete that exact entry to stop reacquiring it
 on every run. A consumer never repairs anything: rerun the workflow, or its
 preparation job, not just a shard.
 
-**Validation.** `clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/hosted-offline.c -o /tmp/hosted-offline-fixtures && /tmp/hosted-offline-fixtures` takes about 20 s and needs no
-network. It stands in for `apt-get`, `apt-cache`, `dpkg-query`, `sudo` and `curl`, uses real
+**Validation.** `clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/hosted-offline.c -o /tmp/hosted-offline-fixtures && /tmp/hosted-offline-fixtures` takes about 20 s
+and needs no network. It stands in for `apt-get`, `apt-cache`, `dpkg-query`, `sudo` and `curl`, uses real
 `.deb`s and Git upstreams, and covers:
 
 - a cold preparation through retried failures, and a warm one with every source
