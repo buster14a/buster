@@ -646,6 +646,156 @@ static bool b1_wide_func_name_rodata_ok(const WfOptModule* mod)
     return ok;
 }
 
+static bool b1_predicate_values(const WfOptModule* mod)
+{
+    bool ok = true;
+    for (uint32_t fi = 0u; fi < mod->func_count; fi += 1u)
+    {
+        const WfOptFunc* const fn = &mod->funcs[fi];
+        const char* const fnm = mod->str_pool + mod->syms[fn->sym_id].name_off;
+        uint32_t compares = 0u;
+        uint32_t flips = 0u;
+        uint32_t repeats = 0u;
+        bool after_call = false;
+        for (uint32_t i = 0u; i < fn->inst_count; i += 1u)
+        {
+            const uint8_t op = fn->insts[i].op;
+            compares += (uint32_t)(op == WF_IR_OP_ICMP);
+            flips += (uint32_t)(op == WF_IR_OP_XOR);
+            after_call = after_call || op == WF_IR_OP_CALL;
+            repeats += (uint32_t)(after_call && op == WF_IR_OP_ICMP && wf_ir_aux_lo(fn->aux[i].imm_u64) > WF_IR_ICMP_NE);
+        }
+        if ((strcmp(fnm, "branch") == 0 && compares != 1u) || (strcmp(fnm, "negative") == 0 && flips != 0u) ||
+            (strcmp(fnm, "shared") == 0 && repeats != 0u))
+        {
+            fprintf(stderr, "FAIL [op_families/predicate_values]: %s has %u compares (%u repeated after a call), %u flips\n",
+                    fnm, compares, repeats, flips);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+// The homes that something may read before any block writes them, a bit for each of up to 64, by the definition.
+static uint64_t b1_homes_at_entry(const WfOptFunc* fn)
+{
+    static uint64_t in[256];
+    const uint32_t n = fn->inst_count;
+    bool changed = fn->block_count <= 256u && fn->home_count <= 64u;
+    memset(in, changed ? 0 : 0xff, sizeof(in));
+    while (changed)
+    {
+        changed = false;
+        for (uint32_t bb = fn->block_count; bb > 0u; bb -= 1u)
+        {
+            const WfOptBlock* const blk = &fn->blocks[bb - 1u];
+            uint64_t live = 0u;
+            for (uint32_t s = 0u; s < blk->succ_count; s += 1u)
+            {
+                live |= in[fn->succs[blk->succ_off + s]];
+            }
+            for (uint32_t w = 0u; w < blk->hw_count; w += 1u)
+            {
+                live &= ~(UINT64_C(1) << fn->home_writes[blk->hw_off + w].home);
+            }
+            // A block reads the values that it starts with, for its writes too.
+            for (uint32_t w = 0u; w < blk->hw_count; w += 1u)
+            {
+                const uint32_t val = fn->home_writes[blk->hw_off + w].val;
+                live |= val - n < fn->home_count ? UINT64_C(1) << (val - n) : 0u;
+            }
+            for (uint32_t i = blk->inst_off; i < blk->inst_off + blk->inst_count; i += 1u)
+            {
+                const uint32_t ops[3] = { fn->insts[i].op0, fn->insts[i].op1, fn->insts[i].op2 };
+                for (uint32_t k = 0u; k < 3u; k += 1u)
+                {
+                    live |= ops[k] - n < fn->home_count ? UINT64_C(1) << (ops[k] - n) : 0u;
+                }
+                const bool call = fn->insts[i].op == WF_IR_OP_CALL || fn->insts[i].op == WF_IR_OP_CALL_IND;
+                for (uint32_t k = 0u; k < (call ? wf_ir_aux_hi(fn->aux[i].imm_u64) : 0u); k += 1u)
+                {
+                    const uint32_t arg = fn->call_args[wf_ir_aux_lo(fn->aux[i].imm_u64) + k];
+                    live |= arg - n < fn->home_count ? UINT64_C(1) << (arg - n) : 0u;
+                }
+            }
+            changed = changed || live != in[bb - 1u];
+            in[bb - 1u] = live;
+        }
+    }
+    return in[0];
+}
+
+// A condition branches where its operands are: once for each that isn't constant, and it joins nothing. So no variable that a condition sets
+// on each way to its use looks as if it had a value before.
+static bool b1_tested_joins(const WfOptModule* mod)
+{
+    static const struct
+    {
+        const char* name;
+        uint32_t joins;
+        uint32_t branches;
+    } want[] = {
+        { "arms", 0u, 1u },
+        { "other_arms", 0u, 1u },
+        { "second", 1u, 2u }, // the join is the function's value
+        { "first", 0u, 2u },
+        { "both", 0u, 3u },
+        { "wide", 0u, 2u },
+        { "down", 0u, 3u },
+        { "tree", 0u, 3u },
+        { "nots", 0u, 3u },
+        { "mixed", 1u, 5u },
+        { "elvis", 0u, 3u },
+        { "loops", 0u, 6u },
+        { "number", 0u, 5u },
+        { "never", 0u, 0u },
+        { "value", 2u, 3u },  // one is also assigned,
+        { "stores", 2u, 5u }, // and so are these
+        { "locals", 2u, 6u },
+        { "turned", 0u, 2u },
+        { "chain_arm", 1u, 6u },
+        { "always", 0u, 3u },
+        { "long_lists", 0u, 10u },
+        { "cast", 1u, 3u }, // a cast ends it
+        { "deep", 0u, 8u }, // eight joins, as many as B1 remembers
+        { "deep_ends", 0u, 12u },
+        { "deeper", 9u, 11u }, // ten: the innermost is forgotten, so only the outermost goes
+        { "after", 3u, 7u }, // two of numbers that aren't constant, and the value
+    };
+    bool ok = true;
+    uint32_t seen = 0u;
+    for (uint32_t fi = 0u; fi < mod->func_count; fi += 1u)
+    {
+        const WfOptFunc* const fn = &mod->funcs[fi];
+        const char* const name = mod->str_pool + mod->syms[fn->sym_id].name_off;
+        uint32_t joins = 0u;
+        uint32_t branches = 0u;
+        for (uint32_t i = 0u; i < fn->inst_count; i += 1u)
+        {
+            joins += (uint32_t)(fn->insts[i].op == WF_IR_OP_PHI2 || fn->insts[i].op == WF_IR_OP_PHI);
+            branches += (uint32_t)(fn->insts[i].op == WF_IR_OP_COND_BR);
+        }
+        uint32_t lost = 0u; // blocks that nothing leads to, but that lead somewhere
+        for (uint32_t bb = 1u; bb < fn->block_count; bb += 1u)
+        {
+            lost += (uint32_t)(fn->blocks[bb].pred_count == 0u && fn->blocks[bb].succ_count != 0u);
+        }
+        const uint64_t early = b1_homes_at_entry(fn);
+        for (uint32_t w = 0u; w < sizeof(want) / sizeof(want[0]); w += 1u)
+        {
+            const bool it = strcmp(name, want[w].name) == 0;
+            seen += it ? 1u : 0u;
+            if (it && (joins != want[w].joins || branches != want[w].branches || early != 0u || lost != 0u))
+            {
+                fprintf(stderr, "FAIL [op_families/tested_joins]: %s has %u joins (want %u), %u branches (want %u), variables %#llx before any write, %u blocks that nothing leads to\n",
+                        name, joins, want[w].joins, branches, want[w].branches, (unsigned long long)early, lost);
+                ok = false;
+            }
+        }
+    }
+    return ok && seen == sizeof(want) / sizeof(want[0]);
+}
+
 static bool b1_run_op_families(bool dump_ir)
 {
     static const B1OpFamCase cases[] = {
@@ -688,6 +838,177 @@ static bool b1_run_op_families(bool dump_ir)
             "5/18/342/1 5/128/343/1 5/18/344/1 9/124/345/1 ",
         },
         {
+            // #6075. Conditions that are joins of `&&`, `||` and `?:`: b1_tested_joins checks that they only branch. Each answer has the order
+            // in which its operands ran, from clang and gcc.
+            "tested_joins",
+            "#include <stdio.h>\n"
+            "int p;\n"
+            "int bit(int x, int b) { p = 10 * p + b; return x & b; }\n"
+            "#define NUM(x, v, n) ((x) & 1 ? ((n) = (v), 1) : ((x) & 2 ? ((n) = 3 * (v), 1) : 0))\n"
+            "int arms(int x) { if (bit(x, 1) ? 1 : 0) return 3; return 4; }\n"
+            "int other_arms(int x) { if (bit(x, 1) ? 0 : 1) return 3; else return 4; }\n"
+            "int second(int x) { return (bit(x, 1) ? 1 : bit(x, 2) > 0) ? 3 : 4; }\n"
+            "int first(int x) { if (bit(x, 1) ? bit(x, 2) : 0) return 3; return 4; }\n"
+            "int both(int x) { if (bit(x, 1) ? bit(x, 2) > 0 : bit(x, 4) == 0) return 3; return 4; }\n"
+            "int wide(int x) { if (bit(x, 1) ? 5L : bit(x, 2)) return 3; return 4; }\n"
+            "int down(int x) { if (bit(x, 1) ? 1 : bit(x, 2) ? 0 : bit(x, 4) ? 1 : 0) return 3; return 4; }\n"
+            "int tree(int x) { if (bit(x, 1) ? (bit(x, 2) ? 1 : 0) : (bit(x, 4) ? 0 : 1)) return 3; return 4; }\n"
+            "int nots(int x) { if (!(bit(x, 1) && bit(x, 2)) && !!(bit(x, 4) ? 0 : 1)) return 3; return 4; }\n"
+            "int mixed(int x) { return ((bit(x, 1) && bit(x, 2)) || (bit(x, 4) && !(bit(x, 8) || bit(x, 1)))) ? 3 : 4; }\n"
+            "int elvis(int x) { if ((bit(x, 1) ?: bit(x, 2)) && bit(x, 4)) return 3; return 4; }\n"
+            "int loops(int x)\n"
+            "{\n"
+            "    int a = 0, b = 0, c = 0;\n"
+            "    while ((x > a ? ++a < 3 : 0)) {}\n"
+            "    for (; (x > b && b < 4) ? 1 : 0; b++) {}\n"
+            "    do { ++c; } while (!(x < c || c == 5));\n"
+            "    return 100 * a + 10 * b + c;\n"
+            "}\n"
+            "int number(int x, int y)\n"
+            "{\n"
+            "    int s = 0;\n"
+            "    for (int i = 0; i < 3; i++)\n"
+            "    {\n"
+            "        int a;\n"
+            "        int b;\n"
+            "        if (NUM(x + i, i, a) && NUM(y - i, x, b)) s += 5 * a + b;\n"
+            "        else s += 100;\n"
+            "    }\n"
+            "    return s;\n"
+            "}\n"
+            "int never(int x) { if (!(x >= 0 && x < 99)) __builtin_unreachable(); return x * 2; }\n"
+            "int value(int x) { int v = 0; if ((v = bit(x, 1) ? 1 : 0)) v += 2; return v + (bit(x, 2) ? 5 : 6); }\n"
+            "int g;\n"
+            "int stores(int x)\n"
+            "{\n"
+            "    int n = 0;\n"
+            "    if (!(g = bit(x, 1) ? 1 : 0)) n = 2;\n"
+            "    n += 4 * g;\n"
+            "    if (bit(x, 2) ? (g = bit(x, 4) ? 1 : 0) : 1) n += 8;\n"
+            "    return n + 16 * g;\n"
+            "}\n"
+            "int locals(int x)\n"
+            "{\n"
+            "    int n = 0;\n"
+            "    int m = 7;\n"
+            "    if (bit(x, 1) ? (m = bit(x, 2) ? 1 : 0) : 1) n = 10;\n"
+            "    if (!(m = bit(x, 4) ? 0 : m)) n += 20;\n"
+            "    if (bit(x, 8) ? 0 : (m = 1)) n += m;\n"
+            "    return n + 100 * m;\n"
+            "}\n"
+            "int turned(int x) { if (bit(x, 1) ? !(bit(x, 2) ? 1 : 0) : (bit(x, 4), 1)) return 3; return 4; }\n"
+            "int chain_arm(int x) { if (bit(x, 1) ? (bit(x, 2) && bit(x, 4)) : 0) return 3; return (bit(x, 1) ? !(bit(x, 2) || bit(x, 8)) : 1) ? 4 : 5; }\n"
+            "int always(int x) { if (bit(x, 1) && (bit(x, 2) ?: 1) && bit(x, 4)) return 3; return 4; }\n"
+            "int long_lists(int x)\n"
+            "{\n"
+            "    if (bit(x, 8) && ((bit(x, 1) && bit(x, 2) && bit(x, 4))) && x > 1) return 3;\n"
+            "    if (bit(x, 8) || (bit(x, 1) || bit(x, 2) || bit(x, 4)) || x < 0) return 4;\n"
+            "    return 5;\n"
+            "}\n"
+            "int cast(int x) { if (bit(x, 1) && (int)(bit(x, 2) && bit(x, 4))) return 3; return 4; }\n"
+            "int deep(int x)\n"
+            "{\n"
+            "    int y = x + 1;\n"
+            "    if (bit(x, 1) ? bit(x, 2) ? bit(x, 4) ? bit(x, 8) ? bit(y, 1) ? bit(y, 2) ? bit(y, 4) ? bit(y, 8) ? 1 : 0 : 1 : 0 : 1 : 0 : 1 : 0 : 1) return 3;\n"
+            "    return 4;\n"
+            "}\n"
+            "int deep_ends(int x)\n"
+            "{\n"
+            "    int y = 15 - x;\n"
+            "    if (bit(x | y, 1) ? bit(x | y, 2) ? bit(x | y, 4) ? bit(x | y, 8) ? bit(x, 1) ? bit(x, 2) ? bit(x, 4) ? bit(x, 8) ? 1 : 0 : bit(y, 4) > 0 : bit(y, 8) > 0 : bit(x, 2) > 0 : bit(y, 1) > 0 : 0 : 1 : 0) return 3;\n"
+            "    return 4;\n"
+            "}\n"
+            "int deeper(int x)\n"
+            "{\n"
+            "    int y = x | 7;\n"
+            "    if (bit(y, 1) ? bit(y, 2) ? bit(y, 4) ? bit(y, 1) ? bit(y, 2) ? bit(x, 1) ? bit(x, 2) ? bit(x, 4) ? bit(x, 8) ? bit(y, 8) ? 1 : 0 : 0 : 1 : bit(x, 8) > 0 : bit(x, 4) > 0 : 1 : 0 : 1 : 0 : 1) return 3;\n"
+            "    return 4;\n"
+            "}\n"
+            "int after(int x)\n"
+            "{\n"
+            "    int n = 0;\n"
+            "    if ((bit(x, 1) ? 1 : 0) && (x & 2)) n = 1;\n"
+            "    if ((bit(x, 4) && bit(x, 8)) ? x & 1 : x & 2) n += 2;\n"
+            "    n += (x & 8 ? bit(x, 1) : bit(x, 2)) ? 4 : 8;\n"
+            "    return n;\n"
+            "}\n"
+            "int main(void)\n"
+            "{\n"
+            "    int (*const all[])(int) = { arms, other_arms, second, first, both, wide, down, tree, nots, mixed, elvis, loops, never, value, stores, locals, turned, always, long_lists, cast, after, chain_arm, deep, deep_ends, deeper };\n"
+            "    for (int i = 0; i != 16; ++i)\n"
+            "    {\n"
+            "        int n = number(i, 15 - i);\n"
+            "        printf(\"%d\", n);\n"
+            "        for (int k = 0; k != 25; ++k)\n"
+            "        {\n"
+            "            p = 0;\n"
+            "            n = all[k](i);\n"
+            "            printf(\" %d/%d\", n, p);\n"
+            "        }\n"
+            "        printf(\"\\n\");\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "135 4/1 3/1 4/12 4/1 3/14 4/12 4/124 3/14 3/14 4/14 4/12 1/0 0/0 6/12 10/12 111/148 3/14 4/1 5/88124 4/1 8/142 4/11 3/1 4/124812 4/1241214\n"
+            "119 3/1 4/1 3/1 4/12 4/12 3/1 3/1 4/12 3/124 4/124 4/14 112/0 2/0 9/12 28/12 121/1248 3/12 4/124 4/881 4/12 8/142 4/12128 4/12 3/1248128 4/12412128\n"
+            "202 4/1 3/1 3/12 4/1 3/14 3/12 4/12 3/14 3/14 4/14 4/124 223/0 4/0 5/12 2/124 111/148 3/14 4/1 4/8812 4/1 6/142 4/11 3/1 3/124812 4/1241214\n"
+            "219 3/1 4/1 3/1 3/12 3/12 3/1 3/1 3/12 4/12 3/12 4/14 334/0 6/0 8/12 4/124 111/1248 4/12 4/124 4/881 4/124 7/142 5/12412 3/124 3/12481244 3/12412124\n"
+            "151 4/1 3/1 4/12 4/1 4/14 4/12 3/124 4/14 4/14 3/1481 4/12 345/0 8/0 6/12 10/12 131/148 3/14 4/1 4/88124 4/1 8/1482 4/11 3/1 4/124812 3/1241214\n"
+            "135 3/1 4/1 3/1 4/12 4/12 3/1 3/1 4/12 4/124 4/12481 3/14 345/0 10/0 9/12 28/12 121/1248 3/12 3/124 4/881 4/12 8/1482 4/12128 4/12 3/1248128 4/12412128\n"
+            "206 4/1 3/1 3/12 4/1 4/14 3/12 4/12 4/14 4/14 3/1481 3/124 345/0 12/0 5/12 26/124 131/148 3/14 4/1 4/8812 4/1 6/1482 4/11 3/1 3/124812 3/1241214\n"
+            "231 3/1 4/1 3/1 3/12 3/12 3/1 3/1 3/12 4/12 3/12 3/14 345/0 14/0 8/12 28/124 131/1248 4/12 3/124 4/881 3/124 7/1482 3/124 4/1248 4/12481248 4/124121248\n"
+            "167 4/1 3/1 4/12 4/1 3/14 4/12 4/124 3/14 3/14 4/14 4/12 345/0 16/0 6/12 10/12 710/148 3/14 4/1 4/818 4/1 8/141 4/11 3/1 4/124812 4/1241214\n"
+            "151 3/1 4/1 3/1 4/12 4/12 3/1 3/1 4/12 3/124 4/124 4/14 345/0 18/0 9/12 28/12 20/1248 3/12 4/124 4/8128 4/12 4/141 5/12128 4/12 4/1248128 3/12412128\n"
+            "210 4/1 3/1 3/12 4/1 3/14 3/12 4/12 3/14 3/14 4/14 4/124 345/0 20/0 5/12 2/124 710/148 3/14 4/1 4/818 4/1 10/141 4/11 3/1 3/124812 4/1241214\n"
+            "243 3/1 4/1 3/1 3/12 3/12 3/1 3/1 3/12 4/12 3/12 4/14 345/0 22/0 8/12 4/124 110/1248 4/12 4/124 4/81248 4/124 7/141 5/12412 3/124 3/12481244 3/12412124\n"
+            "183 4/1 3/1 4/12 4/1 4/14 4/12 3/124 4/14 4/14 4/148 4/12 345/0 24/0 6/12 10/12 30/148 3/14 4/1 4/818 4/1 8/1481 4/11 3/1 4/124812 3/1241214\n"
+            "167 3/1 4/1 3/1 4/12 4/12 3/1 3/1 4/12 4/124 4/1248 3/14 345/0 26/0 9/12 28/12 20/1248 3/12 3/124 4/8128 4/12 6/1481 5/12128 4/12 4/1248128 3/12412128\n"
+            "214 4/1 3/1 3/12 4/1 4/14 3/12 4/12 4/14 4/14 4/148 3/124 345/0 28/0 5/12 26/124 30/148 3/14 4/1 4/818 4/1 8/1481 4/11 3/1 3/124812 3/1241214\n"
+            "255 3/1 4/1 3/1 3/12 3/12 3/1 3/1 3/12 4/12 3/12 3/14 345/0 30/0 8/12 28/124 30/1248 4/12 3/124 3/8124 3/124 7/1481 3/124 3/12481 3/12481248 3/1241212488\n",
+        },
+        {
+            // #6075. Joins that stay, between ones that are taken back. B1 lists the blocks of up to 64, and those that are gone leave the
+            // list. Whoever is missing there, or is there twice, has its two values exchanged. The last function's join gets the number of one that is gone.
+            "many_joins",
+            "#include <stdio.h>\n"
+            "#define KEEP(k) l = l * 3 + (x & (k) ? y & (k) ? a + 1 : b - 2 : b * 7 - l);\n"
+            "#define DROP(k) if ((x & (k) ? y & 1 : 0) || (y & (k) ? 0 : x > 3)) l += k;\n"
+            "#define PAIR(k) KEEP(k) DROP(k)\n"
+            "#define TEN(k) PAIR(k) PAIR(k + 1) PAIR(k + 2) PAIR(k + 3) PAIR(k + 4) PAIR(k + 5) PAIR(k + 6) PAIR(k + 7) PAIR(k + 8) PAIR(k + 9)\n"
+            "#define THIRTY TEN(1) TEN(2) TEN(3)\n"
+            "#define ONE(k) l ^= x & (k) ? a - l : b;\n"
+            "typedef unsigned long U;\n"
+            "U joins62(U l, U x, U y, U a, U b) { THIRTY PAIR(5) return l; }\n"
+            "U joins63(U l, U x, U y, U a, U b) { THIRTY ONE(1) PAIR(5) return l; }\n"
+            "U joins64(U l, U x, U y, U a, U b) { THIRTY PAIR(5) PAIR(6) return l; }\n"
+            "U joins65(U l, U x, U y, U a, U b) { THIRTY ONE(1) PAIR(5) PAIR(6) return l; }\n"
+            "U joins70(U l, U x, U y, U a, U b) { THIRTY PAIR(5) PAIR(6) PAIR(7) PAIR(9) PAIR(3) return l; }\n"
+            "U reused(U l, U x, U y, U a, U b)\n"
+            "{\n"
+            "    do l++; while (l < 9 && ((a > 7 ? 0 : x & 2) ? 0 : (a < b ? y > 3 : 0)));\n"
+            "    return l * 3 + (y > b || (x & 1 && a > 5));\n"
+            "}\n"
+            "int main(void)\n"
+            "{\n"
+            "    U (*const all[])(U, U, U, U, U) = { joins62, joins63, joins64, joins65, joins70, reused };\n"
+            "    for (int k = 0; k != 6; ++k)\n"
+            "    {\n"
+            "        U sum = 0;\n"
+            "        for (U i = 0; i != 16; ++i) sum = sum * 31 + all[k](i, i, i * 5 & 15, i + 3, i * 11);\n"
+            "        printf(\"%lx\\n\", sum);\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "2dff2235d9c758c4\n"
+            "21a9f9b648a2cf2\n"
+            "aadecc66d99a3d3e\n"
+            "ecbd1f27fd942011\n"
+            "a5840d7d65f827f9\n"
+            "969585c61a87992b\n",
+        },
+        {
             // Old-style float parameters arrive as promoted doubles (#5882): in registers, address taken, unnamed by the
             // body, beside other types, and past the eighth floating argument.
             "kr_float_params",
@@ -705,6 +1026,39 @@ static bool b1_run_op_families(bool dump_ir)
             "}\n",
             0,
             "1.5 3.5 7 168\n",
+        },
+        {
+            // #6075. Six comparisons and their complements, both orders for unordered operands, an
+            // integer retest and two uses of a result before and after a call. Answers from clang and gcc.
+            "predicate_values",
+            "#include <stdio.h>\n"
+            "int positive(double x, double y)\n"
+            "{\n"
+            "    return (x == y) + 2*(x != y) + 4*(x < y) + 8*(x <= y) + 16*(x > y) + 32*(x >= y);\n"
+            "}\n"
+            "int negative(double x, double y)\n"
+            "{\n"
+            "    return !(x == y) + 2*!(x != y) + 4*!(x < y) + 8*!(x <= y) + 16*!(x > y) + 32*!(x >= y);\n"
+            "}\n"
+            "int branch(int x) { int b = x > 5; if (b) return x; return 2; }\n"
+            "int step(int x) { return 10 - x; }\n"
+            "int shared(int x) { int b = x > 5; x = step(x); return (x + b) * 11 + !b; }\n"
+            "int again(int x) { int b = x > 5; int a = !b; return 10*b + a; }\n"
+            "int main(void)\n"
+            "{\n"
+            "    unsigned long long bits = 0x7ff8000000000001ULL;\n"
+            "    double nan;\n"
+            "    __builtin_memcpy(&nan, &bits, sizeof nan);\n"
+            "    double v[4] = { 4.0, 5.0, 6.0, nan };\n"
+            "    for (int i = 0; i != 4; ++i)\n"
+            "    {\n"
+            "        printf(\"%d/%d/%d \", positive(v[i], 5.0), negative(v[i], 5.0), negative(5.0, v[i]));\n"
+            "    }\n"
+            "    printf(\"%d %d %d %d %d %d\", branch(3), branch(7), shared(3), shared(7), again(3), again(7));\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "14/49/13 41/22/22 50/13/49 2/61/61 2 7 78 44 1 10",
         },
         {
             // Old-style char, short and _Bool parameters arrive as the promoted int (#5926): arguments out of the declared
@@ -1441,6 +1795,16 @@ static bool b1_run_op_families(bool dump_ir)
             {
                 fprintf(stderr, "FAIL [op_families/%s]: verify err=%u fn=%u bb=%u inst=%u (%s)\n",
                         tc->name, (unsigned)vr.err, vr.func_idx, vr.bb_idx, vr.inst_idx, vr.msg);
+                ok = false;
+                continue;
+            }
+            if (strcmp(tc->name, "predicate_values") == 0 && !b1_predicate_values(&mod))
+            {
+                ok = false;
+                continue;
+            }
+            if (strcmp(tc->name, "tested_joins") == 0 && !b1_tested_joins(&mod))
+            {
                 ok = false;
                 continue;
             }

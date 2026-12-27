@@ -1542,7 +1542,112 @@ static bool test_opt1_store_tokens(void)
 }
 
 // ---------------------------------------------------------------------------
-// Test 12: BUSTER_WF_CHECK_LABELS' check of prologues (#6396): .eh_frame says of the optimizer's functions what it says of -O0's, though they have blocks
+// Test 12: where a declarator and its initializer end, and where a parenthesis closes. Each case also runs with up to 130 names put in at each place, which change nothing but
+// the distance, so that every token comes to stand at each place in a block of 64.
+// ---------------------------------------------------------------------------
+static bool test_opt1_decl_item_end(void)
+{
+    static const struct
+    {
+        const char* tokens;  // `i` is a name
+        uint32_t header_end;
+        uint32_t item_end;
+        uint32_t closes; // where the first `(` does, or 0 if none does
+    } cases[] = {
+        { "i", 1u, 1u, 0u },
+        { "i;", 1u, 1u, 0u },
+        { "i,i", 1u, 1u, 0u },
+        { "=i,i", 0u, 2u, 0u },
+        { "i=,i", 1u, 2u, 0u },
+        { "i=i", 1u, 3u, 0u },
+        { "i(i,i)i((i(i,i,i)))", 19u, 19u, 5u }, // a prototype and its __attribute__
+        { "i(i,i)i((i)),i", 12u, 12u, 5u },
+        { "i(((i)))(i),i", 11u, 11u, 7u },
+        { "i((i),i),i", 8u, 8u, 7u },
+        { "i=i(i,i),i", 1u, 8u, 7u },
+        { "i=(i,i)=i,i", 1u, 9u, 6u }, // only the first `=` counts,
+        { "i(i;i=i),i=i", 8u, 8u, 7u }, // and none in parentheses
+        { "i[i,i]={i,{i;i},i},i", 6u, 18u, 0u },
+        { "i={i}{i,i},i", 1u, 10u, 0u },
+        { "i=({i,i;}),i", 1u, 10u, 9u },
+        { "i{i,i;},i", 7u, 7u, 0u },
+        { "i={i,i", 1u, 6u, 0u }, // What isn't closed goes on to the end,
+        { "i((i,i", 6u, 6u, 0u },
+        { "i([)i,i", 7u, 7u, 3u },
+        { "i{(},i", 6u, 6u, 0u },
+        { "i={(},i", 1u, 5u, 0u }, // but an initializer ends with its brace.
+        { "i([i,i)],i", 8u, 8u, 6u }, // each kind is counted by itself,
+        { "i)](i,i),i", 8u, 8u, 7u }, // and what wasn't opened isn't closed.
+    };
+    enum
+    {
+        MOST = 130,
+        FROM = 3,
+        SIZE = 2 * BUSTER_WF_TILE_PAD + MOST + 64,
+    };
+    static WfTile tile;
+    static uint8_t kinds[SIZE];
+    bool ok = true;
+    uint32_t runs = 0u;
+    tile.kind = kinds;
+    for (uint32_t c = 0u; c < sizeof(cases) / sizeof(cases[0]); c += 1u)
+    {
+        const uint32_t n = (uint32_t)strlen(cases[c].tokens);
+        for (uint32_t place = 0u; place <= n; place += 1u)
+        {
+            for (uint32_t names = 0u; names <= MOST && ok; names += 1u)
+            {
+                uint32_t depth = 0u;
+                // `,` in front and behind: neither is part of it.
+                memset(kinds, WF_TOK_COMMA, sizeof(kinds));
+                memset(tile.rbrace_b0_mask, 0, (SIZE + 63u) / 64u * sizeof(uint64_t));
+                for (uint32_t i = 0u; i < n + names; i += 1u)
+                {
+                    const bool put_in = i >= place && i < place + names;
+                    const char t = put_in ? 'i' : cases[c].tokens[i < place ? i : i - names];
+                    const uint32_t at = FROM + i;
+                    kinds[at] = (uint8_t)(t == '(' ? WF_TOK_LPAREN : t == ')' ? WF_TOK_RPAREN : t == '[' ? WF_TOK_LBRACKET : t == ']' ? WF_TOK_RBRACKET
+                                          : t == '{' ? WF_TOK_LBRACE : t == '}' ? WF_TOK_RBRACE : t == ',' ? WF_TOK_COMMA : t == ';' ? WF_TOK_SEMI
+                                          : t == '=' ? WF_TOK_ASSIGN : WF_TOK_IDENT);
+                    depth += t == '{' ? 1u : 0u;
+                    depth -= t == '}' ? 1u : 0u;
+                    tile.rbrace_b0_mask[at / 64u] |= (uint64_t)(t == '}' && depth == 0u) << (at % 64u);
+                }
+                const uint32_t want_header = cases[c].header_end + (cases[c].header_end >= place ? names : 0u);
+                const uint32_t want_end = cases[c].item_end + (cases[c].item_end >= place ? names : 0u);
+                uint32_t header = 0u;
+                const uint32_t end = wf_opt_decl_item_end(&tile, FROM, FROM + n + names, &header) - FROM;
+                runs += 1u;
+                // The first `(` closes where the case says, or not at all.
+                const char* const open = strchr(cases[c].tokens, '(');
+                const uint32_t after = open != NULL ? (uint32_t)(open - cases[c].tokens) + 1u : 0u;
+                const uint32_t closes = cases[c].closes != 0u ? cases[c].closes : n;
+                const uint32_t want_close = closes + (closes >= place ? names : 0u);
+                const uint32_t from = FROM + after + (after > place ? names : 0u);
+                if (open != NULL && wf_opt_find_matching_rparen(kinds, from, FROM + n + names) - FROM != want_close)
+                {
+                    fprintf(stderr, "FAIL [opt1_decl_item_end]: %s with %u names at %u closes at %u, want %u\n", cases[c].tokens, names, place,
+                            wf_opt_find_matching_rparen(kinds, from, FROM + n + names) - FROM, want_close);
+                    ok = false;
+                }
+                if (end != want_end || header - FROM != want_header)
+                {
+                    fprintf(stderr, "FAIL [opt1_decl_item_end]: %s with %u names at %u ends at %u and %u, want %u and %u\n", cases[c].tokens, names, place,
+                            header - FROM, end, want_header, want_end);
+                    ok = false;
+                }
+            }
+        }
+    }
+    if (ok)
+    {
+        printf("  [opt1_decl_item_end] PASS (%u token lists)\n", runs);
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Test 13: BUSTER_WF_CHECK_LABELS' check of prologues (#6396): .eh_frame says of the optimizer's functions what it says of -O0's, though they have blocks
 // behind the `leave; ret`, no `sub` or no end. A function of -O0's with any of these is refused, in buster-wf-opt too, where some of the
 // unit's functions are the one and some the other.
 // ---------------------------------------------------------------------------
@@ -1611,11 +1716,12 @@ static bool wf_opt1_test_run(void)
     ok = test_opt1_pragma_and_batch_reset() && ok;
     ok = test_opt1_body_pragmas() && ok;
     ok = test_opt1_store_tokens() && ok;
+    ok = test_opt1_decl_item_end() && ok;
     ok = test_opt1_prologue_check() && ok;
     wf_engine_destroy(&t_eng);
     if (ok)
     {
-        printf("=== Wavefront Opt-1 (#5522): ALL 12 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront Opt-1 (#5522): ALL 13 TEST GROUPS PASS ===\n");
     }
     else
     {
