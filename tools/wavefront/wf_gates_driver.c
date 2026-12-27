@@ -641,6 +641,33 @@ static void wf_dr_own_source_batches(WfFx* fx)
     }
 }
 
+// Known to be missed (#6532): a later input that is a link to the output of a unit before it, if no input before it is a link and
+// the driver hasn't read them all ahead. To see it takes a system call for each input. The source is lost here. Once it isn't,
+// the two command lines belong into wf_dr_own_source's list.
+static void wf_dr_own_source_missed(WfFx* fx)
+{
+    static const char source[] = "int get(void) { return 5; }\n";
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-wf-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
+    for (uint32_t i = 0u; i < 6u; i += 1u)
+    {
+        const char* const driver = drivers[i / 2u];
+        const char* const output = i % 2u == 0u ? "own/other.o" : "own/other.d";
+        const char* const arguments = i % 2u == 0u ? "-c other.c own.c" : "-c other.c own.c -MD";
+        wf_dr_fresh(fx, "own");
+        wf_dr_write(fx, "own/other.c", "int other(void) { return 6; }\n");
+        wf_dr_write(fx, output, source);
+        wf_fx_need(fx, symlink(wf_dr_name(output), wf_dr_at(fx, "own/own.c")), "an input that is a link to an output");
+        (void)wf_dr_run(fx, driver, "own", "%s", arguments);
+        if (wf_dr_text_is(fx, output, source))
+        {
+            wf_fx_fail(fx, "%s %s, with own.c a link to the first output, keeps the source now: move it to wf_dr_own_source", wf_dr_name(driver), arguments);
+        }
+    }
+    printf("known: a later input that is a link to an earlier unit's output still loses its source (#6532)\n");
+}
+
 // The second input is a pipe, whose writer waits until the first unit's object is there. So it may not be opened before its
 // turn, or both would wait. The object of an earlier run is there already, which is when a driver asks who the inputs are.
 static void wf_dr_own_source_pipe(WfFx* fx)
@@ -934,6 +961,7 @@ static void wf_dr_options(WfFx* fx)
         wf_dr_own_source(fx);
         wf_dr_own_source_mapped(fx);
         wf_dr_own_source_batches(fx);
+        wf_dr_own_source_missed(fx);
         wf_dr_own_source_pipe(fx);
         wf_dr_own_source_unknown(fx);
         wf_dr_accepted(fx);

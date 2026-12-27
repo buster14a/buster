@@ -112,22 +112,24 @@ inputs) are errors, not truncation. `-fpie`/`-fPIE`/`-fno-pic` are ignored becau
 `lld` or `buster-ld` ([addresses from outside](wavefront-codegen.md#addresses-from-outside-the-unit-6106)); `-fpic`/`-fPIC`
 are rejected, since `PC32` data references and local-exec TLS cannot go into a shared object.
 
-**No output takes an input's place.** An object or depfile that is there already, under the name the command line gives or a
-default one, is compared with the inputs by device and inode before it is written over, mapped or, after a failed unit,
-deleted. So another path, a symbolic link and a hard link count too. The unit fails with `the output file is an input file`
-or `the depfile is an input file`, and the source stays; `/dev/null` may be both. Where the kernel doesn't say who an input
-is, for a directory that may not be searched as an example, the existing file isn't written over either (`cannot tell whether
-the output file is an input file`). The answer holds for that moment: a source that something else replaces during the
-compile isn't protected. Headers aren't inputs here: `-o a.h` writes over `a.h`, as with gcc and clang.
+**An output doesn't take an input's place,** but for one case below. An object or depfile that is there already, under the
+name the command line gives or a default one, is compared with the inputs by device and inode before it is written over,
+mapped or, after a failed unit, deleted. So another path, a symbolic link and a hard link count too. The unit fails with
+`the output file is an input file` or `the depfile is an input file`, and the source stays; `/dev/null` may be both. Where
+the kernel doesn't say who an input is, for a directory that may not be searched as an example, the existing file isn't
+written over either (`cannot tell whether the output file is an input file`). The answer holds for that moment: a source that
+something else replaces during the compile isn't protected. Headers aren't inputs here: `-o a.h` writes over `a.h`, as with
+gcc and clang.
 
-It costs nothing that can be measured (`wf_out_is_input`). The writers know the old file's size and link count anyway,
+It costs 42 instructions a file and no system call (`wf_out_is_input`). The writers know the old file's size and link count anyway,
 and every file is opened with `O_NOFOLLOW` first, which says whether its name is a link. Every input is asked who it is only
 where that leaves it open: an input is a link, is called `*.o` or `*.d` or didn't open, or an output is a link or has a second
 name. One case is missed, in a run over several files that hasn't read them all ahead, as `buster-wf-cc` does with 256 or more:
 an input that is a symbolic link to the output of a unit before it, if no input before it is a link. To ask all inputs always
 closes that and takes 0.27 µs each on the 9700X, 2.4% of c-testsuite's 220 files and nothing measurable on Lua's 33
 ([measured](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/jolt-comparison-2026-12-26/outputs-6532)).
-None is opened before its turn to find out, since it may be a pipe whose writer waits for an earlier object.
+None is opened before its turn to find out, since it may be a pipe whose writer waits for an earlier object. Several files also
+hide a source that is bind-mounted, as a single file, over a name of its own.
 
 **Include search** is gcc's: `#include "..."` searches the including file's directory, then the `-iquote`
 directories; both forms then search every `-I` directory, every `-isystem` directory, the system directories and
