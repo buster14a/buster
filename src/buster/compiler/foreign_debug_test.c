@@ -306,6 +306,7 @@ static void foreign_debug_test_variant(ForeignTestTally* tally, const char* dire
     const uint64_t mark = arena->length;
     ForeignTestLine* line = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignTestLine, 1);
     bool ready = line != 0;
+    foreign_test_expect(tally, ready, "room for a variant's line", variant->name);
     if (ready)
     {
         *line = (ForeignTestLine){ 0 };
@@ -2647,6 +2648,7 @@ static void foreign_debug_test_chunks(ForeignTestTally* tally, const char* direc
     ForeignTestLine* line = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignTestLine, 1);
     char** arguments = BUSTER_ARENA_PUSH_ARRAY(arena, char*, BUSTER_FOREIGN_TEST_MAX_ARGUMENTS + 16);
     const bool lined = assembled && line != 0 && arguments != 0;
+    foreign_test_expect(tally, lined, "room for the chunks' line", 0);
     if (lined)
     {
         *line = (ForeignTestLine){ 0 };

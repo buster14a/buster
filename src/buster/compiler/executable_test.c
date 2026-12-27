@@ -2695,7 +2695,8 @@ static bool executable_test_far_got(ExecutableTestLink* test, SymbolId* start, S
 static bool executable_test_refusal(ExecutableTestLink* test, SymbolId* start, SymbolId* data, uint8_t atom_class, uint8_t alignment_log2, uint64_t size,
                                     uint32_t failures, AtomId* table)
 {
-    bool result = executable_test_link_begin(test, 4 * BUSTER_EXECUTABLE_PAGE_BYTES);
+    // The table's alignment takes up to its own size of the arena, more than the pages for a table aligned past the largest.
+    bool result = executable_test_link_begin(test, 4 * BUSTER_EXECUTABLE_PAGE_BYTES + (1ull << alignment_log2));
     Link* link = &test->link;
     *start = result ? executable_test_symbol(link, "_start", BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_FUNCTION) : 0;
     *data = result ? executable_test_symbol(link, "data", BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_OBJECT) : 0;
@@ -2926,12 +2927,14 @@ static bool executable_test_limits(const ExecutableTestDirectory* directory, uin
     }
     executable_test_link_end(&refusal);
     built = executable_test_refusal(&refusal, &refusal_start, &data, BUSTER_LINK_CLASS_DATA, BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2 + 1, 8, 0, &table);
+    executable_test_expect(&tally, built, "the over-aligned atom's program", 0);
     if (built)
     {
         executable_test_refused(&tally, &refusal.link, refusal_start, path, EXECUTABLE_ERROR_LAYOUT, table, 0, 0, "an atom aligned past the largest alignment");
     }
     executable_test_link_end(&refusal);
     built = executable_test_refusal(&refusal, &refusal_start, &data, BUSTER_LINK_CLASS_INIT_ARRAY, 3, 12, 0, &table);
+    executable_test_expect(&tally, built, "the uneven init array's program", 0);
     if (built)
     {
         executable_test_refused(&tally, &refusal.link, refusal_start, path, EXECUTABLE_ERROR_LAYOUT, table, 0, 0, "an init array's atom of 12 bytes");
@@ -2944,6 +2947,7 @@ static bool executable_test_limits(const ExecutableTestDirectory* directory, uin
     for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(runtime_classes); c += 1)
     {
         built = executable_test_refusal(&refusal, &refusal_start, &data, runtime_classes[c], 2, 8, 0, &table);
+        executable_test_expect(&tally, built, "the runtime class's program", c);
         if (built)
         {
             executable_test_refused(&tally, &refusal.link, refusal_start, path, EXECUTABLE_ERROR_LAYOUT, table, 0, 0, "an atom of a C runtime's class");
@@ -4043,6 +4047,7 @@ static bool executable_test_unwind_links(const ExecutableTestDirectory* director
         executable_test_expect(&tally, built && executable_test_unwind_writes(directory, &tally, &test.link, start, path, 0, "an initial location at INT32_MAX", &result), "at INT32_MAX", 0);
         executable_test_link_end(&test);
         built = executable_test_unwind_small(&test, &start, frames, at_limit + 1, false, &frame_atom);
+        executable_test_expect(&tally, built, "the program past INT32_MAX", 0);
         if (built)
         {
             executable_test_refused(&tally, &test.link, start, path, EXECUTABLE_ERROR_UNWIND, frame_atom, 0, 0, "an initial location past INT32_MAX");

@@ -9523,6 +9523,7 @@ static void foreign_driver_test_suite_links(ForeignTestTally* tally, const char*
     for (uint32_t c = 0; ready && c < 4; c += 1)
     {
         ready = foreign_test_write(script, scripts[c >> 1], strlen(scripts[c >> 1]));
+        foreign_test_expect(tally, ready, "write the version script", script);
         char* arguments[] = {
             (char*)"-pie", (char*)"-dynamic-linker", interpreter.pointer, (char*)lanes[c & 1], start_object, objects[0], (char*)"--version-script", script, (char*)"--gc-sections",
         };
