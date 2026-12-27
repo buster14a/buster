@@ -217,6 +217,7 @@ enum WfFxView
     WF_FX_SIZES,      // every defined symbol but sections', files' and .L ones: name, size
     WF_FX_RELOCATIONS, // each relocation section: its name; each relocation: the section's name, type, symbol or its section
     WF_FX_TABLE,      // each symbol whose address code reads from the global offset table, once
+    WF_FX_TEXT_ADDR,  // every defined STT_FUNC symbol: zero-padded hex st_value and name, sorted by offset
 };
 
 typedef struct WfFxLines WfFxLines;
@@ -360,6 +361,10 @@ static void wf_fx_view_symbol(WfFxLines* lines, WfFxView view, const Elf64_Sym* 
     else if (view == WF_FX_FUNCTIONS && type == STT_FUNC && strncmp(name, "fa_", 3u) == 0)
     {
         wf_fx_add(lines, "%" PRIx64 " %" PRIx64, (uint64_t)sym->st_value, (uint64_t)(sym->st_value + sym->st_size));
+    }
+    else if (view == WF_FX_TEXT_ADDR && type == STT_FUNC && sym->st_shndx != SHN_UNDEF)
+    {
+        wf_fx_add(lines, "%016" PRIx64 " %s", (uint64_t)sym->st_value, name);
     }
 }
 

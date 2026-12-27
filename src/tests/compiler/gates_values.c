@@ -238,6 +238,8 @@ struct WfVlUnit
 // memb_sat.c saturates the 32,768-slot eng->members table with 42,000 struct fields (600 x 70) and verifies exact
 // offsets after member_l1 eviction across pre-, boundary-, and post-saturation structs (#5487).
 // unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
+// deferred_asm_asc.c and deferred_asm_desc.c check deferred-inline emission across the 64-entry worklist threshold
+// with default- and hidden-visibility __asm__ labels in ascending (single-tile/tiled) and descending far_store unity order (#6506).
 // prefetch.c checks that __builtin_prefetch evaluates its argument expressions for their side effects (#5592).
 // builtin_args.c checks that va_end evaluates its argument and __builtin_expect its second one, once each, without
 // disturbing the first one's value (#5862), and that __builtin_nondeterministic_value evaluates none (#6088).
@@ -533,6 +535,8 @@ static const WfVlUnit wf_vl_units[] = {
     { "declared_scope", false },
     { "deep_operand", true },
     { "deep_pointers", true },
+    { "deferred_asm_asc", true },
+    { "deferred_asm_desc", false },
     { "dense", true },
     { "digraph", true },
     { "directive_name", true },
@@ -3777,6 +3781,165 @@ static void wf_vl_growth(WfFx* fx)
     }
 }
 
+// Verifies that defined STT_FUNC symbols FIRST, SECOND and THIRD all appear in OBJECT's .text in strict offset order.
+static void wf_vl_need_text_order(WfFx* fx, const char* what, const char* object, const char* first, const char* second, const char* third)
+{
+    WfFxLines addrs = wf_fx_view(object, WF_FX_TEXT_ADDR);
+    int32_t pos[3] = { -1, -1, -1 };
+    const char* const want[3] = { first, second, third };
+    if (!addrs.ok)
+    {
+        wf_fx_fail(fx, "%s: no object to read for text order", what);
+    }
+    for (uint32_t i = 0u; addrs.ok && i < addrs.count; i += 1u)
+    {
+        const char* const line = addrs.line[i];
+        const char* const space = strchr(line, ' ');
+        if (space != NULL)
+        {
+            const char* const name = space + 1;
+            for (uint32_t k = 0u; k < 3u; k += 1u)
+            {
+                if (strcmp(name, want[k]) == 0 && pos[k] < 0)
+                {
+                    pos[k] = (int32_t)i;
+                }
+            }
+        }
+    }
+    if (addrs.ok && (pos[0] < 0 || pos[1] < 0 || pos[2] < 0))
+    {
+        wf_fx_fail(fx, "%s: missing defined text symbol among %s (%d), %s (%d), %s (%d)", what, first, pos[0], second, pos[1], third, pos[2]);
+    }
+    else if (addrs.ok && !(pos[0] < pos[1] && pos[1] < pos[2]))
+    {
+        wf_fx_fail(fx, "%s: wrong emission order for %s (%d), %s (%d), %s (%d)", what, first, pos[0], second, pos[1], third, pos[2]);
+    }
+    wf_fx_free(&addrs);
+}
+
+// Deferred-inline worklist boundary, pass-direction, asm-rename, hidden-visibility and tile-invariance check (#6506).
+static void wf_vl_deferred_worklist(WfFx* fx)
+{
+    static const uint32_t counts[3] = { 63u, 64u, 65u };
+    wf_vl_need_symbols(fx, "deferred_asm_asc.c", BUSTER_WF_VL_SHARED("deferred_asm_asc-wf.o"), "da_b_lbl:t da_f_hid_lbl:t da_g_hid_lbl:t");
+    wf_vl_need_text_order(fx, "deferred_asm_asc.c", BUSTER_WF_VL_SHARED("deferred_asm_asc-wf.o"), "da_a", "da_b_lbl", "da_c");
+    wf_vl_need_symbols(fx, "deferred_asm_desc.c", BUSTER_WF_VL_SHARED("deferred_asm_desc-wf.o"), "dd_b_lbl:t dd_f_hid_lbl:t dd_g_hid_lbl:t");
+    wf_vl_need_text_order(fx, "deferred_asm_desc.c", BUSTER_WF_VL_SHARED("deferred_asm_desc-wf.o"), "dd_c", "dd_b_lbl", "dd_a");
+    wf_dr_mkdir(fx, "dw_tiled");
+    if (wf_fx_need(fx, BUSTER_WF_FX_RUN(wf_dr_at(fx, "dw_tiled"), fx->log, fx->cc, "-c", "-w", "--tile-target", "256", BUSTER_WF_VL_SOURCE(fx, "deferred_asm_desc.c"), "-o", wf_dr_at(fx, "dw_tiled/desc.o")),
+                   "deferred_asm_desc.c multi-tile"))
+    {
+        wf_vl_same_object(fx, "deferred_asm_desc.c multi-tile", BUSTER_WF_VL_SHARED("deferred_asm_desc-wf.o"), wf_dr_at(fx, "dw_tiled/desc.o"));
+    }
+    wf_dr_write(fx, "du_a.c", "/* unity part a */\n");
+    wf_dr_write(fx, "du_b.c", "/* unity part b */\n");
+    wf_dr_write(fx, "du_c.c", "/* unity part c */\n");
+    wf_dr_write(fx, "dw_main.c", "#include <stdio.h>\nint dw_run(int seed);\nint main(void) { printf(\"%d %d\\n\", dw_run(1), dw_run(-4)); return 0; }\n");
+    for (uint32_t ci = 0u; ci < 3u; ci += 1u)
+    {
+        const uint32_t n = counts[ci];
+        for (uint32_t desc = 0u; desc < 2u; desc += 1u)
+        {
+            for (uint32_t with_asm = 0u; with_asm < 2u; with_asm += 1u)
+            {
+                char src_name[64];
+                char label[128];
+                snprintf(src_name, sizeof(src_name), "dw_%u_%s_%s.c", n, desc != 0u ? "desc" : "asc", with_asm != 0u ? "asm" : "plain");
+                snprintf(label, sizeof(label), "deferred worklist %u %s %s", n, desc != 0u ? "desc" : "asc", with_asm != 0u ? "asm+hidden" : "plain");
+                FILE* const fp = fopen(wf_dr_at(fx, "%s", src_name), "wb");
+                if (fp == NULL)
+                {
+                    wf_fx_fail(fx, "%s: can't write %s", label, src_name);
+                    continue;
+                }
+                if (desc != 0u)
+                {
+                    fprintf(fp, "#include \"du_a.c\"\n#include \"du_b.c\"\n#include \"du_c.c\"\n");
+                }
+                if (with_asm != 0u)
+                {
+                    fprintf(fp, "static int dw_b(int x) __asm__(\"dw_b_lbl\");\n"
+                                "#pragma GCC visibility push(hidden)\n"
+                                "static int dw_f(int x) __asm__(\"dw_f_hid_lbl\");\n"
+                                "static int dw_g(int x) __asm__(\"dw_g_hid_lbl\");\n"
+                                "#pragma GCC visibility pop\n");
+                }
+                else
+                {
+                    fprintf(fp, "static inline int dw_b(int x);\nstatic inline int dw_f(int x);\nstatic inline int dw_g(int x);\n");
+                }
+                fprintf(fp, "static inline int dw_end(int x);\nstatic inline int dw_p31(int x);\n");
+                if (desc == 0u)
+                {
+                    fprintf(fp, "static inline int dw_a(int x) { return dw_b(x + 1) + dw_g(x + 2); }\n"
+                                "static inline int dw_b(int x) { return x * 3 + 23; }\n"
+                                "static inline int dw_c(int x) { return dw_end(x + 5) + 17; }\n");
+                    if (with_asm != 0u)
+                    {
+                        fprintf(fp, "#pragma GCC visibility push(hidden)\n");
+                    }
+                    fprintf(fp, "static inline int dw_f(int x) { return x * 5 + 7; }\n"
+                                "static inline int dw_g(int x) { return x * 7 + 11; }\n");
+                    if (with_asm != 0u)
+                    {
+                        fprintf(fp, "#pragma GCC visibility pop\n");
+                    }
+                    for (uint32_t k = 5u; k + 1u < n; k += 1u)
+                    {
+                        fprintf(fp, "static inline int dw_p%u(int x) { return x + %u; }\n", k, k * 13u + 1u);
+                    }
+                    fprintf(fp, "static inline int dw_end(int x) { return dw_p31(x) + 19; }\n");
+                }
+                else
+                {
+                    fprintf(fp, "static inline int dw_end(int x) { return dw_p31(x) + 19; }\n");
+                    for (uint32_t k = 1u; k + 5u < n; k += 1u)
+                    {
+                        fprintf(fp, "static inline int dw_p%u(int x) { return x + %u; }\n", k, k * 11u + 3u);
+                    }
+                    if (with_asm != 0u)
+                    {
+                        fprintf(fp, "#pragma GCC visibility push(hidden)\n");
+                    }
+                    fprintf(fp, "static inline int dw_f(int x) { return x * 5 + 7; }\n"
+                                "static inline int dw_g(int x) { return x * 7 + 11; }\n");
+                    if (with_asm != 0u)
+                    {
+                        fprintf(fp, "#pragma GCC visibility pop\n");
+                    }
+                    fprintf(fp, "static inline int dw_a(int x) { return dw_end(x + 5) + 17; }\n"
+                                "static inline int dw_b(int x) { return x * 3 + 23; }\n"
+                                "static inline int dw_c(int x) { return dw_b(x + 1) + dw_g(x + 2); }\n");
+                }
+                fprintf(fp, "int dw_run(int seed) { return dw_a(seed) + dw_c(seed) + dw_f(seed); }\n");
+                fclose(fp);
+                wf_vl_differential(fx, label, wf_dr_at(fx, "%s", src_name), wf_dr_at(fx, "dw_main.c"), NULL, "-no-pie", NULL);
+                const char* const o_single = wf_dr_at(fx, "dw_s_%u_%u_%u.o", n, desc, with_asm);
+                const char* const o_tiled = wf_dr_at(fx, "dw_t_%u_%u_%u.o", n, desc, with_asm);
+                if (wf_fx_need(fx, BUSTER_WF_FX_RUN(fx->out, fx->log, fx->cc, "-c", "-w", wf_dr_at(fx, "%s", src_name), "-o", o_single), label) &&
+                    wf_fx_need(fx, BUSTER_WF_FX_RUN(fx->out, fx->log, fx->cc, "-c", "-w", "--tile-target", "256", wf_dr_at(fx, "%s", src_name), "-o", o_tiled), label))
+                {
+                    wf_vl_same_object(fx, label, o_single, o_tiled);
+                    const char* const b_sym = with_asm != 0u ? "dw_b_lbl" : "dw_b";
+                    if (with_asm != 0u)
+                    {
+                        wf_vl_need_symbols(fx, label, o_single, "dw_b_lbl:t dw_f_hid_lbl:t dw_g_hid_lbl:t");
+                    }
+                    if (desc == 0u)
+                    {
+                        wf_vl_need_text_order(fx, label, o_single, "dw_a", b_sym, "dw_c");
+                    }
+                    else
+                    {
+                        wf_vl_need_text_order(fx, label, o_single, "dw_c", b_sym, "dw_a");
+                    }
+                }
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 10. Linkage across units
 // ---------------------------------------------------------------------------
@@ -5058,6 +5221,7 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_splice_edges,
     wf_vl_unclosed_comments,
     wf_vl_growth,
+    wf_vl_deferred_worklist,
     wf_vl_call_edge_16,
     wf_vl_call_edge_32,
     wf_vl_call_edge_48,

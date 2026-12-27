@@ -38035,7 +38035,6 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
             const size_t bm_bytes = (size_t)nwords * 2u * sizeof(uint64_t);
             if (ht_cap < ndefs * 2u || ht_bytes + bm_bytes > avail)
             {
-                use_ht = false;
                 need_scalar = true;
             }
             else
@@ -38046,6 +38045,10 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                 const uint32_t ht_mask = ht_cap - 1u;
                 memset(ht, 0, ht_bytes);
                 memset(ready, 0, bm_bytes);
+                bool has_ready = false;
+                const uint32_t* const sym_idx = eng->ident_sym_idx;
+                const uint32_t* const asm_off = eng->ident_asm_off;
+                const WfObjSym* const init_syms = eng->syms;
                 for (uint32_t di = 0u; di < ndefs; di += 1u)
                 {
                     if (defs[di].emitted)
@@ -38053,6 +38056,11 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                         continue;
                     }
                     const uint32_t id = defs[di].name_id;
+                    if (asm_off[id] != 0u)
+                    {
+                        use_ht = false;
+                        break;
+                    }
                     uint32_t slot = _mm_crc32_u32(0u, id) & ht_mask;
                     while (ht[slot] != 0u)
                     {
@@ -38068,34 +38076,11 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                         break;
                     }
                     ht[slot] = (uint16_t)(di + 1u);
-                }
-                bool has_ready = false;
-                if (use_ht)
-                {
-                    const uint32_t nsyms = eng->sym_count;
-                    const WfObjSym* const syms = eng->syms;
-                    for (uint32_t s = 1u; s < nsyms; s += 1u)
+                    const uint32_t sid = sym_idx[id];
+                    if (sid != 0u && init_syms[sid].shndx == 0u)
                     {
-                        if (syms[s].shndx != 0u)
-                        {
-                            continue;
-                        }
-                        const uint32_t noff = syms[s].name_off;
-                        if ((noff & BUSTER_WF_IDENT_SRC_BIT) == 0u)
-                        {
-                            if (syms[s].type == STT_FUNC || syms[s].type == STT_NOTYPE)
-                            {
-                                use_ht = false;
-                                break;
-                            }
-                            continue;
-                        }
-                        const uint32_t di = wf_inl_ht_find(ht, ht_mask, defs, noff & ~BUSTER_WF_IDENT_SRC_BIT);
-                        if (di != UINT32_MAX && !defs[di].emitted)
-                        {
-                            ready[di >> 6] |= UINT64_C(1) << (di & 63u);
-                            has_ready = true;
-                        }
+                        ready[di >> 6] |= UINT64_C(1) << (di & 63u);
+                        has_ready = true;
                     }
                 }
                 if (!use_ht)
@@ -38163,9 +38148,33 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                                     const uint32_t noff = syms[s].name_off;
                                     if ((noff & BUSTER_WF_IDENT_SRC_BIT) == 0u)
                                     {
-                                        if (syms[s].type == STT_FUNC || syms[s].type == STT_NOTYPE)
+                                        const uint8_t stype = wf_sym_type(&syms[s]);
+                                        if (stype == STT_FUNC || stype == STT_NOTYPE)
                                         {
-                                            need_scalar = true;
+                                            // An untagged undefined symbol appeared during emission (e.g. block-scope
+                                            // __asm__ rename): refresh ready/next_ready directly from ident_sym_idx
+                                            // relative to `di` so exact pass order is preserved.
+                                            const uint32_t* const cur_sym_idx = eng->ident_sym_idx;
+                                            for (uint32_t k = 0u; k < ndefs; k += 1u)
+                                            {
+                                                if (!defs[k].emitted)
+                                                {
+                                                    const uint32_t ksid = cur_sym_idx[defs[k].name_id];
+                                                    if (ksid != 0u && syms[ksid].shndx == 0u)
+                                                    {
+                                                        if (far_store ? (k < di) : (k > di))
+                                                        {
+                                                            ready[k >> 6] |= UINT64_C(1) << (k & 63u);
+                                                        }
+                                                        else
+                                                        {
+                                                            next_ready[k >> 6] |= UINT64_C(1) << (k & 63u);
+                                                            has_next = true;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            break;
                                         }
                                         continue;
                                     }
