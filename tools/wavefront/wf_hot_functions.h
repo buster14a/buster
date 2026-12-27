@@ -20,3 +20,12 @@
 #define BUSTER_WF_HOT_LINKER                                                                                                   \
     "foreign_link_relocations_range_checked", "executable_patch_range", "executable_count", "executable_chunks",               \
         "foreign_resolve_records", "foreign_parse", "executable_debug_apply_cursor", "foreign_debug_strings_merge_1t"
+
+// buster-wf-cxx's, for the index of the declarations of a unit with libstdc++'s headers (a profile of #6269 on the 9700X): the
+// lexer, the conditions and macros, and the table of names. It has C's lowering too, and never calls it.
+#define BUSTER_WF_HOT_CXX                                                                                                      \
+    "wf_lex_tile_core", "wf_warp_inactive_if", "wf_pp_expand_stream_local", "wf_try_eval_if_flat", "wf_handle_directive",      \
+        "wf_pp_expand_raw_to_tile", "cxx_link_or_fail"
+
+// buster-ldc's: all that it does is one function.
+#define BUSTER_WF_HOT_CLIENT "buster_ldc_entry"

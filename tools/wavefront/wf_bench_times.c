@@ -211,14 +211,16 @@ static bool times_tree(const char* here, const char* side)
 // Each hold gives what it starts a name in the environment, which only its descendants inherit, and writes it into its mark.
 #define BUSTER_TIMES_HOLD "WF_BENCH_HOLD"
 
-// Whether a process has this name of a hold. One whose environment can't be read, as another user's, isn't the harness's.
-static bool times_is_of_hold(long process, const char* hold)
+// Whether a process has this name of a hold. One that has ended or whose environment may not be read, as another user's, isn't the harness's.
+// If the look itself fails, as without a descriptor left, `known` says so.
+static bool times_is_of_hold(long process, const char* hold, bool* known)
 {
     const char* const name = wfb_text(BUSTER_TIMES_HOLD "=%s", hold);
     FILE* const file = fopen(wfb_text("/proc/%ld/environ", process), "r");
     char* entry = NULL;
     size_t size = 0u;
     bool found = false;
+    *known = *known && (file != NULL || errno == ENOENT || errno == ESRCH || errno == EACCES || errno == EPERM);
     while (!found && file != NULL && getdelim(&entry, &size, '\0', file) > 0)
     {
         found = strcmp(entry, name) == 0;
@@ -231,7 +233,7 @@ static bool times_is_of_hold(long process, const char* hold)
     return found;
 }
 
-// Ends what a hold has started and says whether none of it is left. Any other process stays, wherever it works.
+// Ends what a hold has started and says whether none of it is left, which it has to know of every process. Any other one stays, wherever it works.
 static bool times_end_hold(const char* hold)
 {
     bool left = hold[0] != '\0';
@@ -245,8 +247,10 @@ static bool times_end_hold(const char* hold)
         {
             const long process = strtol(entry->d_name, NULL, 10);
             // Taken before the look at its name: if another one has the number by then, the signal reaches nobody.
-            const int held = process > 1 && process != getpid() ? (int)syscall(SYS_pidfd_open, (pid_t)process, 0u) : -1;
-            if (held >= 0 && times_is_of_hold(process, hold))
+            const bool other = process > 1 && process != getpid();
+            const int held = other ? (int)syscall(SYS_pidfd_open, (pid_t)process, 0u) : -1;
+            known = known && (!other || held >= 0 || errno == ESRCH);
+            if (held >= 0 && times_is_of_hold(process, hold, &known))
             {
                 left = true;
                 (void)syscall(SYS_pidfd_send_signal, held, SIGKILL, NULL, 0u);
@@ -692,6 +696,18 @@ static int times_print(const char* results, const TimesSettings* settings)
                 open += verdict == TIMES_PASSES && times_open(results, settings, scenario, rounds) ? 1u : 0u;
             }
         }
+        // For tools/ci/receipt.c, whose other lines wfs_print_evidence has.
+        static const char* const words[] = { "within", "undecided", "slower" };
+        for (uint32_t scenario = 0u; scenario < BUSTER_TIMES_SCENARIOS; scenario += 1u)
+        {
+            if (times_wanted(settings, scenario))
+            {
+                const uint32_t rounds = times_rounds(results, settings, scenario);
+                const TimesVerdict verdict = times_judge(results, settings, scenario, rounds);
+                printf("evidence result times %s %s\n", times_scenarios[scenario].name, verdict == TIMES_PASSES && times_open(results, settings, scenario, rounds) ? "open" : words[verdict]);
+            }
+        }
+        printf("evidence toolchain builds-on-the-9700X %s\n", settings->tools);
         status = counts[TIMES_PASSES] != 0u && counts[TIMES_UNDECIDED] == 0u && counts[TIMES_SLOWER] == 0u ? 0 : 1;
         printf("\n%s: %u pass (%u with an open wall time), %u undecided, %u slower.\n",
                status != 0 ? "**Not every build passes**" : open != 0u ? "No build is shown to be slower by more than 1%" : "No build is slower by more than 1%", counts[TIMES_PASSES], open, counts[TIMES_UNDECIDED],
@@ -713,6 +729,7 @@ static int times_report(const char* directory)
     else
     {
         wfs_print_revisions(directory, settings.identity);
+        wfs_print_evidence(directory, "");
     }
     return result;
 }
@@ -797,6 +814,14 @@ static pid_t times_test_process(const char* directory, const char* hold)
     return good ? child : -1;
 }
 
+// With one descriptor left for /proc nobody can say what still runs, and with two whose it is.
+static void times_test_blind(const char* spare)
+{
+    const int next = dup(2);
+    const struct rlimit few = { .rlim_cur = (rlim_t)(next + atoi(spare)), .rlim_max = (rlim_t)(next + atoi(spare)) };
+    exit(next >= 0 && close(next) == 0 && setrlimit(RLIMIT_NOFILE, &few) == 0 && !times_end_hold("nobody's") ? 1 : 0);
+}
+
 // A side's tree stays as its archive has it: after an edit that was killed while it wrote, one that was left in, changes by others, and a hold
 // that was cut short.
 static bool times_test_trees(const char* work)
@@ -867,6 +892,7 @@ static bool times_test_trees(const char* work)
             (void)waitpid(children[i], &status, 0);
         }
     }
+    good = good && wfs_test_refuses(times_test_blind, "1") && wfs_test_refuses(times_test_blind, "2") && times_end_hold("nobody's");
     // A mark without a name says nothing about what may be ended.
     good = good && wfs_shell("cd '%s' && : > holding", work) == 0 && !times_trees(work) && unlink(times_mark(work)) == 0;
     (void)unsetenv(BUSTER_TIMES_HOLD);

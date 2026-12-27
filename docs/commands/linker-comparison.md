@@ -25,6 +25,12 @@ build/wf_bench --linker report build/linker-6269                 # 0 every row w
   each row. They are for a change to this command itself. Two equal builds have to lie within 1% on *both* sides: one that
   reads 4% faster is as wrong as one that reads 4% slower. A file `equal` in the directory lets their rows go on until they
   do. A delay of more than 1% is found, or not found, or missed, which is the one that fails.
+- **`outputs BUILT DIR`** times nothing: it links the ten inputs with two revisions' programs, as `same-code` has built them,
+  and compares the files. Each is linked by `buster-ld`, by a `buster-ldc` that has only the daemon, and by one that has none
+  and starts `buster-ld`. The inputs are made here from `DIR`'s sources, which takes a few minutes the first time. At the end
+  its daemons are ended, and the client that has nothing else has to fail. If it doesn't, the evidence is void.
+- **No setting of yours reaches a linker:** each one, timed or not, gets the environment without any `BUSTER_` variable. With
+  `BUSTER_LD_SOCKET` set, even a plain `buster-ld` would ask that daemon.
 - **`BUSTER_LINKER_ONLY`** names what `build` prepares: inputs for their two links (`hello_pie,raddbg`), `daemon` for all
   relinks, or single rows (`hello_pie-one`, `letter-synth_o`), each once. Any other name ends the command.
   **`BUSTER_LINKER_BASE`** is another base.

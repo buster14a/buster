@@ -389,12 +389,14 @@ stands in the pull request. All of this holds on the revision that merges:
 `main` moves before the merge, both parents are made anew and all seven are shown again. An older timing or build time
 doesn't count.
 
-- **A receipt** goes into the record and the pull request: the base commit, the candidate's tree, the toolchain, the
-  hashes of each executable that was compared or timed and of the corpora, and each result. Every report names the base
-  and the tree that it saw, and all have to name the same.
-- **The queue enforces both.** The candidate's commit has the lines `Measured-Base` and `Measured-Tree`. A check in the
-  queue refuses a candidate that starts from another commit or has another tree, also if only the base differs. If
-  another pull request got in first, this one drops out and repeats.
+- **A receipt** goes into the record and the pull request ([guide](commands/receipt.md)): the base commit, the candidate's
+  tree, the toolchain, the hashes of each executable that was compared or timed and of the corpora, and each result.
+  Every report names the base and the tree that it saw, and all have to name the same. `receipt check` reads the reports
+  again and compares them with a list of its own, so one that is missing is noticed.
+- **The queue enforces it.** The candidate's commit has the lines `Measured-Base`, `Measured-Tree` and
+  `Measured-Receipt`. The queue refuses a candidate that starts from another commit or has another tree, also if only the
+  base differs, one whose receipt isn't good, and one whose run has skipped a check. If another pull request got in
+  first, this one drops out and repeats.
 - **What needs these lines** is each change of `restructure.map`, the map that the tool works from. So it is
   every one of Mod 2, 4, 5 and 8, also a step that only renames.
 - **It happens in a quiet hour.** On December 24 no pull request merged between 01:00 and 05:00 UTC.
