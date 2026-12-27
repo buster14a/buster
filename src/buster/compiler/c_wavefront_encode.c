@@ -208,6 +208,56 @@ static const uint8_t wf_enc_flags[64] __attribute__((aligned(64))) = {
     [WF_MOP_IMUL_RI] = WF_EF_IMM8_ALU | WF_EF_IMUL_RI,
 };
 
+// Whether a name leads to a certain file. It doesn't if it leads to none. Nobody can say where the kernel doesn't, for a
+// directory that may not be searched as an example.
+typedef enum WfSameFile
+{
+    WF_FILE_OTHER,
+    WF_FILE_SAME,
+    WF_FILE_UNKNOWN,
+} WfSameFile;
+
+// Whether stat's error, 0 for none, leaves open which file a name leads to. The three that don't say that it leads to none.
+static inline bool wf_is_file_unknown(long error)
+{
+    return error != 0 && error != -ENOENT && error != -ENOTDIR && error != -ELOOP;
+}
+
+BUSTER_WF_COLD_END
+static WfSameFile wf_is_file_cold(const char* path, const struct stat* st)
+{
+    struct stat other;
+    const long error = wf_sys_call3(SYS_stat, (long)path, (long)&other, 0);
+    const bool same = error == 0 && other.st_dev == st->st_dev && other.st_ino == st->st_ino;
+    return same ? WF_FILE_SAME : wf_is_file_unknown(error) ? WF_FILE_UNKNOWN : WF_FILE_OTHER;
+}
+
+static inline uint64_t wf_file_id(const struct stat* st)
+{
+    return (uint64_t)st->st_ino ^ ((uint64_t)st->st_dev << 32);
+}
+
+// Whether the file that ST describes is one of those the driver was given to compile, by whatever name. An input whose
+// identity isn't noted, in_ids having 0 or being NULL, is asked who it is.
+BUSTER_WF_COLD_END
+static WfSameFile wf_is_input_cold(const WfEngine* eng, const struct stat* st)
+{
+    const __m512i id = _mm512_set1_epi64((long long)wf_file_id(st));
+    WfSameFile result = WF_FILE_OTHER;
+    for (uint32_t i = 0u; i < eng->in_file_count && result != WF_FILE_SAME; i += 8u)
+    {
+        const __m512i ids = eng->in_ids != NULL ? _mm512_loadu_si512((const void*)(eng->in_ids + i)) : _mm512_setzero_si512();
+        uint32_t left = (uint32_t)_mm512_cmpeq_epi64_mask(ids, id) | (uint32_t)_mm512_testn_epi64_mask(ids, ids);
+        for (; left != 0u && result != WF_FILE_SAME; left &= left - 1u)
+        {
+            const uint32_t at = i + (uint32_t)__builtin_ctz(left);
+            const WfSameFile same = at < eng->in_file_count ? wf_is_file_cold(eng->in_files[at], st) : WF_FILE_OTHER;
+            result = same != WF_FILE_OTHER ? same : result;
+        }
+    }
+    return result;
+}
+
 // Direct ftruncate + mmap(MAP_SHARED) ELF output helpers (#5105).
 // Uses a 64 MiB PROT_NONE reservation with MAP_FIXED|MAP_SHARED|MAP_POPULATE on existing tmpfs
 // files (batched filemap_map_pages, zero anonymous ELF THP, zero write() copy) and chunked
@@ -371,7 +421,7 @@ static bool wf_elf_map_begin_cold(
         {
             struct stat st;
             struct statfs sfs;
-            const bool reg_ok = created_fresh || (fstat(fd, &st) == 0 && S_ISREG(st.st_mode));
+            const bool reg_ok = created_fresh || (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && wf_is_input_cold(eng, &st) == WF_FILE_OTHER);
             if (reg_ok && fstatfs(fd, &sfs) == 0 && (uint64_t)sfs.f_type == BUSTER_WF_TMPFS_MAGIC)
             {
                 const uint32_t map_cap = eng->elf_out_cap;

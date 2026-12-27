@@ -705,6 +705,9 @@ BUSTER_WF_COLD static bool wf_cli_check(WfCli* cli)
 // Copies the options into an initialised engine.
 BUSTER_WF_COLD static void wf_cli_apply(const WfCli* cli, WfEngine* eng)
 {
+    eng->in_files = cli->in_files;
+    eng->in_file_count = cli->in_count;
+    eng->in_doubt = BUSTER_WF_IN_NAMES_UNREAD;
     eng->pp_nostdinc = cli->nostdinc;
     eng->pp_strict_ansi = cli->strict_ansi;
     eng->dep_track = cli->dep_write;
@@ -783,10 +786,8 @@ struct WfCliDepWriter
     int fd;
     bool opened;
     bool is_fresh;
-    bool has_before;
-    bool before_reg;
     bool ok;
-    uint64_t before_size;
+    uint64_t before_size; // of the regular file that it is written over
     uint64_t total_written;
 };
 
@@ -800,7 +801,7 @@ static int wf_cli_dep_dir_fd_seen[8];
 // Opens a depfile in place without O_TRUNC (#5826). In batch mode, shares the engine's cached output directory fds and
 // uses an O_CREAT|O_EXCL fast path (switching to direct O_CREAT after two consecutive EEXIST hits in a directory, like
 // wf_open_elf_out_cold). Single-unit compiles open directly with O_CREAT so incremental rebuilds avoid a wasted EEXIST.
-BUSTER_WF_COLD static int wf_cli_open_dep_cold(WfEngine* eng, const char* path, bool* out_is_fresh)
+BUSTER_WF_COLD static int wf_cli_open_dep_cold(WfEngine* eng, const char* path, bool* out_is_fresh, uint8_t* out_is_link)
 {
     int dir_fd = AT_FDCWD;
     const char* rel_name = path;
@@ -863,6 +864,7 @@ BUSTER_WF_COLD static int wf_cli_open_dep_cold(WfEngine* eng, const char* path, 
     }
     int fd = -1;
     bool is_fresh = false;
+    *out_is_link = 0u;
     if (eng->batch_mode && (eexist_cnt == NULL || *eexist_cnt < 2u))
     {
         const long raw = wf_sys_openat_raw(dir_fd, rel_name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
@@ -881,23 +883,24 @@ BUSTER_WF_COLD static int wf_cli_open_dep_cold(WfEngine* eng, const char* path, 
             {
                 *eexist_cnt += 1u;
             }
-            fd = openat(dir_fd, rel_name, O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
+            fd = wf_open_noting_link(dir_fd, rel_name, O_WRONLY | O_CREAT | O_CLOEXEC, 0666, out_is_link);
         }
     }
     else
     {
-        fd = openat(dir_fd, rel_name, O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
+        fd = wf_open_noting_link(dir_fd, rel_name, O_WRONLY | O_CREAT | O_CLOEXEC, 0666, out_is_link);
     }
     *out_is_fresh = is_fresh;
     return fd;
 }
 
-BUSTER_WF_COLD static void wf_cli_dep_open_if_needed(WfCliDepWriter* w)
+BUSTER_WF_COLD_END static void wf_cli_dep_open_if_needed(WfCliDepWriter* w)
 {
     if (!w->opened)
     {
         w->opened = true;
-        w->fd = wf_cli_open_dep_cold(w->eng, w->path, &w->is_fresh);
+        uint8_t is_link = 0u;
+        w->fd = wf_cli_open_dep_cold(w->eng, w->path, &w->is_fresh, &is_link);
         if (w->fd < 0)
         {
             w->ok = false;
@@ -905,17 +908,13 @@ BUSTER_WF_COLD static void wf_cli_dep_open_if_needed(WfCliDepWriter* w)
         else if (!w->is_fresh)
         {
             struct stat before;
-            if (fstat(w->fd, &before) == 0)
-            {
-                w->has_before = true;
-                w->before_reg = S_ISREG(before.st_mode);
-                w->before_size = (uint64_t)before.st_size;
-            }
+            w->ok = wf_may_write_over(w->eng, w->fd, is_link != 0u, &before, "the depfile is an input file", "cannot tell whether the depfile is an input file");
+            w->before_size = w->ok && S_ISREG(before.st_mode) ? (uint64_t)before.st_size : 0u;
         }
     }
 }
 
-BUSTER_WF_COLD static void wf_cli_dep_flush(WfCliDepWriter* w)
+BUSTER_WF_COLD_END static void wf_cli_dep_flush(WfCliDepWriter* w)
 {
     if (w->ok && !w->opened)
     {
@@ -1254,11 +1253,18 @@ BUSTER_WF_COLD static uint64_t* wf_cli_dep_mark_listed(const WfCli* cli, const W
     return listed;
 }
 
-// Removes a regular file (or a path that no longer exists); special files such as /dev/null are left alone.
-BUSTER_WF_COLD static void wf_cli_unlink_regular(const char* path)
+// Removes an output of a unit that failed if it is a regular file, as gcc and clang do. So special files such as /dev/null
+// are left alone, and a name that leads to no file or to one that nobody can ask about. An input stays as well, and what may
+// be one: a unit that failed has written to none, but its outputs may be named as one.
+BUSTER_WF_COLD_END static void wf_cli_unlink_regular(const WfCli* cli, const char* path)
 {
     struct stat st;
-    if (path != NULL && path[0] != '\0' && (stat(path, &st) != 0 || S_ISREG(st.st_mode)))
+    bool stale = path != NULL && path[0] != '\0' && stat(path, &st) == 0 && S_ISREG(st.st_mode);
+    for (uint32_t i = 0u; i < cli->in_count && stale; i += 1u)
+    {
+        stale = wf_is_file_cold(cli->in_files[i], &st) == WF_FILE_OTHER;
+    }
+    if (stale)
     {
         (void)unlink(path);
     }
@@ -1271,16 +1277,16 @@ BUSTER_WF_COLD static void wf_cli_remove_depfile(const WfCli* cli, const char* o
     {
         char path[BUSTER_WF_CLI_PATH_MAX + 32u];
         wf_cli_dep_path(cli, obj_path, path, (uint32_t)sizeof(path));
-        wf_cli_unlink_regular(path);
+        wf_cli_unlink_regular(cli, path);
     }
 }
 
 // Removes a unit's object after a failed compile or depfile write, so no stale or partial output survives.
-BUSTER_WF_COLD static void wf_cli_remove_output(const char* obj_path)
+BUSTER_WF_COLD static void wf_cli_remove_output(const WfCli* cli, const char* obj_path)
 {
     if (obj_path != NULL && strcmp(obj_path, "-") != 0 && strcmp(obj_path, "/dev/null") != 0)
     {
-        wf_cli_unlink_regular(obj_path);
+        wf_cli_unlink_regular(cli, obj_path);
     }
 }
 
@@ -1290,11 +1296,11 @@ BUSTER_WF_COLD static void wf_cli_remove_failed_unit(const WfCli* cli, const cha
     if (obj_path != NULL)
     {
         wf_cli_remove_depfile(cli, obj_path);
-        wf_cli_remove_output(obj_path);
+        wf_cli_remove_output(cli, obj_path);
     }
     else if (cli->dep_write && cli->dep_path != NULL)
     {
-        wf_cli_unlink_regular(cli->dep_path);
+        wf_cli_unlink_regular(cli, cli->dep_path);
     }
 }
 
@@ -1363,8 +1369,6 @@ BUSTER_WF_COLD static bool wf_cli_write_depfile_ex(const WfCli* cli, WfEngine* e
         writer.fd = -1;
         writer.opened = false;
         writer.is_fresh = false;
-        writer.has_before = false;
-        writer.before_reg = false;
         writer.ok = true;
         writer.before_size = 0u;
         writer.total_written = 0u;
@@ -1453,7 +1457,7 @@ BUSTER_WF_COLD static bool wf_cli_write_depfile_ex(const WfCli* cli, WfEngine* e
         wf_cli_dep_flush(w);
         if (w->ok && !w->is_fresh)
         {
-            const bool cut = !w->has_before || (w->before_reg && w->before_size > w->total_written);
+            const bool cut = w->before_size > w->total_written;
             if (cut && ftruncate(w->fd, (off_t)w->total_written) != 0)
             {
                 struct stat st;

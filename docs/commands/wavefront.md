@@ -112,6 +112,25 @@ inputs) are errors, not truncation. `-fpie`/`-fPIE`/`-fno-pic` are ignored becau
 `lld` or `buster-ld` ([addresses from outside](wavefront-codegen.md#addresses-from-outside-the-unit-6106)); `-fpic`/`-fPIC`
 are rejected, since `PC32` data references and local-exec TLS cannot go into a shared object.
 
+**An output doesn't take an input's place,** but for one case below. An object or depfile that is there already, under the
+name the command line gives or a default one, is compared with the inputs by device and inode before it is written over,
+mapped or, after a failed unit, deleted. So another path, a symbolic link and a hard link count too. The unit fails with
+`the output file is an input file` or `the depfile is an input file`, and the source stays; `/dev/null` may be both. Where
+the kernel doesn't say who an input is, for a directory that may not be searched as an example, the existing file isn't
+written over either (`cannot tell whether the output file is an input file`). The answer holds for that moment: a source that
+something else replaces during the compile isn't protected. Headers aren't inputs here: `-o a.h` writes over `a.h`, as with
+gcc and clang.
+
+It costs 40 instructions a file and no system call (`wf_may_write_over`). The writers know the old file's size and link count
+anyway, and every file is opened with `O_NOFOLLOW` first, which says whether its name is a link. Every input is asked who it is
+only where that leaves it open: an input is a link, is called `*.o` or `*.d` or didn't open, or an output is a link or has a
+second name. One case is missed, in a run over several files that hasn't read them all ahead, as `buster-wf-cc` does with 256 or
+more: an input that is a symbolic link to the output of a unit before it, if no input before it is a link (#6541). To ask all
+inputs always closes that and takes 0.27 µs each on the 9700X, 2.4% of c-testsuite's 220 files and nothing measurable on Lua's 33
+([measured](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/jolt-comparison-2026-12-26/outputs-6532)).
+None is opened before its turn to find out, since it may be a pipe whose writer waits for an earlier object. Several files also
+hide a source that is bind-mounted, as a single file, over a name of its own.
+
 **Include search** is gcc's: `#include "..."` searches the including file's directory, then the `-iquote`
 directories; both forms then search every `-I` directory, every `-isystem` directory, the system directories and
 the `-idirafter` directories, each kind in command-line order. The driver passes the directories grouped by kind
@@ -187,7 +206,8 @@ escaping; paths containing newlines must use the binary form. Both forms are bou
 paths and 1,024-byte request IDs. Before anything is opened for writing, destination preflight checks entry objects,
 depfiles and a non-stdout `--manifest-report` path against duplicate destinations, against each other and against input
 paths (the manifest file and entry sources), including lexical aliases (`out/a.o`, `./out/a.o`, `sub/../out/a.o`),
-symlinked parent directories and existing file inodes. No shell or environment evaluation is performed.
+symlinked parent directories and existing file inodes. A path that can't be looked up, for a directory that may not be
+searched as an example, refuses the manifest too. No shell or environment evaluation is performed.
 
 GNU Make 4.0 or later can write the text manifest directly, truncating it during Makefile parsing and using the depfiles
 to drive header edits. Serialize appends (`make -j1` or `.NOTPARALLEL` for the collector) or write per-rule manifests;
@@ -224,7 +244,7 @@ exits nonzero. A missing depfile is never treated as success. Callers that do no
 single, multi-input and option behaviour unchanged.
 
 **Tests:** `wf_gates --fixture options BUSTER_WF_CC CLANG BUSTER_WF` and `--fixture driver`, with the same arguments, run by
-`wf_gates`' `self` gate ([suites](wavefront-checks.md#fixture-suites-5992)). `options` checks rejected options (separate and joined, with and without `-o`), ignored options (byte-identical objects), values of
+`wf_gates`' `self` gate ([suites](wavefront-checks.md#fixture-suites-5992)). `options` checks rejected options (separate and joined, with and without `-o`), outputs and depfiles that are the input, ignored options (byte-identical objects), values of
 `-pthread`/`-std=`/`-ffreestanding` against clang, include order against clang, operands spelled `--wf-opt`, `--host-tier`, and that `buster-wf --bench-front`
 prints a report for a good unit and none, with exit 1, for one its front end refuses (#6135). `driver` checks
 depfile file sets against clang's

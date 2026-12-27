@@ -97,6 +97,9 @@ static inline long wf_sys_call6(long number, long a0, long a1, long a2, long a3,
         case SYS_stat:
             result = stat((const char*)a0, (struct stat*)a1);
             break;
+        case SYS_newfstatat:
+            result = fstatat((int)a0, (const char*)a1, (struct stat*)a2, (int)a3);
+            break;
         case SYS_fstatfs:
             result = fstatfs((int)a0, (struct statfs*)a1);
             break;
