@@ -449,14 +449,16 @@ static ForeignCorpusRewrite foreign_corpus_rewrite(uint32_t type, const uint8_t*
         const bool load = opcode == 0x8b;
         const bool test = opcode == 0x85;
         const bool binary = (opcode & 0xc7) == 0x03;
+        // A prefix without an effect or a nop fills the byte that is left, before the call or the jump or behind it.
+        const bool filled = made == 0x67 || made == 0x40 || made == 0x90;
         const bool by_rip = (modrm & 0xc7) == 0x05 && (load || test || binary);
         // mov, test, and add, or, adc, sbb, and, sub, xor and cmp with a constant.
         const bool constant = by_rip && ((load && made == 0xc7 && out[-1] == reg) || (test && made == 0xf7 && out[-1] == reg) || (binary && made == 0x81 && out[-1] == (reg | (opcode & 0x38))));
         result = after == before && made == opcode && out[-1] == modrm                                                                  ? FOREIGN_CORPUS_REWRITE_NONE :
                  after == before && load && by_rip && made == 0x8d && out[-1] == modrm                                                  ? FOREIGN_CORPUS_REWRITE_LEA :
-                 // A prefix without an effect fills the byte that is left, or a nop does.
-                 after == before && opcode == 0xff && modrm == 0x15 && (made == 0x67 || made == 0x40) && out[-1] == 0xe8                ? FOREIGN_CORPUS_REWRITE_CALL :
-                 after == before && opcode == 0xff && modrm == 0x25 && (made == 0x67 || made == 0x40) && out[-1] == 0xe9                ? FOREIGN_CORPUS_REWRITE_CALL :
+                 after == before && opcode == 0xff && modrm == 0x15 && filled && out[-1] == 0xe8                                        ? FOREIGN_CORPUS_REWRITE_CALL :
+                 after == before && opcode == 0xff && modrm == 0x25 && filled && out[-1] == 0xe9                                        ? FOREIGN_CORPUS_REWRITE_CALL :
+                 after == before && opcode == 0xff && modrm == 0x15 && made == 0xe8 && out[3] == 0x90                                   ? FOREIGN_CORPUS_REWRITE_JUMP :
                  after == before && opcode == 0xff && modrm == 0x25 && made == 0xe9 && out[3] == 0x90                                   ? FOREIGN_CORPUS_REWRITE_JUMP :
                  constant && after == moved                                                                                            ? (wide ? FOREIGN_CORPUS_REWRITE_SIGNED : FOREIGN_CORPUS_REWRITE_UNSIGNED) :
                  // A constant of 32 bits clears the register's upper half, which is the same as a load of an address below 4 GiB.
@@ -489,7 +491,7 @@ static bool foreign_corpus_check_got(const ForeignCorpusOutput* output, const Fo
             break;
         case FOREIGN_CORPUS_REWRITE_CALL: result = foreign_corpus_reaches(output, relative, &field->target); break;
         case FOREIGN_CORPUS_REWRITE_JUMP:
-            // jmp *slot(%rip) became jmp target and a byte more: the field begins a byte earlier.
+            // jmp *slot(%rip) became jmp target and a byte more, or a call did so: the field begins a byte earlier.
             *file -= 1;
             result = foreign_corpus_reaches(output, field->address + 3 + (uint64_t)foreign_corpus_signed(at - 1, 4), &field->target);
             break;
@@ -1019,6 +1021,9 @@ static void foreign_corpus_rewrite_test(ForeignCorpus* corpus)
         { "and of r13d, lea", R_X86_64_REX_GOTPCRELX, FOREIGN_CORPUS_REWRITE_WRONG, { 0x44, 0x23, 0x2d }, { 0x44, 0x8d, 0x2d } },
         { "call, direct (GNU ld, lld, wild)", R_X86_64_GOTPCRELX, FOREIGN_CORPUS_REWRITE_CALL, { 0x90, 0xff, 0x15 }, { 0x90, 0x67, 0xe8 } },
         { "call, direct (mold)", R_X86_64_GOTPCRELX, FOREIGN_CORPUS_REWRITE_CALL, { 0x90, 0xff, 0x15 }, { 0x90, 0x40, 0xe8 } },
+        { "call, direct behind a nop (mold 2.30, GNU ld with -z call-nop=prefix-0x90)", R_X86_64_GOTPCRELX, FOREIGN_CORPUS_REWRITE_CALL, { 0x90, 0xff, 0x15 }, { 0x90, 0x90, 0xe8 } },
+        { "call, direct before a nop (GNU ld with -z call-nop=suffix-nop)", R_X86_64_GOTPCRELX, FOREIGN_CORPUS_REWRITE_JUMP, { 0x90, 0xff, 0x15 }, { 0x90, 0xe8, 0x0e, 0x90 } },
+        { "call, direct without the nop", R_X86_64_GOTPCRELX, FOREIGN_CORPUS_REWRITE_WRONG, { 0x90, 0xff, 0x15 }, { 0x90, 0xe8, 0x0e, 0x00 } },
         { "call, a jump", R_X86_64_GOTPCRELX, FOREIGN_CORPUS_REWRITE_WRONG, { 0x90, 0xff, 0x15 }, { 0x90, 0x67, 0xe9 } },
         { "call, direct with an operand's prefix", R_X86_64_GOTPCRELX, FOREIGN_CORPUS_REWRITE_WRONG, { 0x90, 0xff, 0x15 }, { 0x90, 0x66, 0xe8 } },
         { "jmp, direct with a nop (GNU ld, lld, wild)", R_X86_64_GOTPCRELX, FOREIGN_CORPUS_REWRITE_JUMP, { 0x90, 0xff, 0x25 }, { 0x90, 0xe9, 0x0e, 0x90 } },
