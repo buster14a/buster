@@ -1,6 +1,7 @@
 name: Hosted release-input outage drill
 
-# Rehearses the source outages of tools/ci/hosted-release.c on real hosted runners (#1767, #1768), with no Actions
+# Rehearses the source outages of src/buster/tools/ci/hosted-release.c on real hosted runners (#1767, #1768), with no
+# Actions
 # cache: upstream down (the pinned GHCR mirror must supply every input), the mirror down (upstream must rebuild the same
 # installed tree), and both down (preparation must fail within its bound). A host is taken down through /etc/hosts, so
 # every request to it is refused. The weekly run also catches a pinned mirror publication that has gone missing.
@@ -11,15 +12,15 @@ name: Hosted release-input outage drill
 on:
   pull_request:
     paths:
-      - tools/ci/hosted-release.c
-      - tools/ci/hosted-tools.lock
-      - tools/ci/install-hosted-tools.c
-      - tools/ci/setup-build-tools.c
-      - tools/ci/hosted-offline.c
-      - tools/ci/hosts-down.c
-      - tools/ci/setup-hosted.c
-      - tools/ci/fetch-pinned.c
-      - tools/ci/cached-download.c
+      - src/buster/tools/ci/hosted-release.c
+      - src/buster/tools/ci/hosted-tools.lock
+      - src/buster/tools/ci/install-hosted-tools.c
+      - src/buster/tools/ci/setup-build-tools.c
+      - src/buster/tools/ci/hosted-offline.c
+      - src/buster/tools/ci/hosts-down.c
+      - src/buster/tools/ci/setup-hosted.c
+      - src/buster/tools/ci/fetch-pinned.c
+      - src/buster/tools/ci/cached-download.c
       - .github/actions/hosted-tools/action.yml
       - .github/actions/release-inputs/action.yml
       - .github/workflows/prepare-hosted-tools.yml
@@ -55,7 +56,8 @@ jobs:
           persist-credentials: false
 
       - name: Install the extraction tools
-        # Retried as tools/ci/setup-hosted.c's apt-get is: a runner's resolver or the mirrors can fail for a few minutes.
+        # Retried as src/buster/tools/ci/setup-hosted.c's apt-get is: a runner's resolver or the mirrors can fail for a
+        # few minutes.
         run: |
           set -euo pipefail
           for attempt in 1 2 3 4 5; do
@@ -91,7 +93,7 @@ jobs:
           set -euo pipefail
           start=$SECONDS
           status=0
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
           "$RUNNER_TEMP/hosted-release" prepare "$RUNNER_TEMP/inputs" 2> >(tee "$RUNNER_TEMP/prepare.log" >&2) || status=$?
           sleep 1
           printf 'status=%s\nseconds=%s\n' "$status" "$((SECONDS - start))" >> "$GITHUB_OUTPUT"
@@ -130,7 +132,7 @@ jobs:
         run: |
           set -euo pipefail
           root="$RUNNER_TEMP/tree"
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/install-hosted-tools.c -o "$RUNNER_TEMP/install-hosted-tools"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/install-hosted-tools.c -o "$RUNNER_TEMP/install-hosted-tools"
           BUSTER_SOURCE_ROOT="$PWD" BUSTER_HOSTED_RELEASES="$RUNNER_TEMP/inputs" "$RUNNER_TEMP/install-hosted-tools" "$root"
           llvm=$(echo "$root"/llvm-*)
           printf 'int main(void) { return 0; }\n' > "$RUNNER_TEMP/probe.c"
@@ -210,8 +212,8 @@ jobs:
         run: |
           set -euo pipefail
           export BUSTER_SOURCE_ROOT="$PWD" TIMEFORMAT=%R
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/install-hosted-tools.c -o "$RUNNER_TEMP/install-hosted-tools"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/install-hosted-tools.c -o "$RUNNER_TEMP/install-hosted-tools"
           "$RUNNER_TEMP/hosted-release" reduce "$RUNNER_TEMP/hosted-release-inputs" "$RUNNER_TEMP/hosted-release-tools"
           printf '| Inputs | Bytes | Verify (s) | Install (s) |\n| --- | ---: | ---: | ---: |\n' >> "$GITHUB_STEP_SUMMARY"
           for form in inputs tools; do
@@ -233,7 +235,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/hosted-release-tools
-          key: hosted-tools-v1-linux-x64-${{ hashFiles('tools/ci/hosted-tools.lock', 'tools/ci/hosted-release.c') }}
+          key: hosted-tools-v1-linux-x64-${{ hashFiles('src/buster/tools/ci/hosted-tools.lock', 'src/buster/tools/ci/hosted-release.c') }}
 
       - name: Set the next restore to an item without LLVM's static libraries
         run: |
@@ -258,7 +260,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/hosted-release-inputs
-          key: hosted-inputs-v1-linux-x64-${{ hashFiles('tools/ci/hosted-tools.lock') }}
+          key: hosted-inputs-v1-linux-x64-${{ hashFiles('src/buster/tools/ci/hosted-tools.lock') }}
           lookup-only: true
 
       - name: Damage a copy of the reduced inputs and take the release and package hosts down
@@ -267,7 +269,7 @@ jobs:
           rm -rf -- "$RUNNER_TEMP/hosted-release-tools" "$RUNNER_TEMP/hosted-release-tools.verified" "$RUNNER_TEMP/hosted-release-inputs" "$RUNNER_TEMP/hosted-release-inputs.verified"
           mkdir "$RUNNER_TEMP/hosted-release-tools"
           printf 'damaged\n' | tee "$RUNNER_TEMP/hosted-release-tools/llvm-tools" > "$RUNNER_TEMP/hosted-release-tools/llvm-tools.record"
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosts-down.c -o "$RUNNER_TEMP/hosts-down"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/hosts-down.c -o "$RUNNER_TEMP/hosts-down"
           "$RUNNER_TEMP/hosts-down" objects.githubusercontent.com release-assets.githubusercontent.com raw.githubusercontent.com ghcr.io pkg-containers.githubusercontent.com
 
       - name: Keep the damaged entry in a cache of this run's
@@ -318,7 +320,7 @@ jobs:
 
       - name: Take Ubuntu's mirrors and GitHub's release and package hosts down
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosts-down.c -o "$RUNNER_TEMP/hosts-down"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/hosts-down.c -o "$RUNNER_TEMP/hosts-down"
           "$RUNNER_TEMP/hosts-down" --apt packages.microsoft.com objects.githubusercontent.com release-assets.githubusercontent.com raw.githubusercontent.com ghcr.io pkg-containers.githubusercontent.com
 
       - name: Restore the run's verified inputs
@@ -328,12 +330,12 @@ jobs:
 
       - name: Take github.com's git and release host down too
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosts-down.c -o "$RUNNER_TEMP/hosts-down"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/hosts-down.c -o "$RUNNER_TEMP/hosts-down"
           "$RUNNER_TEMP/hosts-down" github.com codeload.github.com
 
       - name: Install official Clang 23.1.4 and test tools
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/setup-hosted.c -o "$RUNNER_TEMP/setup-hosted"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/setup-hosted.c -o "$RUNNER_TEMP/setup-hosted"
           "$RUNNER_TEMP/setup-hosted"
 
       - name: Run the installed tools
@@ -367,7 +369,7 @@ jobs:
       - name: Take Ubuntu's mirrors, Lua's host and GitHub's release and package hosts down
         run: |
           set -euo pipefail
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosts-down.c -o "$RUNNER_TEMP/hosts-down"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/hosts-down.c -o "$RUNNER_TEMP/hosts-down"
           "$RUNNER_TEMP/hosts-down" --apt packages.microsoft.com objects.githubusercontent.com \
               release-assets.githubusercontent.com raw.githubusercontent.com ghcr.io pkg-containers.githubusercontent.com www.lua.org
 
@@ -380,20 +382,20 @@ jobs:
       - name: Take github.com's git and release host down too
         run: |
           set -euo pipefail
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosts-down.c -o "$RUNNER_TEMP/hosts-down"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/hosts-down.c -o "$RUNNER_TEMP/hosts-down"
           "$RUNNER_TEMP/hosts-down" github.com codeload.github.com
 
       - name: Install official Clang 23.1.4 and test tools
         run: |
           set -euo pipefail
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/setup-hosted.c -o "$RUNNER_TEMP/setup-hosted"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/setup-hosted.c -o "$RUNNER_TEMP/setup-hosted"
           "$RUNNER_TEMP/setup-hosted"
 
       - name: Read the wavefront corpora from the offline bundle
         run: |
           set -euo pipefail
           test "$BUSTER_HOSTED_SET" = wavefront && test "$BUSTER_CI_OFFLINE" = 1
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/fetch-pinned.c -o "$RUNNER_TEMP/fetch-pinned"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/fetch-pinned.c -o "$RUNNER_TEMP/fetch-pinned"
           "$RUNNER_TEMP/fetch-pinned" wavefront "$RUNNER_TEMP/wavefront-inputs"
           pkg-config --cflags freetype2 x11 xext xfixes xrandr gl egl
           qemu-x86_64 --version | head -n 1
@@ -421,7 +423,7 @@ jobs:
         run: |
           set -euo pipefail
           status=0
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline-bin"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline-bin"
           "$RUNNER_TEMP/hosted-offline-bin" prepare "$RUNNER_TEMP/hosted-offline" 2> "$RUNNER_TEMP/cold.log" || status=$?
           cat "$RUNNER_TEMP/cold.log" >&2
           [ "$status" -eq 0 ] || exit "$status"
@@ -445,7 +447,7 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf -- "$RUNNER_TEMP/hosted-offline" "$RUNNER_TEMP/wavefront-offline"
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosts-down.c -o "$RUNNER_TEMP/hosts-down"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/hosts-down.c -o "$RUNNER_TEMP/hosts-down"
           "$RUNNER_TEMP/hosts-down" --apt packages.microsoft.com github.com codeload.github.com objects.githubusercontent.com \
               release-assets.githubusercontent.com raw.githubusercontent.com ghcr.io pkg-containers.githubusercontent.com www.lua.org
 
@@ -462,7 +464,7 @@ jobs:
         run: |
           set -euo pipefail
           status=0
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline-bin"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline-bin"
           "$RUNNER_TEMP/hosted-offline-bin" prepare "$RUNNER_TEMP/hosted-offline" 2> "$RUNNER_TEMP/warm.log" || status=$?
           cat "$RUNNER_TEMP/warm.log" >&2
           [ "$status" -eq 0 ] || exit "$status"

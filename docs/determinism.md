@@ -54,7 +54,7 @@ that occurs after the initial global symbols have been created.
   compared with the original-ID executable and build ID. Existing execution,
   ELF structure and independent linker checks still apply, including static
   PIEs.
-- `test-foreign`: dedicated `foreign_order_test.c` coverage varies
+- `test-foreign`: dedicated `tests/linker/order.c` coverage varies
   `partition_records` and adds thousands of unused archive-index symbols.
   Original C objects, an assembly entry and a DSO exercise conversion at
   1/2/3/8 lanes. Complete static/PIE bytes, `.symtab`, `.dynsym`, GOT slots

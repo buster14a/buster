@@ -6,12 +6,12 @@ requirements. [Command index](README.md).
 
 ## Module overview
 
-- `src/buster/compiler/profile.c` is the profiling tools: `ab` (builds of
+- `src/buster/tools/dev/profile.c` is the profiling tools: `ab` (builds of
   several trees run in turn, under the 9700X's lock), `time-runs` (whole
   processes, and builds compared over their code's placements and fresh
   copies of each executable, #509) and the reports of perf's
   and objdump's text, `hot-loops`, `label-spills`, `spill-report` and
-  `branch-misses`. `profile_test.c` holds their tests (`main.c` includes both;
+  `branch-misses`. `tests/tools/dev/profile.c` holds their tests (`main.c` includes both;
   `./build/compiler test-profile` runs them). [docs/profiling.md](../profiling.md)
   is how the lexer and the encoder were measured and profiled on the 9700X, with
   these tools: read it before tuning a stage. See also [peak RSS
@@ -25,7 +25,7 @@ requirements. [Command index](README.md).
 
 ## Measuring a hand edit
 
-`tools/performance/dev.c` measures builds (`build`) and disassembles a
+`src/buster/tools/dev/performance/dev.c` measures builds (`build`) and disassembles a
 function with its instruction costs (`asm`); its `paths` command, which
 compared the C compile paths' objects and programs, went with that path
 (#5156). Each command prints its results directory under `build/perf-runs/`.
@@ -34,7 +34,7 @@ point clangd at the compilation database published by `./build.sh` with
 `clangd --compile-commands-dir=build`.
 
 ```sh
-clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/performance/dev.c -o /tmp/buster-performance-dev
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/dev/performance/dev.c -o /tmp/buster-performance-dev
 p=/tmp/buster-performance-dev
 $p build
 ```
@@ -75,9 +75,9 @@ $p asm build/mix.o mix --mca znver4 --mca znver5
 $p asm build/mix.o mix --uops "$HOME/.cache/buster/uops/instructions.xml"
 ```
 
-Plain disassembly needs GNU binutils. `tools/performance/function.c` is a
+Plain disassembly needs GNU binutils. `src/buster/tools/dev/performance/function.c` is a
 standalone C tool; `dev.c` builds it into `build/performance/function` when it
-is missing or stale, and `tools/performance/build.c` builds it with the other
+is missing or stale, and `src/buster/tools/dev/performance/build.c` builds it with the other
 readers. It prints Intel syntax, raw bytes and relocations for one sized ELF
 function. Use `nm -nS` to find its emitted name. For duplicate local names,
 select the defining object. An inlined function may have code only in its

@@ -951,7 +951,7 @@ static void check_decision_and_post_helpers(void)
         NULL,
     };
     format_buf(cmd, sizeof(cmd), "'%s' pr", score_script);
-    HookResult r_pr = run_shell(repo_root, cmd, "PR touching c_wavefront_opt.c", env_pr);
+    HookResult r_pr = run_shell(repo_root, cmd, "PR touching compiler/opt/capture.c", env_pr);
     bool pr_ok = r_pr.exit_code == 0 &&
                  read_file_text(capture_file, meta, sizeof(meta)) &&
                  strstr(meta, "URL=https://generativelanguage.googleapis.com/v1beta/decisions\n") != NULL &&

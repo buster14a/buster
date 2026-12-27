@@ -7,11 +7,11 @@ lowering use. [The slices](#the-slices) at the end split the work.
 Status, on December 24, 2026:
 
 - **Built:** the test matrix, [`wf_sema`](https://github.com/buster14a/buster/pull/6200) (slice S0), and T1:
-  `c_wavefront_type.c` has contract 1's rules, and this document says what T1 found that the plan didn't have.
+  `compiler/type.c` has contract 1's rules, and this document says what T1 found that the plan didn't have.
 - **Built:** `WfReal` and its functions, `c_wavefront_number.{h,c}` ([#6274](https://github.com/buster14a/buster/issues/6274)).
   The lexer, today's folding and both interpreters use them, so C1 finds them there.
-- **Built:** **C1**, constant values, their facts and the arithmetic, in `c_wavefront_constant.c` and
-  `c_wavefront_integer.c`. Today's evaluators compute there. What reads the facts, apart from the unit test, comes with C2
+- **Built:** **C1**, constant values, their facts and the arithmetic, in `compiler/constant.c` and
+  `compiler/integer.c`. Today's evaluators compute there. What reads the facts, apart from the unit test, comes with C2
   and C3.
 - **Proposed:** the other C interfaces here.
 - **Checked:** what this document says about clang 23.1.8 and gcc 13.3, what it says the engine does today (at
@@ -31,17 +31,17 @@ One rule has several copies today:
 
 | Rule | Copies |
 | --- | --- |
-| What a declarator declares | `wf_parse_decl_item_cold`; four readers of `(*name)`; the dimension loops around the eight calls of `wf_eval_array_bound_cold`; five more in buster-wf-opt |
+| What a declarator declares | `wf_parse_decl_item_cold`; four readers of `(*name)`; the dimension loops around the eight calls of `wf_eval_array_bound_cold`; five more in buster-opt |
 | What the specifiers mean | the phrase reader's table (`wf_fs_read_phrase`) and a second loop |
 | Whether two types match | `==` on type words, `wf_generic_types_match_cold`, `wf_fnptr_types_compatible_cold` |
-| The type of `?:` | `wf_expr_tern_reduce_cold` in evaluated code, `wf_infer_expr_type_cold` elsewhere, and buster-wf-opt's |
+| The type of `?:` | `wf_expr_tern_reduce_cold` in evaluated code, `wf_infer_expr_type_cold` elsewhere, and buster-opt's |
 | An integer constant's value | `wf_eval_const_expr_named_cold`, the integer half of `wf_ac_*`, `wf_opt_eval_const_leaf` |
 | A static initializer's value | `wf_ac_*` for addresses, `wf_float_init_*` for floating values, the integer evaluator for the rest |
-| Where an initializer's values go | four walks: static objects, automatic objects, element counts, buster-wf-opt |
+| Where an initializer's values go | four walks: static objects, automatic objects, element counts, buster-opt |
 
 A fix goes into one copy. #6008, #6041, #6042, #5960, #5983, #6011 and #6052 each fixed one, and #6064 had to add
-`_Generic` to every evaluator and again to buster-wf-opt. `wf_sema` puts each form in each place. Of its 22,548 cells,
-`buster-wf-cc` gets 13,052 right, compiles 2,082 to a wrong value, accepts 6,024 that it should refuse and refuses
+`_Generic` to every evaluator and again to buster-opt. `wf_sema` puts each form in each place. Of its 22,548 cells,
+`buster-cc` gets 13,052 right, compiles 2,082 to a wrong value, accepts 6,024 that it should refuse and refuses
 1,384 that it should accept.
 
 ## Decisions
@@ -55,15 +55,15 @@ The owner's, which this document follows:
 | Where clang and gcc differ | clang's answer, unless C17 settles it or GNU C defines the extension |
 | A function type's return type | Loses its own qualifiers, as C17 (DR 423) and gcc have it; clang keeps them |
 | The typer | Merged into the evaluator last |
-| buster-wf-opt | In the last slices |
+| buster-opt | In the last slices |
 
 ## What the target and the host decide
 
 The engine writes code for x86-64 Linux and runs there. AArch64 Linux is to become a second target, and Arm, macOS and
 Windows are to become hosts. The two contracts hold for all of them, and what differs has a name.
 
-**The target decides these.** The first of T1 and C1 puts them into `c_wavefront_target.h`, with x86-64 Linux's values.
-They are constants, because the engine is built for one target, so no path gets a test.
+**The target decides these.** The first of T1 and C1 puts them into `compiler/type_target.h`, with x86-64 Linux's
+values. They are constants, because the engine is built for one target, so no path gets a test.
 
 | `BUSTER_WF_TARGET_` | Says | x86-64 Linux | AArch64 Linux | Windows x64 |
 | --- | --- | --- | --- | --- |
@@ -282,7 +282,7 @@ _Static_assert(sizeof(WfTypeRow) == 16u, "four rows in a cache line");
 | Names (`ident_ty_extra`), members (`bf_meta`), undo entries, phrases | word and 13-bit code | word and 15-bit code: in place, or a tag and a 14-bit row number |
 | A parameter list being read (`wf_param_pack`) | 19 bits of identifier, 13 of code | 17 and 15. The tag is then the word's sign bit, so `_mm512_movepi32_mask` finds the rows of 16 parameters |
 | A signature's parameters (`param_words`) | the word with eight bits of code, or a number in `tyex_far` | the same, or a row: a `void` that isn't a pointer (bit 21 set, bits 4 to 6 clear), which no parameter is, with the row's number in the other bits |
-| A row, buster-wf-opt's tables | | word and code |
+| A row, buster-opt's tables | | word and code |
 
 - **No container grows.** `WfFnSig` stays at 64 bytes, `WfStructField` at 20, `WfUndo` at 16, `WfPhraseMemo` at 64 and
   `ident_ty_extra` at 256 KiB.
@@ -296,7 +296,7 @@ _Static_assert(sizeof(WfTypeRow) == 16u, "four rows in a cache line");
 - **A row's own `const` and `volatile` are in the row,** not in its code. Keeping them in the code, as `tyex_deep`
   does, would leave 4,095 rows, and headers with thousands of `typedef enum X { ... } X, *PX;` come near that.
 - **One helper reads a type's own qualifiers.** Three places test bits of `ident_ty_extra` themselves today, in
-  `c_wavefront_encode.c`, `c_wavefront_always_inline.c` and `c_wavefront_lower.c`. In a row's code those bits are part
+  `compiler/encode.c`, `compiler/lower_always_inline.c` and `compiler/lower.c`. In a row's code those bits are part
   of its number.
 
 What needs no row, though it isn't in the word either:
@@ -364,7 +364,7 @@ uint32_t wf_type_own_quals(const WfEngine* eng, WfType t);
 bool wf_type_complete(const WfEngine* eng, WfType t);                 // at the position that is being read
 ```
 
-The typer, the evaluator, the lowering and buster-wf-opt call these. For a type in place, `wf_type_pointer_to`,
+The typer, the evaluator, the lowering and buster-opt call these. For a type in place, `wf_type_pointer_to`,
 `wf_type_target` and `wf_type_plain` are shifts and masks on the code. The lowering often knows only a pointer's word;
 `wf_type_step` takes that.
 
@@ -424,7 +424,7 @@ to it.
 
 ### What a late reading sees
 
-Some text is read late: function bodies in buster-wf-opt, held-back functions, and struct bodies and prototypes that
+Some text is read late: function bodies in buster-opt, held-back functions, and struct bodies and prototypes that
 are stored first and parsed when something needs them. [Names as of the
 definition](wavefront-one-front-end.md#names-as-of-the-definition) lets a function that is read late see the names as
 they were at its definition. The type tables need the same clock: a position in the log of file-scope declarations.
@@ -745,7 +745,7 @@ when the type asks, and cut to the type after each step; each floating type in i
 computed with integers, so `enum { N = (int)(1.5 * 2) };` was 2 ([#6152](https://github.com/buster14a/buster/issues/6152)).
 
 **`#if` shares the operations, not the types** (6.10.1p4). An operation on two integers is a plain function without a
-`WfConst`, `wf_int_binary` in `c_wavefront_integer.c`, which `wf_pp_arithmetic` calls. It passes only the target's `intmax_t` and `uintmax_t`, so
+`WfConst`, `wf_int_binary` in `compiler/integer.c`, which `wf_pp_arithmetic` calls. It passes only the target's `intmax_t` and `uintmax_t`, so
 `0xffffffffu + 1 == 0` holds in C and not in `#if`. A division by zero there is an error only where it is evaluated
 ([#6226](https://github.com/buster14a/buster/issues/6226)). A shift out of range is the one place where clang's two
 evaluators differ: `#if` shifts everything out, and a constant shifts by its width less one. For a right shift in `#if`,
@@ -837,7 +837,7 @@ A name's first file-scope binding is its entity. A separate one is made only at 
 **Order.** `-O0` keeps function bodies in a queue and lowers it before a name that exists changes its meaning, as
 `extern int a[3];` does after `a[]`, since those bodies must not see it. Today it does so for objects, typedefs and
 enumerators, and T4 adds prototypes, such as `int g(int);` after `g()`. New names and completions don't lower the
-queue, because that could cost more than the 1% gate allows. That part, held-back functions and buster-wf-opt are
+queue, because that could cost more than the 1% gate allows. That part, held-back functions and buster-opt are
 [#6172](https://github.com/buster14a/buster/issues/6172)'s, by the rules for [late
 readings](#what-a-late-reading-sees).
 
@@ -870,13 +870,13 @@ column adds holds.
 | **T3** | One specifier table, from the phrase reader's | the second specifier loop | | every keyword set of up to five agrees with clang |
 | **T4** | Entities and bindings; new types instead of changed ones; the queue is lowered before a prototype changes a name | | #5564's redeclaration group, #6154, #6224 | the cost on prototypes is measured |
 | **T5** | 127 parameters (and so more than 64 bits in the three `kr_float_mask` fields), nested definitions | | #6078 at `-O0`; #5607's pointers, parameters and definitions | 12 levels in any mix |
-| **C1** | Constant values with their designated subobject, the three facts, the arithmetic, on `WfReal` for floating values | the four copies of a cast, `wf_float_val_*` with `wf_f80_*` and `wf_f128_*`, the arithmetic of `#if` | #6112, #6152, #6216, #6218, #6226, #6263, #6266, most of #6155 | **built.** operator × type × type agrees with clang, and so does the record's table of forms: `wf_opt_test --const`, with its inputs in `tests/wavefront/constants` |
+| **C1** | Constant values with their designated subobject, the three facts, the arithmetic, on `WfReal` for floating values | the four copies of a cast, `wf_float_val_*` with `wf_f80_*` and `wf_f128_*`, the arithmetic of `#if` | #6112, #6152, #6216, #6218, #6226, #6263, #6266, most of #6155 | **built.** operator × type × type agrees with clang, and so does the record's table of forms: `wf_opt_test --const`, with its inputs in `src/samples/compiler/constants` |
 | **C2** | Static initializers, those with a null pointer constant included; objects with a value, and completions in a block's log | `wf_ac_*`, `wf_float_init_*`, their dispatch | #5983, #6011, #5876, #6084, #6097, #6110, #6163, #6164, item 4 of #5948 | |
 | **C3** | The context table, and the proofs that typing asks for | `wf_eval_const_expr_typed_cold` | #5564's constants group; #6123 at `-O0`; the rest of #6155; #6158; #6161; #6162; #6195; #5573's arguments | `(void *)(2 - 2)` is right through the old typer |
 | **C4** | The typer merged into the walk | `wf_infer_expr_type_cold` | #6063 at `-O0`; #6159; #6167 | the typer's fuzz finds 0 wrong |
 | **C5** | One initializer walk at `-O0`, 64 levels | the automatic and counting walks | #5607's braces at `-O0`; #6192; what is left of #6113, #6114, #6115, #6120, #5760 and #6205 | their tests and `wf_gen`'s initializers are right |
-| **O1** | buster-wf-opt's types on the shared table | `WfOptType`'s table, the capture's and B1's five dimension loops | #6078, #6148 and #6154's block half at `-O2` | the IR is unchanged or explained |
-| **O2** | buster-wf-opt's constants and initializer walk | `wf_opt_eval_const_leaf`; B1's `sizeof`, `_Alignof`, `offsetof`, `__builtin_constant_p`, selection and brace walk | #5958; #6168; #6196; the rest of #5948; #6063, #6123, #6115 and #6192 at `-O2` | B1's fixtures are right |
+| **O1** | buster-opt's types on the shared table | `WfOptType`'s table, the capture's and B1's five dimension loops | #6078, #6148 and #6154's block half at `-O2` | the IR is unchanged or explained |
+| **O2** | buster-opt's constants and initializer walk | `wf_opt_eval_const_leaf`; B1's `sizeof`, `_Alignof`, `offsetof`, `__builtin_constant_p`, selection and brace walk | #5958; #6168; #6196; the rest of #5948; #6063, #6123, #6115 and #6192 at `-O2` | B1's fixtures are right |
 
 **Order.** T1 can start; C1 was built beside it. T2 to T5 and C2 to C5 follow side by side. C2 needs T1, C4 needs C3, and
 C5 needs C2. O1 and O2 are last. **Until a slice lands,** a fix in its area goes into the reader or evaluator that the
@@ -889,7 +889,7 @@ type, and `wf_lower_expr_slice_ex` makes the code if the size is variable. C4 re
 **Late readings** are the second slice of [the other design](wavefront-one-front-end.md#slices). It brings the
 positions and the four steps. T1 brings `wf_type_complete` and leaves `now` at "everything".
 
-**What buster-wf-opt keeps for itself.** `tbaa_class` moves to a table of its own, keyed by a type's word and code.
+**What buster-opt keeps for itself.** `tbaa_class` moves to a table of its own, keyed by a type's word and code.
 `[static N]` and "was an array" stay with each parameter in `WfOptUnitStore`, and `packed` with the struct or member,
 because no type has them: a parameter `a[static 256]`, `a[256]` and `*a` have one type.
 
@@ -919,7 +919,7 @@ in buster-performance:
 | Lua | 33 | 23 | 0.64% | 0.12% | 0.95% |
 | musl | 1,361 | 10 | 0.05% | 0.02% | 0.01% |
 | RAD Debugger | 5 | 609 | 1.33% | 2.58% | 1.08% |
-| buster-wf-cc and buster-wf-opt | 2 | 108 | 0.24% | 1.50% | 0.26% |
+| buster-cc and buster-opt | 2 | 108 | 0.24% | 1.50% | 0.26% |
 
 The rows count the types of expressions too, whether or not the engine would ask for them. In the unit with 609, 335
 are enums and 95 pointers to one of the others. Of its 12,744 declarations at file scope, 466 have a type with a row
@@ -940,5 +940,5 @@ wrong values:
 | C5 | 32 | 0 | 10 | 3 |
 | none (#5564's other groups, #6172) | 4 | 168 | 0 | 0 |
 
-buster-wf-opt at `-O2` differs from this in 21 lines of `known-opt.tsv`: 12 hold cells that it gets right, and 9 its
+buster-opt at `-O2` differs from this in 21 lines of `known-opt.tsv`: 12 hold cells that it gets right, and 9 its
 own failures, for O1, O2, T1 (#6169) and #6172.

@@ -6,9 +6,9 @@ requirements. [Command index](README.md).
 
 ## Module overview
 
-- `src/buster/compiler/parallel.c` is the runner the 9700X job runs its tests
+- `src/buster/tools/dev/parallel.c` is the runner the 9700X job runs its tests
   through, `parallel`: a list of commands at once, each one's output printed
-  in the list's order. `parallel_test.c` holds its tests (`main.c` includes
+  in the list's order. `tests/tools/dev/parallel.c` holds its tests (`main.c` includes
   both; `./build/compiler test-parallel` runs them); [The parallel runner](#the-parallel-runner)
   below describes both.
 
@@ -109,7 +109,7 @@ left out, so a stale file only unbalances the shards.
 
 A FILE may also name the CPUs of the runner its costs were measured on, in a
 line `#: runner-cpus N` (N from 1 to 1,024, once). With it, the deal minds each
-shard's schedule (`test_deal_scheduled` in `test_deal.h`, #2031). It still takes
+shard's schedule (`test_deal_scheduled` in `tests/deal.h`, #2031). It still takes
 the costliest first, but gives each to the shard that would end the earliest
 with it, run on N CPUs as the runner runs it (in the shard's run order below,
 each command holding its CPUs, at most N, for its cost over them). A deal by
@@ -143,8 +143,8 @@ scheduled deal holds each simulated shard to the same rule, by the file's
 memory rather than the machine's. A command without a peak holds none.
 Either way the deal depends on the list and the
 file alone, never on the machine or `--jobs`, so the N shards run every command
-once. The hosted rows' tables, `tools/ci/costs/ROW.costs`, are
-`tools/ci/costs.c`'s output from the rows' own job logs, and name their runner
+once. The hosted rows' tables, `src/buster/tools/ci/costs/ROW.costs`, are
+`src/buster/tools/ci/costs.c`'s output from the rows' own job logs, and name their runner
 ([Shard costs](ci.md#shard-costs)). `costs plan` predicts the same deal. The
 report's first line names the shard: `parallel: shard K of N, M of T commands,
 at most J CPUs at once`. A shard may have no commands (N past the list's), which
@@ -205,7 +205,7 @@ to about one per CPU (#468's review). To run the list as the job does (on the
 9700X, under its lock, as one run):
 
 ```sh
-taskset -c 0-7 ./build/compiler parallel --jobs 8 --timeout 600 < tools/ci/correctness.tests
+taskset -c 0-7 ./build/compiler parallel --jobs 8 --timeout 600 < src/buster/tools/ci/correctness.tests
 ```
 
 `./build/compiler test-parallel` (about 7 s) checks it, each report exactly

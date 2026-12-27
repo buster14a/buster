@@ -1,14 +1,14 @@
-# Wavefront: inlining in `buster-wf-opt`
+# Wavefront: inlining in `buster-opt`
 
 Which calls of optimized code take the function's body, and how. Part of [the wavefront guide](wavefront.md), which has the tools, the
-builds and the gates. [The optimizer's guide](wavefront-optimizer.md) has the rest of `buster-wf-opt`, and
+builds and the gates. [The optimizer's guide](wavefront-optimizer.md) has the rest of `buster-opt`, and
 [the generated-code guide](wavefront-codegen.md#calls-of-always_inline-functions-are-expanded-where-they-stand-5830) how `-O0` expands such
 calls.
 
 ## Inlined calls in optimized code (#6090)
 
 From `-O1` on, a call of an `always_inline` function takes the function's body, and so does a call of an ordinary function that is
-[worth it](#ordinary-functions). `c_wavefront_opt_inline.c`, which B1's sink includes, has all of it.
+[worth it](#ordinary-functions). `compiler/opt/b1_inline.c`, which B1's sink includes, has all of it.
 
 - **`always_inline`:** every body, whatever its size and whatever is in it: loops, `switch`, `goto`, early returns. clang and GCC have no
   limit for these functions either. The tables hold bodies of up to 131,072 rows and 8,192 blocks, 64 of them in each other.
@@ -105,22 +105,22 @@ A function's size is the number of its lowered rows, each of which is an operati
 
 ## Tests
 
-- **Programs, in `wf_gates`' `self` gate:** `opt_exec/inline.c` has what the caller's code must keep: arguments, structures, names, control flow, stack objects,
-  constants, calls, and the functions that stay calls. `opt_exec/inline_blocks.c` calls bodies of several blocks with arguments that say much,
+- **Programs, in `wf_gates`' `self` gate:** `opt/exec/inline.c` has what the caller's code must keep: arguments, structures, names, control flow, stack objects,
+  constants, calls, and the functions that stay calls. `opt/exec/inline_blocks.c` calls bodies of several blocks with arguments that say much,
   little and nothing of them, `inline_objects.c` has what bodies do with objects, initializers and functions that something refers to, and
   `inline_unity.c` has a unity unit, whose static functions get code only once something refers to them. All run at each level and with
   `-fno-inline`, with `--opt-strict`, against clang's output.
-- **The rule:** `opt_exec/inline_small.c` has a caller for each condition, on both sides of each limit. The caller's name says whether its call
+- **The rule:** `opt/exec/inline_small.c` has a caller for each condition, on both sides of each limit. The caller's name says whether its call
   stays at `-O1`, at `-O2` and with the two options, and the gate reads it from the object. Two planted callers that say the wrong thing have to
   be found.
-- **Sizes:** the object of `opt_exec/inline_sizes.c` shows what a program's output can't: functions with calls have the same size as with what is left of the bodies,
+- **Sizes:** the object of `opt/exec/inline_sizes.c` shows what a program's output can't: functions with calls have the same size as with what is left of the bodies,
   no intrinsic and no function that is only passed on has code of its own, and calls that must stay calls are among the instructions that
   `objdump` reads. In a build with two planted ones that aren't, the check has to name exactly these.
 - **A sort to time:** `opt_bench/inline_sort.c` sorts 8-byte integers or 24-byte structures with one body for both. It takes about 1.2
   times the cycles of clang's code for both, where calls took 1.7 times as many (`#6293` unrolled `copy`'s loops for 24-byte structures).
 
   ```sh
-  buster-wf-opt -O2 -c tests/wavefront/opt_bench/inline_sort.c -o sort.o && clang sort.o -o sort
+  buster-opt -O2 -c src/samples/compiler/opt/bench/inline_sort.c -o sort.o && clang sort.o -o sort
   build/wf_bench --reps 21 --pair -- base ./sort-base u64 60 ::: head ./sort u64 60
   ```
 - **Random programs:** `wf_opt_diff csmith` and `yarpgen` with `--inline --allow-refusals` make each generated function `always_inline`. Its calls have to
@@ -129,5 +129,6 @@ A function's size is the number of its lowered rows, each of which is an operati
 ## Aggregate and scalar promotion (#6315, #5759)
 
 - **B1 split & IR ops:** non-escaping `<= 16 B` register-ABI struct parameters, locals, and ternaries split directly in B1 into scalar SSA fields (`wf_b1_decl_split_agg_cold`, gated to `<= 192`-token functions and `<= 6` split fields), lowering register-ABI calls and returns through `agg.get`, `agg.make`, and `agg.make2` with zero frame memory.
-- **Block-scoped `&x` & punning (`c_wavefront_opt_promote.c`):** address-taken checks narrow to inner block scopes (`#5759`), and a post-B1 pass folds same-size pointer-cast punning (`*(T*)&x`) on small allocas in `<= 2048`-token functions.
-- **Fixture:** `tests/wavefront/opt_exec/promote.c` (checked in `wf_gates`' `opt` gate, including zero-frame-memory checks on `str8_size_only`, `str8_skip`, and `pun_fp_bits`).
+- **Block-scoped `&x` & punning (`compiler/opt/promote.c`):** address-taken checks narrow to inner block scopes (`#5759`), and a post-B1 pass folds same-size pointer-cast punning (`*(T*)&x`) on small allocas in `<= 2048`-token functions.
+- **Fixture:** `src/samples/compiler/opt/exec/promote.c` (checked in `wf_gates`' `opt` gate, including zero-frame-memory checks on `str8_size_only`, `str8_skip`, and
+  `pun_fp_bits`).

@@ -16,7 +16,7 @@ lists the sources or the flags; CI and the inventory read them from
 `./build.sh print-sources` and `print-compile-flags`.
 
 The programs that Ninja runs besides the compiler and the linker are C, in
-`tools/codegen/`, built into the tree's `codegen-tools/` with the configured
+`src/buster/tools/codegen/`, built into the tree's `codegen-tools/` with the configured
 Clang. `build_step` has the build's own steps, a subcommand each: the parts'
 `split` and `merge`, the `post-link` check, the stand-ins (`absent`), the
 `call-graph` check, the `shift-padding` and the `compile-commands` filter.
@@ -25,7 +25,7 @@ Prerequisites: Linux/x86-64, Clang, CMake 3.25 or later (the presets' schema 6
 and `find_program(NO_CACHE)`), Ninja 1.10 or later (Ninja Multi-Config; 1.12
 and later start the longest compiles first from their log), Bash, `flock` and
 the binutils `nm` and `readelf`. CI stages the official Clang 23.1.4, CMake
-4.4.3 and Ninja 1.13.2 (`tools/ci/setup-build-tools.c`, by SHA-256).
+4.4.3 and Ninja 1.13.2 (`src/buster/tools/ci/setup-build-tools.c`, by SHA-256).
 
 ## Commands
 
@@ -51,7 +51,7 @@ the binutils `nm` and `readelf`. CI stages the official Clang 23.1.4, CMake
   executable publishes `build/buster-ld` and the compile commands alone,
   removing a published `build/compiler`, so neither is ever another tree's
   beside the other. Develop leaves it out because it is one whole `-O3` unit:
-  with it, an edit of `foreign.c` took 25 s instead of 4 s in a 4-CPU container.
+  with it, an edit of `linker/resolve.c` took 25 s instead of 4 s in a 4-CPU container.
   **Every timing, benchmark and `perf` run measures Release**: build it with
   `./build.sh --config Release`. `shifts`, which exists to measure, defaults to
   Release; so do the CI jobs, which name `--config Release` wherever they
@@ -187,7 +187,7 @@ uninstrumented Develop build gains nothing measurable.
 ## The toolchain
 
 `build.sh` builds with CI's toolchain (#2628): the official LLVM release, CMake
-and Ninja that `tools/ci/hosted-tools.lock` pins (LLVM 23.1.4, CMake 4.4.3,
+and Ninja that `src/buster/tools/ci/hosted-tools.lock` pins (LLVM 23.1.4, CMake 4.4.3,
 Ninja 1.13.2), so that a session's executable is the product CI builds and
 measures, and its build is faster: a Release build without debug information
 took 54.9 s with the release's clang on the 9700X, and 69.5 s with the host's
@@ -196,8 +196,8 @@ took 54.9 s with the release's clang on the 9700X, and 69.5 s with the host's
 - **Where `PATH`'s clang is the release's** (its `--version` names the
   release's commit), `build.sh` builds with `PATH`'s tools as they are: CI's
   setup steps (`setup-hosted.c`, `setup-benchpress.c`) put them first.
-- **Elsewhere `session-toolchain stage`** (compiled from `tools/ci/session-toolchain.c`) finds or stages them under
-  `${XDG_CACHE_HOME:-~/.cache}/buster`, and `build.sh` puts its directories
+- **Elsewhere `session-toolchain stage`** (compiled from `src/buster/tools/ci/session-toolchain.c`) finds or stages them
+  under `${XDG_CACHE_HOME:-~/.cache}/buster`, and `build.sh` puts its directories
   first on `PATH` for its own commands. On the 9700X that is the job's own tree,
   `benchpress-clang/DIGEST` with `build-tools/`, and the host's linkers, as the
   9700X job builds. Elsewhere it is the hosted rows' layout, `toolchain/KEY`
@@ -218,8 +218,8 @@ took 54.9 s with the release's clang on the 9700X, and 69.5 s with the host's
 The configure step names the toolchain it configures with, CI's or `PATH`'s,
 and a tree configured with another clang starts afresh, as below: the first
 build after the switch rebuilds the tree. The tools a session runs itself
-(`clang` oracles, `llvm-*`) are still `PATH`'s; `PATH="$("${XDG_CACHE_HOME:-$HOME/.cache}/buster/ci-tools/session-toolchain" stage):$PATH"`
-gives a shell CI's (after `build.sh` compiled `tools/ci/session-toolchain.c` there), and so
+(`clang` oracles, `llvm-*`) are still `PATH`'s; `PATH="$("${XDG_CACHE_HOME:-$HOME/.cache}/buster/ci-tools-2/session-toolchain" stage):$PATH"`
+gives a shell CI's (after `build.sh` compiled `src/buster/tools/ci/session-toolchain.c` there), and so
 the presets ([Presets and CTest](#presets-and-ctest)), which configure with
 `PATH`'s clang: with another first, they and `build.sh` start each other's
 tree afresh. `build-regression` puts CI's first on its own `PATH` for that
@@ -261,7 +261,7 @@ a preset's tree with `cmake --fresh --preset NAME`, or build it with
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `BUSTER_HOST_ARCH` | `native` | `-march`, `znver5` (benchmark builds) and `vector` (hosted CI, #2033) for the Zen 5 version (`-march=x86-64-v4`, `host_isa.h`'s other features and `-mtune=znver5`, never `-march=znver5` whose SSE4A, AVX-VNNI and MWAITX `host_tier.h` doesn't ask for, #5827), or `v3` for the x86-64-v3 with AES-NI version (`-march=x86-64-v3 -maes`, #6270). Configuring fails for a target `host_isa.h` refuses (#2924): `x86-64`, the scalar baseline, is gone |
+| `BUSTER_HOST_ARCH` | `native` | `-march`, `znver5` (benchmark builds) and `vector` (hosted CI, #2033) for the Zen 5 version (`-march=x86-64-v4`, `isa.h`'s other features and `-mtune=znver5`, never `-march=znver5` whose SSE4A, AVX-VNNI and MWAITX `cpu.h` doesn't ask for, #5827), or `v3` for the x86-64-v3 with AES-NI version (`-march=x86-64-v3 -maes`, #6270). Configuring fails for a target `isa.h` refuses (#2924): `x86-64`, the scalar baseline, is gone |
 | `BUSTER_SYSROOT` | none | An absolute, immutable Linux/x86-64 build root for hosted measurement preparation; pins the target to `x86_64-unknown-linux-gnu` and supplies headers and link inputs to target compiles, configuration probes and links |
 | `BUSTER_GCC_TOOLCHAIN` | the sysroot's `usr` | GCC prefix inside `BUSTER_SYSROOT`, with `lib/gcc`; requires a sysroot and prevents selecting the preparation host's GCC startfiles and libraries |
 | `BUSTER_DEBUG_INFO` | `1` | `0` leaves `-g` out of Release, a fifth of its build time; Develop keeps its line tables |
@@ -295,8 +295,8 @@ private root. The LLVM splitters run on the preparation machine and keep its
 ordinary host flags. CMake's root-specific compiler probes compile and archive
 without needing a dynamic runtime. The product still needs its first run and
 sanity checks on a qualified CPU before it is measured.
-`clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/zen5-sysroot.c -o /tmp/zen5-sysroot-test && /tmp/zen5-sysroot-test` checks the root contract with a tiny real ELF and
-the generated build graph, without running a target executable. On the hosted
+`clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/zen5-sysroot.c -o /tmp/zen5-sysroot-test && /tmp/zen5-sysroot-test` checks the root contract with a tiny
+real ELF and the generated build graph, without running a target executable. On the hosted
 Debian/Ubuntu producer, add `--packages` to also snapshot its package-owned
 headers and archives, check a real static libc/libm/libgcc link for host fallback,
 and configure the repository with that snapshot.
@@ -412,12 +412,12 @@ a few functions' stack slots).
 ### Unity test dependencies
 
 **Regression programs are runtime data** (#2053, #3629): a suite's ordinary inputs,
-expected outputs and case list live under `tests/`, which the tests read when
+expected outputs and case list live under `src/samples/`, which the tests read when
 they run, so that editing a case or adding one compiles and links
 nothing. A new ordinary regression program goes there, not into a C string:
-the foreign linker's link-order cases are under `tests/foreign/`.
+the foreign linker's link-order cases are under `src/samples/linker/`.
 C keeps what isn't data: independent oracles, generated inputs, guarded
-memory and the checks themselves. Nothing under `tests/` is a build input:
+memory and the checks themselves. Nothing under `src/samples/` is a build input:
 no generated C array, `#include` or `#embed` brings it back.
 
 The four `main.c` units (the driver's `main.c`, and `main_unit_link.c`,
@@ -427,14 +427,14 @@ across test families. Production bodies are limited to their consumers, as
 described below. Independent test files are included only by the unit that
 runs them, with the same guard around their command branches. This avoids
 parsing those tests in the other units during a clean build, and Ninja's
-depfiles keep their edits local: for example, `parallel_test.c` rebuilds
-only `main.c`, `import_test.c` only
-`main_unit_link.c`, and `foreign_test.c` and `inflate_test.c` only
+depfiles keep their edits local: for example, `tests/tools/dev/parallel.c` rebuilds
+only `main.c`, `tests/linker/import.c` only
+`main_unit_link.c`, and `tests/linker/resolve.c` and `tests/linker/inflate.c` only
 `main_unit_executable.c`, followed by the link and post-link checks. Shared
 helper spans stay at their original positions; editing a root that several
 units include, one of the 12 exact shared exceptions in
-`tools/ci/build_regression.c` (`test_process.c`, `executable_test.c` and
-`link_test.c` among them), rebuilds exactly those units.
+`src/buster/tools/ci/build_regression.c` (`tests/process.c`, `tests/linker/write.c` and
+`tests/linker/link.c` among them), rebuilds exactly those units.
 
 Roots with internal guards also preserve standalone preprocessing: without
 `main.c`'s unity-unit definitions, their guards keep the complete source. The
@@ -454,8 +454,8 @@ types' and the check builtins') and their fixtures were deleted in #5156.
 
 ### Production parsing and implementation dependencies
 
-`executable.c` retains the writer's public types and declaration, section names,
-hash helpers and unwind/debug readers. `executable_impl.c` contains layout,
+`linker/write.c` retains the writer's public types and declaration, section names,
+hash helpers and unwind/debug readers. `linker/write_impl.c` contains layout,
 patching, file output and the original `executable_write` body. DYNAMIC remains
 the externally emitted writer's home; EXECUTABLE also reads the private bodies
 for its direct tests, retaining the existing entry-point linkage. Other unity
@@ -493,7 +493,7 @@ names, fixture names and explicit nonstandard roots seed a literal quoted-includ
 closure. Every active descendant is checked regardless of suffix, extension or
 directory, including headers, `.inc` files and generated fixture data. The
 default is exactly one unity owner. A shared root never exempts a new child or
-prefix. Any `tests/` path in those unity dependency records fails even with
+prefix. Any `src/samples/` path in those unity dependency records fails even with
 one owner: runtime data must not enter the compiler through an include or
 embedding. Important nonstandard paths also assert the command's exact owner.
 Production implementation boundaries have separate exact path/owner rows even
@@ -524,7 +524,7 @@ them. Keep includes literal where practical.
 When splitting a production implementation, preserve its original definitions,
 entry-point linkage and standalone access. Register the private file and its
 private descendants in the ownership assertions, check the complete edit plan,
-and update `tools/ci/changes.c` so runtime consumers keep their benchmark
+and update `src/buster/tools/ci/changes.c` so runtime consumers keep their benchmark
 selection. Its standalone benchmark traversal follows literal
 `#include <buster/...>` paths; use that spelling for new implementation
 includes, including nested implementation files. Compile the ordinary
@@ -533,7 +533,7 @@ consumers and any configured fuzz DRIVER after changing the guards.
 After building the selected configuration, run the check directly with:
 
 ```sh
-cc -std=c17 -O2 -Wall -Wextra -Werror -o /tmp/buster-build-regression tools/ci/build_regression.c
+cc -std=c17 -O2 -Wall -Wextra -Werror -o /tmp/buster-build-regression src/buster/tools/ci/build_regression.c
 /tmp/buster-build-regression --ownership-only "$(./build.sh print-output --config Release)"
 ```
 
@@ -548,7 +548,7 @@ own compiler, including on source-only PRs that do not trigger the separate
 build-regression workflow. Representative edit-plan checks remain in the full
 build regression to verify Ninja's actual invalidation behavior.
 
-`tools/ci/hosted-product.c ownership` runs the inventory's read-only ownership
+`src/buster/tools/ci/hosted-product.c ownership` runs the inventory's read-only ownership
 heading on the build's tree, before `pack` or any parallel correctness suites,
 and the product's ownership record holds that heading's pass. A failed check
 removes any earlier pass, so that product cannot be packed.
@@ -576,7 +576,7 @@ ignores, for presets of your own.
 
 CTest's tests run the configuration's own executable: `build`
 (`parallel-runner`) checks what the build made and needs nothing else;
-`correctness` runs the whole inventory, `tools/ci/correctness.tests`, through
+`correctness` runs the whole inventory, `src/buster/tools/ci/correctness.tests`, through
 that executable's parallel runner, which gives each command the executable as
 `BUSTER_COMPILER`, and the tree's settings to the commands' own `./build.sh`
 calls. The inventory needs CI's tools ([CI](../ci.md)) and
@@ -605,7 +605,7 @@ part*.o --join--> native.o --link--> CONFIG/compiler.link --copy--> CONFIG/compi
 1. The unit compiles with the configuration's flags and `-Xclang
    -disable-llvm-passes -emit-llvm`, keeping its depfile and its compile
    database record.
-2. `tools/codegen/presplit.c` (`Partitioning UNIT's IR before the optimizer`)
+2. `src/buster/tools/codegen/presplit.c` (`Partitioning UNIT's IR before the optimizer`)
    deals its functions into parts (`BUSTER_DEFAULT_PARTITIONS` in
    `cmake/BusterCodegen.cmake`: 8 for every unit, since the units that remain
    after #5156 are of a size; the deleted checker's unit had 48) and a part of the
@@ -620,7 +620,7 @@ part*.o --join--> native.o --link--> CONFIG/compiler.link --copy--> CONFIG/compi
    didn't export, before the ordinary final link. It fails when any of the
    unit's local names (the split's `locals.txt`) is still undefined. The link
    discards what no live code refers to (`codegen-tools/unreferenced`,
-   `tools/codegen/unreferenced.c`): a local function another part names keeps
+   `src/buster/tools/codegen/unreferenced.c`): a local function another part names keeps
    its alias, and so its body in its own part, even where every part inlined
    it or folded its calls away, which the whole unit's optimizer drops. The
    tool follows the parts' relocations from every allocated section but the
@@ -832,7 +832,7 @@ a sanitizer build's Release does too ([below](#in-sanitizer-builds)):
 1. The unit compiles C through the ordinary O3 pipeline to LLVM bitcode
    (`-emit-llvm` in Release alone), keeping its depfile and its compilation
    database record. Clang's bitcode keeps the module's use-list order.
-2. `tools/codegen/split.c` (`Partitioning UNIT's optimized IR`) writes eight
+2. `src/buster/tools/codegen/split.c` (`Partitioning UNIT's optimized IR`) writes eight
    parts of contiguous function ranges in module order, the costliest (by
    instruction count) as cheap as the alignment rule below allows, and a ninth
    with the unit's global variables: one per job of `build.sh`'s default, a
@@ -921,7 +921,7 @@ What a sanitizer adds to the module goes with the part that emits it:
 - **The comdat flags.** `llvm-objcopy`, which the join runs to clear the merge
   flags and to localize names, also clears `GRP_COMDAT` on every group whose
   signature is local, as the module constructor's is. The join's last step,
-  `codegen-tools/comdat` (`tools/codegen/comdat.c`), sets it again on the groups
+  `codegen-tools/comdat` (`src/buster/tools/codegen/comdat.c`), sets it again on the groups
   the parts had as comdats: without it the executable ran each split unit's
   AddressSanitizer constructor beside the first unit's.
 
@@ -1024,12 +1024,19 @@ for the shortest edit rather than Release in parts' code:
   promotion, last-call copies or benchmarks' bodies, for less optimizer work a
   part.
 - **The tests' own functions are `optnone` and `noinline`** (`--tests-optnone`),
-  as #681's pragma has the checker's: a function whose file's name has `_test_`,
-  `_test.`, `_tests.`, `test_` or `fuzz` in it. No source changes, and no
-  optimizer time on the tests; their commands run a few percent slower.
+  as #681's pragma has the checker's: a function whose file is in `src/tests/`,
+  or has `_test_`, `_test.`, `_tests.`, `test_` or `fuzz` in its name. No source
+  changes, and no optimizer time on the tests; their commands run a few percent
+  slower.
 - **DWARF 4 line tables** (`-gdwarf-4 -gline-tables-only`, whatever
   `BUSTER_DEBUG_INFO` says), which record no file's checksum, so that an edit
   of a file recompiles only the parts its edit changed.
+- **The heavy files are apart** (`--deal 90`). The hash of a file's path says
+  which part its functions begin in, so a move deals the files anew. After
+  #6269's, by bad luck, an edit of the linker waited 5.2 s instead of 3.9 s for
+  one large part. `--deal` is a number mixed into that hash. After a move, time
+  the edits (`wf_bench --build-times`), and if they are slower, try other
+  numbers: `presplit --report` prints each part's cost.
 
 **The benchmark units are built on demand**: Develop's executable leaves out
 the 10 `*_benchmark.c` units that `BUSTER_DEVELOP_ON_DEMAND`
@@ -1078,7 +1085,7 @@ jobs at a time on average), so the omitted units' CPU comes off its wall time.
 | `differential.c` (1) | 7.3 s | |
 | `tier0.c`, which two units read (2) | 14.9 s | |
 | `c_parser_impl.c` (1) | 4.9 s | |
-| `host_isa.h`'s time alone (0) | 11.7 s | |
+| `isa.h`'s time alone (0) | 11.7 s | |
 
 After a series of eleven edits the rebuilt executable is a clean build's; the
 correctness inventory passes on Develop's executable (with CI's toolchain, at
@@ -1116,8 +1123,8 @@ doesn't change and that switching builds nothing, that a benchmark command names
 Release (Develop's `benchmark-lanes` fails naming the Release configuration),
 and that both executables link the same shared library (`link-foreign
 -shared`) from clang's `-O2` and `-O0 -g` objects of
-`tools/ci/build_regression.c`. Its edits are to the
-executable unit's `foreign_driver.c` and `foreign_driver_test.c`, checked
+`src/buster/tools/ci/build_regression.c`. Its edits are to the
+executable unit's `linker/driver.c` and `tests/linker/driver.c`, checked
 against `main_unit_executable`'s parts: an appended function optimizes one
 part, and a timestamp-only header change optimizes none. Prepending a function
 also exercises changes to shared source locations. Once
@@ -1203,7 +1210,7 @@ build's parallel split, put the list's functions of that section first in it.
   one `.text.buster_checker` again (`sections.txt`,
   `build_step merge`). Every function keeps its part and its
   instructions; a unit whose listed functions are all in `.text` moves none.
-  Release's split after the optimizer (`tools/codegen/split.c --first`) puts them
+  Release's split after the optimizer (`src/buster/tools/codegen/split.c --first`) puts them
   before that section's first unlisted function, in the list's order, before
   it plans the parts; every other function keeps its order, and a list that
   moves nothing fails the split, as a stale one would. The checker's unit
@@ -1477,7 +1484,7 @@ and ran it up to 1.5% slower, and another up to 4.8% (#2728).
 
 ## Regressions and timings
 
-`tools/ci/build_regression.c` (the `Build` workflow, on GitHub's runners)
+`src/buster/tools/ci/build_regression.c` (the `Build` workflow, on GitHub's runners)
 checks a fresh, an unchanged, an edited, a failed, an interrupted, a
 terminated and a switched build, an invalid setting, a configuration's clean,
 a clean and a `clean --all` during a build,
@@ -1528,9 +1535,66 @@ published files. The full harness runs these
 checks too. Keep these behavioral checks when changing the wrapper's fixed
 overhead; no-op timing thresholds would be sensitive to runner load.
 
+### Comparing build times
+
+`wf_bench --build-times` (`src/buster/tools/dev/bench_times.c`) says whether a
+change makes the build slower than its merge base's, on the 9700X. It is for a
+change of the build or of the files' structure, as the steps of
+[the restructuring](../structure.md#build-times) are.
+
+```sh
+clang -O2 src/buster/tools/dev/bench.c -o build/wf_bench -lm
+build/wf_bench --build-times build build/times-6269
+build/wf_bench --build-times send build/times-6269 claude-6269 "Build times of the base modules (#6269)" https://github.com/buster14a/buster/issues/6269
+build/wf_bench --build-times report build/times-6269   # 0 every build passes, 1 not every one, 3 not finished
+```
+
+- **It builds everything that ships,** with the 9700X's clang: clean in Develop
+  and in Release, and in Develop after one of four edits. CMake doesn't know the
+  C compiler's programs yet, so while a tree has `drivers.flags`, the harness
+  builds them beside `build.sh`, with Ninja and the same flags.
+- **The edits** are a declaration in the header that compiler and linker share,
+  one beside the arena's, a changed function of the linker and one of the C
+  compiler. Each is a text that stands once in its file and what replaces it, in
+  `times_scenarios`. If the file changes there, change the edit.
+- **A round is base, head, head, base,** and every other one head, base, base,
+  head, so that neither has the better places. Its ratio is the head's two times
+  over the base's two.
+- **The limit is 1%,** for wall time and CPU time, by the 95% interval of the
+  rounds' mean ratio. A build *passes* if the upper end is at most +1%, and is
+  *slower* if the lower end is above it. Anything else gets five rounds more, up
+  to 15. A build that is *undecided* then doesn't pass either: the pull request
+  shows its numbers, and only the owner can accept them.
+- **The wall time of a clean build may stay open.** It ends with one long
+  compile and scatters by 2% to 3% from round to round, so deciding it would take
+  60 to 150 rounds. After 15 its CPU time decides alone, and the report says
+  *wall time open*. If it is shown to be slower, the build fails all the same.
+  One that is 4% slower is found in at least 96% of the cases, one that is 3%
+  slower in 72% (Release) or 93% (Develop), and an unchanged one fails in 1%.
+- **The 95% are those of one look,** and a build that is open gets up to two
+  more. So one that is exactly 1% slower passes in about 6% of the cases, and
+  one that is 1.5% slower in 1.3% at most, if a round's noise is 2% or less.
+- **What it can't find:** a build that is 0.5% slower passes, though the table
+  shows it. Small losses that add up are found by the two checkpoints of the
+  restructuring.
+- **Only whole rounds of one toolchain count.** Each hold hashes clang, lld,
+  CMake, Ninja and the libraries that they load. When that changes, the
+  comparison ends and has to start over. A round with a line or a number that
+  the harness doesn't write is timed again.
+- **Both trees are what was sent.** Each hold compares them with their archives,
+  whose hashes are in the manifest, and exports one that differs anew.
+- **A hold that was cut short leaves nothing behind.** `build.sh` runs Ninja in a
+  process group of its own, so its build can go on and make objects of an edit
+  that has been taken back. So each hold gives what it starts a name in the
+  environment, `WF_BENCH_HOLD`. The next hold ends the processes that have it, and
+  no others, and exports both trees.
+- **`BUSTER_TIMES_ONLY`** names some of the builds for `build`: `release`,
+  `develop`, `base`, `arena`, `import` and `lower`, each once. Any other name ends
+  the command. **`BUSTER_TIMES_BASE`** is another base.
+
 ### Versioned build scenarios
 
-`tools/ci/build-scenarios.c stage NEW_DIRECTORY` stages the exact reviewed
+`src/buster/tools/ci/build-scenarios.c stage NEW_DIRECTORY` stages the exact reviewed
 [version 3 harness](https://github.com/buster14a/buster-performance/tree/d4d0573ac678ee0a3f56cd1867aa5d2cc0d4499c/docs/measurements/build-scenarios-2040).
 The hosted policy job qualifies its Ninja observer and all nine scenarios
 against a small real CMake/Ninja graph, including stale-output rejection and

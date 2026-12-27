@@ -29,7 +29,7 @@ breadth and the [promotion criteria](#independent-checks-and-promotion) for deci
 ## What passes independently
 
 For each admitted Linux x86-64 configuration, first establish the oracle with **C** (pinned Clang `-O0`) and
-**E** (the independent external linker). Compile the same C sources with **W** (default `buster-wf-cc`), then reuse
+**E** (the independent external linker). Compile the same C sources with **W** (default `buster-cc`), then reuse
 both producers' objects with **B** (the tested `buster-ld`). Run the named oracle in every claimed cell.
 
 | Cell or comparison | Claim it can support | Required evidence |
@@ -42,10 +42,10 @@ both producers' objects with **B** (the tested `buster-ld`). Run the named oracl
 Keep [foreign-corpus](commands/foreign-corpus.md) evidence with its actual compiler, linkers and output kind.
 Its SQLite and Lua profiles test the linker. Buster's compressed-debug readers give no upstream library build credit.
 
-**Optimized native code is a separate claim.** The [default CLI](../tools/wavefront/wf_cli.c) ignores ordinary
-`-O` levels. Record actual [`--wf-opt` dispatch](../tools/wavefront/wf_cc.c), capture, covered/total functions and
+**Optimized native code is a separate claim.** The [default CLI](../src/buster/compiler/cli.c) ignores ordinary
+`-O` levels. Record actual [`--wf-opt` dispatch](../src/buster/app/cc.c), capture, covered/total functions and
 body tokens, B1 IR verification, interpreter results, B2 certificates, native emission, link and observed execution
-separately. Record [fallback](../src/buster/compiler/c_wavefront_opt.c) counts, reasons and the first unsupported
+separately. Record [fallback](../src/buster/compiler/opt/capture.c) counts, reasons and the first unsupported
 function. Compatibility output and expected `--opt-strict` refusals verify their respective contracts. Require
 strict zero fallback, proven native code and matching output per claimed case before counting `-O1+` execution.
 If only a subset qualifies, list its IDs. Report runtime, size and stack use separately from compile cost. See
@@ -83,7 +83,7 @@ repeats and matrix cells do not add unique cases or projects.
 ## Lua first pass
 
 At the [baseline][lua-gate], `wf_gate_lua` discovers files and compares a **`buster-wf` batch** with
-**`buster-wf-cc` singles**. By default it links Clang and the test driver batch alphabetically through `clang -no-pie`,
+**`buster-cc` singles**. By default it links Clang and the test driver batch alphabetically through `clang -no-pie`,
 then links only the test driver batch in reverse and shuffled order through Buster. That gives four links and up
 to 20 executions. Linker and order change together. The new profile adds eight combinations and explicitly uses
 the production batch for W. Rerun all twelve.
@@ -103,15 +103,15 @@ lstate lstring lstrlib ltable ltablib ltm lua lundump lutf8lib lvm lzio
 | --- | --- |
 | `lua-5.4.8.tar.gz` | `4f18ddae154e793e46eeab727c59ef1c0c0c2b744e7b94219710d76f530629ae` |
 | List of 33 source and 27 header digests, paths relative to the extracted root | `c0f8a343fa05e72b73ab05f702d05c33e35a914fc49dc08889f823da782e4859` |
-| List of digests for the five [local scripts](../tests/wavefront/lua), paths relative to the repo root | `d3dabad941681937d4a5bf91d6f51de5c41210ded60357a0a926ae550b07da6c` |
+| List of digests for the five [local scripts](../src/samples/compiler/lua), paths relative to the repo root | `d3dabad941681937d4a5bf91d6f51de5c41210ded60357a0a926ae550b07da6c` |
 
 Hash each list as GNU `sha256sum` output in `LC_ALL=C` path order (lowercase hex, two spaces, path, LF).
-Use the selected C files and all `src/*.h` together for the first list, `tests/wavefront/lua/*.lua` for the second.
+Use the selected C files and all `src/*.h` together for the first list, `src/samples/compiler/lua/*.lua` for the second.
 
 | Required keys | Expansion | Verdict |
 | --- | --- | --- |
 | 132 objects | 33 × (production single, production batch, `buster-wf` batch, Clang single) | Fresh object per unit and route, even when one process serves many units |
-| 33 production comparisons | Each `buster-wf-cc` single vs its `buster-wf-cc` batch object | Byte-identical |
+| 33 production comparisons | Each `buster-cc` single vs its `buster-cc` batch object | Byte-identical |
 | 33 cross-driver comparisons | Each production single vs its `buster-wf` batch object | Byte-identical |
 | 12 links | Two producers × two linkers × three orders | Exact inputs and fresh executable per cell |
 | 60 runs | Each executable × five script IDs below | Verified status and both streams, reference included |
