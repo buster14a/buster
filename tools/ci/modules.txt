@@ -255,6 +255,7 @@ moves pp           src/buster/compiler/c_wavefront_intern.c wf_id_needs_dyn_line
 moves pp           src/buster/compiler/c_wavefront_lex.c wf_hdr_guard_note_cold wf_pp_params_check_cold WfIfQuery wf_if_query_* BUSTER_WF_IF_QUER*
 moves object       src/buster/compiler/c_wavefront.c wf_grow_relocs_cold wf_grow_data_relocs_cold wf_grow_syms_cold
 moves object       src/buster/compiler/c_wavefront_encode.c wf_elf_* wf_add_sym_id wf_data_reloc_* wf_add_data_reloc_cold wf_clear_data_reloc_cold \
+                   WfSameFile wf_is_file_* wf_file_id wf_is_input_cold \
                    wf_append_tls_relocs_cold wf_label_data_ahead wf_label_data_drop_cold wf_label_data_add_cold wf_fold_local_text_relocs \
                    wf_apply_*_weak_cold wf_eh_* WfEh* wf_extra_* WfExtra* wf_write_tdata_relas_cold wf_object_alias_target_cold \
                    wf_check_fn_aligns_cold wf_fn_align_of_cold wf_outside_addresses_cold wf_settle_null_tests wf_find_unnamed_symbols \
