@@ -24,7 +24,6 @@
 #include <time.h>
 
 #include <buster/compiler/c_wavefront_opt_enc.c>
-#include <buster/compiler/c_wavefront_opt_enc_wide.c>
 #include <buster/compiler/c_wavefront_opt_b2_soa.c>
 #include "wf_opt_objsem.c"
 
@@ -33,9 +32,10 @@
 #define BUSTER_WF_ENC_TEST_NONE BUSTER_WF_B2_REG_NONE
 #define BUSTER_WF_ENC_INSN_BYTES 16u // no instruction is longer than 15
 
-// Every feature that a vector instruction may need.
+// Every feature that a scalar or vector instruction may need.
 #define BUSTER_WF_ENC_ISA_ALL \
-    (BUSTER_WF_ISA_AVX | BUSTER_WF_ISA_AVX2 | BUSTER_WF_ISA_FMA | BUSTER_WF_ISA_AVX512F | BUSTER_WF_ISA_AVX512BW | BUSTER_WF_ISA_AVX512DQ | \
+    (BUSTER_WF_ISA_BMI | BUSTER_WF_ISA_BMI2 | BUSTER_WF_ISA_LZCNT | BUSTER_WF_ISA_POPCNT | BUSTER_WF_ISA_PCLMUL | BUSTER_WF_ISA_VPCLMULQDQ | \
+     BUSTER_WF_ISA_AVX | BUSTER_WF_ISA_AVX2 | BUSTER_WF_ISA_FMA | BUSTER_WF_ISA_AVX512F | BUSTER_WF_ISA_AVX512BW | BUSTER_WF_ISA_AVX512DQ | \
      BUSTER_WF_ISA_AVX512VL | BUSTER_WF_ISA_AVX512VBMI | BUSTER_WF_ISA_AVX512VBMI2)
 
 static const char* const enc_sym_names[BUSTER_WF_ENC_TEST_SYMS] = {
@@ -605,6 +605,18 @@ static EncText enc_print(const WfOptPhysMop* m, uint32_t chunk, bool evex)
         case WF_MACH_PSHUFD:
             t = enc_fmt("pshufd $%d, %s, %s", m->disp, enc_reg(m->src0_reg, 16u).s, enc_reg(m->dst_reg, 16u).s);
             break;
+        case WF_MACH_PCLMULQDQ:
+            t = enc_fmt("pclmulqdq $%d, %s, %s", enc_imm(m), enc_rm(m, m->src1_reg, m->idx_reg, 16u).s, enc_reg(m->dst_reg, 16u).s);
+            break;
+        case WF_MACH_TZCNT:
+            t = enc_fmt("tzcnt%c %s, %s", enc_suffix(w48), enc_rm(m, m->src0_reg, m->src1_reg, w48).s, enc_reg(m->dst_reg, w48).s);
+            break;
+        case WF_MACH_LZCNT:
+            t = enc_fmt("lzcnt%c %s, %s", enc_suffix(w48), enc_rm(m, m->src0_reg, m->src1_reg, w48).s, enc_reg(m->dst_reg, w48).s);
+            break;
+        case WF_MACH_POPCNT:
+            t = enc_fmt("popcnt%c %s, %s", enc_suffix(w48), enc_rm(m, m->src0_reg, m->src1_reg, w48).s, enc_reg(m->dst_reg, w48).s);
+            break;
         case WF_MACH_PUSH:
             t = enc_fmt("pushq %s", enc_reg(m->src0_reg, 8u).s);
             break;
@@ -796,24 +808,190 @@ struct EncTools
     char dir[64];
 };
 
+typedef struct EncElfSym EncElfSym;
+struct EncElfSym
+{
+    const char* name;
+    uint32_t text_off;
+    uint32_t size;
+    bool is_defined;
+};
+
+// Standalone ELF64 ET_REL writer (text, rela.text, symtab, strtab, shstrtab, .note.GNU-stack).
+static bool enc_write_elf(
+    const char* path, const uint8_t* text, uint32_t text_len, const WfOptEncReloc* relocs, uint32_t reloc_count,
+    const EncElfSym* syms, uint32_t sym_count)
+{
+    bool ok = false;
+    if (path != NULL && (text_len == 0u || text != NULL) && (reloc_count == 0u || relocs != NULL) &&
+        (sym_count == 0u || syms != NULL))
+    {
+        static const char shstrtab[] = "\0.text\0.rela.text\0.symtab\0.strtab\0.shstrtab\0.note.GNU-stack\0";
+        const uint32_t shstr_len = (uint32_t)(sizeof(shstrtab) - 1u);
+        uint32_t strtab_len = 1u;
+        bool names_ok = true;
+        for (uint32_t i = 0u; i < sym_count && names_ok; i += 1u)
+        {
+            if (syms[i].name == NULL)
+            {
+                names_ok = false;
+            }
+            else
+            {
+                strtab_len += (uint32_t)strlen(syms[i].name) + 1u;
+            }
+        }
+        if (names_ok)
+        {
+            const uint32_t total_syms = 2u + sym_count;
+            const uint32_t text_off = 64u;
+            const uint32_t rela_off = (text_off + text_len + 7u) & ~7u;
+            const uint32_t rela_size = reloc_count * (uint32_t)sizeof(Elf64_Rela);
+            const uint32_t symtab_off = (rela_off + rela_size + 7u) & ~7u;
+            const uint32_t symtab_size = total_syms * (uint32_t)sizeof(Elf64_Sym);
+            const uint32_t strtab_off = symtab_off + symtab_size;
+            const uint32_t shstr_off = strtab_off + strtab_len;
+            const uint32_t shdr_off = (shstr_off + shstr_len + 7u) & ~7u;
+            const uint32_t sh_count = 7u;
+            const uint32_t total_size = shdr_off + sh_count * (uint32_t)sizeof(Elf64_Shdr);
+            uint8_t* const buf = (uint8_t*)calloc(1u, (size_t)total_size);
+            if (buf != NULL)
+            {
+                Elf64_Ehdr* const eh = (Elf64_Ehdr*)buf;
+                eh->e_ident[EI_MAG0] = ELFMAG0;
+                eh->e_ident[EI_MAG1] = ELFMAG1;
+                eh->e_ident[EI_MAG2] = ELFMAG2;
+                eh->e_ident[EI_MAG3] = ELFMAG3;
+                eh->e_ident[EI_CLASS] = ELFCLASS64;
+                eh->e_ident[EI_DATA] = ELFDATA2LSB;
+                eh->e_ident[EI_VERSION] = EV_CURRENT;
+                eh->e_ident[EI_OSABI] = ELFOSABI_NONE;
+                eh->e_type = ET_REL;
+                eh->e_machine = EM_X86_64;
+                eh->e_version = EV_CURRENT;
+                eh->e_shoff = shdr_off;
+                eh->e_ehsize = sizeof(Elf64_Ehdr);
+                eh->e_shentsize = sizeof(Elf64_Shdr);
+                eh->e_shnum = (uint16_t)sh_count;
+                eh->e_shstrndx = 5u;
+
+                if (text_len != 0u)
+                {
+                    memcpy(buf + text_off, text, text_len);
+                }
+
+                Elf64_Rela* const erela = (Elf64_Rela*)(buf + rela_off);
+                bool relocs_ok = true;
+                for (uint32_t i = 0u; i < reloc_count && relocs_ok; i += 1u)
+                {
+                    if (relocs[i].sym_idx >= sym_count)
+                    {
+                        relocs_ok = false;
+                    }
+                    else
+                    {
+                        erela[i].r_offset = (Elf64_Addr)relocs[i].offset;
+                        erela[i].r_info = ELF64_R_INFO((Elf64_Xword)(relocs[i].sym_idx + 2u), (Elf64_Xword)relocs[i].type);
+                        erela[i].r_addend = (Elf64_Sxword)relocs[i].addend;
+                    }
+                }
+
+                Elf64_Sym* const esym = (Elf64_Sym*)(buf + symtab_off);
+                esym[1].st_info = ELF64_ST_INFO(STB_LOCAL, STT_SECTION);
+                esym[1].st_shndx = 1u;
+
+                uint32_t spos = 1u;
+                for (uint32_t i = 0u; i < sym_count; i += 1u)
+                {
+                    const size_t nlen = strlen(syms[i].name);
+                    memcpy(buf + strtab_off + spos, syms[i].name, nlen + 1u);
+                    esym[2u + i].st_name = spos;
+                    esym[2u + i].st_info = ELF64_ST_INFO(STB_GLOBAL, syms[i].is_defined ? STT_FUNC : STT_NOTYPE);
+                    esym[2u + i].st_other = STV_DEFAULT;
+                    esym[2u + i].st_shndx = syms[i].is_defined ? 1u : SHN_UNDEF;
+                    esym[2u + i].st_value = syms[i].is_defined ? (Elf64_Addr)syms[i].text_off : 0u;
+                    esym[2u + i].st_size = syms[i].is_defined ? (Elf64_Xword)syms[i].size : 0u;
+                    spos += (uint32_t)(nlen + 1u);
+                }
+
+                memcpy(buf + shstr_off, shstrtab, shstr_len);
+
+                Elf64_Shdr* const sh = (Elf64_Shdr*)(buf + shdr_off);
+                sh[1].sh_name = 1u;
+                sh[1].sh_type = SHT_PROGBITS;
+                sh[1].sh_flags = SHF_ALLOC | SHF_EXECINSTR;
+                sh[1].sh_offset = text_off;
+                sh[1].sh_size = text_len;
+                sh[1].sh_addralign = 64u;
+                sh[2].sh_name = 7u;
+                sh[2].sh_type = SHT_RELA;
+                sh[2].sh_flags = SHF_INFO_LINK;
+                sh[2].sh_offset = rela_off;
+                sh[2].sh_size = rela_size;
+                sh[2].sh_link = 3u;
+                sh[2].sh_info = 1u;
+                sh[2].sh_addralign = 8u;
+                sh[2].sh_entsize = sizeof(Elf64_Rela);
+                sh[3].sh_name = 18u;
+                sh[3].sh_type = SHT_SYMTAB;
+                sh[3].sh_offset = symtab_off;
+                sh[3].sh_size = symtab_size;
+                sh[3].sh_link = 4u;
+                sh[3].sh_info = 2u;
+                sh[3].sh_addralign = 8u;
+                sh[3].sh_entsize = sizeof(Elf64_Sym);
+                sh[4].sh_name = 26u;
+                sh[4].sh_type = SHT_STRTAB;
+                sh[4].sh_offset = strtab_off;
+                sh[4].sh_size = strtab_len;
+                sh[4].sh_addralign = 1u;
+                sh[5].sh_name = 34u;
+                sh[5].sh_type = SHT_STRTAB;
+                sh[5].sh_offset = shstr_off;
+                sh[5].sh_size = shstr_len;
+                sh[5].sh_addralign = 1u;
+                sh[6].sh_name = 44u;
+                sh[6].sh_type = SHT_PROGBITS;
+                sh[6].sh_offset = total_size;
+                sh[6].sh_size = 0u;
+                sh[6].sh_addralign = 1u;
+
+                if (relocs_ok)
+                {
+                    FILE* const fp = fopen(path, "wb");
+                    if (fp != NULL)
+                    {
+                        const size_t nw = fwrite(buf, 1u, (size_t)total_size, fp);
+                        const bool ferr = ferror(fp) != 0;
+                        const int crc = fclose(fp);
+                        ok = nw == (size_t)total_size && !ferr && crc == 0;
+                    }
+                }
+                free(buf);
+            }
+        }
+    }
+    return ok;
+}
+
 // Writes the stream's object: a function for each job, "j" and the job's number, and the symbols that ops refer to.
 static bool enc_write_object(const char* path, const EncStream* s, const EncOutput* o)
 {
     const uint32_t count = BUSTER_WF_ENC_TEST_SYMS + s->chunk_count;
-    WfWideEncSym* const syms = (WfWideEncSym*)calloc(count, sizeof(WfWideEncSym));
+    EncElfSym* const syms = (EncElfSym*)calloc(count, sizeof(EncElfSym));
     char(*const names)[16] = (char(*)[16])calloc(count, 16u);
-    WfWideEncReloc* const rel = (WfWideEncReloc*)calloc((size_t)o->reloc_count + 1u, sizeof(WfWideEncReloc));
+    WfOptEncReloc* const rel = (WfOptEncReloc*)calloc((size_t)o->reloc_count + 1u, sizeof(WfOptEncReloc));
     bool ok = syms != NULL && names != NULL && rel != NULL;
     if (ok)
     {
         for (uint32_t i = 0u; i < BUSTER_WF_ENC_TEST_SYMS; i += 1u)
         {
-            syms[i] = (WfWideEncSym){ .name = enc_sym_names[i] };
+            syms[i] = (EncElfSym){ .name = enc_sym_names[i] };
         }
         for (uint32_t c = 0u; c < s->chunk_count; c += 1u)
         {
             snprintf(names[c], sizeof(names[c]), "j%u", c);
-            syms[BUSTER_WF_ENC_TEST_SYMS + c] = (WfWideEncSym){
+            syms[BUSTER_WF_ENC_TEST_SYMS + c] = (EncElfSym){
                 .name = names[c],
                 .text_off = o->chunk_off[c],
                 .size = o->chunk_off[c + 1u] - o->chunk_off[c],
@@ -822,14 +1000,14 @@ static bool enc_write_object(const char* path, const EncStream* s, const EncOutp
         }
         for (uint32_t i = 0u; i < o->reloc_count; i += 1u)
         {
-            rel[i] = (WfWideEncReloc){
+            rel[i] = (WfOptEncReloc){
                 .offset = o->relocs[i].offset,
                 .sym_idx = o->relocs[i].sym_idx % BUSTER_WF_ENC_TEST_SYMS,
                 .type = o->relocs[i].type,
                 .addend = o->relocs[i].addend,
             };
         }
-        ok = wf_wide_enc_write_elf(path, o->text, o->text_used, rel, o->reloc_count, syms, count);
+        ok = enc_write_elf(path, o->text, o->text_used, rel, o->reloc_count, syms, count);
     }
     free(syms);
     free(names);
@@ -837,10 +1015,9 @@ static bool enc_write_object(const char* path, const EncStream* s, const EncOutp
     return ok;
 }
 
-// Whether A is a branch with rel32 that has to be, where LLVM's has rel8: rel8 doesn't reach A's target in this object. The
-// two forms that enc_insn_no_longer allows for lie between the two and make it a byte or more further. A forward target moves
-// with the branch's end when the branch gets shorter, and a backward one doesn't. An indirect jump has no address to read
-// and no short form.
+// Whether A is a branch with rel32 that has to be, where LLVM's has rel8: rel8 doesn't reach A's target in this object.
+// A forward target moves with the branch's end when the branch gets shorter, and a backward one doesn't. An indirect
+// jump has no address to read and no short form.
 static bool enc_out_of_reach(const WfObjInsn* a, const WfObjInsn* b)
 {
     char* end = NULL;
@@ -1264,6 +1441,14 @@ static const EncRule enc_rules[] = {
     { WF_MACH_XOR_ZERO, WF_SHAPE_D, WF_EK_G, BUSTER_WF_EW4, 0u, WF_EM_NONE, false },
     { WF_MACH_PUNPCKLQDQ, WF_SHAPE_T_S1, WF_EK_X, BUSTER_WF_EW16, 0u, WF_EM_NONE, false },
     { WF_MACH_PSHUFD, WF_SHAPE_D_S0, WF_EK_X, BUSTER_WF_EW16, 0u, WF_EM_BYTE, false },
+    { WF_MACH_PCLMULQDQ, WF_SHAPE_T_S1, WF_EK_X, BUSTER_WF_EW16, 0u, WF_EM_BYTE, false },
+    { WF_MACH_PCLMULQDQ, WF_SHAPE_T_M1, WF_EK_X, BUSTER_WF_EW16, 0u, WF_EM_BYTE, false },
+    { WF_MACH_TZCNT, WF_SHAPE_D_S0, WF_EK_G, BUSTER_WF_EW48, 0u, WF_EM_NONE, false },
+    { WF_MACH_TZCNT, WF_SHAPE_D_M0, WF_EK_G, BUSTER_WF_EW48, 0u, WF_EM_NONE, false },
+    { WF_MACH_LZCNT, WF_SHAPE_D_S0, WF_EK_G, BUSTER_WF_EW48, 0u, WF_EM_NONE, false },
+    { WF_MACH_LZCNT, WF_SHAPE_D_M0, WF_EK_G, BUSTER_WF_EW48, 0u, WF_EM_NONE, false },
+    { WF_MACH_POPCNT, WF_SHAPE_D_S0, WF_EK_G, BUSTER_WF_EW48, 0u, WF_EM_NONE, false },
+    { WF_MACH_POPCNT, WF_SHAPE_D_M0, WF_EK_G, BUSTER_WF_EW48, 0u, WF_EM_NONE, false },
     { WF_MACH_PUSH, WF_SHAPE_S0, WF_EK_G, BUSTER_WF_EW8, 0u, WF_EM_NONE, false },
     { WF_MACH_POP, WF_SHAPE_D, WF_EK_G, BUSTER_WF_EW8, 0u, WF_EM_NONE, false },
     { WF_MACH_LEAVE, WF_SHAPE_NONE, WF_EK_G, BUSTER_WF_EW8, 0u, WF_EM_NONE, false },
@@ -1587,10 +1772,7 @@ static void enc_build_branches(EncStream* s, uint32_t chunks, uint32_t vectors)
             }
             else
             {
-                // Neither xchg nor a shift by one, whose missing short forms could put a branch out of reach that
-                // LLVM's reaches.
-                const EncRule* rule = &enc_rules[enc_random(&r, BUSTER_WF_ENC_RULE_COUNT)];
-                rule = rule->op == WF_MOP2_XCHG_RR || rule->imm == WF_EM_SHIFT ? &enc_rules[0] : rule;
+                const EncRule* const rule = &enc_rules[enc_random(&r, BUSTER_WF_ENC_RULE_COUNT)];
                 m = enc_make(&r, rule);
             }
             enc_push(s, m);
@@ -1691,6 +1873,7 @@ static bool enc_test_refusals(WfOptEncWork* work, bool quiet)
                 .out_cap = sizeof(out),
                 .relocs = relocs,
                 .reloc_cap = 64u,
+                .isa = BUSTER_WF_ENC_ISA_ALL,
             };
             const WfOptEncResult r = wf_opt_enc_job(&job, work);
             ok = r.status == cases[c].status && r.fail_op == places[p];
@@ -1808,6 +1991,7 @@ static bool enc_takes(const WfOptPhysMop* m, WfOptEncWork* work)
         .out_cap = sizeof(out),
         .relocs = &rel,
         .reloc_cap = 1u,
+        .isa = BUSTER_WF_ENC_ISA_ALL,
     };
     return wf_opt_enc_job(&job, work).status == WF_ENC_OK;
 }
@@ -1997,6 +2181,1034 @@ static bool enc_test_lengths(void)
     return ok;
 }
 
+// Target ISA gating across x86-64, x86-64-v2, x86-64-v3, x86-64-v4, and znver5 for BMI1/BMI2/LZCNT/POPCNT/PCLMUL/EVEX ops.
+static bool enc_test_scalar_isa(WfOptEncWork* work, bool quiet)
+{
+    const uint8_t x = BUSTER_WF_B2_XMM_BASE;
+    const uint8_t none = BUSTER_WF_ENC_TEST_NONE;
+    static const uint64_t arch_masks[5] = {
+        BUSTER_WF_ISA_MASK_X86_64,
+        BUSTER_WF_ISA_MASK_V2,
+        BUSTER_WF_ISA_MASK_V3,
+        BUSTER_WF_ISA_MASK_V4,
+        BUSTER_WF_ISA_MASK_ZNVER5,
+    };
+    const struct
+    {
+        const char* name;
+        WfOptPhysMop m;
+        uint64_t req;
+        uint8_t min_arch; // index in arch_masks
+    } cases[] = {
+        { "popcnt", { WF_MACH_POPCNT, 8u, 0u, 0u, 1u, 2u, none, none, 0, 0 }, BUSTER_WF_ISA_POPCNT, 1u },
+        { "tzcnt", { WF_MACH_TZCNT, 8u, 0u, 0u, 1u, 2u, none, none, 0, 0 }, BUSTER_WF_ISA_BMI, 2u },
+        { "lzcnt", { WF_MACH_LZCNT, 8u, 0u, 0u, 1u, 2u, none, none, 0, 0 }, BUSTER_WF_ISA_LZCNT, 2u },
+        { "andn", { WF_MOP2_ANDN, 8u, 0u, 0u, 1u, 2u, 3u, none, 0, 0 }, BUSTER_WF_ISA_BMI, 2u },
+        { "blsr", { WF_MOP2_BLSR, 8u, 0u, 0u, 1u, 2u, none, none, 0, 0 }, BUSTER_WF_ISA_BMI, 2u },
+        { "blsi", { WF_MOP2_BLSI, 8u, 0u, 0u, 1u, 2u, none, none, 0, 0 }, BUSTER_WF_ISA_BMI, 2u },
+        { "shlx", { WF_MOP2_SHLX, 8u, 0u, 0u, 1u, 2u, 3u, none, 0, 0 }, BUSTER_WF_ISA_BMI2, 2u },
+        { "shrx", { WF_MOP2_SHRX, 8u, 0u, 0u, 1u, 2u, 3u, none, 0, 0 }, BUSTER_WF_ISA_BMI2, 2u },
+        { "sarx", { WF_MOP2_SARX, 8u, 0u, 0u, 1u, 2u, 3u, none, 0, 0 }, BUSTER_WF_ISA_BMI2, 2u },
+        { "pclmulqdq", { WF_MACH_PCLMULQDQ, 16u, 0u, BUSTER_WF_PMOP_F_HAS_IMM, x, x, (uint8_t)(x + 1u), none, 0x11, 0 }, BUSTER_WF_ISA_PCLMUL, 4u },
+        { "vpcmpeqb", { wf_vi_op(WF_VI_EQ_B), 64u, wf_vi_cs(WF_VI_EQ_B), 0u, 33u, x, (uint8_t)(x + 1u), none, 0, 0 }, BUSTER_WF_ISA_AVX512BW, 3u },
+        { "vpcmpeqd", { wf_vi_op(WF_VI_EQ_D), 64u, wf_vi_cs(WF_VI_EQ_D), 0u, 33u, x, (uint8_t)(x + 1u), none, 0, 0 }, BUSTER_WF_ISA_AVX512F, 3u },
+        { "vpcmpeqq", { wf_vi_op(WF_VI_EQ_Q), 64u, wf_vi_cs(WF_VI_EQ_Q), 0u, 33u, x, (uint8_t)(x + 1u), none, 0, 0 }, BUSTER_WF_ISA_AVX512F, 3u },
+        { "vpclmulqdq512", { wf_vi_op(WF_VI_CLMUL_Q), 64u, wf_vi_cs(WF_VI_CLMUL_Q), 0u, x, (uint8_t)(x + 1u), (uint8_t)(x + 2u), none, 0x10, 0 }, BUSTER_WF_ISA_VPCLMULQDQ, 4u },
+    };
+    const uint32_t count = (uint32_t)(sizeof(cases) / sizeof(cases[0]));
+    uint8_t out[16u + BUSTER_WF_ENC_OUT_SLACK];
+    WfOptEncReloc rel;
+    bool ok = true;
+    for (uint32_t c = 0u; c < count && ok; c += 1u)
+    {
+        for (uint32_t a = 0u; a < 5u && ok; a += 1u)
+        {
+            const WfOptEncJob job = {
+                .ops = &cases[c].m,
+                .op_count = 1u,
+                .out = out,
+                .out_cap = sizeof(out),
+                .relocs = &rel,
+                .reloc_cap = 1u,
+                .isa = arch_masks[a],
+            };
+            const WfOptEncResult r = wf_opt_enc_job(&job, work);
+            const bool want_ok = a >= cases[c].min_arch;
+            ok = want_ok ? r.status == WF_ENC_OK : (r.status == WF_ENC_ERR_OP && r.fail_op == 0u);
+            if (!ok)
+            {
+                fprintf(stderr, "isa: %s on arch %u: got status %u (want %s)\n", cases[c].name, a, r.status, want_ok ? "OK" : "ERR_OP");
+            }
+        }
+        if (ok)
+        {
+            const WfOptEncJob drop = {
+                .ops = &cases[c].m,
+                .op_count = 1u,
+                .out = out,
+                .out_cap = sizeof(out),
+                .relocs = &rel,
+                .reloc_cap = 1u,
+                .isa = BUSTER_WF_ENC_ISA_ALL & ~cases[c].req,
+            };
+            const WfOptEncResult r = wf_opt_enc_job(&drop, work);
+            ok = r.status == WF_ENC_ERR_OP && r.fail_op == 0u;
+            if (!ok)
+            {
+                fprintf(stderr, "isa: %s accepted without required feature bit\n", cases[c].name);
+            }
+        }
+    }
+    if (ok && !quiet)
+    {
+        printf("  isa-gates  %u scalar/vector ops across x86-64..znver5 and exact single-bit drops\n", count);
+    }
+    return ok;
+}
+
+// Canonical Zen 5 loop/dispatch alignment (#3909, #6228): 1..63B canonical NOPs, unconditional & conditional
+// anti-64B-line-split padding, coupled branch relaxation, relocation end_offset, and LLVM MC semantic parity.
+static bool enc_test_alignment(const EncTools* tools, WfOptEncWork* work, bool quiet)
+{
+    const uint8_t none = BUSTER_WF_ENC_TEST_NONE;
+    const WfOptPhysMop ret_op = { WF_MOP2_RET, 8u, 0u, 0u, none, none, none, none, 0, 0 };
+    const WfOptPhysMop add_op = { WF_MOP2_ADD_RR, 8u, 0u, 0u, 1u, 1u, 2u, none, 0, 0 }; // 3 B: 48 03 CA
+    uint8_t out[4096];
+    WfOptEncReloc relocs[64];
+    uint32_t label_off[16];
+    bool ok = true;
+
+    // 1. Canonical Zen 5 NOP lengths 1..63 bytes (max 9B chunking) and unconditional 32B/64B alignment + max_pad.
+    for (uint32_t pad = 1u; pad <= 63u && ok; pad += 1u)
+    {
+        const WfOptEncAlign al = { .op_idx = 0u, .align_log2 = 6u, .max_pad = 63u };
+        const uint32_t lbl = 0u;
+        const WfOptEncJob job = {
+            .ops = &ret_op,
+            .op_count = 1u,
+            .label_count = 1u,
+            .label_op = &lbl,
+            .label_off = label_off,
+            .out = out,
+            .out_cap = sizeof(out),
+            .text_base = 64u - pad,
+            .relocs = relocs,
+            .reloc_cap = 64u,
+            .isa = BUSTER_WF_ENC_ISA_ALL,
+            .aligns = &al,
+            .align_count = 1u,
+        };
+        const WfOptEncResult r = wf_opt_enc_job(&job, work);
+        ok = r.status == WF_ENC_OK && r.align_pad_bytes == pad && r.bytes == pad + 1u && label_off[0] == pad && out[pad] == 0xC3u;
+        uint32_t pos = 0u;
+        while (ok && pos < pad)
+        {
+            const uint32_t chunk = pad - pos > 9u ? 9u : pad - pos;
+            ok = memcmp(out + pos, wf_enc_nop_bytes[chunk - 1u], chunk) == 0;
+            pos += chunk;
+        }
+        if (!ok)
+        {
+            fprintf(stderr, "align: canonical NOP mismatch for pad=%u\n", pad);
+        }
+    }
+
+    // 2. Unconditional 32B alignment with max_pad=15 suppression.
+    for (uint32_t base = 0u; base < 32u && ok; base += 1u)
+    {
+        const WfOptEncAlign al = { .op_idx = 0u, .align_log2 = 5u, .max_pad = 15u };
+        const uint32_t lbl = 0u;
+        const WfOptEncJob job = {
+            .ops = &ret_op,
+            .op_count = 1u,
+            .label_count = 1u,
+            .label_op = &lbl,
+            .label_off = label_off,
+            .out = out,
+            .out_cap = sizeof(out),
+            .text_base = base,
+            .relocs = relocs,
+            .reloc_cap = 64u,
+            .isa = BUSTER_WF_ENC_ISA_ALL,
+            .aligns = &al,
+            .align_count = 1u,
+        };
+        const uint32_t need = (32u - base) & 31u;
+        const uint32_t want = need <= 15u ? need : 0u;
+        const WfOptEncResult r = wf_opt_enc_job(&job, work);
+        ok = r.status == WF_ENC_OK && r.align_pad_bytes == want && label_off[0] == want;
+        if (!ok)
+        {
+            fprintf(stderr, "align: max_pad=15 at base=%u gave %u (want %u)\n", base, r.align_pad_bytes, want);
+        }
+    }
+
+    // 3. Conditional anti-64B-line-split (span_op > op_idx): 7 * 3B = 21B loop body vs 22 * 3B = 66B (> 64B) body.
+    if (ok)
+    {
+        WfOptPhysMop loop_ops[22];
+        for (uint32_t i = 0u; i < 22u; i += 1u)
+        {
+            loop_ops[i] = add_op;
+        }
+        static const struct
+        {
+            uint32_t count;
+            uint32_t base;
+            uint8_t max_pad;
+            uint32_t want_pad;
+        } spans[] = {
+            { 7u, 0u, 47u, 0u },   // 0 + 21 <= 64: fits
+            { 7u, 43u, 47u, 0u },  // 43 + 21 == 64: fits exactly
+            { 7u, 44u, 47u, 20u }, // 44 + 21 == 65 > 64: aligns to 64 (+20B)
+            { 7u, 17u, 47u, 0u },  // 17 + 21 <= 64: fits
+            { 20u, 10u, 47u, 0u }, // 10 + 60 == 70 > 64, need=54 > max_pad=47 -> 0
+            { 22u, 44u, 63u, 0u }, // 66B > 64B: never fits in one line -> 0
+        };
+        for (uint32_t i = 0u; i < sizeof(spans) / sizeof(spans[0]) && ok; i += 1u)
+        {
+            const WfOptEncAlign al = {
+                .op_idx = 0u,
+                .span_op = spans[i].count,
+                .align_log2 = 6u,
+                .max_pad = spans[i].max_pad,
+            };
+            const WfOptEncJob job = {
+                .ops = loop_ops,
+                .op_count = spans[i].count,
+                .out = out,
+                .out_cap = sizeof(out),
+                .text_base = spans[i].base,
+                .relocs = relocs,
+                .reloc_cap = 64u,
+                .isa = BUSTER_WF_ENC_ISA_ALL,
+                .aligns = &al,
+                .align_count = 1u,
+            };
+            const WfOptEncResult r = wf_opt_enc_job(&job, work);
+            ok = r.status == WF_ENC_OK && r.align_pad_bytes == spans[i].want_pad;
+            if (!ok)
+            {
+                fprintf(stderr, "align: span case %u gave pad=%u (want %u)\n", i, r.align_pad_bytes, spans[i].want_pad);
+            }
+        }
+    }
+
+    // 4. Coupled rel8->rel32 relaxation + alignment + CALL_REL immediately before aligned op + LEA_LABEL + LLVM MC check.
+    if (ok)
+    {
+        EncStream s;
+        memset(&s, 0, sizeof(s));
+        enc_begin(&s);
+        // op 0: jcc to L1 (initially ~122 B away; 32B align at L1 pushes it past 127 B -> rel32 -> 2+ rounds)
+        const WfOptPhysMop jcc1 = { WF_MOP2_JCC, 0u, 4u, 0u, none, none, none, none, 1, 0 };
+        const WfOptPhysMop jcc2 = { WF_MOP2_JCC, 0u, 5u, 0u, none, none, none, none, 2, 0 };
+        const WfOptPhysMop call0 = { WF_MOP2_CALL_REL, 0u, 0u, 0u, 0u, none, none, none, 0, 0 };
+        const WfOptPhysMop lea1 = { WF_MACH_LEA_LABEL, 8u, 0u, BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_RIP, 0u, none, none, none, 1, 0 };
+        const WfOptPhysMop jmp0 = { WF_MOP2_JMP, 0u, 0u, 0u, none, none, none, none, 0, 0 };
+        enc_push(&s, jcc1);
+        enc_push(&s, jcc2);
+        enc_push(&s, lea1);
+        for (uint32_t i = 0u; i < 36u; i += 1u)
+        {
+            enc_push(&s, add_op); // 36 * 3B = 108 B
+        }
+        const uint32_t call_op_idx = s.op_count;
+        enc_push(&s, call0); // 5 B immediately before aligned op L1
+        const uint32_t l1_op = s.op_count;
+        for (uint32_t i = 0u; i < 6u; i += 1u)
+        {
+            enc_push(&s, add_op); // 18 B loop body
+        }
+        const WfOptPhysMop jcc_back = { WF_MOP2_JCC, 0u, 5u, 0u, none, none, none, none, 1, 0 };
+        enc_push(&s, jcc_back); // back-edge to aligned L1
+        const uint32_t l2_op = s.op_count;
+        enc_push(&s, jmp0); // backward jump to L0 across aligned L1 (also crosses rel8 limit)
+        enc_push(&s, ret_op);
+        enc_label(&s, 0u);
+        enc_label(&s, l1_op);
+        enc_label(&s, l2_op);
+        enc_end(&s);
+
+        const WfOptEncAlign aligns[2] = {
+            { .op_idx = l1_op, .span_op = 0u, .align_log2 = 5u, .max_pad = 31u },
+            { .op_idx = l2_op, .span_op = 0u, .align_log2 = 6u, .max_pad = 63u },
+        };
+        EncOutput o;
+        ok = enc_output_init(&o, &s);
+        if (ok)
+        {
+            const WfOptEncJob job = {
+                .ops = s.ops,
+                .op_count = s.op_count,
+                .label_count = s.label_count,
+                .label_op = s.labels,
+                .label_off = o.label_off,
+                .out = o.text,
+                .out_cap = o.text_cap,
+                .text_base = 0u,
+                .relocs = o.relocs,
+                .reloc_cap = o.reloc_cap,
+                .isa = BUSTER_WF_ENC_ISA_ALL,
+                .aligns = aligns,
+                .align_count = 2u,
+            };
+            const WfOptEncResult r = wf_opt_enc_job(&job, work);
+            o.chunk_off[0] = 0u;
+            o.chunk_off[1] = r.bytes;
+            o.text_used = r.bytes;
+            o.reloc_count = r.reloc_count;
+            const uint32_t rel_off = r.reloc_count == 1u ? o.relocs[0].offset : UINT32_MAX;
+            const bool aligned_ok = (o.label_off[1] & 31u) == 0u && (o.label_off[2] & 63u) == 0u;
+            // CALL_REL immediately before aligned L1 must place its 4-byte disp before the NOP padding (opcode 0xE8 at rel_off - 1).
+            const bool rel_ok = r.reloc_count == 1u && rel_off > 0u && rel_off + 4u <= o.label_off[1] && o.text[rel_off - 1u] == 0xE8u;
+            ok = r.status == WF_ENC_OK && aligned_ok && rel_ok && r.align_pad_bytes > 0u && r.long_branches >= 2u;
+            if (!ok)
+            {
+                fprintf(stderr, "align: coupled relax failed: status=%u l1=%u l2=%u rel=%u call_idx=%u pad=%u long=%u\n",
+                        r.status, o.label_off[1], o.label_off[2], rel_off, call_op_idx, r.align_pad_bytes, r.long_branches);
+            }
+            if (ok)
+            {
+                char asm_path[128];
+                char ours_path[128];
+                char llvm_path[128];
+                snprintf(asm_path, sizeof(asm_path), "%s/align.s", tools->dir);
+                snprintf(ours_path, sizeof(ours_path), "%s/align.ours.o", tools->dir);
+                snprintf(llvm_path, sizeof(llvm_path), "%s/align.llvm.o", tools->dir);
+                char* argv[] = { (char*)tools->clang, "-c", "-x", "assembler", asm_path, "-o", llvm_path, NULL };
+                char* const said = enc_write_object(ours_path, &s, &o) && enc_write_asm(asm_path, &s, false) ? wf_obj_run(argv, NULL, 0u) : NULL;
+                WfObj ours;
+                WfObj llvm;
+                char why[1024] = "clang did not assemble align.s";
+                memset(&ours, 0, sizeof(ours));
+                memset(&llvm, 0, sizeof(llvm));
+                ok = said != NULL && wf_obj_load(&ours, ours_path, tools->objdump, tools->readobj) &&
+                     wf_obj_load(&llvm, llvm_path, tools->objdump, tools->readobj) && wf_obj_same(&ours, &llvm, why, sizeof(why));
+                if (!ok)
+                {
+                    fprintf(stderr, "align: LLVM MC parity failed: %s\n", why);
+                }
+                free(said);
+                wf_obj_free(&ours);
+                wf_obj_free(&llvm);
+                (void)unlink(asm_path);
+                (void)unlink(ours_path);
+                (void)unlink(llvm_path);
+            }
+            enc_output_free(&o);
+        }
+        enc_free(&s);
+    }
+
+    // 5. Invalid alignment directives must be refused cleanly.
+    if (ok)
+    {
+        const WfOptPhysMop two[2] = { add_op, ret_op };
+        const WfOptEncAlign bad_unsorted[2] = {
+            { .op_idx = 1u, .span_op = 0u, .align_log2 = 5u, .max_pad = 31u },
+            { .op_idx = 1u, .span_op = 0u, .align_log2 = 5u, .max_pad = 31u },
+        };
+        const WfOptEncAlign bad_log0 = { .op_idx = 0u, .span_op = 0u, .align_log2 = 0u, .max_pad = 31u };
+        const WfOptEncAlign bad_log8 = { .op_idx = 0u, .span_op = 0u, .align_log2 = 8u, .max_pad = 31u };
+        const WfOptEncAlign bad_op = { .op_idx = 3u, .span_op = 0u, .align_log2 = 5u, .max_pad = 31u };
+        const WfOptEncAlign bad_span_le = { .op_idx = 1u, .span_op = 1u, .align_log2 = 6u, .max_pad = 47u };
+        const WfOptEncAlign bad_span_hi = { .op_idx = 0u, .span_op = 3u, .align_log2 = 6u, .max_pad = 47u };
+        const struct
+        {
+            const WfOptEncAlign* aligns;
+            uint32_t count;
+        } bads[] = {
+            { NULL, 1u },
+            { bad_unsorted, 2u },
+            { &bad_log0, 1u },
+            { &bad_log8, 1u },
+            { &bad_op, 1u },
+            { &bad_span_le, 1u },
+            { &bad_span_hi, 1u },
+        };
+        for (uint32_t i = 0u; i < sizeof(bads) / sizeof(bads[0]) && ok; i += 1u)
+        {
+            const WfOptEncJob job = {
+                .ops = two,
+                .op_count = 2u,
+                .out = out,
+                .out_cap = sizeof(out),
+                .relocs = relocs,
+                .reloc_cap = 64u,
+                .isa = BUSTER_WF_ENC_ISA_ALL,
+                .aligns = bads[i].aligns,
+                .align_count = bads[i].count,
+            };
+            const WfOptEncResult r = wf_opt_enc_job(&job, work);
+            ok = r.status == WF_ENC_ERR_OP;
+            if (!ok)
+            {
+                fprintf(stderr, "align: invalid case %u not refused (status=%u)\n", i, r.status);
+            }
+        }
+    }
+
+    if (ok && !quiet)
+    {
+        printf("  alignment  1..63B canonical Zen 5 NOPs, 32B/64B conditional spans, coupled relax + LLVM MC parity, 7 refusals\n");
+    }
+    return ok;
+}
+
+// Indirect calls into freshly mmap'd JIT code pages bypass Clang UBSan's -fsanitize=function preamble check at [fn - 8].
+static __attribute__((no_sanitize("function"))) uint64_t enc_call_u64_u64(const void* code, uint64_t x)
+{
+    typedef uint64_t (*Fn)(uint64_t);
+    const Fn fn = (Fn)(uintptr_t)code;
+    return fn(x);
+}
+
+static __attribute__((no_sanitize("function"))) void enc_call_void_p2(const void* code, uint8_t* dst, const uint8_t* src)
+{
+    typedef void (*Fn)(uint8_t*, const uint8_t*);
+    const Fn fn = (Fn)(uintptr_t)code;
+    fn(dst, src);
+}
+
+// Nested-loop / alignment controls (#5525): verifies final padded spans under nested directives (both dropping
+// wasted outer padding when inner padding overflows 64B and aligning both inside one 64B line with live execution
+// + LLVM MC parity), plus branch growth shrinking a later alignment pad.
+static bool enc_test_alignment_nested(const EncTools* tools, WfOptEncWork* work, bool quiet)
+{
+    const uint8_t none = BUSTER_WF_ENC_TEST_NONE;
+    const WfOptPhysMop add_op = { WF_MOP2_ADD_RR, 8u, 0u, 0u, 1u, 1u, 2u, none, 0, 0 }; // 3 B
+    const WfOptPhysMop ret_op = { WF_MOP2_RET, 8u, 0u, 0u, none, none, none, none, 0, 0 };
+    uint8_t out[4096];
+    WfOptEncReloc relocs[64];
+    uint32_t label_off[16];
+    bool ok = true;
+
+    // Control A: nested unconditional 32B align inside a conditional 64B span pushes the aligned outer span to
+    // 39 + 29 = 68B (> 64B), so K-Enc must drop the outer directive's wasted padding while keeping inner 32B aligned.
+    {
+        WfOptPhysMop ops[13];
+        for (uint32_t i = 0u; i < 13u; i += 1u)
+        {
+            ops[i] = add_op;
+        }
+        const uint32_t lbls[3] = { 0u, 1u, 13u };
+        const WfOptEncAlign aligns[2] = {
+            { .op_idx = 0u, .span_op = 13u, .align_log2 = 6u, .max_pad = 47u },
+            { .op_idx = 1u, .span_op = 0u, .align_log2 = 5u, .max_pad = 31u },
+        };
+        const WfOptEncJob job = {
+            .ops = ops,
+            .op_count = 13u,
+            .label_count = 3u,
+            .label_op = lbls,
+            .label_off = label_off,
+            .out = out,
+            .out_cap = sizeof(out),
+            .text_base = 24u,
+            .relocs = relocs,
+            .reloc_cap = 64u,
+            .isa = BUSTER_WF_ENC_ISA_ALL,
+            .aligns = aligns,
+            .align_count = 2u,
+        };
+        const WfOptEncResult r = wf_opt_enc_job(&job, work);
+        ok = r.status == WF_ENC_OK && r.align_pad_bytes == 5u && label_off[0] == 0u && ((24u + label_off[1]) & 31u) == 0u &&
+             label_off[1] == 8u && label_off[2] == 44u;
+        if (!ok)
+        {
+            fprintf(stderr, "align-nested A: status=%u pad=%u l0=%u l1=%u l2=%u\n", r.status, r.align_pad_bytes, label_off[0],
+                    label_off[1], label_off[2]);
+        }
+    }
+
+    // Control B: executable nested loop where inner 32B pad pushes an initially uncrossing 20B outer loop across
+    // 64B (42 + 20 = 62 <= 64 unpadded, 42 + 20 + 17 = 79 > 64), and aligning outer to 64B fits both inside one
+    // 64B line ([64, 111)). Checks exact final offsets, live silicon result parity, and LLVM MC parity.
+    if (ok)
+    {
+        EncStream s;
+        memset(&s, 0, sizeof(s));
+        enc_begin(&s);
+        const WfOptPhysMop xor_eax = { WF_MACH_XOR_ZERO, 4u, 0u, 0u, BUSTER_WF_B2_GPR_RAX, none, none, none, 0, 0 }; // 2 B
+        const WfOptPhysMop nop_add = { WF_MOP2_ADD_RR, 8u, 0u, 0u, BUSTER_WF_B2_GPR_R8, BUSTER_WF_B2_GPR_R8, BUSTER_WF_B2_GPR_R9, none, 0, 0 }; // 3 B
+        const WfOptPhysMop pad_rax = { WF_MOP2_ADD_RR, 8u, 0u, 0u, BUSTER_WF_B2_GPR_RAX, BUSTER_WF_B2_GPR_RAX, BUSTER_WF_B2_GPR_RAX, none, 0, 0 }; // 3 B
+        const WfOptPhysMop mov_rcx3 = { WF_MOP2_MOV_RI32, 4u, 0u, BUSTER_WF_PMOP_F_HAS_IMM, BUSTER_WF_B2_GPR_RCX, none, none, none, 3, 0 }; // 5 B
+        const WfOptPhysMop add_rax_rdi = { WF_MOP2_ADD_RR, 8u, 0u, 0u, BUSTER_WF_B2_GPR_RAX, BUSTER_WF_B2_GPR_RAX, BUSTER_WF_B2_GPR_RDI, none, 0, 0 }; // 3 B
+        const WfOptPhysMop sub_rcx1 = { WF_MOP2_SUB_RI, 8u, 0u, BUSTER_WF_PMOP_F_HAS_IMM, BUSTER_WF_B2_GPR_RCX, BUSTER_WF_B2_GPR_RCX, none, none, 1, 0 }; // 4 B
+        const WfOptPhysMop jne_inner = { WF_MOP2_JCC, 0u, 5u, 0u, none, none, none, none, 1, 0 }; // 2 B -> L1
+        const WfOptPhysMop sub_rdi1 = { WF_MOP2_SUB_RI, 8u, 0u, BUSTER_WF_PMOP_F_HAS_IMM, BUSTER_WF_B2_GPR_RDI, BUSTER_WF_B2_GPR_RDI, none, none, 1, 0 }; // 4 B
+        const WfOptPhysMop jne_outer = { WF_MOP2_JCC, 0u, 5u, 0u, none, none, none, none, 0, 0 }; // 2 B -> L0
+        // Prefix total = 2 + 1 + 13 * 3 = 42 B before L0 (leaves 22 B to 64B line end).
+        const WfOptPhysMop raw_nop = { WF_MACH_RAW, 1u, 0u, 0u, none, none, none, none, 0x90, 0 }; // 1 B
+        enc_push(&s, xor_eax);
+        enc_push(&s, raw_nop);
+        for (uint32_t i = 0u; i < 13u; i += 1u)
+        {
+            enc_push(&s, i == 0u ? pad_rax : nop_add);
+        }
+        // Prefix total = 2 + 1 + 13 * 3 = 42 B.
+        const uint32_t l_outer = s.op_count;
+        enc_push(&s, mov_rcx3);
+        const uint32_t l_inner = s.op_count;
+        enc_push(&s, add_rax_rdi);
+        enc_push(&s, sub_rcx1);
+        enc_push(&s, jne_inner);
+        enc_push(&s, sub_rdi1);
+        enc_push(&s, jne_outer);
+        const uint32_t l_end = s.op_count;
+        enc_push(&s, ret_op);
+        enc_label(&s, l_outer);
+        enc_label(&s, l_inner);
+        enc_label(&s, l_end);
+        enc_end(&s);
+
+        const WfOptEncAlign aligns[2] = {
+            { .op_idx = l_outer, .span_op = l_end, .align_log2 = 6u, .max_pad = 47u },
+            { .op_idx = l_inner, .span_op = 0u, .align_log2 = 5u, .max_pad = 31u },
+        };
+        EncOutput o;
+        ok = enc_output_init(&o, &s);
+        if (ok)
+        {
+            const WfOptEncJob job = {
+                .ops = s.ops,
+                .op_count = s.op_count,
+                .label_count = s.label_count,
+                .label_op = s.labels,
+                .label_off = o.label_off,
+                .out = o.text,
+                .out_cap = o.text_cap,
+                .text_base = 0u,
+                .relocs = o.relocs,
+                .reloc_cap = o.reloc_cap,
+                .isa = BUSTER_WF_ENC_ISA_ALL,
+                .aligns = aligns,
+                .align_count = 2u,
+            };
+            const WfOptEncResult r = wf_opt_enc_job(&job, work);
+            o.chunk_off[0] = 0u;
+            o.chunk_off[1] = r.bytes;
+            o.text_used = r.bytes;
+            o.reloc_count = r.reloc_count;
+            const uint32_t outer_s = o.label_off[0];
+            const uint32_t inner_s = o.label_off[1];
+            const uint32_t outer_e = o.label_off[2];
+            const bool offsets_ok = r.status == WF_ENC_OK && outer_s == 64u && inner_s == 96u && (outer_s & 63u) == 0u &&
+                                    (inner_s & 31u) == 0u && outer_e > outer_s && (outer_s >> 6) == ((outer_e - 1u) >> 6);
+            ok = offsets_ok;
+            if (!ok)
+            {
+                fprintf(stderr, "align-nested B: status=%u outer=[%u,%u) inner=%u pad=%u\n", r.status, outer_s, outer_e, inner_s, r.align_pad_bytes);
+            }
+            if (ok)
+            {
+                uint8_t* const exec_pg = (uint8_t*)mmap(NULL, 4096u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                if (exec_pg != MAP_FAILED)
+                {
+                    memcpy(exec_pg, o.text, r.bytes);
+                    if (mprotect(exec_pg, 4096u, PROT_READ | PROT_EXEC) == 0)
+                    {
+                        const uint64_t r10 = enc_call_u64_u64(exec_pg, 10u);
+                        const uint64_t r100 = enc_call_u64_u64(exec_pg, 100u);
+                        ok = r10 == 165u && r100 == 15150u;
+                        if (!ok)
+                        {
+                            fprintf(stderr, "align-nested B exec: fn(10)=%llu fn(100)=%llu\n", (unsigned long long)r10, (unsigned long long)r100);
+                        }
+                    }
+                    (void)munmap(exec_pg, 4096u);
+                }
+            }
+            if (ok)
+            {
+                char asm_path[128];
+                char ours_path[128];
+                char llvm_path[128];
+                snprintf(asm_path, sizeof(asm_path), "%s/align_nested.s", tools->dir);
+                snprintf(ours_path, sizeof(ours_path), "%s/align_nested.ours.o", tools->dir);
+                snprintf(llvm_path, sizeof(llvm_path), "%s/align_nested.llvm.o", tools->dir);
+                char* argv[] = { (char*)tools->clang, "-c", "-x", "assembler", asm_path, "-o", llvm_path, NULL };
+                char* const said = enc_write_object(ours_path, &s, &o) && enc_write_asm(asm_path, &s, false) ? wf_obj_run(argv, NULL, 0u) : NULL;
+                WfObj ours;
+                WfObj llvm;
+                char why[1024] = "clang did not assemble align_nested.s";
+                memset(&ours, 0, sizeof(ours));
+                memset(&llvm, 0, sizeof(llvm));
+                ok = said != NULL && wf_obj_load(&ours, ours_path, tools->objdump, tools->readobj) &&
+                     wf_obj_load(&llvm, llvm_path, tools->objdump, tools->readobj) && wf_obj_same(&ours, &llvm, why, sizeof(why));
+                if (!ok)
+                {
+                    fprintf(stderr, "align-nested B LLVM parity: %s\n", why);
+                }
+                free(said);
+                wf_obj_free(&ours);
+                wf_obj_free(&llvm);
+                (void)unlink(asm_path);
+                (void)unlink(ours_path);
+                (void)unlink(llvm_path);
+            }
+            enc_output_free(&o);
+        }
+        enc_free(&s);
+    }
+
+    // Control C: branch growth shrinking a later 32B alignment pad (coupled monotonic convergence + LLVM parity).
+    if (ok)
+    {
+        EncStream s;
+        memset(&s, 0, sizeof(s));
+        enc_begin(&s);
+        const WfOptPhysMop jcc_far = { WF_MOP2_JCC, 0u, 4u, 0u, none, none, none, none, 1, 0 }; // over ~132B
+        const WfOptPhysMop jcc_near = { WF_MOP2_JCC, 0u, 5u, 0u, none, none, none, none, 0, 0 }; // across align to L0
+        enc_push(&s, jcc_far);
+        enc_push(&s, jcc_near);
+        for (uint32_t i = 0u; i < 20u; i += 1u)
+        {
+            enc_push(&s, add_op); // 60 B
+        }
+        const uint32_t l_mid = s.op_count;
+        for (uint32_t i = 0u; i < 24u; i += 1u)
+        {
+            enc_push(&s, add_op); // 72 B
+        }
+        const uint32_t l_far = s.op_count;
+        enc_push(&s, ret_op);
+        enc_label(&s, l_mid);
+        enc_label(&s, l_far);
+        enc_end(&s);
+        const WfOptEncAlign al = { .op_idx = l_mid, .span_op = 0u, .align_log2 = 5u, .max_pad = 31u };
+        EncOutput o;
+        ok = enc_output_init(&o, &s);
+        if (ok)
+        {
+            const WfOptEncJob job = {
+                .ops = s.ops,
+                .op_count = s.op_count,
+                .label_count = s.label_count,
+                .label_op = s.labels,
+                .label_off = o.label_off,
+                .out = o.text,
+                .out_cap = o.text_cap,
+                .text_base = 0u,
+                .relocs = o.relocs,
+                .reloc_cap = o.reloc_cap,
+                .isa = BUSTER_WF_ENC_ISA_ALL,
+                .aligns = &al,
+                .align_count = 1u,
+            };
+            const WfOptEncResult r = wf_opt_enc_job(&job, work);
+            o.chunk_off[0] = 0u;
+            o.chunk_off[1] = r.bytes;
+            o.text_used = r.bytes;
+            o.reloc_count = r.reloc_count;
+            // Initially jcc_far=2, jcc_near=2, 20*3=60 -> l_mid at 64 (pad 0), l_far at 136 -> jcc_far grows +4B (6B),
+            // shifting l_mid to 68 -> 32B align pads +28B to 96! Repeat with text_base=4: l_mid starts at 68 (pad 28),
+            // jcc_far grows +4B -> l_mid moves to 72 -> pad shrinks 28 -> 24!
+            ok = r.status == WF_ENC_OK && (o.label_off[0] & 31u) == 0u && r.long_branches >= 1u;
+            if (ok)
+            {
+                const WfOptEncJob job_shrink = {
+                    .ops = s.ops,
+                    .op_count = s.op_count,
+                    .label_count = s.label_count,
+                    .label_op = s.labels,
+                    .label_off = label_off,
+                    .out = out,
+                    .out_cap = sizeof(out),
+                    .text_base = 4u,
+                    .relocs = relocs,
+                    .reloc_cap = 64u,
+                    .isa = BUSTER_WF_ENC_ISA_ALL,
+                    .aligns = &al,
+                    .align_count = 1u,
+                };
+                const WfOptEncResult rs = wf_opt_enc_job(&job_shrink, work);
+                ok = rs.status == WF_ENC_OK && ((4u + label_off[0]) & 31u) == 0u && rs.align_pad_bytes == 24u;
+                if (!ok)
+                {
+                    fprintf(stderr, "align-nested C shrink: status=%u l0=%u pad=%u\n", rs.status, label_off[0], rs.align_pad_bytes);
+                }
+            }
+            if (ok)
+            {
+                char asm_path[128];
+                char ours_path[128];
+                char llvm_path[128];
+                snprintf(asm_path, sizeof(asm_path), "%s/align_shrink.s", tools->dir);
+                snprintf(ours_path, sizeof(ours_path), "%s/align_shrink.ours.o", tools->dir);
+                snprintf(llvm_path, sizeof(llvm_path), "%s/align_shrink.llvm.o", tools->dir);
+                char* argv[] = { (char*)tools->clang, "-c", "-x", "assembler", asm_path, "-o", llvm_path, NULL };
+                char* const said = enc_write_object(ours_path, &s, &o) && enc_write_asm(asm_path, &s, false) ? wf_obj_run(argv, NULL, 0u) : NULL;
+                WfObj ours;
+                WfObj llvm;
+                char why[1024] = "clang did not assemble align_shrink.s";
+                memset(&ours, 0, sizeof(ours));
+                memset(&llvm, 0, sizeof(llvm));
+                ok = said != NULL && wf_obj_load(&ours, ours_path, tools->objdump, tools->readobj) &&
+                     wf_obj_load(&llvm, llvm_path, tools->objdump, tools->readobj) && wf_obj_same(&ours, &llvm, why, sizeof(why));
+                if (!ok)
+                {
+                    fprintf(stderr, "align-nested C LLVM parity: %s\n", why);
+                }
+                free(said);
+                wf_obj_free(&ours);
+                wf_obj_free(&llvm);
+                (void)unlink(asm_path);
+                (void)unlink(ours_path);
+                (void)unlink(llvm_path);
+            }
+            enc_output_free(&o);
+        }
+        enc_free(&s);
+    }
+
+    if (ok && !quiet)
+    {
+        printf("  nested-aln nested-loop overflow drop, dual 64B/32B live exec + LLVM MC parity, shrinking-pad relaxation\n");
+    }
+    return ok;
+}
+
+// Live AVX-512 silicon execution of K-Enc-encoded EVEX disp32 (+-8192B), rbp/r12/r13 Mod=01/SIB, {1to8} FMA,
+// T1S vpcompress{b,d,q} (N=1/4/8), vpermb reversal, and optional 512-bit vpclmulqdq (ported from wide encoder suite).
+// On hosts without AVX-512 (e.g. x86-64-v3 CI), every instruction still encodes and passes K-Enc checks while silicon
+// execution is skipped (#6407 host-feature-aware execution policy).
+static bool enc_test_wide_silicon(WfOptEncWork* work, bool quiet)
+{
+    __builtin_cpu_init();
+    const bool has_avx512 = __builtin_cpu_supports("x86-64-v4") != 0 && __builtin_cpu_supports("avx512vbmi") != 0 &&
+                            __builtin_cpu_supports("bmi") != 0 && __builtin_cpu_supports("bmi2") != 0;
+    const bool has_vbmi2 = __builtin_cpu_supports("avx512vbmi2") != 0;
+    const bool has_vpclmul = __builtin_cpu_supports("vpclmulqdq") != 0;
+    const bool emit_vbmi2 = !has_avx512 || has_vbmi2;
+    const bool emit_vpclmul = !has_avx512 || has_vpclmul;
+
+    const uint8_t none = BUSTER_WF_ENC_TEST_NONE;
+    const uint8_t mem = BUSTER_WF_PMOP_F_HAS_MEM;
+    const uint8_t rdi = BUSTER_WF_B2_GPR_RDI;
+    const uint8_t rsi = BUSTER_WF_B2_GPR_RSI;
+    const uint8_t rbp = BUSTER_WF_B2_GPR_RBP;
+    const uint8_t r12 = BUSTER_WF_B2_GPR_R12;
+    const uint8_t r13 = BUSTER_WF_B2_GPR_R13;
+    const uint8_t z16 = BUSTER_WF_B2_XMM_HIGH_BASE + 0u;
+    const uint8_t z17 = BUSTER_WF_B2_XMM_HIGH_BASE + 1u;
+    const uint8_t z18 = BUSTER_WF_B2_XMM_HIGH_BASE + 2u;
+    const uint8_t z19 = BUSTER_WF_B2_XMM_HIGH_BASE + 3u;
+    const uint8_t z20 = BUSTER_WF_B2_XMM_HIGH_BASE + 4u;
+    const uint8_t z21 = BUSTER_WF_B2_XMM_HIGH_BASE + 5u;
+    const uint8_t k1 = BUSTER_WF_B2_KMASK_BASE + 1u;
+    WfOptPhysMop ops[48];
+    uint32_t n = 0u;
+    // Prologue: save rbp, r12, r13; rbp = r13 = rsi (src_mid); r12 = rdi (dst_mid).
+    ops[n++] = (WfOptPhysMop){ WF_MACH_PUSH, 8u, 0u, 0u, none, rbp, none, none, 0, 0 };
+    ops[n++] = (WfOptPhysMop){ WF_MACH_PUSH, 8u, 0u, 0u, none, r12, none, none, 0, 0 };
+    ops[n++] = (WfOptPhysMop){ WF_MACH_PUSH, 8u, 0u, 0u, none, r13, none, none, 0, 0 };
+    ops[n++] = (WfOptPhysMop){ WF_MOP2_MOV_RR, 8u, 0u, 0u, rbp, rsi, none, none, 0, 0 };
+    ops[n++] = (WfOptPhysMop){ WF_MOP2_MOV_RR, 8u, 0u, 0u, r12, rdi, none, none, 0, 0 };
+    ops[n++] = (WfOptPhysMop){ WF_MOP2_MOV_RR, 8u, 0u, 0u, r13, rsi, none, none, 0, 0 };
+    // rbp disp0 (Mod=01 disp8=0), r12 SIB 0x24, +-8192/+8256 EVEX disp32 (>8B encoding, #5287).
+    ops[n++] = (WfOptPhysMop){ wf_vi_op(WF_VI_LOAD_Q), 64u, wf_vi_cs(WF_VI_LOAD_Q), mem, z16, rbp, none, none, 0, 0 };
+    ops[n++] = (WfOptPhysMop){ wf_vi_op(WF_VI_STORE_Q), 64u, wf_vi_cs(WF_VI_STORE_Q), mem, none, r12, none, z16, 0, 0 };
+    ops[n++] = (WfOptPhysMop){ wf_vi_op(WF_VI_LOAD_Q), 64u, wf_vi_cs(WF_VI_LOAD_Q), mem, z17, rbp, none, none, 8192, 0 };
+    ops[n++] = (WfOptPhysMop){ wf_vi_op(WF_VI_STORE_Q), 64u, wf_vi_cs(WF_VI_STORE_Q), mem, none, r12, none, z17, 8192, 0 };
+    ops[n++] = (WfOptPhysMop){ wf_vi_op(WF_VI_LOAD_Q), 64u, wf_vi_cs(WF_VI_LOAD_Q), mem, z18, r13, none, none, -8256, 0 };
+    ops[n++] = (WfOptPhysMop){ wf_vi_op(WF_VI_STORE_Q), 64u, wf_vi_cs(WF_VI_STORE_Q), mem, none, r12, none, z18, -8256, 0 };
+    // vpermb reversal: z18 = perm(idx=[rbp+64], table=z16) -> [r12+64].
+    ops[n++] = (WfOptPhysMop){ wf_vi_op(WF_VI_LOAD_Q), 64u, wf_vi_cs(WF_VI_LOAD_Q), mem, z19, rbp, none, none, 64, 0 };
+    ops[n++] = (WfOptPhysMop){ wf_vi_op(WF_VI_PERM_B), 64u, wf_vi_cs(WF_VI_PERM_B), 0u, z18, z19, z16, none, 0, 0 };
+    ops[n++] = (WfOptPhysMop){ wf_vi_op(WF_VI_STORE_Q), 64u, wf_vi_cs(WF_VI_STORE_Q), mem, none, r12, none, z18, 64, 0 };
+    // T1: vfmadd231pd z19 += z20 * {1to8}[rbp + 1024] -> [r12 + 128] (disp32 > 127*8).
+    ops[n++] = (WfOptPhysMop){ wf_vi_op(WF_VI_LOAD_Q), 64u, wf_vi_cs(WF_VI_LOAD_Q), mem, z19, rbp, none, none, 128, 0 };
+    ops[n++] = (WfOptPhysMop){ wf_vi_op(WF_VI_LOAD_Q), 64u, wf_vi_cs(WF_VI_LOAD_Q), mem, z20, rbp, none, none, 192, 0 };
+    ops[n++] = (WfOptPhysMop){ wf_vi_op(WF_VI_MADD231_PD), 64u, wf_vi_cs(WF_VI_MADD231_PD), (uint8_t)(mem | BUSTER_WF_VI_F_REPEAT), z19, z19, z20, rbp, 1024, 0 };
+    ops[n++] = (WfOptPhysMop){ wf_vi_op(WF_VI_STORE_Q), 64u, wf_vi_cs(WF_VI_STORE_Q), mem, none, r12, none, z19, 128, 0 };
+    // T2: k1 = [rbp + 256]; vpcompressd (N=4: -512 disp8, +512 disp32), vpcompressq (N=8: -1024 disp8, +1024 disp32), optional vpcompressb (VBMI2).
+    ops[n++] = (WfOptPhysMop){ wf_vi_op(WF_VI_K_MOV), 8u, wf_vi_cs(WF_VI_K_MOV), mem, k1, rbp, none, none, 256, 0 };
+    ops[n++] = (WfOptPhysMop){ wf_vi_op(WF_VI_COMPRESS_D), 64u, (uint8_t)(wf_vi_cs(WF_VI_COMPRESS_D) | 1u), mem, none, r12, none, z16, -512, 0 };
+    ops[n++] = (WfOptPhysMop){ wf_vi_op(WF_VI_COMPRESS_D), 64u, (uint8_t)(wf_vi_cs(WF_VI_COMPRESS_D) | 1u), mem, none, r12, none, z16, 512, 0 };
+    ops[n++] = (WfOptPhysMop){ wf_vi_op(WF_VI_COMPRESS_Q), 64u, (uint8_t)(wf_vi_cs(WF_VI_COMPRESS_Q) | 1u), mem, none, r12, none, z16, -1024, 0 };
+    ops[n++] = (WfOptPhysMop){ wf_vi_op(WF_VI_COMPRESS_Q), 64u, (uint8_t)(wf_vi_cs(WF_VI_COMPRESS_Q) | 1u), mem, none, r12, none, z16, 1024, 0 };
+    if (emit_vbmi2)
+    {
+        ops[n++] = (WfOptPhysMop){ wf_vi_op(WF_VI_COMPRESS_B), 64u, (uint8_t)(wf_vi_cs(WF_VI_COMPRESS_B) | 1u), mem, none, r12, none, z16, -128, 0 };
+        ops[n++] = (WfOptPhysMop){ wf_vi_op(WF_VI_COMPRESS_B), 64u, (uint8_t)(wf_vi_cs(WF_VI_COMPRESS_B) | 1u), mem, none, r12, none, z16, 256, 0 };
+    }
+    if (emit_vpclmul)
+    {
+        ops[n++] = (WfOptPhysMop){ wf_vi_op(WF_VI_CLMUL_Q), 64u, wf_vi_cs(WF_VI_CLMUL_Q), mem, z21, z16, rbp, none, 320, 0x00 };
+        ops[n++] = (WfOptPhysMop){ wf_vi_op(WF_VI_STORE_Q), 64u, wf_vi_cs(WF_VI_STORE_Q), mem, none, r12, none, z21, 320, 0 };
+    }
+    // Epilogue: vzeroupper; pop r13, r12, rbp; ret.
+    ops[n++] = (WfOptPhysMop){ wf_vi_op(WF_VI_ZEROUPPER), 16u, wf_vi_cs(WF_VI_ZEROUPPER), 0u, none, none, none, none, 0, 0 };
+    ops[n++] = (WfOptPhysMop){ WF_MACH_POP, 8u, 0u, 0u, r13, none, none, none, 0, 0 };
+    ops[n++] = (WfOptPhysMop){ WF_MACH_POP, 8u, 0u, 0u, r12, none, none, none, 0, 0 };
+    ops[n++] = (WfOptPhysMop){ WF_MACH_POP, 8u, 0u, 0u, rbp, none, none, none, 0, 0 };
+    ops[n++] = (WfOptPhysMop){ WF_MOP2_RET, 8u, 0u, 0u, none, none, none, none, 0, 0 };
+
+    const size_t page_sz = 4096u;
+    const size_t buf_sz = 32768u;
+    const size_t mid = 16384u;
+    uint8_t* const exec_pg = (uint8_t*)mmap(NULL, page_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    uint8_t* const src = has_avx512 ? (uint8_t*)calloc(1u, buf_sz) : NULL;
+    uint8_t* const dst = has_avx512 ? (uint8_t*)calloc(1u, buf_sz) : NULL;
+    WfOptEncReloc rels[8];
+    uint32_t encoded_bytes = 0u;
+    bool ok = exec_pg != MAP_FAILED && (!has_avx512 || (src != NULL && dst != NULL));
+    if (ok)
+    {
+        const WfOptEncJob job = {
+            .ops = ops,
+            .op_count = n,
+            .out = exec_pg,
+            .out_cap = (uint32_t)page_sz,
+            .relocs = rels,
+            .reloc_cap = 8u,
+            .isa = BUSTER_WF_ENC_ISA_ALL,
+        };
+        const WfOptEncResult r = wf_opt_enc_job(&job, work);
+        encoded_bytes = r.bytes;
+        ok = r.status == WF_ENC_OK && r.bytes > 0u;
+    }
+    if (ok && has_avx512)
+    {
+        ok = mprotect(exec_pg, page_sz, PROT_READ | PROT_EXEC) == 0;
+        if (ok)
+        {
+            for (uint32_t i = 0u; i < 64u; i += 1u)
+            {
+                src[mid + i] = (uint8_t)(i + 1u);
+                src[mid + 64u + i] = (uint8_t)(63u - i);
+                src[mid + 8192u + i] = (uint8_t)(0xA0u ^ i);
+                src[mid - 8256u + i] = (uint8_t)(0x55u ^ i);
+            }
+            // Low qwords of [mid + 0] for vpclmulqdq: set byte 0 of each 16B lane to 3 (rest kept nonzero in upper bytes).
+            for (uint32_t lane = 0u; lane < 4u; lane += 1u)
+            {
+                const uint64_t a_val = 3u;
+                const uint64_t b_val = 5u;
+                memcpy(src + mid + (size_t)lane * 16u, &a_val, 8u);
+                memcpy(src + mid + 320u + (size_t)lane * 16u, &b_val, 8u);
+            }
+            for (uint32_t i = 0u; i < 8u; i += 1u)
+            {
+                const double a = (double)(i + 1u);
+                const double b = (double)(2u * i + 3u);
+                memcpy(src + mid + 128u + (size_t)i * 8u, &a, 8u);
+                memcpy(src + mid + 192u + (size_t)i * 8u, &b, 8u);
+            }
+            const double scalar = 2.5;
+            memcpy(src + mid + 1024u, &scalar, 8u);
+            const uint64_t km_val = UINT64_C(0x000000000000000B); // bits 0, 1, 3
+            memcpy(src + mid + 256u, &km_val, 8u);
+
+            enc_call_void_p2(exec_pg, dst + mid, src + mid);
+
+            ok = memcmp(dst + mid, src + mid, 64u) == 0 && memcmp(dst + mid + 8192u, src + mid + 8192u, 64u) == 0 &&
+                 memcmp(dst + mid - 8256u, src + mid - 8256u, 64u) == 0;
+            for (uint32_t i = 0u; i < 64u && ok; i += 1u)
+            {
+                ok = dst[mid + 64u + i] == src[mid + (63u - i)];
+            }
+            for (uint32_t i = 0u; i < 8u && ok; i += 1u)
+            {
+                double got = 0.0;
+                memcpy(&got, dst + mid + 128u + (size_t)i * 8u, 8u);
+                const double want = (double)(i + 1u) + (double)(2u * i + 3u) * 2.5;
+                ok = got == want;
+            }
+            static const uint32_t sel[3] = { 0u, 1u, 3u };
+            for (uint32_t j = 0u; j < 3u && ok; j += 1u)
+            {
+                ok = memcmp(dst + mid - 512u + (size_t)j * 4u, src + mid + (size_t)sel[j] * 4u, 4u) == 0 &&
+                     memcmp(dst + mid + 512u + (size_t)j * 4u, src + mid + (size_t)sel[j] * 4u, 4u) == 0 &&
+                     memcmp(dst + mid - 1024u + (size_t)j * 8u, src + mid + (size_t)sel[j] * 8u, 8u) == 0 &&
+                     memcmp(dst + mid + 1024u + (size_t)j * 8u, src + mid + (size_t)sel[j] * 8u, 8u) == 0;
+                if (has_vbmi2)
+                {
+                    ok = ok && dst[mid - 128u + j] == src[mid + sel[j]] && dst[mid + 256u + j] == src[mid + sel[j]];
+                }
+            }
+            for (uint32_t lane = 0u; lane < 4u && has_vpclmul && ok; lane += 1u)
+            {
+                uint64_t cl_got = 0u;
+                memcpy(&cl_got, dst + mid + 320u + (size_t)lane * 16u, 8u);
+                ok = cl_got == 0xFu; // 0x3 clmul 0x5 = 0xF
+            }
+            if (!ok)
+            {
+                fprintf(stderr, "silicon: EVEX disp32/rbp/r12/r13/vpermb/fma/vpcompress/vpclmulqdq mismatch\n");
+            }
+        }
+    }
+    if (exec_pg != MAP_FAILED)
+    {
+        (void)munmap(exec_pg, page_sz);
+    }
+    free(src);
+    free(dst);
+    if (ok && !quiet)
+    {
+        if (has_avx512)
+        {
+            printf("  silicon    live AVX-512 EVEX disp32 (+-8192B), rbp/r12/r13, {1to8} FMA, T1S vpcompress, vpermb%s%s\n",
+                   has_vbmi2 ? ", vbmi2" : "", has_vpclmul ? ", vpclmulqdq" : "");
+        }
+        else
+        {
+            printf("  silicon    encoded %u bytes (silicon execution skipped: host lacks AVX-512 F/BW/VL/DQ/CD/VBMI)\n", encoded_bytes);
+        }
+    }
+    return ok;
+}
+
+// Ported wide-encoder boundary & verifier tests (#5525): partition invariance across irregular chunks, RIP
+// INT32_MIN/INT32_MAX signed addend boundaries on EVEX ops, and failing-control verifier mutations.
+static bool enc_test_wide_ported(const EncTools* tools, WfOptEncWork* work, bool quiet)
+{
+    const uint8_t none = BUSTER_WF_ENC_TEST_NONE;
+    const uint8_t rip = BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_RIP;
+    bool ok = true;
+
+    // 1. Partition invariance across irregular chunk sizes on a 140-op branch-free mixed scalar+EVEX stream.
+    {
+        EncStream s;
+        memset(&s, 0, sizeof(s));
+        EncRandom r = { .state = UINT64_C(55251) };
+        for (uint32_t i = 0u; i < 140u; i += 1u)
+        {
+            enc_push(&s, i % 2u == 0u ? enc_vec_make(&r, enc_random(&r, WF_VI_COUNT), 0u)
+                                      : enc_make(&r, &enc_rules[enc_random(&r, BUSTER_WF_ENC_RULE_COUNT)]));
+        }
+        uint8_t ref_bytes[140u * 16u + BUSTER_WF_ENC_OUT_SLACK];
+        uint8_t part_bytes[140u * 16u + BUSTER_WF_ENC_OUT_SLACK];
+        WfOptEncReloc ref_rels[140];
+        WfOptEncReloc part_rels[140];
+        const WfOptEncJob full_job = {
+            .ops = s.ops,
+            .op_count = s.op_count,
+            .out = ref_bytes,
+            .out_cap = sizeof(ref_bytes),
+            .text_base = 0u,
+            .relocs = ref_rels,
+            .reloc_cap = 140u,
+            .isa = BUSTER_WF_ENC_ISA_ALL,
+        };
+        const WfOptEncResult ref = wf_opt_enc_job(&full_job, work);
+        ok = ref.status == WF_ENC_OK;
+        static const uint32_t chunks[] = { 1u, 3u, 7u, 13u, 16u, 17u, 31u, 63u, 64u };
+        uint32_t pos = 0u;
+        uint32_t bpos = 0u;
+        uint32_t rpos = 0u;
+        uint32_t ci = 0u;
+        while (ok && pos < s.op_count)
+        {
+            const uint32_t want = chunks[ci % (sizeof(chunks) / sizeof(chunks[0]))];
+            const uint32_t take = s.op_count - pos < want ? s.op_count - pos : want;
+            const WfOptEncJob pj = {
+                .ops = s.ops + pos,
+                .op_count = take,
+                .out = part_bytes + bpos,
+                .out_cap = (uint32_t)sizeof(part_bytes) - bpos,
+                .text_base = bpos,
+                .relocs = part_rels + rpos,
+                .reloc_cap = 140u - rpos,
+                .isa = BUSTER_WF_ENC_ISA_ALL,
+            };
+            const WfOptEncResult pr = wf_opt_enc_job(&pj, work);
+            ok = pr.status == WF_ENC_OK;
+            pos += take;
+            bpos += pr.bytes;
+            rpos += pr.reloc_count;
+            ci += 1u;
+        }
+        ok = ok && bpos == ref.bytes && rpos == ref.reloc_count && memcmp(part_bytes, ref_bytes, ref.bytes) == 0 &&
+             memcmp(part_rels, ref_rels, (size_t)ref.reloc_count * sizeof(ref_rels[0])) == 0;
+        if (!ok)
+        {
+            fprintf(stderr, "partition: irregular chunk encode differed from single-call encode\n");
+        }
+        enc_free(&s);
+    }
+
+    // 2. EVEX RIP-relative INT32_MIN / INT32_MAX signed addend boundaries + failing-control verifier mutations.
+    if (ok)
+    {
+        const uint8_t z16 = BUSTER_WF_B2_XMM_HIGH_BASE + 0u;
+        const uint8_t z17 = BUSTER_WF_B2_XMM_HIGH_BASE + 1u;
+        EncStream s;
+        memset(&s, 0, sizeof(s));
+        enc_begin(&s);
+        enc_push(&s, (WfOptPhysMop){ wf_vi_op(WF_VI_LOAD_Q), 64u, wf_vi_cs(WF_VI_LOAD_Q), rip, z16, none, none, none, INT32_MIN + 4, 0 });
+        enc_push(&s, (WfOptPhysMop){ wf_vi_op(WF_VI_LOAD_Q), 64u, wf_vi_cs(WF_VI_LOAD_Q), rip, z17, none, none, none, INT32_MAX, 1 });
+        enc_push(&s, (WfOptPhysMop){ wf_vi_op(WF_VI_XOR_Q), 64u, wf_vi_cs(WF_VI_XOR_Q), rip, z16, z17, none, none, -128, 2 });
+        enc_push(&s, (WfOptPhysMop){ wf_vi_op(WF_VI_STORE_Q), 64u, wf_vi_cs(WF_VI_STORE_Q), rip, none, none, none, z16, 127, 3 });
+        enc_push(&s, (WfOptPhysMop){ WF_MOP2_RET, 8u, 0u, 0u, none, none, none, none, 0, 0 });
+        enc_end(&s);
+
+        ok = enc_check_stream(tools, &s, work, "evex-rip", true);
+        if (ok)
+        {
+            EncOutput o;
+            ok = enc_output_init(&o, &s) && enc_encode_stream(&s, work, &o, true);
+            if (ok)
+            {
+                char asm_path[128];
+                char llvm_path[128];
+                char mut_path[128];
+                snprintf(asm_path, sizeof(asm_path), "%s/mut_ctrl.s", tools->dir);
+                snprintf(llvm_path, sizeof(llvm_path), "%s/mut_ctrl.llvm.o", tools->dir);
+                snprintf(mut_path, sizeof(mut_path), "%s/mut_ctrl.mut.o", tools->dir);
+                char* argv[] = { (char*)tools->clang, "-c", "-x", "assembler", asm_path, "-o", llvm_path, NULL };
+                char* const said = enc_write_asm(asm_path, &s, false) ? wf_obj_run(argv, NULL, 0u) : NULL;
+                WfObj llvm;
+                memset(&llvm, 0, sizeof(llvm));
+                ok = said != NULL && wf_obj_load(&llvm, llvm_path, tools->objdump, tools->readobj);
+                if (ok)
+                {
+                    // Mutation 1: flip ModRM reg bit (zmm16 -> zmm17); valid instruction that verifier must reject.
+                    o.text[5] ^= 0x08u;
+                    WfObj m1;
+                    char why[512] = "";
+                    memset(&m1, 0, sizeof(m1));
+                    ok = enc_write_object(mut_path, &s, &o) && wf_obj_load(&m1, mut_path, tools->objdump, tools->readobj) &&
+                         !wf_obj_same(&m1, &llvm, why, sizeof(why));
+                    wf_obj_free(&m1);
+                    o.text[5] ^= 0x08u;
+                    // Mutation 2: perturb relocation addend by +1; verifier must reject.
+                    if (ok && o.reloc_count != 0u)
+                    {
+                        o.relocs[0].addend += 1;
+                        WfObj m2;
+                        memset(&m2, 0, sizeof(m2));
+                        ok = enc_write_object(mut_path, &s, &o) && wf_obj_load(&m2, mut_path, tools->objdump, tools->readobj) &&
+                             !wf_obj_same(&m2, &llvm, why, sizeof(why));
+                        wf_obj_free(&m2);
+                        o.relocs[0].addend -= 1;
+                    }
+                    if (!ok)
+                    {
+                        fprintf(stderr, "failing-ctrl: verifier failed to reject planted mutation\n");
+                    }
+                }
+                free(said);
+                wf_obj_free(&llvm);
+                (void)unlink(asm_path);
+                (void)unlink(llvm_path);
+                (void)unlink(mut_path);
+                enc_output_free(&o);
+            }
+        }
+        enc_free(&s);
+    }
+
+    if (ok && !quiet)
+    {
+        printf("  ported-wide partition invariance (9 chunk sizes), EVEX RIP INT32_MIN/MAX parity, 2 planted failing controls\n");
+    }
+    return ok;
+}
+
 static bool enc_self_test(const EncTools* tools, bool quiet)
 {
     EncStream ops;
@@ -2014,11 +3226,14 @@ static bool enc_self_test(const EncTools* tools, bool quiet)
     WfOptIrArena arena;
     WfOptEncWork work;
     bool ok = enc_work(&arena, &work, (ops.op_count > vectors.op_count ? ops.op_count : vectors.op_count) + 64u);
-    ok = ok && enc_test_lengths() && enc_test_refusals(&work, quiet) && enc_test_pages(&work, false, quiet);
+    ok = ok && enc_test_lengths() && enc_test_refusals(&work, quiet) && enc_test_scalar_isa(&work, quiet);
+    ok = ok && enc_test_alignment(tools, &work, quiet) && enc_test_alignment_nested(tools, &work, quiet);
+    ok = ok && enc_test_pages(&work, false, quiet);
     ok = ok && enc_check_stream(tools, &ops, &work, "ops", quiet);
     ok = ok && enc_check_stream(tools, &branches, &work, "branches", quiet);
-    ok = ok && enc_vec_test_shapes(quiet) && enc_vec_test_reads(&work, quiet);
+    ok = ok && enc_vec_test_shapes(quiet) && enc_vec_test_reads(&work, quiet) && enc_test_wide_silicon(&work, quiet);
     ok = ok && enc_vec_test_refusals(&work, quiet) && enc_vec_test_illegal(&work, quiet) && enc_test_pages(&work, true, quiet);
+    ok = ok && enc_test_wide_ported(tools, &work, quiet);
     ok = ok && enc_vec_test_coverage(&vectors, quiet);
     ok = ok && enc_check_stream(tools, &vectors, &work, "vectors", quiet);
     ok = ok && enc_check_stream(tools, &mixed, &work, "mixed", quiet);
@@ -2028,7 +3243,7 @@ static bool enc_self_test(const EncTools* tools, bool quiet)
     enc_free(&branches);
     enc_free(&vectors);
     enc_free(&mixed);
-    printf("[SELF-TEST K-Enc] %s\n", ok ? "PASS: encoder and relaxation against LLVM MC and llvm-objdump, vector features against GNU as" : "FAIL");
+    printf("[SELF-TEST K-Enc] %s\n", ok ? "PASS: encoder, relaxation, alignment, silicon and ISA gates against LLVM MC, llvm-objdump and GNU as" : "FAIL");
     return ok;
 }
 

@@ -147,6 +147,40 @@ long ga_inc_dec(int i, long l)
     return vi * 1000L + vl;
 }
 
+// The same on variables that aren't volatile, which -O0 may hold in registers: the operand is the variable and not what its value
+// points at, and it has the new value behind the instruction. musl's spellings, which are the ones that are supported, say `=m` of an
+// operand that `and`, `or`, `xadd`, `cmpxchg` and `xchg` also read. For a variable that nothing else can reach, a compiler that optimizes
+// may then leave out the store before the instruction, as gcc does from -O1 on in ga_held_pointer. So clang's code is a reference at -O0
+// only, and gnu_asm_main.c compares with the results of the same steps in plain C.
+int ga_held_int(int v, int x, int s)
+{
+    int t = v;
+    __asm__ __volatile__("lock ; incl %0" : "=m"(v) : "m"(v) : "memory");
+    __asm__ __volatile__("lock ; xadd %0, %1" : "=r"(x), "=m"(v) : "0"(x) : "memory");
+    __asm__ __volatile__("lock ; and %1, %0" : "=m"(v) : "r"(-3) : "memory");
+    __asm__ __volatile__("lock ; or %1, %0" : "=m"(v) : "r"(s) : "memory");
+    __asm__ __volatile__("lock ; cmpxchg %3, %1" : "=a"(t), "=m"(v) : "a"(v), "r"(v - 100) : "memory");
+    __asm__ __volatile__("lock ; decl %0" : "=m"(t) : "m"(t) : "memory");
+    return v * 10000 + x * 100 + t;
+}
+
+long ga_held_long(long l, unsigned u)
+{
+    long old = l;
+    __asm__ __volatile__("lock ; decq %0" : "=m"(l) : "m"(l) : "memory");
+    __asm__ __volatile__("lock ; cmpxchg %3, %1" : "=a"(old), "=m"(l) : "a"(old), "r"(1L) : "memory"); // l isn't old
+    __asm__ __volatile__("lock ; incl %0" : "=m"(u) : "m"(u) : "memory");
+    return l * 3 + old * 5 + (long)u;
+}
+
+int* ga_held_pointer(int* p, int* q)
+{
+    int* was = q;
+    __asm__ __volatile__("xchg %0, %1" : "=r"(was), "=m"(p) : "0"(was) : "memory");
+    __asm__ __volatile__("mov %1, %0 ; lock ; orl $0,(%%rsp)" : "=m"(q) : "r"(p) : "memory");
+    return p == q ? was : 0;
+}
+
 // cpuid with the leaf as an in-out eax (the issue's form), and as clang's <cpuid.h> writes it on x86-64 (rbx swapped
 // through an "=r" operand, the leaf and subleaf through matching constraints; clang 18's xchgq and clang 23's
 // dialect-alternative spellings). Leaf 0's maximum and vendor words are

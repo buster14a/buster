@@ -15,6 +15,9 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
   ```
   Covers the restored 28-kernel array/numeric loop suite (`tests/wavefront/opt_bench/array_loops.c`, `tests/wavefront/opt_bench/array_loops_harness.c`), Track-2 plain + legality + guard-page + C17 `[static N]` + AVX-512 hand ceilings (`tests/wavefront/opt_bench/track2_plain.c`, `tests/wavefront/opt_bench/track2_legality.c`, `tests/wavefront/opt_bench/track2_c17_static.c`, `tests/wavefront/opt_bench/track2_hand.c`, `tests/wavefront/opt_bench/track2_harness.c`), Lua 5.4.8 (33 units x 3 link orders x 5 scripts), and `speedtest1` (`--verify`).
 
+- **The run time of one build says little on Zen 5.** With one store more or less in it, a small loop can take 8% longer. So compare two
+  versions of generated code over many builds, as [the register design](../wavefront-registers.md#timing-generated-code-on-zen-5) does.
+
 - **T3.1 early-exit scan census (`--t3-report`, `--t3-expect`, `wf_t3_trips`, #4969):**
   `src/buster/compiler/c_wavefront_opt_t3.c` is a report-only recognizer over B1's `WfOptIr`: an innermost natural
   loop with one entry and one back edge whose header carries affine IVs only (one is the scan's: an index stepping
@@ -74,7 +77,8 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
     front of the terminator, which K-RA turns into moves as it does an edge's. A terminator that reads a home of which its
     block changes the value gets a copy of the old one.
   - **A call counts only where a value is alive** (`wf_b2_soa_ra_exact_hazards`). K-RA gives a value one interval from its
-    first to its last place, and a variable's has stretches in between in which nobody needs it.
+    first to its last place, and a variable's has stretches in between in which nobody needs it. [A design with measured
+    prototypes](../wavefront-registers.md) says what better rules would save (#5620).
   - **Back to SSA.** `wf_opt_homes_to_ssa` makes phis of homes again, which the loop passes T1 and T3 read.
   - **Binary dumps** (`wf_opt_b1_test --dump-bin`) have the format's version in them. `wf_opt_load_bin` reads version 4, the
     first in which `syscall` has the number that was `call.helper`'s, and refuses any other by its number. A stored structure that
@@ -89,6 +93,10 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
   ./build/wf_opt_b2_test --dump sqlite3.wfir --faults          # seed faults in their output; --every-fault: each class
   ```
   K-LiveDCE's block order (loops together, #6298), layout, live set and live-in sets are checked against the CFG.
+  One sweep over the reverse post-order, from the last block to the first, finds the loops (`wf_b2_sweep_loops`, #5620). A function
+  that has a cycle with two entries goes through the dominators instead (`wf_b2_loops_by_dominators`): B1 flags most of them, and in
+  the others the sweep finds a block in front of its loop's header. `--verify` compares the two on every function, and
+  `--self-test` on every graph of up to four blocks and 60,000 random ones (`tools/wavefront/wf_opt_b2_graphs.c`).
   Each group of K-Match's operations is checked against the IR row it names: opcode, condition, width, address, symbol,
   immediate, branch and jump targets, ABI argument registers and operands. Each of K-RA's is checked against the selected
   operation its certificate
@@ -235,14 +243,13 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
 
 ## The encoder corpus (#5525)
 
-Bake-off B4 (`Opt-10.2`) chooses the optimizing path's machine encoder. Its arms read frozen input and are judged on the
-objects they write; `Opt-10.1` is that input and that judge.
+Bake-off B4 (`Opt-10.2`, [buster-performance record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-opt10-b4-bakeoff-5525-2026-12-24)) selected Arm 3 (64-wide byte-SoA K-Enc, `c_wavefront_opt_enc.c`) as the optimizing path's sole machine encoder (`Opt-10.3`), deleting the legacy `c_wavefront_opt_enc_wide.c` / `wf_opt_enc_wide_test.c` prototype. Its arms read frozen input and were judged on the objects they wrote; `Opt-10.1` is that input and that judge.
 
 | Part | File | What it holds | Made by | Proved by |
 | --- | --- | --- | --- | --- |
 | 1 | `sqlite3.wfo0` | `sqlite3.c`'s -O0 machine ops (`WfMop`, 8 bytes) | `buster-wf --dump-mops` | `buster-wf --replay-mops` |
 | 2 | `sqlite3.wfenc`, `lvm.wfenc`, `raddbg.wfenc` | B2's code for `sqlite3.c`, Lua's `lvm.c` and `raddbg_main.c`, one 16-byte record an instruction | `wf_opt_b2_test --dump-enc` | `wf_opt_corpus_test --verify-enc` |
-| 3 | `synthetic.wfevex` | #5650's vector, opmask and displacement-boundary instructions | `wf_opt_enc_wide_test --dump-fixture` | its LLVM MC parity, and `--compare` |
+| 3 | `synthetic.wfevex` | #5650/#5525 vector, opmask and displacement-boundary instructions (archived in `buster-performance` B4 record; live coverage in `wf_opt_enc_test`) | archived B4 fixture / `wf_opt_enc_test` | LLVM MC parity, live silicon, and `--compare` |
 
 `tools/wavefront/wf_opt_corpus.h` defines the first two formats and reads them. A file is complete when an encoder needs
 nothing else of the compiler, which is what the last column shows:
@@ -298,7 +305,10 @@ none is left, then one compress per four ops. `c_wavefront_opt_enc.h` has the op
 interface and the memory contract. Give a job several small functions, so that batches are full. An op the encoder
 can't express exactly (a pseudo-op, a register of the wrong class, a missing operand, an untied two-address op, a width
 without a form) is refused with its index; nothing falls back or is guessed. K-Emit makes its jobs
-([below](#optimized-code-buster-wf-opt--o1-and-up-5829)).
+([below](#optimized-code-buster-wf-opt--o1-and-up-5829)). The encoder also supports coupled `rel8`/`rel32` relaxation
+with Zen 5 canonical multi-byte NOP alignment directives (`WfOptEncAlign`, unconditional and conditional nested spans,
+verified standalone in `wf_opt_enc_test.c`); shipped `-O2` codegen leaves `align_count == 0`, with automatic loop
+alignment tracked separately in #6228.
 
 **Vector and mask instructions** ([#6125](https://github.com/buster14a/buster/issues/6125)) are the ops from 192 on.
 `c_wavefront_opt_vec.h` has their record and the one list of them, 248 so far. K-Emit makes the moves of 32 and 64 bytes,
@@ -346,6 +356,10 @@ code. The driver says so only when asked:
 - **`--opt-strict`** fails the unit at the first function that the path can't compile, with its name and the reason, and
   leaves no object.
 - **`--opt-report`** prints the same for each such function, and the unit compiles.
+- **`-fperiodic-loops`** enables [skipping whole periods of counted integer loops](../wavefront-periodic-loops.md)
+  before B2. `-fno-periodic-loops` restores the default. The last option wins. With the pass enabled,
+  `--opt-report` also prints a `wf_period:` line for each rewrite. `--opt-verify` checks both versions of B1.
+  The flag is experimental. Use it for long recurrence loops where the same table indices recur.
 - **`--opt-verify`** (#5524) runs the IR verifier on what B1 builds, and [B2's checker](#b2s-checker-5834) on its live
   rows, its selection and its allocation. A rejection is a fault of this compiler, so it fails the unit, and nothing takes
   `-O0`'s code instead. The code doesn't change, and `sqlite3.c` takes about twice as long. Without the option nothing runs.
@@ -360,6 +374,7 @@ code. The driver says so only when asked:
 Vector code for loops written in SPMD C, and for ISPC programs, has [a contract](../spmd.md) and isn't built yet. It needs wide
 vectors and masks in registers, which have [a design](../wavefront-vectors.md). The first part of that is there:
 [values of 32 and 64 bytes, arithmetic on them, comparisons and masks](wavefront-wide.md).
+For plain C, see [how to prove loop independence](../wavefront-loop-independence.md).
 
 A refused function leaves nothing in the object. Only the last step writes there, and a function that fails in it, at a
 full section say, has its constants, data, relocations and symbols taken back (`wf_opt_codegen_append`).
@@ -372,6 +387,24 @@ and that [can't be inlined](wavefront-inlining.md). The report names the assembl
 the called function. c-testsuite, `sqlite3.c`, `shell.c`, Lua and RAD have none of these (#5994).
 `-g`, `-fPIC` and `-ffast-math` still refuse the unit. B1 reserves room for a function's IR by its tokens, and builds one that
 needs more again with eight times as much.
+
+**The unit's tables (#6396).** The module's symbols, their names, the data that functions bring, its relocations and its parameters are in tables that
+start with an estimate for the unit (`wf_opt_mod_set_caps_for_engine`). One that is full moves to one of twice the size at the top of the module's
+arena (`wf_opt_mod_grow_cold`), so keep an index and no pointer across a call that may add to a table. A better estimate isn't needed for that, and
+larger ones cost small units pages. A unit whose names, strings or addresses didn't fit took `-O0`'s code before without a word: preprocessed ones,
+since the engine counts the names from headers but not the main file's, and those with some 14,000 functions or a local table of 1,033 addresses.
+These limits stay, and both drivers have them: 65,535 symbols in an object (`symbol table capacity exceeded`) and 131,071 names in a unit. Where the
+kernel gives the optimizer no memory, under `ulimit -v` for example, the unit compiles with `-O0`'s code and one line on stderr says so:
+`warning: the optimizer had no memory for N functions, which have -O0's code (FILE)`. It is the only warning of the driver, which takes `-w` and
+the `-W` options and ignores them, so they don't change it. `--opt-strict` fails instead.
+
+**Code that can't run** (#6319) has no block that leads to it, and blocks without a predecessor are dropped when B1 finishes a
+function, so what only they name isn't in the object. For that B1 gives a condition that it knows, or a `switch` on a constant,
+a plain branch (`wf_b1_known_cond`), and ends the block behind a call that doesn't return (`wf_b1_end_no_return`). An `if` that
+guards only `__builtin_unreachable()` is left out with its test. Null pointers and floating-point constants aren't known here.
+Until B2 drops them the blocks are in the IR, and a loop there may lead into one that runs: `wf_opt_scc_is_irreducible` doesn't take
+that for a second entry, which would cost the function the faster interval builder.
+[`-O0`'s rules](wavefront-codegen.md#code-that-cant-run-leaves-nothing-in-the-object-6319) say what a call that doesn't return is.
 
 **Each function is read once** ([one front end](../wavefront-one-front-end.md)). B1 checks it while it builds the IR. Where
 it finds an error, `-O0`'s copy of the reader reads the function again and words it. If that copy finds none, it makes the
@@ -480,6 +513,11 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   each operator on values at the ends of a lane's range, lists, subscripts, casts, choices, calls, and more vectors than there
   are registers. The value fixtures `vector_*.c` have the operators on values in range.
 - A function whose IR needs more room than its tokens suggest.
+- Units that fill the tables above (`wf_gates --fixture tables BUSTER_WF_CC CLANG BUSTER_WF_OPT`, 4 s): programs against clang's, 1,012 to 1,043
+  addresses, 65,535 functions and one more, 70,535 that nothing calls, a unit before and after clang's preprocessor, and one without memory. The
+  numbers just around each table's size are in `wf_opt_test --ir`. The `rad` gate has `lnk.c` after clang's preprocessor. The `san` gate's driver is
+  built with `BUSTER_WF_OPT_SMALL_TABLES=1`: each table starts with one element, and is poisoned where it was once it has moved. It compiles
+  c-testsuite, SQLite and Lua, and `tests/wavefront/opt_exec/tables.c` with each growth refused in turn (`BUSTER_WF_OPT_FAIL_GROWTH`).
 - Every fixture of `tests/wavefront/values` against clang. `wf_opt_fallbacks` lists the fixtures with functions that fall back
   and how many each has, so a change either way is a change of that table.
 - `tests/wavefront/opt_exec/late_refusal.c`: functions refused in the last step, before and after functions that aren't,
@@ -497,7 +535,11 @@ division by zero, one that overflows, and a shift past the width stay as they ar
 - `tests/wavefront/opt_exec/wide_abi.c`: 32- and 64-byte vectors, and aggregates that hold them, between every two of clang,
   gcc, `buster-wf-opt -O0` and `-O2`, for `x86-64-v3` and `x86-64-v4` ([their guide](wavefront-wide.md#vectors-wider-than-16-bytes-with-an-avx-target-5849)).
   The code of `-O2` must leave clear upper halves at each call that passes no such vector (`-DCLEAN`, #6125).
-- `tests/wavefront/opt_exec/wide_local.c`: the same by value within a unit against clang, at `-O0` and `-O2`.
+- `tests/wavefront/opt_exec/old_style.c`: old-style definitions with `float`, `char`, `short` and `_Bool` parameters behind a prototype,
+  called from another file, between every two of clang, gcc and both drivers, against numbers that follow from C (#6202). GNU C's
+  prototypes, which pass such types unpromoted, are a set of their own, and so is an `int` such as 256 for a `_Bool`, which clang and gcc
+  don't make 1.
+- `tests/wavefront/opt_exec/wide_local.c`: the wide vectors by value within a unit against clang, at `-O0` and `-O2`.
 - `tests/wavefront/opt_exec/thread_local.c`: ten types of thread-local object, loaded, stored, stepped, compared, converted
   and pointed to in this unit, another one and a shared library, and the places where an access has no spare register or lies
   beside a comparison, a jump table, stack arguments or `alloca`. It runs in three threads, linked by `buster-ld` and by
@@ -536,9 +578,11 @@ build/wf_opt_diff bisect --wf-opt build/buster-wf-opt --test './check.sh "$OBJEC
 build/wf_opt_diff self-test --wf-opt build/buster-wf-opt
 ```
 
-- **An answer** is a program's exit status and what it prints. clang's at `-O2` and `-O0` must agree and come within a second,
-  or the program is left out and counted: about one in seven of Csmith's never ends. YARPGen's always end, and get 5 seconds. A run that compares fewer than half of
-  its programs fails.
+- **An answer** is a program's exit status and what it prints. clang's at `-O2` and `-O0` must agree, and come within one second and six,
+  or the program is left out and counted: about one in seven of Csmith's never ends. YARPGen's always end, and get 5 seconds and 20. Ours
+  gets 20, and one that takes longer is wrong. A program that is only too slow at `-O0` is left out, since ours could take
+  too long as well. A run names each program that it leaves out, except those that never end. One that compares fewer than half of its
+  programs fails.
 - **`buster-wf-opt`** has `--opt-strict` and `--opt-verify`, so a function that takes `-O0`'s code or that a verifier rejects is
   a failure too. A level whose object is another level's isn't run again.
 - **`--objcheck BIN`** also puts each object through [the object checker](wavefront-checks.md#the-object-checker-wf_objcheck-5837). Together with

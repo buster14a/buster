@@ -134,6 +134,16 @@ static OcPatch oc_fault_decode(const Oc* c, uint32_t i)
     return in->rel_count == 0u ? oc_patch(oc_text_at(c, in->addr), 0x06u, 1u) : oc_no_patch(); // no instruction in 64-bit mode
 }
 
+// The address that a `lea` takes from the place it is at gets a REX.B, which changes nothing.
+static OcPatch oc_fault_marked(const Oc* c, uint32_t i)
+{
+    const WfObjInsn* const in = &oc_insns(c)[i];
+    const uint64_t at = oc_text_at(c, in->addr);
+    const uint8_t rex = c->image[at];
+    const bool here = strncmp(in->mnemonic, "lea", 3u) == 0 && strstr(in->operands, "(%rip)") != NULL && (rex & 0xF0u) == 0x40u;
+    return here ? oc_patch(at, rex | 1u, 1u) : oc_no_patch();
+}
+
 // --- Relocations ---
 
 // The record in the file of the I-th relocation of the sorted ones.
@@ -169,8 +179,8 @@ static OcPatch oc_fault_rel_symbol(const Oc* c, uint32_t i)
     return oc_patch(oc_rela_at(c, i) + 12u, c->o.sym_count, 4u);
 }
 
-// The only relocation of an undefined object names another one instead.
-static OcPatch oc_fault_symbol_open(const Oc* c, uint32_t i)
+// The only relocation of an undefined symbol of the type TYPE names another one instead.
+static OcPatch oc_only_relocation(const Oc* c, uint32_t i, uint32_t type)
 {
     const OcRel* const rels = (const OcRel*)c->rels.data;
     const Elf64_Sym* const syms = c->o.syms;
@@ -183,10 +193,20 @@ static OcPatch oc_fault_symbol_open(const Oc* c, uint32_t i)
     }
     for (uint32_t k = 1u; k < c->o.sym_count && other == 0u; k += 1u)
     {
-        other = k != sym && syms[k].st_shndx == SHN_UNDEF && ELF64_ST_TYPE(syms[k].st_info) == STT_OBJECT ? k : 0u;
+        other = k != sym && syms[k].st_shndx == SHN_UNDEF && ELF64_ST_TYPE(syms[k].st_info) == type ? k : 0u;
     }
-    const bool here = times == 1u && other != 0u && syms[sym].st_shndx == SHN_UNDEF && ELF64_ST_TYPE(syms[sym].st_info) == STT_OBJECT;
+    const bool here = times == 1u && other != 0u && syms[sym].st_shndx == SHN_UNDEF && ELF64_ST_TYPE(syms[sym].st_info) == type;
     return here ? oc_patch(oc_rela_at(c, i) + 12u, other, 4u) : oc_no_patch();
+}
+
+static OcPatch oc_fault_object_open(const Oc* c, uint32_t i)
+{
+    return oc_only_relocation(c, i, STT_OBJECT);
+}
+
+static OcPatch oc_fault_function_open(const Oc* c, uint32_t i)
+{
+    return oc_only_relocation(c, i, STT_NOTYPE);
 }
 
 static OcPatch oc_fault_rel_type(const Oc* c, uint32_t i)
@@ -468,13 +488,15 @@ static const OcFault oc_fault_list[] = {
     { OC_RULE_SYMBOL, OC_RULE_NONE, "a function in a section that doesn't exist", 's', oc_fault_symbol_section },
     { OC_RULE_SYMBOL, OC_RULE_NONE, "two global symbols with one name", 's', oc_fault_symbol_twice },
     { OC_RULE_SYMBOL, OC_RULE_NONE, "a local symbol among the global ones", 's', oc_fault_symbol_local },
-    { OC_RULE_SYMBOL, OC_RULE_NONE, "an undefined object that no relocation names", 'r', oc_fault_symbol_open },
+    { OC_RULE_SYMBOL, OC_RULE_NONE, "an undefined object that no relocation names", 'r', oc_fault_object_open },
+    { OC_RULE_SYMBOL, OC_RULE_NONE, "an undefined function that no relocation names", 'r', oc_fault_function_open },
     { OC_RULE_RELOCATION, OC_RULE_NONE, "a relocation to a symbol that doesn't exist", 'r', oc_fault_rel_symbol },
     { OC_RULE_RELOCATION, OC_RULE_NONE, "a relocation of an unknown type", 'r', oc_fault_rel_type },
     { OC_RULE_RELOCATION, OC_RULE_NONE, "a relocation over its section's end", 'r', oc_fault_rel_outside },
     { OC_RULE_RELOCATION, OC_RULE_NONE, "a thread-local relocation to a common symbol", 'r', oc_fault_rel_tls },
     { OC_RULE_RELOCATION, OC_RULE_NONE, "two relocations that overlap", 'r', oc_fault_rel_overlap },
     { OC_RULE_DECODE, OC_RULE_NONE, "a byte that starts no instruction", 'i', oc_fault_decode },
+    { OC_RULE_DECODE, OC_RULE_NONE, "a prefix bit that does nothing", 'i', oc_fault_marked },
     { OC_RULE_FUNCTION, OC_RULE_NONE, "a function starts a byte late", 's', oc_fault_function_start },
     { OC_RULE_FUNCTION, OC_RULE_NONE, "a function ends a byte early", 's', oc_fault_function_end },
     { OC_RULE_RELOC_FIELD, OC_RULE_DECODE, "a relocation a byte early", 'r', oc_fault_field_before },

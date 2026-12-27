@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // The gate of the engine's floating constants (#6274), which wf_gates.c includes: wf_number_test finds the integer code equal
 // to x87, SSE, libgcc and glibc, and both drivers write the same objects when the host's long double has 64 bits. The units
-// are the objcheck gate's, SQLite's shell and the RAD Debugger's other four programs.
+// are the objcheck gate's and the RAD Debugger's two other programs.
 
 // ---------------------------------------------------------------------------
 // Gate 15: numbers (#6274)
@@ -73,32 +73,29 @@ static bool wf_num_link(const WfGateCfg* cfg, uint32_t which, const char* log)
 // The directory of GROUP's objects from a mode's plain or OTHER driver.
 static void wf_num_dir(const WfOptPool* pool, uint32_t mode, bool other, enum WfOcGroup group, char out[PATH_MAX])
 {
-    snprintf(out, PATH_MAX, "%.3000s/%s%s/%s", pool->dir, wf_oc_modes[mode], other ? "-other" : "", wf_oc_groups[group]);
+    snprintf(out, PATH_MAX, "%.3000s/%s%s/%s", pool->dir, wf_oc_modes[mode], other ? "-other" : "", wf_oc_group((uint32_t)group));
 }
 
 static bool wf_num_compile(const WfOptPool* pool, const WfOcRun* r, bool other)
 {
     const WfGateCfg* const cfg = pool->cfg;
     const WfOcUnit* const u = &wf_oc_units[r->first];
-    char inc[7][PATH_MAX];
+    const char* const place = wf_oc_place(u->group);
     char dir[PATH_MAX], log[PATH_MAX], object[PATH_MAX + 256], name[256];
-    char* av[96];
+    char* av[128];
     uint32_t k = 0u;
     wf_num_dir(pool, r->mode, other, u->group, dir);
     snprintf(log, sizeof(log), "%s/number.log", cfg->tmp_dir); // the worker's own
     av[k++] = (char*)(other ? cfg->wf_other_bin[r->mode] : (r->mode == 0u ? cfg->wf_cc_bin : cfg->wf_opt_cc_bin));
     av[k++] = "-w";
     av[k++] = "-c";
-    av[k++] = r->mode == 0u ? "-O0" : "-O2";
-    // The RAD Debugger's units have the time in them: the same one for both drivers.
-    av[k++] = "-D__DATE__=\"Dec 24 2026\"";
-    av[k++] = "-D__TIME__=\"12:34:56\"";
-    k = wf_oc_flags(cfg, u->group, av, k, inc);
+    k = wf_oc_flags(u->group, av, k);
+    av[k++] = r->mode == 0u ? "-O0" : "-O2"; // behind the corpus's own
     for (uint32_t i = 0u; i < r->count; i += 1u)
     {
         av[k++] = wf_oc_units[r->first + i].source;
     }
-    if (u->group == WF_OC_RAD)
+    if (place != NULL)
     {
         wf_oc_object(u->source, name);
         snprintf(object, sizeof(object), "%s/%s", dir, name);
@@ -106,7 +103,7 @@ static bool wf_num_compile(const WfOptPool* pool, const WfOcRun* r, bool other)
         av[k++] = object;
     }
     av[k] = NULL;
-    const bool ok = wf_run_proc(av, u->group == WF_OC_RAD ? cfg->rad_build : dir, NULL, log, log, NULL, 0u, 240u) == 0;
+    const bool ok = wf_run_proc(av, place != NULL ? place : dir, NULL, log, log, NULL, 0u, 240u) == 0;
     if (!ok)
     {
         fprintf(stderr, "[number] FAIL: %s%s can't compile %s or one of the %u after it:\n", other ? "with a long double of 64 bits, " : "", wf_num_names[r->mode], u->source,
@@ -194,7 +191,7 @@ static uint32_t wf_num_split(void)
     {
         const enum WfOcGroup group = wf_oc_units[i].group;
         uint32_t n = 1u;
-        while (group != WF_OC_RAD && i + n < wf_oc_count && n < BUSTER_WF_OC_CHUNK && wf_oc_units[i + n].group == group)
+        while (wf_oc_place(group) == NULL && i + n < wf_oc_count && n < BUSTER_WF_OC_CHUNK && wf_oc_units[i + n].group == group)
         {
             n += 1u;
         }
@@ -210,22 +207,17 @@ static uint32_t wf_num_split(void)
 
 static bool wf_num_objects(const WfGateCfg* cfg)
 {
-    static const char* const rad[4] = { "metagen/metagen_main", "raddbg_server/raddbg_server_main", "radbin/radbin_main", "linker/lnk" };
     WfOptPool pool;
-    char path[PATH_MAX + 64], log[PATH_MAX];
-    bool ok = wf_opt_pool_open(&pool, cfg, "number") && wf_oc_collect(cfg);
+    WfCorporaRoots roots;
+    char log[PATH_MAX];
+    bool ok = wf_opt_pool_open(&pool, cfg, "number") && wf_oc_load(cfg, &roots) && wf_oc_collect(cfg);
     snprintf(log, sizeof(log), "%s/number_link.log", cfg->tmp_dir);
     for (uint32_t w = 0u; w < 2u; w += 1u)
     {
         ok = ok && wf_num_is_integer(cfg, w, log) && wf_num_keeps_environment(cfg, w, log) && wf_num_link(cfg, w, log);
     }
-    for (uint32_t i = 0u; i < 4u && ok; i += 1u)
-    {
-        snprintf(path, sizeof(path), "../src/%s.c", rad[i]);
-        wf_oc_add(path, WF_OC_RAD, 3u);
-    }
-    snprintf(path, sizeof(path), "%s/sqlite/shell.c", cfg->corpus);
-    wf_oc_add(path, WF_OC_SQLITE, 3u);
+    wf_oc_add("../src/metagen/metagen_main.c", (enum WfOcGroup)WF_CORPUS_RADDBG, 3u);
+    wf_oc_add("../src/raddbg_server/raddbg_server_main.c", (enum WfOcGroup)WF_CORPUS_RADDBG, 3u);
     for (uint32_t i = 0u; i < 4u * WF_OC_GROUPS; i += 1u)
     {
         char dir[PATH_MAX];

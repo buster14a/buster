@@ -558,6 +558,15 @@ static void test_wavefront_recipe(Test *test, const char *plan)
     unsetenv("BENCH_WAVEFRONT_REPS");
     unsetenv("BUSTER_WAVEFRONT_REPS");
     char *args[] = { "bash", wrapper, NULL };
+    // These corpora are empty files. The tool as it is refuses them before it times anything. Only a build for this test takes
+    // them, and that one refuses them too as soon as one file isn't empty.
+    check(test, proc(workspace, args, false, NULL, NULL) != 0 && access(log, F_OK) != 0, "wavefront recipe refuses corpora that aren't the pinned ones");
+    char *compile_for_empty_units[] = { "clang", "-O2", "-Wall", "-Wextra", "-Werror", "-DBUSTER_WF_CORPORA_EMPTY_UNITS=1", "tools/wavefront/wf_bench.c", "-o", tool, "-lm", NULL };
+    check(test, proc(NULL, compile_for_empty_units, false, NULL, NULL) == 0, "compile wavefront harness for empty units");
+    char unit[TEST_PATH];
+    snprintf(unit, sizeof(unit), "%s/u00.c", lua);
+    check(test, write_file(unit, "int x;\n", strlen("int x;\n")) && proc(workspace, args, false, NULL, NULL) != 0 && access(log, F_OK) != 0, "wavefront recipe refuses a wrong corpus that isn't empty");
+    check(test, write_file(unit, "", 0), "empty that unit again");
     check(test, proc(workspace, args, false, NULL, NULL) == 0, "wavefront recipe runs outside the checkout");
     check(test, count_lines(log) == 7, "wavefront recipe runs each corpus once unpaired");
     char expected_cc[TEST_PATH];

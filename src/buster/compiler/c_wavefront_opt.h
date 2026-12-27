@@ -62,6 +62,7 @@ struct WfOptCfg
     bool opt_report; // name each function that takes -O0's code, and why
     bool opt_list;   // name every captured function, with the index that --bisect-fn takes and whose code it has
     bool opt_verify;
+    bool periodic_loops; // -fperiodic-loops: skip proven periods of counted integer loops
     bool bisect_active;
     bool capture_stats;
     bool force_capture;
@@ -310,7 +311,7 @@ struct WfOptFnDesc
     uint8_t fp_contract;
     uint8_t fenv_access;
     uint8_t pad0[3];
-    uint64_t kr_float_mask; // WfFnJob's: K&R float parameters whose incoming ABI value is promoted double (#5882)
+    uint64_t kr_promoted_mask; // WfFnJob's (#5882)
 };
 
 typedef struct WfOptCaptureStats WfOptCaptureStats;
@@ -328,11 +329,11 @@ struct WfOptCaptureStats
     uint32_t attr_count;
     uint32_t fallback_fns;
     uint32_t fallback_refs_total;
+    uint32_t no_memory_fns; // of the fallback_fns, the ones that the optimizer had no memory for
     uint64_t tok_bytes_used;
     uint64_t capture_total_bytes;
 };
 
-#define BUSTER_WF_OPT_MAX_FNS 65536u
 #define BUSTER_WF_OPT_MAX_PARAMS 262144u
 #define BUSTER_WF_OPT_MAX_LINE_SPANS 262144u
 #define BUSTER_WF_OPT_MAX_NAME_LOG 524288u

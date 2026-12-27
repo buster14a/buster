@@ -1,5 +1,5 @@
 # What wf_objcheck (#5837) does not pass in wf_gates' objcheck gate: the mode, the end of the object's path, the rule or
 # "fallback", the function, and why, with a tab between. Anything else that does not pass fails the gate, and so does a
 # line here that does not happen. The first failure of an object hides the ones after it.
-O0	musl/__unmapself.o	fallback	__unmapself	CRTJMP: inline assembly that loads the stack pointer and jumps through a register
-O2	musl/__unmapself.o	fallback	__unmapself	the same function, which takes -O0's code
+O0	musl1336/__unmapself.o	fallback	__unmapself	CRTJMP: inline assembly that loads the stack pointer and jumps through a register
+O2	musl1336/__unmapself.o	fallback	__unmapself	the same function, which takes -O0's code

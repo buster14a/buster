@@ -949,7 +949,6 @@ static void step_call_graph(void)
         { "wf_opt_test", "--wavefront" },
         { "wf_opt_b1_test", "--wavefront-opt-b1" },
         { "wf_opt_b2_test", "--no-allowlist" },
-        { "wf_opt_enc_wide_test", "--no-allowlist" },
         { "wf_opt_corpus_test", "--no-allowlist" },
         { "wf_opt_enc_test", "--no-allowlist" },
         { "wf_objcheck", "--no-allowlist" },

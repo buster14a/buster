@@ -2274,7 +2274,9 @@ static bool b1_run_inlined_goto(void)
         "}\n"
         "AI int one(int n) { int s = 1; while (n > 0) { s = s * 3 + n; n -= 1; } return s; }\n"
         "int has_two(int n) { return two(n, n & 1); }\n"
-        "int has_one(int n) { return one(n); }\n";
+        "int has_one(int n) { return one(n); }\n"
+        // Nothing leads to the inner loop, so its end is no entry of the one around it (#6319).
+        "int has_dead(int n) { int s = 1; while (n > 0) { s = s * 3 + n; n -= 1; if (0) { while (s > n) s -= n; } } return s; }\n";
     bool ok = false;
     WfOptModule mod;
     WfOptSsaBuilder ssa;
@@ -2287,18 +2289,20 @@ static bool b1_run_inlined_goto(void)
         WfB1Stats st;
         uint32_t two = 0u;
         uint32_t one = 0u;
+        uint32_t dead = 0u;
         memset(&st, 0, sizeof(st));
         ok = b1_compile_and_build_mem("inlined_goto", src, &mod, &ssa, &st) && st.refused_fns == 0u && b1_find_func_by_name(&mod, "has_two", &two) &&
-             b1_find_func_by_name(&mod, "has_one", &one);
+             b1_find_func_by_name(&mod, "has_one", &one) && b1_find_func_by_name(&mod, "has_dead", &dead);
         const uint32_t both = BUSTER_WF_IR_FN_LEAF | BUSTER_WF_IR_FN_HAS_IRREDUCIBLE;
-        ok = ok && (mod.funcs[two].flags & both) == both && (mod.funcs[one].flags & both) == BUSTER_WF_IR_FN_LEAF && mod.funcs[one].loop_count == 1u;
+        ok = ok && (mod.funcs[two].flags & both) == both && (mod.funcs[one].flags & both) == BUSTER_WF_IR_FN_LEAF && mod.funcs[one].loop_count == 1u &&
+             (mod.funcs[dead].flags & both) == BUSTER_WF_IR_FN_LEAF;
         if (ok)
         {
-            printf("[inlined_goto] PASS (a loop with two entries is one in the function that takes its body, too)\n");
+            printf("[inlined_goto] PASS (a loop with two entries is one in the function that takes its body, too, and one with a loop in it that can't run isn't)\n");
         }
         else
         {
-            fprintf(stderr, "FAIL [inlined_goto]: a body isn't inlined, or its loop with two entries isn't marked\n");
+            fprintf(stderr, "FAIL [inlined_goto]: a body isn't inlined, or its loop with two entries isn't marked, or one around a loop that can't run is\n");
         }
         wf_opt_ssa_destroy(&ssa);
         wf_opt_mod_destroy(&mod);

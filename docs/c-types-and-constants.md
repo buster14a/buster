@@ -6,13 +6,13 @@ lowering use. [The slices](#the-slices) at the end split the work.
 
 Status, on December 24, 2026:
 
-- **Built:** the test matrix, [`wf_sema`](https://github.com/buster14a/buster/pull/6200) (slice S0).
+- **Built:** the test matrix, [`wf_sema`](https://github.com/buster14a/buster/pull/6200) (slice S0), and T1:
+  `c_wavefront_type.c` has contract 1's rules, and this document says what T1 found that the plan didn't have.
 - **Built:** `WfReal` and its functions, `c_wavefront_number.{h,c}` ([#6274](https://github.com/buster14a/buster/issues/6274)).
+  The lexer, today's folding and both interpreters use them, so C1 finds them there.
 - **Built:** **C1**, constant values, their facts and the arithmetic, in `c_wavefront_constant.c` and
   `c_wavefront_integer.c`. Today's evaluators compute there. What reads the facts, apart from the unit test, comes with C2
   and C3.
-- **Fixed:** the C interfaces of T1. They changed once since this document's review, before the slice had started:
-  [what the target and the host decide](#what-the-target-and-the-host-decide) has names now.
 - **Proposed:** the other C interfaces here.
 - **Checked:** what this document says about clang 23.1.8 and gcc 13.3, what it says the engine does today (at
   `1889e56db`), and the counts in [Evidence](#evidence).
@@ -217,7 +217,7 @@ typedef struct WfType WfType;
 struct WfType
 {
     uint32_t word; // BUSTER_WF_TY_*
-    uint16_t code; // in place: the qualifiers of its levels; or BUSTER_WF_TYPE_ROW and the number of its row
+        uint32_t code; // in place: the qualifiers of its levels; or BUSTER_WF_TYPE_ROW and the number of its row
 };
 ```
 
@@ -232,18 +232,19 @@ A type is **in place** when all of these hold:
   `const int ***` are in place, and `const int ****` isn't.
 - Nothing is qualified behind a pointer to an array or a function.
 
-The code then has the 12 bits that it has today: four for `const`, four for `volatile`, three for `restrict`, and one
-for types that share a word. That bit is set for `long long`, which has `long`'s word, and for `signed char`, which has
-plain `char`'s. Which types share one is the target's choice. On Windows x64 the bit is set for `long`, which has
+The code then has 12 bits: from the lowest, four for `volatile`, four for `const`, one for types that share a word, and
+three for `restrict`. The bit between them is set for `long long`, which has `long`'s word, and for `signed char`, which
+has plain `char`'s. Which types share one is the target's choice. On Windows x64 the bit is set for `long`, which has
 `int`'s word, and for `long double`, which has `double`'s. Where plain `char` is unsigned, it is set for
 `unsigned char`. **Any other type has a row.** Every container uses this one test, so each type has one spelling.
 
 **Rows are for**
 
-- enums, `aligned` and `may_alias` variants, and atomic structs and pointers;
-- more pointers, or qualifiers on a deeper level, than fit;
+- enums, `aligned` variants, and atomic structs and pointers. `may_alias` variants get theirs with O1, since nothing at
+  `-O0` reads one;
+- more pointers, or qualifiers on a deeper level, than fit. The word of a pointer with too many levels points to a struct
+  number that stands for the pointer behind it;
 - qualifiers behind a pointer to an array or a function;
-- arrays of 0 elements, which GNU C has, so that they aren't arrays of unknown size;
 - and anything built from one of these, but for a function's parameters, which its signature holds.
 
 Not for structs, unions, vectors and the three complex types, which have a number in the word. There is one number for
@@ -264,8 +265,12 @@ struct WfTypeRow
 _Static_assert(sizeof(WfTypeRow) == 16u, "four rows in a cache line");
 ```
 
-- **Rows never change.** Whether a struct is complete, its size and members, and an enum's integer type stay in
-  `structs[]` and a new `enums[]`. Nothing like `WfOptType`'s `ptr_cache` comes along.
+- **Rows never change.** Whether a struct is complete, its size and members stay in
+  `structs[]`, and an enum's integer type beside its row. Nothing like `WfOptType`'s `ptr_cache` comes along.
+- **An enum's number is its row's.** One that is used before its body, as GNU C allows, has no integer type yet, so its
+  word can't have one: it takes a struct number that is marked as an enum's (`BUSTER_WF_STRUCT_IS_ENUM`). The word is
+  read again (`wf_ty_fresh`) wherever a type is used, and has the integer type from the body on. A function that is held
+  back or optimized later asks by its own position (`wf_enum_word_cold`).
 - **What it is made of is a whole type,** word and code. So `*p`, "without its own qualifiers" and "the plain type of a
   variant" are one load each.
 - **A row is found by its content** in a hash like `arr_ht`. The same content gives the same number.
@@ -297,19 +302,19 @@ _Static_assert(sizeof(WfTypeRow) == 16u, "four rows in a cache line");
 What needs no row, though it isn't in the word either:
 
 - **A function without a prototype.** `int ()` and `int (void)` are two types: both compilers refuse one typedef for
-  both. They share an `arr_info` entry today. Its `total_bytes`, 0 for every function type now, will tell them apart. A
-  function's name has no such entry, so its binding says it in bit 5, which is free. Today `int f();` counts as
-  `f(...)` at file scope, one cause of [#6156](https://github.com/buster14a/buster/issues/6156), and as `f(void)` in a
-  block.
+  both. They share an `arr_info` entry today. Its `total_bytes`, 0 for every function type now, will tell them apart. A function's name has no such entry, so its binding says it with a signature number that no signature gets,
+  `BUSTER_WF_FUNC_OPEN_SIG`.
+- **An array of 0 elements,** which GNU C has and which isn't one of unknown size. The count in `arr_info` is 0 for `[0]`
+  and for `[]`, but each has a number of its own, whose entry in `arr_ht_slots` says which it is
+  (`BUSTER_WF_ARRAY_NONE`). So the word alone tells them apart, also where the lowering has nothing else. Between the
+  declarator and the type, a `[0]` is `BUSTER_WF_COUNT_NONE`.
 - **A function's own declaration.** Its binding and its lazy prototype stand for its type until something asks for it,
   such as `__typeof__(f)` or a second declaration. Otherwise every prototype of a header would pay.
 - **An array of variable length** ([#5560](https://github.com/buster14a/buster/issues/5560)). Its count in `arr_info`
   is the frame slot that holds its size, or the mark that nothing computes it.
-- **What a typedef's own `aligned` asked for.** It is in the upper half of the typedef's binding, which holds only a
-  larger alignment today (the cause of [#6153](https://github.com/buster14a/buster/issues/6153)). A row is made only
-  where the alignment differs from the type's own. So `__m128i`, which asks for its natural 16, stays in place, and
-  `wf_fs_read_phrase` has to drop its test that a named typedef has no alignment of its own. Otherwise every function
-  that returns an `__m128i` leaves the fast path.
+- **What a typedef's own `aligned` asked for.** It is in the upper half of the typedef's binding, and the binding's
+  top bit says that it isn't the type's own. A row is made only then. So `__m128i`, which asks for its natural 16, stays
+  in place, and functions that return one stay on the fast path.
 - **A vector with an alignment of its own,** such as `__m128i_u`, does get a row, whose canonical type is the plain
   vector. It also keeps its struct number in the word, because layout reads the alignment there.
 
@@ -323,11 +328,11 @@ live as long as the engine, so a unit can be refused because of the units before
 | --- | --- |
 | A new unit | Rows above the predefined ones are dropped and their hash slots cleared, as `arr_ht_slots` does for arrays |
 | The same preamble again (sticky) | The same, down to the preamble's count |
-| A preamble is captured or restored | Rows are a pool table. Their hash slots are a record like `WF_PRE_K_ARR`, which fills the hash again |
-| The end of a function | An array type with a frame slot means nothing any more, and its number may come back for another array. So no entity and no signature keeps one: where a signature is made, a slot anywhere in its types becomes the mark "not computed", also behind a typedef, as in `typedef int Row[n]; extern void g(Row *r);` |
-| Visibility and weak entries | Belong to a unit too: a pool table, append-only with the last entry of a name counting, as `fn_align_ids` is |
+| A preamble is captured or restored | Rows are a pool table, and the hash is filled again from them |
+| The end of a function | An array type with a frame slot means nothing any more. Its number doesn't come back within the unit, so a signature that has one, as in `typedef int Row[n]; extern void g(Row *r);`, still has a type of variable size. No rule reads the slot of a signature's type |
+| Visibility and weak entries | Belong to a unit too: a byte for each name, and a log of them, which a pool table keeps and which gives a preamble's names their bytes back |
 | A remembered declaration phrase | Lives as long as the engine, so it holds a type in place, or "the type of its first name" where that is the declared type as it stands: `T x;` and `T f(int);`. Not `T x[4];`, and not `T f(int);` when `T` has qualifiers of its own. No other phrase with a row is remembered |
-| A unit completes a struct or an enum that the preamble declared | It is put back for the next unit. `WfPreUndoStruct` does it for structs today, and `enums[]` needs such a record too |
+| A unit completes a struct or an enum that the preamble declared | It is put back for the next unit. `WfPreUndoStruct` does it for structs, and the rows' table is restored with the enums |
 | A header replay | Holds tokens and macros, no types |
 | The recorder | Writes rows to a section of their own, and gives members their qualifiers, which `WfRecField` has no room for today. The record version goes up |
 | The table is full | Refused by name, counted per unit with its preamble |
@@ -354,13 +359,14 @@ bool wf_type_conditional(WfEngine* eng, const WfExprInfo* a, const WfExprInfo* b
 bool wf_type_same(const WfEngine* eng, WfType a, WfType b);
 bool wf_type_compatible(const WfEngine* eng, WfType a, WfType b);
 WfType wf_type_composite(WfEngine* eng, WfType a, WfType b);
-bool wf_type_step(WfEngine* eng, WfType pointer, WfStep* out);        // bytes, or the slot that has them
+bool wf_type_step_over(WfEngine* eng, WfType target, WfStep* out);    // bytes, or the slot that has them
 uint32_t wf_type_own_quals(const WfEngine* eng, WfType t);
 bool wf_type_complete(const WfEngine* eng, WfType t);                 // at the position that is being read
 ```
 
 The typer, the evaluator, the lowering and buster-wf-opt call these. For a type in place, `wf_type_pointer_to`,
-`wf_type_target` and `wf_type_plain` are shifts and masks on the code, as `wf_tyex_ptr` and `wf_tyex_deref` are.
+`wf_type_target` and `wf_type_plain` are shifts and masks on the code. The lowering often knows only a pointer's word;
+`wf_type_step` takes that.
 
 | Rule | C17 | What to watch |
 | --- | --- | --- |
@@ -376,7 +382,7 @@ The typer, the evaluator, the lowering and buster-wf-opt call these. For a type 
 
 **One reader per grammar.** `wf_parse_decl_item_cold` becomes the only declarator reader. For specifiers, T3
 generalizes the phrase reader's branch-free table (`wf_fs_word_bit`, `wf_fs_type_of`). A reader returns its result and
-leaves nothing in engine fields such as `last_ty_extra`, or `vm_params` and `vm_types`, which came with variable length
+leaves nothing in engine fields such as `last_type_code`, or `vm_params` and `vm_types`, which came with variable length
 arrays. **Fast paths** are a closed list of shapes that give the general reader's answer, and a parity test holds them
 to it.
 
@@ -386,7 +392,9 @@ to it.
    parameter (p15). They keep `_Atomic`, which makes another type (6.2.5p27): both compilers refuse
    `_Atomic int f(void); int f(void);`. So a qualified parameter has two types: the name's, which keeps the qualifiers
    for the body, and the signature's, which doesn't.
-2. **Qualifying an array** qualifies its elements (6.7.3p9): `const A` for `int A[2][3]` is `const int[2][3]`.
+2. **Qualifying an array** qualifies its elements (6.7.3p9): `const A` for `int A[2][3]` is `const int[2][3]`. So `?:`
+   with pointers to `int[3]` and `const int[3]` gives one to `const int[3]`, though 6.5.15p6 compares the two types by its
+   letter: gcc and C23 have it so, and clang where the second is spelled `const A`.
 3. **Alignment.** A pointer to a variant keeps it, so `_Alignof(*p)` is 64 for an `A *p` whose `A` has `aligned(64)`.
    `?:` with a plain `int *` loses it. For a typedef that is declared twice:
    - The largest alignment that its own declarations ask for counts, 0 for none. So `aligned(1)` beats none, and
@@ -442,6 +450,8 @@ they were at its definition. The type tables need the same clock: a position in 
   4. Empty the cache of members if `now` went down.
 - **A type made during a late reading** gets the reading's position, not the end of the log. Otherwise its own
   function would find it incomplete.
+- **T1 has the second row** of the table for objects, also at `-O0`: `eng->types->redeclared` keeps the type that a second
+  declaration replaced, with the number of functions held back until then as its position.
 - **`weak` needs no position.** Both compilers keep the value of a `const` object that is declared weak after its
   definition, so [the definition settles it](#which-objects-have-a-value).
 
@@ -668,6 +678,7 @@ struct WfAddress
     uint32_t base;     // a symbol, a literal, a label, an automatic object's undo slot; 0 for a number
     uint8_t storage;   // WF_BASE_NONE, _STATIC, _WEAK, _FUNCTION, _STRING or _LABEL; with C2 _THREAD, _AUTOMATIC and _LITERAL
     bool designates;   // whether `object`, `elements` and `index` mean anything
+    bool null;         // a null pointer constant, `(void *)0`
     int64_t offset;
     WfType object;     // the subobject that it designates
     uint32_t elements; // of the array it moves in, 1 for a lone object
@@ -710,6 +721,11 @@ WfConst wf_const_select(WfEngine* eng, WfConst c, WfConst t, WfConst f, bool gnu
 **A value that isn't known keeps its type,** its reason and its facts through every operator, so `1 ? 16777217 : f` is a
 `float` for a `float f`, and `1 ? 3 : 1 / 0` is accepted. An lvalue is an address whose type is the object's:
 `wf_const_decay`, `_address_of`, `_target` and `_member` go between the two.
+
+**Contract 1 gives the types and steps.** `wf_const_select` has its type from `wf_type_conditional`, whichever operand is
+taken: `(1 ? (int *)8 : (void *)4) + 1` is 9. For that an address knows whether it is `(void *)0`. `wf_type_step` gives
+the step. It is 0 over an empty struct, and then a difference of two pointers has no value. Over an array of variable
+length it isn't constant.
 
 **An address keeps what it designates.** `*(&s.b)` is 42 and `*(s.a + 2)` is refused, though both are `s + 8`:
 
@@ -849,11 +865,11 @@ column adds holds.
 
 | Slice | Does | Deletes | Closes | And |
 | --- | --- | --- | --- | --- |
-| **T1** | The type table and its life, the rule functions, `wf_type_complete`, 15-bit codes, the expression record | `tyex_deep`, `tyex_far`, `wf_generic_types_match_cold`, `wf_fnptr_types_compatible_cold`, the run-time `?:`'s own rule | the `_Generic` half of #6077; #6148 at `-O0`; #6153; #6156's `_Generic`; #6157; #6160; #6165; #6169; #6177; #6193; #6194; #6225 | round trips and parity pass. A build with Windows x64's constants agrees with clang for that target on units of `_Static_assert`s: `_Generic`, compatible types, `int` with `long`, `double` with `long double` |
+| **T1** | The type table and its life, the rule functions, `wf_type_complete`, 15-bit codes, the expression record | `tyex_deep`, `tyex_far`, `wf_generic_types_match_cold`, `wf_fnptr_types_compatible_cold`, the run-time `?:`'s own rule, the clamp in `wf_ty_ptr` | #6077; #6148 at `-O0`; #6153; #6156's `_Generic`; #6157; #6160; #6165; #6169; #6177; #6193; #6194; #6225 | round trips and parity pass. A build with Windows x64's constants agrees with clang for that target on units of `_Static_assert`s: `_Generic`, compatible types, `int` with `long`, `double` with `long double` |
 | **T2** | One declarator reader at `-O0`; the modes of a reading | the dimension loops, the four readers of `(*name)`, `vm_eval` | #5976, the rest of #5784, #6156's two declarators, #6223, #6227 | #5560's fixtures pass |
 | **T3** | One specifier table, from the phrase reader's | the second specifier loop | | every keyword set of up to five agrees with clang |
 | **T4** | Entities and bindings; new types instead of changed ones; the queue is lowered before a prototype changes a name | | #5564's redeclaration group, #6154, #6224 | the cost on prototypes is measured |
-| **T5** | Types past the word, 127 parameters (and so more than 64 bits in the three `kr_float_mask` fields), nested definitions | the clamp in `wf_ty_ptr` | the rest of #6077; #6078 at `-O0`; #5607's pointers, parameters and definitions | 12 levels in any mix |
+| **T5** | 127 parameters (and so more than 64 bits in the three `kr_float_mask` fields), nested definitions | | #6078 at `-O0`; #5607's pointers, parameters and definitions | 12 levels in any mix |
 | **C1** | Constant values with their designated subobject, the three facts, the arithmetic, on `WfReal` for floating values | the four copies of a cast, `wf_float_val_*` with `wf_f80_*` and `wf_f128_*`, the arithmetic of `#if` | #6112, #6152, #6216, #6218, #6226, #6263, #6266, most of #6155 | **built.** operator × type × type agrees with clang, and so does the record's table of forms: `wf_opt_test --const`, with its inputs in `tests/wavefront/constants` |
 | **C2** | Static initializers, those with a null pointer constant included; objects with a value, and completions in a block's log | `wf_ac_*`, `wf_float_init_*`, their dispatch | #5983, #6011, #5876, #6084, #6097, #6110, #6163, #6164, item 4 of #5948 | |
 | **C3** | The context table, and the proofs that typing asks for | `wf_eval_const_expr_typed_cold` | #5564's constants group; #6123 at `-O0`; the rest of #6155; #6158; #6161; #6162; #6195; #5573's arguments | `(void *)(2 - 2)` is right through the old typer |
@@ -877,7 +893,7 @@ positions and the four steps. T1 brings `wf_type_complete` and leaves `now` at "
 `[static N]` and "was an array" stay with each parameter in `WfOptUnitStore`, and `packed` with the struct or member,
 because no type has them: a parameter `a[static 256]`, `a[256]` and `*a` have one type.
 
-**No slice:** run-time arithmetic conversions in the lowering, which are the other design's slice 7; what #5560 refuses on purpose, such as an
+**No slice:** run-time arithmetic conversions in the lowering, which are [#6427](https://github.com/buster14a/buster/issues/6427) and wait for T1; what #5560 refuses on purpose, such as an
 array of variable length with `cleanup`; record layout (#6117, #6118, #6119); the order in which bodies are read
 (#6172); #5564's other groups; warnings.
 

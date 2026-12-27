@@ -94,7 +94,8 @@ enum WfOptViFeature
     WF_VF_DQ = 3,
     WF_VF_VBMI = 4,
     WF_VF_VBMI2 = 5,
-    WF_VF_COUNT = 6,
+    WF_VF_VPCLMULQDQ = 6,
+    WF_VF_COUNT = 7,
 };
 
 // The prefix's fields, one byte: the opcode map, the mandatory prefix and W, then the lengths the form has.
@@ -280,6 +281,11 @@ enum WfOptViSize
     X(TESTN_W, 0x26, WF_VP_0F38 | WF_VP_F3 | WF_VP_W | WF_VP_ALL, WF_VF_BW, 0, WF_VS_CMP, WF_VM_MERGE, WF_VT_WHOLE, 0) \
     X(TESTN_D, 0x27, WF_VP_0F38 | WF_VP_F3 | WF_VP_ALL, WF_VF_F, 0, WF_VS_CMP, WF_VM_MERGE, WF_VT_WHOLE_R, 0) \
     X(TESTN_Q, 0x27, WF_VP_0F38 | WF_VP_F3 | WF_VP_W | WF_VP_ALL, WF_VF_F, 0, WF_VS_CMP, WF_VM_MERGE, WF_VT_WHOLE_R, 0) \
+    X(EQ_B, 0x74, WF_VP_0F | WF_VP_66 | WF_VP_ALL, WF_VF_BW, 0, WF_VS_CMP, WF_VM_MERGE, WF_VT_WHOLE, 0) \
+    X(EQ_D, 0x76, WF_VP_0F | WF_VP_66 | WF_VP_ALL, WF_VF_F, 0, WF_VS_CMP, WF_VM_MERGE, WF_VT_WHOLE_R, 0) \
+    X(EQ_Q, 0x29, WF_VP_0F38 | WF_VP_66 | WF_VP_W | WF_VP_ALL, WF_VF_F, 0, WF_VS_CMP, WF_VM_MERGE, WF_VT_WHOLE_R, 0) \
+    /* carry-less multiplication of two 64-bit halves selected by the immediate; unmasked */ \
+    X(CLMUL_Q, 0x44, WF_VP_0F3A | WF_VP_66 | WF_VP_ALL, WF_VF_VPCLMULQDQ, WF_VX_AVX | WF_VX_66 | WF_VX_LENGTHS, WF_VS_BIN, WF_VM_NONE, WF_VT_WHOLE, BUSTER_WF_VE_IMM) \
     /* floating point; a comparison's immediate is vcmpps's predicate */ \
     X(CMP_PS, 0xC2, WF_VP_0F | WF_VP_ALL, WF_VF_F, 0, WF_VS_CMP, WF_VM_MERGE, WF_VT_WHOLE_R, BUSTER_WF_VE_IMM) \
     X(CMP_PD, 0xC2, WF_VP_0F | WF_VP_66 | WF_VP_W | WF_VP_ALL, WF_VF_F, 0, WF_VS_CMP, WF_VM_MERGE, WF_VT_WHOLE_R, BUSTER_WF_VE_IMM) \
@@ -459,8 +465,12 @@ BUSTER_WF_VI_TABLE(wf_vi_rest, BUSTER_WF_VI);
 static inline bool wf_vi_has(uint32_t vi, uint32_t width, uint64_t isa)
 {
     static const uint64_t features[8] = {
-        [WF_VF_F] = BUSTER_WF_ISA_AVX512F,       [WF_VF_BW] = BUSTER_WF_ISA_AVX512BW,       [WF_VF_DQ] = BUSTER_WF_ISA_AVX512DQ,
-        [WF_VF_VBMI] = BUSTER_WF_ISA_AVX512VBMI, [WF_VF_VBMI2] = BUSTER_WF_ISA_AVX512VBMI2,
+        [WF_VF_F] = BUSTER_WF_ISA_AVX512F,
+        [WF_VF_BW] = BUSTER_WF_ISA_AVX512BW,
+        [WF_VF_DQ] = BUSTER_WF_ISA_AVX512DQ,
+        [WF_VF_VBMI] = BUSTER_WF_ISA_AVX512VBMI,
+        [WF_VF_VBMI2] = BUSTER_WF_ISA_AVX512VBMI2,
+        [WF_VF_VPCLMULQDQ] = BUSTER_WF_ISA_AVX512F | BUSTER_WF_ISA_VPCLMULQDQ,
     };
     static const uint64_t vex_features[8] = {
         [2 * WF_VX_AVX] = BUSTER_WF_ISA_AVX,   [2 * WF_VX_AVX + 1] = BUSTER_WF_ISA_AVX,   [2 * WF_VX_INT] = BUSTER_WF_ISA_AVX, [2 * WF_VX_INT + 1] = BUSTER_WF_ISA_AVX2,
@@ -469,10 +479,14 @@ static inline bool wf_vi_has(uint32_t vi, uint32_t width, uint64_t isa)
     const uint32_t length = width == 16u ? WF_VP_16 : width == 32u ? WF_VP_32 : width == 64u ? WF_VP_64 : 0u;
     const uint32_t prefix = wf_vi_prefix[vi & 255u];
     const uint32_t vex = wf_vi_vex[vi & 255u];
-    const uint64_t feature = features[wf_vi_rest[vi & 255u] >> 5];
+    const uint32_t feat_id = wf_vi_rest[vi & 255u] >> 5;
+    const uint64_t feature = features[feat_id];
     const bool shorter = (prefix & WF_VP_64) != 0u && width != 64u; // than its longest form, which AVX512VL is for
-    const bool evex = (prefix & length) != 0u && (isa & feature) != 0u && (!shorter || (isa & BUSTER_WF_ISA_AVX512VL) != 0u);
-    return evex || ((vex & WF_VX_LENGTHS & length) != 0u && (isa & vex_features[2u * (vex & WF_VX_FEATURES) + (width == 32u)]) != 0u);
+    const bool evex = (prefix & length) != 0u && feature != 0u && (isa & feature) == feature && (!shorter || (isa & BUSTER_WF_ISA_AVX512VL) != 0u);
+    const uint64_t vex_clmul = width == 32u ? BUSTER_WF_ISA_VPCLMULQDQ : BUSTER_WF_ISA_PCLMUL | BUSTER_WF_ISA_VPCLMULQDQ;
+    const bool vex_ok = feat_id == WF_VF_VPCLMULQDQ ? (isa & BUSTER_WF_ISA_AVX) != 0u && (isa & vex_clmul) != 0u
+                                                    : (isa & vex_features[2u * (vex & WF_VX_FEATURES) + (width == 32u)]) != 0u;
+    return evex || ((vex & WF_VX_LENGTHS & length) != 0u && vex_ok);
 }
 
 // The instruction of each vector operation on more than 16 bytes, and of those without a baseline one (BUSTER_WF_VEC_LIST).
@@ -482,6 +496,13 @@ static const uint8_t wf_vi_of_vec[WF_VEC_COUNT] = {
 #undef BUSTER_WF_VEC
 };
 
+// The same for WHAT with WIDTH bytes in its longest vector: a half of 16 bytes has an instruction of its own.
+static inline uint32_t wf_vi_for_vec(uint32_t what, uint32_t width)
+{
+    const uint32_t vi = what < WF_VEC_COUNT ? wf_vi_of_vec[what] : (uint32_t)WF_VI_NONE;
+    return width == 64u ? vi : vi == WF_VI_GET_32 ? (uint32_t)WF_VI_GET_16 : vi == WF_VI_PUT_32 ? (uint32_t)WF_VI_PUT_16 : vi;
+}
+
 // The instruction that repeats a vector's lowest element, for VI, which does so with a general register.
 static inline uint32_t wf_vi_repeat_low(uint32_t vi)
 {
@@ -489,18 +510,13 @@ static inline uint32_t wf_vi_repeat_low(uint32_t vi)
     return vi >= WF_VI_REPEAT_GB && vi <= WF_VI_REPEAT_GQ ? vi - WF_VI_REPEAT_GB + WF_VI_REPEAT_B : vi;
 }
 
-// Whether a processor with the features ISA has the instructions for vector operation WHAT with a result, or for a comparison operands, of
-// WIDTH bytes. A gather's or scatter's are those of the longer one of its two vectors. Without AVX-512, an integer goes to a vector
-// register before it is repeated. The baseline ones are the source's business. Operations on masks alone are wherever a mask can be, and
-// loads and stores need one, though without it AVX has them.
+// Whether a processor with the features ISA has the instructions for vector operation WHAT, whose longest vector has WIDTH bytes. Without
+// AVX-512, an integer goes to a vector register before it is repeated. The baseline ones are the source's business. Operations on masks alone
+// are wherever a mask can be, and loads and stores need one, though without it AVX has them.
 static inline bool wf_vi_has_vec(uint32_t what, uint32_t width, uint64_t isa)
 {
-    const uint32_t vi = what < WF_VEC_COUNT ? wf_vi_of_vec[what] : (uint32_t)WF_VI_NONE;
-    const bool half = what == WF_VEC_HALF;
     const bool masks = (wf_ir_type_isa(WF_IR_TY_K8) & ~isa) == 0u;
-    return wf_ir_vec_is_mask_logic(what) ? masks
-           : half                        ? wf_vi_has(width == 16u ? WF_VI_GET_16 : WF_VI_GET_32, 2u * width, isa)
-                                         : (masks || !wf_ir_vec_is_memory(what)) && wf_vi_has(wf_vi_repeat_low(vi), width, isa);
+    return wf_ir_vec_is_mask_logic(what) ? masks : (masks || !wf_ir_vec_is_memory(what)) && wf_vi_has(wf_vi_repeat_low(wf_vi_for_vec(what, width)), width, isa);
 }
 
 // The op and the bits of cc_scale that name instruction VI, and back.

@@ -2989,7 +2989,7 @@ static void wf_b2i_vec_op(WfB2iMachine* m, const WfOptPhysMop* pm)
     const uint32_t what = wf_ir_vec_what(word);
     const uint8_t shape = what < WF_VEC_COUNT ? wf_ir_vec_shapes[what] : 0u;
     const bool two = !wf_ir_vec_is_unary(what);
-    const uint32_t from = two && shape < WF_VEC_SHAPE_CMP ? pm->width : pm->cc_scale;
+    const uint32_t from = wf_ir_vec_says_size(what) ? pm->cc_scale : pm->width;
     uint8_t in[6][64] = { 0 };
     uint8_t out[2][64];
     if (from > 64u || pm->width > 64u)
@@ -3007,11 +3007,19 @@ static void wf_b2i_vec_op(WfB2iMachine* m, const WfOptPhysMop* pm)
     }
     else
     {
-        wf_b2i_reg_bytes(m, pm->src0_reg, from, in[0], in[1]);
+        // An operation that writes over an operand has that one first. IN has them in the row's order.
+        const bool over = wf_ir_vec_overwrites(what);
+        const uint32_t first = over && wf_ir_vec_imm(word) < 3u ? wf_ir_vec_imm(word) : 0u;
+        const uint8_t sources[3] = { pm->src0_reg, pm->src1_reg, pm->idx_reg };
+        wf_b2i_reg_bytes(m, sources[wf_ir_vec_place(first, 0u)], from, in[0], in[1]);
         if (two)
         {
             const uint32_t lanes = shape == WF_VEC_SHAPE_PACK ? from / wf_ir_vec_lanes[what] : 0u;
-            wf_b2i_reg_bytes(m, pm->src1_reg, shape != WF_VEC_SHAPE_PACK ? from : lanes < 8u ? 1u : lanes / 8u, in[2], in[3]);
+            wf_b2i_reg_bytes(m, sources[wf_ir_vec_place(first, 1u)], shape != WF_VEC_SHAPE_PACK ? from : lanes < 8u ? 1u : lanes / 8u, in[2], in[3]);
+        }
+        if (over)
+        {
+            wf_b2i_reg_bytes(m, sources[wf_ir_vec_place(first, 2u)], from, in[4], in[5]);
         }
         if (shape == WF_VEC_SHAPE_CMP || shape == WF_VEC_SHAPE_BLEND)
         {

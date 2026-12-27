@@ -8,18 +8,26 @@
 // original. Here clang's code is the original. None of its code is used.
 //
 //   wf_equiv [options] FILE.c ... [-- FLAGS]     judges both compilers' code. FLAGS go to clang's preprocessor
+//   wf_equiv pair [options] A.c [B.c] [-- FLAGS] two versions of vector kernels, both compiled by clang: A.c for Zen 5 and as C says
+//                                                it, and B.c, or A.c again, for AVX2 and as it would run
+//   wf_equiv layer [options] HEADER              the same for each operation of the engine's vector layer, host_isa.h: whether it does
+//                                                what the AVX-512 instruction of its name does. All must be proved
 //   wf_equiv --self-test [options] [FILE.c ...]  the rules, on pairs that are equal and pairs that aren't, and what the tool says
 //                                                that instructions do against this processor, those of the FILEs' code too
 //
 //   --clang P, --cc P, --opt P   the compilers. Without --cc or --opt, that one is left out
 //   --llvm-objdump P             the decoder
-//   --list F                     more units, one a line: NAME, a tab, the C file, and after another tab its flags
+//   --list F                     more units, one a line: NAME, a tab, the C file, and after another tab its flags, with tabs
+//                                between them if there is one, and else with spaces
 //   --known F                    what is expected: UNIT, cc, opt or both, FUNCTION, a class and a reason, with a tab between
 //                                them. The classes are `differs` and `order`, for functions, for static objects as `data NAME`
 //                                and for the `symbol table`, and `refused` for units that don't compile, whose function is `-`.
 //                                Anything else of these classes fails, and so does a line that doesn't happen. `at least` has a
 //                                number instead of a reason: of the functions of a group, UNIT's name up to a '/', that must be
-//                                proved
+//                                proved. A unit with lines of the class `proved` or `proved to 3 turns` needs one for each function,
+//                                and any other verdict fails.
+//                                For `layer`: the name of an operation, `every input`, `chosen masks` or `no defined result`, and the
+//                                immediates as 0-255 or 1,2,4,8, or - if it takes none
 //   --function N                 this function alone, with the machine code of both sides
 //   --jobs N                     processes (all processors)
 //   --steps N                    the most that one function may take (6000000). They are counted, so a verdict is the same on
@@ -27,24 +35,29 @@
 //   --all                        a line for every function
 //   --times                      with the last attempt's number and the microseconds taken
 //   --own-preprocessor           our compilers read the C file itself, and not what clang's preprocessor makes of it
+//   --first F, --second F        of a pair: the flags for the processor of each version
+//   --turns N                    of a pair: how often each loop is followed (3), up to 64. A loop over the bits of a mask ends by itself
+//                                after as many turns as there are bits, so that is a proof for every mask
+//   --every-form                 the self-test tests all forms of vector instructions, and not one in eight
 //
 // The verdicts:
 //
-//   proved                  for every input
+//   proved                  for every input. Our code may read something at another time than clang's where C leaves that open
 //   proved to 3 turns       for every input that goes round each loop at most so often
-//   proved to fewer turns   the same, where the steps didn't suffice for 3
+//   proved in part          the same for fewer turns, where the steps didn't suffice for 3, or some code takes more turns to get to
 //   wide                    proved, but our code also reads and writes back the rest of a bit-field's unit, which may only be
 //                           padding or fields of the same run (#6255). The tool doesn't look at which it is
-//   order                   there is no difference if calls, or calls and stores, leave alone what is read around them. C mostly
-//                           leaves open which of those comes first
+//   order                   there is no difference if calls, or calls and stores, leave alone what is read around them, but
+//                           whether C leaves their order open isn't known
 //   undefined               every path of clang's code ends in undefined behaviour
 //   differs                 with what differs. There are inputs that show it
 //   undecided               with the reason
 //
-// The files, all of one unit: wf_equiv_term.c has values, wf_equiv_x86.c instructions, wf_equiv_example.c the inputs that show a
-// difference, wf_equiv_clang.c what clang says beside its code, wf_equiv_run.c paths and the comparison, wf_equiv_test.c the
-// self-test and wf_equiv_cpu.c its processor test. Here are objects (eq_open_object), static data (eq_same_data), units
-// (eq_compile), and the processes that share the work (eq_run_units).
+// The files, all of one unit: wf_equiv_term.c has values, wf_equiv_x86.c instructions and wf_equiv_vector.c those of vectors, wf_equiv_example.c the
+// inputs that show a difference, wf_equiv_clang.c what clang says beside its code, wf_equiv_order.c what the source says about the order of
+// evaluation, wf_equiv_run.c paths and the comparison, wf_equiv_layer.c the vector layer's operations and their list, wf_equiv_test.c the self-test and
+// wf_equiv_cpu.c its processor test. Here are objects (eq_open_object), static data (eq_same_data), units (eq_compile), and the processes that share
+// the work (eq_run_units).
 #define _GNU_SOURCE
 
 #include <dirent.h>
@@ -55,11 +68,14 @@
 #include <time.h>
 
 #include "wf_opt_objsem.c"
+#include "wf_scratch.h"
 
 #include "wf_equiv_term.c"
 #include "wf_equiv_x86.c"
+#include "wf_equiv_vector.c"
 #include "wf_equiv_example.c"
 #include "wf_equiv_clang.c"
+#include "wf_equiv_order.c"
 #include "wf_equiv_run.c"
 
 // ---------------------------------------------------------------------------
@@ -167,7 +183,7 @@ static void eq_read_symbols(EqObject* ob)
         if (here && (type == STT_FUNC || type == STT_GNU_IFUNC))
         {
             const bool text = y->st_shndx == o->text_section && y->st_size != 0u && y->st_value + y->st_size <= o->sections[o->text_section].sh_size;
-            ob->functions[ob->function_count] = (EqFunction){ .name = name, .start = y->st_value, .end = y->st_value + y->st_size };
+            ob->functions[ob->function_count] = (EqFunction){ .name = name, .start = y->st_value, .end = y->st_value + y->st_size, .local = ELF64_ST_BIND(y->st_info) == STB_LOCAL };
             ob->function_count += text ? 1u : 0u;
             ob->outside += text ? 0u : 1u;
         }
@@ -192,19 +208,26 @@ static void eq_read_symbols(EqObject* ob)
     }
 }
 
+// Whether the section has relocations of what a program loads. clang's line table has some, too, which count for nothing here.
+static bool eq_has_relocations(const WfObj* o, uint32_t section, uint32_t symtab)
+{
+    const Elf64_Shdr* const sh = &o->sections[section];
+    return sh->sh_type == SHT_RELA && sh->sh_link == symtab && sh->sh_info < o->section_count && (o->sections[sh->sh_info].sh_flags & SHF_ALLOC) != 0u;
+}
+
 static void eq_read_relocations(EqObject* ob, uint32_t symtab)
 {
     WfObj* const o = &ob->o;
     uint64_t count = 0u;
     for (uint32_t i = 1u; i < o->section_count; i += 1u)
     {
-        count += o->sections[i].sh_type == SHT_RELA && o->sections[i].sh_link == symtab ? o->sections[i].sh_size / sizeof(Elf64_Rela) : 0u;
+        count += eq_has_relocations(o, i, symtab) ? o->sections[i].sh_size / sizeof(Elf64_Rela) : 0u;
     }
     ob->rels = (EqRel*)calloc(count + 1u, sizeof(EqRel));
     for (uint32_t i = 1u; i < o->section_count && ob->rels != NULL; i += 1u)
     {
         const Elf64_Shdr* const sh = &o->sections[i];
-        const uint64_t n = sh->sh_type == SHT_RELA && sh->sh_link == symtab ? sh->sh_size / sizeof(Elf64_Rela) : 0u;
+        const uint64_t n = eq_has_relocations(o, i, symtab) ? sh->sh_size / sizeof(Elf64_Rela) : 0u;
         for (uint64_t k = 0u; k < n; k += 1u)
         {
             Elf64_Rela r;
@@ -604,7 +627,7 @@ static uint32_t eq_next_name(const EqSite* sorted, uint32_t count, uint32_t i)
 }
 
 // Whether both objects have the same symbols for others, each of one kind, and ours needs none that clang's has itself or whose
-// name it doesn't have. A name that ours only declares may stay: #6318. WHY has the first symbol that is wrong.
+// name it doesn't have. A name that ours has open and doesn't use is for wf_objcheck to refuse. WHY has the first symbol that is wrong.
 static bool eq_same_symbols(const EqObject* a, const EqObject* b, char* why, size_t cap)
 {
     static const EqSite none = { .order = EQ_HOLDS_NOT };
@@ -673,6 +696,8 @@ struct EqUnit
     uint32_t flag_count;
 };
 
+typedef struct EqLayer EqLayer;
+
 typedef struct EqOptions EqOptions;
 struct EqOptions
 {
@@ -681,16 +706,23 @@ struct EqOptions
     const char* objdump;
     const char* known;
     const char* function;
+    const char* second; // of a pair: the file with the other version of the kernels, or NULL
+    const char* flags[2]; // and how each file is compiled, or NULL as the engine's two versions are
     char dir[64];
     uint64_t steps;
     uint32_t jobs;
     bool all;
     bool times;
     bool own; // our compilers read the C file itself
+    bool every_form; // of vector instructions, in the self-test
+    uint32_t turns; // of a pair: how often each loop is followed, or 0
+    bool prove; // each function has to be proved
+    EqLayer* layer;        // of `layer`: the operations, which get their proofs
+    const EqLayer* listed; // and what is expected of them
     const char* spoil; // of the self-test: which file of each unit is emptied before it is read
 };
 
-static const char* const eq_compilers[2] = { "cc", "opt" };
+static const char* eq_compilers[2] = { "cc", "opt" }; // "second" for a pair
 
 // Runs ARGV with its standard output and errors in files, if they are given. Returns whether it exits with 0.
 static bool eq_run_tool(char* const argv[], const char* out, const char* err)
@@ -716,6 +748,7 @@ static bool eq_run_tool(char* const argv[], const char* out, const char* err)
 }
 
 // clang's preprocessor with our compilers' values for the macros that a header may ask about the compiler.
+#define BUSTER_EQ_LANGUAGE_FLAGS 2u // the first of them, which aren't about macros
 static const char* const eq_macro_flags[] = {
     "-std=gnu17",
     "-w",
@@ -757,9 +790,25 @@ static const char* const eq_clang_flags[] = {
     "-trap-unreachable",
 };
 
+// Two versions of vector kernels (wf_equiv pair) are both compiled by clang, for the processors of the engine's version for Zen 5 and
+// of the one for AVX2. The first is what C says, as above. The second has the code that would run.
+static const char* const eq_second_flags[] = {
+    "-std=gnu17", "-w", "-O2", "-fno-strict-aliasing", "-fPIE", "-fno-builtin", "-fno-jump-tables", "-fno-stack-protector", "-fcf-protection=none", "-fno-asynchronous-unwind-tables", "-ffp-contract=off", "-fno-optimize-sibling-calls",
+};
+static const char* const eq_version_flags[2] = {
+    "-march=x86-64-v4 -mavx512vbmi -mavx512vbmi2 -mavx512vpopcntdq -mavx512bitalg -mavx512vnni -mgfni -mvaes -maes -mpclmul -mvpclmulqdq -mtune=znver5",
+    "-march=x86-64-v3 -maes -mpclmul",
+};
+
 static void eq_unit_path(const EqOptions* opt, uint32_t unit, const char* suffix, char out[PATH_MAX])
 {
     snprintf(out, PATH_MAX, "%s/%u.%s", opt->dir, unit, suffix);
+}
+
+// Whether a unit with the preprocessed TEXT can ask for an alignment: with `_Alignas`, `alignas`, `aligned` or `__aligned__`.
+static bool eq_may_align(const char* text)
+{
+    return strstr(text, "lign") != NULL;
 }
 
 // Adds those of a unit's flags that are for a compiler and not for its preprocessor. Returns the count.
@@ -790,13 +839,24 @@ static void eq_first_error(const char* path, char* out, size_t cap)
     free(text);
 }
 
-// Compiles a unit with clang and with our compilers. WHY gets the reason for each compiler that has no object to compare, or
-// for clang in both. Objects and texts are files in the program's directory.
-static void eq_compile(const EqOptions* opt, uint32_t number, const EqUnit* u, char why[2][160])
+// Writes the IR in the file FROM to the file TO, with calls that tell which bytes are _Bools. Returns whether there are any.
+static bool eq_mark_file(const char* from, const char* to)
+{
+    char* const ir = eq_read_text(from);
+    FILE* const out = ir != NULL ? fopen(to, "wb") : NULL;
+    const uint32_t count = out != NULL ? eq_mark_bools(ir, out) : 0u;
+    const bool written = out != NULL && fclose(out) == 0;
+    free(ir);
+    return written && count != 0u;
+}
+
+// Preprocesses a unit and compiles it with clang: the text as our compilers see it if AS_OURS, or else as clang does.
+static bool eq_compile_with_clang(const EqOptions* opt, uint32_t number, const EqUnit* u, bool as_ours)
 {
     char text[PATH_MAX];
     char object[PATH_MAX];
     char ir[PATH_MAX];
+    char marked[PATH_MAX];
     char layout[PATH_MAX];
     char messages[PATH_MAX];
     char* argv[BUSTER_EQ_FLAGS + 40u];
@@ -804,10 +864,11 @@ static void eq_compile(const EqOptions* opt, uint32_t number, const EqUnit* u, c
     eq_unit_path(opt, number, "i", text);
     eq_unit_path(opt, number, "clang.o", object);
     eq_unit_path(opt, number, "ll", ir);
+    eq_unit_path(opt, number, "marked.ll", marked);
     eq_unit_path(opt, number, "layout", layout);
     eq_unit_path(opt, number, "messages", messages);
     argv[n++] = (char*)opt->clang;
-    for (uint32_t i = 0u; i < sizeof(eq_macro_flags) / sizeof(eq_macro_flags[0]); i += 1u)
+    for (uint32_t i = 0u; i < (as_ours ? sizeof(eq_macro_flags) / sizeof(eq_macro_flags[0]) : BUSTER_EQ_LANGUAGE_FLAGS); i += 1u)
     {
         argv[n++] = (char*)eq_macro_flags[i];
     }
@@ -816,29 +877,113 @@ static void eq_compile(const EqOptions* opt, uint32_t number, const EqUnit* u, c
         argv[n++] = u->flags[i];
     }
     argv[n++] = "-E";
+    argv[n++] = "-P"; // so that clang's line table is about this text (wf_equiv_order.c)
     argv[n++] = (char*)u->source;
     argv[n++] = "-o";
     argv[n++] = text;
     argv[n] = NULL;
     bool ok = eq_run_tool(argv, NULL, messages);
+    // The IR first. Where it loads an _Atomic _Bool, clang makes the object from that IR with the calls that say so.
+    char* const seen = ok ? eq_read_text(text) : NULL;
+    const bool atomics = seen != NULL && (strstr(seen, "_Atomic") != NULL || strstr(seen, "__atomic_") != NULL);
+    const bool aligns = seen != NULL && eq_may_align(seen); // clang's debug information says what is aligned (eq_settle_locals)
+    bool from_ir = false;
+    free(seen);
     for (uint32_t pass = 0u; pass < 2u && ok; pass += 1u)
     {
+        const bool last = pass == 1u;
         n = 0u;
         argv[n++] = (char*)opt->clang;
         for (uint32_t i = 0u; i < sizeof(eq_clang_flags) / sizeof(eq_clang_flags[0]); i += 1u)
         {
-            argv[n++] = (char*)eq_clang_flags[i];
+            argv[n++] = from_ir && strcmp(eq_clang_flags[i], "cpp-output") == 0 ? "ir" : (char*)eq_clang_flags[i];
         }
         n = eq_add_code_flags(u, argv, n);
-        argv[n++] = pass == 0u ? "-c" : "-S";
-        argv[n++] = pass == 0u ? "-Rpass-analysis=stack-frame-layout" : "-emit-llvm";
-        argv[n++] = "-fno-discard-value-names"; // of which those of bit-field accesses say something
-        argv[n++] = text;
+        argv[n++] = last ? "-c" : "-S";
+        argv[n++] = last ? "-Rpass-analysis=stack-frame-layout" : "-emit-llvm";
+        argv[n++] = !last && aligns ? "-g" : last || atomics ? "-gline-tables-only" : "-g0";
+        argv[n++] = "-fno-discard-value-names"; // of which those of bit-field accesses and of loads of a _Bool say something
+        argv[n++] = from_ir ? marked : text;
         argv[n++] = "-o";
-        argv[n++] = pass == 0u ? object : ir;
+        argv[n++] = last ? object : ir;
         argv[n] = NULL;
-        ok = eq_run_tool(argv, NULL, pass == 0u ? layout : messages);
+        ok = eq_run_tool(argv, NULL, last ? layout : messages);
+        from_ir = ok && !last && atomics && eq_mark_file(ir, marked);
     }
+    return ok;
+}
+
+// Compiles both files of a pair. The IR and the frames' report are the first one's. WHY gets the reason if there is nothing to compare.
+static void eq_compile_pair(const EqOptions* opt, uint32_t number, const EqUnit* u, char why[2][160])
+{
+    char object[PATH_MAX];
+    char ir[PATH_MAX];
+    char layout[PATH_MAX];
+    char messages[PATH_MAX];
+    char* argv[2u * BUSTER_EQ_FLAGS + 40u];
+    eq_unit_path(opt, number, "ll", ir);
+    eq_unit_path(opt, number, "layout", layout);
+    eq_unit_path(opt, number, "messages", messages);
+    why[0][0] = '\0';
+    why[1][0] = '\0';
+    for (uint32_t pass = 0u; pass < 3u && why[0][0] == '\0'; pass += 1u)
+    {
+        const uint32_t version = pass == 2u ? 1u : 0u;
+        char flags[1024];
+        char* save = NULL;
+        uint32_t n = 0u;
+        snprintf(flags, sizeof(flags), "%s", opt->flags[version] != NULL ? opt->flags[version] : eq_version_flags[version]);
+        eq_unit_path(opt, number, version == 0u ? "clang.o" : eq_compilers[0], object);
+        argv[n++] = (char*)opt->clang;
+        const char* const* const own = version == 0u ? eq_clang_flags : eq_second_flags;
+        for (uint32_t i = 0u; i < (version == 0u ? sizeof(eq_clang_flags) : sizeof(eq_second_flags)) / sizeof(own[0]); i += 1u)
+        {
+            const bool text = strcmp(own[i], "-x") == 0 || strcmp(own[i], "cpp-output") == 0; // these files aren't preprocessed
+            argv[n] = (char*)own[i];
+            n += text ? 0u : 1u;
+        }
+        for (char* f = strtok_r(flags, " ", &save); f != NULL && n < BUSTER_EQ_FLAGS; f = strtok_r(NULL, " ", &save))
+        {
+            argv[n++] = f;
+        }
+        for (uint32_t i = 0u; i < u->flag_count; i += 1u)
+        {
+            argv[n++] = u->flags[i];
+        }
+        argv[n++] = pass == 1u ? "-S" : "-c";
+        argv[n++] = pass == 1u ? "-emit-llvm" : "-Rpass-analysis=stack-frame-layout";
+        argv[n++] = pass == 1u ? "-g" : "-gline-tables-only"; // what asks for an alignment (eq_settle_locals)
+        argv[n++] = version == 0u ? (char*)u->source : (char*)opt->second;
+        argv[n++] = "-o";
+        argv[n++] = pass == 1u ? ir : object;
+        argv[n] = NULL;
+        if (!eq_run_tool(argv, NULL, pass == 0u ? layout : messages))
+        {
+            char first[120];
+            eq_first_error(pass == 0u ? layout : messages, first, sizeof(first));
+            snprintf(why[0], sizeof(why[0]), "%s version: %s", version == 0u ? "first" : "second", first);
+        }
+    }
+}
+
+// Compiles a unit with clang and with our compilers, which all get one text. WHY gets the reason for each compiler that has no
+// object to compare, or for clang in both. Objects and texts are files in the program's directory. Returns whether the text is what clang's own
+// macros make of the file.
+static bool eq_compile(const EqOptions* opt, uint32_t number, const EqUnit* u, char why[2][160])
+{
+    char text[PATH_MAX];
+    char object[PATH_MAX];
+    char layout[PATH_MAX];
+    char messages[PATH_MAX];
+    char* argv[BUSTER_EQ_FLAGS + 40u];
+    uint32_t n = 0u;
+    eq_unit_path(opt, number, "i", text);
+    eq_unit_path(opt, number, "clang.o", object);
+    eq_unit_path(opt, number, "layout", layout);
+    eq_unit_path(opt, number, "messages", messages);
+    // A unit may have GNU C that clang refuses, and something else for clang. Our compilers get that text, too, unless they read the file.
+    const bool as_ours = eq_compile_with_clang(opt, number, u, true);
+    const bool ok = as_ours || (!opt->own && eq_compile_with_clang(opt, number, u, false));
     char first[120];
     if (!ok)
     {
@@ -881,6 +1026,7 @@ static void eq_compile(const EqOptions* opt, uint32_t number, const EqUnit* u, c
             }
         }
     }
+    return ok && !as_ours;
 }
 
 // Disassembles the objects of COUNT units, at most BUSTER_EQ_BATCH, that eq_compile left.
@@ -902,6 +1048,7 @@ struct EqLoaded
     EqObject clang;
     EqObject ours;
     EqFacts facts;
+    EqSource source;
     uint32_t unit;     // 1 more than its number, or 0
     uint32_t compiler; // and 1 more than the compiler's
 };
@@ -914,10 +1061,18 @@ static const char* eq_load_unit(const EqOptions* opt, EqLoaded* l, uint32_t unit
     {
         eq_close_object(&l->clang);
         eq_free_facts(&l->facts);
+        eq_free_text(&l->source.text);
+        free(l->source.places);
+        free(l->source.free_reads);
+        memset(&l->source, 0, sizeof(l->source));
+        eq_unit_path(opt, unit, "i", l->source.path);
         eq_unit_path(opt, unit, "clang.o", path);
         eq_open_object(&l->clang, path);
         eq_unit_path(opt, unit, "ll", path);
         char* const ir = eq_read_text(path);
+        char* const text = eq_read_text(l->source.path);
+        l->facts.asks = text == NULL || eq_may_align(text);
+        free(text);
         eq_unit_path(opt, unit, "layout", path);
         char* const layout = eq_read_text(path);
         if (ir != NULL && layout != NULL)
@@ -934,12 +1089,13 @@ static const char* eq_load_unit(const EqOptions* opt, EqLoaded* l, uint32_t unit
         eq_open_object(&l->ours, path);
         if (l->clang.o.error[0] == '\0' && l->ours.o.error[0] == '\0')
         {
-            eq_settle(&l->clang, &l->ours);
+            eq_settle(&l->clang, &l->ours, opt->second != NULL);
         }
     }
     l->unit = unit + 1u;
     l->compiler = c + 1u;
-    const bool empty = l->clang.function_count != 0u && (l->facts.functions.count == 0u || l->facts.slots.count == 0u);
+    const bool frames = l->facts.slots.count != 0u || opt->second != NULL; // which a kernel may have none of
+    const bool empty = l->clang.function_count != 0u && (l->facts.functions.count == 0u || !frames);
     return l->clang.o.error[0] != '\0' ? l->clang.o.error : l->ours.o.error[0] != '\0' ? l->ours.o.error : l->facts.error[0] != '\0' ? l->facts.error : l->facts.ir == NULL || empty ? "clang's IR or its report of the frames is missing" : NULL;
 }
 
@@ -962,6 +1118,7 @@ struct EqResult
     uint8_t about; // an EqAbout
     bool used;
     bool left_out; // clang's object has the function and ours doesn't
+    bool reordered; // ours reads in another order that C leaves open
 };
 
 enum EqAbout
@@ -994,6 +1151,7 @@ struct EqUnitState
     char why[2][160];
     uint32_t count;   // of clang's functions and objects of data, and 1 for the symbols
     uint32_t outside; // functions that aren't in .text, which are left out
+    bool other;       // the text is what clang's own macros make of the file
 };
 
 // Runs WORK in OPT's number of processes, each of which takes numbers from S until COUNT.
@@ -1055,7 +1213,14 @@ static void eq_work_compile(void* of, uint32_t batch)
     for (uint32_t unit = first; unit < end; unit += 1u)
     {
         EqUnitState* const s = &w->states[unit];
-        eq_compile(w->opt, unit, &w->units[unit], s->why);
+        if (w->opt->second != NULL)
+        {
+            eq_compile_pair(w->opt, unit, &w->units[unit], s->why);
+        }
+        else
+        {
+            s->other = eq_compile(w->opt, unit, &w->units[unit], s->why);
+        }
         EqObject ob;
         char path[PATH_MAX];
         eq_unit_path(w->opt, unit, "clang.o", path);
@@ -1067,7 +1232,7 @@ static void eq_work_compile(void* of, uint32_t batch)
             s->count = ob.function_count + ob.data_count + 1u;
             s->outside = ob.outside;
         }
-        else if (s->why[0][0] == '\0' || s->why[1][0] == '\0')
+        else if (s->why[0][0] == '\0' || (w->opt->second == NULL && s->why[1][0] == '\0'))
         {
             snprintf(s->why[0], sizeof(s->why[0]), "clang's object: %s", ob.o.error);
             memcpy(s->why[1], s->why[0], sizeof(s->why[0]));
@@ -1082,8 +1247,19 @@ static void eq_work_compile(void* of, uint32_t batch)
     eq_list_units(w->opt, first, end - first);
 }
 
+// Whether OB defines the symbol NAME.
+static bool eq_defines(const EqObject* ob, const char* name)
+{
+    bool found = false;
+    for (uint32_t i = 1u; i < ob->o.sym_count && !found; i += 1u)
+    {
+        found = ob->o.syms[i].st_shndx != SHN_UNDEF && strcmp(eq_symbol_name(ob, i), name) == 0;
+    }
+    return found;
+}
+
 // Judges function I of clang's object, or the object of data that comes after all functions, or last the symbols.
-static void eq_judge_one(EqRun* run, const EqLoaded* l, uint32_t i, const char* only, EqResult* r)
+static void eq_judge_one(EqRun* run, EqLoaded* l, uint32_t i, const char* only, EqResult* r)
 {
     const EqObject* const a = &l->clang;
     const EqObject* const b = &l->ours;
@@ -1091,11 +1267,19 @@ static void eq_judge_one(EqRun* run, const EqLoaded* l, uint32_t i, const char* 
     {
         const char* const name = a->functions[i].name;
         const uint32_t ours = eq_function_by_name(b, name);
-        // One that ours doesn't have is static and nothing needs it, or the symbols differ.
-        r->used = ours != UINT32_MAX && (only == NULL || strcmp(only, name) == 0);
-        r->left_out = ours == UINT32_MAX;
+        // One that ours doesn't have is static and nothing needs it, or the symbols differ. But a name without code is no function.
+        const bool own = run->pair && (a->functions[i].local || (ours != UINT32_MAX && b->functions[ours].local)); // compared where it is called
+        r->used = ours != UINT32_MAX && !own && (only == NULL || strcmp(only, name) == 0);
+        const bool empty = ours == UINT32_MAX && !own && eq_defines(b, name);
+        r->left_out = ours == UINT32_MAX && !own && !empty;
         snprintf(r->name, sizeof(r->name), "%s", name);
-        if (r->used)
+        if (empty && (only == NULL || strcmp(only, name) == 0))
+        {
+            r->used = true;
+            r->verdict = EQ_DIFFERS;
+            snprintf(r->why, sizeof(r->why), "it has no code");
+        }
+        else if (r->used)
         {
             struct timespec from;
             struct timespec to;
@@ -1103,6 +1287,7 @@ static void eq_judge_one(EqRun* run, const EqLoaded* l, uint32_t i, const char* 
             run->object[0] = a;
             run->object[1] = b;
             run->facts = &l->facts;
+            run->source = &l->source;
             run->function[0] = i;
             run->function[1] = ours;
             // What a crash leaves.
@@ -1112,6 +1297,7 @@ static void eq_judge_one(EqRun* run, const EqLoaded* l, uint32_t i, const char* 
             (void)clock_gettime(CLOCK_MONOTONIC, &to);
             r->time = (uint32_t)((to.tv_sec - from.tv_sec) * 1000000 + (to.tv_nsec - from.tv_nsec) / 1000);
             snprintf(r->why, sizeof(r->why), "%s", run->why);
+            r->reordered = run->reordered && eq_is_proof((enum EqVerdict)r->verdict);
         }
     }
     else if (only == NULL && i == a->function_count + a->data_count)
@@ -1154,7 +1340,9 @@ static void eq_work_judge(void* of, uint32_t task)
         }
         eq_open_run(w->run);
         w->run->explain = w->opt->function != NULL;
-        w->run->limit = w->opt->steps != 0u ? w->opt->steps : w->run->limit;
+        w->run->pair = w->opt->second != NULL;
+        w->run->most = w->opt->turns != 0u ? w->opt->turns : BUSTER_EQ_TURNS;
+        w->run->limit = w->opt->steps != 0u ? w->opt->steps : w->run->pair ? BUSTER_EQ_PAIR_STEPS : w->run->limit;
     }
     const char* const wrong = eq_load_unit(w->opt, w->loaded, t->unit, t->compiler);
     for (uint32_t k = 0u; k < BUSTER_EQ_CHUNK && t->first + k < s->count; k += 1u)
@@ -1294,7 +1482,7 @@ static bool eq_is_about(const EqKnown* k, const char* function)
 // Reads the known differences. Ends the program if a line isn't one.
 static uint32_t eq_read_known(const char* path, EqKnown** known)
 {
-    static const char* const classes[] = { "order", "differs", "refused", BUSTER_EQ_FLOOR, BUSTER_EQ_FLOOR_TURNS };
+    static const char* const classes[] = { "order", "differs", "refused", BUSTER_EQ_FLOOR, BUSTER_EQ_FLOOR_TURNS, "proved", "proved to 3 turns" };
     char** lines = NULL;
     const uint32_t count = eq_read_lines(path, &lines);
     *known = (EqKnown*)calloc((size_t)count + 1u, sizeof(EqKnown));
@@ -1318,9 +1506,10 @@ static uint32_t eq_read_known(const char* path, EqKnown** known)
         k->is_for[1] = both || eq_is_field(k, EQ_K_COMPILER, eq_compilers[1]);
         const char* const star = (const char*)memchr(k->field[EQ_K_FUNCTION], '*', k->length[EQ_K_FUNCTION]);
         k->wanted = star != NULL ? (uint32_t)strtoul(star + 1, NULL, 10) : 0u;
-        if (!is_class || (!k->is_for[0] && !k->is_for[1]) || k->length[EQ_K_REASON] == 0u || (star != NULL && k->wanted == 0u))
+        const bool proof = strncmp(k->field[EQ_K_CLASS], "proved", 6u) == 0; // which needs no reason
+        if (!is_class || (!k->is_for[0] && !k->is_for[1]) || (k->length[EQ_K_REASON] == 0u && !proof) || (star != NULL && k->wanted == 0u))
         {
-            fprintf(stderr, "wf_equiv: %s: not UNIT, cc, opt or both, FUNCTION or NAME*NUMBER, order, differs, refused, %s or %s, and a reason or number: %s\n", path, BUSTER_EQ_FLOOR, BUSTER_EQ_FLOOR_TURNS, lines[i]);
+            fprintf(stderr, "wf_equiv: %s: not UNIT, cc, opt or both, FUNCTION or NAME*NUMBER, order, differs, refused, proved, proved to 3 turns, %s or %s, and a reason or number: %s\n", path, BUSTER_EQ_FLOOR, BUSTER_EQ_FLOOR_TURNS, lines[i]);
             exit(2);
         }
     }
@@ -1344,6 +1533,17 @@ static bool eq_expects(EqKnown* known, uint32_t count, const char* unit, uint32_
         EqKnown* const k = &known[i];
         found = k->is_for[c] && eq_is_unit(k, unit, false) && eq_is_about(k, function) && eq_is_field(k, EQ_K_CLASS, class);
         k->times[c] += found ? 1u : 0u;
+    }
+    return found;
+}
+
+// Whether the list has the proofs of the unit NAME as well, and so a line for each of its functions.
+static bool eq_has_every_verdict(const EqKnown* known, uint32_t count, const char* name)
+{
+    bool found = false;
+    for (uint32_t i = 0u; i < count && !found; i += 1u)
+    {
+        found = eq_is_unit(&known[i], name, false) && (eq_is_field(&known[i], EQ_K_CLASS, eq_verdict_names[EQ_PROVED]) || eq_is_field(&known[i], EQ_K_CLASS, eq_verdict_names[EQ_PROVED_TURNS]));
     }
     return found;
 }
@@ -1424,12 +1624,41 @@ static uint32_t eq_check_known(const EqOptions* opt, const EqKnown* known, uint3
     return wrong;
 }
 
+// Prints which units were compared as clang's own macros have them, and how many of the proofs are theirs: about a text that our compilers
+// wouldn't make of the file.
+static void eq_report_others(const EqUnit* units, uint32_t unit_count, const EqUnitState* states, const EqResult* results, uint32_t count)
+{
+    uint32_t others = 0u;
+    uint32_t proved = 0u;
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        const EqResult* const r = &results[i];
+        proved += r->used && r->about == EQ_ABOUT_FUNCTION && states[r->unit].other && eq_is_proof((enum EqVerdict)r->verdict) ? 1u : 0u;
+    }
+    for (uint32_t u = 0u; u < unit_count; u += 1u)
+    {
+        others += states[u].other ? 1u : 0u;
+    }
+    if (others != 0u)
+    {
+        printf("  other macros %5u units, which clang takes with its own alone, with %u of the proofs:", others, proved);
+        for (uint32_t u = 0u; u < unit_count; u += 1u)
+        {
+            printf("%s%s", states[u].other ? " " : "", states[u].other ? units[u].name : "");
+        }
+        printf("\n");
+    }
+}
+
+#include "wf_equiv_layer.c"
+
 // Prints the results and returns whether all is as expected.
 static bool eq_report(const EqOptions* opt, const EqUnit* units, uint32_t unit_count, const EqUnitState* states, const EqResult* results, uint32_t count)
 {
     uint32_t totals[2][EQ_VERDICTS] = { { 0u } };
     uint32_t objects[2][2] = { { 0u } };
     uint32_t left_out[2] = { 0u };
+    uint32_t reordered[2] = { 0u };
     uint32_t outside = 0u;
     EqKnown* known = NULL;
     const uint32_t known_count = opt->known != NULL ? eq_read_known(opt->known, &known) : 0u;
@@ -1450,14 +1679,16 @@ static bool eq_report(const EqOptions* opt, const EqUnit* units, uint32_t unit_c
     {
         const EqResult* const r = &results[i];
         left_out[r->compiler] += r->left_out ? 1u : 0u;
+        reordered[r->compiler] += r->reordered ? 1u : 0u;
         if (r->left_out && opt->all)
         {
             printf("%s\t%s\t%s\tleft out\t\n", units[r->unit].name, eq_compilers[r->compiler], r->name);
         }
         if (r->used)
         {
-            const bool unproved = r->verdict == EQ_DIFFERS || r->verdict == EQ_ORDER || r->verdict == EQ_UNREADABLE;
-            const bool wrong = unproved && !eq_expects(known, known_count, units[r->unit].name, r->compiler, r->name, eq_verdict_names[r->verdict]);
+            const bool unproved = r->verdict == EQ_DIFFERS || r->verdict == EQ_ORDER || r->verdict == EQ_UNREADABLE || (opt->prove && r->verdict != EQ_PROVED);
+            const bool exact = r->about == EQ_ABOUT_FUNCTION && eq_has_every_verdict(known, known_count, units[r->unit].name);
+            const bool wrong = (unproved || exact) && !eq_expects(known, known_count, units[r->unit].name, r->compiler, r->name, eq_verdict_names[r->verdict]);
             totals[r->compiler][r->verdict] += r->about == EQ_ABOUT_FUNCTION ? 1u : 0u;
             objects[r->compiler][r->verdict == EQ_DIFFERS ? 1u : 0u] += r->about == EQ_ABOUT_DATA ? 1u : 0u;
             unexpected += wrong ? 1u : 0u;
@@ -1469,6 +1700,16 @@ static bool eq_report(const EqOptions* opt, const EqUnit* units, uint32_t unit_c
         }
     }
     unexpected += eq_check_known(opt, known, known_count, units, unit_count, results, count);
+    for (uint32_t i = 0u; i < count && opt->layer != NULL; i += 1u)
+    {
+        const EqResult* const r = &results[i];
+        if (r->used && r->about == EQ_ABOUT_FUNCTION && r->verdict == EQ_PROVED && !eq_note_proof(opt->layer, r->name))
+        {
+            printf("%s: no operation of the layer, or one that is proved already\n", r->name);
+            unexpected += 1u;
+        }
+    }
+    unexpected += opt->layer != NULL ? eq_check_layer(opt->layer, opt->listed) : 0u;
     for (uint32_t c = 0u; c < 2u; c += 1u)
     {
         uint32_t sum = 0u;
@@ -1478,18 +1719,19 @@ static bool eq_report(const EqOptions* opt, const EqUnit* units, uint32_t unit_c
         }
         if (opt->ours[c] != NULL)
         {
-            printf("%s: %u functions:", c == 0u ? "buster-wf-cc" : "buster-wf-opt -O2", sum);
+            printf("%s: %u functions:", opt->second != NULL ? "second version" : c == 0u ? "buster-wf-cc" : "buster-wf-opt -O2", sum);
             for (uint32_t v = 0u; v < EQ_VERDICTS; v += 1u)
             {
                 printf(" %u %s (%.1f%%)%s", totals[c][v], eq_verdict_names[v], sum != 0u ? 100.0 * totals[c][v] / sum : 0.0, v + 1u < EQ_VERDICTS ? "," : "");
             }
-            printf("; %u that ours leaves out; static objects: %u equal, %u different\n", left_out[c], objects[c][0], objects[c][1]);
+            printf("; %u of the proofs with reads in another order that C leaves open; %u that ours leaves out; static objects: %u equal, %u different\n", reordered[c], left_out[c], objects[c][0], objects[c][1]);
         }
     }
     if (outside != 0u)
     {
         printf("  not compared %5u: outside .text\n", outside);
     }
+    eq_report_others(units, unit_count, states, results, count);
     eq_report_reasons(results, count);
     free(known);
     return unexpected == 0u;
@@ -1548,9 +1790,9 @@ static bool eq_run_units(const EqOptions* opt, const EqUnit* units, uint32_t uni
             {
                 if (c == 0u || opt->ours[0] == NULL)
                 {
-                    eq_print_code("clang -O0", &l.clang, a);
+                    eq_print_code(opt->second != NULL ? "first version" : "clang -O0", &l.clang, a);
                 }
-                eq_print_code(c == 0u ? "buster-wf-cc" : "buster-wf-opt -O2", &l.ours, b);
+                eq_print_code(opt->second != NULL ? "second version" : c == 0u ? "buster-wf-cc" : "buster-wf-opt -O2", &l.ours, b);
             }
         }
     }
@@ -1574,7 +1816,7 @@ static void eq_remove_directory(const char* path)
     (void)rmdir(path);
 }
 
-// Adds a unit. FLAGS, if any, are split at spaces and become the unit's own.
+// Adds a unit. FLAGS, if any, are split at tabs if there is one, or at spaces, and become the unit's own.
 static void eq_add_unit(EqUnit** units, uint32_t* count, const char* name, size_t name_length, const char* source, size_t source_length, char* flags)
 {
     if (*count % 256u == 0u)
@@ -1586,12 +1828,48 @@ static void eq_add_unit(EqUnit** units, uint32_t* count, const char* name, size_
     snprintf(u->name, sizeof(u->name), "%.*s", (int)name_length, name);
     snprintf(u->source, sizeof(u->source), "%.*s", (int)source_length, source);
     char* save = NULL;
-    for (char* f = flags != NULL ? strtok_r(flags, " ", &save) : NULL; f != NULL && u->flag_count < BUSTER_EQ_FLAGS; f = strtok_r(NULL, " ", &save))
+    const char* const between = flags != NULL && strchr(flags, '\t') != NULL ? "\t" : " ";
+    for (char* f = flags != NULL ? strtok_r(flags, between, &save) : NULL; f != NULL && u->flag_count < BUSTER_EQ_FLAGS; f = strtok_r(NULL, between, &save))
     {
         u->flags[u->flag_count] = f;
         u->flag_count += 1u;
     }
     *count += 1u;
+}
+
+// Proves the vector layer in U's header, and compares what is proved with the list of --known. Returns the program's result.
+static int eq_run_layer(EqOptions* opt, EqUnit* u)
+{
+    static EqLayer layer;
+    static EqLayer list;
+    char header[PATH_MAX];
+    const bool listed = opt->known != NULL;
+    const bool read = (!listed || eq_read_layer_list(opt->known, &list)) && realpath(u->source, header) != NULL;
+    snprintf(u->source, sizeof(u->source), "%s/layer.c", opt->dir);
+    snprintf(u->name, sizeof(u->name), "layer");
+    FILE* const out = read ? fopen(u->source, "w") : NULL;
+    const enum EqLayerState state = out != NULL ? eq_write_layer(out, header, &layer) : EQ_LAYER_BROKEN;
+    const bool written = out != NULL && fclose(out) == 0;
+    int rc = 2;
+    opt->known = NULL;
+    if (!written)
+    {
+        fprintf(stderr, "wf_equiv: can't read the header or the list, or write %s\n", u->source);
+    }
+    else if (state == EQ_LAYER_NONE)
+    {
+        printf("vector layer: %s has none%s%s\n", header, listed ? ", but its operations are in " : "", listed ? list.path : "");
+        rc = listed ? 1 : 2;
+    }
+    else if (state == EQ_LAYER_THERE)
+    {
+        opt->layer = &layer;
+        opt->listed = listed ? &list : NULL;
+        rc = eq_run_units(opt, u, 1u) ? 0 : 1;
+    }
+    free(layer.lines);
+    free(list.lines);
+    return rc;
 }
 
 #include "wf_equiv_cpu.c"
@@ -1605,14 +1883,17 @@ int main(int argc, char** argv)
     char* flags[BUSTER_EQ_FLAGS];
     uint32_t flag_count = 0u;
     bool self_test = false;
+    const bool layer = argc > 1 && strcmp(argv[1], "layer") == 0;
+    const bool pair = layer || (argc > 1 && strcmp(argv[1], "pair") == 0);
     bool usage = false;
     bool rest = false;
     opt.jobs = (uint32_t)sysconf(_SC_NPROCESSORS_ONLN);
-    for (int i = 1; i < argc; i += 1)
+    for (int i = pair ? 2 : 1; i < argc; i += 1)
     {
         const char* const a = argv[i];
         const char** const value = strcmp(a, "--clang") == 0 ? &opt.clang : strcmp(a, "--cc") == 0 ? &opt.ours[0] : strcmp(a, "--opt") == 0 ? &opt.ours[1] : strcmp(a, "--llvm-objdump") == 0 ? &opt.objdump
-                                 : strcmp(a, "--known") == 0 ? &opt.known : strcmp(a, "--function") == 0 ? &opt.function : NULL;
+                                 : strcmp(a, "--known") == 0 ? &opt.known : strcmp(a, "--function") == 0 ? &opt.function
+                                 : strcmp(a, "--first") == 0 ? &opt.flags[0] : strcmp(a, "--second") == 0 ? &opt.flags[1] : NULL;
         const bool more = i + 1 < argc;
         if (rest)
         {
@@ -1638,6 +1919,12 @@ int main(int argc, char** argv)
         {
             i += 1;
             opt.steps = strtoull(argv[i], NULL, 10);
+        }
+        else if (strcmp(a, "--turns") == 0 && more && pair)
+        {
+            i += 1;
+            opt.turns = (uint32_t)strtoul(argv[i], NULL, 10);
+            usage = usage || opt.turns < BUSTER_EQ_TURNS || opt.turns > BUSTER_EQ_PAIR_TURNS;
         }
         else if (strcmp(a, "--list") == 0 && more)
         {
@@ -1669,6 +1956,14 @@ int main(int argc, char** argv)
         {
             self_test = true;
         }
+        else if (strcmp(a, "--every-form") == 0)
+        {
+            opt.every_form = true;
+        }
+        else if (a[0] != '-' && pair && !layer && unit_count == 1u && opt.second == NULL)
+        {
+            opt.second = a;
+        }
         else if (a[0] != '-')
         {
             const char* const slash = strrchr(a, '/');
@@ -1688,12 +1983,23 @@ int main(int argc, char** argv)
             units[u].flag_count += 1u;
         }
     }
+    if (pair && unit_count == 1u)
+    {
+        opt.second = opt.second != NULL ? opt.second : units[0].source; // one file, whose functions are other ones with the other flags
+        opt.ours[0] = opt.clang;
+        opt.ours[1] = NULL;
+        eq_compilers[0] = "second";
+        opt.prove = layer;
+        opt.turns = layer && opt.turns == 0u ? BUSTER_EQ_LAYER_TURNS : opt.turns;
+    }
     int rc = 2;
-    usage = usage || opt.jobs == 0u || (!self_test && (unit_count == 0u || (opt.ours[0] == NULL && opt.ours[1] == NULL)));
+    usage = usage || opt.jobs == 0u || (pair && unit_count != 1u) || (!self_test && (unit_count == 0u || (opt.ours[0] == NULL && opt.ours[1] == NULL)));
     if (usage)
     {
         fprintf(stderr, "usage: wf_equiv [--clang P] [--cc P] [--opt P] [--llvm-objdump P] [--list F] [--known F] [--function N] [--jobs N] [--steps N] [--all] [--times] [--own-preprocessor] FILE.c ... [-- FLAGS]\n"
-                        "       wf_equiv --self-test [--clang P] [--cc P] [--opt P] [--llvm-objdump P] [--list F] [FILE.c ...] [-- FLAGS]\n");
+                        "       wf_equiv pair [--clang P] [--llvm-objdump P] [--first FLAGS] [--second FLAGS] [--function N] [--jobs N] [--steps N] [--turns N] [--all] [--times] A.c [B.c] [-- FLAGS]\n"
+                        "       wf_equiv layer [--clang P] [--llvm-objdump P] [--function N] [--jobs N] [--steps N] [--turns N] [--all] [--times] host_isa.h [-- FLAGS]\n"
+                        "       wf_equiv --self-test [--every-form] [--clang P] [--cc P] [--opt P] [--llvm-objdump P] [--list F] [FILE.c ...] [-- FLAGS]\n");
     }
     else
     {
@@ -1705,8 +2011,9 @@ int main(int argc, char** argv)
         }
         else
         {
-            rc = (self_test ? eq_self_test(&opt, units, unit_count) : eq_run_units(&opt, units, unit_count)) ? 0 : 1;
-            eq_remove_directory(opt.dir);
+            const WfScratch scratch = wf_scratch_watch(opt.dir, false);
+            rc = layer ? eq_run_layer(&opt, &units[0]) : (self_test ? eq_self_test(&opt, units, unit_count) : eq_run_units(&opt, units, unit_count)) ? 0 : 1;
+            (void)wf_scratch_end(scratch, opt.dir);
         }
     }
     free(units);

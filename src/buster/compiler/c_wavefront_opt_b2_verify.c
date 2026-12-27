@@ -1895,8 +1895,19 @@ static bool wf_b2v_direct_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m)
     want.width = ins->op == WF_IR_OP_ATOMIC_STORE ? wf_b2_type_width(wf_b2v_val_ty(c, ins->op1)) : want.width; // it has no result
     want.aux = f.takes_aux != 0u ? wf_ir_aux_lo(c->fn->aux[i].imm_u64) : 0u;
     const uint8_t from = f.operands > 0u ? wf_b2v_val_ty(c, ins->op0) : (uint8_t)WF_IR_TY_VOID;
+    const uint32_t vec = ins->op >= WF_IR_OP_VEC_UN && ins->op <= WF_IR_OP_VEC_TER ? wf_ir_vec_what(want.aux) : (uint32_t)WF_VEC_COUNT;
     const bool by_mask = ins->op == WF_IR_OP_VEC_BIN && wf_ir_type_is_mask(wf_b2v_val_ty(c, ins->op1)); // mask logic, compress and expand
-    want.cc_scale = f.takes_from != 0u || by_mask ? wf_b2_type_width(from) : 0u;
+    want.cc_scale = f.takes_from != 0u || by_mask || vec == WF_VEC_JOIN ? wf_b2_type_width(from) : 0u;
+    // A result that is written over an operand: vfmadd213 over a, or b in its place, 231 over c; vpermt2 over the first table, vpermi2 over the index.
+    const uint32_t first = wf_ir_vec_imm(m->aux);
+    const bool fused = vec >= WF_VEC_MADDF32 && vec <= WF_VEC_NMSUBF64;
+    if ((fused || (vec >= WF_VEC_PERM2B && vec <= WF_VEC_PERM2Q)) && (first == 1u || (first == 2u && fused)))
+    {
+        want.aux = wf_ir_vec_pack(vec, first);
+        want.v_src0 = first == 1u ? ins->op1 : ins->op2;
+        want.v_src1 = ins->op0;
+        want.v_src2 = first == 1u ? ins->op2 : ins->op1;
+    }
     if (ins->op == WF_IR_OP_VEC_CMP && wf_b2v_val(c, m->v_src2) == none && wf_b2v_every_lane(c, s2, wf_b2_type_width(from) / wf_ir_vec_lanes[wf_ir_vec_what(want.aux)]))
     {
         want.v_src2 = none;

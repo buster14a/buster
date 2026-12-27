@@ -119,8 +119,8 @@ for it in the bodies before it reports an error.
 
 **Two tapes, two formats.** A typed tape is concrete: every type and declaration is known. A [template tape](#templates)
 has the same entries, and marks the ones that wait for the arguments. Instantiating it gives a typed tape. Only typed tapes
-reach the emitters and the evaluator. Their operations are the ones that [C's reader](wavefront-one-front-end.md#typed-operations)
-will use, because all three languages feed the same IR emitter. C++ adds calls that may throw and the places where they land.
+reach the emitters and the evaluator. Their operations are [the ones of C's reader](wavefront-one-front-end.md#typed-operations),
+because all three languages feed the same IR emitter. C++ adds calls that may throw and the places where they land.
 
 **Locations.** There is no table of them. The text stage gives the same tokens each time it reads the same text, and the text
 stays in memory until the process ends. So an error runs the stage again, up to the token that it names, and only then notes
@@ -408,7 +408,7 @@ Each starts only when the owner says so, keeps C's objects identical and keeps C
 | X3 | `-O0` emission, exceptions, objects | json, fmt and pugixml pass their own tests, and objects mix with clang's and g++'s. `--unchecked` gives the same bytes |
 | X4 | LLVM with clang: PIC, EH, RTTI and the LLVM dylib off | the same `check-llvm` tests pass as in a clang build with the same flags, and both clangs compile `sqlite3.c` to the same object |
 | X5 | the header image | #5254's stale-file tests pass, and objects are identical |
-| X6 | IR emission, once C's `-O1` has settled ([#5520](https://github.com/buster14a/buster/issues/5520)) | the libraries pass with `--opt-verify` |
+| X6 | IR emission, once C's `-O1` has settled ([#5520](https://github.com/buster14a/buster/issues/5520)), with the twelve [typed operations](wavefront-one-front-end.md#typed-operations) that take C's types until then | the libraries pass with `--opt-verify` |
 | R0 | a Rust census: std's internal features, the control-flow form, the crate file, what `--unchecked` saves | the owner approves the report. It can start after X3 |
 | R1 to R3 | names and macros; types and traits; code and crate files | expansion and types equal rustc's on core, alloc and std, and std's own tests pass |
 | R4 | the borrow checker | the same verdict as rustc on its `tests/ui` for the covered errors. Rust isn't offered for use before this |

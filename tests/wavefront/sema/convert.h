@@ -5,7 +5,7 @@
 // fault that both sides of a call would share shows.
 //
 // A unit is a form of expression (a row) in a place. It has a function for each source and each destination, from
-//   E(s)          the row's expression for the source s
+//   E(s)          the row's expression for the source s, and BEFORE(s) what has to stand in front of it, if anything
 //   SOURCES       what s stands for: TYPES, FIELDS or another such list
 //   F(s, d)       the place: defines the function s_d, which converts E(s) to d and gives the bytes to O
 //   DESTINATIONS  what d stands for: EACH, EACH_INTEGER or another such list
@@ -23,7 +23,10 @@
     F(from, wide) F(from, variadic) F(from, old) F(from, size) F(from, if) F(from, not) F(from, and) F(from, or) F(from, select) F(from, while) F(from, comma)
 #define EACH_BUILTIN(F, from) \
     F(from, popcount) F(from, popcountl) F(from, popcountll) F(from, clz) F(from, clzll) F(from, ctz) F(from, ctzll) F(from, bswap16) F(from, bswap32) F(from, bswap64)
-#define EACH_INTEGER_USE(F, from) F(from, index) F(from, offset) F(from, back) F(from, step) F(from, length) F(from, switch) F(from, shift) F(from, shiftl)
+#define EACH_FLOATING(F, from) F(from, f) F(from, d) F(from, ld)
+#define EACH_INTEGER_USE(F, from) \
+    F(from, index) F(from, offset) F(from, back) F(from, step) F(from, front) F(from, far) F(from, inner) F(from, length) F(from, switch) F(from, shift) F(from, shiftl)
+#define EACH_WHOLE_USE(F, from) F(from, whole) F(from, third) F(from, thirdl) F(from, rest) F(from, restl) F(from, last)
 
 typedef _Bool b_t;
 typedef char c_t;
@@ -58,9 +61,16 @@ struct Fields
 };
 extern struct Fields gb, tb;
 
-extern int one;            // 1
-extern signed char* bytes; // the middle of 601 bytes
+struct Three
+{
+    int v[3];
+};
+extern int one;              // 1
+extern signed char* bytes;   // the middle of 601 bytes
+extern long* longs;          // and of as many longs
+extern struct Three* threes; // and structs
 void O(const void* p, unsigned long n);
+void third(long double v);
 
 // g is the operand, h a small number, and t an object that an operator changes; ga and ta are _Atomic ones.
 #define DECLARE(d)                                                                                                                       \
@@ -72,6 +82,55 @@ void O(const void* p, unsigned long n);
     void on_stack_##d(int, int, int, int, int, int, double, double, double, double, double, double, double, double, d##_t v, int after); \
     void returned_##d(d##_t (*f)(void));
 TYPES(DECLARE)
+
+// The operands once more, as members.
+#define MEMBER(d) d##_t m_##d;
+struct Members
+{
+    char c;
+    TYPES(MEMBER)
+};
+extern struct Members gm;
+
+// h's value as a literal, where C has one of the type.
+#define K_b ((b_t)1)
+#define K_c ((c_t)3)
+#define K_sc ((sc_t)3)
+#define K_uc ((uc_t)3)
+#define K_s ((s_t)3)
+#define K_us ((us_t)3)
+#define K_i 3
+#define K_u 3u
+#define K_l 3l
+#define K_ul 3ul
+#define K_x ((x_t)3)
+#define K_ux ((ux_t)3)
+#define K_f 3.0f
+#define K_d 3.0
+#define K_ld 3.0l
+
+// What an operation gives, at full width, and its type, for an r without side effects. Of an integer r and ~r one is negative. So what an unsigned int and an
+// unsigned long make of both tells the six promoted types apart, whatever r is.
+#define O_INTEGER(r)                                                                                                          \
+    {                                                                                                                         \
+        const ux_t v[5] = { (ux_t)(r), (ux_t)(~(r) / 3u), (ux_t)(~(r) / 3ul), (ux_t)((r) / 3u), (ux_t)((r) / 3ul) };        \
+        O(v, sizeof(v));                                                                                                       \
+    }
+// A long double holds every floating r. A third is another number in each floating type, if r is finite, and third() wants one
+// finite r of each operation.
+#define O_FLOATING(r)                            \
+    {                                            \
+        const long double v = (r);               \
+        O(&v, 10);                               \
+        third(((r) * 0 + 1) / 3);                \
+    }
+// The type that the expression is declared to have.
+#define O_TYPE(r)                                                                                                                                                          \
+    {                                                                                                                                                                      \
+        const char v = _Generic((r), int: 1, unsigned: 2, long: 3, unsigned long: 4, __int128: 5, unsigned __int128: 6, float: 7, double: 8, long double: 9, default: 0); \
+        O(&v, 1);                                                                                                                                                          \
+    }
+#define O_INT(r) _Static_assert(_Generic((r), int: 1, default: 0), "an int");
 
 // One of these by the type that e has after the default promotions.
 #define PROMOTED(e, i, u, l, ul, x, ux, d, ld) \
@@ -94,13 +153,22 @@ int old_i(), old_u(), old_l(), old_ul(), old_x(), old_ux(), old_d(), old_ld();
 #define USE_offset(e) long v = (bytes + (e)) - bytes; O(&v, 8);
 #define USE_back(e) long v = (bytes - (e)) - bytes; O(&v, 8);
 #define USE_step(e) signed char* p = bytes; p += e; long v = p - bytes; O(&v, 8);
+#define USE_front(e) long v = ((e) + longs) - longs; O(&v, 8);
+#define USE_far(e) long v = (char*)(longs - (e)) - (char*)longs; O(&v, 8);
+#define USE_inner(e) long v = (char*)&threes[e].v[1] - (char*)threes; O(&v, 8);
 #define USE_length(e) long v = sizeof(char[e]); O(&v, 8);
 #define USE_switch(e) int v = 0; switch (e) { case 1: v = 1; break; case 5: v = 5; break; case -1: v = 7; break; case 255: v = 9; break; default: v = 3; } O(&v, 4);
 #define USE_shift(e) int v = 1 << (e); O(&v, 4);
 #define USE_shiftl(e) long v = 1L << (e); O(&v, 8);
+#define USE_whole(e) ux_t v = e; O(&v, 16);
+#define USE_third(e) ux_t v = (e) / 3u; O(&v, 16);
+#define USE_thirdl(e) ux_t v = (e) / 3ul; O(&v, 16);
+#define USE_rest(e) ux_t v = ~(e) / 3u; O(&v, 16);
+#define USE_restl(e) ux_t v = ~(e) / 3ul; O(&v, 16);
+#define USE_last(e) ux_t v = (one, (e)); O(&v, 16);
 
 enum { ALL, SUMS, PRODUCTS, DOUBLES, TRUNCATES }; // VALUES
-enum { ANY, CONVERTS, ADDS, ADDS_ATOMICALLY, SUBTRACTS, MULTIPLIES, DIVIDES, REMAINDERS, SHIFTS, OPERATES, CALLS_BUILTIN, USES_INTEGER }; // rules
+enum { ANY, CONVERTS, ADDS, ADDS_ATOMICALLY, SUBTRACTS, MULTIPLIES, DIVIDES, REMAINDERS, SHIFTS, OPERATES, QUOTIENTS, CALLS_BUILTIN, USES_INTEGER }; // rules
 
 // Tells convert.c what the operand is.
 void seen_float(long double v);
@@ -121,7 +189,7 @@ extern const Unit unit;
 
 #define FUNCTIONS(s) DESTINATIONS(F, s)
 #define SEE(s) \
-    static void see_##s(void) { _Generic((E(s)), float: seen_float, double: seen_float, long double: seen_float, unsigned __int128: seen_unsigned, default: seen_integer)(E(s)); }
+    static void see_##s(void) { BEFORE(s) _Generic((E(s)), float: seen_float, double: seen_float, long double: seen_float, unsigned __int128: seen_unsigned, default: seen_integer)(E(s)); }
 #define SEE_ADDRESS(s) see_##s,
 #define ADDRESS(s, d) s##_##d,
 #define ADDRESSES(s) DESTINATIONS(ADDRESS, s)

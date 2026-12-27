@@ -4,9 +4,19 @@
 // and the host decide"). Constants, since the engine is built for one target; the names are docs/targets.md's.
 #pragma once
 
+#if defined(BUSTER_WF_TEST_WINDOWS_X64) && BUSTER_WF_TEST_WINDOWS_X64
+// Windows x64's types, for wf_gates' `target` suite alone, which asks a build with them for types and never for code.
+#define BUSTER_WF_TARGET_LONG_BYTES 4u
+#define BUSTER_WF_TARGET_LONG_DOUBLE_BYTES 8u
+#define BUSTER_WF_TARGET_SIZE_T wf_type_int(WF_RANK_LONG_LONG, true)
+#define BUSTER_WF_TARGET_PTRDIFF_T wf_type_int(WF_RANK_LONG_LONG, false)
+#define BUSTER_WF_TARGET_UINTMAX_T wf_type_int(WF_RANK_LONG_LONG, true)
+#define BUSTER_WF_TARGET_INTMAX_T wf_type_int(WF_RANK_LONG_LONG, false)
+#define BUSTER_WF_TARGET_WCHAR_T wf_type_int(WF_RANK_SHORT, true)
+#define BUSTER_WF_TARGET_LONG_DOUBLE WF_REAL_F64
+#else
 #define BUSTER_WF_TARGET_LONG_BYTES 8u
-#define BUSTER_WF_TARGET_POINTER_BYTES 8u
-#define BUSTER_WF_TARGET_CHAR_UNSIGNED 0u
+#define BUSTER_WF_TARGET_LONG_DOUBLE_BYTES 16u
 // The types of `sizeof` and of `p - q`, and those that `#if` computes in (6.10.1p4).
 #define BUSTER_WF_TARGET_SIZE_T wf_type_int(WF_RANK_LONG, true)
 #define BUSTER_WF_TARGET_PTRDIFF_T wf_type_int(WF_RANK_LONG, false)
@@ -15,3 +25,6 @@
 #define BUSTER_WF_TARGET_WCHAR_T wf_type_int(WF_RANK_INT, false)
 // The format of `long double`, a WfRealFormat.
 #define BUSTER_WF_TARGET_LONG_DOUBLE WF_REAL_F80
+#endif
+#define BUSTER_WF_TARGET_POINTER_BYTES 8u
+#define BUSTER_WF_TARGET_CHAR_UNSIGNED 0u

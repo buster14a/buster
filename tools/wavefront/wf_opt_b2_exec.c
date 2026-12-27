@@ -955,6 +955,8 @@ enum B2xFault
     B2X_FAULT_GATHER_INDEX, // a gather into its index's register
     B2X_FAULT_ACCESS_SCALE, // of the index of a load, a gather or a scatter
     B2X_FAULT_INDEX_SIZE, // a gather or a scatter by an index's vector of another size
+    B2X_FAULT_WRITTEN_OVER, // a fused operation or a permute of two tables that takes its first register for another operand
+    B2X_FAULT_OPERANDS, // or has a factor in the sum's place, or the tables exchanged
     B2X_FAULT_COUNT,
 };
 
@@ -1289,6 +1291,36 @@ static uint32_t b2x_least_mask(const WfOptFunc* fn)
     return least;
 }
 
+// Operation AT of OUT, a fused one or a permute of two tables: the other instruction for the same registers, vfmadd231 for 213 or vpermi2 for
+// vpermt2, and two registers exchanged, a factor's with the sum's or the two tables'. Neither changes anything where the two hold one value.
+static void b2x_fault_over(B2xFaults* f, WfOptB2FuncOut* out, uint32_t at)
+{
+    WfOptPhysMop* const pm = &out->pmops[at];
+    const WfOptPhysMop was = *pm;
+    const WfOptMop* const m = &out->vmops[out->pcerts[at].vmop];
+    const uint32_t what = wf_ir_vec_what((uint32_t)was.imm32);
+    const uint32_t first = wf_ir_vec_imm((uint32_t)was.imm32);
+    const bool fused = wf_ir_vec_shapes[what] == WF_VEC_SHAPE_FUSED;
+    if (m->v_src0 != (fused ? m->v_src2 : m->v_src1))
+    {
+        pm->imm32 = (int32_t)wf_ir_vec_pack(what, fused ? (first == 2u ? 0u : 2u) : first ^ 1u);
+        b2x_try_fault(f, B2X_FAULT_WRITTEN_OVER, "operation", at);
+        *pm = was;
+    }
+    // Where the IR's second and third operand are, or for c in front its first and its third.
+    const uint32_t places[2] = { fused && first == 2u ? 0u : fused || first == 1u ? 1u : 0u, fused && first == 2u ? 1u : 2u };
+    uint8_t* const fields[3] = { &pm->src0_reg, &pm->src1_reg, &pm->idx_reg };
+    const uint32_t values[3] = { m->v_src0, m->v_src1, m->v_src2 };
+    if (values[places[0]] != values[places[1]])
+    {
+        const uint8_t reg = *fields[places[0]];
+        *fields[places[0]] = *fields[places[1]];
+        *fields[places[1]] = reg;
+        b2x_try_fault(f, B2X_FAULT_OPERANDS, "operation", at);
+        *pm = was;
+    }
+}
+
 static void b2x_fault_pmop(B2xFaults* f, WfOptB2FuncOut* out, uint32_t at)
 {
     WfOptPhysMop* const pm = &out->pmops[at];
@@ -1357,6 +1389,10 @@ static void b2x_fault_pmop(B2xFaults* f, WfOptB2FuncOut* out, uint32_t at)
     if (was.op == WF_MOP2_VEC && (was.width > 16u || wf_ir_vec_sse[wf_ir_vec_what((uint32_t)was.imm32)] == 0u) && lanes != B2X_LANES_NONE)
     {
         b2x_fault_vector(f, pm, at, lanes);
+    }
+    if (was.op == WF_MOP2_VEC && wf_ir_vec_overwrites(wf_ir_vec_what((uint32_t)was.imm32)))
+    {
+        b2x_fault_over(f, out, at);
     }
     if (was.op == WF_MOP2_VEC && (was.flags & BUSTER_WF_PMOP_F_HAS_MEM) != 0u && lanes != B2X_LANES_NONE)
     {
@@ -1793,6 +1829,8 @@ static bool b2x_run_suite(B2xSuite* s, const WfOptModule* covered, uint32_t inpu
             [B2X_FAULT_GATHER_INDEX] = { .name = "gather over its index" },
             [B2X_FAULT_ACCESS_SCALE] = { .name = "another scale" },
             [B2X_FAULT_INDEX_SIZE] = { .name = "index of another size" },
+            [B2X_FAULT_WRITTEN_OVER] = { .name = "another operand over" },
+            [B2X_FAULT_OPERANDS] = { .name = "exchanged operands" },
         },
     };
     B2xFaultTally controls[B2X_CONTROLS] = {

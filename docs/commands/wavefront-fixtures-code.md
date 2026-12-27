@@ -66,6 +66,10 @@ Part of [the wavefront guide](wavefront.md).
   initializers to clang's exact 0/1 values. The `values` suite also checks that undeclared unknown `__builtin_*` names are
   refused with a diagnostic naming the builtin and leave no object, in calls, initializers, `sizeof` and value uses,
   while dormant macro bodies, skipped groups and declared functions keep compiling.
+- `overflow.c` ([#5638](https://github.com/buster14a/buster/issues/5638)): the three overflow builtins for 36 pairs of integer
+  types and eight types of the result, with 32 edge values for each operand, as a value, deep in an expression and as a condition, and with
+  bit-fields and `_Bool`. Each argument is evaluated once. The stores to a `volatile` object are counted, by faults on a protected page:
+  clang makes all six, gcc `-O2` two.
 - `builtin_args.c` ([#5862](https://github.com/buster14a/buster/issues/5862)): `va_end` evaluates its argument and
   `__builtin_expect` its second one, once each, `volatile` reads included. An argument proven free of side effects
   emits no code (`wf_arg_needs_eval_cold`). An object with static storage, a parameter, a dereference, a
@@ -73,7 +77,7 @@ Part of [the wavefront guide](wavefront.md).
   `__builtin_nondeterministic_value` takes only its argument's type and evaluates nothing
   ([#6088](https://github.com/buster14a/buster/issues/6088)): the argument is lowered for its errors and its type, and
   then its code is taken back, so the object doesn't refer to what only the argument names.
-- `volatile_unused.c` ([#6230](https://github.com/buster14a/buster/issues/6230)): 131 functions with `volatile` and
+- `volatile_unused.c` ([#6230](https://github.com/buster14a/buster/issues/6230)): 133 functions with `volatile` and
   `_Atomic` objects whose value nobody uses, in every kind of statement, `for` part, comma operand and cast to `void`, beside
   assignments, calls, `&` and `sizeof`, which read nothing. The objects are on pages that `volatile_unused_main.c` closes: each
   access faults, is noted, and runs with the pages open for that one instruction. So it prints every access in order, and a
@@ -190,6 +194,12 @@ Part of [the wavefront guide](wavefront.md).
   value's reader decides where the label's `:` is, in both compilers: `wf_eval_const_expr_typed_cold` takes a `:` only
   for an open `?`. It also reads GNU C's `c ?: b`, and refuses an expression with more than `BUSTER_WF_CONST_STACK`
   operands or operators waiting.
+- `dead_code.c` ([#6319](https://github.com/buster14a/buster/issues/6319)): code that can't run, before and between code
+  that uses the same strings, constants, `__func__`, static and thread-local objects and tables. Both take their places in the
+  object when they are first read, so what the first one put there must not be missed when it is taken back. Also values
+  waiting around such code, labels in it whose addresses a table has, and regions longer than the buffer of micro-ops.
+  `dc_twins_*` count where a `?:` whose condition is known has another type, value or pointer step than the same one with a
+  variable condition, for pairs of arithmetic and of pointer types in both orders: the two have a rule for the type each.
 - `stmt_expr_goto.c` ([#6051](https://github.com/buster14a/buster/issues/6051)): a `goto` out of a statement expression
   with values live around it. Those are pushed, by the statement expression or by a call or compound literal that it is
   an operand of; `push_bytes` counts them, each statement expression being lowered has its extent and its count in a
@@ -447,7 +457,7 @@ Part of [the wavefront guide](wavefront.md).
   `wf_lower_local_decl_loop_cold`, with block-exit register reuse (`WfUndo.prev_next_callee`, suppressed once
   any `goto`, named label, `&&label`, or computed `goto *` sets `fn_pad0` bit 1), high-water
   `eng->fn_peak_callee` for `#5302` prologue/epilogue trimming, top-level `volatile` tracking
-  (`BUSTER_WF_TYEX_TOP_VOLATILE`) pinning volatile locals across `setjmp`/`longjmp`, sub-32-bit integer
+  (`BUSTER_WF_TYPE_VOLATILE`) pinning volatile locals across `setjmp`/`longjmp`, sub-32-bit integer
   narrowing (`wf_emit_narrow_warm`) on register-homed initializers, `({ ... })` reentrancy, and braced scalar
   initializers. `nested_regs_main.c` checks values against clang and all five callee-saved register canaries
   across nested/sibling `for` loops, deep shadowing, forward/backward/computed `goto`, `switch` blocks and

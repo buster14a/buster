@@ -20,6 +20,7 @@ struct EqPlace
     uint8_t reg;
     uint8_t width;
     bool extends; // to 32 bits
+    bool is_signed; // if so
     bool truth;   // it is 0 or 1
 };
 
@@ -61,15 +62,31 @@ struct EqSlot
 {
     int64_t at; // from the stack pointer at entry, or from where eq_round_address says
     uint64_t bytes;
-    uint32_t align;
+    uint32_t align; // that it asks for, at least,
+    uint32_t most;  // and at most, if clang's report leaves it open (eq_settle_slots)
+    bool spill;     // it's for a register, and no local
 };
 
 // What the type and the declaration of a local, or of an argument on the stack, ask for.
 typedef struct EqIrLocal EqIrLocal;
 struct EqIrLocal
 {
+    const char* name;
     uint64_t bytes;
-    uint32_t align;
+    uint32_t length;
+    uint32_t variable; // the number of its node in clang's debug information, or 0
+    uint32_t align;    // at least,
+    uint32_t most;     // and at most, if clang doesn't say
+    bool argument;
+    bool usual; // clang gives an array that alignment, whether the source asks for it or not
+};
+
+// A line of the IR's debug information, whose number is its place in the list.
+typedef struct EqIrNode EqIrNode;
+struct EqIrNode
+{
+    const char* line;
+    uint32_t seen; // in which search
 };
 
 typedef struct EqIrFunction EqIrFunction;
@@ -123,10 +140,14 @@ struct EqFacts
     WfCorpusVec divisions;
     WfCorpusVec slots;
     WfCorpusVec locals;
+    WfCorpusVec nodes;
     WfCorpusVec types;
     WfCorpusVec objects;
     bool noreturn[BUSTER_EQ_GROUPS]; // which attribute groups say so
     bool traps;                      // the unit has a __builtin_trap
+    bool asks;                       // the source may ask for an alignment somewhere, as far as its text says
+    bool tells;                      // the nodes have the variables and their types
+    uint32_t searches;               // in the nodes
     char error[128];
 };
 
@@ -400,7 +421,7 @@ static void eq_place_argument(const EqFacts* f, EqSignature* sig, EqPlacing* p, 
     }
     else if ((type[0] == 'i' && bits <= 64u) || strncmp(type, "ptr", 3u) == 0)
     {
-        EqPlace place = { .kind = 'r', .width = (uint8_t)(bits == 1u ? 8u : bits), .extends = extends && bits < 32u, .truth = bits == 1u };
+        EqPlace place = { .kind = 'r', .width = (uint8_t)(bits == 1u ? 8u : bits), .extends = extends && bits < 32u, .is_signed = strstr(type, " signext") != NULL, .truth = bits == 1u };
         const char* const hidden = strstr(type, " sret(");
         if (hidden != NULL)
         {
@@ -732,19 +753,48 @@ static EqSignature eq_read_syscall(const char* at)
     return sig;
 }
 
-// Notes what the local or argument of the type at TYPE asks for: the alignment that the line up to END gives it. That is no more
-// than the type's own where it is only USUAL, or less.
-static void eq_add_local(EqFacts* f, EqIrFunction* fn, const char* type, const char* end, uint32_t usual)
+// Notes what the local NAME of the type at TYPE, or an argument without a name, asks for: the alignment that the line up to END gives it. That is no
+// more than the type's own where it is only the usual one, or less. clang aligns an array of 16 bytes or more to 16, whatever it consists of, and
+// eq_settle_locals finds whether the source asks for that. A local whose size the code works out has no place in the frame.
+static void eq_add_local(EqFacts* f, EqIrFunction* fn, const char* name, uint32_t length, const char* type, const char* end)
 {
+    const bool argument = name == NULL;
+    const uint32_t usual = argument ? 8u : type[0] == '[' ? 16u : 0u;
     const char* const aligned = (const char*)memmem(type, (size_t)(end - type), " align ", 7u);
-    EqIrLocal* const kept = aligned != NULL ? (EqIrLocal*)wf_corpus_vec_add(&f->locals, 1u, sizeof(*kept)) : NULL;
+    const bool fixed = aligned != NULL && memmem(type, (size_t)(aligned - type), ", i64 %", 7u) == NULL && memmem(type, (size_t)(aligned - type), ", i32 %", 7u) == NULL;
+    EqIrLocal* const kept = fixed ? (EqIrLocal*)wf_corpus_vec_add(&f->locals, 1u, sizeof(*kept)) : NULL;
     if (kept != NULL)
     {
         uint32_t natural = 1u;
         const uint64_t bytes = eq_type_size(f, type, &natural);
         const uint32_t align = (uint32_t)strtoul(aligned + 7, NULL, 10);
-        *kept = (EqIrLocal){ .bytes = bytes, .align = align > usual ? align : natural };
+        const uint32_t least = align > usual ? align : natural;
+        *kept = (EqIrLocal){ .name = name, .bytes = bytes, .length = length, .align = least, .most = least, .argument = argument, .usual = !argument && align <= usual && align > natural };
         fn->local_count += 1u;
+    }
+}
+
+// The number behind FIELD, such as ", type: !", in the line up to END, or 0.
+static uint32_t eq_node_field(const char* line, const char* end, const char* field)
+{
+    const char* const at = (const char*)memmem(line, (size_t)(end - line), field, strlen(field));
+    return at != NULL ? (uint32_t)strtoul(at + strlen(field), NULL, 10) : 0u;
+}
+
+// Notes which variable of the source a local of FN is, if LINE says that.
+static void eq_note_variable(EqFacts* f, const EqIrFunction* fn, const char* line, const char* end)
+{
+    static const char says[] = "#dbg_declare(ptr %";
+    const char* const name = line + strspn(line, " ") + sizeof(says) - 1u;
+    if (name < end && strncmp(name - (sizeof(says) - 1u), says, sizeof(says) - 1u) == 0)
+    {
+        const uint32_t length = (uint32_t)(eq_name_end(name) - name);
+        EqIrLocal* const locals = (EqIrLocal*)f->locals.data + fn->local_first;
+        for (uint32_t i = 0u; i < fn->local_count; i += 1u)
+        {
+            const bool same = locals[i].length == length && memcmp(locals[i].name, name, length) == 0;
+            locals[i].variable = same ? eq_node_field(name + length, end, ", !") : locals[i].variable;
+        }
     }
 }
 
@@ -762,10 +812,11 @@ static void eq_read_body_line(EqFacts* f, EqIrFunction* fn, const char* line, co
     fn->bit_fields = fn->bit_fields || memmem(line, (size_t)(end - line), "%bf.load", 8u) != NULL;
     fn->labels = list != NULL ? 0u : fn->labels;
     const char* const local = (const char*)memmem(line, (size_t)(end - line), " = alloca ", 10u);
+    eq_note_variable(f, fn, line, end);
     if (local != NULL)
     {
-        // clang aligns an array of 16 bytes or more to 16, whatever it consists of.
-        eq_add_local(f, fn, local + 10, end, local[10] == '[' ? 16u : 0u);
+        const char* const name = line + strspn(line, " %");
+        eq_add_local(f, fn, name, (uint32_t)(local - name), local + 10, end);
     }
     fn->grows = fn->grows || memmem(line, (size_t)(end - line), "@llvm.stacksave", 15u) != NULL || (memmem(line, (size_t)(end - line), " = alloca ", 10u) != NULL && memmem(line, (size_t)(end - line), ", i64 %", 7u) != NULL);
     for (const char* at = list; at != NULL && at < end; at += strcspn(at, ",]") + 1u)
@@ -830,6 +881,108 @@ static void eq_read_body_line(EqFacts* f, EqIrFunction* fn, const char* line, co
             }
         }
         f->traps = f->traps || (intrinsic && c.length == 9u && memcmp(c.callee, "llvm.trap", 9u) == 0);
+    }
+}
+
+#define BUSTER_EQ_IS_BOOL "eq.is.bool" // no name of C's
+
+// Where clang loads a _Bool, its IR asks whether the byte isn't 0, and calls the answer loadedv (EmitFromMemory in its CGExpr.cpp). A byte
+// other than 0 or 1 is no value of the type (C17 6.2.6.1p5). Its sanitizer checks that, but not for an _Atomic one. So OUT gets the IR with
+// a call behind each such test, which is given the byte, and clang compiles that. The call does nothing. Where the walk comes to it in
+// clang's code, it learns that the byte is 0 or 1 (eq_learn_bool). Returns the number of calls.
+static uint32_t eq_mark_bools(const char* ir, FILE* out)
+{
+    static const char name[] = "  %loadedv"; // and a number, and .i with a number for each function that was written out around it
+    static const char test[] = " = icmp ne i8 ";
+    static const char digits[] = "0123456789";
+    uint32_t count = 0u;
+    for (const char* line = ir; *line != '\0';)
+    {
+        const size_t length = strcspn(line, "\n");
+        const char* const end = line + length;
+        const bool named = strncmp(line, name, sizeof(name) - 1u) == 0;
+        const char* is = named ? line + sizeof(name) - 1u : line;
+        is += named ? strspn(is, digits) : 0u;
+        while (named && strncmp(is, ".i", 2u) == 0)
+        {
+            is += 2u + strspn(is + 2, digits);
+        }
+        const char* const byte = named && strncmp(is, test, sizeof(test) - 1u) == 0 ? is + sizeof(test) - 1u : NULL;
+        const char* const rest = byte != NULL ? (const char*)memmem(byte, (size_t)(end - byte), ", 0", 3u) : NULL;
+        fwrite(line, 1u, length, out);
+        fputc('\n', out);
+        if (rest != NULL && (rest + 3 == end || rest[3] == ','))
+        {
+            fprintf(out, "  call void @" BUSTER_EQ_IS_BOOL "(i8 zeroext %.*s)%.*s\n", (int)(rest - byte), byte, (int)(end - rest) - 3, rest + 3);
+            count += 1u;
+        }
+        line = *end == '\n' ? end + 1 : end;
+    }
+    fprintf(out, "declare void @" BUSTER_EQ_IS_BOOL "(i8 zeroext)\n");
+    return count;
+}
+
+// Adds the node NUMBER to those that a search still has to look at, if it is new to that. Returns false if there is no such node, or no room.
+#define BUSTER_EQ_TYPE_NODES 4096u
+static bool eq_reach_node(EqFacts* f, uint32_t number, uint32_t* todo, uint32_t* count)
+{
+    EqIrNode* const node = number < f->nodes.count ? &((EqIrNode*)f->nodes.data)[number] : NULL;
+    const bool fresh = node != NULL && node->seen != f->searches;
+    const bool ok = node != NULL && (!fresh || *count < BUSTER_EQ_TYPE_NODES);
+    if (fresh && ok)
+    {
+        node->seen = f->searches;
+        todo[*count] = number;
+        *count += 1u;
+    }
+    return ok;
+}
+
+// The largest alignment that the source asks for in the type of the variable VARIABLE, or 0: for a name of the type, a member, an element, and what those
+// consist of, but not for what a pointer leads to. UINT32_MAX if clang doesn't say.
+static uint32_t eq_type_asks(EqFacts* f, uint32_t variable)
+{
+    uint32_t todo[BUSTER_EQ_TYPE_NODES];
+    uint32_t count = 0u;
+    uint32_t most = 0u;
+    f->searches += 1u;
+    bool known = variable != 0u && eq_reach_node(f, variable, todo, &count);
+    for (uint32_t i = 0u; i < count && known; i += 1u)
+    {
+        const char* const line = ((const EqIrNode*)f->nodes.data)[todo[i]].line;
+        const char* const end = line + strcspn(line, "\n");
+        const char* const list = (const char*)memmem(line, (size_t)(end - line), " !{", 3u);
+        const uint32_t align = i != 0u ? eq_node_field(line, end, ", align: ") / 8u : 0u; // the variable's own is another matter
+        const uint32_t type = eq_node_field(line, end, i == 0u ? ", type: !" : ", baseType: !");
+        const uint32_t elements = eq_node_field(line, end, ", elements: !");
+        const bool leaf = memmem(line, (size_t)(end - line), "DW_TAG_pointer_type", 19u) != NULL || memmem(line, (size_t)(end - line), "DW_TAG_enumeration_type", 23u) != NULL;
+        known = memmem(line, (size_t)(end - line), "DIFlagFwdDecl", 13u) == NULL;
+        most = align > most ? align : most;
+        known = known && (leaf || type == 0u || eq_reach_node(f, type, todo, &count)) && (leaf || elements == 0u || eq_reach_node(f, elements, todo, &count));
+        for (const char* at = list != NULL ? list + 3 : end; at < end && known; at += 1)
+        {
+            known = *at != '!' || eq_reach_node(f, (uint32_t)strtoul(at + 1, NULL, 10), todo, &count);
+        }
+    }
+    return known ? most : UINT32_MAX;
+}
+
+// Finds which of the arrays that clang aligns to 16 in any case ask for that. The IR has the variables and types if the unit's text says
+// `align` or `Align` anywhere, without which none can. If the IR should have them and hasn't, all of these arrays may ask for it.
+static void eq_settle_locals(EqFacts* f)
+{
+    EqIrLocal* const locals = (EqIrLocal*)f->locals.data;
+    for (uint32_t i = 0u; i < f->locals.count && (f->asks || f->tells); i += 1u)
+    {
+        EqIrLocal* const l = &locals[i];
+        if (l->usual)
+        {
+            const char* const line = l->variable < f->nodes.count ? ((const EqIrNode*)f->nodes.data)[l->variable].line : "";
+            const uint32_t own = l->variable != 0u ? eq_node_field(line, line + strcspn(line, "\n"), ", align: ") / 8u : 0u;
+            const uint32_t type = f->tells ? eq_type_asks(f, l->variable) : UINT32_MAX;
+            l->align = own > l->align ? own : l->align;
+            l->most = type == UINT32_MAX ? 16u : type > l->align ? type : l->align;
+        }
     }
 }
 
@@ -912,7 +1065,7 @@ static void eq_read_ir(EqFacts* f, char* ir)
                     at = at != NULL ? at + 7 : NULL;
                     if (at != NULL)
                     {
-                        eq_add_local(f, &fn, at, close, 8u);
+                        eq_add_local(f, &fn, NULL, 0u, at, close);
                     }
                 }
                 inside = defines;
@@ -927,12 +1080,22 @@ static void eq_read_ir(EqFacts* f, char* ir)
         {
             inside = false;
         }
+        else if (line[0] == '!' && line[1] >= '0' && line[1] <= '9')
+        {
+            EqIrNode* const node = strtoul(line + 1, NULL, 10) == f->nodes.count ? (EqIrNode*)wf_corpus_vec_add(&f->nodes, 1u, sizeof(*node)) : NULL;
+            if (node != NULL)
+            {
+                *node = (EqIrNode){ .line = line };
+            }
+            f->tells = f->tells || (memmem(line, (size_t)(end - line), "!DICompileUnit(", 15u) != NULL && memmem(line, (size_t)(end - line), "emissionKind: FullDebug", 23u) != NULL);
+        }
         else if (inside && f->functions.count != 0u)
         {
             eq_read_body_line(f, &((EqIrFunction*)f->functions.data)[f->functions.count - 1u], line, end);
         }
         line = newline != NULL ? newline + 1 : NULL;
     }
+    eq_settle_locals(f);
     if (f->functions.count != 0u)
     {
         qsort(f->functions.data, f->functions.count, sizeof(EqIrFunction), eq_by_ir_name);
@@ -947,8 +1110,70 @@ static void eq_read_ir(EqFacts* f, char* ir)
     }
 }
 
-// Reads the report of where clang put each function's locals, which becomes F's own. Goes by the numbers and not by the kinds
-// of slots, whose names have changed between clang's versions.
+// Whether the COUNT locals of the IR can be the slots from FROM on: they are as large, as far as that is known.
+static bool eq_locals_fit(const EqSlot* slots, uint32_t from, const EqIrLocal* locals, uint32_t count)
+{
+    uint32_t i = 0u;
+    while (i < count && slots[from + i].at < 0 && !slots[from + i].spill && (locals[i].bytes == 0u || slots[from + i].bytes == locals[i].bytes))
+    {
+        i += 1u;
+    }
+    return i == count;
+}
+
+// Finds what each slot of FN asks for, which isn't what clang gave it: a local gets more than it asks for if clang's code copies it with
+// aligned moves, say. -O0's frame has the registers that the function saves, then the locals of the IR in their order, and then temporaries of
+// clang's own, which ask for nothing. So the locals are where slots of their sizes follow each other. If that is so at several places, each slot
+// gets the least and the most that it asks for at any of them. If it is nowhere, and for arguments, which the caller has put there, all of a slot's
+// size count.
+static void eq_settle_slots(const EqFacts* f, const EqIrFunction* fn)
+{
+    EqSlot* const slots = (EqSlot*)f->slots.data + fn->slot_first;
+    const EqIrLocal* const all = (const EqIrLocal*)f->locals.data + fn->local_first;
+    uint32_t arguments = 0u;
+    while (arguments < fn->local_count && all[arguments].argument)
+    {
+        arguments += 1u;
+    }
+    const EqIrLocal* const locals = all + arguments;
+    const uint32_t count = fn->local_count - arguments;
+    const uint32_t first = fn->slot_count != 0u && slots[0].at == -8 ? 1u : 0u; // that is where rbp is
+    uint32_t fits = 0u;
+    for (uint32_t k = 0u; k < fn->slot_count; k += 1u)
+    {
+        slots[k].most = 0u;
+    }
+    for (uint32_t from = first; from + count <= fn->slot_count; from += 1u)
+    {
+        const bool fit = eq_locals_fit(slots, from, locals, count);
+        fits += fit ? 1u : 0u;
+        for (uint32_t k = 0u; k < fn->slot_count && fit; k += 1u)
+        {
+            const uint32_t least = k - from < count ? locals[k - from].align : 1u;
+            const uint32_t most = k - from < count ? locals[k - from].most : 1u;
+            slots[k].align = fits == 1u || least < slots[k].align ? least : slots[k].align;
+            slots[k].most = most > slots[k].most ? most : slots[k].most;
+        }
+    }
+    for (uint32_t k = 0u; k < fn->slot_count; k += 1u)
+    {
+        EqSlot* const slot = &slots[k];
+        const bool open = fits == 0u || slot->at >= 0;
+        uint32_t least = 0u;
+        uint32_t most = 0u;
+        for (uint32_t i = 0u; i < fn->local_count && open; i += 1u)
+        {
+            const bool same = all[i].bytes == slot->bytes;
+            least = same && (least == 0u || all[i].align < least) ? all[i].align : least;
+            most = same && all[i].most > most ? all[i].most : most;
+        }
+        slot->align = !open ? slot->align : least != 0u ? least : 1u;
+        slot->most = !open ? slot->most : most != 0u ? most : 1u;
+    }
+}
+
+// Reads the report of where clang put each function's locals, which becomes F's own. The names of the kinds of slots have changed between clang's
+// versions, so nothing goes by them but which slots are no locals. Without that, more of them could be one, and less gets proved.
 static void eq_read_layout(EqFacts* f, char* layout)
 {
     f->layout = layout;
@@ -970,17 +1195,25 @@ static void eq_read_layout(EqFacts* f, char* layout)
         else if (fn != NULL && strncmp(line, "Offset: [SP", 11u) == 0)
         {
             const char* const size = (const char*)memmem(line, (size_t)(end - line), "Size: ", 6u);
-            const char* const align = (const char*)memmem(line, (size_t)(end - line), "Align: ", 7u);
             const int64_t at = strtoll(line + 11, NULL, 10);
             const uint64_t bytes = size != NULL ? strtoull(size + 6, NULL, 10) : 0u;
+            const bool spill = memmem(line, (size_t)(end - line), "Type: Spill", 11u) != NULL;
             EqSlot* const s = bytes != 0u ? (EqSlot*)wf_corpus_vec_add(&f->slots, 1u, sizeof(*s)) : NULL;
             if (s != NULL)
             {
-                *s = (EqSlot){ .at = at, .bytes = bytes, .align = align != NULL ? (uint32_t)strtoul(align + 7, NULL, 10) : 1u };
+                *s = (EqSlot){ .at = at, .bytes = bytes, .spill = spill };
                 fn->slot_count += 1u;
             }
         }
         line = newline != NULL ? newline + 1 : NULL;
+    }
+    for (uint32_t i = 0u; i < f->functions.count; i += 1u)
+    {
+        const EqIrFunction* const one = &((const EqIrFunction*)f->functions.data)[i];
+        if (one->slot_count != 0u)
+        {
+            eq_settle_slots(f, one);
+        }
     }
 }
 
@@ -994,6 +1227,7 @@ static void eq_free_facts(EqFacts* f)
     free(f->divisions.data);
     free(f->slots.data);
     free(f->locals.data);
+    free(f->nodes.data);
     free(f->types.data);
     free(f->objects.data);
     memset(f, 0, sizeof(*f));
