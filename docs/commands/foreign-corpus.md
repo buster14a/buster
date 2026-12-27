@@ -105,7 +105,7 @@ be seen, and it alone: swapped versions, a default version made hidden, imports
 from another library, a symbol of a name that no file defines, a longer data
 symbol, a relative relocation left out, a slot for another import, a wrong
 value in the first checked field of each kind, and at the right address another register, another call or another type
-of dynamic relocation.
+of dynamic relocation. For the reasons above, functions get the names of others that garbage collection dropped.
 
 **`--suite DIR [LINK...]`** takes mold's benchmark suite
 ([#6363](https://github.com/buster14a/buster/issues/6363)) or a folder like it in place of the corpus: each
@@ -121,9 +121,13 @@ after their link, but with `--keep`. The corpus runs a suite of one link of its 
 - `--wrap` in the response file is heeded. lld also redirects an object's references
   to its own definitions, unlike GNU ld, mold and `buster-ld`.
 - With `--gc-sections`, up to one symbol and one relative relocation in 10,000 may be
-  on one side alone. Each linker keeps its own copy of a COMDAT group, and what only
-  that copy reaches. Such a symbol has to be one that a loaded file defines, with its type and size. A dropped section that is
-  still needed shows in the contents.
+  on one side alone, and each such symbol needs a reason that the files prove (`foreign_corpus_reach_test.c`):
+  - Files have different copies of a COMDAT group or a weak definition, and each linker keeps its own. One copy refers to
+    the symbol, directly or through other sections that this side has alone, or has it as a second name, and another copy doesn't.
+  - GNU ld and lld keep a COMDAT group as a whole, `buster-ld`, mold and wild each of its sections by itself.
+
+  Each reference on the way has to be in the output, and the symbol's own bytes too. What this can't see: of a local name that the
+  output has several times, which one is the extra one. A dropped section that is still needed shows in the contents.
 
 The corpus is two original programs, always: C, of three translation units
 and an archive (two members that load, one that doesn't), with threads,
