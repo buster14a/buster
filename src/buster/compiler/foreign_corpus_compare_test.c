@@ -2251,6 +2251,24 @@ static void foreign_corpus_planted(ForeignCorpus* corpus, String8 file, const ch
     }
 }
 
+// Makes a file's last loaded segment one with all of the file's bytes from its first on.
+static Elf64_Phdr* foreign_corpus_segment_to_end(char* file, uint64_t length)
+{
+    const Elf64_Ehdr* header = (const Elf64_Ehdr*)(const void*)file;
+    Elf64_Phdr* segments = (Elf64_Phdr*)(void*)(file + header->e_phoff);
+    Elf64_Phdr* result = 0;
+    for (uint32_t i = 0; i < header->e_phnum; i += 1)
+    {
+        result = segments[i].p_type == PT_LOAD && segments[i].p_offset < length ? &segments[i] : result;
+    }
+    if (result != 0)
+    {
+        result->p_filesz = length - result->p_offset;
+        result->p_memsz = result->p_filesz;
+    }
+    return result;
+}
+
 // Garbage collection's excuse for a symbol that one side has alone (foreign_corpus_reach_test.c). Two files have copies of two definitions:
 //
 // - `shared`: the first file's refers to only_first and zfirst, the second's to nly_first and to step, which calls only_second.
@@ -2272,6 +2290,8 @@ static void foreign_corpus_planted_collection(ForeignCorpus* corpus)
         const char* renamed;
         // Whether both are links of a few functions, of which garbage collection may not differ in one.
         bool few;
+        // Whether the renamed symbol is moved to the last bytes of a segment, and of the file.
+        bool last;
         bool collects;
         bool whole_groups;
         bool same;
@@ -2280,22 +2300,23 @@ static void foreign_corpus_planted_collection(ForeignCorpus* corpus)
         uint32_t further;
         uint32_t whole;
     } cases[] = {
-        { "the same link", 0, 0, 0, false, true, true, true, 0, 0, 0 },
-        { "the other copies", 0, 1, 0, false, true, true, true, 5, 1, 0 },
-        { "the other copies, without --gc-sections", 0, 1, 0, false, false, true, false, 0, 0, 0 },
-        { "the other copies, in a small program", 0, 1, 0, true, true, true, false, 0, 0, 0 },
-        { "the name of a function that nothing refers to", 0, 0, "xunused", false, true, true, false, 0, 0, 0 },
-        { "the name of a function that a dropped one calls", 0, 0, "xcalled", false, true, true, false, 0, 0, 0 },
-        { "the name of a function that the other copy calls", 0, 0, "xstep", false, true, true, false, 0, 0, 0 },
-        { "the name of a function that this one calls", 0, 0, "xonly_second", false, true, true, false, 0, 0, 0 },
-        { "a name that no file defines", 0, 0, "f7", false, true, true, false, 0, 0, 0 },
-        { "one copy's function with the name of the other copy's", 0, 0, "only_first", false, true, true, false, 0, 0, 0 },
-        { "one copy's function with the name of one that both copies call", 0, 0, "zfirst", false, true, true, false, 0, 0, 0 },
-        { "the other copy's second name, elsewhere", 1, 1, "xsecond", false, true, true, false, 0, 0, 0 },
-        { "a function that its group keeps", 0, 0, "xwith", false, true, true, true, 0, 0, 1 },
-        { "a function that its group doesn't keep", 0, 0, "xwith", false, true, false, false, 0, 0, 0 },
-        { "another function with the name of one that its group keeps", 0, 0, "ywith", false, true, true, false, 0, 0, 0 },
-        { "the name of a function that only a dropped section without a name calls", 0, 0, "xby_unnamed", false, true, false, false, 0, 0, 0 },
+        { "the same link", 0, 0, 0, false, false, true, true, true, 0, 0, 0 },
+        { "the other copies", 0, 1, 0, false, false, true, true, true, 5, 1, 0 },
+        { "the other copies, without --gc-sections", 0, 1, 0, false, false, false, true, false, 0, 0, 0 },
+        { "the other copies, in a small program", 0, 1, 0, true, false, true, true, false, 0, 0, 0 },
+        { "the name of a function that nothing refers to", 0, 0, "xunused", false, false, true, true, false, 0, 0, 0 },
+        { "the name of a function that a dropped one calls", 0, 0, "xcalled", false, false, true, true, false, 0, 0, 0 },
+        { "the name of a function that the other copy calls", 0, 0, "xstep", false, false, true, true, false, 0, 0, 0 },
+        { "the name of a function that this one calls", 0, 0, "xonly_second", false, false, true, true, false, 0, 0, 0 },
+        { "a name that no file defines", 0, 0, "f7", false, false, true, true, false, 0, 0, 0 },
+        { "one copy's function with the name of the other copy's", 0, 0, "only_first", false, false, true, true, false, 0, 0, 0 },
+        { "one copy's function with the name of one that both copies call", 0, 0, "zfirst", false, false, true, true, false, 0, 0, 0 },
+        { "the other copy's second name, elsewhere", 1, 1, "xsecond", false, false, true, true, false, 0, 0, 0 },
+        { "a function that its group keeps", 0, 0, "xwith", false, false, true, true, true, 0, 0, 1 },
+        { "a function that its group doesn't keep", 0, 0, "xwith", false, false, true, false, false, 0, 0, 0 },
+        { "another function with the name of one that its group keeps", 0, 0, "ywith", false, false, true, true, false, 0, 0, 0 },
+        { "the name of a function that only a dropped section without a name calls", 0, 0, "xby_unnamed", false, false, true, false, false, 0, 0, 0 },
+        { "a name at the end of the file, whose relocated field goes over it", 0, 0, "xcut", false, true, true, true, false, 0, 0, 0 },
     };
     static const char macro[] = ".macro function name\n.globl \\name\n.type \\name,@function\n\\name:\n.endm\n.macro done name\nret\n.size \\name,.-\\name\n.endm\n"
                                 ".macro part name\n.section .text.\\name,\"ax\",@progbits\nfunction \\name\n.endm\n"
@@ -2304,10 +2325,10 @@ static void foreign_corpus_planted_collection(ForeignCorpus* corpus)
         ".text\nfunction _start\ncall shared\ncall twice\ncall g\ndone _start\n"
         "function xunused\ndone xunused\nfunction xcalled\ndone xcalled\nfunction xstep\n.nops 5,1\ndone xstep\nfunction xonly_second\ndone xonly_second\n"
         "function xsecond\nnop\ndone xsecond\nfunction xwith\nnop\ncall first\nnop\ndone xwith\nfunction ywith\npush %rax\ncall first\nnop\ndone ywith\n"
-        "function xby_unnamed\ndone xby_unnamed\n"
+        "function xby_unnamed\ndone xby_unnamed\nfunction xcut\ncall first\nret\n.size xcut,3\n"
         "member shared, shared\ncall only_first\ncall zfirst\ncall first\ndone shared\n"
         "member twice, twices\nfunction second\nnop\nret\n.size twice,.-twice\n.size second,.-second\n"
-        "member g, g\ndone g\nmember with, g\nnop\ncall first\nnop\ndone with\n"
+        "member g, g\ndone g\nmember with, g\nnop\ncall first\nnop\ndone with\nmember cut, g\ncall first\nret\n.size cut,3\n"
         ".section .text.unnamed,\"axG\",@progbits,shared,comdat\ncall by_unnamed\nret\n.text\n";
     static const char second_text[] = "member shared, shared\ncall step\ncall nly_first\ncall first\ndone shared\nmember twice, twice\nnop\ndone twice\n";
     static const char parts_text[] = "part only_first\nnop\nnop\ndone only_first\npart nly_first\nnop\nnop\ndone nly_first\npart zfirst\nnop\ndone zfirst\npart first\nnop\ndone first\n"
@@ -2370,12 +2391,15 @@ static void foreign_corpus_planted_collection(ForeignCorpus* corpus)
         const uint64_t copy_mark = arena->length;
         const uint32_t size = cases[c].few ? 2 : 0;
         DynamicTestImage images[2] = { 0 };
+        char* copies_of[2] = { 0 };
         uint32_t renamed = 0;
         for (uint32_t side = 0; side < 2; side += 1)
         {
             const String8 bytes = links[size + (side == 0 ? cases[c].ours : cases[c].theirs)];
-            char* copy = arena_push(arena, bytes.length, 64);
+            // A copy of its own, so that ASan sees a read behind it.
+            char* copy = malloc(bytes.length);
             memcpy(copy, bytes.pointer, copy != 0 ? bytes.length : 0);
+            copies_of[side] = copy;
             images[side] = foreign_corpus_image((String8){ .pointer = copy, .length = copy != 0 ? bytes.length : 0 });
             const ForeignCorpusTable table = foreign_corpus_table(&images[side], ".symtab");
             for (uint64_t i = 1; cases[c].renamed != 0 && i < table.count; i += 1)
@@ -2385,6 +2409,13 @@ static void foreign_corpus_planted_collection(ForeignCorpus* corpus)
                     Elf64_Sym* symbol = (Elf64_Sym*)(uintptr_t)&table.symbols[i];
                     symbol->st_name = side == 0 ? 0 : symbol->st_name + 1;
                     renamed += 1;
+                    if (cases[c].last)
+                    {
+                        Elf64_Phdr* segment = foreign_corpus_segment_to_end(copy, bytes.length);
+                        symbol->st_value = segment != 0 ? segment->p_vaddr + segment->p_filesz - symbol->st_size : symbol->st_value;
+                        // The call's opcode, so that all of its bytes are right but for those of the field.
+                        copy[bytes.length - symbol->st_size] = (char)0xe8;
+                    }
                 }
             }
         }
@@ -2409,6 +2440,8 @@ static void foreign_corpus_planted_collection(ForeignCorpus* corpus)
         snprintf(what, sizeof(what), "%s: differs %#x, excused %" PRIu64 " of copies, %" PRIu64 " further and %" PRIu64 " of whole groups", cases[c].name, differs, copies, further, whole);
         foreign_test_expect(&corpus->tally, excused && differs == (cases[c].same ? 0 : BUSTER_FOREIGN_CORPUS_DIFFERS_SYMBOLS), "garbage collection excuses only a definition with a chain", what);
         foreign_corpus_free_copies(&context.copies);
+        free(copies_of[0]);
+        free(copies_of[1]);
         arena_pop_to(arena, copy_mark);
     }
     arena_pop_to(arena, mark);
