@@ -1082,6 +1082,47 @@ static bool linker_cpus(cpu_set_t* all)
     return whole;
 }
 
+// The environment of a linker, a client or a daemon: this process's without any setting of Buster's, and with the socket if there is one. With
+// BUSTER_LD_SOCKET set even a plain buster-ld asks the daemon there, so a stranger's would link for both builds and nothing would differ.
+static char** linker_environment(const char* socket)
+{
+    size_t variables = 0u;
+    while (environ[variables] != NULL)
+    {
+        variables += 1u;
+    }
+    char** const environment = calloc(variables + 2u, sizeof(char*));
+    if (environment == NULL)
+    {
+        wfb_corpora_die("out of memory");
+    }
+    size_t count = 0u;
+    for (size_t i = 0u; i < variables; i += 1u)
+    {
+        if (strncmp(environ[i], "BUSTER_", 7u) != 0)
+        {
+            environment[count] = environ[i];
+            count += 1u;
+        }
+    }
+    environment[count] = socket != NULL ? wfb_text("BUSTER_LD_SOCKET=%s", socket) : NULL;
+    return environment;
+}
+
+// Whether a command ends with a failure, without a word.
+static bool linker_fails(char* const* command, char* const* environment)
+{
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_adddup2(&actions, 1, 2);
+    pid_t child = -1;
+    int status = 0;
+    const bool ended = posix_spawn(&child, command[0], &actions, NULL, command, environment) == 0 && waitpid(child, &status, 0) == child;
+    posix_spawn_file_actions_destroy(&actions);
+    return ended && WIFEXITED(status) && WEXITSTATUS(status) != 0;
+}
+
 // Runs a link from the inputs' directory, with its messages in the file LOG or nowhere, and gives its wall time from just before
 // the spawn to its end; 0 when it fails, and then its messages follow from a second run. A link on one lane has CPU 2 for itself: meanwhile this
 // process waits on another core.
@@ -1252,6 +1293,7 @@ static int linker_time(const char* here, const char* inputs, const LinkerSetting
     uint64_t random = wfb_now_ns();
     const uint64_t start = wfb_now_ns();
     const uint64_t limit_ns = linker_cell_ns(cell.row);
+    char** const environment = linker_environment(NULL);
     bool done = false;
     // Two rounds first that don't count: then every output has its pages.
     for (int round = -2; good && !done && round < (int)BUSTER_LINKER_ROUNDS; round += 1)
@@ -1264,7 +1306,7 @@ static int linker_time(const char* here, const char* inputs, const LinkerSetting
             const uint32_t run = order[slot];
             commands[run].items[outputs[run]] = files[slot % BUSTER_LINKER_FILES];
             linker_pause(input->pause_ms);
-            const uint64_t wall_ns = linker_link(commands[run].items, environ, &all, one_lane, NULL);
+            const uint64_t wall_ns = linker_link(commands[run].items, environment, &all, one_lane, NULL);
             good = wall_ns != 0u;
             if (!good)
             {
@@ -1285,7 +1327,7 @@ static int linker_time(const char* here, const char* inputs, const LinkerSetting
     {
         const uint32_t run = arm * BUSTER_LINKER_PLACES;
         commands[run].items[outputs[run]] = files[arm];
-        good = linker_link(commands[run].items, environ, &all, one_lane, NULL) != 0u;
+        good = linker_link(commands[run].items, environment, &all, one_lane, NULL) != 0u;
     }
     if (good)
     {
@@ -1754,6 +1796,7 @@ static bool linker_daemon_start(LinkerDaemon* daemon, const LinkerRelink* relink
     (void)unlink(daemon->binary);
     const bool copied = wfb_copy_file(wfb_text("%s/%s/p%u/buster-ld", relink->here, linker_arms[arm], place), daemon->binary);
     char* const arguments[] = { (char*)daemon->binary, "--daemon", "--socket", daemon->socket, NULL };
+    char** const its = linker_environment(NULL);
     const pid_t self = getpid();
     daemon->process = copied ? fork() : -1;
     if (daemon->process == 0)
@@ -1762,7 +1805,7 @@ static bool linker_daemon_start(LinkerDaemon* daemon, const LinkerRelink* relink
         const int nowhere = open("/dev/null", O_WRONLY | O_CLOEXEC);
         if (prctl(PR_SET_PDEATHSIG, SIGKILL) == 0 && getppid() == self && dup2(nowhere, 1) == 1 && dup2(nowhere, 2) == 2)
         {
-            execv(arguments[0], arguments);
+            execve(arguments[0], arguments, its);
         }
         _exit(127);
     }
@@ -1779,18 +1822,7 @@ static bool linker_daemon_start(LinkerDaemon* daemon, const LinkerRelink* relink
     daemon->command = linker_command(daemon->binary, &edited, relink->grown ? "--incremental" : NULL, &output);
     daemon->command.items[output] = daemon->output;
     free(edited.items);
-    size_t variables = 0u;
-    while (environ[variables] != NULL)
-    {
-        variables += 1u;
-    }
-    daemon->environment = calloc(variables + 2u, sizeof(char*));
-    if (daemon->environment == NULL)
-    {
-        wfb_corpora_die("out of memory");
-    }
-    memcpy(daemon->environment, environ, variables * sizeof(char*));
-    daemon->environment[variables] = wfb_text("BUSTER_LD_SOCKET=%s", daemon->socket);
+    daemon->environment = linker_environment(daemon->socket);
     int waits = 0;
     while (started && access(daemon->socket, F_OK) != 0 && waits < 5000)
     {
@@ -1832,7 +1864,7 @@ static bool linker_daemon_warm(const LinkerDaemon* daemon, const cpu_set_t* all)
     bool good = true;
     while (good && wfb_now_ns() < until)
     {
-        good = linker_link(ping, environ, all, false, NULL) != 0u;
+        good = linker_link(ping, linker_environment(NULL), all, false, NULL) != 0u;
     }
     return good;
 }
@@ -1901,7 +1933,7 @@ static bool linker_daemon_check(const LinkerDaemon* daemon, const LinkerRelink* 
     {
         wfb_word(&command, daemon->command.items[i] == daemon->output ? other : daemon->command.items[i]);
     }
-    const bool good = room || (wfs_shell("mkdir -p '%s/fresh'", relink->room) == 0 && linker_link(command.items, environ, all, false, NULL) != 0u);
+    const bool good = room || (wfs_shell("mkdir -p '%s/fresh'", relink->room) == 0 && linker_link(command.items, linker_environment(NULL), all, false, NULL) != 0u);
     if (good && !room)
     {
         check->right = check->right && wfs_shell("cmp -s '%s' '%s'", daemon->output, other) == 0;
@@ -2179,11 +2211,6 @@ static int linker_compare_outputs(const char* built, const char* comparison)
     {
         wfb_corpora_die("no programs, or no room for the outputs");
     }
-    size_t variables = 0u;
-    while (environ[variables] != NULL)
-    {
-        variables += 1u;
-    }
     pid_t daemons[2] = { -1, -1 };
     char** environments[2][3];
     char* programs[2][3];
@@ -2200,10 +2227,9 @@ static int linker_compare_outputs(const char* built, const char* comparison)
         programs[side][2] = wfb_text("%s/both/buster-ldc", own);
         for (uint32_t way = 0u; way < 3u; way += 1u)
         {
-            environments[side][way] = calloc(variables + 2u, sizeof(char*));
-            memcpy(environments[side][way], environ, variables * sizeof(char*));
-            environments[side][way][variables] = wfb_text("BUSTER_LD_SOCKET=%s%s", socket, way == 1u ? "" : ".nobody");
+            environments[side][way] = linker_environment(way == 0u ? NULL : way == 1u ? socket : wfb_text("%s.nobody", socket));
         }
+        char** const its = linker_environment(NULL);
         const pid_t self = getpid();
         daemons[side] = fork();
         if (daemons[side] == 0)
@@ -2212,7 +2238,7 @@ static int linker_compare_outputs(const char* built, const char* comparison)
             char* const arguments[] = { programs[side][0], "--daemon", "--socket", socket, NULL };
             if (prctl(PR_SET_PDEATHSIG, SIGKILL) == 0 && getppid() == self && dup2(nowhere, 1) == 1 && dup2(nowhere, 2) == 2)
             {
-                execv(arguments[0], arguments);
+                execve(arguments[0], arguments, its);
             }
             _exit(127);
         }
@@ -2221,10 +2247,13 @@ static int linker_compare_outputs(const char* built, const char* comparison)
             linker_pause(1);
         }
     }
+    // The daemons' links first. Then they are ended, so the linker and the fallback have nobody to ask.
+    static const uint32_t order[3] = { 1u, 0u, 2u };
     uint32_t different = 0u;
-    for (uint32_t i = 0u; i < BUSTER_LINKER_INPUTS; i += 1u)
+    for (uint32_t w = 0u; w < 3u; w += 1u)
     {
-        for (uint32_t way = 0u; way < 3u; way += 1u)
+        const uint32_t way = order[w];
+        for (uint32_t i = 0u; i < BUSTER_LINKER_INPUTS; i += 1u)
         {
             bool linked = true;
             for (uint32_t side = 0u; side < 2u && linked; side += 1u)
@@ -2240,13 +2269,22 @@ static int linker_compare_outputs(const char* built, const char* comparison)
             printf("evidence result linked %s %s %s\n", linker_inputs[i].name, ways[way], same ? "same" : linked ? "different" : "refused");
             different += same ? 0u : 1u;
         }
-    }
-    for (uint32_t side = 0u; side < 2u; side += 1u)
-    {
-        if (daemons[side] > 0)
+        for (uint32_t side = 0u; way == 1u && side < 2u; side += 1u)
         {
-            (void)kill(daemons[side], SIGKILL);
-            (void)waitpid(daemons[side], NULL, 0);
+            if (daemons[side] > 0)
+            {
+                (void)kill(daemons[side], SIGKILL);
+                (void)waitpid(daemons[side], NULL, 0);
+            }
+            // The client that stands alone could only link through this very daemon. If it still can, another one has linked for it.
+            size_t output = 0u;
+            WfbWords command = linker_command(programs[side][way], &links[0], NULL, &output);
+            command.items[output] = wfb_text("%s/%s/output", room, wfs_sides[side]);
+            if (!linker_fails(command.items, environments[side][way]))
+            {
+                printf("linker: the %s's client links without its daemon, so the links above say nothing\n", wfs_sides[side]);
+                different += 1u;
+            }
         }
     }
     (void)wfs_shell("rm -rf '%s'", room);
@@ -3219,6 +3257,32 @@ static bool linker_test_estimate(void)
     return good;
 }
 
+// A linker gets one socket, its own, and none of Buster's other settings, whatever this process has.
+static bool linker_test_environment(void)
+{
+    bool good = setenv("BUSTER_LD_SOCKET", "/somebody/else", 1) == 0 && setenv("BUSTER_HUGE_PAGES", "never", 1) == 0 && setenv("WF_BENCH_KEPT", "yes", 1) == 0;
+    static const char* const sockets[2] = { NULL, "/its/own" };
+    for (uint32_t i = 0u; good && i < 2u; i += 1u)
+    {
+        char** const environment = linker_environment(sockets[i]);
+        uint32_t settings = 0u;
+        uint32_t own = 0u;
+        uint32_t kept = 0u;
+        for (size_t v = 0u; environment[v] != NULL; v += 1u)
+        {
+            settings += strncmp(environment[v], "BUSTER_", 7u) == 0 ? 1u : 0u;
+            own += strcmp(environment[v], "BUSTER_LD_SOCKET=/its/own") == 0 ? 1u : 0u;
+            kept += strcmp(environment[v], "WF_BENCH_KEPT=yes") == 0 ? 1u : 0u;
+        }
+        good = settings == i && own == i && kept == 1u;
+        free(environment);
+    }
+    char* const works[] = { "/bin/sh", "-c", "exit 0", NULL };
+    char* const fails[] = { "/bin/sh", "-c", "exit 3", NULL };
+    good = good && !linker_fails(works, environ) && linker_fails(fails, environ);
+    return unsetenv("BUSTER_LD_SOCKET") == 0 && unsetenv("BUSTER_HUGE_PAGES") == 0 && unsetenv("WF_BENCH_KEPT") == 0 && good;
+}
+
 static void linker_test_settings(const char* directory)
 {
     (void)linker_settings(directory);
@@ -3280,7 +3344,12 @@ static int wfb_self_test_linker(void)
     size_t sets = 0u;
     bool ok = work[0] != '\0' && relink < BUSTER_LINKER_ROWS && wfs_shell("mkdir -p '%s/raw'", work) == 0 && linker_test_next(work, &settings, "hello_pie-default-0");
     ok = ok && linker_test_sets(work, &settings, relink, &sets) && linker_test_holds(work, &settings);
-    ok = ok && linker_test_strict(work, &settings, relink);
+    const bool alone = linker_test_environment();
+    if (!alone)
+    {
+        fputs("wf_bench --self-test FAIL: --linker, the environment of a link\n", stderr);
+    }
+    ok = ok && alone && linker_test_strict(work, &settings, relink);
     const bool ordered = ok && linker_test_order(work, &settings, relink);
     // What is linked: another object or another word of a link line is another identity.
     settings.only = "hello_pie";

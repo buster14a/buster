@@ -541,6 +541,7 @@ static Lines cxx_fixtures(const char* root)
     for (uint32_t d = 0u; d < sizeof(cxx_directories) / sizeof(cxx_directories[0]) && names.count == 0u; d += 1u)
     {
         DIR* const directory = opendir(text_of("%s/%s", root, cxx_directories[d]));
+        errno = 0;
         for (const struct dirent* entry = directory != NULL ? readdir(directory) : NULL; entry != NULL; entry = readdir(directory))
         {
             const size_t length = strlen(entry->d_name);
@@ -549,6 +550,8 @@ static Lines cxx_fixtures(const char* root)
                 lines_add(&names, text_of("%.*s", (int)(length - 4u), entry->d_name));
             }
         }
+        // A part of them isn't the list.
+        names.count = directory != NULL && errno != 0 ? 0u : names.count;
         if (directory != NULL)
         {
             closedir(directory);
@@ -852,8 +855,8 @@ static Receipt receipt_read(Problems* problems, const char* directory)
 }
 
 // The renamed parent is the base with the patch and nothing else: Git makes its tree again.
-// The lines that a command prints in the repository.
-static Lines asked_lines(const char* root, const char* command)
+// The lines that a command prints in the repository. `read` says whether it has ended well: a part of an answer, or none, is no answer.
+static Lines asked_lines(const char* root, const char* command, bool* read)
 {
     Lines lines = { 0 };
     FILE* const stream = popen(text_of("cd '%s' && %s", root, command), "r");
@@ -865,9 +868,10 @@ static Lines asked_lines(const char* root, const char* command)
         lines_add(&lines, text_of("%s", line));
     }
     free(line);
+    *read = stream != NULL && ferror(stream) == 0;
     if (stream != NULL)
     {
-        (void)pclose(stream);
+        *read = pclose(stream) == 0 && *read;
     }
     return lines;
 }
@@ -949,7 +953,12 @@ static void check_names(Problems* problems, const char* root, const char* patch,
 {
     const char* const old = asked("mktemp");
     const char* const new = asked("mktemp");
-    const Lines changes = asked_lines(root, text_of("git diff-tree -r --no-renames %s %s", base, renamed));
+    bool known = false;
+    const Lines changes = asked_lines(root, text_of("git diff-tree -r --no-renames %s %s", base, renamed), &known);
+    if (!known)
+    {
+        problem(problems, "what %s changes can't be read", patch);
+    }
     for (uint32_t i = 0u; i < changes.count; i += 1u)
     {
         char modes[2][8] = { "", "" };
@@ -1004,9 +1013,12 @@ static void check_lists(Problems* problems, const char* root, const char* commit
         problem(problems, "the candidate's tree has no C++ fixtures in %s", cxx_directories[sizeof(cxx_directories) / sizeof(cxx_directories[0]) - 1u]);
     }
     uint32_t known = 0u;
+    bool whole = true;
     for (uint32_t d = 0u; d < sizeof(cxx_directories) / sizeof(cxx_directories[0]) && known == 0u; d += 1u)
     {
-        const Lines before = asked_lines(root, text_of("git ls-tree --name-only %s '%s/' 2> /dev/null", commit, cxx_directories[d]));
+        bool read = false;
+        const Lines before = asked_lines(root, text_of("git ls-tree --name-only %s '%s/' 2> /dev/null", commit, cxx_directories[d]), &read);
+        whole = whole && read;
         for (uint32_t i = 0u; i < before.count; i += 1u)
         {
             const char* const slash = strrchr(before.items[i], '/');
@@ -1022,23 +1034,35 @@ static void check_lists(Problems* problems, const char* root, const char* commit
             }
         }
     }
-    if (known == 0u)
+    if (known == 0u || !whole)
     {
         problem(problems, "the base's C++ fixtures can't be read");
     }
     for (uint32_t l = 0u; l < sizeof(list_paths) / sizeof(list_paths[0]); l += 1u)
     {
+        // Each side has the list at one of the two places, and has to be read whole there.
         Lines texts[2] = { { 0 }, { 0 } };
+        bool read[2] = { false, false };
         for (uint32_t p = 0u; p < 2u; p += 1u)
         {
-            texts[0] = texts[0].count == 0u ? asked_lines(root, text_of("git show %s:%s 2> /dev/null", commit, list_paths[l][p])) : texts[0];
-            (void)(texts[1].count == 0u && lines_read(text_of("%s/%s", root, list_paths[l][p]), &texts[1]));
+            bool looked = false;
+            const Lines there = asked_lines(root, text_of("git ls-tree --name-only %s '%s' 2> /dev/null", commit, list_paths[l][p]), &looked);
+            if (looked && there.count != 0u)
+            {
+                texts[0] = asked_lines(root, text_of("git show %s:%s", commit, list_paths[l][p]), &read[0]);
+            }
+            const char* const here = text_of("%s/%s", root, list_paths[l][p]);
+            read[1] = access(here, F_OK) == 0 ? lines_read(here, &texts[1]) : read[1];
         }
         const Lines before = list_names(&texts[0]);
         const Lines now = list_names(&texts[1]);
-        if (before.count == 0u)
+        if (!read[0] || before.count == 0u)
         {
             problem(problems, "the base's list %s can't be read", list_paths[l][0]);
+        }
+        if (!read[1])
+        {
+            problem(problems, "the candidate's list %s can't be read", list_paths[l][0]);
         }
         for (uint32_t i = 0u; i < before.count; i += 1u)
         {
@@ -1920,6 +1944,31 @@ static int self_test(void)
         ok = made && test_judged(&more[f], &problems);
         judged += 1u;
     }
+    // A Git that fails, without a word or after a part of its answer. The good record needs all of it.
+    static const Fault broken[] = {
+        { "a difference that Git can't make", "*' diff-tree '*) exit 1", "what names.patch changes can't be read", false },
+        { "a difference that ends early", "*' diff-tree '*) \"$REAL\" \"$@\" | head -n 1; exit 1", "what names.patch changes can't be read", false },
+        { "a part of the base's fixtures", "*' ls-tree '*cxx/*) \"$REAL\" \"$@\" | tail -n 1; exit 1", "the base's C++ fixtures can't be read", false },
+        { "a part of the base's list of hot functions", "*' show '*hot_functions.h*) echo '\"wf_a\"'; exit 1", "hot_functions.h can't be read", false },
+        { "no word about where the base has its lists", "*' ls-tree '*hot_functions.h*) exit 1", "hot_functions.h can't be read", false },
+        { "a Git that only passes on", "nothing) exit 1", NULL, false },
+    };
+    const char* const path = text_of("%s", getenv("PATH") != NULL ? getenv("PATH") : "/usr/bin:/bin");
+    const char* const git = asked("command -v git");
+    for (uint32_t f = 0u; f < sizeof(broken) / sizeof(broken[0]) && ok; f += 1u)
+    {
+        Problems problems = { .quiet = true };
+        (void)dup2(nothing, 1);
+        bool made = system(text_of("rm -rf '%s' && cp -r '%s' '%s' && mkdir -p '%s/bin'", record, good_record, record, work)) == 0 && receipt_make(record, names) == 0;
+        fflush(stdout);
+        (void)dup2(out, 1);
+        made = made && test_write(text_of("%s/bin/git", work), text_of("#!/bin/sh\nREAL='%s'\ncase \" $* \" in %s;; esac\nexec \"$REAL\" \"$@\"\n", git, broken[f].command)) && chmod(text_of("%s/bin/git", work), 0700) == 0 &&
+               setenv("PATH", text_of("%s/bin:%s", work, path), 1) == 0;
+        receipt_check(&problems, record, &(Asked){ .base_commit = revisions[0].commit, .base_tree = revisions[0].tree, .tree = revisions[2].tree, .root = root });
+        ok = made && test_judged(&broken[f], &problems);
+        ok = setenv("PATH", path, 1) == 0 && ok;
+        judged += 1u;
+    }
     // A base that isn't in the repository.
     static const Fault nowhere = { "a base that isn't there", "", "the base's inventory can't be read", false };
     if (ok)
@@ -1942,7 +1991,7 @@ static int self_test(void)
     (void)dup2(errors, 2);
     ok = ok && chdir("/") == 0;
     ok = system(text_of("rm -rf '%s'", work)) == 0 && ok && known;
-    printf("receipt --self-test: %s (%u records and runs of a queue, all but six with a fault that is refused in its own words)\n", ok ? "PASS" : "FAIL", judged);
+    printf("receipt --self-test: %s (%u records and runs of a queue, all but seven with a fault that is refused in its own words)\n", ok ? "PASS" : "FAIL", judged);
     return ok ? 0 : 1;
 }
 
