@@ -4301,6 +4301,8 @@ static uint32_t wf_sink_asm_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t body_en
     return ends ? end + 1u : end;
 }
 
+#include <buster/compiler/opt/b1_spmd.c>
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_end, uint32_t ctrl_st)
 {
@@ -4414,6 +4416,7 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
     }
     else if (k == WF_TOK_KW_FOR)
     {
+        const uint32_t start = p;
         wf_b1_ensure_open_bb(fc);
         const WfTile* const tile = eng->tile;
         const uint8_t* const pdepths = tile->paren_depth;
@@ -4455,6 +4458,9 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
         // Both `;` are the header's own: a `for` with fewer would have found one of its body's.
         wf_expect(eng, pdepths[init_e] == pd, init_e);
         wf_expect(eng, pdepths[cond_e] == pd, cond_e);
+        WfSpmdLoop* const loop = fc->fn_desc != NULL && fc->fn_desc->spmd != NULL
+                                     ? wf_spmd_check(fc, start, init_e, cond_e, step_e, body_end)
+                                     : NULL;
         const uint32_t bb_cond = wf_opt_ssa_new_block(ssa);
         const uint32_t bb_body = wf_opt_ssa_new_block(ssa);
         const uint32_t bb_end = wf_opt_ssa_new_block(ssa);
@@ -4472,6 +4478,10 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                 const WfB1Val cv = wf_sink_eval_expr_val(sink, p, 0x80040u, &p);
                 wf_expect(eng, p == cond_e, p);
                 wf_sink_test(sink, cv, bb_body, bb_end);
+                if (loop != NULL && ssa->draft_count != 0u)
+                {
+                    ssa->draft_aux[ssa->draft_count - 1u].meta = loop->start;
+                }
             }
             else
             {

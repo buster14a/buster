@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// Masking, quotient corrections, scatter and descending iteration (#6126).
+#include <stdint.h>
+
+#ifdef BUSTER_ORACLE
+#define _Foreach for
+#define _Gang(...)
+#define _Strict
+#define divide serial_divide
+#define indexed serial_indexed
+#define descend serial_descend
+#define div32 serial_div32
+#endif
+
+void divide(uint64_t* q, int64_t* r, const uint64_t* x, const uint64_t* y, unsigned n)
+{
+    _Foreach (unsigned i = 0; i < n; ++i) _Gang(32)
+    {
+        if (y[i] != 0)
+        {
+            q[i] = x[i] / y[i];
+            r[i] = (int64_t)x[i] % (int64_t)y[i];
+        }
+    }
+}
+
+void div32(int* q, unsigned* r, const int* x, const int* y, unsigned n)
+{
+    _Foreach (unsigned i = 0; i < n; ++i) _Strict
+    {
+        if (y[i] != 0)
+        {
+            q[i] = x[i] / y[i];
+            r[i] = (unsigned)x[i] % (unsigned)y[i];
+        }
+    }
+}
+
+void indexed(int* out, const int* in, const int* index, unsigned n)
+{
+    _Foreach (unsigned i = 0; i < n; ++i) _Gang(16)
+    {
+        const int j = index[i];
+        if (j >= 0)
+        {
+            out[j] = in[j] + 1;
+        }
+    }
+}
+
+int descend(int* out, const int* in, int n)
+{
+    int i;
+    _Foreach (i = n - 1; i >= 0; i -= 2) _Gang(8)
+    {
+        out[i] = in[i] + i;
+    }
+    return i;
+}
+
+#ifndef BUSTER_ORACLE
+#pragma STDC FENV_ACCESS ON
+void environment(int* out, const int* a, const int* b, unsigned n)
+{
+    for (unsigned i = 0; i < n; ++i)
+    {
+        out[i] = a[i] / b[i];
+    }
+}
+#pragma STDC FENV_ACCESS OFF
+#endif

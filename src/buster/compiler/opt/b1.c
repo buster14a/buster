@@ -6160,6 +6160,33 @@ static bool wf_b1_finalize_func(WfB1FnCtx* fc, uint32_t sym_id, const uint8_t* p
             }
             else
             {
+                if (fc->fn_desc != NULL && fc->fn_desc->spmd != NULL)
+                {
+                    // The builder gives the active multi-definition variables homes in declaration order.
+                    uint32_t home = 0u;
+                    for (uint32_t v = 0u; v < fc->ssa->var_count; v += 1u)
+                    {
+                        const WfOptSsaVar* const sv = &fc->ssa->vars[v];
+                        if (!sv->is_stack_homed && (sv->read_flags & 1u) && sv->def_count != 0u && !wf_opt_ssa_var_is_value(sv))
+                        {
+                            for (WfSpmdLoop* loop = fc->fn_desc->spmd; loop != NULL; loop = loop->next)
+                            {
+                                if (loop->var == v)
+                                {
+                                    loop->iv = home;
+                                }
+                                for (WfSpmdCarry* c = loop->carries; c != NULL; c = c->next)
+                                {
+                                    if (c->var == v)
+                                    {
+                                        c->home = home;
+                                    }
+                                }
+                            }
+                            home += 1u;
+                        }
+                    }
+                }
                 if ((fn_flags & BUSTER_WF_IR_FN_FENV) != 0u)
                 {
                     // This is the last point at which every operation came from the source.

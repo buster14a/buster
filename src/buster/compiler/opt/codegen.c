@@ -26,6 +26,7 @@
 #include <buster/compiler/opt/verify.c>
 #include <buster/compiler/opt/b2_verify.c>
 #include <buster/compiler/opt/period.c>
+#include <buster/compiler/opt/gang.c>
 
 #define BUSTER_WF_OPT_CG_OPS (UINT32_C(1) << 20)
 
@@ -833,7 +834,15 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
     }
     const size_t mark = cg->mod.arena.used;
     WfOptFunc* saved = NULL;
-    if (eng->opt->cfg.periodic_loops && cg->why == NULL && !eng->failed && cg->mod.funcs[built].loop_count != 0u)
+    if (fn->spmd != NULL && cg->why == NULL && !eng->failed)
+    {
+        saved = wf_gang_try(&cg->mod.arena, &cg->mod.funcs[built], fn, &eng->opt->cfg, &cg->why);
+        if (cg->why == NULL && verify)
+        {
+            wf_opt_codegen_verify_ir(cg, eng, fn, built);
+        }
+    }
+    else if (eng->opt->cfg.periodic_loops && cg->why == NULL && !eng->failed && cg->mod.funcs[built].loop_count != 0u)
     {
         saved = wf_period_try(&cg->mod.arena, &cg->mod.funcs[built], eng, fn);
         if (saved != NULL && verify)
@@ -960,7 +969,7 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
 // on first use. *WHY is the reason of a refusal, and stays NULL for -O0 itself.
 static bool wf_opt_codegen_prepare(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data, const char** why)
 {
-    bool ok = eng->opt->cfg.opt_level != WF_OPT_O0;
+    bool ok = eng->opt->cfg.opt_level != WF_OPT_O0 || fn->spmd != NULL;
     if (ok && !cg->ready && !cg->no_memory && !wf_opt_codegen_begin(cg, eng))
     {
         wf_opt_codegen_destroy(cg);
@@ -1016,7 +1025,7 @@ static bool wf_opt_codegen_waits(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* f
 {
     const WfOptCfg* const cfg = &eng->opt->cfg;
     const char* why = NULL;
-    bool waits = (!cfg->no_inline || eng->opt->store.always_inline) && (fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u && wf_opt_check_fallback_compat(cfg, &why) &&
+    bool waits = fn->spmd == NULL && (!cfg->no_inline || eng->opt->store.always_inline) && (fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u && wf_opt_check_fallback_compat(cfg, &why) &&
                  wf_opt_codegen_prepare(cg, eng, fn, own_kind, own_data, &why) && cg->mc.inl.fns != NULL;
     return waits && cg->mc.inl.fns[fn - eng->opt->store.fns].state == WF_INL_TAKEN;
 }

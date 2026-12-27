@@ -204,7 +204,11 @@ static uint32_t wf_op_binary_cold(WfB1FnCtx* fc, uint8_t tok, WfOpKind kind, uin
     }
     else if (fp)
     {
-        out = wf_b1_emit_checked(fc, op, kind.ir_ty, fc->fp_flags, l, r, none, 0u, 0u, 0u);
+        const WfB1SinkCtx* const sink = fc->opt != NULL ? (const WfB1SinkCtx*)fc->opt->b1_sink : NULL;
+        const uint32_t expression = fc->fn_desc != NULL && fc->fn_desc->spmd != NULL && sink != NULL && sink->expr_depth != 0u
+                                        ? sink->expression[sink->expr_depth]
+                                        : 0u;
+        out = wf_b1_emit_checked(fc, op, kind.ir_ty, fc->fp_flags, l, r, none, 0u, 0u, expression);
     }
     else if (kind.ir_ty == WF_IR_TY_I128 && (tok == WF_TOK_SLASH || tok == WF_TOK_PERCENT))
     {

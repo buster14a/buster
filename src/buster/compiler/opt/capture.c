@@ -383,6 +383,7 @@ static void wf_opt_seed_predefs_cold(WfEngine* eng)
     if (opt != NULL && opt->cfg.opt_active)
     {
         const WfOptCfg* const cfg = &opt->cfg;
+        wf_pp_define_cstr_line_cold(eng, "__SPMD_C__ 1");
         if (cfg->opt_level != WF_OPT_O0)
         {
             const uint32_t noinl_id = wf_pp_intern_raw(eng, (const uint8_t*)"__NO_INLINE__", 13u);
@@ -1116,6 +1117,7 @@ static void wf_opt_begin_unit_cold(WfEngine* eng)
             }
             // Cache `_Atomic` identifier ID once per unit (zero change to -O0 wf_keywords[]).
             opt->id_atomic = wf_intern_str_cold(eng, (const uint8_t*)"_Atomic", 7u);
+            s->foreach_id = wf_intern_str_cold(eng, (const uint8_t*)"_Foreach", 8u);
             // Pre-intern unqualified primitive types (1..21) once per unit for O(1) lookup without hashing.
             for (uint32_t k = WF_OPT_TY_VOID; k <= WF_OPT_TY_COMPLEX_LDOUBLE; k += 1u)
             {
@@ -2013,6 +2015,7 @@ static uint32_t wf_opt_names_in_body(WfEngine* eng, uint32_t fi)
 // What a stored body holds that has to be looked at when it is stored.
 #define BUSTER_WF_OPT_BODY_PRAGMA UINT32_C(1)
 #define BUSTER_WF_OPT_BODY_ATTRIBUTE UINT32_C(2)
+#define BUSTER_WF_OPT_BODY_SPMD UINT32_C(4)
 
 // Copies the N tokens of a body at KINDS and DATAS into the store at TOFF and DOFF, where BUSTER_WF_TILE_PAD more may be read and written.
 // Says which of BUSTER_WF_OPT_BODY_* are among them, and gives name_top the highest identifier.
@@ -2026,6 +2029,8 @@ static uint32_t wf_opt_store_tokens(WfOptUnitStore* s, uint32_t toff, uint32_t d
     __m512i top = _mm512_setzero_si512();
     __mmask64 pragmas = 0u;
     __mmask64 attributes = 0u;
+    __mmask16 loops = 0u;
+    const __m512i foreach_id = _mm512_set1_epi32((int)s->foreach_id);
     for (uint32_t i = 0u; i < n; i += 64u)
     {
         const __mmask64 live = _bzhi_u64(UINT64_MAX, n - i < 64u ? n - i : 64u);
@@ -2039,10 +2044,12 @@ static uint32_t wf_opt_store_tokens(WfOptUnitStore* s, uint32_t toff, uint32_t d
             const __m512i data = _mm512_loadu_si512((const void*)(datas + i + j));
             _mm512_storeu_si512((void*)(to_datas + i + j), data);
             top = _mm512_mask_max_epu32(top, (__mmask16)(idents >> j), top, data);
+            loops |= _mm512_mask_cmpeq_epi32_mask((__mmask16)(idents >> j), data, foreach_id);
         }
     }
     s->name_top = _mm512_reduce_max_epu32(top);
-    return (pragmas != 0u ? BUSTER_WF_OPT_BODY_PRAGMA : 0u) | (attributes != 0u ? BUSTER_WF_OPT_BODY_ATTRIBUTE : 0u);
+    return (pragmas != 0u ? BUSTER_WF_OPT_BODY_PRAGMA : 0u) | (attributes != 0u ? BUSTER_WF_OPT_BODY_ATTRIBUTE : 0u) |
+           (loops != 0u ? BUSTER_WF_OPT_BODY_SPMD : 0u);
 }
 
 // The highest identifier among the N tokens at KINDS and DATAS, which may be read a vector further.
@@ -4790,6 +4797,8 @@ static bool wf_opt_body_names_weak_cold(const WfEngine* eng, const uint8_t* kind
     return found;
 }
 
+#include <buster/compiler/opt/spmd.c>
+
 // Capture a defined function persistently into WfOptUnitStore (Opt-1.2 + Opt-1.3).
 // Copies packed 5 B/tok body (64B-aligned with zero tail sentinel for in-place AVX-512 replay),
 // source-line spans, parameter WfOptTypes + symbol IDs, return WfOptType, attributes,
@@ -4984,6 +4993,10 @@ static bool wf_opt_capture_fn_cold(
                 .kr_promoted_mask = kr_promoted_mask,
             };
 
+            if ((holds & BUSTER_WF_OPT_BODY_SPMD) != 0u)
+            {
+                wf_spmd_capture(eng, &s->fns[fn_idx], body_start);
+            }
             opt->stats.captured_fns += 1u;
             if (is_deferred_inline)
             {
@@ -5197,12 +5210,28 @@ static void wf_opt_lower_captured_fallback_fn(WfEngine* eng, WfOptFnDesc* fn, ui
     bool optimized = false;
 #if BUSTER_WF_OPT_CODEGEN
     const char* why = NULL;
-    optimized = compat && (fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u && wf_opt_codegen_try(&wf_opt_cg, eng, fn, own_kind, own_data, &why);
-    if (!optimized && why != NULL)
+    optimized = ((compat && (fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u) ||
+                 (fn->spmd != NULL && (compat || opt->cfg.fp_contract == WF_OPT_FP_CONTRACT_FAST))) &&
+                wf_opt_codegen_try(&wf_opt_cg, eng, fn, own_kind, own_data, &why);
+    if (!optimized && fn->spmd != NULL && !eng->failed)
+    {
+        for (const WfSpmdLoop* loop = fn->spmd; loop != NULL && !eng->failed; loop = loop->next)
+        {
+            if (loop->strict || loop->width != 0u || opt->cfg.opt_strict || !loop->checked)
+            {
+                wf_spmd_error(eng, loop, 0u, why != NULL ? why : "cannot lower the region");
+            }
+            else if (opt->cfg.opt_report || opt->cfg.spmd_report)
+            {
+                fprintf(stderr, "buster-opt: _Foreach at line %u: 1 lane (serial): %s\n", loop->line, why != NULL ? why : "no vector path");
+            }
+        }
+    }
+    if (!optimized && why != NULL && !eng->failed)
     {
         const char* const name = (const char*)wf_ident_ptr(eng, fn->name_id);
         const int length = (int)(eng->ident_str_len[fn->name_id] < 64u ? eng->ident_str_len[fn->name_id] : 64u);
-        if (opt->cfg.opt_report)
+        if (opt->cfg.opt_report && fn->spmd == NULL)
         {
             fprintf(stderr, "buster-opt: '%.*s' takes -O0's code: %s\n", length, name, why);
         }
@@ -5215,6 +5244,13 @@ static void wf_opt_lower_captured_fallback_fn(WfEngine* eng, WfOptFnDesc* fn, ui
 
     if (optimized)
     {
+        if (opt->cfg.opt_report || opt->cfg.spmd_report)
+        {
+            for (const WfSpmdLoop* loop = fn->spmd; loop != NULL; loop = loop->next)
+            {
+                fprintf(stderr, "buster-opt: _Foreach at line %u: %u lanes\n", loop->line, loop->lanes);
+            }
+        }
         fn->flags |= BUSTER_WF_OPT_FN_EMITTED;
     }
     else if (eng->failed)
@@ -5283,14 +5319,14 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
             for (uint32_t fi = 0u; fi < s->fn_count && !eng->failed; fi += 1u)
             {
                 WfOptFnDesc* const fn = &s->fns[fi];
-                if ((fn->flags & BUSTER_WF_OPT_FN_DEFERRED_INLINE) == 0u)
+                if ((fn->flags & BUSTER_WF_OPT_FN_DEFERRED_INLINE) == 0u || fn->spmd != NULL)
                 {
                     // In unity units, unreferenced plain static non-used functions stay deferred (matching -O0). In others, those that go
                     // into their callers do.
                     const bool unreferenced = ((fn->flags & BUSTER_WF_OPT_FN_STATIC) != 0u) &&
                                               ((fn->flags & BUSTER_WF_OPT_FN_KEEP) == 0u) &&
                                               eng->ident_sym_idx[fn->name_id] == 0u;
-                    bool waits = unreferenced && eng->lazy_static_fns;
+                    bool waits = unreferenced && eng->lazy_static_fns && fn->spmd == NULL;
 #if BUSTER_WF_OPT_CODEGEN
                     waits = waits || (unreferenced && wf_opt_codegen_waits(&wf_opt_cg, eng, fn, own_kind, own_data));
 #endif

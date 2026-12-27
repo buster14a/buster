@@ -62,6 +62,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
     {
         const uint32_t ed = sink->expr_depth;
         sink->vstk_sb[ed] = (uint16_t)sb;
+        sink->expression[ed + 1u] = p;
         sink->vstk_vsp[ed] = 0u;
         sink->expr_depth = ed + 1u;
 #else

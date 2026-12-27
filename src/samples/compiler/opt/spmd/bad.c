@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// One invalid _Foreach example per -DBUSTER_CASE=N (0..31), compiled by buster-opt at
+// -O0 and -O2. Case 0 is the valid control; each other case is a source error under
+// docs/spmd.md at S2, not undefined behaviour. No SPMD header is included. The runner
+// expects success for 0 and a failed compile for 1..31, without matching messages.
+#ifndef BUSTER_CASE
+#error "define BUSTER_CASE=N (0..31)"
+#elif BUSTER_CASE < 0 || BUSTER_CASE > 31
+#error "BUSTER_CASE must be in 0..31"
+#endif
+
+#define BUSTER_BAD_LOOP(header, body) \
+    _Foreach header \
+    { \
+        body \
+    }
+
+#define BUSTER_BAD_CLAUSE(header, clause, body) \
+    _Foreach header clause \
+    { \
+        body \
+    }
+
+int main(void)
+{
+    int n = 8;
+    int out[8] = { 0 };
+    const int in[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    const float fin[8] = { 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f };
+    int s = 0;
+    int last = 0;
+    float fs = 0.0f;
+    int bound = n;
+    int a[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+
+#if BUSTER_CASE == 0
+    // 0: valid control
+    _Foreach (int i = 0; i < n; ++i) _Gang(8)
+    {
+        out[i] = in[i];
+        s += in[i];
+        last = in[i];
+    }
+    _Foreach (int i = 0; i < n; ++i) _Reduce(+ : fs)
+    {
+        fs += fin[i];
+    }
+#elif BUSTER_CASE == 1 // loop form: init declares two indices
+    BUSTER_BAD_LOOP((int i = 0, j = 0; i < n; ++i), out[i] = in[i] + j;)
+#elif BUSTER_CASE == 2 // loop form: index is not integer
+    BUSTER_BAD_LOOP((double i = 0.0; i < n; ++i), out[(int)i] = in[(int)i];)
+#elif BUSTER_CASE == 3 // loop form: condition is not < <= > >=
+    BUSTER_BAD_LOOP((int i = 0; i != n; ++i), out[i] = in[i];)
+#elif BUSTER_CASE == 4 // loop form: bound uses an object the body assigns
+    BUSTER_BAD_LOOP((int i = 0; i < bound; ++i), bound += 0; out[i] = in[i];)
+#elif BUSTER_CASE == 5 // loop form: step is not ++ -- +=c -=c
+    BUSTER_BAD_LOOP((int i = 0; i < n; i = i + 1), out[i] = in[i];)
+#elif BUSTER_CASE == 6 // loop form: step c is not constant
+    BUSTER_BAD_LOOP((int i = 0; i < n; i += n - 7), out[i] = in[i];)
+#elif BUSTER_CASE == 7 // loop form: step c is 0
+    BUSTER_BAD_LOOP((int i = 0; i < n; i += 0), out[i] = in[i];)
+#elif BUSTER_CASE == 8 // loop form: step does not lead to the bound
+    BUSTER_BAD_LOOP((int i = 0; i < n; --i), out[i] = in[i];)
+#elif BUSTER_CASE == 9 // loop form: body assigns the index
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), i = 2; out[i] = in[i];)
+#elif BUSTER_CASE == 10 // loop form: body takes the index address
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), int* const p = &i; out[i] = *p;)
+#elif BUSTER_CASE == 11 // clause: _Gang width is not 4, 8, 16, 32 or 64
+    BUSTER_BAD_CLAUSE((int i = 0; i < n; ++i), _Gang(3), out[i] = in[i];)
+#elif BUSTER_CASE == 12 // clause: _Reduce operator is not + or *
+    BUSTER_BAD_CLAUSE((int i = 0; i < n; ++i), _Reduce(- : fs), fs -= fin[i];)
+#elif BUSTER_CASE == 13 // clause: _Reduce(*) with +=
+    BUSTER_BAD_CLAUSE((int i = 0; i < n; ++i), _Reduce(* : fs), fs += fin[i];)
+#elif BUSTER_CASE == 14 // body limit: break
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), break;)
+#elif BUSTER_CASE == 15 // body limit: return
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), return 0;)
+#elif BUSTER_CASE == 16 // body limit: goto out of the loop
+    _Foreach (int i = 0; i < n; ++i)
+    {
+        goto label_out;
+    }
+label_out:
+    s += 1;
+#elif BUSTER_CASE == 17 // body limit: goto into the loop
+    goto label_in;
+    _Foreach (s = 0; s < n; ++s)
+    {
+    label_in:
+        out[s] = in[s];
+    }
+#elif BUSTER_CASE == 18 // body limit: volatile
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), volatile int v = in[i]; out[i] = v;)
+#elif BUSTER_CASE == 19 // body limit: atomic
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), _Atomic int v = in[i]; out[i] = (int)v;)
+#elif BUSTER_CASE == 20 // body limit: inline asm
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), __asm__("" ::: "memory"); out[i] = in[i];)
+#elif BUSTER_CASE == 21 // body limit: static local
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), static int k = 0; out[i] = k + in[i];)
+#elif BUSTER_CASE == 22 // body limit: variable length array
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), int vla[n]; vla[0] = in[i]; out[i] = vla[0];)
+#elif BUSTER_CASE == 23 // body limit: alloca
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), int* const p = __builtin_alloca(sizeof(int)); *p = in[i]; out[i] = *p;)
+#elif BUSTER_CASE == 24 // carried variable: last is read in the body
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), last = in[i]; out[i] = last;)
+#elif BUSTER_CASE == 25 // carried variable: sum address escapes to a pointer
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), int* const p = &s; s += in[i]; out[i] = p != 0;)
+#elif BUSTER_CASE == 26 // carried variable: mixed += and *=
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), s += in[i]; s *= 2;)
+#elif BUSTER_CASE == 27 // FP: float sum without _Reduce
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), fs += fin[i];)
+#elif BUSTER_CASE == 28 // FP: _Reduce(+) with *=
+    BUSTER_BAD_CLAUSE((int i = 0; i < n; ++i), _Reduce(+ : fs), fs *= fin[i];)
+#elif BUSTER_CASE == 29 // FENV_ACCESS ON at a region
+    _Foreach (int i = 0; i < n; ++i)
+    {
+#pragma STDC FENV_ACCESS ON
+        out[i] = in[i];
+    }
+#elif BUSTER_CASE == 30 // unconditional conflict: every iteration writes one address
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), out[0] = in[i];)
+#elif BUSTER_CASE == 31 // unconditional conflict: a[i] with a[i + 1], one a write
+    BUSTER_BAD_LOOP((int i = 0; i < 7; ++i), a[i] = a[i + 1];)
+#endif
+    (void)(s + last + fs + bound + a[0] + out[0] + in[0] + fin[0]);
+    return 0;
+}
