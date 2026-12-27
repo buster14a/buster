@@ -77,16 +77,16 @@ endfunction()
 # The translation units, in the order the executable links their objects: main.c's units (each main.c again with
 # another BUSTER_UNIT) and the benchmarks and measurements that are units of their own.
 set(BUSTER_SOURCES
-    src/buster/compiler/main.c
-    src/buster/compiler/main_unit_link.c
-    src/buster/compiler/main_unit_executable.c
-    src/buster/compiler/main_unit_dynamic.c
-    src/buster/compiler/lane_benchmark.c
-    src/buster/compiler/executable_benchmark.c
-    src/buster/compiler/import_benchmark.c
-    src/buster/compiler/link_benchmark.c
-    src/buster/compiler/foreign_benchmark.c
-    src/buster/compiler/floors_benchmark.c)
+    src/buster/app/main.c
+    src/buster/app/main_unit_link.c
+    src/buster/app/main_unit_executable.c
+    src/buster/app/main_unit_dynamic.c
+    src/buster/tools/dev/lane_benchmark.c
+    src/buster/tools/dev/write_benchmark.c
+    src/buster/tools/dev/import_benchmark.c
+    src/buster/tools/dev/link_benchmark.c
+    src/buster/tools/dev/resolve_benchmark.c
+    src/buster/tools/dev/floors_benchmark.c)
 
 # The order a clean build starts the compiles in, each source's file name once, the longest first by their times on
 # the 9700X (#270): one compile per core at a time (build.sh's --jobs), so a long one that started late would make the
@@ -95,12 +95,12 @@ set(BUSTER_SOURCES
 # source goes where its time puts it.
 set(BUSTER_COMPILE_ORDER
     main_unit_executable.c main_unit_dynamic.c main_unit_link.c main.c
-    link_benchmark.c executable_benchmark.c foreign_benchmark.c
+    link_benchmark.c write_benchmark.c resolve_benchmark.c
     import_benchmark.c lane_benchmark.c floors_benchmark.c)
 
 # The sources' indices in BUSTER_SOURCES, in BUSTER_COMPILE_ORDER's order, into `output`. Fails, naming it, for two
 # sources of one file name, which the order couldn't tell apart, for a file that the order names twice or that isn't a
-# source, and for a source that it doesn't name.
+# source, and for a source that it doesn't name. Fails too for a unit to leave out that isn't a source: it would be built.
 function(buster_compile_order output)
     set(names "")
     foreach(source IN LISTS BUSTER_SOURCES)
@@ -125,6 +125,11 @@ function(buster_compile_order output)
         string(REPLACE ";" " " remaining "${remaining}")
         buster_settings_fail("the compile order doesn't name ${remaining}")
     endif()
+    foreach(name IN LISTS BUSTER_DEVELOP_ON_DEMAND BUSTER_SANITIZER_ON_DEMAND)
+        if(NOT name IN_LIST names)
+            buster_settings_fail("the units to leave out name ${name}, which isn't a source")
+        endif()
+    endforeach()
     set(${output} ${indices} PARENT_SCOPE)
 endfunction()
 
@@ -169,11 +174,12 @@ function(buster_settings_normalize)
         buster_settings_fail("BUSTER_HOST_ARCH must be a -march name, such as native, or znver5, vector or v3")
     endif()
     # The host target's flags: clang's -march=ARCH, or for `vector` and `znver5`, the Zen 5 version's (#5672): exactly
-    # host_isa.h's predicate (#2033), x86-64-v4 and the predicate's features beyond it, tuned for Zen 5. Any CPU that
-    # host_tier.h admits runs the executable, whatever its model, and hosted CI runs what ships. -march=znver5 is not
-    # used: it adds SSE4A, AVX-VNNI and MWAITX, which the start check doesn't ask for (#5827). tools/ci/changes.c's
-    # self-test keeps this line, host_isa.h's predicate, the hosted vector row's probe and the tools that name these
-    # flags in step; keep it on one line, the tuning last. `v3` is the x86-64-v3 with AES-NI version (#6270).
+    # isa.h's predicate (#2033), x86-64-v4 and the predicate's features beyond it, tuned for Zen 5. Any CPU that
+    # cpu.h admits runs the executable, whatever its model, and hosted CI runs what ships. -march=znver5 is not
+    # used: it adds SSE4A, AVX-VNNI and MWAITX, which the start check doesn't ask for (#5827).
+    # src/buster/tools/ci/changes.c's self-test keeps this line, isa.h's predicate, the hosted vector row's probe and
+    # the tools that name these flags in step; keep it on one line, the tuning last. `v3` is the x86-64-v3 with AES-NI
+    # version (#6270).
     if(arch STREQUAL "vector" OR arch STREQUAL "znver5")
         set(host_flags -march=x86-64-v4 -maes -mgfni -mvaes -mavx512vbmi -mavx512vbmi2 -mavx512vpopcntdq -mavx512bitalg -mavx512vnni -mtune=znver5)
     elseif(arch STREQUAL "v3")
@@ -209,7 +215,7 @@ function(buster_settings_normalize)
         endif()
         set(entry "${BUSTER_FUZZ_ENTRY}")
         if(entry STREQUAL "")
-            set(entry "${BUSTER_SOURCE_DIR}/src/buster/compiler/fuzz.c")
+            set(entry "${BUSTER_SOURCE_DIR}/src/tests/fuzz.c")
         endif()
         get_filename_component(entry "${entry}" REALPATH BASE_DIR "${BUSTER_SOURCE_DIR}")
         # The path is a string literal in every unit, and a list element here.
@@ -390,12 +396,12 @@ function(buster_settings_tools clang)
     # calls rather than compiles a copy of.
     list(APPEND flags -DBUSTER_EXECUTABLE_UNIT)
 
-    # host_isa.h stops a build whose target lacks its feature set (#2924): Zen 5 or x86-64-v3 with AES-NI (#6270).
-    execute_process(COMMAND "${clang}" ${flags} -E -include src/buster/compiler/host_isa.h -x c /dev/null
+    # isa.h stops a build whose target lacks its feature set (#2924): Zen 5 or x86-64-v3 with AES-NI (#6270).
+    execute_process(COMMAND "${clang}" ${flags} -E -include src/buster/isa.h -x c /dev/null
         WORKING_DIRECTORY "${BUSTER_SOURCE_DIR}"
         OUTPUT_QUIET ERROR_VARIABLE error RESULT_VARIABLE status)
     if(NOT status EQUAL 0)
-        buster_settings_fail("BUSTER_HOST_ARCH=${buster_arch} (${buster_host_flags}) isn't a host buster runs on: host_isa.h needs AVX-512 with its extensions (native on such a CPU, znver5 or vector) or x86-64-v3 with AES-NI (v3):\n${error}")
+        buster_settings_fail("BUSTER_HOST_ARCH=${buster_arch} (${buster_host_flags}) isn't a host buster runs on: isa.h needs AVX-512 with its extensions (native on such a CPU, znver5 or vector) or x86-64-v3 with AES-NI (v3):\n${error}")
     endif()
 
     set(optimization -O3)
@@ -504,10 +510,10 @@ set(BUSTER_LINE_TABLES_CODEGEN -mllvm -experimental-debug-variable-locations=fal
 # The units of their own that the Develop configuration leaves out of its executable (#2559's step 2), built on demand
 # by Release and Debug: the benchmark units whose only entry is a benchmark command's run_* function and that no test
 # runs, which the stand-ins of build_step absent replace in Develop. test-executable runs benchmark-executable
-# --only references (executable_benchmark.c) and takes its stand-in, as it takes a scalar build's refusal (#4481).
+# --only references (tools/dev/write_benchmark.c) and takes its stand-in, as it takes a scalar build's refusal (#4481).
 # Develop builds floors_benchmark.c, which also holds test-floors-input's tests.
 set(BUSTER_DEVELOP_ON_DEMAND
-    lane_benchmark.c executable_benchmark.c import_benchmark.c link_benchmark.c foreign_benchmark.c)
+    lane_benchmark.c write_benchmark.c import_benchmark.c link_benchmark.c resolve_benchmark.c)
 
 # The units a sanitizer tree leaves out of every configuration's executable (#2639), and a BUSTER_OMIT_BENCHMARKS=1
 # tree too (#4617): Develop's on-demand units. The correctness inventory runs none of their commands, and on the hosted

@@ -6,7 +6,7 @@ requirements. [Command index](README.md).
 
 ## Module overview
 
-- `src/buster/compiler/import.c` holds the import path's readers: ELF
+- `src/buster/linker/import.c` holds the import path's readers: ELF
   relocatable objects into the representation, archives' members and symbol
   index, shared libraries' exports at their default versions (indexed by name
   hash), version definitions and references, and the commands of the linker
@@ -36,7 +36,7 @@ requirements. [Command index](README.md).
   kinds a linker may rewrite (`CALL_GOT` and `LOAD_GOT`) only on the
   instructions those kinds are (`call` or `jmp` through the slot, a `mov`
   from it with `REX.W`), and `GOTPCREL` on any other.
-  `import_test.c` holds their tests (`main.c` includes it; `./build/compiler
+  `tests/linker/import.c` holds their tests (`main.c` includes it; `./build/compiler
   test-import` runs them) and `import_benchmark.c` provides
   `benchmark-import`.
 

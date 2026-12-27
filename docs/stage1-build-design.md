@@ -50,7 +50,7 @@ has the raw runs, the scripts and the prototype. Part of
   | An edit of the backend's unit (`differential.c`) | 46.5 s | 6.9 s |
   | An edit of the front end's unit (`c_parser_impl.c`) | 26.0 s | 4.9 s |
   | An edit of a test file (`c_checker_driver_test.c`) | 72.5 s | 12.3 s |
-  | An edit of a header 42 units read (`host_isa.h`) | 83.0 s | 16.7 s |
+  | An edit of a header 42 units read (`isa.h`) | 83.0 s | 16.7 s |
   | Clean build | 83.1 s | 36 s (54.7 s with the benchmark units) |
 
 - **What it costs.** The Develop compiler runs the compile path 1.1% to 1.9%
@@ -82,7 +82,7 @@ has the raw runs, the scripts and the prototype. Part of
 | One product file of the front end's unit (`c_parser_impl.c`) | 26.0 s | 36 s | 4: the unit 25.3 s, `c_parser_benchmark.c` 9.7 s, link, bake |
 | One test file of the checker's unit (`c_checker_driver_test.c`) | 72.5 s | 135 s | 14, as the product file's |
 | One shared test root (`c_checker_test.c`) | 75.7 s | 236 s | 27: 3 compiles 108 s, 2 splits, 18 parts 105 s, 2 joins, link, bake |
-| One shared header (`host_isa.h`) | 83.0 s | 499 s | 66: 42 compiles and what follows them |
+| One shared header (`isa.h`) | 83.0 s | 499 s | 66: 42 compiles and what follows them |
 
 Each edit appends an emitted function to the file, so every unit that reads
 it has new code.
@@ -154,7 +154,7 @@ deals the unit's functions into parts; each part's job runs the `-O3` pipeline
 and the code generator on its part; the parts' objects are joined as #2058's
 are. #2058 split after the optimizer, so the optimizer stayed one serial job;
 this moves the split in front of it. The prototype is 1,200 lines of C derived
-from `tools/codegen/split.c` (`prototype/` in the record, with its patch to
+from `src/buster/tools/codegen/split.c` (`prototype/` in the record, with its patch to
 the build), built and measured through the real `./build.sh` on all eleven
 `main.c` units and the eight longest benchmark units (48 parts for the
 checker's unit, 32 for the backend's, 16 for the front end's, 8 for the
@@ -218,7 +218,7 @@ cell):
 | `c_parser_impl.c` | 26.0 s | 8.1 s | 4.9 s | 3.9 s |
 | `c_checker_driver_test.c` | 72.5 s | 19.6 s | 12.3 s | 9.6 s |
 | `c_checker_test.c` | 75.7 s | 25.1 s | 12.3 s | |
-| `host_isa.h`, a function added | 83.0 s | 22.2 s | 16.7 s | 17.0 s |
+| `isa.h`, a function added | 83.0 s | 22.2 s | 16.7 s | 17.0 s |
 
 - **With `-g` as today** an edit recompiles every part whose debug
   information mentions the file: all 49 of the checker's unit for
@@ -333,7 +333,7 @@ what #681 had, an A/B on the 9700X; the comparison above is one for
 none.
 
 **Measured as #2626 (2026-11-13), and refused.** Every `*_test.c` and
-`*_tests.c` that `main.c` includes (121 of them, but `foreign_test.c`, which
+`*_tests.c` that `main.c` includes (121 of them, but `tests/linker/resolve.c`, which
 includes a benchmark's unit) between `#pragma clang optimize off` and `on`, as
 #681's are, on the 9700X with CI's toolchain
 ([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/release-tests-optnone-2626-2026-11-13)):
@@ -372,7 +372,7 @@ build's. An edit of a file one of them reads recompiles it beside the unit
   also compiles (`c_parser_benchmark.c` 98%, `tier1_select_benchmark.c` 99%),
   and those copies are nine tenths of the two longest ones' optimizer and
   code generator time. The benchmarks' own code is 5%.
-- **Who runs them.** The correctness inventory (`tools/ci/correctness.tests`)
+- **Who runs them.** The correctness inventory (`src/buster/tools/ci/correctness.tests`)
   has no `benchmark-*` command. 29 of the 32 units serve those commands only:
   the 9700X job and a session that measures need them, an edit loop and a
   correctness run don't.
@@ -558,7 +558,7 @@ own units would mean building LLVM on the host, which is the owner's call.
   of `c_check_input.c` 87.8 s: 28 s longer than the same clang takes with the
   parts. This was measured with CI's environment (the staged tree first on
   `PATH`, its resource directory and library path), not read from a CI job's
-  log. `tools/ci/setup-benchpress.c` now stages the two tools, not the
+  log. `src/buster/tools/ci/setup-benchpress.c` now stages the two tools, not the
   libraries; the hosted install stages `libLLVM*.a`.
 
 **What it costs.** Nothing is fetched: CI's job already builds with it, so a
@@ -685,7 +685,7 @@ On eight jobs on the 9700X, every figure measured on the prototype:
 | `c_parser_impl.c` | 26.0 s | 8.1 s | 4.9 s | 3.9 s |
 | `c_checker_driver_test.c` | 72.5 s | 19.6 s | 12.3 s | 10.7 s |
 | `c_checker_test.c` | 75.7 s | 25.1 s | 12.3 s | 10.7 s |
-| `host_isa.h` | 83.0 s | 22.2 s | 16.7 s | 14.1 s |
+| `isa.h` | 83.0 s | 22.2 s | 16.7 s | 14.1 s |
 
 The expected and the optimistic clean builds are the eleven units' 35.7 s and
 29.3 s and the link's and the bake's 0.4 s; with the benchmark units they are
@@ -696,7 +696,7 @@ expected edits of the first, third and fourth files are 10.1 s, 10.0 s and
 
 ### Steps, each with its gate
 
-1. **The splitter and the Develop configuration.** `tools/codegen/` gains the
+1. **The splitter and the Develop configuration.** `src/buster/tools/codegen/` gains the
    splitter (C, with LLVM's C API and the one C++ file `split.c` already has
    for what the C API lacks); CMake gains the configuration; Release's and
    Debug's commands don't change.
@@ -873,7 +873,7 @@ instructions by function:
   folded away stayed for its alias (`tier1_select_cover_munch`, 65 KB). So
   an `always_inline` function is copied whatever its size, the limit weighs
   a function with the `always_inline` bodies it calls, and the join discards
-  the sections no live code refers to (`tools/codegen/unreferenced.c`: 170
+  the sections no live code refers to (`src/buster/tools/codegen/unreferenced.c`: 170
   sections, 115 KB): 11.49 MB.
 
 The 9700X job's whole measure, on 2026-11-15, against main with #2733's

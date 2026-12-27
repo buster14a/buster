@@ -113,7 +113,7 @@ owner's tailnet; a cloud session doesn't need a CI job or the owner to measure.
     `cp -p` and `tar` keep from the original), and his files and directories
     in `/dev/shm` and `/tmp` once nothing in them changed for one day (ctime,
     which a copy starts anew). `wf_gates`, `wf_equiv` and `wf_bench` remove
-    their own when a signal ends them too (`tools/wavefront/wf_scratch.h`).
+    their own when a signal ends them too (`src/buster/tools/dev/scratch.h`).
   - **In use:** it skips an entry that a live process has open or mapped,
     works in, runs from or names by its path on its command line. A job that
     waits for the lock counts as live, but only for those paths: one that only

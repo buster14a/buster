@@ -63,14 +63,14 @@ endforeach()
 
 # The settings, which build.sh takes from its environment variables of the same names (docs/commands/build.md). An
 # empty value is the default, but for BUSTER_DEBUG_INFO and BUSTER_LINKER.
-set(BUSTER_HOST_ARCH native CACHE STRING "The host ISA: clang's -march with AVX-512 and host_isa.h's extensions (native, ...), or znver5 or vector, the Zen 5 version's flags")
+set(BUSTER_HOST_ARCH native CACHE STRING "The host ISA: clang's -march with AVX-512 and isa.h's extensions (native, ...), or znver5 or vector, the Zen 5 version's flags")
 set(BUSTER_DEBUG_INFO 1 CACHE STRING "1: Release has -g; 0: Release has no debug information")
 set(BUSTER_LINKER auto CACHE STRING "auto, system, wild, mold, lld, bfd or an absolute path")
 set(BUSTER_BUILD_DEFINES "" CACHE STRING "Arguments every unit's compile adds, split on whitespace")
 set(BUSTER_SANITIZER "" CACHE STRING "none, address, undefined, thread or memory; empty: address when fuzzing, else none")
 set(BUSTER_SANITIZER_OPTIMIZATION 3 CACHE STRING "A sanitizer build's Release optimization level: 1, 2 or 3")
 set(BUSTER_FUZZ_AVAILABLE 0 CACHE STRING "1 builds in libFuzzer and the --fuzz driver")
-set(BUSTER_FUZZ_ENTRY "" CACHE FILEPATH "The fuzzing entry's C file (src/buster/compiler/fuzz.c when empty)")
+set(BUSTER_FUZZ_ENTRY "" CACHE FILEPATH "The fuzzing entry's C file (src/tests/fuzz.c when empty)")
 set(BUSTER_OMIT_BENCHMARKS 0 CACHE STRING "1 leaves the benchmark units a sanitizer tree leaves out of every configuration's executable (a -nobench tree)")
 set(BUSTER_PARALLEL_CODEGEN auto CACHE STRING "auto, 1 or 0: the two longest Release units' native code, and Develop's units, in parallel parts")
 set(BUSTER_CI_OBJECT_LAUNCHER "" CACHE FILEPATH "Verified first-parent object launcher for hosted sanitizer products")
@@ -415,8 +415,8 @@ endfunction()
 # buster-ld, the linker's executable (docs/commands/driver.md): one unity unit with the compiler's host ISA, sanitizer,
 # optimization, linker and launcher. build.sh builds it with the compiler in Release, outside fuzzing trees, and
 # publishes it as build/buster-ld, so that the correctness inventory runs the configuration's own (#5465). It is out
-# of `all` because it is one whole -O3 unit: in Develop it took an edit of foreign.c from 4 s to 25 s.
-add_executable(buster-ld EXCLUDE_FROM_ALL src/buster/compiler/buster_ld.c)
+# of `all` because it is one whole -O3 unit: in Develop it took an edit of linker/resolve.c from 4 s to 25 s.
+add_executable(buster-ld EXCLUDE_FROM_ALL src/buster/app/ld.c)
 buster_unit_options(buster-ld "")
 set_target_properties(buster-ld PROPERTIES
     LINKER_LANGUAGE C
@@ -432,7 +432,7 @@ if(buster_static)
     target_link_options(buster-ld PRIVATE -Wl,-e,buster_ld_entry)
     # buster-ld refuses a static link's IFUNCs unless the entry is glibc's own startup or the line says that the
     # program applies their IRELATIVE relocations: it can't tell that an entry which first calls other code gets to
-    # _start. This one does, or exits before any IFUNC is called (buster_ld.c's buster_ld_entry, #5848).
+    # _start. This one does, or exits before any IFUNC is called (app/ld.c's buster_ld_entry, #5848).
     if(buster_own_linker)
         target_link_options(buster-ld PRIVATE -Wl,--startup-applies-irelative)
     endif()
@@ -440,7 +440,7 @@ endif()
 target_link_libraries(buster-ld PRIVATE ${buster_fuzz_libraries} -Wl,--push-state,--as-needed -lm -Wl,--pop-state -ldl)
 buster_compile_commands(compiler buster-ld)
 
-add_executable(buster-ldc EXCLUDE_FROM_ALL src/buster/compiler/buster_ld_client.c)
+add_executable(buster-ldc EXCLUDE_FROM_ALL src/buster/app/ldc.c)
 target_include_directories(buster-ldc PRIVATE "${CMAKE_SOURCE_DIR}/src")
 set_target_properties(buster-ldc PROPERTIES
     LINKER_LANGUAGE C
@@ -457,8 +457,8 @@ endif()
 
 # own-linker: the executable and buster-ld linked again, from the same objects by the lines above, but by the tree's own
 # buster-ld (#5848), into CONFIG/own/compiler and CONFIG/own/buster-ld. The correctness inventory runs their checks
-# (tools/ci/correctness.tests), so that a change of the linker that breaks buster's own link fails on the change. A
-# static build's alone: the sanitizers' dynamic links are the toolchain's lines rather than the build's.
+# (src/buster/tools/ci/correctness.tests), so that a change of the linker that breaks buster's own link fails on the
+# change. A static build's alone: the sanitizers' dynamic links are the toolchain's lines rather than the build's.
 if(buster_static)
     # The settings' linker replaced, whose path and level are lld's or another's; what buster-ld needs said besides.
     function(buster_own_link target)
@@ -556,8 +556,8 @@ function(buster_capture source output)
         VERBATIM)
     set(captures ${captures} "${output}" PARENT_SCOPE)
 endfunction()
-buster_capture(src/buster/compiler/call_graph_capture/inline.c "${call_graph}/capture/inline.ll")
-buster_capture(src/buster/compiler/call_graph_capture/strong.c "${call_graph}/capture/strong.ll")
+buster_capture(src/samples/tools/dev/call-graph/inline.c "${call_graph}/capture/inline.ll")
+buster_capture(src/samples/tools/dev/call-graph/strong.c "${call_graph}/capture/strong.ll")
 # The units' captures in the sources' order, which the check reads them in.
 set(call_graph_units "")
 foreach(name IN LISTS unit_names)
@@ -575,19 +575,19 @@ foreach(index IN LISTS order)
     buster_capture("${source}" "${call_graph}/${name}.ll" ${unit_flags})
 endforeach()
 # The wavefront engine's drivers & IR stack, each checked one at a time against the engine's own allowlist (#5365, #5522, #5523, #5524).
-foreach(driver wf_cc wf_opt_cc wf_driver)
-    buster_capture(tools/wavefront/${driver}.c "${call_graph}/wavefront/${driver}.ll")
-endforeach()
-buster_capture(tools/wavefront/wf_opt_test.c "${call_graph}/wavefront/wf_opt_test.ll" -Wno-unused-function)
-buster_capture(tools/wavefront/wf_opt_b1_test.c "${call_graph}/wavefront/wf_opt_b1_test.ll" -Wno-unused-function)
-buster_capture(tools/wavefront/wf_opt_b2_test.c "${call_graph}/wavefront/wf_opt_b2_test.ll" -Wno-unused-function)
-buster_capture(tools/wavefront/wf_opt_corpus_test.c "${call_graph}/wavefront/wf_opt_corpus_test.ll" -Wno-unused-function)
-buster_capture(tools/wavefront/wf_opt_enc_test.c "${call_graph}/wavefront/wf_opt_enc_test.ll" -Wno-unused-function)
-buster_capture(tools/wavefront/wf_objcheck.c "${call_graph}/wavefront/wf_objcheck.ll" -Wno-unused-function)
-buster_capture(tools/wavefront/wf_equiv.c "${call_graph}/wavefront/wf_equiv.ll" -Wno-unused-function)
-buster_capture(tools/wavefront/wf_number_test.c "${call_graph}/wavefront/wf_number_test.ll" -Wno-unused-function)
+buster_capture(src/buster/app/cc.c "${call_graph}/wavefront/wf_cc.ll")
+buster_capture(src/buster/app/opt.c "${call_graph}/wavefront/wf_opt_cc.ll")
+buster_capture(src/tests/compiler/driver.c "${call_graph}/wavefront/wf_driver.ll")
+buster_capture(src/tests/compiler/opt/opt.c "${call_graph}/wavefront/wf_opt_test.ll" -Wno-unused-function)
+buster_capture(src/tests/compiler/opt/b1.c "${call_graph}/wavefront/wf_opt_b1_test.ll" -Wno-unused-function)
+buster_capture(src/tests/compiler/opt/b2.c "${call_graph}/wavefront/wf_opt_b2_test.ll" -Wno-unused-function)
+buster_capture(src/tests/compiler/opt/corpus.c "${call_graph}/wavefront/wf_opt_corpus_test.ll" -Wno-unused-function)
+buster_capture(src/tests/compiler/opt/x86_64/enc.c "${call_graph}/wavefront/wf_opt_enc_test.ll" -Wno-unused-function)
+buster_capture(src/tests/compiler/objcheck.c "${call_graph}/wavefront/wf_objcheck.ll" -Wno-unused-function)
+buster_capture(src/tests/compiler/equiv.c "${call_graph}/wavefront/wf_equiv.ll" -Wno-unused-function)
+buster_capture(src/tests/compiler/number.c "${call_graph}/wavefront/wf_number_test.ll" -Wno-unused-function)
 # buster-ld's unity unit, the linker's sources with its own main, checked alone against the compiler's allowlist (#5465).
-buster_capture(src/buster/compiler/buster_ld.c "${call_graph}/buster-ld/buster_ld.ll")
+buster_capture(src/buster/app/ld.c "${call_graph}/buster-ld/buster_ld.ll")
 add_custom_target(call-graph-ir DEPENDS ${captures} "${BUSTER_BUILD_STEP}")
 add_custom_target(check-call-graph
     COMMAND "${BUSTER_BUILD_STEP}" call-graph "COMPILER=${compiler}" "IR=${call_graph}"
@@ -597,10 +597,10 @@ add_custom_target(check-call-graph
 add_dependencies(check-call-graph compiler)
 
 # Tests (CTest): `build` checks what the build made and needs nothing else; `correctness` runs the whole correctness
-# inventory, tools/ci/correctness.tests, through the configuration's executable's parallel runner, which gives each
-# command that executable as BUSTER_COMPILER. The inventory needs CI's tools and frozen inputs (docs/ci.md), and its
-# commands take every core, so it runs alone. Its commands' own ./build.sh calls (print-*, check-call-graph) get this
-# tree's settings.
+# inventory, src/buster/tools/ci/correctness.tests, through the configuration's executable's parallel runner, which
+# gives each command that executable as BUSTER_COMPILER. The inventory needs CI's tools and frozen inputs (docs/ci.md),
+# and its commands take every core, so it runs alone. Its commands' own ./build.sh calls (print-*, check-call-graph) get
+# this tree's settings.
 enable_testing()
 set(settings_environment
     "BUSTER_HOST_ARCH=${BUSTER_HOST_ARCH}"
@@ -617,7 +617,7 @@ set(settings_environment
     "BUSTER_PARALLEL_CODEGEN=${BUSTER_PARALLEL_CODEGEN}")
 add_test(NAME parallel-runner COMMAND "${compiler}" test-parallel)
 set_tests_properties(parallel-runner PROPERTIES LABELS build)
-add_test(NAME correctness COMMAND "${compiler}" parallel --timeout 600 "${CMAKE_SOURCE_DIR}/tools/ci/correctness.tests"
+add_test(NAME correctness COMMAND "${compiler}" parallel --timeout 600 "${CMAKE_SOURCE_DIR}/src/buster/tools/ci/correctness.tests"
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 set_tests_properties(correctness PROPERTIES LABELS correctness RUN_SERIAL TRUE TIMEOUT 21600
     ENVIRONMENT "${settings_environment}")

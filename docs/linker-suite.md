@@ -103,10 +103,11 @@ by half.
 - **One link can be fetched alone,** by one range request. Every 1 to 3 MB the archive has a point from which it can be
   unpacked: a decoder that starts there with an empty history gives the right bytes once the history it lacks is out of
   reach. So a fetch starts some MB early, and every file's hash decides. Clang release is about 115 MB this way.
-- **A lock file** beside the others in `tools/ci` pins the archive's length and MD5. For each link it has the byte range,
-  where its first tar header is in the unpacked data, and a hash over sorted paths, types, link targets, modes and
-  contents (SHA-256; the MD5 only says that the archive is Zenodo's). An entry that is no file, folder, symbolic link or
-  GNU long name is refused, and so is a path twice, one that leaves the link's folder, or a link that points out of it.
+- **A lock file** beside the others in `src/buster/tools/ci` pins the archive's length and MD5. For each link it has the
+  byte range, where its first tar header is in the unpacked data, and a hash over sorted paths, types, link targets,
+  modes and contents (SHA-256; the MD5 only says that the archive is Zenodo's). An entry that is no file, folder,
+  symbolic link or GNU long name is refused, and so is a path twice, one that leaves the link's folder, or a link that
+  points out of it.
 - **A link appears whole or not at all:** it is unpacked into a folder beside its place, checked against the lock file,
   and then renamed. What a stopped fetch leaves behind never counts as a link.
 - **`--archive FILE`** takes a local copy, since Zenodo refuses some networks.
@@ -200,7 +201,7 @@ streams are refused, and Chromium's objects are read.
 
 ### Identical code folding
 
-`--icf=all` keeps one of several functions that do the same. New file `foreign_icf.c`, after garbage collection has marked.
+`--icf=all` keeps one of several functions that do the same. New file `linker/icf.c`, after garbage collection has marked.
 
 1. **What may fold** is lld's rule: code, and constants whose address nothing compares by `.llvm_addrsig`. Never `.init`
    and `.fini`, sections named as a C identifier, or anything writable.
@@ -237,7 +238,7 @@ ranges and names.
 
 ### Section garbage collection
 
-`foreign_gc_link.c` runs on one lane. It marks from the roots, then copies every kept byte and adds each record to a new
+`linker/gc_link.c` runs on one lane. It marks from the roots, then copies every kept byte and adds each record to a new
 link one at a time. At least 7 of the 21 links use `--gc-sections`.
 
 - **Mark on the lanes,** with a shared bitset and a queue for each lane.

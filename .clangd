@@ -1,0 +1,7 @@
+# Samples are data, and some of them are invalid C on purpose (docs/structure.md): no diagnostics for them, and no index.
+If:
+  PathMatch: src/samples/.*
+Diagnostics:
+  Suppress: '*'
+Index:
+  Background: Skip
