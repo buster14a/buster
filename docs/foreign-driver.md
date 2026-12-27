@@ -522,7 +522,9 @@ compiler's own fixups) are not written back, and a linker script refuses
 the option for now. With `-r` (partial linking) the inputs merge into one
 relocatable object instead: sections merged by name in first-appearance
 order (commons allocated into `.bss`, compressed debug sections
-decompressed), defined globals and undefined symbols kept by name,
+decompressed), defined globals and undefined symbols kept by name, a version
+in it (`name@VERSION`, `name@@VERSION`) included, `__start_` and `__stop_`
+names left undefined, since the final link may have more of the section,
 locals kept in their inputs' symbol order under every FILE symbol an input
 carries (an `-r` output's input has one per file it merged, as GNU ld keeps
 them, #5200), locals folded to merged section symbols in the relocations

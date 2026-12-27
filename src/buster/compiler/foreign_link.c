@@ -417,8 +417,8 @@ static void foreign_link_symver_join(ForeignSymver* records, uint32_t count)
 // same version, name@VER or name@@VER, or both the bare name's, which a name@@VER is as well as a plain definition of
 // another object, and in a shared library a name@VER that has a name@@VER beside it. GNU ld, lld and mold refuse them too, and
 // GNU ld also a plain one of the same object. The failure has the name and the later object, or the versioned definition's
-// beside a plain one.
-static ForeignLinkResult foreign_link_version_conflicts(const Foreign* foreign, RuntimeKind kind, Arena* arena)
+// beside a plain one. `shared` is false for a partial link, which keeps the two names apart, as with lld.
+static ForeignLinkResult foreign_link_version_conflicts(const Foreign* foreign, bool shared, Arena* arena)
 {
     ForeignLinkResult result = { 0 };
     const uint32_t total = foreign_link_symver_scan(foreign, 0);
@@ -426,7 +426,7 @@ static ForeignLinkResult foreign_link_version_conflicts(const Foreign* foreign, 
     ForeignSymver* records = total != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, ForeignSymver, total) : 0;
     result.error = total != 0 && records == 0 ? FOREIGN_LINK_ERROR_MEMORY : FOREIGN_LINK_ERROR_NONE;
     const uint32_t count = records != 0 ? foreign_link_symver_scan(foreign, records) : 0;
-    if (kind == RUNTIME_KIND_SHARED)
+    if (shared)
     {
         // A strong name@VERSION is a weak name@@VERSION's strong definition, and so the bare name's.
         foreign_link_symver_join(records, count);
@@ -3964,7 +3964,7 @@ static void foreign_link_build_start(ForeignLinkBuild* build)
     }
     if (result.error == FOREIGN_LINK_ERROR_NONE && !build->options.allow_multiple)
     {
-        result = foreign_link_version_conflicts(foreign, kind, arena);
+        result = foreign_link_version_conflicts(foreign, kind == RUNTIME_KIND_SHARED && !build->options.relink, arena);
     }
     // A shared library's libraries and versions are a dynamic executable's, without the interpreter.
     if (result.error == FOREIGN_LINK_ERROR_NONE && (executable || kind == RUNTIME_KIND_SHARED))
@@ -3977,7 +3977,10 @@ static void foreign_link_build_start(ForeignLinkBuild* build)
     build->bounds = (ForeignLinkBounds){ 0 };
     if (result.error == FOREIGN_LINK_ERROR_NONE)
     {
-        result.error = order != 0 ? foreign_link_bounds_plan(foreign, order, &build->bounds, build->scratch.arena) : FOREIGN_LINK_ERROR_MEMORY;
+        // A partial link leaves a section's bounds open: the final link may have more of the section.
+        result.error = order == 0                    ? FOREIGN_LINK_ERROR_MEMORY :
+                       build->options.relink         ? FOREIGN_LINK_ERROR_NONE :
+                                                       foreign_link_bounds_plan(foreign, order, &build->bounds, build->scratch.arena);
     }
     uint64_t extra_atoms = 0;
     uint64_t extra_names = 0;
@@ -5056,7 +5059,7 @@ static ForeignLinkError foreign_link_shared_finish(ForeignLink* output, const Fo
         count = foreign_link_append_exports(output, exports, count, symbol, plain);
     }
     // Each version node's name stands as an absolute symbol at its own version, as GNU ld emits it.
-    for (uint32_t d = 1; exports != 0 && d < output->dynamic.version_def_count; d += 1)
+    for (uint32_t d = 1; exports != 0 && !options.relink && d < output->dynamic.version_def_count; d += 1)
     {
         const String8 name = output->dynamic.version_defs[d].name;
         if (name.length == 0)
@@ -5223,12 +5226,12 @@ static void foreign_link_version_alias(ForeignLinkBuild* build, const ForeignSym
 }
 
 // The exports of the .symver definitions (#5025), each defined name@VER and name@@VER of a regular object at its version.
-// Dynamic outputs only.
+// Dynamic outputs only: a partial link's keeps the names as they are (relink_whole_names).
 static void foreign_link_version_aliases(ForeignLinkBuild* build)
 {
     ForeignLink* output = build->output;
     const Foreign* foreign = build->foreign;
-    const bool wanted = !output->version_aliases_created && build->result.error == FOREIGN_LINK_ERROR_NONE &&
+    const bool wanted = !output->version_aliases_created && build->result.error == FOREIGN_LINK_ERROR_NONE && !build->options.relink &&
                         (build->kind == RUNTIME_KIND_SHARED || runtime_kind_is_dynamic_executable(build->kind) || build->kind == RUNTIME_KIND_STATIC_PIE);
     output->version_aliases_created = true;
     const uint32_t total = wanted ? foreign_link_symver_scan(foreign, 0) : 0;

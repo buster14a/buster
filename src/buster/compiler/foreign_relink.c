@@ -92,6 +92,11 @@ struct RelinkState
     uint64_t* section_base;
     uint32_t section_slots;
     bool failed;
+    // By symbol, its name with its version where it has one (relink_whole_names), or 0 for a link without any. And the default
+    // versions' definitions that no symbol of the link stands for.
+    String8* whole_names;
+    ForeignSymver* extra;
+    uint32_t extra_count;
     // The object with the SHF_EXCLUDE section the merge refuses (0 for none), and that section's name.
     uint32_t excluded_object;
     String8 excluded_section;
@@ -694,6 +699,84 @@ struct RelinkSymtab
 };
 
 // An input whose sections and locals the merge takes (a shared library's are not).
+static String8 relink_input_name(const Foreign* foreign, uint32_t object, uint32_t symbol)
+{
+    String8 result = { 0 };
+    const ImportSymbols* symbols = &foreign->objects[object].symbols;
+    return import_string(symbols->names, import_symbol(symbols, symbol).st_name, &result) ? result : (String8){ 0 };
+}
+
+// The name with its default version of the definition that won the name of `record`, or no name if that is a plain one.
+static String8 relink_winner_name(const Foreign* foreign, const ForeignSymver* record)
+{
+    const ForeignWinnerMeta winner = foreign->names.winner[record->name - 1];
+    const ForeignObject* object = &foreign->objects[winner.object];
+    String8 result = { 0 };
+    for (uint32_t at = object->first_global; result.length == 0 && at < object->symbols.count; at += 1)
+    {
+        const Elf64_Sym symbol = import_symbol(&object->symbols, at);
+        const String8 name = symbol.st_shndx == winner.section && symbol.st_value == winner.value ? relink_input_name(foreign, winner.object, at) : (String8){ 0 };
+        const bool same = name.length > record->base.length + 2 && memcmp(name.pointer, record->base.pointer, record->base.length) == 0 &&
+                          name.pointer[record->base.length] == '@' && name.pointer[record->base.length + 1] == '@';
+        result = same ? name : result;
+    }
+    return result;
+}
+
+// The names with versions, as the inputs have them: the link's symbols have the names without, since every other output has the
+// versions in tables of their own. A reference or definition name@VERSION is a name of its own in the resolution. One
+// name@@VERSION is the bare name's definition, unless another one won that name: then it's an extra symbol.
+static void relink_whole_names(RelinkState* state)
+{
+    const Foreign* foreign = state->foreign;
+    const Link* link = state->link;
+    const uint32_t total = foreign_link_symver_scan(foreign, 0);
+    if (total != 0 || foreign->version_references)
+    {
+        state->extra = BUSTER_ARENA_PUSH_ARRAY(state->arena, ForeignSymver, (uint64_t)total + 1);
+        state->whole_names = BUSTER_ARENA_PUSH_ARRAY(state->arena, String8, link->symbols.count);
+        state->failed = state->failed || state->extra == 0 || state->whole_names == 0;
+        if (!state->failed)
+        {
+            memset(state->whole_names, 0, link->symbols.count * sizeof(String8));
+            for (uint32_t name = 0; name < foreign->names.count; name += 1)
+            {
+                const SymbolId symbol = state->converted->names[name];
+                if (symbol != 0 && foreign_name_versioned(&foreign->names, name))
+                {
+                    state->whole_names[symbol] = foreign_name_text(&foreign->names, name);
+                }
+            }
+            const uint32_t count = foreign_link_symver_scan(foreign, state->extra);
+            for (uint32_t r = 0; r < count; r += 1)
+            {
+                const ForeignSymver record = state->extra[r];
+                const SymbolId symbol = state->converted->names[record.name - 1];
+                if (symbol != 0 && !record.hidden)
+                {
+                    const String8 name = relink_input_name(foreign, record.object, record.symbol);
+                    const String8 won = relink_winner_name(foreign, &record);
+                    state->whole_names[symbol] = won;
+                    if (!foreign_link_same_text(&won, &name))
+                    {
+                        state->extra[state->extra_count] = record;
+                        state->extra_count += 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A symbol's name in the output.
+static String8 relink_symbol_name(const RelinkState* state, SymbolId symbol)
+{
+    const LinkNames* names = &state->link->names;
+    const NameId name = state->link->symbols.name[symbol];
+    const String8 whole = state->whole_names != 0 ? state->whole_names[symbol] : (String8){ 0 };
+    return whole.length != 0 ? whole : (String8){ .pointer = (char*)names->bytes[name], .length = names->length[name] };
+}
+
 static bool relink_object_kept(const RelinkState* state, uint32_t id)
 {
     return state->converted->objects[id].section_atoms != 0 && state->foreign->objects[id].library == 0;
@@ -794,6 +877,12 @@ static void relink_symtab_layout(RelinkState* state, RelinkSymtab* layout)
         }
     }
     layout->first_global = next;
+    // First the definitions that gave way: GNU ld takes a weak default version in front of a strong one, and refuses it behind.
+    for (uint32_t e = 0; e < state->extra_count; e += 1)
+    {
+        next += 1;
+        names += relink_input_name(state->foreign, state->extra[e].object, state->extra[e].symbol).length + 1;
+    }
     for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
     {
         const String8 global_name = { .pointer = (char*)link->names.bytes[link->symbols.name[symbol]],
@@ -807,7 +896,7 @@ static void relink_symtab_layout(RelinkState* state, RelinkSymtab* layout)
             layout->sym_index[symbol] == 0)
         {
             layout->sym_index[symbol] = next++;
-            names += global_name.length + 1;
+            names += relink_symbol_name(state, symbol).length + 1;
         }
     }
     layout->count = next;
@@ -1168,8 +1257,7 @@ static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, 
         state->failed = state->failed || local_at != layout->first_global;
         for (SymbolId symbol_id = 1; symbol_id < link->symbols.count; symbol_id += 1)
         {
-            const String8 name = { .pointer = (char*)link->names.bytes[link->symbols.name[symbol_id]],
-                                   .length = link->names.length[link->symbols.name[symbol_id]] };
+            const String8 name = relink_symbol_name(state, symbol_id);
             const bool got_symbol = name.length == 21 && memcmp(name.pointer, "_GLOBAL_OFFSET_TABLE_", 21) == 0;
             // An absolute symbol was already written above (its names counted once, in the layout's global
             // pass): writing it again here would overrun the string table by its name.
@@ -1190,6 +1278,25 @@ static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, 
                 .st_shndx = (uint16_t)shndx,
                 .st_value = value,
                 .st_size = link->symbols.size[symbol_id],
+            };
+            name_at += name.length + 1;
+        }
+        for (uint32_t e = 0; e < state->extra_count; e += 1)
+        {
+            const uint32_t object = state->extra[e].object;
+            const Elf64_Sym defined = import_symbol(&state->foreign->objects[object].symbols, state->extra[e].symbol);
+            const String8 name = relink_input_name(state->foreign, object, state->extra[e].symbol);
+            const ImportObject* imported = &state->converted->objects[object];
+            const AtomId atom = defined.st_shndx < imported->section_count ? imported->section_atoms[defined.st_shndx] : 0;
+            const bool placed = atom != 0 && state->atom_merged[atom] != UINT32_MAX;
+            memcpy(strings + name_at, name.pointer, name.length);
+            symbols[layout->first_global + e] = (Elf64_Sym){
+                .st_name = (uint32_t)name_at,
+                .st_info = defined.st_info,
+                .st_other = defined.st_other,
+                .st_shndx = placed ? (uint16_t)header_index[state->atom_merged[atom]] : defined.st_shndx == SHN_ABS ? SHN_ABS : SHN_UNDEF,
+                .st_value = defined.st_value + (placed ? state->atom_offset[atom] : 0),
+                .st_size = defined.st_size,
             };
             name_at += name.length + 1;
         }
@@ -1237,6 +1344,7 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
             }
         }
     }
+    relink_whole_names(&state);
     relink_place_all(&state);
     if (!state.failed && build_id != NULL)
     {

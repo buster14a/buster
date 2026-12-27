@@ -434,6 +434,116 @@ static void foreign_driver_test_version_linker_names(ForeignTestTally* tally, co
     }
 }
 
+// The global symbols of a relocatable file whose name is f, with a version or without, in their order, as "f@V1 f ".
+static void foreign_versions_names(String8 bytes, char* text, uint64_t capacity)
+{
+    const ExecutableTestImage image = executable_test_image_of(bytes, ET_REL);
+    const Elf64_Shdr* table = executable_test_section(&image, ".symtab");
+    const Elf64_Shdr* strings = executable_test_section(&image, ".strtab");
+    const bool valid = table != 0 && strings != 0 && table->sh_offset + table->sh_size <= bytes.length && strings->sh_offset + strings->sh_size <= bytes.length;
+    uint64_t length = 0;
+    text[0] = 0;
+    for (uint64_t i = valid ? table->sh_info : 0; valid && i < table->sh_size / sizeof(Elf64_Sym); i += 1)
+    {
+        Elf64_Sym symbol;
+        memcpy(&symbol, bytes.pointer + table->sh_offset + i * sizeof(symbol), sizeof(symbol));
+        const char* name = symbol.st_name < strings->sh_size ? bytes.pointer + strings->sh_offset + symbol.st_name : "";
+        if (name[0] == 'f' && (name[1] == 0 || name[1] == '@') && length + strlen(name) + 2 <= capacity)
+        {
+            length += (uint64_t)snprintf(text + length, capacity - length, "%s ", name);
+        }
+    }
+}
+
+// Whether two lists of words, each with a space behind it, have the same words, each once.
+static bool foreign_versions_same(const char* a, const char* b)
+{
+    bool result = strlen(a) == strlen(b);
+    for (const char* at = a; result && at[0] != 0; at = strchr(at, ' ') + 1)
+    {
+        const size_t length = strcspn(at, " ") + 1;
+        bool found = false;
+        for (const char* other = b; !found && other[0] != 0; other = strchr(other, ' ') + 1)
+        {
+            found = strncmp(at, other, length) == 0;
+        }
+        result = found;
+    }
+    return result;
+}
+
+// A partial link (-r) keeps each name's version, as GNU ld and lld do, so that the final link finds the same definitions as without
+// it. And it leaves a section's bounds open: the final link may have more of the section.
+static void foreign_driver_test_version_partial(ForeignTestTally* tally, const char* directory, ForeignVersionsFiles* files, Arena* arena)
+{
+    static const struct
+    {
+        const char* definitions;
+        const char* names;
+        int status;
+    } cases[] = {
+        { "1 2", "f@V1 f@@V2 ", 11 + 2 * 12 },
+        { "2 1", "f@V1 f@@V2 ", 11 + 2 * 12 },
+        { "1 p", "f@V1 f ", 11 + 2 * 14 },
+        // A weak default version beside the definition that wins the name.
+        { "1 v p", "f@V1 f@@V1 f ", 11 + 2 * 14 },
+        { "1 2 v", "f@V1 f@@V2 f@@V1 ", 11 + 2 * 12 },
+        // f@V1 is defined in none of them.
+        { "2", "f@V1 f@@V2 ", 0 },
+    };
+    static const char* const flags[] = { "-O1", "-fPIC" };
+    static const char* const lanes[] = { "--lanes=1", "--lanes=3" };
+    static const char user_text[] = "int old(void);\nint f(void);\n__asm__(\".symver old,f@V1\");\nint use(void) { return old() + 2 * f(); }\n";
+    static const char counted_text[] = "extern int __start_demo[], __stop_demo[];\n__attribute__((section(\"demo\"), used)) static int one = 1;\nint use(void) { return (int)(__stop_demo - __start_demo); }\n";
+    static const char more_text[] = "__attribute__((section(\"demo\"), used)) static int more[2] = { 2, 3 };\n";
+    static const char* const texts[] = { user_text, counted_text, more_text };
+    ForeignTestPath objects[BUSTER_ARRAY_LENGTH(texts)];
+    ForeignTestPath partial;
+    ForeignTestPath errors;
+    bool ready = true;
+    for (uint32_t o = 0; o < BUSTER_ARRAY_LENGTH(texts); o += 1)
+    {
+        ForeignTestPath source;
+        snprintf(source, sizeof(source), "%s/fversions_partial_%u.c", directory, o);
+        snprintf(objects[o], sizeof(objects[o]), "%s/fversions_partial_%u.o", directory, o);
+        ready = foreign_driver_test_compile_c(tally, "compile a part of a partial link", source, objects[o], texts[o], flags, BUSTER_ARRAY_LENGTH(flags)) && ready;
+    }
+    snprintf(partial, sizeof(partial), "%s/fversions_joined.o", directory);
+    snprintf(errors, sizeof(errors), "%s/fversions_joined.err", directory);
+    for (uint32_t run = 0; ready && run < 2 * BUSTER_ARRAY_LENGTH(cases); run += 1)
+    {
+        const uint32_t c = run / 2;
+        char* arguments[12] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)lanes[run & 1], (char*)"-r", (char*)"-o", partial, objects[0] };
+        arguments[7 + foreign_versions_inputs(files, cases[c].definitions, &arguments[7])] = 0;
+        const bool joined = test_run(arguments, "/dev/null", errors) == 0;
+        char names[256];
+        char detail[512];
+        foreign_versions_names(joined ? foreign_test_read(arena, partial) : (String8){ 0 }, names, sizeof(names));
+        snprintf(detail, sizeof(detail), "%s: %s, expected %s", cases[c].definitions, names, cases[c].names);
+        foreign_test_expect(tally, foreign_versions_same(names, cases[c].names), "a partial link keeps the names' versions", detail);
+        char* inputs[] = { (char*)lanes[run & 1], (char*)"-static", files->start, partial };
+        if (joined && cases[c].status != 0)
+        {
+            foreign_driver_test_invoke(tally, directory, "versions_partial", "-o", inputs, BUSTER_ARRAY_LENGTH(inputs), true, cases[c].status, arena);
+        }
+        else if (joined)
+        {
+            const String8 refusal = foreign_driver_test_diagnostic(tally, directory, "versions_partial", inputs, BUSTER_ARRAY_LENGTH(inputs), arena);
+            foreign_test_expect(tally, foreign_driver_test_contains(refusal, "undefined symbol: f@V1"), "the final link refuses a version that is missing", cases[c].definitions);
+        }
+    }
+    // The program counts the section's words: three, whichever of the two objects went through the partial link.
+    for (uint32_t run = 0; ready && run < 3 * BUSTER_ARRAY_LENGTH(lanes); run += 1)
+    {
+        const uint32_t first = run / 2 == 1 ? 2 : 1;
+        char* arguments[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)lanes[run & 1], (char*)"-r", (char*)"-o", partial, objects[first], run / 2 == 2 ? objects[2] : 0, 0 };
+        const bool joined = test_run(arguments, "/dev/null", errors) == 0;
+        foreign_test_expect(tally, joined, "link a section's part partially", errors);
+        char* inputs[] = { (char*)"-static", files->start, partial, objects[3 - first] };
+        foreign_driver_test_invoke(tally, directory, "versions_counted", "-o", inputs, run / 2 == 2 ? 3 : 4, joined, joined ? 3 : 0, arena);
+    }
+}
+
 static void foreign_driver_test_versions(ForeignTestTally* tally, const char* directory, String8 interpreter, Arena* arena)
 {
     static ForeignVersionsFiles files;
@@ -444,5 +554,6 @@ static void foreign_driver_test_versions(ForeignTestTally* tally, const char* di
         foreign_driver_test_version_places(tally, directory, &files, interpreter, arena);
         foreign_driver_test_version_copies(tally, directory, &files, interpreter, arena);
         foreign_driver_test_version_linker_names(tally, directory, &files, interpreter, arena);
+        foreign_driver_test_version_partial(tally, directory, &files, arena);
     }
 }
