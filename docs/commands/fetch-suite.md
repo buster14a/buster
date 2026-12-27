@@ -4,14 +4,14 @@ Run commands and resolve source paths from the repository root. Follow the
 [shared agent rules](../../AGENTS.md), including the 9700X lock and `cores`
 requirements. [Command index](README.md).
 
-`tools/ci/fetch-suite.c` gets the links of
+`src/buster/tools/ci/fetch-suite.c` gets the links of
 [mold's benchmark suite](https://github.com/rui314/mold#benchmark), which
 [#6363](https://github.com/buster14a/buster/issues/6363) wants `buster-ld` to
 link. They are one gzipped tar archive on Zenodo, 27 GB and about 133 GiB
 unpacked.
 
 ```sh
-clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/fetch-suite.c -lz -o build/fetch-suite
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/fetch-suite.c -lz -o build/fetch-suite
 build/fetch-suite --list
 build/fetch-suite ~/suite clang-release godot-release
 build/fetch-suite --archive bench.tar.gz ~/suite clang-debug
@@ -23,7 +23,7 @@ build/fetch-suite --self-test
   range request, which starts again where a connection stops. The answer has to be
   that range of an archive of the lock file's size. `--archive FILE`
   reads a local copy instead, for a machine that has one or that Zenodo refuses.
-- **`tools/ci/linker-suite.lock`** says where each link is in the archive, how many
+- **`src/buster/tools/ci/linker-suite.lock`** says where each link is in the archive, how many
   files and bytes it has, and has a SHA-256 over its entries: type, mode, size,
   contents and path. A link is
   unpacked into a hidden folder beside its place, `.LINK.XXXXXX`, and renamed only

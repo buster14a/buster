@@ -1,4 +1,4 @@
-# Register allocation in `buster-wf-opt`
+# Register allocation in `buster-opt`
 
 **Status** ([#5620](https://github.com/buster14a/buster/issues/5620)): finished. Steps 1 ([#6448](https://github.com/buster14a/buster/pull/6448)),
 4 ([#6485](https://github.com/buster14a/buster/pull/6485)) and 2 ([#6536](https://github.com/buster14a/buster/pull/6536)) are built. The owner dropped step 3
@@ -133,7 +133,7 @@ those stores show what would ship.
 
 K-RA weighs a block by the loops around it. One sweep over the reverse post-order, from the last block to the first, finds them, without
 dominators: a block's successors say which loop it's in. The [optimizer's guide](commands/wavefront-optimizer.md) and
-`c_wavefront_opt_b2_order.c` describe it. The code that comes out is the same.
+`compiler/opt/b2_order.c` describe it. The code that comes out is the same.
 
 ## Step 4: calls have a price
 
@@ -177,7 +177,7 @@ programs are 0.6% to 1.3% slower that way than with free pushes.
 **A block that calls weighs a quarter of what its loops say.** The static weights take a call in a loop for as frequent as the loop, but
 most such calls are on rare paths. Without this factor speedtest1 saves 1.1% less.
 
-**How K-RA does it** (`c_wavefront_opt_b2_soa.c`):
+**How K-RA does it** (`compiler/opt/b2_soa.c`):
 
 - **Prices** (`wf_b2_soa_ra_over_calls`). The pass that finds out over which calls a value is alive goes through every block with a call anyway. It
   adds the stores and loads for up to 64 values at a time. The slots' prices come from one pass over the operations
@@ -214,7 +214,7 @@ B1 joined the 1 and the 0 into a number and tested that. So one way seemed to le
 In `luaV_execute` 29 of 67 variables looked alive before anything wrote them.
 
 **Now a join that is only tested is taken back** ([#6075](https://github.com/buster14a/buster/issues/6075), `wf_sink_decide` in
-`c_wavefront_opt_b1_sink.c`):
+`compiler/opt/b1_sink.c`):
 
 - **B1 can't know ahead who reads a value.** So `&&`, `||` and `?:` still make their join, and B1 remembers it (`WfB1SinkJoin`). When the next
   thing that happens to its value is a branch, the join goes. That is so for the left operand of `&&`, `||` and `?:`, and for the conditions of
@@ -358,18 +358,21 @@ table, which each write of a register goes through.
 
 ## Tests
 
-- **Prices** (`wf_opt_b2_prices.c`): 20 small functions have theirs worked out by hand, over loops, in one block, for variables that trade values and where
-  only a phi takes the value. `--verify` and `--exec` work out each price again from the operations, in another way than K-RA. The stores and
+- **Prices** (`tests/compiler/opt/b2_prices.c`): 20 small functions have theirs worked out by hand, over loops, in one block, for variables that trade
+  values and where only a phi takes the value. `--verify` and `--exec` work out each price again from the operations, in another way than
+  K-RA. The stores and
   the loads back into the register have to be exactly those of the price, and the loads of last reads at most.
 - **The choice:** two functions by hand, in which each of the four rules has to give the registers to the values that would lose most.
-- **What is alive** (`wf_opt_b2_graphs.c`): 20,000 functions of random rows, phis, variables and writes on random graphs, with the answers worked out from
-  the definitions. In 14,000 of them one word holds all values, 7,900 with phis. And 18 functions with exactly 63, 64 or 65 values between blocks.
-- **Small units with many symbols:** `opt_exec/symbols.c` and the sizes around the first table's, also with each growth of a table refused.
+- **What is alive** (`tests/compiler/opt/b2_graphs.c`): 20,000 functions of random rows, phis, variables and writes on random graphs, with the answers
+  worked out from the definitions. In 14,000 of them one word holds all values, 7,900 with phis. And 18 functions with exactly 63, 64 or 65 values
+  between blocks.
+- **Small units with many symbols:** `opt/exec/symbols.c` and the sizes around the first table's, also with each growth of a table refused.
 - **Size:** one function has 2100 values over calls in two loops, more than a vector of rows and the table of values hold.
 - **Too little memory:** 23 functions get every limit of memory up to what K-RA takes, and fail or keep their prices and operations. One without prices would
   pass the check above.
-- **Values** (`wf_opt_b2_exec_calls.c`): 464 functions with 3 to 13 values over calls, which run in the interpreter and natively: over one call and two, over
-  a division and a compare-exchange, in loops, in both arms of a branch, for parameters, results and values that only arguments read.
+- **Values** (`tests/compiler/opt/b2_exec_calls.c`): 464 functions with 3 to 13 values over calls, which run in the interpreter and natively: over one call
+  and two, over a division and a compare-exchange, in loops, in both arms of a branch, for parameters, results and values that only
+  arguments read.
 - **The checker** (`wf_b2_verify`) accepts each function of the corpora and of Csmith's and YARPGen's programs, and `wf_objcheck` its
   object. `--faults` has a class for a register that is read as if the call hadn't destroyed it.
 - **Run time:** at many placements and store counts, as [above](#timing-generated-code-on-zen-5).

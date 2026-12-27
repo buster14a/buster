@@ -9,7 +9,7 @@ Run commands from the repository root. Follow the [shared agent rules](../../AGE
 ## Use
 
 ```sh
-clang -O2 -o build/receipt tools/ci/receipt.c
+clang -O2 -o build/receipt src/buster/tools/ci/receipt.c
 build/receipt make RECORD BASE RENAMED names.patch HEAD       # writes RECORD/receipt.txt for its *.report files
 build/receipt check RECORD --base-commit COMMIT --base-tree TREE --tree TREE
 ```
@@ -90,9 +90,9 @@ says it by its verdict. If a tool's own control has failed, its report ends with
 | --- | --- |
 | `code` | `same-code --strict revisions DIR RENAMED HEAD` ([guide](same-code.md)). With `--strict` it says whether the code is the same |
 | `hot` | `same-code revisions BUILT BASE HEAD`. Without `--strict` it says where the hot functions are. The next three read `BUILT` |
-| `objects` | `wf_gates --only build,objcheck --parent-cc BUILT/base.out/buster-wf-cc --parent-opt BUILT/base.out/buster-wf-opt` ([guide](wavefront-checks.md#the-object-checker-wf_objcheck-5837)) |
+| `objects` | `wf_gates --only build,objcheck --parent-cc BUILT/base.out/buster-cc --parent-opt BUILT/base.out/buster-opt` ([guide](wavefront-checks.md#the-object-checker-wf_objcheck-5837)) |
 | `linked` | `wf_bench --linker outputs BUILT COMPARISON` ([guide](linker-comparison.md)) |
-| `cxx` | `wf_cxx_check --same BUILT tests/wavefront/cxx` ([guide](cxx.md)) |
+| `cxx` | `wf_cxx_check --same BUILT src/samples/compiler/cxx` ([guide](cxx.md)) |
 | `times` | `wf_bench --build-times report DIR` ([guide](build.md#comparing-build-times)) |
 | `speed` | `wf_bench --linker report DIR` for the linker, `wf_bench --sweep report DIR` for a driver ([guide](wavefront-timing.md)) |
 | `move`, `test` | `receipt run REPORT KIND ITEM COMMAND...`, for any command whose exit status says it |

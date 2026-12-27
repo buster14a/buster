@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+#
+# The flags of the wavefront drivers buster-wf (tests/compiler/driver.c), buster-cc (app/cc.c), buster-opt (app/opt.c)
+# and buster-cxx (app/cxx.c), one list each (#5964, #5965). wf_gates, wf_bench --sweep, same-code,
+# src/buster/tools/ci/build-benchmarks.c and 9700x.yml's analyze job build with these; the first three's build commands in
+# docs/commands/wavefront.md repeat them, and src/buster/tools/ci/changes.c's self-test fails when they differ. A
+# benchmark's base is built with its own copy of this file, so a pull request that changes a flag here is measured
+# against the flags it had.
+#
+# DRIVER compile FLAG...  the compile's, beside the host target's (build.sh print-host-flags), which are not listed
+# DRIVER link FLAG...     the link's, which follow the source or object
+#
+# Each is one line, its flags separated by one space. buster-opt drops the four #5819 options and -enable-ipra (#5965).
+# The -mllvm options are hidden LLVM options: re-time them when the pinned clang changes (docs/commands/wavefront.md).
+buster-wf compile -O3 -fno-strict-aliasing -fsigned-char -ffp-contract=off -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie
+buster-wf link -no-pie -lm
+buster-cc compile -O3 -fno-strict-aliasing -fsigned-char -ffp-contract=off -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie
+buster-cc link -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start
+buster-opt compile -O3 -fno-strict-aliasing -fsigned-char -ffp-contract=off -Wall -Wextra -Werror -fno-pie
+buster-opt link -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start
+buster-cxx compile -O3 -fno-strict-aliasing -fsigned-char -ffp-contract=off -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie
+buster-cxx link -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start

@@ -2,7 +2,7 @@ name: Build
 
 # The build's own regressions, on GitHub's runners rather than the 9700X, since they time nothing: fresh, unchanged,
 # edited, failed, interrupted and switched builds, the settings, the presets, the print commands, shifts, the Develop
-# configuration's parts and determinism (tools/ci/build_regression.c, docs/commands/build.md);
+# configuration's parts and determinism (src/buster/tools/ci/build_regression.c, docs/commands/build.md);
 # and build.sh's now() under locales whose decimal point isn't a period (#409). The regressions build the compiler for
 # their runner's CPU and run it, so they draw an AVX-512 runner (drawn.yml, #2924).
 on:
@@ -12,29 +12,29 @@ on:
       - CMakeLists.txt
       - CMakePresets.json
       - 'cmake/**'
-      - tools/ci/build_regression.c
-      - 'tools/ci/codegen_fixture/**'
-      - 'tools/codegen/**'
-      - 'tools/ci/build_ownership*.h'
-      - tools/ci/session-toolchain.c
-      - tools/ci/setup-build-tools.c
-      - tools/ci/setup-hosted.c
-      - tools/ci/hosted-offline.c
-      - tools/ci/hosted-release.c
-      - tools/ci/hosted-tools.lock
-      - tools/ci/install-hosted-tools.c
+      - src/buster/tools/ci/build_regression.c
+      - 'src/samples/tools/codegen/**'
+      - 'src/buster/tools/codegen/**'
+      - 'src/buster/tools/ci/build_ownership*.h'
+      - src/buster/tools/ci/session-toolchain.c
+      - src/buster/tools/ci/setup-build-tools.c
+      - src/buster/tools/ci/setup-hosted.c
+      - src/buster/tools/ci/hosted-offline.c
+      - src/buster/tools/ci/hosted-release.c
+      - src/buster/tools/ci/hosted-tools.lock
+      - src/buster/tools/ci/install-hosted-tools.c
       - .github/actions/hosted-tools/action.yml
       - .github/actions/release-inputs/action.yml
       - .github/workflows/build.yml
       - .github/workflows/drawn.yml
-      - tools/ci/vector-draw.c
-      - tools/ci/vector-probe.c
+      - src/buster/tools/ci/vector-draw.c
+      - src/buster/tools/ci/vector-probe.c
       - '.github/actions/vector-runtime/**'
       - '.github/actions/download-artifact-retry/**'
   workflow_dispatch:
   # A merge-queue candidate calls this workflow whole where its change touches a path the pull_request trigger above
-  # lists (9700x.yml's auxiliary-build job, which tools/ci/changes.c decides from that list; #1430). A push to main runs
-  # nothing: the queue tested it before it landed.
+  # lists (9700x.yml's auxiliary-build job, which src/buster/tools/ci/changes.c decides from that list; #1430). A push
+  # to main runs nothing: the queue tested it before it landed.
   workflow_call:
 
 permissions:

@@ -53,11 +53,11 @@ jobs:
           artifact-name: ${{ inputs.hosted-tools }}
       - name: Install verified hosted tools
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/setup-hosted.c -o "$RUNNER_TEMP/setup-hosted"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/setup-hosted.c -o "$RUNNER_TEMP/setup-hosted"
           "$RUNNER_TEMP/setup-hosted"
       - name: Prove sysroot isolation and target flag propagation
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/zen5-sysroot.c -o "$RUNNER_TEMP/zen5-sysroot-fixtures"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/zen5-sysroot.c -o "$RUNNER_TEMP/zen5-sysroot-fixtures"
           "$RUNNER_TEMP/zen5-sysroot-fixtures"
       - name: Name this successful attempt's immutable bundle
         id: name
@@ -77,7 +77,7 @@ jobs:
               source="$RUNNER_TEMP/zen5-source"
               git worktree add --detach "$source" "$BUSTER_BUNDLE_HEAD"
           fi
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/zen5-bundle.c -o "$RUNNER_TEMP/zen5-bundle"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/zen5-bundle.c -o "$RUNNER_TEMP/zen5-bundle"
           "$RUNNER_TEMP/zen5-bundle" prepare "$RUNNER_TEMP/zen5-handoff" "$BASE" "$source"
       # No always(): a cancelled or failed current or base build cannot publish a usable artifact.
       - name: Publish the complete immutable bundle

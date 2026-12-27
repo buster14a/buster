@@ -73,7 +73,7 @@ masking before one.
 In the arithmetic tiers bit 0 is unsigned, bit 1 is `long long` and bit 2 is complex. Poison is the class of an
 expression that already has a diagnostic; it absorbs later checks.
 
-The engine's constants have types instead (`WfConst` in `c_wavefront_constant.c`), and `wf_type_arithmetic` has the rule for a
+The engine's constants have types instead (`WfConst` in `compiler/constant.c`), and `wf_type_arithmetic` has the rule for a
 common one, which is the one [below](#usual-arithmetic-conversions).
 
 ### Type table
@@ -101,7 +101,7 @@ giving each new type the position of its first occurrence, which is a sort and a
 `p = vpermb(cls, PROMOTE)`, where `PROMOTE` maps the classes of tier 0 to 8 (`int`) and every other class to itself
 (C17 6.3.1.1p2: `int` holds every value of each type narrower than it). The table's entries have bits 6 and 7 clear,
 so the result is a bare class. A bit-field's class is set where its member is read, by one compare of its width
-against 32 (`wf_ty_promote_bitfield` in `c_wavefront_base.h` is the engine's form).
+against 32 (`wf_ty_promote_bitfield` in `compiler/engine.h` is the engine's form).
 
 ### Usual arithmetic conversions
 
