@@ -2976,6 +2976,7 @@ static BUSTER_WF_OPT_SSA_HOT bool wf_opt_ssa_begin_func(WfOptSsaBuilder* b, uint
 {
     bool ok = true;
     b->var_count = 0u;
+    b->home_requests = NULL;
     b->draft_count = 0u;
     b->block_count = 0u;
     b->emit_order_cnt = 0u;
@@ -6698,6 +6699,13 @@ static BUSTER_WF_OPT_SSA_HOT bool wf_opt_ssa_finalize(WfOptSsaBuilder* b, WfOptM
 
             if (ok)
             {
+                for (WfOptHomeRequest* r = b->home_requests; r != NULL; r = r->next)
+                {
+                    if (r->var < b->var_count && var_kind != NULL && var_kind[r->var] == 3u)
+                    {
+                        *r->result = var_home[r->var];
+                    }
+                }
                 BUSTER_WF_OPT_METRIC_ADD(home_count, fn->home_count);
                 BUSTER_WF_OPT_METRIC_ADD(home_writes_emitted, fn->home_write_count);
                 mod->func_count += 1u;
@@ -6772,7 +6780,7 @@ _Static_assert(BUSTER_WF_IR_BIN_VERSION == 6u && sizeof(WfOptBinHdr) == 48u && s
                    sizeof(WfOptGlobalReloc) == 16u && sizeof(WfOptBlock) == 48u && sizeof(WfOptInst) == 16u && sizeof(WfOptInstAux) == 16u &&
                    sizeof(WfOptSwitchCase) == 16u && sizeof(WfOptIndTarget) == 8u && sizeof(WfOptConst128) == 16u && sizeof(WfOptHomeWrite) == 8u,
                "a structure of the binary IR has another size: raise BUSTER_WF_IR_BIN_VERSION");
-_Static_assert(BUSTER_WF_IR_BIN_VERSION == 6u && BUSTER_WF_IR_FN_FENV == 512u && BUSTER_WF_IR_SYM_NONE == UINT32_MAX && WF_IR_OP_SYSCALL == 69 && WF_IR_OP_X86_NUL == 94 &&
+_Static_assert(BUSTER_WF_IR_BIN_VERSION == 6u && BUSTER_WF_IR_FN_FENV == 1024u && BUSTER_WF_IR_SYM_NONE == UINT32_MAX && WF_IR_OP_SYSCALL == 69 && WF_IR_OP_X86_NUL == 94 &&
                    WF_X86_LAST_UN == 5 && WF_X86_LAST_BIN == 6 &&
                    WF_X86_LAST_SYS == 18 && WF_X86_FS0 == 19,
                "a number of the binary IR means something else: raise BUSTER_WF_IR_BIN_VERSION");

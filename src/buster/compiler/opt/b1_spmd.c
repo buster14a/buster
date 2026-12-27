@@ -765,6 +765,21 @@ static void wf_spmd_body(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t body_end)
     }
 }
 
+static void wf_spmd_home(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t var, uint32_t* result)
+{
+    WfOptHomeRequest* const r = wf_grow_alloc_cold(fc->eng, sizeof(*r));
+    if (r == NULL)
+    {
+        wf_spmd_error(fc->eng, loop, 0u, "no room for the region's homes");
+    }
+    else
+    {
+        *result = UINT32_MAX;
+        *r = (WfOptHomeRequest){ fc->ssa->home_requests, result, var };
+        fc->ssa->home_requests = r;
+    }
+}
+
 static WfSpmdLoop* wf_spmd_check(WfB1FnCtx* fc, uint32_t start, uint32_t init, uint32_t cond, uint32_t close, uint32_t end)
 {
     WfSpmdLoop* loop = fc->fn_desc->spmd;
@@ -786,6 +801,14 @@ static WfSpmdLoop* wf_spmd_check(WfB1FnCtx* fc, uint32_t start, uint32_t init, u
         {
             wf_spmd_header(fc, loop, init, cond, close);
             wf_spmd_body(fc, loop, end);
+            if (!fc->eng->failed)
+            {
+                wf_spmd_home(fc, loop, loop->var, &loop->iv);
+                for (WfSpmdCarry* c = loop->carries; c != NULL; c = c->next)
+                {
+                    wf_spmd_home(fc, loop, c->var, &c->home);
+                }
+            }
         }
         wf_b1_error_holds(fc->eng, false);
         loop->checked = !fc->eng->failed;

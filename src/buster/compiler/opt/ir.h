@@ -1064,6 +1064,7 @@ struct WfOptSymbol
 #define BUSTER_WF_IR_SYM_ADDRESS_FIRST UINT8_C(0x20) // no memory operand names it, since its address may come from the global offset table (#6106); not in the text
 #define BUSTER_WF_IR_SYM_WEAK UINT8_C(0x40) // it may be weak, and then its address may be null; not in the text
 
+#define BUSTER_WF_IR_FN_FENV (UINT32_C(1) << 10) // bit 9 belongs to aggregate promotion (#6525)
 #define BUSTER_WF_IR_FN_VARIADIC (UINT32_C(1) << 0)
 #define BUSTER_WF_IR_FN_STATIC (UINT32_C(1) << 1)
 #define BUSTER_WF_IR_FN_ACYCLIC (UINT32_C(1) << 2)
@@ -1073,7 +1074,6 @@ struct WfOptSymbol
 #define BUSTER_WF_IR_FN_HAS_ADDR_TAKEN_BB (UINT32_C(1) << 6)
 #define BUSTER_WF_IR_FN_RETURNS_AGG (UINT32_C(1) << 7)
 #define BUSTER_WF_IR_FN_RETURNS_IN_MEMORY (UINT32_C(1) << 8) // through an address the caller passes first
-#define BUSTER_WF_IR_FN_FENV (UINT32_C(1) << 9)
 
 typedef struct WfOptFunc WfOptFunc;
 struct WfOptFunc
@@ -1252,6 +1252,16 @@ struct WfOptSsaWriteRec
     uint32_t next_in_bb;
 };
 
+// Clients that need a variable after finalization ask for its home
+// number here. The result remains UINT32_MAX for a plain SSA value.
+typedef struct WfOptHomeRequest WfOptHomeRequest;
+struct WfOptHomeRequest
+{
+    WfOptHomeRequest* next;
+    uint32_t* result;
+    uint32_t var;
+};
+
 typedef struct WfOptSsaBuilder WfOptSsaBuilder;
 struct WfOptSsaBuilder
 {
@@ -1264,6 +1274,7 @@ struct WfOptSsaBuilder
     WfOptSsaVar* vars;
     uint32_t var_count;
     uint32_t var_cap;
+    WfOptHomeRequest* home_requests;
 
     // SoA draft instructions (direct-emitted into mod->insts_buf/aux_buf when bound!).
     WfOptInst* draft_inst;

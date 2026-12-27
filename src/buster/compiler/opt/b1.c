@@ -6054,6 +6054,20 @@ static void wf_b1_emit_return_val(WfB1FnCtx* fc, bool has_val, WfB1Val rv)
     }
 }
 
+// Mark the source rows while they are still B1's. Every rewrite that
+// follows (including promotion) must preserve these marks.
+BUSTER_WF_OPT_B1_COLD_OZ
+static void wf_b1_fenv_cold(WfOptSsaBuilder* ssa)
+{
+    for (uint32_t i = 0u; i < ssa->draft_count; i += 1u)
+    {
+        if (wf_ir_fp_row(ssa->draft_inst[i].op, ssa->draft_aux[i].imm_u64))
+        {
+            ssa->draft_inst[i].flags |= BUSTER_WF_IR_F_FP_FENV;
+        }
+    }
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static void wf_b1_finalize_func_rare_cold(WfB1FnCtx* fc)
 {
@@ -6136,7 +6150,12 @@ static bool wf_b1_finalize_func(WfB1FnCtx* fc, uint32_t sym_id, const uint8_t* p
         }
         if (wf_b1_ok(fc))
         {
-            uint32_t fn_flags = fc->fn_desc->fenv_access ? BUSTER_WF_IR_FN_FENV : 0u;
+            uint32_t fn_flags = 0u;
+            if (BUSTER_UNLIKELY(fc->fn_desc->fenv_access))
+            {
+                wf_b1_fenv_cold(fc->ssa);
+                fn_flags |= BUSTER_WF_IR_FN_FENV;
+            }
             if (fc->is_variadic)
             {
                 fn_flags |= BUSTER_WF_IR_FN_VARIADIC;
@@ -6160,45 +6179,6 @@ static bool wf_b1_finalize_func(WfB1FnCtx* fc, uint32_t sym_id, const uint8_t* p
             }
             else
             {
-                if (fc->fn_desc != NULL && fc->fn_desc->spmd != NULL)
-                {
-                    // The builder gives the active multi-definition variables homes in declaration order.
-                    uint32_t home = 0u;
-                    for (uint32_t v = 0u; v < fc->ssa->var_count; v += 1u)
-                    {
-                        const WfOptSsaVar* const sv = &fc->ssa->vars[v];
-                        if (!sv->is_stack_homed && (sv->read_flags & 1u) && sv->def_count != 0u && !wf_opt_ssa_var_is_value(sv))
-                        {
-                            for (WfSpmdLoop* loop = fc->fn_desc->spmd; loop != NULL; loop = loop->next)
-                            {
-                                if (loop->var == v)
-                                {
-                                    loop->iv = home;
-                                }
-                                for (WfSpmdCarry* c = loop->carries; c != NULL; c = c->next)
-                                {
-                                    if (c->var == v)
-                                    {
-                                        c->home = home;
-                                    }
-                                }
-                            }
-                            home += 1u;
-                        }
-                    }
-                }
-                if ((fn_flags & BUSTER_WF_IR_FN_FENV) != 0u)
-                {
-                    // This is the last point at which every operation came from the source.
-                    WfOptFunc* const fn = &fc->mc->mod->funcs[*out_fn_idx];
-                    for (uint32_t i = 0u; i < fn->inst_count; i += 1u)
-                    {
-                        if (wf_ir_fp_row(fn->insts[i].op, fn->aux[i].imm_u64))
-                        {
-                            fn->insts[i].flags |= BUSTER_WF_IR_F_FP_FENV;
-                        }
-                    }
-                }
                 ok = true;
             }
         }
