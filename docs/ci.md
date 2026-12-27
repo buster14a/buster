@@ -5,7 +5,7 @@ candidate for it runs the complete hosted contract on its exact commit before
 it merges: the vector pool (plain and three sanitizer configurations, which
 replaced the `native` sanitizer rows, #2032, and the `x86-64` rows, which went
 with the scalar host, #2924; its plain configuration replaced the `native` plain
-row, #5464), the Wavefront gates' items (`w1` and `w2` on pull requests and plain scopes, with `m1` and `t1` on candidates and full runs, #5466, #5467, #5966), the performance readers' one job, the two fuzz items `fl1` and `fw1`, the Clang Static Analyzer job and each auxiliary workflow its change touches (see "The
+row, #5464), the Wavefront gates' items (`w1` and `w2` on pull requests and plain scopes, with `m1` and `t1` on candidates and full runs, #5466, #5467, #5966), the same gates for the AVX2 version (`v3-1` and `v3-2`, with `v3-3`, `v3-4` and the fuzzer's `v3-5` on candidates and full runs, #6270), the performance readers' one job, the two fuzz items `fl1` and `fw1`, the Clang Static Analyzer job and each auxiliary workflow its change touches (see "The
 merge queue"). Documentation-only changes run it too. Main's ruleset requires
 the queue, with no bypass, and main is fast-forwarded to the commit the queue
 tested. A push to `main` runs no checks (the owner's decision on 2026-11-10);
@@ -62,7 +62,7 @@ configured default (`BUSTER_HOST_SSP_DEFAULT`). The build's post-link step
 checks each linked executable for a `__stack_chk_fail` reference and fails if
 the policy did not take effect.
 
-There is no baseline build any more: `host_isa.h` stops a build whose target
+There is no baseline build any more: `isa.h` stops a build whose target
 lacks its AVX-512 feature set, and the build's configuration checks that first,
 so `BUSTER_HOST_ARCH=x86-64`, or `native` on a CPU without them, fails before
 compiling (#2924). Generated-code ISA and ABI remain controlled by the existing
@@ -73,7 +73,7 @@ path, and must report `vector`: every row is drawn on CPUs its probe qualified
 Each matrix row is a call of `.github/workflows/hosted-correctness.yml`, which
 runs the row's inventory as its configuration's items, a qualifying runner each
 (see "The vector row" and "The native row"), dealt by `parallel --shard K/N
---costs tools/ci/costs/ROW.costs`: the runner deals the commands to the shards by
+--costs src/buster/tools/ci/costs/ROW.costs`: the runner deals the commands to the shards by
 the row's own costs on a hosted runner, the costliest first, each to the shard
 that would end the earliest with it, the same deal on every shard's runner, so
 that a row's shards run every command once ([parallel guide](commands/parallel.md)). Each
@@ -105,14 +105,14 @@ feature set. The vector row draws runners until one whose CPU qualifies runs
 each of its items (see "The vector row"), with no emulation.
 Required native vector coverage of the measured `znver5` build comes from the real Ryzen 7 9700X, after
 both hosted variants pass on the same triggering revision. The hardware job
-asserts that `host_isa.h` takes its target, builds with `BUSTER_HOST_ARCH=znver5` and runs
+asserts that `isa.h` takes its target, builds with `BUSTER_HOST_ARCH=znver5` and runs
 the native inventory before any benchmarks. A backlog state qualified by its full
-merge-queue vector run uses the [native smoke](../tools/ci/znver5-smoke.tests). A pull request never runs it (#2055,
-the owner's choice on 2026-11-10, after #1272 had dropped its native suite on
+merge-queue vector run uses the [native smoke](../src/buster/tools/ci/znver5-smoke.tests). A pull request never runs it
+(#2055, the owner's choice on 2026-11-10, after #1272 had dropped its native suite on
 2026-11-04): its hosted rows qualify it, and native correctness and
 measurements run on its merged first-parent state in the nightly window, and
 on dispatched runs. Hosted and full native runs read one
-suite inventory, `tools/ci/correctness.tests`, with the same counts, seeds and
+suite inventory, `src/buster/tools/ci/correctness.tests`, with the same counts, seeds and
 external cross-checks. There is no vector emulation.
 Hosted runners are virtual machines, so the compiler runs there with
 transparent huge pages off (#1109, `arena_page_policy` in `lane.c`), and the
@@ -121,7 +121,7 @@ Baseline memory boundary tests also run with undefined-behavior checks.
 The hosted matrix additionally builds the entire compiler with each of
 `BUSTER_SANITIZER=address|thread|memory`, for the vector row's configurations
 (the `native` sanitizer rows went in #2032, the `x86-64` ones in #2924).
-Every full row runs `tools/ci/correctness.tests`, including the same seeds,
+Every full row runs `src/buster/tools/ci/correctness.tests`, including the same seeds,
 lane counts, generated-code execution and external cross-checks. These
 are full suites, a row's shards together; the TSan and MSan rows are not
 reduced module lists.
@@ -194,7 +194,7 @@ The job keeps its verified setup inputs in the runner's private cache
 on every use, published atomically, and replaced when stale or corrupt:
 
 - **buster-performance's pinned records (#2629):** a bare mirror holding each
-  pinned commit the job reads, shallow (`tools/ci/fetch-performance.c`): the
+  pinned commit the job reads, shallow (`src/buster/tools/ci/fetch-performance.c`): the
   branch-sizing qualification's harness (`a00d16e4`; Tier 1's Lua scripts,
   `818cfbbc`, and the frozen corpus went with the C compile path, #5156). A
   step checks out its directory alone from the mirror, through
@@ -208,7 +208,7 @@ request's base (`build-benchmarks` and the branch-sizing comparison fetch
 the base, shallow), the job downloads nothing a run before it already did.
 
 The staged Clang release itself has a content manifest
-(`tools/ci/tree-manifest.c`): the SHA-256 of every file and the target of
+(`src/buster/tools/ci/tree-manifest.c`): the SHA-256 of every file and the target of
 every link, written when `setup-benchpress.c` publishes the tree. Every use
 checks the tree against it (about 0.15 s for 600 MB, in 8 processes, when it
 was measured; the tree is 1.6 GB with LLVM's archives) and stages it afresh
@@ -225,7 +225,7 @@ The build's critical path was one unit, `main_unit_checker.c` (35 s), until
 unit's preprocessed input repeats. That needs a compiler launcher, which
 `build.sh` deliberately clears, so it is left as an open item. Native
 correctness (about 110 s) and the runner hook (1 to 92 s, including lock waits)
-are the other costs. `tests/ci/evidence-fixtures.c` caches tests each cache's hit, miss,
+are the other costs. `src/tests/tools/ci/evidence-fixtures.c` caches tests each cache's hit, miss,
 corruption and changed input.
 
 The hosted `qualification` job is the ruleset's required context,
@@ -264,7 +264,7 @@ code-changing draft qualifies on its hosted rows as a ready one does; GitHub
 doesn't merge drafts. The selector-confirmed no-code path is still allowed; it
 reports an exemption, not vector coverage. Performance-document/harness exceptions remain selector-controlled.
 
-`tools/ci/qualification.c` is the aggregate's fail-closed predicate. It checks
+`src/buster/tools/ci/qualification.c` is the aggregate's fail-closed predicate. It checks
 selector/event consistency as well as every required result; missing, invalid,
 failed or cancelled results cannot pass. Its `--self-test` enumerates
 37,500,000 combinations against the explicit allowed tuples. They span the
@@ -300,8 +300,8 @@ about 4 minutes (merge-queue run 43481767714: 236 s of its 246 s, the rows
 starting at 298 s), when neither a pull request nor a candidate uses the
 9700X; a candidate's pull request has passed the same fixtures.
 A pull request runs the glue job only when it changes the glue's inputs
-(#5464; `BUSTER_CHANGES_GLUE_PATHS` in `tools/ci/changes.c`: the workflows,
-`tools/ci/`, `tests/ci/`, the build files and the few compiler sources the
+(#5464; `BUSTER_CHANGES_GLUE_PATHS` in `src/buster/tools/ci/changes.c`: the workflows,
+`src/buster/tools/ci/`, `src/tests/tools/ci/`, the build files and the few compiler sources the
 fixtures build); every candidate runs it, so main never skips it. On PR run
 50361712826 it was the critical path, 137 s against 58-87 s for the vector items.
 Its fixtures' CPU time, about 400 s on that run, bounds the job on a 4-CPU
@@ -329,7 +329,7 @@ On a runner that lives, a glue fixture that hangs is killed after 6 minutes, or
 when the step is 8 minutes old, and one that hasn't started by then isn't run,
 so each fails by name and the step has about 90 s left to print every fixture's
 log (#5963). A slow checkout takes from that margin: it is no guarantee.
-`tests/ci/glue-deadline.c` runs the step's own text with short limits.
+`src/tests/tools/ci/glue-deadline.c` runs the step's own text with short limits.
 The collectors (`collect-1` to `collect-4`) keep their 30 minutes: they wait up
 to 25 for candidates.
 Within a shard, a pull request's or a candidate's runner stops at its first
@@ -380,7 +380,7 @@ for each row; the builder sets its runner up as every item does (the verified
 hosted inputs, `setup-hosted.c`, the sanitizer host report, the fatal policy and
 detector proofs). The build's settings are the workflow's environment, the same
 for the builder and the other items. It then builds and packs the product in
-four steps, three of them `tools/ci/hosted-product.c`'s:
+four steps, three of them `src/buster/tools/ci/hosted-product.c`'s:
 
 - `build`: `./build.sh --config Release --jobs "$(nproc)"`, with the build
   step's checks of `build/compiler`, and its path exported. A native row's
@@ -401,7 +401,7 @@ four steps, three of them `tools/ci/hosted-product.c`'s:
 
 It publishes the archive as this run's artifact
 `vector-product-OOPT-ATTEMPT-CONFIGURATION-SHA256`, kept 7 days, whose name
-holds the archive's SHA-256 (`tools/ci/vector-draw.c`).
+holds the archive's SHA-256 (`src/buster/tools/ci/vector-draw.c`).
 
 The product's identity is what the build and every item compute with the same
 function and compare byte for byte:
@@ -418,7 +418,7 @@ function and compare byte for byte:
   PATH and every setting, which `./build.sh configure` writes;
 - `print-compile-flags`, `print-sanitizer-flags` and `print-sources`;
 - the target's flags (`print-host-flags`) and its predefined macros with
-  `host_isa.h`, which must take them (it refuses a target without every
+  `isa.h`, which must take them (it refuses a target without every
   AVX-512 feature it names, #2924);
 - for the vector target, the row's probe's answers on the runner, every
   feature `yes`;
@@ -471,7 +471,7 @@ A failed build, or a builder that ends without publishing, fails its
 configuration's other items (see "The vector row"). A missing (expired),
 truncated or altered archive, a partial extraction or a mismatched configuration
 fails the item and says why: nothing rebuilds or refetches by itself.
-`tests/ci/hosted-product.c`, which the CI glue job runs (the x86-64 rows' build
+`src/tests/tools/ci/hosted-product.c`, which the CI glue job runs (the x86-64 rows' build
 job did before #2924), checks each of these refusals and the inventory's skip
 on a fake checkout, toolchain and build.
 
@@ -504,7 +504,7 @@ since #5464 (4 before), which one pool of draws holds:
 
 Until #5464 the `native` plain row ran beside it outside pull requests, and
 was the plain scope's only row; the vector plain configuration's verdict now
-stands for it in `tools/ci/nightly.c`'s plain verdict and the merge queue's
+stands for it in `src/buster/tools/ci/nightly.c`'s plain verdict and the merge queue's
 coverage (see "The native row").
 
 The test job's matrix is that one row: one call of the row workflow, whose
@@ -524,7 +524,7 @@ by the row (`native-OOPT-ATTEMPT-...`, the vector row's `vector-OOPT-...`), so
 the two rows' draws in one run never meet. Until #5156 its items alone also ran
 the C compile path's oracle commands with `--differential` (#2071). Its verdict job, `Tests on Ubuntu
 26.04 (native, none, O3) / Vector row verdict (Clang 23, none, O3)`, is the
-native row's credit: `tools/ci/nightly.c`'s plain verdict still reads it in
+native row's credit: `src/buster/tools/ci/nightly.c`'s plain verdict still reads it in
 older runs, as it reads their native shards, and reads the vector row's
 verdicts in newer ones: the plain-scope row's `(vector, none, O3)` verdict, or,
 in a full run, the pool's verdict, whose success covers the plain configuration
@@ -570,12 +570,12 @@ run on the pull requests whose paths their workflow lists, which include
 
 **The target.** `BUSTER_HOST_ARCH=vector` builds `-march=x86-64-v4 -maes
 -mgfni -mvaes -mavx512vbmi -mavx512vbmi2 -mavx512vpopcntdq -mavx512bitalg
--mavx512vnni -mtune=znver5`, exactly `host_isa.h`'s predicate, never `-march=native` or
+-mavx512vnni -mtune=znver5`, exactly `isa.h`'s predicate, never `-march=native` or
 `-march=znver5`. `BUSTER_HOST_ARCH=znver5` builds the same flags (#5827), so the row runs what ships;
-configuring fails for a target `host_isa.h` refuses
+configuring fails for a target `isa.h` refuses
 (`cmake/BusterSettings.cmake`; since #2924, every target without its features). `./build.sh print-host-flags` prints the host
 target, which the inventory's commands that compile for the build's host
-(`tools/ci/correctness.tests`) pass to clang and to the compiler, for every
+(`src/buster/tools/ci/correctness.tests`) pass to clang and to the compiler, for every
 row. The probe is
 built with the feature flags alone, since the image's `cc` may not know the
 tuning. The 9700X still runs native correctness of the measured
@@ -598,13 +598,13 @@ candidates for 16 items falls short in 10.9% of runs, where four rows' draws of
 12 for 4 items each would leave at least one short in 60%.
 
 **Draws** (`.github/workflows/hosted-correctness.yml`, `draw-1` to `draw-4`, and
-`tools/ci/vector-draw.c`). A hosted VM belongs to the job it runs, so the
+`src/buster/tools/ci/vector-draw.c`). A hosted VM belongs to the job it runs, so the
 candidate that probes is the one that works. Each draw starts generic
 candidates, which run the shards' own steps (`*row-steps`), each step gated on
 the item the candidate holds:
 
 1. **Probe**, before the checkout but the draw's own (the script and the
-   probe, by a sparse checkout of this commit): `tools/ci/vector-probe.c`,
+   probe, by a sparse checkout of this commit): `src/buster/tools/ci/vector-probe.c`,
    built by `vector-draw.c probe` with the image's `cc` and the target's
    flags, whose `#if` is the predicate itself, asks
    `__builtin_cpu_supports` for `x86-64-v4` and each predicate feature. It
@@ -629,7 +629,7 @@ the item the candidate holds:
    and whether it builds (`BUSTER_VECTOR_BUILDER`, item 1), which a step checks
    before setting the configuration's linker as the workflow's environment
    gives a row of that sanitizer. The take prints
-   `Vector item ITEM: SANITIZER, shard K of N`, which `tools/ci/costs.c` reads
+   `Vector item ITEM: SANITIZER, shard K of N`, which `src/buster/tools/ci/costs.c` reads
    for the row of the candidate's log. The candidate then gets its compiler
    (below) and runs its shard as any shard does, after the confirmation below.
    A candidate without an item ends within seconds, successfully, as a redraw,
@@ -726,7 +726,7 @@ out of date: a check there failed in #2033's first full run). An
 explicit target is shared only where it runs: `hosted-product.c` packs or
 installs a vector product only where the row's probe (`BUSTER_VECTOR_PROBE`),
 run again, passes, and the identity holds the target's flags
-(`./build.sh print-host-flags`), `host_isa.h`'s macros with them and the
+(`./build.sh print-host-flags`), `isa.h`'s macros with them and the
 probe's answers, every feature `yes`. An item fails, never builds, when no candidate
 can hold item 1 any more (the last draw assigned it to none), when item 1's
 holder ended without publishing, when its attempt has two products, or after
@@ -839,15 +839,15 @@ runner-minutes and costs each waiting item about half a minute, against four
 builds that each test their own binary.
 
 **Evidence and verdict.** Before its suite, an item's candidate confirms that
-`host_isa.h` takes the build's target and runs the vector kernel check
-(`tools/ci/vector-kernels.c`): `test-link`'s checks of the link
+`isa.h` takes the build's target and runs the vector kernel check
+(`src/buster/tools/ci/vector-kernels.c`): `test-link`'s checks of the link
 representation, whose programs' objects the vector import reads (the vector
 encoder encoded them until #5396 deleted it), which must pass on
 this CPU (`test-x86-encoder` until #5383 deleted it; until #5156 deleted the
 lexer, `benchmark-lexer` on `x86_64_encoder.c`).
 Once every step passed, it uploads its evidence
 (`-evidence-ITEM`): the probe's verdict and CPU, its decision, the target,
-`host-vector 1` (`host_isa.h` took it), the kernels' run, its item and configuration, the
+`host-vector 1` (`isa.h` took it), the kernels' run, its item and configuration, the
 product it built (item 1) or installed, with its SHA-256, and the suite's pass.
 The `verdict` job (`vector-draw.c verdict`) requires exactly one passing
 qualified execution of each item by the candidate its assignment names, item 1
@@ -870,7 +870,7 @@ draws all passed: re-run all jobs to draw again.
 **Permissions and the race fixture.** Nothing needs write access: every record
 is the run's own artifact, which a fork's pull request can upload too.
 `.github/workflows/vector-claim-race.yml`, on pull requests that change the
-draws (the row workflow, `tools/ci/vector-draw.c`, the runtime action or its
+draws (the row workflow, `src/buster/tools/ci/vector-draw.c`, the runtime action or its
 fixtures) or the race fixture and on
 dispatch, runs 16 racers, each on its own runner, as one draw's candidates at
 one instant, through the same script: about half qualify (by a hash of the
@@ -878,24 +878,24 @@ racer and the run), the collector assigns the 4 items of its one configuration
 (`race`: `r1` to `r4`), and the judge requires
 each assigned item taken by exactly the racer its assignment names, only by a
 qualifying racer, no racer taking two, and min(4, qualifying racers) items
-assigned (`tools/ci/claim-race.c`, which checks itself on made-up races first). Its control round uploads one name from every racer at once and
-reports how many succeeded. The C fixture `tests/ci/vector-draw.c` tests the tool's
+assigned (`src/buster/tools/ci/claim-race.c`, which checks itself on made-up races first). Its control round uploads one name from every racer
+at once and reports how many succeeded. The C fixture `src/tests/tools/ci/vector-draw.c` tests the tool's
 collector, candidates (reruns among them), a pool's order, the product waits
 (an earlier attempt's product, a rerun builder's, a builder that ended without
 one, an item 1 no draw can assign), request budgets, quota guards, back-off,
 the verdict's wait for the listing and the verdict against fake runtime and
 REST services. The PR's `evidence` job
-runs it and `node tests/ci/vector-runtime.cjs`, which verifies the runtime
+runs it and `node src/tests/tools/ci/vector-runtime.cjs`, which verifies the runtime
 wire contract, duplicate/all-attempt semantics, malformed responses,
 completeness bound, secret-safe errors and shell action hand-off.
-The C fixture `tests/ci/hosted-product.c` tests a vector
+The C fixture `src/tests/tools/ci/hosted-product.c` tests a vector
 product's install on a qualifying runner and its refusals.
 
 ## CI latency baseline
 
 The hosted-only `CI latency report` workflow runs at 08:37 Europe/Madrid and
-on manual dispatch. Its collector, `tools/ci/timings-worker.c`, reads Actions
-metadata; `tools/ci/timings.c --accounting` owns phase classification, interval
+on manual dispatch. Its collector, `src/buster/tools/ci/timings-worker.c`, reads Actions
+metadata; `src/buster/tools/ci/timings.c --accounting` owns phase classification, interval
 accounting and statistics. It covers the integration workflow's PR, queue,
 historical main-push, scheduled and dispatched runs, plus the build,
 preparation, nightly coordinator and reporting workflows. Reusable
@@ -1059,7 +1059,7 @@ age as though it were a fresh observation.
 Run the network-free C and API-boundary regressions with:
 
 ```sh
-clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/timings.c -o /tmp/timings-test && /tmp/timings-test
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/timings.c -o /tmp/timings-test && /tmp/timings-test
 ```
 
 The dispatch form accepts `split_at`, `run_limit`, `hosted_capacity`
@@ -1075,11 +1075,11 @@ GITHUB_REPOSITORY=buster14a/buster \
 CI_TIMINGS_SPLIT_AT=2026-11-17T00:00:00Z \
 CI_TIMINGS_SINCE=2026-11-15T00:00:00Z \
 CI_TIMINGS_UNTIL=2026-11-18T00:00:00Z \
-clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/timings-worker.c -o /tmp/timings-worker && /tmp/timings-worker build/ci-accounting
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/timings-worker.c -o /tmp/timings-worker && /tmp/timings-worker build/ci-accounting
 
 GITHUB_REPOSITORY=buster14a/buster \
 CI_TIMINGS_REPLAY=build/ci-accounting \
-clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/timings-worker.c -o /tmp/timings-worker && /tmp/timings-worker build/ci-accounting-replay
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/timings-worker.c -o /tmp/timings-worker && /tmp/timings-worker build/ci-accounting-replay
 ```
 
 Replay uses saved JSON and filtered log evidence without network calls;
@@ -1141,6 +1141,8 @@ on 2026-11-10). It works like this:
     #2924);
   - the Wavefront gates' items `w1`, `w2`, `m1` and `t1` in the drawn `wavefront` row
     (#5466, #5467);
+  - the same gates for the AVX2 version, `v3-1` to `v3-4`, and its fuzzer, `v3-5`
+    (`hosts.yml`, #6270);
   - the performance readers' one job (#5464; before, each row's item 1);
   - the CI glue fixtures;
   - the two fuzz items `fl1` and `fw1` in the drawn `fuzz` row (#5468);
@@ -1150,15 +1152,19 @@ on 2026-11-10). It works like this:
   A documentation-only candidate runs all of it too. SQLite's full Tcl suite
   and the frozen SQLite object guard went with the C compile path (#5156).
 - **What was measured is what merges.** A pull request that changes the
-  restructuring's map, `restructure.map` in `tools/ci/`, has its evidence for one
+  restructuring's map, `restructure.map` in `src/buster/tools/ci/`, has its evidence for one
   commit of main and one tree
   ([the design](structure.md)). Its last commit names both, in the lines
   `Measured-Base:` and `Measured-Tree:`. The job `changes` refuses a candidate
   that starts from another commit or has another tree, also if only the base
-  differs (`changes --measured`, #6269). Any other candidate needs no such line.
-  That ties the evidence to the candidate. It doesn't prove the evidence: whether
-  the measurements were made, and what they say, is in the record that the pull
-  request names, and its review checks that.
+  differs (`changes --measured`, #6269). A third line, `Measured-Receipt:`, names
+  the evidence's record on `main` of buster-performance, which `receipt check`
+  then reads ([guide](commands/receipt.md)). Any other candidate needs no such
+  line. That the reports are genuine is for the pull request's review.
+- **A job that succeeded can have skipped a step.** `Integration qualification`
+  compares the steps of a candidate's run with the inventory (`receipt queue`). It
+  refuses a candidate that changes the restructuring's map and lacks one. Any other
+  candidate only gets the list.
 - **Selector.** `changes --event merge_group` sets `code`, every plain
   benchmark and the performance readers' gate, whatever the candidate changes.
   The 9700X job's other gates stay off. The `changes` job runs its self-tests
@@ -1336,7 +1342,7 @@ came from the snapshot's daily run and, before the nightly mode, its pushes. The
 reported, but they don't block measurement, which was the owner's choice on
 2026-11-03.
 
-### Evidence and reuse (`tools/ci/nightly.c`)
+### Evidence and reuse (`src/buster/tools/ci/nightly.c`)
 
 Every `9700x.yml` run has an `evidence` job, which must succeed:
 
@@ -1371,7 +1377,7 @@ Every `9700x.yml` run has an `evidence` job, which must succeed:
   must also admit the run.
 
   On a backlog dispatch, the measured `znver5` binary can run the
-  [three-command native smoke](../tools/ci/znver5-smoke.tests) when that same
+  [three-command native smoke](../src/buster/tools/ci/znver5-smoke.tests) when that same
   source is a successful merge-queue run in this repository, its Integration
   qualification passed and it has one successful explicit vector verdict
   covering plain, address, thread and memory. The record names the mode
@@ -1380,7 +1386,7 @@ Every `9700x.yml` run has an `evidence` job, which must succeed:
   plain-only source or missing vector qualification also keeps the full native inventory.
   The snapshot and manual full dispatch also run the full native inventory.
 
-  The smoke (`tools/ci/znver5-smoke.tests`) runs `test-link` and
+  The smoke (`src/buster/tools/ci/znver5-smoke.tests`) runs `test-link` and
   `test-executable`; its C lexer and deferred checker
   cases went with the C compile path (#5156).
   The full hosted inventory covers the broader compiler suite on the same
@@ -1423,7 +1429,7 @@ records moved nothing and name no base.
 ### The coordinator (`.github/workflows/nightly-backfill.yml`)
 
 **Scope.** The backlog's states start at the epoch: the first-parent commit of
-main that added the nightly worker (`tools/ci/nightly.c`). The worker is each
+main that added the nightly worker (`src/buster/tools/ci/nightly.c`). The worker is each
 state's own `9700x.yml`, dispatched with a `backlog` or `snapshot` purpose and
 checking its window after the lock. Earlier commits' workflows have neither, so
 the coordinator can't measure them within the window, and they are out of
@@ -1497,7 +1503,7 @@ back to the scheduled full refresh.
 
 **Historical campaign blocks (#5838).** A `nightly/SHA` dispatch runs that
 commit's own workflow, so its measurement-block jobs are that commit's set, not
-today's. main's history has three, each the one its commit's `tools/ci/nightly.c`
+today's. main's history has three, each the one its commit's `src/buster/tools/ci/nightly.c`
 declares in `nightly_campaign_blocks` and its campaign inventory names:
 
 | Since | Blocks |
@@ -1523,7 +1529,7 @@ dispatched again all night, 87 runs in all.
 workflow and tool. States before the window expansion still admit only
 04:00-07:00 Europe/Madrid. The coordinator reads each state's literal
 `BUSTER_NIGHTLY_WINDOW_START_HOUR` and `BUSTER_NIGHTLY_WINDOW_END_HOUR`
-declarations from its immutable `tools/ci/nightly.c` blob, once per distinct
+declarations from its immutable `src/buster/tools/ci/nightly.c` blob, once per distinct
 blob in a job. `nightly worker-window` reads those bytes as data; it does not
 build or execute historical code. The supported contracts are 04:00-07:00 and
 02:00-08:00. Missing, malformed or unsupported declarations are reported as
@@ -1604,7 +1610,7 @@ not:
   be probed: the report says so, and the span's latest probe (or the pair)
   covers its states after `low`.
 
-A state can be probed only when its own `tools/ci/nightly.c` declares
+A state can be probed only when its own `src/buster/tools/ci/nightly.c` declares
 `#define BUSTER_NIGHTLY_WORKER_PROBES 1`: the planner reads that line as data
 from the state's blob, as it reads the window hours (`nightly worker-window`
 prints it as `worker-probes`), and the self-test checks that a tool declaring
@@ -1895,7 +1901,7 @@ runners at 10:17, 14:17 and 20:17 Europe/Madrid, and on manual dispatch. Its
 schedule and concurrency group are separate from the coordinator's; a green,
 failed, cancelled or missing coordinator does not decide its result. It reads
 the existing ledger, coverage artifacts and Actions run/job evidence through
-`tools/ci/nightly-observe.c`; `nightly observe` makes the calendar and verdict
+`src/buster/tools/ci/nightly-observe.c`; `nightly observe` makes the calendar and verdict
 decisions in C. It dispatches no work, changes no ledger row, and holds no
 hardware lock. Incomplete and unavailable observations remain visible in its
 job result, summary and retained artifacts.
@@ -1914,6 +1920,9 @@ and is identified as a partial observation, not the scheduled history's pass.
 The **hardware completion deadline is 08:00 Europe/Madrid**. An immutable
 worker with the older 04:00-07:00 contract must still meet its own narrower
 window; its source is read as data, never edited or executed by the observer.
+A commit from before #6269's move has that source at `tools/ci/nightly.c`. The
+observer asks for the old place only when the API answers 404 for the present
+one, and either answer must match its path, size and blob hash.
 The **publication/reporting grace is two hours**, ending at **10:00 Madrid**.
 That grace allows coverage evidence to arrive after hardware has finished; it
 never extends the measurement window. The native job's completion time and
@@ -2084,7 +2093,7 @@ every row has 15 minutes and 600 seconds, so a hung command usually fails by nam
 before its job's limit (#5963). That is best effort: the 15 minutes also cover
 the draw's wait, the build and the uploads, so in a job that spent more than 5
 minutes on those the limit comes first and the command goes unnamed.
-`tools/ci/changes.c` checks which events get which limits.
+`src/buster/tools/ci/changes.c` checks which events get which limits.
 
 | `BUSTER_SANITIZER` | Checks |
 | --- | --- |
@@ -2139,7 +2148,7 @@ checking comparison of the compiler's own `main.c` and its `-c` compiles, which
 needed more memory than a hosted runner has, went with the C compile path
 (#5156).
 
-`tools/ci/sanitizers.c` replaces inherited runtime options with a fixed fatal
+`src/buster/tools/ci/sanitizers.c` replaces inherited runtime options with a fixed fatal
 policy and matching symbolizer. Deliberate faults prove each enabled detector,
 its failure exit code and source symbolization before the full suite starts.
 These proofs use a separate directory. An unconditional report audit rejects
@@ -2150,8 +2159,8 @@ suppression file is used, and every command runs in every row. Reports,
 detector proofs and compile commands are
 retained as workflow artifacts.
 
-Every sanitizer row and fuzz campaign first runs `tools/ci/sanitizers.c host`,
-after `tools/ci/setup-hosted.c` and before the build, so that a report caused
+Every sanitizer row and fuzz campaign first runs `src/buster/tools/ci/sanitizers.c host`,
+after `src/buster/tools/ci/setup-hosted.c` and before the build, so that a report caused
 by the runner can be traced to its host (#2060). It logs `uname -r`, one CPU's
 model name and `flags` line, the `Seccomp:`, `Seccomp_filters:` and
 `NoNewPrivs:` lines of `/proc/self/status`, `kernel.yama.ptrace_scope`, and the
@@ -2184,17 +2193,18 @@ runtime. `--fuzz` hands control to `LLVMFuzzerRunDriver` before ordinary command
 dispatch, preserving engine options, coverage, mutation, crash artifacts,
 minimization and replay. Other compiler commands continue to work in that
 executable. A missing runtime or incompatible TSan configuration is an error.
-Where LeakSanitizer is linked, `--fuzz` first runs one recoverable leak scan,
+Where LeakSanitizer is linked, `--fuzz` and the compiler's own fuzzer
+(`src/tests/compiler/fuzz.c`) first run one recoverable leak scan,
 before the engine arms its `-timeout` alarm. LeakSanitizer's one-time ptrace
 probe forks and waits without retrying `EINTR`, and libFuzzer's `SIGALRM` has
 no `SA_RESTART`, so an alarm during that wait printed a false "ptrace appears
 to be blocked" report that failed the audit (#2060). A leak the early scan
 finds is still reported and still fails the job.
 
-The default original callback in `src/buster/compiler/fuzz.c` accepts inputs up
+The default original callback in `src/tests/fuzz.c` accepts inputs up
 to 64 KiB and dispatches by input magic into the linker's readers (#5386): ELF
 inputs through `import_elf` (`ET_REL` and `ET_DYN`), `import_library` and the
-`foreign.c` object section, symbol and group parse; `!<arch>` and `!<thin>`
+`linker/resolve.c` object section, symbol and group parse; `!<arch>` and `!<thin>`
 archives through `import_archive` and `import_archive_lazy`; zlib and zstd
 streams through `inflate_zlib` and `zstd_decompress`; and every other input
 through `import_script`. Each input gets its own bounded 16 MiB arena, released
@@ -2208,7 +2218,7 @@ driver, provide a C file that defines
 `int buster_fuzz_test_input(const uint8_t* data, size_t size)`:
 
 ```sh
-BUSTER_FUZZ_AVAILABLE=1 BUSTER_FUZZ_ENTRY=tests/fuzz/entry_override.c ./build.sh
+BUSTER_FUZZ_AVAILABLE=1 BUSTER_FUZZ_ENTRY=src/tests/fuzz_entry_override.c ./build.sh
 ./build/compiler --fuzz -runs=100 /absolute/elf-corpus/
 ```
 
@@ -2221,7 +2231,7 @@ build-override proof. Do not retain borrowed input pointers after the callback
 returns.
 
 The Wavefront C17 engine has its own single-translation-unit libFuzzer target,
-`tools/wavefront/wf_fuzz.c` ([the checks guide](commands/wavefront-checks.md#c17-fuzzer-toolswavefrontwf_fuzzc)): it is
+`src/tests/compiler/fuzz.c` ([the checks guide](commands/wavefront-checks.md#c17-fuzzer-toolswavefrontwf_fuzzc)): it is
 built with clang alone at `-O0 -g` for the explicit vector target,
 `-fsanitize=fuzzer,address,undefined`, `-DBUSTER_WF_CHECK_LABELS=1` and the host
 flags `./build.sh print-host-flags` prints, then fuzzes with `-max_len=8192
@@ -2229,7 +2239,7 @@ flags `./build.sh print-host-flags` prints, then fuzzes with `-max_len=8192
 engine slab, compiles each input through
 `wf_load_source_buf_into_slab` and `wf_compile_memory(&eng, false)` into memory
 with no disk I/O, and clears per-input engine state between inputs. Its corpus
-is all 229 `.c` and `.h` fixtures under `tests/wavefront/`; `.o`, `.so`, `.a`,
+is all 229 `.c` and `.h` fixtures under `src/samples/compiler/`; `.o`, `.so`, `.a`,
 script and compressed-debug seeds cover the linker target. Setting
 `BUSTER_WF_FUZZ_PROBE=1` enables its planted exact-input abort for the
 crash-preservation and replay proof.
@@ -2238,16 +2248,18 @@ Hosted CI runs two fuzz items with seed 133 in parallel on separate drawn
 candidates of `drawn.yml`'s `fuzz` row (#5468):
 
 - `fl1` (linker) builds the compiler once for the explicit vector target and
-  runs the expanded default-entry campaign, the `entry_override.c` campaign
+  runs the expanded default-entry campaign, the `tests/fuzz_entry_override.c` campaign
   (100 inputs, the build-override and entry-proof contract) and the
-  `entry_probe.c` planted crash/replay proof. A merge-queue candidate restores
-  verified first-parent compiler objects through `tools/ci/parent-objects.c`
+  `tests/fuzz_entry_probe.c` planted crash/replay proof. A merge-queue candidate restores
+  verified first-parent compiler objects through `src/buster/tools/ci/parent-objects.c`
   where eligible. The default corpus seeds a relocatable object, a shared
   library, an archive, a linker script and zlib/zstd streams made from real
   debug information.
-- `fw1` (Wavefront) builds `tools/wavefront/wf_fuzz.c` with clang for the same
-  target, seeds it from `tests/wavefront/`, fuzzes it, and proves its planted
+- `fw1` (Wavefront) builds `src/tests/compiler/fuzz.c` with clang for the same
+  target, seeds it from `src/samples/compiler/`, fuzzes it, and proves its planted
   crash preservation and exact-input replay with `BUSTER_WF_FUZZ_PROBE=1`.
+  `hosts.yml`'s `v3-5` does the same for the AVX2 version, on any runner and at
+  `-O1`; the queue's coverage check requires it by its job.
 
 Merge-queue candidates (main pushes before the queue) run 10,000 inputs per
 fuzzer; scheduled/manual runs use 100,000. A failed item stops its candidate's
@@ -2260,7 +2272,7 @@ qualification can start.
 
 ## Wavefront gates on hosted runners
 
-The wavefront compiler's fourteen gates (`tools/wavefront/wf_gates.c`, [guide](commands/wavefront.md#wf_gates)) run on
+The wavefront compiler's fourteen default gates (`src/tests/compiler/gates.c`, [guide](commands/wavefront.md#wf_gates)) run on
 every pull request and merge-queue candidate that changes code, and on every other run whose hosted rows run (#5466):
 9700x.yml's `wavefront` job, `Wavefront gates`, beside the rows, is drawn.yml's `wavefront` row, whose items `w1`
 and `w2` draw an AVX-512 runner each as the rows' items do ([the vector row](#the-vector-row)); a pull request therefore draws three
@@ -2271,41 +2283,50 @@ MemorySanitizer with origins over `--test`, every corpus and the preamble pool's
 [machine code against clang's](commands/wavefront-equiv.md), here because `m1`
 ended first of its row, at 150 s, about 120 s before the last one, on 24 December 2026) and `t1` (`wf_gates --only tsan,csmith,number,gen`:
 ThreadSanitizer on `--wf-pipe` across SQLite at four tile sizes, Lua's units and `raddbg_main.c`, checking every object
-against `buster-wf-cc`; and [Csmith's programs for fixed
+against `buster-cc`; and [Csmith's programs for fixed
 seeds](commands/wavefront-optimizer.md#differential-runs-wf_opt_diff-5524) through the plain drivers, here because `t1` ended 130 s
 before the queue's last job on 22 December 2026; [the integer code for floating
 constants](commands/wavefront-checks.md#floating-constants-wf_number_test-6274), #6274; and [generated expressions and
 initializers](commands/wavefront-checks.md#generated-expressions-and-initializers-wf_gen-5638) against clang and gcc, #5638). Together with the linker pool's `n1`, `a1`, `t1`, `m1`, a merge-queue candidate runs 8 items
 (24 draw-1 candidates) in two drawn rows, each with its own verdict. Each `m1` and `t1` item runs
-`tools/ci/sanitizers.c host`, `configure`, `probe` and `audit` so fatal symbolized proofs and child-report auditing
+`src/buster/tools/ci/sanitizers.c host`, `configure`, `probe` and `audit` so fatal symbolized proofs and child-report
+auditing
 apply as on the linker sanitizer items. The `w1` and `w2` items build `wf_gates` with the pinned Clang and share its gates:
 
 ```sh
 "$RUNNER_TEMP/fetch-pinned" wavefront "$RUNNER_TEMP/wavefront-inputs"
-# w1; w2 has --only build,opt,san
-wf_gates --except opt,san --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
+# w1 keeps the three drivers for the comparison. w2 uses --only build,opt,san without --keep-tmp.
+"$RUNNER_TEMP/wf_gates" --except opt,san --keep-tmp --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
   --tmp /dev/shm/wf_gates --require-qemu
 ```
 
+On the same AVX-512 runner, w1 also runs `--only build --arch v3 --linker clang` in
+`/dev/shm/wf_gates_v3`, with `--keep-tmp --require-qemu`. It compares the drivers in both
+directories. The [offline comparison of w1 and the AVX2 shards](ci-wavefront-builds.md)
+records which compiles repeat and what each item must still prove (#6507).
+
 **Two items (#5966).** One item ran every gate until 22 December 2026, when it was the job that a pull request waited
 for: compiling took more than half of its CPU time. `w2` runs `opt`, the optimizing compiler's `wf_opt_*` suites, and
-`san`. Neither runs the programs `w1` checks, and `wf_gates` builds only what its selected gates use, so no compile but
-`wf_opt_corpus_test`'s runs in both. `w1` names what it leaves out, so a new gate runs there unless it is given to `w2`;
-`tools/ci/changes.c` checks the two lists. In a 4-CPU container the two took 115 s and 69 s, and the whole run 193 s.
+`san`. For their vector builds, `wf_gates` compiles only what the selected gates use. Both items build just one
+program in common, `wf_opt_corpus_test`, for `sqlite` on w1 and `opt` on w2. `w1` names what it leaves out, so a
+new default gate runs there unless it is given to `w2`. `src/buster/tools/ci/changes.c` checks the two lists.
+In a 4-CPU container the two took 115 s and 69 s, and the whole
+run 193 s.
 
 
 `--arch vector` builds the drivers, the ASan+UBSan driver with the label check and `buster-ld` for build.sh's
 `print-host-flags` target, which every drawn runner runs; the gates' executables link with that `buster-ld`. The `skip`
 gate compares the trace skip census of SQLite, Lua, musl and c-testsuite with the reviewed lists under
-`tests/wavefront/skip_census/`; RAD is excluded because its system/GUI headers are not pinned. The `objcheck` gate (#5837) runs in `w1`. The RAD Debugger
-compiles against the runner's Ubuntu headers (`--rad-system-headers`, taken because the checkout has no frozen
+`src/samples/compiler/skip_census/`; RAD is excluded because its system/GUI headers are not pinned. The `objcheck` gate (#5837) runs in `w1`. The RAD
+Debugger compiles against the runner's Ubuntu headers (`--rad-system-headers`, taken because the checkout has no frozen
 `headers/`). The `self` gate's `buster-wf --test` is `w1`'s vector kernel evidence ([hosted
 coverage](hosted-coverage.md)). The items install no LLVM static libraries (`BUSTER_HOSTED_LLVM_LIBRARIES=0`): they build
 with clang alone, never the compiler's CMake tree. `--require-qemu` fails the gate if `qemu-x86_64` is absent, so a
 runner image without `qemu-user` can't pass with the CPU-start check skipped.
 
 Its inputs are the preparation's wavefront bundle (`prepare-hosted-tools.yml`'s `prepare-wavefront` job, beside the
-main one, when its caller passes `wavefront: true`; `tools/ci/hosted-offline.c` with `BUSTER_HOSTED_SET=wavefront`):
+main one, when its caller passes `wavefront: true`; `src/buster/tools/ci/hosted-offline.c` with
+`BUSTER_HOSTED_SET=wavefront`):
 the apt closure of setup-hosted.c's packages and the RAD Debugger's build packages (pkg-config, FreeType, X11, Xext,
 Xfixes, Xrandr, GL, EGL), `qemu-user`'s `qemu-x86_64` for the start check on CPUs without AVX-512, Csmith for the `csmith` gate, and in its `ci`
 directory the corpora `fetch-pinned wavefront` reads through their pins (the
@@ -2318,16 +2339,16 @@ mirrors, Lua's host and GitHub's sources down, and prepares the bundle warm with
 A failed run keeps `/dev/shm/wf_gates` (every gate's log, the executables it built and the objects it compared), the
 gates' output and any sanitizer reports/probes as the `wavefront-gates-ITEM-ATTEMPT` artifact. The aggregate counts
 the job with the rows: both pass or both
-are skipped (`tools/ci/qualification.c`'s `qualification_tests`); a candidate's coverage requires its one verdict,
-`Wavefront gates / Vector row verdict (wavefront)` (`tools/ci/nightly.c`), and `stop-wavefront` cancels a failing
-candidate's run. `tools/ci/changes.c` pins the job, its preparation and its steps.
+are skipped (`src/buster/tools/ci/qualification.c`'s `qualification_tests`); a candidate's coverage requires its one
+verdict, `Wavefront gates / Vector row verdict (wavefront)` (`src/buster/tools/ci/nightly.c`), and `stop-wavefront`
+cancels a failing candidate's run. `src/buster/tools/ci/changes.c` pins the job, its preparation and its steps.
 
 On the 9700X, `benchmark-prepare` stages `fetch-pinned wavefront`'s input layout into the immutable campaign directory
 from the runner's verified cache (reusing `/var/lib/buster-9700x/corpora/preprocessor-391e729af658` as the corpus
 when present) and runs `./build/wf_gates --inputs <campaign>/wavefront-inputs` with the default `znver5` target before
 any benchmark can start. Those native jobs run the Zen 5 version and don't need `qemu-user`; they don't pass
 `--require-qemu`. The `wavefront` measurement block reads the same staged corpora for `wf_bench` (using the
-host's system RAD headers when the staged checkout has no frozen `headers/`), with the built `buster-wf-cc` and
+host's system RAD headers when the staged checkout has no frozen `headers/`), with the built `buster-cc` and
 `wf_bench` binaries that `build-benchmarks` and the hosted Zen 5 bundle produce alongside `build/compiler`,
 `buster-ld`, `buster-wf` and `wf_gates`; `changes.c`'s `wavefront` benchmark selects them for Wavefront-only changes
 and skips linker-only changes.
@@ -2347,9 +2368,9 @@ multiple commands is not accepted.
 
 | Comment | Selection and result |
 | --- | --- |
-| `/bench` | Existing `tools/ci/changes.c` selection for the pinned PR change. Documentation-only changes can select nothing; that is reported as unmeasured and schedules no native job. |
+| `/bench` | Existing `src/buster/tools/ci/changes.c` selection for the pinned PR change. Documentation-only changes can select nothing; that is reported as unmeasured and schedules no native job. |
 | `/bench assembler` | The named benchmark or group from the existing selector vocabulary. Unknown names get the allowlist. |
-| `/bench wavefront` | Paired `wf_bench --pair` runs of the head and base `buster-wf-cc` on the pinned SQLite, Lua 33-unit, musl 1,336-unit, c-testsuite 220-unit and RAD corpora, with SMT-sibling and CPU-pinning checks. Each arm runs from a fresh copy of its executable (`--copies 1`, #5789) and is built with its own tree's `tools/wavefront/drivers.flags`; the row says when a tree has none and got the fixed copy (#5964). The harness is the controller's `wf_bench`, whatever the head's is (#5992). |
+| `/bench wavefront` | Paired `wf_bench --pair` runs of the head and base `buster-cc` on the pinned SQLite, Lua 33-unit, musl 1,336-unit, c-testsuite 220-unit and RAD corpora, with SMT-sibling and CPU-pinning checks. Each arm runs from a fresh copy of its executable (`--copies 1`, #5789) and is built with its own tree's `src/buster/app/drivers.flags`; the row says when a tree has none and got the fixed copy (#5964). The harness is the controller's `wf_bench`, whatever the head's is (#5992). |
 | `/bench compare` | The selected recipes on pinned base/head/base-control binaries, with matched warmups and repeated Williams ordering through the existing `time-runs` tool; Wavefront recipes use paired `wf_bench` arm rounds and report their after-itself medians. Their base control (`main-again`) runs from a copy of its own, so it also measures how far the same bytes in another file read ([`wf_bench`](commands/wavefront-timing.md#timing-and-code-placement-wf_bench-wf_padc)). One copy an arm exposes that noise without averaging it out, so these numbers alone do not clear a borderline 1% difference. |
 | `/bench full` | The comprehensive existing native measurement inventory, including conditioned and external-harness recipes. It does not rerun every hosted sanitizer just to collect optional numbers. |
 
@@ -2359,6 +2380,13 @@ The requester must currently have repository `write`, `maintain` or `admin`
 permission. Being the author, an organization member, or having an association
 label in a webhook is insufficient. Fork PRs, drafts, closed PRs and PRs
 retargeted away from `main` are refused before native admission.
+
+A PR whose head or base is from before the files moved (#6269) is refused too,
+with the way to bring it over ([restructure](commands/restructure.md)). The
+selection and the harness check below know today's places alone: in an older
+revision they would find nothing to measure, or another benchmark. The tools that
+you start yourself (`wf_bench --sweep`, `--linker` and `--build-times`,
+`same-code`) and the nightly build revisions of either layout.
 
 Code trust is a separate condition. Before posting the command, establish one
 of the following against the exact head SHA:
@@ -2530,9 +2558,9 @@ Run the network-free request/selection, workflow-boundary, evidence-replay and
 recipe fixtures locally or in the existing hosted CI glue job:
 
 ```sh
-clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/bench-request.c -o /tmp/bench-request-test && /tmp/bench-request-test
-clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/bench-run.c -o /tmp/bench-run-test && /tmp/bench-run-test
-clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/evidence-fixtures.c -o /tmp/evidence-fixtures-test && /tmp/evidence-fixtures-test build-benchmarks
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/bench-request.c -o /tmp/bench-request-test && /tmp/bench-request-test
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/bench-run.c -o /tmp/bench-run-test && /tmp/bench-run-test
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/evidence-fixtures.c -o /tmp/evidence-fixtures-test && /tmp/evidence-fixtures-test build-benchmarks
 ```
 
 The first two build their C tools with warnings as errors and exercise malformed

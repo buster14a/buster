@@ -13,7 +13,7 @@ inherit its portability layers, build system, or performance-acceptance machiner
   `__attribute__`, `ext_vector_type`, AVX-512 intrinsics, and other deliberate
   Clang/x86-64 extensions are allowed. Do not add compatibility wrappers for
   GCC, MSVC, or non-Linux host operating systems. The host is AVX-512 with the
-  extensions `host_isa.h` names (#2924); an x86-64-v3 version of the shipped
+  extensions `isa.h` names (#2924); an x86-64-v3 version of the shipped
   executables is being built beside it, and nothing older is a host
   ([#5672](https://github.com/buster14a/buster/issues/5672), "SIMD and Zen 5"
   below).
@@ -31,10 +31,10 @@ inherit its portability layers, build system, or performance-acceptance machiner
 - Put each field in a `struct` or `union` on its own line, with one field per
   declaration. Put each aggregate initializer entry and each enum enumerator on
   its own line as well; apply the same layout to nested aggregates.
-- CI's policy job checks the layout rules above and `goto` (`tools/ci/style.c`,
+- CI's policy job checks the layout rules above and `goto` (`src/buster/tools/ci/style.c`,
   #5338): braces and their placement, one statement a line (a one-line `case`
   arm may end in `break;`), one field a declaration and one enumerator a line,
-  tabs and the macro prefix. `tools/ci/style-allowed.txt` lists what each file
+  tabs and the macro prefix. `src/buster/tools/ci/style-allowed.txt` lists what each file
   doesn't pass yet and only shrinks; a file off the list passes them all.
 - Declare structs explicitly as `typedef struct Name Name;` followed by
   `struct Name { ... };`, matching the existing codebase.
@@ -68,13 +68,13 @@ inherit its portability layers, build system, or performance-acceptance machiner
   existing includes is opportunistic.
 - Keep `base.h` minimal. Add a definition only when it is project-wide, has no
   OS, host-ISA, or module-specific dependency, and has no better owner. OS and
-  host headers (such as `src/buster/compiler/host_isa.h`), module types (such as
-  `src/buster/compiler/string8.h`), and subsystem macros stay in their owning
+  host headers (such as `src/buster/isa.h`), module types (such as
+  `src/buster/string.h`), and subsystem macros stay in their owning
   headers. Shared standard C basics, project-wide compiler attributes, and
   shared project types may be admitted under this rule; do not add
   compatibility layers for other compilers or hosts.
 - Project headers use `#pragma once`, not `#ifndef` include guards. Test
-  fixture headers under `tests/` that deliberately exercise include guards are
+  fixture headers under `src/samples/` that deliberately exercise include guards are
   test data and keep their guards.
 - Prefer `BUSTER_LIKELY(condition)` and `BUSTER_UNLIKELY(condition)` for branch
   expectations. `BUSTER_EXPECT(condition, truth)` is the underlying spelling
@@ -93,7 +93,7 @@ inherit its portability layers, build system, or performance-acceptance machiner
 - Use **one `return` per function**, at the end. Compute a result and converge
   on a single exit so eventual cleanup and instrumentation cannot be skipped.
   Avoid unnecessary result initializers when every path already assigns it.
-  CI's policy job checks it (`tools/ci/single_return.c`, #5182): a function
+  CI's policy job checks it (`src/buster/tools/ci/single_return.c`, #5182): a function
   with a second `return`, or one before its end, fails.
 - Prefer direct calls, `if`, `switch`, and loops over callbacks or
   function-pointer dispatch in compiler execution paths. Function-pointer
@@ -194,12 +194,12 @@ fully audited merely because this rule was added.
   `ext_vector_type` directly where they pay for themselves. Do not create a
   cross-architecture SIMD abstraction: the source uses AVX-512's names, and
   [the vector layer](hosts.md#the-vector-layer) gives them to hosts without it.
-- A shipped executable (`buster-wf-cc`, `buster-wf-opt`, `buster-ld`) picks
+- A shipped executable (`buster-cc`, `buster-opt`, `buster-ld`) picks
   its version of the engine **once, when it starts**, from CPUID and XCR0
   (the owner's decisions of 2026-12-21,
   [#5672](https://github.com/buster14a/buster/issues/5672);
-  `src/buster/compiler/host_tier.h`): the Zen 5 version, on any CPU and OS
-  with `host_isa.h`'s features, or the x86-64-v3 version (with AES-NI), and
+  `src/buster/cpu.h`): the Zen 5 version, on any CPU and OS
+  with `isa.h`'s features, or the x86-64-v3 version (with AES-NI), and
   a CPU with neither gets a message, not SIGILL. Each version is the whole
   engine compiled for its target. Never dispatch per function: no ifunc, no
   function pointer, no feature test in a path that compiles. The code that
@@ -213,7 +213,7 @@ fully audited merely because this rule was added.
   compiled, never at run time. That is the only twin the next two items allow.
 - Design every stage data-parallel, vectorized, and branch-free first, as
   the encoder (until #5396 deleted it) and the linker (`link.c`,
-  `foreign*.c`) are built. The tools
+  `linker/`) are built. The tools
   include masks over many items, prefix sums, in-register permutes as table
   lookups, compress and expand, sorting and segmented scans, bitsets,
   nearest-smaller-values, and pointer jumping. Do not assume that a stage is

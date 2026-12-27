@@ -6,7 +6,7 @@ requirements. [Command index](README.md).
 
 ## Module overview
 
-- `src/buster/compiler/foreign_unwind.c` and `foreign_unwind_link.c` prune
+- `src/buster/linker/unwind.c` and `linker/convert_unwind.c` prune
   losing COMDAT FDEs, the FDEs `ld.lld -r` leaves without their function
   (#5987) and unused CIEs before canonical foreign symbols hide
   their original ownership. They retain matching CFI/personality/LSDA

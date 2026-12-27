@@ -13,8 +13,8 @@ Use `wf_bench --sweep` directly. Do not write custom build, gate or summary scri
 Run from the repository root with the change committed:
 
 ```sh
-clang -O2 tools/ci/fetch-pinned.c -o build/fetch-pinned && build/fetch-pinned wavefront /tmp/wf-inputs   # once per session
-clang -O2 tools/wavefront/wf_bench.c -o build/wf_bench -lm
+clang -O2 src/buster/tools/ci/fetch-pinned.c -o build/fetch-pinned && build/fetch-pinned wavefront /tmp/wf-inputs   # once per session
+clang -O2 src/buster/tools/dev/bench.c -o build/wf_bench -lm
 build/wf_bench --sweep build build/sweep-ISSUE /tmp/wf-inputs                                          # ~2 minutes
 build/wf_bench --sweep send build/sweep-ISSUE agy-ISSUE "SESSION TITLE" SESSION_OR_PR_LINK
 build/wf_bench --sweep report build/sweep-ISSUE                                                        # repeat until exit != 3
@@ -24,7 +24,7 @@ build/wf_bench --sweep report build/sweep-ISSUE                                 
 
 - **Correctness first:** run `wf_gates` before spending 9700X lock time.
 - **Corpora selection:** default `sqlite3,shell` (~42 s on `benchpress`). Set `BUSTER_SWEEP_CORPORA=sqlite3,shell,lua33,musl1336,ctest220` for lexer, preprocessor or large changes, and add `raddbg,radbin,lnk` for large units.
-- **Optimizing driver:** if the change touches code compiled by `buster-wf-opt`, sweep a second directory with `BUSTER_SWEEP_DRIVER=buster-wf-opt`.
+- **Optimizing driver:** if the change touches code compiled by `buster-opt`, sweep a second directory with `BUSTER_SWEEP_DRIVER=buster-opt`.
 - **Waiting cleanly:** `report` exits `3` while waiting for the lock or running. Use `/schedule` (one-off check-in) rather than polling in a tight loop.
 - **Verdict:**
   - Exit `0` (within 1%): include the table in the PR body.

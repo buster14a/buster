@@ -88,8 +88,10 @@ jobs:
   # times and the floors (link_benchmark.c and floors_benchmark.c): they measure other programs and the machine, the same
   # for every pull request, so `benchmarks` measures them on the daily and dispatched runs and on pull requests that change
   # these harnesses, as when this job is skipped or fails. The same for benchmark-foreign's mold and wild
-  # (foreign_benchmark.c's `--linkers`), apart, since its harness changes with the foreign path's phases. The same for
-  # the first-party performance readers' qualification (`performance`): tools/performance, docs/performance, web/perf,
+  # (tools/dev/resolve_benchmark.c's `--linkers`), apart, since its harness changes with the foreign path's phases. The
+  # same for
+  # the first-party performance readers' qualification (`performance`): src/buster/tools/dev/performance,
+  # docs/performance, web/perf,
   # the evidence's pin or the qualification's steps.
   # A step gated on one of these outputs also runs on the pull request that changes it.
   # And which plain benchmarks, with their checks against the scalar twins, a pull request runs (`measure`): those whose
@@ -101,7 +103,8 @@ jobs:
   # set used to exceed the 10-minute budget on every push, failing while keeping the 9700X from every pull
   # request's job meanwhile. A push runs every plain benchmark (`measure` is `all`), so that main has each one's numbers
   # at every commit. The daily and dispatched runs, which skip this job, have the full set.
-  # The selector is tools/ci/changes.c: the plain benchmarks' sources (`changes_benchmarks`) and the decision, which its
+  # The selector is src/buster/tools/ci/changes.c: the plain benchmarks' sources (`changes_benchmarks`) and the
+  # decision, which its
   # --self-test checks against this workflow and the sources before it decides.
   # A nightly backlog run decides as a pull request does, on its commit's change against its first parent; with the
   # nightly mode (vars.BUSTER_NIGHTLY: on), so does a push, whose `code` stays true (the selector's targeted push).
@@ -139,12 +142,16 @@ jobs:
           git ls-files -z '.github/*.yml' '.github/*.yaml' | xargs -0 yq . > /dev/null
 
       - name: Build the selector and check it against this workflow and the sources
-        # tools/ci/changes.c, built with the runner's clang in about a second: its self-test checks its tables against the
+        # src/buster/tools/ci/changes.c, built with the runner's clang in about a second: its self-test checks its tables
+        # against the
         # workflow (each output a step reads, each MEASURE name, each gated step changed alone) and the sources (each
         # pattern's alternatives and units), and its decisions on fixtures. When it fails, so does this job, and the remaining jobs do not run.
-        # So do the hosted rows' shard costs (tools/ci/costs.c, #2031): its self-test, then every row's table in
-        # tools/ci/costs/ against the inventory, which a new or renamed heading fails until `costs refresh` fits them.
-        # And the setup re-run's allowlist (tools/ci/rerun.c, #2276), against this workflow and the row workflow: a
+        # So do the hosted rows' shard costs (src/buster/tools/ci/costs.c, #2031): its self-test, then every row's table
+        # in
+        # src/buster/tools/ci/costs/ against the inventory, which a new or renamed heading fails until `costs refresh`
+        # fits them.
+        # And the setup re-run's allowlist (src/buster/tools/ci/rerun.c, #2276), against this workflow and the row
+        # workflow: a
         # renamed setup step, test step or caller fails it.
         shell: bash
         run: |
@@ -155,11 +162,11 @@ jobs:
           flags=(-std=c17 -O2 -Wall -Wextra -Werror -Isrc)
           compiles=()
           for tool in nightly costs rerun; do
-              clang "${flags[@]}" -fno-strict-aliasing "tools/ci/$tool.c" -o "$RUNNER_TEMP/$tool" &
+              clang "${flags[@]}" -fno-strict-aliasing "src/buster/tools/ci/$tool.c" -o "$RUNNER_TEMP/$tool" &
               compiles+=("$!")
           done
-          clang "${flags[@]}" -o "$RUNNER_TEMP/changes" tools/ci/changes.c
-          clang "${flags[@]}" -fno-strict-aliasing tools/ci/qualification.c -o "$RUNNER_TEMP/qualification"
+          clang "${flags[@]}" -o "$RUNNER_TEMP/changes" src/buster/tools/ci/changes.c
+          clang "${flags[@]}" -fno-strict-aliasing src/buster/tools/ci/qualification.c -o "$RUNNER_TEMP/qualification"
           for pid in "${compiles[@]}"; do wait "$pid"; done
           "$RUNNER_TEMP/changes" --self-test
           "$RUNNER_TEMP/costs" --self-test --root .
@@ -187,9 +194,18 @@ jobs:
                   fi
               done < "$RUNNER_TEMP/files"
               # A change of the restructuring's map has been measured from one base to one tree (docs/structure.md, "The
-              # move"). The pull request's last commit names both, and this candidate has to be them.
+              # move"). The pull request's last commit names both, and this candidate has to be them. It also names the
+              # evidence's receipt, a record on main of buster-performance, which is read here (docs/commands/receipt.md).
               git log -1 --format=%B "$(git rev-parse --quiet --verify HEAD^2 || git rev-parse HEAD)" > "$RUNNER_TEMP/message"
-              "$RUNNER_TEMP/changes" --measured "$RUNNER_TEMP/message" --files "$RUNNER_TEMP/files" --base-commit "$(git rev-parse HEAD^1)" --tree "$(git rev-parse 'HEAD^{tree}')"
+              "$RUNNER_TEMP/changes" --measured "$RUNNER_TEMP/message" --files "$RUNNER_TEMP/files" --base-commit "$(git rev-parse HEAD^1)" --tree "$(git rev-parse 'HEAD^{tree}')" --receipt "$RUNNER_TEMP/record"
+              if [ -s "$RUNNER_TEMP/record" ]; then
+                  read -r record path < "$RUNNER_TEMP/record"
+                  clang -std=c17 -O2 -Wall -Wextra -Werror src/buster/tools/ci/receipt.c -o "$RUNNER_TEMP/receipt"
+                  git clone --quiet --filter=blob:none --no-checkout --single-branch --branch main https://github.com/buster14a/buster-performance "$RUNNER_TEMP/performance"
+                  git -C "$RUNNER_TEMP/performance" merge-base --is-ancestor "$record" origin/main
+                  git -C "$RUNNER_TEMP/performance" checkout --quiet "$record" -- "$path"
+                  "$RUNNER_TEMP/receipt" check "$RUNNER_TEMP/performance/$path" --base-commit "$(git rev-parse HEAD^1)" --base-tree "$(git rev-parse 'HEAD^1^{tree}')" --tree "$(git rev-parse 'HEAD^{tree}')"
+              fi
               "$RUNNER_TEMP/changes" --event merge_group --files "$RUNNER_TEMP/files" --base-root "$RUNNER_TEMP/base" --workflow "$workflow" --output "$GITHUB_OUTPUT"
           elif [ "$GITHUB_EVENT_NAME" = push ] && [ "$NIGHTLY" != on ]; then
               "$RUNNER_TEMP/changes" --event push --workflow "$workflow" --output "$GITHUB_OUTPUT"
@@ -208,8 +224,9 @@ jobs:
                   --base-workflow "$RUNNER_TEMP/base.yml" --workflow "$workflow" --output "$GITHUB_OUTPUT"
           fi
 
-  # What this run may reuse, and whether its 9700X job is admitted (tools/ci/nightly.c through tools/ci/nightly-worker.c; docs/ci.md,
-  # "Nightly main measurements"). A pull request, draft or ready: never admitted (#2055); its plain hosted rows
+  # What this run may reuse, and whether its 9700X job is admitted (src/buster/tools/ci/nightly.c through
+  # src/buster/tools/ci/nightly-worker.c; docs/ci.md, "Nightly main measurements"). A pull request, draft or ready:
+  # never admitted (#2055); its plain hosted rows
   # qualify it, and its merged first-parent state gets native correctness and measurements in the nightly window. A
   # push: its own hosted rows, plain alone in the nightly mode (#2057), which defers its 9700X work to the window; before
   # the nightly mode, every row and its own native correctness and measurements on the landed commit. A nightly
@@ -312,19 +329,20 @@ jobs:
           EVIDENCE_OVERRIDE: ${{ inputs.override }}
           EVIDENCE_NIGHTLY: ${{ vars.BUSTER_NIGHTLY }}
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
           "$RUNNER_TEMP/nightly-worker" evidence "$RUNNER_TEMP/evidence"
 
   # The CI glue's fixtures, on pull requests and merge-queue candidates: the scripts the evidence job, the record job
-  # and the 9700X job run, the hosted vector row's draws (tools/ci/vector-draw.c) and the setup re-run's decisions on
-  # recorded runs (tools/ci/rerun.c, .github/workflows/rerun.yml), without network access (tools/ci/nightly.c's own
-  # self-test runs in `changes`). A candidate runs them on main and its pull request merged (#1430). They hold nothing
-  # back: the rows start once the evidence job decides, and the required aggregate requires these to have passed
-  # (tools/ci/qualification.c's `qualification_evidence`). In the evidence job, before the rows, they held every row
-  # back by their 4 minutes, when neither event uses the 9700X (#2658). A pull request runs them only where the
-  # selector's `glue` output isn't `false`: where it changes what they test (.github, tools/ci, tests/ci,
-  # tools/performance/paired.c, the build's files and the compiler sources they copy: tools/ci/changes.c's
-  # BUSTER_CHANGES_GLUE_PATHS); a candidate always does
+  # and the 9700X job run, the hosted vector row's draws (src/buster/tools/ci/vector-draw.c) and the setup re-run's
+  # decisions on recorded runs (src/buster/tools/ci/rerun.c, .github/workflows/rerun.yml), without network access
+  # (src/buster/tools/ci/nightly.c's own self-test runs in `changes`). A candidate runs them on main and its pull
+  # request merged (#1430). They hold nothing back: the rows start once the evidence job decides, and the required
+  # aggregate requires these to have passed (src/buster/tools/ci/qualification.c's `qualification_evidence`). In the
+  # evidence job, before the rows, they held every row back by their 4 minutes, when neither event uses the 9700X
+  # (#2658). A pull request runs them only where the selector's `glue` output isn't `false`: where it changes what they
+  # test (.github, src/buster/tools/ci, src/tests/tools/ci, src/buster/tools/dev/performance/paired.c, the build's files
+  # and the compiler sources they copy: src/buster/tools/ci/changes.c's BUSTER_CHANGES_GLUE_PATHS); a candidate always
+  # does
   # (#5464). They were a pull request's longest job, 163 s at the median, on pull requests that change none of it.
   glue:
     name: CI glue fixtures
@@ -359,38 +377,40 @@ jobs:
           # when the step is suite_limit seconds old, whichever comes first, and one that hasn't started by then fails
           # without running. That leaves the logs below about 90 s of the job's 10 minutes on a runner whose checkout is
           # quick; nothing guarantees it on a slower one. `nightly`, the longest, took at most 142 s in 44 runs of
-          # 22 December 2026. tests/ci/glue-deadline.c runs this step's text with short limits.
+          # 22 December 2026. src/tests/tools/ci/glue-deadline.c runs this step's text with short limits.
           fixture_limit=360
           suite_limit=480
 
           # Ordered longest-first (LPT) so 4-way execution minimizes tail latency while keeping every fixture identical.
           # build-scenarios.c qualify runs here on PRs and merge-queue candidates so policy does not wait 24 s for it.
           fixtures=(
-            'nightly|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/evidence-fixtures.c -o "$RUNNER_TEMP/evidence-fixtures-nightly" && "$RUNNER_TEMP/evidence-fixtures-nightly" nightly'
-            'bench-request|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/bench-request.c -o "$RUNNER_TEMP/bench-request-fixtures" && "$RUNNER_TEMP/bench-request-fixtures"'
-            'vector-draw|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/vector-draw.c -o "$RUNNER_TEMP/vector-draw-fixtures" && "$RUNNER_TEMP/vector-draw-fixtures"'
-            'build-scenarios|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/build-scenarios.c -o "$RUNNER_TEMP/build-scenarios-fixtures" && "$RUNNER_TEMP/build-scenarios-fixtures" qualify'
-            'campaign|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/campaign-run.c -o "$RUNNER_TEMP/campaign-fixtures" && "$RUNNER_TEMP/campaign-fixtures"'
-            'campaign-transport|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/campaign-transport.c -o "$RUNNER_TEMP/campaign-transport-fixtures" && "$RUNNER_TEMP/campaign-transport-fixtures"'
-            'zen5-qualify|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/zen5-qualify.c -o "$RUNNER_TEMP/zen5-qualify-fixtures" && "$RUNNER_TEMP/zen5-qualify-fixtures"'
-            'hosted-offline|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline-fixtures" && "$RUNNER_TEMP/hosted-offline-fixtures"'
-            'caches|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/evidence-fixtures.c -o "$RUNNER_TEMP/evidence-fixtures-caches" && "$RUNNER_TEMP/evidence-fixtures-caches" caches'
-            'hosted-tools|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/hosted-tools.c -o "$RUNNER_TEMP/hosted-tools-fixtures" && "$RUNNER_TEMP/hosted-tools-fixtures"'
-            'hosted-product|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/hosted-product.c -o "$RUNNER_TEMP/hosted-product-fixtures" && "$RUNNER_TEMP/hosted-product-fixtures"'
-            'bench-run|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/bench-run.c -o "$RUNNER_TEMP/bench-run-fixtures" && "$RUNNER_TEMP/bench-run-fixtures"'
-            'build-benchmarks|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/evidence-fixtures.c -o "$RUNNER_TEMP/evidence-fixtures-build" && "$RUNNER_TEMP/evidence-fixtures-build" build-benchmarks'
-            'measurement-bundle|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/measurement-bundle.c -o "$RUNNER_TEMP/measurement-bundle-fixtures" && "$RUNNER_TEMP/measurement-bundle-fixtures"'
-            'parent-objects|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/parent-objects.c -o "$RUNNER_TEMP/parent-objects-fixtures" && "$RUNNER_TEMP/parent-objects-fixtures"'
-            'rerun|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/rerun.c -o "$RUNNER_TEMP/rerun-fixtures" && "$RUNNER_TEMP/rerun-fixtures"'
-            'feedback|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/feedback.c -o "$RUNNER_TEMP/feedback-fixtures" && "$RUNNER_TEMP/feedback-fixtures"'
-            'performance-dev|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/performance-dev.c -o "$RUNNER_TEMP/performance-dev-fixtures" && "$RUNNER_TEMP/performance-dev-fixtures"'
-            'zen5-capabilities|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/zen5-capabilities.c -o "$RUNNER_TEMP/zen5-capabilities-fixtures" && "$RUNNER_TEMP/zen5-capabilities-fixtures"'
-            'source-checks|clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/style" tools/ci/style.c && clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/single_return" tools/ci/single_return.c && clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/source-checks.c -o "$RUNNER_TEMP/source-checks-fixtures" && "$RUNNER_TEMP/source-checks-fixtures" "$RUNNER_TEMP/style" "$RUNNER_TEMP/single_return"'
-            'same-code|clang -std=c17 -O2 -Wall -Wextra -Werror tools/ci/same-code.c -o "$RUNNER_TEMP/same-code" && "$RUNNER_TEMP/same-code" --self-test tests/ci/same-code.c'
-            'fetch-suite|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/fetch-suite.c -lz -o "$RUNNER_TEMP/fetch-suite" && "$RUNNER_TEMP/fetch-suite" --self-test'
-            'paired|cc -std=c17 -D_GNU_SOURCE -O2 -Wall -Wextra -Werror tools/performance/paired.c -lm -o "$RUNNER_TEMP/paired-fixtures" && "$RUNNER_TEMP/paired-fixtures" --self-test'
-            'glue-deadline|clang -std=c17 -O2 -Wall -Wextra -Werror tests/ci/glue-deadline.c -o "$RUNNER_TEMP/glue-deadline" && "$RUNNER_TEMP/glue-deadline"'
-            'vector-runtime|node tests/ci/vector-runtime.cjs'
+            'nightly|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/evidence-fixtures.c -o "$RUNNER_TEMP/evidence-fixtures-nightly" && "$RUNNER_TEMP/evidence-fixtures-nightly" nightly'
+            'bench-request|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/bench-request.c -o "$RUNNER_TEMP/bench-request-fixtures" && "$RUNNER_TEMP/bench-request-fixtures"'
+            'vector-draw|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/vector-draw.c -o "$RUNNER_TEMP/vector-draw-fixtures" && "$RUNNER_TEMP/vector-draw-fixtures"'
+            'build-scenarios|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/build-scenarios.c -o "$RUNNER_TEMP/build-scenarios-fixtures" && "$RUNNER_TEMP/build-scenarios-fixtures" qualify'
+            'campaign|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/campaign-run.c -o "$RUNNER_TEMP/campaign-fixtures" && "$RUNNER_TEMP/campaign-fixtures"'
+            'campaign-transport|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/campaign-transport.c -o "$RUNNER_TEMP/campaign-transport-fixtures" && "$RUNNER_TEMP/campaign-transport-fixtures"'
+            'zen5-qualify|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/zen5-qualify.c -o "$RUNNER_TEMP/zen5-qualify-fixtures" && "$RUNNER_TEMP/zen5-qualify-fixtures"'
+            'hosted-offline|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline-fixtures" && "$RUNNER_TEMP/hosted-offline-fixtures"'
+            'caches|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/evidence-fixtures.c -o "$RUNNER_TEMP/evidence-fixtures-caches" && "$RUNNER_TEMP/evidence-fixtures-caches" caches'
+            'hosted-tools|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/hosted-tools.c -o "$RUNNER_TEMP/hosted-tools-fixtures" && "$RUNNER_TEMP/hosted-tools-fixtures"'
+            'hosted-product|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/hosted-product.c -o "$RUNNER_TEMP/hosted-product-fixtures" && "$RUNNER_TEMP/hosted-product-fixtures"'
+            'bench-run|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/bench-run.c -o "$RUNNER_TEMP/bench-run-fixtures" && "$RUNNER_TEMP/bench-run-fixtures"'
+            'build-benchmarks|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/evidence-fixtures.c -o "$RUNNER_TEMP/evidence-fixtures-build" && "$RUNNER_TEMP/evidence-fixtures-build" build-benchmarks'
+            'measurement-bundle|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/measurement-bundle.c -o "$RUNNER_TEMP/measurement-bundle-fixtures" && "$RUNNER_TEMP/measurement-bundle-fixtures"'
+            'parent-objects|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/parent-objects.c -o "$RUNNER_TEMP/parent-objects-fixtures" && "$RUNNER_TEMP/parent-objects-fixtures"'
+            'rerun|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/rerun.c -o "$RUNNER_TEMP/rerun-fixtures" && "$RUNNER_TEMP/rerun-fixtures"'
+            'feedback|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/feedback.c -o "$RUNNER_TEMP/feedback-fixtures" && "$RUNNER_TEMP/feedback-fixtures"'
+            'performance-dev|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/performance-dev.c -o "$RUNNER_TEMP/performance-dev-fixtures" && "$RUNNER_TEMP/performance-dev-fixtures"'
+            'zen5-capabilities|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/zen5-capabilities.c -o "$RUNNER_TEMP/zen5-capabilities-fixtures" && "$RUNNER_TEMP/zen5-capabilities-fixtures"'
+            'source-checks|clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/style" src/buster/tools/ci/style.c && clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/single_return" src/buster/tools/ci/single_return.c && clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/source-checks.c -o "$RUNNER_TEMP/source-checks-fixtures" && "$RUNNER_TEMP/source-checks-fixtures" "$RUNNER_TEMP/style" "$RUNNER_TEMP/single_return"'
+            'receipt|clang -std=c17 -O2 -Wall -Wextra -Werror src/buster/tools/ci/receipt.c -o "$RUNNER_TEMP/receipt" && "$RUNNER_TEMP/receipt" --self-test'
+            'same-code|clang -std=c17 -O2 -Wall -Wextra -Werror src/buster/tools/ci/same-code.c -o "$RUNNER_TEMP/same-code" && "$RUNNER_TEMP/same-code" --self-test src/tests/tools/ci/same-code.c'
+            'fetch-suite|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/fetch-suite.c -lz -o "$RUNNER_TEMP/fetch-suite" && "$RUNNER_TEMP/fetch-suite" --self-test'
+            'sandbox|clang -std=c17 -O2 -Wall -Wextra -Werror src/buster/tools/ci/sandbox.c -o "$RUNNER_TEMP/sandbox" && clang -std=c17 -O2 -Wall -Wextra -Werror src/buster/tools/ci/check-linked.c -o "$RUNNER_TEMP/check-linked" && sudo -n "$RUNNER_TEMP/sandbox" --self-test'
+            'paired|cc -std=c17 -D_GNU_SOURCE -O2 -Wall -Wextra -Werror src/buster/tools/dev/performance/paired.c -lm -o "$RUNNER_TEMP/paired-fixtures" && "$RUNNER_TEMP/paired-fixtures" --self-test'
+            'glue-deadline|clang -std=c17 -O2 -Wall -Wextra -Werror src/tests/tools/ci/glue-deadline.c -o "$RUNNER_TEMP/glue-deadline" && "$RUNNER_TEMP/glue-deadline"'
+            'vector-runtime|node src/tests/tools/ci/vector-runtime.cjs'
           )
 
           running=0
@@ -501,21 +521,21 @@ jobs:
         run: |
           set -euo pipefail
           export BUSTER_HOSTED_LLVM_LIBRARIES=0
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
           if [ "$CACHE_READY" != true ]; then
               export BUSTER_HOSTED_RELEASES="$RUNNER_TEMP/hosted-release-inputs"
               "$RUNNER_TEMP/hosted-release" prepare "$BUSTER_HOSTED_RELEASES"
           fi
           root="$RUNNER_TEMP/buster-hosted-tools"
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/install-hosted-tools.c -o "$RUNNER_TEMP/install-hosted-tools"
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/setup-build-tools.c -o "$RUNNER_TEMP/setup-build-tools"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/install-hosted-tools.c -o "$RUNNER_TEMP/install-hosted-tools"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/setup-build-tools.c -o "$RUNNER_TEMP/setup-build-tools"
           BUSTER_SOURCE_ROOT="$PWD" "$RUNNER_TEMP/install-hosted-tools" "$root"
           version=$("$RUNNER_TEMP/hosted-release" version llvm)
           printf '%s\n' "$root/llvm-$version/bin" "$root/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/setup-build-tools" "$root/build-tools" >> "$GITHUB_PATH"
-      # Each Release compiler translation unit, buster-ld's (src/buster/compiler/buster_ld.c, the same flags) and the
-      # wavefront engine's two drivers (tools/wavefront/wf_cc.c and wf_driver.c, with docs/commands/wavefront.md's
-      # flags), analyzed at once, one unit per CPU (#5465).
+      # Each Release compiler translation unit, buster-ld's (src/buster/app/ld.c, the same flags) and the
+      # wavefront engine's two drivers (src/buster/app/cc.c and tests/compiler/driver.c, with
+      # docs/commands/wavefront.md's flags), analyzed at once, one unit per CPU (#5465).
       - name: Analyze each Release compiler translation unit, buster-ld and the wavefront drivers
         shell: bash
         env:
@@ -531,11 +551,11 @@ jobs:
           ./build.sh print-sources > "$report/sources.nul"
           test -s "$report/flags.nul"
           test -s "$report/sources.nul"
-          printf '%s\0' src/buster/compiler/buster_ld.c tools/wavefront/wf_cc.c tools/wavefront/wf_driver.c >> "$report/sources.nul"
+          printf '%s\0' src/buster/app/ld.c src/buster/app/cc.c src/tests/compiler/driver.c >> "$report/sources.nul"
           mapfile -d '' -t host_flags < <(./build.sh print-host-flags)
           test "${#host_flags[@]}" -gt 0
-          for driver in buster-wf buster-wf-cc; do
-              read -r -a driver_flags < <(sed -n "s/^$driver compile //p" tools/wavefront/drivers.flags)
+          for driver in buster-wf buster-cc; do
+              read -r -a driver_flags < <(sed -n "s/^$driver compile //p" src/buster/app/drivers.flags)
               test "${#driver_flags[@]}" -gt 0
               printf '%s\0' "${host_flags[@]}" "${driver_flags[@]}" -Isrc > "$report/$driver-flags.nul"
           done
@@ -545,8 +565,8 @@ jobs:
               local source=$1 list="$report/flags.nul"
               local -a flags
               case "$source" in
-                  tools/wavefront/wf_driver.c) list="$report/buster-wf-flags.nul" ;;
-                  tools/wavefront/wf_cc.c) list="$report/buster-wf-cc-flags.nul" ;;
+                  src/tests/compiler/driver.c) list="$report/buster-wf-flags.nul" ;;
+                  src/buster/app/cc.c) list="$report/buster-cc-flags.nul" ;;
               esac
               mapfile -d '' -t flags < "$list"
               clang "${flags[@]}" --analyze -Xanalyzer -analyzer-output=text \
@@ -560,11 +580,11 @@ jobs:
               "$report/"*.log | sort -u
           exit "$status"
       # The wavefront engine (#4961) is no build.sh translation unit: its drivers are standalone unity programs that
-      # docs/commands/wavefront.md builds with plain clang. tools/ci/wavefront-build.c compiles and links them, with
-      # tools/wavefront/drivers.flags and the pinned Clang, so that a change that breaks their build fails here, checks
-      # what buster-wf-cc asks glibc for, and runs the self-tests of the data-movement tracer and the benchmark tool
-      # (#5687, #5936). They are built with the Zen 5 version's flags: nothing it runs needs an AVX-512 runner. It runs
-      # after a failed analysis too, so that both report.
+      # docs/commands/wavefront.md builds with plain clang. src/buster/tools/ci/wavefront-build.c compiles and links
+      # them, with src/buster/app/drivers.flags and the pinned Clang, so that a change that breaks their build fails
+      # here, checks what buster-cc asks glibc for, and runs the self-tests of the data-movement tracer and the
+      # benchmark tool (#5687, #5936). They are built with the Zen 5 version's flags: nothing it runs needs an AVX-512
+      # runner. It runs after a failed analysis too, so that both report.
       - name: Compile the wavefront drivers
         if: ${{ !cancelled() }}
         shell: bash
@@ -574,7 +594,7 @@ jobs:
           LC_ALL: C
         run: |
           set -euo pipefail
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/wavefront-build.c -o "$RUNNER_TEMP/wavefront-build"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/wavefront-build.c -o "$RUNNER_TEMP/wavefront-build"
           ./build.sh print-host-flags | "$RUNNER_TEMP/wavefront-build" "$RUNNER_TEMP/wavefront"
       - name: Preserve complete diagnostic paths
         if: ${{ failure() }}
@@ -585,14 +605,15 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # The first-party performance readers' qualification (#5464): tools/performance's readers and frozen imports against
-  # buster-performance's reviewed fixtures, built with the pinned Clang. It reads no compiler and needs no AVX-512
-  # runner, so it runs once, on a standard runner, beside the rows: it ran on shard 1 of every hosted row's
+  # The first-party performance readers' qualification (#5464): src/buster/tools/dev/performance's readers and frozen
+  # imports against buster-performance's reviewed fixtures, built with the pinned Clang. It reads no compiler and needs
+  # no AVX-512 runner, so it runs once, on a standard runner, beside the rows: it ran on shard 1 of every hosted row's
   # configuration until #5464, five identical runs of about 20 s per merge-queue candidate. It runs where the
   # selector's `performance` output isn't `false`: the merge queue, the daily and dispatched runs (no selector), and
-  # pull requests that change the readers (tools/performance, docs/performance, web/perf) or this workflow, which holds
-  # the evidence's pin and these steps. The required aggregate requires it to have passed where it runs
-  # (tools/ci/qualification.c's `qualification_evidence`), and a candidate's coverage requires its success.
+  # pull requests that change the readers (src/buster/tools/dev/performance, docs/performance, web/perf) or this
+  # workflow, which holds the evidence's pin and these steps. The required aggregate requires it to have passed where it
+  # runs (src/buster/tools/ci/qualification.c's `qualification_evidence`), and a candidate's coverage requires its
+  # success.
   performance:
     name: First-party performance readers
     needs: [changes]
@@ -625,13 +646,13 @@ jobs:
         run: |
           set -euo pipefail
           export BUSTER_HOSTED_LLVM_LIBRARIES=0
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
           if [ "$CACHE_READY" != true ]; then
               export BUSTER_HOSTED_RELEASES="$RUNNER_TEMP/hosted-release-inputs"
               "$RUNNER_TEMP/hosted-release" prepare "$BUSTER_HOSTED_RELEASES"
           fi
           root="$RUNNER_TEMP/buster-hosted-tools"
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/install-hosted-tools.c -o "$RUNNER_TEMP/install-hosted-tools"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/install-hosted-tools.c -o "$RUNNER_TEMP/install-hosted-tools"
           BUSTER_SOURCE_ROOT="$PWD" "$RUNNER_TEMP/install-hosted-tools" "$root"
           version=$("$RUNNER_TEMP/hosted-release" version llvm)
           printf '%s\n' "$root/llvm-$version/bin" "$root/bin" >> "$GITHUB_PATH"
@@ -655,24 +676,24 @@ jobs:
           reader_root=build/performance-reader-evidence
           reader_fixture="$reader_root/docs/measurements/performance-format-2026-10-24"
           reader_harness="$reader_root/docs/measurements/performance-first-party-2026-10-25"
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/performance/build.c -o "$RUNNER_TEMP/performance-build"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/dev/performance/build.c -o "$RUNNER_TEMP/performance-build"
           "$RUNNER_TEMP/performance-build"
           build/performance/bmf --self-test
           build/performance/paired --self-test
           build/performance/build-work --self-test
           clang -std=c17 -D_GNU_SOURCE -O2 -g -Wall -Wextra -Werror \
-            -I tools/performance "$reader_harness/validate.c" -o build/performance/test-first-party
+            -I src/buster/tools/dev/performance "$reader_harness/validate.c" -o build/performance/test-first-party
           build/performance/test-first-party "$reader_fixture" "$reader_root" \
             docs/performance/buster-manifest-v1.schema.json
           clang -std=c17 -D_GNU_SOURCE -O2 -g -Wall -Wextra -Werror \
-            -I tools/performance "$reader_harness/import-tests.c" -o build/performance/test-import-first-party
+            -I src/buster/tools/dev/performance "$reader_harness/import-tests.c" -o build/performance/test-import-first-party
           build/performance/test-import-first-party
           build/performance/bmf validate "$reader_harness/history/census/manifest.bmf.json"
           build/performance/bmf validate "$reader_harness/history/foreign-strings/manifest.bmf.json" \
             --evidence-root "$reader_root"
           pages_harness="$reader_root/docs/measurements/performance-pages-2026-10-25"
           clang -std=c17 -D_GNU_SOURCE -O2 -g -Wall -Wextra -Werror \
-            -I tools/performance "$pages_harness/profile-validation.c" -o build/performance/test-profile
+            -I src/buster/tools/dev/performance "$pages_harness/profile-validation.c" -o build/performance/test-profile
           build/performance/test-profile "$reader_fixture/profile-example/capture.pftrace" \
             "$pages_harness/profile/capture.pftrace"
           build/performance/bmf validate "$pages_harness/profile/manifest.bmf.json"
@@ -718,7 +739,8 @@ jobs:
     # A nightly dispatch whose commit's earlier run qualified its plain rows reuses them (`evidence`), and runs none.
     # Each row is hosted-correctness.yml: the explicit vector target's items on runners whose CPU qualifies (#2033;
     # docs/ci.md, "The vector row"), one per configuration (#5464). Their names are this one's, ` / ` and their own,
-    # which tools/ci/nightly.c reads to find the plain row's verdict. A pull request's row and the `plain` scope's are
+    # which src/buster/tools/ci/nightly.c reads to find the plain row's verdict. A pull request's row and the `plain`
+    # scope's are
     # the plain configuration alone; the runs that run the sanitizer rows call it once with the plain and the three
     # sanitizer configurations as one pool. The hosted `native` plain row, which every run but a pull request kept
     # beside the pool, is gone (#5464): it drew 12 candidates and built its own compiler on 4 of them to run the
@@ -760,8 +782,8 @@ jobs:
   # The fuzz campaigns: libFuzzer with ASan, UBSan and leaks. The drawn `fuzz` row (#2924, #5468) has two items that
   # run in parallel on AVX-512 runners for the explicit vector target: `fl1`, the expanded linker entry with its
   # override and crash-replay proof in one compiler tree, and `fw1`, the Wavefront C17 fuzzer built with clang and the
-  # label check. Its verdict is the job the merge queue's coverage credits (tools/ci/nightly.c), and a failed item
-  # fails this call as its job did.
+  # label check. Its verdict is the job the merge queue's coverage credits (src/buster/tools/ci/nightly.c), and a failed
+  # item fails this call as its job did.
   fuzz:
     name: libFuzzer (ASan + UBSan + leaks)
     needs: [changes, evidence, policy, prepare-hosted-tools]
@@ -775,12 +797,13 @@ jobs:
       row: fuzz
       hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}
 
-  # The wavefront gates (#5466): tools/wavefront/wf_gates.c's fourteen gates (build, self, tile, ctest, sqlite, lua, musl,
+  # The wavefront gates (#5466): src/tests/compiler/gates.c's fourteen gates (build, self, tile, ctest, sqlite, lua, musl,
   # rad, skip, objcheck, opt, san, cxx, calls) for the explicit vector target, their executables linked by buster-ld built from this commit, on an
   # AVX-512 runner drawn as the rows' are (drawn.yml's `wavefront` row, whose items w1 and w2 share them, #5966). Its corpora
   # and the RAD Debugger's build packages are the preparation's wavefront bundle, read with no network. It runs wherever
   # the hosted rows run, pull requests included, beside them; the aggregate counts it as one of them
-  # (tools/ci/qualification.c's qualification_tests) and a candidate's coverage requires its verdict (tools/ci/nightly.c).
+  # (src/buster/tools/ci/qualification.c's qualification_tests) and a candidate's coverage requires its verdict
+  # (src/buster/tools/ci/nightly.c).
   # Where the test job runs the sanitizer configurations (merge-queue candidates and the full scope), the row has two
   # more items, drawn beside w1 and w2 (#5467): m1, the MemorySanitizer gate, and t1, the ThreadSanitizer gate on the
   # two-thread pipeline; a pull request's and the `plain` scope's row is w1 and w2 alone.
@@ -800,7 +823,8 @@ jobs:
 
   # Other hosts (docs/hosts.md, #6270, #5672): Linux x86-64 AVX2 (v3) wavefront gates on any ubuntu-26.04 runner,
   # without drawing an AVX-512 machine. Runs wherever the hosted rows and wavefront gates run, and qualification
-  # requires it alongside them.
+  # requires it alongside them. Its items v3-1 and v3-2 share the fourteen gates; where the wavefront job has m1 and t1,
+  # v3-3 and v3-4 run the same gates for AVX2, and v3-5 the fuzz job's Wavefront campaign (fw1).
   hosts:
     name: Other hosts
     needs: [changes, evidence, policy, prepare-hosted-tools]
@@ -811,6 +835,7 @@ jobs:
     with:
       hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}
       wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}
+      items: ${{ (github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '["v3-1", "v3-2"]' || '["v3-1", "v3-2", "v3-3", "v3-4", "v3-5"]' }}
 
   # Produce the immutable bundle on hosted resources before the native job can request Benchpress.
   # Explicit pilots and eligible nightly dispatches use the bundle mode selected by evidence.
@@ -946,16 +971,16 @@ jobs:
 
       - name: Record the host identity
         id: host
-        # What a nightly's reuse compares (tools/ci/host-identity.c): after the window's check, and before the pinned
-        # toolchain is staged, since it records the host's own tools.
+        # What a nightly's reuse compares (src/buster/tools/ci/host-identity.c): after the window's check, and before
+        # the pinned toolchain is staged, since it records the host's own tools.
         run: |
-          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/host-identity.c -o "$RUNNER_TEMP/host-identity"
+          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/host-identity.c -o "$RUNNER_TEMP/host-identity"
           "$RUNNER_TEMP/host-identity"
 
       - name: Build the campaign step supervisor
         run: |
           mkdir -p "$RUNNER_TEMP/campaign-step-bin"
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-step.c -o "$RUNNER_TEMP/campaign-step-bin/campaign-step"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/campaign-step.c -o "$RUNNER_TEMP/campaign-step-bin/campaign-step"
           printf '%s\n' "$RUNNER_TEMP/campaign-step-bin" >> "$GITHUB_PATH"
 
 
@@ -964,13 +989,13 @@ jobs:
         env:
           BUSTER_CAMPAIGN_HOST: ${{ steps.host.outputs.host }}
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-worker.c -o "$RUNNER_TEMP/campaign-worker"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/campaign-worker.c -o "$RUNNER_TEMP/campaign-worker"
           "$RUNNER_TEMP/campaign-worker" prepare-tree
 
       - name: Stage official Clang 23.1.4 in the private runner cache
         shell: campaign-step {0}
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/setup-benchpress.c -o "$RUNNER_TEMP/setup-benchpress"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/setup-benchpress.c -o "$RUNNER_TEMP/setup-benchpress"
           "$RUNNER_TEMP/setup-benchpress"
 
       - name: Download the successfully prepared measurement bundle
@@ -980,7 +1005,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT: ${{ needs.prepare-zen5.outputs.artifact }}
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/zen5-bundle.c -o "$RUNNER_TEMP/zen5-bundle"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/zen5-bundle.c -o "$RUNNER_TEMP/zen5-bundle"
           "$RUNNER_TEMP/zen5-bundle" download "$ARTIFACT" "$RUNNER_TEMP/zen5-download"
 
       - name: Verify the bundle before executing any of its programs
@@ -994,7 +1019,7 @@ jobs:
           BUSTER_BUNDLE_BASE: none
         run: |
           set -euo pipefail
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/zen5-bundle.c -o "$RUNNER_TEMP/zen5-bundle"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/zen5-bundle.c -o "$RUNNER_TEMP/zen5-bundle"
           arguments=("$RUNNER_TEMP/zen5-download" "$DIGEST" "$IDENTITY_DIGEST" "$RUNNER_TEMP/zen5-installed")
           if [ "$BUSTER_CAMPAIGN_BUNDLE" = yes ]; then
               "$RUNNER_TEMP/zen5-bundle" install-runtime "${arguments[@]}" "$BUSTER_CAMPAIGN_TREE" "$BUSTER_CAMPAIGN_DIRECTORY/bundle-runtime"
@@ -1006,9 +1031,9 @@ jobs:
       - name: Require the complete native vector feature set
         shell: campaign-step {0}
         run: |
-          # host_isa.h refuses a target without every feature its predicate names (#2924).
-          if ! clang -march="$BUSTER_HOST_ARCH" -Isrc -E -include src/buster/compiler/host_isa.h -x c /dev/null -o /dev/null; then
-            printf '%s\n' '::error::host_isa.h refuses the 9700X'"'"'s target; its correctness can'"'"'t be qualified.'
+          # isa.h refuses a target without every feature its predicate names (#2924).
+          if ! clang -march="$BUSTER_HOST_ARCH" -Isrc -E -include src/buster/isa.h -x c /dev/null -o /dev/null; then
+            printf '%s\n' '::error::isa.h refuses the 9700X'"'"'s target; its correctness can'"'"'t be qualified.'
             exit 1
           fi
           printf 'Host target: %s\n' "$BUSTER_HOST_ARCH"
@@ -1020,7 +1045,7 @@ jobs:
         # docs/ci-builds.md.
         shell: campaign-step {0}
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/build-benchmarks.c -o "$RUNNER_TEMP/build-benchmarks"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/build-benchmarks.c -o "$RUNNER_TEMP/build-benchmarks"
           "$RUNNER_TEMP/build-benchmarks"
 
       - name: Capture hosted and host-built compiler behavior under the existing lock
@@ -1034,7 +1059,7 @@ jobs:
         # in this job's temporary directory; campaign-step gives the capture its own persistent scratch directory.
         shell: campaign-step {0}
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/zen5-qualify.c -o "$RUNNER_TEMP/zen5-qualify"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/zen5-qualify.c -o "$RUNNER_TEMP/zen5-qualify"
           "$RUNNER_TEMP/zen5-qualify" capture "$BUNDLE" "$CAPTURE"
 
       - name: Preserve complete or interrupted bundle qualification evidence
@@ -1057,8 +1082,8 @@ jobs:
         run: |
           # The record tells a correctness failure here (started, never passed) from a measurement's after it.
           printf 'native=started\n' >> "$GITHUB_OUTPUT"
-          suite=tools/ci/correctness.tests
-          if [ "$NATIVE_MODE" = smoke ]; then suite=tools/ci/znver5-smoke.tests; fi
+          suite=src/buster/tools/ci/correctness.tests
+          if [ "$NATIVE_MODE" = smoke ]; then suite=src/buster/tools/ci/znver5-smoke.tests; fi
           if [ -n "${BUSTER_BUNDLE_RUNTIME_DIGEST:-}" ]; then
               export BUSTER_PRODUCT="$BUSTER_BENCHMARK_BUILDS"
           fi
@@ -1067,8 +1092,9 @@ jobs:
           printf 'native=passed\n' >> "$GITHUB_OUTPUT"
 
       - name: Stage pinned Wavefront corpora for native gates and benchmark
-        # tools/ci/fetch-pinned.c's `wavefront` layout: corpus, c-testsuite, lua and raddebugger under one directory. The runner's
-        # verified cache holds the archives and mirrors; reuse the 9700X's pinned corpus rather than extracting a copy,
+        # src/buster/tools/ci/fetch-pinned.c's `wavefront` layout: corpus, c-testsuite, lua and raddebugger under one directory.
+        # The runner's verified cache holds the archives and mirrors; reuse the 9700X's pinned corpus rather than
+        # extracting a copy,
         # and keep the staged directory in the immutable campaign directory for the benchmark blocks.
         if: steps.campaign_tree.outputs.prepare != 'false' && (github.event_name != 'pull_request')
         shell: campaign-step {0}
@@ -1076,7 +1102,7 @@ jobs:
           inputs="$BUSTER_CAMPAIGN_DIRECTORY/wavefront-inputs"
           corpus=/var/lib/buster-9700x/corpora/preprocessor-391e729af658
           rm -rf -- "$inputs"
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/fetch-pinned.c -o "$RUNNER_TEMP/fetch-pinned"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/fetch-pinned.c -o "$RUNNER_TEMP/fetch-pinned"
           if [ -d "$corpus" ]; then
               export BUSTER_WAVEFRONT_CORPUS_SOURCE="$corpus"
           fi
@@ -1101,7 +1127,7 @@ jobs:
           BUSTER_CAMPAIGN_HOST: ${{ steps.host.outputs.host }}
           BUSTER_CAMPAIGN_NATIVE: ${{ steps.native.outputs.native }}
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-worker.c -o "$RUNNER_TEMP/campaign-worker"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/campaign-worker.c -o "$RUNNER_TEMP/campaign-worker"
           "$RUNNER_TEMP/campaign-worker" save
 
       - name: Retain immutable campaign preparation
@@ -1216,16 +1242,16 @@ jobs:
 
       - name: Record the host identity
         id: host
-        # What a nightly's reuse compares (tools/ci/host-identity.c): after the window's check, and before the pinned
-        # toolchain is staged, since it records the host's own tools.
+        # What a nightly's reuse compares (src/buster/tools/ci/host-identity.c): after the window's check, and before
+        # the pinned toolchain is staged, since it records the host's own tools.
         run: |
-          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/host-identity.c -o "$RUNNER_TEMP/host-identity"
+          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/host-identity.c -o "$RUNNER_TEMP/host-identity"
           "$RUNNER_TEMP/host-identity"
 
       - name: Build the campaign step supervisor
         run: |
           mkdir -p "$RUNNER_TEMP/campaign-step-bin"
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-step.c -o "$RUNNER_TEMP/campaign-step-bin/campaign-step"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/campaign-step.c -o "$RUNNER_TEMP/campaign-step-bin/campaign-step"
           printf '%s\n' "$RUNNER_TEMP/campaign-step-bin" >> "$GITHUB_PATH"
 
 
@@ -1234,7 +1260,7 @@ jobs:
 
       - name: Stage the pinned toolchain from its verified cache
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/setup-benchpress.c -o "$RUNNER_TEMP/setup-benchpress"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/setup-benchpress.c -o "$RUNNER_TEMP/setup-benchpress"
           "$RUNNER_TEMP/setup-benchpress"
 
       - name: Verify the prepared tree and begin only an incomplete block
@@ -1242,7 +1268,7 @@ jobs:
         env:
           BUSTER_CAMPAIGN_HOST: ${{ steps.host.outputs.host }}
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-worker.c -o "$RUNNER_TEMP/campaign-worker"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/campaign-worker.c -o "$RUNNER_TEMP/campaign-worker"
           "$RUNNER_TEMP/campaign-worker" begin "$BUSTER_CAMPAIGN_BLOCK"
 
       - name: Benchmark the lanes
@@ -1277,7 +1303,7 @@ jobs:
       - name: Benchmark the foreign inputs against mold and wild
         id: c024
         # --linkers also times mold's and wild's reading and resolving on one thread on the same command lines, which no
-        # pull request changes: it runs where `changes` doesn't rule it out (foreign_benchmark.c's harness).
+        # pull request changes: it runs where `changes` doesn't rule it out (tools/dev/resolve_benchmark.c's harness).
         if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (needs.changes.outputs.foreign != 'false') }}
         env:
           BUSTER_CAMPAIGN_CASE: c024
@@ -1355,7 +1381,7 @@ jobs:
           BUSTER_CAMPAIGN_CHECKOUT: ${{ steps.campaign_checkout.outcome }}
         run: |
           if [ "$BUSTER_CAMPAIGN_CHECKOUT" = success ]; then
-              clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-worker.c -o "$RUNNER_TEMP/campaign-worker"
+              clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/campaign-worker.c -o "$RUNNER_TEMP/campaign-worker"
               "$RUNNER_TEMP/campaign-worker" finish "$BUSTER_CAMPAIGN_BLOCK" "$BUSTER_CAMPAIGN_OUTCOMES"
           else
               # Window/host refusal precedes checkout. Record it without executing a stale workspace's controller.
@@ -1376,7 +1402,7 @@ jobs:
           retention-days: 90
 
       - name: Compare generated programs with clang and gcc
-        # tools/wavefront/wf_gen.c's fixed cases and its self-test (#5638), once a night: in the snapshot's run, not in the
+        # src/tests/compiler/gen.c's fixed cases and its self-test (#5638), once a night: in the snapshot's run, not in the
         # backlog's. It comes after the block's measurements are sealed and kept, so a failure fails the run and loses none
         # of them. The seal also succeeds where the window or the host was refused before the checkout: campaign_begin tells
         # that the tree and its tools are there, whatever the benchmark did. About half a minute under the lock.
@@ -1419,7 +1445,7 @@ jobs:
       - name: Verify complete campaign coverage on the hosted runner
         id: campaign_collect
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-worker.c -o "$RUNNER_TEMP/campaign-worker"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/campaign-worker.c -o "$RUNNER_TEMP/campaign-worker"
           "$RUNNER_TEMP/campaign-worker" collect "$RUNNER_TEMP/campaign-evidence"
 
       - name: Name the measures that moved past their band
@@ -1466,7 +1492,7 @@ jobs:
           BUSTER_QUALIFICATION_DIGEST: ${{ needs.benchmark-prepare.outputs.bundle_capture_digest }}
         run: |
           set -o pipefail
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/zen5-qualify.c -o "$RUNNER_TEMP/zen5-qualify"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/zen5-qualify.c -o "$RUNNER_TEMP/zen5-qualify"
           "$RUNNER_TEMP/zen5-qualify" report "$RUNNER_TEMP/zen5-qualification" | tee "$RUNNER_TEMP/zen5-qualification-report.tsv" >> "$GITHUB_STEP_SUMMARY"
       - name: Retain the report and differences for the rollout review
         if: always()
@@ -1508,7 +1534,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/campaign-step-bin"
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-step.c -o "$RUNNER_TEMP/campaign-step-bin/campaign-step"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/campaign-step.c -o "$RUNNER_TEMP/campaign-step-bin/campaign-step"
           printf '%s\n' "$RUNNER_TEMP/campaign-step-bin" >> "$GITHUB_PATH"
 
       - name: Exercise the campaign step supervisor through a workflow shell
@@ -1538,7 +1564,7 @@ jobs:
       - name: Qualify pinned build scenarios and receipt controls
         if: ${{ !cancelled() && github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/build-scenarios.c -o "$RUNNER_TEMP/build-scenarios"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/build-scenarios.c -o "$RUNNER_TEMP/build-scenarios"
           "$RUNNER_TEMP/build-scenarios" qualify
 
       # The guide budget, in the required contexts, so that no separate required check is needed.
@@ -1547,48 +1573,59 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/guide-size.c -o "$RUNNER_TEMP/guide-size"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/guide-size.c -o "$RUNNER_TEMP/guide-size"
           "$RUNNER_TEMP/guide-size" --self-test
           "$RUNNER_TEMP/guide-size" check
 
-      # The coding style's one return per function, at the end (#5182): every tracked C source and header under src/
-      # and tools/, against the allowlist of the functions that broke it when the check began, which only shrinks.
+      # The coding style's one return per function, at the end (#5182): every tracked C source and header under src/ but
+      # the samples and the programs that test CI's tools.
       - name: Check one return per function
         if: ${{ !cancelled() }}
         shell: bash
         run: |
           set -euo pipefail
-          clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/single_return" tools/ci/single_return.c
-          git ls-files -z -- 'src/*.[ch]' 'tools/*.[ch]' | "$RUNNER_TEMP/single_return" check
+          clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/single_return" src/buster/tools/ci/single_return.c
+          git ls-files -z -- 'src/*.[ch]' ':!src/samples' ':!src/tests/tools/ci' | "$RUNNER_TEMP/single_return" check
 
       # The coding style's layout rules (#5338): braces, brace placement, one statement a line, one field a
-      # declaration, tabs, goto and macro names in every tracked C source and header under src/ and tools/, and the
+      # declaration, tabs, goto and macro names in the same C sources and headers, and the
       # repository paths their comments and the Markdown files name, against the allowlist of what each file doesn't
-      # pass yet (tools/ci/style-allowed.txt), which only shrinks. Its samples run first.
+      # pass yet (src/buster/tools/ci/style-allowed.txt), which only shrinks. Its samples run first.
       - name: Check the coding style's layout rules
         if: ${{ !cancelled() }}
         shell: bash
         run: |
           set -euo pipefail
-          clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/style" tools/ci/style.c
+          clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/style" src/buster/tools/ci/style.c
           "$RUNNER_TEMP/style" self-test
-          git ls-files -z | "$RUNNER_TEMP/style" check tools/ci/style-allowed.txt
+          git ls-files -z | "$RUNNER_TEMP/style" check src/buster/tools/ci/style-allowed.txt
 
-      # Every test, gate and check has an entry in tests/inventory.txt, and every entry names what there is (#6269): a new
-      # row, gate, suite, fixture or step that runs a command fails here until it has one, or a line in the file's list of
-      # what checks nothing (docs/commands/ci.md, "The inventory").
+      # Files and programs got new places and names in Mod 2 of #6269. A file that a branch from before it brings to an old
+      # place fails here, with its new one (docs/commands/restructure.md).
+      - name: Refuse files in the places that the move left
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/restructure" src/buster/tools/ci/restructure.c
+          "$RUNNER_TEMP/restructure" --self-test
+          "$RUNNER_TEMP/restructure" check
+
+      # Every test, gate and check has an entry in src/tests/inventory.txt, and every entry names what there is (#6269): a
+      # new row, gate, suite, fixture or step that runs a command fails here until it has one, or a line in the file's
+      # list of what checks nothing (docs/commands/ci.md, "The inventory").
       - name: Check the inventory of tests and checks
         if: ${{ !cancelled() }}
         shell: bash
         run: |
           set -euo pipefail
-          clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/inventory" tools/ci/inventory.c
+          clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/inventory" src/buster/tools/ci/inventory.c
           "$RUNNER_TEMP/inventory" --self-test
           "$RUNNER_TEMP/inventory" check
 
       # Informational: the pull request's own commits' sign-off trailers, pinned to its head, in the job summary
-      # (tools/dco/dco.c audit, CONTRIBUTING.md's "Auditing sign-offs"). Missing trailers don't fail it; incomplete
-      # history fails the step, which doesn't fail the job: no required check needs the audit.
+      # (src/buster/tools/ci/dco.c audit, CONTRIBUTING.md's "Auditing sign-offs"). Missing trailers don't fail it;
+      # incomplete history fails the step, which doesn't fail the job: no required check needs the audit.
       - name: Audit the head's commits that the base doesn't reach
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         continue-on-error: true
@@ -1596,7 +1633,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          cc -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/dco" tools/dco/dco.c
+          cc -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/dco" src/buster/tools/ci/dco.c
           status=0
           "$RUNNER_TEMP/dco" audit --base "$BASE" --head "$HEAD" > "$RUNNER_TEMP/audit" || status=$?
           cat "$RUNNER_TEMP/audit"
@@ -1671,8 +1708,8 @@ jobs:
   # pull request is dequeued, or the entry ahead fails) or rebuilds it, it deletes the candidate's branch or points it
   # at the rebuild, and the old run would burn the whole contract. So each candidate, as it starts, cancels the
   # workflow's unfinished merge-queue runs whose branch no longer names their commit and whose commit isn't on main
-  # (tools/ci/nightly-worker.c's `stale`; nightly.c decides). A rebuild is a new candidate, so the runs it replaces go as it
-  # starts. A failed read cancels nothing, and this job never gates the candidate.
+  # (src/buster/tools/ci/nightly-worker.c's `stale`; nightly.c decides). A rebuild is a new candidate, so the runs it
+  # replaces go as it starts. A failed read cancels nothing, and this job never gates the candidate.
   stale:
     name: Cancel invalidated merge-queue candidates
     if: github.event_name == 'merge_group' && github.repository_id == '1421805693'
@@ -1687,14 +1724,14 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          sparse-checkout: tools/ci
+          sparse-checkout: src/buster/tools/ci
       - name: Cancel the runs of candidates GitHub dropped or rebuilt
         continue-on-error: true
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
           "$RUNNER_TEMP/nightly-worker" stale "$RUNNER_TEMP/stale"
 
   # A merge-queue candidate stops at its first failure (#1430, the owner's choice on 2026-11-12), but GitHub's fail-fast
@@ -1785,10 +1822,10 @@ jobs:
         run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel"
 
   # A merge-queue candidate's auxiliary workflows (#1430), each called whole where the candidate's own change (its merge
-  # against its base) touches a path the workflow's pull_request trigger lists: tools/ci/changes.c reads those lists
-  # from the workflows themselves (changes_auxiliary_decide), so the rule is written once. A pull request runs them on
-  # their own triggers. They start after the policy job, as the rows do; the aggregate's coverage step requires every
-  # job of each one called to have succeeded, and each one not called to have run nothing.
+  # against its base) touches a path the workflow's pull_request trigger lists: src/buster/tools/ci/changes.c reads
+  # those lists from the workflows themselves (changes_auxiliary_decide), so the rule is written once. A pull request
+  # runs them on their own triggers. They start after the policy job, as the rows do; the aggregate's coverage step
+  # requires every job of each one called to have succeeded, and each one not called to have run nothing.
   auxiliary-build:
     name: Auxiliary (build.yml)
     needs: [changes, policy]
@@ -1834,8 +1871,10 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 2
           persist-credentials: false
-      # A merge-queue candidate's expected coverage, from this run's own jobs (tools/ci/nightly.c's `coverage`): the
+      # A merge-queue candidate's expected coverage, from this run's own jobs (src/buster/tools/ci/nightly.c's
+      # `coverage`): the
       # vector pool's verdict (its plain and sanitizer configurations), each fuzz campaign, the wavefront gates'
       # verdict, the performance readers' job and every job of each auxiliary workflow the selector named, all completed and successful, and no
       # job of an auxiliary workflow it didn't name. A job missing, skipped, cancelled, failed or timed out, or a row
@@ -1850,8 +1889,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           AUXILIARY: ${{ needs.changes.outputs.auxiliary }}
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
           "$RUNNER_TEMP/nightly-worker" coverage "$RUNNER_TEMP/coverage"
+      # A candidate that changes the restructuring's map has to show each entry of the inventory that belongs to the queue by a step
+      # that succeeded: a job that did says nothing of a step that it skipped (src/buster/tools/ci/receipt.c's `queue`). Any
+      # other candidate only gets the list, and without one it passes too.
+      - name: Check a merge-queue candidate's steps against the inventory
+        if: ${{ github.event_name == 'merge_group' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror src/buster/tools/ci/receipt.c -o "$RUNNER_TEMP/receipt"
+          git diff --no-renames --name-only HEAD^1 HEAD > "$RUNNER_TEMP/files"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100&filter=latest" --jq '.jobs[] | . as $job | (if (.steps | length) == 0 then [{}] else .steps end)[] | ["step", $job.name, ($job.conclusion // ""), (.name // ""), (.conclusion // "")] | @tsv' > "$RUNNER_TEMP/steps.tsv" || : > "$RUNNER_TEMP/steps.tsv"
+          "$RUNNER_TEMP/receipt" queue "$RUNNER_TEMP/steps.tsv" --files "$RUNNER_TEMP/files"
       - name: Require hosted and native correctness before successful qualification
         if: ${{ !cancelled() }}
         env:
@@ -1878,11 +1930,12 @@ jobs:
           PR_DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true }}
         shell: bash
         run: |
-          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/qualification.c -o "$RUNNER_TEMP/qualification"
+          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/qualification.c -o "$RUNNER_TEMP/qualification"
           "$RUNNER_TEMP/qualification"
 
   record:
-    # The run's coverage record (tools/ci/nightly.c's `record`, docs/ci.md): its commit, tree and first parent; the
+    # The run's coverage record (src/buster/tools/ci/nightly.c's `record`, docs/ci.md): its commit, tree and first
+    # parent; the
     # files that pin its protocol and toolchain (its corpus is `-` since #5156); what the selector chose; what it ran,
     # reused, admitted and deferred; the 9700X job's window, native correctness and host; and the outcome they add up to. It is the
     # coverage-record-ATTEMPT artifact, kept 90 days, that the nightly coordinator's ledger harvests. Hosted, after everything. It fails only a nightly run that correctness blocked or
@@ -1945,7 +1998,7 @@ jobs:
           RECORD_MOVES: ${{ needs.benchmarks.outputs.moves }}
           RECORD_PAIRED_BASE: ${{ (inputs.purpose != 'backlog' || inputs.paired_base != '') && needs.evidence.outputs.paired_base || '' }}
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
           "$RUNNER_TEMP/nightly-worker" record "$RUNNER_TEMP/coverage-record"
 
       - name: Keep the coverage record

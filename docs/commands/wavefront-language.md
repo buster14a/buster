@@ -5,7 +5,7 @@ The types beyond the plain ones, the attributes and pragmas that change an objec
 
 ## Types: the word, the code and the rows (#6202)
 
-[The design](../c-types-and-constants.md#contract-1-types) says what a type is. `c_wavefront_type.c` has the rules, one function
+[The design](../c-types-and-constants.md#contract-1-types) says what a type is. `compiler/type.c` has the rules, one function
 each, and lists them in its first comment. The typer, the constant evaluators and the lowering ask there, and none compares type
 words to tell whether two types match.
 
@@ -32,11 +32,11 @@ words to tell whether two types match.
 - **A row belongs to its unit** or to the preamble that the unit shares, and 16,383 are the most. `buster-wf --test`
   (`wf_test_deep_rows`) fills the table and goes one past, which has to fail the compile. So does the function types' table
   (`wf_test_qualified_type_tables`).
-- **Another target's constants** are in `c_wavefront_target.h`. The `target` suite builds `buster-wf-cc` with Windows x64's and has
+- **Another target's constants** are in `compiler/type_target.h`. The `target` suite builds `buster-cc` with Windows x64's and has
   it agree with clang on the static assertions of `diag/windows_types.c`.
 - **Second declarations:** an object has the composite of both types from there on (`wf_declare_again_cold`). While functions are held
   back, `eng->types->redeclared` keeps what it was, and a body that is read late has the type of its own place: at `-O0` by
-  `wf_names_at_cold` and, for one that is expanded in its caller, `wf_ai_names_at`; in `buster-wf-opt` by its log of names.
+  `wf_names_at_cold` and, for one that is expanded in its caller, `wf_ai_names_at`; in `buster-opt` by its log of names.
   A function has the prototype that any of its declarations gives (`wf_fn_has_prototype_cold`): `f()` behind `f(long)`, an old-style
   definition too, takes nothing back, and a later prototype completes it. A block's prototype holds in the block. An old-style
   definition reads what its prototype passes (`wf_fn_passes_as_cold`), which in GNU C can be a `float` or a `char`.
@@ -47,7 +47,8 @@ words to tell whether two types match.
   (`names/names.txt`, `block_*`; step T4).
   At `-O0` an inline function that is held back knows a prototype behind it, which `_Generic` can show (step T4 of
   [#6202](https://github.com/buster14a/buster/issues/6202)).
-- **Fixtures:** `tests/wavefront/values/type_quals.c` names 286 types from every kind of declaration, call and expression, functions
+- **Fixtures:** `src/samples/compiler/values/type_quals.c` names 286 types from every kind of declaration, call and expression,
+  functions
   included; `types.c` computes 186 values with types that have rows, and `deep_pointers.c` reads through up to twelve levels; both against clang, at every tile target. The preamble
   suite's `rows`, `bodies`, `neighbours`, `siblings` and `links` hold the tables' life, and `wf_sema` the rules.
 
@@ -58,7 +59,7 @@ The `-O0` engine compiles `float`, `double` and `long double _Complex` and leave
 two elements' size and alignment, `vec_elem_ty` its element type and `is_vector` false, so it keeps the baked
 24-byte `WfStructInfo`. Its values live in memory like other aggregates, and every operation
 (`wf_emit_cx_binop_cold`, `wf_emit_cx_unary_cold`, `wf_emit_cx_part_cold`, `wf_cx_convert_cold`,
-`wf_cx_to_real_cold` in `c_wavefront_c17_cold.c`) reads its operands' parts from memory, computes in
+`wf_cx_to_real_cold` in `compiler/lower_c17.c`) reads its operands' parts from memory, computes in
 `xmm0`-`xmm3` or on the x87 stack and writes a fresh frame slot, clobbering no general register but R11 (and those a
 real operand's conversion or a library call uses, which save and restore them). Semantics follow clang -O0:
 
@@ -101,7 +102,7 @@ series.
 
 ## Builtins
 
-What a builtin takes and gives is one row of a table in `c_wavefront_lower.c`: `wf_named_builtins` for the ones without a
+What a builtin takes and gives is one row of a table in `compiler/lower.c`: `wf_named_builtins` for the ones without a
 keyword and `wf_keyword_builtins` for the others. The typer (`wf_infer_expr_type_cold`), `-O0`'s emitter
 (`wf_eval_named_builtin_cold`) and B1 (`wf_sink_named_builtin`) read the same row, so a builtin has one type in `sizeof` and
 where it is called, and one count of arguments.
@@ -118,7 +119,7 @@ where it is called, and one count of arguments.
   If one is 128-bit, both emitters use a 256-bit bit pattern, extending each operand by its own signedness, and compare it with the
   re-extended destination after truncation. B1 forms a product from four unsigned 64-bit limb products and corrects its upper half
   for negative inputs. No signed overflow or truncation can hide a mathematical overflow ([#6475](https://github.com/buster14a/buster/issues/6475)).
-- **`memcpy`, `memmove` and `memset`** are the library's functions, called with the row's types (`buster-wf-opt` alone).
+- **`memcpy`, `memmove` and `memset`** are the library's functions, called with the row's types (`buster-opt` alone).
 - **`__builtin_shufflevector`** has as many lanes as it is given, which aren't counted as a call's arguments. B1 takes 64, and a
   function with more gets `-O0`'s code.
 - **`__builtin_constant_p`** has no type for the typer: its value decides whether a cast of it is a null pointer constant
@@ -137,7 +138,7 @@ conversions. A statement-expression initializer is typed with its block's declar
 (`wf_stmt_expr_declare_cold`, with their qualifier bits, put back afterwards), so the
 temporaries of a type-generic `({ __auto_type a_ = (a); ... })` macro and block-local arrays resolve. A
 declaration without a name and an initializer, a braced, `void` or bit-field initializer, and a pointer declarator
-fail with a diagnostic. `tests/wavefront/values/auto_type.c` checks the deduced sizes, `_Generic` types and values
+fail with a diagnostic. `src/samples/compiler/values/auto_type.c` checks the deduced sizes, `_Generic` types and values
 against clang, at every tile target too, and the `values` suite the refusals.
 
 ## IEEE binary128 (`__float128`, `_Float128`, #5600)
@@ -149,7 +150,7 @@ long double (`wf_ty_is_ldouble` is true for both), and a pointer to it keeps the
 give binary128 back. The paths that compute test `wf_ty_is_float128` first (`wf_ty_is_x87` is the 80-bit format
 alone, and `wf_ty_ldouble_same` says two wide types need no conversion):
 
-- **Operations** (`c_wavefront_c17_cold.c`, `wf_emit_f128_*`). A binary128 value lives in memory like a long double.
+- **Operations** (`compiler/lower_c17.c`, `wf_emit_f128_*`). A binary128 value lives in memory like a long double.
   An operation loads its binary128 operands into `xmm0`/`xmm1` before it saves the nine caller-saved general
   registers, calls libgcc (`__addtf3`, `__subtf3`, `__multf3`, `__divtf3`; `__eqtf2`, `__netf2`, `__lttf2`,
   `__letf2`, `__gttf2`, `__getf2`, each relation one signed test of the int result, so NaN compares as C requires;
@@ -169,7 +170,7 @@ alone, and `wf_ty_ldouble_same` says two wide types need no conversion):
   `wf_real_parse`; its `f64_pool` entry indexes `f128_lit_pool`, which only grows, so every copy of
   the token (macro expansions, preamble snapshots) keeps a valid index. A stringized literal whose spelling was lost is
   spelled as an exact hexadecimal constant. A constant holds a binary128 value in its own format (`WfReal`), and
-  initializers and integer constant expressions fold it with `c_wavefront_number.c`'s integer code, so `1.0q / 3` and
+  initializers and integer constant expressions fold it with `compiler/number.c`'s integer code, so `1.0q / 3` and
   `0.1q` are gcc's bits.
 - **Complex.** There is no complex binary128 type: `_Complex __float128` (which gcc does not accept either), complex
   arithmetic with a `__float128` operand (`wf_cx_real_kind` in a function, `wf_type_arithmetic` in a
@@ -369,7 +370,7 @@ clang's object or stop the compile with a diagnostic naming them:
 
 ## Explicit hard-limit failures
 
-Every fixed capacity across `c_wavefront_{base.h,lex.c,intern.c,pp.c,c17_cold.c,lower.c,encode.c}` (floating and integer literal pools, macros, hide-set pool, header cache, pragma-pack stack, string pool, structs/unions, struct fields, arrays, function signatures and `BUSTER_WF_MAX_PARAMS`, undo log, control frames, goto labels, switch cases, label data fixups, symbol aliases, section buffers, `label_off`, `patches`, `relocs`, `syms`, and dynamic `__LINE__` slots) sets `eng->failed = true` and `eng->fail_reason` via `wf_fail_cold` instead of silently dropping or clamping data.
+Every fixed capacity across `src/buster/compiler/{engine.h,lex.c,intern.c,pp.c,lower_c17.c,lower.c,encode.c}` (floating and integer literal pools, macros, hide-set pool, header cache, pragma-pack stack, string pool, structs/unions, struct fields, arrays, function signatures and `BUSTER_WF_MAX_PARAMS`, undo log, control frames, goto labels, switch cases, label data fixups, symbol aliases, section buffers, `label_off`, `patches`, `relocs`, `syms`, and dynamic `__LINE__` slots) sets `eng->failed = true` and `eng->fail_reason` via `wf_fail_cold` instead of silently dropping or clamping data.
 
 ### Type, object, frame and `.bss` size limits (#5311)
 
@@ -387,5 +388,5 @@ the compile stops with exit 1, a `fatal error: wavefront compile failed` message
 
 C17 requires 65,535 bytes in an object. Before the checks, structs from 512 MiB and arrays from 2 GiB compiled with
 exit 0 to wrong sizes and offsets. The checks are `wf_checked_size`, `wf_array_dim`, `wf_frame_sub` and
-`wf_section_end` in `c_wavefront_base.h`; struct layout keeps its running bit offset in 64 bits. `.data`, `.tdata`
+`wf_section_end` in `compiler/engine.h`; struct layout keeps its running bit offset in 64 bits. `.data`, `.tdata`
 and `.rodata` are bounded by their buffers first. Constant-subscript and pointer-arithmetic displacements are #5310.

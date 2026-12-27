@@ -10,12 +10,12 @@ machine code and data into files:
 The lane base layer, the encoder's fixups, the representation, the object
 writer, the direct path's executables (static ones without libc and with it,
 and dynamic PIEs against glibc) and the import, binding and snapshot of the C
-runtime they need were implemented (`src/buster/compiler/lane.c`, `x86_64_encoder.c`,
+runtime they need were implemented (`src/buster/lane.c`, `x86_64_encoder.c`,
 `link.c`, `object_writer.c`, `import.c`, `runtime.c`, `bind.c`,
-`executable.c`, `executable_impl.c`, `dynamic.c` and `snapshot.c`, with generated
+`linker/write.c`, `linker/write_impl.c`, `dynamic.c` and `snapshot.c`, with generated
 test programs in `link_program.c`). #5001 retired the direct path's binding,
 snapshot and dynamic inputs (`bind.c`, `snapshot.c`, `dynamic.c`): every C
-executable was then the foreign objects' link of its objects (`foreign*.c`, the
+executable was then the foreign objects' link of its objects (`linker/*.c`, the
 C driver's `check_driver_mixed_link`), and `benchmark-link` measures link-foreign
 against the other linkers ("The whole link"). The direct path's sections below
 are its record. #5156 then deleted the C compile path itself: the C driver,
@@ -33,8 +33,8 @@ executable writer remain. The document records the measurements on the Ryzen 7
 in, as [the encoder's
 document](https://github.com/buster14a/buster/blob/e89523b587648a83e3fba8e75b093a8c36809900/docs/x86-64-encoder.md) did for the encoder.
 
-`executable.c` retains the shared writer interface, hash helpers and
-unwind/debug readers. `executable_impl.c` contains its private layout, patching
+`linker/write.c` retains the shared writer interface, hash helpers and
+unwind/debug readers. `linker/write_impl.c` contains its private layout, patching
 and output code. DYNAMIC keeps the externally emitted writer and EXECUTABLE
 keeps access to the private bodies for its tests; standalone consumers and a
 configured fuzz DRIVER retain the full module. The
@@ -409,7 +409,7 @@ it, the ELF importer converts foreign inputs into it, the object writer
 serializes it, and the linker lays it out and patches it. The tables are column
 arrays indexed by 32-bit ids, and id 0 of each kind means "none". Final
 addresses and file offsets are 64-bit, so the ids don't put a 4 GiB limit on
-the output. `src/buster/compiler/link.c` implements it, and its orientation
+the output. `src/buster/linker/link.c` implements it, and its orientation
 comment lists the rules its adds enforce.
 
 **Names** (`NameId`) are spellings interned by the front end. Each has its
@@ -508,7 +508,7 @@ relocation, and an executable's patch kernel derives its arithmetic from it:
 | --- | --- | --- | --- |
 | `CALL` | a branch's rel32: `call`, `jmp` or `jcc` | `R_X86_64_PLT32` | S + A − P |
 | `CALL_GOT` | `call` or `jmp [rip + slot]` (`ff 15`, `ff 25`) | `R_X86_64_GOTPCRELX` | G + A − P, or when S is the image's and not an IFUNC, S + A − P with `call` rewritten to `addr32 call` and `jmp` to `jmp` and a `nop` |
-| `LOAD_GOT` | `mov r64, [rip + slot]` | `R_X86_64_REX_GOTPCRELX`: loading a pointer has REX.W | G + A − P, or when S is the image's and not an IFUNC, S + A − P with `mov` rewritten to `lea` |
+| `LOAD_GOT` | `mov r64, [rip + slot]`, or `r32` with a REX prefix | `R_X86_64_REX_GOTPCRELX` | G + A − P, or when S is the image's and not an IFUNC, S + A − P with `mov` rewritten to `lea` |
 | `GOTPCREL` | any other instruction that reads the slot (`push [rip + slot]`) | `R_X86_64_GOTPCREL` | G + A − P, never rewritten |
 | `PC32` | any other RIP-relative operand or rel32, or 4 bytes of data | `R_X86_64_PC32` | S + A − P, checked to fit in int32 |
 | `TPOFF32` | a 32-bit displacement or immediate: `fs:[x@tpoff]` (local-exec), `[rax + x@tpoff]` | `R_X86_64_TPOFF32` | S's offset from the end of the TLS block + A |
@@ -1250,7 +1250,7 @@ has to tell builds apart. The candidates, GB/s on CPU 2, medians of 21 passes:
 | --- | ---: | ---: | ---: | ---: |
 | 8 accumulators, one `vaesenc` per block | 430 | 259 | 308 | 87.5 |
 | 4 accumulators, one `vaesenc` per block | 391 | 222 | 315 | 86.9 |
-| 8 accumulators, two rounds per block (`executable.c`) | 300 | **257** | 294 | 82.7 |
+| 8 accumulators, two rounds per block (`linker/write.c`) | 300 | **257** | 294 | 82.7 |
 | multiply-accumulate, as XXH3, 4 accumulators | 144 | 168 | 157 | 68.4 |
 | reading alone (an XOR of the blocks) | 699 | 258 | 315 | 87.8 |
 
@@ -1338,7 +1338,7 @@ for a new file against 7.4–7.7, the one case where a single writer can win.
 
 Step 4's executables are static and use no libc: no crt objects, no dynamic
 sections, and a `_start` that makes its own system calls, as with `-nostdlib
--static`. `executable_write` (`executable_impl.c`) lays them out, patches them and
+-static`. `executable_write` (`linker/write_impl.c`) lays them out, patches them and
 writes them from the representation, at GNU ld's fixed base, 0x400000:
 
 - **Sections and segments:** the layout above without the dynamic sections.
@@ -1910,7 +1910,7 @@ program as a static PIE as well, and with `--cross-check` against lld's.
   or `LOAD_GOT` with the addend -4 to a symbol of the image's that isn't an
   IFUNC is relaxed as both linkers relax it: `call [rip + slot]` to
   `addr32 call` (`67 e8`), `jmp [rip + slot]` to `jmp` and a `nop`,
-  `mov r64, [rip + slot]` to `lea`, and its target gets no slot unless
+  `mov r64, [rip + slot]` (or `r32` with a REX prefix) to `lea`, and its target gets no slot unless
   another reference reads one. The import gives those kinds only those
   instructions ("Fixups from the encoder"), so the patch rewrites only what
   it may, and the rewrite takes its own forms too, so that a link written
@@ -2357,7 +2357,7 @@ and lld do in an executable (lld's `handleTlsRelocation` with its
   A shared library keeps its calls (`dynamic_shared_inputs` names none).
 - **Producers that don't name it**: `link-foreign`'s dynamic PIEs, whose
   conversion doesn't yet give the writer its `__tls_get_addr`
-  (`foreign_link.c`'s `ExecutableDynamic`), relax nothing and refuse their
+  (`linker/convert.c`'s `ExecutableDynamic`), relax nothing and refuse their
   accesses as before (`ExecutableShared.relaxes_tls` is false for them): a
   general-dynamic access to an import gets no slot and is refused by the
   relocations' check (`EXECUTABLE_ERROR_RELOCATION`), before the patch
@@ -3286,7 +3286,7 @@ link; `foreign_discard_link_orders`). Refused, naming the object and section
 (`FOREIGN_LINK_ERROR_LINK_ORDER`): a dependent whose linked section isn't in
 the output (excluded or unallocated), and a bounded name that sections
 without the flag share, which GNU ld and lld keep in place among the ordered
-ones. `test-foreign`'s `foreign_link_order_test` (`tests/foreign/link-order`)
+ones. `test-foreign`'s `foreign_link_order_test` (`src/samples/linker/link-order`)
 links the issue's reproducers and a table of functions that the layout and the
 input order disagree about, static, static PIE and shared with a dynamic PIE,
 with and without GC, on both paths and on one and three lanes into the same
@@ -3435,7 +3435,7 @@ composition or external-linker oracle for the refusal policy.
 
 #### Foreign COMDAT unwind pruning
 
-`foreign_unwind.c` filters an object's `.eh_frame` while the original
+`linker/unwind.c` filters an object's `.eh_frame` while the original
 section ownership is still available. A unique `R_X86_64_PC32` (or `PC64`)
 relocation at the FDE's initial-address field identifies its original code
 section.
@@ -3468,7 +3468,7 @@ initial-address field, as lld and GNU ld do
 ([#5987](https://github.com/buster14a/buster/issues/5987)); a Develop build of
 this repository joins its parts with `ld.lld -r`.
 
-`foreign_unwind_link.c` applies this only to selected objects with discarded
+`linker/convert_unwind.c` applies this only to selected objects with discarded
 COMDAT or excluded sections, before canonical names and relocation requirements
 are finished. An ordinary conversion doesn't look for orphans, since reading
 every `.eh_frame`'s relocations that early took 0.5% of a link of 512 objects.
@@ -3636,7 +3636,7 @@ points the others' FDEs to it, as lld, mold and GNU ld do
 [measured design](https://github.com/buster14a/buster/issues/5846#issuecomment-7937269449)
 on #5846). It replaced a pass that copied the whole link to do so
 (`foreign_unwind_dedup.c`, 984 lines), took only atoms of one kind of CIE and
-refused shared libraries. "Pooling CIEs" in `executable_impl.c` describes the
+refused shared libraries. "Pooling CIEs" in `linker/write_impl.c` describes the
 steps.
 
 - **The link isn't changed.** An atom that loses a CIE is written as runs of
@@ -3671,7 +3671,7 @@ become 2 (the pass before it removed none of these).
 
 #### Steps 1 to 5, as built
 
-`foreign.c` (the first part of step 7) resolves a command line on a group of
+`linker/resolve.c` (the first part of step 7) resolves a command line on a group of
 lanes and leaves what the later steps read: each loaded object's section
 table, symbol table, COMDAT groups and relocation sections, each global
 name's winner, and each group's fate. `foreign_arguments` takes paths, `-l`
@@ -4077,8 +4077,8 @@ step 8's question, with the exchange's and the winners' first touches.
 
 #### Foreign executables, as built
 
-`foreign_link.c` turns `foreign_run`'s result into the representation, and
-`executable_write` in `executable_impl.c` writes it; `link-foreign`
+`linker/convert.c` turns `foreign_run`'s result into the representation, and
+`executable_write` in `linker/write_impl.c` writes it; `link-foreign`
 ([the command](foreign-driver.md)) puts the two behind a GNU ld command line, as GCC's and clang's drivers give
 it. It writes every kind the direct path writes: static executables (with
 `libc.a`, or without libc), static PIEs, dynamic PIEs and shared libraries
@@ -4209,10 +4209,10 @@ it. It writes every kind the direct path writes: static executables (with
   (one the loader can't bind as a dynamic symbol), which would need an
   `IRELATIVE` relocation that the writer's shared mode doesn't write.
 - **DWARF (#395).** The selected objects' debug sections, which the importer
-  leaves out of the link, are described beside it (`foreign_debug.c`):
+  leaves out of the link, are described beside it (`linker/debug.c`):
   concatenated by name in input order, as GNU ld and lld concatenate them, and
   with `.debug_str` and `.debug_line_str` strings merged by default since #4273
-  (`foreign_debug_strings.c`, [Merged debug strings](foreign-driver.md#merged-debug-strings);
+  (`linker/debug_strings.c`, [Merged debug strings](foreign-driver.md#merged-debug-strings);
   `--no-merge-debug-strings` restores concatenation). Each contribution is
   a part that the writer reads in its input's mapping (#4273): as a lane
   stages a chunk of the output it applies the part's relocations whose fields
@@ -4238,7 +4238,7 @@ it. It writes every kind the direct path writes: static executables (with
 
 **Foreign DWARF strings (#607; superseded by #4273).** The earlier #607
 experiment kept concatenation; #4273 later landed a one-pass streaming hash
-table (`foreign_debug_strings.c`, enabled by default; see
+table (`linker/debug_strings.c`, enabled by default; see
 [Merged debug strings](foreign-driver.md#merged-debug-strings)). The historical
 #607 record below is kept for reference. A locked
 9700X experiment at `92c025e7` reused the existing exact-string producer with
@@ -4353,7 +4353,7 @@ Every output runs and prints what lld's does.
 - **On eight lanes** synth's link took 40.1 ms (`--time`): the resolution
   10.1 and the write 6.5, while the conversion stayed at 20.4 ms on the calling
   thread. wild with its threads takes 24.8 ms and mold 37.3. With the
-  conversion on lanes too (#87, `foreign_link_lanes.c`), it takes 8.8 ms on 8
+  conversion on lanes too (#87, `linker/convert_lanes.c`), it takes 8.8 ms on 8
   lanes and the whole link 27.5 ms on 7, against 54.2 on one; each phase's
   limit is in [linker scaling](linker-scaling.md) ("Complete foreign links").
 - **Small links are the process around them.** `--time` puts a hello world's
@@ -4400,7 +4400,7 @@ loop. The RAD Debugger's base layer has the same (`lane_idx()`,
 `lane_from_task_idx()` in `base_thread_context.h`), and its batch tool, radbin,
 shows how it is used today: it starts its lanes once and runs the whole program
 on them. Lane 0 allocates what the lanes share and broadcasts the pointer, and
-each lane writes its own part of the outputs. `src/buster/compiler/lane.c` has,
+each lane writes its own part of the outputs. `src/buster/lane.c` has,
 in this repository's style:
 
 ```c
@@ -5124,7 +5124,7 @@ and with this document updated with what was measured:
    compiler's state goes through. Linking libc needs step 5's runtime
    snapshot, so the first executables are static ones whose `_start` makes
    system calls, with no libc or crt objects. Done when the tests' programs
-   run. Done: `executable.c`, `test-executable` and `benchmark-executable`
+   run. Done: `linker/write.c`, `test-executable` and `benchmark-executable`
    ("The first executables"): the tests' programs run, written byte for byte
    alike by 1, 2, 3 and 8 lanes.
 5. **The runtime snapshot and the dynamic PIE:** the direct path for programs
@@ -5149,7 +5149,7 @@ and with this document updated with what was measured:
    `test-import` and `benchmark-import`: "The runtime snapshot" and "Step 5's
    phases, data-parallel"); the runtime in the program's link, bound
    (`bind.c`, `test-bind` and `benchmark-bind`: "Step 5's phases,
-   data-parallel"); the dynamic PIE (`executable.c`'s dynamic mode,
+   data-parallel"); the dynamic PIE (`linker/write.c`'s dynamic mode,
    `dynamic.c`, `test-dynamic` and `benchmark-executable`'s PIE rows: "The
    dynamic PIE"); the snapshot itself (`snapshot.c`, `test-snapshot` and
    `benchmark-snapshot`: "The runtime snapshot"), `.eh_frame` for the
@@ -5168,7 +5168,7 @@ and with this document updated with what was measured:
    the members in rounds, their joins in archive order with COMDAT groups
    discarded, and every name bound without a shared library: "Static links,
    as built").
-   The third part is done: the static executable with libc (`executable.c`'s
+   The third part is done: the static executable with libc (`linker/write.c`'s
    mode with `ExecutableOptions.runtime`, `dynamic_static_inputs`,
    `test-static` and `benchmark-executable`'s static rows: IFUNCs through
    `.iplt` and IRELATIVE relocations, the general- and local-dynamic TLS
@@ -5180,7 +5180,7 @@ and with this document updated with what was measured:
    `test-snapshot` and `benchmark-snapshot`'s static rows: "The runtime
    snapshot") and `benchmark-link`'s `-static` rows ("The whole link").
    The fifth part's first half is done: the static PIE (the static PIE's
-   runtime, `runtime_import_static_pie`; `executable.c`'s static PIE with GOT
+   runtime, `runtime_import_static_pie`; `linker/write.c`'s static PIE with GOT
    relaxation and RELR, `dynamic_static_pie_inputs`, and `test-static` and
    `benchmark-executable`'s static PIEs: "The static PIE"). So is GOT
    relaxation in every kind, with lld's sharing of an IFUNC's stub slot ("GOT
@@ -5198,14 +5198,14 @@ and with this document updated with what was measured:
    pass on a corpus.
 
    The first part is done: steps 1 to 5 of "Linking other compilers'
-   objects" (`foreign.c`, `test-foreign` and `benchmark-foreign`: "Steps 1 to
+   objects" (`linker/resolve.c`, `test-foreign` and `benchmark-foreign`: "Steps 1 to
    5, as built"): the command line opened, the archives' indices read alone,
    each round's objects parsed, their records exchanged and resolved, the
    members the link needs loaded in rounds, and COMDAT groups picked, as GNU
    ld picks them where its result doesn't depend on the archives' order and
    as lld does where it does, which the tests check against both.
    The second part is done: the loaded objects into the representation and
-   written by `executable.c` as static executables (with and without libc),
+   written by `linker/write.c` as static executables (with and without libc),
    dynamic PIEs (including their own IFUNCs), position-dependent dynamic
    executables, static PIEs and shared libraries, by `link-foreign`, with
    section GC, CIE pooling and string merging
@@ -5219,7 +5219,7 @@ and with this document updated with what was measured:
    the foreign link's phases on 1 to 8 lanes, one per core, and on the SMT
    siblings to 15, with each phase's limit, those still fastest on 15 bounded
    by the machine's CPUs, past which lanes only lose; the foreign conversion on
-   lanes (`foreign_link_lanes.c`), and `link-foreign` capped at a lane per CPU;
+   lanes (`linker/convert_lanes.c`), and `link-foreign` capped at a lane per CPU;
    and the write method, `pwrite` on tmpfs and btrfs, since mapping the output
    lost on btrfs and was mixed on tmpfs. The lane tests' outputs stay byte for
    byte alike on 1, 2, 3 and 8 lanes.
