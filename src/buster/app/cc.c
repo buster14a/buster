@@ -8,10 +8,10 @@
 #include <buster/compiler/unit.c>
 #define BUSTER_WF_CC_TOOL "buster-cc"
 #define BUSTER_WF_USE_STATIC_FRONT 1
+static WfStaticFront wf_cc_front __attribute__((aligned(BUSTER_WF_HUGE_PAGE)));
 #include "cc_start.c"
 #include <buster/compiler/cli.c>
 
-static WfStaticFront wf_cc_front __attribute__((aligned(BUSTER_WF_HUGE_PAGE)));
 static WfCli wf_cc_cli;
 
 // crtbegin's frame_dummy registers the static binary's .eh_frame at start-up, and libgcc then classifies every FDE:
