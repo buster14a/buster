@@ -35575,7 +35575,9 @@ static bool wf_kr_declarator_cold(const uint8_t* kinds, uint32_t p)
             break;
         }
         const uint8_t before = kinds[lp - 1u];
-        if (before == WF_TOK_IDENT || before == WF_TOK_RPAREN)
+        // In T (*f(k)), the identifier before the pointer group is the result type.
+        const bool group = kinds[lp + 1u] == WF_TOK_STAR || kinds[lp + 1u] == WF_TOK_LPAREN;
+        if (!group && (before == WF_TOK_IDENT || before == WF_TOK_RPAREN))
         {
             uint32_t name = before == WF_TOK_RPAREN ? wf_group_start(kinds, lp - 1u) : lp;
             uint32_t end = lp;

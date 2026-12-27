@@ -4320,6 +4320,8 @@ static void wf_vl_old_declarators(WfFx* fx)
     wf_vl_tile(fx, "krd_pick", BUSTER_WF_VL_SOURCE(fx, "kr_declarator_callee.c"), "-std=c17", 135u, wf_dr_at(fx, "callee-wf.o"));
 
     // The small reproducer at 26 and the same cut at the default target (#6486).
+    wf_dr_write(fx, "call_factory.c", "int use(void); int main(void) { return use() != 42; }\n");
+    const uint32_t callers = wf_dr_run(fx, "gcc", "", "--version") == 127 ? 1u : 2u;
     for (uint32_t pad = 0u; pad < 2u; pad += 1u)
     {
         FILE* const file = fopen(wf_dr_at(fx, "factory.c"), "wb");
@@ -4336,6 +4338,15 @@ static void wf_vl_old_declarators(WfFx* fx)
             if (wf_dr_need(fx, "factory", fx->cc, "", "-std=c17 -w -c factory.c -o factory.o"))
             {
                 wf_vl_tile(fx, "factory", wf_dr_at(fx, "factory.c"), "-std=c17", pad != 0u ? 131072u : 26u, wf_dr_at(fx, "factory.o"));
+                const char* const cut = pad != 0u ? "factory.o" : "tile.o";
+                for (uint32_t c = 0u; c < callers; c += 1u)
+                {
+                    const char* const cc = c == 0u ? fx->clang : "gcc";
+                    if (wf_dr_need(fx, "factory caller", cc, "", "-std=c17 call_factory.c %s -o call_factory", cut))
+                    {
+                        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, wf_dr_at(fx, "call_factory")), "factory must return 42");
+                    }
+                }
             }
         }
     }

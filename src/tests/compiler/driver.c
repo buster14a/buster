@@ -1415,7 +1415,7 @@ static bool wf_test_kr_tiles(void)
         "int g(int) __attribute__((unused)); int (*factory(k))(int) char k; { return k ? g : 0; }",
         "int x __attribute__((aligned(8))); int (*row(a, i))[3] int (*a)[3]; int i; { return a + i; }",
         "int g(void) __attribute__((weak)); int (*(*f(p, k))(int))(int) int (*(*p)(int))(int); char k; { return k ? p : 0; }",
-        "typedef int T; int (*f(k, p))(int) T k; int (*p)(int); { return k ? p : 0; }",
+        "typedef int T; T (*f(k, p))(int) T k; int (*p)(int); { return k ? p : 0; }",
     };
     bool ok = wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES);
     if (ok)
