@@ -4,18 +4,22 @@
 // is the checker of `wf_bench --linker peers`:
 //
 //   check-linked prepare DIR LOCK                      fetches the packages of tools/ci/linked-packages.lock into DIR/root
-//   check-linked check DIR FOLDER OUTPUT LINKER [OPTION...]   0 if OUTPUT is right, 1 if not
+//   check-linked check DIR FOLDER OUTPUT LINKER [OPTION...]   0 if OUTPUT is right, 1 if not, 3 if it is right in part
+//   check-linked lacks DIR FOLDER OUTPUT              what OUTPUT needs that neither FOLDER nor the packages have
 //
 // OUTPUT was made in FOLDER with `LINKER @rsp -o OUTPUT OPTION...`. DIR has `root` from the first step, and by name or as
-// symbolic links `sandbox` (tools/ci/sandbox.c), `compiler` (a build's, for test-foreign-corpus) and the linkers `buster-ld`
-// and `ld.lld`. What is learned of a link once, for all of its outputs, stays in DIR/links/NAME.
+// symbolic links `sandbox` (tools/ci/sandbox.c), `compiler` (a build's, for test-foreign-corpus), `absent`
+// (tools/ci/linked-absent.lock) and the linkers `buster-ld` and `ld.lld`. What is learned of a link once, for all of its outputs,
+// stays in DIR/links/NAME, by the contents of the link's files.
 //
 // Checked are, each with a line of its own:
-//   fields    its relocated fields, by test-foreign-corpus --output, and for a stripped output that -s changed nothing else;
-//   names     the libraries that it needs, the names that it exports with their versions, and those it leaves undefined,
-//             beside lld's output;
+//   fields    its relocated fields, by test-foreign-corpus --output, for the files that this link of it loaded, and for a stripped
+//             output that -s changed nothing else;
+//   names     beside lld's output, the libraries that it needs, the names that it exports with their versions, and the library that
+//             each import comes from;
 //   isolated  that the linker writes the same bytes with nothing there but the folder, itself and its libraries;
-//   starts    that the program starts, or the library loads with all of its names;
+//   starts    that the program starts, or the library loads with all of its names. Nothing may be missing but what `absent` lists
+//             for the link, which gets stand-ins: it is right in part then;
 //   works     that it does a small piece of its work, where that needs no display.
 
 #define _GNU_SOURCE
@@ -40,8 +44,8 @@
 #include <unistd.h>
 
 #define BUSTER_LINKED_WORDS 1024
-// Of the names that lld exports, how many another linker may leave out: a copy of a COMDAT group that it keeps from another
-// file brings other vague names with it.
+// Of the names that lld exports, how many another linker may leave out or have beside them: a copy of a COMDAT group that it keeps
+// from another file brings other vague names with it.
 #define BUSTER_LINKED_NAMES_LEFT 10000
 
 extern char** environ;
@@ -232,6 +236,7 @@ typedef struct LinkedName LinkedName;
 struct LinkedName
 {
     const char* text; // with its version, NAME@VERSION or NAME@@VERSION
+    const char* library; // the one that an import's version is of, "-" for none
     bool weak;
 };
 
@@ -254,11 +259,16 @@ struct LinkedFile
     bool valid;
 };
 
-static void linked_add(LinkedNames* names, const char* text, bool weak)
+static void linked_add_from(LinkedNames* names, const char* text, bool weak, const char* library)
 {
     names->items = linked_grow(names->items, &names->capacity, names->count, sizeof(names->items[0]));
-    names->items[names->count] = (LinkedName){ .text = text, .weak = weak };
+    names->items[names->count] = (LinkedName){ .text = text, .library = library, .weak = weak };
     names->count += 1;
+}
+
+static void linked_add(LinkedNames* names, const char* text, bool weak)
+{
+    linked_add_from(names, text, weak, "-");
 }
 
 static int linked_compare(const void* a, const void* b)
@@ -326,7 +336,9 @@ static LinkedFile linked_read(const char* path)
     const uint64_t strings_size = strings != NULL && strings_section->sh_size != 0 && strings[strings_section->sh_size - 1] == '\0' ? strings_section->sh_size : 0;
     const Elf64_Sym* table = strings_size != 0 ? (const Elf64_Sym*)(const void*)linked_part(bytes, size, symbols->sh_offset, symbols->sh_size) : NULL;
     static const char* names[32768];
+    static const char* libraries[32768];
     memset(names, 0, sizeof(names));
+    memset(libraries, 0, sizeof(libraries));
     const char* need = needs != NULL ? linked_part(bytes, size, needs->sh_offset, needs->sh_size) : NULL;
     for (uint64_t at = 0, i = 0; need != NULL && i < needs->sh_info && at + sizeof(Elf64_Verneed) <= needs->sh_size; i += 1)
     {
@@ -337,6 +349,7 @@ static LinkedFile linked_read(const char* path)
             Elf64_Vernaux version;
             memcpy(&version, need + part, sizeof(version));
             names[version.vna_other & 0x7fff] = version.vna_name < strings_size ? strings + version.vna_name : NULL;
+            libraries[version.vna_other & 0x7fff] = one.vn_file < strings_size ? strings + one.vn_file : NULL;
             part += version.vna_next;
         }
         at += one.vn_next;
@@ -375,7 +388,8 @@ static LinkedFile linked_read(const char* path)
         if (binding != STB_LOCAL && text[0] != '\0' && !versions_own && (!defined || (visibility != STV_HIDDEN && visibility != STV_INTERNAL)))
         {
             const char* full = version == NULL ? text : linked_text("%s%s%s", text, defined && (index & 0x8000) == 0 ? "@@" : "@", version);
-            linked_add(defined ? &result.exported : &result.undefined, full, binding == STB_WEAK);
+            const char* library = defined ? NULL : libraries[index & 0x7fff];
+            linked_add_from(defined ? &result.exported : &result.undefined, full, binding == STB_WEAK, library != NULL ? library : "-");
         }
     }
     const Elf64_Dyn* entries = dynamic != NULL ? (const Elf64_Dyn*)(const void*)linked_part(bytes, size, dynamic->sh_offset, dynamic->sh_size) : NULL;
@@ -406,7 +420,7 @@ static void linked_keep(const LinkedFile* file, const char* path)
     {
         for (size_t i = 0; i < lists[l]->count; i += 1)
         {
-            fprintf(out, "%s %s %s\n", words[l], lists[l]->items[i].weak ? "weak" : "strong", lists[l]->items[i].text);
+            fprintf(out, "%s %s %s %s\n", words[l], lists[l]->items[i].weak ? "weak" : "strong", lists[l]->items[i].library, lists[l]->items[i].text);
         }
     }
     linked_expect(fprintf(out, "end\n") > 0 && fclose(out) == 0, "writing the names");
@@ -422,12 +436,13 @@ static LinkedFile linked_kept(const char* path)
     {
         line[strcspn(line, "\n")] = '\0';
         char* strength = strchr(line, ' ');
-        char* name = strength != NULL ? strchr(strength + 1, ' ') : NULL;
+        char* library = strength != NULL ? strchr(strength + 1, ' ') : NULL;
+        char* name = library != NULL ? strchr(library + 1, ' ') : NULL;
         result.valid = strcmp(line, "end") == 0;
         if (name != NULL)
         {
             LinkedNames* names = line[0] == 'n' ? &result.needed : line[0] == 'e' ? &result.exported : &result.undefined;
-            linked_add(names, linked_text("%s", name + 1), strncmp(strength + 1, "weak ", 5) == 0);
+            linked_add_from(names, linked_text("%s", name + 1), strncmp(strength + 1, "weak ", 5) == 0, linked_text("%.*s", (int)(name - library - 1), library + 1));
         }
     }
     if (in != NULL)
@@ -455,6 +470,7 @@ struct Linked
     const char* work;    // for this check alone
     const char* hash;
     uint32_t failures;
+    bool part; // whether it only starts with stand-ins
 };
 
 __attribute__((format(printf, 4, 5))) static void linked_say(Linked* linked, const char* what, bool right, const char* format, ...)
@@ -483,12 +499,12 @@ static LinkedWords linked_command(const Linked* linked, const char* response, co
     return result;
 }
 
-// What is learned of a link once: the files that it loads, as buster-ld names them, with the hash of that output, and lld's
-// dynamic names. A changed linker or input gets a folder of its own.
+// What is learned of a link once: lld's dynamic names. Another lld or other bytes in the link's folder get a folder of their own: a
+// file's size and time don't tell its contents.
 static void linked_learn(Linked* linked)
 {
-    const char* key = linked_ask(linked_text("{ sha256sum '%s/buster-ld' '%s/ld.lld'; cd '%s' && find . -printf '%%p %%s %%T@ %%l\\n' | LC_ALL=C sort; } | sha256sum | cut -c1-16", linked_plain(linked->directory), linked->directory,
-                                             linked_plain(linked->folder)));
+    const char* key = linked_ask(linked_text("{ sha256sum < '%s/ld.lld'; cd '%s' && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -P 8 -n 256 sha256sum | LC_ALL=C sort -k 2 && find . -type l -printf '%%p -> %%l\\n' | LC_ALL=C sort; } | sha256sum | cut -c1-16",
+                                             linked_plain(linked->directory), linked_plain(linked->folder)));
     linked_expect(strlen(key) == 16, "naming what is learned");
     linked->learned = linked_text("%s/links/%s-%s", linked->directory, strrchr(linked->folder, '/') + 1, key);
     if (access(linked_text("%s/done", linked->learned), F_OK) != 0)
@@ -497,15 +513,6 @@ static void linked_learn(Linked* linked)
         linked_expect(linked_shell(linked_text("mkdir -p '%s' && rm -rf '%s'", made, linked->learned)) == 0, "making a folder");
         const char* output = linked_text("%s/output", made);
         LinkedWords words = { 0 };
-        linked_word(&words, linked_text("%s/buster-ld", linked->directory));
-        linked_word(&words, "@rsp");
-        linked_word(&words, "--trace");
-        linked_word(&words, "-o");
-        linked_word(&words, output);
-        linked_expect(linked_run(&words, linked->folder, linked_text("%s/trace", made), NULL) == 0, "buster-ld's link with --trace");
-        linked_expect(linked_shell(linked_text("sha256sum < '%s' | cut -c1-64 > '%s/traced'", output, made)) == 0, "hashing buster-ld's output");
-        unlink(output);
-        words = (LinkedWords){ 0 };
         linked_word(&words, linked_text("%s/ld.lld", linked->directory));
         linked_word(&words, "@rsp");
         linked_word(&words, "-o");
@@ -517,6 +524,79 @@ static void linked_learn(Linked* linked)
         unlink(output);
         linked_expect(linked_shell(linked_text("touch '%s/done' && mv '%s' '%s'", made, made, linked->learned)) == 0, "keeping what was learned");
     }
+}
+
+// The files that a trace names, by their resolved paths, each with its member's name; in order.
+static LinkedNames linked_files(const char* trace, const char* folder)
+{
+    LinkedNames result = { 0 };
+    char* line = NULL;
+    size_t room = 0;
+    char* last = linked_text("%s", "");
+    char* resolved = NULL;
+    FILE* in = fopen(trace, "r");
+    while (in != NULL && getline(&line, &room, in) > 0)
+    {
+        line[strcspn(line, "\n")] = '\0';
+        char* path = strncmp(line, "trace: ", 7) == 0 ? line + 7 : line;
+        char* member = path[0] != '\0' && path[strlen(path) - 1] == ')' ? strrchr(path, '(') : NULL;
+        const char* name = member != NULL ? linked_text("%s", member) : "";
+        if (member != NULL)
+        {
+            *member = '\0';
+        }
+        if (strcmp(path, last) != 0)
+        {
+            last = linked_text("%s", path);
+            resolved = realpath(path[0] == '/' ? path : linked_text("%s/%s", folder, path), NULL);
+        }
+        if (resolved != NULL)
+        {
+            linked_add(&result, linked_text("%s%s", resolved, name), false);
+        }
+    }
+    if (in != NULL)
+    {
+        fclose(in);
+    }
+    free(line);
+    linked_sort(&result);
+    return result;
+}
+
+// The files that the output's own link loaded, as --trace names them, or NULL with the reason in `why`. The linker says it itself,
+// with its options, if it writes the same bytes again. mold also names members that it didn't load, and wild has no such option:
+// they get buster-ld's, with the same options, all of which mold has to name too. test-foreign-corpus --output refuses the
+// output if it has a name that isn't one of the files'.
+static const char* linked_trace(const Linked* linked, const char** why)
+{
+    const char* result = linked_text("%s/trace", linked->work);
+    const char* made = linked_text("%s/traced", linked->work);
+    LinkedWords words = linked_command(linked, "@rsp", made);
+    linked_word(&words, "--trace");
+    const bool same = linked_run(&words, linked->folder, result, linked_text("%s/trace.log", linked->work)) == 0 && strcmp(linked_hash(made), linked->hash) == 0;
+    const bool named = same && linked_shell(linked_text("test -s '%s'", result)) == 0;
+    const bool wide = named && linked_shell(linked_text("grep -q '^trace: ' '%s'", result)) == 0;
+    *why = "the files that it says itself";
+    if (!named || wide)
+    {
+        const char* ours = linked_text("%s/trace.ours", linked->work);
+        words = linked_command(linked, "@rsp", made);
+        words.items[0] = linked_text("%s/buster-ld", linked->directory);
+        linked_word(&words, "--trace");
+        const bool traced = linked_run(&words, linked->folder, ours, linked_text("%s/trace.log", linked->work)) == 0;
+        const LinkedNames files = linked_files(ours, linked->folder);
+        const LinkedNames named_by_it = wide ? linked_files(result, linked->folder) : files;
+        bool among = traced && files.count != 0;
+        for (size_t f = 0; among && f < files.count; f += 1)
+        {
+            among = linked_find(&named_by_it, files.items[f].text) != NULL;
+        }
+        *why = !traced ? "it doesn't say which files it loaded, and buster-ld doesn't take its options" : !among ? "buster-ld loaded a file that it doesn't name" : "buster-ld's files, as its names confirm";
+        result = among ? ours : NULL;
+    }
+    unlink(made);
+    return result;
 }
 
 // Whether the response file strips the output; then one without that is written to `path`.
@@ -546,10 +626,8 @@ static bool linked_unstripped(const Linked* linked, const char* path)
 static void linked_check_fields(Linked* linked)
 {
     const char* base = strrchr(linked->linker, '/') + 1;
-    const bool ours = strcmp(linked_hash(linked->linker), linked_hash(linked_text("%s/buster-ld", linked->directory))) == 0;
-    const char* traced = linked_ask(linked_text("cat '%s/traced'", linked->learned));
-    // The link that named the files is this one only if it wrote the same bytes.
-    const bool same = !ours || strcmp(traced, linked->hash) == 0;
+    const char* files = "";
+    const char* trace = linked_trace(linked, &files);
     const char* response = linked_text("%s/unstripped", linked->work);
     const char* twin = linked_text("%s/twin/output", linked->work);
     const bool strips = linked_unstripped(linked, response);
@@ -560,13 +638,13 @@ static void linked_check_fields(Linked* linked)
     linked_word(&words, "--output");
     linked_word(&words, linked->folder);
     linked_word(&words, linked->output);
-    linked_word(&words, linked_text("%s/trace", linked->learned));
+    linked_word(&words, trace != NULL ? trace : "");
     // lld and the linkers made from it.
     if (strstr(base, "lld") != NULL || strcmp(base, "auld") == 0 || strcmp(base, "bald") == 0)
     {
         linked_word(&words, "--redirects");
     }
-    if (strips)
+    if (strips && trace != NULL)
     {
         const LinkedWords command = linked_command(linked, linked_text("@%s", response), twin);
         made = linked_run(&command, linked->folder, NULL, linked_text("%s/twin.log", linked->work)) == 0;
@@ -574,46 +652,111 @@ static void linked_check_fields(Linked* linked)
         linked_word(&words, twin);
     }
     const char* log = linked_text("%s/fields.log", linked->work);
-    const int status = made ? linked_run(&words, NULL, log, NULL) : 1;
-    const char* line = linked_ask(linked_text("grep -m 1 'contents:' '%s' | sed 's/^ *[^:]*: //; s/ (\\([0-9]* debug sections with [0-9]* fields\\), .*skipped/, \\1, skipped/; s/ (.*skipped/, skipped/; s/)$//'", log));
-    linked_say(linked, "fields", status == 0 && same && made, "%s%s%s", line, strips ? "; without -s the same program" : "", !same ? "; buster-ld wrote other bytes with --trace" : !made ? "; no link without -s" : "");
-    if (status != 0)
+    const int status = made && trace != NULL ? linked_run(&words, NULL, log, NULL) : 1;
+    const char* line = trace == NULL ? "" : linked_ask(linked_text("grep -m 1 'contents:' '%s' | sed 's/^ *[^:]*: //; s/ (\\([0-9]* debug sections with [0-9]* fields\\), .*skipped/, \\1, skipped/; s/ (.*skipped/, skipped/; s/)$//'", log));
+    linked_say(linked, "fields", status == 0 && made && trace != NULL, "%s%s%s%s", line, line[0] != '\0' ? "; " : "", files, trace == NULL ? "" : !made ? "; no link without -s" : strips ? "; without -s the same program" : "");
+    if (status != 0 && trace != NULL)
     {
         (void)linked_shell(linked_text("tail -n 5 '%s'", log));
     }
     unlink(twin);
 }
 
-static void linked_check_names(Linked* linked, const LinkedFile* file)
+// The folder's libraries, for the names that an output takes from another one than lld's does: an older C library has some of
+// its names, at one version, in two files. Each is read once.
+typedef struct LinkedProvider LinkedProvider;
+struct LinkedProvider
 {
-    const LinkedFile lld = linked_kept(linked_text("%s/names", linked->learned));
-    bool needed = lld.valid && file->valid && lld.needed.count == file->needed.count;
-    for (size_t i = 0; needed && i < lld.needed.count; i += 1)
+    const char* soname;
+    LinkedNames exported;
+};
+
+static LinkedProvider* linked_providers;
+static size_t linked_provider_count;
+static size_t linked_provider_room;
+
+static int linked_provider(const char* path, const struct stat* status, int kind, struct FTW* walk)
+{
+    const char* name = path + walk->base;
+    char magic[4] = "";
+    const int file = (kind == FTW_F || kind == FTW_SL) && strstr(name, ".so") != NULL ? open(path, O_RDONLY | O_CLOEXEC) : -1;
+    (void)status;
+    if (file >= 0 && read(file, magic, sizeof(magic)) == sizeof(magic) && memcmp(magic, ELFMAG, SELFMAG) == 0)
     {
-        needed = linked_find(&file->needed, lld.needed.items[i].text) != NULL;
+        const LinkedFile library = linked_read(path);
+        linked_providers = linked_grow(linked_providers, &linked_provider_room, linked_provider_count, sizeof(linked_providers[0]));
+        linked_providers[linked_provider_count] = (LinkedProvider){ .soname = library.soname != NULL ? library.soname : linked_text("%s", name), .exported = library.exported };
+        linked_provider_count += 1;
+    }
+    if (file >= 0)
+    {
+        close(file);
+    }
+    return 0;
+}
+
+// Whether a library of the link's folder has an import, NAME@VERSION, at that version.
+static bool linked_provides(const Linked* linked, const char* library, const char* text)
+{
+    if (linked_provider_count == 0)
+    {
+        linked_expect(nftw(linked->folder, linked_provider, 32, FTW_PHYS) == 0, "reading the folder's libraries");
+    }
+    const char* version = strchr(text, '@');
+    const char* defaulted = version != NULL ? linked_text("%.*s@%s", (int)(version - text), text, version) : text;
+    bool result = false;
+    for (size_t i = 0; !result && i < linked_provider_count; i += 1)
+    {
+        result = strcmp(linked_providers[i].soname, library) == 0 && (linked_find(&linked_providers[i].exported, text) != NULL || linked_find(&linked_providers[i].exported, defaulted) != NULL);
+    }
+    return result;
+}
+
+static void linked_check_names(Linked* linked, const LinkedFile* file, const LinkedFile* lld)
+{
+    bool needed = lld->valid && file->valid && lld->needed.count == file->needed.count;
+    for (size_t i = 0; needed && i < lld->needed.count; i += 1)
+    {
+        needed = linked_find(&file->needed, lld->needed.items[i].text) != NULL;
     }
     size_t left = 0;
     const char* first = "";
-    for (size_t i = 0; i < lld.exported.count; i += 1)
+    for (size_t i = 0; i < lld->exported.count; i += 1)
     {
-        const bool there = linked_find(&file->exported, lld.exported.items[i].text) != NULL;
-        first = !there && left == 0 ? lld.exported.items[i].text : first;
+        const bool there = linked_find(&file->exported, lld->exported.items[i].text) != NULL;
+        first = !there && left == 0 ? lld->exported.items[i].text : first;
         left += there ? 0 : 1;
     }
     size_t more = 0;
+    const char* first_more = "";
     for (size_t i = 0; i < file->exported.count; i += 1)
     {
-        more += linked_find(&lld.exported, file->exported.items[i].text) == NULL ? 1 : 0;
+        const bool there = linked_find(&lld->exported, file->exported.items[i].text) != NULL;
+        first_more = !there && more == 0 ? file->exported.items[i].text : first_more;
+        more += there ? 0 : 1;
     }
-    // An undefined name that isn't there is no fault: a linker may drop a weak one, relax a call of __tls_get_addr, or collect
-    // what used it. Whether a reference reaches its name is for the fields' check.
+    // An import comes from the same library, by its version, which its text has, or from another one that has it too, as
+    // libpthread.so.0 and libc.so.6 have some. One that lld's output doesn't have has to be one that
+    // the link's files refer to, which the fields' check looks at, and there when the program starts. One that is only lld's is
+    // no fault: a linker may drop a weak one, relax a call of __tls_get_addr, or collect what used it. Neither is a weak one that
+    // is strong in lld's output, as wild writes many: it has to be there too when the program starts.
     size_t lost = 0;
-    for (size_t i = 0; i < lld.undefined.count; i += 1)
+    size_t moved = 0;
+    size_t weakened = 0;
+    const char* first_moved = "";
+    for (size_t i = 0; i < lld->undefined.count; i += 1)
     {
-        lost += linked_find(&file->undefined, lld.undefined.items[i].text) != NULL ? 0 : 1;
+        const LinkedName* name = linked_find(&file->undefined, lld->undefined.items[i].text);
+        const bool other = name != NULL && strcmp(name->library, lld->undefined.items[i].library) != 0 && (linked_find(&file->needed, name->library) == NULL || !linked_provides(linked, name->library, name->text));
+        first_moved = other && moved == 0 ? name->text : first_moved;
+        lost += name != NULL ? 0 : 1;
+        moved += other ? 1 : 0;
+        weakened += name != NULL && name->weak && !lld->undefined.items[i].weak ? 1 : 0;
     }
-    linked_say(linked, "names", needed && left <= lld.exported.count / BUSTER_LINKED_NAMES_LEFT, "%zu libraries%s, %zu names exported beside lld's %zu (%zu missing%s%s, %zu more), %zu undefined beside its %zu (%zu missing)", file->needed.count,
-               needed ? "" : " (other ones than lld's)", file->exported.count, lld.exported.count, left, left != 0 ? ", first " : "", first, more, file->undefined.count, lld.undefined.count, lost);
+    const size_t most = lld->exported.count / BUSTER_LINKED_NAMES_LEFT;
+    linked_say(linked, "names", needed && left <= most && more <= most && moved == 0, "%zu libraries%s, %zu names exported beside lld's %zu (%zu missing%s%s, %zu more%s%s), %zu imports beside its %zu (%zu missing, %zu weak that are strong there%s%s)", file->needed.count,
+               needed ? "" : " (other ones than lld's)", file->exported.count, lld->exported.count, left, left != 0 ? ", first " : "", first, more, more != 0 ? ", first " : "", first_more, file->undefined.count, lld->undefined.count, lost, weakened,
+               moved != 0 ? ", from another library " : "", first_moved);
 }
 
 static LinkedWords linked_sandbox(const Linked* linked, uint32_t seconds)
@@ -696,6 +839,8 @@ static const LinkedProgram linked_programs[] = {
     { .name = "libmergedlo.so", .library = true },
     { .name = "pytorch", .library = true, .work = { "_ZN2at15get_num_threadsEv" }, .worked = "answers" },
     { .name = "tensorflow", .library = true, .work = { "TF_Version" }, .worked = "2.21" },
+    // tests/ci/check-linked.c's.
+    { .name = "fixture", .start = { "--version" }, .started = "fixture 1", .work = { "work" }, .worked = "fixture 1" },
 };
 
 // Whether a library of this name belongs to the C or C++ library: those come from the packages, as they have to fit the
@@ -750,33 +895,101 @@ static int linked_library(const char* path, const struct stat* status, int kind,
     return 0;
 }
 
-// Links of the folder's libraries by their names go to `own`, and a library with stand-ins to `stand/in.so`: for what the
-// output, or a library that comes with it, takes from a program or a library that the suite doesn't have. Each stands for a
-// function that returns 0, but for allocators, and flags and tables, which are zeros. Returns how many there are.
-static size_t linked_stand_ins(const Linked* linked, const LinkedFile* output)
+// What a link needs that the suite doesn't have, from `absent`: lines of LINK KIND NAME [CALLEE|BYTES]. A `library` is an empty one,
+// a `function` returns 0, an `allocator` calls the function that is named, and `data` is zeros.
+typedef struct LinkedAbsent LinkedAbsent;
+struct LinkedAbsent
 {
-    linked_libraries_own = true;
-    linked_expect(nftw(linked->folder, linked_library, 32, FTW_PHYS) == 0, "reading the folder's libraries");
-    linked_libraries_own = false;
-    linked_expect(nftw(linked_text("%s/root", linked->directory), linked_library, 32, FTW_PHYS) == 0, "reading the packages' libraries");
-    for (size_t i = 0; i < linked_library_count; i += 1)
+    char kind[16];
+    char name[1024];
+    char value[64];
+};
+
+typedef struct LinkedAbsents LinkedAbsents;
+struct LinkedAbsents
+{
+    LinkedAbsent* items;
+    size_t count;
+    size_t capacity;
+};
+
+static LinkedAbsents linked_absents(const char* directory, const char* link)
+{
+    LinkedAbsents result = { 0 };
+    char* line = NULL;
+    size_t room = 0;
+    FILE* file = fopen(linked_text("%s/absent", directory), "r");
+    linked_expect(file != NULL, "opening the list of what the suite doesn't have (DIR/absent)");
+    while (getline(&line, &room, file) > 0)
     {
-        if (linked_libraries[i].own)
+        char of[128];
+        LinkedAbsent one = { 0 };
+        const int read = sscanf(line, "%127s %15s %1023s %63s", of, one.kind, one.name, one.value);
+        const bool valued = strcmp(one.kind, "allocator") == 0 || strcmp(one.kind, "data") == 0;
+        const bool plain = strcmp(one.kind, "library") == 0 || strcmp(one.kind, "function") == 0;
+        if (line[0] != '#' && line[0] != '\n')
         {
-            (void)!symlink(linked_text("/link%s", linked_libraries[i].path + strlen(linked->folder)), linked_text("%s/own/%s", linked->work, linked_libraries[i].soname));
+            if ((!valued || read != 4) && (!plain || read != 3))
+            {
+                linked_die("the list of what the suite doesn't have has a line that isn't understood: %s", line);
+            }
+            if (strcmp(of, link) == 0)
+            {
+                result.items = linked_grow(result.items, &result.capacity, result.count, sizeof(result.items[0]));
+                result.items[result.count] = one;
+                result.count += 1;
+            }
         }
     }
+    fclose(file);
+    free(line);
+    return result;
+}
+
+static const LinkedAbsent* linked_absent(const LinkedAbsents* absents, bool library, const char* name)
+{
+    const LinkedAbsent* result = NULL;
+    for (size_t i = 0; result == NULL && i < absents->count; i += 1)
+    {
+        result = (strcmp(absents->items[i].kind, "library") == 0) == library && strcmp(absents->items[i].name, name) == 0 ? &absents->items[i] : NULL;
+    }
+    return result;
+}
+
+// What an output needs, itself and by the libraries that come with it: the names that they define, and what is missing.
+typedef struct LinkedClosure LinkedClosure;
+struct LinkedClosure
+{
+    LinkedNames defined;
+    LinkedNames missing;   // names, each once, weak where the output alone refers to it and lets it be missing
+    LinkedNames libraries; // that nobody has
+};
+
+static const char* linked_bare(const char* text)
+{
+    return linked_text("%.*s", (int)strcspn(text, "@"), text);
+}
+
+// `lld` has the names of lld's output, or is NULL: an import that is strong there has to be there, also where this output has it
+// as a weak one.
+static LinkedClosure linked_closure(const char* directory, const char* folder, const LinkedFile* output, const LinkedFile* lld)
+{
+    linked_libraries_own = true;
+    linked_expect(nftw(folder, linked_library, 32, FTW_PHYS) == 0, "reading the folder's libraries");
+    linked_libraries_own = false;
+    // Below the root may be links to the machine's own folders, as in the test.
+    linked_expect(nftw(linked_text("%s/root/usr/", directory), linked_library, 32, FTW_PHYS) == 0, "reading the packages' libraries");
+    LinkedClosure result = { 0 };
     LinkedNames wanted = output->needed;
-    LinkedNames defined = { 0 };
-    LinkedNames missing = { 0 };
-    LinkedNames absent = { 0 };
+    LinkedNames undefined = { 0 };
     for (size_t i = 0; i < output->exported.count; i += 1)
     {
-        linked_add(&defined, output->exported.items[i].text, false);
+        linked_add(&result.defined, linked_bare(output->exported.items[i].text), false);
     }
     for (size_t i = 0; i < output->undefined.count; i += 1)
     {
-        linked_add(&missing, output->undefined.items[i].text, false);
+        const LinkedName* there = lld != NULL ? linked_find(&lld->undefined, output->undefined.items[i].text) : NULL;
+        linked_add(&undefined, linked_bare(output->undefined.items[i].text), output->undefined.items[i].weak && (there == NULL || there->weak));
     }
     for (size_t w = 0; w < wanted.count; w += 1)
     {
@@ -795,47 +1008,120 @@ static size_t linked_stand_ins(const Linked* linked, const LinkedFile* output)
                 }
                 for (size_t k = 0; k < file.exported.count; k += 1)
                 {
-                    linked_add(&defined, file.exported.items[k].text, false);
+                    linked_add(&result.defined, linked_bare(file.exported.items[k].text), false);
                 }
                 for (size_t k = 0; k < file.undefined.count; k += 1)
                 {
                     if (!file.undefined.items[k].weak)
                     {
-                        linked_add(&missing, file.undefined.items[k].text, false);
+                        linked_add(&undefined, linked_bare(file.undefined.items[k].text), false);
                     }
                 }
             }
         }
-        if (!found)
+        bool again = false;
+        for (size_t i = 0; !again && i < result.libraries.count; i += 1)
         {
-            linked_add(&absent, wanted.items[w].text, false);
+            again = strcmp(result.libraries.items[i].text, wanted.items[w].text) == 0;
+        }
+        if (!found && !again)
+        {
+            linked_add(&result.libraries, wanted.items[w].text, false);
         }
     }
-    // By their names without versions.
-    for (size_t i = 0; i < defined.count; i += 1)
+    linked_sort(&result.defined);
+    linked_sort(&undefined);
+    linked_sort(&result.libraries);
+    for (size_t i = 0; i < undefined.count; i += 1)
     {
-        defined.items[i].text = linked_text("%.*s", (int)strcspn(defined.items[i].text, "@"), defined.items[i].text);
+        const char* text = undefined.items[i].text;
+        LinkedName* before = result.missing.count != 0 ? &result.missing.items[result.missing.count - 1] : NULL;
+        if (before != NULL && strcmp(text, before->text) == 0)
+        {
+            before->weak = before->weak && undefined.items[i].weak;
+        }
+        else if (linked_find(&result.defined, text) == NULL)
+        {
+            linked_add(&result.missing, text, undefined.items[i].weak);
+        }
     }
-    for (size_t i = 0; i < missing.count; i += 1)
+    return result;
+}
+
+// Links of the folder's libraries by their names go to `own`, and what `absents` lists goes to `stand`: a library `in.so` with the
+// names, and the empty libraries. Which they are doesn't depend on the output.
+static void linked_stand_ins(const Linked* linked, const LinkedAbsents* absents, const LinkedClosure* closure)
+{
+    for (size_t i = 0; i < linked_library_count; i += 1)
     {
-        missing.items[i].text = linked_text("%.*s", (int)strcspn(missing.items[i].text, "@"), missing.items[i].text);
+        if (linked_libraries[i].own)
+        {
+            (void)!symlink(linked_text("/link%s", linked_libraries[i].path + strlen(linked->folder)), linked_text("%s/own/%s", linked->work, linked_libraries[i].soname));
+        }
     }
-    linked_sort(&defined);
-    linked_sort(&missing);
-    linked_sort(&absent);
-    static const char* const optional[] = { "__gmon_start__", "_ITM_", "ZSTD_trace", "__lsan_", "__cxa_thread_atexit_impl", "__pthread_key_create" };
-    static const char* const allocators[][2] = { { "moz_xmalloc", "malloc" }, { "moz_xcalloc", "calloc" }, { "moz_xrealloc", "realloc" }, { "moz_xmemalign", "memalign" }, { "moz_xstrdup", "strdup" } };
-    const char* source = linked_text("%s/stand/in.s", linked->work);
-    FILE* file = fopen(source, "w");
+    FILE* file = fopen(linked_text("%s/stand/in.s", linked->work), "w");
     linked_expect(file != NULL, "writing the stand-ins");
     fprintf(file, ".section .note.GNU-stack,\"\",@progbits\n.text\n");
-    size_t result = 0;
-    for (size_t i = 0; i < missing.count; i += 1)
+    for (size_t i = 0; i < absents->count; i += 1)
     {
-        const char* text = missing.items[i].text;
+        const LinkedAbsent* one = &absents->items[i];
+        const bool named = strspn(one->name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_$.") == strlen(one->name);
+        // What a library has by now needs none, and one would take its place.
+        const bool there = linked_find(&closure->defined, one->name) != NULL;
+        if (strcmp(one->kind, "library") != 0 && !there)
+        {
+            linked_expect(named, "reading the name of a stand-in");
+            if (strcmp(one->kind, "allocator") == 0)
+            {
+                fprintf(file, ".globl %s\n%s:\njmp %s@PLT\n", one->name, one->name, linked_plain(one->value));
+            }
+            else if (strcmp(one->kind, "data") == 0)
+            {
+                fprintf(file, ".pushsection .bss\n.globl %s\n%s:\n.skip %lu\n.popsection\n", one->name, one->name, strtoul(one->value, NULL, 10));
+            }
+            else
+            {
+                fprintf(file, ".globl %s\n%s:\nxor %%eax,%%eax\nret\n", one->name, one->name);
+            }
+        }
+    }
+    linked_expect(fclose(file) == 0, "writing the stand-ins");
+    linked_expect(linked_shell(linked_text("cd '%s/stand' && clang -shared -nostdlib in.s -o in.so && echo > none.s", linked->work)) == 0, "making the stand-ins");
+    for (size_t i = 0; i < absents->count; i += 1)
+    {
+        const char* name = absents->items[i].name;
+        if (strcmp(absents->items[i].kind, "library") == 0)
+        {
+            linked_expect(strchr(linked_plain(name), '/') == NULL && linked_shell(linked_text("cd '%s/stand' && clang -shared -nostdlib -Wl,-soname,'%s' none.s -o '%s'", linked->work, name, name)) == 0, "making an empty library");
+        }
+    }
+}
+
+// Prints what an output lacks as lines for `absent`, with the kinds by their names: whoever keeps them looks at each. A weak name
+// may be one that a program can't start without, as many of Firefox's are, but not those that are made to be missing.
+static int linked_lacks(const char* directory, const char* folder, const char* output)
+{
+    static const char* const optional[] = { "__gmon_start__", "_ITM_", "_ZGTt", "_ZTH", "ZSTD_trace", "__lsan_", "__cxa_thread_atexit_impl", "__pthread_key_create" };
+    static const char* const allocators[][2] = { { "moz_xmalloc", "malloc" }, { "moz_xcalloc", "calloc" }, { "moz_xrealloc", "realloc" }, { "moz_xmemalign", "memalign" }, { "moz_xstrdup", "strdup" } };
+    char* name = linked_text("%s", strrchr(folder, '/') != NULL ? strrchr(folder, '/') + 1 : folder);
+    char* kind = strrchr(name, '-');
+    if (kind != NULL)
+    {
+        *kind = '\0';
+    }
+    const LinkedFile file = linked_read(output);
+    linked_expect(file.valid, "reading the output's names");
+    const LinkedClosure closure = linked_closure(directory, folder, &file, NULL);
+    for (size_t i = 0; i < closure.libraries.count; i += 1)
+    {
+        printf("%s library %s\n", name, closure.libraries.items[i].text);
+    }
+    for (size_t i = 0; i < closure.missing.count; i += 1)
+    {
+        const char* text = closure.missing.items[i].text;
         const size_t length = strlen(text);
-        bool skipped = (i != 0 && strcmp(text, missing.items[i - 1].text) == 0) || linked_find(&defined, text) != NULL || strspn(text, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_$.") != length;
         const char* allocator = NULL;
+        bool skipped = false;
         for (uint32_t k = 0; k < sizeof(optional) / sizeof(optional[0]); k += 1)
         {
             skipped = skipped || strncmp(text, optional[k], strlen(optional[k])) == 0;
@@ -847,20 +1133,10 @@ static size_t linked_stand_ins(const Linked* linked, const LinkedFile* output)
         const bool data = (length > 9 && strcmp(text + length - 9, "_enabledE") == 0) || strncmp(text, "icudt", 5) == 0;
         if (!skipped)
         {
-            fprintf(file, allocator != NULL ? ".globl %s\n%s:\njmp %s@PLT\n" : data ? ".pushsection .bss\n.globl %s\n%s:\n.skip 64\n.popsection\n%.0s" : ".globl %s\n%s:\nxor %%eax,%%eax\nret\n%.0s", text, text,
-                    allocator != NULL ? allocator : "");
-            result += 1;
+            printf("%s %s %s%s%s\n", name, allocator != NULL ? "allocator" : data ? "data" : "function", text, allocator != NULL || data ? " " : "", allocator != NULL ? allocator : data ? "64" : "");
         }
     }
-    linked_expect(fclose(file) == 0, "writing the stand-ins");
-    // An empty library for each one that nobody has.
-    linked_expect(linked_shell(linked_text("cd '%s/stand' && clang -shared -nostdlib in.s -o in.so && echo > none.s", linked->work)) == 0, "making the stand-ins");
-    for (size_t i = 0; i < absent.count; i += 1)
-    {
-        const char* name = linked_plain(absent.items[i].text);
-        linked_expect(strchr(name, '/') == NULL && linked_shell(linked_text("cd '%s/stand' && { [ -e '%s' ] || clang -shared -nostdlib -Wl,-soname,'%s' none.s -o '%s'; }", linked->work, name, name, name)) == 0, "making an empty library");
-    }
-    return result;
+    return 0;
 }
 
 static bool linked_prints(const char* path, const char* text)
@@ -881,7 +1157,7 @@ static bool linked_prints(const char* path, const char* text)
     return result;
 }
 
-static void linked_check_program(Linked* linked, const LinkedFile* file)
+static void linked_check_program(Linked* linked, const LinkedFile* file, const LinkedFile* lld)
 {
     const LinkedProgram* program = NULL;
     for (uint32_t i = 0; i < sizeof(linked_programs) / sizeof(linked_programs[0]); i += 1)
@@ -894,7 +1170,22 @@ static void linked_check_program(Linked* linked, const LinkedFile* file)
     }
     else
     {
-        const size_t stand_ins = linked_stand_ins(linked, file);
+        const LinkedAbsents absents = linked_absents(linked->directory, linked->name);
+        const LinkedClosure closure = linked_closure(linked->directory, linked->folder, file, lld);
+        // Everything that is missing has to be known to be: a new name, or a library that nobody has, is the linker's.
+        const char* unknown = NULL;
+        size_t stand_ins = 0;
+        for (size_t i = 0; i < closure.missing.count + closure.libraries.count; i += 1)
+        {
+            const bool library = i >= closure.missing.count;
+            const char* text = library ? closure.libraries.items[i - closure.missing.count].text : closure.missing.items[i].text;
+            const bool known = linked_absent(&absents, library, text) != NULL;
+            const bool needed = library || !closure.missing.items[i].weak;
+            unknown = unknown == NULL && !known && needed ? text : unknown;
+            stand_ins += known ? 1 : 0;
+        }
+        linked_stand_ins(linked, &absents, &closure);
+        linked->part = stand_ins != 0;
         // A file system may be mounted so that nothing on it runs: then a copy does.
         struct statvfs system;
         const bool copied = statvfs(linked->output, &system) == 0 && (system.f_flag & ST_NOEXEC) != 0;
@@ -907,7 +1198,11 @@ static void linked_check_program(Linked* linked, const LinkedFile* file)
         }
         char self[4096] = "";
         linked_expect(readlink("/proc/self/exe", self, sizeof(self) - 1) > 0, "finding this program");
-        bool right = strcmp(linked_hash(runs), linked->hash) == 0;
+        bool right = strcmp(linked_hash(runs), linked->hash) == 0 && unknown == NULL;
+        if (unknown != NULL)
+        {
+            linked_say(linked, "starts", false, "it needs %s, which neither the link's folder nor the packages have", unknown);
+        }
         for (uint32_t step = 0; step < 2 && right; step += 1)
         {
             const char* const* arguments = step == 0 ? program->start : program->work;
@@ -925,7 +1220,7 @@ static void linked_check_program(Linked* linked, const LinkedFile* file)
                 {
                     linked_word(&words, paths[i]);
                 }
-                if (stand_ins != 0)
+                if (absents.count != 0)
                 {
                     linked_word(&words, "--set");
                     linked_word(&words, "LD_PRELOAD=/stand/in.so");
@@ -946,7 +1241,7 @@ static void linked_check_program(Linked* linked, const LinkedFile* file)
                 const int status = linked_run(&words, NULL, out, messages);
                 right = status == 0 && linked_prints(out, expected);
                 const char* told = right ? (program->library && step == 0 ? "it loads with all of its names" : linked_text("it prints \"%s\"", expected)) : linked_ask(linked_text("cat '%s' '%s' | tail -n 1", out, messages));
-                linked_say(linked, step == 0 ? "starts" : "works", right, "%s%s", told, right ? (stand_ins != 0 ? linked_text(", with %zu stand-ins for names that the suite doesn't have", stand_ins) : "") : linked_text(" (status %d)", status));
+                linked_say(linked, step == 0 ? "starts" : "works", right, "%s%s", told, right ? (stand_ins != 0 ? linked_text(", in part: with %zu stand-ins for what the suite doesn't have", stand_ins) : "") : linked_text(" (status %d)", status));
             }
             else
             {
@@ -989,16 +1284,17 @@ static int linked_check(const char* directory, const char* folder, const char* o
     linked.hash = linked_hash(linked.output);
     const LinkedFile file = linked_read(linked.output);
     linked_learn(&linked);
+    const LinkedFile lld = linked_kept(linked_text("%s/names", linked.learned));
     linked_check_fields(&linked);
-    linked_check_names(&linked, &file);
+    linked_check_names(&linked, &file, &lld);
     linked_check_isolated(&linked);
-    linked_check_program(&linked, &file);
-    printf("check-linked: %s by %s: %s\n", name, strrchr(linked.linker, '/') + 1, linked.failures == 0 ? "right" : linked_text("%u checks failed, see %s", linked.failures, linked.work));
+    linked_check_program(&linked, &file, &lld);
+    printf("check-linked: %s by %s: %s\n", name, strrchr(linked.linker, '/') + 1, linked.failures != 0 ? linked_text("%u checks failed, see %s", linked.failures, linked.work) : linked.part ? "right in part, it starts with stand-ins" : "right");
     if (linked.failures == 0)
     {
         linked_expect(linked_shell(linked_text("rm -rf '%s'", linked.work)) == 0, "removing a folder");
     }
-    return linked.failures == 0 ? 0 : 1;
+    return linked.failures != 0 ? 1 : linked.part ? 3 : 0;
 }
 
 // In the sandbox: loads a library with all of its names, and calls a function of it that takes nothing.
@@ -1051,13 +1347,17 @@ int main(int count, char** arguments)
     {
         result = linked_check(arguments[2], arguments[3], arguments[4], arguments + 5);
     }
+    else if (count == 5 && strcmp(arguments[1], "lacks") == 0)
+    {
+        result = linked_lacks(arguments[2], arguments[3], arguments[4]);
+    }
     else if ((count == 3 || count == 4) && strcmp(arguments[1], "load") == 0)
     {
         result = linked_load(arguments[2], count == 4 ? arguments[3] : NULL);
     }
     else
     {
-        fputs("usage: check-linked prepare DIR LOCK\n       check-linked check DIR FOLDER OUTPUT LINKER [OPTION...]\n", stderr);
+        fputs("usage: check-linked prepare DIR LOCK\n       check-linked check DIR FOLDER OUTPUT LINKER [OPTION...]\n       check-linked lacks DIR FOLDER OUTPUT\n", stderr);
     }
     return result;
 }

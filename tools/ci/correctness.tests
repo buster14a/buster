@@ -103,6 +103,19 @@ clang -Isrc -Os -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tab
 clang -Isrc -O2 -Wall -Wextra -Werror -DBUSTER_LD_CLIENT_LIBC=1 "${sanitizer_flags[@]}" src/buster/compiler/buster_ld_client.c -o build/test-client-ldc-libc
 clang -std=c17 -O2 -Isrc -Wall -Wextra -Werror tests/foreign/client.c -o build/test-client
 ./build/test-client "$ld" build/test-client-ldc build/test-client-ldc-libc
+== Test the checker of linked programs [2 CPUs]
+# A small link's outputs by lld and buster-ld are right, and each of the changed ones is refused by the check that is for it: a wrong
+# call in a member that an option loads, another member by a linker that doesn't say so, an input with other bytes of the same size
+# and time, a new undefined name, a library that nobody has and an import from another one (tests/ci/check-linked.c, #6364). The
+# sandbox needs a user namespace, which Ubuntu gives only to root.
+ld="$(dirname -- "$BUSTER_COMPILER")/buster-ld"
+test -x "$ld"
+clang -std=c17 -O2 -Wall -Wextra -Werror tools/ci/sandbox.c -o build/test-check-linked-sandbox
+clang -std=c17 -O2 -Wall -Wextra -Werror tools/ci/check-linked.c -o build/test-check-linked-tool
+clang -std=c17 -O2 -Wall -Wextra -Werror tests/ci/check-linked.c -o build/test-check-linked
+root=()
+if ! unshare --user --map-root-user true 2> /dev/null; then root=(sudo -n env "PATH=$PATH"); fi
+"${root[@]}" ./build/test-check-linked build/test-check-linked-tool build/test-check-linked-sandbox "$BUSTER_COMPILER" "$ld" "$(command -v ld.lld)"
 == Test the profiling tools
 "$BUSTER_COMPILER" test-profile
 == Link the compiler and buster-ld with buster's own linker and run their checks [8 CPUs]
