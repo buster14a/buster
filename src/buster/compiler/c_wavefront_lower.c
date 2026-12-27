@@ -11713,8 +11713,8 @@ static int32_t wf_call_reg_alloc_ret_slot_cold(WfEngine* eng, uint32_t ret_st_sz
     return eng->fn_next_slot;
 }
 
-// Compact warm (.text.wf_warm_be, -Oz, <= 1.8 KB) direct call lowerer using cached WfFnSig SysV ABI plan (#5486 / M#13).
-BUSTER_WF_WARM_OZ
+// Out-of-line (.text.wf_cold_end, -Oz) direct call lowerer using cached WfFnSig SysV ABI plan (#5486 / M#13, #6504).
+BUSTER_WF_END_OZ
 static WfExprOut wf_eval_call_reg_warm(
     WfEngine* eng, uint32_t lparen, uint32_t end, uint32_t fid, WfBind fb0, uint32_t dst_live)
 {
@@ -12070,13 +12070,9 @@ static uint32_t wf_take_no_return_cold(WfEngine* eng)
     return p;
 }
 
-// Warm escape for direct <=6 GP / <=16B struct / <=8 SSE calls, variadic GP leaf calls, and cold fallback.
+// Cold escape (.text.wf_cold_end) for direct <=6 GP / <=16B struct / <=8 SSE calls, variadic GP leaf calls, and cold fallback (#6504).
 // Keep `cold` + `preserve_most` on the entry so callers in .text.wf_hot_be keep identical branch layout (+0 B!).
-#if defined(__clang__)
-__attribute__((noinline, cold, preserve_most, minsize, section(".text.wf_warm_be")))
-#else
-__attribute__((noinline, cold, section(".text.wf_warm_be")))
-#endif
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static WfExprOut wf_expr_call_slow_cold(
     WfEngine* eng, uint32_t lparen, uint32_t end, uint32_t fid, WfBind fb0, uint32_t dst_live)
 {
@@ -12597,33 +12593,32 @@ static inline __attribute__((always_inline)) WfExprOut wf_direct_call_body(
             const uint8_t ak1 = kinds[p + 1u];
             if (BUSTER_LIKELY(((uint32_t)(ak1 - WF_TOK_RPAREN) * (uint32_t)(ak1 - WF_TOK_COMMA)) == 0u))
             {
-                WfVal lv = 0u;
-                bool is_lf = false;
-                if (BUSTER_LIKELY(ak == WF_TOK_IDENT))
+                _Static_assert(WF_TOK_INT == WF_TOK_IDENT + 1u && WF_TOK_STR == WF_TOK_IDENT + 2u && WF_TOK_CHAR == WF_TOK_IDENT + 3u,
+                               "IDENT/INT/STR/CHAR must be contiguous");
+                if (BUSTER_LIKELY((uint32_t)(ak - WF_TOK_IDENT) <= 3u))
                 {
-                    lv = binds[datas[p]];
-                    const uint32_t aty = wf_val_type(lv);
+                    const bool is_id = (ak == WF_TOK_IDENT);
+                    const uint32_t ad = datas[p];
+                    const WfVal bval = binds[is_id ? ad : 0u];
+                    const uint32_t aty = wf_val_type(bval);
                     const uint32_t rm = (aty & BUSTER_WF_TY_PTR_MASK) != 0u ? BUSTER_WF_TY_ARRAY : ~7u;
-                    is_lf = wf_bind_is_fast(lv) && (aty & rm) == 0u;
-                }
-                else if ((uint32_t)(ak - WF_TOK_INT) <= 2u)
-                {
-                    const WfVal imm_v = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, (int32_t)datas[p]);
+                    const bool id_ok = wf_bind_is_fast(bval) && (aty & rm) == 0u;
+                    const WfVal imm_v = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, (int32_t)ad);
                     const WfVal str_v = ((uint64_t)p << 32) | (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM);
-                    lv = (ak == WF_TOK_STR) ? str_v : imm_v;
-                    is_lf = true;
-                }
-                if (BUSTER_LIKELY(is_lf))
-                {
-                    lvals[na] = lv;
-                    leaf_mask |= UINT32_C(1) << na;
-                    na += 1u;
-                    p += 2u;
-                    if (ak1 == WF_TOK_RPAREN)
+                    const WfVal lit_v = (ak == WF_TOK_STR) ? str_v : imm_v;
+                    const WfVal lv = is_id ? bval : lit_v;
+                    if (BUSTER_LIKELY(((uint32_t)(!is_id) | (uint32_t)id_ok) != 0u))
                     {
-                        break;
+                        lvals[na] = lv;
+                        leaf_mask |= UINT32_C(1) << na;
+                        na += 1u;
+                        p += 2u;
+                        if (ak1 == WF_TOK_RPAREN)
+                        {
+                            break;
+                        }
+                        continue;
                     }
-                    continue;
                 }
             }
             if (nl_idx == 0xffu)
@@ -33472,7 +33467,7 @@ static void wf_inl_expand_data_cold(
     memset(dst_d + tc, 0, 16u);
 }
 
-BUSTER_WF_WARM
+BUSTER_WF_WARM_FE
 static uint32_t wf_inl_store_body_packed_cold(
     WfEngine* eng, const WfTile* tile, uint32_t body_start, uint32_t tok_count, uint32_t* out_doff)
 {
