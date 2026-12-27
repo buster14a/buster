@@ -9,6 +9,7 @@
 #include <string.h>
 
 #define BUSTER_DECL(prefix) \
+    void prefix##clamp_update(int*, int*, int, int); \
     void prefix##divide(uint64_t*, int64_t*, const uint64_t*, const uint64_t*, unsigned); \
     void prefix##div32(int*, unsigned*, const int*, const int*, unsigned); \
     void prefix##indexed(int*, const int*, const int*, unsigned); \
@@ -32,6 +33,8 @@ struct Answers
     unsigned r32[BUSTER_N];
     int scatter[BUSTER_N];
     int down[BUSTER_N];
+    int input[BUSTER_N];
+    int clamp[BUSTER_N];
     int broadcast[BUSTER_N + 1];
     int index;
 };
@@ -55,12 +58,18 @@ int main(void)
         Answers ref, actual;
         memset(&ref, 0x5a, sizeof(ref));
         memset(&actual, 0x5a, sizeof(actual));
+        for (unsigned i = 0; i < BUSTER_N; ++i)
+        {
+            ref.input[i] = actual.input[i] = (int)(i % 47u) - 16;
+        }
+        serial_clamp_update(ref.clamp, ref.input, 7, (int)n);
         serial_divide(ref.q, ref.r, x, y, n);
         serial_extended(ref.wide, n);
         serial_div32(ref.q32, ref.r32, a, b, n);
         serial_indexed(ref.scatter, a, indices, n);
         ref.index = serial_descend(ref.down, a, (int)n);
         serial_shared(ref.broadcast, a, n & 1 ? b : NULL, n, n & 1);
+        clamp_update(actual.clamp, actual.input, 7, (int)n);
         divide(actual.q, actual.r, x, y, n);
         extended(actual.wide, n);
         div32(actual.q32, actual.r32, a, b, n);

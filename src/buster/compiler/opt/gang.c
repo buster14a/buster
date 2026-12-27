@@ -654,9 +654,10 @@ static int64_t wf_gang_stride(const WfGang* g, const WfOptInst* ins)
     return stride;
 }
 
-// An arm of a min/max may reload the same element that the test loaded. Walk the
-// two definitions back together. No write can intervene on either checked arm.
-static bool wf_gang_same(const WfOptFunc* fn, uint32_t a, uint32_t b)
+// A reload in an arm is equivalent only if the original load is in the
+// predecessor after its last possible clobber. The arms are read-only.
+// Apply the same test to a load used in computing the address itself.
+static bool wf_gang_same(const WfOptFunc* fn, uint32_t a, uint32_t b, uint32_t reload)
 {
     while (a != b && b < fn->inst_count)
     {
@@ -673,7 +674,7 @@ static bool wf_gang_same(const WfOptFunc* fn, uint32_t a, uint32_t b)
                 a = x.op1;
                 b = y.op1;
             }
-            else if (y.op == WF_IR_OP_LOAD || y.op == WF_IR_OP_ZEXT || y.op == WF_IR_OP_SEXT ||
+            else if ((y.op == WF_IR_OP_LOAD && a >= reload) || y.op == WF_IR_OP_ZEXT || y.op == WF_IR_OP_SEXT ||
                      (y.op == WF_IR_OP_SHL && x.op1 < fn->inst_count && y.op1 < fn->inst_count &&
                       fn->insts[x.op1].op == WF_IR_OP_ICONST && fn->insts[y.op1].op == WF_IR_OP_ICONST &&
                       fn->aux[x.op1].imm_u64 == fn->aux[y.op1].imm_u64))
@@ -721,8 +722,14 @@ static void wf_gang_minmax(WfGang* g, uint32_t b)
     {
         const WfOptInst cmp = fn->insts[i - 1u];
         const uint32_t pred = wf_ir_aux_lo(fn->aux[i - 1u].imm_u64);
-        const bool same = wf_gang_same(fn, cmp.op0, phi.op0) && wf_gang_same(fn, cmp.op1, phi.op1);
-        const bool reverse = wf_gang_same(fn, cmp.op0, phi.op1) && wf_gang_same(fn, cmp.op1, phi.op0);
+        uint32_t reload = i - 1u;
+        while (reload > bb[b].inst_off &&
+               (wf_ir_op_traits[fn->insts[reload - 1u].op] & (WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER)) == 0u)
+        {
+            reload -= 1u;
+        }
+        const bool same = wf_gang_same(fn, cmp.op0, phi.op0, reload) && wf_gang_same(fn, cmp.op1, phi.op1, reload);
+        const bool reverse = wf_gang_same(fn, cmp.op0, phi.op1, reload) && wf_gang_same(fn, cmp.op1, phi.op0, reload);
         if (pred >= WF_IR_ICMP_SLT && (same || reverse) && wf_verify_val_ty(fn, cmp.op0) == phi.ty)
         {
             const bool greater = pred == WF_IR_ICMP_SGT || pred == WF_IR_ICMP_SGE || pred == WF_IR_ICMP_UGT || pred == WF_IR_ICMP_UGE;

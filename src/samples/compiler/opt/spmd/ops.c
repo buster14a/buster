@@ -13,7 +13,20 @@
 #define div32 serial_div32
 #define shared serial_shared
 #define extended serial_extended
+#define clamp_update serial_clamp_update
 #endif
+
+// Each lane writes its own element. A load in the arm must see the
+// new value even though the comparison sees the old one.
+void clamp_update(int* out, int* a, int limit, int n)
+{
+    _Foreach (int i = 0; i < n; ++i) _Gang(32)
+    {
+        const int before = a[i];
+        a[i] = before + 50;
+        out[i] = before < limit ? a[i] : limit;
+    }
+}
 
 void extended(uint64_t* out, unsigned n)
 {
