@@ -434,7 +434,8 @@ static void foreign_driver_test_version_linker_names(ForeignTestTally* tally, co
     }
 }
 
-// The global symbols of a relocatable file whose name is f, with a version or without, in their order, as "f@V1 f ".
+// The global symbols of a relocatable file whose name is f, with a version or without, each as NAME=STATE and a space: g for a global
+// definition, w for a weak one, and u for a reference, with an a behind it for an absolute one.
 static void foreign_versions_names(String8 bytes, char* text, uint64_t capacity)
 {
     const ExecutableTestImage image = executable_test_image_of(bytes, ET_REL);
@@ -448,26 +449,33 @@ static void foreign_versions_names(String8 bytes, char* text, uint64_t capacity)
         Elf64_Sym symbol;
         memcpy(&symbol, bytes.pointer + table->sh_offset + i * sizeof(symbol), sizeof(symbol));
         const char* name = symbol.st_name < strings->sh_size ? bytes.pointer + strings->sh_offset + symbol.st_name : "";
-        if (name[0] == 'f' && (name[1] == 0 || name[1] == '@') && length + strlen(name) + 2 <= capacity)
+        if (name[0] == 'f' && (name[1] == 0 || name[1] == '@') && length + strlen(name) + 5 <= capacity)
         {
-            length += (uint64_t)snprintf(text + length, capacity - length, "%s ", name);
+            const char* state = symbol.st_shndx == SHN_UNDEF ? "u" : ELF64_ST_BIND(symbol.st_info) == STB_WEAK ? "w" : "g";
+            length += (uint64_t)snprintf(text + length, capacity - length, "%s=%s%s ", name, state, symbol.st_shndx == SHN_ABS ? "a" : "");
         }
     }
 }
 
-// Whether two lists of words, each with a space behind it, have the same words, each once.
+// How many times a list of words, each with a space behind it, has the one that `word` begins with.
+static uint32_t foreign_versions_count(const char* list, const char* word)
+{
+    const size_t length = strcspn(word, " ") + 1;
+    uint32_t result = 0;
+    for (const char* at = list; at[0] != 0; at = strchr(at, ' ') + 1)
+    {
+        result += strncmp(at, word, length) == 0 ? 1 : 0;
+    }
+    return result;
+}
+
+// Whether two lists have the same words, each as many times, in any order.
 static bool foreign_versions_same(const char* a, const char* b)
 {
     bool result = strlen(a) == strlen(b);
     for (const char* at = a; result && at[0] != 0; at = strchr(at, ' ') + 1)
     {
-        const size_t length = strcspn(at, " ") + 1;
-        bool found = false;
-        for (const char* other = b; !found && other[0] != 0; other = strchr(other, ' ') + 1)
-        {
-            found = strncmp(at, other, length) == 0;
-        }
-        result = found;
+        result = foreign_versions_count(a, at) == foreign_versions_count(b, at);
     }
     return result;
 }
@@ -482,14 +490,14 @@ static void foreign_driver_test_version_partial(ForeignTestTally* tally, const c
         const char* names;
         int status;
     } cases[] = {
-        { "1 2", "f@V1 f@@V2 ", 11 + 2 * 12 },
-        { "2 1", "f@V1 f@@V2 ", 11 + 2 * 12 },
-        { "1 p", "f@V1 f ", 11 + 2 * 14 },
+        { "1 2", "f@V1=g f@@V2=g ", 11 + 2 * 12 },
+        { "2 1", "f@V1=g f@@V2=g ", 11 + 2 * 12 },
+        { "1 p", "f@V1=g f=g ", 11 + 2 * 14 },
         // A weak default version beside the definition that wins the name.
-        { "1 v p", "f@V1 f@@V1 f ", 11 + 2 * 14 },
-        { "1 2 v", "f@V1 f@@V2 f@@V1 ", 11 + 2 * 12 },
+        { "1 v p", "f@V1=g f@@V1=w f=g ", 11 + 2 * 14 },
+        { "1 2 v", "f@V1=g f@@V2=g f@@V1=w ", 11 + 2 * 12 },
         // f@V1 is defined in none of them.
-        { "2", "f@V1 f@@V2 ", 0 },
+        { "2", "f@V1=u f@@V2=g ", 0 },
     };
     static const char* const flags[] = { "-O1", "-fPIC" };
     static const char* const lanes[] = { "--lanes=1", "--lanes=3" };
@@ -544,6 +552,74 @@ static void foreign_driver_test_version_partial(ForeignTestTally* tally, const c
     }
 }
 
+// A partial link takes each definition's name and binding from its own symbol: two definitions may be at one place, and an absolute
+// one is at none. The names, bindings and results are GNU ld's. A weak default version gives way to a strong one, also for references to
+// its version.
+static void foreign_driver_test_version_partial_places(ForeignTestTally* tally, const char* directory, ForeignVersionsFiles* files, Arena* arena)
+{
+    static const char together[] = ".text\n.type first,@function\n.type second,@function\n%s\nfirst:\nsecond:\nmov $6,%%eax\nret\n";
+    static const char apart[] = "%s\nfirst = 7\nsecond = 5\n";
+    static const char calls[] = ".globl use\n.type use,@function\nuse:\n.symver one,%s\n.symver two,%s\npush %%rbx\ncall one\nmov %%eax,%%ebx\ncall two\nlea (%%rbx,%%rax,2),%%eax\npop %%rbx\nret\n";
+    static const char values[] = ".globl use\n.type use,@function\nuse:\n.symver one,%s\n.symver two,%s\nmov $one,%%eax\nmov $two,%%ecx\nlea (%%rax,%%rcx,2),%%eax\nret\n";
+    static const struct
+    {
+        const char* name;
+        const char* text;
+        const char* symbols;
+        const char* user;
+        // The names that the user's two references have.
+        const char* one;
+        const char* two;
+        const char* names;
+        int status;
+    } cases[] = {
+        { "a plain name and a weak default version", together, ".globl f\n.set f,first\n.type f,@function\n.weak second\n.symver second,f@@V2", calls, "f@V2", "f@V2", "f=g f@@V2=w ", 18 },
+        { "a weak default version in front of a plain name", together, ".weak second\n.symver second,f@@V2\n.globl f\n.set f,first\n.type f,@function", calls, "f@V2", "f@V2", "f=g f@@V2=w ", 18 },
+        { "two default versions, one of them weak", together, ".weak first\n.symver first,f@@V1\n.globl second\n.symver second,f@@V2", calls, "f@V1", "f@V2", "f@@V1=w f@@V2=g ", 18 },
+        { "a version and a default one, both weak", together, ".weak first\n.symver first,f@V1\n.weak second\n.symver second,f@@V2", calls, "f@V1", "f@V2", "f@V1=w f@@V2=w ", 18 },
+        { "absolute names with versions", apart, ".globl first\n.symver first,f@V1\n.globl second\n.symver second,f@@V2", values, "f@V1", "f@V2", "f@V1=ga f@@V2=ga ", 17 },
+        { "absolute names, a weak default version beside a default one", apart, ".weak first\n.symver first,f@@V1\n.globl second\n.symver second,f@@V2", values, "f@V1", "f@V2", "f@@V1=wa f@@V2=ga ", 15 },
+    };
+    static const char* const lanes[] = { "--lanes=1", "--lanes=3" };
+    for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(cases); c += 1)
+    {
+        const char* parts[2][3] = { { cases[c].text, cases[c].symbols, 0 }, { cases[c].user, cases[c].one, cases[c].two } };
+        ForeignTestPath objects[2];
+        bool ready = true;
+        for (uint32_t o = 0; o < 2; o += 1)
+        {
+            char text[1024];
+            ForeignTestPath source;
+            snprintf(text, sizeof(text), parts[o][0], parts[o][1], parts[o][2]);
+            snprintf(text + strlen(text), sizeof(text) - strlen(text), ".section .note.GNU-stack,\"\",@progbits\n");
+            snprintf(source, sizeof(source), "%s/fversions_places_%u_%u.s", directory, c, o);
+            snprintf(objects[o], sizeof(objects[o]), "%s/fversions_places_%u_%u.o", directory, c, o);
+            ready = foreign_driver_test_compile_c(tally, "assemble definitions at one place", source, objects[o], text, 0, 0) && ready;
+        }
+        for (uint32_t l = 0; ready && l < BUSTER_ARRAY_LENGTH(lanes); l += 1)
+        {
+            ForeignTestPath partial;
+            ForeignTestPath errors;
+            snprintf(partial, sizeof(partial), "%s/fversions_places.o", directory);
+            snprintf(errors, sizeof(errors), "%s/fversions_places.err", directory);
+            char* arguments[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)lanes[l], (char*)"-r", (char*)"-o", partial, objects[0], 0 };
+            const bool joined = test_run(arguments, "/dev/null", errors) == 0;
+            foreign_test_expect(tally, joined, "a partial link takes definitions at one place, and absolute ones", errors);
+            char names[256];
+            char detail[512];
+            foreign_versions_names(joined ? foreign_test_read(arena, partial) : (String8){ 0 }, names, sizeof(names));
+            snprintf(detail, sizeof(detail), "%s: %s, expected %s", cases[c].name, names, cases[c].names);
+            foreign_test_expect(tally, foreign_versions_same(names, cases[c].names), "a partial link keeps each definition's name and binding", detail);
+            // The final link finds what a direct one does.
+            for (uint32_t direct = 0; joined && direct < 2; direct += 1)
+            {
+                char* inputs[] = { (char*)lanes[l], (char*)"-static", files->start, objects[1], direct != 0 ? objects[0] : partial };
+                foreign_driver_test_invoke(tally, directory, "versions_places", "-o", inputs, BUSTER_ARRAY_LENGTH(inputs), true, cases[c].status, arena);
+            }
+        }
+    }
+}
+
 static void foreign_driver_test_versions(ForeignTestTally* tally, const char* directory, String8 interpreter, Arena* arena)
 {
     static ForeignVersionsFiles files;
@@ -555,5 +631,6 @@ static void foreign_driver_test_versions(ForeignTestTally* tally, const char* di
         foreign_driver_test_version_copies(tally, directory, &files, interpreter, arena);
         foreign_driver_test_version_linker_names(tally, directory, &files, interpreter, arena);
         foreign_driver_test_version_partial(tally, directory, &files, arena);
+        foreign_driver_test_version_partial_places(tally, directory, &files, arena);
     }
 }

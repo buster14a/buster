@@ -706,21 +706,15 @@ static String8 relink_input_name(const Foreign* foreign, uint32_t object, uint32
     return import_string(symbols->names, import_symbol(symbols, symbol).st_name, &result) ? result : (String8){ 0 };
 }
 
-// The name with its default version of the definition that won the name of `record`, or no name if that is a plain one.
+// The name with its default version of the definition that won the name of `record`, or no name if that is a plain one. The
+// resolution has the definition's symbol: another one at the same place may have another name, version or binding.
 static String8 relink_winner_name(const Foreign* foreign, const ForeignSymver* record)
 {
-    const ForeignWinnerMeta winner = foreign->names.winner[record->name - 1];
-    const ForeignObject* object = &foreign->objects[winner.object];
-    String8 result = { 0 };
-    for (uint32_t at = object->first_global; result.length == 0 && at < object->symbols.count; at += 1)
-    {
-        const Elf64_Sym symbol = import_symbol(&object->symbols, at);
-        const String8 name = symbol.st_shndx == winner.section && symbol.st_value == winner.value ? relink_input_name(foreign, winner.object, at) : (String8){ 0 };
-        const bool same = name.length > record->base.length + 2 && memcmp(name.pointer, record->base.pointer, record->base.length) == 0 &&
-                          name.pointer[record->base.length] == '@' && name.pointer[record->base.length + 1] == '@';
-        result = same ? name : result;
-    }
-    return result;
+    const uint32_t symbol = foreign->names.symbol[record->name - 1];
+    const uint32_t id = foreign->names.winner[record->name - 1].object;
+    const ForeignObject* object = &foreign->objects[id];
+    const String8 name = relink_input_name(foreign, id, object->first_global + (symbol - object->global_begin));
+    return name.length > record->base.length ? name : (String8){ 0 };
 }
 
 // The names with versions, as the inputs have them: the link's symbols have the names without, since every other output has the
@@ -1209,7 +1203,7 @@ static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, 
             {
                 continue;
             }
-            const String8 name = { .pointer = (char*)link->names.bytes[link->symbols.name[symbol]], .length = link->names.length[link->symbols.name[symbol]] };
+            const String8 name = relink_symbol_name(state, symbol);
             memcpy(strings + name_at, name.pointer, name.length);
             symbols[sym_index[symbol]] = (Elf64_Sym){
                 .st_name = (uint32_t)name_at,
@@ -1287,7 +1281,10 @@ static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, 
             const Elf64_Sym defined = import_symbol(&state->foreign->objects[object].symbols, state->extra[e].symbol);
             const String8 name = relink_input_name(state->foreign, object, state->extra[e].symbol);
             const ImportObject* imported = &state->converted->objects[object];
-            const AtomId atom = defined.st_shndx < imported->section_count ? imported->section_atoms[defined.st_shndx] : 0;
+            uint32_t section = 0;
+            const bool indexed = import_symbol_section(&state->foreign->objects[object].symbols, state->extra[e].symbol, &defined, &section) &&
+                                 (section < SHN_LORESERVE || defined.st_shndx == SHN_XINDEX);
+            const AtomId atom = indexed && section < imported->section_count ? imported->section_atoms[section] : 0;
             const bool placed = atom != 0 && state->atom_merged[atom] != UINT32_MAX;
             memcpy(strings + name_at, name.pointer, name.length);
             symbols[layout->first_global + e] = (Elf64_Sym){
