@@ -1,8 +1,9 @@
 # Can a checklist shorten the handoff?
 
-**Keep [#6530](https://github.com/buster14a/buster/issues/6530) manual.** The
-[checklist](pr-evidence.md) exposed two unfinished sweeps at merge, one subsequently over the limit.
-It did not establish how much work it would save. We have **zero owner-confirmed handoffs in either arm**.
+**Keep [#6530](https://github.com/buster14a/buster/issues/6530) manual.** In 440 historical landings
+I found two explicit reports of a sweep still running at merge. One later passed and one failed.
+In a separate replay of Mod 2, the [checklist](pr-evidence.md) identified one plausible avoidable review
+cycle. There are **zero owner-confirmed handoffs in either arm** and no demonstrated net time saving.
 There is no basis yet for a command, a ranked implementation plan or a change to the checks.
 
 ## What the owner could have seen on #6539
@@ -44,7 +45,7 @@ These runs used the programs from `8347a33c3`. The [rebuild log][rebuild] shows
 100 of 109 object and executable pairs with identical hashes. The author attributes the remaining differences
 to a build time string. Keep both the applicability of that evidence and the outliers visible for adjudication.
 
-## #6543 before the receipt
+## #6543 from the freeze through landing
 
 [Mod 2](https://github.com/buster14a/buster/pull/6543) changes the move map. The
 [hold](https://github.com/buster14a/buster/issues/6269#issuecomment-8119934643) fixed main after #6462.
@@ -63,6 +64,76 @@ the corresponding [second](https://github.com/buster14a/buster/pull/6543#issueco
 110, 113 and 123 seconds. I compared Git blobs. The tool, map, guide, receipt checker, same-code checker
 and module checker were unchanged across all four clearances. The module table changed once. These are
 publication gaps. Fresh integration review was still warranted, and no active reviewer time can be inferred.
+
+### Three different measured trees
+
+The [record][move] covers three comparisons on the same frozen base. I split the 372 archived build
+observations at their completion markers, checked the side and order of each sample and independently
+recomputed the means and 95% intervals. The complete tables agree with the reports and the frozen
+main's build reader. The middle round has too few observations for an interval.
+
+| Tree | What the 9700X evidence established |
+| --- | --- |
+| `d69f1f326` | [First receipt][failed] complete, **refused**. The compiler sweep passed. Four builds failed, including +36.10% CPU time for clean Develop. The moved tests and two benchmark units had lost their special treatment. |
+| `a6d701aa8` | [Stopped][stopped] after 32 builds. One round of the linker edit averaged 3.90 → 5.22 s, the arena edit 4.66 → 5.53 s. The reader returned 3, unfinished. |
+| `eb5b8a3b5` | [Final comparison][build-times] after changing the distribution of files among build parts. Arena and linker edit wall time fell 7.81% and 7.18%. All six pass. Clean Release wall time stayed **inconclusive** after 15 rounds (−1.71% to +2.24%). Its CPU upper bound of +0.58% satisfied the clean-build rule. |
+
+**One potentially avoidable cycle.** The first correction included a new test that the
+[author had missed locally](https://github.com/buster14a/buster/pull/6543#issuecomment-8121542632).
+The [Build log](https://github.com/buster14a/buster/actions/runs/52115220898/job/161147145935) shows a relative
+path where the test expected an absolute one. Only the test changed between `f2665c1cb` and `dfd046beb`.
+I found the passing assertion on the [corrected shard](https://github.com/buster14a/buster/actions/runs/52116263495/job/161150462880).
+Running the changed regression earlier might have avoided one intermediate push, another review and a
+timing restart. The intermediate head lasted 525 s. Its nine PR workflows used 6,235 summed seconds on
+73 assigned jobs, many concurrent. The discarded hardware time is unknown. The first and stopped comparisons
+above used 3,395.524 observed build-seconds across both sides and exposed real problems.
+
+### The last push changed no files
+
+| UTC | What the owner could see |
+| --- | --- |
+| 13:58:51 | [Source clear](https://github.com/buster14a/buster/pull/6543#issuecomment-8122046830) on `44daf5c9d`. Timings still required. |
+| 14:06:26 | [52119047643, attempt 1](https://github.com/buster14a/buster/actions/runs/52119047643/attempts/1) had both PR checks successful. At 14:53:26 GitHub reported `CLEAN`. There were still no measured trailers. |
+| 15:13:52 | Push of `df331dbeb` and revised PR body. The [author](https://github.com/buster14a/buster/pull/6543#issuecomment-8123526880) reported the third round and local test discrepancies at 15:14:10. |
+| 15:16:41 | [New review](https://github.com/buster14a/buster/pull/6543#issuecomment-8123576690) cleared that head and checked the receipt. Storage had passed at 15:14:24. Build and integration were still running. |
+| 15:23:15 | Both required jobs on [52128432923, attempt 1](https://github.com/buster14a/buster/actions/runs/52128432923/attempts/1) passed. Entry followed 48 s later. |
+| 15:36:10 | [Merge][landed], 9 h 10 min 59 s after opening and 12 min 7 s after entry. [Release notice](https://github.com/buster14a/buster/issues/6269#issuecomment-8123978820) at 15:36:48. |
+
+The author rebuilt all three commits. The three corresponding Git trees match, including the final tree
+`eb5b8a3b545f670b59199ae527c2a2f4c2eac2d0`. The last message added a note about the splitter and the
+three measured trailers. Both ranges have three sign-offs. The [reports][move] name **another** revision,
+`8bd9511bce2cb49cab3759be278e9a2488f1eaff`, with that same tree. I could verify the tree match to the
+reports. GitHub did not return that commit object. Under the [contract](commands/receipt.md) the frozen
+base commit and candidate tree decide applicability. Review and hosted results are head-specific.
+The new review appeared after 169 s and both checks after 563 s. They overlapped.
+
+I checked the performance pin's ancestry and all ten [report hashes][move-receipt]. Applying the checked
+name patch to the base produced the exact renamed tree for the five code comparisons. Of 31 hot functions
+compared to the **unchanged** base, two moved 16 bytes, triggering the [compiler comparison][move-speed].
+I replayed 17,984 samples across 64 placements and verified the bounds of all 63 shortened cells.
+The worst head ratio was 1.005453334 at SQLite p3696. Both receipt readers reproduced the
+[137 passing results][move-check]. The 9700X identity is reported. The samples alone cannot prove who
+held the machine lock.
+
+**Actual integration.** [Candidate run 52129751548, attempt 1][candidate] tested `afae25a2c`, with parents
+`26024aa7f` then `df331dbeb` and the measured tree. Storage passed at 15:24:57, the [receipt step][change]
+ran in a job that passed at 15:25:11, and [integration][qual] passed at 15:36:01. The author reported two
+local correctness failures involving the same old mold comparison on both versions. The [hosted log][host]
+shows 751 checks and zero failures twice, including the own-linker run. Keep both local and hosted results.
+
+**Controls on copies.** With the [landed workflow][new-ci] and tools, the wrong first parent, wrong base
+tree, wrong candidate tree and first-round receipt all failed. An [earlier pin][old-pin] passed syntax and
+ancestry but had no receipt at the named directory. Substituting the old build report failed the digest
+check, then still failed on its tree when I updated the digest. Relabelling a final job as attempt 2 or
+substituting a job from the other green head gave zero matches. The actual candidate showed 139 of 176
+inventory entries through steps, three in the qualifying job and 34 outside the queue. Either PR's steps
+left 11 missing. Omitting, skipping or failing only the old-place check left one missing. All were refused.
+
+After landing, I reproduced the mechanical move's tree `6dea24a58` from its predecessor with the
+[documented tool](commands/restructure.md). The new selector rejected all four preceding frozen-base
+messages. The old selector had looked for the former path and returned success with an empty receipt path.
+I also replayed both cases with the landed report readers. The Mod 2 tables matched. On #6539 only the
+driver name changed. Its retest still failed.
 
 ## Other attempts to falsify the checklist
 
@@ -121,6 +192,14 @@ The interval from both checks to entry adds to **243.49 and 80.00 PR-hours**. Co
 Owner availability is unknown. As a sensitivity check only, splitting at weekdays 08:00–18:00 UTC gives
 85.92 hours inside and 157.58 outside for the week. All 80.00 later hours fall outside.
 
+**Could quiet time be recovered?** In the week, 60 single-entry PRs took at least ten minutes after
+green without a new body edit, issue comment, submitted review or auto-merge request before entry.
+They account for 105.28 PR-hours. Even in this group [#6267](https://github.com/buster14a/buster/pull/6267#issuecomment-8033248803)
+had active comparisons in the gap. Conversely I found 202 public updates on 113 PRs that week and 29
+on 17 later PRs between the checks and entry. Searching for the machine or the performance repository
+also catches [unchanged rules](https://github.com/buster14a/buster/pull/6547#issuecomment-8117737239)
+and misses [placement results](https://github.com/buster14a/buster/pull/5776#issuecomment-7913308264).
+
 Four later PRs account for **67.92 hours (84.9%)**. In [#6462, #6411 and #6412][linker] the descriptions
 changed from timing outstanding to 35 rows reported within the limit. I replayed all 105 rows from the
 archived samples. I reconstructed the two local merge trees for #6411 and #6462 from their named inputs.
@@ -134,6 +213,9 @@ Start at the later of green and any subsequent pre-entry body edit, issue commen
 submission. This erases even legitimate waits and misses work before publication. Recomputing p90 for green
 to entry gives 5,970 → 1,544 seconds in the week but 20,364 → 20,362 later. Open-to-merge p90 changes from
 19,387 → 13,309 and 204,978 → 204,964. The two samples give very different answers to the same assumption.
+Even with perfect targeting, moving that later green-to-entry p90 down by 20% requires removing at
+least 4,073 seconds from one of the four longest observations. They had just 49 seconds after their
+last updates **combined**. This proxy cannot substitute for knowing when work actually finished.
 
 | Observed exposure | Week | Later |
 | --- | ---: | ---: |
@@ -155,9 +237,13 @@ PR checks took 563, 289, 278 and 627 seconds, **29 min 17 s combined**. This loc
 repeated evidence gathering. It establishes neither that the numbers were available earlier nor that any CI
 could be skipped. Definitions in a guide can themselves change what is required.
 
-The queue tells a different story. Three later runs repeated a tree and both parents during the week
-(#5543, #5653, #6291), none in the later sample. In every case the preceding run was cancelled. A repeated
-entry and a repeated test of the same inputs are different counts.
+Of 483 candidate runs, 43 tested commits that did not land. Five of those passed both checks and used
+11,286 assigned job-seconds. Each PR ultimately landed a different tree. Three runs repeated a tree
+and both parents during the week (#5543, #5653, #6291), none in the later sample. In every case the
+preceding run was cancelled. [#6515](https://github.com/buster14a/buster/actions/runs/51980937910/attempts/1)
+had a single entry but two candidates. Its earlier passing tree eventually landed under
+[#6512](https://github.com/buster14a/buster/actions/runs/51982273830/attempts/1) in the opposite order.
+The same tree can describe a different PR and first-parent change.
 
 On #6539, summing `wall_ns` on sample lines gives 709.50, 795.40 and 706.45 seconds across three sweeps.
 The first two cost 25.08 sample-minutes and the second exposed a regression that changed the code. On #6387
@@ -202,3 +288,17 @@ No benefit here is attributed to changing builds, review diffs (#6511) or confli
 [reference]: https://github.com/buster14a/buster/tree/8671b803caeeabb82d07de577e7214394ef0c2b3
 [frozen]: https://github.com/buster14a/buster/commit/26024aa7ff434c8013c06b9e750b89f694c0c2c9
 [contract]: https://github.com/buster14a/buster/blob/26024aa7ff434c8013c06b9e750b89f694c0c2c9/docs/commands/ci.md
+[move]: https://github.com/buster14a/buster-performance/tree/a0b1628309ba145056ede4c441d8345c3b561d72/docs/measurements/move-6269-2026-12-27
+[failed]: https://github.com/buster14a/buster-performance/blob/a0b1628309ba145056ede4c441d8345c3b561d72/docs/measurements/move-6269-2026-12-27/first-round/check.txt
+[stopped]: https://github.com/buster14a/buster-performance/blob/a0b1628309ba145056ede4c441d8345c3b561d72/docs/measurements/move-6269-2026-12-27/second-round/build-times.txt
+[build-times]: https://github.com/buster14a/buster-performance/blob/a0b1628309ba145056ede4c441d8345c3b561d72/docs/measurements/move-6269-2026-12-27/times.report
+[landed]: https://github.com/buster14a/buster/commit/afae25a2cfdcaa8aee6354ef988c7c01085ee021
+[move-receipt]: https://github.com/buster14a/buster-performance/blob/a0b1628309ba145056ede4c441d8345c3b561d72/docs/measurements/move-6269-2026-12-27/receipt.txt
+[move-speed]: https://github.com/buster14a/buster-performance/blob/a0b1628309ba145056ede4c441d8345c3b561d72/docs/measurements/move-6269-2026-12-27/speed-buster-cc.report
+[move-check]: https://github.com/buster14a/buster-performance/blob/a0b1628309ba145056ede4c441d8345c3b561d72/docs/measurements/move-6269-2026-12-27/check.txt
+[candidate]: https://github.com/buster14a/buster/actions/runs/52129751548/attempts/1
+[change]: https://github.com/buster14a/buster/actions/runs/52129751548/job/161193552450
+[qual]: https://github.com/buster14a/buster/actions/runs/52129751548/job/161198125916
+[host]: https://github.com/buster14a/buster/actions/runs/52129751548/job/161194085216
+[new-ci]: https://github.com/buster14a/buster/blob/afae25a2cfdcaa8aee6354ef988c7c01085ee021/.github/workflows/9700x.yml
+[old-pin]: https://github.com/buster14a/buster-performance/tree/793d842bd3b95b02d2637f3bc7d24408931c50db/docs/measurements/move-6269-2026-12-27
