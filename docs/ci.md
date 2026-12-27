@@ -1920,6 +1920,9 @@ and is identified as a partial observation, not the scheduled history's pass.
 The **hardware completion deadline is 08:00 Europe/Madrid**. An immutable
 worker with the older 04:00-07:00 contract must still meet its own narrower
 window; its source is read as data, never edited or executed by the observer.
+A commit from before #6269's move has that source at `tools/ci/nightly.c`. The
+observer asks for the old place only when the API answers 404 for the present
+one, and either answer must match its path, size and blob hash.
 The **publication/reporting grace is two hours**, ending at **10:00 Madrid**.
 That grace allows coverage evidence to arrive after hardware has finished; it
 never extends the measurement window. The native job's completion time and

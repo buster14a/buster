@@ -659,13 +659,35 @@ static const char fake_gh[] =
     "    repos/buster14a/buster/actions/artifacts/702/zip)\n"
     "        if [[ \"$CASE\" == campaign-rerun-* ]]; then cat \"$FIXTURES/campaign-rerun-record-2.zip\"; else cat \"$FIXTURES/record-2.zip\"; fi ;;\n"
     "    repos/buster14a/buster/contents/src/buster/tools/ci/nightly.c*)\n"
-    "        if [[ \"$CASE\" == wrong-worker ]]; then jq '.sha=\"0000000000000000000000000000000000000000\"' \"$FIXTURES/worker.json\"; elif [[ \"$CASE\" == campaign-historical* ]]; then cat \"$FIXTURES/worker-historical.json\"; elif [[ \"$CASE\" == campaign-undeclared ]]; then cat \"$FIXTURES/worker-undeclared.json\"; else cat \"$FIXTURES/worker.json\"; fi ;;\n"
+    "        case \"$CASE\" in\n"
+    "            wrong-worker) jq '.sha=\"0000000000000000000000000000000000000000\"' \"$FIXTURES/worker.json\" ;;\n"
+    "            new-place-old-path) cat \"$FIXTURES/worker-before.json\" ;;\n"
+    "            new-place-unreadable) printf '{\"message\":\"Server Error\"}'; echo 'gh: Server Error (HTTP 500)' >&2; exit 1 ;;\n"
+    "            before-move* | neither-place) printf '{\"message\":\"Not Found\",\"status\":\"404\"}'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;\n"
+    "            campaign-historical*) cat \"$FIXTURES/worker-historical.json\" ;;\n"
+    "            campaign-undeclared) cat \"$FIXTURES/worker-undeclared.json\" ;;\n"
+    "            *) cat \"$FIXTURES/worker.json\" ;;\n"
+    "        esac ;;\n"
+    "    repos/buster14a/buster/contents/tools/ci/nightly.c*)\n"
+    "        case \"$CASE\" in\n"
+    "            before-move-wrong-blob) jq '.sha=\"0000000000000000000000000000000000000000\"' \"$FIXTURES/worker-before.json\" ;;\n"
+    "            before-move-wrong-size) jq '.size+=1' \"$FIXTURES/worker-before.json\" ;;\n"
+    "            before-move-new-path) cat \"$FIXTURES/worker.json\" ;;\n"
+    "            before-move-narrow) cat \"$FIXTURES/worker-before-narrow.json\" ;;\n"
+    "            neither-place) printf '{\"message\":\"Not Found\",\"status\":\"404\"}'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;\n"
+    "            *) cat \"$FIXTURES/worker-before.json\" ;;\n"
+    "        esac ;;\n"
     "    *) printf 'unexpected endpoint: %s\\n' \"$endpoint\" >&2; exit 1 ;;\n"
     "esac\n"
     ;
 
-// NAME.json: the contents API's answer for a commit's nightly.c, its campaign blocks' lines `blocks` (NULL: none declared).
-static void write_worker(const char* name, const char* blocks)
+// Where a commit has its worker, after #6269's move and before it.
+static const char worker_place[] = "src/buster/tools/ci/nightly.c";
+static const char worker_place_before[] = "tools/ci/nightly.c";
+
+// NAME.json: the contents API's answer for a commit's nightly.c at `place`, with its window's hours and its campaign
+// blocks' lines `blocks` (NULL: none declared).
+static void write_worker(const char* name, const char* place, int start_hour, int end_hour, const char* blocks)
 {
     char source_path[PATH_MAX];
     char base64_path[PATH_MAX];
@@ -676,7 +698,8 @@ static void write_worker(const char* name, const char* blocks)
     snprintf(hash_path, sizeof(hash_path), "%s/%s.sha", fixtures, name);
     snprintf(json_path, sizeof(json_path), "%s/%s.json", fixtures, name);
     char* source = NULL;
-    if (asprintf(&source, "#define BUSTER_NIGHTLY_WINDOW_START_HOUR 2\n#define BUSTER_NIGHTLY_WINDOW_END_HOUR 8\n%s%s%s",
+    if (asprintf(&source, "#define BUSTER_NIGHTLY_WINDOW_START_HOUR %d\n#define BUSTER_NIGHTLY_WINDOW_END_HOUR %d\n%s%s%s",
+                 start_hour, end_hour,
                  blocks != NULL ? "static const char* const nightly_campaign_blocks[] = {\n" : "", blocks != NULL ? blocks : "",
                  blocks != NULL ? "};\n" : "") < 0)
     {
@@ -693,8 +716,8 @@ static void write_worker(const char* name, const char* blocks)
     }
     blob_sha[strcspn(blob_sha, "\n")] = 0;
     char* json = NULL;
-    if (asprintf(&json, "{\"type\":\"file\",\"encoding\":\"base64\",\"path\":\"src/buster/tools/ci/nightly.c\",\"content\":\"%s\",\"sha\":\"%s\",\"size\":%zu}\n",
-                 content, blob_sha, strlen(source)) < 0)
+    if (asprintf(&json, "{\"type\":\"file\",\"encoding\":\"base64\",\"path\":\"%s\",\"content\":\"%s\",\"sha\":\"%s\",\"size\":%zu}\n",
+                 place, content, blob_sha, strlen(source)) < 0)
     {
         fail("out of memory");
     }
@@ -747,13 +770,22 @@ static void run_case(const char* name, int expected)
 // a scenario's own directory answers before the shared one.
 #define HISTORY_CYCLES 46
 #define HISTORY_FIRST 10000
+// The first 43 cycles measured commits from before #6269's move, whose worker is at the old place.
+#define HISTORY_MOVED 43
 
 static const char history_gh[] =
     "#!/usr/bin/env bash\n"
     "[[ \"$#\" -eq 4 && \"$1 $2 $3\" == 'api --method GET' ]] || exit 99\n"
     "endpoint=${4#repos/buster14a/buster/}\n"
     "case \"$endpoint\" in\n"
-    "    contents/src/buster/tools/ci/nightly.c*) endpoint=worker ;;\n"
+    "    contents/src/buster/tools/ci/nightly.c*)\n"
+    "        sha=${endpoint##*=}\n"
+    "        if ((16#${sha: -4} <= HISTORY_MOVED)); then printf '{\"message\":\"Not Found\",\"status\":\"404\"}'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1; fi\n"
+    "        endpoint=worker ;;\n"
+    "    contents/tools/ci/nightly.c*)\n"
+    "        sha=${endpoint##*=}\n"
+    "        ((16#${sha: -4} <= HISTORY_MOVED)) || { echo 'a commit after the move was asked for the old place' >&2; exit 1; }\n"
+    "        endpoint=worker-before ;;\n"
     "    actions/workflows/9700x.yml/runs*created=2026-12-22T19:57:02Z..*) endpoint=final ;;\n"
     "esac\n"
     "key=${endpoint//[\\/?&:=]/_}\n"
@@ -1044,10 +1076,10 @@ static pid_t history_start(const char* name, int requests)
     pid_t child = fork();
     if (child == 0)
     {
-        _exit(run("PATH=\"%s/sleeping:$PATH\" FIXTURES='%s/history' HISTORY='%s/history' OVERLAY='%s/history-%s.answers' GITHUB_REPOSITORY=buster14a/buster "
+        _exit(run("PATH=\"%s/sleeping:$PATH\" HISTORY_MOVED=%d FIXTURES='%s/history' HISTORY='%s/history' OVERLAY='%s/history-%s.answers' GITHUB_REPOSITORY=buster14a/buster "
                   "GITHUB_RUN_ID=6000 NIGHTLY_OBSERVE_GH='%s/bin/history-gh' NIGHTLY_OBSERVE_SINCE=2026-11-07 NIGHTLY_OBSERVE_NOW=1797969422 "
                   "NIGHTLY_OBSERVE_MAX_REQUESTS=%d NIGHTLY_OBSERVE_TEST_TOOL='%s/nightly' '%s/nightly-observe' '%s/history-%s' > '%s/history-%s.log' 2>&1",
-                  work, work, work, work, name, work, requests, work, work, work, name, work, name));
+                  work, HISTORY_MOVED, work, work, work, name, work, requests, work, work, work, name, work, name));
     }
     if (child < 0)
     {
@@ -1097,7 +1129,7 @@ static void test_history(void)
     {
         fail("cannot write the history gh");
     }
-    run_checked("cp '%s/worker.json' '%s/worker'", fixtures, history);
+    run_checked("cp '%s/worker.json' '%s/worker' && cp '%s/worker-before.json' '%s/worker-before'", fixtures, history, fixtures, history);
     char* ledger = NULL;
     size_t length = 0;
     FILE* file = open_memstream(&ledger, &length);
@@ -1136,17 +1168,17 @@ static void test_history(void)
     char report[PATH_MAX];
     (void)history_overlay("exhausted");
     (void)history_overlay("full");
-    const pid_t exhausted = history_start("exhausted", 300);
+    const pid_t exhausted = history_start("exhausted", 320);
     const pid_t full = history_start("full", 2000);
     history_finish(exhausted, "exhausted", 2, report);
     expect_file(report, "^## Latest closed cycle: 2026-12-22 — complete-at-pin$", "an exhausted budget leaves the newest cycle its verdict");
     expect_file(report, "^## 2026-12-10 — complete-at-pin$", "every cycle read before the budget ended keeps its verdict");
     expect_file(report, "^## 2026-11-07 — awaiting-evidence$", "a cycle the budget didn't reach stays unavailable");
     expect_file(report, "^- Cycles through 2026-1[12]-[0-9]+: runs: Collection budget exhausted", "the report names the failure and its cycles");
-    expect_file(report, "^Collection spent [0-9]+ of 300 requests and [0-9]+ of 720 seconds", "the report gives what was spent");
+    expect_file(report, "^Collection spent [0-9]+ of 320 requests and [0-9]+ of 720 seconds", "the report gives what was spent");
     snprintf(path, sizeof(path), "%s/history-exhausted.log", work);
     expect_file(path, "Latest closed cycle 2026-12-22: complete-at-pin", "the job's annotation names the newest cycle's verdict");
-    if (history_requests("exhausted") > 300)
+    if (history_requests("exhausted") > 320)
     {
         fail("collection spent more than its budget");
     }
@@ -1160,6 +1192,11 @@ static void test_history(void)
     if (history_attempts("full", "\tfresh\t") != 92)
     {
         fail("a collection without sealed evidence didn't read all 92 runs");
+    }
+    if (history_attempts("full", "\t2\t8\tmachine,object,backend\t") != 2 * HISTORY_MOVED ||
+        history_attempts("full", "\t2\t8\tmachine,object,backend,wavefront\t") != 2 * (HISTORY_CYCLES - HISTORY_MOVED))
+    {
+        fail("each cycle must be judged by its own commit's worker, before the move and after it");
     }
 
     char sealed[PATH_MAX];
@@ -1274,6 +1311,47 @@ static void test_history(void)
     }
 }
 
+// The measured commit's worker is at one place after #6269's move and at another before it. The second is asked for only
+// when the API says that the first isn't there, and its answer passes the same checks.
+static void test_moved_worker(const char* calls_path)
+{
+    char path[PATH_MAX];
+    run_case("after-move", 0);
+    expect_file_contains(calls_path, "/contents/src/buster/tools/ci/nightly.c?ref=", "a commit is asked for the present place");
+    expect_file_not_matching(calls_path, "/contents/tools/ci/", "a commit from after the move was asked for the old place");
+    run_case("before-move", 0);
+    snprintf(path, sizeof(path), "%s/before-move/report.md", work);
+    expect_file(path, "complete-at-pin", "a cycle measured before the move keeps its verdict");
+    snprintf(path, sizeof(path), "%s/before-move/observations.tsv", work);
+    expect_file(path, "^attempt\t700\t1\t.*\t2\t8\tmachine,object,backend\t2026-11-26\tfresh\t", "its window and blocks are its own commit's");
+    snprintf(path, sizeof(path), "%s/before-move/requests.tsv", work);
+    if (count_lines_containing(path, "\t1\tabsent\trepos/buster14a/buster/contents/src/buster/tools/ci/nightly.c?ref=") != 1 ||
+        count_lines_containing(path, "\t1\tok\trepos/buster14a/buster/contents/tools/ci/nightly.c?ref=") != 1 ||
+        count_lines_starting(path, "worker-") != 2 || count_lines_starting(calls_path, "sleep ") != 0)
+    {
+        fail("a commit from before the move costs one read of each place and no pause");
+    }
+    run_case("before-move-narrow", 1);
+    snprintf(path, sizeof(path), "%s/before-move-narrow/report.md", work);
+    expect_file(path, "hardware outside the original window", "a commit from before the move keeps its own narrower window");
+    const char* const refused[] = {
+        "before-move-wrong-blob", "before-move-wrong-size", "before-move-new-path", "new-place-old-path", "new-place-unreadable", "neither-place"
+    };
+    for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); i += 1)
+    {
+        run_case(refused[i], 2);
+        const bool asked = strncmp(refused[i], "new-place", 9) != 0;
+        if ((count_lines_containing(calls_path, "/contents/tools/ci/") != 0) != asked)
+        {
+            fail("%s: only a commit without the present place is asked for the old one", refused[i]);
+        }
+        snprintf(path, sizeof(path), "%s/%s/notes.tsv", work, refused[i]);
+        expect_file(path, "^worker-.*Immutable worker window is unavailable", "an unproven worker supplies no window");
+        snprintf(path, sizeof(path), "%s/%s/report.md", work, refused[i]);
+        expect_file(path, "^## 2026-11-26 — awaiting-evidence$", "an unproven worker supplies no verdict");
+    }
+}
+
 int main(int argc, char** argv)
 {
     char template[] = "/tmp/nightly-observe.XXXXXX";
@@ -1328,9 +1406,11 @@ int main(int argc, char** argv)
     inside_fixtures_zip(fixtures, "ledger.zip", "ledger.tsv");
     write_file(path, "# buster-nightly-ledger 1\n");
     inside_fixtures_zip(fixtures, "empty-ledger.zip", "ledger.tsv");
-    write_worker("worker", "    \"machine\",\n    \"object\",\n    \"backend\",\n    \"wavefront\",\n");
-    write_worker("worker-historical", "    \"machine\",\n    \"object\",\n    \"backend\",\n");
-    write_worker("worker-undeclared", NULL);
+    write_worker("worker", worker_place, 2, 8, "    \"machine\",\n    \"object\",\n    \"backend\",\n    \"wavefront\",\n");
+    write_worker("worker-historical", worker_place, 2, 8, "    \"machine\",\n    \"object\",\n    \"backend\",\n");
+    write_worker("worker-undeclared", worker_place, 2, 8, NULL);
+    write_worker("worker-before", worker_place_before, 2, 8, "    \"machine\",\n    \"object\",\n    \"backend\",\n");
+    write_worker("worker-before-narrow", worker_place_before, 4, 7, NULL);
     char* run1 = NULL;
     if (asprintf(&run1,
         "{\"id\":700,\"run_attempt\":1,\"event\":\"workflow_dispatch\",\"status\":\"completed\",\"conclusion\":\"success\","
@@ -1527,6 +1607,7 @@ int main(int argc, char** argv)
     run_case("bad-publication", 2);
     run_case("wrong-attempt", 2);
     run_case("wrong-worker", 2);
+    test_moved_worker(calls_path);
     run_case("missing-record", 2);
     run_case("expired", 2);
     run_case("rerun", 1);
