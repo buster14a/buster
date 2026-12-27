@@ -1720,6 +1720,69 @@ static bool check_library_layouts(void)
     return ok;
 }
 
+// What one driver makes of a fixture: its output, its messages without the name that it calls itself, and its exit status. False if it
+// didn't run to its end or said nothing: two of those would be equal, and show nothing.
+static bool check_said(const char* directory, const CheckFixture* fixture, const char* cxx, const char* mode, CheckText* said)
+{
+    char standard[32];
+    char first[1100];
+    char second[1100];
+    (void)snprintf(standard, sizeof(standard), "-std=%s", check_dialects[fixture->dialect]);
+    (void)snprintf(first, sizeof(first), "-I%s/include-first", directory);
+    (void)snprintf(second, sizeof(second), "-I%s/include-second", directory);
+    const char* const args[] = { cxx, standard, first, second, mode, fixture->path, NULL };
+    CheckText messages = { 0 };
+    const int status = check_run(args, said, false);
+    const int again = check_run(args, &messages, true);
+    const char* rest = messages.count != 0u ? messages.bytes : "";
+    for (const char* at = strstr(rest, "buster-wf-"); at != NULL; at = strstr(rest, "buster-wf-"))
+    {
+        check_put(said, rest, (size_t)(at - rest));
+        check_put(said, "buster-", 7u);
+        rest = at + 10;
+    }
+    check_put(said, rest, strlen(rest));
+    const bool ran = (status == 0 || status == 1) && again == status && said->count != 0u;
+    check_printf(said, "exit %d\n", status);
+    free(messages.bytes);
+    return ran;
+}
+
+// A driver that doesn't start, that is ended by a signal or that says nothing has shown nothing, whatever another one does.
+static bool check_said_counts(void)
+{
+    static const struct
+    {
+        const char* script;
+        bool counts;
+        const char* what;
+    } drivers[] = {
+        { "#!/bin/sh\necho token\n", true, "a driver's output must count" },
+        { "#!/bin/sh\necho error >&2\nexit 1\n", true, "a driver's refusal must count" },
+        { "#!/bin/sh\nexit 0\n", false, "a driver that says nothing mustn't count" },
+        { "#!/bin/sh\necho token\nkill -SEGV $$\n", false, "a driver that crashes mustn't count" },
+        { "#!/nowhere/sh\n", false, "a driver that doesn't start mustn't count" },
+    };
+    char root[] = "/tmp/wf_cxx_check.XXXXXX";
+    bool ok = check_expect(mkdtemp(root) != NULL, "a directory for the drivers");
+    char path[64];
+    (void)snprintf(path, sizeof(path), "%s/driver", root);
+    CheckFixture fixture = { .dialect = CXX_DIALECT_17 };
+    (void)snprintf(fixture.path, sizeof(fixture.path), "%s", path);
+    for (uint32_t i = 0u; i < BUSTER_CHECK_COUNT(drivers) && ok; i += 1u)
+    {
+        FILE* const file = fopen(path, "w");
+        const bool written = file != NULL && fputs(drivers[i].script, file) >= 0;
+        ok = check_expect(file != NULL && fclose(file) == 0 && written && chmod(path, 0700) == 0, "a driver must be written");
+        CheckText said = { 0 };
+        ok = ok && check_expect(check_said(root, &fixture, path, "--tokens", &said) == drivers[i].counts, drivers[i].what);
+        free(said.bytes);
+        (void)unlink(path);
+    }
+    (void)rmdir(root);
+    return ok;
+}
+
 static int check_self_test(void)
 {
     bool ok = true;
@@ -1755,33 +1818,9 @@ static int check_self_test(void)
     free(open.bytes);
     free(out.bytes);
     ok = check_library_layouts() && ok;
+    ok = check_said_counts() && ok;
     printf("cxx check: self-test %s\n", ok ? "passed" : "FAILED");
     return ok ? 0 : 1;
-}
-
-// What one driver makes of a fixture: its output, its messages without the name that it calls itself, and its exit status.
-static void check_said(const char* directory, const CheckFixture* fixture, const char* cxx, const char* mode, CheckText* said)
-{
-    char standard[32];
-    char first[1100];
-    char second[1100];
-    (void)snprintf(standard, sizeof(standard), "-std=%s", check_dialects[fixture->dialect]);
-    (void)snprintf(first, sizeof(first), "-I%s/include-first", directory);
-    (void)snprintf(second, sizeof(second), "-I%s/include-second", directory);
-    const char* const args[] = { cxx, standard, first, second, mode, fixture->path, NULL };
-    CheckText messages = { 0 };
-    const int status = check_run(args, said, false);
-    (void)check_run(args, &messages, true);
-    const char* rest = messages.count != 0u ? messages.bytes : "";
-    for (const char* at = strstr(rest, "buster-wf-"); at != NULL; at = strstr(rest, "buster-wf-"))
-    {
-        check_put(said, rest, (size_t)(at - rest));
-        check_put(said, "buster-", 7u);
-        rest = at + 10;
-    }
-    check_put(said, rest, strlen(rest));
-    check_printf(said, "exit %d\n", status);
-    free(messages.bytes);
 }
 
 // Two revisions' drivers, in the directory where same-code has built them, on every fixture: whether they print the same tokens and
@@ -1816,9 +1855,9 @@ static int check_revisions(CheckContext* context, const char* built)
             for (uint32_t i = from; i < end; i += 1u)
             {
                 CheckText said[2] = { { 0 }, { 0 } };
-                check_said(context->directory, &check_fixture_list[i], paths[0], mode == 0u ? "--tokens" : "--declarations", &said[0]);
-                check_said(context->directory, &check_fixture_list[i], paths[1], mode == 0u ? "--tokens" : "--declarations", &said[1]);
-                const bool equal = said[0].count == said[1].count && said[0].count > 7u && memcmp(said[0].bytes, said[1].bytes, said[0].count) == 0;
+                const bool base = check_said(context->directory, &check_fixture_list[i], paths[0], mode == 0u ? "--tokens" : "--declarations", &said[0]);
+                const bool head = check_said(context->directory, &check_fixture_list[i], paths[1], mode == 0u ? "--tokens" : "--declarations", &said[1]);
+                const bool equal = base && head && said[0].count == said[1].count && memcmp(said[0].bytes, said[1].bytes, said[0].count) == 0;
                 if (!equal)
                 {
                     printf("%s in %s: the two drivers' %s differ\n", name, check_dialects[check_fixture_list[i].dialect], mode == 0u ? "tokens" : "declarations");

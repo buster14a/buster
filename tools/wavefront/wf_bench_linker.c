@@ -2185,6 +2185,24 @@ static int linker_hold(const char* directory)
     return status;
 }
 
+// The end of the outputs' evidence for tools/ci/receipt.c: whose programs they are, and that it's complete. The receipt reads neither an exit
+// status nor what is said to people, so if the comparison's own control has failed, its evidence says that instead of its end.
+static bool linker_tell_outputs(const char* built, const char* failed)
+{
+    fflush(stdout);
+    const bool told = wfs_shell("cd '%s' && for a in base head; do echo \"evidence $a $(cat $a.out/revision)\"; for p in buster-ld buster-ldc; do echo \"evidence program $a $p $(sha256sum < $a.out/$p | cut -c1-16)\"; done; done", built) == 0;
+    if (failed != NULL)
+    {
+        printf("evidence void %s\n", failed);
+    }
+    else if (told)
+    {
+        puts("evidence end");
+    }
+    fflush(stdout);
+    return told && failed == NULL;
+}
+
 // What two revisions' linkers make of the ten inputs, in the directory where same-code has built them (its base.out and head.out):
 // buster-ld by itself, buster-ldc that has only the daemon, and buster-ldc without one, which starts the buster-ld beside it. The
 // files have to be the same, byte for byte. COMPARISON is what `build` has made, whose sources the inputs come from; those that
@@ -2250,6 +2268,7 @@ static int linker_compare_outputs(const char* built, const char* comparison)
     // The daemons' links first. Then they are ended, so the linker and the fallback have nobody to ask.
     static const uint32_t order[3] = { 1u, 0u, 2u };
     uint32_t different = 0u;
+    const char* stranger = NULL;
     for (uint32_t w = 0u; w < 3u; w += 1u)
     {
         const uint32_t way = order[w];
@@ -2282,18 +2301,14 @@ static int linker_compare_outputs(const char* built, const char* comparison)
             command.items[output] = wfb_text("%s/%s/output", room, wfs_sides[side]);
             if (!linker_fails(command.items, environments[side][way]))
             {
-                printf("linker: the %s's client links without its daemon, so the links above say nothing\n", wfs_sides[side]);
-                different += 1u;
+                stranger = wfs_sides[side];
             }
         }
     }
     (void)wfs_shell("rm -rf '%s'", room);
     printf("linker: %zu inputs linked in three ways by both revisions, %u outputs differ\n", BUSTER_LINKER_INPUTS, different);
-    fflush(stdout);
-    const int told = wfs_shell("cd '%s' && for a in base head; do echo \"evidence $a $(cat $a.out/revision)\"; for p in buster-ld buster-ldc; do echo \"evidence program $a $p $(sha256sum < $a.out/$p | cut -c1-16)\"; done; done && "
-                               "echo evidence end",
-                               from);
-    return told == 0 && different == 0u ? 0 : 1;
+    const bool told = linker_tell_outputs(from, stranger != NULL ? wfb_text("the %s's client links without its daemon", stranger) : NULL);
+    return told && different == 0u && stranger == NULL ? 0 : 1;
 }
 
 static int linker_run(const char* directory, const char* self)
@@ -3283,6 +3298,25 @@ static bool linker_test_environment(void)
     return unsetenv("BUSTER_LD_SOCKET") == 0 && unsetenv("BUSTER_HUGE_PAGES") == 0 && unsetenv("WF_BENCH_KEPT") == 0 && good;
 }
 
+// What the outputs' comparison leaves for the receipt: an end if its control has held, and else only its failure.
+static bool linker_test_told(const char* work)
+{
+    bool good = wfs_shell("cd '%s' && mkdir -p told/base.out told/head.out && for a in base head; do echo c t > told/$a.out/revision && echo x > told/$a.out/buster-ld && echo y > told/$a.out/buster-ldc || exit 1; done", work) == 0;
+    const int out = dup(1);
+    for (uint32_t failed = 0u; failed < 2u; failed += 1u)
+    {
+        fflush(stdout);
+        const int file = open(wfb_text("%s/told/said", work), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        good = good && out >= 0 && file >= 0 && dup2(file, 1) == 1 && linker_tell_outputs(wfb_text("%s/told", work), failed != 0u ? "somebody else links" : NULL) == (failed == 0u);
+        (void)dup2(out, 1);
+        close(file);
+        good = good && wfs_shell("cd '%s/told' && [ $(grep -c '^evidence program ' said) = 4 ] && [ \"$(tail -n 1 said)\" = '%s' ] && [ $(grep -c '^evidence end' said) = %u ]", work, failed != 0u ? "evidence void somebody else links" : "evidence end",
+                                 1u - failed) == 0;
+    }
+    close(out);
+    return wfs_shell("rm -rf '%s/told'", work) == 0 && good;
+}
+
 static void linker_test_settings(const char* directory)
 {
     (void)linker_settings(directory);
@@ -3344,10 +3378,10 @@ static int wfb_self_test_linker(void)
     size_t sets = 0u;
     bool ok = work[0] != '\0' && relink < BUSTER_LINKER_ROWS && wfs_shell("mkdir -p '%s/raw'", work) == 0 && linker_test_next(work, &settings, "hello_pie-default-0");
     ok = ok && linker_test_sets(work, &settings, relink, &sets) && linker_test_holds(work, &settings);
-    const bool alone = linker_test_environment();
+    const bool alone = linker_test_environment() && linker_test_told(work);
     if (!alone)
     {
-        fputs("wf_bench --self-test FAIL: --linker, the environment of a link\n", stderr);
+        fputs("wf_bench --self-test FAIL: --linker, the environment of a link, or what is told of the outputs\n", stderr);
     }
     ok = ok && alone && linker_test_strict(work, &settings, relink);
     const bool ordered = ok && linker_test_order(work, &settings, relink);

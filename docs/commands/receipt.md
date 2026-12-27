@@ -82,6 +82,10 @@ exception speed buster-ld letter-synth_o https://github.com/buster14a/buster/pul
 Each tool ends its report with lines that begin with `evidence`: the revisions, the programs and corpora with their hashes,
 and the results. The rest is for people.
 
+**The check reads neither exit statuses nor other text,** so whatever makes a tool fail has to be in its evidence. A result
+says it by its verdict. If a tool's own control has failed, its report ends with `evidence void REASON` instead of
+`evidence end`, and the check refuses it with all its results.
+
 | Report | Command |
 | --- | --- |
 | `code` | `same-code --strict revisions DIR RENAMED HEAD` ([guide](same-code.md)). With `--strict` it says whether the code is the same |

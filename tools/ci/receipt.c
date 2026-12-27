@@ -181,6 +181,7 @@ static char* asked(const char* command)
 //   evidence program base|head NAME[+PLACE] HASH  a program, or one with padding in front of its code
 //   evidence input NAME HASH                     a corpus, or `links` for everything that the linker's rows link
 //   evidence result KIND ITEM... VERDICT [NUMBER...]
+//   evidence void REASON                         instead of the end: the tool's own control has failed, so its results show nothing
 //   evidence end                                 so that a report that was cut short doesn't count
 //
 // Hashes are the first 16 digits of a SHA-256. A program's name is the same with and without `wf-`, which the move takes away.
@@ -391,6 +392,10 @@ static void evidence_read(Evidence* evidence, Problems* problems, const Lines* l
         else if (strcmp(what, "end") == 0 && count == 2u)
         {
             ended = true;
+        }
+        else if (strcmp(what, "void") == 0)
+        {
+            problem(problems, "%s shows nothing by its own word:%s", report, lines->items[i] + strlen("evidence void"));
         }
         else if ((strcmp(what, "toolchain") == 0 || strcmp(what, "input") == 0) && count == 4u && is_hash(words[3], 16u))
         {
@@ -1621,6 +1626,8 @@ static const Fault faults[] = {
     { "a receipt without the renamed parent", "sed -i '/^renamed/d' receipt.txt", "doesn't name the base, the renamed parent", false },
     { "a patch that does more than the renamed parent has", "sed -i 's/buster-cc,/buster-dd,/' names.patch", "not the tree", true },
     { "a patch that doesn't apply", "sed -i 's/^-.*/-something else/' names.patch", "the patch doesn't apply", true },
+    { "a report whose own control has failed, with all its results", "sed -i 's/^evidence end/evidence void the client links without its daemon/' linked.report", "linked.report shows nothing by its own word: the client links", true },
+    { "the same, with an end behind it", "sed -i 's/^evidence end/evidence void the client links without its daemon\\n&/' linked.report", "linked.report shows nothing by its own word", true },
     { "a report that was cut short", "sed -i '/^evidence end/d' linked.report", "linked.report has no end", true },
     { "evidence behind the end", "echo 'evidence input more 0123456789abcdef' >> linked.report", "evidence behind its end", true },
     { "a line that can't be read", "sed -i 's/^evidence end/evidence something\\n&/' linked.report", "a line of evidence that can't be read", true },

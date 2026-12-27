@@ -44,6 +44,7 @@
 #include "source_scan.h"
 
 #include <elf.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdarg.h>
 #include <sys/stat.h>
@@ -1508,6 +1509,20 @@ static const char* same_plain(const char* text)
     return text;
 }
 
+// One program of two revisions, its listing and what is linked from it. The receipt doesn't see the exit status, so with --strict the evidence says
+// "same" only if both are.
+static bool compare_program(const char* name, const char* base, const char* head, const char* const* hot, size_t hot_count, Rules* rules, bool same_file, bool quiet)
+{
+    Moves moves;
+    const bool text = compare_listings(name, same_text("%s.s", base), same_text("%s.s", head), rules, quiet);
+    const bool image = compare_images(base, head, rules, hot, hot_count, rules->strict ? NULL : name, same_file, quiet, &moves);
+    if (rules->strict)
+    {
+        printf("evidence result code %s %s\n", name, text && image ? "same" : "different");
+    }
+    return text && image;
+}
+
 static int same_revisions(const char* directory, const char* base, const char* head, char* const* wanted, size_t wanted_count, Rules* rules, bool same_file)
 {
     static const char* const arms[2] = { "base", "head" };
@@ -1597,14 +1612,7 @@ static int same_revisions(const char* directory, const char* base, const char* h
             }
             const char* b = same_text("%s/base.out/%s", directory, program->name);
             const char* h = same_text("%s/head.out/%s", directory, program->name);
-            Moves moves;
-            const bool same_text_too = compare_listings(program->name, same_text("%s.s", b), same_text("%s.s", h), rules, false);
-            if (rules->strict)
-            {
-                printf("evidence result code %s %s\n", program->name, same_text_too ? "same" : "different");
-            }
-            same = same_text_too && same;
-            same = compare_images(b, h, rules, program->hot, hot, rules->strict ? NULL : program->name, same_file, false, &moves) && same;
+            same = compare_program(program->name, b, h, program->hot, hot, rules, same_file, false) && same;
         }
     }
     // What was compared, for a record: other tools print the same hashes of these programs.
@@ -1684,6 +1692,44 @@ static bool same_test_strict(const char* work, char* const texts[4])
     if (!ok)
     {
         printf("::error::same-code's self-test: --strict lets an exception through, or finds a difference where none is.\n");
+    }
+    return ok;
+}
+
+// What --strict tells the receipt about a program: the same only if its listing and its linked program both are. Case 0 is the fixture as it is, case 3
+// has another constant, and program 5 more zeroed data than program 0.
+static bool same_test_told(const char* work)
+{
+    static const struct
+    {
+        int listing;
+        int program;
+        const char* said;
+    } cases[] = {
+        { 0, 0, "evidence result code told same" },
+        { 3, 0, "evidence result code told different" },
+        { 0, 5, "evidence result code told different" },
+    };
+    static const char* const hot[] = { "visible" };
+    bool ok = true;
+    const int out = dup(1);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        Rules strict = { .strict = true };
+        ok = system(same_text("cd %s && cp program0 told0 && cp 0.s told0.s && cp program%d told1 && cp %d.s told1.s", work, cases[i].program, cases[i].listing)) == 0 && ok;
+        fflush(stdout);
+        const int file = open(same_text("%s/said", work), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        ok = out >= 0 && file >= 0 && dup2(file, 1) == 1 && ok;
+        const bool same = compare_program("told", same_text("%s/told0", work), same_text("%s/told1", work), hot, 1, &strict, false, true);
+        fflush(stdout);
+        (void)dup2(out, 1);
+        close(file);
+        ok = same == (i == 0) && system(same_text("[ \"$(cat %s/said)\" = '%s' ]", work, cases[i].said)) == 0 && ok;
+    }
+    close(out);
+    if (!ok)
+    {
+        printf("::error::same-code's self-test: the evidence calls a program the same whose listing or linked program isn't.\n");
     }
     return ok;
 }
@@ -1829,6 +1875,7 @@ static bool same_self_test(const char* fixture)
             ok = false;
         }
     }
+    ok = same_test_told(work) && ok;
     Moves unmoved;
     const bool files = compare_images(same_text("%s/program0", work), same_text("%s/program0", work), &none, hot, 1, NULL, true, true, &unmoved) &&
                        !compare_images(same_text("%s/program0", work), same_text("%s/program1", work), &none, hot, 1, NULL, true, true, &unmoved);
