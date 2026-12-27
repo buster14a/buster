@@ -2237,6 +2237,194 @@ static bool b2_run_write_blocks(bool quiet)
     return right;
 }
 
+static bool b2_agg_memcpy_overlapped;
+
+static void* b2_agg_copy_helper(void* dst, const void* src, size_t n)
+{
+    const uintptr_t da = (uintptr_t)dst;
+    const uintptr_t sa = (uintptr_t)src;
+    if (n != 0u && da < sa + n && sa < da + n)
+    {
+        b2_agg_memcpy_overlapped = true;
+    }
+    return memmove(dst, src, n);
+}
+
+// IR-interpreter vs native x86-64 differential for AGG_LOAD + AGG_STORE overlap, disjoint, and 16-byte single-piece controls.
+static bool b2_run_agg_overlap_diff(bool quiet)
+{
+    static const struct
+    {
+        const char* name;
+        uint32_t src_off;
+        uint32_t dst_off;
+        uint32_t size;
+        uint32_t piece;
+        uint32_t want_mops;
+        uint8_t want_op;
+    } cases[11] = {
+        { "fwd16_p0", 0u, 8u, 16u, 0u, 2u, WF_MOP2_COPY },
+        { "bwd16_p0", 8u, 0u, 16u, 0u, 2u, WF_MOP2_COPY },
+        { "fwd24_p0", 0u, 8u, 24u, 0u, 2u, WF_MOP2_COPY },
+        { "bwd24_p0", 8u, 0u, 24u, 0u, 2u, WF_MOP2_COPY },
+        { "disj16_p0", 0u, 16u, 16u, 0u, 1u, WF_MOP2_COPY },
+        { "fwd16_p16", 0u, 8u, 16u, 16u, 1u, WF_MOP2_COPY },
+        { "bwd16_p16", 8u, 0u, 16u, 16u, 1u, WF_MOP2_COPY },
+        { "fwd80_p0", 0u, 8u, 80u, 0u, 2u, WF_MOP2_MEMCPY },
+        { "bwd80_p0", 8u, 0u, 80u, 0u, 2u, WF_MOP2_MEMCPY },
+        { "self80_p0", 0u, 0u, 80u, 0u, 2u, WF_MOP2_MEMCPY },
+        { "disj80_p0", 0u, 80u, 80u, 0u, 1u, WF_MOP2_MEMCPY },
+    };
+    uint8_t init_buf[160];
+    char hex_buf[321];
+    for (uint32_t k = 0u; k < 160u; k += 1u)
+    {
+        init_buf[k] = (uint8_t)((k * 13u + 7u) & 0xFFu);
+        snprintf(hex_buf + k * 2u, 3u, "%02x", (unsigned)init_buf[k]);
+    }
+    bool ok = true;
+    uint8_t* const page = (uint8_t*)mmap(NULL, 4096u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    WfOptIrArena enc_arena;
+    WfOptEncWork enc;
+    memset(&enc_arena, 0, sizeof(enc_arena));
+    memset(&enc, 0, sizeof(enc));
+    const bool page_ok = page != MAP_FAILED && wf_opt_ir_arena_init(&enc_arena, UINT64_C(2) << 20) &&
+                         wf_opt_enc_work_init(&enc, &enc_arena, 4096u);
+    ok = page_ok;
+    for (uint32_t ci = 0u; ci < 11u && ok; ci += 1u)
+    {
+        char ir[2048];
+        char why[256];
+        const int nlen = snprintf(
+            ir, sizeof(ir),
+            "global @buf data align 16 size 160 = hex \"%s\"\n"
+            "fn @copy(ptr) -> void [auto] {\n"
+            "bb0:\n"
+            "  %%0:ptr = param 0\n"
+            "  %%1:i64 = iconst %u\n"
+            "  %%2:ptr = ptradd %%0, %%1\n"
+            "  %%3:i64 = iconst %u\n"
+            "  %%4:ptr = ptradd %%0, %%3\n"
+            "  %%5:agg = agg.load %%2 size %u piece %u align 1 alias 0\n"
+            "  agg.store %%4, %%5 size %u piece %u align 1 alias 0\n"
+            "  ret\n"
+            "}\n",
+            hex_buf, cases[ci].src_off, cases[ci].dst_off, cases[ci].size, cases[ci].piece, cases[ci].size, cases[ci].piece);
+        B2xSuite s;
+        WfOptIrArena v_arena;
+        WfOptEmitOut emit;
+        memset(&s, 0, sizeof(s));
+        memset(&v_arena, 0, sizeof(v_arena));
+        memset(&emit, 0, sizeof(emit));
+        const bool built = nlen > 0 && (size_t)nlen < sizeof(ir) && wf_opt_ir_arena_init(&v_arena, UINT64_C(2) << 20) &&
+                           wf_opt_mod_init(&s.mod, UINT64_C(8) << 20) &&
+                           wf_opt_parse_ir(ir, (size_t)nlen, &s.mod, why, sizeof(why)) &&
+                           wf_opt_verify_module(&v_arena, &s.mod).ok && b2x_compile(&s.code, &s.mod);
+        if (!built)
+        {
+            fprintf(stderr, "SELF-TEST FAIL [agg_overlap] %s: IR build/verify/B2 failed (%s)\n", cases[ci].name, why);
+            ok = false;
+        }
+        else
+        {
+            // 1. Run IR interpreter on @buf via param 0.
+            WfInterpState ist;
+            WfOptInterpResult ires;
+            wf_interp_open(&ist, &s.mod, BUSTER_WF_INTERP_VA_OBJ_BASE, 0u, &ires);
+            const uint32_t copy_sym = wf_opt_mod_find_sym(&s.mod, "copy", 4u);
+            const WfInterpVal arg = { .ty = WF_IR_TY_PTR, .v.u64 = ist.objs[0].base };
+            wf_interp_call(&ist, copy_sym, &arg, 1u);
+            uint8_t ir_buf[160];
+            const size_t ioff = (size_t)(ist.objs[0].base - ist.objs[0].page_base);
+            const bool ir_ok = ires.ok && ist.obj_count >= 1u && ist.objs[0].size == 160u;
+            if (ir_ok)
+            {
+                memcpy(ir_buf, ist.objs[0].data + ioff, 160u);
+            }
+            wf_interp_close(&ist);
+            wf_opt_interp_result_destroy(&ires);
+
+            // 2. Check emitted B2 MOP counts.
+            uint32_t mops_seen = 0u;
+            const WfOptB2FuncOut* const fout = &s.code.outs[0];
+            for (uint32_t k = 0u; k < fout->pmop_count; k += 1u)
+            {
+                mops_seen += fout->pmops[k].op == cases[ci].want_op ? 1u : 0u;
+            }
+
+            // 3. Emit + encode real x86-64 machine code and execute natively on native_buf.
+            const bool emitted = wf_opt_emit_func(&s.code.work.arena, &s.mod, &s.mod.funcs[0], fout, s.code.work.isa, false, &emit);
+            uint32_t* const label_off = emitted ? (uint32_t*)wf_opt_ir_arena_alloc(&s.code.work.arena, (size_t)emit.label_count * sizeof(uint32_t), 4u) : NULL;
+            WfOptEncReloc* const relocs = emitted ? (WfOptEncReloc*)wf_opt_ir_arena_alloc(&s.code.work.arena, ((size_t)emit.op_count + 1u) * sizeof(WfOptEncReloc), 8u) : NULL;
+            const bool prot_rw = mprotect(page, 4096u, PROT_READ | PROT_WRITE) == 0;
+            const WfOptEncJob job = {
+                .ops = emit.ops,
+                .op_count = emit.op_count,
+                .label_count = emit.label_count,
+                .label_op = emit.label_op,
+                .label_off = label_off,
+                .out = page,
+                .out_cap = 3584u,
+                .text_base = 0u,
+                .relocs = relocs,
+                .reloc_cap = emit.op_count + 1u,
+                .isa = s.mod.funcs[0].isa,
+            };
+            const WfOptEncResult er = (emitted && prot_rw && label_off != NULL && relocs != NULL)
+                                          ? wf_opt_enc_job(&job, &enc)
+                                          : (WfOptEncResult){ .status = WF_ENC_ERR_OUT_CAP };
+            bool reloc_ok = er.status == WF_ENC_OK;
+            if (reloc_ok && er.reloc_count != 0u)
+            {
+                const uint32_t thunk_off = (er.bytes + 15u) & ~15u;
+                const uint64_t helper_addr = (uint64_t)(uintptr_t)&b2_agg_copy_helper;
+                page[thunk_off + 0u] = 0x48u;
+                page[thunk_off + 1u] = 0xB8u;
+                memcpy(page + thunk_off + 2u, &helper_addr, 8u);
+                page[thunk_off + 10u] = 0xFFu;
+                page[thunk_off + 11u] = 0xE0u;
+                for (uint32_t rk = 0u; rk < er.reloc_count; rk += 1u)
+                {
+                    const int32_t disp = (int32_t)((int64_t)thunk_off + relocs[rk].addend - (int64_t)relocs[rk].offset);
+                    memcpy(page + relocs[rk].offset, &disp, sizeof(disp));
+                }
+            }
+            uint8_t native_buf[160];
+            memcpy(native_buf, init_buf, 160u);
+            b2_agg_memcpy_overlapped = false;
+            const bool prot_rx = reloc_ok && mprotect(page, 4096u, PROT_READ | PROT_EXEC) == 0;
+            if (prot_rx)
+            {
+                typedef void (*B2AggCopyFn)(uint8_t*);
+                B2AggCopyFn fn_ptr = NULL;
+                memcpy(&fn_ptr, &(void*){ page }, sizeof(fn_ptr));
+                fn_ptr(native_buf);
+            }
+            const bool bytes_match = ir_ok && prot_rx && !b2_agg_memcpy_overlapped && memcmp(native_buf, ir_buf, 160u) == 0;
+            const bool mops_ok = mops_seen == cases[ci].want_mops;
+            if (!bytes_match || !mops_ok)
+            {
+                fprintf(stderr, "SELF-TEST FAIL [agg_overlap] %s: ir_ok=%d prot_rx=%d memcpy_overlap=%d bytes_match=%d mops=%u (want %u)\n",
+                        cases[ci].name, (int)ir_ok, (int)prot_rx, (int)b2_agg_memcpy_overlapped, (int)bytes_match, mops_seen, cases[ci].want_mops);
+                ok = false;
+            }
+        }
+        b2x_free(&s.code);
+        wf_opt_mod_destroy(&s.mod);
+        wf_opt_ir_arena_destroy(&v_arena);
+    }
+    if (page != MAP_FAILED)
+    {
+        (void)munmap(page, 4096u);
+    }
+    wf_opt_ir_arena_destroy(&enc_arena);
+    if (ok && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: 11 AGG_LOAD+AGG_STORE overlap/disjoint/16B-piece/80B-memcpy IR-vs-native cases match\n");
+    }
+    return ok;
+}
+
 int main(int argc, char** argv)
 {
     int rc = 1;
@@ -2450,7 +2638,8 @@ int main(int argc, char** argv)
               b2_run_register_numbers(quiet) && b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) &&
               b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_frame_places(quiet) && b2_run_operand_symbols(quiet) &&
               b2_run_wide_refusals(quiet) && b2_run_call_prices(quiet) && b2_run_call_choices(quiet) &&
-              b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet)) ? 0 : 1;
+              b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet) &&
+              b2_run_agg_overlap_diff(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
     {

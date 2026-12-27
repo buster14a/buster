@@ -204,7 +204,7 @@ NOINLINE static uint64_t loop_swap_str8(String8 a, String8 b, uint32_t n)
     return (uint64_t)(a.str - g_buf) * 131u + a.size * 17u + (uint64_t)(b.str - g_buf) * 31u + b.size;
 }
 
-// Byte-preservation contract: memset 0 -> assign fields -> memcpy to external objects -> exact zero padding + memcmp.
+// Byte-preservation contract: assign members -> write explicit padding bytes via character accesses -> memcpy -> exact padding + memcmp.
 NOINLINE static int test_memset_padding_memcpy(uint8_t tag, uint32_t val, uint64_t tail)
 {
     _Static_assert(sizeof(Padded) == 16u && __builtin_offsetof(Padded, tag) == 0u &&
@@ -212,14 +212,18 @@ NOINLINE static int test_memset_padding_memcpy(uint8_t tag, uint32_t val, uint64
                    "Padded layout");
     Padded a;
     Padded b;
-    memset(&a, 0, sizeof(a));
-    memset(&b, 0, sizeof(b));
     a.tag = tag;
     a.val = val;
     a.tail = tail;
+    ((uint8_t*)&a)[1] = 0x11u;
+    ((uint8_t*)&a)[2] = 0x22u;
+    ((uint8_t*)&a)[3] = 0x33u;
     b.tag = tag;
     b.val = val;
     b.tail = tail;
+    ((uint8_t*)&b)[1] = 0x11u;
+    ((uint8_t*)&b)[2] = 0x22u;
+    ((uint8_t*)&b)[3] = 0x33u;
     Padded ext_a;
     Padded ext_b;
     memset(&ext_a, 0xAA, sizeof(ext_a));
@@ -228,10 +232,11 @@ NOINLINE static int test_memset_padding_memcpy(uint8_t tag, uint32_t val, uint64
     memcpy(&ext_b, &b, sizeof(Padded));
     const uint8_t* const ra = (const uint8_t*)&ext_a;
     const uint8_t* const rb = (const uint8_t*)&ext_b;
-    const int pad_zero = (ra[1] == 0u && ra[2] == 0u && ra[3] == 0u && rb[1] == 0u && rb[2] == 0u && rb[3] == 0u) ? 1 : 0;
+    const int pad_ok = (ra[1] == 0x11u && ra[2] == 0x22u && ra[3] == 0x33u &&
+                        rb[1] == 0x11u && rb[2] == 0x22u && rb[3] == 0x33u) ? 1 : 0;
     const int fields_ok = (ext_a.tag == tag && ext_a.val == val && ext_a.tail == tail &&
                            ext_b.tag == tag && ext_b.val == val && ext_b.tail == tail) ? 1 : 0;
-    return (memcmp(&ext_a, &ext_b, sizeof(Padded)) == 0 && pad_zero && fields_ok) ? 1 : 0;
+    return (memcmp(&ext_a, &ext_b, sizeof(Padded)) == 0 && pad_ok && fields_ok) ? 1 : 0;
 }
 
 // Struct-assignment contract: C permits unspecified padding on struct assignment, so verify member-by-member only.
@@ -383,6 +388,190 @@ static uint64_t inlined_overlap_48_oracle(uint64_t seed)
     return h;
 }
 
+// Scalar tracking boundary controls: 64 late sub-allocas (LATE_SUB_OVERFLOW), 64 addr-taken standalone scalars
+// (addr_scal_vids[64]), 128 standalone small scalars (small_scal_vids[128]), and repeated addr/deref transitions.
+ALWAYS_INLINE uint32_t inl_bump_u32(uint32_t* p, uint32_t d)
+{
+    const uint32_t old = *p;
+    *p = old + d;
+    return old;
+}
+
+#define WF_DECL_LATE_8(base, k)                                                                       \
+    uint32_t base##0 = (k) + 0u; uint32_t base##1 = (k) + 1u;                                         \
+    uint32_t base##2 = (k) + 2u; uint32_t base##3 = (k) + 3u;                                         \
+    uint32_t base##4 = (k) + 4u; uint32_t base##5 = (k) + 5u;                                         \
+    uint32_t base##6 = (k) + 6u; uint32_t base##7 = (k) + 7u;                                         \
+    acc += *(uint32_t*)&base##0 + *(uint32_t*)&base##1 + *(uint32_t*)&base##2 + *(uint32_t*)&base##3 + \
+           *(uint32_t*)&base##4 + *(uint32_t*)&base##5 + *(uint32_t*)&base##6 + *(uint32_t*)&base##7;
+
+#define WF_DECL_ADDR_8(base, k)                                                                       \
+    uint32_t base##0 = (k) + 0u; uint32_t base##1 = (k) + 1u;                                         \
+    uint32_t base##2 = (k) + 2u; uint32_t base##3 = (k) + 3u;                                         \
+    uint32_t base##4 = (k) + 4u; uint32_t base##5 = (k) + 5u;                                         \
+    uint32_t base##6 = (k) + 6u; uint32_t base##7 = (k) + 7u;                                         \
+    acc += inl_bump_u32(&base##0, 1u) + inl_bump_u32(&base##1, 1u) + inl_bump_u32(&base##2, 1u) +     \
+           inl_bump_u32(&base##3, 1u) + inl_bump_u32(&base##4, 1u) + inl_bump_u32(&base##5, 1u) +     \
+           inl_bump_u32(&base##6, 1u) + inl_bump_u32(&base##7, 1u);                                   \
+    acc += base##0 + base##1 + base##2 + base##3 + base##4 + base##5 + base##6 + base##7;
+
+#define WF_DECL_PUN_8(base, k)                                                                        \
+    float base##0 = (float)((k) + 1u); float base##1 = (float)((k) + 2u);                             \
+    float base##2 = (float)((k) + 3u); float base##3 = (float)((k) + 4u);                             \
+    float base##4 = (float)((k) + 5u); float base##5 = (float)((k) + 6u);                             \
+    float base##6 = (float)((k) + 7u); float base##7 = (float)((k) + 8u);                             \
+    acc += ((*(const uint32_t*)&base##0) >> 16) + ((*(const uint32_t*)&base##1) >> 16) +              \
+           ((*(const uint32_t*)&base##2) >> 16) + ((*(const uint32_t*)&base##3) >> 16) +              \
+           ((*(const uint32_t*)&base##4) >> 16) + ((*(const uint32_t*)&base##5) >> 16) +              \
+           ((*(const uint32_t*)&base##6) >> 16) + ((*(const uint32_t*)&base##7) >> 16);
+
+// 65 late sub-allocas inside a non-entry block (crosses 63/64/65 LATE_SUB_OVERFLOW) + explicit pointer writes on #0, #63, #64.
+NOINLINE static uint64_t test_late_sub_boundary(uint32_t seed, int take)
+{
+    uint64_t acc = 0u;
+    if (take != 0)
+    {
+        WF_DECL_LATE_8(la, seed + 0u)
+        WF_DECL_LATE_8(lb, seed + 8u)
+        WF_DECL_LATE_8(lc, seed + 16u)
+        WF_DECL_LATE_8(ld, seed + 24u)
+        WF_DECL_LATE_8(le, seed + 32u)
+        WF_DECL_LATE_8(lf, seed + 40u)
+        WF_DECL_LATE_8(lg, seed + 48u)
+        WF_DECL_LATE_8(lh, seed + 56u)
+        uint32_t l64 = seed + 64u;
+        uint32_t l65 = seed + 65u;
+        int esc0 = (int)la0;
+        int esc63 = (int)lh7;
+        int esc64 = (int)l64;
+        take_int(&esc0);
+        take_int(&esc63);
+        take_int(&esc64);
+        acc += inl_bump_u32(&la0, 10u);
+        acc += la0;
+        acc += inl_bump_u32(&lh7, 20u);
+        acc += lh7;
+        acc += inl_bump_u32(&l64, 30u);
+        acc += l64;
+        acc += *(uint32_t*)&l65;
+        acc += (uint64_t)(uint32_t)esc0 + (uint64_t)(uint32_t)esc63 + (uint64_t)(uint32_t)esc64;
+    }
+    return acc;
+}
+
+// 65 address-taken standalone small scalars in entry block (crosses 63/64/65 addr_scal_vids[64] threshold).
+NOINLINE static uint64_t test_addr_scal_boundary(uint32_t seed)
+{
+    uint64_t acc = 0u;
+    WF_DECL_ADDR_8(aa, seed + 0u)
+    WF_DECL_ADDR_8(ab, seed + 8u)
+    WF_DECL_ADDR_8(ac, seed + 16u)
+    WF_DECL_ADDR_8(ad, seed + 24u)
+    WF_DECL_ADDR_8(ae, seed + 32u)
+    WF_DECL_ADDR_8(af, seed + 40u)
+    WF_DECL_ADDR_8(ag, seed + 48u)
+    WF_DECL_ADDR_8(ah, seed + 56u)
+    uint32_t a64 = seed + 64u;
+    uint32_t a65 = seed + 65u;
+    acc += inl_bump_u32(&a64, 5u);
+    acc += a64;
+    acc += inl_bump_u32(&a65, 7u);
+    acc += a65;
+    int esc = (int)a64;
+    take_int(&esc);
+    return acc + (uint64_t)(uint32_t)esc;
+}
+
+// 129 standalone small scalars in entry block (crosses 127/128/129 small_scal_vids[128] threshold), mixing punning and &x.
+NOINLINE static uint64_t test_standalone_boundary(uint32_t seed)
+{
+    uint64_t acc = 0u;
+    WF_DECL_PUN_8(sa, seed + 0u)
+    WF_DECL_PUN_8(sb, seed + 8u)
+    WF_DECL_PUN_8(sc, seed + 16u)
+    WF_DECL_PUN_8(sd, seed + 24u)
+    WF_DECL_PUN_8(se, seed + 32u)
+    WF_DECL_PUN_8(sf, seed + 40u)
+    WF_DECL_PUN_8(sg, seed + 48u)
+    WF_DECL_PUN_8(sh, seed + 56u)
+    WF_DECL_PUN_8(si, seed + 64u)
+    WF_DECL_PUN_8(sj, seed + 72u)
+    WF_DECL_PUN_8(sk, seed + 80u)
+    WF_DECL_PUN_8(sl, seed + 88u)
+    WF_DECL_PUN_8(sm, seed + 96u)
+    WF_DECL_PUN_8(sn, seed + 104u)
+    WF_DECL_PUN_8(so, seed + 112u)
+    WF_DECL_PUN_8(sp, seed + 120u)
+    float s128 = (float)(seed + 129u);
+    float s129 = (float)(seed + 130u);
+    int e0 = (int)((*(const uint32_t*)&sa0) >> 16);
+    int e127 = (int)((*(const uint32_t*)&sp7) >> 16);
+    int e128 = (int)((*(const uint32_t*)&s128) >> 16);
+    take_int(&e0);
+    take_int(&e127);
+    take_int(&e128);
+    acc += ((*(const uint32_t*)&s128) >> 16) + ((*(const uint32_t*)&s129) >> 16) +
+           (uint64_t)(uint32_t)e0 + (uint64_t)(uint32_t)e127 + (uint64_t)(uint32_t)e128;
+    return acc;
+}
+
+// Repeated address/deref/inliner transitions on the same scalars across entry and inner scopes.
+NOINLINE static uint64_t test_repeated_addr_deref(uint32_t seed)
+{
+    uint32_t x = seed + 11u;
+    uint32_t y = seed + 29u;
+    uint64_t acc = inl_bump_u32(&x, 3u);
+    acc += *(const uint32_t*)&x;
+    acc += inl_bump_u32(&x, 5u);
+    uint32_t* const px = &x;
+    *px += 7u;
+    acc += x;
+    acc += inl_bump_u32(&x, 11u);
+    acc += x;
+    if ((seed & 1u) != 0u)
+    {
+        uint32_t z = x ^ y;
+        acc += inl_bump_u32(&z, 2u);
+        acc += inl_bump_u32(&z, 4u);
+        *(uint32_t*)&z ^= 0x55u;
+        acc += z;
+        acc += inl_bump_u32(&y, 9u);
+        acc += y;
+    }
+    int ex = (int)x;
+    take_int(&ex);
+    take_int(&ex);
+    return acc + (uint64_t)(uint32_t)ex + *(const uint32_t*)&y;
+}
+
+static uint64_t standalone_boundary_oracle(uint32_t seed)
+{
+    uint64_t acc = 0u;
+    uint32_t b0 = 0u;
+    uint32_t b127 = 0u;
+    uint32_t b128 = 0u;
+    for (uint32_t i = 0u; i < 130u; i += 1u)
+    {
+        const float fv = (float)(seed + i + 1u);
+        uint32_t bits = 0u;
+        memcpy(&bits, &fv, sizeof(bits));
+        acc += (uint64_t)(bits >> 16);
+        if (i == 0u)
+        {
+            b0 = bits >> 16;
+        }
+        else if (i == 127u)
+        {
+            b127 = bits >> 16;
+        }
+        else if (i == 128u)
+        {
+            b128 = bits >> 16;
+        }
+    }
+    return acc + (uint64_t)(b0 + 17u) + (uint64_t)(b127 + 17u) + (uint64_t)(b128 + 17u);
+}
+
 static uint64_t loop_swap_oracle(uint64_t a_off, uint64_t a_sz, uint64_t b_off, uint64_t b_sz, uint32_t n)
 {
     for (uint32_t i = 0u; i < n; i += 1u)
@@ -487,6 +676,13 @@ int main(void)
         ok &= check_u64("guard_page", test_guard_page(pages + 4096), 0x22u + (0x33u << 8) + (0x12u << 16));
         ok &= check_u64("inlined_overlap_48", test_inlined_overlap_48(UINT64_C(0xABCDEF0123456789)),
                         inlined_overlap_48_oracle(UINT64_C(0xABCDEF0123456789)));
+        // late_sub_boundary(100, 1): sum(100..163)=8416, bumps: 914, l65: 165, esc (+17 each): 478 -> 9973.
+        ok &= check_u64("late_sub_boundary", test_late_sub_boundary(100u, 1), 9973u);
+        // addr_scal_boundary(10): 2*sum(10..73)+64=5376, a64: 153, a65: 157, esc (79+17): 96 -> 5782.
+        ok &= check_u64("addr_scal_boundary", test_addr_scal_boundary(10u), 5782u);
+        ok &= check_u64("standalone_boundary", test_standalone_boundary(7u), standalone_boundary_oracle(7u));
+        // repeated_addr_deref(13): x=24->27->32->39->50 (acc=206), z=24->26->30^0x55=75, y=42->51 (+218=424), ex=50->84, +y=51 -> 559.
+        ok &= check_u64("repeated_addr_deref", test_repeated_addr_deref(13u), 559u);
         rc = ok ? 0 : 1;
     }
     return rc;

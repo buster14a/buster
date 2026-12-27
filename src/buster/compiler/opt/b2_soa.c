@@ -3148,8 +3148,70 @@ static BUSTER_B2_COLD bool wf_b2_soa_lands(const WfOptSoAFunc* sf, const WfB2Soa
     return ok && (!param || sf->op[to] == WF_IR_OP_ALLOCA);
 }
 
+// Whether peeling AGG_LOAD at S into AGG_STORE at A preserves snapshot semantics: single-piece copies (<= 8 B power of 2 or
+// 16 B with piece >= 16) load the whole value before storing; otherwise require proven non-overlap (or in-place small COPY).
+static BUSTER_B2_PROMO_COLD_PMOST bool wf_b2_soa_copy_peel_cold(const WfOptSoAFunc* sf, uint32_t a, uint32_t s,
+                                                                uint32_t count, uint32_t comb_piece)
+{
+    bool ok = count == 0u || count == 1u || count == 2u || count == 4u || count == 8u ||
+              (count == 16u && comb_piece >= 16u);
+    if (!ok)
+    {
+        const uint32_t ni = sf->val_count;
+        uint32_t dbase = a;
+        int64_t doff = 0;
+        bool dconst = true;
+        for (uint32_t hop = 0u; hop < 4u && dbase < ni && sf->op[dbase] == WF_IR_OP_PTRADD; hop += 1u)
+        {
+            const uint32_t o1 = sf->op1[dbase];
+            const int64_t step = o1 < ni && sf->op[o1] == WF_IR_OP_ICONST ? (int64_t)sf->imm_u64[o1] : 0;
+            if (o1 < ni && sf->op[o1] == WF_IR_OP_ICONST &&
+                step >= -(INT64_C(1) << 30) && step <= (INT64_C(1) << 30))
+            {
+                doff += step;
+            }
+            else
+            {
+                dconst = false;
+            }
+            dbase = sf->op0[dbase];
+        }
+        uint32_t sbase = s;
+        int64_t soff = 0;
+        bool sconst = true;
+        for (uint32_t hop = 0u; hop < 4u && sbase < ni && sf->op[sbase] == WF_IR_OP_PTRADD; hop += 1u)
+        {
+            const uint32_t o1 = sf->op1[sbase];
+            const int64_t step = o1 < ni && sf->op[o1] == WF_IR_OP_ICONST ? (int64_t)sf->imm_u64[o1] : 0;
+            if (o1 < ni && sf->op[o1] == WF_IR_OP_ICONST &&
+                step >= -(INT64_C(1) << 30) && step <= (INT64_C(1) << 30))
+            {
+                soff += step;
+            }
+            else
+            {
+                sconst = false;
+            }
+            sbase = sf->op0[sbase];
+        }
+        const int64_t diff_i = doff - soff;
+        const uint64_t sep = diff_i >= 0 ? (uint64_t)diff_i : (uint64_t)(-diff_i);
+        const bool same_disjoint = dbase == sbase && dconst && sconst &&
+                                   ((sep == 0u && count <= BUSTER_WF_B2_SMALL_COPY) || sep >= (uint64_t)count);
+        const uint8_t dop = dbase < ni ? sf->op[dbase] : (uint8_t)WF_IR_OP_INVALID;
+        const uint8_t sop = sbase < ni ? sf->op[sbase] : (uint8_t)WF_IR_OP_INVALID;
+        const bool d_alloca = dop == WF_IR_OP_ALLOCA && sf->op0[dbase] == BUSTER_WF_IR_VAL_NONE;
+        const bool s_alloca = sop == WF_IR_OP_ALLOCA && sf->op0[sbase] == BUSTER_WF_IR_VAL_NONE;
+        const bool d_ext = dop == WF_IR_OP_PARAM || dop == WF_IR_OP_SYMADDR;
+        const bool s_ext = sop == WF_IR_OP_PARAM || sop == WF_IR_OP_SYMADDR;
+        const bool diff_disjoint = dbase != sbase && ((d_alloca && (s_alloca || s_ext)) || (s_alloca && d_ext));
+        ok = same_disjoint || diff_disjoint;
+    }
+    return ok;
+}
+
 // Copies of memory. An aggregate's value is the address of a copy in the frame, which nothing else writes; a load whose
-// only reader stores it, with no write to memory between the two, copies straight to where the store does.
+// only reader stores it, with no write to memory between the two and proven overlap-safe, copies straight to where the store does.
 static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_memory(const WfOptSoAFunc* sf, WfB2SoaCtx* ctx,
                                                        const uint64_t* restrict live_bar_bits, uint8_t* folded,
                                                        uint64_t* match_bits, WfOptMop* cur_m, uint32_t* frame_off,
@@ -3187,10 +3249,15 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_memory(const WfOptSoAFunc* sf, W
             uint32_t piece = wf_ir_aux_hi(sf->imm_u64[i]);
             if (wf_b2_soa_reads_source(sf, ctx, live_bar_bits, b, i, from))
             {
-                piece |= wf_ir_aux_hi(sf->imm_u64[from]);
-                wf_b2_soa_fold(folded, match_bits, from);
-                use_cnt[from] = 0u;
-                from = sf->op0[from];
+                const uint32_t lpiece = wf_ir_aux_hi(sf->imm_u64[from]);
+                const uint32_t comb_piece = lpiece > piece ? lpiece : piece;
+                if (wf_b2_soa_copy_peel_cold(sf, a, sf->op0[from], count, comb_piece))
+                {
+                    piece = comb_piece;
+                    wf_b2_soa_fold(folded, match_bits, from);
+                    use_cnt[from] = 0u;
+                    from = sf->op0[from];
+                }
             }
             if (count != 0u)
             {

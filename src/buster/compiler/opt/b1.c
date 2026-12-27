@@ -5133,35 +5133,13 @@ static WfB1Val wf_b1_store_agg_ssa_cold(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rhs,
     }
     if (!direct_done && wf_b1_ok(fc))
     {
-        uint32_t src_val = rv_id;
-        const uint64_t copy_sz = wf_b1_copy_size(fc, lty);
-        if (wf_b1_v_kind(lhs) != WF_B1_V_VAR && rv_id < fc->ssa->draft_count &&
-            fc->ssa->draft_inst[rv_id].op == WF_IR_OP_AGG_LOAD && sz > 8u &&
-            !(sz == 16u && (wf_ir_aux_hi(copy_sz) | wf_ir_aux_hi(fc->ssa->draft_aux[rv_id].imm_u64)) >= 16u))
-        {
-            const uint32_t tmp = wf_opt_ssa_emit_stack(fc->ssa, sz, al);
-            if (tmp == BUSTER_WF_IR_VAL_NONE)
-            {
-                wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "temp alloca capacity exceeded");
-            }
-            else
-            {
-                (void)wf_b1_emit_checked(fc, WF_IR_OP_AGG_STORE, WF_IR_TY_VOID, 0u, tmp, rv_id,
-                                         BUSTER_WF_IR_VAL_NONE, copy_sz, 0u, wf_ir_meta_pack(al, 0u));
-                src_val = wf_b1_emit_checked(fc, WF_IR_OP_AGG_LOAD, WF_IR_TY_AGG, 0u, tmp, BUSTER_WF_IR_VAL_NONE,
-                                             BUSTER_WF_IR_VAL_NONE, copy_sz, 0u, wf_ir_meta_pack(al, 0u));
-            }
-        }
-        if (wf_b1_ok(fc))
-        {
-            const uint32_t dptr = wf_b1_addr_of(fc, lhs);
-            fc->ssa->promo_flags |= BUSTER_WF_SSA_PF_AGG_STORE;
-            (void)wf_b1_emit_checked(fc, WF_IR_OP_AGG_STORE, WF_IR_TY_VOID,
-                                     (uint16_t)(lmfl & BUSTER_WF_IR_F_VOLATILE),
-                                     dptr, src_val, BUSTER_WF_IR_VAL_NONE,
-                                     copy_sz, lalias, wf_ir_meta_pack(al, 0u));
-            res = rhs;
-        }
+        const uint32_t dptr = wf_b1_addr_of(fc, lhs);
+        fc->ssa->promo_flags |= BUSTER_WF_SSA_PF_AGG_STORE;
+        (void)wf_b1_emit_checked(fc, WF_IR_OP_AGG_STORE, WF_IR_TY_VOID,
+                                 (uint16_t)(lmfl & BUSTER_WF_IR_F_VOLATILE),
+                                 dptr, rv_id, BUSTER_WF_IR_VAL_NONE,
+                                 wf_b1_copy_size(fc, lty), lalias, wf_ir_meta_pack(al, 0u));
+        res = rhs;
     }
     return res;
 }
