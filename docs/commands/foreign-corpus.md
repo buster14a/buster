@@ -96,6 +96,9 @@ must be the input's.
   register and width (`foreign_corpus_rewrite`). The test's table of them is from GNU ld's, lld's, mold's and wild's outputs.
 - **A dynamic relocation's type** has to write the address that is read there: a `JUMP_SLOT`, which may wait for its
   stub's first call, is only for stubs. In an output that moves, an address without a relocation is wrong.
+- **The output's names** are the files'. Each name that it defines, local ones too, is one that a file defines, a linker's own, or a
+  library's data that it copies. Each import is one that a file refers to (`foreign_corpus_names_test.c`). mold's `--trace` also names members that
+  it didn't load, so its output is checked against `link-foreign`'s files, which this confirms.
 - **What it skips:** thread-local fields, those to sections whose place isn't
   sure (merged strings and constants) and those to names without one definition. The report counts all of them. An output in
   which no field was checked, though its files have some, fails.
@@ -105,12 +108,15 @@ be seen, and it alone: swapped versions, a default version made hidden, imports
 from another library, a symbol of a name that no file defines, a longer data
 symbol, a relative relocation left out, a slot for another import, a wrong
 value in the first checked field of each kind, and at the right address another register, another call or another type
-of dynamic relocation. For the reasons above, functions get the names of others that garbage collection dropped.
+of dynamic relocation. For the reasons above, functions get the names of others that garbage collection dropped. A definition and an
+import get a name that no file has. Whole debug sections are left out, one alone and all of them, one is added that no object has, and
+`.debug_aranges` is cut off at the end of the file after each of its sets.
 
 **Debug sections** are checked in full, whatever order a linker gives them. An object's `.debug_info` is where the output has a
 unit of its size with the same bytes, and its fields say where the object's other parts are. Then an address has to reach
 its symbol, where that has a sure place, an offset the same object's part of the other section, and one into merged
-strings the same string. Nothing else may be in those sections. Of a COMDAT group's copies (`-g3`'s `.debug_macro`) lld,
+strings the same string. Nothing else may be in those sections. What has to be there comes from the objects alone, so a section that
+the whole output lacks is missing, unless the link drops debug sections (`-S`), or makes an index in place of the names (`--gdb-index`). Of a COMDAT group's copies (`-g3`'s `.debug_macro`) lld,
 auld and `buster-ld` keep one and write 0 for the others, and mold, wild and bald keep all.
 
 **In the kinds that the contents check skips** a wrong value has to change what a program of the corpus does, in its status or

@@ -17,7 +17,9 @@
 //   - an offset into merged strings reaches the same string.
 // Fields to symbols without a sure place, which may be discarded ones too, and thread-local ones are counted as skipped.
 // In the end the parts have to cover the output's sections, so that nothing is there that no input has. An object that has
-// code or data in the output has to have its debug information there; one that hasn't may have been left out.
+// code or data in the output has to have its debug information there; one that hasn't may have been left out. Which sections an
+// object has says the object alone: one that the output doesn't have at all is missing, but for a COMDAT group's, and for what the
+// link's options leave out. In a section of merged strings only those that a field refers to are looked at.
 
 #define BUSTER_FOREIGN_CORPUS_DEBUG_SECTIONS 64
 #define BUSTER_FOREIGN_CORPUS_DEBUG_NONE UINT64_MAX
@@ -51,6 +53,7 @@ struct ForeignCorpusDebugSection
     uint64_t unit_count;
     uint8_t* taken; // the units that are an object's already, where they are looked for by their sizes
     bool leads;     // whether those of every object are, or only those of objects without a .debug_info
+    bool merged;    // of strings that the inputs have in a section to be merged
     ForeignCorpusDebugSpan* spans; // of the parts that are found
     uint64_t span_count;
     uint64_t span_capacity;
@@ -68,6 +71,8 @@ struct ForeignCorpusDebug
 {
     ForeignCorpusDebugSection sections[BUSTER_FOREIGN_CORPUS_DEBUG_SECTIONS];
     uint32_t section_count;
+    // Whether the output has more debug sections than that.
+    bool full;
     // The files whose debug information isn't there, none of which has anything else in the output.
     uint64_t absent;
     // The files whose debug information is or should be there: --trace doesn't say which of an archive's members of one name is
@@ -151,7 +156,9 @@ static ForeignCorpusDebug foreign_corpus_debug(const DynamicTestImage* image)
     {
         const Elf64_Shdr* header = &image->section_headers[s];
         const char* name = image->names + header->sh_name;
-        const uint8_t* bytes = strncmp(name, ".debug_", 7) == 0 && result.section_count < BUSTER_FOREIGN_CORPUS_DEBUG_SECTIONS ? dynamic_test_bytes(image, header) : 0;
+        const bool room = result.section_count < BUSTER_FOREIGN_CORPUS_DEBUG_SECTIONS;
+        const uint8_t* bytes = strncmp(name, ".debug_", 7) == 0 && room ? dynamic_test_bytes(image, header) : 0;
+        result.full = result.full || (!room && strncmp(name, ".debug_", 7) == 0);
         if (bytes != 0)
         {
             ForeignCorpusDebugSection* section = &result.sections[result.section_count];
@@ -221,12 +228,13 @@ static void foreign_corpus_debug_span(ForeignCorpusDebug* debug, ForeignCorpusDe
     }
 }
 
-// An object's debug section while it is looked for: where its relocations are, or 0; the output's section, or null; and its
-// place there, once it is known.
+// An object's debug section while it is looked for: whether it is one; where its relocations are, or 0; the output's section, or
+// null; and its place there, once it is known.
 typedef struct ForeignCorpusDebugPart ForeignCorpusDebugPart;
 struct ForeignCorpusDebugPart
 {
     ForeignCorpusDebugSection* section;
+    bool wanted;
     uint64_t relocated;
     uint64_t place;
     bool leads; // found by its units' sizes, not by another part's fields
@@ -237,6 +245,13 @@ static uint32_t foreign_corpus_debug_width(uint32_t type)
     return type == R_X86_64_32 || type == R_X86_64_PC32 || type == R_X86_64_DTPOFF32 ? 4 : 8;
 }
 
+// Whether the output's section has room for a part of `size` bytes at `place`. A part has a place only then, so that its fields can be
+// read there.
+static bool foreign_corpus_debug_fits(const ForeignCorpusDebugPart* part, uint64_t size, uint64_t place)
+{
+    return place <= part->section->size && size <= part->section->size - place;
+}
+
 // Whether the part's bytes at `place` of the output are the input's outside of the relocated fields, and its offsets into
 // itself lead there.
 static bool foreign_corpus_debug_same(const ForeignCorpusObject* object, uint64_t input, const ForeignCorpusDebugPart* part, uint64_t place, Arena* arena)
@@ -244,7 +259,7 @@ static bool foreign_corpus_debug_same(const ForeignCorpusObject* object, uint64_
     const ForeignCorpusSection* section = &object->sections[input];
     const ForeignCorpusSection* relocations = &object->sections[part->relocated];
     const ForeignCorpusRela* entries = (const ForeignCorpusRela*)(const void*)(object->file.pointer + relocations->sh_offset);
-    const bool there = place <= part->section->size && section->sh_size <= part->section->size - place;
+    const bool there = foreign_corpus_debug_fits(part, section->sh_size, place);
     const uint8_t* actual = there ? part->section->bytes + place : 0;
     const uint64_t mark = arena->length;
     uint8_t* expected = there ? arena_push(arena, section->sh_size, 1) : 0;
@@ -321,7 +336,8 @@ static void foreign_corpus_debug_follow(const ForeignCorpusObject* object, Forei
             {
                 const uint64_t unit = parts[target].place + object->symbols[symbol].st_value + (uint64_t)entries[i].r_addend;
                 const uint64_t u = foreign_corpus_debug_find(parts[s].section, unit);
-                const bool found = u < parts[s].section->unit_count && parts[s].section->units[u].key == unit;
+                const bool found = u < parts[s].section->unit_count && parts[s].section->units[u].key == unit &&
+                                   foreign_corpus_debug_fits(&parts[s], object->sections[s].sh_size, parts[s].section->units[u].place);
                 parts[s].place = found ? parts[s].section->units[u].place : BUSTER_FOREIGN_CORPUS_DEBUG_NONE;
             }
         }
@@ -492,12 +508,15 @@ static int foreign_corpus_debug_compare_files(const void* a, const void* b)
 }
 
 // The debug sections of one file, against the output's. `live` says that something else of the file has a sure place there.
-static void foreign_corpus_check_debug(const DynamicTestImage* image, ForeignCorpusDebug* debug, const ForeignCorpusObject* object, const char* path, bool live, const ForeignCorpusTarget* targets, ForeignCorpusCoverage* coverage,
-                                       bool quiet, Arena* arena)
+static void foreign_corpus_check_debug(const ForeignCorpusOutput* output, ForeignCorpusDebug* debug, const ForeignCorpusObject* object, const char* path, bool live, const ForeignCorpusTarget* targets,
+                                       ForeignCorpusCoverage* coverage, bool quiet, Arena* arena)
 {
+    const DynamicTestImage* image = output->image;
     const uint64_t mark = arena->length;
-    ForeignCorpusDebugPart* parts = debug->section_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, ForeignCorpusDebugPart, object->section_count + 1) : 0;
+    const bool looked = debug->section_count != 0 || !output->drops_debug;
+    ForeignCorpusDebugPart* parts = looked ? BUSTER_ARENA_PUSH_ARRAY(arena, ForeignCorpusDebugPart, object->section_count + 1) : 0;
     uint64_t wanted = 0;
+    uint64_t packed = 0;
     // Its .debug_line, which counts where there is no .debug_info.
     uint64_t lines = 0;
     for (uint64_t s = 0; parts != 0 && s < object->section_count; s += 1)
@@ -506,13 +525,20 @@ static void foreign_corpus_check_debug(const DynamicTestImage* image, ForeignCor
         const char* name = foreign_corpus_section_name(object, s);
         const bool part = strncmp(name, ".debug_", 7) == 0 && section->sh_type == SHT_PROGBITS && (section->sh_flags & (SHF_ALLOC | SHF_MERGE | SHF_COMPRESSED)) == 0 && section->sh_size != 0 &&
                           foreign_corpus_inside(object->file, section);
+        ForeignCorpusDebugSection* there = strncmp(name, ".debug_", 7) == 0 ? foreign_corpus_debug_section(debug, name) : 0;
         parts[s] = (ForeignCorpusDebugPart){
-            .section = part ? foreign_corpus_debug_section(debug, name) : 0,
+            .section = part ? there : 0,
+            .wanted = part,
             .place = BUSTER_FOREIGN_CORPUS_DEBUG_NONE,
         };
         parts[s].leads = parts[s].section != 0 && parts[s].section->leads;
+        packed += strncmp(name, ".debug_", 7) == 0 && (section->sh_flags & SHF_COMPRESSED) != 0 ? 1 : 0;
         wanted += part && strcmp(name, ".debug_info") == 0 ? 1 : 0;
-        lines = parts[s].section != 0 && strcmp(name, ".debug_line") == 0 ? s : lines;
+        lines = part && strcmp(name, ".debug_line") == 0 ? s : lines;
+        if (there != 0 && section->sh_type == SHT_PROGBITS && (section->sh_flags & SHF_MERGE) != 0)
+        {
+            there->merged = true;
+        }
     }
     const bool alone = wanted == 0 && lines != 0;
     if (alone)
@@ -531,6 +557,11 @@ static void foreign_corpus_check_debug(const DynamicTestImage* image, ForeignCor
     if (wanted != 0)
     {
         foreign_corpus_debug_places(image, debug, object, parts, live, targets, arena);
+    }
+    coverage->wrong += packed != 0 && live ? 1 : 0;
+    if (packed != 0 && live && !quiet && coverage->wrong <= 8)
+    {
+        printf("    %s: it has compressed debug sections, which aren't checked\n", path);
     }
     bool there = false;
     for (uint64_t s = 1; wanted != 0 && s < object->section_count; s += 1)
@@ -562,14 +593,16 @@ static void foreign_corpus_check_debug(const DynamicTestImage* image, ForeignCor
                 foreign_corpus_check_debug_part(image, debug, object, parts, s, path, targets, coverage, quiet);
             }
         }
-        else if (parts[s].section != 0)
+        else if (parts[s].wanted)
         {
-            // The first group's copy stands for the others, which nothing in their objects may refer to then.
-            const bool grouped = (object->sections[s].sh_flags & SHF_GROUP) != 0;
-            coverage->wrong += grouped ? 0 : 1;
-            if (!grouped && !quiet && coverage->wrong <= 8)
+            // The first group's copy stands for the others, which nothing in their objects may refer to then. And an index has what
+            // the sections with the names have.
+            const char* name = foreign_corpus_section_name(object, s);
+            const bool left = (object->sections[s].sh_flags & SHF_GROUP) != 0 || (output->indexes_debug && strncmp(name, ".debug_gnu_pub", 14) == 0);
+            coverage->wrong += left ? 0 : 1;
+            if (!left && !quiet && coverage->wrong <= 8)
             {
-                printf("    %s: its %s isn't in the output\n", path, parts[s].section->name);
+                printf("    %s: its %s isn't in the output\n", path, name);
             }
         }
     }
@@ -596,9 +629,13 @@ static void foreign_corpus_check_debug_rest(ForeignCorpusDebug* debug, ForeignCo
     for (uint32_t s = 0; s < debug->section_count; s += 1)
     {
         ForeignCorpusDebugSection* section = &debug->sections[s];
-        if (section->span_count != 0)
+        // One without a part of an object is no input's as a whole, unless it has strings that were merged.
+        if (section->span_count != 0 || !section->merged)
         {
-            qsort(section->spans, section->span_count, sizeof(ForeignCorpusDebugSpan), foreign_corpus_debug_compare_spans);
+            if (section->span_count != 0)
+            {
+                qsort(section->spans, section->span_count, sizeof(ForeignCorpusDebugSpan), foreign_corpus_debug_compare_spans);
+            }
             uint64_t end = 0;
             uint64_t foreign = 0;
             uint64_t first = 0;
@@ -620,6 +657,11 @@ static void foreign_corpus_check_debug_rest(ForeignCorpusDebug* debug, ForeignCo
                 printf("    %" PRIu64 " bytes of the output's %s are no input's, the first at %#" PRIx64 "\n", foreign, section->name, first);
             }
         }
+    }
+    coverage->wrong += debug->full ? 1 : 0;
+    if (debug->full && !quiet)
+    {
+        printf("    the output has more than %u debug sections\n", BUSTER_FOREIGN_CORPUS_DEBUG_SECTIONS);
     }
     if (debug->absent != 0 && !quiet)
     {

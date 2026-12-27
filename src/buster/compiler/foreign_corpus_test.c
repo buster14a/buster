@@ -200,6 +200,11 @@ static const ForeignCorpusFixture foreign_corpus_fixtures[] = {
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
     {
+        // Nothing in it has a name that other files see, so its debug information is all that says where it is.
+        .file = "corpus_quiet.c",
+        .text = "static volatile int quiet;\n__attribute__((constructor)) static void corpus_quiet(void) { quiet += 1; }\n",
+    },
+    {
         .file = "corpus_scale.c",
         // In the library, which alone is compiled as position-independent code that isn't a PIE's, a name at two versions.
         .text = "#include <math.h>\ndouble corpus_scale(double x) { return pow(x, 1.5) + sin(x) + cbrt(x * 4.0); }\n"
@@ -488,6 +493,12 @@ struct ForeignCorpus
     uint32_t noticed[FOREIGN_CORPUS_NOTICED];
     // How many outputs had a line table that stands alone (foreign_corpus_planted_contents).
     uint32_t tables;
+    // Which whole debug sections some output had to be left out or changed, a bit each (foreign_corpus_planted_debug).
+    uint32_t debug_cases;
+    // How many sets of .debug_aranges were cut (foreign_corpus_planted_sets).
+    uint32_t cut_sets;
+    // In how many outputs a definition's name and an import's were changed (foreign_corpus_planted_names).
+    uint32_t names[2];
     // How many outputs had each of these parts to change.
     uint32_t parts[FOREIGN_CORPUS_PARTS];
     uint32_t jobs;
@@ -1138,7 +1149,8 @@ static void foreign_corpus_kind(ForeignCorpus* corpus, const ForeignCorpusProgra
         const DynamicTestImage image = foreign_corpus_image(files[l]);
         if (linked[l] && image.valid)
         {
-            // mold's --trace names members that it didn't load too: its output is checked against link-foreign's files.
+            // mold's --trace names members that it didn't load too: its output is checked against link-foreign's files, as its
+            // names have to confirm (foreign_corpus_names_test.c).
             const ForeignCorpusLoaded* inputs_loaded = strstr(linkers[l], "mold") != 0 ? &loaded[0] : &loaded[l];
             const ForeignCorpusCoverage coverage = foreign_corpus_expect_contents(corpus, &image, inputs_loaded, linkers[l], what);
             if (l == 0)
@@ -1146,6 +1158,12 @@ static void foreign_corpus_kind(ForeignCorpus* corpus, const ForeignCorpusProgra
                 const bool debug = program->flags[0] != 0 && strncmp(program->flags[0], "-gdwarf", 7) == 0;
                 const uint32_t debug_kinds = 1u << FOREIGN_CORPUS_FIELD_DEBUG_ADDRESS | 1u << FOREIGN_CORPUS_FIELD_DEBUG_PLACE | 1u << FOREIGN_CORPUS_FIELD_DEBUG_STRING;
                 foreign_corpus_planted_contents(corpus, files[0], inputs_loaded, &coverage, 1u << FOREIGN_CORPUS_FIELD_DIRECT | (debug ? debug_kinds : 0), what);
+                foreign_corpus_planted_names(corpus, files[0], inputs_loaded, what);
+                if (debug && kind == FOREIGN_CORPUS_PIE)
+                {
+                    foreign_corpus_planted_debug(corpus, files[0], inputs_loaded, what);
+                    foreign_corpus_planted_sets(corpus, files[0], inputs_loaded, what);
+                }
                 if (runnable && kind == FOREIGN_CORPUS_PIE)
                 {
                     foreign_corpus_planted_skips(corpus, program, base, files[0], &coverage, what);
@@ -1299,6 +1317,8 @@ static void foreign_corpus_line(const char* folder, ForeignCorpusLoaded* loaded,
         }
         next = !next && strcmp(line, "--wrap") == 0;
         loaded->collects = strcmp(line, "--gc-sections") == 0 || (loaded->collects && strcmp(line, "--no-gc-sections") != 0);
+        loaded->drops_debug = loaded->drops_debug || strcmp(line, "-S") == 0 || strcmp(line, "--strip-debug") == 0;
+        loaded->indexes_debug = loaded->indexes_debug || strcmp(line, "--gdb-index") == 0;
         line = after;
     }
 }
@@ -1840,7 +1860,13 @@ static int run_foreign_corpus_tests(int argc, char** argv)
     else
     {
         snprintf(corpus->directory, sizeof(corpus->directory), "%s/buster-corpus-XXXXXX", base);
-        passed = arena.base != 0 && mkdtemp(corpus->directory) != 0;
+        const bool made = mkdtemp(corpus->directory) != 0;
+        passed = arena.base != 0 && made;
+        if (!made)
+        {
+            printf("test-foreign-corpus: can't make a folder in %s: %s\n", base, strerror(errno));
+            corpus->directory[0] = 0;
+        }
         // The linkers of a suite start in other folders.
         char absolute[PATH_MAX];
         if (passed && realpath(corpus->directory, absolute) != 0)
@@ -1876,7 +1902,7 @@ static int run_foreign_corpus_tests(int argc, char** argv)
         uint32_t count = 0;
         programs[count++] = (ForeignCorpusProgram){
             .name = "c-fixture",
-            .sources = { "corpus_main.c", "corpus_counter.c", "corpus_table.S" },
+            .sources = { "corpus_main.c", "corpus_counter.c", "corpus_table.S", "corpus_quiet.c" },
             .archived = { "corpus_names.c", "corpus_scale.c", "corpus_unused.c" },
             .flags = { "-gdwarf-4" },
             .libraries = { "-lm" },
@@ -2048,6 +2074,8 @@ static int run_foreign_corpus_tests(int argc, char** argv)
             clang = clang || strcmp(corpus->compilers[c], "clang") == 0;
         }
         foreign_test_expect(&corpus->tally, !clang || corpus->tables != 0, "a program of the corpus has a line table that stands alone", "clang");
+        foreign_test_expect(&corpus->tally, corpus->names[0] != 0 && corpus->names[1] != 0, "the corpus has a definition and an import to be renamed", compilers);
+        foreign_test_expect(&corpus->tally, !clang || strstr(compilers, "gcc") == 0 || (corpus->debug_cases == (1u << BUSTER_FOREIGN_CORPUS_DEBUG_CASES) - 1 && corpus->cut_sets != 0), "the corpus has each kind of debug section to be left out", "gcc and clang");
         foreign_corpus_rewrite_test(corpus);
         foreign_corpus_planted_collection(corpus);
         // The two programs' outputs have all of them, by either compiler.

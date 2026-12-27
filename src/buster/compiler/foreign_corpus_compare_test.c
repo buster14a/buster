@@ -1040,7 +1040,8 @@ static const char* foreign_corpus_base_name(const char* path)
 
 // The files that one linker loaded, from its --trace: a line "path" or "archive(member)" each, with the path resolved and
 // the member's file name alone, in order. And of the line: the names that it wraps (--wrap), which change what an undefined
-// name refers to (foreign_corpus_reference), and whether it collects garbage (--gc-sections).
+// name refers to (foreign_corpus_reference), whether it collects garbage (--gc-sections), whether it leaves out debug sections (-S), and
+// whether an index takes the place of the sections with the names for a debugger (--gdb-index).
 typedef struct ForeignCorpusLoaded ForeignCorpusLoaded;
 struct ForeignCorpusLoaded
 {
@@ -1050,6 +1051,8 @@ struct ForeignCorpusLoaded
     uint32_t wrap_count;
     bool wraps_defined;
     bool collects;
+    bool drops_debug;
+    bool indexes_debug;
 };
 
 static int foreign_corpus_compare_text(const void* a, const void* b)
