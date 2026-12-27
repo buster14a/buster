@@ -50,6 +50,37 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   build/wf_bench --sweep report build/sweep-6211                 # 0 within 1%, 1 over it, 3 not finished
   ```
 
+  **Optional clocks (#6528).** Put `--clocks` before `send` above, or resume on the machine with
+  `./wf_bench --sweep --clocks run . >>run.log 2>&1`. Every start gets a new local ID. For sharing, extract only
+  the tab-separated clock rows. The rest of the log can name other sessions.
+
+  ```sh
+  awk -F '\t' '$1=="sweep-clock-v1" && NF==8' run.log >clocks.tsv
+  ```
+
+  The columns are `sweep-clock-v1`, manifest ID, `run.turn` (16 and 8 hex digits, turn zero for the controller),
+  event, begin and end in `CLOCK_MONOTONIC_RAW` nanoseconds on this boot, index and status. A point repeats its
+  time. Join on machine, boot, manifest and run, then turn. Keep a missing end or a mismatched key separate.
+
+  - `start`, `queue`, `admit` (the existing admission interval) and `end` cover the controller.
+    `request` to `return` covers the wrapper call. `pause` to `resume` measures the sleep after it.
+    `return` and `pause` carry the call's status. Three consecutive failures still stop the run.
+  - `entry` begins the inner command **after** the lock and any settling. Request to entry includes both
+    and process startup. A true lock wait needs an independent observation of blocking and acquisition.
+    Never subtract the time printed for another holder.
+  - `verify`, each `cell` and `held` reuse the holder's clocks and include status. Their rows are written
+    after the hold timer stops. Cell indices start at zero in pad then corpus order, with the retest indices
+    following all first passes. For `held` the index gives the number attempted. `oversize` repeats a cell
+    over 100 s for the owner to inspect. Count its time once. A cut can lose the whole batch of rows.
+  - To timestamp supersession, the **submitter** can copy the manifest ID and the controller key from the
+    `start` row and, on that same machine and boot, run
+    `./wf_bench --sweep superseded . MANIFEST RUN.00000000 2>>notes.tsv`. This checks the manifest and emits
+    one observation. Match it to that start before using it. It neither signals a controller nor changes
+    any work or result. Without an observation the owner's intent is unknown.
+
+  Only `report` decides completeness and the gate from samples and receipts. Neither clocks nor a successful
+  controller exit establish either.
+
   - **Order.** Each round runs main, head, head and main, two fresh copies an arm, so four a build. An arm's place in
     the round alone reads up to 0.7%: c-testsuite's `main-again` was 1.0075 of `main` in the order main, head, main-again
     (#6214).
