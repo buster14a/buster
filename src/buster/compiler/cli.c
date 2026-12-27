@@ -1115,7 +1115,7 @@ static inline const char* wf_cli_dep_entry(const WfEngine* eng, const char* in_f
     }
     else
     {
-        const WfDepExtra* const de = &eng->dep_extra[fi - 1u - eng->hdr_cache_count];
+        const WfDepExtra* const de = &eng->dep->extra[fi - 1u - eng->hdr_cache_count];
         result = (const char*)(eng->src_arena + de->path_off);
         *out_len = de->path_len;
         *out_sys = de->sys != 0u;

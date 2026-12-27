@@ -68,6 +68,13 @@ BUSTER_WF_COLD static void wf_cc_start_glibc(void)
 // 64-byte lines whatever the check's code is.
 __attribute__((noreturn, noinline, used)) static void wf_cc_start_engine(uintptr_t* entry_sp)
 {
+#ifdef BUSTER_WF_USE_STATIC_FRONT
+    extern char __bss_start[];
+    extern char _end[];
+    const uintptr_t bss_lo = (uintptr_t)__bss_start & ~(uintptr_t)4095u;
+    const uintptr_t bss_hi = ((uintptr_t)_end + 4095u) & ~(uintptr_t)4095u;
+    (void)wf_sys_call3(SYS_madvise, (long)bss_lo, (long)(bss_hi - bss_lo), MADV_NOHUGEPAGE);
+#endif
     wf_cc_entry_sp = entry_sp;
     wf_libc_late = true;
     wf_libc_late_init = wf_cc_start_glibc;
