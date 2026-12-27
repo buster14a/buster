@@ -1025,7 +1025,8 @@ static bool wf_opt_codegen_waits(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* f
 {
     const WfOptCfg* const cfg = &eng->opt->cfg;
     const char* why = NULL;
-    bool waits = fn->spmd == NULL && (!cfg->no_inline || eng->opt->store.always_inline) && (fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u && wf_opt_check_fallback_compat(cfg, &why) &&
+    bool waits = fn->spmd == NULL && (!cfg->no_inline || eng->opt->store.always_inline) && (fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u &&
+                 wf_opt_check_lowering_compat(cfg, true, &why) &&
                  wf_opt_codegen_prepare(cg, eng, fn, own_kind, own_data, &why) && cg->mc.inl.fns != NULL;
     return waits && cg->mc.inl.fns[fn - eng->opt->store.fns].state == WF_INL_TAKEN;
 }

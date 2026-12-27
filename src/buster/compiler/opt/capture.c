@@ -604,7 +604,7 @@ static void wf_opt_apply_pragma_stdc_cold(WfEngine* eng, uint32_t code)
 // ---------------------------------------------------------------------------
 
 BUSTER_WF_COLD
-static bool wf_opt_check_fallback_compat(const WfOptCfg* cfg, const char** out_reason)
+static bool wf_opt_check_lowering_compat(const WfOptCfg* cfg, bool serial, const char** out_reason)
 {
     bool ok = true;
     const char* reason = NULL;
@@ -628,7 +628,7 @@ static bool wf_opt_check_fallback_compat(const WfOptCfg* cfg, const char** out_r
         ok = false;
         reason = "-ffast-math is incompatible with -O0 fallback emission";
     }
-    else if (cfg->fp_contract == WF_OPT_FP_CONTRACT_FAST)
+    else if (serial && cfg->fp_contract == WF_OPT_FP_CONTRACT_FAST)
     {
         ok = false;
         reason = "-ffp-contract=fast is incompatible with -O0 fallback emission";
@@ -5204,20 +5204,26 @@ static void wf_opt_lower_captured_fallback_fn(WfEngine* eng, WfOptFnDesc* fn, ui
     (void)wf_opt_names_for(eng, fn->fn_index);
     const bool strict = opt->cfg.opt_strict && ((fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u);
     const char* incompat_reason = NULL;
-    const bool compat = wf_opt_check_fallback_compat(&opt->cfg, &incompat_reason);
+    const bool compat = wf_opt_check_lowering_compat(&opt->cfg, true, &incompat_reason);
     // Finishing the function binds its name without it. Later callers are still to take its body.
     const WfBind always = eng->binds[fn->name_id] & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT;
     bool optimized = false;
 #if BUSTER_WF_OPT_CODEGEN
     const char* why = NULL;
-    optimized = ((compat && (fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u) ||
-                 (fn->spmd != NULL && (compat || opt->cfg.fp_contract == WF_OPT_FP_CONTRACT_FAST))) &&
+    // K-Gang can contract across expressions in fast mode. It must still
+    // honor every other flag check, and may never use serial code in that mode.
+    const bool vector = fn->spmd != NULL && (compat || wf_opt_check_lowering_compat(&opt->cfg, false, NULL));
+    optimized = ((compat && (fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u) || vector) &&
                 wf_opt_codegen_try(&wf_opt_cg, eng, fn, own_kind, own_data, &why);
     if (!optimized && fn->spmd != NULL && !eng->failed)
     {
         for (const WfSpmdLoop* loop = fn->spmd; loop != NULL && !eng->failed; loop = loop->next)
         {
-            if (loop->strict || loop->width != 0u || opt->cfg.opt_strict || !loop->checked)
+            if (!compat)
+            {
+                wf_spmd_error(eng, loop, 0u, incompat_reason);
+            }
+            else if (loop->strict || loop->width != 0u || opt->cfg.opt_strict || !loop->checked)
             {
                 wf_spmd_error(eng, loop, loop->strict ? loop->access : 0u, why != NULL ? why : "cannot lower the region");
             }

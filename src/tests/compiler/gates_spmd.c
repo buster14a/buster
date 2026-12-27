@@ -89,6 +89,22 @@ static bool wf_gate_spmd(const WfGateCfg* cfg)
         ok = wf_spmd_run(cfg, cmd, log, false, expect) &&
              wf_spmd_native(cfg, obj, BUSTER_SPMD_DIR "lanes_check.c", lanes, log);
     }
+    for (uint32_t i = 0u; ok && i < 2u; i += 1u)
+    {
+        char* const flags[] = { "-g", "-fPIC", "-fPIE", "-ffast-math" };
+        char* cmd[] = { opt, i == 0u ? "-O0" : "-O2", target, "-ffp-contract=fast", "--spmd-report", "-c", reduce, "-o", obj, NULL, NULL };
+        ok = wf_spmd_run(cfg, cmd, log, false, "16 lanes") &&
+             wf_spmd_native(cfg, obj, BUSTER_SPMD_DIR "reduce_check.c", NULL, log);
+        for (uint32_t j = 0u; ok && j < BUSTER_WF_FX_COUNT(flags); j += 1u)
+        {
+            cmd[9] = flags[j];
+            ok = wf_spmd_run(cfg, cmd, log, true, flags[j]);
+        }
+        cmd[9] = NULL;
+        cmd[2] = "-march=x86-64";
+        cmd[6] = lanes;
+        ok = ok && wf_spmd_run(cfg, cmd, log, true, "-ffp-contract=fast");
+    }
     if (ok)
     {
         char* cmd[] = { opt, "-O2", target, "--opt-verify", "--opt-strict", "-c", ops, "-o", obj, NULL };
