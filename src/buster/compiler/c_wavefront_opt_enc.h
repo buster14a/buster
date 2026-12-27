@@ -139,7 +139,7 @@ struct WfOptEncJob
     uint32_t op_count;
     uint32_t label_count;
     const uint32_t* label_op; // label -> index of the op it stands before, 0..op_count
-    uint32_t* label_off;      // out: label -> offset from out
+    uint32_t* label_off;      // out: label -> offset from out, may replace label_op in place after packing
     uint8_t* out;
     uint32_t out_cap;         // writable bytes at out, slack included
     uint32_t text_base;       // out's offset in its section, added to every relocation's offset and alignment check

@@ -1095,7 +1095,7 @@ static bool b2_static_labels(bool quiet)
     if (b2 != NULL && emit.op_count <= 64u && emit.label_count <= 32u && s.mod.reloc_count == 1u)
     {
         const WfOptFunc* const fn = s.mod.funcs;
-        uint32_t offsets[33];
+        uint32_t* const offsets = emit.label_op;
         uint8_t bytes[1152];
         WfOptEncReloc relocs[65];
         WfOptEncWork enc;

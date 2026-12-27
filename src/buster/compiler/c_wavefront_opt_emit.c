@@ -3485,7 +3485,10 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
     }
     uint32_t entries = 0u;
     uint32_t tables = 0u;
-    for (uint32_t ri = 0u; ri < b2->rpo_count; ri += 1u)
+    // Static label addresses need no switch table. Skip the walk when even
+    // all the cases in the function together could not fill one.
+    const uint32_t table_blocks = fn->switch_case_count >= BUSTER_WF_EMIT_TABLE_CASES ? b2->rpo_count : 0u;
+    for (uint32_t ri = 0u; ri < table_blocks; ri += 1u)
     {
         const WfOptBlock* const blk = &fn->blocks[b2->layout[ri]];
         const uint32_t term = blk->inst_off + blk->inst_count - 1u;

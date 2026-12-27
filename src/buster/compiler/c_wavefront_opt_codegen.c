@@ -887,17 +887,16 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
         // A body with static label addresses is always the last one read.
         // BLOCKADDR in code alone needs no copy of the encoder's offsets.
         const bool block_addresses = cg->ssa.first_label_reloc != UINT32_MAX && cg->mc.statics.owner == cg->mc.fn_desc_to_sym[fi];
-        const bool offsets = emit.table_count != 0u || block_addresses;
-        uint32_t* const label_off = offsets
-                                        ? (uint32_t*)wf_opt_ir_arena_alloc(&cg->b2.arena, ((size_t)emit.label_count + 1u) * sizeof(uint32_t), 64u)
-                                        : NULL;
+        // After branch sizing the encoder replaces each label's op index with
+        // its final byte offset. Both kinds of tables use those same offsets.
+        uint32_t* const label_off = emit.table_count != 0u || block_addresses ? emit.label_op : NULL;
         WfOptEncWork enc;
         const bool enc_ok = emit.op_count <= BUSTER_WF_OPT_CG_OPS && wf_opt_enc_work_init(&enc, &cg->b2.arena, emit.op_count);
         if (need > eng->text_cap)
         {
             (void)wf_elf_map_grow_text_cold(eng, need);
         }
-        if (relocs == NULL || (offsets && label_off == NULL) || !enc_ok || need > eng->text_cap)
+        if (relocs == NULL || !enc_ok || need > eng->text_cap)
         {
             cg->why = "no room to encode it";
         }
