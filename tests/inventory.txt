@@ -561,6 +561,17 @@ tools/benchmark
   owner    runner
   today    9700x.yml analyze: Compile the wavefront drivers
 
+tools/receipt
+  proves   The receipt of a change that only moves code is refused for each thing that is missing, changed, of another pair or not good
+  owner    runner
+  today    9700x.yml glue fixture: receipt
+
+ci/receipt
+  proves   A candidate that moves code has its receipt, and each check that belongs to the queue ran in it as a step
+  owner    ci
+  needs    github
+  today    9700x.yml qualification: Check a merge-queue candidate's steps against the inventory
+
 tools/same-code
   proves   The comparison of two revisions' code finds each planted difference, and accepts renamed and moved code
   owner    runner
@@ -570,6 +581,11 @@ tools/modules
   proves   The check of what a module may use of the others finds each planted use, and names nothing else (Mod 3 puts it into CI)
   owner    ci
   today    tools/ci/modules.c: --self-test tests/ci/modules
+
+tools/comparison-builds
+  proves   The comparisons on the 9700X can build an old revision beside today's, at places that differ
+  owner    runner
+  today    comparison-builds.yml builds: Build an old and a new revision as the comparisons do
 
 tools/fetch-suite
   proves   A link of mold's suite unpacked from the middle of the archive is what the whole has, and a changed or unsafe one is refused
@@ -954,6 +970,12 @@ speed/compiler-change
   needs    9700x
   today    tools/wavefront/wf_bench.c: --sweep
 
+speed/linker-change
+  proves   A change of the linker stays within 1% on the 9700X, and an edit is patched where it was before
+  owner    dev
+  needs    9700x
+  today    tools/wavefront/wf_bench.c: --linker
+
 speed/placements
   proves   A comparison's placements differ in fact
   owner    dev
@@ -1006,6 +1028,12 @@ speed/floors
   owner    dev
   needs    9700x
   today    9700x.yml benchmark-blocks: Benchmark the floors
+
+speed/build
+  proves   A change doesn't make a clean build or one after an edit slower
+  owner    dev
+  needs    9700x
+  today    tools/wavefront/wf_bench.c: --build-times
 
 speed/generated-programs
   proves   How fast generated programs run beside clang's and gcc's
@@ -1101,6 +1129,10 @@ speed/generated-programs
 # ci-timings.yml
 - ci-timings.yml report: Account for CI phases and hosted capacity
 - ci-timings.yml report: Publish summary
+
+# comparison-builds.yml
+- comparison-builds.yml builds: Stage the pinned compiler and build tools
+- comparison-builds.yml builds: Fetch the old revisions
 
 # drawn.yml
 - drawn.yml draw-1: Take the vector item the draw assigns, or end as a redraw

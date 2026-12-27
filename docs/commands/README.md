@@ -17,6 +17,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | Commands / area | Source entry point | Guide |
 | --- | --- | --- |
 | `./build.sh` | | [build](build.md) |
+| `wf_bench --build-times` (a change's build times against its base's) | `tools/wavefront/wf_bench_times.c` | [build](build.md#comparing-build-times) |
 | `check-call-graph, test-call-graph` | `call_graph.c` | [call-graph](call-graph.md) |
 | benchpress (the 9700X) over the tailnet | `.claude/hooks/join-tailnet.sh` | [benchpress](benchpress.md) |
 | agent memory in cloud sessions | `.claude/hooks/llm-memory.sh` | [llm-memory](llm-memory.md) |
@@ -28,6 +29,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `rerun / setup failures re-run once` | `tools/ci/rerun.c` | [ci](ci.md#setup-failures-re-run-once) |
 | `dco status, audit, compose` | `tools/dco/dco.c` | [dco](dco.md) |
 | `single_return list, check` (one return per function) | `tools/ci/single_return.c` | [ci](ci.md) |
+| `receipt` (whether a change that only moves code has shown everything) | `tools/ci/receipt.c` | [receipt](receipt.md) |
 | `same-code` (two revisions' machine code) | `tools/ci/same-code.c` | [same-code](same-code.md) |
 | `inventory check` (every test and check has an entry) | `tools/ci/inventory.c`, `tests/inventory.txt` | [ci](ci.md#the-inventory) |
 | `modules check` (what each module may use of the others) | `tools/ci/modules.c`, `tools/ci/modules.txt` | [modules](../modules.md#the-check) |
@@ -46,6 +48,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `test-lanes, benchmark-lanes` | `lane.c` | [lanes](lanes.md) |
 | `test-link` | `link.c` | [link](link.md) |
 | `benchmark-link` | `link_benchmark.c` | [link-benchmark](link-benchmark.md) |
+| `wf_bench --linker` (a linker change against its base) | `tools/wavefront/wf_bench_linker.c` | [linker-comparison](linker-comparison.md) |
 | `fetch-suite` (the inputs of mold's benchmark suite) | `tools/ci/fetch-suite.c` | [fetch-suite](fetch-suite.md) |
 | mold's benchmark suite (a design) | `tools/ci/fetch-suite.c` | [linker-suite](../linker-suite.md) |
 | `dev.c build, asm` | `tools/performance/dev.c` | [hand-edit measurements](profiling.md#measuring-a-hand-edit) |
@@ -76,6 +79,7 @@ The original section titles are retained in their owning guides.
 - [Direct executable tests](executable.md#direct-executable-tests).
 - [Executable benchmark](executable.md#executable-benchmark).
 - [Link benchmark](link-benchmark.md#link-benchmark).
+- [Linker comparison](linker-comparison.md).
 - [Floors benchmark](floors.md#floors-benchmark).
 - [Foreign tests](foreign.md#foreign-tests).
 - [Foreign benchmark](foreign.md#foreign-benchmark).

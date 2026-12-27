@@ -22,7 +22,7 @@
 //     (link_add_priority_digits), as a legacy .ctors.N/.dtors.N gets 65535-N in its array class (#5028; the
 //     conversion reverses their entries).
 //     A SHT_PREINIT_ARRAY section's entries keep link order in the preinit class, with no priorities (buster#5027).
-//     SHT_REL sections are unsupported.
+//     SHT_REL and SHT_CREL sections are unsupported, but for one whose section is SHF_EXCLUDE (import_relocations_unread).
 //   - Groups (libc.a's DW.ref.__gcc_personality_v0 and .stapsdt.base are COMDAT): each becomes an ImportGroup with
 //     its sections, which are imported as any others; the caller keeps the first COMDAT group of each signature
 //     and discards the rest, while a group without GRP_COMDAT (clang's profile-instrumentation groups) is never
@@ -95,6 +95,10 @@
 #define BUSTER_IMPORT_SHT_GNU_SFRAME 0x6ffffff4
 // Clang's .llvm_addrsig: the symbols whose addresses matter, by symbol index.
 #define BUSTER_IMPORT_SHT_LLVM_ADDRSIG 0x6fff4c03
+// Clang's .llvm.call-graph-profile: how often one function calls another, for the order of the code.
+#define BUSTER_IMPORT_SHT_LLVM_CALL_GRAPH_PROFILE 0x6fff4c09
+// Compact relocations (CREL), as clang writes them for -Wa,--crel: a number of LLVM's own until the ELF standard has one.
+#define BUSTER_IMPORT_SHT_CREL 0x40000014
 
 // The relocation each fixup kind names (the table in docs/object-writer-and-linker.md, "Representation").
 static const uint32_t import_relocation_types[BUSTER_LINK_FIXUP_KINDS] = {
@@ -1142,9 +1146,24 @@ static bool import_array_priority(String8 name, const char* base, bool complemen
     return result;
 }
 
+static inline bool import_type_is_unread_relocations(uint32_t type)
+{
+    return type == SHT_REL || type == BUSTER_IMPORT_SHT_CREL;
+}
+
+// Whether a section holds relocations that no pass reads, SHT_REL's or SHT_CREL's, and the link would lose them. It
+// doesn't where the section is excluded, or the one it applies to is, as clang's .rel.llvm.call-graph-profile's (#6305).
+static __attribute__((noinline)) bool import_relocations_unread(const ImportElf* elf, const Elf64_Shdr* header)
+{
+    const bool relocations = import_type_is_unread_relocations(header->sh_type) && (header->sh_flags & SHF_EXCLUDE) == 0;
+    const bool applied = relocations && header->sh_info != SHN_UNDEF && header->sh_info < elf->section_count;
+    return relocations && !(applied && (import_section_header(elf, header->sh_info).sh_flags & SHF_EXCLUDE) != 0);
+}
+
 // The class lld would give an input section's output section, from its type, flags and name, or
-// BUSTER_LINK_CLASS_NONE for one that is dropped (a group's own SHT_GROUP section among them); *supported is false for
-// one that can't be imported, and *priority is an init or fini array's priority (no digits for an unnumbered array).
+// BUSTER_LINK_CLASS_NONE for one that is dropped (a group's own SHT_GROUP section among them, and relocations, which
+// import_relocations_unread judges); *supported is false for one that can't be imported, and *priority is an init or fini
+// array's priority (no digits for an unnumbered array).
 static uint8_t import_section_class(const Elf64_Shdr* header, String8 name, bool* supported, LinkPriorityRef* priority)
 {
     const uint64_t flags = header->sh_flags;
@@ -1158,9 +1177,9 @@ static uint8_t import_section_class(const Elf64_Shdr* header, String8 name, bool
     {
         result = BUSTER_LINK_CLASS_NONE;
     }
-    else if (type == SHT_REL)
+    else if (import_type_is_unread_relocations(type))
     {
-        *supported = false;
+        result = BUSTER_LINK_CLASS_NONE;
     }
     else if (type == SHT_NOTE && allocated)
     {
@@ -1255,14 +1274,15 @@ static uint8_t import_fixup_kind(uint32_t type)
 
 // The kind of a fixup that R_X86_64_GOTPCRELX or R_X86_64_REX_GOTPCRELX names (CALL_GOT or LOAD_GOT), from its
 // instruction, the bytes of its atom before its field at `offset`: those kinds are the instructions a linker may
-// rewrite (link.c), call or jmp [rip + slot] (ff 15, ff 25) and mov r64, [rip + slot] (REX.W 8b with a RIP-relative
-// ModRM), whose field ends the instruction (an addend of -4). GNU as marks test, binops (libgcc.a's decimal floating
-// point adds slots so) and a mov without REX.W with them too, and those read the slot as GOTPCREL does, which no linker
-// rewrites in a PIE. Every other kind is its own.
+// rewrite (link.c), call or jmp [rip + slot] (ff 15, ff 25) and mov r64 or r32, [rip + slot] (a REX prefix and 8b with a
+// RIP-relative ModRM), whose field ends the instruction (an addend of -4). A mov of 32 bits, as clang loads an address
+// that it only hashes, takes the address's low half, and so does the lea that it becomes. GNU as marks test and binops
+// (libgcc.a's decimal floating point adds slots so) with them too, and those read the slot as GOTPCREL does, which no
+// linker rewrites in a PIE. Every other kind is its own.
 static uint8_t import_got_kind(uint8_t kind, const uint8_t* bytes, uint64_t offset, int64_t addend)
 {
     const bool call = kind == BUSTER_LINK_FIXUP_CALL_GOT && bytes != 0 && offset >= 2 && bytes[offset - 2] == 0xff && (bytes[offset - 1] == 0x15 || bytes[offset - 1] == 0x25);
-    const bool load = kind == BUSTER_LINK_FIXUP_LOAD_GOT && bytes != 0 && offset >= 3 && (bytes[offset - 3] & 0xf8) == 0x48 && bytes[offset - 2] == 0x8b &&
+    const bool load = kind == BUSTER_LINK_FIXUP_LOAD_GOT && bytes != 0 && offset >= 3 && (bytes[offset - 3] & 0xf0) == 0x40 && bytes[offset - 2] == 0x8b &&
                       (bytes[offset - 1] & 0xc7) == 0x05;
     const bool got = kind == BUSTER_LINK_FIXUP_CALL_GOT || kind == BUSTER_LINK_FIXUP_LOAD_GOT;
     return got && !((call || load) && addend == -4) ? BUSTER_LINK_FIXUP_GOTPCREL : kind;
@@ -1417,6 +1437,7 @@ static BUSTER_MAYBE_UNUSED ImportResult import_sections(Link* link, const Import
         LinkPriorityRef priority = { 0 };
         const bool named = import_section_name(elf, &header, &name);
         const uint8_t class = named ? import_section_class(&header, name, &supported, &priority) : BUSTER_LINK_CLASS_NONE;
+        supported = supported && !import_relocations_unread(elf, &header);
         const uint64_t alignment = header.sh_addralign == 0 ? 1 : header.sh_addralign;
         const uint32_t alignment_log2 = (uint32_t)__builtin_ctzll(alignment);
         if (!named || (alignment & (alignment - 1)) != 0 || alignment_log2 > BUSTER_LINK_MAX_ALIGNMENT_LOG2)
@@ -2586,10 +2607,18 @@ static bool import_vector_sections_mode(Link* link, const ImportElf* elf, uint32
             const uint32_t contents = import_lanes_equal(type, SHT_PROGBITS) | nobits | init_array | fini_array | preinit_array | unwind | import_lanes_equal(type, SHT_NOTE);
             group = import_lanes_equal(type, SHT_GROUP);
             const uint32_t excluded = import_lanes_have(flags, SHF_EXCLUDE);
-            unsupported = ~excluded & (import_lanes_equal(type, SHT_REL) |
-                                       // A writable+executable section is refused, as the exact pass refuses it (#5022).
-                                       (import_lanes_have(flags, SHF_ALLOC) & import_lanes_have(flags, SHF_WRITE) & import_lanes_have(flags, SHF_EXECINSTR) & contents));
-            const uint32_t dropped = excluded | ~import_lanes_have(flags, SHF_ALLOC) | group | import_lanes_equal(type, BUSTER_IMPORT_SHT_GNU_SFRAME) |
+            const uint32_t relocations = import_lanes_equal(type, SHT_REL) | import_lanes_equal(type, BUSTER_IMPORT_SHT_CREL);
+            uint32_t unread = 0;
+            for (uint32_t rare = active & relocations; BUSTER_UNLIKELY(rare != 0); rare &= rare - 1)
+            {
+                const uint32_t lane = (uint32_t)__builtin_ctz(rare);
+                const Elf64_Shdr header = import_section_header(elf, first + lane);
+                unread |= import_relocations_unread(elf, &header) ? 1u << lane : 0;
+            }
+            // A writable+executable section is refused, as the exact pass refuses it (#5022).
+            unsupported = unread | (~excluded & import_lanes_have(flags, SHF_ALLOC) & import_lanes_have(flags, SHF_WRITE) &
+                                    import_lanes_have(flags, SHF_EXECINSTR) & contents);
+            const uint32_t dropped = excluded | ~import_lanes_have(flags, SHF_ALLOC) | group | relocations | import_lanes_equal(type, BUSTER_IMPORT_SHT_GNU_SFRAME) |
                                      matches[IMPORT_PATTERN_SFRAME];
             // import_section_class's order: each mask takes its lanes from what the ones before it left.
             left = active & ~unsupported & ~dropped;
@@ -3970,7 +3999,7 @@ static __attribute__((noinline)) void import_vector_fixups_tail(const ImportFixu
                     const bool is_ld = ((load_off >> lane) & 1u) != 0;
                     uint32_t code = 0;
                     memcpy(&code, atom_bytes + r_off - (is_ld ? 3 : 2), sizeof(code));
-                    const bool ok = is_ld ? (code & 0x00c7fff8u) == 0x00058b48u : ((code & 0xffffu) == 0x15ffu || (code & 0xffffu) == 0x25ffu);
+                    const bool ok = is_ld ? (code & 0x00c7fff0u) == 0x00058b40u : ((code & 0xffffu) == 0x15ffu || (code & 0xffffu) == 0x25ffu);
                     relaxable |= (__mmask8)(ok ? (1u << lane) : 0u);
                 }
             }
@@ -4108,7 +4137,7 @@ static inline __attribute__((always_inline)) ImportVectorFixups import_vector_fi
                         const bool is_ld = ((load_off >> lane) & 1u) != 0;
                         uint32_t code = 0;
                         memcpy(&code, atom_bytes + r_off - (is_ld ? 3 : 2), sizeof(code));
-                        const bool ok = is_ld ? (code & 0x00c7fff8u) == 0x00058b48u : ((code & 0xffffu) == 0x15ffu || (code & 0xffffu) == 0x25ffu);
+                        const bool ok = is_ld ? (code & 0x00c7fff0u) == 0x00058b40u : ((code & 0xffffu) == 0x15ffu || (code & 0xffffu) == 0x25ffu);
                         relaxable |= (__mmask8)(ok ? (1u << lane) : 0u);
                     }
                 }

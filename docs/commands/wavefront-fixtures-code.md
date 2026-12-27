@@ -419,9 +419,9 @@ Part of [the wavefront guide](wavefront.md).
 - `callee_save.c` ([#5302](https://github.com/buster14a/buster/issues/5302)): trims unused tail callee-saved
   prologue pushes (`WF_MOP_NOP`) and matching epilogue reloads (`wf_epilog_mops`) down to `eng->fn_next_callee`
   on the unflushed path (`eng->flush_gen == fn_gen`, gated on `fn_mops < BUSTER_WF_PROLOG_TRIM_MAX_MOPS` with
-  mid-body flushes at `BUSTER_WF_MOP_MID_FLUSH_AT` for `--tile-target` invariance), unconditionally patching
-  prologue `sub rsp` to keep the 16-byte-aligned frame floor for odd/even omitted push counts while leaving
-  flushed functions unchanged. `callee_save_main.c` checks all five callee-saved register canaries (`rbx`,
+  mid-body flushes at `BUSTER_WF_MOP_MID_FLUSH_AT` for `--tile-target` invariance), and patches the
+  prologue's `sub rsp` to the stack that the body used, a multiple of 16 with the saved registers. Longer functions keep
+  every push and at least 256 bytes. `callee_save_main.c` checks all five callee-saved register canaries (`rbx`,
   `r12`–`r15`), aligned `movaps` + `snprintf("%f")` calls across `0..5` used registers, small/large frames,
   multi-return, variadic, hidden `sret`, indirect calls, `cmpxchg16b`, `cpuid`, `setjmp`/`longjmp`,
   borderline-mop unflushed functions, and large flushed functions; the `values` suite checks exact prologue push counts
@@ -465,7 +465,7 @@ Part of [the wavefront guide](wavefront.md).
   across nested/sibling `for` loops, deep shadowing, forward/backward/computed `goto`, `switch` blocks and
   Duff's-device loops, `> 5` concurrent locals (including pointer `r12` avoidance), `volatile` + `setjmp`,
   `&x` vs `#5278` pointees, sub-32 narrowing, `({ ... })`, and nested floats/doubles; the `values` suite verifies exact
-  `objdump -d` push/reload counts and zero-frame-access loop bodies plus tile invariance from 16 to 80, and
+  `objdump -d` push/reload counts and frame sizes, and zero-frame-access loop bodies plus tile invariance from 16 to 80, and
   `san` compiles `nested_regs.c` under ASan+UBSan.
 - `compact_encode.c` ([#5239](https://github.com/buster14a/buster/issues/5239)): branch-free AVX-512 compact
   encodings in `wf_encode_flush` and `wf_encode_flush_sib_cold` (`disp0` and `disp8` with mandatory

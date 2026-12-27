@@ -31879,16 +31879,19 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     uint32_t ep_callee = ep_used_callee;
     if (BUSTER_LIKELY(eng->flush_gen == fn_gen && sub_rsp_idx < eng->mop_count))
     {
-        // Trim unused tail callee-saved pushes to WF_MOP_NOP (0 B) and grow sub rsp by 8 * dropped
-        // so the 16-byte-aligned frame floor stays unchanged regardless of odd/even omitted count (#5302).
+        // Trim unused tail callee-saved pushes to WF_MOP_NOP (0 B) (#5302), and give the frame what the body used and no more:
+        // a recursion goes as deep as the stack divided by the frame, and frames that lie close share cache lines. An empty
+        // frame keeps its `sub $0`: .eh_frame is made from the prologue's bytes, where that ends the pushes.
         // Use fn_peak_callee (high-water mark across block-exit register reuse, #5300) so every register
-        // ever assigned in the body is saved/restored, and gate trimming on fn_mops < BUSTER_WF_PROLOG_TRIM_MAX_MOPS
-        // so the decision depends only on this function across --tile-target boundaries.
+        // ever assigned in the body is saved/restored. A function long enough for a flush in its middle may have its prologue
+        // encoded already, so all of those keep what the prologue is written with: the choice must depend on the function
+        // alone, not on where --tile-target puts a flush.
         const uint32_t fn_mops = eng->mop_count - (sub_rsp_idx - 3u - ep_used_callee) + eng->fn_dead_mops;
+        const bool whole = fn_mops < BUSTER_WF_PROLOG_TRIM_MAX_MOPS;
         const uint32_t raw_assigned = eng->fn_peak_callee <= ep_used_callee ? (uint32_t)eng->fn_peak_callee : ep_used_callee;
-        const uint32_t assigned = fn_mops < BUSTER_WF_PROLOG_TRIM_MAX_MOPS ? raw_assigned : ep_used_callee;
-        const int32_t init_frame_end = initial_stack + (int32_t)(ep_used_callee * 8u);
-        const int32_t frame_end = total_below_rbp > init_frame_end ? total_below_rbp : init_frame_end;
+        const uint32_t assigned = whole ? raw_assigned : ep_used_callee;
+        const int32_t least = whole ? 0 : initial_stack + (int32_t)(ep_used_callee * 8u);
+        const int32_t frame_end = total_below_rbp > least ? total_below_rbp : least;
         const int32_t patched_sub = frame_end - (int32_t)(assigned * 8u);
         const __mmask8 drop_mask = (__mmask8)((1u << ep_used_callee) - (1u << assigned));
         eng->mops[sub_rsp_idx] = wf_prolog_mops[0][3] | ((uint64_t)(uint32_t)patched_sub << 32);
@@ -33469,7 +33472,7 @@ static void wf_inl_expand_data_cold(
     memset(dst_d + tc, 0, 16u);
 }
 
-BUSTER_WF_COLD
+BUSTER_WF_WARM
 static uint32_t wf_inl_store_body_packed_cold(
     WfEngine* eng, const WfTile* tile, uint32_t body_start, uint32_t tok_count, uint32_t* out_doff)
 {
@@ -33544,7 +33547,7 @@ static uint32_t wf_inl_store_body_packed_cold(
 static inline uint32_t wf_inl_store_body(WfEngine* eng, const WfTile* tile, uint32_t body_start, uint32_t tok_count, uint32_t* out_doff)
 {
     uint32_t toff;
-    if (BUSTER_UNLIKELY(eng->lazy_static_fns))
+    if (eng->lazy_static_fns)
     {
         toff = wf_inl_store_body_packed_cold(eng, tile, body_start, tok_count, out_doff);
     }

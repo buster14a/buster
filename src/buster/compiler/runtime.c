@@ -842,7 +842,8 @@ static String8 runtime_section(String8 bytes, const char* name)
 // no object defines it, each with its supported output kinds (a bit per RuntimeKind). The executable image bounds
 // follow GNU ld, including its __etext alias and empty preinit bounds; shared-library admission is unchanged:
 //   - every kind: the bounds of the init and fini arrays, which step 4's executables define, and the GOT's
-//     _GLOBAL_OFFSET_TABLE_, which GNU as names in an object with a GOT reference;
+//     _GLOBAL_OFFSET_TABLE_, which GNU as names in an object with a GOT reference; and __dso_handle, the image's start,
+//     which crtbegin.o otherwise defines and a link without GCC's startup objects has from lld and mold;
 //   - the PIEs and a shared library: .dynamic's address (_DYNAMIC, through which libc.a's member that relocates a static
 //     PIE finds it);
 //   - every executable (dynamic PIE, static executable and static PIE): the ELF header's address (__ehdr_start,
@@ -887,6 +888,7 @@ static String8 runtime_section(String8 bytes, const char* name)
     X("end", BUSTER_RUNTIME_EXECUTABLE_KINDS)                            \
     X("__data_start", BUSTER_RUNTIME_EXECUTABLE_KINDS)                   \
     X("data_start", BUSTER_RUNTIME_EXECUTABLE_KINDS)                     \
+    X("__dso_handle", BUSTER_RUNTIME_EVERY_KIND)                         \
     X("_TLS_MODULE_BASE_", BUSTER_RUNTIME_EVERY_KIND)
 
 #define BUSTER_RUNTIME_LINKER_NAME_TEXT(text, kinds) text,

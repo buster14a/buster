@@ -2351,9 +2351,10 @@ static void daemon_test_client(DaemonTest* test)
     daemon_test_client_directory(test);
 }
 
-// One version option with the object that names no external symbol or without, on the line or in a response file: through the daemon
-// twice, as a kept link must not swallow the version line, and without it.
-static void daemon_test_version(DaemonTest* test, const char* option, bool input, bool response)
+// One option that prints to standard output, with the object that names no external symbol or without, on the line or in a
+// response file: through the daemon twice, as a kept link must not swallow what it prints, which has `needle` in it, and
+// without it.
+static void daemon_test_prints(DaemonTest* test, const char* option, const char* needle, bool input, bool response)
 {
     char what[256];
     char object[64];
@@ -2384,7 +2385,7 @@ static void daemon_test_version(DaemonTest* test, const char* option, bool input
     unlink(output);
     unlink(fresh_output);
     const int fresh_status = daemon_test_spawn(test, arguments, environ, fresh_log);
-    daemon_test_expect(test, fresh_status == 0 && (access(output, F_OK) == 0) == links, "the version option links or not without the daemon", what);
+    daemon_test_expect(test, fresh_status == 0 && (access(output, F_OK) == 0) == links, "the option links or not without the daemon", what);
     daemon_test_expect(test, !links || rename(output, fresh_output) == 0, "the fresh output is kept", what);
     for (uint32_t pass = 0; pass < 2; pass += 1)
     {
@@ -2392,9 +2393,9 @@ static void daemon_test_version(DaemonTest* test, const char* option, bool input
         const int status = daemon_test_spawn(test, arguments, test->client_environment, log);
         uint64_t length = 0;
         char* text = daemon_test_read(log, &length);
-        const bool printed = text != NULL && memmem(text, length, "GNU ld-compatible", 17) != NULL;
+        const bool printed = text != NULL && memmem(text, length, needle, strlen(needle)) != NULL;
         free(text);
-        daemon_test_expect(test, status == 0 && printed && daemon_test_same_bytes(log, fresh_log), "the client prints the version as without the daemon", what);
+        daemon_test_expect(test, status == 0 && printed && daemon_test_same_bytes(log, fresh_log), "the client prints the same as without the daemon", what);
         daemon_test_expect(test, links ? daemon_test_same_bytes(output, fresh_output) : access(output, F_OK) != 0, "the client's output is the fresh link's", what);
     }
 }
@@ -2423,6 +2424,80 @@ static void daemon_test_version_keeps(DaemonTest* test, const char* option, cons
     const bool again = daemon_test_spawn(test, link, test->client_environment, NULL) == 0 && stat(output, &after) == 0;
     const bool same = repeated.st_mtim.tv_sec == after.st_mtim.tv_sec && repeated.st_mtim.tv_nsec == after.st_mtim.tv_nsec;
     daemon_test_expect(test, again && same == kept, kept ? "the warmed link is still a hit after the probe" : "another link evicts the warmed one", option);
+}
+
+// Two functions, one of which reaches the other by a relocation, without the C library.
+static const char daemon_test_unread_source[] =
+    "int daemon_unread_value(void) { return 42; }\n"
+    "__attribute__((naked)) void _start(void) { __asm__(\"call daemon_unread_value\\nmov %eax,%edi\\nmov $60,%eax\\nsyscall\"); }\n";
+
+// Compiles unread.c into unread.o, with relocations that the linker doesn't read (SHT_CREL, #6305) or with ordinary ones.
+// Without unwind tables, whose own missing relocations failed the link when it still lost the code's without a word.
+static bool daemon_test_unread_compile(const DaemonTest* test, bool compact)
+{
+    char* arguments[] = {
+        (char*)test->clang, "-O1", "-ffunction-sections", "-fno-asynchronous-unwind-tables", "-c", "unread.c", "-o", "unread.o", compact ? "-Wa,--crel,--allow-experimental-crel" : NULL, NULL,
+    };
+    return daemon_test_spawn(test, arguments, environ, NULL) == 0;
+}
+
+// Links unread.o into `output`, through the daemon or fresh: the exit status, and in `log` what it printed.
+static int daemon_test_unread_link(const DaemonTest* test, const char* option, bool daemon, const char* output, const char* log)
+{
+    char* arguments[] = { (char*)test->ld, "unread.o", "-o", (char*)output, (char*)option, NULL };
+    return daemon_test_spawn(test, arguments, daemon ? test->client_environment : environ, log);
+}
+
+// An object that the daemon has linked is compiled again with relocations that the linker can't read. The daemon's client
+// fails as a fresh link does, with its message and status, and writes nothing: the output of the link before stays as it
+// is, as a fresh link leaves it. Compiled again with ordinary ones, the object links, to a fresh link's bytes.
+static void daemon_test_unread(DaemonTest* test, const char* option)
+{
+    const char* what = option != NULL ? option : "plain";
+    char source[DAEMON_TEST_PATH_BYTES + 64];
+    char output[DAEMON_TEST_PATH_BYTES + 64];
+    char fresh[DAEMON_TEST_PATH_BYTES + 64];
+    char kept[DAEMON_TEST_PATH_BYTES + 64];
+    char log[DAEMON_TEST_PATH_BYTES + 64];
+    char fresh_log[DAEMON_TEST_PATH_BYTES + 64];
+    snprintf(source, sizeof(source), "%s/unread.c", test->directory);
+    snprintf(output, sizeof(output), "%s/unread-daemon", test->directory);
+    snprintf(fresh, sizeof(fresh), "%s/unread-fresh", test->directory);
+    snprintf(kept, sizeof(kept), "%s/unread-kept", test->directory);
+    snprintf(log, sizeof(log), "%s/unread-daemon.log", test->directory);
+    snprintf(fresh_log, sizeof(fresh_log), "%s/unread-fresh.log", test->directory);
+    char version_log[DAEMON_TEST_PATH_BYTES + 64];
+    snprintf(version_log, sizeof(version_log), "%s/unread-version", test->directory);
+    char* ask[] = { (char*)test->clang, "-dumpversion", NULL };
+    uint64_t length = 0;
+    char* version = daemon_test_spawn(test, ask, environ, version_log) == 0 ? daemon_test_read(version_log, &length) : NULL;
+    const long number = version != NULL ? strtol(version, NULL, 10) : 0;
+    free(version);
+    daemon_test_expect(test, number != 0, "the compiler's version", test->clang);
+    if (number != 0 && number < 19)
+    {
+        printf("  daemon: clang %ld writes no compact relocations; their refusal isn't tested\n", number);
+    }
+    else
+    {
+        bool ready = daemon_test_write(source, daemon_test_unread_source, sizeof(daemon_test_unread_source) - 1) && daemon_test_unread_compile(test, false);
+        ready = ready && daemon_test_unread_link(test, option, true, "unread-daemon", log) == 0 && daemon_test_unread_link(test, option, false, "unread-fresh", fresh_log) == 0 &&
+                daemon_test_unread_link(test, option, false, "unread-kept", NULL) == 0;
+        daemon_test_expect(test, ready && daemon_test_same_bytes(output, kept), "the object links before the edit", what);
+        daemon_test_expect(test, daemon_test_unread_compile(test, true), "clang 19 and later write compact relocations", what);
+        const int status = daemon_test_unread_link(test, option, true, "unread-daemon", log);
+        const int fresh_status = daemon_test_unread_link(test, option, false, "unread-fresh", fresh_log);
+        char* text = daemon_test_read(log, &length);
+        static const char refusal[] = "unread.o: section .crel.text._start has compact relocations";
+        const bool named = text != NULL && memmem(text, length, refusal, sizeof(refusal) - 1) != NULL;
+        free(text);
+        daemon_test_expect(test, status > 0 && status == fresh_status && named && daemon_test_same_bytes(log, fresh_log), "unread relocations are refused as by a fresh link", what);
+        daemon_test_expect(test, daemon_test_same_bytes(output, kept) && daemon_test_same_bytes(fresh, kept), "a refused link leaves the output before it", what);
+        const bool mended = daemon_test_unread_compile(test, false) && daemon_test_unread_link(test, option, true, "unread-daemon", log) == 0;
+        DaemonTestRun run = { 0 };
+        daemon_test_execute(test, "unread-daemon", &run);
+        daemon_test_expect(test, mended && run.status == 42 && daemon_test_same_bytes(output, kept), "the object links again after the refusal", what);
+    }
 }
 
 int main(int argc, char** argv)
@@ -2549,7 +2624,20 @@ int main(int argc, char** argv)
         static const char* const version_options[] = { "-v", "-V", "--version" };
         for (uint32_t c = 0; version_started && c < 12; c += 1)
         {
-            daemon_test_version(&test, version_options[c / 4], (c & 1) != 0, (c & 2) != 0);
+            daemon_test_prints(&test, version_options[c / 4], "GNU ld-compatible", (c & 1) != 0, (c & 2) != 0);
+        }
+        // The files of the link and its map, which name the object.
+        static const char* const file_options[] = { "--trace", "-t", "--print-map" };
+        for (uint32_t c = 0; version_started && c < 6; c += 1)
+        {
+            char object[64];
+            snprintf(object, sizeof(object), "%s.o", daemon_test_programs[1].name);
+            daemon_test_prints(&test, file_options[c / 2], object, true, (c & 1) != 0);
+        }
+        if (version_started)
+        {
+            daemon_test_unread(&test, NULL);
+            daemon_test_unread(&test, "--incremental");
         }
         daemon_test_expect(&test, !version_started || daemon_test_stop(&test), "the daemon for the version options stops with status 0", "after its requests");
         const bool full_started = daemon_test_start(&test, "1");

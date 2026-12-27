@@ -245,7 +245,7 @@ accommodate module detail.
 - Benchmark a change to a default path, a throughput claim, or what another
   rule here asks to be measured: one complete main-vs-head experiment on the
   9700X, with its numbers in the PR (`wf_bench --sweep` for the wavefront
-  compiler; don't script it again). Complete means all that the owning guide
+  compiler, `wf_bench --linker` for the linker; don't script them again). Complete means all that the owning guide
   requires (placements, copies, controls, the 1% gate), not one placement.
   Repeat it when the tested source, its base or a configuration it covers
   changes in a way that can move the result, or when noise hides the answer.
@@ -355,13 +355,14 @@ Source entry points below are relative to `src/buster/compiler/`, except
 `tools/` paths; each guide has the details. [Detailed section
 index](docs/commands/README.md#detailed-sections).
 
-- `./build.sh, build-work` — [guide](docs/commands/build.md).
+- `./build.sh, build-work`, `wf_bench --build-times` (against the base's) — [guide](docs/commands/build.md).
 - `check-call-graph, test-call-graph` — `call_graph.c` — [guide](docs/commands/call-graph.md).
 - `correctness.tests, costs, nightly observe, campaign, /bench` — `tools/ci/` — [guide](docs/commands/ci.md).
 - `dco status, audit, compose` — `tools/dco/dco.c` — [guide](docs/commands/dco.md).
 - `fetch-suite` (mold's benchmark suite, link by link) — `tools/ci/fetch-suite.c` — [guide](docs/commands/fetch-suite.md).
 - `single_return list, check` (one return per function) — `tools/ci/single_return.c` — [guide](docs/commands/ci.md).
 - `style list, show, lines, check, self-test` (layout rules, allowlist) — `tools/ci/style.c` — [guide](docs/commands/ci.md).
+- `receipt` (whether a change that only moves code has shown everything) — `tools/ci/receipt.c` — [guide](docs/commands/receipt.md).
 - `same-code` (whether two revisions have the same machine code) — `tools/ci/same-code.c` — [guide](docs/commands/same-code.md).
 - `inventory check` (`tests/inventory.txt` names every test and check) — `tools/ci/inventory.c` — [guide](docs/commands/ci.md#the-inventory).
 - `modules check` (what each module may use of the others) — `tools/ci/modules.c` — [guide](docs/modules.md#the-check).
@@ -380,6 +381,7 @@ index](docs/commands/README.md#detailed-sections).
 - `test-lanes, benchmark-lanes` — `lane.c` — [guide](docs/commands/lanes.md).
 - `test-link` — `link.c` — [guide](docs/commands/link.md).
 - `benchmark-link` — `link_benchmark.c` — [guide](docs/commands/link-benchmark.md).
+- `wf_bench --linker` (a linker change against its base on the 9700X) — `tools/wavefront/wf_bench_linker.c` — [guide](docs/commands/linker-comparison.md).
 - `parallel, test-parallel` — `parallel.c` — [guide](docs/commands/parallel.md).
 - `dev.c, ab, time-runs, test-profile, paired` — [guide](docs/commands/profiling.md).
 - `buster-wf-cxx, wf_cxx_check` (C++) — `cxx_*.c`, `tools/wavefront/` — [guide](docs/commands/cxx.md).

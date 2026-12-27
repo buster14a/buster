@@ -203,8 +203,8 @@ typedef uint32_t FixupId;
 // docs/object-writer-and-linker.md, "Representation"):
 //   - CALL: a branch's rel32 (call f, jmp f, jcc f): R_X86_64_PLT32; S + A - P.
 //   - CALL_GOT: call or jmp [rip + slot] (ff 15, ff 25): R_X86_64_GOTPCRELX; G + A - P.
-//   - LOAD_GOT: mov r64, [rip + slot], which has REX.W: R_X86_64_REX_GOTPCRELX; G + A - P, or S + A - P with the mov
-//     rewritten to lea when S turns out to be local.
+//   - LOAD_GOT: mov r64 or r32, [rip + slot] with a REX prefix: R_X86_64_REX_GOTPCRELX; G + A - P, or S + A - P with the
+//     mov rewritten to lea when S turns out to be local.
 //   - GOTPCREL: another instruction that reads the slot (push [rip + slot]): R_X86_64_GOTPCREL; G + A - P. Linkers
 //     never rewrite it.
 //   - PC32: any other RIP-relative operand or rel32, or 4 bytes of data: R_X86_64_PC32; S + A - P, checked to fit in

@@ -4682,7 +4682,7 @@ static bool executable_test_blocks(const ExecutableTestDirectory* directory, uin
     // with a byte changed, a byte more, a byte fewer or a zero byte more, nor one of 32 bytes or of 40 that starts as
     // it does.
     {
-        const uint32_t count = BUSTER_ARRAY_LENGTH(executable_linker_names);
+        const uint32_t count = BUSTER_EXECUTABLE_LINKER_NAMES;
         const LinkCapacity capacity = {
             .names = 8 * count + 8,
             .atoms = 4,
@@ -4730,6 +4730,8 @@ static bool executable_test_blocks(const ExecutableTestDirectory* directory, uin
         executable_test_expect(&tally, rows == count, "the linker's names' rows, each with a zero after its name", rows);
         executable_test_expect(&tally, found == count, "the linker's names, each its row's", found);
         executable_test_expect(&tally, missed == 6 * count, "the names near the linker's, none a row's", missed);
+        const SymbolId unnamed = built ? link_add_symbol(link, 0, 0, 0, 0, BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_NOTYPE, BUSTER_LINK_SOURCE_LINKER) : 0;
+        executable_test_expect(&tally, unnamed != 0 && executable_linker_index(link, unnamed) == count, "no name, which is no row's", unnamed);
         executable_test_link_end(&test);
     }
     return executable_test_report(&tally);

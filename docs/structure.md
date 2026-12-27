@@ -5,9 +5,11 @@ This is a design. [#6265](https://github.com/buster14a/buster/issues/6265) track
 [the CI guide](ci.md) and [the wavefront guide](commands/wavefront.md) describe what there is today, and each step
 changes the guides about its subject.
 
-**Status.** Of the first step, two parts are built: `same-code` ([guide](commands/same-code.md)) and the inventory's
-check ([guide](commands/ci.md#the-inventory)). [Modules](modules.md) says which modules there will be, and what each has
-and may use. [The steps](#the-steps) come one at a time, one pull request each, and the first in several.
+**Status.** The first step, Mod 1, is built: `same-code` ([guide](commands/same-code.md)), the inventory and its check
+([guide](commands/ci.md#the-inventory)), the linker's comparison ([guide](commands/linker-comparison.md)), the check
+that the comparisons can build an old revision ([guide](commands/wavefront-timing.md)), and the comparison of build
+times ([guide](commands/build.md#comparing-build-times)). [Modules](modules.md) says which modules there will be, and
+what each has and may use. [The steps](#the-steps) come one at a time, one pull request each.
 
 **What is measured and what is planned.** Counts of files are from `main` at `a4b4b48f`. Counts of copied helpers and
 all build times are from December 23, 2026, the times on a container with 4 CPUs ([Evidence](#evidence)). What a step
@@ -180,11 +182,12 @@ linker/corpus
 | `dev` | `buster-dev`: benchmarks, profiling, the call-graph check |
 
 - **It also says** what a machine has to have besides clang (`needs`), the result where a pass isn't all there is to say
-  (`expects`), and the step that takes the entry away (`goes`). An adapter, such as `build/compiler` after Mod 4, gets an
-  entry with its callers.
-- **`tools/ci/inventory.c` holds the file to what there is,** in both directions ([guide](commands/ci.md#the-inventory)).
-  In CI an entry whose command is gone fails, and so does a test, gate or check without an entry. A workflow's step is known
-  by its job and its name, and each one that runs a command is in an entry or in a list of those that check nothing.
+  (`expects`), and the step that takes the entry away (`goes`). An adapter, such as `build/compiler` after Mod 4, gets
+  an entry with its callers.
+- **`tools/ci/inventory.c` holds the file to what there is,** in both directions
+  ([guide](commands/ci.md#the-inventory)). In CI an entry whose command is gone fails, and so does a test, gate or check
+  without an entry. A workflow's step is known by its job and its name, and each one that runs a command is in an entry
+  or in a list of those that check nothing.
 
 **An entry says what it expects at each stage,** because "refused" has several meanings. Anything else fails, so there
 are no unexpected refusals and no unexpected fallbacks:
@@ -300,7 +303,7 @@ So it learns with each step:
 
 | Step | What the sweep learns |
 | --- | --- |
-| Mod 1 | A test builds two revisions and checks their placements, without timing them. In every step below it pairs the current revision with each fixed old one that exists by then: the last before Mod 2, the last before Mod 5 and the last before Mod 8 |
+| Mod 1 | `wf_bench --check-builds` builds two revisions and checks their placements, without timing them ([guide](commands/wavefront-timing.md)). In every step below it pairs the current revision with each fixed old one that exists by then: the last before Mod 2, the last before Mod 5 and the last before Mod 8 |
 | Mod 2 | Old and new paths and program names |
 | Mod 5 | Each revision is built by its own build description. One from before Mod 5 still uses `drivers.flags` |
 | Mod 7 | It becomes a command of `buster-dev` |
@@ -386,12 +389,14 @@ stands in the pull request. All of this holds on the revision that merges:
 `main` moves before the merge, both parents are made anew and all seven are shown again. An older timing or build time
 doesn't count.
 
-- **A receipt** goes into the record and the pull request: the base commit, the candidate's tree, the toolchain, the
-  hashes of each executable that was compared or timed and of the corpora, and each result. Every report names the base
-  and the tree that it saw, and all have to name the same.
-- **The queue enforces both.** The candidate's commit has the lines `Measured-Base` and `Measured-Tree`. A check in the
-  queue refuses a candidate that starts from another commit or has another tree, also if only the base differs. If
-  another pull request got in first, this one drops out and repeats.
+- **A receipt** goes into the record and the pull request ([guide](commands/receipt.md)): the base commit, the candidate's
+  tree, the toolchain, the hashes of each executable that was compared or timed and of the corpora, and each result.
+  Every report names the base and the tree that it saw, and all have to name the same. `receipt check` reads the reports
+  again and compares them with a list of its own, so one that is missing is noticed.
+- **The queue enforces it.** The candidate's commit has the lines `Measured-Base`, `Measured-Tree` and
+  `Measured-Receipt`. The queue refuses a candidate that starts from another commit or has another tree, also if only the
+  base differs, one whose receipt isn't good, and one whose run has skipped a check. If another pull request got in
+  first, this one drops out and repeats.
 - **What needs these lines** is each change of `restructure.map`, the map that the tool works from. So it is
   every one of Mod 2, 4, 5 and 8, also a step that only renames.
 - **It happens in a quiet hour.** On December 24 no pull request merged between 01:00 and 05:00 UTC.
@@ -404,12 +409,12 @@ It is this, in holds of under two minutes:
 | --- | --- |
 | `buster-cc` | `wf_bench --sweep` with all eight corpora: `sqlite3`, `shell`, `lua33`, `musl1336`, `ctest220`, `raddbg`, `radbin` and `lnk`. Its default has only the first two. Four holds |
 | `buster-opt` | The same eight at `-O2`, with `BUSTER_SWEEP_DRIVER=buster-wf-opt`. About 20 holds, estimated |
-| `buster-ld` | The ten inputs of [the last linker record][ldbench], on the default lanes and on one, at all four 16-byte offsets of `.text` and `.rodata`, with a control that does identical work. **When a change can touch incremental links,** as in Mod 3 and 4 or anywhere in the daemon, memory or threads, also that record's 14 edits through the daemon: their time, and whether each one is patched or linked in full as before. Today both are scripts in the record |
+| `buster-ld` | `wf_bench --linker` ([guide](commands/linker-comparison.md)): ten inputs, on the default lanes and on one, at all four 16-byte places of its code and constants, with a control that does identical work. **When a change can touch incremental links,** as in Mod 3 and 4 or anywhere in the daemon, memory or threads, its relinks count too: their time, and whether each edit is patched or linked in full as before |
 
 **It counts only if its placements differ in fact.** In [#6103](https://github.com/buster14a/buster/pull/6103) three
-paddings left a hot function at one place in its page. `wf_bench --check-placements` fails on that. But it knows the
-`-O0` engine's functions and one of the optimizer's, and it only prints how many places in the 64-byte line there are.
-Mod 1 adds the linker's functions, and an experiment can demand that number. Every record keeps the addresses.
+paddings left a hot function at one place in its page. `wf_bench --check-placements` fails on that, for the compiler,
+the optimizer and the linker, and `--line-places N` asks for a number of places in the 64-byte line too. Every record
+keeps the addresses.
 
 ### Which builds are tested
 
@@ -427,14 +432,21 @@ Each of these runs the whole inventory that applies to it.
 Clean Develop, clean Release and four edits are timed on the 9700X with one toolchain. **Each step is compared with its
 own parent,** so that other people's changes don't count.
 
-- **The edits are the same on both sides.** Mod 1 stores each as a patch for today's tree, and Mod 2's map says where it
-  goes later: a new declaration in `src/buster/base.h`, which compiler and linker share (later in `system.h`, which is
-  precompiled, so nearly everything follows), one beside the arena's in `lane.c` (later `arena.h`), and a changed
-  function in `import.c` and in `c_wavefront_lower.c`.
-- **Five rounds of base, head, head, base.** A round's ratio is head's two times over base's two, and its noise is the
-  difference of base's two times over their mean. Head is slower if the median ratio is above 1 by more than the median
-  noise, in wall time or CPU time. With noise above 2%, ten rounds run, and a result that stays that noisy counts as
-  slower.
+- **`wf_bench --build-times` does it** ([guide](commands/build.md#comparing-build-times)), with the C compiler's
+  hand-written commands beside `build.sh` until Mod 5.
+- **The edits are the same on both sides.** The command has each as a text of today's tree and what replaces it, and Mod
+  2's map says where it goes later: a new declaration in `src/buster/base.h`, which compiler and linker share (later in
+  `system.h`, which is precompiled, so nearly everything follows), one beside the arena's in `lane.c` (later `arena.h`),
+  and a changed function in `import.c` and in `c_wavefront_lower.c`.
+- **Rounds of base, head, head, base,** and every other one the other way around. A round's ratio is head's two times over
+  base's two. A build passes if the 95% interval of the rounds' mean ratio ends at +1% or below, in wall time and in CPU
+  time, and is slower if it begins above that. Anything else gets five more rounds, up to 15. What is undecided then
+  doesn't pass, and goes to the owner with its numbers.
+- **Only the wall time of a clean build may stay undecided,** by the owner's decision of December 26. It scatters by 2% to 3%
+  between two equal trees. Its CPU time then decides, and a wall time that is shown to be slower still fails.
+- **The first rule was another one:** slower by more than the median noise of five rounds. It called two equal trees
+  slower ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/build-times-baseline-6269-2026-12-25)).
+  With twelve times in each comparison it would have done so in more than half of them.
 - **Small losses that hide in each step's noise could still add up:** eleven of 0.5% make 5.6%. So there are two
   checkpoints, after Mod 5 and after Mod 10, each on one day with one toolchain. They time the current tree and the
   tree from just before Mod 2 on the same programs, and each step's commit beside its parent.
@@ -470,4 +482,3 @@ Builds, in CPU time on a container with 4 CPUs, clang 23.1.8:
 - **No name collides** when the toolkit, its tests, the daemon and the `-O0` engine compile together. The optimizing
   engine is the same source built a second time, and C++'s a third time, so each stays an object of its own.
 
-[ldbench]: https://github.com/buster14a/buster-performance/tree/main/docs/measurements/linker-merge-default-5841-2026-12-23
