@@ -5,7 +5,7 @@ candidate for it runs the complete hosted contract on its exact commit before
 it merges: the vector pool (plain and three sanitizer configurations, which
 replaced the `native` sanitizer rows, #2032, and the `x86-64` rows, which went
 with the scalar host, #2924; its plain configuration replaced the `native` plain
-row, #5464), the Wavefront gates' items (`w1` and `w2` on pull requests and plain scopes, with `m1` and `t1` on candidates and full runs, #5466, #5467, #5966), the performance readers' one job, the two fuzz items `fl1` and `fw1`, the Clang Static Analyzer job and each auxiliary workflow its change touches (see "The
+row, #5464), the Wavefront gates' items (`w1` and `w2` on pull requests and plain scopes, with `m1` and `t1` on candidates and full runs, #5466, #5467, #5966), the same gates for the AVX2 version (`v3-1` and `v3-2`, with `v3-3`, `v3-4` and the fuzzer's `v3-5` on candidates and full runs, #6270), the performance readers' one job, the two fuzz items `fl1` and `fw1`, the Clang Static Analyzer job and each auxiliary workflow its change touches (see "The
 merge queue"). Documentation-only changes run it too. Main's ruleset requires
 the queue, with no bypass, and main is fast-forwarded to the commit the queue
 tested. A push to `main` runs no checks (the owner's decision on 2026-11-10);
@@ -1141,6 +1141,8 @@ on 2026-11-10). It works like this:
     #2924);
   - the Wavefront gates' items `w1`, `w2`, `m1` and `t1` in the drawn `wavefront` row
     (#5466, #5467);
+  - the same gates for the AVX2 version, `v3-1` to `v3-4`, and its fuzzer, `v3-5`
+    (`hosts.yml`, #6270);
   - the performance readers' one job (#5464; before, each row's item 1);
   - the CI glue fixtures;
   - the two fuzz items `fl1` and `fw1` in the drawn `fuzz` row (#5468);
@@ -1155,10 +1157,14 @@ on 2026-11-10). It works like this:
   ([the design](structure.md)). Its last commit names both, in the lines
   `Measured-Base:` and `Measured-Tree:`. The job `changes` refuses a candidate
   that starts from another commit or has another tree, also if only the base
-  differs (`changes --measured`, #6269). Any other candidate needs no such line.
-  That ties the evidence to the candidate. It doesn't prove the evidence: whether
-  the measurements were made, and what they say, is in the record that the pull
-  request names, and its review checks that.
+  differs (`changes --measured`, #6269). A third line, `Measured-Receipt:`, names
+  the evidence's record on `main` of buster-performance, which `receipt check`
+  then reads ([guide](commands/receipt.md)). Any other candidate needs no such
+  line. That the reports are genuine is for the pull request's review.
+- **A job that succeeded can have skipped a step.** `Integration qualification`
+  compares the steps of a candidate's run with the inventory (`receipt queue`). It
+  refuses a candidate that changes the restructuring's map and lacks one. Any other
+  candidate only gets the list.
 - **Selector.** `changes --event merge_group` sets `code`, every plain
   benchmark and the performance readers' gate, whatever the candidate changes.
   The 9700X job's other gates stay off. The `changes` job runs its self-tests
@@ -2248,6 +2254,8 @@ candidates of `drawn.yml`'s `fuzz` row (#5468):
 - `fw1` (Wavefront) builds `tools/wavefront/wf_fuzz.c` with clang for the same
   target, seeds it from `tests/wavefront/`, fuzzes it, and proves its planted
   crash preservation and exact-input replay with `BUSTER_WF_FUZZ_PROBE=1`.
+  `hosts.yml`'s `v3-5` does the same for the AVX2 version, on any runner and at
+  `-O1`; the queue's coverage check requires it by its job.
 
 Merge-queue candidates (main pushes before the queue) run 10,000 inputs per
 fuzzer; scheduled/manual runs use 100,000. A failed item stops its candidate's

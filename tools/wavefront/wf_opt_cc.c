@@ -297,7 +297,10 @@ static int wf_cc_main(int argc, char** argv)
             {
                 init_flags |= BUSTER_WF_INIT_DIRECT_ELF;
             }
-            if (!wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, init_flags) || !wf_opt_init_cold(&eng, &wf_opt_ctx, &cfg))
+            bool ready = wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, init_flags);
+            eng.batch_mode = in_count > 1u; // on which the optimizer's memory depends
+            ready = ready && wf_opt_init_cold(&eng, &wf_opt_ctx, &cfg);
+            if (!ready)
             {
                 if (single_fd >= 0)
                 {
@@ -314,7 +317,6 @@ static int wf_cc_main(int argc, char** argv)
                 wf_cli_apply(cli, &eng);
                 eng.tile_target = tile_target;
                 eng.hdr_compose = hdr_compose;
-                eng.batch_mode = in_count > 1u;
                 // Disable -O0 preamble pool while opt capture is active so every batch unit builds complete side tables.
                 eng.pre_pool_off = !preamble_pool || (cfg.opt_level != WF_OPT_O0) || cfg.force_capture;
 

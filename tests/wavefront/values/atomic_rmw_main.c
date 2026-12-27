@@ -11,6 +11,7 @@ int main(void)
 {
     printf("single %u\n", ar_single());
     printf("floating %u\n", ar_floating());
-    printf("threaded %d\n", ar_threaded());
-    return 0;
+    const int threaded = ar_threaded();
+    printf("threaded %d\n", threaded);
+    return threaded ? 0 : 1;
 }

@@ -188,3 +188,21 @@ long lm_check_after_evict(const LmSmall4* ps, const LmLarge18* pl)
 {
     return (long)ps->a + ps->b + ps->c + ps->d + pl->f0 + pl->f7 + pl->f14 + pl->f17;
 }
+
+// Follow a stack member, a pointer to it and a pointer loaded from another field. The latter must drop
+// the enclosing displacement. Use a narrow sum, a wide sum with an int literal and a pointer comparison.
+typedef struct LmPair
+{
+    int lead;
+    LmSmall4 inner;
+    const LmSmall4* next;
+} LmPair;
+
+unsigned long lm_check_chain(const LmSmall4* p, const LmSmall4* other, unsigned adjust)
+{
+    LmPair pair = { -9, { 17, -31, 5, 0x100000013L }, p };
+    const LmPair* q = &pair;
+    const unsigned narrow = (unsigned)(pair.inner.b + q->inner.c + q->next->b) + adjust;
+    const long wide = q->next->d + pair.inner.d + 7;
+    return (unsigned long)wide ^ ((unsigned long)narrow << 32) ^ (q->next == other);
+}

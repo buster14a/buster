@@ -546,13 +546,18 @@ static uint64_t wf_fx_text_align(const char* object)
 // 3. Checks the suites share
 // ---------------------------------------------------------------------------
 
-// Runs the two programs, with their output to WANT and GOT. They agree where both exit 0 and print the same: two that fail
-// alike, or both run out of time, show nothing.
+// Two programs that fail alike or both run out of time can leave identical empty files.
+static bool wf_fx_results_agree(int want_rc, const char* want, int got_rc, const char* got)
+{
+    return want_rc == 0 && got_rc == 0 && wf_files_equal(want, got);
+}
+
+// Runs the two programs, with their output to WANT and GOT.
 static bool wf_fx_programs_agree(const char* want_exe, const char* want, int* want_rc, const char* got_exe, const char* got, int* got_rc)
 {
     *want_rc = BUSTER_WF_FX_RUN(NULL, want, want_exe);
     *got_rc = BUSTER_WF_FX_RUN(NULL, got, got_exe);
-    return *want_rc == 0 && *got_rc == 0 && wf_files_equal(want, got);
+    return wf_fx_results_agree(*want_rc, want, *got_rc, got);
 }
 
 // The comparison's control: true agrees with itself, and false, which fails and prints the same as itself, does not.
@@ -563,9 +568,10 @@ static void wf_fx_program_control(WfFx* fx)
     int got_rc;
     wf_fx_out(fx, want, "want.txt");
     wf_fx_out(fx, got, "got.txt");
-    if (!wf_fx_programs_agree("true", want, &want_rc, "true", got, &got_rc) || wf_fx_programs_agree("false", want, &want_rc, "false", got, &got_rc) || want_rc != 1 || got_rc != 1)
+    if (!wf_fx_programs_agree("true", want, &want_rc, "true", got, &got_rc) || wf_fx_programs_agree("false", want, &want_rc, "false", got, &got_rc) ||
+        want_rc != 1 || got_rc != 1 || wf_fx_results_agree(128 + SIGALRM, want, 128 + SIGALRM, got))
     {
-        wf_fx_fail(fx, "the program comparison's control: `true` must agree with itself and `false` must not");
+        wf_fx_fail(fx, "the program comparison's control: only the two successful runs should agree");
     }
 }
 

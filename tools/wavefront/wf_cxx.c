@@ -8,8 +8,7 @@
 //   --index       build the index of the declarations too, as --unchecked will, and stop
 //   --declarations    print it, a row a line
 //
-// The engine is compiled into this file with BUSTER_WF_CXX. Its C lowering comes with it and is called by nothing here, so
-// the compiler drops it.
+// The engine is compiled into this file with BUSTER_WF_CXX. Its C lowering comes with it, and a C++ unit never reaches it.
 #define BUSTER_WF_CXX 1
 #define BUSTER_WF_NO_BAKED_PREDEFS 1
 #ifndef BUSTER_WF_ENABLE_TRACE

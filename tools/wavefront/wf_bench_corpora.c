@@ -132,6 +132,15 @@ static WfbWords wfb_corpora_headers(const char* root)
     return flags;
 }
 
+// The corpus of buster-wf-cxx, which reads a unit up to the index of its declarations: one with most of libstdc++'s headers, those
+// of the machine, for both sides the same.
+#define BUSTER_WFB_HEADERS "headers"
+static const char wfb_headers[] =
+    "#include <algorithm>\n#include <any>\n#include <array>\n#include <atomic>\n#include <bitset>\n#include <chrono>\n#include <complex>\n#include <deque>\n#include <filesystem>\n"
+    "#include <functional>\n#include <future>\n#include <iomanip>\n#include <iostream>\n#include <list>\n#include <map>\n#include <memory>\n#include <mutex>\n#include <numeric>\n"
+    "#include <optional>\n#include <queue>\n#include <random>\n#include <regex>\n#include <set>\n#include <sstream>\n#include <string>\n#include <thread>\n#include <tuple>\n"
+    "#include <unordered_map>\n#include <variant>\n#include <vector>\n";
+
 typedef struct WfbCorpora WfbCorpora;
 struct WfbCorpora
 {
@@ -144,6 +153,7 @@ struct WfbCorpora
     const char* work;
     const char* copies;
     const char* raw;
+    const char* sweep_receipt;
 };
 
 // Benchmarks one corpus, `arguments` to the compiler from `directory`: 0, or the status of the wf_bench that failed.
@@ -160,6 +170,10 @@ static int wfb_corpora_run(const WfbCorpora* run, const char* label, const char*
         if (run->raw[0] != '\0')
         {
             wfb_words(&command, "--raw", wfb_text("%s/%s.raw", run->raw, label), NULL);
+        }
+        if (run->sweep_receipt != NULL)
+        {
+            wfb_words(&command, "--sweep-receipt", run->sweep_receipt, NULL);
         }
         wfb_words(&command, "--pair", "--", "main", run->base, NULL);
         wfb_words_all(&command, arguments);
@@ -258,7 +272,8 @@ static const char* wfb_corpora_compiler(const char* name, const char* own)
 static bool wfb_corpora_named(const char* only, const char* label)
 {
     const size_t length = strlen(label);
-    bool named = only[0] == '\0' && strcmp(label, "shell") != 0;
+    // C++'s corpus runs only by name, since no C driver can read it.
+    bool named = only[0] == '\0' && strcmp(label, "shell") != 0 && strcmp(label, BUSTER_WFB_HEADERS) != 0;
     for (const char* at = only; !named && *at != '\0'; at += strcspn(at, ",") + (at[strcspn(at, ",")] == ',' ? 1u : 0u))
     {
         named = strcspn(at, ",") == length && strncmp(at, label, length) == 0;
@@ -267,7 +282,7 @@ static bool wfb_corpora_named(const char* only, const char* label)
 }
 
 // With CHECK it only says what the corpora have.
-static int wfb_corpora_main(const char* self, bool check)
+static int wfb_corpora_main(const char* self, bool check, const char* sweep_receipt)
 {
     // The order that they are timed in.
     static const WfCorpusId order[WF_CORPORA] = {
@@ -318,6 +333,7 @@ static int wfb_corpora_main(const char* self, bool check)
         .work = work,
         .copies = wfb_corpora_setting("BENCH_WAVEFRONT_COPIES", "1"),
         .raw = wfb_corpora_setting("BENCH_WAVEFRONT_RAW", ""),
+        .sweep_receipt = sweep_receipt,
     };
     int result = right ? 0 : 1;
     char* made[WF_CORPORA] = { NULL };
@@ -351,6 +367,19 @@ static int wfb_corpora_main(const char* self, bool check)
             }
             result = wfb_corpora_run(&run, label, corpus->kind->bytes, corpus->directory != NULL ? corpus->directory : made[i], &arguments);
         }
+    }
+    if (right && !check && wfb_corpora_named(only, BUSTER_WFB_HEADERS))
+    {
+        const char* const unit = wfb_text("%s/headers.cpp", work);
+        FILE* const file = fopen(unit, "w");
+        if (file == NULL || fputs(wfb_headers, file) < 0 || fclose(file) != 0)
+        {
+            wfb_corpora_die("can't write %s", unit);
+        }
+        WfbWords arguments = { 0 };
+        wfb_words(&arguments, "-std=c++17", "--index", unit, NULL);
+        result = wfb_corpora_run(&run, BUSTER_WFB_HEADERS, "0", work, &arguments);
+        (void)unlink(unit);
     }
     if (right && !check)
     {

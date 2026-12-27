@@ -26,6 +26,21 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   `origin/main` on the 9700X, whole: it builds both at the eight standard pads, checks the placements, copies them to the
   machine, takes the lock for holds of under two minutes with pauses between them, and prints the table for the pull request.
 
+  **Waiting for a turn.** Each driver (`buster-wf-cc`, `buster-wf-opt`) has one queue for all eight corpora and one
+  for subsets. One controller per queue can request time on the 9700X. Others in that queue wait until the controller
+  finishes or exits. Between holds it gives up the machine and pauses for 1 s after success or 30 s after failure.
+  Only `exclusive.sh` grants machine time. CI, older sweeps and other measurements still use the same machine lock.
+
+  The runner logs its admission delay separately from the machine wait. Each queue uses a file lock under
+  `~/buster-fast-bench/` named `.wf-sweep-{cc,opt}-{full,subset}`. Leave these files in place. The kernel releases
+  the lock when the controller exits. A hold already sent to `exclusive.sh` can still run to completion. The file
+  locks give no guarantee of arrival order or a maximum wait. Older controllers bypass admission until they finish,
+  so more than four sweeps can still be waiting for machine time during the transition.
+
+  Leave `BUSTER_SWEEP_LOCK` unset on the 9700X. Any nonempty value selects trial mode, even a wrapper around
+  `exclusive.sh`. Trial controllers share admission files only when their sweep directories have the same parent.
+  `BUSTER_SWEEP_PAUSE` overrides both pauses in a trial.
+
   ```sh
   clang -O2 tools/wavefront/wf_bench.c -o build/wf_bench -lm
   build/wf_bench --sweep build build/sweep-6211 /tmp/wf-inputs   # inputs: fetch-pinned wavefront /tmp/wf-inputs
@@ -33,23 +48,46 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   build/wf_bench --sweep report build/sweep-6211                 # 0 within 1%, 1 over it, 3 not finished
   ```
 
-  - **Order.** Each of 25 rounds runs main, head, head and main, two fresh copies an arm, so four a build. An arm's place in
+  - **Order.** Each round runs main, head, head and main, two fresh copies an arm, so four a build. An arm's place in
     the round alone reads up to 0.7%: c-testsuite's `main-again` was 1.0075 of `main` in the order main, head, main-again
     (#6214).
-  - **The gate** reads the slowest placement. A corpus over 1.01 at a pad is timed there again with eight copies a build, and
-    that ratio decides. The report gives both, and the second one's own control and copy spread.
+  - **The gate** reads the slowest placement. A corpus over 1.01 at a pad is timed there again for all 25 rounds with
+    eight copies a build, and that ratio decides. The report gives both, and the second one's own control and copy spread.
+  - **Clear passes.** The first pass takes up to 25 rounds at every placement. After odd rounds 13 through 23, a cell can
+    finish if every possible completion would put the 25-round ratio strictly below 1.0075 and within 0.5 percentage
+    points of the current estimate. This leaves 0.25 percentage points clear of the 1% limit. Otherwise the same copies
+    keep running. Standalone `--pair` and `--corpora` still use the requested round count.
+
+    For each copy, the median of 25 after-itself times is both the 13th smallest and the 13th largest. Its smallest
+    possible final value is the 13th largest time so far, and its largest possible value is the 13th smallest. Divide
+    the sum of head's upper bounds by the sum of main's lower bounds for the worst ratio. The opposite bounds give
+    the best ratio. The report marks shorter estimates with their round counts. The bounds apply to the gate ratio
+    for those copies. They say nothing about a new set of files or the precision of the controls.
   - **Inputs.** `BUSTER_SWEEP_CORPORA` names the corpora: `sqlite3,shell` by default, and `lua33`, `musl1336`, `ctest220`,
     `raddbg`, `radbin` and `lnk`. `BUSTER_SWEEP_DRIVER=buster-wf-opt` times the optimizing driver at `-O2`, and
-    `BUSTER_SWEEP_BASE` names another base. The default two take one hold of 42 s, and all eight take four of about 90 s. At
-    `-O2` the default two take 26 s a pad, so three holds.
+    `buster-wf-cxx` C++'s, up to its index of a unit with most of libstdc++'s headers, its one corpus `headers`.
+    `BUSTER_SWEEP_BASE` names another base. All eight corpora at eight pads give 64 cells before retests. Each hold aims
+    for 100 s. To decide whether another cell fits, the runner uses that corpus's time per round and allows for all
+    25 rounds with the planned copy count. Until the corpus has run once, it uses the longest cell in the hold.
   - **What counts.** `DIR/manifest` has the corpora, the driver's flag, both revisions and the hashes of `wf_bench`, the drivers
     and the inputs. Its own hash names the sweep's directory on the 9700X and closes each corpus's samples at each pad, which
-    count only with every run of every round once, in order. Each hold first pins itself to CPU 2 and checks the files there
-    against the manifest, in under 0.2 s, or times nothing; its last line in `run.log` says what its time went on. Put the
-    manifest in the record beside `raw/`.
+    count only with every run of every recorded round once, in order. Use the current `wf_bench` for `report`. It checks
+    the receipt's `rounds=` against the samples and recomputes both bounds for short runs. Earlier 25-round receipts
+    still count. For tools that include `wf_bench.c`, check `wfs_ratio`'s `read` flag and use that cell's `rounds` for
+    both the sample count (`8 * copies * rounds`) and the medians. A retry has its own count. Historical `wall.c`,
+    `split.c` and `cold.c` scripts with a fixed 25 belong with their original records. Each hold first pins itself
+    to CPU 2 and checks the files there against the manifest in under 0.2 s. A mismatch stops the hold before timing.
+    Its last line in `run.log` says what its time went on. Put the manifest in the record beside `raw/`.
   - **After a failure.** A hold that is cut short costs one corpus at one pad: the next one goes on from there. Three failed
     holds in a row stop the sweep, and `report` shows the end of its log. Once the cause is gone, `./wf_bench --sweep run .` in
     its directory there goes on.
+- **For the linker** there is `wf_bench --linker` ([guide](linker-comparison.md)).
+- **The comparisons' builds: `wf_bench --check-builds DIR [REV]`** (`tools/wavefront/wf_bench_builds.c`) says whether both can
+  still build an old revision and a new one. They compile each side from its own tree's description, so a change to how the
+  programs are built can break them without anybody noticing. It builds `buster-wf-cc` and `buster-wf-opt` at two pads and
+  `buster-ld` at its four places, of `REV` (`HEAD`) and of each revision that the file names, checks the places and times
+  nothing: 77 s on four CPUs. `comparison-builds.yml` runs it on pull requests that change what the comparisons read. A step
+  of [the restructuring](../structure.md) that changes how a revision is built adds the last one before it.
 - **`wf_bench --corpora`** (`tools/wavefront/wf_bench_corpora.c`) runs it once for each of the seven pinned corpora, as
   the nightly campaign and `/bench wavefront` do; the file's comment has the environment it reads. What a corpus is stands in
   [one table](wavefront-checks.md#the-corpora). It prints each corpus's hash and times nothing if one differs.
@@ -60,7 +98,7 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   - The untimed warm-up run is printed as `first`. `--raw FILE` keeps every sample in run order.
   - `--perf-reps K` reads `perf stat -j` by key and rejects a running share that is not finite, is
     above 100 or under 99.5%, and any zero event runtime. `--self-test` checks the reader (7 cases),
-    `--pair`'s split by state (2 cases) and arm limit (2 cases), `--copies` (4 cases) and `--check-placements` (14 cases).
+    `--pair`'s split by state (2 cases) and arm limit (2 cases), `--copies` (4 cases) and `--check-placements` (17 cases).
   - `--check-placements BIN1 BIN2... [::: HEAD1 HEAD2...]` reads ELF64 `.symtab` from each linked executable or PIE
     (`ET_EXEC`/`ET_DYN`; rejects relocatable `.o` objects). It fails unless the hot `wf_eval_expr`,
     `wf_lower_function_body_fast`, `wf_lex_tile_core`, `wf_pp_expand_raw_to_tile` and `wf_encode_flush`, and the warm
@@ -68,6 +106,8 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     binaries, and so must B1's `wf_opt_ssa_finalize` where they have it: `buster-wf-opt` does. Where none does, the last line
     says that B1's code is unchecked, and a `--sweep` of `buster-wf-opt` ends. With a second arm after `:::`, the head's binaries at the base's pads in the same order, each symbol
     must also have the same `addr & 0xfff` in both arms at each pad (#5237). It names every collision and mismatch.
+    `--line-places N` in front of the binaries also asks for `N` different places of each in its 64-byte line, and `--linker`
+    reads the hot functions of `buster-ld` instead. All three lists are in `tools/wavefront/wf_hot_functions.h`.
   - `--perproc-list FILE` times one command a line; with `--perf-reps` the whole list is counted
     through `--run-list-once`.
   - `--pair -- LABEL cmd... ::: LABEL cmd...` interleaves builds round by round. It takes 1 to 8 arms; more exit 2
@@ -168,6 +208,9 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   In `buster-wf-opt`, B1's code (`.text.wf_opt_b1`, `.text.wf_opt_ssa`) comes after the hot sections. So `wf_pad.o`
   alone never moves it within its page, and two pads can leave it at one place in its cache line, as 0 and 528 do at
   `c1bdd07`. `--check-placements` compares its `wf_opt_ssa_finalize` too.
+
+  In `buster-wf-cxx` two hot functions are marked cold, since C seldom runs them. They stand in `.text.unlikely`, in
+  front of everything that `wf_pad.o` moves. So `--sweep` pads that section there, and all behind it moves along.
 
   `--sweep build` makes all these drivers. By hand, with `head` a tree at the change and `base` one at its merge base:
 

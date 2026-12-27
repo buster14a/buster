@@ -231,6 +231,7 @@ static size_t style_root_length(const char* bytes, size_t length)
         ".github/",
         ".githooks/",
         ".claude/",
+        ".agents/",
     };
     size_t result = 0;
     for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); i += 1)

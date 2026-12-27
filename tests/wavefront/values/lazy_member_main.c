@@ -37,6 +37,7 @@ long lm_check_small(int x);
 long lm_check_large(int x);
 unsigned long lm_check_packed(int x);
 long lm_check_after_evict(const LmSmall4* ps, const LmLarge18* pl);
+unsigned long lm_check_chain(const LmSmall4* p, const LmSmall4* other, unsigned adjust);
 
 int main(void)
 {
@@ -46,5 +47,7 @@ int main(void)
            lm_check_small(7), lm_check_large(13), lm_check_packed(29), lm_check_after_evict(&s4, &l18));
     printf("%ld %ld %lu\n",
            lm_check_small(-5), lm_check_large(-9), lm_check_packed(103));
+    const LmSmall4 other = { 12, 123, 42, -9191L };
+    printf("%lu %lu\n", lm_check_chain(&s4, &s4, 0u), lm_check_chain(&other, &s4, 0xffffffffu));
     return 0;
 }

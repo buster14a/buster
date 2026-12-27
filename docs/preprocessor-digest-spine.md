@@ -1,7 +1,8 @@
 # A data-parallel preprocessor: file digests and a directive spine
 
-This is a design. A standalone prototype of its two lower layers is validated against clang and measured; nothing in
-the engine is built. It is tracked in [#5717](https://github.com/buster14a/buster/issues/5717), under the wavefront
+This is a design. A standalone prototype of its two lower layers matches clang's final macro tables and entered
+headers on the six workloads. It does not expand ordinary text. The parallel engine is still to be built.
+The design is tracked in [#5717](https://github.com/buster14a/buster/issues/5717), under the wavefront
 engine ([#4961](https://github.com/buster14a/buster/issues/4961)), and it amends the first pass of
 [#5265](https://github.com/buster14a/buster/issues/5265) ("run the directives first"), which is closed into it with
 [#5231](https://github.com/buster14a/buster/issues/5231). [The wavefront guide](commands/wavefront.md) describes the
@@ -11,7 +12,7 @@ engine as it is.
 ([#5863](https://github.com/buster14a/buster/issues/5863)) and for a census of the order file scope needs
 ([#5865](https://github.com/buster14a/buster/issues/5865)).
 
-**What is measured and what is planned.** Every count and cycle figure here is from the 9700X, from the prototype's
+**What is measured and what is planned.** Workload counts and cycle figures are from the 9700X, from the prototype's
 record
 ([wavefront-5717-digest-spine-census-2026-12-21](https://github.com/buster14a/buster-performance/tree/782242fd9/docs/measurements/wavefront-5717-digest-spine-census-2026-12-21))
 or from the two records it builds on (#5265's serial pass and the stock stage cycles in
@@ -23,11 +24,12 @@ workloads are `sqlite3.c`, the three RAD units (`raddbg`, `radbin`, `lnk`), Lua'
 
 **The verdict in one paragraph.** One thread gains nothing and must keep today's fused path. With workers, the part of
 preprocessing that has an order shrinks from a pass over the unit's bytes (#5265: 12.21 M cycles on `sqlite3.c`) to a
-step per directive event (5.16 M in the prototype, 2.56 M when operand tokens are kept with the file), everything that
-reads bytes becomes a pure function of one file, and text between directives is independent in every workload
-measured. With eight ideal workers, by arithmetic, the large units then run 3.6 to 4.8 times as fast as one thread
-instead of #5265's 2.5 to 3.3; with file scope and the object writer in order 2.9 to 3.3 times warm, and 2.2 to 2.8
-cold, before a worker costs anything ([below](#eight-ideal-workers-warm)). Three other ways to parallelize were
+step per directive event (5.16 M in the prototype, 2.56 M when operand tokens are kept with the file) plus any
+[barriers](#barriers) discovered during expansion. A closed run of active text with no such effects can expand
+independently against a snapshot. The census found no reason to serialize those runs in the six workloads, but
+it can miss dependencies. With eight ideal workers the model gives a speedup of 3.6 to 4.8 on large units
+compared with #5265's 2.5 to 3.3. With file scope and the object writer in order the estimate is 2.9 to 3.3
+warm and 2.2 to 2.8 cold, before a worker costs anything ([below](#eight-ideal-workers-warm)). Three other ways to parallelize were
 measured and do not hold.
 
 ## What a C preprocessor orders
@@ -38,32 +40,29 @@ exists. Sorting its work by what each part reads and writes leaves much less ord
 | work | reads | writes |
 | --- | --- | --- |
 | finding lines, splices, comments and directive lines | the file's bytes; whether the position is inside a block comment | nothing |
-| `#define`, `#undef`, `#pragma push_macro`/`pop_macro` | their own line | the macro table |
+| `#define`, `#undef`, `#pragma push_macro`/`pop_macro` | the old binding and saved bindings | the macro table and saved bindings |
 | `#if`, `#elif`, `#ifdef`, `#ifndef` | the macro table for the names they test | which lines are active |
 | `#include` | the file system; the macro table when the operand is not a literal; the `once` set | everything the file's directives write |
 | ordinary text | the macro table for the names it uses; its position | tokens. Macro state only through `_Pragma`; the counter through `__COUNTER__` |
 
-Two facts of the language carry the design:
+**The directive lines can be found before expansion.** C17 6.10p2 recognizes a leading `#` (also spelled `%:`)
+on a logical line. Rescanning a replacement that looks like a directive never executes it (6.10.3.4p3).
+This lets the digest find candidate directives without a macro table. It says nothing about the effects of
+`_Pragma`, a separate C17 operator (6.10.9), or the `__COUNTER__` extension. Both can arise during rescanning.
 
-1. **Expansion never makes a directive.** "The resulting completely macro-replaced preprocessing token sequence is not
-   processed as a preprocessing directive even if it resembles one" (C17 6.10.3.4p3), and a directive is recognized by
-   a `#` that is first on its line (6.10p2). Which lines can ever change macro state is fixed by a file's bytes, before
-   any macro is known.
-2. **Text does not change macro state.** The two exceptions are extensions and both are detected exactly (see
-   [barriers](#barriers)): a `_Pragma` that expansion produces can push, pop or poison a macro, and a `__COUNTER__`
-   that a directive reads counts the uses in the text before it.
-
-So the dependency graph has directive events as its only interior nodes. An edge runs from a write of a name to each
-later read of it, and from a conditional to what it encloses. Text runs are leaves: each reads the table as it stood
-at its position and nothing reads a text run.
+**When can two pieces expand independently?** Given the same active tokens, bindings, invocation locations and
+expansion context, each substitution and rescan makes the same next decision as the serial expander. Induction
+over those decisions gives the same output for a run that consumes no neighbouring input and has no observable
+state effects. Such a run is a leaf of the dependency graph. A byte boundary alone proves neither condition.
+The worker checks them during expansion, and the stitch publishes results in source order.
 
 ## The four layers
 
 | layer | input | order | output |
 | --- | --- | --- | --- |
-| 0. digest | one file's bytes | none: any file, any piece of a file, any time | the file's directive table and text runs |
+| 0. digest | one file's bytes | pieces compose at unspliced newlines | the file's directive table and text runs |
 | 1. spine | digests, the command line | one ordered pass a unit, a step per directive event | the include instances, the active runs in order with a clock, a versioned macro store |
-| 2. text | an active run, the store | none between runs | the run's tokens, its diagnostics, its count of `__COUNTER__` |
+| 2. text | an active run and its snapshot | independent for closed, effect-free runs | staged tokens, diagnostics, continuations and effects |
 | 3. stitch | the runs' outputs | prefix sums | the unit's token stream, locations and diagnostics in order |
 
 ### Layer 0: the digest of a file
@@ -106,8 +105,8 @@ list and body, whether that definition is well formed, and the hash of its spell
 (6.10.3p2, parameter spelling included).
 
 **Pieces.** The only state that crosses an unspliced newline is whether it lies inside a block comment. A piece of
-a file, cut at any newline, is scanned under both states; pieces join left to right by choosing each piece's state
-from its left neighbour's end. A piece that starts inside a comment cannot know whether that comment began on a
+a file, cut at an unspliced newline, is scanned under both states. Pieces join left to right by choosing each piece's
+state from its left neighbour's end. A piece that starts inside a comment cannot know whether that comment began on a
 directive line, so the rest of the line after the comment's end stays open until the join. Depths and links join as
 parentheses do: a piece's unmatched `#endif`s and unmatched openers. Measured: the joined tables equal the serial ones
 on all 3,759 files at 64 KiB and at 4 KiB pieces; at 64 KiB the bytes scanned under both states are 0.6% of
@@ -119,28 +118,32 @@ directive table is 290 cycles and 4.2 mispredicts a directive on `sqlite3.c`.
 
 ### Layer 1: the spine
 
-The spine interprets directive tables in include order. It is the one ordered pass, and it never reads a text line.
+The spine interprets directive tables in include order. It reads no ordinary text on the independent path.
 
-- **State:** a macro store, the `once` set, the include stack, the line map (`#line`), and a clock that counts
-  events.
-- **The macro store is versioned.** A `#define` appends a version with the clock at which it starts; a `#undef` or a
-  redefinition writes the clock at which the last version ends. Versions are never changed otherwise, so a reader that
-  holds a clock `c` gets the same answer whenever it asks: the version with `start <= c` and no end at or before `c`.
-  97.6% to 99.6% of macro names have one version.
-- **Each event is one step:** `#ifdef` is a probe and a jump along a link; 75.4% of `sqlite3.c`'s conditionals are of
-  the flagged simple forms; the rest are evaluated from the operand's tokens with the ordinary expander. `#define`
-  stores a reference to its line and parses nothing. `#include` resolves the name (a cached function of the includer
-  and the spelling), tests the `once` set, and descends into that file's digest.
-- **Output:** the include instances as a tree (file, parent, line, clock), and the unit's ordered list of items: an
-  active text run with its instance and clock, or a directive that later stages need in order (`#pragma pack` and the
-  other pragmas that change the object, `#line`).
+- **State** includes the macro store, saved bindings for push/pop, the `once` set, include stack, line map
+  (`#line`), counter and an event clock. A skipped group contributes no text or macro writes.
+- **The macro store is versioned.** Publish a new binding at each active define, undef or restore. An undef
+  records absence. A pop can restore absence as well as a definition. Keep bodies immutable. In a given
+  [generation](#generations-and-the-ordered-commit), lookup at clock `c` returns the binding whose
+  `start <= c < end`, including the initial gap before a first definition. End records are appended separately.
+  The same physical header can have different bindings on each visit. 97.6% to 99.6% of macro names in the
+  census have one version.
+- **Directive steps.** `#ifdef` is a probe and a jump along a link. 75.4% of `sqlite3.c`'s conditionals are
+  of the flagged simple forms. Evaluate the others from operand tokens with the ordinary expander, observing
+  [barriers](#barriers). A define can store a reference to its line for lazy parsing. An include resolves the
+  operand in its search context, tests the `once` set and descends into the selected file's digest.
+- **Output** consists of the include tree and the unit's ordered list of items. An item can be an active
+  run with its instance, generation, clock and source range, or a directive that later stages need in order
+  (`#pragma pack` and the other pragmas that change the object, `#line`).
 
 **Replaying a header's subtree.** While it interprets an include instance, the spine logs what the subtree read of
 the state outside it: that a name was or was not defined, a definition's hash where a value was used, that a name was
 not a macro, a file's `once` flag. The instance's effect is then a function of those answers alone, and it is stored
 under them: its writes, its items, its nested instances. A later instance of the same file whose facts all hold
 replays: the facts are probed, the writes are applied, the items are appended with their clocks shifted, and no
-directive of the subtree is interpreted. A transformer of a file contains its children's, so replay composes.
+directive of the subtree is interpreted. Include reads of saved bindings and location-dependent builtins in
+the key when used. If a counter or pragma effect cannot be validated and replayed in order, interpret the
+subtree again. A transformer of a file contains its children's, so replay composes.
 
 | | `sqlite3` | `raddbg` | `radbin` | `lnk` | `lua33` | `musl1336` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -159,22 +162,19 @@ tokens itself, 146 to 178 when they are kept with the file; 415 to 1,016 instruc
 
 ### Layer 2: text
 
-Each active run is lexed, its identifiers are interned and its macros are expanded by any worker, in any order,
-against the store as of the run's clock.
+A worker can start once the spine publishes an active run's snapshot. It needs the include instance and
+line map as well as the store's generation and clock. The worker lexes, interns and expands against this
+snapshot. A speculative result stays private until [ordered commit](#generations-and-the-ordered-commit).
 
-- **A run can start as soon as the spine has passed it.** The store is append-only below the spine's clock, so a
-  worker does not wait for the spine to finish; it reads versions the spine published before it emitted the run.
-- **Most identifiers never reach the store.** 70.9% to 91.0% of the identifiers in active text are on names that are
-  never a macro in the unit; a bit a name answers them.
-- **Templates.** A macro version's expansion is flattened once and shared. It is valid for a use at clock `c` when
-  every lookup it made, during rescanning too, has the same answer at `c`:
-  - a lookup that found a version holds from that version's start to its end;
-  - **a lookup that found no macro holds for the gap it fell in**, from the end of the name's previous version (or
-    the unit's start) to the start of its next. If `A` expands to `B` while `B` is undefined, a later `#define B`
-    ends the template although `A` did not change. A `#undef B` after that opens a third stretch in which the first
-    template's answers hold again; finding it again or building it again is the cache's choice, not a rule;
-  - the template's interval is the intersection, and a name's absence is a row of the store like a version, so both
-    kinds cost the same comparison.
+- **Most identifiers never reach the store.** 70.9% to 91.0% of the identifiers in active text are on names that
+  are never a macro in the unit. A bit can skip a probe only if it covers all bindings visible at the use.
+- **Templates.** Save the reusable part of a replacement. A use requires the same answer to every lookup
+  that the template folded, including those made during rescanning.
+  - A lookup that found a definition holds from that version's start to its end.
+  - **A lookup that found no macro holds for the gap it fell in.** If `A` expands to `B` while `B` is
+    undefined, a later `#define B` invalidates the template although `A` did not change. A `#undef B`
+    after that opens a new gap. Reuse requires validating the answers again.
+  - Intersect the intervals of all consulted bindings. Treat absence like any other binding.
 
   A template holds only the lookups of the replacement lists. Identifiers that arrive in arguments, names that `##`
   makes, and a function-like name at the end of the expansion that takes its `(` from the text after the use are
@@ -182,55 +182,113 @@ against the store as of the run's clock.
   use can reach is a consulted name, a macro or not, and any `#define` or `#undef` of one rebuilds. `raddbg`'s
   331,729 uses are served by 2,187 templates; 0 to 0.39% of uses find a consulted name changed and build another. A
   use consults 1.65 to 4.71 names (the most is 784).
-- **Hide sets, `#`, `##`, variadic arguments and rescanning** happen inside one use and are untouched: the expander
-  is the engine's, with a clock added to its lookups.
-- **`__LINE__`, `__FILE__` and `__INCLUDE_LEVEL__`** need the run's instance and offset, which it has.
-- **Tasks.** Runs are small (925 bytes on average in `sqlite3.c`, 31 in musl's units), so a task is a stretch of
-  consecutive runs, each expanded under its own clock. Cutting inside a run, for `raddbg`'s two generated tables, is
-  not designed here; [#5231](https://github.com/buster14a/buster/issues/5231) has the census. This design supplies the
-  cuts that are free.
+- **Use the serial expander's context.** Substitute arguments, stringify, paste and rescan with the same
+  disabled macros (hide sets) and unconsumed input as at the call. A template that depends on any of these
+  must check them or leave that step to the expander. Resolve `__LINE__`, `__FILE__` and `__INCLUDE_LEVEL__`
+  at the invocation, including the effects of `#line`.
+- **Tasks.** Runs are small (925 bytes on average in `sqlite3.c`, 31 in musl's units), so a task can batch
+  consecutive runs, keeping each one's snapshot. See [#5231](https://github.com/buster14a/buster/issues/5231)
+  for cuts within the two large generated tables in `raddbg`.
 
-**Runs are independent in every workload measured.** Of 6,878 (`sqlite3.c`) to 584,416 (musl) runs, none ends inside
-a macro invocation, and none ends on a function-like macro's name.
+**A small check with the engine's expander.** In [four closed runs](https://github.com/buster14a/buster-performance/tree/b2c86739dd/docs/measurements/wavefront-5717-boundaries-2026-12-26),
+`A` expands to `B`, `18`, `B` and `18` as `B` is defined, saved, undefined and restored. A second name
+is made by paste. Rebuilding the visible definitions and line map for each run, expanding them in all
+24 orders and joining in source order reproduced the serial token kinds and spellings every time.
+Using the final table for all runs failed. This single-thread check supplies the clocks by hand.
+[Gate 4](#gates-before-anything-is-built) still requires shuffled comparisons on real units.
 
-When one does, the rule is exact and local. The worker reaches the run's end with an invocation open (or with a
-function-like name and nothing after it), marks the run open, and stops. The stitch joins it to the runs that follow,
-up to the closing parenthesis, and one worker expands the joined stretch in order: the invoked macro is the version at
-the name's clock, and the arguments are expanded at the clock of the closing parenthesis, which is what a serial
-preprocessor that executes directives while it collects arguments does. C17 leaves a directive inside arguments
-undefined (6.10.3p11); the joined stretch reproduces the serial engine whatever it does there.
+### Where lookahead ends
+
+The census saw no unfinished invocation or trailing function-like name in 6,878 (`sqlite3.c`) to 584,416
+(musl) runs. It checks spelling in the source. An alias, a call or `##` can leave a function-like name
+after rescan even when the last source token is `)`.
+
+- **An ordinary cut** can be in a call or between its name and `(`. For `#define F(x) ((x)+1)`, `F` on one
+  line and `(41)` on the next give `42`. Preserve an unfinished expansion, including its input stack and
+  hide sets, or replay from the last closed point. Use the next *unexpanded* preprocessing token for
+  lookahead (C17 6.10.3p10). If that token is a macro expanding to `(`, the earlier `F` stays a name.
+- **A directive between the name and the opening parenthesis** ends that lookahead, even if it changes no
+  bindings. So does returning from a header that ended on the name. For example, with the same macro and
+  a real function `F` that adds 100, this calls the function and returns 141 in clang and gcc.
+
+  ```c
+  return F
+  #if 1
+      (41);
+  #endif
+  ```
+
+  Joining the active tokens first would produce 42. The [serial fixture](../tests/wavefront/values/pp_runs.c)
+  checks both cases, aliases, a pasted name, a digraph directive and a header.
+- **A directive inside an already open argument list** has undefined behavior in C17 (6.10.3p11). Where
+  the engine accepts it, hand the stretch back to the serial path, starting before the call and including
+  intervening directives. This preserves the engine's choice of bindings and avoids a cycle if a directive
+  needs the counter while the run waits for more arguments. A single clock at the closing `)` cannot
+  describe the whole computation. Calls opened by a replacement list also need the expander's continuation
+  ([#6416](https://github.com/buster14a/buster/issues/6416)).
 
 ### Barriers
 
-Two things let text affect what the spine or other runs see. Both are found by the worker that expands the text, which
-is the ground truth; flags computed when a macro is defined (its body names `__COUNTER__` or `_Pragma`, or a macro
-that does) only let the scheduler know in advance.
+**`__COUNTER__`.** Count actual expansions after the rules for unused, stringified, pasted and repeated
+arguments. The replacement list alone cannot tell how many increments a run takes.
 
-- **`__COUNTER__` in text** is a count a run and an exclusive prefix sum over the runs in order. Its value can be
-  pasted into a name, so runs whose expansion reaches it form one ordered chain among themselves; every other run is
-  free. One use in each RAD unit reaches it, none elsewhere.
-- **`__COUNTER__` read by a directive** (`#if __COUNTER__`, #5317): the spine sees it in the operand and waits for the
-  counts of the runs before it. None in the six workloads.
-- **`_Pragma` from an expansion** whose pragma changes preprocessor state (`push_macro`, `pop_macro`, `once`,
-  `GCC poison`): the worker reports the position; the spine returns to that clock, takes the
-  pragma as an event and continues, and runs it had emitted after that clock are expanded again
-  ([below](#generations-and-the-ordered-commit)). Other pragmas from `_Pragma` (`pack` and the rest of #5303) are
-  items in the run's output and need no order. None in the six workloads: no `_Pragma` appears in active text or is
-  reachable from a macro used there.
+```c
+#define CAT(a,b) a##b
+#define PICK(n) CAT(V,n)
+#define V0 __COUNTER__
+#define V1 41
+int x = PICK(__COUNTER__);
+```
 
-The speculation is therefore one statement, "this run produces no state event", checked by the worker that would know,
-and it held for every run measured.
+With the counter at 0, `PICK` selects `V0`, emits 1 and takes two increments. Starting at 1 selects `V1`,
+emits 41 and takes one. The count itself can depend on the incoming value. An exclusive prefix sum works
+only if the number of increments is fixed and the values can be patched without changing expansion.
+Otherwise use the actual incoming counter in source order or replay the run at commit if its assumed
+value was wrong. Include directive operands in this order. A `#if` that expands the counter needs all
+prior increments and contributes its own before any chosen branch runs ([#5317](https://github.com/buster14a/buster/issues/5317)).
+
+**A missed dependency in the prototype.** In the [recorded source](https://github.com/buster14a/buster-performance/blob/782242fd9/docs/measurements/wavefront-5717-digest-spine-census-2026-12-21/scripts/ppspine.c),
+`scan_text` scans identifiers and `closure_build` follows literal names in replacement lists. Try
+`ppspine --census --dump-macros out choice.c` with this file.
+
+```c
+#define CAT(a,b) a##b
+int a = CAT(__COUN, TER__);
+int b = CAT(__COUN, TER__);
+#if CAT(__COUN, TER__) == 2
+#define CHOICE 1
+#else
+#define CHOICE 0
+#endif
+int c = CHOICE;
+```
+
+Clang, gcc and the serial engine give `0, 1, 1`. The prototype reports `counter_in_text 0`, no reachable
+counter from a text macro, and `counter_in_if 1`. Its output has `CHOICE 0`. Even final macro tables can
+differ when the text is skipped. Use reachability as a scheduling hint. Detect effects in the expander
+after paste and rescan, including when expanding directive operands.
+
+**`_Pragma`.** For example `CAT(_Pra,gma)("pop_macro(\"X\")")` can restore `X` before the next token
+of the *same* run on implementations that accept it. Today's engine diagnoses `once`, `push_macro` and
+`pop_macro` through this operator ([#5303](https://github.com/buster14a/buster/issues/5303)). Preserve that
+diagnostic. Emit supported layout effects such as `pack` in token order. If a state-changing form is
+supported, stop before committing any affected text. Replay from a closed checkpoint through the operator
+on the serial path, apply it once, and reissue the remaining text of that run and later items under the
+new generation. Starting only at the next directive would keep the wrong suffix.
+
+In the six workloads the census saw a reference reaching the counter in each RAD unit, none in a
+directive, and no use reaching `_Pragma`. These are observations of the spelling scan.
 
 ### Generations and the ordered commit
 
-A worker may finish a later run before an earlier run discovers a barrier. Three rules keep what it produced from
-reaching anything.
+A worker may finish a later run before an earlier run discovers a barrier. Three rules keep speculative
+work private.
 
-- **Nothing a worker makes is an effect until it is committed, and commits are in item order.** A run's tokens, its
-  `__COUNTER__` count, its diagnostics, the names it interned and the templates it built are staged with the item. The
-  stitch commits item `i` only after items `0` to `i − 1`; committing is what hands tokens to file scope, adds the
-  count to the prefix sum and appends the diagnostics. A barrier found in item `i` is acted on at `i`'s commit, when
-  no later item has committed, so a rollback never has to undo an effect.
+- **Commit in item order.** Stage the tokens, counter assumptions and increments, diagnostics, new names
+  and templates of each item. At item `i` all earlier effects are known. Check the incoming state and
+  resolve any barrier or continuation before publishing the result to file scope. A counter read in a
+  directive must also wait for this check or be subject to rollback. Never issue an irreversible diagnostic
+  from a speculative branch.
 - **Every item carries a generation, and the store is never changed in place.** The spine holds a generation number
   and stamps it on each item it emits, on each store row it writes (a version's start, and separately its end) and on
   each task it hands out. A rollback to clock `c` raises the generation and appends one record, (new generation, `c`),
@@ -239,8 +297,8 @@ reaching anything.
   the list. Rows are written once and published by the item that follows them, so a reader needs no lock and sees
   one consistent table for its pair, whatever happens meanwhile: a rollback changes which pairs are current, not what
   any pair reads. With no rollback the list is empty and every row exists for every reader. The spine's own
-  state at `c` (the include stack, the `once` set, the line map) is rebuilt from the item list and the store, which
-  are logs by clock.
+  state at `c` (include and macro stacks, `once` set, line map and counter) is restored from a checkpoint
+  and the accepted prefix of the logs.
 - **The committing thread validates the generation when it accepts a result, and it is the thread that rolls back.**
   Each item slot holds the generation of its latest emission. A worker's result carries its task's generation and is
   staged whenever it arrives; the worker's own check is only a way to stop early. When the stitch reaches item `i` it
@@ -248,12 +306,12 @@ reaching anything.
   rollback and staged just after it is refused there. A barrier is acted on by the same thread at the same point:
   the stitch asks the spine to roll back and commits nothing more until the spine has re-emitted from `c`. Checking
   a generation and publishing an effect are therefore one step of one thread, with no window between them. Templates
-  follow the same rule: a template records the pair it was built under and is used only by readers for whom every
-  row it consulted exists.
+  follow the same rule. Check that the lookups, including misses, still give the same answers under the
+  consuming generation and clock. A row can still exist after a later definition has ended its interval.
 
-The same rules serve the other cases where a result is replaced: the runs an open run was joined with, and a run
-that reached `__COUNTER__` without its flag and goes to the ordered chain. Rollback stops the spine and repeats work;
-it is exact, not cheap, and it has not occurred in a measured workload.
+A replay begins at a closed expansion boundary. If the spine has speculated past it, discard all affected
+items, including choices about skipped branches and included files. Serial replay through the dependency
+makes progress even if the spelling scan missed it. Resume independent work at the next closed boundary.
 
 ### Layer 3: stitching
 
@@ -266,12 +324,11 @@ it is exact, not cheap, and it has not occurred in a measured workload.
 
 ## Exact semantics, locations and diagnostics
 
-**Semantics.** The spine executes the same directives in the same order as a serial preprocessor; the prototype's
-final macro table and its list of entered headers equal clang's on every unit of the six workloads. A text run's
-expansion is a function of its bytes and of the macro table at its position, and the versioned store gives exactly
-that table. The remaining ways for text to matter are the barriers and the open run, each with an exact rule above.
-What does not hold is any shortcut on the store: expanding text against the unit's final table is right for 93.1% of
-`sqlite3.c`'s occurrences of macro names and 43.6% of `raddbg`'s.
+**Semantics.** The prototype's final macro table and list of entered headers equal clang's on every unit of
+the six workloads. Neither checks the tokens that uses of those definitions produced. In the census, using
+the unit's final table gives the right binding for just 93.1% of `sqlite3.c`'s occurrences of macro names
+and 43.6% of `raddbg`'s. The test for independence is expanded-token parity with the serial engine under
+the [rules above](#layer-2-text).
 
 **Locations.**
 
@@ -309,9 +366,9 @@ offsets inside one. Every diagnostic carries that key; the stitch merges by it.
 | opening, reading and digesting files before their `#include` is reached | none; speculative | the closure of literal `#include` lines is 1.0 to 2.0 times the bytes a unit enters; one or two computed operands a unit are outside it |
 | the spines of a batch's units | none between units; they share digests and transformers | 67.4% to 75.7% of events replay |
 | the spine of one unit | **serial** | 5.16 M cycles on `sqlite3.c`, 11.00 M on `raddbg` |
-| lexing, names and expansion of each active run | none between runs; a run may start once the spine has passed it | 0 open runs, 0 state events from text in six workloads |
+| lexing, names and expansion of each active run | closed runs without effects are independent | no open runs or state-changing pragmas flagged by the spelling scan |
 | parsing macro bodies, flattening templates | none | 0 to 0.39% of uses rebuild a template |
-| token offsets, `__COUNTER__` values, line numbers | prefix sums | |
+| token offsets, line numbers, patchable counter values | prefix sums | |
 | diagnostics | a merge by key | |
 
 On a cold start the files' opens, reads and page faults leave the ordered path with the digests. #5265's serial pass
@@ -403,12 +460,17 @@ two passes and the rest over eight is 6.4 to 6.9 times. What makes them optimist
    engine's own header replay handles their directives in 17.56 M cycles on `musl1336`, where the prototype's spine
    takes 354 M without a replay.
 4. **Text in any order** gives the serial engine's tokens on every corpus of `wf_gates` and under shuffled schedules.
-   This is expanded-text parity, which the prototype does not have. Fixtures force each rule:
-   - a `__COUNTER__` read by `#if` after uses in text, and an invocation that spans a directive;
-   - a template across absence: `A` expanding to `B` with `B` undefined, then defined, then undefined again, with a
-     use of `A` in each of the three stretches and the three results checked;
-   - a `_Pragma("pop_macro")` from an expansion in an early run, scheduled so that later runs finish first: their
-     tokens, counter counts and diagnostics must not appear, and the object must be the serial one.
+   Compare spelling, token kinds, whitespace needed for stringification and source locations. The serial
+   [`pp_runs`](../tests/wavefront/values/pp_runs.c), [`counter_if`](../tests/wavefront/values/counter_if.c)
+   and [pragma checks](../tools/wavefront/wf_gates_values.c) supply inputs for a future shuffled test.
+   - Force a tile cut before `(`, then put a directive or header end there instead. Exercise a name produced
+     by rescan, and separately compare the engine's behavior on an already open call.
+   - Change a nested lookup from absent to defined, undefined and restored without changing the outer macro.
+   - Force [both counter examples](#barriers), including different incoming values and a pasted name in text
+     before a directive. Check the chosen branch and next counter value.
+   - Finish later runs first, then discover a pasted `_Pragma` in an earlier run. Check the serial refusal for
+     unsupported forms. For a supported mutation check the suffix of that very run, and show that no stale
+     tokens, diagnostics, counts or templates escape.
 5. **Diagnostics**: the merged list byte for byte the serial engine's on its negative fixtures, a fatal error
    included.
 6. **Concurrent scheduling**: gates 2 and 4 on real threads at 1, 2, 4 and 8 workers, TSan clean. The schedules
@@ -426,7 +488,7 @@ headers.
 ## What the prototype is, and its limits
 
 `ppspine.c` in the record: the mask pass, the directive table and links, a reference scanner to check them, the spine
-with an expander for directive operands, and counters for everything above. It is not a preprocessor: it never expands
-text, so the independence of runs is counted and not shown by producing tokens in two orders. It runs on one thread,
+with an expander for directive operands, and counters for everything above. It never expands ordinary
+text, so [the spelling scan can miss events](#barriers). It runs on one thread,
 so no schedule, generation or commit rule was exercised. Its spine's instruction counts bound the design from above
 and are not the engine's. Timing is warm and in memory. Diagnostics were not compared.

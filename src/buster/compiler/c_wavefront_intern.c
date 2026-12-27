@@ -2640,7 +2640,7 @@ static uint64_t wf_define_streak_batch(WfEngine* restrict eng, uint64_t pos0, ui
             const __m512i v = _mm512_loadu_si512((const void*)(src + q));
             const uint64_t m_nl = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n'));
             const uint64_t m_bs = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\'));
-            if (BUSTER_UNLIKELY(m_nl == 0u || (m_bs != 0u && (m_nl & (0u - m_nl)) >= (m_bs & (0u - m_bs)))))
+            if (BUSTER_UNLIKELY(!wf_newline_before_backslash(m_nl, m_bs)))
             {
                 streak_alive = false;
                 break;
@@ -2651,13 +2651,8 @@ static uint64_t wf_define_streak_batch(WfEngine* restrict eng, uint64_t pos0, ui
                 streak_alive = false;
                 break;
             }
-            const __mmask64 is_a = _mm512_cmplt_epu8_mask(
-                _mm512_sub_epi8(_mm512_or_si512(v, _mm512_set1_epi8(0x20)), _mm512_set1_epi8('a')),
-                _mm512_set1_epi8(26));
-            const __mmask64 is_d = _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, _mm512_set1_epi8('0')), _mm512_set1_epi8(10));
-            const __mmask64 is_u = wf_name_mark_mask(v);
-            const uint64_t is_id_start = (uint64_t)(is_a | is_u);
-            const uint64_t stop = ~(is_id_start | (uint64_t)is_d);
+            const uint64_t is_id_start = (uint64_t)wf_name_start_mask(v);
+            const uint64_t stop = ~(uint64_t)wf_name_mask(v);
             const uint32_t nlen = (uint32_t)_tzcnt_u64(stop);
             if (BUSTER_UNLIKELY((is_id_start & 1u) == 0u)) // no name, or one that is no identifier (#6340)
             {

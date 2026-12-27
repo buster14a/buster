@@ -869,6 +869,7 @@ static void wf_oc_same_corpora(const WfGateCfg* cfg)
 
 // Says which revisions' drivers were compared, with the first digits of their hashes. same-code leaves the other one's commit
 // and tree beside its drivers.
+// The same for tools/ci/receipt.c: a tree with changes that aren't committed is no revision, and its hash says so.
 static void wf_oc_same_drivers(const WfGateCfg* cfg)
 {
     const char* const paths[2][2] = { { cfg->wf_cc_bin, cfg->wf_opt_cc_bin }, { cfg->parent_cc_bin, cfg->parent_opt_bin } };
@@ -891,13 +892,37 @@ static void wf_oc_same_drivers(const WfGateCfg* cfg)
         (void)wf_corpora_file(paths[side][0], hash[0]);
         (void)wf_corpora_file(paths[side][1], hash[1]);
         printf("  [objcheck]   %s (commit and tree): %s, buster-wf-cc %.16s, buster-wf-opt %.16s\n", side == 0u ? "this tree" : "the other revision", revisions[side], hash[0], hash[1]);
+        const char* const name = side == 0u ? "head" : "base";
+        char* const changes = strstr(revisions[side], " and changes");
+        if (changes != NULL)
+        {
+            (void)strcpy(changes, "+changes");
+        }
+        printf("evidence %s %s\nevidence program %s buster-wf-cc %.16s\nevidence program %s buster-wf-opt %.16s\n", name, revisions[side], name, hash[0], name, hash[1]);
+    }
+    for (uint32_t c = 0u; c < WF_CORPORA; c += 1u)
+    {
+        char hash[17];
+        wf_corpus_hash(&wf_oc_corpora[c], hash);
+        printf("evidence input %s %s\n", wf_corpus_kinds[c].label, hash);
+        for (uint32_t level = 0u; level < BUSTER_WF_OC_LEVELS; level += 1u)
+        {
+            uint32_t units = 0u;
+            for (uint32_t i = 0u; i < wf_oc_count; i += 1u)
+            {
+                units += wf_oc_units[i].group == (enum WfOcGroup)c && ((wf_oc_units[i].modes >> level) & 1u) != 0u ? 1u : 0u;
+            }
+            printf("evidence result objects %s O%u same %u\n", wf_corpus_kinds[c].label, 2u * level, units);
+        }
     }
     char version[256] = "";
     char* const which[] = { "/bin/sh", "-c", "c=$(command -v \"$1\") && \"$c\" --version | head -n 1 | tr -d '\\n' && printf ', %.16s' \"$(sha256sum \"$(realpath \"$c\")\")\"", "sh", (char*)cfg->clang_bin, NULL };
     if (wf_capture(cfg, which, NULL, 0u, version, sizeof(version)))
     {
         printf("  [objcheck]   %s\n", version);
+        printf("evidence toolchain clang %s\n", strlen(version) > 16u ? version + strlen(version) - 16u : "unknown");
     }
+    printf("evidence end\n");
 }
 
 // The objects of both revisions' drivers, at both levels.
