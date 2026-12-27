@@ -3496,7 +3496,7 @@ static uint32_t wf_b1_materialize_rval_cold(WfB1FnCtx* fc, WfB1Val v)
         {
             out = ptr;
         }
-        else if (BUSTER_UNLIKELY(wf_opt_ssa_val_ty(fc->ssa, ptr) != WF_IR_TY_PTR ||
+        else if (BUSTER_UNLIKELY(ptr == BUSTER_WF_IR_VAL_NONE || wf_opt_ssa_val_ty(fc->ssa, ptr) != WF_IR_TY_PTR ||
                                  (!wf_ir_type_is_int(ir_ty) && !wf_ir_type_is_fp(ir_ty) &&
                                   ir_ty != WF_IR_TY_PTR && !wf_ir_type_is_vec(ir_ty))))
         {

@@ -3150,6 +3150,74 @@ static bool b1_run_exchange_room(void)
     return ok;
 }
 
+// Suite 1j: a function whose bitfield increments fill the initial draft instruction budget right before loading a global struct
+// field (`WF_B1_V_SYM` with nonzero displacement). When `wf_b1_addr_of` hits `draft_cap` inside `wf_b1_materialize_rval_cold` and
+// returns `BUSTER_WF_IR_VAL_NONE`, it must not index `wf_opt_ssa_val_ty` before `WF_B1_REFUSE_CAP_EXCEEDED` retries with more room.
+static bool b1_run_load_addr_room(void)
+{
+#define BUSTER_B1_LOAD_ROOM(PAD)                                                                              \
+    "struct S { unsigned f : 7; unsigned b : 7; };\n"                                                         \
+    "struct G { int a; int b; };\n"                                                                           \
+    "static struct G g = { 1, 3 };\n"                                                                         \
+    "#define B r += ++s->b;\n"                                                                                \
+    "#define B10 B B B B B B B B B B\n"                                                                       \
+    "#define B100 B10 B10 B10 B10 B10 B10 B10 B10 B10 B10\n"                                                  \
+    "int many(struct S* s) { int r = 0; B100 B100 B100 B100 B10 B10 B10 B10 B10 B10 B10 B10 " PAD             \
+    " r += g.b + g.b + g.b + g.b + g.b + g.b; return r; }\n"                                                  \
+    "int main(void) { struct S s = { 1, 2 }; return many(&s); }\n"
+    static const char* const src[3] = {
+        BUSTER_B1_LOAD_ROOM(""),
+        BUSTER_B1_LOAD_ROOM("r = r + 1;"),
+        BUSTER_B1_LOAD_ROOM("r = r + 1; r = r + 1;"),
+    };
+#undef BUSTER_B1_LOAD_ROOM
+    int32_t base_sum = 0;
+    uint32_t bval = 2u;
+    for (uint32_t i = 0u; i < 480u; i += 1u)
+    {
+        bval = (bval + 1u) & 127u;
+        base_sum += (int32_t)bval;
+    }
+    base_sum += 18;
+    bool ok = true;
+    for (uint32_t u = 0u; u < 3u && ok; u += 1u)
+    {
+        WfOptModule mod;
+        WfOptSsaBuilder ssa;
+        WfOptIrArena scratch;
+        if (!wf_opt_mod_init(&mod, UINT64_C(8) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20) || !wf_opt_ir_arena_init(&scratch, UINT64_C(4) << 20))
+        {
+            fprintf(stderr, "FAIL [load_addr_room]: allocation failed\n");
+            ok = false;
+        }
+        else
+        {
+            WfB1Stats st;
+            WfOptInterpResult r;
+            memset(&st, 0, sizeof(st));
+            memset(&r, 0, sizeof(r));
+            const int32_t want = base_sum + (int32_t)u;
+            const bool built = b1_compile_and_build_mem("load_addr_room", src[u], &mod, &ssa, &st) && wf_opt_verify_module(&scratch, &mod).ok;
+            ok = built && st.refused_fns == 1u && st.refusal_counts[WF_B1_REFUSE_CAP_EXCEEDED] == 1u && mod.func_count == 2u &&
+                 b1_run_interp_main(&mod, "load_addr_room", &r) && r.exit_code == want;
+            if (!ok)
+            {
+                fprintf(stderr, "FAIL [load_addr_room]: unit %u: %u refusals, %u of them for room, %u functions, main returns %d (want 1, 1, 2, %d)%s\n", u, st.refused_fns,
+                        st.refusal_counts[WF_B1_REFUSE_CAP_EXCEEDED], mod.func_count, r.exit_code, want, built ? "" : ", and the unit isn't built or verified");
+            }
+            wf_opt_interp_result_destroy(&r);
+            wf_opt_ir_arena_destroy(&scratch);
+            wf_opt_ssa_destroy(&ssa);
+            wf_opt_mod_destroy(&mod);
+        }
+    }
+    if (ok)
+    {
+        printf("[load_addr_room] PASS (3 draft_cap alignments at global-field load are refused for room, lowered again and right)\n");
+    }
+    return ok;
+}
+
 // ---------------------------------------------------------------------------
 // Suite 2: c-testsuite 220/220 Single-Exec (Zero Fallback, Verify + Interp)
 // ---------------------------------------------------------------------------
@@ -4098,6 +4166,10 @@ int main(int argc, char** argv)
             all_ok = false;
         }
         if (!b1_run_exchange_room())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_load_addr_room())
         {
             all_ok = false;
         }
