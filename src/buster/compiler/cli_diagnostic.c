@@ -100,7 +100,7 @@ static uint32_t wf_diag_separator(const uint8_t* src, uint32_t start, const char
 // statement. The stack holds the closing punctuation in nesting order. Skip literals, comments and whole
 // directives with the front end's scanners. The guess is useful only if the compiler confirms the message.
 BUSTER_WF_DIAG_COLD
-static uint32_t wf_diag_suffix(const uint8_t* src, uint32_t end, uint8_t* suffix, uint32_t* paren)
+static uint32_t wf_diag_suffix(const uint8_t* src, uint32_t end, uint8_t* suffix, uint32_t* paren, uint32_t* body_end)
 {
     uint32_t stack[BUSTER_WF_DIAG_DEPTH];
     uint32_t depth = 0u;
@@ -161,6 +161,12 @@ static uint32_t wf_diag_suffix(const uint8_t* src, uint32_t end, uint8_t* suffix
                      src[stack[depth - 1u]] == (c == ')' ? '(' : c == ']' ? '[' : '{'))
             {
                 depth -= 1u;
+                // For a forward jump, read through the real end of the function containing the cut.
+                if (body_end != NULL && p > *body_end && c == '}' && depth == 0u)
+                {
+                    *body_end = p;
+                    break;
+                }
             }
             last = c;
         }
@@ -200,12 +206,8 @@ static uint32_t wf_diag_suffix(const uint8_t* src, uint32_t end, uint8_t* suffix
 // Return false on a probe we couldn't run. That must stop the search, since counting it as a different
 // diagnostic could move the answer past the error.
 BUSTER_WF_DIAG_COLD
-static bool wf_diag_probe(WfEngine* eng, const char* path, const uint8_t* src, uint32_t end, const char* reason, bool* same)
+static bool wf_diag_match(WfEngine* eng, const char* path, const uint8_t* src, uint32_t end, const uint8_t* suffix, uint32_t n, const char* reason, bool* same)
 {
-    uint8_t suffix[BUSTER_WF_DIAG_SUFFIX];
-    // Leave an unmatched parenthesis open only after checking the whole source for a mate.
-    uint32_t paren = end;
-    const uint32_t n = wf_diag_suffix(src, end, suffix, strcmp(reason, BUSTER_WF_DIAG_PAREN) == 0 ? &paren : NULL);
     wf_engine_reset_warm(eng);
     // The copy has room for a suffix beyond even the last line. Reserve that room in the unit as well,
     // before the path and the headers, then replace those last n bytes with the actual punctuation.
@@ -216,6 +218,25 @@ static bool wf_diag_probe(WfEngine* eng, const char* path, const uint8_t* src, u
         const bool built = wf_compile_memory(eng, false);
         ready = built || eng->fail_reason != NULL;
         *same = ready && !built && strcmp(eng->fail_reason, reason) == 0;
+    }
+    return ready;
+}
+
+// Closing a correct function between a goto and its target creates the same message as a missing
+// label in a later function. Count the match only if it survives the real closing brace as well.
+BUSTER_WF_DIAG_COLD
+static bool wf_diag_probe(WfEngine* eng, const char* path, const uint8_t* src, uint32_t len, uint32_t end, const char* reason, bool* same)
+{
+    uint8_t suffix[BUSTER_WF_DIAG_SUFFIX];
+    // Leave an unmatched parenthesis open only after checking the whole source for a mate.
+    uint32_t paren = end;
+    const uint32_t n = wf_diag_suffix(src, end, suffix, strcmp(reason, BUSTER_WF_DIAG_PAREN) == 0 ? &paren : NULL, NULL);
+    bool ready = wf_diag_match(eng, path, src, end, suffix, n, reason, same);
+    if (ready && *same && strncmp(reason, "use of undeclared label", 23u) == 0 && memchr(suffix, '}', n) != NULL)
+    {
+        uint32_t body_end = end;
+        const uint32_t m = wf_diag_suffix(src, len, suffix, NULL, &body_end);
+        ready = body_end > end && wf_diag_match(eng, path, src, body_end, suffix, m, reason, same);
     }
     return ready;
 }
@@ -255,21 +276,21 @@ static uint32_t wf_diag_search(WfEngine* eng, const char* path, const char* reas
             // call. Start with the first '(' that has no mate in the entire source.
             uint8_t suffix[BUSTER_WF_DIAG_SUFFIX];
             uint32_t paren = len;
-            ok = wf_diag_suffix(src, len, suffix, &paren) != 0u && paren < len;
+            ok = wf_diag_suffix(src, len, suffix, &paren, NULL) != 0u && paren < len;
             while (lo < count && ends[lo] <= paren)
             {
                 lo += 1u;
             }
             if (ok)
             {
-                ok = wf_diag_probe(eng, path, src, ends[lo], reason, &same) && same;
+                ok = wf_diag_probe(eng, path, src, len, ends[lo], reason, &same) && same;
                 hi = lo;
             }
         }
         while (ok && lo < hi)
         {
             const uint32_t mid = lo + (hi - lo) / 2u;
-            ok = wf_diag_probe(eng, path, src, ends[mid], reason, &same);
+            ok = wf_diag_probe(eng, path, src, len, ends[mid], reason, &same);
             if (same)
             {
                 hi = mid;
@@ -293,7 +314,7 @@ static uint32_t wf_diag_search(WfEngine* eng, const char* path, const char* reas
         // Every assignment to hi came from an exact match. An error in a forced include or command-line
         // definition may reproduce even without a byte of the input.
         if (ok && hi < count && (hi != 0u || (eng->cli_include_count == 0u && eng->cli_define_count == 0u) ||
-                                 (wf_diag_probe(eng, path, src, 0u, reason, &same) && !same)))
+                                 (wf_diag_probe(eng, path, src, len, 0u, reason, &same) && !same)))
         {
             const uint32_t start = hi == 0u ? 0u : ends[hi - 1u];
             const uint32_t pos = wf_diag_separator(src, start, reason);
