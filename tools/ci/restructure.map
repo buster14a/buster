@@ -1,0 +1,255 @@
+# Where files went in Mod 2 of #6269 (docs/structure.md, "Layout and modules"), and what the programs are called since.
+# restructure.c, beside this file, has the format, applies it, merges with it, and refuses a new file in an old place.
+
+# What everything shares.
+file src/buster/compiler/string8.h              src/buster/string.h
+file src/buster/compiler/host_isa.h             src/buster/isa.h
+file src/buster/compiler/host_tier.h            src/buster/cpu.h
+file src/buster/compiler/c_wavefront_sys.h      src/buster/os.h
+file src/buster/compiler/lane.c                 src/buster/lane.c
+file tools/performance/json.c                   src/buster/json.c
+
+# The programs' entry files.
+file src/buster/compiler/buster_ld.c            src/buster/app/ld.c
+file src/buster/compiler/buster_ld_client.c     src/buster/app/ldc.c
+file src/buster/compiler/main.c                 src/buster/app/main.c
+file src/buster/compiler/main_unit_*            src/buster/app/main_unit_*
+file tools/wavefront/wf_cc.c                    src/buster/app/cc.c
+file tools/wavefront/wf_cc_start.c              src/buster/app/cc_start.c
+file tools/wavefront/wf_cc_glibc.allow          src/buster/app/cc_glibc.allow
+file tools/wavefront/wf_opt_cc.c                src/buster/app/opt.c
+file tools/wavefront/wf_cxx.c                   src/buster/app/cxx.c
+file tools/wavefront/drivers.flags              src/buster/app/drivers.flags
+
+# The compiler. x86-64's own part of the optimizer has a directory of its own.
+file src/buster/compiler/c_wavefront.c          src/buster/compiler/unit.c
+file src/buster/compiler/c_wavefront_base.h     src/buster/compiler/engine.h
+file src/buster/compiler/c_wavefront_opt.h      src/buster/compiler/opt/state.h
+file src/buster/compiler/c_wavefront_opt.c      src/buster/compiler/opt/capture.c
+file src/buster/compiler/c_wavefront_opt_b2_interp.c src/buster/compiler/opt/x86_64/b2_interp.c
+file src/buster/compiler/c_wavefront_opt_emit*  src/buster/compiler/opt/x86_64/emit*
+file src/buster/compiler/c_wavefront_opt_enc*   src/buster/compiler/opt/x86_64/enc*
+file src/buster/compiler/c_wavefront_opt_isa.h  src/buster/compiler/opt/x86_64/isa.h
+file src/buster/compiler/c_wavefront_opt_vec.h  src/buster/compiler/opt/x86_64/mop_vec.h
+file src/buster/compiler/c_wavefront_opt_b2_layout.h src/buster/compiler/opt/x86_64/mop.h
+file src/buster/compiler/c_wavefront_opt_t1.c   src/buster/compiler/opt/recognize_t1.c
+file src/buster/compiler/c_wavefront_opt_t3.c   src/buster/compiler/opt/recognize_t3.c
+file src/buster/compiler/c_wavefront_opt_b1_sink_hdr.h src/buster/compiler/opt/b1.h
+file src/buster/compiler/c_wavefront_opt_b1_common.c src/buster/compiler/opt/b1.c
+file src/buster/compiler/c_wavefront_opt_inline.c src/buster/compiler/opt/b1_inline.c
+file src/buster/compiler/c_wavefront_opt_*      src/buster/compiler/opt/*
+file src/buster/compiler/c_wavefront_c17_cold.c src/buster/compiler/lower_c17.c
+file src/buster/compiler/c_wavefront_always_inline.c src/buster/compiler/lower_always_inline.c
+file src/buster/compiler/c_wavefront_decl_phrase.c src/buster/compiler/lower_decl_phrase.c
+file src/buster/compiler/c_wavefront_token_pairs.c src/buster/compiler/lower_token_pairs.c
+file src/buster/compiler/c_wavefront_dead_code.c src/buster/compiler/lower_dead_code.c
+file src/buster/compiler/c_wavefront_walk_expr.c src/buster/compiler/lower_walk_expr.c
+file src/buster/compiler/c_wavefront_walk_body.c src/buster/compiler/lower_walk_body.c
+file src/buster/compiler/c_wavefront_target.h   src/buster/compiler/type_target.h
+file src/buster/compiler/c_wavefront_predefs_baked.h src/buster/compiler/predefs.h
+file src/buster/compiler/c_wavefront_*          src/buster/compiler/*
+file src/buster/compiler/cxx.h                  src/buster/compiler/cxx/state.h
+file src/buster/compiler/cxx_source.c           src/buster/compiler/cxx/text.c
+file src/buster/compiler/cxx_macros.c           src/buster/compiler/cxx/text_macros.c
+file src/buster/compiler/cxx_clang_facts.h      src/buster/compiler/cxx/text_facts.h
+file src/buster/compiler/cxx_library.h          src/buster/compiler/cxx/text_library.h
+file src/buster/compiler/cxx_*                  src/buster/compiler/cxx/*
+file tools/wavefront/wf_cli.c                   src/buster/compiler/cli.c
+file tools/wavefront/wf_manifest.c              src/buster/compiler/cli_manifest.c
+file tools/wavefront/wf_objrecord.h             src/buster/compiler/opt/cli_objrecord.h
+file tools/wavefront/wf_opt_cli.c               src/buster/compiler/opt/cli.c
+file tools/wavefront/wf_opt_record.c            src/buster/compiler/opt/cli_record.c
+file tools/wavefront/wf_cxx_print.c             src/buster/compiler/cxx/print.c
+
+# The linker's tests, before its sources, whose patterns would take them.
+file src/buster/compiler/link_test.c            src/tests/linker/link.c
+file src/buster/compiler/link_order_test.c      src/tests/linker/link_order.c
+file src/buster/compiler/link_program.c         src/tests/linker/link_program.c
+file src/buster/compiler/import_test.c          src/tests/linker/import.c
+file src/buster/compiler/dynamic_image_test.c   src/tests/linker/dynamic_image.c
+file src/buster/compiler/executable_test.c      src/tests/linker/write.c
+file src/buster/compiler/executable_*_test.c    src/tests/linker/write_*.c
+file src/buster/compiler/foreign_test.c         src/tests/linker/resolve.c
+file src/buster/compiler/foreign_link_test.c    src/tests/linker/convert.c
+file src/buster/compiler/foreign_link_order_test.c src/tests/linker/section_order.c
+file src/buster/compiler/foreign_*_test.c       src/tests/linker/*.c
+
+# The linker.
+file src/buster/compiler/link.c                 src/buster/linker/link.c
+file src/buster/compiler/import.c               src/buster/linker/import.c
+file src/buster/compiler/runtime.c              src/buster/linker/runtime.c
+file src/buster/compiler/runtime_paths.h        src/buster/linker/runtime_paths.h
+file src/buster/compiler/x86_instruction.h      src/buster/linker/link_x86.h
+file src/buster/compiler/inflate.*              src/buster/linker/inflate.*
+file src/buster/compiler/zstd_decompress.c      src/buster/linker/zstd.c
+file src/buster/compiler/buster_ld_wire.h       src/buster/linker/wire.h
+file src/buster/compiler/foreign_constants.c    src/buster/linker/literals_constants.c
+file src/buster/compiler/foreign_unwind_link.c  src/buster/linker/convert_unwind.c
+file src/buster/compiler/linker_*               src/buster/linker/*
+file src/buster/compiler/main_response.c        src/buster/linker/response.c
+file src/buster/compiler/buster_ld_daemon.c     src/buster/linker/daemon.c
+file src/buster/compiler/buster_ld_merged.c     src/buster/linker/daemon_merged.c
+file src/buster/compiler/executable.c           src/buster/linker/write.c
+file src/buster/compiler/executable_impl.c      src/buster/linker/write_impl.c
+file src/buster/compiler/executable_benchmark.c src/buster/tools/dev/write_benchmark.c
+file src/buster/compiler/foreign_benchmark.c    src/buster/tools/dev/resolve_benchmark.c
+file src/buster/compiler/foreign.c              src/buster/linker/resolve.c
+file src/buster/compiler/foreign_link.c         src/buster/linker/convert.c
+file src/buster/compiler/foreign_link_*         src/buster/linker/convert_*
+file src/buster/compiler/foreign_*              src/buster/linker/*
+
+# The other tests, and the programs that test the compiler.
+file src/buster/compiler/lane_test.c            src/tests/lane.c
+file src/buster/compiler/inflate_test.c         src/tests/linker/inflate.c
+file src/buster/compiler/zstd_decompress_test.c src/tests/linker/zstd.c
+file src/buster/compiler/fuzz.c                 src/tests/fuzz.c
+file src/buster/compiler/test_*                 src/tests/*
+file src/buster/compiler/call_graph_test.c      src/tests/tools/dev/call_graph.c
+file src/buster/compiler/parallel_test.c        src/tests/tools/dev/parallel.c
+file src/buster/compiler/profile_test.c         src/tests/tools/dev/profile.c
+file src/buster/compiler/floors_input_test.c    src/tests/tools/dev/floors_input.c
+file tests/arena/resources.c                    src/tests/arena_resources.c
+file tests/sanitizers/resources.c               src/tests/lane_resources.c
+file tests/fuzz/*                               src/tests/fuzz_*
+file tests/inventory.txt                        src/tests/inventory.txt
+file tests/foreign/*.c                          src/tests/linker/*.c
+file tests/wavefront/driver/manifest_tool.c     src/tests/compiler/manifest_tool.c
+file tools/wavefront/wf_cxx_check.c             src/tests/compiler/cxx/check.c
+file tools/wavefront/wf_calls.c                 src/tests/compiler/calls.c
+file tools/wavefront/wf_const_test.c            src/tests/compiler/constant.c
+file tools/wavefront/wf_number_test.c           src/tests/compiler/number.c
+file tools/wavefront/wf_driver.c                src/tests/compiler/driver.c
+file tools/wavefront/wf_equiv*                  src/tests/compiler/equiv*
+file tools/wavefront/wf_fuzz.c                  src/tests/compiler/fuzz.c
+file tools/wavefront/wf_gates*                  src/tests/compiler/gates*
+file tools/wavefront/wf_gen.c                   src/tests/compiler/gen.c
+file tools/wavefront/wf_host_diff.c             src/tests/compiler/host_diff.c
+file tools/wavefront/wf_host_isa_test.c         src/tests/isa.c
+file tools/wavefront/wf_mops.c                  src/tests/compiler/mops.c
+file tools/wavefront/wf_objcheck*               src/tests/compiler/objcheck*
+file tools/wavefront/wf_pptok.c                 src/tests/compiler/pptok.c
+file tools/wavefront/wf_sema*                   src/tests/compiler/sema*
+file tools/wavefront/wf_opt_enc_vec_cases.c     src/tests/compiler/opt/x86_64/enc_vec_cases.c
+file tools/wavefront/wf_opt_enc_*_test.c        src/tests/compiler/opt/x86_64/enc_*.c
+file tools/wavefront/wf_opt_enc_test.c          src/tests/compiler/opt/x86_64/enc.c
+file tools/wavefront/wf_opt_test.c              src/tests/compiler/opt/opt.c
+file tools/wavefront/wf_opt_*_test.c            src/tests/compiler/opt/*.c
+file tools/wavefront/wf_opt_bench.c             src/buster/tools/dev/opt_bench.c
+file tools/wavefront/wf_opt_*                   src/tests/compiler/opt/*
+
+# The tools for development.
+file src/buster/compiler/call_graph.c           src/buster/tools/dev/call_graph.c
+file src/buster/compiler/call_graph_capture/*   src/samples/tools/dev/call-graph/*
+file src/buster/compiler/parallel.c             src/buster/tools/dev/parallel.c
+file src/buster/compiler/profile*               src/buster/tools/dev/profile*
+file src/buster/compiler/floors_*               src/buster/tools/dev/floors_*
+file src/buster/compiler/*_benchmark.c          src/buster/tools/dev/*_benchmark.c
+file tools/wavefront/wf_bench*                  src/buster/tools/dev/bench*
+file tools/wavefront/wf_driver_flags.h          src/buster/tools/dev/driver_flags.h
+file tools/wavefront/wf_hot_functions.h         src/buster/tools/dev/hot_functions.h
+file tools/wavefront/wf_corpora.h               src/buster/tools/dev/corpora.h
+file tools/wavefront/wf_scratch.h               src/buster/tools/dev/scratch.h
+file tools/wavefront/wf_memtrace.cpp            src/buster/tools/dev/memtrace_pin.cpp
+file tools/wavefront/wf_memtrace*               src/buster/tools/dev/memtrace*
+file tools/wavefront/wf_pad.c                   src/buster/tools/dev/pad.c
+file tools/wavefront/wf_t3_trips*               src/buster/tools/dev/t3_trips*
+file tools/performance/*                        src/buster/tools/dev/performance/*
+
+# The tools for CI and the build. A self-test that is a part of its tool stays beside it until Mod 6 gives the tools a test
+# program.
+file tools/ci/codegen_fixture/*                 src/samples/tools/codegen/*
+file tools/ci/*                                 src/buster/tools/ci/*
+file tools/dco/dco.c                            src/buster/tools/ci/dco.c
+file tools/codegen/*                            src/buster/tools/codegen/*
+file tests/ci/rerun/*                           src/samples/tools/ci/rerun/*
+file tests/ci/zen5-bundle/*                     src/samples/tools/ci/zen5-bundle/*
+file tests/ci/*                                 src/tests/tools/ci/*
+file tests/sanitizers/probe.c                   src/samples/tools/ci/sanitizers/probe.c
+
+# The samples.
+file tests/wavefront/opt_*                      src/samples/compiler/opt/*
+file tests/wavefront/*                          src/samples/compiler/*
+file tests/foreign/*                            src/samples/linker/*
+
+# Nothing stays there, and nothing new comes.
+file tools/*                                    ?
+file tests/*                                    ?
+file src/buster/compiler/buster_*               ?
+file src/buster/compiler/main*                  ?
+file src/buster/compiler/*_test.c               ?
+
+# What texts call the directories.
+dir tools/ci/codegen_fixture                    src/samples/tools/codegen
+dir tools/ci                                    src/buster/tools/ci
+dir tools/codegen                               src/buster/tools/codegen
+dir tools/performance                           src/buster/tools/dev/performance
+dir tests/ci/rerun                              src/samples/tools/ci/rerun
+dir tests/ci/zen5-bundle                        src/samples/tools/ci/zen5-bundle
+dir tests/ci                                    src/tests/tools/ci
+dir tests/foreign                               src/samples/linker
+dir tests/wavefront/opt_b2                      src/samples/compiler/opt/b2
+dir tests/wavefront/opt_bench                   src/samples/compiler/opt/bench
+dir tests/wavefront/opt_exec                    src/samples/compiler/opt/exec
+dir tests/wavefront/opt_t3                      src/samples/compiler/opt/t3
+dir tests/wavefront                             src/samples/compiler
+dir src/buster/compiler/call_graph_capture      src/samples/tools/dev/call-graph
+
+# Some texts and tests name this one without the directories above it.
+word opt_exec                                   opt/exec
+
+# The programs.
+word buster-wf-cc                               buster-cc
+word buster-wf-opt                              buster-opt
+word buster-wf-cxx                              buster-cxx
+
+# Both are about the old names.
+keep src/buster/tools/ci/restructure.c
+keep src/buster/tools/ci/restructure.map
+
+# The samples whose texts follow the move. Every other one keeps each byte. Lists and catalogs say in their first lines who reads them:
+edit src/samples/compiler/calls/known.tsv
+edit src/samples/compiler/constants/operators.tsv
+edit src/samples/compiler/diag/c17-diag-01/manifest.tsv
+edit src/samples/compiler/diag/error-bodies.txt
+edit src/samples/compiler/diag/errors.txt
+edit src/samples/compiler/diag/tokens-bad.txt
+edit src/samples/compiler/diag/tokens-ok.txt
+edit src/samples/compiler/equiv/layer.tsv
+edit src/samples/compiler/gen/known.tsv
+edit src/samples/compiler/names/names.txt
+edit src/samples/compiler/opt/exec/csmith_known.tsv
+edit src/samples/compiler/pptok/expected.tsv
+edit src/samples/compiler/pptok/known.tsv
+edit src/samples/compiler/references/dead_code.txt
+edit src/samples/compiler/references/named.txt
+edit src/samples/compiler/references/references.txt
+edit src/samples/compiler/sema/expected.tsv
+edit src/samples/compiler/sema/known-opt.tsv
+edit src/samples/compiler/sema/known.tsv
+edit src/samples/compiler/sema/picks.tsv
+edit src/samples/tools/ci/rerun/cases.tsv
+# units and programs, where only a comment does that:
+edit src/samples/compiler/cxx/text-long.cpp
+edit src/samples/compiler/diag/windows_types.c
+edit src/samples/compiler/opt/b2/faults.c
+edit src/samples/compiler/opt/exec/inline_late.c
+edit src/samples/compiler/opt/exec/vectors.c
+edit src/samples/compiler/opt/exec/wide_abi.c
+edit src/samples/compiler/opt/t3/scans.c
+edit src/samples/compiler/sema/convert.c
+edit src/samples/compiler/values/atomic_paths.c
+edit src/samples/compiler/values/attr_front.c
+edit src/samples/compiler/values/bitfield_promote.c
+edit src/samples/compiler/values/builtin_args.c
+edit src/samples/compiler/values/callee_save_main.c
+edit src/samples/compiler/values/comma_inside.c
+edit src/samples/compiler/values/deep_operand.c
+edit src/samples/compiler/values/nested_regs_main.c
+edit src/samples/compiler/values/prototypes_gnu.c
+edit src/samples/compiler/values/return_bounds.c
+edit src/samples/compiler/values/type_quals.c
+edit src/samples/compiler/values/x86_builtins.c
+edit src/samples/tools/ci/zen5-bundle/invalid.s
+edit src/samples/tools/ci/zen5-bundle/program.s
+# and a program that scores the drivers and prints their names:
+edit src/samples/compiler/diag/check_pairs.c
