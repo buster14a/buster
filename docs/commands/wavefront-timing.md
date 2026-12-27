@@ -132,20 +132,24 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     rounds alternated between the two states and the median landed on round 0, so #5212's cells
     read up to 3 points off its after-itself ratios. `--self-test` checks that pattern.
   - **Output file state, whole-core cycles and matched 95% intervals (#6180 M0).**
-    - `--out-state new` preflights every arm read-only before spawning any child and refuses
+    - `--out-state new` preflights every arm and any `--raw` path read-only before opening `--raw`
+      or spawning any child: it rejects `--raw` aliasing any arm's output (exit 2) and refuses
       (exit 1) if any arm's output path already exists, leaving pre-existing files untouched
-      (never unlinked or modified). Before each run (warm-ups included), it re-verifies the path is
-      absent; after each successful run, it verifies a regular nonempty file was written and unlinks
-      only that run's created output outside the timer (on failure, cleanup removes only a partial
-      regular file owned by the failed run, never a refused or unowned path).
-    - `--out-state existing` preflights every arm read-only before pre-creation: it canonicalizes
-      each parent directory (`realpath`) and basename, resolves existing symlinks (refusing
-      dangling or non-regular targets), and checks both canonical paths and `(st_dev, st_ino)`
-      across arms before and after pre-creation so aliases (`foo.o` vs `./foo.o`, symlinks, hard
-      links) exit 2 without truncating pre-existing targets. It pre-creates each arm's output once
-      and checks that regular file's size before and after every run. Explicit `-o` outputs stay on
-      disk; `{out}` placeholders live inside a fresh private `mkdtemp` subdirectory of `--copy-dir`
-      with uniform-length names and are removed on exit.
+      (never truncated, unlinked or modified). Before each run (warm-ups included), it re-verifies
+      the path is absent with `lstat`; after each successful run, it verifies with `lstat` that a
+      regular nonempty file (never a symlink) was written and unlinks it outside the timer. Use
+      `{out}` for harness-owned private `mkdtemp` outputs (which cleanup also removes on child
+      failure); explicit `-o` paths assume caller-owned isolated paths on successful runs and are
+      left untouched if a child fails rather than deleting an ambiguous file.
+    - `--out-state existing` preflights every arm and any `--raw` path read-only before opening
+      `--raw` or pre-creating outputs: it canonicalizes each parent directory (`realpath`) and
+      basename, resolves existing symlinks (refusing dangling or non-regular targets), and checks
+      both canonical paths and `(st_dev, st_ino)` across arms and against `--raw` before and after
+      pre-creation so aliases (`foo.o` vs `./foo.o`, symlinks, hard links) exit 2 without
+      truncating pre-existing targets. It pre-creates each arm's output once and checks that regular
+      file's size before and after every run. Explicit `-o` outputs stay on disk; `{out}`
+      placeholders live inside a fresh private `mkdtemp` subdirectory of `--copy-dir` with
+      uniform-length names and are removed on exit.
     - `--core-cycles` opens a CPU-wide `cycles:u` + `cycles:k` perf group on `--cpu` across
       `posix_spawnp`..`wait4` (accounting for all user and kernel cycles on that pinned logical CPU
       including spawn/exit and interrupts), rejects multiplexing (`< 99.5%`), appends
