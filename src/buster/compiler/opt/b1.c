@@ -6007,9 +6007,12 @@ static WfB1Val wf_b1_emit_cast(WfB1FnCtx* fc, WfB1Val src, uint32_t dst_wty, uin
         }
         else if (wf_b1_wfty_is_agg_val(fc->eng, dst_wty))
         {
+            const uint32_t soty = wf_b1_v_opt_ty(src);
+            const bool keep_split = soty != 0u && soty == fc->mc->split_opt_ty &&
+                                    (dst_opt_ty == 0u || fc->opt == NULL || fc->opt->types[dst_opt_ty].meta_flags == 0u);
             res = src;
             res.wf_ty = dst_wty;
-            res.meta = (res.meta & 0xFFu) | (dst_opt_ty << 8);
+            res.meta = (res.meta & 0xFFu) | ((keep_split ? soty : dst_opt_ty) << 8);
         }
         else if (!wf_b1_cast_invalid(fc, src, dst_wty))
         {
