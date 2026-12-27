@@ -10,6 +10,7 @@ struct WfSpmdCarry
 {
     WfSpmdCarry* next;
     uint32_t name;
+    uint32_t binding;
     uint32_t var;
     uint32_t home;
     uint8_t op; // assignment token, plain '=' means last
@@ -21,6 +22,7 @@ struct WfSpmdLoop
 {
     WfSpmdLoop* next;
     WfSpmdCarry* carries;
+    uint32_t* bindings;
     uint32_t start;
     uint32_t body;
     uint32_t end;

@@ -25,10 +25,25 @@ static void guarded(int* a, int n)
     }
 }
 
+static int conditional(int* a, int n)
+{
+    int s = 0;
+    _Foreach (int i = 0; (i) < n; ++(i))
+    {
+        int x = i, n = x;
+        (s) += n;
+        a[i] = i == 1 ? a[i + 1] : 42;
+    }
+    return s;
+}
+
 int main(void)
 {
     const float a[] = { 0x1p25f, -0x1p25f, 1.0f };
     int b[] = { 1, 2, 3 };
     guarded(b, 2);
-    return sum(a, 3) != BUSTER_EXPECT || b[0] != 2 || b[1] != 2 || b[2] != 3;
+    int c[] = { 1, 2, 3 };
+    const int s = conditional(c, 2);
+    return sum(a, 3) != BUSTER_EXPECT || b[0] != 2 || b[1] != 2 || b[2] != 3 ||
+           s != 1 || c[0] != 42 || c[1] != 3 || c[2] != 3;
 }

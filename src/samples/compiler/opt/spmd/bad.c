@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// One invalid _Foreach example per -DBUSTER_CASE=N (0..42), compiled by buster-opt at
+// One invalid _Foreach example per -DBUSTER_CASE=N (0..59), compiled by buster-opt at
 // -O0 and -O2. Case 0 is the valid control; each other case is a source error under
 // docs/spmd.md at S2, not undefined behaviour. No SPMD header is included. The runner
 // expects success for 0 and the same diagnostic at both levels for the others.
 #ifndef BUSTER_CASE
-#error "define BUSTER_CASE=N (0..42)"
-#elif BUSTER_CASE < 0 || BUSTER_CASE > 42
-#error "BUSTER_CASE must be in 0..42"
+#error "define BUSTER_CASE=N (0..59)"
+#elif BUSTER_CASE < 0 || BUSTER_CASE > 59
+#error "BUSTER_CASE must be in 0..59"
 #endif
 
 #define BUSTER_BAD_LOOP(header, body) \
@@ -21,6 +21,8 @@
     { \
         body \
     }
+
+extern int unqualified(int);
 
 int main(void)
 {
@@ -146,6 +148,44 @@ label_out:
     BUSTER_BAD_CLAUSE((int i = 0; i < n; ++i), _Reduce(+ : s), s += in[i];)
 #elif BUSTER_CASE == 42
     BUSTER_BAD_CLAUSE((int i = 0; i < n; ++i), _Gang(16) _Gang(8), out[i] = a[i];)
+#elif BUSTER_CASE == 43
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), (i) = 2;)
+#elif BUSTER_CASE == 44
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), int* p = &((i)); out[i] = *p;)
+#elif BUSTER_CASE == 45
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), out[i] = (s += in[i]);)
+#elif BUSTER_CASE == 46
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), out[i] = (s++);)
+#elif BUSTER_CASE == 47
+    BUSTER_BAD_LOOP((int i = 0; i < n && s == 0; ++i), out[i] = in[i];)
+#elif BUSTER_CASE == 48
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), (n)--;)
+#elif BUSTER_CASE == 49
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), (fs) += fin[i];)
+#elif BUSTER_CASE == 50
+    BUSTER_BAD_LOOP((int i = 0; i < 7; ++i), (a[i]) = a[i + 1];)
+#elif BUSTER_CASE == 51
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), out[i] = unqualified(in[i]);)
+#elif BUSTER_CASE == 52
+    BUSTER_BAD_LOOP((int i = 0; i < unqualified(n); ++i), out[i] = in[i];)
+#elif BUSTER_CASE == 53
+    int (*call)(int) = unqualified;
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), out[i] = (*call)(in[i]);)
+#elif BUSTER_CASE == 54
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), out[i] = *(int*)&i;)
+#elif BUSTER_CASE == 55
+    void* address = (void*)&s;
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), s += in[i];)
+    (void)address;
+#elif BUSTER_CASE == 56
+    BUSTER_BAD_LOOP((int i = 0; i < 7; ++i), a[(i)] = a[(i) + 1];)
+#elif BUSTER_CASE == 57
+    BUSTER_BAD_LOOP((int i = 0; i < 7; ++i), a[i] = a[1 + i];)
+#elif BUSTER_CASE == 58
+    BUSTER_BAD_LOOP((int i = 0; i < a[0]; ++i), if (i == 0) a[0] = 2;)
+#elif BUSTER_CASE == 59
+    static int outside;
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), outside = in[i];)
 #endif
     (void)(s + last + fs + bound + a[0] + out[0] + in[0] + fin[0]);
     return 0;
