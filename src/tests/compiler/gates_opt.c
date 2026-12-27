@@ -2966,6 +2966,72 @@ static bool wf_opt_periodic(const WfGateCfg* cfg)
     return ok;
 }
 
+// A small input alone wouldn't tell whether fib kept both calls, or whether the compiler reused a frame
+// whose address can escape. Count the calls as well as running the deep inputs (#6538).
+static bool wf_opt_tail(const WfGateCfg* cfg)
+{
+    // Indexed by the number of calls from the first function to the second.
+    static const char* const pairs[][16] = {
+        { "count count", "total total", "turn turn", "stack stack", "fill fill", "cancel cancel",
+          "product product", "bits bits", "both both", "route route", "drain drain", NULL },
+        { "fib fib", "local local", "parameter parameter", "dynamic dynamic", "vla vla", "aligned aligned", "twice twice",
+          "replaceable replaceable", "variadic variadic", "duplicate duplicate", "after after",
+          "rounded rounded", "odd even", "even odd", NULL },
+        { "mixed mixed", NULL },
+    };
+    char src[PATH_MAX], obj[PATH_MAX], exe[PATH_MAX], want[PATH_MAX], out[PATH_MAX], log[PATH_MAX];
+    snprintf(src, sizeof(src), "%s/src/samples/compiler/opt/exec/tail.c", cfg->repo);
+    snprintf(obj, sizeof(obj), "%s/opt_tail.o", cfg->tmp_dir);
+    snprintf(exe, sizeof(exe), "%s/opt_tail", cfg->tmp_dir);
+    snprintf(want, sizeof(want), "%s/opt_tail.want", cfg->tmp_dir);
+    snprintf(out, sizeof(out), "%s/opt_tail.out", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/opt_tail.log", cfg->tmp_dir);
+    char* cc[] = { (char*)cfg->clang_bin, "-std=gnu17", "-O2", "-c", src, "-o", obj, NULL };
+    char* ld[] = { obj, "-o", exe, NULL };
+    bool ok = wf_run_proc(cc, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 &&
+              wf_link(cfg, ld, true, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe, cfg->tmp_dir, want) == 0;
+    for (uint32_t k = 0u; k < 2u && ok; k += 1u)
+    {
+        char* av[] = { (char*)cfg->wf_opt_cc_bin, "-std=gnu17", "-O2", "--opt-strict", "--opt-verify",
+                       k == 0u ? "-finline" : "-fno-inline", "-c", src, "-o", obj, NULL };
+        if (wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0)
+        {
+            ok = false;
+            break;
+        }
+        WfFxLines calls = wf_opt_inline_calls(cfg, obj, log);
+        ok = calls.ok;
+        for (uint32_t expected = 0u; expected < sizeof(pairs) / sizeof(pairs[0]) && ok; expected += 1u)
+        {
+            for (uint32_t i = 0u; pairs[expected][i] != NULL; i += 1u)
+            {
+                uint32_t found = 0u;
+                for (uint32_t c = 0u; c < calls.count; c += 1u)
+                {
+                    found += strcmp(calls.line[c], pairs[expected][i]) == 0;
+                }
+                if (found != expected)
+                {
+                    fprintf(stderr, "[self] FAIL: tail.c %s %s has %u calls, expected %u\n", av[5], pairs[expected][i], found, expected);
+                    ok = false;
+                }
+            }
+        }
+        wf_fx_free(&calls);
+        ok = ok && wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe, cfg->tmp_dir, out) == 0 && wf_files_equal(want, out);
+    }
+    if (ok)
+    {
+        printf("  [self] self tail calls (#6538) match clang at depth 40000000 and keep the expected calls PASS\n");
+    }
+    else
+    {
+        fprintf(stderr, "[self] FAIL: opt/exec/tail.c calls, exit status or output\n");
+        wf_print_file_tail(log, 2048u);
+    }
+    return ok;
+}
+
 static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
 {
     const bool verifies = wf_opt_verifies(cfg);
@@ -2979,6 +3045,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool inline_small = wf_opt_inline_small(cfg);
     const bool struct_copies = wf_opt_struct_copies(cfg);
     const bool periodic = wf_opt_periodic(cfg);
+    const bool tail = wf_opt_tail(cfg);
     const bool arena_reuse = wf_opt_arena_reuse(cfg, cfg->wf_opt_cc_bin, "self", NULL, 0u, true);
     const bool isa = wf_opt_isa_control(cfg);
     const bool unseen = wf_opt_unseen(cfg);
@@ -2996,7 +3063,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool linkage = wf_opt_suite(cfg, "attributes", "weak and hidden names (#5572, #6423: with a label and in a body, too) from buster-opt -O2 against clang's symbols") && outside;
     const bool pragmas = wf_opt_suite(cfg, "pragma", "pragma fixtures (#5303, #6124: weak and visibility, inside functions too) from buster-opt -O2 against clang's symbols") && linkage;
     const bool values = wf_opt_values(cfg);
-    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && periodic && arena_reuse && isa && unseen && dead_locals && atomic && thread_pointer && abi && wide_abi && old_style && wide_local && thread_local_objects && sema && pragmas && values;
+    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && periodic && tail && arena_reuse && isa && unseen && dead_locals && atomic && thread_pointer && abi && wide_abi && old_style && wide_local && thread_local_objects && sema && pragmas && values;
 }
 
 // ---------------------------------------------------------------------------
