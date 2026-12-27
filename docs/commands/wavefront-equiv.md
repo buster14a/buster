@@ -12,9 +12,9 @@ from scratch and needs clang and `llvm-objdump`, but no solver.
 
 ```sh
 clang -std=c17 -O2 -march=x86-64-v3 -maes -Isrc -fno-strict-aliasing -Wall -Wextra -Werror -Wno-unused-function \
-    tools/wavefront/wf_equiv.c -lm -o build/wf_equiv
-./build/wf_equiv --cc build/buster-wf-cc --opt build/buster-wf-opt --all a.c -- -Iinclude -DNAME=1
-./build/wf_equiv --cc build/buster-wf-cc --function f a.c   # why f's codes differ, and the code of both
+    src/tests/compiler/equiv.c -lm -o build/wf_equiv
+./build/wf_equiv --cc build/buster-cc --opt build/buster-opt --all a.c -- -Iinclude -DNAME=1
+./build/wf_equiv --cc build/buster-cc --function f a.c   # why f's codes differ, and the code of both
 ./build/wf_equiv --self-test                                # the test of the checker
 ```
 
@@ -94,11 +94,12 @@ clang -std=c17 -O2 -march=x86-64-v3 -maes -Isrc -fno-strict-aliasing -Wall -Wext
 
 `wf_gates --only equiv` compares both compilers with clang on the `objcheck` gate's [corpora](wavefront-checks.md#the-corpora) and
 fixtures, but for two of the RAD Debugger's programs.
-Of 20,000 functions, 79% are proved for `buster-wf-cc` and 7% more to 3 turns; 11% are undecided. It takes 29 s on the 9700X and
+Of 20,000 functions, 79% are proved for `buster-cc` and 7% more to 3 turns; 11% are undecided. It takes 29 s on the 9700X and
 127 s in a 4-CPU container, and runs in the merge queue and in full runs, on the item `m1`. What it may find is in
-`tests/wavefront/equiv/known.tsv`: each difference and `order` with its reason, the units that clang refuses, and how many
-functions of each group must be proved for every input (`at least`) and to 3 turns (`at least to 3 turns`), where one that our
-object leaves out counts as proved. Anything else fails: a line that no longer happens, too, and an object or a report of
+`src/samples/compiler/equiv/known.tsv`: each difference and `order` with its reason, the units that clang refuses, and how
+many functions of each group must be proved for every input (`at least`) and to 3 turns (`at least to 3 turns`), where one
+that our object leaves out counts as proved. Anything else fails: a line that no longer happens, too, and an object or a
+report of
 clang's that can't be read (`unreadable`). When it fails:
 
 - **A new line** has the file's form. If our code is wrong, fix it or file it. If C allows it, add the line with the reason.
@@ -108,7 +109,7 @@ clang's that can't be read (`unreadable`). When it fails:
 
   ```sh
   grep -P '^lua/lcode\t' TMP/equiv.1.tsv > one.tsv
-  TMP/wf_equiv --cc TMP/buster-wf-cc --list one.tsv --function stringK
+  TMP/wf_equiv --cc TMP/buster-cc --list one.tsv --function stringK
   ```
 
   In that output, mode 0 compares strictly. Modes 1 to 5 let reads come at any time that C allows, and print which ones do, or

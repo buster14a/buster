@@ -2,8 +2,8 @@ name: Vector claim race fixture
 
 # The race fixture of the vector row's claims (#2033; docs/ci.md, "The vector row"). The row's draws start candidates at
 # once, and each item must go to exactly one of the qualifying ones. 16 racers, each a job of its own on its own runner,
-# act as one draw's candidates at the same instant, through the row's own script (tools/ci/vector-draw.c): each
-# publishes a verdict (about half qualify, by a hash of the racer and the run), and the draw's collector, one job,
+# act as one draw's candidates at the same instant, through the row's own script (src/buster/tools/ci/vector-draw.c):
+# each publishes a verdict (about half qualify, by a hash of the racer and the run), and the draw's collector, one job,
 # assigns the 4 items by rank, which the racers take. The judge requires that each assigned item went to exactly the one
 # racer the assignment names, that only qualifying racers took one, that nobody took two, and that the assignment
 # covers min(4, qualifying racers) items.
@@ -20,10 +20,10 @@ on:
       - .github/workflows/hosted-correctness.yml
       - .github/workflows/vector-claim-race.yml
       - .github/actions/vector-runtime/**
-      - tools/ci/claim-race.c
-      - tools/ci/vector-draw.c
-      - tests/ci/vector-draw.c
-      - tests/ci/vector-runtime.cjs
+      - src/buster/tools/ci/claim-race.c
+      - src/buster/tools/ci/vector-draw.c
+      - src/tests/tools/ci/vector-draw.c
+      - src/tests/tools/ci/vector-runtime.cjs
   workflow_dispatch:
 
 permissions:
@@ -126,7 +126,7 @@ jobs:
           path: .vector-draw-script
           persist-credentials: false
           sparse-checkout: |
-            tools/ci/vector-draw.c
+            src/buster/tools/ci/vector-draw.c
             .github/actions/vector-runtime
           sparse-checkout-cone-mode: false
 
@@ -138,7 +138,7 @@ jobs:
           CONTROL: ${{ steps.control.outcome }}
         with:
           script: |
-            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$GITHUB_WORKSPACE/.vector-draw-script/tools/ci/vector-draw.c" -o "$RUNNER_TEMP/vector-draw-bin"
+            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$GITHUB_WORKSPACE/.vector-draw-script/src/buster/tools/ci/vector-draw.c" -o "$RUNNER_TEMP/vector-draw-bin"
             GITHUB_ENV="$RUNNER_TEMP/race/env" "$RUNNER_TEMP/vector-draw-bin" take 1 "$RACER" "$VERDICT" "$RUNNER_TEMP/race/record"
             {
                 printf 'control\t%s\n' "$CONTROL"
@@ -186,7 +186,7 @@ jobs:
           path: .vector-draw-script
           persist-credentials: false
           sparse-checkout: |
-            tools/ci/vector-draw.c
+            src/buster/tools/ci/vector-draw.c
             .github/actions/vector-runtime
           sparse-checkout-cone-mode: false
 
@@ -197,7 +197,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         with:
           script: |
-            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$GITHUB_WORKSPACE/.vector-draw-script/tools/ci/vector-draw.c" -o "$RUNNER_TEMP/vector-draw-bin"
+            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$GITHUB_WORKSPACE/.vector-draw-script/src/buster/tools/ci/vector-draw.c" -o "$RUNNER_TEMP/vector-draw-bin"
             "$RUNNER_TEMP/vector-draw-bin" assign 1 16 4
             cat "$RUNNER_TEMP/vector-assignment"
 
@@ -246,7 +246,7 @@ jobs:
           path: .vector-draw-script
           persist-credentials: false
           sparse-checkout: |
-            tools/ci/claim-race.c
+            src/buster/tools/ci/claim-race.c
             .github/actions/vector-runtime
           sparse-checkout-cone-mode: false
 
@@ -254,7 +254,7 @@ jobs:
         uses: ./.vector-draw-script/.github/actions/vector-runtime
         with:
           script: |
-            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$GITHUB_WORKSPACE/.vector-draw-script/tools/ci/claim-race.c" -o "$RUNNER_TEMP/claim-race"
+            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$GITHUB_WORKSPACE/.vector-draw-script/src/buster/tools/ci/claim-race.c" -o "$RUNNER_TEMP/claim-race"
             "$RUNNER_TEMP/claim-race" --self-test
             "$VECTOR_ARTIFACT_NODE" "$VECTOR_ARTIFACT_HELPER" list > "$RUNNER_TEMP/artifact-names"
             "$RUNNER_TEMP/claim-race" judge "$RUNNER_TEMP/race" "$GITHUB_RUN_ATTEMPT" < "$RUNNER_TEMP/artifact-names"

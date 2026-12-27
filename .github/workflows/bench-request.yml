@@ -36,7 +36,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/bench-request-worker.c -o "$RUNNER_TEMP/bench-request"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/bench-request-worker.c -o "$RUNNER_TEMP/bench-request"
           "$RUNNER_TEMP/bench-request" probe "$RUNNER_TEMP/bench-probe"
 
   request:
@@ -64,7 +64,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BENCH_PROBE_PIN: ${{ needs.probe.outputs.revision_pin }}
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/bench-request-worker.c -o "$RUNNER_TEMP/bench-request"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/bench-request-worker.c -o "$RUNNER_TEMP/bench-request"
           "$RUNNER_TEMP/bench-request" request "$RUNNER_TEMP/bench-request"
       - name: Retain the immutable request data
         if: steps.request.outputs.accepted == 'true'

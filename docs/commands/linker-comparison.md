@@ -10,7 +10,7 @@ Run commands from the repository root. Follow the [shared agent rules](../../AGE
 ## Use
 
 ```sh
-clang -O2 tools/wavefront/wf_bench.c -o build/wf_bench -lm
+clang -O2 src/buster/tools/dev/bench.c -o build/wf_bench -lm
 build/wf_bench --linker build build/linker-6269 /tmp/wf-inputs   # inputs: fetch-pinned wavefront /tmp/wf-inputs
 build/wf_bench --linker send build/linker-6269 claude-6269 "Linker: base modules (#6269)" https://github.com/buster14a/buster/issues/6269
 build/wf_bench --linker report build/linker-6269                 # 0 every row within 1%, 1 not, 3 not finished
@@ -110,7 +110,7 @@ a number that the harness doesn't write. Anything else is timed again, and a com
 - **The CPUs** are checked too. A hold that may not use all of the machine, or that can't take CPU 2, times nothing.
 
 **The places have to differ in fact.** `build` ends if one of the linker's hot functions
-(`tools/wavefront/wf_hot_functions.h`) has the same place in its line in two of the four. By hand, for any linked
+(`src/buster/tools/dev/hot_functions.h`) has the same place in its line in two of the four. By hand, for any linked
 executables of `buster-ld`:
 
 ```sh

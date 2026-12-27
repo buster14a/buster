@@ -218,7 +218,7 @@ after rescan even when the last source token is `)`.
   #endif
   ```
 
-  Joining the active tokens first would produce 42. The [serial fixture](../tests/wavefront/values/pp_runs.c)
+  Joining the active tokens first would produce 42. The [serial fixture](../src/samples/compiler/values/pp_runs.c)
   checks both cases, aliases, a pasted name, a digraph directive and a header.
 - **A directive inside an already open argument list** has undefined behavior in C17 (6.10.3p11). Where
   the engine accepts it, hand the stretch back to the serial path, starting before the call and including
@@ -461,8 +461,8 @@ two passes and the rest over eight is 6.4 to 6.9 times. What makes them optimist
    takes 354 M without a replay.
 4. **Text in any order** gives the serial engine's tokens on every corpus of `wf_gates` and under shuffled schedules.
    Compare spelling, token kinds, whitespace needed for stringification and source locations. The serial
-   [`pp_runs`](../tests/wavefront/values/pp_runs.c), [`counter_if`](../tests/wavefront/values/counter_if.c)
-   and [pragma checks](../tools/wavefront/wf_gates_values.c) supply inputs for a future shuffled test.
+   [`pp_runs`](../src/samples/compiler/values/pp_runs.c), [`counter_if`](../src/samples/compiler/values/counter_if.c)
+   and [pragma checks](../src/tests/compiler/gates_values.c) supply inputs for a future shuffled test.
    - Force a tile cut before `(`, then put a directive or header end there instead. Exercise a name produced
      by rescan, and separately compare the engine's behavior on an already open call.
    - Change a nested lookup from absent to defined, undefined and restored without changing the outer macro.

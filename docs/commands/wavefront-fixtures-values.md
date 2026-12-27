@@ -1,12 +1,12 @@
 # Wavefront value fixtures: types, constants and initializers
 
-Fixtures of `tests/wavefront/values/`, which the `self` gate runs: each unit is built by `buster-wf-cc`
+Fixtures of `src/samples/compiler/values/`, which the `self` gate runs: each unit is built by `buster-cc`
 and by clang, linked with the same clang-built harness, and must print clang's values. The others are under
 [text and preprocessing](wavefront-fixtures-text.md) and [expressions, calls and code](wavefront-fixtures-code.md).
 Part of [the wavefront guide](wavefront.md).
 
 ```sh
-./build/wf_gates --fixture values build/buster-wf-cc clang
+./build/wf_gates --fixture values build/buster-cc clang
 ```
 
 - `long_double.c` ([#5559](https://github.com/buster14a/buster/issues/5559)): `l`/`L` floating constants have
@@ -106,7 +106,7 @@ Part of [the wavefront guide](wavefront.md).
   as not a compile-time constant. The `values` suite also wants the relocations in `.rela.tdata` alone, and
   `wf_opt_b1_test`'s `tls_addr` case checks that the B1 IR gives them to the right objects. `tls_label.c` replaces
   elements of thread-local and shared label tables whose relocations have the same indexes: a fix-up's `is_tls`
-  chooses its table. Both fixtures also run as `buster-wf-opt -O2` compiles them.
+  chooses its table. Both fixtures also run as `buster-opt -O2` compiles them.
 - `label_diff.c` ([#5857](https://github.com/buster14a/buster/issues/5857)): GNU label addresses in static
   initializers. `&&a` is an `R_X86_64_64` relocation, as before, now with `+ n` or `- n` too; `&&a - &&b` is a
   constant with no relocation. Both go through `wf_eval_global_addr_cold`, so parentheses, casts and constant
@@ -124,9 +124,14 @@ Part of [the wavefront guide](wavefront.md).
   static initializer that computes with labels (`wf_opt_b1_test`'s `label_diff_refusal`).
 - `label_table.c` ([#6065](https://github.com/buster14a/buster/issues/6065)): static tables of label addresses. One is
   changed by a call that the next call has to see, one leaves its function as threaded interpreters do, and others have
-  the address of an entry taken, an entry read, entries without a label or volatile ones. The optimizer keeps a table in
-  the frame only if nothing can tell (`wf_b1d_table_may_move`): a `const` one that is only subscripted, or one that only
-  `goto *table[i];` uses. The `opt` gate counts the seven functions with `-O0`'s code.
+  the address of an entry taken, an entry read, entries without a label or volatile ones. There is also a scalar
+  label address and a mixed initializer in a function called before its definition. The `opt` gate requires all
+  of these to compile on the optimizing path.
+  B1 uses the ordinary static initializer reader. In `reloc 0:blockaddr @run bb3`, the target names a function
+  and an address-taken block in it. The binary form uses `SYM_NONE` with the function symbol in the low half
+  of the addend and the block in the high half. K-Emit returns the indirect edge's label, including its moves.
+  After branch sizing, the object writer relocates the table entry against `.text` at that label. Offsets,
+  differences and thread-local tables still take the ordinary driver's code and appear in `--opt-report`.
 - `array_typedef_ptr.c` ([#5589](https://github.com/buster14a/buster/issues/5589)): `T*` where `T` is an array
   typedef points to the whole array, as `elem (*)[N]` does: `sizeof *p`, its stride, `*p` decaying, a row pointer
   `r[i][j]`, a `va_list*` helper, `va_start(*p, n)` on a heap `va_list` and `longjmp(*j, v)` through a `jmp_buf*`.
@@ -148,12 +153,12 @@ Part of [the wavefront guide](wavefront.md).
   ([#6263](https://github.com/buster14a/buster/issues/6263)), and `#if`'s shifts out of range and unevaluated divisions by
   zero ([#6226](https://github.com/buster14a/buster/issues/6226)). A macro's constant above `LONG_MAX` with an `L` or `LL`
   suffix is unsigned, and `0x80000000`, an `unsigned int` elsewhere, is an `intmax_t` in `#if`
-  ([#6212](https://github.com/buster14a/buster/issues/6212)). The `self` gate compares `buster-wf-opt`'s objects at
+  ([#6212](https://github.com/buster14a/buster/issues/6212)). The `self` gate compares `buster-opt`'s objects at
   `-O0` and `-O2` too. The refusals, such as `#if 1 / 0` and `case 2.0:`, are in `diag/errors.txt`.
 - `nan_fold.c` ([#6266](https://github.com/buster14a/buster/issues/6266)): NaNs in folded `float`, `double`,
   `long double`, `__float128` and complex constants, bit for bit. `wf_real_binary` gives an invalid operation
   (`0.0 / 0.0`, infinity minus infinity, `0.0` times infinity) clang's positive quiet NaN, not x86's negative
-  one, and passes a NaN operand on with its sign, the first of two. The `self` gate compares `buster-wf-opt`'s objects
+  one, and passes a NaN operand on with its sign, the first of two. The `self` gate compares `buster-opt`'s objects
   at `-O0` and `-O2` too. Finite results, zeros and infinities are controls. NaNs with a payload and signaling ones
   aren't covered: no initializer that the engine folds makes one. Code that runs keeps the instruction's NaN.
   For run-time comparisons, `wf_opt_b1_test --op-families` checks `predicate_values` (#6075). B1 can reuse
@@ -161,10 +166,10 @@ Part of [the wavefront guide](wavefront.md).
   also reverses its answer for unordered operands. The test includes a NaN and a shared comparison.
 - `complex_fold.c` ([#6274](https://github.com/buster14a/buster/issues/6274)): folded complex `+ - * /` in `float`, `double` and
   `long double`, bit for bit with clang: rounding at each step, divisors whose squares leave the type's range, infinities and
-  zeros. `buster-wf-opt`'s objects too.
+  zeros. `buster-opt`'s objects too.
 - `float_once.c` ([#6263](https://github.com/buster14a/buster/issues/6263)): literals of all four types are rounded once, by each
   way that they become tokens: middles between two values, both sides of the least ones, and more than 60 characters.
-  `buster-wf-opt`'s objects too.
+  `buster-opt`'s objects too.
 - `uint_fold.c` ([#5495](https://github.com/buster14a/buster/issues/5495)): integer constant expressions with
   unsigned and 64-bit operands in static initializers, case labels, enumerators and array sizes. Each value has its type (an
   `INT64` literal's pool type, `sizeof`, `_Alignof` and `offsetof` unsigned long, a cast its type) and is kept as that type
@@ -236,7 +241,7 @@ Part of [the wavefront guide](wavefront.md).
     index's addresses with those of the plain look (`wf_test_reloc_index`), and `init_outer.c` has the values.
   - **Without braces**, a union takes one value or one member's: `wf_init_field_after_cold` steps every walk behind it,
     also when it starts with a bit-field or holds an anonymous struct.
-  - `buster-wf-opt` refuses a function where a designator changes a union's member, or may, so it gets `-O0`'s code.
+  - `buster-opt` refuses a function where a designator changes a union's member, or may, so it gets `-O0`'s code.
 - `wide.c` (#5310): constant byte offsets at and past the signed 32-bit limit, from a literal subscript
   (pointer, stack array, global array, a pointer held in a frame slot or a global), pointer `+`/`-` a
   constant, `+=`/`-=`, and a member offset after a subscript. The final displacement is computed at full
@@ -330,7 +335,7 @@ Part of [the wavefront guide](wavefront.md).
   `-pie`, too: below 4 GB a sum that was cut to 32 bits doesn't show.
 - `attr_front.c` ([#6423](https://github.com/buster14a/buster/issues/6423)): attributes in front of a declaration in a body
   (`aligned`, `cleanup`, `unused`, several lists, static objects, typedefs, functions), at eight depths of the stack, and those
-  that belong to a statement or a label. `buster-wf-cc` once lost all but `cleanup`.
+  that belong to a statement or a label. `buster-cc` once lost all but `cleanup`.
 - `function_truth.c` ([#6423](https://github.com/buster14a/buster/issues/6423)): whether a function is there, in 31 forms
   (`!f`, `if (f)`, `f && x`, `_Bool b = f`, `f == 0`, `f ?: g` and so on) for a function of another unit, one that is weak and
   missing, one that is weak and there, one of the unit, a weak one of the unit, a static one, and two that the unit defines below

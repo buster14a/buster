@@ -1,18 +1,18 @@
 # Skipping periods of counted integer loops
 
-`buster-wf-opt -O2 -fperiodic-loops` can finish a loop whose counters never return
+`buster-opt -O2 -fperiodic-loops` can finish a loop whose counters never return
 to an earlier value. It proves which changes to those counters leave the next
 step's decisions unchanged. A runtime test then looks for **that relation**
 between two states of this invocation. When it holds, the program computes
 all the skipped updates, including changes in the cost of each period.
 
 The option is experimental and off by default. It affects generated programs
-at optimization levels above zero. The lean `buster-wf-cc` path is separate.
+at optimization levels above zero. The lean `buster-cc` path is separate.
 Build the [optimizing driver](commands/wavefront.md) and try the fixture.
 
 ```sh
-build/buster-wf-opt -O2 -fperiodic-loops --opt-verify --opt-strict --opt-report \
-    -DBUSTER_TEST_LONG -c tests/wavefront/opt_exec/periodic.c -o build/periodic.o
+build/buster-opt -O2 -fperiodic-loops --opt-verify --opt-strict --opt-report \
+    -DBUSTER_TEST_LONG -c src/samples/compiler/opt/exec/periodic.c -o build/periodic.o
 clang -no-pie build/periodic.o -o build/periodic
 timeout 5 build/periodic
 ```
@@ -182,7 +182,7 @@ divisor or valid table pointers.
 
 ## Scope and implementation
 
-[The pass](../src/buster/compiler/c_wavefront_opt_period.c) accepts one loop
+[The pass](../src/buster/compiler/opt/period.c) accepts one loop
 in four or five blocks, with a straight entry, a pre-test, a straight body,
 an optional increment block and a return. There must be 2–8 initialized
 32- or 64-bit integer homes, at most 128 original rows, no phis and one
@@ -197,13 +197,13 @@ The pass refuses an expensive proof or a full temporary buffer. It allows
 at most 16 tests, eight terms in the remaining tests, 16 terms including
 the correction, and rejects an induction-only test wider than 24 bits.
 The generated graph can add at most eight blocks and 320 instructions.
-[Code generation](../src/buster/compiler/c_wavefront_opt_codegen.c) uses
+[Code generation](../src/buster/compiler/opt/codegen.c) uses
 an arena copy of B1, rebuilds its edges and loop information, then restores
 the original for the inliner. With `--opt-verify` both B1 graphs and the
 selected B2 result are checked. The verifier checks the IR and lowering.
 The semantic evidence comes from the proof and execution tests.
 
-[The execution fixture](../tests/wavefront/opt_exec/periodic.c) covers
+[The execution fixture](../src/samples/compiler/opt/exec/periodic.c) covers
 feedback that would fool a one-index match, third differences, wrap in
 and beyond the observed period, descending counters, short calls, null
 pointers on empty ranges and huge counts. Runs of 2⁶⁰ turns, which end only if

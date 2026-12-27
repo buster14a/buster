@@ -1,6 +1,6 @@
 # Linker options
 
-`linker_options.c` parses the output options `link-foreign` takes as raw
+`linker/options.c` parses the output options `link-foreign` takes as raw
 linker arguments, with the meaning GNU ld gives them. The C driver,
 which also forwarded them from `-Wl,a,b,...` and `-Xlinker ARG` and from the
 driver's own `-rpath DIRECTORY` (#1854), was deleted with the C compile path
@@ -54,7 +54,7 @@ to a system linker.
 
 ### INSERT scripts and symbol order (#5848)
 
-`foreign_place.c` places sections inside the fixed layout, which stays as it is
+`linker/place.c` places sections inside the fixed layout, which stays as it is
 for every other section. buster's own build uses both options for the start's
 code order ([build](commands/build.md#the-starts-code-order)).
 
@@ -127,6 +127,6 @@ publication. `old_dtags` selects the tag without changing the path bytes.
 ## Regression coverage
 
 The raw foreign-driver suite inspects both `DT_RUNPATH` and
-`DT_RPATH`. `foreign_place_test.c`, in `test-foreign`, links a program with an
+`DT_RPATH`. `tests/linker/place.c`, in `test-foreign`, links a program with an
 `INSERT` script and an ordering file, whose start checks the script's labels;
 with `--cross-check` lld must give the same orders.

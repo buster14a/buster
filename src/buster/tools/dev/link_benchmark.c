@@ -1,0 +1,1194 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+
+//
+// The link benchmark (docs/object-writer-and-linker.md, step 5 of "Plan"): what linking a generated program that calls
+// libc costs: writing its objects, and linking them with link-foreign and the linkers of the document's baselines, as
+// its appendix links them. It takes over the appendix's harness.
+//
+// Usage: build/compiler benchmark-link [--functions LIST [--filler N]] [--seed N] [--directory PATH] [--cpus LIST]
+//                                      [--linkers LIST] [--runs N] [--kinds LIST] [--no-linker-fork] [--keep]
+//
+// Run it under the 9700X's lock without taskset: it pins the objects' lanes, one to each CPU of --cpus (CPU 2 by
+// default, so one lane), and the linkers' runs on one thread to the first of them, and leaves the linkers' other runs
+// every CPU this process may use. The programs call libc, generated as benchmark-executable generates its programs but
+// without SIZE32 and SIZE64, which wild 0.10 doesn't link: by default link_benchmark_default_programs, of hello world's
+// and tcc's output sizes and of synth's shape, or with --functions a program of each count of workers, of up to
+// --filler filler instructions each (8 by default). Each is linked as each kind of --kinds (dynamic, static, static-pie
+// and shared, a list; every kind by default): a dynamic PIE against libc.so.6, a static executable against libc.a, a
+// static PIE against libc.a and a shared library. For each, into a directory of its own under --directory (TMPDIR or
+// /tmp by default):
+//   - The objects: each unit's, as -c writes them, by object_prepare and object_write_units on the same lanes, over the
+//     files of the run before, with their bytes, symbols and relocations.
+//   - Each linker of --linkers (by default ld.bfd, ld.lld, mold, wild, link-foreign, and link-foreign without the merging
+//     that it and the others do by default) links the objects with the appendix's command, the clang driver's with the matched options: --hash-style=gnu --build-id --eh-frame-hdr -m elf_x86_64
+//     -z now --no-gc-sections, -pie and the loader, Scrt1.o, crti.o and crtbeginS.o, -L for GCC's directory and
+//     libc.so's, the objects, -lgcc --as-needed -lgcc_s --no-as-needed -lc -lgcc --as-needed -lgcc_s --no-as-needed,
+//     then crtendS.o and crtn.o. A static executable's is the driver's -static one: -static, crt1.o, crti.o and
+//     crtbeginT.o, -L for GCC's directory and libc.a's, the objects, --start-group -lgcc -lgcc_eh -lc --end-group, then
+//     crtend.o and crtn.o; and a static PIE's its -static-pie one: -static -pie --no-dynamic-linker -z text, rcrt1.o,
+//     crti.o and crtbeginS.o, the same -L options, objects and group, then crtendS.o and crtn.o. Each figure is the
+//     wall time from posix_spawn to the wait's return, as the caller sees it: the median of the runs after a warm-up,
+//     with a pause before each, over the output of the run before. Each linker runs with its own threads, and on one
+//     (lld's --threads=1, mold's and wild's --no-threads; GNU ld has one anyway). link-foreign, this executable's own
+//     linker of other compilers' objects (#86, #394), takes the same command line as a process of its own, for every
+//     kind: by default, on the lanes its objects' bytes pay for (#594), its threads; with --lanes=8, the most it takes
+//     by default; and with --lanes=1 on every CPU, as its threads run, and pinned, as one thread runs: its default runs
+//     one lane below the bytes that pay for more, and the 9700X's cores but CPU 2 run a short link up to 60% slower
+//     (LinkBenchmarkWay). Then one more run, with --no-fork for
+//     mold and wild, which otherwise fork to leave their teardown to a child, through the helper
+//     (link_benchmark_rusage): its page faults and its peak resident set. A program that does nothing, run the same way
+//     first, shows the least the helper can count.
+// One group of --cpus lanes runs every object write of the command. Its startup and shutdown are outside their
+// timings; the linkers' wall times include starting each linker process.
+// The runs after each warm-up are the appendix's: BUSTER_LINK_BENCHMARK_RUNS with a pause of 20 ms, or for an output
+// past BUSTER_LINK_BENCHMARK_LARGE_BYTES BUSTER_LINK_BENCHMARK_LARGE_RUNS with 200 ms, and GNU ld's
+// BUSTER_LINK_BENCHMARK_SLOW_RUNS with 500 ms; --runs N sets every count. Every program written must run and print what
+// the program's model predicts; wild doesn't link the static executable or the static PIE of a program whose .tbss is
+// more aligned than its .tdata, whose TLS segment wild 0.10 may start off its alignment (link_benchmark_wild_tls).
+// --no-linker-fork includes mold's and wild's teardown in each measured run, and --keep leaves the directory. The exit
+// status is 1 if the arguments are invalid, a runtime doesn't import, the lanes don't start, a link fails, or a program
+// doesn't print what it should.
+
+#include <tests/paths.h>
+#include <buster/isa.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+// OS-dependent includes
+#include <time.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <spawn.h>
+#include <unistd.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/uio.h>
+#include <sys/wait.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
+
+extern char** environ;
+
+typedef struct String8 String8;
+struct String8
+{
+    char* pointer;
+    uint64_t length;
+};
+
+#include <buster/lane.c>
+#include <buster/linker/link.c>
+// The snapshot's hash is linker/write.c's.
+#include <buster/linker/import.c>
+#include <buster/linker/runtime.c>
+#include <tests/linker/link_program.c>
+#include <buster/linker/write.c>
+
+#define BUSTER_LINK_BENCHMARK_PATH_BYTES 4096
+#define BUSTER_LINK_BENCHMARK_MAX_PROGRAMS 16
+#define BUSTER_LINK_BENCHMARK_MAX_RUNS 1001
+// The appendix's runs after a warm-up and the pauses before them: for an output past BUSTER_LINK_BENCHMARK_LARGE_BYTES
+// the large ones, and GNU ld's slow ones.
+#define BUSTER_LINK_BENCHMARK_RUNS 41
+#define BUSTER_LINK_BENCHMARK_LARGE_RUNS 11
+#define BUSTER_LINK_BENCHMARK_SLOW_RUNS 5
+#define BUSTER_LINK_BENCHMARK_LARGE_BYTES (4ull << 20)
+#define BUSTER_LINK_BENCHMARK_PAUSE_MILLISECONDS 20
+#define BUSTER_LINK_BENCHMARK_LARGE_PAUSE_MILLISECONDS 200
+#define BUSTER_LINK_BENCHMARK_SLOW_PAUSE_MILLISECONDS 500
+// Binding's arrays and dynamic_inputs', the marks' copies of a link's columns, and the objects' units.
+#define BUSTER_LINK_BENCHMARK_ARENA_BYTES (1ull << 30)
+// Workers per unit, as benchmark-executable's programs have them: synth's translation units have 200 functions.
+#define BUSTER_LINK_BENCHMARK_UNIT_FUNCTIONS 200
+// The most arguments a linker's command has besides the objects, with the null that ends them, and the arguments before
+// it that run it through the helper (link_benchmark_rusage).
+#define BUSTER_LINK_BENCHMARK_ARGUMENTS 48
+#define BUSTER_LINK_BENCHMARK_HELPER_ARGUMENTS 5
+// How much of a failed link's standard error to show.
+#define BUSTER_LINK_BENCHMARK_ERROR_BYTES 600
+
+// A program to link: its workers, and the most filler instructions each has (LinkProgramOptions.filler).
+typedef struct LinkBenchmarkProgram LinkBenchmarkProgram;
+struct LinkBenchmarkProgram
+{
+    uint32_t functions;
+    uint32_t filler;
+};
+
+// Programs with outputs about the size of hello world's (6-16 KB) and tcc's (440 KB), and one of synth's shape: its
+// 102,400 functions in 512 units, whose code with up to 64 filler instructions a worker comes to 44 MB of output where
+// synth's comes to 46.
+static const LinkBenchmarkProgram link_benchmark_default_programs[] = {
+    {
+        .functions = 1,
+        .filler = 8,
+    },
+    {
+        .functions = 2000,
+        .filler = 8,
+    },
+    {
+        .functions = 102400,
+        .filler = 64,
+    },
+};
+
+// The linkers the appendix measured.
+typedef struct LinkBenchmarkLinker LinkBenchmarkLinker;
+struct LinkBenchmarkLinker
+{
+    const char* name;
+    // The option that makes it link on one thread, or 0 if it has only one.
+    const char* one_thread;
+    // The option that keeps it from forking, or 0 if it doesn't fork.
+    const char* no_fork;
+    // Whether its runs for an output past BUSTER_LINK_BENCHMARK_LARGE_BYTES are the slow ones.
+    bool slow;
+    // The option that makes it link on the most threads it takes by default, which it then takes whatever its link, or 0:
+    // link-foreign's --lanes=8, beside its default, the lanes its objects' bytes pay for (#594).
+    const char* most_threads;
+    // That way's name in the report.
+    const char* most_name;
+    // Whether it also links on one thread on every CPU this process may use, as its threads' runs place it: link-foreign,
+    // whose default runs one lane below the bytes that pay for more, wherever the scheduler puts it.
+    bool one_unpinned;
+    // Whether it is link-foreign with --no-merge-strings and --no-dedup-unwind.
+    bool plain;
+};
+
+// The ways a linker links the objects: with its own threads, as it takes them by default; with the most it takes by
+// default (LinkBenchmarkLinker.most_threads); on one thread on every CPU this process may use (one_unpinned); and on one
+// thread pinned to the first of --cpus. On the 9700X a link of a few milliseconds on one thread takes up to 60% longer
+// placed by the scheduler than pinned to CPU 2, the one core with the performance governor (#594), so a linker's default
+// that runs one thread compares with the third.
+typedef enum LinkBenchmarkWay
+{
+    LINK_BENCHMARK_WAY_THREADS,
+    LINK_BENCHMARK_WAY_MOST,
+    LINK_BENCHMARK_WAY_ONE_UNPINNED,
+    LINK_BENCHMARK_WAY_ONE,
+    LINK_BENCHMARK_WAYS,
+} LinkBenchmarkWay;
+
+static const LinkBenchmarkLinker link_benchmark_linkers[] = {
+    {
+        .name = "ld.bfd",
+        .one_thread = 0,
+        .no_fork = 0,
+        .slow = true,
+    },
+    {
+        .name = "ld.lld",
+        .one_thread = "--threads=1",
+        .no_fork = 0,
+        .slow = false,
+    },
+    {
+        .name = "mold",
+        .one_thread = "--no-threads",
+        .no_fork = "--no-fork",
+        .slow = false,
+    },
+    {
+        .name = "wild",
+        .one_thread = "--no-threads",
+        .no_fork = "--no-fork",
+        .slow = false,
+    },
+    // This executable's own foreign linker (#86, #394), as a process of its own: by default on the lanes its objects'
+    // bytes pay for, on a lane per core of the 9700X, or on one.
+    {
+        .name = "link-foreign",
+        .one_thread = "--lanes=1",
+        .no_fork = 0,
+        .slow = false,
+        .most_threads = "--lanes=8",
+        .most_name = "8 lanes",
+        .one_unpinned = true,
+    },
+    // The same without what it and the others do by default: each string literal and each CIE as often as its objects have it.
+    {
+        .name = "link-foreign-plain",
+        .one_thread = "--lanes=1",
+        .no_fork = 0,
+        .slow = false,
+        .plain = true,
+    },
+};
+
+#define BUSTER_LINK_BENCHMARK_LINKERS BUSTER_ARRAY_LENGTH(link_benchmark_linkers)
+
+// Each kind's name in --kinds, and what its links are.
+static const char* const link_benchmark_kind_names[RUNTIME_KINDS] = {
+    [RUNTIME_KIND_DYNAMIC] = "dynamic",
+    [RUNTIME_KIND_STATIC] = "static",
+    [RUNTIME_KIND_STATIC_PIE] = "static-pie",
+    [RUNTIME_KIND_SHARED] = "shared",
+    [RUNTIME_KIND_NO_PIE] = "no-pie",
+};
+
+static const char* const link_benchmark_kind_links[RUNTIME_KINDS] = {
+    [RUNTIME_KIND_DYNAMIC] = "a dynamic PIE",
+    [RUNTIME_KIND_STATIC] = "a static executable",
+    [RUNTIME_KIND_STATIC_PIE] = "a static PIE",
+    [RUNTIME_KIND_SHARED] = "a shared library",
+    [RUNTIME_KIND_NO_PIE] = "a position-dependent dynamic executable",
+};
+
+typedef struct LinkBenchmarkSettings LinkBenchmarkSettings;
+struct LinkBenchmarkSettings
+{
+    uint64_t seed;
+    // The directory of the outputs and the objects.
+    const char* directory;
+    // The objects' lanes' CPUs, the first of which the linkers' runs on one thread take, and how many.
+    uint32_t cpus[BUSTER_LANE_MAX_COUNT];
+    uint32_t lanes;
+    // The CPUs this process may use, which the linkers' other runs have, and how many.
+    uint64_t allowed[BUSTER_LANE_CPU_MASK_WORDS];
+    uint32_t allowed_count;
+    // The linkers of link_benchmark_linkers to run, a bit each.
+    uint32_t linkers;
+    // The runs after each warm-up, or 0 for the appendix's.
+    uint64_t runs;
+    bool no_linker_fork;
+    // The kinds of link to measure, a dynamic PIE's, a static executable's, a static PIE's and a shared library's
+    // (--kinds), and each one's runtime's files, found once: the linkers' inputs come from its paths.
+    bool kinds[RUNTIME_KINDS];
+    const Runtime* runtimes[RUNTIME_KINDS];
+    // With a shared library's kind, the program that loads one and runs its buster_library_main (dlopen), which clang
+    // builds in `work`.
+    char harness[BUSTER_LINK_BENCHMARK_PATH_BYTES];
+    // The directory made under `directory`, and its files: what a program run prints, its errors and the helper's
+    // counts (link_benchmark_rusage). With `keep`, they stay.
+    char work[BUSTER_LINK_BENCHMARK_PATH_BYTES];
+    char output_path[BUSTER_LINK_BENCHMARK_PATH_BYTES];
+    char error_path[BUSTER_LINK_BENCHMARK_PATH_BYTES];
+    char usage_path[BUSTER_LINK_BENCHMARK_PATH_BYTES];
+    bool keep;
+};
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Measuring
+
+static int link_benchmark_compare(const void* a, const void* b)
+{
+    const uint64_t x = *(const uint64_t*)a;
+    const uint64_t y = *(const uint64_t*)b;
+    return (x > y) - (x < y);
+}
+
+// The median of the values, in microseconds; sorts them, so that the first and the last are the least and the most.
+static double link_benchmark_median(uint64_t* values, uint64_t count)
+{
+    qsort(values, count, sizeof(uint64_t), link_benchmark_compare);
+    return (double)values[count / 2] / 1e3;
+}
+
+// The runs after a warm-up for an output of `bytes`: `runs` if it isn't 0, otherwise the appendix's.
+static uint32_t link_benchmark_run_count(uint64_t runs, uint64_t bytes, bool slow)
+{
+    const bool large = bytes > BUSTER_LINK_BENCHMARK_LARGE_BYTES;
+    const uint32_t appendix = !large ? BUSTER_LINK_BENCHMARK_RUNS : slow ? BUSTER_LINK_BENCHMARK_SLOW_RUNS : BUSTER_LINK_BENCHMARK_LARGE_RUNS;
+    return runs != 0 ? (uint32_t)runs : appendix;
+}
+
+// The pause before each run for an output of `bytes`, in milliseconds.
+static uint32_t link_benchmark_pause(uint64_t bytes, bool slow)
+{
+    const bool large = bytes > BUSTER_LINK_BENCHMARK_LARGE_BYTES;
+    return !large ? BUSTER_LINK_BENCHMARK_PAUSE_MILLISECONDS : slow ? BUSTER_LINK_BENCHMARK_SLOW_PAUSE_MILLISECONDS : BUSTER_LINK_BENCHMARK_LARGE_PAUSE_MILLISECONDS;
+}
+
+static void link_benchmark_sleep(uint32_t milliseconds)
+{
+    const struct timespec pause = {
+        .tv_sec = milliseconds / 1000,
+        .tv_nsec = (long)(milliseconds % 1000) * 1000000,
+    };
+    nanosleep(&pause, 0);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Running programs
+
+// Runs `arguments` (a program, found on PATH unless its name has a slash, and its arguments, ending with a null) with
+// its standard output and error in the files at `output_path` and `error_path`, and waits for it. Returns the
+// nanoseconds from before the spawn to the wait's return. *status gets its exit status, or -1 if it didn't start or
+// didn't exit; with `usage`, its rusage.
+static uint64_t link_benchmark_spawn(char* const* arguments, const char* output_path, const char* error_path, int* status, struct rusage* usage)
+{
+    posix_spawn_file_actions_t actions;
+    const bool initialized = posix_spawn_file_actions_init(&actions) == 0;
+    const bool ready = initialized && posix_spawn_file_actions_addopen(&actions, 1, output_path, O_WRONLY | O_CREAT | O_TRUNC, 0644) == 0 &&
+                       posix_spawn_file_actions_addopen(&actions, 2, error_path, O_WRONLY | O_CREAT | O_TRUNC, 0644) == 0;
+    struct rusage ignored;
+    int waited_status = 0;
+    pid_t child = 0;
+    const uint64_t start = executable_now();
+    const bool spawned = ready && posix_spawnp(&child, arguments[0], &actions, 0, arguments, environ) == 0;
+    const pid_t waited = spawned ? wait4(child, &waited_status, 0, usage != 0 ? usage : &ignored) : -1;
+    const uint64_t end = executable_now();
+    if (initialized)
+    {
+        posix_spawn_file_actions_destroy(&actions);
+    }
+    *status = spawned && waited == child && WIFEXITED(waited_status) ? WEXITSTATUS(waited_status) : -1;
+    return end - start;
+}
+
+// Up to `capacity` - 1 bytes of the file at `path` into `text`, with a NUL after them. Returns how many, or -1.
+static int64_t link_benchmark_read(const char* path, char* text, uint64_t capacity)
+{
+    const int file = open(path, O_RDONLY | O_CLOEXEC);
+    const ssize_t length = file >= 0 ? read(file, text, capacity - 1) : -1;
+    if (file >= 0)
+    {
+        close(file);
+    }
+    text[length > 0 ? length : 0] = 0;
+    return length;
+}
+
+// Whether the program at `path` exits with status 0 having printed `expected` (BUSTER_LINK_PROGRAM_OUTPUT_BYTES): a
+// shared library (`kind`) through the harness, which loads it and runs its buster_library_main.
+static bool link_benchmark_runs_as_predicted(const LinkBenchmarkSettings* settings, RuntimeKind kind, const char* path, const uint8_t* expected)
+{
+    const bool library = kind == RUNTIME_KIND_SHARED;
+    char* arguments[] = {
+        library ? (char*)settings->harness : (char*)path,
+        library ? (char*)path : 0,
+        0,
+    };
+    int status = -1;
+    link_benchmark_spawn(arguments, settings->output_path, settings->error_path, &status, 0);
+    char printed[BUSTER_LINK_PROGRAM_OUTPUT_BYTES + 2];
+    const int64_t length = status == 0 ? link_benchmark_read(settings->output_path, printed, sizeof(printed)) : -1;
+    const bool result = length == BUSTER_LINK_PROGRAM_OUTPUT_BYTES && memcmp(printed, expected, BUSTER_LINK_PROGRAM_OUTPUT_BYTES) == 0;
+    if (!result)
+    {
+        printf("  %s: status %d, printed %lld bytes, not the program's output\n", path, status, (long long)length);
+    }
+    return result;
+}
+
+// Sets the calling thread's CPUs, which a program it spawns starts with.
+static bool link_benchmark_set_cpus(const uint64_t* mask)
+{
+    return syscall(SYS_sched_setaffinity, 0, BUSTER_LANE_CPU_MASK_WORDS * sizeof(uint64_t), mask) == 0;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The programs
+
+// A program's options, generated as a shared library for that kind (LinkProgramOptions.shared).
+static LinkProgramOptions link_benchmark_options(LinkBenchmarkProgram program, uint64_t seed, RuntimeKind kind)
+{
+    LinkProgramOptions result = link_program_default_options();
+    const uint32_t functions = program.functions;
+    const uint32_t units = functions / BUSTER_LINK_BENCHMARK_UNIT_FUNCTIONS;
+    result.seed = seed;
+    result.filler = program.filler;
+    result.functions = functions;
+    result.units = units > 4 ? units : 4;
+    result.globals = functions / 50 > 32 ? functions / 50 : 32;
+    result.absolute = false;
+    result.sizes = false;
+    result.libc = true;
+    result.shared = kind == RUNTIME_KIND_SHARED;
+    return result;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The linkers
+
+// The arguments of the objects' link by `linker` into `output`, the appendix's command for a dynamic PIE, or for a
+// static executable or a static PIE with the static runtime `runtime` (the clang driver's for -static and -static-pie),
+// with `one_thread` and `no_fork` (each 0 for none) after the matched options; `search` holds the two -L options.
+// `arguments` has room for BUSTER_LINK_BENCHMARK_ARGUMENTS and the objects. Returns how many, without the null that ends
+// them.
+static uint32_t link_benchmark_arguments(char** arguments, const LinkBenchmarkLinker* linker, const char* one_thread, const char* no_fork, const Runtime* runtime, char* const* search,
+                                         const char* const* objects, uint32_t object_count, const char* output)
+{
+    // The clang driver's group for -static and -static-pie, which links libc.a without libatomic.a: the programs need
+    // none of it.
+    static const char* const group[] = {
+        "--start-group",
+        "-lgcc",
+        "-lgcc_eh",
+        "-lc",
+        "--end-group",
+    };
+    // The driver's options for -static-pie.
+    static const char* const static_pie[] = {
+        "-static",
+        "-pie",
+        "--no-dynamic-linker",
+        "-z",
+        "text",
+    };
+    const bool static_link = runtime_kind_is_static(runtime->kind);
+    static const char* const matched[] = {
+        "--hash-style=gnu",
+        "--build-id",
+        "--eh-frame-hdr",
+        "-m",
+        "elf_x86_64",
+        "-z",
+        "now",
+        "--no-gc-sections",
+    };
+    static const char* const libraries[] = {
+        "-lgcc",
+        "--as-needed",
+        "-lgcc_s",
+        "--no-as-needed",
+        "-lc",
+        "-lgcc",
+        "--as-needed",
+        "-lgcc_s",
+        "--no-as-needed",
+    };
+    uint32_t count = 0;
+    const bool ours = linker->plain || strcmp(linker->name, "link-foreign") == 0;
+    arguments[count++] = ours ? (char*)"/proc/self/exe" : (char*)linker->name;
+    if (ours)
+    {
+        arguments[count++] = (char*)"link-foreign";
+    }
+    if (linker->plain)
+    {
+        arguments[count++] = (char*)"--no-merge-strings";
+        arguments[count++] = (char*)"--no-dedup-unwind";
+    }
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(matched); i += 1)
+    {
+        arguments[count++] = (char*)matched[i];
+    }
+    if (one_thread != 0)
+    {
+        arguments[count++] = (char*)one_thread;
+    }
+    if (no_fork != 0)
+    {
+        arguments[count++] = (char*)no_fork;
+    }
+    if (runtime->kind == RUNTIME_KIND_STATIC)
+    {
+        arguments[count++] = "-static";
+    }
+    else if (runtime->kind == RUNTIME_KIND_STATIC_PIE)
+    {
+        for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(static_pie); i += 1)
+        {
+            arguments[count++] = (char*)static_pie[i];
+        }
+    }
+    else if (runtime->kind == RUNTIME_KIND_SHARED)
+    {
+        arguments[count++] = "-shared";
+    }
+    else
+    {
+        arguments[count++] = runtime->kind == RUNTIME_KIND_NO_PIE ? "-no-pie" : "-pie";
+        arguments[count++] = "-dynamic-linker";
+        arguments[count++] = runtime->loader_path.pointer;
+    }
+    arguments[count++] = "-o";
+    arguments[count++] = (char*)output;
+    // A shared library's runtime has no start object.
+    if (runtime->kind != RUNTIME_KIND_SHARED)
+    {
+        arguments[count++] = runtime->object_paths[RUNTIME_OBJECT_START].pointer;
+    }
+    arguments[count++] = runtime->object_paths[RUNTIME_OBJECT_INIT_PROLOGUE].pointer;
+    arguments[count++] = runtime->object_paths[RUNTIME_OBJECT_BEGIN].pointer;
+    arguments[count++] = search[0];
+    arguments[count++] = search[1];
+    for (uint32_t i = 0; i < object_count; i += 1)
+    {
+        arguments[count++] = (char*)objects[i];
+    }
+    for (uint32_t i = 0; !static_link && i < BUSTER_ARRAY_LENGTH(libraries); i += 1)
+    {
+        arguments[count++] = (char*)libraries[i];
+    }
+    for (uint32_t i = 0; static_link && i < BUSTER_ARRAY_LENGTH(group); i += 1)
+    {
+        arguments[count++] = (char*)group[i];
+    }
+    arguments[count++] = runtime->object_paths[RUNTIME_OBJECT_END].pointer;
+    arguments[count++] = runtime->object_paths[RUNTIME_OBJECT_INIT_EPILOGUE].pointer;
+    arguments[count] = 0;
+    return count;
+}
+
+// What a linker's runs on its own threads or on one took.
+typedef struct LinkBenchmarkLinked LinkBenchmarkLinked;
+struct LinkBenchmarkLinked
+{
+    uint64_t times[BUSTER_LINK_BENCHMARK_MAX_RUNS];
+    uint32_t runs;
+    uint64_t output_bytes;
+    uint64_t faults;
+    uint64_t peak;
+};
+
+// Shows the start of what a failed run of `name` wrote to its standard error.
+static void link_benchmark_show_errors(const LinkBenchmarkSettings* settings, const char* name, int status)
+{
+    char errors[BUSTER_LINK_BENCHMARK_ERROR_BYTES + 1];
+    link_benchmark_read(settings->error_path, errors, sizeof(errors));
+    printf("  %s: status %d: %s\n", name, status, errors);
+}
+
+// The helper's mode, `benchmark-link --rusage OUTPUT ERRORS COMMAND...`: it runs COMMAND with its standard output and
+// error in the files OUTPUT and ERRORS, and prints its exit status, its page faults and its peak resident set in KB.
+// The linkers' counts come from it: posix_spawn's child shares the spawning process's memory until it execs, and Linux
+// then records that memory's peak resident set as the child's own, so a linker spawned by the benchmark would report
+// the benchmark's peak whenever its own was lower. The helper is this executable run again, whose peak is a few
+// megabytes.
+static int link_benchmark_rusage(int argc, char** argv)
+{
+    int status = -1;
+    struct rusage usage = { 0 };
+    const bool valid = argc >= 5;
+    if (valid)
+    {
+        link_benchmark_spawn(argv + 4, argv[2], argv[3], &status, &usage);
+        printf("%d %llu %llu\n", status, (unsigned long long)usage.ru_minflt + (unsigned long long)usage.ru_majflt, (unsigned long long)usage.ru_maxrss);
+    }
+    return valid ? 0 : 1;
+}
+
+// Runs `command` (with room for BUSTER_LINK_BENCHMARK_HELPER_ARGUMENTS before it) through the helper, which puts its
+// standard output and error in the settings' files: whether the helper counted it, with its exit status, its page
+// faults and its peak resident set in bytes.
+static bool link_benchmark_count(const LinkBenchmarkSettings* settings, char** command, int* status, uint64_t* faults, uint64_t* peak)
+{
+    char** arguments = command - BUSTER_LINK_BENCHMARK_HELPER_ARGUMENTS;
+    arguments[0] = "/proc/self/exe";
+    arguments[1] = "benchmark-link";
+    arguments[2] = "--rusage";
+    arguments[3] = (char*)settings->output_path;
+    arguments[4] = (char*)settings->error_path;
+    int helper_status = -1;
+    link_benchmark_spawn(arguments, settings->usage_path, "/dev/null", &helper_status, 0);
+    char counts[128];
+    unsigned long long fault_count = 0;
+    unsigned long long kilobytes = 0;
+    const bool result = helper_status == 0 && link_benchmark_read(settings->usage_path, counts, sizeof(counts)) > 0 &&
+                        sscanf(counts, "%d %llu %llu", status, &fault_count, &kilobytes) == 3;
+    *faults = fault_count;
+    *peak = kilobytes * 1024;
+    return result;
+}
+
+// One linker's links of the objects, one way (LinkBenchmarkWay): a warm-up, the runs with a pause before each, and one
+// more without forking, through the helper, which counts its page faults and its peak resident set; then its output,
+// which must print the program's output. The calling thread's CPUs are the process's, or on one pinned thread the first
+// of --cpus, while it runs them. `arguments` has room for BUSTER_LINK_BENCHMARK_HELPER_ARGUMENTS before the linker's.
+static bool link_benchmark_linker(const LinkBenchmarkSettings* settings, const Runtime* runtime, const LinkBenchmarkLinker* linker, LinkBenchmarkWay way,
+                                  char** arguments, char* const* search, const char* const* objects, uint32_t object_count, const char* output,
+                                  const uint8_t* expected, LinkBenchmarkLinked* linked)
+{
+    uint64_t pinned[BUSTER_LANE_CPU_MASK_WORDS] = { 0 };
+    pinned[settings->cpus[0] / 64] = 1ull << (settings->cpus[0] % 64);
+    bool result = link_benchmark_set_cpus(way == LINK_BENCHMARK_WAY_ONE ? pinned : settings->allowed);
+    const bool one_thread = way == LINK_BENCHMARK_WAY_ONE || way == LINK_BENCHMARK_WAY_ONE_UNPINNED;
+    const char* thread_option = one_thread ? linker->one_thread : way == LINK_BENCHMARK_WAY_MOST ? linker->most_threads : 0;
+    char** command = arguments + BUSTER_LINK_BENCHMARK_HELPER_ARGUMENTS;
+    const char* no_fork = settings->no_linker_fork ? linker->no_fork : 0;
+    link_benchmark_arguments(command, linker, thread_option, no_fork, runtime, search, objects, object_count, output);
+    int status = -1;
+    link_benchmark_spawn(command, settings->output_path, settings->error_path, &status, 0);
+    if (result && status != 0)
+    {
+        link_benchmark_show_errors(settings, linker->name, status);
+    }
+    result = result && status == 0;
+    struct stat written;
+    linked->output_bytes = result && stat(output, &written) == 0 ? (uint64_t)written.st_size : 0;
+    linked->runs = link_benchmark_run_count(settings->runs, linked->output_bytes, linker->slow);
+    const uint32_t pause = link_benchmark_pause(linked->output_bytes, linker->slow);
+    for (uint32_t run = 0; result && run < linked->runs; run += 1)
+    {
+        link_benchmark_sleep(pause);
+        linked->times[run] = link_benchmark_spawn(command, "/dev/null", "/dev/null", &status, 0);
+        result = status == 0;
+        if (!result)
+        {
+            printf("  %s: run %u of %u exited with status %d\n", linker->name, run + 1, linked->runs, status);
+        }
+    }
+    // The counts' run, through the helper.
+    link_benchmark_arguments(command, linker, thread_option, linker->no_fork, runtime, search, objects, object_count, output);
+    if (result)
+    {
+        link_benchmark_sleep(pause);
+    }
+    const bool counted = result && link_benchmark_count(settings, command, &status, &linked->faults, &linked->peak);
+    if (counted && status != 0)
+    {
+        link_benchmark_show_errors(settings, linker->name, status);
+    }
+    else if (result && !counted)
+    {
+        printf("  %s: the helper didn't count its run\n", linker->name);
+    }
+    result = counted && status == 0;
+    result = result && link_benchmark_runs_as_predicted(settings, runtime->kind, output, expected);
+    result = link_benchmark_set_cpus(settings->allowed) && result;
+    return result;
+}
+
+// Whether wild 0.10 may link a program's static executable or static PIE wrong: when .tbss is more aligned than .tdata,
+// it starts the TLS segment at .tdata's alignment, past a multiple of the segment's wherever the layout puts it there,
+// and glibc's static startup (a static PIE's too), which takes the image to start on the alignment, then faults (a C
+// program with a 16-aligned zero thread-local beside an 8-aligned one shows it; GNU ld, lld, mold and link-foreign
+// start the segment aligned). libc.a's .tdata is aligned to 8.
+static bool link_benchmark_wild_tls(const Link* link)
+{
+    uint32_t tdata = 3;
+    uint32_t tbss = 0;
+    for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
+    {
+        const uint8_t class = link->atoms.class[atom];
+        const uint32_t log2 = link->atoms.alignment_log2[atom];
+        tdata = class == BUSTER_LINK_CLASS_TDATA && log2 > tdata ? log2 : tdata;
+        tbss = class == BUSTER_LINK_CLASS_TBSS && log2 > tbss ? log2 : tbss;
+    }
+    return tbss > tdata;
+}
+
+// The program's objects written into the work directory's objects, and linked there by each linker of the settings as
+// a dynamic PIE, a static executable, a static PIE or a shared library by `kind`. With `known`, the program's output
+// must be `expected`, which otherwise it sets. A static executable or static PIE that wild may link wrong (link_benchmark_wild_tls) isn't linked
+// by it.
+static bool link_benchmark_linkers_on(const LinkBenchmarkSettings* settings, RuntimeKind kind, LinkBenchmarkProgram linked_program, uint8_t* expected, bool known)
+{
+    const char* directory = settings->work;
+    const bool keep = settings->keep;
+    const LinkProgramOptions options = link_benchmark_options(linked_program, settings->seed, kind);
+    const uint32_t units = options.units;
+    LinkProgram program = { 0 };
+    Arena arena = arena_reserve(BUSTER_LINK_BENCHMARK_ARENA_BYTES);
+    const uint64_t path_room = (uint64_t)units * BUSTER_LINK_BENCHMARK_PATH_BYTES;
+    char* path_bytes = calloc(path_room + 2 * BUSTER_LINK_BENCHMARK_PATH_BYTES, 1);
+    char** paths = calloc(units, sizeof(char*));
+    char** arguments = calloc((uint64_t)units + BUSTER_LINK_BENCHMARK_ARGUMENTS + BUSTER_LINK_BENCHMARK_HELPER_ARGUMENTS, sizeof(char*));
+    LinkBenchmarkLinked* linked = calloc(1, sizeof(LinkBenchmarkLinked));
+    char objects_directory[BUSTER_LINK_BENCHMARK_PATH_BYTES];
+    snprintf(objects_directory, sizeof(objects_directory), "%s/objects", directory);
+    bool result = arena.base != 0 && path_bytes != 0 && paths != 0 && arguments != 0 && linked != 0;
+    result = result && (mkdir(objects_directory, 0777) == 0 || errno == EEXIST);
+    result = result && link_program_generate(&program, options);
+    if (!result)
+    {
+        printf("  the objects: %s\n", program.problem != 0 ? program.problem : "out of memory, or no directory for them");
+    }
+    else if (known && memcmp(program.output, expected, BUSTER_LINK_PROGRAM_OUTPUT_BYTES) != 0)
+    {
+        printf("  the objects: the program generated again prints something else\n");
+        result = false;
+    }
+    else
+    {
+        memcpy(expected, program.output, BUSTER_LINK_PROGRAM_OUTPUT_BYTES);
+    }
+    char* names = path_bytes != 0 ? path_bytes + path_room : 0;
+    // The objects: clang's, copied where the linkers read them.
+    uint64_t object_bytes = 0;
+    for (uint32_t unit = 0; result && unit < units; unit += 1)
+    {
+        paths[unit] = path_bytes + (uint64_t)unit * BUSTER_LINK_BENCHMARK_PATH_BYTES;
+        snprintf(paths[unit], BUSTER_LINK_BENCHMARK_PATH_BYTES, "%s/unit_%u.o", objects_directory, unit);
+        struct stat status;
+        result = link_program_copy_object(&program, unit, paths[unit]) && stat(paths[unit], &status) == 0;
+        object_bytes += result ? (uint64_t)status.st_size : 0;
+    }
+    if (result)
+    {
+        printf("  %-24s %u files of %llu bytes, %u atoms, %u symbols, %u fixups\n", "objects", units, (unsigned long long)object_bytes, program.link.atoms.count - 1,
+               program.link.symbols.count - 1, program.link.fixups.count - 1);
+    }
+    else
+    {
+        printf("  the objects: can't copy them to %s\n", objects_directory);
+    }
+    const bool wild_wrong = result && runtime_kind_is_static(kind) && link_benchmark_wild_tls(&program.link);
+    // The linkers get the memory the program had.
+    link_program_release(&program);
+    // The -L options: GCC's directory and libc.so's, or for a static executable or a static PIE libc.a's.
+    const Runtime* runtime = settings->runtimes[kind];
+    char* search[2] = {
+        names,
+        names != NULL ? names + BUSTER_LINK_BENCHMARK_PATH_BYTES : NULL,
+    };
+    const String8 script = runtime_kind_is_static(kind) ? runtime->archives[runtime->archive_count - 1].path : runtime->libc_script;
+    uint64_t directory_length = script.length;
+    while (directory_length > 0 && script.pointer[directory_length - 1] != '/')
+    {
+        directory_length -= 1;
+    }
+    if (result)
+    {
+        snprintf(search[0], BUSTER_LINK_BENCHMARK_PATH_BYTES, "-L%.*s", (int)runtime->gcc_directory.length, runtime->gcc_directory.pointer);
+        snprintf(search[1], BUSTER_LINK_BENCHMARK_PATH_BYTES, "-L%.*s", (int)(directory_length > 1 ? directory_length - 1 : directory_length), script.pointer);
+    }
+    for (uint32_t l = 0; result && l < BUSTER_LINK_BENCHMARK_LINKERS; l += 1)
+    {
+        const LinkBenchmarkLinker* linker = &link_benchmark_linkers[l];
+        char output[BUSTER_LINK_BENCHMARK_PATH_BYTES];
+        snprintf(output, sizeof(output), "%s/%s", directory, linker->name);
+        // The ways it has (LinkBenchmarkWay): GNU ld links on one thread either way.
+        const bool has[LINK_BENCHMARK_WAYS] = {
+            [LINK_BENCHMARK_WAY_THREADS] = linker->one_thread != 0,
+            [LINK_BENCHMARK_WAY_MOST] = linker->most_threads != 0,
+            [LINK_BENCHMARK_WAY_ONE_UNPINNED] = linker->one_unpinned,
+            [LINK_BENCHMARK_WAY_ONE] = true,
+        };
+        const bool wrong = wild_wrong && strcmp(linker->name, "wild") == 0;
+        if (result && (settings->linkers >> l & 1) != 0 && wrong)
+        {
+            printf("  %-24s not run: its %s of this program may fault, its TLS segment off its alignment\n", "wild", kind == RUNTIME_KIND_STATIC ? "static executable" : "static PIE");
+        }
+        for (uint32_t way = 0; result && (settings->linkers >> l & 1) != 0 && !wrong && way < LINK_BENCHMARK_WAYS; way += 1)
+        {
+            result = !has[way] || link_benchmark_linker(settings, runtime, linker, (LinkBenchmarkWay)way, arguments, search, (const char* const*)paths, units, output, expected, linked);
+            if (result && has[way])
+            {
+                const double median = link_benchmark_median(linked->times, linked->runs);
+                const char* const names[LINK_BENCHMARK_WAYS] = {
+                    [LINK_BENCHMARK_WAY_THREADS] = "its threads",
+                    [LINK_BENCHMARK_WAY_MOST] = linker->most_name,
+                    [LINK_BENCHMARK_WAY_ONE_UNPINNED] = "1 thread, its CPUs",
+                    [LINK_BENCHMARK_WAY_ONE] = "1 thread",
+                };
+                char label[64];
+                snprintf(label, sizeof(label), "%s, %s", linker->name, names[way]);
+                printf("  %-24s %12.1f us: min %.1f, max %.1f of %u runs; %llu bytes, %llu page faults, %.2f MB peak resident", label, median,
+                       (double)linked->times[0] / 1e3, (double)linked->times[linked->runs - 1] / 1e3, linked->runs, (unsigned long long)linked->output_bytes,
+                       (unsigned long long)linked->faults, (double)linked->peak / 1e6);
+                printf("\n");
+            }
+        }
+        if (!keep)
+        {
+            unlink(output);
+        }
+    }
+    for (uint32_t unit = 0; !keep && paths != 0 && unit < units; unit += 1)
+    {
+        if (paths[unit] != 0)
+        {
+            unlink(paths[unit]);
+        }
+    }
+    if (!keep)
+    {
+        rmdir(objects_directory);
+    }
+    free(linked);
+    free(arguments);
+    free(paths);
+    free(path_bytes);
+    arena_release(&arena);
+    return result;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The command
+
+static bool link_benchmark_parse_u64(const char* text, uint64_t* value)
+{
+    char* end = 0;
+    const unsigned long long parsed = strtoull(text, &end, 10);
+    const bool result = text[0] >= '0' && text[0] <= '9' && end != text && *end == 0;
+    *value = result ? (uint64_t)parsed : *value;
+    return result;
+}
+
+// Numbers and ranges separated by commas, such as "0-3,8", each from `minimum` to `maximum`, into `values` (room for
+// `capacity`). Returns how many, or 0 if the text isn't such a list or names more.
+static uint32_t link_benchmark_parse_list(const char* text, uint32_t* values, uint32_t capacity, uint64_t minimum, uint64_t maximum)
+{
+    uint32_t count = 0;
+    bool valid = *text != 0;
+    const char* cursor = text;
+    while (valid && *cursor != 0)
+    {
+        char* end = 0;
+        const unsigned long long first = strtoull(cursor, &end, 10);
+        unsigned long long last = first;
+        valid = *cursor >= '0' && *cursor <= '9' && end != cursor;
+        cursor = end;
+        if (valid && *cursor == '-')
+        {
+            last = strtoull(cursor + 1, &end, 10);
+            valid = cursor[1] >= '0' && cursor[1] <= '9' && end != cursor + 1 && last >= first;
+            cursor = end;
+        }
+        valid = valid && first >= minimum && last <= maximum && last - first < capacity;
+        for (unsigned long long value = first; valid && value <= last; value += 1)
+        {
+            valid = count < capacity;
+            values[valid ? count : 0] = (uint32_t)value;
+            count += valid ? 1 : 0;
+        }
+        const bool separated = valid && *cursor == ',';
+        cursor += separated ? 1 : 0;
+        valid = valid && (separated ? *cursor != 0 : *cursor == 0);
+    }
+    return valid ? count : 0;
+}
+
+// The kinds named in a list separated by commas (link_benchmark_kind_names), each kind's entry of `kinds` set if it is
+// named and cleared if it isn't: whether every name is one.
+static bool link_benchmark_parse_kinds(const char* text, bool* kinds)
+{
+    bool valid = *text != 0;
+    const char* cursor = text;
+    for (uint32_t kind = 0; kind < RUNTIME_KINDS; kind += 1)
+    {
+        kinds[kind] = false;
+    }
+    while (valid && *cursor != 0)
+    {
+        const char* comma = strchr(cursor, ',');
+        const uint64_t length = comma != 0 ? (uint64_t)(comma - cursor) : strlen(cursor);
+        bool found = false;
+        for (uint32_t kind = 0; kind < RUNTIME_KINDS; kind += 1)
+        {
+            // A kind it links: a shared library's, which has no name, waits for the writer.
+            const char* name = link_benchmark_kind_names[kind];
+            const bool named = name != 0 && strlen(name) == length && memcmp(name, cursor, length) == 0;
+            kinds[kind] = kinds[kind] || named;
+            found = found || named;
+        }
+        valid = found;
+        cursor += length + (comma != 0 ? 1 : 0);
+        valid = valid && (comma == 0 || *cursor != 0);
+    }
+    return valid;
+}
+
+// The linkers named in a list separated by commas, a bit each in link_benchmark_linkers' order, or 0 if a name isn't
+// one of them.
+static uint32_t link_benchmark_parse_linkers(const char* text)
+{
+    uint32_t result = 0;
+    bool valid = *text != 0;
+    const char* cursor = text;
+    while (valid && *cursor != 0)
+    {
+        const char* comma = strchr(cursor, ',');
+        const uint64_t length = comma != 0 ? (uint64_t)(comma - cursor) : strlen(cursor);
+        uint32_t found = 0;
+        for (uint32_t l = 0; l < BUSTER_LINK_BENCHMARK_LINKERS; l += 1)
+        {
+            const char* name = link_benchmark_linkers[l].name;
+            found |= strlen(name) == length && memcmp(name, cursor, length) == 0 ? 1u << l : 0;
+        }
+        valid = found != 0;
+        result |= found;
+        cursor += length + (comma != 0 ? 1 : 0);
+        valid = valid && (comma == 0 || *cursor != 0);
+    }
+    return valid ? result : 0;
+}
+
+// Prints the first line `name --version` prints. False if it doesn't run.
+static bool link_benchmark_version(const LinkBenchmarkSettings* settings, const LinkBenchmarkLinker* linker)
+{
+    char* arguments[] = {
+        (char*)linker->name,
+        0,
+        0,
+        0,
+    };
+    uint32_t count = 1;
+    if (settings->no_linker_fork && linker->no_fork != 0)
+    {
+        arguments[count++] = (char*)linker->no_fork;
+    }
+    arguments[count] = "--version";
+    int status = -1;
+    link_benchmark_spawn(arguments, settings->output_path, settings->error_path, &status, 0);
+    char line[256];
+    const int64_t length = status == 0 ? link_benchmark_read(settings->output_path, line, sizeof(line)) : -1;
+    char* newline = length > 0 ? strchr(line, '\n') : 0;
+    if (newline != 0)
+    {
+        *newline = 0;
+    }
+    if (status == 0)
+    {
+        printf("  %s: %s\n", linker->name, line);
+    }
+    else
+    {
+        printf("  %s: doesn't run (status %d); is it on PATH?\n", linker->name, status);
+    }
+    return status == 0;
+}
+
+// Builds the harness that loads a shared library (LinkBenchmarkSettings.harness) with clang: whether it did.
+static bool link_benchmark_build_harness(const LinkBenchmarkSettings* settings)
+{
+    static const char source[] = "#include <dlfcn.h>\n"
+                                 "#include <stdio.h>\n"
+                                 "int main(int argc, char** argv, char** envp)\n"
+                                 "{\n"
+                                 "    void* library = argc >= 2 ? dlopen(argv[1], RTLD_NOW) : 0;\n"
+                                 "    int (*entry)(int, char**, char**) = library != 0 ? (int (*)(int, char**, char**))dlsym(library, \"buster_library_main\") : 0;\n"
+                                 "    if (entry == 0)\n"
+                                 "    {\n"
+                                 "        fprintf(stderr, \"%s\\n\", dlerror());\n"
+                                 "    }\n"
+                                 "    return entry != 0 ? entry(argc, argv, envp) : 99;\n"
+                                 "}\n";
+    char source_path[BUSTER_LINK_BENCHMARK_PATH_BYTES];
+    snprintf(source_path, sizeof(source_path), "%s.c", settings->harness);
+    FILE* file = fopen(source_path, "w");
+    const bool written = file != 0 && fputs(source, file) >= 0;
+    if (file != 0)
+    {
+        fclose(file);
+    }
+    char* arguments[] = { "clang", "-O1", "-o", (char*)settings->harness, source_path, 0 };
+    int status = -1;
+    if (written)
+    {
+        link_benchmark_spawn(arguments, settings->output_path, settings->error_path, &status, 0);
+    }
+    unlink(source_path);
+    return status == 0;
+}
+
+int run_link_benchmark(int argc, char** argv);
+
+int run_link_benchmark(int argc, char** argv)
+{
+    LinkBenchmarkSettings settings = {
+        .seed = 1,
+        .directory = oracle_temporary_directory(),
+        .lanes = 1,
+        .linkers = (1u << BUSTER_LINK_BENCHMARK_LINKERS) - 1,
+        .kinds = {
+            [RUNTIME_KIND_DYNAMIC] = true,
+            [RUNTIME_KIND_STATIC] = true,
+            [RUNTIME_KIND_STATIC_PIE] = true,
+            [RUNTIME_KIND_SHARED] = true,
+        },
+    };
+    settings.cpus[0] = 2;
+    LinkBenchmarkProgram programs[BUSTER_LINK_BENCHMARK_MAX_PROGRAMS];
+    uint32_t program_count = BUSTER_ARRAY_LENGTH(link_benchmark_default_programs);
+    memcpy(programs, link_benchmark_default_programs, sizeof(link_benchmark_default_programs));
+    uint32_t functions[BUSTER_LINK_BENCHMARK_MAX_PROGRAMS];
+    uint32_t function_count = 0;
+    uint64_t filler = link_program_default_options().filler;
+    const bool helper = argc >= 2 && strcmp(argv[1], "--rusage") == 0;
+    bool valid = !helper;
+    for (int i = 1; valid && i < argc; i += 1)
+    {
+        const bool has_value = i + 1 < argc;
+        if (strcmp(argv[i], "--functions") == 0 && has_value)
+        {
+            function_count = link_benchmark_parse_list(argv[i + 1], functions, BUSTER_LINK_BENCHMARK_MAX_PROGRAMS, 1, BUSTER_LINK_PROGRAM_MAX_COUNT);
+            valid = function_count != 0;
+            i += 1;
+        }
+        else if (strcmp(argv[i], "--filler") == 0 && has_value)
+        {
+            valid = link_benchmark_parse_u64(argv[i + 1], &filler) && filler <= BUSTER_LINK_PROGRAM_MAX_FILLER;
+            i += 1;
+        }
+        else if (strcmp(argv[i], "--seed") == 0 && has_value)
+        {
+            valid = link_benchmark_parse_u64(argv[i + 1], &settings.seed);
+            i += 1;
+        }
+        else if (strcmp(argv[i], "--directory") == 0 && has_value)
+        {
+            settings.directory = argv[i + 1];
+            i += 1;
+        }
+        else if (strcmp(argv[i], "--cpus") == 0 && has_value)
+        {
+            settings.lanes = link_benchmark_parse_list(argv[i + 1], settings.cpus, BUSTER_LANE_MAX_COUNT, 0, BUSTER_LANE_CPU_MASK_WORDS * 64 - 1);
+            valid = settings.lanes != 0;
+            i += 1;
+        }
+        else if (strcmp(argv[i], "--linkers") == 0 && has_value)
+        {
+            settings.linkers = link_benchmark_parse_linkers(argv[i + 1]);
+            valid = settings.linkers != 0;
+            i += 1;
+        }
+        else if (strcmp(argv[i], "--runs") == 0 && has_value)
+        {
+            valid = link_benchmark_parse_u64(argv[i + 1], &settings.runs) && settings.runs >= 1 && settings.runs < BUSTER_LINK_BENCHMARK_MAX_RUNS;
+            i += 1;
+        }
+        else if (strcmp(argv[i], "--no-linker-fork") == 0)
+        {
+            settings.no_linker_fork = true;
+        }
+        else if (strcmp(argv[i], "--kinds") == 0 && has_value)
+        {
+            valid = link_benchmark_parse_kinds(argv[i + 1], settings.kinds);
+            i += 1;
+        }
+        else
+        {
+            settings.keep = settings.keep || strcmp(argv[i], "--keep") == 0;
+            valid = strcmp(argv[i], "--keep") == 0;
+        }
+    }
+    // With --functions, each program has --filler's.
+    for (uint32_t i = 0; i < function_count; i += 1)
+    {
+        programs[i] = (LinkBenchmarkProgram){
+            .functions = functions[i],
+            .filler = (uint32_t)filler,
+        };
+    }
+    program_count = function_count != 0 ? function_count : program_count;
+    const bool known_cpus = valid && syscall(SYS_sched_getaffinity, 0, sizeof(settings.allowed), settings.allowed) > 0;
+    for (uint32_t word = 0; known_cpus && word < BUSTER_LANE_CPU_MASK_WORDS; word += 1)
+    {
+        settings.allowed_count += (uint32_t)__builtin_popcountll(settings.allowed[word]);
+    }
+    // Every CPU of --cpus must be one this process may use.
+    uint32_t unusable = BUSTER_LANE_CPU_MASK_WORDS * 64;
+    for (uint32_t lane = 0; known_cpus && lane < settings.lanes; lane += 1)
+    {
+        const uint32_t cpu = settings.cpus[lane];
+        unusable = unusable == BUSTER_LANE_CPU_MASK_WORDS * 64 && (settings.allowed[cpu / 64] >> (cpu % 64) & 1) == 0 ? cpu : unusable;
+    }
+    const bool usable = unusable == BUSTER_LANE_CPU_MASK_WORDS * 64;
+    const int length = snprintf(settings.work, sizeof(settings.work), "%s/buster-link-benchmark-XXXXXX", settings.directory);
+    const bool made = known_cpus && usable && length > 0 && (uint64_t)length + 64 < sizeof(settings.work) && mkdtemp(settings.work) != 0;
+    snprintf(settings.output_path, sizeof(settings.output_path), "%s/output", settings.work);
+    snprintf(settings.error_path, sizeof(settings.error_path), "%s/errors", settings.work);
+    snprintf(settings.usage_path, sizeof(settings.usage_path), "%s/usage", settings.work);
+    snprintf(settings.harness, sizeof(settings.harness), "%s/harness", settings.work);
+    const bool harnessed = !made || !settings.kinds[RUNTIME_KIND_SHARED] || link_benchmark_build_harness(&settings);
+    Runtime runtimes[RUNTIME_KINDS];
+    RuntimeError found[RUNTIME_KINDS];
+    bool result = made;
+    // The first kind whose runtime wasn't found, if one didn't.
+    uint32_t failed = RUNTIME_KINDS;
+    for (uint32_t kind = 0; kind < RUNTIME_KINDS; kind += 1)
+    {
+        const bool wanted = made && settings.kinds[kind];
+        found[kind] = wanted ? runtime_discover(&runtimes[kind], (RuntimeKind)kind) : RUNTIME_ERROR_NONE;
+        result = result && found[kind] == RUNTIME_ERROR_NONE;
+        failed = failed == RUNTIME_KINDS && found[kind] != RUNTIME_ERROR_NONE ? kind : failed;
+        settings.runtimes[kind] = wanted ? &runtimes[kind] : 0;
+    }
+    if (helper)
+    {
+        result = link_benchmark_rusage(argc, argv) == 0;
+    }
+    else if (!harnessed)
+    {
+        fprintf(stderr, "benchmark-link: clang didn't build the harness that loads a shared library\n");
+        result = false;
+    }
+    else if (!valid)
+    {
+        fprintf(stderr, "usage: benchmark-link [--functions LIST] [--filler N] [--seed N] [--directory PATH] [--cpus LIST] [--linkers LIST] [--runs N] "
+                        "[--kinds LIST of dynamic, static, static-pie and shared] [--no-linker-fork] [--keep]\n");
+    }
+    else if (!known_cpus)
+    {
+        fprintf(stderr, "benchmark-link: can't read this process's CPUs\n");
+    }
+    else if (!usable)
+    {
+        fprintf(stderr, "benchmark-link: this process may not run on CPU %u\n", unusable);
+    }
+    else if (!made)
+    {
+        fprintf(stderr, "benchmark-link: can't make a directory in %s\n", settings.directory);
+    }
+    else if (!result)
+    {
+        fprintf(stderr, "benchmark-link: the %s runtime wasn't found: error %d, %s\n", link_benchmark_kind_names[failed], (int)found[failed], runtimes[failed].failed_file);
+    }
+    LaneTeam team = { 0 };
+    const bool started = made && result && lane_team_start(&team, settings.lanes, settings.cpus);
+    if (made && result && !started)
+    {
+        fprintf(stderr, "benchmark-link: can't start lanes on --cpus\n");
+        result = false;
+    }
+    if (made && result)
+    {
+        printf("benchmark-link: the objects on %u lane%s from CPU %u, the linkers on %u CPUs or CPU %u; outputs in %s\n", settings.lanes,
+               settings.lanes == 1 ? "" : "s", settings.cpus[0], settings.allowed_count, settings.cpus[0], settings.work);
+        printf("  one lane group for the command; startup and shutdown are outside the object timings\n");
+    }
+    for (uint32_t l = 0; made && result && l < BUSTER_LINK_BENCHMARK_LINKERS; l += 1)
+    {
+        if ((settings.linkers >> l & 1) != 0 && !link_benchmark_linkers[l].plain && strcmp(link_benchmark_linkers[l].name, "link-foreign") != 0)
+        {
+            result = link_benchmark_version(&settings, &link_benchmark_linkers[l]);
+        }
+    }
+    // What the helper counts of a program that does nothing: the least it can, its own peak resident set among it.
+    char* nothing[BUSTER_LINK_BENCHMARK_HELPER_ARGUMENTS + 2] = {
+        [BUSTER_LINK_BENCHMARK_HELPER_ARGUMENTS] = "true",
+    };
+    int nothing_status = -1;
+    uint64_t nothing_faults = 0;
+    uint64_t nothing_peak = 0;
+    if (made && result)
+    {
+        result = link_benchmark_count(&settings, nothing + BUSTER_LINK_BENCHMARK_HELPER_ARGUMENTS, &nothing_status, &nothing_faults, &nothing_peak) && nothing_status == 0;
+        printf("  the counts' floor: true, through the helper, takes %llu page faults and %.2f MB peak resident\n", (unsigned long long)nothing_faults,
+               (double)nothing_peak / 1e6);
+    }
+    for (uint32_t i = 0; made && result && i < program_count; i += 1)
+    {
+        for (uint32_t kind = 0; result && kind < RUNTIME_KINDS; kind += 1)
+        {
+            const LinkProgramOptions options = link_benchmark_options(programs[i], settings.seed, (RuntimeKind)kind);
+            if (settings.kinds[kind])
+            {
+                printf("%u worker%s in %u units, up to %u filler instructions each, linked as %s:\n", options.functions, options.functions == 1 ? "" : "s", options.units,
+                       options.filler, link_benchmark_kind_links[kind]);
+                uint8_t expected[BUSTER_LINK_PROGRAM_OUTPUT_BYTES];
+                result = link_benchmark_linkers_on(&settings, (RuntimeKind)kind, programs[i], expected, false);
+            }
+        }
+    }
+    if (started)
+    {
+        lane_team_stop(&team);
+    }
+    for (uint32_t kind = 0; made && kind < RUNTIME_KINDS; kind += 1)
+    {
+        if (settings.kinds[kind] && found[kind] == RUNTIME_ERROR_NONE)
+        {
+            runtime_release(&runtimes[kind]);
+        }
+    }
+    if (made && !settings.keep)
+    {
+        unlink(settings.harness);
+        unlink(settings.output_path);
+        unlink(settings.error_path);
+        unlink(settings.usage_path);
+        rmdir(settings.work);
+    }
+    return result ? 0 : 1;
+}
+

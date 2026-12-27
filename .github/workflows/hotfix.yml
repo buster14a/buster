@@ -7,8 +7,8 @@ name: Hotfix entry
 # still run, as feedback, and its merge-queue candidate runs the full contract as every candidate does: nothing here runs
 # for a candidate or a push. Adding a label takes triage access, so the people who may queue a pull request decide.
 #
-# Any other label skips the job, whose check run then isn't named after the required context (tools/ci/changes.c's
-# changes_hotfix_policy pins this file).
+# Any other label skips the job, whose check run then isn't named after the required context
+# (src/buster/tools/ci/changes.c's changes_hotfix_policy pins this file).
 on:
   pull_request:
     types: [labeled]

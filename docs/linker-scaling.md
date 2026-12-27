@@ -282,7 +282,7 @@ these timing runs do not add a cross-lane byte comparison at 10/12/15 lanes.
 
 The sweeps above time `foreign_run` alone, on a baseline from before the output
 bridge. With `link-foreign` (#86) and the conversion on lanes
-(`foreign_link_lanes.c`: the global names' symbols, the objects' maps, the
+(`linker/convert_lanes.c`: the global names' symbols, the objects' maps, the
 relocations and `link_check_lanes`), the whole foreign link runs on lanes, and
 `--time` reports every phase: the resolution's on its slowest lane, the
 conversion's and the writer's on lane 0, whose syncs end each pass after every
@@ -545,7 +545,7 @@ unwind frames of the ones with discarded COMDAT sections
 left on one thread: 16.5 ms of the 32.6 ms that #4273's 129 C++ objects
 (357,000 sections, 3,449 atoms) took on eight lanes of the 9700X. Since
 #4273 it runs on the lanes (`foreign_link_objects_lanes` and
-`foreign_link_unwind_lanes` in `foreign_link_lanes.c`):
+`foreign_link_unwind_lanes` in `linker/convert_lanes.c`):
 
 - The link's tables have room for every section and local symbol of every
   object (`foreign_link_capacity`). Each lane takes the room of its objects, a

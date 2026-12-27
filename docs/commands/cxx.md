@@ -7,20 +7,20 @@ The C++ front end on the wavefront engine ([#6135](https://github.com/buster14a/
 [design](../cxx-rust-frontends.md)). **It can't compile C++ yet.** Step X1 reads a unit's text into its token tape and
 builds the index of its declarations. The [wavefront guide](wavefront.md) has the engine itself.
 
-## The driver, `buster-wf-cxx`
+## The driver, `buster-cxx`
 
 ```sh
 mapfile -d '' -t zen5 < <(BUSTER_HOST_ARCH=znver5 ./build.sh print-host-flags)
-clang "${zen5[@]}" $(sed -n 's/^buster-wf-cxx compile //p' tools/wavefront/drivers.flags) -Isrc \
-    tools/wavefront/wf_cxx.c -o build/buster-wf-cxx $(sed -n 's/^buster-wf-cxx link //p' tools/wavefront/drivers.flags)
-build/buster-wf-cxx -std=c++20 --index unit.cpp && echo readable
+clang "${zen5[@]}" $(sed -n 's/^buster-cxx compile //p' src/buster/app/drivers.flags) -Isrc \
+    src/buster/app/cxx.c -o build/buster-cxx $(sed -n 's/^buster-cxx link //p' src/buster/app/drivers.flags)
+build/buster-cxx -std=c++20 --index unit.cpp && echo readable
 ```
 
 | Option | Does |
 | --- | --- |
 | `--text` | reads the text and stops. The exit status says whether it could |
 | `--index` | builds the index of the declarations too, as `--unchecked` will |
-| `--tokens`, `--declarations` | print the tape or the index, one token or declaration a line (`wf_cxx_print.c` has the format) |
+| `--tokens`, `--declarations` | print the tape or the index, one token or declaration a line (`compiler/cxx/print.c` has the format) |
 | `-std=c++11` to `c++26`, `gnu++…` | the dialect, `gnu++17` without one |
 | `-nostdinc++`, `-fno-exceptions`, `-fno-rtti` | as clang's |
 | `--tile-target N` | tokens a tile, for tests |
@@ -28,23 +28,24 @@ build/buster-wf-cxx -std=c++20 --index unit.cpp && echo readable
 The other options are the C drivers' ([wavefront](wavefront.md#command-line-options-and-depfiles-5301-5324)). Without an
 `-I` or `-isystem` for it, the C++ library is the newest libstdc++ under `/usr/include/c++`, with
 its target directory where Debian and Ubuntu (`/usr/include/x86_64-linux-gnu/c++/N`) or Arch (`/usr/include/c++/N/x86_64-pc-linux-gnu`) has it.
-A version counts only with `vector` and the target's `bits/c++config.h`, so what a removed GCC left is passed over (`cxx_library.h`).
+A version counts only with `vector` and the target's `bits/c++config.h`, so what a removed GCC left is passed over
+(`compiler/cxx/text_library.h`).
 
 ## Files
 
 | File | Has |
 | --- | --- |
-| `cxx_library.h` | where the C++ library is; `wf_cxx_check --self-test` tries it on made trees |
-| `cxx.h`, `cxx_token.h`, `cxx_words.h` | the unit's state, the token kinds, the keywords by dialect |
-| `cxx_clang_facts.h` | clang 23.1's predefined macros and its answers to feature queries, generated from its output |
-| `cxx_source.c` | a file's text before the lexer: raw strings, digit separators, suffixes |
-| `cxx_macros.c` | the dialect, `-D` and `-U`, `__has_cpp_attribute` and the like, C++'s words in `#if` |
-| `cxx_tape.c` | a tile's tokens joined, sorted into kinds and appended to the tape |
-| `cxx_names.c` | memory for the unit's tables, and the table of names by scope |
-| `cxx_index.c` | the declarations at namespace scope |
+| `compiler/cxx/text_library.h` | where the C++ library is; `wf_cxx_check --self-test` tries it on made trees |
+| `compiler/cxx/state.h`, `compiler/cxx/token.h`, `compiler/cxx/words.h` | the unit's state, the token kinds, the keywords by dialect |
+| `compiler/cxx/text_facts.h` | clang 23.1's predefined macros and its answers to feature queries, generated from its output |
+| `compiler/cxx/text.c` | a file's text before the lexer: raw strings, digit separators, suffixes |
+| `compiler/cxx/text_macros.c` | the dialect, `-D` and `-U`, `__has_cpp_attribute` and the like, C++'s words in `#if` |
+| `compiler/cxx/tape.c` | a tile's tokens joined, sorted into kinds and appended to the tape |
+| `compiler/cxx/names.c` | memory for the unit's tables, and the table of names by scope |
+| `compiler/cxx/index.c` | the declarations at namespace scope |
 
-They are compiled into the engine only with `BUSTER_WF_CXX=1`, which `wf_cxx.c` defines. C's own files have a few
-`#if BUSTER_WF_CXX` blocks. **C's code must stay the same, byte for byte:** build `buster-wf-cc` from both trees with one
+They are compiled into the engine only with `BUSTER_WF_CXX=1`, which `app/cxx.c` defines. C's own files have a few
+`#if BUSTER_WF_CXX` blocks. **C's code must stay the same, byte for byte:** build `buster-cc` from both trees with one
 command line and compare them (`cmp`). That is the check for "C's objects and speed are unchanged", and it needs no
 benchmark.
 
@@ -80,9 +81,9 @@ C's mode still has some of this wrong: `defined` from a macro ([#6197](https://g
 
 ## The tape
 
-One entry for each token after preprocessing: a kind byte and 32 bits of data (`cxx_token.h` lists what they hold). A
-bracket's data is its partner's place, so a reader jumps over a body in one step. `::`, `...`, `.*`, `->*` and `<=>` are
-joined, and `>>` is left whole.
+One entry for each token after preprocessing: a kind byte and 32 bits of data (`compiler/cxx/token.h` lists what they
+hold). A bracket's data is its partner's place, so a reader jumps over a body in one step. `::`, `...`, `.*`, `->*` and
+`<=>` are joined, and `>>` is left whole.
 
 **Memory.** All of a unit's tables lie in one stretch of address space: the kinds, the data, then whatever `cxx_take` hands
 out, one table directly behind the other. A unit whose text ends in its first tile gets ordinary 4 KiB pages for it,
@@ -99,21 +100,21 @@ together: the outline, a sixth to a quarter of the tape. The second reads the ou
 lookup follows aliases, using-declarations and base classes, to earlier declarations only and for at most 256 steps.
 
 A declaration that it can't read fails the unit, with the count and the first one's place. One kind has no row by design:
-`struct A { struct B *b; };` also declares `B`, beside `A` (the head of `cxx_index.c` has the reason).
+`struct A { struct B *b; };` also declares `B`, beside `A` (the head of `compiler/cxx/index.c` has the reason).
 
 ## Checks
 
 `wf_gates`' `cxx` gate runs all of these, the last two under ASan and UBSan as well:
 
 ```sh
-clang -std=gnu17 -O2 -Isrc tools/wavefront/wf_cxx_check.c -o build/wf_cxx_check
+clang -std=gnu17 -O2 -Isrc src/tests/compiler/cxx/check.c -o build/wf_cxx_check
 build/wf_cxx_check --self-test
-build/wf_cxx_check --facts build/buster-wf-cxx clang        # keywords, predefined macros and queries in 12 dialects
-build/wf_cxx_check --places build/buster-wf-cxx clang       # 264 spellings in every place a macro can put them, and #if
-build/wf_cxx_check --generate build/buster-wf-cxx clang 1 1000   # random units from a seed, with macro calls over lines
-build/wf_cxx_check --fixtures build/buster-wf-cxx clang tests/wavefront/cxx
-build/wf_cxx_check --same BUILT tests/wavefront/cxx   # two revisions' drivers, as same-code has built them ([guide](receipt.md))
-build/wf_cxx_check --unit build/buster-wf-cxx clang FLAGS... unit.cpp    # any unit, against `clang -E -P`
+build/wf_cxx_check --facts build/buster-cxx clang        # keywords, predefined macros and queries in 12 dialects
+build/wf_cxx_check --places build/buster-cxx clang       # 264 spellings in every place a macro can put them, and #if
+build/wf_cxx_check --generate build/buster-cxx clang 1 1000   # random units from a seed, with macro calls over lines
+build/wf_cxx_check --fixtures build/buster-cxx clang src/samples/compiler/cxx
+build/wf_cxx_check --same BUILT src/samples/compiler/cxx   # two revisions' drivers, as same-code has built them ([guide](receipt.md))
+build/wf_cxx_check --unit build/buster-cxx clang FLAGS... unit.cpp    # any unit, against `clang -E -P`
 ```
 
 - **Tokens** are compared with clang's own, one by one, with their values, types and spellings. No difference is accepted.
@@ -126,5 +127,6 @@ build/wf_cxx_check --unit build/buster-wf-cxx clang FLAGS... unit.cpp    # any u
   be refused by both compilers.
 - **Header search:** the fixtures search `include-first`, where every name is a directory, and then `include-second`.
   `text-directories.cpp` and `refused-directory-*.cpp` hold that a directory is no header (#6217).
-- **A new clang** needs `cxx_clang_facts.h` and `cxx_words.h` checked with `--facts`. The record has the scripts that
+- **A new clang** needs `compiler/cxx/text_facts.h` and `compiler/cxx/words.h` checked with `--facts`. The record has
+  the scripts that
   generate the first.
