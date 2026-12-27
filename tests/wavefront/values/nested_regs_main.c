@@ -13,6 +13,7 @@ extern long nr_for_inside(long n);
 extern long nr_nested_warm(long n, const long* a);
 extern long nr_sibling_fors_reuse(long n);
 extern long nr_peak_after_pop(long a, long b);
+extern long nr_no_frame(void);
 extern long nr_volatile_nested_zero(void);
 extern long nr_addr_taken_nested(long n);
 extern long nr_nested_fors(int rows, int cols);
@@ -136,6 +137,8 @@ int main(void)
            nr_call_checked((void*)nr_nested_warm, 6, (long)(uintptr_t)arr, "nr_nested_warm"),
            nr_call_checked((void*)nr_nested_warm, 0, (long)(uintptr_t)arr, "nr_nested_warm_0"),
            nr_call_checked((void*)nr_sibling_fors_reuse, 4, 0, "nr_sibling_fors_reuse"));
+
+    printf("no_frame: %ld\n", nr_call_checked((void*)nr_no_frame, 0, 0, "nr_no_frame"));
 
     printf("peak_vol: %ld %ld %ld %ld\n",
            nr_call_checked((void*)nr_peak_after_pop, 9, 5, "nr_peak_after_pop_pos"),

@@ -136,6 +136,10 @@ static bool wf_opt_cli_take(WfCli* cli, WfOptCfg* cfg, int argc, char** argv, in
     {
         cfg->opt_report = true;
     }
+    else if (strcmp(a, "-fperiodic-loops") == 0 || strcmp(a, "-fno-periodic-loops") == 0)
+    {
+        cfg->periodic_loops = strcmp(a, "-fperiodic-loops") == 0;
+    }
     else if (strcmp(a, "--opt-list") == 0)
     {
         cfg->opt_list = true;

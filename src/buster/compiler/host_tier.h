@@ -121,7 +121,11 @@ BUSTER_HOST_BASELINE static HostTier host_tier_select(const HostCpu* cpu)
 // asked that the selection can do without.
 BUSTER_HOST_BASELINE static HostCpu host_cpu_read(void)
 {
-    HostCpu cpu = { 0 };
+    // At -O0 an aggregate zero initializer calls memset before glibc resolves its IFUNC.
+    HostCpu cpu;
+    cpu.leaf7_ebx = 0;
+    cpu.leaf7_ecx = 0;
+    cpu.xcr0 = 0;
     uint32_t eax = 0;
     uint32_t ebx = 0;
     uint32_t ecx = 0;

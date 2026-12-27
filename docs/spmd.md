@@ -176,6 +176,9 @@ _Foreach ( init ; condition ; step ) clauses statement       clauses: _Gang(N), 
 A neighbour in one bit-field unit counts as the same byte. **Breaking this rule is undefined behaviour, as breaking
 `restrict` is.** Within one iteration everything happens in C's order.
 
+In [plain C loops](wavefront-loop-independence.md) the compiler has to prove this rule itself. Overlapping
+accesses can have defined results that depend on the order of the iterations.
+
 ### What may cross iterations
 
 Each construct gives what the serial loop gives, in the order of iterations, whatever lane or group they ran in.

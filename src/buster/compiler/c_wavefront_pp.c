@@ -5253,17 +5253,16 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
             else
             {
                 uint32_t ty;
+                uint8_t mark = l_cnt >= 2u ? BUSTER_WF_I64_LL : 0u;
                 if (is_l || val > UINT32_MAX)
                 {
-#if BUSTER_WF_CXX
+                    // C17 6.4.4.1p5: an L or LL suffix leaves the unsigned types to a value above LONG_MAX (#6212).
                     ty = wf_ty_scalar(3u, is_u || val > (uint64_t)INT64_MAX);
-#else
-                    ty = wf_ty_scalar(3u, is_u || (!is_l && val > (uint64_t)INT64_MAX));
-#endif
                 }
                 else if (is_u || (val > (uint64_t)INT32_MAX && (is_hex || buf[0] == '0')))
                 {
                     ty = wf_ty_scalar(2u, true);
+                    mark = is_u ? 0u : BUSTER_WF_I64_BASE_UNSIGNED;
                 }
                 else
                 {
@@ -5275,7 +5274,7 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
                     const uint32_t idx = eng->i64_count++;
                     eng->i64_pool[idx] = val;
                     eng->i64_type[idx] = ty;
-                    eng->i64_is_ll[idx] = (l_cnt >= 2u) ? 1u : 0u;
+                    eng->i64_is_ll[idx] = mark;
                     eng->i64_src[idx] = 0u;
                     const uint32_t off = wf_pp_lit_src_keep_cold(eng, buf, nlen, src_off);
                     if (off != UINT32_MAX)
@@ -5362,47 +5361,6 @@ static const uint8_t wf_pp_dup_tok[128] = {
     ['#'] = WF_TOK_PP_PASTE, ['+'] = WF_TOK_INC, ['-'] = WF_TOK_DEC,
     ['<'] = WF_TOK_SHL, ['>'] = WF_TOK_SHR, ['&'] = WF_TOK_LAND, ['|'] = WF_TOK_LOR,
 };
-
-static inline __attribute__((always_inline)) uint32_t wf_pp_scan_ident_end_padded(
-    const uint8_t* buf, uint32_t p, uint32_t len)
-{
-    uint32_t res = p;
-    if (BUSTER_LIKELY(p < len && wf_ident_char_lut[buf[p]] != 0u))
-    {
-        p += 1u;
-        if (p >= len || wf_ident_char_lut[buf[p]] == 0u)
-        {
-            res = p;
-        }
-        else
-        {
-            p += 1u;
-            const __m512i v20 = _mm512_set1_epi8(0x20);
-            const __m512i va = _mm512_set1_epi8('a');
-            const __m512i v26 = _mm512_set1_epi8(26);
-            const __m512i v0 = _mm512_set1_epi8('0');
-            const __m512i v10 = _mm512_set1_epi8(10);
-            res = len;
-            while (p < len)
-            {
-                const __m512i v = _mm512_loadu_si512((const void*)(buf + p));
-                const __mmask64 is_a = _mm512_cmplt_epu8_mask(_mm512_sub_epi8(_mm512_or_si512(v, v20), va), v26);
-                const __mmask64 is_d = _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, v0), v10);
-                const __mmask64 is_u = wf_name_mark_mask(v);
-                const uint64_t stop = ~(uint64_t)(is_a | is_d | is_u);
-                const uint32_t rem = len - p;
-                if (BUSTER_LIKELY(stop != 0u || rem <= 64u))
-                {
-                    const uint32_t adv = (uint32_t)_tzcnt_u64(stop);
-                    res = p + (adv < rem ? adv : rem);
-                    break;
-                }
-                p += 64u;
-            }
-        }
-    }
-    return res;
-}
 
 // Whether the string literal at buf[p], which wf_scan_string ended at the buffer's end, is left open there (#5894). The
 // buffer is one logical line (a replacement list, a directive's operand) with its splices removed.
@@ -5601,7 +5559,7 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
                 }
             }
             const uint32_t s = p;
-            p = wf_pp_scan_ident_end_padded(buf, p + 1u, len);
+            p = wf_name_end_padded(buf, p, len);
             const uint32_t ilen = p - s;
             const uint64_t baked = wf_pp_intern_baked_padded(eng, buf + s, ilen);
             const uint32_t id = (uint32_t)baked;
@@ -8955,11 +8913,7 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                 if (wf_pp_is_ident_start(work[p]))
                 {
                     const uint32_t ps = p;
-                    p += 1u;
-                    while (p < wlen && wf_pp_is_ident_cont(work[p]))
-                    {
-                        p += 1u;
-                    }
+                    p = wf_name_end_padded(work, p, wlen);
                     const uint32_t plen = p - ps;
                     while (p < wlen && (work[p] == ' ' || work[p] == '\t'))
                     {
@@ -9207,7 +9161,7 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                 }
 
                 const uint32_t s = p;
-                p = wf_pp_scan_ident_end_padded(bp, p + 1u, body_bytes);
+                p = wf_name_end_padded(bp, p, body_bytes);
                 const uint32_t ilen = p - s;
                 if (BUSTER_UNLIKELY(ilen == 10u && memcmp(bp + s, "__VA_OPT__", 10u) == 0))
                 {
@@ -9887,9 +9841,8 @@ static void wf_pp_params_check(WfEngine* eng, uint64_t p, uint64_t next)
     const uint64_t inside = _bzhi_u64(UINT64_MAX, (uint32_t)(next - p < 64u ? next - p : 64u)); // the logical line's bytes
     const uint64_t close = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(')')) & inside;
     const uint64_t list = _blsmsk_u64(close) >> 1; // the bytes before the ')'
-    const uint64_t digit = (uint64_t)_mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, _mm512_set1_epi8('0')), _mm512_set1_epi8(10));
-    const uint64_t word = digit | (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('_')) |
-                          (uint64_t)_mm512_cmplt_epu8_mask(_mm512_sub_epi8(_mm512_or_si512(v, _mm512_set1_epi8(0x20)), _mm512_set1_epi8('a')), _mm512_set1_epi8(26));
+    const uint64_t word = wf_name_mask(v);
+    const uint64_t initial = wf_name_start_mask(v);
     const uint64_t comma = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(','));
     const uint64_t blank = (uint64_t)(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(' ')) | _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\t')));
     const uint64_t start = word & ~(word << 1) & list;
@@ -9897,7 +9850,7 @@ static void wf_pp_params_check(WfEngine* eng, uint64_t p, uint64_t next)
     const uint32_t count = (uint32_t)_mm_popcnt_u64(event);
     // The words and commas in order must alternate from a word to a word: ones at the even places of an odd count.
     const uint64_t order = _pext_u64(start, event) ^ _bzhi_u64(UINT64_C(0x5555555555555555), count);
-    const uint64_t wrong = (list & ~(word | comma | blank)) | (start & digit) | order | (uint64_t)(count != 0u && (count & 1u) == 0u);
+    const uint64_t wrong = (list & ~(word | comma | blank)) | (start & ~initial) | order | (uint64_t)(count != 0u && (count & 1u) == 0u);
     if (BUSTER_UNLIKELY(close == 0u || wrong != 0u))
     {
         wf_pp_params_check_cold(eng, p, next);
@@ -13842,6 +13795,21 @@ static uint64_t wf_pp_handle_include_cold(WfEngine* eng, uint64_t q, uint64_t ne
     return r;
 }
 
+// At a tile cut PP holds a lone function-like name until it sees the next token. At a directive or the
+// end of a header its lookahead has ended (#5717, C17 6.10.3p10). Restore the ordinary kind before any
+// definitions change. A longer carry already has a '(' and is still collecting arguments.
+BUSTER_WF_PRESERVE_TAIL_COLD
+static void wf_pp_end_name_cold(WfEngine* eng)
+{
+    WfTile* const tile = eng->tile;
+    const uint32_t pos = eng->pp_deferred_pos;
+    if (pos + 1u == tile->count)
+    {
+        tile->kind[pos] = wf_pp_base_kind_for_eng(eng, tile->data[pos]);
+        eng->pp_deferred_macro = false;
+    }
+}
+
 BUSTER_WF_WARM_FE
 static bool wf_pp_pop_include_cold(WfEngine* eng)
 {
@@ -13852,6 +13820,10 @@ static bool wf_pp_pop_include_cold(WfEngine* eng)
     }
     else
     {
+        if (BUSTER_UNLIKELY(eng->pp_deferred_macro))
+        {
+            wf_pp_end_name_cold(eng);
+        }
         if (BUSTER_UNLIKELY(eng->cond_active_cidx < BUSTER_WF_CH_MAX &&
                              eng->inc_depth == (uint32_t)eng->cond_active_inc_depth))
         {
@@ -14737,6 +14709,13 @@ static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPp
                 result = (strcmp(s, "__builtin_expect") == 0 || strcmp(s, "__builtin_offsetof") == 0 ||
                           strcmp(s, "__builtin_clz") == 0 || strcmp(s, "__builtin_clzll") == 0 ||
                           strcmp(s, "__builtin_ctz") == 0 || strcmp(s, "__builtin_ctzll") == 0 ||
+                          strcmp(s, "__builtin_clzl") == 0 || strcmp(s, "__builtin_ctzl") == 0 ||
+                          strcmp(s, "__builtin_ffs") == 0 || strcmp(s, "__builtin_ffsl") == 0 ||
+                          strcmp(s, "__builtin_ffsll") == 0 || strcmp(s, "__builtin_parity") == 0 ||
+                          strcmp(s, "__builtin_parityl") == 0 || strcmp(s, "__builtin_parityll") == 0 ||
+                          strcmp(s, "__builtin_popcount") == 0 || strcmp(s, "__builtin_popcountl") == 0 ||
+                          strcmp(s, "__builtin_popcountll") == 0 || strcmp(s, "__builtin_add_overflow") == 0 ||
+                          strcmp(s, "__builtin_sub_overflow") == 0 || strcmp(s, "__builtin_mul_overflow") == 0 ||
                           strcmp(s, "__builtin_bswap16") == 0 || strcmp(s, "__builtin_bswap32") == 0 ||
                           strcmp(s, "__builtin_bswap64") == 0 || strcmp(s, "__builtin_inff") == 0 ||
                           strcmp(s, "__builtin_inf") == 0 || strcmp(s, "__builtin_nanf") == 0 ||
@@ -14951,6 +14930,12 @@ struct WfPpVal
     bool uns;
     bool by_zero; // no value: it divides by zero, which is an error only where it is evaluated (#6226)
 };
+
+// Whether `#if` has pool entry id as a uintmax_t: 0x80000000 is an unsigned int in an expression and an intmax_t here (#6212).
+static inline bool wf_pp_if_unsigned(const WfEngine* eng, uint32_t id)
+{
+    return (eng->i64_type[id] & BUSTER_WF_TY_UNSIGNED) != 0u && eng->i64_is_ll[id] != BUSTER_WF_I64_BASE_UNSIGNED;
+}
 
 // The precedence of `#if`'s binary operators, 0 for any other token. `?:` is 2, the comma 1 and a prefix operator 13.
 #define BUSTER_WF_PP_PREC_PREFIX 13u
@@ -15229,7 +15214,7 @@ static inline __attribute__((always_inline)) int64_t wf_pp_eval_if_stacks(WfEngi
             else if (k == WF_TOK_INT64 && fin[i].data < eng->i64_count)
             {
                 v.v = (int64_t)eng->i64_pool[fin[i].data];
-                v.uns = (eng->i64_type[fin[i].data] & BUSTER_WF_TY_UNSIGNED) != 0u;
+                v.uns = wf_pp_if_unsigned(eng, fin[i].data);
             }
             else if (k == WF_TOK_SPELL)
             {
@@ -15883,7 +15868,7 @@ static bool wf_ifx_from_pp(WfEngine* eng, uint8_t k, uint8_t fl, uint32_t d, WfI
         if (ok)
         {
             o->u.val = (int64_t)eng->i64_pool[d];
-            o->uns = (eng->i64_type[d] & BUSTER_WF_TY_UNSIGNED) != 0u ? 1u : 0u;
+            o->uns = wf_pp_if_unsigned(eng, d) ? 1u : 0u;
         }
     }
 #if BUSTER_WF_CXX
@@ -16399,7 +16384,7 @@ static bool wf_ifx_tokenize(WfIfx* x, const uint8_t* s, uint32_t n, WfIfxTok* ou
         t.u.val = 0;
         if (wf_ident_char_lut[c] != 0u)
         {
-            const uint32_t e = wf_if_ident_end(s, i, n);
+            const uint32_t e = wf_name_end_padded(s, i, n);
             // A name or number cut by a splice is refused.
             ok = !(e < n && s[e] == '\\');
             if ((uint8_t)(c - '0') > 9u)

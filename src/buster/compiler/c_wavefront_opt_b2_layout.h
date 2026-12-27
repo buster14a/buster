@@ -69,6 +69,20 @@ static inline uint32_t wf_b2_frame_add(uint32_t off, uint32_t size, uint32_t ali
 #define BUSTER_WF_B2_XMM_ALLOC_MASK UINT16_C(0xFFFF)  // xmm0..xmm15 and, for wide values, xmm16..xmm31 (all caller-saved in SysV ABI)
 #define BUSTER_WF_B2_K_ALLOC_MASK UINT16_C(0x007E)    // k1..k6. k0 can't be an instruction's mask and only carries one on an edge; k7 is for gathers and scatters (#6125)
 
+// The registers of CALLEE_MASK in the order that a prologue pushes them. .eh_frame describes a function by how many of them it pushes
+// (wf_eh_frame_measure), so the prologue is -O0's byte for byte and pushes every one up to the last it needs.
+static const uint8_t wf_b2_saved_gprs[5] = { BUSTER_WF_B2_GPR_RBX, BUSTER_WF_B2_GPR_R13, BUSTER_WF_B2_GPR_R14, BUSTER_WF_B2_GPR_R15, BUSTER_WF_B2_GPR_R12 };
+
+static inline uint32_t wf_b2_pushes(uint32_t callee_mask)
+{
+    uint32_t count = 0u;
+    for (uint32_t k = 0u; k < 5u; k += 1u)
+    {
+        count = ((callee_mask >> wf_b2_saved_gprs[k]) & 1u) != 0u ? k + 1u : count;
+    }
+    return count;
+}
+
 enum WfOptRegClass
 {
     WF_B2_RC_NONE = 0,
@@ -321,7 +335,8 @@ enum WfOptMopOp
 
     WF_MOP2_COPY = 121,     // imm32 bytes, at most BUSTER_WF_B2_SMALL_COPY, from [src1] to [src0] or, with MEM_FRAME, to
                             // [rbp + disp], through the scratch register dst: a vector one for 4 bytes or more
-    WF_MOP2_FILL = 122,     // imm32 bytes, at most BUSTER_WF_B2_SMALL_COPY, at [src0] with the byte disp
+                            // A nonzero count in cc_scale[7:1] takes the source from [rbp + imm32]. Bit 0 is OUTGOING.
+    WF_MOP2_FILL = 122,     // imm32 bytes at [src0] with byte disp, or with MEM_FRAME at [rbp + disp] with byte cc_scale
     WF_MOP2_WIDE = 123,     // an __int128 or long double operation: dst = src0 op src1 (and idx, for FMA), what in imm32
                             // (wf_b2_wide_pack)
 
@@ -361,8 +376,6 @@ enum WfOptMopOp
 #define BUSTER_WF_PMOP_F_HAS_MEM UINT8_C(0x02)
 #define BUSTER_WF_PMOP_F_MEM_RIP UINT8_C(0x04)
 #define BUSTER_WF_PMOP_F_MEM_FRAME UINT8_C(0x08)
-#define BUSTER_WF_PMOP_F_SPILL_STORE UINT8_C(0x10)
-#define BUSTER_WF_PMOP_F_RELOAD_LOAD UINT8_C(0x20)
 #define BUSTER_WF_PMOP_F_FOLDED_SPILL UINT8_C(0x40)
 #define BUSTER_WF_PMOP_F_EDGE_MOVE UINT8_C(0x80)
 #define BUSTER_WF_PMOP_F_COPY_MASK UINT8_C(0x0F)
@@ -370,7 +383,7 @@ enum WfOptMopOp
 #define BUSTER_WF_B2_ARG_SIGNED UINT8_C(0x20)
 #define BUSTER_WF_B2_ARG_AT 1
 #define BUSTER_WF_B2_ARG_HALF 2
-#define BUSTER_WF_B2_OUTGOING UINT8_C(1)      // cc_scale of COPY and MEMCPY: to [rsp + disp]
+#define BUSTER_WF_B2_OUTGOING UINT8_C(1)      // bit 0 of cc_scale of COPY and MEMCPY: to [rsp + disp]
 #define BUSTER_WF_B2_CALL_KERNEL UINT8_C(0x20) // cc_scale of CALL_REL: its ARG_MOVs go to the kernel's registers, and it clobbers what a call does
 #define BUSTER_WF_B2_RESULT_X87 UINT8_C(0x40)  // cc_scale of a call and RET: long double
 #define BUSTER_WF_B2_RESULT_PAIR UINT8_C(0x80) // __int128
@@ -381,6 +394,14 @@ enum WfOptMopOp
 #define BUSTER_WF_B2_CC_UNE 1u
 
 #define BUSTER_WF_B2_SMALL_COPY 64u
+_Static_assert(BUSTER_WF_B2_SMALL_COPY <= (UINT8_MAX >> 1), "the byte count fits beside OUTGOING");
+
+// Zero-byte copies have no operation, so zero here always means a register source.
+static inline uint32_t wf_b2_copy_frame_bytes(uint8_t cc_scale)
+{
+    return cc_scale >> 1;
+}
+
 // The most bytes that a COPY of COUNT bytes moves at a time, which is its width: 8 through a general register or 16 through a vector
 // one. A load takes its bytes from a single store at once, but waits until all stores that it needs bytes of have left the store
 // queue. So handing 16 bytes on in one piece that were stored in two takes 24 cycles on Zen 5, and 2 in halves (#6086). Most
@@ -461,7 +482,7 @@ struct WfOptPhysCert
     uint32_t vmop; // index into WfOptB2FuncOut.vmops, or VMOP_NONE for a move K-RA inserted
     uint32_t val;  // the constant or address an inserted operation rematerializes, else BUSTER_WF_IR_VAL_NONE
     uint16_t slot; // the spill slot the operation reads or writes, or SLOT_NONE
-    uint16_t pad0;
+    uint16_t kept; // of a value that stays in a register that calls destroy (#6460): 1 for its store or its load back, 2 for a last read's load. The tests count those; the checker reads none of it
 };
 _Static_assert(sizeof(WfOptPhysCert) == 12u, "WfOptPhysCert must be 12 bytes");
 
@@ -476,6 +497,21 @@ struct WfOptB2EntryLoc
     uint8_t reg;  // a physical register or REG_NONE
     uint8_t pad0;
     uint16_t slot; // 0..S-1 or SLOT_NONE
+};
+
+// What K-RA expects an integer or pointer over calls to cost, in quarters of an instruction times the weights of its blocks: in a slot, or
+// in a register that calls destroy (#6460). Only with certificates, for the tests: the checker reads none of it.
+typedef struct WfOptB2Price WfOptB2Price;
+struct WfOptB2Price
+{
+    uint32_t in_slot; // its writes, and the reads that need it in a register
+    uint32_t stores;  // or the stores to its slot,
+    uint32_t back;    // the loads back into its register,
+    uint32_t last;    // and the loads of a last read between two calls, which don't go there
+    uint32_t keep;    // what K-RA worked out for the three together, in another way
+    uint16_t slot;    // the slot that it got, or SLOT_NONE
+    uint8_t reg;      // and the register, or REG_NONE
+    uint8_t known; // whether the allocator says anything about it: of a value that isn't over a call only the slot's price
 };
 
 typedef struct WfOptB2FuncOut WfOptB2FuncOut;
@@ -532,6 +568,8 @@ struct WfOptB2FuncOut
     uint32_t* bb_entry_cnt;
     WfOptB2EntryLoc* bb_entries;
     uint32_t bb_entry_total;
+
+    WfOptB2Price* prices; // for each value, or NULL when none has a price or nothing recorded certificates
 
     uint32_t spill_slot_count;
     uint32_t frame_bytes;

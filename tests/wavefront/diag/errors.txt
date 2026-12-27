@@ -227,6 +227,24 @@ lane_past_the_end_in_sizeof|a lane of __builtin_shufflevector is beyond both vec
 two_types_in_sizeof_shuffle|__builtin_shufflevector takes two vectors of the same type||typedef int V4 __attribute__((vector_size(16))); typedef short V8 __attribute__((vector_size(16))); int f(V4 a, V8 b) { return sizeof(__builtin_shufflevector(a, b, 0)); }
 two_types_in_sizeof_complex|__builtin_complex takes two real floating arguments of the same type||int f(float a, double b) { return sizeof(__builtin_complex(a, b)); }
 clz_of_none_in_sizeof|too few arguments to function call||int f(void) { return sizeof(__builtin_clz()); }
+overflow_of_double|an overflow builtin's operands must be integers||int f(double a) { int r; return __builtin_add_overflow(a, 1, &r); }
+overflow_of_pointer|an overflow builtin's operands must be integers||int f(int* a) { int r; return __builtin_sub_overflow(1, a, &r); }
+overflow_of_struct|an overflow builtin's operands must be integers||struct S { int a; }; int f(struct S a) { int r; return __builtin_mul_overflow(a, 1, &r); }
+overflow_into_int|an overflow builtin's third argument must be a pointer to an integer||int f(int a) { return __builtin_add_overflow(a, 1, a); }
+overflow_into_const|an overflow builtin's third argument points to a const or _Atomic object||int f(int a, const int* p) { return __builtin_add_overflow(a, 1, p); }
+overflow_into_const_object|an overflow builtin's third argument points to a const or _Atomic object||int f(int a) { const volatile long r = 1; return __builtin_mul_overflow(a, 1, &r); }
+overflow_into_const_member|an overflow builtin's third argument points to a const or _Atomic object||struct S { const int m; int n; }; int f(int a, struct S* s) { return __builtin_sub_overflow(a, 1, &s->m); }
+overflow_into_const_in_sizeof|an overflow builtin's third argument points to a const or _Atomic object||int f(int a, const int* p) { return sizeof(__builtin_add_overflow(a, 1, p)); }
+overflow_into_const_literal|an overflow builtin's third argument points to a const or _Atomic object||int f(int a) { return __builtin_add_overflow(a, 1, &(const int){ 1 }); }
+overflow_into_const_array_literal|an overflow builtin's third argument points to a const or _Atomic object||int f(int a) { return __builtin_add_overflow(a, 1, (const int[2]){ 1, 2 }); }
+overflow_into_atomic_literal|an overflow builtin's third argument points to a const or _Atomic object||int f(int a) { return __builtin_add_overflow(a, 1, &(_Atomic int){ 1 }); }
+overflow_into_const_member_of_literal|an overflow builtin's third argument points to a const or _Atomic object||struct S { const int m; }; int f(int a) { return __builtin_add_overflow(a, 1, &(struct S){ 1 }.m); }
+overflow_into_const_by_statements|an overflow builtin's third argument points to a const or _Atomic object||int f(int a, const int* p) { return __builtin_add_overflow(a, 1, ({ int k = a; k ? p : 0; })); }
+overflow_into_atomic|an overflow builtin's third argument points to a const or _Atomic object||int f(int a, _Atomic int* p) { return __builtin_add_overflow(a, 1, p); }
+overflow_into_float|an overflow builtin's third argument must be a pointer to an integer||int f(int a) { float r; return __builtin_mul_overflow(a, 1, &r); }
+overflow_into_float_in_sizeof|an overflow builtin's third argument must be a pointer to an integer||int f(int a) { float r; return sizeof(__builtin_mul_overflow(a, 1, &r)); }
+overflow_of_double_in_sizeof|an overflow builtin's operands must be integers||int f(double a) { int r; return sizeof(__builtin_add_overflow(1, a, &r)); }
+overflow_of_two|too few arguments to function call||int f(int a) { return __builtin_add_overflow(a, 1); }
 bswap_of_none|expected an expression after '('||unsigned f(void) { return __builtin_bswap32(); }
 expect_of_none|expected an expression after '('||long f(void) { return __builtin_expect(); }
 floor_of_none|expected an expression after '('||double f(void) { return __builtin_floor(); }

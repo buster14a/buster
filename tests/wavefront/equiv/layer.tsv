@@ -91,6 +91,7 @@ _mm512_add_epi64	every input	-
 _mm512_sub_epi8	every input	-
 _mm512_mask_sub_epi8	every input	-
 _mm_mask_sub_epi8	every input	-
+_mm512_subs_epi8	every input	-
 _mm512_subs_epu8	every input	-
 _mm512_mask_subs_epu8	every input	-
 _mm_mask_subs_epu8	every input	-
@@ -171,6 +172,7 @@ _mm512_cmpneq_epi8_mask	every input	-
 _mm512_mask_cmpneq_epi8_mask	every input	-
 _mm512_cmpneq_epu8_mask	every input	-
 _mm512_mask_cmpneq_epu8_mask	every input	-
+_mm512_cmpgt_epi8_mask	every input	-
 _mm512_cmpgt_epu8_mask	every input	-
 _mm512_mask_cmpgt_epu8_mask	every input	-
 _mm512_cmplt_epu8_mask	every input	-

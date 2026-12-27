@@ -25,6 +25,7 @@
 #include <buster/compiler/c_wavefront_opt_emit.c>
 #include <buster/compiler/c_wavefront_opt_verify.c>
 #include <buster/compiler/c_wavefront_opt_b2_verify.c>
+#include <buster/compiler/c_wavefront_opt_period.c>
 
 #define BUSTER_WF_OPT_CG_OPS (UINT32_C(1) << 20)
 
@@ -75,7 +76,8 @@ enum WfOptReferred
     WF_OPT_REFERRED_CHECKED = 2,
 };
 
-// Promotes untouched 2 MiB slabs of b2.arena to THP when a unit or function will fill them (>= 1 MiB).
+// Promotes untouched 2 MiB slabs of b2.arena to THP when a unit or function will fill them (>= 1 MiB). One that stays nearly empty costs more than small
+// pages: a third one, for the last 32 KiB of the 4 MiB that Lua's largest function needs, took 0.7% of the time for all of Lua's files (#6460).
 static void wf_opt_codegen_advise_b2_huge(WfOptCodegen* cg, size_t est_bytes)
 {
 #ifdef MADV_HUGEPAGE
@@ -169,7 +171,11 @@ static bool wf_opt_codegen_begin(WfOptCodegen* cg, WfEngine* eng)
     }
     if (ok)
     {
-        wf_opt_codegen_advise_b2_huge(cg, (size_t)eng->opt->store.tok_longest * 320u);
+        // A guess, for the first pages of a large unit alone: a body full of macros can have three tokens for a row. From then on each function's rows tell.
+        if (cg->b2.arena.high_water == 0u)
+        {
+            wf_opt_codegen_advise_b2_huge(cg, (size_t)eng->opt->store.tok_longest * 320u);
+        }
         cg->b2.isa = cg->isa;
         cg->home_cap = cg->mod.sym_cap;
         cg->homes = (WfOptHome*)wf_opt_ir_arena_zalloc(&cg->mod.arena, (size_t)cg->home_cap * sizeof(WfOptHome), 64u);
@@ -795,6 +801,16 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
     {
         wf_opt_codegen_verify_ir(cg, eng, fn, built);
     }
+    const size_t mark = cg->mod.arena.used;
+    WfOptFunc* saved = NULL;
+    if (eng->opt->cfg.periodic_loops && cg->why == NULL && !eng->failed && cg->mod.funcs[built].loop_count != 0u)
+    {
+        saved = wf_period_try(&cg->mod.arena, &cg->mod.funcs[built], eng, fn);
+        if (saved != NULL && verify)
+        {
+            wf_opt_codegen_verify_ir(cg, eng, fn, built);
+        }
+    }
     WfOptB2FuncOut b2;
     WfOptEmitOut emit;
     WfOptSoAFunc soa;
@@ -803,10 +819,9 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
     if (cg->why == NULL && !eng->failed)
     {
         const WfOptFunc* const ir = &cg->mod.funcs[built];
-        const size_t mark = cg->mod.arena.used;
         cg->b2.unshared_slots = wf_inl_returns_twice(&cg->mc, ir);
         cg->b2.syms = cg->mod.syms;
-        wf_opt_codegen_advise_b2_huge(cg, (size_t)ir->inst_count * 640u);
+        wf_opt_codegen_advise_b2_huge(cg, (size_t)ir->inst_count * 256u); // B2 takes 250 to 400 bytes for each row of a large function
         if (!wf_b2_soa_build_func(&cg->mod.arena, ir, &soa) ||
             !wf_b2_soa_run_func(&cg->b2, &soa, built, WF_B2_K_ALL, verify, &b2))
         {
@@ -822,8 +837,13 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
             // Not before K-Emit: a function that it refuses takes -O0's code, whatever B2 made of it.
             wf_opt_codegen_verify_b2(cg, eng, fn, built, &b2);
         }
-        cg->mod.arena.used = mark;
     }
+    // The inliner's copies of B1 live across code generation. Only this call sees the added blocks.
+    if (saved != NULL)
+    {
+        cg->mod.funcs[built] = *saved;
+    }
+    cg->mod.arena.used = mark;
     if (cg->why == NULL && !eng->failed)
     {
         if (eng->fn_align_count != 0u)

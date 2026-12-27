@@ -776,7 +776,8 @@ static bool wf_opt_init_cold(WfEngine* eng, WfOptCtx* opt, const WfOptCfg* cfg)
     opt->next_enum_id = 1u;
     opt->next_tbaa_record = BUSTER_WF_TBAA_RECORD_BASE;
 
-    const bool use_huge = eng->use_dense_huge || eng->lazy_static_fns;
+    // The units of a batch are small as a rule, and a large one asks for huge pages itself (wf_opt_begin_unit_cold).
+    const bool use_huge = (eng->use_dense_huge && !eng->batch_mode) || eng->lazy_static_fns;
     WfOptUnitStore* const s = &opt->store;
     s->tok_cap = BUSTER_WF_OPT_TOK_CAP_DEFAULT;
     s->tok_huge = use_huge;

@@ -50,6 +50,7 @@
 #include <unistd.h>
 
 #include "wf_hot_functions.h"
+#include "wf_scratch.h"
 
 extern char** environ;
 
@@ -961,6 +962,7 @@ struct WfbPairConfig
     const char* copy_dir;
     uint64_t src_bytes;
     FILE* raw;
+    const char* sweep_receipt;
     int sibling;
     double sib_max;
 };
@@ -1411,6 +1413,9 @@ static int wfb_pair_split(char** groups, int ngroups_args, const char** labels, 
     return count;
 }
 
+// Only the sweep's first pass can end before the requested number of rounds (wf_bench_sweep.c).
+static bool wfs_pair_clear(const WfbPairConfig* config, const char* const* labels, int arms, const WfbPairSample* samples, int rounds);
+
 // --pair: variants separated by ":::" after "--", each "LABEL cmd args...". With --copies N, each arm's executable
 // is first copied to N fresh files in --copy-dir (wfb_make_copies) and every copy is a unit of its own; without it the
 // arms are the units. After one untimed run of each unit ("first"), round 0 (warm-up, printed as "warmup") and rounds
@@ -1502,7 +1507,8 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
             const uint32_t round_runs = unit_count * (uint32_t)config->repeat;
             WfbSibling sw;
             wfb_sibling_begin(&sw, config->sibling);
-            for (int r = 0; !done && r <= config->reps; r += 1)
+            int rounds = config->reps;
+            for (int r = 0; !done && r <= rounds; r += 1)
             {
                 for (uint32_t slot = 0u; slot < round_runs; slot += 1u)
                 {
@@ -1528,14 +1534,27 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
                     fprintf(config->raw, "%s\n", line);
                     prev = v;
                 }
+                if (!done && config->sweep_receipt != NULL && wfs_pair_clear(config, var_label, nv, samples, r))
+                {
+                    rounds = r;
+                }
             }
             if (!done)
             {
                 const double sib_pct = wfb_sibling_end(&sw);
                 static WfbArmSummary summary[BUSTER_WFB_MAX_UNITS];
                 wfb_pair_summarize(samples, sample_count, unit_count, summary);
-                wfb_pair_print(config, var_label, (uint32_t)nv, summary, unit_count, sib_pct);
+                WfbPairConfig measured = *config;
+                measured.reps = rounds;
+                wfb_pair_print(&measured, var_label, (uint32_t)nv, summary, unit_count, sib_pct);
                 result = wfb_sibling_ok(sib_pct, config->sib_max, config->sibling) ? 0 : 3;
+                if (result == 0 && config->sweep_receipt != NULL)
+                {
+                    if (fprintf(config->raw, "%s rounds=%d\n", config->sweep_receipt, rounds) < 0 || fflush(config->raw) != 0 || ferror(config->raw))
+                    {
+                        result = 1;
+                    }
+                }
             }
         }
         if (copies_made)
@@ -1761,6 +1780,157 @@ static int wfb_self_test_pair_arms(void)
     return (ok && refusal_ok) ? 0 : 1;
 }
 
+// Runs of wfb_self_test_scratch, each with a temporary directory that has a file in it.
+typedef enum WfbScratchCase
+{
+    WFB_SCRATCH_KILLED,         // SIGKILL ends it: the directory goes
+    WFB_SCRATCH_KILLED_PROGRAM, // while a program that it started makes files there: that ends too, at its next file
+    WFB_SCRATCH_KILLED_BESIDE,  // with an older directory of the name that its own would get then: that one stays
+    WFB_SCRATCH_KILLED_RENAMED, // between the directory's new name and its removal, with another directory of the old name: that one stays
+    WFB_SCRATCH_ENDED,          // removes its own, makes another of that name and dies: that one stays
+    WFB_SCRATCH_UNREMOVED,      // can't remove its own, and another has the old name since: the watcher removes the first alone
+    WFB_SCRATCH_DEAD_WATCHER,   // its watcher has died: a normal end, and no SIGPIPE
+    WFB_SCRATCH_NO_WATCHER,     // its watcher can't start: it knows, and removes the directory itself
+    WFB_SCRATCH_NO_SOCKET,      // the same without a descriptor left
+    WFB_SCRATCH_CASES,
+} WfbScratchCase;
+
+static void wfb_scratch_run(WfbScratchCase kind, const char* dir, const char* file)
+{
+    // What it says on stderr of a watcher that it can't have is expected.
+    const int null = open("/dev/null", O_WRONLY);
+    (void)dup2(null, 2);
+    const struct rlimit no_files = { .rlim_cur = 0u, .rlim_max = 0u };
+    bool ok = null >= 0 && close(open(file, O_WRONLY | O_CREAT, 0600)) == 0 && (kind != WFB_SCRATCH_NO_SOCKET || setrlimit(RLIMIT_NOFILE, &no_files) == 0);
+    const WfScratch scratch = wf_scratch_watch(dir, kind == WFB_SCRATCH_NO_WATCHER);
+    ok = ok && (scratch.fd >= 0) == (kind != WFB_SCRATCH_NO_WATCHER && kind != WFB_SCRATCH_NO_SOCKET);
+    if (ok && kind == WFB_SCRATCH_KILLED_PROGRAM)
+    {
+        // Its number in DIR.pid once it writes. It ends at the first file that it can't make.
+        const pid_t child = fork();
+        if (child == 0)
+        {
+            execl("/bin/sh", "sh", "-c", "i=0; while : > \"$1/$i\"; do [ $i = 9 ] && echo $$ > \"$1.pid\"; i=$((i + 1)); done", "sh", dir, (char*)NULL);
+            _exit(127);
+        }
+        char pid_path[4200];
+        snprintf(pid_path, sizeof(pid_path), "%s.pid", dir);
+        const struct timespec pause = { .tv_nsec = 10000000 };
+        for (uint32_t i = 0u; i < 500u && access(pid_path, F_OK) != 0; i += 1u)
+        {
+            (void)nanosleep(&pause, NULL);
+        }
+    }
+    if (ok && kind == WFB_SCRATCH_DEAD_WATCHER)
+    {
+        ok = kill(scratch.watcher, SIGKILL) == 0;
+        // Until its end of the socket is closed, so that a write would raise SIGPIPE.
+        char byte;
+        ok = recv(scratch.fd, &byte, sizeof(byte), 0) == 0 && ok;
+    }
+    if (ok && (kind == WFB_SCRATCH_KILLED_RENAMED || kind == WFB_SCRATCH_UNREMOVED))
+    {
+        wf_scratch_tries = 0;
+        ok = !wf_scratch_remove(dir, &scratch.made) && access(dir, F_OK) != 0 && mkdir(dir, 0700) == 0;
+        ok = ok && (kind != WFB_SCRATCH_UNREMOVED || !wf_scratch_end(scratch, dir));
+    }
+    else if (ok && kind >= WFB_SCRATCH_ENDED)
+    {
+        if (kind == WFB_SCRATCH_NO_SOCKET)
+        {
+            // nftw needs descriptors: the hard limit is 0, so the parent looks only at how this ends.
+            _exit(0);
+        }
+        ok = wf_scratch_end(scratch, dir) && access(dir, F_OK) != 0;
+        ok = ok && (kind != WFB_SCRATCH_ENDED || mkdir(dir, 0700) == 0);
+    }
+    if (ok && kind <= WFB_SCRATCH_ENDED)
+    {
+        (void)raise(SIGKILL);
+    }
+    _exit(ok ? 0 : 1);
+}
+
+// wf_scratch.h: what becomes of the temporary directory of a run that ends in each of these ways. Names the first that is wrong,
+// or returns NULL.
+static const char* wfb_self_test_scratch(const char* tmp)
+{
+    static const char* const names[WFB_SCRATCH_CASES] = {
+        "killed", "killed while its program writes", "killed beside a directory of its second name", "killed after the rename", "ended", "ended without removing it", "ended after its watcher died", "without a watcher",
+        "without a socket for one",
+    };
+    const struct timespec pause = { .tv_nsec = 10000000 };
+    const char* wrong = NULL;
+    for (uint32_t kind = 0u; kind < WFB_SCRATCH_CASES && wrong == NULL; kind += 1u)
+    {
+        char dir[4096];
+        char file[4200];
+        char pid_path[4200];
+        char moved[4200];
+        snprintf(dir, sizeof(dir), "%s/wf_bench-self-test-XXXXXX", tmp);
+        const bool made = mkdtemp(dir) != NULL;
+        snprintf(file, sizeof(file), "%s/file", dir);
+        snprintf(pid_path, sizeof(pid_path), "%s.pid", dir);
+        snprintf(moved, sizeof(moved), "%s.removed", dir);
+        const bool beside = kind == WFB_SCRATCH_KILLED_BESIDE;
+        const bool ready = made && (!beside || mkdir(moved, 0700) == 0);
+        const pid_t pid = ready ? fork() : -1;
+        if (pid == 0)
+        {
+            wfb_scratch_run((WfbScratchCase)kind, dir, file);
+        }
+        int status = 0;
+        const bool waited = pid > 0 && waitpid(pid, &status, 0) == pid;
+        const bool killed = kind <= WFB_SCRATCH_ENDED;
+        bool ok = waited && (killed ? WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL : WIFEXITED(status) && WEXITSTATUS(status) == 0);
+        const bool stays = kind == WFB_SCRATCH_KILLED_RENAMED || kind == WFB_SCRATCH_ENDED || kind == WFB_SCRATCH_UNREMOVED || kind == WFB_SCRATCH_NO_SOCKET;
+        for (uint32_t i = 0u; i < (stays ? 20u : 500u) && access(dir, F_OK) == 0; i += 1u)
+        {
+            (void)nanosleep(&pause, NULL);
+        }
+        for (uint32_t i = 0u; i < 500u && !beside && access(moved, F_OK) == 0; i += 1u)
+        {
+            (void)nanosleep(&pause, NULL);
+        }
+        ok = ok && (access(dir, F_OK) == 0) == stays && (access(moved, F_OK) == 0) == beside;
+        if (kind == WFB_SCRATCH_KILLED_PROGRAM)
+        {
+            FILE* const stream = fopen(pid_path, "r");
+            int program = 0;
+            ok = stream != NULL && fscanf(stream, "%d", &program) == 1 && ok;
+            if (stream != NULL)
+            {
+                fclose(stream);
+            }
+            // Dead, or not reaped yet by this machine's init: its command line is gone then.
+            char line[64];
+            snprintf(line, sizeof(line), "/proc/%d/cmdline", program);
+            bool runs = true;
+            for (uint32_t i = 0u; i < 500u && runs; i += 1u)
+            {
+                FILE* const command = fopen(line, "r");
+                runs = command != NULL && fgetc(command) != EOF;
+                if (command != NULL)
+                {
+                    fclose(command);
+                }
+                (void)nanosleep(&pause, NULL);
+            }
+            ok = ok && !runs;
+            (void)unlink(pid_path);
+        }
+        if (made)
+        {
+            // The one that stays, if any, with its file.
+            (void)unlink(file);
+            (void)rmdir(dir);
+            (void)rmdir(moved);
+        }
+        wrong = ok ? NULL : names[kind];
+    }
+    return wrong;
+}
+
 // --copies, three cases. (1) Two arms of two copies each, with the file bias of buster#5749's sqlite3.c record shaped:
 // main's copies read 1.000 and 1.027 ms after themselves, head's 0.995 and 1.010 ms, every run 3% slower after
 // another unit and round 0 2% slower again. The arms' means read head/main 0.9891 and main's copies spread 2.70%, while
@@ -1842,10 +2012,11 @@ static int wfb_self_test_copies(void)
         {
             struct stat self_st;
             struct stat st[3];
+            // The caller runs these copies. Its umask may withhold execute permission from everyone else.
             files_ok = stat("/proc/self/exe", &self_st) == 0;
             for (uint32_t i = 0u; files_ok && i < 3u; i += 1u)
             {
-                files_ok = stat(paths[i], &st[i]) == 0 && st[i].st_size == self_st.st_size && (st[i].st_mode & 0111) == 0111 && st[i].st_ino != self_st.st_ino &&
+                files_ok = stat(paths[i], &st[i]) == 0 && st[i].st_size == self_st.st_size && (st[i].st_mode & S_IXUSR) != 0 && st[i].st_ino != self_st.st_ino &&
                            strlen(paths[i]) == strlen(paths[0]);
                 for (uint32_t j = 0u; files_ok && j < i; j += 1u)
                 {
@@ -1910,6 +2081,7 @@ static int wfb_self_test_copies(void)
         }
         files_ok = rmdir(dir) == 0 && files_ok;
     }
+    const char* const scratch_wrong = wfb_self_test_scratch(tmp != NULL && tmp[0] != '\0' ? tmp : "/tmp");
     char resolved[4096];
     const bool resolve_ok = wfb_resolve_command("sh", resolved, sizeof(resolved)) && strchr(resolved, '/') != NULL &&
                             wfb_resolve_command("/proc/self/exe", resolved, sizeof(resolved)) && strcmp(resolved, "/proc/self/exe") == 0;
@@ -1926,15 +2098,19 @@ static int wfb_self_test_copies(void)
     {
         fprintf(stderr, "FAIL self-test copies 3 (fresh files in %s): files %d, command lookup %d\n", dir, (int)files_ok, (int)resolve_ok);
     }
+    else if (scratch_wrong != NULL)
+    {
+        fprintf(stderr, "FAIL self-test copies 5: the temporary directory of a run that is %s\n", scratch_wrong);
+    }
     else if (!forward_ok)
     {
         fprintf(stderr, "FAIL self-test copies 4 (a copy of sh did not get all %u arguments)\n", BUSTER_WFB_SELF_TEST_ARGS);
     }
     else
     {
-        printf("wf_bench --self-test: --copies 4/4 PASS (two arms of two copies: head/main %.4f over the copies' means where one file each reads %.4f to %.4f, "
+        printf("wf_bench --self-test: --copies 5/5 PASS (two arms of two copies: head/main %.4f over the copies' means where one file each reads %.4f to %.4f, "
                "main's copies spread %.2f%%; raw lines keep bench-run.c's fields; fresh files are byte-identical with distinct inodes and removed; "
-               "a copy of sh got all %u arguments)\n",
+               "a copy of sh got all %u arguments; nine ends of a run leave its temporary directory as they should)\n",
                ratio, one_file_low, one_file_high, spread * 100.0, BUSTER_WFB_SELF_TEST_ARGS);
         result = 0;
     }
@@ -2681,6 +2857,7 @@ int main(int argc, char** argv)
     const char* run_list_once = NULL;
     const char* perf_raw_path = NULL;
     const char* raw_path = NULL;
+    const char* sweep_receipt = NULL;
     int cmd_idx = -1;
 
     for (int i = 1; i < argc; i += 1)
@@ -2735,7 +2912,7 @@ int main(int argc, char** argv)
         }
         else if (strcmp(argv[i], "--corpora") == 0 && (argc == 2 || (argc == 3 && strcmp(argv[2], "check") == 0)))
         {
-            result = wfb_corpora_main(argv[0], argc == 3);
+            result = wfb_corpora_main(argv[0], argc == 3, NULL);
             done = true;
             break;
         }
@@ -2835,6 +3012,10 @@ int main(int argc, char** argv)
         {
             sib_max = atof(argv[++i]);
         }
+        else if (strcmp(argv[i], "--sweep-receipt") == 0 && i + 1 < argc)
+        {
+            sweep_receipt = argv[++i];
+        }
         else if (strcmp(argv[i], "--pair") == 0)
         {
             pair = true;
@@ -2927,15 +3108,12 @@ int main(int argc, char** argv)
                                     .copy_dir = copy_dir,
                                     .src_bytes = src_bytes,
                                     .raw = raw,
+                                    .sweep_receipt = sweep_receipt,
                                     .sibling = sibling,
                                     .sib_max = sib_max,
                                 };
                                 const int rc = wfb_pair_main(argv + cmd_idx, argc - cmd_idx, &config);
-                                if (raw != stdout)
-                                {
-                                    fclose(raw);
-                                }
-                                result = rc;
+                                result = raw != stdout && fclose(raw) != 0 ? 1 : rc;
                             }
                         }
                         else
