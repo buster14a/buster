@@ -125,12 +125,23 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     warm-up (printed as `warmup`, not counted); `--reps N` counts the rounds after it. Every sample
     line carries the arm that ran before it (`prev=`) and its state (`state=self` or `state=other`).
   - The summary gives each arm's median after itself and after another arm, with quartiles and
-    counts, and each arm's ratio to the first arm's median in both states. **A gate uses the
-    after-itself ratio**, the state a build is in: it starts the same compiler again and again. The
-    after-other ratio is printed beside it. `--pair` before #5266 printed the median of per-round
-    ratios; with two arms its rounds alternated between the two states and the median landed on round
-    0, so #5212's cells read up to 3 points off its after-itself ratios. `--self-test` checks that
-    pattern.
+    counts, and each arm's ratio (with 95% confidence interval) to the first arm's median in both
+    states. **A gate uses the after-itself ratio**, the state a build is in: it starts the same
+    compiler again and again. The after-other ratio is printed beside it. `--pair` before #5266
+    printed the median of per-round ratios; with two arms its rounds alternated between the two
+    states and the median landed on round 0, so #5212's cells read up to 3 points off its
+    after-itself ratios. `--self-test` checks that pattern.
+  - **Output file state, whole-core cycles and 95% intervals (#6180 M0).** `--out-state new`
+    enforces a nonexistent output path before every run (warm-ups included), verifies a nonempty
+    file was written, and unlinks it outside the timer; `--out-state existing` pre-creates a
+    distinct output file per arm at its full size and verifies that size before and after every run.
+    Each arm supplies `-o PATH` or `{out}` (substituted with uniform-length paths in `--copy-dir`
+    and cleaned up on exit). `--core-cycles` opens a CPU-wide `cycles:u` + `cycles:k` perf group on
+    `--cpu` across `posix_spawnp`..`wait4` (capturing user, kernel and process exit), rejects
+    multiplexing (`< 99.5%`), appends `cycles=... cycles_u=... cycles_k=...` to raw lines, and
+    prints whole-core cycle summaries and 95% intervals beside time (paired-round 20% trimmed-mean
+    Student-t interval for single-file runs, spanned with a Welch two-sample Student-t interval
+    across copies for `--copies >= 2`).
 
   ```sh
   build/wf_bench --reps 31 --bytes 9507037 --raw pair.raw --pair -- base build/a/buster-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/a.o ::: head build/b/buster-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/b.o

@@ -45,6 +45,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <linux/perf_event.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -62,8 +63,12 @@ typedef struct WfbRun WfbRun;
 struct WfbRun
 {
     uint64_t wall_ns;
+    uint64_t cycles;
+    uint64_t cycles_u;
+    uint64_t cycles_k;
     long maxrss_kb;
     long faults;
+    bool has_cycles;
 };
 
 typedef struct WfbPerfEv WfbPerfEv;
@@ -451,61 +456,206 @@ static double wfb_perf_find(const WfbPerfPass* p, const char* name)
     return result;
 }
 
-static bool wfb_spawn_wait4(char* const* argv, WfbRun* out)
+// CPU-wide hardware cycle counter group (cycles:u + cycles:k on the pinned core, capturing user, kernel and process
+// exit across posix_spawnp..wait4 without perf_event_exit_task truncation; #6180 M0).
+typedef struct WfbCoreCycles WfbCoreCycles;
+struct WfbCoreCycles
 {
-    bool result;
+    int fd_user;
+    int fd_kern;
+    bool active;
+};
+
+static bool wfb_core_cycles_open(int cpu, WfbCoreCycles* out)
+{
+    out->fd_user = -1;
+    out->fd_kern = -1;
+    out->active = false;
+    struct perf_event_attr pe;
+    memset(&pe, 0, sizeof(pe));
+    pe.type = PERF_TYPE_HARDWARE;
+    pe.size = (uint32_t)sizeof(pe);
+    pe.config = PERF_COUNT_HW_CPU_CYCLES;
+    pe.exclude_kernel = 1;
+    pe.exclude_hv = 1;
+    pe.read_format = PERF_FORMAT_GROUP | PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING;
+    const int fd_u = (int)syscall(SYS_perf_event_open, &pe, -1, cpu, -1, PERF_FLAG_FD_CLOEXEC);
+    if (fd_u < 0)
+    {
+        fprintf(stderr, "wf_bench: --core-cycles: perf_event_open(cycles:u, cpu=%d) failed: %s\n", cpu, strerror(errno));
+    }
+    else
+    {
+        pe.exclude_user = 1;
+        pe.exclude_kernel = 0;
+        const int fd_k = (int)syscall(SYS_perf_event_open, &pe, -1, cpu, fd_u, PERF_FLAG_FD_CLOEXEC);
+        if (fd_k < 0)
+        {
+            fprintf(stderr, "wf_bench: --core-cycles: perf_event_open(cycles:k, cpu=%d) failed: %s\n", cpu, strerror(errno));
+            close(fd_u);
+        }
+        else
+        {
+            out->fd_user = fd_u;
+            out->fd_kern = fd_k;
+            out->active = true;
+        }
+    }
+    return out->active;
+}
+
+static void wfb_core_cycles_close(WfbCoreCycles* cc)
+{
+    if (cc->fd_kern >= 0)
+    {
+        close(cc->fd_kern);
+        cc->fd_kern = -1;
+    }
+    if (cc->fd_user >= 0)
+    {
+        close(cc->fd_user);
+        cc->fd_user = -1;
+    }
+    cc->active = false;
+}
+
+// Reads {cycles:u, cycles:k, time_enabled, time_running} from the CPU-wide group in one syscall.
+static bool wfb_core_cycles_read(const WfbCoreCycles* cc, uint64_t out[4])
+{
+    uint64_t raw[5];
+    memset(raw, 0, sizeof(raw));
+    ssize_t got = -1;
+    do
+    {
+        got = read(cc->fd_user, raw, sizeof(raw));
+    }
+    while (got < 0 && errno == EINTR);
+    const bool ok = got == (ssize_t)sizeof(raw) && raw[0] == 2u;
+    if (ok)
+    {
+        out[0] = raw[3];
+        out[1] = raw[4];
+        out[2] = raw[1];
+        out[3] = raw[2];
+    }
+    return ok;
+}
+
+// Validates and computes the delta of two whole-core cycle readings, rejecting multiplexing (< 99.5% running) or zero
+// runtime just as wfb_parse_perf_json does.
+static bool wfb_core_cycles_delta(const uint64_t before[4], const uint64_t after[4], uint64_t* cyc_u, uint64_t* cyc_k, double* pcnt_out)
+{
+    bool ok = false;
+    *cyc_u = 0u;
+    *cyc_k = 0u;
+    *pcnt_out = 0.0;
+    if (after[0] >= before[0] && after[1] >= before[1] && after[2] > before[2] && after[3] >= before[3])
+    {
+        const uint64_t d_en = after[2] - before[2];
+        const uint64_t d_run = after[3] - before[3];
+        if (d_run <= d_en)
+        {
+            const double pcnt = 100.0 * (double)d_run / (double)d_en;
+            *pcnt_out = pcnt;
+            if (isfinite(pcnt) && pcnt >= 99.5 && pcnt <= 100.0001)
+            {
+                *cyc_u = after[0] - before[0];
+                *cyc_k = after[1] - before[1];
+                ok = (*cyc_u + *cyc_k) > 0u;
+            }
+        }
+    }
+    return ok;
+}
+
+static bool wfb_spawn_wait4_ex(char* const* argv, const WfbCoreCycles* cc, WfbRun* out)
+{
+    bool result = false;
     bool done = false;
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
     posix_spawn_file_actions_addopen(&fa, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
 
-    const uint64_t t0 = wfb_now_ns();
-    pid_t pid = 0;
-    const int rc = posix_spawnp(&pid, argv[0], &fa, NULL, argv, environ);
-    if (rc != 0)
+    uint64_t c0[4] = { 0 };
+    uint64_t c1[4] = { 0 };
+    const bool track_cycles = cc != NULL && cc->active;
+    if (track_cycles && !wfb_core_cycles_read(cc, c0))
     {
         posix_spawn_file_actions_destroy(&fa);
-        fprintf(stderr, "wf_bench: posix_spawnp(%s) failed: %s\n", argv[0], strerror(rc));
-        result = false;
+        fprintf(stderr, "wf_bench: --core-cycles: failed reading counter before spawn\n");
+        done = true;
     }
-    else
+    if (!done)
     {
-        int status = 0;
-        struct rusage ru;
-        memset(&ru, 0, sizeof(ru));
-        while (wait4(pid, &status, 0, &ru) < 0)
+        const uint64_t t0 = wfb_now_ns();
+        pid_t pid = 0;
+        const int rc = posix_spawnp(&pid, argv[0], &fa, NULL, argv, environ);
+        if (rc != 0)
         {
-            if (errno != EINTR)
-            {
-                posix_spawn_file_actions_destroy(&fa);
-                perror("wait4");
-                result = false;
-                done = true;
-                break;
-            }
-        }
-        if (!done)
-        {
-            const uint64_t t1 = wfb_now_ns();
             posix_spawn_file_actions_destroy(&fa);
-            if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+            fprintf(stderr, "wf_bench: posix_spawnp(%s) failed: %s\n", argv[0], strerror(rc));
+        }
+        else
+        {
+            int status = 0;
+            struct rusage ru;
+            memset(&ru, 0, sizeof(ru));
+            while (wait4(pid, &status, 0, &ru) < 0)
             {
-                fprintf(stderr, "wf_bench: command '%s' failed (status=%d)\n", argv[0], status);
-                result = false;
-            }
-            else
-            {
-                if (out != NULL)
+                if (errno != EINTR)
                 {
-                    out->wall_ns = t1 - t0;
-                    out->maxrss_kb = ru.ru_maxrss;
-                    out->faults = ru.ru_minflt + ru.ru_majflt;
+                    posix_spawn_file_actions_destroy(&fa);
+                    perror("wait4");
+                    done = true;
+                    break;
                 }
-                result = true;
+            }
+            if (!done)
+            {
+                const uint64_t t1 = wfb_now_ns();
+                const bool c1_ok = !track_cycles || wfb_core_cycles_read(cc, c1);
+                posix_spawn_file_actions_destroy(&fa);
+                if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+                {
+                    fprintf(stderr, "wf_bench: command '%s' failed (status=%d)\n", argv[0], status);
+                }
+                else if (!c1_ok)
+                {
+                    fprintf(stderr, "wf_bench: --core-cycles: failed reading counter after wait4\n");
+                }
+                else
+                {
+                    uint64_t du = 0u;
+                    uint64_t dk = 0u;
+                    double pcnt = 100.0;
+                    if (track_cycles && !wfb_core_cycles_delta(c0, c1, &du, &dk, &pcnt))
+                    {
+                        fprintf(stderr, "wf_bench: --core-cycles: counter REJECTED (running=%.2f%%)\n", pcnt);
+                    }
+                    else
+                    {
+                        if (out != NULL)
+                        {
+                            out->wall_ns = t1 - t0;
+                            out->cycles_u = du;
+                            out->cycles_k = dk;
+                            out->cycles = du + dk;
+                            out->maxrss_kb = ru.ru_maxrss;
+                            out->faults = ru.ru_minflt + ru.ru_majflt;
+                            out->has_cycles = track_cycles;
+                        }
+                        result = true;
+                    }
+                }
             }
         }
     }
     return result;
+}
+
+static bool wfb_spawn_wait4(char* const* argv, WfbRun* out)
+{
+    return wfb_spawn_wait4_ex(argv, NULL, out);
 }
 
 static bool wfb_run_perf_stat(char* const* cmd, const char* events, int reps, WfbPerfPass* out, char** raw_out)
@@ -914,12 +1064,23 @@ static bool wfb_sibling_ok(double pct, double max_pct, int sibling)
 // The predecessor of the first run of a --pair invocation: no arm of ours ran before it.
 #define BUSTER_WFB_PREV_NONE 255u
 
+// Output file state enforced by --pair --out-state new|existing (#6180 M0).
+typedef enum WfbOutState
+{
+    WFB_OUT_NONE = 0,
+    WFB_OUT_NEW = 1,
+    WFB_OUT_EXISTING = 2,
+} WfbOutState;
+
 // One timed run of --pair, in run order. `arm` is the unit that ran (an arm, or with --copies one copy of an arm) and
 // `prev` the unit whose process ran just before this one.
 typedef struct WfbPairSample WfbPairSample;
 struct WfbPairSample
 {
     uint64_t wall_ns;
+    uint64_t cycles;
+    uint64_t cycles_u;
+    uint64_t cycles_k;
     uint32_t round;
     uint8_t arm;
     uint8_t prev;
@@ -955,11 +1116,23 @@ struct WfbCopySummary
     uint32_t other_copies;
 };
 
+// 95% confidence interval for a paired ratio (arm / base).
+typedef struct WfbRatioCI WfbRatioCI;
+struct WfbRatioCI
+{
+    double ratio;
+    double low;
+    double high;
+    bool ok;
+};
+
 // What --pair runs: rounds after the warm-up round, runs of a unit in a row, fresh copies of each arm (0: none, the
-// arms' own files) and where they go, the source size for GB/s, the raw stream and the SMT sibling check.
+// arms' own files) and where they go, the source size for GB/s, the raw stream, output state enforcement, whole-core
+// cycle counting and the SMT sibling check.
 typedef struct WfbPairConfig WfbPairConfig;
 struct WfbPairConfig
 {
+    int cpu;
     int reps;
     int repeat;
     int copies;
@@ -969,6 +1142,8 @@ struct WfbPairConfig
     const char* sweep_receipt;
     int sibling;
     double sib_max;
+    WfbOutState out_state;
+    bool core_cycles;
 };
 
 // The unit at `position` of a --pair round: units run in the order given, each `repeat` times in a row
@@ -1002,8 +1177,8 @@ static WfbArmState wfb_arm_state(const uint64_t* values, uint32_t count)
 
 // Splits each unit's counted samples by state: after a run of the same unit, or after another unit's
 // (or, for the very first run, after none). Round 0 is warm-up: its first timed run reads high while
-// the machine settles, so no round-0 sample is counted.
-static void wfb_pair_summarize(const WfbPairSample* samples, uint32_t sample_count, uint32_t arm_count, WfbArmSummary* out)
+// the machine settles, so no round-0 sample is counted. When `use_cycles` is true, summarizes whole-core cycles.
+static void wfb_pair_summarize_metric(const WfbPairSample* samples, uint32_t sample_count, uint32_t arm_count, bool use_cycles, WfbArmSummary* out)
 {
     static uint64_t self_values[BUSTER_WFB_MAX_STATE_SAMPLES];
     static uint64_t other_values[BUSTER_WFB_MAX_STATE_SAMPLES];
@@ -1015,20 +1190,59 @@ static void wfb_pair_summarize(const WfbPairSample* samples, uint32_t sample_cou
         {
             const WfbPairSample* sample = &samples[i];
             const bool counted = sample->round > 0u && sample->arm == arm;
+            const uint64_t val = use_cycles ? sample->cycles : sample->wall_ns;
             if (counted && sample->prev == arm && self_count < BUSTER_WFB_MAX_STATE_SAMPLES)
             {
-                self_values[self_count] = sample->wall_ns;
+                self_values[self_count] = val;
                 self_count += 1u;
             }
             else if (counted && sample->prev != arm && other_count < BUSTER_WFB_MAX_STATE_SAMPLES)
             {
-                other_values[other_count] = sample->wall_ns;
+                other_values[other_count] = val;
                 other_count += 1u;
             }
         }
         out[arm].self = wfb_arm_state(self_values, self_count);
         out[arm].other = wfb_arm_state(other_values, other_count);
     }
+}
+
+static void wfb_pair_summarize(const WfbPairSample* samples, uint32_t sample_count, uint32_t arm_count, WfbArmSummary* out)
+{
+    wfb_pair_summarize_metric(samples, sample_count, arm_count, false, out);
+}
+
+// Median user and kernel cycles for one unit in the after-itself state (or after-other if no self sample exists).
+static void wfb_pair_unit_uk_medians(const WfbPairSample* samples, uint32_t sample_count, uint32_t unit, double* u_med, double* k_med)
+{
+    static uint64_t u_vals[BUSTER_WFB_MAX_STATE_SAMPLES];
+    static uint64_t k_vals[BUSTER_WFB_MAX_STATE_SAMPLES];
+    uint32_t n = 0u;
+    for (uint32_t i = 0u; i < sample_count; i += 1u)
+    {
+        const WfbPairSample* s = &samples[i];
+        if (s->round > 0u && s->arm == unit && s->prev == unit && n < BUSTER_WFB_MAX_STATE_SAMPLES)
+        {
+            u_vals[n] = s->cycles_u;
+            k_vals[n] = s->cycles_k;
+            n += 1u;
+        }
+    }
+    if (n == 0u)
+    {
+        for (uint32_t i = 0u; i < sample_count; i += 1u)
+        {
+            const WfbPairSample* s = &samples[i];
+            if (s->round > 0u && s->arm == unit && n < BUSTER_WFB_MAX_STATE_SAMPLES)
+            {
+                u_vals[n] = s->cycles_u;
+                k_vals[n] = s->cycles_k;
+                n += 1u;
+            }
+        }
+    }
+    *u_med = n > 0u ? wfb_arm_state(u_vals, n).median_ns : 0.0;
+    *k_med = n > 0u ? wfb_arm_state(k_vals, n).median_ns : 0.0;
 }
 
 // Each arm's copies taken together (--copies): unit copy * arm_count + arm is that arm's copy. An arm's figure is
@@ -1061,6 +1275,264 @@ static void wfb_copies_summarize(const WfbArmSummary* units, uint32_t arm_count,
         sum.other_mean_ns = (sum.other_copies > 0u) ? other_total / (double)sum.other_copies : 0.0;
         out[arm] = sum;
     }
+}
+
+// Two-sided 95% Student-t critical value t_{0.975, df} for df >= 1 (exact table for 1..30 with linear interpolation on
+// fractional Welch degrees of freedom, Cornish-Fisher expansion above 30).
+static double wfb_student_t975(double df)
+{
+    static const double table[31] = {
+        0.0,
+        12.706204736432095, 4.302652729911275, 3.182446305284263, 2.7764451051977987, 2.5705818366147395,
+        2.4469118487916806, 2.3646242510102993, 2.3060041350333704, 2.2621571627409915, 2.2281388519649385,
+        2.200985160082949, 2.1788128296634177, 2.1603686564610127, 2.1447866879169273, 2.131449545559323,
+        2.1199052992210112, 2.1098155778331806, 2.10092204024096, 2.093024054408263, 2.0859634472658364,
+        2.079613844727662, 2.0738730679040147, 2.0686576104190406, 2.0638985616280205, 2.059538552753294,
+        2.055529438642871, 2.0518305164802833, 2.048407141795244, 2.045229642132703, 2.0422724563012373,
+    };
+    double t = table[1];
+    if (df <= 1.0)
+    {
+        t = table[1];
+    }
+    else if (df < 30.0)
+    {
+        const uint32_t lo = (uint32_t)df;
+        const double frac = df - (double)lo;
+        t = table[lo] + frac * (table[lo + 1u] - table[lo]);
+    }
+    else
+    {
+        const double z = 1.959963984540054;
+        const double z2 = z * z;
+        const double z3 = z2 * z;
+        const double z5 = z3 * z2;
+        const double z7 = z5 * z2;
+        t = z + (z3 + z) / (4.0 * df) + (5.0 * z5 + 16.0 * z3 + 3.0 * z) / (96.0 * df * df) +
+            (3.0 * z7 + 19.0 * z5 + 17.0 * z3 - 15.0 * z) / (384.0 * df * df * df);
+    }
+    return t;
+}
+
+// 95% confidence interval for paired log-ratios via 20% trimmed mean and winsorized variance (Tukey & McLaughlin,
+// matching bench_linker.c's linker_interval, with exact t_{0.975, df}).
+static WfbRatioCI wfb_trimmed_log_ci(double* log_vals, uint32_t count)
+{
+    WfbRatioCI ci = { .ratio = NAN, .low = NAN, .high = NAN, .ok = false };
+    if (count >= 2u)
+    {
+        qsort(log_vals, (size_t)count, sizeof(double), wfb_cmp_double);
+        const uint32_t cut = count >= 5u ? count / 5u : 0u;
+        const uint32_t left = count - 2u * cut;
+        double sum = 0.0;
+        for (uint32_t i = cut; i < count - cut; i += 1u)
+        {
+            sum += log_vals[i];
+        }
+        const double trimmed = sum / (double)left;
+        const double low_v = log_vals[cut];
+        const double high_v = log_vals[count - 1u - cut];
+        const double win_sum = (double)cut * (low_v + high_v) + sum;
+        const double win_mean = win_sum / (double)count;
+        double sq = (double)cut * ((low_v - win_mean) * (low_v - win_mean) + (high_v - win_mean) * (high_v - win_mean));
+        for (uint32_t i = cut; i < count - cut; i += 1u)
+        {
+            const double d = log_vals[i] - win_mean;
+            sq += d * d;
+        }
+        const double se = sqrt(sq / (double)(count - 1u)) * sqrt((double)count) / (double)left;
+        const double reach = wfb_student_t975((double)(left - 1u)) * se;
+        ci.ratio = exp(trimmed);
+        ci.low = exp(trimmed - reach);
+        ci.high = exp(trimmed + reach);
+        ci.ok = isfinite(ci.low) && isfinite(ci.high);
+    }
+    return ci;
+}
+
+// Collects the after-itself value (or round median when repeat > 2) for `unit` in each counted round 1..max_round.
+static void wfb_unit_round_self(const WfbPairSample* samples, uint32_t sample_count, uint32_t unit, bool use_cycles, double* round_val, bool* round_has, uint32_t max_round)
+{
+    for (uint32_t r = 0u; r <= max_round; r += 1u)
+    {
+        round_val[r] = 0.0;
+        round_has[r] = false;
+    }
+    for (uint32_t r = 1u; r <= max_round; r += 1u)
+    {
+        uint64_t vals[BUSTER_WFB_MAX_REPEAT];
+        uint32_t n = 0u;
+        for (uint32_t i = 0u; i < sample_count; i += 1u)
+        {
+            const WfbPairSample* s = &samples[i];
+            if (s->round == r && s->arm == unit && s->prev == unit && n < BUSTER_WFB_MAX_REPEAT)
+            {
+                vals[n] = use_cycles ? s->cycles : s->wall_ns;
+                n += 1u;
+            }
+        }
+        if (n > 0u)
+        {
+            round_val[r] = wfb_arm_state(vals, n).median_ns;
+            round_has[r] = round_val[r] > 0.0;
+        }
+    }
+}
+
+// Paired-round 95% CI for single-file (copies == 0) or single-copy (copies == 1) arms.
+static WfbRatioCI wfb_pair_ratio_ci_rounds(const WfbPairSample* samples, uint32_t sample_count, uint32_t base_unit, uint32_t arm_unit, uint32_t max_round, bool use_cycles, double center_ratio)
+{
+    WfbRatioCI ci = { .ratio = center_ratio, .low = NAN, .high = NAN, .ok = false };
+    const uint32_t lim = max_round <= (uint32_t)BUSTER_WFB_MAX_REPS ? max_round : (uint32_t)BUSTER_WFB_MAX_REPS;
+    static double base_v[BUSTER_WFB_MAX_REPS + 1];
+    static double arm_v[BUSTER_WFB_MAX_REPS + 1];
+    static bool base_ok[BUSTER_WFB_MAX_REPS + 1];
+    static bool arm_ok[BUSTER_WFB_MAX_REPS + 1];
+    static double log_r[BUSTER_WFB_MAX_REPS];
+    wfb_unit_round_self(samples, sample_count, base_unit, use_cycles, base_v, base_ok, lim);
+    wfb_unit_round_self(samples, sample_count, arm_unit, use_cycles, arm_v, arm_ok, lim);
+    uint32_t n = 0u;
+    for (uint32_t r = 1u; r <= lim; r += 1u)
+    {
+        if (base_ok[r] && arm_ok[r])
+        {
+            log_r[n] = log(arm_v[r] / base_v[r]);
+            n += 1u;
+        }
+    }
+    if (n >= 2u)
+    {
+        ci = wfb_trimmed_log_ci(log_r, n);
+    }
+    return ci;
+}
+
+// 95% CI for multi-copy arms (--copies >= 2): envelopes (1) Welch two-sample Student-t interval across the copies'
+// after-itself medians (captures physical page-cache placement variance across files, #5789) and (2) paired-round
+// trimmed-mean interval of each round's copy means (captures round-to-round variance even if copies align identically).
+static WfbRatioCI wfb_pair_ratio_ci_copies(const WfbPairSample* samples, uint32_t sample_count, const WfbArmSummary* units, uint32_t arm_count, uint32_t copy_count, uint32_t arm, uint32_t max_round, bool use_cycles, double center_ratio)
+{
+    WfbRatioCI ci = { .ratio = center_ratio, .low = NAN, .high = NAN, .ok = false };
+    if (copy_count < 2u)
+    {
+        ci = wfb_pair_ratio_ci_rounds(samples, sample_count, 0u, arm, max_round, use_cycles, center_ratio);
+    }
+    else if (isfinite(center_ratio) && center_ratio > 0.0)
+    {
+        double m0[BUSTER_WFB_MAX_COPIES];
+        double ma[BUSTER_WFB_MAX_COPIES];
+        uint32_t n0 = 0u;
+        uint32_t na = 0u;
+        double sum0 = 0.0;
+        double suma = 0.0;
+        for (uint32_t c = 0u; c < copy_count; c += 1u)
+        {
+            const WfbArmState* s0 = &units[c * arm_count].self;
+            const WfbArmState* sa = &units[c * arm_count + arm].self;
+            if (s0->count > 0u && s0->median_ns > 0.0)
+            {
+                m0[n0] = s0->median_ns;
+                sum0 += m0[n0];
+                n0 += 1u;
+            }
+            if (sa->count > 0u && sa->median_ns > 0.0)
+            {
+                ma[na] = sa->median_ns;
+                suma += ma[na];
+                na += 1u;
+            }
+        }
+        if (n0 >= 2u && na >= 2u)
+        {
+            const double mean0 = sum0 / (double)n0;
+            const double meana = suma / (double)na;
+            double sq0 = 0.0;
+            double sqa = 0.0;
+            for (uint32_t i = 0u; i < n0; i += 1u)
+            {
+                const double d = m0[i] - mean0;
+                sq0 += d * d;
+            }
+            for (uint32_t i = 0u; i < na; i += 1u)
+            {
+                const double d = ma[i] - meana;
+                sqa += d * d;
+            }
+            const double v0 = (sq0 / (double)(n0 - 1u)) / ((double)n0 * mean0 * mean0);
+            const double va = (sqa / (double)(na - 1u)) / ((double)na * meana * meana);
+            const double v = v0 + va;
+            double reach_copies = 0.0;
+            if (v > 0.0)
+            {
+                const double denom = (v0 * v0) / (double)(n0 - 1u) + (va * va) / (double)(na - 1u);
+                const double df = denom > 0.0 ? (v * v) / denom : (double)(n0 + na - 2u);
+                reach_copies = wfb_student_t975(df) * sqrt(v);
+            }
+            // Paired-round copy-mean check so zero copy spread still reflects round noise.
+            const uint32_t lim = max_round <= (uint32_t)BUSTER_WFB_MAX_REPS ? max_round : (uint32_t)BUSTER_WFB_MAX_REPS;
+            static double r_sum0[BUSTER_WFB_MAX_REPS + 1];
+            static double r_suma[BUSTER_WFB_MAX_REPS + 1];
+            static uint32_t r_cnt0[BUSTER_WFB_MAX_REPS + 1];
+            static uint32_t r_cnta[BUSTER_WFB_MAX_REPS + 1];
+            static double unit_v[BUSTER_WFB_MAX_REPS + 1];
+            static bool unit_ok[BUSTER_WFB_MAX_REPS + 1];
+            for (uint32_t r = 0u; r <= lim; r += 1u)
+            {
+                r_sum0[r] = 0.0;
+                r_suma[r] = 0.0;
+                r_cnt0[r] = 0u;
+                r_cnta[r] = 0u;
+            }
+            for (uint32_t c = 0u; c < copy_count; c += 1u)
+            {
+                wfb_unit_round_self(samples, sample_count, c * arm_count, use_cycles, unit_v, unit_ok, lim);
+                for (uint32_t r = 1u; r <= lim; r += 1u)
+                {
+                    if (unit_ok[r])
+                    {
+                        r_sum0[r] += unit_v[r];
+                        r_cnt0[r] += 1u;
+                    }
+                }
+                wfb_unit_round_self(samples, sample_count, c * arm_count + arm, use_cycles, unit_v, unit_ok, lim);
+                for (uint32_t r = 1u; r <= lim; r += 1u)
+                {
+                    if (unit_ok[r])
+                    {
+                        r_suma[r] += unit_v[r];
+                        r_cnta[r] += 1u;
+                    }
+                }
+            }
+            static double log_r[BUSTER_WFB_MAX_REPS];
+            uint32_t nr = 0u;
+            for (uint32_t r = 1u; r <= lim; r += 1u)
+            {
+                if (r_cnt0[r] == copy_count && r_cnta[r] == copy_count && r_sum0[r] > 0.0 && r_suma[r] > 0.0)
+                {
+                    log_r[nr] = log(r_suma[r] / r_sum0[r]);
+                    nr += 1u;
+                }
+            }
+            const double log_mid = log(center_ratio);
+            double lo = exp(log_mid - reach_copies);
+            double hi = exp(log_mid + reach_copies);
+            if (nr >= 2u)
+            {
+                const WfbRatioCI rci = wfb_trimmed_log_ci(log_r, nr);
+                if (rci.ok)
+                {
+                    lo = rci.low < lo ? rci.low : lo;
+                    hi = rci.high > hi ? rci.high : hi;
+                }
+            }
+            ci.ratio = center_ratio;
+            ci.low = lo;
+            ci.high = hi;
+            ci.ok = isfinite(lo) && isfinite(hi);
+        }
+    }
+    return ci;
 }
 
 // Ratio of two arms' medians in one state; NaN when either has no sample in it or the base median is not positive.
@@ -1096,6 +1568,18 @@ static void wfb_print_state(const char* name, const WfbArmState* state)
     }
 }
 
+static void wfb_print_cycles_state(const char* name, const WfbArmState* state)
+{
+    if (state->count > 0u)
+    {
+        printf("after %s med=%8.3fM (q1 %.3fM q3 %.3fM, n=%u)", name, state->median_ns * 1e-6, state->q1_ns * 1e-6, state->q3_ns * 1e-6, state->count);
+    }
+    else
+    {
+        printf("after %s med=       -M (n=0)", name);
+    }
+}
+
 static void wfb_print_ratio(const char* name, double ratio)
 {
     if (isfinite(ratio))
@@ -1108,9 +1592,19 @@ static void wfb_print_ratio(const char* name, double ratio)
     }
 }
 
+static void wfb_print_ratio_ci(const char* name, double ratio, const WfbRatioCI* ci)
+{
+    wfb_print_ratio(name, ratio);
+    if (ci != NULL && ci->ok)
+    {
+        printf(" [%.4f, %.4f]", ci->low, ci->high);
+    }
+}
+
 // One raw line of --pair: `kind` is "warmup" (round 0) or "sample". The fields up to rss_kb are those
 // src/buster/tools/ci/bench-run.c, src/buster/tools/dev/opt_bench.c and the records' scripts read; --copies appends the
-// copy of this run's arm and of the run before it ("-" before the first), so those readers keep working.
+// copy of this run's arm and of the run before it ("-" before the first), and --core-cycles appends whole-core cycles
+// after that, so those readers keep working.
 static int wfb_format_sample(char* out, size_t cap, const char* kind, uint32_t round, uint32_t slot, const char* label, const char* prev_label, bool self, const WfbRun* run,
                              int copy, int prev_copy)
 {
@@ -1128,6 +1622,11 @@ static int wfb_format_sample(char* out, size_t cap, const char* kind, uint32_t r
             snprintf(prev_text, sizeof(prev_text), "-");
         }
         length += snprintf(out + length, cap - (size_t)length, " copy=%d prev_copy=%s", copy, prev_text);
+    }
+    if (run->has_cycles && length > 0 && (size_t)length < cap)
+    {
+        length += snprintf(out + length, cap - (size_t)length, " cycles=%llu cycles_u=%llu cycles_k=%llu",
+                           (unsigned long long)run->cycles, (unsigned long long)run->cycles_u, (unsigned long long)run->cycles_k);
     }
     return length;
 }
@@ -1281,15 +1780,242 @@ static void wfb_remove_copies(char (*paths)[4096], uint32_t count)
     }
 }
 
+// Output file state tracking per arm for --out-state new|existing (#6180 M0).
+typedef struct WfbPairOut WfbPairOut;
+struct WfbPairOut
+{
+    WfbOutState state;
+    uint32_t arm_count;
+    char paths[BUSTER_WFB_MAX_VARIANTS][4096];
+    off_t expected_size[BUSTER_WFB_MAX_VARIANTS];
+    bool owned[BUSTER_WFB_MAX_VARIANTS];
+    char** rewritten_argv[BUSTER_WFB_MAX_VARIANTS];
+    char* rewritten_arg[BUSTER_WFB_MAX_VARIANTS];
+};
+
+// Extracts or substitutes each arm's output path ({out} placeholder or -o PATH / -oPATH). Returns 0 on success, 2 on
+// usage/argument error, 1 on runtime/setup error.
+static int wfb_pair_out_setup(WfbPairOut* po, WfbOutState state, const char* dir, uint32_t arm_count, char** const* raw_argvs, char*** out_argvs)
+{
+    int rc = 0;
+    memset(po, 0, sizeof(*po));
+    po->state = state;
+    po->arm_count = arm_count;
+    const uint32_t pid = (uint32_t)getpid();
+    for (uint32_t a = 0u; rc == 0 && a < arm_count; a += 1u)
+    {
+        out_argvs[a] = raw_argvs[a];
+        char* const* argv = raw_argvs[a];
+        size_t argc = 0u;
+        int placeholder_idx = -1;
+        const char* explicit_path = NULL;
+        while (argv[argc] != NULL)
+        {
+            if (strstr(argv[argc], "{out}") != NULL)
+            {
+                placeholder_idx = (int)argc;
+            }
+            else if (strcmp(argv[argc], "-o") == 0 && argv[argc + 1u] != NULL)
+            {
+                explicit_path = argv[argc + 1u];
+            }
+            else if (strncmp(argv[argc], "-o", 2u) == 0 && argv[argc][2] != '\0')
+            {
+                explicit_path = argv[argc] + 2;
+            }
+            argc += 1u;
+        }
+        if (placeholder_idx >= 0)
+        {
+            const int n = snprintf(po->paths[a], sizeof(po->paths[a]), "%s/wf_bench_out-%08x-%02u.o", dir, pid, a);
+            if (n <= 0 || (size_t)n >= sizeof(po->paths[a]))
+            {
+                fprintf(stderr, "wf_bench: --out-state: output path too long\n");
+                rc = 1;
+            }
+            else
+            {
+                const char* tok = argv[placeholder_idx];
+                const char* at = strstr(tok, "{out}");
+                const size_t prefix = (size_t)(at - tok);
+                const char* suffix = at + 5;
+                const size_t new_len = prefix + strlen(po->paths[a]) + strlen(suffix) + 1u;
+                char* sub = (char*)malloc(new_len);
+                char** copy = (char**)malloc((argc + 1u) * sizeof(char*));
+                if (sub == NULL || copy == NULL)
+                {
+                    free(sub);
+                    free(copy);
+                    fprintf(stderr, "wf_bench: --out-state: out of memory\n");
+                    rc = 1;
+                }
+                else
+                {
+                    snprintf(sub, new_len, "%.*s%s%s", (int)prefix, tok, po->paths[a], suffix);
+                    for (size_t i = 0u; i <= argc; i += 1u)
+                    {
+                        copy[i] = argv[i];
+                    }
+                    copy[placeholder_idx] = sub;
+                    po->rewritten_arg[a] = sub;
+                    po->rewritten_argv[a] = copy;
+                    po->owned[a] = true;
+                    out_argvs[a] = copy;
+                }
+            }
+        }
+        else if (explicit_path != NULL && explicit_path[0] != '\0')
+        {
+            const int n = snprintf(po->paths[a], sizeof(po->paths[a]), "%s", explicit_path);
+            if (n <= 0 || (size_t)n >= sizeof(po->paths[a]))
+            {
+                fprintf(stderr, "wf_bench: --out-state: output path too long\n");
+                rc = 1;
+            }
+        }
+        else
+        {
+            fprintf(stderr, "wf_bench: --out-state requires -o PATH or {out} in every arm (missing in arm %u)\n", a);
+            rc = 2;
+        }
+    }
+    if (rc == 0 && state == WFB_OUT_EXISTING)
+    {
+        for (uint32_t a = 0u; rc == 0 && a < arm_count; a += 1u)
+        {
+            for (uint32_t b = 0u; rc == 0 && b < a; b += 1u)
+            {
+                if (strcmp(po->paths[a], po->paths[b]) == 0)
+                {
+                    fprintf(stderr, "wf_bench: --out-state existing requires a distinct output file per arm (arms %u and %u share '%s')\n", b, a, po->paths[a]);
+                    rc = 2;
+                }
+            }
+        }
+    }
+    if (rc == 0 && state == WFB_OUT_EXISTING)
+    {
+        for (uint32_t a = 0u; rc == 0 && a < arm_count; a += 1u)
+        {
+            if (!wfb_spawn_wait4(out_argvs[a], NULL))
+            {
+                fprintf(stderr, "wf_bench: --out-state existing: failed to pre-create '%s' for arm %u\n", po->paths[a], a);
+                rc = 1;
+            }
+            else
+            {
+                struct stat st;
+                if (stat(po->paths[a], &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0)
+                {
+                    fprintf(stderr, "wf_bench: --out-state existing: pre-created '%s' for arm %u is missing or empty\n", po->paths[a], a);
+                    rc = 1;
+                }
+                else
+                {
+                    po->expected_size[a] = st.st_size;
+                }
+            }
+        }
+    }
+    return rc;
+}
+
+static bool wfb_pair_out_before(const WfbPairOut* po, uint32_t arm)
+{
+    bool ok = true;
+    if (po->state == WFB_OUT_NEW)
+    {
+        struct stat st;
+        if (lstat(po->paths[arm], &st) == 0 || errno != ENOENT)
+        {
+            fprintf(stderr, "wf_bench: --out-state new: '%s' exists before run (arm %u)\n", po->paths[arm], arm);
+            ok = false;
+        }
+    }
+    else if (po->state == WFB_OUT_EXISTING)
+    {
+        struct stat st;
+        if (stat(po->paths[arm], &st) != 0 || !S_ISREG(st.st_mode) || st.st_size != po->expected_size[arm])
+        {
+            fprintf(stderr, "wf_bench: --out-state existing: '%s' missing or size mismatch before run (arm %u, want %lld)\n",
+                    po->paths[arm], arm, (long long)po->expected_size[arm]);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+static bool wfb_pair_out_after(const WfbPairOut* po, uint32_t arm)
+{
+    bool ok = true;
+    if (po->state == WFB_OUT_NEW)
+    {
+        struct stat st;
+        if (stat(po->paths[arm], &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0)
+        {
+            fprintf(stderr, "wf_bench: --out-state new: run did not produce regular nonempty '%s' (arm %u)\n", po->paths[arm], arm);
+            ok = false;
+        }
+        else if (unlink(po->paths[arm]) != 0)
+        {
+            fprintf(stderr, "wf_bench: --out-state new: cannot remove '%s': %s\n", po->paths[arm], strerror(errno));
+            ok = false;
+        }
+    }
+    else if (po->state == WFB_OUT_EXISTING)
+    {
+        struct stat st;
+        if (stat(po->paths[arm], &st) != 0 || !S_ISREG(st.st_mode) || st.st_size != po->expected_size[arm])
+        {
+            fprintf(stderr, "wf_bench: --out-state existing: '%s' size changed after run (arm %u, got %lld want %lld)\n",
+                    po->paths[arm], arm, (long long)(stat(po->paths[arm], &st) == 0 ? st.st_size : -1), (long long)po->expected_size[arm]);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+static void wfb_pair_out_cleanup(WfbPairOut* po)
+{
+    for (uint32_t a = 0u; a < po->arm_count; a += 1u)
+    {
+        if (po->owned[a] || po->state == WFB_OUT_NEW)
+        {
+            if (po->paths[a][0] != '\0')
+            {
+                (void)unlink(po->paths[a]);
+            }
+        }
+        free(po->rewritten_argv[a]);
+        free(po->rewritten_arg[a]);
+        po->rewritten_argv[a] = NULL;
+        po->rewritten_arg[a] = NULL;
+    }
+}
+
 // The summary of --pair: a line a unit with its medians after itself and after another unit, and the ratio of each to
-// the first unit's in the same state; with --copies, then a line an arm: the mean of its copies' medians, its ratio to
-// the first arm's, each copy's ratio to that mean, and the copies' spread, the base arm's being the run's control.
-static void wfb_pair_print(const WfbPairConfig* config, const char* const* labels, uint32_t arm_count, const WfbArmSummary* summary, uint32_t unit_count, double sib_pct)
+// the first unit's in the same state (with 95% CI on after-itself); with --copies, then a line an arm: the mean of its
+// copies' medians, its ratio and 95% CI to the first arm's, each copy's ratio to that mean, and the copies' spread, the
+// base arm's being the run's control. With --core-cycles, prints whole-core cycles (user+kernel+exit) alongside time.
+static void wfb_pair_print(const WfbPairConfig* config, const char* const* labels, uint32_t arm_count, const WfbPairSample* samples, uint32_t sample_count,
+                           const WfbArmSummary* summary, const WfbArmSummary* cyc_summary, uint32_t unit_count, double sib_pct)
 {
     printf("pair | rounds=%d after warm-up round 0 | %d runs of each arm in a row", config->reps, config->repeat);
     if (config->copies > 0)
     {
         printf(" | %d fresh copies of each arm in %s", config->copies, config->copy_dir);
+    }
+    if (config->out_state == WFB_OUT_NEW)
+    {
+        printf(" | out=new");
+    }
+    else if (config->out_state == WFB_OUT_EXISTING)
+    {
+        printf(" | out=existing");
+    }
+    if (config->core_cycles)
+    {
+        printf(" | core-cycles=on");
     }
     if (config->sibling >= 0)
     {
@@ -1328,12 +2054,47 @@ static void wfb_pair_print(const WfbPairConfig* config, const char* const* label
         }
         if (unit > 0u)
         {
+            const double sr = wfb_state_ratio(&arm->self, &summary[0].self);
+            const WfbRatioCI sci = wfb_pair_ratio_ci_rounds(samples, sample_count, 0u, unit, (uint32_t)config->reps, false, sr);
             printf(" | to %s%s: ", labels[0], config->copies > 0 ? " copy 0" : "");
-            wfb_print_ratio("itself", wfb_state_ratio(&arm->self, &summary[0].self));
+            wfb_print_ratio_ci("itself", sr, config->copies == 0 ? &sci : NULL);
             printf(", ");
             wfb_print_ratio("other", wfb_state_ratio(&arm->other, &summary[0].other));
         }
         printf("\n");
+    }
+    if (config->core_cycles && cyc_summary != NULL)
+    {
+        printf("cycles | whole-core cycles (user+kernel+exit on cpu%d)\n", config->cpu);
+        for (uint32_t unit = 0u; unit < unit_count; unit += 1u)
+        {
+            const WfbArmSummary* arm = &cyc_summary[unit];
+            double u_med = 0.0;
+            double k_med = 0.0;
+            wfb_pair_unit_uk_medians(samples, sample_count, unit, &u_med, &k_med);
+            char name[96];
+            if (config->copies > 0)
+            {
+                snprintf(name, sizeof(name), "%s copy %u", labels[unit % arm_count], unit / arm_count);
+            }
+            else
+            {
+                snprintf(name, sizeof(name), "%s", labels[unit]);
+            }
+            printf("  %-24s ", name);
+            wfb_print_cycles_state("itself", &arm->self);
+            printf(" (u=%7.3fM k=%6.3fM)", u_med * 1e-6, k_med * 1e-6);
+            if (unit > 0u)
+            {
+                const double sr = wfb_state_ratio(&arm->self, &cyc_summary[0].self);
+                const WfbRatioCI sci = wfb_pair_ratio_ci_rounds(samples, sample_count, 0u, unit, (uint32_t)config->reps, true, sr);
+                printf(" | to %s%s: ", labels[0], config->copies > 0 ? " copy 0" : "");
+                wfb_print_ratio_ci("itself", sr, config->copies == 0 ? &sci : NULL);
+                printf(", ");
+                wfb_print_ratio("other", wfb_state_ratio(&arm->other, &cyc_summary[0].other));
+            }
+            printf("\n");
+        }
     }
     if (config->copies > 0)
     {
@@ -1351,8 +2112,10 @@ static void wfb_pair_print(const WfbPairConfig* config, const char* const* label
             printf(" | after other mean=%8.3f ms", sum->other_mean_ns * 1e-6);
             if (arm > 0u)
             {
+                const double sr = wfb_mean_ratio(sum->self_mean_ns, sum->self_copies, copies[0].self_mean_ns, copies[0].self_copies);
+                const WfbRatioCI sci = wfb_pair_ratio_ci_copies(samples, sample_count, summary, arm_count, (uint32_t)config->copies, arm, (uint32_t)config->reps, false, sr);
                 printf(" | to %s: ", labels[0]);
-                wfb_print_ratio("itself", wfb_mean_ratio(sum->self_mean_ns, sum->self_copies, copies[0].self_mean_ns, copies[0].self_copies));
+                wfb_print_ratio_ci("itself", sr, &sci);
                 printf(", ");
                 wfb_print_ratio("other", wfb_mean_ratio(sum->other_mean_ns, sum->other_copies, copies[0].other_mean_ns, copies[0].other_copies));
             }
@@ -1378,6 +2141,35 @@ static void wfb_pair_print(const WfbPairConfig* config, const char* const* label
             else
             {
                 printf(" | spread -\n");
+            }
+        }
+        if (config->core_cycles && cyc_summary != NULL)
+        {
+            WfbCopySummary cyc_copies[BUSTER_WFB_MAX_VARIANTS];
+            wfb_copies_summarize(cyc_summary, arm_count, (uint32_t)config->copies, cyc_copies);
+            printf("copies-cycles | each arm: mean of %d copies' whole-core cycle medians and 95%% CI\n", config->copies);
+            for (uint32_t arm = 0u; arm < arm_count; arm += 1u)
+            {
+                const WfbCopySummary* sum = &cyc_copies[arm];
+                printf("  %-24s after itself mean=%8.3fM", labels[arm], sum->self_mean_ns * 1e-6);
+                if (arm > 0u)
+                {
+                    const double sr = wfb_mean_ratio(sum->self_mean_ns, sum->self_copies, cyc_copies[0].self_mean_ns, cyc_copies[0].self_copies);
+                    const WfbRatioCI sci = wfb_pair_ratio_ci_copies(samples, sample_count, cyc_summary, arm_count, (uint32_t)config->copies, arm, (uint32_t)config->reps, true, sr);
+                    printf(" | to %s: ", labels[0]);
+                    wfb_print_ratio_ci("itself", sr, &sci);
+                    printf(", ");
+                    wfb_print_ratio("other", wfb_mean_ratio(sum->other_mean_ns, sum->other_copies, cyc_copies[0].other_mean_ns, cyc_copies[0].other_copies));
+                }
+                const double spread = wfb_copy_spread(sum);
+                if (isfinite(spread))
+                {
+                    printf(" | spread %.2f%%\n", spread * 100.0);
+                }
+                else
+                {
+                    printf(" | spread -\n");
+                }
             }
         }
         const double control = wfb_copy_spread(&copies[0]);
@@ -1428,9 +2220,10 @@ static bool wfs_pair_clear(const WfbPairConfig* config, const char* const* label
 // in: a build starts the same compiler again and again. The copies are removed at the end.
 static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* config)
 {
-    int result;
+    int result = 0;
     bool done = false;
     char** var_argv[BUSTER_WFB_MAX_VARIANTS];
+    char** eff_argv[BUSTER_WFB_MAX_VARIANTS];
     const char* var_label[BUSTER_WFB_MAX_VARIANTS];
     const int nv = wfb_pair_split(groups, ngroups_args, var_label, var_argv);
     const int copies = config->copies;
@@ -1448,21 +2241,42 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
     }
     else
     {
+        WfbPairOut pair_out;
+        memset(&pair_out, 0, sizeof(pair_out));
+        for (int v = 0; v < nv; v += 1)
+        {
+            eff_argv[v] = var_argv[v];
+        }
+        if (config->out_state != WFB_OUT_NONE)
+        {
+            const int out_rc = wfb_pair_out_setup(&pair_out, config->out_state, config->copy_dir, (uint32_t)nv, var_argv, eff_argv);
+            if (out_rc != 0)
+            {
+                result = out_rc;
+                done = true;
+            }
+        }
+        WfbCoreCycles cc = { .fd_user = -1, .fd_kern = -1, .active = false };
+        if (!done && config->core_cycles && !wfb_core_cycles_open(config->cpu, &cc))
+        {
+            result = 1;
+            done = true;
+        }
         static char copy_paths[BUSTER_WFB_MAX_UNITS][4096];
         char** unit_argv[BUSTER_WFB_MAX_UNITS];
         memset(unit_argv, 0, sizeof(unit_argv));
         bool copies_made = false;
-        if (copies > 0)
+        if (!done && copies > 0)
         {
             char sources[BUSTER_WFB_MAX_VARIANTS][4096];
             const char* source_ptrs[BUSTER_WFB_MAX_VARIANTS];
             bool resolved = true;
             for (int v = 0; v < nv && resolved; v += 1)
             {
-                resolved = wfb_resolve_command(var_argv[v][0], sources[v], sizeof(sources[v]));
+                resolved = wfb_resolve_command(eff_argv[v][0], sources[v], sizeof(sources[v]));
                 if (!resolved)
                 {
-                    fprintf(stderr, "wf_bench: --copies: cannot find '%s'\n", var_argv[v][0]);
+                    fprintf(stderr, "wf_bench: --copies: cannot find '%s'\n", eff_argv[v][0]);
                 }
                 source_ptrs[v] = sources[v];
             }
@@ -1470,7 +2284,7 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
             bool argv_ok = copies_made;
             for (uint32_t unit = 0u; argv_ok && unit < unit_count; unit += 1u)
             {
-                unit_argv[unit] = wfb_copy_argv(var_argv[unit % (uint32_t)nv], copy_paths[unit]);
+                unit_argv[unit] = wfb_copy_argv(eff_argv[unit % (uint32_t)nv], copy_paths[unit]);
                 argv_ok = unit_argv[unit] != NULL;
             }
             if (!argv_ok)
@@ -1479,11 +2293,11 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
                 done = true;
             }
         }
-        else
+        else if (!done)
         {
             for (uint32_t unit = 0u; unit < unit_count; unit += 1u)
             {
-                unit_argv[unit] = var_argv[unit];
+                unit_argv[unit] = eff_argv[unit];
             }
         }
         static WfbPairSample samples[BUSTER_WFB_MAX_PAIR_SAMPLES];
@@ -1491,17 +2305,24 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
         uint32_t prev = BUSTER_WFB_PREV_NONE;
         for (uint32_t unit = 0u; !done && unit < unit_count; unit += 1u)
         {
+            const uint32_t arm_idx = unit % (uint32_t)nv;
             WfbRun first;
-            if (!wfb_spawn_wait4(unit_argv[unit], &first))
+            if (!wfb_pair_out_before(&pair_out, arm_idx) || !wfb_spawn_wait4_ex(unit_argv[unit], cc.active ? &cc : NULL, &first) ||
+                !wfb_pair_out_after(&pair_out, arm_idx))
             {
                 result = 1;
                 done = true;
                 break;
             }
-            fprintf(config->raw, "first label=%s wall_ns=%llu faults=%ld", var_label[unit % (uint32_t)nv], (unsigned long long)first.wall_ns, first.faults);
+            fprintf(config->raw, "first label=%s wall_ns=%llu faults=%ld", var_label[arm_idx], (unsigned long long)first.wall_ns, first.faults);
             if (copies > 0)
             {
                 fprintf(config->raw, " copy=%u", unit / (uint32_t)nv);
+            }
+            if (first.has_cycles)
+            {
+                fprintf(config->raw, " cycles=%llu cycles_u=%llu cycles_k=%llu",
+                        (unsigned long long)first.cycles, (unsigned long long)first.cycles_u, (unsigned long long)first.cycles_k);
             }
             fprintf(config->raw, "\n");
             prev = unit;
@@ -1517,8 +2338,10 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
                 for (uint32_t slot = 0u; slot < round_runs; slot += 1u)
                 {
                     const uint32_t v = wfb_pair_order(slot, (uint32_t)config->repeat);
+                    const uint32_t arm_idx = v % (uint32_t)nv;
                     WfbRun cur;
-                    if (!wfb_spawn_wait4(unit_argv[v], &cur))
+                    if (!wfb_pair_out_before(&pair_out, arm_idx) || !wfb_spawn_wait4_ex(unit_argv[v], cc.active ? &cc : NULL, &cur) ||
+                        !wfb_pair_out_after(&pair_out, arm_idx))
                     {
                         result = 1;
                         done = true;
@@ -1526,6 +2349,9 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
                     }
                     WfbPairSample* sample = &samples[sample_count];
                     sample->wall_ns = cur.wall_ns;
+                    sample->cycles = cur.cycles;
+                    sample->cycles_u = cur.cycles_u;
+                    sample->cycles_k = cur.cycles_k;
                     sample->round = (uint32_t)r;
                     sample->arm = (uint8_t)v;
                     sample->prev = (uint8_t)prev;
@@ -1534,7 +2360,7 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
                     const int copy = (copies > 0) ? (int)(v / (uint32_t)nv) : -1;
                     const int prev_copy = (copies > 0 && prev != BUSTER_WFB_PREV_NONE) ? (int)(prev / (uint32_t)nv) : -1;
                     char line[512];
-                    wfb_format_sample(line, sizeof(line), (r == 0) ? "warmup" : "sample", (uint32_t)r, slot, var_label[v % (uint32_t)nv], prev_label, prev == v, &cur, copy, prev_copy);
+                    wfb_format_sample(line, sizeof(line), (r == 0) ? "warmup" : "sample", (uint32_t)r, slot, var_label[arm_idx], prev_label, prev == v, &cur, copy, prev_copy);
                     fprintf(config->raw, "%s\n", line);
                     prev = v;
                 }
@@ -1547,10 +2373,15 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
             {
                 const double sib_pct = wfb_sibling_end(&sw);
                 static WfbArmSummary summary[BUSTER_WFB_MAX_UNITS];
+                static WfbArmSummary cyc_summary[BUSTER_WFB_MAX_UNITS];
                 wfb_pair_summarize(samples, sample_count, unit_count, summary);
+                if (config->core_cycles)
+                {
+                    wfb_pair_summarize_metric(samples, sample_count, unit_count, true, cyc_summary);
+                }
                 WfbPairConfig measured = *config;
                 measured.reps = rounds;
-                wfb_pair_print(&measured, var_label, (uint32_t)nv, summary, unit_count, sib_pct);
+                wfb_pair_print(&measured, var_label, (uint32_t)nv, samples, sample_count, summary, config->core_cycles ? cyc_summary : NULL, unit_count, sib_pct);
                 result = wfb_sibling_ok(sib_pct, config->sib_max, config->sibling) ? 0 : 3;
                 if (result == 0 && config->sweep_receipt != NULL)
                 {
@@ -1561,6 +2392,8 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
                 }
             }
         }
+        wfb_core_cycles_close(&cc);
+        wfb_pair_out_cleanup(&pair_out);
         if (copies_made)
         {
             wfb_remove_copies(copy_paths, unit_count);
@@ -2839,6 +3672,187 @@ static int wfb_self_test_placements(void)
     return result;
 }
 
+// #6180 M0: self-tests for whole-core cycle validation, 95% paired ratio CIs (rounds & copies), and --out-state
+// new|existing enforcement.
+static int wfb_self_test_pair_m0(void)
+{
+    int result = 1;
+    // 1. Whole-core cycles delta & multiplexing rejection (7 cases).
+    uint64_t du = 0u;
+    uint64_t dk = 0u;
+    double pcnt = 0.0;
+    const uint64_t b0[4] = { 1000u, 200u, 50000u, 50000u };
+    const uint64_t a_ok[4] = { 45825000u, 3870000u, 150000u, 150000u };
+    const uint64_t a_near[4] = { 45825000u, 3870000u, 150000u, 149600u };
+    const uint64_t a_mux[4] = { 45825000u, 3870000u, 150000u, 149000u };
+    const uint64_t a_zero_en[4] = { 45825000u, 3870000u, 50000u, 50000u };
+    const uint64_t a_gt[4] = { 45825000u, 3870000u, 150000u, 150001u };
+    const uint64_t a_back[4] = { 999u, 3870000u, 150000u, 150000u };
+    const uint64_t a_zero_cyc[4] = { 1000u, 200u, 150000u, 150000u };
+    const bool cyc_ok = wfb_core_cycles_delta(b0, a_ok, &du, &dk, &pcnt) && du == 45824000u && dk == 3869800u && fabs(pcnt - 100.0) < 1e-6 &&
+                        wfb_core_cycles_delta(b0, a_near, &du, &dk, &pcnt) && fabs(pcnt - 99.6) < 1e-6 &&
+                        !wfb_core_cycles_delta(b0, a_mux, &du, &dk, &pcnt) &&
+                        !wfb_core_cycles_delta(b0, a_zero_en, &du, &dk, &pcnt) &&
+                        !wfb_core_cycles_delta(b0, a_gt, &du, &dk, &pcnt) &&
+                        !wfb_core_cycles_delta(b0, a_back, &du, &dk, &pcnt) &&
+                        !wfb_core_cycles_delta(b0, a_zero_cyc, &du, &dk, &pcnt);
+
+    // 2. Student-t table, paired-round trimmed CI (outlier-resistant), multi-copy Welch + round envelope CI, and raw formatting.
+    const bool t_ok = fabs(wfb_student_t975(10.0) - 2.22813885196) < 1e-6 && fabs(wfb_student_t975(100.0) - 1.9839715) < 1e-4 &&
+                      wfb_student_t975(4.0) > wfb_student_t975(10.0) && wfb_student_t975(10.0) > wfb_student_t975(100.0);
+    static WfbPairSample r_samples[256];
+    uint32_t rn = 0u;
+    for (uint32_t r = 1u; r <= 25u; r += 1u)
+    {
+        const uint64_t base_ns = 10000000u + (r % 5u) * 10000u;
+        const int64_t jitter = ((int64_t)(r % 3u) - 1) * 5000;
+        const uint64_t head_ns = (r == 25u) ? (base_ns * 140u / 100u) : (uint64_t)((int64_t)(base_ns * 105u / 100u) + jitter);
+        r_samples[rn++] = (WfbPairSample){ .wall_ns = base_ns, .cycles = base_ns * 5u, .cycles_u = base_ns * 4u, .cycles_k = base_ns, .round = r, .arm = 0u, .prev = 0u };
+        r_samples[rn++] = (WfbPairSample){ .wall_ns = head_ns, .cycles = head_ns * 5u, .cycles_u = head_ns * 4u, .cycles_k = head_ns, .round = r, .arm = 1u, .prev = 1u };
+    }
+    WfbArmSummary r_sum[2];
+    WfbArmSummary r_csum[2];
+    wfb_pair_summarize(r_samples, rn, 2u, r_sum);
+    wfb_pair_summarize_metric(r_samples, rn, 2u, true, r_csum);
+    const double r_ratio = wfb_state_ratio(&r_sum[1].self, &r_sum[0].self);
+    const WfbRatioCI r_ci = wfb_pair_ratio_ci_rounds(r_samples, rn, 0u, 1u, 25u, false, r_ratio);
+    const double rc_ratio = wfb_state_ratio(&r_csum[1].self, &r_csum[0].self);
+    const WfbRatioCI rc_ci = wfb_pair_ratio_ci_rounds(r_samples, rn, 0u, 1u, 25u, true, rc_ratio);
+    const bool round_ci_ok = r_ci.ok && r_ci.low < 1.05 && r_ci.high > 1.05 && (r_ci.high - r_ci.low) < 0.01 &&
+                             rc_ci.ok && fabs(rc_ci.low - r_ci.low) < 1e-9 && fabs(rc_ci.high - r_ci.high) < 1e-9;
+
+    static WfbPairSample c_samples[512];
+    uint32_t cn = 0u;
+    const uint64_t copy_base[4] = { 10000000u, 10040000u, 9980000u, 10020000u };
+    const uint64_t copy_head[4] = { 10510000u, 10550000u, 10470000u, 10520000u };
+    for (uint32_t r = 1u; r <= 11u; r += 1u)
+    {
+        for (uint32_t c = 0u; c < 4u; c += 1u)
+        {
+            const uint32_t u0 = c * 2u;
+            const uint32_t u1 = c * 2u + 1u;
+            c_samples[cn++] = (WfbPairSample){ .wall_ns = copy_base[c], .cycles = copy_base[c] * 4u, .round = r, .arm = (uint8_t)u0, .prev = (uint8_t)u0 };
+            c_samples[cn++] = (WfbPairSample){ .wall_ns = copy_head[c], .cycles = copy_head[c] * 4u, .round = r, .arm = (uint8_t)u1, .prev = (uint8_t)u1 };
+        }
+    }
+    WfbArmSummary c_units[8];
+    WfbCopySummary c_arms[2];
+    wfb_pair_summarize(c_samples, cn, 8u, c_units);
+    wfb_copies_summarize(c_units, 2u, 4u, c_arms);
+    const double c_ratio = wfb_mean_ratio(c_arms[1].self_mean_ns, c_arms[1].self_copies, c_arms[0].self_mean_ns, c_arms[0].self_copies);
+    const WfbRatioCI c_ci = wfb_pair_ratio_ci_copies(c_samples, cn, c_units, 2u, 4u, 1u, 11u, false, c_ratio);
+    const bool copy_ci_ok = c_ci.ok && c_ci.low < c_ratio && c_ci.high > c_ratio && c_ci.low > 1.04 && c_ci.high < 1.06;
+
+    char line[512];
+    const WfbRun cyc_run = { .wall_ns = 9000000u, .cycles = 48500000u, .cycles_u = 44800000u, .cycles_k = 3700000u, .maxrss_kb = 8192, .faults = 290, .has_cycles = true };
+    wfb_format_sample(line, sizeof(line), "sample", 2u, 1u, "head", "head", true, &cyc_run, 0, 0);
+    unsigned r_out = 0u;
+    unsigned long long w_out = 0u;
+    char l_out[32];
+    char p_out[32];
+    char s_out[16];
+    const bool fmt_ok = sscanf(line, "sample round=%u slot=%*u label=%31s prev=%31s state=%15s wall_ns=%llu", &r_out, l_out, p_out, s_out, &w_out) == 5 &&
+                        w_out == 9000000u && strstr(line, " copy=0 prev_copy=0 cycles=48500000 cycles_u=44800000 cycles_k=3700000") != NULL;
+
+    // 3. --out-state new and existing enforcement + refusals.
+    bool out_ok = false;
+    const char* tmp = getenv("TMPDIR");
+    char dir[4096];
+    snprintf(dir, sizeof(dir), "%s/wf_bench-out-test-XXXXXX", (tmp != NULL && tmp[0] != '\0') ? tmp : "/tmp");
+    if (mkdtemp(dir) != NULL)
+    {
+        FILE* raw = tmpfile();
+        if (raw != NULL)
+        {
+            const int saved_stderr = wfb_silence_stderr();
+            const int saved_stdout = dup(STDOUT_FILENO);
+            const int devnull = open("/dev/null", O_WRONLY);
+            if (saved_stdout >= 0 && devnull >= 0)
+            {
+                (void)dup2(devnull, STDOUT_FILENO);
+            }
+            if (devnull >= 0)
+            {
+                close(devnull);
+            }
+            // Case A: --out-state new with {out}: child fails if file already exists, writes 12 bytes.
+            char sh[] = "/bin/sh";
+            char sc[] = "-c";
+            char sep[] = ":::";
+            char l0[] = "a0";
+            char l1[] = "a1";
+            char und[] = "_";
+            char ph[] = "{out}";
+            char cmd_new[] = "[ ! -e \"$1\" ] && printf '0123456789ab' > \"$1\"";
+            char* g_new[] = { l0, sh, sc, cmd_new, und, ph, sep, l1, sh, sc, cmd_new, und, ph };
+            WfbPairConfig cfg = { .cpu = 0, .reps = 2, .repeat = 2, .copies = 0, .copy_dir = dir, .raw = raw, .sibling = -1, .sib_max = 100.0, .out_state = WFB_OUT_NEW, .core_cycles = false };
+            const bool new_pass = wfb_pair_main(g_new, (int)(sizeof(g_new) / sizeof(g_new[0])), &cfg) == 0;
+
+            // Case B: --out-state new fails when an explicit -o path already exists before the run.
+            char pre_path[4200];
+            snprintf(pre_path, sizeof(pre_path), "%s/preexisting.o", dir);
+            const int pfd = open(pre_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            const bool pre_made = pfd >= 0 && write(pfd, "x", 1u) == 1 && close(pfd) == 0;
+            char flag_o[] = "-o";
+            char cmd_ign[] = "printf 'abcd' > \"$2\"";
+            char* g_pre[] = { l0, sh, sc, cmd_ign, und, flag_o, pre_path };
+            const bool new_reject_pre = pre_made && wfb_pair_main(g_pre, (int)(sizeof(g_pre) / sizeof(g_pre[0])), &cfg) == 1;
+            (void)unlink(pre_path);
+
+            // Case C: --out-state existing with {out}: distinct pre-created sizes per arm (6 B vs 14 B).
+            char cmd_ex0[] = "printf 'abcdef' > \"$1\"";
+            char cmd_ex1[] = "printf '0123456789abcd' > \"$1\"";
+            char* g_ex[] = { l0, sh, sc, cmd_ex0, und, ph, sep, l1, sh, sc, cmd_ex1, und, ph };
+            cfg.out_state = WFB_OUT_EXISTING;
+            const bool ex_pass = wfb_pair_main(g_ex, (int)(sizeof(g_ex) / sizeof(g_ex[0])), &cfg) == 0;
+
+            // Case D: --out-state existing fails if file size changes after pre-creation.
+            char cmd_grow[] = "printf 'abc' >> \"$1\"";
+            char* g_grow[] = { l0, sh, sc, cmd_grow, und, ph };
+            const bool ex_reject_grow = wfb_pair_main(g_grow, (int)(sizeof(g_grow) / sizeof(g_grow[0])), &cfg) == 1;
+
+            // Case E: --out-state existing refuses shared -o path across two arms (exit 2).
+            char shared_path[4200];
+            snprintf(shared_path, sizeof(shared_path), "%s/shared.o", dir);
+            char* g_shared[] = { l0, sh, sc, cmd_ign, und, flag_o, shared_path, sep, l1, sh, sc, cmd_ign, und, flag_o, shared_path };
+            const bool ex_reject_shared = wfb_pair_main(g_shared, (int)(sizeof(g_shared) / sizeof(g_shared[0])), &cfg) == 2;
+
+            // Case F: --out-state refuses an arm with no -o or {out} (exit 2).
+            char cmd_true[] = "true";
+            char* g_no_out[] = { l0, sh, sc, cmd_true };
+            const bool reject_no_out = wfb_pair_main(g_no_out, (int)(sizeof(g_no_out) / sizeof(g_no_out[0])), &cfg) == 2;
+
+            if (saved_stdout >= 0)
+            {
+                fflush(stdout);
+                (void)dup2(saved_stdout, STDOUT_FILENO);
+                close(saved_stdout);
+            }
+            wfb_restore_stderr(saved_stderr);
+            fclose(raw);
+            // Verify zero stray files remain in dir.
+            const bool dir_clean = rmdir(dir) == 0;
+            out_ok = new_pass && new_reject_pre && ex_pass && ex_reject_grow && ex_reject_shared && reject_no_out && dir_clean;
+        }
+        else
+        {
+            (void)rmdir(dir);
+        }
+    }
+    if (!cyc_ok || !t_ok || !round_ci_ok || !copy_ci_ok || !fmt_ok || !out_ok)
+    {
+        fprintf(stderr, "FAIL self-test pair-m0 (cyc=%d t=%d round_ci=%d copy_ci=%d fmt=%d out=%d)\n",
+                (int)cyc_ok, (int)t_ok, (int)round_ci_ok, (int)copy_ci_ok, (int)fmt_ok, (int)out_ok);
+    }
+    else
+    {
+        printf("wf_bench --self-test: --pair M0 (out-state, core-cycles, 95%% CI) 6/6 PASS (cycles delta 7/7, Student-t + paired-round trimmed CI [%.4f, %.4f], multi-copy Welch CI [%.4f, %.4f], raw format compatible, out-state new/existing + 4 refusals)\n",
+               r_ci.low, r_ci.high, c_ci.low, c_ci.high);
+        result = 0;
+    }
+    return result;
+}
+
 #include "bench_corpora.c"
 #include "bench_sweep.c"
 #include "bench_linker.c"
@@ -2858,6 +3872,8 @@ int main(int argc, char** argv)
     uint64_t src_bytes = 0u;
     double sib_max = 2.0;
     bool pair = false;
+    WfbOutState out_state = WFB_OUT_NONE;
+    bool core_cycles = false;
     bool check_placements = false;
     int check_idx = -1;
     const WfbHotSet* check_set = &wfb_hot_driver;
@@ -2891,6 +3907,10 @@ int main(int argc, char** argv)
             if (result == 0)
             {
                 result = wfb_self_test_placements();
+            }
+            if (result == 0)
+            {
+                result = wfb_self_test_pair_m0();
             }
             if (result == 0)
             {
@@ -3037,6 +4057,29 @@ int main(int argc, char** argv)
         {
             sweep_receipt = argv[++i];
         }
+        else if (strcmp(argv[i], "--out-state") == 0 && i + 1 < argc)
+        {
+            const char* mode = argv[++i];
+            if (strcmp(mode, "new") == 0)
+            {
+                out_state = WFB_OUT_NEW;
+            }
+            else if (strcmp(mode, "existing") == 0)
+            {
+                out_state = WFB_OUT_EXISTING;
+            }
+            else
+            {
+                fprintf(stderr, "wf_bench: --out-state takes 'new' or 'existing', not '%s'\n", mode);
+                result = 2;
+                done = true;
+                break;
+            }
+        }
+        else if (strcmp(argv[i], "--core-cycles") == 0)
+        {
+            core_cycles = true;
+        }
         else if (strcmp(argv[i], "--pair") == 0)
         {
             pair = true;
@@ -3068,9 +4111,9 @@ int main(int argc, char** argv)
         {
             copy_dir = copy_dir_abs;
         }
-        if (copies > 0 && !pair)
+        if ((copies > 0 || out_state != WFB_OUT_NONE || core_cycles) && !pair)
         {
-            fprintf(stderr, "wf_bench: --copies needs --pair\n");
+            fprintf(stderr, "wf_bench: --copies, --out-state and --core-cycles need --pair\n");
             result = 2;
         }
         else if (cwd != NULL && chdir(cwd) != 0)
@@ -3123,6 +4166,7 @@ int main(int argc, char** argv)
                             else
                             {
                                 const WfbPairConfig config = {
+                                    .cpu = cpu,
                                     .reps = reps,
                                     .repeat = repeat,
                                     .copies = copies,
@@ -3132,6 +4176,8 @@ int main(int argc, char** argv)
                                     .sweep_receipt = sweep_receipt,
                                     .sibling = sibling,
                                     .sib_max = sib_max,
+                                    .out_state = out_state,
+                                    .core_cycles = core_cycles,
                                 };
                                 const int rc = wfb_pair_main(argv + cmd_idx, argc - cmd_idx, &config);
                                 result = raw != stdout && fclose(raw) != 0 ? 1 : rc;
@@ -3165,7 +4211,7 @@ int main(int argc, char** argv)
                             {
                                 if (cmd_idx < 0 || cmd_idx >= argc)
                                 {
-                                    fprintf(stderr, "usage: wf_bench [--self-test] [--corpora [check]] [--sweep build DIR INPUTS [REV] | send DIR OWNER TITLE LINK | report DIR] [--linker, with the same steps] [--build-times, with them too but without INPUTS] [--check-builds DIR [REV]] [--check-placements [--linker] [--line-places N] BIN1 BIN2... [::: HEAD1 HEAD2...]] [--cpu N] [--reps N] [--perf-reps K] [--bytes B] [--label S] [-C dir] [--raw FILE] [--sibling-max PCT] [--perproc-list file | -- cmd... | --pair [--repeat N] [--copies N] [--copy-dir DIR] -- LABEL cmd... ::: LABEL cmd...]\n");
+                                    fprintf(stderr, "usage: wf_bench [--self-test] [--corpora [check]] [--sweep build DIR INPUTS [REV] | send DIR OWNER TITLE LINK | report DIR] [--linker, with the same steps] [--build-times, with them too but without INPUTS] [--check-builds DIR [REV]] [--check-placements [--linker] [--line-places N] BIN1 BIN2... [::: HEAD1 HEAD2...]] [--cpu N] [--reps N] [--perf-reps K] [--bytes B] [--label S] [-C dir] [--raw FILE] [--sibling-max PCT] [--perproc-list file | -- cmd... | --pair [--repeat N] [--copies N] [--copy-dir DIR] [--out-state new|existing] [--core-cycles] -- LABEL cmd... ::: LABEL cmd...]\n");
                                     result = 2;
                                     done = true;
                                 }
