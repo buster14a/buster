@@ -61,6 +61,7 @@ static bool foreign_versions_make(ForeignTestTally* tally, const char* directory
     snprintf(files->start, sizeof(files->start), "%s/fversions_start.o", directory);
     ready = foreign_driver_test_compile_c(tally, "assemble a start", source, files->start, foreign_versions_start_text, 0, 0) && ready;
     snprintf(files->script, sizeof(files->script), "%s/fversions.map", directory);
+    foreign_test_expect(tally, ready, "make the definitions at versions and their archives", directory);
     return ready;
 }
 
@@ -141,6 +142,7 @@ static void foreign_driver_test_version_binding(ForeignTestTally* tally, const c
     static const char* const flags[] = { "-O1", "-fPIC" };
     static const char* const lanes[] = { "--lanes=1", "--lanes=3" };
     bool ready = foreign_test_write(files->script, script, sizeof(script) - 1);
+    foreign_test_expect(tally, ready, "write a version script", files->script);
     for (uint32_t c = 0; ready && c < BUSTER_ARRAY_LENGTH(cases); c += 1)
     {
         const bool weak = strncmp(cases[c].reference, "weak ", 5) == 0;
@@ -267,6 +269,7 @@ static void foreign_driver_test_version_places(ForeignTestTally* tally, const ch
     static const char* const flags[] = { "-O1", "-fPIC" };
     static const char* const lanes[] = { "--lanes=1", "--lanes=3" };
     bool ready = foreign_test_write(files->script, script, sizeof(script) - 1);
+    foreign_test_expect(tally, ready, "write a version script", files->script);
     for (uint32_t run = 0; ready && run < 2 * BUSTER_ARRAY_LENGTH(cases); run += 1)
     {
         const uint32_t c = run / 2;
@@ -323,8 +326,9 @@ static void foreign_driver_test_version_copies(ForeignTestTally* tally, const ch
     }
     snprintf(library, sizeof(library), "%s/libfversions_copy.so", directory);
     char* library_inputs[] = { (char*)"--version-script", files->script, objects[0] };
-    const bool ready = foreign_test_write(files->script, script, sizeof(script) - 1) &&
-                       foreign_driver_test_compile_c(tally, "compile data with two versions", sources[0], objects[0], library_text, library_flags, BUSTER_ARRAY_LENGTH(library_flags)) &&
+    const bool written = foreign_test_write(files->script, script, sizeof(script) - 1);
+    foreign_test_expect(tally, written, "write a version script", files->script);
+    const bool ready = written && foreign_driver_test_compile_c(tally, "compile data with two versions", sources[0], objects[0], library_text, library_flags, BUSTER_ARRAY_LENGTH(library_flags)) &&
                        foreign_driver_test_compile_c(tally, "compile a program that reads both", sources[1], objects[1], program_text, program_flags, BUSTER_ARRAY_LENGTH(program_flags)) &&
                        foreign_driver_test_link_shared(tally, directory, "versions_copy_library", library, library_inputs, BUSTER_ARRAY_LENGTH(library_inputs));
     static const char* const options[] = { "--lanes=1", "--lanes=3", "--gc-sections" };
