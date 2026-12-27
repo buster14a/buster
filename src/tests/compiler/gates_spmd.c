@@ -49,7 +49,7 @@ static bool wf_gate_spmd(const WfGateCfg* cfg)
     char* const header = BUSTER_SPMD_DIR "header.c";
     char* const levels[] = { "-O0", "-O1", "-O2", "-O3", "-Os", "-Oz", "-Og" };
     bool ok = true;
-    for (uint32_t i = 0u; ok && i <= 59u; i += 1u)
+    for (uint32_t i = 0u; ok && i <= 69u; i += 1u)
     {
         char define[32];
         snprintf(define, sizeof(define), "-DBUSTER_CASE=%u", i);

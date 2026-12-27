@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// One invalid _Foreach example per -DBUSTER_CASE=N (0..59), compiled by buster-opt at
+// One invalid _Foreach example per -DBUSTER_CASE=N (0..69), compiled by buster-opt at
 // -O0 and -O2. Case 0 is the valid control; each other case is a source error under
 // docs/spmd.md at S2, not undefined behaviour. No SPMD header is included. The runner
 // expects success for 0 and the same diagnostic at both levels for the others.
 #ifndef BUSTER_CASE
-#error "define BUSTER_CASE=N (0..59)"
-#elif BUSTER_CASE < 0 || BUSTER_CASE > 59
-#error "BUSTER_CASE must be in 0..59"
+#error "define BUSTER_CASE=N (0..69)"
+#elif BUSTER_CASE < 0 || BUSTER_CASE > 69
+#error "BUSTER_CASE must be in 0..69"
 #endif
 
 #define BUSTER_BAD_LOOP(header, body) \
@@ -186,6 +186,29 @@ label_out:
 #elif BUSTER_CASE == 59
     static int outside;
     BUSTER_BAD_LOOP((int i = 0; i < n; ++i), outside = in[i];)
+#elif BUSTER_CASE == 60
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), out[i] = (i, ++s);)
+#elif BUSTER_CASE == 61
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), out[i] = i ? 0 : (s += in[i]);)
+#elif BUSTER_CASE == 62
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), (*out) = i;)
+#elif BUSTER_CASE == 63
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), *(out + 2) = i;)
+#elif BUSTER_CASE == 64
+    BUSTER_BAD_LOOP((int i = 0; i < 7; ++i), (a)[i] = a[i + 1];)
+#elif BUSTER_CASE == 65
+    BUSTER_BAD_LOOP((int i = 0; i < 7; ++i), a[i] = *(a + i + 1);)
+#elif BUSTER_CASE == 66
+    BUSTER_BAD_LOOP((int i = 0; i < *a; ++i), if (i == 0) a[0] = 2;)
+#elif BUSTER_CASE == 67
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), if ((out[0] = i)) s += i;)
+#elif BUSTER_CASE == 68
+    struct Box { int value; } box;
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), box.value = in[i];)
+#elif BUSTER_CASE == 69
+    struct Box { int value; } box;
+    struct Box* p = &box;
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), p->value = in[i];)
 #endif
     (void)(s + last + fs + bound + a[0] + out[0] + in[0] + fin[0]);
     return 0;
