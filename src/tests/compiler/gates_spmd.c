@@ -29,7 +29,7 @@ static bool wf_spmd_native(const WfGateCfg* cfg, char* object, char* check, char
     char* link[] = { (char*)cfg->clang_bin, "-no-pie", "-O1", "-fno-vectorize", "-fno-slp-vectorize", "-ffp-contract=off",
                      "-fsanitize=undefined", "-fno-sanitize-recover=all", "-DBUSTER_ORACLE=1", "-o", exe, object, "-lm", check, oracle, NULL };
     char* run[] = { exe, NULL };
-    return wf_spmd_run(cfg, link, log, false, NULL) && wf_spmd_run(cfg, run, log, false, NULL);
+    return wf_spmd_run(cfg, link, log, false, NULL) && (!__builtin_cpu_supports("x86-64-v4") || wf_spmd_run(cfg, run, log, false, NULL));
 }
 
 static bool wf_gate_spmd(const WfGateCfg* cfg)
@@ -49,12 +49,14 @@ static bool wf_gate_spmd(const WfGateCfg* cfg)
     char* const header = BUSTER_SPMD_DIR "header.c";
     char* const levels[] = { "-O0", "-O1", "-O2", "-O3", "-Os", "-Oz", "-Og" };
     bool ok = true;
-    for (uint32_t i = 0u; ok && i <= 31u; i += 1u)
+    for (uint32_t i = 0u; ok && i <= 42u; i += 1u)
     {
         char define[32];
         snprintf(define, sizeof(define), "-DBUSTER_CASE=%u", i);
         char* cmd[] = { opt, "-O0", target, "--opt-verify", define, "-c", bad, "-o", obj, NULL };
-        ok = wf_spmd_run(cfg, cmd, log, i != 0u, i != 0u ? "_Foreach at line" : NULL);
+        const char* const message = i == 36u ? "_Strict forbids a gather" : i == 37u ? "_Strict forbids a scatter" :
+                                    i != 0u ? "_Foreach at line" : NULL;
+        ok = wf_spmd_run(cfg, cmd, log, i != 0u, message);
         cmd[1] = "-O2";
         ok = ok && wf_spmd_run(cfg, cmd, other, i != 0u, NULL) && wf_files_equal(log, other);
         if (!ok)
@@ -116,6 +118,7 @@ static bool wf_gate_spmd(const WfGateCfg* cfg)
             ok = wf_spmd_run(cfg, cmd, log, reject, NULL) && (reject || wf_spmd_native(cfg, obj, NULL, NULL, log));
         }
     }
-    fprintf(stderr, "[self] SPMD diagnostics, reductions, masks, tails, environment and fallback %s\n", ok ? "PASS" : "FAIL");
+    fprintf(stderr, "[self] SPMD diagnostics, reductions, masks, tails, environment and fallback %s%s\n", ok ? "PASS" : "FAIL",
+            __builtin_cpu_supports("x86-64-v4") ? "" : " (execution SKIPPED on a CPU without AVX-512)");
     return ok;
 }

@@ -11,7 +11,22 @@
 #define indexed serial_indexed
 #define descend serial_descend
 #define div32 serial_div32
+#define shared serial_shared
 #endif
+
+void shared(int* out, const int* in, const int* value, unsigned n, int enabled)
+{
+    int x = 1;
+    _Foreach (short i = 0; i < (int)n; ++i) _Strict
+    {
+        const int x = in[i];
+        if (enabled && x > 0)
+        {
+            out[i] = x ^ value[0];
+        }
+    }
+    out[n] = x;
+}
 
 void divide(uint64_t* q, int64_t* r, const uint64_t* x, const uint64_t* y, unsigned n)
 {

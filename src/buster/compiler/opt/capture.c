@@ -5219,7 +5219,7 @@ static void wf_opt_lower_captured_fallback_fn(WfEngine* eng, WfOptFnDesc* fn, ui
         {
             if (loop->strict || loop->width != 0u || opt->cfg.opt_strict || !loop->checked)
             {
-                wf_spmd_error(eng, loop, 0u, why != NULL ? why : "cannot lower the region");
+                wf_spmd_error(eng, loop, loop->strict ? loop->access : 0u, why != NULL ? why : "cannot lower the region");
             }
             else if (opt->cfg.opt_report || opt->cfg.spmd_report)
             {

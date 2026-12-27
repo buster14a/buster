@@ -3455,6 +3455,8 @@ static void wf_sink_close_switch_cold(WfB1SinkCtx* sink, uint32_t sw_idx)
     }
 }
 
+#include <buster/compiler/opt/b1_spmd.c>
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_sink_close_loop_or_switch_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t body_end, uint32_t csp)
 {
@@ -3466,6 +3468,10 @@ static uint32_t wf_sink_close_loop_or_switch_cold(WfB1SinkCtx* sink, uint32_t p,
     const WfB1SinkCtrl sc = sink->sctrl[csp];
     if (fr.kind == 4u)
     {
+        if (fc->fn_desc != NULL && fc->fn_desc->spmd != NULL)
+        {
+            wf_spmd_memory(fc, sc.step_end + 1u);
+        }
         if (sc.step_start < sc.step_end)
         {
             wf_b1_switch_bb(fc, sc.bb_step);
@@ -4300,8 +4306,6 @@ static uint32_t wf_sink_asm_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t body_en
     }
     return ends ? end + 1u : end;
 }
-
-#include <buster/compiler/opt/b1_spmd.c>
 
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_end, uint32_t ctrl_st)
@@ -5536,6 +5540,17 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
     const uint32_t v_wty = d->wf_ty;
     const uint32_t v_oty = d->opt_ty;
     const uint32_t v_id = d->name_id;
+    if (d->is_vla && fc->fn_desc != NULL)
+    {
+        for (const WfSpmdLoop* loop = fc->fn_desc->spmd; loop != NULL; loop = loop->next)
+        {
+            if (d->vla_expr_s >= loop->body && d->vla_expr_s < loop->end)
+            {
+                wf_spmd_error(eng, loop, v_id, "variable length array in the body");
+                wf_b1_error_holds(eng, false);
+            }
+        }
+    }
     if (has_init && (ds->is_typedef || ds->is_extern || d->is_fn_proto || d->is_vla))
     {
         wf_expect(eng, false, p - 1u);

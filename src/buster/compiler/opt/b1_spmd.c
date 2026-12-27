@@ -9,6 +9,31 @@ static bool wf_spmd_assign(uint8_t k)
     return (k >= WF_TOK_ASSIGN && k <= WF_TOK_SHR_ASSIGN) || k == WF_TOK_INC || k == WF_TOK_DEC;
 }
 
+// Qualifiers on a pointer's target, including ones hidden behind typedefs,
+// are known on the draft accesses. Check before B1's refusal can send a
+// region down the serial path, even at -O0.
+static void wf_spmd_memory(WfB1FnCtx* fc, uint32_t body)
+{
+    const WfOptSsaBuilder* const ssa = fc->ssa;
+    for (const WfSpmdLoop* loop = fc->fn_desc->spmd; loop != NULL; loop = loop->next)
+    {
+        if (loop->body == body)
+        {
+            for (uint32_t i = loop->draft; i < ssa->draft_count && !fc->eng->failed; i += 1u)
+            {
+                const WfOptInst ins = ssa->draft_inst[i];
+                if ((ins.flags & BUSTER_WF_IR_F_VOLATILE) != 0u || ins.op == WF_IR_OP_ATOMIC_LOAD ||
+                    ins.op == WF_IR_OP_ATOMIC_STORE || ins.op == WF_IR_OP_ATOMIC_RMW || ins.op == WF_IR_OP_ATOMIC_CAS ||
+                    ins.op == WF_IR_OP_FENCE)
+                {
+                    wf_spmd_error(fc->eng, loop, loop->access, "volatile or atomic access");
+                    wf_b1_error_holds(fc->eng, false);
+                }
+            }
+        }
+    }
+}
+
 static uint8_t wf_spmd_update(const uint8_t* k, uint32_t i)
 {
     uint8_t op = k[i + 1u];
@@ -137,6 +162,10 @@ static void wf_spmd_access(WfB1FnCtx* fc, WfSpmdLoop* loop, WfSpmdAccess** acces
     const bool index = s < e && k[s] == WF_TOK_IDENT && d[s] == loop->index;
     const bool affine = index && (s + 1u == e || ((k[s + 1u] == WF_TOK_PLUS || k[s + 1u] == WF_TOK_MINUS) &&
                                                 wf_try_const_expr_cold(eng, s + 1u, e, &off)));
+    if (!affine || loop->access == 0u)
+    {
+        loop->access = id;
+    }
     bool suspect = false;
     if (affine)
     {
@@ -167,8 +196,15 @@ static void wf_spmd_access(WfB1FnCtx* fc, WfSpmdLoop* loop, WfSpmdAccess** acces
     else if (write)
     {
         const bool constant = wf_try_const_expr_cold(eng, s, e, &off);
-        const bool shared = s + 1u == e && k[s] == WF_TOK_IDENT && !index &&
-                            (fc->mc->loc_fast[d[s]].aux & BUSTER_WF_B1_LOC_HAS_VAR) != 0u;
+        bool shared = s < e;
+        for (uint32_t j = s; j < e; j += 1u)
+        {
+            if ((k[j] == WF_TOK_IDENT && (d[j] == loop->index || (fc->mc->loc_fast[d[j]].aux & BUSTER_WF_B1_LOC_HAS_VAR) == 0u)) ||
+                k[j] == WF_TOK_LBRACKET || wf_spmd_assign(k[j]))
+            {
+                shared = false;
+            }
+        }
         if (!guarded && (constant || shared))
         {
             wf_spmd_error(eng, loop, id, "every iteration writes the same address");
@@ -190,6 +226,17 @@ static void wf_spmd_body(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t body_end)
     uint32_t conditional = 0u;
     uint32_t breakable = 0u;
     WfSpmdAccess* accesses = NULL;
+    // At the header, B1 still sees the outer bindings. Hide a declaration
+    // and its uses up to the end of its block, including in the read check.
+    uint8_t* const inner = wf_grow_alloc_cold(eng, loop->end - loop->body + 1u);
+    if (inner != NULL)
+    {
+        memset(inner, 0, loop->end - loop->body + 1u);
+    }
+    else
+    {
+        wf_spmd_error(eng, loop, 0u, "no room for the region's bindings");
+    }
     for (uint32_t i = loop->body; i < loop->end && !eng->failed; i += 1u)
     {
         const uint8_t t = k[i];
@@ -222,6 +269,29 @@ static void wf_spmd_body(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t body_end)
             const WfB1LocFast loc = fc->mc->loc_fast[id];
             const bool local = (loc.aux & BUSTER_WF_B1_LOC_HAS_VAR) != 0u;
             const uint8_t op = wf_spmd_update(k, i);
+            uint32_t before = i - 1u;
+            while (before > loop->body && k[before] == WF_TOK_STAR)
+            {
+                before -= 1u;
+            }
+            if (wf_b1d_is_type_start_tok(fc, k, d, before, i))
+            {
+                const uint8_t depth = eng->tile->brace_depth[i];
+                for (uint32_t j = i; j < loop->end && eng->tile->brace_depth[j] >= depth; j += 1u)
+                {
+                    if (k[j] == WF_TOK_IDENT && d[j] == id)
+                    {
+                        inner[j - loop->body] = 1u;
+                    }
+                }
+            }
+            if (inner[i - loop->body] != 0u)
+            {
+                continue;
+            }
+            const uint32_t kind = wf_bind_sym_kind(eng->binds[id]);
+            const bool global = !local && (kind == WF_SYM_GLOBAL_DATA || kind == WF_SYM_GLOBAL_RODATA ||
+                                           kind == WF_SYM_GLOBAL_BSS || kind == WF_SYM_TLS);
             if (id == eng->opt->id_atomic || wf_spmd_word(eng, id, "__builtin_alloca") || wf_spmd_word(eng, id, "alloca") ||
                 (loc.aux & BUSTER_WF_B1_LOC_HAS_MFL) != 0u)
             {
@@ -233,22 +303,12 @@ static void wf_spmd_body(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t body_end)
             }
             else if (k[i + 1u] == WF_TOK_LBRACKET)
             {
-                if (local || (loc.aux & BUSTER_WF_B1_LOC_HAS_SYM) != 0u)
+                if (local || global || (loc.aux & BUSTER_WF_B1_LOC_HAS_SYM) != 0u)
                 {
                     wf_spmd_access(fc, loop, &accesses, i, i < conditional);
                 }
-                else if (k[i - 1u] == WF_TOK_KW_INT || k[i - 1u] == WF_TOK_KW_CHAR || k[i - 1u] == WF_TOK_KW_DOUBLE ||
-                         k[i - 1u] == WF_TOK_KW_FLOAT || k[i - 1u] == WF_TOK_KW_LONG || k[i - 1u] == WF_TOK_KW_SHORT)
-                {
-                    int64_t size = 0;
-                    const uint32_t end = wf_group_end(k, i + 1u, loop->end) - 1u;
-                    if (end > i + 2u && !wf_try_const_expr_cold(eng, i + 2u, end, &size))
-                    {
-                        wf_spmd_error(eng, loop, id, "variable length array in the body");
-                    }
-                }
             }
-            else if (local && op != 0u && k[i - 1u] == WF_TOK_STAR)
+            else if (op != 0u && (global || (local && k[i - 1u] == WF_TOK_STAR)))
             {
                 if (i >= conditional)
                 {
@@ -263,6 +323,9 @@ static void wf_spmd_body(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t body_end)
                 const bool integer = ty >= WF_IR_TY_I8 && ty <= WF_IR_TY_I128;
                 const bool arithmetic = op == WF_TOK_ADD_ASSIGN || op == WF_TOK_MUL_ASSIGN;
                 const bool bits = op == WF_TOK_AND_ASSIGN || op == WF_TOK_OR_ASSIGN || op == WF_TOK_XOR_ASSIGN;
+                const bool prefix = k[i - 1u] == WF_TOK_INC || k[i - 1u] == WF_TOK_DEC;
+                const bool suffix = k[i + 1u] == WF_TOK_INC || k[i + 1u] == WF_TOK_DEC;
+                const uint8_t prev = k[i - 1u - prefix];
                 if (c != NULL)
                 {
                     if (c->op != 0u && c->op != op)
@@ -272,6 +335,15 @@ static void wf_spmd_body(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t body_end)
                     else if (c->reduce && !fp)
                     {
                         wf_spmd_error(eng, loop, id, "_Reduce needs float or double");
+                    }
+                    else if (fp && (prefix || suffix))
+                    {
+                        wf_spmd_error(eng, loop, id, "floating reduction needs +=, -= or *=");
+                    }
+                    else if (op != WF_TOK_ASSIGN && (wf_spmd_assign(prev) || ((prefix || suffix) &&
+                             k[i + 1u + suffix] != WF_TOK_SEMI && k[i + 1u + suffix] != WF_TOK_COMMA)))
+                    {
+                        wf_spmd_error(eng, loop, id, "read of a carried update");
                     }
                     else if (fp && arithmetic && !c->reduce)
                     {
@@ -298,6 +370,10 @@ static void wf_spmd_body(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t body_end)
         {
             if (k[i] == WF_TOK_IDENT && d[i] == c->name && k[i - 1u] != WF_TOK_DOT && k[i - 1u] != WF_TOK_ARROW)
             {
+                if (i >= loop->body && i < loop->end && inner[i - loop->body] != 0u)
+                {
+                    continue;
+                }
                 if (wf_spmd_address(k, i))
                 {
                     wf_spmd_error(eng, loop, c->name, "address taken of a carried variable");
@@ -334,6 +410,7 @@ static WfSpmdLoop* wf_spmd_check(WfB1FnCtx* fc, uint32_t start, uint32_t init, u
     }
     if (loop != NULL && !fc->eng->failed)
     {
+        loop->draft = fc->ssa->draft_count;
         loop->end = wf_whole_stmt_end_cold(fc->eng, loop->body, end);
         wf_spmd_header(fc, loop, init, cond, close);
         wf_spmd_body(fc, loop, end);

@@ -409,6 +409,8 @@ static uint32_t wf_gang_compare(WfGang* g, uint8_t ty, bool fp, uint32_t pred, u
     return mask == wf_ir_mask_type(g->lanes) ? value : wf_gang_un(g, WF_VEC_KSIZE, wf_ir_mask_type(g->lanes), value);
 }
 
+static uint32_t wf_gang_low(WfGang* g, uint8_t ty, uint8_t vt, uint32_t v);
+
 static uint32_t wf_gang_memory(WfGang* g, const WfOptInst* ins)
 {
     const uint32_t none = BUSTER_WF_GANG_NONE;
@@ -452,6 +454,19 @@ static uint32_t wf_gang_memory(WfGang* g, const WfOptInst* ins)
             const uint32_t what = (write ? WF_VEC_STOREB : WF_VEC_LOADB) + wf_gang_log(size);
             value = wf_gang_vec(g, what, result, addr, write ? data : mask, write ? mask : none, 0u);
         }
+    }
+    else if (!write && stride == 0)
+    {
+        // Uniform address. Touch just its first element, and only if a lane
+        // got here. A scalar load on an empty arm could fault.
+        const uint8_t kt = wf_ir_mask_type(g->lanes);
+        const uint8_t it = WF_IR_TY_I8 + kt - WF_IR_TY_K8;
+        const uint32_t bits = wf_gang_un(g, WF_VEC_KTO, it, g->active);
+        const uint32_t any = wf_rewrite_op(&g->out, WF_IR_OP_ICMP, WF_IR_TY_I1, bits, wf_gang_literal(g, it, 0u), WF_IR_ICMP_NE);
+        const uint32_t one = wf_gang_un(g, WF_VEC_KFROM, kt, wf_gang_conversion(g, WF_IR_TY_I1, it, any));
+        const uint32_t x = wf_gang_vec(g, WF_VEC_LOADB + wf_gang_log(size), vt, wf_gang_scalar(g, ptr), wf_gang_mask(g, one, ty), none, 0u);
+        const uint32_t what = ty == WF_IR_TY_F32 ? WF_VEC_SPLATSS : ty == WF_IR_TY_F64 ? WF_VEC_SPLATSD : WF_VEC_SPLATB + wf_gang_log(size);
+        value = wf_gang_un(g, what, vt, wf_gang_low(g, ty == WF_IR_TY_PTR ? WF_IR_TY_I64 : ty, vt, x));
     }
     else if (g->loop->strict)
     {

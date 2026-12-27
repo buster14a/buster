@@ -28,6 +28,8 @@ struct WfSpmdLoop
     uint32_t index;
     uint32_t var;
     uint32_t iv;
+    uint32_t draft;
+    uint32_t access;
     int64_t step;
     uint32_t width;
     uint32_t lanes;
@@ -127,9 +129,9 @@ static uint32_t wf_spmd_clauses(WfEngine* eng, WfSpmdLoop* loop, uint32_t p, uin
             }
             else if (gang)
             {
-                uint32_t next = p + 1u;
-                const int64_t n = wf_eval_const_expr_cold(eng, next, after - 1u, &next);
-                if (loop->width != 0u || next != after - 1u || n < 0 || n > 64 || !wf_spmd_width((uint32_t)n))
+                int64_t n = 0;
+                if (loop->width != 0u || !wf_try_const_expr_cold(eng, p + 1u, after - 1u, &n) ||
+                    n < 0 || n > 64 || !wf_spmd_width((uint32_t)n))
                 {
                     wf_spmd_error(eng, loop, id, "expected one _Gang of 4, 8, 16, 32 or 64 lanes");
                 }

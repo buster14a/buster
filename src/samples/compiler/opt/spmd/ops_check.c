@@ -11,6 +11,7 @@
     void prefix##divide(uint64_t*, int64_t*, const uint64_t*, const uint64_t*, unsigned); \
     void prefix##div32(int*, unsigned*, const int*, const int*, unsigned); \
     void prefix##indexed(int*, const int*, const int*, unsigned); \
+    void prefix##shared(int*, const int*, const int*, unsigned, int); \
     int prefix##descend(int*, const int*, int)
 BUSTER_DECL(serial_);
 BUSTER_DECL();
@@ -26,6 +27,7 @@ struct Answers
     unsigned r32[BUSTER_N];
     int scatter[BUSTER_N];
     int down[BUSTER_N];
+    int broadcast[BUSTER_N + 1];
     int index;
 };
 
@@ -51,10 +53,12 @@ int main(void)
         serial_div32(ref.q32, ref.r32, a, b, n);
         serial_indexed(ref.scatter, a, indices, n);
         ref.index = serial_descend(ref.down, a, (int)n);
+        serial_shared(ref.broadcast, a, n & 1 ? b : NULL, n, n & 1);
         divide(actual.q, actual.r, x, y, n);
         div32(actual.q32, actual.r32, a, b, n);
         indexed(actual.scatter, a, indices, n);
         actual.index = descend(actual.down, a, (int)n);
+        shared(actual.broadcast, a, n & 1 ? b : NULL, n, n & 1);
         bad = memcmp(&ref, &actual, sizeof(ref)) != 0;
         if (bad)
         {
