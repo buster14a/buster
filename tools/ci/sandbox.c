@@ -10,7 +10,8 @@
 // The program gets user, mount, process, network and IPC namespaces of its own. Its root has the paths that are named, those
 // of --write alone to be written, /proc, a few devices, and a /tmp and a /dev/shm of its own. There is no network, not even
 // a loopback that is up, no capability, no way to gain one, and only the variables that --set gives beside PATH, HOME and
-// LC_ALL. All of its processes end with the command, at --seconds (60), or when they hold more than --memory (4096)
+// LC_ALL. Of the caller's open files it has standard output and standard error alone: its standard input is /dev/null, and
+// every other descriptor is closed. All of its processes end with the command, at --seconds (60), or when they hold more than --memory (4096)
 // together, which is looked at 50 times a second.
 //
 // It can't make a user namespace, in which it would have capabilities again: the kernel's limit is 0 in there. A program that
@@ -28,6 +29,7 @@
 #include <fcntl.h>
 #include <linux/audit.h>
 #include <linux/capability.h>
+#include <linux/close_range.h>
 #include <linux/filter.h>
 #include <linux/mount.h>
 #include <linux/seccomp.h>
@@ -279,6 +281,8 @@ __attribute__((noreturn)) static void sandbox_first(Sandbox* sandbox)
     sandbox_expect(command >= 0, "starting the command");
     if (command == 0)
     {
+        // This process's own are closed as they are opened, and here once more.
+        sandbox_expect(syscall(SYS_close_range, 3u, ~0u, (unsigned)CLOSE_RANGE_CLOEXEC) == 0, "closing the files");
         execve(sandbox->command[0], sandbox->command, sandbox->variables);
         sandbox_die("%s", sandbox->command[0]);
     }
@@ -351,12 +355,27 @@ static uint64_t sandbox_memory(pid_t first)
     return kib >> 10;
 }
 
+// Leaves the program nothing of what whoever started this has open but where it writes: an open folder or socket would lead
+// out of the sandbox.
+static void sandbox_close(void)
+{
+    const int null = open("/dev/null", O_RDWR | O_CLOEXEC);
+    sandbox_expect(null >= 0 && dup2(null, 0) == 0, "opening /dev/null");
+    for (int file = 1; file <= 2; file += 1)
+    {
+        sandbox_expect(fcntl(file, F_GETFD) >= 0 || dup2(null, file) == file, "opening /dev/null");
+    }
+    sandbox_expect(syscall(SYS_close_range, 3u, ~0u, 0u) == 0, "closing the caller's files");
+    errno = 0;
+}
+
 static int sandbox_run(Sandbox* sandbox)
 {
     const uint64_t until = sandbox_now_ns() + sandbox->seconds * 1000000000u;
     char map[64];
     const unsigned user = getuid();
     const unsigned group = getgid();
+    sandbox_close();
     // In there it is user 1000, whoever it is out here: some programs want no root, and none gets one.
     sandbox_expect(unshare(CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNET | CLONE_NEWIPC | CLONE_NEWUTS) == 0, "making the namespaces");
     sandbox_write("/proc/self/setgroups", "deny");
@@ -556,6 +575,18 @@ static int sandbox_try(const char* what, const char* outside)
         const bool spawned = posix_spawn(&started, again[0], NULL, NULL, again, none) == 0 && waitpid(started, &status, 0) == started && sandbox_exit_status(status) == 128 + SIGSEGV;
         result = threaded && forked && spawned ? 0 : 1;
     }
+    else if (strcmp(what, "files") == 0)
+    {
+        // Nothing but the standard streams is open, and the first is /dev/null.
+        struct stat input;
+        struct stat null;
+        uint32_t seen = 0;
+        for (int file = 3; file < 1024; file += 1)
+        {
+            seen += fcntl(file, F_GETFD) >= 0 ? 1 : 0;
+        }
+        result = seen == 0 && fstat(0, &input) == 0 && stat("/dev/null", &null) == 0 && S_ISCHR(input.st_mode) && input.st_rdev == null.st_rdev && fcntl(1, F_GETFD) >= 0 && fcntl(2, F_GETFD) >= 0 ? 0 : 1;
+    }
     else if (strcmp(what, "processes") == 0)
     {
         // Only this one and the first are to be seen.
@@ -642,8 +673,14 @@ static int sandbox_self_test(void)
         { "memory", "--memory", "2000", 1 }, { "time", "--seconds", "1", BUSTER_SANDBOX_TIME }, { "leave", "--seconds", "20", 7 },
         { "signal", "--seconds", "20", 128 + SIGSEGV }, { "nothing", "--seconds", "20", 1 }, { "namespaces", "--seconds", "20", 0 },
         { "kernel", "--filter", "0", 0 }, { "namespaces", "--filter", "0", 1 }, { "threads", "--seconds", "20", 0 },
+        { "files", "--seconds", "20", 0 },
     };
-    uint32_t failures = 0;
+    // What every one of them inherits: a folder and a socket, and a standard input that isn't /dev/null.
+    int sockets[2] = { -1, -1 };
+    const int folder = open("/", O_RDONLY | O_DIRECTORY);
+    sandbox_expect(folder >= 0 && dup2(folder, 0) == 0 && dup2(folder, 200) == 200 && socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0, "opening what is inherited");
+    uint32_t failures = sandbox_try("files", "") == 1 ? 0 : 1;
+    printf("sandbox: the test's own files are seen without a sandbox: %s\n", failures == 0 ? "PASS" : "FAIL");
     for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
     {
         const bool outside = strcmp(cases[i].what, "outside") == 0;
