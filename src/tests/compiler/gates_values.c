@@ -3262,7 +3262,11 @@ static void wf_vl_number_errors(WfFx* fx)
         wf_vl_first_error(fx, ":", ": error: ", want);
         (void)unlink(object);
         const int rc = BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-std=c17", "-c", "-w", src, "-o", object);
-        wf_vl_first_error(fx, "wavefront compile failed (", "): ", got);
+        wf_vl_first_error(fx, ":", ": error: ", got);
+        if (got[0] == '\0')
+        {
+            wf_vl_first_error(fx, "wavefront compile failed (", "): ", got);
+        }
         if (!wf_fx_exited_refusing(clang_rc) || want[0] == '\0' || !wf_fx_exited_refusing(rc) || wf_path_exists(object) || strcmp(want, got) != 0)
         {
             wf_fx_fail(fx, "numeric literal %u [%s]: clang '%s' (exit %d), wavefront '%s' (exit %d)", i + 1u, wf_vl_number_error[i].text, want, clang_rc, got, rc);

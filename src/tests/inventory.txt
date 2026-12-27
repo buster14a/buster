@@ -260,7 +260,7 @@ compiler/semantics
   today    wf_gates --fixture sema
 
 compiler/errors
-  proves   Both drivers refuse the same programs with the same message
+  proves   Both C drivers refuse the same programs with the same message and first error line
   owner    runner
   expects  Known failures are listed by issue. A new one fails, and so does a listed one that passes
   today    wf_gates --fixture errors

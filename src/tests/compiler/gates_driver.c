@@ -567,7 +567,8 @@ static void wf_dr_own_source(WfFx* fx)
         const WfDrOwn* const f = &forms[i / 6u];
         const char* const driver = drivers[i / 2u % 3u];
         const char* const source = sources[i % 2u];
-        const char* const refusal = i % 2u != 0u ? "fatal error: " : f->dep ? "the depfile is an input file" : "the output file is an input file";
+        // For the invalid source either the compile or an earlier unit's output check can fail first.
+        const char* const refusal = i % 2u != 0u ? "error: " : f->dep ? "the depfile is an input file" : "the output file is an input file";
         wf_dr_fresh(fx, "own");
         wf_dr_write(fx, "own/part.c", "// nothing\n");
         wf_dr_write(fx, "own/other.c", "int other(void) { return 6; }\n");
@@ -2079,22 +2080,27 @@ static void wf_dr_forced_includes(WfFx* fx)
     }
 }
 
-// A message about an unexpected token leaves the line out where a macro, a header or a directive comes before the token
-// (#6190); the lines it does name are in the errors suite.
-static void wf_dr_no_token_line(WfFx* fx)
+// A macro, a header or a directive can keep the token check from finding a line (#6190). The prefix
+// search can still confirm it (#6533). If completing the prefix repairs the error, keep the old message.
+static void wf_dr_token_line(WfFx* fx)
 {
     static const WfDrFile files[] = {
         { "tl.h", "int h;\n\n\n" },
         { "tl/macro.c", "#define N 3\nint a;\nint N;\n" },
         { "tl/directive.c", "int a;\n#define Q\nint 3;\n" },
         { "tl/header.c", "#include \"../tl.h\"\nint 3;\n" },
+        { "tl/open.c", "int f(void) {\n  return 1;\n" },
+        { "tl/forced.h", "int f(void) { return missing; }\n" },
     };
     static const char* const units[] = { "tl/macro.c", "tl/directive.c", "tl/header.c" };
     wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
     for (uint32_t u = 0u; u < BUSTER_WF_FX_COUNT(units); u += 1u)
     {
-        wf_dr_refuse(fx, ".c): unexpected '3' after 'int'", fx->cc, "", "-c %s -o run/v.o", units[u]);
+        const char* const want = u == 2u ? ".c:2: error: unexpected '3' after 'int'" : ".c:3: error: unexpected '3' after 'int'";
+        wf_dr_refuse(fx, want, fx->cc, "", "-c %s -o run/v.o", units[u]);
     }
+    wf_dr_refuse(fx, "compile failed (tl/open.c): a '{' is never closed", fx->cc, "", "-c tl/open.c -o run/v.o");
+    wf_dr_refuse(fx, "compile failed (tl.h): use of undeclared identifier 'missing'", fx->cc, "", "-x c -include tl/forced.h -c tl.h -o run/v.o");
 }
 
 // ---------------------------------------------------------------------------
@@ -2332,7 +2338,7 @@ static void wf_dr_manifest_failures(WfFx* fx)
     wf_dr_write(fx, "mf/out/f2.d", "stale\n");
     wf_dr_manifest(fx, "mf/fail.bin", "d1/a.c\tout/f1.o\tout/f1.d\t\tf1\nbad.c\tout/f2.o\tout/f2.d\t\tf2\nd2/a.c\tout/f3.o\tout/f3.d\t\tf3\n");
     wf_dr_refuse(fx, "", fx->cc, "mf", "-Iinc -MD @fail.bin --manifest-report fail.report");
-    if (!wf_fx_log_line(fx, "[request f2]", "#error"))
+    if (!wf_fx_log_line(fx, "bad.c:1: error: [request f2]", "#error"))
     {
         wf_fx_fail(fx, "a manifest's failure isn't framed by its request on stderr:");
         wf_fx_print_file(fx->log);
@@ -2488,7 +2494,7 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_include_next(fx);
         wf_dr_directory_headers(fx);
         wf_dr_forced_includes(fx);
-        wf_dr_no_token_line(fx);
+        wf_dr_token_line(fx);
         wf_dr_manifest_forms(fx);
         wf_dr_manifest_refusals(fx);
         wf_dr_manifest_failures(fx);
