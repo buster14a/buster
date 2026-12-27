@@ -702,24 +702,11 @@ BUSTER_WF_COLD static bool wf_cli_check(WfCli* cli)
     return cli->error_count == 0u;
 }
 
-// Whether an input is called like the outputs of a run over several files, *.o and *.d, in any case since a directory may
-// not tell them apart, or is no ordinary path.
-BUSTER_WF_COLD static bool wf_cli_is_like_output(const char* path)
-{
-    const size_t n = strlen(path);
-    const char last = n > 2u && path[n - 2u] == '.' ? (char)(path[n - 1u] | 0x20) : '\0';
-    return last == 'o' || last == 'd' || wf_path_is_special_input(path);
-}
-
 // Copies the options into an initialised engine.
 BUSTER_WF_COLD static void wf_cli_apply(const WfCli* cli, WfEngine* eng)
 {
     eng->in_files = cli->in_files;
     eng->in_file_count = cli->in_count;
-    for (uint32_t i = 0u; i < cli->in_count; i += 1u)
-    {
-        eng->in_doubt = eng->in_doubt || wf_cli_is_like_output(cli->in_files[i]);
-    }
     eng->pp_nostdinc = cli->nostdinc;
     eng->pp_strict_ansi = cli->strict_ansi;
     eng->dep_track = cli->dep_write;
@@ -895,12 +882,12 @@ BUSTER_WF_COLD static int wf_cli_open_dep_cold(WfEngine* eng, const char* path, 
             {
                 *eexist_cnt += 1u;
             }
-            fd = wf_open_noting_link_cold(dir_fd, rel_name, O_WRONLY | O_CREAT | O_CLOEXEC, 0666, out_is_link);
+            fd = wf_open_noting_link(dir_fd, rel_name, O_WRONLY | O_CREAT | O_CLOEXEC, 0666, out_is_link);
         }
     }
     else
     {
-        fd = wf_open_noting_link_cold(dir_fd, rel_name, O_WRONLY | O_CREAT | O_CLOEXEC, 0666, out_is_link);
+        fd = wf_open_noting_link(dir_fd, rel_name, O_WRONLY | O_CREAT | O_CLOEXEC, 0666, out_is_link);
     }
     *out_is_fresh = is_fresh;
     return fd;
@@ -921,7 +908,7 @@ BUSTER_WF_COLD static void wf_cli_dep_open_if_needed(WfCliDepWriter* w)
         {
             struct stat before;
             const bool known = fstat(w->fd, &before) == 0;
-            const WfSameFile input = known ? wf_out_is_input_cold(w->eng, &before, is_link) : WF_FILE_UNKNOWN;
+            const WfSameFile input = known ? wf_out_is_input(w->eng, &before, is_link) : WF_FILE_UNKNOWN;
             w->before_size = known && S_ISREG(before.st_mode) ? (uint64_t)before.st_size : 0u;
             w->ok = input == WF_FILE_OTHER;
             if (!w->ok)

@@ -3762,13 +3762,14 @@ struct WfEngine
     // no hot field moves.
     WfFsInlPrefix inl_prefixes[BUSTER_WF_INL_PREFIXES];
     uint32_t inl_prefix_gen;
-    // The files that the driver was given to compile, which no output may replace (wf_out_is_input_cold), and the one that is
+    // The files that the driver was given to compile, which no output may replace (wf_out_is_input), and the one that is
     // being compiled. At the tail so no hot field moves.
     char* const* in_files;
     const char* in_file;
     uint64_t* in_ids; // wf_file_id of each, made when an output first has a reason to ask
     uint32_t in_file_count;
-    bool in_doubt; // a name isn't enough to tell one of them from an output: it is like an output's or no ordinary path, or it was opened and is a link, or it didn't open
+    bool in_doubt;      // a name isn't enough to tell one of them from an output: it is like an output's or no ordinary path, or it was opened and is a link, or it didn't open
+    bool in_names_read; // for the first two of these
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif

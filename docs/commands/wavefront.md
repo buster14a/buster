@@ -120,7 +120,7 @@ is, for a directory that may not be searched as an example, the existing file is
 the output file is an input file`). The answer holds for that moment: a source that something else replaces during the
 compile isn't protected. Headers aren't inputs here: `-o a.h` writes over `a.h`, as with gcc and clang.
 
-It costs nothing that can be measured (`wf_out_is_input_cold`). The writers know the old file's size and link count anyway,
+It costs nothing that can be measured (`wf_out_is_input`). The writers know the old file's size and link count anyway,
 and every file is opened with `O_NOFOLLOW` first, which says whether its name is a link. Every input is asked who it is only
 where that leaves it open: an input is a link, is called `*.o` or `*.d` or didn't open, or an output is a link or has a second
 name. One case is missed, in a run over several files that hasn't read them all ahead, as `buster-wf-cc` does with 256 or more:
