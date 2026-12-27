@@ -68,6 +68,10 @@ static bool wf_gate_spmd(const WfGateCfg* cfg)
         NULL, "volatile", "volatile or atomic access", "unknown: call without a definition", "recursive call", "recursive call",
         "indirect call", "static in the body", "variable length array", "FENV_ACCESS ON", "atomic", "recursive call",
         "unknown: call without a definition", "location: every iteration", "a: every iteration", "overlapping accesses", "a: every iteration",
+        "a: every iteration", "a: every iteration", "a: overlapping accesses", "a: overlapping accesses", "a: overlapping accesses",
+        "cells: overlapping accesses", "a: overlapping accesses", "a: overlapping accesses",
+        "n: the body assigns", "a: every iteration", "a: every iteration", "a: every iteration",
+        "a: every iteration", "a: overlapping accesses", "a: the body assigns",
     };
     for (uint32_t i = 0u; ok && i < BUSTER_WF_FX_COUNT(effects); i += 1u)
     {

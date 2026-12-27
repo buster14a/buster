@@ -121,3 +121,121 @@ int write_elements(int* a, int n)
     return s;
 }
 #endif
+
+// A file-scope array keeps its binding through functions with a
+// same-named parameter. Taking an element's address need not read it.
+#if BUSTER_CASE == 0 || BUSTER_CASE >= 17
+int cells[80];
+
+static int next_cell(int j)
+{
+    return cells[j + 1];
+}
+
+static int together(int* cells, int j)
+{
+    return cells[j] + next_cell(j);
+}
+
+static void ignore(int* p)
+{
+    (void)p;
+}
+
+static int get(int* p)
+{
+    return *p;
+}
+
+static void store(int* p)
+{
+    *p = 17;
+}
+
+static void forward(int* a, int j)
+{
+    store(&a[j]);
+}
+
+void assign(int* a, int n)
+{
+    _Foreach (int i = 0; i < n; ++i)
+    {
+#if BUSTER_CASE == 17
+        store(&a[0]);
+#elif BUSTER_CASE == 18
+        forward(a, 1);
+#elif BUSTER_CASE == 19
+        a[i] = get(a + i + 1);
+#elif BUSTER_CASE == 20
+        a[i] = get(&a[i + 1]);
+#elif BUSTER_CASE == 21
+        const int before = a[i + 1];
+        store(a + i);
+#elif BUSTER_CASE == 22
+        cells[i] = together(a, i);
+#elif BUSTER_CASE == 23
+        a[i] = put(a + 1, i);
+#elif BUSTER_CASE == 24
+        a[i] = put(&a[i], 1);
+#elif BUSTER_CASE == 25
+        if (i == 0)
+        {
+            store(&n);
+        }
+#elif BUSTER_CASE == 26
+        for (int a = 0; a < 1; ++a)
+        {
+        }
+        store(a);
+#elif BUSTER_CASE == 27
+        *(&a[0]) = i;
+#elif BUSTER_CASE == 28
+        store(&*a);
+#elif BUSTER_CASE == 29
+        store(1 + a);
+#elif BUSTER_CASE == 30
+        store(i + a);
+        a[i + 1] = i;
+#else
+        ignore(&a[i + 1]);
+        forward(a, i);
+        store(i + a);
+        a[i] = together(a, i);
+#endif
+    }
+}
+
+void copy_cells(int* cells, int n)
+{
+    _Foreach (int i = 0; i < n; ++i)
+    {
+        cells[i] = next_cell(i);
+    }
+}
+
+#if BUSTER_CASE >= 31
+void use_bound(int* a)
+{
+    _Foreach (int i = 0; i < a[1]; ++i)
+    {
+        if (i == 0)
+        {
+            forward(a, 1);
+        }
+    }
+}
+#endif
+
+void stripe(int* cells, int n)
+{
+    _Foreach (int i = 0; i < n; ++i)
+    {
+        const int j = i;
+        {
+            const int i = 2 * j;
+            cells[i] = cells[i + 1];
+        }
+    }
+}
+#endif
