@@ -797,9 +797,63 @@ static bool b1_tested_joins(const WfOptModule* mod)
     return ok && seen == sizeof(want) / sizeof(want[0]);
 }
 
+// No remainder by one is left in main, not after its calls are inlined either, and the two by other numbers are.
+static bool b1_remainder_one(const WfOptModule* mod)
+{
+    uint32_t main_fi = 0u;
+    uint32_t others = 0u;
+    bool ok = b1_find_func_by_name(mod, "main", &main_fi) && (mod->funcs[main_fi].flags & BUSTER_WF_IR_FN_LEAF) != 0u;
+    if (!ok)
+    {
+        fprintf(stderr, "FAIL [op_families/remainder_one]: expected main with its calls to trim inlined\n");
+    }
+    else
+    {
+        const WfOptFunc* const fn = &mod->funcs[main_fi];
+        for (uint32_t i = 0u; i < fn->inst_count; i += 1u)
+        {
+            const WfOptInst* const in = &fn->insts[i];
+            const bool rem = in->op == WF_IR_OP_SREM || in->op == WF_IR_OP_UREM;
+            const uint64_t by = rem && in->op1 < fn->inst_count && fn->insts[in->op1].op == WF_IR_OP_ICONST ? fn->aux[in->op1].imm_u64 : 0u;
+            others += (uint32_t)(by == 257u || by == UINT64_C(4294967297));
+            if (by == 1u)
+            {
+                fprintf(stderr, "FAIL [op_families/remainder_one]: row %u is a remainder by one (%s)\n", i, in->op == WF_IR_OP_SREM ? "signed" : "unsigned");
+                ok = false;
+            }
+        }
+        if (others != 2u)
+        {
+            fprintf(stderr, "FAIL [op_families/remainder_one]: %u remainders by 257 and 2^32 + 1, expected 2\n", others);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
 static bool b1_run_op_families(bool dump_ir)
 {
     static const B1OpFamCase cases[] = {
+        {
+            // #5520. A remainder by one is 0 and its first operand still runs: b1_remainder_one looks for what is left. The low bytes
+            // of 257 and 2^32 + 1 are one too.
+            "remainder_one",
+            "typedef unsigned long long U;\n"
+            "static inline U trim(U n, U size) { return n - n % size; }\n"
+            "int main(void)\n"
+            "{\n"
+            "    volatile long long low = -9223372036854775807ll - 1;\n"
+            "    volatile U high = 18446744073709551615ull;\n"
+            "    int failed = (low++ % 1) != 0;\n"
+            "    failed |= (low != -9223372036854775807ll) << 1;\n"
+            "    failed |= (low % 257 != -128) << 2;\n"
+            "    failed |= (trim(high, 1) != 18446744073709551615ull) << 3;\n"
+            "    failed |= (trim(high - 1, 4294967297ull) != 18446744069414584318ull) << 4;\n"
+            "    return failed;\n"
+            "}\n",
+            0,
+            "",
+        },
         {
             // #6075. The digit sequence records which operands ran and in which order. The last column needs
             // a value, the other chains only branch. Include a late else and both kinds of loop test.
@@ -1830,6 +1884,11 @@ static bool b1_run_op_families(bool dump_ir)
                 continue;
             }
             if (strcmp(tc->name, "tested_joins") == 0 && !b1_tested_joins(&mod))
+            {
+                ok = false;
+                continue;
+            }
+            if (strcmp(tc->name, "remainder_one") == 0 && !b1_remainder_one(&mod))
             {
                 ok = false;
                 continue;
