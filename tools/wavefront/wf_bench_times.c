@@ -208,27 +208,55 @@ static bool times_tree(const char* here, const char* side)
     return good;
 }
 
-// Ends every process that works in one of the trees, and says whether none is left.
-static bool times_end_builds(const char* here)
+// Each hold gives what it starts a name in the environment, which only its descendants inherit, and writes it into its mark.
+#define BUSTER_TIMES_HOLD "WF_BENCH_HOLD"
+
+// Whether a process has this name of a hold. One whose environment can't be read, as another user's, isn't the harness's.
+static bool times_is_of_hold(long process, const char* hold)
 {
-    const char* const trees = wfb_text("%s/src-", here);
-    bool left = true;
+    const char* const name = wfb_text(BUSTER_TIMES_HOLD "=%s", hold);
+    FILE* const file = fopen(wfb_text("/proc/%ld/environ", process), "r");
+    char* entry = NULL;
+    size_t size = 0u;
+    bool found = false;
+    while (!found && file != NULL && getdelim(&entry, &size, '\0', file) > 0)
+    {
+        found = strcmp(entry, name) == 0;
+    }
+    free(entry);
+    if (file != NULL)
+    {
+        fclose(file);
+    }
+    return found;
+}
+
+// Ends what a hold has started and says whether none of it is left. Any other process stays, wherever it works.
+static bool times_end_hold(const char* hold)
+{
+    bool left = hold[0] != '\0';
+    bool known = left;
     for (uint32_t i = 0u; left && i < 500u; i += 1u)
     {
         left = false;
         DIR* const processes = opendir("/proc");
-        for (const struct dirent* entry = processes != NULL ? readdir(processes) : NULL; entry != NULL; entry = readdir(processes))
+        known = processes != NULL;
+        for (const struct dirent* entry = known ? readdir(processes) : NULL; entry != NULL; entry = readdir(processes))
         {
             const long process = strtol(entry->d_name, NULL, 10);
-            char at[4096] = "";
-            if (process > 1 && process != getpid() && readlink(wfb_text("/proc/%ld/cwd", process), at, sizeof(at) - 1u) > 0 && strncmp(at, trees, strlen(trees)) == 0)
+            // Taken before the look at its name: if another one has the number by then, the signal reaches nobody.
+            const int held = process > 1 && process != getpid() ? (int)syscall(SYS_pidfd_open, (pid_t)process, 0u) : -1;
+            if (held >= 0 && times_is_of_hold(process, hold))
             {
                 left = true;
-                (void)kill((pid_t)process, SIGKILL);
+                (void)syscall(SYS_pidfd_send_signal, held, SIGKILL, NULL, 0u);
+            }
+            if (held >= 0)
+            {
+                close(held);
             }
         }
-        left = left || processes == NULL;
-        if (processes != NULL)
+        if (known)
         {
             closedir(processes);
         }
@@ -238,10 +266,10 @@ static bool times_end_builds(const char* here)
             (void)nanosleep(&pause, NULL);
         }
     }
-    return !left;
+    return known && !left;
 }
 
-// Where a hold says that it's at work. It takes that away only if it ends well.
+// Where a hold says that it's at work, and its name. It takes that away only if it ends well.
 static const char* times_mark(const char* here)
 {
     return wfb_text("%s/holding", here);
@@ -255,10 +283,18 @@ static bool times_trees(const char* here)
     if (access(times_mark(here), F_OK) == 0)
     {
         printf("build times: the last hold was cut short\n");
-        good = times_end_builds(here) && wfs_shell("cd '%s' && rm -rf src-base src-head", here) == 0;
+        good = times_end_hold(wfb_corpora_ask(wfb_text("cat '%s'", times_mark(here)))) && wfs_shell("cd '%s' && rm -rf src-base src-head", here) == 0;
     }
-    FILE* const mark = linker_create(times_mark(here));
-    linker_close(mark, times_mark(here));
+    if (good)
+    {
+        const char* const hold = wfb_text("%ld-%llu", (long)getpid(), (unsigned long long)wfb_now_ns());
+        // There as a whole before anything is started, so a mark always has a name.
+        const char* const part = wfb_text("%s.part", times_mark(here));
+        FILE* const mark = linker_create(part);
+        fprintf(mark, "%s\n", hold);
+        linker_close(mark, part);
+        good = rename(part, times_mark(here)) == 0 && setenv(BUSTER_TIMES_HOLD, hold, 1) == 0;
+    }
     return good && times_tree(here, wfs_sides[0]) && times_tree(here, wfs_sides[1]);
 }
 
@@ -751,6 +787,29 @@ static bool times_test_verdict(const char* work, const TimesSettings* settings, 
     return good;
 }
 
+// Another program that does nothing in a directory, in a session of its own as an orphan's, with a hold's name or without one.
+static pid_t times_test_process(const char* directory, const char* hold)
+{
+    int ready[2] = { -1, -1 };
+    fflush(NULL);
+    const pid_t child = pipe2(ready, O_CLOEXEC) == 0 ? fork() : -1;
+    if (child == 0)
+    {
+        if (setsid() > 0 && chdir(directory) == 0 && (hold != NULL ? setenv(BUSTER_TIMES_HOLD, hold, 1) : unsetenv(BUSTER_TIMES_HOLD)) == 0)
+        {
+            execlp("sleep", "sleep", "60", (char*)NULL);
+        }
+        (void)!write(ready[1], "x", 1u);
+        _exit(127);
+    }
+    // The pipe closes without a byte once the other program runs.
+    char byte = '\0';
+    close(ready[1]);
+    const bool good = child > 0 && read(ready[0], &byte, 1u) == 0;
+    close(ready[0]);
+    return good ? child : -1;
+}
+
 // A side's tree stays as its archive has it: after an edit that was killed while it wrote, one that was left in, changes by others, and a hold
 // that was cut short.
 static bool times_test_trees(const char* work)
@@ -801,29 +860,29 @@ static bool times_test_trees(const char* work)
     }
     // A hold that ended well leaves its trees and their builds to the next. After any other both are new, and what still works there is ended.
     good = good && wfs_shell("cd '%s' && cp base.tar head.tar", work) == 0 && times_trees(work) && unlink(times_mark(work)) == 0 && (access(kept, F_OK) == 0 || mkdir(kept, 0700) == 0) && times_trees(work) && access(kept, F_OK) == 0;
-    if (good)
+    // One process has the hold's name and works elsewhere, one has another hold's in the tree, and one none at all there.
+    pid_t children[3] = { -1, -1, -1 };
+    const char* const names[3] = { getenv(BUSTER_TIMES_HOLD), wfb_text("%s1", getenv(BUSTER_TIMES_HOLD)), NULL };
+    for (uint32_t i = 0u; good && i < 3u; i += 1u)
     {
-        int ready[2] = { -1, -1 };
-        good = pipe(ready) == 0;
-        fflush(NULL);
-        const pid_t child = good ? fork() : -1;
-        if (child == 0)
-        {
-            _exit(setsid() > 0 && chdir(kept) == 0 && write(ready[1], "r", 1u) == 1 && pause() == 0 ? 0 : 1);
-        }
-        char byte = '\0';
-        close(ready[1]);
-        good = child > 0 && read(ready[0], &byte, 1u) == 1 && access(times_mark(work), F_OK) == 0 && times_trees(work) && access(kept, F_OK) != 0;
-        close(ready[0]);
-        int status = 0;
-        const bool ended = child > 0 && waitpid(child, &status, WNOHANG) == child && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL;
-        if (child > 0 && !ended)
-        {
-            (void)kill(child, SIGKILL);
-            (void)waitpid(child, &status, 0);
-        }
-        good = good && ended && access(times_mark(work), F_OK) == 0 && unlink(times_mark(work)) == 0;
+        children[i] = times_test_process(i == 0u ? "/" : kept, names[i]);
+        good = children[i] > 0;
     }
+    good = good && access(times_mark(work), F_OK) == 0 && times_trees(work) && access(kept, F_OK) != 0;
+    for (uint32_t i = 0u; i < 3u; i += 1u)
+    {
+        int status = 0;
+        const pid_t ended = children[i] > 0 ? waitpid(children[i], &status, WNOHANG) : -1;
+        good = good && (i == 0u ? ended == children[i] && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL : ended == 0);
+        if (children[i] > 0 && ended == 0)
+        {
+            (void)kill(children[i], SIGKILL);
+            (void)waitpid(children[i], &status, 0);
+        }
+    }
+    // A mark without a name says nothing about what may be ended.
+    good = good && wfs_shell("cd '%s' && : > holding", work) == 0 && !times_trees(work) && unlink(times_mark(work)) == 0;
+    (void)unsetenv(BUSTER_TIMES_HOLD);
     // Without its archive a tree isn't one.
     const int hidden = wfb_silence_stderr();
     good = good && wfs_shell("rm '%s/base.tar'", work) == 0 && !times_tree(work, "base");
@@ -961,7 +1020,7 @@ static int wfb_self_test_times(void)
     }
     (void)wfs_shell("rm -rf '%s'", work);
     printf("wf_bench --self-test: --build-times %s (heads that pass, are slower or stay undecided, after five rounds, ten or fifteen; a clean build's wall time that stays open; a place that is faster; the order of work; samples without a "
-           "build, by the wrong side, with another receipt or with a line or number that isn't the harness's; a selection that names nothing or something twice; an edit that is killed while it writes, a tree that was changed, and a hold that was cut short while its build went on; another toolchain%s; each edit put in and taken back)\n",
+           "build, by the wrong side, with another receipt or with a line or number that isn't the harness's; a selection that names nothing or something twice; an edit that is killed while it writes, a tree that was changed, and a hold that was cut short, of which nothing goes on while processes of others do; another toolchain%s; each edit put in and taken back)\n",
            ok ? "PASS" : "FAIL", named ? "" : ": NOT CHECKED, a tool is missing here");
     return ok ? 0 : 1;
 }
