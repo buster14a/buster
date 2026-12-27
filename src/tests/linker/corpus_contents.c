@@ -23,16 +23,26 @@ typedef enum ForeignCorpusField
     FOREIGN_CORPUS_FIELD_ADDRESS,
     FOREIGN_CORPUS_FIELD_SLOT,
     FOREIGN_CORPUS_FIELD_REWRITTEN,
+    // In debug sections (tests/linker/corpus_debug.c): addresses, offsets into other debug sections, and into strings.
+    FOREIGN_CORPUS_FIELD_DEBUG_ADDRESS,
+    FOREIGN_CORPUS_FIELD_DEBUG_PLACE,
+    FOREIGN_CORPUS_FIELD_DEBUG_STRING,
     FOREIGN_CORPUS_FIELDS,
     FOREIGN_CORPUS_FIELD_THREAD = FOREIGN_CORPUS_FIELDS,
     FOREIGN_CORPUS_FIELD_PLACELESS,
     FOREIGN_CORPUS_FIELD_NAME,
     FOREIGN_CORPUS_FIELD_OTHER,
+    FOREIGN_CORPUS_FIELD_DEBUG_SKIPPED,
     FOREIGN_CORPUS_FIELD_KINDS,
 } ForeignCorpusField;
 
 static const char* const foreign_corpus_field_names[FOREIGN_CORPUS_FIELD_KINDS] = {
-    "direct", "64-bit addresses", "GOT slots", "GOT loads and calls rewritten", "thread-local", "to sections without a sure place", "to names without one sure definition", "others",
+    "direct", "64-bit addresses", "GOT slots", "GOT loads and calls rewritten", "debug addresses", "debug offsets", "debug strings", "thread-local", "to sections without a sure place", "to names without one sure definition", "others", "debug fields",
+};
+
+enum
+{
+    FOREIGN_CORPUS_SKIPPED = 64,
 };
 
 // What a linker made of an instruction that uses a GOT slot, by the bytes before its field: nothing, or one that does the same
@@ -62,8 +72,14 @@ struct ForeignCorpusCoverage
     uint64_t fields;
     uint64_t kinds[FOREIGN_CORPUS_FIELD_KINDS];
     uint64_t wrong;
+    uint64_t debug_parts;
+    uint64_t debug_fields;
     // Where the file has the value of the first field checked of each kind, for the planted faults, 0 for none.
     uint64_t first[FOREIGN_CORPUS_FIELDS];
+    // Where the file has the first fields of each skipped kind, whose faults the programs themselves have to notice.
+    uint64_t skipped[FOREIGN_CORPUS_FIELD_KINDS][FOREIGN_CORPUS_SKIPPED];
+    // Where the file has the first line table that stands alone, of an object without a .debug_info, 0 for none.
+    uint64_t table;
     // And the first field behind an instruction rewritten in each way, and r_info of the first dynamic relocation that a checked
     // address or slot needs, without a symbol and with one.
     uint64_t rewritten[FOREIGN_CORPUS_REWRITES];
@@ -101,6 +117,9 @@ struct ForeignCorpusOutput
     char* const* wraps;
     uint32_t wrap_count;
     bool wraps_defined;
+    // What of the debug sections the link leaves out (ForeignCorpusLoaded).
+    bool drops_debug;
+    bool indexes_debug;
     bool ready;
 };
 
@@ -430,14 +449,16 @@ static ForeignCorpusRewrite foreign_corpus_rewrite(uint32_t type, const uint8_t*
         const bool load = opcode == 0x8b;
         const bool test = opcode == 0x85;
         const bool binary = (opcode & 0xc7) == 0x03;
+        // A prefix without an effect or a nop fills the byte that is left, before the call or the jump or behind it.
+        const bool filled = made == 0x67 || made == 0x40 || made == 0x90;
         const bool by_rip = (modrm & 0xc7) == 0x05 && (load || test || binary);
         // mov, test, and add, or, adc, sbb, and, sub, xor and cmp with a constant.
         const bool constant = by_rip && ((load && made == 0xc7 && out[-1] == reg) || (test && made == 0xf7 && out[-1] == reg) || (binary && made == 0x81 && out[-1] == (reg | (opcode & 0x38))));
         result = after == before && made == opcode && out[-1] == modrm                                                                  ? FOREIGN_CORPUS_REWRITE_NONE :
                  after == before && load && by_rip && made == 0x8d && out[-1] == modrm                                                  ? FOREIGN_CORPUS_REWRITE_LEA :
-                 // A prefix without an effect fills the byte that is left, or a nop does.
-                 after == before && opcode == 0xff && modrm == 0x15 && (made == 0x67 || made == 0x40) && out[-1] == 0xe8                ? FOREIGN_CORPUS_REWRITE_CALL :
-                 after == before && opcode == 0xff && modrm == 0x25 && (made == 0x67 || made == 0x40) && out[-1] == 0xe9                ? FOREIGN_CORPUS_REWRITE_CALL :
+                 after == before && opcode == 0xff && modrm == 0x15 && filled && out[-1] == 0xe8                                        ? FOREIGN_CORPUS_REWRITE_CALL :
+                 after == before && opcode == 0xff && modrm == 0x25 && filled && out[-1] == 0xe9                                        ? FOREIGN_CORPUS_REWRITE_CALL :
+                 after == before && opcode == 0xff && modrm == 0x15 && made == 0xe8 && out[3] == 0x90                                   ? FOREIGN_CORPUS_REWRITE_JUMP :
                  after == before && opcode == 0xff && modrm == 0x25 && made == 0xe9 && out[3] == 0x90                                   ? FOREIGN_CORPUS_REWRITE_JUMP :
                  constant && after == moved                                                                                            ? (wide ? FOREIGN_CORPUS_REWRITE_SIGNED : FOREIGN_CORPUS_REWRITE_UNSIGNED) :
                  // A constant of 32 bits clears the register's upper half, which is the same as a load of an address below 4 GiB.
@@ -470,7 +491,7 @@ static bool foreign_corpus_check_got(const ForeignCorpusOutput* output, const Fo
             break;
         case FOREIGN_CORPUS_REWRITE_CALL: result = foreign_corpus_reaches(output, relative, &field->target); break;
         case FOREIGN_CORPUS_REWRITE_JUMP:
-            // jmp *slot(%rip) became jmp target and a byte more: the field begins a byte earlier.
+            // jmp *slot(%rip) became jmp target and a byte more, or a call did so: the field begins a byte earlier.
             *file -= 1;
             result = foreign_corpus_reaches(output, field->address + 3 + (uint64_t)foreign_corpus_signed(at - 1, 4), &field->target);
             break;
@@ -698,8 +719,10 @@ static bool foreign_corpus_has_reference(const ForeignCorpusOutput* output, cons
     return result;
 }
 
+#include <tests/linker/corpus_debug.c>
+
 // Checks the sections of one loaded file against the output.
-static void foreign_corpus_check_object(const ForeignCorpusOutput* output, String8 file, const char* path, ForeignCorpusCoverage* coverage, bool quiet, Arena* arena)
+static void foreign_corpus_check_object(const ForeignCorpusOutput* output, ForeignCorpusDebug* debug, String8 file, const char* path, ForeignCorpusCoverage* coverage, bool quiet, Arena* arena)
 {
     const uint64_t mark = arena->length;
     const ForeignCorpusObject object = foreign_corpus_object(file);
@@ -800,6 +823,10 @@ static void foreign_corpus_check_object(const ForeignCorpusOutput* output, Strin
                     bool right = true;
                     uint64_t at = 0;
                     const ForeignCorpusField kind = foreign_corpus_check_field(output, &field, &right, &at);
+                    if (kind >= FOREIGN_CORPUS_FIELDS && coverage->kinds[kind] < FOREIGN_CORPUS_SKIPPED)
+                    {
+                        coverage->skipped[kind][coverage->kinds[kind]] = (uint64_t)((const char*)actual + offset - image->file.pointer);
+                    }
                     // An instruction has to be one that the input's may become, also where its field's target isn't known.
                     // __tls_get_addr's call is rewritten with the thread-local sequence that it ends.
                     right = right && (rewrite != FOREIGN_CORPUS_REWRITE_WRONG || kind == FOREIGN_CORPUS_FIELD_THREAD);
@@ -849,6 +876,15 @@ static void foreign_corpus_check_object(const ForeignCorpusOutput* output, Strin
         }
         arena_pop_to(arena, copy_mark);
     }
+    bool live = false;
+    for (uint64_t s = 1; ready && !live && s < object.section_count; s += 1)
+    {
+        live = bases[s] != 0;
+    }
+    if (ready)
+    {
+        foreign_corpus_check_debug(output, debug, &object, path, live, targets, coverage, quiet, arena);
+    }
     arena_pop_to(arena, mark);
 }
 
@@ -856,6 +892,7 @@ typedef struct ForeignCorpusContentsPass ForeignCorpusContentsPass;
 struct ForeignCorpusContentsPass
 {
     const ForeignCorpusOutput* output;
+    ForeignCorpusDebug* debug;
     ForeignCorpusCoverage* coverage;
     bool quiet;
     Arena* arena;
@@ -864,7 +901,7 @@ struct ForeignCorpusContentsPass
 static void foreign_corpus_contents_file(void* context, String8 file, const char* path)
 {
     const ForeignCorpusContentsPass* pass = context;
-    foreign_corpus_check_object(pass->output, file, path, pass->coverage, pass->quiet, pass->arena);
+    foreign_corpus_check_object(pass->output, pass->debug, file, path, pass->coverage, pass->quiet, pass->arena);
 }
 
 // Checks an output against the files in `loaded` (foreign_corpus_loaded). The fields that are wrong are counted, and the
@@ -877,10 +914,14 @@ static ForeignCorpusCoverage foreign_corpus_contents(const DynamicTestImage* ima
     output.wraps = loaded->wraps;
     output.wrap_count = loaded->wrap_count;
     output.wraps_defined = loaded->wraps_defined;
-    ForeignCorpusContentsPass pass = { .output = &output, .coverage = &result, .quiet = quiet, .arena = arena };
+    output.drops_debug = loaded->drops_debug;
+    output.indexes_debug = loaded->indexes_debug;
+    ForeignCorpusDebug debug = output.ready ? foreign_corpus_debug(image) : (ForeignCorpusDebug){ 0 };
+    ForeignCorpusContentsPass pass = { .output = &output, .debug = &debug, .coverage = &result, .quiet = quiet, .arena = arena };
     if (output.ready)
     {
         foreign_corpus_each_file(loaded, foreign_corpus_contents_file, &pass);
+        foreign_corpus_check_debug_rest(&debug, &result, quiet);
     }
     arena_pop_to(arena, mark);
     return result;
@@ -892,10 +933,15 @@ static uint64_t foreign_corpus_print_coverage(const ForeignCorpusCoverage* cover
     uint64_t checked = 0;
     for (uint32_t k = 0; k < FOREIGN_CORPUS_FIELDS; k += 1)
     {
-        checked += coverage->kinds[k];
+        const bool loaded = k != FOREIGN_CORPUS_FIELD_DEBUG_ADDRESS && k != FOREIGN_CORPUS_FIELD_DEBUG_PLACE && k != FOREIGN_CORPUS_FIELD_DEBUG_STRING;
+        checked += loaded ? coverage->kinds[k] : 0;
     }
     printf("    %s's contents: %" PRIu64 " of %" PRIu64 " sections and %" PRIu64 " of %" PRIu64 " fields checked, %" PRIu64 " wrong (", linker, coverage->checked_sections,
            coverage->sections, checked, coverage->fields, coverage->wrong);
+    if (coverage->debug_parts != 0)
+    {
+        printf("%" PRIu64 " debug sections with %" PRIu64 " fields, ", coverage->debug_parts, coverage->debug_fields);
+    }
     for (uint32_t k = 0; k < FOREIGN_CORPUS_FIELD_KINDS; k += 1)
     {
         printf("%s%s%s %" PRIu64, k == 0 ? "" : ", ", k == FOREIGN_CORPUS_FIELDS ? "skipped: " : "", foreign_corpus_field_names[k], coverage->kinds[k]);
@@ -908,6 +954,19 @@ static uint64_t foreign_corpus_print_coverage(const ForeignCorpusCoverage* cover
     return checked;
 }
 
+// The section header of a name in a copy of an output, or 0.
+static Elf64_Shdr* foreign_corpus_changed_section(const DynamicTestImage* image, const char* name)
+{
+    Elf64_Shdr* result = 0;
+    for (uint32_t s = 1; result == 0 && s < image->header->e_shnum; s += 1)
+    {
+        result = strcmp(image->names + image->section_headers[s].sh_name, name) == 0 ? (Elf64_Shdr*)(uintptr_t)&image->section_headers[s] : 0;
+    }
+    return result;
+}
+
+#include <tests/linker/corpus_names.c>
+
 // The contents of one linker's output: nothing wrong, and a field checked where the files have any, as a check without one
 // proves nothing.
 static ForeignCorpusCoverage foreign_corpus_expect_contents(ForeignCorpus* corpus, const DynamicTestImage* image, const ForeignCorpusLoaded* loaded, const char* linker, const char* detail)
@@ -917,6 +976,7 @@ static ForeignCorpusCoverage foreign_corpus_expect_contents(ForeignCorpus* corpu
     const uint64_t checked = foreign_corpus_print_coverage(&result, linker);
     snprintf(what, sizeof(what), "%s, by %s: %" PRIu64 " wrong, %" PRIu64 " sections and %" PRIu64 " fields checked", detail, linker, result.wrong, result.checked_sections, checked);
     foreign_test_expect(&corpus->tally, result.wrong == 0 && result.checked_sections != 0 && (checked != 0 || result.fields == 0), "the output's relocated fields reach what they should", what);
+    foreign_corpus_expect_names(corpus, image, loaded, linker, detail);
     return result;
 }
 
@@ -961,6 +1021,9 @@ static void foreign_corpus_rewrite_test(ForeignCorpus* corpus)
         { "and of r13d, lea", R_X86_64_REX_GOTPCRELX, FOREIGN_CORPUS_REWRITE_WRONG, { 0x44, 0x23, 0x2d }, { 0x44, 0x8d, 0x2d } },
         { "call, direct (GNU ld, lld, wild)", R_X86_64_GOTPCRELX, FOREIGN_CORPUS_REWRITE_CALL, { 0x90, 0xff, 0x15 }, { 0x90, 0x67, 0xe8 } },
         { "call, direct (mold)", R_X86_64_GOTPCRELX, FOREIGN_CORPUS_REWRITE_CALL, { 0x90, 0xff, 0x15 }, { 0x90, 0x40, 0xe8 } },
+        { "call, direct behind a nop (mold 2.30, GNU ld with -z call-nop=prefix-0x90)", R_X86_64_GOTPCRELX, FOREIGN_CORPUS_REWRITE_CALL, { 0x90, 0xff, 0x15 }, { 0x90, 0x90, 0xe8 } },
+        { "call, direct before a nop (GNU ld with -z call-nop=suffix-nop)", R_X86_64_GOTPCRELX, FOREIGN_CORPUS_REWRITE_JUMP, { 0x90, 0xff, 0x15 }, { 0x90, 0xe8, 0x0e, 0x90 } },
+        { "call, direct without the nop", R_X86_64_GOTPCRELX, FOREIGN_CORPUS_REWRITE_WRONG, { 0x90, 0xff, 0x15 }, { 0x90, 0xe8, 0x0e, 0x00 } },
         { "call, a jump", R_X86_64_GOTPCRELX, FOREIGN_CORPUS_REWRITE_WRONG, { 0x90, 0xff, 0x15 }, { 0x90, 0x67, 0xe9 } },
         { "call, direct with an operand's prefix", R_X86_64_GOTPCRELX, FOREIGN_CORPUS_REWRITE_WRONG, { 0x90, 0xff, 0x15 }, { 0x90, 0x66, 0xe8 } },
         { "jmp, direct with a nop (GNU ld, lld, wild)", R_X86_64_GOTPCRELX, FOREIGN_CORPUS_REWRITE_JUMP, { 0x90, 0xff, 0x25 }, { 0x90, 0xe9, 0x0e, 0x90 } },
@@ -1042,5 +1105,166 @@ static void foreign_corpus_planted_contents(ForeignCorpus* corpus, String8 file,
             corpus->parts[part] += 1;
         }
         arena_pop_to(arena, mark);
+    }
+    // And another version in a line table that stands alone: nothing else in the file refers to that.
+    const uint64_t mark = arena->length;
+    char* copy = coverage->table != 0 ? arena_push(arena, file.length, 64) : 0;
+    if (copy != 0)
+    {
+        memcpy(copy, file.pointer, file.length);
+        copy[coverage->table + 4] ^= 1;
+        const DynamicTestImage changed = foreign_corpus_image((String8){ .pointer = copy, .length = file.length });
+        foreign_test_expect(&corpus->tally, foreign_corpus_contents(&changed, loaded, true, arena).wrong != 0, "the contents check sees a changed line table of a file of data alone", detail);
+        corpus->tables += 1;
+    }
+    arena_pop_to(arena, mark);
+}
+
+#define BUSTER_FOREIGN_CORPUS_DEBUG_CASES 6
+
+// Cuts .debug_aranges after each of its sets in turn, with that one 32 bytes shorter and the section's end the file's: its object's
+// part would go over that. The copies are allocations of their exact size, so that ASan sees a read behind them.
+static void foreign_corpus_planted_sets(ForeignCorpus* corpus, String8 file, const ForeignCorpusLoaded* loaded, const char* detail)
+{
+    const uint32_t cut = 32;
+    const DynamicTestImage whole = foreign_corpus_image(file);
+    const Elf64_Shdr* sets = foreign_corpus_changed_section(&whole, ".debug_aranges");
+    const uint8_t* bytes = sets != 0 ? dynamic_test_bytes(&whole, sets) : 0;
+    uint64_t size = 0;
+    for (uint64_t at = 0; bytes != 0 && at < sets->sh_size; at += size)
+    {
+        size = foreign_corpus_debug_unit_size(bytes, sets->sh_size, at);
+        char* copy = size > cut + 12 ? malloc(file.length + at + size - cut) : 0;
+        if (copy != 0)
+        {
+            uint32_t length = 0;
+            memcpy(copy, file.pointer, file.length);
+            memcpy(copy + file.length, bytes, at + size - cut);
+            memcpy(&length, bytes + at, sizeof(length));
+            length -= cut;
+            memcpy(copy + file.length + at, &length, sizeof(length));
+            const DynamicTestImage changed = foreign_corpus_image((String8){ .pointer = copy, .length = file.length + at + size - cut });
+            Elf64_Shdr* moved = foreign_corpus_changed_section(&changed, ".debug_aranges");
+            moved->sh_offset = file.length;
+            moved->sh_size = at + size - cut;
+            const uint64_t wrong = foreign_corpus_contents(&changed, loaded, true, corpus->arena).wrong;
+            char what[BUSTER_FOREIGN_TEST_PATH_BYTES + 128];
+            snprintf(what, sizeof(what), "%s, cut in the set at %#" PRIx64 ": %" PRIu64 " wrong", detail, at, wrong);
+            foreign_test_expect(&corpus->tally, wrong != 0, "the contents check sees a set that is cut off at the end of the file", what);
+            corpus->cut_sets += 1;
+        }
+        free(copy);
+        size = size != 0 ? size : sets->sh_size - at;
+    }
+}
+
+// Two objects that have no .debug_info: one with a .debug_frame, which has to be there, and one with a .debug_ranges, which nothing
+// refers to. Where that is can't be said, which is no less wrong than a missing one.
+static void foreign_corpus_lone_sections(ForeignCorpus* corpus)
+{
+    static const struct
+    {
+        const char* name;
+        const char* text;
+        // The section that is left out of the output, or 0.
+        const char* left;
+        bool wrong;
+    } cases[] = {
+        { "a .debug_frame alone", ".cfi_sections .debug_frame\n.cfi_startproc\nret\n.cfi_endproc\n.size _start,.-_start\n", 0, false },
+        { "a .debug_frame alone, left out", ".cfi_sections .debug_frame\n.cfi_startproc\nret\n.cfi_endproc\n.size _start,.-_start\n", ".debug_frame", true },
+        { "a .debug_ranges alone", "ret\n.size _start,.-_start\n.section .debug_ranges,\"\",@progbits\n.long 7, 8, 9, 10\n", 0, true },
+        { "a .debug_ranges alone, left out", "ret\n.size _start,.-_start\n.section .debug_ranges,\"\",@progbits\n.long 7, 8, 9, 10\n", ".debug_ranges", true },
+    };
+    for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(cases); c += 1)
+    {
+        const uint64_t mark = corpus->arena->length;
+        char source[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
+        char object[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
+        char output[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
+        char log[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
+        char text[512];
+        snprintf(source, sizeof(source), "%s/lone.s", corpus->directory);
+        snprintf(object, sizeof(object), "%s/lone.o", corpus->directory);
+        snprintf(output, sizeof(output), "%s/lone", corpus->directory);
+        snprintf(log, sizeof(log), "%s/lone.err", corpus->directory);
+        snprintf(text, sizeof(text), ".text\n.globl _start\n.type _start,@function\n_start:\n%s.section .note.GNU-stack,\"\",@progbits\n", cases[c].text);
+        char* assemble[] = { (char*)BUSTER_TEST_CC, (char*)"-c", source, (char*)"-o", object, 0 };
+        char* arguments[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-static", object, (char*)"-o", output, 0 };
+        const bool made = foreign_test_write(source, text, strlen(text)) && test_run(assemble, "/dev/null", log) == 0 && test_run(arguments, "/dev/null", log) == 0;
+        const String8 file = made ? foreign_test_read(corpus->arena, output) : (String8){ 0 };
+        const DynamicTestImage image = foreign_corpus_image(file);
+        Elf64_Shdr* section = image.valid && cases[c].left != 0 ? foreign_corpus_changed_section(&image, cases[c].left) : 0;
+        if (section != 0)
+        {
+            section->sh_name = 0;
+        }
+        char* files[] = { object };
+        const ForeignCorpusLoaded loaded = { .files = files, .count = 1 };
+        const uint64_t wrong = image.valid ? foreign_corpus_contents(&image, &loaded, true, corpus->arena).wrong : 0;
+        char what[128];
+        snprintf(what, sizeof(what), "%s: %" PRIu64 " wrong", cases[c].name, wrong);
+        foreign_test_expect(&corpus->tally, image.valid && (section != 0) == (cases[c].left != 0) && (wrong != 0) == cases[c].wrong, "an object without a .debug_info has to have its debug sections there", what);
+        arena_pop_to(corpus->arena, mark);
+    }
+}
+
+// Leaves whole debug sections out of an output with debug information, one alone by its name and all of them, and adds one that no
+// input has. The contents check has to see each.
+static void foreign_corpus_planted_debug(ForeignCorpus* corpus, String8 file, const ForeignCorpusLoaded* loaded, const char* detail)
+{
+    static const struct
+    {
+        const char* name;
+        const char* left; // the section that is left out, "" for every one, or 0
+        bool extra;
+    } cases[BUSTER_FOREIGN_CORPUS_DEBUG_CASES] = {
+        { "without its .debug_info", ".debug_info", false },
+        { "without its .debug_line", ".debug_line", false },
+        { "without its .debug_abbrev", ".debug_abbrev", false },
+        { "without its .debug_aranges", ".debug_aranges", false },
+        { "without any debug section", "", false },
+        { "with a debug section that no input has", 0, true },
+    };
+    const DynamicTestImage whole = foreign_corpus_image(file);
+    for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(cases); c += 1)
+    {
+        const bool all = cases[c].left != 0 && cases[c].left[0] == 0;
+        const bool planted = cases[c].extra || all || foreign_corpus_changed_section(&whole, cases[c].left) != 0;
+        const uint64_t headers = (uint64_t)whole.header->e_shnum * sizeof(Elf64_Shdr);
+        const uint64_t end = (file.length + 7) & ~7ull;
+        const uint64_t length = cases[c].extra ? end + headers + sizeof(Elf64_Shdr) : file.length;
+        char* copy = planted ? calloc(length, 1) : 0;
+        if (copy != 0)
+        {
+            memcpy(copy, file.pointer, file.length);
+            if (cases[c].extra)
+            {
+                // A table of section headers at the end, with one more: the file's first bytes, by the name of another section.
+                Elf64_Ehdr* header = (Elf64_Ehdr*)(void*)copy;
+                const Elf64_Shdr more = {
+                    .sh_name = foreign_corpus_changed_section(&whole, ".debug_abbrev")->sh_name,
+                    .sh_type = SHT_PROGBITS,
+                    .sh_size = 16,
+                    .sh_addralign = 1,
+                };
+                memcpy(copy + end, whole.section_headers, headers);
+                memcpy(copy + end + headers, &more, sizeof(more));
+                header->e_shoff = end;
+                header->e_shnum += 1;
+            }
+            const DynamicTestImage changed = foreign_corpus_image((String8){ .pointer = copy, .length = length });
+            for (uint32_t s = 1; cases[c].left != 0 && s < changed.header->e_shnum; s += 1)
+            {
+                Elf64_Shdr* header = (Elf64_Shdr*)(uintptr_t)&changed.section_headers[s];
+                const char* name = changed.names + header->sh_name;
+                header->sh_name = strncmp(name, ".debug_", 7) == 0 && (all || strcmp(name, cases[c].left) == 0) ? 0 : header->sh_name;
+            }
+            const uint64_t wrong = foreign_corpus_contents(&changed, loaded, true, corpus->arena).wrong;
+            char what[BUSTER_FOREIGN_TEST_PATH_BYTES + 128];
+            snprintf(what, sizeof(what), "%s %s: %" PRIu64 " wrong", detail, cases[c].name, wrong);
+            foreign_test_expect(&corpus->tally, changed.valid && wrong != 0, "the contents check sees debug sections that are missing, or no input's", what);
+            corpus->debug_cases |= 1u << c;
+        }
+        free(copy);
     }
 }

@@ -1588,14 +1588,23 @@ static const WfFxUnit wf_fx_diagnostics[] = {
     { "too_few_stack", "too few arguments to function call", "int f(int, int, int, int, int, int, int, int);\nint main(void) { return f(1, 2, 3, 4, 5, 6, 7); }" },
     { "call_count_ok", NULL, "int printf(const char *, ...);\nint f(int, int);\nint g();\nint main(void) { return printf(\"%d\", 1) + f(1, 2) + g(1, 2); }" },
     { "missing_semi", "unexpected 'return' after '1'", "int main(void) { int x = 1 return x; }" },
-    { "line_next", "line 2: unexpected '3' after 'int'", "int a;\nint 3;" },
-    { "line_no_punct", "line 4: unexpected '3' after 'int'", "\n\n\nint 3;" },
-    { "line_comments", "line 5: unexpected '0x1fUL' after 'int'", "int a;\n/* c\n */ // d\nint\n0x1fUL;" },
-    { "line_body", "line 6: unexpected '1' after '0'", "int f(void)\n{\n  int x = 0;\n  x++;\n\n  return 0 1;\n}" },
-    { "line_spliced_comment", "line 4: unexpected '3' after 'int'", "int a;\n// x \\\nint 3;\nint 3;" },
-    { "line_spliced_crlf", "line 4: unexpected '3' after 'int'", "int a;\r\n// x \\\r\nint 3;\r\nint 3;" },
-    { "line_spliced_blank", "line 4: unexpected '3' after 'int'", "int a;\n// x \\ \nint 3;\nint 3;" },
-    { "line_spliced_end", "line 4: unexpected '3' after 'int'", "int a;\n/* x *\\\n/ int\n3; /* */" },
+    { "line_next", ":2: error: unexpected '3' after 'int'", "int a;\nint 3;" },
+    { "line_no_punct", ":4: error: unexpected '3' after 'int'", "\n\n\nint 3;" },
+    { "line_comments", ":5: error: unexpected '0x1fUL' after 'int'", "int a;\n/* c\n */ // d\nint\n0x1fUL;" },
+    { "line_body", ":6: error: unexpected '1' after '0'", "int f(void)\n{\n  int x = 0;\n  x++;\n\n  return 0 1;\n}" },
+    { "line_spliced_comment", ":4: error: unexpected '3' after 'int'", "int a;\n// x \\\nint 3;\nint 3;" },
+    { "line_spliced_crlf", ":4: error: unexpected '3' after 'int'", "int a;\r\n// x \\\r\nint 3;\r\nint 3;" },
+    { "line_spliced_blank", ":4: error: unexpected '3' after 'int'", "int a;\n// x \\ \nint 3;\nint 3;" },
+    { "line_spliced_end", ":4: error: unexpected '3' after 'int'", "int a;\n/* x *\\\n/ int\n3; /* */" },
+    { "line_first", ":5: error: no member named 'z'", "struct point { int x, y; };\n\nint sum(struct point p)\n{\n    return p.x + p.z;\n}\n\nint twice(int n)\n{\n    return 2 * m;\n}" },
+    { "line_name", ":4: error: use of undeclared identifier 'missing'", "#define X missing\r\n#if 1\r\nint f(int *a) {\r\n  return a[(X\r\n  )];\r\n}\r\n#endif" },
+    { "line_nested", ":5: error: indirection requires a pointer operand", "int f(int x) {\n  char *s = \"[(\";\n  if (*s == '{') {\n    /* } */\n    return (*x);\n  }\n  return x;\n}" },
+    { "line_semi", ":2: error: unexpected 'return' after '1'", "int f(void) {\n  int x = 1 // comment\n\n  return x;\n}" },
+    { "line_expr", ":2: error: expected ';' after an expression", "int f(void) {\n  return 0\n}" },
+    { "line_paren", ":4: error: a '(' is never closed", "int f(void) {\n  int x = (1 +\n           2);\n  return (x + 2;\n}" },
+    { "line_label", ":2: error: use of undeclared label 'target'", "void bad(void) {\n  goto target;\n}" },
+    // The first probe cuts good before its label, so it too reports an undeclared target.
+    { "line_forward_label", ":11: error: use of undeclared label 'target'", "void good(void) {\n  goto target;\n\n\n\n\n\n target: return;\n}\nvoid bad(void) {\n  goto target;\n}" },
     { "missing_semi_stmt", "expected ';' after an expression", "int g(int);\nint main(void) { int x = 0; x = g(1) g(2); return x; }" },
     { "nested_cast_ok", NULL, "void *s(void *h, const char *z) { return h ? (void *)z : 0; }\nvoid (*get(void *p, const char *z))(void) { void (*(*x)(void *, const char *))(void); x = (void (*(*)(void *, const char *))(void))s; return (*x)(p, z); }" },
     { "addr_bitfield", "the address of a bit-field cannot be taken", "struct s { int a : 3; };\nint main(void) { struct s v = { 1 }; int *p = &v.a; return p != 0; }" },
@@ -1699,7 +1708,7 @@ static void wf_fx_tokens_worker(WfFx* fx, const void* data, uint32_t worker, uin
             (void)unlink(obj);
             wf_fx_need(fx, wf_write_text(src, unit) ? 0 : 1, "writing a unit");
             const int rc = BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", src, "-o", obj);
-            if (valid ? rc != 0 : (rc != 1 || wf_path_exists(obj) || !wf_fx_log_line(fx, "failed (", "): ")))
+            if (valid ? rc != 0 : (rc != 1 || wf_path_exists(obj) || (!wf_fx_log_line(fx, src, ": error: ") && !wf_fx_log_line(fx, "failed (", "): "))))
             {
                 wf_fx_fail(fx, "tokens: %s (exit %d): %s", valid ? "a valid unit does not compile" : "not refused with a message and no object", rc, unit);
                 wf_fx_print_file(fx->log);
@@ -2341,7 +2350,10 @@ static void wf_fx_preamble_bodies(WfFx* fx)
     {
         snprintf(unit[i], sizeof(unit[i]), "%s/src/samples/compiler/preamble/bodies/%s", fx->repo, names[i]);
     }
-    if (BUSTER_WF_FX_RUN(dir, fx->log, fx->cc, "-c", "-w", unit[0], unit[1], unit[2], unit[3]) != 1 || !wf_file_has(fx->log, "refused.c): sizeof or _Alignof of an incomplete"))
+    // The MSan gate passes buster-wf in both slots. Only the production driver reports the source line.
+    const char* const expected = strcmp(fx->cc, fx->extra) == 0 ? "refused.c): sizeof or _Alignof of an incomplete" :
+                                                               "refused.c:2: error: sizeof or _Alignof of an incomplete";
+    if (BUSTER_WF_FX_RUN(dir, fx->log, fx->cc, "-c", "-w", unit[0], unit[1], unit[2], unit[3]) != 1 || !wf_file_has(fx->log, expected))
     {
         wf_fx_fail(fx, "preamble bodies: refused.c isn't refused behind b3.c, which completes the enum");
         wf_fx_print_file(fx->log);

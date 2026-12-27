@@ -53,7 +53,7 @@ The steps keep their numbers from the approved plan.
 ## What they save
 
 **Steps 4 and 2 together,** in % of the same `main` (`045c85cb7`) with both pull requests taken out. User cycles over twelve builds of each kind, six runs
-each, with the standard error of the mean. No program is slower:
+each, with the standard error of the mean. All measured program means improved. For Lua's `strings` in plain builds (-0.4 ±0.7) that is within the error:
 
 | | Lua, 5 scripts | speedtest1 | `radbin` | `radlink` |
 | --- | ---: | ---: | ---: | ---: |

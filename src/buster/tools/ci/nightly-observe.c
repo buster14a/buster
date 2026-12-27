@@ -865,9 +865,22 @@ static bool valid_positive_decimal(const char* text)
     return valid;
 }
 
-static bool read_api(const char* key, const char* endpoint, const char* kind)
+static bool file_ends_with(const char* path, const char* suffix)
+{
+    size_t length = 0;
+    char* data = read_file_data(path, &length);
+    const size_t suffix_length = strlen(suffix);
+    const bool result = data != NULL && length >= suffix_length && memcmp(data + length - suffix_length, suffix, suffix_length) == 0;
+    free(data);
+    return result;
+}
+
+// With `absent` given, an HTTP 404 sets it and is an answer: no second read and no gap. Only `gh`'s own words count as
+// one, so any other failure (another status, a timeout, a malformed answer) is never taken for a file that isn't there.
+static bool read_api_or_absent(const char* key, const char* endpoint, const char* kind, bool* absent)
 {
     bool result = false;
+    bool missing = false;
     char destination[PATH_MAX];
     char partial[PATH_MAX];
     char error_path[PATH_MAX];
@@ -876,7 +889,7 @@ static bool read_api(const char* key, const char* endpoint, const char* kind)
     format_text(error_path, sizeof(error_path), "%s/raw/%s.error", output_directory, key);
     char requests_path[PATH_MAX];
     format_text(requests_path, sizeof(requests_path), "%s/requests.tsv", output_directory);
-    for (int attempt = 1; attempt <= 2 && !result; attempt += 1)
+    for (int attempt = 1; attempt <= 2 && !result && !missing; attempt += 1)
     {
         if (budget_exhausted())
         {
@@ -895,6 +908,7 @@ static bool read_api(const char* key, const char* endpoint, const char* kind)
             char* check[] = { "jq", "-e", "type == \"object\" and .message? == null", partial, NULL };
             ok = run_quiet(check, NULL) == 0;
         }
+        missing = absent != NULL && status == 1 && file_ends_with(error_path, " (HTTP 404)\n");
         if (ok)
         {
             if (rename(partial, destination) != 0)
@@ -903,6 +917,10 @@ static bool read_api(const char* key, const char* endpoint, const char* kind)
             }
             append_line(requests_path, "%s\t%d\tok\t%s\n", key, attempt, endpoint);
             result = true;
+        }
+        else if (missing)
+        {
+            append_line(requests_path, "%s\t%d\tabsent\t%s\n", key, attempt, endpoint);
         }
         else
         {
@@ -922,7 +940,16 @@ static bool read_api(const char* key, const char* endpoint, const char* kind)
             }
         }
     }
+    if (absent != NULL)
+    {
+        *absent = missing;
+    }
     return result;
+}
+
+static bool read_api(const char* key, const char* endpoint, const char* kind)
+{
+    return read_api_or_absent(key, endpoint, kind, NULL);
 }
 
 static bool count_member(const char* archive, const char* member)
@@ -1319,14 +1346,27 @@ static void worker_window(const char* sha)
         char key[256];
         char endpoint[PATH_MAX];
         format_text(key, sizeof(key), "worker-%s", sha);
-        format_text(endpoint, sizeof(endpoint), "repos/%s/contents/src/buster/tools/ci/nightly.c?ref=%s", repository_name, sha);
-        if (read_api(key, endpoint, "json"))
+        // A commit from before #6269's move has its worker at the second place. That one is asked for only if the API says
+        // that the first isn't there, and the answer has to name the place it was asked for.
+        static const char* const places[] = { "src/buster/tools/ci/nightly.c", "tools/ci/nightly.c" };
+        const size_t place_count = sizeof(places) / sizeof(places[0]);
+        const char* place = NULL;
+        bool found = false;
+        bool absent = true;
+        for (size_t i = 0; absent && i < place_count; i += 1)
+        {
+            place = places[i];
+            format_text(endpoint, sizeof(endpoint), "repos/%s/contents/%s?ref=%s", repository_name, place, sha);
+            absent = false;
+            found = read_api_or_absent(key, endpoint, "json", i + 1 < place_count ? &absent : NULL);
+        }
+        if (found)
         {
             char json_path[PATH_MAX];
             format_text(json_path, sizeof(json_path), "%s/raw/%s.json", output_directory, key);
             char* check_args[] = {
-                "jq", "-e",
-                ".type == \"file\" and .encoding == \"base64\" and .path == \"src/buster/tools/ci/nightly.c\" and "
+                "jq", "-e", "--arg", "place", (char*)place,
+                ".type == \"file\" and .encoding == \"base64\" and .path == $place and "
                 "(.sha | test(\"^[0-9a-f]{40}$\")) and (.size | type == \"number\" and . > 0 and . <= 1048576)",
                 json_path, NULL
             };

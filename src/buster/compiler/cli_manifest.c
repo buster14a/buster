@@ -1139,8 +1139,7 @@ BUSTER_WF_COLD static bool wf_manifest_run(WfEngine* eng, WfCli* cli, WfManifest
                 job->status = BUSTER_WF_MANIFEST_STATUS_FAILED;
                 job->diagnostic = diagnostic;
                 job->diagnostic_len = (uint32_t)strlen(diagnostic);
-                fprintf(stderr, "fatal error: wavefront compile failed (%s) [request %s]: %s\n",
-                        job->source, job->request_id, diagnostic);
+                wf_cli_report_failure(eng, job->source, diagnostic, job->request_id);
                 all_ok = false;
                 break;
             }

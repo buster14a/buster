@@ -1414,6 +1414,7 @@ static WfB1Val wf_sink_eval_direct_call(WfB1SinkCtx* sink, uint32_t id, uint32_t
             }
             if (BUSTER_LIKELY(cap_ok))
             {
+                fc->calls_self |= id == fc->fn_desc->name_id;
                 ssa->call_site_count += 1u;
                 const uint32_t dc = ssa->draft_count;
                 uint32_t cid;
@@ -6620,6 +6621,7 @@ static void wf_b1_sink_resolve_lazy_params_cold(WfEngine* eng, const WfOptFnDesc
 static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx);
 
 #include <buster/compiler/opt/b1_inline.c>
+#include <buster/compiler/opt/b1_tail.c>
 
 BUSTER_WF_OPT_B1_COLD_OZ
 static void wf_b1_sink_record_refusal_cold(WfB1ModuleCtx* mc, const WfB1FnCtx* fc, const WfOptFnDesc* fn)
@@ -7150,6 +7152,10 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         }
         else if (BUSTER_LIKELY(wf_b1_ok(&fc) && wf_b1_finalize_func(&fc, sym_id, p_irtys, p_aggs, np, &out_fi)))
         {
+            if (BUSTER_UNLIKELY(fc.calls_self))
+            {
+                wf_tail_try(&fc, &mc->mod->funcs[out_fi]);
+            }
             mc->stats.covered_fns += 1u;
             mc->stats.covered_body_toks += fn->tok_count;
             mc->stats.total_ir_insts += mc->mod->funcs[out_fi].inst_count;

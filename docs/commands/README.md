@@ -51,12 +51,14 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `benchmark-link` | `link_benchmark.c` | [link-benchmark](link-benchmark.md) |
 | `wf_bench --linker` (a linker change against its base) | `src/buster/tools/dev/bench_linker.c` | [linker-comparison](linker-comparison.md) |
 | `fetch-suite` (the inputs of mold's benchmark suite) | `src/buster/tools/ci/fetch-suite.c` | [fetch-suite](fetch-suite.md) |
+| `check-linked` (whether an output of that suite is right) | `src/buster/tools/ci/check-linked.c`, `src/buster/tools/ci/sandbox.c` | [check-linked](check-linked.md) |
 | mold's benchmark suite (a design) | `src/buster/tools/ci/fetch-suite.c` | [linker-suite](../linker-suite.md) |
 | `dev.c build, asm` | `src/buster/tools/dev/performance/dev.c` | [hand-edit measurements](profiling.md#measuring-a-hand-edit) |
 | `parallel, test-parallel` | `parallel.c` | [parallel](parallel.md) |
 | `ab, time-runs, start-order, start-trace, test-profile` | `profile.c` | [profiling](profiling.md) |
 | `buster-wf, buster-cc, wf_gates, wf_bench, wf_memtrace` | `compiler/unit.c`, `tests/compiler/gates.c`, `tools/dev/` | [wavefront](wavefront.md), which lists its guides by subject |
 | register allocation in `buster-opt` (a design) | `compiler/opt/b2_soa.c` | [registers](../wavefront-registers.md) |
+| the most used locals next to `rbp` in `buster-opt` (a design, not built) | `compiler/opt/b2_soa.c` | [frame distance](../wavefront-frame-distance.md) |
 | `buster-cxx, wf_cxx_check` (C++) | `compiler/cxx/`, `tests/compiler/cxx/check.c` | [cxx](cxx.md) |
 
 ## Detailed sections
