@@ -3,7 +3,7 @@
 // Seeded faults for the B2 checker (#5834), included by wf_opt_b2_test.c: wf_opt_b2_test --dump F.wfir --faults changes
 // one thing at a time in B2's finished output and runs the checker that owns it. b2_run_faults fails if one passes.
 // A fault may pass only where it changes nothing: a move whose destination already held the moved value, the save of a
-// borrowed register whose value nothing reads again, or a wrong register that holds the right one. The test decides that with its own walk over the unchanged stream (B2FaultState),
+// borrowed register or call result that nothing reads again, or a wrong register that holds the right value. The test decides that with its own walk over the unchanged stream (B2FaultState),
 // not by asking the checker, and it checks after each function's faults that the output is accepted again.
 // A class with more sites than its budget is sampled at an even stride over the whole module.
 //
@@ -38,6 +38,7 @@ enum B2FaultClass
     B2_FAULT_RA_ARG_SIGN,
     B2_FAULT_RA_PARAM,
     B2_FAULT_RA_SCRATCH,
+    B2_FAULT_RA_CALL,
     // K-RA's output for values of more than 16 bytes
     B2_FAULT_RA_WIDE_SLOT,
     B2_FAULT_RA_WIDE_PLACE,
@@ -164,6 +165,7 @@ static const B2FaultRow b2_fault_rows[B2_FAULT_COUNT] = {
     [B2_FAULT_RA_ARG_SIGN] = { "K-RA: argument extended the other way", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_RA_PARAM] = { "K-RA: another parameter", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_RA_SCRATCH] = { "K-RA: a copy's or table's scratch register is its source's", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_RA_CALL] = { "K-RA: an integer or pointer from the register that it had before a call", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_RA_WIDE_SLOT] = { "K-RA: 16 bytes of a wide value or register spilled or reloaded", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_RA_WIDE_PLACE] = { "K-RA: 16 bytes spilled to a wide slot or reloaded from one", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_RA_WIDE_ENTRY] = { "K-RA: a slot of the other size in a block's entry state", WF_B2_K_RA, BUSTER_B2_FAULT_BUDGET },
@@ -448,6 +450,30 @@ static bool b2_fault_borrows(const B2Faults* f, const WfOptPhysMop* pm, const Wf
     return found;
 }
 
+// A call runs for its effects even when all readers of its result are dead. Spilling that result
+// out of the return register then changes nothing. Include phi arguments, calls and home writes.
+static bool b2_fault_unused_result(const B2Faults* f, uint32_t v)
+{
+    const WfOptFunc* const fn = f->fn;
+    bool unused = v < fn->inst_count && wf_b2v_is_call(fn->insts[v].op);
+    for (uint32_t h = 0u; unused && h < fn->home_write_count; h += 1u)
+    {
+        unused = fn->home_writes[h].val != v;
+    }
+    for (uint32_t i = 0u; unused && i < fn->inst_count; i += 1u)
+    {
+        if (wf_b2_bit_get(f->out->live_bits, i))
+        {
+            uint32_t operand = 0u;
+            for (uint32_t k = 0u; unused && wf_b2v_operand(fn, i, k, &operand); k += 1u)
+            {
+                unused = operand != v;
+            }
+        }
+    }
+    return unused;
+}
+
 // Take operation K out of a list of COUNT, try, and put it back.
 static void b2_fault_drop(B2Faults* f, uint32_t c, uint32_t b, WfOptPhysMop* pm, WfOptPhysCert* pc, uint32_t k,
                           uint32_t* count, bool harmless)
@@ -726,6 +752,40 @@ static void b2_fault_mask_pmop(B2Faults* f, uint32_t b, uint32_t k, const B2Faul
     }
 }
 
+// If operation K of block B, whose state before it is ST, loads a value from its slot that one of registers [FIRST, END) had before the last call, it takes the
+// value from there instead, as if the call had left it. That may be the register that it comes back to.
+static void b2_fault_past_call(B2Faults* f, uint32_t c, uint32_t b, uint32_t k, const B2FaultState* st, uint32_t first, uint32_t end)
+{
+    WfOptB2FuncOut* const out = f->out;
+    WfOptPhysMop* const pm = &out->pmops[out->bb_pmop_off[b] + k];
+    WfOptPhysCert* const pc = &out->pcerts[out->bb_pmop_off[b] + k];
+    uint8_t from = BUSTER_WF_B2_REG_NONE;
+    for (uint32_t r = first; pc->vmop == BUSTER_WF_B2_VMOP_NONE && pm->op == WF_MOP2_RELOAD_LOAD && r < end; r += 1u)
+    {
+        from = st->lost[r] != BUSTER_WF_IR_VAL_NONE && st->lost[r] == st->slot[pc->slot] ? (uint8_t)r : from;
+    }
+    if (from == pm->dst_reg && from != BUSTER_WF_B2_REG_NONE)
+    {
+        if (b2_fault_take(f, c))
+        {
+            b2_fault_drop(f, c, b, pm - k, pc - k, k, &out->bb_pmop_cnt[b], false);
+        }
+    }
+    else if (from != BUSTER_WF_B2_REG_NONE && b2_fault_take(f, c))
+    {
+        const WfOptPhysMop pm0 = *pm;
+        const WfOptPhysCert pc0 = *pc;
+        pm->op = WF_MOP2_MOV_RR;
+        pm->flags = pm0.flags & BUSTER_WF_PMOP_F_EDGE_MOVE;
+        pm->src0_reg = from;
+        pm->disp = 0;
+        pc->slot = BUSTER_WF_B2_SLOT_NONE;
+        b2_fault_try(f, c, b, k, false);
+        *pm = pm0;
+        *pc = pc0;
+    }
+}
+
 // The faults in allocated operation K of block B, whose state before it is ST, that only a wide value makes possible.
 static void b2_fault_wide_pmop(B2Faults* f, uint32_t b, uint32_t k, const B2FaultState* st)
 {
@@ -746,31 +806,9 @@ static void b2_fault_wide_pmop(B2Faults* f, uint32_t b, uint32_t k, const B2Faul
         b2_fault_try(f, B2_FAULT_RA_WIDE_PLACE, b, k, false);
         pm->width = width;
     }
-    // The value is taken from a register that had it before the last call, which may be the one that it comes back to.
-    uint8_t from = BUSTER_WF_B2_REG_NONE;
-    for (uint32_t r = BUSTER_WF_B2_XMM_BASE; moves && pm->op == WF_MOP2_RELOAD_LOAD && r < BUSTER_WF_B2_PHYS_REG_COUNT; r += 1u)
+    if (moves)
     {
-        from = st->lost[r] != BUSTER_WF_IR_VAL_NONE && st->lost[r] == st->slot[pc->slot] ? (uint8_t)r : from;
-    }
-    if (from == pm->dst_reg && from != BUSTER_WF_B2_REG_NONE)
-    {
-        if (b2_fault_take(f, B2_FAULT_RA_WIDE_CALL))
-        {
-            b2_fault_drop(f, B2_FAULT_RA_WIDE_CALL, b, pm - k, pc - k, k, &out->bb_pmop_cnt[b], false);
-        }
-    }
-    else if (from != BUSTER_WF_B2_REG_NONE && b2_fault_take(f, B2_FAULT_RA_WIDE_CALL))
-    {
-        const WfOptPhysMop pm0 = *pm;
-        const WfOptPhysCert pc0 = *pc;
-        pm->op = WF_MOP2_MOV_RR;
-        pm->flags = pm0.flags & BUSTER_WF_PMOP_F_EDGE_MOVE;
-        pm->src0_reg = from;
-        pm->disp = 0;
-        pc->slot = BUSTER_WF_B2_SLOT_NONE;
-        b2_fault_try(f, B2_FAULT_RA_WIDE_CALL, b, k, false);
-        *pm = pm0;
-        *pc = pc0;
+        b2_fault_past_call(f, B2_FAULT_RA_WIDE_CALL, b, k, st, BUSTER_WF_B2_XMM_BASE, BUSTER_WF_B2_PHYS_REG_COUNT);
     }
     uint32_t other = 0u;
     if (pm->op == WF_MOP2_VEC && b2_fault_other_vector((uint32_t)pm->imm32, pm->width, &other) && b2_fault_take(f, B2_FAULT_RA_WIDE_VECTOR))
@@ -995,7 +1033,8 @@ static void b2_fault_pmop(B2Faults* f, uint32_t b, uint32_t k, B2FaultState* st)
         {
             uint32_t v = 0u;
             const uint32_t* const to = b2_fault_move(st, pm, &certs[k], &v);
-            b2_fault_drop(f, drop, b, list, certs, k, count, *to == v || b2_fault_borrows(f, list, certs, k, *count));
+            const bool unused = !reload && b2_fault_unused_result(f, v);
+            b2_fault_drop(f, drop, b, list, certs, k, count, *to == v || unused || b2_fault_borrows(f, list, certs, k, *count));
         }
         if (b2_fault_take(f, offset))
         {
@@ -1003,6 +1042,11 @@ static void b2_fault_pmop(B2Faults* f, uint32_t b, uint32_t k, B2FaultState* st)
             b2_fault_try(f, offset, b, k, false);
             *pm = pm0;
         }
+    }
+    if (out->prices != NULL)
+    {
+        // Only a function with prices leaves an integer or pointer in such a register over a call.
+        b2_fault_past_call(f, B2_FAULT_RA_CALL, b, k, st, 0u, 16u);
     }
     if (b2_fault_is_store(op) && b2_fault_take(f, B2_FAULT_RA_DROP_STORE))
     {
@@ -1030,7 +1074,14 @@ static void b2_fault_pmop(B2Faults* f, uint32_t b, uint32_t k, B2FaultState* st)
         b2_fault_try(f, B2_FAULT_RA_WIDTH, b, k, lent && b2_fault_value_width(f, v) <= pm->width);
         *pm = pm0;
     }
-    const bool aggregate = (op == WF_MOP2_PARAM_IN || op == WF_MOP2_RESULT || op == WF_MOP2_COPY) && (pm0.flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u;
+    if (op == WF_MOP2_COPY && wf_b2_copy_frame_bytes(pm0.cc_scale) != 0u && b2_fault_take(f, B2_FAULT_RA_DISP))
+    {
+        pm->imm32 += 8;
+        b2_fault_try(f, B2_FAULT_RA_DISP, b, k, false);
+        *pm = pm0;
+    }
+    const bool aggregate = (op == WF_MOP2_PARAM_IN || op == WF_MOP2_RESULT || op == WF_MOP2_COPY || op == WF_MOP2_FILL || op == WF_MOP2_LEA_FRAME) &&
+                           (pm0.flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u;
     if ((op == WF_MOP2_LOAD || op == WF_MOP2_STORE || aggregate) && b2_fault_take(f, B2_FAULT_RA_DISP))
     {
         pm->disp += 8;
@@ -1471,9 +1522,23 @@ static void b2_fault_vmop(B2Faults* f, uint32_t b, uint32_t k)
         b2_fault_try(f, B2_FAULT_MATCH_VECTOR_COUNT, b, k, false);
         *m = m0;
     }
+    const bool source = op == WF_MOP2_COPY && wf_b2_copy_frame_bytes(m0.cc_scale) != 0u;
+    if (source && b2_fault_take(f, B2_FAULT_MATCH_PLACE))
+    {
+        m->aux += 8u;
+        b2_fault_try(f, B2_FAULT_MATCH_PLACE, b, k, false);
+        *m = m0;
+    }
     if ((op == WF_MOP2_COPY || op == WF_MOP2_FILL || op == WF_MOP2_MEMCPY) && b2_fault_take(f, B2_FAULT_MATCH_COPY_SIZE))
     {
-        m->aux += 1u;
+        if (source)
+        {
+            m->cc_scale += 2u;
+        }
+        else
+        {
+            m->aux += 1u;
+        }
         b2_fault_try(f, B2_FAULT_MATCH_COPY_SIZE, b, k, false);
         *m = m0;
     }
@@ -1489,7 +1554,9 @@ static void b2_fault_vmop(B2Faults* f, uint32_t b, uint32_t k)
         b2_fault_try(f, B2_FAULT_MATCH_RESULT_CLASS, b, k, false);
         *m = m0;
     }
-    const bool moves = op == WF_MOP2_PARAM_IN || op == WF_MOP2_RESULT || op == WF_MOP2_COPY || op == WF_MOP2_MEMCPY || op == WF_MOP2_ARG_MOV;
+    const bool member = op == WF_MOP2_LEA_FRAME && f->fn->insts[m0.ir_id].op == WF_IR_OP_PTRADD;
+    const bool moves = member || op == WF_MOP2_PARAM_IN || op == WF_MOP2_RESULT || op == WF_MOP2_COPY || op == WF_MOP2_FILL ||
+                       op == WF_MOP2_MEMCPY || op == WF_MOP2_ARG_MOV;
     if (moves && (m0.flags & BUSTER_WF_VMOP_F_MEM_FRAME) != 0u && b2_fault_take(f, B2_FAULT_MATCH_PLACE))
     {
         m->disp += 8;
@@ -1642,7 +1709,7 @@ static void b2_fault_func(B2Faults* f, B2FaultState* st, B2FaultState* walk)
     for (uint32_t ri = 0u; ri < out->rpo_count; ri += 1u)
     {
         const uint32_t b = out->rpo_order[ri];
-        const bool walks = !f->counting || out->wide_bytes != 0u || out->has_masks;
+        const bool walks = !f->counting || out->wide_bytes != 0u || out->has_masks || out->prices != NULL;
         if (walks)
         {
             b2_fault_enter(f, b, st);

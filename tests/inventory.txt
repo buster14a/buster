@@ -379,16 +379,19 @@ compiler/fuzz
   proves   No input makes the compiler crash or a sanitizer report
   owner    runner
   today    drawn.yml draw-1: Seed and fuzz the Wavefront C17 compiler with deterministic mutation seed
+  today    hosts.yml v3: Seed and fuzz the AVX2 Wavefront C17 compiler with deterministic mutation seed
 
 compiler/fuzz-replay
   proves   A crash that the fuzzer finds is kept and can be replayed
   owner    runner
   today    drawn.yml draw-1: Prove Wavefront crash preservation and exact-input replay
+  today    hosts.yml v3: Prove the AVX2 fuzzer's crash preservation and exact-input replay
 
 compiler/fuzz-start
   proves   The fuzzer reads its options and its seeds before a campaign begins
   owner    runner
   today    drawn.yml draw-1: Build the Wavefront C17 fuzzer and check its options
+  today    hosts.yml v3: Build the AVX2 Wavefront C17 fuzzer and check its options
 
 optimizer/capture
   proves   What the optimizer keeps of a unit's types and qualifiers is right
@@ -635,6 +638,12 @@ rules/tailnet-hook
   needs    linux
   today    9700x.yml policy fixture: tailnet-hook
 
+rules/antigravity-hooks
+  proves   Antigravity's .agents/ hooks emit valid JSON from .agents/ cwd, lint unsafe commands with exit 0 deny, leave non-cloud hosts alone, and keep api-push/api-post/score-decisions within their safety bounds
+  owner    ci
+  needs    linux
+  today    9700x.yml policy fixture: antigravity-hooks
+
 rules/test-ownership
   proves   Private fixtures stay in one unit
   owner    ci
@@ -746,6 +755,7 @@ ci/sanitizer-detectors
   today    hosted-correctness.yml draw-1: Set fatal sanitizer policy and verify every enabled detector
   today    drawn.yml draw-1: Set fatal sanitizer policy and verify detectors
   today    drawn.yml draw-1: Set fatal sanitizer policy and verify the wavefront item's detector
+  today    hosts.yml v3: Set fatal sanitizer policy and verify the AVX2 item's detector
 
 ci/sanitizer-reports
   proves   A sanitizer's report fails the job, also from a process that was expected to fail
@@ -754,6 +764,7 @@ ci/sanitizer-reports
   today    hosted-correctness.yml draw-1: Reject sanitizer reports even from expected-failure subprocesses
   today    drawn.yml draw-1: Reject every unexpected sanitizer diagnostic
   today    drawn.yml draw-1: Reject every unexpected sanitizer diagnostic of the wavefront gates
+  today    hosts.yml v3: Reject every unexpected sanitizer diagnostic of the AVX2 gates
   today    hosted-correctness.yml draw-1: Reject sanitizer reports from the vector build and the ownership check
 
 ci/nightly

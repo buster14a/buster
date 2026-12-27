@@ -523,6 +523,10 @@ static void modules_table_line(ModulesTable* table, char** words, uint32_t count
 // Reads the table: a line's words, up to a #. A line that ends in a backslash goes on in the next one.
 static ModulesTable modules_table_text(const char* path, char* text)
 {
+    if (text == NULL)
+    {
+        modules_die("can't read the table %s", path);
+    }
     ModulesTable table = { .path = path, .reason = BUSTER_MODULES_NONE };
     uint32_t line = 1u;
     for (char* at = text; *at != '\0';)
@@ -593,12 +597,7 @@ static ModulesTable modules_table_text(const char* path, char* text)
 
 static ModulesTable modules_table(const char* path)
 {
-    char* const text = modules_read(path);
-    if (text == NULL)
-    {
-        modules_die("can't read the table %s", path);
-    }
-    return modules_table_text(path, text);
+    return modules_table_text(path, modules_read(path));
 }
 
 // Whether USER may use OWNER's names without a line of its own: an earlier module of its area, or an earlier area that it
@@ -4048,6 +4047,8 @@ static const char* const modules_others[MODULES_OTHERS] = { "@fewer", "@none", "
 
 static const ModulesLine modules_lines[] = {
     { { "check" }, 0, " 0 problems\n" },
+    { { "check", "--table", "." }, 2, "can't read the table .\n" },
+    { { "--self-test", "/proc/self/fd" }, 2, "can't read the table modules.txt\n" },
     { { "check", "one" }, 0, " 0 problems\n" },
     { { "check", "--table", "@fewer" }, 1, "first uses the function second_function of second, which comes later or stands apart, in two\n" },
     { { "check", "--table", "@fewer", "one" }, 0, " 0 problems\n" },
@@ -4288,13 +4289,15 @@ static uint32_t modules_test_lines(uint32_t* checks)
     {
         const ModulesLine* const line = &modules_lines[c];
         const char* words[12] = { "modules", "--table", "modules.txt" };
+        // --self-test takes only a directory. Its entries here are file descriptors, never modules.txt.
+        const uint32_t first = line->words[0] != NULL && strcmp(line->words[0], "--self-test") == 0 ? 1u : 3u;
         char message[8192] = "";
         for (uint32_t w = 0u; w < 6u && line->words[w] != NULL; w += 1u)
         {
-            words[3u + w] = line->words[w];
+            words[first + w] = line->words[w];
             for (uint32_t o = 0u; o < MODULES_OTHERS; o += 1u)
             {
-                words[3u + w] = strcmp(line->words[w], modules_others[o]) == 0 ? paths[o] : words[3u + w];
+                words[first + w] = strcmp(line->words[w], modules_others[o]) == 0 ? paths[o] : words[first + w];
             }
         }
         FILE* const said = tmpfile();

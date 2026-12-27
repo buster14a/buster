@@ -80,6 +80,15 @@ in the page cache and objects went to tmpfs. For comparisons use the same source
 On SQLite the function bodies alone took 24.8 million user cycles in the warm stage
 profile. The entire 5 GB/s budget at 5.3 GHz is about 10.1 million cycles.
 
+The brace and parenthesis depths of a tile come from one scan of 64 tokens (`wf_scan_depths`), which also
+gives the depths the next 64 start with. It adds one to each token's step, so a close, any other token and
+an open count 0, 1 and 2 and no byte can borrow or carry. A multiplication by `0x0101010101010101` then sums
+each group of eight, a second one sums the groups, and subtracting each token's position takes the ones out
+again. A full block takes 104 instructions instead of 140. On the 9700X the eight corpora gained 0.24%
+with equal weights. The three RAD units gained 0.4% to 0.5% on average and were faster at every placement,
+the other five were within 0.25% either way, and the slowest of 64 comparisons read 1.0044
+([record](https://github.com/buster14a/buster-performance/tree/1870b5d297006b67a9305855d3314c39ec30199d/docs/measurements/wavefront-byte-depths-followup-2026-12-26)).
+
 ## Start-up: a compile ends before glibc starts (#4961)
 
 A process that compiles one small unit spends most of its cycles starting and faulting pages in. On the 9700X, a

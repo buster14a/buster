@@ -7527,6 +7527,97 @@ static int32_t wf_eval_builtin_vec_arg_cold(WfEngine* eng, uint8_t type, uint32_
     return slot;
 }
 
+// Whether A OP B into an object of type TO, a pointer to which the call has as type P, is none that __builtin_add_overflow and its like
+// take, after its error. They compute with integers of up to 64 bits.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_overflow_invalid_cold(WfEngine* eng, uint32_t a, uint32_t b, uint32_t p, uint32_t to)
+{
+    const uint32_t other = BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID;
+    const bool pointer = (p & BUSTER_WF_TY_PTR_MASK) != 0u && (to & other) == 0u && !wf_ty_is_bool(to);
+    const bool wide = wf_ty_is_i128(a) || wf_ty_is_i128(b) || (pointer && wf_ty_is_i128(to));
+    const bool invalid = !pointer || ((a | b) & other) != 0u || wide;
+    if (invalid)
+    {
+        wf_fail_cold(eng, !pointer ? "an overflow builtin's third argument must be a pointer to an integer" : wide ? "an overflow builtin with a 128-bit integer is not supported" : "an overflow builtin's operands must be integers");
+    }
+    return invalid;
+}
+
+// Refuses an overflow builtin's third argument of type POINTER where it points to a const or an _Atomic object, as clang and gcc do.
+BUSTER_WF_PRESERVE_COLD
+static void wf_overflow_check_object_cold(WfEngine* eng, WfType pointer)
+{
+    const bool points = (pointer.word & BUSTER_WF_TY_PTR_MASK) != 0u;
+    const WfType object = points ? wf_type_target(eng, pointer) : pointer;
+    if (points && wf_checks_on(eng) && (wf_ty_is_atomic(object.word) || (wf_type_own_quals(eng, object.code) & BUSTER_WF_TYPE_CONST) != 0u))
+    {
+        wf_fail_cold(eng, "an overflow builtin's third argument points to a const or _Atomic object");
+    }
+}
+
+// The same for the argument [s, e), whose code the caller has made: the typer reads it again and makes none.
+BUSTER_WF_PRESERVE_COLD
+static void wf_overflow_check_object_at_cold(WfEngine* eng, uint32_t s, uint32_t e)
+{
+    if (!eng->failed)
+    {
+        wf_overflow_check_object_cold(eng, wf_infer_value_type_cold(eng, s, e));
+    }
+}
+
+// __builtin_add_overflow and its like, with the arguments [as, ae): the exact result, which 128 bits hold, is stored as the third one's
+// type, and rax is whether that changed it. A product of two unsigned 64-bit numbers can look negative there, but never as if it
+// were extended from 64 bits.
+BUSTER_WF_PRESERVE_COLD
+static void wf_emit_overflow_cold(WfEngine* eng, uint8_t op, const uint32_t* as, const uint32_t* ae, uint32_t outer_live)
+{
+    const uint32_t wide = wf_ty_i128(false);
+    WfVal operands[2];
+    uint32_t tys[2];
+    for (uint32_t k = 0u; k < 2u; k += 1u)
+    {
+        const WfVal v = wf_lower_expr_slice_ex(eng, as[k], ae[k], WF_REG_RAX, outer_live);
+        tys[k] = wf_ty_strip_bitfield(wf_val_type(v));
+        operands[k] = v;
+        if (!eng->failed && !wf_ty_is_i128(tys[k]) && (tys[k] & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID)) == 0u)
+        {
+            operands[k] = wf_emit_i128_cast_cold(eng, v, wide, WF_REG_RAX);
+        }
+    }
+    const WfVal pointer = wf_lower_expr_slice_ex(eng, as[2], ae[2], WF_REG_RAX, outer_live);
+    const uint32_t pty = wf_val_type(pointer);
+    const uint32_t to = (pty & BUSTER_WF_TY_PTR_MASK) != 0u ? wf_ty_strip_bitfield(wf_ty_deref_ext(eng, pty)) : 0u;
+    if (!eng->failed && !wf_overflow_invalid_cold(eng, tys[0], tys[1], pty, to))
+    {
+        wf_overflow_check_object_at_cold(eng, as[2], ae[2]);
+        wf_emit_load_lval(eng, pointer, WF_REG_RAX);
+        eng->fn_next_slot -= 8;
+        const int32_t pslot = eng->fn_next_slot;
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, pslot));
+        const WfVal exact = wf_emit_i128_binop_cold(eng, op, operands[0], operands[1], WF_REG_RAX);
+        const int32_t rslot = wf_i128_alloc_temp_cold(eng);
+        wf_emit_i128_copy_cold(eng, WF_REG_RBP, rslot, wf_val_reg(exact), wf_val_disp(exact));
+        const WfVal cut = wf_emit_i128_cast_cold(eng, wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, to, rslot), wide, WF_REG_RAX);
+        // rax = (cut.low ^ exact.low) | (cut.high ^ exact.high)
+        const uint8_t base = wf_val_reg(cut);
+        const int32_t at = wf_val_disp(cut);
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, base, 0u, 0u, at));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RDX, base, 0u, 0u, at + 8));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RCX, WF_REG_RBP, 0u, 0u, rslot));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, 3u, WF_REG_RAX, WF_REG_RCX, 0u, 0u, 0));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RCX, WF_REG_RBP, 0u, 0u, rslot + 8));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, 3u, WF_REG_RDX, WF_REG_RCX, 0u, 0u, 0));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_OR_RR, 3u, WF_REG_RAX, WF_REG_RDX, 0u, 0u, 0));
+        uint32_t size = 0u;
+        const uint32_t store = wf_store_op_for_type(to, &size);
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RDX, WF_REG_RBP, 0u, 0u, pslot));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RCX, WF_REG_RBP, 0u, 0u, rslot));
+        wf_emit_mop_fast(eng, wf_mop_pack(store, size, WF_REG_RCX, WF_REG_RDX, 0u, 0u, 0));
+        static const uint8_t truth[9] = { 0x48u, 0x85u, 0xC0u, 0x0Fu, 0x95u, 0xC0u, 0x0Fu, 0xB6u, 0xC0u }; // test rax, rax; setne al; movzx eax, al
+        wf_emit_raw_cold(eng, truth, 9u);
+    }
+}
+
 // The call of the builtin ROW, which has no keyword, with the arguments [lparen + 1, rparen). Returns false for a builtin that only
 // the optimizing path has.
 BUSTER_WF_PRESERVE_COLD
@@ -7593,7 +7684,7 @@ static bool wf_eval_named_builtin_cold(
     const bool vector_result = wf_builtin_type_is_vector(row->sig.result);
     const uint32_t width = vectors ? wf_type_byte_size(eng, wf_builtin_type_cold(eng, wf_builtin_type_is_vector(params[0]) ? params[0] : params[1]).word) : 0u;
     const bool is64 = params[0] == WF_BT_ULONG || params[0] == WF_BT_ULLONG;
-    uint8_t code[12];
+    uint8_t code[16];
     uint32_t n = 0u;
     bool in_rax = false; // the result, which goes on to dst_reg
     bool known = true;
@@ -7625,6 +7716,42 @@ static bool wf_eval_named_builtin_cold(
             wf_eval_builtin_arg_cold(eng, params[0], as[0], ae[0], dst_reg, outer_live);
             wf_emit_popcount_cold(eng, is64, dst_reg);
             *out_val = wf_val_pack(dst_reg, 0u, rty, 0);
+        }
+        break;
+        case WF_BUILTIN_PARITY:
+        case WF_BUILTIN_PARITYL:
+        case WF_BUILTIN_PARITYLL:
+        {
+            wf_eval_builtin_arg_cold(eng, params[0], as[0], ae[0], dst_reg, outer_live);
+            wf_emit_popcount_cold(eng, is64, dst_reg);
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_AND_RI, 2u, dst_reg, 0u, 0u, 0u, 1));
+            *out_val = wf_val_pack(dst_reg, 0u, rty, 0);
+        }
+        break;
+        case WF_BUILTIN_CLZL:
+        case WF_BUILTIN_CTZL:
+        {
+            wf_eval_builtin_arg_cold(eng, params[0], as[0], ae[0], dst_reg, outer_live);
+            wf_emit_clz_ctz_bswap_cold(eng, which == WF_BUILTIN_CLZL ? WF_TOK_KW_BUILTIN_CLZLL : WF_TOK_KW_BUILTIN_CTZLL, dst_reg, dst_reg);
+            *out_val = wf_val_pack(dst_reg, 0u, rty, 0);
+        }
+        break;
+        case WF_BUILTIN_FFS:
+        case WF_BUILTIN_FFSL:
+        case WF_BUILTIN_FFSLL:
+        {
+            // mov ecx, -1; bsf rax, rax; cmove eax, ecx; add eax, 1
+            wf_eval_builtin_arg_cold(eng, params[0], as[0], ae[0], WF_REG_RAX, outer_live);
+            BUSTER_WF_CODE(0xB9u, 0xFFu, 0xFFu, 0xFFu, 0xFFu, (uint8_t)(params[0] == WF_BT_INT ? 0x40u : 0x48u), 0x0Fu, 0xBCu, 0xC0u, 0x0Fu, 0x44u, 0xC1u, 0x83u, 0xC0u, 0x01u);
+            in_rax = true;
+        }
+        break;
+        case WF_BUILTIN_ADD_OVERFLOW:
+        case WF_BUILTIN_SUB_OVERFLOW:
+        case WF_BUILTIN_MUL_OVERFLOW:
+        {
+            wf_emit_overflow_cold(eng, which == WF_BUILTIN_ADD_OVERFLOW ? WF_TOK_PLUS : which == WF_BUILTIN_SUB_OVERFLOW ? WF_TOK_MINUS : WF_TOK_STAR, as, ae, outer_live);
+            in_rax = true;
         }
         break;
         case WF_BUILTIN_TZCNT_U32:

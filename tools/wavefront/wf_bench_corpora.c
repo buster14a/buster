@@ -21,6 +21,7 @@
 #include <stdarg.h>
 
 #include "wf_corpora.h"
+#include "wf_scratch.h"
 
 typedef struct WfbWords WfbWords;
 struct WfbWords
@@ -152,6 +153,7 @@ struct WfbCorpora
     const char* work;
     const char* copies;
     const char* raw;
+    const char* sweep_receipt;
 };
 
 // Benchmarks one corpus, `arguments` to the compiler from `directory`: 0, or the status of the wf_bench that failed.
@@ -168,6 +170,10 @@ static int wfb_corpora_run(const WfbCorpora* run, const char* label, const char*
         if (run->raw[0] != '\0')
         {
             wfb_words(&command, "--raw", wfb_text("%s/%s.raw", run->raw, label), NULL);
+        }
+        if (run->sweep_receipt != NULL)
+        {
+            wfb_words(&command, "--sweep-receipt", run->sweep_receipt, NULL);
         }
         wfb_words(&command, "--pair", "--", "main", run->base, NULL);
         wfb_words_all(&command, arguments);
@@ -276,7 +282,7 @@ static bool wfb_corpora_named(const char* only, const char* label)
 }
 
 // With CHECK it only says what the corpora have.
-static int wfb_corpora_main(const char* self, bool check)
+static int wfb_corpora_main(const char* self, bool check, const char* sweep_receipt)
 {
     // The order that they are timed in.
     static const WfCorpusId order[WF_CORPORA] = {
@@ -316,6 +322,7 @@ static int wfb_corpora_main(const char* self, bool check)
     {
         wfb_corpora_die("can't make a directory in /dev/shm");
     }
+    const WfScratch scratch = right && !check ? wf_scratch_watch(work, false) : (WfScratch){ .fd = -1, .watcher = -1 };
     const WfbCorpora run = {
         .self = self,
         .cpu = wfb_text("%d", cpu),
@@ -326,6 +333,7 @@ static int wfb_corpora_main(const char* self, bool check)
         .work = work,
         .copies = wfb_corpora_setting("BENCH_WAVEFRONT_COPIES", "1"),
         .raw = wfb_corpora_setting("BENCH_WAVEFRONT_RAW", ""),
+        .sweep_receipt = sweep_receipt,
     };
     int result = right ? 0 : 1;
     char* made[WF_CORPORA] = { NULL };
@@ -373,23 +381,9 @@ static int wfb_corpora_main(const char* self, bool check)
         result = wfb_corpora_run(&run, BUSTER_WFB_HEADERS, "0", work, &arguments);
         (void)unlink(unit);
     }
-    // The compiles' objects, one level down.
-    for (size_t i = 0u; i < WF_CORPORA; i += 1u)
+    if (right && !check)
     {
-        DIR* stream = made[i] != NULL ? opendir(made[i]) : NULL;
-        for (struct dirent* entry = stream != NULL ? readdir(stream) : NULL; entry != NULL; entry = readdir(stream))
-        {
-            unlinkat(dirfd(stream), entry->d_name, 0);
-        }
-        if (stream != NULL)
-        {
-            closedir(stream);
-            rmdir(made[i]);
-        }
-    }
-    if (right && !check && rmdir(work) != 0)
-    {
-        fprintf(stderr, "wavefront bench: can't remove %s\n", work);
+        (void)wf_scratch_end(scratch, work);
     }
     return result;
 }

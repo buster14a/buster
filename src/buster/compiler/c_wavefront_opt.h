@@ -62,6 +62,7 @@ struct WfOptCfg
     bool opt_report; // name each function that takes -O0's code, and why
     bool opt_list;   // name every captured function, with the index that --bisect-fn takes and whose code it has
     bool opt_verify;
+    bool periodic_loops; // -fperiodic-loops: skip proven periods of counted integer loops
     bool bisect_active;
     bool capture_stats;
     bool force_capture;

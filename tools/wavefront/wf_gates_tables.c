@@ -21,6 +21,7 @@ enum WfTbUnit
     WF_TB_GROW,       // functions with long names, each with a static object, strings and a table of their addresses
     WF_TB_LITERALS,   // six literals of a megabyte
     WF_TB_ADDRESSES,  // one function with a table of N addresses
+    WF_TB_STRINGS,    // one that makes this table itself, with a symbol for each of the N strings and two tokens
     WF_TB_SMALL,      // N functions
     WF_TB_UNUSED,     // N static functions that nothing calls
     WF_TB_HEADER,     // a header of 6,000 functions with long names
@@ -72,15 +73,17 @@ static bool wf_tb_write(const char* path, WfTbUnit unit, uint32_t n)
         }
         fprintf(file, "int main(void)\n{\n    printf(\"%%u %%u %%u %%u %%u %%u\\n\", literal_0(), literal_1(), literal_2(), literal_3(), literal_4(), literal_5());\n    return 0;\n}\n");
     }
-    else if (ok && unit == WF_TB_ADDRESSES)
+    else if (ok && (unit == WF_TB_ADDRESSES || unit == WF_TB_STRINGS))
     {
-        fprintf(file, "int printf(const char* format, ...);\nstatic __attribute__((noinline)) const char* pick(int i)\n{\n    static const char* const all[] = {");
+        // The first function's object has its place before the tables grow, and main reads it behind that.
+        fprintf(file, "int printf(const char* format, ...);\nstatic int calls;\nstatic __attribute__((noinline)) void count(int i)\n{\n    calls += i;\n}\n"
+                      "static __attribute__((noinline)) const char* pick(int i)\n{\n    %sconst char* const all[] = {", unit == WF_TB_ADDRESSES ? "static " : "");
         for (uint32_t i = 0u; i < n; i += 1u)
         {
             fprintf(file, "\"s%u\",", i);
         }
-        fprintf(file, "};\n    return all[i];\n}\nint main(void)\n{\n    unsigned s = 0u;\n    for (int i = 0; i < %u; i += 1)\n    {\n        for (const char* p = pick(i); *p != 0; p += 1)\n"
-                      "        {\n            s = s * 31u + (unsigned char)*p;\n        }\n    }\n    printf(\"%%u\\n\", s);\n    return 0;\n}\n", n);
+        fprintf(file, "};\n    return all[i];\n}\nint main(void)\n{\n    unsigned s = 0u;\n    for (int i = 0; i < %u; i += 1)\n    {\n        count(i);\n        for (const char* p = pick(i); *p != 0; p += 1)\n"
+                      "        {\n            s = s * 31u + (unsigned char)*p;\n        }\n    }\n    printf(\"%%u %%d\\n\", s, calls);\n    return 0;\n}\n", n);
     }
     else if (ok && (unit == WF_TB_SMALL || unit == WF_TB_UNUSED))
     {
@@ -213,6 +216,10 @@ static void wf_tb_no_memory(WfFx* fx, const char* src, uint32_t functions)
     }
 }
 
+// How many units have about as many addresses or strings as there is room for, and the least of the strings.
+#define BUSTER_WF_TB_AROUND 32u
+#define BUSTER_WF_TB_STRINGS_FROM 616u
+
 // The items, the slowest first.
 static void wf_tb_item(WfFx* fx, uint32_t item)
 {
@@ -229,13 +236,16 @@ static void wf_tb_item(WfFx* fx, uint32_t item)
         { "unused", WF_TB_UNUSED, BUSTER_WF_TB_FUNCTIONS + 5000u },
         { "preprocessed", WF_TB_INCLUDES, 6000u },
         { "no_memory", WF_TB_SMALL, BUSTER_WF_TB_FUNCTIONS },
+        { "strings", WF_TB_STRINGS, 8000u },
         { "addresses", WF_TB_ADDRESSES, 5000u },
     };
     char src[BUSTER_WF_FX_PATH], obj[BUSTER_WF_FX_PATH];
     const uint32_t kinds = BUSTER_WF_FX_COUNT(units);
-    // Behind those, tables of about as many addresses as there is room for: 1,024, and one more for 256 tokens of the unit.
-    const uint32_t i = item < kinds ? item : kinds - 1u;
-    const uint32_t n = item < kinds ? units[i].n : 1012u + item - kinds;
+    // Behind those, tables of about as many addresses as there is room for: 1,024, and one more for 256 tokens of the unit. And behind them about as many
+    // strings as there is room for symbols in a small unit: 256, one more for four tokens and one for 128, and what the functions take (#6460).
+    const bool strings = item >= kinds + BUSTER_WF_TB_AROUND;
+    const uint32_t i = item < kinds ? item : strings ? kinds - 2u : kinds - 1u;
+    const uint32_t n = item < kinds ? units[i].n : strings ? BUSTER_WF_TB_STRINGS_FROM + item - kinds - BUSTER_WF_TB_AROUND : 1012u + item - kinds;
     wf_fx_out(fx, src, "%s_%u.c", units[i].name, item);
     wf_fx_out(fx, obj, "%s_%u.o", units[i].name, item);
     if (!wf_tb_write(src, units[i].unit, n))
@@ -245,10 +255,10 @@ static void wf_tb_item(WfFx* fx, uint32_t item)
     else if (item >= kinds)
     {
         char what[64];
-        snprintf(what, sizeof(what), "a table of %u addresses", n);
+        snprintf(what, sizeof(what), "a table of %u %s", n, strings ? "strings" : "addresses");
         (void)wf_fx_need(fx, wf_tb_compile(fx, fx->extra, "-O2", "--opt-strict", src, obj), what);
     }
-    else if (units[i].unit == WF_TB_GROW || units[i].unit == WF_TB_LITERALS || units[i].unit == WF_TB_ADDRESSES)
+    else if (units[i].unit == WF_TB_GROW || units[i].unit == WF_TB_LITERALS || units[i].unit == WF_TB_ADDRESSES || units[i].unit == WF_TB_STRINGS)
     {
         wf_tb_program(fx, units[i].name, src);
     }
@@ -270,7 +280,7 @@ static void wf_tb_item(WfFx* fx, uint32_t item)
     }
 }
 
-#define BUSTER_WF_TB_ITEMS (8u + 32u)
+#define BUSTER_WF_TB_ITEMS (9u + 2u * BUSTER_WF_TB_AROUND)
 
 static void wf_tb_work(WfFx* fx, const void* data, uint32_t worker, uint32_t workers)
 {

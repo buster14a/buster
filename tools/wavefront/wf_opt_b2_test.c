@@ -29,6 +29,7 @@
 #include "wf_opt_b2_faults.c"
 #include "wf_opt_b2_native.c"
 #include "wf_opt_b2_graphs.c"
+#include "wf_opt_b2_prices.c"
 
 static uint64_t b2_now_ns(void)
 {
@@ -1581,6 +1582,87 @@ static uint32_t b2_names_symbol(const WfOptB2FuncOut* out, uint32_t sym, uint32_
     return operands;
 }
 
+// The fill byte is also the encoding of a 64-byte copy from the frame.
+// Both members have several readers. Only a shared computed goto keeps two LEAs.
+static bool b2_run_frame_places(bool quiet)
+{
+    static const char ir[] =
+        "extern fn @take(agg 64) -> void\nfn @places(ptr) -> void [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:ptr = alloca size 160 align 16\n"
+        "  %2:i64 = iconst 3\n  %3:i64 = iconst 83\n  %4:i64 = iconst 64\n  %5:i8 = iconst 128\n"
+        "  %6:ptr = ptradd %1, %2\n  memset %6, %5, %4\n"
+        "  %8:ptr = ptradd %1, %3\n  memcpy %8, %6, %4\n  br bb1\nbb1:\n"
+        "  memcpy %0, %8, %4\n  %12:agg = agg.load %8 size 64 align 1 alias 0\n  call @take(%12) abi 64:2\n  ret\n}\n"
+        "fn @twice(ptr, i1) -> void [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:i1 = param 1\n  %2:ptr = alloca size 96 align 16\n  %3:i64 = iconst 19\n  %4:ptr = ptradd %2, %3\n"
+        "  store %0, %4 align 8 alias 0\n  %6:ptr = blockaddr bb1\n  %7:ptr = blockaddr bb2\n"
+        "  %8:ptr = select %1, %6, %7\n  indirect_br %8 [bb1, bb2]\n"
+        "bb1:\n  store %0, %4 align 8 alias 0\n  ret\nbb2:\n  ret\n}\n"
+        "fn @dispatch(ptr, i1) -> void [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:i1 = param 1\n  %2:ptr = alloca size 96 align 16\n  %3:i64 = iconst 19\n  %4:ptr = ptradd %2, %3\n"
+        "  store %0, %4 align 8 alias 0\n  cond_br %1, bb1, bb2\nbb1:\n  store %0, %4 align 8 alias 0\n  br bb2\n"
+        "bb2:\n  %9:ptr = blockaddr bb3\n  %10:ptr = blockaddr bb4\n"
+        "  %11:ptr = select %1, %9, %10\n  indirect_br %11 [bb3, bb4]\nbb3:\n  ret\nbb4:\n  ret\n}\n";
+    char why[256] = "out of memory";
+    B2xSuite s;
+    memset(&s, 0, sizeof(s));
+    bool ok = wf_opt_mod_init(&s.mod, UINT64_C(16) << 20) && wf_opt_ir_arena_init(&s.scratch, UINT64_C(16) << 20) &&
+              wf_opt_parse_ir(ir, sizeof(ir) - 1u, &s.mod, why, sizeof(why)) && s.mod.func_count == 3u &&
+              wf_opt_verify_module(&s.scratch, &s.mod).ok && b2x_compile(&s.code, &s.mod);
+    const char* const reason = ok ? "unexpected frame addresses" : why;
+    uint32_t copies = 0u;
+    uint32_t addresses = 0u;
+    uint32_t separate = 0u;
+    int32_t first = 0;
+    for (uint32_t f = 0u; ok && f < s.mod.func_count; f += 1u)
+    {
+        const WfOptB2FuncOut* const out = &s.code.outs[f];
+        for (uint32_t j = 0u; ok && j < out->pmop_count; j += 1u)
+        {
+            const WfOptPhysMop m = out->pmops[j];
+            const bool frame = (m.flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u;
+            if (m.op == WF_MOP2_FILL)
+            {
+                first = m.disp;
+                ok = frame && m.cc_scale == 128u && m.imm32 == 64 && first < 0;
+            }
+            else if (f == 0u && m.op == WF_MOP2_COPY)
+            {
+                const bool outgoing = copies == 2u;
+                ok = first < 0 && m.cc_scale == (outgoing ? 129u : 128u) && m.imm32 == first + (copies == 0u ? 0 : 80) &&
+                     (copies == 0u ? frame && m.disp == first + 80 : !frame && m.disp == 0);
+                copies += 1u;
+            }
+            else if (f == 2u && (m.op == WF_MOP2_LEA_FRAME || m.op == WF_MOP2_LEA_SIB))
+            {
+                ok = separate == 0u ? m.op == WF_MOP2_LEA_FRAME && frame && ((uint32_t)m.disp & 15u) == 0u
+                                    : m.op == WF_MOP2_LEA_SIB && !frame && m.disp == 19;
+                separate += 1u;
+            }
+            else if (m.op == WF_MOP2_LEA_FRAME || m.op == WF_MOP2_LEA_SIB)
+            {
+                ok = f == 1u && m.op == WF_MOP2_LEA_FRAME && frame && m.disp < 0 && ((uint32_t)m.disp & 15u) == 3u;
+                addresses += 1u;
+            }
+        }
+    }
+    // At every site, move each frame operand by eight bytes and check the original again.
+    ok = ok && copies == 3u && addresses == 1u && separate == 2u &&
+         b2_run_faults(&s.mod, &s.code.soa, &s.code.work, &s.scratch, NULL, false, true, true);
+    b2x_free(&s.code);
+    wf_opt_ir_arena_destroy(&s.scratch);
+    wf_opt_mod_destroy(&s.mod);
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [frame places]: %s, %u copies, %u addresses, %u separate, first displacement %d\n", reason, copies, addresses, separate, first);
+    }
+    else if (!quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: a fill and both places of a copy in the frame, and one address for two uses\n");
+    }
+    return ok;
+}
+
 // Whether memory operands name a symbol, at its start and behind it, unless it has BUSTER_WF_IR_SYM_ADDRESS_FIRST (#6106). Of two symbols
 // first none has it, then the first one, and then the workspace doesn't know the module's symbols, which leaves both in operands.
 static bool b2_run_operand_symbols(bool quiet)
@@ -1726,6 +1808,70 @@ static bool b2_run_float_conditions(bool quiet)
     {
         printf("[SELF-TEST B2-SoA] PASS: %u floating-point predicates over %zu operand pairs, against ucomisd's flags\n",
                (uint32_t)WF_IR_FCMP_COUNT, sizeof(pairs) / sizeof(pairs[0]));
+    }
+    return ok;
+}
+
+// Round-trip both rows for every final SIMD width. End the input at the array boundary so ASan can see any overread.
+static bool b2_run_columns(bool quiet)
+{
+    WfOptInst insts[65];
+    WfOptInstAux aux[65];
+    uint8_t homes[] = { WF_IR_TY_F32, WF_IR_TY_PTR };
+    _Alignas(64) uint8_t bytes[128u * 32u];
+    bool ok = true;
+    for (uint32_t n = 0u; n <= 65u && ok; n += 1u)
+    {
+        const uint32_t nh = n > 0u && n % 2u == 0u ? 2u : 0u;
+        WfOptBlock blk = { .inst_count = n, .hw_count = nh };
+        WfOptFunc fn = {
+            .inst_count = n, .insts = insts + (65u - n), .aux = aux + (65u - n), .block_count = 1u, .blocks = &blk,
+            .home_count = nh, .home_tys = homes, .home_write_count = nh,
+        };
+        for (uint32_t i = 0u; i < n; i += 1u)
+        {
+            fn.insts[i] = (WfOptInst){ (uint8_t)(i + 1u), (uint8_t)(0x80u + i), (uint16_t)(0xabcdu - i),
+                                       0x12345678u + i, 0x89abcdefu - i, 0x77777777u ^ i };
+            fn.aux[i] = (WfOptInstAux){ UINT64_C(0xfedcba9876543210) + i, 0x65432100u + i, 0xaaffffffu - i };
+        }
+        // A branch reading a home across the writes needs an extra i64, taking 62 rows past the first 64 values.
+        if (nh > 0u)
+        {
+            fn.insts[n - 1u].op = WF_IR_OP_COND_BR;
+            fn.insts[n - 1u].op0 = n + 1u;
+        }
+        const uint32_t values = n + (nh > 0u ? 3u : 0u);
+        const uint32_t pad = values <= 64u ? 64u : 128u;
+        memset(bytes, 0xa5, sizeof(bytes));
+        WfOptIrArena arena = { .base = bytes, .cap = sizeof(bytes), .high_water = sizeof(bytes) };
+        WfOptSoAFunc sf;
+        ok = wf_b2_soa_build_func(&arena, &fn, &sf) && sf.base_fn == &fn && sf.block_count == 1u &&
+             sf.inst_count == n && sf.inst_pad == (n <= 64u ? 64u : 128u) && sf.home_count == nh &&
+             sf.val_count == values && sf.val_pad == pad && arena.used == 32u * pad;
+        for (uint32_t i = 0u; i < n && ok; i += 1u)
+        {
+            const WfOptInst row = { sf.op[i], sf.ty[i], sf.flags[i], sf.op0[i], sf.op1[i], sf.op2[i] };
+            const WfOptInstAux extra = { sf.imm_u64[i], sf.alias_id[i], sf.meta[i] };
+            ok = memcmp(&row, fn.insts + i, sizeof(row)) == 0 && memcmp(&extra, fn.aux + i, sizeof(extra)) == 0;
+        }
+        for (uint32_t i = n; i < pad && ok; i += 1u)
+        {
+            const uint8_t ty = i < n + nh ? homes[i - n] : i < values ? WF_IR_TY_I64 : 0u;
+            ok = sf.op[i] == 0u && sf.ty[i] == ty && sf.flags[i] == 0u && sf.op0[i] == BUSTER_WF_IR_VAL_NONE &&
+                 sf.op1[i] == BUSTER_WF_IR_VAL_NONE && sf.op2[i] == BUSTER_WF_IR_VAL_NONE && sf.imm_u64[i] == 0u &&
+                 sf.alias_id[i] == 0u && sf.meta[i] == 0u;
+        }
+        arena.used = 0u;
+        arena.cap = 32u * pad - 1u;
+        ok = ok && !wf_b2_soa_build_func(&arena, &fn, &sf);
+        if (!ok)
+        {
+            fprintf(stderr, "SELF-TEST FAIL [B2 columns] rows=%u homes=%u\n", n, nh);
+        }
+    }
+    if (ok && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: column round-trip and padding for 0 through 65 rows\n");
     }
     return ok;
 }
@@ -1992,6 +2138,7 @@ static bool b2_run_exec(const WfOptModule* covered, uint32_t inputs, bool every)
         }
         int status = 0;
         ok = b2x_run_suite(s, covered, inputs, faults);
+        ok = b2_check_suite_prices(s) && ok;
         ok = (!faults || b2x_ended_well(checked, &status)) && ok;
         ok = b2x_ended_well(native, &status) && ok;
     }
@@ -2001,6 +2148,47 @@ static bool b2_run_exec(const WfOptModule* covered, uint32_t inputs, bool every)
     }
     free(s);
     return ok;
+}
+
+// Whether each write of a variable gets its block, whatever the order of the blocks' writes and with some between them that no reachable block has.
+static bool b2_run_write_blocks(bool quiet)
+{
+    // Blocks 0 to 5, of which 3 isn't reachable: its writes are 4 and 5. Block 4 has none, but says that they'd start inside block 2's.
+    static const uint32_t froms[6] = { 6u, 0u, 1u, 4u, 2u, 8u };
+    static const uint32_t counts[6] = { 2u, 1u, 3u, 2u, 0u, 1u };
+    static const uint32_t order[5] = { 0u, 2u, 4u, 1u, 5u };
+    static const uint32_t want[10] = { 1u, 2u, 2u, 2u, 6u, 6u, 0u, 0u, 5u, 6u };
+    WfOptBlock blocks[6];
+    WfOptFunc fn;
+    WfOptB2FuncOut out;
+    uint32_t rpo[5];
+    uint32_t starts[12] = { 0u };
+    uint32_t got[10] = { 0u };
+    memset(blocks, 0, sizeof(blocks));
+    memset(&fn, 0, sizeof(fn));
+    memset(&out, 0, sizeof(out));
+    for (uint32_t b = 0u; b < 6u; b += 1u)
+    {
+        blocks[b].hw_off = froms[b];
+        blocks[b].hw_count = counts[b];
+    }
+    memcpy(rpo, order, sizeof(rpo));
+    fn.blocks = blocks;
+    fn.block_count = 6u;
+    fn.home_write_count = 10u;
+    out.rpo_order = rpo;
+    out.rpo_count = 5u;
+    wf_b2_soa_home_write_blocks(&fn, &out, starts, got);
+    const bool right = memcmp(got, want, sizeof(got)) == 0;
+    if (!right)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [liveness]: a variable's write got another block than its own\n");
+    }
+    else if (!quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: ten writes of variables got their blocks, or none if only an unreachable one has them\n");
+    }
+    return right;
 }
 
 int main(int argc, char** argv)
@@ -2211,8 +2399,12 @@ int main(int argc, char** argv)
 
     if (arg_ok && do_self_test)
     {
-        rc = (b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_run_float_conditions(quiet) && b2_run_described(quiet) && b2_run_graphs(quiet) && b2_run_loop_order(quiet) && b2_run_register_numbers(quiet) &&
-              b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) && b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_operand_symbols(quiet) && b2_run_wide_refusals(quiet)) ? 0 : 1;
+        rc = (b2_run_columns(quiet) && b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) &&
+              b2_run_float_conditions(quiet) && b2_run_described(quiet) && b2_run_graphs(quiet) && b2_run_loop_order(quiet) &&
+              b2_run_register_numbers(quiet) && b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) &&
+              b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_frame_places(quiet) && b2_run_operand_symbols(quiet) &&
+              b2_run_wide_refusals(quiet) && b2_run_call_prices(quiet) && b2_run_call_choices(quiet) &&
+              b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
     {
@@ -2299,6 +2491,7 @@ int main(int argc, char** argv)
                 wf_fin_begin(&fin, &mod);
 
                 uint32_t matched_fns = 0u;
+                uint32_t priced_fns = 0u;
                 for (uint32_t fi = 0u; fi < mod.func_count && all_ok && err.ok; fi += 1u)
                 {
                     const WfOptFunc* const fn = &mod.funcs[fi];
@@ -2349,7 +2542,8 @@ int main(int argc, char** argv)
                     }
                     if (all_ok && err.ok && (kernel_mask & WF_B2_K_RA) != 0u)
                     {
-                        wf_b2_verify_ra(&v_arena, fn, fi, &out, &err);
+                        (void)(wf_b2_verify_ra(&v_arena, fn, fi, &out, &err) && b2_check_prices(&v_arena, fn, fi, &out, &err));
+                        priced_fns += out.prices != NULL ? 1u : 0u;
                     }
                     if (all_ok && err.ok)
                     {
@@ -2383,6 +2577,7 @@ int main(int argc, char** argv)
                     if (!quiet)
                     {
                         b2_print_stats("VERIFY B2-SoA", &stats, 0.0);
+                        printf("  prices of values over calls: checked in %u functions, %u have none\n", priced_fns, matched_fns - priced_fns);
                     }
                     if (writing_mop)
                     {
